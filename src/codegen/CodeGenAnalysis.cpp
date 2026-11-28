@@ -210,6 +210,12 @@ void PinAnalysis::addWrittenExpr(Expr *E, VarSet &Out){
     addWrittenExpr(I->getIndex(), Out);
     return;
   }
+  if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+    addWrittenExpr(Sl->getBase(), Out);
+    addWrittenExpr(Sl->getLo(), Out);
+    addWrittenExpr(Sl->getHi(), Out);
+    return;
+  }
   if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
     addWrittenExpr(F->getBase(), Out);
     return;
@@ -448,6 +454,12 @@ void PinAnalysis::addTargetReads(Expr *E, VarSet &Out){
     addUsed(I->getIndex(), Out);
     return;
   }
+  if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+    addUsed(Sl->getBase(), Out);
+    addUsed(Sl->getLo(), Out);
+    addUsed(Sl->getHi(), Out);
+    return;
+  }
   if (auto *D = llvm::dyn_cast<DerefExpr>(E)) {
     addUsed(D->getBase(), Out);
     return;
@@ -496,6 +508,12 @@ void PinAnalysis::addUsed(Expr *E, VarSet &Out){
   if (auto *I = llvm::dyn_cast<IndexExpr>(E)) {
     addUsed(I->getBase(), Out);
     addUsed(I->getIndex(), Out);
+    return;
+  }
+  if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+    addUsed(Sl->getBase(), Out);
+    addUsed(Sl->getLo(), Out);
+    addUsed(Sl->getHi(), Out);
     return;
   }
   if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
@@ -1100,7 +1118,7 @@ VarDecl *CodeGenModule::countedBase(const Expr *E) const{
   if (!V || V->isCaptured() || !V->getType() || V->getAbsoluteRoot())
     return nullptr;
   Type *T = V->getType();
-  if (!T->isDynArray() && !T->isOpenArray())
+  if (!T->isDynArray() && !T->isOpenArray() && !T->isSpan())
     return nullptr;
   if (V->getOwner() != CurRoutine) {
     // A global: only when the routine is flat — no nested routines in
@@ -1295,6 +1313,12 @@ void CodeGenModule::hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) c
     }
     return;
   }
+  if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+    hoistExpr(Sl->getBase(), W, Unconditional);
+    hoistExpr(Sl->getLo(), W, Unconditional);
+    hoistExpr(Sl->getHi(), W, Unconditional);
+    return;
+  }
   if (auto *F = llvm::dyn_cast<FieldExpr>(E))
     return hoistExpr(F->getBase(), W, Unconditional);
   if (auto *U = llvm::dyn_cast<UnaryExpr>(E))
@@ -1475,6 +1499,10 @@ static bool hasExternalAliasWritesExpr(Expr *E, VarSet *AnsiWritten,
   if (auto *I = llvm::dyn_cast<IndexExpr>(E))
     return I->getProperty() || hasExternalAliasWritesExpr(I->getBase(), AnsiWritten, DynAlias) ||
            hasExternalAliasWritesExpr(I->getIndex(), AnsiWritten, DynAlias);
+  if (auto *Sl = llvm::dyn_cast<SliceExpr>(E))
+    return hasExternalAliasWritesExpr(Sl->getBase(), AnsiWritten, DynAlias) ||
+           hasExternalAliasWritesExpr(Sl->getLo(), AnsiWritten, DynAlias) ||
+           hasExternalAliasWritesExpr(Sl->getHi(), AnsiWritten, DynAlias);
   if (auto *F = llvm::dyn_cast<FieldExpr>(E))
     return (!F->getConstRef() &&
             !llvm::isa_and_nonnull<FieldDecl>(F->getMember())) ||
@@ -1833,6 +1861,9 @@ bool CodeGenModule::dynKeyMutatedIn(const Stmt *S, VarDecl *Base,
       return B->getOperator() || exprMutates(B->getLHS()) || exprMutates(B->getRHS());
     if (auto *I = llvm::dyn_cast<IndexExpr>(E))
       return I->getProperty() || exprMutates(I->getBase()) || exprMutates(I->getIndex());
+    if (auto *Sl = llvm::dyn_cast<SliceExpr>(E))
+      return exprMutates(Sl->getBase()) || exprMutates(Sl->getLo()) ||
+             exprMutates(Sl->getHi());
     if (auto *F = llvm::dyn_cast<FieldExpr>(E))
       return exprMutates(F->getBase());
     if (auto *C = llvm::dyn_cast<CondExpr>(E))
@@ -3219,6 +3250,9 @@ public:
     if (auto *I = llvm::dyn_cast<IndexExpr>(E))
       return !I->getProperty() && safeExpr(I->getBase()) &&
              safeExpr(I->getIndex());
+    if (auto *Sl = llvm::dyn_cast<SliceExpr>(E))
+      return safeExpr(Sl->getBase()) && safeExpr(Sl->getLo()) &&
+             safeExpr(Sl->getHi());
     if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
       Decl *M = F->getMember();
       if (!F->getConstRef() && !llvm::isa_and_nonnull<FieldDecl>(M))
@@ -3401,6 +3435,12 @@ public:
       return (BaseIsParam || checkExprNoRef(I->getBase())) &&
              checkExprNoRef(I->getIndex());
     }
+    if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+      auto *Base = llvm::dyn_cast_or_null<NameRefExpr>(unwrapParens(Sl->getBase()));
+      bool BaseIsParam = Base && !Base->getWith() && Base->getDecl() == Param;
+      return (BaseIsParam || checkExprNoRef(Sl->getBase())) &&
+             checkExprNoRef(Sl->getLo()) && checkExprNoRef(Sl->getHi());
+    }
     if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
       Decl *M = F->getMember();
       if (!F->getConstRef() && !llvm::isa_and_nonnull<FieldDecl>(M))
@@ -3564,6 +3604,12 @@ public:
     if (auto *I = llvm::dyn_cast<IndexExpr>(E)) {
       collectWrittenVars(I->getBase(), Out);
       collectWrittenVars(I->getIndex(), Out);
+      return;
+    }
+    if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+      collectWrittenVars(Sl->getBase(), Out);
+      collectWrittenVars(Sl->getLo(), Out);
+      collectWrittenVars(Sl->getHi(), Out);
       return;
     }
     if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
@@ -3777,6 +3823,14 @@ public:
                           llvm::isa_and_nonnull<VarDecl>(Base->getDecl()) &&
                           Candidates.count(llvm::cast<VarDecl>(Base->getDecl()));
       return (BaseIsCand || walkExpr(I->getBase())) && walkExpr(I->getIndex());
+    }
+    if (auto *Sl = llvm::dyn_cast<SliceExpr>(E)) {
+      auto *Base = llvm::dyn_cast_or_null<NameRefExpr>(unwrapParens(Sl->getBase()));
+      bool BaseIsCand = Base && !Base->getWith() &&
+                          llvm::isa_and_nonnull<VarDecl>(Base->getDecl()) &&
+                          Candidates.count(llvm::cast<VarDecl>(Base->getDecl()));
+      return (BaseIsCand || walkExpr(Sl->getBase())) &&
+             walkExpr(Sl->getLo()) && walkExpr(Sl->getHi());
     }
     if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
       return walkExpr(F->getBase());

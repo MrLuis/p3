@@ -2,6 +2,7 @@
 #include "p3/AST/Type.h"
 #include "p3/AST/AST.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 
 using namespace p3;
@@ -128,6 +129,36 @@ bool p3::containsFile(Type *T) {
         return true;
   }
   return false;
+}
+
+static bool containsSpanImpl(Type *T, llvm::SmallPtrSetImpl<Type *> &Visited) {
+  if (!T || !Visited.insert(T).second)
+    return false;
+  if (T->isSpan())
+    return true;
+  if (auto *P = llvm::dyn_cast<PointerType>(T))
+    return containsSpanImpl(P->getPointee(), Visited);
+  if (auto *O = llvm::dyn_cast<OpenArrayType>(T))
+    return containsSpanImpl(O->getElementType(), Visited);
+  if (auto *D = llvm::dyn_cast<DynArrayType>(T))
+    return containsSpanImpl(D->getElementType(), Visited);
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return containsSpanImpl(A->getElementType(), Visited);
+  if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    for (FieldDecl *F : R->getAllFields())
+      if (containsSpanImpl(F->getType(), Visited))
+        return true;
+  }
+  if (auto *IT = llvm::dyn_cast<IteratorType>(T))
+    return containsSpanImpl(IT->getElementType(), Visited);
+  if (auto *TT = llvm::dyn_cast<TaskType>(T))
+    return containsSpanImpl(TT->getResult(), Visited);
+  return false;
+}
+
+bool p3::containsSpan(Type *T) {
+  llvm::SmallPtrSet<Type *, 8> Visited;
+  return containsSpanImpl(T, Visited);
 }
 
 bool p3::containsRoutineType(Type *T) {
@@ -384,6 +415,11 @@ std::string Type::getName() const {
     return "vector[" +
            std::to_string(llvm::cast<VectorType>(this)->getCount()) + "] of " +
            llvm::cast<VectorType>(this)->getElementType()->getName();
+  case TK_Span: {
+    auto *S = llvm::cast<SpanType>(this);
+    return std::string(S->isReadOnly() ? "TReadOnlySpan<" : "TSpan<") +
+           S->getElementType()->getName() + ">";
+  }
   case TK_Class:
     return "class";
   case TK_ClassRef:

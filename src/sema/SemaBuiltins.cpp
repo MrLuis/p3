@@ -599,7 +599,8 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
     if (!Arity(1))
       return errorType();
     return ArgTypes[0]->isStringish() || ArgTypes[0]->isArrayOfConst() ||
-                   ArgTypes[0]->isOpenArray() || ArgTypes[0]->isDynArray()
+                   ArgTypes[0]->isOpenArray() || ArgTypes[0]->isDynArray() ||
+                   ArgTypes[0]->isSpan()
                ? Ctx.getIntegerType()
                : Bad(Args[0], "a string");
   case BuiltinKind::UpCase:
@@ -788,6 +789,31 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
       return errorType();
     // Turbo/FPC: the result is an int64.
     return isISO() ? Ctx.getIntegerType() : Ctx.getInt64Type();
+  case BuiltinKind::DoubleToBits:
+    if (!Expect(T->isNumeric(), "a real"))
+      return errorType();
+    return Ctx.getQWordType();
+  case BuiltinKind::BitsToDouble:
+    if (!Expect(T->isIntegerLike(), "an integer"))
+      return errorType();
+    return Ctx.getRealType();
+  case BuiltinKind::PointerAddress:
+    if (!Expect(T->isPointer(), "a pointer"))
+      return errorType();
+    return Ctx.getQWordType();
+  case BuiltinKind::SpanToString: {
+    Type *RoChar = Ctx.getSpanType(Ctx.getCharType(), true);
+    Type *RoByte = Ctx.getSpanType(Ctx.getByteType(), true);
+    if (!isAssignable(RoChar, T) && !isAssignable(RoByte, T) &&
+        !isCharSpanLiteral(RoChar, Arg)) {
+      Diags.error(Arg->getBeginLoc(),
+                  "'spantostring' expects a span of char or byte, not " +
+                      quoted(T),
+                  {Arg->getRange()});
+      return errorType();
+    }
+    return Ctx.getAnsiStringType();
+  }
   default:
     llvm_unreachable("not a builtin function");
   }
@@ -896,6 +922,52 @@ Type *Checker::checkTypeOrValue(Expr *Arg){
 }
 
 
+static unsigned vectorScalarBytes(Type *T) {
+  T = T ? T->getBase() : nullptr;
+  if (!T)
+    return 0;
+  if (auto *I = llvm::dyn_cast<IntegerType>(T))
+    return I->getBits() / 8;
+  if (T->isChar() || T->isBoolean())
+    return 1;
+  if (T->isWideChar())
+    return 2;
+  if (T->isReal())
+    return 8;
+  if (T->isEnum())
+    return 4;
+  return 0;
+}
+
+static Type *vectorContainerElem(Type *CT, ASTContext &Ctx, bool NeedWrite,
+                                 bool &Writable, const char *&Err) {
+  Err = nullptr;
+  Writable = true;
+  if (auto *SP = llvm::dyn_cast<SpanType>(CT)) {
+    Writable = !SP->isReadOnly();
+    if (NeedWrite && !Writable)
+      Err = "a writable span, array, or string, not a read-only span";
+    return SP->getElementType();
+  }
+  if (auto *DA = llvm::dyn_cast<DynArrayType>(CT))
+    return DA->getElementType();
+  if (auto *OA = llvm::dyn_cast<OpenArrayType>(CT))
+    return OA->getElementType();
+  if (auto *AT = llvm::dyn_cast<ArrayType>(CT)) {
+    if (AT->isBitPacked()) {
+      Err = "a non-bitpacked array";
+      return nullptr;
+    }
+    return AT->getElementType();
+  }
+  if (CT->isAnsiString())
+    return Ctx.getCharType();
+  if (!NeedWrite && (CT->isShortString() || CT->isStringLiteral()))
+    return Ctx.getCharType();
+  Err = "a span, array, or string";
+  return nullptr;
+}
+
 /// Built-in functions whose arguments are not ordinary values (type
 /// names, procedural variables) or that take no arguments. Returns
 /// nullopt for the others.
@@ -965,25 +1037,63 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return Ctx.getQWordType();
   }
-  case BuiltinKind::VectorLoad: { // VectorLoad(TVector, address)
-    if (!Arity(2))
+  case BuiltinKind::VectorLoad: { // VectorLoad(TVector, address) or (TVector, container, offset)
+    if (Args.size() != 2 && Args.size() != 3) {
+      Diags.error(Callee.Loc,
+                  "'" + Callee.Spelling + "' expects 2 or 3 arguments",
+                  {E->getRange()});
+      for (Expr *A : Args)
+        check(A);
       return errorType();
+    }
     Type *T = checkTypeOrValue(Args[0]);
-    Type *P = check(Args[1]);
-    if (T->isError() || P->isError())
+    Type *C = check(Args[1]);
+    Type *Off = Args.size() == 3 ? check(Args[2]) : nullptr;
+    if (T->isError() || C->isError() || (Off && Off->isError()))
       return errorType();
-    if (!T->isVector()) {
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT) {
       Diags.error(Args[0]->getBeginLoc(),
                   "'" + Callee.Spelling + "' expects a vector type, not " +
                       quoted(T),
                   {Args[0]->getRange()});
       return errorType();
     }
-    if (!P->isPointer()) {
+    if (Args.size() == 2) {
+      if (!C->isPointer()) {
+        Diags.error(Args[1]->getBeginLoc(),
+                    "'" + Callee.Spelling + "' expects an address, not " +
+                        quoted(C),
+                    {Args[1]->getRange()});
+        return errorType();
+      }
+      return T;
+    }
+    bool W = false;
+    const char *Err = nullptr;
+    Type *Elem = vectorContainerElem(C, Ctx, /*NeedWrite=*/false, W, Err);
+    if (!Elem) {
       Diags.error(Args[1]->getBeginLoc(),
-                  "'" + Callee.Spelling + "' expects an address, not " +
-                      quoted(P),
+                  "'" + Callee.Spelling + "' expects " + llvm::StringRef(Err) +
+                      ", not " + quoted(C),
                   {Args[1]->getRange()});
+      return errorType();
+    }
+    unsigned VBytes = static_cast<unsigned>(VT->getCount()) *
+                      vectorScalarBytes(VT->getElementType());
+    unsigned EBytes = vectorScalarBytes(Elem);
+    if (VBytes == 0 || EBytes == 0 || (VBytes % EBytes) != 0) {
+      Diags.error(Args[1]->getBeginLoc(),
+                  "vector size does not align cleanly with container element type " +
+                      quoted(Elem),
+                  {Args[1]->getRange()});
+      return errorType();
+    }
+    if (!Off->isIntegerLike()) {
+      Diags.error(Args[2]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' offset must be an integer, not " +
+                      quoted(Off),
+                  {Args[2]->getRange()});
       return errorType();
     }
     return T;
@@ -1055,7 +1165,8 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
       }
       return Ctx.getIntegerType();
     }
-    if (T->isShortString() || T->isArrayOfConst() || T->isOpenArray())
+    if (T->isShortString() || T->isArrayOfConst() || T->isOpenArray() ||
+        T->isSpan())
       return Ctx.getIntegerType();
     if (auto *A = llvm::dyn_cast<ArrayType>(T))
       return A->getIndexType();
@@ -1225,8 +1336,91 @@ void Checker::checkMemoryProc(ProcCallStmt *S, BuiltinKind K){
 }
 
 
-/// VectorStore(address, vector)
+/// VectorStore(address, vector) | VectorStore(container, offset, vector)
 void Checker::checkVectorStore(ProcCallStmt *S){
+  const Identifier &Callee = S->getCallee();
+  auto Args = S->getArgs();
+  if (Args.size() != 2 && Args.size() != 3) {
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' expects 2 or 3 arguments",
+                {S->getRange()});
+    for (Expr *A : Args)
+      check(A);
+    return;
+  }
+  Type *C = check(Args[0]);
+  if (Args.size() == 2) {
+    Type *V = check(Args[1]);
+    if (C->isError() || V->isError())
+      return;
+    if (!C->isPointer())
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects an address, not " +
+                      quoted(C),
+                  {Args[0]->getRange()});
+    if (!V->isVector())
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a vector, not " + quoted(V),
+                  {Args[1]->getRange()});
+    return;
+  }
+  Type *Off = check(Args[1]);
+  Type *V = check(Args[2]);
+  if (C->isError() || Off->isError() || V->isError())
+    return;
+  auto *VT = llvm::dyn_cast<VectorType>(V);
+  if (!VT) {
+    Diags.error(Args[2]->getBeginLoc(),
+                "'" + Callee.Spelling + "' expects a vector, not " + quoted(V),
+                {Args[2]->getRange()});
+    return;
+  }
+  bool W = false;
+  const char *Err = nullptr;
+  Type *Elem = vectorContainerElem(C, Ctx, /*NeedWrite=*/true, W, Err);
+  if (!Elem || !W || Err) {
+    Diags.error(Args[0]->getBeginLoc(),
+                "'" + Callee.Spelling + "' expects " +
+                    llvm::StringRef(Err ? Err : "a writable span, array, or string") +
+                    ", not " + quoted(C),
+                {Args[0]->getRange()});
+    return;
+  }
+  if (C->isAnsiString()) {
+    if (!isVariableReference(Args[0]))
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' requires a string variable",
+                  {Args[0]->getRange()});
+    else
+      checkModifiable(Args[0]);
+  } else if (!C->isSpan()) {
+    if (VarDecl *CV = constParamRoot(Args[0])) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "cannot write to read-only '" + CV->getName().Spelling + "'",
+                  {Args[0]->getRange()});
+      noteDeclaredHere(CV);
+    } else if (C->isArray() && !isVariableReference(Args[0])) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' requires a variable array",
+                  {Args[0]->getRange()});
+    }
+  }
+  unsigned VBytes = static_cast<unsigned>(VT->getCount()) *
+                    vectorScalarBytes(VT->getElementType());
+  unsigned EBytes = vectorScalarBytes(Elem);
+  if (VBytes == 0 || EBytes == 0 || (VBytes % EBytes) != 0)
+    Diags.error(Args[0]->getBeginLoc(),
+                "vector size does not align cleanly with container element type " +
+                    quoted(Elem),
+                {Args[0]->getRange()});
+  if (!Off->isIntegerLike())
+    Diags.error(Args[1]->getBeginLoc(),
+                "'" + Callee.Spelling + "' offset must be an integer, not " +
+                    quoted(Off),
+                {Args[1]->getRange()});
+}
+
+void Checker::checkSpanProc(ProcCallStmt *S, BuiltinKind K){
   const Identifier &Callee = S->getCallee();
   auto Args = S->getArgs();
   if (Args.size() != 2) {
@@ -1236,18 +1430,61 @@ void Checker::checkVectorStore(ProcCallStmt *S){
       check(A);
     return;
   }
-  Type *P = check(Args[0]);
-  Type *V = check(Args[1]);
-  if (P->isError() || V->isError())
+  Type *T0 = check(Args[0]), *T1 = check(Args[1]);
+  if (T0->isError() || T1->isError())
     return;
-  if (!P->isPointer())
-    Diags.error(Args[0]->getBeginLoc(),
-                "'" + Callee.Spelling + "' expects an address, not " +
-                    quoted(P),
-                {Args[0]->getRange()});
-  if (!V->isVector())
+  if (K == BuiltinKind::SpanFill) {
+    bool W = false;
+    const char *Err = nullptr;
+    Type *Elem = vectorContainerElem(T0, Ctx, /*NeedWrite=*/true, W, Err);
+    if (!Elem || !W || Err || T0->isAnsiString()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'spanfill' expects a writable span or byte/char array, not " +
+                      quoted(T0),
+                  {Args[0]->getRange()});
+      return;
+    }
+    if (!T0->isSpan())
+      checkSpanWritable(Ctx.getSpanType(Elem, false), Args[0],
+                        Args[0]->getBeginLoc());
+    if (vectorScalarBytes(Elem) != 1)
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'spanfill' only supports 1-byte elements, not " +
+                      quoted(Elem),
+                  {Args[0]->getRange()});
+    if (!T1->isOrdinal())
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'spanfill' expects an ordinal fill value, not " + quoted(T1),
+                  {Args[1]->getRange()});
+    return;
+  }
+  // SpanCopy(src, dst)
+  bool W = false;
+  const char *Err = nullptr;
+  Type *DstElem = vectorContainerElem(T1, Ctx, /*NeedWrite=*/true, W, Err);
+  if (!DstElem || !W || Err || T1->isAnsiString()) {
     Diags.error(Args[1]->getBeginLoc(),
-                "'" + Callee.Spelling + "' expects a vector, not " + quoted(V),
+                "'spancopy' destination must be a writable span or array, not " +
+                    quoted(T1),
                 {Args[1]->getRange()});
+    return;
+  }
+  if (!T1->isSpan())
+    checkSpanWritable(Ctx.getSpanType(DstElem, false), Args[1],
+                      Args[1]->getBeginLoc());
+  Type *RoTarget = Ctx.getSpanType(DstElem, true);
+  bool ByteCharOk = false;
+  if (DstElem->getBase()->isChar())
+    ByteCharOk = isAssignable(Ctx.getSpanType(Ctx.getByteType(), true), T0);
+  else if (DstElem->getBase() == Ctx.getByteType())
+    ByteCharOk = isAssignable(Ctx.getSpanType(Ctx.getCharType(), true), T0) ||
+                 isCharSpanLiteral(Ctx.getSpanType(Ctx.getCharType(), true), Args[0]);
+  if (!isAssignable(RoTarget, T0) && !isCharSpanLiteral(RoTarget, Args[0]) &&
+      !ByteCharOk)
+    Diags.error(Args[0]->getBeginLoc(),
+                "'spancopy' source of type " + quoted(T0) +
+                    " is not compatible with destination element type " +
+                    quoted(DstElem),
+                {Args[0]->getRange()});
 }
 

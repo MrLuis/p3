@@ -1154,6 +1154,11 @@ begin
     emitDynAssign(false, irZero(irPtrT), target, dV, value, tailMove);
     exit;
   end;
+  if tt^.kind = tySpan then
+  begin
+    storeValue(emitAddress(target), emitSpanValue(value, not tt^.spanReadOnly), tt);
+    exit;
+  end;
   if isStructured(tt) then
   begin
     if emitResultInPlace(target, value, tt) then
@@ -1434,6 +1439,126 @@ begin
   irSetInsertPoint(doneB);
 end;
 
+procedure emitVectorStoreStmt(s: PNode);
+var
+  arg0, arg1, arg2: PNode;
+  sPtr, sLen, offV, relV, needV, bad, p, v: TV;
+  elemT: PType;
+  elMemT: PIRType;
+  elemSz, vecSz, baseIdx, needElems: int64;
+begin
+  if s^.args.count = 3 then
+  begin
+    arg0 := PNode(listGet(s^.args, 0));
+    arg1 := PNode(listGet(s^.args, 1));
+    arg2 := PNode(listGet(s^.args, 2));
+    emitSpanContainerParts(arg0, true, sPtr, sLen);
+    offV := toI64(visitExpr(arg1), arg1^.typ);
+    baseIdx := spanBaseIndex(arg0^.typ);
+    if baseIdx = 0 then
+      relV := offV
+    else
+      relV := irBin('sub', offV, i64c(baseIdx), '');
+    v := visitExpr(arg2);
+    elemT := spanContainerElem(arg0^.typ);
+    vecSz := sizeOf_(arg2^.typ);
+    if elemT <> nil then
+      elemSz := sizeOf_(elemT)
+    else
+      elemSz := 1;
+    if elemSz > 0 then
+      needElems := vecSz div elemSz
+    else
+      needElems := 0;
+    if rangeChecks(arg1^.b) then
+    begin
+      p := irICmp('slt', relV, i64c(0), '');
+      needV := irBin('add', relV, i64c(needElems), '');
+      bad := irBin('or', p, irICmp('sgt', needV, sLen, ''), '');
+      emitRuntimeCheck(bad, 'vector store out of bounds', arg1^.b);
+    end;
+    if elemT <> nil then
+      elMemT := memType(elemT)
+    else
+      elMemT := irI8;
+    irStoreAlign(v, irGEP1(elMemT, sPtr, relV, false, 'vsptr'), 1);
+    exit;
+  end;
+  p := visitExpr(PNode(listGet(s^.args, 0)));
+  irStoreAlign(visitExpr(PNode(listGet(s^.args, 1))), p, 1);
+end;
+
+procedure emitSpanFillStmt(s: PNode);
+var
+  a0, a1: PNode;
+  dp, dl, v: TV;
+  fillB, doneB: PIRBlock;
+begin
+  a0 := PNode(listGet(s^.args, 0));
+  a1 := PNode(listGet(s^.args, 1));
+  emitSpanContainerParts(a0, false, dp, dl);
+  v := irCast('trunc', toI64(visitExpr(a1), a1^.typ), irI8, '');
+  fillB := irNewBlock('spanfill.go');
+  doneB := irNewBlock('spanfill.done');
+  irCondBr(irICmp('sgt', dl, i64c(0), ''), fillB, doneB, false);
+  irSetInsertPoint(fillB);
+  emitMemSet(dp, v, dl, 1);
+  irBr(doneB);
+  irSetInsertPoint(doneB);
+end;
+
+procedure emitSpanCopyStmt(s: PNode);
+var
+  a0, a1: PNode;
+  sp, sl, dp, dl, copyN, bytesV, idx, next, srcSlot, dstSlot: TV;
+  elemT: PType;
+  elemSz: int64;
+  pre, loopB, doneB: PIRBlock;
+  phi: PIRInst;
+begin
+  a0 := PNode(listGet(s^.args, 0));
+  a1 := PNode(listGet(s^.args, 1));
+  emitSpanContainerParts(a0, false, sp, sl);
+  emitSpanContainerParts(a1, false, dp, dl);
+  if rangeChecks(s^.b) then
+    emitRuntimeCheck(irICmp('sgt', sl, dl, ''), 'span copy destination too small', s^.b);
+  if rangeChecks(s^.b) then
+    copyN := sl
+  else
+    copyN := irSelect(irICmp('slt', sl, dl, ''), sl, dl, '');
+  elemT := spanContainerElem(a1^.typ);
+  if (elemT = nil) or not isManaged(elemT) then
+  begin
+    if elemT <> nil then
+      elemSz := sizeOf_(elemT)
+    else
+      elemSz := 1;
+    bytesV := irBin('mul', copyN, i64c(elemSz), '');
+    loopB := irNewBlock('spancopy.go');
+    doneB := irNewBlock('spancopy.done');
+    irCondBr(irICmp('sgt', copyN, i64c(0), ''), loopB, doneB, false);
+    irSetInsertPoint(loopB);
+    emitMemMove(dp, sp, bytesV);
+    irBr(doneB);
+    irSetInsertPoint(doneB);
+    exit;
+  end;
+  pre := irInsertBlock;
+  loopB := irNewBlock('copy.loop');
+  doneB := irNewBlock('copy.done');
+  irCondBr(irICmp('sgt', copyN, i64c(0), ''), loopB, doneB, false);
+  irSetInsertPoint(loopB);
+  idx := irPhi(irI64, 'i', phi);
+  irAddIncoming(phi, i64c(0), pre);
+  srcSlot := irGEP1(memType(elemT), sp, idx, true, '');
+  dstSlot := irGEP1(memType(elemT), dp, idx, true, '');
+  copyValue(dstSlot, srcSlot, elemT);
+  next := irBin('add', idx, i64c(1), '');
+  irAddIncoming(phi, next, irInsertBlock);
+  irCondBr(irICmp('eq', next, copyN, ''), doneB, loopB, false);
+  irSetInsertPoint(doneB);
+end;
+
 procedure visitProcCall(s: PNode);
 var
   d: PDecl;
@@ -1692,11 +1817,9 @@ begin
           emitMemMove(dst, src, cnt);
         end;
       end;
-    bkVectorStore: { at any address (alignment 1) }
-      begin
-        p := visitExpr(PNode(listGet(s^.args, 0)));
-        irStoreAlign(visitExpr(PNode(listGet(s^.args, 1))), p, 1);
-      end;
+    bkVectorStore: emitVectorStoreStmt(s);
+    bkSpanCopy: emitSpanCopyStmt(s);
+    bkSpanFill: emitSpanFillStmt(s);
     bkHalt:
       begin
         if s^.args.count = 0 then
@@ -2252,7 +2375,7 @@ var
   phi: PIRInst;
   oldKnown: boolean;
   oldLo, oldHi, hExtra, boundOldLo, boundOldHi, bc, safeCheckLo, minVal, newLo, newHi: int64;
-  written, writtenReal, allW, usedW, accs, hoists, hoistDatas, directW, dummy: TPtrList;
+  written, writtenReal, allW, usedW, accs, hoists, hoistDatas, hoistCounts, directW, dummy: TPtrList;
   finE: PNode;
   acc: PAccumulator;
   he: PHoistEntry;
@@ -2392,13 +2515,26 @@ begin
   begin
     wantChecks := rangeChecks(s^.forInit^.b);
     listInit(hoistDatas);
+    listInit(hoistCounts);
     for k := 0 to hoists.count - 1 do
     begin
       he := PHoistEntry(listGet(hoists, k));
       if he^.v^.varType^.kind = tyOpenArray then
-        listAdd(hoistDatas, irBox(emitAddress(he^.base)))
+      begin
+        listAdd(hoistDatas, irBox(emitAddress(he^.base)));
+        listAdd(hoistCounts, nil);
+      end
+      else if he^.v^.varType^.kind = tySpan then
+      begin
+        hd := visitExpr(he^.base);
+        listAdd(hoistDatas, irBox(irExtract(hd, 0, irPtrT, 'hoist.ptr')));
+        listAdd(hoistCounts, irBox(irExtract(hd, 1, irI64, 'hoist.len')));
+      end
       else
+      begin
         listAdd(hoistDatas, irBox(visitExpr(he^.base)));
+        listAdd(hoistCounts, nil);
+      end;
     end;
     if wantChecks then
     begin
@@ -2424,6 +2560,8 @@ begin
         end;
         if he^.v^.varType^.kind = tyOpenArray then
           cnt := openCount(openDescriptor(he^.base))
+        else if he^.v^.varType^.kind = tySpan then
+          cnt := PTVBox(listGet(hoistCounts, k))^
         else
           cnt := call1(classRuntime('__pas_dyn_length', 'i64', 'ptr'), hd, '');
         if down then
@@ -2453,6 +2591,7 @@ begin
       listAdd(checkedBases, cb);
     end;
     listFree(hoistDatas);
+    listFree(hoistCounts);
   end;
   if splitExcl then
   begin
@@ -3059,6 +3198,13 @@ begin
         desc := openDescriptor(c);
         data := irLoad(irPtrT, desc, 'data');
         hi := irBin('sub', openCount(desc), i64c(1), 'in.hi');
+        forInIndexed(s, i64c(0), hi, memType(elem), data, true);
+      end;
+    fikSpan:
+      begin
+        tmp := visitExpr(c);
+        data := irExtract(tmp, 0, irPtrT, 'span.data');
+        hi := irBin('sub', irExtract(tmp, 1, irI64, 'span.len'), i64c(1), 'in.hi');
         forInIndexed(s, i64c(0), hi, memType(elem), data, true);
       end;
     fikDynArray, fikAnsiString:
@@ -5159,7 +5305,8 @@ begin
   aliasWriteUnsafeBuiltin := not (bk in [bkLength, bkCopy, bkPos, bkConcat,
     bkOrd, bkChr, bkHigh, bkLow, bkSizeOf, bkAssigned, bkSucc, bkPred, bkAbs,
     bkSqr, bkOdd, bkUpCase, bkInc, bkDec, bkSetLength, bkWrite, bkWriteln,
-    bkBreak, bkContinue, bkExit, bkHalt]);
+    bkBreak, bkContinue, bkExit, bkHalt,
+    bkDoubleToBits, bkBitsToDouble, bkPointerAddress, bkSpanToString]);
 end;
 
 function hasExternalAliasWritesExpr(e: PNode; var ansiWritten, dynAlias: TPtrList): boolean; forward;
@@ -5886,7 +6033,7 @@ begin
   end;
   if bd^.builtin = bkHigh then
   begin
-    if (arg^.typ <> nil) and (arg^.typ^.kind in [tyDynArray, tyAnsiString]) and
+    if (arg^.typ <> nil) and (arg^.typ^.kind in [tyDynArray, tyAnsiString, tySpan]) and
        matchDynKey(arg, base, baseIdx) then
     begin
       extraSlack := 1;
@@ -6662,7 +6809,7 @@ begin
       exit;
     end;
     if (bd^.builtin = bkLength) and (arg0^.typ <> nil) and
-       (arg0^.typ^.kind = tyAnsiString) then
+       (arg0^.typ^.kind in [tyAnsiString, tySpan]) then
     begin
       outLo := 0;
       outHi := $7FFFFFFF;
@@ -6913,7 +7060,7 @@ begin
      (v^.absRoot <> nil) then
     exit;
   t := v^.varType;
-  if not (t^.kind in [tyDynArray, tyOpenArray]) then
+  if not (t^.kind in [tyDynArray, tyOpenArray, tySpan]) then
     exit;
   if v^.owner <> curRoutine then
   begin
@@ -8103,7 +8250,9 @@ begin
           exit(false);
         if not (d^.builtin in [bkLength, bkCopy, bkPos, bkConcat, bkOrd, bkChr,
                                bkHigh, bkLow, bkSizeOf, bkAssigned, bkSucc,
-                               bkPred, bkAbs, bkSqr, bkOdd]) then
+                               bkPred, bkAbs, bkSqr, bkOdd,
+                               bkDoubleToBits, bkBitsToDouble,
+                               bkPointerAddress, bkSpanToString]) then
           exit(false);
         for i := 0 to e^.args.count - 1 do
           if not borrowSafeExpr(PNode(listGet(e^.args, i))) then
@@ -8490,7 +8639,8 @@ var
   begin
     isReadOnlyQueryBuiltin := bk in [bkLength, bkCopy, bkPos, bkConcat, bkOrd,
       bkChr, bkHigh, bkLow, bkSizeOf, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr,
-      bkOdd, bkUpCase];
+      bkOdd, bkUpCase, bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
+      bkSpanToString];
   end;
 
   procedure collectWrittenExpr(e: PNode);
@@ -9777,6 +9927,11 @@ begin
   listAdd(fields, irPtrT);
   listAdd(fields, irPtrT);
   routinePairT := irStructLit(fields);
+  listFree(fields);
+  listInit(fields);
+  listAdd(fields, irPtrT);
+  listAdd(fields, irI64);
+  spanPairT := irStructLit(fields);
   listFree(fields);
   { generous for every supported libc (glibc: 200-312 bytes, macOS: 192) }
   jmpBufT := irArray(64, irI64);

@@ -301,6 +301,10 @@ void Checker::visitVarDeclStmt(VarDeclStmt *S){
   for (VarDecl *V : S->getVars()) {
     V->setType(T);
     V->setOwner(CurRoutine);
+    if (!CurRoutine && containsSpan(T))
+      Diags.error(V->getLocation(),
+                  "a global variable cannot contain a span",
+                  {V->getName().getRange()});
     checkOwnedDecl(V);
     declare(V);
     if (InlineVars)
@@ -606,6 +610,9 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
       return checkMemoryProc(S, BD->getBuiltinKind());
     case BuiltinKind::VectorStore:
       return checkVectorStore(S);
+    case BuiltinKind::SpanCopy:
+    case BuiltinKind::SpanFill:
+      return checkSpanProc(S, BD->getBuiltinKind());
     default: llvm_unreachable("not a builtin procedure");
     }
   }
@@ -978,12 +985,15 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
   }
   checkWideToChar(TargetTy, S->getValue());
   if (!isAssignable(TargetTy, ValueTy) &&
+      !isCharSpanLiteral(TargetTy, S->getValue()) &&
       !convertImplicitly(S->getValue(), TargetTy))
     Diags.error(S->getAssignLoc(),
                 "assigning to " + quoted(TargetTy) +
                     " from incompatible type " + quoted(ValueTy),
                 {Target->getRange(), S->getValue()->getRange()});
-  else if (anyNullSafety()) {
+  else {
+    checkSpanWritable(TargetTy, S->getValue(), S->getAssignLoc());
+    if (anyNullSafety()) {
     Decl *TD = nullDeclOf(Target);
     if (auto *R = llvm::dyn_cast_or_null<RoutineDecl>(TD)) // F := v
       TD = R->getResultVar();
@@ -992,6 +1002,7 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
       nullAssign(nullptr, TD, S->getValue());
     else
       nullAssign(Target, TD, S->getValue());
+    }
   }
 }
 
@@ -1372,6 +1383,9 @@ void Checker::visitForInStmt(ForInStmt *S){
     Kind = ForInStmt::DynArray;
     Elem = DA->getElementType();
     markUsesManaged(); // the array is held during the loop
+  } else if (auto *SP = llvm::dyn_cast<SpanType>(CT)) {
+    Kind = ForInStmt::Span;
+    Elem = SP->getElementType();
   } else if (CT->isAnsiString()) {
     Kind = ForInStmt::AnsiString;
     Elem = Ctx.getCharType();

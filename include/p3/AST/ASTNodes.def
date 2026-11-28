@@ -27,6 +27,7 @@ EXPR(Binary)          // a + b, a div b, a < b, a and b, ...
 EXPR(Call)            // abs(x), f(1, 2)
 EXPR(Formatted)       // e:width[:precision] in write/writeln
 EXPR(Index)           // a[i]                                  (M8)
+EXPR(Slice)           // a[lo..hi], a[lo..], a[..hi], a[..]    (Stage E)
 EXPR(Field)           // r.f                                   (M8)
 EXPR(Nil)             // nil                                   (M9)
 EXPR(Deref)           // p^                                    (M9)

@@ -84,7 +84,13 @@ type
     bkCountLeadingZeros,
     bkVectorMask,
     bkVectorLoad,
-    bkVectorStore);
+    bkVectorStore,
+    bkDoubleToBits,
+    bkBitsToDouble,
+    bkPointerAddress,
+    bkSpanToString,
+    bkSpanCopy,
+    bkSpanFill);
 
 const
   builtinNames: array[TBuiltinKind] of string[20] = (
@@ -169,7 +175,13 @@ const
     'countleadingzeros',
     'vectormask',
     'vectorload',
-    'vectorstore');
+    'vectorstore',
+    'doubletobits',
+    'bitstodouble',
+    'pointeraddress',
+    'spantostring',
+    'spancopy',
+    'spanfill');
   builtinIsProcedure: array[TBuiltinKind] of boolean = (
     true,
     true,
@@ -252,4 +264,10 @@ const
     false,
     false,
     false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
     true);

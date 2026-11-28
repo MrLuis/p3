@@ -63,7 +63,7 @@ type
   TNodeKind = (
     { expressions }
     nkIntegerLit, nkRealLit, nkStringLit, nkNameRef, nkParen, nkUnary,
-    nkBinary, nkCall, nkFormatted, nkIndex, nkField, nkNil, nkDeref,
+    nkBinary, nkCall, nkFormatted, nkIndex, nkSlice, nkField, nkNil, nkDeref,
     nkSetCtor, nkAddrOf, nkAggregate, nkIndirectCall, nkInherited, nkMove,
     nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkAwait, nkSpawn,
     nkSafeNav, nkCoalesce,
@@ -95,7 +95,9 @@ type
                tyTask, tyToken, tyIterator,
                { vector[N] of T (p3's own, like async: not reserved): an
                  LLVM vector, whose elements are T's 1..N components }
-               tyVector);
+               tyVector,
+               { TSpan<T> / TReadOnlySpan<T>: non-owning slice (ptr, count) }
+               tySpan);
 
   TType = record
     kind: TTypeKind;
@@ -135,6 +137,7 @@ type
       tyDynArray: (dynElement: PType);
       tyTask: (taskResult: PType); { nil: async (no value) }
       tyVector: (vecElement: PType; vecCount: int64);
+      tySpan: (spanElement: PType; spanReadOnly: boolean);
       tyIterator: (iterElement: PType);
       { a class (objfpc): its parent (nil only for TObject), own members in
         source order, all fields (the ancestors' first), the virtual methods
@@ -292,6 +295,7 @@ type
                          { obj.specialize M<T>: the type arguments of a
                            generic method (objfpc) }
                          fieldTypeArgs: TPtrList);
+      nkSlice: (sliceBase, sliceLo, sliceHi: PNode);
       { inherited [inhName] (objfpc): the method called and the method
         calling it (Sema); a bare inherited passes the calling method's
         parameters (inhArgs, Sema) }
@@ -824,6 +828,7 @@ const
   fikOrdinals = 8;
   fikEnumerator = 9;
   fikIterator = 10;
+  fikSpan = 11;
 
   hintDeprecated = 1;
   hintExperimental = 2;

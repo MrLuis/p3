@@ -248,7 +248,7 @@ var
   mainJmpBuf: TV;
   hasMainJmpBuf: boolean;
   cgTriple: string; { the target (the C library's errno accessor) }
-  routinePairT, jmpBufT: PIRType;
+  routinePairT, spanPairT, jmpBufT: PIRType;
   separate: boolean;         { units compiled separately (S11) }
   { classes (objfpc): instance layouts (for offsets and sizes only) and
     VMTs by type id; the classes whose VMTs are defined in this module, in
@@ -280,6 +280,10 @@ var
 
 function isSliceExpr(e: PNode): boolean; forward;
 procedure emitSliceExpr(e: PNode; var outPtr, outLen: TV); forward;
+function spanBaseIndex(t: PType): int64; forward;
+function spanContainerElem(t: PType): PType; forward;
+procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV); forward;
+function emitSpanValue(e: PNode; writable: boolean): TV; forward;
 function routineWritesOnlyLocals(r: PDecl): boolean; forward;
 function isSliceSafeParam(r, p: PDecl): boolean; forward;
 function getOrCreateSliceSpec(r: PDecl; mask: longint): PIRFunc; forward;
@@ -1101,6 +1105,7 @@ begin
     tySet: lowerType := irInt(setStorageBits(t));
     tyShortString: lowerType := irArray(t^.maxLength + 1, irI8);
     tyAnsiString, tyArrayOfConst, tyOpenArray, tyDynArray: lowerType := irPtrT;
+    tySpan: lowerType := spanPairT;
     tyRoutine: lowerType := routinePairT;
     tyClass: lowerType := irPtrT; { a reference to the object }
     tyClassRef: lowerType := irPtrT; { a reference to the class's VMT }
@@ -3353,6 +3358,8 @@ begin
             exit(i32c(baseD^.cgDynLen));
           exit(irCast('trunc', dynLength(visitExpr(a0)), irI32, ''));
         end;
+        if t^.kind = tySpan then
+          exit(irCast('trunc', irExtract(visitExpr(a0), 1, irI64, 'span.len'), irI32, ''));
         if t^.kind = tyArrayOfConst then
           exit(irCast('trunc', irLoad(irI64, visitExpr(a0), ''), irI32, ''));
         if t^.kind = tyAnsiString then
@@ -3928,7 +3935,7 @@ var
   baseAlign: int64;
   elemAddr: TV;
   d: PDecl;
-  base, idx, x, bad, offset, tmp: TV;
+  base, idx, x, bad, offset, tmp, spanV, cnt: TV;
   bt, idxTy: PType;
   bd: TOrdinalBounds;
   w: PWithContext;
@@ -4061,6 +4068,32 @@ begin
           elemAddr := irGEP1(memType(bt^.openElement), base, x, true, '',
                              indexFlags(e^.index, 0));
           if alignOf(bt^.openElement) > 16 then
+            setAddrAlign(elemAddr, 16);
+          exit(elemAddr);
+        end;
+        if bt^.kind = tySpan then
+        begin
+          if checkedScopeOf(e^.base, base) then
+          begin
+            x := toI64(visitExpr(e^.index), idxTy);
+            elemAddr := irGEP1(memType(bt^.spanElement), base, x, true, '',
+                               indexFlags(e^.index, 0));
+            if alignOf(bt^.spanElement) > 16 then
+              setAddrAlign(elemAddr, 16);
+            exit(elemAddr);
+          end;
+          spanV := visitExpr(e^.base);
+          base := irExtract(spanV, 0, irPtrT, 's.ptr');
+          cnt := irExtract(spanV, 1, irI64, 's.len');
+          x := toI64(visitExpr(e^.index), idxTy);
+          if rangeChecks(e^.index^.b) then
+          begin
+            bad := irICmp('uge', x, cnt, '');
+            emitRuntimeCheck(bad, 'array index out of bounds', e^.index^.b);
+          end;
+          elemAddr := irGEP1(memType(bt^.spanElement), base, x, true, '',
+                             indexFlags(e^.index, 0));
+          if alignOf(bt^.spanElement) > 16 then
             setAddrAlign(elemAddr, 16);
           exit(elemAddr);
         end;
@@ -5047,6 +5080,8 @@ begin
         begin
           if pt^.kind = tyAnsiString then
             v := emitAnsi(arg)
+          else if pt^.kind = tySpan then
+            v := emitSpanValue(arg, not pt^.spanReadOnly)
           else
             v := convertForAssign(visitExpr(arg), arg^.typ, pt, arg^.b);
         end;
@@ -5088,6 +5123,8 @@ begin
       irArgsAdd(buf, emitPStr(arg))
     else if (p^.varKind = vkVarParam) or isStructured(pt) then
       irArgsAdd(buf, emitAddress(arg))
+    else if pt^.kind = tySpan then
+      irArgsAdd(buf, emitSpanValue(arg, not pt^.spanReadOnly))
     else if pt^.kind = tyAnsiString then
       irArgsAdd(buf, emitAnsi(arg))
     else
@@ -6886,16 +6923,19 @@ function emitBuiltinCall(e: PNode; k: TBuiltinKind): TV;
 var
   opName: string;
   pairFields: TPtrList;
-  argE: PNode;
+  argE, argE2: PNode;
   baseD, baseIdxD: PDecl;
-  at, t: PType;
-  arg, tmp, p, x, r2, one, bad, addrV: TV;
-  v: int64;
+  at, t, elemT: PType;
+  arg, tmp, p, x, r2, one, bad, addrV, sPtr, sLen, offV, byteOffV,
+    nonEmpty, strVal: TV;
+  v, elemSz, vecSz: int64;
   bd: TOrdinalBounds;
   loc: TLoc;
-  isSucc: boolean;
+  isSucc, noHold: boolean;
   r: PIRType;
   f: PIRFunc;
+  emptyBB, copyBB, doneBB: PIRBlock;
+  phi: PIRInst;
 begin
   case k of
     bkWait:
@@ -6923,9 +6963,42 @@ begin
           x := irCast('zext', x, irI64, 'mask');
         exit(x);
       end;
-    bkVectorLoad: { from any address (alignment 1) }
+    bkVectorLoad: { from any address (alignment 1), or container+offset }
       begin
         argE := PNode(listGet(e^.args, 1));
+        if e^.args.count = 3 then
+        begin
+          argE2 := PNode(listGet(e^.args, 2));
+          emitSpanContainerParts(argE, false, sPtr, sLen);
+          offV := toI64(visitExpr(argE2), argE2^.typ);
+          v := spanBaseIndex(argE^.typ);
+          if v = 0 then
+            byteOffV := offV
+          else
+            byteOffV := irBin('sub', offV, i64c(v), '');
+          elemT := spanContainerElem(argE^.typ);
+          vecSz := sizeOf_(e^.typ);
+          if elemT <> nil then
+            elemSz := sizeOf_(elemT)
+          else
+            elemSz := 1;
+          if elemSz > 0 then
+            v := vecSz div elemSz
+          else
+            v := 0;
+          if rangeChecks(argE2^.b) then
+          begin
+            p := irICmp('slt', byteOffV, i64c(0), '');
+            tmp := irICmp('sgt', irBin('add', byteOffV, i64c(v), ''), sLen, '');
+            bad := irBin('or', p, tmp, '');
+            emitRuntimeCheck(bad, 'vector load out of bounds', argE2^.b);
+          end;
+          if elemT <> nil then
+            r := memType(elemT)
+          else
+            r := irI8;
+          exit(irLoadAlign(memType(e^.typ), irGEP1(r, sPtr, byteOffV, false, 'vptr'), 1, 'vload'));
+        end;
         exit(irLoadAlign(memType(e^.typ), visitExpr(argE), 1, 'vload'));
       end;
     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros:
@@ -7008,6 +7081,13 @@ begin
           exit(irBin('sub', irCast('trunc', dynLength(visitExpr(PNode(listGet(e^.args, 0)))),
                                    irI32, ''), i32c(1), ''));
         end;
+        if t^.kind = tySpan then
+        begin
+          if k = bkLow then
+            exit(i32c(0));
+          exit(irBin('sub', irCast('trunc', irExtract(visitExpr(PNode(listGet(e^.args, 0))), 1, irI64, ''),
+                                   irI32, ''), i32c(1), ''));
+        end;
         if t^.kind = tyOpenArray then
         begin
           if k = bkLow then
@@ -7070,6 +7150,27 @@ begin
       end;
     bkLength, bkCopy, bkPos, bkConcat, bkUpCase:
       exit(emitStringFunction(e, k));
+    bkSpanToString:
+      begin
+        noHold := noHoldAnsiResult;
+        noHoldAnsiResult := false;
+        emitSpanContainerParts(PNode(listGet(e^.args, 0)), false, sPtr, sLen);
+        nonEmpty := irICmp('sgt', sLen, i64c(0), '');
+        emptyBB := irInsertBlock;
+        copyBB := irNewBlock('spstr.copy');
+        doneBB := irNewBlock('spstr.done');
+        irCondBr(nonEmpty, copyBB, doneBB, false);
+        irSetInsertPoint(copyBB);
+        strVal := call2(classRuntime('__pas_astr_from_chars', 'ptr', 'ptr,i64'),
+                        sPtr, sLen, '');
+        copyBB := irInsertBlock;
+        irBr(doneBB);
+        irSetInsertPoint(doneBB);
+        tmp := irPhi(irPtrT, 'spstr', phi);
+        irAddIncoming(phi, irNull, emptyBB);
+        irAddIncoming(phi, strVal, copyBB);
+        exit(takeOrHoldAnsi(tmp, noHold));
+      end;
     bkEof, bkEoln:
       exit(emitFileQuery(k, PNode(listGet(e^.args, 0))));
     bkFilePos:
@@ -7191,6 +7292,16 @@ begin
       end;
     bkTrunc, bkRound:
       exit(emitRoundTrunc(e, arg, at, k = bkRound));
+    bkDoubleToBits:
+      begin
+        if at^.kind <> tyReal then
+          arg := toDouble(arg, at);
+        exit(irCast('bitcast', arg, irI64, 'bits'));
+      end;
+    bkBitsToDouble:
+      exit(irCast('bitcast', toI64(arg, at), irDoubleT, 'dbl'));
+    bkPointerAddress:
+      exit(irCast('ptrtoint', arg, irI64, 'addr'));
   else
     emitBuiltinCall := arg;
   end;
@@ -7934,6 +8045,11 @@ begin
     storeValue(addr, emitAnsi(value), t);
     exit;
   end;
+  if t^.kind = tySpan then
+  begin
+    storeValue(addr, emitSpanValue(value, not t^.spanReadOnly), t);
+    exit;
+  end;
   if isStructured(t) then
   begin
     copyValue(addr, emitAddress(value), t);
@@ -8437,6 +8553,159 @@ begin
   visitCoalesce := visitExpr(e^.coResRef);
 end;
 
+function emitSliceExprNode(e: PNode): TV;
+var
+  basePtr, baseLen, low64, hiMax, lo, hi, badLo, badHi, nonEmpty, rawCount,
+    count, offV, offsetPtr, dataPtr, pair: TV;
+  bt, elemT: PType;
+  elMemT: PIRType;
+begin
+  bt := e^.sliceBase^.typ;
+  emitSpanContainerParts(e^.sliceBase, not e^.typ^.spanReadOnly, basePtr, baseLen);
+  elemT := spanContainerElem(bt);
+  if elemT <> nil then
+    elMemT := memType(elemT)
+  else
+    elMemT := irI8;
+  low64 := i64c(spanBaseIndex(bt));
+  hiMax := irBin('add', low64, irBin('sub', baseLen, i64c(1), ''), '');
+  if e^.sliceLo <> nil then
+    lo := toI64(visitExpr(e^.sliceLo), e^.sliceLo^.typ)
+  else
+    lo := low64;
+  if e^.sliceHi <> nil then
+    hi := toI64(visitExpr(e^.sliceHi), e^.sliceHi^.typ)
+  else
+    hi := hiMax;
+  if rangeChecks(e^.b) then
+  begin
+    badLo := irBin('or', irICmp('slt', lo, low64, ''),
+                   irICmp('sgt', lo, irBin('add', hiMax, i64c(1), ''), ''), '');
+    badHi := irBin('or', irICmp('slt', hi, irBin('sub', lo, i64c(1), ''), ''),
+                   irICmp('sgt', hi, hiMax, ''), '');
+    emitRuntimeCheck(irBin('or', badLo, badHi, ''), 'slice bounds out of range', e^.b);
+  end;
+  nonEmpty := irICmp('sle', lo, hi, '');
+  rawCount := irBin('add', irBin('sub', hi, lo, ''), i64c(1), '');
+  count := irSelect(nonEmpty, rawCount, i64c(0), 'slice.len');
+  offV := irBin('sub', lo, low64, 'slice.off');
+  offsetPtr := irGEP1(elMemT, basePtr, offV, false, 'slice.gep');
+  dataPtr := irSelect(nonEmpty, offsetPtr, irNull, 'slice.ptr');
+  pair := irInsert(irUndef(spanPairT), dataPtr, 0, '');
+  emitSliceExprNode := irInsert(pair, count, 1, '');
+end;
+
+function spanBaseIndex(t: PType): int64;
+var
+  bd: TOrdinalBounds;
+begin
+  spanBaseIndex := 0;
+  if t = nil then
+    exit;
+  case t^.kind of
+    tyAnsiString, tyShortString, tyStringLit: spanBaseIndex := 1;
+    tyArray:
+      begin
+        bd := getOrdinalBounds(t^.indexType);
+        spanBaseIndex := bd.lo;
+      end;
+  end;
+end;
+
+function spanContainerElem(t: PType): PType;
+begin
+  spanContainerElem := nil;
+  if t = nil then
+    exit;
+  case t^.kind of
+    tySpan: spanContainerElem := t^.spanElement;
+    tyDynArray: spanContainerElem := t^.dynElement;
+    tyOpenArray: spanContainerElem := t^.openElement;
+    tyArray: spanContainerElem := t^.elementType;
+    tyAnsiString, tyShortString, tyStringLit: spanContainerElem := tyCharT;
+  else
+    if isCharLike(t) then
+      spanContainerElem := tyCharT;
+  end;
+end;
+
+procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV);
+var
+  v, desc, ps, tmp: TV;
+  t: PType;
+  bd: TOrdinalBounds;
+begin
+  t := e^.typ;
+  case t^.kind of
+    tySpan:
+      begin
+        v := visitExpr(e);
+        outPtr := irExtract(v, 0, irPtrT, 'span.ptr');
+        outLen := irExtract(v, 1, irI64, 'span.len');
+      end;
+    tyDynArray:
+      begin
+        v := visitExpr(e);
+        outPtr := v;
+        outLen := dynLength(v);
+      end;
+    tyOpenArray:
+      begin
+        desc := openDescriptor(e);
+        outPtr := irLoad(irPtrT, desc, 'open.ptr');
+        outLen := openCount(desc);
+      end;
+    tyArray:
+      begin
+        bd := getOrdinalBounds(t^.indexType);
+        outPtr := emitAddress(e);
+        outLen := i64c(bd.hi - bd.lo + 1);
+      end;
+    tyAnsiString:
+      begin
+        if writable then
+          outPtr := call1(classRuntime('__pas_astr_unique', 'ptr', 'ptr'), emitAddress(e), '')
+        else
+          outPtr := emitAnsi(e);
+        outLen := irCast('zext', call1(classRuntime('__pas_astr_length', 'i32', 'ptr'), outPtr, ''),
+                         irI64, '');
+      end;
+    tyShortString:
+      begin
+        ps := emitPStr(e);
+        outPtr := irGEP1(irI8, ps, i64c(1), true, 'pstr.chars');
+        outLen := irCast('zext', irLoad(irI8, ps, 'pstr.len'), irI64, '');
+      end;
+    tyStringLit:
+      begin
+        outPtr := emitAddress(e);
+        outLen := i64c(getStringLength(t));
+      end;
+  else
+    if isCharLike(t) then
+    begin
+      tmp := irCreateTemp(irI8, 'ch');
+      irStore(convertForAssign(visitExpr(e), t, tyCharT, e^.b), tmp);
+      outPtr := tmp;
+      outLen := i64c(1);
+    end
+    else
+    begin
+      outPtr := irNull;
+      outLen := i64c(0);
+    end;
+  end;
+end;
+
+function emitSpanValue(e: PNode; writable: boolean): TV;
+var
+  p, n, pair: TV;
+begin
+  emitSpanContainerParts(e, writable, p, n);
+  pair := irInsert(irUndef(spanPairT), p, 0, '');
+  emitSpanValue := irInsert(pair, n, 1, '');
+end;
+
 function visitExprKind(e: PNode): TV;
 var
   noArgs: TPtrList;
@@ -8514,6 +8783,8 @@ begin
       else
         visitExprKind := loadScalarEx(emitAddress(e), e^.typ, '',
                                       not isAliasedExpr(e, true));
+    nkSlice:
+      visitExprKind := emitSliceExprNode(e);
     nkField:
       if e^.constRef <> nil then { TFoo.C }
         visitExprKind := visitExpr(e^.constRef)

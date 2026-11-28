@@ -89,6 +89,8 @@ llvm::Type *CodeGenModule::lowerType(Type *T){
     return llvm::StructType::get(B.getPtrTy(), B.getPtrTy());
   case Type::TK_Interface: // {object, method table}
     return llvm::StructType::get(B.getPtrTy(), B.getPtrTy());
+  case Type::TK_Span:      // {data, count}
+    return llvm::StructType::get(B.getPtrTy(), B.getInt64Ty());
   case Type::TK_DynArray: // its elements, or null when empty
   case Type::TK_OpenArray: // its {data, count} pair
   case Type::TK_ArrayOfConst: // its header slot
@@ -1280,6 +1282,26 @@ llvm::Value *CodeGenModule::emitAddress(Expr *E){
                          I->getIndex()->getBeginLoc());
       return B.CreateInBoundsGEP(memType(AC->getElementType()), A,
                                  B.CreateAdd(X, B.getInt64(1)));
+    }
+    if (auto *SP = llvm::dyn_cast<SpanType>(I->getBase()->getType())) {
+      Type *Elem = SP->getElementType();
+      const auto *H = checkedScopeOf(I->getBase());
+      llvm::Value *Data = H ? H->second : nullptr;
+      llvm::Value *Len = nullptr;
+      if (!Data) {
+        llvm::Value *S = visitExpr(I->getBase());
+        Data = B.CreateExtractValue(S, 0, "span.ptr");
+        Len = B.CreateExtractValue(S, 1, "span.len");
+      }
+      llvm::Value *X = toI64(visitExpr(I->getIndex()), I->getIndex()->getType());
+      if (rangeChecks(I->getIndex()->getBeginLoc()) && !H)
+        emitRuntimeCheck(B.CreateICmpUGE(X, Len), "span index out of bounds",
+                         I->getIndex()->getBeginLoc());
+      llvm::Value *Addr = B.CreateGEP(memType(Elem), Data, X, "",
+                                      indexFlags(I->getIndex(), 0));
+      if (alignOf(Elem) > 16)
+        AddrAligns[Addr] = 16;
+      return Addr;
     }
     if (auto *PT = llvm::dyn_cast<PointerType>(I->getBase()->getType())) {
       // p[i]: (p + i)^, unchecked as in Free Pascal unless {$pointermath checked}.

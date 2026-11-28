@@ -62,6 +62,7 @@ function stringLiteralType(len: int64): PType;
 function shortStringType(maxLen: longint): PType;
 function ansiStringType: PType;
 function openArrayType(element: PType): PType;
+function spanType(element: PType; readOnly: boolean): PType;
 function dynArrayType(element: PType): PType;
 { async T (result nil: async), one for each; TCancelToken }
 function taskType(result_: PType): PType;
@@ -111,6 +112,7 @@ function isEmptySet(t: PType): boolean;
 function setStorageBits(t: PType): longint;
 function isUntypedPointer(t: PType): boolean;
 function containsFile(t: PType): boolean;
+function containsSpan(t: PType): boolean;
 { Is t, or does it contain, a procedural type? }
 function containsRoutineType(t: PType): boolean;
 { Is t, or does it contain, a COM interface (reference counted)? }
@@ -150,6 +152,7 @@ var
   setTypes, stringLitTypes, shortStringTypes: TIntMap;
   theAnsiString: PType;
   openArrayTypes, dynArrayTypes: TPtrList; { one for each element type }
+  spanTypes: TPtrList; { one for each (element, readOnly) }
   taskTypes: TPtrList; { one for each result type }
   iterTypes: TPtrList; { one for each element type }
   theToken: PType;
@@ -374,6 +377,7 @@ begin
   mapInit(shortStringTypes);
   theAnsiString := newType(tyAnsiString);
   listInit(openArrayTypes);
+  listInit(spanTypes);
   listInit(dynArrayTypes);
   listInit(taskTypes);
   listInit(iterTypes);
@@ -530,6 +534,24 @@ begin
   t^.openElement := element;
   listAdd(openArrayTypes, t);
   openArrayType := t;
+end;
+
+function spanType(element: PType; readOnly: boolean): PType;
+var
+  i: longint;
+  t: PType;
+begin
+  for i := 0 to spanTypes.count - 1 do
+  begin
+    t := PType(listGet(spanTypes, i));
+    if (t^.spanElement = element) and (t^.spanReadOnly = readOnly) then
+      exit(t);
+  end;
+  t := newType(tySpan);
+  t^.spanElement := element;
+  t^.spanReadOnly := readOnly;
+  listAdd(spanTypes, t);
+  spanType := t;
 end;
 
 procedure setDeclName(t: PType; name: PName);
@@ -804,6 +826,48 @@ begin
   else
     containsFile := false;
   end;
+end;
+
+function containsSpan(t: PType): boolean;
+var
+  visited: TPtrList;
+
+  function walk(cur: PType): boolean;
+  var
+    i: longint;
+    f: PDecl;
+  begin
+    walk := false;
+    if cur = nil then
+      exit;
+    for i := 0 to visited.count - 1 do
+      if listGet(visited, i) = pointer(cur) then
+        exit;
+    listAdd(visited, cur);
+    case cur^.kind of
+      tySpan: walk := true;
+      tyPointer: walk := walk(cur^.pointee);
+      tyOpenArray: walk := walk(cur^.openElement);
+      tyDynArray: walk := walk(cur^.dynElement);
+      tyArray: walk := walk(cur^.elementType);
+      tyIterator: walk := walk(cur^.iterElement);
+      tyTask: walk := walk(cur^.taskResult);
+      tyRecord:
+        begin
+          for i := 0 to cur^.allFields.count - 1 do
+          begin
+            f := PDecl(listGet(cur^.allFields, i));
+            if (f^.fieldType <> nil) and walk(f^.fieldType) then
+              exit(true);
+          end;
+        end;
+    end;
+  end;
+
+begin
+  listInit(visited);
+  containsSpan := walk(t);
+  listFree(visited);
 end;
 
 function isMethodPointer(t: PType): boolean;
@@ -1186,6 +1250,15 @@ begin
       begin
         bufAdd(b, 'array of ');
         bufAddTypeName(b, t^.openElement);
+      end;
+    tySpan:
+      begin
+        if t^.spanReadOnly then
+          bufAdd(b, 'TReadOnlySpan<')
+        else
+          bufAdd(b, 'TSpan<');
+        bufAddTypeName(b, t^.spanElement);
+        bufAddChar(b, '>');
       end;
     tyDynArray:
       begin

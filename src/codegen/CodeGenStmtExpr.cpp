@@ -183,6 +183,8 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       Values.push_back(emitPStr(Arg));
     else if (P->isVarParam() || P->getType()->isStructured())
       Values.push_back(emitAddress(Arg));
+    else if (P->getType()->isSpan())
+      Values.push_back(emitSpanValue(Arg, P->getType()));
     else if (P->getType()->isAnsiString())
       Values.push_back(emitAnsi(Arg));
     else
@@ -1497,6 +1499,10 @@ void CodeGenModule::visitAssignStmt(AssignStmt *S){
     storeValue(emitAddress(Target), Pair, TT); // (a closure: counted)
     return;
   }
+  if (TT->isSpan()) {
+    storeValue(emitAddress(Target), emitSpanValue(Value, TT), TT);
+    return;
+  }
   llvm::Value *V = convertForAssign(visitExpr(Value), Value->getType(), TT,
                                     Value->getBeginLoc());
   if (isOwnedVar(Target)) { // frees the object it had
@@ -1657,6 +1663,10 @@ void CodeGenModule::storeExpr(llvm::Value *Addr, Type *T, Expr *Value){
   }
   if (llvm::isa<RoutineType>(T)) {
     storeValue(Addr, emitRoutinePair(Value, T), T); // (a closure: counted)
+    return;
+  }
+  if (T->isSpan()) {
+    storeValue(Addr, emitSpanValue(Value, T), T);
     return;
   }
   storeValue(Addr,
@@ -1972,8 +1982,92 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
   }
   case BuiltinKind::VectorStore: { // at any address (alignment 1)
     auto A = S->getArgs();
-    llvm::Value *P = visitExpr(A[0]);
-    B.CreateAlignedStore(visitExpr(A[1]), P, llvm::MaybeAlign(1));
+    if (A.size() == 2) {
+      llvm::Value *P = visitExpr(A[0]);
+      B.CreateAlignedStore(visitExpr(A[1]), P, llvm::MaybeAlign(1));
+      return;
+    }
+    llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
+    int64_t BaseLow = 0;
+    Type *ElemTy = nullptr;
+    spanContainerParts(A[0], BasePtr, BaseLen, BaseLow, ElemTy,
+                       /*NeedUniqueAnsi=*/true);
+    llvm::Value *Off = toI64(visitExpr(A[1]), A[1]->getType());
+    llvm::Value *Rel = BaseLow == 0 ? Off : B.CreateSub(Off, B.getInt64(BaseLow));
+    llvm::Value *Vec = visitExpr(A[2]);
+    auto *VT = llvm::cast<VectorType>(A[2]->getType());
+    uint64_t VecBytes = static_cast<uint64_t>(VT->getCount()) *
+                        sizeOf(VT->getElementType());
+    llvm::Type *ElMemTy = ElemTy ? memType(ElemTy) : B.getInt8Ty();
+    uint64_t ElemBytes = ElemTy ? sizeOf(ElemTy) : 1;
+    uint64_t NeedElems = ElemBytes > 0 ? VecBytes / ElemBytes : 0;
+    if (rangeChecks(A[1]->getBeginLoc())) {
+      llvm::Value *Neg = B.CreateICmpSLT(Rel, B.getInt64(0));
+      llvm::Value *End = B.CreateAdd(Rel, B.getInt64(NeedElems));
+      llvm::Value *TooFar = B.CreateICmpSGT(End, BaseLen);
+      emitRuntimeCheck(B.CreateOr(Neg, TooFar), "vector store out of bounds",
+                       A[1]->getBeginLoc());
+    }
+    llvm::Value *Addr = B.CreateGEP(ElMemTy, BasePtr, Rel, "vsptr");
+    B.CreateAlignedStore(Vec, Addr, llvm::MaybeAlign(1));
+    return;
+  }
+  case BuiltinKind::SpanFill: {
+    auto A = S->getArgs();
+    llvm::Value *DstPtr = nullptr, *DstLen = nullptr;
+    int64_t DstLow = 0;
+    Type *ElemTy = nullptr;
+    spanContainerParts(A[0], DstPtr, DstLen, DstLow, ElemTy);
+    llvm::Value *Val = B.CreateTrunc(toI64(visitExpr(A[1]), A[1]->getType()),
+                                     B.getInt8Ty());
+    llvm::Value *Positive = B.CreateICmpSGT(DstLen, B.getInt64(0));
+    auto *FillBB = newBlock("spanfill.go"), *DoneBB = newBlock("spanfill.done");
+    B.CreateCondBr(Positive, FillBB, DoneBB);
+    B.SetInsertPoint(FillBB);
+    B.CreateMemSet(DstPtr, Val, DstLen, llvm::MaybeAlign(1));
+    B.CreateBr(DoneBB);
+    B.SetInsertPoint(DoneBB);
+    return;
+  }
+  case BuiltinKind::SpanCopy: {
+    auto A = S->getArgs();
+    llvm::Value *SrcPtr = nullptr, *SrcLen = nullptr;
+    int64_t SrcLow = 0;
+    Type *SrcElem = nullptr;
+    spanContainerParts(A[0], SrcPtr, SrcLen, SrcLow, SrcElem);
+    llvm::Value *DstPtr = nullptr, *DstLen = nullptr;
+    int64_t DstLow = 0;
+    Type *DstElem = nullptr;
+    spanContainerParts(A[1], DstPtr, DstLen, DstLow, DstElem);
+    if (rangeChecks(S->getBeginLoc()))
+      emitRuntimeCheck(B.CreateICmpSGT(SrcLen, DstLen),
+                       "span copy destination too small", S->getBeginLoc());
+    llvm::Value *CopyN =
+        rangeChecks(S->getBeginLoc())
+            ? SrcLen
+            : B.CreateSelect(B.CreateICmpSLT(SrcLen, DstLen), SrcLen, DstLen);
+    if (!DstElem || !isManaged(DstElem)) {
+      uint64_t ElSize = DstElem ? sizeOf(DstElem) : 1;
+      llvm::Value *Bytes = B.CreateMul(CopyN, B.getInt64(ElSize));
+      llvm::Value *Positive = B.CreateICmpSGT(CopyN, B.getInt64(0));
+      auto *GoBB = newBlock("spancopy.go"), *DoneBB = newBlock("spancopy.done");
+      B.CreateCondBr(Positive, GoBB, DoneBB);
+      B.SetInsertPoint(GoBB);
+      B.CreateMemMove(DstPtr, llvm::MaybeAlign(1), SrcPtr, llvm::MaybeAlign(1),
+                      Bytes);
+      B.CreateBr(DoneBB);
+      B.SetInsertPoint(DoneBB);
+      return;
+    }
+    emitForInLoop(B.getInt64(0), B.CreateSub(CopyN, B.getInt64(1), "sc.hi"),
+                  [&](llvm::Value *I, llvm::BasicBlock *) {
+                    llvm::Value *SE = B.CreateInBoundsGEP(memType(DstElem), SrcPtr, I);
+                    llvm::Value *DE = B.CreateInBoundsGEP(memType(DstElem), DstPtr, I);
+                    if (DstElem->isStructured())
+                      copyValue(DE, SE, DstElem);
+                    else
+                      storeValue(DE, loadScalar(SE, DstElem), DstElem);
+                  });
     return;
   }
   case BuiltinKind::Halt: {
@@ -2486,9 +2580,18 @@ void CodeGenModule::visitForStmt(ForStmt *S){
   if (Hoisted) {
     bool WantChecks = rangeChecks(S->getInit()->getBeginLoc());
     llvm::SmallVector<llvm::Value *, 2> Datas;
-    for (auto &[Base, BaseNode] : Hoists)
-      Datas.push_back(Base->getType()->isOpenArray() ? emitAddress(BaseNode)
-                                                     : visitExpr(BaseNode));
+    llvm::SmallVector<llvm::Value *, 2> SpanCounts;
+    for (auto &[Base, BaseNode] : Hoists) {
+      if (Base->getType()->isSpan()) {
+        llvm::Value *Sp = visitExpr(BaseNode);
+        Datas.push_back(B.CreateExtractValue(Sp, 0, "hoist.ptr"));
+        SpanCounts.push_back(B.CreateExtractValue(Sp, 1, "hoist.len"));
+      } else {
+        Datas.push_back(Base->getType()->isOpenArray() ? emitAddress(BaseNode)
+                                                       : visitExpr(BaseNode));
+        SpanCounts.push_back(nullptr);
+      }
+    }
     if (WantChecks) {
       ValueRange StartRange = rangeOfValue(Start),
                  FinalRange = rangeOfValue(Final);
@@ -2501,7 +2604,7 @@ void CodeGenModule::visitForStmt(ForStmt *S){
         auto &[Base, BaseNode] = Hoists[HI];
         llvm::Value *Data = Datas[HI];
         Type *BT = Base->getType();
-        if (!BT->isOpenArray()) {
+        if (!BT->isOpenArray() && !BT->isSpan()) {
           auto DIt = DynConstLen.find(Base);
           if (DIt != DynConstLen.end() && DIt->second >= 0) {
             bool SafeDyn = Down ? (FinalGe0 && StartRange.Known &&
@@ -2513,9 +2616,9 @@ void CodeGenModule::visitForStmt(ForStmt *S){
           }
         }
         llvm::Value *Count =
-            BT->isOpenArray()
-                ? openCount(openDescriptor(BaseNode))
-                : astrCall("__pas_dyn_length", B.getInt64Ty(), {Data});
+            BT->isSpan()        ? SpanCounts[HI]
+            : BT->isOpenArray() ? openCount(openDescriptor(BaseNode))
+                                : astrCall("__pas_dyn_length", B.getInt64Ty(), {Data});
         if (Down) {
           if (!FinalGe0)
             emitRuntimeCheck(B.CreateICmpSLT(Last64, B.getInt64(0)),
@@ -2922,6 +3025,14 @@ void CodeGenModule::visitForInStmt(ForInStmt *S){
     llvm::Value *Desc = openDescriptor(C);
     llvm::Value *Data = B.CreateLoad(B.getPtrTy(), Desc, "data");
     llvm::Value *Hi = B.CreateSub(openCount(Desc), B.getInt64(1), "in.hi");
+    Indexed(B.getInt64(0), Hi, memType(Elem), Data, true);
+    return;
+  }
+  case ForInStmt::Span: {
+    llvm::Value *Sp = visitExpr(C);
+    llvm::Value *Data = B.CreateExtractValue(Sp, 0, "span.ptr");
+    llvm::Value *N = B.CreateExtractValue(Sp, 1, "span.len");
+    llvm::Value *Hi = B.CreateSub(N, B.getInt64(1), "in.hi");
     Indexed(B.getInt64(0), Hi, memType(Elem), Data, true);
     return;
   }
@@ -4312,5 +4423,122 @@ llvm::Value *CodeGenModule::emitSliceCompare(BinaryOp Op, Expr *LHS, Expr *RHS) 
   llvm::Value *Cmp = astrCall("__pas_astr_slice_compare", B.getInt32Ty(),
                               {L.Ptr, L.Len, R.Ptr, R.Len});
   return compareInts(Op, Cmp, B.getInt32(0), /*Signed=*/true);
+}
+
+void CodeGenModule::spanContainerParts(Expr *E, llvm::Value *&BasePtr,
+                                       llvm::Value *&BaseLen, int64_t &BaseLow,
+                                       Type *&ElemTy, bool NeedUniqueAnsi) {
+  Type *T = E->getType();
+  BaseLow = 0;
+  if (auto *SP = llvm::dyn_cast<SpanType>(T)) {
+    llvm::Value *Sp = visitExpr(E);
+    BasePtr = B.CreateExtractValue(Sp, 0, "span.ptr");
+    BaseLen = B.CreateExtractValue(Sp, 1, "span.len");
+    ElemTy = SP->getElementType();
+    return;
+  }
+  if (auto *DA = llvm::dyn_cast<DynArrayType>(T)) {
+    BasePtr = visitExpr(E);
+    BaseLen = dynLength(BasePtr);
+    ElemTy = DA->getElementType();
+    return;
+  }
+  if (auto *OA = llvm::dyn_cast<OpenArrayType>(T)) {
+    llvm::Value *Desc = openDescriptor(E);
+    BasePtr = B.CreateLoad(B.getPtrTy(), Desc, "open.ptr");
+    BaseLen = openCount(Desc);
+    ElemTy = OA->getElementType();
+    return;
+  }
+  if (auto *AT = llvm::dyn_cast<ArrayType>(T)) {
+    OrdinalBounds Bd = getOrdinalBounds(AT->getIndexType());
+    BasePtr = emitAddress(E);
+    BaseLen = B.getInt64(Bd.Hi - Bd.Lo + 1);
+    BaseLow = Bd.Lo;
+    ElemTy = AT->getElementType();
+    return;
+  }
+  if (T->isAnsiString()) {
+    BaseLow = 1;
+    BasePtr = NeedUniqueAnsi
+                  ? astrCall("__pas_astr_unique", B.getPtrTy(), {emitAddress(E)})
+                  : emitAnsi(E);
+    llvm::Value *Len32 = astrCall("__pas_astr_length", B.getInt32Ty(), {BasePtr});
+    BaseLen = B.CreateZExt(Len32, B.getInt64Ty());
+    ElemTy = nullptr;
+    return;
+  }
+  if (T->isShortString()) {
+    BaseLow = 1;
+    llvm::Value *PS = emitPStr(E);
+    BaseLen = B.CreateZExt(B.CreateLoad(B.getInt8Ty(), PS, "pstr.len"),
+                           B.getInt64Ty());
+    BasePtr = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), PS, 1, "pstr.chars");
+    ElemTy = nullptr;
+    return;
+  }
+  if (T->isCharLike()) {
+    BaseLow = 1;
+    BasePtr = emitCharPiece(E);
+    BaseLen = B.getInt64(1);
+    ElemTy = nullptr;
+    return;
+  }
+  BaseLow = 1;
+  BasePtr = emitAddress(E);
+  BaseLen = B.getInt64(T->getStringLength());
+  ElemTy = nullptr;
+}
+
+llvm::Value *CodeGenModule::emitSpanValue(Expr *E, Type *To) {
+  if (E->getType()->isSpan())
+    return visitExpr(E);
+  llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
+  int64_t BaseLow = 0;
+  Type *ElemTy = nullptr;
+  spanContainerParts(E, BasePtr, BaseLen, BaseLow, ElemTy);
+  llvm::Value *NonEmpty = B.CreateICmpSGT(BaseLen, B.getInt64(0));
+  llvm::Value *DataPtr = B.CreateSelect(
+      NonEmpty, BasePtr, llvm::ConstantPointerNull::get(B.getPtrTy()),
+      "span.ptr");
+  llvm::Value *Count = B.CreateSelect(NonEmpty, BaseLen, B.getInt64(0), "span.len");
+  llvm::Value *Res = llvm::UndefValue::get(memType(To));
+  Res = B.CreateInsertValue(Res, DataPtr, 0);
+  return B.CreateInsertValue(Res, Count, 1);
+}
+
+llvm::Value *CodeGenModule::visitSliceExpr(SliceExpr *E) {
+  llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
+  int64_t BaseLow = 0;
+  Type *ElemTy = nullptr;
+  spanContainerParts(E->getBase(), BasePtr, BaseLen, BaseLow, ElemTy);
+  llvm::Type *ElMemTy = ElemTy ? memType(ElemTy) : B.getInt8Ty();
+  llvm::Value *Low64 = B.getInt64(BaseLow);
+  llvm::Value *HiMax = B.CreateAdd(Low64, B.CreateSub(BaseLen, B.getInt64(1)));
+  llvm::Value *Lo =
+      E->getLo() ? toI64(visitExpr(E->getLo()), E->getLo()->getType()) : Low64;
+  llvm::Value *Hi =
+      E->getHi() ? toI64(visitExpr(E->getHi()), E->getHi()->getType()) : HiMax;
+  if (rangeChecks(E->getBeginLoc())) {
+    llvm::Value *BadLo = B.CreateOr(
+        B.CreateICmpSLT(Lo, Low64),
+        B.CreateICmpSGT(Lo, B.CreateAdd(HiMax, B.getInt64(1))));
+    llvm::Value *BadHi = B.CreateOr(
+        B.CreateICmpSLT(Hi, B.CreateSub(Lo, B.getInt64(1))),
+        B.CreateICmpSGT(Hi, HiMax));
+    emitRuntimeCheck(B.CreateOr(BadLo, BadHi), "slice bounds out of range",
+                     E->getBeginLoc());
+  }
+  llvm::Value *NonEmpty = B.CreateICmpSLE(Lo, Hi);
+  llvm::Value *RawCount = B.CreateAdd(B.CreateSub(Hi, Lo), B.getInt64(1));
+  llvm::Value *Count = B.CreateSelect(NonEmpty, RawCount, B.getInt64(0), "slice.len");
+  llvm::Value *Off = B.CreateSub(Lo, Low64, "slice.off");
+  llvm::Value *OffsetPtr = B.CreateGEP(ElMemTy, BasePtr, Off, "slice.gep");
+  llvm::Value *DataPtr = B.CreateSelect(
+      NonEmpty, OffsetPtr, llvm::ConstantPointerNull::get(B.getPtrTy()),
+      "slice.ptr");
+  llvm::Value *Res = llvm::UndefValue::get(memType(E->getType()));
+  Res = B.CreateInsertValue(Res, DataPtr, 0);
+  return B.CreateInsertValue(Res, Count, 1);
 }
 

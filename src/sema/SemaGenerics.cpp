@@ -428,6 +428,8 @@ bool Checker::genericHelperPatternOK(TypeDecl *TD, TypeSpec *TS){
 /// Is Name the name of a generic (type or routine), with any number of
 /// type parameters?
 bool Checker::isGenericName(llvm::StringRef Name){
+  if (!isISO() && (Name == "tspan" || Name == "treadonlyspan"))
+    return true;
   for (size_t N = 1; N <= 16; ++N)
     if (Cur->lookup(genericKey(Name, N)))
       return true;
@@ -493,6 +495,31 @@ TypeDecl *Checker::specializeType(const Identifier &Name,
     if (T->isError())
       return nullptr;
     Types.push_back(T);
+  }
+  if (!isISO() && (Name.Name == "tspan" || Name.Name == "treadonlyspan")) {
+    if (Args.size() != 1) {
+      Diags.error(Name.Loc,
+                  "'" + Name.Spelling + "' expects 1 type parameter",
+                  {Name.getRange()});
+      return nullptr;
+    }
+    Type *Elem = Types[0];
+    if (containsFile(Elem) || containsSpan(Elem) || Elem->isOpenArray() ||
+        Elem->isArrayOfConst() || Elem->isUntyped()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "a span cannot have elements of type " + quoted(Elem),
+                  {Args[0]->getRange()});
+      return nullptr;
+    }
+    bool RO = (Name.Name == "treadonlyspan");
+    auto &Pair = SpanDecls[Elem];
+    TypeDecl *&TD = RO ? Pair.second : Pair.first;
+    if (!TD) {
+      Type *ST = Ctx.getSpanType(Elem, RO);
+      Identifier SId = predeclaredName(ST->getName());
+      TD = Ctx.create<TypeDecl>(SourceLocation(), SId, ST);
+    }
+    return TD;
   }
   auto *G = llvm::dyn_cast_or_null<TypeDecl>(
       Cur->lookup(genericKey(Name.Name, Args.size())));
@@ -1861,6 +1888,49 @@ bool Checker::isPCharLiteral(Type *Target, Expr *Value){
                (C->getType() && C->getType()->getBase()->isChar()));
 }
 
+bool Checker::isCharSpanLiteral(Type *Target, Expr *Value){
+  auto *ST = llvm::dyn_cast<SpanType>(Target);
+  if (!ST || !ST->isReadOnly() || !ST->getElementType()->isChar())
+    return false;
+  return isCharLiteral(Value);
+}
+
+bool Checker::checkSpanWritable(Type *Target, Expr *Value, SourceLocation Loc){
+  auto *ST = llvm::dyn_cast<SpanType>(Target);
+  if (!ST || ST->isReadOnly() || !Value || !Value->getType())
+    return true;
+  Type *VT = Value->getType();
+  if (auto *VS = llvm::dyn_cast<SpanType>(VT)) {
+    if (VS->isReadOnly()) {
+      Diags.error(Loc,
+                  "cannot convert a read-only span " + quoted(VT) +
+                      " to mutable span " + quoted(Target),
+                  {Value->getRange()});
+      return false;
+    }
+    return true;
+  }
+  if (VT->isDynArray() || VT->isOpenArray() || VT->isArray()) {
+    if (VarDecl *V = constParamRoot(Value)) {
+      Diags.error(Loc,
+                  "cannot obtain a mutable " + quoted(Target) +
+                      " from read-only '" + V->getName().Spelling + "'",
+                  {Value->getRange()});
+      noteDeclaredHere(V);
+      return false;
+    }
+    if (VT->isArray() && !isVariableReference(Value)) {
+      Diags.error(Loc,
+                  "cannot obtain a mutable " + quoted(Target) +
+                      " from a non-variable array",
+                  {Value->getRange()});
+      return false;
+    }
+    return true;
+  }
+  return true;
+}
+
 
 void Checker::checkRoutineBody(RoutineDecl *R){
   if (DeferredBodies) { // of a specialization being declared: later
@@ -2463,13 +2533,14 @@ void Checker::checkCallArgs(llvm::ArrayRef<VarDecl *> Params, Decl *CalleeDecl,
     }
     checkWideToChar(PT, Arg);
     if (!isAssignable(PT, AT) && !isPCharLiteral(PT, Arg) &&
-        !convertImplicitly(Arg, PT))
+        !isCharSpanLiteral(PT, Arg) && !convertImplicitly(Arg, PT))
       Diags.error(Arg->getBeginLoc(),
                   "cannot pass a value of type " + quoted(AT) +
                       " to parameter '" + PName.Spelling + "' of type " +
                       quoted(PT),
                   {Arg->getRange()});
     else {
+      checkSpanWritable(PT, Arg, Arg->getBeginLoc());
       if (P->isConstRefParam() && AT == PT && !Arg->getConversion() &&
           isConstRefAddressable(Arg))
         Arg->setConstRefAddress(); // its address (else a temporary's)

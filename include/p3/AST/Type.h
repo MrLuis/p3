@@ -67,6 +67,7 @@ public:
     TK_Token,    ///< TCancelToken (objfpc): a counted cancellation token
     TK_Iterator, ///< iterator T (objfpc): a counted reference to a generator
     TK_Vector,   ///< vector[N] of T (p3's own): SIMD lanes, elementwise
+    TK_Span,     ///< TSpan<T> / TReadOnlySpan<T>: borrowed {data, count} view
   };
 
 private:
@@ -127,6 +128,7 @@ public:
   bool isTask() const { return Kind == TK_Task; }
   bool isIterator() const { return Kind == TK_Iterator; }
   bool isToken() const { return Kind == TK_Token; }
+  bool isSpan() const { return Kind == TK_Span; }
   /// A `reference to` procedural type (objfpc).
   bool isClosureType() const;
   bool isStructured() const { return isArray() || isRecord() || isShortString(); }
@@ -424,6 +426,20 @@ public:
   static bool classof(const Type *T) { return T->getKind() == TK_Vector; }
 };
 
+/// TSpan<T> / TReadOnlySpan<T>: a borrowed {data, count} slice view (value
+/// type, scoped to locals/parameters).
+class SpanType final : public Type {
+  Type *Element;
+  bool ReadOnly;
+
+public:
+  SpanType(Type *Element, bool ReadOnly)
+      : Type(TK_Span), Element(Element), ReadOnly(ReadOnly) {}
+  Type *getElementType() const { return Element; }
+  bool isReadOnly() const { return ReadOnly; }
+  static bool classof(const Type *T) { return T->getKind() == TK_Span; }
+};
+
 /// A parameter's `array of T` (Turbo/FPC): passed as a {data, count} pair.
 class OpenArrayType final : public Type {
   Type *Element;
@@ -633,6 +649,9 @@ inline bool needsStringCompare(Type *L, Type *R) {
 
 /// True if T is, or contains, a file type (files cannot be copied).
 bool containsFile(Type *T);
+
+/// True if T is, or contains, a TSpan / TReadOnlySpan (cannot escape).
+bool containsSpan(Type *T);
 
 /// True if T is, or contains, a procedural type.
 bool containsRoutineType(Type *T);

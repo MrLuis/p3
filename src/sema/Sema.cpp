@@ -147,6 +147,9 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::PopCnt: case BuiltinKind::CountTrailingZeros:
   case BuiltinKind::CountLeadingZeros: case BuiltinKind::VectorMask:
   case BuiltinKind::VectorLoad: case BuiltinKind::VectorStore:
+  case BuiltinKind::DoubleToBits: case BuiltinKind::BitsToDouble:
+  case BuiltinKind::PointerAddress: case BuiltinKind::SpanToString:
+  case BuiltinKind::SpanCopy: case BuiltinKind::SpanFill:
     return true;
   case BuiltinKind::AssignFile: case BuiltinKind::CloseFile:
   case BuiltinKind::ExceptAddr:

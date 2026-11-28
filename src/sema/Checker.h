@@ -105,6 +105,7 @@ class Checker : public StmtVisitor<Checker>,
   Sema::ReparseTypeFn ReparseType;
   /// The specializations of generic types, by generic and type arguments.
   std::map<std::pair<TypeDecl *, std::vector<Type *>>, TypeDecl *> TypeInstances;
+  llvm::DenseMap<Type *, std::pair<TypeDecl *, TypeDecl *>> SpanDecls;
   /// While a generic type's specialization is declared: its methods'
   /// implementations, whose bodies are checked later (checkInstances).
   std::vector<RoutineDecl *> *DeferredBodies = nullptr;
@@ -1100,6 +1101,15 @@ class Checker : public StmtVisitor<Checker>,
   template <typename GiveFn>
   void inferFromSpecialization(RoutineDecl *Def, SpecializeTypeSpec *SS,
                                Type *AT, Expr *A, GiveFn &Give) {
+    if (!isISO() && (SS->getName().Name == "tspan" ||
+                     SS->getName().Name == "treadonlyspan")) {
+      if (SS->getArgs().size() == 1)
+        if (auto *ST = llvm::dyn_cast<SpanType>(AT))
+          if (!ST->isReadOnly() || SS->getName().Name == "treadonlyspan")
+            if (int P = typeParamNamed(Def, SS->getArgs()[0]); P >= 0)
+              Give(P, ST->getElementType(), A);
+      return;
+    }
     auto *GS = static_cast<Scope *>(Def->getGenericScope());
     auto *G = GS ? llvm::dyn_cast_or_null<TypeDecl>(GS->lookup(
                        genericKey(SS->getName().Name, SS->getArgs().size())))
@@ -1411,6 +1421,8 @@ class Checker : public StmtVisitor<Checker>,
   /// A string constant passed where a pchar is expected (Turbo/FPC): the
   /// compiler supplies a NUL-terminated copy.
   bool isPCharLiteral(Type *Target, Expr *Value);
+  bool isCharSpanLiteral(Type *Target, Expr *Value);
+  bool checkSpanWritable(Type *Target, Expr *Value, SourceLocation Loc);
 
   void checkRoutineBody(RoutineDecl *R);
 
@@ -1618,8 +1630,11 @@ class Checker : public StmtVisitor<Checker>,
   /// move(src, dst, n) halt[(code)]  (Turbo/FPC)
   void checkMemoryProc(ProcCallStmt *S, BuiltinKind K);
 
-  /// VectorStore(address, vector)
+  /// VectorStore(address, vector) | VectorStore(container, offset, vector)
   void checkVectorStore(ProcCallStmt *S);
+
+  /// SpanCopy(src, dst) | SpanFill(dst, val)
+  void checkSpanProc(ProcCallStmt *S, BuiltinKind K);
 
 public:
   Checker(ASTContext &Ctx, DiagnosticsEngine &Diags, const LangOptions &LO,
@@ -1885,6 +1900,7 @@ public:
   Type *visitFormattedExpr(FormattedExpr *E);
 
   Type *visitIndexExpr(IndexExpr *E);
+  Type *visitSliceExpr(SliceExpr *E);
 
   /// One more index for the array property of Pend: while indexes are
   /// missing, E itself is pending (if more follow); with all of them, they

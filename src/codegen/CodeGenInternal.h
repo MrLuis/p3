@@ -2014,6 +2014,12 @@ public:
   llvm::Value *visitSetCtorExpr(SetCtorExpr *E);
 
   llvm::Value *visitIndexExpr(IndexExpr *E);
+  llvm::Value *visitSliceExpr(SliceExpr *E);
+
+  void spanContainerParts(Expr *E, llvm::Value *&BasePtr, llvm::Value *&BaseLen,
+                          int64_t &BaseLow, Type *&ElemTy,
+                          bool NeedUniqueAnsi = false);
+  llvm::Value *emitSpanValue(Expr *E, Type *To);
 
   llvm::Value *visitFieldExpr(FieldExpr *E);
 };

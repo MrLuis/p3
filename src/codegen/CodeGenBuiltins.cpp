@@ -366,6 +366,12 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
     if (T->isArrayOfConst())
       return B.CreateTrunc(B.CreateLoad(B.getInt64Ty(), visitExpr(Args[0])),
                            B.getInt32Ty());
+    if (T->isSpan()) {
+      llvm::Value *Sp = visitExpr(Args[0]);
+      llvm::Value *Len = B.CreateTrunc(B.CreateExtractValue(Sp, 1), B.getInt32Ty());
+      noteRange(Len, {true, 0, INT32_MAX});
+      return Len;
+    }
     if (T->isAnsiString()) {
       llvm::Value *Len =
           isSliceExpr(Args[0])
@@ -1408,8 +1414,34 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     return B.CreateZExtOrTrunc(Bits, B.getInt64Ty(), "mask");
   }
   case BuiltinKind::VectorLoad: { // from any address (alignment 1)
-    llvm::Value *P = visitExpr(E->getArgs()[1]);
-    return B.CreateAlignedLoad(memType(E->getType()), P, llvm::MaybeAlign(1),
+    if (E->getArgs().size() == 2) {
+      llvm::Value *P = visitExpr(E->getArgs()[1]);
+      return B.CreateAlignedLoad(memType(E->getType()), P, llvm::MaybeAlign(1),
+                                 "vload");
+    }
+    Expr *Cont = E->getArgs()[1];
+    Expr *OffE = E->getArgs()[2];
+    llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
+    int64_t BaseLow = 0;
+    Type *ElemTy = nullptr;
+    spanContainerParts(Cont, BasePtr, BaseLen, BaseLow, ElemTy);
+    llvm::Value *Off = toI64(visitExpr(OffE), OffE->getType());
+    llvm::Value *Rel = BaseLow == 0 ? Off : B.CreateSub(Off, B.getInt64(BaseLow));
+    auto *VT = llvm::cast<VectorType>(E->getType());
+    uint64_t VecBytes = static_cast<uint64_t>(VT->getCount()) *
+                        sizeOf(VT->getElementType());
+    llvm::Type *ElMemTy = ElemTy ? memType(ElemTy) : B.getInt8Ty();
+    uint64_t ElemBytes = ElemTy ? sizeOf(ElemTy) : 1;
+    uint64_t NeedElems = ElemBytes > 0 ? VecBytes / ElemBytes : 0;
+    if (rangeChecks(OffE->getBeginLoc())) {
+      llvm::Value *Neg = B.CreateICmpSLT(Rel, B.getInt64(0));
+      llvm::Value *End = B.CreateAdd(Rel, B.getInt64(NeedElems));
+      llvm::Value *TooFar = B.CreateICmpSGT(End, BaseLen);
+      emitRuntimeCheck(B.CreateOr(Neg, TooFar), "vector load out of bounds",
+                       OffE->getBeginLoc());
+    }
+    llvm::Value *Addr = B.CreateGEP(ElMemTy, BasePtr, Rel, "vptr");
+    return B.CreateAlignedLoad(memType(E->getType()), Addr, llvm::MaybeAlign(1),
                                "vload");
   }
   case BuiltinKind::PopCnt:
@@ -1503,6 +1535,13 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
       llvm::Value *N = B.CreateLoad(B.getInt64Ty(), visitExpr(E->getArgs()[0]));
       return B.CreateSub(B.CreateTrunc(N, B.getInt32Ty()), B.getInt32(1));
     }
+    if (AT->isSpan()) {
+      if (!IsHigh)
+        return B.getInt32(0);
+      llvm::Value *Sp = visitExpr(E->getArgs()[0]);
+      llvm::Value *N = B.CreateExtractValue(Sp, 1);
+      return B.CreateSub(B.CreateTrunc(N, B.getInt32Ty()), B.getInt32(1));
+    }
     int64_t V;
     if (auto *SS = llvm::dyn_cast<ShortStringType>(AT)) {
       V = IsHigh ? SS->getMaxLength() : 0;
@@ -1549,6 +1588,30 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
   if (BD->getBuiltinKind() == BuiltinKind::Eof ||
       BD->getBuiltinKind() == BuiltinKind::Eoln)
     return emitFileQuery(BD->getBuiltinKind(), E->getArgs()[0]);
+  if (BD->getBuiltinKind() == BuiltinKind::SpanToString) {
+    bool NoHold = NoHoldAnsiResult;
+    NoHoldAnsiResult = false;
+    llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
+    int64_t BaseLow = 0;
+    Type *ElemTy = nullptr;
+    spanContainerParts(E->getArgs()[0], BasePtr, BaseLen, BaseLow, ElemTy);
+    llvm::Value *Null = llvm::ConstantPointerNull::get(B.getPtrTy());
+    llvm::Value *NonEmpty = B.CreateICmpSGT(BaseLen, B.getInt64(0));
+    llvm::BasicBlock *EmptyBB = B.GetInsertBlock();
+    llvm::BasicBlock *CopyBB = newBlock("spstr.copy");
+    llvm::BasicBlock *DoneBB = newBlock("spstr.done");
+    B.CreateCondBr(NonEmpty, CopyBB, DoneBB);
+    B.SetInsertPoint(CopyBB);
+    llvm::Value *StrVal =
+        astrCall("__pas_astr_from_chars", B.getPtrTy(), {BasePtr, BaseLen});
+    CopyBB = B.GetInsertBlock();
+    B.CreateBr(DoneBB);
+    B.SetInsertPoint(DoneBB);
+    llvm::PHINode *Res = B.CreatePHI(B.getPtrTy(), 2, "spstr");
+    Res->addIncoming(Null, EmptyBB);
+    Res->addIncoming(StrVal, CopyBB);
+    return NoHold ? Res : holdResult(Res);
+  }
   Expr *ArgE = E->getArgs()[0];
   Type *AT = ArgE->getType();
   llvm::Value *Arg = visitExpr(ArgE);
@@ -1667,6 +1730,12 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     }
     return B.CreateFPToSI(X, ResTy, IsRound ? "round" : "trunc");
   }
+  case BuiltinKind::DoubleToBits:
+    return B.CreateBitCast(toDouble(Arg, AT), B.getInt64Ty(), "dbits");
+  case BuiltinKind::BitsToDouble:
+    return B.CreateBitCast(toI64(Arg, AT), B.getDoubleTy(), "bitsd");
+  case BuiltinKind::PointerAddress:
+    return B.CreatePtrToInt(Arg, B.getInt64Ty(), "ptraddr");
   default:
     llvm_unreachable("not a builtin function");
   }

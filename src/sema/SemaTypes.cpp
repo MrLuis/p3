@@ -148,8 +148,8 @@ bool Checker::sameTupleShape(Type *A, Type *B){
 
 /// Can a value of type Value be assigned to a variable of type Target?
 bool Checker::isAssignable(Type *Target, Type *Value){
-  if (Target->isOpenArray() || Value->isOpenArray())
-    return false; // only passed along and indexed
+  if (Target->isOpenArray() || (Value->isOpenArray() && !Target->isSpan()))
+    return false; // only passed along, indexed, or viewed as a span
   if (containsFile(Target) || containsFile(Value))
     return false; // files cannot be copied
   if (Target == Value)
@@ -194,6 +194,22 @@ bool Checker::isAssignable(Type *Target, Type *Value){
   if (Target->isDynArray() || Target->isTask() || Target->isToken() ||
       Target->isIterator())
     return Value->isNil();
+  if (auto *TS = llvm::dyn_cast<SpanType>(Target)) {
+    Type *TE = TS->getElementType();
+    if (auto *VS = llvm::dyn_cast<SpanType>(Value))
+      return VS->getElementType() == TE &&
+             (TS->isReadOnly() || !VS->isReadOnly());
+    if (auto *DA = llvm::dyn_cast<DynArrayType>(Value))
+      return DA->getElementType() == TE;
+    if (auto *OA = llvm::dyn_cast<OpenArrayType>(Value))
+      return OA->getElementType() == TE;
+    if (auto *AT = llvm::dyn_cast<ArrayType>(Value))
+      return !AT->isBitPacked() && AT->getElementType() == TE;
+    if (TS->isReadOnly() && TE->getBase()->isChar())
+      return Value->isAnsiString() || Value->isShortString() ||
+             Value->isStringType();
+    return false;
+  }
   if (Target->isShortString() && Value->isStringish())
     return true; // truncated to the target's length at runtime
   if (Target->isAnsiString())
@@ -230,9 +246,13 @@ bool Checker::isVariableReference(Expr *E){
     return D && (llvm::isa<VarDecl>(D) || llvm::isa<FieldDecl>(D));
   }
   if (auto *I = llvm::dyn_cast<IndexExpr>(E)) {
-    if (I->getBase()->getType() && (I->getBase()->getType()->isDynArray() ||
-                                    I->getBase()->getType()->isPointer()))
-      return !I->getProperty(); // on the heap, like p^; p[i]
+    if (I->getBase()->getType()) {
+      if (auto *ST = llvm::dyn_cast<SpanType>(I->getBase()->getType()))
+        return !I->getProperty() && !ST->isReadOnly();
+      if (I->getBase()->getType()->isDynArray() ||
+          I->getBase()->getType()->isPointer())
+        return !I->getProperty(); // on the heap, like p^; p[i]
+    }
     return !I->getProperty() && isVariableReference(I->getBase());
   }
   if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
@@ -358,8 +378,9 @@ VarDecl *Checker::constParamRoot(Expr *E){
   while (true) {
     if (auto *I = llvm::dyn_cast<IndexExpr>(E)) {
       if (I->getProperty() || I->getBase()->getType()->isDynArray() ||
-          I->getBase()->getType()->isPointer())
-        return nullptr; // (a dynamic array's elements are not the parameter)
+          I->getBase()->getType()->isPointer() ||
+          I->getBase()->getType()->isSpan())
+        return nullptr; // (a dynamic array/span's elements are not the parameter)
       E = I->getBase();
     } else if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
       if (isObject(F->getBase()) ||
@@ -382,6 +403,30 @@ VarDecl *Checker::constParamRoot(Expr *E){
 
 /// Reports a change to a `const` parameter. Returns false if reported.
 bool Checker::checkModifiable(Expr *E){
+  for (Expr *CurE = E; CurE;) {
+    if (auto *P = llvm::dyn_cast<ParenExpr>(CurE)) {
+      CurE = P->getInner();
+      continue;
+    }
+    if (auto *I = llvm::dyn_cast<IndexExpr>(CurE)) {
+      if (!I->getProperty() && I->getBase()->getType())
+        if (auto *ST = llvm::dyn_cast<SpanType>(I->getBase()->getType());
+            ST && ST->isReadOnly()) {
+          Diags.error(I->getBeginLoc(),
+                      "cannot modify an element of read-only span " +
+                          quoted(ST),
+                      {I->getRange()});
+          return false;
+        }
+      CurE = I->getBase();
+      continue;
+    }
+    if (auto *F = llvm::dyn_cast<FieldExpr>(CurE)) {
+      CurE = F->getBase();
+      continue;
+    }
+    break;
+  }
   if (VarDecl *OV = ownedVarOf(E); OV && E != OwnedTarget) {
     // (the callee could replace the object without freeing it)
     Diags.error(E->getBeginLoc(),
@@ -793,9 +838,11 @@ Type *Checker::buildType(TypeSpec *TS){
     Type *Elem = resolveType(DS->getElement());
     if (Elem->isError())
       return errorType();
-    if (containsFile(Elem)) {
+    if (containsFile(Elem) || containsSpan(Elem)) {
       Diags.error(DS->getElement()->getBeginLoc(),
-                  "the elements of a dynamic array cannot be files",
+                  containsSpan(Elem)
+                      ? "the elements of a dynamic array cannot contain a span"
+                      : "the elements of a dynamic array cannot be files",
                   {DS->getElement()->getRange()});
       return errorType();
     }
@@ -806,9 +853,11 @@ Type *Checker::buildType(TypeSpec *TS){
     Type *Elem = resolveType(OS->getElement());
     if (Elem->isError())
       return errorType();
-    if (containsFile(Elem)) {
+    if (containsFile(Elem) || containsSpan(Elem)) {
       Diags.error(OS->getElement()->getBeginLoc(),
-                  "the elements of an open array cannot be files",
+                  containsSpan(Elem)
+                      ? "the elements of an open array cannot contain a span"
+                      : "the elements of an open array cannot be files",
                   {OS->getElement()->getRange()});
       return errorType();
     }
@@ -893,9 +942,10 @@ Type *Checker::buildType(TypeSpec *TS){
       Type *T = resolveType(El.Type);
       if (T->isError()) {
         OK = false;
-      } else if (containsFile(T)) {
+      } else if (containsFile(T) || containsSpan(T)) {
         Diags.error(El.Type->getBeginLoc(),
-                    "the elements of a tuple cannot be files",
+                    containsSpan(T) ? "the elements of a tuple cannot contain a span"
+                                    : "the elements of a tuple cannot be files",
                     {El.Type->getRange()});
         OK = false;
       }
@@ -996,6 +1046,12 @@ Type *Checker::buildType(TypeSpec *TS){
     Type *Elem = resolveType(AS->getElement());
     llvm::SmallVector<Type *, 2> Indexes;
     bool OK = !Elem->isError();
+    if (OK && containsSpan(Elem)) {
+      Diags.error(AS->getElement()->getBeginLoc(),
+                  "the elements of an array cannot contain a span",
+                  {AS->getElement()->getRange()});
+      OK = false;
+    }
     for (TypeSpec *IdxTS : AS->getIndexes()) {
       Type *Idx = resolveType(IdxTS);
       if (Idx->isError()) {
@@ -1046,13 +1102,19 @@ Type *Checker::buildType(TypeSpec *TS){
         return errorType();
     }
     if (AS->isIterator()) {
-      if (Inner->isUntyped() || containsFile(Inner)) {
+      if (Inner->isUntyped() || containsFile(Inner) || containsSpan(Inner)) {
         Diags.error(AS->getInner()->getBeginLoc(),
                     "the values of an iterator cannot be " + quoted(Inner),
                     {AS->getInner()->getRange()});
         return errorType();
       }
       return Ctx.getIteratorType(Inner);
+    }
+    if (Inner && containsSpan(Inner)) {
+      Diags.error(AS->getInner()->getBeginLoc(),
+                  "a task cannot return a span",
+                  {AS->getInner()->getRange()});
+      return errorType();
     }
     return Ctx.getTaskType(Inner);
   }
@@ -1339,6 +1401,12 @@ bool Checker::resolveFieldList(FieldList *FL, llvm::SmallVectorImpl<FieldDecl *>
   bool OK = true;
   for (FieldDecl *F : FL->Fixed) {
     F->setType(resolveType(F->getTypeSpec()));
+    if (containsSpan(F->getType())) {
+      Diags.error(F->getLocation(),
+                  "a record field cannot contain a span",
+                  {F->getName().getRange()});
+      OK = false;
+    }
     OK &= !F->getType()->isError();
 
     OK &= addField(F, All, Seen);
@@ -1600,6 +1668,12 @@ void Checker::checkExternalVar(VarDecl *V){
 void Checker::declareVar(VarDecl *V){
   V->setType(resolveType(V->getTypeSpec()));
   V->setOwner(CurRoutine);
+  if ((!CurRoutine || V->isTypedConst()) && containsSpan(V->getType()))
+    Diags.error(V->getLocation(),
+                V->isTypedConst()
+                    ? "a typed constant cannot contain a span"
+                    : "a global variable cannot contain a span",
+                {V->getName().getRange()});
   checkOwnedDecl(V);
   if (V->isExternal() || V->isCVar())
     checkExternalVar(V);
@@ -2095,6 +2169,10 @@ void Checker::resolvePendingPointersFrom(size_t Mark){
     auto *TD = llvm::dyn_cast_or_null<TypeDecl>(
         Cur->lookup(PendingPointers[I].first->getTarget().Name));
     if (TD && TD->getType()) {
+      if (containsSpan(TD->getType()))
+        Diags.error(PendingPointers[I].first->getTarget().Loc,
+                    "a pointer cannot point to a span",
+                    {PendingPointers[I].first->getRange()});
       PendingPointers[I].second->setPointee(TD->getType());
       PendingPointers.erase(PendingPointers.begin() + I);
     } else {
@@ -2110,6 +2188,9 @@ void Checker::resolvePendingPointers(){
     Decl *D = Cur->lookup(Id.Name);
     auto *TD = llvm::dyn_cast_or_null<TypeDecl>(D);
     if (TD && TD->getType()) {
+      if (containsSpan(TD->getType()))
+        Diags.error(Id.Loc, "a pointer cannot point to a span",
+                    {PS->getRange()});
       P->setPointee(TD->getType());
       continue;
     }

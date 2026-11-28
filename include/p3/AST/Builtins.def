@@ -131,10 +131,18 @@ BUILTIN_FUNC(CountLeadingZeros,  "countleadingzeros")
 // Vectors (tp, objfpc; p3's own): VectorMask(m), a vector of booleans as
 // the bits of a qword (bit 0: the first lane); VectorLoad(T, p), a vector
 // of type T read from address p, and VectorStore(p, v), written there (any
-// alignment).
+// alignment). Both also support safe slice-indexed forms on strings/arrays/spans.
 BUILTIN_FUNC(VectorMask,  "vectormask")
 BUILTIN_FUNC(VectorLoad,  "vectorload")
 BUILTIN_PROC(VectorStore, "vectorstore")
+
+// Safe bit/address/span operations (tp, objfpc; Stage E / safe RTL).
+BUILTIN_FUNC(DoubleToBits,   "doubletobits")
+BUILTIN_FUNC(BitsToDouble,   "bitstodouble")
+BUILTIN_FUNC(PointerAddress, "pointeraddress")
+BUILTIN_FUNC(SpanToString,   "spantostring")
+BUILTIN_PROC(SpanCopy,       "spancopy")
+BUILTIN_PROC(SpanFill,       "spanfill")
 
 #undef BUILTIN_FUNC
 #undef BUILTIN_PROC

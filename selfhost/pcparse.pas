@@ -7379,7 +7379,8 @@ end;
 function parseSelectors(base: PNode): PNode;
 var
   lbrack, q: TLoc;
-  idx, n, hole, access: PNode;
+  idx, n, hole, access, lo, hi: PNode;
+  isSlice: boolean;
   field, hid: TIdent;
   args, typeArgs: TPtrList;
 begin
@@ -7412,7 +7413,46 @@ begin
     if tok.kind = tkLSquare then
     begin
       lbrack := consumeToken;
-      repeat
+      lo := nil;
+      hi := nil;
+      if tok.kind = tkDotdot then
+        isSlice := true
+      else
+      begin
+        idx := parseExpression;
+        if idx = nil then
+          exit;
+        isSlice := tok.kind = tkDotdot;
+        if isSlice then
+          lo := idx;
+      end;
+      if isSlice then
+      begin
+        consumeToken;
+        if tok.kind <> tkRSquare then
+        begin
+          hi := parseExpression;
+          if hi = nil then
+            exit;
+        end;
+        if not expect(tkRSquare, 'after slice') then
+        begin
+          diagNote(lbrack, 'to match this ''[''');
+          exit;
+        end;
+        n := newNode(nkSlice, base^.b, prevTokEnd);
+        n^.sliceBase := base;
+        n^.sliceLo := lo;
+        n^.sliceHi := hi;
+        base := n;
+        continue;
+      end;
+      n := newNode(nkIndex, base^.b, idx^.e);
+      n^.base := base;
+      n^.index := idx;
+      base := n;
+      while tryConsume(tkComma) do
+      begin
         idx := parseExpression;
         if idx = nil then
           exit;
@@ -7420,7 +7460,7 @@ begin
         n^.base := base;
         n^.index := idx;
         base := n;
-      until not tryConsume(tkComma);
+      end;
       if not expect(tkRSquare, 'after array index') then
       begin
         diagNote(lbrack, 'to match this ''[''');

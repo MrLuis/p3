@@ -53,6 +53,7 @@ class ASTContext {
   llvm::DenseMap<Type *, DynArrayType *> DynArrayTypes;
   llvm::DenseMap<Type *, TaskType *> TaskTypes;
   llvm::DenseMap<Type *, IteratorType *> IteratorTypes;
+  llvm::DenseMap<Type *, std::pair<SpanType *, SpanType *>> SpanTypes;
   TokenType *TokenTy = nullptr;
 
 public:
@@ -131,6 +132,13 @@ public:
     OpenArrayType *&T = OpenArrayTypes[Element];
     if (!T)
       T = create<OpenArrayType>(Element);
+    return T;
+  }
+  Type *getSpanType(Type *Element, bool ReadOnly) {
+    auto &Pair = SpanTypes[Element];
+    SpanType *&T = ReadOnly ? Pair.second : Pair.first;
+    if (!T)
+      T = create<SpanType>(Element, ReadOnly);
     return T;
   }
 

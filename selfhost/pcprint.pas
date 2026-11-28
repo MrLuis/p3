@@ -216,6 +216,15 @@ begin
       end
       else
         bufAdd(outBuf, 'interface');
+    tySpan:
+      begin
+        if t^.spanReadOnly then
+          bufAdd(outBuf, 'TReadOnlySpan<')
+        else
+          bufAdd(outBuf, 'TSpan<');
+        addDescribedType(t^.spanElement);
+        bufAddChar(outBuf, '>');
+      end;
   else
     bufAddTypeName(outBuf, t);
   end;
@@ -1655,6 +1664,18 @@ begin
         indent := indent + 2;
         visitExpr(e^.base);
         visitExpr(e^.index);
+        indent := indent - 2;
+      end;
+    nkSlice:
+      begin
+        line('SliceExpr');
+        endExpr(e);
+        indent := indent + 2;
+        visitExpr(e^.sliceBase);
+        if e^.sliceLo <> nil then
+          visitExpr(e^.sliceLo);
+        if e^.sliceHi <> nil then
+          visitExpr(e^.sliceHi);
         indent := indent - 2;
       end;
     nkField:

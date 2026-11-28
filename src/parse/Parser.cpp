@@ -5270,14 +5270,50 @@ Expr *Parser::parseSelectors(Expr *Base) {
     }
     if (Tok.is(tok::l_square)) {
       SourceLocation LBrack = consumeToken();
-      do {
-        Expr *Idx = parseExpression();
-        if (!Idx)
+      if (tryConsume(tok::dotdot)) {
+        Expr *Hi = nullptr;
+        if (Tok.isNot(tok::r_square)) {
+          Hi = parseExpression();
+          if (!Hi)
+            return nullptr;
+        }
+        if (!expect(tok::r_square, "after slice range")) {
+          Diags.note(LBrack, "to match this '['");
+          return nullptr;
+        }
+        Base = Ctx.create<SliceExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
+                                     Base, nullptr, Hi);
+        continue;
+      }
+      Expr *Idx = parseExpression();
+      if (!Idx)
+        return nullptr;
+      if (tryConsume(tok::dotdot)) {
+        Expr *Hi = nullptr;
+        if (Tok.isNot(tok::r_square)) {
+          Hi = parseExpression();
+          if (!Hi)
+            return nullptr;
+        }
+        if (!expect(tok::r_square, "after slice range")) {
+          Diags.note(LBrack, "to match this '['");
+          return nullptr;
+        }
+        Base = Ctx.create<SliceExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
+                                     Base, Idx, Hi);
+        continue;
+      }
+      Base = Ctx.create<IndexExpr>(SourceRange(Base->getBeginLoc(),
+                                               Idx->getRange().getEnd()),
+                                   Base, Idx);
+      while (tryConsume(tok::comma)) {
+        Expr *NextIdx = parseExpression();
+        if (!NextIdx)
           return nullptr;
         Base = Ctx.create<IndexExpr>(SourceRange(Base->getBeginLoc(),
-                                                 Idx->getRange().getEnd()),
-                                     Base, Idx);
-      } while (tryConsume(tok::comma));
+                                                 NextIdx->getRange().getEnd()),
+                                     Base, NextIdx);
+      }
       if (!expect(tok::r_square, "after array index")) {
         Diags.note(LBrack, "to match this '['");
         return nullptr;

@@ -863,6 +863,14 @@ Type *Checker::visitIndexExpr(IndexExpr *E){
     }
     return AC->getElementType();
   }
+  if (auto *SP = llvm::dyn_cast<SpanType>(BT)) { // a[0..high(a)]
+    if (!IT->isIntegerLike()) {
+      Diags.error(E->getIndex()->getBeginLoc(), "span index must be an integer",
+                  {E->getIndex()->getRange()});
+      return errorType();
+    }
+    return SP->getElementType();
+  }
   if (BT->isAnsiString()) { // s[1..length(s)]
     if (!IT->isIntegerLike()) {
       Diags.error(E->getIndex()->getBeginLoc(), "string index must be an integer",
@@ -970,6 +978,52 @@ Type *Checker::visitIndexExpr(IndexExpr *E){
                   {E->getIndex()->getRange()});
   }
   return AT->getElementType();
+}
+
+Type *Checker::visitSliceExpr(SliceExpr *E){
+  Type *BT = check(E->getBase());
+  bool OK = !BT->isError();
+  for (Expr *Bound : {E->getLo(), E->getHi()}) {
+    if (!Bound)
+      continue;
+    Type *IT = check(Bound);
+    if (IT->isError()) {
+      OK = false;
+    } else if (!IT->isIntegerLike()) {
+      Diags.error(Bound->getBeginLoc(), "slice bound must be an integer",
+                  {Bound->getRange()});
+      OK = false;
+    }
+  }
+  if (!OK)
+    return errorType();
+  if (auto *SP = llvm::dyn_cast<SpanType>(BT)) {
+    bool RO = SP->isReadOnly() || constParamRoot(E->getBase()) != nullptr;
+    return Ctx.getSpanType(SP->getElementType(), RO);
+  }
+  if (auto *DA = llvm::dyn_cast<DynArrayType>(BT))
+    return Ctx.getSpanType(DA->getElementType(),
+                           constParamRoot(E->getBase()) != nullptr);
+  if (auto *OA = llvm::dyn_cast<OpenArrayType>(BT))
+    return Ctx.getSpanType(OA->getElementType(),
+                           constParamRoot(E->getBase()) != nullptr);
+  if (auto *AT = llvm::dyn_cast<ArrayType>(BT)) {
+    if (AT->isBitPacked()) {
+      Diags.error(E->getBase()->getBeginLoc(),
+                  "cannot slice a bitpacked array",
+                  {E->getBase()->getRange()});
+      return errorType();
+    }
+    bool RO = constParamRoot(E->getBase()) != nullptr ||
+              !isVariableReference(E->getBase());
+    return Ctx.getSpanType(AT->getElementType(), RO);
+  }
+  if (BT->isAnsiString() || BT->isShortString() || BT->isStringLiteral())
+    return Ctx.getSpanType(Ctx.getCharType(), /*ReadOnly=*/true);
+  Diags.error(E->getBase()->getBeginLoc(),
+              "cannot slice a value of type " + quoted(BT),
+              {E->getBase()->getRange()});
+  return errorType();
 }
 
 

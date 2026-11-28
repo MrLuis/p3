@@ -844,6 +844,9 @@ void Checker::declareClassVar(ClassType *C, VarDecl *V){
   V->setVarClass(C);
   if (containsFile(V->getType()))
     Diags.error(MN.Loc, "a class variable cannot be a file", {MN.getRange()});
+  if (containsSpan(V->getType()))
+    Diags.error(MN.Loc, "a class variable cannot contain a span",
+                {MN.getRange()});
   if (Expr *Init = V->getInit()) { // a typed constant
     Used.insert(V);
     ConstValue Folded;
@@ -1647,6 +1650,9 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
       F->setType(resolveType(F->getTypeSpec()));
       if (containsFile(F->getType()))
         Diags.error(MN.Loc, "a field of a class cannot be a file",
+                    {MN.getRange()});
+      if (containsSpan(F->getType()))
+        Diags.error(MN.Loc, "a field of a class cannot contain a span",
                     {MN.getRange()});
       if (F->getRace() == RaceQualifier::Isolated)
         Diags.error(MN.Loc,

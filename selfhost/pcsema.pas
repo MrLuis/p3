@@ -79,6 +79,11 @@ type
 
   TLongArray = array[0..$FFFFFFF] of longint;
   PLongArray = ^TLongArray;
+  PSpanDecl = ^TSpanDecl;
+  TSpanDecl = record
+    elem: PType;
+    roDecl, rwDecl: PDecl;
+  end;
 
 var
   mode: TLangMode;
@@ -92,6 +97,7 @@ var
   activeFors: TPtrList;       { of PNode (nkFor, nkForIn), innermost last }
   loopDepth: longint;
   pendingPointers: TPtrList;  { of PPendingPointer }
+  spanDecls: TPtrList;        { of PSpanDecl: TSpan<T> / TReadOnlySpan<T> }
   containers: TPtrList;       { statement sequences / labeled statements }
   directSequence: pointer;
   routineBody: PNode;
@@ -674,6 +680,8 @@ begin
                     bkSeek, bkFilePos, bkFileSize, bkGetFileHandle,
                     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
                     bkVectorMask, bkVectorLoad, bkVectorStore,
+                    bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
+                    bkSpanToString, bkSpanCopy, bkSpanFill,
                     bkAssignFile, bkCloseFile, bkExceptAddr];
 end;
 
@@ -1848,6 +1856,23 @@ end;
 
 function isAssignable(target, value: PType): boolean;
 begin
+  if target^.kind = tySpan then
+  begin
+    if value^.kind = tySpan then
+      exit((target^.spanElement = value^.spanElement) and
+           (target^.spanReadOnly or not value^.spanReadOnly));
+    if value^.kind = tyDynArray then
+      exit(value^.dynElement = target^.spanElement);
+    if value^.kind = tyOpenArray then
+      exit(value^.openElement = target^.spanElement);
+    if value^.kind = tyArray then
+      exit((not value^.isBitPackedArray) and (value^.elementType = target^.spanElement));
+    if (value^.kind = tyAnsiString) or (value^.kind = tyShortString) then
+      exit(target^.spanReadOnly and (target^.spanElement^.kind = tyChar));
+    exit(false);
+  end;
+  if value^.kind = tySpan then
+    exit(false);
   if (target^.kind = tyOpenArray) or (value^.kind = tyOpenArray) then
     exit(false); { only passed along and indexed }
   if (target^.kind in [tyDynArray, tyTask, tyToken, tyIterator]) and (target <> value) then
@@ -2009,7 +2034,9 @@ begin
       else
         isVariableReference := isVariableReference(e^.base);
     nkIndex:
-      if (e^.base^.typ <> nil) and (e^.base^.typ^.kind in [tyDynArray, tyPointer]) then
+      if (e^.base^.typ <> nil) and (e^.base^.typ^.kind = tySpan) then
+        isVariableReference := (e^.idxProp = nil) and not e^.base^.typ^.spanReadOnly
+      else if (e^.base^.typ <> nil) and (e^.base^.typ^.kind in [tyDynArray, tyPointer]) then
         isVariableReference := e^.idxProp = nil { on the heap, like p^; p[i] }
       else
         isVariableReference := (e^.idxProp = nil) and isVariableReference(e^.base);
@@ -2149,8 +2176,8 @@ begin
     case e^.kind of
       nkIndex:
         begin
-          { (a dynamic array's elements are not the parameter) }
-          if (e^.idxProp <> nil) or (e^.base^.typ^.kind in [tyDynArray, tyPointer]) then
+          { (a dynamic array's or span's elements are not the parameter) }
+          if (e^.idxProp <> nil) or (e^.base^.typ^.kind in [tyDynArray, tyPointer, tySpan]) then
             exit(nil);
           e := e^.base;
         end;
@@ -3207,7 +3234,27 @@ end;
 function checkModifiable(e: PNode): boolean;
 var
   v: PDecl;
+  curN: PNode;
 begin
+  curN := e;
+  while curN <> nil do
+  begin
+    if curN^.kind = nkParen then
+      curN := curN^.inner
+    else if (curN^.kind = nkField) and not isObject(curN^.base) then
+      curN := curN^.base
+    else
+      break;
+  end;
+  if (curN <> nil) and (curN^.kind = nkIndex) and (curN^.idxProp = nil) and
+     (curN^.base^.typ <> nil) and (curN^.base^.typ^.kind = tySpan) and
+     curN^.base^.typ^.spanReadOnly then
+  begin
+    ms('cannot modify an element of ');
+    maT(curN^.base^.typ);
+    errR(e^.b, nodeRange(e));
+    exit(false);
+  end;
   v := ownedVarOf(e);
   if (v <> nil) and (e <> ownedTarget) then
   begin
@@ -3852,7 +3899,13 @@ begin
     f := PDecl(listGet(fl^.fixed, i));
     f^.fieldType := resolveType(f^.fieldSpec, nil);
     if isError(f^.fieldType) then
+      ok := false
+    else if containsSpan(f^.fieldType) then
+    begin
+      ms('a record field cannot contain a span');
+      errR(f^.loc, identRange(f^.ident));
       ok := false;
+    end;
     if not addField(f, all, seen) then
       ok := false;
   end;
@@ -3945,6 +3998,12 @@ begin
           errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
           exit;
         end;
+        if containsSpan(elem) then
+        begin
+          ms('the elements of a dynamic array cannot contain a span');
+          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
+          exit;
+        end;
         buildType := dynArrayType(elem);
       end;
     tsOpenArray:
@@ -3955,6 +4014,12 @@ begin
         if containsFile(elem) then
         begin
           ms('the elements of an open array cannot be files');
+          errR(ts^.openSpec^.b, specRange(ts^.openSpec));
+          exit;
+        end;
+        if containsSpan(elem) then
+        begin
+          ms('the elements of an open array cannot contain a span');
           errR(ts^.openSpec^.b, specRange(ts^.openSpec));
           exit;
         end;
@@ -4037,7 +4102,7 @@ begin
         end;
         if ts^.asyncIterator then
         begin
-          if (t^.kind = tyUntyped) or containsFile(t) then
+          if (t^.kind = tyUntyped) or containsFile(t) or containsSpan(t) then
           begin
             ms('the values of an iterator cannot be ');
             maT(t);
@@ -4045,6 +4110,12 @@ begin
             exit(errorType);
           end;
           exit(iteratorType(t));
+        end;
+        if (t <> nil) and containsSpan(t) then
+        begin
+          ms('the result of a task cannot contain a span');
+          errR(ts^.asyncInner^.b, specRange(ts^.asyncInner));
+          exit(errorType);
         end;
         exit(taskType(t));
       end;
@@ -4073,9 +4144,12 @@ begin
           t := resolveType(es, nil);
           if isError(t) then
             ok := false
-          else if containsFile(t) then
+          else if containsFile(t) or containsSpan(t) then
           begin
-            ms('the elements of a tuple cannot be files');
+            if containsSpan(t) then
+              ms('the elements of a tuple cannot contain a span')
+            else
+              ms('the elements of a tuple cannot be files');
             errR(es^.b, specRange(es));
             ok := false;
           end;
@@ -4189,6 +4263,12 @@ begin
         elem := resolveType(ts^.element, nil);
         listInit(indexes);
         ok := not isError(elem);
+        if ok and containsSpan(elem) then
+        begin
+          ms('the elements of an array cannot contain a span');
+          errR(ts^.element^.b, specRange(ts^.element));
+          ok := false;
+        end;
         for i := 0 to ts^.indexes.count - 1 do
         begin
           idx := resolveType(PTypeSpec(listGet(ts^.indexes, i)), nil);
@@ -4251,7 +4331,7 @@ begin
              not ((ts^.rtOfObject or ts^.rtReference) and
                   ((res^.kind = tyShortString) or isMethodPointer(res) or
                    ((res^.kind = tyRecord) and not containsFile(res) and
-                    not containsInterface(res)))) then
+                    not containsInterface(res) and not containsSpan(res)))) then
           begin
             ms('function result type must be a simple or pointer type, not ');
             maT(res);
@@ -4835,6 +4915,9 @@ end;
 
 function sameDefaults(heading, impl: PDecl): boolean; forward;
 function isPCharLiteral(target: PType; value: PNode): boolean; forward;
+function isCharSpanLiteral(target: PType; value: PNode): boolean; forward;
+function isSpanWritable(target: PType; value: PNode): boolean; forward;
+function checkSpanWritable(target: PType; value: PNode; loc: TLoc): boolean; forward;
 function addOverload(first, r: PDecl): boolean; forward;
 
 { 'TFoo.Bar' (without quotes) }
@@ -6160,6 +6243,11 @@ begin
           begin
             ms('a field of a class cannot be a file');
             errR(m^.ident.loc, identRange(m^.ident));
+          end
+          else if containsSpan(m^.fieldType) then
+          begin
+            ms('a field of a class cannot contain a span');
+            errR(m^.ident.loc, identRange(m^.ident));
           end;
           if m^.race = rqIsolated then
           begin
@@ -6348,6 +6436,11 @@ begin
   if containsFile(v^.varType) then
   begin
     ms('a class variable cannot be a file');
+    errR(v^.ident.loc, identRange(v^.ident));
+  end
+  else if containsSpan(v^.varType) then
+  begin
+    ms('a class variable cannot contain a span');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
   if v^.init <> nil then { a typed constant }
@@ -8053,6 +8146,12 @@ begin
   v^.varType := resolveType(v^.varSpec, nil);
   v^.owner := curRoutine;
   checkOwnedDecl(v);
+  if (not isError(v^.varType)) and containsSpan(v^.varType) and
+     ((curRoutine = nil) or ((v^.init <> nil) and not v^.isInitVar)) then
+  begin
+    ms('a global variable cannot contain a span');
+    errR(v^.ident.loc, identRange(v^.ident));
+  end;
   if v^.varExternal or v^.varCVar then
     checkExternalVar(v);
   if v^.absTarget <> nil then
@@ -8222,7 +8321,7 @@ begin
     if not isError(resultTy) and not isValidResultType(resultTy) and
        (resultTy^.kind <> tyShortString) and not isMethodPointer(resultTy) and
        not (not isISO and (resultTy^.kind in [tyRecord, tyArray]) and
-            not containsFile(resultTy)) then
+            not containsFile(resultTy) and not containsSpan(resultTy)) then
     begin
       ms('function result type must be a simple or pointer type, not ');
       maT(resultTy);
@@ -8268,7 +8367,8 @@ begin
     resultTy := resultTy^.taskResult;
     if not isError(resultTy) and not isValidResultType(resultTy) and
        (resultTy^.kind <> tyShortString) and
-       not ((resultTy^.kind = tyRecord) and not containsFile(resultTy)) then
+       not ((resultTy^.kind = tyRecord) and not containsFile(resultTy) and
+            not containsSpan(resultTy)) then
     begin
       ms('the result of a task cannot be ');
       maT(resultTy);
@@ -9162,6 +9262,8 @@ function isGenericName(name: PName): boolean;
 var
   n: longint;
 begin
+  if not isISO and ((name = intern('tspan')) or (name = intern('treadonlyspan'))) then
+    exit(true);
   isGenericName := false;
   for n := 1 to 16 do
     if lookup(genericKey(name, n)) <> nil then
@@ -9294,6 +9396,63 @@ procedure declareRoutine(r: PDecl); forward;
   bodies checked later. Nil after a diagnostic. }
 function specializeTypeFor(const name: TIdent; g: PDecl; const types: TPtrList): PDecl; forward;
 
+function resolveBuiltinSpan(const name: TIdent; elem: PType): PDecl;
+var
+  i: longint;
+  entry: PSpanDecl;
+  ro: boolean;
+  d: PDecl;
+begin
+  resolveBuiltinSpan := nil;
+  if containsFile(elem) or containsSpan(elem) or
+     (elem^.kind in [tyOpenArray, tyArrayOfConst, tyUntyped]) then
+  begin
+    ms('span element type cannot contain files or spans');
+    errR(name.loc, identRange(name));
+    exit;
+  end;
+  ro := name.name = intern('treadonlyspan');
+  for i := 0 to spanDecls.count - 1 do
+  begin
+    entry := PSpanDecl(listGet(spanDecls, i));
+    if entry^.elem = elem then
+    begin
+      if ro then
+      begin
+        if entry^.roDecl = nil then
+        begin
+          d := newDecl(dkType, name, noLoc);
+          d^.declType := spanType(elem, true);
+          entry^.roDecl := d;
+        end;
+        exit(entry^.roDecl);
+      end
+      else
+      begin
+        if entry^.rwDecl = nil then
+        begin
+          d := newDecl(dkType, name, noLoc);
+          d^.declType := spanType(elem, false);
+          entry^.rwDecl := d;
+        end;
+        exit(entry^.rwDecl);
+      end;
+    end;
+  end;
+  entry := PSpanDecl(arenaAlloc(sizeof(TSpanDecl)));
+  entry^.elem := elem;
+  entry^.roDecl := nil;
+  entry^.rwDecl := nil;
+  listAdd(spanDecls, entry);
+  d := newDecl(dkType, name, noLoc);
+  d^.declType := spanType(elem, ro);
+  if ro then
+    entry^.roDecl := d
+  else
+    entry^.rwDecl := d;
+  resolveBuiltinSpan := d;
+end;
+
 function specializeType(const name: TIdent; const args: TPtrList): PDecl;
 var
   types: TPtrList;
@@ -9302,6 +9461,22 @@ var
   i: longint;
 begin
   specializeType := nil;
+  if not isISO and (lookup(name.name) = nil) and
+     ((name.name = intern('tspan')) or (name.name = intern('treadonlyspan'))) then
+  begin
+    if args.count <> 1 then
+    begin
+      ms('''');
+      maN(name.spelling);
+      ma(''' expects 1 type parameter');
+      errR(name.loc, identRange(name));
+      exit;
+    end;
+    t := resolveType(PTypeSpec(listGet(args, 0)), nil);
+    if isError(t) then
+      exit;
+    exit(resolveBuiltinSpan(name, t));
+  end;
   if not typeInstancesInit then
   begin
     listInit(typeInstances);
@@ -9686,6 +9861,54 @@ begin
                      ((c^.constType <> nil) and (getBase(c^.constType)^.kind = tyChar)));
 end;
 
+function isCharSpanLiteral(target: PType; value: PNode): boolean;
+var
+  c: PDecl;
+begin
+  if isISO or (target^.kind <> tySpan) or not target^.spanReadOnly or
+     (target^.spanElement^.kind <> tyChar) then
+    exit(false);
+  if value^.kind = nkStringLit then
+    exit(true);
+  if value^.kind <> nkNameRef then
+    exit(false);
+  c := value^.refDecl;
+  isCharSpanLiteral := (c <> nil) and (c^.kind = dkConst) and
+                       ((c^.constValue.kind = ckString) or
+                        ((c^.constType <> nil) and (getBase(c^.constType)^.kind = tyChar)));
+end;
+
+function isSpanWritable(target: PType; value: PNode): boolean;
+var
+  vt: PType;
+begin
+  if (target^.kind <> tySpan) or target^.spanReadOnly then
+    exit(true);
+  vt := value^.typ;
+  if vt = nil then
+    exit(true);
+  if vt^.kind = tySpan then
+    exit(not vt^.spanReadOnly);
+  if vt^.kind in [tyDynArray, tyOpenArray] then
+    exit(constParamRoot(value) = nil);
+  if vt^.kind in [tyArray, tyAnsiString, tyShortString] then
+    exit(isVariableReference(value) and (constParamRoot(value) = nil));
+  isSpanWritable := true;
+end;
+
+function checkSpanWritable(target: PType; value: PNode; loc: TLoc): boolean;
+begin
+  if not isSpanWritable(target, value) then
+  begin
+    ms('cannot create a writable span ');
+    maT(target);
+    ma(' from read-only or temporary value');
+    errR(loc, nodeRange(value));
+    exit(false);
+  end;
+  checkSpanWritable := true;
+end;
+
 { --- Overload resolution (objfpc) --- }
 
 { The routines a call of first's name may mean: first's overloads; for a
@@ -9741,6 +9964,14 @@ var
   pb, ab, c: PType;
   d: longint;
 begin
+  if (p^.kind = tySpan) and (a^.kind = tySpan) then
+  begin
+    if p^.spanReadOnly and not a^.spanReadOnly then
+      exit(1);
+    exit(0);
+  end;
+  if p^.kind = tySpan then
+    exit(2);
   if p = a then
     exit(0);
   pb := getBase(p);
@@ -10093,13 +10324,16 @@ begin
         exit;
       continue;
     end;
-    if not isAssignable(pt, at) and not isPCharLiteral(pt, arg) then
+    if not isAssignable(pt, at) and not isPCharLiteral(pt, arg) and
+       not isCharSpanLiteral(pt, arg) then
     begin
       if findConversion(at, pt, false) = nil then
         exit;
       cost := cost + 1000; { a record's := operator }
       continue;
     end;
+    if not isSpanWritable(pt, arg) then
+      exit;
     cost := cost + conversionCost(pt, at);
     penalty := penalty + signPenalty(pt, at);
   end;
@@ -10381,6 +10615,38 @@ var
     tof: PType;
   begin
     gs := PScope(def^.genericScope);
+    if not isISO and ((ss^.spName.name = intern('tspan')) or
+                      (ss^.spName.name = intern('treadonlyspan'))) and
+       (ss^.spArgs.count = 1) then
+    begin
+      tof := nil;
+      if at^.kind = tySpan then
+      begin
+        if (ss^.spName.name = intern('treadonlyspan')) or not at^.spanReadOnly then
+          tof := at^.spanElement;
+      end
+      else if at^.kind = tyDynArray then
+        tof := at^.dynElement
+      else if at^.kind = tyOpenArray then
+        tof := at^.openElement
+      else if (at^.kind = tyArray) and not at^.isBitPackedArray then
+        tof := at^.elementType
+      else if at^.kind in [tyAnsiString, tyShortString, tyStringLit] then
+      begin
+        if (at^.kind <> tyStringLit) or (ss^.spName.name = intern('treadonlyspan')) then
+          tof := tyCharT;
+      end;
+      if tof <> nil then
+      begin
+        ta := PTypeSpec(listGet(ss^.spArgs, 0));
+        q := typeParamNamed(def, ta);
+        if q >= 0 then
+          give(q, tof, v)
+        else if ta^.kind = tsSpecialize then
+          inferFromSpecialization(ta, tof, v);
+      end;
+      exit;
+    end;
     if (gs = nil) or not typeInstancesInit then
       exit;
     gd := scopeFind(gs, genericKey(ss^.spName.name, ss^.spArgs.count));
@@ -10818,6 +11084,11 @@ begin
     if (d <> nil) and (d^.kind = dkType) and (d^.declType <> nil) then
     begin
       pp^.ptr^.pointee := d^.declType;
+      if containsSpan(d^.declType) then
+      begin
+        ms('a pointer cannot point to a span');
+        errR(id.loc, specRange(pp^.spec));
+      end;
       continue;
     end;
     if d <> nil then
@@ -11813,7 +12084,7 @@ begin
            ((d^.init = nil) or d^.isInitVar) and not d^.isClassVar and
            (d^.varType <> nil) then
           keep := not (d^.varType^.kind in [tyOpenArray, tyArrayOfConst, tyUntyped]) and
-                  not containsFile(d^.varType);
+                  not containsFile(d^.varType) and not containsSpan(d^.varType);
       if keep then
       begin
         listAdd(kept, listGet(f^.params, i));
@@ -11842,7 +12113,9 @@ begin
     else if t^.kind in [tyOpenArray, tyArrayOfConst, tyUntyped] then
       why := 'of a type that can be copied, not an open or untyped parameter'
     else if containsFile(t) then
-      why := 'of a type that can be copied, not a file';
+      why := 'of a type that can be copied, not a file'
+    else if containsSpan(t) then
+      why := 'of a type that can be copied, not a span';
     if why <> '' then
     begin
       ms('''');
@@ -12650,7 +12923,7 @@ begin
     end;
     checkWideToChar(pt, arg);
     if not isAssignable(pt, at) and not isPCharLiteral(pt, arg) and
-       not convertImplicitly(arg, pt) then
+       not isCharSpanLiteral(pt, arg) and not convertImplicitly(arg, pt) then
     begin
       ms('cannot pass a value of type ');
       maT(at);
@@ -12662,6 +12935,7 @@ begin
     end
     else
     begin
+      checkSpanWritable(pt, arg, arg^.b);
       if p^.isConstRef and (at = pt) and
          ((arg^.convOp = nil) or arg^.convSuspended) and
          isConstRefAddressable(arg) then
@@ -12787,6 +13061,7 @@ begin
   bufInit(msg);
   listInit(activeFors);
   listInit(pendingPointers);
+  listInit(spanDecls);
   listInit(containers);
   listInit(pendingGotos);
   mapInit(unitInterfaces);

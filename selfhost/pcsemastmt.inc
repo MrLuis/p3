@@ -785,20 +785,82 @@ end;
 
 { getmem(p, n) freemem(p) reallocmem(p, n) fillchar(x, n, v)
   move(src, dst, n) halt[(code)] }
-{ VectorStore(address, vector) }
+{ helper: element type of a contiguous container for spans / vectors, or nil }
+function spanElementOf(t: PType; allowStrings, allowLit: boolean): PType;
+begin
+  spanElementOf := nil;
+  if t = nil then
+    exit;
+  case t^.kind of
+    tySpan: spanElementOf := t^.spanElement;
+    tyDynArray: spanElementOf := t^.dynElement;
+    tyOpenArray: spanElementOf := t^.openElement;
+    tyArray:
+      if not t^.isBitPackedArray then
+        spanElementOf := t^.elementType;
+    tyAnsiString, tyShortString:
+      if allowStrings then
+        spanElementOf := tyCharT;
+    tyStringLit:
+      if allowLit then
+        spanElementOf := tyCharT;
+  end;
+end;
+
+{ VectorStore(address, vector) or VectorStore(container, offset, vector) }
 procedure checkVectorStore(s: PNode);
 var
-  p, v: PType;
+  p, v, elem, ot: PType;
   i: longint;
+  a0, a1, a2: PNode;
 begin
-  if s^.args.count <> 2 then
+  if (s^.args.count <> 2) and (s^.args.count <> 3) then
   begin
     ms('');
     maCallee(s^.callee);
-    ma(' expects 2 arguments');
+    ma(' expects 2 or 3 arguments');
     errR(s^.callee.loc, nodeRange(s));
     for i := 0 to s^.args.count - 1 do
       check(PNode(listGet(s^.args, i)));
+    exit;
+  end;
+  if s^.args.count = 3 then
+  begin
+    a0 := PNode(listGet(s^.args, 0));
+    a1 := PNode(listGet(s^.args, 1));
+    a2 := PNode(listGet(s^.args, 2));
+    p := check(a0);
+    ot := check(a1);
+    v := check(a2);
+    if isError(p) or isError(ot) or isError(v) then
+      exit;
+    elem := spanElementOf(p, true, false);
+    if elem = nil then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects a writable span, array, or string, not ');
+      maT(p);
+      errR(a0^.b, nodeRange(a0));
+    end
+    else
+      checkSpanWritable(spanType(elem, false), a0, a0^.b);
+    if not isIntegerLike(ot) then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects an integer offset, not ');
+      maT(ot);
+      errR(a1^.b, nodeRange(a1));
+    end;
+    if v^.kind <> tyVector then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects a vector, not ');
+      maT(v);
+      errR(a2^.b, nodeRange(a2));
+    end;
     exit;
   end;
   p := check(PNode(listGet(s^.args, 0)));
@@ -820,6 +882,82 @@ begin
     ma(' expects a vector, not ');
     maT(v);
     errR(PNode(listGet(s^.args, 1))^.b, nodeRange(PNode(listGet(s^.args, 1))));
+  end;
+end;
+
+procedure checkSpanProc(s: PNode; k: TBuiltinKind);
+var
+  i: longint;
+  a0, a1: PNode;
+  t0, t1, dstElem, roTarget: PType;
+  byteCharOk: boolean;
+begin
+  if s^.args.count <> 2 then
+  begin
+    ms('');
+    maCallee(s^.callee);
+    ma(' expects 2 arguments');
+    errR(s^.callee.loc, nodeRange(s));
+    for i := 0 to s^.args.count - 1 do
+      check(PNode(listGet(s^.args, i)));
+    exit;
+  end;
+  a0 := PNode(listGet(s^.args, 0));
+  a1 := PNode(listGet(s^.args, 1));
+  if k = bkSpanFill then
+  begin
+    t0 := check(a0);
+    t1 := check(a1);
+    if isError(t0) or isError(t1) then
+      exit;
+    dstElem := spanElementOf(t0, false, false);
+    if (dstElem = nil) or ((t0^.kind = tySpan) and t0^.spanReadOnly) then
+    begin
+      ms('''spanfill'' expects a writable span or byte/char array, not ');
+      maT(t0);
+      errR(a0^.b, nodeRange(a0));
+      exit;
+    end;
+    checkSpanWritable(spanType(dstElem, false), a0, a0^.b);
+    if not isAssignable(dstElem, t1) and not convertImplicitly(a1, dstElem) then
+    begin
+      ms('cannot fill elements of ');
+      maT(dstElem);
+      ma(' with ');
+      maT(t1);
+      errR(a1^.b, nodeRange(a1));
+    end;
+    exit;
+  end;
+  { SpanCopy(src, dst) }
+  t0 := check(a0);
+  t1 := check(a1);
+  if isError(t0) or isError(t1) then
+    exit;
+  dstElem := spanElementOf(t1, false, false);
+  if (dstElem = nil) or ((t1^.kind = tySpan) and t1^.spanReadOnly) then
+  begin
+    ms('''spancopy'' destination must be a writable span or array, not ');
+    maT(t1);
+    errR(a1^.b, nodeRange(a1));
+    exit;
+  end;
+  checkSpanWritable(spanType(dstElem, false), a1, a1^.b);
+  roTarget := spanType(dstElem, true);
+  byteCharOk := false;
+  if dstElem^.kind = tyChar then
+    byteCharOk := isAssignable(spanType(tyByteT, true), t0)
+  else if (dstElem^.kind = tyInteger) and (dstElem^.bits = 8) and not dstElem^.isSigned then
+    byteCharOk := isAssignable(spanType(tyCharT, true), t0) or
+                  isCharSpanLiteral(spanType(tyCharT, true), a0);
+  if not isAssignable(roTarget, t0) and not isCharSpanLiteral(roTarget, a0) and
+     not byteCharOk then
+  begin
+    ms('cannot copy from ');
+    maT(t0);
+    ma(' into ');
+    maT(t1);
+    errR(a0^.b, nodeRange(a0));
   end;
 end;
 
@@ -1009,7 +1147,7 @@ begin
         if not arity(1) then
           exit;
         if isStringish(argType(e, 0)) or
-           (argType(e, 0)^.kind in [tyArrayOfConst, tyOpenArray, tyDynArray]) then
+           (argType(e, 0)^.kind in [tyArrayOfConst, tyOpenArray, tyDynArray, tySpan]) then
           checkStringFunction := tyIntegerT
         else
           checkStringFunction := bad(argNode(e, 0), 'a string');
@@ -1619,6 +1757,7 @@ var
   tys, noNames: TPtrList;
   a0: PNode;
   v: PDecl;
+  k: longint;
 
   function arity(n: longint): boolean;
   var
@@ -1700,13 +1839,25 @@ begin
         end;
         res := tyQWordT;
       end;
-    bkVectorLoad: { VectorLoad(TVector, address) }
+    bkVectorLoad: { VectorLoad(TVector, address) or VectorLoad(TVector, container, offset) }
       begin
-        if not arity(2) then
+        if (e^.args.count <> 2) and (e^.args.count <> 3) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects 2 or 3 arguments');
+          errR(e^.callee.loc, nodeRange(e));
+          for k := 0 to e^.args.count - 1 do
+            check(argNode(e, k));
           exit;
+        end;
         t := checkTypeOrValue(argNode(e, 0));
         lt := check(argNode(e, 1));
-        if isError(t) or isError(lt) then
+        if e^.args.count = 3 then
+          rt := check(argNode(e, 2))
+        else
+          rt := nil;
+        if isError(t) or isError(lt) or ((rt <> nil) and isError(rt)) then
           exit;
         if t^.kind <> tyVector then
         begin
@@ -1715,6 +1866,29 @@ begin
           ma(' expects a vector type, not ');
           maT(t);
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if e^.args.count = 3 then
+        begin
+          if spanElementOf(lt, true, true) = nil then
+          begin
+            ms('');
+            maCallee(e^.callee);
+            ma(' expects a span, array, or string, not ');
+            maT(lt);
+            errR(argNode(e, 1)^.b, nodeRange(argNode(e, 1)));
+            exit;
+          end;
+          if not isIntegerLike(rt) then
+          begin
+            ms('');
+            maCallee(e^.callee);
+            ma(' expects an integer offset, not ');
+            maT(rt);
+            errR(argNode(e, 2)^.b, nodeRange(argNode(e, 2)));
+            exit;
+          end;
+          res := t;
           exit;
         end;
         if lt^.kind <> tyPointer then
@@ -1727,6 +1901,74 @@ begin
           exit;
         end;
         res := t;
+      end;
+    bkDoubleToBits:
+      begin
+        if not arity(1) then
+          exit;
+        t := check(argNode(e, 0));
+        if isError(t) then
+          exit;
+        if (t^.kind <> tyReal) and not isIntegerLike(t) then
+        begin
+          ms('''DoubleToBits'' expects a real or integer value, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        res := tyQWordT;
+      end;
+    bkBitsToDouble:
+      begin
+        if not arity(1) then
+          exit;
+        t := check(argNode(e, 0));
+        if isError(t) then
+          exit;
+        if not isIntegerLike(t) then
+        begin
+          ms('''BitsToDouble'' expects an integer, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        res := tyRealT;
+      end;
+    bkPointerAddress:
+      begin
+        if not arity(1) then
+          exit;
+        t := check(argNode(e, 0));
+        if isError(t) then
+          exit;
+        if not (t^.kind in [tyPointer, tyNil, tyClass, tyClassRef]) then
+        begin
+          ms('''PointerAddress'' expects a pointer or object reference, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        res := tyQWordT;
+      end;
+    bkSpanToString:
+      begin
+        if not arity(1) then
+          exit;
+        a0 := argNode(e, 0);
+        t := check(a0);
+        if isError(t) then
+          exit;
+        lt := spanType(tyCharT, true);
+        rt := spanType(tyByteT, true);
+        if not isAssignable(lt, t) and not isAssignable(rt, t) and
+           not isCharSpanLiteral(lt, a0) then
+        begin
+          ms('''SpanToString'' expects a char or byte span, not ');
+          maT(t);
+          errR(a0^.b, nodeRange(a0));
+          exit;
+        end;
+        res := ansiStringType;
       end;
     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros: { the bits of an integer }
       begin
@@ -1808,7 +2050,7 @@ begin
           errR(a0^.b, nodeRange(a0));
           exit;
         end;
-        if t^.kind in [tyShortString, tyArrayOfConst, tyOpenArray, tyDynArray] then
+        if t^.kind in [tyShortString, tyArrayOfConst, tyOpenArray, tyDynArray, tySpan] then
           res := tyIntegerT
         else if t^.kind = tyArray then
           res := t^.indexType
@@ -3407,6 +3649,7 @@ begin
       bkGetMem, bkFreeMem, bkReallocMem, bkFillChar, bkMove, bkHalt:
         checkMemoryProc(s, d^.builtin);
       bkVectorStore: checkVectorStore(s);
+      bkSpanCopy, bkSpanFill: checkSpanProc(s, d^.builtin);
     else
       ;
     end;
@@ -4217,6 +4460,7 @@ begin
   end;
   checkWideToChar(targetTy, s^.value);
   if not isAssignable(targetTy, valueTy) and
+     not isCharSpanLiteral(targetTy, s^.value) and
      not convertImplicitly(s^.value, targetTy) then
   begin
     ms('assigning to ');
@@ -4225,16 +4469,20 @@ begin
     maT(valueTy);
     errRR(s^.assignLoc, nodeRange(target), nodeRange(s^.value));
   end
-  else if anyNullSafety then
+  else
   begin
-    d := nullDeclOf(target);
-    if (d <> nil) and (d^.kind = dkRoutine) then { F := v }
-      d := d^.resultVar;
-    if (target^.kind = nkNameRef) and (target^.refDecl <> nil) and
-       (target^.refDecl^.kind = dkRoutine) and (d <> nil) then
-      nullAssign(nil, d, s^.value)
-    else
-      nullAssign(target, d, s^.value);
+    checkSpanWritable(targetTy, s^.value, s^.assignLoc);
+    if anyNullSafety then
+    begin
+      d := nullDeclOf(target);
+      if (d <> nil) and (d^.kind = dkRoutine) then { F := v }
+        d := d^.resultVar;
+      if (target^.kind = nkNameRef) and (target^.refDecl <> nil) and
+         (target^.refDecl^.kind = dkRoutine) and (d <> nil) then
+        nullAssign(nil, d, s^.value)
+      else
+        nullAssign(target, d, s^.value);
+    end;
   end;
 end;
 
@@ -4409,6 +4657,11 @@ begin
   begin
     v := PDecl(listGet(s^.vdVars, i));
     v^.varType := t;
+    if (curRoutine = nil) and not isError(t) and containsSpan(t) then
+    begin
+      ms('a global variable cannot contain a span');
+      errR(v^.ident.loc, identRange(v^.ident));
+    end;
     v^.owner := curRoutine;
     checkOwnedDecl(v);
     declare(v);
@@ -4958,6 +5211,11 @@ begin
     kind := fikDynArray;
     elem := ct^.dynElement;
     markUsesManaged; { the array is held during the loop }
+  end
+  else if ct^.kind = tySpan then
+  begin
+    kind := fikSpan;
+    elem := ct^.spanElement;
   end
   else if ct^.kind = tyAnsiString then
   begin
@@ -6446,6 +6704,17 @@ begin
     end;
     exit(bt^.dynElement);
   end;
+  if bt^.kind = tySpan then
+  begin
+    { a[0..high(a)] }
+    if not isIntegerLike(it) then
+    begin
+      ms('array index must be an integer');
+      errR(e^.index^.b, nodeRange(e^.index));
+      exit;
+    end;
+    exit(bt^.spanElement);
+  end;
   if bt^.kind = tyOpenArray then
   begin
     { a[0..high(a)] }
@@ -7111,6 +7380,70 @@ begin
   errR(e^.fieldName.loc, identRange(e^.fieldName));
 end;
 
+function visitSlice(e: PNode): PType;
+var
+  bt, lt, ht, elem: PType;
+  ro: boolean;
+begin
+  visitSlice := errorType;
+  bt := check(e^.sliceBase);
+  if e^.sliceLo <> nil then
+  begin
+    lt := check(e^.sliceLo);
+    if not isError(lt) and not isIntegerLike(lt) then
+    begin
+      ms('slice bound must be an integer, not ');
+      maT(lt);
+      errR(e^.sliceLo^.b, nodeRange(e^.sliceLo));
+    end;
+  end;
+  if e^.sliceHi <> nil then
+  begin
+    ht := check(e^.sliceHi);
+    if not isError(ht) and not isIntegerLike(ht) then
+    begin
+      ms('slice bound must be an integer, not ');
+      maT(ht);
+      errR(e^.sliceHi^.b, nodeRange(e^.sliceHi));
+    end;
+  end;
+  if isError(bt) then
+    exit;
+  if bt^.kind = tySpan then
+    exit(spanType(bt^.spanElement, bt^.spanReadOnly));
+  ro := constParamRoot(e^.sliceBase) <> nil;
+  elem := nil;
+  case bt^.kind of
+    tyDynArray: elem := bt^.dynElement;
+    tyOpenArray: elem := bt^.openElement;
+    tyArray:
+      begin
+        if bt^.isBitPackedArray then
+        begin
+          ms('cannot slice a bitpacked array');
+          errR(e^.sliceBase^.b, nodeRange(e^.sliceBase));
+          exit;
+        end;
+        if not isVariableReference(e^.sliceBase) then
+          ro := true;
+        elem := bt^.elementType;
+      end;
+    tyAnsiString, tyShortString, tyStringLit:
+      begin
+        ro := true;
+        elem := tyCharT;
+      end;
+  end;
+  if elem = nil then
+  begin
+    ms('cannot slice a value of type ');
+    maT(bt);
+    errR(e^.sliceBase^.b, nodeRange(e^.sliceBase));
+    exit;
+  end;
+  visitSlice := spanType(elem, ro);
+end;
+
 function visitExpr(e: PNode): PType;
 var
   t: PType;
@@ -7187,6 +7520,7 @@ begin
         visitExpr := errorType;
       end;
     nkIndex: visitExpr := visitIndex(e);
+    nkSlice: visitExpr := visitSlice(e);
     nkField: visitExpr := visitField(e);
     nkNil: visitExpr := tyNilT;
     nkDeref: visitExpr := visitDeref(e);

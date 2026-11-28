@@ -83,6 +83,25 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
   case Type::TK_AnsiString:
     return DIB->createPointerType(
         DIB->createBasicType("char", 8, DW_ATE_unsigned_char), 64);
+  case Type::TK_Span: {
+    llvm::DICompositeType *Fwd = DIB->createReplaceableCompositeType(
+        llvm::dwarf::DW_TAG_structure_type, T->getName(), CU, DIUnitFile, 0);
+    DITypes[T] = Fwd;
+    llvm::DIType *PtrDI = DIB->createPointerType(
+        debugType(llvm::cast<SpanType>(T)->getElementType()), 64);
+    llvm::DIType *I64DI = DIB->createBasicType("int64", 64, DW_ATE_signed);
+    llvm::Metadata *Members[] = {
+        DIB->createMemberType(Fwd, "data", DIUnitFile, 0, 64, 0, 0,
+                              llvm::DINode::FlagZero, PtrDI),
+        DIB->createMemberType(Fwd, "count", DIUnitFile, 0, 64, 0, 64,
+                              llvm::DINode::FlagZero, I64DI),
+    };
+    llvm::DICompositeType *Def = DIB->createStructType(
+        CU, T->getName(), DIUnitFile, 0, 128, 0, llvm::DINode::FlagZero,
+        nullptr, DIB->getOrCreateArray(Members));
+    Fwd->replaceAllUsesWith(Def);
+    return Def;
+  }
   case Type::TK_Enum: {
     llvm::SmallVector<llvm::Metadata *, 8> Enumerators;
     for (ConstDecl *C : llvm::cast<EnumType>(T)->getValues())

@@ -416,6 +416,21 @@ public:
   static bool classof(const Expr *E) { return E->getKind() == EK_Index; }
 };
 
+/// a[lo..hi], a[lo..], a[..hi], a[..]: a borrowed slice view (Stage E).
+class SliceExpr final : public Expr {
+  Expr *Base;
+  Expr *Lo; ///< nullable (omitted lower bound)
+  Expr *Hi; ///< nullable (omitted upper bound)
+
+public:
+  SliceExpr(SourceRange R, Expr *Base, Expr *Lo, Expr *Hi)
+      : Expr(EK_Slice, R), Base(Base), Lo(Lo), Hi(Hi) {}
+  Expr *getBase() const { return Base; }
+  Expr *getLo() const { return Lo; }
+  Expr *getHi() const { return Hi; }
+  static bool classof(const Expr *E) { return E->getKind() == EK_Slice; }
+};
+
 /// r.f -- also obj.member (objfpc): a field, method or property of a
 /// class, and TClass.Create (a constructor called through its class).
 class FieldExpr final : public Expr {
@@ -873,7 +888,7 @@ public:
 class ForInStmt final : public Stmt {
 public:
   enum InKind : unsigned char {
-    Invalid, Array, OpenArray, DynArray, AnsiString, ShortString,
+    Invalid, Array, OpenArray, DynArray, Span, AnsiString, ShortString,
     StringConst, Set, Ordinals, Enumerator, Iterator
   };
 

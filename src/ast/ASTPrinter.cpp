@@ -416,6 +416,11 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       return I->getParent() ? "interface(" + I->getParent()->getName() + ")"
                             : std::string("interface");
     }
+    case Type::TK_Span: {
+      auto *S = llvm::cast<SpanType>(T);
+      return std::string(S->isReadOnly() ? "TReadOnlySpan<" : "TSpan<") +
+             describeType(S->getElementType()) + ">";
+    }
     default:
       return Name;
     }
@@ -1000,6 +1005,16 @@ public:
     IndentScope I(Indent);
     visitExpr(E->getBase());
     visitExpr(E->getIndex());
+  }
+  void visitSliceExpr(SliceExpr *E) {
+    line("SliceExpr");
+    end(E);
+    IndentScope I(Indent);
+    visitExpr(E->getBase());
+    if (E->getLo())
+      visitExpr(E->getLo());
+    if (E->getHi())
+      visitExpr(E->getHi());
   }
   void visitFieldExpr(FieldExpr *E) {
     line("FieldExpr '") << E->getField().Name << '\'';
