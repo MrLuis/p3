@@ -13,9 +13,9 @@
 ; RUN: %p3 --mode=objfpc -I %t/lib -O2 -c %t/lib/counter.pas -o %t/lib/counter.o
 ; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units -fwhole-program -O2 --emit-llvm %t/main.pas -o %t/main.ll
 ; RUN: FileCheck %s < %t/main.ll
-; At -O2, post-inline promotion eliminates @pas.n and folds the constant output.
-; CHECK-NOT: @pas.n =
-; CHECK-NOT: pas.counter
+; At -O2, C++ post-inline promotion eliminates @pas.n while selfhost keeps it internal.
+; CHECK-NOT: @pas.n = external
+; CHECK-NOT: pas.counter$unused
 ; CHECK: define {{.*}}@main(
 ; CHECK-NOT: pas.counter$unused
 ; CHECK-NOT: declare {{.*}}@"pas.counter

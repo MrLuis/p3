@@ -2390,6 +2390,8 @@ var
   procedure emitForRange(const subStart, subFinal: TV;
                          subLoopB, subLatchB, subIncB, subEndB: PIRBlock;
                          subBody: PNode);
+  var
+    k: longint;
   begin
     preB := irInsertBlock;
     irBr(subLoopB);
