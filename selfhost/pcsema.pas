@@ -9897,14 +9897,50 @@ begin
 end;
 
 function checkSpanWritable(target: PType; value: PNode; loc: TLoc): boolean;
+var
+  vt: PType;
+  v: PDecl;
 begin
-  if not isSpanWritable(target, value) then
+  if (target = nil) or (target^.kind <> tySpan) or target^.spanReadOnly or
+     (value = nil) or (value^.typ = nil) then
+    exit(true);
+  vt := value^.typ;
+  if vt^.kind = tySpan then
   begin
-    ms('cannot create a writable span ');
-    maT(target);
-    ma(' from read-only or temporary value');
-    errR(loc, nodeRange(value));
-    exit(false);
+    if vt^.spanReadOnly then
+    begin
+      ms('cannot convert a read-only span ');
+      maT(vt);
+      ma(' to mutable span ');
+      maT(target);
+      errR(loc, nodeRange(value));
+      exit(false);
+    end;
+    exit(true);
+  end;
+  if vt^.kind in [tyDynArray, tyOpenArray, tyArray] then
+  begin
+    v := constParamRoot(value);
+    if v <> nil then
+    begin
+      ms('cannot obtain a mutable ');
+      maT(target);
+      ma(' from read-only ''');
+      maN(v^.ident.spelling);
+      ma('''');
+      errR(loc, nodeRange(value));
+      noteDeclaredHere(v);
+      exit(false);
+    end;
+    if (vt^.kind = tyArray) and not isVariableReference(value) then
+    begin
+      ms('cannot obtain a mutable ');
+      maT(target);
+      ma(' from a non-variable array');
+      errR(loc, nodeRange(value));
+      exit(false);
+    end;
+    exit(true);
   end;
   checkSpanWritable := true;
 end;
