@@ -5251,6 +5251,8 @@ Expr *Parser::parseDesignator() {
 }
 
 Expr *Parser::parseSelectors(Expr *Base) {
+  if (!Base)
+    return nullptr;
   while (true) {
     // x?.m... (objfpc): the selectors that follow apply to x's value
     // (Hole) where it is not nil

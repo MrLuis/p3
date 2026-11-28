@@ -7385,6 +7385,8 @@ var
   args, typeArgs: TPtrList;
 begin
   parseSelectors := nil;
+  if base = nil then
+    exit(nil);
   while true do
   begin
     { x?.m... (objfpc): the selectors that follow apply to x's value (the
