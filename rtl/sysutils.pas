@@ -167,11 +167,9 @@ end;
 function IntToStr(value: int64): string;
 var
   buf: array[0..20] of char;
-  r: string;
   digit, at: longint;
   negative: boolean;
 begin
-  unsafe
   negative := value < 0;
   at := 21;
   repeat
@@ -188,31 +186,21 @@ begin
     at := at - 1;
     buf[at - 1] := '-';
   end;
-  r := '';
-  setlength(r, 21 - at);
-  move(buf[at - 1], r[1], 21 - at);
-  IntToStr := r;
-end;
+  IntToStr := SpanToString(buf[at - 1..19]);
 end;
 
 function UIntToStr(value: qword): string;
 var
   buf: array[0..19] of char;
-  r: string;
   at: longint;
 begin
-  unsafe
   at := 20;
   repeat
     at := at - 1;
     buf[at] := chr(ord('0') + value mod 10);
     value := value div 10;
   until value = 0;
-  r := '';
-  setlength(r, 20 - at);
-  move(buf[at], r[1], 20 - at);
-  UIntToStr := r;
-end;
+  UIntToStr := SpanToString(buf[at..19]);
 end;
 
 {$IFDEF P3_OBJFPC}
@@ -229,24 +217,30 @@ function IntToHex(value: int64; digits: longint): string;
 const
   hex: string[16] = '0123456789ABCDEF';
 var
-  r: string;
+  buf: array[0..63] of char;
+  dyn: array of char;
   i, used, total: longint;
 begin
-  unsafe
   used := 16;
   while (used > 1) and (((value shr (4 * (used - 1))) and 15) = 0) do
     used := used - 1;
   total := used;
   if digits > total then
     total := digits;
-  r := '';
-  SetLengthRaw(r, total);
-  for i := 1 to total - used do
-    r[i] := '0';
+  if total <= 64 then
+  begin
+    if total > used then
+      SpanFill(buf[0..total - used - 1], '0');
+    for i := 0 to used - 1 do
+      buf[total - 1 - i] := hex[((value shr (4 * i)) and 15) + 1];
+    IntToHex := SpanToString(buf[0..total - 1]);
+    exit;
+  end;
+  SetLength(dyn, total);
+  SpanFill(dyn[0..total - used - 1], '0');
   for i := 0 to used - 1 do
-    r[total - i] := hex[((value shr (4 * i)) and 15) + 1];
-  IntToHex := r;
-end;
+    dyn[total - 1 - i] := hex[((value shr (4 * i)) and 15) + 1];
+  IntToHex := SpanToString(dyn);
 end;
 
 {$IFDEF P3_OBJFPC}
@@ -752,21 +746,21 @@ end;
 { r: UpperCase (down: the letters lo..hi lose 32) or LowerCase of s, a
   string of 32 bytes or more: the first letter to change 16 bytes at a time, then the
   rest 16 at a time (the letters' lanes changed by 32) }
+{$push}{$R-}{$Q-}
 procedure changeCase(const s: string; lo, hi: byte; down: boolean;
                      var r: string);
 var
   i, j, n: longint;
-  p: PChar;
+  stack: array[0..255] of char;
+  buf: array of char;
   v: TScan16;
   mask: QWord;
 begin
-  unsafe
   n := length(s);
   i := 1;
-  p := PChar(s);
   while i + 15 <= n do
   begin
-    v := VectorLoad(TScan16, p + i - 1);
+    v := VectorLoad(TScan16, s, i);
     mask := VectorMask((v >= lo) and (v <= hi));
     if mask <> 0 then
     begin
@@ -777,43 +771,73 @@ begin
   end;
   while (i <= n) and not ((ord(s[i]) >= lo) and (ord(s[i]) <= hi)) do
     i := i + 1;
-  r := s;
   if i > n then
+  begin
+    r := s;
     exit;
-  { the first change through r[i] makes r a copy of its own (s is not
-    written); the rest through a pointer }
+  end;
+  if n <= 256 then
+  begin
+    SpanCopy(s, stack[0..n - 1]);
+    j := i - 1;
+    if down then
+      stack[j] := chr(ord(stack[j]) - 32)
+    else
+      stack[j] := chr(ord(stack[j]) + 32);
+    j := j + 1;
+    while j + 16 <= n do
+    begin
+      v := VectorLoad(TScan16, stack, j);
+      if down then
+        v := v - TScan16((v >= lo) and (v <= hi)) * 32
+      else
+        v := v + TScan16((v >= lo) and (v <= hi)) * 32;
+      VectorStore(stack, j, v);
+      j := j + 16;
+    end;
+    for j := j to n - 1 do
+      if (ord(stack[j]) >= lo) and (ord(stack[j]) <= hi) then
+        if down then
+          stack[j] := chr(ord(stack[j]) - 32)
+        else
+          stack[j] := chr(ord(stack[j]) + 32);
+    r := SpanToString(stack[0..n - 1]);
+    exit;
+  end;
+  SetLength(buf, n);
+  SpanCopy(s, buf);
+  j := i - 1;
   if down then
-    r[i] := chr(ord(r[i]) - 32)
+    buf[j] := chr(ord(buf[j]) - 32)
   else
-    r[i] := chr(ord(r[i]) + 32);
-  p := PChar(r);
-  j := i;
+    buf[j] := chr(ord(buf[j]) + 32);
+  j := j + 1;
   while j + 16 <= n do
   begin
-    v := VectorLoad(TScan16, p + j);
+    v := VectorLoad(TScan16, buf, j);
     if down then
       v := v - TScan16((v >= lo) and (v <= hi)) * 32
     else
       v := v + TScan16((v >= lo) and (v <= hi)) * 32;
-    VectorStore(p + j, v);
+    VectorStore(buf, j, v);
     j := j + 16;
   end;
   for j := j to n - 1 do
-    if (ord(p[j]) >= lo) and (ord(p[j]) <= hi) then
+    if (ord(buf[j]) >= lo) and (ord(buf[j]) <= hi) then
       if down then
-        p[j] := chr(ord(p[j]) - 32)
+        buf[j] := chr(ord(buf[j]) - 32)
       else
-        p[j] := chr(ord(p[j]) + 32);
+        buf[j] := chr(ord(buf[j]) + 32);
+  r := SpanToString(buf);
 end;
-end;
+{$pop}
 
 function UpperCase(const s: string): string;
 var
   i, n: longint;
   r: string;
-  p: PChar;
+  buf: array[0..30] of char;
 begin
-  unsafe
   n := length(s);
   if n >= 32 then
   begin
@@ -829,23 +853,20 @@ begin
     UpperCase := s;
     exit;
   end;
-  r := s;
-  r[i] := chr(ord(r[i]) - 32);
-  p := PChar(r);
+  SpanCopy(s, buf[0..n - 1]);
+  buf[i - 1] := chr(ord(buf[i - 1]) - 32);
   for i := i to n - 1 do
-    if (p[i] >= 'a') and (p[i] <= 'z') then
-      p[i] := chr(ord(p[i]) - 32);
-  UpperCase := r;
-end;
+    if (buf[i] >= 'a') and (buf[i] <= 'z') then
+      buf[i] := chr(ord(buf[i]) - 32);
+  UpperCase := SpanToString(buf[0..n - 1]);
 end;
 
 function LowerCase(const s: string): string;
 var
   i, n: longint;
   r: string;
-  p: PChar;
+  buf: array[0..30] of char;
 begin
-  unsafe
   n := length(s);
   if n >= 32 then
   begin
@@ -861,14 +882,12 @@ begin
     LowerCase := s;
     exit;
   end;
-  r := s;
-  r[i] := chr(ord(r[i]) + 32);
-  p := PChar(r);
+  SpanCopy(s, buf[0..n - 1]);
+  buf[i - 1] := chr(ord(buf[i - 1]) + 32);
   for i := i to n - 1 do
-    if (p[i] >= 'A') and (p[i] <= 'Z') then
-      p[i] := chr(ord(p[i]) + 32);
-  LowerCase := r;
-end;
+    if (buf[i] >= 'A') and (buf[i] <= 'Z') then
+      buf[i] := chr(ord(buf[i]) + 32);
+  LowerCase := SpanToString(buf[0..n - 1]);
 end;
 
 { (no range checks in these two: i stays within both strings) }
@@ -880,16 +899,16 @@ type
   or longer, that differs, or the start of the last partial block: equal
   blocks are skipped a word at a time (unaligned loads). }
 { (from 32 bytes: 16 at a time, the first that differs) }
-function equalPrefixLong(a, b: PChar; n: longint): longint;
+function equalPrefixLong(const a, b: string; n: longint): longint;
 var
   i: longint;
   mask: QWord;
 begin
-  unsafe
   i := 0;
   while i + 16 <= n do
   begin
-    mask := VectorMask(VectorLoad(TScan16, a + i) <> VectorLoad(TScan16, b + i));
+    mask := VectorMask(VectorLoad(TScan16, a, 1 + i) <>
+                       VectorLoad(TScan16, b, 1 + i));
     if mask <> 0 then
     begin
       equalPrefixLong := i + CountTrailingZeros(mask);
@@ -899,49 +918,30 @@ begin
   end;
   equalPrefixLong := i;
 end;
-end;
 
 {$inline on}
-function equalPrefix(a, b: PChar; n: longint): longint; inline;
-var
-  i: longint;
+function equalPrefix(const a, b: string; n: longint): longint; inline;
 begin
-  unsafe
-  i := 0;
-  if n >= 32 then
-  begin
-    i := equalPrefixLong(a, b, n);
-    if i < n - n mod 16 then
-    begin
-      equalPrefix := i; { (a difference) }
-      exit;
-    end;
-  end;
-  while (i + 8 <= n) and (PCompareBlock(a + i)^ = PCompareBlock(b + i)^) do
-    i := i + 8;
-  equalPrefix := i;
-end;
+  if n >= 16 then
+    equalPrefix := equalPrefixLong(a, b, n)
+  else
+    equalPrefix := 0;
 end;
 
 function CompareStr(const a, b: string): longint;
 var
   i, n: longint;
-  pa, pb: PChar;
 begin
-  unsafe
   n := length(a);
   if length(b) < n then
     n := length(b);
-  pa := PChar(a);
-  pb := PChar(b);
-  for i := equalPrefix(pa, pb, n) to n - 1 do
-    if pa[i] <> pb[i] then
+  for i := equalPrefix(a, b, n) + 1 to n do
+    if a[i] <> b[i] then
     begin
-      CompareStr := ord(pa[i]) - ord(pb[i]);
+      CompareStr := ord(a[i]) - ord(b[i]);
       exit;
     end;
   CompareStr := length(a) - length(b);
-end;
 end;
 
 { CompareStr of the two lowercased (ASCII), without making them: a
@@ -950,19 +950,15 @@ end;
 function CompareText(const a, b: string): longint;
 var
   i, n: longint;
-  pa, pb: PChar;
   ca, cb: char;
 begin
-  unsafe
   n := length(a);
   if length(b) < n then
     n := length(b);
-  pa := PChar(a);
-  pb := PChar(b);
-  for i := equalPrefix(pa, pb, n) to n - 1 do
+  for i := equalPrefix(a, b, n) + 1 to n do
   begin
-    ca := pa[i];
-    cb := pb[i];
+    ca := a[i];
+    cb := b[i];
     if ca <> cb then
     begin
       if (ca >= 'A') and (ca <= 'Z') then
@@ -978,7 +974,6 @@ begin
   end;
   CompareText := length(a) - length(b);
 end;
-end;
 {$pop}
 
 function SameText(const a, b: string): boolean;
@@ -986,21 +981,22 @@ begin
   SameText := CompareText(a, b) = 0;
 end;
 
+{$push}
+{$inline on}
 { n characters of src from position at to position to of dst (n >= 0) }
-procedure putChars(const src: string; at: longint; var dst: string; to_, n: longint);
+procedure putChars(const src: string; at: longint; var dst: array of char; to_, n: longint); inline;
 begin
-  unsafe
   if n > 0 then
-    move(src[at], dst[to_], n);
+    SpanCopy(src[at..at + n - 1], dst[to_..to_ + n - 1]);
 end;
-end;
+{$pop}
 
 { The quotes are counted, the result is made once at its final length, and
   the text between the quotes is copied in runs (docs/sysutils-review.md
   SU-3). }
 function QuotedStr(const s: string): string;
 var
-  r: string;
+  buf: array of char;
   i, n, quotes, start, d: longint;
 begin
   n := length(s);
@@ -1008,25 +1004,24 @@ begin
   for i := 1 to n do
     if s[i] = '''' then
       quotes := quotes + 1;
-  r := '';
-  setlength(r, n + quotes + 2);
-  r[1] := '''';
-  d := 2;
+  SetLength(buf, n + quotes + 2);
+  buf[0] := '''';
+  d := 1;
   start := 1;
   if quotes > 0 then
     for i := 1 to n do
       if s[i] = '''' then
       begin
         { the run up to and including this quote, then the quote again }
-        putChars(s, start, r, d, i - start + 1);
+        putChars(s, start, buf, d, i - start + 1);
         d := d + (i - start + 1);
-        r[d] := '''';
+        buf[d] := '''';
         d := d + 1;
         start := i + 1;
       end;
-  putChars(s, start, r, d, n - start + 1);
-  r[n + quotes + 2] := '''';
-  QuotedStr := r;
+  putChars(s, start, buf, d, n - start + 1);
+  buf[n + quotes + 1] := '''';
+  QuotedStr := SpanToString(buf);
 end;
 
 { (no range checks in this one: the indexes stay within both strings) }
@@ -1040,31 +1035,29 @@ end;
 function posFrom(const sub, s: string; start: longint): longint;
 var
   i, j, k, last, m: longint;
-  a, b: PChar;
   mask: QWord;
   first, final: byte;
+  fc: char;
 begin
-  unsafe
   posFrom := 0;
   m := length(sub);
   if (m = 0) or (start < 1) then
     exit;
   last := length(s) - m + 1;
-  a := PChar(sub);
-  b := PChar(s);
   i := start;
   { 16 starts at a time: those whose first and last bytes are sub's }
-  first := ord(a[0]);
-  final := ord(a[m - 1]);
+  fc := sub[1];
+  first := ord(fc);
+  final := ord(sub[m]);
   while i + 15 <= last do
   begin
-    mask := VectorMask((VectorLoad(TScan16, b + i - 1) = first) and
-                       (VectorLoad(TScan16, b + i + m - 2) = final));
+    mask := VectorMask((VectorLoad(TScan16, s, i) = first) and
+                       (VectorLoad(TScan16, s, i + m - 1) = final));
     while mask <> 0 do
     begin
       k := i + CountTrailingZeros(mask);
       j := 1;
-      while (j < m - 1) and (b[k - 1 + j] = a[j]) do
+      while (j < m - 1) and (s[k + j] = sub[1 + j]) do
         j := j + 1;
       if j >= m - 1 then
       begin
@@ -1078,10 +1071,10 @@ begin
   { the last starts one by one }
   while i <= last do
   begin
-    if b[i - 1] = a[0] then
+    if s[i] = fc then
     begin
       j := 1;
-      while (j < m) and (b[i - 1 + j] = a[j]) do
+      while (j < m) and (s[i + j] = sub[1 + j]) do
         j := j + 1;
       if j = m then
       begin
@@ -1092,7 +1085,6 @@ begin
     i := i + 1;
   end;
 end;
-end;
 
 { The same search without case: like CompareText, a pair is lowercased
   only where it differs, and the first character of sub, folded once,
@@ -1100,11 +1092,9 @@ end;
 function posFromText(const sub, s: string; start: longint): longint;
 var
   i, j, last, m: longint;
-  lo, up, ca, cb: char;
-  a, b: PChar;
+  lo, up, ca, cb, sc: char;
   ok: boolean;
 begin
-  unsafe
   posFromText := 0;
   m := length(sub);
   if (m = 0) or (start < 1) then
@@ -1116,18 +1106,17 @@ begin
   up := lo;
   if (lo >= 'a') and (lo <= 'z') then
     up := chr(ord(lo) - 32);
-  a := PChar(sub);
-  b := PChar(s);
   i := start;
   while i <= last do
   begin
-    if (b[i - 1] = lo) or (b[i - 1] = up) then
+    sc := s[i];
+    if (sc = lo) or (sc = up) then
     begin
       ok := true;
       for j := 1 to m - 1 do
       begin
-        ca := a[j];
-        cb := b[i - 1 + j];
+        ca := sub[1 + j];
+        cb := s[i + j];
         if ca <> cb then
         begin
           if (ca >= 'A') and (ca <= 'Z') then
@@ -1150,7 +1139,6 @@ begin
     i := i + 1;
   end;
 end;
-end;
 {$pop}
 
 { The matches are counted, the result is made once at its final length,
@@ -1158,13 +1146,14 @@ end;
   string (docs/sysutils-review.md SU-1). The search is in s itself: in
   place through posFrom, with a pair folded where it differs for
   rfIgnoreCase (SU-8), and the text copied is always s's. }
+{$push}{$R-}{$Q-}
 function StringReplace(const s, from, into: string; flags: TReplaceFlags): string;
 var
-  r: string;
-  p, m, k, count, last, d, first: longint;
+  stack: array[0..255] of char;
+  buf: array of char;
+  p, m, k, count, last, d, first, rlen: longint;
   all, ignore: boolean;
 begin
-  unsafe
   if from = '' then
   begin
     StringReplace := s;
@@ -1198,16 +1187,44 @@ begin
     exit;
   end;
   k := length(into);
-  r := '';
-  SetLengthRaw(r, length(s) + count * (k - m));
+  rlen := length(s) + count * (k - m);
+  if rlen <= 256 then
+  begin
+    last := 1;
+    d := 0;
+    p := first;
+    while count > 0 do
+    begin
+      putChars(s, last, stack, d, p - last);
+      d := d + (p - last);
+      putChars(into, 1, stack, d, k);
+      d := d + k;
+      last := p + m;
+      count := count - 1;
+      if count > 0 then
+      begin
+        if ignore then
+          p := posFromText(from, s, last)
+        else
+          p := posFrom(from, s, last);
+      end;
+    end;
+    putChars(s, last, stack, d, length(s) - last + 1);
+    if rlen = 0 then
+      StringReplace := ''
+    else
+      StringReplace := SpanToString(stack[0..rlen - 1]);
+    exit;
+  end;
+  SetLength(buf, rlen);
   last := 1;
-  d := 1;
+  d := 0;
   p := first;
   while count > 0 do
   begin
-    putChars(s, last, r, d, p - last);
+    putChars(s, last, buf, d, p - last);
     d := d + (p - last);
-    putChars(into, 1, r, d, k);
+    putChars(into, 1, buf, d, k);
     d := d + k;
     last := p + m;
     count := count - 1;
@@ -1219,10 +1236,10 @@ begin
         p := posFrom(from, s, last);
     end;
   end;
-  putChars(s, last, r, d, length(s) - last + 1);
-  StringReplace := r;
+  putChars(s, last, buf, d, length(s) - last + 1);
+  StringReplace := SpanToString(buf);
 end;
-end;
+{$pop}
 
 function IsDelimiter(const delimiters, s: string; index: longint): boolean;
 begin

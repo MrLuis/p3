@@ -315,6 +315,8 @@ type
     function ToJson(Pretty: Boolean = False): string;
   end;
 
+  TJsonCharBuf = array of Char;
+
   { --- writing ---
 
     TJsonWriter writes JSON text: compact, or pretty (two spaces for each
@@ -323,7 +325,7 @@ type
     the same double. }
   TJsonWriter = class
   private
-    FBuf: string;
+    FBuf: TJsonCharBuf;
     FLen: Integer;
     FPretty: Boolean;
     FCount: array of Integer; { per open container: its members so far }
@@ -348,7 +350,8 @@ type
     procedure Null;
     { JSON text written as it is (it must be valid) }
     procedure Raw(const JsonText: string);
-    procedure RawChars(P: PChar; N: Integer);
+    procedure RawChars(P: PChar; N: Integer); overload;
+    procedure RawChars(const S: specialize TReadOnlySpan<Char>); overload;
     { the text written so far }
     function Text: string;
     procedure Clear;
@@ -384,7 +387,8 @@ procedure JsonLineColumn(const Text: string; Offset: Integer;
 { S as a JSON string literal, with its quotes. }
 function JsonQuote(const S: string): string;
 { appends S, escaped, without quotes }
-procedure JsonEscapeTo(var Buf: string; var Len: Integer; const S: string);
+procedure JsonEscapeTo(var Buf: TJsonCharBuf; var Len: Integer; const S: string); overload;
+procedure JsonEscapeTo(var Buf: string; var Len: Integer; const S: string); overload;
 { Is S valid UTF-8? }
 function JsonValidUtf8(const S: string): Boolean;
 
@@ -462,9 +466,7 @@ end;
 
 function DoubleOfBits(Bits: QWord): Double; inline;
 begin
-  unsafe
-  Result := PDouble(@Bits)^;
-end;
+  Result := BitsToDouble(Bits);
 end;
 
 { The double nearest to W * 10^Q (W > 0, at most 19 digits): the
@@ -568,15 +570,14 @@ begin
       Inc(Column);
 end;
 
-{ The length of the UTF-8 sequence at P[I] (of Len bytes), 0 if invalid. }
-function Utf8SequenceLength(P: PChar; I, Len: Integer): Integer;
+{ The length of the UTF-8 sequence at S[1 + I] (of Len bytes), 0 if invalid. }
+function Utf8SequenceLength(const S: string; I, Len: Integer): Integer;
 var
   B, B1: Byte;
   N, K: Integer;
 begin
-  unsafe
   Result := 0;
-  B := Ord(P[I]);
+  B := Ord(S[1 + I]);
   if B < $80 then
     Exit(1);
   if (B >= $C2) and (B <= $DF) then
@@ -589,7 +590,7 @@ begin
     Exit;
   if I + N > Len then
     Exit;
-  B1 := Ord(P[I + 1]);
+  B1 := Ord(S[2 + I]);
   case B of
     $E0: if (B1 < $A0) or (B1 > $BF) then Exit;
     $ED: if (B1 < $80) or (B1 > $9F) then Exit;
@@ -599,42 +600,32 @@ begin
     if (B1 < $80) or (B1 > $BF) then Exit;
   end;
   for K := 2 to N - 1 do
-    if (Ord(P[I + K]) < $80) or (Ord(P[I + K]) > $BF) then
+    if (Ord(S[1 + I + K]) < $80) or (Ord(S[1 + I + K]) > $BF) then
       Exit;
   Result := N;
-end;
 end;
 
 function JsonValidUtf8(const S: string): Boolean;
 var
-  P: PChar;
   I, N, Len: Integer;
 begin
-  unsafe
-  P := PChar(S);
   Len := Length(S);
   I := 0;
   while I < Len do
   begin
-    { ASCII runs: 16 bytes at a time, then 8 }
+    { ASCII runs: 16 bytes at a time }
     if (I + 16 <= Len) and
-       (VectorMask(VectorLoad(TBytes16, P + I) >= 128) = 0) then
+       (VectorMask(VectorLoad(TBytes16, S, 1 + I) >= 128) = 0) then
     begin
       Inc(I, 16);
       Continue;
     end;
-    if (I + 8 <= Len) and (PQWord(P + I)^ and Highs = 0) then
-    begin
-      Inc(I, 8);
-      Continue;
-    end;
-    N := Utf8SequenceLength(P, I, Len);
+    N := Utf8SequenceLength(S, I, Len);
     if N = 0 then
       Exit(False);
     Inc(I, N);
   end;
   Result := True;
-end;
 end;
 
 { --- escaping --- }
@@ -643,11 +634,12 @@ const
   HexDigits: array[0..15] of Char = ('0', '1', '2', '3', '4', '5', '6', '7',
     '8', '9', 'a', 'b', 'c', 'd', 'e', 'f');
 
-procedure AddChars(var Buf: string; var Len: Integer; P: PChar; N: Integer);
+procedure AddChars(var Buf: TJsonCharBuf; var Len: Integer;
+                   const S: specialize TReadOnlySpan<Char>);
 var
-  Cap: Integer;
+  Cap, N: Integer;
 begin
-  unsafe
+  N := Length(S);
   if N <= 0 then
     Exit;
   Cap := Length(Buf);
@@ -658,29 +650,25 @@ begin
       Cap := Len + N + 64;
     SetLength(Buf, Cap);
   end;
-  Move(P^, Buf[Len + 1], N);
+  SpanCopy(S, Buf[Len..Len + N - 1]);
   Inc(Len, N);
 end;
-end;
 
-procedure AddChar(var Buf: string; var Len: Integer; C: Char); inline;
+procedure AddChar(var Buf: TJsonCharBuf; var Len: Integer; C: Char); inline;
 begin
   if Len + 1 > Length(Buf) then
     SetLength(Buf, Length(Buf) * 2 + 64);
-  Inc(Len);
   Buf[Len] := C;
+  Inc(Len);
 end;
 
-procedure JsonEscapeTo(var Buf: string; var Len: Integer; const S: string);
+procedure JsonEscapeTo(var Buf: TJsonCharBuf; var Len: Integer; const S: string);
 var
-  P: PChar;
   I, Run, N: Integer;
-  W, M: QWord;
+  M: QWord;
   V: TBytes16;
   C: Char;
 begin
-  unsafe
-  P := PChar(S);
   N := Length(S);
   I := 0;
   Run := 0; { the start of the bytes not yet copied }
@@ -689,7 +677,7 @@ begin
     { 16 bytes at a time, to the next one to escape }
     if I + 16 <= N then
     begin
-      V := VectorLoad(TBytes16, P + I);
+      V := VectorLoad(TBytes16, S, 1 + I);
       M := VectorMask((V = Ord('"')) or (V = Ord('\')) or (V < 32));
       if M = 0 then
       begin
@@ -697,21 +685,12 @@ begin
         Continue;
       end;
       Inc(I, CountTrailingZeros(M));
-    end
-    else if I + 8 <= N then
-    begin
-      W := PQWord(P + I)^;
-      if not HasByte(W, Ord('"')) and not HasByte(W, Ord('\')) and
-         not HasControl(W) then
-      begin
-        Inc(I, 8);
-        Continue;
-      end;
     end;
-    C := P[I];
+    C := S[1 + I];
     if (C = '"') or (C = '\') or (C < ' ') then
     begin
-      AddChars(Buf, Len, P + Run, I - Run);
+      if I > Run then
+        AddChars(Buf, Len, S[1 + Run..I]);
       AddChar(Buf, Len, '\');
       case C of
         '"': AddChar(Buf, Len, '"');
@@ -734,13 +713,36 @@ begin
     end;
     Inc(I);
   end;
-  AddChars(Buf, Len, P + Run, N - Run);
+  if N > Run then
+    AddChars(Buf, Len, S[1 + Run..N]);
 end;
+
+procedure JsonEscapeTo(var Buf: string; var Len: Integer; const S: string);
+var
+  Tmp: TJsonCharBuf;
+  TmpLen, Cap, I: Integer;
+begin
+  SetLength(Tmp, Length(S) + 16);
+  TmpLen := 0;
+  JsonEscapeTo(Tmp, TmpLen, S);
+  if TmpLen <= 0 then
+    Exit;
+  Cap := Length(Buf);
+  if Len + TmpLen > Cap then
+  begin
+    Cap := Cap * 2;
+    if Cap < Len + TmpLen then
+      Cap := Len + TmpLen + 64;
+    SetLength(Buf, Cap);
+  end;
+  for I := 0 to TmpLen - 1 do
+    Buf[Len + 1 + I] := Tmp[I];
+  Inc(Len, TmpLen);
 end;
 
 function JsonQuote(const S: string): string;
 var
-  Buf: string;
+  Buf: TJsonCharBuf;
   Len: Integer;
 begin
   SetLength(Buf, Length(S) + 16);
@@ -748,8 +750,7 @@ begin
   AddChar(Buf, Len, '"');
   JsonEscapeTo(Buf, Len, S);
   AddChar(Buf, Len, '"');
-  SetLength(Buf, Len);
-  Result := Buf;
+  Result := SpanToString(Buf[0..Len - 1]);
 end;
 
 { --- the reader --- }
@@ -764,26 +765,22 @@ begin
   end;
 end;
 
-{ The code point of the 4 hex digits at P[I] (checked before). }
-function Hex4(P: PChar; I: Integer): Integer; inline;
+{ The code point of the 4 hex digits at S[1 + I] (checked before). }
+function Hex4(const S: string; I: Integer): Integer; inline;
 begin
-  unsafe
-  Result := (HexValue(P[I]) shl 12) or (HexValue(P[I + 1]) shl 8) or
-            (HexValue(P[I + 2]) shl 4) or HexValue(P[I + 3]);
-end;
+  Result := (HexValue(S[1 + I]) shl 12) or (HexValue(S[2 + I]) shl 8) or
+            (HexValue(S[3 + I]) shl 4) or HexValue(S[4 + I]);
 end;
 
-function IsHex4(P: PChar; I, Len: Integer): Boolean;
+function IsHex4(const S: string; I, Len: Integer): Boolean;
 var
   K: Integer;
 begin
-  unsafe
   Result := I + 4 <= Len;
   if Result then
     for K := I to I + 3 do
-      if not (P[K] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+      if not (S[1 + K] in ['0'..'9', 'a'..'f', 'A'..'F']) then
         Result := False;
-end;
 end;
 
 
@@ -892,19 +889,17 @@ procedure TJsonReader.ReadLiteral(const Word: string; T: TJsonToken);
 var
   I: Integer;
 begin
-  unsafe
   FStart := FPos;
   for I := 1 to Length(Word) do
   begin
     if FPos >= FLen then
       Fail('EOF while parsing a value', FPos);
-    if FP[FPos] <> Word[I] then
+    if FText[1 + FPos] <> Word[I] then
       Fail('expected value', FStart);
     Inc(FPos);
   end;
   FStop := FPos;
   FToken := T;
-end;
 end;
 
 procedure TJsonReader.ReadStringToken;
@@ -952,14 +947,14 @@ begin
               if not (FP[I + N] in ['0'..'9', 'a'..'f', 'A'..'F']) then
                 Fail('invalid escape', I + N);
             end;
-            N := Hex4(FP, I + 2);
+            N := Hex4(FText, I + 2);
             if (N >= $D800) and (N <= $DBFF) then
             begin
               { a surrogate pair: the low half must follow }
               if (I + 12 > FLen) or (FP[I + 6] <> '\') or (FP[I + 7] <> 'u') or
-                 not IsHex4(FP, I + 8, FLen) then
+                 not IsHex4(FText, I + 8, FLen) then
                 Fail('lone leading surrogate in hex escape', I);
-              N := Hex4(FP, I + 8);
+              N := Hex4(FText, I + 8);
               if (N < $DC00) or (N > $DFFF) then
                 Fail('invalid surrogate pair in hex escape', I + 6);
               Inc(I, 6);
@@ -977,7 +972,7 @@ begin
            HexDigits[Ord(C) and 15] + ') while parsing a string', I)
     else if (C >= #128) and Check then
     begin
-      N := Utf8SequenceLength(FP, I, FLen);
+      N := Utf8SequenceLength(FText, I, FLen);
       if N = 0 then
         Fail('invalid UTF-8 in a string', I);
       Inc(I, N);
@@ -1095,10 +1090,9 @@ end;
 
 procedure TJsonReader.ReadValue;
 begin
-  unsafe
   if FPos >= FLen then
     Fail('EOF while parsing a value', FPos);
-  case FP[FPos] of
+  case FText[1 + FPos] of
     '{':
       begin
         FStart := FPos;
@@ -1134,13 +1128,11 @@ begin
   else
     FState := rsAfterValue;
 end;
-end;
 
 function TJsonReader.Read: Boolean;
 var
   C: Char;
 begin
-  unsafe
   SkipWhitespace;
   case FState of
     rsStart:
@@ -1156,7 +1148,7 @@ begin
       begin
         if FPos >= FLen then
           Fail('EOF while parsing an object', FPos);
-        C := FP[FPos];
+        C := FText[1 + FPos];
         if (C = '}') and (FState = rsFirstInObject) then
         begin
           FStart := FPos;
@@ -1180,7 +1172,7 @@ begin
       begin
         if FPos >= FLen then
           Fail('EOF while parsing a list', FPos);
-        if FP[FPos] = ']' then
+        if FText[1 + FPos] = ']' then
         begin
           FStart := FPos;
           Inc(FPos);
@@ -1195,13 +1187,13 @@ begin
       begin
         if FPos >= FLen then
           Fail('EOF while parsing a list', FPos);
-        if FP[FPos] = ']' then
+        if FText[1 + FPos] = ']' then
           Fail('trailing comma', FPos);
         ReadValue;
       end;
     rsAfterKey:
       begin
-        if (FPos >= FLen) or (FP[FPos] <> ':') then
+        if (FPos >= FLen) or (FText[1 + FPos] <> ':') then
         begin
           if FPos >= FLen then
             Fail('EOF while parsing an object', FPos);
@@ -1217,7 +1209,7 @@ begin
         begin
           if FPos >= FLen then
             Fail('EOF while parsing an object', FPos);
-          C := FP[FPos];
+          C := FText[1 + FPos];
           if C = ',' then
           begin
             Inc(FPos);
@@ -1232,7 +1224,7 @@ begin
         begin
           if FPos >= FLen then
             Fail('EOF while parsing a list', FPos);
-          C := FP[FPos];
+          C := FText[1 + FPos];
           if C = ',' then
           begin
             Inc(FPos);
@@ -1250,7 +1242,6 @@ begin
       end;
   end;
   Result := True;
-end;
 end;
 
 { Over the rest of the container just opened: its brackets matched and
@@ -1271,11 +1262,10 @@ var
   { the byte at P: false when the container ends there }
   function Take(P: Integer): Boolean;
   begin
-    unsafe
     Result := True;
     if P < Skip then
       Exit; { (escaped) }
-    C := FP[P];
+    C := FText[1 + P];
     if InString then
     begin
       if C = '\' then
@@ -1310,10 +1300,8 @@ var
         end;
     end;
   end;
-  end;
 
 begin
-  unsafe
   Level := 1;
   SetLength(Opens, 16);
   if FStack[FDepth - 1] then Opens[1] := '}' else Opens[1] := ']';
@@ -1322,7 +1310,7 @@ begin
   InString := False;
   while I + 16 <= FLen do
   begin
-    V := VectorLoad(TBytes16, FP + I);
+    V := VectorLoad(TBytes16, FText, 1 + I);
     M := VectorMask((V = Ord('"')) or (V = Ord('\')) or (V = Ord('{')) or
                     (V = Ord('}')) or (V = Ord('[')) or (V = Ord(']')));
     while M <> 0 do
@@ -1336,7 +1324,7 @@ begin
   end;
   while I < FLen do
   begin
-    if FP[I] in ['"', '\', '{', '}', '[', ']'] then
+    if FText[1 + I] in ['"', '\', '{', '}', '[', ']'] then
       if not Take(I) then
         Exit;
     Inc(I);
@@ -1344,7 +1332,6 @@ begin
   if InString then
     Fail('EOF while parsing a string', FLen);
   Fail('EOF while parsing a value', FLen);
-end;
 end;
 
 procedure TJsonReader.Skip;
@@ -1365,28 +1352,27 @@ begin
   Result := Copy(FText, FStart + 1, FStop - FStart);
 end;
 
-{ The text of the string P[Start, Stop) (its escapes checked when it was
+{ The text of the string Text[1 + Start..Stop] (its escapes checked when it was
   read), decoded. }
-function JsonDecode(P: PChar; Start, Stop: Integer): string;
+function JsonDecode(const Text: string; Start, Stop: Integer): string;
 var
   I, Len, Run, CP, Lo: Integer;
   C: Char;
-  Buf: string;
+  Buf: TJsonCharBuf;
   M: QWord;
 begin
-  unsafe
   SetLength(Buf, Stop - Start);
   Len := 0;
   I := Start;
   Run := I;
   while I < Stop do
   begin
-    if P[I] <> '\' then
+    if Text[1 + I] <> '\' then
     begin
       { on to the next backslash, 16 bytes at a time }
       if I + 16 <= Stop then
       begin
-        M := VectorMask(VectorLoad(TBytes16, P + I) = Ord('\'));
+        M := VectorMask(VectorLoad(TBytes16, Text, 1 + I) = Ord('\'));
         if M = 0 then
           Inc(I, 16)
         else
@@ -1396,8 +1382,9 @@ begin
         Inc(I);
       Continue;
     end;
-    AddChars(Buf, Len, P + Run, I - Run);
-    C := P[I + 1];
+    if I > Run then
+      AddChars(Buf, Len, Text[1 + Run..I]);
+    C := Text[2 + I];
     Inc(I, 2);
     case C of
       'b': AddChar(Buf, Len, #8);
@@ -1407,11 +1394,11 @@ begin
       't': AddChar(Buf, Len, #9);
       'u':
         begin
-          CP := Hex4(P, I);
+          CP := Hex4(Text, I);
           Inc(I, 4);
           if (CP >= $D800) and (CP <= $DBFF) then
           begin
-            Lo := Hex4(P, I + 2);
+            Lo := Hex4(Text, I + 2);
             Inc(I, 6);
             CP := $10000 + ((CP - $D800) shl 10) + (Lo - $DC00);
           end;
@@ -1441,10 +1428,11 @@ begin
     end;
     Run := I;
   end;
-  AddChars(Buf, Len, P + Run, Stop - Run);
-  SetLength(Buf, Len);
-  Result := Buf;
-end;
+  if Stop > Run then
+    AddChars(Buf, Len, Text[1 + Run..Stop]);
+  if Len = 0 then
+    Exit('');
+  Result := SpanToString(Buf[0..Len - 1]);
 end;
 
 function TJsonReader.AsString: string;
@@ -1453,21 +1441,22 @@ begin
     Expected('a string');
   if not FEscaped then
     Exit(Copy(FText, FStart + 1, FStop - FStart));
-  Result := JsonDecode(FP, FStart, FStop);
+  Result := JsonDecode(FText, FStart, FStop);
 end;
 
-{ Is the escaped text P[Start, Stop), decoded, the string S? Compared as it is
-  decoded: no string is made. }
-function EscapedEquals(P: PChar; Start, Stop: Integer; const S: string): Boolean;
+{ Is the escaped text Text[1 + Start..Stop], decoded, the string S? Compared as
+  it is decoded: no string is made. }
+function EscapedEquals(const Text: string; Start, Stop: Integer; const S: string): Boolean;
 var
   I, O, CP, Lo, N, J, T: Integer;
   Ok: Boolean;
   Bytes: array[0..3] of Byte;
   K: Integer;
   M: QWord;
-  Q: PChar;
+  P, Q: PChar;
 begin
   unsafe
+  P := PChar(Text);
   I := Start;
   O := 0;
   N := Length(S);
@@ -1535,11 +1524,11 @@ begin
       K := 1;
       if P[I + 1] = 'u' then
       begin
-        CP := Hex4(P, I + 2);
+        CP := Hex4(Text, I + 2);
         Inc(I, 6);
         if (CP >= $D800) and (CP <= $DBFF) then
         begin
-          Lo := Hex4(P, I + 2);
+          Lo := Hex4(Text, I + 2);
           Inc(I, 6);
           CP := $10000 + ((CP - $D800) shl 10) + (Lo - $DC00);
         end;
@@ -1591,7 +1580,7 @@ var
 begin
   unsafe
   if FEscaped then
-    Exit(EscapedEquals(FP, FStart, FStop, S));
+    Exit(EscapedEquals(FText, FStart, FStop, S));
   N := FStop - FStart;
   if N <> Length(S) then
     Exit(False);
@@ -1618,7 +1607,6 @@ var
   M: QWord;
   D: Double;
 begin
-  unsafe
   if FToken <> jtNumber then
     Expected('a number');
   if FNumParsed then
@@ -1658,10 +1646,10 @@ begin
     { 20 digits: a UInt64 if it fits }
     if not FNumNeg and (FStop - FStart = 20) and
        ((M < QWord(1844674407370955161)) or
-        ((M = QWord(1844674407370955161)) and (FP[FStart + 19] <= '5'))) then
+        ((M = QWord(1844674407370955161)) and (FText[1 + FStart + 19] <= '5'))) then
     begin
       FNumKind := jnUInt64;
-      FUInt := M * 10 + QWord(Ord(FP[FStart + 19]) - Ord('0'));
+      FUInt := M * 10 + QWord(Ord(FText[1 + FStart + 19]) - Ord('0'));
       FDouble := FUInt;
       Exit;
     end;
@@ -1686,15 +1674,18 @@ begin
       FDouble := -FDouble;
   end
   else
+  begin
     { more digits: through strtod, in place (the number was checked, and
       what follows it stops strtod) }
+    unsafe
     FDouble := c_strtod(FP + FStart, nil);
+  end;
+  end;
   if FDouble - FDouble <> 0 then { (infinite) }
   begin
     FNumParsed := False;
     Fail('number out of range', FStart);
   end;
-end;
 end;
 
 function TJsonReader.IsInteger: Boolean;
@@ -1807,10 +1798,9 @@ var
   Neg, Amb, Same: Boolean;
   V, A: Double;
 begin
-  unsafe
   if D - D <> 0 then
     raise EJsonError.Create('a number that is not finite cannot be written as JSON');
-  Neg := PQWord(@D)^ shr 63 <> 0;
+  Neg := DoubleToBits(D) shr 63 <> 0;
   if D = 0 then
   begin
     if Neg then
@@ -1968,9 +1958,7 @@ begin
     Out[O] := '0';
     Inc(O);
   end;
-  SetLength(Result, O);
-  Move(Out[0], Result[1], O);
-end;
+  Result := SpanToString(Out[0..O - 1]);
 end;
 
 constructor TJsonWriter.Create(Pretty: Boolean);
@@ -1990,12 +1978,34 @@ end;
 
 function TJsonWriter.Text: string;
 begin
-  Result := Copy(FBuf, 1, FLen);
+  if FLen = 0 then
+    Exit('');
+  Result := SpanToString(FBuf[0..FLen - 1]);
 end;
 
 procedure TJsonWriter.RawChars(P: PChar; N: Integer);
+var
+  Cap: Integer;
 begin
-  AddChars(FBuf, FLen, P, N);
+  if N <= 0 then
+    Exit;
+  unsafe
+  Cap := Length(FBuf);
+  if FLen + N > Cap then
+  begin
+    Cap := Cap * 2;
+    if Cap < FLen + N then
+      Cap := FLen + N + 64;
+    SetLength(FBuf, Cap);
+  end;
+  Move(P^, FBuf[FLen], N);
+  Inc(FLen, N);
+end;
+end;
+
+procedure TJsonWriter.RawChars(const S: specialize TReadOnlySpan<Char>);
+begin
+  AddChars(FBuf, FLen, S);
 end;
 
 procedure TJsonWriter.NewLine;
@@ -2092,7 +2102,7 @@ begin
 end;
 
 { the digits of Q, written backwards into a stack buffer (no string made) }
-procedure AddDigits(var Buf: string; var Len: Integer; Q: QWord; Negative: Boolean);
+procedure AddDigits(var Buf: TJsonCharBuf; var Len: Integer; Q: QWord; Negative: Boolean);
 var
   Tmp: array[0..24] of AnsiChar;
   I: Integer;
@@ -2108,7 +2118,7 @@ begin
     Dec(I);
     Tmp[I] := '-';
   end;
-  AddChars(Buf, Len, PChar(@Tmp[I]), 25 - I);
+  AddChars(Buf, Len, Tmp[I..24]);
 end;
 
 procedure TJsonWriter.Value(I: Int64);
@@ -2132,28 +2142,28 @@ var
 begin
   S := JsonFloat(D);
   BeforeValue;
-  AddChars(FBuf, FLen, PChar(S), Length(S));
+  AddChars(FBuf, FLen, S);
 end;
 
 procedure TJsonWriter.Value(B: Boolean);
 begin
   BeforeValue;
   if B then
-    AddChars(FBuf, FLen, 'true', 4)
+    AddChars(FBuf, FLen, 'true')
   else
-    AddChars(FBuf, FLen, 'false', 5);
+    AddChars(FBuf, FLen, 'false');
 end;
 
 procedure TJsonWriter.Null;
 begin
   BeforeValue;
-  AddChars(FBuf, FLen, 'null', 4);
+  AddChars(FBuf, FLen, 'null');
 end;
 
 procedure TJsonWriter.Raw(const JsonText: string);
 begin
   BeforeValue;
-  AddChars(FBuf, FLen, PChar(JsonText), Length(JsonText));
+  AddChars(FBuf, FLen, JsonText);
 end;
 
 { --- documents --- }
@@ -2230,7 +2240,7 @@ begin
   if not N^.Escaped then
     Exit(Copy(FSource, N^.Start + 1, N^.Len));
   { decoded once }
-  N^.Str := JsonDecode(PChar(FSource), N^.Start, N^.Start + N^.Len);
+  N^.Str := JsonDecode(FSource, N^.Start, N^.Start + N^.Len);
   N^.InSource := False;
   Result := N^.Str;
 end;
@@ -2604,61 +2614,42 @@ end;
 { Is key node K the string S? (no decoding when it has no escapes) }
 function KeyIs(D: TJsonDocument; K: PJsonNode; const S: string): Boolean;
 var
-  P, Q: PChar;
   I, N: Integer;
 begin
-  unsafe
   if not K^.InSource or K^.Escaped then
     Exit(D.NodeString(K) = S);
   N := K^.Len;
   if N <> Length(S) then
     Exit(False);
-  P := PChar(D.FSource) + K^.Start;
-  Q := PChar(S);
-  I := 0;
-  while I + 8 <= N do
-  begin
-    if PQWord(P + I)^ <> PQWord(Q + I)^ then
+  for I := 0 to N - 1 do
+    if D.FSource[1 + K^.Start + I] <> S[1 + I] then
       Exit(False);
-    Inc(I, 8);
-  end;
-  while I < N do
-  begin
-    if P[I] <> Q[I] then
-      Exit(False);
-    Inc(I);
-  end;
   Result := True;
 end;
-end;
 
-function HashBytes(P: PChar; N: Integer): Cardinal;
+function HashBytes(const S: specialize TReadOnlySpan<Char>): Cardinal;
 var
   I: Integer;
   H: Cardinal;
 begin
-  unsafe
   H := 2166136261;
-  for I := 0 to N - 1 do
-    H := (H xor Cardinal(Ord(P[I]))) * 16777619;
+  for I := 0 to Length(S) - 1 do
+    H := (H xor Cardinal(Ord(S[I]))) * 16777619;
   Result := H xor (H shr 15);
-end;
 end;
 
 function HashString(const S: string): Cardinal;
 begin
-  Result := HashBytes(PChar(S), Length(S));
+  Result := HashBytes(S);
 end;
 
 { the hash of a key node's text (decoded) }
 function KeyNodeHash(D: TJsonDocument; K: PJsonNode): Cardinal;
 begin
-  unsafe
   if K^.InSource and not K^.Escaped then
-    Result := HashBytes(PChar(D.FSource) + K^.Start, K^.Len)
+    Result := HashBytes(D.FSource[1 + K^.Start..K^.Start + K^.Len])
   else
     Result := HashString(D.NodeString(K));
-end;
 end;
 
 { member M into the table (not when an earlier member has its key: the first
@@ -3021,7 +3012,6 @@ var
   I: Integer;
   K: PJsonNode;
 begin
-  unsafe
   case N^.Kind of
     jkNull: W.Null;
     jkTrue: W.Value(True);
@@ -3030,7 +3020,8 @@ begin
       if N^.InSource then
       begin
         W.BeforeValue; { (as written) }
-        W.RawChars(PChar(D.FSource) + N^.Start, N^.Len);
+        if N^.Len > 0 then
+          W.RawChars(D.FSource[1 + N^.Start..N^.Start + N^.Len]);
       end
       else if N^.Str <> '' then
         W.Raw(N^.Str)
@@ -3047,7 +3038,8 @@ begin
         { (the source's text: valid JSON, escapes and all) }
         W.BeforeValue;
         AddChar(W.FBuf, W.FLen, '"');
-        W.RawChars(PChar(D.FSource) + N^.Start, N^.Len);
+        if N^.Len > 0 then
+          W.RawChars(D.FSource[1 + N^.Start..N^.Start + N^.Len]);
         AddChar(W.FBuf, W.FLen, '"');
       end
       else
@@ -3069,7 +3061,8 @@ begin
           begin
             W.BeforeValue;
             AddChar(W.FBuf, W.FLen, '"');
-            W.RawChars(PChar(D.FSource) + K^.Start, K^.Len);
+            if K^.Len > 0 then
+              W.RawChars(D.FSource[1 + K^.Start..K^.Start + K^.Len]);
             AddChar(W.FBuf, W.FLen, '"');
             AddChar(W.FBuf, W.FLen, ':');
             if W.FPretty then
@@ -3083,7 +3076,6 @@ begin
         W.EndObject;
       end;
   end;
-end;
 end;
 
 procedure TJsonValue.WriteTo(W: TJsonWriter);

@@ -97,6 +97,8 @@ type
     Off, Len: Integer;        { into the request's buffer }
   end;
 
+  THttpCharBuf = array of AnsiChar;
+
   THttpContext = class;
   THttpHandler = reference to procedure(C: THttpContext);
 
@@ -124,8 +126,8 @@ type
     FContentType: string;
     { extra header lines, each ending in CRLF (a buffer grown by doubling,
       so that adding a header does not copy the others) }
-    FHdr: PAnsiChar;
-    FHdrLen, FHdrCap: Integer;
+    FHdr: THttpCharBuf;
+    FHdrLen: Integer;
     { the body: the string Send was given, or (once Write was called) the
       buffer FBodyBuf, grown by doubling }
     FBody: string;
@@ -342,6 +344,20 @@ begin
       exit(false);
   Result := true;
 end;
+end;
+
+{ Span equals S, case-insensitive (S lowercase) }
+function SameNoCaseSpan(const Span: specialize TReadOnlySpan<AnsiChar>;
+                        const S: string): Boolean;
+var
+  i: Integer;
+begin
+  if Length(Span) <> Length(S) then
+    exit(false);
+  for i := 0 to Length(Span) - 1 do
+    if LowerAscii(Span[i]) <> S[i + 1] then
+      exit(false);
+  Result := true;
 end;
 
 { P[0..Len) equals S, case-insensitive (S lowercase) }
@@ -844,7 +860,6 @@ end;
 destructor THttpContext.Destroy;
 begin
   unsafe
-  if FHdr <> nil then FreeMem(FHdr);
   if FBodyBuf <> nil then FreeMem(FBodyBuf);
   Data.Free;
   FRoute.Free;
@@ -862,10 +877,8 @@ end;
 procedure THttpContext.Shrink;
 begin
   unsafe
-  if FHdr <> nil then FreeMem(FHdr);
-  FHdr := nil;
+  SetLength(FHdr, 0);
   FHdrLen := 0;
-  FHdrCap := 0;
   if FBodyBuf <> nil then FreeMem(FBodyBuf);
   FBodyBuf := nil;
   FBodyLen := 0;
@@ -1130,21 +1143,42 @@ begin
 end;
 end;
 
+{ S at the end of the safe header buffer B (Len used), growing by doubling }
+procedure CharBufAppend(var B: THttpCharBuf; var Len: Integer;
+                        const S: specialize TReadOnlySpan<AnsiChar>);
+var
+  n, slen: Integer;
+begin
+  slen := Length(S);
+  if slen = 0 then
+    exit;
+  if Len + slen > Length(B) then
+  begin
+    n := Length(B);
+    if n < 256 then n := 256;
+    while n < Len + slen do
+      n := n * 2;
+    SetLength(B, n);
+  end;
+  SpanCopy(S, B[Len..Len + slen - 1]);
+  Len := Len + slen;
+end;
+
 { the header line that starts with Low (lowercase, with its colon) in
-  P[0..Len): where it starts, and its length with the CRLF; -1: none }
-function FindHeaderLine(P: PAnsiChar; Len: Integer; const Low: string;
+  B[0..Len): where it starts, and its length with the CRLF; -1: none }
+function FindHeaderLine(const B: THttpCharBuf; Len: Integer; const Low: string;
                         out LineLen: Integer): Integer;
 var
-  i, e: Integer;
+  i, e, nlow: Integer;
 begin
-  unsafe
   i := 0;
+  nlow := Length(Low);
   while i < Len do
   begin
     e := i;
-    while (e < Len) and ((P + e)^ <> #13) do
+    while (e < Len) and (B[e] <> #13) do
       Inc(e);
-    if (e - i >= Length(Low)) and SameNoCase(P + i, Length(Low), Low) then
+    if (e - i >= nlow) and SameNoCaseSpan(B[i..i + nlow - 1], Low) then
     begin
       LineLen := e + 2 - i;
       exit(i);
@@ -1153,34 +1187,32 @@ begin
   end;
   Result := -1;
 end;
-end;
 
 procedure THttpContext.SetHeader(const Name, Value: string);
 var
   at, n: Integer;
 begin
-  unsafe
   { drop a line of the same name, then add }
   at := FindHeaderLine(FHdr, FHdrLen, LowerCase(Name) + ':', n);
   if at >= 0 then
   begin
-    Move((FHdr + at + n)^, (FHdr + at)^, FHdrLen - at - n);
+    if at + n < FHdrLen then
+      SpanCopy(FHdr[at + n..FHdrLen - 1], FHdr[at..FHdrLen - n - 1]);
     FHdrLen := FHdrLen - n;
   end;
-  BufAppend(FHdr, FHdrLen, FHdrCap, Name);
-  BufAppend(FHdr, FHdrLen, FHdrCap, ': ');
-  BufAppend(FHdr, FHdrLen, FHdrCap, Value);
-  BufAppend(FHdr, FHdrLen, FHdrCap, CRLF);
+  CharBufAppend(FHdr, FHdrLen, Name);
+  CharBufAppend(FHdr, FHdrLen, ': ');
+  CharBufAppend(FHdr, FHdrLen, Value);
+  CharBufAppend(FHdr, FHdrLen, CRLF);
   FAnswered := true;
-end;
 end;
 
 procedure THttpContext.AddHeader(const Name, Value: string);
 begin
-  BufAppend(FHdr, FHdrLen, FHdrCap, Name);
-  BufAppend(FHdr, FHdrLen, FHdrCap, ': ');
-  BufAppend(FHdr, FHdrLen, FHdrCap, Value);
-  BufAppend(FHdr, FHdrLen, FHdrCap, CRLF);
+  CharBufAppend(FHdr, FHdrLen, Name);
+  CharBufAppend(FHdr, FHdrLen, ': ');
+  CharBufAppend(FHdr, FHdrLen, Value);
+  CharBufAppend(FHdr, FHdrLen, CRLF);
   FAnswered := true;
 end;
 
@@ -1264,15 +1296,17 @@ end;
 
 
 { S into R at Pos (R long enough) }
-procedure Put(var R: string; var Pos: Integer; const S: string); inline;
+procedure Put(var R: THttpCharBuf; var Pos: Integer;
+              const S: specialize TReadOnlySpan<AnsiChar>); inline;
+var
+  k: Integer;
 begin
-  unsafe
-  if S <> '' then
+  k := Length(S);
+  if k > 0 then
   begin
-    Move(S[1], R[Pos], Length(S));
-    Pos := Pos + Length(S);
+    SpanCopy(S, R[Pos..Pos + k - 1]);
+    Pos := Pos + k;
   end;
-end;
 end;
 
 function THttpContext.BuildResponse(WithBytes: Boolean): string;
@@ -1282,11 +1316,11 @@ const
   CONN_KEEP = 'Connection: keep-alive'#13#10;
   CONN_CLOSE = 'Connection: close'#13#10;
 var
-  r, code, text, len, conn: string;
+  r: THttpCharBuf;
+  code, text, len, conn: string;
   noBody, withBody: Boolean;
   n, pos: Integer;
 begin
-  unsafe
   { one allocation: the length first, then the pieces }
   if KeepAlive then conn := CONN_KEEP else conn := CONN_CLOSE;
   noBody := (FStatus < 200) or (FStatus = 204) or (FStatus = 304);
@@ -1304,7 +1338,7 @@ begin
   if withBody then
     n := n + BodyLength;
   SetLength(r, n);
-  pos := 1;
+  pos := 0;
   Put(r, pos, 'HTTP/1.1 ');
   Put(r, pos, code);
   Put(r, pos, ' ');
@@ -1325,7 +1359,7 @@ begin
   Put(r, pos, conn);
   if FHdrLen > 0 then
   begin
-    Move(FHdr^, r[pos], FHdrLen);
+    SpanCopy(FHdr[0..FHdrLen - 1], r[pos..pos + FHdrLen - 1]);
     pos := pos + FHdrLen;
   end;
   Put(r, pos, CRLF);
@@ -1333,12 +1367,15 @@ begin
     if FBuffered then
     begin
       if FBodyLen > 0 then
+      begin
+        unsafe
         Move(FBodyBuf^, r[pos], FBodyLen);
+      end;
+      end;
     end
     else
       Put(r, pos, FBody);
-  Result := r;
-end;
+  Result := SpanToString(r[0..n - 1]);
 end;
 
 function THttpContext.Response: string;

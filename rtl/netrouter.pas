@@ -162,7 +162,8 @@ type
     procedure Fail(const Msg: string);
   public
     constructor Create(const Expr: string);
-    function Matches(P: PAnsiChar; Len: Integer): Boolean;
+    function Matches(const S: specialize TReadOnlySpan<Char>): Boolean; overload;
+    function Matches(P: PAnsiChar; Len: Integer): Boolean; overload;
     property Source: string read FSrc;
   end;
 
@@ -198,8 +199,8 @@ type
     function EndpointFor(const Method: string): Integer;
     function AllowedList: string;
     procedure AddStatic(const Edge: TRouteEdge);
-    { the literal edge for the L bytes at P, or -1 }
-    function FindStatic(P: PAnsiChar; L: Integer): Integer;
+    { the literal edge for Key, or -1 }
+    function FindStatic(const Key: specialize TReadOnlySpan<Char>): Integer;
   end;
 
   { The tree: patterns in, endpoint indexes out. }
@@ -716,34 +717,33 @@ end;
 type
   TRxMatcher = record
     Rx: TRegex;
-    P: PAnsiChar;
-    Len: Integer;
     Steps: Integer;
   end;
 
-function RxRun(var M: TRxMatcher; Seq, Idx, Pos: Integer; K: PRxCont): Boolean; forward;
+function RxRun(var M: TRxMatcher; const S: specialize TReadOnlySpan<Char>;
+               Seq, Idx, Pos: Integer; K: PRxCont): Boolean; forward;
 
 { Node matched Count times so far (the last ending at Last); at Pos: one more,
   greedily, or enough already and on with K }
-function RxRep(var M: TRxMatcher; Node, Count, Last, Pos: Integer; K: PRxCont): Boolean;
+function RxRep(var M: TRxMatcher; const S: specialize TReadOnlySpan<Char>;
+               Node, Count, Last, Pos: Integer; K: PRxCont): Boolean;
 var
-  nd: ^TRxNode;
+  nd: TRxNode;
   a: Integer;
   c: TRxCont;
 begin
-  unsafe
   inc(M.Steps);
   if M.Steps > 100000 then
     exit(false);   { a pathological expression: give up on this value }
-  nd := @M.Rx.FNodes[Node];
-  if (nd^.Max = RX_INF) or (Count < nd^.Max) then
+  nd := M.Rx.FNodes[Node];
+  if (nd.Max = RX_INF) or (Count < nd.Max) then
   begin
     { (a round that matched nothing does not repeat once Min is met) }
-    if (Count < nd^.Min) or (Count = 0) or (Pos <> Last) then
-      case nd^.Kind of
+    if (Count < nd.Min) or (Count = 0) or (Pos <> Last) then
+      case nd.Kind of
         rxChar, rxSet, rxAny:
-          if (Pos < M.Len) and ((nd^.Kind = rxAny) or ((M.P + Pos)^ in nd^.Chars)) then
-            if RxRep(M, Node, Count + 1, Pos, Pos + 1, K) then
+          if (Pos < Length(S)) and ((nd.Kind = rxAny) or (S[Pos] in nd.Chars)) then
+            if RxRep(M, S, Node, Count + 1, Pos, Pos + 1, K) then
               exit(true);
         rxGroup:
           begin
@@ -752,25 +752,25 @@ begin
             c.Count := Count + 1;
             c.Last := Pos;
             c.Next := K;
-            for a := 0 to nd^.NAlt - 1 do
-              if RxRun(M, nd^.FirstAlt + a, 0, Pos, @c) then
+            for a := 0 to nd.NAlt - 1 do
+              if RxRun(M, S, nd.FirstAlt + a, 0, Pos, @c) then
                 exit(true);
           end;
       end;
   end;
-  if Count < nd^.Min then
+  if Count < nd.Min then
     exit(false);
   { enough: what follows }
   if K = nil then
-    exit(Pos = M.Len);
+    exit(Pos = Length(S));
   if K^.Rep then
-    Result := RxRep(M, K^.Node, K^.Count, K^.Last, Pos, K^.Next)
+    Result := RxRep(M, S, K^.Node, K^.Count, K^.Last, Pos, K^.Next)
   else
-    Result := RxRun(M, K^.Seq, K^.Idx, Pos, K^.Next);
-end;
+    Result := RxRun(M, S, K^.Seq, K^.Idx, Pos, K^.Next);
 end;
 
-function RxRun(var M: TRxMatcher; Seq, Idx, Pos: Integer; K: PRxCont): Boolean;
+function RxRun(var M: TRxMatcher; const S: specialize TReadOnlySpan<Char>;
+               Seq, Idx, Pos: Integer; K: PRxCont): Boolean;
 var
   node: Integer;
   c: TRxCont;
@@ -778,46 +778,64 @@ begin
   if Idx >= Length(M.Rx.FSeqs[Seq]) then
   begin
     if K = nil then
-      exit(Pos = M.Len);
+      exit(Pos = Length(S));
     if K^.Rep then
-      exit(RxRep(M, K^.Node, K^.Count, K^.Last, Pos, K^.Next));
-    exit(RxRun(M, K^.Seq, K^.Idx, Pos, K^.Next));
+      exit(RxRep(M, S, K^.Node, K^.Count, K^.Last, Pos, K^.Next));
+    exit(RxRun(M, S, K^.Seq, K^.Idx, Pos, K^.Next));
   end;
   node := M.Rx.FSeqs[Seq][Idx];
   case M.Rx.FNodes[node].Kind of
     rxBol:
-      if Pos <> 0 then exit(false) else exit(RxRun(M, Seq, Idx + 1, Pos, K));
+      if Pos <> 0 then exit(false) else exit(RxRun(M, S, Seq, Idx + 1, Pos, K));
     rxEol:
-      if Pos <> M.Len then exit(false) else exit(RxRun(M, Seq, Idx + 1, Pos, K));
+      if Pos <> Length(S) then exit(false) else exit(RxRun(M, S, Seq, Idx + 1, Pos, K));
   end;
   c.Rep := false;
   c.Seq := Seq;
   c.Idx := Idx + 1;
   c.Next := K;
-  Result := RxRep(M, node, 0, -1, Pos, @c);
+  Result := RxRep(M, S, node, 0, -1, Pos, @c);
 end;
 
-function TRegex.Matches(P: PAnsiChar; Len: Integer): Boolean;
+function TRegex.Matches(const S: specialize TReadOnlySpan<Char>): Boolean;
 var
   m: TRxMatcher;
 begin
   m.Rx := Self;
-  m.P := P;
-  m.Len := Len;
   m.Steps := 0;
-  Result := RxRep(m, FRoot, 0, -1, 0, nil);
+  Result := RxRep(m, S, FRoot, 0, -1, 0, nil);
+end;
+
+function TRegex.Matches(P: PAnsiChar; Len: Integer): Boolean;
+var
+  s: string;
+  i: Integer;
+begin
+  unsafe
+  if Len <= 0 then
+    exit(Matches(''));
+  SetLength(s, Len);
+  for i := 0 to Len - 1 do
+    s[i + 1] := P[i];
+  Result := Matches(s);
+end;
 end;
 
 { ---- segment patterns ---- }
 
-function c_memcmp(A, B: Pointer; N: Int64): LongInt; cdecl; external 'c' name 'memcmp';
-
-function SameBytes(A, B: PAnsiChar; N: Integer): Boolean;
+{$push}{$Q-}{$R-}
+function SameBytes(const A, B: specialize TReadOnlySpan<Char>): Boolean; inline;
+var
+  i: Integer;
 begin
-  unsafe
-  Result := (N <= 0) or (c_memcmp(A, B, N) = 0);
+  if Length(A) <> Length(B) then
+    exit(false);
+  for i := 0 to High(A) do
+    if A[i] <> B[i] then
+      exit(false);
+  Result := true;
 end;
-end;
+{$pop}
 
 function IsParamName(const S: string): Boolean;
 var
@@ -924,20 +942,15 @@ end;
 function MatchParts(const Parts: TSegParts; Pi: Integer; const Path: string;
                     S, E: Integer; Ctx: TRouteContext): Boolean;
 var
-  part: ^TSegPart;
   nxt: string;
   at, save, L: Integer;
-  p: PAnsiChar;
 begin
-  unsafe
   if Pi > High(Parts) then
     exit(S = E);
-  part := @Parts[Pi];
-  p := PAnsiChar(Path);
-  if part^.Kind = spLit then
+  if Parts[Pi].Kind = spLit then
   begin
-    L := Length(part^.Text);
-    if (E - S < L) or not SameBytes(p + S - 1, PAnsiChar(part^.Text), L) then
+    L := Length(Parts[Pi].Text);
+    if (E - S < L) or not SameBytes(Path[S..S + L - 1], Parts[Pi].Text) then
       exit(false);
     exit(MatchParts(Parts, Pi + 1, Path, S + L, E, Ctx));
   end;
@@ -947,9 +960,9 @@ begin
     { the last part: the rest of the segment }
     if E - S < 1 then
       exit(false);
-    if (part^.Rx <> nil) and not part^.Rx.Matches(p + S - 1, E - S) then
+    if (Parts[Pi].Rx <> nil) and not Parts[Pi].Rx.Matches(Path[S..E - 1]) then
       exit(false);
-    Ctx.PushParam(part^.Text, S, E - S);
+    Ctx.PushParam(Parts[Pi].Text, S, E - S);
     exit(true);
   end;
   { up to an occurrence of the next literal: the first that works }
@@ -958,20 +971,19 @@ begin
   at := S + 1;
   while at + L <= E do
   begin
-    if ((L = 0) or ((p + at - 1)^ = nxt[1])) and SameBytes(p + at - 1, PAnsiChar(nxt), L) then
-      if (part^.Rx = nil) or part^.Rx.Matches(p + S - 1, at - S) then
+    if ((L = 0) or (Path[at] = nxt[1])) and SameBytes(Path[at..at + L - 1], nxt) then
+      if (Parts[Pi].Rx = nil) or Parts[Pi].Rx.Matches(Path[S..at - 1]) then
       begin
-        Ctx.PushParam(part^.Text, S, at - S);
+        Ctx.PushParam(Parts[Pi].Text, S, at - S);
         if MatchParts(Parts, Pi + 1, Path, at, E, Ctx) then
           exit(true);
         Ctx.PopParams(save);
-        if part^.Rx = nil then
+        if Parts[Pi].Rx = nil then
           exit(false);   { chi: a plain parameter ends at the first one }
       end;
     inc(at);
   end;
   Result := false;
-end;
 end;
 
 { ---- TRouteNode ---- }
@@ -993,17 +1005,15 @@ begin
 end;
 
 {$Q-}{$R-}
-function SegHash(P: PAnsiChar; L: Integer): Cardinal;
+function SegHash(const S: specialize TReadOnlySpan<Char>): Cardinal;
 var
   i: Integer;
   h: Cardinal;
 begin
-  unsafe
   h := 2166136261;
-  for i := 0 to L - 1 do
-    h := (h xor Cardinal(Ord((P + i)^))) * 16777619;
+  for i := 0 to High(S) do
+    h := (h xor Cardinal(Ord(S[i]))) * 16777619;
   Result := h xor (h shr 15);
-end;
 end;
 {$Q+}{$R+}
 
@@ -1025,7 +1035,7 @@ begin
     for i := 0 to High(Statics) do
     begin
       mask := size - 1;
-      slot := Integer(SegHash(PAnsiChar(Statics[i].Key), Length(Statics[i].Key)) and Cardinal(mask));
+      slot := Integer(SegHash(Statics[i].Key) and Cardinal(mask));
       while StaticSlots[slot] <> 0 do
         slot := (slot + 1) and mask;
       StaticSlots[slot] := i + 1;
@@ -1035,37 +1045,37 @@ begin
   begin
     i := High(Statics);
     mask := Length(StaticSlots) - 1;
-    slot := Integer(SegHash(PAnsiChar(Edge.Key), Length(Edge.Key)) and Cardinal(mask));
+    slot := Integer(SegHash(Edge.Key) and Cardinal(mask));
     while StaticSlots[slot] <> 0 do
       slot := (slot + 1) and mask;
     StaticSlots[slot] := i + 1;
   end;
 end;
 
-function TRouteNode.FindStatic(P: PAnsiChar; L: Integer): Integer;
+{$push}{$Q-}{$R-}
+function TRouteNode.FindStatic(const Key: specialize TReadOnlySpan<Char>): Integer;
 var
   i, slot, mask: Integer;
 begin
   if Length(StaticSlots) = 0 then
   begin
     for i := 0 to High(Statics) do
-      if (Length(Statics[i].Key) = L) and
-         ((L = 0) or SameBytes(P, PAnsiChar(Statics[i].Key), L)) then
+      if SameBytes(Key, Statics[i].Key) then
         exit(i);
     exit(-1);
   end;
   mask := Length(StaticSlots) - 1;
-  slot := Integer(SegHash(P, L) and Cardinal(mask));
+  slot := Integer(SegHash(Key) and Cardinal(mask));
   while StaticSlots[slot] <> 0 do
   begin
     i := StaticSlots[slot] - 1;
-    if (Length(Statics[i].Key) = L) and
-       ((L = 0) or SameBytes(P, PAnsiChar(Statics[i].Key), L)) then
+    if SameBytes(Key, Statics[i].Key) then
       exit(i);
     slot := (slot + 1) and mask;
   end;
   Result := -1;
 end;
+{$pop}
 
 function TRouteNode.EndpointFor(const Method: string): Integer;
 var
@@ -1235,26 +1245,23 @@ end;
 
 { the segment of Path starting at SegStart (1-based, just past a '/'),
   under Node }
+{$push}{$Q-}{$R-}
 function TRouteTree.MatchFrom(Node: TRouteNode; const Path: string; SegStart: Integer;
                               Ctx: TRouteContext; const Method: string;
                               var NotAllowedAt: TRouteNode): Integer;
 var
-  segEnd, n, i, save, L: Integer;
-  p: PAnsiChar;
+  segEnd, n, i, save: Integer;
   last: Boolean;
   child: TRouteNode;
 begin
-  unsafe
   n := Length(Path);
-  p := PAnsiChar(Path);
   segEnd := SegStart;
-  while (segEnd <= n) and ((p + segEnd - 1)^ <> '/') do
+  while (segEnd <= n) and (Path[segEnd] <> '/') do
     inc(segEnd);
   last := segEnd > n;
-  L := segEnd - SegStart;
   save := Ctx.ParamCount;
   { literal segments }
-  i := Node.FindStatic(p + SegStart - 1, L);
+  i := Node.FindStatic(Path[SegStart..segEnd - 1]);
   if i >= 0 then
   begin
     child := Node.Statics[i].Node;
@@ -1291,7 +1298,7 @@ begin
   end;
   Result := -1;
 end;
-end;
+{$pop}
 
 function TRouteTree.Find(const Path: string; From: Integer; Ctx: TRouteContext;
                          const Method: string; out NotAllowedAt: TRouteNode): Integer;

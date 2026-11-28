@@ -56,27 +56,32 @@ type
 
 { Makes the result once and writes it through a pointer, reading s from
   its end (docs/strutils-review.md ST-7). }
+{$push}{$R-}{$Q-}
 function ReverseString(const s: string): string;
 var
   i, n: longint;
-  r: string;
-  p, q: PChar;
+  stack: array[0..255] of char;
+  dyn: array of char;
 begin
-  unsafe
   n := length(s);
   if n = 0 then
   begin
     ReverseString := '';
     exit;
   end;
-  SetLengthRaw(r, n);
-  p := PChar(r);
-  q := PChar(s) + (n - 1);
+  if n <= 256 then
+  begin
+    for i := 0 to n - 1 do
+      stack[i] := s[n - i];
+    ReverseString := SpanToString(stack[0..n - 1]);
+    exit;
+  end;
+  SetLength(dyn, n);
   for i := 0 to n - 1 do
-    p[i] := (q - i)^;
-  ReverseString := r;
+    dyn[i] := s[n - i];
+  ReverseString := SpanToString(dyn);
 end;
-end;
+{$pop}
 
 function LeftStr(const s: string; count: longint): string;
 begin
@@ -111,13 +116,13 @@ end;
 { Makes the result once at its full length, moves s into the start, then
   doubles the filled part each step: log2(count) moves
   (docs/strutils-review.md ST-4). }
+{$push}{$R-}{$Q-}
 function DupeString(const s: string; count: longint): string;
 var
   n, total, done, k: longint;
-  r: string;
-  p: PChar;
+  stack: array[0..255] of char;
+  buf: array of char;
 begin
-  unsafe
   n := length(s);
   if (count <= 0) or (n = 0) then
   begin
@@ -130,20 +135,43 @@ begin
     exit;
   end;
   total := n * count;
-  SetLengthRaw(r, total);
-  p := PChar(r);
-  move(s[1], p^, n);
-  done := n;
-  while done < total do
+  if total <= 256 then
   begin
-    k := done;
-    if k > total - done then
-      k := total - done;
-    move(p^, p[done], k);
-    done := done + k;
+    if n = 1 then
+      SpanFill(stack[0..total - 1], s[1])
+    else
+    begin
+      SpanCopy(s, stack[0..n - 1]);
+      done := n;
+      while done < total do
+      begin
+        k := done;
+        if k > total - done then
+          k := total - done;
+        SpanCopy(stack[0..k - 1], stack[done..done + k - 1]);
+        done := done + k;
+      end;
+    end;
+    DupeString := SpanToString(stack[0..total - 1]);
+    exit;
   end;
-  DupeString := r;
-end;
+  SetLength(buf, total);
+  if n = 1 then
+    SpanFill(buf, s[1])
+  else
+  begin
+    SpanCopy(s, buf[0..n - 1]);
+    done := n;
+    while done < total do
+    begin
+      k := done;
+      if k > total - done then
+        k := total - done;
+      SpanCopy(buf[0..k - 1], buf[done..done + k - 1]);
+      done := done + k;
+    end;
+  end;
+  DupeString := SpanToString(buf);
 end;
 
 { AddChar and AddCharR make the result once at its full length, fill the
@@ -151,43 +179,60 @@ end;
   (docs/strutils-review.md ST-2). }
 function AddChar(c: char; const s: string; n: longint): string;
 var
-  k: longint;
-  r: string;
+  k, sl: longint;
+  stack: array[0..255] of char;
+  buf: array of char;
 begin
-  unsafe
   k := n - length(s);
   if k <= 0 then
   begin
     AddChar := s;
     exit;
   end;
-  SetLengthRaw(r, n);
-  fillchar(r[1], k, c);
-  if length(s) > 0 then
-    move(s[1], r[k + 1], length(s));
-  AddChar := r;
-end;
+  sl := length(s);
+  if n <= 256 then
+  begin
+    SpanFill(stack[0..k - 1], c);
+    if sl > 0 then
+      SpanCopy(s, stack[k..n - 1]);
+    AddChar := SpanToString(stack[0..n - 1]);
+    exit;
+  end;
+  SetLength(buf, n);
+  SpanFill(buf[0..k - 1], c);
+  if sl > 0 then
+    SpanCopy(s, buf[k..n - 1]);
+  AddChar := SpanToString(buf);
 end;
 
 function AddCharR(c: char; const s: string; n: longint): string;
 var
-  k: longint;
-  r: string;
+  k, sl: longint;
+  stack: array[0..255] of char;
+  buf: array of char;
 begin
-  unsafe
   k := n - length(s);
   if k <= 0 then
   begin
     AddCharR := s;
     exit;
   end;
-  SetLengthRaw(r, n);
-  if length(s) > 0 then
-    move(s[1], r[1], length(s));
-  fillchar(r[length(s) + 1], k, c);
-  AddCharR := r;
+  sl := length(s);
+  if n <= 256 then
+  begin
+    if sl > 0 then
+      SpanCopy(s, stack[0..sl - 1]);
+    SpanFill(stack[sl..n - 1], c);
+    AddCharR := SpanToString(stack[0..n - 1]);
+    exit;
+  end;
+  SetLength(buf, n);
+  if sl > 0 then
+    SpanCopy(s, buf[0..sl - 1]);
+  SpanFill(buf[sl..n - 1], c);
+  AddCharR := SpanToString(buf);
 end;
-end;
+{$pop}
 
 function PadLeft(const s: string; n: longint): string;
 begin
@@ -199,47 +244,22 @@ begin
   PadRight := AddCharR(' ', s, n);
 end;
 
-{ (no range checks in this one: i stays within both strings, whose
-  lengths hold n), as in sysutils' own copy }
-{$push}{$R-}{$Q-}
-type
-  PCompareBlock = ^QWord;
-
-{ The index (from 0) of the first 8-byte block of a and b, both n bytes
-  or longer, that differs, or the start of the last partial block: equal
-  blocks are skipped a word at a time (unaligned loads), the 6 lines of
-  sysutils' equalPrefix, repeated as its helpers were (ST-14). }
-function equalPrefix(a, b: PChar; n: longint): longint;
-var
-  i: longint;
-begin
-  unsafe
-  i := 0;
-  while (i + 8 <= n) and (PCompareBlock(a + i)^ = PCompareBlock(b + i)^) do
-    i := i + 8;
-  equalPrefix := i;
-end;
-end;
-{$pop}
-
-{ Whether sub is at position at of s (it fits there), compared in place:
-  equal blocks of 8 first, a word at a time, then the tail by bytes, so
-  that a long shared prefix is skimmed (docs/strutils-review.md ST-6,
-  ST-15). }
 function strAt(const sub, s: string; at: longint): boolean;
 var
   i, n: longint;
-  a, b: PChar;
 begin
-  unsafe
   n := length(sub);
-  a := PChar(sub);
-  b := PChar(s) + (at - 1);
-  i := equalPrefix(a, b, n);
-  while (i < n) and (a[i] = b[i]) do
+  i := 0;
+  while i + 16 <= n do
+  begin
+    if VectorMask(VectorLoad(TScan16, sub, 1 + i) <>
+                  VectorLoad(TScan16, s, at + i)) <> 0 then
+      exit(false);
+    i := i + 16;
+  end;
+  while (i < n) and (sub[1 + i] = s[at + i]) do
     i := i + 1;
   strAt := i = n;
-end;
 end;
 
 { strAt without case (ASCII): a pair is lowercased only where it differs,
@@ -247,18 +267,14 @@ end;
 function textAt(const sub, s: string; at: longint): boolean;
 var
   i, n: longint;
-  a, b: PChar;
   ca, cb: char;
 begin
-  unsafe
   textAt := false;
   n := length(sub);
-  a := PChar(sub);
-  b := PChar(s) + (at - 1);
   for i := 0 to n - 1 do
   begin
-    ca := a[i];
-    cb := b[i];
+    ca := sub[1 + i];
+    cb := s[at + i];
     if ca <> cb then
     begin
       if (ca >= 'A') and (ca <= 'Z') then
@@ -270,7 +286,6 @@ begin
     end;
   end;
   textAt := true;
-end;
 end;
 
 function StartsStr(const sub, s: string): boolean;
@@ -308,15 +323,13 @@ end;
 function ContainsText(const s, sub: string): boolean;
 var
   i, j, last, n: longint;
-  lo, up, ca, cb: char;
+  lo, up, ca, cb, sc: char;
   ok: boolean;
-  p, q: PChar;
 begin
-  unsafe
   ContainsText := false;
   n := length(sub);
-  last := length(s) - n;
-  if (n = 0) or (last < 0) then
+  last := length(s) - n + 1;
+  if (n = 0) or (last < 1) then
     exit;
   lo := sub[1];
   if (lo >= 'A') and (lo <= 'Z') then
@@ -324,16 +337,16 @@ begin
   up := lo;
   if (lo >= 'a') and (lo <= 'z') then
     up := chr(ord(lo) - 32);
-  p := PChar(s);
-  q := PChar(sub);
-  for i := 0 to last do
-    if (p[i] = lo) or (p[i] = up) then
+  for i := 1 to last do
+  begin
+    sc := s[i];
+    if (sc = lo) or (sc = up) then
     begin
       ok := true;
       for j := 1 to n - 1 do
       begin
-        ca := q[j];
-        cb := p[i + j];
+        ca := sub[1 + j];
+        cb := s[i + j];
         if ca <> cb then
         begin
           if (ca >= 'A') and (ca <= 'Z') then
@@ -353,7 +366,7 @@ begin
         exit;
       end;
     end;
-end;
+  end;
 end;
 
 function AnsiStartsStr(const sub, s: string): boolean;
@@ -376,34 +389,33 @@ end;
   both ends (ST-1, ST-14): strutils uses sysutils, and no helper is
   exported from it than Free Pascal's names. In place through two PChars,
   as posFrom is (SU-8, of sysutils-review.md). }
+{$push}{$R-}{$Q-}
 function findFrom(const sub, s: string; start: longint): longint;
 var
   i, j, k, last, m: longint;
-  a, b: PChar;
   mask: QWord;
   first, final: byte;
+  fc: char;
 begin
-  unsafe
   findFrom := 0;
   m := length(sub);
   if m = 0 then
     exit;
   last := length(s) - m + 1;
-  a := PChar(sub);
-  b := PChar(s);
   i := start;
   { 16 starts at a time: those whose first and last bytes are sub's }
-  first := ord(a[0]);
-  final := ord(a[m - 1]);
+  fc := sub[1];
+  first := ord(fc);
+  final := ord(sub[m]);
   while i + 15 <= last do
   begin
-    mask := VectorMask((VectorLoad(TScan16, b + i - 1) = first) and
-                       (VectorLoad(TScan16, b + i + m - 2) = final));
+    mask := VectorMask((VectorLoad(TScan16, s, i) = first) and
+                       (VectorLoad(TScan16, s, i + m - 1) = final));
     while mask <> 0 do
     begin
       k := i + CountTrailingZeros(mask);
       j := 1;
-      while (j < m - 1) and (b[k - 1 + j] = a[j]) do
+      while (j < m - 1) and (s[k + j] = sub[1 + j]) do
         j := j + 1;
       if j >= m - 1 then
       begin
@@ -417,10 +429,10 @@ begin
   { the last starts one by one }
   while i <= last do
   begin
-    if b[i - 1] = a[0] then
+    if s[i] = fc then
     begin
       j := 1;
-      while (j < m) and (b[i - 1 + j] = a[j]) do
+      while (j < m) and (s[i + j] = sub[1 + j]) do
         j := j + 1;
       if j = m then
       begin
@@ -431,7 +443,7 @@ begin
     i := i + 1;
   end;
 end;
-end;
+{$pop}
 
 { Searches s in place from offset: no copy of the rest of the string, so a
   scan that goes on from each match is linear (docs/strutils-review.md
@@ -467,13 +479,13 @@ end;
   already in place: the result borrows s and setlength keeps s's own
   first characters, so only sub and the tail move, and setlength clears
   at most what the tail moves over (docs/strutils-review.md ST-11). }
+{$push}{$R-}{$Q-}
 function StuffString(const s: string; start, count: longint; const sub: string): string;
 var
   n, head, from, tail, m: longint;
-  r: string;
-  ps, pd: PChar;
+  stack: array[0..255] of char;
+  buf: array of char;
 begin
-  unsafe
   n := length(s);
   head := start - 1;
   if head < 0 then
@@ -494,17 +506,27 @@ begin
     StuffString := '';
     exit;
   end;
-  r := s;
-  setlength(r, n);
-  ps := PChar(s);
-  pd := PChar(r);
+  if n <= 256 then
+  begin
+    if head > 0 then
+      SpanCopy(s[1..head], stack[0..head - 1]);
+    if m > 0 then
+      SpanCopy(sub, stack[head..head + m - 1]);
+    if tail > 0 then
+      SpanCopy(s[from..from + tail - 1], stack[head + m..n - 1]);
+    StuffString := SpanToString(stack[0..n - 1]);
+    exit;
+  end;
+  SetLength(buf, n);
+  if head > 0 then
+    SpanCopy(s[1..head], buf[0..head - 1]);
   if m > 0 then
-    move(PChar(sub)^, (pd + head)^, m);
+    SpanCopy(sub, buf[head..head + m - 1]);
   if tail > 0 then
-    move((ps + from - 1)^, (pd + head + m)^, tail);
-  StuffString := r;
+    SpanCopy(s[from..from + tail - 1], buf[head + m..n - 1]);
+  StuffString := SpanToString(buf);
 end;
-end;
+{$pop}
 
 function Copy2Symb(const s: string; symb: char): string;
 var
@@ -633,10 +655,9 @@ const
   digits: string[36] = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 var
   buf: array[0..63] of char;
+  dyn: array of char;
   at, k, total: longint;
-  r: string;
 begin
-  unsafe
   { the digits from the end of buf (base 2 needs 63), then the result made
     once with the zero padding in front (docs/strutils-review.md ST-9) }
   at := 64;
@@ -655,47 +676,63 @@ begin
     Dec2Numb := '';
     exit;
   end;
-  SetLengthRaw(r, total);
-  if total > k then
-    fillchar(r[1], total - k, '0');
+  if total <= 64 then
+  begin
+    if total > k then
+      SpanFill(buf[64 - total..at - 1], '0');
+    Dec2Numb := SpanToString(buf[64 - total..63]);
+    exit;
+  end;
+  SetLength(dyn, total);
+  SpanFill(dyn[0..total - k - 1], '0');
   if k > 0 then
-    move(buf[at], r[total - k + 1], k);
-  Dec2Numb := r;
-end;
+    SpanCopy(buf[at..63], dyn[total - k..total - 1]);
+  Dec2Numb := SpanToString(dyn);
 end;
 
 { Makes the result once and writes the bits from the last digit back,
-  through a pointer; digits past the 64th are '0', as in Free Pascal
+  digits past the 64th are '0', as in Free Pascal
   (docs/strutils-review.md ST-3). }
 function IntToBin(value: int64; digits: longint): string;
 var
   i, bits: longint;
-  r: string;
-  p: PChar;
+  buf: array[0..127] of char;
+  dyn: array of char;
 begin
-  unsafe
   if digits <= 0 then
   begin
     IntToBin := '';
     exit;
   end;
-  setlength(r, digits);
-  p := PChar(r);
   bits := digits;
   if bits > 64 then
     bits := 64;
+  if digits <= 128 then
+  begin
+    if digits > bits then
+      SpanFill(buf[0..digits - bits - 1], '0');
+    for i := digits - 1 downto digits - bits do
+    begin
+      if value and 1 = 1 then
+        buf[i] := '1'
+      else
+        buf[i] := '0';
+      value := value shr 1;
+    end;
+    IntToBin := SpanToString(buf[0..digits - 1]);
+    exit;
+  end;
+  SetLength(dyn, digits);
+  SpanFill(dyn[0..digits - bits - 1], '0');
   for i := digits - 1 downto digits - bits do
   begin
     if value and 1 = 1 then
-      p[i] := '1'
+      dyn[i] := '1'
     else
-      p[i] := '0';
+      dyn[i] := '0';
     value := value shr 1;
   end;
-  for i := 0 to digits - bits - 1 do
-    p[i] := '0';
-  IntToBin := r;
-end;
+  IntToBin := SpanToString(dyn);
 end;
 
 end.

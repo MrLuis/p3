@@ -222,15 +222,14 @@ type
 
 { The first LF or CR of p[i, n) (0-based), or n: 16 bytes at a time, then
   one by one }
-function findLineBreak(p: PChar; i, n: longint): longint;
+function findLineBreak(const s: specialize TReadOnlySpan<char>; i, n: longint): longint;
 var
   v: TTextScan16;
   mask: QWord;
 begin
-  unsafe
   while i + 16 <= n do
   begin
-    v := VectorLoad(TTextScan16, p + i);
+    v := VectorLoad(TTextScan16, s, i);
     mask := VectorMask((v = 10) or (v = 13));
     if mask <> 0 then
     begin
@@ -239,10 +238,9 @@ begin
     end;
     i := i + 16;
   end;
-  while (i < n) and (p[i] <> #10) and (p[i] <> #13) do
+  while (i < n) and (s[i] <> #10) and (s[i] <> #13) do
     i := i + 1;
   findLineBreak := i;
-end;
 end;
 
 const
@@ -917,11 +915,10 @@ end;
 
 function TStrings.GetTextStr: string;
 var
-  i, n, total, le, p: longint;
+  i, n, total, le, p, len: longint;
   s, eol: string;
-  pr, pe: PChar;
+  buf: array of char;
 begin
-  unsafe
   n := Count;
   Result := '';
   eol := LineEnding;
@@ -929,20 +926,22 @@ begin
   total := 0;
   for i := 0 to n - 1 do
     total := total + length(Strings[i]) + le;
-  SetLength(Result, total);
-  pr := PChar(Result);
-  pe := PChar(eol);
-  p := 1;
+  if total = 0 then
+    exit;
+  SetLength(buf, total);
+  p := 0;
   for i := 0 to n - 1 do
   begin
     s := Strings[i];
-    if length(s) > 0 then
-      moveBytes(PChar(s), PChar(pr + p - 1), length(s));
-    p := p + length(s);
-    moveBytes(PChar(pe), PChar(pr + p - 1), le);
+    len := length(s);
+    if len > 0 then
+      SpanCopy(s, buf[p..p + len - 1]);
+    p := p + len;
+    if le > 0 then
+      SpanCopy(eol, buf[p..p + le - 1]);
     p := p + le;
   end;
-end;
+  Result := SpanToString(buf);
 end;
 
 { Lines end with LF, CR or CR LF; a last end of line makes no empty line. }
@@ -957,7 +956,7 @@ begin
     while i <= length(Value) do
     begin
       start := i;
-      i := findLineBreak(PChar(Value), i - 1, length(Value)) + 1;
+      i := findLineBreak(Value, i - 1, length(Value)) + 1;
       Add(copy(Value, start, i - start));
       if (i <= length(Value)) and (Value[i] = #13) then
         i := i + 1;
@@ -973,11 +972,11 @@ end;
 function TStrings.GetDelimited(d, q: char; strict: boolean): string;
 var
   breaks: set of char;
-  i, j, k, n, total, qs: longint;
+  i, j, k, n, total, qs, slen: longint;
   s: string;
   quote: array of boolean;
+  buf: array of char;
 begin
-  unsafe
   if strict then
     breaks := [#0, q, d]
   else
@@ -1009,42 +1008,50 @@ begin
     Result := q + q;
     exit;
   end;
+  if total = 0 then
+  begin
+    Result := '';
+    exit;
+  end;
   { pass 2: written once }
-  Result := '';
-  SetLengthRaw(Result, total);
-  k := 1;
+  SetLength(buf, total);
+  k := 0;
   for i := 0 to n - 1 do
   begin
     s := Strings[i];
     if quote[i] then
     begin
-      Result[k] := q;
+      buf[k] := q;
       k := k + 1;
       for j := 1 to length(s) do
       begin
-        Result[k] := s[j];
+        buf[k] := s[j];
         k := k + 1;
         if s[j] = q then
         begin
-          Result[k] := q;
+          buf[k] := q;
           k := k + 1;
         end;
       end;
-      Result[k] := q;
+      buf[k] := q;
       k := k + 1;
     end
-    else if length(s) > 0 then
+    else
     begin
-      moveBytes(@s[1], @Result[k], length(s));
-      k := k + length(s);
+      slen := length(s);
+      if slen > 0 then
+      begin
+        SpanCopy(s, buf[k..k + slen - 1]);
+        k := k + slen;
+      end;
     end;
     if i < n - 1 then
     begin
-      Result[k] := d;
+      buf[k] := d;
       k := k + 1;
     end;
   end;
-end;
+  Result := SpanToString(buf);
 end;
 
 procedure TStrings.SetDelimited(const AValue: string; d, q: char; strict: boolean);
@@ -1130,7 +1137,7 @@ const
   BlockSize = 65536;
 var
   f: pointer;
-  buf: PChar;
+  buf: array of char;
   got, i, j, start: int64;
   part: string;
   pendingLine, afterCR: boolean;
@@ -1138,17 +1145,13 @@ var
 
   { buf[start .. upto - 1], after what part holds }
   function piece(upto: int64): string;
-  var
-    n: int64;
   begin
-    unsafe
-    n := upto - start;
-    SetLength(Result, n);
-    if n > 0 then
-      moveBytes(@buf[start], @Result[1], n);
+    if upto > start then
+      Result := SpanToString(buf[start..upto - 1])
+    else
+      Result := '';
     if part <> '' then
       Result := part + Result;
-  end;
   end;
 
 begin
@@ -1160,11 +1163,11 @@ begin
   BeginUpdate;
   try
     Clear;
-    getmem(buf, BlockSize);
+    SetLength(buf, BlockSize);
     part := '';
     pendingLine := false;
     afterCR := false;
-    got := c_fread(buf, 1, BlockSize, f);
+    got := c_fread(@buf[0], 1, BlockSize, f);
     while got > 0 do
     begin
       start := 0;
@@ -1200,12 +1203,11 @@ begin
       end;
       if start < got then
         part := piece(got);
-      got := c_fread(buf, 1, BlockSize, f);
+      got := c_fread(@buf[0], 1, BlockSize, f);
     end;
     if pendingLine then
       Add(part);
   finally
-    freemem(buf);
     c_fclose(f);
     EndUpdate;
   end;
@@ -1477,9 +1479,8 @@ function TStringList.GetTextStr: string;
 var
   i, total, le, p, len: longint;
   eol: string;
-  pr, pe: PChar;
+  buf: array of char;
 begin
-  unsafe
   if ClassType <> TStringList then
     exit(inherited GetTextStr);
   eol := LineEnding;
@@ -1487,20 +1488,21 @@ begin
   total := 0;
   for i := 0 to FCount - 1 do
     total := total + length(FList^[i].FStr) + le;
-  SetLength(Result, total);
-  pr := PChar(Result);
-  pe := PChar(eol);
-  p := 1;
+  if total = 0 then
+    exit('');
+  SetLength(buf, total);
+  p := 0;
   for i := 0 to FCount - 1 do
   begin
     len := length(FList^[i].FStr);
     if len > 0 then
-      moveBytes(PChar(FList^[i].FStr), PChar(pr + p - 1), len);
+      SpanCopy(FList^[i].FStr, buf[p..p + len - 1]);
     p := p + len;
-    moveBytes(PChar(pe), PChar(pr + p - 1), le);
+    if le > 0 then
+      SpanCopy(eol, buf[p..p + le - 1]);
     p := p + le;
   end;
-end;
+  Result := SpanToString(buf);
 end;
 
 function TStringList.IndexOfName(const Name: string): longint;
