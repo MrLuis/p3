@@ -18,15 +18,17 @@
 ; CHECK-NOT:   managed.raise
 
 ; CHECK-LABEL: define internal ptr @pas.checked(
-; The frame and the temporaries are pinned, then the body is protected.
+; The frame is pinned before the body is protected.
 ; CHECK:       store volatile ptr %frame, ptr %pin
-; CHECK:       store volatile ptr %astr.tmp{{[0-9]*}}, ptr %pin
 ; CHECK:       call void @__pas_exc_push(ptr %excframe)
 ; CHECK:       br i1 %{{[0-9]+}}, label %managed.raise, label %managed.body
 ; CHECK:       managed.raise:
 ; CHECK:       call void @__pas_reraise(ptr %excframe)
 
 ; CHECK-LABEL: define internal ptr @pas.outer(
+; The frame and the temporaries are pinned, then the body is protected.
+; CHECK:       store volatile ptr %frame, ptr %pin
+; CHECK:       store volatile ptr %astr.tmp{{[0-9]*}}, ptr %pin
 ; CHECK:       call void @__pas_exc_push(ptr %excframe)
 ; CHECK:       call ptr @pas.checked(
 

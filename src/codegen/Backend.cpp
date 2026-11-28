@@ -217,8 +217,28 @@ static bool promoteMainGlobals(llvm::Module &M) {
   if (!Main || Main->isDeclaration())
     return false;
 
+  // Promoting a global into a stack alloca allows SROA/mem2reg to keep it in
+  // SSA registers across returns_twice calls (_setjmp), breaking exception
+  // landing state after longjmp.
+  for (llvm::BasicBlock &BB : *Main)
+    for (llvm::Instruction &I : BB)
+      if (auto *CB = llvm::dyn_cast<llvm::CallBase>(&I)) {
+        if (CB->hasFnAttr(llvm::Attribute::ReturnsTwice))
+          return false;
+        if (llvm::Function *Callee = CB->getCalledFunction()) {
+          llvm::StringRef Name = Callee->getName();
+          if (Name == "_setjmp" || Name == "setjmp" ||
+              Name == "__pas_setjmp" || Name == "sigsetjmp")
+            return false;
+        }
+      }
+
   const llvm::DataLayout &DL = M.getDataLayout();
-  llvm::SmallVector<llvm::GlobalVariable *, 16> Candidates;
+  struct Candidate {
+    llvm::GlobalVariable *GV;
+    llvm::Align Align;
+  };
+  llvm::SmallVector<Candidate, 16> Candidates;
   for (llvm::GlobalVariable &GV : M.globals()) {
     if (!GV.hasLocalLinkage() || GV.isDeclaration() || GV.isConstant() ||
         !GV.hasInitializer() || GV.isThreadLocal() ||
@@ -226,11 +246,17 @@ static bool promoteMainGlobals(llvm::Module &M) {
       continue;
     if (!GV.getName().starts_with("pas."))
       continue;
-    if (DL.getTypeAllocSize(GV.getValueType()) > 4096)
+    llvm::TypeSize AllocSize = DL.getTypeAllocSize(GV.getValueType());
+    if (AllocSize > 4096)
       continue;
     GV.removeDeadConstantUsers();
     if (GV.use_empty())
       continue;
+
+    llvm::Align RequiredAlign =
+        GV.getAlign().value_or(DL.getPrefTypeAlign(GV.getValueType()));
+    if (AllocSize >= 16)
+      RequiredAlign = std::max(RequiredAlign, llvm::Align(16));
 
     bool Safe = true;
     llvm::SmallVector<llvm::User *, 16> Work;
@@ -264,14 +290,19 @@ static bool promoteMainGlobals(llvm::Module &M) {
         Safe = false;
         break;
       }
-      if (llvm::isa<llvm::LoadInst>(I))
+      if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(I)) {
+        RequiredAlign = std::max(RequiredAlign, LI->getAlign());
         continue;
+      }
       if (auto *SI = llvm::dyn_cast<llvm::StoreInst>(I)) {
         llvm::Value *Val = SI->getValueOperand();
         if (Val == &GV ||
             (llvm::isa<llvm::User>(Val) &&
-             Seen.count(llvm::cast<llvm::User>(Val))))
+             Seen.count(llvm::cast<llvm::User>(Val)))) {
           Safe = false;
+          break;
+        }
+        RequiredAlign = std::max(RequiredAlign, SI->getAlign());
         continue;
       }
       if (llvm::isa<llvm::GetElementPtrInst>(I) ||
@@ -287,6 +318,13 @@ static bool promoteMainGlobals(llvm::Module &M) {
           Safe = false;
           break;
         }
+        if (auto *MI = llvm::dyn_cast<llvm::MemIntrinsic>(I)) {
+          if (auto DA = MI->getDestAlign())
+            RequiredAlign = std::max(RequiredAlign, *DA);
+          if (auto *MTI = llvm::dyn_cast<llvm::MemTransferInst>(MI))
+            if (auto SA = MTI->getSourceAlign())
+              RequiredAlign = std::max(RequiredAlign, *SA);
+        }
         for (unsigned ArgNo = 0; ArgNo < CB->arg_size(); ++ArgNo) {
           llvm::Value *Arg = CB->getArgOperand(ArgNo);
           if (Arg == &GV ||
@@ -296,6 +334,8 @@ static bool promoteMainGlobals(llvm::Module &M) {
               Safe = false;
               break;
             }
+            if (auto PA = CB->getParamAlign(ArgNo))
+              RequiredAlign = std::max(RequiredAlign, *PA);
           }
         }
         continue;
@@ -303,7 +343,7 @@ static bool promoteMainGlobals(llvm::Module &M) {
       Safe = false;
     }
     if (Safe)
-      Candidates.push_back(&GV);
+      Candidates.push_back({&GV, RequiredAlign});
   }
 
   if (Candidates.empty())
@@ -316,7 +356,8 @@ static bool promoteMainGlobals(llvm::Module &M) {
   llvm::Instruction *InsertAnchor =
       AllocaIt != Entry.end() ? &*AllocaIt : Entry.getTerminator();
 
-  for (llvm::GlobalVariable *GV : Candidates) {
+  for (const Candidate &C : Candidates) {
+    llvm::GlobalVariable *GV = C.GV;
     // Expand any ConstantExpr users in Main into instructions before replacing GV.
     llvm::SmallVector<llvm::ConstantExpr *, 8> CEs;
     for (llvm::User *U : GV->users())
@@ -343,9 +384,7 @@ static bool promoteMainGlobals(llvm::Module &M) {
     }
     GV->removeDeadConstantUsers();
 
-    llvm::Align Align = GV->getAlign().value_or(
-        DL.getPrefTypeAlign(GV->getValueType()));
-    auto *AI = new llvm::AllocaInst(GV->getValueType(), 0, nullptr, Align,
+    auto *AI = new llvm::AllocaInst(GV->getValueType(), 0, nullptr, C.Align,
                                     GV->getName(), Entry.begin());
     auto *InitStore =
         new llvm::StoreInst(GV->getInitializer(), AI, InsertAnchor->getIterator());

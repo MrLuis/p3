@@ -3,11 +3,20 @@
 ; internal, and their objects leave the link. A unit with mutable state
 ; keeps one copy, the program's.
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/wholeprogram/. %t/
+; RUN: %p3 --mode=objfpc -I %t/lib -O1 -c %t/lib/counter.pas -o %t/lib/counter.o
+; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units -fwhole-program -O1 --emit-llvm %t/main.pas -o %t/main.o1.ll
+; RUN: FileCheck --check-prefix=O1 %s < %t/main.o1.ll
+; The unit's variable is the program's; its routines are inlined or gone.
+; O1: @pas.n = internal
+; O1-NOT: pas.counter$unused
+; O1-NOT: declare {{.*}}@"pas.counter
 ; RUN: %p3 --mode=objfpc -I %t/lib -O2 -c %t/lib/counter.pas -o %t/lib/counter.o
 ; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units -fwhole-program -O2 --emit-llvm %t/main.pas -o %t/main.ll
 ; RUN: FileCheck %s < %t/main.ll
-; The unit's variable is the program's; its routines are inlined or gone.
-; CHECK: @pas.n = internal
+; At -O2, post-inline promotion eliminates @pas.n and folds the constant output.
+; CHECK-NOT: @pas.n =
+; CHECK-NOT: pas.counter
+; CHECK: define {{.*}}@main(
 ; CHECK-NOT: pas.counter$unused
 ; CHECK-NOT: declare {{.*}}@"pas.counter
 ; Only main is defined with external linkage.

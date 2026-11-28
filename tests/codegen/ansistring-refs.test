@@ -15,8 +15,7 @@
 ; s := s + t
 ; CHECK: call void @__pas_astr_append(ptr @pas.s, ptr %t
 ; s := s + 'b' + 'c'
-; CHECK: call void @__pas_astr_append(ptr @pas.s, ptr getelementptr inbounds (i8, ptr @.astr{{.*}}, i64 16))
-; CHECK: call void @__pas_astr_append(ptr @pas.s, ptr getelementptr inbounds (i8, ptr @.astr{{.*}}, i64 16))
+; CHECK: call void @__pas_astr_append_n(ptr @pas.s, ptr %append.ptrs, ptr %append.lens, i64 2)
 ; s := F(t): the result is not held in a temporary.
 ; CHECK: [[R:%[0-9]+]] = call ptr @pas.f(
 ; CHECK-NEXT: call void @__pas_astr_take(ptr @pas.s, ptr [[R]])
