@@ -270,6 +270,7 @@ function FindCR(P: PAnsiChar; i, limit: Integer): Integer;
 var
   mask: QWord;
 begin
+  unsafe
   while i + 16 <= limit do
   begin
     mask := VectorMask(VectorLoad(THttpScan16, P + i) = 13);
@@ -281,6 +282,7 @@ begin
     inc(i);
   Result := i;
 end;
+end;
 
 { The start of the first CR LF CR LF in P[0, Len), or -1; hpHeadTooLarge
   in TooLarge when it is not within HttpLimits.MaxHeadBytes (as the byte
@@ -290,6 +292,7 @@ function FindHeadEnd(P: PAnsiChar; Len: Integer; out TooLarge: Boolean): Integer
 var
   i: Integer;
 begin
+  unsafe
   TooLarge := false;
   i := 0;
   while true do
@@ -308,6 +311,7 @@ begin
   end;
   TooLarge := Len > HttpLimits.MaxHeadBytes;
   Result := -1;
+end;
 end;
 
 {$IFDEF P3_OBJFPC}
@@ -330,6 +334,7 @@ function SameNoCaseBoth(P: PAnsiChar; Len: Integer; const S: string): Boolean;
 var
   i: Integer;
 begin
+  unsafe
   if Len <> Length(S) then
     exit(false);
   for i := 0 to Len - 1 do
@@ -337,18 +342,21 @@ begin
       exit(false);
   Result := true;
 end;
+end;
 
 { P[0..Len) equals S, case-insensitive (S lowercase) }
 function SameNoCase(P: PAnsiChar; Len: Integer; const S: string): Boolean;
 var
   i: Integer;
 begin
+  unsafe
   if Len <> Length(S) then
     exit(false);
   for i := 0 to Len - 1 do
     if LowerAscii((P + i)^) <> S[i + 1] then
       exit(false);
   Result := true;
+end;
 end;
 
 function HexDigit(c: AnsiChar): Integer;
@@ -518,6 +526,7 @@ function HasToken(P: PAnsiChar; Len: Integer; const Tok: string): Boolean;
 var
   i, s, e: Integer;
 begin
+  unsafe
   i := 0;
   while i < Len do
   begin
@@ -534,6 +543,7 @@ begin
   end;
   Result := false;
 end;
+end;
 
 { a chunked body from P[0..Len): hpOk with Used and the decoded Body.
   Pass 1 checks the framing and adds the sizes up; the decoded body is made
@@ -548,6 +558,7 @@ var
   i, n, d, size, total, k, at: Integer;
   b: string;
 begin
+  unsafe
   Used := 0;
   Body := '';
   total := ResumeTotal;
@@ -641,6 +652,7 @@ begin
   Used := i;
   Result := hpOk;
 end;
+end;
 
 function HttpParseRequest(P: PAnsiChar; Len: Integer; C: THttpContext;
                           out Used: Integer): THttpParse;
@@ -652,6 +664,7 @@ var
   bodyUsed: Integer;
   chunkBody: string;
 begin
+  unsafe
   Used := 0;
   { the head: up to the empty line }
   headEnd := FindHeadEnd(P, Len, tooLarge);
@@ -818,6 +831,7 @@ begin
   C.ResetAnswer;     { a new request: a new answer }
   Result := hpOk;
 end;
+end;
 
 { ---- THttpContext ---- }
 
@@ -829,11 +843,13 @@ end;
 
 destructor THttpContext.Destroy;
 begin
+  unsafe
   if FHdr <> nil then FreeMem(FHdr);
   if FBodyBuf <> nil then FreeMem(FBodyBuf);
   Data.Free;
   FRoute.Free;
   inherited Destroy;
+end;
 end;
 
 function THttpContext.GetRoute: TRouteContext;
@@ -845,6 +861,7 @@ end;
 
 procedure THttpContext.Shrink;
 begin
+  unsafe
   if FHdr <> nil then FreeMem(FHdr);
   FHdr := nil;
   FHdrLen := 0;
@@ -866,6 +883,7 @@ begin
   FChunked := false;
   ResetAnswer;
 end;
+end;
 
 procedure THttpContext.ResetAnswer;
 begin
@@ -884,16 +902,19 @@ function THttpContext.Span(const S: THttpSpan): string;
 var
   r: string;
 begin
+  unsafe
   SetLength(r, S.Len);
   if S.Len > 0 then
     Move((FBuf + S.Off)^, r[1], S.Len);
   Result := r;
+end;
 end;
 
 function THttpContext.Method: string;
 var
   p: PAnsiChar;
 begin
+  unsafe
   { the usual ones without an allocation }
   p := FBuf;
   case FMethod.Len of
@@ -904,12 +925,14 @@ begin
   end;
   Result := Span(FMethod);
 end;
+end;
 
 function THttpContext.RawPath: string;
 var
   s: THttpSpan;
   i: Integer;
 begin
+  unsafe
   s := FTarget;
   for i := 0 to FTarget.Len - 1 do
     if (FBuf + FTarget.Off + i)^ = '?' then
@@ -918,6 +941,7 @@ begin
       break;
     end;
   Result := Span(s);
+end;
 end;
 
 function THttpContext.Path: string;
@@ -935,6 +959,7 @@ var
   i: Integer;
   s: THttpSpan;
 begin
+  unsafe
   Result := '';
   for i := 0 to FTarget.Len - 1 do
     if (FBuf + FTarget.Off + i)^ = '?' then
@@ -944,6 +969,7 @@ begin
       exit(Span(s));
     end;
 end;
+end;
 
 function THttpContext.QueryParam(const Name: string): string;
 var
@@ -951,6 +977,7 @@ var
   plain, match: Boolean;
   sp: THttpSpan;
 begin
+  unsafe
   Result := '';
   q := -1;
   for i := 0 to FTarget.Len - 1 do
@@ -1005,6 +1032,7 @@ begin
     ps := pe + 1;
   end;
 end;
+end;
 
 function THttpContext.Target: string;
 begin
@@ -1020,20 +1048,24 @@ function THttpContext.HasHeader(const Name: string): Boolean;
 var
   i: Integer;
 begin
+  unsafe
   for i := 0 to FNHeaders - 1 do
     if SameNoCaseBoth(FBuf + FNames[i].Off, FNames[i].Len, Name) then
       exit(true);
   Result := false;
+end;
 end;
 
 function THttpContext.Header(const Name: string): string;
 var
   i: Integer;
 begin
+  unsafe
   for i := 0 to FNHeaders - 1 do
     if SameNoCaseBoth(FBuf + FNames[i].Off, FNames[i].Len, Name) then
       exit(Span(FValues[i]));
   Result := '';
+end;
 end;
 
 function THttpContext.HeaderCount: Integer;
@@ -1081,6 +1113,7 @@ procedure BufAppend(var P: PAnsiChar; var Len, Cap: Integer; const S: string);
 var
   n: Integer;
 begin
+  unsafe
   if S = '' then
     exit;
   if Len + Length(S) > Cap then
@@ -1095,6 +1128,7 @@ begin
   Move(S[1], (P + Len)^, Length(S));
   Len := Len + Length(S);
 end;
+end;
 
 { the header line that starts with Low (lowercase, with its colon) in
   P[0..Len): where it starts, and its length with the CRLF; -1: none }
@@ -1103,6 +1137,7 @@ function FindHeaderLine(P: PAnsiChar; Len: Integer; const Low: string;
 var
   i, e: Integer;
 begin
+  unsafe
   i := 0;
   while i < Len do
   begin
@@ -1118,11 +1153,13 @@ begin
   end;
   Result := -1;
 end;
+end;
 
 procedure THttpContext.SetHeader(const Name, Value: string);
 var
   at, n: Integer;
 begin
+  unsafe
   { drop a line of the same name, then add }
   at := FindHeaderLine(FHdr, FHdrLen, LowerCase(Name) + ':', n);
   if at >= 0 then
@@ -1135,6 +1172,7 @@ begin
   BufAppend(FHdr, FHdrLen, FHdrCap, Value);
   BufAppend(FHdr, FHdrLen, FHdrCap, CRLF);
   FAnswered := true;
+end;
 end;
 
 procedure THttpContext.AddHeader(const Name, Value: string);
@@ -1172,11 +1210,13 @@ end;
 
 function THttpContext.GetResponseBody: string;
 begin
+  unsafe
   if not FBuffered then
     exit(FBody);
   SetLength(Result, FBodyLen);
   if FBodyLen > 0 then
     Move(FBodyBuf^, Result[1], FBodyLen);
+end;
 end;
 
 procedure THttpContext.Send(Code: Integer; const CType, Content: string);
@@ -1226,11 +1266,13 @@ end;
 { S into R at Pos (R long enough) }
 procedure Put(var R: string; var Pos: Integer; const S: string); inline;
 begin
+  unsafe
   if S <> '' then
   begin
     Move(S[1], R[Pos], Length(S));
     Pos := Pos + Length(S);
   end;
+end;
 end;
 
 function THttpContext.BuildResponse(WithBytes: Boolean): string;
@@ -1244,6 +1286,7 @@ var
   noBody, withBody: Boolean;
   n, pos: Integer;
 begin
+  unsafe
   { one allocation: the length first, then the pieces }
   if KeepAlive then conn := CONN_KEEP else conn := CONN_CLOSE;
   noBody := (FStatus < 200) or (FStatus = 204) or (FStatus = 304);
@@ -1295,6 +1338,7 @@ begin
     else
       Put(r, pos, FBody);
   Result := r;
+end;
 end;
 
 function THttpContext.Response: string;
@@ -1365,12 +1409,14 @@ function c_ftell(f: Pointer): Int64; cdecl; external 'c' name 'ftello';
   seek (a pipe) }
 function OpenFileSize(f: Pointer): Int64;
 begin
+  unsafe
   Result := -1;
   if c_fseek(f, 0, 2) <> 0 then
     exit;
   Result := c_ftell(f);
   if c_fseek(f, 0, 0) <> 0 then
     Result := -1;
+end;
 end;
 
 { the whole file: made once at its size and read straight into the result
@@ -1384,6 +1430,7 @@ var
   n, used, size: Int64;
   r: string;
 begin
+  unsafe
   Result := false;
   Content := '';
   f := c_fopen(PChar(Name), 'rb');
@@ -1416,17 +1463,20 @@ begin
   Content := r;
   Result := true;
 end;
+end;
 
 { the size of the file, or -1 }
 function FileLength(const Name: string): Int64;
 var
   f: Pointer;
 begin
+  unsafe
   f := c_fopen(PChar(Name), 'rb');
   if f = nil then
     exit(-1);
   Result := OpenFileSize(f);
   c_fclose(f);
+end;
 end;
 
 procedure ServeFile(C: THttpContext; const Name: string);
@@ -1522,6 +1572,7 @@ var
   off, used: Integer;
   res: THttpParse;
 begin
+  unsafe
   c := Ctx.FConn;
   off := 0;
   Ctx.FInPump := true;
@@ -1562,6 +1613,7 @@ begin
     end
     else
       Ctx.Shrink;              { (it keeps the program's Data) }
+end;
 end;
 
 procedure THttpContext.Complete;
@@ -1707,6 +1759,7 @@ var
   n: Int64;
   e, bits: Integer;
 begin
+  unsafe
   off := 0;
   while off < Len do
   begin
@@ -1730,6 +1783,7 @@ begin
   end;
   Result := true;
 end;
+end;
 
 function HttpServeConn(Sock: TSocket; Handler: THttpHandler; After: THttpHandler): async;
 var
@@ -1741,6 +1795,7 @@ var
   resp: string;
   peerGone: Boolean;
 begin
+  unsafe
   NetSetNoDelay(Sock);
   ctx := THttpContext.Create;
   ctx.FResumable := true;
@@ -1844,6 +1899,7 @@ begin
     ctx.Free;
     NetClose(Sock);
   end;
+end;
 end;
 
 function HttpLaunch(Sock: TSocket; Handler: THttpHandler; After: THttpHandler): async;

@@ -77,42 +77,58 @@ function c_tanh(x: double): double; cdecl; external name 'tanh';
 
 function Floor(x: double): longint;
 begin
+  unsafe
   Floor := trunc(c_floor(x));
+end;
 end;
 
 function Ceil(x: double): longint;
 begin
+  unsafe
   Ceil := trunc(c_ceil(x));
+end;
 end;
 
 function Floor64(x: double): int64;
 begin
+  unsafe
   Floor64 := trunc(c_floor(x));
+end;
 end;
 
 function Ceil64(x: double): int64;
 begin
+  unsafe
   Ceil64 := trunc(c_ceil(x));
+end;
 end;
 
 function Power(base, exponent: double): double;
 begin
+  unsafe
   Power := c_pow(base, exponent);
+end;
 end;
 
 function IntPower(base: double; exponent: longint): double;
 begin
+  unsafe
   IntPower := c_pow(base, exponent);
+end;
 end;
 
 function Log10(x: double): double;
 begin
+  unsafe
   Log10 := c_log10(x);
+end;
 end;
 
 function Log2(x: double): double;
 begin
+  unsafe
   Log2 := c_log2(x);
+end;
 end;
 
 function LogN(n, x: double): double;
@@ -122,52 +138,72 @@ end;
 
 function Hypot(x, y: double): double;
 begin
+  unsafe
   Hypot := c_hypot(x, y);
+end;
 end;
 
 function FMod(a, b: double): double;
 begin
+  unsafe
   FMod := c_fmod(a, b);
+end;
 end;
 
 function Tan(x: double): double;
 begin
+  unsafe
   Tan := c_tan(x);
+end;
 end;
 
 function Cotan(x: double): double;
 begin
+  unsafe
   Cotan := 1.0 / c_tan(x);
+end;
 end;
 
 function ArcSin(x: double): double;
 begin
+  unsafe
   ArcSin := c_asin(x);
+end;
 end;
 
 function ArcCos(x: double): double;
 begin
+  unsafe
   ArcCos := c_acos(x);
+end;
 end;
 
 function ArcTan2(y, x: double): double;
 begin
+  unsafe
   ArcTan2 := c_atan2(y, x);
+end;
 end;
 
 function Sinh(x: double): double;
 begin
+  unsafe
   Sinh := c_sinh(x);
+end;
 end;
 
 function Cosh(x: double): double;
 begin
+  unsafe
   Cosh := c_cosh(x);
+end;
 end;
 
 function Tanh(x: double): double;
 begin
+  unsafe
   Tanh := c_tanh(x);
+end;
 end;
 
 function DegToRad(deg: double): double;

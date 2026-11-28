@@ -731,6 +731,7 @@ var
   a: Integer;
   c: TRxCont;
 begin
+  unsafe
   inc(M.Steps);
   if M.Steps > 100000 then
     exit(false);   { a pathological expression: give up on this value }
@@ -766,6 +767,7 @@ begin
     Result := RxRep(M, K^.Node, K^.Count, K^.Last, Pos, K^.Next)
   else
     Result := RxRun(M, K^.Seq, K^.Idx, Pos, K^.Next);
+end;
 end;
 
 function RxRun(var M: TRxMatcher; Seq, Idx, Pos: Integer; K: PRxCont): Boolean;
@@ -812,7 +814,9 @@ function c_memcmp(A, B: Pointer; N: Int64): LongInt; cdecl; external 'c' name 'm
 
 function SameBytes(A, B: PAnsiChar; N: Integer): Boolean;
 begin
+  unsafe
   Result := (N <= 0) or (c_memcmp(A, B, N) = 0);
+end;
 end;
 
 function IsParamName(const S: string): Boolean;
@@ -925,6 +929,7 @@ var
   at, save, L: Integer;
   p: PAnsiChar;
 begin
+  unsafe
   if Pi > High(Parts) then
     exit(S = E);
   part := @Parts[Pi];
@@ -967,6 +972,7 @@ begin
   end;
   Result := false;
 end;
+end;
 
 { ---- TRouteNode ---- }
 
@@ -992,10 +998,12 @@ var
   i: Integer;
   h: Cardinal;
 begin
+  unsafe
   h := 2166136261;
   for i := 0 to L - 1 do
     h := (h xor Cardinal(Ord((P + i)^))) * 16777619;
   Result := h xor (h shr 15);
+end;
 end;
 {$Q+}{$R+}
 
@@ -1236,6 +1244,7 @@ var
   last: Boolean;
   child: TRouteNode;
 begin
+  unsafe
   n := Length(Path);
   p := PAnsiChar(Path);
   segEnd := SegStart;
@@ -1281,6 +1290,7 @@ begin
     Ctx.PopParams(save);
   end;
   Result := -1;
+end;
 end;
 
 function TRouteTree.Find(const Path: string; From: Integer; Ctx: TRouteContext;

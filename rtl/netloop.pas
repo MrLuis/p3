@@ -418,15 +418,18 @@ function kevent(kq: cint; changes: PKEvent; nchanges: cint; events: PKEvent;
 
 destructor TLoopConn.Destroy;
 begin
+  unsafe
   if FIn <> nil then FreeMem(FIn);
   if FOut <> nil then FreeMem(FOut);
   inherited Destroy;
+end;
 end;
 
 procedure TLoopConn.Grow(var Buf: PAnsiChar; var Cap: Integer; Need: Integer);
 var
   n: Integer;
 begin
+  unsafe
   if Need <= Cap then
     exit;
   n := Cap;
@@ -436,10 +439,13 @@ begin
   ReallocMem(Buf, n);
   Cap := n;
 end;
+end;
 
 function TLoopConn.InPtr: PAnsiChar;
 begin
+  unsafe
   Result := FIn + FInOff;
+end;
 end;
 
 function TLoopConn.InCount: Integer;
@@ -451,10 +457,12 @@ function TLoopConn.InText: string;
 var
   t: string;
 begin
+  unsafe
   SetLength(t, FInLen - FInOff);
   if FInLen > FInOff then
     Move((FIn + FInOff)^, t[1], FInLen - FInOff);
   Result := t;
+end;
 end;
 
 { Consume only moves a cursor: the bytes left are moved down once, when more
@@ -462,6 +470,7 @@ end;
   message. }
 procedure TLoopConn.Consume(N: Integer);
 begin
+  unsafe
   if N <= 0 then
     exit;
   if N >= FInLen - FInOff then
@@ -474,6 +483,7 @@ begin
     exit;
   end;
   FInOff := FInOff + N;
+end;
 end;
 
 { changed outside its own callback: the loop finishes it after this one }
@@ -488,12 +498,14 @@ end;
 
 procedure TLoopConn.WriteBuf(P: Pointer; N: Integer);
 begin
+  unsafe
   if (N <= 0) or FClosed then
     exit;
   Grow(FOut, FOutCap, FOutLen + N);
   Move(PAnsiChar(P)^, (FOut + FOutLen)^, N);
   FOutLen := FOutLen + N;
   Touched;
+end;
 end;
 
 procedure TLoopConn.Write(const S: string);
@@ -542,12 +554,14 @@ end;
 var
   k: TKEvent;
 begin
+  unsafe
   FillChar(k, sizeof(k), 0);
   k.ident := L;
   k.filter := EVFILT_READ;
   k.flags := EV_ADD;
   k.udata := nil;
   kevent(FFd, @k, 1, nil, 0, nil);
+end;
 end;
 {$ENDIF}
 
@@ -566,6 +580,7 @@ end;
 var
   k: array[0..1] of TKEvent;
 begin
+  unsafe
   FillChar(k, sizeof(k), 0);
   k[0].ident := C.FSock;
   k[0].filter := EVFILT_READ;
@@ -576,6 +591,7 @@ begin
   k[1].flags := EV_ADD or EV_DISABLE;
   k[1].udata := C;
   kevent(FFd, @k[0], 2, nil, 0, nil);
+end;
 end;
 {$ENDIF}
 
@@ -591,6 +607,7 @@ var
   n: Integer;
 {$ENDIF}
 begin
+  unsafe
   wantWrite := C.OutPending > 0;
   readOff := C.FPeerClosed or C.FClosing or (C.OutPending > FServer.MaxOutput);
   if (wantWrite = C.FWriteOn) and (readOff = C.FReadOff) then
@@ -625,6 +642,7 @@ begin
   C.FWriteOn := wantWrite;
   C.FReadOff := readOff;
 end;
+end;
 
 procedure TNetLoop.AcceptAll;
 var
@@ -632,6 +650,7 @@ var
   s: cint;
   c: TLoopConn;
 begin
+  unsafe
   if FServer.FStop <> 0 then
     exit;
   for i := 0 to High(FListeners) do
@@ -668,10 +687,12 @@ begin
         Finish(c);
     end;
 end;
+end;
 
 { c is done: its callbacks are over, its record goes when this turn ends }
 procedure TNetLoop.Bury(C: TLoopConn);
 begin
+  unsafe
   if C.FClosed then
     exit;
   C.FClosed := true;
@@ -695,6 +716,7 @@ begin
   C.FDeadNext := FDead;
   FDead := C;
 end;
+end;
 
 { after a callback: send, then close it if it is finished }
 procedure TNetLoop.Finish(C: TLoopConn);
@@ -715,6 +737,7 @@ procedure TNetLoop.Flush(C: TLoopConn);
 var
   n: Int64;
 begin
+  unsafe
   while C.FOutSent < C.FOutLen do
   begin
     n := c_send(C.FSock, C.FOut + C.FOutSent, C.FOutLen - C.FOutSent, MSG_NOSIGNAL);
@@ -745,12 +768,14 @@ begin
     C.FOutCap := 0;
   end;
 end;
+end;
 
 procedure TNetLoop.ReadSome(C: TLoopConn);
 var
   n: Int64;
   got: Boolean;
 begin
+  unsafe
   got := false;
   if C.FInOff > 0 then
   begin
@@ -797,6 +822,7 @@ begin
     FCurrent := nil;
   end;
   Finish(C);
+end;
 end;
 
 procedure TNetLoop.Sweep(Now: Int64);
@@ -849,6 +875,7 @@ end;
 var
   k: array[0..1] of TKEvent;
 begin
+  unsafe
   FillChar(k, sizeof(k), 0);
   k[0].ident := W.FFd;
   k[0].filter := EVFILT_READ;
@@ -867,6 +894,7 @@ begin
     if W.FWrite then k[1].flags := EV_ADD or EV_ENABLE else k[1].flags := EV_ADD or EV_DISABLE;
   end;
   kevent(L.FFd, @k[0], 2, nil, 0, nil);
+end;
 end;
 {$ENDIF}
 
@@ -974,6 +1002,7 @@ var
   ts: TTimespec;
 {$ENDIF}
 begin
+  unsafe
   if Assigned(FServer.OnLoopStart) then
     FServer.OnLoopStart(Self);
   for i := 0 to High(FListeners) do
@@ -1110,11 +1139,14 @@ begin
   c_close(FFd);
 {$ENDIF}
 end;
+end;
 
 function LoopThread(Arg: Pointer): Pointer; cdecl;
 begin
+  unsafe
   TNetLoop(Arg).Main;
   Result := nil;
+end;
 end;
 
 { ---- TNetLoopServer ---- }
@@ -1123,6 +1155,7 @@ constructor TNetLoopServer.Create(Threads: Integer);
 var
   n: Int64;
 begin
+  unsafe
   inherited Create;
   if Threads <= 0 then
   begin
@@ -1139,6 +1172,7 @@ begin
   IdleTimeoutMs := 0;
   MaxOutput := 4 * 1024 * 1024;
   MaxInput := 4 * 1024 * 1024;
+end;
 end;
 
 destructor TNetLoopServer.Destroy;
@@ -1204,6 +1238,7 @@ var
   i: Integer;
   l: TNetLoop;
 begin
+  unsafe
   if FRunning then
     raise ENetError.Create('netloop: Run while running');
   if Length(FHosts) = 0 then
@@ -1242,6 +1277,7 @@ begin
     FLoops[i].Free;
   SetLength(FLoops, 0);
   FRunning := false;
+end;
 end;
 
 procedure TNetLoopServer.Stop;

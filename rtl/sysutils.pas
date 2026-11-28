@@ -171,6 +171,7 @@ var
   digit, at: longint;
   negative: boolean;
 begin
+  unsafe
   negative := value < 0;
   at := 21;
   repeat
@@ -192,6 +193,7 @@ begin
   move(buf[at - 1], r[1], 21 - at);
   IntToStr := r;
 end;
+end;
 
 function UIntToStr(value: qword): string;
 var
@@ -199,6 +201,7 @@ var
   r: string;
   at: longint;
 begin
+  unsafe
   at := 20;
   repeat
     at := at - 1;
@@ -209,6 +212,7 @@ begin
   setlength(r, 20 - at);
   move(buf[at], r[1], 20 - at);
   UIntToStr := r;
+end;
 end;
 
 {$IFDEF P3_OBJFPC}
@@ -228,6 +232,7 @@ var
   r: string;
   i, used, total: longint;
 begin
+  unsafe
   used := 16;
   while (used > 1) and (((value shr (4 * (used - 1))) and 15) = 0) do
     used := used - 1;
@@ -241,6 +246,7 @@ begin
   for i := 0 to used - 1 do
     r[total - i] := hex[((value shr (4 * i)) and 15) + 1];
   IntToHex := r;
+end;
 end;
 
 {$IFDEF P3_OBJFPC}
@@ -487,6 +493,7 @@ var
   at, p, q, e, nd, o, i, ae: longint;
   negative, negExp: boolean;
 begin
+  unsafe
   if value <> value then
   begin
     FloatToStr := 'Nan';
@@ -625,6 +632,7 @@ begin
   move(outb[0], r[1], o);
   FloatToStr := r;
 end;
+end;
 
 function TryStrToFloat(const s: string; var value: double): boolean;
 var
@@ -632,6 +640,7 @@ var
   i: longint;
   v: double;
 begin
+  unsafe
   TryStrToFloat := false;
   value := 0.0;
   tmp := Trim(s);
@@ -649,6 +658,7 @@ begin
     exit;
   value := v;
   TryStrToFloat := true;
+end;
 end;
 
 function StrToFloat(const s: string): double;
@@ -750,6 +760,7 @@ var
   v: TScan16;
   mask: QWord;
 begin
+  unsafe
   n := length(s);
   i := 1;
   p := PChar(s);
@@ -794,6 +805,7 @@ begin
       else
         p[j] := chr(ord(p[j]) + 32);
 end;
+end;
 
 function UpperCase(const s: string): string;
 var
@@ -801,6 +813,7 @@ var
   r: string;
   p: PChar;
 begin
+  unsafe
   n := length(s);
   if n >= 32 then
   begin
@@ -824,6 +837,7 @@ begin
       p[i] := chr(ord(p[i]) - 32);
   UpperCase := r;
 end;
+end;
 
 function LowerCase(const s: string): string;
 var
@@ -831,6 +845,7 @@ var
   r: string;
   p: PChar;
 begin
+  unsafe
   n := length(s);
   if n >= 32 then
   begin
@@ -854,6 +869,7 @@ begin
       p[i] := chr(ord(p[i]) + 32);
   LowerCase := r;
 end;
+end;
 
 { (no range checks in these two: i stays within both strings) }
 {$push}{$R-}{$Q-}
@@ -869,6 +885,7 @@ var
   i: longint;
   mask: QWord;
 begin
+  unsafe
   i := 0;
   while i + 16 <= n do
   begin
@@ -882,12 +899,14 @@ begin
   end;
   equalPrefixLong := i;
 end;
+end;
 
 {$inline on}
 function equalPrefix(a, b: PChar; n: longint): longint; inline;
 var
   i: longint;
 begin
+  unsafe
   i := 0;
   if n >= 32 then
   begin
@@ -902,12 +921,14 @@ begin
     i := i + 8;
   equalPrefix := i;
 end;
+end;
 
 function CompareStr(const a, b: string): longint;
 var
   i, n: longint;
   pa, pb: PChar;
 begin
+  unsafe
   n := length(a);
   if length(b) < n then
     n := length(b);
@@ -921,6 +942,7 @@ begin
     end;
   CompareStr := length(a) - length(b);
 end;
+end;
 
 { CompareStr of the two lowercased (ASCII), without making them: a
   character pair is lowercased only where it differs (and equal blocks,
@@ -931,6 +953,7 @@ var
   pa, pb: PChar;
   ca, cb: char;
 begin
+  unsafe
   n := length(a);
   if length(b) < n then
     n := length(b);
@@ -955,6 +978,7 @@ begin
   end;
   CompareText := length(a) - length(b);
 end;
+end;
 {$pop}
 
 function SameText(const a, b: string): boolean;
@@ -965,8 +989,10 @@ end;
 { n characters of src from position at to position to of dst (n >= 0) }
 procedure putChars(const src: string; at: longint; var dst: string; to_, n: longint);
 begin
+  unsafe
   if n > 0 then
     move(src[at], dst[to_], n);
+end;
 end;
 
 { The quotes are counted, the result is made once at its final length, and
@@ -1018,6 +1044,7 @@ var
   mask: QWord;
   first, final: byte;
 begin
+  unsafe
   posFrom := 0;
   m := length(sub);
   if (m = 0) or (start < 1) then
@@ -1065,6 +1092,7 @@ begin
     i := i + 1;
   end;
 end;
+end;
 
 { The same search without case: like CompareText, a pair is lowercased
   only where it differs, and the first character of sub, folded once,
@@ -1076,6 +1104,7 @@ var
   a, b: PChar;
   ok: boolean;
 begin
+  unsafe
   posFromText := 0;
   m := length(sub);
   if (m = 0) or (start < 1) then
@@ -1121,6 +1150,7 @@ begin
     i := i + 1;
   end;
 end;
+end;
 {$pop}
 
 { The matches are counted, the result is made once at its final length,
@@ -1134,6 +1164,7 @@ var
   p, m, k, count, last, d, first: longint;
   all, ignore: boolean;
 begin
+  unsafe
   if from = '' then
   begin
     StringReplace := s;
@@ -1191,6 +1222,7 @@ begin
   putChars(s, last, r, d, length(s) - last + 1);
   StringReplace := r;
 end;
+end;
 
 function IsDelimiter(const delimiters, s: string; index: longint): boolean;
 begin
@@ -1218,8 +1250,10 @@ function Format(const fmt: string; const args: array of const): string;
 var
   s: string;
 begin
+  unsafe
   pas_format(@s, pointer(fmt), pointer(args));
   Format := s;
+end;
 end;
 
 { The directory separators, and on Windows the drive separator, that end
@@ -1328,32 +1362,44 @@ end;
 
 function FileExists(const name: string): boolean;
 begin
+  unsafe
   FileExists := sys_file_exists(pchar(name)) <> 0;
+end;
 end;
 
 function DirectoryExists(const name: string): boolean;
 begin
+  unsafe
   DirectoryExists := sys_dir_exists(pchar(name)) <> 0;
+end;
 end;
 
 function DeleteFile(const name: string): boolean;
 begin
+  unsafe
   DeleteFile := sys_unlink(pchar(name)) <> 0;
+end;
 end;
 
 function RenameFile(const oldName, newName: string): boolean;
 begin
+  unsafe
   RenameFile := c_rename(pchar(oldName), pchar(newName)) = 0;
+end;
 end;
 
 function CreateDir(const name: string): boolean;
 begin
+  unsafe
   CreateDir := sys_mkdir(pchar(name)) <> 0;
+end;
 end;
 
 function RemoveDir(const name: string): boolean;
 begin
+  unsafe
   RemoveDir := sys_rmdir(pchar(name)) <> 0;
+end;
 end;
 
 function ForceDirectories(const name: string): boolean;
@@ -1379,20 +1425,26 @@ function GetCurrentDir: string;
 var
   buf: array[0..4095] of char;
 begin
+  unsafe
   if sys_getcwd(@buf[0], 4096) <> 0 then
     GetCurrentDir := StrPas(@buf[0])
   else
     GetCurrentDir := '';
 end;
+end;
 
 function SetCurrentDir(const name: string): boolean;
 begin
+  unsafe
   SetCurrentDir := sys_chdir(pchar(name)) <> 0;
+end;
 end;
 
 function GetEnvironmentVariable(const name: string): string;
 begin
+  unsafe
   GetEnvironmentVariable := StrPas(c_getenv(pchar(name)));
+end;
 end;
 
 function IsLeapYear(year: word): boolean;
@@ -1490,24 +1542,30 @@ function Now: TDateTime;
 var
   f: TTimeFields;
 begin
+  unsafe
   sys_localtime(f);
   Now := EncodeDate(f[0], f[1], f[2]) + EncodeTime(f[3], f[4], f[5], f[6]);
+end;
 end;
 
 function Date: TDateTime;
 var
   f: TTimeFields;
 begin
+  unsafe
   sys_localtime(f);
   Date := EncodeDate(f[0], f[1], f[2]);
+end;
 end;
 
 function Time: TDateTime;
 var
   f: TTimeFields;
 begin
+  unsafe
   sys_localtime(f);
   Time := EncodeTime(f[3], f[4], f[5], f[6]);
+end;
 end;
 
 function GetTickCount64: int64;
@@ -1517,7 +1575,9 @@ end;
 
 procedure Sleep(ms: longint);
 begin
+  unsafe
   sys_sleep(ms);
+end;
 end;
 
 end.

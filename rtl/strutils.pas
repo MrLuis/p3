@@ -62,6 +62,7 @@ var
   r: string;
   p, q: PChar;
 begin
+  unsafe
   n := length(s);
   if n = 0 then
   begin
@@ -74,6 +75,7 @@ begin
   for i := 0 to n - 1 do
     p[i] := (q - i)^;
   ReverseString := r;
+end;
 end;
 
 function LeftStr(const s: string; count: longint): string;
@@ -115,6 +117,7 @@ var
   r: string;
   p: PChar;
 begin
+  unsafe
   n := length(s);
   if (count <= 0) or (n = 0) then
   begin
@@ -141,6 +144,7 @@ begin
   end;
   DupeString := r;
 end;
+end;
 
 { AddChar and AddCharR make the result once at its full length, fill the
   pad and move s into place; s itself when there is nothing to add
@@ -150,6 +154,7 @@ var
   k: longint;
   r: string;
 begin
+  unsafe
   k := n - length(s);
   if k <= 0 then
   begin
@@ -162,12 +167,14 @@ begin
     move(s[1], r[k + 1], length(s));
   AddChar := r;
 end;
+end;
 
 function AddCharR(c: char; const s: string; n: longint): string;
 var
   k: longint;
   r: string;
 begin
+  unsafe
   k := n - length(s);
   if k <= 0 then
   begin
@@ -179,6 +186,7 @@ begin
     move(s[1], r[1], length(s));
   fillchar(r[length(s) + 1], k, c);
   AddCharR := r;
+end;
 end;
 
 function PadLeft(const s: string; n: longint): string;
@@ -205,10 +213,12 @@ function equalPrefix(a, b: PChar; n: longint): longint;
 var
   i: longint;
 begin
+  unsafe
   i := 0;
   while (i + 8 <= n) and (PCompareBlock(a + i)^ = PCompareBlock(b + i)^) do
     i := i + 8;
   equalPrefix := i;
+end;
 end;
 {$pop}
 
@@ -221,6 +231,7 @@ var
   i, n: longint;
   a, b: PChar;
 begin
+  unsafe
   n := length(sub);
   a := PChar(sub);
   b := PChar(s) + (at - 1);
@@ -228,6 +239,7 @@ begin
   while (i < n) and (a[i] = b[i]) do
     i := i + 1;
   strAt := i = n;
+end;
 end;
 
 { strAt without case (ASCII): a pair is lowercased only where it differs,
@@ -238,6 +250,7 @@ var
   a, b: PChar;
   ca, cb: char;
 begin
+  unsafe
   textAt := false;
   n := length(sub);
   a := PChar(sub);
@@ -257,6 +270,7 @@ begin
     end;
   end;
   textAt := true;
+end;
 end;
 
 function StartsStr(const sub, s: string): boolean;
@@ -298,6 +312,7 @@ var
   ok: boolean;
   p, q: PChar;
 begin
+  unsafe
   ContainsText := false;
   n := length(sub);
   last := length(s) - n;
@@ -339,6 +354,7 @@ begin
       end;
     end;
 end;
+end;
 
 function AnsiStartsStr(const sub, s: string): boolean;
 begin
@@ -367,6 +383,7 @@ var
   mask: QWord;
   first, final: byte;
 begin
+  unsafe
   findFrom := 0;
   m := length(sub);
   if m = 0 then
@@ -414,6 +431,7 @@ begin
     i := i + 1;
   end;
 end;
+end;
 
 { Searches s in place from offset: no copy of the rest of the string, so a
   scan that goes on from each match is linear (docs/strutils-review.md
@@ -455,6 +473,7 @@ var
   r: string;
   ps, pd: PChar;
 begin
+  unsafe
   n := length(s);
   head := start - 1;
   if head < 0 then
@@ -484,6 +503,7 @@ begin
   if tail > 0 then
     move((ps + from - 1)^, (pd + head + m)^, tail);
   StuffString := r;
+end;
 end;
 
 function Copy2Symb(const s: string; symb: char): string;
@@ -616,6 +636,7 @@ var
   at, k, total: longint;
   r: string;
 begin
+  unsafe
   { the digits from the end of buf (base 2 needs 63), then the result made
     once with the zero padding in front (docs/strutils-review.md ST-9) }
   at := 64;
@@ -641,6 +662,7 @@ begin
     move(buf[at], r[total - k + 1], k);
   Dec2Numb := r;
 end;
+end;
 
 { Makes the result once and writes the bits from the last digit back,
   through a pointer; digits past the 64th are '0', as in Free Pascal
@@ -651,6 +673,7 @@ var
   r: string;
   p: PChar;
 begin
+  unsafe
   if digits <= 0 then
   begin
     IntToBin := '';
@@ -672,6 +695,7 @@ begin
   for i := 0 to digits - bits - 1 do
     p[i] := '0';
   IntToBin := r;
+end;
 end;
 
 end.

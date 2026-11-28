@@ -28,7 +28,7 @@ set(P3_RTL_OBJECTS)
 foreach(unit ${P3_RTL_UNITS})
   add_custom_command(
     OUTPUT ${P3_RTL_DIR}/${unit}.o
-    COMMAND $<TARGET_FILE:p3> --no-project --mode=objfpc -O2 -c
+    COMMAND $<TARGET_FILE:p3> --no-project --mode=objfpc --safe=verified -O2 -c
             ${P3_RTL_DIR}/${unit}.pas -o ${P3_RTL_DIR}/${unit}.o
     DEPENDS p3 ${P3_RTL_SOURCES}
             $<$<TARGET_EXISTS:pascalrt-ir>:${PROJECT_BINARY_DIR}/lib/pascal/libpascalrt.ll>)

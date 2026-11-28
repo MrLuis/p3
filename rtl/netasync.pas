@@ -395,23 +395,29 @@ end;
 
 procedure NetClose(S: TSocket);
 begin
+  unsafe
   libc_close(S);
+end;
 end;
 
 procedure NetSetNoDelay(S: TSocket);
 var
   one: cint;
 begin
+  unsafe
   one := 1;
   setsockopt(S, IPPROTO_TCP, TCP_NODELAY, @one, cuint(sizeof(one)));
+end;
 end;
 
 procedure NetSetKeepAlive(S: TSocket);
 var
   one: cint;
 begin
+  unsafe
   one := 1;
   setsockopt(S, SOL_SOCKET, SO_KEEPALIVE, @one, cuint(sizeof(one)));
+end;
 end;
 
 function NetListenTo(const host: string; Port, Backlog: Integer;
@@ -421,6 +427,7 @@ var
   one: cint;
   s: TSocket;
 begin
+  unsafe
 {$IFDEF MSWINDOWS}
   if opt.ReusePort then
     raise ENetError.Create('net: ReusePort is not supported on Windows');
@@ -469,6 +476,7 @@ begin
   end;
   Result := s;
 end;
+end;
 
 function NetListen(Port, Backlog: Integer; AnyAddress: Boolean): TSocket;
 var
@@ -488,11 +496,13 @@ var
   one: cint;
 {$ENDIF}
 begin
+  unsafe
   pas_fd_nonblock(S, 1);
 {$IFDEF DARWIN}
   one := 1;
   setsockopt(S, SOL_SOCKET, SO_NOSIGPIPE, @one, cuint(sizeof(one)));
 {$ENDIF}
+end;
 end;
 
 function NetBoundPort(S: TSocket): Integer;
@@ -500,12 +510,14 @@ var
   addr: TSockAddrIn;
   len: cint;
 begin
+  unsafe
   fillchar(addr, sizeof(addr), 0);
   len := sizeof(addr);
   if getsockname(S, @addr, @len) <> 0 then
     Result := 0
   else
     Result := HostToNet16(word(addr.port));
+end;
 end;
 
 { ---- the async entry points ---- }
@@ -514,6 +526,7 @@ function NetAcceptDirect(Listener: TSocket): TSocket;
 var
   n: TSocket;
 begin
+  unsafe
   while true do
   begin
     n := accept(Listener, nil, nil);
@@ -537,6 +550,7 @@ begin
     raise ENetError.Create('net: accept failed (' + IntToStr(errno) + ')');
   end;
 end;
+end;
 
 { Finishes the handshake of a socket with its connect() already issued
   (the literal path connects here, the resolved name on the pool thread);
@@ -545,6 +559,7 @@ function NetConnectFinish(s: TSocket): TSocket;
 var
   bits, err, e: cint;
 begin
+  unsafe
   bits := NetWaitFd(s, false, true);
   if (bits and NW_FAIL) <> 0 then
   begin
@@ -560,6 +575,7 @@ begin
   end;
   Result := s;
 end;
+end;
 
 { The blocking resolver, as an async task; Pool.Run runs its body on a
   pool thread. Issues the nonblocking connect of the first AF_INET
@@ -574,6 +590,7 @@ var
   s: TSocket;
   rc: cint;
 begin
+  unsafe
   Result := -1;
   fillchar(hint, sizeof(hint), 0);
   hint.family := AF_INET;      { the unit's TCP-over-IPv4 scope }
@@ -601,6 +618,7 @@ begin
   end;
   freeaddrinfo(res);
 end;
+end;
 
 function NetConnect(const Host: string; Port: Integer): async TSocket;
 var
@@ -608,6 +626,7 @@ var
   lit: cardinal;
   s, rc: TSocket;
 begin
+  unsafe
   if inet_pton(AF_INET, pchar(Host), @lit) > 0 then
   begin
     s := socket(AF_INET, SOCK_STREAM, 0);
@@ -640,6 +659,7 @@ begin
   end;
   Result := NetConnectFinish(s);
 end;
+end;
 
 function NetReadSomeDirect(S: TSocket; Max: Integer): TNetBytes;
 var
@@ -648,6 +668,7 @@ var
   m: cint;
   n: Int64;
 begin
+  unsafe
   if Max > 65536 then
     m := 65536
   else if Max > 0 then
@@ -674,9 +695,11 @@ begin
     move(one, out[0], n);
   Result := out;
 end;
+end;
 
 function NetWaitFd(S: TSocket; WantRead, WantWrite: Boolean): Integer;
 begin
+  unsafe
   if WantWrite then
     Result := pas_task_wait_fd(S, 1)
   else if WantRead then
@@ -684,10 +707,12 @@ begin
   else
     Result := 0;
 end;
+end;
 
 function NetWaitFdUntil(S: TSocket; WantRead, WantWrite: Boolean;
                         DeadlineMs: LongInt): Integer;
 begin
+  unsafe
   if DeadlineMs <= 0 then
   begin
     Result := NetWaitFd(S, WantRead, WantWrite);
@@ -700,9 +725,11 @@ begin
   else
     Result := 0;
 end;
+end;
 
 procedure NetWaitReady(S: TSocket; WantRead, WantWrite: Boolean);
 begin
+  unsafe
   if WantWrite then
   begin
     pas_task_wait_fd(S, 1);
@@ -711,15 +738,18 @@ begin
   if WantRead then
     pas_task_wait_fd(S, 0);
 end;
+end;
 
 function NetReadIntoDirect(S: TSocket; buf: pointer; Max: Integer): LongInt;
 var
   n: Int64;
 begin
+  unsafe
   n := pas_task_recv(S, buf, Max);
   if n < 0 then
     raise ENetError.Create('net: read failed (' + IntToStr(-n) + ')');
   Result := n;
+end;
 end;
 
 function NetSendPtrDirect(S: TSocket; buf: pointer; len: LongInt): LongInt;
@@ -729,6 +759,7 @@ var
   n: Int64;
   p: pchar;
 begin
+  unsafe
   p := buf;
   off := 0;
   len2 := len;
@@ -744,6 +775,7 @@ begin
     inc(off, n);
   end;
   Result := off;
+end;
 end;
 
 function NetSendAllDirect(S: TSocket; const Data: TNetBytes): LongInt;
@@ -782,6 +814,7 @@ procedure NetSetKeepAliveTimer(S: TSocket; IdleSec, IntvlSec, Count: Integer);
 var
   v: cint;
 begin
+  unsafe
 {$IFDEF DARWIN}
   v := cint(IdleSec);
   setsockopt(S, IPPROTO_TCP, TCP_KEEPALIVE, @v, cuint(sizeof(v)));
@@ -794,10 +827,13 @@ begin
   v := cint(Count);
   setsockopt(S, IPPROTO_TCP, TCP_KEEPCNT, @v, cuint(sizeof(v)));
 end;
+end;
 
 procedure NetShutdownWrite(S: TSocket);
 begin
+  unsafe
   shutdown(S, 1);   { SHUT_WR }
+end;
 end;
 
 function NetWaitsAbandoned: Int64;
@@ -816,6 +852,7 @@ var
   nodeC: ansistring;
   dst: array[0..15] of ansiChar;
 begin
+  unsafe
   Result := '';
   fillchar(hint, sizeof(hint), 0);
   hint.family := AF_INET;
@@ -831,6 +868,7 @@ begin
     freeaddrinfo(res);
   end;
 end;
+end;
 
 function NetResolve(const Host: string): async string;
 begin
@@ -844,6 +882,7 @@ procedure NetMakePeer(const Host: string; Port: Integer; peer: pointer);
 var
   a: PSockAddrIn;
 begin
+  unsafe
   a := peer;
   fillchar(a^, sizeof(TSockAddrIn), 0);
 {$IFDEF DARWIN}
@@ -856,12 +895,14 @@ begin
   else if inet_pton(AF_INET, pchar(Host), @a^.addr) <= 0 then
     raise ENetError.Create('net: not an IPv4 address: ' + Host);
 end;
+end;
 
 function NetPeerString(peer: pointer): string;
 var
   a: PSockAddrIn;
   dst: array[0..15] of ansiChar;
 begin
+  unsafe
   Result := '';
   a := peer;
   if a^.port = 0 then
@@ -869,12 +910,14 @@ begin
   if inet_ntop(AF_INET, @a^.addr, pchar(@dst[0]), sizeof(dst)) <> nil then
     Result := StrPas(@dst[0]) + ':' + IntToStr(HostToNet16(a^.port));
 end;
+end;
 
 function NetUdpBind(const Host: string; Port: Integer): TSocket;
 var
   addr: TSockAddrIn;
   s: TSocket;
 begin
+  unsafe
   Result := -1;
   s := socket(AF_INET, SOCK_DGRAM, 0);
   if s < 0 then
@@ -888,26 +931,31 @@ begin
   end;
   Result := s;
 end;
+end;
 
 procedure NetUdpPeerTo(S: TSocket; const Host: string; Port: Integer);
 var
   addr: TSockAddrIn;
 begin
+  unsafe
   NetMakePeer(Host, Port, @addr);
   if connect(S, @addr, sizeof(addr)) <> 0 then
     raise ENetError.Create('net: udp peer failed (' + IntToStr(errno) + ')');
+end;
 end;
 
 function NetUdpConnect(const Host: string; Port: Integer): TSocket;
 var
   s: TSocket;
 begin
+  unsafe
   s := socket(AF_INET, SOCK_DGRAM, 0);
   if s < 0 then
     raise ENetError.Create('net: socket failed (' + IntToStr(errno) + ')');
   NetAdopt(s);
   NetUdpPeerTo(s, Host, Port);
   Result := s;
+end;
 end;
 
 function NetUdpSendTo(S: TSocket; peer: pointer; buf: pointer;
@@ -916,6 +964,7 @@ var
   n: Int64;
   serrno: cint;
 begin
+  unsafe
   repeat
     n := sendto(S, buf, cint(len), MSG_NOSIGNAL, peer, cint(sizeof(TSockAddrIn)));
     serrno := errno;
@@ -931,6 +980,7 @@ begin
     raise ENetError.Create('net: sendto failed (' + IntToStr(serrno) + ')');
   until false;
 end;
+end;
 
 function NetUdpSend(S: TSocket; buf: pointer; len: LongInt): async LongInt;
 begin
@@ -945,6 +995,7 @@ var
   serrno: cint;
   fromlen: cuint;
 begin
+  unsafe
   repeat
     if src <> nil then
     begin
@@ -965,6 +1016,7 @@ begin
     end;
     raise ENetError.Create('net: recvfrom failed (' + IntToStr(serrno) + ')');
   until false;
+end;
 end;
 
 function NetUdpRecv(S: TSocket; buf: pointer; Max: Integer): async LongInt;

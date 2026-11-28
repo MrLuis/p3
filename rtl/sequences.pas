@@ -181,8 +181,10 @@ end;
 
 function KeyHash(const X: Pointer; out H: Cardinal): Boolean; overload;
 begin
+  unsafe
   H := Mix64(QWord(PHashByte(X) - PHashByte(nil)));
   Result := True;
+end;
 end;
 
 { The bits of a float, with -0.0 as +0.0 (they compare equal, so they must
@@ -192,6 +194,7 @@ var
   Bits: QWord;
   V: Double;
 begin
+  unsafe
   V := X;
   if V = 0 then
     Bits := 0
@@ -199,6 +202,7 @@ begin
     move(V, Bits, SizeOf(Double));
   H := Mix64(Bits);
   Result := True;
+end;
 end;
 
 function KeyHash(const X: string; out H: Cardinal): Boolean; overload;
@@ -309,90 +313,112 @@ end;
   arrays). Same way as KeyHash. }
 function BulkCopy(const Src: array of Integer; var Dest: specialize TArray<Integer>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Integer));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Int64; var Dest: specialize TArray<Int64>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Int64));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Byte; var Dest: specialize TArray<Byte>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Byte));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Word; var Dest: specialize TArray<Word>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Word));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Cardinal; var Dest: specialize TArray<Cardinal>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Cardinal));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of QWord; var Dest: specialize TArray<QWord>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(QWord));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of SmallInt; var Dest: specialize TArray<SmallInt>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(SmallInt));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of ShortInt; var Dest: specialize TArray<ShortInt>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(ShortInt));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Double; var Dest: specialize TArray<Double>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Double));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Char; var Dest: specialize TArray<Char>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Char));
   Result := True;
 end;
+end;
 
 function BulkCopy(const Src: array of Boolean; var Dest: specialize TArray<Boolean>): Boolean; overload;
 begin
+  unsafe
   SetLength(Dest, Length(Src));
   if Length(Src) > 0 then
     move(Src[0], Dest[0], Length(Src) * SizeOf(Boolean));
   Result := True;
+end;
 end;
 
 function BulkCopy(const Src; var Dest): Boolean; overload;

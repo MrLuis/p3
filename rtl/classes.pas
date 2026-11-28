@@ -227,6 +227,7 @@ var
   v: TTextScan16;
   mask: QWord;
 begin
+  unsafe
   while i + 16 <= n do
   begin
     v := VectorLoad(TTextScan16, p + i);
@@ -241,6 +242,7 @@ begin
   while (i < n) and (p[i] <> #10) and (p[i] <> #13) do
     i := i + 1;
   findLineBreak := i;
+end;
 end;
 
 const
@@ -265,8 +267,10 @@ function sys_strerror: pchar; cdecl; external name '__pas_sys_strerror';
 { The methods named Move and Delete hide the system's routines. }
 procedure moveBytes(src, dst: pointer; n: int64);
 begin
+  unsafe
   if n > 0 then
     move(PByteArray(src)^[0], PByteArray(dst)^[0], n);
+end;
 end;
 
 { TPersistent }
@@ -299,9 +303,11 @@ end;
 
 destructor TList.Destroy;
 begin
+  unsafe
   Clear;
   freemem(FList);
   inherited Destroy;
+end;
 end;
 
 procedure TList.Notify(Ptr: pointer; Action: TListNotification);
@@ -316,12 +322,14 @@ end;
 
 procedure TList.SetCapacity(NewCapacity: longint);
 begin
+  unsafe
   if (NewCapacity < FCount) or (NewCapacity > MaxListSize) then
     raise EListError.Create(SCapacityError + IntToStr(NewCapacity) + SExceeded);
   if NewCapacity = FCapacity then
     exit;
   reallocmem(FList, int64(NewCapacity) * sizeof(pointer));
   FCapacity := NewCapacity;
+end;
 end;
 
 procedure TList.Grow;
@@ -913,6 +921,7 @@ var
   s, eol: string;
   pr, pe: PChar;
 begin
+  unsafe
   n := Count;
   Result := '';
   eol := LineEnding;
@@ -933,6 +942,7 @@ begin
     moveBytes(PChar(pe), PChar(pr + p - 1), le);
     p := p + le;
   end;
+end;
 end;
 
 { Lines end with LF, CR or CR LF; a last end of line makes no empty line. }
@@ -967,6 +977,7 @@ var
   s: string;
   quote: array of boolean;
 begin
+  unsafe
   if strict then
     breaks := [#0, q, d]
   else
@@ -1033,6 +1044,7 @@ begin
       k := k + 1;
     end;
   end;
+end;
 end;
 
 procedure TStrings.SetDelimited(const AValue: string; d, q: char; strict: boolean);
@@ -1129,6 +1141,7 @@ var
   var
     n: int64;
   begin
+    unsafe
     n := upto - start;
     SetLength(Result, n);
     if n > 0 then
@@ -1136,8 +1149,10 @@ var
     if part <> '' then
       Result := part + Result;
   end;
+  end;
 
 begin
+  unsafe
   f := c_fopen(pchar(FileName), 'rb');
   if f = nil then
     raise EFOpenError.Create('Unable to open file "' + FileName + '": ' + StrPas(sys_strerror));
@@ -1195,6 +1210,7 @@ begin
     EndUpdate;
   end;
 end;
+end;
 
 { The lines are joined into one block of 64 KiB (from getmem, a task's
   coroutine stack may not hold it) and written whole: one c_fwrite for a
@@ -1211,6 +1227,7 @@ var
   i, at, len, le, n, j: longint;
   s: string;
 begin
+  unsafe
   f := c_fopen(pchar(FileName), 'wb');
   if f = nil then
     raise EFCreateError.Create('Unable to create file "' + FileName + '": ' + StrPas(sys_strerror));
@@ -1259,14 +1276,17 @@ begin
     c_fclose(f);
   end;
 end;
+end;
 
 { TStringList }
 
 destructor TStringList.Destroy;
 begin
+  unsafe
   ClearFrom(0);
   freemem(FList);
   inherited Destroy;
+end;
 end;
 
 procedure TStringList.CheckIndex(Index: longint);
@@ -1292,12 +1312,14 @@ end;
 
 procedure TStringList.SetCapacity(NewCapacity: longint);
 begin
+  unsafe
   if (NewCapacity < 0) or (NewCapacity > MaxListSize) then
     raise EStringListError.Create(SCapacityError + IntToStr(NewCapacity) + SExceeded);
   if NewCapacity < FCount then
     ClearFrom(NewCapacity);
   reallocmem(FList, int64(NewCapacity) * sizeof(TStringItem));
   FCapacity := NewCapacity;
+end;
 end;
 
 procedure TStringList.Grow;
@@ -1380,6 +1402,7 @@ end;
 
 procedure TStringList.InsertItem(Index: longint; const S: string; AObject: TObject);
 begin
+  unsafe
   Changing;
   if FCount = FCapacity then
     Grow;
@@ -1391,6 +1414,7 @@ begin
   FList^[Index].FObject := AObject;
   FCount := FCount + 1;
   Changed;
+end;
 end;
 
 function TStringList.Find(const S: string; var Index: longint): boolean;
@@ -1455,6 +1479,7 @@ var
   eol: string;
   pr, pe: PChar;
 begin
+  unsafe
   if ClassType <> TStringList then
     exit(inherited GetTextStr);
   eol := LineEnding;
@@ -1475,6 +1500,7 @@ begin
     moveBytes(PChar(pe), PChar(pr + p - 1), le);
     p := p + le;
   end;
+end;
 end;
 
 function TStringList.IndexOfName(const Name: string): longint;
