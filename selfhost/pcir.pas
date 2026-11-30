@@ -1225,6 +1225,37 @@ begin
   isNaNBits := (((b shr 52) and 2047) = 2047) and ((b and 4503599627370495) <> 0);
 end;
 
+{ an infinity or a NaN, as LLVM 23 writes it: +inf, +qnan, or the payload
+  (without the quiet bit) of another quiet or signaling NaN }
+function nonFiniteText(b: int64): string;
+const
+  quietBit = 2251799813685248; { bit 51 }
+var
+  payload: int64;
+  quiet: boolean;
+  sign, digits: string;
+begin
+  if b < 0 then
+    sign := '-'
+  else
+    sign := '+';
+  if (b and 4503599627370495) = 0 then
+    exit(sign + 'inf');
+  quiet := (b and quietBit) <> 0;
+  payload := b and (quietBit - 1);
+  if quiet and (payload = 0) then
+    exit(sign + 'qnan');
+  digits := '';
+  repeat
+    digits := hexDigit(longint(payload and 15)) + digits;
+    payload := payload shr 4;
+  until payload = 0;
+  if quiet then
+    nonFiniteText := sign + 'nan(0x' + digits + ')'
+  else
+    nonFiniteText := sign + 'snan(0x' + digits + ')';
+end;
+
 { the text of a double constant: exponential if it reads back exactly,
   else hexadecimal }
 function doubleText(x: double): string;
@@ -1238,7 +1269,8 @@ begin
   b := fpBits(x);
   e := longint((b shr 52) and 2047);
   mant := b and 4503599627370495;
-  if e <> 2047 then
+  if e = 2047 then
+    exit(nonFiniteText(b));
   begin
     if (e = 0) and (mant = 0) then
       s := '0.000000e+00'
@@ -2414,6 +2446,7 @@ var
   l: TLimbs;
   x, lo, hi: double;
   bits: longint;
+  n: int64;
 begin
   foldCast := true;
   if v.kind = vkPoison then
@@ -2438,11 +2471,31 @@ begin
       zeroExtend(l, v.t^.bits);
       if v.t^.bits < 64 then
         r := irConstDouble(limbsToInt(l))
+      else if v.t^.bits > 64 then
+        foldCast := false
       else
-        foldCast := false;
+      begin
+        n := limbsToInt(l);
+        if n >= 0 then
+          r := irConstDouble(n)
+        else
+        begin
+          { 2^63 and above: half of it, the lost bit kept so that it
+            rounds the same way, then doubled }
+          x := (n shr 1) or (n and 1);
+          r := irConstDouble(2.0 * x);
+        end;
+      end;
     end
+    else if (op = 'bitcast') and (dst = irDoubleT) and (v.t^.bits = 64) then
+      r := irConstDouble(fpOfBits(limbsToInt(l)))
     else
       foldCast := false;
+    exit;
+  end;
+  if (v.kind = vkFP) and (op = 'bitcast') and (dst = irI64) then
+  begin
+    r := irConstInt(dst, fpBits(v.fp));
     exit;
   end;
   if (v.kind = vkFP) and (op = 'fptosi') then

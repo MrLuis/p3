@@ -3364,7 +3364,11 @@ begin
           exit(irCast('trunc', dynLength(visitExpr(a0)), irI32, ''));
         end;
         if t^.kind = tySpan then
-          exit(irCast('trunc', irExtract(visitExpr(a0), 1, irI64, 'span.len'), irI32, ''));
+        begin
+          len := irCast('trunc', irExtract(visitExpr(a0), 1, irI64, ''), irI32, '');
+          noteRange(len, 0, $7FFFFFFF);
+          exit(len);
+        end;
         if t^.kind = tyArrayOfConst then
           exit(irCast('trunc', irLoad(irI64, visitExpr(a0), ''), irI32, ''));
         if t^.kind = tyAnsiString then
@@ -4091,13 +4095,13 @@ begin
             exit(elemAddr);
           end;
           spanV := visitExpr(e^.base);
-          base := irExtract(spanV, 0, irPtrT, 's.ptr');
-          cnt := irExtract(spanV, 1, irI64, 's.len');
+          base := irExtract(spanV, 0, irPtrT, 'span.ptr');
+          cnt := irExtract(spanV, 1, irI64, 'span.len');
           x := toI64(visitExpr(e^.index), idxTy);
           if rangeChecks(e^.index^.b) then
           begin
             bad := irICmp('uge', x, cnt, '');
-            emitRuntimeCheck(bad, 'array index out of bounds', e^.index^.b);
+            emitRuntimeCheck(bad, 'span index out of bounds', e^.index^.b);
           end;
           elemAddr := irGEP1(memType(bt^.spanElement), base, x, true, '',
                              indexFlags(e^.index, 0));
@@ -7545,12 +7549,12 @@ begin
       begin
         if at^.kind <> tyReal then
           arg := toDouble(arg, at);
-        exit(irCast('bitcast', arg, irI64, 'bits'));
+        exit(irCast('bitcast', arg, irI64, 'dbits'));
       end;
     bkBitsToDouble:
-      exit(irCast('bitcast', toI64(arg, at), irDoubleT, 'dbl'));
+      exit(irCast('bitcast', toI64(arg, at), irDoubleT, 'bitsd'));
     bkPointerAddress:
-      exit(irCast('ptrtoint', arg, irI64, 'addr'));
+      exit(irCast('ptrtoint', arg, irI64, 'ptraddr'));
   else
     emitBuiltinCall := arg;
   end;
@@ -8925,8 +8929,8 @@ begin
     tyShortString:
       begin
         ps := emitPStr(e);
-        outPtr := irGEP1(irI8, ps, i64c(1), true, 'pstr.chars');
         outLen := irCast('zext', irLoad(irI8, ps, 'pstr.len'), irI64, '');
+        outPtr := irGEP1(irI8, ps, i64c(1), true, 'pstr.chars');
       end;
     tyStringLit:
       begin
@@ -8936,9 +8940,7 @@ begin
   else
     if isCharLike(t) then
     begin
-      tmp := irCreateTemp(irI8, 'ch');
-      irStore(convertForAssign(visitExpr(e), t, tyCharT, e^.b), tmp);
-      outPtr := tmp;
+      outPtr := emitCharPiece(e);
       outLen := i64c(1);
     end
     else
@@ -8951,9 +8953,15 @@ end;
 
 function emitSpanValue(e: PNode; writable: boolean): TV;
 var
-  p, n, pair: TV;
+  p, n, pair, nonEmpty: TV;
 begin
+  if e^.typ^.kind = tySpan then
+    exit(visitExpr(e));
   emitSpanContainerParts(e, writable, p, n);
+  { an empty span points nowhere }
+  nonEmpty := irICmp('sgt', n, i64c(0), '');
+  p := irSelect(nonEmpty, p, irNull, 'span.ptr');
+  n := irSelect(nonEmpty, n, i64c(0), 'span.len');
   pair := irInsert(irUndef(spanPairT), p, 0, '');
   emitSpanValue := irInsert(pair, n, 1, '');
 end;

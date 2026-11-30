@@ -3213,7 +3213,7 @@ begin
     fikSpan:
       begin
         tmp := visitExpr(c);
-        data := irExtract(tmp, 0, irPtrT, 'span.data');
+        data := irExtract(tmp, 0, irPtrT, 'span.ptr');
         hi := irBin('sub', irExtract(tmp, 1, irI64, 'span.len'), i64c(1), 'in.hi');
         forInIndexed(s, i64c(0), hi, memType(elem), data, true);
       end;

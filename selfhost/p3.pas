@@ -1053,9 +1053,9 @@ begin
         found := true;
       continue;
     end;
-    if copy(line, 1, 11) = '// source ' then
+    if copy(line, 1, 10) = '// source ' then
     begin
-      if copy(line, 12, length(line)) <> hash then
+      if copy(line, 11, length(line)) <> hash then
         ok := false
       else
         sawSource := true;

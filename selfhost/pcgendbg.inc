@@ -255,7 +255,7 @@ var
   intT, elemDI, tup, def, member, ptr: PMeta;
   lo, count: int64;
   bd: TOrdinalBounds;
-  b: TBuf;
+  b, typeName: TBuf;
   ignored: PIRType;
   s: string;
 begin
@@ -275,6 +275,40 @@ begin
     tyAnsiString:
       buildDebugType := pointerType(basicType('char', 8, 'DW_ATE_unsigned_char'),
                                     'DW_TAG_pointer_type');
+    tySpan: { its data pointer and element count }
+      begin
+        def := irMetaPlaceholder;
+        mapPut(diTypes, t^.id, def);
+        ptr := pointerType(debugType(t^.spanElement), 'DW_TAG_pointer_type');
+        intT := basicType('int64', 64, 'DW_ATE_signed');
+        listInit(elems);
+        s := '!DIDerivedType(tag: DW_TAG_member, name: "data", scope: ' + ref(def) +
+             ', file: ' + ref(unitFile) + ', baseType: ' + ref(ptr) + ', size: 64)';
+        listAdd(elems, md(false, s, unitFile, def, ptr, nil));
+        s := '!DIDerivedType(tag: DW_TAG_member, name: "count", scope: ' + ref(def) +
+             ', file: ' + ref(unitFile) + ', baseType: ' + ref(intT) +
+             ', size: 64, offset: 64)';
+        listAdd(elems, md(false, s, unitFile, def, intT, nil));
+        tup := mdTuple(elems);
+        listFree(elems);
+        bufInit(b);
+        bufAdd(b, '!DICompositeType(tag: DW_TAG_structure_type, name: ');
+        s := '';
+        bufInit(typeName);
+        bufAddTypeName(typeName, t);
+        for i := 0 to longint(typeName.len) - 1 do
+          s := s + bufCharAt(typeName, i);
+        bufFree(typeName);
+        bufAdd(b, mdStr(s) + ', file: ' + ref(unitFile) + ', size: 128, elements: ' +
+                  ref(tup) + ')');
+        listInit(elems);
+        listAdd(elems, unitFile);
+        listAdd(elems, tup);
+        irMetaFill(def, b, elems);
+        listFree(elems);
+        bufFree(b);
+        buildDebugType := def;
+      end;
     tyEnum:
       begin
         listInit(elems);

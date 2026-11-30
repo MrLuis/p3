@@ -180,4 +180,11 @@
 ; Unreachable routines removed (optimization.md, item 21), and kept.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-I %S/../codegen/Inputs/unused/lib -g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../codegen/Inputs/unused | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-I %S/../codegen/Inputs/unused/lib -fkeep-unused -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../codegen/Inputs/unused | FileCheck %s
+; Every program and unit in objfpc, with and without -g: the lists above
+; compare objfpc output only for the files they name, the first runs only
+; iso and tp.
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run %S/../codegen/Inputs %S/../sema %S/../../rtl %S/../../bench | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run %S/../codegen/Inputs %S/../../rtl %S/../../bench | FileCheck %s
+; Both read the library's precompiled interfaces (.p3i) for a unit's uses.
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -o -" --modes=tp --ref p3 --new %t.p3 %S/Inputs/interface | FileCheck %s
 ; CHECK: runs, 0 differ
