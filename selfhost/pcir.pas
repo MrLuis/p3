@@ -74,6 +74,9 @@ type
     limbs: TLimbs;   { vkInt }
     fp: double;      { vkFP }
     agg: pointer;    { vkAgg: a PPtrList of PTVBox, the elements }
+    { a record temporary holding records with a Finalize operator: a
+      PTVBox of its i1, set while it holds a value; else nil }
+    live: pointer;
     fn: pointer;     { a reference to a function: the PIRFunc, else nil }
     { optimization2 item 1: a conservative integer range, when known }
     rKnown: boolean;
@@ -283,6 +286,10 @@ function irCreateTemp(t: PIRType; const name: string): TV;
 { A temporary at the start of the entry block followed by a store of init
   into it (an IRBuilder there creating both). }
 function irCreateTempInit(t: PIRType; const name: string; const init: TV): TV;
+{ Moves the last irCreateTempInit's temporary after the one before it, as
+  when one IRBuilder creates both: the first one first, though it was
+  also named first. }
+procedure irSinkTempInit;
 { Calls; args: "i32 %x, ptr align 1 %p" (irArgsAdd / irArgsAddAttr). }
 procedure irArgsAdd(var args: TBuf; const v: TV);
 procedure irArgsAddAttr(var args: TBuf; const v: TV; const attr: string);
@@ -479,9 +486,8 @@ var
   f: TSpecFields;
   abi, pref: int64;
 begin
-  { LLVM's defaults }
+  { LLVM's defaults (none for i1: it takes i8's) }
   dlNumInts := 0;
-  setIntAlign(1, 1, 1);
   setIntAlign(8, 1, 1);
   setIntAlign(16, 2, 2);
   setIntAlign(32, 4, 4);
@@ -1268,6 +1274,7 @@ begin
   r.v := v;
   r.kind := vkInst;
   r.agg := nil;
+  r.live := nil;
   r.fn := nil;
   r.fp := 0.0;
   r.rKnown := false;
@@ -2767,6 +2774,20 @@ begin
   listAdd(cur^.entryTemps, i);
   listAdd(cur^.entryTemps, alloca);
   irCreateTempInit := slot;
+end;
+
+procedure irSinkTempInit;
+var
+  i: longint;
+  newest: array[0..3] of pointer;
+begin
+  for i := 0 to 3 do
+    newest[i] := listPop(cur^.entryTemps);
+  { (newest first: each pair is its alloca, then its store) }
+  listAdd(cur^.entryTemps, newest[1]);
+  listAdd(cur^.entryTemps, newest[0]);
+  listAdd(cur^.entryTemps, newest[3]);
+  listAdd(cur^.entryTemps, newest[2]);
 end;
 
 procedure irArgsAdd(var args: TBuf; const v: TV);

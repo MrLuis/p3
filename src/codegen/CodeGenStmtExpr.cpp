@@ -86,7 +86,8 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
   if (Result->getType()->isArrayTy() ||
       (Result->getType()->isStructTy() &&
        Result->getType() != llvm::StructType::get(B.getPtrTy(), B.getPtrTy()))) {
-    if (ResultTy && ResultTy->isRecord() && isManaged(ResultTy))
+    if (ResultTy && isManaged(ResultTy) &&
+        (ResultTy->isRecord() || containsManagementOp(ResultTy)))
       return holdRecordResult(Result, ResultTy);
     llvm::Value *Tmp = createTemp(Result->getType(), "result");
     B.CreateStore(Result, Tmp);
@@ -127,11 +128,21 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       llvm::Value *Slot = createTemp(B.getPtrTy(), "open.slot");
       B.CreateStore(Desc, Slot); // what finalizeValue takes
       finalizeValue(Slot, OA);
+      if (containsManagementOp(OA))
+        forEachOpenElement(
+            Slot, OA,
+            [&](llvm::Value *Elem) {
+              emitZeroInit(Elem, OA->getElementType());
+            },
+            "out.zero");
       Released[I] = Desc;
       continue;
     }
     llvm::Value *Addr = emitAddress(Args[I]);
     finalizeValue(Addr, P->getType());
+    // (zeroed: what Finalize released is not finalized again)
+    if (containsManagementOp(P->getType()))
+      emitZeroInit(Addr, P->getType());
     Released[I] = Addr;
   }
   for (size_t I = 0; I < std::max(Args.size(), Params.size()); ++I) {
@@ -387,11 +398,23 @@ llvm::FunctionCallee CodeGenModule::intfRuntime(llvm::StringRef Name){
 
 /// Releases the COM interfaces in the object of managed type T at Addr
 /// and sets them to nil.
-void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T){
+void CodeGenModule::callRecordOp(RoutineDecl *Op,
+                                 llvm::ArrayRef<llvm::Value *> Values){
+  llvm::SmallVector<llvm::Value *, 3> Args;
+  if (needsLink(Op))
+    Args.push_back(llvm::ConstantPointerNull::get(B.getPtrTy()));
+  Args.append(Values.begin(), Values.end());
+  B.CreateCall(Functions[Op], Args);
+}
+
+
+void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T, bool Ends){
   if (auto *OA = llvm::dyn_cast<OpenArrayType>(T)) {
     forEachOpenElement(
         Addr, OA,
-        [&](llvm::Value *Elem) { finalizeValue(Elem, OA->getElementType()); },
+        [&](llvm::Value *Elem) {
+          finalizeValue(Elem, OA->getElementType(), Ends);
+        },
         "fini");
     return;
   }
@@ -430,14 +453,20 @@ void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T){
   if (auto *A = llvm::dyn_cast<ArrayType>(T)) {
     forEachElement(
         Addr, A,
-        [&](llvm::Value *Elem) { finalizeValue(Elem, A->getElementType()); },
+        [&](llvm::Value *Elem) {
+          finalizeValue(Elem, A->getElementType(), Ends);
+        },
         "fini");
     return;
   }
   auto *R = llvm::cast<RecordType>(T);
+  // (before its fields are released; a record with AddRef counts its
+  // copies, so it is finalized when overwritten too)
+  if (R->getFinalizer() && (Ends || R->getAddRefOp()))
+    callRecordOp(R->getFinalizer(), {Addr});
   for (FieldDecl *F : R->getAllFields())
     if (isManaged(F->getType()))
-      finalizeValue(fieldAddress(Addr, R, F), F->getType());
+      finalizeValue(fieldAddress(Addr, R, F), F->getType(), Ends);
 }
 
 
@@ -495,17 +524,90 @@ void CodeGenModule::addRefValue(llvm::Value *Addr, Type *T){
   for (FieldDecl *F : R->getAllFields())
     if (isManaged(F->getType()))
       addRefValue(fieldAddress(Addr, R, F), F->getType());
+  if (R->getAddRefOp()) // (after its fields', as in Free Pascal)
+    callRecordOp(R->getAddRefOp(), {Addr});
+}
+
+
+void CodeGenModule::copyByOps(llvm::Value *Dst, llvm::Value *Src, Type *T,
+                              bool Fresh){
+  if (auto *A = llvm::dyn_cast<ArrayType>(T)) {
+    OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+    uint64_t Count = static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
+    llvm::BasicBlock *Pre = B.GetInsertBlock();
+    auto *Loop = newBlock("copy.loop");
+    auto *Done = newBlock("copy.done");
+    B.CreateBr(Loop);
+    B.SetInsertPoint(Loop);
+    llvm::PHINode *I = B.CreatePHI(B.getInt64Ty(), 2, "i");
+    I->addIncoming(B.getInt64(0), Pre);
+    llvm::Value *DE =
+        B.CreateInBoundsGEP(memType(A), Dst, {B.getInt64(0), I});
+    llvm::Value *SE =
+        B.CreateInBoundsGEP(memType(A), Src, {B.getInt64(0), I});
+    copyManaged(DE, SE, A->getElementType(), Fresh);
+    llvm::Value *Next = B.CreateAdd(I, B.getInt64(1));
+    I->addIncoming(Next, B.GetInsertBlock());
+    B.CreateCondBr(B.CreateICmpEQ(Next, B.getInt64(Count)), Done, Loop);
+    B.SetInsertPoint(Done);
+    return;
+  }
+  auto *R = llvm::cast<RecordType>(T);
+  if (R->getCopyOp()) {
+    callRecordOp(R->getCopyOp(), {Src, Dst});
+    return;
+  }
+  // The fields with Copy operators are assigned one by one, the others
+  // copied together; what is overwritten is released last, as Src may be
+  // part of it.
+  llvm::SmallVector<FieldDecl *, 8> Plain, ByOps;
+  for (FieldDecl *F : R->getAllFields())
+    if (isManaged(F->getType()))
+      (containsCopyOp(F->getType()) ? ByOps : Plain).push_back(F);
+  for (FieldDecl *F : Plain)
+    addRefValue(fieldAddress(Src, R, F), F->getType());
+  llvm::Value *Old = createTemp(memType(T), "old");
+  copyAggregate(Old, Dst, T);
+  copyAggregate(Dst, Src, T);
+  // (their old values back, for their assignment to see)
+  for (FieldDecl *F : ByOps) {
+    llvm::Value *To = fieldAddress(Dst, R, F);
+    copyAggregate(To, fieldAddress(Old, R, F), F->getType());
+  }
+  for (FieldDecl *F : ByOps) {
+    llvm::Value *To = fieldAddress(Dst, R, F);
+    copyManaged(To, fieldAddress(Src, R, F), F->getType(), Fresh);
+  }
+  if (Fresh)
+    return;
+  for (FieldDecl *F : Plain)
+    finalizeValue(fieldAddress(Old, R, F), F->getType(), /*Ends=*/false);
 }
 
 
 /// *Dst := *Src for a record or array T with COM interfaces.
-void CodeGenModule::copyManaged(llvm::Value *Dst, llvm::Value *Src, Type *T){
-  addRefValue(Src, T);
+void CodeGenModule::copyManaged(llvm::Value *Dst, llvm::Value *Src, Type *T,
+                                bool Fresh){
+  if (containsCopyOp(T)) { // (a temporary Src stays: finalized as usual)
+    copyByOps(Dst, Src, T, Fresh);
+    return;
+  }
+  // A function result with Finalize operators moves: were it copied,
+  // they would run on the temporary while Dst holds the same value.
+  llvm::Value *Live = TempLive.lookup(Src);
+  if (!Live)
+    addRefValue(Src, T);
   // The old value is released last: Src and Dst may be the same object.
-  llvm::Value *Old = createTemp(memType(T), "old");
-  copyAggregate(Old, Dst, T);
+  llvm::Value *Old = nullptr;
+  if (!Fresh) {
+    Old = createTemp(memType(T), "old");
+    copyAggregate(Old, Dst, T);
+  }
   copyAggregate(Dst, Src, T);
-  finalizeValue(Old, T);
+  if (Live)
+    B.CreateStore(B.getFalse(), Live);
+  if (Old)
+    finalizeValue(Old, T, /*Ends=*/false);
 }
 
 
@@ -554,9 +656,10 @@ void CodeGenModule::storeValue(llvm::Value *Addr, llvm::Value *V, Type *T,
 
 
 /// Copies the record or array T at Src to Dst: counted if managed.
-void CodeGenModule::copyValue(llvm::Value *Dst, llvm::Value *Src, Type *T){
+void CodeGenModule::copyValue(llvm::Value *Dst, llvm::Value *Src, Type *T,
+                              bool Fresh){
   if (isManaged(T))
-    copyManaged(Dst, Src, T);
+    copyManaged(Dst, Src, T, Fresh);
   else
     copyAggregate(Dst, Src, T);
 }
@@ -616,18 +719,53 @@ llvm::Value *CodeGenModule::heldTemp(llvm::Value *V, Type *T){
 /// A function's record result V, holding ansistrings the caller now owns:
 /// kept in a temporary until the statement ends. Returns its address.
 llvm::Value *CodeGenModule::holdRecordResult(llvm::Value *V, Type *T){
+  llvm::Value *Slot = newRecordTemp(V->getType(), T);
+  B.CreateStore(V, Slot);
+  setTempLive(Slot);
+  return Slot;
+}
+
+
+llvm::Value *CodeGenModule::newRecordTemp(llvm::Type *Ty, Type *T){
   llvm::IRBuilder<> Entry(&CurFn->getEntryBlock(),
                           CurFn->getEntryBlock().begin());
-  llvm::Value *Slot = Entry.CreateAlloca(V->getType(), nullptr, "rec.tmp");
-  Entry.CreateStore(llvm::Constant::getNullValue(V->getType()), Slot);
-  finalizeValue(Slot, T); // a loop's previous
-  if (PinTemps)
-    pinInMemory(Slot);
-  B.CreateStore(V, Slot);
+  llvm::Value *Slot = Entry.CreateAlloca(Ty, nullptr, "rec.tmp");
+  Entry.CreateStore(llvm::Constant::getNullValue(Ty), Slot);
   RecordTemps[Slot] = T;
+  llvm::Value *Live = nullptr;
+  if (containsManagementOp(T)) {
+    Live = Entry.CreateAlloca(B.getInt1Ty(), nullptr, "rec.live");
+    Entry.CreateStore(B.getFalse(), Live);
+    TempLive[Slot] = Live;
+  }
+  clearTemp(Slot); // a loop's previous
+  if (PinTemps) {
+    pinInMemory(Slot);
+    if (Live)
+      pinInMemory(Live);
+  }
   LiveTemps.push_back(Slot);
   if (CurRoutine)
     RoutineTemps.push_back(Slot);
+  return Slot;
+}
+
+
+void CodeGenModule::setTempLive(llvm::Value *Slot){
+  if (llvm::Value *Live = TempLive.lookup(Slot))
+    B.CreateStore(B.getTrue(), Live);
+}
+
+
+llvm::Value *CodeGenModule::carriedValue(VarDecl *V){
+  llvm::Value *Addr = varAddress(V);
+  Type *T = V->getType();
+  if (!containsManagementOp(T))
+    return Addr;
+  llvm::Value *Slot = newRecordTemp(memType(T), T);
+  copyAggregate(Slot, Addr, T);
+  emitZeroInit(Addr, T);
+  setTempLive(Slot);
   return Slot;
 }
 
@@ -642,7 +780,15 @@ void CodeGenModule::releaseTemps(size_t Mark){
 
 /// Releases the ansistring or COM interface held in the temporary Slot.
 void CodeGenModule::clearTemp(llvm::Value *Slot){
-  if (Type *T = RecordTemps.lookup(Slot))
+  if (llvm::Value *Live = TempLive.lookup(Slot)) {
+    auto *LiveBB = newBlock("tmp.live"), *DoneBB = newBlock("tmp.done");
+    B.CreateCondBr(B.CreateLoad(B.getInt1Ty(), Live), LiveBB, DoneBB);
+    B.SetInsertPoint(LiveBB);
+    B.CreateStore(B.getFalse(), Live);
+    finalizeValue(Slot, RecordTemps.lookup(Slot));
+    B.CreateBr(DoneBB);
+    B.SetInsertPoint(DoneBB);
+  } else if (Type *T = RecordTemps.lookup(Slot))
     finalizeValue(Slot, T);
   else if (llvm::cast<llvm::AllocaInst>(Slot)->getAllocatedType()->isPointerTy())
     astrCall("__pas_astr_clear", B.getVoidTy(), {Slot});
@@ -1016,7 +1162,20 @@ void CodeGenModule::emitSequence(llvm::ArrayRef<Stmt *> Body){
     AtRoutineTail = Tail && (I + 1 == Body.size());
     visitStmt(Body[I]);
     AtRoutineTail = false;
+    llvm::ArrayRef<VarDecl *> Declared;
     auto *D = llvm::dyn_cast<VarDeclStmt>(Body[I]);
+    if (D)
+      Declared = D->getVars();
+    else if (auto *DS = llvm::dyn_cast<DestructureStmt>(Body[I]))
+      Declared = DS->getVars();
+    llvm::SmallVector<VarDecl *, 2> Scoped;
+    for (VarDecl *V : Declared)
+      if (V->hasBlockLifetime())
+        Scoped.push_back(V);
+    if (!Scoped.empty()) {
+      emitScoped(Scoped, [&] { emitSequence(Body.drop_front(I + 1)); });
+      return;
+    }
     if (!D)
       continue;
     llvm::SmallVector<VarDecl *, 2> Owned;
@@ -1032,10 +1191,43 @@ void CodeGenModule::emitSequence(llvm::ArrayRef<Stmt *> Body){
 }
 
 
+void CodeGenModule::emitScoped(llvm::ArrayRef<VarDecl *> Vars,
+                               llvm::function_ref<void()> Body){
+  emitTryFinally(Body, [&](llvm::Value *) {
+    for (VarDecl *V : llvm::reverse(Vars)) {
+      llvm::Value *Addr = varAddress(V);
+      finalizeValue(Addr, V->getType());
+      emitZeroInit(Addr, V->getType());
+    }
+  });
+}
+
+
 /// var x: T [:= e]: x is set each time the statement runs, to e or to
 /// zero (what it held, in an earlier iteration, is released).
 void CodeGenModule::visitVarDeclStmt(VarDeclStmt *S){
   if (AssignStmt *A = S->getInitAssign()) {
+    // A variable with block lifetime is empty here.
+    if (S->getVars()[0]->hasBlockLifetime()) {
+      AssignStmt *Saved = InitializingAssign;
+      InitializingAssign = A;
+      visitStmt(A);
+      InitializingAssign = Saved;
+      return;
+    }
+    // In a loop, each iteration has a new variable: the previous one's
+    // lifetime ends (an assignment alone would not finalize it).
+    // (a record with AddRef or Copy: its assignment sees to the value
+    // overwritten)
+    if (!Loops.empty())
+      for (VarDecl *V : S->getVars()) {
+        auto *RT = llvm::dyn_cast<RecordType>(V->getType());
+        if (containsManagementOp(V->getType()) &&
+            !(RT && (RT->getAddRefOp() || RT->getCopyOp()))) {
+          finalizeValue(varAddress(V), V->getType());
+          emitZeroInit(varAddress(V), V->getType());
+        }
+      }
     visitStmt(A);
     return;
   }
@@ -1050,7 +1242,7 @@ void CodeGenModule::visitVarDeclStmt(VarDeclStmt *S){
     }
     if (containsFile(T))
       continue; // (opened when its routine starts)
-    if (isManaged(T))
+    if (isManaged(T) && !V->hasBlockLifetime())
       finalizeValue(Addr, T);
     emitZeroInit(Addr, T);
   }
@@ -1490,8 +1682,9 @@ void CodeGenModule::visitAssignStmt(AssignStmt *S){
   if (TT->isStructured()) {
     if (emitResultInPlace(Target, Value, TT))
       return;
+    bool Fresh = S == InitializingAssign;
     llvm::Value *Dst = emitAddress(Target);
-    copyValue(Dst, emitAddress(Value), TT);
+    copyValue(Dst, emitAddress(Value), TT, Fresh);
     return;
   }
   if (llvm::isa<RoutineType>(TT)) { // procedural variable (Turbo/FPC)
@@ -1642,8 +1835,14 @@ void CodeGenModule::visitDestructureStmt(DestructureStmt *S){
     visitStmt(S->getInit());
   else if (!S->getAssigns().empty())
     emitAddress(S->getValue());
-  for (AssignStmt *A : S->getAssigns())
-    visitStmt(A);
+  llvm::ArrayRef<VarDecl *> Vars = S->getVars();
+  for (size_t I = 0; I < S->getAssigns().size(); ++I) {
+    AssignStmt *Saved = InitializingAssign;
+    if (I < Vars.size() && Vars[I]->hasBlockLifetime())
+      InitializingAssign = S->getAssigns()[I];
+    visitStmt(S->getAssigns()[I]);
+    InitializingAssign = Saved;
+  }
 }
 
 
@@ -2953,6 +3152,16 @@ void CodeGenModule::visitForStmt(ForStmt *S){
 // An enumerator: e := Coll.GetEnumerator; while e.MoveNext do begin
 // Var := e.Current; Body end, a class's e freed in a finally part.
 void CodeGenModule::visitForInStmt(ForInStmt *S){
+  // `for var x in`: x's lifetime ends with the loop.
+  VarDecl *Var = S->getInlineVar();
+  if (Var && Var->hasBlockLifetime())
+    emitScoped(Var, [&] { emitForIn(S); });
+  else
+    emitForIn(S);
+}
+
+
+void CodeGenModule::emitForIn(ForInStmt *S){
   Expr *C = S->getCollection();
   Type *Elem = S->getElementType();
   auto Iteration = [&](llvm::Value *ElemAddr) {
@@ -4143,6 +4352,8 @@ llvm::Value *CodeGenModule::visitCoalesceExpr(CoalesceExpr *E){
   storeExpr(Res, T, E->getRight());
   B.CreateBr(EndBB);
   B.SetInsertPoint(EndBB);
+  if (containsManagementOp(E->getType()))
+    return carriedValue(E->getRes());
   return visitExpr(E->getResRef());
 }
 
@@ -4151,8 +4362,11 @@ llvm::Value *CodeGenModule::visitCoalesceExpr(CoalesceExpr *E){
 /// variable, which is the value.
 llvm::Value *CodeGenModule::visitCondExpr(CondExpr *E){
   visitStmt(E->getLowered());
-  return E->getType()->isStructured() ? emitAddress(E->getResult())
-                                      : visitExpr(E->getResult());
+  if (!E->getType()->isStructured())
+    return visitExpr(E->getResult());
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E->getResult()))
+    return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
+  return emitAddress(E->getResult());
 }
 
 

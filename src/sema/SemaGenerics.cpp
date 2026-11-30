@@ -2922,6 +2922,9 @@ void Checker::noteLambdaUse(Decl *D, WithContext *W, const Identifier &Id){
   noteTaskUse(D, W, Id);
   if (!CurRoutine || !CurRoutine->isLambda() || !D)
     return;
+  if (auto *V = llvm::dyn_cast<VarDecl>(D);
+      V && !W && !V->getOwner() && V->isInline())
+    V->setOutlivesBlock();
   RoutineDecl *Owner = nullptr, *Nested = nullptr;
   VarDecl *Var = nullptr;
   if (W) {

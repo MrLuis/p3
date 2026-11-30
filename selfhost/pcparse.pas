@@ -2171,7 +2171,7 @@ end;
 
 { operatorName = "+" | "-" | "*" | "/" | "=" | "<>" | "<" | ">" | "<=" | ">="
                  | ":=" | "div" | "mod" | "and" | "or" | "xor" | "shl" | "shr"
-                 | "in" | "not" | "explicit" .
+                 | "in" | "not" | "explicit" | "finalize" | "addref" | "copy" .
   The name of the operator's routine: "operator" followed by the symbol
   (lower case), spelled "operator <symbol>". }
 function parseOperatorName(var name: TIdent): boolean;
@@ -2204,10 +2204,17 @@ begin
   end;
   if (sym = '') and isIdentifierNamed('explicit') then
     sym := 'explicit';
+  if (sym = '') and isIdentifierNamed('finalize') then
+    sym := 'finalize';
+  if (sym = '') and isIdentifierNamed('addref') then
+    sym := 'addref';
+  if (sym = '') and isIdentifierNamed('copy') then
+    sym := 'copy';
   if sym = '' then
   begin
     diagError(tok.loc, 'expected an operator (+, -, *, /, =, <>, <, >, <=, >=, :=, ' +
-              'div, mod, and, or, xor, shl, shr, in, not or Explicit)');
+              'div, mod, and, or, xor, shl, shr, in, not, Explicit, Finalize, ' +
+              'AddRef or Copy)');
     exit(false);
   end;
   name.name := intern('operator' + sym);
@@ -2217,8 +2224,21 @@ begin
   parseOperatorName := true;
 end;
 
+{ Is name a management operator's (Finalize, AddRef, Copy): one without
+  a result? }
+function isManagementOperator(const name: TIdent): boolean;
+var
+  s: string;
+begin
+  s := nameStr(name.name);
+  isManagementOperator := (s = 'operatorfinalize') or (s = 'operatoraddref') or
+                          (s = 'operatorcopy');
+end;
+
 { operatorHeading = "operator" operatorName "(" params ")" ":" typeIdent ";"
-                    [ "overload" ";" ] .      (after "class", in a record) }
+                    [ "overload" ";" ] .      (after "class", in a record)
+  A management operator (Finalize, AddRef, Copy) has no result: a
+  procedure. }
 function parseOperatorHeading: PDecl;
 var
   loc: TLoc;
@@ -2238,11 +2258,18 @@ begin
     diagError(tok.loc, 'expected ''('' after the operator');
     exit;
   end;
-  if not parseFormalParams(params) or
-     not expect(tkColon, 'after the operator''s parameters') then
+  if not parseFormalParams(params) then
     exit;
-  resultSpec := parseTypeIdentifier('operator result type');
-  if (resultSpec = nil) or not expect(tkSemi, 'after operator heading') then
+  resultSpec := nil;
+  if not isManagementOperator(name) or (tok.kind = tkColon) then
+  begin
+    if not expect(tkColon, 'after the operator''s parameters') then
+      exit;
+    resultSpec := parseTypeIdentifier('operator result type');
+    if resultSpec = nil then
+      exit;
+  end;
+  if not expect(tkSemi, 'after operator heading') then
     exit;
   overloadDir := false;
   inlineDir := false;
@@ -2263,7 +2290,7 @@ begin
     end;
     break;
   end;
-  r := newRoutine(loc, name, true, params, true, resultSpec, nil, false);
+  r := newRoutine(loc, name, resultSpec <> nil, params, true, resultSpec, nil, false);
   r^.methodKind := mtOperator;
   r^.isClassMethod := true;
   r^.hasOverloadDirective := overloadDir;
@@ -2301,11 +2328,14 @@ begin
       ok := false;
     end;
   end;
-  ok := ok and expect(tkColon, 'after the operator''s parameters');
-  if ok then
+  if ok and (not isManagementOperator(name) or (tok.kind = tkColon)) then
   begin
-    resultSpec := parseTypeIdentifier('operator result type');
-    ok := resultSpec <> nil;
+    ok := expect(tkColon, 'after the operator''s parameters');
+    if ok then
+    begin
+      resultSpec := parseTypeIdentifier('operator result type');
+      ok := resultSpec <> nil;
+    end;
   end;
   ok := ok and expect(tkSemi, 'after operator heading');
   if not ok then
@@ -2331,7 +2361,7 @@ begin
     skipUntil([tkSemi, tkKwBegin, tkKwProcedure, tkKwFunction]);
     tryConsume(tkSemi);
   end;
-  r := newRoutine(loc, name, true, params, true, resultSpec, body, false);
+  r := newRoutine(loc, name, resultSpec <> nil, params, true, resultSpec, body, false);
   r^.methodKind := mtOperator;
   r^.methodClassName := clsName;
   r^.isClassMethod := true;

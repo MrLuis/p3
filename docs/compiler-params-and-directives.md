@@ -81,7 +81,7 @@ in comma-separated lists like `{$R-,Q+,T+}`.
 
 - Effective switches (toggle behavior in `p3`):
   - `advancedrecords` — allow methods, visibility sections, properties, and
-    class operators inside records (`objfpc`)
+    class operators (`Finalize`, `AddRef` and `Copy` too) inside records (`objfpc`)
   - `typehelpers` — allow record and type helper declarations (`objfpc`)
   - `racechecks` — enable compile-time data-race checking on `spawn` blocks
     with `shared`/`isolated` qualifiers (`p3`-specific)

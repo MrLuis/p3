@@ -187,6 +187,46 @@ bool p3::containsInterface(Type *T) {
   return false;
 }
 
+static bool findManagementOp(Type *T,
+                          llvm::SmallPtrSetImpl<const Type *> &Seen) {
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return findManagementOp(A->getElementType(), Seen);
+  if (auto *O = llvm::dyn_cast<OpenArrayType>(T))
+    return findManagementOp(O->getElementType(), Seen);
+  if (auto *D = llvm::dyn_cast<DynArrayType>(T))
+    return findManagementOp(D->getElementType(), Seen);
+  if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    if (R->hasManagementOp())
+      return true;
+    if (!Seen.insert(R).second) // (a record with an array of itself)
+      return false;
+    for (FieldDecl *F : R->getAllFields())
+      if (F->getType() && findManagementOp(F->getType(), Seen))
+        return true;
+  }
+  return false;
+}
+
+bool p3::containsManagementOp(Type *T) {
+  llvm::SmallPtrSet<const Type *, 8> Seen;
+  return T && findManagementOp(T, Seen);
+}
+
+bool p3::containsCopyOp(Type *T) {
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return containsCopyOp(A->getElementType());
+  if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    if (R->getCopyOp())
+      return true;
+    if (R->getAddRefOp())
+      return false;
+    for (FieldDecl *F : R->getAllFields())
+      if (F->getType() && containsCopyOp(F->getType()))
+        return true;
+  }
+  return false;
+}
+
 bool Type::isClosureType() const {
   auto *R = llvm::dyn_cast<RoutineType>(this);
   return R && R->isReference();
@@ -205,6 +245,8 @@ bool p3::isManaged(Type *T) {
   if (auto *A = llvm::dyn_cast<ArrayType>(T))
     return isManaged(A->getElementType());
   if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    if (R->hasManagementOp())
+      return true;
     for (FieldDecl *F : R->getAllFields())
       if (F->getType() && isManaged(F->getType()))
         return true;

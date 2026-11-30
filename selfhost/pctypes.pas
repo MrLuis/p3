@@ -120,6 +120,16 @@ function isManaged(t: PType): boolean;
 { A procedure or function ... of object? }
 function isMethodPointer(t: PType): boolean;
 { Is t, or does it contain, a COM interface? }
+{ Has record t a management operator (Finalize, AddRef or Copy)? }
+function hasManagementOp(t: PType): boolean;
+{ True if t is, or holds (as a field, or an element of an array or
+  dynamic array), a record with a management operator. }
+function containsManagementOp(t: PType): boolean;
+{ True if assigning a value of type t calls a Copy operator: t is a
+  record with one, or has fields or array elements that do (not through a
+  record with AddRef and no Copy, which is copied as a whole, or through a
+  dynamic array, whose assignment copies no elements). }
+function containsCopyOp(t: PType): boolean;
 function containsInterface(t: PType): boolean;
 function findField(rec: PType; name: PName): PDecl;
 { Class members (objfpc): declared in class c itself; in c or its nearest
@@ -220,6 +230,9 @@ begin
   t^.allFields := all;
   t^.isPackedRecord := packed_;
   t^.isTupleRecord := false;
+  t^.recFinalizer := nil;
+  t^.recAddRef := nil;
+  t^.recCopyOp := nil;
   newRecordType := t;
 end;
 
@@ -875,6 +888,79 @@ begin
   isMethodPointer := (t^.kind = tyRoutine) and t^.routineOfObject;
 end;
 
+function hasManagementOp(t: PType): boolean;
+begin
+  hasManagementOp := (t^.recFinalizer <> nil) or (t^.recAddRef <> nil) or
+                     (t^.recCopyOp <> nil);
+end;
+
+function containsCopyOp(t: PType): boolean;
+var
+  i: longint;
+  f: PDecl;
+begin
+  containsCopyOp := false;
+  case t^.kind of
+    tyArray: containsCopyOp := containsCopyOp(t^.elementType);
+    tyRecord:
+      begin
+        if t^.recCopyOp <> nil then
+          exit(true);
+        if t^.recAddRef <> nil then
+          exit(false);
+        for i := 0 to t^.allFields.count - 1 do
+        begin
+          f := PDecl(listGet(t^.allFields, i));
+          if (f^.fieldType <> nil) and containsCopyOp(f^.fieldType) then
+            exit(true);
+        end;
+      end;
+  else
+    ;
+  end;
+end;
+
+function findManagementOp(t: PType; var seen: TPtrList): boolean;
+var
+  i: longint;
+  f: PDecl;
+begin
+  findManagementOp := false;
+  case t^.kind of
+    tyArray: findManagementOp := findManagementOp(t^.elementType, seen);
+    tyOpenArray: findManagementOp := findManagementOp(t^.openElement, seen);
+    tyDynArray: findManagementOp := findManagementOp(t^.dynElement, seen);
+    tyRecord:
+      begin
+        if hasManagementOp(t) then
+          exit(true);
+        for i := 0 to seen.count - 1 do
+          if listGet(seen, i) = pointer(t) then { a record with an array of itself }
+            exit(false);
+        listAdd(seen, t);
+        for i := 0 to t^.allFields.count - 1 do
+        begin
+          f := PDecl(listGet(t^.allFields, i));
+          if (f^.fieldType <> nil) and findManagementOp(f^.fieldType, seen) then
+            exit(true);
+        end;
+      end;
+  else
+    ;
+  end;
+end;
+
+function containsManagementOp(t: PType): boolean;
+var
+  seen: TPtrList;
+begin
+  if t = nil then
+    exit(false);
+  listInit(seen);
+  containsManagementOp := findManagementOp(t, seen);
+  listFree(seen);
+end;
+
 function containsInterface(t: PType): boolean;
 var
   i: longint;
@@ -913,6 +999,8 @@ begin
     tyArray: isManaged := isManaged(t^.elementType);
     tyRecord:
       begin
+        if hasManagementOp(t) then
+          exit(true);
         for i := 0 to t^.allFields.count - 1 do
         begin
           f := PDecl(listGet(t^.allFields, i));

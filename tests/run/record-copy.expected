@@ -1,0 +1,62 @@
+AddRef
+ a := b
+  counted addref 2
+  counted fin 1
+ a := a
+  counted addref 2
+  counted fin 2
+ a := Counted(3)
+  counted fin 2
+ by value
+  counted addref 3
+ in 3
+  counted fin 3
+ in a loop
+  counted fin 11
+  counted fin 12
+ end
+  counted fin 3
+  counted fin 2
+Copy
+ a := b
+  copied copy 2 over 1
+ a := a
+  copied copy 2 over 2
+ a := Copied(3)
+  copied copy 3 over 2
+  copied fin 3
+ arrays
+  copied copy 4 over 6
+  copied copy 5 over 7
+ copy alone
+  onlycopy 8 over 9
+ end
+  copied fin 3
+  copied fin 2
+  copied fin 4
+  copied fin 5
+  copied fin 4
+  copied fin 5
+Fields
+ n := m
+  counted addref 20
+  copied copy 21 over 31
+  counted fin 30
+ m 20 21 22
+ n := n
+  counted addref 20
+  copied copy 21 over 21
+  counted fin 20
+ end
+  counted fin 20
+  copied fin 21
+  plain fin 22
+  counted fin 20
+  copied fin 21
+  plain fin 22
+Exceptions
+ caught
+ caught
+ end
+  counted fin 40
+  thing destroyed

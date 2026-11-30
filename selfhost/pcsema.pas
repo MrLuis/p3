@@ -3857,6 +3857,7 @@ begin
   v^.varSpec := nil;
   v^.varKind := vkVariable;
   v^.isInlineVar := true;
+  v^.isCarrier := false;
   v^.varType := t;
   v^.owner := curRoutine;
   v^.isUsed := true;
@@ -3945,7 +3946,9 @@ begin
       f := PDecl(listGet(all, j));
       if (f^.fieldType <> nil) and isManaged(f^.fieldType) then
       begin
-        if f^.fieldType^.kind = tyAnsiString then
+        if containsManagementOp(f^.fieldType) then
+          ms('a variant part cannot contain records with management operators')
+        else if f^.fieldType^.kind = tyAnsiString then
           ms('a variant part cannot contain ansistrings')
         else if f^.fieldType^.kind = tyDynArray then
           ms('a variant part cannot contain dynamic arrays')
@@ -4382,7 +4385,9 @@ begin
         end;
         if isManaged(elem) then
         begin
-          if elem^.kind = tyAnsiString then
+          if containsManagementOp(elem) then
+            ms('the components of a file cannot be records with management operators')
+          else if elem^.kind = tyAnsiString then
             ms('the components of a file cannot be ansistrings')
           else if elem^.kind = tyDynArray then
             ms('the components of a file cannot be dynamic arrays')
@@ -6350,6 +6355,74 @@ procedure maRoutineHeading(r: PDecl); forward;
 
 { --- Advanced records (objfpc, $modeswitch advancedrecords) --- }
 
+{ A management operator of record rt, which has no result and one per
+  record: Finalize(var r: TR), AddRef(var r: TR), or Copy(constref src:
+  TR; var dst: TR) (src may be const). }
+procedure checkManagementOperator(r: PDecl; rt: PType; const sym: string);
+var
+  n, wanted: longint;
+  ok, isCopy: boolean;
+  p: PDecl;
+  prev: PDecl;
+begin
+  isCopy := sym = 'copy';
+  n := r^.params.count;
+  if isCopy then
+    wanted := 2
+  else
+    wanted := 1;
+  ok := not r^.isFunction and (n = wanted);
+  if ok then
+  begin
+    p := PDecl(listGet(r^.params, n - 1));
+    ok := (p^.varKind = vkVarParam) and not p^.isOut and (p^.varType = rt);
+  end;
+  if ok and isCopy then
+  begin
+    p := PDecl(listGet(r^.params, 0));
+    ok := (p^.varKind = vkConstParam) and (p^.varType = rt);
+  end;
+  if not ok then
+  begin
+    ms('''');
+    maN(r^.ident.spelling);
+    if isCopy then
+      ma(''' takes a ''constref'' and a ''var'' parameter of type ')
+    else
+      ma(''' takes one ''var'' parameter of type ');
+    maT(rt);
+    ma(' and has no result');
+    errR(r^.ident.loc, identRange(r^.ident));
+    exit;
+  end;
+  if isCopy then
+    prev := rt^.recCopyOp
+  else if sym = 'addref' then
+    prev := rt^.recAddRef
+  else
+    prev := rt^.recFinalizer;
+  if prev <> nil then
+  begin
+    if isCopy then
+      ms('a record has only one ''class operator Copy''')
+    else if sym = 'addref' then
+      ms('a record has only one ''class operator AddRef''')
+    else
+      ms('a record has only one ''class operator Finalize''');
+    errR(r^.ident.loc, identRange(r^.ident));
+    ms('previous definition is here');
+    note(prev^.ident.loc);
+    exit;
+  end;
+  if isCopy then
+    rt^.recCopyOp := r
+  else if sym = 'addref' then
+    rt^.recAddRef := r
+  else
+    rt^.recFinalizer := r;
+  r^.isUsed := true; { called by the code that copies and ends values }
+end;
+
 { A class operator's parameters: two (binary), one (unary - + not, and the
   conversions := and Explicit); no var parameters; the record among the
   parameter or result types. }
@@ -6362,6 +6435,11 @@ var
 begin
   sym := copy(nameStr(r^.ident.name), 9, 255);
   n := r^.params.count;
+  if (sym = 'finalize') or (sym = 'addref') or (sym = 'copy') then
+  begin
+    checkManagementOperator(r, rt, sym);
+    exit;
+  end;
   unary := (sym = 'not') or (sym = ':=') or (sym = 'explicit');
   either := (sym = '-') or (sym = '+');
   if (unary and (n <> 1)) or (not unary and either and (n <> 1) and (n <> 2)) or
@@ -6375,6 +6453,19 @@ begin
       ma(''' takes one or two parameters')
     else
       ma(''' takes two parameters');
+    errR(r^.ident.loc, identRange(r^.ident));
+    exit;
+  end;
+  { as in Free Pascal: it would never be called, as no conversion is
+    needed }
+  if (sym = ':=') and (r^.resultType = rt) and
+     (PDecl(listGet(r^.params, 0))^.varType = rt) then
+  begin
+    ms('''');
+    maN(r^.ident.spelling);
+    ma(''' converts from another type: assigning a value of ');
+    maT(rt);
+    ma(' calls no conversion (see ''class operator Copy'')');
     errR(r^.ident.loc, identRange(r^.ident));
     exit;
   end;
@@ -12368,6 +12459,10 @@ begin
   noteTaskUse(d, w, id);
   if (curRoutine = nil) or not curRoutine^.isLambda or (d = nil) then
     exit;
+  { (any program-block variable a lambda uses: its type may not be known
+    yet) }
+  if (w = nil) and (d^.kind = dkVar) and (d^.owner = nil) and d^.isInlineVar then
+    d^.outlivesBlock := true;
   owner := nil;
   v := nil;
   nested := nil;

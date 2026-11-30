@@ -267,9 +267,30 @@ class RecordType final : public Type {
   /// type of values, holding the fields, methods, operators and properties
   /// (see ClassType::getRecord). Null for a plain record.
   ClassType *Members = nullptr;
+  /// Its `class operator Finalize(var R: T)`, if declared: run on a value
+  /// whose lifetime ends, before its fields are finalized (makes the
+  /// record managed). Not run on a value an assignment overwrites (as in
+  /// Free Pascal, only the fields are released).
+  RoutineDecl *Finalizer = nullptr;
+  /// `class operator AddRef(var R: T)`: run on each copy the compiler
+  /// makes of a value, after its fields are copied. Without a Copy
+  /// operator, assignments make such copies too, and then the value
+  /// overwritten is finalized (Free Pascal calls neither there).
+  RoutineDecl *AddRefOp = nullptr;
+  /// `class operator Copy(constref Src: T; var Dst: T)`: does an
+  /// assignment, all of it.
+  RoutineDecl *CopyOp = nullptr;
   bool Tuple = false; ///< a tuple type: (integer, string)
 
 public:
+  RoutineDecl *getFinalizer() const { return Finalizer; }
+  void setFinalizer(RoutineDecl *R) { Finalizer = R; }
+  RoutineDecl *getAddRefOp() const { return AddRefOp; }
+  void setAddRefOp(RoutineDecl *R) { AddRefOp = R; }
+  RoutineDecl *getCopyOp() const { return CopyOp; }
+  void setCopyOp(RoutineDecl *R) { CopyOp = R; }
+  /// Has it a management operator (Finalize, AddRef or Copy)?
+  bool hasManagementOp() const { return Finalizer || AddRefOp || CopyOp; }
   bool isTuple() const { return Tuple; }
   void setTuple() { Tuple = true; }
   RecordType(FieldList *Fields, llvm::ArrayRef<FieldDecl *> AllFields,
@@ -660,6 +681,17 @@ bool containsRoutineType(Type *T);
 /// reference-counted value:
 /// managed by the compiled code when assigned, copied and finalized).
 bool isManaged(Type *T);
+
+/// True if T is, or holds (as a field, or an element of an array or
+/// dynamic array), a record with a management operator (`class operator
+/// Finalize`, `AddRef` or `Copy`).
+bool containsManagementOp(Type *T);
+
+/// True if assigning a value of type T calls a Copy operator: T is a
+/// record with one, or has fields or array elements that do. (Not through
+/// a record with AddRef and no Copy, which is copied as a whole, or
+/// through a dynamic array, whose assignment copies no elements.)
+bool containsCopyOp(Type *T);
 
 /// True if T is, or contains, a COM interface.
 bool containsInterface(Type *T);

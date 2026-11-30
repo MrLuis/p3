@@ -4178,6 +4178,7 @@ begin
     errR(e^.coOpLoc, nodeRange(e));
     exit(errorType);
   end;
+  res^.isCarrier := true;
   if not byNil then { the last ?. of the chain tells whether it got there }
   begin
     while nav^.navAccess^.kind = nkSafeNav do
@@ -4281,6 +4282,7 @@ begin
     errR(e^.b, nodeRange(e));
     exit;
   end;
+  tmp^.isCarrier := true;
   thenS := assign(e^.ceThen, a);
   elseS := assign(e^.ceElse, b);
   low := newNode(nkIf, e^.b, e^.e);
@@ -4599,6 +4601,17 @@ begin
   inferVarType := t;
 end;
 
+{ v, declared by a statement: if its type has management operators, its
+  lifetime ends with its block. }
+procedure scopeManaged(v: PDecl);
+begin
+  if (v^.varType <> nil) and containsManagementOp(v^.varType) then
+  begin
+    v^.isBlockScoped := true;
+    markHasTry; { finalized in a finally part }
+  end;
+end;
+
 { var x: T;  var x: T := e;  var x := e;  -- among the statements of a
   sequence, to whose end the variables are visible. }
 procedure visitVarDecl(s: PNode);
@@ -4664,6 +4677,7 @@ begin
     end;
     v^.owner := curRoutine;
     checkOwnedDecl(v);
+    scopeManaged(v);
     declare(v);
     if inlineVars <> nil then
       listAdd(inlineVars^, v);
@@ -4764,6 +4778,7 @@ begin
         t := PDecl(listGet(vt^.allFields, i))^.fieldType;
       v^.varType := t;
       v^.owner := curRoutine;
+      scopeManaged(v);
       declare(v);
       if inlineVars <> nil then
         listAdd(inlineVars^, v);
@@ -5818,7 +5833,12 @@ begin
     nkWhile: visitWhile(s);
     nkRepeat: visitRepeat(s);
     nkFor: visitFor(s);
-    nkForIn: visitForIn(s);
+    nkForIn:
+      begin
+        visitForIn(s);
+        if s^.inInline <> nil then
+          scopeManaged(s^.inInline);
+      end;
     nkCase: visitCase(s);
     nkWith: visitWith(s);
     nkTry: visitTry(s);

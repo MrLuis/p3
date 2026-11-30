@@ -83,9 +83,16 @@ bool CodeGenModule::stmtHasTry(Stmt *S){
     return false;
   if (llvm::isa<TryStmt>(S) || llvm::isa<ScopeStmt>(S))
     return true;
+  // (owned variables, and those finalized with their block)
   if (auto *V = llvm::dyn_cast<VarDeclStmt>(S)) {
     for (VarDecl *VD : V->getVars())
-      if (VD->isOwned())
+      if (VD->isOwned() || VD->hasBlockLifetime())
+        return true;
+    return false;
+  }
+  if (auto *D = llvm::dyn_cast<DestructureStmt>(S)) {
+    for (VarDecl *VD : D->getVars())
+      if (VD->hasBlockLifetime())
         return true;
     return false;
   }
@@ -108,7 +115,8 @@ bool CodeGenModule::stmtHasTry(Stmt *S){
   if (auto *F = llvm::dyn_cast<ForStmt>(S))
     return stmtHasTry(F->getBody());
   if (auto *FI = llvm::dyn_cast<ForInStmt>(S))
-    return stmtHasTry(FI->getBody());
+    return (FI->getInlineVar() && FI->getInlineVar()->hasBlockLifetime()) ||
+           stmtHasTry(FI->getBody());
   if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
     for (CaseArm *A : C->getArms())
       if (stmtHasTry(A->getBody()))
@@ -269,6 +277,8 @@ bool CodeGenModule::dynMayRaise(Type *T){
   if (auto *OA = llvm::dyn_cast<OpenArrayType>(T))
     return dynMayRaise(OA->getElementType());
   if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    if (R->hasManagementOp()) // (user code)
+      return true;
     for (FieldDecl *F : R->getAllFields())
       if (F && dynMayRaise(F->getType()))
         return true;
@@ -434,6 +444,62 @@ void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
 }
 
 
+llvm::Function *CodeGenModule::emitGlobalsFini(llvm::ArrayRef<Decl *> Decls,
+                                               llvm::ArrayRef<Decl *> More,
+                                               const llvm::Twine &Name){
+  llvm::SmallVector<VarDecl *, 4> Vars;
+  auto Add = [&](Decl *D) {
+    auto *V = llvm::dyn_cast<VarDecl>(D);
+    if (V && !V->isTypedConst() && !V->getAbsolute() && !V->isExternal() &&
+        !V->isCarrier() && !V->hasBlockLifetime() && Globals.count(V) &&
+        !ImportedDecls.count(V) &&
+        containsManagementOp(V->getType()))
+      Vars.push_back(V);
+  };
+  auto Visit = [&](llvm::ArrayRef<Decl *> Ds) {
+    for (Decl *D : withNested(Ds)) {
+      ClassType *C = definedClass(D);
+      if (!C)
+        C = advancedRecord(D);
+      if (!C)
+        Add(D);
+      else if (!ImportedDecls.count(D))
+        for (Decl *M : C->getMembers())
+          Add(M); // class variables
+    }
+  };
+  Visit(Decls);
+  Visit(More);
+  if (Vars.empty())
+    return nullptr;
+  // (run by __pas_at_exit, which passes a static link)
+  auto *F = llvm::Function::Create(
+      llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false),
+      llvm::Function::InternalLinkage, Name, M);
+  F->getArg(0)->setName("link");
+  CurFn = F;
+  AddrAligns.clear();
+  CurRoutine = nullptr;
+  CurFrame = nullptr;
+  CurPin = nullptr;
+  PinTemps = true;
+  CurSP = nullptr;
+  B.SetCurrentDebugLocation(llvm::DebugLoc());
+  B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", F));
+  for (VarDecl *V : Vars)
+    finalizeValue(varAddress(V), V->getType());
+  B.CreateRetVoid();
+  return F;
+}
+
+
+void CodeGenModule::registerGlobalsFini(llvm::Function *F){
+  if (F)
+    B.CreateCall(classRuntime("__pas_at_exit", B.getVoidTy(), {B.getPtrTy()}),
+                 {F});
+}
+
+
 void CodeGenModule::emitCleanups(){
   for (auto &[C, F] : CleanupsToEmit)
     emitCleanup(C, F);
@@ -534,9 +600,14 @@ llvm::Value *CodeGenModule::emitRecordMethodCall(RoutineDecl *R, llvm::Value *Ob
 llvm::Value *CodeGenModule::emitRecordConstruction(RecordType *RT, RoutineDecl *Ctor,
                                     llvm::ArrayRef<Expr *> Args){
   llvm::Type *Ty = memType(RT);
-  llvm::Value *Tmp = createTemp(Ty, "rec");
+  // (with Finalize operators: a temporary like a function's result)
+  bool Finalizes = containsManagementOp(RT);
+  llvm::Value *Tmp =
+      Finalizes ? newRecordTemp(Ty, RT) : createTemp(Ty, "rec");
   B.CreateMemSet(Tmp, B.getInt8(0), DL.getTypeAllocSize(Ty),
                  DL.getABITypeAlign(Ty));
+  if (Finalizes) // (also if the constructor raises)
+    setTempLive(Tmp);
   emitCallTo(Functions[Ctor], llvm::ConstantPointerNull::get(B.getPtrTy()),
              Ctor->getParams(), Args, Tmp);
   return Tmp;

@@ -1809,6 +1809,9 @@ private:
   bool Owned = false;           ///< objfpc `x: TFoo owned`
   RaceQualifier Race = RaceQualifier::None; ///< objfpc `x: shared T`
   bool Inline = false;          ///< objfpc: declared by a `var` statement
+  bool Carrier = false;         ///< see isCarrier
+  bool BlockScoped = false;     ///< see setBlockScoped
+  bool OutlivesBlock = false;   ///< see setOutlivesBlock
   bool ReadOnly = false;      ///< see isReadOnly
   Expr *Absolute = nullptr;     ///< Turbo/FPC `x: T absolute y`: y
   Expr *Default = nullptr;      ///< objfpc: the parameter's default value
@@ -1869,6 +1872,22 @@ public:
   /// declarations, after the others.
   bool isInline() const { return Inline; }
   void setInline() { Inline = true; }
+  /// A hidden variable that only carries the value of `if then else` or
+  /// `??` to where it is used. A value with Finalize operators moves out
+  /// of it, so its lifetime does not end with the routine's variables.
+  bool isCarrier() const { return Carrier; }
+  void setCarrier() { Carrier = true; }
+  /// Declared by a statement with a type that has management operators:
+  /// its lifetime ends with its block (a `for` variable's with the loop)
+  /// rather than with the routine; see hasBlockLifetime.
+  void setBlockScoped() { BlockScoped = true; }
+  bool isBlockScoped() const { return BlockScoped; }
+  /// A program's block variable that a lambda uses, which may run after
+  /// the block: it keeps the program's lifetime.
+  void setOutlivesBlock() { OutlivesBlock = true; }
+  /// Does its lifetime end with its block? Not if a closure may use it
+  /// later (it is in a frame on the heap, or see setOutlivesBlock).
+  bool hasBlockLifetime() const;
   /// `const x := e` among the statements (objfpc): set once, where it is
   /// declared, and not changed afterwards (Sema).
   bool isReadOnly() const { return ReadOnly; }

@@ -476,9 +476,14 @@ begin
   case s^.kind of
     nkTry, nkScope:
       exit(true);
-    nkVarDecl:
+    nkVarDecl: { (owned variables, and those finalized with their block) }
       for i := 0 to s^.vdVars.count - 1 do
-        if PDecl(listGet(s^.vdVars, i))^.isOwned then
+        if PDecl(listGet(s^.vdVars, i))^.isOwned or
+           hasBlockLifetime(PDecl(listGet(s^.vdVars, i))) then
+          exit(true);
+    nkDestructure:
+      for i := 0 to s^.dsVars.count - 1 do
+        if hasBlockLifetime(PDecl(listGet(s^.dsVars, i))) then
           exit(true);
     nkCompound, nkRepeat:
       for i := 0 to s^.stmts.count - 1 do
@@ -491,7 +496,8 @@ begin
     nkFor:
       exit(stmtHasTry(s^.forBody));
     nkForIn:
-      exit(stmtHasTry(s^.inBody));
+      exit(((s^.inInline <> nil) and hasBlockLifetime(s^.inInline)) or
+           stmtHasTry(s^.inBody));
     nkCase:
       begin
         for i := 0 to s^.arms.count - 1 do
@@ -999,6 +1005,7 @@ function nonNegModLoop(s: PNode; v: PDecl; initHi: int64;
 
 procedure visitAssignInner(s: PNode);
 var
+  fresh: boolean;
   more: PNode;
   target, value: PNode;
   tt: PType;
@@ -1163,9 +1170,10 @@ begin
   begin
     if emitResultInPlace(target, value, tt) then
       exit;
+    fresh := s = initializingAssign;
     dst := emitAddress(target);
     src := emitAddress(value);
-    copyValue(dst, src, tt);
+    copyValueEx(dst, src, tt, fresh);
     exit;
   end;
   if tt^.kind = tyRoutine then
@@ -3133,7 +3141,7 @@ end;
     next = i + 1; goto loop
   An enumerator: e := Coll.GetEnumerator; while e.MoveNext do begin
   variable := e.Current; Body end, a class's e freed in a finally part. }
-procedure visitForIn(s: PNode);
+procedure emitForIn(s: PNode);
 var
   c: PNode;
   elem: PType;
@@ -3283,6 +3291,34 @@ begin
   else
     ; { (errors were reported) }
   end;
+end;
+
+{ Ends the lifetime of v, a variable with block lifetime, leaving it
+  empty. }
+procedure endLifetime(v: PDecl);
+var
+  addr: TV;
+begin
+  addr := varAddress(v);
+  finalizeValue(addr, v^.varType);
+  emitZeroInit(addr, v^.varType);
+end;
+
+{ for var x in: x's lifetime ends with the loop. }
+procedure visitForIn(s: PNode);
+var
+  t: TTryFinally;
+begin
+  if (s^.inInline = nil) or not hasBlockLifetime(s^.inInline) then
+  begin
+    emitForIn(s);
+    exit;
+  end;
+  tryFinallyBegin(t);
+  emitForIn(s);
+  tryFinallyMiddle(t);
+  endLifetime(s^.inInline);
+  tryFinallyEnd(t);
 end;
 
 procedure visitCase(s: PNode);
@@ -3535,7 +3571,7 @@ var
   i, j: longint;
   d: PNode;
   v: PDecl;
-  owned: TPtrList;
+  owned, scoped: TPtrList;
   t: TTryFinally;
   tail: boolean;
 begin
@@ -3547,6 +3583,33 @@ begin
     atRoutineTail := tail and (i + 1 = l.count);
     visitStmt(d);
     atRoutineTail := false;
+    if (d^.kind <> nkVarDecl) and (d^.kind <> nkDestructure) then
+      continue;
+    listInit(scoped);
+    if d^.kind = nkVarDecl then
+    begin
+      for j := 0 to d^.vdVars.count - 1 do
+        if hasBlockLifetime(PDecl(listGet(d^.vdVars, j))) then
+          listAdd(scoped, listGet(d^.vdVars, j));
+    end
+    else
+    begin
+      for j := 0 to d^.dsVars.count - 1 do
+        if hasBlockLifetime(PDecl(listGet(d^.dsVars, j))) then
+          listAdd(scoped, listGet(d^.dsVars, j));
+    end;
+    if scoped.count > 0 then
+    begin
+      tryFinallyBegin(t);
+      emitSequenceFrom(l, i + 1);
+      tryFinallyMiddle(t);
+      for j := scoped.count - 1 downto 0 do
+        endLifetime(PDecl(listGet(scoped, j)));
+      tryFinallyEnd(t);
+      listFree(scoped);
+      exit;
+    end;
+    listFree(scoped);
     if d^.kind <> nkVarDecl then
       continue;
     listInit(owned);
@@ -3581,6 +3644,7 @@ end;
 procedure visitDestructureStmt(s: PNode);
 var
   i: longint;
+  saved: PNode;
   ignored: TV;
 begin
   if s^.dsInit <> nil then
@@ -3588,7 +3652,13 @@ begin
   else if s^.dsAssigns.count > 0 then
     ignored := emitAddress(s^.dsValue);
   for i := 0 to s^.dsAssigns.count - 1 do
+  begin
+    saved := initializingAssign;
+    if (i < s^.dsVars.count) and hasBlockLifetime(PDecl(listGet(s^.dsVars, i))) then
+      initializingAssign := PNode(listGet(s^.dsAssigns, i));
     visitStmt(PNode(listGet(s^.dsAssigns, i)));
+    initializingAssign := saved;
+  end;
 end;
 
 { var x: T [:= e]: x is set each time the statement runs, to e or to zero
@@ -3599,9 +3669,35 @@ var
   v: PDecl;
   t: PType;
   addr, ignored: TV;
+  saved: PNode;
 begin
   if s^.vdAssign <> nil then
   begin
+    { a variable with block lifetime is empty here }
+    if hasBlockLifetime(PDecl(listGet(s^.vdVars, 0))) then
+    begin
+      saved := initializingAssign;
+      initializingAssign := s^.vdAssign;
+      visitStmt(s^.vdAssign);
+      initializingAssign := saved;
+      exit;
+    end;
+    { in a loop, each iteration has a new variable: the previous one's
+      lifetime ends (an assignment alone would not finalize it) }
+    { (a record with AddRef or Copy: its assignment sees to the value
+      overwritten) }
+    if loopBlocks.count > 0 then
+      for i := 0 to s^.vdVars.count - 1 do
+      begin
+        v := PDecl(listGet(s^.vdVars, i));
+        if containsManagementOp(v^.varType) and
+           not ((v^.varType^.kind = tyRecord) and
+                ((v^.varType^.recAddRef <> nil) or (v^.varType^.recCopyOp <> nil))) then
+        begin
+          finalizeValue(varAddress(v), v^.varType);
+          emitZeroInit(varAddress(v), v^.varType);
+        end;
+      end;
     visitStmt(s^.vdAssign);
     exit;
   end;
@@ -3618,7 +3714,7 @@ begin
     end;
     if containsFile(t) then
       continue; { (opened when its routine starts) }
-    if isManaged(t) then
+    if isManaged(t) and not hasBlockLifetime(v) then
       finalizeValue(addr, t);
     emitZeroInit(addr, t);
   end;
@@ -8044,6 +8140,87 @@ begin
   irRetVoid;
 end;
 
+{ The function that ends the lifetime of the variables of decls and more
+  (a program's or unit's, class variables too) holding records with a
+  Finalize operator, in declaration order; nil if there are none. Run at
+  exit (see registerGlobalsFini). }
+function emitGlobalsFini(const decls, more: TPtrList; const name: string): PIRFunc;
+var
+  vars, all, params: TPtrList;
+  i, j, k: longint;
+  d, v: PDecl;
+  c: PType;
+  f: PIRFunc;
+
+  procedure add(x: PDecl);
+  begin
+    if (x^.kind = dkVar) and ((x^.init = nil) or x^.isInitVar) and
+       (x^.absTarget = nil) and not x^.varExternal and not x^.isCarrier and
+       not hasBlockLifetime(x) and
+       (x^.cgValue <> nil) and not x^.cgImported and
+       containsManagementOp(x^.varType) then
+      listAdd(vars, x);
+  end;
+
+begin
+  listInit(vars);
+  for k := 0 to 1 do
+  begin
+    if k = 0 then
+      all := withNested(decls)
+    else
+      all := withNested(more);
+    for i := 0 to all.count - 1 do
+    begin
+      d := PDecl(listGet(all, i));
+      c := definedClass(d);
+      if c = nil then
+        c := advancedRecord(d);
+      if c = nil then
+        add(d)
+      else if not d^.cgImported then
+        for j := 0 to c^.classMembers.count - 1 do
+          add(PDecl(listGet(c^.classMembers, j))); { class variables }
+    end;
+  end;
+  if vars.count = 0 then
+  begin
+    listFree(vars);
+    exit(nil);
+  end;
+  { run by __pas_at_exit, which passes a static link }
+  listInit(params);
+  listAdd(params, irPtrT);
+  f := irCreateFunction(name, 'internal', irVoidT, params);
+  listFree(params);
+  irSetArgName(f, 0, 'link');
+  curFn := f;
+  resetAddrAligns;
+  curRoutine := nil;
+  curFrame := irNull;
+  pinTemps := true;
+  curSP := nil;
+  irBeginBody(f);
+  irSetDebugLoc(nil);
+  irSetInsertPoint(irNewBlock('entry'));
+  for i := 0 to vars.count - 1 do
+  begin
+    v := PDecl(listGet(vars, i));
+    finalizeValue(varAddress(v), v^.varType);
+  end;
+  irRetVoid;
+  listFree(vars);
+  emitGlobalsFini := f;
+end;
+
+procedure registerGlobalsFini(f: PIRFunc);
+var
+  ignored: TV;
+begin
+  if f <> nil then
+    ignored := call1(classRuntime('__pas_at_exit', 'void', 'ptr'), irFuncRef(f), '');
+end;
+
 { The element functions of the array types used: last of all, as any
   code, the main program's too, can be the first to use a type. }
 procedure emitDynOps;
@@ -8102,7 +8279,9 @@ begin
   begin
     v := PDecl(listGet(r^.body^.decls, i));
     if (v^.kind = dkVar) and ((v^.init = nil) or v^.isInitVar) and
-       (v^.absTarget = nil) and isManaged(v^.varType) then
+       (v^.absTarget = nil) and isManaged(v^.varType) and
+       not hasBlockLifetime(v) and
+       not (v^.isCarrier and containsManagementOp(v^.varType)) then
       listAdd(vars, v);
   end;
 end;
@@ -9516,7 +9695,9 @@ begin
   begin
     v := PDecl(listGet(r^.body^.decls, i));
     if (v^.kind = dkVar) and ((v^.init = nil) or v^.isInitVar) and
-       (v^.absTarget = nil) and not v^.cgSliceLocal and isManaged(v^.varType) then
+       (v^.absTarget = nil) and not v^.cgSliceLocal and isManaged(v^.varType) and
+       not hasBlockLifetime(v) and { with its block: see emitSequenceFrom }
+       not (v^.isCarrier and containsManagementOp(v^.varType)) then
     begin
       listAdd(managedAddrs, irBox(varAddress(v)));
       listAdd(managedTypes, v^.varType);
@@ -9585,12 +9766,17 @@ begin
     if ((managedAddrs.count > 0) or managedResult or (routineTemps.count > 0) or
         (frameFini <> nil)) and irMayRaise then
     begin
-      if not pinTemps then { what the landing releases }
+      { what the landing releases. The temporaries here too, even if
+        pinned where they are made: it must be before every setjmp of the
+        body, or LLVM may take what a try stores in one for lost when it
+        catches an exception, and not release it }
+      if not pinTemps and (frameT <> nil) then
+        pinInMemory(curFrame);
+      for i := 0 to routineTemps.count - 1 do
       begin
-        if frameT <> nil then
-          pinInMemory(curFrame);
-        for i := 0 to routineTemps.count - 1 do
-          pinInMemory(PTVBox(listGet(routineTemps, i))^);
+        pinInMemory(PTVBox(listGet(routineTemps, i))^);
+        if PTVBox(listGet(routineTemps, i))^.live <> nil then
+          pinInMemory(PTVBox(PTVBox(listGet(routineTemps, i))^.live)^);
       end;
       raised := irNewBlock('managed.raise');
       excFrame := emitProtectIn(raised, bodyB, '');
@@ -9788,8 +9974,22 @@ var
   noParams, noDecls: TPtrList;
   initFn: PIRFunc;
   needsPin: boolean;
+  unitFinis: TPtrList;
+  programFini: PIRFunc;
 begin
   blk := prog^.progBlock;
+  { the global variables with Finalize operators, a function for each
+    unit's and one for the program's }
+  listInit(unitFinis);
+  if not separate then
+    for i := 0 to units.count - 1 do
+    begin
+      u := PDecl(listGet(units, i));
+      listAdd(unitFinis, emitGlobalsFini(u^.iface^.decls, u^.impl^.decls,
+                                         'pas.globals.fini.' + nm(u^.ident.name)));
+    end;
+  listInit(noDecls);
+  programFini := emitGlobalsFini(blk^.decls, noDecls, 'pas.globals.fini');
   curFn := mainFn;
   resetAddrAligns;
   curRoutine := nil;
@@ -9848,6 +10048,7 @@ begin
     for i := 0 to units.count - 1 do
     begin
       u := PDecl(listGet(units, i));
+      registerGlobalsFini(PIRFunc(listGet(unitFinis, i)));
       emitClassInits(u^.iface^.decls, u^.impl^.decls);
       if u^.impl^.body <> nil then
         visitStmt(u^.impl^.body);
@@ -9856,7 +10057,8 @@ begin
   initFileVars(blk^.decls, true);
   if hasMainJmpBuf then
     emitSetJmpDispatch(blk, mainJmpBuf);
-  listInit(noDecls);
+  { registered last, so run first: after the program's class destructors }
+  registerGlobalsFini(programFini);
   emitClassInits(blk^.decls, noDecls);
   exitBlock := irNewBlock('exit');
   visitStmt(blk^.body);
@@ -9976,7 +10178,7 @@ var
   i: longint;
   d: PDecl;
   noParams: TPtrList;
-  initFn: PIRFunc;
+  initFn, globalsFini: PIRFunc;
   entry: PIRBlock;
 begin
   separate := true;
@@ -10007,6 +10209,8 @@ begin
   emitSliceSpecs;
   emitAsyncs;
   emitCleanups;
+  globalsFini := emitGlobalsFini(u^.iface^.decls, u^.impl^.decls,
+                                 'pas.globals.fini.' + nm(u^.ident.name));
 
   { the initialization part: files, then the statements }
   curFn := initFn;
@@ -10025,6 +10229,7 @@ begin
   setDebugLoc(u^.loc);
   initFileVars(u^.iface^.decls, false);
   initFileVars(u^.impl^.decls, false);
+  registerGlobalsFini(globalsFini);
   emitClassInits(u^.iface^.decls, u^.impl^.decls);
   exitBlock := irNewBlock('exit');
   if u^.impl^.body <> nil then

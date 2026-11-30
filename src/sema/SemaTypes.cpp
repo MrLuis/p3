@@ -1178,7 +1178,10 @@ Type *Checker::buildType(TypeSpec *TS){
     }
     if (isManaged(Elem)) {
       Diags.error(FS->getElement()->getBeginLoc(),
-                  Elem->isAnsiString() ? "the components of a file cannot be ansistrings"
+                  containsManagementOp(Elem)
+                      ? "the components of a file cannot be records with "
+                        "management operators"
+                  : Elem->isAnsiString() ? "the components of a file cannot be ansistrings"
                   : Elem->isDynArray()
                       ? "the components of a file cannot be dynamic arrays"
                       : "the components of a file cannot be COM interfaces",
@@ -1439,7 +1442,10 @@ bool Checker::resolveFieldList(FieldList *FL, llvm::SmallVectorImpl<FieldDecl *>
     for (size_t I = First; I < All.size(); ++I)
       if (All[I]->getType() && isManaged(All[I]->getType())) {
         Diags.error(All[I]->getLocation(),
-                    All[I]->getType()->isAnsiString()
+                    containsManagementOp(All[I]->getType())
+                        ? "a variant part cannot contain records with "
+                          "management operators"
+                    : All[I]->getType()->isAnsiString()
                         ? "a variant part cannot contain ansistrings"
                     : All[I]->getType()->isDynArray()
                         ? "a variant part cannot contain dynamic arrays"

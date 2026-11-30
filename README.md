@@ -198,6 +198,121 @@ WriteLn(Add5(10));  // 15
 var LabelText := if Count = 1 then 'one item' else `${Count} items`;
 ```
 
+### Management operators: `Finalize`, `AddRef`, `Copy`
+
+A record can say what happens when one of its values dies (objfpc,
+`{$modeswitch advancedrecords}`, spelled as in Delphi and Free Pascal):
+
+```pascal
+type
+  TFile = record
+    Handle: longint;
+    class operator Finalize(var F: TFile);
+  end;
+
+class operator TFile.Finalize(var F: TFile);
+begin
+  if F.Handle <> 0 then
+    writeln('closing ', F.Handle);
+end;
+
+function Open(H: longint): TFile;
+begin
+  Result.Handle := H;
+end;
+
+procedure Work;
+begin
+  var F := Open(3);
+  writeln('working');
+end;               { closing 3, also when an exception leaves Work }
+```
+
+It runs, before the record's fields are released, for local variables, value
+parameters, global variables of a `var` section (when the program ends, also
+by `Halt`), class fields, `dispose`, dynamic-array elements that are
+dropped, `out` arguments before the call, and function results that nothing
+takes.
+
+A `var` (or `const`) declared among the statements **ends with its block**,
+and a `for var x in`'s `x` with its loop, however it is left: at its `end`,
+by `continue`, `break` or `exit`, or by an exception. So this finalizes each
+file before the next is opened, and none if the loop does not run:
+
+```pascal
+for I := 1 to ParamCount do
+begin
+  var F := Open(I);
+  writeln(ParamStr(I));
+end;               { F is finalized here, on each pass }
+```
+
+The same holds for an array or record holding such records. It includes the
+variables of the main program's blocks, which, like a routine's locals, are
+not finalized when `Halt` ends the program. A variable that a closure may
+use after the block lives as long as before: to the end of the closure's
+use for a routine's, to the end of the program for the main block's.
+
+- A record starts zeroed and there is no `Initialize` operator, so
+  `Finalize` must accept a zeroed value.
+- A function result, or a constructed record, **moves** into the variable
+  it is assigned to: it is finalized once.
+- With only `Finalize`, assigning over a value does **not** finalize it, as
+  in Free Pascal, and every other copy (`B := A`, a value parameter) is
+  finalized too. Such a record should not be copied: pass it as `const` or
+  `var`, or give it the operators below.
+- Records with management operators cannot be in a variant part or in a
+  file.
+
+#### Copies: `AddRef` and `Copy`
+
+```pascal
+class operator AddRef(var R: T);                  { R is a new copy }
+class operator Copy(constref Src: T; var Dst: T); { does Dst := Src }
+```
+
+`AddRef` runs on each copy the compiler makes of a value (an assignment, a
+value parameter, a duplicated dynamic array, an `await` result, ...), after
+the copy's bytes and managed fields are in place. With `AddRef` and
+`Finalize` a record is reference counted: each value created or `AddRef`ed is
+finalized once. So an assignment also finalizes the value it overwrites,
+after counting the new one (`A := A` is safe). **This differs from Free
+Pascal**, which calls neither on an assignment.
+
+```pascal
+type
+  TShared = record
+    Slot: integer;                { 0: none }
+    class operator AddRef(var R: TShared);
+    class operator Finalize(var R: TShared);
+  end;
+
+var Users: array[1..9] of integer;
+
+class operator TShared.AddRef(var R: TShared);
+begin
+  if R.Slot <> 0 then inc(Users[R.Slot]);
+end;
+
+class operator TShared.Finalize(var R: TShared);
+begin
+  if R.Slot = 0 then exit;
+  dec(Users[R.Slot]);
+  if Users[R.Slot] = 0 then writeln('released ', R.Slot);
+end;
+```
+
+A record with `Copy` is assigned by calling it, and nothing else, as in Free
+Pascal: `Copy` must copy every field (managed ones too), let go of what `Dst`
+held, and allow `Src` and `Dst` to be the same variable. A function result
+assigned to such a record is copied, then finalized. The other copies do not
+call `Copy`, so a record that counts references needs `AddRef` as well.
+
+A record, tuple or static array holding these is copied field by field and
+element by element, each by its own rule. A record that has `AddRef` and no
+`Copy` of its own is copied as a whole: the `Copy` of a record inside it is
+not called. Assigning a dynamic array copies no elements.
+
 ### Generics
 
 Types, routines, methods, type helpers, inheritance, and inference through

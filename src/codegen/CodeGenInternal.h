@@ -249,6 +249,11 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::SmallVector<std::pair<llvm::Value *, uint64_t>, 8> StringTemps;
   llvm::SmallVector<llvm::Value *, 4> RoutineTemps;
   llvm::DenseMap<llvm::Value *, Type *> RecordTemps; ///< record temporaries' types
+  /// For a temporary holding records with a Finalize operator, which must
+  /// run once for each value: its i1, set while it holds one.
+  llvm::DenseMap<llvm::Value *, llvm::Value *> TempLive;
+  /// The assignment that initializes a variable with block lifetime.
+  AssignStmt *InitializingAssign = nullptr;
   /// Conservative integer ranges (optimization2.md item 1): active for-loop
   /// control variables, and values computed from them and constants.
   struct ValueRange {
@@ -1368,15 +1373,38 @@ public:
   llvm::FunctionCallee intfRuntime(llvm::StringRef Name);
 
   /// Releases the COM interfaces in the object of managed type T at Addr
-  /// and sets them to nil.
-  void finalizeValue(llvm::Value *Addr, Type *T);
+  /// and sets them to nil. Ends: the value's lifetime ends here, so its
+  /// records' Finalize operators run (not for a value being overwritten).
+  void finalizeValue(llvm::Value *Addr, Type *T, bool Ends = true);
+
+  /// A temporary of type T (memory type Ty), empty, that is finalized
+  /// when the statement ends: its address. Then setTempLive, once it
+  /// holds a value.
+  llvm::Value *newRecordTemp(llvm::Type *Ty, Type *T);
+  void setTempLive(llvm::Value *Slot);
+
+  /// The value of the carrier variable V: its address, or, if it has
+  /// Finalize operators, that of a temporary V's value moved to.
+  llvm::Value *carriedValue(VarDecl *V);
+
+  /// Calls record operator Op, a management operator, on the values at
+  /// Args.
+  void callRecordOp(RoutineDecl *Op, llvm::ArrayRef<llvm::Value *> Args);
+
+  /// *Dst := *Src for a type T whose assignment calls Copy operators
+  /// (containsCopyOp): by the record's own, else field by field or element
+  /// by element.
+  void copyByOps(llvm::Value *Dst, llvm::Value *Src, Type *T, bool Fresh);
 
   /// One more reference to each COM interface in the object of managed type
   /// T at Addr (a copy was made).
   void addRefValue(llvm::Value *Addr, Type *T);
 
   /// *Dst := *Src for a record or array T with COM interfaces.
-  void copyManaged(llvm::Value *Dst, llvm::Value *Src, Type *T);
+  /// Fresh: Dst is empty (a variable's initialization), so nothing is
+  /// overwritten.
+  void copyManaged(llvm::Value *Dst, llvm::Value *Src, Type *T,
+                   bool Fresh = false);
 
   /// Addr^ := V for a COM interface.
   void storeInterface(llvm::Value *Addr, llvm::Value *V);
@@ -1386,7 +1414,8 @@ public:
                   bool AllowTBAA = true);
 
   /// Copies the record or array T at Src to Dst: counted if managed.
-  void copyValue(llvm::Value *Dst, llvm::Value *Src, Type *T);
+  void copyValue(llvm::Value *Dst, llvm::Value *Src, Type *T,
+                 bool Fresh = false);
 
   /// A function's result V, a COM interface (a reference the caller now
   /// holds): kept in a temporary until the statement ends. T: its type, if
@@ -1449,6 +1478,15 @@ public:
   /// The cleanup function of class C: releases its own fields' COM
   /// interfaces (the runtime calls it for each class of a freed object).
   void emitCleanup(ClassType *C, llvm::Function *F);
+
+  /// The function that ends the lifetime of the variables of Decls and
+  /// More (a program's or unit's, class variables too) holding records
+  /// with a Finalize operator, in declaration order; null if there are
+  /// none. Run at exit (see registerGlobalsFini).
+  llvm::Function *emitGlobalsFini(llvm::ArrayRef<Decl *> Decls,
+                                  llvm::ArrayRef<Decl *> More,
+                                  const llvm::Twine &Name);
+  void registerGlobalsFini(llvm::Function *F);
 
   void emitCleanups();
 
@@ -1742,6 +1780,11 @@ public:
   /// them: their scope ends with the sequence, however it is left.
   void emitSequence(llvm::ArrayRef<Stmt *> Body);
 
+  /// Emits Body; then, however it is left, ends the lifetimes of Vars (the
+  /// last first), leaving them empty.
+  void emitScoped(llvm::ArrayRef<VarDecl *> Vars,
+                  llvm::function_ref<void()> Body);
+
   /// var x: T [:= e]: x is set each time the statement runs, to e or to
   /// zero (what it held, in an earlier iteration, is released).
   void visitVarDeclStmt(VarDeclStmt *S);
@@ -1835,6 +1878,7 @@ public:
   // An enumerator: e := Coll.GetEnumerator; while e.MoveNext do begin
   // Var := e.Current; Body end, a class's e freed in a finally part.
   void visitForInStmt(ForInStmt *S);
+  void emitForIn(ForInStmt *S);
 
   /// for I := Lo to Hi (i64, signed; nothing if Lo > Hi), with break and
   /// continue: Fn(I, latch) emits an iteration, which may branch to the

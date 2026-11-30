@@ -1956,7 +1956,7 @@ bool Parser::parseInlineDirective(SourceLocation Loc) {
 
 // operatorName = "+" | "-" | "*" | "/" | "=" | "<>" | "<" | ">" | "<=" | ">="
 //              | ":=" | "div" | "mod" | "and" | "or" | "xor" | "shl" | "shr"
-//              | "in" | "not" | "explicit" .
+//              | "in" | "not" | "explicit" | "finalize" | "addref" | "copy" .
 // The name of the operator's routine: "operator" followed by the symbol
 // (lower case), spelled "operator <symbol>".
 bool Parser::parseOperatorName(Identifier &Name) {
@@ -1979,10 +1979,14 @@ bool Parser::parseOperatorName(Identifier &Name) {
       Sym = O.Sym;
   if (Sym.empty() && isIdentifierNamed("explicit"))
     Sym = "explicit";
+  for (const char *Word : {"finalize", "addref", "copy"})
+    if (Sym.empty() && isIdentifierNamed(Word))
+      Sym = Word;
   if (Sym.empty()) {
     Diags.error(Tok.getLocation(),
                 "expected an operator (+, -, *, /, =, <>, <, >, <=, >=, :=, "
-                "div, mod, and, or, xor, shl, shr, in, not or Explicit)");
+                "div, mod, and, or, xor, shl, shr, in, not, Explicit, "
+                "Finalize, AddRef or Copy)");
     return false;
   }
   StringPool &S = Ctx.getStrings();
@@ -1992,8 +1996,17 @@ bool Parser::parseOperatorName(Identifier &Name) {
   return true;
 }
 
+/// Is Name a management operator's (Finalize, AddRef, Copy): one without
+/// a result?
+static bool isManagementOperator(const Identifier &Name) {
+  return Name.Name == "operatorfinalize" || Name.Name == "operatoraddref" ||
+         Name.Name == "operatorcopy";
+}
+
 // operatorHeading = "operator" operatorName "(" params ")" ":" typeIdent ";"
 //                   [ "overload" ";" ] .      (after "class", in a record)
+// A management operator (Finalize, AddRef, Copy) has no result: a
+// procedure.
 RoutineDecl *Parser::parseOperatorHeading() {
   SourceLocation Loc = consumeToken(); // 'operator'
   Identifier Name;
@@ -2004,11 +2017,18 @@ RoutineDecl *Parser::parseOperatorHeading() {
     Diags.error(Tok.getLocation(), "expected '(' after the operator");
     return nullptr;
   }
-  if (!parseFormalParams(Params) ||
-      !expect(tok::colon, "after the operator's parameters"))
+  if (!parseFormalParams(Params))
     return nullptr;
-  TypeSpec *ResultTS = parseTypeIdentifier("operator result type");
-  if (!ResultTS || !expect(tok::semi, "after operator heading"))
+  bool Management = isManagementOperator(Name);
+  TypeSpec *ResultTS = nullptr;
+  if (!Management || Tok.is(tok::colon)) {
+    if (!expect(tok::colon, "after the operator's parameters"))
+      return nullptr;
+    ResultTS = parseTypeIdentifier("operator result type");
+    if (!ResultTS)
+      return nullptr;
+  }
+  if (!expect(tok::semi, "after operator heading"))
     return nullptr;
   bool Overload = false, Inline = false;
   while (true) {
@@ -2025,7 +2045,7 @@ RoutineDecl *Parser::parseOperatorHeading() {
     }
     break;
   }
-  auto *R = Ctx.create<RoutineDecl>(Loc, Name, /*IsFunction=*/true,
+  auto *R = Ctx.create<RoutineDecl>(Loc, Name, /*IsFunction=*/ResultTS != nullptr,
                                     Ctx.copyArray<VarDecl *>(Params), true,
                                     ResultTS, nullptr, false);
   R->setMethodKind(MethodKind::Operator);
@@ -2052,8 +2072,9 @@ RoutineDecl *Parser::parseOperatorDecl(bool HeadingOnly) {
                             : (Diags.error(Tok.getLocation(),
                                            "expected '(' after the operator"),
                                true)) ||
-      !expect(tok::colon, "after the operator's parameters") ||
-      !(ResultTS = parseTypeIdentifier("operator result type")) ||
+      ((!isManagementOperator(Name) || Tok.is(tok::colon)) &&
+       (!expect(tok::colon, "after the operator's parameters") ||
+        !(ResultTS = parseTypeIdentifier("operator result type")))) ||
       !expect(tok::semi, "after operator heading")) {
     skipUntil({tok::semi, tok::kw_begin});
     tryConsume(tok::semi);
@@ -2074,7 +2095,7 @@ RoutineDecl *Parser::parseOperatorDecl(bool HeadingOnly) {
     skipUntil({tok::semi, tok::kw_begin, tok::kw_procedure, tok::kw_function});
     tryConsume(tok::semi);
   }
-  auto *R = Ctx.create<RoutineDecl>(Loc, Name, /*IsFunction=*/true,
+  auto *R = Ctx.create<RoutineDecl>(Loc, Name, /*IsFunction=*/ResultTS != nullptr,
                                     Ctx.copyArray<VarDecl *>(Params), true,
                                     ResultTS, Body, false);
   R->setMethodKind(MethodKind::Operator);

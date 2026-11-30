@@ -764,7 +764,8 @@ llvm::SmallVector<VarDecl *, 8> CodeGenModule::managedFrameVars(RoutineDecl *R){
   for (Decl *D : R->getBody()->getDecls())
     if (auto *V = llvm::dyn_cast<VarDecl>(D);
         V && !V->isTypedConst() && !V->getAbsolute() &&
-        isManaged(V->getType()))
+        isManaged(V->getType()) && !V->hasBlockLifetime() &&
+        !(V->isCarrier() && containsManagementOp(V->getType())))
       Vars.push_back(V);
   return Vars;
 }
@@ -999,7 +1000,9 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
   for (Decl *D : R->getBody()->getDecls())
     if (auto *V = llvm::dyn_cast<VarDecl>(D);
         V && !V->isTypedConst() && !V->getAbsolute() &&
-        !SliceLocals.count(V) && isManaged(V->getType()))
+        !SliceLocals.count(V) && isManaged(V->getType()) &&
+        !V->hasBlockLifetime() && // (with its block: see emitSequence)
+        !(V->isCarrier() && containsManagementOp(V->getType())))
       Managed.push_back({varAddress(V), V->getType()});
   bool ManagedResult = ResultVar && isManaged(ResultVar->getType());
 
@@ -1053,11 +1056,16 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
     bool Releases = !Managed.empty() || ManagedResult ||
                     !RoutineTemps.empty() || FrameFini;
     if (Releases && mayRaise()) {
-      if (!PinTemps) { // what the landing releases
-        if (CurFrame)
-          pinInMemory(CurFrame);
-        for (llvm::Value *Slot : RoutineTemps)
-          pinInMemory(Slot);
+      // What the landing releases. The temporaries here too, even if
+      // pinned where they are made: it must be before every setjmp of
+      // the body, or LLVM may take what a try stores in one for lost
+      // when it catches an exception, and not release it.
+      if (!PinTemps && CurFrame)
+        pinInMemory(CurFrame);
+      for (llvm::Value *Slot : RoutineTemps) {
+        pinInMemory(Slot);
+        if (llvm::Value *Live = TempLive.lookup(Slot))
+          pinInMemory(Live);
       }
       Raised = newBlock("managed.raise");
       ExcFrame = emitProtect(Raised, "", Body);
@@ -1173,6 +1181,16 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
     emitAsyncParts(R);
   AsyncsToEmit.clear();
   emitCleanups();
+  // The global variables with Finalize operators, a function for each
+  // unit's and one for the program's.
+  llvm::SmallVector<llvm::Function *, 8> UnitFinis;
+  if (!Separate)
+    for (UnitDecl *U : Units)
+      UnitFinis.push_back(emitGlobalsFini(
+          U->getInterface()->getDecls(), U->getImplementation()->getDecls(),
+          "pas.globals.fini." + U->getName().Name));
+  llvm::Function *ProgramFini =
+      emitGlobalsFini(Blk.getDecls(), {}, "pas.globals.fini");
 
   CurFn = Main;
 
@@ -1215,7 +1233,8 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
       initFileVars(U->getInterface()->getDecls(), nullptr);
       initFileVars(U->getImplementation()->getDecls(), nullptr);
     }
-    for (UnitDecl *U : Units) {
+    for (auto [U, Fini] : llvm::zip_equal(Units, UnitFinis)) {
+      registerGlobalsFini(Fini);
       emitClassInits(U->getInterface()->getDecls(),
                      U->getImplementation()->getDecls());
       visitStmt(U->getImplementation()->getBody());
@@ -1224,6 +1243,8 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
   initFileVars(Blk.getDecls(), &ParamIndex);
   if (MainJmpBuf)
     emitSetJmpDispatch(Blk, MainJmpBuf);
+  // (registered last, so run first: after the program's class destructors)
+  registerGlobalsFini(ProgramFini);
   emitClassInits(Blk.getDecls(), {});
   ExitBlock = newBlock("exit");
   visitStmt(Blk.getBody());
@@ -1396,6 +1417,9 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
     emitAsyncParts(R);
   AsyncsToEmit.clear();
   emitCleanups();
+  llvm::Function *GlobalsFini = emitGlobalsFini(
+      U.getInterface()->getDecls(), U.getImplementation()->getDecls(),
+      "pas.globals.fini." + U.getName().Name);
 
   CurFn = Init;
 
@@ -1413,6 +1437,7 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   setDebugLoc(U.getLocation());
   initFileVars(U.getInterface()->getDecls(), nullptr);
   initFileVars(U.getImplementation()->getDecls(), nullptr);
+  registerGlobalsFini(GlobalsFini);
   emitClassInits(U.getInterface()->getDecls(),
                  U.getImplementation()->getDecls());
   ExitBlock = newBlock("exit");

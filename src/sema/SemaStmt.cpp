@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===- SemaStmt.cpp - Semantic analysis -------------------------------------===//
 
+#include "llvm/ADT/ScopeExit.h"
 #include "Checker.h"
 
 using namespace p3;
@@ -262,6 +263,16 @@ Type *Checker::inferVarType(VarDeclStmt *S, VarDecl *V, Type *T){
 }
 
 
+/// V, declared by a statement: if its type has management operators, its
+/// lifetime ends with its block.
+void Checker::scopeManaged(VarDecl *V){
+  if (V->getType() && containsManagementOp(V->getType())) {
+    V->setBlockScoped();
+    markHasTry(); // finalized in a finally part
+  }
+}
+
+
 /// var x: T;  var x: T := e;  var x := e;  -- among the statements of a
 /// sequence, to whose end the variables are visible.
 void Checker::visitVarDeclStmt(VarDeclStmt *S){
@@ -306,6 +317,7 @@ void Checker::visitVarDeclStmt(VarDeclStmt *S){
                   "a global variable cannot contain a span",
                   {V->getName().getRange()});
     checkOwnedDecl(V);
+    scopeManaged(V);
     declare(V);
     if (InlineVars)
       InlineVars->push_back(V);
@@ -381,6 +393,7 @@ void Checker::visitDestructureStmt(DestructureStmt *S){
       Type *T = VT->isError() ? VT : RT->getAllFields()[I]->getType();
       V->setType(T);
       V->setOwner(CurRoutine);
+      scopeManaged(V);
       declare(V);
       if (InlineVars)
         InlineVars->push_back(V);
@@ -1324,6 +1337,10 @@ void Checker::visitForInStmt(ForInStmt *S){
   // for var x in ...: without a type, x has the type of the elements,
   // known when the first one is assigned to it (MakeStep).
   VarDecl *IV = S->getInlineVar();
+  auto ScopeIt = llvm::make_scope_exit([&] { // (once its type is known)
+    if (IV)
+      scopeManaged(IV);
+  });
   VarDecl *Untyped = IV && !IV->getTypeSpec() ? IV : nullptr;
   if (IV) {
     checkTypeOrValue(S->getCollection()); // (it cannot use x)

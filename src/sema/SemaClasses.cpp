@@ -881,6 +881,52 @@ void Checker::defineRecordMethod(ClassType *C, RecordType *RT, RoutineDecl *R){
 }
 
 
+/// A management operator of record RT, which has no result and one per
+/// record: Finalize(var R: T), AddRef(var R: T), or Copy(constref Src: T;
+/// var Dst: T) (Src may be const).
+void Checker::checkManagementOperator(RoutineDecl *R, RecordType *RT,
+                                      llvm::StringRef Sym) {
+  const Identifier &Id = R->getName();
+  bool Copy = Sym == "copy";
+  auto Params = R->getParams();
+  auto IsVar = [&](VarDecl *P) {
+    return P->isVarParam() && !P->isOutParam() && P->getType() == RT;
+  };
+  if (R->isFunction() || Params.size() != (Copy ? 2u : 1u) ||
+      !IsVar(Params.back()) ||
+      (Copy && !(Params[0]->isConstParam() && Params[0]->getType() == RT))) {
+    Diags.error(Id.Loc,
+                "'" + Id.Spelling + "' takes " +
+                    (Copy ? "a 'constref' and a 'var' parameter"
+                          : "one 'var' parameter") +
+                    " of type " + quoted(RT) + " and has no result",
+                {Id.getRange()});
+    return;
+  }
+  RoutineDecl *Prev = Copy             ? RT->getCopyOp()
+                      : Sym == "addref" ? RT->getAddRefOp()
+                                        : RT->getFinalizer();
+  if (Prev) {
+    Diags.error(Id.Loc,
+                std::string("a record has only one 'class operator ") +
+                    (Copy             ? "Copy"
+                     : Sym == "addref" ? "AddRef"
+                                       : "Finalize") +
+                    "'",
+                {Id.getRange()});
+    Diags.note(Prev->getName().Loc, "previous definition is here");
+    return;
+  }
+  if (Copy)
+    RT->setCopyOp(R);
+  else if (Sym == "addref")
+    RT->setAddRefOp(R);
+  else
+    RT->setFinalizer(R);
+  Used.insert(R); // called by the code that copies and ends values
+}
+
+
 /// A class operator's parameters: two (binary), one (unary - + not, and
 /// the conversions := and Explicit); no var parameters; the record among
 /// the parameter or result types.
@@ -888,6 +934,10 @@ void Checker::checkOperatorHeading(RoutineDecl *R, RecordType *RT){
   const Identifier &Id = R->getName();
   llvm::StringRef Sym = Id.Name.drop_front(strlen("operator"));
   size_t N = R->getParams().size();
+  if (Sym == "finalize" || Sym == "addref" || Sym == "copy") {
+    checkManagementOperator(R, RT, Sym);
+    return;
+  }
   bool Unary = Sym == "not" || Sym == ":=" || Sym == "explicit";
   bool Either = Sym == "-" || Sym == "+";
   if (Unary ? N != 1 : Either ? N != 1 && N != 2 : N != 2) {
@@ -896,6 +946,17 @@ void Checker::checkOperatorHeading(RoutineDecl *R, RecordType *RT){
                     (Unary ? "one parameter"
                      : Either ? "one or two parameters"
                               : "two parameters"),
+                {Id.getRange()});
+    return;
+  }
+  // (as in Free Pascal: it would never be called, as no conversion is
+  // needed)
+  if (Sym == ":=" && R->getResultType() == RT &&
+      R->getParams()[0]->getType() == RT) {
+    Diags.error(Id.Loc,
+                "'" + Id.Spelling + "' converts from another type: assigning " +
+                    "a value of " + quoted(RT) +
+                    " calls no conversion (see 'class operator Copy')",
                 {Id.getRange()});
     return;
   }

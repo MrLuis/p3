@@ -759,6 +759,9 @@ class Checker : public StmtVisitor<Checker>,
   /// A class operator's parameters: two (binary), one (unary - + not, and
   /// the conversions := and Explicit); no var parameters; the record among
   /// the parameter or result types.
+  void scopeManaged(VarDecl *V);
+  void checkManagementOperator(RoutineDecl *R, RecordType *RT,
+                               llvm::StringRef Sym);
   void checkOperatorHeading(RoutineDecl *R, RecordType *RT);
 
   static ClassType *memberTableOf(Type *T);

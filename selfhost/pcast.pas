@@ -121,7 +121,21 @@ type
                  isPackedRecord: boolean; memberTable: PType;
                  isBitPackedRecord: boolean; recordPackRecords: longint;
                  { a tuple type: (integer, string) }
-                 isTupleRecord: boolean);
+                 isTupleRecord: boolean;
+                 { its class operator Finalize(var r: TR), if declared:
+                   run on a value whose lifetime ends, before its fields
+                   are finalized (makes the record managed). Not run on a
+                   value an assignment overwrites (as in Free Pascal) }
+                 recFinalizer: PDecl;
+                 { class operator AddRef(var r: TR): run on each copy the
+                   compiler makes of a value, after its fields are copied.
+                   Without a Copy operator, assignments make such copies
+                   too, and then the value overwritten is finalized (Free
+                   Pascal calls neither there) }
+                 recAddRef: PDecl;
+                 { class operator Copy(constref src: TR; var dst: TR):
+                   does an assignment, all of it }
+                 recCopyOp: PDecl);
       tyPointer: (pointee: PType; untyped, typedAddr: boolean);
       tySet: (setElement: PType); { nil: the empty set [] }
       tyFile: (fileElement: PType; isText: boolean);
@@ -631,6 +645,17 @@ type
                 or the loop. Sema adds it to its block's declarations,
                 after the others }
               isInlineVar: boolean;
+              { a hidden variable that only carries the value of if then
+                else or ?? to where it is used: a value with Finalize
+                operators moves out of it }
+              isCarrier: boolean;
+              { isBlockScoped: declared by a statement with a type that
+                has management operators: its lifetime ends with its block
+                (a for variable's with the loop) rather than with the
+                routine (see hasBlockLifetime). outlivesBlock: a program's
+                block variable that a lambda uses, which may run after the
+                block: it keeps the program's lifetime }
+              isBlockScoped, outlivesBlock: boolean;
               { const x := e among the statements (objfpc): set once,
                 where it is declared, and not changed afterwards (Sema) }
               isReadOnly: boolean;
@@ -864,6 +889,9 @@ function noIdent: TIdent;
 function identValid(const id: TIdent): boolean;
 function identRange(const id: TIdent): TRange;
 function nodeRange(n: PNode): TRange;
+{ Does variable v's lifetime end with its block? Not if a closure may use
+  it later (it is in a frame on the heap, or see outlivesBlock). }
+function hasBlockLifetime(v: PDecl): boolean;
 
 function unaryOpSpelling(op: TUnaryOp): string;
 function binaryOpSpelling(op: TBinaryOp): string;
@@ -902,6 +930,14 @@ begin
   d^.hints := d^.hints or flags;
   if msg <> nil then
     d^.hintMessage := msg;
+end;
+
+function hasBlockLifetime(v: PDecl): boolean;
+begin
+  hasBlockLifetime := (v^.kind = dkVar) and v^.isBlockScoped and
+                      not v^.outlivesBlock and
+                      not (v^.captured and (v^.owner <> nil) and
+                           v^.owner^.heapFrame);
 end;
 
 function newDecl(kind: TDeclKind; const id: TIdent; loc: TLoc): PDecl;

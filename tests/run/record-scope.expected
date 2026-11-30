@@ -1,0 +1,81 @@
+Blocks
+ nested
+ inner
+  fin 2
+ outer
+  fin 3
+ end
+  fin 5
+  fin 4
+  fin 1
+Jumps
+  fin 11
+ body 12
+  fin 12
+  fin 13
+ repeat 20
+  fin 20
+ repeat 21
+  fin 21
+ while
+  fin 31
+  fin 32
+ exit
+  fin 40
+Changed
+  fin 52
+ caught
+  fin 61
+ finally
+  fin 60
+ caught
+ end
+Handlers
+ in handler
+  fin 65
+  fin 66
+ end
+Loops
+ item 70
+ item 71
+  fin 71
+ after for-in
+ end
+  fin 72
+  fin 70
+  fin 71
+  fin 72
+Counted
+  addref 80
+ pass
+  counted fin 80
+  addref 80
+ pass
+  counted fin 80
+  addref 80
+  counted fin 0
+  addref 80
+  counted fin 0
+  addref 80
+  counted fin 0
+  counted fin 80
+  counted fin 80
+  counted fin 80
+ end
+  counted fin 80
+Abandon
+  fin 90
+ after
+Closures
+ block ended
+ closure sees 95
+ drop
+  fin 95
+Main
+  fin 97
+ later sees 96
+  fin 98
+ caught
+done
+  fin 99
+  fin 96

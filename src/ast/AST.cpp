@@ -100,3 +100,8 @@ bool p3::isBitPackedComponent(Expr *E) {
   auto *R = llvm::dyn_cast_or_null<RecordType>(RT);
   return F && R && R->isBitPacked() && F->getType() && F->getType()->isOrdinal();
 }
+
+bool p3::VarDecl::hasBlockLifetime() const {
+  return BlockScoped && !OutlivesBlock &&
+         !(Captured && Owner && Owner->hasHeapFrame());
+}

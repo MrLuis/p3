@@ -1,0 +1,123 @@
+Assigns
+ a:=b
+ a:=a
+ a:=Make
+ discard
+  fin 4 made
+ member
+ 5
+  fin 5 made
+ viaexit
+  fin 6 
+ byval
+ in byval 3
+  fin 3 made
+ out
+  fin 3 made
+ in out 0
+ wrap
+ end
+  fin 2 
+  fin 6 
+  fin 7 
+  fin 7 
+Containers
+ pair
+ discard pair
+  fin 70 
+  fin 71 
+ dyn
+ grow
+  fin 0 
+  fin 0 
+ share
+ ctor list
+ new
+ dispose
+  fin 21 
+ class
+  fin 22 
+  fin 23 
+ end
+  fin 33 made
+  fin 34 made
+  fin 30 
+  fin 31 
+  fin 32 
+  fin 70 
+  fin 71 
+Raise
+  fin 40 
+ caught
+  fin 41 made
+ caught
+Loops
+ two
+  fin 102 made
+ temps done
+  fin 201 
+  fin 202 
+ end
+Conds
+ got 50
+  fin 50 made
+Closures
+ call
+ closure sees 60
+ drop
+  fin 60 
+ end
+Generics
+  guard 5
+  guard str
+Async
+  fin 1 made
+ awaited 1
+  fin 1 made
+Iter
+ item 2
+ item 3
+  fin 3 made
+  fin 3 made
+ end
+ForIn
+ elem 4
+ elem 5
+  fin 5 
+  fin 4 
+  fin 5 
+DynOps
+ copy
+ end
+  fin 6 made
+  fin 7 made
+  fin 8 made
+  fin 6 made
+  fin 7 made
+OpenOut
+  fin 7 
+  fin 8 
+ end
+  fin 9 
+  fin 0 
+Constructed
+ const arg
+ const 80
+  fin 80 ctor
+ assign
+ conditional
+ in a loop
+ v 83
+  fin 83 ctor
+ v 84
+  fin 84 ctor
+ end
+  fin 82 made
+  fin 93 made
+done
+  fin 92 
+  fin 90 
+  fin 91 
+  fin 500 
+  fin 501 
+  fin 502 

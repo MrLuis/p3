@@ -1241,6 +1241,7 @@ Type *Checker::checkCond(CondExpr *E, Type *Want){
                 {E->getRange()});
     return errorType();
   }
+  Tmp->setCarrier();
   auto Ref = [&](SourceLocation Loc) {
     Identifier Id = Tmp->getName();
     Id.Loc = Loc;

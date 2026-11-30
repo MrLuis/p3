@@ -1,0 +1,21 @@
+; The management operators Finalize, AddRef and Copy: their headings, one of
+; each per record, and where records that have them may not be (see
+; tests/run/record-finalize.pas and record-copy.pas). Also a `:=` operator
+; from a record to itself, which nothing would call.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/record-finalize/errors.pas -o %t.o 2>&1 | FileCheck %s
+
+; CHECK: errors.pas:8:20: error: 'operator Finalize' takes one 'var' parameter of type 'TByValue' and has no result
+; CHECK: errors.pas:11:20: error: 'operator Finalize' takes one 'var' parameter of type 'TByOut' and has no result
+; CHECK: errors.pas:14:20: error: 'operator Finalize' takes one 'var' parameter of type 'TOther' and has no result
+; CHECK: errors.pas:17:20: error: 'operator Finalize' takes one 'var' parameter of type 'TResult' and has no result
+; CHECK: errors.pas:21:20: error: a record has only one 'class operator Finalize'
+; CHECK: errors.pas:20:20: note: previous definition is here
+; CHECK: errors.pas:25:14: error: a variant part cannot contain records with management operators
+; CHECK: errors.pas:28:20: error: the components of a file cannot be records with management operators
+; CHECK: errors.pas:30:20: error: 'operator AddRef' takes one 'var' parameter of type 'TAddRefConst' and has no result
+; CHECK: errors.pas:33:20: error: 'operator Copy' takes a 'constref' and a 'var' parameter of type 'TCopyByValue' and has no result
+; CHECK: errors.pas:36:20: error: 'operator Copy' takes a 'constref' and a 'var' parameter of type 'TCopyOne' and has no result
+; CHECK: errors.pas:39:20: error: 'operator Copy' takes a 'constref' and a 'var' parameter of type 'TCopySwapped' and has no result
+; CHECK: errors.pas:43:20: error: a record has only one 'class operator AddRef'
+; CHECK: errors.pas:42:20: note: previous definition is here
+; CHECK: errors.pas:46:20: error: 'operator :=' converts from another type: assigning a value of 'TSame' calls no conversion (see 'class operator Copy')

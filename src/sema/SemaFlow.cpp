@@ -789,6 +789,7 @@ Type *Checker::visitCoalesceExpr(CoalesceExpr *E){
                 {E->getRange()});
     return errorType();
   }
+  Res->setCarrier();
   if (!ByNil) { // the last `?.` of the chain tells whether it got there
     while (auto *Inner = llvm::dyn_cast_or_null<SafeNavExpr>(Nav->getAccess()))
       Nav = Inner;

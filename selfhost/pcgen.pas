@@ -269,6 +269,8 @@ var
     classes whose cleanup functions are to be emitted (of PType) and the
     functions (of PIRFunc). }
   liveTemps, routineTemps: TPtrList;
+  { the assignment that initializes a variable with block lifetime }
+  initializingAssign: PNode;
   stringTemps: TPtrList; { of PStringTemp, the current statement's }
   { static variables whose initial values hold procedural values: set once
     the routines are declared (finishStaticInits) }
@@ -2466,6 +2468,9 @@ end;
 function checkedScopeOf(e: PNode; var outData: TV): boolean; forward;
 
 function emitAddress(e: PNode): TV; forward;
+function carriedValue(v: PDecl): TV; forward;
+{ Zeroes each element of the open array in slot (of type t). }
+procedure zeroOpenElements(const slot: TV; t: PType); forward;
 function emitTuple(e: PNode): TV; forward;
 
 { A constant used as a member (TFoo.C, obj.C): its reference, which is
@@ -3958,7 +3963,10 @@ begin
       begin
         { the hidden variable, once set }
         visitStmt(e^.ceLowered);
-        emitAddress := emitAddress(e^.ceResult);
+        if e^.ceResult^.kind = nkNameRef then
+          emitAddress := carriedValue(e^.ceResult^.refDecl)
+        else
+          emitAddress := emitAddress(e^.ceResult);
       end;
     nkBinary, nkUnary:
       if (e^.kind = nkBinary) and (e^.binConstRef <> nil) then
@@ -4342,6 +4350,8 @@ begin
     tyOpenArray: dynMayRaise := dynMayRaise(t^.openElement);
     tyRecord:
       begin
+        if hasManagementOp(t) then { user code }
+          exit(true);
         for k := 0 to t^.allFields.count - 1 do
         begin
           f := PDecl(listGet(t^.allFields, k));
@@ -4355,10 +4365,33 @@ begin
   end;
 end;
 
+{ Calls record operator op, a management operator, on the value at x. }
+procedure callRecordOp(op: PDecl; const x: TV);
+var
+  ignored: TV;
+begin
+  if needsLink(op) then
+    ignored := call2(fnOf(canon(op)), irNull, x, '')
+  else
+    ignored := call1(fnOf(canon(op)), x, '');
+end;
+
+{ ... and on two values (Copy: from x to y). }
+procedure callRecordOp2(op: PDecl; const x, y: TV);
+var
+  ignored: TV;
+begin
+  if needsLink(op) then
+    ignored := call3(fnOf(canon(op)), irNull, x, y, '')
+  else
+    ignored := call2(fnOf(canon(op)), x, y, '');
+end;
+
 { Releases the COM interfaces in the object of managed type t at addr and
   sets them to nil (addRef false), or takes one more reference to each (a
-  copy was made). }
-procedure manageValue(const addr: TV; t: PType; addRef: boolean);
+  copy was made). ends: the value's lifetime ends here, so its records'
+  Finalize operators run (not for a value being overwritten). }
+procedure manageValue(const addr: TV; t: PType; addRef, ends: boolean);
 var
   i, elem, next, done, obj, desc, data, n, ignored: TV;
   bd: TOrdinalBounds;
@@ -4386,7 +4419,7 @@ begin
         i := irPhi(irI64, 'i', phi);
         irAddIncoming(phi, i64c(0), pre);
         elem := irGEP1(memType(t^.openElement), data, i, true, '');
-        manageValue(elem, t^.openElement, addRef);
+        manageValue(elem, t^.openElement, addRef, ends);
         next := irBin('add', i, i64c(1), '');
         irAddIncoming(phi, next, irInsertBlock);
         done := irICmp('eq', next, n, '');
@@ -4475,7 +4508,7 @@ begin
         i := irPhi(irI64, 'i', phi);
         irAddIncoming(phi, i64c(0), pre);
         elem := irGEP2(memType(t), addr, i64c(0), i, '');
-        manageValue(elem, t^.elementType, addRef);
+        manageValue(elem, t^.elementType, addRef, ends);
         next := irBin('add', i, i64c(1), '');
         irAddIncoming(phi, next, irInsertBlock);
         done := irICmp('eq', next, i64c(bd.hi - bd.lo + 1), '');
@@ -4483,11 +4516,21 @@ begin
         irSetInsertPoint(doneB);
       end;
     tyRecord:
-      for j := 0 to t^.allFields.count - 1 do
       begin
-        fd := PDecl(listGet(t^.allFields, j));
-        if isManaged(fd^.fieldType) then
-          manageValue(fieldAddress(addr, t, fd), fd^.fieldType, addRef);
+        { before its fields are released; a record with AddRef counts its
+          copies, so it is finalized when overwritten too }
+        if not addRef and (t^.recFinalizer <> nil) and
+           (ends or (t^.recAddRef <> nil)) then
+          callRecordOp(t^.recFinalizer, addr);
+        for j := 0 to t^.allFields.count - 1 do
+        begin
+          fd := PDecl(listGet(t^.allFields, j));
+          if isManaged(fd^.fieldType) then
+            manageValue(fieldAddress(addr, t, fd), fd^.fieldType, addRef, ends);
+        end;
+        { after its fields', as in Free Pascal }
+        if addRef and (t^.recAddRef <> nil) then
+          callRecordOp(t^.recAddRef, addr);
       end;
   else
     ;
@@ -4496,31 +4539,142 @@ end;
 
 procedure finalizeValue(const addr: TV; t: PType);
 begin
-  manageValue(addr, t, false);
+  manageValue(addr, t, false, true);
+end;
+
+{ finalizeValue for a value being overwritten: no Finalize operators. }
+procedure releaseValue(const addr: TV; t: PType);
+begin
+  manageValue(addr, t, false, false);
 end;
 
 procedure addRefValue(const addr: TV; t: PType);
 begin
-  manageValue(addr, t, true);
+  manageValue(addr, t, true, true);
 end;
+
+procedure copyByOps(const dst, src: TV; t: PType; fresh: boolean); forward;
 
 { dst^ := src^ for a record or array t: counted if it holds COM
   interfaces. }
-procedure copyValue(const dst, src: TV; t: PType);
+{ fresh: dst is empty (a variable's initialization), so nothing is
+  overwritten. }
+procedure copyValueEx(const dst, src: TV; t: PType; fresh: boolean);
 var
   old: TV;
 begin
-  if isManaged(t) then
+  if containsCopyOp(t) then { a temporary src stays: finalized as usual }
+    copyByOps(dst, src, t, fresh)
+  else if isManaged(t) then
   begin
-    addRefValue(src, t);
+    { a function result with Finalize operators moves: were it copied,
+      they would run on the temporary while dst holds the same value }
+    if src.live = nil then
+      addRefValue(src, t);
     { the old value is released last: src and dst may be the same object }
-    old := irCreateTemp(memType(t), 'old');
-    copyAggregate(old, dst, t);
+    if not fresh then
+    begin
+      old := irCreateTemp(memType(t), 'old');
+      copyAggregate(old, dst, t);
+    end;
     copyAggregate(dst, src, t);
-    finalizeValue(old, t);
+    if src.live <> nil then
+      irStore(irConstBool(false), PTVBox(src.live)^);
+    if not fresh then
+      releaseValue(old, t);
   end
   else
     copyAggregate(dst, src, t);
+end;
+
+procedure copyValue(const dst, src: TV; t: PType);
+begin
+  copyValueEx(dst, src, t, false);
+end;
+
+{ dst^ := src^ for a type t whose assignment calls Copy operators
+  (containsCopyOp): by the record's own, else field by field or element by
+  element. }
+procedure copyByOps(const dst, src: TV; t: PType; fresh: boolean);
+var
+  i, de, se, next, done, old, target: TV;
+  bd: TOrdinalBounds;
+  pre, loopB, doneB: PIRBlock;
+  phi: PIRInst;
+  j: longint;
+  fd: PDecl;
+  plain, byOps: TPtrList;
+begin
+  if t^.kind = tyArray then
+  begin
+    bd := getOrdinalBounds(t^.indexType);
+    pre := irInsertBlock;
+    loopB := irNewBlock('copy.loop');
+    doneB := irNewBlock('copy.done');
+    irBr(loopB);
+    irSetInsertPoint(loopB);
+    i := irPhi(irI64, 'i', phi);
+    irAddIncoming(phi, i64c(0), pre);
+    de := irGEP2(memType(t), dst, i64c(0), i, '');
+    se := irGEP2(memType(t), src, i64c(0), i, '');
+    copyValueEx(de, se, t^.elementType, fresh);
+    next := irBin('add', i, i64c(1), '');
+    irAddIncoming(phi, next, irInsertBlock);
+    done := irICmp('eq', next, i64c(bd.hi - bd.lo + 1), '');
+    irCondBr(done, doneB, loopB, false);
+    irSetInsertPoint(doneB);
+    exit;
+  end;
+  if t^.recCopyOp <> nil then
+  begin
+    callRecordOp2(t^.recCopyOp, src, dst);
+    exit;
+  end;
+  { the fields with Copy operators are assigned one by one, the others
+    copied together; what is overwritten is released last, as src may be
+    part of it }
+  listInit(plain);
+  listInit(byOps);
+  for j := 0 to t^.allFields.count - 1 do
+  begin
+    fd := PDecl(listGet(t^.allFields, j));
+    if isManaged(fd^.fieldType) then
+    begin
+      if containsCopyOp(fd^.fieldType) then
+        listAdd(byOps, fd)
+      else
+        listAdd(plain, fd);
+    end;
+  end;
+  for j := 0 to plain.count - 1 do
+  begin
+    fd := PDecl(listGet(plain, j));
+    addRefValue(fieldAddress(src, t, fd), fd^.fieldType);
+  end;
+  old := irCreateTemp(memType(t), 'old');
+  copyAggregate(old, dst, t);
+  copyAggregate(dst, src, t);
+  { their old values back, for their assignment to see }
+  for j := 0 to byOps.count - 1 do
+  begin
+    fd := PDecl(listGet(byOps, j));
+    target := fieldAddress(dst, t, fd);
+    copyAggregate(target, fieldAddress(old, t, fd), fd^.fieldType);
+  end;
+  for j := 0 to byOps.count - 1 do
+  begin
+    fd := PDecl(listGet(byOps, j));
+    target := fieldAddress(dst, t, fd);
+    copyValueEx(target, fieldAddress(src, t, fd), fd^.fieldType, fresh);
+  end;
+  if not fresh then
+  for j := 0 to plain.count - 1 do
+  begin
+    fd := PDecl(listGet(plain, j));
+    releaseValue(fieldAddress(old, t, fd), fd^.fieldType);
+  end;
+  listFree(plain);
+  listFree(byOps);
 end;
 
 { addr^ := v for a COM interface. }
@@ -4582,8 +4736,21 @@ end;
 { Releases the ansistring or COM interface held in the temporary slot
   (ansistring temporaries are named astr.tmp). }
 procedure clearTemp(const slot: TV);
+var
+  liveB, doneB: PIRBlock;
 begin
-  if slot.agg <> nil then { a record temporary: agg is its type }
+  if slot.live <> nil then
+  begin
+    liveB := irNewBlock('tmp.live');
+    doneB := irNewBlock('tmp.done');
+    irCondBr(irLoad(irI1, PTVBox(slot.live)^, ''), liveB, doneB, false);
+    irSetInsertPoint(liveB);
+    irStore(irConstBool(false), PTVBox(slot.live)^);
+    finalizeValue(slot, PType(slot.agg));
+    irBr(doneB);
+    irSetInsertPoint(doneB);
+  end
+  else if slot.agg <> nil then { a record temporary: agg is its type }
     finalizeValue(slot, PType(slot.agg))
   else if copy(slot.v, 1, 9) = '%astr.tmp' then
     astrV1('__pas_astr_clear', slot)
@@ -4671,22 +4838,93 @@ begin
   heldDynTemp := slot;
 end;
 
+{ A temporary of type t (memory type ty), empty, that is finalized when
+  the statement ends: its address. Then setTempLive, once it holds a
+  value. }
+function newRecordTemp(ty: PIRType; t: PType): TV;
+var
+  slot, flag: TV;
+  finalizes: boolean;
+begin
+  finalizes := containsManagementOp(t);
+  slot := irCreateTempInit(ty, 'rec.tmp', irZero(ty));
+  slot.agg := t;
+  if finalizes then
+  begin
+    flag := irCreateTempInit(irI1, 'rec.live', irConstBool(false));
+    irSinkTempInit;
+    slot.live := irBox(flag);
+  end;
+  clearTemp(slot); { a loop's previous }
+  if pinTemps then
+  begin
+    pinInMemory(slot);
+    if finalizes then
+      pinInMemory(flag);
+  end;
+  listAdd(liveTemps, irBox(slot));
+  if curRoutine <> nil then
+    listAdd(routineTemps, irBox(slot));
+  newRecordTemp := slot;
+end;
+
+procedure setTempLive(const slot: TV);
+begin
+  if slot.live <> nil then
+    irStore(irConstBool(true), PTVBox(slot.live)^);
+end;
+
 { A function's record result v, holding ansistrings the caller now owns:
   kept in a temporary until the statement ends. Returns its address. }
 function holdRecordResult(const v: TV; t: PType): TV;
 var
   slot: TV;
 begin
-  slot := irCreateTempInit(v.t, 'rec.tmp', irZero(v.t));
-  finalizeValue(slot, t); { a loop's previous }
-  if pinTemps then
-    pinInMemory(slot);
+  slot := newRecordTemp(v.t, t);
   irStore(v, slot);
-  slot.agg := t;
-  listAdd(liveTemps, irBox(slot));
-  if curRoutine <> nil then
-    listAdd(routineTemps, irBox(slot));
+  setTempLive(slot);
   holdRecordResult := slot;
+end;
+
+procedure zeroOpenElements(const slot: TV; t: PType);
+var
+  i, elem, next, done, desc, data, n: TV;
+  pre, loopB, doneB: PIRBlock;
+  phi: PIRInst;
+begin
+  desc := irLoad(irPtrT, slot, 'open');
+  data := irLoad(irPtrT, desc, 'data');
+  n := openCount(desc);
+  pre := irInsertBlock;
+  loopB := irNewBlock('out.zero.loop');
+  doneB := irNewBlock('out.zero.done');
+  irCondBr(irICmp('eq', n, i64c(0), ''), doneB, loopB, false);
+  irSetInsertPoint(loopB);
+  i := irPhi(irI64, 'i', phi);
+  irAddIncoming(phi, i64c(0), pre);
+  elem := irGEP1(memType(t^.openElement), data, i, true, '');
+  emitZeroInit(elem, t^.openElement);
+  next := irBin('add', i, i64c(1), '');
+  irAddIncoming(phi, next, irInsertBlock);
+  done := irICmp('eq', next, n, '');
+  irCondBr(done, doneB, loopB, false);
+  irSetInsertPoint(doneB);
+end;
+
+{ The value of the carrier variable v: its address, or, if it has
+  Finalize operators, that of a temporary v's value moved to. }
+function carriedValue(v: PDecl): TV;
+var
+  addr, slot: TV;
+begin
+  addr := varAddress(v);
+  if not containsManagementOp(v^.varType) then
+    exit(addr);
+  slot := newRecordTemp(memType(v^.varType), v^.varType);
+  copyAggregate(slot, addr, v^.varType);
+  emitZeroInit(addr, v^.varType);
+  setTempLive(slot);
+  carriedValue := slot;
 end;
 
 { Releases the temporaries held since liveTemps had mark entries. }
@@ -5028,11 +5266,16 @@ begin
         slot := irCreateTemp(irPtrT, 'open.slot');
         irStore(v, slot); { what finalizeValue takes }
         finalizeValue(slot, p^.varType);
+        if containsManagementOp(p^.varType) then
+          zeroOpenElements(slot, p^.varType);
       end
       else
       begin
         v := emitAddress(arg);
         finalizeValue(v, p^.varType);
+        { zeroed: what Finalize released is not finalized again }
+        if containsManagementOp(p^.varType) then
+          emitZeroInit(v, p^.varType);
       end;
       listAdd(released, irBox(v));
     end
@@ -5177,7 +5420,8 @@ begin
     address (an interface, (ptr, ptr), is a value) }
   if (ret^.kind = ikArray) or ((ret^.kind = ikStruct) and not irSameType(ret, routinePairT)) then
   begin
-    if (resTy <> nil) and (resTy^.kind = tyRecord) and isManaged(resTy) then
+    if (resTy <> nil) and isManaged(resTy) and
+       ((resTy^.kind = tyRecord) or containsManagementOp(resTy)) then
       exit(holdRecordResult(res, resTy));
     tmp := irCreateTemp(ret, 'result');
     irStore(res, tmp);
@@ -5816,8 +6060,13 @@ var
   f: PIRFunc;
 begin
   ty := memType(rt);
-  tmp := irCreateTemp(ty, 'rec');
+  { with Finalize operators: a temporary like a function's result }
+  if containsManagementOp(rt) then
+    tmp := newRecordTemp(ty, rt)
+  else
+    tmp := irCreateTemp(ty, 'rec');
   emitMemSet(tmp, i8c(0), i64c(ty^.size), ty^.align);
+  setTempLive(tmp); { also if the constructor raises }
   f := fnOf(canon(ctor));
   ignored := emitCallToSelf(f^.ret, irFuncRef(f), irNull, true, tmp, true,
                             ctor^.params, args, nil);
@@ -8550,7 +8799,10 @@ begin
   storeExpr(res, t, e^.coRight);
   irBr(endB);
   irSetInsertPoint(endB);
-  visitCoalesce := visitExpr(e^.coResRef);
+  if containsManagementOp(t) then
+    visitCoalesce := carriedValue(e^.coRes)
+  else
+    visitCoalesce := visitExpr(e^.coResRef);
 end;
 
 function emitSliceExprNode(e: PNode): TV;
@@ -8742,7 +8994,12 @@ begin
           is the value }
         visitStmt(e^.ceLowered);
         if isStructured(e^.typ) then
-          visitExprKind := emitAddress(e^.ceResult)
+        begin
+          if e^.ceResult^.kind = nkNameRef then
+            visitExprKind := carriedValue(e^.ceResult^.refDecl)
+          else
+            visitExprKind := emitAddress(e^.ceResult);
+        end
         else
           visitExprKind := visitExpr(e^.ceResult);
       end;
