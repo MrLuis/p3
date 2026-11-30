@@ -119,12 +119,12 @@ end;
 procedure Status(C: THttpContext; R: TRouteContext);
 begin
   C.Html(200,
-    '<!doctype html><html><head><title>Status</title></head><body>' +
-    '<h1>' + HttpHtmlEscape(SiteEngine) + '</h1><ul>' +
-    '<li>requests served: ' + IntToStr(SiteServed.Load) + '</li>' +
-    '<li>running for: ' + IntToStr((GetTickCount64 - SiteStarted) div 1000) + ' s</li>' +
-    '<li>root: ' + HttpHtmlEscape(SiteRoot) + '</li>' +
-    '</ul><p><a href="/">home</a></p></body></html>' + #10);
+    `<!doctype html><html><head><title>Status</title></head><body>
+    <h1>${HttpHtmlEscape(SiteEngine)} </h1><ul>
+    <li>requests served: ${IntToStr(SiteServed.Load)} </li>
+    <li>running for: ${IntToStr((GetTickCount64 - SiteStarted) div 1000)} s</li>
+    <li>root: ${HttpHtmlEscape(SiteRoot)}</li>
+    </ul><p><a href="/">home</a></p></body></html>` + #10);
 end;
 
 function RouteList: string;
