@@ -169,9 +169,11 @@ add_subdirectory(rtl)
 
 # ---------------------------------------------------------------------------
 # The self-hosted compiler (SELFHOST.md S11) links with libLLVM through the
-# LLVM-C API. Its LLVM-specific parts live in the build directory:
+# LLVM-C API, and with p3LatePasses (src/), p3's own passes, which need
+# LLVM's C++ API. Its LLVM-specific parts live in the build directory:
 #   selfhost/llvmtargets.inc  the target initializers of this LLVM
 #   selfhost/flags.txt        the options to build selfhost/p3.pas with p3
+#   selfhost/libp3LatePasses.a
 # Both are needed; if either cannot be made (no Python 3, no llvm-config),
 # P3_SELFHOST_FLAGS stays empty, flags.txt is not written, and the
 # selfhost tests and bootstrap targets are left out with a warning. The
@@ -220,7 +222,16 @@ if(P3_SELFHOST_PROBLEM)
   message(WARNING "The self-hosted compiler cannot be built: ${P3_SELFHOST_PROBLEM}. "
                   "Its tests and the check-bootstrap and seed targets are left out.")
 else()
-  set(P3_SELFHOST_FLAGS "-I ${P3_SELFHOST_DIR} -L${P3_SELFHOST_LLVM_LIBDIR} ${P3_LLVM_LIBS}")
+  # p3LatePasses (src/) is C++: its library goes before libLLVM, and the C++
+  # standard library it uses after it.
+  if(APPLE)
+    set(P3_SELFHOST_CXXLIB -lc++)
+  else()
+    set(P3_SELFHOST_CXXLIB -lstdc++)
+  endif()
+  string(CONCAT P3_SELFHOST_FLAGS
+         "-I ${P3_SELFHOST_DIR} -L${P3_SELFHOST_DIR} -lp3LatePasses "
+         "-L${P3_SELFHOST_LLVM_LIBDIR} ${P3_LLVM_LIBS} ${P3_SELFHOST_CXXLIB}")
   file(WRITE ${P3_SELFHOST_DIR}/flags.txt "${P3_SELFHOST_FLAGS}\n")
   message(STATUS "Self-hosted compiler build flags: ${P3_SELFHOST_FLAGS}")
 endif()
@@ -251,7 +262,7 @@ if(P3_SELFHOST_FLAGS)
             ${P3_SELFHOST_CHECK_FLAGS} ${P3_SELFHOST_FLAG_LIST}
             -I ${PROJECT_SOURCE_DIR}/selfhost ${PROJECT_SOURCE_DIR}/selfhost/p3.pas
             -o ${PROJECT_BINARY_DIR}/bin/p3-self
-    DEPENDS p3 pascalrt rtl ${P3_SELFHOST_SOURCES}
+    DEPENDS p3 p3LatePasses pascalrt rtl ${P3_SELFHOST_SOURCES}
     COMMENT "Building the self-hosted compiler (bin/p3-self)"
     VERBATIM)
   add_custom_target(p3-self DEPENDS ${PROJECT_BINARY_DIR}/bin/p3-self)

@@ -66,7 +66,7 @@ if(Python3_FOUND AND P3_SELFHOST_FLAGS)
             --p3 $<TARGET_FILE:p3> --runtime $<TARGET_FILE:pascalrt>
             --work ${PROJECT_BINARY_DIR}/bootstrap
             --flags ${PROJECT_BINARY_DIR}/selfhost/flags.txt ${P3_BOOTSTRAP_ARGS}
-    DEPENDS p3 pascalrt rtl
+    DEPENDS p3 p3LatePasses pascalrt rtl
     COMMENT "Bootstrapping the self-hosted compiler"
     USES_TERMINAL)
   # The stage-1 seed (S11): build/seed/p3-seed-<version>-<triple>[.tar.gz].
@@ -75,7 +75,7 @@ if(Python3_FOUND AND P3_SELFHOST_FLAGS)
             --p3 $<TARGET_FILE:p3> --runtime $<TARGET_FILE:pascalrt>
             --flags ${PROJECT_BINARY_DIR}/selfhost/flags.txt
             --out ${PROJECT_BINARY_DIR}/seed
-    DEPENDS p3 pascalrt
+    DEPENDS p3 p3LatePasses pascalrt
     COMMENT "Building the stage-1 seed"
     USES_TERMINAL)
 endif()

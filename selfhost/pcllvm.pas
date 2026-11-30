@@ -129,6 +129,10 @@ procedure LLVMPassBuilderOptionsSetLoopUnrolling(o: pointer; v: longint); cdecl;
 function LLVMRunPasses(m: pointer; passes: pchar; tm, options: pointer): pointer; cdecl;
   external name 'LLVMRunPasses';
 function LLVMGetErrorMessage(e: pointer): pchar; cdecl; external name 'LLVMGetErrorMessage';
+{ not LLVM's: p3's own passes, C++ shared with the C++ p3
+  (src/codegen/LatePasses.cpp, the library p3LatePasses) }
+procedure p3RunLatePasses(m, tm: pointer; optLevel: longint); cdecl;
+  external name 'p3_run_late_passes';
 function LLVMPrintModuleToFile(m: pointer; path: pchar; var msg: pchar): longint; cdecl;
   external name 'LLVMPrintModuleToFile';
 function LLVMTargetMachineEmitToMemoryBuffer(tm, m: pointer; kind: longint;
@@ -589,6 +593,10 @@ begin
       takeMessage(err, LLVMGetErrorMessage(e));
       exit;
     end;
+    { as the C++ p3's optimizeModule; the Pascal compiler has no profile
+      options }
+    if (opt >= 2) and (sizeLevel = 0) then
+      p3RunLatePasses(m, tm, opt);
   end;
   llvmParseAndOptimize := m;
 end;

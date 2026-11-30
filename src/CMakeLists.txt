@@ -44,6 +44,21 @@ add_library(p3Sema STATIC
 )
 target_link_libraries(p3Sema PUBLIC p3AST)
 
+# p3's own optimization passes, in a library of their own: the self-hosted
+# compiler links it too (--link-shared libLLVM, see the top-level file), so
+# it depends on nothing else of p3. It sits with the self-hosted compiler's
+# other build files.
+add_library(p3LatePasses STATIC codegen/LatePasses.cpp)
+target_link_libraries(p3LatePasses PUBLIC ${P3_LLVM_LIBS})
+set_target_properties(p3LatePasses PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/selfhost)
+# As LLVM is built: without exceptions the code needs no unwinder, which
+# Free Pascal's link of the self-hosted compiler would not bring.
+if(NOT LLVM_ENABLE_EH)
+  target_compile_options(p3LatePasses PRIVATE -fno-exceptions)
+endif()
+
 add_library(p3CodeGen STATIC
   codegen/CodeGen.cpp
   codegen/CodeGenAnalysis.cpp
@@ -54,7 +69,7 @@ add_library(p3CodeGen STATIC
   codegen/CodeGenStmtExpr.cpp
   codegen/Backend.cpp
 )
-target_link_libraries(p3CodeGen PUBLIC p3AST)
+target_link_libraries(p3CodeGen PUBLIC p3AST p3LatePasses)
 
 add_library(p3Driver STATIC
   driver/Driver.cpp

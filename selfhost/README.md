@@ -2,16 +2,27 @@
 
 p3 written in Pascal (the dialect in [DIALECT.md](DIALECT.md)); the plan is
 [../localdocs/SELFHOST.md](../localdocs/SELFHOST.md). It links with libLLVM (its back end calls
-the LLVM-C API), so it needs two things from the CMake build: the target
+the LLVM-C API), so it needs three things from the CMake build: the target
 initializers of that LLVM (`build/selfhost/llvmtargets.inc`, written by
-`utils/gen-llvm-targets.py`) and the link options, both in
-`build/selfhost/flags.txt` (e.g. `-I build/selfhost -L/usr/lib/llvm-23/lib
--lLLVM-23`). It builds with p3 and with Free Pascal:
+`utils/gen-llvm-targets.py`), `libp3LatePasses.a` next to it, and the link
+options, in `build/selfhost/flags.txt` (e.g. `-I build/selfhost
+-Lbuild/selfhost -lp3LatePasses -L/usr/lib/llvm-23/lib -lLLVM-23
+-lstdc++`; `-lc++` on macOS).
+
+One part of it is not Pascal: the passes both compilers run after LLVM's own
+at `-O2` and above ([../src/codegen/LatePasses.cpp](../src/codegen/LatePasses.cpp),
+the library `p3LatePasses`). They use LLVM's C++ analyses, which the C API
+does not offer, so the two compilers share the code, and `pcllvm.pas` calls
+it through one C function. It must not depend on anything else in `src/`.
+
+It builds with p3 and with Free Pascal (on macOS leave out
+`--undefined`, which is for GNU ld, as FPC puts the libraries first):
 
 ```sh
 build/bin/p3 --mode=tp $(cat build/selfhost/flags.txt) -I selfhost selfhost/p3.pas -o build/p3-self
 fpc -Mobjfpc -Sh- -Cr -Co -FUbuild/fpc-units -Fibuild/selfhost \
-    -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 -obuild/p3-fpc selfhost/p3.pas
+    -k--undefined=p3_run_late_passes -k-Lbuild/selfhost -k-lp3LatePasses -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 \
+    -k-lstdc++ -k$(c++ -print-libgcc-file-name) -obuild/p3-fpc selfhost/p3.pas
 ```
 
 | File | Contents |
@@ -85,8 +96,8 @@ Testing:
   on more inputs (fuzz corpora).
 - The stage-1 seed: `ninja -C build seed` writes `build/seed/p3-seed-*`;
   `utils/seed.py bootstrap --seed <seed> [--from ir]` bootstraps from it
-  without the C++ p3 (needs `cc`, libLLVM 23 and `llvm-config`, and clang
-  for `--from ir`). See SELFHOST.md S11.
+  without the C++ p3 (needs `cc`, `c++`, libLLVM 23 with its headers and
+  `llvm-config`, and clang for `--from ir`). See SELFHOST.md S11.
 - Separate units: `utils/bootstrap.py --separate` also builds the compiler
   from its separately compiled units (each unit with `-c`, then `p3.pas`
   with `-fseparate-units`; objects are written next to the sources, so it

@@ -21,8 +21,9 @@ p3-seed-<version>-<triple>, holding
   utils/seed.py bootstrap --seed <dir or .tar.gz> [--from binary|ir]
       [--work build/seed-bootstrap] [--llvm-config llvm-config-23]
       Bootstraps from a seed: no C++ p3 and no CMake. The runtime is
-      compiled from runtime/*.c with cc, the LLVM-specific parts come from
-      llvm-config. Stage 1 is the seed's binary (or built from its IR with
+      compiled from runtime/*.c with cc, p3's own optimization passes
+      (src/codegen/LatePasses.cpp) with c++, and the LLVM-specific parts
+      come from llvm-config. Stage 1 is the seed's binary (or built from its IR with
       clang); stage 2 and stage 3 are built from selfhost/; stage 2 and
       stage 3 must write the same IR, and if the sources are those of the
       seed, the seed's IR too.
@@ -142,16 +143,36 @@ def cmd_make(args):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def llvm_settings(llvm_config, include_out):
-    """The flags that build selfhost/p3.pas, without CMake: the target
-    initializers and the libLLVM link options, from llvm-config."""
+def build_late_passes(llvm_config, cxx, out):
+    """libp3LatePasses.a, p3's own passes (C++, shared with the C++ p3), with
+    the C++ compiler, as src/CMakeLists.txt builds it."""
+    cxx = cxx or os.environ.get("CXX") or shutil.which("c++") or \
+        shutil.which("clang++") or "g++"
+    obj = os.path.join(out, "LatePasses.o")
+    run([cxx] + run([llvm_config, "--cxxflags"]).split() +
+        ["-O2", "-fPIC", "-I", "include", "-c",
+         os.path.join("src", "codegen", "LatePasses.cpp"), "-o", obj])
+    lib = os.path.join(out, "libp3LatePasses.a")
+    if os.path.exists(lib):
+        os.remove(lib)
+    run([shutil.which("ar") or "ar", "rcs", lib, obj])
+
+
+def llvm_settings(llvm_config, cxx, include_out):
+    """What building selfhost/p3.pas needs, made without CMake: the target
+    initializers and p3LatePasses. Returns the flags for p3, and the link
+    options alone (p3LatePasses, libLLVM from llvm-config and the C++
+    standard library)."""
     includedir = run([llvm_config, "--includedir"]).strip()
     libdir = run([llvm_config, "--libdir"]).strip()
     libs = run([llvm_config, "--link-shared", "--libs"]).split()
     os.makedirs(include_out, exist_ok=True)
     run([sys.executable, os.path.join(ROOT, "utils", "gen-llvm-targets.py"), includedir,
          os.path.join(include_out, "llvmtargets.inc")])
-    return ["-I", include_out, "-L" + libdir] + libs, libdir, libs
+    build_late_passes(llvm_config, cxx, include_out)
+    link = ["-L" + include_out, "-lp3LatePasses", "-L" + libdir] + libs + \
+        ["-lc++" if sys.platform == "darwin" else "-lstdc++"]
+    return ["-I", include_out] + link, link
 
 
 def build_runtime(work):
@@ -218,7 +239,9 @@ def cmd_bootstrap(args):
 
     runtime = build_runtime(work)
     log("built the runtime with the C compiler")
-    flags, libdir, libs = llvm_settings(args.llvm_config, os.path.join(work, "selfhost"))
+    flags, link = llvm_settings(args.llvm_config, args.cxx,
+                                os.path.join(work, "selfhost"))
+    log("built p3's own passes with the C++ compiler")
 
     s1 = install(os.path.join(work, "stage1"), runtime)
     if args.from_ == "binary":
@@ -228,8 +251,8 @@ def cmd_bootstrap(args):
         clang = args.clang or shutil.which("clang-23") or shutil.which("clang")
         if not clang:
             sys.exit("seed: --from ir needs clang (set --clang)")
-        run([clang, "-w", "-O2", os.path.join(seed, "p3.ll"), runtime,
-             "-L" + libdir] + libs + ["-lm", "-o", s1])
+        run([clang, "-w", "-O2", os.path.join(seed, "p3.ll"), runtime] + link +
+            ["-lm", "-o", s1])
         log("stage 1: built from the seed's IR with %s" % clang)
 
     s2 = install(os.path.join(work, "stage2"), runtime)
@@ -273,6 +296,8 @@ def main():
     bs.add_argument("--work", default=os.path.join(ROOT, "build", "seed-bootstrap"))
     bs.add_argument("--llvm-config", default=shutil.which("llvm-config-23") or "llvm-config")
     bs.add_argument("--clang", help="for --from ir")
+    bs.add_argument("--cxx", help="the C++ compiler for src/codegen/LatePasses.cpp "
+                    "(default: $CXX, else c++)")
     bs.add_argument("--require-same", action="store_true",
                     help="fail unless the sources are those of the seed")
     args = ap.parse_args()
