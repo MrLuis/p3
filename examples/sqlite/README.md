@@ -1,7 +1,8 @@
 # sqlite
 
-A small SQLite 3 demo written in Pascal: the C API is declared with
-`external 'sqlite3'`, a unit wraps connections and results, and the program
+A small SQLite 3 demo written in Pascal: the C API comes from the RTL's
+`sqlite3` unit (`cdecl; external 'sqlite3'`, so the build links
+`-lsqlite3`), a unit wraps connections and results, and the program
 creates, fills, queries and updates a `people` table.
 
 ```sh
@@ -43,15 +44,18 @@ Database now has 6 people, 5680.75 in balances
 | File | Contents |
 |---|---|
 | `src/sqlite.pas` | the program: schema, seed data, queries, updates and output |
-| `src/lib/sqlite3.pas` | the SQLite C functions used here, as `cdecl; external 'sqlite3'` declarations, and their constants |
+| `../../rtl/sqlite3.pas` | the RTL's `sqlite3` unit, the whole C API of sqlite3.h, as `cdecl; external 'sqlite3'` declarations, and its constants |
 | `src/lib/sqlitedb.pas` | `TDatabase`, `TResultSet`, `TRow`, `TValue`, and tagged SQL templates |
 
 ## What it shows
 
-- **C integration.** `sqlite3.pas` is a plain external declaration unit:
-  opaque `sqlite3` and `sqlite3_stmt` handles are `pointer`, `int64` is
-  `int64`, and `const char *` is `pchar`. Naming the library after
-  `external` makes p3 link `-lsqlite3`; `p3.json` needs no `libraries` entry.
+- **C integration.** The RTL's `sqlite3` unit is a plain external
+  declaration unit: opaque `sqlite3` and `sqlite3_stmt` handles are
+  `pointer`, `int64` is `int64`, and `const char *` is `pchar`. Naming the
+  library after `external` makes p3 link `-lsqlite3`; `p3.json` needs no
+  `libraries` entry. Callbacks and destructors are typed, so the wrapper
+  passes `SQLITE_NULL_EXEC` for "no row callback" and `SQLITE_STATIC` for
+  text it keeps alive itself.
 - **Tagged SQL templates.** The text of a tagged template becomes the SQL and
   each `${value}` becomes a bound `?` parameter, so values never become part
   of the SQL text:
@@ -91,8 +95,7 @@ Database now has 6 people, 5680.75 in balances
 
 SQLite 3 must be installed where the linker finds it: it is built into macOS,
 on Debian/Ubuntu install `libsqlite3-dev` (and SQLite itself for the
-`sqlite3` command). The declarations here cover the calls the demo uses, not
-the whole API.
+`sqlite3` command).
 
 The wrapper is meant to be readable, not to be the last word in SQLite
 wrappers: a tagged `Query`/`Exec` runs one statement, plain `Exec('...')` runs

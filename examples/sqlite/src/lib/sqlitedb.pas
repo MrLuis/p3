@@ -331,20 +331,20 @@ begin
       vtChar:
         begin
           Keep[I] := Values[I].VChar;
-          Code := sqlite3_bind_text(Stmt, I + 1, pchar(Keep[I]), 1, nil);
+          Code := sqlite3_bind_text(Stmt, I + 1, pchar(Keep[I]), 1, SQLITE_STATIC);
         end;
       vtString:
         begin
           Keep[I] := Values[I].VString^;
-          Code := sqlite3_bind_text(Stmt, I + 1, pchar(Keep[I]), length(Keep[I]), nil);
+          Code := sqlite3_bind_text(Stmt, I + 1, pchar(Keep[I]), length(Keep[I]), SQLITE_STATIC);
         end;
       vtAnsiString:
         begin
           Keep[I] := string(Values[I].VAnsiString);
-          Code := sqlite3_bind_text(Stmt, I + 1, pchar(Keep[I]), length(Keep[I]), nil);
+          Code := sqlite3_bind_text(Stmt, I + 1, pchar(Keep[I]), length(Keep[I]), SQLITE_STATIC);
         end;
       vtPChar:
-        Code := sqlite3_bind_text(Stmt, I + 1, Values[I].VPChar, -1, nil);
+        Code := sqlite3_bind_text(Stmt, I + 1, Values[I].VPChar, -1, SQLITE_STATIC);
       vtPointer:
         if Values[I].VPointer = nil then
           Code := sqlite3_bind_null(Stmt, I + 1)
@@ -445,7 +445,7 @@ var
   Detail: string;
 begin
   Message := nil;
-  Code := sqlite3_exec(FHandle, pchar(SQL), nil, nil, Message);
+  Code := sqlite3_exec(FHandle, pchar(SQL), SQLITE_NULL_EXEC, nil, Message);
   if Code <> SQLITE_OK then
   begin
     if Message <> nil then
