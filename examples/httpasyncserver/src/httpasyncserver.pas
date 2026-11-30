@@ -72,11 +72,30 @@ begin
     C.Text(200, 'slept ' + IntToStr(Wait(Pause(StrToInt(R.URLParam('ms'))))) + ' ms' + #10));
 end;
 
+{ Sending only hands the bytes to the system. Exiting with the connection
+  open can then reset it and lose the end of a big answer (seen on
+  Windows). So: no more sending, and wait for the client to close, or to
+  say nothing for 5 s. }
+procedure CloseWhenRead(s: TSocket);
+var
+  buf: array[0..255] of byte;
+begin
+  NetShutdownWrite(s);
+  try
+    while (NetWaitFdUntil(s, true, false, 5000) and NW_TIMEOUT) = 0 do
+      if NetReadIntoDirect(s, @buf, SizeOf(buf)) <= 0 then
+        break;
+  except
+    on ENetError do ;     { the client reset the connection: it is gone }
+  end;
+end;
+
 { after each answer (in the connection's task) }
 procedure Answered(C: THttpContext);
 begin
   if (SiteServed.Increment = MaxRequests) and (MaxRequests > 0) then
   begin
+    CloseWhenRead(C.Socket);
     Writeln('stopped after ', MaxRequests, ' request(s)');
     Flush(Output);
     halt(0);

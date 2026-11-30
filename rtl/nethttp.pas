@@ -58,7 +58,8 @@
    thread: the answer goes out and the connection goes on. If the client
    left meanwhile, Complete frees the context instead (do not touch it
    after Complete). C.Conn is the context's connection (nil on the async
-   engine), C.Conn.Loop its loop.
+   engine), C.Conn.Loop its loop. C.Socket is the async engine's
+   connection (-1 on the loop engine).
 
    Memory. Between requests an idle keep-alive connection keeps no buffer
    and a small context (Shrink); on the loop engine none at all, unless the
@@ -138,6 +139,7 @@ type
     FAnswered: Boolean;
     FClose: Boolean;
     FRoute: TRouteContext;
+    FSocket: TSocket;          { the async engine's (-1 otherwise) }
     { the loop engine }
     FConn: TLoopConn;
     FHandler, FAfter: THttpHandler;
@@ -206,6 +208,8 @@ type
     property Deferred: Boolean read FDeferred;
     { the loop engine's connection (nil on the async engine) }
     property Conn: TLoopConn read FConn;
+    { the async engine's connection (-1 on the loop engine) }
+    property Socket: TSocket read FSocket;
     { netrouter's context, reused (made on first use) }
     property Route: TRouteContext read GetRoute;
     { (internal) drops what a request left behind: the engines call it
@@ -854,6 +858,7 @@ end;
 constructor THttpContext.Create;
 begin
   inherited Create;
+  FSocket := -1;
   ResetAnswer;
 end;
 
@@ -1836,6 +1841,7 @@ begin
   NetSetNoDelay(Sock);
   ctx := THttpContext.Create;
   ctx.FResumable := true;
+  ctx.FSocket := Sock;
   cap := 0;
   buf := nil;
   len := 0;
