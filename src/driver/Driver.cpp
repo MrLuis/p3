@@ -124,7 +124,7 @@ size_t implementationOffset(llvm::StringRef S) {
   size_t I = 0, N = S.size();
   while (I < N) {
     char C = S[I];
-    if (C == '\'' || C == '#') { // string (and a # code follows it)
+    if (C == '\'') { // string (a #13 outside one is skipped as it comes)
       ++I;
       while (I < N) {
         if (S[I] == '\'') {

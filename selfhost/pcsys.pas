@@ -39,6 +39,8 @@ function sysWriteFile(const path: string; p: PCharArray; count: int64): boolean;
 { Is path a directory? }
 function sysIsDirectory(const path: string): boolean;
 function sysOpenError(const path: string): string;
+{ The same for a file that cannot be created or written. }
+function sysCreateError(const path: string): string;
 function sysFileExists(const path: string): boolean;
 { Does path name a file that is not a directory? }
 function sysIsRegularFile(const path: string): boolean;
@@ -260,6 +262,31 @@ begin
     sysOpenError := 'Is a directory'
   else
     sysOpenError := 'Permission denied';
+end;
+
+function sysCreateError(const path: string): string;
+var
+  i: longint;
+  cdir: string;
+  dir: string;
+begin
+  dir := '.';
+  for i := length(path) downto 1 do
+    if path[i] = '/' then
+    begin
+      if i = 1 then
+        dir := '/'
+      else
+        dir := copy(path, 1, i - 1);
+      break;
+    end;
+  toC(dir, cdir);
+  if sysIsDirectory(path) then
+    sysCreateError := 'Is a directory'
+  else if c_access(@cdir[1], 0) <> 0 then
+    sysCreateError := 'No such file or directory'
+  else
+    sysCreateError := 'Permission denied';
 end;
 
 function sysFileExists(const path: string): boolean;

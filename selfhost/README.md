@@ -116,4 +116,23 @@ Testing:
   from its separately compiled units (each unit with `-c`, then `p3.pas`
   with `-fseparate-units`; objects are written next to the sources, so it
   works on a copy of `selfhost/`).
+- Memory: `utils/selfhost-asan.py --build build` builds `build/bin/p3-self-asan`,
+  the Pascal compiler with AddressSanitizer (run it with
+  `ASAN_OPTIONS=detect_leaks=0`). It is built with `-dP3_CHECKED_ARENA`, so
+  that each arena block is a heap allocation of its own: in the normal arena
+  running past a block is not seen. The optimizer and libLLVM are not
+  instrumented, and AddressSanitizer does not find reads of uninitialized
+  memory.
+- Fuzzing: `utils/selfhost-fuzz.py --ref build/bin/p3 --new
+  build/bin/p3-self-asan` gives both compilers the same mutated programs and
+  reports crashes, hangs, and different diagnostics or IR (`--seed`,
+  `--count`; `--corpus` runs files as they are, e.g. a p3-fuzz corpus).
+  Programs with compiletime routines or generators are left out, as
+  compiling them runs code. CI runs both (the `selfhost-safety` job).
+- Known: deeply recursive input overflows the stack. The self-hosted
+  compiler takes about 50 KB of stack per level of an expression in code
+  generation, so with an 8 MB stack one expression can chain about 250
+  operators (the C++ p3: over 5,000). Hence `--max-repeat=100` in CI.
+- Compiletime constants and generators share a cache next to the source, so a
+  sweep over their test inputs must run with `--jobs=1`.
 - lit runs all of these: `tests/run/selfhost.test`, `tests/selfhost/*.test`.

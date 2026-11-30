@@ -335,6 +335,62 @@ jobs:
             build-tsan/tests/run/netasync-shared.pas \
             build-tsan/tests/run/netasync-bigread.pas
 
+  # The self-hosted compiler's own safety (selfhost/README.md): an
+  # AddressSanitizer build of it compiles the repository's programs and mutated
+  # ones, and must report nothing and agree with the C++ p3.
+  selfhost-safety:
+    runs-on: ubuntu-24.04
+    env:
+      LLVM_VERSION: 23
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up LLVM ${{ env.LLVM_VERSION }}
+        uses: ./.github/actions/setup-llvm
+        with:
+          llvm-version: ${{ env.LLVM_VERSION }}
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
+            -DCMAKE_C_COMPILER="$HOST_CC" \
+            -DCMAKE_CXX_COMPILER="$HOST_CXX"
+          ninja -C build
+          python3 utils/selfhost-asan.py --build build \
+            --llvm-config "$LLVM_PREFIX/bin/llvm-config"
+
+      # (Not tests/driver and examples: their compiletime routines and
+      # generators share a cache, which compilers running at once break.)
+      - name: The repository's programs
+        run: |
+          for options in "-o -" "-g -o -"; do
+            python3 utils/selfhost-diff.py --ref build/bin/p3 \
+              --new build/bin/p3-self-asan --action=--emit-llvm \
+              --extra="--no-project $options" --modes=iso,tp,objfpc \
+              tests/lexer tests/parser tests/sema tests/codegen tests/run \
+              tests/windows selfhost bench rtl
+          done
+
+      # Nothing here is random from run to run: a seed gives the same mutants
+      # of the same files. --max-repeat: the stack's known limit.
+      - name: Mutated programs
+        run: |
+          python3 utils/selfhost-fuzz.py --ref build/bin/p3 \
+            --new build/bin/p3-self-asan --count=20000 --seed=1 \
+            --max-repeat=100 --out=selfhost-fuzz-failures
+
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfhost-fuzz-failures
+          path: selfhost-fuzz-failures
+          if-no-files-found: ignore
+          retention-days: 7
+
   fuzz-smoke:
     runs-on: ubuntu-24.04
     env:

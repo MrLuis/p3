@@ -52,8 +52,9 @@ procedure disableRuntimeInternalizing;
   as the program's own code instead of their objects (Driver.cpp's
   wholeProgramIRs, Backend.cpp's linkUnitIRWhole). }
 procedure enableWholeProgram;
-{ Writes the module's textual IR to path (the .ll next to a unit's object). }
-function writeModuleText(const ir: TBuf; const path: string): boolean;
+{ Writes the module's textual IR to path (the .ll next to a unit's object).
+  If it cannot, that is only a warning: the object does not need it. }
+procedure writeModuleText(const ir: TBuf; const path: string);
 { The host CPU and its features (-mcpu=native). }
 function hostCPUName: string;
 function hostCPUFeatures: PName;
@@ -64,9 +65,10 @@ implementation
 
 function writeText(const ir: TBuf; const path: string): boolean; forward;
 
-function writeModuleText(const ir: TBuf; const path: string): boolean;
+procedure writeModuleText(const ir: TBuf; const path: string);
 begin
-  writeModuleText := writeText(ir, path);
+  if not sysWriteFile(path, ir.data, ir.len) then
+    diagWarning(noLoc, 'cannot open ''' + path + ''': ' + sysCreateError(path));
 end;
 
 function hostCPUName: string;
@@ -596,7 +598,7 @@ begin
   else if not sysWriteFile(path, ir.data, ir.len) then
   begin
     diagError(noLoc, 'cannot open output file ''' + path + ''': ' +
-               sysOpenError(path));
+               sysCreateError(path));
     writeText := false;
   end;
 end;

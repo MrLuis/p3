@@ -1,0 +1,18 @@
+; The files both compilers write next to a compiled unit's object.
+; REQUIRES: selfhost-build
+; RUN: %p3 --mode=tp %selfhost-flags -I %S/../../selfhost %S/../../selfhost/p3.pas -o %t.p3
+; The precompiled interface (.p3i), the same from both, for a unit with a
+; character code before its implementation. (The unit is copied: an interface
+; is also written next to the source.)
+; RUN: rm -rf %t.i && mkdir -p %t.i/cpp %t.i/self && cp %S/Inputs/charcode.pas %t.i/
+; RUN: %p3 -c --mode=tp -o %t.i/cpp/charcode.o %t.i/charcode.pas
+; RUN: %t.p3 -c --mode=tp -o %t.i/self/charcode.o %t.i/charcode.pas
+; RUN: diff %t.i/cpp/charcode.p3i %t.i/self/charcode.p3i
+; At -O2 also the unit's IR (.ll). When that cannot be written (here a
+; directory has its name) both only warn: the object does not need it.
+; RUN: mkdir -p %t.i/ir/charcode.ll
+; RUN: %p3 -c --mode=tp -O2 -o %t.i/ir/charcode.o %t.i/charcode.pas 2>&1 | FileCheck %s
+; RUN: %t.p3 -c --mode=tp -O2 -o %t.i/ir/charcode.o %t.i/charcode.pas 2>&1 | FileCheck %s
+
+; CHECK: warning: cannot open '{{.*}}charcode.ll': Is a directory
+; CHECK-NOT: error

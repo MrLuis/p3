@@ -1710,7 +1710,7 @@ var
   inlineLoc, forwardLoc, varArgsLoc, staticLoc: TLoc;
   libraryName: PName;
   libraryExpr, nameExpr: PNode;
-  kind: string;
+  kind, declared: string;
   loc: TLoc;
   name, clsName: TIdent;
   i: longint;
@@ -1760,10 +1760,13 @@ begin
     parseTypeParamList;
   if identValid(name) and (mk <> mtNone) and not identValid(clsName) then
   begin
+    { (a copy: later messages name the plain kind) }
     if parsingClassInit then
-      kind := 'class ' + kind;
-    diagErrorR(name.loc, 'a ' + kind + ' must be declared in a class; ' +
-               'implement it as ''' + kind + ' TClass.' + nameStr(name.spelling) +
+      declared := 'class ' + kind
+    else
+      declared := kind;
+    diagErrorR(name.loc, 'a ' + declared + ' must be declared in a class; ' +
+               'implement it as ''' + declared + ' TClass.' + nameStr(name.spelling) +
                '''', identRange(name));
   end;
   if identValid(clsName) and (mk = mtNone) then
@@ -7467,7 +7470,7 @@ begin
           if hi = nil then
             exit;
         end;
-        if not expect(tkRSquare, 'after slice') then
+        if not expect(tkRSquare, 'after slice range') then
         begin
           diagNote(lbrack, 'to match this ''[''');
           exit;

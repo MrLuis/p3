@@ -5959,7 +5959,9 @@ begin
           exit(d^.asyncType); { its task }
         if (d^.iterType <> nil) and acceptsArgCount(d^.params, 0) then
           exit(d^.iterType); { its iterator }
-        if not d^.isFunction then
+        { (an async routine or an iterator gives a value: with parameters,
+          what it lacks is their arguments) }
+        if not d^.isFunction and (d^.asyncType = nil) and (d^.iterType = nil) then
         begin
           ms('procedure ''');
           maN(e^.ref.spelling);
@@ -7402,32 +7404,35 @@ end;
 
 function visitSlice(e: PNode): PType;
 var
-  bt, lt, ht, elem: PType;
-  ro: boolean;
+  bt, elem: PType;
+  ro, ok: boolean;
+
+  { A bound that does not check makes the slice an error too, so that no
+    more is said about it. }
+  procedure checkBound(bound: PNode);
+  var
+    it: PType;
+  begin
+    if bound = nil then
+      exit;
+    it := check(bound);
+    if isError(it) then
+      ok := false
+    else if not isIntegerLike(it) then
+    begin
+      ms('slice bound must be an integer');
+      errR(bound^.b, nodeRange(bound));
+      ok := false;
+    end;
+  end;
+
 begin
   visitSlice := errorType;
   bt := check(e^.sliceBase);
-  if e^.sliceLo <> nil then
-  begin
-    lt := check(e^.sliceLo);
-    if not isError(lt) and not isIntegerLike(lt) then
-    begin
-      ms('slice bound must be an integer, not ');
-      maT(lt);
-      errR(e^.sliceLo^.b, nodeRange(e^.sliceLo));
-    end;
-  end;
-  if e^.sliceHi <> nil then
-  begin
-    ht := check(e^.sliceHi);
-    if not isError(ht) and not isIntegerLike(ht) then
-    begin
-      ms('slice bound must be an integer, not ');
-      maT(ht);
-      errR(e^.sliceHi^.b, nodeRange(e^.sliceHi));
-    end;
-  end;
-  if isError(bt) then
+  ok := not isError(bt);
+  checkBound(e^.sliceLo);
+  checkBound(e^.sliceHi);
+  if not ok then
     exit;
   if bt^.kind = tySpan then
     exit(spanType(bt^.spanElement, bt^.spanReadOnly));

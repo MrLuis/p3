@@ -1515,10 +1515,7 @@ begin
   { an IR file present is always the object's (Driver.cpp's compileUnit):
     at -O0 an earlier one is removed }
   if (kind = okObj) and (optLevel > 0) and (outputFile <> '-') then
-  begin
-    if not writeModuleText(outBuf, unitIRPath(outputFile)) then
-      exit;
-  end
+    writeModuleText(outBuf, unitIRPath(outputFile))
   else if (kind = okObj) and (outputFile <> '-') then
     sysRemoveFile(unitIRPath(outputFile));
   compileUnit := emitOutput(outBuf, smFileName(fid), kind, optLevel, sizeLevel,

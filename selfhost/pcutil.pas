@@ -151,10 +151,18 @@ function arenaAlloc(size: int64): pointer;
 var
   p: pointer;
 begin
+{$IFDEF P3_CHECKED_ARENA}
+  { for utils/selfhost-asan.py: each block is its own allocation, of exactly
+    the size asked for, so that a memory checker sees where it ends }
+  if size = 0 then
+    size := 1;
+  if true then
+{$ELSE}
   size := (size + 7) div 8 * 8;
   if size = 0 then
     size := 8;
   if size > chunkSize div 4 then
+{$ENDIF}
   begin
     { large blocks get their own allocation }
     getmem(p, size);

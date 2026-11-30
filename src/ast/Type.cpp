@@ -338,6 +338,8 @@ static std::string formatOrdinal(Type *T, int64_t V) {
   if (auto *E = llvm::dyn_cast<EnumType>(B))
     if (V >= 0 && static_cast<size_t>(V) < E->getValues().size())
       return E->getValues()[V]->getName().Spelling.str();
+  if (isQWord(B))
+    return std::to_string(static_cast<uint64_t>(V));
   return std::to_string(V);
 }
 
