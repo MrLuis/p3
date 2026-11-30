@@ -169,7 +169,7 @@ add_subdirectory(rtl)
 
 # ---------------------------------------------------------------------------
 # The self-hosted compiler (SELFHOST.md S11) links with libLLVM through the
-# LLVM-C API, and with p3LatePasses (src/), p3's own passes, which need
+# LLVM-C API, and with p3LatePasses (src/), the optimizer, which needs
 # LLVM's C++ API. Its LLVM-specific parts live in the build directory:
 #   selfhost/llvmtargets.inc  the target initializers of this LLVM
 #   selfhost/flags.txt        the options to build selfhost/p3.pas with p3

@@ -44,8 +44,8 @@ add_library(p3Sema STATIC
 )
 target_link_libraries(p3Sema PUBLIC p3AST)
 
-# p3's own optimization passes, in a library of their own: the self-hosted
-# compiler links it too (--link-shared libLLVM, see the top-level file), so
+# The optimizer (LLVM's pipeline and p3's own passes), in a library of its
+# own: the self-hosted compiler links it too (--link-shared libLLVM, see the top-level file), so
 # it depends on nothing else of p3. It sits with the self-hosted compiler's
 # other build files.
 add_library(p3LatePasses STATIC codegen/LatePasses.cpp)

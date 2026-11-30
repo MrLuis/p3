@@ -33,7 +33,7 @@ function llvmTargetMachine(target: pointer; const triple: string; opt: longint;
 { The data layout string of a target machine. }
 function llvmDataLayout(tm: pointer): string;
 { Parses IR text into a module (named name), verifies it and, at opt > 0,
-  runs default<O[opt]>. Returns the module, or nil and the error.
+  optimizes it. Returns the module, or nil and the error.
   unitIRs: the separately compiled units' IR files to link before the
   optimization (their definitions stay available_externally), or empty.
   runtimeIR: the runtime's LLVM IR (libpascalrt.ll) to link into the
@@ -116,23 +116,10 @@ function LLVMCreateTargetDataLayout(tm: pointer): pointer; cdecl;
   external name 'LLVMCreateTargetDataLayout';
 function LLVMCopyStringRepOfTargetData(td: pointer): pchar; cdecl;
   external name 'LLVMCopyStringRepOfTargetData';
-function LLVMCreatePassBuilderOptions: pointer; cdecl;
-  external name 'LLVMCreatePassBuilderOptions';
-procedure LLVMPassBuilderOptionsSetSLPVectorization(o: pointer; v: longint); cdecl;
-  external name 'LLVMPassBuilderOptionsSetSLPVectorization';
-procedure LLVMPassBuilderOptionsSetLoopVectorization(o: pointer; v: longint); cdecl;
-  external name 'LLVMPassBuilderOptionsSetLoopVectorization';
-procedure LLVMPassBuilderOptionsSetLoopInterleaving(o: pointer; v: longint); cdecl;
-  external name 'LLVMPassBuilderOptionsSetLoopInterleaving';
-procedure LLVMPassBuilderOptionsSetLoopUnrolling(o: pointer; v: longint); cdecl;
-  external name 'LLVMPassBuilderOptionsSetLoopUnrolling';
-function LLVMRunPasses(m: pointer; passes: pchar; tm, options: pointer): pointer; cdecl;
-  external name 'LLVMRunPasses';
-function LLVMGetErrorMessage(e: pointer): pchar; cdecl; external name 'LLVMGetErrorMessage';
-{ not LLVM's: p3's own passes, C++ shared with the C++ p3
+{ not LLVM's: the optimizer, C++ shared with the C++ p3
   (src/codegen/LatePasses.cpp, the library p3LatePasses) }
-procedure p3RunLatePasses(m, tm: pointer; optLevel: longint); cdecl;
-  external name 'p3_run_late_passes';
+procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel: longint); cdecl;
+  external name 'p3_optimize_module';
 function LLVMPrintModuleToFile(m: pointer; path: pchar; var msg: pchar): longint; cdecl;
   external name 'LLVMPrintModuleToFile';
 function LLVMTargetMachineEmitToMemoryBuffer(tm, m: pointer; kind: longint;
@@ -533,9 +520,9 @@ function llvmParseAndOptimize(const ir: TBuf; const name: string; tm: pointer; o
                               var rtProblem, unitProblem: string;
                               var err: TBuf): pointer;
 var
-  ctx, buf, m, e, opts: pointer;
+  ctx, buf, m: pointer;
   msg: pchar;
-  nb, passes: string;
+  nb: string;
 begin
   llvmParseAndOptimize := nil;
   rtProblem := '';
@@ -570,33 +557,9 @@ begin
       linkUnitIRs(ctx, m, unitIRs);
     if runtimeIR <> '' then
       rtProblem := linkRuntimeIR(ctx, m, runtimeIR, cpu, features, internalize);
-    { llvm::PipelineTuningOptions' defaults, as the C++ p3's PassBuilder
-      has them }
-    opts := LLVMCreatePassBuilderOptions;
-    LLVMPassBuilderOptionsSetLoopInterleaving(opts, 1);
-    LLVMPassBuilderOptionsSetLoopVectorization(opts, 1);
-    if (sizeLevel > 0) or (opt >= 2) then
-      LLVMPassBuilderOptionsSetSLPVectorization(opts, 1)
-    else
-      LLVMPassBuilderOptionsSetSLPVectorization(opts, 0);
-    LLVMPassBuilderOptionsSetLoopUnrolling(opts, 1);
-    { LLVM 23 has no Os and Oz pipelines: as the C++ p3, -Os runs O2's
-      and -Oz O1's (the definitions are marked optsize or minsize) }
-    if sizeLevel = 1 then
-      e := LLVMRunPasses(m, cstr('default<O2>', passes), tm, opts)
-    else if sizeLevel = 2 then
-      e := LLVMRunPasses(m, cstr('default<O1>', passes), tm, opts)
-    else
-      e := LLVMRunPasses(m, cstr('default<O' + intToStr(opt) + '>', passes), tm, opts);
-    if e <> nil then
-    begin
-      takeMessage(err, LLVMGetErrorMessage(e));
-      exit;
-    end;
-    { as the C++ p3's optimizeModule; the Pascal compiler has no profile
-      options }
-    if (opt >= 2) and (sizeLevel = 0) then
-      p3RunLatePasses(m, tm, opt);
+    { LLVM's pipeline and p3's own passes: the C++ p3's code, not the C
+      API's LLVMRunPasses, which builds another pipeline at O1 }
+    p3OptimizeModule(m, tm, opt, sizeLevel);
   end;
   llvmParseAndOptimize := m;
 end;

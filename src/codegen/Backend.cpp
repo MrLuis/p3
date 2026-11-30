@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/CodeGen/Backend.h"
-#include "p3/CodeGen/LatePasses.h"
 #include "p3/Basic/Diagnostics.h"
 
 #include "llvm/ADT/SmallString.h"
@@ -204,54 +203,6 @@ bool p3::writeModuleIR(llvm::Module &M, llvm::StringRef Path,
   }
   M.print(OS, nullptr);
   return true;
-}
-
-void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
-                         unsigned OptLevel, unsigned SizeLevel,
-                         const std::string &ProfileGen,
-                         const std::string &ProfileUse) {
-  auto RunPipeline = [&]() {
-    llvm::LoopAnalysisManager LAM;
-    llvm::FunctionAnalysisManager FAM;
-    llvm::CGSCCAnalysisManager CGAM;
-    llvm::ModuleAnalysisManager MAM;
-
-    llvm::PipelineTuningOptions PTO;
-    PTO.SLPVectorization = SizeLevel > 0 || OptLevel >= 2;
-    std::optional<llvm::PGOOptions> PGOOpt;
-    if (!ProfileUse.empty())
-      PGOOpt.emplace(ProfileUse, "", "", "", llvm::PGOOptions::IRUse);
-    else if (!ProfileGen.empty())
-      PGOOpt = llvm::PGOOptions("", "", "", "", llvm::PGOOptions::IRInstr);
-    llvm::PassBuilder PB(&TM, PTO, PGOOpt, /*PIC=*/nullptr);
-    PB.registerModuleAnalyses(MAM);
-    PB.registerCGSCCAnalyses(CGAM);
-    PB.registerFunctionAnalyses(FAM);
-    PB.registerLoopAnalyses(LAM);
-    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
-
-    llvm::OptimizationLevel Level;
-    if (SizeLevel == 1)
-      Level = llvm::OptimizationLevel::O2;
-    else if (SizeLevel == 2)
-      Level = llvm::OptimizationLevel::O1;
-    else
-      switch (OptLevel) {
-      case 0:  Level = llvm::OptimizationLevel::O0; break;
-      case 1:  Level = llvm::OptimizationLevel::O1; break;
-      case 2:  Level = llvm::OptimizationLevel::O2; break;
-      default: Level = llvm::OptimizationLevel::O3; break;
-      }
-    llvm::ModulePassManager MPM =
-        OptLevel == 0 && SizeLevel == 0 ? PB.buildO0DefaultPipeline(Level)
-                                        : PB.buildPerModuleDefaultPipeline(Level);
-    MPM.run(M, MAM);
-  };
-
-  RunPipeline();
-  if (OptLevel >= 2 && SizeLevel == 0 && ProfileGen.empty() &&
-      ProfileUse.empty())
-    runLatePasses(M, TM, OptLevel);
 }
 
 bool p3::verifyModule(llvm::Module &M, DiagnosticsEngine &Diags) {

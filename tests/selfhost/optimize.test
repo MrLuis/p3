@@ -1,0 +1,12 @@
+; The self-hosted compiler optimizes as the C++ p3 does. Their IR is not byte
+; for byte the same above -O0 (selfhost/README.md), so this looks for what the
+; pipeline does. -O1 and -Oz are where a pipeline asked for by name, as
+; through LLVM's C API, vectorizes nothing, unlike the C++ p3's.
+; REQUIRES: selfhost-build
+; RUN: %p3 --mode=tp %selfhost-flags -I %S/../../selfhost %S/../../selfhost/p3.pas -o %t.p3
+; RUN: %p3 --emit-llvm --mode=tp --target=aarch64-unknown-linux-gnu -O1 -o - %S/Inputs/pipeline.pas | FileCheck %s
+; RUN: %t.p3 --emit-llvm --mode=tp --target=aarch64-unknown-linux-gnu -O1 -o - %S/Inputs/pipeline.pas | FileCheck %s
+; RUN: %p3 --emit-llvm --mode=tp --target=aarch64-unknown-linux-gnu -Oz -o - %S/Inputs/pipeline.pas | FileCheck %s
+; RUN: %t.p3 --emit-llvm --mode=tp --target=aarch64-unknown-linux-gnu -Oz -o - %S/Inputs/pipeline.pas | FileCheck %s
+
+; CHECK: vector.body:

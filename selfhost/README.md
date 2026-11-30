@@ -9,11 +9,25 @@ options, in `build/selfhost/flags.txt` (e.g. `-I build/selfhost
 -Lbuild/selfhost -lp3LatePasses -L/usr/lib/llvm-23/lib -lLLVM-23
 -lstdc++`; `-lc++` on macOS).
 
-One part of it is not Pascal: the passes both compilers run after LLVM's own
-at `-O2` and above ([../src/codegen/LatePasses.cpp](../src/codegen/LatePasses.cpp),
-the library `p3LatePasses`). They use LLVM's C++ analyses, which the C API
-does not offer, so the two compilers share the code, and `pcllvm.pas` calls
-it through one C function. It must not depend on anything else in `src/`.
+One part of it is not Pascal: the optimizer
+([../src/codegen/LatePasses.cpp](../src/codegen/LatePasses.cpp), the library
+`p3LatePasses`), which runs LLVM's pipeline and then, at `-O2` and above,
+p3's own passes. Those use LLVM's C++ analyses, which the C API does not
+offer; and the C API can only ask for a pipeline by name, which at `-O1`
+(and so `-Oz`) turns vectorization off. So the two compilers share the code,
+and `pcllvm.pas` calls it through one C function. It must not depend on
+anything else in `src/`.
+
+At `-O1` and above the two compilers' IR is not byte for byte the same, as it
+is at `-O0`. The C++ p3 optimizes the module it built in memory, the
+self-hosted one the same module read from IR text. Reading it changes the
+names, and the order in which LLVM lists each value's uses, which passes
+visit in turn. So `phi` operands may come in another order, and now and then
+an inferred flag (`nsw`, `nonnull`) is on one side only. (Checked on
+2026-11-30: a C++ p3 changed to read its own IR back wrote the
+self-hosted compiler's output byte for byte; one that also kept the use order
+matched the normal C++ p3 except for names.) Compare with
+`opt -passes=strip`, and expect a few such differences in large programs.
 
 It builds with p3 and with Free Pascal (on macOS leave out
 `--undefined`, which is for GNU ld, as FPC puts the libraries first):
@@ -21,7 +35,7 @@ It builds with p3 and with Free Pascal (on macOS leave out
 ```sh
 build/bin/p3 --mode=tp $(cat build/selfhost/flags.txt) -I selfhost selfhost/p3.pas -o build/p3-self
 fpc -Mobjfpc -Sh- -Cr -Co -FUbuild/fpc-units -Fibuild/selfhost \
-    -k--undefined=p3_run_late_passes -k-Lbuild/selfhost -k-lp3LatePasses -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 \
+    -k--undefined=p3_optimize_module -k-Lbuild/selfhost -k-lp3LatePasses -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 \
     -k-lstdc++ -k$(c++ -print-libgcc-file-name) -obuild/p3-fpc selfhost/p3.pas
 ```
 
@@ -51,7 +65,7 @@ exceptions with `--mode=objfpc` (PLAN.md M13, M14), though it is itself
 written without them (DIALECT.md).
 
 The Pascal compiler writes LLVM IR as text, then libLLVM parses, verifies,
-optimizes (the same `default<On>` pipeline as the C++ p3) and compiles it
+optimizes (with the C++ p3's own code, see above) and compiles it
 in process, with a target machine set up like the C++ p3's; the default
 triple, data layout, host CPU and target checks come from LLVM too. It
 links like the C++ p3 (`$P3_CC`, else clang-23, clang, cc or gcc) with

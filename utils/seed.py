@@ -21,7 +21,7 @@ p3-seed-<version>-<triple>, holding
   utils/seed.py bootstrap --seed <dir or .tar.gz> [--from binary|ir]
       [--work build/seed-bootstrap] [--llvm-config llvm-config-23]
       Bootstraps from a seed: no C++ p3 and no CMake. The runtime is
-      compiled from runtime/*.c with cc, p3's own optimization passes
+      compiled from runtime/*.c with cc, the optimizer
       (src/codegen/LatePasses.cpp) with c++, and the LLVM-specific parts
       come from llvm-config. Stage 1 is the seed's binary (or built from its IR with
       clang); stage 2 and stage 3 are built from selfhost/; stage 2 and
@@ -144,7 +144,7 @@ def cmd_make(args):
 
 
 def build_late_passes(llvm_config, cxx, out):
-    """libp3LatePasses.a, p3's own passes (C++, shared with the C++ p3), with
+    """libp3LatePasses.a, the optimizer (C++, shared with the C++ p3), with
     the C++ compiler, as src/CMakeLists.txt builds it."""
     cxx = cxx or os.environ.get("CXX") or shutil.which("c++") or \
         shutil.which("clang++") or "g++"
@@ -241,7 +241,7 @@ def cmd_bootstrap(args):
     log("built the runtime with the C compiler")
     flags, link = llvm_settings(args.llvm_config, args.cxx,
                                 os.path.join(work, "selfhost"))
-    log("built p3's own passes with the C++ compiler")
+    log("built the optimizer with the C++ compiler")
 
     s1 = install(os.path.join(work, "stage1"), runtime)
     if args.from_ == "binary":

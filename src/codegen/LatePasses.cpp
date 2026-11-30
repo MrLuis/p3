@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//===- LatePasses.cpp - p3's own passes, after LLVM's pipeline -------------===//
+//===- LatePasses.cpp - the optimizer: LLVM's pipeline and p3's passes ------===//
 //
-// Shared by both compilers: the C++ p3 calls p3::runLatePasses, and the
+// Shared by both compilers: the C++ p3 calls p3::optimizeModule, and the
 // self-hosted one, which reaches LLVM through its C API, links this file's
-// library and calls p3_run_late_passes. They need LLVM's C++ analyses (loop
-// information, scalar evolution), which that API does not offer. This file
-// must therefore depend on nothing of p3 but its own header.
+// library and calls p3_optimize_module. It needs LLVM's C++ interface: p3's
+// passes use its analyses (loop information, scalar evolution), and a
+// pipeline run by name through the C API differs at O1 (see runPipeline).
+// This file must therefore depend on nothing of p3 but its own header.
 //
 //===----------------------------------------------------------------------===//
 #include "p3/CodeGen/LatePasses.h"
@@ -19,9 +20,12 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/PGOOptions.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
+
+#include <optional>
 
 static bool promoteMainGlobals(llvm::Module &M) {
   llvm::Function *Main = M.getFunction("main");
@@ -1293,40 +1297,78 @@ static bool vectorizeCountedLoopsWithWhile(llvm::Module &M,
   return ChangedAny;
 }
 
-/// LLVM's -O2 or -O3 pipeline again, to clean up after one of the passes:
-/// the settings of p3::optimizeModule's run, without profile data.
-static void rerunPipeline(llvm::Module &M, llvm::TargetMachine &TM,
-                          unsigned OptLevel) {
+/// LLVM's pipeline for OptLevel and SizeLevel, built by calling PassBuilder:
+/// a pipeline asked for by name ("default<O1>", all the C API offers) turns
+/// loop and SLP vectorization off at O1, whatever the options say.
+static void runPipeline(llvm::Module &M, llvm::TargetMachine &TM,
+                        unsigned OptLevel, unsigned SizeLevel,
+                        std::optional<llvm::PGOOptions> PGOOpt) {
   llvm::LoopAnalysisManager LAM;
   llvm::FunctionAnalysisManager FAM;
   llvm::CGSCCAnalysisManager CGAM;
   llvm::ModuleAnalysisManager MAM;
+
   llvm::PipelineTuningOptions PTO;
-  PTO.SLPVectorization = true;
-  llvm::PassBuilder PB(&TM, PTO);
+  PTO.SLPVectorization = SizeLevel > 0 || OptLevel >= 2;
+  llvm::PassBuilder PB(&TM, PTO, PGOOpt, /*PIC=*/nullptr);
   PB.registerModuleAnalyses(MAM);
   PB.registerCGSCCAnalyses(CGAM);
   PB.registerFunctionAnalyses(FAM);
   PB.registerLoopAnalyses(LAM);
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
-  PB.buildPerModuleDefaultPipeline(OptLevel == 2 ? llvm::OptimizationLevel::O2
-                                                 : llvm::OptimizationLevel::O3)
-      .run(M, MAM);
+
+  // LLVM has no Os and Oz pipelines: -Os runs O2's and -Oz O1's (the
+  // definitions are marked optsize or minsize).
+  llvm::OptimizationLevel Level;
+  if (SizeLevel == 1)
+    Level = llvm::OptimizationLevel::O2;
+  else if (SizeLevel == 2)
+    Level = llvm::OptimizationLevel::O1;
+  else
+    switch (OptLevel) {
+    case 0:  Level = llvm::OptimizationLevel::O0; break;
+    case 1:  Level = llvm::OptimizationLevel::O1; break;
+    case 2:  Level = llvm::OptimizationLevel::O2; break;
+    default: Level = llvm::OptimizationLevel::O3; break;
+    }
+  llvm::ModulePassManager MPM =
+      OptLevel == 0 && SizeLevel == 0 ? PB.buildO0DefaultPipeline(Level)
+                                      : PB.buildPerModuleDefaultPipeline(Level);
+  MPM.run(M, MAM);
 }
 
-void p3::runLatePasses(llvm::Module &M, llvm::TargetMachine &TM,
-                       unsigned OptLevel) {
+/// p3's passes, on M as the -O2 or -O3 pipeline left it, with that pipeline
+/// again after each pass that changes M, to clean up.
+static void runLatePasses(llvm::Module &M, llvm::TargetMachine &TM,
+                          unsigned OptLevel) {
+  auto Rerun = [&] { runPipeline(M, TM, OptLevel, 0, std::nullopt); };
   if (promoteMainGlobals(M))
-    rerunPipeline(M, TM, OptLevel);
+    Rerun();
   if (foldVectorRecurrences(M, TM))
-    rerunPipeline(M, TM, OptLevel);
+    Rerun();
   if (vectorizeCountedLoopsWithWhile(M, TM))
-    rerunPipeline(M, TM, OptLevel);
+    Rerun();
 }
 
-void p3_run_late_passes(LLVMModuleRef M, LLVMTargetMachineRef TM,
-                        unsigned OptLevel) {
+void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
+                        unsigned OptLevel, unsigned SizeLevel,
+                        const std::string &ProfileGen,
+                        const std::string &ProfileUse) {
+  std::optional<llvm::PGOOptions> PGOOpt;
+  if (!ProfileUse.empty())
+    PGOOpt.emplace(ProfileUse, "", "", "", llvm::PGOOptions::IRUse);
+  else if (!ProfileGen.empty())
+    PGOOpt = llvm::PGOOptions("", "", "", "", llvm::PGOOptions::IRInstr);
+  runPipeline(M, TM, OptLevel, SizeLevel, PGOOpt);
+  if (OptLevel >= 2 && SizeLevel == 0 && ProfileGen.empty() &&
+      ProfileUse.empty())
+    runLatePasses(M, TM, OptLevel);
+}
+
+void p3_optimize_module(LLVMModuleRef M, LLVMTargetMachineRef TM,
+                        unsigned OptLevel, unsigned SizeLevel) {
   // LLVM's own conversion for target machines is private to its C API.
-  p3::runLatePasses(*llvm::unwrap(M), *reinterpret_cast<llvm::TargetMachine *>(TM),
-                    OptLevel);
+  p3::optimizeModule(*llvm::unwrap(M),
+                     *reinterpret_cast<llvm::TargetMachine *>(TM), OptLevel,
+                     SizeLevel, "", "");
 }
