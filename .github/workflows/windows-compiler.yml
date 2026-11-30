@@ -162,6 +162,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # The self-hosted compiler, natively: p3 compiles it, CMake links it.
+      # It links the programs it compiles with the lld inside it, as p3 does.
+      - name: Build the self-hosted compiler
+        run: ninja -C build p3-self
+
+      # No C compiler in PATH: it must link by itself.
+      - name: Hello with the self-hosted compiler
+        run: |
+          export PATH=/usr/bin
+          if command -v clang || command -v gcc || command -v ld; then echo "a C toolchain is in PATH"; exit 1; fi
+          build/bin/p3-self.exe --version
+          build/bin/p3-self.exe --no-project tests/driver/Inputs/hello.pas -o hello-self.exe
+          ./hello-self.exe
+
+      - name: Test suite with the self-hosted compiler
+        run: |
+          status=0
+          P3_UNDER_TEST="$(cygpath -m "$PWD")/build/bin/p3-self.exe" \
+            "$LIT" -v build/tests > lit-self.log 2>&1 || status=$?
+          sed -n '/^Failed Tests/,/^$/p;/^Unresolved Tests/,/^$/p' lit-self.log
+          tail -8 lit-self.log
+          exit $status
+
+      - name: Upload its lit log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lit-windows-selfhost-log
+          path: lit-self.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # p3-self rebuilds itself, twice (selfhost/README.md).
+      - name: Bootstrap the self-hosted compiler
+        run: ninja -C build check-bootstrap
+
       - name: Package
         env:
           P3_VERSION: ${{ inputs.version }}

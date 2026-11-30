@@ -132,6 +132,9 @@ function execArgs(const args: TPtrList; const inPath, outPath, errPath: string;
                   timeoutSecs: longint; var timedOut: boolean): longint;
 function execCapture(const args: TPtrList; const inputText: string;
                      var capBuf: TBuf): longint;
+{ sysLinkMinGW with the unit objects and the -L and -l options in lists. }
+function linkMinGW(const obj: string; const units: TPtrList; const runtime: string;
+                   const extra: TPtrList; const output, libs: string): longint;
 function bufContains(const b: TBuf; const needle: string): boolean;
 
 implementation
@@ -919,9 +922,7 @@ function pathDirName(const path: string): string;
 var
   i: longint;
 begin
-  i := length(path);
-  while (i > 0) and (path[i] <> '/') do
-    i := i - 1;
+  i := sysLastPathSep(path);
   if i = 0 then
     pathDirName := ''
   else if i = 1 then
@@ -934,7 +935,7 @@ function pathJoin(const dir, name: string): string;
 begin
   if dir = '' then
     pathJoin := name
-  else if dir[length(dir)] = '/' then
+  else if sysIsPathSep(dir[length(dir)]) then
     pathJoin := dir + name
   else
     pathJoin := dir + '/' + name;
@@ -1141,6 +1142,18 @@ begin
       bufAddChars(capBuf, data, 0, len);
     freemem(data);
   end;
+end;
+
+function linkMinGW(const obj: string; const units: TPtrList; const runtime: string;
+                   const extra: TPtrList; const output, libs: string): longint;
+var
+  u, e: PPCharArray;
+begin
+  u := buildArgv(units);
+  e := buildArgv(extra);
+  linkMinGW := sysLinkMinGW(obj, u, runtime, e, output, libs);
+  freemem(u);
+  freemem(e);
 end;
 
 function bufContains(const b: TBuf; const needle: string): boolean;

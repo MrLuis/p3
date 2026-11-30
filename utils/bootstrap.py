@@ -26,6 +26,12 @@ Each stage is installed as <work>/stageN/bin/p3 with the runtime in
 The self-hosted compiler links with libLLVM (its LLVM-C back end, S11):
 --flags gives the build options CMake wrote to build/selfhost/flags.txt.
 
+On Windows CMake links the compiler, so it builds the stages itself and
+gives them here (--built, with the objects stages 2 and 3 were linked from:
+`ninja check-bootstrap`). The checks are the same, with the objects compared
+in place of the executables, which hold the time they were linked; --fpc
+and --separate, which build with --flags, are not available.
+
 Usage:
   utils/bootstrap.py --p3 build/bin/p3 --runtime build/lib/libpascalrt.a \\
       [--flags build/selfhost/flags.txt] [--work build/bootstrap] [-O N]
@@ -68,6 +74,8 @@ def install(work, name, runtime):
     shutil.copyfile(runtime, os.path.join(stage, "lib", "libpascalrt.a"))
     return os.path.join(stage, "bin", "p3")
 
+
+EXE = ".exe" if os.name == "nt" else ""
 
 FLAGS = []
 # The unit library (and its source generators) the compared compilations
@@ -158,10 +166,22 @@ def main():
                     help="also build the compiler from separately compiled units")
     ap.add_argument("--no-exe-compare", action="store_true",
                     help="do not require identical stage 2 and 3 executables")
+    ap.add_argument("--built", nargs=3, metavar=("STAGE1", "STAGE2", "STAGE3"),
+                    help="the stages, already built (Windows)")
+    ap.add_argument("--objects", nargs=2, metavar=("STAGE2", "STAGE3"),
+                    help="with --built: the objects of stages 2 and 3, to compare")
+    ap.add_argument("--generated",
+                    help="with --built: the directory of llvmtargets.inc")
     args = ap.parse_args()
+    if args.built and (not args.objects or not args.generated or args.fpc or args.separate):
+        ap.error("--built needs --objects and --generated, and goes without "
+                 "--fpc and --separate")
     global UNIT_DIR
     UNIT_DIR = os.path.join(os.path.dirname(os.path.abspath(args.runtime)), "pascal")
-    FLAGS.extend(shlex.split(open(args.flags).read()))
+    if args.built:
+        FLAGS.extend(["-I", args.generated])
+    else:
+        FLAGS.extend(shlex.split(open(args.flags).read()))
 
     work = os.path.abspath(args.work)
     if os.path.exists(work):
@@ -176,8 +196,12 @@ def main():
     stages = {0: os.path.abspath(args.p3)}
     for n in (1, 2, 3):
         stages[n] = install(work, "stage%d" % n, args.runtime)
-        log("building stage %d with stage %d" % (n, n - 1))
-        build_stage(stages[n - 1], stages[n], args.opt, runtime)
+        if args.built:
+            stages[n] += EXE
+            shutil.copy(args.built[n - 1], stages[n])
+        else:
+            log("building stage %d with stage %d" % (n, n - 1))
+            build_stage(stages[n - 1], stages[n], args.opt, runtime)
 
     # 1. The compiler's own IR.
     irs = {}
@@ -205,7 +229,12 @@ def main():
             failures.append("%d module compilations differ" % differ)
 
     # 3. The executables.
-    if filecmp.cmp(stages[2], stages[3], shallow=False):
+    if args.built:
+        if filecmp.cmp(args.objects[0], args.objects[1], shallow=False):
+            log("stage 2 and stage 3 objects: identical")
+        else:
+            failures.append("stage 2 and stage 3 objects differ")
+    elif filecmp.cmp(stages[2], stages[3], shallow=False):
         log("stage 2 and stage 3 executables: identical")
     elif args.no_exe_compare:
         log("stage 2 and stage 3 executables differ (not checked)")
@@ -214,9 +243,16 @@ def main():
 
     # 4. Stage 3 works.
     with tempfile.TemporaryDirectory(prefix="p3-bootstrap") as tmp:
-        hello = os.path.join(tmp, "hello")
+        hello = os.path.join(tmp, "hello" + EXE)
+        env = dict(os.environ)
+        if args.built:
+            # The lld inside the compiler finds MinGW-w64's libraries next
+            # to it; a stage here has them next to the runtime it was given.
+            libs = os.path.join(os.path.dirname(os.path.abspath(args.runtime)), "mingw-w64")
+            if os.path.isdir(libs):
+                env.setdefault("P3_MINGW_SYSROOT", libs)
         run([stages[3], os.path.join(ROOT, "tests", "driver", "Inputs", "hello.pas"),
-             "-o", hello])
+             "-o", hello], env=env)
         out = run([hello]).stdout
         if out.strip() != "Hello, World!":
             failures.append("stage 3's hello printed %r" % out)

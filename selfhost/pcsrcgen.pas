@@ -420,14 +420,14 @@ var
   parts: TPtrList;
   dummy: pointer;
 begin
-  if (path <> '') and (path[1] = '/') then
+  if sysIsAbsolutePath(path) then
     full := path
   else
     full := pathJoin(sysGetCwd, path);
   listInit(parts);
   part := '';
   for i := 1 to length(full) + 1 do
-    if (i > length(full)) or (full[i] = '/') then
+    if (i > length(full)) or sysIsPathSep(full[i]) then
     begin
       if part = '..' then
       begin
@@ -445,7 +445,7 @@ begin
     r := r + '/' + nameStr(PName(listGet(parts, i)));
   if r = '' then
     r := '/';
-  absPath := r;
+  absPath := sysRootedPath(r);
 end;
 
 function readWhole(const path: string; var data: PCharArray; var len: int64): boolean;
@@ -779,10 +779,7 @@ var
   i, dot, slash: longint;
   s: string;
 begin
-  slash := 0;
-  for i := 1 to length(path) do
-    if path[i] = '/' then
-      slash := i;
+  slash := sysLastPathSep(path);
   s := copy(path, slash + 1, 255);
   dot := 0;
   for i := 1 to length(s) do
@@ -917,10 +914,10 @@ begin
       end;
       gi^.name := nameStr(root^.ident.spelling);
       gi^.attr := nameStr(root^.generatorFor.name);
-      gi^.exe := pathJoin(binDir, gi^.name);
+      gi^.exe := sysHostExecutable(pathJoin(binDir, gi^.name));
     end
     else
-      gi^.exe := pathJoin(binDir, stem(p));
+      gi^.exe := sysHostExecutable(pathJoin(binDir, stem(p)));
     listAdd(gens, gi);
     { the generator is built again when its source (or the -I directories)
       changed; delete gen/.bin to force it }

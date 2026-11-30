@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/Driver/Linker.h"
+#include "p3/Driver/LLDLink.h"
 #include "p3/Basic/Diagnostics.h"
 
 #include "llvm/ADT/SmallString.h"
@@ -11,11 +12,6 @@
 #include "llvm/Support/Program.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/TargetParser/Host.h"
-
-#ifdef P3_EMBED_LLD
-#include "lld/Common/Driver.h"
-LLD_HAS_DRIVER(mingw)
-#endif
 
 using namespace p3;
 
@@ -248,67 +244,6 @@ static std::string mingwRuntimeLibrary(llvm::StringRef Flat, llvm::StringRef CC,
   return Variant(CRT);
 }
 
-#ifdef P3_EMBED_LLD
-/// MinGW-w64's libraries, for the lld inside p3: $P3_MINGW_SYSROOT, else
-/// <dir of p3>/../lib/mingw-w64; "" when there are none (no crt2.o).
-static std::string findMinGWLibraries() {
-  llvm::SmallString<256> Dir;
-  if (auto Env = llvm::sys::Process::GetEnv("P3_MINGW_SYSROOT")) {
-    Dir = *Env;
-  } else {
-    std::string Exe = selfExecutable();
-    Dir = llvm::sys::path::parent_path(Exe);
-    llvm::sys::path::append(Dir, "..", "lib", "mingw-w64");
-    llvm::sys::path::remove_dots(Dir, /*remove_dot_dot=*/true);
-  }
-  llvm::SmallString<256> Crt(Dir);
-  llvm::sys::path::append(Crt, "crt2.o");
-  return llvm::sys::fs::exists(Crt) ? std::string(Dir) : "";
-}
-
-/// Links a Windows program with lld, in this process, the way clang's
-/// MinGW driver does with compiler-rt (no GCC runtime): MinGW-w64's start
-/// files and libraries from Libs, statically.
-static bool linkWithLLD(llvm::StringRef ObjectFile,
-                        llvm::ArrayRef<std::string> UnitObjects,
-                        llvm::StringRef RuntimeLib,
-                        llvm::ArrayRef<std::string> Extra,
-                        llvm::StringRef OutputFile, llvm::StringRef Libs,
-                        DiagnosticsEngine &Diags) {
-  auto In = [&](const char *File) {
-    llvm::SmallString<256> P(Libs);
-    llvm::sys::path::append(P, File);
-    return std::string(P);
-  };
-  std::vector<std::string> A = {"ld.lld", "-m", "i386pep", "-Bstatic",
-                                "--gc-sections", "-o", OutputFile.str(),
-                                In("crt2.o"), In("crtbegin.o"),
-                                "-L" + Libs.str(), ObjectFile.str()};
-  A.insert(A.end(), UnitObjects.begin(), UnitObjects.end());
-  A.push_back(RuntimeLib.str());
-  A.insert(A.end(), Extra.begin(), Extra.end());
-  // Winsock (the runtime's socket waits), winpthreads (its tasks), then
-  // what every MinGW program links (lld finds symbols in any order).
-  for (const char *L : {"-lws2_32", "-lpthread", "-lmingw32"})
-    A.push_back(L);
-  A.push_back(In("libclang_rt.builtins-x86_64.a"));
-  for (const char *L : {"-lmoldname", "-lmingwex", "-lmsvcrt", "-ladvapi32",
-                        "-lshell32", "-luser32", "-lkernel32"})
-    A.push_back(L);
-  A.push_back(In("crtend.o"));
-  std::vector<const char *> Argv;
-  for (const std::string &S : A)
-    Argv.push_back(S.c_str());
-  lld::Result R = lld::lldMain(Argv, llvm::outs(), llvm::errs(),
-                               {{lld::MinGW, &lld::mingw::link}});
-  if (R.retCode != 0) {
-    Diags.error("linker command failed with exit code " + llvm::Twine(R.retCode));
-    return false;
-  }
-  return true;
-}
-#endif
-
 bool p3::linkExecutable(llvm::StringRef ObjectFile,
                          llvm::ArrayRef<std::string> UnitObjects,
                          llvm::StringRef OutputFile,
@@ -318,11 +253,9 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
   // A Windows host with lld inside p3 and MinGW-w64's libraries next to it
   // needs no C toolchain (P3_CC still names one).
   std::string LLDLibs;
-#ifdef P3_EMBED_LLD
   if (isHostTriple(Triple) && llvm::Triple(Triple).isWindowsGNUEnvironment() &&
       !llvm::sys::Process::GetEnv("P3_CC"))
-    LLDLibs = findMinGWLibraries();
-#endif
+    LLDLibs = mingwLibraries(selfExecutable());
   std::string CC;
   if (LLDLibs.empty()) {
     CC = findLinkerDriver(Triple, Diags);
@@ -386,11 +319,13 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
       Extra.push_back("-l" + L);
     }
   }
-#ifdef P3_EMBED_LLD
-  if (!LLDLibs.empty())
-    return linkWithLLD(ObjectFile, UnitObjects, RuntimeLib, Extra, OutputFile,
-                       LLDLibs, Diags);
-#endif
+  if (!LLDLibs.empty()) {
+    int RC = linkMinGWWithLLD(ObjectFile, UnitObjects, RuntimeLib, Extra,
+                              OutputFile, LLDLibs);
+    if (RC != 0)
+      Diags.error("linker command failed with exit code " + llvm::Twine(RC));
+    return RC == 0;
+  }
   // On macOS the object records the deployment target from the target
   // triple; clang's default can be older, which makes ld warn that the
   // object was built for a newer macOS. Use the object's target.

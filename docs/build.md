@@ -80,8 +80,10 @@ inside p3 (`-DP3_LINK_LLVM_DYLIB=OFF -DP3_LLVM_STATIC_DEPS=ON
 -DP3_EMBED_LLD=ON -DCMAKE_EXE_LINKER_FLAGS=-static`), so that it links
 programs itself from MinGW-w64's libraries in `lib/mingw-w64` (from
 [llvm-mingw](https://github.com/mstorsjo/llvm-mingw);
-`utils/package-windows.sh` puts them there). The self-hosted compiler and
-the lit tests do not run on Windows yet.
+`utils/package-windows.sh` puts them there). In that configuration
+`ninja -C build p3-self` builds the self-hosted compiler too
+([selfhost/README.md](../selfhost/README.md)), and CI runs the lit tests
+with each of the two; the package holds the C++ p3 only.
 
 Alternatively, build the Linux p3 in
 [WSL2](https://learn.microsoft.com/windows/wsl/install): in an administrator

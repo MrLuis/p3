@@ -55,14 +55,14 @@ var
   dummy: pointer;
 begin
   full := p;
-  if (full = '') or (full[1] <> '/') then
+  if not sysIsAbsolutePath(full) then
     full := sysGetCwd + '/' + p;
   listInit(parts);
   i := 1;
   while i <= length(full) + 1 do
   begin
     j := i;
-    while (j <= length(full)) and (full[j] <> '/') do
+    while (j <= length(full)) and not sysIsPathSep(full[j]) do
       j := j + 1;
     c := copy(full, i, j - i);
     if c = '..' then
@@ -80,7 +80,7 @@ begin
   listFree(parts);
   if r = '' then
     r := '/';
-  absolutePath := r;
+  absolutePath := sysRootedPath(r);
 end;
 
 { the directory of an absolute path ('/' for '/x'), or '' for '/' }
@@ -91,8 +91,9 @@ begin
   if p = '/' then
     exit('');
   s := length(p);
-  while (s > 0) and (p[s] <> '/') do
-    s := s - 1;
+  s := sysLastPathSep(p);
+  if s = 0 then
+    exit('');                { a drive: 'C:' }
   if s = 1 then
     parentDir := '/'
   else
@@ -101,7 +102,7 @@ end;
 
 function joinPath(const dir, name: string): string;
 begin
-  if dir[length(dir)] = '/' then
+  if sysIsPathSep(dir[length(dir)]) then
     joinPath := dir + name
   else
     joinPath := dir + '/' + name;
@@ -109,7 +110,7 @@ end;
 
 function projectPath(const s: TProjectSettings; const p: string): string;
 begin
-  if (p <> '') and (p[1] = '/') then
+  if sysIsAbsolutePath(p) then
     projectPath := p
   else
     projectPath := s.base + p;
@@ -779,9 +780,7 @@ begin
   if projectFile <> '' then
   begin
     s.path := projectFile;
-    sl := length(projectFile);
-    while (sl > 0) and (projectFile[sl] <> '/') do
-      sl := sl - 1;
+    sl := sysLastPathSep(projectFile);
     s.base := copy(projectFile, 1, sl);
   end
   else

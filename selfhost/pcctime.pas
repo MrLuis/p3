@@ -1120,7 +1120,7 @@ begin
   end;
   argAdd(args, '--generator-timeout=' + intToStr(optTimeout));
   argAdd(args, '-o');
-  argAdd(args, exe);
+  argAdd(args, sysHostExecutable(exe));
   argAdd(args, srcPath);
 
   { the key: the program, the command, the sources of the compilation's
@@ -1167,7 +1167,7 @@ begin
       exit;
     end;
     listInit(args);
-    argAdd(args, exe);
+    argAdd(args, sysHostExecutable(exe));
     timedOut := false;
     rc := execArgs(args, '/dev/null', outPath, errPath, optTimeout, timedOut);
     listFree(args);

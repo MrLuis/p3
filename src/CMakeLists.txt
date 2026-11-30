@@ -59,6 +59,34 @@ if(NOT LLVM_ENABLE_EH)
   target_compile_options(p3LatePasses PRIVATE -fno-exceptions)
 endif()
 
+# lld inside the compiler, for Windows hosts (P3_EMBED_LLD): in a library
+# of its own, which the self-hosted compiler links too.
+add_library(p3LLD STATIC driver/LLDLink.cpp)
+target_link_libraries(p3LLD PUBLIC ${P3_LLVM_LIBS})
+set_target_properties(p3LLD PROPERTIES
+  ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/selfhost)
+if(P3_EMBED_LLD)
+  target_link_libraries(p3LLD PUBLIC ${P3_LLD_LIBS})
+  target_compile_definitions(p3LLD PRIVATE P3_EMBED_LLD=1)
+  # Compiled into each executable that links p3LLD (p3, p3-unittests,
+  # p3-self), not into p3LLD: the archives after it (lld's) use it, and a
+  # linker reads each archive once, in order.
+  target_sources(p3LLD INTERFACE
+                 ${CMAKE_CURRENT_SOURCE_DIR}/driver/WindowsManifestStub.cpp)
+endif()
+
+# The self-hosted compiler's operating-system calls on Windows
+# (selfhost/pcsyshost.inc). Built everywhere, so that it is compiled and can
+# be tried (-dP3_HOST_SHIM) where the self-hosted compiler does not use it.
+add_library(p3HostSupport STATIC selfhost/HostSupport.cpp)
+target_link_libraries(p3HostSupport PUBLIC p3LLD ${P3_LLVM_LIBS})
+set_target_properties(p3HostSupport PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/selfhost)
+if(NOT LLVM_ENABLE_EH)
+  target_compile_options(p3HostSupport PRIVATE -fno-exceptions)
+endif()
+
 add_library(p3CodeGen STATIC
   codegen/CodeGen.cpp
   codegen/CodeGenAnalysis.cpp
@@ -78,16 +106,7 @@ add_library(p3Driver STATIC
   driver/Linker.cpp
   driver/Project.cpp
 )
-target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen)
-if(P3_EMBED_LLD)
-  target_link_libraries(p3Driver PRIVATE ${P3_LLD_LIBS})
-  target_compile_definitions(p3Driver PRIVATE P3_EMBED_LLD=1)
-  # Compiled into each executable that links p3Driver (p3, p3-unittests),
-  # not into p3Driver: the archives after it (lld's) use it, and a linker
-  # reads each archive once, in order.
-  target_sources(p3Driver INTERFACE
-                 ${CMAKE_CURRENT_SOURCE_DIR}/driver/WindowsManifestStub.cpp)
-endif()
+target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen p3LLD)
 
 add_executable(p3 driver/main.cpp)
 if(P3_EMBED_LLD)

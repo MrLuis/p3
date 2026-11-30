@@ -122,7 +122,7 @@ begin
   if sysGetEnv(env, value) and (value <> '') then
   begin
     fromEnv := true;
-    if pos('/', value) > 0 then
+    if sysLastPathSep(value) > 0 then
       exit(value);
     findTool := sysFindProgram(value);
     exit;
@@ -219,7 +219,7 @@ begin
   listInit(parts);
   start := 1;
   for i := 1 to length(path) + 1 do
-    if (i > length(path)) or (path[i] = '/') then
+    if (i > length(path)) or sysIsPathSep(path[i]) then
     begin
       part := copy(path, start, i - start);
       start := i + 1;
@@ -239,7 +239,7 @@ begin
   listFree(parts);
   if r = '' then
     r := '/';
-  removeDots := r;
+  removeDots := sysRootedPath(r);
 end;
 
 { The runtime library for triple ('': the host). For the host:
@@ -480,7 +480,7 @@ var
   d, path: string;
 begin
   findLibraryFile := '';
-  if pos('/', fname) > 0 then
+  if sysLastPathSep(fname) > 0 then
     exit(fname);
   for i := 0 to dirs.count - 1 do
   begin
@@ -496,15 +496,25 @@ end;
 function linkExecutable(const obj: string; const unitObjects: TPtrList;
                         const path, triple: string): boolean;
 var
-  runtime, cc, e, l, f, found: string;
-  args: TPtrList;
+  runtime, cc, e, l, f, found, lldLibs, unused: string;
+  args, extra: TPtrList;
   timedOut: boolean;
   status, i: longint;
 begin
   linkExecutable := false;
-  cc := findLinkerDriver(triple);
-  if cc = '' then
-    exit;
+  { A Windows host with lld inside this compiler and MinGW-w64's libraries
+    next to it needs no C toolchain (P3_CC still names one). }
+  lldLibs := '';
+  if isHostTriple(triple) and isMinGWTriple(triple) and
+     not sysGetEnv('P3_CC', unused) then
+    lldLibs := sysMinGWLibraries(sysExecutablePath);
+  cc := '';
+  if lldLibs = '' then
+  begin
+    cc := findLinkerDriver(triple);
+    if cc = '' then
+      exit;
+  end;
   runtime := findRuntimeLibrary(triple);
   if not isHostTriple(triple) and isMinGWTriple(triple) then
   begin
@@ -517,6 +527,36 @@ begin
     diagError(noLoc, 'cannot find the Pascal runtime library ''' + runtime +
                      '''; set P3_RUNTIME_LIB');
     exit;
+  end;
+  if lldLibs <> '' then
+  begin
+    { the -L directories, then the libraries, as Linker.cpp passes them }
+    listInit(extra);
+    for i := 0 to libraryDirs.count - 1 do
+      listAdd(extra, listGet(libraryDirs, i));
+    for i := 0 to libraries.count - 1 do
+    begin
+      l := nameStr(PName(listGet(libraries, i)));
+      if l = '-lc' then
+        continue;
+      if pos('/', l) > 0 then
+      begin { a path (the profile runtime, ':<file>'): as it is }
+        f := copy(l, 3, length(l));
+        if (f <> '') and (f[1] = ':') then
+          f := copy(f, 2, length(f));
+        argAdd(extra, f);
+      end
+      else
+        listAdd(extra, listGet(libraries, i));
+    end;
+    status := linkMinGW(obj, unitObjects, runtime, extra, path, lldLibs);
+    listFree(extra);
+    if status <> 0 then
+    begin
+      diagError(noLoc, 'linker command failed with exit code ' + intToStr(status));
+      exit;
+    end;
+    exit(true);
   end;
   listInit(args);
   argAdd(args, cc);
@@ -623,7 +663,7 @@ begin
   r := obj;
   for i := length(r) downto 1 do
   begin
-    if r[i] = '/' then
+    if sysIsPathSep(r[i]) then
       break;
     if r[i] = '.' then
     begin

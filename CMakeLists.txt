@@ -142,11 +142,6 @@ if(P3_EMBED_LLD)
   if(P3_LLVM_LIBS STREQUAL "LLVM")
     message(FATAL_ERROR "P3_EMBED_LLD needs P3_LINK_LLVM_DYLIB=OFF")
   endif()
-  foreach(lib lldMinGW lldCOFF lldCommon)
-    find_library(P3_${lib}_LIBRARY NAMES lib${lib}.a HINTS ${LLVM_LIBRARY_DIR}
-                 NO_DEFAULT_PATH REQUIRED)
-    list(APPEND P3_LLD_LIBS ${P3_${lib}_LIBRARY})
-  endforeach()
   find_path(P3_LLD_INCLUDE_DIR lld/Common/Driver.h HINTS ${LLVM_INCLUDE_DIRS}
             NO_DEFAULT_PATH REQUIRED)
   include_directories(SYSTEM ${P3_LLD_INCLUDE_DIR})
@@ -155,7 +150,20 @@ if(P3_EMBED_LLD)
     debuginfomsf debuginfopdb demangle libdriver lto mc object option passes
     support target targetparser windowsdriver
     ${P3_LLVM_TARGETS})
-  list(APPEND P3_LLD_LIBS ${P3_LLD_LLVM_LIBS})
+  # As targets that say what they need (lldCOFF the targets' assembly
+  # parsers, say): so CMake puts the libraries in an order that links,
+  # whatever else an executable links.
+  set(_p3_lld_deps ${P3_LLD_LLVM_LIBS})
+  foreach(lib lldCommon lldCOFF lldMinGW)
+    find_library(P3_${lib}_LIBRARY NAMES lib${lib}.a HINTS ${LLVM_LIBRARY_DIR}
+                 NO_DEFAULT_PATH REQUIRED)
+    add_library(p3_${lib} STATIC IMPORTED GLOBAL)
+    set_target_properties(p3_${lib} PROPERTIES
+      IMPORTED_LOCATION ${P3_${lib}_LIBRARY}
+      INTERFACE_LINK_LIBRARIES "${_p3_lld_deps}")
+    list(PREPEND _p3_lld_deps p3_${lib})
+  endforeach()
+  set(P3_LLD_LIBS p3_lldMinGW)
   message(STATUS "p3 links Windows programs with lld inside it")
 endif()
 
@@ -185,10 +193,7 @@ set(P3_SELFHOST_FLAGS "")
 set(P3_SELFHOST_PROBLEM "")
 find_package(Python3 COMPONENTS Interpreter)
 list(GET LLVM_INCLUDE_DIRS 0 P3_LLVM_INCLUDE_DIR)
-if(WIN32)
-  # (it runs its tools through system() and a POSIX shell)
-  set(P3_SELFHOST_PROBLEM "the self-hosted compiler is not built on Windows")
-elseif(Python3_FOUND)
+if(Python3_FOUND)
   execute_process(COMMAND ${Python3_EXECUTABLE}
                           ${PROJECT_SOURCE_DIR}/utils/gen-llvm-targets.py
                           ${P3_LLVM_INCLUDE_DIR} ${P3_SELFHOST_DIR}/llvmtargets.inc
@@ -201,10 +206,17 @@ else()
 endif()
 find_program(P3_LLVM_CONFIG NAMES llvm-config-${P3_LLVM_VERSION} llvm-config
              HINTS ${LLVM_TOOLS_BINARY_DIR} NO_DEFAULT_PATH)
-if(NOT P3_SELFHOST_PROBLEM AND NOT P3_LLVM_CONFIG)
+# On Windows CMake links the self-hosted compiler itself (below), with the
+# LLVM libraries the C++ p3 has: it needs no flags, and the tests and
+# targets that build it with them are left out there.
+set(P3_SELFHOST_BY_CMAKE OFF)
+if(WIN32 AND NOT P3_SELFHOST_PROBLEM)
+  set(P3_SELFHOST_BY_CMAKE ON)
+  file(REMOVE ${P3_SELFHOST_DIR}/flags.txt)
+elseif(NOT P3_SELFHOST_PROBLEM AND NOT P3_LLVM_CONFIG)
   set(P3_SELFHOST_PROBLEM "no llvm-config in ${LLVM_TOOLS_BINARY_DIR}")
 endif()
-if(NOT P3_SELFHOST_PROBLEM)
+if(NOT P3_SELFHOST_PROBLEM AND NOT P3_SELFHOST_BY_CMAKE)
   execute_process(COMMAND ${P3_LLVM_CONFIG} --libdir
                   OUTPUT_VARIABLE P3_SELFHOST_LLVM_LIBDIR OUTPUT_STRIP_TRAILING_WHITESPACE
                   RESULT_VARIABLE P3_LIBDIR_RESULT)
@@ -221,7 +233,7 @@ if(P3_SELFHOST_PROBLEM)
   file(REMOVE ${P3_SELFHOST_DIR}/flags.txt)
   message(WARNING "The self-hosted compiler cannot be built: ${P3_SELFHOST_PROBLEM}. "
                   "Its tests and the check-bootstrap and seed targets are left out.")
-else()
+elseif(NOT P3_SELFHOST_BY_CMAKE)
   # p3LatePasses (src/) is C++: its library goes before libLLVM, and the C++
   # standard library it uses after it.
   if(APPLE)
@@ -252,9 +264,57 @@ set(P3_SELFHOST_CHECK_FLAGS "")
 if(P3_SELFHOST_NO_CHECKS)
   set(P3_SELFHOST_CHECK_FLAGS -fno-range-checks -fno-overflow-checks)
 endif()
-if(P3_SELFHOST_FLAGS)
-  file(GLOB P3_SELFHOST_SOURCES CONFIGURE_DEPENDS
-       ${PROJECT_SOURCE_DIR}/selfhost/*.pas ${PROJECT_SOURCE_DIR}/selfhost/*.inc)
+file(GLOB P3_SELFHOST_SOURCES CONFIGURE_DEPENDS
+     ${PROJECT_SOURCE_DIR}/selfhost/*.pas ${PROJECT_SOURCE_DIR}/selfhost/*.inc)
+if(P3_SELFHOST_BY_CMAKE)
+  find_package(Threads REQUIRED)
+  # The self-hosted compiler as <target>: `compiler` (a target) compiles
+  # p3.pas to <object>, and CMake links that, with the C++ compiler and what
+  # the C++ p3 itself links. Every compiler reads the same runtime (and so
+  # the same runtime IR to inline), wherever it is.
+  function(p3_add_selfhost target compiler object)
+    add_custom_command(
+      OUTPUT ${object}
+      COMMAND ${CMAKE_COMMAND} -E env P3_RUNTIME_LIB=$<TARGET_FILE:pascalrt>
+              $<TARGET_FILE:${compiler}> --no-project --mode=tp -O2 ${P3_SELFHOST_CHECK_FLAGS}
+              -I ${P3_SELFHOST_DIR} -I ${PROJECT_SOURCE_DIR}/selfhost
+              -c ${PROJECT_SOURCE_DIR}/selfhost/p3.pas -o ${object}
+      DEPENDS ${compiler} pascalrt rtl ${P3_SELFHOST_SOURCES}
+      COMMENT "Compiling the self-hosted compiler: ${target}"
+      VERBATIM)
+    set_source_files_properties(${object} PROPERTIES EXTERNAL_OBJECT ON GENERATED ON)
+    add_executable(${target} EXCLUDE_FROM_ALL ${object} ${P3_LLVM_TARGET_STUBS})
+    set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
+    target_link_libraries(${target} PRIVATE p3HostSupport p3LatePasses
+                          pascalrt Threads::Threads ws2_32)
+  endfunction()
+  p3_add_selfhost(p3-self p3 ${P3_SELFHOST_DIR}/p3-self.obj)
+  set_target_properties(p3-self PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+  # The bootstrap (as `check-bootstrap` elsewhere, tests/CMakeLists.txt):
+  # p3-self is stage 1; stage 2 is built by it, stage 3 by stage 2.
+  set(P3_BOOTSTRAP_DIR ${PROJECT_BINARY_DIR}/bootstrap)
+  file(MAKE_DIRECTORY ${P3_BOOTSTRAP_DIR})
+  set(_p3_previous p3-self)
+  foreach(n 2 3)
+    p3_add_selfhost(p3-stage${n} ${_p3_previous} ${P3_BOOTSTRAP_DIR}/stage${n}.obj)
+    set_target_properties(p3-stage${n} PROPERTIES
+      OUTPUT_NAME p3
+      RUNTIME_OUTPUT_DIRECTORY ${P3_BOOTSTRAP_DIR}/stage${n}/bin)
+    set(_p3_previous p3-stage${n})
+  endforeach()
+  if(Python3_FOUND)
+    add_custom_target(check-bootstrap
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/utils/bootstrap.py
+              --p3 $<TARGET_FILE:p3> --runtime $<TARGET_FILE:pascalrt> --modules
+              --work ${P3_BOOTSTRAP_DIR}/check --generated ${P3_SELFHOST_DIR}
+              --built $<TARGET_FILE:p3-self> $<TARGET_FILE:p3-stage2> $<TARGET_FILE:p3-stage3>
+              --objects ${P3_BOOTSTRAP_DIR}/stage2.obj ${P3_BOOTSTRAP_DIR}/stage3.obj
+      DEPENDS p3 p3-stage3 pascalrt rtl
+      COMMENT "Bootstrapping the self-hosted compiler"
+      USES_TERMINAL)
+  endif()
+elseif(P3_SELFHOST_FLAGS)
   separate_arguments(P3_SELFHOST_FLAG_LIST NATIVE_COMMAND "${P3_SELFHOST_FLAGS}")
   add_custom_command(
     OUTPUT ${PROJECT_BINARY_DIR}/bin/p3-self

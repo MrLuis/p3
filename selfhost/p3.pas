@@ -63,7 +63,7 @@ var
 begin
   s := paramstr(0);
   for i := length(s) downto 1 do
-    if s[i] = '/' then
+    if sysIsPathSep(s[i]) then
     begin
       s := copy(s, i + 1, 255);
       break;
@@ -331,7 +331,7 @@ begin
   begin
     outputFile := projectPath(s, s.output);
     slash := length(outputFile);
-    while (slash > 0) and (outputFile[slash] <> '/') do
+    while (slash > 0) and not sysIsPathSep(outputFile[slash]) do
       slash := slash - 1;
     if slash > 1 then
       sysMakeDirs(copy(outputFile, 1, slash - 1));
@@ -810,7 +810,7 @@ begin
   r := path;
   for i := length(r) downto 1 do
   begin
-    if r[i] = '/' then
+    if sysIsPathSep(r[i]) then
       break;
     if r[i] = '.' then
     begin
@@ -1296,7 +1296,7 @@ begin
   r := path;
   for i := length(r) downto 1 do
   begin
-    if r[i] = '/' then
+    if sysIsPathSep(r[i]) then
       break;
     if r[i] = '.' then
     begin
@@ -1316,7 +1316,7 @@ begin
   r := path;
   for i := length(r) downto 1 do
   begin
-    if r[i] = '/' then
+    if sysIsPathSep(r[i]) then
       break;
     if r[i] = '.' then
     begin
@@ -1356,7 +1356,7 @@ begin
     if (lib = nil) or (lib^.len = 0) or (lowerStr(nameStr(lib)) = 'stdclib') then
       continue;
     s := nameStr(lib);
-    if (pos('.', s) > 0) or (pos('/', s) > 0) then
+    if (pos('.', s) > 0) or (sysLastPathSep(s) > 0) then
       s := ':' + s;
     l := intern('-l' + s);
     dup := false;
@@ -1532,7 +1532,7 @@ var
 begin
   s := inputFile;
   for i := length(s) downto 1 do
-    if s[i] = '/' then
+    if sysIsPathSep(s[i]) then
     begin
       s := copy(s, i + 1, 255);
       break;

@@ -133,11 +133,9 @@ var
   i: longint;
 begin
   abs_ := path;
-  if (abs_ = '') or (abs_[1] <> '/') then
+  if not sysIsAbsolutePath(abs_) then
     abs_ := sysGetCwd + '/' + abs_;
-  i := length(abs_);
-  while (i > 0) and (abs_[i] <> '/') do
-    i := i - 1;
+  i := sysLastPathSep(abs_);
   fname := copy(abs_, i + 1, 255);
   dir := copy(abs_, 1, i - 1);
   if (i = 1) then

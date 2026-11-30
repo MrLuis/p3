@@ -1926,7 +1926,7 @@ begin
   end;
   { next to the including file, then the -I directories }
   found := '';
-  if (length(name) > 0) and (name[1] = '/') then { (generated code is included so) }
+  if sysIsAbsolutePath(name) then { (generated code is included so) }
   begin
     if sysIsRegularFile(name) then
       found := name;

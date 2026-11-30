@@ -29,7 +29,25 @@ self-hosted compiler's output byte for byte; one that also kept the use order
 matched the normal C++ p3 except for names.) Compare with
 `opt -passes=strip`, and expect a few such differences in large programs.
 
-It builds with p3 and with Free Pascal (on macOS leave out
+On Linux and macOS, `ninja -C build p3-self` builds it with p3 and those
+options. On Windows the same target works another way: p3 compiles it to an
+object (`build/selfhost/p3-self.obj`) and CMake links that, so there is no
+`flags.txt`, and what needs it (the `selfhost-build` tests, `seed`, the
+bootstrap's Free Pascal and separate-units paths) is left out. The rest of
+the test suite runs with it (`P3_UNDER_TEST`). `check-bootstrap` works
+there too: CMake builds stages 2 and 3 as it builds stage 1, and
+`utils/bootstrap.py` compares them (their objects, not the executables,
+which hold the time they were linked). Running programs and asking about paths go
+through C++ there too
+([../src/selfhost/HostSupport.cpp](../src/selfhost/HostSupport.cpp), the
+library `p3HostSupport`), which uses the LLVM functions the C++ p3 uses;
+`-dP3_HOST_SHIM` builds that variant on Linux, to test it (add
+`-lp3HostSupport -lp3LLD` before `-lp3LatePasses`). With
+`-DP3_EMBED_LLD=ON`, both compilers link Windows programs with lld inside
+them (the library `p3LLD`). Windows CI builds and tests this configuration
+only.
+
+It builds with p3 and with Free Pascal on Linux and macOS (on macOS leave out
 `--undefined`, which is for GNU ld, as FPC puts the libraries first):
 
 ```sh
@@ -42,6 +60,7 @@ fpc -Mobjfpc -Sh- -Cr -Co -FUbuild/fpc-units -Fibuild/selfhost \
 | File | Contents |
 |------|----------|
 | `pcsys.pas` | the only unit calling C: files, output, environment, processes |
+| `pcsysposix.inc`, `pcsyshost.inc` | its processes and paths: Linux and macOS, and Windows |
 | `pcutil.pas` | arena, interned names, lists, maps, buffers, `%g` formatting |
 | `pcdiag.pas` | source manager and diagnostics (same output as the C++ p3) |
 | `pclex.pas` | lexer, directives, `{$I}` includes, conditional compilation |
