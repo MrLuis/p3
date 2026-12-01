@@ -618,6 +618,27 @@ bool Parser::enterNesting() {
   return true;
 }
 
+bool Parser::enterTreeLevel() {
+  if (TreeDepth >= MaxTreeDepth) {
+    if (!Diags.shouldStop())
+      Diags.fatal(Tok.getLocation(),
+                  "nesting too deep (more than " + llvm::Twine(MaxTreeDepth) +
+                      " levels of operators, selectors, statements or routines)");
+    return false;
+  }
+  ++TreeDepth;
+  return true;
+}
+
+// A factor that is the operand of a sign or 'not'.
+Expr *Parser::parseOperand() {
+  if (!enterTreeLevel())
+    return nullptr;
+  Expr *E = parseFactor();
+  --TreeDepth;
+  return E;
+}
+
 bool Parser::isIdentifierNamed(llvm::StringRef Name) const {
   return Tok.is(tok::identifier) && Tok.getIdentifier() == Name;
 }
@@ -1446,6 +1467,16 @@ static const char *routineKindWord(tok::TokenKind K) {
 // name = ident [ "." ident ]   (objfpc: a method implementation, TClass.M;
 // constructors and destructors are always methods)
 RoutineDecl *Parser::parseRoutineDecl(bool HeadingOnly) {
+  if (!enterTreeLevel()) {
+    consumeToken();
+    return nullptr;
+  }
+  RoutineDecl *R = parseRoutineDeclImpl(HeadingOnly);
+  --TreeDepth;
+  return R;
+}
+
+RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   bool IsFunction = Tok.is(tok::kw_function);
   MethodKind MK = methodKindOf(Tok.getKind());
   const char *Kind = routineKindWord(Tok.getKind());
@@ -4693,8 +4724,16 @@ Stmt *Parser::parseIfStmt() {
   }
   Stmt *Then = parseStatement();
   Stmt *Else = nullptr;
-  if (tryConsume(tok::kw_else))
-    Else = parseStatement();
+  if (tryConsume(tok::kw_else)) {
+    // A chain of 'else if' is not nesting in the source: it counts towards
+    // the tree's depth only.
+    if (Tok.isNot(tok::kw_if))
+      Else = parseStatement();
+    else if (enterTreeLevel()) {
+      Else = parseStatementImpl();
+      --TreeDepth;
+    }
+  }
   if (!Cond)
     return Ctx.create<EmptyStmt>(IfLoc);
   return Ctx.create<IfStmt>(SourceRange(IfLoc, PrevTokEnd), Cond, Then, Else);
@@ -5715,7 +5754,7 @@ Expr *Parser::parseFactor() {
     return parseInherited();
   case tok::kw_not: {
     SourceLocation OpLoc = consumeToken();
-    Expr *Operand = parseFactor();
+    Expr *Operand = parseOperand();
     if (!Operand)
       return nullptr;
     return Ctx.create<UnaryExpr>(
@@ -5731,7 +5770,7 @@ Expr *Parser::parseFactor() {
                   {Tok.getRange()});
     UnaryOp Op = Tok.is(tok::plus) ? UnaryOp::Plus : UnaryOp::Minus;
     SourceLocation OpLoc = consumeToken();
-    Expr *Operand = parseFactor();
+    Expr *Operand = parseOperand();
     if (!Operand)
       return nullptr;
     return Ctx.create<UnaryExpr>(

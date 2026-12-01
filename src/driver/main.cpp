@@ -3,6 +3,7 @@
 
 #include "p3/Basic/Version.h"
 #include "p3/Driver/Driver.h"
+#include "p3/Support/LargeStack.h"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Config/llvm-config.h"
@@ -352,5 +353,15 @@ int main(int argc, char **argv) {
   Opts.GivenErrorLimit = ErrorLimit.getNumOccurrences() > 0;
 
   Driver D(std::move(Opts), llvm::errs());
-  return D.run();
+  struct Compilation {
+    Driver &D;
+    int Status;
+  } C = {D, 1};
+  p3_run_on_large_stack(
+      [](void *P) {
+        Compilation &C = *static_cast<Compilation *>(P);
+        C.Status = C.D.run();
+      },
+      &C);
+  return C.Status;
 }

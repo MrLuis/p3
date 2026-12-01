@@ -33,6 +33,11 @@ type
 
 const
   noLoc = 0;
+  { The deepest tree of expressions, statements and routines accepted: one
+    level for each operator of a chain, each selector, each 'else if' and
+    so on. Deeper is a fatal error, as the compiler walks the tree
+    recursively (include/p3/Support/LargeStack.h). }
+  maxTreeDepth = 5000;
 
 var
   { Where diagnostics go (default: standard error). }
@@ -78,6 +83,9 @@ procedure diagWarningGroupR(const group: string; loc: TLoc; const msg: string;
 procedure diagWarningGroupBufR(const group: string; loc: TLoc; var msg: TBuf;
                                r: TRange);
 procedure diagNote(loc: TLoc; const msg: string);
+{ Enters a level of the tree: false (after a fatal error at loc) beyond
+  maxTreeDepth, else depth is one more, until the caller takes it back. }
+function diagEnterTreeLevel(var depth: longint; loc: TLoc): boolean;
 procedure diagNoteR(loc: TLoc; const msg: string; r: TRange);
 procedure diagFatal(loc: TLoc; const msg: string);
 
@@ -687,6 +695,19 @@ end;
 procedure diagFatal(loc: TLoc; const msg: string);
 begin
   diagReport(sevFatal, loc, msg, noRange, noRange);
+end;
+
+function diagEnterTreeLevel(var depth: longint; loc: TLoc): boolean;
+begin
+  if depth >= maxTreeDepth then
+  begin
+    if not diagShouldStop then
+      diagFatal(loc, 'nesting too deep (more than ' + intToStr(maxTreeDepth) +
+                ' levels of operators, selectors, statements or routines)');
+    exit(false);
+  end;
+  depth := depth + 1;
+  diagEnterTreeLevel := true;
 end;
 
 function diagNumErrors: longint;

@@ -8,8 +8,31 @@ using namespace p3;
 using namespace p3::detail;
 
 
+bool Checker::enterTreeLevel(SourceLocation Loc) {
+  if (TreeDepth >= MaxTreeDepth) {
+    if (!Diags.shouldStop())
+      Diags.fatal(Loc,
+                  "nesting too deep (more than " + llvm::Twine(MaxTreeDepth) +
+                      " levels of operators, selectors, statements or routines)");
+    return false;
+  }
+  ++TreeDepth;
+  return true;
+}
+
+Type *Checker::visitExpr(Expr *E) {
+  if (!enterTreeLevel(E->getBeginLoc()))
+    return errorType();
+  Type *T = ExprVisitor<Checker, Type *>::visitExpr(E);
+  --TreeDepth;
+  return T;
+}
+
 void Checker::visitStmt(Stmt *S){
+  if (!enterTreeLevel(S->getBeginLoc()))
+    return;
   StmtVisitor<Checker>::visitStmt(S);
+  --TreeDepth;
   RoutineDecl *CT = compiletimeRoutine();
   if (!CT)
     return;

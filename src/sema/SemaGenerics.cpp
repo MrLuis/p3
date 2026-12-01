@@ -2,6 +2,7 @@
 //===- SemaGenerics.cpp - Semantic analysis -------------------------------------===//
 
 #include "Checker.h"
+#include "llvm/ADT/ScopeExit.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -1937,6 +1938,10 @@ void Checker::checkRoutineBody(RoutineDecl *R){
     DeferredBodies->push_back(R);
     return;
   }
+  // (Nested routines are levels of the tree too.)
+  if (!enterTreeLevel(R->getLocation()))
+    return;
+  auto Leave = llvm::make_scope_exit([&] { --TreeDepth; });
   if (R->isAsync() || R->isIterator())
     checkAsyncRoutine(R);
   // The method of a nested class or record also sees the constants and

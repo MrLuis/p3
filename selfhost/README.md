@@ -53,7 +53,7 @@ It builds with p3 and with Free Pascal on Linux and macOS (on macOS leave out
 ```sh
 build/bin/p3 --mode=tp $(cat build/selfhost/flags.txt) -I selfhost selfhost/p3.pas -o build/p3-self
 fpc -Mobjfpc -Sh- -Cr -Co -FUbuild/fpc-units -Fibuild/selfhost \
-    -k--undefined=p3_optimize_module -k-Lbuild/selfhost -k-lp3LatePasses -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 \
+    -k--undefined=p3_optimize_module -k--undefined=p3_run_on_large_stack -k-Lbuild/selfhost -k-lp3LatePasses -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 \
     -k-lstdc++ -k$(c++ -print-libgcc-file-name) -obuild/p3-fpc selfhost/p3.pas
 ```
 
@@ -148,10 +148,17 @@ Testing:
   `--count`; `--corpus` runs files as they are, e.g. a p3-fuzz corpus).
   Programs with compiletime routines or generators are left out, as
   compiling them runs code. CI runs both (the `selfhost-safety` job).
-- Known: deeply recursive input overflows the stack. The self-hosted
-  compiler takes about 50 KB of stack per level of an expression in code
-  generation, so with an 8 MB stack one expression can chain about 250
-  operators (the C++ p3: over 5,000). Hence `--max-repeat=100` in CI.
+- Deep nesting: both compilers accept trees of expressions, statements and
+  routines 5000 levels deep (`maxTreeDepth`; brackets, blocks and types
+  within one another: 256, as the parser counts them) and report an error
+  beyond that. Both compile on a thread with a 512 MB stack, of which only
+  what is used takes memory
+  ([../src/support/LargeStack.cpp](../src/support/LargeStack.cpp)): the
+  self-hosted compiler's code generator takes up to 84 KB a level (measured
+  on Linux ARM64). A new recursive pass must go through the checker's
+  counted entry points or count its own levels, and frames that grow past
+  100 KB a level would not fit. If the system refuses such a stack (a limit
+  on virtual memory), the compiler runs on its usual one.
 - Compiletime constants and generators share a cache next to the source, so a
   sweep over their test inputs must run with `--jobs=1`.
 - lit runs all of these: `tests/run/selfhost.test`, `tests/selfhost/*.test`.

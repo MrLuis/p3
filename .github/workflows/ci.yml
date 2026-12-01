@@ -375,12 +375,12 @@ jobs:
           done
 
       # Nothing here is random from run to run: a seed gives the same mutants
-      # of the same files. --max-repeat: the stack's known limit.
+      # of the same files.
       - name: Mutated programs
         run: |
           python3 utils/selfhost-fuzz.py --ref build/bin/p3 \
             --new build/bin/p3-self-asan --count=20000 --seed=1 \
-            --max-repeat=100 --out=selfhost-fuzz-failures
+            --out=selfhost-fuzz-failures
 
       - name: Upload failing inputs
         if: failure()

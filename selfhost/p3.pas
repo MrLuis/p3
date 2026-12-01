@@ -1572,6 +1572,18 @@ var
   isUnit: boolean;
   unitObjects, extLibs: TPtrList;
   i: longint;
+
+{ not LLVM's: C++ shared with the C++ p3 (include/p3/Support/LargeStack.h,
+  in the library p3LatePasses) }
+type
+  TLargeStackProc = procedure(arg: pointer); cdecl;
+
+procedure p3RunOnLargeStack(fn: TLargeStackProc; arg: pointer); cdecl;
+  external name 'p3_run_on_large_stack';
+
+{ The compiler, run on a large stack: it walks programs recursively, and
+  takes trees maxTreeDepth levels deep. }
+procedure compilerMain(arg: pointer); cdecl;
 begin
   sysInit;
   diagInit;
@@ -1747,4 +1759,8 @@ begin
   if ok and not diagHasErrors then
     sysExit(0);
   sysExit(1);
+end;
+
+begin
+  p3RunOnLargeStack(@compilerMain, nil);
 end.

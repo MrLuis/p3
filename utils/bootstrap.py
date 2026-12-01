@@ -117,6 +117,7 @@ def fpc_flags():
             # (Apple's linker takes it from anywhere on the line.)
             if f == "-lp3LatePasses" and sys.platform != "darwin":
                 out.append("-k--undefined=p3_optimize_module")
+                out.append("-k--undefined=p3_run_on_large_stack")
             out.append("-k" + f)
         i += 1
     if sys.platform != "darwin":

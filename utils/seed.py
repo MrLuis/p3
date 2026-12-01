@@ -21,8 +21,8 @@ p3-seed-<version>-<triple>, holding
   utils/seed.py bootstrap --seed <dir or .tar.gz> [--from binary|ir]
       [--work build/seed-bootstrap] [--llvm-config llvm-config-23]
       Bootstraps from a seed: no C++ p3 and no CMake. The runtime is
-      compiled from runtime/*.c with cc, the optimizer
-      (src/codegen/LatePasses.cpp) with c++, and the LLVM-specific parts
+      compiled from runtime/*.c with cc, the C++ the compiler shares
+      (src/codegen/LatePasses.cpp, src/support/LargeStack.cpp) with c++, and the LLVM-specific parts
       come from llvm-config. Stage 1 is the seed's binary (or built from its IR with
       clang); stage 2 and stage 3 are built from selfhost/; stage 2 and
       stage 3 must write the same IR, and if the sources are those of the
@@ -144,18 +144,22 @@ def cmd_make(args):
 
 
 def build_late_passes(llvm_config, cxx, out):
-    """libp3LatePasses.a, the optimizer (C++, shared with the C++ p3), with
-    the C++ compiler, as src/CMakeLists.txt builds it."""
+    """libp3LatePasses.a, the C++ shared with the C++ p3 (the optimizer, and
+    running on a large stack), with the C++ compiler, as src/CMakeLists.txt
+    builds it."""
     cxx = cxx or os.environ.get("CXX") or shutil.which("c++") or \
         shutil.which("clang++") or "g++"
-    obj = os.path.join(out, "LatePasses.o")
-    run([cxx] + run([llvm_config, "--cxxflags"]).split() +
-        ["-O2", "-fPIC", "-I", "include", "-c",
-         os.path.join("src", "codegen", "LatePasses.cpp"), "-o", obj])
+    objects = []
+    for source in (os.path.join("src", "codegen", "LatePasses.cpp"),
+                   os.path.join("src", "support", "LargeStack.cpp")):
+        obj = os.path.join(out, os.path.basename(source)[:-4] + ".o")
+        run([cxx] + run([llvm_config, "--cxxflags"]).split() +
+            ["-O2", "-fPIC", "-I", "include", "-c", source, "-o", obj])
+        objects.append(obj)
     lib = os.path.join(out, "libp3LatePasses.a")
     if os.path.exists(lib):
         os.remove(lib)
-    run([shutil.which("ar") or "ar", "rcs", lib, obj])
+    run([shutil.which("ar") or "ar", "rcs", lib] + objects)
 
 
 def llvm_settings(llvm_config, cxx, include_out):
@@ -171,7 +175,7 @@ def llvm_settings(llvm_config, cxx, include_out):
          os.path.join(include_out, "llvmtargets.inc")])
     build_late_passes(llvm_config, cxx, include_out)
     link = ["-L" + include_out, "-lp3LatePasses", "-L" + libdir] + libs + \
-        ["-lc++" if sys.platform == "darwin" else "-lstdc++"]
+        ["-lc++" if sys.platform == "darwin" else "-lstdc++", "-lpthread"]
     return ["-I", include_out] + link, link
 
 
@@ -296,7 +300,7 @@ def main():
     bs.add_argument("--work", default=os.path.join(ROOT, "build", "seed-bootstrap"))
     bs.add_argument("--llvm-config", default=shutil.which("llvm-config-23") or "llvm-config")
     bs.add_argument("--clang", help="for --from ir")
-    bs.add_argument("--cxx", help="the C++ compiler for src/codegen/LatePasses.cpp "
+    bs.add_argument("--cxx", help="the C++ compiler for the shared C++ sources "
                     "(default: $CXX, else c++)")
     bs.add_argument("--require-same", action="store_true",
                     help="fail unless the sources are those of the seed")

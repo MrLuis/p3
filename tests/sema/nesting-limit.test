@@ -1,0 +1,40 @@
+; A tree of expressions, statements and routines may be 5000 levels deep:
+; deeper is an error, not a stack overflow. Both compilers run on a stack
+; that holds that much (SH8); with the usual 8 MB the self-hosted one
+; overflowed at a few hundred.
+; RUN: rm -rf %t && mkdir -p %t
+; DEFINE: %{gen} = python3 %S/Inputs/nesting-limit/gen.py
+
+; Under the limit, each kind compiles.
+; RUN: %{gen} add 4900 %t/add.pas && %p3 --mode=tp %t/add.pas -o %t/add && %t/add | FileCheck %s --check-prefix=ADD
+; ADD: 4901
+; RUN: %{gen} concat 4900 %t/concat.pas && %p3 --mode=tp -O2 -c %t/concat.pas -o %t/concat.o
+; RUN: %{gen} not 4900 %t/not.pas && %p3 --mode=tp -c %t/not.pas -o %t/not.o
+; RUN: %{gen} negate 4900 %t/negate.pas && %p3 --mode=tp -c %t/negate.pas -o %t/negate.o
+; (two levels each: ^ and .nx)
+; RUN: %{gen} deref 2400 %t/deref.pas && %p3 --mode=tp -g -c %t/deref.pas -o %t/deref.o
+
+; 'else if' chains are not held to the 256 levels of nested statements.
+; RUN: %{gen} elseif 3000 %t/elseif.pas && %p3 --mode=tp %t/elseif.pas -o %t/elseif && %t/elseif | FileCheck %s --check-prefix=ELSEIF
+; ELSEIF: 2999
+
+; Calls (brackets) within brackets: 256, as before.
+; RUN: %{gen} calls 250 %t/calls.pas && %p3 --mode=tp -c %t/calls.pas -o %t/calls.o
+; RUN: %{gen} calls 300 %t/calls.pas && not %p3 --mode=tp -c %t/calls.pas -o %t/calls.o 2>&1 | FileCheck %s --check-prefix=BRACKETS
+; BRACKETS: error: nesting too deep (more than 256 levels of expressions, statements or types)
+
+; Over the limit, and far over it.
+; RUN: %{gen} add 6000 %t/add.pas && not %p3 --mode=tp -c %t/add.pas -o %t/add.o 2>&1 | FileCheck %s
+; RUN: %{gen} concat 100000 %t/concat.pas && not %p3 --mode=tp -c %t/concat.pas -o %t/concat.o 2>&1 | FileCheck %s
+; RUN: %{gen} not 100000 %t/not.pas && not %p3 --mode=tp -c %t/not.pas -o %t/not.o 2>&1 | FileCheck %s
+; RUN: %{gen} negate 100000 %t/negate.pas && not %p3 --mode=tp -c %t/negate.pas -o %t/negate.o 2>&1 | FileCheck %s
+; RUN: %{gen} deref 20000 %t/deref.pas && not %p3 --mode=tp -c %t/deref.pas -o %t/deref.o 2>&1 | FileCheck %s
+; RUN: %{gen} elseif 20000 %t/elseif.pas && not %p3 --mode=tp -c %t/elseif.pas -o %t/elseif.o 2>&1 | FileCheck %s
+; RUN: %{gen} routines 20000 %t/routines.pas && not %p3 --mode=tp -c %t/routines.pas -o %t/routines.o 2>&1 | FileCheck %s
+
+; The parser's own count, in a routine of a program that uses a unit: the
+; routine and 5000 signs are accepted, one more sign is not.
+; RUN: %{gen} afteruses 5000 %t/uses.pas && %p3 --mode=objfpc --emit-parse-tree %t/uses.pas -o %t/uses.txt
+; RUN: %{gen} afteruses 5001 %t/uses.pas && not %p3 --mode=objfpc --emit-parse-tree %t/uses.pas -o %t/uses.txt 2>&1 | FileCheck %s
+
+; CHECK: error: nesting too deep (more than 5000 levels of operators, selectors, statements or routines)

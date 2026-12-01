@@ -68,6 +68,10 @@ var
   { expressions, statements and types being parsed; deeper than maxNesting
     is a fatal error instead of a stack overflow }
   nesting: longint;
+  { the levels at which the parser calls itself without enterNesting ('not'
+    and sign chains, 'else if', nested routines): at most maxTreeDepth, as
+    in Sema }
+  treeDepth: longint;
   tok, peekTok: TToken;
   hasPeek: boolean;
   prevTokEnd: TLoc;
@@ -180,6 +184,7 @@ begin
   hasPeek := false;
   prevTokEnd := noLoc;
   nesting := 0;
+  treeDepth := 0;
   lexNext(lx, tok);
 end;
 
@@ -549,6 +554,8 @@ function nestedType: PTypeSpec; forward;
 function nestedStatement: PNode; forward;
 function parseLambda: PNode; forward;
 function nestedFactor: PNode; forward;
+{ A factor that is the operand of a sign or 'not'. }
+function nestedOperand: PNode; forward;
 
 function parseBlock: PBlock; forward;
 procedure parseDeclarations(var decls: TPtrList; inInterface: boolean); forward;
@@ -867,7 +874,7 @@ var
   savedTok, savedPeek: TToken;
   savedHasPeek, savedSkipped, savedGeneric: boolean;
   savedPrev: TLoc;
-  savedNesting, savedPos: longint;
+  savedNesting, savedTreeDepth, savedPos: longint;
   savedRec, savedStmtToks: PPtrList;
   savedReplay: pointer;
   savedTypeParams, savedUses: TPtrList;
@@ -897,6 +904,7 @@ begin
   savedGeneric := parsingGeneric;
   savedPrev := prevTokEnd;
   savedNesting := nesting;
+  savedTreeDepth := treeDepth;
   savedPos := replayPos;
   savedRec := recording;
   savedReplay := replay;
@@ -915,6 +923,7 @@ begin
   parsingGeneric := savedGeneric;
   prevTokEnd := savedPrev;
   nesting := savedNesting;
+  treeDepth := savedTreeDepth;
   replayPos := savedPos;
   recording := savedRec;
   replay := savedReplay;
@@ -1697,7 +1706,7 @@ begin
   genericTypeParams := typeParams;
 end;
 
-function parseRoutineDecl(headingOnly: boolean): PDecl;
+function parseRoutineDeclBody(headingOnly: boolean): PDecl;
 var
   hf: longint;
   hm: PName;
@@ -1721,7 +1730,7 @@ var
   body: PBlock;
   mk: TMethodKind;
 begin
-  parseRoutineDecl := nil;
+  parseRoutineDeclBody := nil;
   isFunction := tok.kind = tkKwFunction;
   resultName := lx.resultSwitch; { $modeswitch result here }
   mk := methodKindOf(tok.kind);
@@ -1942,7 +1951,7 @@ begin
       r^.staticDirLoc := staticLoc;
       r^.resultName := resultName;
       addHints(r, hf, hm);
-      parseRoutineDecl := r;
+      parseRoutineDeclBody := r;
     end;
     exit;
   end;
@@ -1964,7 +1973,7 @@ begin
       r^.staticDirLoc := staticLoc;
       r^.resultName := resultName;
       addHints(r, hf, hm);
-      parseRoutineDecl := r;
+      parseRoutineDeclBody := r;
     end;
     exit;
   end;
@@ -1994,8 +2003,21 @@ begin
     r^.staticDirLoc := staticLoc;
     r^.resultName := resultName;
     addHints(r, hf, hm);
-    parseRoutineDecl := r;
+    parseRoutineDeclBody := r;
   end;
+end;
+
+function parseRoutineDecl(headingOnly: boolean): PDecl;
+var
+  skipped: TLoc;
+begin
+  if not diagEnterTreeLevel(treeDepth, tok.loc) then
+  begin
+    skipped := consumeToken;
+    exit(nil);
+  end;
+  parseRoutineDecl := parseRoutineDeclBody(headingOnly);
+  treeDepth := treeDepth - 1;
 end;
 
 // methodHeading = ("procedure" | "function" | "constructor" | "destructor")
@@ -2684,7 +2706,7 @@ var
   savedHasPeek, savedGeneric: boolean;
   savedPrev: TLoc;
   savedReplay: pointer;
-  savedPos, savedNesting: longint;
+  savedPos, savedNesting, savedTreeDepth: longint;
   savedRec, savedStmtToks: PPtrList;
   toks: PGenericTokens;
   savedHidden, savedLambdas: longint;
@@ -2697,6 +2719,7 @@ begin
   savedReplay := replay;
   savedPos := replayPos;
   savedNesting := nesting;
+  savedTreeDepth := treeDepth;
   savedRec := recording;
   savedStmtToks := stmtTokens;
   savedGeneric := parsingGeneric;
@@ -2724,6 +2747,7 @@ begin
   replayPos := 0;
   hasPeek := false;
   nesting := 0;
+  treeDepth := 0;
   nextToken(tok);
   parsingGeneric := true;
   reparseGeneric := parseRoutineDecl(false);
@@ -2735,6 +2759,7 @@ begin
   replay := savedReplay;
   replayPos := savedPos;
   nesting := savedNesting;
+  treeDepth := savedTreeDepth;
   recording := savedRec;
   stmtTokens := savedStmtToks;
   parsingGeneric := savedGeneric;
@@ -2752,7 +2777,7 @@ var
   savedHasPeek, savedGeneric: boolean;
   savedPrev: TLoc;
   savedReplay: pointer;
-  savedPos, savedNesting, savedHidden, savedLambdas: longint;
+  savedPos, savedNesting, savedTreeDepth, savedHidden, savedLambdas: longint;
   savedRec, savedStmtToks: PPtrList;
   toks, m: PGenericTokens;
   td: PDecl;
@@ -2765,6 +2790,7 @@ begin
   savedReplay := replay;
   savedPos := replayPos;
   savedNesting := nesting;
+  savedTreeDepth := treeDepth;
   savedRec := recording;
   savedStmtToks := stmtTokens;
   savedGeneric := parsingGeneric;
@@ -2776,6 +2802,7 @@ begin
   recording := nil;
   stmtTokens := nil;
   nesting := 0;
+  treeDepth := 0;
   parsingGeneric := false;
   startReplay(toks);
   td := parseTypeDecl(false, true);
@@ -2795,6 +2822,7 @@ begin
   replay := savedReplay;
   replayPos := savedPos;
   nesting := savedNesting;
+  treeDepth := savedTreeDepth;
   recording := savedRec;
   stmtTokens := savedStmtToks;
   parsingGeneric := savedGeneric;
@@ -6450,7 +6478,17 @@ begin
   thenS := parseStatement;
   elseS := nil;
   if tryConsume(tkKwElse) then
-    elseS := parseStatement;
+  begin
+    { a chain of 'else if' is not nesting in the source: it counts towards
+      the tree's depth only }
+    if tok.kind <> tkKwIf then
+      elseS := parseStatement
+    else if diagEnterTreeLevel(treeDepth, tok.loc) then
+    begin
+      elseS := parseStatementImpl;
+      treeDepth := treeDepth - 1;
+    end;
+  end;
   if cond = nil then
     exit(emptyStmt(ifLoc));
   n := newNode(nkIf, ifLoc, prevTokEnd);
@@ -7811,7 +7849,7 @@ begin
     tkKwNot:
       begin
         opLoc := consumeToken;
-        operand := nestedFactor;
+        operand := nestedOperand;
         if operand = nil then
           exit;
         exit(unaryNode(uoNot, opLoc, operand));
@@ -7828,7 +7866,7 @@ begin
         else
           uop := uoMinus;
         opLoc := consumeToken;
-        operand := nestedFactor;
+        operand := nestedOperand;
         if operand = nil then
           exit;
         exit(unaryNode(uop, opLoc, operand));
@@ -8114,6 +8152,15 @@ end;
 function nestedFactor: PNode;
 begin
   nestedFactor := parseFactor;
+end;
+
+function nestedOperand: PNode;
+begin
+  nestedOperand := nil;
+  if not diagEnterTreeLevel(treeDepth, tok.loc) then
+    exit;
+  nestedOperand := parseFactor;
+  treeDepth := treeDepth - 1;
 end;
 
 end.

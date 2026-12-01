@@ -9346,6 +9346,8 @@ var
     implementations (of PDecl), whose bodies are checked later
     (checkInstances) }
   deferredBodies: PPtrList;
+  { how deep the tree being checked is at this point: at most maxTreeDepth }
+  treeDepth: longint;
 
 { Is name the name of a generic (type or routine), with any number of type
   parameters? }
@@ -11576,7 +11578,7 @@ begin
   end;
 end;
 
-procedure checkRoutineBody(r: PDecl);
+procedure checkRoutineBodyAt(r: PDecl);
 var
   savedScope, base: PScope;
   outers: TPtrList;
@@ -11688,6 +11690,15 @@ begin
   end;
   cur := savedScope;
   curRoutine := savedRoutine;
+end;
+
+procedure checkRoutineBody(r: PDecl);
+begin
+  { nested routines are levels of the tree too }
+  if not diagEnterTreeLevel(treeDepth, r^.loc) then
+    exit;
+  checkRoutineBodyAt(r);
+  treeDepth := treeDepth - 1;
 end;
 
 procedure checkGotos;

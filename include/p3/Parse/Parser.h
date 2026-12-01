@@ -87,6 +87,12 @@ class Parser {
   static constexpr unsigned MaxNesting = 256;
   /// Enters one nesting level; false (after a fatal error) if too deep.
   bool enterNesting();
+  /// The levels at which the parser calls itself without enterNesting
+  /// ('not' and sign chains, 'else if', nested routines): at most
+  /// MaxTreeDepth, as in the checker.
+  unsigned TreeDepth = 0;
+  bool enterTreeLevel();
+  Expr *parseOperand();
 
   Token Tok;                  ///< current lookahead token
   Token PeekTok;              ///< the token after Tok, if HasPeek
@@ -199,6 +205,7 @@ class Parser {
   TypeSpec *parseNamedType();
   void parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls);
   RoutineDecl *parseRoutineDecl(bool HeadingOnly = false);
+  RoutineDecl *parseRoutineDeclImpl(bool HeadingOnly);
   /// InRecord: in an advanced record (`static` allowed); RecordClassMethod:
   /// a record's class method, which must be `static`.
   RoutineDecl *parseMethodHeading(bool InRecord = false,

@@ -264,8 +264,7 @@ def main():
     ap.add_argument("--out", default="selfhost-fuzz-failures")
     ap.add_argument("--max-repeat", type=int, default=5000,
                     help="the longest run of one repeated token, as in deep "
-                         "nesting; the self-hosted compiler's stack is known "
-                         "to run out on long ones")
+                         "nesting")
     ap.add_argument("--corpus", action="store_true")
     ap.add_argument("paths", nargs="*")
     args = ap.parse_args()

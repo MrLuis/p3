@@ -31,6 +31,12 @@ class SourceManager;
 
 enum class Severity { Note, Remark, Warning, Error, Fatal };
 
+/// The deepest tree of expressions, statements and routines accepted: one
+/// level for each operator of a chain, each selector, each 'else if' and so
+/// on. Deeper is a fatal error, as the compiler walks the tree recursively
+/// (Support/LargeStack.h).
+inline constexpr unsigned MaxTreeDepth = 5000;
+
 class DiagnosticsEngine {
   SourceManager &SM;
   llvm::raw_ostream &OS;

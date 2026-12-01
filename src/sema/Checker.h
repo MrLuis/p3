@@ -1458,6 +1458,10 @@ class Checker : public StmtVisitor<Checker>,
   void checkCompiletimeExpr(RoutineDecl *CT, Expr *E, Type *T);
 
   void visitStmt(Stmt *S);
+  Type *visitExpr(Expr *E);
+  /// How deep the tree being checked is at this point: at most MaxTreeDepth.
+  unsigned TreeDepth = 0;
+  bool enterTreeLevel(SourceLocation Loc);
 
   /// Resolves the pointer types since Mark whose targets are visible now
   /// (declared in a class); the others stay pending.

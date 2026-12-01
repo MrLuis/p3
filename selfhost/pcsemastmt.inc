@@ -5858,7 +5858,10 @@ procedure visitStmt(s: PNode);
 var
   ct: PDecl;
 begin
+  if not diagEnterTreeLevel(treeDepth, s^.b) then
+    exit;
   visitStmtKind(s);
+  treeDepth := treeDepth - 1;
   ct := compiletimeRoutine;
   if ct = nil then
     exit;
@@ -7469,7 +7472,7 @@ begin
   visitSlice := spanType(elem, ro);
 end;
 
-function visitExpr(e: PNode): PType;
+function visitExprNode(e: PNode): PType;
 var
   t: PType;
   i: longint;
@@ -7495,28 +7498,28 @@ begin
         end;
         ms('integer literal exceeds maxint (2147483647)');
         errR(e^.b, nodeRange(e));
-        visitExpr := tyIntegerT;
+        visitExprNode := tyIntegerT;
       end;
-    nkRealLit: visitExpr := tyRealT;
+    nkRealLit: visitExprNode := tyRealT;
     nkStringLit:
       if e^.strWide <> 0 then
-        visitExpr := tyWideCharT
+        visitExprNode := tyWideCharT
       else if e^.strValue^.len = 1 then
-        visitExpr := tyCharT
+        visitExprNode := tyCharT
       else
-        visitExpr := stringLiteralType(e^.strValue^.len);
-    nkNameRef: visitExpr := visitNameRef(e);
-    nkParen: visitExpr := check(e^.inner);
-    nkMove: visitExpr := visitMove(e);
-    nkUnary: visitExpr := visitUnary(e);
-    nkBinary: visitExpr := visitBinary(e);
-    nkCall: visitExpr := visitCall(e);
-    nkTuple: visitExpr := checkTuple(e, nil);
-    nkCondExpr: visitExpr := checkCond(e, nil);
-    nkSafeNav: visitExpr := checkSafeNav(e);
-    nkCoalesce: visitExpr := visitCoalesce(e);
-    nkAwait: visitExpr := checkAwait(e, true);
-    nkSpawn: visitExpr := visitSpawn(e);
+        visitExprNode := stringLiteralType(e^.strValue^.len);
+    nkNameRef: visitExprNode := visitNameRef(e);
+    nkParen: visitExprNode := check(e^.inner);
+    nkMove: visitExprNode := visitMove(e);
+    nkUnary: visitExprNode := visitUnary(e);
+    nkBinary: visitExprNode := visitBinary(e);
+    nkCall: visitExprNode := visitCall(e);
+    nkTuple: visitExprNode := checkTuple(e, nil);
+    nkCondExpr: visitExprNode := checkCond(e, nil);
+    nkSafeNav: visitExprNode := checkSafeNav(e);
+    nkCoalesce: visitExprNode := visitCoalesce(e);
+    nkAwait: visitExprNode := checkAwait(e, true);
+    nkSpawn: visitExprNode := visitSpawn(e);
     nkTemplate:
       begin
         { an ansistring; each value is one write can write, with the field
@@ -7526,7 +7529,7 @@ begin
             check(PNode(listGet(e^.tmplParts, i)))
           else
             checkWritten(PNode(listGet(e^.tmplParts, i)), true);
-        visitExpr := ansiStringType;
+        visitExprNode := ansiStringType;
       end;
     nkNamedArg:
       begin
@@ -7535,29 +7538,29 @@ begin
         check(e^.naValue);
         ms('a named argument is only allowed in a call to a declared routine');
         errR(e^.naName.loc, identRange(e^.naName));
-        visitExpr := errorType;
+        visitExprNode := errorType;
       end;
     nkFormatted:
       begin
         check(e^.fmtValue);
         ms('field widths are only allowed in ''write'' and ''writeln''');
         errR(e^.fmtWidth^.b, nodeRange(e^.fmtWidth));
-        visitExpr := errorType;
+        visitExprNode := errorType;
       end;
-    nkIndex: visitExpr := visitIndex(e);
-    nkSlice: visitExpr := visitSlice(e);
-    nkField: visitExpr := visitField(e);
-    nkNil: visitExpr := tyNilT;
-    nkDeref: visitExpr := visitDeref(e);
-    nkSetCtor: visitExpr := visitSetCtor(e);
-    nkAddrOf: visitExpr := visitAddrOf(e);
+    nkIndex: visitExprNode := visitIndex(e);
+    nkSlice: visitExprNode := visitSlice(e);
+    nkField: visitExprNode := visitField(e);
+    nkNil: visitExprNode := tyNilT;
+    nkDeref: visitExprNode := visitDeref(e);
+    nkSetCtor: visitExprNode := visitSetCtor(e);
+    nkAddrOf: visitExprNode := visitAddrOf(e);
     nkAggregate:
       begin
         ms('a parenthesized list is only allowed as the value of a typed constant');
         errR(e^.b, nodeRange(e));
-        visitExpr := errorType;
+        visitExprNode := errorType;
       end;
-    nkInherited: visitExpr := visitInherited(e);
+    nkInherited: visitExprNode := visitInherited(e);
     nkIndirectCall:
       begin
         if isMethodCallee(e^.calleeExpr) then
@@ -7578,9 +7581,17 @@ begin
           errR(e^.b, nodeRange(e));
           exit(errorType);
         end;
-        visitExpr := t^.routineResult;
+        visitExprNode := t^.routineResult;
       end;
   else
-    visitExpr := errorType;
+    visitExprNode := errorType;
   end;
+end;
+
+function visitExpr(e: PNode): PType;
+begin
+  if not diagEnterTreeLevel(treeDepth, e^.b) then
+    exit(errorType);
+  visitExpr := visitExprNode(e);
+  treeDepth := treeDepth - 1;
 end;
