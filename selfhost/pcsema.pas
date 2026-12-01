@@ -4411,6 +4411,15 @@ begin
           errR(ts^.vecSpec^.b, specRange(ts^.vecSpec));
           exit;
         end;
+        { lanes are not range-checked (arithmetic, vector assignment, casts,
+          loads), so every value of their type must be valid }
+        if elem^.kind in [tyEnum, tySubrange] then
+        begin
+          ms('a vector''s element type cannot be a subrange or an enumeration: ');
+          maT(elem);
+          errR(ts^.vecSpec^.b, specRange(ts^.vecSpec));
+          exit;
+        end;
         if isQWord(elem) then
         begin
           ms('a vector''s element type cannot be qword');

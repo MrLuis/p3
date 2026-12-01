@@ -1059,6 +1059,13 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
                   {Args[0]->getRange()});
       return errorType();
     }
+    if (VT->getElementType()->isBoolean()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' cannot load a vector of booleans, "
+                  "as not every byte is one; comparing vectors gives one",
+                  {Args[0]->getRange()});
+      return errorType();
+    }
     if (Args.size() == 2) {
       if (!C->isPointer()) {
         Diags.error(Args[1]->getBeginLoc(),
@@ -1408,10 +1415,20 @@ void Checker::checkVectorStore(ProcCallStmt *S){
   unsigned VBytes = static_cast<unsigned>(VT->getCount()) *
                     vectorScalarBytes(VT->getElementType());
   unsigned EBytes = vectorScalarBytes(Elem);
+  // The lanes are written unchecked: into elements of which every value is
+  // valid, or booleans into booleans.
+  bool AnyValue = Elem->isInteger() || Elem->isChar() || Elem->isWideChar() ||
+                  Elem->isReal();
   if (VBytes == 0 || EBytes == 0 || (VBytes % EBytes) != 0)
     Diags.error(Args[0]->getBeginLoc(),
                 "vector size does not align cleanly with container element type " +
                     quoted(Elem),
+                {Args[0]->getRange()});
+  else if (!AnyValue &&
+           !(Elem->isBoolean() && VT->getElementType()->isBoolean()))
+    Diags.error(Args[0]->getBeginLoc(),
+                "'" + Callee.Spelling + "' cannot write elements of type " +
+                    quoted(Elem) + ", as not every value it stores is valid",
                 {Args[0]->getRange()});
   if (!Off->isIntegerLike())
     Diags.error(Args[1]->getBeginLoc(),

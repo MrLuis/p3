@@ -531,7 +531,12 @@ booleans (`V = Ord('"')`), lane `and`, `or`, `xor`, `not`,
 `VectorLoad`/`VectorStore` at any address and `VectorMask` (a bit per lane);
 with `PopCnt`, `CountTrailingZeros` and `CountLeadingZeros` a byte scan is a
 load, a compare, a mask and a count (SSE2, NEON); `T(v)` converts vectors lane
-by lane. The unit library scans long strings 16 bytes at a time with them:
+by lane. Lanes are not range-checked, so `T` is a whole integer or real type,
+`Char`, `WideChar` or `Boolean`, never a subrange or an enumeration; a vector of
+booleans has no arithmetic (convert it first) and is made by comparing, not
+loaded; and `VectorStore` into a typed container writes only elements of which
+every value is valid (or booleans into booleans). A raw address is not
+checked. The unit library scans long strings 16 bytes at a time with them:
 substring search (`PosEx`, `StringReplace`), `CompareStr`, `CompareText`,
 `UpperCase`, `LowerCase`, `TStrings.Text`, nethttp's request parsing, and unit
 json (see [`bench/strings`](bench/strings/README.md)):

@@ -961,7 +961,19 @@ begin
         errR(a0^.b, nodeRange(a0));
       end;
     end;
-    checkVectorElements(v, elem, a0);
+    { the lanes are written unchecked: into elements of which every value
+      is valid, or booleans into booleans }
+    if checkVectorElements(v, elem, a0) then
+      if not (elem^.kind in [tyInteger, tyChar, tyWideChar, tyReal]) and
+         not ((elem^.kind = tyBoolean) and (v^.vecElement^.kind = tyBoolean)) then
+      begin
+        ms('');
+        maCallee(s^.callee);
+        ma(' cannot write elements of type ');
+        maT(elem);
+        ma(', as not every value it stores is valid');
+        errR(a0^.b, nodeRange(a0));
+      end;
     if not isIntegerLike(ot) then
     begin
       ms('');
@@ -2019,6 +2031,15 @@ begin
           maCallee(e^.callee);
           ma(' expects a vector type, not ');
           maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if t^.vecElement^.kind = tyBoolean then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' cannot load a vector of booleans, as not every byte is one; ' +
+             'comparing vectors gives one');
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
           exit;
         end;
@@ -6264,6 +6285,14 @@ begin
     vecScalar := areCompatible(elem, sc);
 end;
 
+{ a boolean lane is 0 or 1: no arithmetic }
+function isBooleanVector(t: PType): boolean;
+begin
+  isBooleanVector := false;
+  if t^.kind = tyVector then
+    isBooleanVector := t^.vecElement^.kind = tyBoolean;
+end;
+
 { The text of a string or char constant (added to b), if e is one. }
 function constantText(e: PNode; var b: TBuf): boolean;
 var
@@ -6513,6 +6542,7 @@ begin
   bothIntegers := isIntegerLike(l) and isIntegerLike(r);
   case op of
     boAdd, boSub, boMul:
+      if not isBooleanVector(l) and not isBooleanVector(r) then
       begin
         { vector[N] of T (llvm-23.md LB-6): the elementwise operators of two
           same-shaped vectors. No per-lane overflow checks: LLVM's vectors

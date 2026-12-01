@@ -1227,6 +1227,15 @@ Type *Checker::buildType(TypeSpec *TS){
                   {VS->getElementType()->getRange()});
       return errorType();
     }
+    // Lanes are not range-checked (arithmetic, vector assignment, casts,
+    // loads), so every value of their type must be valid.
+    if (Elem->isEnum() || Elem->isSubrange()) {
+      Diags.error(VS->getElementType()->getBeginLoc(),
+                  "a vector's element type cannot be a subrange or an "
+                  "enumeration: " + quoted(Elem),
+                  {VS->getElementType()->getRange()});
+      return errorType();
+    }
     if (isQWord(Elem)) {
       Diags.error(VS->getElementType()->getBeginLoc(),
                   "a vector's element type cannot be qword");

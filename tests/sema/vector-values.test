@@ -1,0 +1,18 @@
+; Vector lanes are not range-checked, so no vector holds a type with invalid
+; values: no subrange or enumeration lanes, no booleans loaded from memory or
+; computed with, and VectorStore writes only where every value is valid (or
+; booleans into booleans). Each of these once put a value outside its type
+; into a variable.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/vector-values-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
+
+; CHECK: :5:31: error: a vector's element type cannot be a subrange or an enumeration: 'TLetter'
+; CHECK: :6:27: error: a vector's element type cannot be a subrange or an enumeration: 'TColor'
+; CHECK: :20:15: error: 'VectorStore' cannot write elements of type 'TLetter', as not every value it stores is valid
+; CHECK: :21:15: error: 'VectorStore' cannot write elements of type
+; CHECK: :22:15: error: 'VectorStore' cannot write elements of type 'TColor'
+; CHECK: :23:15: error: 'VectorStore' cannot write elements of type 'boolean'
+; CHECK: :28:19: error: 'VectorLoad' cannot load a vector of booleans, as not every byte is one; comparing vectors gives one
+; CHECK: :29:19: error: 'VectorLoad' cannot load a vector of booleans
+; CHECK: :30:{{[0-9]+}}: error: invalid operands to '+' ('TMask' and 'TMask')
+; CHECK: :31:{{[0-9]+}}: error: invalid operands to '-' ('TMask' and 'boolean')
+; CHECK: :32:{{[0-9]+}}: error: invalid operands to '*' ('TMask' and 'TMask')

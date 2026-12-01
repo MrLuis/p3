@@ -546,11 +546,18 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
       break;
     }
   }
+  // A boolean lane is 0 or 1: no arithmetic.
+  auto BooleanVector = [](Type *T) {
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    return VT && VT->getElementType()->isBoolean();
+  };
   switch (Op) {
   case BinaryOp::Add: case BinaryOp::Sub: case BinaryOp::Mul:
     // vector[N] of T: the elementwise operators of two same-shaped
     // vectors (llvm-23.md LB-6). No per-lane overflow checks: LLVM's
     // vector adds carry no checked form (documented in the item).
+    if (BooleanVector(L) || BooleanVector(R))
+      break;
     if (L->isVector() && R->isVector() &&
         llvm::cast<VectorType>(L)->getCount() ==
             llvm::cast<VectorType>(R)->getCount() &&
