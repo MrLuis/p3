@@ -7101,7 +7101,7 @@ begin
       exit(irCast('uitofp', v, tt, 'vconv'));
     end;
     if getBase(te)^.kind = tyBoolean then { nonzero lanes are true: 1 }
-      exit(irCast('zext', irVecCmp('icmp', 'ne', v, irV(v.t, 'zeroinitializer'), ''),
+      exit(irCast('zext', irVecCmp('icmp', 'ne', v, irZero(v.t), ''),
                   tt, 'vconv'));
     if v.t = tt then
       exit(v);
@@ -7666,10 +7666,10 @@ begin
     begin
       { lane by lane: a vector of booleans has lanes of 0 and 1 }
       if getBase(t^.vecElement)^.kind = tyBoolean then
-        visitUnary := irBin('xor', v, irV(v.t, 'splat (' + v.t^.elem^.text + ' 1)'),
+        visitUnary := irBin('xor', v, irConstSplat(v.t, irConstInt(v.t^.elem, 1)),
                             'not')
       else
-        visitUnary := irBin('xor', v, irV(v.t, 'splat (' + v.t^.elem^.text + ' -1)'),
+        visitUnary := irBin('xor', v, irConstSplat(v.t, irConstInt(v.t^.elem, -1)),
                             'not');
     end
     else
@@ -7706,12 +7706,7 @@ var
         sv := irCast('trunc', sv, laneT, '');
     end;
     if irIsConst(sv) then
-    begin
-      { (as LLVM prints a splat of zero) }
-      if (sv.v = '0') or (sv.v = '0.000000e+00') then
-        exit(irV(vec, 'zeroinitializer'));
-      exit(irV(vec, 'splat (' + sv.t^.text + ' ' + sv.v + ')'));
-    end;
+      exit(irConstSplat(vec, sv));
     inserted := irSplatInsert(vec, sv, 'splat.splatinsert');
     operand := irSplatShuffle(vec, inserted, 'splat.splat');
   end;
@@ -7767,7 +7762,7 @@ end;
 function vectorBinary(e: PNode; op: TBinaryOp; const l: TV; lt: PType;
                       const r: TV; rt: PType): TV;
 var
-  vec, lane: PIRType;
+  vec: PIRType;
   l2, r2: TV;
   laneReal: boolean;
 
@@ -7784,7 +7779,7 @@ var
     else
       sv := convertOrdinal(v, t, e^.typ^.vecElement);
     if irIsConst(sv) then
-      broadcast := irV(lane, 'splat (' + sv.t^.text + ' ' + sv.v + ')')
+      broadcast := irConstSplat(vec, sv)
     else
     begin
       inserted := irSplatInsert(vec, sv, 'splat.splatinsert');
@@ -7794,7 +7789,6 @@ var
 
 begin
   vec := memType(e^.typ);
-  lane := vec^.elem;
   laneReal := e^.typ^.vecElement^.kind = tyReal;
   l2 := broadcast(l, lt);
   r2 := broadcast(r, rt);
@@ -7944,8 +7938,9 @@ begin
   begin
     if pointerMathChecked(e^.opLoc) then
       emitPointerDiffCheck(l, r, e^.opLoc);
-    l := irCast('ptrtoint', l, irI64, '');
-    r := irCast('ptrtoint', r, irI64, '');
+    { (instructions even for constant addresses, as in CodeGen.cpp) }
+    l := irPtrToIntInst(l);
+    r := irPtrToIntInst(r);
     v := irBin('sub', l, r, 'ptr.diff');
     if pointeeMemType(lt)^.size > 1 then
       v := irBin('sdiv', v, i64c(pointeeMemType(lt)^.size), 'ptr.count');

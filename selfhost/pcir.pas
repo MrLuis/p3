@@ -90,6 +90,27 @@ type
   end;
   PTVBox = ^TV;
 
+const
+  { The operations pcir writes. Its constant folding is a copy of
+    IRBuilder's, operation by operation, so each is listed here: irBin and
+    the rest stop on any other, and selfhost/tests/ircheck.pas compares
+    every one listed with LLVM's own folding (SH3). To add one, list it
+    here, teach the folding about it, and run that check. }
+  irIntOps: array[0..11] of string[4] =
+    ('add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'udiv', 'sdiv',
+     'urem', 'srem');
+  irFPOps: array[0..3] of string[4] = ('fadd', 'fsub', 'fmul', 'fdiv');
+  irNswOps: array[0..2] of string[3] = ('add', 'sub', 'mul');
+  irCastOps: array[0..7] of string[8] =
+    ('trunc', 'zext', 'sext', 'sitofp', 'uitofp', 'fptosi', 'ptrtoint',
+     'bitcast');
+  irICmpPreds: array[0..9] of string[3] =
+    ('eq', 'ne', 'ugt', 'uge', 'ult', 'ule', 'sgt', 'sge', 'slt', 'sle');
+  irFCmpPreds: array[0..11] of string[3] =
+    ('oeq', 'ogt', 'oge', 'olt', 'ole', 'one', 'ueq', 'ugt', 'uge', 'ult',
+     'ule', 'une');
+
+type
   PIRBlock = ^TIRBlock;
   PIRFunc = ^TIRFunc;
   PIRInst = ^TIRInst;
@@ -163,9 +184,12 @@ procedure irInit(const sourceName, triple, dataLayout: string);
 function irInt(bits: longint): PIRType;
 function irArray(n: int64; elem: PIRType): PIRType;
 function irVector(count: int64; elem: PIRType): PIRType;
+{ A vector with the constant in every lane: what IRBuilder's
+  CreateVectorSplat folds to. }
+function irConstSplat(vec: PIRType; const scalar: TV): TV;
 { The two instructions of LLVM's CreateVectorSplat with the name
-  splat (LB-6): the scalar's insertelement into a poison vector, then
-  the broadcast shuffle. }
+  splat (LB-6), for a scalar that is not constant: its insertelement
+  into a poison vector, then the broadcast shuffle. }
 function irSplatInsert(vec: PIRType; const scalar: TV; const name: string): TV;
 function irSplatShuffle(vec: PIRType; const inserted: TV; const name: string): TV;
 function irStructLit(const fields: TPtrList): PIRType;
@@ -174,8 +198,9 @@ function irStructNamed(const name: string; const fields: TPtrList): PIRType;
 function irFieldOffset(t: PIRType; i: longint): int64;
 function irSameType(a, b: PIRType): boolean;
 
-{ --- Values --- }
-function irV(t: PIRType; const v: string): TV;
+{ --- Values ---
+  Made by these functions and the instructions only: text of a caller's own
+  would pass by the folding, and by the check of it. }
 function irConstInt(t: PIRType; v: int64): TV;
 function irConstLimbs(t: PIRType; const l: TLimbs): TV;
 function irConstBool(b: boolean): TV;
@@ -260,6 +285,9 @@ function irFCmp(const pred: string; const a, b: TV; const name: string): TV;
 function irVecCmp(const op, pred: string; const a, b: TV; const name: string): TV;
 function irFNeg(const a: TV; const name: string): TV;
 function irCast(const op: string; const v: TV; dst: PIRType; const name: string): TV;
+{ ptrtoint to i64 as an instruction even of a constant address, as LLVM's
+  CastInst::Create inserted as it is (CodeGen.cpp's pointer difference) }
+function irPtrToIntInst(const v: TV): TV;
 function irSelect(const c, a, b: TV; const name: string): TV;
 function irLoad(t: PIRType; const p: TV; const name: string): TV;
 { a load with !invariant.load (the loaded memory never changes) }
@@ -342,6 +370,10 @@ procedure irWriteModule(var outText: TBuf);
 implementation
 
 function irMetaText(const s: string): PMeta; forward;
+{ a value of type t with this operand text (an instruction's result, until
+  its kind is set) }
+function irV(t: PIRType; const v: string): TV; forward;
+function irPoison(t: PIRType): TV; forward;
 
 type
   PGlobal = ^TGlobal;
@@ -379,6 +411,10 @@ var
   dlIntBits: array[0..15] of longint;
   dlIntAbi, dlIntPref: array[0..15] of int64;
   dlNumInts: longint;
+  { the vector widths the layout gives an alignment, in bits }
+  dlVecBits: array[0..15] of longint;
+  dlVecAbi, dlVecPref: array[0..15] of int64;
+  dlNumVecs: longint;
   dlPtrSize, dlPtrAbi, dlPtrPref, dlF64Abi, dlF64Pref, dlAggPref: int64;
   modSource, modTriple, modLayout: string;
 
@@ -439,6 +475,22 @@ begin
   dlNumInts := dlNumInts + 1;
 end;
 
+procedure setVecAlign(bits: longint; abi, pref: int64);
+var
+  i: longint;
+begin
+  i := 0;
+  while (i < dlNumVecs) and (dlVecBits[i] <> bits) do
+    i := i + 1;
+  if i > 15 then
+    exit;
+  dlVecBits[i] := bits;
+  dlVecAbi[i] := abi;
+  dlVecPref[i] := pref;
+  if i = dlNumVecs then
+    dlNumVecs := dlNumVecs + 1;
+end;
+
 function parseNum(const s: string): int64;
 var
   i: longint;
@@ -493,6 +545,9 @@ begin
   setIntAlign(16, 2, 2);
   setIntAlign(32, 4, 4);
   setIntAlign(64, 4, 8);
+  dlNumVecs := 0;
+  setVecAlign(64, 8, 8);
+  setVecAlign(128, 16, 16);
   dlPtrSize := 8;
   dlPtrAbi := 8;
   dlPtrPref := 8;
@@ -537,6 +592,12 @@ begin
               pref := parseNum(f[1]) div 8;
             dlF64Abi := abi;
             dlF64Pref := pref;
+          end;
+        'v':
+          begin
+            if nf > 1 then
+              pref := parseNum(f[1]) div 8;
+            setVecAlign(longint(parseNum(num)), abi, pref);
           end;
         'a':
           begin
@@ -622,24 +683,38 @@ begin
   irArray := t;
 end;
 
-{ <count x elem>: its alignment is the size rounded up to a power of two
-  (LLVM's rule for vector types; it has no cap), at least 1 byte. }
+{ <count x elem>. Its lanes are packed (<8 x i1> is one byte); its
+  alignment is the layout's for a vector of that many bits, else the bytes
+  it takes rounded up to a power of two (no cap); its size is those bytes
+  rounded up to the alignment (<3 x i32> takes 16). }
 function irVector(count: int64; elem: PIRType): PIRType;
 var
   t: PIRType;
-  size, align: int64;
+  bits, bytes, align, pref: int64;
+  i: longint;
 begin
   t := newIRType(ikVector);
   t^.count := count;
   t^.elem := elem;
   t^.text := '<' + intToStr(count) + ' x ' + elem^.text + '>';
-  t^.size := count * elem^.size;
-  size := t^.size;
+  if elem^.kind = ikInt then
+    bits := count * elem^.bits
+  else
+    bits := count * elem^.size * 8;
+  bytes := (bits + 7) div 8;
   align := 1;
-  while align < size do
+  while align < bytes do
     align := align * 2;
+  pref := align;
+  for i := 0 to dlNumVecs - 1 do
+    if dlVecBits[i] = bits then
+    begin
+      align := dlVecAbi[i];
+      pref := dlVecPref[i];
+    end;
   t^.align := align;
-  t^.prefAlign := align;
+  t^.prefAlign := pref;
+  t^.size := alignTo(bytes, align);
   irVector := t;
 end;
 
@@ -2099,6 +2174,19 @@ begin
   listAdd(curBlock^.insts, i);
 end;
 
+function irConstSplat(vec: PIRType; const scalar: TV): TV;
+var
+  r: TV;
+begin
+  if irIsNullValue(scalar) then { not -0.0 }
+    exit(irZero(vec));
+  if scalar.kind = vkPoison then
+    exit(irPoison(vec));
+  r := irV(vec, 'splat (' + scalar.t^.text + ' ' + scalar.v + ')');
+  r.kind := vkConstExpr;
+  irConstSplat := r;
+end;
+
 function irSplatInsert(vec: PIRType; const scalar: TV; const name: string): TV;
 var
   i: PIRInst;
@@ -2126,6 +2214,62 @@ end;
 
 
 { --- Folding (ConstantFolder) --- }
+
+{ an operation that is in none of the tables: its folding is not modelled }
+procedure unknownOp(const what, op: string);
+begin
+  sysWrite(sysErr, 'p3: internal compiler error: pcir does not know the ' +
+           what + ' ''' + op + '''' + #10);
+  sysExit(1);
+end;
+
+procedure needBinOp(const op: string);
+var i: longint;
+begin
+  for i := 0 to high(irIntOps) do
+    if op = irIntOps[i] then
+      exit;
+  for i := 0 to high(irFPOps) do
+    if op = irFPOps[i] then
+      exit;
+  unknownOp('operation', op);
+end;
+
+procedure needNswOp(const op: string);
+var i: longint;
+begin
+  for i := 0 to high(irNswOps) do
+    if op = irNswOps[i] then
+      exit;
+  unknownOp('nsw operation', op);
+end;
+
+procedure needCastOp(const op: string);
+var i: longint;
+begin
+  for i := 0 to high(irCastOps) do
+    if op = irCastOps[i] then
+      exit;
+  unknownOp('cast', op);
+end;
+
+procedure needICmpPred(const pred: string);
+var i: longint;
+begin
+  for i := 0 to high(irICmpPreds) do
+    if pred = irICmpPreds[i] then
+      exit;
+  unknownOp('icmp predicate', pred);
+end;
+
+procedure needFCmpPred(const pred: string);
+var i: longint;
+begin
+  for i := 0 to high(irFCmpPreds) do
+    if pred = irFCmpPreds[i] then
+      exit;
+  unknownOp('fcmp predicate', pred);
+end;
 
 function isIntConst(const v: TV): boolean;
 begin
@@ -2187,6 +2331,16 @@ begin
       r := irPoison(a.t);
       exit;
     end;
+    { i1: the divisor is true, as it is not zero: the quotient is the
+      dividend and the remainder false, with no overflow }
+    if bits = 1 then
+    begin
+      if (op = 'udiv') or (op = 'sdiv') then
+        r := a
+      else
+        r := irConstInt(a.t, 0);
+      exit;
+    end;
     if (op = 'udiv') or (op = 'urem') then
     begin
       zeroExtend(x, bits);
@@ -2229,15 +2383,25 @@ begin
   r := irConstLimbs(a.t, z);
 end;
 
-{ IEEE arithmetic as APFloat does it; NaN results are the default NaN }
+{ IEEE arithmetic as APFloat does it; NaN results are the default NaN.
+  First, as LLVM's ConstantFoldBinaryInstruction: an operation with its
+  identity (x + -0.0, x - 0.0, x * 1.0, x / 1.0) gives the other operand
+  as it is, a signaling NaN included. }
 function foldFPBin(const op: string; x, y: double): double;
 var
-  bx, by: int64;
+  bx, by, negZeroBits, oneBits: int64;
   negZero: boolean;
   r: double;
 begin
   bx := fpBits(x);
   by := fpBits(y);
+  negZeroBits := -9223372036854775807 - 1;
+  oneBits := 4607182418800017408;
+  if ((op = 'fadd') and (by = negZeroBits)) or ((op = 'fsub') and (by = 0)) or
+     (((op = 'fmul') or (op = 'fdiv')) and (by = oneBits)) then
+    exit(x);
+  if ((op = 'fadd') and (bx = negZeroBits)) or ((op = 'fmul') and (bx = oneBits)) then
+    exit(y);
   if isNaNBits(bx) then
     exit(fpOfBits(bx or 2251799813685248)); { quieted }
   if isNaNBits(by) then
@@ -2271,6 +2435,7 @@ var
   res: string;
   r: TV;
 begin
+  needBinOp(op);
   if (a.kind = vkPoison) or (b.kind = vkPoison) then
     if irIsConst(a) and irIsConst(b) then
       exit(irPoison(a.t));
@@ -2294,6 +2459,7 @@ var
   res: string;
   r: TV;
 begin
+  needNswOp(op);
   if (a.kind = vkPoison) or (b.kind = vkPoison) then
     if irIsConst(a) and irIsConst(b) then
       exit(irPoison(a.t));
@@ -2336,6 +2502,7 @@ var
   res: string;
   known, eq: boolean;
 begin
+  needICmpPred(pred);
   if irIsConst(a) and irIsConst(b) and ((a.kind = vkPoison) or (b.kind = vkPoison)) then
     exit(irPoison(irI1));
   if isIntConst(a) and isIntConst(b) then
@@ -2401,6 +2568,7 @@ var
   i: PIRInst;
   res: string;
 begin
+  needFCmpPred(pred);
   if (a.kind = vkFP) and (b.kind = vkFP) then
     exit(irConstBool(fcmpHolds(pred, a.fp, b.fp)));
   i := newInst(res, name, true);
@@ -2417,6 +2585,10 @@ var
   i: PIRInst;
   res: string;
 begin
+  if op = 'fcmp' then
+    needFCmpPred(pred)
+  else
+    needICmpPred(pred);
   i := newInst(res, name, true);
   if (op = 'fcmp') and fastMath then
     bufAdd(i^.text, 'fcmp fast ' + pred + ' ' + a.t^.text + ' ' + a.v + ', ' + b.v)
@@ -2444,6 +2616,7 @@ end;
 
 function foldCast(const op: string; const v: TV; dst: PIRType; var r: TV): boolean;
 var
+  b: TBuf;
   l: TLimbs;
   x, lo, hi: double;
   bits: longint;
@@ -2453,6 +2626,24 @@ begin
   if v.kind = vkPoison then
   begin
     r := irPoison(dst);
+    exit;
+  end;
+  if (op = 'ptrtoint') and (v.t^.kind = ikPtr) then
+  begin
+    if v.kind = vkNull then
+      r := irConstInt(dst, 0)
+    else if (v.kind = vkGlobal) or (v.kind = vkConstExpr) then
+    begin
+      bufInit(b);
+      bufAdd(b, 'ptrtoint (ptr ');
+      bufAdd(b, v.v);
+      bufAdd(b, ' to ' + dst^.text + ')');
+      r := irV(dst, atomText(b));
+      r.kind := vkConstExpr;
+      bufFree(b);
+    end
+    else
+      foldCast := false;
     exit;
   end;
   if v.kind = vkInt then
@@ -2518,8 +2709,11 @@ begin
       lo := -1.0 * (int64(1) shl (bits - 1));
       hi := 1.0 * (int64(1) shl (bits - 1));
     end;
-    { truncation toward zero must give a value in [lo, hi) }
-    if (x <= lo - 1.0) or (x >= hi) then
+    { truncation toward zero must give a value in [lo, hi). Below 54 bits
+      lo - 1.0 is exact; from there on every double near lo is a whole
+      number, and lo - 1.0 would be lo itself }
+    if (x >= hi) or ((bits < 54) and (x <= lo - 1.0)) or
+       ((bits >= 54) and (x < lo)) then
     begin
       r := irPoison(dst);
       exit;
@@ -2530,20 +2724,33 @@ begin
   foldCast := false;
 end;
 
-function irCast(const op: string; const v: TV; dst: PIRType; const name: string): TV;
+function castInst(const op: string; const v: TV; dst: PIRType;
+                  const name: string): TV;
 var
   i: PIRInst;
   res: string;
+begin
+  i := newInst(res, name, true);
+  bufAdd(i^.text, op + ' ' + v.t^.text + ' ' + v.v + ' to ' + dst^.text);
+  append(i);
+  castInst := irV(dst, res);
+end;
+
+function irPtrToIntInst(const v: TV): TV;
+begin
+  irPtrToIntInst := castInst('ptrtoint', v, irI64, '');
+end;
+
+function irCast(const op: string; const v: TV; dst: PIRType; const name: string): TV;
+var
   r: TV;
 begin
+  needCastOp(op);
   if irSameType(v.t, dst) then
     exit(v);
   if irIsConst(v) and foldCast(op, v, dst, r) then
     exit(r);
-  i := newInst(res, name, true);
-  bufAdd(i^.text, op + ' ' + v.t^.text + ' ' + v.v + ' to ' + dst^.text);
-  append(i);
-  irCast := irV(dst, res);
+  irCast := castInst(op, v, dst, name);
 end;
 
 function irSelect(const c, a, b: TV; const name: string): TV;

@@ -1,0 +1,25 @@
+; SH3: the self-hosted compiler's IR builder (selfhost/pcir.pas) against
+; LLVM itself, not against the C++ p3: it re-implements LLVM's data layout
+; rules, IRBuilder's constant folding and LLVM's printer, and drifts from
+; them unnoticed where no test program happens to go. The linked libLLVM is
+; the reference, so a new LLVM is checked by running this.
+; REQUIRES: selfhost-build
+
+; The same IR built with pcir and with LLVM's IRBuilder, and the layout of
+; many types against LLVM's TargetData for several targets.
+; RUN: %p3 --mode=tp -O2 -fno-inline-runtime %selfhost-flags -I %S/../../selfhost %S/../../selfhost/tests/ircheck.pas -o %t.check
+; RUN: %t.check | FileCheck %s
+; CHECK: {{^}}LLVM {{.*}} sections, 0 differences
+
+; Nothing in pcir's interface is left out of it.
+; RUN: python3 %S/../../utils/selfhost-ircheck.py coverage | FileCheck %s --check-prefix=COVERAGE
+; COVERAGE: routines and {{[0-9]+}} tables covered
+
+; What the C API cannot build (debug information, attributes), and the
+; modules the compiler really writes: LLVM reads them and prints them
+; unchanged. The second run adds the target attributes, fast-math flags and
+; another target's layout.
+; RUN: %p3 --mode=tp -O2 -fno-inline-runtime %selfhost-flags -I %S/../../selfhost %S/../../selfhost/p3.pas -o %t.p3
+; RUN: python3 %S/../../utils/selfhost-ircheck.py reprint --compiler %t.p3 --check %t.check --min=300 --extra="-g" %S/../run %S/../codegen/Inputs %S/../../selfhost/p3.pas | FileCheck %s --check-prefix=REPRINT
+; RUN: python3 %S/../../utils/selfhost-ircheck.py reprint --compiler %t.p3 --check %t.check --min=300 --extra="-g -mcpu native -ffast-math --target=x86_64-w64-mingw32" %S/../run %S/../codegen/Inputs | FileCheck %s --check-prefix=REPRINT
+; REPRINT: modules read back, none differ

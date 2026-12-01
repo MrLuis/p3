@@ -76,7 +76,7 @@ fpc -Mobjfpc -Sh- -Cr -Co -FUbuild/fpc-units -Fibuild/selfhost \
 | `pcsema.pas`, `pcsemastmt.inc` | semantic analysis (Sema.cpp) |
 | `builtins.inc` | generated from `include/p3/AST/Builtins.def` |
 | `tokens.inc` | generated from `include/p3/Lexer/TokenKinds.def` by `utils/gen-selfhost-tables.py` |
-| `pcir.pas` | a builder for textual LLVM IR that prints exactly as LLVM 23 prints the C++ p3's module: constant folding, names, block order, alignments, metadata |
+| `pcir.pas` | a builder for textual LLVM IR that prints exactly as LLVM 23 prints the C++ p3's module: constant folding, names, block order, alignments, metadata. Checked against LLVM itself (below) |
 | `pcgen.pas`, `pcgenstmt.inc`, `pcgendbg.inc` | code generation and debug information (CodeGen.cpp) |
 | `pcdriver.pas` | the back end of the driver: clang for `-S`, `-c` and `-O`, linking with the runtime, `--target`, `--version` |
 | `pcllvm.pas` | the LLVM-C API: parse, verify, optimize and emit in process (Backend.cpp) |
@@ -104,6 +104,7 @@ start at zero.
 Testing:
 
 - `tests/run.sh p3|fpc`: unit tests (`t_*.pas`).
+- `pcir.pas` against LLVM (`tests/ircheck.pas`; see the next section).
 - `utils/selfhost-diff.py --ref build/bin/p3 --new build/p3-self tests selfhost`:
   compares output, diagnostics and exit status with the C++ p3
   (`--action=--emit-parse-tree` for the parser). Add `--all-files <fuzz
@@ -169,3 +170,57 @@ Testing:
 - Compiletime constants and generators share a cache next to the source, so a
   sweep over their test inputs must run with `--jobs=1`.
 - lit runs all of these: `tests/run/selfhost.test`, `tests/selfhost/*.test`.
+
+## The IR builder and LLVM
+
+`pcir.pas` is a second implementation of parts of LLVM: the data layout
+rules, `IRBuilder`'s constant folding and the printer. Comparing the two
+compilers' IR only covers what the test programs make them write, so
+`tests/ircheck.pas` compares `pcir` with the linked libLLVM directly. The
+C++ p3 takes no part: **for what `pcir` does, the reference is LLVM**,
+whichever compiler leads.
+
+For what the compilers should emit, neither is the reference by default, also
+if new features start in Pascal: while both exist their output is compared,
+the language documentation and the tests settle a difference, and a feature
+written in one is ported to the other and compared the same way. LLVM alone
+cannot settle it: a code generator may rightly differ from what `IRBuilder`
+would fold (a pointer difference is instructions even of constant addresses).
+
+- Without arguments it builds the same IR with `pcir` and with `IRBuilder`
+  (the C API) and compares the printed modules: every operation in `pcir`'s
+  tables over edge values (integers of 1 to 256 bits, NaNs and the other
+  special doubles), casts, selects, aggregates, addresses, memory
+  instructions, calls, control flow and names. Sizes, alignments and field
+  offsets of a few hundred types are compared with `TargetData`, for the
+  targets p3 supports and, where this LLVM has them, i686, 32-bit ARM,
+  RISC-V and WebAssembly. (Constant folding is compared on the host only:
+  `IRBuilder`'s does not depend on the target.)
+- The C API cannot build debug information or attribute groups as
+  `IRBuilder` does. `ircheck --reprint` covers them: LLVM reads modules the
+  compiler wrote at `-O0` and must print the same text. The order of a
+  block's predecessors is left out there (reading changes it); the first
+  part checks it.
+- `utils/selfhost-ircheck.py coverage` fails if a routine or table of
+  `pcir`'s interface is not in `ircheck.pas`.
+
+**Adding IR.** An operation, cast or predicate goes in the table in
+`pcir`'s interface; `pcir` stops with an internal compiler error on any
+other, and the check runs over the tables. A new routine needs cases in
+`ircheck.pas` (the coverage test says so). Neither notices a new path inside
+an old routine, such as another kind of constant operand: add its cases by
+hand. Do not write operand text outside `pcir`.
+
+**On a new LLVM**, run `lit build/tests/selfhost/ircheck.test` before
+looking at parity: it says where `pcir` no longer does what that LLVM does,
+without the C++ p3. By hand:
+
+```sh
+build/bin/p3 --mode=tp -O2 $(cat build/selfhost/flags.txt) -I selfhost selfhost/tests/ircheck.pas -o build/ircheck
+IRCHECK_DUMP=/tmp/ircheck build/ircheck   # keeps both texts of what differs
+utils/selfhost-ircheck.py reprint --compiler build/bin/p3-self --check build/ircheck --extra="-g" tests selfhost examples bench rtl
+```
+
+A passing run says the two agree on what is listed, not on all of LLVM. It
+does not cover the C++ the compilers share (the optimizer), which is LLVM's
+own.
