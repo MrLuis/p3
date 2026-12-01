@@ -1,0 +1,21 @@
+; VectorStore and VectorLoad with a container and an offset: what can be
+; read or written, that the vector is a whole number of its elements, and
+; the offset. An unusable container ends the check of its call. The
+; self-hosted compiler once accepted several of these.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/vector-memory-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
+
+; CHECK: :34:15: error: 'VectorStore' expects a span, array, or string, not 'pointer'
+; CHECK: :35:15: error: 'VectorStore' expects a span, array, or string, not 'string[40]'
+; CHECK: :36:15: error: 'VectorStore' expects a writable span, array, or string, not a read-only span, not 'TReadOnlySpan<byte>'
+; CHECK: :37:15: error: 'VectorStore' expects a non-bitpacked array, not 'TBits'
+; CHECK: :38:15: error: 'VectorStore' requires a string variable
+; CHECK: :39:15: error: 'VectorStore' requires a variable array
+; CHECK: :40:15: error: cannot write to read-only 'CA'
+; CHECK: :41:15: error: cannot modify constant parameter 'CS'
+; CHECK: :42:15: error: vector size does not align cleanly with container element type 'integer'
+; CHECK: :43:18: error: 'VectorStore' offset must be an integer, not 'real'
+; CHECK: :44:21: error: 'VectorStore' expects a vector, not 'integer'
+; CHECK: :49:25: error: 'VectorLoad' expects a span, array, or string, not 'integer'
+; CHECK: :50:25: error: 'VectorLoad' expects a non-bitpacked array, not 'TBits'
+; CHECK: :51:23: error: vector size does not align cleanly with container element type 'real'
+; CHECK: :52:28: error: 'VectorLoad' offset must be an integer, not 'real'

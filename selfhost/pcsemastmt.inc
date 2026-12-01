@@ -807,12 +807,87 @@ begin
   end;
 end;
 
+{ The element type of a container that VectorLoad reads or, with needWrite,
+  VectorStore writes (Sema's vectorContainerElem). Else nil, or for a
+  read-only span that is to be written its element; err then says what was
+  expected, to go before the container's type in the message. }
+function vectorContainerElem(t: PType; needWrite: boolean; var err: string): PType;
+begin
+  err := '';
+  vectorContainerElem := nil;
+  case t^.kind of
+    tySpan:
+      begin
+        if needWrite and t^.spanReadOnly then
+          err := 'a writable span, array, or string, not a read-only span';
+        exit(t^.spanElement);
+      end;
+    tyDynArray: exit(t^.dynElement);
+    tyOpenArray: exit(t^.openElement);
+    tyArray:
+      begin
+        if t^.isBitPackedArray then
+        begin
+          err := 'a non-bitpacked array';
+          exit;
+        end;
+        exit(t^.elementType);
+      end;
+    tyAnsiString: exit(tyCharT);
+    tyShortString, tyStringLit:
+      if not needWrite then
+        exit(tyCharT);
+  else
+    ;
+  end;
+  err := 'a span, array, or string';
+end;
+
+{ the bytes of an element as a vector load or store sees it; 0: none }
+function vectorScalarBytes(t: PType): longint;
+var
+  b: PType;
+begin
+  vectorScalarBytes := 0;
+  if t = nil then
+    exit;
+  b := getBase(t);
+  case b^.kind of
+    tyInteger: vectorScalarBytes := b^.bits div 8;
+    tyChar, tyBoolean: vectorScalarBytes := 1;
+    tyWideChar: vectorScalarBytes := 2;
+    tyReal: vectorScalarBytes := 8;
+    tyEnum: vectorScalarBytes := 4;
+  else
+    ;
+  end;
+end;
+
+{ does a whole number of elem make up the vector? If not, says so at a }
+function checkVectorElements(vec, elem: PType; a: PNode): boolean;
+var
+  vbytes, ebytes: int64;
+begin
+  vbytes := int64(vec^.vecCount) * vectorScalarBytes(vec^.vecElement);
+  ebytes := vectorScalarBytes(elem);
+  checkVectorElements := true;
+  if (vbytes <> 0) and (ebytes <> 0) then
+    if vbytes mod ebytes = 0 then
+      exit;
+  ms('vector size does not align cleanly with container element type ');
+  maT(elem);
+  errR(a^.b, nodeRange(a));
+  checkVectorElements := false;
+end;
+
 { VectorStore(address, vector) or VectorStore(container, offset, vector) }
 procedure checkVectorStore(s: PNode);
 var
   p, v, elem, ot: PType;
   i: longint;
   a0, a1, a2: PNode;
+  root: PDecl;
+  err: string;
 begin
   if (s^.args.count <> 2) and (s^.args.count <> 3) then
   begin
@@ -834,25 +909,6 @@ begin
     v := check(a2);
     if isError(p) or isError(ot) or isError(v) then
       exit;
-    elem := spanElementOf(p, true, false);
-    if elem = nil then
-    begin
-      ms('');
-      maCallee(s^.callee);
-      ma(' expects a writable span, array, or string, not ');
-      maT(p);
-      errR(a0^.b, nodeRange(a0));
-    end
-    else
-      checkSpanWritable(spanType(elem, false), a0, a0^.b);
-    if not isIntegerLike(ot) then
-    begin
-      ms('');
-      maCallee(s^.callee);
-      ma(' expects an integer offset, not ');
-      maT(ot);
-      errR(a1^.b, nodeRange(a1));
-    end;
     if v^.kind <> tyVector then
     begin
       ms('');
@@ -860,6 +916,59 @@ begin
       ma(' expects a vector, not ');
       maT(v);
       errR(a2^.b, nodeRange(a2));
+      exit;
+    end;
+    elem := vectorContainerElem(p, true, err);
+    if (elem = nil) or (err <> '') then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects ');
+      ma(err);
+      ma(', not ');
+      maT(p);
+      errR(a0^.b, nodeRange(a0));
+      exit;
+    end;
+    if p^.kind = tyAnsiString then
+    begin
+      if not isVariableReference(a0) then
+      begin
+        ms('');
+        maCallee(s^.callee);
+        ma(' requires a string variable');
+        errR(a0^.b, nodeRange(a0));
+      end
+      else
+        checkModifiable(a0);
+    end
+    else if p^.kind <> tySpan then
+    begin
+      root := constParamRoot(a0);
+      if root <> nil then
+      begin
+        ms('cannot write to read-only ''');
+        maN(root^.ident.spelling);
+        ma('''');
+        errR(a0^.b, nodeRange(a0));
+        noteDeclaredHere(root);
+      end
+      else if (p^.kind = tyArray) and not isVariableReference(a0) then
+      begin
+        ms('');
+        maCallee(s^.callee);
+        ma(' requires a variable array');
+        errR(a0^.b, nodeRange(a0));
+      end;
+    end;
+    checkVectorElements(v, elem, a0);
+    if not isIntegerLike(ot) then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' offset must be an integer, not ');
+      maT(ot);
+      errR(a1^.b, nodeRange(a1));
     end;
     exit;
   end;
@@ -1753,7 +1862,8 @@ end;
   procedural variables) or that take none. false for the others. }
 function checkSpecialBuiltin(e: PNode; bk: TBuiltinKind; var res: PType): boolean;
 var
-  t, lt, rt: PType;
+  t, lt, rt, elem: PType;
+  err: string;
   tys, noNames: TPtrList;
   a0: PNode;
   v: PDecl;
@@ -1870,20 +1980,25 @@ begin
         end;
         if e^.args.count = 3 then
         begin
-          if spanElementOf(lt, true, true) = nil then
+          elem := vectorContainerElem(lt, false, err);
+          if elem = nil then
           begin
             ms('');
             maCallee(e^.callee);
-            ma(' expects a span, array, or string, not ');
+            ma(' expects ');
+            ma(err);
+            ma(', not ');
             maT(lt);
             errR(argNode(e, 1)^.b, nodeRange(argNode(e, 1)));
             exit;
           end;
+          if not checkVectorElements(t, elem, argNode(e, 1)) then
+            exit;
           if not isIntegerLike(rt) then
           begin
             ms('');
             maCallee(e^.callee);
-            ma(' expects an integer offset, not ');
+            ma(' offset must be an integer, not ');
             maT(rt);
             errR(argNode(e, 2)^.b, nodeRange(argNode(e, 2)));
             exit;
