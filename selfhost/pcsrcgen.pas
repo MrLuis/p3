@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcsrcgen;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Source generators (modernizing-pascal.md item 19): the Pascal counterpart
   of src/driver/Generators.cpp and include/p3/Driver/Generators.h; see there
   for the format of the model (and unit p3gen, rtl/p3gen.pas, for what a
@@ -121,7 +122,7 @@ begin
 end;
 
 { The text of the source between two locations of a file, with each run of
-  white space as one blank (at most 255 characters). }
+  white space as one blank. }
 function textOf(b, e: TLoc): string;
 var
   fid: longint;
@@ -145,7 +146,7 @@ begin
   r := '';
   blank := false;
   i := first;
-  while (i < last) and (length(r) < 250) do
+  while i < last do
   begin
     c := data^[i];
     if (c = ' ') or (c = #9) or (c = #10) or (c = #13) then
@@ -756,7 +757,7 @@ begin
   addUnescaped(b, p, start, count);
   s := '';
   i := 0;
-  while (i < b.len) and (length(s) < 255) do
+  while i < b.len do
   begin
     s := s + b.data^[i];
     i := i + 1;
@@ -780,7 +781,7 @@ var
   s: string;
 begin
   slash := sysLastPathSep(path);
-  s := copy(path, slash + 1, 255);
+  s := copy(path, slash + 1, length(path));
   dot := 0;
   for i := 1 to length(s) do
     if s[i] = '.' then

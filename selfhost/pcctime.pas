@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcctime;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Constants computed by compiletime functions (modernizing-pascal.md item
   19): the Pascal counterpart of src/driver/Compiletime.cpp, which explains
   the scheme. In short: for each  const X = F(args)  at the level of a
@@ -169,8 +170,7 @@ begin
       w := '';
       while (i < e) and isIdentChar(p^[i]) do
       begin
-        if length(w) < 255 then
-          w := w + p^[i];
+        w := w + p^[i];
         i := i + 1;
       end;
       n := intern(lowerStr(w));
@@ -277,7 +277,7 @@ var
 begin
   s := '';
   i := b;
-  while (i < e) and (length(s) < 255) do
+  while i < e do
   begin
     s := s + p^[i];
     i := i + 1;

@@ -47,6 +47,10 @@ library `p3HostSupport`), which uses the LLVM functions the C++ p3 uses;
 them (the library `p3LLD`). Windows CI builds and tests this configuration
 only.
 
+The build, the bootstrap and the seed compile it with `-O2
+-fno-inline-runtime`: with the runtime inlined, building it takes two to
+three times the time and memory, and it compiles about 10% faster at `-O0`.
+
 It builds with p3 and with Free Pascal on Linux and macOS (on macOS leave out
 `--undefined`, which is for GNU ld, as FPC puts the libraries first):
 
@@ -151,14 +155,17 @@ Testing:
 - Deep nesting: both compilers accept trees of expressions, statements and
   routines 5000 levels deep (`maxTreeDepth`; brackets, blocks and types
   within one another: 256, as the parser counts them) and report an error
-  beyond that. Both compile on a thread with a 512 MB stack, of which only
+  beyond that. Both compile on a thread with a 1 GB stack, of which only
   what is used takes memory
   ([../src/support/LargeStack.cpp](../src/support/LargeStack.cpp)): the
-  self-hosted compiler's code generator takes up to 84 KB a level (measured
+  self-hosted compiler's code generator takes up to 170 KB a level (measured
   on Linux ARM64). A new recursive pass must go through the checker's
   counted entry points or count its own levels, and frames that grow past
-  100 KB a level would not fit. If the system refuses such a stack (a limit
+  200 KB a level would not fit. If the system refuses such a stack (a limit
   on virtual memory), the compiler runs on its usual one.
+- The sources' strings have no length limit (`{$H+}`, DIALECT.md): with
+  short strings the compiler cut names, paths and messages at 255
+  characters, and could hang. `tests/driver/long-text.test` covers them.
 - Compiletime constants and generators share a cache next to the source, so a
   sweep over their test inputs must run with `--jobs=1`.
 - lit runs all of these: `tests/run/selfhost.test`, `tests/selfhost/*.test`.

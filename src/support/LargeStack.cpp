@@ -16,9 +16,9 @@
 namespace {
 
 // Address space reserved, not memory: for MaxTreeDepth levels in the
-// self-hosted compiler's code generator (up to 84 KB a level, measured on
+// self-hosted compiler's code generator (up to 170 KB a level, measured on
 // Linux ARM64).
-constexpr std::size_t StackSize = std::size_t(512) << 20;
+constexpr std::size_t StackSize = std::size_t(1) << 30;
 
 struct Call {
   void (*Fn)(void *);

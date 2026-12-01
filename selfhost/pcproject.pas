@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcproject;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The project file, p3.json, of the self-hosted compiler; a port of
   src/driver/Project.cpp, with the same diagnostics. A project file holds
   settings for compiling a project's programs and units (mode, unit and
@@ -184,8 +185,7 @@ var
   procedure add(ch: char);
   begin
     n := n + 1;
-    if length(res) < 255 then
-      res := res + ch;
+    res := res + ch;
   end;
 
 begin
@@ -318,7 +318,7 @@ begin
   v^.numLen := pos - b;
   v^.text := '';
   i := b;
-  while (i < pos) and (length(v^.text) < 255) do
+  while i < pos do
   begin
     v^.text := v^.text + data^[i];
     i := i + 1;

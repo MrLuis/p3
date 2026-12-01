@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcsema;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Semantic analysis of the self-hosted compiler; a port of
   src/sema/Sema.cpp. One pass over the tree in declaration order: scopes,
   constant folding, types (name equivalence), and the ISO 7185 rules of
@@ -6433,7 +6434,8 @@ var
   unary, either, hasRecord: boolean;
   p: PDecl;
 begin
-  sym := copy(nameStr(r^.ident.name), 9, 255);
+  sym := nameStr(r^.ident.name);
+  sym := copy(sym, 9, length(sym));
   n := r^.params.count;
   if (sym = 'finalize') or (sym = 'addref') or (sym = 'copy') then
   begin

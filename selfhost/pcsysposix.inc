@@ -97,7 +97,7 @@ begin
         exit(candidate);
       dir := '';
     end
-    else if length(dir) < 255 then
+    else
       dir := dir + p^[i];
     i := i + 1;
   until p^[i - 1] = #0;
@@ -126,7 +126,7 @@ function sysExecutablePath: string;
 var
   exe: string;
 begin
-  exe := paramstr(0);
+  exe := sysParamStr(0);
   if pos('/', exe) = 0 then
     exe := sysFindProgram(exe);
   if exe = '' then

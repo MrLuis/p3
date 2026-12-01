@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcast;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The abstract syntax tree of the self-hosted compiler; the Pascal
   counterpart of include/p3/AST/AST.h.
 

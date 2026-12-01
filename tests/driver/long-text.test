@@ -1,0 +1,29 @@
+; Names and texts longer than 255 characters work. The self-hosted compiler
+; kept them in Pascal's short strings: names were cut, it hung where two
+; agreed in their first 255 characters, and a long -d was ignored (SH9).
+; RUN: rm -rf %t && python3 %S/Inputs/long-text/gen.py %t
+; RUN: %p3 --mode=objfpc %t/names.pas -o %t/names && %t/names | FileCheck %s --check-prefix=NAMES
+; NAMES:      variables 1 2
+; NAMES-NEXT: fields 3 4
+; NAMES-NEXT: enum 1
+; NAMES-NEXT: calls routine-a routine-b method-a method-b
+
+; 100 nested routines: each full name holds its parents'.
+; RUN: %p3 --mode=tp %t/nested.pas -o %t/nested && %t/nested | FileCheck %s --check-prefix=NESTED
+; NESTED: innermost
+
+; RUN: %p3 --mode=tp %t/dims.pas -o %t/dims && %t/dims | FileCheck %s --check-prefix=DIMS
+; DIMS: element 5
+
+; The command line, whole: -d with its name, and apart from it.
+; DEFINE: %{long} = python3 %S/Inputs/long-text/long.py
+; RUN: %{long} %p3 --mode=tp -d@NAME@ %t/define.pas -o %t/define1 && %t/define1 | FileCheck %s --check-prefix=OPTION
+; RUN: %{long} %p3 --mode=tp -d @NAME@ %t/define.pas -o %t/define2 && %t/define2 | FileCheck %s --check-prefix=OPTION
+; OPTION: {{^}}defined
+
+; The symbol of a long external name is not cut.
+; RUN: %p3 --mode=tp --emit-llvm %t/external.pas -o %t/external.ll
+; RUN: python3 %S/Inputs/long-text/check_symbol.py %t/external.ll
+
+; RUN: %p3 --mode=tp -g %t/column.pas -o %t/column && %t/column | FileCheck %s --check-prefix=COLUMN
+; COLUMN: column 7

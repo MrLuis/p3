@@ -46,10 +46,12 @@ with p3.
   `initialization`. There is no `finalization`.
 - **Include files:** `{$I name.inc}` may be used, for example for tables
   generated from `TokenKinds.def`. Include files hold only declarations.
-- **Directives:** the only directives allowed are `{$I file}` and the paired
-  local check switches `{$R-}`/`{$R+}` and `{$Q-}`/`{$Q+}` (section 6).
-  There is no `{$mode}`, `{$H}`, `{$ifdef}` or any other directive. The mode
-  is set on the command line.
+- **Directives:** every unit and the program start with `{$H+}` (section 2).
+  Otherwise the only directives allowed are `{$I file}` and the paired local
+  check switches `{$R-}`/`{$R+}` and `{$Q-}`/`{$Q+}` (section 6). There is
+  no `{$mode}`, `{$ifdef}` or any other directive, except that `pcsys`, which
+  talks to the system, tells Windows and Free Pascal apart with `{$IFDEF}`.
+  The mode is set on the command line.
 - **Comments:** `{ }` and `//`. A comment must not contain `{`, `}`, `(*` or
   `*)`: text such as `{ see {$R-} }` ends at the first closer, and FPC's
   other modes would read it as a nested comment. Write grammar notes with
@@ -62,11 +64,18 @@ with p3.
 |-----|---------------|
 | Integers | `longint` (32-bit, the default choice), `int64`, `cardinal` (unsigned 32-bit, for hashes), `byte`, `word`, `shortint`, `smallint` |
 | Not allowed | `integer` (16-bit in FPC's TP mode, 32-bit in p3), `qword`, `nativeint`, `sizeint` |
-| Others | `boolean`, `char` (8-bit), `double`, enumerations, subranges, records and variant records, arrays, `set of` an enumeration or `char`, pointers `^T`, `pointer`, `pchar` (only at the C boundary), `string` and `string[N]` (short strings), procedural types |
-| Not allowed | `real`, `extended`, `ansistring`, dynamic arrays, `file`/`text`, objects and classes, `packed`, generics |
+| Others | `boolean`, `char` (8-bit), `double`, enumerations, subranges, records and variant records, arrays, `set of` an enumeration or `char`, pointers `^T`, `pointer`, `pchar` (only at the C boundary), `string` (of any length, by `{$H+}`) and `string[N]` (short strings), procedural types |
+| Not allowed | `real`, `extended`, the name `ansistring` (write `string`), dynamic arrays, `file`/`text`, objects and classes, `packed`, generics |
 
 More rules:
 
+- **Strings:** `string` has no length limit: names, paths and messages may
+  be as long as the user makes them, so no code may cut one short (a
+  `copy` of the rest of `s` is `copy(s, i, length(s))`). `string[N]` is for
+  short fixed texts only. A record that holds a string must start zeroed:
+  allocate it with `arenaAlloc` or `new`, never with `getmem` alone.
+  `paramstr` gives at most 255 characters, so arguments are read with
+  `sysParamStr`.
 - **Mixing signed and unsigned:** never mix signed and unsigned operands in
   one expression without a typecast. FPC widens `longint op cardinal` to
   `int64`. p3 must match it, but the dialect does not rely on it.
@@ -177,9 +186,9 @@ pointers.
 **Reading a double's bits (L9).** A variant record with an untagged
 `case boolean of` overlay of `double` and `int64`.
 
-**Strings for C.** `s := s + #0; c_fopen(@s[1], 'rb')`. Text longer than 254
-characters (source files, IR output) never lives in a `string`. It lives in
-heap buffers managed by `pcutil`.
+**Strings for C.** `s := s + #0; c_fopen(@s[1], 'rb')`. Large texts (source
+files, IR output) do not live in a `string` but in heap buffers managed by
+`pcutil`.
 
 ## 6. Run-time checks
 

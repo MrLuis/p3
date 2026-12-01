@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcparse;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The recursive-descent parser of the self-hosted compiler; a port of
   src/parse/Parser.cpp. It must produce the same tree and report the same
   diagnostics, with the same error recovery, as the C++ parser.

@@ -1,0 +1,10 @@
+; Paths longer than 255 characters: the input, an include file next to it and
+; a -I directory (SH9). (Windows limits paths to 260 for both compilers.)
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && python3 %S/Inputs/long-text/gen.py %t
+; DEFINE: %{long} = python3 %S/Inputs/long-text/long.py
+; RUN: %{long} %p3 --mode=tp %t/@DEEP@/main.pas -o %t/main && %t/main | FileCheck %s --check-prefix=INCLUDE
+; INCLUDE: included 7
+; RUN: %{long} %p3 --mode=tp -I %t/@DEEP@/units %t/uses.pas -o %t/uses1 && %t/uses1 | FileCheck %s --check-prefix=UNIT
+; RUN: %{long} %p3 --mode=tp -I%t/@DEEP@/units %t/uses.pas -o %t/uses2 && %t/uses2 | FileCheck %s --check-prefix=UNIT
+; UNIT: from the unit

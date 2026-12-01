@@ -136,7 +136,7 @@ begin
   if not sysIsAbsolutePath(abs_) then
     abs_ := sysGetCwd + '/' + abs_;
   i := sysLastPathSep(abs_);
-  fname := copy(abs_, i + 1, 255);
+  fname := copy(abs_, i + 1, length(abs_));
   dir := copy(abs_, 1, i - 1);
   if (i = 1) then
     dir := '/';
@@ -540,7 +540,9 @@ begin
     end;
   end;
   s := '!DILocation(line: ' + intToStr(line);
-  if col <> 0 then
+  { (debug information holds 16 bits of a column: past them, as the C++ p3,
+    none) }
+  if (col <> 0) and (col < 65536) then
     s := s + ', column: ' + intToStr(col);
   irSetDebugLoc(md(false, s + ', scope: ' + ref(scope) + ')', scope, nil, nil, nil));
 end;

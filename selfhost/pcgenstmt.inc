@@ -8035,13 +8035,13 @@ begin
     name := mangle(r);
     r^.cgFrame := nil;
     if slots.count > 0 then
-      r^.cgFrame := irStructNamed('frame.' + copy(name, 5, 255), slots);
+      r^.cgFrame := irStructNamed('frame.' + copy(name, 5, length(name)), slots);
     r^.cgJmpSlot := -1;
     if hasNonLocalLabels(r^.body) then
     begin
       r^.cgJmpSlot := slots.count;
       listAdd(slots, jmpBufT);
-      r^.cgFrame := irStructNamed('frame.' + copy(name, 5, 255) + '.jb', slots);
+      r^.cgFrame := irStructNamed('frame.' + copy(name, 5, length(name)) + '.jb', slots);
     end;
     listFree(slots);
 
@@ -8315,12 +8315,14 @@ var
   frame, ignored: TV;
   i: longint;
   v: PDecl;
+  mangled: string;
 begin
   frameT := frameType(r);
   listInit(params);
   listAdd(params, irPtrT);
-  f := irCreateFunction('frame.fini.' + copy(mangle(r), 5, 255), 'internal', irVoidT,
-                        params);
+  mangled := mangle(r);
+  f := irCreateFunction('frame.fini.' + copy(mangled, 5, length(mangled)), 'internal',
+                        irVoidT, params);
   listFree(params);
   irSetArgName(f, 0, 'frame');
   curFn := f;

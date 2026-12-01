@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcprint;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The AST dump of the self-hosted compiler; a port of src/ast/ASTPrinter.cpp.
   One node per line, indented by depth:
 

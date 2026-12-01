@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcutil;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Support library of the self-hosted compiler:
 
     arena      zeroed memory that lives until the compiler exits
@@ -371,8 +372,6 @@ var
 begin
   s := '';
   len := n^.len;
-  if len > 255 then
-    len := 255;
   {$R-}
   for i := 0 to len - 1 do
     s := s + n^.chars^[i];

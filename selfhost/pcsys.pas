@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcsys;
+{$H+} { strings of any length (DIALECT.md section 2) }
 {$IFDEF MSWINDOWS}{$DEFINE P3_HOST_SHIM}{$ENDIF}
 { Operating-system access for the self-hosted compiler. Every C library
   call lives here (DIALECT.md section 3); all input and output goes
@@ -53,6 +54,9 @@ procedure sysRemoveFile(const path: string);
   ignored (they show when the directory is used). }
 procedure sysMakeDirs(const path: string);
 
+{ Command-line argument i (0: the program's name; up to paramcount), whole:
+  paramstr gives at most 255 characters of it. }
+function sysParamStr(i: longint): string;
 { The environment variable name, if set. }
 function sysGetEnv(const name: string; var value: string): boolean;
 { Runs argv[0] directly via fork/execvp/waitpid with optional stdin/stdout/stderr
@@ -323,6 +327,40 @@ begin
   c_remove(@cpath[1]);
 end;
 
+{ The program's argv: Free Pascal's, or the p3 runtime's. }
+{$IFNDEF FPC}
+var
+  pasProgArgv: PPCharArray; external name '__pas_prog_argv';
+{$ENDIF}
+
+function sysParamStr(i: longint): string;
+var
+  args: PPCharArray;
+  p: PCharArray;
+  s: string;
+  j: longint;
+begin
+  s := '';
+  if (i >= 0) and (i <= paramcount) then
+  begin
+{$IFDEF FPC}
+    args := PPCharArray(argv);
+{$ELSE}
+    args := pasProgArgv;
+{$ENDIF}
+    j := 0;
+    {$R-}
+    p := PCharArray(args^[i]);
+    while p^[j] <> #0 do
+    begin
+      s := s + p^[j];
+      j := j + 1;
+    end;
+    {$R+}
+  end;
+  sysParamStr := s;
+end;
+
 function sysGetEnv(const name: string; var value: string): boolean;
 var
   cname: string;
@@ -336,7 +374,7 @@ begin
     exit(false);
   i := 0;
   {$R-}
-  while (p^[i] <> #0) and (i < 255) do
+  while p^[i] <> #0 do
   begin
     value := value + p^[i];
     i := i + 1;
@@ -345,7 +383,7 @@ begin
   sysGetEnv := true;
 end;
 
-{ The C string p (at most 255 characters). }
+{ The C string p. }
 function fromC(p: PCharArray): string;
 var
   s: string;
@@ -354,7 +392,7 @@ begin
   s := '';
   i := 0;
   {$R-}
-  while (p^[i] <> #0) and (i < 255) do
+  while p^[i] <> #0 do
   begin
     s := s + p^[i];
     i := i + 1;

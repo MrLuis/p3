@@ -78,6 +78,8 @@ def install(work, name, runtime):
 EXE = ".exe" if os.name == "nt" else ""
 
 FLAGS = []
+# How the compiler is built at -O1 and above (CMakeLists.txt says why).
+BUILD_FLAGS = ["-fno-inline-runtime"]
 # The unit library (and its source generators) the compared compilations
 # use: one directory for every stage, since its path can show up in the
 # output. The stages have none of their own.
@@ -91,8 +93,8 @@ def build_stage(compiler, out, opt, runtime=None):
         # puts in the debug/symbol data and so in the code signature) is
         # identical in stages 2 and 3.
         env["P3_RUNTIME_LIB"] = runtime
-    run([compiler, "--mode=tp", "-O%d" % opt] + FLAGS + ["-I", SELFHOST, SOURCE, "-o", out],
-        env=env)
+    run([compiler, "--mode=tp", "-O%d" % opt] + BUILD_FLAGS + FLAGS +
+        ["-I", SELFHOST, SOURCE, "-o", out], env=env)
 
 
 def emit_ir(compiler, out):
@@ -295,10 +297,11 @@ def main():
                 text = open(os.path.join(src, f)).read()
                 # A unit's first word, after any comments ({ ... }).
                 if re.match(r"(?:\s|\{[^}]*\})*unit\s", text, re.IGNORECASE):
-                    run([stages[3], "--mode=tp", "-O%d" % args.opt] + FLAGS +
+                    run([stages[3], "--mode=tp", "-O%d" % args.opt] + BUILD_FLAGS + FLAGS +
                         ["-c", os.path.join(src, f), "-o",
                          os.path.join(src, f[:-4] + ".o")])
-        run([stages[3], "--mode=tp", "-O%d" % args.opt, "-fseparate-units"] + FLAGS +
+        run([stages[3], "--mode=tp", "-O%d" % args.opt, "-fseparate-units"] +
+            BUILD_FLAGS + FLAGS +
             ["-I", src, os.path.join(src, "p3.pas"), "-o", sep])
         ir = os.path.join(work, "stage3-separate.ll")
         emit_ir(sep, ir)

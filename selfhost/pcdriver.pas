@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcdriver;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The back end of the driver: src/codegen/Backend.cpp and
   src/driver/Linker.cpp. The IR text pcgen writes is compiled in process
   by libLLVM (pcllvm): parsed, verified, optimized with the same pass

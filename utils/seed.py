@@ -68,6 +68,11 @@ def sha256(path):
     return h.hexdigest()
 
 
+# How the compiler is built (CMakeLists.txt says why not to inline the
+# runtime).
+BUILD_FLAGS = ["-O2", "-fno-inline-runtime"]
+
+
 def compile_self(compiler, flags, out, extra=()):
     run([compiler, "--mode=tp"] + list(extra) + flags + ["-I", "selfhost", SOURCE, "-o", out])
 
@@ -108,10 +113,10 @@ def cmd_make(args):
     try:
         s1 = install(os.path.join(work, "stage1"), args.runtime)
         log("building stage 1 with the C++ p3")
-        compile_self(os.path.abspath(args.p3), flags, s1, ["-O2"])
+        compile_self(os.path.abspath(args.p3), flags, s1, BUILD_FLAGS)
         s2 = install(os.path.join(work, "stage2"), args.runtime)
         log("building the seed compiler (stage 2) with stage 1")
-        compile_self(s1, flags, s2, ["-O2"])
+        compile_self(s1, flags, s2, BUILD_FLAGS)
         version, llvm, triple = version_line(s2)
         name = "p3-seed-%s-%s" % (version, triple)
         out = os.path.join(os.path.abspath(args.out), name)
@@ -260,9 +265,9 @@ def cmd_bootstrap(args):
         log("stage 1: built from the seed's IR with %s" % clang)
 
     s2 = install(os.path.join(work, "stage2"), runtime)
-    compile_self(s1, flags, s2, ["-O2"])
+    compile_self(s1, flags, s2, BUILD_FLAGS)
     s3 = install(os.path.join(work, "stage3"), runtime)
-    compile_self(s2, flags, s3, ["-O2"])
+    compile_self(s2, flags, s3, BUILD_FLAGS)
     log("built stage 2 and stage 3")
     ir2, ir3 = os.path.join(work, "stage2.ll"), os.path.join(work, "stage3.ll")
     emit_ir(s2, flags, ir2)

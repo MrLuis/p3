@@ -1,0 +1,5 @@
+; A file's {$nilpointers on} does not carry into the units it uses: for them
+; '?' is no token in tp mode. The self-hosted lexer did not reset the switch
+; (nor, in a local lexer, initialize it).
+; RUN: not %p3 --mode=tp --emit-llvm %S/Inputs/switch-per-file/m.pas -o %t.ll 2>&1 | FileCheck %s
+; CHECK: u.pas:3:{{[0-9]+}}: error: invalid character '?' in source

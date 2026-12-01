@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcgen;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Code generation: a checked program and its units to LLVM IR; the port of
   src/codegen/CodeGen.cpp, whose header describes the lowering:
 
@@ -8397,7 +8398,7 @@ begin
     if isManaged(p^.varType) then
       counted := true;
   end;
-  r^.cgArgsTy := irStructNamed('args.' + copy(name, 5, 255), slots);
+  r^.cgArgsTy := irStructNamed('args.' + copy(name, 5, length(name)), slots);
   listFree(slots);
   if external_ then
     linkage := ''

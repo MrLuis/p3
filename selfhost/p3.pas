@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 program p3;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The self-hosted Pascal compiler: command line and pipeline. It accepts
   the C++ p3's options (src/driver/main.cpp) and must behave the same.
   The dumps (--emit-tokens, --emit-parse-tree, --emit-ast) are written
@@ -61,11 +62,11 @@ var
   s: string;
   i: longint;
 begin
-  s := paramstr(0);
+  s := sysParamStr(0);
   for i := length(s) downto 1 do
     if sysIsPathSep(s[i]) then
     begin
-      s := copy(s, i + 1, 255);
+      s := copy(s, i + 1, length(s));
       break;
     end;
   programName := s;
@@ -264,14 +265,14 @@ var
   hasEq: boolean;
 begin
   sysWrite(sysErr, programName + ': Unknown command line argument ''' + arg +
-                   '''.  Try: ''' + paramstr(0) + ' --help''' + #10);
+                   '''.  Try: ''' + sysParamStr(0) + ' --help''' + #10);
   hasEq := pos('=', body) > 0;
   lhs := body;
   rhs := '';
   if hasEq then
   begin
     lhs := copy(body, 1, pos('=', body) - 1);
-    rhs := copy(body, pos('=', body) + 1, 255);
+    rhs := copy(body, pos('=', body) + 1, length(body));
   end;
   best := -1;
   nearest := '';
@@ -410,7 +411,7 @@ var
     if i >= paramcount then
       clOptionError(name, 'requires a value!');
     i := i + 1;
-    takeValue := paramstr(i);
+    takeValue := sysParamStr(i);
   end;
 
   procedure positional;
@@ -419,7 +420,7 @@ var
     begin
       sysWrite(sysErr, programName + ': Too many positional arguments specified!' + #10);
       sysWrite(sysErr, 'Can specify at most 1 positional arguments: See: ' +
-                       paramstr(0) + ' --help' + #10);
+                       sysParamStr(0) + ' --help' + #10);
       sysExit(1);
     end;
     inputFile := arg;
@@ -464,7 +465,7 @@ begin
   i := 1;
   while i <= paramcount do
   begin
-    arg := paramstr(i);
+    arg := sysParamStr(i);
     if positionalOnly or (length(arg) < 2) or (arg[1] <> '-') then
     begin
       { '-' alone is standard input }
@@ -480,16 +481,16 @@ begin
       continue;
     end;
     { -name / --name, optionally =value }
-    body := copy(arg, 2, 255);
+    body := copy(arg, 2, length(arg));
     if body[1] = '-' then
-      body := copy(body, 2, 255);
+      body := copy(body, 2, length(body));
     name := body;
     value := '';
     hasValue := pos('=', body) > 0;
     if hasValue then
     begin
       name := copy(body, 1, pos('=', body) - 1);
-      value := copy(body, pos('=', body) + 1, 255);
+      value := copy(body, pos('=', body) + 1, length(body));
     end;
     { -Idir, -O2, -lname, -Ldir, -dNAME: prefix options }
     if not isFlag(name) and not isValueOpt(name) and (body <> '') and
@@ -497,7 +498,7 @@ begin
         (body[1] = 'd')) then
     begin
       name := body[1];
-      value := copy(body, 2, 255);
+      value := copy(body, 2, length(body));
       hasValue := true;
     end;
     if (name = 'help') or (name = 'help-list') then
@@ -1534,7 +1535,7 @@ begin
   for i := length(s) downto 1 do
     if sysIsPathSep(s[i]) then
     begin
-      s := copy(s, i + 1, 255);
+      s := copy(s, i + 1, length(s));
       break;
     end;
   if (s = '.') or (s = '..') then

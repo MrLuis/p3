@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pclex;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The lexer of the self-hosted compiler; a port of src/lexer/Lexer.cpp.
   Token kinds come from include/p3/Lexer/TokenKinds.def through the
   generated tokens.inc.
@@ -269,13 +270,13 @@ begin
   end;
 end;
 
-{ The characters [b, e) of the current buffer (at most 255). }
+{ The characters [b, e) of the current buffer. }
 function copyChars(const lx: TLexer; b, e: int64): string;
 var
   s: string;
 begin
   s := '';
-  while (b < e) and (length(s) < 255) do
+  while b < e do
   begin
     s := s + at(lx, b);
     b := b + 1;
@@ -393,6 +394,7 @@ begin
   lx.typeHelpers := false;
   lx.raceChecks := false;
   lx.nullSafe := false;
+  lx.nilPointers := false;
   lx.longStrings := false;
   lx.macrosOn := false;
   lx.inlineOn := mode = lmObjFPC;
@@ -447,8 +449,6 @@ begin
   data := smFileData(fid);
   off := t.loc - smFileStart(fid);
   n := t.len;
-  if n > 255 then
-    n := 255;
   {$R-}
   for i := 0 to n - 1 do
     s := s + data^[off + i];
@@ -696,7 +696,7 @@ var
 begin
   s := '';
   i := ts;
-  while (i < te) and (length(s) < 255) do
+  while i < te do
   begin
     s := s + cpAt(cp, i);
     i := i + 1;
@@ -784,7 +784,7 @@ begin
   v := 0;
   if t[1] = '$' then
   begin
-    digits := copy(t, 2, 255);
+    digits := copy(t, 2, length(t));
     radix := 16;
   end
   else
@@ -795,7 +795,7 @@ begin
   if digits = '' then
     exit;
   while (length(digits) > 1) and (digits[1] = '0') do
-    digits := copy(digits, 2, 255);
+    digits := copy(digits, 2, length(digits));
   digits := lowerStr(digits);
   if radix = 10 then
   begin
@@ -958,8 +958,7 @@ begin
     i := ts + 1;
     while i + 1 < te do
     begin
-      if length(v.s) < 255 then
-        v.s := v.s + cpAt(cp, i);
+      v.s := v.s + cpAt(cp, i);
       if cpAt(cp, i) = '''' then
         i := i + 1; { '' }
       i := i + 1;
@@ -1117,12 +1116,7 @@ begin
         v.b := v.b or r.b;
     end
     else if (op = '+') and (v.kind = ckStr) and (r.kind = ckStr) then
-    begin
-      if length(v.s) + length(r.s) <= 255 then
-        v.s := v.s + r.s
-      else
-        v.s := copy(v.s + r.s, 1, 255);
-    end
+      v.s := v.s + r.s
     else if cpBothAre(cp, v, r, ckInt) then
     begin
       if op = '+' then
@@ -1311,8 +1305,7 @@ begin
   if (q < e) and isIdentStart(at(lx, q)) then
     while (q < e) and isIdentBody(at(lx, q)) do
     begin
-      if length(sym) < 255 then
-        sym := sym + at(lx, q);
+      sym := sym + at(lx, q);
       q := q + 1;
     end;
 
@@ -1901,7 +1894,7 @@ var
 begin
   s := '';
   i := 0;
-  while (i < b.len) and (i < 255) and (bufCharAt(b, i) <> #0) do
+  while (i < b.len) and (bufCharAt(b, i) <> #0) do
   begin
     s := s + bufCharAt(b, i);
     i := i + 1;
@@ -2330,8 +2323,7 @@ begin
   formToken(lx, t, tkRealLiteral, start);
   text := '';
   for i := start to lx.cur - 1 do
-    if length(text) < 255 then
-      text := text + at(lx, i);
+    text := text + at(lx, i);
   { a malformed exponent ("1e+", reported above) is ignored, as by
     llvm::APFloat: the value of "1e+" is 1 }
   if not isDigit(text[length(text)]) then

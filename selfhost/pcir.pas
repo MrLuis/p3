@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcir;
+{$H+} { strings of any length (DIALECT.md section 2) }
 {$modeswitch defaultparameters}
 { A builder for textual LLVM IR that writes exactly what LLVM 23 prints for
   the module the C++ p3 builds with IRBuilder (SELFHOST.md S10: the two
@@ -1088,7 +1089,7 @@ begin
     while (first <= n) and (buf[first] = '0') do
       first := first + 1;
     exp := exp + first - 1;
-    buf := copy(buf, first, 255);
+    buf := copy(buf, first, length(buf));
     exit;
   end;
   i := first;
@@ -1110,7 +1111,7 @@ begin
     exit;
   end;
   exp := exp + first - 1;
-  buf := copy(buf, first, 255);
+  buf := copy(buf, first, length(buf));
 end;
 
 { APFloat::toString(Str, 6, 0, false) of mant * 2^exp (mant > 0) }
@@ -3106,7 +3107,7 @@ var
   name: string;
   p: PGlobal;
 begin
-  name := copy(g.v, 2, 255);
+  name := copy(g.v, 2, length(g.v));
   { a quoted name (@"pas.u$x") }
   if (length(name) >= 2) and (name[1] = '"') then
     name := copy(name, 2, length(name) - 2);

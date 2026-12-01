@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcscope;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Name scopes for Sema; a port of include/p3/Sema/Scope.h. A scope maps
   lower-case names to declarations; a `with` scope exposes a record's
   fields; units add the interface scopes of the units they use. In

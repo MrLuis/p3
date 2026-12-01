@@ -252,14 +252,14 @@ endif()
 # <build>/bin/p3-self, next to p3, so that it finds the same runtime and
 # unit library (<bindir>/../lib). examples/ builds its projects with it.
 #
-# On macOS, inlining the runtime IR into the self-hosted compiler produces a
-# p3-self that crashes while compiling routines with string results (a
-# PAGEOFF12 relocation in the large, inlined code generator is not applied by
-# the system linker). Keep the compiler binary on the plain runtime calls.
-set(P3_SELFHOST_RUNTIME_FLAGS "")
-if(APPLE)
-  set(P3_SELFHOST_RUNTIME_FLAGS -fno-inline-runtime)
-endif()
+# The compiler is built with plain runtime calls: its strings are the
+# runtime's, and inlining the runtime IR into it doubles or triples the time
+# and memory to build it (-O2: 45 s and 1.2 GB against 23 s and 600 MB on
+# Linux ARM64), for a compiler about 10% faster at -O0. (On macOS the inlined
+# one also crashed: a PAGEOFF12 relocation in its large code generator was
+# not applied by the system linker.) utils/bootstrap.py and utils/seed.py do
+# the same.
+set(P3_SELFHOST_RUNTIME_FLAGS -fno-inline-runtime)
 set(P3_SELFHOST_CHECK_FLAGS "")
 if(P3_SELFHOST_NO_CHECKS)
   set(P3_SELFHOST_CHECK_FLAGS -fno-range-checks -fno-overflow-checks)
@@ -270,13 +270,14 @@ if(P3_SELFHOST_BY_CMAKE)
   find_package(Threads REQUIRED)
   # The self-hosted compiler as <target>: `compiler` (a target) compiles
   # p3.pas to <object>, and CMake links that, with the C++ compiler and what
-  # the C++ p3 itself links. Every compiler reads the same runtime (and so
-  # the same runtime IR to inline), wherever it is.
+  # the C++ p3 itself links. Every compiler is given the same runtime,
+  # wherever it is.
   function(p3_add_selfhost target compiler object)
     add_custom_command(
       OUTPUT ${object}
       COMMAND ${CMAKE_COMMAND} -E env P3_RUNTIME_LIB=$<TARGET_FILE:pascalrt>
-              $<TARGET_FILE:${compiler}> --no-project --mode=tp -O2 ${P3_SELFHOST_CHECK_FLAGS}
+              $<TARGET_FILE:${compiler}> --no-project --mode=tp -O2 ${P3_SELFHOST_RUNTIME_FLAGS}
+              ${P3_SELFHOST_CHECK_FLAGS}
               -I ${P3_SELFHOST_DIR} -I ${PROJECT_SOURCE_DIR}/selfhost
               -c ${PROJECT_SOURCE_DIR}/selfhost/p3.pas -o ${object}
       DEPENDS ${compiler} pascalrt rtl ${P3_SELFHOST_SOURCES}

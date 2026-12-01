@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pctypes;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { Semantic types of the self-hosted compiler: the predeclared types and the
   type constructors (the C++ ASTContext), and the predicates, bounds and
   names of src/ast/Type.cpp. TType itself is declared in pcast. }

@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
 unit pcllvm;
+{$H+} { strings of any length (DIALECT.md section 2) }
 { The self-hosted compiler's back end in process (SELFHOST.md S11): the
   LLVM-C API of libLLVM, used as src/codegen/Backend.cpp uses LLVM. The
   IR text pcgen writes is parsed into a module, verified, optimized with
@@ -148,7 +149,7 @@ begin
   initialized := true;
 end;
 
-{ a C string (at most 255 characters) }
+{ a C string }
 function str(p: pchar): string;
 var
   s: string;
@@ -161,7 +162,7 @@ begin
   a := PCharArray(p);
   i := 0;
   {$R-}
-  while (a^[i] <> #0) and (i < 255) do
+  while a^[i] <> #0 do
   begin
     s := s + a^[i];
     i := i + 1;

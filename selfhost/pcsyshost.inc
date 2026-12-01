@@ -24,12 +24,13 @@ function hostLinkMinGW(obj: pchar; units: pointer; runtime: pchar; extra: pointe
                        output, libs: pchar): longint; cdecl;
   external name 'p3_host_link_mingw';
 
-{ A path of at most 255 characters; a longer one is not given. }
+{ A path of at most 32767 characters (Windows' limit); a longer one is not
+  given. }
 const
-  hostPathSize = 256;
+  hostPathSize = 32768;
 
 type
-  THostPath = array[0..255] of char;
+  THostPath = array[0..32767] of char;
 
 procedure sysMakeDirs(const path: string);
 var

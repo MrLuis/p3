@@ -11,7 +11,7 @@
 
 Usage: utils/selfhost-lint.py file.pas ...   (exit 1 on a violation)
 """
-import re, sys
+import os, re, sys
 
 BANNED = {"integer", "with", "goto", "label", "result",
           # reserved words / modifiers of FPC's other modes (DIALECT.md section 8)
@@ -22,6 +22,10 @@ BANNED = {"integer", "with", "goto", "label", "result",
 def lint(path):
     text = open(path, encoding="latin-1").read()
     errors = []
+    # The compiler's own units and program: strings of any length.
+    parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
+    if parent == "selfhost" and path.endswith(".pas") and "{$H+}" not in text:
+        errors.append("%s:1: no {$H+}: its strings would be cut at 255 characters" % path)
     line = 1
     i, n = 0, len(text)
     def err(msg):
