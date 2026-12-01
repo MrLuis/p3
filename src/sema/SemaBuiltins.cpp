@@ -1501,10 +1501,12 @@ void Checker::checkSpanProc(ProcCallStmt *S, BuiltinKind K){
     checkSpanWritable(Ctx.getSpanType(DstElem, false), Args[1],
                       Args[1]->getBeginLoc());
   Type *RoTarget = Ctx.getSpanType(DstElem, true);
+  // chars and bytes copy into each other: into char and byte themselves, not
+  // a subrange, which a byte or char need not be in.
   bool ByteCharOk = false;
-  if (DstElem->getBase()->isChar())
+  if (DstElem->isChar())
     ByteCharOk = isAssignable(Ctx.getSpanType(Ctx.getByteType(), true), T0);
-  else if (DstElem->getBase() == Ctx.getByteType())
+  else if (DstElem == Ctx.getByteType())
     ByteCharOk = isAssignable(Ctx.getSpanType(Ctx.getCharType(), true), T0) ||
                  isCharSpanLiteral(Ctx.getSpanType(Ctx.getCharType(), true), Args[0]);
   if (!isAssignable(RoTarget, T0) && !isCharSpanLiteral(RoTarget, Args[0]) &&

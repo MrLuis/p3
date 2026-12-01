@@ -1095,10 +1095,12 @@ begin
   if t1^.kind <> tySpan then
     checkSpanWritable(spanType(dstElem, false), a1, a1^.b);
   roTarget := spanType(dstElem, true);
+  { chars and bytes copy into each other: into char and byte themselves,
+    not a subrange, which a byte or char need not be in }
   byteCharOk := false;
-  if getBase(dstElem)^.kind = tyChar then
+  if dstElem^.kind = tyChar then
     byteCharOk := isAssignable(spanType(tyByteT, true), t0)
-  else if getBase(dstElem) = tyByteT then
+  else if dstElem = tyByteT then
     byteCharOk := isAssignable(spanType(tyCharT, true), t0) or
                   isCharSpanLiteral(spanType(tyCharT, true), a0);
   if not isAssignable(roTarget, t0) and not isCharSpanLiteral(roTarget, a0) and
