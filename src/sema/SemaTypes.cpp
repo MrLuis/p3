@@ -205,7 +205,8 @@ bool Checker::isAssignable(Type *Target, Type *Value){
       return OA->getElementType() == TE;
     if (auto *AT = llvm::dyn_cast<ArrayType>(Value))
       return !AT->isBitPacked() && AT->getElementType() == TE;
-    if (TS->isReadOnly() && TE->getBase()->isChar())
+    // A string is a span of char only: of a subrange it could hold any char.
+    if (TS->isReadOnly() && TE->isChar())
       return Value->isAnsiString() || Value->isShortString() ||
              Value->isStringType();
     return false;

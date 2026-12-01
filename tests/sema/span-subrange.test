@@ -1,0 +1,10 @@
+; A string is a read-only span of char, not of a subrange of char: its
+; characters need not be in the subrange. The C++ p3 once allowed it.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/span-subrange-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
+
+; CHECK: :21:5: error: assigning to 'TReadOnlySpan<TLetter>' from incompatible type 'ansistring'
+; CHECK: :22:5: error: assigning to 'TReadOnlySpan<TLetter>' from incompatible type 'string[8]'
+; CHECK: :23:5: error: assigning to 'TReadOnlySpan<TLetter>' from incompatible type 'string of length 3'
+; CHECK: :24:8: error: cannot pass a value of type 'ansistring' to parameter 'X' of type 'TReadOnlySpan<TLetter>'
+; CHECK: :25:8: error: cannot pass a value of type 'string of length 3' to parameter 'X' of type 'TReadOnlySpan<TLetter>'
+; CHECK: :26:12: error: 'spancopy' source of type 'ansistring' is not compatible with destination element type 'TLetter'
