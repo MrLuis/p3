@@ -999,6 +999,7 @@ var
   i: longint;
   a0, a1: PNode;
   t0, t1, dstElem, roTarget: PType;
+  err: string;
   byteCharOk: boolean;
 begin
   if s^.args.count <> 2 then
@@ -1013,59 +1014,62 @@ begin
   end;
   a0 := PNode(listGet(s^.args, 0));
   a1 := PNode(listGet(s^.args, 1));
+  t0 := check(a0);
+  t1 := check(a1);
+  if isError(t0) or isError(t1) then
+    exit;
   if k = bkSpanFill then
   begin
-    t0 := check(a0);
-    t1 := check(a1);
-    if isError(t0) or isError(t1) then
-      exit;
-    dstElem := spanElementOf(t0, false, false);
-    if (dstElem = nil) or ((t0^.kind = tySpan) and t0^.spanReadOnly) then
+    dstElem := vectorContainerElem(t0, true, err);
+    if (dstElem = nil) or (err <> '') or (t0^.kind = tyAnsiString) then
     begin
       ms('''spanfill'' expects a writable span or byte/char array, not ');
       maT(t0);
       errR(a0^.b, nodeRange(a0));
       exit;
     end;
-    checkSpanWritable(spanType(dstElem, false), a0, a0^.b);
-    if not isAssignable(dstElem, t1) and not convertImplicitly(a1, dstElem) then
+    if t0^.kind <> tySpan then
+      checkSpanWritable(spanType(dstElem, false), a0, a0^.b);
+    { the value's low byte is written to every element }
+    if vectorScalarBytes(dstElem) <> 1 then
     begin
-      ms('cannot fill elements of ');
+      ms('''spanfill'' only supports 1-byte elements, not ');
       maT(dstElem);
-      ma(' with ');
+      errR(a0^.b, nodeRange(a0));
+    end;
+    if not isOrdinal(t1) then
+    begin
+      ms('''spanfill'' expects an ordinal fill value, not ');
       maT(t1);
       errR(a1^.b, nodeRange(a1));
     end;
     exit;
   end;
   { SpanCopy(src, dst) }
-  t0 := check(a0);
-  t1 := check(a1);
-  if isError(t0) or isError(t1) then
-    exit;
-  dstElem := spanElementOf(t1, false, false);
-  if (dstElem = nil) or ((t1^.kind = tySpan) and t1^.spanReadOnly) then
+  dstElem := vectorContainerElem(t1, true, err);
+  if (dstElem = nil) or (err <> '') or (t1^.kind = tyAnsiString) then
   begin
     ms('''spancopy'' destination must be a writable span or array, not ');
     maT(t1);
     errR(a1^.b, nodeRange(a1));
     exit;
   end;
-  checkSpanWritable(spanType(dstElem, false), a1, a1^.b);
+  if t1^.kind <> tySpan then
+    checkSpanWritable(spanType(dstElem, false), a1, a1^.b);
   roTarget := spanType(dstElem, true);
   byteCharOk := false;
-  if dstElem^.kind = tyChar then
+  if getBase(dstElem)^.kind = tyChar then
     byteCharOk := isAssignable(spanType(tyByteT, true), t0)
-  else if (dstElem^.kind = tyInteger) and (dstElem^.bits = 8) and not dstElem^.isSigned then
+  else if getBase(dstElem) = tyByteT then
     byteCharOk := isAssignable(spanType(tyCharT, true), t0) or
                   isCharSpanLiteral(spanType(tyCharT, true), a0);
   if not isAssignable(roTarget, t0) and not isCharSpanLiteral(roTarget, a0) and
      not byteCharOk then
   begin
-    ms('cannot copy from ');
+    ms('''spancopy'' source of type ');
     maT(t0);
-    ma(' into ');
-    maT(t1);
+    ma(' is not compatible with destination element type ');
+    maT(dstElem);
     errR(a0^.b, nodeRange(a0));
   end;
 end;

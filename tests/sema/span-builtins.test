@@ -1,0 +1,19 @@
+; SpanFill writes one byte to each element, so only 1-byte elements can be
+; filled; SpanCopy's source and destination have the same elements (char and
+; byte count as the same). The self-hosted compiler once filled wider
+; elements and worded these errors differently.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/span-builtins-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
+
+; CHECK: :18:12: error: 'spanfill' only supports 1-byte elements, not 'integer'
+; CHECK: :19:12: error: 'spanfill' only supports 1-byte elements, not 'real'
+; CHECK: :20:12: error: 'spanfill' only supports 1-byte elements, not
+; CHECK: :21:19: error: 'spanfill' expects an ordinal fill value, not 'real'
+; CHECK: :22:19: error: 'spanfill' expects an ordinal fill value, not 'string of length 2'
+; CHECK: :23:12: error: 'spanfill' expects a writable span or byte/char array, not 'ansistring'
+; CHECK: :24:12: error: 'spanfill' expects a writable span or byte/char array, not 'string[8]'
+; CHECK: :25:12: error: 'spanfill' expects a writable span or byte/char array, not 'integer'
+; CHECK: :26:19: error: 'spancopy' destination must be a writable span or array, not 'ansistring'
+; CHECK: :27:19: error: 'spancopy' destination must be a writable span or array, not 'string[8]'
+; CHECK: :28:12: error: 'spancopy' source of type 'TBytes' is not compatible with destination element type 'integer'
+; CHECK: :29:12: error: 'spancopy' source of type 'TBools' is not compatible with destination element type 'byte'
+; CHECK: :30:12: error: 'spancopy' source of type 'integer' is not compatible with destination element type 'byte'
