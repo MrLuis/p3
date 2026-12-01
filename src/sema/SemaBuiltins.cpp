@@ -1420,6 +1420,31 @@ void Checker::checkVectorStore(ProcCallStmt *S){
                 {Args[1]->getRange()});
 }
 
+/// SpanFill's value of type T is one an element (of type Elem) can be
+/// assigned, a constant one within the element's range; or, for elements of
+/// type char or byte, a constant of the other one that fits ('a' for bytes,
+/// 65 for chars).
+void Checker::checkFillValue(Type *Elem, Type *T, Expr *Value){
+  auto C = fold(Value);
+  bool Constant = C && C->Value.K == ConstValue::Ordinal;
+  bool OtherByte = Constant &&
+                   ((Elem->isChar() && T->isIntegerLike()) ||
+                    (Elem == Ctx.getByteType() && T->isChar()));
+  if (!isAssignable(Elem, T) && !OtherByte) {
+    Diags.error(Value->getBeginLoc(),
+                "'spanfill' cannot fill elements of " + quoted(Elem) +
+                    " with a value of type " + quoted(T),
+                {Value->getRange()});
+    return;
+  }
+  checkWideToChar(Elem, Value);
+  if (Constant && !constantInRange(C->Value.Int, C->Ty, Elem))
+    Diags.error(Value->getBeginLoc(),
+                "value " + formatValue(C->Ty, C->Value.Int) +
+                    " is out of range for " + quoted(Elem),
+                {Value->getRange()});
+}
+
 void Checker::checkSpanProc(ProcCallStmt *S, BuiltinKind K){
   const Identifier &Callee = S->getCallee();
   auto Args = S->getArgs();
@@ -1447,7 +1472,8 @@ void Checker::checkSpanProc(ProcCallStmt *S, BuiltinKind K){
     if (!T0->isSpan())
       checkSpanWritable(Ctx.getSpanType(Elem, false), Args[0],
                         Args[0]->getBeginLoc());
-    if (vectorScalarBytes(Elem) != 1)
+    bool ByteElems = vectorScalarBytes(Elem) == 1;
+    if (!ByteElems) // the value's byte is written to each element
       Diags.error(Args[0]->getBeginLoc(),
                   "'spanfill' only supports 1-byte elements, not " +
                       quoted(Elem),
@@ -1456,6 +1482,8 @@ void Checker::checkSpanProc(ProcCallStmt *S, BuiltinKind K){
       Diags.error(Args[1]->getBeginLoc(),
                   "'spanfill' expects an ordinal fill value, not " + quoted(T1),
                   {Args[1]->getRange()});
+    else if (ByteElems)
+      checkFillValue(Elem, T1, Args[1]);
     return;
   }
   // SpanCopy(src, dst)

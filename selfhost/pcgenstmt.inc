@@ -1501,11 +1501,25 @@ var
   a0, a1: PNode;
   dp, dl, v: TV;
   fillB, doneB: PIRBlock;
+  elemT, from: PType;
+  otherByte: boolean;
 begin
   a0 := PNode(listGet(s^.args, 0));
   a1 := PNode(listGet(s^.args, 1));
   emitSpanContainerParts(a0, false, dp, dl);
-  v := irCast('trunc', toI64(visitExpr(a1), a1^.typ), irI8, '');
+  elemT := spanContainerElem(a0^.typ);
+  from := a1^.typ;
+  v := visitExpr(a1);
+  { As assigned to an element: range-checked, and converted. (A constant
+    char for bytes, or integer for chars, the checker has seen to fit.) }
+  otherByte := ((elemT^.kind = tyChar) and isIntegerLike(from)) or
+               ((getBase(elemT)^.kind = tyInteger) and (from^.kind = tyChar));
+  if not otherByte then
+  begin
+    v := convertForAssign(v, from, elemT, a1^.b);
+    from := elemT;
+  end;
+  v := irCast('trunc', toI64(v, from), irI8, '');
   fillB := irNewBlock('spanfill.go');
   doneB := irNewBlock('spanfill.done');
   irCondBr(irICmp('sgt', dl, i64c(0), ''), fillB, doneB, false);

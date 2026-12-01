@@ -994,13 +994,49 @@ begin
   end;
 end;
 
+{ SpanFill's value of type t is one an element (of type elem) can be
+  assigned, a constant one within the element's range; or, for elements of
+  type char or byte, a constant of the other one that fits ('a' for bytes,
+  65 for chars). }
+procedure checkFillValue(elem, t: PType; value: PNode);
+var
+  c: TConstant;
+  constant, otherByte: boolean;
+begin
+  constant := fold(value, c);
+  if constant then
+    constant := c.value.kind = ckOrdinal;
+  otherByte := constant and
+               (((elem^.kind = tyChar) and isIntegerLike(t)) or
+                ((elem = tyByteT) and (t^.kind = tyChar)));
+  if not isAssignable(elem, t) and not otherByte then
+  begin
+    ms('''spanfill'' cannot fill elements of ');
+    maT(elem);
+    ma(' with a value of type ');
+    maT(t);
+    errR(value^.b, nodeRange(value));
+    exit;
+  end;
+  checkWideToChar(elem, value);
+  if constant then
+    if not constantInRange(c.value.intVal, c.ty, elem) then
+    begin
+      ms('value ');
+      maV(c.ty, c.value.intVal);
+      ma(' is out of range for ');
+      maT(elem);
+      errR(value^.b, nodeRange(value));
+    end;
+end;
+
 procedure checkSpanProc(s: PNode; k: TBuiltinKind);
 var
   i: longint;
   a0, a1: PNode;
   t0, t1, dstElem, roTarget: PType;
   err: string;
-  byteCharOk: boolean;
+  byteCharOk, byteElems: boolean;
 begin
   if s^.args.count <> 2 then
   begin
@@ -1030,8 +1066,8 @@ begin
     end;
     if t0^.kind <> tySpan then
       checkSpanWritable(spanType(dstElem, false), a0, a0^.b);
-    { the value's low byte is written to every element }
-    if vectorScalarBytes(dstElem) <> 1 then
+    byteElems := vectorScalarBytes(dstElem) = 1;
+    if not byteElems then { the value's byte is written to each element }
     begin
       ms('''spanfill'' only supports 1-byte elements, not ');
       maT(dstElem);
@@ -1042,7 +1078,9 @@ begin
       ms('''spanfill'' expects an ordinal fill value, not ');
       maT(t1);
       errR(a1^.b, nodeRange(a1));
-    end;
+    end
+    else if byteElems then
+      checkFillValue(dstElem, t1, a1);
     exit;
   end;
   { SpanCopy(src, dst) }

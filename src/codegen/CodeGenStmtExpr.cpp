@@ -2217,8 +2217,17 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
     int64_t DstLow = 0;
     Type *ElemTy = nullptr;
     spanContainerParts(A[0], DstPtr, DstLen, DstLow, ElemTy);
-    llvm::Value *Val = B.CreateTrunc(toI64(visitExpr(A[1]), A[1]->getType()),
-                                     B.getInt8Ty());
+    Type *From = A[1]->getType();
+    llvm::Value *Fill = visitExpr(A[1]);
+    // As assigned to an element: range-checked, and converted. (A constant
+    // char for bytes, or integer for chars, Sema has checked to fit.)
+    bool OtherByte = (ElemTy->isChar() && From->isIntegerLike()) ||
+                     (ElemTy->getBase()->isInteger() && From->isChar());
+    if (!OtherByte) {
+      Fill = convertForAssign(Fill, From, ElemTy, A[1]->getBeginLoc());
+      From = ElemTy;
+    }
+    llvm::Value *Val = B.CreateTrunc(toI64(Fill, From), B.getInt8Ty());
     llvm::Value *Positive = B.CreateICmpSGT(DstLen, B.getInt64(0));
     auto *FillBB = newBlock("spanfill.go"), *DoneBB = newBlock("spanfill.done");
     B.CreateCondBr(Positive, FillBB, DoneBB);

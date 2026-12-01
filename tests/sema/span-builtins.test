@@ -1,19 +1,28 @@
 ; SpanFill writes one byte to each element, so only 1-byte elements can be
-; filled; SpanCopy's source and destination have the same elements (char and
+; filled, with a value that can be assigned to one (or, for char and byte
+; elements, a constant of the other that fits); SpanCopy's source and destination have the same elements (char and
 ; byte count as the same). The self-hosted compiler once filled wider
 ; elements and worded these errors differently.
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/span-builtins-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
 
-; CHECK: :18:12: error: 'spanfill' only supports 1-byte elements, not 'integer'
-; CHECK: :19:12: error: 'spanfill' only supports 1-byte elements, not 'real'
-; CHECK: :20:12: error: 'spanfill' only supports 1-byte elements, not
-; CHECK: :21:19: error: 'spanfill' expects an ordinal fill value, not 'real'
-; CHECK: :22:19: error: 'spanfill' expects an ordinal fill value, not 'string of length 2'
-; CHECK: :23:12: error: 'spanfill' expects a writable span or byte/char array, not 'ansistring'
-; CHECK: :24:12: error: 'spanfill' expects a writable span or byte/char array, not 'string[8]'
-; CHECK: :25:12: error: 'spanfill' expects a writable span or byte/char array, not 'integer'
-; CHECK: :26:19: error: 'spancopy' destination must be a writable span or array, not 'ansistring'
-; CHECK: :27:19: error: 'spancopy' destination must be a writable span or array, not 'string[8]'
-; CHECK: :28:12: error: 'spancopy' source of type 'TBytes' is not compatible with destination element type 'integer'
-; CHECK: :29:12: error: 'spancopy' source of type 'TBools' is not compatible with destination element type 'byte'
-; CHECK: :30:12: error: 'spancopy' source of type 'integer' is not compatible with destination element type 'byte'
+; CHECK: :21:12: error: 'spanfill' only supports 1-byte elements, not 'integer'
+; CHECK: :22:12: error: 'spanfill' only supports 1-byte elements, not 'real'
+; CHECK: :23:12: error: 'spanfill' only supports 1-byte elements, not
+; CHECK: :24:19: error: 'spanfill' expects an ordinal fill value, not 'real'
+; CHECK: :25:19: error: 'spanfill' expects an ordinal fill value, not 'string of length 2'
+; CHECK: :26:12: error: 'spanfill' expects a writable span or byte/char array, not 'ansistring'
+; CHECK: :27:12: error: 'spanfill' expects a writable span or byte/char array, not 'string[8]'
+; CHECK: :28:12: error: 'spanfill' expects a writable span or byte/char array, not 'integer'
+; CHECK: :29:19: error: 'spancopy' destination must be a writable span or array, not 'ansistring'
+; CHECK: :30:19: error: 'spancopy' destination must be a writable span or array, not 'string[8]'
+; CHECK: :31:12: error: 'spancopy' source of type 'TBytes' is not compatible with destination element type 'integer'
+; CHECK: :32:12: error: 'spancopy' source of type 'TBools' is not compatible with destination element type 'byte'
+; CHECK: :33:12: error: 'spancopy' source of type 'integer' is not compatible with destination element type 'byte'
+; CHECK: :34:19: error: value 300 is out of range for 'char'
+; CHECK: :35:19: error: value -1 is out of range for 'byte'
+; CHECK: :36:19: error: 'spanfill' cannot fill elements of 'char' with a value of type 'integer'
+; CHECK: :37:19: error: 'spanfill' cannot fill elements of 'byte' with a value of type 'char'
+; CHECK: :38:19: error: 'spanfill' cannot fill elements of 'byte' with a value of type 'boolean'
+; CHECK: :39:19: error: 'spanfill' cannot fill elements of 'boolean' with a value of type 'integer'
+; CHECK: :40:21: error: value
+; CHECK: :41:21: error: 'spanfill' cannot fill elements of
