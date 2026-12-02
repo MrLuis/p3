@@ -1,0 +1,16 @@
+; The parser loads the used units early, when it must know whether a name
+; (here the word 'iterator') is declared by one of them. A program with a
+; syntax error gets no units in its parse tree all the same: they are loaded
+; after the parse only if it had no errors. (The self-hosted compiler once
+; printed the units loaded early; this was SH7.)
+; RUN: not %p3 --mode=objfpc --emit-parse-tree %S/Inputs/uses-early-load-error.pas 2>%t.err | FileCheck %s --implicit-check-not=UnitDecl
+; RUN: FileCheck %s --check-prefix=ERR < %t.err
+; With no error the units are in the tree.
+; RUN: printf 'program ok;\nuses sysutils;\nvar Lines: iterator string;\nbegin\nend.\n' > %t.ok.pas
+; RUN: %p3 --mode=objfpc --emit-parse-tree %t.ok.pas | FileCheck %s --check-prefix=OK
+; CHECK: ProgramDecl 'useserror'
+; CHECK: Uses 'sysutils'
+; CHECK: Uses 'classes'
+; ERR: error: expected expression
+; OK: UnitDecl 'sysutils'
+; OK: ProgramDecl 'ok'

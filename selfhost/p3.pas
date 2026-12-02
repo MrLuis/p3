@@ -1694,7 +1694,12 @@ begin
     actParseTree:
       begin
         if not diagHasErrors then
-          loadUnits(prog^.progUses, separateUnits);
+          loadUnits(prog^.progUses, separateUnits)
+        else
+          { the parser may have loaded the units already (declared(NAME), or a
+            word such as 'iterator'): after errors the dump has none, as the
+            C++ p3's, which takes its units from this load alone }
+          listClear(units);
         printParseTree(outBuf, prog, units);
         ok := writeOutput;
       end;
