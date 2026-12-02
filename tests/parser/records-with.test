@@ -1,0 +1,5 @@
+; The with copy expression (SH6): a field name, then ':', is required.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/records-with-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
+
+; CHECK: :12:16: error: expected field name
+; CHECK: :13:17: error: expected ':' after field name
