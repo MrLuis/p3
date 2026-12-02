@@ -427,21 +427,54 @@ end;
 
 function HttpHtmlEscape(const S: string): string;
 var
-  i: Integer;
+  i, n: Integer;
   r: string;
+  p: PAnsiChar;
+  procedure Put(const Text: string);
+  var
+    k: Integer;
+  begin
+    unsafe
+    for k := 1 to Length(Text) do
+    begin
+      p^ := Text[k];
+      Inc(p);
+    end;
+    end;
+  end;
 begin
-  r := '';
+  unsafe
+  { two passes: the length, then the text, so the result is made once }
+  n := Length(S);
   for i := 1 to Length(S) do
     case S[i] of
-      '&': r := r + '&amp;';
-      '<': r := r + '&lt;';
-      '>': r := r + '&gt;';
-      '"': r := r + '&quot;';
-      '''': r := r + '&#39;';
+      '&': Inc(n, 4);
+      '<', '>': Inc(n, 3);
+      '"': Inc(n, 5);
+      '''': Inc(n, 4);
+    end;
+  if n = Length(S) then
+  begin
+    Result := S;
+    Exit;
+  end;
+  SetLength(r, n);
+  p := PAnsiChar(r);
+  for i := 1 to Length(S) do
+    case S[i] of
+      '&': Put('&amp;');
+      '<': Put('&lt;');
+      '>': Put('&gt;');
+      '"': Put('&quot;');
+      '''': Put('&#39;');
     else
-      r := r + S[i];
+      begin
+        p^ := S[i];
+        Inc(p);
+      end;
     end;
   Result := r;
+  end;
 end;
 
 function HttpStatusText(Code: Integer): string;

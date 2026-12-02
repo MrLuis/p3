@@ -695,6 +695,8 @@ var
 begin
   BeginUpdate;
   try
+    if Capacity < Count + TheStrings.Count then
+      Capacity := Count + TheStrings.Count;
     for i := 0 to TheStrings.Count - 1 do
       AddObject(TheStrings[i], TheStrings.Objects[i]);
   finally
@@ -708,6 +710,8 @@ var
 begin
   BeginUpdate;
   try
+    if Capacity < Count + length(TheStrings) then
+      Capacity := Count + length(TheStrings);
     for i := 0 to high(TheStrings) do
       Add(TheStrings[i]);
   finally

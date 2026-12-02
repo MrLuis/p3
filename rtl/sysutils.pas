@@ -630,9 +630,10 @@ end;
 
 function TryStrToFloat(const s: string; var value: double): boolean;
 var
-  tmp, word: string;
-  i: longint;
+  tmp: string;
+  i, first: longint;
   v: double;
+  word: boolean;
 begin
   unsafe
   TryStrToFloat := false;
@@ -641,10 +642,16 @@ begin
   if tmp = '' then
     exit;
   { a decimal number, Inf or NaN: not C's "infinity" and "0x1p3" }
-  word := LowerCase(tmp);
-  if (word[1] = '-') or (word[1] = '+') then
-    delete(word, 1, 1);
-  if (word <> 'inf') and (word <> 'nan') then
+  first := 1;
+  if (tmp[1] = '-') or (tmp[1] = '+') then
+    first := 2;
+  word := false;
+  if length(tmp) = first + 2 then
+    word := ((tmp[first] in ['i', 'I']) and (tmp[first + 1] in ['n', 'N']) and
+             (tmp[first + 2] in ['f', 'F'])) or
+            ((tmp[first] in ['n', 'N']) and (tmp[first + 1] in ['a', 'A']) and
+             (tmp[first + 2] in ['n', 'N']));
+  if not word then
     for i := 1 to length(tmp) do
       if not (tmp[i] in ['0'..'9', '.', 'e', 'E', '+', '-']) then
         exit;
@@ -1248,11 +1255,22 @@ end;
 
 function LastDelimiter(const delimiters, s: string): longint;
 var
-  i: longint;
+  i, j: longint;
+  found: boolean;
 begin
   i := length(s);
-  while (i > 0) and (pos(s[i], delimiters) = 0) do
-    i := i - 1;
+  found := false;
+  while (i > 0) and not found do
+  begin
+    for j := 1 to length(delimiters) do
+      if delimiters[j] = s[i] then
+      begin
+        found := true;
+        break;
+      end;
+    if not found then
+      i := i - 1;
+  end;
   LastDelimiter := i;
 end;
 
