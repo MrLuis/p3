@@ -1,0 +1,12 @@
+; The small routines changed in the Tier D pass of the unit library:
+; TryStrToFloat (Inf and NaN words without allocating), LastDelimiter,
+; HttpHtmlEscape (made in one piece), AddStrings (room made first) and
+; skipping containers nested deeper than the 64 levels held on the stack.
+; The expected output is what the routines gave before the pass: the same
+; results, only faster. (AddObject keeps Free Pascal's two change
+; notifications, as rtl/rtl-onchange.pas pins.)
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/rtl-tier-d/main.pas %t/main.pas
+; RUN: %p3 --mode=objfpc %t/main.pas -o %t/main
+; RUN: %t/main | diff - %S/Inputs/rtl-tier-d/expected.txt
+; RUN: %p3 --mode=objfpc -O2 %t/main.pas -o %t/main.O2
+; RUN: %t/main.O2 | diff - %S/Inputs/rtl-tier-d/expected.txt

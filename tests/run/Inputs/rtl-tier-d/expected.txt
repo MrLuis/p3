@@ -1,0 +1,50 @@
+[1.5] 1.5
+[  -1234.5678e2 ] -123456.78
+[+7] 7
+[] no
+[   ] no
+[-] no
+[1.2.3] no
+[inf] +Inf
+[-Inf] -Inf
+[+INF] +Inf
+[nan] Nan
+[NaN] Nan
+[-nan] Nan
+[infinity] no
+[in] no
+[nana] no
+[0x1p3] no
+[1e] no
+[12abc] no
+11
+0
+0
+0
+1
+4
+1
+
+plain text
+&lt;a href=&quot;x?a=1&amp;b=2&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;
+&amp;&amp;&lt;&lt;&gt;&gt;&quot;&quot;&#39;&#39;
+a	b&lt;
+8
+0 2 2 TRUE
+1 4 4 TRUE
+5 5 TRUE
+dup ignored: 1 3 FALSE
+0 aaa TRUE
+error: EStringListError
+5 x aaa TRUE
+8 r
+16
+0
+100 76
+1 TRUE
+63 TRUE
+64 TRUE
+65 TRUE
+66 TRUE
+200 TRUE
+500 TRUE
