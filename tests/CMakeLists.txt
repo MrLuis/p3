@@ -49,6 +49,21 @@ else()
     "  FileCheck: pipx install filecheck   (or llvm-${P3_LLVM_VERSION}-tools on Debian/Ubuntu)")
 endif()
 
+# cmake/GenLlvmTargets.cmake and utils/gen-llvm-targets.py (which utils/seed.py
+# uses, having no CMake) must write the same llvmtargets.inc.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND AND NOT P3_SELFHOST_PROBLEM)
+  list(GET LLVM_INCLUDE_DIRS 0 _p3_llvm_include)
+  add_test(NAME llvmtargets-generators
+    COMMAND ${CMAKE_COMMAND}
+            -DPYTHON=${Python3_EXECUTABLE}
+            -DSCRIPT=${PROJECT_SOURCE_DIR}/utils/gen-llvm-targets.py
+            -DINCLUDE=${_p3_llvm_include}
+            -DCMAKE_FILE=${PROJECT_BINARY_DIR}/selfhost/llvmtargets.inc
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/llvmtargets-py.inc
+            -P ${PROJECT_SOURCE_DIR}/cmake/CompareLlvmTargets.cmake)
+endif()
+
 # The bootstrap of the self-hosted compiler (SELFHOST.md S9): stage 1 built
 # by p3, stages 2 and 3 by the previous stage; their IR (for the compiler
 # and every .pas file) and the stage 2 and 3 executables must be identical.

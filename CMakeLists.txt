@@ -180,9 +180,10 @@ add_subdirectory(rtl)
 # LLVM-C API, and with p3LatePasses (src/), the optimizer, which needs
 # LLVM's C++ API. Its LLVM-specific parts live in the build directory:
 #   selfhost/llvmtargets.inc  the target initializers of this LLVM
+#                             (cmake/GenLlvmTargets.cmake)
 #   selfhost/flags.txt        the options to build selfhost/p3.pas with p3
 #   selfhost/libp3LatePasses.a
-# Both are needed; if either cannot be made (no Python 3, no llvm-config),
+# Both are needed; if either cannot be made (no llvm-config, no LLVM headers),
 # P3_SELFHOST_FLAGS stays empty, flags.txt is not written, and the
 # selfhost tests and bootstrap targets are left out with a warning. The
 # C++ p3 builds and is tested as usual.
@@ -191,18 +192,11 @@ set(P3_SELFHOST_DIR ${PROJECT_BINARY_DIR}/selfhost)
 file(MAKE_DIRECTORY ${P3_SELFHOST_DIR})
 set(P3_SELFHOST_FLAGS "")
 set(P3_SELFHOST_PROBLEM "")
-find_package(Python3 COMPONENTS Interpreter)
 list(GET LLVM_INCLUDE_DIRS 0 P3_LLVM_INCLUDE_DIR)
-if(Python3_FOUND)
-  execute_process(COMMAND ${Python3_EXECUTABLE}
-                          ${PROJECT_SOURCE_DIR}/utils/gen-llvm-targets.py
-                          ${P3_LLVM_INCLUDE_DIR} ${P3_SELFHOST_DIR}/llvmtargets.inc
-                  RESULT_VARIABLE P3_GEN_TARGETS_RESULT)
-  if(NOT P3_GEN_TARGETS_RESULT EQUAL 0)
-    set(P3_SELFHOST_PROBLEM "utils/gen-llvm-targets.py failed (${P3_GEN_TARGETS_RESULT})")
-  endif()
-else()
-  set(P3_SELFHOST_PROBLEM "no Python 3 to generate selfhost/llvmtargets.inc")
+include(${PROJECT_SOURCE_DIR}/cmake/GenLlvmTargets.cmake)
+p3_gen_llvm_targets(${P3_LLVM_INCLUDE_DIR} ${P3_SELFHOST_DIR}/llvmtargets.inc)
+if(P3_GEN_TARGETS_PROBLEM)
+  set(P3_SELFHOST_PROBLEM "generating selfhost/llvmtargets.inc: ${P3_GEN_TARGETS_PROBLEM}")
 endif()
 find_program(P3_LLVM_CONFIG NAMES llvm-config-${P3_LLVM_VERSION} llvm-config
              HINTS ${LLVM_TOOLS_BINARY_DIR} NO_DEFAULT_PATH)
@@ -304,6 +298,8 @@ if(P3_SELFHOST_BY_CMAKE)
       RUNTIME_OUTPUT_DIRECTORY ${P3_BOOTSTRAP_DIR}/stage${n}/bin)
     set(_p3_previous p3-stage${n})
   endforeach()
+  # Python runs the bootstrap check; building the compiler does not need it.
+  find_package(Python3 COMPONENTS Interpreter)
   if(Python3_FOUND)
     add_custom_target(check-bootstrap
       COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/utils/bootstrap.py

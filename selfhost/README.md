@@ -4,7 +4,8 @@ p3 written in Pascal (the dialect in [DIALECT.md](DIALECT.md)); the plan is
 [../localdocs/SELFHOST.md](../localdocs/SELFHOST.md). It links with libLLVM (its back end calls
 the LLVM-C API), so it needs three things from the CMake build: the target
 initializers of that LLVM (`build/selfhost/llvmtargets.inc`, written by
-`utils/gen-llvm-targets.py`), `libp3LatePasses.a` next to it, and the link
+`cmake/GenLlvmTargets.cmake`, so building needs no Python; `utils/seed.py`, which has no
+CMake, uses `utils/gen-llvm-targets.py`, and a test checks that they agree), `libp3LatePasses.a` next to it, and the link
 options, in `build/selfhost/flags.txt` (e.g. `-I build/selfhost
 -Lbuild/selfhost -lp3LatePasses -L/usr/lib/llvm-23/lib -lLLVM-23
 -lstdc++`; `-lc++` on macOS).

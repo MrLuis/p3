@@ -10,7 +10,8 @@ unit pcllvm;
   The functions are declared without a library: the compiler is linked
   with libLLVM (LLVM-23 on Linux, LLVM on macOS; see selfhost/README.md).
   The target initialization functions depend on the LLVM build and are
-  generated into llvmtargets.inc by utils/gen-llvm-targets.py. }
+  generated into llvmtargets.inc by cmake/GenLlvmTargets.cmake
+  (utils/gen-llvm-targets.py writes the same). }
 
 interface
 
