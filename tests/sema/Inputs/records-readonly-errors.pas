@@ -6,6 +6,9 @@ type
   TPoint = record readonly
     X, Y: Integer;
   end;
+  TNamed = record readonly
+    Tags: array of string;
+  end;
   TOuter = record
     P: TPoint;
     N: Integer;
@@ -40,6 +43,8 @@ var
   pa: array[1..2] of TPoint;
   pl: TPlain;
   i: Integer;
+  pp: ^TPoint;
+  nm: TNamed;
 
 begin
   p.X := 1;
@@ -57,4 +62,6 @@ begin
   p := p with (X: 'ab');
   i := i with (X: 1);
   pl := pl with (A: 1);
+  pp^.X := 1;
+  SetLength(nm.Tags, 0);
 end.

@@ -5,14 +5,16 @@
 ; fields that exist, once each, with values that fit.
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/records-readonly-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
 
-; CHECK: :29:3: error: cannot modify field 'X' of readonly record 'TVec'
-; CHECK: :45:3: error: cannot modify field 'X' of readonly record 'TPoint'
-; CHECK: :46:7: error: cannot modify field 'Y' of readonly record 'TPoint'
-; CHECK: :47:9: error: cannot modify field 'X' of readonly record 'TPoint'
-; CHECK: :49:5: error: cannot modify field 'X' of readonly record 'TPoint'
+; CHECK: :32:3: error: cannot modify field 'X' of readonly record 'TVec'
 ; CHECK: :50:3: error: cannot modify field 'X' of readonly record 'TPoint'
-; CHECK: :53:3: error: cannot modify field 'Y' of readonly record 'TPoint'
-; CHECK: :55:16: error: no field named 'Z' in 'TPoint'
-; CHECK: :56:22: error: field 'X' is initialized twice
-; CHECK: :57:19: error: assigning to 'integer' from incompatible type 'string of length 2'
-; CHECK: :58:8: error: 'with' expects a record, not 'integer'
+; CHECK: :51:7: error: cannot modify field 'Y' of readonly record 'TPoint'
+; CHECK: :52:9: error: cannot modify field 'X' of readonly record 'TPoint'
+; CHECK: :54:5: error: cannot modify field 'X' of readonly record 'TPoint'
+; CHECK: :55:3: error: cannot modify field 'X' of readonly record 'TPoint'
+; CHECK: :58:3: error: cannot modify field 'Y' of readonly record 'TPoint'
+; CHECK: :60:16: error: no field named 'Z' in 'TPoint'
+; CHECK: :61:22: error: field 'X' is initialized twice
+; CHECK: :62:19: error: assigning to 'integer' from incompatible type 'string of length 2'
+; CHECK: :63:8: error: 'with' expects a record, not 'integer'
+; CHECK: :65:3: error: cannot modify field 'X' of readonly record 'TPoint'
+; CHECK: :66:13: error: cannot modify field 'Tags' of readonly record 'TNamed'
