@@ -3,8 +3,7 @@
 ; built by p3 must print exactly the same --emit-tokens, --emit-parse-tree
 ; and --emit-ast output, diagnostics and exit status as the C++ p3 for
 ; every .pas file in the repository, in all modes. (By hand also: the fuzz
-; corpus, mutants and iso7185pat.pas, and the FPC-built compiler; see
-; selfhost/README.md.)
+; corpus, mutants and iso7185pat.pas; see selfhost/README.md.)
 ; REQUIRES: selfhost-build
 ; RUN: python3 %S/../../utils/gen-selfhost-tables.py --check
 ; RUN: python3 %S/../../utils/selfhost-lint.py %S/../../selfhost/pcsys.pas %S/../../selfhost/pcutil.pas %S/../../selfhost/pcdiag.pas %S/../../selfhost/pclex.pas %S/../../selfhost/pcast.pas %S/../../selfhost/pctypes.pas %S/../../selfhost/pcscope.pas %S/../../selfhost/pcsema.pas %S/../../selfhost/pcsemastmt.inc %S/../../selfhost/pcparse.pas %S/../../selfhost/pcprint.pas %S/../../selfhost/pcir.pas %S/../../selfhost/pcgen.pas %S/../../selfhost/pcgenstmt.inc %S/../../selfhost/pcgendbg.inc %S/../../selfhost/pcdriver.pas %S/../../selfhost/pcllvm.pas %S/../../selfhost/pcsrcgen.pas %S/../../selfhost/pcctime.pas %S/../../selfhost/p3.pas

@@ -33,7 +33,7 @@ On Linux and macOS, `ninja -C build p3-self` builds it with p3 and those
 options. On Windows the same target works another way: p3 compiles it to an
 object (`build/selfhost/p3-self.obj`) and CMake links that, so there is no
 `flags.txt`, and what needs it (the `selfhost-build` tests, `seed`, the
-bootstrap's Free Pascal and separate-units paths) is left out. The rest of
+bootstrap's separate-units path) is left out. The rest of
 the test suite runs with it (`P3_UNDER_TEST`). `check-bootstrap` works
 there too: CMake builds stages 2 and 3 as it builds stage 1, and
 `utils/bootstrap.py` compares them (their objects, not the executables,
@@ -51,14 +51,12 @@ The build, the bootstrap and the seed compile it with `-O2
 -fno-inline-runtime`: with the runtime inlined, building it takes two to
 three times the time and memory, and it compiles about 10% faster at `-O0`.
 
-It builds with p3 and with Free Pascal on Linux and macOS (on macOS leave out
-`--undefined`, which is for GNU ld, as FPC puts the libraries first):
+It is built by p3 (the C++ p3, or a stage 1 from a seed). It does not have to
+build with Free Pascal any more (SH5, [DIALECT.md](DIALECT.md)), and nothing
+builds it with Free Pascal:
 
 ```sh
 build/bin/p3 --mode=tp $(cat build/selfhost/flags.txt) -I selfhost selfhost/p3.pas -o build/p3-self
-fpc -Mobjfpc -Sh- -Cr -Co -FUbuild/fpc-units -Fibuild/selfhost \
-    -k--undefined=p3_optimize_module -k--undefined=p3_run_on_large_stack -k-Lbuild/selfhost -k-lp3LatePasses -k-L/usr/lib/llvm-23/lib -k-lLLVM-23 \
-    -k-lstdc++ -k$(c++ -print-libgcc-file-name) -obuild/p3-fpc selfhost/p3.pas
 ```
 
 | File | Contents |
@@ -103,7 +101,7 @@ start at zero.
 
 Testing:
 
-- `tests/run.sh p3|fpc`: unit tests (`t_*.pas`).
+- `tests/run.sh p3`: unit tests (`t_*.pas`).
 - `pcir.pas` against LLVM (`tests/ircheck.pas`; see the next section).
 - `utils/selfhost-diff.py --ref build/bin/p3 --new build/p3-self tests selfhost`:
   compares output, diagnostics and exit status with the C++ p3
@@ -128,8 +126,7 @@ Testing:
   write the same IR for `p3.pas`, that stages 2 and 3 write the same IR
   for every `.pas` file of the repository in both modes, that the stage 2
   and stage 3 executables are identical, and that stage 3 builds a working
-  program; with `fpc` installed also that a stage 1 built by Free Pascal
-  leads to the same IR. `utils/selfhost-diff.py --ref A --new B
+  program. `utils/selfhost-diff.py --ref A --new B
   --action=--emit-llvm --extra="-o -" ...` compares any two compilers' IR
   on more inputs (fuzz corpora).
 - The stage-1 seed: `ninja -C build seed` writes `build/seed/p3-seed-*`;

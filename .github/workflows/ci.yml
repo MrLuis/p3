@@ -21,7 +21,6 @@ jobs:
         uses: ./.github/actions/setup-llvm
         with:
           llvm-version: ${{ env.LLVM_VERSION }}
-          fpc: 'true'  # the bootstrap's Free Pascal path
 
       - name: Configure
         run: |
@@ -37,8 +36,8 @@ jobs:
       - name: Test
         run: ninja -C build check
 
-      # SELFHOST.md S9: stage 1 (built by p3) -> stage 2 -> stage 3, plus a
-      # stage 1 built by Free Pascal; all must write identical IR.
+      # SELFHOST.md S9: stage 1 (built by p3) -> stage 2 -> stage 3; all must
+      # write identical IR.
       - name: Bootstrap the self-hosted compiler
         run: ninja -C build check-bootstrap
 

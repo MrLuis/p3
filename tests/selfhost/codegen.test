@@ -4,7 +4,7 @@
 ; and links with the runtime), and compile itself into a stage 2 compiler
 ; that writes the same IR: the bootstrap fixed point. (By hand also: the
 ; whole lit suite with P3_UNDER_TEST, iso7185pat.pas, and identical IR from
-; the p3-built, FPC-built and stage 2 compilers; see selfhost/README.md.)
+; the p3-built and stage 2 compilers; see selfhost/README.md.)
 ; REQUIRES: selfhost-build
 ; RUN: %p3 --mode=tp %selfhost-flags -I %S/../../selfhost %S/../../selfhost/p3.pas -o %t.p3
 ;

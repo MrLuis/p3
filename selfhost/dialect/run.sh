@@ -2,9 +2,10 @@
 # Compiles and runs the dialect check programs with one compiler and compares
 # the output with the .expected files.
 #
-#   run.sh fpc                 # Free Pascal (the reference implementation)
 #   run.sh p3 [path/to/p3]   # p3 --mode=tp (default: build/bin/p3)
-#   run.sh fpc --update        # regenerate the .expected files from FPC
+#   run.sh fpc                 # by hand: Free Pascal, which wrote the
+#   run.sh fpc --update        # .expected files (the oracle for the dialect
+#                              # checks; not run by CI or CMake since SH5)
 #
 # Exit status: 0 if every program matches, 1 otherwise.
 set -u

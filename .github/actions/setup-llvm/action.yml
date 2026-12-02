@@ -1,15 +1,12 @@
 name: Set up LLVM
 description: >
-  Installs LLVM, Ninja and lit, and Free Pascal if asked for. Sets
+  Installs LLVM, Ninja and lit. Sets
   LLVM_PREFIX, and HOST_CC and HOST_CXX, the compilers that build p3.
   (Not CC and CXX: utils/seed.py reads CC.)
 inputs:
   llvm-version:
     description: LLVM's major version
     required: true
-  fpc:
-    description: install Free Pascal too ('true' or 'false')
-    default: 'false'
 runs:
   using: composite
   steps:
@@ -18,13 +15,11 @@ runs:
       shell: bash
       env:
         V: ${{ inputs.llvm-version }}
-        FPC: ${{ inputs.fpc }}
       run: |
         wget -q https://apt.llvm.org/llvm.sh
         sudo bash llvm.sh "$V"
         sudo apt-get install -y "llvm-$V-dev" "llvm-$V-tools" "clang-$V" \
           ninja-build zlib1g-dev libzstd-dev libedit-dev libxml2-dev
-        if [ "$FPC" = true ]; then sudo apt-get install -y fp-compiler; fi
         pip install lit
         {
           echo "LLVM_PREFIX=/usr/lib/llvm-$V"
@@ -38,12 +33,9 @@ runs:
     - name: Install with Homebrew (macOS)
       if: runner.os == 'macOS'
       shell: bash
-      env:
-        FPC: ${{ inputs.fpc }}
       run: |
         brew update --quiet
         brew install llvm ninja lit
-        if [ "$FPC" = true ]; then brew install fpc; fi
         {
           echo "LLVM_PREFIX=$(brew --prefix llvm)"
           echo "HOST_CC=/usr/bin/clang"

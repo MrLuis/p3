@@ -52,15 +52,10 @@ endif()
 # The bootstrap of the self-hosted compiler (SELFHOST.md S9): stage 1 built
 # by p3, stages 2 and 3 by the previous stage; their IR (for the compiler
 # and every .pas file) and the stage 2 and 3 executables must be identical.
-# Adds the Free Pascal path when fpc is installed.
 find_package(Python3 COMPONENTS Interpreter)
-find_program(FPC_EXECUTABLE fpc)
 # Both need the self-hosted compiler's build flags (top-level CMakeLists.txt).
 if(Python3_FOUND AND P3_SELFHOST_FLAGS)
   set(P3_BOOTSTRAP_ARGS --modules --separate)
-  if(FPC_EXECUTABLE)
-    list(APPEND P3_BOOTSTRAP_ARGS --fpc)
-  endif()
   add_custom_target(check-bootstrap
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/utils/bootstrap.py
             --p3 $<TARGET_FILE:p3> --runtime $<TARGET_FILE:pascalrt>

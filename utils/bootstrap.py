@@ -17,9 +17,7 @@ Each stage is installed as <work>/stageN/bin/p3 with the runtime in
   3. the stage 2 and stage 3 executables are identical (where the linker
      is deterministic; --no-exe-compare skips this);
   4. stage 3 builds and runs hello.pas;
-  5. with --fpc: an independent stage 1 built by Free Pascal leads to the
-     same stage 2 IR;
-  6. with --separate: stage 3 builds the compiler from separately compiled
+  5. with --separate: stage 3 builds the compiler from separately compiled
      units (each unit with -c, then p3.pas with -fseparate-units), and
      that compiler writes the same IR.
 
@@ -29,13 +27,13 @@ The self-hosted compiler links with libLLVM (its LLVM-C back end, S11):
 On Windows CMake links the compiler, so it builds the stages itself and
 gives them here (--built, with the objects stages 2 and 3 were linked from:
 `ninja check-bootstrap`). The checks are the same, with the objects compared
-in place of the executables, which hold the time they were linked; --fpc
-and --separate, which build with --flags, are not available.
+in place of the executables, which hold the time they were linked;
+--separate, which builds with --flags, is not available.
 
 Usage:
   utils/bootstrap.py --p3 build/bin/p3 --runtime build/lib/libpascalrt.a \\
       [--flags build/selfhost/flags.txt] [--work build/bootstrap] [-O N]
-      [--fpc] [--modules] [--no-exe-compare]
+      [--modules] [--separate] [--no-exe-compare]
 Exit status 0 if every check passes.
 """
 import argparse
@@ -101,36 +99,6 @@ def emit_ir(compiler, out):
     run([compiler, "--mode=tp"] + FLAGS + ["-I", SELFHOST, SOURCE, "--emit-llvm", "-o", out])
 
 
-def fpc_flags():
-    """The p3 build flags as Free Pascal options."""
-    out = []
-    i = 0
-    while i < len(FLAGS):
-        f = FLAGS[i]
-        if f == "-I":
-            out.append("-Fi" + FLAGS[i + 1])
-            i += 2
-            continue
-        if f.startswith("-I"):
-            out.append("-Fi" + f[2:])
-        elif f.startswith("-L") or f.startswith("-l"):
-            # FPC puts these before its objects, where GNU ld takes nothing
-            # from a static library unless told that a symbol is wanted.
-            # (Apple's linker takes it from anywhere on the line.)
-            if f == "-lp3LatePasses" and sys.platform != "darwin":
-                out.append("-k--undefined=p3_optimize_module")
-                out.append("-k--undefined=p3_run_on_large_stack")
-            out.append("-k" + f)
-        i += 1
-    if sys.platform != "darwin":
-        # The C++ compiler's own support library, which p3LatePasses may
-        # call (ARM64's atomics, say) and FPC does not link.
-        cxx = os.environ.get("CXX") or shutil.which("c++") or \
-            shutil.which("clang++") or "g++"
-        out.append("-k" + run([cxx, "-print-libgcc-file-name"]).stdout.strip())
-    return out
-
-
 def pas_files():
     for top in ("tests", "selfhost", "examples"):
         for dirpath, _, files in os.walk(os.path.join(ROOT, top)):
@@ -161,8 +129,6 @@ def main():
                     help="file with the options that build selfhost/p3.pas")
     ap.add_argument("-O", dest="opt", type=int, default=2,
                     help="optimization level of the stages (default 2)")
-    ap.add_argument("--fpc", action="store_true",
-                    help="also bootstrap from a Free Pascal stage 1")
     ap.add_argument("--modules", action="store_true",
                     help="compare stage 2 and 3 IR for every .pas file")
     ap.add_argument("--separate", action="store_true",
@@ -176,9 +142,9 @@ def main():
     ap.add_argument("--generated",
                     help="with --built: the directory of llvmtargets.inc")
     args = ap.parse_args()
-    if args.built and (not args.objects or not args.generated or args.fpc or args.separate):
+    if args.built and (not args.objects or not args.generated or args.separate):
         ap.error("--built needs --objects and --generated, and goes without "
-                 "--fpc and --separate")
+                 "--separate")
     global UNIT_DIR
     UNIT_DIR = os.path.join(os.path.dirname(os.path.abspath(args.runtime)), "pascal")
     if args.built:
@@ -262,31 +228,7 @@ def main():
         else:
             log("stage 3 builds and runs hello.pas")
 
-    # 5. The Free Pascal path.
-    if args.fpc:
-        fpc = shutil.which("fpc")
-        if not fpc:
-            failures.append("--fpc: fpc not found")
-        else:
-            units = os.path.join(work, "fpc-units")
-            os.makedirs(units)
-            s1 = install(work, "stage1-fpc", args.runtime)
-            log("building stage 1 with Free Pascal")
-            run([fpc, "-v0", "-Mobjfpc", "-Sh-", "-Cr", "-Co", "-FU" + units,
-                 "-Fu" + SELFHOST] + fpc_flags() + ["-o" + s1, SOURCE])
-            s2 = install(work, "stage2-fpc", args.runtime)
-            build_stage(s1, s2, args.opt, runtime)
-            ir1 = os.path.join(work, "stage1-fpc.ll")
-            ir2 = os.path.join(work, "stage2-fpc.ll")
-            emit_ir(s1, ir1)
-            emit_ir(s2, ir2)
-            if filecmp.cmp(ir1, irs[2], shallow=False) and \
-               filecmp.cmp(ir2, irs[2], shallow=False):
-                log("the Free Pascal path gives the same IR")
-            else:
-                failures.append("the Free Pascal path gives different IR")
-
-    # 6. Separate unit compilation.
+    # 5. Separate unit compilation.
     if args.separate:
         src = os.path.join(work, "separate")
         shutil.copytree(SELFHOST, src)

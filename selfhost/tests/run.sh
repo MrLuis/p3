@@ -2,7 +2,10 @@
 # Builds and runs the selfhost unit tests (t_*.pas) with one compiler and
 # compares their output with the .expected files.
 #
-#   run.sh fpc | run.sh p3 [path/to/p3]
+#   run.sh p3 [path/to/p3]
+#   run.sh fpc               (by hand: Free Pascal is no longer required or
+#                             run by CI or CMake, SH5; it works while the
+#                             sources stay within the old dialect)
 #
 # The units are in selfhost/; tests run in this directory (they read
 # Inputs/). Exit status: 0 if every test matches.
