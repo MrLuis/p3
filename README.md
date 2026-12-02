@@ -157,6 +157,39 @@ end;
 var (q, r) := DivMod(17, 5);  // q = 3, r = 2
 ```
 
+### Readonly records and `with` copies
+
+A `readonly` record's fields are set only when it is made (in an initializer,
+in a constructor of an advanced record, or by `with`); anywhere else assigning
+to one, passing it as a `var` argument or using `Inc` on it is an error. A
+`with` expression gives a copy with some fields changed, so the way to
+"change" one is to assign the copy (`--mode=tp` and `--mode=objfpc`):
+
+```pascal
+type
+  TPoint = record readonly
+    X, Y: Integer;
+  end;
+
+const
+  Origin: TPoint = (X: 0; Y: 0);
+
+var
+  p, q: TPoint;
+
+p := Origin with (X: 3);              // (3, 0)
+q := p with (Y: 4);                   // (3, 4); p is unchanged
+p := p with (X: p.Y; Y: p.X);         // the values see the old p: (0, 3)
+p := p with (X: 1) with (Y: 2);       // chained
+Writeln((q with (X: 9)).X);           // parenthesize to select from a copy
+// p.X := 1;                          // error: cannot modify field 'X' of
+//                                    // readonly record 'TPoint'
+```
+
+`with` works on any record (not tuples), sets each field as an assignment
+would (the same conversions and range checks), and strings and other managed
+fields are counted as usual. A field named `readonly` is still a field.
+
 ### Named arguments and defaults anywhere
 
 Pass arguments by name (`Name := value`) and skip parameters that have default
