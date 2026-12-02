@@ -4910,6 +4910,7 @@ var
   recordLoc: TLoc;
   fields: PFieldList;
   ts: PTypeSpec;
+  readOnly: boolean;
 begin
   parseRecordTypeBody := nil;
   recordLoc := consumeToken; { 'record' }
@@ -4921,8 +4922,21 @@ begin
       diagError(start, 'a record helper cannot be packed');
     exit(parseTypeHelper(recordLoc, true));
   end;
+  { record readonly ... (not reserved: a field may be called readonly) }
+  readOnly := false;
+  if (mode <> lmISO) and isIdentifierNamed('readonly') and
+     not (peekKind in [tkColon, tkComma]) then
+  begin
+    consumeToken;
+    readOnly := true;
+  end;
   if (mode = lmObjFPC) and lx.advancedRecords then
-    exit(parseAdvancedRecord(start, recordLoc, packed_));
+  begin
+    ts := parseAdvancedRecord(start, recordLoc, packed_);
+    if (ts <> nil) and (ts^.kind = tsRecord) then
+      ts^.recReadOnly := readOnly;
+    exit(ts);
+  end;
   fields := parseFieldList(tkKwEnd);
   if fields = nil then
   begin
@@ -4939,6 +4953,7 @@ begin
   ts := newTypeSpec(tsRecord, start, prevTokEnd);
   ts^.fields := fields;
   ts^.recPacked := packed_;
+  ts^.recReadOnly := readOnly;
   parseRecordTypeBody := ts;
 end;
 
@@ -7448,6 +7463,45 @@ begin
   parseDesignator := parseSelectors(nameRef(name));
 end;
 
+{ e with (f: v; ...): at 'with', after e, before '(' }
+function parseWithCopy(base: PNode): PNode;
+var
+  lparen: TLoc;
+  elems: TPtrList;
+  field: TIdent;
+  v, n: PNode;
+  el: PAggElement;
+begin
+  parseWithCopy := nil;
+  consumeToken; { with }
+  lparen := consumeToken; { ( }
+  listInit(elems);
+  repeat
+    if tok.kind = tkRParen then
+      if elems.count > 0 then
+        break; { (x: 1;) -- a trailing separator }
+    if not expectIdentifier(field, 'field name') or
+       not expect(tkColon, 'after field name') then
+      exit;
+    v := parseExpression;
+    if v = nil then
+      exit;
+    el := PAggElement(arenaAlloc(sizeof(TAggElement)));
+    el^.field := field;
+    el^.value := v;
+    listAdd(elems, el);
+  until not (tryConsume(tkSemi) or tryConsume(tkComma));
+  if not expect(tkRParen, 'after the fields of ''with''') then
+  begin
+    diagNote(lparen, 'to match this ''(''');
+    exit;
+  end;
+  n := newNode(nkWithCopy, base^.b, prevTokEnd);
+  n^.withBase := base;
+  n^.withElems := elems;
+  parseWithCopy := n;
+end;
+
 function parseSelectors(base: PNode): PNode;
 var
   lbrack, q: TLoc;
@@ -7592,6 +7646,17 @@ begin
         exit;
       base := indirectCall(base^.b, prevTokEnd, base, args);
       continue;
+    end;
+    { e with (f: v): the copy ends the chain, except for another with }
+    if (tok.kind = tkKwWith) and (mode <> lmISO) and (peekKind = tkLParen) then
+    begin
+      while (tok.kind = tkKwWith) and (peekKind = tkLParen) do
+      begin
+        base := parseWithCopy(base);
+        if base = nil then
+          exit;
+      end;
+      exit(base);
     end;
     exit(base);
   end;

@@ -361,6 +361,7 @@ class Parser {
   Expr *parseFactor();
   /// Applies `[...]` and `.field` selectors to Base.
   Expr *parseSelectors(Expr *Base);
+  Expr *parseWithCopy(Expr *Base);
   /// Is the token the start of a template string?
   bool atTemplate() const {
     return Tok.is(tok::template_head) ||

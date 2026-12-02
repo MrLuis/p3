@@ -385,7 +385,10 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
     }
     case Type::TK_Record: {
       std::string S =
-          llvm::cast<RecordType>(T)->isBitPacked() ? "bitpacked record" : "record";
+          std::string(llvm::cast<RecordType>(T)->isReadOnly() ? "readonly "
+                                                              : "") +
+          (llvm::cast<RecordType>(T)->isBitPacked() ? "bitpacked record"
+                                                    : "record");
       for (FieldDecl *F : llvm::cast<RecordType>(T)->getAllFields())
         S += " " + F->getName().Name.str() + ": " +
              (F->getType() ? F->getType()->getName() : "?") + ";";
@@ -538,6 +541,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       line(R->isBitPacked() ? "RecordTypeSpec bitpacked"
            : R->isPacked()  ? "RecordTypeSpec packed"
                             : "RecordTypeSpec");
+      if (R->isReadOnly())
+        OS << " readonly";
       if (R->getPackRecords())
         OS << " packrecords " << R->getPackRecords();
       loc(TS->getBeginLoc());
@@ -1042,6 +1047,19 @@ public:
       } else {
         visitExpr(El->Value);
       }
+    }
+  }
+
+  void visitWithCopyExpr(WithCopyExpr *E) {
+    line("WithCopyExpr");
+    end(E);
+    IndentScope I(Indent);
+    visitExpr(E->getBase());
+    for (AggregateElement *El : E->getElements()) {
+      line("Field '") << El->Field.Name << '\'';
+      loc(El->Field.Loc);
+      IndentScope J(Indent);
+      visitExpr(El->Value);
     }
   }
 

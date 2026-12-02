@@ -151,6 +151,8 @@ begin
       end;
     tyRecord:
       begin
+        if t^.isReadOnlyRecord then
+          bufAdd(outBuf, 'readonly ');
         if t^.isBitPackedRecord then
           bufAdd(outBuf, 'bitpacked record')
         else
@@ -515,6 +517,8 @@ begin
           line('RecordTypeSpec packed')
         else
           line('RecordTypeSpec');
+        if ts^.recReadOnly then
+          bufAdd(outBuf, ' readonly');
         if ts^.recPackRecords <> 0 then
           bufAdd(outBuf, ' packrecords ' + intToStr(ts^.recPackRecords));
         loc(ts^.b);
@@ -1715,6 +1719,23 @@ begin
           end
           else
             visitExpr(el^.value);
+        end;
+        indent := indent - 2;
+      end;
+    nkWithCopy:
+      begin
+        line('WithCopyExpr');
+        endExpr(e);
+        indent := indent + 2;
+        visitExpr(e^.withBase);
+        for i := 0 to e^.withElems.count - 1 do
+        begin
+          el := PAggElement(listGet(e^.withElems, i));
+          lineName('Field ''', el^.field.name);
+          loc(el^.field.loc);
+          indent := indent + 2;
+          visitExpr(el^.value);
+          indent := indent - 2;
         end;
         indent := indent - 2;
       end;

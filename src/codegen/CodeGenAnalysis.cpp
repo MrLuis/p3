@@ -280,6 +280,12 @@ void PinAnalysis::addWrittenExpr(Expr *E, VarSet &Out){
     addWrittenExpr(C->getRight(), Out);
     return;
   }
+  if (auto *W = llvm::dyn_cast<WithCopyExpr>(E)) {
+    addWrittenExpr(W->getBase(), Out);
+    for (AggregateElement *El : W->getElements())
+      addWrittenExpr(El->Value, Out);
+    return;
+  }
   if (auto *M = llvm::dyn_cast<MoveExpr>(E)) {
     addWrittenExpr(M->getOperand(), Out);
     return;
@@ -591,6 +597,12 @@ void PinAnalysis::addUsed(Expr *E, VarSet &Out){
   if (auto *C = llvm::dyn_cast<CoalesceExpr>(E)) {
     addUsed(C->getLeft(), Out);
     addUsed(C->getRight(), Out);
+    return;
+  }
+  if (auto *W = llvm::dyn_cast<WithCopyExpr>(E)) {
+    addUsed(W->getBase(), Out);
+    for (AggregateElement *El : W->getElements())
+      addUsed(El->Value, Out);
     return;
   }
 }
@@ -1374,6 +1386,12 @@ void CodeGenModule::hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) c
     hoistExpr(NA->getValue(), W, Unconditional);
     return;
   }
+  if (auto *WC = llvm::dyn_cast<WithCopyExpr>(E)) {
+    hoistExpr(WC->getBase(), W, Unconditional);
+    for (AggregateElement *El : WC->getElements())
+      hoistExpr(El->Value, W, Unconditional);
+    return;
+  }
 }
 
 
@@ -1520,6 +1538,14 @@ static bool hasExternalAliasWritesExpr(Expr *E, VarSet *AnsiWritten,
   }
   if (auto *AO = llvm::dyn_cast<AddrOfExpr>(E)) {
     hasExternalAliasWritesTarget(AO->getOperand(), AnsiWritten, DynAlias, /*IsAddr=*/true);
+    return false;
+  }
+  if (auto *WC = llvm::dyn_cast<WithCopyExpr>(E)) {
+    if (hasExternalAliasWritesExpr(WC->getBase(), AnsiWritten, DynAlias))
+      return true;
+    for (AggregateElement *El : WC->getElements())
+      if (hasExternalAliasWritesExpr(El->Value, AnsiWritten, DynAlias))
+        return true;
     return false;
   }
   if (llvm::isa<IndirectCallExpr>(E) || llvm::isa<InheritedExpr>(E) ||
@@ -1876,6 +1902,14 @@ bool CodeGenModule::dynKeyMutatedIn(const Stmt *S, VarDecl *Base,
     }
     if (auto *AO = llvm::dyn_cast<AddrOfExpr>(E))
       return targetMutates(AO->getOperand());
+    if (auto *WC = llvm::dyn_cast<WithCopyExpr>(E)) {
+      if (exprMutates(WC->getBase()))
+        return true;
+      for (AggregateElement *El : WC->getElements())
+        if (exprMutates(El->Value))
+          return true;
+      return false;
+    }
     if (llvm::isa<IndirectCallExpr>(E) || llvm::isa<InheritedExpr>(E) ||
         llvm::isa<SpawnExpr>(E) || llvm::isa<AwaitExpr>(E) ||
         llvm::isa<MoveExpr>(E) || llvm::isa<SafeNavExpr>(E) ||
@@ -3620,6 +3654,12 @@ public:
       collectWrittenVars(C->getCond(), Out);
       collectWrittenVars(C->getThen(), Out);
       collectWrittenVars(C->getElse(), Out);
+      return;
+    }
+    if (auto *WC = llvm::dyn_cast<WithCopyExpr>(E)) {
+      collectWrittenVars(WC->getBase(), Out);
+      for (AggregateElement *El : WC->getElements())
+        collectWrittenVars(El->Value, Out);
       return;
     }
     if (auto *S = llvm::dyn_cast<SetCtorExpr>(E)) {

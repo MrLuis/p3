@@ -3330,8 +3330,19 @@ TypeSpec *Parser::parseRecordTypeBody(SourceLocation Start, bool Packed) {
       Diags.error(Start, "a record helper cannot be packed");
     return parseTypeHelper(RecordLoc, /*Record=*/true);
   }
-  if (LangOpts.ObjKeywords && advancedRecords())
-    return parseAdvancedRecord(Start, RecordLoc, Packed);
+  // record readonly ... (not reserved: a field may be called readonly)
+  bool ReadOnly = false;
+  if (LangOpts.Mode != LangMode::ISO && isIdentifierNamed("readonly") &&
+      !peekToken().isOneOf(tok::colon, tok::comma)) {
+    consumeToken();
+    ReadOnly = true;
+  }
+  if (LangOpts.ObjKeywords && advancedRecords()) {
+    TypeSpec *TS = parseAdvancedRecord(Start, RecordLoc, Packed);
+    if (auto *RS = llvm::dyn_cast_or_null<RecordTypeSpec>(TS); RS && ReadOnly)
+      RS->setReadOnly();
+    return TS;
+  }
   FieldList *Fields = parseFieldList(tok::kw_end);
   if (!Fields) {
     if (RecordBodySkipped) // (methods without the mode switch)
@@ -3343,8 +3354,11 @@ TypeSpec *Parser::parseRecordTypeBody(SourceLocation Start, bool Packed) {
     Diags.note(RecordLoc, "to match this 'record'");
     return nullptr;
   }
-  return Ctx.create<RecordTypeSpec>(SourceRange(Start, PrevTokEnd), Fields,
-                                    Packed);
+  auto *RS = Ctx.create<RecordTypeSpec>(SourceRange(Start, PrevTokEnd), Fields,
+                                        Packed);
+  if (ReadOnly)
+    RS->setReadOnly();
+  return RS;
 }
 
 // advancedRecord = "record" { visibility | "var" | identList ":" type ";"
@@ -5428,8 +5442,44 @@ Expr *Parser::parseSelectors(Expr *Base) {
           Ctx.copyArray<Expr *>(Args));
       continue;
     }
+    // e with (f: v): the copy ends the chain, except for another with
+    if (Tok.is(tok::kw_with) && LangOpts.Mode != LangMode::ISO &&
+        peekToken().is(tok::l_paren)) {
+      while (Tok.is(tok::kw_with) && peekToken().is(tok::l_paren)) {
+        Base = parseWithCopy(Base);
+        if (!Base)
+          return nullptr;
+      }
+      return Base;
+    }
     return Base;
   }
+}
+
+// withCopy = expr "with" "(" field ":" expr { (";" | ",") field ":" expr } ")" .
+// At 'with', after the expression.
+Expr *Parser::parseWithCopy(Expr *Base) {
+  consumeToken(); // with
+  SourceLocation LParen = consumeToken(); // (
+  llvm::SmallVector<AggregateElement *, 4> Elems;
+  do {
+    if (Tok.is(tok::r_paren) && !Elems.empty())
+      break; // (x: 1;) -- a trailing separator
+    Identifier Field;
+    if (!expectIdentifier(Field, "field name") ||
+        !expect(tok::colon, "after field name"))
+      return nullptr;
+    Expr *V = parseExpression();
+    if (!V)
+      return nullptr;
+    Elems.push_back(Ctx.create<AggregateElement>(Field, V));
+  } while (tryConsume(tok::semi) || tryConsume(tok::comma));
+  if (!expect(tok::r_paren, "after the fields of 'with'")) {
+    Diags.note(LParen, "to match this '('");
+    return nullptr;
+  }
+  return Ctx.create<WithCopyExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
+                                  Base, Ctx.copyArray<AggregateElement *>(Elems));
 }
 
 //===----------------------------------------------------------------------===//

@@ -1198,6 +1198,8 @@ llvm::Value *CodeGenModule::emitAddress(Expr *E){
   switch (E->getKind()) {
   case Expr::EK_Tuple:
     return emitTuple(llvm::cast<TupleExpr>(E));
+  case Expr::EK_WithCopy:
+    return visitWithCopyExpr(llvm::cast<WithCopyExpr>(E));
   case Expr::EK_Await: // a structured result: in the task
   case Expr::EK_Spawn:
     return visitExpr(E);

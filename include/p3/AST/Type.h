@@ -262,6 +262,8 @@ class RecordType final : public Type {
   bool Packed;
   bool BitPacked = false; ///< bitpacked (Free Pascal): ordinal fields take
                           ///< bitPackedWidth bits, without addresses
+  bool ReadOnly = false;  ///< record readonly: its fields are set only at
+                          ///< construction (an initializer, a constructor, with)
   unsigned PackRecords = 0; ///< {$packrecords N} where declared
   /// An advanced record's (objfpc) member table: a ClassType that is not a
   /// type of values, holding the fields, methods, operators and properties
@@ -302,6 +304,8 @@ public:
   bool isPacked() const { return Packed; }
   bool isBitPacked() const { return BitPacked; }
   void setBitPacked() { BitPacked = true; }
+  bool isReadOnly() const { return ReadOnly; }
+  void setReadOnly() { ReadOnly = true; }
   /// The largest alignment of its fields: 1 for a packed record, N under
   /// {$packrecords N} (as in Free Pascal); 0: the natural (C) layout.
   unsigned getFieldAlignment() const { return Packed ? 1 : PackRecords; }

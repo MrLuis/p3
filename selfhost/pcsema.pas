@@ -3232,11 +3232,87 @@ begin
 end;
 
 { Reports a change to a const parameter; false if reported. }
+{ Is the routine being checked a constructor of record type rt (where the
+  fields of a readonly record are set)? }
+function inConstructorOf(rt: PType): boolean;
+begin
+  inConstructorOf := (curRoutine <> nil) and (curRoutine^.methodKind = mtConstructor) and
+                     (rt^.memberTable <> nil) and (curRoutine^.ownerClass = rt^.memberTable);
+end;
+
+{ The readonly record whose field the designator e would set, and the
+  field's name: nil if there is none, or e is in a constructor of that
+  record. The record of a field is that of its base: an array element or a
+  field of a record is part of it, what a pointer, a dynamic array or a span
+  leads to is not. }
+function readonlyFieldTarget(e: PNode; var fieldName: TIdent): PType;
+var
+  n: PNode;
+  rt: PType;
+begin
+  readonlyFieldTarget := nil;
+  n := e;
+  while n <> nil do
+    case n^.kind of
+      nkParen: n := n^.inner;
+      nkField:
+        begin
+          rt := n^.base^.typ;
+          if (rt <> nil) and (rt^.kind = tyRecord) and rt^.isReadOnlyRecord and
+             not inConstructorOf(rt) then
+          begin
+            fieldName := n^.fieldName;
+            exit(rt);
+          end;
+          n := n^.base;
+        end;
+      nkIndex:
+        begin
+          rt := n^.base^.typ;
+          if (n^.idxProp <> nil) or (rt = nil) or
+             (rt^.kind in [tyDynArray, tyPointer, tySpan]) then
+            exit;
+          n := n^.base;
+        end;
+      nkNameRef:
+        begin
+          { a field named without its record: Self's in a method, or a with
+            statement's }
+          if (n^.refDecl <> nil) and (n^.refDecl^.kind = dkField) and
+             (n^.refWith <> nil) and (n^.refWith^.rec <> nil) then
+          begin
+            rt := n^.refWith^.rec^.typ;
+            if (rt <> nil) and (rt^.kind = tyRecord) and rt^.isReadOnlyRecord and
+               not inConstructorOf(rt) then
+            begin
+              fieldName := n^.ref;
+              exit(rt);
+            end;
+          end;
+          exit;
+        end;
+    else
+      exit;
+    end;
+end;
+
 function checkModifiable(e: PNode): boolean;
 var
   v: PDecl;
   curN: PNode;
+  roType: PType;
+  roField: TIdent;
 begin
+  roType := readonlyFieldTarget(e, roField);
+  if roType <> nil then
+  begin
+    ms('cannot modify field ''');
+    maN(roField.spelling);
+    ma(''' of readonly record ');
+    maT(roType);
+    errR(e^.b, nodeRange(e));
+    exit(false);
+  end;
   curN := e;
   while curN <> nil do
   begin
@@ -4478,6 +4554,7 @@ begin
           exit;
         t := newRecordType(ts^.fields, all, ts^.recPacked);
         t^.recordPackRecords := ts^.recPackRecords;
+        t^.isReadOnlyRecord := ts^.recReadOnly;
         if ts^.recBitPacked then
         begin
           t^.isBitPackedRecord := true;

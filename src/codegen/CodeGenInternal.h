@@ -1839,6 +1839,7 @@ public:
 
   /// (a, b): its hidden variable, each element assigned its value.
   llvm::Value *emitTuple(TupleExpr *E);
+  llvm::Value *visitWithCopyExpr(WithCopyExpr *E);
 
   void visitDestructureStmt(DestructureStmt *S);
 

@@ -67,7 +67,7 @@ type
     nkBinary, nkCall, nkFormatted, nkIndex, nkSlice, nkField, nkNil, nkDeref,
     nkSetCtor, nkAddrOf, nkAggregate, nkIndirectCall, nkInherited, nkMove,
     nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkAwait, nkSpawn,
-    nkSafeNav, nkCoalesce,
+    nkSafeNav, nkCoalesce, nkWithCopy,
     { statements }
     nkEmpty, nkCompound, nkProcCall, nkAssign, nkIf, nkWhile, nkRepeat,
     nkFor, nkCase, nkWith, nkLabeled, nkGoto, nkIndirectCallStmt,
@@ -121,6 +121,9 @@ type
       tyRecord: (fieldList: PFieldList; allFields: TPtrList; { of PDecl }
                  isPackedRecord: boolean; memberTable: PType;
                  isBitPackedRecord: boolean; recordPackRecords: longint;
+                 { record readonly: its fields are set only at construction
+                   (an initializer, a constructor, with) }
+                 isReadOnlyRecord: boolean;
                  { a tuple type: (integer, string) }
                  isTupleRecord: boolean;
                  { its class operator Finalize(var r: TR), if declared:
@@ -318,6 +321,12 @@ type
                     inhArgs: TPtrList);
       nkSetCtor: (setElems: TPtrList);      { of PSetElement }
       nkAggregate: (aggElems: TPtrList);    { of PAggElement }
+      { e with (f: v; ...): a copy of the record e with the fields set (a
+        value of e's type). withElems: of PAggElement; withFields: the
+        fields (of PDecl), by element (Sema); withTemp: where the copy is
+        built (Sema) }
+      nkWithCopy: (withBase: PNode; withElems, withFields: TPtrList;
+                   withTemp: PDecl);
       { compound: stmts; repeat: stmts until untilCond }
       nkCompound, nkRepeat: (stmts: TPtrList; untilCond: PNode);
       { assignCompound: written x += e (-=, *=, /=; Free Pascal's C
@@ -472,7 +481,9 @@ type
         properties (objfpc), in source order }
       { recPackRecords: $packrecords N where declared (0: natural) }
       tsRecord: (fields: PFieldList; recPacked: boolean; recMembers: TPtrList;
-                 recBitPacked: boolean; recPackRecords: longint);
+                 recBitPacked: boolean; recPackRecords: longint;
+                 { record readonly: its fields are set only at construction }
+                 recReadOnly: boolean);
       tsSet, tsFile: (elemSpec: PTypeSpec);
       tsRoutine: (rtIsFunction: boolean; rtParams: TPtrList; rtResult: PTypeSpec;
                   rtCallConv: longint; rtOfObject: boolean;

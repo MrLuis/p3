@@ -2473,6 +2473,7 @@ function carriedValue(v: PDecl): TV; forward;
 { Zeroes each element of the open array in slot (of type t). }
 procedure zeroOpenElements(const slot: TV; t: PType); forward;
 function emitTuple(e: PNode): TV; forward;
+function emitWithCopy(e: PNode): TV; forward;
 
 { A constant used as a member (TFoo.C, obj.C): its reference, which is
   emitted instead; otherwise e. }
@@ -3963,6 +3964,7 @@ begin
     exit(irLoad(irPtrT, openDescriptor(e), 'data'));
   case e^.kind of
     nkTuple: emitAddress := emitTuple(e);
+    nkWithCopy: emitAddress := emitWithCopy(e);
     nkAwait, nkSpawn: emitAddress := visitExpr(e); { a structured result: in the task }
     nkCondExpr:
       begin
@@ -8333,6 +8335,31 @@ begin
   emitTuple := addr;
 end;
 
+{ e with (f: v; ...): the record e is copied into the hidden variable first,
+  then the fields are set from the values in order. (The values see e's
+  variable as it was, and nothing aliases the copy.) }
+function emitWithCopy(e: PNode): TV;
+var
+  addr, src, fa: TV;
+  r: PType;
+  f: PDecl;
+  el: PAggElement;
+  i: longint;
+begin
+  r := e^.typ;
+  addr := varAddress(e^.withTemp);
+  src := emitAddress(e^.withBase);
+  copyValue(addr, src, r);
+  for i := 0 to e^.withElems.count - 1 do
+  begin
+    el := PAggElement(listGet(e^.withElems, i));
+    f := PDecl(listGet(e^.withFields, i));
+    fa := fieldAddress(addr, r, f);
+    storeExpr(fa, f^.fieldType, el^.value);
+  end;
+  emitWithCopy := addr;
+end;
+
 { A template string: each value is written, as write writes it, to the
   runtime's text file that collects characters (__pas_tmpl_sink);
   __pas_tmpl_add then makes the string so far, what was collected and the
@@ -8980,6 +9007,7 @@ begin
     nkMove: visitExprKind := emitMove(e);
     nkTemplate: visitExprKind := emitTemplate(e);
     nkTuple: visitExprKind := emitTuple(e);
+    nkWithCopy: visitExprKind := emitWithCopy(e);
     nkAwait: visitExprKind := emitAwait(visitExpr(e^.awaitOperand), e^.awaitOperand^.typ);
     nkSpawn:
       begin

@@ -4963,6 +4963,13 @@ begin
                collectUsed, collectWritten);
     nkNamedArg:
       paExpr(e^.naValue, used, written, collectUsed, collectWritten);
+    nkWithCopy:
+      begin
+        paExpr(e^.withBase, used, written, collectUsed, collectWritten);
+        for i := 0 to e^.withElems.count - 1 do
+          paExpr(PAggElement(listGet(e^.withElems, i))^.value, used, written,
+                 collectUsed, collectWritten);
+      end;
     nkCondExpr:
       begin
         paExpr(e^.ceCond, used, written, collectUsed, collectWritten);
@@ -5503,6 +5510,16 @@ begin
     nkIndirectCall, nkInherited, nkSpawn, nkAwait, nkMove,
     nkSafeNav, nkCoalesce:
       hasExternalAliasWritesExpr := true;
+    nkWithCopy:
+      begin
+        if hasExternalAliasWritesExpr(e^.withBase, ansiWritten, dynAlias) then
+          exit(true);
+        for k := 0 to e^.withElems.count - 1 do
+          if hasExternalAliasWritesExpr(PAggElement(listGet(e^.withElems, k))^.value,
+                                        ansiWritten, dynAlias) then
+            exit(true);
+        hasExternalAliasWritesExpr := false;
+      end;
     nkCall:
       begin
         if (e^.methodCast <> 0) or (e^.callValue <> nil) or
@@ -5951,6 +5968,15 @@ var
       nkIndex: exprMutates := (e^.idxProp <> nil) or exprMutates(e^.base) or exprMutates(e^.index);
       nkField: exprMutates := exprMutates(e^.base);
       nkCondExpr: exprMutates := exprMutates(e^.ceCond) or exprMutates(e^.ceThen) or exprMutates(e^.ceElse);
+      nkWithCopy:
+        begin
+          if exprMutates(e^.withBase) then
+            exit(true);
+          for i := 0 to e^.withElems.count - 1 do
+            if exprMutates(PAggElement(listGet(e^.withElems, i))^.value) then
+              exit(true);
+          exprMutates := false;
+        end;
       nkSetCtor:
         begin
           for i := 0 to e^.setElems.count - 1 do
@@ -7344,6 +7370,12 @@ begin
         hoistExpr(PNode(listGet(e^.tupElems, i)), w, uncond);
     nkNamedArg:
       hoistExpr(e^.naValue, w, uncond);
+    nkWithCopy:
+      begin
+        hoistExpr(e^.withBase, w, uncond);
+        for i := 0 to e^.withElems.count - 1 do
+          hoistExpr(PAggElement(listGet(e^.withElems, i))^.value, w, uncond);
+      end;
   end;
 end;
 
@@ -8864,6 +8896,12 @@ var
           collectWrittenExpr(e^.index);
         end;
       nkField: collectWrittenExpr(e^.base);
+      nkWithCopy:
+        begin
+          collectWrittenExpr(e^.withBase);
+          for k := 0 to e^.withElems.count - 1 do
+            collectWrittenExpr(PAggElement(listGet(e^.withElems, k))^.value);
+        end;
       nkCondExpr:
         begin
           collectWrittenExpr(e^.ceCond);

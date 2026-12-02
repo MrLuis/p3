@@ -677,6 +677,27 @@ public:
   static bool classof(const Expr *E) { return E->getKind() == EK_Aggregate; }
 };
 
+/// e with (f: v; ...): the record e (a value of its type) with the fields set,
+/// each as by an assignment. Built in a hidden variable (set by Sema).
+class WithCopyExpr final : public Expr {
+  Expr *Base;
+  llvm::ArrayRef<AggregateElement *> Elements;
+  llvm::ArrayRef<FieldDecl *> Fields; ///< set by Sema, by element
+  VarDecl *Temp = nullptr;
+
+public:
+  WithCopyExpr(SourceRange R, Expr *Base,
+               llvm::ArrayRef<AggregateElement *> Elements)
+      : Expr(EK_WithCopy, R), Base(Base), Elements(Elements) {}
+  Expr *getBase() const { return Base; }
+  llvm::ArrayRef<AggregateElement *> getElements() const { return Elements; }
+  llvm::ArrayRef<FieldDecl *> getFields() const { return Fields; }
+  void setFields(llvm::ArrayRef<FieldDecl *> F) { Fields = F; }
+  VarDecl *getTemp() const { return Temp; }
+  void setTemp(VarDecl *V) { Temp = V; }
+  static bool classof(const Expr *E) { return E->getKind() == EK_WithCopy; }
+};
+
 /// inherited [Name] (objfpc): the method Name (by default the enclosing
 /// method's) of the enclosing method's parent class, called on Self without
 /// virtual dispatch. With arguments it is the callee of an
@@ -1422,6 +1443,7 @@ class RecordTypeSpec final : public TypeSpec {
   FieldList *Fields;
   bool Packed;
   bool BitPacked = false; ///< bitpacked (Free Pascal)
+  bool ReadOnly = false;  ///< record readonly: fields are set at construction
   unsigned PackRecords = 0;
   /// Advanced records (objfpc, {$modeswitch advancedrecords}): methods,
   /// class operators and properties, in source order.
@@ -1434,6 +1456,8 @@ public:
   bool isPacked() const { return Packed; }
   bool isBitPacked() const { return BitPacked; }
   void setBitPacked() { BitPacked = true; }
+  bool isReadOnly() const { return ReadOnly; }
+  void setReadOnly() { ReadOnly = true; }
   /// {$packrecords N} where it was declared (0: the natural layout).
   unsigned getPackRecords() const { return PackRecords; }
   void setPackRecords(unsigned N) { PackRecords = N; }

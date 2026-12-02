@@ -402,8 +402,72 @@ VarDecl *Checker::constParamRoot(Expr *E){
 }
 
 
+/// Is the routine being checked a constructor of record type RT (where the
+/// fields of a readonly record are set)?
+bool Checker::inConstructorOf(RecordType *RT) const{
+  return CurRoutine && CurRoutine->isConstructor() && RT->getMemberTable() &&
+         CurRoutine->getClass() == RT->getMemberTable();
+}
+
+
+/// The readonly record whose field the designator E would set, and the
+/// field's name: null if there is none, or E is in a constructor of that
+/// record. The record of a field is that of its base: an array element or a
+/// field of a record is part of it, what a pointer, a dynamic array or a span
+/// leads to is not.
+RecordType *Checker::readonlyFieldTarget(Expr *E, Identifier &Field){
+  for (Expr *N = E; N;) {
+    if (auto *P = llvm::dyn_cast<ParenExpr>(N)) {
+      N = P->getInner();
+      continue;
+    }
+    if (auto *F = llvm::dyn_cast<FieldExpr>(N)) {
+      auto *RT = llvm::dyn_cast_or_null<RecordType>(F->getBase()->getType());
+      if (RT && RT->isReadOnly() && !inConstructorOf(RT)) {
+        Field = F->getField();
+        return RT;
+      }
+      N = F->getBase();
+      continue;
+    }
+    if (auto *I = llvm::dyn_cast<IndexExpr>(N)) {
+      Type *BT = I->getBase()->getType();
+      if (I->getProperty() || !BT || BT->isDynArray() || BT->isPointer() ||
+          BT->isSpan())
+        return nullptr;
+      N = I->getBase();
+      continue;
+    }
+    if (auto *R = llvm::dyn_cast<NameRefExpr>(N)) {
+      // a field named without its record: Self's in a method, or a with
+      // statement's
+      if (llvm::isa_and_nonnull<FieldDecl>(R->getDecl()) && R->getWith() &&
+          R->getWith()->Record) {
+        auto *RT =
+            llvm::dyn_cast_or_null<RecordType>(R->getWith()->Record->getType());
+        if (RT && RT->isReadOnly() && !inConstructorOf(RT)) {
+          Field = R->getName();
+          return RT;
+        }
+      }
+      return nullptr;
+    }
+    return nullptr;
+  }
+  return nullptr;
+}
+
+
 /// Reports a change to a `const` parameter. Returns false if reported.
 bool Checker::checkModifiable(Expr *E){
+  Identifier ROField;
+  if (RecordType *RO = readonlyFieldTarget(E, ROField)) {
+    Diags.error(E->getBeginLoc(),
+                "cannot modify field '" + ROField.Spelling +
+                    "' of readonly record " + quoted(RO),
+                {E->getRange()});
+    return false;
+  }
   for (Expr *CurE = E; CurE;) {
     if (auto *P = llvm::dyn_cast<ParenExpr>(CurE)) {
       CurE = P->getInner();
@@ -1317,6 +1381,8 @@ Type *Checker::buildType(TypeSpec *TS){
                                      Ctx.copyArray<FieldDecl *>(All),
                                      RS->isPacked());
     R->setPackRecords(RS->getPackRecords());
+    if (RS->isReadOnly())
+      R->setReadOnly();
     if (RS->isBitPacked()) {
       R->setBitPacked();
       for (FieldDecl *F : All) // ordinals, and what needs no alignment

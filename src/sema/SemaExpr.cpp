@@ -1336,6 +1336,79 @@ Type *Checker::checkTuple(TupleExpr *E, RecordType *Want){
 }
 
 
+/// e with (f: v; ...): the record e (a value of its type) with the fields set,
+/// each as by an assignment; built in a hidden variable.
+Type *Checker::visitWithCopyExpr(WithCopyExpr *E){
+  Type *BT = check(E->getBase());
+  bool OK = !BT->isError();
+  auto *RT = llvm::dyn_cast<RecordType>(BT);
+  if (OK && (!RT || RT->isTuple())) {
+    Diags.error(E->getBase()->getBeginLoc(),
+                "'with' expects a record, not " + quoted(BT),
+                {E->getBase()->getRange()});
+    OK = false;
+  }
+  llvm::StringSet<> Seen;
+  llvm::SmallVector<FieldDecl *, 4> Fields;
+  for (AggregateElement *El : E->getElements()) {
+    FieldDecl *F = nullptr;
+    if (OK) {
+      F = RT->findField(El->Field.Name);
+      if (!F) {
+        Diags.error(El->Field.Loc,
+                    "no field named '" + El->Field.Spelling + "' in " +
+                        quoted(RT),
+                    {El->Field.getRange()});
+        OK = false;
+      } else if (!Seen.insert(El->Field.Name).second) {
+        Diags.error(El->Field.Loc,
+                    "field '" + El->Field.Spelling + "' is initialized twice",
+                    {El->Field.getRange()});
+        F = nullptr;
+        OK = false;
+      }
+    }
+    Fields.push_back(F);
+    if (!F) {
+      check(El->Value);
+      continue;
+    }
+    Type *VT = checkValueFor(F->getType(), El->Value);
+    if (VT->isError()) {
+      OK = false;
+      continue;
+    }
+    checkWideToChar(F->getType(), El->Value);
+    if (!isAssignable(F->getType(), VT) &&
+        !isCharSpanLiteral(F->getType(), El->Value) &&
+        !convertImplicitly(El->Value, F->getType())) {
+      Diags.error(El->Value->getBeginLoc(),
+                  "assigning to " + quoted(F->getType()) +
+                      " from incompatible type " + quoted(VT),
+                  {El->Value->getRange()});
+      OK = false;
+    } else {
+      checkSpanWritable(F->getType(), El->Value, El->Value->getBeginLoc());
+    }
+  }
+  if (!OK)
+    return errorType();
+  E->setFields(Ctx.copyArray<FieldDecl *>(Fields));
+  if (VarDecl *V = E->getTemp()) {
+    V->setType(BT);
+  } else if (VarDecl *New = makeHiddenVar(BT, E->getBeginLoc())) {
+    E->setTemp(New);
+  } else {
+    Diags.error(E->getBeginLoc(),
+                "a with copy can only be written in the statements of a "
+                "routine or program",
+                {E->getRange()});
+    return errorType();
+  }
+  return BT;
+}
+
+
 Type *Checker::visitAggregateExpr(AggregateExpr *E){
   Diags.error(E->getBeginLoc(),
               "a parenthesized list is only allowed as the value of a typed "

@@ -4207,6 +4207,102 @@ begin
   checkTuple := res;
 end;
 
+{ e with (f: v; ...): the record e (a value of its type) with the fields set,
+  each as by an assignment; built in a hidden variable }
+function checkWithCopy(e: PNode): PType;
+var
+  bt, vt: PType;
+  seen: TIntMap;
+  i: longint;
+  el: PAggElement;
+  f: PDecl;
+  ok: boolean;
+  v: PDecl;
+begin
+  bt := check(e^.withBase);
+  ok := not isError(bt);
+  if ok and ((bt^.kind <> tyRecord) or bt^.isTupleRecord) then
+  begin
+    ms('''with'' expects a record, not ');
+    maT(bt);
+    errR(e^.withBase^.b, nodeRange(e^.withBase));
+    ok := false;
+  end;
+  mapInit(seen);
+  listInit(e^.withFields);
+  for i := 0 to e^.withElems.count - 1 do
+  begin
+    el := PAggElement(listGet(e^.withElems, i));
+    f := nil;
+    if ok then
+    begin
+      f := findField(bt, el^.field.name);
+      if f = nil then
+      begin
+        ms('no field named ''');
+        maN(el^.field.spelling);
+        ma(''' in ');
+        maT(bt);
+        errR(el^.field.loc, identRange(el^.field));
+        ok := false;
+      end
+      else if mapHas(seen, el^.field.name^.id) then
+      begin
+        ms('field ''');
+        maN(el^.field.spelling);
+        ma(''' is initialized twice');
+        errR(el^.field.loc, identRange(el^.field));
+        f := nil;
+        ok := false;
+      end
+      else
+        mapPut(seen, el^.field.name^.id, f);
+    end;
+    listAdd(e^.withFields, f);
+    if f = nil then
+    begin
+      vt := check(el^.value);
+      continue;
+    end;
+    vt := checkValueFor(f^.fieldType, el^.value);
+    if isError(vt) then
+    begin
+      ok := false;
+      continue;
+    end;
+    checkWideToChar(f^.fieldType, el^.value);
+    if not isAssignable(f^.fieldType, vt) and
+       not isCharSpanLiteral(f^.fieldType, el^.value) and
+       not convertImplicitly(el^.value, f^.fieldType) then
+    begin
+      ms('assigning to ');
+      maT(f^.fieldType);
+      ma(' from incompatible type ');
+      maT(vt);
+      errR(el^.value^.b, nodeRange(el^.value));
+      ok := false;
+    end
+    else
+      checkSpanWritable(f^.fieldType, el^.value, el^.value^.b);
+  end;
+  if not ok then
+    exit(errorType);
+  if e^.withTemp <> nil then
+    e^.withTemp^.varType := bt
+  else
+  begin
+    v := makeHiddenVar(bt, e^.b);
+    if v = nil then
+    begin
+      ms('a with copy can only be written in the statements of a routine or program');
+      errR(e^.b, nodeRange(e));
+      exit(errorType);
+    end;
+    e^.withTemp := v;
+  end;
+  checkWithCopy := bt;
+end;
+
 procedure finishAssign(s: PNode; targetTy, valueTy: PType); forward;
 
 { if c then a else b, a value. want: the type it is a value for, which both
@@ -7705,6 +7801,7 @@ begin
     nkCall: visitExprNode := visitCall(e);
     nkTuple: visitExprNode := checkTuple(e, nil);
     nkCondExpr: visitExprNode := checkCond(e, nil);
+    nkWithCopy: visitExprNode := checkWithCopy(e);
     nkSafeNav: visitExprNode := checkSafeNav(e);
     nkCoalesce: visitExprNode := visitCoalesce(e);
     nkAwait: visitExprNode := checkAwait(e, true);

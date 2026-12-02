@@ -1830,6 +1830,22 @@ llvm::Value *CodeGenModule::emitTuple(TupleExpr *E){
 }
 
 
+/// e with (f: v; ...): the record e is copied into the hidden variable first,
+/// then the fields are set from the values in order. (The values see e's
+/// variable as it was, and nothing aliases the copy.)
+llvm::Value *CodeGenModule::visitWithCopyExpr(WithCopyExpr *E){
+  auto *R = llvm::cast<RecordType>(E->getType());
+  llvm::Value *Addr = varAddress(E->getTemp());
+  copyValue(Addr, emitAddress(E->getBase()), R);
+  for (size_t I = 0; I < E->getElements().size(); ++I) {
+    FieldDecl *F = E->getFields()[I];
+    storeExpr(fieldAddress(Addr, R, F), F->getType(),
+              E->getElements()[I]->Value);
+  }
+  return Addr;
+}
+
+
 void CodeGenModule::visitDestructureStmt(DestructureStmt *S){
   if (S->getInit())
     visitStmt(S->getInit());

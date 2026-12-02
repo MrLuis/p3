@@ -595,6 +595,9 @@ class Checker : public StmtVisitor<Checker>,
 
   /// Reports a change to a `const` parameter. Returns false if reported.
   bool checkModifiable(Expr *E);
+  /// readonly records (SH6): where a field may be set, and what sets one.
+  bool inConstructorOf(RecordType *RT) const;
+  RecordType *readonlyFieldTarget(Expr *E, Identifier &Field);
 
   //===--------------------------------------------------------------------===//
   // Constant folding
@@ -1949,6 +1952,7 @@ public:
   /// a ?? b: a, or b where a is nil. The type: a's, b's value being
   /// assignable to it (or b's, if a's is).
   Type *visitCoalesceExpr(CoalesceExpr *E);
+  Type *visitWithCopyExpr(WithCopyExpr *E);
 
   /// if c then a else b, a value. Want: the type it is a value for, which
   /// both branches then take; where they cannot, and without Want, its
