@@ -7,9 +7,10 @@ in the README.
 ## Requirements
 
 CMake 3.20 or later, a C++20 compiler and LLVM 23 (CMake rejects other
-major versions). Ninja is used below. The self-hosted compiler and the
-inlining of runtime functions also need Python 3; the latter needs LLVM's
-`clang` and `llvm-link` too. If CMake does not find LLVM, pass
+major versions). Ninja is used below. The inlining of runtime functions
+needs Python 3, LLVM's `clang` and `llvm-link`; the self-hosted compiler
+needs `llvm-config` and no Python (its tests and the targets below use
+`lit` and Python). If CMake does not find LLVM, pass
 `-DLLVM_DIR=<llvm>/lib/cmake/llvm`.
 
 ```sh
@@ -151,6 +152,13 @@ This needs `lit` and `FileCheck`. On Ubuntu, `FileCheck` is in
 `ninja -C build check-bootstrap` builds the self-hosted compiler with
 itself (stage 1, 2 and 3, and a stage 1 built by Free Pascal when `fpc` is
 installed) and checks that all write the same IR.
+
+The self-hosted compiler can also be built without the C++ p3, from a
+stage-1 seed: the release `seed-v1` has one for x86_64 and aarch64 Linux and
+arm64 macOS. Download the tarball for your platform and run
+`python3 utils/seed.py bootstrap --seed p3-seed-<version>-<triple>.tar.gz`
+(it needs `cc`, `c++` and `llvm-config` for LLVM 23; see
+[selfhost/README.md](../selfhost/README.md)).
 
 With MinGW-w64 and Wine installed, `tests/windows` also runs the programs
 of `tests/run` as Windows executables (see the README's Cross-compiling).
