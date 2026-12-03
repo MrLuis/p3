@@ -1,0 +1,15 @@
+; Owned fields of a record (objfpc): a local record is finalized when its
+; routine ends: its other managed fields first, then its owned fields, the
+; last declared first, each with __pas_owned_free; a destructor's exception
+; is kept in a PasOwnedExc and raised after the others are freed
+; (__pas_owned_done).
+; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/owned-record-fields.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; RUN: opt -passes=verify -disable-output %t.ll
+
+; CHECK-LABEL: define internal void @pas.use(
+; CHECK: call void @__pas_owned_set(
+; CHECK: call void @__pas_owned_set(
+; CHECK: call void @__pas_owned_free(ptr %b{{[0-9]*}}, ptr %owned.exc)
+; CHECK: call void @__pas_owned_free(ptr %a{{[0-9]*}}, ptr %owned.exc)
+; CHECK: call void @__pas_owned_done(ptr %owned.exc, i32 0)

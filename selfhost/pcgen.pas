@@ -4399,15 +4399,51 @@ end;
   sets them to nil (addRef false), or takes one more reference to each (a
   copy was made). ends: the value's lifetime ends here, so its records'
   Finalize operators run (not for a value being overwritten). }
+{ Frees the objects of owned field d, at addr: an object, or the elements of
+  an array (the last first). A destructor's exception is kept in pending (a
+  PasOwnedExc) as __pas_owned_free keeps it. }
+procedure freeOwnedField(const addr: TV; d: PDecl; const pending: TV);
+var
+  ignored: TV;
+  bd: TOrdinalBounds;
+  total: int64;
+  t: PType;
+begin
+  if d^.fieldType^.kind = tyDynArray then
+    { a dynamic array of owned objects: its elements, the last first, then
+      the array itself }
+    ignored := call2(classRuntime('__pas_owned_free_dyn', 'void', 'ptr,ptr'),
+                     addr, pending, '')
+  else if d^.fieldType^.kind = tyArray then
+  begin
+    { an array of owned objects: all its elements, the last first }
+    total := 1;
+    t := d^.fieldType;
+    while t^.kind = tyArray do
+    begin
+      bd := getOrdinalBounds(t^.indexType);
+      total := total * (bd.hi - bd.lo + 1);
+      t := t^.elementType;
+    end;
+    ignored := call3(classRuntime('__pas_owned_free_array', 'void',
+                                  'ptr,i64,ptr'),
+                     addr, i64c(total), pending, '');
+  end
+  else
+    ignored := call2(classRuntime('__pas_owned_free', 'void', 'ptr,ptr'),
+                     addr, pending, '');
+end;
+
 procedure manageValue(const addr: TV; t: PType; addRef, ends: boolean);
 var
-  i, elem, next, done, obj, desc, data, n, ignored: TV;
+  i, elem, next, done, obj, desc, data, n, ignored, pending: TV;
   bd: TOrdinalBounds;
   pre, loopB, doneB: PIRBlock;
   phi: PIRInst;
   j: longint;
   fd: PDecl;
   what: string;
+  anyOwned: boolean;
 begin
   case t^.kind of
     tyOpenArray:
@@ -4530,11 +4566,30 @@ begin
         if not addRef and (t^.recFinalizer <> nil) and
            (ends or (t^.recAddRef <> nil)) then
           callRecordOp(t^.recFinalizer, addr);
+        anyOwned := false;
         for j := 0 to t^.allFields.count - 1 do
         begin
           fd := PDecl(listGet(t^.allFields, j));
-          if isManaged(fd^.fieldType) then
+          if fd^.isOwned then
+            anyOwned := true
+          else if isManaged(fd^.fieldType) then
             manageValue(fieldAddress(addr, t, fd), fd^.fieldType, addRef, ends);
+        end;
+        if anyOwned and not addRef then
+        begin
+          { the owned fields' objects, the last declared first; a destructor
+            that raises does not stop the others: its exception is raised
+            afterwards }
+          pending := irCreateTemp(ownedExcT, 'owned.exc');
+          irStore(irZero(ownedExcT), pending);
+          for j := t^.allFields.count - 1 downto 0 do
+          begin
+            fd := PDecl(listGet(t^.allFields, j));
+            if fd^.isOwned then
+              freeOwnedField(fieldAddress(addr, t, fd), fd, pending);
+          end;
+          ignored := call2(classRuntime('__pas_owned_done', 'void', 'ptr,i32'),
+                           pending, i32c(0), '');
         end;
         { after its fields', as in Free Pascal }
         if addRef and (t^.recAddRef <> nil) then

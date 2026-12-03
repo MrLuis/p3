@@ -1,0 +1,64 @@
+-- local
+create local.a
+create local.b
+show local local.a local.b
+end of Local
+destroy local.b
+destroy local.a
+-- replace and move
+create r.a
+create r.b
+create r.a2
+destroy r.a
+moved r.b, field nil: TRUE
+end of Replace
+destroy r.b
+destroy r.a2
+-- exit early, and not
+create early.a
+create early.b
+destroy early.b
+destroy early.a
+create early.a
+create early.b
+not early
+destroy early.b
+destroy early.a
+-- nested record, arrays
+create g.a
+create g.b
+create k1
+create k2
+create m0
+create m1
+end of Nested
+destroy g.b
+destroy g.a
+destroy m1
+destroy m0
+destroy k2
+destroy k1
+-- in a class
+create h.a
+create h.b
+create hg.a
+create hg.b
+create hk
+destroy h.b
+destroy h.a
+destroy hg.b
+destroy hg.a
+destroy hk
+-- a destructor raises
+create x.a
+create x.b
+end of Raising
+destroy x.b
+destroy x.a
+caught: boom in x.b
+-- global
+create glob.a
+create glob.b
+done
+destroy glob.b
+destroy glob.a

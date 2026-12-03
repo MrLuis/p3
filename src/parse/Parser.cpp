@@ -3471,17 +3471,17 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
       TypeSpec *TS = parseType();
       if (!TS)
         return Fail();
+      bool Owned = false; // `F: TFoo owned`: freed with the record
       if (isIdentifierNamed("owned")) {
-        Diags.error(Tok.getLocation(),
-                    "'owned' fields are only allowed in classes, not in "
-                    "records");
         consumeToken();
+        Owned = true;
       }
       Hints H = parseHints();
       for (const Identifier &N : Names) {
         auto *F = Ctx.create<FieldDecl>(N, TS);
         F->setVisibility(Vis);
         F->addHints(H.Flags, H.Message);
+        F->setOwned(Owned);
         Fixed.push_back(F);
       }
       if (!tryConsume(tok::semi) && Tok.isNot(tok::kw_end)) {
@@ -3631,10 +3631,14 @@ FieldList *Parser::parseFieldList(tok::TokenKind Close) {
     TypeSpec *TS = parseType();
     if (!TS)
       return nullptr;
+    bool Owned = false; // `F: TFoo owned`: freed with the record
     if (isIdentifierNamed("owned")) {
-      Diags.error(Tok.getLocation(),
-                  "'owned' fields are only allowed in classes, not in "
-                  "records");
+      if (Close != tok::kw_end) // (the fields of a variant overlap)
+        Diags.error(Tok.getLocation(),
+                    "'owned' fields are not allowed in the variant part of a "
+                    "record");
+      else
+        Owned = true;
       consumeToken();
     }
     Hints H = parseHints();
@@ -3642,6 +3646,7 @@ FieldList *Parser::parseFieldList(tok::TokenKind Close) {
     for (const Identifier &N : Names) {
       auto *F = Ctx.create<FieldDecl>(N, TS);
       F->addHints(H.Flags, H.Message);
+      F->setOwned(Owned);
       F->setAttributes(Attrs);
       Fixed.push_back(F);
     }

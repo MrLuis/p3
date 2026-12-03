@@ -1,16 +1,19 @@
 ; Owned fields (objfpc): `F: TFoo owned` in a class has a class type, is not
-; a class var and not in a record. Its object cannot be freed by hand, the
+; a class var and not in the variant part of a record. Its object cannot be freed by hand, the
 ; field cannot be a variable parameter or have its address taken, and its
 ; object can be stored in another owner only with `move`. Reading it, as a
 ; plain reference, is fine, and `move F` or `move obj.F` needs an owned one.
 ; The same for the elements of an owned static array field (`F: array[..] of
 ; TFoo owned`), which is neither assigned nor copied as a whole, and cannot
-; be of another element type (a dynamic array of a class is fine).
+; be of another element type (a dynamic array of a class is fine). A record
+; can have owned fields too; it cannot then be copied: assigned, passed by
+; value, returned, or the element of a dynamic array.
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/parse.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=PARSE
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/errors.pas -o %t.o 2>&1 | FileCheck %s
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/arrays.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=ARRAYS
-; PARSE: parse.pas:5:11: error: 'owned' fields are only allowed in classes, not in records
-; PARSE: parse.pas:8:22: error: 'owned' is not allowed on a class var
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/records.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=RECORDS
+; PARSE: parse.pas:6:17: error: 'owned' fields are not allowed in the variant part of a record
+; PARSE: parse.pas:10:22: error: 'owned' is not allowed on a class var
 ; CHECK: errors.pas:5:5: error: owned field 'N' must be of a class type, or a static or dynamic array of one, not 'integer'
 ; CHECK: errors.pas:22:5: error: 'Free' cannot be called on owned field 'O', which is freed with its object; assign nil to free its object now
 ; CHECK: errors.pas:23:10: error: 'Destroy' cannot be called on owned field 'O', which is freed with its object; assign nil to free its object now
@@ -40,3 +43,14 @@
 ; ARRAYS: arrays.pas:49:3: error: owned array field 'A' cannot be assigned as a whole; assign its elements
 ; ARRAYS: arrays.pas:50:3: error: owned array field 'G' cannot be assigned as a whole; assign its elements
 ; ARRAYS: arrays.pas:50:11: error: owned array field 'G' cannot be copied as a whole; its elements can be stored in an owner with 'move'
+; RECORDS: records.pas:6:5: error: owned field 'N' must be of a class type, or a static or dynamic array of one, not 'integer'
+; RECORDS: records.pas:15:20: error: the elements of a dynamic array cannot be records with owned fields
+; RECORDS: records.pas:17:16: error: a function cannot return a record with owned fields
+; RECORDS: records.pas:21:19: error: parameter 'P' has owned fields and cannot be passed by value; make it a 'var' or 'const' parameter
+; RECORDS: records.pas:27:7: error: 'Free' cannot be called on owned field 'A', which is freed with its object; assign nil to free its object now
+; RECORDS: records.pas:42:8: error: 'TPair' has owned fields, so its values cannot be copied; assign its fields
+; RECORDS: records.pas:43:10: error: 'TPair' has owned fields, so its values cannot be copied; assign its fields
+; RECORDS: records.pas:44:8: error: the object of owned field 'A' can only be stored in an owner with 'move A'
+; RECORDS: records.pas:48:7: error: 'Free' cannot be called on owned field 'A', which is freed with its object; assign nil to free its object now
+; RECORDS: records.pas:49:3: error: owned array field 'Kids' cannot be assigned as a whole; assign its elements
+; RECORDS: records.pas:49:13: error: owned array field 'Kids' cannot be copied as a whole; its elements can be stored in an owner with 'move'

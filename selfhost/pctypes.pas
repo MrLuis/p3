@@ -131,6 +131,9 @@ function containsManagementOp(t: PType): boolean;
   record with AddRef and no Copy, which is copied as a whole, or through a
   dynamic array, whose assignment copies no elements). }
 function containsCopyOp(t: PType): boolean;
+{ True if t is a record with an owned field, or holds one (as a field, or an
+  element of a static array): a value that owns objects, not copied. }
+function containsOwned(t: PType): boolean;
 function containsInterface(t: PType): boolean;
 function findField(rec: PType; name: PName): PDecl;
 { Class members (objfpc): declared in class c itself; in c or its nearest
@@ -895,6 +898,26 @@ begin
                      (t^.recCopyOp <> nil);
 end;
 
+function containsOwned(t: PType): boolean;
+var
+  i: longint;
+  f: PDecl;
+begin
+  containsOwned := false;
+  if t = nil then
+    exit;
+  case t^.kind of
+    tyArray: containsOwned := containsOwned(t^.elementType);
+    tyRecord:
+      for i := 0 to t^.allFields.count - 1 do
+      begin
+        f := PDecl(listGet(t^.allFields, i));
+        if f^.isOwned or containsOwned(f^.fieldType) then
+          exit(true);
+      end;
+  end;
+end;
+
 function containsCopyOp(t: PType): boolean;
 var
   i: longint;
@@ -1005,7 +1028,7 @@ begin
         for i := 0 to t^.allFields.count - 1 do
         begin
           f := PDecl(listGet(t^.allFields, i));
-          if (f^.fieldType <> nil) and isManaged(f^.fieldType) then
+          if f^.isOwned or ((f^.fieldType <> nil) and isManaged(f^.fieldType)) then
             exit(true);
         end;
         isManaged := false;

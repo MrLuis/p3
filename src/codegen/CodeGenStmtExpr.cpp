@@ -464,9 +464,27 @@ void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T, bool Ends){
   // copies, so it is finalized when overwritten too)
   if (R->getFinalizer() && (Ends || R->getAddRefOp()))
     callRecordOp(R->getFinalizer(), {Addr});
+  llvm::SmallVector<FieldDecl *, 4> Owned;
   for (FieldDecl *F : R->getAllFields())
-    if (isManaged(F->getType()))
+    if (F->isOwned())
+      Owned.push_back(F);
+    else if (isManaged(F->getType()))
       finalizeValue(fieldAddress(Addr, R, F), F->getType(), Ends);
+  if (Owned.empty())
+    return;
+  // the owned fields' objects, the last declared first; a destructor that
+  // raises does not stop the others: its exception is raised afterwards
+  llvm::Type *Ptr = B.getPtrTy();
+  llvm::StructType *ExcTy = llvm::StructType::get(Ptr, Ptr, Ptr);
+  llvm::IRBuilder<> Entry(&CurFn->getEntryBlock(),
+                          CurFn->getEntryBlock().begin());
+  llvm::Value *Exc = Entry.CreateAlloca(ExcTy, nullptr, "owned.exc");
+  B.CreateStore(llvm::Constant::getNullValue(ExcTy), Exc);
+  for (FieldDecl *F : llvm::reverse(Owned))
+    freeOwnedField(fieldAddress(Addr, R, F), F, Exc);
+  B.CreateCall(classRuntime("__pas_owned_done", B.getVoidTy(),
+                            {Ptr, B.getInt32Ty()}),
+               {Exc, B.getInt32(0)});
 }
 
 

@@ -174,7 +174,15 @@ end;
   argument (an open array, a `const` parameter) only borrows it: its
   elements are freed with the owner, and become nil, even if the borrower
   still has the array.
-- Only fields of classes: not of records or class vars.
+- Records can have owned fields too (`A: TFoo owned`, also arrays of them).
+  The objects are freed when the record's life ends: a local record when its
+  routine ends (its owned fields last declared first), a global one at exit,
+  a record in a class or in an array when that is freed. Because that would
+  free an object twice if the record were copied, a record with owned fields
+  (or one that holds such a record) is not copied: it cannot be assigned,
+  passed by value, returned, or the element of a dynamic array; pass it as
+  `var` or `const`, and assign or `move` its fields one at a time. Owned
+  fields are not allowed in the variant part of a record, or on class vars.
 
 ### Template strings
 

@@ -4596,7 +4596,7 @@ var
   fixed, members, names: TPtrList;
   vp: PVariantPart;
   vis: TVisibility;
-  afterMethods, failed, classVars: boolean;
+  afterMethods, failed, classVars, ownedField: boolean;
   wd: string;
   ts: PTypeSpec;
   f, m: PDecl;
@@ -4732,11 +4732,11 @@ begin
         failed := true;
         break;
       end;
+      ownedField := false; { F: TFoo owned: freed with the record }
       if isIdentifierNamed('owned') then
       begin
-        diagError(tok.loc, '''owned'' fields are only allowed in classes, not ' +
-                  'in records');
         consumeToken;
+        ownedField := true;
       end;
       parseHints(hf, hm);
       for i := 0 to names.count - 1 do
@@ -4744,6 +4744,7 @@ begin
         f := newDecl(dkField, PIdent(listGet(names, i))^, PIdent(listGet(names, i))^.loc);
         f^.fieldSpec := ts;
         f^.vis := vis;
+        f^.isOwned := ownedField;
         addHints(f, hf, hm);
         listAdd(fixed, f);
       end;
@@ -4999,6 +5000,7 @@ var
   fl: PFieldList;
   f: PDecl;
   i, j: longint;
+  ownedField: boolean;
 begin
   parseFieldList := nil;
   listInit(fixed);
@@ -5019,10 +5021,14 @@ begin
     ts := parseType;
     if ts = nil then
       exit;
+    ownedField := false; { F: TFoo owned: freed with the record }
     if isIdentifierNamed('owned') then
     begin
-      diagError(tok.loc, '''owned'' fields are only allowed in classes, not in ' +
-                'records');
+      if close <> tkKwEnd then { (the fields of a variant overlap) }
+        diagError(tok.loc, '''owned'' fields are not allowed in the variant ' +
+                  'part of a record')
+      else
+        ownedField := true;
       consumeToken;
     end;
     parseHints(hf, hm);
@@ -5030,6 +5036,7 @@ begin
     begin
       f := newDecl(dkField, PIdent(listGet(names, i))^, PIdent(listGet(names, i))^.loc);
       f^.fieldSpec := ts;
+      f^.isOwned := ownedField;
       addHints(f, hf, hm);
       for j := 0 to pending.count - 1 do
         listAdd(f^.attrs, listGet(pending, j));

@@ -2,7 +2,9 @@ program parse;
 type
   TC = class end;
   TR = record
-    X: TC owned;
+    case Integer of
+      0: (X: TC owned);
+      1: (Y: Integer);
   end;
   TP = class
     class var CV: TC owned;

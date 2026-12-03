@@ -8208,30 +8208,7 @@ begin
     begin
       d := PDecl(listGet(c^.classMembers, k));
       if (d^.kind = dkField) and d^.isOwned then
-        if d^.fieldType^.kind = tyDynArray then
-          { a dynamic array of owned objects: its elements, the last first,
-            then the array itself }
-          ignored := call2(classRuntime('__pas_owned_free_dyn', 'void', 'ptr,ptr'),
-                           fieldAddress(irArg(f, 0), c, d), pending, '')
-        else if d^.fieldType^.kind = tyArray then
-        begin
-          { an array of owned objects: all its elements, the last first }
-          total := 1;
-          t := d^.fieldType;
-          while t^.kind = tyArray do
-          begin
-            bd := getOrdinalBounds(t^.indexType);
-            total := total * (bd.hi - bd.lo + 1);
-            t := t^.elementType;
-          end;
-          ignored := call3(classRuntime('__pas_owned_free_array', 'void',
-                                        'ptr,i64,ptr'),
-                           fieldAddress(irArg(f, 0), c, d), i64c(total),
-                           pending, '');
-        end
-        else
-          ignored := call2(classRuntime('__pas_owned_free', 'void', 'ptr,ptr'),
-                           fieldAddress(irArg(f, 0), c, d), pending, '');
+        freeOwnedField(fieldAddress(irArg(f, 0), c, d), d, pending);
     end;
   end;
   irRetVoid;
@@ -8255,7 +8232,7 @@ var
        (x^.absTarget = nil) and not x^.varExternal and not x^.isCarrier and
        not hasBlockLifetime(x) and
        (x^.cgValue <> nil) and not x^.cgImported and
-       containsManagementOp(x^.varType) then
+       (containsManagementOp(x^.varType) or containsOwned(x^.varType)) then
       listAdd(vars, x);
   end;
 

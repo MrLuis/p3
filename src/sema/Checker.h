@@ -2128,6 +2128,7 @@ public:
   /// p.Free or p.Destroy of an owned variable p (already resolved): an
   /// error, since its object is freed again when the routine ends.
   bool diagOwnedFree(FieldExpr *E);
+  void checkOwnedFieldType(FieldDecl *F, bool InRecord);
 
   Type *visitFieldExpr(FieldExpr *E);
 

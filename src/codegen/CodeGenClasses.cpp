@@ -428,6 +428,38 @@ llvm::Constant *CodeGenModule::iidOf(InterfaceType *I){
 }
 
 
+/// Frees the objects of owned field Fd, at Addr: an object, or the elements
+/// of an array (the last first). A destructor's exception is kept in
+/// Pending (a PasOwnedExc) as __pas_owned_free keeps it.
+void CodeGenModule::freeOwnedField(llvm::Value *Addr, FieldDecl *Fd,
+                                   llvm::Value *Pending){
+  llvm::Type *Ptr = B.getPtrTy();
+  if (llvm::isa<DynArrayType>(Fd->getType())) {
+    // a dynamic array of owned objects: its elements, the last first, then
+    // the array itself
+    B.CreateCall(classRuntime("__pas_owned_free_dyn", B.getVoidTy(),
+                              {Ptr, Ptr}),
+                 {Addr, Pending});
+    return;
+  }
+  if (auto *A = llvm::dyn_cast<ArrayType>(Fd->getType())) {
+    // an array of owned objects: all its elements, the last first
+    uint64_t N = 1;
+    for (Type *T = A; (A = llvm::dyn_cast<ArrayType>(T));
+         T = A->getElementType()) {
+      OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+      N *= static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
+    }
+    B.CreateCall(classRuntime("__pas_owned_free_array", B.getVoidTy(),
+                              {Ptr, B.getInt64Ty(), Ptr}),
+                 {Addr, B.getInt64(N), Pending});
+    return;
+  }
+  B.CreateCall(classRuntime("__pas_owned_free", B.getVoidTy(), {Ptr, Ptr}),
+               {Addr, Pending});
+}
+
+
 /// The cleanup function of class C: releases its own fields' COM
 /// interfaces, then frees the objects of its owned fields, the last
 /// declared first (the runtime calls it for each class of a freed object,
@@ -456,31 +488,8 @@ void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
     llvm::Type *Ptr = B.getPtrTy();
     llvm::Value *Pending =
         B.CreateCall(classRuntime("__pas_free_exc", Ptr, {}), {}, "owned.exc");
-    for (FieldDecl *Fd : llvm::reverse(Owned)) {
-      llvm::Value *Addr = fieldAddress(F->getArg(0), C, Fd);
-      if (llvm::isa<DynArrayType>(Fd->getType())) {
-        // a dynamic array of owned objects: its elements, the last first,
-        // then the array itself
-        B.CreateCall(classRuntime("__pas_owned_free_dyn", B.getVoidTy(),
-                                  {Ptr, Ptr}),
-                     {Addr, Pending});
-        continue;
-      }
-      if (auto *A = llvm::dyn_cast<ArrayType>(Fd->getType())) {
-        // an array of owned objects: all its elements, the last first
-        uint64_t N = 1;
-        for (Type *T = A; (A = llvm::dyn_cast<ArrayType>(T)); T = A->getElementType()) {
-          OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
-          N *= static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
-        }
-        B.CreateCall(classRuntime("__pas_owned_free_array", B.getVoidTy(),
-                                  {Ptr, B.getInt64Ty(), Ptr}),
-                     {Addr, B.getInt64(N), Pending});
-        continue;
-      }
-      B.CreateCall(classRuntime("__pas_owned_free", B.getVoidTy(), {Ptr, Ptr}),
-                   {Addr, Pending});
-    }
+    for (FieldDecl *Fd : llvm::reverse(Owned))
+      freeOwnedField(fieldAddress(F->getArg(0), C, Fd), Fd, Pending);
   }
   B.CreateRetVoid();
 }
@@ -495,7 +504,7 @@ llvm::Function *CodeGenModule::emitGlobalsFini(llvm::ArrayRef<Decl *> Decls,
     if (V && !V->isTypedConst() && !V->getAbsolute() && !V->isExternal() &&
         !V->isCarrier() && !V->hasBlockLifetime() && Globals.count(V) &&
         !ImportedDecls.count(V) &&
-        containsManagementOp(V->getType()))
+        (containsManagementOp(V->getType()) || containsOwned(V->getType())))
       Vars.push_back(V);
   };
   auto Visit = [&](llvm::ArrayRef<Decl *> Ds) {

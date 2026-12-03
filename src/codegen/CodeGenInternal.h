@@ -1478,6 +1478,7 @@ public:
   /// The cleanup function of class C: releases its own fields' COM
   /// interfaces (the runtime calls it for each class of a freed object).
   void emitCleanup(ClassType *C, llvm::Function *F);
+  void freeOwnedField(llvm::Value *Addr, FieldDecl *Fd, llvm::Value *Pending);
 
   /// The function that ends the lifetime of the variables of Decls and
   /// More (a program's or unit's, class variables too) holding records

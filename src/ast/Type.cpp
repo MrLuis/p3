@@ -212,6 +212,18 @@ bool p3::containsManagementOp(Type *T) {
   return T && findManagementOp(T, Seen);
 }
 
+bool p3::containsOwned(Type *T) {
+  if (!T)
+    return false;
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return containsOwned(A->getElementType());
+  if (auto *R = llvm::dyn_cast<RecordType>(T))
+    for (FieldDecl *F : R->getAllFields())
+      if (F->isOwned() || containsOwned(F->getType()))
+        return true;
+  return false;
+}
+
 bool p3::containsCopyOp(Type *T) {
   if (auto *A = llvm::dyn_cast<ArrayType>(T))
     return containsCopyOp(A->getElementType());
@@ -248,7 +260,7 @@ bool p3::isManaged(Type *T) {
     if (R->hasManagementOp())
       return true;
     for (FieldDecl *F : R->getAllFields())
-      if (F->getType() && isManaged(F->getType()))
+      if (F->isOwned() || (F->getType() && isManaged(F->getType())))
         return true;
   }
   return false;

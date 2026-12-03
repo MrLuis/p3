@@ -24,6 +24,12 @@ void Checker::resolveSignature(RoutineDecl *R){
                   "file parameter '" + P->getName().Spelling +
                       "' must be a 'var' parameter",
                   {P->getName().getRange()});
+    if (!P->isVarParam() && !P->isConstParam() && containsOwned(P->getType()))
+      Diags.error(P->getLocation(),
+                  "parameter '" + P->getName().Spelling +
+                      "' has owned fields and cannot be passed by value; "
+                      "make it a 'var' or 'const' parameter",
+                  {P->getName().getRange()});
   }
   if (!R->isFunction())
     return;
@@ -50,6 +56,11 @@ void Checker::resolveSignature(RoutineDecl *R){
       Diags.error(R->getResultTypeSpec()->getBeginLoc(),
                   "a function cannot return a record containing COM "
                   "interfaces",
+                  {R->getResultTypeSpec()->getRange()});
+      ResultTy = errorType();
+    } else if (!ResultTy->isError() && containsOwned(ResultTy)) {
+      Diags.error(R->getResultTypeSpec()->getBeginLoc(),
+                  "a function cannot return a record with owned fields",
                   {R->getResultTypeSpec()->getRange()});
       ResultTy = errorType();
     }

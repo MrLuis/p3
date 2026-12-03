@@ -691,6 +691,11 @@ bool isManaged(Type *T);
 /// Finalize`, `AddRef` or `Copy`).
 bool containsManagementOp(Type *T);
 
+/// True if T is a record with an owned field (`F: TFoo owned`), or holds one
+/// (as a field, or an element of a static array): a value that owns objects,
+/// which cannot be copied.
+bool containsOwned(Type *T);
+
 /// True if assigning a value of type T calls a Copy operator: T is a
 /// record with one, or has fields or array elements that do. (Not through
 /// a record with AddRef and no Copy, which is copied as a whole, or

@@ -1722,23 +1722,7 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
                     {MN.getRange()});
       else
         checkRaceDecl(F->getRace(), F->getType(), MN, "field");
-      if (F->isOwned() && !F->getType()->isError()) {
-        // a class, a static array (of arrays) of one, or a dynamic array of
-        // one: its elements
-        Type *Elem = F->getType();
-        while (auto *A = llvm::dyn_cast<ArrayType>(Elem))
-          Elem = A->getElementType();
-        if (auto *D = llvm::dyn_cast<DynArrayType>(Elem);
-            D && Elem == F->getType())
-          Elem = D->getElementType();
-        if (!Elem->isClass())
-          Diags.error(MN.Loc,
-                      "owned field '" + MN.Spelling +
-                          "' must be of a class type, or a static or dynamic "
-                          "array of one, not " +
-                          quoted(F->getType()),
-                      {MN.getRange()});
-      }
+      checkOwnedFieldType(F, /*InRecord=*/false);
       Fields.push_back(F);
       continue;
     }
@@ -2849,6 +2833,26 @@ Type *Checker::checkPropertyRead(PropertyDecl *P, Expr *E, const Identifier &Id)
               {Id.getRange()});
   noteDeclaredHere(P);
   return errorType();
+}
+
+
+/// `F: ... owned` in a class or a record: of a class, a static array (of
+/// arrays) of one, or a dynamic array of one: the elements are the objects.
+void Checker::checkOwnedFieldType(FieldDecl *F, bool InRecord){
+  if (!F->isOwned() || !F->getType() || F->getType()->isError())
+    return;
+  Type *Elem = F->getType();
+  while (auto *A = llvm::dyn_cast<ArrayType>(Elem))
+    Elem = A->getElementType();
+  if (auto *D = llvm::dyn_cast<DynArrayType>(Elem); D && Elem == F->getType())
+    Elem = D->getElementType();
+  if (!Elem->isClass())
+    Diags.error(F->getName().Loc,
+                "owned field '" + F->getName().Spelling +
+                    "' must be of a class type, or a static or dynamic "
+                    "array of one, not " +
+                    quoted(F->getType()),
+                {F->getName().getRange()});
 }
 
 

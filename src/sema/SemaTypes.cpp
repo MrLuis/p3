@@ -921,6 +921,13 @@ Type *Checker::buildType(TypeSpec *TS){
                   {DS->getElement()->getRange()});
       return errorType();
     }
+    if (containsOwned(Elem)) { // (its blocks are copied element by element)
+      Diags.error(DS->getElement()->getBeginLoc(),
+                  "the elements of a dynamic array cannot be records with "
+                  "owned fields",
+                  {DS->getElement()->getRange()});
+      return errorType();
+    }
     return Ctx.getDynArrayType(Elem);
   }
   case TypeSpec::TS_OpenArray: {
@@ -1387,6 +1394,8 @@ Type *Checker::buildType(TypeSpec *TS){
     llvm::StringMap<FieldDecl *> Seen;
     if (!resolveFieldList(RS->getFields(), All, Seen))
       return errorType();
+    for (FieldDecl *F : All)
+      checkOwnedFieldType(F, /*InRecord=*/true);
     auto *R = Ctx.create<RecordType>(RS->getFields(),
                                      Ctx.copyArray<FieldDecl *>(All),
                                      RS->isPacked());

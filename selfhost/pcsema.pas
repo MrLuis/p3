@@ -4140,6 +4140,30 @@ begin
   specRange := makeRange(ts^.b, ts^.e);
 end;
 
+{ `F: ... owned` in a class or a record: of a class, a static array (of
+  arrays) of one, or a dynamic array of one: the elements are the objects. }
+procedure checkOwnedFieldType(m: PDecl);
+var
+  elemTy: PType;
+begin
+  if not m^.isOwned or (m^.fieldType = nil) or isError(m^.fieldType) then
+    exit;
+  elemTy := m^.fieldType;
+  while elemTy^.kind = tyArray do
+    elemTy := elemTy^.elementType;
+  if (elemTy^.kind = tyDynArray) and (elemTy = m^.fieldType) then
+    elemTy := elemTy^.dynElement;
+  if elemTy^.kind <> tyClass then
+  begin
+    ms('owned field ''');
+    maN(m^.ident.spelling);
+    ma(''' must be of a class type, or a static or dynamic array of one, ' +
+       'not ');
+    maT(m^.fieldType);
+    errR(m^.ident.loc, identRange(m^.ident));
+  end;
+end;
+
 function buildType(ts: PTypeSpec): PType;
 var
   tupTypes, tupIds: TPtrList;
@@ -4177,6 +4201,13 @@ begin
         if containsSpan(elem) then
         begin
           ms('the elements of a dynamic array cannot contain a span');
+          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
+          exit;
+        end;
+        if containsOwned(elem) then { (its blocks are copied element by element) }
+        begin
+          ms('the elements of a dynamic array cannot be records with owned ' +
+             'fields');
           errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
           exit;
         end;
@@ -4648,6 +4679,8 @@ begin
         mapInit(seen);
         if not resolveFieldList(ts^.fields, all, seen) then
           exit;
+        for i := 0 to all.count - 1 do
+          checkOwnedFieldType(PDecl(listGet(all, i)));
         t := newRecordType(ts^.fields, all, ts^.recPacked);
         t^.recordPackRecords := ts^.recPackRecords;
         t^.isReadOnlyRecord := ts^.recReadOnly;
@@ -6445,25 +6478,7 @@ begin
           end
           else
             checkRaceDecl(m^.race, m^.fieldType, m^.ident, 'field');
-          if m^.isOwned and not isError(m^.fieldType) then
-          begin
-            { a class, a static array (of arrays) of one, or a dynamic array of
-              one: its elements }
-            elemTy := m^.fieldType;
-            while elemTy^.kind = tyArray do
-              elemTy := elemTy^.elementType;
-            if (elemTy^.kind = tyDynArray) and (elemTy = m^.fieldType) then
-              elemTy := elemTy^.dynElement;
-            if elemTy^.kind <> tyClass then
-            begin
-              ms('owned field ''');
-              maN(m^.ident.spelling);
-              ma(''' must be of a class type, or a static or dynamic array of ' +
-                 'one, not ');
-              maT(m^.fieldType);
-              errR(m^.ident.loc, identRange(m^.ident));
-            end;
-          end;
+          checkOwnedFieldType(m);
           listAdd(fields, m);
         end;
       dkRoutine:
@@ -8596,6 +8611,15 @@ begin
       ma(''' must be a ''var'' parameter');
       errR(p^.loc, identRange(p^.ident));
     end;
+    if (p^.varKind <> vkVarParam) and (p^.varKind <> vkConstParam) and
+       containsOwned(p^.varType) then
+    begin
+      ms('parameter ''');
+      maN(p^.ident.spelling);
+      ma(''' has owned fields and cannot be passed by value; make it a ' +
+         '''var'' or ''const'' parameter');
+      errR(p^.loc, identRange(p^.ident));
+    end;
   end;
   if not r^.isFunction then
     exit;
@@ -8626,6 +8650,12 @@ begin
             containsInterface(resultTy) then
     begin
       ms('a function cannot return a record containing COM interfaces');
+      errR(r^.resultSpec^.b, specRange(r^.resultSpec));
+      resultTy := errorType;
+    end
+    else if not isError(resultTy) and containsOwned(resultTy) then
+    begin
+      ms('a function cannot return a record with owned fields');
       errR(r^.resultSpec^.b, specRange(r^.resultSpec));
       resultTy := errorType;
     end;

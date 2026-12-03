@@ -4728,6 +4728,14 @@ begin
     if not local then
       diagOwnedEscape(ov, s^.value, (tv <> nil) and (tv^.varKind = vkResult));
   end;
+  { A record with owned fields owns its objects: it is not copied. }
+  if containsOwned(targetTy) and not isError(valueTy) then
+  begin
+    ms('');
+    maT(targetTy);
+    ma(' has owned fields, so its values cannot be copied; assign its fields');
+    errR(s^.value^.b, nodeRange(s^.value));
+  end;
   { An owned array is not copied, or assigned, as a whole. }
   ownedF := ownedArrayOf(target);
   if (ownedF <> nil) and not isError(targetTy) then

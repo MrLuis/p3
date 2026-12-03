@@ -995,6 +995,13 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
       diagOwnedEscape(OV, S->getValue(),
                       TV && TV->getVarKind() == VarDecl::Result);
   }
+  // A record with owned fields owns its objects: it is not copied.
+  if (containsOwned(TargetTy) && !ValueTy->isError())
+    Diags.error(S->getValue()->getBeginLoc(),
+                quoted(TargetTy) +
+                    " has owned fields, so its values cannot be copied; "
+                    "assign its fields",
+                {S->getValue()->getRange()});
   // An owned array is not copied, or assigned, as a whole.
   if (FieldDecl *AF = ownedArrayOf(Target); AF && !TargetTy->isError())
     Diags.error(Target->getBeginLoc(),
