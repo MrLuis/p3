@@ -17,6 +17,16 @@ VarDecl *Checker::ownedVarOf(Expr *E){
 }
 
 
+/// The element type of an array type, static or dynamic; null otherwise.
+static Type *elementTypeOf(Type *T){
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return A->getElementType();
+  if (auto *D = llvm::dyn_cast<DynArrayType>(T))
+    return D->getElementType();
+  return nullptr;
+}
+
+
 /// The owned field of a class that E names, F in a method or obj.F, and
 /// how many indexes follow it (a field `F: array[..] of TFoo owned` is
 /// indexed down to an element): null if E is not one.
@@ -48,27 +58,24 @@ FieldDecl *Checker::ownedFieldOf(Expr *E){
   if (!F)
     return nullptr;
   Type *T = F->getType();
-  for (unsigned I = 0; I < Depth && T; ++I) {
-    auto *A = llvm::dyn_cast<ArrayType>(T);
-    T = A ? A->getElementType() : nullptr;
-  }
+  for (unsigned I = 0; I < Depth && T; ++I)
+    T = elementTypeOf(T);
   return T && T->isClass() ? F : nullptr;
 }
 
 
-/// E, if it is an owned array field of a class, or some of its rows
-/// (F, obj.F, F[i] of a two-dimensional one): not an element.
+/// E, if it is an owned array field of a class (static or dynamic), or some
+/// of its rows (F, obj.F, F[i] of a two-dimensional one): not an element.
 FieldDecl *Checker::ownedArrayOf(Expr *E){
   unsigned Depth;
   FieldDecl *F = ownedFieldPath(E, Depth);
   if (!F)
     return nullptr;
   Type *T = F->getType();
-  for (unsigned I = 0; I < Depth && T; ++I) {
-    auto *A = llvm::dyn_cast<ArrayType>(T);
-    T = A ? A->getElementType() : nullptr;
-  }
-  return T && llvm::isa<ArrayType>(T) ? F : nullptr;
+  for (unsigned I = 0; I < Depth && T; ++I)
+    T = elementTypeOf(T);
+  return T && (llvm::isa<ArrayType>(T) || llvm::isa<DynArrayType>(T)) ? F
+                                                                      : nullptr;
 }
 
 

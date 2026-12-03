@@ -165,8 +165,16 @@ end;
   two-dimensional one too. Elements are assigned and moved one at a time
   (`Items[2] := TFoo.Create`, `move Items[2]`); the array is not assigned or
   copied as a whole, and `Free` on an element is an error.
-- Only fields of classes: not of records, not class vars, and not yet
-  dynamic arrays.
+- A dynamic array field owns its elements too: `Items: array of TFoo
+  owned`. `SetLength(Items, n)` frees the elements that go (the last
+  first), when the object is freed all of them are freed and then the array
+  is let go; elements are assigned and moved one at a time as above. The
+  array is not assigned or copied as a whole (`SetLength(Items, 0)` empties
+  it), and only one dimension can be owned. Code that took the array as an
+  argument (an open array, a `const` parameter) only borrows it: its
+  elements are freed with the owner, and become nil, even if the borrower
+  still has the array.
+- Only fields of classes: not of records or class vars.
 
 ### Template strings
 

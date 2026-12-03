@@ -449,6 +449,13 @@ PasOwnedExc *__pas_free_exc(void);
 /* The elements of an array field (`F: array[..] of TFoo owned`), the last
  * first: __pas_owned_free on each. */
 void __pas_owned_free_array(void **slots, int64_t n, PasOwnedExc *exc);
+/* A dynamic array field `F: array of TFoo owned`: SetLength(F, n) calls
+ * __pas_owned_trim(&F, n) first, which frees the elements from the last
+ * down to n (and raises the first exception of a destructor, afterwards);
+ * the class's cleanup calls __pas_owned_free_dyn(&F, exc): all the elements,
+ * then the array. */
+void __pas_owned_trim(void **a, int64_t newlen);
+void __pas_owned_free_dyn(void **a, PasOwnedExc *exc);
 
 /*===- Operating system (sys.c) ---------------------------------------------===*/
 const char *__pas_sys_strerror(void);

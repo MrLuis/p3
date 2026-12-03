@@ -567,7 +567,8 @@ begin
      (name <> '__pas_dyn_clear') and (name <> '__pas_dyn_assign') and
      (name <> '__pas_dyn_take') and (name <> '__pas_dyn_setlength') and
      (name <> '__pas_format_pstr') and
-     (name <> '__pas_owned_set') and (name <> '__pas_owned_done') then
+     (name <> '__pas_owned_set') and (name <> '__pas_owned_done') and
+     (name <> '__pas_owned_trim') then
     irSetNoRaise(ignored);
 end;
 
@@ -5006,11 +5007,33 @@ begin
   t := d^.fieldType;
   for i := 1 to depth do
   begin
-    if (t = nil) or (t^.kind <> tyArray) then
+    if t = nil then
       exit;
-    t := t^.elementType;
+    if t^.kind = tyArray then
+      t := t^.elementType
+    else if t^.kind = tyDynArray then
+      t := t^.dynElement
+    else
+      exit;
   end;
   isOwnedTarget := (t <> nil) and (t^.kind = tyClass);
+end;
+
+{ Is e an owned dynamic array field of a class (F in a method, or obj.F)? }
+function isOwnedDynField(e: PNode): boolean;
+var
+  d: PDecl;
+begin
+  isOwnedDynField := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  d := nil;
+  if e^.kind = nkField then
+    d := e^.fieldDecl
+  else if e^.kind = nkNameRef then
+    d := e^.refDecl;
+  isOwnedDynField := (d <> nil) and (d^.kind = dkField) and d^.isOwned and
+                     (d^.fieldType^.kind = tyDynArray);
 end;
 
 { A variadic argument of an external routine, with C's promotions:

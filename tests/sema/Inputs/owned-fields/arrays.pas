@@ -5,6 +5,9 @@ type
   TP = class
     D: array of TC owned;
     S: array[1..2] of Integer owned;
+    DD: array of array of TC owned;
+    DI: array of Integer owned;
+    SD: array[1..2] of array of TC owned;
     A: TArr owned;
     G: array[1..2, 1..2] of TC owned;
     procedure M(var C: TC);
@@ -27,6 +30,11 @@ var
   Pt: Pointer;
   Copy: TArr;
 begin
+  D[0].Free;
+  SetLength(D, 3);
+  D := nil;
+  N(D);
+  Pt := @D;
   A[1].Free;
   M(A[2]);
   Pt := @A[1];

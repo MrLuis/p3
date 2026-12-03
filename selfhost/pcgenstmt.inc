@@ -1729,6 +1729,9 @@ begin
           for i := 1 to s^.args.count - 1 do
             listAdd(dims, irBox(toI64(visitExpr(PNode(listGet(s^.args, i))),
                                       PNode(listGet(s^.args, i))^.typ)));
+          if isOwnedDynField(arg) and (dims.count = 1) then { frees the elements that go }
+            ignored := call2(classRuntime('__pas_owned_trim', 'void', 'ptr,i64'),
+                             a0, PTVBox(listGet(dims, 0))^, '');
           emitDynSetLength(a0, arg^.typ, dims, 0);
           listFree(dims);
           dynV := plainAssignTarget(arg);
@@ -8188,7 +8191,7 @@ begin
   for k := 0 to c^.classMembers.count - 1 do
   begin
     d := PDecl(listGet(c^.classMembers, k));
-    if (d^.kind = dkField) and isManaged(d^.fieldType) then
+    if (d^.kind = dkField) and isManaged(d^.fieldType) and not d^.isOwned then
       finalizeValue(fieldAddress(irArg(f, 0), c, d), d^.fieldType);
   end;
   anyOwned := false;
@@ -8205,7 +8208,12 @@ begin
     begin
       d := PDecl(listGet(c^.classMembers, k));
       if (d^.kind = dkField) and d^.isOwned then
-        if d^.fieldType^.kind = tyArray then
+        if d^.fieldType^.kind = tyDynArray then
+          { a dynamic array of owned objects: its elements, the last first,
+            then the array itself }
+          ignored := call2(classRuntime('__pas_owned_free_dyn', 'void', 'ptr,ptr'),
+                           fieldAddress(irArg(f, 0), c, d), pending, '')
+        else if d^.fieldType^.kind = tyArray then
         begin
           { an array of owned objects: all its elements, the last first }
           total := 1;

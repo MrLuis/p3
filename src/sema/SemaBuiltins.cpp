@@ -442,8 +442,14 @@ void Checker::checkDynSetLength(ProcCallStmt *S){
   if (!isVariableReference(Args[0]))
     Diags.error(Args[0]->getBeginLoc(), "expected a dynamic array variable",
                 {Args[0]->getRange()});
-  else
+  else {
+    // (the length of an owned array field is set here: its elements that go
+    // are freed)
+    Expr *SavedOwnedTarget = OwnedTarget;
+    OwnedTarget = Args[0];
     checkModifiable(Args[0]);
+    OwnedTarget = SavedOwnedTarget;
+  }
   if (Args.size() < 2) {
     Diags.error(S->getCallee().Loc,
                 "'" + S->getCallee().Spelling + "' expects a length",

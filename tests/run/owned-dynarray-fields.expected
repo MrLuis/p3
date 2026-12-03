@@ -1,0 +1,54 @@
+-- grow, then free
+create a
+create b
+create c
+create tail
+count 3
+destroy tail
+destroy c
+destroy b
+destroy a
+-- shrink
+create a
+create b
+create c
+create d
+destroy d
+destroy c
+count 2
+destroy b
+destroy a
+count 0
+-- assign over an element, move out
+create a
+create b
+create a2
+destroy a
+destroy b
+nil: TRUE
+create b2
+took b2, slot nil: TRUE
+destroy a2
+alive: b2
+destroy b2
+-- shrink to one
+create a
+create b
+destroy b
+left: a
+destroy a
+-- a child destructor raises
+create x
+create y
+create z
+destroy z
+destroy y
+destroy x
+caught: boom in y
+-- a child destructor raises in SetLength
+create p
+create q
+destroy q
+destroy p
+caught: boom in q, count 2
+done

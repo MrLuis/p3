@@ -259,7 +259,8 @@ bool CodeGenModule::runtimeMayRaise(llvm::StringRef Name){
          Name == "__pas_dyn_clear" || Name == "__pas_dyn_assign" ||
          Name == "__pas_dyn_take" || Name == "__pas_dyn_setlength" ||
          Name == "__pas_format_pstr" ||
-         Name == "__pas_owned_set" || Name == "__pas_owned_done";
+         Name == "__pas_owned_set" || Name == "__pas_owned_done" ||
+         Name == "__pas_owned_trim";
 }
 
 
@@ -444,7 +445,8 @@ void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
   B.SetCurrentDebugLocation(llvm::DebugLoc());
   B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", F));
   for (Decl *D : C->getMembers())
-    if (auto *Fd = llvm::dyn_cast<FieldDecl>(D); Fd && isManaged(Fd->getType()))
+    if (auto *Fd = llvm::dyn_cast<FieldDecl>(D);
+        Fd && isManaged(Fd->getType()) && !Fd->isOwned())
       finalizeValue(fieldAddress(F->getArg(0), C, Fd), Fd->getType());
   llvm::SmallVector<FieldDecl *, 4> Owned;
   for (Decl *D : C->getMembers())
@@ -456,6 +458,14 @@ void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
         B.CreateCall(classRuntime("__pas_free_exc", Ptr, {}), {}, "owned.exc");
     for (FieldDecl *Fd : llvm::reverse(Owned)) {
       llvm::Value *Addr = fieldAddress(F->getArg(0), C, Fd);
+      if (llvm::isa<DynArrayType>(Fd->getType())) {
+        // a dynamic array of owned objects: its elements, the last first,
+        // then the array itself
+        B.CreateCall(classRuntime("__pas_owned_free_dyn", B.getVoidTy(),
+                                  {Ptr, Ptr}),
+                     {Addr, Pending});
+        continue;
+      }
       if (auto *A = llvm::dyn_cast<ArrayType>(Fd->getType())) {
         // an array of owned objects: all its elements, the last first
         uint64_t N = 1;

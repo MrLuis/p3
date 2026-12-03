@@ -742,6 +742,31 @@ void __pas_dyn_clear(void **a) {
   dyn_release_hdr(DYN_HEADER(old), 0);
 }
 
+/* The elements of an owned dynamic array (`F: array of TFoo owned`), from
+ * the last down to newlen, freed and made nil; a destructor's exception is
+ * kept in exc as __pas_owned_free does. */
+static void owned_trim(void **a, int64_t newlen, PasOwnedExc *exc) {
+  void **elems = (void **)*a;
+  if (!elems || newlen < 0)
+    return;
+  for (int64_t i = __pas_dyn_length(elems) - 1; i >= newlen; --i)
+    __pas_owned_free(&elems[i], exc);
+}
+
+/* SetLength(F, newlen) of an owned array: frees the elements that go. */
+void __pas_owned_trim(void **a, int64_t newlen) {
+  PasOwnedExc exc = {NULL, NULL, NULL};
+  owned_trim(a, newlen, &exc);
+  __pas_owned_done(&exc, 0);
+}
+
+/* The cleanup of an owned array field: frees its elements, then lets go of
+ * the array (others may share it: they see nil elements). */
+void __pas_owned_free_dyn(void **a, PasOwnedExc *exc) {
+  owned_trim(a, 0, exc);
+  __pas_dyn_clear(a);
+}
+
 void __pas_dyn_clear_pod(void **a) {
   void *old = *a;
   if (!old)

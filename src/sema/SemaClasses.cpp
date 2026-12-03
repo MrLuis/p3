@@ -1723,22 +1723,21 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
       else
         checkRaceDecl(F->getRace(), F->getType(), MN, "field");
       if (F->isOwned() && !F->getType()->isError()) {
-        // a class, or a static array (of arrays) of one: its elements
+        // a class, a static array (of arrays) of one, or a dynamic array of
+        // one: its elements
         Type *Elem = F->getType();
         while (auto *A = llvm::dyn_cast<ArrayType>(Elem))
           Elem = A->getElementType();
-        if (llvm::isa<DynArrayType>(Elem) || !Elem->isClass()) {
+        if (auto *D = llvm::dyn_cast<DynArrayType>(Elem);
+            D && Elem == F->getType())
+          Elem = D->getElementType();
+        if (!Elem->isClass())
           Diags.error(MN.Loc,
-                      llvm::isa<DynArrayType>(F->getType())
-                          ? "owned field '" + MN.Spelling +
-                                "' cannot be a dynamic array; only a class "
-                                "or a static array of a class can be owned"
-                          : "owned field '" + MN.Spelling +
-                                "' must be of a class type or a static "
-                                "array of one, not " +
-                                quoted(F->getType()),
+                      "owned field '" + MN.Spelling +
+                          "' must be of a class type, or a static or dynamic "
+                          "array of one, not " +
+                          quoted(F->getType()),
                       {MN.getRange()});
-        }
       }
       Fields.push_back(F);
       continue;

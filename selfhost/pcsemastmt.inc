@@ -540,7 +540,7 @@ end;
   level of arrays of arrays that is set. }
 procedure checkDynSetLength(s: PNode);
 var
-  a0, ai: PNode;
+  a0, ai, savedOwnedTarget: PNode;
   t, n: PType;
   i: longint;
 begin
@@ -552,7 +552,14 @@ begin
     errR(a0^.b, nodeRange(a0));
   end
   else
+  begin
+    { (the length of an owned array field is set here: its elements that go
+      are freed) }
+    savedOwnedTarget := ownedTarget;
+    ownedTarget := a0;
     checkModifiable(a0);
+    ownedTarget := savedOwnedTarget;
+  end;
   if s^.args.count < 2 then
   begin
     ms('');
@@ -4728,6 +4735,8 @@ begin
     ms('owned array field ''');
     maN(ownedF^.ident.spelling);
     ma(''' cannot be assigned as a whole; assign its elements');
+    if ownedF^.fieldType^.kind = tyDynArray then
+      ma(' (its length is set with SetLength)');
     errR(target^.b, nodeRange(target));
   end;
   ownedF := ownedArrayOf(s^.value);

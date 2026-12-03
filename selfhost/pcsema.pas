@@ -2342,7 +2342,8 @@ begin
     ownedFieldPath := d;
 end;
 
-{ The type of the owned field d indexed depth times, or nil. }
+{ The type of the owned field d indexed depth times (a static or dynamic
+  array's element), or nil. }
 function ownedFieldElem(d: PDecl; depth: longint): PType;
 var
   t: PType;
@@ -2351,9 +2352,14 @@ begin
   t := d^.fieldType;
   for i := 1 to depth do
   begin
-    if (t = nil) or (t^.kind <> tyArray) then
+    if t = nil then
       exit(nil);
-    t := t^.elementType;
+    if t^.kind = tyArray then
+      t := t^.elementType
+    else if t^.kind = tyDynArray then
+      t := t^.dynElement
+    else
+      exit(nil);
   end;
   ownedFieldElem := t;
 end;
@@ -2375,8 +2381,8 @@ begin
     ownedFieldOf := d;
 end;
 
-{ e, if it is an owned array field of a class, or some of its rows (F,
-  obj.F, F[i] of a two-dimensional one): not an element. }
+{ e, if it is an owned array field of a class (static or dynamic), or some of
+  its rows (F, obj.F, F[i] of a two-dimensional one): not an element. }
 function ownedArrayOf(e: PNode): PDecl;
 var
   d: PDecl;
@@ -2388,7 +2394,7 @@ begin
   if d = nil then
     exit;
   t := ownedFieldElem(d, depth);
-  if (t <> nil) and (t^.kind = tyArray) then
+  if (t <> nil) and ((t^.kind = tyArray) or (t^.kind = tyDynArray)) then
     ownedArrayOf := d;
 end;
 
@@ -6441,22 +6447,20 @@ begin
             checkRaceDecl(m^.race, m^.fieldType, m^.ident, 'field');
           if m^.isOwned and not isError(m^.fieldType) then
           begin
-            { a class, or a static array (of arrays) of one: its elements }
+            { a class, a static array (of arrays) of one, or a dynamic array of
+              one: its elements }
             elemTy := m^.fieldType;
             while elemTy^.kind = tyArray do
               elemTy := elemTy^.elementType;
-            if (elemTy^.kind = tyDynArray) or (elemTy^.kind <> tyClass) then
+            if (elemTy^.kind = tyDynArray) and (elemTy = m^.fieldType) then
+              elemTy := elemTy^.dynElement;
+            if elemTy^.kind <> tyClass then
             begin
               ms('owned field ''');
               maN(m^.ident.spelling);
-              if m^.fieldType^.kind = tyDynArray then
-                ma(''' cannot be a dynamic array; only a class or a static ' +
-                   'array of a class can be owned')
-              else
-              begin
-                ma(''' must be of a class type or a static array of one, not ');
-                maT(m^.fieldType);
-              end;
+              ma(''' must be of a class type, or a static or dynamic array of ' +
+                 'one, not ');
+              maT(m^.fieldType);
               errR(m^.ident.loc, identRange(m^.ident));
             end;
           end;

@@ -999,7 +999,10 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
   if (FieldDecl *AF = ownedArrayOf(Target); AF && !TargetTy->isError())
     Diags.error(Target->getBeginLoc(),
                 "owned array field '" + AF->getName().Spelling +
-                    "' cannot be assigned as a whole; assign its elements",
+                    "' cannot be assigned as a whole; assign its elements" +
+                    (llvm::isa<DynArrayType>(AF->getType())
+                         ? " (its length is set with SetLength)"
+                         : ""),
                 {Target->getRange()});
   if (FieldDecl *AF = ownedArrayOf(S->getValue()); AF && !ValueTy->isError())
     Diags.error(S->getValue()->getBeginLoc(),

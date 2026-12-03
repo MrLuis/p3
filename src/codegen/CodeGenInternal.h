@@ -1827,6 +1827,7 @@ public:
 
   /// Is E an owned variable (`x: TFoo owned`)?
   static bool isOwnedVar(Expr *E);
+  static bool isOwnedDynField(Expr *E);
 
   static PropertyDecl *assignedProperty(Expr *Target);
 

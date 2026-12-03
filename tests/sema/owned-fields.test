@@ -5,13 +5,13 @@
 ; plain reference, is fine, and `move F` or `move obj.F` needs an owned one.
 ; The same for the elements of an owned static array field (`F: array[..] of
 ; TFoo owned`), which is neither assigned nor copied as a whole, and cannot
-; be dynamic or of another element type.
+; be of another element type (a dynamic array of a class is fine).
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/parse.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=PARSE
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/errors.pas -o %t.o 2>&1 | FileCheck %s
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/arrays.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=ARRAYS
 ; PARSE: parse.pas:5:11: error: 'owned' fields are only allowed in classes, not in records
 ; PARSE: parse.pas:8:22: error: 'owned' is not allowed on a class var
-; CHECK: errors.pas:5:5: error: owned field 'N' must be of a class type or a static array of one, not 'integer'
+; CHECK: errors.pas:5:5: error: owned field 'N' must be of a class type, or a static or dynamic array of one, not 'integer'
 ; CHECK: errors.pas:22:5: error: 'Free' cannot be called on owned field 'O', which is freed with its object; assign nil to free its object now
 ; CHECK: errors.pas:23:10: error: 'Destroy' cannot be called on owned field 'O', which is freed with its object; assign nil to free its object now
 ; CHECK: errors.pas:24:5: error: owned field 'O' cannot be passed as a variable parameter
@@ -22,19 +22,21 @@
 ; CHECK-NOT: errors.pas:29
 ; CHECK-NOT: errors.pas:30
 ; CHECK: errors.pas:31:13: error: 'move' needs an owned or isolated variable, and 'Q' is not one
-; ARRAYS: arrays.pas:6:5: error: owned field 'D' cannot be a dynamic array; only a class or a static array of a class can be owned
-; ARRAYS: arrays.pas:7:5: error: owned field 'S' must be of a class type or a static array of one, not 'array [1..2] of integer'
-; ARRAYS: arrays.pas:30:8: error: 'Free' cannot be called on owned field 'A', which is freed with its object; assign nil to free its object now
-; ARRAYS: arrays.pas:31:5: error: owned field 'A' cannot be passed as a variable parameter
-; ARRAYS: arrays.pas:32:10: error: cannot take the address of owned field 'A'
-; ARRAYS: arrays.pas:33:10: error: cannot take the address of owned field 'A'
-; ARRAYS: arrays.pas:34:8: error: the object of owned field 'A' can only be stored in an owner with 'move A'
-; ARRAYS: arrays.pas:35:11: error: the object of owned field 'A' can only be stored in an owner with 'move A'
-; ARRAYS-NOT: arrays.pas:36
-; ARRAYS-NOT: arrays.pas:37
-; ARRAYS-NOT: arrays.pas:38
-; ARRAYS-NOT: arrays.pas:39
-; ARRAYS: arrays.pas:40:11: error: owned array field 'A' cannot be copied as a whole; its elements can be stored in an owner with 'move'
-; ARRAYS: arrays.pas:41:3: error: owned array field 'A' cannot be assigned as a whole; assign its elements
-; ARRAYS: arrays.pas:42:3: error: owned array field 'G' cannot be assigned as a whole; assign its elements
-; ARRAYS: arrays.pas:42:11: error: owned array field 'G' cannot be copied as a whole; its elements can be stored in an owner with 'move'
+; ARRAYS: arrays.pas:7:5: error: owned field 'S' must be of a class type, or a static or dynamic array of one, not 'array [1..2] of integer'
+; ARRAYS: arrays.pas:8:5: error: owned field 'DD' must be of a class type, or a static or dynamic array of one, not 'array of array of TC'
+; ARRAYS: arrays.pas:9:5: error: owned field 'DI' must be of a class type, or a static or dynamic array of one, not 'array of integer'
+; ARRAYS: arrays.pas:10:5: error: owned field 'SD' must be of a class type, or a static or dynamic array of one, not 'array [1..2] of array of TC'
+; ARRAYS: arrays.pas:33:8: error: 'Free' cannot be called on owned field 'D', which is freed with its object; assign nil to free its object now
+; ARRAYS: arrays.pas:35:3: error: owned array field 'D' cannot be assigned as a whole; assign its elements (its length is set with SetLength)
+; ARRAYS: arrays.pas:36:5: error: owned field 'D' cannot be passed as a variable parameter
+; ARRAYS: arrays.pas:37:10: error: cannot take the address of owned field 'D'
+; ARRAYS: arrays.pas:38:8: error: 'Free' cannot be called on owned field 'A', which is freed with its object; assign nil to free its object now
+; ARRAYS: arrays.pas:39:5: error: owned field 'A' cannot be passed as a variable parameter
+; ARRAYS: arrays.pas:40:10: error: cannot take the address of owned field 'A'
+; ARRAYS: arrays.pas:41:10: error: cannot take the address of owned field 'A'
+; ARRAYS: arrays.pas:42:8: error: the object of owned field 'A' can only be stored in an owner with 'move A'
+; ARRAYS: arrays.pas:43:11: error: the object of owned field 'A' can only be stored in an owner with 'move A'
+; ARRAYS: arrays.pas:48:11: error: owned array field 'A' cannot be copied as a whole; its elements can be stored in an owner with 'move'
+; ARRAYS: arrays.pas:49:3: error: owned array field 'A' cannot be assigned as a whole; assign its elements
+; ARRAYS: arrays.pas:50:3: error: owned array field 'G' cannot be assigned as a whole; assign its elements
+; ARRAYS: arrays.pas:50:11: error: owned array field 'G' cannot be copied as a whole; its elements can be stored in an owner with 'move'

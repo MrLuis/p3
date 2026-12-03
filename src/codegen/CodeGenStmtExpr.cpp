@@ -1773,10 +1773,27 @@ bool CodeGenModule::isOwnedVar(Expr *E){
     return false;
   Type *T = F->getType();
   for (unsigned I = 0; I < Depth && T; ++I) {
-    auto *A = llvm::dyn_cast<ArrayType>(T);
-    T = A ? A->getElementType() : nullptr;
+    if (auto *A = llvm::dyn_cast<ArrayType>(T))
+      T = A->getElementType();
+    else if (auto *D = llvm::dyn_cast<DynArrayType>(T))
+      T = D->getElementType();
+    else
+      T = nullptr;
   }
   return T && T->isClass();
+}
+
+
+/// Is E an owned dynamic array field of a class (F in a method, or obj.F)?
+bool CodeGenModule::isOwnedDynField(Expr *E){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  FieldDecl *F = nullptr;
+  if (auto *FE = llvm::dyn_cast<FieldExpr>(E))
+    F = llvm::dyn_cast_or_null<FieldDecl>(FE->getMember());
+  else if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+    F = llvm::dyn_cast_or_null<FieldDecl>(N->getDecl());
+  return F && F->isOwned() && llvm::isa<DynArrayType>(F->getType());
 }
 
 
@@ -2079,6 +2096,10 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
       llvm::SmallVector<llvm::Value *, 2> Ns;
       for (Expr *N : A.drop_front())
         Ns.push_back(toI64(visitExpr(N), N->getType()));
+      if (isOwnedDynField(A[0]) && Ns.size() == 1) // frees the elements that go
+        B.CreateCall(classRuntime("__pas_owned_trim", B.getVoidTy(),
+                                  {B.getPtrTy(), B.getInt64Ty()}),
+                     {Addr, Ns[0]});
       emitDynSetLength(Addr, DA, Ns);
       if (VarDecl *DynV = PinAnalysis::plainAssignTarget(A[0]);
           DynV && TrackableDynVars.count(DynV)) {
