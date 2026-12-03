@@ -38,6 +38,10 @@
 ; The unit library, compiled with the program.
 ; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-strutils.pas -o %t.rtlstr
 ; RUN: %t.rtlstr > %t.rtlstr.out && diff %S/../run/rtl-strutils.expected %t.rtlstr.out
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-guid.pas -o %t.rtlguid
+; RUN: %t.rtlguid > %t.rtlguid.out && diff %S/../run/rtl-guid.expected %t.rtlguid.out
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-uuid.pas -o %t.rtluuid
+; RUN: %t.rtluuid > %t.rtluuid.out && diff %S/../run/rtl-uuid.expected %t.rtluuid.out
 ; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-math.pas -o %t.rtlmath
 ; RUN: %t.rtlmath > %t.rtlmath.out && diff %S/../run/rtl-math.expected %t.rtlmath.out
 ; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl/rtl-classes.pas -o %t.rtlclasses

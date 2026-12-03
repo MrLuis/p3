@@ -124,6 +124,18 @@ function Time: TDateTime;
 function GetTickCount64: int64;
 procedure Sleep(ms: longint);
 
+(* GUIDs (TGUID is predeclared): the text form is
+   '{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}', upper case when written, either
+   case when read. CreateGUID makes a random (version 4) one and returns 0,
+   or nonzero if the system has no random bytes. StringToGUID raises
+   EConvertError (in --mode=tp, a runtime error) for text that is not a
+   GUID. *)
+function CreateGUID(var g: TGUID): longint;
+function GUIDToString(const g: TGUID): string;
+function StringToGUID(const s: string): TGUID;
+function TryStringToGUID(const s: string; var g: TGUID): boolean;
+function IsEqualGUID(const a, b: TGUID): boolean;
+
 implementation
 
 type
@@ -149,6 +161,7 @@ function sys_parse_double(s: pchar; var value: double): longint; cdecl; external
 procedure sys_localtime(var fields: TTimeFields); cdecl; external name '__pas_sys_localtime';
 function sys_tick_ms: int64; cdecl; external name '__pas_sys_tick_ms';
 procedure sys_sleep(ms: longint); cdecl; external name '__pas_sys_sleep';
+function sys_random_bytes(var buf; n: longint): longint; cdecl; external name '__pas_sys_random_bytes';
 
 procedure convertError(const msg: string);
 {$IFDEF P3_OBJFPC}
@@ -1613,6 +1626,145 @@ begin
   unsafe
   sys_sleep(ms);
 end;
+end;
+
+{ GUIDs }
+
+function CreateGUID(var g: TGUID): longint;
+var
+  ok: longint;
+begin
+  unsafe
+  ok := sys_random_bytes(g, SizeOf(TGUID));
+  end;
+  if ok = 0 then
+    CreateGUID := 1
+  else
+  begin
+    g.D3 := (g.D3 and $0FFF) or $4000; { version 4 }
+    g.D4[0] := (g.D4[0] and $3F) or $80; { variant 10 }
+    CreateGUID := 0;
+  end;
+end;
+
+function GUIDToString(const g: TGUID): string;
+const
+  digits: string = '0123456789ABCDEF';
+var
+  s: string;
+  i, k: longint;
+  v: longword;
+  procedure put(value: longword; count: longint);
+  var
+    j: longint;
+  begin
+    for j := count - 1 downto 0 do
+    begin
+      i := i + 1;
+      s[i] := digits[((value shr (4 * j)) and 15) + 1];
+    end;
+  end;
+begin
+  SetLength(s, 38);
+  i := 0;
+  i := i + 1;
+  s[i] := '{';
+  put(g.D1, 8);
+  i := i + 1;
+  s[i] := '-';
+  put(g.D2, 4);
+  i := i + 1;
+  s[i] := '-';
+  put(g.D3, 4);
+  i := i + 1;
+  s[i] := '-';
+  put(g.D4[0], 2);
+  put(g.D4[1], 2);
+  i := i + 1;
+  s[i] := '-';
+  for k := 2 to 7 do
+  begin
+    v := g.D4[k];
+    put(v, 2);
+  end;
+  i := i + 1;
+  s[i] := '}';
+  GUIDToString := s;
+end;
+
+function hexValue(c: char): longint;
+begin
+  if (c >= '0') and (c <= '9') then
+    hexValue := ord(c) - ord('0')
+  else if (c >= 'A') and (c <= 'F') then
+    hexValue := ord(c) - ord('A') + 10
+  else if (c >= 'a') and (c <= 'f') then
+    hexValue := ord(c) - ord('a') + 10
+  else
+    hexValue := -1;
+end;
+
+function TryStringToGUID(const s: string; var g: TGUID): boolean;
+var
+  r: TGUID;
+  k: longint;
+  bad: boolean;
+  { the hex digits at position p of s, count of them }
+  function number(p, count: longint): longword;
+  var
+    j, x: longint;
+    n: longword;
+  begin
+    n := 0;
+    for j := p to p + count - 1 do
+    begin
+      x := hexValue(s[j]);
+      if x < 0 then
+        bad := true
+      else
+        n := (n shl 4) or longword(x);
+    end;
+    number := n;
+  end;
+begin
+  TryStringToGUID := false;
+  if (Length(s) <> 38) or (s[1] <> '{') or (s[38] <> '}') or (s[10] <> '-') or
+     (s[15] <> '-') or (s[20] <> '-') or (s[25] <> '-') then
+    exit;
+  bad := false;
+  r.D1 := number(2, 8);
+  r.D2 := number(11, 4);
+  r.D3 := number(16, 4);
+  r.D4[0] := number(21, 2);
+  r.D4[1] := number(23, 2);
+  for k := 2 to 7 do
+    r.D4[k] := number(26 + 2 * (k - 2), 2);
+  if bad then
+    exit;
+  g := r;
+  TryStringToGUID := true;
+end;
+
+function StringToGUID(const s: string): TGUID;
+var
+  g: TGUID;
+begin
+  if not TryStringToGUID(s, g) then
+    convertError('"' + s + '" is not a valid GUID value');
+  StringToGUID := g;
+end;
+
+function IsEqualGUID(const a, b: TGUID): boolean;
+var
+  i: longint;
+begin
+  IsEqualGUID := false;
+  if (a.D1 <> b.D1) or (a.D2 <> b.D2) or (a.D3 <> b.D3) then
+    exit;
+  for i := 0 to 7 do
+    if a.D4[i] <> b.D4[i] then
+      exit;
+  IsEqualGUID := true;
 end;
 
 end.

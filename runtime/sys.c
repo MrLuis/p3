@@ -8,6 +8,7 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE 1
+#define _DEFAULT_SOURCE 1 /* getentropy */
 #endif
 
 #include "pascalrt.h"
@@ -25,6 +26,7 @@
 #include <sys/stat.h>
 #include <windows.h>
 #else
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -256,6 +258,47 @@ int64_t __pas_sys_tick_ms(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 #endif
+}
+
+/* Milliseconds since 1970-01-01 00:00:00 UTC (UUID version 7). */
+int64_t __pas_sys_unix_ms(void) {
+#ifdef _WIN32
+  FILETIME ft;
+  unsigned long long t;
+  GetSystemTimeAsFileTime(&ft); /* 100 ns since 1601 */
+  t = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+  return (int64_t)((t - 116444736000000000ULL) / 10000ULL);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+/* n bytes of the operating system's random generator (for GUIDs and
+ * UUIDs: SysUtils.CreateGUID, the uuid unit): 1 on success, 0 on failure.
+ * No state is kept here (the runtime has no static variables). */
+#ifdef _WIN32
+/* RtlGenRandom, in advapi32 (which the Windows link has): no new library */
+extern BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
+#endif
+
+int32_t __pas_sys_random_bytes(void *buf, int32_t n) {
+  unsigned char *p = (unsigned char *)buf;
+  while (n > 0) {
+#ifdef _WIN32
+    ULONG k = (ULONG)n;
+    if (!SystemFunction036(p, k))
+      return 0;
+#else
+    int32_t k = n > 256 ? 256 : n; /* getentropy takes at most 256 */
+    if (getentropy(p, (size_t)k) != 0)
+      return 0;
+#endif
+    p += k;
+    n -= (int32_t)k;
+  }
+  return 1;
 }
 
 /* SysUtils.Sleep: in a task it waits (cancellable) without holding its

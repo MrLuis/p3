@@ -824,6 +824,35 @@ end.
   [`bench/json`](bench/json/README.md), and an example is in
   [`examples/json`](examples/json/README.md).
 
+## GUIDs and UUIDs
+
+`TGUID` is predeclared (as in Free Pascal) and `sysutils` has Free Pascal's
+routines for it: `CreateGUID` (random, version 4; 0 on success), `GUIDToString`
+(`{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`, upper case), `StringToGUID`
+(`EConvertError` on text that is not a GUID), `TryStringToGUID` and
+`IsEqualGUID`. Random bytes come from the operating system (`getentropy`;
+`RtlGenRandom` on Windows).
+
+Unit `uuid` has RFC 9562 UUIDs in a `TGUID`:
+
+```pascal
+uses uuid;
+var
+  U: TGUID;
+begin
+  U := UuidV7;                    { time-ordered: later ids sort after }
+  writeln(UuidToStr(U));          { 018f3c1e-5a7b-7d2c-9e41-0b6f3a2c8d15 }
+  writeln(UuidVersion(U), ' ', UuidTimeMs(U));   { 7 and the Unix time in ms }
+  if TryStrToUuid('{017F22E2-79B0-7CC3-98C4-DC0C0C07398F}', U) then ...
+end.
+```
+
+`UuidV4` (random), `NilUuid`, `MaxUuid`, `UuidVariant`, `StrToUuid`,
+`UuidCompare` (byte order) and `UuidIsNil` complete it. Two version 7 ids made
+in the same millisecond are in no particular order. Version 3 and 5 (hashes of
+a name) wait for a hash unit. `A = B` on two TGUIDs is not supported: use
+`IsEqualGUID` or `UuidCompare`.
+
 ## Repository layout
 
 | Path | Contents |

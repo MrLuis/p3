@@ -1,0 +1,18 @@
+[919108f7-52d1-4320-9bac-f847db4148a8] 919108f7-52d1-4320-9bac-f847db4148a8 v4 variant 2 time 0
+[C232AB00-9414-11EC-B3C8-9F6BDECED846] c232ab00-9414-11ec-b3c8-9f6bdeced846 v1 variant 2 time 0
+[017F22E2-79B0-7CC3-98C4-DC0C0C07398F] 017f22e2-79b0-7cc3-98c4-dc0c0c07398f v7 variant 2 time 1645557742000
+[{017f22e2-79b0-7cc3-98c4-dc0c0c07398f}] 017f22e2-79b0-7cc3-98c4-dc0c0c07398f v7 variant 2 time 1645557742000
+[017f22e279b07cc398c4dc0c0c07398f] 017f22e2-79b0-7cc3-98c4-dc0c0c07398f v7 variant 2 time 1645557742000
+[017f22e2-79b0-7cc3-98c4-dc0c0c07398] not a UUID
+[017f22e2-79b0-7cc3-98c4-dc0c0c07398g] not a UUID
+[017f22e2_79b0_7cc3_98c4_dc0c0c07398f] not a UUID
+[{017f22e2-79b0-7cc3-98c4-dc0c0c07398f] not a UUID
+[] not a UUID
+00000000-0000-0000-0000-000000000000 TRUE FALSE
+ffffffff-ffff-ffff-ffff-ffffffffffff v15 variant 7
+0 2 6
+EConvertError: "nonsense" is not a valid UUID value
+-1 1 0 -1 -1
+-1
+v4 TRUE
+v7 TRUE

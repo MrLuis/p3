@@ -471,6 +471,8 @@ void __pas_sys_format_double(char *buf, int32_t size, double value,
 int32_t __pas_sys_parse_double(const char *s, double *value);
 void __pas_sys_localtime(int32_t *fields);
 int64_t __pas_sys_tick_ms(void);
+int64_t __pas_sys_unix_ms(void); /* since 1970, UTC */
+int32_t __pas_sys_random_bytes(void *buf, int32_t n); /* 1: ok, 0: failed */
 void __pas_sys_sleep(int32_t ms);
 
 
