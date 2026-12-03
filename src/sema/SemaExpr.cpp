@@ -158,42 +158,68 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
 
 
 /// move p: the object of the owned variable p of this routine, which
-/// gives it up.
+/// gives it up; or move F / move obj.F: the object of an owned field, which
+/// is nil afterwards.
 Type *Checker::visitMoveExpr(MoveExpr *E){
-  NameRefExpr *N = E->getOperand();
-  const Identifier &Id = N->getName();
-  WithContext *W = nullptr;
-  Decl *D = Cur->lookup(Id.Name, &W);
-  noteLambdaUse(D, W, Id);
-  if (!D) {
-    diagUndeclared(Id);
+  Expr *Op = E->getOperand();
+  auto *N = llvm::dyn_cast<NameRefExpr>(Op);
+  if (N) {
+    const Identifier &Id = N->getName();
+    WithContext *W = nullptr;
+    Decl *D = Cur->lookup(Id.Name, &W);
+    noteLambdaUse(D, W, Id);
+    if (!D) {
+      diagUndeclared(Id);
+      return errorType();
+    }
+    auto *V = llvm::dyn_cast<VarDecl>(D);
+    if (!V && !llvm::isa<FieldDecl>(D) && !W) {
+      Diags.error(Id.Loc,
+                  "'move' needs an owned or isolated variable, and '" +
+                      Id.Spelling + "' is not one",
+                  {Id.getRange()});
+      noteDeclaredHere(D);
+      return errorType();
+    }
+    if (V && !W) {
+      if (!(V->isOwned() || V->isIsolated())) {
+        Diags.error(Id.Loc,
+                    "'move' needs an owned or isolated variable, and '" +
+                        Id.Spelling + "' is not one",
+                    {Id.getRange()});
+        noteDeclaredHere(D);
+        return errorType();
+      }
+      N->setDecl(V);
+      N->setType(V->getType());
+      Used.insert(V);
+      if (!V->isOwned()) // isolated: its data, the variable left empty
+        return V->getType()->isError() ? errorType() : V->getType();
+      if (V->getOwner() != CurRoutine) {
+        Diags.error(Id.Loc,
+                    "owned variable '" + Id.Spelling +
+                        "' can only be moved by the routine it belongs to",
+                    {Id.getRange()});
+        noteDeclaredHere(V);
+        return errorType();
+      }
+      ownedUse(V, Id.getRange());
+      ownedMove(V, E->getBeginLoc());
+      return V->getType();
+    }
+  }
+  // a field: F in a method, or obj.F
+  Type *T = check(Op);
+  if (T->isError())
+    return errorType();
+  if (!ownedFieldOf(Op)) {
+    Diags.error(Op->getBeginLoc(),
+                "'move' needs an owned variable or field, and this is not "
+                "one",
+                {Op->getRange()});
     return errorType();
   }
-  auto *V = llvm::dyn_cast<VarDecl>(D);
-  if (!V || !(V->isOwned() || V->isIsolated()) || W) {
-    Diags.error(Id.Loc,
-                "'move' needs an owned or isolated variable, and '" +
-                    Id.Spelling + "' is not one",
-                {Id.getRange()});
-    noteDeclaredHere(D);
-    return errorType();
-  }
-  N->setDecl(V);
-  N->setType(V->getType());
-  Used.insert(V);
-  if (!V->isOwned()) // isolated: its data, the variable left empty
-    return V->getType()->isError() ? errorType() : V->getType();
-  if (V->getOwner() != CurRoutine) {
-    Diags.error(Id.Loc,
-                "owned variable '" + Id.Spelling +
-                    "' can only be moved by the routine it belongs to",
-                {Id.getRange()});
-    noteDeclaredHere(V);
-    return errorType();
-  }
-  ownedUse(V, Id.getRange());
-  ownedMove(V, E->getBeginLoc());
-  return V->getType();
+  return T;
 }
 
 VectorType *Checker::booleanVector(unsigned N){
@@ -1664,6 +1690,13 @@ Type *Checker::visitAddrOfExpr(AddrOfExpr *E){
     Diags.error(E->getOperand()->getBeginLoc(),
                 "cannot take the address of owned variable '" +
                     OV->getName().Spelling + "'",
+                {E->getOperand()->getRange()});
+    return errorType();
+  }
+  if (FieldDecl *OF = ownedFieldOf(E->getOperand())) {
+    Diags.error(E->getOperand()->getBeginLoc(),
+                "cannot take the address of owned field '" +
+                    OF->getName().Spelling + "'",
                 {E->getOperand()->getRange()});
     return errorType();
   }

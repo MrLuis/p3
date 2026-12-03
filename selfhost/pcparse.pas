@@ -3284,7 +3284,8 @@ var
   race: longint;
   hf: longint;
   hm: PName;
-  classLoc, lparen: TLoc;
+  classLoc, lparen, ownedLoc: TLoc;
+  ownedField: boolean;
   parentName: TIdent;
   members, names: TPtrList;
   vis: TVisibility;
@@ -3429,6 +3430,16 @@ begin
         failed := true;
         break;
       end;
+      { F: TFoo owned: the object is freed with the class's (not a reserved
+        word) }
+      ownedField := false;
+      if isIdentifierNamed('owned') then
+      begin
+        ownedLoc := consumeToken;
+        ownedField := true;
+        if classVars then
+          diagError(ownedLoc, '''owned'' is not allowed on a class var');
+      end;
       parseHints(hf, hm);
       for i := 0 to names.count - 1 do
       begin
@@ -3442,6 +3453,7 @@ begin
           m := newDecl(dkField, PIdent(listGet(names, i))^,
                        PIdent(listGet(names, i))^.loc);
           m^.fieldSpec := ts;
+          m^.isOwned := ownedField;
         end;
         m^.race := race;
         m^.vis := vis;
@@ -4720,6 +4732,12 @@ begin
         failed := true;
         break;
       end;
+      if isIdentifierNamed('owned') then
+      begin
+        diagError(tok.loc, '''owned'' fields are only allowed in classes, not ' +
+                  'in records');
+        consumeToken;
+      end;
       parseHints(hf, hm);
       for i := 0 to names.count - 1 do
       begin
@@ -5001,6 +5019,12 @@ begin
     ts := parseType;
     if ts = nil then
       exit;
+    if isIdentifierNamed('owned') then
+    begin
+      diagError(tok.loc, '''owned'' fields are only allowed in classes, not in ' +
+                'records');
+      consumeToken;
+    end;
     parseHints(hf, hm);
     for i := 0 to names.count - 1 do
     begin
@@ -7674,7 +7698,7 @@ var
   hd: PDecl;
   name: TIdent;
   args, elems: TPtrList;
-  call, inner, operand, n, lo, hi: PNode;
+  call, inner, operand, n, lo, hi, fieldNode: PNode;
   lparen, opLoc, atLoc, lbrack: TLoc;
   uop: TUnaryOp;
   el: PSetElement;
@@ -7790,9 +7814,21 @@ begin
           lparen := consumeToken;
           name := makeIdentifier(tok);
           consumeToken;
-          n := newNode(nkMove, lparen, prevTokEnd);
-          n^.inner := nameRef(name);
-          exit(n);
+          n := nameRef(name);
+          { an owned field: move obj.F, move Self.F, move a.b.F }
+          while (tok.kind = tkPeriod) and (peekKind = tkIdentifier) do
+          begin
+            consumeToken; { '.' }
+            name := makeIdentifier(tok);
+            consumeToken;
+            fieldNode := newNode(nkField, n^.b, prevTokEnd);
+            fieldNode^.base := n;
+            fieldNode^.fieldName := name;
+            n := fieldNode;
+          end;
+          fieldNode := newNode(nkMove, lparen, prevTokEnd);
+          fieldNode^.inner := n;
+          exit(fieldNode);
         end;
         name := makeIdentifier(tok);
         consumeToken;

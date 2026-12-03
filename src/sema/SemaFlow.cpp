@@ -17,6 +17,19 @@ VarDecl *Checker::ownedVarOf(Expr *E){
 }
 
 
+/// E, if it is an owned field of a class: F in a method, or obj.F.
+FieldDecl *Checker::ownedFieldOf(Expr *E){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  FieldDecl *F = nullptr;
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+    F = llvm::dyn_cast_or_null<FieldDecl>(N->getDecl());
+  else if (auto *FE = llvm::dyn_cast<FieldExpr>(E))
+    F = llvm::dyn_cast_or_null<FieldDecl>(FE->getMember());
+  return F && F->isOwned() ? F : nullptr;
+}
+
+
 int Checker::ownedIndex(VarDecl *V){
   if (!Flow || !V->isOwned())
     return -1;

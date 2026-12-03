@@ -3353,14 +3353,27 @@ end;
   since its object is freed again when the routine ends. }
 function diagOwnedFree(e: PNode): boolean;
 var
-  ov: PDecl;
+  ov, of_: PDecl;
 begin
   diagOwnedFree := false;
-  ov := ownedVarOf(e^.base);
-  if ov = nil then
-    exit;
   if not nameEquals(e^.fieldName.name, 'free') and
      not nameEquals(e^.fieldName.name, 'destroy') then
+    exit;
+  of_ := ownedFieldOf(e^.base);
+  if of_ <> nil then
+  begin
+    ms('''');
+    maN(e^.fieldName.spelling);
+    ma(''' cannot be called on owned field ''');
+    maN(of_^.ident.spelling);
+    ma(''', which is freed with its object; assign nil to free its object ' +
+       'now');
+    errR(e^.fieldName.loc, nodeRange(e));
+    diagOwnedFree := true;
+    exit;
+  end;
+  ov := ownedVarOf(e^.base);
+  if ov = nil then
     exit;
   ms('''');
   maN(e^.fieldName.spelling);
@@ -4676,7 +4689,7 @@ end;
 procedure finishAssign(s: PNode; targetTy, valueTy: PType);
 var
   target, savedOwnedTarget: PNode;
-  ownedV, ov, tv, d: PDecl;
+  ownedV, ownedF, ov, tv, d: PDecl;
   local, modifiable: boolean;
 begin
   target := s^.target;
@@ -4707,6 +4720,18 @@ begin
              ((tv^.init = nil) or tv^.isInitVar) and not tv^.isClassVar;
     if not local then
       diagOwnedEscape(ov, s^.value, (tv <> nil) and (tv^.varKind = vkResult));
+  end;
+  { An owned field's object can be kept by an owner only with move. }
+  ownedF := ownedFieldOf(s^.value);
+  if (ownedF <> nil) and not isError(valueTy) and
+     ((ownedV <> nil) or (ownedFieldOf(target) <> nil)) then
+  begin
+    ms('the object of owned field ''');
+    maN(ownedF^.ident.spelling);
+    ma(''' can only be stored in an owner with ''move ');
+    maN(ownedF^.ident.spelling);
+    ma('''');
+    errR(s^.value^.b, nodeRange(s^.value));
   end;
   if ownedV <> nil then
     ownedAssign(ownedV);
@@ -7330,49 +7355,78 @@ begin
 end;
 
 { move p: the object of the owned variable p of this routine, which gives
-  it up. }
+  it up; or move F / move obj.F: the object of an owned field, which is nil
+  afterwards. }
 function visitMove(e: PNode): PType;
 var
   n: PNode;
   w: PWithContext;
   d: PDecl;
+  t: PType;
 begin
   visitMove := errorType;
   n := e^.inner;
-  w := nil;
-  d := scopeLookup(cur, n^.ref.name, w);
-  noteLambdaUse(d, w, n^.ref);
-  if d = nil then
+  if n^.kind = nkNameRef then
   begin
-    diagUndeclared(n^.ref);
+    w := nil;
+    d := scopeLookup(cur, n^.ref.name, w);
+    noteLambdaUse(d, w, n^.ref);
+    if d = nil then
+    begin
+      diagUndeclared(n^.ref);
+      exit;
+    end;
+    if (d^.kind <> dkVar) and (d^.kind <> dkField) and (w = nil) then
+    begin
+      ms('''move'' needs an owned or isolated variable, and ''');
+      maN(n^.ref.spelling);
+      ma(''' is not one');
+      errR(n^.ref.loc, identRange(n^.ref));
+      noteDeclaredHere(d);
+      exit;
+    end;
+    if (d^.kind = dkVar) and (w = nil) then
+    begin
+      if not (d^.isOwned or (d^.race = rqIsolated)) then
+      begin
+        ms('''move'' needs an owned or isolated variable, and ''');
+        maN(n^.ref.spelling);
+        ma(''' is not one');
+        errR(n^.ref.loc, identRange(n^.ref));
+        noteDeclaredHere(d);
+        exit;
+      end;
+      n^.refDecl := d;
+      n^.typ := d^.varType;
+      d^.isUsed := true;
+      if not d^.isOwned then { isolated: its data, the variable left empty }
+        exit(d^.varType);
+      if d^.owner <> curRoutine then
+      begin
+        ms('owned variable ''');
+        maN(n^.ref.spelling);
+        ma(''' can only be moved by the routine it belongs to');
+        errR(n^.ref.loc, identRange(n^.ref));
+        noteDeclaredHere(d);
+        exit;
+      end;
+      ownedUse(d, identRange(n^.ref));
+      ownedMove(d, e^.b);
+      visitMove := d^.varType;
+      exit;
+    end;
+  end;
+  { a field: F in a method, or obj.F }
+  t := check(n);
+  if isError(t) then
+    exit;
+  if ownedFieldOf(n) = nil then
+  begin
+    ms('''move'' needs an owned variable or field, and this is not one');
+    errR(n^.b, nodeRange(n));
     exit;
   end;
-  if (d^.kind <> dkVar) or not (d^.isOwned or (d^.race = rqIsolated)) or (w <> nil) then
-  begin
-    ms('''move'' needs an owned or isolated variable, and ''');
-    maN(n^.ref.spelling);
-    ma(''' is not one');
-    errR(n^.ref.loc, identRange(n^.ref));
-    noteDeclaredHere(d);
-    exit;
-  end;
-  n^.refDecl := d;
-  n^.typ := d^.varType;
-  d^.isUsed := true;
-  if not d^.isOwned then { isolated: its data, the variable left empty }
-    exit(d^.varType);
-  if d^.owner <> curRoutine then
-  begin
-    ms('owned variable ''');
-    maN(n^.ref.spelling);
-    ma(''' can only be moved by the routine it belongs to');
-    errR(n^.ref.loc, identRange(n^.ref));
-    noteDeclaredHere(d);
-    exit;
-  end;
-  ownedUse(d, identRange(n^.ref));
-  ownedMove(d, e^.b);
-  visitMove := d^.varType;
+  visitMove := t;
 end;
 
 function visitAddrOf(e: PNode): PType;
@@ -7475,6 +7529,14 @@ begin
   begin
     ms('cannot take the address of owned variable ''');
     maN(ownedVarOf(op)^.ident.spelling);
+    ma('''');
+    errR(op^.b, nodeRange(op));
+    exit;
+  end;
+  if ownedFieldOf(op) <> nil then
+  begin
+    ms('cannot take the address of owned field ''');
+    maN(ownedFieldOf(op)^.ident.spelling);
     ma('''');
     errR(op^.b, nodeRange(op));
     exit;

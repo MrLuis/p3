@@ -500,6 +500,13 @@ bool Checker::checkModifiable(Expr *E){
                 {E->getRange()});
     return false;
   }
+  if (FieldDecl *OF = ownedFieldOf(E); OF && E != OwnedTarget) {
+    Diags.error(E->getBeginLoc(),
+                "owned field '" + OF->getName().Spelling +
+                    "' cannot be passed as a variable parameter",
+                {E->getRange()});
+    return false;
+  }
   VarDecl *V = constParamRoot(E);
   if (!V)
     return true;

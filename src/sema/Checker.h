@@ -227,6 +227,7 @@ class Checker : public StmtVisitor<Checker>,
 
   /// E, if it is an owned variable (in parentheses or not).
   static VarDecl *ownedVarOf(Expr *E);
+  static FieldDecl *ownedFieldOf(Expr *E);
 
   int ownedIndex(VarDecl *V);
 

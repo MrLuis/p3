@@ -4957,7 +4957,8 @@ begin
   isInterfacedClass := false;
 end;
 
-{ Does class c have fields of its own holding COM interfaces? }
+{ Does class c have fields of its own that need cleaning up when an object
+  is freed: COM interfaces, and owned fields? }
 function hasManagedFields(c: PType): boolean;
 var
   k: longint;
@@ -4966,7 +4967,7 @@ begin
   for k := 0 to c^.classMembers.count - 1 do
   begin
     d := PDecl(listGet(c^.classMembers, k));
-    if (d^.kind = dkField) and isManaged(d^.fieldType) then
+    if (d^.kind = dkField) and (isManaged(d^.fieldType) or d^.isOwned) then
       exit(true);
   end;
   hasManagedFields := false;

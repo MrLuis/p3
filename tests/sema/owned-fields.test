@@ -1,0 +1,20 @@
+; Owned fields (objfpc): `F: TFoo owned` in a class has a class type, is not
+; a class var and not in a record. Its object cannot be freed by hand, the
+; field cannot be a variable parameter or have its address taken, and its
+; object can be stored in another owner only with `move`. Reading it, as a
+; plain reference, is fine, and `move F` or `move obj.F` needs an owned one.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/parse.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=PARSE
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned-fields/errors.pas -o %t.o 2>&1 | FileCheck %s
+; PARSE: parse.pas:5:11: error: 'owned' fields are only allowed in classes, not in records
+; PARSE: parse.pas:8:22: error: 'owned' is not allowed on a class var
+; CHECK: errors.pas:5:5: error: owned field 'N' must be of a class type, not 'integer'
+; CHECK: errors.pas:22:5: error: 'Free' cannot be called on owned field 'O', which is freed with its object; assign nil to free its object now
+; CHECK: errors.pas:23:10: error: 'Destroy' cannot be called on owned field 'O', which is freed with its object; assign nil to free its object now
+; CHECK: errors.pas:24:5: error: owned field 'O' cannot be passed as a variable parameter
+; CHECK: errors.pas:25:10: error: cannot take the address of owned field 'O'
+; CHECK: errors.pas:26:8: error: the object of owned field 'O' can only be stored in an owner with 'move O'
+; CHECK: errors.pas:27:8: error: the object of owned field 'O' can only be stored in an owner with 'move O'
+; CHECK-NOT: errors.pas:28
+; CHECK-NOT: errors.pas:29
+; CHECK-NOT: errors.pas:30
+; CHECK: errors.pas:31:13: error: 'move' needs an owned or isolated variable, and 'Q' is not one

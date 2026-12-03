@@ -982,6 +982,8 @@ begin
         lineName('FieldDecl ''', d^.ident.name);
         if not parseTree then
           declTypeSuffix(d^.fieldSpec, d^.fieldType);
+        if d^.isOwned then
+          bufAdd(outBuf, ' owned');
         raceSuffix(d);
         visibilitySuffix(d);
         loc(d^.loc);

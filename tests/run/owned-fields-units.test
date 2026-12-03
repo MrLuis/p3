@@ -1,0 +1,20 @@
+; Owned fields in a unit's class, and in a class of the program derived from
+; it (--mode=objfpc): freed with the object whichever unit they are in;
+; compiled whole and separately.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/owned-fields/. %t/
+; RUN: %p3 --mode=objfpc -I %t/lib %t/main.pas -o %t/whole
+; RUN: %t/whole | FileCheck %s
+; RUN: %p3 --mode=objfpc -c %t/lib/doc.pas -o %t/lib/doc.o
+; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units %t/main.pas -o %t/separate
+; RUN: %t/separate | FileCheck %s
+; CHECK:      create header
+; CHECK-NEXT: create body
+; CHECK-NEXT: destroy body
+; CHECK-NEXT: destroy header
+; CHECK-NEXT: create header
+; CHECK-NEXT: create body
+; CHECK-NEXT: create footer
+; CHECK-NEXT: destroy footer
+; CHECK-NEXT: destroy body
+; CHECK-NEXT: destroy header
+; CHECK-NEXT: done

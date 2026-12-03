@@ -1747,10 +1747,19 @@ void CodeGenModule::visitAssignStmt(AssignStmt *S){
 }
 
 
-/// Is E an owned variable (`x: TFoo owned`)?
+/// Is E an owned variable (`x: TFoo owned`) or an owned field of a class
+/// (F in a method, or obj.F)?
 bool CodeGenModule::isOwnedVar(Expr *E){
+  if (auto *FE = llvm::dyn_cast<FieldExpr>(E)) {
+    auto *F = llvm::dyn_cast_or_null<FieldDecl>(FE->getMember());
+    return F && F->isOwned();
+  }
   auto *N = llvm::dyn_cast<NameRefExpr>(E);
-  auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
+  if (!N)
+    return false;
+  if (auto *F = llvm::dyn_cast_or_null<FieldDecl>(N->getDecl()))
+    return F->isOwned();
+  auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
   return V && V->isOwned();
 }
 

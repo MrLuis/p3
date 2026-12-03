@@ -1722,6 +1722,13 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
                     {MN.getRange()});
       else
         checkRaceDecl(F->getRace(), F->getType(), MN, "field");
+      if (F->isOwned() && !F->getType()->isError() &&
+          !F->getType()->isClass())
+        Diags.error(MN.Loc,
+                    "owned field '" + MN.Spelling +
+                        "' must be of a class type, not " +
+                        quoted(F->getType()),
+                    {MN.getRange()});
       Fields.push_back(F);
       continue;
     }
@@ -2839,8 +2846,19 @@ Type *Checker::checkPropertyRead(PropertyDecl *P, Expr *E, const Identifier &Id)
 /// error, since its object is freed again when the routine ends.
 bool Checker::diagOwnedFree(FieldExpr *E){
   const Identifier &F = E->getField();
+  if (F.Name != "free" && F.Name != "destroy")
+    return false;
+  if (FieldDecl *OF = ownedFieldOf(E->getBase())) {
+    Diags.error(F.Loc,
+                "'" + F.Spelling + "' cannot be called on owned field '" +
+                    OF->getName().Spelling +
+                    "', which is freed with its object; assign nil to free "
+                    "its object now",
+                {E->getRange()});
+    return true;
+  }
   VarDecl *OV = ownedVarOf(E->getBase());
-  if (!OV || (F.Name != "free" && F.Name != "destroy"))
+  if (!OV)
     return false;
   Diags.error(F.Loc,
               "'" + F.Spelling + "' cannot be called on owned variable '" +

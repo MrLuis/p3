@@ -1,0 +1,19 @@
+; Owned fields (objfpc). A class with owned fields has a cleanup function,
+; which the runtime calls for each class of a freed object after its
+; destructor: it frees the owned fields' objects, the last declared first,
+; through __pas_owned_free, keeping the first exception of a destructor in
+; the free's own record (__pas_free_exc). Assigning to an owned field frees
+; the object it had (__pas_owned_set).
+; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/owned-fields.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; RUN: opt -passes=verify -disable-output %t.ll
+
+; CHECK: @intfs.tparent = internal constant [2 x ptr] [ptr null, ptr @cleanup.tparent]
+; CHECK-LABEL: define {{.*}} @pas.tparent.reset(
+; CHECK: call void @__pas_owned_set(
+; CHECK-LABEL: define internal void @cleanup.tparent(ptr %self)
+; CHECK: %owned.exc = call ptr @__pas_free_exc()
+; CHECK: %b = getelementptr
+; CHECK: call void @__pas_owned_free(ptr %b, ptr %owned.exc)
+; CHECK: %a = getelementptr
+; CHECK: call void @__pas_owned_free(ptr %a, ptr %owned.exc)

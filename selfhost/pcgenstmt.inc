@@ -1184,10 +1184,13 @@ begin
     exit;
   end;
   v := convertForAssign(visitExpr(value), value^.typ, tt, value^.b);
-  if (target^.kind = nkNameRef) and (target^.refDecl <> nil) and
-     (target^.refDecl^.kind = dkVar) and target^.refDecl^.isOwned then
+  if ((target^.kind = nkNameRef) and (target^.refDecl <> nil) and
+      ((target^.refDecl^.kind = dkVar) or (target^.refDecl^.kind = dkField)) and
+      target^.refDecl^.isOwned) or
+     ((target^.kind = nkField) and (target^.fieldDecl <> nil) and
+      (target^.fieldDecl^.kind = dkField) and target^.fieldDecl^.isOwned) then
   begin
-    { an owned variable: frees the object it had }
+    { an owned variable or field: frees the object it had }
     dst := emitAddress(target);
     pair := call2(classRuntime('__pas_owned_set', 'void', 'ptr,ptr'), dst, v, '');
     exit;
@@ -8164,11 +8167,17 @@ begin
 end;
 
 { The cleanup function of class c: releases its own fields' COM
-  interfaces (the runtime calls it for each class of a freed object). }
+  interfaces, then frees the objects of its owned fields, the last declared
+  first (the runtime calls it for each class of a freed object, after the
+  destructor has run). A destructor of those objects that raises does not
+  stop the others: the runtime keeps the first exception and raises it once
+  the object is freed (__pas_free_instance). }
 procedure emitCleanup(c: PType; f: PIRFunc);
 var
   k: longint;
   d: PDecl;
+  pending, ignored: TV;
+  anyOwned: boolean;
 begin
   curFn := f;
   resetAddrAligns;
@@ -8182,6 +8191,24 @@ begin
     d := PDecl(listGet(c^.classMembers, k));
     if (d^.kind = dkField) and isManaged(d^.fieldType) then
       finalizeValue(fieldAddress(irArg(f, 0), c, d), d^.fieldType);
+  end;
+  anyOwned := false;
+  for k := 0 to c^.classMembers.count - 1 do
+  begin
+    d := PDecl(listGet(c^.classMembers, k));
+    if (d^.kind = dkField) and d^.isOwned then
+      anyOwned := true;
+  end;
+  if anyOwned then
+  begin
+    pending := call0(classRuntime('__pas_free_exc', 'ptr', ''), 'owned.exc');
+    for k := c^.classMembers.count - 1 downto 0 do
+    begin
+      d := PDecl(listGet(c^.classMembers, k));
+      if (d^.kind = dkField) and d^.isOwned then
+        ignored := call2(classRuntime('__pas_owned_free', 'void', 'ptr,ptr'),
+                         fieldAddress(irArg(f, 0), c, d), pending, '');
+    end;
   end;
   irRetVoid;
 end;

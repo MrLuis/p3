@@ -126,6 +126,43 @@ begin
 end;                   // Backup is freed here (even on exception)
 ```
 
+#### Owned fields
+
+A field of a class can own its object too: `F: TFoo owned`. The object is
+freed when the class's own object is freed, after its destructor has run
+(none needs to be written), the last declared field first, a derived
+class's fields before its parent's:
+
+```pascal
+type
+  TDocument = class
+    Header: THeader owned;   // freed with the TDocument
+    Body: TBody owned;
+    Parent: TFolder;         // a plain reference: not owned
+    constructor Create;
+  end;
+
+constructor TDocument.Create;
+begin
+  Header := THeader.Create;
+  Body := TBody.Create;      // if this raised, Header would be freed
+end;
+```
+
+- Fields start nil, so a constructor that raises frees what it had made.
+- Assigning to the field frees the object it had (`Header := nil` frees it
+  now); `Free` and `Destroy` on an owned field are errors, as for an owned
+  variable.
+- `move Header` (or `move Doc.Header`) gives the object up and leaves nil;
+  an owned field's object can be kept by another owner only with `move`.
+  Reading the field as a plain reference, passing it on or calling its
+  methods is fine; those references are not tracked, so one kept past the
+  owner's life dangles.
+- A destructor that raises does not stop the other fields being freed; its
+  exception is raised once the object is freed.
+- Only fields of classes: not of records, not class vars, and not yet
+  arrays of objects.
+
 ### Template strings
 
 `` `Hello ${Name}, ${Total:0:2}` `` (available in `--mode=tp` and `objfpc`)

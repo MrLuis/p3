@@ -1,0 +1,49 @@
+-- assign over a field, free
+create A
+create B
+create A2
+destroy A
+parent destroy
+destroy B
+destroy A2
+-- derived, fields of both classes
+create A
+create B
+create C
+derived destroy
+parent destroy
+destroy C
+destroy B
+destroy A
+-- no destructor written
+create N
+destroy N
+-- move out of a field
+create A
+create B
+took A, A is nil: TRUE
+parent destroy
+destroy B
+T alive: A
+destroy A
+-- the constructor raises
+create A
+destroy A
+caught: constructor failed
+-- a child destructor raises
+create A
+create B
+create C
+destroy C
+destroy B
+destroy A
+caught: boom in B
+-- assign nil, then free
+create A
+create B
+create C
+destroy A
+A is nil: TRUE
+destroy C
+destroy B
+done

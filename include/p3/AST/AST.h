@@ -233,14 +233,16 @@ public:
 };
 
 /// `move p` (objfpc): the object of the owned variable p, which gives it
-/// up (it is nil afterwards, and cannot be used until assigned again).
+/// up (it is nil afterwards, and cannot be used until assigned again); or
+/// of an owned field, `move F` in a method or `move obj.F` (a NameRefExpr
+/// or a FieldExpr).
 class MoveExpr final : public Expr {
-  NameRefExpr *Operand;
+  Expr *Operand;
 
 public:
-  MoveExpr(SourceRange R, NameRefExpr *Operand)
+  MoveExpr(SourceRange R, Expr *Operand)
       : Expr(EK_Move, R), Operand(Operand) {}
-  NameRefExpr *getOperand() const { return Operand; }
+  Expr *getOperand() const { return Operand; }
   static bool classof(const Expr *E) { return E->getKind() == EK_Move; }
 };
 
@@ -2032,6 +2034,7 @@ class FieldDecl final : public Decl {
   TypeSpec *TS;
   Type *Ty = nullptr;
   RaceQualifier Race = RaceQualifier::None; ///< a class's `F: shared T`
+  bool Owned = false; ///< a class's `F: TFoo owned`: freed with its object
 
 public:
   FieldDecl(Identifier Name, TypeSpec *TS)
@@ -2042,6 +2045,8 @@ public:
   RaceQualifier getRace() const { return Race; }
   void setRace(RaceQualifier Q) { Race = Q; }
   bool isShared() const { return Race == RaceQualifier::Shared; }
+  bool isOwned() const { return Owned; }
+  void setOwned(bool V = true) { Owned = V; }
   static bool classof(const Decl *D) { return D->getKind() == DK_Field; }
 };
 

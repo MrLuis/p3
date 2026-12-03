@@ -995,6 +995,14 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
       diagOwnedEscape(OV, S->getValue(),
                       TV && TV->getVarKind() == VarDecl::Result);
   }
+  // An owned field's object can be kept by an owner only with `move`.
+  if (FieldDecl *OF = ownedFieldOf(S->getValue());
+      OF && !ValueTy->isError() && (OwnedV || ownedFieldOf(Target)))
+    Diags.error(S->getValue()->getBeginLoc(),
+                "the object of owned field '" + OF->getName().Spelling +
+                    "' can only be stored in an owner with 'move " +
+                    OF->getName().Spelling + "'",
+                {S->getValue()->getRange()});
   if (OwnedV)
     ownedAssign(OwnedV);
   if (llvm::isa<AddrOfExpr>(S->getValue())) { // a lambda: where it is kept

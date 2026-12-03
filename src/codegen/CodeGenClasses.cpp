@@ -401,10 +401,12 @@ bool CodeGenModule::isInterfacedClass(const ClassType *C){
 }
 
 
-/// Does class C have fields of its own holding COM interfaces?
+/// Does class C have fields of its own that need cleaning up when an
+/// object is freed: COM interfaces, and owned fields?
 bool CodeGenModule::hasManagedFields(const ClassType *C){
   for (Decl *D : C->getMembers())
-    if (auto *F = llvm::dyn_cast<FieldDecl>(D); F && isManaged(F->getType()))
+    if (auto *F = llvm::dyn_cast<FieldDecl>(D);
+        F && (isManaged(F->getType()) || F->isOwned()))
       return true;
   return false;
 }
@@ -426,7 +428,11 @@ llvm::Constant *CodeGenModule::iidOf(InterfaceType *I){
 
 
 /// The cleanup function of class C: releases its own fields' COM
-/// interfaces (the runtime calls it for each class of a freed object).
+/// interfaces, then frees the objects of its owned fields, the last
+/// declared first (the runtime calls it for each class of a freed object,
+/// after the destructor has run). A destructor of those objects that
+/// raises does not stop the others: the runtime keeps the first exception
+/// and raises it once the object is freed (__pas_free_instance).
 void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
   CurFn = F;
   AddrAligns.clear();
@@ -440,6 +446,18 @@ void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
   for (Decl *D : C->getMembers())
     if (auto *Fd = llvm::dyn_cast<FieldDecl>(D); Fd && isManaged(Fd->getType()))
       finalizeValue(fieldAddress(F->getArg(0), C, Fd), Fd->getType());
+  llvm::SmallVector<FieldDecl *, 4> Owned;
+  for (Decl *D : C->getMembers())
+    if (auto *Fd = llvm::dyn_cast<FieldDecl>(D); Fd && Fd->isOwned())
+      Owned.push_back(Fd);
+  if (!Owned.empty()) {
+    llvm::Type *Ptr = B.getPtrTy();
+    llvm::Value *Pending =
+        B.CreateCall(classRuntime("__pas_free_exc", Ptr, {}), {}, "owned.exc");
+    for (FieldDecl *Fd : llvm::reverse(Owned))
+      B.CreateCall(classRuntime("__pas_owned_free", B.getVoidTy(), {Ptr, Ptr}),
+                   {fieldAddress(F->getArg(0), C, Fd), Pending});
+  }
   B.CreateRetVoid();
 }
 

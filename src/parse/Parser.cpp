@@ -2325,6 +2325,15 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
       TypeSpec *TS = parseType();
       if (!TS)
         return Fail();
+      // `F: TFoo owned`: the object is freed with the class's (not a
+      // reserved word)
+      bool Owned = false;
+      if (isIdentifierNamed("owned")) {
+        SourceLocation OwnedLoc = consumeToken();
+        Owned = true;
+        if (ClassVars)
+          Diags.error(OwnedLoc, "'owned' is not allowed on a class var");
+      }
       Hints H = parseHints();
       for (const Identifier &N : Names) {
         if (ClassVars) {
@@ -2340,6 +2349,7 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
         F->setVisibility(Vis);
         F->addHints(H.Flags, H.Message);
         F->setRace(Race);
+        F->setOwned(Owned);
         Members.push_back(F);
       }
       if (!expect(tok::semi, "after field declaration"))
@@ -3461,6 +3471,12 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
       TypeSpec *TS = parseType();
       if (!TS)
         return Fail();
+      if (isIdentifierNamed("owned")) {
+        Diags.error(Tok.getLocation(),
+                    "'owned' fields are only allowed in classes, not in "
+                    "records");
+        consumeToken();
+      }
       Hints H = parseHints();
       for (const Identifier &N : Names) {
         auto *F = Ctx.create<FieldDecl>(N, TS);
@@ -3615,6 +3631,12 @@ FieldList *Parser::parseFieldList(tok::TokenKind Close) {
     TypeSpec *TS = parseType();
     if (!TS)
       return nullptr;
+    if (isIdentifierNamed("owned")) {
+      Diags.error(Tok.getLocation(),
+                  "'owned' fields are only allowed in classes, not in "
+                  "records");
+      consumeToken();
+    }
     Hints H = parseHints();
     llvm::ArrayRef<Attribute> Attrs = takeAttributes(Pending);
     for (const Identifier &N : Names) {
@@ -5697,8 +5719,16 @@ Expr *Parser::parseFactor() {
       SourceLocation Start = consumeToken();
       Identifier Var = makeIdentifier(Tok);
       consumeToken();
-      return Ctx.create<MoveExpr>(SourceRange(Start, PrevTokEnd),
-                                  Ctx.create<NameRefExpr>(Var));
+      Expr *Operand = Ctx.create<NameRefExpr>(Var);
+      // an owned field: move obj.F, move Self.F, move a.b.F
+      while (Tok.is(tok::period) && peekToken().is(tok::identifier)) {
+        consumeToken();
+        Identifier Field = makeIdentifier(Tok);
+        consumeToken();
+        Operand = Ctx.create<FieldExpr>(SourceRange(Var.Loc, PrevTokEnd),
+                                        Operand, Field);
+      }
+      return Ctx.create<MoveExpr>(SourceRange(Start, PrevTokEnd), Operand);
     }
     Identifier Name = makeIdentifier(Tok);
     consumeToken();

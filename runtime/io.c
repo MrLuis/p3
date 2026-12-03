@@ -1518,15 +1518,28 @@ void __pas_interfaced_constructed(void *obj) {
   PAS_RC_DEC(refcount_of(obj));
 }
 
+/* The exception of the cleanup being run by __pas_free_instance (the first
+ * one that the destructors of the owned fields' objects raised), which the
+ * cleanups reach through __pas_free_exc. A destructor can free other objects,
+ * so each free has its own and puts back the previous one. */
+_Thread_local PasOwnedExc *__pas_free_exc_top;
+
+PasOwnedExc *__pas_free_exc(void) { return __pas_free_exc_top; }
+
 void __pas_free_instance(void *obj) {
+  PasOwnedExc exc = {NULL, NULL, NULL};
+  PasOwnedExc *outer = __pas_free_exc_top;
+  __pas_free_exc_top = &exc;
   for (void *const *vmt = *(void *const *const *)obj; vmt;
        vmt = (void *const *)vmt[0]) {
     void *const *intfs = (void *const *)vmt[3];
     if (intfs && intfs[1])
       ((void (*)(void *))intfs[1])(obj);
   }
+  __pas_free_exc_top = outer;
   alloc_untrack(obj);
   free(obj);
+  __pas_owned_done(&exc, 0); /* raises what an owned field's destructor raised */
 }
 
 void *__pas_intf_lookup(const void *obj, const void *iid) {

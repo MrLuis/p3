@@ -261,6 +261,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       line("FieldDecl '") << F->getName().Name << '\'';
       if (!ParseTree)
         typeSpec(F->getTypeSpec(), F->getType());
+      if (F->isOwned())
+        OS << " owned";
       if (F->getRace() == RaceQualifier::Shared)
         OS << " shared";
       if (F->getRace() == RaceQualifier::Isolated)

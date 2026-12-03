@@ -2313,6 +2313,23 @@ begin
     ownedVarOf := nil;
 end;
 
+{ e, if it is an owned field of a class: F in a method, or obj.F. }
+function ownedFieldOf(e: PNode): PDecl;
+var
+  d: PDecl;
+begin
+  ownedFieldOf := nil;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  d := nil;
+  if e^.kind = nkNameRef then
+    d := e^.refDecl
+  else if e^.kind = nkField then
+    d := e^.fieldDecl;
+  if (d <> nil) and (d^.kind = dkField) and d^.isOwned then
+    ownedFieldOf := d;
+end;
+
 function ownedIndex(v: PDecl): longint;
 var
   i: longint;
@@ -3337,6 +3354,15 @@ begin
   begin
     { (the callee could replace the object without freeing it) }
     ms('owned variable ''');
+    maN(v^.ident.spelling);
+    ma(''' cannot be passed as a variable parameter');
+    errR(e^.b, nodeRange(e));
+    exit(false);
+  end;
+  v := ownedFieldOf(e);
+  if (v <> nil) and (e <> ownedTarget) then
+  begin
+    ms('owned field ''');
     maN(v^.ident.spelling);
     ma(''' cannot be passed as a variable parameter');
     errR(e^.b, nodeRange(e));
@@ -6349,6 +6375,15 @@ begin
           end
           else
             checkRaceDecl(m^.race, m^.fieldType, m^.ident, 'field');
+          if m^.isOwned and not isError(m^.fieldType) and
+             (m^.fieldType^.kind <> tyClass) then
+          begin
+            ms('owned field ''');
+            maN(m^.ident.spelling);
+            ma(''' must be of a class type, not ');
+            maT(m^.fieldType);
+            errR(m^.ident.loc, identRange(m^.ident));
+          end;
           listAdd(fields, m);
         end;
       dkRoutine:
