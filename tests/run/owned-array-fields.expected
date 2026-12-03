@@ -1,0 +1,31 @@
+-- some slots set
+create i1
+create i3
+create g01
+create g10
+create s
+destroy s
+destroy g10
+destroy g01
+destroy i3
+destroy i1
+-- assign over an element
+create a
+create b
+destroy a
+destroy b
+nil: TRUE
+-- move out of an element
+create m
+took m, slot nil: TRUE
+alive: m
+destroy m
+-- a child destructor raises
+create x
+create y
+create z
+destroy z
+destroy y
+destroy x
+caught: boom in y
+done

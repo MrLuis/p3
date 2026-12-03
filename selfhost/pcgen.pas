@@ -4973,6 +4973,46 @@ begin
   hasManagedFields := false;
 end;
 
+{ Is e an owned variable (x: TFoo owned), an owned field of a class (F in a
+  method, or obj.F), or an element of an owned array field (F[i], obj.F[i, j])? }
+function isOwnedTarget(e: PNode): boolean;
+var
+  depth, i: longint;
+  b: PNode;
+  d: PDecl;
+  t: PType;
+begin
+  isOwnedTarget := false;
+  depth := 0;
+  b := e;
+  while b^.kind = nkIndex do
+  begin
+    if b^.idxProp <> nil then
+      exit;
+    b := b^.base;
+    depth := depth + 1;
+  end;
+  d := nil;
+  if b^.kind = nkField then
+    d := b^.fieldDecl
+  else if b^.kind = nkNameRef then
+    d := b^.refDecl;
+  if d = nil then
+    exit;
+  if (d^.kind = dkVar) and (depth = 0) then
+    exit(d^.isOwned);
+  if (d^.kind <> dkField) or not d^.isOwned then
+    exit;
+  t := d^.fieldType;
+  for i := 1 to depth do
+  begin
+    if (t = nil) or (t^.kind <> tyArray) then
+      exit;
+    t := t^.elementType;
+  end;
+  isOwnedTarget := (t <> nil) and (t^.kind = tyClass);
+end;
+
 { A variadic argument of an external routine, with C's promotions:
   ordinals to at least int, reals (doubles) as they are, string constants
   as C strings. }

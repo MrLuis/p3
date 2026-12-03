@@ -454,9 +454,23 @@ void CodeGenModule::emitCleanup(ClassType *C, llvm::Function *F){
     llvm::Type *Ptr = B.getPtrTy();
     llvm::Value *Pending =
         B.CreateCall(classRuntime("__pas_free_exc", Ptr, {}), {}, "owned.exc");
-    for (FieldDecl *Fd : llvm::reverse(Owned))
+    for (FieldDecl *Fd : llvm::reverse(Owned)) {
+      llvm::Value *Addr = fieldAddress(F->getArg(0), C, Fd);
+      if (auto *A = llvm::dyn_cast<ArrayType>(Fd->getType())) {
+        // an array of owned objects: all its elements, the last first
+        uint64_t N = 1;
+        for (Type *T = A; (A = llvm::dyn_cast<ArrayType>(T)); T = A->getElementType()) {
+          OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+          N *= static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
+        }
+        B.CreateCall(classRuntime("__pas_owned_free_array", B.getVoidTy(),
+                                  {Ptr, B.getInt64Ty(), Ptr}),
+                     {Addr, B.getInt64(N), Pending});
+        continue;
+      }
       B.CreateCall(classRuntime("__pas_owned_free", B.getVoidTy(), {Ptr, Ptr}),
-                   {fieldAddress(F->getArg(0), C, Fd), Pending});
+                   {Addr, Pending});
+    }
   }
   B.CreateRetVoid();
 }

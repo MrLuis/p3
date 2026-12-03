@@ -1750,17 +1750,33 @@ void CodeGenModule::visitAssignStmt(AssignStmt *S){
 /// Is E an owned variable (`x: TFoo owned`) or an owned field of a class
 /// (F in a method, or obj.F)?
 bool CodeGenModule::isOwnedVar(Expr *E){
-  if (auto *FE = llvm::dyn_cast<FieldExpr>(E)) {
-    auto *F = llvm::dyn_cast_or_null<FieldDecl>(FE->getMember());
-    return F && F->isOwned();
+  // an element of an owned array field: F[i], obj.F[i, j]
+  unsigned Depth = 0;
+  Expr *Base = E;
+  while (auto *I = llvm::dyn_cast<IndexExpr>(Base)) {
+    if (I->getProperty())
+      return false;
+    Base = I->getBase();
+    ++Depth;
   }
-  auto *N = llvm::dyn_cast<NameRefExpr>(E);
-  if (!N)
+  FieldDecl *F = nullptr;
+  if (auto *FE = llvm::dyn_cast<FieldExpr>(Base))
+    F = llvm::dyn_cast_or_null<FieldDecl>(FE->getMember());
+  else if (auto *N = llvm::dyn_cast<NameRefExpr>(Base)) {
+    F = llvm::dyn_cast_or_null<FieldDecl>(N->getDecl());
+    if (!F && Depth == 0) {
+      auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+      return V && V->isOwned();
+    }
+  }
+  if (!F || !F->isOwned())
     return false;
-  if (auto *F = llvm::dyn_cast_or_null<FieldDecl>(N->getDecl()))
-    return F->isOwned();
-  auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
-  return V && V->isOwned();
+  Type *T = F->getType();
+  for (unsigned I = 0; I < Depth && T; ++I) {
+    auto *A = llvm::dyn_cast<ArrayType>(T);
+    T = A ? A->getElementType() : nullptr;
+  }
+  return T && T->isClass();
 }
 
 

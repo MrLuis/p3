@@ -1693,7 +1693,10 @@ Type *Checker::visitAddrOfExpr(AddrOfExpr *E){
                 {E->getOperand()->getRange()});
     return errorType();
   }
-  if (FieldDecl *OF = ownedFieldOf(E->getOperand())) {
+  FieldDecl *OwnedF = ownedFieldOf(E->getOperand());
+  if (!OwnedF)
+    OwnedF = ownedArrayOf(E->getOperand());
+  if (FieldDecl *OF = OwnedF) {
     Diags.error(E->getOperand()->getBeginLoc(),
                 "cannot take the address of owned field '" +
                     OF->getName().Spelling + "'",

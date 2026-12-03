@@ -7816,15 +7816,38 @@ begin
           consumeToken;
           n := nameRef(name);
           { an owned field: move obj.F, move Self.F, move a.b.F }
-          while (tok.kind = tkPeriod) and (peekKind = tkIdentifier) do
+          { or an element of an owned array: move F[i], move obj.F[i, j] }
+          while ((tok.kind = tkPeriod) and (peekKind = tkIdentifier)) or
+                (tok.kind = tkLSquare) do
           begin
-            consumeToken; { '.' }
-            name := makeIdentifier(tok);
-            consumeToken;
-            fieldNode := newNode(nkField, n^.b, prevTokEnd);
-            fieldNode^.base := n;
-            fieldNode^.fieldName := name;
-            n := fieldNode;
+            if tok.kind = tkPeriod then
+            begin
+              consumeToken; { '.' }
+              name := makeIdentifier(tok);
+              consumeToken;
+              fieldNode := newNode(nkField, n^.b, prevTokEnd);
+              fieldNode^.base := n;
+              fieldNode^.fieldName := name;
+              n := fieldNode;
+            end
+            else
+            begin
+              lbrack := consumeToken;
+              repeat
+                lo := parseExpression;
+                if lo = nil then
+                  exit;
+                fieldNode := newNode(nkIndex, n^.b, lo^.e);
+                fieldNode^.base := n;
+                fieldNode^.index := lo;
+                n := fieldNode;
+              until not tryConsume(tkComma);
+              if not expect(tkRSquare, 'after array index') then
+              begin
+                diagNote(lbrack, 'to match this ''[''');
+                exit;
+              end;
+            end;
           end;
           fieldNode := newNode(nkMove, lparen, prevTokEnd);
           fieldNode^.inner := n;

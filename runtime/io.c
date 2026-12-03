@@ -1780,6 +1780,11 @@ void __pas_owned_free(void **slot, PasOwnedExc *exc) {
   exc->address = f.address;
 }
 
+void __pas_owned_free_array(void **slots, int64_t n, PasOwnedExc *exc) {
+  for (int64_t i = n - 1; i >= 0; --i)
+    __pas_owned_free(&slots[i], exc);
+}
+
 void __pas_owned_done(PasOwnedExc *exc, int32_t raised) {
   if (!exc->object)
     return;

@@ -2313,21 +2313,83 @@ begin
     ownedVarOf := nil;
 end;
 
-{ e, if it is an owned field of a class: F in a method, or obj.F. }
-function ownedFieldOf(e: PNode): PDecl;
+{ The owned field of a class that e names, F in a method or obj.F, and how
+  many indexes follow it (a field F: array[..] of TFoo owned is indexed down
+  to an element); nil if e is not one. }
+function ownedFieldPath(e: PNode; var depth: longint): PDecl;
 var
   d: PDecl;
 begin
-  ownedFieldOf := nil;
-  while e^.kind = nkParen do
-    e := e^.inner;
+  ownedFieldPath := nil;
+  depth := 0;
+  repeat
+    if e^.kind = nkParen then
+      e := e^.inner
+    else if (e^.kind = nkIndex) and (e^.idxProp = nil) then
+    begin
+      e := e^.base;
+      depth := depth + 1;
+    end
+    else
+      break;
+  until false;
   d := nil;
   if e^.kind = nkNameRef then
     d := e^.refDecl
   else if e^.kind = nkField then
     d := e^.fieldDecl;
   if (d <> nil) and (d^.kind = dkField) and d^.isOwned then
+    ownedFieldPath := d;
+end;
+
+{ The type of the owned field d indexed depth times, or nil. }
+function ownedFieldElem(d: PDecl; depth: longint): PType;
+var
+  t: PType;
+  i: longint;
+begin
+  t := d^.fieldType;
+  for i := 1 to depth do
+  begin
+    if (t = nil) or (t^.kind <> tyArray) then
+      exit(nil);
+    t := t^.elementType;
+  end;
+  ownedFieldElem := t;
+end;
+
+{ e, if it is an owned object: an owned field of a class (F in a method, or
+  obj.F), or an element of an owned array field (F[i], obj.F[i, j]). }
+function ownedFieldOf(e: PNode): PDecl;
+var
+  d: PDecl;
+  depth: longint;
+  t: PType;
+begin
+  ownedFieldOf := nil;
+  d := ownedFieldPath(e, depth);
+  if d = nil then
+    exit;
+  t := ownedFieldElem(d, depth);
+  if (t <> nil) and (t^.kind = tyClass) then
     ownedFieldOf := d;
+end;
+
+{ e, if it is an owned array field of a class, or some of its rows (F,
+  obj.F, F[i] of a two-dimensional one): not an element. }
+function ownedArrayOf(e: PNode): PDecl;
+var
+  d: PDecl;
+  depth: longint;
+  t: PType;
+begin
+  ownedArrayOf := nil;
+  d := ownedFieldPath(e, depth);
+  if d = nil then
+    exit;
+  t := ownedFieldElem(d, depth);
+  if (t <> nil) and (t^.kind = tyArray) then
+    ownedArrayOf := d;
 end;
 
 function ownedIndex(v: PDecl): longint;
@@ -3360,6 +3422,8 @@ begin
     exit(false);
   end;
   v := ownedFieldOf(e);
+  if v = nil then
+    v := ownedArrayOf(e);
   if (v <> nil) and (e <> ownedTarget) then
   begin
     ms('owned field ''');
@@ -6160,7 +6224,7 @@ end;
 
 procedure defineClassMembers(c: PType; ts: PTypeSpec);
 var
-  pt: PType;
+  pt, elemTy: PType;
   parentClass, owner, pc, it: PType;
   members, fields, vtable, listed, listedWhere, impls: TPtrList;
   own: TIntMap;
@@ -6375,14 +6439,26 @@ begin
           end
           else
             checkRaceDecl(m^.race, m^.fieldType, m^.ident, 'field');
-          if m^.isOwned and not isError(m^.fieldType) and
-             (m^.fieldType^.kind <> tyClass) then
+          if m^.isOwned and not isError(m^.fieldType) then
           begin
-            ms('owned field ''');
-            maN(m^.ident.spelling);
-            ma(''' must be of a class type, not ');
-            maT(m^.fieldType);
-            errR(m^.ident.loc, identRange(m^.ident));
+            { a class, or a static array (of arrays) of one: its elements }
+            elemTy := m^.fieldType;
+            while elemTy^.kind = tyArray do
+              elemTy := elemTy^.elementType;
+            if (elemTy^.kind = tyDynArray) or (elemTy^.kind <> tyClass) then
+            begin
+              ms('owned field ''');
+              maN(m^.ident.spelling);
+              if m^.fieldType^.kind = tyDynArray then
+                ma(''' cannot be a dynamic array; only a class or a static ' +
+                   'array of a class can be owned')
+              else
+              begin
+                ma(''' must be of a class type or a static array of one, not ');
+                maT(m^.fieldType);
+              end;
+              errR(m^.ident.loc, identRange(m^.ident));
+            end;
           end;
           listAdd(fields, m);
         end;

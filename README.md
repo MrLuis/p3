@@ -160,8 +160,13 @@ end;
   owner's life dangles.
 - A destructor that raises does not stop the other fields being freed; its
   exception is raised once the object is freed.
+- A static array field owns each element: `Items: array[1..3] of TFoo
+  owned` frees the elements that are not nil, the last first, and a
+  two-dimensional one too. Elements are assigned and moved one at a time
+  (`Items[2] := TFoo.Create`, `move Items[2]`); the array is not assigned or
+  copied as a whole, and `Free` on an element is an error.
 - Only fields of classes: not of records, not class vars, and not yet
-  arrays of objects.
+  dynamic arrays.
 
 ### Template strings
 

@@ -1,0 +1,16 @@
+; Owned array fields (objfpc). The cleanup function frees an array field's
+; elements with one call, __pas_owned_free_array (the element count, all
+; dimensions, and the last element first), in reverse declaration order
+; with the class's other owned fields; assigning to an element frees the
+; object it had (__pas_owned_set).
+; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/owned-array-fields.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; RUN: opt -passes=verify -disable-output %t.ll
+
+; CHECK-LABEL: define internal void @pas.tparent.reset(
+; CHECK: call void @__pas_owned_set(
+; CHECK-LABEL: define internal void @cleanup.tparent(ptr %self)
+; CHECK: %owned.exc = call ptr @__pas_free_exc()
+; CHECK: call void @__pas_owned_free_array(ptr %{{.*}}, i64 6, ptr %owned.exc)
+; CHECK: call void @__pas_owned_free_array(ptr %{{.*}}, i64 3, ptr %owned.exc)
+; CHECK: call void @__pas_owned_free(ptr %{{.*}}, ptr %owned.exc)

@@ -446,6 +446,9 @@ void __pas_owned_done(PasOwnedExc *exc, int32_t raised);
  * declared first; __pas_free_instance raises the first exception kept, after
  * the object's memory is released. */
 PasOwnedExc *__pas_free_exc(void);
+/* The elements of an array field (`F: array[..] of TFoo owned`), the last
+ * first: __pas_owned_free on each. */
+void __pas_owned_free_array(void **slots, int64_t n, PasOwnedExc *exc);
 
 /*===- Operating system (sys.c) ---------------------------------------------===*/
 const char *__pas_sys_strerror(void);

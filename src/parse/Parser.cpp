@@ -5721,12 +5721,32 @@ Expr *Parser::parseFactor() {
       consumeToken();
       Expr *Operand = Ctx.create<NameRefExpr>(Var);
       // an owned field: move obj.F, move Self.F, move a.b.F
-      while (Tok.is(tok::period) && peekToken().is(tok::identifier)) {
-        consumeToken();
-        Identifier Field = makeIdentifier(Tok);
-        consumeToken();
-        Operand = Ctx.create<FieldExpr>(SourceRange(Var.Loc, PrevTokEnd),
-                                        Operand, Field);
+      // or an element of an owned array: move F[i], move obj.F[i, j]
+      for (;;) {
+        if (Tok.is(tok::period) && peekToken().is(tok::identifier)) {
+          consumeToken();
+          Identifier Field = makeIdentifier(Tok);
+          consumeToken();
+          Operand = Ctx.create<FieldExpr>(SourceRange(Var.Loc, PrevTokEnd),
+                                          Operand, Field);
+          continue;
+        }
+        if (Tok.is(tok::l_square)) {
+          SourceLocation LBrack = consumeToken();
+          do {
+            Expr *Idx = parseExpression();
+            if (!Idx)
+              return nullptr;
+            Operand = Ctx.create<IndexExpr>(
+                SourceRange(Var.Loc, Idx->getRange().getEnd()), Operand, Idx);
+          } while (tryConsume(tok::comma));
+          if (!expect(tok::r_square, "after array index")) {
+            Diags.note(LBrack, "to match this '['");
+            return nullptr;
+          }
+          continue;
+        }
+        break;
       }
       return Ctx.create<MoveExpr>(SourceRange(Start, PrevTokEnd), Operand);
     }

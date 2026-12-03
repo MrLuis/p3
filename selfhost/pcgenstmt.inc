@@ -1184,11 +1184,7 @@ begin
     exit;
   end;
   v := convertForAssign(visitExpr(value), value^.typ, tt, value^.b);
-  if ((target^.kind = nkNameRef) and (target^.refDecl <> nil) and
-      ((target^.refDecl^.kind = dkVar) or (target^.refDecl^.kind = dkField)) and
-      target^.refDecl^.isOwned) or
-     ((target^.kind = nkField) and (target^.fieldDecl <> nil) and
-      (target^.fieldDecl^.kind = dkField) and target^.fieldDecl^.isOwned) then
+  if isOwnedTarget(target) then
   begin
     { an owned variable or field: frees the object it had }
     dst := emitAddress(target);
@@ -8178,6 +8174,9 @@ var
   d: PDecl;
   pending, ignored: TV;
   anyOwned: boolean;
+  t: PType;
+  bd: TOrdinalBounds;
+  total: int64;
 begin
   curFn := f;
   resetAddrAligns;
@@ -8206,8 +8205,25 @@ begin
     begin
       d := PDecl(listGet(c^.classMembers, k));
       if (d^.kind = dkField) and d^.isOwned then
-        ignored := call2(classRuntime('__pas_owned_free', 'void', 'ptr,ptr'),
-                         fieldAddress(irArg(f, 0), c, d), pending, '');
+        if d^.fieldType^.kind = tyArray then
+        begin
+          { an array of owned objects: all its elements, the last first }
+          total := 1;
+          t := d^.fieldType;
+          while t^.kind = tyArray do
+          begin
+            bd := getOrdinalBounds(t^.indexType);
+            total := total * (bd.hi - bd.lo + 1);
+            t := t^.elementType;
+          end;
+          ignored := call3(classRuntime('__pas_owned_free_array', 'void',
+                                        'ptr,i64,ptr'),
+                           fieldAddress(irArg(f, 0), c, d), i64c(total),
+                           pending, '');
+        end
+        else
+          ignored := call2(classRuntime('__pas_owned_free', 'void', 'ptr,ptr'),
+                           fieldAddress(irArg(f, 0), c, d), pending, '');
     end;
   end;
   irRetVoid;

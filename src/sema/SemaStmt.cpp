@@ -995,6 +995,18 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
       diagOwnedEscape(OV, S->getValue(),
                       TV && TV->getVarKind() == VarDecl::Result);
   }
+  // An owned array is not copied, or assigned, as a whole.
+  if (FieldDecl *AF = ownedArrayOf(Target); AF && !TargetTy->isError())
+    Diags.error(Target->getBeginLoc(),
+                "owned array field '" + AF->getName().Spelling +
+                    "' cannot be assigned as a whole; assign its elements",
+                {Target->getRange()});
+  if (FieldDecl *AF = ownedArrayOf(S->getValue()); AF && !ValueTy->isError())
+    Diags.error(S->getValue()->getBeginLoc(),
+                "owned array field '" + AF->getName().Spelling +
+                    "' cannot be copied as a whole; its elements can be "
+                    "stored in an owner with 'move'",
+                {S->getValue()->getRange()});
   // An owned field's object can be kept by an owner only with `move`.
   if (FieldDecl *OF = ownedFieldOf(S->getValue());
       OF && !ValueTy->isError() && (OwnedV || ownedFieldOf(Target)))

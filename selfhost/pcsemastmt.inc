@@ -4721,6 +4721,24 @@ begin
     if not local then
       diagOwnedEscape(ov, s^.value, (tv <> nil) and (tv^.varKind = vkResult));
   end;
+  { An owned array is not copied, or assigned, as a whole. }
+  ownedF := ownedArrayOf(target);
+  if (ownedF <> nil) and not isError(targetTy) then
+  begin
+    ms('owned array field ''');
+    maN(ownedF^.ident.spelling);
+    ma(''' cannot be assigned as a whole; assign its elements');
+    errR(target^.b, nodeRange(target));
+  end;
+  ownedF := ownedArrayOf(s^.value);
+  if (ownedF <> nil) and not isError(valueTy) then
+  begin
+    ms('owned array field ''');
+    maN(ownedF^.ident.spelling);
+    ma(''' cannot be copied as a whole; its elements can be stored in an ' +
+       'owner with ''move''');
+    errR(s^.value^.b, nodeRange(s^.value));
+  end;
   { An owned field's object can be kept by an owner only with move. }
   ownedF := ownedFieldOf(s^.value);
   if (ownedF <> nil) and not isError(valueTy) and
@@ -7431,7 +7449,7 @@ end;
 
 function visitAddrOf(e: PNode): PType;
 var
-  r, x, pick: PDecl;
+  r, x, pick, ownedF: PDecl;
   t, xr: PType;
   op: PNode;
   why: string;
@@ -7533,10 +7551,13 @@ begin
     errR(op^.b, nodeRange(op));
     exit;
   end;
-  if ownedFieldOf(op) <> nil then
+  ownedF := ownedFieldOf(op);
+  if ownedF = nil then
+    ownedF := ownedArrayOf(op);
+  if ownedF <> nil then
   begin
     ms('cannot take the address of owned field ''');
-    maN(ownedFieldOf(op)^.ident.spelling);
+    maN(ownedF^.ident.spelling);
     ma('''');
     errR(op^.b, nodeRange(op));
     exit;
