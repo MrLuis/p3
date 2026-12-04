@@ -1,0 +1,78 @@
+name: Self-hosted
+
+# The build and the tests on a machine of ours (a Linux x86-64 runner,
+# labels self-hosted and p3-linux-x64), in a container that is removed
+# after the job: nothing a failing test leaves behind survives it.
+#
+# Safety, as the repository is public: no pull_request trigger (a fork can
+# never run code here), only pushes by people who can write to the
+# repository, and no secrets. Keep the runner registered with --ephemeral
+# and limited to this repository (docs/self-hosted-runners.md).
+on:
+  push:
+    branches: [main, 'self-hosted*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One machine: runs queue, and an older run of the same branch is dropped.
+concurrency:
+  group: self-hosted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64:
+    runs-on: [self-hosted, linux, x64, p3-linux-x64]
+    timeout-minutes: 120
+    container: debian:trixie
+    env:
+      LLVM_VERSION: 23
+    steps:
+      - name: Install the tools and LLVM
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates \
+            wget gnupg lsb-release cmake ninja-build python3 python3-pip python3-venv \
+            g++ zlib1g-dev libzstd-dev libedit-dev libxml2-dev \
+            unixodbc-dev libsqliteodbc gcc-mingw-w64-x86-64 >/dev/null
+          wget -q https://apt.llvm.org/llvm.sh
+          bash llvm.sh "$LLVM_VERSION" >/dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "llvm-$LLVM_VERSION-dev" \
+            "llvm-$LLVM_VERSION-tools" "clang-$LLVM_VERSION" >/dev/null
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install -q lit
+          {
+            echo "/opt/venv/bin"
+            echo "/usr/lib/llvm-$LLVM_VERSION/bin"
+          } >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm \
+            -DCMAKE_C_COMPILER=clang-$LLVM_VERSION -DCMAKE_CXX_COMPILER=clang++-$LLVM_VERSION \
+            -DP3_CROSS_TARGETS=x86_64-w64-mingw32
+
+      - name: Build
+        run: |
+          ninja -C build
+          ninja -C build p3-self
+
+      - name: Test
+        run: ninja -C build check
+
+      - name: Bootstrap the self-hosted compiler
+        run: ninja -C build check-bootstrap
+
+      - name: Test suite with stage 2
+        run: P3_UNDER_TEST=$PWD/build/bootstrap/stage2/bin/p3 lit -sv build/tests
+
+      # The container is removed with the job, but its files in the
+      # workspace (made by root) are not: the next checkout must not meet them.
+      - name: Clean the workspace
+        if: always()
+        run: |
+          rm -rf "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.[!.]* 2>/dev/null || true
