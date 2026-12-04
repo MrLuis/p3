@@ -1,0 +1,12 @@
+{
+  "name": "odbc",
+  "version": "0.1.0",
+  "description": "A database through ODBC: the RTL's odbc unit and a small wrapper",
+  "main": "src/odbcdemo.pas",
+  "output": "bin/odbc",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "libraryPaths": ["/opt/homebrew/opt/unixodbc/lib"],
+  "optimize": 0,
+  "debug": true
+}

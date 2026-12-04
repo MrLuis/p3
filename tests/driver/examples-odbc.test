@@ -1,0 +1,29 @@
+; examples/odbc: the odbc unit and a small wrapper, built from its p3.json and
+; run against SQLite's ODBC driver (a connection string naming the driver
+; file; ODBCSYSINI points at the test's directory, so that no configuration
+; of the machine is read).
+; REQUIRES: odbc-sqlite
+; RUN: rm -rf %t && mkdir -p %t && cp -R %S/../../examples/odbc %t/
+; RUN: rm -rf %t/odbc/bin
+; RUN: cd %t/odbc && %p3-project 2>&1 | count 0
+; RUN: env ODBCSYSINI=%t ODBCINI=%t/odbc.ini %t/odbc/bin/odbc "DRIVER=%odbc-sqlite-driver;Database=%t/people.db" south | FileCheck %s
+; RUN: not env ODBCSYSINI=%t ODBCINI=%t/odbc.ini %t/odbc/bin/odbc | FileCheck --check-prefix=USAGE %s
+; RUN: not env ODBCSYSINI=%t ODBCINI=%t/odbc.ini %t/odbc/bin/odbc DSN=p3-no-such-source | FileCheck --check-prefix=NODSN %s
+; CHECK: Everyone
+; CHECK-NEXT:         name   region     balance
+; CHECK-NEXT:          Ann    north     1200.50
+; CHECK-NEXT:           Bo    north      850.00
+; CHECK-NEXT:           Cy    south      400.00
+; CHECK-NEXT:          Mia    south         n/a
+; CHECK-NEXT:         Zoë     west     2100.00
+; CHECK:      People in south
+; CHECK-NEXT:           Cy      400.00
+; CHECK-NEXT:   total: 400.00 over 1 person(s)
+; CHECK:      After a 10% raise in south
+; CHECK:      People in south
+; CHECK-NEXT:           Cy      440.00
+; CHECK:      Rows: 5, inside the transaction: 6
+; CHECK-NEXT: After the rollback: 5
+; CHECK:      A bad statement: SQLSTATE HY000
+; USAGE: usage: odbc CONNECTION-STRING [REGION]
+; NODSN: ODBC error: [IM002]
