@@ -35,7 +35,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates \
             wget gnupg lsb-release cmake ninja-build python3 python3-pip python3-venv \
             g++ zlib1g-dev libzstd-dev libedit-dev libxml2-dev \
-            unixodbc-dev libsqliteodbc gcc-mingw-w64-x86-64 >/dev/null
+            unixodbc-dev libsqliteodbc >/dev/null
           wget -q https://apt.llvm.org/llvm.sh
           bash llvm.sh "$LLVM_VERSION" >/dev/null
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "llvm-$LLVM_VERSION-dev" \
@@ -53,8 +53,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm \
-            -DCMAKE_C_COMPILER=clang-$LLVM_VERSION -DCMAKE_CXX_COMPILER=clang++-$LLVM_VERSION \
-            -DP3_CROSS_TARGETS=x86_64-w64-mingw32
+            -DCMAKE_C_COMPILER=clang-$LLVM_VERSION -DCMAKE_CXX_COMPILER=clang++-$LLVM_VERSION
 
       - name: Build
         run: |

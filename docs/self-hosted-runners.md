@@ -8,8 +8,7 @@ workflow).
 ## What the job does
 
 It runs in a `debian:trixie` container (the runner's host needs Docker):
-installs LLVM 23, builds p3 and p3-self with the Windows cross runtime, and
-runs `check`, `check-bootstrap` and the suite with the stage 2 compiler, with
+installs LLVM 23, builds p3 and p3-self, and runs `check`, `check-bootstrap` and the suite with the stage 2 compiler, with
 unixODBC and SQLite's ODBC driver installed so the ODBC tests run. The
 container is removed after the job, and a last step empties the workspace
 (the files made by root in the container).
