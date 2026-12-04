@@ -1,4 +1,4 @@
-; examples/simd: the byte count and the dot product by a scalar loop, 128-bit
+; examples/simd: the byte count and the dot products (doubles and singles) by a scalar loop, 128-bit
 ; vectors and (where there is AVX2) 256-bit ones all give the same answers,
 ; with the AVX2 routines on and off.
 ; RUN: rm -rf %t && mkdir -p %t && cp -R %S/../../examples/simd %t/
@@ -11,9 +11,14 @@
 ; CHECK-NEXT: counts agree
 ; CHECK-NEXT: dot product: 198851
 ; CHECK-NEXT: dot products agree
+; CHECK-NEXT: single dot product: 198851
+; CHECK-NEXT: single dot products agree
 ; CHECK: scalar loop {{ *}}{{[0-9.]+}} us {{ *}}1.0x
 ; CHECK: vector[16] of Byte
 ; CHECK: vector[2] of Double
+; CHECK: vector[4] of Single
+; CHECK: vector[8], dispatched
 ; OFF: processor: no AVX2 in use
 ; OFF: counts agree
 ; OFF: dot products agree
+; OFF: single dot products agree

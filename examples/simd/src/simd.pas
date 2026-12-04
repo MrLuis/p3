@@ -1,13 +1,14 @@
 program simd;
-{ SIMD in p3, in three steps, on two small jobs: counting the bytes equal to
-  one value, and the dot product of two arrays of doubles.
+{ SIMD in p3, in three steps, on three small jobs: counting the bytes equal to
+  one value, and the dot product of two arrays of doubles and of two arrays
+  of singles (32-bit floats, eight to a ymm register).
 
     1. scalar: a plain loop.
     2. vector[16] of Byte, vector[2] of Double: 16 bytes (SSE2, NEON), two
        doubles at a time. Every x86-64 and AArch64 processor has them, so
        the program needs no option and no test.
-    3. vector[32] of Byte, vector[4] of Double: 32 bytes and four doubles,
-       one ymm register with AVX2. The program is built for the generic
+    3. vector[32] of Byte, vector[4] of Double, vector[8] of Single: 32
+       bytes, four doubles and eight singles, one ymm register with AVX2. The program is built for the generic
        CPU, and these two routines are marked [Target('avx2')], so that they
        may use AVX2 whatever it is built for; CpuHas(cfAVX2) tells, as the
        program runs, whether this processor has it. Where it has not (or on
@@ -30,12 +31,16 @@ type
   TB32 = vector[32] of Byte;
   TD2 = vector[2] of Double;
   TD4 = vector[4] of Double;
+  TS4 = vector[4] of Single;
+  TS8 = vector[8] of Single;
   TBytes = array[0..ByteCount - 1] of Byte;
   TDoubles = array[0..DoubleCount - 1] of Double;
+  TSingles = array[0..DoubleCount - 1] of Single;
 
 var
   Bytes: TBytes;
   X, Y: TDoubles;
+  FX, FY: TSingles;
   Seed: QWord;
 
 function c_clock: Int64; cdecl; external 'c' name 'clock';
@@ -182,11 +187,69 @@ begin
     DotWide := Dot2;
 end;
 
+{ ---- the same dot product on singles: twice the lanes per register ---- }
+
+function DotScalarS: Single;
+var
+  i: longint;
+  s: Single;
+begin
+  s := 0;
+  for i := 0 to DoubleCount - 1 do
+    s := s + FX[i] * FY[i];
+  DotScalarS := s;
+end;
+
+function Dot4S: Single;
+var
+  i: longint;
+  a, b, acc: TS4;
+begin
+  acc := VectorLoad(TS4, @FX[0]) * 0;
+  i := 0;
+  while i + 4 <= DoubleCount do
+  begin
+    a := VectorLoad(TS4, @FX[i]);
+    b := VectorLoad(TS4, @FY[i]);
+    acc := acc + a * b;
+    i := i + 4;
+  end;
+  Dot4S := (acc[1] + acc[2]) + (acc[3] + acc[4]);
+end;
+
+[Target('avx2')]
+function Dot8S: Single;
+var
+  i: longint;
+  a, b, acc: TS8;
+begin
+  acc := VectorLoad(TS8, @FX[0]) * 0;
+  i := 0;
+  while i + 8 <= DoubleCount do
+  begin
+    a := VectorLoad(TS8, @FX[i]);
+    b := VectorLoad(TS8, @FY[i]);
+    acc := acc + a * b;
+    i := i + 8;
+  end;
+  Dot8S := ((acc[1] + acc[2]) + (acc[3] + acc[4])) +
+           ((acc[5] + acc[6]) + (acc[7] + acc[8]));
+end;
+
+function DotWideS: Single;
+begin
+  if CpuHas(cfAVX2) then
+    DotWideS := Dot8S
+  else
+    DotWideS := Dot4S;
+end;
+
 { ---- the timing: the best of 7 rounds, in microseconds per call ---- }
 
 type
   TCountFn = function(c: Byte): longint;
   TDotFn = function: Double;
+  TDotSFn = function: Single;
 
 var
   Sunk: Double;
@@ -227,6 +290,24 @@ begin
   TimeDot := best * 1e6;
 end;
 
+function TimeDotS(f: TDotSFn): Double;
+var
+  t, best: Double;
+  r, i: longint;
+begin
+  best := 1e9;
+  for r := 1 to 7 do
+  begin
+    t := Now;
+    for i := 1 to 2000 do
+      Sunk := Sunk + f();
+    t := (Now - t) / 2000;
+    if t < best then
+      best := t;
+  end;
+  TimeDotS := best * 1e6;
+end;
+
 procedure Row(const Name: string; us, base: Double);
 begin
   writeln(Format('  %-24s %9.2f us  %5.1fx', [Name, us, base / us]));
@@ -248,6 +329,8 @@ begin
     { whole numbers: the sums are exact whatever the order of the additions }
     X[i] := Next mod 8;
     Y[i] := Next mod 8;
+    FX[i] := X[i];
+    FY[i] := Y[i];
   end;
   if ParamCount > 0 then
     CpuDisable(cfAVX2);
@@ -281,6 +364,13 @@ begin
   else
     writeln('dot products DIFFER');
 
+  agree := (DotScalarS = dwant) and (Dot4S = dwant) and (DotWideS = dwant);
+  writeln('single dot product: ', Format('%.0f', [DotScalarS]));
+  if agree then
+    writeln('single dot products agree')
+  else
+    writeln('single dot products DIFFER');
+
   writeln;
   writeln('count the bytes equal to a value, 1 MB:');
   t0 := TimeCount(@CountScalar);
@@ -297,6 +387,14 @@ begin
   Row('vector[2] of Double', d1, d0);
   d2 := TimeDot(@DotWide);
   Row('vector[4], dispatched', d2, d0);
+  writeln;
+  writeln('the same on two arrays of 16384 singles:');
+  d0 := TimeDotS(@DotScalarS);
+  Row('scalar loop', d0, d0);
+  d1 := TimeDotS(@Dot4S);
+  Row('vector[4] of Single', d1, d0);
+  d2 := TimeDotS(@DotWideS);
+  Row('vector[8], dispatched', d2, d0);
   if Sunk = 42 then
     writeln;
 end.

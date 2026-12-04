@@ -671,6 +671,19 @@ produces on any host:
 p3 --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S scan.pas -o -   # vpcmpeqb ... %ymm
 ```
 
+**`Single`, the 32-bit float.** `Single` (not in ISO mode) is a `Double`'s
+smaller sibling: `vector[8] of Single` fills a `ymm` register where
+`vector[4] of Double` does, and it is the type of C's `float` in `cdecl`
+externals. As in Free Pascal and C, an expression with a `Single` and a `Double`
+is a `Double`, but one with a `Single` and an integer or a real constant is a
+`Single` (`s * 2.5` stays `Single`, so a loop of singles stays in singles); a
+`Double` assigned to a `Single` narrows without a message, and `var` and `out`
+parameters need exactly the type. `Single(x)` and `Double(x)` convert. The
+math functions (`Sqrt`, `Sin`, ...) compute in double and give a `Single`
+back for a `Single`; `Write`, `Format` and `array of const` take it as a
+double, so a `Single` shows its own digits: `0.1` as `Single` writes
+`0.1000000015` with 10 decimals.
+
 **One executable for old and new CPUs.** Build for the generic CPU, mark the
 routine that may use AVX2 with `[Target('avx2')]`, and choose with the `cpu`
 unit when the program runs:
