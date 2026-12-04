@@ -6,8 +6,8 @@ name: Self-hosted
 #
 # Safety, as the repository is public: no pull_request trigger (a fork can
 # never run code here), only pushes by people who can write to the
-# repository, and no secrets. Keep the runner registered with --ephemeral
-# and limited to this repository (docs/self-hosted-runners.md).
+# repository, and no secrets. The runner is limited to this repository
+# (docs/self-hosted-runners.md); each job runs in a container of its own.
 on:
   push:
     branches: [main, 'self-hosted*']

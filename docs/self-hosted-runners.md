@@ -15,17 +15,22 @@ container is removed after the job, and a last step empties the workspace
 
 ## Registering a runner
 
-On the machine, as a user without sudo, from the runner's folder (Settings,
-Actions, Runners, New runner gives the download and a token):
+On the machine, as a user without sudo (it needs Docker access: the docker
+group), from the runner's folder (Settings, Actions, Runners, New runner gives
+the download and a token, good for about an hour):
 
     ./config.sh --url https://github.com/MrLuis/p3 --token <token> \
-      --ephemeral --labels p3-linux-x64 --unattended --replace
-    ./run.sh
+      --labels p3-linux-x64 --name dev2 --unattended --replace
+    sudo ./svc.sh install <user> && sudo ./svc.sh start   # as a service
 
-`--ephemeral` makes the runner take one job and unregister itself; start it
-again with a new token for the next one. The workflow asks for the labels
-`self-hosted`, `linux`, `x64` and `p3-linux-x64` (the first three are added by
-the runner itself).
+or `./run.sh` in a terminal. The runner is persistent: it stays listed and
+takes every job. Do not register it with `--ephemeral` unless something
+registers it again after each job (GitHub removes an ephemeral runner when its
+job ends). The workflow asks for the labels `self-hosted`, `linux`, `x64` and
+`p3-linux-x64` (the first three are added by the runner itself).
+
+Each job runs in its own container, so what a job leaves behind is only the
+workspace folder (emptied by the job's last step) and Docker's image cache.
 
 ## Safety (the repository is public)
 
