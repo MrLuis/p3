@@ -547,6 +547,8 @@ begin
           f := copy(f, 2, length(f));
         argAdd(extra, f);
       end
+      else if l = '-lodbc' then { external 'odbc': odbc32 on Windows }
+        argAdd(extra, '-lodbc32')
       else
         listAdd(extra, listGet(libraries, i));
     end;
