@@ -40,3 +40,49 @@ where the routines keep their byte-by-byte code.
 The short CompareText and UpperCase cost about 1-3 ns more: the test of
 the length, and (UpperCase) the long path being in the routine, although
 not taken; the byte-by-byte code they run is the one they had.
+
+## AVX2 passes (x86-64)
+
+`compare.py` is the same comparison on a machine, steadier: it alternates
+two builds of `strbench.pas`, one with the units of a commit and one with
+the working tree's, both compiled from source and for the generic CPU (no
+`-mcpu`), and keeps the best of several runs.
+
+```sh
+python3 bench/strings/compare.py build/bin/p3 origin/main 0.3 9
+```
+
+AMD Ryzen 7 7840HS (self-hosted runner), -O2, best of 9 runs of 0.3 s,
+`main` against the 32-byte AVX2 passes (`rtl/simdscan.pas`), which a program
+built with no options runs where the processor has AVX2, from 128 bytes up:
+
+| Routine, input | main (ns) | AVX2 passes (ns) | |
+|---|---:|---:|---:|
+| PosEx, 19 bytes | 3.5 | 3.7 | 0.95x |
+| PosEx, 61 bytes | 6.1 | 5.8 | 1.05x |
+| PosEx, 120 KB | 6150 | 3250 | 1.9x |
+| StringReplace, 120 KB | 47850 | 45400 | 1.05x |
+| CompareStr, short | 1.2 | 1.0 | 1.2x |
+| CompareStr, 64 bytes | 2.8 | 3.3 | 0.85x |
+| CompareStr, 1 KB | 33.6 | 20.0 | 1.7x |
+| CompareText, 1 KB | 33.4 | 21.0 | 1.6x |
+| UpperCase, short | 18.3 | 18.9 | 0.97x |
+| UpperCase, 120 KB | 7950 | 6100 | 1.3x |
+| UpperCase, 120 KB, nothing to change | 3550 | 1800 | 2.0x |
+| LowerCase, 120 KB | 7750 | 6250 | 1.2x |
+| TStringList.Text, 2000 lines | 55200 | 52600 | 1.05x |
+| HttpParseRequest, 8 headers | 218 | 217 | 1.0x |
+
+StringReplace, DupeString, ReverseString, AddChar and LoadFromFile are
+dominated by copying and allocation, which the passes do not change.
+
+Two lessons from the first version, which measured 0.3x on short
+CompareStr: a test and a call put into a small routine (CompareStr, PosEx)
+can make it too big for LLVM to expand into its callers, or put a frame on
+its fast path. The hand-off to the AVX2 pass is now a call in a `[NoInline]`
+routine of its own, after the first 128 bytes have been compared 16 at a
+time. The 64-byte CompareStr pays for that call (0.5 ns). On a processor
+without AVX2 (checked on ARM) the same code is as fast as `main`, and the
+unrolled 16-byte loops that now run after the first 128 bytes are faster
+(CompareStr 1 KB 1.35x on Apple silicon).
+

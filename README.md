@@ -723,7 +723,8 @@ The unit library uses all this itself. `PosEx` and `Pos`, `CompareStr`,
 on inputs of 128 bytes or more, in routines marked `[Target('avx2')]`; below
 that, and on a processor without AVX2, they run the 16-byte code (SSE2 or
 NEON). A program built with no options gets this on any x86-64 machine that
-has it (`bench/strings` measures it).
+has it. On a Ryzen 7 7840HS, inputs of 1 KB and more went 1.2x to 2.0x
+faster (`bench/strings/README.md`).
 
 ### Reachability pruning
 
