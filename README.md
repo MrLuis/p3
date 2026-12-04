@@ -689,6 +689,10 @@ else
   r := CountGeneric(n, c);
 ```
 
+A complete program, with the 128-bit and 256-bit versions of two jobs, the
+timings and the check that all agree, is
+[`examples/simd`](examples/simd/README.md).
+
 `[Target('feature', ...)]` (or `[Target('avx2,fma')]`) lets that routine use
 the features whatever the program is built for; the names are the ones of
 `-mattr` (`sse4.2`, `popcnt`, `avx`, `avx2`, `fma`, `bmi2`, `avx512f`,

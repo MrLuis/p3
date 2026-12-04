@@ -1,0 +1,19 @@
+; examples/simd: the byte count and the dot product by a scalar loop, 128-bit
+; vectors and (where there is AVX2) 256-bit ones all give the same answers,
+; with the AVX2 routines on and off.
+; RUN: rm -rf %t && mkdir -p %t && cp -R %S/../../examples/simd %t/
+; RUN: rm -rf %t/simd/bin
+; RUN: cd %t/simd && %p3-project 2>&1 | count 0
+; RUN: %t/simd/bin/simd | FileCheck %s
+; RUN: %t/simd/bin/simd off | FileCheck --check-prefix=OFF %s
+; CHECK: processor:
+; CHECK: count of 3: 150338
+; CHECK-NEXT: counts agree
+; CHECK-NEXT: dot product: 198851
+; CHECK-NEXT: dot products agree
+; CHECK: scalar loop {{ *}}{{[0-9.]+}} us {{ *}}1.0x
+; CHECK: vector[16] of Byte
+; CHECK: vector[2] of Double
+; OFF: processor: no AVX2 in use
+; OFF: counts agree
+; OFF: dot products agree

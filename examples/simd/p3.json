@@ -1,0 +1,9 @@
+{
+  "name": "simd",
+  "version": "0.1.0",
+  "description": "SIMD vectors, wider vectors, and run-time dispatch on the CPU",
+  "main": "src/simd.pas",
+  "output": "bin/simd",
+  "mode": "objfpc",
+  "optimize": 2
+}

@@ -50,5 +50,6 @@ that. Executables go to the project's `bin/`, which git ignores.
 | `generators` | source generators and compiletime functions: `[EnumNames]` gives an enumeration `ToString`/`TryParse`, `[Json]` gives records `ToJson`, a CRC table computed by the compiler; see its [README](generators/README.md) |
 | `sqlite` | SQLite through the RTL's `sqlite3` unit, a small wrapper with tagged SQL templates, tuples and an enumerator; see its [README](sqlite/README.md) |
 | `odbc` | a database through the RTL's `odbc` unit (UTF-16 `W` functions, any driver): a wrapper with bound parameters, NULLs, transactions and errors with the SQLSTATE; see its [README](odbc/README.md) |
+| `simd` | vectors of bytes and doubles, 128 and 256 bits, one program for old and new CPUs: `[Target('avx2')]` routines chosen at run time with `CpuHas`; see its [README](simd/README.md) |
 | `netasync` | a concurrent TCP echo server built on the `netasync` unit: async/await sockets, `scope`/`spawn`/`detached`, unit-library `threading`; see its [README](netasync/README.md) |
 | `netrouter` | chi-style routing with the `netrouter` unit: URL parameters, expressions, middleware, sub-routers, on a small netasync server; see its [README](netrouter/README.md) |
