@@ -1,6 +1,6 @@
 # libpascalrt: the C runtime linked into every Pascal executable.
 # Lands in <build>/lib so the compiler finds it at <bindir>/../lib.
-add_library(pascalrt STATIC io.c sys.c ansi.c format.c async.c)
+add_library(pascalrt STATIC io.c sys.c ansi.c format.c async.c cpu.c)
 target_include_directories(pascalrt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # async.c asks for POSIX with _XOPEN_SOURCE, which hides the BSD extensions
 # it uses (MAP_ANONYMOUS, _SC_NPROCESSORS_ONLN); _DARWIN_C_SOURCE brings them
@@ -46,7 +46,8 @@ install(TARGETS pascalrt ARCHIVE DESTINATION lib)
 
 # libpascalrt.ll: the runtime as LLVM IR, which p3 links into optimized
 # programs so that small runtime functions are inlined (optimization.md,
-# item 3). Needs this LLVM's own clang and llvm-link; without them p3
+# item 3). Not in it: async.c and cpu.c
+# (cpu.c has inline assembly, which the self-hosted compiler cannot emit). Needs this LLVM's own clang and llvm-link; without them p3
 # works as before, calling the library.
 find_program(P3_RT_CLANG NAMES clang-${P3_LLVM_VERSION} clang
              HINTS ${LLVM_TOOLS_BINARY_DIR} NO_DEFAULT_PATH)
@@ -155,7 +156,7 @@ endif()
 foreach(triple ${P3_CROSS_LIST})
   find_program(P3_CROSS_CC_${triple} ${triple}-gcc REQUIRED)
   find_program(P3_CROSS_AR_${triple} ${triple}-ar REQUIRED)
-  set(srcs io sys ansi format async)
+  set(srcs io sys ansi format async cpu)
   # MinGW-w64: one runtime per C library, as the headers see it
   # (__MSVCRT_VERSION__): lib/<triple>/msvcrt and lib/<triple>/ucrt. p3
   # links the one that matches the user's toolchain (or P3_WINDOWS_CRT),
