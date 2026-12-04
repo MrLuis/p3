@@ -11,6 +11,10 @@ unit sysutils;
 
 interface
 
+{ (cpu and simdscan: for the 32-byte AVX2 passes inside; the library lists
+  every unit it needs here, for programs compiled with -fseparate-units) }
+uses cpu, simdscan;
+
 const
 {$IFDEF MSWINDOWS}
   PathDelim = '\';
@@ -140,7 +144,8 @@ implementation
 
 type
   { 16 bytes of a string at once (SIMD: SSE2, NEON): the scans of long
-    strings go 16 bytes at a time }
+    strings go 16 bytes at a time, and 32 at a time first where the
+    processor has AVX2 (simdscan, for inputs of 64 bytes or more) }
   TScan16 = vector[16] of byte;
 
 type
@@ -778,6 +783,8 @@ var
 begin
   n := length(s);
   i := 1;
+  if (n >= MinLength) and CpuHas(cfAVX2) then
+    i := FindInRange32(s, i, n, lo, hi);
   while i + 15 <= n do
   begin
     v := VectorLoad(TScan16, s, i);
@@ -805,6 +812,8 @@ begin
     else
       stack[j] := chr(ord(stack[j]) + 32);
     j := j + 1;
+    if (n - j >= MinLength) and CpuHas(cfAVX2) then
+      j := ChangeCase32(stack, j, n, lo, hi, down);
     while j + 16 <= n do
     begin
       v := VectorLoad(TScan16, stack, j);
@@ -832,6 +841,8 @@ begin
   else
     buf[j] := chr(ord(buf[j]) + 32);
   j := j + 1;
+  if (n - j >= MinLength) and CpuHas(cfAVX2) then
+    j := ChangeCase32(buf, j, n, lo, hi, down);
   while j + 16 <= n do
   begin
     v := VectorLoad(TScan16, buf, j);
@@ -925,6 +936,8 @@ var
   mask: QWord;
 begin
   i := 0;
+  if (n >= MinLength) and CpuHas(cfAVX2) then
+    i := EqualPrefix32(a, b, n);
   while i + 16 <= n do
   begin
     mask := VectorMask(VectorLoad(TScan16, a, 1 + i) <>
@@ -1069,6 +1082,15 @@ begin
   fc := sub[1];
   first := ord(fc);
   final := ord(sub[m]);
+  if (last - i >= MinLength - 1) and CpuHas(cfAVX2) then
+  begin
+    i := Find32(sub, s, m, i, last, k);
+    if k > 0 then
+    begin
+      posFrom := k;
+      exit;
+    end;
+  end;
   while i + 15 <= last do
   begin
     mask := VectorMask((VectorLoad(TScan16, s, i) = first) and

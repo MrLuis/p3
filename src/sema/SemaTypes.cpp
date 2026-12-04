@@ -1603,6 +1603,21 @@ void Checker::checkAttributes(Decl *D){
 }
 
 
+/// R, the definition of a routine declared before (forward, in an interface,
+/// or in its class), puts its attributes on that declaration, which is the
+/// one the rest of the compiler knows the routine by.
+void Checker::mergeAttributes(Decl *Canon, Decl *R){
+  if (R->getAttributes().empty())
+    return;
+  checkAttributes(R);
+  llvm::SmallVector<Attribute, 4> As(Canon->getAttributes().begin(),
+                                     Canon->getAttributes().end());
+  As.append(R->getAttributes().begin(), R->getAttributes().end());
+  Canon->setAttributes(Ctx.copyArray<Attribute>(As));
+  AttributesChecked.insert(Canon);
+}
+
+
 /// [Target('avx2')], [Target('avx2', 'fma')] or [Target('avx2,fma')] on a
 /// routine: string literals naming features the compiler knows.
 void Checker::checkTargetAttribute(Decl *D, const Attribute &A){

@@ -1067,6 +1067,7 @@ void Checker::declareRoutine(RoutineDecl *R){
     Fwd->setBody(R->getBody());
     Fwd->setResultName(R->hasResultName()); // (as where its body is)
     R->setCanonical(Fwd);
+    mergeAttributes(Fwd, R);
     if (R->isInline())
       Fwd->setInline();
     if (R->isCompiletime())

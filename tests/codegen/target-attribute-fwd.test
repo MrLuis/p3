@@ -1,0 +1,18 @@
+; [Target('avx2')] on the definition of a routine declared before (forward,
+; or in its class) counts as on the routine; a feature named in both
+; declarations is there once; a routine without one has none.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -S -emit-llvm %S/Inputs/target-attribute-fwd.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -S -emit-llvm %S/Inputs/target-attribute-fwd.pas -o %t.attr.ll -mattr=+sse4.2
+; RUN: FileCheck --check-prefix=MATTR %s < %t.attr.ll
+; REQUIRES: llvm-target-x86
+; (twice and plain share the group: the same feature, written once or twice)
+; CHECK-DAG: define internal i32 @pas.twice({{.*}}) #[[TWICE:[0-9]+]]
+; CHECK-DAG: define internal void @pas.tcounter.add({{.*}}) #[[ADD:[0-9]+]]
+; CHECK-DAG: define internal i32 @pas.plain({{.*}}) #[[TWICE]]
+; CHECK-DAG: define internal i32 @pas.other({{.*}}) #[[OTHER:[0-9]+]]
+; CHECK-DAG: attributes #[[TWICE]] = {{.*}}"target-features"="+avx2"
+; CHECK-DAG: attributes #[[ADD]] = {{.*}}"target-features"="+avx2,+fma"
+; CHECK-DAG: attributes #[[OTHER]] = { nounwind }
+; MATTR-DAG: define internal i32 @pas.plain({{.*}}) #[[PLAIN:[0-9]+]]
+; MATTR-DAG: attributes #[[PLAIN]] = {{.*}}"target-features"="+sse4.2,+avx2"

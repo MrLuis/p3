@@ -51,6 +51,14 @@ begin
   end;
   writeln('list matches: ', bad = 0);
 
+  { CpuDisable turns features off for CpuHas, CpuReset asks the processor again }
+  for f := cfSSE42 to cfSVE do
+    CpuDisable(f);
+  writeln('all disabled: ', (CpuFeatureList = '') and not CpuHas(cfAVX2) and
+          not CpuHas(cfNEON));
+  CpuReset;
+  writeln('reset: ', CpuFeatureList = list);
+
   { the names }
   writeln(CpuFeatureName(cfAVX2), ' ', CpuFeatureName(cfAVX512BW), ' ',
           CpuFeatureName(cfNEON), ' ', CpuFeatureName(cfCRC32), ' ',

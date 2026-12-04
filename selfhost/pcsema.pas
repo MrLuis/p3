@@ -4932,6 +4932,21 @@ begin
   end;
 end;
 
+{ r, the definition of a routine declared before (forward, in an interface,
+  or in its class), puts its attributes on that declaration (canon), which
+  is the one the rest of the compiler knows the routine by. }
+procedure mergeAttributes(canon, r: PDecl);
+var
+  i: longint;
+begin
+  if r^.attrs.count = 0 then
+    exit;
+  checkAttributes(r);
+  for i := 0 to r^.attrs.count - 1 do
+    listAdd(canon^.attrs, listGet(r^.attrs, i));
+  canon^.attrsChecked := true;
+end;
+
 { The attributes of a type declaration and of its fields and members. }
 procedure checkTypeAttributes(td: PDecl);
 var
@@ -7534,6 +7549,7 @@ begin
     m^.resultName := r^.resultName;
     m^.implDecl := r;
     r^.canonical := m;
+    mergeAttributes(m, r);
     checkRoutineBody(m);
     exit;
   end;
@@ -7685,6 +7701,7 @@ begin
   m^.resultName := r^.resultName; { (as where its body is) }
   m^.implDecl := r;
   r^.canonical := m;
+  mergeAttributes(m, r);
   if r^.isInline then
     m^.isInline := true;
   checkRoutineBody(m);
@@ -10202,6 +10219,7 @@ begin
     fwd^.body := r^.body;
     fwd^.resultName := r^.resultName; { (as where its body is) }
     r^.canonical := fwd;
+    mergeAttributes(fwd, r);
     if r^.isInline then
       fwd^.isInline := true;
     if r^.isCompiletime then

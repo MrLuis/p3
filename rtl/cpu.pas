@@ -10,11 +10,16 @@
   without AVX2 is an illegal instruction, so only call it after CpuHas.
 
   The processor is asked once, when the program starts (the unit's
-  initialization; runtime/sys.c, __pas_cpu_features). x86 features also need
-  the operating system to save the wider registers, which is checked: a CPU
-  with AVX in a system that does not save its registers says no. A feature
-  of another family (cfNEON on x86-64) is always False, and the answer does
-  not depend on how the program was built. }
+  first CpuHas; runtime/cpu.c, __pas_cpu_features: a few microseconds, more
+  in some virtual machines, so a program that never asks never pays). x86
+  features also need the operating system to save the wider registers,
+  which is checked: a CPU with AVX in a system that does not save its
+  registers says no. A feature of another family (cfNEON on x86-64) is
+  always False, and the answer does not depend on how the program was built.
+
+  CpuDisable and CpuReset are for tests and for comparing code paths: they
+  change the answer CpuHas gives, not the processor. Call them while one
+  thread runs (at the start of a program or a test). }
 unit cpu;
 
 {$H+}
@@ -33,6 +38,11 @@ type
 { Whether the processor has f. }
 function CpuHas(f: TCpuFeature): boolean;
 
+{ Makes CpuHas(f) False from now on (the code paths of f's absence can be run
+  and tested on a machine that has it). CpuReset asks the processor again. }
+procedure CpuDisable(f: TCpuFeature);
+procedure CpuReset;
+
 { The name the compiler knows f by, in [Target('...')] and -mattr: 'avx2',
   'avx512bw', 'neon', 'crc', ... }
 function CpuFeatureName(f: TCpuFeature): string;
@@ -50,11 +60,41 @@ implementation
 function cpu_features: QWord; cdecl; external name '__pas_cpu_features';
 
 var
+  { 0 until the processor was asked; then the features, with the top bit
+    set: one word, so that a thread reads both or neither }
   Mask: QWord;
 
-function CpuHas(f: TCpuFeature): boolean;
+function Detect: QWord;
 begin
-  CpuHas := ((Mask shr Ord(f)) and 1) <> 0;
+  Detect := cpu_features or (QWord(1) shl 63);
+end;
+
+function CpuHas(f: TCpuFeature): boolean;
+var
+  m: QWord;
+begin
+  m := Mask;
+  if m = 0 then
+  begin
+    m := Detect;
+    Mask := m;
+  end;
+  CpuHas := ((m shr Ord(f)) and 1) <> 0;
+end;
+
+procedure CpuDisable(f: TCpuFeature);
+var
+  m: QWord;
+begin
+  m := Mask;
+  if m = 0 then
+    m := Detect;
+  Mask := m and not (QWord(1) shl Ord(f));
+end;
+
+procedure CpuReset;
+begin
+  Mask := 0;
 end;
 
 function CpuFeatureName(f: TCpuFeature): string;
@@ -107,6 +147,4 @@ begin
   {$ENDIF}
 end;
 
-initialization
-  Mask := cpu_features;
 end.

@@ -1310,7 +1310,8 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
 /// features are not inlined by LLVM, which is what is wanted.
 void CodeGenModule::addRoutineTargetFeatures(RoutineDecl *R,
                                              llvm::Function *F){
-  std::string Features = F->getFnAttribute("target-features").getValueAsString().str();
+  std::string Base = F->getFnAttribute("target-features").getValueAsString().str();
+  std::string Own; // the routine's, each once
   bool Added = false;
   for (const Attribute &A : R->getAttributes()) {
     if (A.Name.Name != "target")
@@ -1326,15 +1327,17 @@ void CodeGenModule::addRoutineTargetFeatures(RoutineDecl *R,
         const TargetFeature *TF = findTargetFeature(Name);
         if (!TF || !targetFeatureApplies(*TF, M.getTargetTriple()))
           continue;
-        if (!Features.empty())
-          Features += ',';
-        Features += '+' + Name;
+        if (("," + Own + ",").find(",+" + Name + ",") != std::string::npos)
+          continue;
+        if (!Own.empty())
+          Own += ',';
+        Own += '+' + Name;
         Added = true;
       }
     }
   }
   if (Added)
-    F->addFnAttr("target-features", Features);
+    F->addFnAttr("target-features", Base.empty() ? Own : Base + "," + Own);
 }
 
 

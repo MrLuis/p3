@@ -2057,6 +2057,8 @@ var
   x86, arm: boolean;
 begin
   family := targetFeatureFamily(feature);
+  if pos(',+' + feature + ',', ',' + f^.extraFeatures + ',') > 0 then
+    exit; { (each once) }
   x86 := (pos('x86_64', modTriple) = 1) or (pos('amd64', modTriple) = 1);
   arm := (pos('aarch64', modTriple) = 1) or (pos('arm64', modTriple) = 1);
   if ((family = 1) and x86) or ((family = 2) and arm) then

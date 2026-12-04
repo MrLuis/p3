@@ -111,7 +111,8 @@ begin
     begin
       if Count(n, c) <> CountPlain(n, c) then
         wrong := wrong + 1;
-      if CountAvx2(n, c) <> CountGeneric(n, c) then
+      { (the AVX2 routine only where the processor has AVX2) }
+      if CpuHas(cfAVX2) and (CountAvx2(n, c) <> CountGeneric(n, c)) then
         wrong := wrong + 1;
     end;
   for c := 0 to 6 do

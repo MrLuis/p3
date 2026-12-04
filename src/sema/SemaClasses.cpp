@@ -2223,6 +2223,7 @@ void Checker::declareMethodBody(RoutineDecl *R){
     M->setResultName(R->hasResultName());
     M->setImplementation(R);
     R->setCanonical(M);
+    mergeAttributes(M, R);
     checkRoutineBody(M);
     return;
   }
@@ -2321,6 +2322,7 @@ void Checker::declareMethodBody(RoutineDecl *R){
   M->setResultName(R->hasResultName()); // (as where its body is)
   M->setImplementation(R);
   R->setCanonical(M);
+  mergeAttributes(M, R);
   if (R->isInline())
     M->setInline();
   checkRoutineBody(M);

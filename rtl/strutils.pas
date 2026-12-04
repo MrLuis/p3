@@ -8,6 +8,9 @@ unit strutils;
 
 interface
 
+{ (for the 32-byte AVX2 passes inside; see sysutils) }
+uses cpu, simdscan;
+
 function ReverseString(const s: string): string;
 function LeftStr(const s: string; count: longint): string;
 function RightStr(const s: string; count: longint): string;
@@ -51,7 +54,8 @@ implementation
 uses sysutils;
 
 type
-  { 16 bytes of a string at once (SIMD: SSE2, NEON) }
+  { 16 bytes of a string at once (SIMD: SSE2, NEON; and 32 first with AVX2,
+    simdscan) }
   TScan16 = vector[16] of byte;
 
 { Makes the result once and writes it through a pointer, reading s from
@@ -407,6 +411,15 @@ begin
   fc := sub[1];
   first := ord(fc);
   final := ord(sub[m]);
+  if (last - i >= MinLength - 1) and CpuHas(cfAVX2) then
+  begin
+    i := Find32(sub, s, m, i, last, k);
+    if k > 0 then
+    begin
+      findFrom := k;
+      exit;
+    end;
+  end;
   while i + 15 <= last do
   begin
     mask := VectorMask((VectorLoad(TScan16, s, i) = first) and

@@ -700,15 +700,23 @@ on a processor without the feature it is an illegal instruction. The compiler
 does not inline it into a caller without the feature, which is what makes the
 test worth its cost: put the test around a loop, not inside it.
 
-The unit `cpu` asks the processor once, when the program starts: `CpuHas(f)`
+The unit `cpu` asks the processor once, at the first `CpuHas`: `CpuHas(f)`
 for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,
 `cfBMI2`, `cfAVX512F`, `cfAVX512BW`, `cfAVX512VL` on x86-64; `cfNEON`, `cfAES`,
 `cfCRC32`, `cfLSE`, `cfDOTPROD`, `cfSVE` on AArch64), `CpuFeatureList` (what
 there is, by name), `CpuFeatureName` and `CpuFamily`. The answer is about the
 processor, not about how the program was built, and a feature the operating
 system does not support is not reported (AVX needs the system to save the wide
-registers, which is checked). The unit library's own scans stay 16 bytes wide
-for now.
+registers, which is checked). `CpuDisable(f)` makes `CpuHas(f)` False from
+then on and `CpuReset` asks the processor again: to run and test the generic
+path on a machine that has the feature.
+
+The unit library uses all this itself. `PosEx` and `Pos`, `CompareStr`,
+`CompareText`, `UpperCase` and `LowerCase` scan 32 bytes at a time with AVX2,
+on inputs of 64 bytes or more, in routines marked `[Target('avx2')]`; below
+that, and on a processor without AVX2, they run the 16-byte code (SSE2 or
+NEON). A program built with no options gets this on any x86-64 machine that
+has it (`bench/strings` measures it).
 
 ### Reachability pruning
 
