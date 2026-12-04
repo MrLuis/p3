@@ -18,4 +18,9 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --modes=objfpc --ref p3 --new %t.p3 %S/.. | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --modes=objfpc --extra="-ferror-limit=0 -I %S/../run/Inputs/classes/lib" --ref p3 --new %t.p3 %S/.. | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=-c --modes=objfpc --extra="-ferror-limit=0 -I %S/../run/Inputs/classes/lib -o /dev/null" --ref p3 --new %t.p3 %S/../sema/Inputs/classes %S/../run/Inputs/classes/lib | FileCheck %s
+; The lexer error after the end of a program that specializes a generic (the
+; C++ parser for the reparse lexes one token past the end).
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=-c --modes=objfpc --extra="-o /dev/null" --ref p3 --new %t.p3 %S/Inputs/eof-lookahead | FileCheck %s
+; Attributes before `type` and before the type's name: both are kept.
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=-c --modes=tp --extra="-o /dev/null" --ref p3 --new %t.p3 %S/../sema/Inputs/attributes/before-type.pas | FileCheck %s
 ; CHECK: runs, 0 differ

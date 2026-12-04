@@ -1969,8 +1969,17 @@ void Parser::attachAttributes(AttrList &Pending, llvm::ArrayRef<Decl *> Ds) {
   if (Pending.empty() || Ds.empty())
     return;
   llvm::ArrayRef<Attribute> A = takeAttributes(Pending);
-  for (Decl *D : Ds)
-    D->setAttributes(A);
+  for (Decl *D : Ds) {
+    if (D->getAttributes().empty()) {
+      D->setAttributes(A);
+      continue;
+    }
+    // (a type declaration written `[A] type [B] T = ...` has both)
+    llvm::SmallVector<Attribute, 4> All(D->getAttributes().begin(),
+                                        D->getAttributes().end());
+    All.append(A.begin(), A.end());
+    D->setAttributes(Ctx.copyArray<Attribute>(All));
+  }
 }
 
 // The `inline` directive (after the keyword at Loc): whether the routine is

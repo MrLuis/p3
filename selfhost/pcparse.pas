@@ -2700,6 +2700,19 @@ begin
   parseSpecializeType := ts;
 end;
 
+{ The C++ compiler makes a new Parser to reparse a generic, and its
+  constructor lexes the next token of the lexer it is given (the one that
+  read the source), before the replay starts. Nothing uses that token, but
+  an error in the text after the end of the program shows there (invalid
+  character), so it is read here too: the state of the lexer is not restored
+  afterwards. }
+procedure lexOneAhead;
+var
+  scratch: TToken;
+begin
+  lexNext(lx, scratch);
+end;
+
 function reparseGeneric(g: PDecl): PDecl;
 var
   savedLx: TLexer;
@@ -2712,6 +2725,7 @@ var
   toks: PGenericTokens;
   savedHidden, savedLambdas: longint;
 begin
+  lexOneAhead;
   savedLx := lx;
   savedTok := tok;
   savedPeek := peekTok;
@@ -2783,6 +2797,7 @@ var
   toks, m: PGenericTokens;
   td: PDecl;
 begin
+  lexOneAhead;
   savedLx := lx;
   savedTok := tok;
   savedPeek := peekTok;

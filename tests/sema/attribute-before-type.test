@@ -1,0 +1,5 @@
+; Attributes before the `type` keyword and before the type's own name both
+; belong to the type: each is checked (neither replaces the other).
+; RUN: not %p3 --mode=tp -c %S/Inputs/attributes/before-type.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK-DAG: before-type.pas:6:8: error: an argument of attribute 'Gen' must be a constant
+; CHECK-DAG: before-type.pas:4:6: error: an argument of attribute 'Gen' must be a constant
