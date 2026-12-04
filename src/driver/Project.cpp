@@ -403,7 +403,7 @@ public:
 
 /// The settings of a project file, checked.
 struct Settings {
-  std::optional<std::string> Main, Output, Target, CPU, GeneratedDir;
+  std::optional<std::string> Main, Output, Target, CPU, Features, GeneratedDir;
   std::optional<LangMode> Mode;
   std::optional<SafeLevel> Safe;
   std::optional<unsigned> OptLevel, ErrorLimit, GeneratorTimeout;
@@ -512,6 +512,8 @@ public:
         S.Target = string(V, N);
       } else if (N == "cpu") {
         S.CPU = string(V, N);
+      } else if (N == "features") {
+        S.Features = string(V, N);
       } else if (N == "mode") {
         if (V.K == JValue::String && V.Text == "iso")
           S.Mode = LangMode::ISO;
@@ -663,6 +665,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.TargetTriple = *S.Target;
   if (S.CPU && !Opts.GivenCPU)
     Opts.TargetCPU = *S.CPU;
+  if (S.Features && Opts.TargetFeatures.empty()) // -mattr wins
+    Opts.TargetFeatures = *S.Features;
   if (S.ErrorLimit && !Opts.GivenErrorLimit)
     Opts.ErrorLimit = *S.ErrorLimit;
   Opts.DebugInfo = Opts.DebugInfo || S.Debug.value_or(false);

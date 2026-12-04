@@ -1,0 +1,27 @@
+; Vectors wider than 16 bytes use the registers the target CPU has: xmm with
+; the generic x86-64 (a 32-byte vector is two operations), ymm with AVX2
+; (x86-64-v3, or -mattr=+avx2 alone), zmm and mask registers with AVX-512
+; (x86-64-v4). Checked in the assembly, so
+; it needs no AVX machine to run (vector-wide-neon.test: AArch64).
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/vector-wide-asm.pas -o %t.generic.s
+; RUN: FileCheck --check-prefix=SSE %s < %t.generic.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S %S/Inputs/vector-wide-asm.pas -o %t.avx2.s
+; RUN: FileCheck --check-prefix=AVX2 %s < %t.avx2.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mattr=+avx2 -S %S/Inputs/vector-wide-asm.pas -o %t.attr.s
+; RUN: FileCheck --check-prefix=AVX2 %s < %t.attr.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v4 -S %S/Inputs/vector-wide-asm.pas -o %t.avx512.s
+; RUN: FileCheck --check-prefix=AVX512 %s < %t.avx512.s
+; RUN: not grep -E '%[yz]mm' %t.generic.s
+; RUN: not grep %zmm %t.avx2.s
+; RUN: not grep %zmm %t.attr.s
+; REQUIRES: llvm-target-x86
+; (-DAG: the order of the routines in the assembly is not the test's business.)
+; SSE-DAG: pcmpeqb {{.*}}%xmm
+; SSE-DAG: pmovmskb %xmm
+; SSE-DAG: mulpd {{.*}}%xmm
+; AVX2-DAG: vpcmpeqb {{.*}}%ymm
+; AVX2-DAG: vpmovmskb %ymm
+; AVX2-DAG: vmulpd {{.*}}%ymm
+; AVX512-DAG: vpcmpeqb {{.*}}%zmm{{.*}}%k
+; AVX512-DAG: kmovq %k
+; AVX512-DAG: vmulpd {{.*}}%zmm

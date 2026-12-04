@@ -1,0 +1,12 @@
+; The wide-vector program (vector-wide.pas) built for AVX2 (x86-64-v3, and the
+; feature named alone) answers as the generic build does. Runs where the host
+; CPU has AVX2 (lit.cfg.py).
+; REQUIRES: avx2
+; RUN: %p3 --mode=objfpc -mcpu=x86-64-v3 %S/vector-wide.pas -o %t
+; RUN: %t | diff - %S/vector-wide.expected
+; RUN: %p3 --mode=objfpc -O2 -mcpu=x86-64-v3 %S/vector-wide.pas -o %t.fast
+; RUN: %t.fast | diff - %S/vector-wide.expected
+; RUN: %p3 --mode=objfpc -O2 -mattr=+avx2 %S/vector-wide.pas -o %t.attr
+; RUN: %t.attr | diff - %S/vector-wide.expected
+; RUN: %p3 --mode=objfpc -O2 -mcpu=native %S/vector-wide.pas -o %t.native
+; RUN: %t.native | diff - %S/vector-wide.expected

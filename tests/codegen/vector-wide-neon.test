@@ -1,0 +1,7 @@
+; On AArch64 a 32- or 64-byte vector is several 16-byte NEON operations (the
+; assembly needs no ARM machine). REQUIRES: llvm-target-aarch64
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -S %S/Inputs/vector-wide-asm.pas -o %t.s
+; RUN: FileCheck %s < %t.s
+; REQUIRES: llvm-target-aarch64
+; CHECK-DAG: cmeq {{v[0-9]+}}.16b
+; CHECK-DAG: fmul {{v[0-9]+}}.2d

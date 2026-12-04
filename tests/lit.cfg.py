@@ -82,6 +82,38 @@ config.substitutions.append(("%selfhost-flags", selfhost_flags))
 # %cmake: unset in a build directory configured before it was added.
 config.substitutions.append(("%cmake", getattr(config, "cmake", "cmake")))
 config.substitutions.append(("%build-dir", config.p3_obj_root))
+# The host CPU's x86 vector features: REQUIRES: avx2 (x86-64-v3's AVX2, BMI2,
+# FMA, ...) and REQUIRES: avx512 (x86-64-v4's AVX-512 F, BW, CD, DQ, VL), for
+# the tests that build with -mcpu=x86-64-v3 or -v4 and run the program. Read
+# from /proc/cpuinfo (Linux) or sysctl (an Intel Mac); other hosts have none.
+def _x86_cpu_flags():
+    import platform
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        return set()
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("flags"):
+                        return set(line.split(":", 1)[1].split())
+        elif sys.platform == "darwin":
+            import subprocess
+            out = ""
+            for key in ("machdep.cpu.features", "machdep.cpu.leaf7_features"):
+                out += " " + subprocess.run(["sysctl", "-n", key], capture_output=True,
+                                            text=True).stdout
+            return {w.lower().replace(".", "_") for w in out.split()}
+    except OSError:
+        pass
+    return set()
+
+
+_cpu = _x86_cpu_flags()
+if {"avx2", "bmi2", "fma", "movbe"} <= _cpu:
+    config.available_features.add("avx2")
+if {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"} <= _cpu:
+    config.available_features.add("avx512")
+
 # ODBC (the odbc unit): REQUIRES: odbc where the driver manager can be linked
 # (Windows always; elsewhere unixODBC's libodbc, found in P3_ODBC_LIBDIR or the
 # usual library directories), with %odbc-L the -L flag that finds it.

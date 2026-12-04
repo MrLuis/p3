@@ -1,0 +1,17 @@
+; p3.json: "cpu" and "features" are -mcpu and -mattr. The command line wins over
+; the file, each key on its own.
+; RUN: rm -rf %t && mkdir -p %t/src
+; RUN: printf 'program p;\nbegin\n  writeln(1);\nend.\n' > %t/src/p.pas
+; RUN: printf '{"name": "p", "main": "src/p.pas", "target": "x86_64-linux-gnu", "cpu": "x86-64-v3", "features": "+avx2,-sse4.2"}' > %t/p3.json
+; RUN: cd %t && %p3-project --emit-llvm -o - | FileCheck --check-prefix=FILE %s
+; FILE: "target-cpu"="x86-64-v3" "target-features"="+avx2,-sse4.2"
+; RUN: cd %t && %p3-project -mattr=+bmi2 --emit-llvm -o - | FileCheck --check-prefix=ATTR %s
+; ATTR: "target-cpu"="x86-64-v3" "target-features"="+bmi2"
+; RUN: cd %t && %p3-project -mcpu=skylake --emit-llvm -o - | FileCheck --check-prefix=CPU %s
+; CPU: "target-cpu"="skylake" "target-features"="+avx2,-sse4.2"
+; RUN: cd %t && %p3-project --no-project -mcpu=x86-64-v2 --target=x86_64-linux-gnu --emit-llvm src/p.pas -o - | FileCheck --check-prefix=NONE %s
+; NONE: "target-cpu"="x86-64-v2"
+; NONE-NOT: avx2
+; RUN: printf '{"name": "p", "main": "src/p.pas", "features": 3}' > %t/p3.json
+; RUN: cd %t && not %p3-project --emit-llvm -o - 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: features

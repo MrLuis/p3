@@ -19,9 +19,9 @@ type
   TProjectSettings = record
     path: string;          { the file read ('': none) }
     base: string;          { its directory: '' or ending in '/' }
-    hasMain, hasOutput, hasTarget, hasCPU, hasMode, hasSafe, hasOptLevel,
+    hasMain, hasOutput, hasTarget, hasCPU, hasFeatures, hasMode, hasSafe, hasOptLevel,
     hasErrorLimit, hasGeneratedDir, hasGeneratorTimeout, hasWarnUnsafe: boolean;
-    main, output, target, cpu: string; { main, output: relative to base }
+    main, output, target, cpu, features: string; { main, output: relative to base }
     generatedDir: string;   { relative to base }
     generatorTimeout: longint;
     mode: TLangMode;
@@ -641,6 +641,8 @@ begin
       s.hasTarget := getString(v, n, s.target)
     else if n = 'cpu' then
       s.hasCPU := getString(v, n, s.cpu)
+    else if n = 'features' then
+      s.hasFeatures := getString(v, n, s.features)
     else if n = 'mode' then
     begin
       s.hasMode := true;
@@ -757,6 +759,7 @@ begin
   s.hasWarnUnsafe := false;
   s.hasTarget := false;
   s.hasCPU := false;
+  s.hasFeatures := false;
   s.hasMode := false;
   s.hasSafe := false;
   s.safe := slStandard;

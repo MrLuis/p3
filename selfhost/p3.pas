@@ -347,6 +347,8 @@ begin
     targetTriple := s.target;
   if s.hasCPU and not givenCPU then
     targetCPU := s.cpu;
+  if s.hasFeatures and (targetFeatures^.len = 0) then { -mattr wins }
+    targetFeatures := intern(s.features);
   if s.hasErrorLimit and not givenErrorLimit then
     errorLimit := s.errorLimit;
   debugInfo := debugInfo or s.debug;

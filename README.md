@@ -621,7 +621,7 @@ var OddsSum := Range(1, 10)
 booleans (`V = Ord('"')`), lane `and`, `or`, `xor`, `not`,
 `VectorLoad`/`VectorStore` at any address and `VectorMask` (a bit per lane);
 with `PopCnt`, `CountTrailingZeros` and `CountLeadingZeros` a byte scan is a
-load, a compare, a mask and a count (SSE2, NEON); `T(v)` converts vectors lane
+load, a compare, a mask and a count (SSE2, NEON, AVX2, AVX-512); `T(v)` converts vectors lane
 by lane. Lanes are not range-checked, so `T` is a whole integer or real type,
 `Char`, `WideChar` or `Boolean`, never a subrange or an enumeration; a vector of
 booleans has no arithmetic (convert it first) and is made by comparing, not
@@ -643,6 +643,34 @@ begin
   Write(I + CountTrailingZeros(M), ' ');
   M := M and (M - 1);
 end;
+```
+
+**Wider vectors and the target CPU.** The length is yours: `vector[32] of Byte`
+and `vector[64] of Byte` are one operation where the target has registers that
+wide, and several where it does not (two 16-byte operations on SSE2 or NEON),
+with the same results. LLVM chooses the instructions from the target CPU, which
+is generic by default (x86-64 with SSE2; AArch64 with NEON), so for AVX:
+
+| Option | x86-64 gets |
+|---|---|
+| (none) | SSE2: `xmm`, 16 bytes per operation |
+| `-mcpu=x86-64-v3` | AVX2 (and BMI2, FMA, ...): `ymm`, 32 bytes |
+| `-mcpu=x86-64-v4` | AVX-512 (F, BW, CD, DQ, VL): `zmm`, 64 bytes, masks in `k` registers |
+| `-mcpu=native` | what the CPU running the compiler has |
+| `-mattr=+avx2` | the feature alone, on the generic CPU (`-mattr=+avx512f,+avx512bw` ...) |
+
+In `p3.json` they are the keys `cpu` and `features`
+(`"cpu": "x86-64-v3"`, `"features": "+avx2,-sse4.2"`); the command line wins.
+They apply to the program and to the unit library it is compiled with. **A
+program built for a CPU feature stops with an illegal-instruction signal on a
+CPU without it**: build for the oldest machine the program has to run on (the
+default is safe everywhere). Choosing between a generic and an AVX2 routine at
+run time, so that one executable does both, needs a feature test the language
+does not have yet (the unit library's own scans stay at 16 bytes for the same
+reason). `--target` with `-S` shows what a CPU setting produces on any host:
+
+```sh
+p3 --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S scan.pas -o -   # vpcmpeqb ... %ymm
 ```
 
 ### Reachability pruning
@@ -959,6 +987,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `generatorTimeout` | seconds a generator may run, 1 to 86400 | 30 |
 | `target` | the target triple | host |
 | `cpu` | the target CPU (like `-mcpu`) | generic |
+| `features` | target features (like `-mattr`), e.g. `"+avx2,-sse4.2"` | — |
 | `warnings` | object: `asErrors`, `unusedVariable`, `deprecated` | all `true` |
 | `checks` | object: `range`, `overflow` | all `true` |
 | `safety` | object: `safe` (`"standard"`, `"checked"`, or `"verified"`) | `"standard"` |

@@ -1,0 +1,8 @@
+; The wide-vector program (vector-wide.pas) built for AVX-512 (x86-64-v4)
+; answers as the generic build does. Runs where the host CPU has AVX-512 F,
+; BW, CD, DQ and VL (lit.cfg.py).
+; REQUIRES: avx512
+; RUN: %p3 --mode=objfpc -mcpu=x86-64-v4 %S/vector-wide.pas -o %t
+; RUN: %t | diff - %S/vector-wide.expected
+; RUN: %p3 --mode=objfpc -O2 -mcpu=x86-64-v4 %S/vector-wide.pas -o %t.fast
+; RUN: %t.fast | diff - %S/vector-wide.expected

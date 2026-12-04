@@ -172,7 +172,10 @@ compiler).
   CPU and its feature set). Other names are the target's LLVM CPU names —
   e.g. for x86 `x86-64-v3`, `skylake`, `znver4`; for AArch64 `apple-m1`,
   `neoverse-n2` — passed to LLVM, which rejects unknown ones.
-- `-mattr <features>` — target features, e.g. `+avx2,-sse4.2`
+- `-mattr <features>` — target features, e.g. `+avx2,-sse4.2`. With `-mcpu` they
+  decide the width of the vector instructions (SSE2, AVX2, AVX-512, NEON) and
+  the program needs them: see "SIMD vectors" in the README. In `p3.json`: `cpu`
+  and `features`; the command line wins.
 
 **Cross-compiling**
 
