@@ -1,0 +1,16 @@
+connected TRUE
+rows 4
+columns 3: id name price
+1 [plain] 1.5 8 10 8
+3 [third] -0.125 8 10 8
+4 [long] 4 8 8 8
+1099511627777 [café € 😀] 2.25 8 18 8
+note is NULL
+note is NULL
+note of 3000 characters, ends [ghijk], same as sent TRUE
+note [a note]
+rows before rollback 5
+rows after rollback 4
+updated 2
+bad statement TRUE TRUE
+done

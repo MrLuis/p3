@@ -282,11 +282,14 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
   std::vector<std::string> Extra;
   for (const std::string &D : LibraryDirs)
     Extra.push_back("-L" + D);
-  for (const std::string &L : Libraries) {
+  for (const std::string &Named : Libraries) {
     // `external 'c'`: on Windows the C library (msvcrt or UCRT) is always
     // linked, and there is no libc to name.
-    if (T.isOSWindows() && L == "c")
+    if (T.isOSWindows() && Named == "c")
       continue;
+    // `external 'odbc'` (the odbc unit): the ODBC driver manager is odbc32
+    // on Windows.
+    const std::string L = T.isOSWindows() && Named == "odbc" ? "odbc32" : Named;
     if (L.find('/') != std::string::npos) {
       // A path (the profile runtime, or ':<file>' spellings): it is
       // passed as it is, without a -L search - a bare file name without

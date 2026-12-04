@@ -577,6 +577,10 @@ begin
       linked, and there is no libc to name }
     if isWindowsTriple(triple) and (l = '-lc') then
       continue;
+    { external 'odbc' (the odbc unit): the ODBC driver manager is odbc32 on
+      Windows }
+    if isWindowsTriple(triple) and (l = '-lodbc') then
+      l := '-lodbc32';
     if isMachOTriple(triple) and (copy(l, 1, 3) = '-l:') then
     begin
       f := copy(l, 4, length(l));

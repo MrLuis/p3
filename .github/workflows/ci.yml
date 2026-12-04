@@ -22,6 +22,21 @@ jobs:
         with:
           llvm-version: ${{ env.LLVM_VERSION }}
 
+      # The odbc unit's tests (tests/run/rtl-odbc*.pas) run where the ODBC
+      # driver manager is found (tests/lit.cfg.py), and with a driver where
+      # SQLite's is installed too. unixODBC; Homebrew's is not on the default
+      # library path.
+      - name: Install unixODBC
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq unixodbc-dev libsqliteodbc
+          else
+            brew install unixodbc
+            brew install sqliteodbc || echo "no SQLite ODBC driver: the driver test is skipped"
+            echo "P3_ODBC_LIBDIR=$(brew --prefix unixodbc)/lib" >> "$GITHUB_ENV"
+          fi
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \

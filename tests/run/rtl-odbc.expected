@@ -1,0 +1,22 @@
+0061 0062 0063 | units 3 | back [abc]
+0063 0061 0066 00E9 | units 4 | back [café]
+20AC 0035 | units 2 | back [€5]
+D83D DE00 | units 2 | back [😀]
+FFFD 0078 FFFD | units 3 | back [�x�]
+FFFD | units 1 | back [�]
+| units 0 | back []
+alloc env TRUE TRUE
+set version TRUE
+version TRUE 3
+drivers end TRUE TRUE
+data sources TRUE
+alloc dbc TRUE TRUE
+info before connect TRUE 08003
+stmt on a closed connection TRUE 08003
+connect TRUE IM002
+diag has the state TRUE
+driver connect TRUE [] IM002
+no diag [] []
+free dbc TRUE
+free env TRUE
+SQL_SUCCEEDED TRUETRUEFALSEFALSEFALSE

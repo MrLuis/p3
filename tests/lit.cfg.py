@@ -82,6 +82,39 @@ config.substitutions.append(("%selfhost-flags", selfhost_flags))
 # %cmake: unset in a build directory configured before it was added.
 config.substitutions.append(("%cmake", getattr(config, "cmake", "cmake")))
 config.substitutions.append(("%build-dir", config.p3_obj_root))
+# ODBC (the odbc unit): REQUIRES: odbc where the driver manager can be linked
+# (Windows always; elsewhere unixODBC's libodbc, found in P3_ODBC_LIBDIR or the
+# usual library directories), with %odbc-L the -L flag that finds it.
+# REQUIRES: odbc-sqlite where the SQLite ODBC driver is installed too:
+# %odbc-sqlite-driver is its file. (iODBC is not supported.)
+def _find_odbc():
+    if sys.platform == "win32":
+        return "", True
+    dirs = []
+    if os.environ.get("P3_ODBC_LIBDIR"):
+        dirs.append(os.environ["P3_ODBC_LIBDIR"])
+    dirs += ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/opt/homebrew/lib",
+             "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"]
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    for d in dirs:
+        if os.path.exists(os.path.join(d, "libodbc." + ext)):
+            return d, True
+    return "", False
+
+_odbc_dir, _have_odbc = _find_odbc()
+config.substitutions.append(("%odbc-L", ("-L" + _odbc_dir) if _odbc_dir else ""))
+if _have_odbc:
+    config.available_features.add("odbc")
+    import glob
+    _drivers = []
+    for _d in ("/usr/lib/*/odbc", "/usr/lib/odbc", "/usr/lib64/odbc", "/usr/local/lib",
+               "/opt/homebrew/lib", "/opt/homebrew/opt/sqliteodbc/lib"):
+        _drivers += glob.glob(os.path.join(_d, "libsqlite3odbc*.so")) + \
+                    glob.glob(os.path.join(_d, "libsqlite3odbc*.dylib"))
+    if sys.platform != "win32" and _drivers:
+        config.available_features.add("odbc-sqlite")
+        config.substitutions.append(("%odbc-sqlite-driver", sorted(_drivers)[0]))
+
 # %p3-runtime-lib: this build's runtime, for compilers not installed next
 # to it (before %p3, which is a prefix of it).
 config.substitutions.append(

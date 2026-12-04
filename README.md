@@ -853,6 +853,55 @@ in the same millisecond are in no particular order. Version 3 and 5 (hashes of
 a name) wait for a hash unit. `A = B` on two TGUIDs is not supported: use
 `IsEqualGUID` or `UuidCompare`.
 
+## ODBC
+
+Unit `odbc` is ODBC 3.x, imported from the specification: the driver manager's
+routines as `external 'odbc'` declarations, like the `sqlite3` and `libpq`
+units. It links with unixODBC on Linux and macOS (`-lodbc`; on macOS from
+Homebrew, `brew install unixodbc`, with `-L/opt/homebrew/lib` or
+`"libraryDirs"` in `p3.json`; iODBC is not supported) and with `odbc32.dll`
+on Windows, where the driver maps the name by itself. Debian and Ubuntu need
+`unixodbc-dev` to link; the drivers (`libsqliteodbc`, `odbc-postgresql`, the
+Microsoft ones, ...) are installed and registered the usual way.
+
+All the text routines are the `W` ones, whose `SQLWCHAR` is a UTF-16 `word`:
+on Windows the narrow ones are not UTF-8. `OdbcToWide` and `OdbcFromWide`
+convert a string, and these take and give strings: `OdbcDriverConnect`,
+`OdbcExecDirect`, `OdbcPrepare`, `OdbcColumnName`, `OdbcGetString` (a value
+of any length) and `OdbcDiag` (the diagnostic records as `[SQLSTATE] message`
+lines). `SQLLEN` and the indicators are 64 bits.
+
+```pascal
+uses odbc;
+var
+  env, dbc, stmt: SQLHANDLE;
+  conn, id: string;
+  isNull: boolean;
+begin
+  SQLAllocHandle(SQL_HANDLE_ENV, nil, env);
+  SQLSetEnvAttrInt(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3, 0);
+  SQLAllocHandle(SQL_HANDLE_DBC, env, dbc);
+  if not SQL_SUCCEEDED(OdbcDriverConnect(dbc, 'DSN=sales;UID=me;PWD=secret', conn)) then
+    writeln(OdbcDiag(SQL_HANDLE_DBC, dbc))
+  else
+  begin
+    SQLAllocHandle(SQL_HANDLE_STMT, dbc, stmt);
+    OdbcExecDirect(stmt, 'select name from customer');
+    while SQLFetch(stmt) = SQL_SUCCESS do
+    begin
+      OdbcGetString(stmt, 1, id, isNull);
+      writeln(id);
+    end;
+  end;
+end.
+```
+
+The calls block the calling thread. Binding parameters and result columns
+(`SQLBindParameter`, `SQLBindCol`, `SQLGetData`) take pointers, in `unsafe`
+blocks, and the buffers have to live as long as the statement uses them; the
+tests (`tests/run/rtl-odbc.pas` against the driver manager alone, and
+`rtl-odbc-sqlite.pas` with SQLite's driver) show both ways.
+
 ## Repository layout
 
 | Path | Contents |

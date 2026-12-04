@@ -34,3 +34,9 @@
 ; External 'c' routines: Windows has no libc to name (msvcrt/UCRT is
 ; always linked).
 ; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 %S/../run/externals.pas -o %t.dir/externals.exe
+
+; The odbc unit: `external 'odbc'` is the ODBC driver manager, odbc32.dll on
+; Windows (both compilers).
+; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 %S/../run/rtl-odbc.pas -o %t.dir/odbc.exe
+; RUN: llvm-readobj --coff-imports %t.dir/odbc.exe | FileCheck --check-prefix=ODBC %s
+; ODBC: Name: ODBC32.dll

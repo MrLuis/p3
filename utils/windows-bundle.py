@@ -38,7 +38,9 @@ def plan(src):
         if toks[:1] == ["%p3"]:
             if toks[-3:] == ["%s", "-o", "%t"] or toks[-2:] == ["-o", "%t"]:
                 if options is None:
-                    options = [t for t in toks[1:] if t not in ("%s", "-o", "%t")]
+                    # (%odbc-L, where the driver manager is: not on Windows)
+                    options = [t for t in toks[1:]
+                               if t not in ("%s", "-o", "%t", "%odbc-L")]
                 continue
             if any(t.startswith("%t.") for t in toks):
                 continue  # another build (-O2 into %t.fast): its run is skipped below
