@@ -4449,7 +4449,22 @@ begin
     if r^.isVarArgs then
       f := irDeclareFunction(sym, ret, params, '', irVarArgParams(params))
     else
+    begin
       f := irDeclareFunction(sym, ret, params, '', '');
+      { an argument narrower than int is extended to 32 bits by its Pascal
+        type: a C callee may rely on it (Apple's arm64 ABI does), as in the
+        C++ p3 }
+      for i := 0 to r^.params.count - 1 do
+      begin
+        p := PDecl(listGet(r^.params, i));
+        if (listGet(params, i) = irI1) or (listGet(params, i) = irI8) or
+           (listGet(params, i) = irI16) then
+          if isSignedOrdinal(p^.varType) then
+            irSetArgAttrs(f, i, 'signext')
+          else
+            irSetArgAttrs(f, i, 'zeroext');
+      end;
+    end;
     listFree(params);
   end;
   r^.cgFunc := f;

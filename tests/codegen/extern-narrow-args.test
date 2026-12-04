@@ -1,0 +1,10 @@
+; An argument of an external (C) routine narrower than int is extended to 32
+; bits by its Pascal type: signext for smallint and shortint, zeroext for
+; word, byte and char. A callee may rely on it (Apple's arm64 ABI
+; does: without it ODBC's SQL_NTS, a SQLSMALLINT of -3, arrived as 65533).
+; Wider arguments carry nothing.
+; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/extern-narrow-args.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; CHECK-DAG: declare i16 @c16sym(i16 signext, i16 zeroext)
+; CHECK-DAG: declare void @c8sym(i8 signext, i8 zeroext, i8 zeroext, i8 zeroext)
+; CHECK-DAG: declare void @cwidesym(i32, i64, ptr)
