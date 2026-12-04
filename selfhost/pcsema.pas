@@ -4925,6 +4925,20 @@ begin
       checkTargetAttribute(d, a);
       continue;
     end;
+    if nameStr(a^.name.name) = 'noinline' then
+    begin
+      if d^.kind <> dkRoutine then
+      begin
+        ms('attribute ''NoInline'' applies to routines only');
+        err(a^.name.loc);
+      end
+      else if a^.args.count > 0 then
+      begin
+        ms('attribute ''NoInline'' takes no arguments');
+        err(a^.name.loc);
+      end;
+      continue;
+    end;
     for j := 0 to a^.args.count - 1 do
       ok := evaluateConstant(PNode(listGet(a^.args, j)),
                              'an argument of attribute ''' +

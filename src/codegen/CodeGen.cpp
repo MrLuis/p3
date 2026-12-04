@@ -1300,6 +1300,10 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
   for (auto &[R, F] : Functions)
     if (F && !F->isDeclaration() && R->hasAttribute("target"))
       addRoutineTargetFeatures(R, F);
+  // [NoInline]: LLVM does not expand calls to the routine
+  for (auto &[R, F] : Functions)
+    if (F && !F->isDeclaration() && R->hasAttribute("noinline"))
+      F->addFnAttr(llvm::Attribute::NoInline);
 }
 
 

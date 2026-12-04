@@ -394,32 +394,21 @@ end;
   exported from it than Free Pascal's names. In place through two PChars,
   as posFrom is (SU-8, of sysutils-review.md). }
 {$push}{$R-}{$Q-}
-function findFrom(const sub, s: string; start: longint): longint;
+{ The starts from i to last, 16 at a time (first and last bytes) and then one
+  by one; m is sub's length. }
+{$inline on}
+function findScan(const sub, s: string; m, i, last: longint): longint; inline;
 var
-  i, j, k, last, m: longint;
+  j, k: longint;
   mask: QWord;
   first, final: byte;
   fc: char;
 begin
-  findFrom := 0;
-  m := length(sub);
-  if m = 0 then
-    exit;
-  last := length(s) - m + 1;
-  i := start;
-  { 16 starts at a time: those whose first and last bytes are sub's }
+  findScan := 0;
   fc := sub[1];
   first := ord(fc);
   final := ord(sub[m]);
-  if (last - i >= MinLength - 1) and CpuHas(cfAVX2) then
-  begin
-    i := Find32(sub, s, m, i, last, k);
-    if k > 0 then
-    begin
-      findFrom := k;
-      exit;
-    end;
-  end;
+  { 16 starts at a time: those whose first and last bytes are sub's }
   while i + 15 <= last do
   begin
     mask := VectorMask((VectorLoad(TScan16, s, i) = first) and
@@ -432,7 +421,7 @@ begin
         j := j + 1;
       if j >= m - 1 then
       begin
-        findFrom := k;
+        findScan := k;
         exit;
       end;
       mask := mask and (mask - 1);
@@ -449,12 +438,41 @@ begin
         j := j + 1;
       if j = m then
       begin
-        findFrom := i;
+        findScan := i;
         exit;
       end;
     end;
     i := i + 1;
   end;
+end;
+
+{ From 128 starts on: the 32-byte passes where the processor has AVX2, then
+  findScan. }
+[NoInline]
+function findAvx2Start(const sub, s: string; m, i, last: longint): longint;
+var
+  k: longint;
+begin
+  i := FindWide(sub, s, m, i, last, k);
+  if k > 0 then
+    findAvx2Start := k
+  else
+    findAvx2Start := findScan(sub, s, m, i, last);
+end;
+
+function findFrom(const sub, s: string; start: longint): longint;
+var
+  m, last: longint;
+begin
+  findFrom := 0;
+  m := length(sub);
+  if m = 0 then
+    exit;
+  last := length(s) - m + 1;
+  if last - start >= MinLength - 1 then
+    findFrom := findAvx2Start(sub, s, m, start, last)
+  else
+    findFrom := findScan(sub, s, m, start, last);
 end;
 {$pop}
 

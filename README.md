@@ -700,6 +700,13 @@ on a processor without the feature it is an illegal instruction. The compiler
 does not inline it into a caller without the feature, which is what makes the
 test worth its cost: put the test around a loop, not inside it.
 
+`[NoInline]` on a routine keeps LLVM from expanding calls to it. It is for
+the other side of the same trade: a small routine such as `CompareStr` is
+worth expanding only while it stays small, and a rarely taken call to a big
+one (the AVX2 path above) in its body can make it too big to expand
+anywhere. Put that call in a `[NoInline]` routine of its own. It takes no
+arguments and applies to routines only.
+
 The unit `cpu` asks the processor once, at the first `CpuHas`: `CpuHas(f)`
 for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,
 `cfBMI2`, `cfAVX512F`, `cfAVX512BW`, `cfAVX512VL` on x86-64; `cfNEON`, `cfAES`,
@@ -713,7 +720,7 @@ path on a machine that has the feature.
 
 The unit library uses all this itself. `PosEx` and `Pos`, `CompareStr`,
 `CompareText`, `UpperCase` and `LowerCase` scan 32 bytes at a time with AVX2,
-on inputs of 64 bytes or more, in routines marked `[Target('avx2')]`; below
+on inputs of 128 bytes or more, in routines marked `[Target('avx2')]`; below
 that, and on a processor without AVX2, they run the 16-byte code (SSE2 or
 NEON). A program built with no options gets this on any x86-64 machine that
 has it (`bench/strings` measures it).

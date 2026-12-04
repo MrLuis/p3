@@ -177,7 +177,8 @@ compiler).
   the program needs them: see "SIMD vectors" in the README. In `p3.json`: `cpu`
   and `features`; the command line wins. A single routine can ask for features
   with the attribute `[Target('avx2')]` (README, "One executable for old and
-  new CPUs"); no option is needed for that.
+  new CPUs"); no option is needed for that. `[NoInline]` on a routine keeps LLVM
+  from expanding calls to it.
 
 **Cross-compiling**
 

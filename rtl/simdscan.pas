@@ -21,17 +21,20 @@ unit simdscan;
 
 interface
 
+uses cpu;
+
 const
   { the inputs the AVX2 pass is for: two blocks or more }
-  MinLength = 64;
+  MinLength = 128;
 
 type
   { 32 bytes at once: one ymm register with AVX2, two xmm without }
   TScan32 = vector[32] of byte;
 
-{ The index (from 0) of the first 32-byte block of a and b (both n bytes or
-  longer) that differs, or where the whole blocks end. }
-function EqualPrefix32(const a, b: string; n: longint): longint;
+{ From index i (from 0), 32 bytes at a time: the index of the first byte that
+  differs in a block of a and b (both n bytes or longer) that differs, or
+  where the whole blocks end. }
+function EqualPrefix32(const a, b: string; n, i: longint): longint;
 
 { From index i (from 1) of s (n bytes): the index of the first byte in
   lo..hi if it is in a whole block, else where the whole blocks end. }
@@ -48,18 +51,22 @@ function ChangeCase32(var buf: array of char; j, n: longint; lo, hi: byte;
 function Find32(const sub, s: string; m, i, last: longint;
                 var found: longint): longint;
 
+{ Find32 where the processor has AVX2 (the result is i, and found 0, where
+  not): for the callers that cannot say that themselves without growing, and
+  so being expanded into their callers' callers. }
+function FindWide(const sub, s: string; m, i, last: longint;
+                  var found: longint): longint;
+
 implementation
 
 { (no range checks: the callers keep the indexes within both strings) }
 {$R-}{$Q-}
 
 [Target('avx2')]
-function EqualPrefix32(const a, b: string; n: longint): longint;
+function EqualPrefix32(const a, b: string; n, i: longint): longint;
 var
-  i: longint;
   mask: QWord;
 begin
-  i := 0;
   while i + 32 <= n do
   begin
     mask := VectorMask(VectorLoad(TScan32, a, 1 + i) <>
@@ -152,6 +159,17 @@ begin
     i := i + 32;
   end;
   Find32 := i;
+end;
+
+[NoInline]
+function FindWide(const sub, s: string; m, i, last: longint;
+                  var found: longint): longint;
+begin
+  found := 0;
+  if CpuHas(cfAVX2) then
+    FindWide := Find32(sub, s, m, i, last, found)
+  else
+    FindWide := i;
 end;
 
 end.

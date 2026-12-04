@@ -1,0 +1,9 @@
+; [NoInline] puts LLVM's noinline on the routine and only on it.
+; RUN: %p3 --mode=objfpc -O0 -S -emit-llvm %S/Inputs/noinline-attribute.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; CHECK-DAG: define internal i32 @pas.slow({{.*}}) #[[SLOW:[0-9]+]]
+; CHECK-DAG: define internal i32 @pas.marked({{.*}}) #[[MARKED:[0-9]+]]
+; CHECK-DAG: define internal i32 @pas.fast({{.*}}) #[[FAST:[0-9]+]]
+; CHECK-DAG: attributes #[[SLOW]] = { noinline nounwind{{.*}}}
+; CHECK-DAG: attributes #[[MARKED]] = { inlinehint noinline nounwind{{.*}}}
+; CHECK-DAG: attributes #[[FAST]] = { nounwind{{.*}}}

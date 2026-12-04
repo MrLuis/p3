@@ -7837,6 +7837,21 @@ begin
     end;
   end;
 end;
+{ [NoInline]: LLVM does not expand calls to the routine. }
+procedure addRoutineNoInline(r: PDecl; f: PIRFunc);
+var
+  i: longint;
+begin
+  for i := 0 to r^.attrs.count - 1 do
+    if nameStr(PAttribute(listGet(r^.attrs, i))^.name.name) = 'noinline' then
+    begin
+      if r^.isInline then
+        f^.attrs := 'inlinehint noinline nounwind'
+      else
+        f^.attrs := 'noinline nounwind';
+      exit;
+    end;
+end;
 procedure findSliceLocals(r: PDecl; var outVars: TPtrList); forward;
 function canBorrowAnsiParams(r: PDecl): boolean; forward;
 
@@ -8186,6 +8201,7 @@ begin
       f^.attrs := 'inlinehint nounwind';
     r^.cgFunc := f;
     addRoutineTargetFeatures(r, f);
+    addRoutineNoInline(r, f);
     if r^.cgExport <> nil then
       declareCThunk(r, nm(r^.cgExport))
     else

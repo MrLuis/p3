@@ -1587,13 +1587,21 @@ void Checker::declareConst(ConstDecl *C){
 
 /// The arguments of D's attributes must be constants. (An attribute names
 /// a source generator; nothing here gives one a meaning, with one exception:
-/// Target, which names the instruction set extensions a routine may use.)
+/// Target, which names the instruction set extensions a routine may use, and
+/// NoInline, which keeps a routine out of its callers.)
 void Checker::checkAttributes(Decl *D){
   if (D->getAttributes().empty() || !AttributesChecked.insert(D).second)
     return;
   for (const Attribute &A : D->getAttributes()) {
     if (A.Name.Name == "target") {
       checkTargetAttribute(D, A);
+      continue;
+    }
+    if (A.Name.Name == "noinline") {
+      if (!llvm::isa<RoutineDecl>(D))
+        Diags.error(A.Name.Loc, "attribute 'NoInline' applies to routines only");
+      else if (!A.Args.empty())
+        Diags.error(A.Name.Loc, "attribute 'NoInline' takes no arguments");
       continue;
     }
     for (Expr *Arg : A.Args)

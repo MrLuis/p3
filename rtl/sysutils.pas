@@ -145,7 +145,7 @@ implementation
 type
   { 16 bytes of a string at once (SIMD: SSE2, NEON): the scans of long
     strings go 16 bytes at a time, and 32 at a time first where the
-    processor has AVX2 (simdscan, for inputs of 64 bytes or more) }
+    processor has AVX2 (simdscan, for inputs of 128 bytes or more) }
   TScan16 = vector[16] of byte;
 
 type
@@ -768,9 +768,64 @@ end;
 { UpperCase and LowerCase look for the first character to change; with
   none they return s itself, otherwise the first write makes the copy and
   the rest is written through a pointer (docs/sysutils-review.md SU-7). }
+{ From index 1 of s (n bytes, 16 or more): the index of the first byte in
+  lo..hi if it is in a whole block, else where the whole blocks end. The
+  first 128 bytes are looked at 16 at a time; if they have none, the 32-byte
+  passes take over where there are. }
+[NoInline]
+function firstInRange(const s: string; n: longint; lo, hi: byte): longint;
+var
+  i, lim: longint;
+  v, w, x, y: TScan16;
+  mask: QWord;
+begin
+  i := 1;
+  lim := n;
+  if lim > MinLength then
+    lim := MinLength;
+  while i + 15 <= lim do
+  begin
+    v := VectorLoad(TScan16, s, i);
+    mask := VectorMask((v >= lo) and (v <= hi));
+    if mask <> 0 then
+    begin
+      firstInRange := i + CountTrailingZeros(mask);
+      exit;
+    end;
+    i := i + 16;
+  end;
+  if (i = MinLength + 1) and CpuHas(cfAVX2) then
+    i := FindInRange32(s, i, n, lo, hi);
+  while i + 63 <= n do
+  begin
+    v := VectorLoad(TScan16, s, i);
+    w := VectorLoad(TScan16, s, i + 16);
+    x := VectorLoad(TScan16, s, i + 32);
+    y := VectorLoad(TScan16, s, i + 48);
+    mask := VectorMask(((v >= lo) and (v <= hi)) or ((w >= lo) and (w <= hi)) or
+                       ((x >= lo) and (x <= hi)) or ((y >= lo) and (y <= hi)));
+    if mask <> 0 then
+      break;
+    i := i + 64;
+  end;
+  while i + 15 <= n do
+  begin
+    v := VectorLoad(TScan16, s, i);
+    mask := VectorMask((v >= lo) and (v <= hi));
+    if mask <> 0 then
+    begin
+      firstInRange := i + CountTrailingZeros(mask);
+      exit;
+    end;
+    i := i + 16;
+  end;
+  firstInRange := i;
+end;
+
 { r: UpperCase (down: the letters lo..hi lose 32) or LowerCase of s, a
-  string of 32 bytes or more: the first letter to change 16 bytes at a time, then the
-  rest 16 at a time (the letters' lanes changed by 32) }
+  string of 32 bytes or more: the first letter to change is looked for 16
+  bytes at a time (32 with AVX2 from 128 bytes on), then the rest is written
+  16 at a time (the letters' lanes changed by 32) }
 {$push}{$R-}{$Q-}
 procedure changeCase(const s: string; lo, hi: byte; down: boolean;
                      var r: string);
@@ -779,23 +834,9 @@ var
   stack: array[0..255] of char;
   buf: array of char;
   v: TScan16;
-  mask: QWord;
 begin
   n := length(s);
-  i := 1;
-  if (n >= MinLength) and CpuHas(cfAVX2) then
-    i := FindInRange32(s, i, n, lo, hi);
-  while i + 15 <= n do
-  begin
-    v := VectorLoad(TScan16, s, i);
-    mask := VectorMask((v >= lo) and (v <= hi));
-    if mask <> 0 then
-    begin
-      i := i + CountTrailingZeros(mask);
-      break;
-    end;
-    i := i + 16;
-  end;
+  i := firstInRange(s, n, lo, hi);
   while (i <= n) and not ((ord(s[i]) >= lo) and (ord(s[i]) <= hi)) do
     i := i + 1;
   if i > n then
@@ -929,15 +970,51 @@ type
 { The index (from 0) of the first 8-byte block of a and b, both n bytes
   or longer, that differs, or the start of the last partial block: equal
   blocks are skipped a word at a time (unaligned loads). }
-{ (from 32 bytes: 16 at a time, the first that differs) }
+{ (from 32 bytes: 16 at a time, the first that differs; after 64 equal
+  bytes the 32-byte passes take over where there are, and this goes on from
+  where they stop) }
+[NoInline]
+function equalPrefixWide(const a, b: string; n, i: longint): longint;
+begin
+  if CpuHas(cfAVX2) then
+    equalPrefixWide := EqualPrefix32(a, b, n, i)
+  else
+    equalPrefixWide := i;
+end;
+
+[NoInline]
 function equalPrefixLong(const a, b: string; n: longint): longint;
 var
-  i: longint;
+  i, lim: longint;
   mask: QWord;
 begin
   i := 0;
-  if (n >= MinLength) and CpuHas(cfAVX2) then
-    i := EqualPrefix32(a, b, n);
+  lim := n;
+  if lim > MinLength then
+    lim := MinLength;
+  while i + 16 <= lim do
+  begin
+    mask := VectorMask(VectorLoad(TScan16, a, 1 + i) <>
+                       VectorLoad(TScan16, b, 1 + i));
+    if mask <> 0 then
+    begin
+      equalPrefixLong := i + CountTrailingZeros(mask);
+      exit;
+    end;
+    i := i + 16;
+  end;
+  if i = MinLength then
+    i := equalPrefixWide(a, b, n, i);
+  while i + 32 <= n do
+  begin
+    mask := VectorMask((VectorLoad(TScan16, a, 1 + i) <>
+                        VectorLoad(TScan16, b, 1 + i)) or
+                       (VectorLoad(TScan16, a, 17 + i) <>
+                        VectorLoad(TScan16, b, 17 + i)));
+    if mask <> 0 then
+      break;
+    i := i + 32;
+  end;
   while i + 16 <= n do
   begin
     mask := VectorMask(VectorLoad(TScan16, a, 1 + i) <>
@@ -1065,32 +1142,21 @@ end;
   search is in place through two PChars: first character, then the rest,
   no copy of the rest and no count or bounds work at a byte of s.
   (docs/sysutils-review.md SU-8) }
-function posFrom(const sub, s: string; start: longint): longint;
+{ The starts from i to last, 16 at a time (first and last bytes) and then one
+  by one; m is sub's length. }
+{$inline on}
+function posScan(const sub, s: string; m, i, last: longint): longint; inline;
 var
-  i, j, k, last, m: longint;
+  j, k: longint;
   mask: QWord;
   first, final: byte;
   fc: char;
 begin
-  posFrom := 0;
-  m := length(sub);
-  if (m = 0) or (start < 1) then
-    exit;
-  last := length(s) - m + 1;
-  i := start;
-  { 16 starts at a time: those whose first and last bytes are sub's }
+  posScan := 0;
   fc := sub[1];
   first := ord(fc);
   final := ord(sub[m]);
-  if (last - i >= MinLength - 1) and CpuHas(cfAVX2) then
-  begin
-    i := Find32(sub, s, m, i, last, k);
-    if k > 0 then
-    begin
-      posFrom := k;
-      exit;
-    end;
-  end;
+  { 16 starts at a time: those whose first and last bytes are sub's }
   while i + 15 <= last do
   begin
     mask := VectorMask((VectorLoad(TScan16, s, i) = first) and
@@ -1103,7 +1169,7 @@ begin
         j := j + 1;
       if j >= m - 1 then
       begin
-        posFrom := k;
+        posScan := k;
         exit;
       end;
       mask := mask and (mask - 1);
@@ -1120,12 +1186,41 @@ begin
         j := j + 1;
       if j = m then
       begin
-        posFrom := i;
+        posScan := i;
         exit;
       end;
     end;
     i := i + 1;
   end;
+end;
+
+{ From 64 starts on: the 32-byte passes where the processor has AVX2, then
+  posScan. }
+[NoInline]
+function posAvx2Start(const sub, s: string; m, i, last: longint): longint;
+var
+  k: longint;
+begin
+  i := FindWide(sub, s, m, i, last, k);
+  if k > 0 then
+    posAvx2Start := k
+  else
+    posAvx2Start := posScan(sub, s, m, i, last);
+end;
+
+function posFrom(const sub, s: string; start: longint): longint;
+var
+  m, last: longint;
+begin
+  posFrom := 0;
+  m := length(sub);
+  if (m = 0) or (start < 1) then
+    exit;
+  last := length(s) - m + 1;
+  if last - start >= MinLength - 1 then
+    posFrom := posAvx2Start(sub, s, m, start, last)
+  else
+    posFrom := posScan(sub, s, m, start, last);
 end;
 
 { The same search without case: like CompareText, a pair is lowercased

@@ -1,5 +1,5 @@
 { The 32-byte AVX2 passes (rtl/simdscan.pas) against byte-by-byte
-  references, on texts long enough for them (64 bytes and more) with the
+  references, on texts long enough for them (128 bytes and more) with the
   interesting bytes at every offset of the blocks: PosEx, StringReplace and
   Pos, CompareStr, CompareText, UpperCase, LowerCase. Each battery runs with
   the processor's AVX2 (where it has it: the passes run) and again with
@@ -137,7 +137,7 @@ begin
   bad := 0;
   for i := 1 to 3000 do
   begin
-    n := 64 + Next(340);
+    n := 100 + Next(340);
     s := RandomText(n, 'abcab' + chr(200));
     sub := RandomText(1 + Next(40), 'abc');
     if Next(2) = 0 then
@@ -160,7 +160,7 @@ begin
   bad := 0;
   for i := 1 to 4000 do
   begin
-    n := 64 + Next(300);
+    n := 100 + Next(300);
     s := RandomText(n, 'aAbBz');
     t := copy(s, 1, n);
     if Next(4) > 0 then
@@ -185,7 +185,7 @@ begin
   bad := 0;
   for i := 1 to 4000 do
   begin
-    n := 64 + Next(400);
+    n := 100 + Next(400);
     if Next(2) = 0 then
       s := RandomText(n, 'aZ09 _@[`{' + chr(225))
     else
