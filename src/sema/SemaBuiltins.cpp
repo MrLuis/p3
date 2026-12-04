@@ -771,7 +771,7 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
   case BuiltinKind::Sqr:
     if (!Expect(T->isNumeric(), "a numeric"))
       return errorType();
-    return T->isReal() ? Ctx.getRealType() : promoteInteger(T);
+    return T->isReal() ? T : promoteInteger(T);
   case BuiltinKind::Odd:
     return Expect(T->isIntegerLike(), "an integer") ? Ctx.getBooleanType()
                                                     : errorType();
@@ -787,8 +787,10 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
     return Expect(T->isOrdinal(), "an ordinal") ? T->getBase() : errorType();
   case BuiltinKind::Sin: case BuiltinKind::Cos: case BuiltinKind::Exp:
   case BuiltinKind::Ln: case BuiltinKind::Sqrt: case BuiltinKind::Arctan:
-    return Expect(T->isNumeric(), "a numeric") ? Ctx.getRealType()
-                                               : errorType();
+    // (a single's is a single, computed in double)
+    return Expect(T->isNumeric(), "a numeric")
+               ? (T->isSingle() ? T : Ctx.getRealType())
+               : errorType();
   case BuiltinKind::Trunc:
   case BuiltinKind::Round:
     if (!Expect(T->isNumeric(), "a real"))
@@ -870,6 +872,8 @@ Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
            (AE->isReal() && TE->isReal())))
         return T;
     }
+  if (T->isReal() && AT->isNumeric()) // Single(d), Double(s), Single(i)
+    return T;
   if ((T->isOrdinal() && AT->isOrdinal()) ||
       (T->isPointer() &&
        (AT->isPointer() || AT->isNil() || AT->isClass() || AT->isAnsiString() ||
@@ -939,7 +943,7 @@ static unsigned vectorScalarBytes(Type *T) {
   if (T->isWideChar())
     return 2;
   if (T->isReal())
-    return 8;
+    return llvm::cast<RealType>(T)->getBits() / 8;
   if (T->isEnum())
     return 4;
   return 0;

@@ -851,6 +851,13 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::Value *emitIn(BinaryExpr *E);
 
   llvm::Value *toDouble(llvm::Value *V, Type *T);
+  /// The LLVM type of a real type (double, or float for a single).
+  llvm::Type *realTy(Type *T);
+  /// V, of the integer or real type From, as the real type To.
+  llvm::Value *toReal(llvm::Value *V, Type *From, Type *To);
+  llvm::Value *toRealTy(llvm::Value *V, Type *From, llvm::Type *Ty);
+  /// A double computed for a single (a libm function) back to the type.
+  llvm::Value *fromDouble(llvm::Value *V, Type *To);
 
   /// L op R (Add, Sub or Mul) in a signed or unsigned integer type, with
   /// an overflow check if enabled.

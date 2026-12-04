@@ -61,6 +61,7 @@ void Checker::declareStandardScope(){
     Ty("shortint", Ctx.getShortIntType());
     Ty("smallint", Ctx.getSmallIntType());
     Ty("double", Ctx.getRealType());
+    Ty("single", Ctx.getSingleType());
     // pchar: a pointer to char, for C strings (external routines).
     auto *PChar = Ctx.create<PointerType>(Ctx.getCharType());
     PChar->setDeclName("pchar");

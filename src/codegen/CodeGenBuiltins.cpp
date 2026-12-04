@@ -270,6 +270,8 @@ llvm::Value *CodeGenModule::emitConstArrayValue(Expr *E, int64_t &Kind){
       Kind = 0; // vtInteger
       return toI64(V, T);
     }
+    if (T->isReal())
+      V = toDouble(V, T); // (vtExtended holds a double here)
     Kind = T->isReal() ? 3 : 16; // vtExtended, vtInt64: by reference
     llvm::Value *Tmp = createTemp(V->getType(), "arg");
     B.CreateStore(V, Tmp);
@@ -1202,7 +1204,7 @@ void CodeGenModule::emitWriteArg(llvm::Value *File, Expr *Arg){
   }
   llvm::Value *V = visitExpr(Value);
   if (T->isReal())
-    B.CreateCall(RT.WriteReal, {File, V, Width, Precision});
+    B.CreateCall(RT.WriteReal, {File, toDouble(V, T), Width, Precision});
   else if (T->getBase()->isChar())
     B.CreateCall(RT.WriteChar, {File, V, Width});
   else if (T->getBase()->isWideChar())
@@ -1267,7 +1269,7 @@ void CodeGenModule::emitReadArg(llvm::Value *File, Expr *Arg){
     return;
   }
   if (T->isReal()) {
-    B.CreateStore(B.CreateCall(RT.ReadReal, {File}), Addr);
+    B.CreateStore(fromDouble(B.CreateCall(RT.ReadReal, {File}), T), Addr);
     return;
   }
   if (T->getBase()->isChar()) {
@@ -1355,7 +1357,7 @@ llvm::Value *CodeGenModule::emitTypecast(CallExpr *E){
     Type *TE = TV->getElementType();
     llvm::Type *To = memType(TV);
     if (TE->isReal())
-      return SE->isReal() ? V
+      return SE->isReal() ? B.CreateFPCast(V, To, "vconv")
              : isSignedOrdinal(SE) ? B.CreateSIToFP(V, To, "vconv")
                                    : B.CreateUIToFP(V, To, "vconv");
     if (TE->getBase()->isBoolean()) // nonzero lanes are true: 1
@@ -1375,6 +1377,8 @@ llvm::Value *CodeGenModule::emitTypecast(CallExpr *E){
   }
   if (E->getType()->isOrdinal())
     return convertOrdinal(V, Arg->getType(), E->getType());
+  if (E->getType()->isReal())
+    return toReal(V, Arg->getType(), E->getType());
   if (E->getType()->isInterface())
     return convertForAssign(V, Arg->getType(), E->getType(), E->getBeginLoc());
   return V;
@@ -1672,20 +1676,28 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     return IsSucc ? B.CreateAdd(Arg, One, "succ") : B.CreateSub(Arg, One, "pred");
   }
   case BuiltinKind::Sin:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::sin, toDouble(Arg, AT));
+    return fromDouble(
+        B.CreateUnaryIntrinsic(llvm::Intrinsic::sin, toDouble(Arg, AT)),
+        E->getType());
   case BuiltinKind::Cos:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::cos, toDouble(Arg, AT));
+    return fromDouble(
+        B.CreateUnaryIntrinsic(llvm::Intrinsic::cos, toDouble(Arg, AT)),
+        E->getType());
   case BuiltinKind::Exp:
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::exp, toDouble(Arg, AT));
+    return fromDouble(
+        B.CreateUnaryIntrinsic(llvm::Intrinsic::exp, toDouble(Arg, AT)),
+        E->getType());
   case BuiltinKind::Arctan:
-    return B.CreateCall(RT.Atan, {toDouble(Arg, AT)});
+    return fromDouble(B.CreateCall(RT.Atan, {toDouble(Arg, AT)}),
+                      E->getType());
   case BuiltinKind::Ln: {
     llvm::Value *X = toDouble(Arg, AT);
     if (rangeChecks(Loc))
       emitRuntimeCheck(
           B.CreateFCmpULE(X, llvm::ConstantFP::get(B.getDoubleTy(), 0.0)),
           "'ln' of zero or a negative number", Loc);
-    return B.CreateUnaryIntrinsic(llvm::Intrinsic::log, X);
+    return fromDouble(B.CreateUnaryIntrinsic(llvm::Intrinsic::log, X),
+                      E->getType());
   }
   case BuiltinKind::Sqrt: {
     llvm::Value *X = toDouble(Arg, AT);
@@ -1697,12 +1709,13 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     llvm::Value *Res = B.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, X);
     double MP = FX.MinPos > 0.0 ? std::sqrt(FX.MinPos) : 0.0;
     noteFloatBound(Res, {true, MP > 0.0, MP});
-    return Res;
+    return fromDouble(Res, E->getType());
   }
   case BuiltinKind::Trunc:
   case BuiltinKind::Round: {
     if (!AT->isReal())
       return convertOrdinal(Arg, AT, E->getType());
+    Arg = toDouble(Arg, AT); // (the range bounds below are doubles)
     bool IsRound = BD->getBuiltinKind() == BuiltinKind::Round;
     // ISO: round() rounds halves away from zero, like llvm.round.
     // Turbo/FPC round halves to even (banker's rounding).

@@ -248,7 +248,7 @@ Type *Checker::visitUnaryExpr(UnaryExpr *E){
       return T->getBase();
   } else if (T->isNumeric()) {
     if (T->isReal())
-      return Ctx.getRealType();
+      return T;
     Type *P = promoteInteger(T);
     // -cardinal and -qword can be negative (FPC: int64).
     return E->getOp() == UnaryOp::Minus &&
@@ -529,6 +529,12 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
   }
 
   bool BothIntegers = L->isIntegerLike() && R->isIntegerLike();
+  // the real type a numeric operation with a real operand works in
+  auto RealOp = [&]() {
+    Type *T = commonRealType(E->getLHS(), L, E->getRHS(), R);
+    E->setOperandType(T);
+    return T;
+  };
   auto IntegerOp = [&]() {
     Type *T = integerOperandType(E->getLHS(), L, E->getRHS(), R);
     E->setOperandType(T);
@@ -595,7 +601,7 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
     if (BothIntegers)
       return IntegerOp();
     if (L->isNumeric() && R->isNumeric())
-      return Ctx.getRealType();
+      return RealOp();
     break;
   case BinaryOp::RealDiv:
     if (VecScalar(L, R) || VecScalar(R, L)) {
@@ -605,8 +611,10 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
       if (VT->getElementType()->isReal())
         return L->isVector() ? L : R;
     }
-    if (L->isNumeric() && R->isNumeric())
-      return Ctx.getRealType();
+    if (L->isNumeric() && R->isNumeric()) {
+      // (integer / integer is a double; a single in it keeps it single)
+      return RealOp();
+    }
     break;
   case BinaryOp::IntDiv: case BinaryOp::Mod:
     if (BothIntegers)
@@ -632,8 +640,10 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
       IntegerOp();
       return Ctx.getBooleanType();
     }
-    if (L->isNumeric() && R->isNumeric())
+    if (L->isNumeric() && R->isNumeric()) {
+      RealOp();
       return Ctx.getBooleanType();
+    }
     if (L->isOrdinal() && R->isOrdinal() && areCompatible(L, R)) {
       if (L->getBase() != R->getBase() && L->isCharLike()) // char, widechar
         E->setOperandType(Ctx.getWideCharType());

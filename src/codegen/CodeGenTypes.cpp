@@ -25,7 +25,7 @@ llvm::Type *CodeGenModule::lowerType(Type *T){
   switch (T->getKind()) {
   case Type::TK_Integer:
     return B.getIntNTy(llvm::cast<IntegerType>(T)->getBits());
-  case Type::TK_Real:    return B.getDoubleTy();
+  case Type::TK_Real:    return realTy(T);
   case Type::TK_Boolean: return B.getInt8Ty();
   case Type::TK_Char:    return B.getInt8Ty();
   case Type::TK_WideChar: return B.getInt16Ty();
@@ -598,12 +598,39 @@ llvm::Value *CodeGenModule::emitCharPiece(Expr *E){
 }
 
 
+llvm::Type *CodeGenModule::realTy(Type *T){
+  return llvm::cast<RealType>(T)->getBits() == 32 ? B.getFloatTy()
+                                                   : B.getDoubleTy();
+}
+
+
 llvm::Value *CodeGenModule::toDouble(llvm::Value *V, Type *T){
-  if (T->isReal())
-    return V;
-  bool Signed = isSignedOrdinal(T);
-  llvm::Value *R = Signed ? B.CreateSIToFP(V, B.getDoubleTy(), "toreal")
-                          : B.CreateUIToFP(V, B.getDoubleTy(), "toreal");
+  return toRealTy(V, T, B.getDoubleTy());
+}
+
+
+llvm::Value *CodeGenModule::fromDouble(llvm::Value *V, Type *To){
+  return To->isSingle() ? B.CreateFPTrunc(V, B.getFloatTy(), "tosingle") : V;
+}
+
+
+/// V, of the integer or real type From, as the real type To.
+llvm::Value *CodeGenModule::toReal(llvm::Value *V, Type *From, Type *To){
+  return toRealTy(V, From, realTy(To));
+}
+
+
+llvm::Value *CodeGenModule::toRealTy(llvm::Value *V, Type *From,
+                                     llvm::Type *Ty){
+  if (From->isReal()) {
+    if (V->getType() == Ty)
+      return V;
+    return V->getType()->isDoubleTy() ? B.CreateFPTrunc(V, Ty, "tosingle")
+                                      : B.CreateFPExt(V, Ty, "todouble");
+  }
+  bool Signed = isSignedOrdinal(From);
+  llvm::Value *R = Signed ? B.CreateSIToFP(V, Ty, "toreal")
+                          : B.CreateUIToFP(V, Ty, "toreal");
   ValueRange VR = rangeOfValue(V);
   FloatBound FB;
   if (!Signed) {
@@ -1534,13 +1561,23 @@ void CodeGenModule::writeConstantBytes(Expr *Init, const ConstValue &Folded, Typ
     for (size_t I = 0; I < S.size() && I < Size; ++I)
       Bytes[Offset + I] = S[I];
   };
+  // a real, as the type has it: 8 bytes (double) or 4 (single)
+  auto PutReal = [&](double D) {
+    uint64_t U;
+    if (T->isSingle()) {
+      float F = static_cast<float>(D);
+      uint32_t U32;
+      std::memcpy(&U32, &F, 4);
+      U = U32;
+    } else {
+      std::memcpy(&U, &D, 8);
+    }
+    PutInt(U);
+  };
   switch (Folded.K) {
   case ConstValue::Ordinal:
     if (T->isReal()) {
-      double D = static_cast<double>(Folded.Int);
-      uint64_t U;
-      std::memcpy(&U, &D, 8);
-      PutInt(U);
+      PutReal(static_cast<double>(Folded.Int));
     } else if (T->isShortString() || T->isStringType()) {
       char C = static_cast<char>(Folded.Int);
       PutChars(llvm::StringRef(&C, 1));
@@ -1548,12 +1585,9 @@ void CodeGenModule::writeConstantBytes(Expr *Init, const ConstValue &Folded, Typ
       PutInt(static_cast<uint64_t>(Folded.Int));
     }
     return;
-  case ConstValue::Real: {
-    uint64_t U;
-    std::memcpy(&U, &Folded.RealVal, 8);
-    PutInt(U);
+  case ConstValue::Real:
+    PutReal(Folded.RealVal);
     return;
-  }
   case ConstValue::String:
     PutChars(Folded.Str);
     return;

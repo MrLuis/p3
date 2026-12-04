@@ -1183,6 +1183,8 @@ unsigned Checker::conversionCost(Type *P, Type *A){
   }
   if (P->isReal() && AB->isInteger())
     return 6;
+  if (P->isReal() && AB->isReal()) // single and double: widening, narrowing
+    return P->isSingle() ? 5 : 4;
   if (P->isShortString() &&
       (A->isShortString() || A->isStringLiteral() || A->isAnsiString()))
     return 1;

@@ -3044,8 +3044,8 @@ llvm::Value *CodeGenModule::convertForAssign(llvm::Value *V, Type *From, Type *T
       return toInterface(V, I);
     return V; // an interface (the same or a descendant)
   }
-  if (To->isReal() && !From->isReal())
-    return toDouble(V, From);
+  if (To->isReal())
+    return toReal(V, From, To);
   if (To->isOrdinal() && From->isOrdinal()) {
     if (From->getBase()->isWideChar() && To->getBase()->isChar()) {
       V = wideToChar(V); // then checked as a char

@@ -524,6 +524,7 @@ class Checker : public StmtVisitor<Checker>,
   /// unsigned (or the other is a constant that fits); int64 when cardinal
   /// meets a signed value (so no value is lost, as in FPC); integer
   /// otherwise.
+  Type *commonRealType(Expr *LE, Type *L, Expr *RE, Type *R);
   Type *integerOperandType(Expr *LE, Type *L, Expr *RE, Type *R);
 
   /// Type-checks E once (later calls return the cached type).

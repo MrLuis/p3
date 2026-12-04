@@ -66,7 +66,10 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
     return DIB->createBasicType(I->getIntegerName(), I->getBits(),
                                 I->isSigned() ? DW_ATE_signed : DW_ATE_unsigned);
   }
-  case Type::TK_Real:    return DIB->createBasicType("real", 64, DW_ATE_float);
+  case Type::TK_Real:
+    return DIB->createBasicType(llvm::cast<RealType>(T)->getRealName(),
+                                llvm::cast<RealType>(T)->getBits(),
+                                DW_ATE_float);
   case Type::TK_Boolean: return DIB->createBasicType("boolean", 8, DW_ATE_boolean);
   case Type::TK_Char:    return DIB->createBasicType("char", 8, DW_ATE_unsigned_char);
   case Type::TK_WideChar:

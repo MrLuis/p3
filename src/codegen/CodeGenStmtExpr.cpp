@@ -1094,8 +1094,11 @@ llvm::Value *CodeGenModule::emitCompare(BinaryExpr *E){
     return compareInts(Op, Cmp, B.getInt32(0), /*Signed=*/true);
   }
   if (LT->isReal() || RTy->isReal()) {
-    llvm::Value *L = toDouble(visitExpr(E->getLHS()), LT);
-    llvm::Value *R = toDouble(visitExpr(E->getRHS()), RTy);
+    // (the type Sema chose: the wider real, or a single with a constant)
+    Type *OpTy = E->getOperandType();
+    llvm::Type *RealTy = OpTy && OpTy->isReal() ? realTy(OpTy) : B.getDoubleTy();
+    llvm::Value *L = toRealTy(visitExpr(E->getLHS()), LT, RealTy);
+    llvm::Value *R = toRealTy(visitExpr(E->getRHS()), RTy, RealTy);
     llvm::CmpInst::Predicate P;
     switch (Op) {
     case BinaryOp::Eq: P = llvm::CmpInst::FCMP_OEQ; break;
@@ -3994,7 +3997,7 @@ llvm::Value *CodeGenModule::emitVectorLanes(BinaryExpr *E){
     if (X->getType()->isVector())
       return V;
     if (ET->isReal())
-      V = toDouble(V, X->getType());
+      V = toReal(V, X->getType(), ET);
     else
       V = B.CreateZExtOrTrunc(convertOrdinal(V, X->getType(), ET), LaneTy);
     return B.CreateVectorSplat(OT->getCount(), V, "splat");
@@ -4158,8 +4161,8 @@ llvm::Value *CodeGenModule::visitBinaryExpr(BinaryExpr *E){
   }
 
   if (E->getType()->isReal()) {
-    L = toDouble(L, LT);
-    R = toDouble(R, RTy);
+    L = toReal(L, LT, E->getType());
+    R = toReal(R, RTy, E->getType());
     FloatBound FL = floatBoundOfValue(L), FR = floatBoundOfValue(R);
     switch (Op) {
     case BinaryOp::Add: {
@@ -4196,7 +4199,7 @@ llvm::Value *CodeGenModule::visitBinaryExpr(BinaryExpr *E){
     case BinaryOp::RealDiv: {
       if (rangeChecks(E->getOpLoc()) && !(FR.NonZero || FR.MinPos > 0.0))
         emitRuntimeCheck(
-            B.CreateFCmpOEQ(R, llvm::ConstantFP::get(B.getDoubleTy(), 0.0)),
+            B.CreateFCmpOEQ(R, llvm::ConstantFP::get(R->getType(), 0.0)),
             "division by zero", E->getOpLoc());
       llvm::Value *Res = B.CreateFDiv(L, R, "div");
       if (FL.NonNegOrNaN && FR.NonNegOrNaN)
@@ -4215,7 +4218,7 @@ llvm::Value *CodeGenModule::visitBinaryExpr(BinaryExpr *E){
       if (llvm::isa<VectorType>(T))
         return V;
       Type *ET = VT->getElementType();
-      V = ET->isReal() ? toDouble(V, T) : convertOrdinal(V, T, ET);
+      V = ET->isReal() ? toReal(V, T, ET) : convertOrdinal(V, T, ET);
       return B.CreateVectorSplat(VT->getCount(), V, "splat");
     };
     L = Broadcast(L, LT);

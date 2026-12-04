@@ -186,8 +186,13 @@ Type *Checker::commonType(Type *A, Type *B, Type *Str){
     Type *PA = promoteInteger(A), *PB = promoteInteger(B);
     return PA == PB ? PA : Ctx.getInt64Type();
   }
-  if ((A->isReal() && (IB || B->isReal())) || (B->isReal() && IA))
+  if ((A->isReal() && (IB || B->isReal())) || (B->isReal() && IA)) {
+    if (A->isSingle() && (IB || B->isSingle()))
+      return A; // single with single or an integer
+    if (B->isSingle() && IA)
+      return B;
     return Ctx.getRealType();
+  }
   if (A->isStringish() && B->isStringish())
     return Str;
   if (isAssignable(A, B))

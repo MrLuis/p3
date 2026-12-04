@@ -34,6 +34,35 @@ bool Checker::isNonNegativeConstant(Expr *E){
 }
 
 
+/// The real type the operands LE and RE of a numeric operator (one of them
+/// real) are converted to, as in C and Free Pascal: the wider of two reals;
+/// the real one when the other is an integer (so single * integer is a
+/// single); and a real constant takes the width of the other operand (so
+/// single * 2.5 stays single: a double there would turn a SIMD loop of
+/// singles into doubles).
+Type *Checker::commonRealType(Expr *LE, Type *L, Expr *RE, Type *R){
+  bool LR = L->isReal(), RR = R->isReal();
+  if (LR && RR) {
+    if (L == R)
+      return L;
+    auto IsRealConstant = [&](Expr *E) {
+      auto C = fold(E);
+      return C && C->Value.K == ConstValue::Real;
+    };
+    if (L->isSingle() && IsRealConstant(RE))
+      return L;
+    if (R->isSingle() && IsRealConstant(LE))
+      return R;
+    return Ctx.getRealType();
+  }
+  if (LR)
+    return L;
+  if (RR)
+    return R;
+  return Ctx.getRealType();
+}
+
+
 /// The type integer operands LE and RE are converted to for an operator:
 /// qword if one is qword and the other an int64 constant of zero or more;
 /// int64 if either is int64; qword if either is qword (the other, of 32
@@ -164,8 +193,8 @@ bool Checker::isAssignable(Type *Target, Type *Value){
       return TV->getCount() == VV->getCount() &&
              TV->getElementType()->getBase() ==
                  VV->getElementType()->getBase();
-  if (Target->isReal() && Value->isIntegerLike())
-    return true;
+  if (Target->isReal() && (Value->isIntegerLike() || Value->isReal()))
+    return true; // (a double narrows to a single, as in Free Pascal)
   if (Target->isPointer() && (Value->isNil() || Value->isPointer()))
     return areCompatible(Target, Value);
   // Classes (objfpc): an object of the class or a descendant, or nil; any

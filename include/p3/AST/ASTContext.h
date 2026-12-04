@@ -36,7 +36,8 @@ class ASTContext {
   IntegerType WordTy{16, false, "word"};
   IntegerType ShortIntTy{8, true, "shortint"};
   IntegerType SmallIntTy{16, true, "smallint"};
-  BuiltinType RealTy{Type::TK_Real};
+  RealType RealTy{64, "real"};
+  RealType SingleTy{32, "single"};
   BuiltinType BooleanTy{Type::TK_Boolean};
   BuiltinType CharTy{Type::TK_Char};
   BuiltinType WideCharTy{Type::TK_WideChar};
@@ -76,6 +77,7 @@ public:
   Type *getShortIntType() { return &ShortIntTy; }
   Type *getSmallIntType() { return &SmallIntTy; }
   Type *getRealType() { return &RealTy; }
+  Type *getSingleType() { return &SingleTy; }
   Type *getBooleanType() { return &BooleanTy; }
   Type *getCharType() { return &CharTy; }
   Type *getWideCharType() { return &WideCharTy; }

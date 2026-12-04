@@ -83,6 +83,8 @@ public:
   bool isError() const { return Kind == TK_Error; }
   bool isInteger() const { return Kind == TK_Integer; }
   bool isReal() const { return Kind == TK_Real; }
+  /// A 32-bit real (single).
+  bool isSingle() const;
   bool isBoolean() const { return Kind == TK_Boolean; }
   bool isChar() const { return Kind == TK_Char; }
   bool isWideChar() const { return Kind == TK_WideChar; }
@@ -191,6 +193,20 @@ public:
   bool isSigned() const { return Signed; }
   llvm::StringRef getIntegerName() const { return Name; }
   static bool classof(const Type *T) { return T->getKind() == TK_Integer; }
+};
+
+/// real, double (64 bits) and single (32 bits): all of kind TK_Real, as the
+/// integer types are all TK_Integer.
+class RealType final : public BuiltinType {
+  unsigned Bits;
+  llvm::StringRef Name;
+
+public:
+  RealType(unsigned Bits, llvm::StringRef Name)
+      : BuiltinType(TK_Real), Bits(Bits), Name(Name) {}
+  unsigned getBits() const { return Bits; }
+  llvm::StringRef getRealName() const { return Name; }
+  static bool classof(const Type *T) { return T->getKind() == TK_Real; }
 };
 
 /// (red, green, blue) -- values 0..N-1.

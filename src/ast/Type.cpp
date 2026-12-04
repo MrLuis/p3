@@ -7,6 +7,11 @@
 
 using namespace p3;
 
+bool Type::isSingle() const {
+  auto *R = llvm::dyn_cast<RealType>(this);
+  return R && R->getBits() == 32;
+}
+
 bool Type::isIntegerLike() const {
   const Type *T = this;
   while (auto *S = llvm::dyn_cast<SubrangeType>(T))
@@ -362,7 +367,7 @@ std::string Type::getName() const {
   case TK_Error:   return "<error>";
   case TK_Integer:
     return llvm::cast<IntegerType>(this)->getIntegerName().str();
-  case TK_Real:    return "real";
+  case TK_Real:    return llvm::cast<RealType>(this)->getRealName().str();
   case TK_Boolean: return "boolean";
   case TK_Char:    return "char";
   case TK_WideChar: return "widechar";

@@ -1,0 +1,5 @@
+; single: var and out parameters need exactly a single; no string to a single.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/single/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:14:8: error: argument of type 'real' for 'var' parameter 'x' must have exactly type 'single'
+; CHECK: errors.pas:15:8: error: argument of type 'real' for 'out' parameter 'x' must have exactly type 'single'
+; CHECK: errors.pas:16:5: error: assigning to 'single' from incompatible type 'char'
