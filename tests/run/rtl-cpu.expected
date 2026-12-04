@@ -1,0 +1,8 @@
+family known: TRUE
+other family false: TRUE
+avx2 => avx: TRUE
+avx512 => avx2: TRUE
+avx512bw, vl => f: TRUE
+aarch64 => neon: TRUE
+list matches: TRUE
+avx2 avx512bw neon crc sse4.2

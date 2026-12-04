@@ -108,6 +108,9 @@ function formatG(x: double; prec: longint): string;
 procedure bufAddEscaped(var b: TBuf; p: PCharArray; start, count: int64);
 function lowerChar(c: char): char;
 function lowerStr(const s: string): string;
+{ The features [Target('...')] can name (LLVM's -mattr names): 0 for a name
+  that is not one, 1 for an x86 feature, 2 for an AArch64 one. }
+function targetFeatureFamily(const name: string): longint;
 { Real arithmetic that never traps. Free Pascal stops on floating-point
   overflow; these return +-infinity instead, exactly like IEEE arithmetic
   (the C++ compiler's). realDiv requires y <> 0. }
@@ -1088,6 +1091,22 @@ begin
   for i := 1 to length(s) do
     r := r + lowerChar(s[i]);
   lowerStr := r;
+end;
+
+{ Keep in step with include/p3/Basic/TargetFeatures.h. }
+function targetFeatureFamily(const name: string): longint;
+const
+  x86Names = ',sse4.1,sse4.2,ssse3,popcnt,lzcnt,bmi,bmi2,pclmul,f16c,fma,avx,' +
+             'avx2,avx512f,avx512bw,avx512vl,avx512dq,avx512cd,';
+  armNames = ',neon,aes,sha2,crc,lse,dotprod,fullfp16,sve,sve2,';
+begin
+  targetFeatureFamily := 0;
+  if (name = '') or (pos(',', name) > 0) then
+    exit;
+  if pos(',' + name + ',', x86Names) > 0 then
+    targetFeatureFamily := 1
+  else if pos(',' + name + ',', armNames) > 0 then
+    targetFeatureFamily := 2;
 end;
 
 procedure argAdd(var args: TPtrList; const s: string);

@@ -20,7 +20,7 @@ program ircheck;
   Only by --reprint (debug information and attributes, which the C API
   cannot build as IRBuilder does):
     irCheckOnlyReprint: irSetTarget irSetSizeLevel irSetArgAttrs
-    irSetRetAttrs irSetTBAA irMeta irMetaPlaceholder irMetaFill irMetaRef
+    irAddFuncFeature irSetRetAttrs irSetTBAA irMeta irMetaPlaceholder irMetaFill irMetaRef
     irNamedMeta irSetGlobalDbg irSetFuncDbg irSetDebugLoc irDebugLoc
     irInsertDeclare
   Only by --reprint (the C API's builder always folds; tests/run/ptrarith.pas

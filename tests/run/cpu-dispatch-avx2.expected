@@ -1,0 +1,4 @@
+wrong: 0
+every byte counted once: TRUE
+count of 3: 598 598
+path: avx2

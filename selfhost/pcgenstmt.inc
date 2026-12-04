@@ -7799,6 +7799,44 @@ begin
 end;
 
 procedure declareRoutine(r: PDecl); forward;
+
+{ f, the code of r, gets the features of r's [Target] attributes that belong
+  to the target's processor family (CodeGen.cpp's addRoutineTargetFeatures). }
+procedure addRoutineTargetFeatures(r: PDecl; f: PIRFunc);
+var
+  i, j, k: longint;
+  a: PAttribute;
+  e: PNode;
+  rest, piece: string;
+begin
+  for i := 0 to r^.attrs.count - 1 do
+  begin
+    a := PAttribute(listGet(r^.attrs, i));
+    if nameStr(a^.name.name) <> 'target' then
+      continue;
+    for j := 0 to a^.args.count - 1 do
+    begin
+      e := PNode(listGet(a^.args, j));
+      if e^.kind <> nkStringLit then
+        continue;
+      rest := nameStr(e^.strValue);
+      while rest <> '' do
+      begin
+        k := pos(',', rest);
+        if k = 0 then
+          k := length(rest) + 1;
+        piece := copy(rest, 1, k - 1);
+        rest := copy(rest, k + 1, length(rest));
+        while (piece <> '') and (piece[1] <= ' ') do
+          piece := copy(piece, 2, length(piece));
+        while (piece <> '') and (piece[length(piece)] <= ' ') do
+          piece := copy(piece, 1, length(piece) - 1);
+        if piece <> '' then
+          irAddFuncFeature(f, lowerStr(piece));
+      end;
+    end;
+  end;
+end;
 procedure findSliceLocals(r: PDecl; var outVars: TPtrList); forward;
 function canBorrowAnsiParams(r: PDecl): boolean; forward;
 
@@ -8147,6 +8185,7 @@ begin
     if r^.isInline then { the inline directive }
       f^.attrs := 'inlinehint nounwind';
     r^.cgFunc := f;
+    addRoutineTargetFeatures(r, f);
     if r^.cgExport <> nil then
       declareCThunk(r, nm(r^.cgExport))
     else

@@ -1740,6 +1740,7 @@ public:
   /// based (item 10). LLVM cannot infer it for calls through procedural
   /// values, virtual methods or separately compiled units.
   void markDefinedFunctionsNounwind();
+  void addRoutineTargetFeatures(RoutineDecl *R, llvm::Function *F);
 
   /// Removes the definitions with internal linkage (routines, constants,
   /// variables) that nothing reachable refers to. Reachable: the

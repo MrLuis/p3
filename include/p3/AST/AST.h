@@ -1739,7 +1739,8 @@ enum class Visibility : unsigned char {
 /// An attribute written before a declaration: `[Name]` or
 /// `[Name(arg, ...)]`. The arguments are constant expressions (checked by
 /// sema). It names a source generator; the compiler itself gives no
-/// attribute a meaning.
+/// attribute a meaning, except Target (the instruction set extensions a
+/// routine may use: see TargetFeatures.h).
 struct Attribute {
   Identifier Name;
   llvm::ArrayRef<Expr *> Args;

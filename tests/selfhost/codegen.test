@@ -42,6 +42,10 @@
 ; RUN: %t.rtlguid > %t.rtlguid.out && diff %S/../run/rtl-guid.expected %t.rtlguid.out
 ; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-uuid.pas -o %t.rtluuid
 ; RUN: %t.rtluuid > %t.rtluuid.out && diff %S/../run/rtl-uuid.expected %t.rtluuid.out
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-cpu.pas -o %t.rtlcpu
+; RUN: %t.rtlcpu > %t.rtlcpu.out && diff %S/../run/rtl-cpu.expected %t.rtlcpu.out
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/cpu-dispatch.pas -o %t.cpudispatch
+; RUN: %t.cpudispatch > %t.cpudispatch.out && diff %S/../run/cpu-dispatch.expected %t.cpudispatch.out
 ; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl-math.pas -o %t.rtlmath
 ; RUN: %t.rtlmath > %t.rtlmath.out && diff %S/../run/rtl-math.expected %t.rtlmath.out
 ; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc %S/../run/rtl/rtl-classes.pas -o %t.rtlclasses

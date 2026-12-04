@@ -40,7 +40,8 @@ type
 
   { an attribute written before a declaration: [name] or [name(args)];
     args: PNode, constants (Sema checks them); it names a source generator,
-    the compiler gives none a meaning }
+    the compiler gives none a meaning, except Target (a routine's instruction
+    set features) }
   TAttribute = record
     name: TIdent;
     args: TPtrList;

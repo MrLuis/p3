@@ -1,0 +1,9 @@
+; cpu-dispatch.pas, on a machine with AVX2: CpuHas(cfAVX2) is True there (the
+; unit and the lit feature, which reads the CPU's flags, agree), so the
+; [Target('avx2')] routine is the one that runs, in a program built for the
+; generic CPU, and its answers are the generic routine's.
+; REQUIRES: avx2
+; RUN: %p3 --mode=objfpc %S/cpu-dispatch.pas -o %t
+; RUN: %t x | diff - %S/cpu-dispatch-avx2.expected
+; RUN: %p3 --mode=objfpc -O2 %S/cpu-dispatch.pas -o %t.fast
+; RUN: %t.fast x | diff - %S/cpu-dispatch-avx2.expected

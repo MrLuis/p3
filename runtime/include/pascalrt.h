@@ -473,6 +473,7 @@ void __pas_sys_localtime(int32_t *fields);
 int64_t __pas_sys_tick_ms(void);
 int64_t __pas_sys_unix_ms(void); /* since 1970, UTC */
 int32_t __pas_sys_random_bytes(void *buf, int32_t n); /* 1: ok, 0: failed */
+uint64_t __pas_cpu_features(void); /* a bit per feature of the cpu unit */
 void __pas_sys_sleep(int32_t ms);
 
 

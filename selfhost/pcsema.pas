@@ -4852,8 +4852,61 @@ procedure declareInterface(td: PDecl); forward;
 procedure declareAdvancedRecord(td: PDecl); forward;
 procedure declareHelper(td: PDecl); forward;
 
+{ [Target('avx2')], [Target('avx2', 'fma')] or [Target('avx2,fma')] on a
+  routine: string literals naming features the compiler knows. }
+procedure checkTargetAttribute(d: PDecl; a: PAttribute);
+var
+  j, k: longint;
+  e: PNode;
+  rest, piece: string;
+begin
+  if d^.kind <> dkRoutine then
+  begin
+    ms('attribute ''Target'' applies to routines only');
+    err(a^.name.loc);
+    exit;
+  end;
+  if a^.args.count = 0 then
+  begin
+    ms('attribute ''Target'' needs the names of features, as in ' +
+       '[Target(''avx2'')]');
+    err(a^.name.loc);
+  end;
+  for j := 0 to a^.args.count - 1 do
+  begin
+    e := PNode(listGet(a^.args, j));
+    if e^.kind <> nkStringLit then
+    begin
+      ms('an argument of attribute ''Target'' must be a string literal');
+      err(e^.b);
+      continue;
+    end;
+    rest := nameStr(e^.strValue);
+    while rest <> '' do
+    begin
+      k := pos(',', rest);
+      if k = 0 then
+        k := length(rest) + 1;
+      piece := copy(rest, 1, k - 1);
+      rest := copy(rest, k + 1, length(rest));
+      if piece = '' then
+        continue;
+      while (piece <> '') and (piece[1] <= ' ') do
+        piece := copy(piece, 2, length(piece));
+      while (piece <> '') and (piece[length(piece)] <= ' ') do
+        piece := copy(piece, 1, length(piece) - 1);
+      if targetFeatureFamily(lowerStr(piece)) = 0 then
+      begin
+        ms('unknown target feature ''' + piece + ''' in attribute ''Target''');
+        err(e^.b);
+      end;
+    end;
+  end;
+end;
+
 { The arguments of d's attributes must be constants. (An attribute names a
-  source generator; nothing here gives one a meaning.) }
+  source generator; nothing here gives one a meaning, with one exception:
+  Target, which names the instruction set extensions a routine may use.) }
 procedure checkAttributes(d: PDecl);
 var
   i, j: longint;
@@ -4867,6 +4920,11 @@ begin
   for i := 0 to d^.attrs.count - 1 do
   begin
     a := PAttribute(listGet(d^.attrs, i));
+    if nameStr(a^.name.name) = 'target' then
+    begin
+      checkTargetAttribute(d, a);
+      continue;
+    end;
     for j := 0 to a^.args.count - 1 do
       ok := evaluateConstant(PNode(listGet(a^.args, j)),
                              'an argument of attribute ''' +

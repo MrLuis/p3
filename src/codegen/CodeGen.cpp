@@ -2,6 +2,7 @@
 //===- CodeGen.cpp - AST -> LLVM IR ---------------------------------------===//
 
 #include "CodeGenInternal.h"
+#include "p3/Basic/TargetFeatures.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -1294,6 +1295,46 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
           F.addFnAttr("target-features", CGOpts.TargetFeatures);
       }
     }
+  // [Target('avx2')]: the routine may use these whatever the program is
+  // built for (after the program's own, so that these win)
+  for (auto &[R, F] : Functions)
+    if (F && !F->isDeclaration() && R->hasAttribute("target"))
+      addRoutineTargetFeatures(R, F);
+}
+
+
+/// F, the code of R, gets the features of R's [Target] attributes that
+/// belong to the target's processor family (the others are ignored: a
+/// program with an AVX2 routine and a generic one builds on ARM, which
+/// has only the generic one to run). Calls to F from code without the
+/// features are not inlined by LLVM, which is what is wanted.
+void CodeGenModule::addRoutineTargetFeatures(RoutineDecl *R,
+                                             llvm::Function *F){
+  std::string Features = F->getFnAttribute("target-features").getValueAsString().str();
+  bool Added = false;
+  for (const Attribute &A : R->getAttributes()) {
+    if (A.Name.Name != "target")
+      continue;
+    for (Expr *Arg : A.Args) {
+      auto *S = llvm::dyn_cast<StringLiteralExpr>(Arg);
+      if (!S)
+        continue;
+      llvm::SmallVector<llvm::StringRef, 4> Names;
+      llvm::StringRef(S->getValue()).split(Names, ',', -1, false);
+      for (llvm::StringRef N : Names) {
+        std::string Name = N.trim().lower();
+        const TargetFeature *TF = findTargetFeature(Name);
+        if (!TF || !targetFeatureApplies(*TF, M.getTargetTriple()))
+          continue;
+        if (!Features.empty())
+          Features += ',';
+        Features += '+' + Name;
+        Added = true;
+      }
+    }
+  }
+  if (Added)
+    F->addFnAttr("target-features", Features);
 }
 
 

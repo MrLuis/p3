@@ -175,7 +175,9 @@ compiler).
 - `-mattr <features>` — target features, e.g. `+avx2,-sse4.2`. With `-mcpu` they
   decide the width of the vector instructions (SSE2, AVX2, AVX-512, NEON) and
   the program needs them: see "SIMD vectors" in the README. In `p3.json`: `cpu`
-  and `features`; the command line wins.
+  and `features`; the command line wins. A single routine can ask for features
+  with the attribute `[Target('avx2')]` (README, "One executable for old and
+  new CPUs"); no option is needed for that.
 
 **Cross-compiling**
 

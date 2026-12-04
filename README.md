@@ -664,14 +664,51 @@ In `p3.json` they are the keys `cpu` and `features`
 They apply to the program and to the unit library it is compiled with. **A
 program built for a CPU feature stops with an illegal-instruction signal on a
 CPU without it**: build for the oldest machine the program has to run on (the
-default is safe everywhere). Choosing between a generic and an AVX2 routine at
-run time, so that one executable does both, needs a feature test the language
-does not have yet (the unit library's own scans stay at 16 bytes for the same
-reason). `--target` with `-S` shows what a CPU setting produces on any host:
+default is safe everywhere). `--target` with `-S` shows what a CPU setting
+produces on any host:
 
 ```sh
 p3 --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S scan.pas -o -   # vpcmpeqb ... %ymm
 ```
+
+**One executable for old and new CPUs.** Build for the generic CPU, mark the
+routine that may use AVX2 with `[Target('avx2')]`, and choose with the `cpu`
+unit when the program runs:
+
+```pascal
+uses cpu;
+
+[Target('avx2')]
+function CountWide(n: longint; c: Byte): longint;  { vector[32] of Byte inside }
+...
+function CountGeneric(n: longint; c: Byte): longint; { the same, no attribute }
+...
+if CpuHas(cfAVX2) then
+  r := CountWide(n, c)
+else
+  r := CountGeneric(n, c);
+```
+
+`[Target('feature', ...)]` (or `[Target('avx2,fma')]`) lets that routine use
+the features whatever the program is built for; the names are the ones of
+`-mattr` (`sse4.2`, `popcnt`, `avx`, `avx2`, `fma`, `bmi2`, `avx512f`,
+`avx512bw`, `avx512vl`, `neon`, `crc`, `aes`, `lse`, `dotprod`, `sve`, ...), as
+string literals; an unknown one is an error. A name of the other processor
+family is ignored (`[Target('avx2')]` on an AArch64 build does nothing), so one
+source builds everywhere. Only call such a routine after `CpuHas` says yes:
+on a processor without the feature it is an illegal instruction. The compiler
+does not inline it into a caller without the feature, which is what makes the
+test worth its cost: put the test around a loop, not inside it.
+
+The unit `cpu` asks the processor once, when the program starts: `CpuHas(f)`
+for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,
+`cfBMI2`, `cfAVX512F`, `cfAVX512BW`, `cfAVX512VL` on x86-64; `cfNEON`, `cfAES`,
+`cfCRC32`, `cfLSE`, `cfDOTPROD`, `cfSVE` on AArch64), `CpuFeatureList` (what
+there is, by name), `CpuFeatureName` and `CpuFamily`. The answer is about the
+processor, not about how the program was built, and a feature the operating
+system does not support is not reported (AVX needs the system to save the wide
+registers, which is checked). The unit library's own scans stay 16 bytes wide
+for now.
 
 ### Reachability pruning
 

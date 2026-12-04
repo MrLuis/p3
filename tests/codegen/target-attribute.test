@@ -1,0 +1,25 @@
+; [Target('avx2')] on a routine gives that function (and only it) the AVX2
+; feature, whatever the program is built for. Checked in the IR and in the
+; assembly of x86-64, so it needs no AVX machine to run. A feature of another
+; family (avx2 on AArch64) is ignored; the program's own -mattr comes first.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -S -emit-llvm %S/Inputs/target-attribute.pas -o %t.ll
+; RUN: FileCheck --check-prefix=IR %s < %t.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -mattr=+sse4.2 -S -emit-llvm %S/Inputs/target-attribute.pas -o %t.attr.ll
+; RUN: FileCheck --check-prefix=MATTR %s < %t.attr.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/target-attribute.pas -o %t.s
+; RUN: FileCheck --check-prefix=ASM %s < %t.s
+; RUN: sed -n '/^main:/,/^\.Lfunc_end/p' %t.s > %t.main.s
+; RUN: not grep %ymm %t.main.s
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O0 -S -emit-llvm %S/Inputs/target-attribute.pas -o %t.arm.ll
+; RUN: not grep avx2 %t.arm.ll
+; REQUIRES: llvm-target-x86
+; REQUIRES: llvm-target-aarch64
+; IR: define internal i32 @pas.countwide({{.*}}) #[[W:[0-9]+]]
+; IR: define internal i32 @pas.countplain({{.*}}) #[[P:[0-9]+]]
+; IR-DAG: attributes #[[W]] = {{.*}}"target-features"="+avx2"
+; IR-DAG: attributes #[[P]] = { nounwind }
+; MATTR: define internal i32 @pas.countwide({{.*}}) #[[W:[0-9]+]]
+; MATTR-DAG: attributes #[[W]] = {{.*}}"target-features"="+sse4.2,+avx2"
+; ASM: pas.countwide:
+; ASM: vpcmpeqb {{.*}}%ymm
+; ASM: vpmovmskb %ymm

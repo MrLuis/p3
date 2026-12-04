@@ -161,6 +161,7 @@ type
     linkage: string;
     attrs: string;
     targetAttrs: string;  { target-cpu/target-features: in the group, not the comment }
+    extraFeatures: string; { [Target('...')]: '+avx2,+fma', after the program's }
     paramText: string;
     blocks: TPtrList;    { of PIRBlock, in creation order }
     entryTemps: TPtrList; { of PIRInst: allocas at the entry's start, oldest first }
@@ -248,6 +249,10 @@ procedure irSetArgName(f: PIRFunc; i: longint; const name: string);
   'nonnull dereferenceable(8)'); '' for none. }
 procedure irSetRetAttrs(f: PIRFunc; const attrs: string);
 procedure irSetArgAttrs(f: PIRFunc; i: longint; const attrs: string);
+{ A feature of [Target('...')] for f (lower case, as -mattr names it): added
+  after the program's own, unless it belongs to another processor family
+  than the module's target (it is ignored there). }
+procedure irAddFuncFeature(f: PIRFunc; const feature: string);
 function irArg(f: PIRFunc; i: longint): TV;
 function irFuncRef(f: PIRFunc): TV;
 { -ffast-math: set the fast-math flags on the floating-point instructions
@@ -1992,6 +1997,7 @@ begin
   f^.live := false;
   f^.attrs := '';
   f^.targetAttrs := '';
+  f^.extraFeatures := '';
   f^.paramText := '';
   f^.linkage := '';
   listAdd(funcs, f);
@@ -2043,6 +2049,22 @@ procedure irSetArgAttrs(f: PIRFunc; i: longint; const attrs: string);
 begin
   if attrs <> '' then
     listSet(f^.paramAttrs, i, intern(attrs));
+end;
+
+procedure irAddFuncFeature(f: PIRFunc; const feature: string);
+var
+  family: longint;
+  x86, arm: boolean;
+begin
+  family := targetFeatureFamily(feature);
+  x86 := (pos('x86_64', modTriple) = 1) or (pos('amd64', modTriple) = 1);
+  arm := (pos('aarch64', modTriple) = 1) or (pos('arm64', modTriple) = 1);
+  if ((family = 1) and x86) or ((family = 2) and arm) then
+  begin
+    if f^.extraFeatures <> '' then
+      f^.extraFeatures := f^.extraFeatures + ',';
+    f^.extraFeatures := f^.extraFeatures + '+' + feature;
+  end;
 end;
 
 function irArg(f: PIRFunc; i: longint): TV;
@@ -3954,23 +3976,28 @@ end;
 const
   featuresMark = #1;
 
-{ Writes an attribute group's text, the features in place of the mark. }
+{ Writes an attribute group's text, the features in place of the mark (the
+  routine's own [Target] features follow the mark in the group). }
 procedure emitAttrGroup(var ob: TBuf; group: PName);
 var
-  marked: boolean;
+  at, i: longint;
 begin
-  marked := false;
+  at := -1;
   {$R-}
-  if group^.len > 0 then
-    marked := group^.chars^[group^.len - 1] = featuresMark;
+  for i := 0 to group^.len - 1 do
+    if group^.chars^[i] = featuresMark then
+      at := i;
   {$R+}
-  if not marked then
+  if at < 0 then
     bufAddName(ob, group)
   else
   begin
-    bufAddChars(ob, group^.chars, 0, group^.len - 1);
+    bufAddChars(ob, group^.chars, 0, at);
     bufAdd(ob, '"target-features"="');
     bufAddName(ob, targetFeatures);
+    if (targetFeatures^.len > 0) and (at < group^.len - 1) then
+      bufAddChar(ob, ',');
+    bufAddChars(ob, group^.chars, at + 1, group^.len - at - 1);
     bufAddChar(ob, '"');
   end;
 end;
@@ -4029,11 +4056,11 @@ begin
       f^.targetAttrs := '"target-cpu"="' + targetCPU + '"';
     { the features can be longer than a string: a mark stands for them (last
       in the group) until the group is written }
-    if targetFeatures^.len > 0 then
+    if (targetFeatures^.len > 0) or (f^.extraFeatures <> '') then
     begin
       if f^.targetAttrs <> '' then
         f^.targetAttrs := f^.targetAttrs + ' ';
-      f^.targetAttrs := f^.targetAttrs + featuresMark;
+      f^.targetAttrs := f^.targetAttrs + featuresMark + f^.extraFeatures;
     end;
   end;
   { attribute groups, in function order }

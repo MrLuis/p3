@@ -676,8 +676,9 @@ class Checker : public StmtVisitor<Checker>,
   void declareConst(ConstDecl *C);
 
   /// The arguments of D's attributes must be constants. (An attribute names
-  /// a source generator; nothing here gives one a meaning.)
+  /// a source generator; nothing here gives one a meaning, except Target.)
   void checkAttributes(Decl *D);
+  void checkTargetAttribute(Decl *D, const Attribute &A);
 
   /// The attributes of a type declaration and of its fields and members.
   void checkTypeAttributes(TypeDecl *TD);

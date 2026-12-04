@@ -2,6 +2,7 @@
 //===- SemaTypes.cpp - Semantic analysis -------------------------------------===//
 
 #include "Checker.h"
+#include "p3/Basic/TargetFeatures.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -1585,14 +1586,52 @@ void Checker::declareConst(ConstDecl *C){
 
 
 /// The arguments of D's attributes must be constants. (An attribute names
-/// a source generator; nothing here gives one a meaning.)
+/// a source generator; nothing here gives one a meaning, with one exception:
+/// Target, which names the instruction set extensions a routine may use.)
 void Checker::checkAttributes(Decl *D){
   if (D->getAttributes().empty() || !AttributesChecked.insert(D).second)
     return;
-  for (const Attribute &A : D->getAttributes())
+  for (const Attribute &A : D->getAttributes()) {
+    if (A.Name.Name == "target") {
+      checkTargetAttribute(D, A);
+      continue;
+    }
     for (Expr *Arg : A.Args)
       evaluateConstant(Arg, "an argument of attribute '" +
                                 A.Name.Spelling.str() + "'");
+  }
+}
+
+
+/// [Target('avx2')], [Target('avx2', 'fma')] or [Target('avx2,fma')] on a
+/// routine: string literals naming features the compiler knows.
+void Checker::checkTargetAttribute(Decl *D, const Attribute &A){
+  if (!llvm::isa<RoutineDecl>(D)) {
+    Diags.error(A.Name.Loc, "attribute 'Target' applies to routines only");
+    return;
+  }
+  if (A.Args.empty())
+    Diags.error(A.Name.Loc,
+                "attribute 'Target' needs the names of features, as in "
+                "[Target('avx2')]");
+  for (Expr *Arg : A.Args) {
+    auto *S = llvm::dyn_cast<StringLiteralExpr>(Arg);
+    if (!S) {
+      Diags.error(Arg->getRange().getBegin(),
+                  "an argument of attribute 'Target' must be a string "
+                  "literal");
+      continue;
+    }
+    llvm::SmallVector<llvm::StringRef, 4> Names;
+    llvm::StringRef(S->getValue()).split(Names, ',', -1, false);
+    for (llvm::StringRef N : Names) {
+      N = N.trim();
+      if (!findTargetFeature(N.lower()))
+        Diags.error(Arg->getRange().getBegin(),
+                    "unknown target feature '" + N.str() +
+                        "' in attribute 'Target'");
+    }
+  }
 }
 
 
