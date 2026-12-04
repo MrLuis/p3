@@ -107,6 +107,7 @@ type
     declName: PName; { first name given in a type declaration, or nil }
     case TTypeKind of
       tyInteger: (bits: longint; isSigned: boolean; intName: PName);
+      tyReal: (realBits: longint; realName: PName);
       tyEnum: (enumValues: TPtrList); { of PDecl (dkConst) }
       tySubrange: (host: PType; lo, hi: int64);
       tyStringLit: (strLength: int64);

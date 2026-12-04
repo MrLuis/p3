@@ -195,6 +195,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::MDNode *TBAA_I32 = nullptr;
   llvm::MDNode *TBAA_I64 = nullptr;
   llvm::MDNode *TBAA_F64 = nullptr;
+  llvm::MDNode *TBAA_F32 = nullptr;
   llvm::MDNode *TBAA_Set = nullptr;
   llvm::MDNode *TBAA_Ptr = nullptr;
   /// The names of an enumeration's values (for write), by type.

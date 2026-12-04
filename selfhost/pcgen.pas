@@ -279,7 +279,7 @@ var
   cleanupClasses, cleanupFns: TPtrList;
   { TBAA metadata nodes & access tags ("Simple Pascal TBAA") }
   tbaaRoot, tbaaCharNode, tbaaTagChar, tbaaTagBool, tbaaTagI16,
-  tbaaTagI32, tbaaTagI64, tbaaTagF64, tbaaTagSet, tbaaTagPtr: PMeta;
+  tbaaTagI32, tbaaTagI64, tbaaTagF64, tbaaTagF32, tbaaTagSet, tbaaTagPtr: PMeta;
 
 function isSliceExpr(e: PNode): boolean; forward;
 procedure emitSliceExpr(e: PNode; var outPtr, outLen: TV); forward;
@@ -847,8 +847,12 @@ end;
 { a double -> double intrinsic (CreateUnaryIntrinsic) }
 function unaryIntrinsic(const which: string; const x: TV; const name: string): TV;
 begin
-  unaryIntrinsic := call1(intrinsic('llvm.' + which + '.f64', irDoubleT, irDoubleT, nil,
-                                    speculatable, ''), x, name);
+  if x.t = irFloatT then
+    unaryIntrinsic := call1(intrinsic('llvm.' + which + '.f32', irFloatT, irFloatT, nil,
+                                      speculatable, ''), x, name)
+  else
+    unaryIntrinsic := call1(intrinsic('llvm.' + which + '.f64', irDoubleT, irDoubleT, nil,
+                                      speculatable, ''), x, name);
 end;
 
 { --- Types --- }
@@ -1057,7 +1061,11 @@ var
 begin
   case t^.kind of
     tyInteger: lowerType := irInt(t^.bits);
-    tyReal: lowerType := irDoubleT;
+    tyReal:
+      if t^.realBits = 32 then
+        lowerType := irFloatT
+      else
+        lowerType := irDoubleT;
     tyBoolean, tyChar: lowerType := irI8;
     tyWideChar: lowerType := irI16;
     tyEnum: lowerType := irI32;
@@ -1284,6 +1292,7 @@ begin
   tbaaTagI32 := nil;
   tbaaTagI64 := nil;
   tbaaTagF64 := nil;
+  tbaaTagF32 := nil;
   tbaaTagSet := nil;
   tbaaTagPtr := nil;
 end;
@@ -1371,7 +1380,11 @@ begin
         exit(makeCachedTBAATag(tbaaTagI64, 'i64'));
       end;
     tyEnum: exit(makeCachedTBAATag(tbaaTagI32, 'i32'));
-    tyReal: exit(makeCachedTBAATag(tbaaTagF64, 'f64'));
+    tyReal:
+      if b^.realBits = 32 then
+        exit(makeCachedTBAATag(tbaaTagF32, 'f32'))
+      else
+        exit(makeCachedTBAATag(tbaaTagF64, 'f64'));
     tySet: exit(makeCachedTBAATag(tbaaTagSet, 'set'));
     tyVector: exit(tbaaTagFor(b^.vecElement));
     tyPointer, tyNil, tyFile, tyDynArray, tyOpenArray, tyArrayOfConst,
@@ -1759,18 +1772,25 @@ begin
     toI64 := irCast('zext', v, irI64, '');
 end;
 
-function toDouble(const v: TV; t: PType): TV;
+{ v, of the integer or real type t, as the LLVM real type ty }
+function toRealTy(const v: TV; t: PType; ty: PIRType): TV;
 var
   r: TV;
   signed: boolean;
 begin
   if t^.kind = tyReal then
-    exit(v);
+  begin
+    if v.t = ty then
+      exit(v);
+    if ty = irFloatT then
+      exit(irCast('fptrunc', v, ty, 'tosingle'));
+    exit(irCast('fpext', v, ty, 'todouble'));
+  end;
   signed := isSignedOrdinal(t);
   if signed then
-    r := irCast('sitofp', v, irDoubleT, 'toreal')
+    r := irCast('sitofp', v, ty, 'toreal')
   else
-    r := irCast('uitofp', v, irDoubleT, 'toreal');
+    r := irCast('uitofp', v, ty, 'toreal');
   if not signed then
   begin
     r.fpNonNeg := true;
@@ -1787,7 +1807,27 @@ begin
     if v.rLo > 0 then
       r.fpMinPos := v.rLo;
   end;
-  toDouble := r;
+  toRealTy := r;
+end;
+
+function toDouble(const v: TV; t: PType): TV;
+begin
+  toDouble := toRealTy(v, t, irDoubleT);
+end;
+
+{ v, of the integer or real type from, as the real type to }
+function toReal(const v: TV; from, to_: PType): TV;
+begin
+  toReal := toRealTy(v, from, memType(to_));
+end;
+
+{ a double computed for a single (a libm function) back to the type }
+function fromDouble(const v: TV; to_: PType): TV;
+begin
+  if isSingle(to_) then
+    fromDouble := irCast('fptrunc', v, irFloatT, 'tosingle')
+  else
+    fromDouble := v;
 end;
 
 { x < lo or x > hi, for an i64 x }
@@ -1922,8 +1962,8 @@ begin
       exit(toInterface(v, dst));
     exit(v); { an interface (the same or a descendant) }
   end;
-  if (dst^.kind = tyReal) and (src^.kind <> tyReal) then
-    exit(toDouble(v, src));
+  if dst^.kind = tyReal then
+    exit(toReal(v, src, dst));
   if isOrdinal(dst) and isOrdinal(src) then
   begin
     if (getBase(src)^.kind = tyWideChar) and (getBase(dst)^.kind = tyChar) then
@@ -3142,7 +3182,10 @@ begin
       exit(toI64(v, t));
     end;
     if t^.kind = tyReal then { vtExtended, vtInt64: by reference }
-      kind := 3
+    begin
+      v := toDouble(v, t); { (vtExtended holds a double here) }
+      kind := 3;
+    end
     else
       kind := 16;
     tmp := irCreateTemp(v.t, 'arg');
@@ -7031,7 +7074,7 @@ var
   lt, rt: PType;
   l, r, cmp, eq, notX, masked: TV;
   wide: PType;
-  setTy: PIRType;
+  setTy, realT: PIRType;
   p: string;
   clen: longint;
 begin
@@ -7145,8 +7188,13 @@ begin
   end;
   if (lt^.kind = tyReal) or (rt^.kind = tyReal) then
   begin
-    l := toDouble(visitExpr(e^.lhs), lt);
-    r := toDouble(visitExpr(e^.rhs), rt);
+    { (the type Sema chose: the wider real, or a single with a constant) }
+    if (e^.operandType <> nil) and (e^.operandType^.kind = tyReal) then
+      realT := memType(e^.operandType)
+    else
+      realT := irDoubleT;
+    l := toRealTy(visitExpr(e^.lhs), lt, realT);
+    r := toRealTy(visitExpr(e^.rhs), rt, realT);
     case op of
       boEq: p := 'oeq';
       boNe: p := 'une';
@@ -7216,7 +7264,13 @@ begin
     if te^.kind = tyReal then
     begin
       if se^.kind = tyReal then
-        exit(v);
+      begin
+        if v.t = tt then
+          exit(v);
+        if tt^.elem = irFloatT then
+          exit(irCast('fptrunc', v, tt, 'vconv'));
+        exit(irCast('fpext', v, tt, 'vconv'));
+      end;
       if isSignedOrdinal(se) then
         exit(irCast('sitofp', v, tt, 'vconv'));
       exit(irCast('uitofp', v, tt, 'vconv'));
@@ -7241,6 +7295,8 @@ begin
   end;
   if isOrdinal(e^.typ) then
     exit(convertOrdinal(v, arg^.typ, e^.typ));
+  if e^.typ^.kind = tyReal then
+    exit(toReal(v, arg^.typ, e^.typ));
   if e^.typ^.kind = tyInterface then
     exit(convertForAssign(v, arg^.typ, e^.typ, e^.b));
   emitTypecast := v;
@@ -7256,13 +7312,13 @@ begin
     exit(convertOrdinal(arg, at, e^.typ));
   { ISO: round() rounds halves away from zero, like llvm.round; Turbo/FPC
     round halves to even }
-  x := arg;
+  x := toDouble(arg, at); { (the range bounds below are doubles) }
   if isRound then
   begin
     if mode = lmISO then
-      x := unaryIntrinsic('round', arg, '')
+      x := unaryIntrinsic('round', x, '')
     else
-      x := unaryIntrinsic('roundeven', arg, '');
+      x := unaryIntrinsic('roundeven', x, '');
   end;
   resT := regType(e^.typ);
   if rangeChecks(e^.b) then
@@ -7638,17 +7694,17 @@ begin
           exit(irBin('add', arg, one, 'succ'));
         exit(irBin('sub', arg, one, 'pred'));
       end;
-    bkSin: exit(unaryIntrinsic('sin', toDouble(arg, at), ''));
-    bkCos: exit(unaryIntrinsic('cos', toDouble(arg, at), ''));
-    bkExp: exit(unaryIntrinsic('exp', toDouble(arg, at), ''));
-    bkArctan: exit(call1(rtFn('atan'), toDouble(arg, at), ''));
+    bkSin: exit(fromDouble(unaryIntrinsic('sin', toDouble(arg, at), ''), e^.typ));
+    bkCos: exit(fromDouble(unaryIntrinsic('cos', toDouble(arg, at), ''), e^.typ));
+    bkExp: exit(fromDouble(unaryIntrinsic('exp', toDouble(arg, at), ''), e^.typ));
+    bkArctan: exit(fromDouble(call1(rtFn('atan'), toDouble(arg, at), ''), e^.typ));
     bkLn:
       begin
         x := toDouble(arg, at);
         if rangeChecks(loc) then
           emitRuntimeCheck(irFCmp('ule', x, irConstDouble(0.0), ''),
                            '''ln'' of zero or a negative number', loc);
-        exit(unaryIntrinsic('log', x, ''));
+        exit(fromDouble(unaryIntrinsic('log', x, ''), e^.typ));
       end;
     bkSqrt:
       begin
@@ -7663,15 +7719,13 @@ begin
           r2.fpMinPos := sqrt(x.fpMinPos);
           r2.fpNonZero := r2.fpMinPos > 0.0;
         end;
-        exit(r2);
+        exit(fromDouble(r2, e^.typ));
       end;
     bkTrunc, bkRound:
       exit(emitRoundTrunc(e, arg, at, k = bkRound));
     bkDoubleToBits:
       begin
-        if at^.kind <> tyReal then
-          arg := toDouble(arg, at);
-        exit(irCast('bitcast', arg, irI64, 'dbits'));
+        exit(irCast('bitcast', toDouble(arg, at), irI64, 'dbits'));
       end;
     bkBitsToDouble:
       exit(irCast('bitcast', toI64(arg, at), irDoubleT, 'bitsd'));
@@ -7817,7 +7871,7 @@ var
     if x^.typ^.kind = tyVector then
       exit(v);
     if real then
-      sv := toDouble(v, x^.typ)
+      sv := toReal(v, x^.typ, et)
     else
     begin
       sv := convertOrdinal(v, x^.typ, et);
@@ -7896,7 +7950,7 @@ var
     if t^.kind = tyVector then
       exit(v);
     if laneReal then
-      sv := toDouble(v, t)
+      sv := toReal(v, t, e^.typ^.vecElement)
     else
       sv := convertOrdinal(v, t, e^.typ^.vecElement);
     if irIsConst(sv) then
@@ -8086,8 +8140,8 @@ begin
 
   if e^.typ^.kind = tyReal then
   begin
-    l := toDouble(l, lt);
-    r := toDouble(r, rt);
+    l := toReal(l, lt, e^.typ);
+    r := toReal(r, rt, e^.typ);
     case op of
       boAdd:
         begin
@@ -8130,7 +8184,7 @@ begin
     else
       begin
         if rangeChecks(e^.opLoc) and not (r.fpNonZero or (r.fpMinPos > 0.0)) then
-          emitRuntimeCheck(irFCmp('oeq', r, irConstDouble(0.0), ''),
+          emitRuntimeCheck(irFCmp('oeq', r, irConstFP(r.t, 0.0), ''),
                            'division by zero', e^.opLoc);
         res := irBin('fdiv', l, r, 'div');
         res.fpNonNeg := l.fpNonNeg and r.fpNonNeg;

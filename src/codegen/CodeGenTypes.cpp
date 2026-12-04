@@ -345,6 +345,8 @@ llvm::MDNode *CodeGenModule::tbaaTagFor(Type *T){
   case Type::TK_Enum:
     return makeTag(TBAA_I32, "i32");
   case Type::TK_Real:
+    if (Base->isSingle())
+      return makeTag(TBAA_F32, "f32");
     return makeTag(TBAA_F64, "f64");
   case Type::TK_Set:
     return makeTag(TBAA_Set, "set");

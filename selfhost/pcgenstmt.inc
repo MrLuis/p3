@@ -185,7 +185,7 @@ begin
   end;
   v := visitExpr(value);
   if t^.kind = tyReal then
-    rtv4('__pas_write_real', f, v, width, prec)
+    rtv4('__pas_write_real', f, toDouble(v, t), width, prec)
   else if isCharBase(t) then
     rtv3('__pas_write_char', f, v, width)
   else if getBase(t)^.kind = tyWideChar then
@@ -321,7 +321,7 @@ begin
   end;
   if t^.kind = tyReal then
   begin
-    irStore(call1(rtFn('__pas_read_real'), f, ''), addr);
+    irStore(fromDouble(call1(rtFn('__pas_read_real'), f, ''), t), addr);
     exit;
   end;
   if isCharBase(t) then
@@ -4028,7 +4028,7 @@ begin
       if t^.kind = tyReal then
       begin
         x := c.intVal;
-        scalarConstant := irConstDouble(x);
+        scalarConstant := irConstFP(ty, x);
       end
       else if t^.kind = tyAnsiString then
       begin
@@ -4043,7 +4043,7 @@ begin
       end
       else
         scalarConstant := irConstInt(ty, c.intVal);
-    ckReal: scalarConstant := irConstDouble(c.realVal);
+    ckReal: scalarConstant := irConstFP(ty, c.realVal);
     ckString:
       if t^.kind = tyAnsiString then
         scalarConstant := getAnsiConstant(c.strVal^.chars, 0, c.strVal^.len)
@@ -4100,6 +4100,8 @@ var
   ignored: PIRType;
   rb: TRealBits;
   ch: char;
+  sg: single;
+  sgBits: cardinal absolute sg;
 
   procedure putInt(v: int64);
   var
@@ -4168,6 +4170,11 @@ begin
       begin
         rb.d := folded.intVal;
         putInt(rb.bits);
+        if isSingle(t) then
+        begin
+          sg := folded.intVal;
+          putInt(sgBits);
+        end;
       end
       else if (t^.kind = tyShortString) or isStringType(t) then
       begin
@@ -4180,6 +4187,11 @@ begin
       begin
         rb.d := folded.realVal;
         putInt(rb.bits);
+        if isSingle(t) then { (4 bytes: the float's bits) }
+        begin
+          sg := folded.realVal;
+          putInt(sgBits);
+        end;
       end;
     ckString:
       putChars(folded.strVal^.chars, folded.strVal^.len);

@@ -39,7 +39,7 @@ interface
 uses pcsys, pcutil;
 
 type
-  TIRKind = (ikVoid, ikInt, ikDouble, ikPtr, ikArray, ikStruct,
+  TIRKind = (ikVoid, ikInt, ikDouble, ikFloat, ikPtr, ikArray, ikStruct,
              { <n x elem>, p3's own vector[N] of T (llvm-23.md LB-6) }
              ikVector);
 
@@ -101,9 +101,9 @@ const
      'urem', 'srem');
   irFPOps: array[0..3] of string[4] = ('fadd', 'fsub', 'fmul', 'fdiv');
   irNswOps: array[0..2] of string[3] = ('add', 'sub', 'mul');
-  irCastOps: array[0..7] of string[8] =
+  irCastOps: array[0..9] of string[8] =
     ('trunc', 'zext', 'sext', 'sitofp', 'uitofp', 'fptosi', 'ptrtoint',
-     'bitcast');
+     'bitcast', 'fpext', 'fptrunc');
   irICmpPreds: array[0..9] of string[3] =
     ('eq', 'ne', 'ugt', 'uge', 'ult', 'ule', 'sgt', 'sge', 'slt', 'sle');
   irFCmpPreds: array[0..11] of string[3] =
@@ -176,7 +176,7 @@ type
   end;
 
 var
-  irVoidT, irI1, irI8, irI16, irI32, irI64, irI256, irDoubleT, irPtrT: PIRType;
+  irVoidT, irI1, irI8, irI16, irI32, irI64, irI256, irDoubleT, irFloatT, irPtrT: PIRType;
 
 { Starts a module for a target (data layout string as LLVM prints it). }
 procedure irInit(const sourceName, triple, dataLayout: string);
@@ -206,6 +206,10 @@ function irConstInt(t: PIRType; v: int64): TV;
 function irConstLimbs(t: PIRType; const l: TLimbs): TV;
 function irConstBool(b: boolean): TV;
 function irConstDouble(x: double): TV;
+{ a float constant (x rounded to single) }
+function irConstFloat(x: double): TV;
+{ a double or a float constant, by the type t }
+function irConstFP(t: PIRType; x: double): TV;
 function irNull: TV;
 { the constant expression inttoptr (i64 n to ptr) }
 function irConstIntToPtr(n: int64): TV;
@@ -1339,8 +1343,12 @@ end;
 
 { the text of a double constant: exponential if it reads back exactly,
   else hexadecimal }
-function doubleText(x: double): string;
+function doubleText(x: double): string; forward;
+
+function fpText(x: double; isFloat: boolean): string;
 var
+  sg: single;
+  sgBits: cardinal absolute sg;
   b, mant: int64;
   e: longint;
   s: string;
@@ -1362,17 +1370,37 @@ begin
     if b < 0 then
       s := '-' + s;
     back := sysStrToReal(s, ok);
+    if isFloat and ok then
+      back := double(single(back)); { read back as a float }
     if ok and ((fpBits(back) = b) or ((e = 0) and (mant = 0))) then
       exit(s);
   end;
-  { all 16 digits: LLVM rejects a shorter f0x literal }
+  { all the digits: LLVM rejects a shorter f0x literal (8 for a float) }
+  if isFloat then
+  begin
+    sg := x;
+    b := sgBits;
+    s := '';
+    for e := 1 to 8 do
+    begin
+      s := hexDigit(longint(b and 15)) + s;
+      b := b shr 4;
+    end;
+    fpText := 'f0x' + s;
+    exit;
+  end;
   s := '';
   for e := 1 to 16 do
   begin
     s := hexDigit(longint(b and 15)) + s;
     b := b shr 4;
   end;
-  doubleText := 'f0x' + s;
+  fpText := 'f0x' + s;
+end;
+
+function doubleText(x: double): string;
+begin
+  doubleText := fpText(x, false);
 end;
 
 { ===================================================================== }
@@ -1455,11 +1483,17 @@ begin
     irConstBool := irConstInt(irI1, 0);
 end;
 
-function irConstDouble(x: double): TV;
+function irConstFP(t: PIRType; x: double): TV;
 var
   r: TV;
 begin
-  r := irV(irDoubleT, doubleText(x));
+  if t = irFloatT then
+  begin
+    x := double(single(x));
+    r := irV(irFloatT, fpText(x, true));
+  end
+  else
+    r := irV(irDoubleT, doubleText(x));
   r.kind := vkFP;
   r.fp := x;
   if x = x then
@@ -1469,7 +1503,17 @@ begin
     if x > 0.0 then
       r.fpMinPos := x;
   end;
-  irConstDouble := r;
+  irConstFP := r;
+end;
+
+function irConstDouble(x: double): TV;
+begin
+  irConstDouble := irConstFP(irDoubleT, x);
+end;
+
+function irConstFloat(x: double): TV;
+begin
+  irConstFloat := irConstFP(irFloatT, x);
 end;
 
 function irNull: TV;
@@ -1499,6 +1543,7 @@ begin
   case t^.kind of
     ikInt: exit(irConstInt(t, 0));
     ikDouble: exit(irConstDouble(0.0));
+    ikFloat: exit(irConstFloat(0.0));
     ikPtr: exit(irNull);
   else
     ;
@@ -1877,6 +1922,11 @@ begin
   irDoubleT^.size := 8;
   irDoubleT^.align := dlF64Abi;
   irDoubleT^.prefAlign := dlF64Pref;
+  irFloatT := newIRType(ikFloat);
+  irFloatT^.text := 'float';
+  irFloatT^.size := 4;
+  irFloatT^.align := 4;
+  irFloatT^.prefAlign := 4;
   irPtrT := newIRType(ikPtr);
   irPtrT^.text := 'ptr';
   irPtrT^.size := dlPtrSize;
@@ -2466,7 +2516,7 @@ begin
   if isIntConst(a) and isIntConst(b) and foldIntBin(op, a, b, r) then
     exit(r);
   if (a.kind = vkFP) and (b.kind = vkFP) then
-    exit(irConstDouble(foldFPBin(op, a.fp, b.fp)));
+    exit(irConstFP(a.t, foldFPBin(op, a.fp, b.fp)));
   i := newInst(res, name, true);
   if fastMath and ((op = 'fadd') or (op = 'fsub') or (op = 'fmul') or
                    (op = 'fdiv') or (op = 'frem')) then
@@ -2597,9 +2647,9 @@ begin
     exit(irConstBool(fcmpHolds(pred, a.fp, b.fp)));
   i := newInst(res, name, true);
   if fastMath then
-    bufAdd(i^.text, 'fcmp fast ' + pred + ' double ' + a.v + ', ' + b.v)
+    bufAdd(i^.text, 'fcmp fast ' + pred + ' ' + a.t^.text + ' ' + a.v + ', ' + b.v)
   else
-    bufAdd(i^.text, 'fcmp ' + pred + ' double ' + a.v + ', ' + b.v);
+    bufAdd(i^.text, 'fcmp ' + pred + ' ' + a.t^.text + ' ' + a.v + ', ' + b.v);
   append(i);
   irFCmp := irV(irI1, res);
 end;
@@ -2628,14 +2678,14 @@ var
   res: string;
 begin
   if a.kind = vkFP then
-    exit(irConstDouble(fpOfBits(fpBits(a.fp) xor (-9223372036854775807 - 1))));
+    exit(irConstFP(a.t, fpOfBits(fpBits(a.fp) xor (-9223372036854775807 - 1))));
   i := newInst(res, name, true);
   if fastMath then
-    bufAdd(i^.text, 'fneg fast double ' + a.v)
+    bufAdd(i^.text, 'fneg fast ' + a.t^.text + ' ' + a.v)
   else
-    bufAdd(i^.text, 'fneg double ' + a.v);
+    bufAdd(i^.text, 'fneg ' + a.t^.text + ' ' + a.v);
   append(i);
-  irFNeg := irV(irDoubleT, res);
+  irFNeg := irV(a.t, res);
 end;
 
 function foldCast(const op: string; const v: TV; dst: PIRType; var r: TV): boolean;
@@ -2681,25 +2731,25 @@ begin
     else if (op = 'sext') or (op = 'trunc') then
       r := irConstLimbs(dst, l)
     else if op = 'sitofp' then
-      r := irConstDouble(limbsToInt(l))
+      r := irConstFP(dst, limbsToInt(l))
     else if op = 'uitofp' then
     begin
       zeroExtend(l, v.t^.bits);
       if v.t^.bits < 64 then
-        r := irConstDouble(limbsToInt(l))
+        r := irConstFP(dst, limbsToInt(l))
       else if v.t^.bits > 64 then
         foldCast := false
       else
       begin
         n := limbsToInt(l);
         if n >= 0 then
-          r := irConstDouble(n)
+          r := irConstFP(dst, n)
         else
         begin
           { 2^63 and above: half of it, the lost bit kept so that it
             rounds the same way, then doubled }
           x := (n shr 1) or (n and 1);
-          r := irConstDouble(2.0 * x);
+          r := irConstFP(dst, 2.0 * x);
         end;
       end;
     end
@@ -2707,6 +2757,11 @@ begin
       r := irConstDouble(fpOfBits(limbsToInt(l)))
     else
       foldCast := false;
+    exit;
+  end;
+  if (v.kind = vkFP) and ((op = 'fpext') or (op = 'fptrunc')) then
+  begin
+    r := irConstFP(dst, v.fp);
     exit;
   end;
   if (v.kind = vkFP) and (op = 'bitcast') and (dst = irI64) then

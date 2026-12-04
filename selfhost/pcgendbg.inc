@@ -263,7 +263,7 @@ begin
         buildDebugType := basicType(nm(t^.intName), t^.bits, 'DW_ATE_signed')
       else
         buildDebugType := basicType(nm(t^.intName), t^.bits, 'DW_ATE_unsigned');
-    tyReal: buildDebugType := basicType('real', 64, 'DW_ATE_float');
+    tyReal: buildDebugType := basicType(nm(t^.realName), t^.realBits, 'DW_ATE_float');
     tyBoolean: buildDebugType := basicType('boolean', 8, 'DW_ATE_boolean');
     tyChar: buildDebugType := basicType('char', 8, 'DW_ATE_unsigned_char');
     tyWideChar: buildDebugType := basicType('widechar', 16, 'DW_ATE_unsigned_char');

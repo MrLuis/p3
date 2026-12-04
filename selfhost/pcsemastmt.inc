@@ -863,7 +863,7 @@ begin
     tyInteger: vectorScalarBytes := b^.bits div 8;
     tyChar, tyBoolean: vectorScalarBytes := 1;
     tyWideChar: vectorScalarBytes := 2;
-    tyReal: vectorScalarBytes := 8;
+    tyReal: vectorScalarBytes := b^.realBits div 8;
     tyEnum: vectorScalarBytes := 4;
   else
     ;
@@ -1520,7 +1520,7 @@ begin
         if not expect(isNumeric(t), 'a numeric') then
           exit;
         if t^.kind = tyReal then
-          checkBuiltinFunction := tyRealT
+          checkBuiltinFunction := t
         else
           checkBuiltinFunction := promoteInteger(t);
       end;
@@ -1544,7 +1544,12 @@ begin
         checkBuiltinFunction := getBase(t);
     bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan:
       if expect(isNumeric(t), 'a numeric') then
-        checkBuiltinFunction := tyRealT;
+      begin
+        if isSingle(t) then { (computed in double, narrowed) }
+          checkBuiltinFunction := t
+        else
+          checkBuiltinFunction := tyRealT;
+      end;
     bkTrunc, bkRound:
       begin
         if not expect(isNumeric(t), 'a real') then
@@ -1619,6 +1624,8 @@ begin
       ((at^.vecElement^.kind = tyReal) and (t^.vecElement^.kind = tyReal))) then
     exit(t);
   if (t^.kind = tyShortString) and isStringish(at) then
+    exit(t);
+  if (t^.kind = tyReal) and isNumeric(at) then { Single(d), Double(s), Single(i) }
     exit(t);
   if (isOrdinal(t) and isOrdinal(at)) or
      ((t^.kind = tyPointer) and (at^.kind in [tyPointer, tyNil, tyClass, tyAnsiString, tyArrayOfConst,
@@ -6390,7 +6397,7 @@ begin
   else if isNumeric(t) then
   begin
     if t^.kind = tyReal then
-      exit(tyRealT);
+      exit(t);
     p := promoteInteger(t);
     { -cardinal and -qword can be negative (FPC: int64) }
     if (e^.uop = uoMinus) and ((p = tyCardinalT) or isQWord(p)) then
@@ -6716,7 +6723,10 @@ begin
         if bothIntegers then
           exit(integerOp);
         if isNumeric(l) and isNumeric(r) then
-          exit(tyRealT);
+        begin
+          e^.operandType := commonRealType(e^.lhs, l, e^.rhs, r);
+          exit(e^.operandType);
+        end;
       end;
     boRealDiv:
       begin
@@ -6733,7 +6743,10 @@ begin
           exit(r);
         end;
         if isNumeric(l) and isNumeric(r) then
-          exit(tyRealT);
+        begin
+          e^.operandType := commonRealType(e^.lhs, l, e^.rhs, r);
+          exit(e^.operandType);
+        end;
       end;
     boIntDiv, boMod:
       if bothIntegers then
@@ -6761,7 +6774,10 @@ begin
           exit(tyBooleanT);
         end;
         if isNumeric(l) and isNumeric(r) then
+        begin
+          e^.operandType := commonRealType(e^.lhs, l, e^.rhs, r);
           exit(tyBooleanT);
+        end;
         if isOrdinal(l) and isOrdinal(r) and areCompatible(l, r) then
         begin
           if (getBase(l) <> getBase(r)) and isCharLike(l) then { char, widechar }

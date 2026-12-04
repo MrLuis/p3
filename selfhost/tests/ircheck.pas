@@ -71,6 +71,10 @@ function LLVMIntTypeInContext(c: pointer; bits: longint): pointer; cdecl;
   external name 'LLVMIntTypeInContext';
 function LLVMDoubleTypeInContext(c: pointer): pointer; cdecl;
   external name 'LLVMDoubleTypeInContext';
+function LLVMFloatTypeInContext(c: pointer): pointer; cdecl;
+  external name 'LLVMFloatTypeInContext';
+function LLVMConstReal(t: pointer; v: double): pointer; cdecl;
+  external name 'LLVMConstReal';
 function LLVMPointerTypeInContext(c: pointer; space: longint): pointer; cdecl;
   external name 'LLVMPointerTypeInContext';
 function LLVMArrayType2(elem: pointer; n: int64): pointer; cdecl;
@@ -423,6 +427,14 @@ begin
   tDouble := r;
 end;
 
+function tFloat: TT;
+var r: TT;
+begin
+  r.l := LLVMFloatTypeInContext(ctx);
+  r.p := irFloatT;
+  tFloat := r;
+end;
+
 function tPtr: TT;
 var r: TT;
 begin
@@ -576,6 +588,24 @@ begin
   x := px^;
   r.p := irConstDouble(x);
   vBits := r;
+end;
+
+{ the float nearest to x }
+function vFloat(x: double): TVal;
+var r: TVal;
+begin
+  r.l := LLVMConstReal(LLVMFloatTypeInContext(ctx), x);
+  r.p := irConstFloat(x);
+  vFloat := r;
+end;
+
+{ the double x, made as irConstFP makes it for a type }
+function vDoubleFP(x: double): TVal;
+var r: TVal;
+begin
+  r.l := LLVMConstReal(LLVMDoubleTypeInContext(ctx), x);
+  r.p := irConstFP(irDoubleT, x);
+  vDoubleFP := r;
 end;
 
 function vNull: TVal;
@@ -844,6 +874,8 @@ begin
   else if op = 'fptosi' then castOpcode := 34
   else if op = 'uitofp' then castOpcode := 35
   else if op = 'sitofp' then castOpcode := 36
+  else if op = 'fptrunc' then castOpcode := 37
+  else if op = 'fpext' then castOpcode := 38
   else if op = 'ptrtoint' then castOpcode := 39
   else if op = 'inttoptr' then castOpcode := 40
   else if op = 'bitcast' then castOpcode := 41
@@ -1297,6 +1329,83 @@ begin
   random64 := r;
 end;
 
+{ floats: their text (exact decimals, else the bits), arithmetic, and the
+  casts between float and double }
+procedure checkSingle;
+var
+  i, k, j, f: longint;
+  params: TTList;
+  p, x, y, a, b: TVal;
+  fast: boolean;
+  v, scale: double;
+  bits: int64;
+  px: ^int64;
+begin
+  for f := 0 to 1 do
+  begin
+    fast := f = 1;
+    startModule('single, fast-math ' + intToStr(f));
+    irSetFastMath(fast);
+    three(params, tPtr, tDouble, tFloat);
+    beginFunction('f', false, tVoid, params);
+    p := arg(0);
+    x := arg(1);
+    y := arg(2);
+    scale := 1.0;
+    for k := 0 to 8 do
+    begin
+      for i := -3 to 40 do
+      begin
+        v := i / scale;
+        a := vFloat(v);
+        mark(p);
+        keep(a, p);
+        keep(vDoubleFP(v), p);
+        keep(cast('fpext', a, tDouble), p);
+        px := pointer(@v);
+        keep(cast('fptrunc', vBits(px^), tFloat), p);
+        fnegCase(a, p, fast);
+        b := vFloat(i * scale);
+        for j := 0 to high(irFPOps) do
+          binCase(irFPOps[j], a, b, p, fast);
+        for j := 0 to high(irFCmpPreds) do
+          fcmpCase(irFCmpPreds[j], a, b, p, fast);
+        keep(cast('sitofp', vInt(tInt(32), i), tFloat), p);
+        keep(cast('uitofp', vInt(tInt(16), i + 3), tFloat), p);
+      end;
+      scale := scale * 10.0;
+    end;
+    seed := 20261203;
+    for i := 1 to 400 do
+    begin
+      bits := random64;
+      { exponents a float can hold }
+      bits := (bits and 4503599627370495) or (int64(900 + i mod 200) shl 52);
+      if i mod 2 = 0 then
+        bits := bits or (-9223372036854775807 - 1);
+      a := vBits(bits);
+      mark(p);
+      keep(cast('fptrunc', a, tFloat), p);
+      keep(cast('fpext', cast('fptrunc', a, tFloat), tDouble), p);
+    end;
+    for j := 0 to high(irFPOps) do
+    begin
+      binCase(irFPOps[j], y, y, p, fast);
+      binCase(irFPOps[j], y, vFloat(2.5), p, fast);
+      binCase(irFPOps[j], vFloat(0.1), y, p, fast);
+    end;
+    for j := 0 to high(irFCmpPreds) do
+      fcmpCase(irFCmpPreds[j], y, vFloat(1.5), p, fast);
+    fnegCase(y, p, fast);
+    keep(cast('fptrunc', x, tFloat), p);
+    keep(cast('fpext', y, tDouble), p);
+    keep(cast('fptosi', y, tInt(32)), p);
+    endFunction;
+    endModule;
+    irSetFastMath(false);
+  end;
+end;
+
 { how LLVM writes a double constant, and how it computes with others than
   the edges: decimal fractions and random bit patterns }
 procedure checkDoubleText;
@@ -1415,7 +1524,8 @@ begin
     end;
     keep(cast(op, x, tDouble), p);
   end
-  else if (op <> 'fptosi') and (op <> 'ptrtoint') then
+  else if (op <> 'fptosi') and (op <> 'ptrtoint') and (op <> 'fpext') and
+          (op <> 'fptrunc') then
     die('no cases for the cast ' + op);
 end;
 
@@ -2740,6 +2850,7 @@ begin
   checkIntCasts;
   checkFloatAndPointerCasts;
   checkFloat;
+  checkSingle;
   checkDoubleText;
   checkSelect;
   checkAggregates;

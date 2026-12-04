@@ -1199,6 +1199,7 @@ begin
     stdType('shortint', tyShortIntT);
     stdType('smallint', tySmallIntT);
     stdType('double', tyRealT);
+    stdType('single', tySingleT);
     { pchar: a pointer to char, for C strings }
     pchar := newPointerType(tyCharT);
     setDeclName(pchar, intern('pchar'));
@@ -1484,6 +1485,36 @@ var
 begin
   isNonNegativeConstant := fold(e, c) and (c.value.kind = ckOrdinal) and
                            (c.value.intVal >= 0);
+end;
+
+{ The real type the operands of a numeric operator (one of them real) are
+  converted to, as in C and Free Pascal: the wider of two reals; the real
+  one when the other is an integer; and a real constant takes the width of
+  the other operand (single * 2.5 stays single). }
+function isRealConstant(e: PNode): boolean;
+var
+  c: TConstant;
+begin
+  isRealConstant := fold(e, c) and (c.value.kind = ckReal);
+end;
+
+function commonRealType(le: PNode; l: PType; re: PNode; r: PType): PType;
+begin
+  if (l^.kind = tyReal) and (r^.kind = tyReal) then
+  begin
+    if l = r then
+      exit(l);
+    if isSingle(l) and isRealConstant(re) then
+      exit(l);
+    if isSingle(r) and isRealConstant(le) then
+      exit(r);
+    exit(tyRealT);
+  end;
+  if l^.kind = tyReal then
+    exit(l);
+  if r^.kind = tyReal then
+    exit(r);
+  exit(tyRealT);
 end;
 
 { The type integer operands are converted to for an operator: qword if one
@@ -1889,8 +1920,8 @@ begin
   if (target^.kind = tyVector) and (value^.kind = tyVector) then
     exit((target^.vecCount = value^.vecCount) and
          (getBase(target^.vecElement) = getBase(value^.vecElement)));
-  if (target^.kind = tyReal) and isIntegerLike(value) then
-    exit(true);
+  if (target^.kind = tyReal) and (isIntegerLike(value) or (value^.kind = tyReal)) then
+    exit(true); { (a double narrows to a single, as in Free Pascal) }
   if (target^.kind = tyPointer) and ((value^.kind = tyNil) or (value^.kind = tyPointer)) then
     exit(areCompatible(target, value));
   { classes (objfpc): an object of the class or a descendant, or nil; any
@@ -1976,7 +2007,13 @@ begin
   end;
   if ((a^.kind = tyReal) and (ib or (b^.kind = tyReal))) or
      ((b^.kind = tyReal) and ia) then
+  begin
+    if isSingle(a) and (ib or isSingle(b)) then
+      exit(a); { single with single or an integer }
+    if isSingle(b) and ia then
+      exit(b);
     exit(tyRealT);
+  end;
   if isStringish(a) and isStringish(b) then
     exit(str);
   if isAssignable(a, b) then
@@ -10444,6 +10481,12 @@ begin
   end;
   if (p^.kind = tyReal) and (ab^.kind = tyInteger) then
     exit(6);
+  if (p^.kind = tyReal) and (ab^.kind = tyReal) then { single and double }
+  begin
+    if isSingle(p) then
+      exit(5);
+    exit(4);
+  end;
   if (p^.kind = tyShortString) and (a^.kind in [tyShortString, tyStringLit, tyAnsiString]) then
     exit(1);
   if (p^.kind = tyShortString) and (ab^.kind = tyChar) then

@@ -17,7 +17,7 @@ type
 var
   { predeclared types (singletons) }
   tyErrorT, tyIntegerT, tyInt64T, tyCardinalT, tyByteT, tyWordT,
-  tyShortIntT, tySmallIntT, tyRealT, tyBooleanT, tyCharT, tyNilT,
+  tyShortIntT, tySmallIntT, tyRealT, tySingleT, tyBooleanT, tyCharT, tyNilT,
   tyEmptySetT, tyTextT, tyUntypedPointerT: PType;
   { unsigned 64-bit (FPC's qword): values are kept as their 64 bits (in
     an int64), so code that compares or prints them reads them unsigned
@@ -32,6 +32,8 @@ var
 procedure initTypes;
 function newType(kind: TTypeKind): PType;
 function newIntegerType(bits: longint; signed: boolean; const name: string): PType;
+function newRealType(bits: longint; const name: string): PType;
+function isSingle(t: PType): boolean;
 function newEnumType: PType;
 function newSubrangeType(host: PType; lo, hi: int64): PType;
 function newArrayType(index, element: PType; packed_: boolean): PType;
@@ -192,6 +194,21 @@ begin
   t^.isSigned := signed;
   t^.intName := intern(name);
   newIntegerType := t;
+end;
+
+function newRealType(bits: longint; const name: string): PType;
+var
+  t: PType;
+begin
+  t := newType(tyReal);
+  t^.realBits := bits;
+  t^.realName := intern(name);
+  newRealType := t;
+end;
+
+function isSingle(t: PType): boolean;
+begin
+  isSingle := (t <> nil) and (t^.kind = tyReal) and (t^.realBits = 32);
 end;
 
 function newEnumType: PType;
@@ -408,7 +425,8 @@ begin
   tyShortIntT := newIntegerType(8, true, 'shortint');
   tySmallIntT := newIntegerType(16, true, 'smallint');
   tyQWordT := newIntegerType(64, false, 'qword');
-  tyRealT := newType(tyReal);
+  tyRealT := newRealType(64, 'real');
+  tySingleT := newRealType(32, 'single');
   tyBooleanT := newType(tyBoolean);
   tyCharT := newType(tyChar);
   tyWideCharT := newType(tyWideChar);
@@ -1255,7 +1273,7 @@ begin
   case t^.kind of
     tyError: bufAdd(b, '<error>');
     tyInteger: bufAddName(b, t^.intName);
-    tyReal: bufAdd(b, 'real');
+    tyReal: bufAddName(b, t^.realName);
     tyBoolean: bufAdd(b, 'boolean');
     tyChar: bufAdd(b, 'char');
     tyWideChar: bufAdd(b, 'widechar');
