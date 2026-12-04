@@ -339,7 +339,10 @@ static int cpu_sysctl_flag(const char *name) {
 }
 #endif
 
-uint64_t __pas_cpu_features(void) {
+/* noinline: it holds inline assembly (xgetbv), which the self-hosted
+ * compiler's LLVM cannot emit (no assembly parser). The runtime's IR is
+ * inlined into optimized programs; this function must stay in the library. */
+__attribute__((noinline)) uint64_t __pas_cpu_features(void) {
   uint64_t f = 0;
 #if defined(__x86_64__) || defined(__i386__)
   unsigned int eax, ebx, ecx, edx;
