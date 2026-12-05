@@ -68,6 +68,17 @@ begin
   Writeln(s, ' ', n);
 end;
 
+{ in a routine, into an ansistring local and a const string parameter (the
+  hidden variable that carries the value is not a slice local) }
+procedure Verdict(r: Integer);
+var
+  s: string;
+begin
+  s := if r = 0 then 'passed' else 'gave up';
+  Show(if r = 0 then 'ok' else 'failed', r);
+  Writeln(s);
+end;
+
 var
   i, n: Integer;
   r: Real;
@@ -134,6 +145,8 @@ begin
   { an lvalue it is not, but its parts can be read }
   Writeln(Length(if n = 0 then 'abc' else 'de'), ' ',
           (if n = 0 then s else t)[1]);
+  Verdict(0);
+  Verdict(1);
   shape.Free;
   circle.Free;
 end.

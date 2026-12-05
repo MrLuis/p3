@@ -9501,7 +9501,7 @@ begin
   begin
     d := PDecl(listGet(r^.body^.decls, i));
     if (d^.kind = dkVar) and (d <> resVar) and ((d^.init = nil) or false) and
-       (d^.absTarget = nil) and not d^.isInitVar and not d^.isInline and
+       (d^.absTarget = nil) and not d^.isInitVar and not d^.isInlineVar and
        not d^.captured and not d^.isAliased and not d^.isOwned and
        (d^.varType^.kind = tyAnsiString) then
       listAdd(cands, d);
