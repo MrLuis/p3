@@ -50,7 +50,8 @@ type
   TIRType = record
     kind: TIRKind;
     bits: longint;        { ikInt }
-    count: int64;         { ikArray and ikVector's lanes }
+    count: int64;         { ikArray and ikVector's lanes (least, if scalable) }
+    scalable: boolean;    { ikVector: <vscale x count x elem> (SVE) }
     elem: PIRType;        { ikArray and ikVector's element }
     fields: TPtrList;     { ikStruct: of PIRType }
     offsets: PInt64Array; { ikStruct: byte offset of each field }
@@ -185,6 +186,10 @@ procedure irInit(const sourceName, triple, dataLayout: string);
 function irInt(bits: longint): PIRType;
 function irArray(n: int64; elem: PIRType): PIRType;
 function irVector(count: int64; elem: PIRType): PIRType;
+{ <vscale x count x elem>: count is the least lanes }
+function irScalableVector(count: int64; elem: PIRType): PIRType;
+{ the same lanes of another element type (fixed or scalable) }
+function irVectorLike(v: PIRType; elem: PIRType): PIRType;
 { A vector with the constant in every lane: what IRBuilder's
   CreateVectorSplat folds to. }
 function irConstSplat(vec: PIRType; const scalar: TV): TV;
@@ -291,6 +296,8 @@ function irInsertBlock: PIRBlock;
 function irBin(const op: string; const a, b: TV; const name: string): TV;
 { add/sub/mul nsw (an operation proven not to overflow) }
 function irBinNsw(const op: string; const a, b: TV; const name: string): TV;
+{ mul nuw of a value that is not a constant (vscale * lanes) }
+function irMulNuw(const a, b: TV; const name: string): TV;
 function irICmp(const pred: string; const a, b: TV; const name: string): TV;
 function irFCmp(const pred: string; const a, b: TV; const name: string): TV;
 { a comparison of vectors (op: icmp or fcmp): a vector of i1 }
@@ -728,6 +735,33 @@ begin
   t^.prefAlign := pref;
   t^.size := alignTo(bytes, align);
   irVector := t;
+end;
+
+function irScalableVector(count: int64; elem: PIRType): PIRType;
+var
+  t: PIRType;
+begin
+  t := irVector(count, elem);
+  t^.scalable := true;
+  t^.text := '<vscale x ' + intToStr(count) + ' x ' + elem^.text + '>';
+  irScalableVector := t;
+end;
+
+function irVectorLike(v: PIRType; elem: PIRType): PIRType;
+begin
+  if v^.scalable then
+    irVectorLike := irScalableVector(v^.count, elem)
+  else
+    irVectorLike := irVector(v^.count, elem);
+end;
+
+{ the lane count as an <n x i32> mask type prints it }
+function laneCountText(v: PIRType): string;
+begin
+  if v^.scalable then
+    laneCountText := 'vscale x ' + intToStr(v^.count)
+  else
+    laneCountText := intToStr(v^.count);
 end;
 
 
@@ -2283,7 +2317,7 @@ var
 begin
   i := newInst(res, name, true);
   bufAdd(i^.text, 'shufflevector ' + vec^.text + ' ' + inserted.v + ', ' +
-                  vec^.text + ' poison, <' + intToStr(vec^.count) +
+                  vec^.text + ' poison, <' + laneCountText(vec) +
                   ' x i32> zeroinitializer');
   append(i);
   irSplatShuffle := irV(vec, res);
@@ -2564,6 +2598,17 @@ begin
   irBinNsw := irV(a.t, res);
 end;
 
+function irMulNuw(const a, b: TV; const name: string): TV;
+var
+  i: PIRInst;
+  res: string;
+begin
+  i := newInst(res, name, true);
+  bufAdd(i^.text, 'mul nuw ' + a.t^.text + ' ' + a.v + ', ' + b.v);
+  append(i);
+  irMulNuw := irV(a.t, res);
+end;
+
 function icmpHolds(const pred: string; const a, b: TV): boolean;
 var
   x, y: TLimbs;
@@ -2688,7 +2733,7 @@ begin
   else
     bufAdd(i^.text, op + ' ' + pred + ' ' + a.t^.text + ' ' + a.v + ', ' + b.v);
   append(i);
-  irVecCmp := irV(irVector(a.t^.count, irI1), res);
+  irVecCmp := irV(irVectorLike(a.t, irI1), res);
 end;
 
 function irFNeg(const a: TV; const name: string): TV;

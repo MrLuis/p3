@@ -867,7 +867,7 @@ Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
   if (auto *TV = llvm::dyn_cast<VectorType>(T))
     if (auto *AV = llvm::dyn_cast<VectorType>(AT)) {
       Type *TE = TV->getElementType(), *AE = AV->getElementType();
-      if (TV->getCount() == AV->getCount() &&
+      if (TV->sameLanes(AV) &&
           ((AE->isOrdinal() && (TE->isOrdinal() || TE->isReal())) ||
            (AE->isReal() && TE->isReal())))
         return T;
@@ -932,7 +932,7 @@ Type *Checker::checkTypeOrValue(Expr *Arg){
 }
 
 
-static unsigned vectorScalarBytes(Type *T) {
+unsigned vectorScalarBytes(Type *T) {
   T = T ? T->getBase() : nullptr;
   if (!T)
     return 0;
@@ -1045,6 +1045,14 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
                   {Args[0]->getRange()});
       return errorType();
     }
+    if (VT->isScalable()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' of a scalable vector: its "
+                  "lanes are not a fixed number of bits; use VectorAny, "
+                  "VectorAll or VectorSelect",
+                  {Args[0]->getRange()});
+      return errorType();
+    }
     return Ctx.getQWordType();
   }
   case BuiltinKind::VectorSelect: // (mask, a, b): a's lane where the mask's is true
@@ -1108,7 +1116,7 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
         return errorType();
       }
     }
-    if (Sel && llvm::cast<VectorType>(Ts[0])->getCount() != VT->getCount()) {
+    if (Sel && !llvm::cast<VectorType>(Ts[0])->sameLanes(VT)) {
       Diags.error(Args[0]->getBeginLoc(),
                   "'" + Callee.Spelling + "' expects a mask of " +
                       std::to_string(VT->getCount()) + " lanes, not " +
@@ -1162,6 +1170,13 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
                   {Args[0]->getRange()});
       return errorType();
     }
+    if (VT->isScalable()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' of a scalable vector: its "
+                  "lanes are not a fixed number",
+                  {Args[0]->getRange()});
+      return errorType();
+    }
     int64_t N = VT->getCount();
     bool Two = T1->isVector();
     if (Two && !areCompatible(T1, VT)) {
@@ -1199,6 +1214,46 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
       }
     }
     return Bad ? errorType() : T;
+  }
+  case BuiltinKind::VectorLen: { // VectorLen(TVector) or (a vector)
+    if (!Arity(1))
+      return errorType();
+    Type *T = checkTypeOrValue(Args[0]);
+    if (T->isError())
+      return T;
+    if (!llvm::isa<VectorType>(T)) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a vector type or a "
+                  "vector, not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    return Ctx.getInt64Type();
+  }
+  case BuiltinKind::VectorWhile: { // VectorWhile(TVector, i, n): the lanes k with i + k < n
+    if (!Arity(3))
+      return errorType();
+    Type *T = checkTypeOrValue(Args[0]);
+    Type *I = check(Args[1]), *N = check(Args[2]);
+    if (T->isError() || I->isError() || N->isError())
+      return errorType();
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a vector type, not " +
+                      quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    if (!I->isIntegerLike() || !N->isIntegerLike()) {
+      Diags.error(Callee.Loc,
+                  "'" + Callee.Spelling + "' expects integers for the "
+                  "first lane and the end, not " + quoted(I) + " and " +
+                      quoted(N),
+                  {E->getRange()});
+      return errorType();
+    }
+    return booleanVector(VT->getCount(), VT->isScalable());
   }
   case BuiltinKind::VectorAny:   // (mask): is some lane true / is every lane true
   case BuiltinKind::VectorAll: {
@@ -1266,6 +1321,28 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
                   "as not every byte is one; comparing vectors gives one",
                   {Args[0]->getRange()});
       return errorType();
+    }
+    if (VT->isScalable()) { // (T, address) or (T, address, mask)
+      if (!C->isPointer()) {
+        Diags.error(Args[1]->getBeginLoc(),
+                    "'" + Callee.Spelling + "' expects an address, not " +
+                        quoted(C),
+                    {Args[1]->getRange()});
+        return errorType();
+      }
+      if (Off) {
+        auto *MT = llvm::dyn_cast<VectorType>(Off);
+        if (!MT || !MT->getElementType()->getBase()->isBoolean() ||
+            !MT->sameLanes(VT)) {
+          Diags.error(Args[2]->getBeginLoc(),
+                      "'" + Callee.Spelling + "' expects a mask of the lanes "
+                      "of " + quoted(T) + " (a vector of booleans), not " +
+                          quoted(Off),
+                      {Args[2]->getRange()});
+          return errorType();
+        }
+      }
+      return T;
     }
     if (Args.size() == 2) {
       if (!C->isPointer()) {
@@ -1557,6 +1634,27 @@ void Checker::checkVectorStore(ProcCallStmt *S){
     return;
   }
   Type *C = check(Args[0]);
+  Type *Second = Args.size() == 3 ? check(Args[1]) : nullptr;
+  if (auto *SV = llvm::dyn_cast_or_null<VectorType>(Second);
+      SV && SV->isScalable()) { // VectorStore(address, vector, mask)
+    Type *V = Second, *M = check(Args[2]);
+    if (C->isError() || V->isError() || M->isError())
+      return;
+    if (!C->isPointer())
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects an address, not " +
+                      quoted(C),
+                  {Args[0]->getRange()});
+    auto *VT = llvm::cast<VectorType>(V);
+    auto *MT = llvm::dyn_cast<VectorType>(M);
+    if (!MT || !MT->getElementType()->getBase()->isBoolean() ||
+        !MT->sameLanes(VT))
+      Diags.error(Args[2]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a mask of the lanes of " +
+                      quoted(V) + " (a vector of booleans), not " + quoted(M),
+                  {Args[2]->getRange()});
+    return;
+  }
   if (Args.size() == 2) {
     Type *V = check(Args[1]);
     if (C->isError() || V->isError())
@@ -1572,7 +1670,7 @@ void Checker::checkVectorStore(ProcCallStmt *S){
                   {Args[1]->getRange()});
     return;
   }
-  Type *Off = check(Args[1]);
+  Type *Off = Second;
   Type *V = check(Args[2]);
   if (C->isError() || Off->isError() || V->isError())
     return;
@@ -1580,6 +1678,13 @@ void Checker::checkVectorStore(ProcCallStmt *S){
   if (!VT) {
     Diags.error(Args[2]->getBeginLoc(),
                 "'" + Callee.Spelling + "' expects a vector, not " + quoted(V),
+                {Args[2]->getRange()});
+    return;
+  }
+  if (VT->isScalable()) {
+    Diags.error(Args[2]->getBeginLoc(),
+                "'" + Callee.Spelling + "' of a scalable vector takes an "
+                "address (and a mask), not a container and an offset",
                 {Args[2]->getRange()});
     return;
   }

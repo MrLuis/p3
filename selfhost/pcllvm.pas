@@ -515,6 +515,113 @@ begin
   end;
 end;
 
+function LLVMGetFirstBasicBlock(f: pointer): pointer; cdecl;
+  external name 'LLVMGetFirstBasicBlock';
+function LLVMGetNextBasicBlock(b: pointer): pointer; cdecl;
+  external name 'LLVMGetNextBasicBlock';
+function LLVMGetFirstInstruction(b: pointer): pointer; cdecl;
+  external name 'LLVMGetFirstInstruction';
+function LLVMGetNextInstruction(i: pointer): pointer; cdecl;
+  external name 'LLVMGetNextInstruction';
+function LLVMTypeOf(v: pointer): pointer; cdecl; external name 'LLVMTypeOf';
+function LLVMGetTypeKind(t: pointer): longint; cdecl; external name 'LLVMGetTypeKind';
+function LLVMIsAAllocaInst(v: pointer): pointer; cdecl; external name 'LLVMIsAAllocaInst';
+function LLVMGetAllocatedType(v: pointer): pointer; cdecl;
+  external name 'LLVMGetAllocatedType';
+function LLVMCountParams(f: pointer): longword; cdecl; external name 'LLVMCountParams';
+function LLVMGetParam(f: pointer; index: longword): pointer; cdecl;
+  external name 'LLVMGetParam';
+function LLVMGetStringAttributeAtIndex(f: pointer; idx: longword; k: pchar;
+  klen: longword): pointer; cdecl; external name 'LLVMGetStringAttributeAtIndex';
+function LLVMGetStringAttributeValue(a: pointer; var len: longword): pchar; cdecl;
+  external name 'LLVMGetStringAttributeValue';
+function memmem(h: pointer; hl: int64; n: pointer; nl: int64): pointer; cdecl;
+  external name 'memmem';
+
+{ The name of a routine that uses scalable vectors (vector[*] of T) where
+  the target has no SVE: LLVM cannot select such code and stops with an
+  internal error. '' if none. Only a module whose text holds 'vscale' is
+  looked at. }
+function scalableWithoutSVE(m: pointer; const ir: TBuf): string;
+var
+  f, bb, ins, a: pointer;
+  p: pchar;
+  vlen, i, np: longword;
+  nlen: int64;
+  scalable, aarch64: boolean;
+  feat, triple, nm, key: string;
+
+  function scalableType(t: pointer): boolean;
+  begin
+    scalableType := (t <> nil) and (LLVMGetTypeKind(t) = 17);
+  end;
+
+begin
+  scalableWithoutSVE := '';
+  key := 'vscale';
+  if memmem(ir.data, ir.len, @key[1], 6) = nil then
+    exit;
+  triple := str(LLVMGetTarget(m));
+  aarch64 := (pos('aarch64', triple) = 1) or (pos('arm64', triple) = 1);
+  f := LLVMGetFirstFunction(m);
+  while f <> nil do
+  begin
+    if LLVMIsDeclaration(f) = 0 then
+    begin
+      scalable := false;
+      np := LLVMCountParams(f);
+      for i := 0 to longint(np) - 1 do
+        if scalableType(LLVMTypeOf(LLVMGetParam(f, i))) then
+          scalable := true;
+      bb := LLVMGetFirstBasicBlock(f);
+      while (bb <> nil) and not scalable do
+      begin
+        ins := LLVMGetFirstInstruction(bb);
+        while ins <> nil do
+        begin
+          if scalableType(LLVMTypeOf(ins)) or
+             ((LLVMIsAAllocaInst(ins) <> nil) and
+              scalableType(LLVMGetAllocatedType(ins))) then
+          begin
+            scalable := true;
+            break;
+          end;
+          ins := LLVMGetNextInstruction(ins);
+        end;
+        bb := LLVMGetNextBasicBlock(bb);
+      end;
+      if scalable then
+      begin
+        feat := '';
+        a := LLVMGetStringAttributeAtIndex(f, $FFFFFFFF, 'target-features', 15);
+        if a <> nil then
+        begin
+          vlen := 0;
+          p := LLVMGetStringAttributeValue(a, vlen);
+          setlength(feat, vlen);
+          for i := 0 to longint(vlen) - 1 do
+            feat[i + 1] := p[i];
+        end;
+        if not aarch64 or (pos('+sve', feat) = 0) then
+        begin
+          p := LLVMGetValueName2(f, nlen);
+          setlength(nm, nlen);
+          for i := 0 to longint(nlen) - 1 do
+            nm[i + 1] := p[i];
+          if copy(nm, 1, 4) = 'pas.' then
+            nm := copy(nm, 5, length(nm));
+          if nm = 'main' then
+            nm := 'the program';
+          exit('''' + nm + ''' uses scalable vectors (vector[*] of T), which need an ' +
+               'AArch64 target with SVE: build with -mattr=+sve (or -mcpu), or ' +
+               'mark the routine [Target(''sve'')]');
+        end;
+      end;
+    end;
+    f := LLVMGetNextFunction(f);
+  end;
+end;
+
 function llvmParseAndOptimize(const ir: TBuf; const name: string; tm: pointer; opt: longint;
                               sizeLevel: longint; const unitIRs: TPtrList;
                               const runtimeIR, cpu: string; features: PName;
@@ -547,6 +654,9 @@ begin
   end;
   if msg <> nil then
     LLVMDisposeMessage(msg);
+  unitProblem := scalableWithoutSVE(m, ir);
+  if unitProblem <> '' then
+    exit;
   if opt > 0 then
   begin
     if wholeUnits then

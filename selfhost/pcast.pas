@@ -156,7 +156,7 @@ type
       tyOpenArray: (openElement: PType);
       tyDynArray: (dynElement: PType);
       tyTask: (taskResult: PType); { nil: async (no value) }
-      tyVector: (vecElement: PType; vecCount: int64);
+      tyVector: (vecElement: PType; vecCount: int64; vecScalable: boolean);
       tySpan: (spanElement: PType; spanReadOnly: boolean);
       tyIterator: (iterElement: PType);
       { a class (objfpc): its parent (nil only for TObject), own members in
@@ -475,7 +475,7 @@ type
       { async T (nil: async); asyncIterator: iterator T }
       tsAsync: (asyncInner: PTypeSpec; asyncIterator: boolean);
       { vector[N] of T (p3's own, like async: not reserved) }
-      tsVector: (vecSpec: PTypeSpec; vecCount: PNode);
+      tsVector: (vecSpec: PTypeSpec; vecCount: PNode; vecScalable: boolean);
       tsSubrange: (lo, hi: PNode);
       tsArray: (indexes: TPtrList; element: PTypeSpec; arrPacked: boolean;
                 arrBitPacked: boolean);

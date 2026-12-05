@@ -692,6 +692,50 @@ halves of two, and `VectorShuffle(V, 2, 2, 2, 2)` broadcasts lane 3. A
 shuffle of a mask (a vector of booleans) is a mask. A shuffle whose pattern is
 only known at run time is not here yet.
 
+**Scalable vectors (AArch64 SVE).** `vector[*] of T` has as many lanes as the
+processor's vector register holds: at least 128 bits' worth (`vector[*] of Single`
+is a multiple of 4 lanes, `vector[*] of Double` of 2), 4 to 16 times that on
+processors with wider registers (the same program runs on all of them).
+`vector[*N] of T` names the least lanes (a power of two, 1..16): it is how a
+mask for `vector[*] of Single` is declared, `vector[*4] of Boolean`, since a
+comparison of two of them gives one. The operators, `VectorSelect`, `VectorMin`,
+`VectorMax`, `VectorAbs`, `VectorSqrt`, `VectorFma`, `VectorSum`, `VectorAny` and
+`VectorAll` work on them as on the others. What is new is a loop that does not
+know how many lanes it has: `VectorLen(T)` is how many a vector of the type has
+now, `VectorWhile(T, I, N)` the mask of the lanes `K` with `I + K < N` (the
+last turn of the loop has fewer), and `VectorLoad(T, Address, Mask)` and
+`VectorStore(Address, V, Mask)` read and write the lanes the mask has on (the
+others are 0 when read, untouched when written):
+
+```pascal
+type
+  TF = vector[*] of Single;
+  TM = vector[*4] of Boolean;
+
+procedure Saxpy(N: Int64; K: Single; X, Y, Z: PSingle);
+var
+  I: Int64;
+  M: TM;
+begin
+  I := 0;
+  while I < N do
+  begin
+    M := VectorWhile(TF, I, N);
+    VectorStore(@Z[I], VectorFma(VectorLoad(TF, @X[I], M), K, VectorLoad(TF, @Y[I], M)), M);
+    I := I + VectorLen(TF);
+  end;
+end;
+```
+
+The program must be built for a processor with SVE (`-mattr=+sve`, or
+`-mcpu`), or the routine marked `[Target('sve')]` and called after
+`CpuHas(cfSVE)`: otherwise p3 says so, as LLVM cannot generate the code. Their
+size is not known to the compiler, so they are for locals and parameters only
+(not fields, array elements or globals), their lanes cannot be indexed, and
+`VectorMask` and `VectorShuffle` do not take them. This is the first step of
+the support of SME (the matrix extension), which runs in the mode these
+vectors belong to; SME itself is not here yet.
+
 **Wider vectors and the target CPU.** The length is yours: `vector[32] of Byte`
 and `vector[64] of Byte` are one operation where the target has registers that
 wide, and several where it does not (two 16-byte operations on SSE2 or NEON),

@@ -4004,7 +4004,7 @@ end;
 function parseTypeImpl: PTypeSpec;
 var
   start: TLoc;
-  isPacked, isFunction, isSet, isReference: boolean;
+  isPacked, isFunction, isSet, isReference, scalable: boolean;
   elem, resultSpec, ts: PTypeSpec;
   n: PNode;
   maxLen: PNode;
@@ -4045,9 +4045,20 @@ begin
   begin
     consumeToken; { vector }
     consumeToken; { [ }
-    n := parseExpression;
-    if n = nil then
-      exit;
+    { vector[*] of T, vector[*N] of T: scalable (SVE); N the least lanes }
+    scalable := false;
+    if tok.kind = tkStar then
+    begin
+      consumeToken;
+      scalable := true;
+    end;
+    n := nil;
+    if not (scalable and (tok.kind = tkRSquare)) then
+    begin
+      n := parseExpression;
+      if n = nil then
+        exit;
+    end;
     if not expect(tkRSquare, 'after the vector''s length') then
       exit;
     if not expect(tkKwOf, 'after the vector''s length') then
@@ -4058,6 +4069,7 @@ begin
     ts := newTypeSpec(tsVector, start, prevTokEnd);
     ts^.vecSpec := elem;
     ts^.vecCount := n;
+    ts^.vecScalable := scalable;
     exit(ts);
   end;
   if not isPacked and (mode = lmObjFPC) and isIdentifierNamed('reference') and

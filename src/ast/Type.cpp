@@ -166,6 +166,21 @@ bool p3::containsSpan(Type *T) {
   return containsSpanImpl(T, Visited);
 }
 
+bool p3::containsScalable(Type *T) {
+  if (!T)
+    return false;
+  if (auto *V = llvm::dyn_cast<VectorType>(T))
+    return V->isScalable();
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return containsScalable(A->getElementType());
+  if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    for (FieldDecl *F : R->getAllFields())
+      if (containsScalable(F->getType()))
+        return true;
+  }
+  return false;
+}
+
 bool p3::containsRoutineType(Type *T) {
   if (llvm::isa<RoutineType>(T))
     return true;
@@ -472,10 +487,13 @@ std::string Type::getName() const {
     Type *E = llvm::cast<SetType>(this)->getElementType();
     return E ? "set of " + E->getName() : "empty set";
   }
-  case TK_Vector:
-    return "vector[" +
-           std::to_string(llvm::cast<VectorType>(this)->getCount()) + "] of " +
-           llvm::cast<VectorType>(this)->getElementType()->getName();
+  case TK_Vector: {
+    auto *V = llvm::cast<VectorType>(this);
+    std::string Count = std::to_string(V->getCount());
+    if (V->isScalable())
+      Count = "*" + Count;
+    return "vector[" + Count + "] of " + V->getElementType()->getName();
+  }
   case TK_Span: {
     auto *S = llvm::cast<SpanType>(this);
     return std::string(S->isReadOnly() ? "TReadOnlySpan<" : "TSpan<") +

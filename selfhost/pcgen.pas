@@ -697,6 +697,23 @@ begin
   intrinsic3 := f;
 end;
 
+{ How an intrinsic's name spells a vector type: v4f32, nxv4i1 }
+function vecMangle(t: PIRType): string;
+var
+  lane: string;
+begin
+  if t^.elem = irFloatT then
+    lane := 'f32'
+  else if t^.elem = irDoubleT then
+    lane := 'f64'
+  else
+    lane := 'i' + intToStr(t^.elem^.bits);
+  if t^.scalable then
+    vecMangle := 'nxv' + intToStr(t^.count) + lane
+  else
+    vecMangle := 'v' + intToStr(t^.count) + lane;
+end;
+
 function rtFn(const name: string): PIRFunc;
 begin
   rtFn := irFindFunction(name);
@@ -1091,7 +1108,10 @@ begin
     tySubrange: lowerType := memType(t^.host);
     tyStringLit: lowerType := irArray(t^.strLength, irI8);
     tyVector: { vector[N] of T (llvm-23.md LB-6): an LLVM vector of T }
-      lowerType := irVector(t^.vecCount, memType(t^.vecElement));
+      if t^.vecScalable then
+        lowerType := irScalableVector(t^.vecCount, memType(t^.vecElement))
+      else
+        lowerType := irVector(t^.vecCount, memType(t^.vecElement));
     tyArray:
       begin
         bd := getOrdinalBounds(t^.indexType);
@@ -7385,7 +7405,8 @@ var
   baseD, baseIdxD: PDecl;
   at, t, elemT: PType;
   arg, tmp, p, x, r2, one, bad, addrV, sPtr, sLen, offV, byteOffV,
-    nonEmpty, strVal: TV;
+    nonEmpty, strVal, maskedLoad: TV;
+  margs: TBuf;
   v, elemSz, vecSz: int64;
   bd: TOrdinalBounds;
   loc: TLoc;
@@ -7427,9 +7448,50 @@ begin
       exit(vectorShuffleBuiltin(e));
     bkVectorSum, bkVectorAny, bkVectorAll:
       exit(vectorReduceBuiltin(e, k));
+    bkVectorLen: { the lanes: the least, times vscale }
+      begin
+        argE := PNode(listGet(e^.args, 0));
+        if not argE^.typ^.vecScalable then
+          exit(i64c(argE^.typ^.vecCount));
+        x := call0(intrinsic('llvm.vscale.i64', irI64, nil, nil, speculatablePlain, ''),
+                   '');
+        if argE^.typ^.vecCount = 1 then
+          exit(x);
+        exit(irMulNuw(x, i64c(argE^.typ^.vecCount), ''));
+      end;
+    bkVectorWhile: { lane k is on while i + k < n }
+      begin
+        r := memType(e^.typ);
+        argE := PNode(listGet(e^.args, 1));
+        argE2 := PNode(listGet(e^.args, 2));
+        offV := toI64(visitExpr(argE), argE^.typ);
+        byteOffV := toI64(visitExpr(argE2), argE2^.typ);
+        x := call2(intrinsic('llvm.get.active.lane.mask.' +
+                             vecMangle(irVectorLike(r, irI1)) + '.i64',
+                             irVectorLike(r, irI1), irI64, irI64, speculatablePlain, ''),
+                   offV, byteOffV, 'vwhile');
+        exit(irCast('zext', x, r, 'vwhile'));
+      end;
     bkVectorLoad: { from any address (alignment 1), or container+offset }
       begin
         argE := PNode(listGet(e^.args, 1));
+        if (e^.args.count = 3) and e^.typ^.vecScalable then { masked: zero where off }
+        begin
+          r := memType(e^.typ);
+          argE2 := PNode(listGet(e^.args, 2));
+          p := visitExpr(argE);
+          x := irCast('trunc', visitExpr(argE2), irVectorLike(r, irI1), 'lanes');
+          f := intrinsic3('llvm.masked.load.' + vecMangle(r) + '.p0', r, irPtrT, x.t, r,
+                          'nocallback nofree nosync nounwind willreturn memory(argmem: read)',
+                          'ptr captures(none), ' + x.t^.text + ', ' + r^.text);
+          bufInit(margs);
+          irArgsAddAttr(margs, p, 'align 1');
+          irArgsAdd(margs, x);
+          irArgsAdd(margs, irZero(r));
+          maskedLoad := irCall(f, margs, 'vload');
+          bufFree(margs);
+          exit(maskedLoad);
+        end;
         if e^.args.count = 3 then
         begin
           argE2 := PNode(listGet(e^.args, 2));
@@ -8010,7 +8072,7 @@ begin
   begin
     firstArg := 1;
     mask := irCast('trunc', visitExpr(PNode(listGet(e^.args, 0))),
-                   irVector(vt^.vecCount, irI1), 'lanes');
+                   irVectorLike(vec, irI1), 'lanes');
   end
   else
     firstArg := 0;
@@ -8023,11 +8085,11 @@ begin
         sfx := 'f32'
       else
         sfx := 'f64';
-      f := intrinsic('llvm.fabs.v' + intToStr(vt^.vecCount) + sfx, vec, vec, nil,
+      f := intrinsic('llvm.fabs.' + vecMangle(vec), vec, vec, nil,
                      speculatable, '');
       exit(call1(f, a, 'vabs'));
     end;
-    f := intrinsic('llvm.abs.v' + intToStr(vt^.vecCount) + laneT^.text, vec, vec,
+    f := intrinsic('llvm.abs.' + vecMangle(vec), vec, vec,
                    irI1, speculatablePlain, vec^.text + ', i1 immarg');
     exit(call2(f, a, irConstBool(false), 'vabs'));
   end;
@@ -8037,7 +8099,7 @@ begin
       sfx := 'f32'
     else
       sfx := 'f64';
-    f := intrinsic('llvm.sqrt.v' + intToStr(vt^.vecCount) + sfx, vec, vec, nil,
+    f := intrinsic('llvm.sqrt.' + vecMangle(vec), vec, vec, nil,
                    speculatable, '');
     exit(call1(f, a, 'vsqrt'));
   end;
@@ -8049,7 +8111,7 @@ begin
       sfx := 'f32'
     else
       sfx := 'f64';
-    f := intrinsic3('llvm.fma.v' + intToStr(vt^.vecCount) + sfx, vec, vec, vec, vec,
+    f := intrinsic3('llvm.fma.' + vecMangle(vec), vec, vec, vec, vec,
                     speculatable, '');
     exit(call3(f, a, c, d, 'vfma'));
   end;
@@ -8108,7 +8170,19 @@ begin
   v := visitExpr(argE);
   if k <> bkVectorSum then
   begin
-    x := irCast('trunc', v, irVector(n, irI1), 'lanes');
+    x := irCast('trunc', v, irVectorLike(memType(vt), irI1), 'lanes');
+    if vt^.vecScalable then { no fixed number of bits to compare: reduce }
+    begin
+      if k = bkVectorAny then
+        f := intrinsic('llvm.vector.reduce.or.' + vecMangle(x.t), irI1, x.t, nil,
+                       speculatable, '')
+      else
+        f := intrinsic('llvm.vector.reduce.and.' + vecMangle(x.t), irI1, x.t, nil,
+                       speculatable, '');
+      if k = bkVectorAny then
+        exit(call1(f, x, 'any'));
+      exit(call1(f, x, 'all'));
+    end;
     x := irCast('bitcast', x, irInt(n), 'mask');
     if k = bkVectorAny then
       exit(irICmp('ne', x, irConstInt(x.t, 0), 'any'));
@@ -8128,19 +8202,19 @@ begin
       sfx := 'f64';
       x := irConstDouble(-0.0);
     end;
-    f := intrinsic('llvm.vector.reduce.fadd.v' + intToStr(n) + sfx, vec^.elem, vec^.elem,
+    f := intrinsic('llvm.vector.reduce.fadd.' + vecMangle(vec), vec^.elem, vec^.elem,
                    vec, speculatable, '');
     exit(call2(f, x, v, 'vsum'));
   end;
-  wide := irVector(n, irI64);
-  if vec <> wide then
+  wide := irVectorLike(vec, irI64);
+  if not irSameType(vec, wide) then
   begin
     if isSignedOrdinal(et) then
       v := irCast('sext', v, wide, 'vsum.ext')
     else
       v := irCast('zext', v, wide, 'vsum.ext');
   end;
-  f := intrinsic('llvm.vector.reduce.add.v' + intToStr(n) + 'i64', irI64, wide, nil,
+  f := intrinsic('llvm.vector.reduce.add.' + vecMangle(wide), irI64, wide, nil,
                  speculatable, '');
   vectorReduceBuiltin := call1(f, v, 'vsum');
 end;

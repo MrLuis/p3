@@ -916,12 +916,44 @@ begin
     v := check(a2);
     if isError(p) or isError(ot) or isError(v) then
       exit;
+    if (ot^.kind = tyVector) and ot^.vecScalable then
+    begin
+      { VectorStore(address, vector, mask) }
+      if p^.kind <> tyPointer then
+      begin
+        ms('');
+        maCallee(s^.callee);
+        ma(' expects an address, not ');
+        maT(p);
+        errR(a0^.b, nodeRange(a0));
+      end;
+      if (v^.kind <> tyVector) or (getBase(v^.vecElement)^.kind <> tyBoolean) or
+         (v^.vecCount <> ot^.vecCount) or not v^.vecScalable then
+      begin
+        ms('');
+        maCallee(s^.callee);
+        ma(' expects a mask of the lanes of ');
+        maT(ot);
+        ma(' (a vector of booleans), not ');
+        maT(v);
+        errR(a2^.b, nodeRange(a2));
+      end;
+      exit;
+    end;
     if v^.kind <> tyVector then
     begin
       ms('');
       maCallee(s^.callee);
       ma(' expects a vector, not ');
       maT(v);
+      errR(a2^.b, nodeRange(a2));
+      exit;
+    end;
+    if v^.vecScalable then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' of a scalable vector takes an address (and a mask), not a container and an offset');
       errR(a2^.b, nodeRange(a2));
       exit;
     end;
@@ -1618,7 +1650,7 @@ begin
     ordinal lanes to ordinal or real ones (a mask's booleans become 0 and
     1), or between real ones }
   if (t^.kind = tyVector) and (at^.kind = tyVector) and
-     (t^.vecCount = at^.vecCount) and
+     (t^.vecCount = at^.vecCount) and (t^.vecScalable = at^.vecScalable) and
      ((isOrdinal(at^.vecElement) and (isOrdinal(t^.vecElement) or
                                       (t^.vecElement^.kind = tyReal))) or
       ((at^.vecElement^.kind = tyReal) and (t^.vecElement^.kind = tyReal))) then
@@ -2022,6 +2054,15 @@ begin
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
           exit;
         end;
+        if t^.vecScalable then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' of a scalable vector: its lanes are not a fixed number of bits; ' +
+             'use VectorAny, VectorAll or VectorSelect');
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
         res := tyQWordT;
       end;
     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs, bkVectorSqrt, bkVectorFma:
@@ -2099,7 +2140,8 @@ begin
             exit;
           end;
         end;
-        if isSel and (ts[0]^.vecCount <> vt^.vecCount) then
+        if isSel and ((ts[0]^.vecCount <> vt^.vecCount) or
+                    (ts[0]^.vecScalable <> vt^.vecScalable)) then
         begin
           ms('');
           maCallee(e^.callee);
@@ -2162,6 +2204,14 @@ begin
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
           exit;
         end;
+        if t^.vecScalable then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' of a scalable vector: its lanes are not a fixed number');
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
         isSel := lt^.kind = tyVector; { two sources }
         if isSel and not areCompatible(lt, t) then
         begin
@@ -2213,6 +2263,55 @@ begin
         end;
         if not bad then
           res := t;
+      end;
+    bkVectorLen: { VectorLen(TVector) or (a vector) }
+      begin
+        if not arity(1) then
+          exit;
+        t := checkTypeOrValue(argNode(e, 0));
+        if isError(t) then
+          exit;
+        if t^.kind <> tyVector then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a vector type or a vector, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        res := tyInt64T;
+      end;
+    bkVectorWhile: { VectorWhile(TVector, i, n): the lanes k with i + k < n }
+      begin
+        if not arity(3) then
+          exit;
+        t := checkTypeOrValue(argNode(e, 0));
+        lt := check(argNode(e, 1));
+        rt := check(argNode(e, 2));
+        if isError(t) or isError(lt) or isError(rt) then
+          exit;
+        if t^.kind <> tyVector then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a vector type, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if not isIntegerLike(lt) or not isIntegerLike(rt) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects integers for the first lane and the end, not ');
+          maT(lt);
+          ma(' and ');
+          maT(rt);
+          errR(e^.callee.loc, nodeRange(e));
+          exit;
+        end;
+        res := booleanVector(t^.vecCount, t^.vecScalable);
       end;
     bkVectorAny, bkVectorAll: { (mask): is some lane true / is every lane true }
       begin
@@ -2292,6 +2391,33 @@ begin
           ma(' cannot load a vector of booleans, as not every byte is one; ' +
              'comparing vectors gives one');
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if t^.vecScalable then { (T, address) or (T, address, mask) }
+        begin
+          if lt^.kind <> tyPointer then
+          begin
+            ms('');
+            maCallee(e^.callee);
+            ma(' expects an address, not ');
+            maT(lt);
+            errR(argNode(e, 1)^.b, nodeRange(argNode(e, 1)));
+            exit;
+          end;
+          if rt <> nil then
+            if (rt^.kind <> tyVector) or (getBase(rt^.vecElement)^.kind <> tyBoolean) or
+               (rt^.vecCount <> t^.vecCount) or not rt^.vecScalable then
+            begin
+              ms('');
+              maCallee(e^.callee);
+              ma(' expects a mask of the lanes of ');
+              maT(t);
+              ma(' (a vector of booleans), not ');
+              maT(rt);
+              errR(argNode(e, 2)^.b, nodeRange(argNode(e, 2)));
+              exit;
+            end;
+          res := t;
           exit;
         end;
         if e^.args.count = 3 then
@@ -5255,6 +5381,12 @@ begin
       ms('a global variable cannot contain a span');
       errR(v^.ident.loc, identRange(v^.ident));
     end;
+    if (curRoutine = nil) and not isError(t) and containsScalable(t) then
+    begin
+      ms('a global variable cannot be a scalable vector (its size is known ' +
+         'as the program runs)');
+      errR(v^.ident.loc, identRange(v^.ident));
+    end;
     v^.owner := curRoutine;
     checkOwnedDecl(v);
     scopeManaged(v);
@@ -6756,10 +6888,16 @@ end;
 
 { vector[N] of boolean: what lane-by-lane comparisons give (a mask) }
 var
-  booleanVectors: array[1..64] of PType;
+  booleanVectors, scalableBooleanVectors: array[1..64] of PType;
 
-function booleanVector(n: int64): PType;
+function booleanVector(n: int64; scalable: boolean): PType;
 begin
+  if scalable then
+  begin
+    if scalableBooleanVectors[n] = nil then
+      scalableBooleanVectors[n] := newScalableVectorType(tyBooleanT, n);
+    exit(scalableBooleanVectors[n]);
+  end;
   if booleanVectors[n] = nil then
     booleanVectors[n] := newVectorType(tyBooleanT, n);
   booleanVector := booleanVectors[n];
@@ -6929,11 +7067,11 @@ begin
     if vecTy^.kind <> tyVector then
       vecTy := r;
     fits := ((l^.kind = tyVector) and (r^.kind = tyVector) and
-             (l^.vecCount = r^.vecCount) and
+             (l^.vecCount = r^.vecCount) and (l^.vecScalable = r^.vecScalable) and
              areCompatible(l^.vecElement, r^.vecElement)) or
             vecScalar(l, r) or vecScalar(r, l);
     if fits and (op in [boEq, boNe, boLt, boLe, boGt, boGe]) then
-      exit(booleanVector(vecTy^.vecCount));
+      exit(booleanVector(vecTy^.vecCount, vecTy^.vecScalable));
     if fits and (op in [boAnd, boOr, boXor]) and
        ((getBase(vecTy^.vecElement)^.kind = tyBoolean) or
         isIntegerLike(vecTy^.vecElement)) then
@@ -6949,7 +7087,7 @@ begin
           have no checked add/sub/mul (so this stays ahead of the
           integers', which would not carry over) }
         if (l^.kind = tyVector) and (r^.kind = tyVector) and
-           (l^.vecCount = r^.vecCount) and
+           (l^.vecCount = r^.vecCount) and (l^.vecScalable = r^.vecScalable) and
            areCompatible(l^.vecElement, r^.vecElement) then
           exit(l);
         { ... and with a numeric scalar }
@@ -7433,6 +7571,14 @@ begin
   end;
   if bt^.kind = tyVector then
   begin
+    if bt^.vecScalable then
+    begin
+      ms('a scalable vector''s lanes cannot be indexed: how many there are is ' +
+         'known as the program runs (VectorSum, VectorSelect and the like work ' +
+         'on all of them)');
+      errR(e^.base^.b, nodeRange(e^.base));
+      exit;
+    end;
     if not isIntegerLike(it) then
     begin
       ms('vector index must be an integer');

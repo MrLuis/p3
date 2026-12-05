@@ -1435,7 +1435,7 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     llvm::Value *Mask = nullptr;
     if (K == BuiltinKind::VectorSelect) // (the lanes of 0 and 1 as bits)
       Mask = B.CreateTrunc(visitExpr(Args[0]),
-                           llvm::FixedVectorType::get(B.getInt1Ty(), VT->getCount()),
+                           llvm::VectorType::get(B.getInt1Ty(), lanesOf(VT)),
                            "lanes");
     // a scalar operand is broadcast to every lane, as beside an operator
     auto Operand = [&](Expr *X) -> llvm::Value * {
@@ -1446,7 +1446,7 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
         V = toReal(V, X->getType(), ET);
       else
         V = B.CreateZExtOrTrunc(convertOrdinal(V, X->getType(), ET), LaneTy);
-      return B.CreateVectorSplat(VT->getCount(), V, "splat");
+      return B.CreateVectorSplat(lanesOf(VT), V, "splat");
     };
     llvm::Value *A = Operand(Args[K == BuiltinKind::VectorSelect ? 1 : 0]);
     if (K == BuiltinKind::VectorAbs)
@@ -1492,9 +1492,17 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
   case BuiltinKind::VectorAny: // whether some / every lane of a mask is true
   case BuiltinKind::VectorAll: {
     Expr *A = E->getArgs()[0];
-    unsigned N = llvm::cast<VectorType>(A->getType())->getCount();
+    auto *MT = llvm::cast<VectorType>(A->getType());
+    unsigned N = MT->getCount();
     llvm::Value *Bits = B.CreateTrunc(
-        visitExpr(A), llvm::FixedVectorType::get(B.getInt1Ty(), N), "lanes");
+        visitExpr(A), llvm::VectorType::get(B.getInt1Ty(), lanesOf(MT)), "lanes");
+    if (MT->isScalable()) // no fixed number of bits to compare: reduce
+      return B.CreateUnaryIntrinsic(
+          BD->getBuiltinKind() == BuiltinKind::VectorAny
+              ? llvm::Intrinsic::vector_reduce_or
+              : llvm::Intrinsic::vector_reduce_and,
+          Bits, nullptr,
+          BD->getBuiltinKind() == BuiltinKind::VectorAny ? "any" : "all");
     Bits = B.CreateBitCast(Bits, B.getIntNTy(N), "mask");
     if (BD->getBuiltinKind() == BuiltinKind::VectorAny)
       return B.CreateICmpNE(Bits, llvm::ConstantInt::get(Bits->getType(), 0), "any");
@@ -1511,15 +1519,45 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
           llvm::Intrinsic::vector_reduce_fadd, {V->getType()},
           {llvm::ConstantFP::getNegativeZero(V->getType()->getScalarType()), V},
           nullptr, "vsum");
-    llvm::Type *Wide = llvm::FixedVectorType::get(B.getInt64Ty(), VT->getCount());
+    llvm::Type *Wide = llvm::VectorType::get(B.getInt64Ty(), lanesOf(VT));
     if (V->getType() != Wide)
       V = isSignedOrdinal(ET) ? B.CreateSExt(V, Wide, "vsum.ext")
                               : B.CreateZExt(V, Wide, "vsum.ext");
     return B.CreateUnaryIntrinsic(llvm::Intrinsic::vector_reduce_add, V, nullptr,
                                   "vsum");
   }
+  case BuiltinKind::VectorLen: { // the lanes: the least, times vscale
+    Type *T = E->getArgs()[0]->getType();
+    auto *VT = llvm::cast<VectorType>(T);
+    if (!VT->isScalable())
+      return B.getInt64(VT->getCount());
+    return B.CreateElementCount(B.getInt64Ty(), lanesOf(VT));
+  }
+  case BuiltinKind::VectorWhile: { // lane k is on while i + k < n
+    auto *VT = llvm::cast<VectorType>(E->getType());
+    Expr *IE = E->getArgs()[1], *NE = E->getArgs()[2];
+    llvm::Value *I = toI64(visitExpr(IE), IE->getType());
+    llvm::Value *N = toI64(visitExpr(NE), NE->getType());
+    llvm::Value *M = B.CreateIntrinsic(
+        llvm::Intrinsic::get_active_lane_mask,
+        {llvm::VectorType::get(B.getInt1Ty(), lanesOf(VT)), B.getInt64Ty()},
+        {I, N}, nullptr, "vwhile");
+    return B.CreateZExt(M, memType(VT), "vwhile");
+  }
   case BuiltinKind::VectorLoad: { // from any address (alignment 1)
-    if (E->getArgs().size() == 2) {
+    if (E->getArgs().size() == 3 &&
+        llvm::cast<VectorType>(E->getType())->isScalable()) {
+      auto *VT = llvm::cast<VectorType>(E->getType());
+      llvm::Value *P = visitExpr(E->getArgs()[1]);
+      llvm::Value *M = B.CreateTrunc(
+          visitExpr(E->getArgs()[2]),
+          llvm::VectorType::get(B.getInt1Ty(), lanesOf(VT)), "lanes");
+      return B.CreateMaskedLoad(memType(VT), P, llvm::Align(1), M,
+                                llvm::Constant::getNullValue(memType(VT)),
+                                "vload");
+    }
+    if (E->getArgs().size() == 2 ||
+        llvm::cast<VectorType>(E->getType())->isScalable()) {
       llvm::Value *P = visitExpr(E->getArgs()[1]);
       return B.CreateAlignedLoad(memType(E->getType()), P, llvm::MaybeAlign(1),
                                  "vload");

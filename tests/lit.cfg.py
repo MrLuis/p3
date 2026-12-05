@@ -114,6 +114,16 @@ if {"avx2", "bmi2", "fma", "movbe"} <= _cpu:
 if {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"} <= _cpu:
     config.available_features.add("avx512")
 
+# Programs for AArch64 with SVE run under qemu-user where it is installed with
+# the AArch64 dynamic loader (REQUIRES: qemu-sve, llvm-target-aarch64); %qemu-sve
+# is the command, at a vector length given by the test.
+import shutil as _shutil
+if _shutil.which("qemu-aarch64") and (
+        os.path.exists("/lib/ld-linux-aarch64.so.1") or
+        os.path.exists("/usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1") or
+        os.environ.get("QEMU_LD_PREFIX")):
+    config.available_features.add("qemu-sve")
+
 # ODBC (the odbc unit): REQUIRES: odbc where the driver manager can be linked
 # (Windows always; elsewhere unixODBC's libodbc, found in P3_ODBC_LIBDIR or the
 # usual library directories), with %odbc-L the -L flag that finds it.

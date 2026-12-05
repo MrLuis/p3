@@ -1881,7 +1881,8 @@ public:
 
   /// vector[N] of boolean: what lane-by-lane comparisons give (a mask).
   llvm::DenseMap<unsigned, VectorType *> BooleanVectors;
-  VectorType *booleanVector(unsigned N);
+  llvm::DenseMap<unsigned, VectorType *> ScalableBooleanVectors;
+  VectorType *booleanVector(unsigned N, bool Scalable = false);
 
   Type *visitUnaryExpr(UnaryExpr *E);
 

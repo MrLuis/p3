@@ -1,0 +1,15 @@
+; Scalable vectors: what is refused. (The program that needs SVE is compiled
+; without it, too: LLVM cannot select its code, so p3 says so.)
+; RUN: not %p3 --mode=objfpc -c %S/Inputs/vector-sve-errors.pas -o %t.o 2>&1 | FileCheck %s
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -c %S/vector-sve.pas -o %t.o 2>&1 | FileCheck --check-prefix=NOSVE %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -c %S/vector-sve.pas -o %t.o 2>&1 | FileCheck --check-prefix=NOSVE %s
+; CHECK: the least lanes of a scalable vector must be a power of two, 1..16
+; CHECK: a record field cannot be a scalable vector
+; CHECK: the elements of an array cannot be scalable vectors
+; CHECK: a global variable cannot be a scalable vector
+; CHECK: 'VectorMask' of a scalable vector
+; CHECK: 'VectorShuffle' of a scalable vector
+; CHECK: error: a scalable vector's lanes cannot be indexed
+; CHECK: 'VectorLoad' expects an address, not 'array
+; CHECK: 'VectorStore' of a scalable vector takes an address
+; NOSVE: error: 'saxpy' uses scalable vectors (vector[*] of T), which need an AArch64 target with SVE

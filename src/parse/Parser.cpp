@@ -2929,15 +2929,24 @@ TypeSpec *Parser::parseTypeImpl() {
     consumeToken();
     consumeToken();
     Expr *N = nullptr;
-    if (!(N = parseExpression()) ||
-        !expect(tok::r_square, "after the vector's length"))
+    // vector[*] of T, vector[*N] of T: scalable (SVE); N the least lanes
+    bool Scalable = false;
+    if (Tok.is(tok::star)) {
+      consumeToken();
+      Scalable = true;
+    }
+    if (!(Scalable && Tok.is(tok::r_square)) &&
+        !(N = parseExpression()))
+      return nullptr;
+    if (!expect(tok::r_square, "after the vector's length"))
       return nullptr;
     if (!expect(tok::kw_of, "after the vector's length"))
       return nullptr;
     TypeSpec *Elem = parseType();
     if (!Elem)
       return nullptr;
-    return Ctx.create<VectorTypeSpec>(SourceRange(Start, PrevTokEnd), Elem, N);
+    return Ctx.create<VectorTypeSpec>(SourceRange(Start, PrevTokEnd), Elem, N,
+                                      Scalable);
   }
   switch (Tok.getKind()) {
   case tok::kw_array:

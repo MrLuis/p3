@@ -222,10 +222,10 @@ Type *Checker::visitMoveExpr(MoveExpr *E){
   return T;
 }
 
-VectorType *Checker::booleanVector(unsigned N){
-  VectorType *&V = BooleanVectors[N];
+VectorType *Checker::booleanVector(unsigned N, bool Scalable){
+  VectorType *&V = Scalable ? ScalableBooleanVectors[N] : BooleanVectors[N];
   if (!V)
-    V = Ctx.create<VectorType>(Ctx.getBooleanType(), N);
+    V = Ctx.create<VectorType>(Ctx.getBooleanType(), N, Scalable);
   return V;
 }
 
@@ -557,8 +557,7 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
   if (L->isVector() || R->isVector()) {
     bool SameShape =
         L->isVector() && R->isVector() &&
-        llvm::cast<VectorType>(L)->getCount() ==
-            llvm::cast<VectorType>(R)->getCount() &&
+        llvm::cast<VectorType>(L)->sameLanes(llvm::cast<VectorType>(R)) &&
         areCompatible(llvm::cast<VectorType>(L)->getElementType(),
                       llvm::cast<VectorType>(R)->getElementType());
     bool Fits = SameShape || VecScalar(L, R) || VecScalar(R, L);
@@ -568,7 +567,7 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
     case BinaryOp::Eq: case BinaryOp::Ne: case BinaryOp::Lt:
     case BinaryOp::Le: case BinaryOp::Gt: case BinaryOp::Ge:
       if (Fits)
-        return booleanVector(VT->getCount());
+        return booleanVector(VT->getCount(), VT->isScalable());
       break;
     case BinaryOp::And: case BinaryOp::Or: case BinaryOp::Xor:
       if (Fits && (Elem->getBase()->isBoolean() || Elem->isIntegerLike()))
@@ -591,8 +590,7 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
     if (BooleanVector(L) || BooleanVector(R))
       break;
     if (L->isVector() && R->isVector() &&
-        llvm::cast<VectorType>(L)->getCount() ==
-            llvm::cast<VectorType>(R)->getCount() &&
+        llvm::cast<VectorType>(L)->sameLanes(llvm::cast<VectorType>(R)) &&
         areCompatible(llvm::cast<VectorType>(L)->getElementType(),
                       llvm::cast<VectorType>(R)->getElementType()))
       return L;
@@ -978,6 +976,14 @@ Type *Checker::visitIndexExpr(IndexExpr *E){
     return PT->getPointee();
   }
   if (auto *VT = llvm::dyn_cast<VectorType>(BT)) {
+    if (VT->isScalable()) {
+      Diags.error(E->getBase()->getBeginLoc(),
+                  "a scalable vector's lanes cannot be indexed: how many "
+                  "there are is known as the program runs (VectorSum, "
+                  "VectorSelect and the like work on all of them)",
+                  {E->getBase()->getRange()});
+      return errorType();
+    }
     if (!IT->isIntegerLike()) {
       Diags.error(E->getIndex()->getBeginLoc(), "vector index must be an integer",
                   {E->getIndex()->getRange()});

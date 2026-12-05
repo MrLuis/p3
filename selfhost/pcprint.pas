@@ -583,7 +583,8 @@ begin
         line('VectorTypeSpec');
         loc(ts^.b);
         indent := indent + 2;
-        visitExpr(ts^.vecCount);
+        if ts^.vecCount <> nil then
+          visitExpr(ts^.vecCount);
         printTypeSpec(ts^.vecSpec);
         indent := indent - 2;
       end;

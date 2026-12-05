@@ -161,6 +161,12 @@ BUILTIN_FUNC(VectorAll, "vectorall")
 BUILTIN_FUNC(VectorSqrt,    "vectorsqrt")
 BUILTIN_FUNC(VectorFma,     "vectorfma")
 BUILTIN_FUNC(VectorShuffle, "vectorshuffle")
+// Scalable vectors (vector[*] of T, SVE): VectorLen(T) is how many lanes a
+// vector of the type has as the program runs (the least, times the
+// hardware's vector length); VectorWhile(T, i, n) is the mask of lanes k with
+// i + k < n: the loop mask that ends a loop over n elements.
+BUILTIN_FUNC(VectorLen,     "vectorlen")
+BUILTIN_FUNC(VectorWhile,   "vectorwhile")
 
 // Safe bit/address/span operations (tp, objfpc; Stage E / safe RTL).
 BUILTIN_FUNC(DoubleToBits,   "doubletobits")

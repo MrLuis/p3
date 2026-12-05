@@ -684,6 +684,7 @@ begin
                     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
                     bkVectorSum, bkVectorAny, bkVectorAll,
                     bkVectorSqrt, bkVectorFma, bkVectorShuffle,
+                    bkVectorLen, bkVectorWhile,
                     bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
                     bkSpanToString, bkSpanCopy, bkSpanFill,
                     bkAssignFile, bkCloseFile, bkExceptAddr];
@@ -1850,7 +1851,7 @@ begin
     exit(isEmptySet(a) or isEmptySet(b) or
          haveSameOrdinalHost(a^.setElement, b^.setElement));
   if (a^.kind = tyVector) and (b^.kind = tyVector) then
-    exit((a^.vecCount = b^.vecCount) and
+    exit((a^.vecCount = b^.vecCount) and (a^.vecScalable = b^.vecScalable) and
          haveSameOrdinalHost(a^.vecElement, b^.vecElement));
   if isOrdinal(a) and isOrdinal(b) then
     exit(haveSameOrdinalHost(a, b));
@@ -1922,6 +1923,7 @@ begin
     of booleans a comparison gives fits any declared one }
   if (target^.kind = tyVector) and (value^.kind = tyVector) then
     exit((target^.vecCount = value^.vecCount) and
+         (target^.vecScalable = value^.vecScalable) and
          (getBase(target^.vecElement) = getBase(value^.vecElement)));
   if (target^.kind = tyReal) and (isIntegerLike(value) or (value^.kind = tyReal)) then
     exit(true); { (a double narrows to a single, as in Free Pascal) }
@@ -3978,6 +3980,8 @@ end;
 function checkLabel(l: PCaseLabel; selTy: PType; const what: string): boolean; forward;
 function resolveType(ts: PTypeSpec; declName: PName): PType; forward;
 function lookupMemberPath(const quals: TPtrList; const name: TIdent): PDecl; forward;
+function vectorScalarBytes(t: PType): longint; forward;
+function booleanVector(n: int64; scalable: boolean): PType; forward;
 
 var
   tupleTypes: TPtrList; { see getTupleType }
@@ -4120,6 +4124,13 @@ begin
       errR(f^.loc, identRange(f^.ident));
       ok := false;
     end;
+    if containsScalable(f^.fieldType) then
+    begin
+      ms('a record field cannot be a scalable vector (its size is known as ' +
+         'the program runs)');
+      errR(f^.loc, identRange(f^.ident));
+      ok := false;
+    end;
     if not addField(f, all, seen) then
       ok := false;
   end;
@@ -4213,6 +4224,7 @@ var
   d, cd, prev: PDecl;
   t, elem, idx, res: PType;
   i, j: longint;
+  n: int64;
   id: PIdent;
   lo, hi, mc: TConstant;
   host: PType;
@@ -4516,6 +4528,13 @@ begin
           errR(ts^.element^.b, specRange(ts^.element));
           ok := false;
         end;
+        if ok and containsScalable(elem) then
+        begin
+          ms('the elements of an array cannot be scalable vectors (their size ' +
+             'is known as the program runs)');
+          errR(ts^.element^.b, specRange(ts^.element));
+          ok := false;
+        end;
         for i := 0 to ts^.indexes.count - 1 do
         begin
           idx := resolveType(PTypeSpec(listGet(ts^.indexes, i)), nil);
@@ -4668,6 +4687,38 @@ begin
           ms('a vector''s element type cannot be qword');
           err(ts^.vecSpec^.b);
           exit;
+        end;
+        if ts^.vecScalable then { vector[*] of T: the lanes of a 128-bit register }
+        begin
+          if vectorScalarBytes(elem) > 0 then
+            n := 16 div vectorScalarBytes(elem)
+          else
+            n := 0;
+          if ts^.vecCount <> nil then { vector[*N] of T: N the least lanes }
+          begin
+            if not evaluateConstant(ts^.vecCount, 'vector length', c) or
+               (c.value.kind <> ckOrdinal) then
+            begin
+              ms('a vector''s length must be a constant');
+              err(ts^.vecCount^.b);
+              exit;
+            end;
+            n := c.value.intVal;
+            if (n < 1) or (n > 16) or ((n and (n - 1)) <> 0) then
+            begin
+              ms('the least lanes of a scalable vector must be a power of two, 1..16');
+              err(ts^.vecCount^.b);
+              exit;
+            end;
+          end;
+          if n < 1 then
+          begin
+            ms('a scalable vector''s element type must be one to 16 bytes: ');
+            maT(elem);
+            err(ts^.vecSpec^.b);
+            exit;
+          end;
+          exit(newScalableVectorType(elem, n));
         end;
         if not evaluateConstant(ts^.vecCount, 'vector length', c) or
            (c.value.kind <> ckOrdinal) then
@@ -6597,6 +6648,11 @@ begin
             ms('a field of a class cannot contain a span');
             errR(m^.ident.loc, identRange(m^.ident));
           end;
+          if containsScalable(m^.fieldType) then
+          begin
+            ms('a field of a class cannot be a scalable vector');
+            errR(m^.ident.loc, identRange(m^.ident));
+          end;
           if m^.race = rqIsolated then
           begin
             ms('a field cannot be isolated (only variables can); its object ' +
@@ -6877,6 +6933,11 @@ begin
   else if containsSpan(v^.varType) then
   begin
     ms('a class variable cannot contain a span');
+    errR(v^.ident.loc, identRange(v^.ident));
+  end;
+  if containsScalable(v^.varType) then
+  begin
+    ms('a class variable cannot be a scalable vector');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
   if v^.init <> nil then { a typed constant }
@@ -8588,6 +8649,13 @@ begin
      ((curRoutine = nil) or ((v^.init <> nil) and not v^.isInitVar)) then
   begin
     ms('a global variable cannot contain a span');
+    errR(v^.ident.loc, identRange(v^.ident));
+  end;
+  if (not isError(v^.varType)) and containsScalable(v^.varType) and
+     ((curRoutine = nil) or ((v^.init <> nil) and not v^.isInitVar)) then
+  begin
+    ms('a global variable cannot be a scalable vector (its size is known as ' +
+       'the program runs)');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
   if v^.varExternal or v^.varCVar then

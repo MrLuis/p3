@@ -1541,3 +1541,30 @@ p3::generateUnitModule(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps,
   CodeGenModule(*M, SM, LangOpts, CGOpts).emitUnit(U, Deps);
   return M;
 }
+
+
+std::string p3::scalableVectorsWithoutSVE(const llvm::Module &M) {
+  bool AArch64 = llvm::Triple(M.getTargetTriple()).isAArch64();
+  for (const llvm::Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    bool Scalable = false;
+    for (const llvm::Argument &A : F.args())
+      Scalable |= A.getType()->isScalableTy();
+    for (const llvm::BasicBlock &BB : F)
+      for (const llvm::Instruction &I : BB)
+        if (I.getType()->isScalableTy() ||
+            (llvm::isa<llvm::AllocaInst>(I) &&
+             llvm::cast<llvm::AllocaInst>(I).getAllocatedType()->isScalableTy())) {
+          Scalable = true;
+          break;
+        }
+    if (!Scalable)
+      continue;
+    llvm::StringRef Features =
+        F.getFnAttribute("target-features").getValueAsString();
+    if (!AArch64 || !Features.contains("+sve"))
+      return F.getName().str();
+  }
+  return "";
+}

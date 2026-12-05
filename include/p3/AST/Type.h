@@ -458,12 +458,20 @@ public:
 class VectorType final : public Type {
   Type *Element;
   int64_t N;
+  bool Scalable;
 
 public:
-  VectorType(Type *Element, int64_t N)
-      : Type(TK_Vector), Element(Element), N(N) {}
+  VectorType(Type *Element, int64_t N, bool Scalable = false)
+      : Type(TK_Vector), Element(Element), N(N), Scalable(Scalable) {}
   Type *getElementType() const { return Element; }
+  /// The lanes; of a scalable vector (`vector[*] of T`, SVE) the least it
+  /// has: the real count is a multiple of it, known as the program runs.
   int64_t getCount() const { return N; }
+  bool isScalable() const { return Scalable; }
+  /// The same lane count (or minimum count) and kind of count.
+  bool sameLanes(const VectorType *O) const {
+    return N == O->N && Scalable == O->Scalable;
+  }
   static bool classof(const Type *T) { return T->getKind() == TK_Vector; }
 };
 
@@ -693,6 +701,9 @@ bool containsFile(Type *T);
 
 /// True if T is, or contains, a TSpan / TReadOnlySpan (cannot escape).
 bool containsSpan(Type *T);
+/// Is T, or an element or a field of it, a scalable vector (vector[*] of T)?
+/// Their size is not known to the compiler: locals and parameters only.
+bool containsScalable(Type *T);
 
 /// True if T is, or contains, a procedural type.
 bool containsRoutineType(Type *T);

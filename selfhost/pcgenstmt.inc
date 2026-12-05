@@ -1449,11 +1449,33 @@ end;
 procedure emitVectorStoreStmt(s: PNode);
 var
   arg0, arg1, arg2: PNode;
-  sPtr, sLen, offV, relV, needV, bad, p, v: TV;
+  sPtr, sLen, offV, relV, needV, bad, p, v, m: TV;
+  margs: TBuf;
+  f: PIRFunc;
   elemT: PType;
   elMemT: PIRType;
   elemSz, vecSz, baseIdx, needElems: int64;
 begin
+  if (s^.args.count = 3) and
+     (PNode(listGet(s^.args, 1))^.typ^.kind = tyVector) then
+  begin
+    { VectorStore(address, vector, mask): the lanes that are on }
+    arg1 := PNode(listGet(s^.args, 1));
+    p := visitExpr(PNode(listGet(s^.args, 0)));
+    v := visitExpr(arg1);
+    m := irCast('trunc', visitExpr(PNode(listGet(s^.args, 2))),
+                irVectorLike(v.t, irI1), 'lanes');
+    f := intrinsic3('llvm.masked.store.' + vecMangle(v.t) + '.p0', irVoidT, v.t, irPtrT,
+                    m.t, 'nocallback nofree nosync nounwind willreturn memory(argmem: write)',
+                    v.t^.text + ', ptr captures(none), ' + m.t^.text);
+    bufInit(margs);
+    irArgsAdd(margs, v);
+    irArgsAddAttr(margs, p, 'align 1');
+    irArgsAdd(margs, m);
+    irCall(f, margs, '');
+    bufFree(margs);
+    exit;
+  end;
   if s^.args.count = 3 then
   begin
     arg0 := PNode(listGet(s^.args, 0));
@@ -4852,7 +4874,8 @@ begin
       bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
       bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
       bkVectorSum, bkVectorAny, bkVectorAll,
-      bkVectorSqrt, bkVectorFma, bkVectorShuffle:
+      bkVectorSqrt, bkVectorFma, bkVectorShuffle,
+      bkVectorLen, bkVectorWhile:
         exit;
       bkExit:
         if (args.count > 0) and (paCurResult <> nil) then

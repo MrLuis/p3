@@ -2269,6 +2269,16 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
       B.CreateAlignedStore(visitExpr(A[1]), P, llvm::MaybeAlign(1));
       return;
     }
+    if (A.size() == 3 && A[1]->getType()->isVector()) { // (address, vector, mask)
+      auto *VT = llvm::cast<VectorType>(A[1]->getType());
+      llvm::Value *P = visitExpr(A[0]);
+      llvm::Value *V = visitExpr(A[1]);
+      llvm::Value *M = B.CreateTrunc(
+          visitExpr(A[2]), llvm::VectorType::get(B.getInt1Ty(), lanesOf(VT)),
+          "lanes");
+      B.CreateMaskedStore(V, P, llvm::Align(1), M);
+      return;
+    }
     llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
     int64_t BaseLow = 0;
     Type *ElemTy = nullptr;
@@ -4000,7 +4010,7 @@ llvm::Value *CodeGenModule::emitVectorLanes(BinaryExpr *E){
       V = toReal(V, X->getType(), ET);
     else
       V = B.CreateZExtOrTrunc(convertOrdinal(V, X->getType(), ET), LaneTy);
-    return B.CreateVectorSplat(OT->getCount(), V, "splat");
+    return B.CreateVectorSplat(lanesOf(OT), V, "splat");
   };
   llvm::Value *L = Operand(E->getLHS());
   llvm::Value *R = Operand(E->getRHS());
@@ -4219,7 +4229,7 @@ llvm::Value *CodeGenModule::visitBinaryExpr(BinaryExpr *E){
         return V;
       Type *ET = VT->getElementType();
       V = ET->isReal() ? toReal(V, T, ET) : convertOrdinal(V, T, ET);
-      return B.CreateVectorSplat(VT->getCount(), V, "splat");
+      return B.CreateVectorSplat(lanesOf(VT), V, "splat");
     };
     L = Broadcast(L, LT);
     R = Broadcast(R, RTy);

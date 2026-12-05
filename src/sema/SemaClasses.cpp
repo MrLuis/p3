@@ -847,6 +847,9 @@ void Checker::declareClassVar(ClassType *C, VarDecl *V){
   if (containsSpan(V->getType()))
     Diags.error(MN.Loc, "a class variable cannot contain a span",
                 {MN.getRange()});
+  if (containsScalable(V->getType()))
+    Diags.error(MN.Loc, "a class variable cannot be a scalable vector",
+                {MN.getRange()});
   if (Expr *Init = V->getInit()) { // a typed constant
     Used.insert(V);
     ConstValue Folded;
@@ -1714,6 +1717,9 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
                     {MN.getRange()});
       if (containsSpan(F->getType()))
         Diags.error(MN.Loc, "a field of a class cannot contain a span",
+                    {MN.getRange()});
+      if (containsScalable(F->getType()))
+        Diags.error(MN.Loc, "a field of a class cannot be a scalable vector",
                     {MN.getRange()});
       if (F->getRace() == RaceQualifier::Isolated)
         Diags.error(MN.Loc,

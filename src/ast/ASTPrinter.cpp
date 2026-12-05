@@ -455,7 +455,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       line("VectorTypeSpec");
       loc(TS->getBeginLoc());
       IndentScope I(Indent);
-      visitExpr(V->getCountExpr());
+      if (V->getCountExpr())
+        visitExpr(V->getCountExpr());
       printTypeSpec(V->getElementType());
       return;
     }

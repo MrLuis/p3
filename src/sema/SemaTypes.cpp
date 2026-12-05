@@ -7,6 +7,8 @@
 using namespace p3;
 using namespace p3::detail;
 
+unsigned vectorScalarBytes(p3::Type *T);
+
 
 //===--------------------------------------------------------------------===//
 // Integer types (Turbo/FPC rules; ISO has only `integer`)
@@ -140,7 +142,7 @@ bool Checker::areCompatible(Type *A, Type *B){
   }
   if (A->isVector() && B->isVector()) {
     auto *VA = llvm::cast<VectorType>(A), *VB = llvm::cast<VectorType>(B);
-    return VA->getCount() == VB->getCount() &&
+    return VA->sameLanes(VB) &&
            haveSameOrdinalHost(VA->getElementType(),
                                VB->getElementType());
   }
@@ -190,7 +192,7 @@ bool Checker::isAssignable(Type *Target, Type *Value){
   // vector of booleans a comparison gives fits any declared one
   if (auto *TV = llvm::dyn_cast<VectorType>(Target))
     if (auto *VV = llvm::dyn_cast<VectorType>(Value))
-      return TV->getCount() == VV->getCount() &&
+      return TV->sameLanes(VV) &&
              TV->getElementType()->getBase() ==
                  VV->getElementType()->getBase();
   if (Target->isReal() && (Value->isIntegerLike() || Value->isReal()))
@@ -1164,6 +1166,13 @@ Type *Checker::buildType(TypeSpec *TS){
                   {AS->getElement()->getRange()});
       OK = false;
     }
+    if (OK && containsScalable(Elem)) {
+      Diags.error(AS->getElement()->getBeginLoc(),
+                  "the elements of an array cannot be scalable vectors "
+                  "(their size is known as the program runs)",
+                  {AS->getElement()->getRange()});
+      OK = false;
+    }
     for (TypeSpec *IdxTS : AS->getIndexes()) {
       Type *Idx = resolveType(IdxTS);
       if (Idx->isError()) {
@@ -1352,6 +1361,32 @@ Type *Checker::buildType(TypeSpec *TS){
                   "a vector's element type cannot be qword");
       return errorType();
     }
+    if (VS->isScalable()) { // vector[*] of T: the lanes of a 128-bit register
+      unsigned Bytes = vectorScalarBytes(Elem);
+      int64_t N = Bytes ? 16 / Bytes : 0;
+      if (VS->getCountExpr()) { // vector[*N] of T: N the least lanes
+        auto CN = evaluateConstant(VS->getCountExpr(), "vector length");
+        if (!CN || CN->Value.K != ConstValue::Ordinal) {
+          Diags.error(VS->getCountExpr()->getBeginLoc(),
+                      "a vector's length must be a constant");
+          return errorType();
+        }
+        N = CN->Value.Int;
+        if (N < 1 || N > 16 || (N & (N - 1)) != 0) {
+          Diags.error(VS->getCountExpr()->getBeginLoc(),
+                      "the least lanes of a scalable vector must be a power "
+                      "of two, 1..16");
+          return errorType();
+        }
+      }
+      if (N < 1) {
+        Diags.error(VS->getElementType()->getBeginLoc(),
+                    "a scalable vector's element type must be one to 16 "
+                    "bytes: " + quoted(Elem));
+        return errorType();
+      }
+      return Ctx.create<VectorType>(Elem, N, /*Scalable=*/true);
+    }
     auto CN = evaluateConstant(VS->getCountExpr(), "vector length");
     if (!CN || CN->Value.K != ConstValue::Ordinal) {
       Diags.error(VS->getCountExpr()->getBeginLoc(),
@@ -1532,6 +1567,13 @@ bool Checker::resolveFieldList(FieldList *FL, llvm::SmallVectorImpl<FieldDecl *>
     if (containsSpan(F->getType())) {
       Diags.error(F->getLocation(),
                   "a record field cannot contain a span",
+                  {F->getName().getRange()});
+      OK = false;
+    }
+    if (containsScalable(F->getType())) {
+      Diags.error(F->getLocation(),
+                  "a record field cannot be a scalable vector (its size is "
+                  "known as the program runs)",
                   {F->getName().getRange()});
       OK = false;
     }
@@ -1865,6 +1907,11 @@ void Checker::declareVar(VarDecl *V){
                 V->isTypedConst()
                     ? "a typed constant cannot contain a span"
                     : "a global variable cannot contain a span",
+                {V->getName().getRange()});
+  if ((!CurRoutine || V->isTypedConst()) && containsScalable(V->getType()))
+    Diags.error(V->getLocation(),
+                "a global variable cannot be a scalable vector (its size is "
+                "known as the program runs)",
                 {V->getName().getRange()});
   checkOwnedDecl(V);
   if (V->isExternal() || V->isCVar())

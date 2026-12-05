@@ -344,6 +344,11 @@ void Checker::visitVarDeclStmt(VarDeclStmt *S){
       Diags.error(V->getLocation(),
                   "a global variable cannot contain a span",
                   {V->getName().getRange()});
+    if (!CurRoutine && containsScalable(T))
+      Diags.error(V->getLocation(),
+                  "a global variable cannot be a scalable vector (its size "
+                  "is known as the program runs)",
+                  {V->getName().getRange()});
     checkOwnedDecl(V);
     scopeManaged(V);
     declare(V);

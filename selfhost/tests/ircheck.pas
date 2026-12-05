@@ -81,6 +81,10 @@ function LLVMArrayType2(elem: pointer; n: int64): pointer; cdecl;
   external name 'LLVMArrayType2';
 function LLVMVectorType(elem: pointer; n: longint): pointer; cdecl;
   external name 'LLVMVectorType';
+function LLVMScalableVectorType(elem: pointer; n: longint): pointer; cdecl;
+  external name 'LLVMScalableVectorType';
+function LLVMBuildNUWMul(b, l, r: pointer; name: pchar): pointer; cdecl;
+  external name 'LLVMBuildNUWMul';
 function LLVMStructTypeInContext(c: pointer; var elems: pointer; n, isPacked: longint): pointer;
   cdecl; external name 'LLVMStructTypeInContext';
 function LLVMStructCreateNamed(c: pointer; name: pchar): pointer; cdecl;
@@ -462,12 +466,32 @@ begin
   tArray := r;
 end;
 
+var
+  scalableVectors: boolean; { tVector makes <vscale x n x e> }
+
 function tVector(n: longint; const e: TT): TT;
 var r: TT;
 begin
-  r.l := LLVMVectorType(e.l, n);
-  r.p := irVector(n, e.p);
+  if scalableVectors then
+  begin
+    r.l := LLVMScalableVectorType(e.l, n);
+    r.p := irScalableVector(n, e.p);
+  end
+  else
+  begin
+    r.l := LLVMVectorType(e.l, n);
+    r.p := irVector(n, e.p);
+  end;
   tVector := r;
+end;
+
+{ the type of the i32 lanes of the shuffle masks of vt's lanes }
+function maskLanes(const vt: TT): pointer;
+begin
+  if scalableVectors then
+    maskLanes := LLVMScalableVectorType(LLVMIntTypeInContext(ctx, 32), longint(vt.p^.count))
+  else
+    maskLanes := LLVMVectorType(LLVMIntTypeInContext(ctx, 32), longint(vt.p^.count));
 end;
 
 type
@@ -2580,8 +2604,8 @@ procedure checkVectors;
 var
   params: TTList;
   vi, vd, i32, vb: TT;
-  p, a, d, arg32: TVal;
-  k, k2: longint;
+  p, a, d, arg32, mulv: TVal;
+  k, k2, sc: longint;
 
   procedure vecCmp(const op, pred: string; const l, r_: TVal; fast: boolean);
   var c: TVal;
@@ -2606,7 +2630,7 @@ var
     i_.l := LLVMBuildInsertElement(bld, LLVMGetPoison(vt.l), scalar.l,
                                    LLVMConstInt(tInt(64).l, 0, 0), @n1[1]);
     i_.p := irSplatInsert(vt.p, scalar.p, 'splat.splatinsert');
-    mask := LLVMConstNull(LLVMVectorType(tInt(32).l, longint(vt.p^.count)));
+    mask := LLVMConstNull(maskLanes(vt));
     r_.l := LLVMBuildShuffleVector(bld, i_.l, LLVMGetPoison(vt.l), mask, @n2[1]);
     r_.p := irSplatShuffle(vt.p, i_.p, 'splat.splat');
     keep(r_, p);
@@ -2652,21 +2676,27 @@ var
   begin
     ins := LLVMBuildInsertElement(bld, LLVMGetPoison(vt.l), scalar.l,
                                   LLVMConstInt(tInt(64).l, 0, 0), cn);
-    mask := LLVMConstNull(LLVMVectorType(tInt(32).l, longint(vt.p^.count)));
+    mask := LLVMConstNull(maskLanes(vt));
     r_.l := LLVMBuildShuffleVector(bld, ins, LLVMGetPoison(vt.l), mask, cn);
     r_.p := irConstSplat(vt.p, scalar.p);
     keep(r_, p);
   end;
 
 begin
+  for sc := 0 to 1 do
   for k := 0 to 1 do
   begin
-    startModule('vectors, fast-math ' + intToStr(k));
+    scalableVectors := sc = 1;
+    if sc = 1 then
+      startModule('scalable vectors, fast-math ' + intToStr(k))
+    else
+      startModule('vectors, fast-math ' + intToStr(k));
     irSetFastMath(k = 1);
     i32 := tInt(32);
     vi := tVector(4, i32);
     vd := tVector(4, tDouble);
     vb := tVector(4, tInt(1));
+    vb.p := irVectorLike(vi.p, irI1); { the same lanes, of i1 }
     four(params, tPtr, vi, vd, i32);
     beginFunction('f', false, tVoid, params);
     p := arg(0);
@@ -2692,11 +2722,20 @@ begin
     keep(cast('zext', a, tVector(4, tInt(64))), p);
     keep(cast('trunc', a, vb), p);
     splat(vi, arg32);
-    shuffle(a, a, [3, 2, 1, 0], false);
-    shuffle(a, a, [0, 0, 0, 0], false);
-    shuffle(a, a, [0, 1, 2, 3], false);
-    shuffle(a, vZero(vi), [0, 4, 1, 5], true);
-    shuffle(d, d, [2, 3, 0, 1], false);
+    if sc = 0 then
+    begin
+      shuffle(a, a, [3, 2, 1, 0], false);
+      shuffle(a, a, [0, 0, 0, 0], false);
+      shuffle(a, a, [0, 1, 2, 3], false);
+      shuffle(a, vZero(vi), [0, 4, 1, 5], true);
+      shuffle(d, d, [2, 3, 0, 1], false);
+    end
+    else
+    begin { vscale * the least lanes: mul nuw of a value that is no constant }
+      mulv.l := LLVMBuildNUWMul(bld, arg32.l, LLVMConstInt(i32.l, 4, 0), cn);
+      mulv.p := irMulNuw(arg32.p, vInt(i32, 4).p, '');
+      keep(mulv, p);
+    end;
     { constant scalars: zeros (and -0.0, which is not one), others }
     constSplat(vi, vInt(i32, 5));
     constSplat(vi, vInt(i32, 0));

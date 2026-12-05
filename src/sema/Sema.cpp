@@ -152,6 +152,7 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::VectorMax: case BuiltinKind::VectorAbs:
   case BuiltinKind::VectorSum: case BuiltinKind::VectorAny:
   case BuiltinKind::VectorAll: case BuiltinKind::VectorSqrt:
+  case BuiltinKind::VectorLen: case BuiltinKind::VectorWhile:
   case BuiltinKind::VectorFma: case BuiltinKind::VectorShuffle:
   case BuiltinKind::DoubleToBits: case BuiltinKind::BitsToDouble:
   case BuiltinKind::PointerAddress: case BuiltinKind::SpanToString:

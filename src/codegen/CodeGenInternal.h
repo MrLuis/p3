@@ -421,6 +421,11 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
 
   /// In-memory representation of a Pascal type.
   llvm::Type *memType(Type *T);
+  /// The lanes of a vector type as LLVM counts them (scalable: x vscale).
+  static llvm::ElementCount lanesOf(const VectorType *V) {
+    return llvm::ElementCount::get(static_cast<unsigned>(V->getCount()),
+                                   V->isScalable());
+  }
 
   llvm::Type *lowerType(Type *T);
 

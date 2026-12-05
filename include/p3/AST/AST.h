@@ -1613,13 +1613,16 @@ public:
 /// vector[N] of T (p3's own): the SIMD lanes type.
 class VectorTypeSpec final : public TypeSpec {
   TypeSpec *Element;
-  Expr *N;
+  Expr *N;       ///< null: vector[*] (the least lanes of a 128-bit register)
+  bool Scalable; ///< vector[*] of T, vector[*N] of T
 
 public:
-  VectorTypeSpec(SourceRange R, TypeSpec *Element, Expr *N)
-      : TypeSpec(TS_Vector, R), Element(Element), N(N) {}
+  VectorTypeSpec(SourceRange R, TypeSpec *Element, Expr *N,
+                 bool Scalable = false)
+      : TypeSpec(TS_Vector, R), Element(Element), N(N), Scalable(Scalable) {}
   TypeSpec *getElementType() const { return Element; }
   Expr *getCountExpr() const { return N; }
+  bool isScalable() const { return Scalable; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Vector; }
 };
 

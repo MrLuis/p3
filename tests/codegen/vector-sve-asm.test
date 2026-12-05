@@ -1,0 +1,13 @@
+; vector[*] of T with SVE: whilelo makes the loop mask, ld1w/st1w are
+; predicated by it, the multiply-add is one fmad/fmla, VectorLen is cntw,
+; and VectorSum is the horizontal add (uaddv, on lanes widened to 64 bits).
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -mattr=+sve -O2 -S %S/Inputs/vector-sve-asm.pas -o %t.s
+; RUN: FileCheck %s < %t.s
+; REQUIRES: llvm-target-aarch64
+; CHECK: cntw
+; CHECK: whilelo p{{[0-9]+}}.s
+; CHECK: ld1w { z{{[0-9]+}}.s }, p{{[0-9]+}}/z
+; CHECK: fmad z{{[0-9]+}}.s
+; CHECK: st1w { z{{[0-9]+}}.s }, p{{[0-9]+}}
+; CHECK: abs z{{[0-9]+}}.s
+; CHECK: uaddv d{{[0-9]+}}, p{{[0-9]+}}, z{{[0-9]+}}.d

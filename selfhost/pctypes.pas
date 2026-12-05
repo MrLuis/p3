@@ -44,6 +44,8 @@ function newSetType(element: PType): PType;
 
 { vector[N] of T (p3's own, like async: not reserved) }
 function newVectorType(element: PType; count: int64): PType;
+{ vector[*] of T (SVE): count is the least lanes }
+function newScalableVectorType(element: PType; count: int64): PType;
 function newFileType(element: PType): PType;
 function newRoutineType(const params: TPtrList; result_: PType;
                         cdecl_: boolean): PType;
@@ -116,6 +118,8 @@ function setStorageBits(t: PType): longint;
 function isUntypedPointer(t: PType): boolean;
 function containsFile(t: PType): boolean;
 function containsSpan(t: PType): boolean;
+{ a scalable vector, or an array or record holding one }
+function containsScalable(t: PType): boolean;
 { Is t, or does it contain, a procedural type? }
 function containsRoutineType(t: PType): boolean;
 { Is t, or does it contain, a COM interface (reference counted)? }
@@ -293,7 +297,17 @@ begin
   t := newType(tyVector);
   t^.vecElement := element;
   t^.vecCount := count;
+  t^.vecScalable := false;
   newVectorType := t;
+end;
+
+function newScalableVectorType(element: PType; count: int64): PType;
+var
+  t: PType;
+begin
+  t := newVectorType(element, count);
+  t^.vecScalable := true;
+  newScalableVectorType := t;
 end;
 
 function newFileType(element: PType): PType;
@@ -905,6 +919,27 @@ begin
   listFree(visited);
 end;
 
+function containsScalable(t: PType): boolean;
+var
+  i: longint;
+  f: PDecl;
+begin
+  containsScalable := false;
+  if t = nil then
+    exit;
+  case t^.kind of
+    tyVector: containsScalable := t^.vecScalable;
+    tyArray: containsScalable := containsScalable(t^.elementType);
+    tyRecord:
+      for i := 0 to t^.allFields.count - 1 do
+      begin
+        f := PDecl(listGet(t^.allFields, i));
+        if containsScalable(f^.fieldType) then
+          exit(true);
+      end;
+  end;
+end;
+
 function isMethodPointer(t: PType): boolean;
 begin
   isMethodPointer := (t^.kind = tyRoutine) and t^.routineOfObject;
@@ -1312,6 +1347,8 @@ begin
     tyVector:
       begin
         bufAdd(b, 'vector[');
+        if t^.vecScalable then
+          bufAdd(b, '*');
         bufAddInt(b, t^.vecCount);
         bufAdd(b, '] of ');
         bufAddTypeName(b, t^.vecElement);

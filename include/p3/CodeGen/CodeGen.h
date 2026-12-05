@@ -63,6 +63,12 @@ struct CodeGenOptions {
   std::string ProfileInstrUse;
 };
 
+/// Does a routine of M use scalable vectors (vector[*] of T) without a target
+/// that has them (SVE or SME on AArch64: -mattr=+sve, or [Target('sve')])?
+/// LLVM cannot select the code and stops with an internal error, so the
+/// driver asks first. Returns the routine's name, or "".
+std::string scalableVectorsWithoutSVE(const llvm::Module &M);
+
 /// Lowers a Sema-checked program to an LLVM module for TM's target.
 /// The program body becomes `int main(int argc, char **argv)`; program
 /// variables become internal globals; each procedure/function becomes an

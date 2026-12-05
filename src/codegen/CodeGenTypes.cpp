@@ -80,7 +80,7 @@ llvm::Type *CodeGenModule::lowerType(Type *T){
     auto *V = llvm::cast<VectorType>(T);
     return llvm::VectorType::get(memType(V->getElementType()),
                                  static_cast<unsigned>(V->getCount()),
-                                 /*Scalable=*/false);
+                                 V->isScalable());
   }
   case Type::TK_ShortString: // length byte + chars
     return llvm::ArrayType::get(
