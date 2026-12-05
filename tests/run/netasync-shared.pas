@@ -326,7 +326,8 @@ begin
   end;
   NetClose(listener);
   NetClose(shlistener);
-  NetClose(udpsocket);
+  { (udpsocket is closed by UdpServed: closing it again here could close a
+    poller's epoll fd that had been given the same number) }
   Writeln('client 1: ', gClients[1]);
   Writeln('client 2: ', gClients[2]);
   Writeln('client 3: ', gClients[3]);
