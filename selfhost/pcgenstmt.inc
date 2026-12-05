@@ -4579,10 +4579,10 @@ var
   params: TPtrList;
   f: PIRFunc;
 begin
-  if r^.externalName <> nil then
+  if (r^.externalName <> nil) and (r^.externalName^.len > 0) then
     sym := nm(r^.externalName)
   else
-    sym := nm(r^.ident.spelling);
+    sym := nm(r^.ident.spelling); { (an empty name is the routine's own, as in CodeGen.cpp) }
   f := irFindFunction(sym);
   if f = nil then
   begin

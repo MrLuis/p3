@@ -12345,6 +12345,11 @@ begin
       ok := false;
       continue;
     end;
+    { a wide character of a label for a char selector is its char (CodeGen
+      would otherwise compare with a value the selector cannot have) }
+    if not isError(selTy) and (getBase(c.ty)^.kind = tyWideChar) and
+       (getBase(selTy)^.kind = tyChar) then
+      c.value.intVal := wideToChar(c.value.intVal);
     if k = 1 then
     begin
       l^.loValue := c.value.intVal;

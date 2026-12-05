@@ -110,6 +110,11 @@ bool Checker::checkLabel(CaseLabel *L, Type *SelTy, llvm::StringRef What){
       OK = false;
       continue;
     }
+    // a wide character of a label for a char selector is its char (CodeGen
+    // would otherwise compare with a value the selector cannot have)
+    if (!SelTy->isError() && C->Ty->getBase()->isWideChar() &&
+        SelTy->getBase()->isChar())
+      C->Value.Int = wideToChar(C->Value.Int);
     (E == L->Lo ? L->LoValue : L->HiValue) = C->Value.Int;
     (E == L->Lo ? LoTy : HiTy) = C->Ty;
   }
