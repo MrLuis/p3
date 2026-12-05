@@ -33,7 +33,8 @@ type
     cfSSE42, cfPOPCNT, cfAVX, cfAVX2, cfFMA, cfBMI2,
     cfAVX512F, cfAVX512BW, cfAVX512VL,
     { AArch64 }
-    cfNEON, cfAES, cfCRC32, cfLSE, cfDOTPROD, cfSVE);
+    cfNEON, cfAES, cfCRC32, cfLSE, cfDOTPROD, cfSVE,
+    cfSVE2, cfSME, cfSME2);
 
 { Whether the processor has f. }
 function CpuHas(f: TCpuFeature): boolean;
@@ -115,6 +116,9 @@ begin
     cfLSE: CpuFeatureName := 'lse';
     cfDOTPROD: CpuFeatureName := 'dotprod';
     cfSVE: CpuFeatureName := 'sve';
+    cfSVE2: CpuFeatureName := 'sve2';
+    cfSME: CpuFeatureName := 'sme';
+    cfSME2: CpuFeatureName := 'sme2';
   end;
 end;
 
@@ -124,7 +128,7 @@ var
   r: string;
 begin
   r := '';
-  for f := cfSSE42 to cfSVE do
+  for f := cfSSE42 to cfSME2 do
     if CpuHas(f) then
     begin
       if r <> '' then

@@ -756,7 +756,7 @@ timings and the check that all agree, is
 `[Target('feature', ...)]` (or `[Target('avx2,fma')]`) lets that routine use
 the features whatever the program is built for; the names are the ones of
 `-mattr` (`sse4.2`, `popcnt`, `avx`, `avx2`, `fma`, `bmi2`, `avx512f`,
-`avx512bw`, `avx512vl`, `neon`, `crc`, `aes`, `lse`, `dotprod`, `sve`, ...), as
+`avx512bw`, `avx512vl`, `neon`, `crc`, `aes`, `lse`, `dotprod`, `sve`, `sve2`, `sme`, `sme2`, ...), as
 string literals; an unknown one is an error. A name of the other processor
 family is ignored (`[Target('avx2')]` on an AArch64 build does nothing), so one
 source builds everywhere. Only call such a routine after `CpuHas` says yes:
@@ -774,7 +774,7 @@ arguments and applies to routines only.
 The unit `cpu` asks the processor once, at the first `CpuHas`: `CpuHas(f)`
 for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,
 `cfBMI2`, `cfAVX512F`, `cfAVX512BW`, `cfAVX512VL` on x86-64; `cfNEON`, `cfAES`,
-`cfCRC32`, `cfLSE`, `cfDOTPROD`, `cfSVE` on AArch64), `CpuFeatureList` (what
+`cfCRC32`, `cfLSE`, `cfDOTPROD`, `cfSVE`, `cfSVE2`, `cfSME`, `cfSME2` on AArch64), `CpuFeatureList` (what
 there is, by name), `CpuFeatureName` and `CpuFamily`. The answer is about the
 processor, not about how the program was built, and a feature the operating
 system does not support is not reported (AVX needs the system to save the wide

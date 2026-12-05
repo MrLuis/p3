@@ -4,7 +4,9 @@ avx2 => avx: TRUE
 avx512 => avx2: TRUE
 avx512bw, vl => f: TRUE
 aarch64 => neon: TRUE
+sve2 => sve: TRUE
+sme2 => sme: TRUE
 list matches: TRUE
 all disabled: TRUE
 reset: TRUE
-avx2 avx512bw neon crc sse4.2
+avx2 avx512bw neon crc sse4.2 sve2 sme sme2

@@ -35,7 +35,8 @@ inline const TargetFeature *findTargetFeature(llvm::StringRef Name) {
       {"avx512dq", true}, {"avx512cd", true}, {"neon", false},
       {"aes", false},     {"sha2", false},    {"crc", false},
       {"lse", false},     {"dotprod", false}, {"fullfp16", false},
-      {"sve", false},     {"sve2", false},
+      {"sve", false},     {"sve2", false},    {"sme", false},
+      {"sme2", false},    {"sme-f64f64", false}, {"sme-i16i64", false},
   };
   for (const TargetFeature &F : Table)
     if (Name == F.Name)

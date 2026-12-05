@@ -41,6 +41,9 @@
 #define CPU_LSE (1ULL << 12)
 #define CPU_DOTPROD (1ULL << 13)
 #define CPU_SVE (1ULL << 14)
+#define CPU_SVE2 (1ULL << 15)
+#define CPU_SME (1ULL << 16)
+#define CPU_SME2 (1ULL << 17)
 
 #if defined(__aarch64__) && defined(__APPLE__)
 static int cpu_sysctl_flag(const char *name) {
@@ -103,6 +106,14 @@ uint64_t __pas_cpu_features(void) {
       f |= CPU_DOTPROD;
     if (hw & (1UL << 22))
       f |= CPU_SVE;
+    /* AT_HWCAP2: HWCAP2_SVE2 bit 1, HWCAP2_SME bit 23, HWCAP2_SME2 bit 37 */
+    unsigned long hw2 = getauxval(AT_HWCAP2);
+    if (hw2 & (1UL << 1))
+      f |= CPU_SVE2;
+    if (hw2 & (1UL << 23))
+      f |= CPU_SME;
+    if (hw2 & (1UL << 37))
+      f |= CPU_SME2;
   }
 #elif defined(__APPLE__)
   if (cpu_sysctl_flag("hw.optional.arm.FEAT_AES"))
@@ -115,6 +126,12 @@ uint64_t __pas_cpu_features(void) {
     f |= CPU_DOTPROD;
   if (cpu_sysctl_flag("hw.optional.arm.FEAT_SVE"))
     f |= CPU_SVE;
+  if (cpu_sysctl_flag("hw.optional.arm.FEAT_SVE2"))
+    f |= CPU_SVE2;
+  if (cpu_sysctl_flag("hw.optional.arm.FEAT_SME"))
+    f |= CPU_SME;
+  if (cpu_sysctl_flag("hw.optional.arm.FEAT_SME2"))
+    f |= CPU_SME2;
 #endif
 #endif
   return f;

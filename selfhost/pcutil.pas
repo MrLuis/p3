@@ -1098,7 +1098,7 @@ function targetFeatureFamily(const name: string): longint;
 const
   x86Names = ',sse4.1,sse4.2,ssse3,popcnt,lzcnt,bmi,bmi2,pclmul,f16c,fma,avx,' +
              'avx2,avx512f,avx512bw,avx512vl,avx512dq,avx512cd,';
-  armNames = ',neon,aes,sha2,crc,lse,dotprod,fullfp16,sve,sve2,';
+  armNames = ',neon,aes,sha2,crc,lse,dotprod,fullfp16,sve,sve2,sme,sme2,sme-f64f64,sme-i16i64,';
 begin
   targetFeatureFamily := 0;
   if (name = '') or (pos(',', name) > 0) then
