@@ -14,19 +14,36 @@
   come from the operating system (runtime/sys.c); if there are none, an
   Exception is raised.
 
-  Version 3 and 5 (names, hashed with MD5 and SHA-1) are not here. }
+  UuidV3 and UuidV5 are the same UUID for the same namespace and name, on
+  every machine: the MD5 or the SHA-1 of the namespace's 16 bytes followed by
+  the name's bytes, cut to 128 bits (RFC 9562, section 5.3 and 5.5). Use
+  UuidV5; version 3 is for the ids that already exist. The namespaces of the
+  RFC are UuidNsDns, UuidNsUrl, UuidNsOid and UuidNsX500; any UUID will do as
+  a namespace of your own.
+
+    UuidToStr(UuidV5(UuidNsDns, 'python.org')) = '886313e1-3b8a-5372-9b90-0c9aee199e5d' }
 unit uuid;
 
 {$H+}
 
 interface
 
-uses sysutils;
+uses sysutils, hashes;
 
 { A random (version 4) UUID. }
 function UuidV4: TGUID;
 { A time-ordered (version 7) UUID, made now. }
 function UuidV7: TGUID;
+{ A name-based UUID: version 3 (MD5) and version 5 (SHA-1) of the name's
+  bytes within the namespace ns. }
+function UuidV3(const ns: TGUID; const name: string): TGUID;
+function UuidV5(const ns: TGUID; const name: string): TGUID;
+{ The namespaces of RFC 9562, appendix B: for a domain name, a URL, an ISO
+  OID and an X.500 DN. }
+function UuidNsDns: TGUID;
+function UuidNsUrl: TGUID;
+function UuidNsOid: TGUID;
+function UuidNsX500: TGUID;
 { All zero bits; all one bits. }
 function NilUuid: TGUID;
 function MaxUuid: TGUID;
@@ -55,18 +72,86 @@ implementation
 
 function sys_unix_ms: int64; cdecl; external name '__pas_sys_unix_ms';
 
+{ 122 random bits (RandomFill, in hashes) with the version 4 and the
+  variant 2 bits set }
 function randomGuid: TGUID;
 var
   g: TGUID;
 begin
-  if CreateGUID(g) <> 0 then
-    raise Exception.Create('no random bytes from the operating system');
+  RandomFill(g, SizeOf(g));
+  g.D3 := (g.D3 and $0FFF) or $4000;
+  g.D4[0] := (g.D4[0] and $3F) or $80;
   randomGuid := g;
 end;
 
 function UuidV4: TGUID;
 begin
-  UuidV4 := randomGuid; { CreateGUID makes version 4, variant 2 }
+  UuidV4 := randomGuid;
+end;
+
+{ the 16 bytes of the UUID, in the order the text reads them }
+function guidBytes(const u: TGUID): string;
+var
+  s: string;
+  i: longint;
+begin
+  SetLength(s, 16);
+  for i := 0 to 3 do
+    s[i + 1] := chr((u.D1 shr (24 - 8 * i)) and 255);
+  s[5] := chr(u.D2 shr 8);
+  s[6] := chr(u.D2 and 255);
+  s[7] := chr(u.D3 shr 8);
+  s[8] := chr(u.D3 and 255);
+  for i := 0 to 7 do
+    s[9 + i] := chr(u.D4[i]);
+  guidBytes := s;
+end;
+
+{ the first 16 bytes of a digest, with the version and the variant 2 set }
+function nameGuid(const digest: string; version: longint): TGUID;
+var
+  g: TGUID;
+  i: longint;
+begin
+  g.D1 := (longword(ord(digest[1])) shl 24) or (longword(ord(digest[2])) shl 16) or
+          (longword(ord(digest[3])) shl 8) or longword(ord(digest[4]));
+  g.D2 := word((ord(digest[5]) shl 8) or ord(digest[6]));
+  g.D3 := word((ord(digest[7]) shl 8) or ord(digest[8]));
+  g.D3 := (g.D3 and $0FFF) or word(version shl 12);
+  for i := 0 to 7 do
+    g.D4[i] := ord(digest[9 + i]);
+  g.D4[0] := (g.D4[0] and $3F) or $80;
+  nameGuid := g;
+end;
+
+function UuidV3(const ns: TGUID; const name: string): TGUID;
+begin
+  UuidV3 := nameGuid(HashBytes(haMd5, guidBytes(ns) + name), 3);
+end;
+
+function UuidV5(const ns: TGUID; const name: string): TGUID;
+begin
+  UuidV5 := nameGuid(HashBytes(haSha1, guidBytes(ns) + name), 5);
+end;
+
+function UuidNsDns: TGUID;
+begin
+  UuidNsDns := StrToUuid('6ba7b810-9dad-11d1-80b4-00c04fd430c8');
+end;
+
+function UuidNsUrl: TGUID;
+begin
+  UuidNsUrl := StrToUuid('6ba7b811-9dad-11d1-80b4-00c04fd430c8');
+end;
+
+function UuidNsOid: TGUID;
+begin
+  UuidNsOid := StrToUuid('6ba7b812-9dad-11d1-80b4-00c04fd430c8');
+end;
+
+function UuidNsX500: TGUID;
+begin
+  UuidNsX500 := StrToUuid('6ba7b814-9dad-11d1-80b4-00c04fd430c8');
 end;
 
 function UuidV7: TGUID;

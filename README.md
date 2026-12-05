@@ -947,21 +947,29 @@ end.
 
 `UuidV4` (random), `NilUuid`, `MaxUuid`, `UuidVariant`, `StrToUuid`,
 `UuidCompare` (byte order) and `UuidIsNil` complete it. Two version 7 ids made
-in the same millisecond are in no particular order. Version 3 and 5 (hashes of
-a name) are not there yet (`hashes` has the SHA-1 version 5 needs). `A = B` on two TGUIDs is not supported: use
-`IsEqualGUID` or `UuidCompare`.
+in the same millisecond are in no particular order. `UuidV5(UuidNsDns,
+'python.org')` (and `UuidV3`, `UuidNsUrl`, `UuidNsOid`, `UuidNsX500`) give the
+same UUID for the same namespace and name on every machine. `A = B` on two
+TGUIDs is not supported: use `IsEqualGUID` or `UuidCompare`.
 
-## Hashes
+## Hashes and cryptography
 
-Unit `hashes` has SHA-1 and SHA-256 (FIPS 180-4) and base64 (RFC 4648). It
-works in every mode that has units:
+Unit `hashes` has MD5, SHA-1, SHA-256, SHA-384 and SHA-512, HMAC, PBKDF2,
+HKDF, CRC-32, CRC-32C, Adler-32, FNV-1a, xxHash, base64, base64url, hex, a
+constant-time comparison and random bytes from the operating system. Unit
+`crypto` has ChaCha20-Poly1305 and AES-GCM. Both work in every mode that has
+units (in `--mode=tp`, where there are no exceptions, a bad argument is a
+runtime error). Every result was checked against Python's `hashlib`, `hmac`,
+`zlib`, `xxhash` and `cryptography` (`tests/run/hashes-*.pas`,
+`crypto-aead.pas`).
 
 ```pascal
-uses hashes;
+{$H+}                            { strings are ansistrings, as the units' are }
+uses hashes, crypto;
 var
   C: TSha256Context;
   D: TSha256Digest;
-  Raw: string;
+  Raw, Key, Nonce, Sealed: string;
 begin
   writeln(Sha256Hex('abc'));       { ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad }
   writeln(Base64Encode('hello'));  { aGVsbG8= }
@@ -971,19 +979,43 @@ begin
   Sha256UpdateStr(C, 'part two');
   Sha256Final(C, D);
   writeln(BytesToHex(D));
+
+  writeln(HmacHex(haSha256, 'key', 'message'));
+  Key := Pbkdf2(haSha256, 'password', RandomBytes(16), 600000, 32);  { raw bytes }
+  Key := Hkdf(haSha256, 'input key material', 'salt', 'context', 32);
+
+  Key := RandomBytes(32);          { a key; a nonce is 12 bytes, never reused }
+  Nonce := RandomBytes(12);
+  Sealed := ChaCha20Poly1305Seal(Key, Nonce, 'header', 'secret');   { cipher text + 16 byte tag }
+  if ChaCha20Poly1305Open(Key, Nonce, 'header', Sealed, Raw) then writeln(Raw);
 end.
 ```
 
-- `Sha1`, `Sha256` and their `...Hex` forms take a string.
-- `Sha1Update` and `Sha256Update` take a pointer and a length.
-- `BytesToStr` gives a digest's raw bytes, to base64 them for example.
-- `Base64Decode` returns false for text that isn't base64: a character
-  outside the alphabet, a bad length or padding, or bits set under the
-  padding.
+- Digests: `Md5`, `Sha1`, `Sha256`, `Sha384`, `Sha512` and their `...Hex`
+  forms take a string; the `...Update` forms take a pointer and a length, and
+  `HashBytes(alg, s)` picks the hash by name (`haMd5` ... `haSha512`).
+- Byte strings: `BytesToHex`/`StrToHex`, `BytesToStr` (a digest's raw bytes),
+  `HexDecode`, `Base64Decode` and `Base64UrlDecode` return false for text that
+  isn't valid (a bad character, length or padding).
+- `HmacBytes`/`HmacHex` take any key length. Compare a MAC you were sent with
+  `ConstantTimeEquals`, not `=`.
+- `Crc32Update`, `Crc32cUpdate` and `Adler32Update` take the value so far, so
+  a file can be checksummed in pieces. `Fnv1a32/64` and `Xxh32/64` (with a
+  seed) are for hash tables and sharding, not security.
+- `RandomBytes`, `RandomUInt32Below` and the rest use `getentropy` (`RtlGenRandom`
+  on Windows) and fail if there are no random bytes.
+- `crypto`: `AesGcmSeal`/`AesGcmOpen` (keys of 16, 24 or 32 bytes) and
+  `ChaCha20Poly1305Seal`/`Open`. Open returns false and hands out nothing if the
+  data, tag, additional data, nonce or key differ. Never use one nonce twice
+  with a key. The AES here uses table lookups that depend on the key, so
+  where an attacker may share the machine's cache, prefer ChaCha20-Poly1305.
+  `ChaCha20Xor` and `Poly1305Mac` are there for the protocols that use the
+  pieces.
 
-SHA-1 is here for the protocols that name it (the WebSocket handshake, UUID
-version 5, Git), not for anything new that needs collision resistance.
-Neither hash is a password hash.
+MD5 and SHA-1 are here for the protocols that name them (the WebSocket
+handshake, UUID versions 3 and 5, Git), not for anything new that needs
+collision resistance. No plain hash is a password hash: use `Pbkdf2`. Not here
+yet: public-key cryptography (X25519, Ed25519, RSA, ECDSA) and TLS.
 
 ## WebSockets
 
