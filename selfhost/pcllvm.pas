@@ -535,8 +535,29 @@ function LLVMGetStringAttributeAtIndex(f: pointer; idx: longword; k: pchar;
   klen: longword): pointer; cdecl; external name 'LLVMGetStringAttributeAtIndex';
 function LLVMGetStringAttributeValue(a: pointer; var len: longword): pchar; cdecl;
   external name 'LLVMGetStringAttributeValue';
-function memmem(h: pointer; hl: int64; n: pointer; nl: int64): pointer; cdecl;
-  external name 'memmem';
+
+{ Does the text of ir hold key? (memmem is not on every C library.) }
+function bufHasText(const ir: TBuf; const key: string): boolean;
+var
+  i, j, last: longint;
+begin
+  bufHasText := false;
+  last := ir.len - length(key);
+  {$R-}
+  for i := 0 to last do
+    if ir.data^[i] = key[1] then
+    begin
+      j := 1;
+      while (j < length(key)) and (ir.data^[i + j] = key[j + 1]) do
+        j := j + 1;
+      if j >= length(key) then
+      begin
+        bufHasText := true;
+        exit;
+      end;
+    end;
+  {$R+}
+end;
 
 function LLVMIsACallInst(v: pointer): pointer; cdecl; external name 'LLVMIsACallInst';
 function LLVMIsAFunction(v: pointer): pointer; cdecl; external name 'LLVMIsAFunction';
@@ -554,7 +575,7 @@ var
   vlen, i, np: longword;
   nlen: int64;
   scalable, sme, aarch64, streaming, hasSve: boolean;
-  feat, triple, nm, key, cn, who: string;
+  feat, triple, nm, cn, who: string;
 
   function scalableType(t: pointer): boolean;
   begin
@@ -579,13 +600,8 @@ var
 
 begin
   scalableWithoutSVE := '';
-  key := 'vscale';
-  if (memmem(ir.data, ir.len, @key[1], 6) = nil) then
-  begin
-    key := 'aarch64.sme.';
-    if memmem(ir.data, ir.len, @key[1], 12) = nil then
-      exit;
-  end;
+  if not bufHasText(ir, 'vscale') and not bufHasText(ir, 'aarch64.sme.') then
+    exit;
   triple := str(LLVMGetTarget(m));
   aarch64 := (pos('aarch64', triple) = 1) or (pos('arm64', triple) = 1);
   f := LLVMGetFirstFunction(m);
