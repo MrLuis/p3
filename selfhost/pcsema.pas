@@ -685,6 +685,7 @@ begin
                     bkVectorSum, bkVectorAny, bkVectorAll,
                     bkVectorSqrt, bkVectorFma, bkVectorShuffle,
                     bkVectorLen, bkVectorWhile,
+                    bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow,
                     bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
                     bkSpanToString, bkSpanCopy, bkSpanFill,
                     bkAssignFile, bkCloseFile, bkExceptAddr];
@@ -5014,6 +5015,23 @@ begin
     if nameStr(a^.name.name) = 'target' then
     begin
       checkTargetAttribute(d, a);
+      continue;
+    end;
+    if (nameStr(a^.name.name) = 'streaming') or
+       (nameStr(a^.name.name) = 'streamingcompatible') or
+       (nameStr(a^.name.name) = 'locallystreaming') or
+       (nameStr(a^.name.name) = 'newza') or (nameStr(a^.name.name) = 'sharesza') then
+    begin
+      if d^.kind <> dkRoutine then
+      begin
+        ms('attribute ''' + nameStr(a^.name.spelling) + ''' applies to routines only');
+        err(a^.name.loc);
+      end
+      else if a^.args.count > 0 then
+      begin
+        ms('attribute ''' + nameStr(a^.name.spelling) + ''' takes no arguments');
+        err(a^.name.loc);
+      end;
       continue;
     end;
     if nameStr(a^.name.name) = 'noinline' then

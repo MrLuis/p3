@@ -1446,6 +1446,123 @@ begin
   irSetInsertPoint(doneB);
 end;
 
+{ TileZero; TileMopa/TileMops(t, pa, pb, a, b); TileLoadRow/TileStoreRow(t,
+  k, mask, address): the matrix extension (CodeGenStmtExpr.cpp) }
+procedure emitTileStmt(s: PNode; k: TBuiltinKind);
+var
+  a0, a1, a2, a3, a4: PNode;
+  tile, row, pa, pb, x, y, m, p: TV;
+  tv: int64;
+  vt: PIRType;
+  f: PIRFunc;
+  list: TPtrList;
+  margs: TBuf;
+  nm, bytesName, predText: string;
+  load: boolean;
+  lbytes: longint;
+begin
+  if k = bkTileZero then
+  begin
+    listInit(list);
+    listAdd(list, irI32);
+    f := irFindFunction('llvm.aarch64.sme.zero');
+    if f = nil then
+      f := irDeclareFunction('llvm.aarch64.sme.zero', irVoidT, list,
+                             'nocallback nofree nosync nounwind willreturn memory(target_mem1: write)',
+                             'i32 immarg');
+    listFree(list);
+    bufInit(margs);
+    irArgsAdd(margs, irConstInt(irI32, 255));
+    irCall(f, margs, '');
+    bufFree(margs);
+    exit;
+  end;
+  a0 := PNode(listGet(s^.args, 0));
+  a1 := PNode(listGet(s^.args, 1));
+  a2 := PNode(listGet(s^.args, 2));
+  a3 := PNode(listGet(s^.args, 3));
+  tile := visitExpr(a0);
+  if not irIsConstInt(tile, tv) then
+    tv := 0;
+  tile := irConstInt(irI32, tv);
+  if (k = bkTileMopa) or (k = bkTileMops) then
+  begin
+    a4 := PNode(listGet(s^.args, 4));
+    vt := memType(a3^.typ);
+    predText := irVectorLike(vt, irI1)^.text;
+    pa := irCast('trunc', visitExpr(a1), irVectorLike(vt, irI1), 'lanes');
+    pb := irCast('trunc', visitExpr(a2), irVectorLike(vt, irI1), 'lanes');
+    x := visitExpr(a3);
+    y := visitExpr(a4);
+    if k = bkTileMopa then
+      nm := 'llvm.aarch64.sme.mopa.' + vecMangle(vt)
+    else
+      nm := 'llvm.aarch64.sme.mops.' + vecMangle(vt);
+    f := irFindFunction(nm);
+    if f = nil then
+    begin
+      listInit(list);
+      listAdd(list, irI32);
+      listAdd(list, pa.t);
+      listAdd(list, pb.t);
+      listAdd(list, x.t);
+      listAdd(list, y.t);
+      f := irDeclareFunction(nm, irVoidT, list,
+                             'nocallback nofree nosync nounwind willreturn memory(target_mem1: readwrite)',
+                             'i32 immarg, ' + predText + ', ' + predText + ', ' + x.t^.text +
+                             ', ' + y.t^.text);
+      listFree(list);
+    end;
+    bufInit(margs);
+    irArgsAdd(margs, tile);
+    irArgsAdd(margs, pa);
+    irArgsAdd(margs, pb);
+    irArgsAdd(margs, x);
+    irArgsAdd(margs, y);
+    irCall(f, margs, '');
+    bufFree(margs);
+    exit;
+  end;
+  { TileLoadRow / TileStoreRow }
+  load := k = bkTileLoadRow;
+  vt := memType(a2^.typ);
+  lbytes := 16 div longint(a2^.typ^.vecCount);
+  case lbytes of
+    1: bytesName := 'b';
+    2: bytesName := 'h';
+    4: bytesName := 'w';
+  else
+    bytesName := 'd';
+  end;
+  row := irCast('trunc', toI64(visitExpr(a1), a1^.typ), irI32, 'row');
+  m := irCast('trunc', visitExpr(a2), irVectorLike(vt, irI1), 'lanes');
+  p := visitExpr(a3);
+  if load then
+    nm := 'llvm.aarch64.sme.ld1' + bytesName + '.horiz.p0'
+  else
+    nm := 'llvm.aarch64.sme.st1' + bytesName + '.horiz.p0';
+  f := irFindFunction(nm);
+  if f = nil then
+  begin
+    listInit(list);
+    listAdd(list, m.t);
+    listAdd(list, irPtrT);
+    listAdd(list, irI32);
+    listAdd(list, irI32);
+    f := irDeclareFunction(nm, irVoidT, list,
+                           'nocallback nofree nosync nounwind willreturn memory(argmem: readwrite, target_mem1: readwrite)',
+                           m.t^.text + ', ptr, i32 immarg, i32');
+    listFree(list);
+  end;
+  bufInit(margs);
+  irArgsAdd(margs, m);
+  irArgsAdd(margs, p);
+  irArgsAdd(margs, tile);
+  irArgsAdd(margs, row);
+  irCall(f, margs, '');
+  bufFree(margs);
+end;
+
 procedure emitVectorStoreStmt(s: PNode);
 var
   arg0, arg1, arg2: PNode;
@@ -1864,6 +1981,8 @@ begin
         end;
       end;
     bkVectorStore: emitVectorStoreStmt(s);
+    bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow:
+      emitTileStmt(s, d^.builtin);
     bkSpanCopy: emitSpanCopyStmt(s);
     bkSpanFill: emitSpanFillStmt(s);
     bkHalt:
@@ -4875,7 +4994,8 @@ begin
       bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
       bkVectorSum, bkVectorAny, bkVectorAll,
       bkVectorSqrt, bkVectorFma, bkVectorShuffle,
-      bkVectorLen, bkVectorWhile:
+      bkVectorLen, bkVectorWhile,
+      bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow:
         exit;
       bkExit:
         if (args.count > 0) and (paCurResult <> nil) then
@@ -7875,6 +7995,38 @@ begin
     end;
   end;
 end;
+{ [Streaming], [StreamingCompatible], [LocallyStreaming], [NewZA],
+  [SharesZA]: the matrix extension's modes (AArch64 only; CodeGen.cpp). }
+procedure addRoutineSmeAttrs(r: PDecl; f: PIRFunc);
+  function has(const lower: string): boolean;
+  var
+    i: longint;
+  begin
+    has := false;
+    for i := 0 to r^.attrs.count - 1 do
+      if nameStr(PAttribute(listGet(r^.attrs, i))^.name.name) = lower then
+        has := true;
+  end;
+  procedure add(const attr: string);
+  begin
+    if f^.targetAttrs <> '' then
+      f^.targetAttrs := f^.targetAttrs + ' ';
+    f^.targetAttrs := f^.targetAttrs + attr;
+  end;
+begin
+  if not ((pos('aarch64', cgTriple) = 1) or (pos('arm64', cgTriple) = 1)) then
+    exit;
+  if has('sharesza') then
+    add('"aarch64_inout_za"');
+  if has('newza') then
+    add('"aarch64_new_za"');
+  if has('locallystreaming') then
+    add('"aarch64_pstate_sm_body"');
+  if has('streamingcompatible') then
+    add('"aarch64_pstate_sm_compatible"');
+  if has('streaming') then
+    add('"aarch64_pstate_sm_enabled"');
+end;
 { [NoInline]: LLVM does not expand calls to the routine. }
 procedure addRoutineNoInline(r: PDecl; f: PIRFunc);
 var
@@ -8240,6 +8392,7 @@ begin
     r^.cgFunc := f;
     addRoutineTargetFeatures(r, f);
     addRoutineNoInline(r, f);
+    addRoutineSmeAttrs(r, f);
     if r^.cgExport <> nil then
       declareCThunk(r, nm(r^.cgExport))
     else

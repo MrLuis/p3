@@ -887,6 +887,194 @@ begin
   checkVectorElements := false;
 end;
 
+function tileArg(s: PNode; i: longint): PNode;
+begin
+  tileArg := PNode(listGet(s^.args, i));
+end;
+
+{ does r have the attribute (lower-case name)? }
+function routineHasAttr(r: PDecl; const lower: string): boolean;
+var
+  i: longint;
+begin
+  routineHasAttr := false;
+  if r = nil then
+    exit;
+  for i := 0 to r^.attrs.count - 1 do
+    if nameStr(PAttribute(listGet(r^.attrs, i))^.name.name) = lower then
+      exit(true);
+end;
+
+{ TileZero; TileMopa(t, pa, pb, a, b), TileMops; TileLoadRow(t, k, mask,
+  address), TileStoreRow: the matrix extension's tiles, in a routine that
+  has ZA ([NewZA], [SharesZA]) and, but for TileZero, runs in streaming mode
+  ([Streaming], [LocallyStreaming]). }
+procedure checkTileProc(s: PNode; k: TBuiltinKind);
+var
+  want, i: longint;
+  ts: array[0..4] of PType;
+  c: TConstant;
+  a, b, pa, pb, m: PType;
+  bad: boolean;
+
+  { the mask: a scalable vector of booleans; its lanes say the element size }
+  function maskOf(idx: longint): PType;
+  begin
+    maskOf := nil;
+    if (ts[idx]^.kind <> tyVector) or not ts[idx]^.vecScalable or
+       (getBase(ts[idx]^.vecElement)^.kind <> tyBoolean) then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects a mask (a scalable vector of booleans), not ');
+      maT(ts[idx]);
+      errR(tileArg(s, idx)^.b, nodeRange(tileArg(s, idx)));
+      exit;
+    end;
+    maskOf := ts[idx];
+  end;
+
+  procedure checkTile(mt: PType);
+  var
+    tiles: int64;
+  begin
+    if not fold(tileArg(s, 0), c) or (c.value.kind <> ckOrdinal) then
+    begin
+      ms('the tile of ');
+      maCallee(s^.callee);
+      ma(' must be a constant');
+      errR(tileArg(s, 0)^.b, nodeRange(tileArg(s, 0)));
+      exit;
+    end;
+    tiles := 16 div mt^.vecCount; { bytes of a lane: 1, 2, 4, 8 tiles }
+    if (c.value.intVal < 0) or (c.value.intVal >= tiles) then
+    begin
+      ms('tile ');
+      maI(c.value.intVal);
+      ma(' does not exist: with lanes of ');
+      maI(16 div mt^.vecCount);
+      ma(' byte(s) the tiles are 0..');
+      maI(tiles - 1);
+      errR(tileArg(s, 0)^.b, nodeRange(tileArg(s, 0)));
+    end;
+  end;
+
+begin
+  if k = bkTileZero then
+    want := 0
+  else if (k = bkTileMopa) or (k = bkTileMops) then
+    want := 5
+  else
+    want := 4;
+  if s^.args.count <> want then
+  begin
+    ms('');
+    maCallee(s^.callee);
+    ma(' expects ');
+    maI(want);
+    if want = 1 then
+      ma(' argument')
+    else
+      ma(' arguments');
+    errR(s^.callee.loc, nodeRange(s));
+    for i := 0 to s^.args.count - 1 do
+      check(tileArg(s, i));
+    exit;
+  end;
+  bad := false;
+  for i := 0 to want - 1 do
+  begin
+    ts[i] := check(tileArg(s, i));
+    if isError(ts[i]) then
+      bad := true;
+  end;
+  if bad then
+    exit;
+  if not routineHasAttr(curRoutine, 'newza') and
+     not routineHasAttr(curRoutine, 'sharesza') then
+  begin
+    ms('');
+    maCallee(s^.callee);
+    ma(' needs a routine that has ZA: mark it [NewZA] or [SharesZA]');
+    errR(s^.callee.loc, nodeRange(s));
+    exit;
+  end;
+  if (k <> bkTileZero) and not routineHasAttr(curRoutine, 'streaming') and
+     not routineHasAttr(curRoutine, 'locallystreaming') then
+  begin
+    ms('');
+    maCallee(s^.callee);
+    ma(' needs a routine in streaming mode: mark it [Streaming] or [LocallyStreaming]');
+    errR(s^.callee.loc, nodeRange(s));
+    exit;
+  end;
+  if k = bkTileZero then
+    exit;
+  if (k = bkTileMopa) or (k = bkTileMops) then
+  begin
+    pa := maskOf(1);
+    pb := maskOf(2);
+    a := ts[3];
+    b := ts[4];
+    if (a^.kind <> tyVector) or not a^.vecScalable or (a^.vecElement^.kind <> tyReal) or
+       (b^.kind <> tyVector) or not b^.vecScalable or (b^.vecElement^.kind <> tyReal) or
+       (a^.vecCount <> b^.vecCount) or
+       (getBase(a^.vecElement) <> getBase(b^.vecElement)) then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects two scalable vectors of the same real type, not ');
+      maT(a);
+      ma(' and ');
+      maT(b);
+      errR(tileArg(s, 3)^.b, nodeRange(tileArg(s, 3)));
+      exit;
+    end;
+    if (pa <> nil) and (pa^.vecCount <> a^.vecCount) then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects a mask of the lanes of ');
+      maT(a);
+      ma(', not ');
+      maT(ts[1]);
+      errR(tileArg(s, 1)^.b, nodeRange(tileArg(s, 1)));
+    end;
+    if (pb <> nil) and (pb^.vecCount <> a^.vecCount) then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' expects a mask of the lanes of ');
+      maT(b);
+      ma(', not ');
+      maT(ts[2]);
+      errR(tileArg(s, 2)^.b, nodeRange(tileArg(s, 2)));
+    end;
+    checkTile(a);
+    exit;
+  end;
+  { TileLoadRow / TileStoreRow (t, k, mask, address) }
+  m := maskOf(2);
+  if not isIntegerLike(ts[1]) then
+  begin
+    ms('the row of ');
+    maCallee(s^.callee);
+    ma(' must be an integer, not ');
+    maT(ts[1]);
+    errR(tileArg(s, 1)^.b, nodeRange(tileArg(s, 1)));
+  end;
+  if ts[3]^.kind <> tyPointer then
+  begin
+    ms('');
+    maCallee(s^.callee);
+    ma(' expects an address, not ');
+    maT(ts[3]);
+    errR(tileArg(s, 3)^.b, nodeRange(tileArg(s, 3)));
+  end;
+  if m <> nil then
+    checkTile(m);
+end;
+
 { VectorStore(address, vector) or VectorStore(container, offset, vector) }
 procedure checkVectorStore(s: PNode);
 var
@@ -4219,6 +4407,8 @@ begin
       bkGetMem, bkFreeMem, bkReallocMem, bkFillChar, bkMove, bkHalt:
         checkMemoryProc(s, d^.builtin);
       bkVectorStore: checkVectorStore(s);
+      bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow:
+        checkTileProc(s, d^.builtin);
       bkSpanCopy, bkSpanFill: checkSpanProc(s, d^.builtin);
     else
       ;

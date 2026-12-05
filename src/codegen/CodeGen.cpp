@@ -1300,6 +1300,23 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
   for (auto &[R, F] : Functions)
     if (F && !F->isDeclaration() && R->hasAttribute("target"))
       addRoutineTargetFeatures(R, F);
+  // [Streaming], [StreamingCompatible], [LocallyStreaming], [NewZA],
+  // [SharesZA]: the matrix extension's modes (AArch64 only)
+  if (llvm::Triple(M.getTargetTriple()).isAArch64())
+    for (auto &[R, F] : Functions) {
+      if (!F || F->isDeclaration())
+        continue;
+      if (R->hasAttribute("streaming"))
+        F->addFnAttr("aarch64_pstate_sm_enabled");
+      if (R->hasAttribute("streamingcompatible"))
+        F->addFnAttr("aarch64_pstate_sm_compatible");
+      if (R->hasAttribute("locallystreaming"))
+        F->addFnAttr("aarch64_pstate_sm_body");
+      if (R->hasAttribute("newza"))
+        F->addFnAttr("aarch64_new_za");
+      if (R->hasAttribute("sharesza"))
+        F->addFnAttr("aarch64_inout_za");
+    }
   // [NoInline]: LLVM does not expand calls to the routine
   for (auto &[R, F] : Functions)
     if (F && !F->isDeclaration() && R->hasAttribute("noinline"))
@@ -1548,23 +1565,41 @@ std::string p3::scalableVectorsWithoutSVE(const llvm::Module &M) {
   for (const llvm::Function &F : M) {
     if (F.isDeclaration())
       continue;
-    bool Scalable = false;
+    bool Scalable = false, Sme = false;
     for (const llvm::Argument &A : F.args())
       Scalable |= A.getType()->isScalableTy();
     for (const llvm::BasicBlock &BB : F)
-      for (const llvm::Instruction &I : BB)
+      for (const llvm::Instruction &I : BB) {
         if (I.getType()->isScalableTy() ||
             (llvm::isa<llvm::AllocaInst>(I) &&
-             llvm::cast<llvm::AllocaInst>(I).getAllocatedType()->isScalableTy())) {
+             llvm::cast<llvm::AllocaInst>(I).getAllocatedType()->isScalableTy()))
           Scalable = true;
-          break;
-        }
-    if (!Scalable)
-      continue;
+        if (auto *CI = llvm::dyn_cast<llvm::CallInst>(&I))
+          if (llvm::Function *Callee = CI->getCalledFunction();
+              Callee && Callee->getName().starts_with("llvm.aarch64.sme."))
+            Sme = true;
+      }
     llvm::StringRef Features =
         F.getFnAttribute("target-features").getValueAsString();
-    if (!AArch64 || !Features.contains("+sve"))
-      return F.getName().str();
+    // in streaming mode (with SME) the vectors of SVE are there without it
+    bool Streaming = F.hasFnAttribute("aarch64_pstate_sm_enabled") ||
+                     F.hasFnAttribute("aarch64_pstate_sm_body");
+    bool HasSve = Features.contains("+sve") ||
+                  (Streaming && Features.contains("+sme"));
+    if (!Scalable && !Sme)
+      continue;
+    llvm::StringRef Name = F.getName();
+    Name.consume_front("pas.");
+    std::string Who =
+        "'" + (Name == "main" ? llvm::StringRef("the program") : Name).str() + "'";
+    if (!AArch64 || (Scalable && !HasSve))
+      return Who + " uses scalable vectors (vector[*] of T), which need an "
+                   "AArch64 target with SVE: build with -mattr=+sve (or "
+                   "-mcpu), or mark the routine [Target('sve')]";
+    if (Sme && !Features.contains("+sme"))
+      return Who + " uses the matrix extension (SME), which needs an AArch64 "
+                   "target with it: build with -mattr=+sme (or -mcpu), or mark "
+                   "the routine [Target('sme')]";
   }
   return "";
 }

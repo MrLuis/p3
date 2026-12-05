@@ -1,0 +1,18 @@
+; The matrix extension: what is refused. (A program that uses it is compiled
+; without SME, too: LLVM cannot select its code, so p3 says so.)
+; RUN: not %p3 --mode=objfpc -c %S/Inputs/sme-errors.pas -o %t.o 2>&1 | FileCheck %s
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -c %S/sme-tiles.pas -o %t.o 2>&1 | FileCheck --check-prefix=NOSVE %s
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -mattr=+sve -c %S/sme-tiles.pas -o %t.o 2>&1 | FileCheck --check-prefix=NOSME %s
+; CHECK: error: 'TileMopa' needs a routine in streaming mode
+; CHECK: error: 'TileMopa' needs a routine that has ZA
+; CHECK: error: tile 4 does not exist: with lanes of 4 byte(s) the tiles are 0..3
+; CHECK: error: the tile of 'TileMopa' must be a constant
+; CHECK: error: 'TileMopa' expects two scalable vectors of the same real type
+; CHECK: error: 'TileMopa' expects a mask of the lanes of
+; CHECK: error: 'TileMopa' expects 5 arguments
+; CHECK: error: the row of 'TileLoadRow' must be an integer
+; CHECK: error: 'TileStoreRow' expects an address
+; CHECK: error: 'TileZero' expects 0 arguments
+; CHECK: error: attribute 'Streaming' takes no arguments
+; NOSVE: error: 'outer' uses scalable vectors (vector[*] of T), which need an AArch64 target with SVE
+; NOSME: error: '{{.*}}' uses the matrix extension (SME), which needs an AArch64 target with it

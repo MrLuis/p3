@@ -1647,6 +1647,7 @@ class Checker : public StmtVisitor<Checker>,
 
   /// VectorStore(address, vector) | VectorStore(container, offset, vector)
   void checkVectorStore(ProcCallStmt *S);
+  void checkTileProc(ProcCallStmt *S, BuiltinKind K);
   void checkFillValue(Type *Elem, Type *T, Expr *Value);
 
   /// SpanCopy(src, dst) | SpanFill(dst, val)

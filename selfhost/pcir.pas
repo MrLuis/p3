@@ -4181,7 +4181,11 @@ begin
     end;
     if (targetCPU <> '') and
        ((targetCPU <> 'generic') or (targetFeatures^.len > 0)) then
-      f^.targetAttrs := '"target-cpu"="' + targetCPU + '"';
+    begin
+      if f^.targetAttrs <> '' then { (the SME modes of the routine, first) }
+        f^.targetAttrs := f^.targetAttrs + ' ';
+      f^.targetAttrs := f^.targetAttrs + '"target-cpu"="' + targetCPU + '"';
+    end;
     { the features can be longer than a string: a mark stands for them (last
       in the group) until the group is written }
     if (targetFeatures^.len > 0) or (f^.extraFeatures <> '') then

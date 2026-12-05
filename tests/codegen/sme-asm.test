@@ -1,0 +1,16 @@
+; The matrix extension: the caller switches to streaming mode (smstart sm /
+; smstop sm), the routine with ZA turns it on (smstart za, with the lazy save
+; set up), TileZero is zero {za}, TileMopa is fmopa, TileStoreRow is st1w of
+; a tile slice.
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -mattr=+sme -O2 -S %S/Inputs/sme-asm.pas -o %t.s
+; RUN: FileCheck %s < %t.s
+; REQUIRES: llvm-target-aarch64
+; CHECK: smstart sm
+; CHECK: bl pas.outer
+; CHECK: smstop sm
+; CHECK: pas.outer:
+; CHECK: zero {za}
+; CHECK: smstart za
+; CHECK: fmopa za0.s, p{{[0-9]+}}/m, p{{[0-9]+}}/m, z{{[0-9]+}}.s, z{{[0-9]+}}.s
+; CHECK: st1w {za0h.s[w{{[0-9]+}}, 0]}, p{{[0-9]+}}
+; CHECK: smstop za

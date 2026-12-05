@@ -1841,3 +1841,120 @@ void Checker::checkSpanProc(ProcCallStmt *S, BuiltinKind K){
                 {Args[0]->getRange()});
 }
 
+
+
+/// TileZero; TileMopa(t, pa, pb, a, b), TileMops; TileLoadRow(t, k, mask,
+/// address), TileStoreRow: the matrix extension's tiles, in a routine that
+/// has ZA ([NewZA], [SharesZA]) and, but for TileZero, runs in streaming mode
+/// ([Streaming], [LocallyStreaming]).
+void Checker::checkTileProc(ProcCallStmt *S, BuiltinKind K){
+  const Identifier &Callee = S->getCallee();
+  auto Args = S->getArgs();
+  size_t Want = K == BuiltinKind::TileZero ? 0
+                : (K == BuiltinKind::TileMopa || K == BuiltinKind::TileMops) ? 5
+                                                                             : 4;
+  if (Args.size() != Want) {
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' expects " + std::to_string(Want) +
+                    (Want == 1 ? " argument" : " arguments"),
+                {S->getRange()});
+    for (Expr *A : Args)
+      check(A);
+    return;
+  }
+  llvm::SmallVector<Type *, 5> Ts;
+  for (Expr *A : Args)
+    Ts.push_back(check(A));
+  for (Type *T : Ts)
+    if (T->isError())
+      return;
+  if (!CurRoutine || !(CurRoutine->hasAttribute("newza") ||
+                       CurRoutine->hasAttribute("sharesza"))) {
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' needs a routine that has ZA: mark "
+                "it [NewZA] or [SharesZA]",
+                {S->getRange()});
+    return;
+  }
+  if (K != BuiltinKind::TileZero && !CurRoutine->hasAttribute("streaming") &&
+      !CurRoutine->hasAttribute("locallystreaming")) {
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' needs a routine in streaming mode: "
+                "mark it [Streaming] or [LocallyStreaming]",
+                {S->getRange()});
+    return;
+  }
+  if (K == BuiltinKind::TileZero)
+    return;
+  // the mask: a scalable vector of booleans; its lanes say the element size
+  auto MaskOf = [&](size_t I) -> VectorType * {
+    auto *MT = llvm::dyn_cast<VectorType>(Ts[I]);
+    if (!MT || !MT->isScalable() ||
+        !MT->getElementType()->getBase()->isBoolean()) {
+      Diags.error(Args[I]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a mask (a scalable "
+                  "vector of booleans), not " + quoted(Ts[I]),
+                  {Args[I]->getRange()});
+      return nullptr;
+    }
+    return MT;
+  };
+  auto Tile = [&](VectorType *MT) {
+    auto C = fold(Args[0]);
+    if (!C || C->Value.K != ConstValue::Ordinal) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "the tile of '" + Callee.Spelling + "' must be a constant",
+                  {Args[0]->getRange()});
+      return;
+    }
+    int64_t Tiles = 16 / MT->getCount(); // bytes of a lane: 1, 2, 4, 8 tiles
+    if (C->Value.Int < 0 || C->Value.Int >= Tiles)
+      Diags.error(Args[0]->getBeginLoc(),
+                  "tile " + std::to_string(C->Value.Int) + " does not exist: "
+                  "with lanes of " + std::to_string(16 / MT->getCount()) +
+                  " byte(s) the tiles are 0.." + std::to_string(Tiles - 1),
+                  {Args[0]->getRange()});
+  };
+  if (K == BuiltinKind::TileMopa || K == BuiltinKind::TileMops) {
+    VectorType *PA = MaskOf(1), *PB = MaskOf(2);
+    auto *A = llvm::dyn_cast<VectorType>(Ts[3]);
+    auto *B = llvm::dyn_cast<VectorType>(Ts[4]);
+    if (!A || !A->isScalable() || !A->getElementType()->isReal() ||
+        !B || !B->isScalable() || !B->getElementType()->isReal() ||
+        !A->sameLanes(B) ||
+        A->getElementType()->getBase() != B->getElementType()->getBase()) {
+      Diags.error(Args[3]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects two scalable vectors of "
+                  "the same real type, not " + quoted(Ts[3]) + " and " +
+                      quoted(Ts[4]),
+                  {Args[3]->getRange()});
+      return;
+    }
+    if (PA && !PA->sameLanes(A))
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a mask of the lanes of " +
+                      quoted(Ts[3]) + ", not " + quoted(Ts[1]),
+                  {Args[1]->getRange()});
+    if (PB && !PB->sameLanes(A))
+      Diags.error(Args[2]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a mask of the lanes of " +
+                      quoted(Ts[4]) + ", not " + quoted(Ts[2]),
+                  {Args[2]->getRange()});
+    Tile(A);
+    return;
+  }
+  // TileLoadRow / TileStoreRow (t, k, mask, address)
+  VectorType *M = MaskOf(2);
+  if (!Ts[1]->isIntegerLike())
+    Diags.error(Args[1]->getBeginLoc(),
+                "the row of '" + Callee.Spelling + "' must be an integer, not " +
+                    quoted(Ts[1]),
+                {Args[1]->getRange()});
+  if (!Ts[3]->isPointer())
+    Diags.error(Args[3]->getBeginLoc(),
+                "'" + Callee.Spelling + "' expects an address, not " +
+                    quoted(Ts[3]),
+                {Args[3]->getRange()});
+  if (M)
+    Tile(M);
+}

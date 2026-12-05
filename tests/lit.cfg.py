@@ -123,6 +123,15 @@ if _shutil.which("qemu-aarch64") and (
         os.path.exists("/usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1") or
         os.environ.get("QEMU_LD_PREFIX")):
     config.available_features.add("qemu-sve")
+    # SME (the matrix extension) is in qemu 7.1 and later
+    import re as _re, subprocess as _sp
+    try:
+        _v = _re.search(r"version (\d+)\.(\d+)", _sp.run(
+            ["qemu-aarch64", "-version"], capture_output=True, text=True).stdout)
+        if _v and (int(_v.group(1)), int(_v.group(2))) >= (7, 1):
+            config.available_features.add("qemu-sme")
+    except OSError:
+        pass
 
 # ODBC (the odbc unit): REQUIRES: odbc where the driver manager can be linked
 # (Windows always; elsewhere unixODBC's libodbc, found in P3_ODBC_LIBDIR or the

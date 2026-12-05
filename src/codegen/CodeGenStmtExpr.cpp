@@ -2,6 +2,7 @@
 //===- CodeGenStmtExpr.cpp - AST -> LLVM IR ---------------------------------------===//
 
 #include "CodeGenInternal.h"
+#include "llvm/IR/IntrinsicsAArch64.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -2260,6 +2261,52 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
       B.CreateMemMove(Dst, llvm::MaybeAlign(1), emitAddress(A[0]),
                       llvm::MaybeAlign(1), Count);
     }
+    return;
+  }
+  case BuiltinKind::TileZero: // all of ZA
+    B.CreateIntrinsic(llvm::Intrinsic::aarch64_sme_zero, {}, {B.getInt32(255)});
+    return;
+  case BuiltinKind::TileMopa: // tile += the outer product of two vectors
+  case BuiltinKind::TileMops: {
+    auto A = S->getArgs();
+    auto *VT = llvm::cast<VectorType>(A[3]->getType());
+    llvm::Type *Pred = llvm::VectorType::get(B.getInt1Ty(), lanesOf(VT));
+    llvm::Value *Tile = B.getInt32(static_cast<uint32_t>(
+        llvm::cast<llvm::ConstantInt>(visitExpr(A[0]))->getSExtValue()));
+    llvm::Value *PA = B.CreateTrunc(visitExpr(A[1]), Pred, "lanes");
+    llvm::Value *PB = B.CreateTrunc(visitExpr(A[2]), Pred, "lanes");
+    llvm::Value *X = visitExpr(A[3]), *Y = visitExpr(A[4]);
+    B.CreateIntrinsic(BD->getBuiltinKind() == BuiltinKind::TileMopa
+                          ? llvm::Intrinsic::aarch64_sme_mopa
+                          : llvm::Intrinsic::aarch64_sme_mops,
+                      {X->getType()}, {Tile, PA, PB, X, Y});
+    return;
+  }
+  case BuiltinKind::TileLoadRow: // row k of tile t, from and to memory
+  case BuiltinKind::TileStoreRow: {
+    auto A = S->getArgs();
+    auto *MT = llvm::cast<VectorType>(A[2]->getType());
+    bool Load = BD->getBuiltinKind() == BuiltinKind::TileLoadRow;
+    llvm::Intrinsic::ID Id;
+    switch (16 / MT->getCount()) { // the bytes of a lane
+    case 1: Id = Load ? llvm::Intrinsic::aarch64_sme_ld1b_horiz
+                      : llvm::Intrinsic::aarch64_sme_st1b_horiz; break;
+    case 2: Id = Load ? llvm::Intrinsic::aarch64_sme_ld1h_horiz
+                      : llvm::Intrinsic::aarch64_sme_st1h_horiz; break;
+    case 4: Id = Load ? llvm::Intrinsic::aarch64_sme_ld1w_horiz
+                      : llvm::Intrinsic::aarch64_sme_st1w_horiz; break;
+    default: Id = Load ? llvm::Intrinsic::aarch64_sme_ld1d_horiz
+                       : llvm::Intrinsic::aarch64_sme_st1d_horiz; break;
+    }
+    llvm::Value *Tile = B.getInt32(static_cast<uint32_t>(
+        llvm::cast<llvm::ConstantInt>(visitExpr(A[0]))->getSExtValue()));
+    llvm::Value *Row = B.CreateTrunc(toI64(visitExpr(A[1]), A[1]->getType()),
+                                     B.getInt32Ty(), "row");
+    llvm::Value *M = B.CreateTrunc(
+        visitExpr(A[2]), llvm::VectorType::get(B.getInt1Ty(), lanesOf(MT)),
+        "lanes");
+    llvm::Value *P = visitExpr(A[3]);
+    B.CreateIntrinsic(Id, {B.getPtrTy()}, {M, P, Tile, Row});
     return;
   }
   case BuiltinKind::VectorStore: { // at any address (alignment 1)

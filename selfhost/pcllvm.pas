@@ -538,29 +538,54 @@ function LLVMGetStringAttributeValue(a: pointer; var len: longword): pchar; cdec
 function memmem(h: pointer; hl: int64; n: pointer; nl: int64): pointer; cdecl;
   external name 'memmem';
 
-{ The name of a routine that uses scalable vectors (vector[*] of T) where
-  the target has no SVE: LLVM cannot select such code and stops with an
-  internal error. '' if none. Only a module whose text holds 'vscale' is
-  looked at. }
+function LLVMIsACallInst(v: pointer): pointer; cdecl; external name 'LLVMIsACallInst';
+function LLVMIsAFunction(v: pointer): pointer; cdecl; external name 'LLVMIsAFunction';
+function LLVMGetCalledValue(v: pointer): pointer; cdecl; external name 'LLVMGetCalledValue';
+
+{ The problem of a routine that uses scalable vectors (vector[*] of T) where
+  the target has no SVE (or SME, in streaming mode), or the matrix
+  extension where it has no SME: LLVM cannot select such code and stops
+  with an internal error. '' if none. Only a module whose text holds
+  'vscale' or 'aarch64.sme.' is looked at. }
 function scalableWithoutSVE(m: pointer; const ir: TBuf): string;
 var
-  f, bb, ins, a: pointer;
+  f, bb, ins, a, callee: pointer;
   p: pchar;
   vlen, i, np: longword;
   nlen: int64;
-  scalable, aarch64: boolean;
-  feat, triple, nm, key: string;
+  scalable, sme, aarch64, streaming, hasSve: boolean;
+  feat, triple, nm, key, cn, who: string;
 
   function scalableType(t: pointer): boolean;
   begin
     scalableType := (t <> nil) and (LLVMGetTypeKind(t) = 17);
   end;
 
+  function hasAttr(const k: string): boolean;
+  begin
+    hasAttr := LLVMGetStringAttributeAtIndex(f, $FFFFFFFF, @k[1], length(k)) <> nil;
+  end;
+
+  function nameOf(v: pointer): string;
+  var
+    s: string;
+  begin
+    p := LLVMGetValueName2(v, nlen);
+    setlength(s, nlen);
+    for i := 0 to longint(nlen) - 1 do
+      s[i + 1] := p[i];
+    nameOf := s;
+  end;
+
 begin
   scalableWithoutSVE := '';
   key := 'vscale';
-  if memmem(ir.data, ir.len, @key[1], 6) = nil then
-    exit;
+  if (memmem(ir.data, ir.len, @key[1], 6) = nil) then
+  begin
+    key := 'aarch64.sme.';
+    if memmem(ir.data, ir.len, @key[1], 12) = nil then
+      exit;
+  end;
   triple := str(LLVMGetTarget(m));
   aarch64 := (pos('aarch64', triple) = 1) or (pos('arm64', triple) = 1);
   f := LLVMGetFirstFunction(m);
@@ -569,12 +594,13 @@ begin
     if LLVMIsDeclaration(f) = 0 then
     begin
       scalable := false;
+      sme := false;
       np := LLVMCountParams(f);
       for i := 0 to longint(np) - 1 do
         if scalableType(LLVMTypeOf(LLVMGetParam(f, i))) then
           scalable := true;
       bb := LLVMGetFirstBasicBlock(f);
-      while (bb <> nil) and not scalable do
+      while bb <> nil do
       begin
         ins := LLVMGetFirstInstruction(bb);
         while ins <> nil do
@@ -582,15 +608,22 @@ begin
           if scalableType(LLVMTypeOf(ins)) or
              ((LLVMIsAAllocaInst(ins) <> nil) and
               scalableType(LLVMGetAllocatedType(ins))) then
-          begin
             scalable := true;
-            break;
+          if LLVMIsACallInst(ins) <> nil then
+          begin
+            callee := LLVMGetCalledValue(ins);
+            if (callee <> nil) and (LLVMIsAFunction(callee) <> nil) then
+            begin
+              cn := nameOf(callee);
+              if copy(cn, 1, 17) = 'llvm.aarch64.sme.' then
+                sme := true;
+            end;
           end;
           ins := LLVMGetNextInstruction(ins);
         end;
         bb := LLVMGetNextBasicBlock(bb);
       end;
-      if scalable then
+      if scalable or sme then
       begin
         feat := '';
         a := LLVMGetStringAttributeAtIndex(f, $FFFFFFFF, 'target-features', 15);
@@ -602,20 +635,23 @@ begin
           for i := 0 to longint(vlen) - 1 do
             feat[i + 1] := p[i];
         end;
-        if not aarch64 or (pos('+sve', feat) = 0) then
-        begin
-          p := LLVMGetValueName2(f, nlen);
-          setlength(nm, nlen);
-          for i := 0 to longint(nlen) - 1 do
-            nm[i + 1] := p[i];
-          if copy(nm, 1, 4) = 'pas.' then
-            nm := copy(nm, 5, length(nm));
-          if nm = 'main' then
-            nm := 'the program';
-          exit('''' + nm + ''' uses scalable vectors (vector[*] of T), which need an ' +
+        streaming := hasAttr('aarch64_pstate_sm_enabled') or
+                     hasAttr('aarch64_pstate_sm_body');
+        hasSve := (pos('+sve', feat) > 0) or (streaming and (pos('+sme', feat) > 0));
+        nm := nameOf(f);
+        if copy(nm, 1, 4) = 'pas.' then
+          nm := copy(nm, 5, length(nm));
+        if nm = 'main' then
+          nm := 'the program';
+        who := chr(39) + nm + chr(39);
+        if not aarch64 or (scalable and not hasSve) then
+          exit(who + ' uses scalable vectors (vector[*] of T), which need an ' +
                'AArch64 target with SVE: build with -mattr=+sve (or -mcpu), or ' +
                'mark the routine [Target(''sve'')]');
-        end;
+        if sme and (pos('+sme', feat) = 0) then
+          exit(who + ' uses the matrix extension (SME), which needs an AArch64 ' +
+               'target with it: build with -mattr=+sme (or -mcpu), or mark the ' +
+               'routine [Target(''sme'')]');
       end;
     end;
     f := LLVMGetNextFunction(f);

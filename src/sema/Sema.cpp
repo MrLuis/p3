@@ -154,6 +154,9 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::VectorAll: case BuiltinKind::VectorSqrt:
   case BuiltinKind::VectorLen: case BuiltinKind::VectorWhile:
   case BuiltinKind::VectorFma: case BuiltinKind::VectorShuffle:
+  case BuiltinKind::TileZero: case BuiltinKind::TileMopa:
+  case BuiltinKind::TileMops: case BuiltinKind::TileLoadRow:
+  case BuiltinKind::TileStoreRow:
   case BuiltinKind::DoubleToBits: case BuiltinKind::BitsToDouble:
   case BuiltinKind::PointerAddress: case BuiltinKind::SpanToString:
   case BuiltinKind::SpanCopy: case BuiltinKind::SpanFill:

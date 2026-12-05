@@ -732,9 +732,57 @@ The program must be built for a processor with SVE (`-mattr=+sve`, or
 `CpuHas(cfSVE)`: otherwise p3 says so, as LLVM cannot generate the code. Their
 size is not known to the compiler, so they are for locals and parameters only
 (not fields, array elements or globals), their lanes cannot be indexed, and
-`VectorMask` and `VectorShuffle` do not take them. This is the first step of
-the support of SME (the matrix extension), which runs in the mode these
-vectors belong to; SME itself is not here yet.
+`VectorMask` and `VectorShuffle` do not take them.
+
+**The matrix extension (AArch64 SME).** SME adds ZA, a square array of
+`VL x VL` bytes (`VL` is the streaming vector length: 16 to 256 bytes) split
+into tiles, and one instruction that adds the outer product of two vectors to
+a tile. It works in *streaming mode*, which the routines marked
+`[Streaming]` run in (the caller switches to it and back, and the same goes
+for ZA: LLVM adds the `smstart` and `smstop`, and the lazy save of ZA around
+calls). `[LocallyStreaming]` is a normal routine that switches inside,
+`[StreamingCompatible]` one that runs in either mode, `[NewZA]` a routine
+that starts with an empty ZA and `[SharesZA]` one that uses its caller's. In
+streaming mode the scalable vectors are there with `-mattr=+sme` alone (no SVE
+needed). The tiles are used by builtins, in a routine with ZA (and, but for
+`TileZero`, in streaming mode):
+
+| Call | What it does |
+|---|---|
+| `TileZero` | zeroes all of ZA |
+| `TileMopa(T, PA, PB, A, B)` | adds to tile `T` the outer product of the scalable vectors `A` and `B` (`Single` or `Double`): `T[i, j] += A[i] * B[j]` for the lanes `PA` and `PB` have on |
+| `TileMops(T, PA, PB, A, B)` | subtracts it |
+| `TileLoadRow(T, K, Mask, Address)` | loads row `K` of tile `T` from memory (the lanes `Mask` has on) |
+| `TileStoreRow(T, K, Mask, Address)` | stores row `K` of tile `T` |
+
+The tile is a constant: with lanes of 4 bytes (`Single`) there are four
+(0..3), of 8 bytes (`Double`) eight. The masks are `vector[*4] of Boolean` for
+`Single` (`vector[*2]` for `Double`), as `VectorWhile` makes them:
+
+```pascal
+type
+  TF = vector[*] of Single;
+  TM = vector[*4] of Boolean;
+
+{ C[R, K] := A[R] * B[K], one outer product (N = VectorLen(TF) <= 16) }
+[Streaming, NewZA]
+procedure Outer(A, B, C: PSingle);
+var
+  M: TM;
+  R, N: Int64;
+begin
+  N := VectorLen(TF);
+  M := VectorWhile(TF, 0, N);
+  TileZero;
+  TileMopa(0, M, M, VectorLoad(TF, A, M), VectorLoad(TF, B, M));
+  for R := 0 to N - 1 do
+    TileStoreRow(0, R, M, @C[R * N]);
+end;
+```
+
+The program must be built with `-mattr=+sme` (or `-mcpu`), or the routine
+marked `[Target('sme')]` and called after `CpuHas(cfSME)`; p3 says so
+otherwise. Outer products of `Double` need `+sme-f64f64` too. The SME code runs under `qemu-aarch64 -cpu max,sme=on`.
 
 **Wider vectors and the target CPU.** The length is yours: `vector[32] of Byte`
 and `vector[64] of Byte` are one operation where the target has registers that

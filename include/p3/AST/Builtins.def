@@ -168,6 +168,19 @@ BUILTIN_FUNC(VectorShuffle, "vectorshuffle")
 BUILTIN_FUNC(VectorLen,     "vectorlen")
 BUILTIN_FUNC(VectorWhile,   "vectorwhile")
 
+// The matrix extension (SME, AArch64; tp, objfpc; p3's own), in a routine marked
+// [NewZA] or [SharesZA] (and, but for TileZero, [Streaming] or
+// [LocallyStreaming]): TileZero zeroes all of ZA; TileMopa(t, pa, pb, a, b)
+// adds the outer product of a and b (reals; the lanes pa and pb have on) to
+// tile t, TileMops subtracts it; TileLoadRow(t, k, mask, address) and
+// TileStoreRow(t, k, mask, address) move row k of tile t (the lanes mask has
+// on) from and to memory.
+BUILTIN_PROC(TileZero,     "tilezero")
+BUILTIN_PROC(TileMopa,     "tilemopa")
+BUILTIN_PROC(TileMops,     "tilemops")
+BUILTIN_PROC(TileLoadRow,  "tileloadrow")
+BUILTIN_PROC(TileStoreRow, "tilestorerow")
+
 // Safe bit/address/span operations (tp, objfpc; Stage E / safe RTL).
 BUILTIN_FUNC(DoubleToBits,   "doubletobits")
 BUILTIN_FUNC(BitsToDouble,   "bitstodouble")

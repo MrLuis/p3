@@ -763,12 +763,7 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
                            ? std::string()
                            : scalableVectorsWithoutSVE(*M);
       !Fn.empty()) {
-    llvm::StringRef Name = Fn;
-    Name.consume_front("pas.");
-    Diags.error("'" + (Name == "main" ? llvm::StringRef("the program") : Name) +
-                "' uses scalable vectors (vector[*] of T), which need an "
-                "AArch64 target with SVE: build with -mattr=+sve (or "
-                "-mcpu), or mark the routine [Target('sve')]");
+    Diags.error(Fn);
     return false;
   }
   // At -O0 the module stays as generated: LLVM's O0 pipeline would only

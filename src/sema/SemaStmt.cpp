@@ -656,6 +656,10 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
       return checkMemoryProc(S, BD->getBuiltinKind());
     case BuiltinKind::VectorStore:
       return checkVectorStore(S);
+    case BuiltinKind::TileZero: case BuiltinKind::TileMopa:
+    case BuiltinKind::TileMops: case BuiltinKind::TileLoadRow:
+    case BuiltinKind::TileStoreRow:
+      return checkTileProc(S, BD->getBuiltinKind());
     case BuiltinKind::SpanCopy:
     case BuiltinKind::SpanFill:
       return checkSpanProc(S, BD->getBuiltinKind());

@@ -1668,6 +1668,17 @@ void Checker::checkAttributes(Decl *D){
       checkTargetAttribute(D, A);
       continue;
     }
+    if (A.Name.Name == "streaming" || A.Name.Name == "streamingcompatible" ||
+        A.Name.Name == "locallystreaming" || A.Name.Name == "newza" ||
+        A.Name.Name == "sharesza") {
+      if (!llvm::isa<RoutineDecl>(D))
+        Diags.error(A.Name.Loc, "attribute '" + A.Name.Spelling.str() +
+                                    "' applies to routines only");
+      else if (!A.Args.empty())
+        Diags.error(A.Name.Loc, "attribute '" + A.Name.Spelling.str() +
+                                    "' takes no arguments");
+      continue;
+    }
     if (A.Name.Name == "noinline") {
       if (!llvm::isa<RoutineDecl>(D))
         Diags.error(A.Name.Loc, "attribute 'NoInline' applies to routines only");

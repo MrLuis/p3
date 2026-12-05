@@ -112,6 +112,11 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::VectorAll:
     case BuiltinKind::VectorLen:
     case BuiltinKind::VectorWhile:
+    case BuiltinKind::TileZero:
+    case BuiltinKind::TileMopa:
+    case BuiltinKind::TileMops:
+    case BuiltinKind::TileLoadRow:
+    case BuiltinKind::TileStoreRow:
     case BuiltinKind::VectorSqrt:
     case BuiltinKind::VectorFma:
     case BuiltinKind::VectorShuffle:
