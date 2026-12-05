@@ -1,0 +1,11 @@
+; examples/sme: the scalar loops, the 128-bit vectors and, where the processor
+; has them (and the program is built for AArch64), SVE and SME give the same
+; matrix product.
+; RUN: rm -rf %t && mkdir -p %t && cp -R %S/../../examples/sme %t/
+; RUN: rm -rf %t/sme/bin
+; RUN: cd %t/sme && %p3-project 2>&1 | count 0
+; RUN: %t/sme/bin/sme | FileCheck %s
+; RUN: %t/sme/bin/sme off | FileCheck %s
+; CHECK: scalar agrees
+; CHECK: vector[4] agrees
+; CHECK-NOT: DIFFERS

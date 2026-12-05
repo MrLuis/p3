@@ -1,0 +1,9 @@
+{
+  "name": "sme",
+  "version": "0.1.0",
+  "description": "Matrix multiplication by a scalar loop, 128-bit vectors, SVE and the SME outer product, chosen as the program runs",
+  "main": "src/sme.pas",
+  "output": "bin/sme",
+  "mode": "objfpc",
+  "optimize": 2
+}
