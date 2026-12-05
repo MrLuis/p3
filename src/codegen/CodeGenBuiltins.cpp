@@ -142,8 +142,12 @@ llvm::Value *CodeGenModule::emitOpenArrayArg(Expr *Arg, OpenArrayType *OA){
   if (auto *C = llvm::dyn_cast_or_null<CallExpr>(Arg)) {
     // a call's own result (a Copy, or a routine's array result; an
     // argument the sema typed as the parameter included): the count is
-    // the result's length
+    // the result's length, or a static array's bounds
     llvm::Value *Data = visitExpr(C);
+    if (auto *A = llvm::dyn_cast<ArrayType>(T)) {
+      OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+      return newOpenDescriptor(Data, B.getInt64(Bd.Hi - Bd.Lo + 1));
+    }
     return newOpenDescriptor(Data, dynLength(Data));
   }
   if (T == OA)

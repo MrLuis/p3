@@ -3342,8 +3342,13 @@ begin
   if arg^.kind = nkCall then
   begin
     { a call's own result (a Copy, or a routine's array result): the
-      count is the result's length }
+      count is the result's length, or a static array's bounds }
     data := visitExpr(arg);
+    if t^.kind = tyArray then
+    begin
+      bd := getOrdinalBounds(t^.indexType);
+      exit(newOpenDescriptor(data, i64c(bd.hi - bd.lo + 1)));
+    end;
     exit(newOpenDescriptor(data, dynLength(data)));
   end;
   if t = oa then

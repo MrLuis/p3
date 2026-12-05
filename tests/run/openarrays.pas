@@ -152,6 +152,19 @@ procedure TKid.Fill(var a: array of longint);
 begin inherited Fill(a); a[1] := 2; end;
 function TAdv.Count(const a: array of double): longint;
 begin Count := length(a) + n; end;
+{ a call with arguments that returns a static array, passed straight to an
+  open array: the count is the array's (it was read as a dynamic array's) }
+type
+  TA3 = array[0..2] of longint;
+  TA5 = array[-2..2] of longint;
+function Arr3(k: longint): TA3;
+var r: TA3; i: longint;
+begin for i := 0 to 2 do r[i] := k + i; Arr3 := r; end;
+function Arr5(k: longint): TA5;
+var r: TA5; i: longint;
+begin for i := -2 to 2 do r[i] := k + i; Arr5 := r; end;
+function SumMade(k: longint): longint;
+begin SumMade := Sum(Arr3(k)) + high(Arr5(k)); end;
 var
   v3: array[0..2] of longint = (1, 2, 3);
   v5: array[-2..2] of longint = (1, 2, 3, 4, 5);
@@ -205,4 +218,5 @@ begin
   writeln(Over2([1, 2]), Over2(['a']));
   writeln(Over3([1, 2]), Over3([1.5]), Over3(5), Over3(d), Over3(v5));
   for x := 1 to 3 do Strs([IntToStr(x), s + IntToStr(x)]);
+  writeln(Sum(Arr3(10)), ' ', Sum(Arr5(1)), ' ', SumMade(2));
 end.
