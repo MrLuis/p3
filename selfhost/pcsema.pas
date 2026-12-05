@@ -6459,7 +6459,7 @@ end;
 
 procedure defineClassMembers(c: PType; ts: PTypeSpec);
 var
-  pt, elemTy: PType;
+  pt: PType;
   parentClass, owner, pc, it: PType;
   members, fields, vtable, listed, listedWhere, impls: TPtrList;
   own: TIntMap;

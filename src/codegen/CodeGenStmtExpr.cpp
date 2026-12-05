@@ -323,7 +323,6 @@ llvm::Value *CodeGenModule::emitMethodPointer(AddrOfExpr *A){
   bool SelfIsClass = false;
   if (auto *F = llvm::dyn_cast<FieldExpr>(A->getOperand())) {
     Expr *Base = F->getBase();
-    auto *N = llvm::dyn_cast<NameRefExpr>(Base);
     if (Base->getType()->isRecord()) {
       Obj = emitAddress(Base);
     } else if (namesType(Base)) {
@@ -1565,7 +1564,7 @@ void CodeGenModule::visitAssignStmt(AssignStmt *S){
       RawTarget && RealRangeLocals.count(RawTarget) ? RawTarget : nullptr;
   VarDecl *DynTarget =
       RawTarget && TrackableDynVars.count(RawTarget) ? RawTarget : nullptr;
-  auto ForgetRange = llvm::make_scope_exit([&] {
+  llvm::scope_exit ForgetRange([&] {
     if (RangeVar)
       setVarRange(RangeVar, {});
     if (RealVar)

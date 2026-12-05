@@ -9413,7 +9413,7 @@ end;
 
 procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV);
 var
-  v, desc, ps, tmp: TV;
+  v, desc, ps: TV;
   t: PType;
   bd: TOrdinalBounds;
 begin

@@ -1955,7 +1955,7 @@ void Checker::checkRoutineBody(RoutineDecl *R){
   // (Nested routines are levels of the tree too.)
   if (!enterTreeLevel(R->getLocation()))
     return;
-  auto Leave = llvm::make_scope_exit([&] { --TreeDepth; });
+  llvm::scope_exit Leave([&] { --TreeDepth; });
   if (R->isAsync() || R->isIterator())
     checkAsyncRoutine(R);
   // The method of a nested class or record also sees the constants and
@@ -2582,14 +2582,12 @@ Type *Checker::checkMethodAddr(AddrOfExpr *E){
   Expr *Op = E->getOperand();
   RoutineDecl *R = nullptr;
   Identifier Name;
-  bool ViaClass = false;
   auto *F = llvm::dyn_cast<FieldExpr>(Op);
   auto *N = llvm::dyn_cast<NameRefExpr>(Op);
   if (F) {
     if (!isMethodCallee(F))
       return nullptr;
     ClassType *Named = classNamedBy(F->getBase());
-    ViaClass = Named != nullptr;
     const ClassType *Owner = nullptr;
     auto *M = Named ? llvm::dyn_cast_or_null<RoutineDecl>(
                           Named->findMember(F->getField().Name, &Owner))

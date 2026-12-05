@@ -323,7 +323,7 @@ function linkRuntimeIR(ctx, m: pointer; const path, cpu: string;
 var
   buf, rt: pointer;
   msg: pchar;
-  pb, a, b, c, d: string;
+  pb, a, b, c: string;
   f: pointer;
   names: TPtrList;
   len: int64;

@@ -8436,11 +8436,8 @@ procedure emitCleanup(c: PType; f: PIRFunc);
 var
   k: longint;
   d: PDecl;
-  pending, ignored: TV;
+  pending: TV;
   anyOwned: boolean;
-  t: PType;
-  bd: TOrdinalBounds;
-  total: int64;
 begin
   curFn := f;
   resetAddrAligns;

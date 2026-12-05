@@ -1409,7 +1409,7 @@ void Checker::visitForInStmt(ForInStmt *S){
   // for var x in ...: without a type, x has the type of the elements,
   // known when the first one is assigned to it (MakeStep).
   VarDecl *IV = S->getInlineVar();
-  auto ScopeIt = llvm::make_scope_exit([&] { // (once its type is known)
+  llvm::scope_exit ScopeIt([&] { // (once its type is known)
     if (IV)
       scopeManaged(IV);
   });
