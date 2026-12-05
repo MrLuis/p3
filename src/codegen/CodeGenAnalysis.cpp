@@ -107,6 +107,9 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::VectorMin:
     case BuiltinKind::VectorMax:
     case BuiltinKind::VectorAbs:
+    case BuiltinKind::VectorSum:
+    case BuiltinKind::VectorAny:
+    case BuiltinKind::VectorAll:
       return;
     case BuiltinKind::Exit:
       if (!Args.empty() && R && R->isFunction())

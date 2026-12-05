@@ -2797,6 +2797,7 @@ end;
 
 function visitExpr(e: PNode): TV; forward;
 function vectorLaneBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
+function vectorReduceBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
 procedure visitStmt(s: PNode); forward;
 function withBase(w: PWithContext): TV; forward;
 function emitObject(e: PNode): TV; forward;
@@ -7402,6 +7403,8 @@ begin
       end;
     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
       exit(vectorLaneBuiltin(e, k));
+    bkVectorSum, bkVectorAny, bkVectorAll:
+      exit(vectorReduceBuiltin(e, k));
     bkVectorLoad: { from any address (alignment 1), or container+offset }
       begin
         argE := PNode(listGet(e^.args, 1));
@@ -8040,6 +8043,62 @@ begin
     vectorLaneBuiltin := irSelect(cmp, a, c, 'vmin')
   else
     vectorLaneBuiltin := irSelect(cmp, a, c, 'vmax');
+end;
+
+{ VectorAny(mask), VectorAll(mask): the bits of the lanes against 0 and
+  all ones; VectorSum(v): the lanes added (wide integers, or in lane order
+  for reals) }
+function vectorReduceBuiltin(e: PNode; k: TBuiltinKind): TV;
+var
+  argE: PNode;
+  vt, et: PType;
+  vec, wide: PIRType;
+  v, x: TV;
+  f: PIRFunc;
+  n: int64;
+  sfx: string;
+begin
+  argE := PNode(listGet(e^.args, 0));
+  vt := argE^.typ;
+  n := vt^.vecCount;
+  v := visitExpr(argE);
+  if k <> bkVectorSum then
+  begin
+    x := irCast('trunc', v, irVector(n, irI1), 'lanes');
+    x := irCast('bitcast', x, irInt(n), 'mask');
+    if k = bkVectorAny then
+      exit(irICmp('ne', x, irConstInt(x.t, 0), 'any'));
+    exit(irICmp('eq', x, irConstInt(x.t, -1), 'all'));
+  end;
+  et := vt^.vecElement;
+  vec := memType(vt);
+  if et^.kind = tyReal then
+  begin
+    if vec^.elem = irFloatT then
+    begin
+      sfx := 'f32';
+      x := irConstFloat(-0.0);
+    end
+    else
+    begin
+      sfx := 'f64';
+      x := irConstDouble(-0.0);
+    end;
+    f := intrinsic('llvm.vector.reduce.fadd.v' + intToStr(n) + sfx, vec^.elem, vec^.elem,
+                   vec, speculatable, '');
+    exit(call2(f, x, v, 'vsum'));
+  end;
+  wide := irVector(n, irI64);
+  if vec <> wide then
+  begin
+    if isSignedOrdinal(et) then
+      v := irCast('sext', v, wide, 'vsum.ext')
+    else
+      v := irCast('zext', v, wide, 'vsum.ext');
+  end;
+  f := intrinsic('llvm.vector.reduce.add.v' + intToStr(n) + 'i64', irI64, wide, nil,
+                 speculatable, '');
+  vectorReduceBuiltin := call1(f, v, 'vsum');
 end;
 
 { The elementwise operators of vectors (LB-6): a scalar operand is

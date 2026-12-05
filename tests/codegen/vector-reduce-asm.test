@@ -1,0 +1,19 @@
+; VectorAny and VectorAll are a compare and a mask test (pmovmskb), the sum
+; of bytes is psadbw (SSE2, AVX2), a sum of integers a horizontal add (NEON's
+; saddlv), and a sum of singles adds the lanes in order (no reassociation, so
+; the result is the scalar loop's). Checked in the assembly.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/vector-reduce-asm.pas -o %t.sse.s
+; RUN: FileCheck --check-prefix=SSE %s < %t.sse.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S %S/Inputs/vector-reduce-asm.pas -o %t.avx2.s
+; RUN: FileCheck --check-prefix=AVX2 %s < %t.avx2.s
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -S %S/Inputs/vector-reduce-asm.pas -o %t.neon.s
+; RUN: FileCheck --check-prefix=NEON %s < %t.neon.s
+; REQUIRES: llvm-target-x86, llvm-target-aarch64
+; SSE-DAG: psadbw
+; SSE-DAG: pmovmskb
+; SSE-DAG: addss
+; AVX2-DAG: vpsadbw
+; AVX2-DAG: vpmovmskb
+; AVX2-DAG: vaddss
+; NEON-DAG: cmeq v{{[0-9]+}}.16b
+; NEON-DAG: saddlv

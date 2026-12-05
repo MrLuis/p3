@@ -4850,7 +4850,8 @@ begin
       bkAbs, bkSqr, bkOdd, bkOrd, bkChr, bkSucc, bkPred,
       bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan, bkTrunc, bkRound,
       bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
-      bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
+      bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
+      bkVectorSum, bkVectorAny, bkVectorAll:
         exit;
       bkExit:
         if (args.count > 0) and (paCurResult <> nil) then

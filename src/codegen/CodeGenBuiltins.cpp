@@ -1468,6 +1468,35 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     }
     return B.CreateSelect(Cmp, A, C, Min ? "vmin" : "vmax");
   }
+  case BuiltinKind::VectorAny: // whether some / every lane of a mask is true
+  case BuiltinKind::VectorAll: {
+    Expr *A = E->getArgs()[0];
+    unsigned N = llvm::cast<VectorType>(A->getType())->getCount();
+    llvm::Value *Bits = B.CreateTrunc(
+        visitExpr(A), llvm::FixedVectorType::get(B.getInt1Ty(), N), "lanes");
+    Bits = B.CreateBitCast(Bits, B.getIntNTy(N), "mask");
+    if (BD->getBuiltinKind() == BuiltinKind::VectorAny)
+      return B.CreateICmpNE(Bits, llvm::ConstantInt::get(Bits->getType(), 0), "any");
+    return B.CreateICmpEQ(Bits, llvm::Constant::getAllOnesValue(Bits->getType()),
+                          "all");
+  }
+  case BuiltinKind::VectorSum: { // in lane order for reals; wide integers for integers
+    Expr *A = E->getArgs()[0];
+    auto *VT = llvm::cast<VectorType>(A->getType());
+    Type *ET = VT->getElementType();
+    llvm::Value *V = visitExpr(A);
+    if (ET->isReal())
+      return B.CreateIntrinsic(
+          llvm::Intrinsic::vector_reduce_fadd, {V->getType()},
+          {llvm::ConstantFP::getNegativeZero(V->getType()->getScalarType()), V},
+          nullptr, "vsum");
+    llvm::Type *Wide = llvm::FixedVectorType::get(B.getInt64Ty(), VT->getCount());
+    if (V->getType() != Wide)
+      V = isSignedOrdinal(ET) ? B.CreateSExt(V, Wide, "vsum.ext")
+                              : B.CreateZExt(V, Wide, "vsum.ext");
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::vector_reduce_add, V, nullptr,
+                                  "vsum");
+  }
   case BuiltinKind::VectorLoad: { // from any address (alignment 1)
     if (E->getArgs().size() == 2) {
       llvm::Value *P = visitExpr(E->getArgs()[1]);

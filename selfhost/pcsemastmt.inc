@@ -2125,6 +2125,48 @@ begin
         end;
         res := vt;
       end;
+    bkVectorAny, bkVectorAll: { (mask): is some lane true / is every lane true }
+      begin
+        if not arity(1) then
+          exit;
+        t := check(argNode(e, 0));
+        if isError(t) then
+          exit;
+        if (t^.kind <> tyVector) or (getBase(t^.vecElement)^.kind <> tyBoolean) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a vector of booleans (a comparison of vectors), not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        res := tyBooleanT;
+      end;
+    bkVectorSum: { the lanes added: int64 / qword, or the lane type }
+      begin
+        if not arity(1) then
+          exit;
+        t := check(argNode(e, 0));
+        if isError(t) then
+          exit;
+        if (t^.kind <> tyVector) or
+           not (isIntegerLike(t^.vecElement) or (t^.vecElement^.kind = tyReal)) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a vector of integers or reals, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if t^.vecElement^.kind = tyReal then
+          res := t^.vecElement
+        else if isSignedIntegerLike(t^.vecElement) then
+          res := tyInt64T
+        else
+          res := tyQWordT;
+      end;
     bkVectorLoad: { VectorLoad(TVector, address) or VectorLoad(TVector, container, offset) }
       begin
         if (e^.args.count <> 2) and (e^.args.count <> 3) then

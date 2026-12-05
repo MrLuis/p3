@@ -145,6 +145,14 @@ BUILTIN_FUNC(VectorMin,    "vectormin")
 BUILTIN_FUNC(VectorMax,    "vectormax")
 BUILTIN_FUNC(VectorAbs,    "vectorabs")
 
+// Across the lanes (tp, objfpc; p3's own): VectorSum(a), the sum of the
+// lanes (an int64 or a qword for integer lanes, the lane type for real
+// ones, added in lane order); VectorAny(mask) and VectorAll(mask), whether
+// some / every lane of a vector of booleans is true.
+BUILTIN_FUNC(VectorSum, "vectorsum")
+BUILTIN_FUNC(VectorAny, "vectorany")
+BUILTIN_FUNC(VectorAll, "vectorall")
+
 // Safe bit/address/span operations (tp, objfpc; Stage E / safe RTL).
 BUILTIN_FUNC(DoubleToBits,   "doubletobits")
 BUILTIN_FUNC(BitsToDouble,   "bitstodouble")

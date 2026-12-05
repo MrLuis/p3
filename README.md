@@ -665,6 +665,15 @@ VectorStore(@Ys[I], VectorMax(X, 0));                 { the same }
 VectorStore(@Zs[I], VectorMin(VectorMax(X, Lo), Hi)); { a clamp }
 ```
 
+Across the lanes: `VectorAny(Mask)` and `VectorAll(Mask)` say whether some or
+every lane of a comparison is true (a compare and a test of its `VectorMask`),
+and `VectorSum(V)` adds the lanes. The sum of integer lanes is wide, so it
+cannot overflow a lane: an `Int64` for signed lanes and a `QWord` for unsigned
+ones (sixteen `Byte`s of 255 add to 4080; the sum wraps only past 64 bits). The
+sum of real lanes is in the lane type, added in lane order (lane 1, then lane 2,
+...), which is what a loop gives; LLVM does not reassociate it unless the
+program is compiled with `-ffast-math`.
+
 **Wider vectors and the target CPU.** The length is yours: `vector[32] of Byte`
 and `vector[64] of Byte` are one operation where the target has registers that
 wide, and several where it does not (two 16-byte operations on SSE2 or NEON),

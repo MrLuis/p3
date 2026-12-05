@@ -1129,6 +1129,44 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return VT;
   }
+  case BuiltinKind::VectorAny:   // (mask): is some lane true / is every lane true
+  case BuiltinKind::VectorAll: {
+    if (!Arity(1))
+      return errorType();
+    Type *T = check(Args[0]);
+    if (T->isError())
+      return T;
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT || !VT->getElementType()->getBase()->isBoolean()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling +
+                      "' expects a vector of booleans (a comparison of "
+                      "vectors), not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    return Ctx.getBooleanType();
+  }
+  case BuiltinKind::VectorSum: { // the lanes added: int64 / qword, or the lane type
+    if (!Arity(1))
+      return errorType();
+    Type *T = check(Args[0]);
+    if (T->isError())
+      return T;
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT || !(VT->getElementType()->isIntegerLike() ||
+                 VT->getElementType()->isReal())) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a vector of integers or "
+                  "reals, not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    Type *Elem = VT->getElementType();
+    if (Elem->isReal())
+      return Elem;
+    return Elem->isSignedIntegerLike() ? Ctx.getInt64Type() : Ctx.getQWordType();
+  }
   case BuiltinKind::VectorLoad: { // VectorLoad(TVector, address) or (TVector, container, offset)
     if (Args.size() != 2 && Args.size() != 3) {
       Diags.error(Callee.Loc,
