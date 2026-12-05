@@ -645,6 +645,26 @@ begin
 end;
 ```
 
+Lane by lane, without a branch: `VectorSelect(Mask, A, B)` takes `A`'s lane
+where the mask's is true and `B`'s where it is false (a blend), `VectorMin(A, B)`
+and `VectorMax(A, B)` the smaller and the larger lane, and `VectorAbs(A)` the
+absolute value (signed integer and real lanes). `Mask` is a comparison of
+vectors; a scalar operand is broadcast, as beside an operator, but at least
+one value operand is a vector. Integer lanes compare as their type does
+(unsigned for `Byte`); for real lanes `VectorMin` is `A < B ? A : B` and
+`VectorMax` is `A > B ? A : B`, so a NaN lane gives `B`'s, and
+`VectorAbs` of a `-0.0` lane is `0.0`. The abs of the most negative integer
+lane is itself (it wraps, as lanes do). On SSE2, AVX2 and NEON they become
+`pminub`, `maxps`, `vpmaxsd`, `vpabsd`, `vpblendvb`, `umin`, `smax`, `bsl` and
+the like (`tests/codegen/vector-minmax-asm.test`):
+
+```pascal
+var Mask := VectorLoad(TF8, @Xs[I]) > 0;
+VectorStore(@Ys[I], VectorSelect(Mask, X, 0));        { a ReLU, or }
+VectorStore(@Ys[I], VectorMax(X, 0));                 { the same }
+VectorStore(@Zs[I], VectorMin(VectorMax(X, Lo), Hi)); { a clamp }
+```
+
 **Wider vectors and the target CPU.** The length is yours: `vector[32] of Byte`
 and `vector[64] of Byte` are one operation where the target has registers that
 wide, and several where it does not (two 16-byte operations on SSE2 or NEON),

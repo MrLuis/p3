@@ -4849,7 +4849,8 @@ begin
       bkEof, bkEoln, bkFilePos, bkFileSize, bkGetFileHandle,
       bkAbs, bkSqr, bkOdd, bkOrd, bkChr, bkSucc, bkPred,
       bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan, bkTrunc, bkRound,
-      bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros:
+      bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
+      bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
         exit;
       bkExit:
         if (args.count > 0) and (paCurResult <> nil) then

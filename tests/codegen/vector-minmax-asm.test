@@ -1,0 +1,25 @@
+; VectorMin, VectorMax, VectorAbs and VectorSelect are single vector
+; instructions where the target has them: pminub, pmaxub and maxps
+; (SSE2), vpmaxsd, vpabsd and vpblendvb (AVX2), NEON's umin, smax, abs, fabs
+; and bsl. Checked in
+; the assembly, so it needs no machine of the kind to run.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/vector-minmax-asm.pas -o %t.sse.s
+; RUN: FileCheck --check-prefix=SSE %s < %t.sse.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S %S/Inputs/vector-minmax-asm.pas -o %t.avx2.s
+; RUN: FileCheck --check-prefix=AVX2 %s < %t.avx2.s
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -S %S/Inputs/vector-minmax-asm.pas -o %t.neon.s
+; RUN: FileCheck --check-prefix=NEON %s < %t.neon.s
+; REQUIRES: llvm-target-x86, llvm-target-aarch64
+; SSE-DAG: pminub
+; SSE-DAG: pmaxub
+; SSE-DAG: maxps
+; AVX2-DAG: vpminub {{.*}}%ymm
+; AVX2-DAG: vpmaxsd
+; AVX2-DAG: vpabsd
+; AVX2-DAG: vmaxps
+; AVX2-DAG: vpblendvb
+; NEON-DAG: umin v{{[0-9]+}}.16b
+; NEON-DAG: smax v{{[0-9]+}}.4s
+; NEON-DAG: {{[[:space:]]}}abs v{{[0-9]+}}.4s
+; NEON-DAG: fabs v{{[0-9]+}}.4s
+; NEON-DAG: bsl v{{[0-9]+}}.16b

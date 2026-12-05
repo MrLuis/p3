@@ -2796,6 +2796,7 @@ end;
 { --- Expressions: forward declarations --- }
 
 function visitExpr(e: PNode): TV; forward;
+function vectorLaneBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
 procedure visitStmt(s: PNode); forward;
 function withBase(w: PWithContext): TV; forward;
 function emitObject(e: PNode): TV; forward;
@@ -7399,6 +7400,8 @@ begin
           x := irCast('zext', x, irI64, 'mask');
         exit(x);
       end;
+    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
+      exit(vectorLaneBuiltin(e, k));
     bkVectorLoad: { from any address (alignment 1), or container+offset }
       begin
         argE := PNode(listGet(e^.args, 1));
@@ -7934,6 +7937,109 @@ begin
     c := irVecCmp('icmp', pred, l, r, 've.cmp');
   end;
   vectorLanes := irCast('zext', c, memType(e^.typ), 've.mask');
+end;
+
+{ VectorSelect(mask, a, b), VectorMin(a, b), VectorMax(a, b), VectorAbs(a),
+  lane by lane; a scalar operand is broadcast to every lane }
+function vectorLaneBuiltin(e: PNode; k: TBuiltinKind): TV;
+var
+  vt, et: PType;
+  vec, laneT: PIRType;
+  mask, a, c, cmp: TV;
+  real, signed, isMin: boolean;
+  pred, sfx: string;
+  f: PIRFunc;
+  firstArg: longint;
+
+  function operand(x: PNode): TV;
+  var
+    v, sv, inserted: TV;
+  begin
+    v := visitExpr(x);
+    if x^.typ^.kind = tyVector then
+      exit(v);
+    if real then
+      sv := toReal(v, x^.typ, et)
+    else
+    begin
+      sv := convertOrdinal(v, x^.typ, et);
+      if sv.t^.bits < laneT^.bits then
+        sv := irCast('zext', sv, laneT, '')
+      else if sv.t^.bits > laneT^.bits then
+        sv := irCast('trunc', sv, laneT, '');
+    end;
+    if irIsConst(sv) then
+      exit(irConstSplat(vec, sv));
+    inserted := irSplatInsert(vec, sv, 'splat.splatinsert');
+    operand := irSplatShuffle(vec, inserted, 'splat.splat');
+  end;
+
+begin
+  vt := e^.typ;
+  et := vt^.vecElement;
+  vec := memType(vt);
+  laneT := vec^.elem;
+  real := et^.kind = tyReal;
+  if k = bkVectorSelect then
+  begin
+    firstArg := 1;
+    mask := irCast('trunc', visitExpr(PNode(listGet(e^.args, 0))),
+                   irVector(vt^.vecCount, irI1), 'lanes');
+  end
+  else
+    firstArg := 0;
+  a := operand(PNode(listGet(e^.args, firstArg)));
+  if k = bkVectorAbs then
+  begin
+    if real then
+    begin
+      if laneT = irFloatT then
+        sfx := 'f32'
+      else
+        sfx := 'f64';
+      f := intrinsic('llvm.fabs.v' + intToStr(vt^.vecCount) + sfx, vec, vec, nil,
+                     speculatable, '');
+      exit(call1(f, a, 'vabs'));
+    end;
+    f := intrinsic('llvm.abs.v' + intToStr(vt^.vecCount) + laneT^.text, vec, vec,
+                   irI1, speculatablePlain, vec^.text + ', i1 immarg');
+    exit(call2(f, a, irConstBool(false), 'vabs'));
+  end;
+  c := operand(PNode(listGet(e^.args, firstArg + 1)));
+  if k = bkVectorSelect then
+    exit(irSelect(mask, a, c, 'vsel'));
+  isMin := k = bkVectorMin;
+  if real then
+  begin
+    if isMin then
+      pred := 'olt'
+    else
+      pred := 'ogt';
+    if isMin then
+      cmp := irVecCmp('fcmp', pred, a, c, 'vmin.cmp')
+    else
+      cmp := irVecCmp('fcmp', pred, a, c, 'vmax.cmp');
+  end
+  else
+  begin
+    signed := isSignedOrdinal(et);
+    if isMin then
+    begin
+      if signed then pred := 'slt' else pred := 'ult';
+    end
+    else
+    begin
+      if signed then pred := 'sgt' else pred := 'ugt';
+    end;
+    if isMin then
+      cmp := irVecCmp('icmp', pred, a, c, 'vmin.cmp')
+    else
+      cmp := irVecCmp('icmp', pred, a, c, 'vmax.cmp');
+  end;
+  if isMin then
+    vectorLaneBuiltin := irSelect(cmp, a, c, 'vmin')
+  else
+    vectorLaneBuiltin := irSelect(cmp, a, c, 'vmax');
 end;
 
 { The elementwise operators of vectors (LB-6): a scalar operand is

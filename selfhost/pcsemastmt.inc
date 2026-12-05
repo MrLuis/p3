@@ -1938,6 +1938,10 @@ var
   a0: PNode;
   v: PDecl;
   k: longint;
+  ts: array[0..2] of PType;
+  vt, ot: PType;
+  nOps, first: longint;
+  isSel, bad, fits: boolean;
 
   function arity(n: longint): boolean;
   var
@@ -2018,6 +2022,108 @@ begin
           exit;
         end;
         res := tyQWordT;
+      end;
+    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
+      begin
+        { (mask, a, b): a's lane where the mask's is true; (a, b); (a) }
+        isSel := bk = bkVectorSelect;
+        if isSel then
+          nOps := 3
+        else if bk = bkVectorAbs then
+          nOps := 1
+        else
+          nOps := 2;
+        if not arity(nOps) then
+          exit;
+        bad := false;
+        for k := 0 to nOps - 1 do
+        begin
+          ts[k] := check(argNode(e, k));
+          if isError(ts[k]) then
+            bad := true;
+        end;
+        if bad then
+          exit;
+        if isSel then
+          first := 1
+        else
+          first := 0;
+        if isSel then
+          if (ts[0]^.kind <> tyVector) or (getBase(ts[0]^.vecElement)^.kind <> tyBoolean) then
+          begin
+            ms('');
+            maCallee(e^.callee);
+            ma(' expects a vector of booleans (a comparison of vectors) first, not ');
+            maT(ts[0]);
+            errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+            exit;
+          end;
+        vt := nil;
+        for k := first to nOps - 1 do
+          if (vt = nil) and (ts[k]^.kind = tyVector) then
+            vt := ts[k];
+        if vt = nil then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          if isSel then
+            ma(' expects a vector among its values, not ')
+          else
+            ma(' expects a vector among its operands, not ');
+          maT(ts[first]);
+          errR(e^.callee.loc, nodeRange(e));
+          exit;
+        end;
+        elem := vt^.vecElement;
+        for k := first to nOps - 1 do
+        begin
+          ot := ts[k];
+          if ot^.kind = tyVector then
+            fits := areCompatible(ot, vt) and ((ot^.vecElement^.kind = tyReal) = (elem^.kind = tyReal))
+          else if elem^.kind = tyReal then
+            fits := isNumeric(ot)
+          else
+            fits := areCompatible(elem, ot);
+          if not fits then
+          begin
+            ms('');
+            maCallee(e^.callee);
+            ma(' expects ');
+            maT(vt);
+            ma(' or a value of its lanes'' type here, not ');
+            maT(ot);
+            errR(argNode(e, k)^.b, nodeRange(argNode(e, k)));
+            exit;
+          end;
+        end;
+        if isSel and (ts[0]^.vecCount <> vt^.vecCount) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a mask of ' + intToStr(vt^.vecCount) + ' lanes, not ');
+          maT(ts[0]);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if (not isSel) and (getBase(elem)^.kind = tyBoolean) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects lanes that are numbers, not booleans: ');
+          maT(vt);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if (bk = bkVectorAbs) and (elem^.kind <> tyReal) and (not isSignedIntegerLike(elem)) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects lanes that are signed integers or reals, not ');
+          maT(vt);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        res := vt;
       end;
     bkVectorLoad: { VectorLoad(TVector, address) or VectorLoad(TVector, container, offset) }
       begin

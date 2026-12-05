@@ -136,6 +136,15 @@ BUILTIN_FUNC(VectorMask,  "vectormask")
 BUILTIN_FUNC(VectorLoad,  "vectorload")
 BUILTIN_PROC(VectorStore, "vectorstore")
 
+// Lane by lane (tp, objfpc; p3's own): VectorSelect(mask, a, b), a's lane
+// where the mask's lane is true and b's where it is false; VectorMin(a, b),
+// VectorMax(a, b) and VectorAbs(a). A scalar operand is broadcast, as
+// beside an operator.
+BUILTIN_FUNC(VectorSelect, "vectorselect")
+BUILTIN_FUNC(VectorMin,    "vectormin")
+BUILTIN_FUNC(VectorMax,    "vectormax")
+BUILTIN_FUNC(VectorAbs,    "vectorabs")
+
 // Safe bit/address/span operations (tp, objfpc; Stage E / safe RTL).
 BUILTIN_FUNC(DoubleToBits,   "doubletobits")
 BUILTIN_FUNC(BitsToDouble,   "bitstodouble")

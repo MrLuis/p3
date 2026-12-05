@@ -2849,8 +2849,15 @@ begin
       exit(irPoison(a.t));
   end;
   i := newInst(res, name, true);
-  bufAdd(i^.text, 'select i1 ' + c.v + ', ' + a.t^.text + ' ' + a.v + ', ' +
-         b.t^.text + ' ' + b.v);
+  { a select of floating point values carries the fast-math flags, as
+    IRBuilder's CreateSelect gives it }
+  if fastMath and ((a.t = irFloatT) or (a.t = irDoubleT) or
+                   ((a.t^.kind = ikVector) and ((a.t^.elem = irFloatT) or (a.t^.elem = irDoubleT)))) then
+    bufAdd(i^.text, 'select fast ' + c.t^.text + ' ' + c.v + ', ' + a.t^.text + ' ' + a.v + ', ' +
+           b.t^.text + ' ' + b.v)
+  else
+    bufAdd(i^.text, 'select ' + c.t^.text + ' ' + c.v + ', ' + a.t^.text + ' ' + a.v + ', ' +
+           b.t^.text + ' ' + b.v);
   append(i);
   irSelect := irV(a.t, res);
 end;

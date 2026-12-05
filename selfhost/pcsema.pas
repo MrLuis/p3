@@ -681,6 +681,7 @@ begin
                     bkSeek, bkFilePos, bkFileSize, bkGetFileHandle,
                     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
                     bkVectorMask, bkVectorLoad, bkVectorStore,
+                    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
                     bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
                     bkSpanToString, bkSpanCopy, bkSpanFill,
                     bkAssignFile, bkCloseFile, bkExceptAddr];

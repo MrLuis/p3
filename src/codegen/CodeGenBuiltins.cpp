@@ -1421,6 +1421,53 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     Bits = B.CreateBitCast(Bits, B.getIntNTy(N), "mask");
     return B.CreateZExtOrTrunc(Bits, B.getInt64Ty(), "mask");
   }
+  case BuiltinKind::VectorSelect: // lane by lane: select, min, max, abs
+  case BuiltinKind::VectorMin:
+  case BuiltinKind::VectorMax:
+  case BuiltinKind::VectorAbs: {
+    BuiltinKind K = BD->getBuiltinKind();
+    auto Args = E->getArgs();
+    auto *VT = llvm::cast<VectorType>(E->getType());
+    Type *ET = VT->getElementType();
+    llvm::Type *LaneTy = memType(ET);
+    llvm::Value *Mask = nullptr;
+    if (K == BuiltinKind::VectorSelect) // (the lanes of 0 and 1 as bits)
+      Mask = B.CreateTrunc(visitExpr(Args[0]),
+                           llvm::FixedVectorType::get(B.getInt1Ty(), VT->getCount()),
+                           "lanes");
+    // a scalar operand is broadcast to every lane, as beside an operator
+    auto Operand = [&](Expr *X) -> llvm::Value * {
+      llvm::Value *V = visitExpr(X);
+      if (X->getType()->isVector())
+        return V;
+      if (ET->isReal())
+        V = toReal(V, X->getType(), ET);
+      else
+        V = B.CreateZExtOrTrunc(convertOrdinal(V, X->getType(), ET), LaneTy);
+      return B.CreateVectorSplat(VT->getCount(), V, "splat");
+    };
+    llvm::Value *A = Operand(Args[K == BuiltinKind::VectorSelect ? 1 : 0]);
+    if (K == BuiltinKind::VectorAbs)
+      return ET->isReal()
+                 ? B.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, A, nullptr, "vabs")
+                 : B.CreateBinaryIntrinsic(llvm::Intrinsic::abs, A, B.getFalse(),
+                                           nullptr, "vabs");
+    llvm::Value *C = Operand(Args[K == BuiltinKind::VectorSelect ? 2 : 1]);
+    if (K == BuiltinKind::VectorSelect)
+      return B.CreateSelect(Mask, A, C, "vsel");
+    bool Min = K == BuiltinKind::VectorMin;
+    llvm::Value *Cmp;
+    if (ET->isReal()) {
+      Cmp = B.CreateFCmp(Min ? llvm::CmpInst::FCMP_OLT : llvm::CmpInst::FCMP_OGT,
+                         A, C, Min ? "vmin.cmp" : "vmax.cmp");
+    } else {
+      bool S = isSignedOrdinal(ET);
+      Cmp = B.CreateICmp(Min ? (S ? llvm::CmpInst::ICMP_SLT : llvm::CmpInst::ICMP_ULT)
+                             : (S ? llvm::CmpInst::ICMP_SGT : llvm::CmpInst::ICMP_UGT),
+                         A, C, Min ? "vmin.cmp" : "vmax.cmp");
+    }
+    return B.CreateSelect(Cmp, A, C, Min ? "vmin" : "vmax");
+  }
   case BuiltinKind::VectorLoad: { // from any address (alignment 1)
     if (E->getArgs().size() == 2) {
       llvm::Value *P = visitExpr(E->getArgs()[1]);

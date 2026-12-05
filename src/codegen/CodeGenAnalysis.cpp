@@ -103,6 +103,10 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::PopCnt:
     case BuiltinKind::CountTrailingZeros:
     case BuiltinKind::CountLeadingZeros:
+    case BuiltinKind::VectorSelect:
+    case BuiltinKind::VectorMin:
+    case BuiltinKind::VectorMax:
+    case BuiltinKind::VectorAbs:
       return;
     case BuiltinKind::Exit:
       if (!Args.empty() && R && R->isFunction())

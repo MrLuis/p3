@@ -1047,6 +1047,88 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return Ctx.getQWordType();
   }
+  case BuiltinKind::VectorSelect: // (mask, a, b): a's lane where the mask's is true
+  case BuiltinKind::VectorMin:    // (a, b)
+  case BuiltinKind::VectorMax:
+  case BuiltinKind::VectorAbs: {  // (a)
+    BuiltinKind K = BD->getBuiltinKind();
+    bool Sel = K == BuiltinKind::VectorSelect;
+    size_t N = Sel ? 3 : K == BuiltinKind::VectorAbs ? 1 : 2;
+    if (!Arity(N))
+      return errorType();
+    Type *Ts[3] = {nullptr, nullptr, nullptr};
+    bool Bad = false;
+    for (size_t I = 0; I < N; ++I) {
+      Ts[I] = check(Args[I]);
+      Bad |= Ts[I]->isError();
+    }
+    if (Bad)
+      return errorType();
+    size_t First = Sel ? 1 : 0; // the operands that are lanes of the result
+    if (Sel) {
+      auto *MT = llvm::dyn_cast<VectorType>(Ts[0]);
+      if (!MT || !MT->getElementType()->getBase()->isBoolean()) {
+        Diags.error(Args[0]->getBeginLoc(),
+                    "'" + Callee.Spelling +
+                        "' expects a vector of booleans (a comparison of "
+                        "vectors) first, not " + quoted(Ts[0]),
+                    {Args[0]->getRange()});
+        return errorType();
+      }
+    }
+    VectorType *VT = nullptr; // the result: the first operand that is a vector
+    for (size_t I = First; I < N && !VT; ++I)
+      VT = llvm::dyn_cast<VectorType>(Ts[I]);
+    if (!VT) {
+      Diags.error(Callee.Loc,
+                  "'" + Callee.Spelling + "' expects a vector among its " +
+                      (Sel ? "values" : "operands") + ", not " +
+                      quoted(Ts[First]),
+                  {E->getRange()});
+      return errorType();
+    }
+    Type *Elem = VT->getElementType();
+    for (size_t I = First; I < N; ++I) {
+      bool Fits;
+      if (auto *OV = llvm::dyn_cast<VectorType>(Ts[I]))
+        Fits = areCompatible(OV, VT) &&
+               OV->getElementType()->isReal() == Elem->isReal();
+      else // a scalar that broadcasts to every lane, as beside an operator
+        Fits = Elem->isReal() ? Ts[I]->isNumeric() : areCompatible(Elem, Ts[I]);
+      if (!Fits) {
+        Diags.error(Args[I]->getBeginLoc(),
+                    "'" + Callee.Spelling + "' expects " + quoted(VT) +
+                        " or a value of its lanes' type here, not " +
+                        quoted(Ts[I]),
+                    {Args[I]->getRange()});
+        return errorType();
+      }
+    }
+    if (Sel && llvm::cast<VectorType>(Ts[0])->getCount() != VT->getCount()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a mask of " +
+                      std::to_string(VT->getCount()) + " lanes, not " +
+                      quoted(Ts[0]),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    if (!Sel && Elem->getBase()->isBoolean()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects lanes that are numbers, "
+                  "not booleans: " + quoted(VT),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    if (K == BuiltinKind::VectorAbs && !Elem->isReal() &&
+        !Elem->isSignedIntegerLike()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects lanes that are signed "
+                  "integers or reals, not " + quoted(VT),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    return VT;
+  }
   case BuiltinKind::VectorLoad: { // VectorLoad(TVector, address) or (TVector, container, offset)
     if (Args.size() != 2 && Args.size() != 3) {
       Diags.error(Callee.Loc,
