@@ -2803,6 +2803,13 @@ int64_t __pas_net_waits_abandoned(void) {
   return fd_waits_abandoned;
 }
 
+/* 1 when the caller runs in a task (its net calls park the task), 0 on a
+ * thread outside one (the main thread: they block it, and its other tasks
+ * wait). For unit netws, whose client picks Wait or the direct calls. */
+int32_t __pas_in_task(void) {
+  return context()->current != NULL;
+}
+
 /* The poller backend in place: 0 kevent, 1 epoll, 2 io_uring. For benchmark
  * reports and logs. For unit netasync. */
 int32_t __pas_net_fd_backend(void) {

@@ -1,0 +1,53 @@
+accept key: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+utf-8: TRUETRUETRUETRUE / FALSEFALSEFALSEFALSEFALSEFALSE
+frame sizes: 127 130 65539 65546 16
+text: text "hello"
+two in one buffer: text "a" binary(300)
+fragments, a ping between: fragment ping "p" fragment text "fragmented"
+binary 70000: binary(70000)
+cut short: [incomplete]
+header cut short: [incomplete]
+close 1000 with reason: close 1000 "done"
+close without payload: close 1005 ""
+pong: pong "po"
+client side, unmasked: text "from server"
+a UTF-8 character across fragments: fragment text "caf\xC3\xA9"
+unmasked to a server: ERROR 1002 (a client frame that is not masked)
+masked to a client: ERROR 1002 (a server frame that is masked)
+RSV1: ERROR 1002 (reserved bits set (no extension was agreed))
+RSV3: ERROR 1002 (reserved bits set (no extension was agreed))
+opcode 3: ERROR 1002 (unknown opcode 3)
+opcode 11: ERROR 1002 (unknown opcode 11)
+fragmented ping: ERROR 1002 (a control frame that is fragmented or longer than 125 bytes)
+ping of 126: ERROR 1002 (a control frame that is fragmented or longer than 125 bytes)
+continuation first: ERROR 1002 (a continuation frame without a message)
+new message inside one: fragment ERROR 1002 (a new message before the last one ended)
+bad UTF-8: ERROR 1007 (a text message that is not UTF-8)
+surrogate: ERROR 1007 (a text message that is not UTF-8)
+bad UTF-8 across fragments: fragment ERROR 1007 (a text message that is not UTF-8)
+close of 1 byte: ERROR 1002 (a close frame of 1 byte)
+close 1005 sent: ERROR 1002 (close code 1005 is not one to send)
+close 999: ERROR 1002 (close code 999 is not one to send)
+close 2000: ERROR 1002 (close code 2000 is not one to send)
+close 4999: close 4999 ""
+close reason not UTF-8: ERROR 1007 (a close reason that is not UTF-8)
+64-bit length, top bit set: ERROR 1002 (a frame length with its top bit set)
+over the limit: ERROR 1009 (a message larger than 1000 bytes)
+over the limit in fragments: fragment ERROR 1009 (a message larger than 1000 bytes)
+at the limit: binary(1000)
+async text, then a close: HTTP/1.1 101 Switching Protocols | text "hi" close 1000 | closed
+async ping, then a close: HTTP/1.1 101 Switching Protocols | pong "p?" close 1000 | closed
+async unmasked frame: HTTP/1.1 101 Switching Protocols | close 1002 | closed
+async bad UTF-8: HTTP/1.1 101 Switching Protocols | close 1007 | closed
+async reserved bit: HTTP/1.1 101 Switching Protocols | close 1002 | closed
+async opcode 3: HTTP/1.1 101 Switching Protocols | close 1002 | closed
+async too big: HTTP/1.1 101 Switching Protocols | close 1009 | closed
+async close without a code: HTTP/1.1 101 Switching Protocols | close 1005 | closed
+loop  text, then a close: HTTP/1.1 101 Switching Protocols | text "hi" close 1000 | closed
+loop  ping, then a close: HTTP/1.1 101 Switching Protocols | pong "p?" close 1000 | closed
+loop  unmasked frame: HTTP/1.1 101 Switching Protocols | close 1002 | closed
+loop  bad UTF-8: HTTP/1.1 101 Switching Protocols | close 1007 | closed
+loop  reserved bit: HTTP/1.1 101 Switching Protocols | close 1002 | closed
+loop  opcode 3: HTTP/1.1 101 Switching Protocols | close 1002 | closed
+loop  too big: HTTP/1.1 101 Switching Protocols | close 1009 | closed
+loop  close without a code: HTTP/1.1 101 Switching Protocols | close 1005 | closed

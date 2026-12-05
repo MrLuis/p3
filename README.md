@@ -948,8 +948,90 @@ end.
 `UuidV4` (random), `NilUuid`, `MaxUuid`, `UuidVariant`, `StrToUuid`,
 `UuidCompare` (byte order) and `UuidIsNil` complete it. Two version 7 ids made
 in the same millisecond are in no particular order. Version 3 and 5 (hashes of
-a name) wait for a hash unit. `A = B` on two TGUIDs is not supported: use
+a name) are not there yet (`hashes` has the SHA-1 version 5 needs). `A = B` on two TGUIDs is not supported: use
 `IsEqualGUID` or `UuidCompare`.
+
+## Hashes
+
+Unit `hashes` has SHA-1 and SHA-256 (FIPS 180-4) and base64 (RFC 4648). It
+works in every mode that has units:
+
+```pascal
+uses hashes;
+var
+  C: TSha256Context;
+  D: TSha256Digest;
+  Raw: string;
+begin
+  writeln(Sha256Hex('abc'));       { ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad }
+  writeln(Base64Encode('hello'));  { aGVsbG8= }
+  if Base64Decode('aGVsbG8=', Raw) then writeln(Raw);
+  Sha256Init(C);                   { data in pieces: Init, Update..., Final }
+  Sha256UpdateStr(C, 'part one, ');
+  Sha256UpdateStr(C, 'part two');
+  Sha256Final(C, D);
+  writeln(BytesToHex(D));
+end.
+```
+
+- `Sha1`, `Sha256` and their `...Hex` forms take a string.
+- `Sha1Update` and `Sha256Update` take a pointer and a length.
+- `BytesToStr` gives a digest's raw bytes, to base64 them for example.
+- `Base64Decode` returns false for text that isn't base64: a character
+  outside the alphabet, a bad length or padding, or bits set under the
+  padding.
+
+SHA-1 is here for the protocols that name it (the WebSocket handshake, UUID
+version 5, Git), not for anything new that needs collision resistance.
+Neither hash is a password hash.
+
+## WebSockets
+
+Unit `netws` adds WebSockets (RFC 6455) to `nethttp`'s two engines, and
+has a client:
+
+```pascal
+uses sysutils, netasync, netrouter, nethttp, netws;
+
+{ the async engine: the session runs in its connection's task }
+r.Get('/echo', procedure(C: THttpContext; R: TRouteContext) =>
+  WsAccept(C, procedure(Ws: TWebSocket) => begin
+    var M: TWsMessage;
+    while Ws.Receive(M) do       { parks the task until a message comes }
+      Ws.Send(M);
+  end));
+
+{ the loop engine: callbacks on the loop's thread }
+var E: TWsEvents;
+E.OnMessage := procedure(Ws: TWebSocket; const M: TWsMessage) => Ws.Send(M);
+r.Get('/echo', procedure(C: THttpContext; R: TRouteContext) => WsAcceptLoop(C, E));
+
+{ a client: await WsConnect(...) in a task, Wait(...) elsewhere }
+Ws := Wait(WsConnect('ws://127.0.0.1:8080/echo'));
+Ws.SendText('hello');
+if Ws.Receive(M) then writeln(M.Data);
+Ws.Close;
+Ws.Free;
+```
+
+- **Handshake:** `WsAccept` and `WsAcceptLoop` check it. A request that
+  isn't a WebSocket one gets 400 (426 for another version), and the call
+  returns false. `WsIsUpgrade(C)` tells first. The server offers
+  subprotocols in its order of preference (`'chat, superchat'`), and
+  `Ws.Subprotocol` is the one chosen.
+- **Messages** arrive whole: fragments are joined, and a text message must
+  be valid UTF-8. Pings are answered. The size limit is
+  `WsLimits.MaxMessageBytes` (16 MB).
+- **Closing:** `Close(Code, Reason)` starts the closing handshake.
+  `Receive` returns false when the connection is closing or closed, and
+  `CloseCode` and `CloseReason` give the peer's. A protocol error closes
+  with its code: 1002, 1007 or 1009.
+- **Sending:** on the async engine, any task may send (one message at a
+  time). On the loop engine, send only from the loop's own thread.
+- Under it is `nethttp`'s upgrade hook, `C.Upgrade`, which hands a
+  connection to another protocol after a 101. See
+  `examples/wschat` for a chat room.
+- Not supported: TLS (`wss://`) and extensions such as compression.
 
 ## ODBC
 

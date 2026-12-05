@@ -53,3 +53,4 @@ that. Executables go to the project's `bin/`, which git ignores.
 | `simd` | vectors of bytes and doubles, 128 and 256 bits, one program for old and new CPUs: `[Target('avx2')]` routines chosen at run time with `CpuHas`; see its [README](simd/README.md) |
 | `netasync` | a concurrent TCP echo server built on the `netasync` unit: async/await sockets, `scope`/`spawn`/`detached`, unit-library `threading`; see its [README](netasync/README.md) |
 | `netrouter` | chi-style routing with the `netrouter` unit: URL parameters, expressions, middleware, sub-routers, on a small netasync server; see its [README](netrouter/README.md) |
+| `wschat` | a chat room over WebSockets with the `netws` unit on netloop's event loop: a page served by `nethttp`, messages broadcast to everyone in the room; see its [README](wschat/README.md) |

@@ -554,6 +554,7 @@ void __pas_fd_poller_start(void);
 /* The wait records a cancelled io_uring wait abandoned by design (~72 B
  * each; the poll backends retire cleanly). For unit netasync's leak tests. */
 int64_t __pas_net_waits_abandoned(void);
+int32_t __pas_in_task(void);
 /* The netasync poller backend in place: 0 kevent, 1 epoll, 2 io_uring.
  * For benchmark reports and logs. */
 int32_t __pas_net_fd_backend(void);

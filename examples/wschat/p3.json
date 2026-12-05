@@ -1,0 +1,10 @@
+{
+  "name": "wschat",
+  "version": "0.1.0",
+  "description": "A chat room over WebSockets (netws) on netloop's event loop, with its page served by nethttp",
+  "main": "src/wschat.pas",
+  "output": "bin/wschat",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "optimize": 2
+}

@@ -103,6 +103,15 @@ type
   THttpContext = class;
   THttpHandler = reference to procedure(C: THttpContext);
 
+  { (loop engine) what a connection is after an upgrade (C.Upgrade): its
+    bytes go to Data (consume what is used: C.Consume), its end to Closed;
+    the connection frees it after Closed. Set it as C.Conn.Obj in the
+    upgrade's Next. }
+  THttpTakeover = class
+    procedure Data(C: TLoopConn); virtual; abstract;
+    procedure Closed(C: TLoopConn); virtual;
+  end;
+
   { A request and its answer. Its request part reads the buffer the request
     was parsed from: valid while the handler runs. }
   THttpContext = class
@@ -122,6 +131,10 @@ type
     FIsHead: Boolean;
     FPath: string;
     FPathMade: Boolean;
+    { an upgrade (Upgrade): run after the 101 is sent; the bytes read past
+      the request (async engine) }
+    FUpgraded: THttpHandler;
+    FPending: string;
     { the answer }
     FStatus: Integer;
     FContentType: string;
@@ -192,6 +205,20 @@ type
     { (loop engine) the answer comes later: Complete sends it }
     procedure Defer;
     procedure Complete;
+    { Switches protocols (WebSocket: see netws). The handler sets the answer
+      (101 and its headers; 'Connection: Upgrade' is written for it) and
+      calls Upgrade; once the answer is sent the connection is no longer
+      HTTP's and Next runs, once:
+        async engine: in the connection's task, with C.Socket and
+          C.UpgradePending (the bytes that came after the request); the
+          socket closes when Next returns;
+        loop engine: on the loop's thread; Then sets C.Conn.Obj to a
+          THttpTakeover, which gets the connection's bytes from then on
+          (those already received included).
+      C is freed after Next: keep nothing of it. An answer other than 101
+      is sent as usual and Next does not run. }
+    procedure Upgrade(const Next: THttpHandler);
+    function UpgradePending: string;
     { the whole answer: status line, headers, body (none for HEAD) }
     function Response: string;
     { the status line and headers only (Content-Length is the body's); the
@@ -506,6 +533,7 @@ begin
     414: Result := 'URI Too Long';
     415: Result := 'Unsupported Media Type';
     422: Result := 'Unprocessable Content';
+    426: Result := 'Upgrade Required';
     429: Result := 'Too Many Requests';
     431: Result := 'Request Header Fields Too Large';
     500: Result := 'Internal Server Error';
@@ -947,6 +975,8 @@ begin
   FHeadLength := -1;
   FAnswered := false;
   FClose := false;
+  FUpgraded := nil;
+  FPending := '';
 end;
 
 function THttpContext.Span(const S: THttpSpan): string;
@@ -1320,6 +1350,26 @@ begin
        '<a href="' + HttpHtmlEscape(Location) + '">' + HttpStatusText(Code) + '</a>.' + #10);
 end;
 
+procedure THttpTakeover.Closed(C: TLoopConn);
+begin
+end;
+
+procedure THttpContext.Upgrade(const Next: THttpHandler);
+begin
+  FUpgraded := Next;
+end;
+
+function THttpContext.UpgradePending: string;
+begin
+  Result := FPending;
+end;
+
+{ an upgrade to run now: a 101 with Then set }
+function Upgrading(C: THttpContext): Boolean;
+begin
+  Result := Assigned(C.FUpgraded) and (C.FStatus = 101);
+end;
+
 procedure THttpContext.Close;
 begin
   FClose := true;
@@ -1360,7 +1410,9 @@ var
   n, pos: Integer;
 begin
   { one allocation: the length first, then the pieces }
-  if KeepAlive then conn := CONN_KEEP else conn := CONN_CLOSE;
+  if (FStatus = 101) and Assigned(FUpgraded) then
+    conn := 'Connection: Upgrade'#13#10
+  else if KeepAlive then conn := CONN_KEEP else conn := CONN_CLOSE;
   noBody := (FStatus < 200) or (FStatus = 204) or (FStatus = 304);
   withBody := not noBody and not FIsHead and WithBytes;
   code := IntToStr(FStatus);
@@ -1674,6 +1726,23 @@ begin
     end;
     Ctx.WriteTo(c);
     if Assigned(Ctx.FAfter) then Ctx.FAfter(Ctx);
+    if Upgrading(Ctx) then
+    begin
+      { the connection is the upgrade's now: no more HTTP on it }
+      Ctx.FInPump := false;
+      c.Consume(off);
+      c.Obj := nil;
+      Ctx.FUpgraded(Ctx);
+      Ctx.Free;
+      if c.Obj is THttpTakeover then
+      begin
+        if c.InCount > 0 then
+          THttpTakeover(c.Obj).Data(c);  { what came with the request }
+      end
+      else
+        c.Close;
+      exit;
+    end;
     if not Ctx.KeepAlive then
       c.Close;
   end;
@@ -1730,7 +1799,16 @@ end;
 procedure LoopClose(C: TLoopConn);
 var
   ctx: THttpContext;
+  t: THttpTakeover;
 begin
+  if C.Obj is THttpTakeover then
+  begin
+    t := THttpTakeover(C.Obj);
+    C.Obj := nil;
+    t.Closed(C);
+    t.Free;
+    exit;
+  end;
   ctx := THttpContext(C.Obj);
   C.Obj := nil;
   if ctx = nil then
@@ -1748,6 +1826,11 @@ procedure LoopData(C: TLoopConn; B: THttpLoopBinding);
 var
   ctx: THttpContext;
 begin
+  if C.Obj is THttpTakeover then
+  begin
+    THttpTakeover(C.Obj).Data(C);
+    exit;
+  end;
   ctx := THttpContext(C.Obj);
   if ctx = nil then
   begin
@@ -1964,6 +2047,17 @@ begin
           exit;
       end;
       if Assigned(After) then After(ctx);
+      if Upgrading(ctx) then
+      begin
+        { the connection is the upgrade's: it gets what came after the
+          request, and the socket closes (finally) when it returns }
+        start := start + used;
+        SetLength(ctx.FPending, len - start);
+        if len > start then
+          Move((buf + start)^, ctx.FPending[1], len - start);
+        ctx.FUpgraded(ctx);
+        exit;
+      end;
       if not ctx.KeepAlive then
         exit;
       { the next request: what followed this one }

@@ -1,0 +1,37 @@
+async: subprotocol "superchat"
+async: text TRUE FALSE héllo, wörld
+async: binary 0 TRUE
+async: binary 1 TRUE
+async: binary 125 TRUE
+async: binary 126 TRUE
+async: binary 65535 TRUE
+async: binary 65536 TRUE
+async: binary 70000 TRUE
+async: binary 300000 TRUE
+async: TRUE after a ping
+async: closed TRUE, the server answered 1000
+async: server closed: TRUE 4000 "server says bye"
+async: 40 clients, 200 of 200 messages echoed
+async: plain GET: HTTP/1.1 400 Bad Request
+async: no key: HTTP/1.1 400 Bad Request
+async: version 8: HTTP/1.1 426 Upgrade Required (Sec-WebSocket-Version: 13)
+async: netws: the server answered HTTP/1.1 404 Not Found
+loop: subprotocol "superchat"
+loop: text TRUE FALSE héllo, wörld
+loop: binary 0 TRUE
+loop: binary 1 TRUE
+loop: binary 125 TRUE
+loop: binary 126 TRUE
+loop: binary 65535 TRUE
+loop: binary 65536 TRUE
+loop: binary 70000 TRUE
+loop: binary 300000 TRUE
+loop: TRUE after a ping
+loop: closed TRUE, the server answered 1000
+loop: server closed: TRUE 4000 "server says bye"
+loop: 40 clients, 200 of 200 messages echoed
+loop: plain GET: HTTP/1.1 400 Bad Request
+loop: no key: HTTP/1.1 400 Bad Request
+loop: version 8: HTTP/1.1 426 Upgrade Required (Sec-WebSocket-Version: 13)
+loop: netws: the server answered HTTP/1.1 404 Not Found
+sessions opened: 82, closed with 1000: 82
