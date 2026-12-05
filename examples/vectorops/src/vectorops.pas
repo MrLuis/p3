@@ -261,7 +261,11 @@ end;
 
 procedure Row(const Name: string; us, base: Double);
 begin
-  writeln(Format('  %-24s %10.1f us  %5.1fx', [Name, us, base / us]));
+  { (a clock that ticks in milliseconds, as Windows' does, can say 0) }
+  if us > 0 then
+    writeln(Format('  %-24s %10.1f us  %5.1fx', [Name, us, base / us]))
+  else
+    writeln(Format('  %-24s %10.1f us', [Name, us]));
 end;
 
 procedure ClampLoop1; begin ClampScalar(-50, 50); end;
