@@ -1,0 +1,41 @@
+empty
+  sha1   da39a3ee5e6b4b0d3255bfef95601890afd80709
+  sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+abc
+  sha1   a9993e364706816aba3e25717850c26c9cd0d89d
+  sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+448 bits
+  sha1   84983e441c3bd26ebaae4aa1f95129e5e54670f1
+  sha256 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+896 bits
+  sha1   a49b2446a02c645bf419f995b67091253a04a259
+  sha256 cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1
+million a
+  sha1   34aa973cd4c4daa4f61eeb2bdbad27316534016f
+  sha256 cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+ 54 00196f503f800064 17b4585479f820f2 TRUE
+ 55 adcfc6a3e1dd4bb2 ed207db9a0b8bd08 TRUE
+ 56 c633c55b84c2f0f5 370e211c8cc58f01 TRUE
+ 57 f64a736d8da49e28 143a6fab3a7eb694 TRUE
+ 58 94a0869d887cb1ea 34a9b6ec71439b5b TRUE
+ 59 9c72b71aa8c82450 11829e0e42c94bc9 TRUE
+ 60 c556c313ac654f83 24fd1929279d4be8 TRUE
+ 61 de6b65a727133c19 a017a9eb07ceae27 TRUE
+ 62 28387c09a16d8bfe 6b42fae1a8e4cbbf TRUE
+ 63 91f57a6b59919dc9 37de6d4d4ae48476 TRUE
+ 64 17c4b4f44bcbc0b2 0e1a49c1e6020a98 TRUE
+ 65 4415fbc1879eeb3c 7e3cf574f6ca5c5e TRUE
+ 66 b9124b974c7426b0 4e214c80aac24b7d TRUE
+accept s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+'' 'Zg==' 'Zm8=' 'Zm9v' 'Zm9vYg==' 'Zm9vYmE=' 'Zm9vYmFy'
+decode '' = ''
+decode 'Zg==' = 'f'
+decode 'Zm8=' = 'fo'
+decode 'Zm9vYmFy' = 'foobar'
+256 bytes round trip TRUE 344
+decode 'Zg=' refused
+decode 'Zg=a' refused
+decode 'Z===' refused
+decode 'Zh==' refused
+decode 'Zm9v YmFy' refused
+decode 'Zm9v*mFy' refused
