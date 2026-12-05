@@ -1424,7 +1424,9 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
   case BuiltinKind::VectorSelect: // lane by lane: select, min, max, abs
   case BuiltinKind::VectorMin:
   case BuiltinKind::VectorMax:
-  case BuiltinKind::VectorAbs: {
+  case BuiltinKind::VectorAbs:
+  case BuiltinKind::VectorSqrt:
+  case BuiltinKind::VectorFma: {
     BuiltinKind K = BD->getBuiltinKind();
     auto Args = E->getArgs();
     auto *VT = llvm::cast<VectorType>(E->getType());
@@ -1452,7 +1454,14 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
                  ? B.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, A, nullptr, "vabs")
                  : B.CreateBinaryIntrinsic(llvm::Intrinsic::abs, A, B.getFalse(),
                                            nullptr, "vabs");
+    if (K == BuiltinKind::VectorSqrt)
+      return B.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, A, nullptr, "vsqrt");
     llvm::Value *C = Operand(Args[K == BuiltinKind::VectorSelect ? 2 : 1]);
+    if (K == BuiltinKind::VectorFma) {
+      llvm::Value *D = Operand(Args[2]);
+      return B.CreateIntrinsic(llvm::Intrinsic::fma, {A->getType()}, {A, C, D},
+                               nullptr, "vfma");
+    }
     if (K == BuiltinKind::VectorSelect)
       return B.CreateSelect(Mask, A, C, "vsel");
     bool Min = K == BuiltinKind::VectorMin;
@@ -1467,6 +1476,18 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
                          A, C, Min ? "vmin.cmp" : "vmax.cmp");
     }
     return B.CreateSelect(Cmp, A, C, Min ? "vmin" : "vmax");
+  }
+  case BuiltinKind::VectorShuffle: { // lane k is lane ik of a (a then b)
+    auto Args = E->getArgs();
+    bool Two = Args[1]->getType()->isVector();
+    llvm::Value *A = visitExpr(Args[0]);
+    llvm::Value *Bv = Two ? visitExpr(Args[1]) : nullptr;
+    llvm::SmallVector<int, 64> Mask;
+    for (size_t I = Two ? 2 : 1; I < Args.size(); ++I)
+      Mask.push_back(static_cast<int>(
+          llvm::cast<llvm::ConstantInt>(visitExpr(Args[I]))->getSExtValue()));
+    return Two ? B.CreateShuffleVector(A, Bv, Mask, "vshuf")
+               : B.CreateShuffleVector(A, Mask, "vshuf");
   }
   case BuiltinKind::VectorAny: // whether some / every lane of a mask is true
   case BuiltinKind::VectorAll: {

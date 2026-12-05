@@ -674,6 +674,24 @@ sum of real lanes is in the lane type, added in lane order (lane 1, then lane 2,
 ...), which is what a loop gives; LLVM does not reassociate it unless the
 program is compiled with `-ffast-math`.
 
+`VectorSqrt(V)` and `VectorFma(A, B, C)` (`A * B + C` with a single rounding, so
+`(1 + 2^-27)(1 - 2^-27) - 1` is `-2^-54` where the loop's `a * b + c` is 0) work
+on real lanes, and a scalar operand is broadcast. Without a hardware FMA (the
+generic x86-64; NEON and `-mcpu=x86-64-v3` have it) each lane calls the C
+library's `fma`: the result is the same and slower, so `VectorFma` in a hot loop
+wants `-mcpu`, `-mattr=+fma` or `[Target('avx2,fma')]` with a `CpuHas(cfFMA)`
+test.
+
+`VectorShuffle(V, I0, I1, ...)` takes lane `I0` of `V` as lane 1 of the result,
+lane `I1` as lane 2, and so on, with one constant index for every lane of `V`;
+`VectorShuffle(A, B, I0, ...)` indexes `A` followed by `B` (`0..N-1` is `A`,
+`N..2N-1` is `B`). The indices are constants (`0..N-1`, or `0..2N-1` with two
+vectors) and the result has the type of `V`: `VectorShuffle(V, 3, 2, 1, 0)`
+reverses four lanes, `VectorShuffle(A, B, 0, 4, 1, 5)` interleaves the low
+halves of two, and `VectorShuffle(V, 2, 2, 2, 2)` broadcasts lane 3. A
+shuffle of a mask (a vector of booleans) is a mask. A shuffle whose pattern is
+only known at run time is not here yet.
+
 **Wider vectors and the target CPU.** The length is yours: `vector[32] of Byte`
 and `vector[64] of Byte` are one operation where the target has registers that
 wide, and several where it does not (two 16-byte operations on SSE2 or NEON),

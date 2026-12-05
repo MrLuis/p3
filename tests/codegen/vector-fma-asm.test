@@ -1,0 +1,25 @@
+; VectorSqrt is sqrtps / sqrtpd (vsqrtps on AVX2, fsqrt on NEON); VectorFma is
+; one vfmadd231ps where the target has FMA (x86-64-v3, -mattr=+fma) or
+; fmla on NEON, and a call to fmaf per lane where it has not (the generic
+; x86-64: right, and slower: [Target('fma')] or -mcpu); VectorShuffle is a
+; shuffle (shufps, vshufps, punpcklbw, rev64, zip1). Checked in the assembly.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/vector-fma-asm.pas -o %t.sse.s
+; RUN: FileCheck --check-prefix=SSE %s < %t.sse.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S %S/Inputs/vector-fma-asm.pas -o %t.avx2.s
+; RUN: FileCheck --check-prefix=AVX2 %s < %t.avx2.s
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -S %S/Inputs/vector-fma-asm.pas -o %t.neon.s
+; RUN: FileCheck --check-prefix=NEON %s < %t.neon.s
+; REQUIRES: llvm-target-x86, llvm-target-aarch64
+; SSE-DAG: sqrtps
+; SSE-DAG: sqrtpd
+; SSE-DAG: shufps
+; SSE-DAG: punpcklbw
+; SSE-DAG: fmaf
+; AVX2-DAG: vsqrtps
+; AVX2-DAG: vfmadd231ps
+; AVX2-DAG: vshufps
+; AVX2-DAG: vpunpcklbw
+; NEON-DAG: fsqrt v{{[0-9]+}}.4s
+; NEON-DAG: fmla v{{[0-9]+}}.4s
+; NEON-DAG: rev64
+; NEON-DAG: zip1 v{{[0-9]+}}.16b

@@ -1050,10 +1050,14 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
   case BuiltinKind::VectorSelect: // (mask, a, b): a's lane where the mask's is true
   case BuiltinKind::VectorMin:    // (a, b)
   case BuiltinKind::VectorMax:
-  case BuiltinKind::VectorAbs: {  // (a)
+  case BuiltinKind::VectorAbs:    // (a)
+  case BuiltinKind::VectorSqrt:   // (a), real lanes
+  case BuiltinKind::VectorFma: {  // (a, b, c), real lanes
     BuiltinKind K = BD->getBuiltinKind();
     bool Sel = K == BuiltinKind::VectorSelect;
-    size_t N = Sel ? 3 : K == BuiltinKind::VectorAbs ? 1 : 2;
+    size_t N = (Sel || K == BuiltinKind::VectorFma) ? 3
+               : (K == BuiltinKind::VectorAbs || K == BuiltinKind::VectorSqrt) ? 1
+                                                                                 : 2;
     if (!Arity(N))
       return errorType();
     Type *Ts[3] = {nullptr, nullptr, nullptr};
@@ -1112,6 +1116,14 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
                   {Args[0]->getRange()});
       return errorType();
     }
+    if ((K == BuiltinKind::VectorSqrt || K == BuiltinKind::VectorFma) &&
+        !Elem->isReal()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects lanes that are reals, not " +
+                      quoted(VT),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
     if (!Sel && Elem->getBase()->isBoolean()) {
       Diags.error(Args[0]->getBeginLoc(),
                   "'" + Callee.Spelling + "' expects lanes that are numbers, "
@@ -1128,6 +1140,65 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
       return errorType();
     }
     return VT;
+  }
+  case BuiltinKind::VectorShuffle: { // (a, i0..iN-1) or (a, b, i0..iN-1)
+    if (Args.size() < 2) {
+      Diags.error(Callee.Loc,
+                  "'" + Callee.Spelling + "' expects a vector and the lanes "
+                  "to take",
+                  {E->getRange()});
+      for (Expr *A : Args)
+        check(A);
+      return errorType();
+    }
+    Type *T = check(Args[0]);
+    Type *T1 = check(Args[1]);
+    if (T->isError() || T1->isError())
+      return errorType();
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a vector, not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    int64_t N = VT->getCount();
+    bool Two = T1->isVector();
+    if (Two && !areCompatible(T1, VT)) {
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a second vector of " +
+                      quoted(VT) + ", not " + quoted(T1),
+                  {Args[1]->getRange()});
+      return errorType();
+    }
+    size_t First = Two ? 2 : 1;
+    if (static_cast<int64_t>(Args.size() - First) != N) {
+      Diags.error(Callee.Loc,
+                  "'" + Callee.Spelling + "' expects " + std::to_string(N) +
+                      " lane indices (the lanes of " + quoted(VT) + "), not " +
+                      std::to_string(Args.size() - First),
+                  {E->getRange()});
+      return errorType();
+    }
+    int64_t Limit = Two ? 2 * N : N;
+    bool Bad = false;
+    for (size_t I = First; I < Args.size(); ++I) {
+      auto C = evaluateConstant(Args[I], "a lane index");
+      if (!C || C->Value.K != ConstValue::Ordinal) {
+        if (C)
+          Diags.error(Args[I]->getBeginLoc(),
+                      "a lane index must be an integer constant",
+                      {Args[I]->getRange()});
+        Bad = true;
+      } else if (C->Value.Int < 0 || C->Value.Int >= Limit) {
+        Diags.error(Args[I]->getBeginLoc(),
+                    "lane index " + std::to_string(C->Value.Int) +
+                        " is out of range 0.." + std::to_string(Limit - 1),
+                    {Args[I]->getRange()});
+        Bad = true;
+      }
+    }
+    return Bad ? errorType() : T;
   }
   case BuiltinKind::VectorAny:   // (mask): is some lane true / is every lane true
   case BuiltinKind::VectorAll: {

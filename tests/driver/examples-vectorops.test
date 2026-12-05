@@ -1,0 +1,13 @@
+; examples/vectorops: the scalar loops and the vector versions (min, max, abs, sum,
+; fma, sqrt, select, any, all, shuffle) give the same answers.
+; RUN: rm -rf %t && mkdir -p %t && cp -R %S/../../examples/vectorops %t/
+; RUN: rm -rf %t/vectorops/bin
+; RUN: cd %t/vectorops && %p3-project 2>&1 | count 0
+; RUN: %t/vectorops/bin/vectorops | FileCheck %s
+; CHECK: clamps agree
+; CHECK: abs sums agree
+; CHECK: lengths agree
+; CHECK: thresholds agree
+; CHECK: byte swaps agree
+; CHECK: interleaves agree
+; CHECK: VectorShuffle, two sources

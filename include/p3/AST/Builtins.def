@@ -153,6 +153,15 @@ BUILTIN_FUNC(VectorSum, "vectorsum")
 BUILTIN_FUNC(VectorAny, "vectorany")
 BUILTIN_FUNC(VectorAll, "vectorall")
 
+// Real lanes (tp, objfpc; p3's own): VectorSqrt(a); VectorFma(a, b, c), a * b
+// + c with one rounding (a scalar operand is broadcast). And VectorShuffle(a,
+// i0, ..., iN-1) / VectorShuffle(a, b, i0, ..., iN-1): lane k of the result
+// is lane ik of a (of a followed by b, for indices from N up); the indices
+// are constants.
+BUILTIN_FUNC(VectorSqrt,    "vectorsqrt")
+BUILTIN_FUNC(VectorFma,     "vectorfma")
+BUILTIN_FUNC(VectorShuffle, "vectorshuffle")
+
 // Safe bit/address/span operations (tp, objfpc; Stage E / safe RTL).
 BUILTIN_FUNC(DoubleToBits,   "doubletobits")
 BUILTIN_FUNC(BitsToDouble,   "bitstodouble")

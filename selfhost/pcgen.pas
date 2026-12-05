@@ -678,6 +678,25 @@ begin
   intrinsic := f;
 end;
 
+{ An intrinsic of three parameters (llvm.fma) }
+function intrinsic3(const name: string; ret: PIRType; const p1, p2, p3: PIRType;
+                    const attrs, paramText: string): PIRFunc;
+var
+  f: PIRFunc;
+  list: TPtrList;
+begin
+  f := irFindFunction(name);
+  if f <> nil then
+    exit(f);
+  listInit(list);
+  listAdd(list, p1);
+  listAdd(list, p2);
+  listAdd(list, p3);
+  f := irDeclareFunction(name, ret, list, attrs, paramText);
+  listFree(list);
+  intrinsic3 := f;
+end;
+
 function rtFn(const name: string): PIRFunc;
 begin
   rtFn := irFindFunction(name);
@@ -2798,6 +2817,7 @@ end;
 function visitExpr(e: PNode): TV; forward;
 function vectorLaneBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
 function vectorReduceBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
+function vectorShuffleBuiltin(e: PNode): TV; forward;
 procedure visitStmt(s: PNode); forward;
 function withBase(w: PWithContext): TV; forward;
 function emitObject(e: PNode): TV; forward;
@@ -7401,8 +7421,10 @@ begin
           x := irCast('zext', x, irI64, 'mask');
         exit(x);
       end;
-    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
+    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs, bkVectorSqrt, bkVectorFma:
       exit(vectorLaneBuiltin(e, k));
+    bkVectorShuffle:
+      exit(vectorShuffleBuiltin(e));
     bkVectorSum, bkVectorAny, bkVectorAll:
       exit(vectorReduceBuiltin(e, k));
     bkVectorLoad: { from any address (alignment 1), or container+offset }
@@ -7953,6 +7975,7 @@ var
   pred, sfx: string;
   f: PIRFunc;
   firstArg: longint;
+  d: TV;
 
   function operand(x: PNode): TV;
   var
@@ -8008,7 +8031,28 @@ begin
                    irI1, speculatablePlain, vec^.text + ', i1 immarg');
     exit(call2(f, a, irConstBool(false), 'vabs'));
   end;
+  if k = bkVectorSqrt then
+  begin
+    if laneT = irFloatT then
+      sfx := 'f32'
+    else
+      sfx := 'f64';
+    f := intrinsic('llvm.sqrt.v' + intToStr(vt^.vecCount) + sfx, vec, vec, nil,
+                   speculatable, '');
+    exit(call1(f, a, 'vsqrt'));
+  end;
   c := operand(PNode(listGet(e^.args, firstArg + 1)));
+  if k = bkVectorFma then
+  begin
+    d := operand(PNode(listGet(e^.args, 2)));
+    if laneT = irFloatT then
+      sfx := 'f32'
+    else
+      sfx := 'f64';
+    f := intrinsic3('llvm.fma.v' + intToStr(vt^.vecCount) + sfx, vec, vec, vec, vec,
+                    speculatable, '');
+    exit(call3(f, a, c, d, 'vfma'));
+  end;
   if k = bkVectorSelect then
     exit(irSelect(mask, a, c, 'vsel'));
   isMin := k = bkVectorMin;
@@ -8099,6 +8143,48 @@ begin
   f := intrinsic('llvm.vector.reduce.add.v' + intToStr(n) + 'i64', irI64, wide, nil,
                  speculatable, '');
   vectorReduceBuiltin := call1(f, v, 'vsum');
+end;
+
+{ VectorShuffle(a, i0, ...) or (a, b, i0, ...): the lane indices are
+  constants }
+function vectorShuffleBuiltin(e: PNode): TV;
+var
+  a, b, iv: TV;
+  two: boolean;
+  first, j: longint;
+  idx: int64;
+  maskText: string;
+  allZero: boolean;
+begin
+  two := PNode(listGet(e^.args, 1))^.typ^.kind = tyVector;
+  a := visitExpr(PNode(listGet(e^.args, 0)));
+  if two then
+  begin
+    b := visitExpr(PNode(listGet(e^.args, 1)));
+    first := 2;
+  end
+  else
+  begin
+    b := a;
+    first := 1;
+  end;
+  maskText := '<';
+  allZero := true;
+  for j := first to e^.args.count - 1 do
+  begin
+    iv := visitExpr(PNode(listGet(e^.args, j)));
+    if not irIsConstInt(iv, idx) then
+      idx := 0;
+    if idx <> 0 then
+      allZero := false;
+    if j > first then
+      maskText := maskText + ', ';
+    maskText := maskText + 'i32 ' + intToStr(idx);
+  end;
+  maskText := maskText + '>';
+  if allZero then
+    maskText := 'zeroinitializer';
+  vectorShuffleBuiltin := irShuffle(a, b, not two, maskText, 'vshuf');
 end;
 
 { The elementwise operators of vectors (LB-6): a scalar operand is

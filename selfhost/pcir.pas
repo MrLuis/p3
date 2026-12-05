@@ -193,6 +193,9 @@ function irConstSplat(vec: PIRType; const scalar: TV): TV;
   into a poison vector, then the broadcast shuffle. }
 function irSplatInsert(vec: PIRType; const scalar: TV; const name: string): TV;
 function irSplatShuffle(vec: PIRType; const inserted: TV; const name: string): TV;
+{ shufflevector a, b with a constant mask text ('<i32 3, i32 2>' or
+  'zeroinitializer'); b is poison for one source }
+function irShuffle(const a, b: TV; oneSource: boolean; const maskText, name: string): TV;
 function irStructLit(const fields: TPtrList): PIRType;
 { A named struct; the name is made unique as LLVM does (name.0, ...). }
 function irStructNamed(const name: string; const fields: TPtrList): PIRType;
@@ -2284,6 +2287,22 @@ begin
                   ' x i32> zeroinitializer');
   append(i);
   irSplatShuffle := irV(vec, res);
+end;
+
+function irShuffle(const a, b: TV; oneSource: boolean; const maskText, name: string): TV;
+var
+  i: PIRInst;
+  res: string;
+begin
+  i := newInst(res, name, true);
+  if oneSource then
+    bufAdd(i^.text, 'shufflevector ' + a.t^.text + ' ' + a.v + ', ' + a.t^.text +
+                    ' poison, <' + intToStr(a.t^.count) + ' x i32> ' + maskText)
+  else
+    bufAdd(i^.text, 'shufflevector ' + a.t^.text + ' ' + a.v + ', ' + b.t^.text + ' ' +
+                    b.v + ', <' + intToStr(a.t^.count) + ' x i32> ' + maskText);
+  append(i);
+  irShuffle := irV(a.t, res);
 end;
 
 

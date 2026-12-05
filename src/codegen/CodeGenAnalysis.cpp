@@ -110,6 +110,9 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::VectorSum:
     case BuiltinKind::VectorAny:
     case BuiltinKind::VectorAll:
+    case BuiltinKind::VectorSqrt:
+    case BuiltinKind::VectorFma:
+    case BuiltinKind::VectorShuffle:
       return;
     case BuiltinKind::Exit:
       if (!Args.empty() && R && R->isFunction())

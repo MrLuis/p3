@@ -1,0 +1,9 @@
+{
+  "name": "vectorops",
+  "version": "0.1.0",
+  "description": "Vector select, min, max, abs, sum, any, all, sqrt, fma and shuffle on six small jobs",
+  "main": "src/vectorops.pas",
+  "output": "bin/vectorops",
+  "mode": "objfpc",
+  "optimize": 2
+}

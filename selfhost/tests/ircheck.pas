@@ -100,6 +100,9 @@ function LLVMConstIntToPtr(v, t: pointer): pointer; cdecl;
 function LLVMConstNull(t: pointer): pointer; cdecl; external name 'LLVMConstNull';
 function LLVMGetUndef(t: pointer): pointer; cdecl; external name 'LLVMGetUndef';
 function LLVMGetPoison(t: pointer): pointer; cdecl; external name 'LLVMGetPoison';
+function LLVMTypeOf(v: pointer): pointer; cdecl; external name 'LLVMTypeOf';
+function LLVMConstVector(vals: pointer; count: longword): pointer; cdecl;
+  external name 'LLVMConstVector';
 function LLVMConstArray2(elem: pointer; var vals: pointer; n: int64): pointer; cdecl;
   external name 'LLVMConstArray2';
 function LLVMConstStructInContext(c: pointer; var vals: pointer; n, isPacked: longint): pointer;
@@ -2609,6 +2612,38 @@ var
     keep(r_, p);
   end;
 
+  { VectorShuffle: one source (the second operand poison) or two, with a
+    mask of indices, which is zeroinitializer when all are 0 }
+  procedure shuffle(const x, y: TVal; const idx: array of longint; two: boolean);
+  var
+    vals: array[0..7] of pointer;
+    n, j: longint;
+    allZero: boolean;
+    mask: pointer;
+    maskText: string;
+    r_: TVal;
+  begin
+    n := length(idx);
+    allZero := true;
+    maskText := '<';
+    for j := 0 to n - 1 do
+    begin
+      vals[j] := LLVMConstInt(tInt(32).l, idx[j], 0);
+      if idx[j] <> 0 then allZero := false;
+      if j > 0 then maskText := maskText + ', ';
+      maskText := maskText + 'i32 ' + intToStr(idx[j]);
+    end;
+    maskText := maskText + '>';
+    if allZero then maskText := 'zeroinitializer';
+    mask := LLVMConstVector(@vals[0], n);
+    if two then
+      r_.l := LLVMBuildShuffleVector(bld, x.l, y.l, mask, cn)
+    else
+      r_.l := LLVMBuildShuffleVector(bld, x.l, LLVMGetPoison(LLVMTypeOf(x.l)), mask, cn);
+    r_.p := irShuffle(x.p, y.p, not two, maskText, '');
+    keep(r_, p);
+  end;
+
   { CreateVectorSplat of a constant, which folds }
   procedure constSplat(const vt: TT; const scalar: TVal);
   var
@@ -2657,6 +2692,11 @@ begin
     keep(cast('zext', a, tVector(4, tInt(64))), p);
     keep(cast('trunc', a, vb), p);
     splat(vi, arg32);
+    shuffle(a, a, [3, 2, 1, 0], false);
+    shuffle(a, a, [0, 0, 0, 0], false);
+    shuffle(a, a, [0, 1, 2, 3], false);
+    shuffle(a, vZero(vi), [0, 4, 1, 5], true);
+    shuffle(d, d, [2, 3, 0, 1], false);
     { constant scalars: zeros (and -0.0, which is not one), others }
     constSplat(vi, vInt(i32, 5));
     constSplat(vi, vInt(i32, 0));

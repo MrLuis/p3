@@ -1942,6 +1942,7 @@ var
   vt, ot: PType;
   nOps, first: longint;
   isSel, bad, fits: boolean;
+  cst: TConstant;
 
   function arity(n: longint): boolean;
   var
@@ -2023,14 +2024,16 @@ begin
         end;
         res := tyQWordT;
       end;
-    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs:
+    bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs, bkVectorSqrt, bkVectorFma:
       begin
         { (mask, a, b): a's lane where the mask's is true; (a, b); (a) }
         isSel := bk = bkVectorSelect;
         if isSel then
           nOps := 3
-        else if bk = bkVectorAbs then
+        else if (bk = bkVectorAbs) or (bk = bkVectorSqrt) then
           nOps := 1
+        else if bk = bkVectorFma then
+          nOps := 3
         else
           nOps := 2;
         if not arity(nOps) then
@@ -2105,6 +2108,15 @@ begin
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
           exit;
         end;
+        if ((bk = bkVectorSqrt) or (bk = bkVectorFma)) and (elem^.kind <> tyReal) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects lanes that are reals, not ');
+          maT(vt);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
         if (not isSel) and (getBase(elem)^.kind = tyBoolean) then
         begin
           ms('');
@@ -2124,6 +2136,83 @@ begin
           exit;
         end;
         res := vt;
+      end;
+    bkVectorShuffle: { (a, i0..iN-1) or (a, b, i0..iN-1) }
+      begin
+        if e^.args.count < 2 then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a vector and the lanes to take');
+          errR(e^.callee.loc, nodeRange(e));
+          for k := 0 to e^.args.count - 1 do
+            check(argNode(e, k));
+          exit;
+        end;
+        t := check(argNode(e, 0));
+        lt := check(argNode(e, 1));
+        if isError(t) or isError(lt) then
+          exit;
+        if t^.kind <> tyVector then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a vector, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        isSel := lt^.kind = tyVector; { two sources }
+        if isSel and not areCompatible(lt, t) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a second vector of ');
+          maT(t);
+          ma(', not ');
+          maT(lt);
+          errR(argNode(e, 1)^.b, nodeRange(argNode(e, 1)));
+          exit;
+        end;
+        if isSel then
+          first := 2
+        else
+          first := 1;
+        if e^.args.count - first <> t^.vecCount then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects ' + intToStr(t^.vecCount) + ' lane indices (the lanes of ');
+          maT(t);
+          ma('), not ' + intToStr(e^.args.count - first));
+          errR(e^.callee.loc, nodeRange(e));
+          exit;
+        end;
+        bad := false;
+        if isSel then
+          nOps := 2 * t^.vecCount
+        else
+          nOps := t^.vecCount;
+        for k := first to e^.args.count - 1 do
+        begin
+          if not evaluateConstant(argNode(e, k), 'a lane index', cst) then
+            bad := true
+          else if cst.value.kind <> ckOrdinal then
+          begin
+            ms('a lane index must be an integer constant');
+            errR(argNode(e, k)^.b, nodeRange(argNode(e, k)));
+            bad := true;
+          end
+          else if (cst.value.intVal < 0) or (cst.value.intVal >= nOps) then
+          begin
+            ms('lane index ' + intToStr(cst.value.intVal) + ' is out of range 0..' +
+               intToStr(nOps - 1));
+            errR(argNode(e, k)^.b, nodeRange(argNode(e, k)));
+            bad := true;
+          end;
+        end;
+        if not bad then
+          res := t;
       end;
     bkVectorAny, bkVectorAll: { (mask): is some lane true / is every lane true }
       begin

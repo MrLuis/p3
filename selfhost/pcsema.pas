@@ -683,6 +683,7 @@ begin
                     bkVectorMask, bkVectorLoad, bkVectorStore,
                     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
                     bkVectorSum, bkVectorAny, bkVectorAll,
+                    bkVectorSqrt, bkVectorFma, bkVectorShuffle,
                     bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
                     bkSpanToString, bkSpanCopy, bkSpanFill,
                     bkAssignFile, bkCloseFile, bkExceptAddr];
