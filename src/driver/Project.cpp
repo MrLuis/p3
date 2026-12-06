@@ -413,7 +413,7 @@ struct Settings {
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
       OverflowChecks;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
-      Generators;
+      Generators, Tests;
 };
 
 class SettingsChecker {
@@ -627,6 +627,9 @@ private:
       } else if (N == "generators") {
         S.Generators.clear(); // (in a task: replaces the project's)
         strings(V, Where + N, S.Generators);
+      } else if (N == "tests") {
+        S.Tests.clear(); // (in a task: replaces the project's)
+        strings(V, Where + N, S.Tests);
       } else if (N == "generatedDir") {
         S.GeneratedDir = string(V, Where + N);
       } else if (N == "generatorTimeout") {
@@ -797,6 +800,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.LibraryDirs.push_back(projectPath(Base, P));
   for (const std::string &P : S.Generators) // (a library one: its name)
     Opts.Generators.push_back(isLibraryGenerator(P) ? P : projectPath(Base, P));
+  for (const std::string &P : S.Tests)
+    Opts.TestPaths.push_back(projectPath(Base, P));
   if (S.GeneratedDir && Opts.GeneratedDir.empty())
     Opts.GeneratedDir = projectPath(Base, *S.GeneratedDir);
   if (S.GeneratorTimeout && !Opts.GivenGeneratorTimeout)

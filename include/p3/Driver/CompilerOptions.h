@@ -60,6 +60,9 @@ struct CompilerOptions {
   /// for Attr;`), built and run before the compilation, which then includes
   /// the code they write into --generated-dir (default: gen next to the input).
   std::vector<std::string> Generators;
+  /// "tests" of the project file: the files and directories `p3 test` runs
+  /// when it is given none.
+  std::vector<std::string> TestPaths;
   std::string GeneratedDir;
   unsigned GeneratorTimeout = 30; ///< seconds one generator may run
   bool GivenGeneratorTimeout = false;

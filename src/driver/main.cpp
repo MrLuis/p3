@@ -4,6 +4,7 @@
 #include "p3/Basic/Version.h"
 #include "p3/Driver/Driver.h"
 #include "p3/Driver/Format.h"
+#include "p3/Driver/Test.h"
 #include "p3/Driver/Init.h"
 #include "p3/Support/LargeStack.h"
 
@@ -311,6 +312,8 @@ int main(int argc, char **argv) {
       return runInit(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "fmt")
       return runFormat(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
+    if (T < argc && std::string(argv[T]) == "test")
+      return runTest(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "task") {
       if (T + 1 >= argc || argv[T + 1][0] == '-') {
         llvm::errs() << "p3: error: 'task' needs the name of a task of the "
