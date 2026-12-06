@@ -3,4 +3,4 @@
 ; C++ diagnostics engine by p3-unittests (SelfhostDiagTest.cpp).
 ; UNSUPPORTED: system-windows
 ; RUN: %S/../../selfhost/tests/run.sh p3 p3 | FileCheck %s
-; CHECK: 2 passed, 0 failed
+; CHECK: 4 passed, 0 failed
