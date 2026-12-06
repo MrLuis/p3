@@ -20,18 +20,44 @@ std::string lsp::overlayKey(llvm::StringRef Path) {
   return std::string(P);
 }
 
+size_t lsp::splicedToOriginal(llvm::ArrayRef<SpliceRange> Spliced, size_t Offset) {
+  size_t Removed = 0;
+  for (const SpliceRange &R : Spliced) {
+    if (Offset >= R.Offset + R.Len)
+      Removed += R.Len;
+    else if (Offset >= R.Offset)
+      return R.Offset - Removed;
+  }
+  return Offset - Removed;
+}
+
+std::string lsp::withoutSplices(llvm::StringRef Text, llvm::ArrayRef<SpliceRange> Spliced) {
+  std::string Out;
+  size_t At = 0;
+  for (const SpliceRange &R : Spliced) {
+    if (R.Offset < At || R.Offset + R.Len > Text.size())
+      continue;
+    Out += Text.substr(At, R.Offset - At);
+    At = R.Offset + R.Len;
+  }
+  Out += Text.substr(At);
+  return Out;
+}
+
 namespace {
 
 class Collector : public DiagnosticConsumer {
   SourceManager &SM;
   PosEncoding Enc;
   std::vector<FileDiagnostic> &Out;
+  const llvm::StringMap<std::vector<SpliceRange>> &Spliced;
 
   bool inFile(SourceLocation L, FileID FID) const { return SM.getFileID(L) == FID; }
 
 public:
-  Collector(SourceManager &SM, PosEncoding Enc, std::vector<FileDiagnostic> &Out)
-      : SM(SM), Enc(Enc), Out(Out) {}
+  Collector(SourceManager &SM, PosEncoding Enc, std::vector<FileDiagnostic> &Out,
+            const llvm::StringMap<std::vector<SpliceRange>> &Spliced)
+      : SM(SM), Enc(Enc), Out(Out), Spliced(Spliced) {}
 
   void handle(const DiagnosticInfo &D) override {
     FileDiagnostic F;
@@ -80,8 +106,17 @@ public:
           --Begin;
       }
     }
-    F.Begin = positionAt(Text, Begin, Enc);
-    F.End = positionAt(Text, End, Enc);
+    auto Sp = Spliced.find(overlayKey(F.Path));
+    if (Sp != Spliced.end()) { // the file as written
+      Begin = splicedToOriginal(Sp->second, Begin);
+      End = splicedToOriginal(Sp->second, End);
+      std::string Orig = withoutSplices(Text, Sp->second);
+      F.Begin = positionAt(Orig, Begin, Enc);
+      F.End = positionAt(Orig, End, Enc);
+    } else {
+      F.Begin = positionAt(Text, Begin, Enc);
+      F.End = positionAt(Text, End, Enc);
+    }
     Out.push_back(std::move(F));
   }
 };
@@ -115,7 +150,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
         return std::nullopt;
       return It->second;
     });
-    Collector C(SM, AO.Encoding, Found);
+    Collector C(SM, AO.Encoding, Found, D.getSpliced());
     D.getDiagnostics().setConsumer(&C);
     D.setAnalysisCallback([&](const AnalysisView &V) {
       if (AO.Request)

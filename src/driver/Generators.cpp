@@ -463,7 +463,7 @@ bool Driver::emitModel() {
   return true;
 }
 
-bool Driver::runGenerators() {
+bool Driver::runGenerators(bool ReadOnly) {
   namespace fs = llvm::sys::fs;
   auto Fail = [&](const llvm::Twine &M) {
     Diags.error(M);
@@ -480,8 +480,9 @@ bool Driver::runGenerators() {
   GenDir = absolutePath(GenDir);
   llvm::SmallString<256> BinDir(GenDir);
   llvm::sys::path::append(BinDir, ".bin");
-  if (auto EC = fs::create_directories(BinDir))
-    return Fail("cannot create '" + BinDir + "': " + EC.message());
+  if (!ReadOnly)
+    if (auto EC = fs::create_directories(BinDir))
+      return Fail("cannot create '" + BinDir + "': " + EC.message());
 
   for (const std::string &N : Sema(*std::make_unique<ASTContext>(Strings), Diags, LangOpts).standardNames())
     PredeclaredNames.insert(N);
@@ -493,7 +494,7 @@ bool Driver::runGenerators() {
 
   // --- the generators: header, then build ---------------------------------
   std::vector<GeneratorInfo> Gens;
-  for (const std::string &Given : Opts.Generators) {
+  for (const std::string &Given : ReadOnly ? std::vector<std::string>() : Opts.Generators) {
     std::string Path = generatorFile(Given);
     auto FIDOrErr = SM.loadFile(Path);
     if (!FIDOrErr)
@@ -690,7 +691,14 @@ bool Driver::runGenerators() {
         }
       }
     }
-    if (Types.empty())
+    llvm::SmallString<256> IntfPath(GenDir), ImplPath(GenDir);
+    llvm::sys::path::append(IntfPath, FileBase + ".intf.inc");
+    llvm::sys::path::append(ImplPath, FileBase + ".impl.inc");
+    if (ReadOnly) {
+      // what the last build wrote, if it did
+      if (!fs::exists(IntfPath) || !fs::exists(ImplPath))
+        continue;
+    } else if (Types.empty())
       continue;
 
     // The generated code: type halves (of the types given members), the
@@ -716,10 +724,7 @@ bool Driver::runGenerators() {
       for (const std::string &L : T.Impl)
         Impl += L + "\n";
     }
-    llvm::SmallString<256> IntfPath(GenDir), ImplPath(GenDir);
-    llvm::sys::path::append(IntfPath, FileBase + ".intf.inc");
-    llvm::sys::path::append(ImplPath, FileBase + ".impl.inc");
-    if (!writeIfChanged(IntfPath, Intf) || !writeIfChanged(ImplPath, Impl))
+    if (!ReadOnly && (!writeIfChanged(IntfPath, Intf) || !writeIfChanged(ImplPath, Impl)))
       return Fail("cannot write '" + IntfPath + "'");
 
     // The source with the two includes, on the lines of the points they
@@ -733,10 +738,12 @@ bool Driver::runGenerators() {
       size_t A = Off(UD->getImplementationLoc()), B = Off(UD->getImplementationDeclsEnd());
       Spliced = Src.substr(0, A).str() + IncI + Src.substr(A, B - A).str() + IncM +
                 Src.substr(B).str();
+      SplicedIn[absolutePath(F.Path)] = {{A, IncI.size()}, {B + IncI.size(), IncM.size()}};
     } else {
       auto *PD = llvm::cast<ProgramDecl>(Q.Root);
       size_t A = Off(PD->getBlock()->getBody()->getBeginLoc());
       Spliced = Src.substr(0, A).str() + IncI + IncM + Src.substr(A).str();
+      SplicedIn[absolutePath(F.Path)] = {{A, IncI.size() + IncM.size()}};
     }
     Splices[absolutePath(F.Path)] = std::move(Spliced);
   }

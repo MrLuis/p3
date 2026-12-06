@@ -46,6 +46,13 @@ class Decl;
 /// (the language server's symbol index): given after Sema, even if it found
 /// errors (the tree is then only partly checked). Units: those the root uses,
 /// dependencies first.
+/// Text the driver put into a source it read (the code a generator wrote, as
+/// {$I file}), where it is in the text as spliced: a tool that shows the
+/// source as written maps offsets across these.
+struct SpliceRange {
+  size_t Offset, Len;
+};
+
 struct AnalysisView {
   Decl *Root; ///< a ProgramDecl or a UnitDecl
   llvm::ArrayRef<UnitDecl *> Units;
@@ -54,6 +61,8 @@ struct AnalysisView {
   DiagnosticsEngine &Diags;
   const LangOptions &LangOpts;
   llvm::ArrayRef<std::string> UnitDirs; ///< where `uses` finds a unit
+  /// By absolute path: what was spliced into the files that have it.
+  const llvm::StringMap<std::vector<SpliceRange>> &Spliced;
 };
 
 class Driver {
@@ -67,9 +76,12 @@ class Driver {
   /// Source generators (Generators.cpp): built and run before the
   /// compilation; the code they write is included into the sources that
   /// declare the types they handle, which loadSource reads.
-  bool runGenerators();
+  /// ReadOnly (the language server): runs and writes nothing; splices the
+  /// code the last build wrote, where there is some.
+  bool runGenerators(bool ReadOnly = false);
   bool emitModel();
   llvm::StringMap<std::string> Splices; ///< absolute path -> its text
+  llvm::StringMap<std::vector<SpliceRange>> SplicedIn; ///< and what is spliced where
   llvm::ErrorOr<FileID> loadSource(llvm::StringRef Path);
 
   /// Compiletime constants (Compiletime.cpp): computed after parsing; the
@@ -151,6 +163,8 @@ public:
   }
 
   SourceManager &getSourceManager() { return SM; }
+  /// What was spliced into the sources read so far, by absolute path.
+  const llvm::StringMap<std::vector<SpliceRange>> &getSpliced() const { return SplicedIn; }
   DiagnosticsEngine &getDiagnostics() { return Diags; }
   const CompilerOptions &getOptions() const { return Opts; }
 };

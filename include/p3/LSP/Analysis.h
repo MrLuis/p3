@@ -12,6 +12,7 @@
 
 #include "p3/Basic/Diagnostics.h"
 #include "p3/LSP/Complete.h"
+#include "p3/Driver/Driver.h"
 #include "p3/LSP/Index.h"
 #include "p3/LSP/Positions.h"
 
@@ -54,6 +55,13 @@ struct AnalysisOptions {
 
 /// Analyses Opts.File with Text standing in for the files in it.
 AnalysisResult analyze(const AnalysisOptions &Opts, const Overlay &Text);
+
+/// A file as the driver read it has code spliced in (what a generator wrote);
+/// the editor shows it as written: offsets in the spliced text -> in the text
+/// without the spliced code, and that text itself. Offsets in the spliced code
+/// are the start of it.
+size_t splicedToOriginal(llvm::ArrayRef<SpliceRange> Spliced, size_t Offset);
+std::string withoutSplices(llvm::StringRef Text, llvm::ArrayRef<SpliceRange> Spliced);
 
 /// The absolute, normalised form of a path (the key of an Overlay).
 std::string overlayKey(llvm::StringRef Path);

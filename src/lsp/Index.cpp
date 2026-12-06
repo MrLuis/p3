@@ -156,6 +156,9 @@ struct Builder {
   std::function<void(const Identifier &, Decl *)> OnRef;
   std::function<void(Expr *)> OnExpr;
 
+  /// What the driver spliced into the files (generated code), if anything.
+  const llvm::StringMap<std::vector<SpliceRange>> *Spliced = nullptr;
+
   Builder(SourceManager &SM, SymbolIndex &Idx) : SM(SM), Idx(Idx) {}
 
   bool locate(SourceLocation L, unsigned &File, unsigned &Off) {
@@ -166,10 +169,17 @@ struct Builder {
     if (It == FileMap.end()) {
       It = FileMap.try_emplace(FID, static_cast<unsigned>(Idx.Files.size())).first;
       Idx.Files.push_back(overlayKey(SM.getFilename(FID)));
-      Idx.Texts.push_back(SM.getBufferData(FID).str());
+      auto Sp = Spliced ? Spliced->find(Idx.Files.back()) : llvm::StringMap<std::vector<SpliceRange>>::const_iterator();
+      if (Spliced && Sp != Spliced->end())
+        Idx.Texts.push_back(withoutSplices(SM.getBufferData(FID), Sp->second));
+      else
+        Idx.Texts.push_back(SM.getBufferData(FID).str());
     }
     File = It->second;
     Off = static_cast<unsigned>(L.getPointer() - SM.getBufferData(FID).data());
+    if (Spliced)
+      if (auto Sp = Spliced->find(Idx.Files[File]); Sp != Spliced->end())
+        Off = static_cast<unsigned>(splicedToOriginal(Sp->second, Off));
     return true;
   }
 
@@ -974,6 +984,7 @@ std::unique_ptr<SymbolIndex> lsp::buildIndex(const AnalysisView &V) {
       Idx->SearchDirs.push_back(overlayKey(V.UnitDirs[I]));
   }
   Builder B(V.SM, *Idx);
+  B.Spliced = &V.Spliced;
   for (UnitDecl *U : V.Units)
     B.UnitByName[U->getName().Name] = U;
   if (auto *U = llvm::dyn_cast<UnitDecl>(V.Root))
