@@ -125,7 +125,7 @@ std::vector<std::shared_ptr<SymbolIndex>> Server::allIndexes() {
 }
 
 std::string Server::projectMain(const std::string &File) {
-  llvm::SmallString<256> Dir(llvm::sys::path::parent_path(File));
+  std::string Dir = llvm::sys::path::parent_path(File).str();
   while (!Dir.empty()) {
     llvm::SmallString<256> J(Dir);
     llvm::sys::path::append(J, "p3.json");
@@ -144,10 +144,10 @@ std::string Server::projectMain(const std::string &File) {
       llvm::sys::path::append(M, *Main);
       return llvm::sys::fs::exists(M) ? overlayKey(M) : "";
     }
-    llvm::StringRef Up = llvm::sys::path::parent_path(Dir);
+    std::string Up = llvm::sys::path::parent_path(Dir).str();
     if (Up == Dir)
       break;
-    Dir = Up;
+    Dir = std::move(Up); // (a copy: a StringRef into Dir cannot be assigned to it)
   }
   return "";
 }
