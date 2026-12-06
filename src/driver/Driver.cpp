@@ -445,7 +445,7 @@ int Driver::runCompilation() {
 
   if (Opts.Act == Action::EmitModel)
     return emitModel() ? 0 : 1;
-  if (!Opts.Generators.empty() && !Opts.AnalysisOnly && !runGenerators())
+  if (!Opts.Generators.empty() && !runGenerators(Opts.AnalysisOnly))
     return 1;
 
   auto FIDOrErr = loadSource(Opts.InputFile);
@@ -705,7 +705,7 @@ bool Driver::runPipeline(FileID FID) {
 
   if (OnAnalyzed && (SyntaxOK || Tolerant)) {
     std::vector<std::string> UnitDirs = unitSearchDirs();
-    OnAnalyzed({Program, Units, SM, Ctx, Diags, LangOpts, UnitDirs});
+    OnAnalyzed({Program, Units, SM, Ctx, Diags, LangOpts, UnitDirs, SplicedIn});
   }
 
   if (Opts.Act == Action::EmitAST) {
@@ -863,7 +863,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   }
   if (OnAnalyzed && (SyntaxOK || TolerantUnit)) {
     std::vector<std::string> UnitDirs = unitSearchDirs();
-    OnAnalyzed({Unit, Deps, SM, Ctx, Diags, LangOpts, UnitDirs});
+    OnAnalyzed({Unit, Deps, SM, Ctx, Diags, LangOpts, UnitDirs, SplicedIn});
   }
   if (!UnitOK)
     return false;

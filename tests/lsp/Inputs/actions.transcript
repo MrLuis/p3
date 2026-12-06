@@ -1,0 +1,17 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/fix.pas", "languageId": "p3", "version": 1, "text": "program fix;\nvar\n  counter: integer;\n  unused: integer;\nbegin\n  countr := 1;\n  writeln(counter);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/rec.pas", "languageId": "p3", "version": 1, "text": "program rec;\ntype\n  TPair = record\n    A: integer;\n    function Sum: integer;\n  end;\nfunction TPair.Sum: integer;\nbegin\n  Result := A;\nend;\nvar\n  pair: TPair;\nbegin\n  writeln(pair.Sum);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/semi.pas", "languageId": "p3", "version": 1, "text": "program semi;\nbegin\n  writeln('a')\n  writeln('b');\nend.\n"}}}
+wait textDocument/publishDiagnostics
+wait textDocument/publishDiagnostics
+wait textDocument/publishDiagnostics
+# 1 fix.pas: use of undeclared identifier 'countr'; did you mean 'counter
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/fix.pas"}, "range": {"end": {"character": 8, "line": 5}, "start": {"character": 2, "line": 5}}, "context": {"diagnostics": [{"message": "use of undeclared identifier 'countr'; did you mean 'counter'?", "range": {"end": {"character": 8, "line": 5}, "start": {"character": 2, "line": 5}}, "severity": 1, "source": "p3"}]}}}
+# 2 fix.pas: variable 'unused' is declared but never used [-Wunused-varia
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/fix.pas"}, "range": {"end": {"character": 8, "line": 3}, "start": {"character": 2, "line": 3}}, "context": {"diagnostics": [{"message": "variable 'unused' is declared but never used [-Wunused-variable]", "range": {"end": {"character": 8, "line": 3}, "start": {"character": 2, "line": 3}}, "severity": 2, "source": "p3"}]}}}
+# 3 rec.pas: methods and properties in records need {$modeswitch advanced
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/rec.pas"}, "range": {"end": {"character": 12, "line": 4}, "start": {"character": 4, "line": 4}}, "context": {"diagnostics": [{"message": "methods and properties in records need {$modeswitch advancedrecords}", "range": {"end": {"character": 12, "line": 4}, "start": {"character": 4, "line": 4}}, "severity": 1, "source": "p3"}]}}}
+# 4 semi.pas: expected ';' between statements
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/semi.pas"}, "range": {"end": {"character": 14, "line": 2}, "start": {"character": 13, "line": 2}}, "context": {"diagnostics": [{"message": "expected ';' between statements", "range": {"end": {"character": 14, "line": 2}, "start": {"character": 13, "line": 2}}, "severity": 1, "source": "p3"}]}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

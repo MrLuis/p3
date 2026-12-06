@@ -1,0 +1,24 @@
+; p3-lsp: folding ranges, from the text as it is: comments, the blocks up to
+; their `end` (which stays visible), `class of` and strings with keywords do
+; not open one, regions and conditional sections.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/fold/app.pas %t
+; RUN: %lsp-session %t %S/Inputs/fold.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "foldingRangeProvider": true
+; CHECK: "id": 2, "jsonrpc": "2.0", "result": [
+; the comment, the region (its end too), the record, the class
+; CHECK-SAME: {"endLine": 3, "kind": "comment", "startLine": 2}
+; CHECK-SAME: {"endLine": 20, "kind": "region", "startLine": 5}
+; CHECK-SAME: {"endLine": 8, "startLine": 7}
+; CHECK-SAME: {"endLine": 16, "startLine": 11}
+; the {$ifdef}, TShape.Draw, TShape.Make
+; CHECK-SAME: {"endLine": 23, "kind": "region", "startLine": 22}
+; CHECK-SAME: {"endLine": 28, "startLine": 27}
+; the program's block with its repeat, case, nested begin and try
+; CHECK-SAME: {"endLine": 53, "startLine": 38}
+; CHECK-SAME: {"endLine": 40, "startLine": 39}
+; CHECK-SAME: {"endLine": 47, "startLine": 42}
+; CHECK-SAME: {"endLine": 46, "startLine": 44}
+; CHECK-SAME: {"endLine": 52, "startLine": 49}
+; CHECK: exit: 0

@@ -41,12 +41,13 @@ root=$work/$name
 cmake --install "$build" --prefix "$root" --strip >/dev/null
 
 [ -f "$root/bin/p3.exe" ] || fail "bin/p3.exe was not installed"
+[ -f "$root/bin/p3-lsp.exe" ] || fail "bin/p3-lsp.exe was not installed"
 [ -f "$root/lib/pascal/libpascalrt.ll" ] || fail "lib/pascal/libpascalrt.ll was not built"
 
 # p3.exe may need Windows' own DLLs only, none of MSYS2's.
-needed=$(objdump -p "$root/bin/p3.exe" | sed -n 's/.*DLL Name: //p' | sort -u)
+needed=$(objdump -p "$root/bin/p3.exe" "$root/bin/p3-lsp.exe" | sed -n 's/.*DLL Name: //p' | sort -u)
 for dll in $needed; do
-  [ ! -e "${MINGW_PREFIX:-/ucrt64}/bin/$dll" ] || fail "bin/p3.exe needs $dll (MSYS2's)"
+  [ ! -e "${MINGW_PREFIX:-/ucrt64}/bin/$dll" ] || fail "bin/p3.exe or p3-lsp.exe needs $dll (MSYS2's)"
 done
 
 # MinGW-w64's x86-64 libraries, built with clang and compiler-rt (no GCC

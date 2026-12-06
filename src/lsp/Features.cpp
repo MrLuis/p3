@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===- Features.cpp - Folding ranges and semantic tokens ------------------===//
+//
+// Folding reads the text as it is now (it works while the file does not
+// parse): comments, begin/case/try/record/class/... up to their end, repeat ..
+// until, and {$region} and {$ifdef} sections. Semantic tokens colour the names
+// the checker resolved, from the index of the last good analysis, mapped onto
+// the current text by the lines the edit left alone.
+//
+//===----------------------------------------------------------------------===//
+
+#include "p3/LSP/Server.h"
+
+#include "llvm/ADT/StringExtras.h"
+
+#include <algorithm>
+#include <cctype>
+
+using namespace p3;
+using namespace p3::lsp;
+using llvm::json::Array;
+using llvm::json::Object;
+using llvm::json::Value;
+
+namespace {
+
+bool identStart(char C) { return std::isalpha(static_cast<unsigned char>(C)) || C == '_'; }
+bool identChar(char C) { return std::isalnum(static_cast<unsigned char>(C)) || C == '_'; }
+
+struct Fold {
+  unsigned Start, End; ///< lines, 0-based; End is the last line folded
+  const char *Kind;    ///< "comment", "region" or null
+};
+
+} // namespace
+
+Value Server::foldingRanges(const Object &P) {
+  const Object *TD = P.getObject("textDocument");
+  std::string Path;
+  if (!TD || !TD->getString("uri") || !uriToPath(*TD->getString("uri"), Path))
+    return Array();
+  auto It = Docs.find(overlayKey(Path));
+  if (It == Docs.end())
+    return Array();
+  llvm::StringRef T = It->second.Text;
+
+  std::vector<Fold> Folds;
+  unsigned Line = 0;
+  struct Open {
+    unsigned Line;
+    int Kind; ///< 0 begin-like (ends with `end`), 1 repeat, 2 record-like (a `case` inside is a variant)
+  };
+  std::vector<Open> Stack;
+  std::vector<unsigned> Regions, Ifs;
+  std::string Prev; ///< the previous word (lowercase), or "=" / "packed" for the type keywords
+  size_t I = 0, N = T.size();
+  auto fold = [&](unsigned S, unsigned E, const char *K) {
+    if (E > S)
+      Folds.push_back({S, E, K});
+  };
+  auto lower = [](llvm::StringRef S) { return S.lower(); };
+  while (I < N) {
+    char C = T[I];
+    if (C == '\n') {
+      ++Line;
+      ++I;
+      continue;
+    }
+    if (C == '\'') { // a string: to the closing quote on the line
+      ++I;
+      while (I < N && T[I] != '\n') {
+        if (T[I] == '\'') {
+          if (I + 1 < N && T[I + 1] == '\'') {
+            I += 2;
+            continue;
+          }
+          ++I;
+          break;
+        }
+        ++I;
+      }
+      Prev.clear();
+      continue;
+    }
+    if (C == '/' && I + 1 < N && T[I + 1] == '/') {
+      while (I < N && T[I] != '\n')
+        ++I;
+      continue;
+    }
+    bool Brace = C == '{', Paren = C == '(' && I + 1 < N && T[I + 1] == '*';
+    if (Brace || Paren) {
+      unsigned S = Line;
+      size_t Begin = I;
+      I += Paren ? 2 : 1;
+      while (I < N) {
+        if (Brace ? T[I] == '}' : (T[I] == '*' && I + 1 < N && T[I + 1] == ')'))
+          break;
+        if (T[I] == '\n')
+          ++Line;
+        ++I;
+      }
+      llvm::StringRef Body = T.substr(Begin, I - Begin);
+      I = std::min(N, I + (Paren ? 2 : 1));
+      if (Brace && Body.size() > 1 && Body[1] == '$') { // a directive
+        std::string D = lower(Body.drop_front(2).take_while(identChar));
+        if (D == "region")
+          Regions.push_back(S);
+        else if (D == "endregion") {
+          if (!Regions.empty()) {
+            fold(Regions.back(), Line, "region"); // (the whole region, its end too)
+            Regions.pop_back();
+          }
+        } else if (D == "ifdef" || D == "ifndef" || D == "if" || D == "ifopt")
+          Ifs.push_back(S);
+        else if (D == "endif" || D == "ifend") {
+          if (!Ifs.empty()) {
+            fold(Ifs.back(), Line - 1, "region"); // ($endif stays visible)
+            Ifs.pop_back();
+          }
+        }
+      } else
+        fold(S, Line, "comment");
+      continue;
+    }
+    if (identStart(C)) {
+      size_t B = I;
+      while (I < N && identChar(T[I]))
+        ++I;
+      std::string W = lower(T.substr(B, I - B));
+      if (W == "begin" || W == "try" || W == "asm")
+        Stack.push_back({Line, 0});
+      else if (W == "repeat")
+        Stack.push_back({Line, 1});
+      else if (W == "case") {
+        if (Stack.empty() || Stack.back().Kind != 2)
+          Stack.push_back({Line, 0});
+      } else if (W == "record" || W == "object" || W == "class" || W == "interface" ||
+                 W == "dispinterface") {
+        // a type: after `=` (or `packed`), and not `class of`, `class;`, `class procedure`
+        size_t J = I;
+        while (J < N && (T[J] == ' ' || T[J] == '\t'))
+          ++J;
+        llvm::StringRef Rest = T.substr(J);
+        std::string Next = lower(Rest.take_while(identChar));
+        bool Forward = J < N && T[J] == ';';
+        bool Modifier = W == "class" && (Next == "of" || Next == "procedure" || Next == "function" ||
+                                         Next == "constructor" || Next == "destructor" ||
+                                         Next == "operator" || Next == "var" || Next == "property");
+        if ((Prev == "=" || Prev == "packed") && !Forward && !Modifier)
+          Stack.push_back({Line, 2});
+      } else if (W == "end") {
+        if (!Stack.empty() && Stack.back().Kind != 1) {
+          // the lines up to the one before `end`: the closing line stays visible
+          fold(Stack.back().Line, Line - 1, nullptr);
+          Stack.pop_back();
+        }
+      } else if (W == "until") {
+        if (!Stack.empty() && Stack.back().Kind == 1) {
+          fold(Stack.back().Line, Line - 1, nullptr);
+          Stack.pop_back();
+        }
+      }
+      Prev = W;
+      continue;
+    }
+    if (C == '=')
+      Prev = "=";
+    else if (!std::isspace(static_cast<unsigned char>(C)))
+      Prev.clear();
+    ++I;
+  }
+  std::sort(Folds.begin(), Folds.end(), [](const Fold &A, const Fold &B) {
+    return A.Start != B.Start ? A.Start < B.Start : A.End > B.End;
+  });
+  Array R;
+  for (const Fold &F : Folds) {
+    Object O{{"startLine", F.Start}, {"endLine", F.End}};
+    if (F.Kind)
+      O["kind"] = F.Kind;
+    R.push_back(std::move(O));
+  }
+  return R;
+}
+
+namespace {
+
+/// The legend: indexes into these are what a token carries.
+const char *const TokenTypes[] = {"namespace", "type",     "class",    "interface", "struct",
+                                  "enum",      "enumMember", "function", "method",    "property",
+                                  "variable",  "parameter"};
+const char *const TokenModifiers[] = {"declaration", "readonly", "defaultLibrary"};
+
+int tokenType(SymKind K) {
+  switch (K) {
+  case SymKind::Program: case SymKind::Unit: return 0;
+  case SymKind::Type: return 1;
+  case SymKind::Class: return 2;
+  case SymKind::Interface: return 3;
+  case SymKind::Record: return 4;
+  case SymKind::Enum: return 5;
+  case SymKind::EnumMember: return 6;
+  case SymKind::Routine: return 7;
+  case SymKind::Method: case SymKind::Constructor: return 8;
+  case SymKind::Property: return 9;
+  case SymKind::Var: case SymKind::Const: case SymKind::Field: return 10;
+  case SymKind::Param: return 11;
+  case SymKind::Label: return -1;
+  }
+  return -1;
+}
+
+} // namespace
+
+Value Server::semanticTokensLegend() {
+  Array Types, Mods;
+  for (const char *T : TokenTypes)
+    Types.push_back(T);
+  for (const char *M : TokenModifiers)
+    Mods.push_back(M);
+  return Object{{"tokenTypes", std::move(Types)}, {"tokenModifiers", std::move(Mods)}};
+}
+
+Value Server::semanticTokens(const Object &P) {
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off = 0;
+  Array Data;
+  if (!queryTarget(P, Idx, File, Off, false))
+    return Object{{"data", std::move(Data)}};
+  EditMap M = editMap(*Idx, File);
+  llvm::StringRef Text = Idx->Texts[File];
+  if (!M.Same)
+    Text = Docs.find(Idx->Files[File])->second.Text;
+
+  struct Tok {
+    size_t Begin, End;
+    int Type;
+    unsigned Mods;
+  };
+  std::vector<Tok> Toks;
+  auto add = [&](unsigned Sym, unsigned B, unsigned E, bool Decl) {
+    const Symbol &S = Idx->Symbols[Sym];
+    int Ty = tokenType(S.Kind);
+    if (Ty < 0)
+      return;
+    unsigned Mods = (Decl ? 1u : 0u) | (S.Kind == SymKind::Const || S.Kind == SymKind::EnumMember ? 2u : 0u);
+    if (!Idx->LibraryDir.empty() && S.File < Idx->Files.size() &&
+        llvm::StringRef(Idx->Files[S.File]).starts_with(Idx->LibraryDir))
+      Mods |= 4u;
+    size_t NB = B, NE = E;
+    if (!M.Same && (!M.toNew(B, NB) || !M.toNew(E, NE)))
+      return;
+    if (NE <= NB || NE > Text.size() || Text.substr(NB, NE - NB).contains('\n'))
+      return;
+    Toks.push_back({NB, NE, Ty, Mods});
+  };
+  for (size_t S = 0; S < Idx->Symbols.size(); ++S)
+    if (Idx->Symbols[S].File == File && Idx->Symbols[S].NameEnd > Idx->Symbols[S].NameBegin)
+      add(static_cast<unsigned>(S), Idx->Symbols[S].NameBegin, Idx->Symbols[S].NameEnd, true);
+  for (const Reference &R : Idx->Refs)
+    if (R.File == File)
+      add(R.Sym, R.Begin, R.End, false);
+  std::sort(Toks.begin(), Toks.end(), [](const Tok &A, const Tok &B) { return A.Begin < B.Begin; });
+  unsigned PrevLine = 0, PrevChar = 0;
+  size_t PrevEnd = 0;
+  bool First = true;
+  for (const Tok &T : Toks) {
+    if (!First && T.Begin < PrevEnd)
+      continue; // (a name written twice for the same place)
+    First = false;
+    PrevEnd = T.End;
+    Position B = positionAt(Text, T.Begin, Encoding), E = positionAt(Text, T.End, Encoding);
+    unsigned DL = B.Line - PrevLine;
+    unsigned DC = DL ? B.Character : B.Character - PrevChar;
+    Data.push_back(DL);
+    Data.push_back(DC);
+    Data.push_back(E.Character - B.Character);
+    Data.push_back(T.Type);
+    Data.push_back(T.Mods);
+    PrevLine = B.Line;
+    PrevChar = B.Character;
+  }
+  return Object{{"data", std::move(Data)}};
+}
+
+Value Server::inlayHints(const Object &P) {
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off = 0;
+  Array R;
+  if (!queryTarget(P, Idx, File, Off, false))
+    return R;
+  EditMap M = editMap(*Idx, File);
+  llvm::StringRef Text = Idx->Texts[File];
+  if (!M.Same)
+    Text = Docs.find(Idx->Files[File])->second.Text;
+  // the range the client shows (all of the text if it does not say)
+  size_t From = 0, To = Text.size();
+  if (const Object *Rg = P.getObject("range")) {
+    auto at = [&](const Object *Pos) {
+      Position Ps;
+      Ps.Line = static_cast<unsigned>(Pos->getInteger("line").value_or(0));
+      Ps.Character = static_cast<unsigned>(Pos->getInteger("character").value_or(0));
+      return offsetAt(Text, Ps, Encoding);
+    };
+    if (const Object *S = Rg->getObject("start"))
+      From = at(S);
+    if (const Object *E = Rg->getObject("end"))
+      To = at(E);
+  }
+  for (const InlayHint &H : Idx->Hints) {
+    if (H.File != File)
+      continue;
+    size_t At = H.Offset;
+    if (!M.Same && !M.toNew(H.Offset, At))
+      continue;
+    if (At < From || At > To)
+      continue;
+    Position Ps = positionAt(Text, At, Encoding);
+    Object O{{"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}},
+             {"label", H.Label}};
+    if (H.IsType)
+      O["kind"] = 1;
+    if (H.PadLeft)
+      O["paddingLeft"] = true;
+    R.push_back(std::move(O));
+  }
+  return R;
+}
+
+//===----------------------------------------------------------------------===//
+// Quick fixes: from the diagnostics the client sends back (their messages),
+// over the text as it is. Each is one edit to the file.
+//===----------------------------------------------------------------------===//
+
+Value Server::codeActions(const Object &P) {
+  Array R;
+  const Object *TD = P.getObject("textDocument");
+  const Object *Ctx = P.getObject("context");
+  std::string Path;
+  if (!TD || !Ctx || !TD->getString("uri") || !uriToPath(*TD->getString("uri"), Path))
+    return R;
+  auto It = Docs.find(overlayKey(Path));
+  const llvm::json::Array *Diags = Ctx->getArray("diagnostics");
+  if (It == Docs.end() || !Diags)
+    return R;
+  llvm::StringRef Text = It->second.Text;
+  std::string URI = TD->getString("uri")->str();
+
+  auto posOf = [&](const Object *O) {
+    Position Ps;
+    Ps.Line = static_cast<unsigned>(O->getInteger("line").value_or(0));
+    Ps.Character = static_cast<unsigned>(O->getInteger("character").value_or(0));
+    return Ps;
+  };
+  auto posJson = [](Position Ps) {
+    return Object{{"line", Ps.Line}, {"character", Ps.Character}};
+  };
+  auto action = [&](const std::string &Title, const Value &Diag, Position B, Position E,
+                    const std::string &NewText, bool Preferred) {
+    Object Edit{{"range", Object{{"start", posJson(B)}, {"end", posJson(E)}}},
+                {"newText", NewText}};
+    Object A{{"title", Title},
+             {"kind", "quickfix"},
+             {"diagnostics", Array{Diag}},
+             {"edit", Object{{"changes", Object{{URI, Array{std::move(Edit)}}}}}}};
+    if (Preferred)
+      A["isPreferred"] = true;
+    R.push_back(std::move(A));
+  };
+
+  for (const Value &DV : *Diags) {
+    const Object *D = DV.getAsObject();
+    const Object *Rg = D ? D->getObject("range") : nullptr;
+    auto Msg = D ? D->getString("message") : std::nullopt;
+    if (!Rg || !Rg->getObject("start") || !Rg->getObject("end") || !Msg)
+      continue;
+    Position B = posOf(Rg->getObject("start")), E = posOf(Rg->getObject("end"));
+    llvm::StringRef M = *Msg;
+
+    // "...; did you mean 'name'?"
+    size_t Q = M.find("did you mean '");
+    if (Q != llvm::StringRef::npos) {
+      llvm::StringRef Rest = M.substr(Q + 14);
+      size_t End = Rest.find('\'');
+      if (End != llvm::StringRef::npos && End > 0)
+        action("Change to '" + Rest.substr(0, End).str() + "'", DV, B, E, Rest.substr(0, End).str(), true);
+    }
+
+    // "expected ';' between statements": the ';' goes where the next statement's
+    // predecessor ends, which is where the diagnostic is
+    if (M.starts_with("expected ';'")) {
+      action("Insert ';'", DV, E, E, ";", true); // (the range is the token before it)
+    }
+
+    // "...need {$modeswitch NAME}": after the header's first ';'
+    size_t MS = M.find("{$modeswitch ");
+    if (MS != llvm::StringRef::npos) {
+      llvm::StringRef Name = M.substr(MS + 13).take_while(identChar);
+      if (!Name.empty() && !Text.contains("{$modeswitch " + Name.str())) {
+        // the first ';' outside a comment or string: the end of `program x;`
+        size_t I = 0;
+        while (I < Text.size() && Text[I] != ';') {
+          if (Text[I] == '{') {
+            I = Text.find('}', I);
+          } else if (Text.substr(I).starts_with("(*")) {
+            size_t C = Text.find("*)", I);
+            I = C == llvm::StringRef::npos ? C : C + 1;
+          } else if (Text.substr(I).starts_with("//")) {
+            I = Text.find('\n', I);
+          }
+          if (I == llvm::StringRef::npos)
+            break;
+          ++I;
+        }
+        if (I < Text.size()) {
+          Position At = positionAt(Text, I + 1, Encoding);
+          action("Add {$modeswitch " + Name.str() + "}", DV, At, At,
+                 "\n{$modeswitch " + Name.str() + "}", false);
+        }
+      }
+    }
+
+    // "variable 'x' is declared but never used": the line, if it holds just that
+    if (M.starts_with("variable '") && M.contains("is declared but never used")) {
+      llvm::StringRef Name = M.substr(10).take_until([](char C) { return C == '\''; });
+      size_t LB = offsetAt(Text, Position{B.Line, 0}, Encoding);
+      size_t LE = Text.find('\n', LB);
+      llvm::StringRef L = Text.substr(LB, LE == llvm::StringRef::npos ? llvm::StringRef::npos : LE - LB).rtrim();
+      llvm::StringRef T = L.ltrim();
+      if (T.starts_with(Name) && !identChar(T.size() > Name.size() ? T[Name.size()] : ' ') &&
+          T.drop_front(Name.size()).ltrim().starts_with(":") && T.ends_with(";") &&
+          !T.contains(',') && !T.contains('=') && LE != llvm::StringRef::npos)
+        action("Remove the unused variable '" + Name.str() + "'", DV, Position{B.Line, 0},
+               Position{B.Line + 1, 0}, "", false);
+    }
+  }
+  return R;
+}

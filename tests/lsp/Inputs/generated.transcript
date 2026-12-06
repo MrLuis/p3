@@ -1,0 +1,13 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/main.pas", "languageId": "p3", "version": 1, "text": "program main;\nuses customer;\nvar\n  c: TCustomer;\nbegin\n  c.Id := 7;\n  c.Name := 'Ada';\n  c.Active := True;\n  writeln(c.ToJson);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/customer.pas", "languageId": "p3", "version": 1, "text": "unit customer;\n{$modeswitch advancedrecords}\ninterface\n\ntype\n  [Serializable]\n  TCustomer = partial record\n    Id: Integer;\n    Name: string;\n    Active: Boolean;\n    [Skip] Cache: Pointer;\n  end;\n\nfunction BoolToJson(B: Boolean): string;\n\nimplementation\n\nuses sysutils;\n\nfunction BoolToJson(B: Boolean): string;\nbegin\n  if B then\n    Result := 'true'\n  else\n    Result := 'false';\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+wait textDocument/publishDiagnostics
+# 1 the generated member: defined in the code the generator wrote
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 14}}}
+# 2 the unit's own names, after the code spliced in before `implementation`
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "@URI@/customer.pas"}}}
+# 3 a use of BoolToJson in the generated code is a use of the unit's: references
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": "@URI@/customer.pas"}, "position": {"line": 13, "character": 9}, "context": {"includeDeclaration": true}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

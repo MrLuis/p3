@@ -177,13 +177,16 @@ struct Collector {
   }
 };
 
-unsigned offsetOf(SourceManager &SM, SourceLocation L, llvm::StringRef File, bool &InFile) {
+unsigned offsetOf(const AnalysisView &V, SourceLocation L, llvm::StringRef File, bool &InFile) {
   InFile = false;
-  FileID FID = SM.getFileID(L);
-  if (!FID || overlayKey(SM.getFilename(FID)) != File)
+  FileID FID = V.SM.getFileID(L);
+  if (!FID || overlayKey(V.SM.getFilename(FID)) != File)
     return 0;
   InFile = true;
-  return static_cast<unsigned>(L.getPointer() - SM.getBufferData(FID).data());
+  size_t Off = L.getPointer() - V.SM.getBufferData(FID).data();
+  if (auto Sp = V.Spliced.find(File); Sp != V.Spliced.end()) // (the text as written)
+    Off = splicedToOriginal(Sp->second, Off);
+  return static_cast<unsigned>(Off);
 }
 
 /// The class a method belongs to (the implementation of one outside the class
@@ -205,8 +208,8 @@ void routinesAt(const AnalysisView &V, const CompletionRequest &Req, const Block
     if (!R || !R->getBody() || !R->getBody()->getBody())
       continue;
     bool In1, In2;
-    unsigned Begin = offsetOf(V.SM, R->getLocation(), Req.File, In1);
-    unsigned End = offsetOf(V.SM, R->getBody()->getBody()->getRange().getEnd(), Req.File, In2);
+    unsigned Begin = offsetOf(V, R->getLocation(), Req.File, In1);
+    unsigned End = offsetOf(V, R->getBody()->getBody()->getRange().getEnd(), Req.File, In2);
     if (In1 && In2 && Begin <= Req.Offset && Req.Offset <= End + 1) {
       Chain.push_back(R);
       routinesAt(V, Req, R->getBody(), Chain);
@@ -295,7 +298,7 @@ void completeSignature(const AnalysisView &V, const CompletionRequest &Req, Comp
   const RoutineDecl *Callee = nullptr;
   forEachRef(V, [&](const Identifier &Id, Decl *D) {
     bool In;
-    unsigned B = offsetOf(V.SM, Id.Loc, Req.File, In);
+    unsigned B = offsetOf(V, Id.Loc, Req.File, In);
     if (!In || !D || B + Id.Spelling.size() != Req.Offset)
       return;
     if (auto *R = llvm::dyn_cast<RoutineDecl>(D))

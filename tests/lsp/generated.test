@@ -1,0 +1,34 @@
+; p3-lsp: generated code. The server never runs a generator; it reads the code
+; the last build wrote (`generatedDir`), as the compiler splices it in, and
+; shows the source as written: names the generator declared are known (their
+; definition is in the generated file), and the places in the unit after the
+; code spliced in are where the editor has them.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t/built %t/fresh
+; RUN: cp %S/../driver/Inputs/generators/jsongen.pas %S/../driver/Inputs/generators/customer.pas %S/../driver/Inputs/generators/main.pas %S/../driver/Inputs/generators-project/p3.json %t/built
+; RUN: cp %S/../driver/Inputs/generators/jsongen.pas %S/../driver/Inputs/generators/customer.pas %S/../driver/Inputs/generators/main.pas %S/../driver/Inputs/generators-project/p3.json %t/fresh
+; after a build: the generated code is there
+; RUN: cd %t/built && %p3-project
+; RUN: %lsp-session %t/built %S/Inputs/generated.transcript --debounce-ms=20 > %t/built.out
+; RUN: FileCheck %s < %t/built.out
+; no diagnostics: c.ToJson is known
+; CHECK: "diagnostics": [], "uri": "@URI@/customer.pas"
+; CHECK: "diagnostics": [], "uri": "@URI@/main.pas"
+; the definition is in the generated interface
+; CHECK: "id": 2, "jsonrpc": "2.0", "result": {"range": {"end": {"character": 19, "line": 3}, "start": {"character": 13, "line": 3}}, "uri": "@URI@/generated/customer-{{[0-9a-f]+}}.intf.inc"}
+; the unit's outline, where the editor has it (the record's fields; the function, declared after the code spliced in before `implementation`)
+; CHECK: "id": 3
+; CHECK-SAME: "name": "Id", "range": {"end": {"character": 6, "line": 7}, "start": {"character": 4, "line": 7}}
+; CHECK-SAME: "name": "BoolToJson", "range": {"end": {"character": 40, "line": 13}, "start": {"character": 9, "line": 13}}
+; BoolToJson: its two declarations, its result, and its use in the generated code
+; CHECK: "id": 4
+; CHECK-SAME: {"range": {"end": {"character": 19, "line": 13}, "start": {"character": 9, "line": 13}}, "uri": "@URI@/customer.pas"}
+; CHECK-SAME: {"range": {"end": {"character": 19, "line": 19}, "start": {"character": 9, "line": 19}}, "uri": "@URI@/customer.pas"}
+; CHECK-SAME: "uri": "@URI@/generated/customer-{{[0-9a-f]+}}.impl.inc"
+; CHECK: exit: 0
+; before any build: nothing is generated, run or written
+; RUN: %lsp-session %t/fresh %S/Inputs/generated-none.transcript --debounce-ms=20 > %t/fresh.out
+; RUN: FileCheck %s --check-prefix=NONE < %t/fresh.out
+; NONE: "diagnostics": [{"message":
+; NONE: exit: 0
+; RUN: not ls %t/fresh/generated

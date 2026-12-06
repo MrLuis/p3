@@ -78,7 +78,7 @@ jobs:
             -DP3_CROSS_TARGETS=OFF -DLIT_EXECUTABLE="$LIT"
 
       - name: Build
-        run: ninja -C build p3 pascalrt rtl
+        run: ninja -C build p3 p3-lsp pascalrt rtl
 
       - name: p3.exe needs only Windows' own DLLs
         run: |

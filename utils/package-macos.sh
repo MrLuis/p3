@@ -48,11 +48,12 @@ cmake --install "$build" --prefix "$root" --strip >/dev/null
 [ -f "$root/lib/pascal/libpascalrt.ll" ] || fail "lib/pascal/libpascalrt.ll was not built"
 
 # Only macOS's own libraries: not LLVM's, and nothing from Homebrew.
-needed=$(otool -L "$root/bin/p3" | tail -n +2 | awk '{print $1}')
+[ -x "$root/bin/p3-lsp" ] || fail "bin/p3-lsp was not installed"
+needed=$(otool -L "$root/bin/p3" "$root/bin/p3-lsp" | grep -v ':$' | awk '{print $1}')
 for lib in $needed; do
   case $lib in
     /usr/lib/* | /System/Library/*) ;;
-    *) fail "bin/p3 needs $lib" ;;
+    *) fail "bin/p3 or bin/p3-lsp needs $lib" ;;
   esac
 done
 
@@ -61,6 +62,8 @@ minos() { # the minimum versions in a Mach-O file or archive, one a line
   otool -l "$1" | awk '/LC_BUILD_VERSION/ {b = 1} b && $1 == "minos" {print $2; b = 0}' | sort -uV
 }
 p3_min=$(minos "$root/bin/p3" | tail -1)
+lsp_min=$(minos "$root/bin/p3-lsp" | tail -1)
+[ "$lsp_min" = "$p3_min" ] || fail "bin/p3-lsp needs macOS $lsp_min, bin/p3 $p3_min"
 [ -n "$p3_min" ] || fail "no minimum macOS version in bin/p3"
 max=${MACOS_MIN:-$p3_min}
 for v in $p3_min $(minos "$root/lib/libpascalrt.a"); do

@@ -1,0 +1,5 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/main.pas", "languageId": "p3", "version": 1, "text": "program main;\nuses customer;\nvar\n  c: TCustomer;\nbegin\n  c.Id := 7;\n  c.Name := 'Ada';\n  c.Active := True;\n  writeln(c.ToJson);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

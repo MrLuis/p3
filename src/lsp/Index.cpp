@@ -156,6 +156,9 @@ struct Builder {
   std::function<void(const Identifier &, Decl *)> OnRef;
   std::function<void(Expr *)> OnExpr;
 
+  /// What the driver spliced into the files (generated code), if anything.
+  const llvm::StringMap<std::vector<SpliceRange>> *Spliced = nullptr;
+
   Builder(SourceManager &SM, SymbolIndex &Idx) : SM(SM), Idx(Idx) {}
 
   bool locate(SourceLocation L, unsigned &File, unsigned &Off) {
@@ -166,10 +169,17 @@ struct Builder {
     if (It == FileMap.end()) {
       It = FileMap.try_emplace(FID, static_cast<unsigned>(Idx.Files.size())).first;
       Idx.Files.push_back(overlayKey(SM.getFilename(FID)));
-      Idx.Texts.push_back(SM.getBufferData(FID).str());
+      auto Sp = Spliced ? Spliced->find(Idx.Files.back()) : llvm::StringMap<std::vector<SpliceRange>>::const_iterator();
+      if (Spliced && Sp != Spliced->end())
+        Idx.Texts.push_back(withoutSplices(SM.getBufferData(FID), Sp->second));
+      else
+        Idx.Texts.push_back(SM.getBufferData(FID).str());
     }
     File = It->second;
     Off = static_cast<unsigned>(L.getPointer() - SM.getBufferData(FID).data());
+    if (Spliced)
+      if (auto Sp = Spliced->find(Idx.Files[File]); Sp != Spliced->end())
+        Off = static_cast<unsigned>(splicedToOriginal(Sp->second, Off));
     return true;
   }
 
@@ -359,6 +369,30 @@ struct Builder {
       S.InOutline = true;
       S.Parent = Parent;
     }
+  }
+
+  /// A hint at Loc plus Add bytes.
+  void hint(SourceLocation Loc, size_t Add, const std::string &Label, bool PadLeft, bool IsType) {
+    unsigned File, Off;
+    if (!Loc.isValid() || !locate(Loc, File, Off))
+      return;
+    InlayHint H;
+    H.File = File;
+    H.Offset = Off + static_cast<unsigned>(Add);
+    H.Label = Label;
+    H.PadLeft = PadLeft;
+    H.IsType = IsType;
+    Idx.Hints.push_back(std::move(H));
+  }
+
+  /// `: T` after a name written without a type.
+  void typeHint(const VarDecl *V) {
+    if (!V || V->getTypeSpec() || !V->getType() || !V->getName().isValid())
+      return;
+    std::string N = V->getType()->getName();
+    if (N.empty() || N == "?")
+      return;
+    hint(V->getName().Loc, V->getName().Spelling.size(), ": " + N, false, true);
   }
 
   void ref(const Identifier &Id, Decl *D) {
@@ -747,7 +781,7 @@ struct Builder {
     }
     case Stmt::SK_VarDecl: {
       auto *V = llvm::cast<VarDeclStmt>(S);
-      for (VarDecl *D : V->getVars()) { define(D, -1); type(D->getTypeSpec()); }
+      for (VarDecl *D : V->getVars()) { define(D, -1); type(D->getTypeSpec()); typeHint(D); }
       expr(V->getInit());
       break;
     }
@@ -799,6 +833,8 @@ struct Builder {
       return;
     if (OnExpr)
       OnExpr(E);
+    if (RoutineDecl *Op = E->getConversion(); Op && E->getType() && E->getRange().isValid())
+      hint(E->getRange().getEnd(), 0, "→ " + E->getType()->getName(), true, false);
     switch (E->getKind()) {
     case Expr::EK_NameRef: {
       auto *N = llvm::cast<NameRefExpr>(E);
@@ -867,7 +903,14 @@ struct Builder {
       expr(C->getLeft()); expr(C->getRight());
       break;
     }
-    case Expr::EK_AddrOf: expr(llvm::cast<AddrOfExpr>(E)->getOperand()); break;
+    case Expr::EK_AddrOf: {
+      auto *A = llvm::cast<AddrOfExpr>(E);
+      if (RoutineDecl *L = A->getLambda())
+        for (VarDecl *P : L->getParams())
+          typeHint(P);
+      expr(A->getOperand());
+      break;
+    }
     case Expr::EK_Aggregate: {
       auto *RT = llvm::dyn_cast_or_null<RecordType>(E->getType());
       for (AggregateElement *A : llvm::cast<AggregateExpr>(E)->getElements()) {
@@ -941,6 +984,7 @@ std::unique_ptr<SymbolIndex> lsp::buildIndex(const AnalysisView &V) {
       Idx->SearchDirs.push_back(overlayKey(V.UnitDirs[I]));
   }
   Builder B(V.SM, *Idx);
+  B.Spliced = &V.Spliced;
   for (UnitDecl *U : V.Units)
     B.UnitByName[U->getName().Name] = U;
   if (auto *U = llvm::dyn_cast<UnitDecl>(V.Root))
@@ -951,6 +995,14 @@ std::unique_ptr<SymbolIndex> lsp::buildIndex(const AnalysisView &V) {
   std::stable_sort(Idx->Refs.begin(), Idx->Refs.end(), [](const Reference &A, const Reference &B) {
     return std::make_pair(A.File, A.Begin) < std::make_pair(B.File, B.Begin);
   });
+  std::stable_sort(Idx->Hints.begin(), Idx->Hints.end(), [](const InlayHint &A, const InlayHint &B) {
+    return std::make_pair(A.File, A.Offset) < std::make_pair(B.File, B.Offset);
+  });
+  Idx->Hints.erase(std::unique(Idx->Hints.begin(), Idx->Hints.end(),
+                               [](const InlayHint &A, const InlayHint &B) {
+                                 return A.File == B.File && A.Offset == B.Offset && A.Label == B.Label;
+                               }),
+                   Idx->Hints.end());
   return Idx;
 }
 

@@ -1,0 +1,35 @@
+; p3-lsp: quick fixes, from the diagnostics the client sends back: a name
+; the checker suggests, an unused variable, a missing {$modeswitch}, a missing
+; ';'. Each fix is applied to the file, and the file then compiles clean.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/actions/. %t
+; RUN: %lsp-session %t %S/Inputs/actions.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "codeActionProvider": {"codeActionKinds": ["quickfix"]}
+; CHECK: "id": 2
+; CHECK-SAME: "newText": "counter"
+; CHECK-SAME: "title": "Change to 'counter'"
+; CHECK: "id": 3
+; CHECK-SAME: "newText": ""
+; CHECK-SAME: "title": "Remove the unused variable 'unused'"
+; CHECK: "id": 4
+; CHECK-SAME: "newText": "\n{$modeswitch advancedrecords}"
+; CHECK-SAME: "title": "Add {$modeswitch advancedrecords}"
+; CHECK: "id": 5
+; CHECK-SAME: "newText": ";"
+; CHECK-SAME: "title": "Insert ';'"
+; CHECK: exit: 0
+;
+; The files, as they are
+; RUN: not %p3 --mode=objfpc --check %t/fix.pas
+; RUN: not %p3 --mode=objfpc --check %t/rec.pas
+; RUN: not %p3 --mode=objfpc --check %t/semi.pas
+; and with the fixes applied
+; RUN: %lsp-apply %t %t.out 2
+; RUN: %lsp-apply %t %t.out 3
+; RUN: %lsp-apply %t %t.out 4
+; RUN: %lsp-apply %t %t.out 5
+; RUN: %p3 --mode=objfpc --check %t/fix.pas 2>&1 | FileCheck %s --check-prefix=CLEAN --allow-empty
+; CLEAN-NOT: {{.}}
+; RUN: %p3 --mode=objfpc --check %t/rec.pas
+; RUN: %p3 --mode=objfpc --check %t/semi.pas

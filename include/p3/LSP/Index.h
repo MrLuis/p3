@@ -56,12 +56,22 @@ struct Reference {
   unsigned Sym = 0;
 };
 
+/// A label the editor shows in the text (an inlay hint): the type of a
+/// variable or lambda parameter that was not written, the conversion applied.
+struct InlayHint {
+  unsigned File = 0, Offset = 0;
+  std::string Label;
+  bool PadLeft = false;
+  bool IsType = true; ///< a type (": T"), else a conversion
+};
+
 class SymbolIndex {
 public:
   std::vector<std::string> Files; ///< absolute paths
   std::vector<std::string> Texts; ///< their text, as analysed
   std::vector<Symbol> Symbols;
   std::vector<Reference> Refs; ///< sorted by (File, Begin)
+  std::vector<InlayHint> Hints; ///< sorted by (File, Offset)
   /// Where the units came from: the unit library (not the project's own, so
   /// not to be edited), and the directories `uses` searched before it.
   std::string LibraryDir;

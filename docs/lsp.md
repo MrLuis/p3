@@ -2,7 +2,7 @@
 
 `p3-lsp` speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
 on standard input and output. It is built with p3 (`bin/p3-lsp`). What it does
-today (milestones M1 to M5 of `localdocs/lsp-plan.md`): **diagnostics as you
+today (milestones M1 to M6 of `localdocs/lsp-plan.md`): **diagnostics as you
 type**, the same messages and positions as `p3 --check`, over the editor's
 unsaved text; **Go to Definition**, **Hover** (the declaration, and the comment
 above it) and the **outline** (Document Symbols), from an index of the checked
@@ -34,6 +34,29 @@ program; **completion** and **signature help** on code as it is typed.
 - Signature help (after `(` and `,`) shows the routine, its overloads, and the
   parameter the cursor is at; for routines, methods and constructors, not yet
   for calls through a procedural variable.
+- **Folding ranges** come from the text as it is (so they work while a file
+  does not parse): `begin`/`case`/`try`/`asm` and `record`/`class`/`object`/
+  `interface` types up to their `end` (which stays visible), `repeat` to
+  `until`, multi-line comments, `{$region}` and `{$ifdef}` sections.
+- **Semantic tokens** (full document) colour the names the checker resolved:
+  units, types, classes, interfaces, records, enumerations and their values,
+  routines, methods, properties, variables, fields and parameters, with the
+  modifiers `declaration`, `readonly` (constants) and `defaultLibrary` (names
+  from p3's unit library). Keywords, strings and numbers stay with the
+  editor's grammar.
+- **Inlay hints** show the type a `var x := e` and a lambda's untyped
+  parameter have (`: integer`), and `→ T` after an expression an `operator :=`
+  converts.
+- **Quick fixes** (code actions, from the diagnostics the editor has): change
+  to the name the checker suggests ("did you mean"), insert a missing `;`, add
+  the `{$modeswitch}` a feature needs, remove an unused variable declared on a
+  line of its own.
+- **Generated code.** The server never runs a generator. A project that lists
+  `generators` has its units' generated code (`generatedDir`, `gen` by
+  default) read as the last build left it, and spliced in as the compiler does;
+  the editor sees the source as written, with names the generator declared
+  known and their definition in the generated file. Before a first build there
+  is no generated code, and the types that need it report errors until there is.
 - How: the server edits a copy of the text so the code parses (a placeholder
   name after the dot; the argument list cut at its parenthesis), checks it with
   the tolerant analysis, and answers from the checked tree. The file on disk
@@ -57,6 +80,12 @@ program; **completion** and **signature help** on code as it is typed.
   edit), `--default-mode=iso|tp|objfpc`; `--dump-index FILE [-I DIR]` prints the symbol
   index (for tests). Positions are UTF-8 if the client offers
   them, else UTF-16.
+
+## Installing
+
+`p3-lsp` is in the packages (Linux, macOS, Windows) next to `p3`, in `bin/`; a
+`cmake --install` puts it there. It finds p3's units the way `p3` does, from
+`../lib/pascal`.
 
 ## Editors
 

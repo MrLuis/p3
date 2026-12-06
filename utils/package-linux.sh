@@ -54,17 +54,20 @@ cmake --install "$build" --prefix "$root" --strip >/dev/null
 # What the compiler needs from the user's system: glibc, and zlib and zstd,
 # which every Debian and Ubuntu system has. Not LLVM, and not the C++
 # runtime.
-needed=$(readelf -d "$root/bin/p3" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
-for lib in $needed; do
-  case $lib in
-    libc.so.6 | libm.so.6 | libdl.so.2 | librt.so.1 | libpthread.so.0) ;;
-    libz.so.1 | libzstd.so.1 | ld-linux-*) ;;
-    *) fail "bin/p3 needs $lib" ;;
-  esac
+[ -x "$root/bin/p3-lsp" ] || fail "bin/p3-lsp was not installed"
+for exe in p3 p3-lsp; do
+  needed=$(readelf -d "$root/bin/$exe" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+  for lib in $needed; do
+    case $lib in
+      libc.so.6 | libm.so.6 | libdl.so.2 | librt.so.1 | libpthread.so.0) ;;
+      libz.so.1 | libzstd.so.1 | ld-linux-*) ;;
+      *) fail "bin/$exe needs $lib" ;;
+    esac
+  done
+  glibc=$(objdump -T "$root/bin/$exe" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
+  newest=$(printf '%s\n%s\n' "$glibc" "$max_glibc" | sort -V | tail -1)
+  [ "$newest" = "$max_glibc" ] || fail "bin/$exe needs glibc $glibc, newer than $max_glibc"
 done
-glibc=$(objdump -T "$root/bin/p3" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
-newest=$(printf '%s\n%s\n' "$glibc" "$max_glibc" | sort -V | tail -1)
-[ "$newest" = "$max_glibc" ] || fail "bin/p3 needs glibc $glibc, newer than $max_glibc"
 
 # p3's own license and the third-party notices (installed by CMake).
 # The runtime for Windows programs (cross-compiled with MinGW-w64), and the

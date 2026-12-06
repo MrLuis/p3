@@ -40,6 +40,24 @@ if ls -d /usr/lib/llvm* /usr/lib/*/libLLVM* >/dev/null 2>&1; then
 fi
 "$p3" --version
 
+# The language server answers, and finds the units of its package: a program
+# with a mistake gets its diagnostic.
+lsp=$(dirname "$p3")/p3-lsp
+[ -x "$lsp" ] || fail "no bin/p3-lsp"
+lsp_message() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+{
+  lsp_message '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+  lsp_message '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///package-smoke/t.pas","languageId":"pascal","version":1,"text":"program t;\nuses sysutils;\nbegin\n  x := 1;\nend.\n"}}}'
+  sleep 2
+  lsp_message '{"jsonrpc":"2.0","id":2,"method":"shutdown"}'
+  lsp_message '{"jsonrpc":"2.0","method":"exit"}'
+} | limit "$lsp" --debounce-ms=20 > lsp.out || fail "p3-lsp did not exit cleanly"
+grep -q '"name":"p3-lsp"' lsp.out || fail "p3-lsp's answer to initialize"
+grep -q "undeclared identifier 'x'" lsp.out || {
+  cat lsp.out >&2
+  fail "p3-lsp's diagnostic for an undeclared name"
+}
+
 if ! command -v cc >/dev/null && ! command -v gcc >/dev/null &&
    ! command -v clang >/dev/null; then
   "$p3" -c "$tests/driver/Inputs/hello.pas" -o hello.o || fail "-c"
