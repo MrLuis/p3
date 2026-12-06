@@ -73,7 +73,7 @@
 ; RUN: cd %t && not %p3-project init hello 2>&1 | FileCheck --check-prefix=EXISTS2 %s
 ; EXISTS2: p3: error: init: 'hello/p3.json' already exists; nothing was written
 ; RUN: cd %t && not %p3-project init 9lives 2>&1 | FileCheck --check-prefix=BADNAME %s
-; RUN: cd %t && not %p3-project init my-tool 2>&1 | FileCheck --check-prefix=BADNAME %s
+; RUN: cd %t && not %p3-project init bad-name 2>&1 | FileCheck --check-prefix=BADNAME %s
 ; BADNAME: p3: error: init: '{{.*}}' is not a valid project name (letters, digits and _, not starting with a digit)
 ; RUN: cd %t && not %p3-project init begin 2>&1 | FileCheck --check-prefix=RESERVED %s
 ; RUN: cd %t && not %p3-project init Class 2>&1 | FileCheck --check-prefix=RESERVED %s
@@ -86,4 +86,4 @@
 ; MODE: p3: error: init: unknown mode 'pascal' (iso, tp or objfpc)
 ; RUN: cd %t && not %p3-project init x -z 2>&1 | FileCheck --check-prefix=OPT %s
 ; OPT: p3: error: init: unknown option '-z'
-; RUN: test ! -e %t/x && test ! -e %t/9lives && test ! -e %t/my-tool && test ! -e %t/begin && test ! -e %t/Class
+; RUN: test ! -e %t/x && test ! -e %t/9lives && test ! -e %t/bad-name && test ! -e %t/begin && test ! -e %t/Class
