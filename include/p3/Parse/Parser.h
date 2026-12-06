@@ -284,6 +284,7 @@ class Parser {
   Stmt *parseStatementImpl();
   bool startsCheckedBlock();
   bool startsDefer();
+  void rejectAutoFreeField();
   Stmt *parseCheckedBlock();
   bool startsCheckedExpr();
   Expr *parseCheckedExpr();

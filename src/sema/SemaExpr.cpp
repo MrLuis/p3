@@ -62,7 +62,7 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
   switch (D->getKind()) {
   case Decl::DK_Var: {
     Type *T = llvm::cast<VarDecl>(D)->getType();
-    if (llvm::cast<VarDecl>(D)->isOwned())
+    if (llvm::cast<VarDecl>(D)->isOwned() && !llvm::cast<VarDecl>(D)->isAutoFree())
       ownedUse(llvm::cast<VarDecl>(D), Id.getRange());
     if (auto *RT = llvm::dyn_cast_or_null<RoutineType>(T)) {
       // A functional parameter without arguments is a call.
@@ -182,7 +182,7 @@ Type *Checker::visitMoveExpr(MoveExpr *E){
       return errorType();
     }
     if (V && !W) {
-      if (!(V->isOwned() || V->isIsolated())) {
+      if (!((V->isOwned() && !V->isAutoFree()) || V->isIsolated())) {
         Diags.error(Id.Loc,
                     "'move' needs an owned or isolated variable, and '" +
                         Id.Spelling + "' is not one",

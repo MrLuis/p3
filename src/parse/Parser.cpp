@@ -1349,10 +1349,13 @@ void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
 
     // objfpc: a variable that owns its object,  x: TFoo owned;  (`owned` is
     // not a reserved word)
-    bool Owned = false;
+    bool Owned = false, AutoFree = false;
     if (TS && LangOpts.ObjKeywords && isIdentifierNamed("owned")) {
       consumeToken();
       Owned = true;
+    } else if (TS && LangOpts.ObjKeywords && isIdentifierNamed("autofree")) {
+      consumeToken();
+      AutoFree = true;
     }
 
     // Turbo/FPC: an overlay  x: T absolute y;  (one name only). `absolute`
@@ -1398,6 +1401,7 @@ void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
           V->setInitializedVar(Init);
         V->setAbsolute(Absolute);
         V->setOwned(Owned);
+        V->setAutoFree(AutoFree);
         V->setRace(Race);
         V->addHints(H.Flags, H.Message);
         Decls.push_back(V);
@@ -2336,6 +2340,7 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
         return Fail();
       // `F: TFoo owned`: the object is freed with the class's (not a
       // reserved word)
+      rejectAutoFreeField();
       bool Owned = false;
       if (isIdentifierNamed("owned")) {
         SourceLocation OwnedLoc = consumeToken();
@@ -3489,6 +3494,7 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
       TypeSpec *TS = parseType();
       if (!TS)
         return Fail();
+      rejectAutoFreeField();
       bool Owned = false; // `F: TFoo owned`: freed with the record
       if (isIdentifierNamed("owned")) {
         consumeToken();
@@ -3649,6 +3655,7 @@ FieldList *Parser::parseFieldList(tok::TokenKind Close) {
     TypeSpec *TS = parseType();
     if (!TS)
       return nullptr;
+    rejectAutoFreeField();
     bool Owned = false; // `F: TFoo owned`: freed with the record
     if (isIdentifierNamed("owned")) {
       if (Close != tok::kw_end) // (the fields of a variant overlap)
@@ -3780,6 +3787,17 @@ CompoundStmt *Parser::parseCompoundStmt() {
 /// first. It is the try-finally it is written as: `defer S; rest` is
 /// `try rest finally S end`, so everything downstream treats it as one.
 /// (defer x := 1, defer(x), defer; are a variable's or a call's.)
+/// `F: TFoo autofree` on a field: autofree is for the local variables of a
+/// routine (a field that owns its object is `owned`).
+void Parser::rejectAutoFreeField() {
+  if (LangOpts.ObjKeywords && isIdentifierNamed("autofree")) {
+    Diags.error(Tok.getLocation(),
+                "'autofree' is only for the local variables of a routine; a "
+                "field that owns its object is 'owned'");
+    consumeToken();
+  }
+}
+
 bool Parser::startsDefer() {
   if (!LangOpts.ObjKeywords || !isIdentifierNamed("defer"))
     return false;
@@ -3870,7 +3888,7 @@ Stmt *Parser::parseStatement() {
   return S;
 }
 
-// varStatement = "var" identList ( ":" type [ "owned" ] [ ":=" expression ]
+// varStatement = "var" identList ( ":" type [ "owned" | "autofree" ] [ ":=" expression ]
 //                                | ":=" expression )
 //              | "const" ident [ ":" type ] ( ":=" | "=" ) expression .
 Stmt *Parser::parseVarDeclStmt() {
@@ -3900,7 +3918,7 @@ Stmt *Parser::parseVarDeclStmt() {
   for (const Identifier &N : Names)
     declareName(N);
   TypeSpec *TS = nullptr;
-  bool Owned = false;
+  bool Owned = false, AutoFree = false;
   RaceQualifier Race = RaceQualifier::None;
   if (tryConsume(tok::colon)) {
     if (!IsConst)
@@ -3911,6 +3929,9 @@ Stmt *Parser::parseVarDeclStmt() {
     if (isIdentifierNamed("owned") && !IsConst) {
       consumeToken();
       Owned = true;
+    } else if (isIdentifierNamed("autofree") && !IsConst) {
+      consumeToken();
+      AutoFree = true;
     }
   }
   Expr *Init = nullptr;
@@ -3940,6 +3961,7 @@ Stmt *Parser::parseVarDeclStmt() {
     auto *V = Ctx.create<VarDecl>(N, TS);
     V->setInline();
     V->setOwned(Owned);
+    V->setAutoFree(AutoFree);
     V->setRace(Race);
     Vars.push_back(V);
   }

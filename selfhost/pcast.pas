@@ -654,6 +654,9 @@ type
                 object, which is freed when the variable gets another one
                 and when the routine ends; move x gives the object up }
               isOwned: boolean;
+              { objfpc: x: TFoo autofree: isOwned for the code generator, but
+                nothing else is checked (no move, use after move, escape) }
+              isAutoFree: boolean;
               { objfpc: declared by a var statement (nkVarDecl) or by
                 for var: its scope is the rest of the statement sequence,
                 or the loop. Sema adds it to its block's declarations,

@@ -1938,26 +1938,29 @@ void Checker::declareVar(VarDecl *V){
 void Checker::checkOwnedDecl(VarDecl *V){
   if (V->isOwned()) {
     const Identifier &Id = V->getName();
+    std::string Kind = V->isAutoFree() ? "autofree" : "owned";
     bool OK = false;
     if (!CurRoutine && !V->isInline())
       Diags.error(Id.Loc,
-                  "'owned' is only allowed on the local variables of a "
+                  "'" + Kind + "' is only allowed on the local variables of a "
                   "routine",
                   {Id.getRange()});
     else if (!V->getType()->isError() && !V->getType()->isClass())
       Diags.error(Id.Loc,
-                  "owned variable '" + Id.Spelling +
+                  Kind + " variable '" + Id.Spelling +
                       "' must be of a class type, not " +
                       quoted(V->getType()),
                   {Id.getRange()});
     else if (V->getAbsolute() || V->getInit())
       Diags.error(Id.Loc,
-                  "owned variable '" + Id.Spelling + "' cannot be " +
+                  Kind + " variable '" + Id.Spelling + "' cannot be " +
                       (V->getAbsolute() ? "'absolute'" : "initialized"),
                   {Id.getRange()});
     else
       OK = !V->getType()->isError();
     V->setOwned(OK);
+    if (!OK)
+      V->setAutoFree(false);
     if (OK)
       markHasTry(); // freed in a finally part around the routine's body
   }

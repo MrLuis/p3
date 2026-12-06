@@ -13,6 +13,17 @@ VarDecl *Checker::ownedVarOf(Expr *E){
     E = P->getInner();
   auto *N = llvm::dyn_cast<NameRefExpr>(E);
   auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
+  // (an autofree variable is not followed: no move, no escape)
+  return V && V->isOwned() && !V->isAutoFree() ? V : nullptr;
+}
+
+
+/// E, if it is a variable freed when its routine ends: owned or autofree.
+VarDecl *Checker::scopeFreedVarOf(Expr *E){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  auto *N = llvm::dyn_cast<NameRefExpr>(E);
+  auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
   return V && V->isOwned() ? V : nullptr;
 }
 

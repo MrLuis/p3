@@ -3937,12 +3937,15 @@ begin
     diagOwnedFree := true;
     exit;
   end;
-  ov := ownedVarOf(e^.base);
+  ov := scopeFreedVarOf(e^.base);
   if ov = nil then
     exit;
   ms('''');
   maN(e^.fieldName.spelling);
-  ma(''' cannot be called on owned variable ''');
+  if ov^.isAutoFree then
+    ma(''' cannot be called on autofree variable ''')
+  else
+    ma(''' cannot be called on owned variable ''');
   maN(ov^.ident.spelling);
   ma(''', which is freed when its routine ends; assign nil to free its ' +
      'object now');
@@ -5583,7 +5586,7 @@ begin
     declare(v);
     if inlineVars <> nil then
       listAdd(inlineVars^, v);
-    if v^.isOwned then
+    if v^.isOwned and not v^.isAutoFree then
       ownedDeclare(v);
     if isNullTrackedType(t) then { (nil until assigned) }
       nullTrack(v, true, false);
@@ -6823,7 +6826,7 @@ begin
     dkVar:
       begin
         t := d^.varType;
-        if d^.isOwned then
+        if d^.isOwned and not d^.isAutoFree then
           ownedUse(d, identRange(e^.ref));
         if (t <> nil) and (t^.kind = tyRoutine) then
         begin
@@ -8011,7 +8014,7 @@ begin
     end;
     if (d^.kind = dkVar) and (w = nil) then
     begin
-      if not (d^.isOwned or (d^.race = rqIsolated)) then
+      if not ((d^.isOwned and not d^.isAutoFree) or (d^.race = rqIsolated)) then
       begin
         ms('''move'' needs an owned or isolated variable, and ''');
         maN(n^.ref.spelling);

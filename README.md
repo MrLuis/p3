@@ -184,6 +184,35 @@ end;
   `var` or `const`, and assign or `move` its fields one at a time. Owned
   fields are not allowed in the variant part of a record, or on class vars.
 
+### `autofree`
+
+`x: TFoo autofree` (objfpc; a routine's variable, also one declared among the
+statements: `var x: TFoo autofree := TFoo.Create;`) frees its object as an
+`owned` variable does: when it is given another object or `nil`, and when its
+routine or block ends, however it ends. What it leaves out is the checking:
+no `move`, no use-after-move errors, no escape analysis. The object can be
+stored in other variables, fields and lists, passed on, returned and
+passed by `var`; none of that is tracked, so one kept past the variable's
+life dangles and one freed by hand is freed twice. Use it where the
+object is private to the routine and `owned`'s rules only get in the way;
+use `owned` when you want the compiler to prove the rest.
+
+```pascal
+procedure Report(const Path: string);
+var
+  Log: TLogger autofree;       // freed when Report ends
+begin
+  Log := TLogger.Create(Path);
+  Fill(Log);                   // no 'move', no borrow rules
+  Log := TLogger.Create(Path); // the first logger is freed here
+end;
+```
+
+`Free` and `Destroy` on it are still errors (the object would be freed
+twice): assign `nil` to free it now. It is for variables of a class type
+only, not for fields (a field that owns its object is `owned`) or globals,
+and it takes no `absolute` or initializer in a `var` section.
+
 ### `defer`
 
 `defer S` (objfpc; `defer` is not a reserved word) runs the statement `S`

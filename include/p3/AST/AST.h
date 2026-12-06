@@ -1836,7 +1836,8 @@ private:
   bool IsClassVar = false;
   ClassType *VarClass = nullptr;
   bool Captured = false;        ///< set by Sema
-  bool Owned = false;           ///< objfpc `x: TFoo owned`
+  bool Owned = false;           ///< objfpc `x: TFoo owned` (or autofree)
+  bool AutoFree = false;        ///< objfpc `x: TFoo autofree`: Owned, unchecked
   RaceQualifier Race = RaceQualifier::None; ///< objfpc `x: shared T`
   bool Inline = false;          ///< objfpc: declared by a `var` statement
   bool Carrier = false;         ///< see isCarrier
@@ -1892,6 +1893,13 @@ public:
   /// routine ends, however it ends; `move x` gives the object up.
   bool isOwned() const { return Owned; }
   void setOwned(bool O = true) { Owned = O; }
+  /// `x: TFoo autofree` (objfpc): freed like an owned variable (when it gets
+  /// another object and when the routine ends, however it ends: it is
+  /// owned for the code generator), but nothing else is checked: no `move`,
+  /// no use-after-move, no escape analysis; its object can be kept
+  /// elsewhere (and then dangles), which is the programmer's to look after.
+  bool isAutoFree() const { return AutoFree; }
+  void setAutoFree(bool A = true) { AutoFree = A; if (A) Owned = true; }
   /// `x: shared T` / `x: isolated T` (objfpc; see RaceQualifier).
   RaceQualifier getRace() const { return Race; }
   void setRace(RaceQualifier Q) { Race = Q; }

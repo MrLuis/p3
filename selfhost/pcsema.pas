@@ -2349,11 +2349,24 @@ function ownedVarOf(e: PNode): PDecl;
 begin
   while e^.kind = nkParen do
     e := e^.inner;
+  { (an autofree variable is not followed: no move, no escape) }
   if (e^.kind = nkNameRef) and (e^.refDecl <> nil) and (e^.refDecl^.kind = dkVar) and
-     e^.refDecl^.isOwned then
+     e^.refDecl^.isOwned and not e^.refDecl^.isAutoFree then
     ownedVarOf := e^.refDecl
   else
     ownedVarOf := nil;
+end;
+
+{ e, if it is a variable freed when its routine ends: owned or autofree. }
+function scopeFreedVarOf(e: PNode): PDecl;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if (e^.kind = nkNameRef) and (e^.refDecl <> nil) and (e^.refDecl^.kind = dkVar) and
+     e^.refDecl^.isOwned then
+    scopeFreedVarOf := e^.refDecl
+  else
+    scopeFreedVarOf := nil;
 end;
 
 { The owned field of a class that e names, F in a method or obj.F, and how
@@ -8619,18 +8632,23 @@ end;
 procedure checkOwnedDecl(v: PDecl);
 var
   ok: boolean;
+  kind: string;
 begin
   if v^.isOwned then
   begin
     ok := false;
+    if v^.isAutoFree then
+      kind := 'autofree'
+    else
+      kind := 'owned';
     if (curRoutine = nil) and not v^.isInlineVar then
     begin
-      ms('''owned'' is only allowed on the local variables of a routine');
+      ms('''' + kind + ''' is only allowed on the local variables of a routine');
       errR(v^.ident.loc, identRange(v^.ident));
     end
     else if not isError(v^.varType) and (v^.varType^.kind <> tyClass) then
     begin
-      ms('owned variable ''');
+      ms(kind + ' variable ''');
       maN(v^.ident.spelling);
       ma(''' must be of a class type, not ');
       maT(v^.varType);
@@ -8638,7 +8656,7 @@ begin
     end
     else if (v^.absTarget <> nil) or (v^.init <> nil) then
     begin
-      ms('owned variable ''');
+      ms(kind + ' variable ''');
       maN(v^.ident.spelling);
       if v^.absTarget <> nil then
         ma(''' cannot be ''absolute''')
@@ -8649,6 +8667,8 @@ begin
     else
       ok := not isError(v^.varType);
     v^.isOwned := ok;
+    if not ok then
+      v^.isAutoFree := false;
     if ok then
       markHasTry; { freed in a finally part around the routine's body }
   end;
@@ -11883,7 +11903,7 @@ begin
   for i := 0 to b^.decls.count - 1 do
   begin
     d := PDecl(listGet(b^.decls, i));
-    if (d^.kind = dkVar) and d^.isOwned then
+    if (d^.kind = dkVar) and d^.isOwned and not d^.isAutoFree then
       ownedDeclare(d);
   end;
   savedNullSafe := nullSafeHere;

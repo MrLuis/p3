@@ -565,6 +565,7 @@ function parseSimpleType: PTypeSpec; forward;
 function parseTupleType(always: boolean): PTypeSpec; forward;
 function parseNamedType: PTypeSpec; forward;
 function parseStatement: PNode; forward;
+procedure rejectAutoFreeField; forward;
 function parseCompoundStmt: PNode; forward;
 procedure parseStatementSequence(var body: TPtrList; terminator: TTokenKind;
                                  openLoc: TLoc; const openWord: string); forward;
@@ -1464,7 +1465,7 @@ var
   isCVar: boolean;
   dirLoc: TLoc;
   libExpr, nameExpr: PNode;
-  listed, owned: boolean;
+  listed, owned, autoFree: boolean;
   race: longint;
   hf: longint;
   hm: PName;
@@ -1497,10 +1498,16 @@ begin
     { objfpc: a variable that owns its object,  x: TFoo owned;  (owned is
       not a reserved word) }
     owned := false;
+    autoFree := false;
     if (ts <> nil) and (mode = lmObjFPC) and isIdentifierNamed('owned') then
     begin
       consumeToken;
       owned := true;
+    end
+    else if (ts <> nil) and (mode = lmObjFPC) and isIdentifierNamed('autofree') then
+    begin
+      consumeToken;
+      autoFree := true;
     end;
     { Turbo/FPC: an overlay  x: T absolute y;  (one name only); absolute
       is not a reserved word }
@@ -1550,7 +1557,8 @@ begin
           v^.isInitVar := true;
         end;
         v^.absTarget := absTarget;
-        v^.isOwned := owned;
+        v^.isOwned := owned or autoFree;
+        v^.isAutoFree := autoFree;
         v^.race := race;
         addHints(v, hf, hm);
         listAdd(decls, v);
@@ -3447,6 +3455,7 @@ begin
       end;
       { F: TFoo owned: the object is freed with the class's (not a reserved
         word) }
+      rejectAutoFreeField;
       ownedField := false;
       if isIdentifierNamed('owned') then
       begin
@@ -4759,6 +4768,7 @@ begin
         failed := true;
         break;
       end;
+      rejectAutoFreeField;
       ownedField := false; { F: TFoo owned: freed with the record }
       if isIdentifierNamed('owned') then
       begin
@@ -5048,6 +5058,7 @@ begin
     ts := parseType;
     if ts = nil then
       exit;
+    rejectAutoFreeField;
     ownedField := false; { F: TFoo owned: freed with the record }
     if isIdentifierNamed('owned') then
     begin
@@ -5205,6 +5216,18 @@ end;
   first. It is the try-finally it is written as: "defer S; rest" is
   "try rest finally S end", so everything downstream treats it as one.
   (defer x := 1, defer(x), defer; are a variable's or a call's.) }
+{ F: TFoo autofree on a field: autofree is for the local variables of a
+  routine (a field that owns its object is owned). }
+procedure rejectAutoFreeField;
+begin
+  if (mode = lmObjFPC) and isIdentifierNamed('autofree') then
+  begin
+    diagError(tok.loc, '''autofree'' is only for the local variables of a ' +
+                       'routine; a field that owns its object is ''owned''');
+    consumeToken;
+  end;
+end;
+
 function startsDefer: boolean;
 begin
   startsDefer := false;
@@ -5370,7 +5393,7 @@ var
   varLoc, assignLoc: TLoc;
   names, vars: TPtrList;
   ts: PTypeSpec;
-  owned, isConst: boolean;
+  owned, autoFree, isConst: boolean;
   race: longint;
   init, n: PNode;
   i: longint;
@@ -5415,6 +5438,7 @@ begin
     declareName(PIdent(listGet(names, i))^);
   ts := nil;
   owned := false;
+  autoFree := false;
   race := rqNone;
   if tryConsume(tkColon) then
   begin
@@ -5427,6 +5451,11 @@ begin
     begin
       consumeToken;
       owned := true;
+    end
+    else if isIdentifierNamed('autofree') and not isConst then
+    begin
+      consumeToken;
+      autoFree := true;
     end;
   end;
   init := nil;
@@ -5462,7 +5491,8 @@ begin
   begin
     v := newVar(PIdent(listGet(names, i))^, ts, vkVariable);
     v^.isInlineVar := true;
-    v^.isOwned := owned;
+    v^.isOwned := owned or autoFree;
+    v^.isAutoFree := autoFree;
     v^.race := race;
     listAdd(vars, v);
   end;

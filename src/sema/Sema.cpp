@@ -423,7 +423,8 @@ void Checker::finishBlock(Block &B, bool WarnUnused){
   BlockFlow.S.Valid = LiveBit;
   Flow = &BlockFlow;
   for (Decl *D : B.getDecls())
-    if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->isOwned())
+    if (auto *V = llvm::dyn_cast<VarDecl>(D);
+        V && V->isOwned() && !V->isAutoFree())
       ownedDeclare(V);
   bool SavedNullSafe = NullSafeHere;
   bool SavedNilPointers = NilPointersHere;

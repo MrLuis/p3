@@ -1,0 +1,14 @@
+; autofree (objfpc): `x: TFoo autofree` is freed as an owned variable is, but
+; unchecked: no `move`, no use after move, no escape analysis. Still an error:
+; not a class, not a routine's local, `move` (it moves nothing), and Free or
+; Destroy (the object would be freed twice). A field that owns its object is
+; `owned`.
+; RUN: not %p3 --mode=objfpc --check -ferror-limit=0 %S/Inputs/autofree-errors.pas 2>&1 | FileCheck --check-prefix=ERR %s
+; ERR: autofree-errors.pas:7:3: error: 'autofree' is only allowed on the local variables of a routine
+; ERR: autofree-errors.pas:17:3: error: autofree variable 'n' must be of a class type, not 'integer'
+; ERR: autofree-errors.pas:23:5: error: 'Free' cannot be called on autofree variable 'a', which is freed when its routine ends; assign nil to free its object now
+; ERR: autofree-errors.pas:24:5: error: 'Destroy' cannot be called on autofree variable 'a'
+; ERR: autofree-errors.pas:25:13: error: 'move' needs an owned or isolated variable, and 'a' is not one
+
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/autofree-field.pas 2>&1 | FileCheck --check-prefix=FIELD %s
+; FIELD: autofree-field.pas:6:13: error: 'autofree' is only for the local variables of a routine; a field that owns its object is 'owned'

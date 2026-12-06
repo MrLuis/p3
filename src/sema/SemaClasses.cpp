@@ -2879,11 +2879,12 @@ bool Checker::diagOwnedFree(FieldExpr *E){
                 {E->getRange()});
     return true;
   }
-  VarDecl *OV = ownedVarOf(E->getBase());
+  VarDecl *OV = scopeFreedVarOf(E->getBase());
   if (!OV)
     return false;
   Diags.error(F.Loc,
-              "'" + F.Spelling + "' cannot be called on owned variable '" +
+              "'" + F.Spelling + "' cannot be called on " +
+                  (OV->isAutoFree() ? "autofree" : "owned") + " variable '" +
                   OV->getName().Spelling +
                   "', which is freed when its routine ends; assign nil to "
                   "free its object now",

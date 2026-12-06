@@ -359,7 +359,7 @@ void Checker::visitVarDeclStmt(VarDeclStmt *S){
     declare(V);
     if (InlineVars)
       InlineVars->push_back(V);
-    if (V->isOwned())
+    if (V->isOwned() && !V->isAutoFree())
       ownedDeclare(V);
     if (isNullTrackedType(T)) // (nil until assigned)
       nullTrack(V, true, false);

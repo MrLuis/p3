@@ -1,0 +1,39 @@
+basic
+  open a
+  open b
+  body
+  free b
+  free a
+reassign
+  open one
+  open two
+  free one
+  now two
+  free two
+  nil
+aliases
+  open x
+  r = x
+  free x
+early 1
+  open early
+  free early
+early 0
+  open early
+  no exit
+  free early
+raises
+  open raised
+  free raised
+  caught boom
+inline
+  open t1
+  loop 1
+  free t1
+  open t2
+  loop 2
+  free t2
+  open u
+  end of body
+  deferred, u alive: u
+  free u
