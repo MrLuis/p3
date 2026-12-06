@@ -283,6 +283,7 @@ class Parser {
   Stmt *parseStatement();
   Stmt *parseStatementImpl();
   bool startsCheckedBlock();
+  bool startsDefer();
   Stmt *parseCheckedBlock();
   bool startsCheckedExpr();
   Expr *parseCheckedExpr();

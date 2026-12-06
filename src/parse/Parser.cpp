@@ -3773,6 +3773,22 @@ CompoundStmt *Parser::parseCompoundStmt() {
                                   Ctx.copyArray<Stmt *>(Body));
 }
 
+/// defer statement (objfpc; the word is not reserved): runs when the
+/// statement sequence it is in ends, however it ends (the end, exit, break,
+/// continue, an exception), after the statements that follow it have run and
+/// before the variables declared before it are released; several, last
+/// first. It is the try-finally it is written as: `defer S; rest` is
+/// `try rest finally S end`, so everything downstream treats it as one.
+/// (defer x := 1, defer(x), defer; are a variable's or a call's.)
+bool Parser::startsDefer() {
+  if (!LangOpts.ObjKeywords || !isIdentifierNamed("defer"))
+    return false;
+  return peekToken().isOneOf(tok::identifier, tok::kw_begin, tok::kw_if,
+                             tok::kw_while, tok::kw_repeat, tok::kw_for,
+                             tok::kw_case, tok::kw_with, tok::kw_try,
+                             tok::kw_raise, tok::kw_inherited);
+}
+
 void Parser::parseStatementSequence(llvm::SmallVectorImpl<Stmt *> &Body,
                                     tok::TokenKind Terminator,
                                     SourceLocation OpenLoc,
@@ -3782,9 +3798,9 @@ void Parser::parseStatementSequence(llvm::SmallVectorImpl<Stmt *> &Body,
     Diags.note(OpenLoc, "to match this '" + OpenWord + "'");
   };
 
-  while (!Diags.shouldStop()) {
-    Body.push_back(parseStatement());
-
+  // What follows a statement: true to go on with the next one, false when
+  // the sequence is over.
+  auto Next = [&]() -> bool {
     if (Tok.is(tok::semi)) {
       SourceLocation SemiLoc = consumeToken();
       // `if c then s; else t` -- the ';' already ended the if statement.
@@ -3793,10 +3809,10 @@ void Parser::parseStatementSequence(llvm::SmallVectorImpl<Stmt *> &Body,
                              "remove the ';'");
         consumeToken(); // recover by treating the else branch as a statement
       }
-      continue;
+      return true;
     }
     if (Tok.is(Terminator) || (Alt != tok::eof && Tok.is(Alt)))
-      return;
+      return false;
     // "'end'", or "'except' or 'finally'"
     std::string Expected = describe(Terminator);
     if (Alt != tok::eof)
@@ -3804,23 +3820,45 @@ void Parser::parseStatementSequence(llvm::SmallVectorImpl<Stmt *> &Body,
     if (Tok.is(tok::eof) || (Alt != tok::eof && Tok.is(tok::kw_end))) {
       Diags.error(Tok.getLocation(), "expected " + Expected);
       NoteOpen();
-      return;
+      return false;
     }
     if (startsStatement()) {
       // Most likely a forgotten ';' -- report it and carry on parsing.
       Diags.error(PrevTokEnd, "expected ';' between statements");
-      continue;
+      return true;
     }
     Diags.error(Tok.getLocation(),
                 (Alt != tok::eof ? "expected ';', " : "expected ';' or ") +
                     Expected + " after statement");
     skipUntil({tok::semi, Terminator, Alt});
     if (tryConsume(tok::semi))
-      continue;
+      return true;
     if (Tok.isNot(Terminator) && (Alt == tok::eof || Tok.isNot(Alt))) {
       NoteOpen();
+      return false;
+    }
+    return true;
+  };
+
+  while (!Diags.shouldStop()) {
+    if (startsDefer()) {
+      SourceLocation DeferLoc = consumeToken();
+      Stmt *Deferred = parseStatement();
+      // The rest of the sequence is what the deferred statement follows.
+      llvm::SmallVector<Stmt *, 8> Rest;
+      if (Next())
+        parseStatementSequence(Rest, Terminator, OpenLoc, OpenWord, Alt);
+      Stmt *Cleanup[] = {Deferred};
+      Body.push_back(Ctx.create<TryStmt>(
+          SourceRange(DeferLoc, PrevTokEnd), Ctx.copyArray<Stmt *>(Rest),
+          /*IsFinally=*/true, DeferLoc,
+          Ctx.copyArray<ExceptHandler *>(llvm::ArrayRef<ExceptHandler *>()),
+          SourceLocation(), Ctx.copyArray<Stmt *>(llvm::ArrayRef<Stmt *>(Cleanup))));
       return;
     }
+    Body.push_back(parseStatement());
+    if (!Next())
+      return;
   }
 }
 
@@ -4356,6 +4394,14 @@ Stmt *Parser::parseStatementImpl() {
       return parseCheckedBlock();
     if (startsUnsafeBlock())
       return parseUnsafeBlock();
+    if (startsDefer()) {
+      // (a statement of its own, e.g. after 'then' or 'do': nothing follows it)
+      Diags.error(Tok.getLocation(),
+                  "'defer' must be a statement of a sequence (between begin "
+                  "and end, for instance): it runs when that sequence ends");
+      consumeToken();
+      return parseStatement();
+    }
     if (startsUnsafeExpr())
       return recordingDesignator([&]() -> Stmt * {
         SourceLocation Start = Tok.getLocation();

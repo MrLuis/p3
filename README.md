@@ -184,6 +184,35 @@ end;
   `var` or `const`, and assign or `move` its fields one at a time. Owned
   fields are not allowed in the variant part of a record, or on class vars.
 
+### `defer`
+
+`defer S` (objfpc; `defer` is not a reserved word) runs the statement `S`
+when the statement sequence it is in ends, however it ends: the last
+statement, `exit`, `break`, `continue`, or an exception. Pair a resource with
+its release where it is acquired; with several, the last runs first:
+
+```pascal
+procedure Copy(const From, To_: string);
+begin
+  var src := OpenRead(From);
+  defer Close(src);                 // runs second
+  var dst := OpenWrite(To_);
+  defer begin Flush(dst); Close(dst); end;   // runs first
+  if not Transfer(src, dst) then
+    exit;                           // both deferred statements still run
+end;
+```
+
+`defer S; rest` is `try rest finally S end`: the sequence is a `begin..end`
+(a routine's body, a loop's body, the main block), so in a loop the deferred
+statement runs at the end of each iteration, not once at the routine's
+end. It runs after the statements that follow it and before any `owned`
+variable (or other variable that is released at the scope's end) declared
+before it is freed, so it can still use them; one declared after it is
+already gone. It can only name what is declared before it. It is an error
+as the only statement after `then`, `do` or a case label (nothing follows
+it there: use `begin defer ...; ... end`).
+
 ### Template strings
 
 `` `Hello ${Name}, ${Total:0:2}` `` (available in `--mode=tp` and `objfpc`)

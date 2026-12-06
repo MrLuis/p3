@@ -5198,6 +5198,76 @@ begin
   parseCompoundStmt := n;
 end;
 
+{ defer statement (objfpc; the word is not reserved): runs when the
+  statement sequence it is in ends, however it ends (the end, exit, break,
+  continue, an exception), after the statements that follow it have run and
+  before the variables declared before it are released; several, last
+  first. It is the try-finally it is written as: "defer S; rest" is
+  "try rest finally S end", so everything downstream treats it as one.
+  (defer x := 1, defer(x), defer; are a variable's or a call's.) }
+function startsDefer: boolean;
+begin
+  startsDefer := false;
+  if (mode <> lmObjFPC) or not isIdentifierNamed('defer') then
+    exit;
+  startsDefer := peekKind in [tkIdentifier, tkKwBegin, tkKwIf, tkKwWhile,
+                              tkKwRepeat, tkKwFor, tkKwCase, tkKwWith, tkKwTry,
+                              tkKwRaise, tkKwInherited];
+end;
+
+{ What follows a statement: true to go on with the next one, false when the
+  sequence is over. }
+function afterStatement(terminator, alt: TTokenKind; openLoc: TLoc;
+                        const openWord: string): boolean;
+var
+  semiLoc: TLoc;
+  expected: string;
+begin
+  afterStatement := true;
+  if tok.kind = tkSemi then
+  begin
+    semiLoc := consumeToken;
+    { if c then s; else t -- the ';' already ended the if statement }
+    if tok.kind = tkKwElse then
+    begin
+      diagError(semiLoc, ''';'' before ''else'' ends the ''if'' statement; ' +
+                         'remove the '';''');
+      consumeToken; { recover by treating the else branch as a statement }
+    end;
+    exit;
+  end;
+  if (tok.kind = terminator) or ((alt <> tkEof) and (tok.kind = alt)) then
+    exit(false);
+  { 'end', or 'except' or 'finally' }
+  expected := describe(terminator);
+  if alt <> tkEof then
+    expected := expected + ' or ' + describe(alt);
+  if (tok.kind = tkEof) or ((alt <> tkEof) and (tok.kind = tkKwEnd)) then
+  begin
+    diagError(tok.loc, 'expected ' + expected);
+    diagNote(openLoc, 'to match this ''' + openWord + '''');
+    exit(false);
+  end;
+  if startsStatement then
+  begin
+    { most likely a forgotten ';': report it and carry on }
+    diagError(prevTokEnd, 'expected '';'' between statements');
+    exit;
+  end;
+  if alt <> tkEof then
+    diagError(tok.loc, 'expected '';'', ' + expected + ' after statement')
+  else
+    diagError(tok.loc, 'expected '';'' or ' + expected + ' after statement');
+  skipUntil([tkSemi, terminator, alt]);
+  if tryConsume(tkSemi) then
+    exit;
+  if (tok.kind <> terminator) and ((alt = tkEof) or (tok.kind <> alt)) then
+  begin
+    diagNote(openLoc, 'to match this ''' + openWord + '''');
+    exit(false);
+  end;
+end;
+
 { Parses statements separated by ';' up to (not including) terminator or
   alt (tkEof: none; the body of a try statement ends at except or
   finally). }
@@ -5205,55 +5275,36 @@ procedure parseStatementSequenceAlt(var body: TPtrList;
                                     terminator, alt: TTokenKind; openLoc: TLoc;
                                     const openWord: string);
 var
-  semiLoc: TLoc;
-  expected: string;
+  deferLoc: TLoc;
+  deferred, n: PNode;
+  rest, none, cleanup: TPtrList;
 begin
   while not diagShouldStop do
   begin
+    if startsDefer then
+    begin
+      deferLoc := consumeToken;
+      deferred := parseStatement;
+      { the rest of the sequence is what the deferred statement follows }
+      listInit(rest);
+      if afterStatement(terminator, alt, openLoc, openWord) then
+        parseStatementSequenceAlt(rest, terminator, alt, openLoc, openWord);
+      listInit(none);
+      listInit(cleanup);
+      listAdd(cleanup, deferred);
+      n := newNode(nkTry, deferLoc, prevTokEnd);
+      n^.tryBody := rest;
+      n^.isFinally := true;
+      n^.partLoc := deferLoc;
+      n^.handlers := none;
+      n^.tryElseLoc := noLoc;
+      n^.partBody := cleanup;
+      listAdd(body, n);
+      exit;
+    end;
     listAdd(body, parseStatement);
-
-    if tok.kind = tkSemi then
-    begin
-      semiLoc := consumeToken;
-      { if c then s; else t -- the ';' already ended the if statement }
-      if tok.kind = tkKwElse then
-      begin
-        diagError(semiLoc, ''';'' before ''else'' ends the ''if'' statement; ' +
-                           'remove the '';''');
-        consumeToken; { recover by treating the else branch as a statement }
-      end;
-      continue;
-    end;
-    if (tok.kind = terminator) or ((alt <> tkEof) and (tok.kind = alt)) then
+    if not afterStatement(terminator, alt, openLoc, openWord) then
       exit;
-    { 'end', or 'except' or 'finally' }
-    expected := describe(terminator);
-    if alt <> tkEof then
-      expected := expected + ' or ' + describe(alt);
-    if (tok.kind = tkEof) or ((alt <> tkEof) and (tok.kind = tkKwEnd)) then
-    begin
-      diagError(tok.loc, 'expected ' + expected);
-      diagNote(openLoc, 'to match this ''' + openWord + '''');
-      exit;
-    end;
-    if startsStatement then
-    begin
-      { most likely a forgotten ';': report it and carry on }
-      diagError(prevTokEnd, 'expected '';'' between statements');
-      continue;
-    end;
-    if alt <> tkEof then
-      diagError(tok.loc, 'expected '';'', ' + expected + ' after statement')
-    else
-      diagError(tok.loc, 'expected '';'' or ' + expected + ' after statement');
-    skipUntil([tkSemi, terminator, alt]);
-    if tryConsume(tkSemi) then
-      continue;
-    if (tok.kind <> terminator) and ((alt = tkEof) or (tok.kind <> alt)) then
-    begin
-      diagNote(openLoc, 'to match this ''' + openWord + '''');
-      exit;
-    end;
   end;
 end;
 
@@ -6021,6 +6072,16 @@ begin
             n := parseCheckedBlock
           else if startsUnsafeBlock then
             n := parseUnsafeBlock
+          else if startsDefer then
+          begin
+            { (a statement of its own, e.g. after 'then' or 'do': nothing
+              follows it) }
+            diagError(tok.loc, '''defer'' must be a statement of a sequence ' +
+                               '(between begin and end, for instance): it runs ' +
+                               'when that sequence ends');
+            consumeToken;
+            n := parseStatement;
+          end
           else if startsUnsafeExpr then
           begin
             stmtTokens := @toks;

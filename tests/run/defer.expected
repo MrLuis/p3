@@ -1,0 +1,40 @@
+order
+  body
+  deferred 2 (a block)
+  deferred 1
+  Early computed 6
+  Early(3) done
+6
+  Early(-5) done
+-1
+loops
+  iteration 1
+  end of iteration 1
+  end of iteration 2
+  iteration 3
+  end of iteration 3
+  end of iteration 4
+raises
+  before
+  cleanup after the exception
+  caught boom
+owned
+  open a
+  open b
+  body
+  deferred, b is still alive: b
+  free b
+  deferred, a is still alive: a
+  free a
+nested
+  in the block
+  inner
+  after the block
+  outer
+repeat
+  deferred 1
+  deferred 2
+defer = 7
+other
+main body
+the main block ends

@@ -1,0 +1,21 @@
+; defer (--mode=objfpc; the word is not reserved): `defer S; rest` parses as
+; `try rest finally S end`. Where no statement sequence holds it (after
+; `then`, `do`, a case label) there is nothing for it to follow: an error.
+; Outside objfpc it is an identifier like any other.
+; RUN: printf 'program ok;\nbegin\n  defer Writeln(1);\n  Writeln(2);\nend.\n' > %t.pas
+; RUN: %p3 --mode=objfpc --emit-ast %t.pas -o - | FileCheck --check-prefix=AST %s
+; AST: TryStmt
+; AST-NEXT: TryBody
+; AST-NEXT: ProcCallStmt 'writeln'
+; AST: FinallyPart
+; AST-NEXT: ProcCallStmt 'writeln'
+;
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/defer-misuse.pas 2>&1 | FileCheck --check-prefix=MISUSE %s
+; MISUSE: defer-misuse.pas:5:17: error: 'defer' must be a statement of a sequence (between begin and end, for instance): it runs when that sequence ends
+; MISUSE: defer-misuse.pas:6:18: error: 'defer' must be a statement of a sequence
+; MISUSE: defer-misuse.pas:8:8: error: 'defer' must be a statement of a sequence
+; MISUSE-NOT: defer-misuse.pas:10
+;
+; Not objfpc: an ordinary name, so `defer Writeln` is two names in a row.
+; RUN: not %p3 --mode=tp --check %t.pas 2>&1 | FileCheck --check-prefix=TP %s
+; TP: error: expected ';' between statements
