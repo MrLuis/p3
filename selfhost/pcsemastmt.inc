@@ -1910,7 +1910,7 @@ begin
     begin
       t := d^.declType;
       if t = nil then
-        t := errorType;
+        t := tyErrorT;
       arg^.typ := t;
       exit(t);
     end;
@@ -1923,7 +1923,7 @@ begin
       arg^.refDecl := d;
       t := d^.declType;
       if t = nil then
-        t := errorType;
+        t := tyErrorT;
       arg^.typ := t;
       exit(t);
     end;
@@ -3171,6 +3171,8 @@ var
   named: PType;
 begin
   matchTypePattern := false;
+  if ts = nil then { a generic that did not get through its declaration }
+    exit;
   if (ts^.kind = tsNamed) and (ts^.tquals.count = 0) then
     for k := 0 to g^.tgParams.count - 1 do
       if PIdent(listGet(g^.tgParams, k))^.name = ts^.tname.name then
@@ -3242,6 +3244,12 @@ begin
     listInit(bound);
     for k := 0 to g^.tgParams.count - 1 do
       listAdd(bound, nil);
+    if (g^.typeSpec = nil) or (g^.typeSpec^.kind <> tsHelper) then
+    begin
+      { a helper whose declaration had errors }
+      g := g^.prevGenericHelper;
+      continue;
+    end;
     if matchTypePattern(g, g^.typeSpec^.helperFor, t, bound) then
     begin
       complete := true;
@@ -3733,6 +3741,12 @@ begin
     for i := 0 to encl^.params.count - 1 do
       PDecl(listGet(encl^.params, i))^.captured := true;
   end;
+  if encl^.ownerClass = nil then
+  begin
+    { a heading whose class did not resolve: already reported }
+    nothing := true;
+    exit;
+  end;
   parentClass := encl^.ownerClass^.classParent;
   if identValid(e^.inhName) then
     name := e^.inhName
@@ -4046,7 +4060,7 @@ begin
   begin
     t := td^.declType;
     if t = nil then
-      t := errorType;
+      t := tyErrorT;
     if rhs^.kind = nkNameRef then
       rhs^.refDecl := td;
     rhs^.typ := t;
@@ -5553,6 +5567,12 @@ begin
         valueTy := t
       else
         valueTy := checkValueFor(t, init);
+    end
+    else if init = nil then
+    begin
+      { (only in a tree with syntax errors, which the language server checks:
+        "var x" or "const x" and nothing more) }
+      t := tyErrorT;
     end
     else
     begin

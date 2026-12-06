@@ -31,6 +31,12 @@ function lspRun(const opts: TLspOptions): longint;
 function lspDumpIndex(const opts: TLspOptions; const file_: string;
                       const includeDirs: TPtrList): longint;
 
+{ p3-lsp --truncation-check: analyses every step-th prefix of file (its text
+  coming from the overlay, as typing would give it), and says how many had an
+  index and how many crashed the analysis; 1 if any did. }
+function lspTruncationCheck(const opts: TLspOptions; const file_: string; step: longint;
+                            const includeDirs: TPtrList): longint;
+
 implementation
 
 type
@@ -1417,6 +1423,62 @@ begin
   sysWrite(sysOut, dumpIndex(idx));
   sysFlush;
   lspDumpIndex := 0;
+end;
+
+function lspTruncationCheck(const opts: TLspOptions; const file_: string; step: longint;
+                            const includeDirs: TPtrList): longint;
+var
+  data: PCharArray;
+  len: int64;
+  text, root: string;
+  n, runs, indexed, crashes: longint;
+  doc: PDoc;
+  diags: PJVal;
+  idx: PSymbolIndex;
+begin
+  options := opts;
+  utf16 := false;
+  if not sysReadFile(file_, data, len) then
+  begin
+    sysWrite(sysErr, 'p3-lsp: cannot read ''' + file_ + '''' + #10);
+    exit(2);
+  end;
+  setlength(text, len);
+  for n := 1 to len do
+    text[n] := data^[n - 1];
+  if step < 1 then
+    step := 1;
+  root := absolutePath(file_);
+  runs := 0;
+  indexed := 0;
+  crashes := 0;
+  n := 0;
+  while n <= length(text) do
+  begin
+    listInit(docs);
+    doc := PDoc(arenaAlloc(sizeof(TDoc)));
+    doc^.path := root;
+    doc^.text := copy(text, 1, n);
+    listAdd(docs, doc);
+    diags := analyse(root, includeDirs, true, idx);
+    runs := runs + 1;
+    if idx <> nil then
+      indexed := indexed + 1;
+    if diags = nil then
+    begin
+      crashes := crashes + 1;
+      if crashes <= 5 then
+        sysWrite(sysErr, file_ + ': crash at byte ' + intToStr(n) + #10);
+    end;
+    n := n + step;
+  end;
+  sysWrite(sysOut, file_ + ': ' + intToStr(runs) + ' prefixes, ' + intToStr(indexed) +
+                   ' with an index, ' + intToStr(crashes) + ' crashes' + #10);
+  sysFlush;
+  if crashes > 0 then
+    lspTruncationCheck := 1
+  else
+    lspTruncationCheck := 0;
 end;
 
 end.

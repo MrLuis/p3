@@ -33,7 +33,8 @@ end;
 var
   opts: TLspOptions;
   i: longint;
-  a, value, dumpFile: string;
+  a, value, dumpFile, truncFile: string;
+  truncStep: longint;
   code: longint;
   dirs: TPtrList;
 begin
@@ -42,6 +43,8 @@ begin
   opts.defaultMode := 'objfpc';
   opts.compiler := '';
   dumpFile := '';
+  truncFile := '';
+  truncStep := 1;
   listInit(dirs);
   if not sysGetEnv('P3_LSP_COMPILER', opts.compiler) then
     opts.compiler := '';
@@ -55,6 +58,13 @@ begin
       dumpFile := sysParamStr(i);
       i := i + 1;
     end
+    else if (a = '--truncation-check') and (i <= paramcount) then
+    begin
+      truncFile := sysParamStr(i);
+      i := i + 1;
+    end
+    else if copy(a, 1, 18) = '--truncation-step=' then
+      truncStep := numberOf(copy(a, 19, length(a)))
     else if (a = '-I') and (i <= paramcount) then
     begin
       listAdd(dirs, intern(sysParamStr(i)));
@@ -90,7 +100,9 @@ begin
   end;
   if opts.compiler = '' then
     opts.compiler := dirOf(sysParamStr(0)) + '/p3';
-  if dumpFile <> '' then
+  if truncFile <> '' then
+    code := lspTruncationCheck(opts, truncFile, truncStep, dirs)
+  else if dumpFile <> '' then
     code := lspDumpIndex(opts, dumpFile, dirs)
   else
     code := lspRun(opts);
