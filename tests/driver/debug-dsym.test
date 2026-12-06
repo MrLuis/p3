@@ -1,0 +1,13 @@
+; On macOS (Mach-O), linking an executable with -g runs dsymutil before the
+; temporary .o file is deleted so <output>.dSYM holds full DWARF debug info.
+; REQUIRES: system-darwin
+;
+; RUN: rm -rf %t.exe %t.exe.dSYM
+; RUN: %p3 -g %S/../codegen/Inputs/debuginfo.pas -o %t.exe
+; RUN: test -d %t.exe.dSYM
+; RUN: llvm-dwarfdump --verify %t.exe.dSYM | FileCheck --check-prefix=VERIFY %s
+; VERIFY: No errors.
+; RUN: llvm-dwarfdump --debug-info %t.exe.dSYM | FileCheck %s
+; CHECK: DW_TAG_compile_unit
+; CHECK: DW_AT_name ("accumulate")
+; CHECK: DW_AT_name ("Point")

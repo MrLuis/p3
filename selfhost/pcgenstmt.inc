@@ -8298,7 +8298,8 @@ begin
   begin
     new(sliceVarsP);
     listInit(sliceVarsP^);
-    findSliceLocals(r, sliceVarsP^);
+    if optOptimize then
+      findSliceLocals(r, sliceVarsP^);
     if sliceVarsP^.count > 0 then
       r^.cgSliceVars := sliceVarsP
     else
@@ -10529,6 +10530,7 @@ var
 begin
   separate := true;
   optZeroInit := zeroInit;
+  optOptimize := optimized;
   progDecl := nil;
   startModule(m, rangeChecksOn, overflowChecksOn, sourceName, triple, dataLayout);
   listInit(noParams);
@@ -10606,6 +10608,7 @@ var
 begin
   separate := separateUnits;
   optZeroInit := zeroInit;
+  optOptimize := optimized;
   progDecl := prog;
   startModule(m, rangeChecksOn, overflowChecksOn, sourceName, triple, dataLayout);
   listInit(fields);

@@ -48,7 +48,10 @@ void CodeGenModule::initDebugInfo(llvm::StringRef SourceFileName){
 llvm::DIType *CodeGenModule::debugType(Type *T){
   if (llvm::DIType *D = DITypes.lookup(T))
     return D;
+  if (!BuildingDITypes.insert(T).second)
+    return DIB->createPointerType(nullptr, 64);
   llvm::DIType *D = buildDebugType(T);
+  BuildingDITypes.erase(T);
   // Named arrays, subranges, pointers ...: a typedef carries the name.
   if (!T->getDeclName().empty() && !T->isRecord() && !T->isEnum() &&
       !T->isClass() && !llvm::isa<BuiltinType>(T))
@@ -76,7 +79,12 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
     return DIB->createBasicType("widechar", 16, DW_ATE_unsigned_char);
   case Type::TK_Subrange:
     return debugType(llvm::cast<SubrangeType>(T)->getHost());
-  case Type::TK_DynArray:
+  case Type::TK_DynArray: {
+    auto *DA = llvm::cast<DynArrayType>(T);
+    return DIB->createTypedef(
+        DIB->createPointerType(debugType(DA->getElementType()), 64),
+        "array of " + DA->getElementType()->getName(), DIUnitFile, 0, CU);
+  }
   case Type::TK_OpenArray:
   case Type::TK_ArrayOfConst:
   case Type::TK_Task:
@@ -84,8 +92,10 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
   case Type::TK_Iterator:
     return DIB->createPointerType(nullptr, 64);
   case Type::TK_AnsiString:
-    return DIB->createPointerType(
-        DIB->createBasicType("char", 8, DW_ATE_unsigned_char), 64);
+    return DIB->createTypedef(
+        DIB->createPointerType(
+            DIB->createBasicType("char", 8, DW_ATE_unsigned_char), 64),
+        "ansistring", DIUnitFile, 0, CU);
   case Type::TK_Span: {
     llvm::DICompositeType *Fwd = DIB->createReplaceableCompositeType(
         llvm::dwarf::DW_TAG_structure_type, T->getName(), CU, DIUnitFile, 0);

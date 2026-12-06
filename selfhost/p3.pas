@@ -11,7 +11,8 @@ uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcg
      pcdriver, pcsrcgen, pcctime;
 
 type
-  TAction = (actTokens, actParseTree, actAST, actModel, actLLVM, actAsm, actObj, actExe);
+  TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
+             actExe);
 
 var
   inputFile, outputFile: string;
@@ -141,6 +142,7 @@ begin
   helpLine('      --emit-tokens               - Dump lexer tokens');
   helpLine('      --emit-ast                  - Dump the parsed AST');
   helpLine('      --emit-parse-tree           - Dump the parse tree (no semantic analysis; for testing)');
+  helpLine('      --check                     - Check syntax and types only (no code generation)');
   helpLine('      --emit-llvm                 - Emit LLVM IR (.ll)');
   helpLine('      -S                         - Emit target assembly (.s)');
   helpLine('      -c                         - Emit an object file (.o)');
@@ -190,9 +192,10 @@ begin
 end;
 
 const
-  numFlags = 28;
+  numFlags = 30;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
+    'check', 'fsyntax-only',
     'emit-llvm', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated',
     'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
@@ -517,6 +520,8 @@ begin
       action := actTokens
     else if name = 'emit-parse-tree' then
       action := actParseTree
+    else if (name = 'check') or (name = 'fsyntax-only') then
+      action := actCheck
     else if name = 'emit-ast' then
       action := actAST
     else if name = 'emit-llvm' then
@@ -1483,6 +1488,8 @@ begin
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
     exit;
+  if action = actCheck then
+    exit(true);
   if (action = actObj) and (outputFile <> '-') then
   begin
     listInit(dirs);
@@ -1523,7 +1530,7 @@ begin
     sysRemoveFile(unitIRPath(outputFile));
   compileUnit := emitOutput(outBuf, smFileName(fid), kind, optLevel, sizeLevel,
                             targetTriple, targetCPU, targetFeatures, outputFile,
-                            noObjects);
+                            noObjects, debugInfo);
 end;
 
 { The input file's name without directory and extension ('a' for standard
@@ -1734,6 +1741,8 @@ begin
         printAST(outBuf, prog);
         ok := writeOutput;
       end
+      else if action = actCheck then
+        ok := semaOK
       else if semaOK then
       begin
         if not moduleLayout(targetTriple, modLayout) then
@@ -1760,7 +1769,7 @@ begin
         end;
         ok := emitOutput(outBuf, smFileName(fid), kind, optLevel, sizeLevel,
                          targetTriple, targetCPU, targetFeatures, outputFile,
-                         unitObjects);
+                         unitObjects, debugInfo);
       end;
     end;
   end;

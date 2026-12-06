@@ -119,6 +119,8 @@ compiler).
 - `-S` — emit target assembly (`.s`)
 - `-c` — emit an object file (`.o`)
 - `--emit-llvm` — emit LLVM IR (`.ll`)
+- `--check` (also `-fsyntax-only`) — check syntax and types of a program or unit
+  without generating code or writing output files
 - `--emit-ast` — dump the parsed AST
 - `--emit-parse-tree` — dump the parse tree (no semantic analysis; for testing)
 - `--emit-tokens` — dump lexer tokens

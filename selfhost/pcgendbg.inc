@@ -21,6 +21,7 @@ var
   cuMeta, unitFile: PMeta;
   curSP: PSPInfo;
   diTypes: TIntMap;      { type id -> PMeta }
+  buildingDITypes: TIntMap; { type id -> non-nil while building }
   diFiles: TIntMap;      { file name id -> PMeta }
   fileScopes: TIntMap;   { name id of 'sp/file' -> PMeta }
   allEnums, allGVs, allSPs: TPtrList;
@@ -185,6 +186,7 @@ var
   list: TPtrList;
 begin
   mapInit(diTypes);
+  mapInit(buildingDITypes);
   mapInit(diFiles);
   mapInit(fileScopes);
   listInit(allEnums);
@@ -221,6 +223,13 @@ function pointerType(base: PMeta; tag: string): PMeta;
 begin
   pointerType := md(false, '!DIDerivedType(tag: ' + tag + ', baseType: ' + ref(base) +
                     ', size: 64)', base, nil, nil, nil);
+end;
+
+function typedefType(const name: string; base: PMeta): PMeta;
+begin
+  typedefType := md(false, '!DIDerivedType(tag: DW_TAG_typedef, name: ' + mdStr(name) +
+                    ', file: ' + ref(unitFile) + ', baseType: ' + ref(base) + ')',
+                    unitFile, base, nil, nil);
 end;
 
 function subrange(lo, count: int64): PMeta;
@@ -268,11 +277,24 @@ begin
     tyChar: buildDebugType := basicType('char', 8, 'DW_ATE_unsigned_char');
     tyWideChar: buildDebugType := basicType('widechar', 16, 'DW_ATE_unsigned_char');
     tySubrange: buildDebugType := debugType(t^.host);
-    tyDynArray, tyOpenArray, tyArrayOfConst, tyTask, tyToken, tyIterator:
+    tyDynArray:
+      begin
+        ptr := pointerType(debugType(t^.dynElement), 'DW_TAG_pointer_type');
+        bufInit(typeName);
+        bufAdd(typeName, 'array of ');
+        bufAddTypeName(typeName, t^.dynElement);
+        s := '';
+        for i := 0 to longint(typeName.len) - 1 do
+          s := s + bufCharAt(typeName, i);
+        bufFree(typeName);
+        buildDebugType := typedefType(s, ptr);
+      end;
+    tyOpenArray, tyArrayOfConst, tyTask, tyToken, tyIterator:
       buildDebugType := pointerType(nil, 'DW_TAG_pointer_type');
     tyAnsiString:
-      buildDebugType := pointerType(basicType('char', 8, 'DW_ATE_unsigned_char'),
-                                    'DW_TAG_pointer_type');
+      buildDebugType := typedefType('ansistring',
+        pointerType(basicType('char', 8, 'DW_ATE_unsigned_char'),
+                    'DW_TAG_pointer_type'));
     tySpan: { its data pointer and element count }
       begin
         def := irMetaPlaceholder;
@@ -454,13 +476,15 @@ begin
   d := PMeta(mapGet(diTypes, t^.id));
   if d <> nil then
     exit(d);
+  if mapGet(buildingDITypes, t^.id) <> nil then
+    exit(pointerType(nil, 'DW_TAG_pointer_type'));
+  mapPut(buildingDITypes, t^.id, unitFile);
   d := buildDebugType(t);
+  mapPut(buildingDITypes, t^.id, nil);
   { named arrays, subranges, pointers ...: a typedef carries the name }
   if (t^.declName <> nil) and (t^.kind <> tyRecord) and (t^.kind <> tyEnum) and
      (t^.kind <> tyClass) and not isBuiltinType(t) then
-    d := md(false, '!DIDerivedType(tag: DW_TAG_typedef, name: ' + mdStr(nm(t^.declName)) +
-                   ', file: ' + ref(unitFile) + ', baseType: ' + ref(d) + ')',
-            unitFile, d, nil, nil);
+    d := typedefType(nm(t^.declName), d);
   mapPut(diTypes, t^.id, d);
   debugType := d;
 end;

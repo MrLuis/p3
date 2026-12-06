@@ -1,0 +1,24 @@
+; --check (and -fsyntax-only) checks syntax and types of both programs and
+; units without generating code or writing output files (.o, .p3i, binaries).
+;
+; RUN: rm -rf %t && mkdir -p %t/src/lib
+;
+; --- Unit: valid and invalid (including errors in implementation) -----------
+; RUN: printf 'unit u;\n{$H+}\ninterface\nfunction Twice(x: longint): longint;\nimplementation\nfunction Twice(x: longint): longint;\nbegin Twice := x * 2; end;\nend.\n' > %t/src/lib/u.pas
+; RUN: %p3 --mode=objfpc --check %t/src/lib/u.pas
+; RUN: %p3 --mode=objfpc -fsyntax-only %t/src/lib/u.pas
+; RUN: test ! -e %t/src/lib/u.o && test ! -e %t/src/lib/u.p3i && test ! -e u.o
+;
+; RUN: printf 'unit badu;\ninterface\nprocedure P;\nimplementation\nprocedure P;\nvar x: longint;\nbegin x := '\''nope'\''; end;\nend.\n' > %t/badu.pas
+; RUN: not %p3 --mode=objfpc --check %t/badu.pas 2>&1 | FileCheck --check-prefix=BADU %s
+; BADU: badu.pas:7:{{[0-9]+}}: error:
+;
+; --- Program: valid, invalid, and via p3.json ------------------------------
+; RUN: printf 'program app;\nuses u;\nbegin\n  if Twice(3) <> 6 then halt(1);\nend.\n' > %t/src/app.pas
+; RUN: %p3 --mode=objfpc -I %t/src/lib --check %t/src/app.pas
+; RUN: test ! -e %t/src/app && test ! -e %t/src/app.exe && test ! -e app && test ! -e app.exe
+;
+; RUN: printf '{\n  "name": "app",\n  "main": "src/app.pas",\n  "output": "bin/app",\n  "mode": "objfpc",\n  "unitPaths": ["src/lib"]\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check
+; RUN: cd %t && %p3-project --check src/lib/u.pas
+; RUN: test ! -e %t/bin

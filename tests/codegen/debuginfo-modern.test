@@ -1,0 +1,25 @@
+; Debug info (-g) for ansistring, dynamic arrays (including recursive pointer
+; chains), and -O0 slice-optimization gating so locals and breakpoints stay
+; intact in unoptimized debug builds while -O1+ keeps slice specialization.
+;
+; RUN: %p3 --mode=objfpc -g -c %S/Inputs/debuginfo-modern.pas -o %t.o
+; RUN: llvm-dwarfdump --verify %t.o | FileCheck --check-prefix=VERIFY %s
+; VERIFY: No errors.
+; RUN: llvm-dwarfdump --debug-info %t.o | FileCheck %s
+;
+; CHECK-DAG: DW_AT_name ("ansistring")
+; CHECK-DAG: DW_AT_name ("array of integer")
+; CHECK-DAG: DW_AT_name ("TNums")
+; CHECK-DAG: DW_AT_name ("array of PA")
+; CHECK-DAG: DW_AT_name ("sliced")
+;
+; At -O0, Copy(...) calls do not spawn unmapped $slice$ clones, while -O1+
+; eliminates the Copy allocations via slice locals and slice specialization.
+; RUN: %p3 --mode=objfpc -g --emit-llvm %S/Inputs/debuginfo-modern.pas -o - | FileCheck --check-prefix=O0IR %s
+; O0IR-NOT: $slice$
+; O0IR: define internal i32 @pas.take(
+; O0IR: call ptr @__pas_astr_copy(
+;
+; RUN: %p3 --mode=objfpc -O1 --emit-llvm %S/Inputs/debuginfo-modern.pas -o - | FileCheck --check-prefix=O1IR %s
+; O1IR-NOT: call {{.*}}@__pas_astr_copy(
+; O1IR: define {{.*}}i32 @main(

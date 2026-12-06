@@ -22,6 +22,7 @@ enum class Action {
   EmitAST,    ///< --emit-ast    : dump the parsed AST
   EmitParseTree, ///< --emit-parse-tree : the AST without Sema, with units
   EmitModel,  ///< --emit-model=ATTR : the generator model of the types marked [ATTR]
+  Check,      ///< --check / -fsyntax-only : check syntax and types only
   EmitLLVM,   ///< --emit-llvm   : textual LLVM IR (.ll)
   EmitAsm,    ///< -S            : target assembly (.s)
   EmitObj,    ///< -c            : object file (.o)

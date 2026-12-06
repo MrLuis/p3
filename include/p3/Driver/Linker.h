@@ -71,7 +71,8 @@ bool linkExecutable(llvm::StringRef ObjectFile,
                     llvm::StringRef OutputFile,
                     llvm::ArrayRef<std::string> LibraryDirs,
                     llvm::ArrayRef<std::string> Libraries,
-                    llvm::StringRef Triple, DiagnosticsEngine &Diags);
+                    llvm::StringRef Triple, DiagnosticsEngine &Diags,
+                    bool DebugInfo = false);
 
 } // namespace p3
 

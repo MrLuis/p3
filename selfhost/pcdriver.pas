@@ -28,7 +28,8 @@ function emitOutput(const ir: TBuf; const name: string; kind: TOutputKind; opt: 
                     sizeLevel: longint;
                     const triple, cpu: string; features: PName;
                     const path: string;
-                    const unitObjects: TPtrList): boolean;
+                    const unitObjects: TPtrList;
+                    debugInfo: boolean): boolean;
 { The directory of p3's unit library, searched after -I directories:
   $P3_UNIT_DIR, else ../lib/pascal next to the executable. }
 function findUnitLibrary: string;
@@ -495,11 +496,12 @@ begin
 end;
 
 function linkExecutable(const obj: string; const unitObjects: TPtrList;
-                        const path, triple: string): boolean;
+                        const path, triple: string;
+                        debugInfo: boolean): boolean;
 var
-  runtime, cc, e, l, f, found, lldLibs, unused: string;
+  runtime, cc, dsymutil, e, l, f, found, lldLibs, unused, envVal: string;
   args, extra: TPtrList;
-  timedOut: boolean;
+  timedOut, fromEnv: boolean;
   status, i: longint;
 begin
   linkExecutable := false;
@@ -634,6 +636,36 @@ begin
     diagError(noLoc, 'linker command failed with exit code ' + intToStr(status));
     exit;
   end;
+  { Mach-O leaves DWARF in the .o files (deleted right after linking);
+    dsymutil collects it into path.dSYM so debuggers find source lines }
+  if debugInfo and isMachOTriple(triple) and (path <> '/dev/null') then
+  begin
+    dsymutil := findTool('P3_DSYMUTIL', 'dsymutil llvm-dsymutil', fromEnv);
+    if (dsymutil = '') and fromEnv and sysGetEnv('P3_DSYMUTIL', envVal) then
+    begin
+      diagError(noLoc, 'cannot find linker driver ''' + envVal + ''' (from P3_DSYMUTIL)');
+      exit;
+    end;
+    if dsymutil <> '' then
+    begin
+      listInit(args);
+      argAdd(args, dsymutil);
+      argAdd(args, path);
+      timedOut := false;
+      status := execArgs(args, '', '', '', 0, timedOut);
+      listFree(args);
+      if status < 0 then
+      begin
+        diagError(noLoc, 'failed to run dsymutil ''' + dsymutil + '''');
+        exit;
+      end;
+      if status <> 0 then
+      begin
+        diagError(noLoc, 'dsymutil command failed with exit code ' + intToStr(status));
+        exit;
+      end;
+    end;
+  end;
   linkExecutable := true;
 end;
 
@@ -685,7 +717,8 @@ function emitOutput(const ir: TBuf; const name: string; kind: TOutputKind; opt: 
                     sizeLevel: longint;
                     const triple, cpu: string; features: PName;
                     const path: string;
-                    const unitObjects: TPtrList): boolean;
+                    const unitObjects: TPtrList;
+                    debugInfo: boolean): boolean;
 var
   target, tm, m: pointer;
   err: TBuf;
@@ -794,9 +827,9 @@ begin
     end;
     listInit(noObjects);
     if whole then
-      ok := writeText(code, obj) and linkExecutable(obj, noObjects, path, triple)
+      ok := writeText(code, obj) and linkExecutable(obj, noObjects, path, triple, debugInfo)
     else
-      ok := writeText(code, obj) and linkExecutable(obj, unitObjects, path, triple);
+      ok := writeText(code, obj) and linkExecutable(obj, unitObjects, path, triple, debugInfo);
     sysRemoveFile(obj);
     exit(ok);
   end;

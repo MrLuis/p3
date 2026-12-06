@@ -673,9 +673,12 @@ void CodeGenModule::declareRoutine(RoutineDecl *R){
   VarSet PinVars;
   if (!PinAll && R->hasTry())
     PinVars = PinAnalysis(R).run();
-  auto SliceVars = findSliceLocals(R);
-  if (!SliceVars.empty())
-    RoutineSliceLocals[R] = SliceVars;
+  llvm::SmallVector<VarDecl *, 4> SliceVars;
+  if (CGOpts.OptLevel > 0) {
+    SliceVars = findSliceLocals(R);
+    if (!SliceVars.empty())
+      RoutineSliceLocals[R] = SliceVars;
+  }
   bool BorrowAnsi = canBorrowAnsiParams(R);
   auto AddSlot = [&](VarDecl *V) {
     bool IsBorrowedVal = BorrowAnsi && V->isParam() && !isByRef(V) &&

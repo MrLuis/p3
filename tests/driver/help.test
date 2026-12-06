@@ -3,6 +3,7 @@
 ; CHECK-DAG: -o <file>
 ; CHECK-DAG: --emit-tokens
 ; CHECK-DAG: --emit-ast
+; CHECK-DAG: --check
 ; CHECK-DAG: --emit-llvm
 ; CHECK-DAG: -c
 ; CHECK-DAG: -S

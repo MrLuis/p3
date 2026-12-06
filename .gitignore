@@ -5,6 +5,7 @@ compile_commands.json
 *.ll
 *.p3i
 *.s
+*.dSYM/
 /build-fuzz/
 /examples/*/bin/
 /examples/*/gen/

@@ -368,6 +368,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::DIFile *DIUnitFile = nullptr;
   llvm::DISubprogram *CurSP = nullptr;
   llvm::DenseMap<Type *, llvm::DIType *> DITypes;
+  llvm::DenseSet<Type *> BuildingDITypes;
   llvm::DenseMap<RoutineDecl *, llvm::DISubprogram *> Subprograms;
   llvm::StringMap<llvm::DIFile *> DIFiles;
   llvm::DenseMap<std::pair<llvm::DISubprogram *, llvm::DIFile *>,

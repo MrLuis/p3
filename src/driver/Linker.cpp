@@ -249,7 +249,8 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
                          llvm::StringRef OutputFile,
                          llvm::ArrayRef<std::string> LibraryDirs,
                          llvm::ArrayRef<std::string> Libraries,
-                         llvm::StringRef Triple, DiagnosticsEngine &Diags) {
+                         llvm::StringRef Triple, DiagnosticsEngine &Diags,
+                         bool DebugInfo) {
   // A Windows host with lld inside p3 and MinGW-w64's libraries next to it
   // needs no C toolchain (P3_CC still names one).
   std::string LLDLibs;
@@ -370,6 +371,42 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
   if (RC != 0) {
     Diags.error("linker command failed with exit code " + llvm::Twine(RC));
     return false;
+  }
+  // Mach-O leaves DWARF in the .o files (which EmitExe deletes right after
+  // linking); dsymutil collects it into <OutputFile>.dSYM so debuggers find
+  // source lines and variables.
+  if (DebugInfo && T.isOSBinFormatMachO() && OutputFile != "/dev/null") {
+    std::string Dsymutil;
+    if (auto Env = llvm::sys::Process::GetEnv("P3_DSYMUTIL")) {
+      Dsymutil = linkerDriverFromEnv(*Env, "P3_DSYMUTIL", Diags);
+      if (Dsymutil.empty())
+        return false;
+    } else {
+      for (const char *Name : {"dsymutil", "llvm-dsymutil"})
+        if (auto P = llvm::sys::findProgramByName(Name)) {
+          Dsymutil = *P;
+          break;
+        }
+    }
+    if (!Dsymutil.empty()) {
+      llvm::StringRef DsymArgs[] = {Dsymutil, OutputFile};
+      std::string DsymErr;
+      int DRC = llvm::sys::ExecuteAndWait(Dsymutil, DsymArgs,
+                                          /*Env=*/std::nullopt,
+                                          /*Redirects=*/{},
+                                          /*SecondsToWait=*/0,
+                                          /*MemoryLimit=*/0, &DsymErr);
+      if (DRC < 0) {
+        Diags.error("failed to run dsymutil '" + llvm::Twine(Dsymutil) +
+                    "': " + DsymErr);
+        return false;
+      }
+      if (DRC != 0) {
+        Diags.error("dsymutil command failed with exit code " +
+                    llvm::Twine(DRC));
+        return false;
+      }
+    }
   }
   return true;
 }

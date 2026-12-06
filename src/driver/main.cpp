@@ -36,10 +36,15 @@ static cl::opt<Action> Act(
         clEnumValN(Action::EmitAST, "emit-ast", "Dump the parsed AST"),
         clEnumValN(Action::EmitParseTree, "emit-parse-tree",
                    "Dump the parse tree (no semantic analysis; for testing)"),
+        clEnumValN(Action::Check, "check",
+                   "Check syntax and types only (no code generation)"),
         clEnumValN(Action::EmitLLVM, "emit-llvm", "Emit LLVM IR (.ll)"),
         clEnumValN(Action::EmitAsm, "S", "Emit target assembly (.s)"),
         clEnumValN(Action::EmitObj, "c", "Emit an object file (.o)")),
     cl::init(Action::EmitExe), cl::cat(P3Category));
+
+static cl::opt<bool> SyntaxOnly("fsyntax-only", cl::Hidden,
+                                cl::cat(P3Category));
 
 static cl::opt<unsigned> OptLevel("O", cl::Prefix, cl::init(0),
                                   cl::desc("Optimization level (0-3)"),
@@ -279,7 +284,7 @@ int main(int argc, char **argv) {
   CompilerOptions Opts;
   Opts.InputFile = InputFile;
   Opts.OutputFile = OutputFile;
-  Opts.Act = Act;
+  Opts.Act = SyntaxOnly ? Action::Check : Act;
   Opts.Mode = Mode;
   Opts.Safe = Safe;
   Opts.OptLevel = OptLevel;

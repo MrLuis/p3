@@ -35,6 +35,9 @@ for t in getattr(config, "llvm_targets", "").split(";"):
     if t:
         config.available_features.add("llvm-target-" + t.lower())
 
+if sys.platform == "darwin":
+    config.available_features.add("system-darwin")
+
 # Windows as the host: programs end their lines with CR LF and the expected
 # files with LF, so diff (the command, not names such as selfhost-diff.py) is
 # utils/lit-diff-crlf.py; and X.expected is X.windows.expected where a test

@@ -261,9 +261,9 @@ llvm::Value *CodeGenModule::emitCall(RoutineDecl *R, llvm::ArrayRef<Expr *> Args
   if (R->isExternal())
     return emitCallTo(ExternalFns[R], nullptr, R->getParams(), Args, nullptr,
                       nullptr, /*ToC=*/true);
-  if (!ResultDst && !R->isMethod() && !R->hasStaticLink() &&
-      !R->hasHeapFrame() && Args.size() <= R->getParams().size() &&
-      Args.size() <= 32) {
+  if (CGOpts.OptLevel > 0 && !ResultDst && !R->isMethod() &&
+      !R->hasStaticLink() && !R->hasHeapFrame() &&
+      Args.size() <= R->getParams().size() && Args.size() <= 32) {
     uint32_t Mask = 0;
     for (size_t I = 0; I < Args.size(); ++I)
       if (isSliceExpr(Args[I]) && isSliceSafeParam(R, R->getParams()[I]))

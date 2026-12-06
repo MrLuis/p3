@@ -141,6 +141,7 @@ var
     default at -O0); scalars, and what holds managed values or files,
     always do }
   optZeroInit: boolean;
+  optOptimize: boolean;
   { dynamic arrays: the PasDynInfo of each array type (type id -> PTVBox),
     and the element functions to emit: for each type used, the element
     type twice and the fini and addref functions }
@@ -5718,8 +5719,9 @@ begin
     bufFree(buf);
     exit(res);
   end;
-  if not hasResultDst and (r^.methodKind = mtNone) and (r^.parent = nil) and
-     not r^.heapFrame and (args.count <= r^.params.count) and (args.count <= 32) then
+  if optOptimize and not hasResultDst and (r^.methodKind = mtNone) and
+     (r^.parent = nil) and not r^.heapFrame and (args.count <= r^.params.count) and
+     (args.count <= 32) then
   begin
     mask := 0;
     for i := 0 to args.count - 1 do

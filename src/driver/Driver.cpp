@@ -45,6 +45,7 @@ const char *p3::getActionName(Action A) {
   case Action::EmitAST:    return "--emit-ast";
   case Action::EmitParseTree: return "--emit-parse-tree";
   case Action::EmitModel:  return "--emit-model";
+  case Action::Check:      return "--check";
   case Action::EmitLLVM:   return "--emit-llvm";
   case Action::EmitAsm:    return "-S";
   case Action::EmitObj:    return "-c";
@@ -55,7 +56,8 @@ const char *p3::getActionName(Action A) {
 
 std::string p3::getDefaultOutputFile(const CompilerOptions &Opts) {
   if (Opts.Act == Action::EmitTokens || Opts.Act == Action::EmitAST ||
-      Opts.Act == Action::EmitParseTree || Opts.Act == Action::EmitModel)
+      Opts.Act == Action::EmitParseTree || Opts.Act == Action::EmitModel ||
+      Opts.Act == Action::Check)
     return "-";
 
   llvm::StringRef Stem = llvm::sys::path::stem(Opts.InputFile);
@@ -543,6 +545,8 @@ bool Driver::runPipeline(FileID FID) {
   }
   if (!SemaOK)
     return false;
+  if (Opts.Act == Action::Check)
+    return true;
 
   // --- M3: code generation ------------------------------------------------
 
@@ -674,6 +678,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
       !Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
            .checkUnit(*Unit, Deps))
     return false;
+  if (Opts.Act == Action::Check)
+    return true;
   if (Opts.Act == Action::EmitObj && Opts.OutputFile != "-") {
     llvm::SmallVector<std::string, 4> Dirs{
         llvm::sys::path::parent_path(Opts.InputFile).str()};
@@ -827,7 +833,7 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   Libraries.insert(Libraries.end(), ExternalLibraries.begin(),
                    ExternalLibraries.end());
   return linkExecutable(ObjPath, LinkObjects, Opts.OutputFile, Opts.LibraryDirs,
-                        Libraries, Opts.TargetTriple, Diags);
+                        Libraries, Opts.TargetTriple, Diags, Opts.DebugInfo);
 }
 
 Driver::~Driver() = default;
