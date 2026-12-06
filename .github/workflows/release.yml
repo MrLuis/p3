@@ -79,7 +79,8 @@ jobs:
         working-directory: editors/vscode
         run: |
           node test/run.js
-          npx --yes @vscode/vsce package --no-dependencies -o "../../p3-vscode-$(node -p "require('./package.json').version").vsix"
+          npm ci --omit=dev --no-audit --no-fund
+          npx --yes @vscode/vsce package -o "../../p3-vscode-$(node -p "require('./package.json').version").vsix"
       - name: Checksum
         run: |
           sha256sum p3-vscode-*.vsix > "$(ls p3-vscode-*.vsix).sha256"

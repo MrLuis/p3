@@ -28,6 +28,14 @@ Version 0.1 works with the `p3` command line only (no language server yet).
 - **`P3: New Project`**, which runs `p3 init`.
 - Snippets for the usual constructs.
 
+## Language server (experimental)
+
+`p3-lsp` (built next to `p3`) gives diagnostics as you type, from the same
+analysis as `p3 --check` over your unsaved text. Turn it on with
+`"p3.lsp.enabled": true` (and `p3.lsp.path` if it is not on the PATH). The
+check on save is then off. It never runs generators or compiletime functions.
+Without a `p3.json`, files are read as `objfpc` (`p3.lsp.defaultMode`).
+
 ## Settings
 
 | Setting | Default | |
@@ -36,6 +44,9 @@ Version 0.1 works with the `p3` command line only (no language server yet).
 | `p3.checkOnSave` | `true` | `p3 --check` on save |
 | `p3.safetyReport` | `true` | status bar, highlights and list of the unsafe / unchecked regions, from the check on save |
 | `p3.inspect.optimize` | `2` | `-O` level of the IR / assembly previews |
+| `p3.lsp.enabled` | `false` | Use `p3-lsp` for live diagnostics |
+| `p3.lsp.path` | `p3-lsp` | The language server executable |
+| `p3.lsp.defaultMode` | `objfpc` | Mode of files outside a project |
 | `p3.pascalFiles` | `true` | P3 language for `.pas`/`.pp`/`.inc` in projects |
 
 ## Debugging

@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const path = require('path');
 const cp = require('child_process');
 const lib = require('./lib');
+const { startLsp, stopLsp, lspActive } = require('./lsp');
 
 let diagnostics;
 let out;
@@ -49,6 +50,7 @@ function execP3(args, cwd) {
 
 // --- Diagnostics (p3 --check on save) ---------------------------------------
 async function checkFile(doc) {
+  if (lspActive()) return; // the language server does it, live
   if (!cfg().get('checkOnSave') || doc.uri.scheme !== 'file') return;
   const dir = projectDirFor(doc.uri);
   const args = ['--fdiagnostics-color=never', '--check'];
@@ -288,8 +290,12 @@ function activate(context) {
     vscode.commands.registerCommand('p3.inspectAsm', () => inspect('asm')),
   );
   vscode.workspace.textDocuments.forEach(claim);
+  startLsp(context, out);
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (e) => {
+    if (e.affectsConfiguration('p3.lsp')) { await stopLsp(); await startLsp(context, out); }
+  }));
 }
 
-function deactivate() {}
+function deactivate() { return stopLsp(); }
 
 module.exports = { activate, deactivate };

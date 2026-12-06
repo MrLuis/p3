@@ -1,11 +1,11 @@
 # Unit tests (C++ and C runtime), run through lit like everything else.
 find_package(Threads REQUIRED)
 add_executable(p3-unittests unit/UnitTestMain.cpp unit/DiagnosticsTest.cpp
-  unit/SelfhostDiagTest.cpp unit/RuntimeTest.cpp)
+  unit/SelfhostDiagTest.cpp unit/RuntimeTest.cpp unit/LspTest.cpp)
 # The selfhost diagnostics test reads selfhost/tests/ from the source tree.
 target_compile_definitions(p3-unittests PRIVATE
   P3_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-target_link_libraries(p3-unittests PRIVATE p3Driver pascalrt Threads::Threads)
+target_link_libraries(p3-unittests PRIVATE p3Driver p3LSP pascalrt Threads::Threads)
 if(UNIX AND NOT APPLE)
   target_link_libraries(p3-unittests PRIVATE m)
 elseif(WIN32)
@@ -14,7 +14,7 @@ endif()
 set_target_properties(p3-unittests PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 
-set(P3_CHECK_DEPS p3 p3-unittests pascalrt rtl)
+set(P3_CHECK_DEPS p3 p3-lsp p3-unittests pascalrt rtl)
 if(NOT WIN32)
   add_executable(p3-deadline-test ../runtime/async_deadline_test.c)
   target_link_libraries(p3-deadline-test PRIVATE pascalrt Threads::Threads m)

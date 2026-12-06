@@ -1321,6 +1321,7 @@ tests (`tests/run/rtl-odbc.pas` against the driver manager alone, and
 | `tests/`, `bench/` | lit tests and benchmarks |
 | `examples/` | example projects built with the self-hosted compiler |
 | `editors/vscode/` | the VS Code extension ([README](editors/vscode/README.md)) |
+| `src/lsp/`, `tools/lsp/` | the language server, p3-lsp ([docs/lsp.md](docs/lsp.md)) |
 | `utils/`, `tools/` | helper scripts |
 | `docs/` | documentation: [building](docs/build.md), [compiler parameters and directives](docs/compiler-params-and-directives.md) |
 

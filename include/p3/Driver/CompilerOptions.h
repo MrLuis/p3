@@ -64,6 +64,11 @@ struct CompilerOptions {
   unsigned GeneratorTimeout = 30; ///< seconds one generator may run
   bool GivenGeneratorTimeout = false;
   std::string ModelAttr;          ///< --emit-model's attribute
+  /// For tools that analyse a program without building it (the language
+  /// server): with Action::Check, nothing from the workspace is run, neither
+  /// the generators nor compiletime functions (their constants stay
+  /// deferred, as for --emit-ast).
+  bool AnalysisOnly = false;
   /// -fseparate-units: the program's units were compiled separately (with
   /// -c, to <unit>.o next to their sources); link those objects.
   bool SeparateUnits = false;

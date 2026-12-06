@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"capabilities":{}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@URI@/app.pas","languageId":"p3","version":1,"text":"program app;\nbegin\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","id":4,"method":"shutdown"}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{}}
+{"jsonrpc":"2.0","method":"exit"}

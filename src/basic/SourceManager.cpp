@@ -6,6 +6,9 @@
 using namespace p3;
 
 llvm::ErrorOr<FileID> SourceManager::loadFile(llvm::StringRef Path) {
+  if (Overlay && Path != "-")
+    if (std::optional<std::string> Text = Overlay(Path))
+      return addBuffer(*Text, Path);
   auto BufOrErr = llvm::MemoryBuffer::getFileOrSTDIN(Path, /*IsText=*/true);
   if (!BufOrErr)
     return BufOrErr.getError();

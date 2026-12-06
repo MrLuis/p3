@@ -19,6 +19,8 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 
+#include "llvm/ADT/SmallVector.h"
+
 #include <string>
 
 namespace llvm {
@@ -37,8 +39,27 @@ enum class Severity { Note, Remark, Warning, Error, Fatal };
 /// (Support/LargeStack.h).
 inline constexpr unsigned MaxTreeDepth = 5000;
 
+/// One diagnostic as the engine gives it out: a note is its own event, after
+/// the diagnostic it belongs to.
+struct DiagnosticInfo {
+  Severity Sev;
+  SourceLocation Loc;
+  std::string Message;
+  llvm::SmallVector<SourceRange, 2> Ranges;
+};
+
+/// Receives the diagnostics as data (the language server), instead of or as
+/// well as their printing.
+class DiagnosticConsumer {
+public:
+  virtual ~DiagnosticConsumer() = default;
+  virtual void handle(const DiagnosticInfo &D) = 0;
+};
+
 class DiagnosticsEngine {
   SourceManager &SM;
+  DiagnosticConsumer *Consumer = nullptr;
+  bool PrintWithConsumer = false;
   llvm::raw_ostream &OS;
   std::string ProgName = "p3";
 
@@ -64,6 +85,13 @@ class DiagnosticsEngine {
 
 public:
   DiagnosticsEngine(SourceManager &SM, llvm::raw_ostream &OS);
+
+  /// With a consumer every diagnostic goes to it; it is printed too only if
+  /// Print (the default is not).
+  void setConsumer(DiagnosticConsumer *C, bool Print = false) {
+    Consumer = C;
+    PrintWithConsumer = Print;
+  }
 
   void setProgName(llvm::StringRef Name) { ProgName = Name.str(); }
   void setShowColors(bool V) { ShowColors = V; }

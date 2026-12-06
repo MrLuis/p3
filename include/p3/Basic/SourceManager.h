@@ -13,6 +13,9 @@
 #include "llvm/Support/ErrorOr.h"
 #include "llvm/Support/SourceMgr.h"
 
+#include <functional>
+#include <optional>
+#include <string>
 #include <utility>
 
 namespace p3 {
@@ -26,8 +29,15 @@ struct PresumedLoc {
 
 class SourceManager {
   llvm::SourceMgr SM;
+  std::function<std::optional<std::string>(llvm::StringRef)> Overlay;
 
 public:
+  /// A source of text that stands in for files: loadFile asks it first and
+  /// reads the disk only if it has none (the language server gives the
+  /// editor's unsaved text). Null (the default) reads the disk.
+  using OverlayFn = std::function<std::optional<std::string>(llvm::StringRef)>;
+  void setOverlay(OverlayFn F) { Overlay = std::move(F); }
+
   /// Load a file from disk ("-" reads stdin).
   llvm::ErrorOr<FileID> loadFile(llvm::StringRef Path);
 

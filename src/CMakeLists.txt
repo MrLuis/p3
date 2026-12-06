@@ -112,6 +112,19 @@ add_library(p3Driver STATIC
 )
 target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen p3LLD)
 
+# The language server (localdocs/lsp-plan.md): the compiler's own analysis
+# over the editor's text, on standard input and output.
+add_library(p3LSP STATIC
+  lsp/Analysis.cpp
+  lsp/Positions.cpp
+  lsp/Server.cpp
+  lsp/Transport.cpp
+)
+target_link_libraries(p3LSP PUBLIC p3Driver Threads::Threads)
+add_executable(p3-lsp ../tools/lsp/main.cpp)
+target_link_libraries(p3-lsp PRIVATE p3LSP)
+set_target_properties(p3-lsp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+
 add_executable(p3 driver/main.cpp)
 if(P3_EMBED_LLD)
   target_compile_definitions(p3 PRIVATE P3_EMBED_LLD=1)

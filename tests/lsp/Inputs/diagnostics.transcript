@@ -1,0 +1,12 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"@URI@","capabilities":{"general":{"positionEncodings":["utf-8","utf-16"]}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@URI@/app.pas","languageId":"p3","version":1,"text":"program app;\nvar x: integer;\nbegin\n  x := 'a';\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@URI@/app.pas","version":2},"contentChanges":[{"text":"program app;\nvar x: integer;\nbegin\n  x := 1;\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@URI@/app.pas","version":3},"contentChanges":[{"text":"program app;\nvar x: integer\nbegin\n  x := 1;\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"@URI@/app.pas"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","id":2,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

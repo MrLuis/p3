@@ -1,0 +1,9 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@URI@/src/app.pas","languageId":"p3","version":1,"text":"program app;\nuses u;\nbegin\n  writeln(Twice(2));\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@URI@/src/lib/u.pas","languageId":"p3","version":1,"text":"unit u;\ninterface\nfunction Twice(x: longint): longint;\nimplementation\nfunction Twice(x: longint): longint;\nbegin Twice := nosuchvar; end;\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@URI@/src/lib/u.pas","version":2},"contentChanges":[{"text":"unit u;\ninterface\nfunction Twice(x: longint): longint;\nimplementation\nfunction Twice(x: longint): longint;\nbegin { é😀 } Twice := nosuchvar; end;\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+{"jsonrpc":"2.0","id":2,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
