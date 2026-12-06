@@ -141,8 +141,9 @@ set_target_properties(p3 PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DI
 # looks for them (hence these names, not GNUInstallDirs' lib64 and such).
 # The installed p3 keeps the path to a shared libLLVM that is outside the
 # system's search path (Homebrew's, say).
-set_target_properties(p3 PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
-install(TARGETS p3 RUNTIME DESTINATION bin)
+set_target_properties(p3 p3-lsp PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
+# (p3-lsp, the language server, finds the units the same way p3 does)
+install(TARGETS p3 p3-lsp RUNTIME DESTINATION bin)
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
               ${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
         DESTINATION share/doc/p3)

@@ -56,6 +56,8 @@ NestedInstallerType: portable
 NestedInstallerFiles:
 - RelativeFilePath: $name\\bin\\p3.exe
   PortableCommandAlias: p3
+- RelativeFilePath: $name\\bin\\p3-lsp.exe
+  PortableCommandAlias: p3-lsp
 ArchiveBinariesDependOnPath: true
 MinimumOSVersion: 10.0.17763.0
 Installers:
