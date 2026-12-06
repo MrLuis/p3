@@ -22,8 +22,7 @@ p3-seed-<version>-<triple>, holding
       [--work build/seed-bootstrap] [--llvm-config llvm-config-23]
       Bootstraps from a seed: no C++ p3 and no CMake. The runtime is
       compiled from runtime/*.c with cc, the C++ the compiler shares
-      (src/codegen/LatePasses.cpp, src/support/LargeStack.cpp,
-      src/support/ListSources.cpp) with c++, and the LLVM-specific parts
+      (src/codegen/LatePasses.cpp, src/support/LargeStack.cpp, src/support/ListSources.cpp) with c++, and the LLVM-specific parts
       come from llvm-config. Stage 1 is the seed's binary (or built from its IR with
       clang); stage 2 and stage 3 are built from selfhost/; stage 2 and
       stage 3 must write the same IR, and if the sources are those of the
