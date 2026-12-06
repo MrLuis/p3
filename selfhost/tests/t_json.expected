@@ -1,0 +1,20 @@
+ok   {"b":[1,2,"x\n"],"a":null,"c":{"z":true}}
+ok    [ ] 
+ok   {}
+ok   [-5, 0, 9223372036854775807, false]
+ok   "é😀\/\\"
+ok   "tab\there\u0001"
+ok   {"k":1,"k":2}
+ok   {"a":1,}
+ok   [1 2]
+ok   {"a" 1}
+ok   "abc
+ok   1 2
+ok   nul
+ok   "\ud800"
+ok   built object
+ok   jAsString
+ok   jAsInt
+ok   jAsString of an int
+ok   a missing key
+ok   jCount
