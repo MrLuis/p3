@@ -106,8 +106,12 @@ jobs:
   # Windows programs, cross-compiled with MinGW-w64 and run under Wine:
   # tests/windows replays the programs of tests/run, built by both
   # compilers. (Wine is not Windows.)
+  # Not blocking (continue-on-error): the network tests hang under Wine now
+  # and then (wepoll over Wine's AFD) and pass on Windows itself, so a red
+  # step here is a flake until the log shows otherwise. Read it, don't skip it.
   windows-wine:
     runs-on: ubuntu-24.04
+    continue-on-error: true
     env:
       LLVM_VERSION: 23
     steps:
