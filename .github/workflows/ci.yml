@@ -440,7 +440,7 @@ jobs:
             -DCMAKE_CXX_COMPILER="$HOST_CXX" \
             -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer"
-          ninja -C build-fuzz p3-fuzz
+          ninja -C build-fuzz p3-fuzz p3-lsp-fuzz
 
       - name: Smoke-fuzz corpus
         env:
@@ -453,3 +453,7 @@ jobs:
             shutil.copyfile(p, f"fuzz-seed/{i}.pas")
           '
           build-fuzz/bin/p3-fuzz -max_total_time=30 fuzz-corpus fuzz-seed
+          # the language server's analysis: the tolerant parse, Sema on a tree
+          # with syntax errors, and the symbol index
+          mkdir -p fuzz-lsp-corpus
+          build-fuzz/bin/p3-lsp-fuzz -max_total_time=30 -timeout=20 fuzz-lsp-corpus fuzz-seed
