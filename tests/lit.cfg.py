@@ -199,6 +199,11 @@ config.substitutions.append(("%lsp-session", '"%s" "%s" "%s"' % (
     sys.executable.replace("\\", "/"),
     os.path.join(os.path.dirname(__file__), "lsp", "lsp-session.py").replace("\\", "/"),
     p3_lsp_under_test.replace("\\", "/"))))
+config.substitutions.append(("%lsp-coverage", '"%s" "%s" "%s"' % (
+    sys.executable.replace("\\", "/"),
+    os.path.join(os.path.dirname(__file__), "lsp", "coverage.py").replace("\\", "/"),
+    p3_lsp_under_test.replace("\\", "/"))))
+config.substitutions.append(("%lsp-server", p3_lsp_under_test.replace("\\", "/")))
 if os.path.exists(p3_lsp_under_test) or os.path.exists(p3_lsp_under_test + ".exe"):
     config.available_features.add("lsp")
 config.substitutions.append(("%p3-project", p3_under_test + " -fdiagnostics-color=never"))

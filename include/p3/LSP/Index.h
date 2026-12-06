@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===- Index.h - The symbol index of an analysis ------------------*- C++ -*-===//
+//
+// After Sema, a walk over the checked tree records every declaration and every
+// use of one (with the declaration Sema resolved it to), as plain data: byte
+// ranges in the files' text, which the index keeps a copy of. It answers
+// go to definition, hover and the outline, and outlives the compiler objects
+// it was built from.
+//
+//===----------------------------------------------------------------------===//
+#ifndef P3_LSP_INDEX_H
+#define P3_LSP_INDEX_H
+
+#include "llvm/ADT/StringRef.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace llvm {
+class raw_ostream;
+}
+namespace p3 {
+struct AnalysisView;
+}
+
+namespace p3::lsp {
+
+enum class SymKind {
+  Program, Unit, Routine, Method, Constructor, Var, Param, Const, Type, Class,
+  Record, Interface, Enum, EnumMember, Field, Property, Label
+};
+
+struct Symbol {
+  std::string Name;
+  SymKind Kind = SymKind::Var;
+  unsigned File = 0;
+  unsigned NameBegin = 0, NameEnd = 0; ///< the name where it is declared
+  /// The declaration as far as the tree tells: from its name to the end of
+  /// what it contains (a routine's body, a type's members) or of its line.
+  unsigned Begin = 0, End = 0;
+  std::string Detail; ///< the signature, for hover
+  std::string Doc;    ///< the comment right above it
+  int Parent = -1;    ///< the type or routine it is a member of (the outline)
+  bool InOutline = false;
+};
+
+struct Reference {
+  unsigned File = 0, Begin = 0, End = 0;
+  unsigned Sym = 0;
+};
+
+class SymbolIndex {
+public:
+  std::vector<std::string> Files; ///< absolute paths
+  std::vector<std::string> Texts; ///< their text, as analysed
+  std::vector<Symbol> Symbols;
+  std::vector<Reference> Refs; ///< sorted by (File, Begin)
+
+  int fileIndex(llvm::StringRef Path) const;
+  /// The use of a symbol at byte Offset of a file, or null.
+  const Reference *referenceAt(unsigned File, size_t Offset) const;
+  /// The symbol whose declared name is at Offset, or -1.
+  int declarationAt(unsigned File, size_t Offset) const;
+};
+
+/// Builds the index of a checked program or unit and the units it uses.
+std::unique_ptr<SymbolIndex> buildIndex(const AnalysisView &View);
+
+/// The index as text, for tests: the declarations, then the uses with the
+/// place they resolve to (file:line:column, 1-based).
+void dumpIndex(const SymbolIndex &Idx, llvm::raw_ostream &OS);
+
+} // namespace p3::lsp
+
+#endif // P3_LSP_INDEX_H

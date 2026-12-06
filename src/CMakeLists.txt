@@ -116,6 +116,7 @@ target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen p3LLD)
 # over the editor's text, on standard input and output.
 add_library(p3LSP STATIC
   lsp/Analysis.cpp
+  lsp/Index.cpp
   lsp/Positions.cpp
   lsp/Server.cpp
   lsp/Transport.cpp

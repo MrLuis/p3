@@ -1,0 +1,59 @@
+; p3-lsp: go to definition, hover (signature and the comment above the
+; declaration) and the outline, across a program and its unit (found through
+; p3.json's unitPaths).
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/nav/. %t
+; RUN: %lsp-session %t %S/Inputs/nav.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; TShape in TShape.Create: the class, in the unit
+; CHECK: "id": 2
+; CHECK-SAME: "range": {"end": {"character": 8, "line": 13}, "start": {"character": 2, "line": 13}}, "uri": "@URI@/src/shapes.pas"
+; Add: the heading in the unit's interface
+; CHECK: "id": 3
+; CHECK-SAME: "range": {"end": {"character": 12, "line": 23}, "start": {"character": 9, "line": 23}}, "uri": "@URI@/src/shapes.pas"
+; hover on it: the signature, and the comment above
+; CHECK: "id": 4
+; CHECK-SAME: "value": "```pascal\nfunction Add(a, b: integer): integer\n```\n\nAdds two numbers."
+; hover on a type: its first line, and its comment
+; CHECK: "id": 5
+; CHECK-SAME: "value": "```pascal\ntype TShape = class\n```\n\nThe base of all shapes."
+; the uses clause: the unit
+; CHECK: "id": 6
+; CHECK-SAME: "range": {"end": {"character": 11, "line": 0}, "start": {"character": 5, "line": 0}}, "uri": "@URI@/src/shapes.pas"
+; an enumeration's value
+; CHECK: "id": 7
+; CHECK-SAME: "range": {"end": {"character": 22, "line": 4}, "start": {"character": 17, "line": 4}}, "uri": "@URI@/src/shapes.pas"
+; a variable: its type
+; CHECK: "id": 8
+; CHECK-SAME: "value": "```pascal\n(var) p: TPoint\n```"
+; a method called through its class, and a property through its object
+; CHECK: "id": 9
+; CHECK-SAME: "range": {"end": {"character": 22, "line": 17}, "start": {"character": 16, "line": 17}}, "uri": "@URI@/src/shapes.pas"
+; CHECK: "id": 10
+; CHECK-SAME: "range": {"end": {"character": 17, "line": 19}, "start": {"character": 13, "line": 19}}, "uri": "@URI@/src/shapes.pas"
+; CHECK: "id": 11
+; CHECK-SAME: "value": "```pascal\nfunction Area: double\n```"
+; a type of a variable
+; CHECK: "id": 12
+; CHECK-SAME: "range": {"end": {"character": 8, "line": 4}, "start": {"character": 2, "line": 4}}, "uri": "@URI@/src/shapes.pas"
+; predeclared names and keywords have no definition
+; CHECK: "id": 13, "jsonrpc": "2.0", "result": null
+; CHECK: "id": 14, "jsonrpc": "2.0", "result": null
+; the outline of the program: its variables under it
+; CHECK: "id": 15
+; CHECK-SAME: "children": [{"kind": 13, "name": "s"
+; CHECK-SAME: "kind": 2, "name": "app"
+; the outline of the unit: types with their members, the routine with its parameters
+; CHECK: "id": 16
+; (a symbol's children come before its own "kind" and "name": the keys are sorted)
+; CHECK-SAME: "name": "TColor"
+; CHECK-SAME: "name": "X"
+; CHECK-SAME: "kind": 9, "name": "Create"
+; CHECK-SAME: "kind": 7, "name": "Name"
+; CHECK-SAME: "name": "TShape"
+; CHECK-SAME: "kind": 12, "name": "Add"
+; CHECK-SAME: "kind": 3, "name": "shapes"
+; a file that is not open, or unknown: nothing
+; CHECK: "id": 17
+; CHECK: exit: 0

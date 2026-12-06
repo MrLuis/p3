@@ -5,7 +5,9 @@
 
 #include "llvm/Support/Path.h"
 
+#include <algorithm>
 #include <chrono>
+#include <functional>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -14,8 +16,6 @@
 
 using namespace p3;
 using namespace p3::lsp;
-namespace json = llvm::json;
-
 namespace {
 
 /// The reader thread's queue.
@@ -76,6 +76,9 @@ json::Value Server::initializeResult(const json::Object &Params) {
       {"capabilities",
        json::Object{
            {"positionEncoding", Chosen},
+           {"definitionProvider", true},
+           {"hoverProvider", true},
+           {"documentSymbolProvider", true},
            {"textDocumentSync",
             json::Object{{"openClose", true},
                          {"change", 1}, // the whole text
@@ -129,6 +132,7 @@ void Server::didClose(const json::Object &P) {
     return;
   std::string Key = overlayKey(Path);
   Docs.erase(Key);
+  Indexes.erase(Key);
   LastPublished.erase(Key); // (the clearing below is always sent)
   // what the closed file's analysis published goes away with it
   auto It = PublishedBy.find(Key);
@@ -184,6 +188,8 @@ void Server::analyseAll() {
     AO.DefaultMode = Opts.DefaultMode;
     AO.Encoding = Encoding;
     AnalysisResult R = analyze(AO, Text);
+    if (R.Index)
+      Indexes[Root] = R.Index;
     if (R.Crashed) {
       std::fprintf(stderr, "p3-lsp: the analysis of %s crashed\n", Root.c_str());
       continue; // keep what was published
@@ -256,6 +262,17 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
       replyError(*ID, -32600, "the server is shutting down");
     return true;
   }
+  if (*Method == "textDocument/definition" || *Method == "textDocument/hover" ||
+      *Method == "textDocument/documentSymbol") {
+    if (!ID)
+      return true;
+    if (Dirty) // the answer is about the text as it is now
+      analyseAll();
+    reply(*ID, *Method == "textDocument/definition" ? definition(*Params)
+               : *Method == "textDocument/hover"    ? hover(*Params)
+                                                    : documentSymbols(*Params));
+    return true;
+  }
   if (*Method == "textDocument/didOpen")
     didOpen(*Params);
   else if (*Method == "textDocument/didChange")
@@ -275,6 +292,325 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
     replyError(*ID, -32601, "method not found: " + Method->str());
   // (other notifications, "initialized" and "$/..." among them, are ignored)
   return true;
+}
+
+//===----------------------------------------------------------------------===//
+// Definition, hover, outline
+//===----------------------------------------------------------------------===//
+
+std::shared_ptr<SymbolIndex> Server::indexFor(const std::string &File, unsigned &FileNo) {
+  auto Own = Indexes.find(File);
+  if (Own != Indexes.end()) {
+    int F = Own->second->fileIndex(File);
+    if (F >= 0) {
+      FileNo = static_cast<unsigned>(F);
+      return Own->second;
+    }
+  }
+  for (auto &KV : Indexes) {
+    int F = KV.second->fileIndex(File);
+    if (F >= 0) {
+      FileNo = static_cast<unsigned>(F);
+      return KV.second;
+    }
+  }
+  return nullptr;
+}
+
+namespace {
+
+/// The start of each line of Text (and a last one past the end).
+std::vector<size_t> lineStarts(llvm::StringRef Text) {
+  std::vector<size_t> S{0};
+  for (size_t I = 0; I < Text.size(); ++I)
+    if (Text[I] == '\n')
+      S.push_back(I + 1);
+  if (S.back() != Text.size())
+    S.push_back(Text.size());
+  return S;
+}
+
+/// Which lines of A are lines of B, in order: A's line I is B's line
+/// To[I], or -1 (Myers' shortest edit script; beyond Limit edits, only the
+/// common beginning and end are matched).
+void diffLines(const std::vector<llvm::StringRef> &A, const std::vector<llvm::StringRef> &B,
+               std::vector<int> &AToB, std::vector<int> &BToA) {
+  const int N = static_cast<int>(A.size()), M = static_cast<int>(B.size());
+  AToB.assign(N, -1);
+  BToA.assign(M, -1);
+  int Lo = 0;
+  while (Lo < N && Lo < M && A[Lo] == B[Lo]) {
+    AToB[Lo] = BToA[Lo] = Lo;
+    ++Lo;
+  }
+  int HiA = N, HiB = M;
+  while (HiA > Lo && HiB > Lo && A[HiA - 1] == B[HiB - 1]) {
+    --HiA;
+    --HiB;
+    AToB[HiA] = HiB;
+    BToA[HiB] = HiA;
+  }
+  const int Limit = 400;
+  int Na = HiA - Lo, Nb = HiB - Lo;
+  if (Na == 0 || Nb == 0)
+    return;
+  // Myers on the middle: V[k] is the furthest x on diagonal k
+  std::vector<std::vector<int>> Trace;
+  std::vector<int> V(2 * Limit + 3, 0);
+  auto At = [&](std::vector<int> &Vec, int K) -> int & { return Vec[K + Limit + 1]; };
+  int FoundD = -1;
+  for (int D = 0; D <= std::min(Limit, Na + Nb) && FoundD < 0; ++D) {
+    Trace.push_back(V);
+    for (int K = -D; K <= D; K += 2) {
+      int X = (K == -D || (K != D && At(V, K - 1) < At(V, K + 1))) ? At(V, K + 1)
+                                                                  : At(V, K - 1) + 1;
+      int Y = X - K;
+      while (X < Na && Y < Nb && A[Lo + X] == B[Lo + Y]) {
+        ++X;
+        ++Y;
+      }
+      At(V, K) = X;
+      if (X >= Na && Y >= Nb) {
+        FoundD = D;
+        break;
+      }
+    }
+  }
+  if (FoundD < 0)
+    return; // too different: only the ends are known
+  int X = Na, Y = Nb;
+  for (int D = FoundD; D > 0; --D) {
+    std::vector<int> &Prev = Trace[D];
+    int K = X - Y;
+    int PK = (K == -D || (K != D && At(Prev, K - 1) < At(Prev, K + 1))) ? K + 1 : K - 1;
+    int PX = At(Prev, PK), PY = PX - PK;
+    while (X > PX && Y > PY && X > 0 && Y > 0 && X - 1 >= 0 && A[Lo + X - 1] == B[Lo + Y - 1] &&
+           (X - 1 > PX || Y - 1 > PY || (X - 1 == PX && Y - 1 == PY) ? true : true)) {
+      // the diagonal run after the edit
+      if (X - PX == (PK == K + 1 ? 0 : 1) && Y - PY == (PK == K + 1 ? 1 : 0))
+        break;
+      --X;
+      --Y;
+      AToB[Lo + X] = Lo + Y;
+      BToA[Lo + Y] = Lo + X;
+    }
+    X = PX;
+    Y = PY;
+  }
+  // (what remains at D = 0 is the diagonal from the start)
+  while (X > 0 && Y > 0) {
+    --X;
+    --Y;
+    AToB[Lo + X] = Lo + Y;
+    BToA[Lo + Y] = Lo + X;
+  }
+}
+
+} // namespace
+
+bool Server::EditMap::toOld(size_t N, size_t &O) const {
+  if (Same) { O = N; return true; }
+  auto It = std::upper_bound(NewStart.begin(), NewStart.end(), N);
+  size_t L = static_cast<size_t>(It - NewStart.begin()) - 1;
+  if (L >= NewToOld.size() || NewToOld[L] < 0)
+    return false; // on a line the edit changed
+  O = OldStart[NewToOld[L]] + (N - NewStart[L]);
+  return true;
+}
+
+bool Server::EditMap::toNew(size_t N, size_t &O) const {
+  if (Same) { O = N; return true; }
+  auto It = std::upper_bound(OldStart.begin(), OldStart.end(), N);
+  size_t L = static_cast<size_t>(It - OldStart.begin()) - 1;
+  if (L >= OldToNew.size() || OldToNew[L] < 0)
+    return false;
+  O = NewStart[OldToNew[L]] + (N - OldStart[L]);
+  return true;
+}
+
+Server::EditMap Server::editMap(const SymbolIndex &Idx, unsigned File) {
+  EditMap M;
+  auto D = Docs.find(Idx.Files[File]);
+  if (D == Docs.end() || D->second.Text == Idx.Texts[File])
+    return M;
+  const std::string &Old = Idx.Texts[File], &New = D->second.Text;
+  M.Same = false;
+  M.OldStart = lineStarts(Old);
+  M.NewStart = lineStarts(New);
+  auto Lines = [](const std::string &T, const std::vector<size_t> &S) {
+    std::vector<llvm::StringRef> L;
+    for (size_t I = 0; I + 1 < S.size(); ++I)
+      L.push_back(llvm::StringRef(T).slice(S[I], S[I + 1]));
+    return L;
+  };
+  diffLines(Lines(Old, M.OldStart), Lines(New, M.NewStart), M.OldToNew, M.NewToOld);
+  return M;
+}
+
+json::Value Server::range(const SymbolIndex &Idx, unsigned File, unsigned Begin, unsigned End) {
+  EditMap M = editMap(Idx, File);
+  llvm::StringRef Text = Idx.Texts[File];
+  if (!M.Same) {
+    size_t B, E;
+    if (!M.toNew(Begin, B) || !M.toNew(End, E))
+      return nullptr;
+    Begin = static_cast<unsigned>(B);
+    End = static_cast<unsigned>(E);
+    Text = Docs.find(Idx.Files[File])->second.Text;
+  }
+  Position B = positionAt(Text, Begin, Encoding);
+  Position E = positionAt(Text, End, Encoding);
+  return json::Object{{"start", json::Object{{"line", B.Line}, {"character", B.Character}}},
+                      {"end", json::Object{{"line", E.Line}, {"character", E.Character}}}};
+}
+
+bool Server::queryTarget(const json::Object &P, std::shared_ptr<SymbolIndex> &Idx,
+                         unsigned &File, size_t &Offset, bool NeedPosition) {
+  const json::Object *TD = P.getObject("textDocument");
+  if (!TD)
+    return false;
+  auto URI = TD->getString("uri");
+  std::string Path;
+  if (!URI || !uriToPath(*URI, Path))
+    return false;
+  Idx = indexFor(overlayKey(Path), File);
+  if (!Idx)
+    return false;
+  if (NeedPosition) {
+    const json::Object *Pos = P.getObject("position");
+    if (!Pos)
+      return false;
+    Position Ps;
+    Ps.Line = static_cast<unsigned>(Pos->getInteger("line").value_or(0));
+    Ps.Character = static_cast<unsigned>(Pos->getInteger("character").value_or(0));
+    EditMap M = editMap(*Idx, File);
+    if (M.Same) {
+      Offset = offsetAt(Idx->Texts[File], Ps, Encoding);
+    } else {
+      size_t Now = offsetAt(Docs.find(Idx->Files[File])->second.Text, Ps, Encoding);
+      if (!M.toOld(Now, Offset))
+        return false; // on what was just edited: nothing is known of it
+    }
+  }
+  return true;
+}
+
+json::Value Server::definition(const json::Object &P) {
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off;
+  if (!queryTarget(P, Idx, File, Off, true))
+    return nullptr;
+  int S = -1;
+  if (const Reference *R = Idx->referenceAt(File, Off))
+    S = static_cast<int>(R->Sym);
+  else
+    S = Idx->declarationAt(File, Off);
+  if (S < 0)
+    return nullptr;
+  const Symbol &Sym = Idx->Symbols[S];
+  json::Value Range = range(*Idx, Sym.File, Sym.NameBegin, Sym.NameEnd);
+  if (Range.kind() == json::Value::Null)
+    return nullptr;
+  return json::Object{{"uri", pathToUri(Idx->Files[Sym.File])}, {"range", std::move(Range)}};
+}
+
+json::Value Server::hover(const json::Object &P) {
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off;
+  if (!queryTarget(P, Idx, File, Off, true))
+    return nullptr;
+  int S = -1;
+  unsigned B = 0, E = 0;
+  if (const Reference *R = Idx->referenceAt(File, Off)) {
+    S = static_cast<int>(R->Sym);
+    B = R->Begin;
+    E = R->End;
+  } else if ((S = Idx->declarationAt(File, Off)) >= 0) {
+    B = Idx->Symbols[S].NameBegin;
+    E = Idx->Symbols[S].NameEnd;
+  }
+  if (S < 0)
+    return nullptr;
+  const Symbol &Sym = Idx->Symbols[S];
+  std::string MD = "```pascal\n" + Sym.Detail + "\n```";
+  if (!Sym.Doc.empty())
+    MD += "\n\n" + Sym.Doc;
+  json::Value Range = range(*Idx, File, B, E);
+  if (Range.kind() == json::Value::Null)
+    return nullptr;
+  return json::Object{{"contents", json::Object{{"kind", "markdown"}, {"value", MD}}},
+                      {"range", std::move(Range)}};
+}
+
+namespace {
+int lspSymbolKind(SymKind K) {
+  switch (K) {
+  case SymKind::Program: return 2;
+  case SymKind::Unit: return 3;
+  case SymKind::Routine: return 12;
+  case SymKind::Method: return 6;
+  case SymKind::Constructor: return 9;
+  case SymKind::Var: case SymKind::Param: return 13;
+  case SymKind::Const: return 14;
+  case SymKind::Type: return 26;
+  case SymKind::Class: return 5;
+  case SymKind::Record: return 23;
+  case SymKind::Interface: return 11;
+  case SymKind::Enum: return 10;
+  case SymKind::EnumMember: return 22;
+  case SymKind::Field: return 8;
+  case SymKind::Property: return 7;
+  case SymKind::Label: return 20;
+  }
+  return 13;
+}
+} // namespace
+
+json::Value Server::documentSymbols(const json::Object &P) {
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off = 0;
+  if (!queryTarget(P, Idx, File, Off, false))
+    return json::Array();
+  const std::vector<Symbol> &Syms = Idx->Symbols;
+  auto rangeIn = [&](const SymbolIndex &X, unsigned F, unsigned B, unsigned E) -> json::Value {
+    json::Value R = range(X, F, B, E);
+    if (R.kind() != json::Value::Null)
+      return R;
+    Position PB = positionAt(X.Texts[F], B, Encoding), PE = positionAt(X.Texts[F], E, Encoding);
+    return json::Object{{"start", json::Object{{"line", PB.Line}, {"character", PB.Character}}},
+                        {"end", json::Object{{"line", PE.Line}, {"character", PE.Character}}}};
+  };
+  // the end of each, containing its members'
+  std::vector<unsigned> End(Syms.size());
+  for (size_t I = 0; I < Syms.size(); ++I)
+    End[I] = Syms[I].End;
+  for (size_t I = Syms.size(); I-- > 0;)
+    for (int Q = Syms[I].Parent; Q >= 0 && Syms[Q].File == Syms[I].File; Q = Syms[Q].Parent)
+      End[Q] = std::max(End[Q], End[I]);
+  std::function<json::Value(size_t)> Node = [&](size_t I) -> json::Value {
+    json::Array Kids;
+    for (size_t C = 0; C < Syms.size(); ++C)
+      if (Syms[C].InOutline && Syms[C].Parent == static_cast<int>(I) && Syms[C].File == File)
+        Kids.push_back(Node(C));
+    // (a symbol the edit changed is shown where it was: the outline is of
+    // the last good text)
+    json::Object O{{"name", Syms[I].Name},
+                   {"kind", lspSymbolKind(Syms[I].Kind)},
+                   {"range", rangeIn(*Idx, File, Syms[I].Begin, End[I])},
+                   {"selectionRange", rangeIn(*Idx, File, Syms[I].NameBegin, Syms[I].NameEnd)}};
+    if (!Kids.empty())
+      O["children"] = std::move(Kids);
+    return O;
+  };
+  json::Array Top;
+  for (size_t I = 0; I < Syms.size(); ++I)
+    if (Syms[I].InOutline && Syms[I].File == File &&
+        (Syms[I].Parent < 0 || Syms[Syms[I].Parent].File != File || !Syms[Syms[I].Parent].InOutline))
+      Top.push_back(Node(I));
+  return Top;
 }
 
 int Server::run(std::FILE *In, std::FILE *OutStream) {

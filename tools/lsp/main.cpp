@@ -6,14 +6,18 @@
 // Speaks the Language Server Protocol on standard input and output.
 //
 //===----------------------------------------------------------------------===//
+#include "p3/LSP/Analysis.h"
 #include "p3/LSP/Server.h"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -22,8 +26,18 @@
 int main(int argc, char **argv) {
   llvm::InitLLVM X(argc, argv);
   p3::lsp::ServerOptions Opts;
+  std::string DumpFile;
+  std::vector<std::string> IncludeDirs;
   for (int I = 1; I < argc; ++I) {
     llvm::StringRef A = argv[I];
+    if (A == "-I" && I + 1 < argc) {
+      IncludeDirs.push_back(argv[++I]); // (with --dump-index)
+      continue;
+    }
+    if (A == "--dump-index" && I + 1 < argc) {
+      DumpFile = argv[++I]; // (for tests: the index of a file, as text)
+      continue;
+    }
     if (A.consume_front("--debounce-ms=")) {
       Opts.DebounceMs = static_cast<unsigned>(std::strtoul(A.str().c_str(), nullptr, 10));
     } else if (A.consume_front("--default-mode=")) {
@@ -42,6 +56,22 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "p3-lsp: unknown option '%s'\n", argv[I]);
       return 2;
     }
+  }
+  if (!DumpFile.empty()) {
+    p3::lsp::AnalysisOptions AO;
+    AO.File = p3::lsp::overlayKey(DumpFile);
+    AO.DefaultMode = Opts.DefaultMode;
+    AO.IncludeDirs = IncludeDirs;
+    p3::lsp::AnalysisResult R = p3::lsp::analyze(AO, {});
+    if (!R.Index) {
+      for (const p3::lsp::FileDiagnostic &D : R.Diagnostics)
+        std::fprintf(stderr, "%s:%u:%u: %s\n", D.Path.c_str(), D.Begin.Line + 1,
+                     D.Begin.Character + 1, D.Message.c_str());
+      std::fprintf(stderr, "p3-lsp: no index (the file does not parse)\n");
+      return 1;
+    }
+    p3::lsp::dumpIndex(*R.Index, llvm::outs());
+    return 0;
   }
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);

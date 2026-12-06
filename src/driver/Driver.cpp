@@ -696,6 +696,9 @@ bool Driver::runPipeline(FileID FID) {
                 Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
                     .check(*Program, Units, Opts.SeparateUnits);
 
+  if (OnAnalyzed && SyntaxOK)
+    OnAnalyzed({Program, Units, SM});
+
   if (Opts.Act == Action::EmitAST) {
     // Dump even after errors: a partial tree helps debugging. Types are
     // shown when Sema ran.
@@ -837,9 +840,13 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
                          llvm::SmallVectorImpl<Decl *> &Methods) {
     return Parser(P.getLexer(), Diags, Ctx).reparseGenericType(G, Methods);
   };
-  if (Diags.hasErrors() ||
-      !Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
-           .checkUnit(*Unit, Deps))
+  bool SyntaxOK = !Diags.hasErrors();
+  bool UnitOK = SyntaxOK &&
+                Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
+                    .checkUnit(*Unit, Deps);
+  if (OnAnalyzed && SyntaxOK)
+    OnAnalyzed({Unit, Deps, SM});
+  if (!UnitOK)
     return false;
   if (Opts.Act == Action::Check)
     return true;

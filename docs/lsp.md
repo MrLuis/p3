@@ -2,8 +2,18 @@
 
 `p3-lsp` speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
 on standard input and output. It is built with p3 (`bin/p3-lsp`). What it does
-today (milestone M1 of `localdocs/lsp-plan.md`): **diagnostics as you type**, the
-same messages and positions as `p3 --check`, over the editor's unsaved text.
+today (milestones M1 and M2 of `localdocs/lsp-plan.md`): **diagnostics as you
+type**, the same messages and positions as `p3 --check`, over the editor's
+unsaved text; **Go to Definition**, **Hover** (the declaration, and the comment
+above it) and the **outline** (Document Symbols), from an index of the checked
+program.
+
+- Definition and hover work on every name the checker resolved: variables,
+  parameters, fields, methods, properties, types (also in a method's heading),
+  enumeration values, units in `uses`, named arguments, and across units.
+  Predeclared names (`writeln`, `integer`) have no declaration to go to.
+- While a file does not parse, the answers come from the last text that did,
+  mapped across the lines the edit left alone; on a changed line there is none.
 
 - Every open `.pas` / `.pp` file is checked as a root (a program, or a unit with
   the units it uses); a diagnostic in another file (a unit, an include, `p3.json`)
@@ -14,7 +24,8 @@ same messages and positions as `p3 --check`, over the editor's unsaved text.
 - It never runs anything from the workspace: no generators, no compiletime
   functions (their constants stay unevaluated, as in `--emit-ast`).
 - Options: `--debounce-ms=N` (150: the quiet time before analysing after an
-  edit), `--default-mode=iso|tp|objfpc`. Positions are UTF-8 if the client offers
+  edit), `--default-mode=iso|tp|objfpc`; `--dump-index FILE [-I DIR]` prints the symbol
+  index (for tests). Positions are UTF-8 if the client offers
   them, else UTF-16.
 
 ## Editors

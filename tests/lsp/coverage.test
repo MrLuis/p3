@@ -1,0 +1,12 @@
+; The symbol index has an entry (a declaration, or a use of one) for every
+; identifier written in a program that uses most of the language: classes,
+; records, variants, sets, pointers, procedural types, nested routines, with,
+; try, case, templates. What it lacks is predeclared (no declaration in any
+; file), and TObject's constructor and destructor named by `inherited`.
+; REQUIRES: lsp
+; RUN: %lsp-coverage %S/Inputs/features.pas --allow writeln,integer,string,boolean,double,result,exception,true,false,new,dispose,dec,inc,free,message > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK-NOT: {{.}}
+; CHECK: 59:13 Create
+; CHECK-NEXT: 66:13 Destroy
+; CHECK-NOT: {{.}}

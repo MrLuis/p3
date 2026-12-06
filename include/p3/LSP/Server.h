@@ -20,6 +20,8 @@
 
 namespace p3::lsp {
 
+namespace json = llvm::json;
+
 struct ServerOptions {
   unsigned DebounceMs = 150;
   std::string DefaultMode = "objfpc"; ///< for files outside a p3.json project
@@ -53,6 +55,31 @@ class Server {
   void didOpen(const llvm::json::Object &P);
   void didChange(const llvm::json::Object &P);
   void didClose(const llvm::json::Object &P);
+
+  /// The index of the last good analysis of each open root.
+  llvm::StringMap<std::shared_ptr<SymbolIndex>> Indexes;
+  /// The index holding File (a root's own first), and File's number in it.
+  std::shared_ptr<SymbolIndex> indexFor(const std::string &File, unsigned &FileNo);
+  /// textDocument/{definition,hover,documentSymbol}
+  json::Value definition(const llvm::json::Object &P);
+  json::Value hover(const llvm::json::Object &P);
+  json::Value documentSymbols(const llvm::json::Object &P);
+  bool queryTarget(const llvm::json::Object &P, std::shared_ptr<SymbolIndex> &Idx,
+                   unsigned &File, size_t &Offset, bool NeedPosition);
+  /// The index is of the text as last analysed; the document may have been
+  /// edited since (and not parse). Offsets map between the two by what the
+  /// edit left alone: the lines the two texts have in common (a diff).
+  struct EditMap {
+    bool Same = true;
+    std::vector<int> OldToNew, NewToOld; ///< the lines left alone, else -1
+    std::vector<size_t> OldStart, NewStart; ///< where each line starts
+    bool toOld(size_t N, size_t &O) const;
+    bool toNew(size_t N, size_t &O) const;
+  };
+  EditMap editMap(const SymbolIndex &Idx, unsigned File);
+  /// A range of the indexed text as one of the current text: null if the
+  /// edit changed it.
+  json::Value range(const SymbolIndex &Idx, unsigned File, unsigned Begin, unsigned End);
 
   void analyseAll();
   void publish(const std::string &Path, const std::vector<FileDiagnostic> &D,

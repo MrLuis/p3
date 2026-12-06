@@ -11,10 +11,12 @@
 #define P3_LSP_ANALYSIS_H
 
 #include "p3/Basic/Diagnostics.h"
+#include "p3/LSP/Index.h"
 #include "p3/LSP/Positions.h"
 
 #include "llvm/ADT/StringMap.h"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -34,11 +36,15 @@ struct FileDiagnostic {
 struct AnalysisResult {
   std::vector<FileDiagnostic> Diagnostics;
   bool Crashed = false; ///< the analysis crashed; Diagnostics are not trusted
+  /// The declarations and their uses; null if the file does not parse (Sema
+  /// did not run), when the caller keeps the last one it had.
+  std::shared_ptr<SymbolIndex> Index;
 };
 
 struct AnalysisOptions {
   std::string File;                         ///< the root: a program or a unit
   std::string DefaultMode = "objfpc";       ///< when no p3.json says
+  std::vector<std::string> IncludeDirs;     ///< -I, for tools without a p3.json
   PosEncoding Encoding = PosEncoding::UTF16;
 };
 

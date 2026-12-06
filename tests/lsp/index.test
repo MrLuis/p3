@@ -1,0 +1,39 @@
+; p3-lsp --dump-index: what the symbol index holds for a program and its unit.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/nav/. %t
+; RUN: cd %t && %lsp-server --dump-index src/app.pas > %t.dump
+; RUN: FileCheck %s < %t.dump
+;
+; the declarations, with their signature and the comment above
+; CHECK: def unit shapes shapes.pas:1:6 | unit shapes
+; CHECK: def enum TColor shapes.pas:5:3 in shapes | type TColor = (Red, Green, Blue)
+; (an enumeration's values, under it)
+; CHECK: def enummember Green shapes.pas:5:18 in TColor | (enum member) Green: TColor
+; CHECK: def record TPoint shapes.pas:8:3 in shapes | type TPoint = record | A point on the plane.
+; CHECK: def field X shapes.pas:9:5 in TPoint | (field) X: integer
+; CHECK: def class TShape shapes.pas:14:3 in shapes | type TShape = class | The base of all shapes.
+; CHECK: def constructor Create shapes.pas:18:17 in TShape | constructor Create(const AName: string)
+; CHECK: def param AName shapes.pas:18:30 in Create | (const parameter) AName: string
+; CHECK: def method Area shapes.pas:19:14 in TShape | function Area: double
+; CHECK: def property Name shapes.pas:20:14 in TShape | (property) Name: string
+; CHECK: def routine Add shapes.pas:24:10 in shapes | function Add(a, b: integer): integer | Adds two numbers.
+; CHECK: def program app app.pas:1:9 | program app
+; CHECK: def var s app.pas:4:3 in app | (var) s: TShape
+;
+; the uses, in the unit: a pointer's target, a method's implementation heading
+; (the class, the method, its parameters), a call
+; CHECK: ref shapes.pas:11:13 TPoint -> shapes.pas:8:3
+; CHECK: ref shapes.pas:28:13 TShape -> shapes.pas:14:3
+; CHECK: ref shapes.pas:28:20 Create -> shapes.pas:18:17
+; CHECK: ref shapes.pas:28:33 AName -> shapes.pas:18:30
+; CHECK: ref shapes.pas:38:10 Add -> shapes.pas:24:10
+; in the program
+; CHECK: ref app.pas:2:6 shapes -> shapes.pas:1:6
+; CHECK: ref app.pas:4:6 TShape -> shapes.pas:14:3
+; CHECK: ref app.pas:8:8 TShape -> shapes.pas:14:3
+; CHECK: ref app.pas:8:15 Create -> shapes.pas:18:17
+; CHECK: ref app.pas:9:5 X -> shapes.pas:9:5
+; CHECK: ref app.pas:9:10 Add -> shapes.pas:24:10
+; CHECK: ref app.pas:10:8 Green -> shapes.pas:5:18
+; CHECK: ref app.pas:11:13 Name -> shapes.pas:20:14
+; CHECK: ref app.pas:11:26 Area -> shapes.pas:19:14

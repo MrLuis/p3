@@ -97,6 +97,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
   Opts.Color = ColorMode::Never;
   Opts.ErrorLimit = 0; // an editor shows them all
   Opts.GivenErrorLimit = true;
+  Opts.IncludeDirs = AO.IncludeDirs;
   Opts.Verbose = CompilerOptions::VerboseMode::Off;
   Opts.GivenVerbose = true;
   Opts.Mode = AO.DefaultMode == "iso"   ? LangMode::ISO
@@ -115,6 +116,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
     });
     Collector C(SM, AO.Encoding, Found);
     D.getDiagnostics().setConsumer(&C);
+    D.setAnalysisCallback([&](const AnalysisView &V) { R.Index = buildIndex(V); });
     D.run();
   };
   llvm::CrashRecoveryContext CRC;
