@@ -50,6 +50,10 @@ struct AnalysisView {
   Decl *Root; ///< a ProgramDecl or a UnitDecl
   llvm::ArrayRef<UnitDecl *> Units;
   SourceManager &SM;
+  ASTContext &Ctx;
+  DiagnosticsEngine &Diags;
+  const LangOptions &LangOpts;
+  llvm::ArrayRef<std::string> UnitDirs; ///< where `uses` finds a unit
 };
 
 class Driver {
@@ -91,6 +95,8 @@ class Driver {
                  llvm::StringRef Self = "", bool InterfacesOnly = false);
   void visitUnit(const Identifier &U, ASTContext &Ctx,
                  CheckDirectives &Directives, bool InterfacesOnly);
+  /// Where a unit is looked for: the input's directory, -I, the unit library.
+  std::vector<std::string> unitSearchDirs() const;
   llvm::StringMap<UnitDecl *> UnitsDone;
   llvm::StringSet<> UnitsInProgress;
   llvm::DenseSet<const char *> FailedUses; ///< by the location of the name

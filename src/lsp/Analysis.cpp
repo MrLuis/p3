@@ -117,7 +117,12 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
     });
     Collector C(SM, AO.Encoding, Found);
     D.getDiagnostics().setConsumer(&C);
-    D.setAnalysisCallback([&](const AnalysisView &V) { R.Index = buildIndex(V); });
+    D.setAnalysisCallback([&](const AnalysisView &V) {
+      if (AO.Request)
+        complete(V, *AO.Request, R.Completion); // (a query: no index)
+      else
+        R.Index = buildIndex(V);
+    });
     D.run();
   };
   llvm::CrashRecoveryContext CRC;

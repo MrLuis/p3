@@ -74,6 +74,9 @@ public:
   /// The predeclared names (lower case) of the language mode, which
   /// declared(NAME) in $IF sees.
   std::vector<std::string> standardNames();
+  /// Those names' declarations (types, constants, routines, TObject...), made
+  /// in the AST context (the language server's completion lists them).
+  std::vector<Decl *> standardDecls();
 };
 
 } // namespace p3

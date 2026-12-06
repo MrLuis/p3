@@ -151,6 +151,11 @@ struct Builder {
   llvm::StringMap<UnitDecl *> UnitByName;
   llvm::StringMap<Decl *> TypeByName; ///< the types declared so far, by name (a fallback)
 
+  /// For the queries that walk the tree as the index does (Complete.cpp):
+  /// told of each use of a name, and each expression.
+  std::function<void(const Identifier &, Decl *)> OnRef;
+  std::function<void(Expr *)> OnExpr;
+
   Builder(SourceManager &SM, SymbolIndex &Idx) : SM(SM), Idx(Idx) {}
 
   bool locate(SourceLocation L, unsigned &File, unsigned &Off) {
@@ -357,7 +362,11 @@ struct Builder {
   }
 
   void ref(const Identifier &Id, Decl *D) {
-    if (!Id.isValid() || !D)
+    if (!Id.isValid())
+      return;
+    if (OnRef)
+      OnRef(Id, D);
+    if (!D)
       return;
     int S = symbolFor(D);
     if (S < 0)
@@ -780,6 +789,8 @@ struct Builder {
   void expr(Expr *E) {
     if (!E)
       return;
+    if (OnExpr)
+      OnExpr(E);
     switch (E->getKind()) {
     case Expr::EK_NameRef: {
       auto *N = llvm::cast<NameRefExpr>(E);
@@ -929,6 +940,35 @@ std::unique_ptr<SymbolIndex> lsp::buildIndex(const AnalysisView &V) {
   });
   return Idx;
 }
+
+namespace {
+void walk(const AnalysisView &V, Builder &B) {
+  for (UnitDecl *U : V.Units)
+    B.UnitByName[U->getName().Name] = U;
+  if (auto *U = llvm::dyn_cast<UnitDecl>(V.Root))
+    B.UnitByName[U->getName().Name] = U;
+  for (UnitDecl *U : V.Units)
+    B.root(U);
+  B.root(V.Root);
+}
+} // namespace
+
+void lsp::forEachExpr(const AnalysisView &V, llvm::function_ref<void(Expr *)> Fn) {
+  SymbolIndex Scratch;
+  Builder B(V.SM, Scratch);
+  B.OnExpr = Fn;
+  walk(V, B);
+}
+
+void lsp::forEachRef(const AnalysisView &V,
+                     llvm::function_ref<void(const Identifier &, Decl *)> Fn) {
+  SymbolIndex Scratch;
+  Builder B(V.SM, Scratch);
+  B.OnRef = Fn;
+  walk(V, B);
+}
+
+SymKind lsp::kindOfDecl(const Decl *D) { return Builder::kindOf(D); }
 
 void lsp::dumpIndex(const SymbolIndex &Idx, llvm::raw_ostream &OS) {
   // the start of each line of each file, to find a line by bisection

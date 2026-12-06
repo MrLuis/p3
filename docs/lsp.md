@@ -2,12 +2,28 @@
 
 `p3-lsp` speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
 on standard input and output. It is built with p3 (`bin/p3-lsp`). What it does
-today (milestones M1 and M2 of `localdocs/lsp-plan.md`): **diagnostics as you
+today (milestones M1 to M4 of `localdocs/lsp-plan.md`): **diagnostics as you
 type**, the same messages and positions as `p3 --check`, over the editor's
 unsaved text; **Go to Definition**, **Hover** (the declaration, and the comment
 above it) and the **outline** (Document Symbols), from an index of the checked
-program.
+program; **completion** and **signature help** on code as it is typed.
 
+- Completion is offered after a dot (the members of the expression's type: a
+  class's with its ancestors', a record's, an interface's, a scoped
+  enumeration's; through a type's name too), on a name (what is visible:
+  locals and parameters, the enclosing routines, `Self` and the class of a
+  method, the module, the used units, the predeclared names), and in a `uses`
+  clause (the units next to the file, in `unitPaths` and in the unit library).
+  Private and protected members are offered where the language allows them.
+  Not yet: members from helpers (`'text'.` or `arr.`), names a `with` brings
+  in, and snippets.
+- Signature help (after `(` and `,`) shows the routine, its overloads, and the
+  parameter the cursor is at; for routines, methods and constructors, not yet
+  for calls through a procedural variable.
+- How: the server edits a copy of the text so the code parses (a placeholder
+  name after the dot; the argument list cut at its parenthesis), checks it with
+  the tolerant analysis, and answers from the checked tree. The file on disk
+  and the editor's text are untouched.
 - Definition and hover work on every name the checker resolved: variables,
   parameters, fields, methods, properties, types (also in a method's heading),
   enumeration values, units in `uses`, named arguments, and across units.

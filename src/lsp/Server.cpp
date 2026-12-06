@@ -78,6 +78,11 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"positionEncoding", Chosen},
            {"definitionProvider", true},
            {"hoverProvider", true},
+           {"completionProvider",
+            json::Object{{"triggerCharacters", json::Array{"."}}, {"resolveProvider", false}}},
+           {"signatureHelpProvider",
+            json::Object{{"triggerCharacters", json::Array{"(", ","}},
+                         {"retriggerCharacters", json::Array{","}}}},
            {"documentSymbolProvider", true},
            {"textDocumentSync",
             json::Object{{"openClose", true},
@@ -260,6 +265,12 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
   if (ShutdownRequested) {
     if (ID)
       replyError(*ID, -32600, "the server is shutting down");
+    return true;
+  }
+  if (*Method == "textDocument/completion" || *Method == "textDocument/signatureHelp") {
+    if (!ID)
+      return true;
+    reply(*ID, *Method == "textDocument/completion" ? completion(*Params) : signatureHelp(*Params));
     return true;
   }
   if (*Method == "textDocument/definition" || *Method == "textDocument/hover" ||
@@ -542,6 +553,270 @@ json::Value Server::hover(const json::Object &P) {
     return nullptr;
   return json::Object{{"contents", json::Object{{"kind", "markdown"}, {"value", MD}}},
                       {"range", std::move(Range)}};
+}
+
+//===----------------------------------------------------------------------===//
+// Completion and signature help
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+bool isWordChar(char C) { return std::isalnum(static_cast<unsigned char>(C)) || C == '_'; }
+
+/// Is Off inside a comment or a string literal of Text?
+bool inCommentOrString(llvm::StringRef T, size_t Off) {
+  size_t I = 0;
+  while (I < Off && I < T.size()) {
+    char C = T[I];
+    if (C == '\'') {
+      size_t J = I + 1;
+      while (J < T.size() && T[J] != '\'' && T[J] != '\n')
+        ++J;
+      if (Off <= J)
+        return true;
+      I = J + 1;
+    } else if (C == '/' && I + 1 < T.size() && T[I + 1] == '/') {
+      size_t J = T.find('\n', I);
+      if (J == llvm::StringRef::npos || Off <= J)
+        return true;
+      I = J + 1;
+    } else if (C == '{' || (C == '(' && I + 1 < T.size() && T[I + 1] == '*')) {
+      bool Brace = C == '{';
+      size_t J = Brace ? T.find('}', I + 1) : T.find("*)", I + 2);
+      if (J == llvm::StringRef::npos || Off <= J)
+        return true;
+      I = J + (Brace ? 1 : 2);
+    } else
+      ++I;
+  }
+  return false;
+}
+
+/// Is the position (the start of a word) in the list of a `uses` clause: after
+/// `uses` and names with commas between?
+bool inUsesClause(llvm::StringRef T, size_t Pos) {
+  size_t I = Pos;
+  for (;;) {
+    while (I > 0 && std::isspace(static_cast<unsigned char>(T[I - 1])))
+      --I;
+    if (I == 0)
+      return false;
+    if (T[I - 1] == ',') { // a name before it
+      --I;
+      while (I > 0 && std::isspace(static_cast<unsigned char>(T[I - 1])))
+        --I;
+      size_t E = I;
+      while (I > 0 && (isWordChar(T[I - 1]) || T[I - 1] == '.'))
+        --I;
+      if (I == E)
+        return false;
+      continue;
+    }
+    size_t E = I;
+    while (I > 0 && isWordChar(T[I - 1]))
+      --I;
+    return T.slice(I, E).equals_insensitive("uses");
+  }
+}
+
+int lspCompletionKind(SymKind K) {
+  switch (K) {
+  case SymKind::Program: case SymKind::Unit: return 9;
+  case SymKind::Routine: return 3;
+  case SymKind::Method: return 2;
+  case SymKind::Constructor: return 4;
+  case SymKind::Var: case SymKind::Param: case SymKind::Label: return 6;
+  case SymKind::Const: return 21;
+  case SymKind::Type: case SymKind::Class: return 7;
+  case SymKind::Record: return 22;
+  case SymKind::Interface: return 8;
+  case SymKind::Enum: return 13;
+  case SymKind::EnumMember: return 20;
+  case SymKind::Field: return 5;
+  case SymKind::Property: return 10;
+  }
+  return 1;
+}
+
+} // namespace
+
+AnalysisResult Server::query(const std::string &Key, const std::string &Text,
+                             const CompletionRequest &Request) {
+  Overlay O;
+  for (auto &KV : Docs)
+    O[KV.first()] = KV.second.Text;
+  O[Key] = Text;
+  AnalysisOptions AO;
+  AO.File = Key;
+  AO.DefaultMode = Opts.DefaultMode;
+  AO.Encoding = Encoding;
+  AO.Request = &Request;
+  return analyze(AO, O);
+}
+
+json::Value Server::completion(const json::Object &P) {
+  const json::Object *TD = P.getObject("textDocument");
+  const json::Object *Pos = P.getObject("position");
+  if (!TD || !Pos)
+    return nullptr;
+  auto URI = TD->getString("uri");
+  std::string Path;
+  if (!URI || !uriToPath(*URI, Path))
+    return nullptr;
+  std::string Key = overlayKey(Path);
+  auto D = Docs.find(Key);
+  if (D == Docs.end())
+    return nullptr;
+  llvm::StringRef Ext = llvm::sys::path::extension(Key);
+  if (!Ext.equals_insensitive(".pas") && !Ext.equals_insensitive(".pp"))
+    return nullptr;
+  const std::string &T = D->second.Text;
+  Position Ps;
+  Ps.Line = static_cast<unsigned>(Pos->getInteger("line").value_or(0));
+  Ps.Character = static_cast<unsigned>(Pos->getInteger("character").value_or(0));
+  size_t Off = offsetAt(T, Ps, Encoding);
+  json::Object Empty{{"isIncomplete", false}, {"items", json::Array{}}};
+  if (inCommentOrString(T, Off))
+    return std::move(Empty);
+
+  size_t WordBegin = Off, WordEnd = Off;
+  while (WordBegin > 0 && isWordChar(T[WordBegin - 1]))
+    --WordBegin;
+  while (WordEnd < T.size() && isWordChar(T[WordEnd]))
+    ++WordEnd;
+  CompletionRequest Req;
+  Req.File = Key;
+  std::string Text = T;
+  if (inUsesClause(T, WordBegin)) {
+    Req.What = CompletionRequest::Uses;
+    Req.Offset = static_cast<unsigned>(Off);
+  } else if (WordBegin > 0 && T[WordBegin - 1] == '.' && (WordBegin < 2 || T[WordBegin - 2] != '.')) {
+    // a member: put a name of our own in its place, so the expression parses
+    Req.What = CompletionRequest::Member;
+    Req.Placeholder = "__p3c";
+    Req.Offset = static_cast<unsigned>(WordBegin);
+    // At the end of a line outside parentheses it is a statement of its own,
+    // and the next line's is not yet separated from it: add the ';'.
+    size_t LineBegin = T.rfind('\n', WordBegin) == std::string::npos ? 0 : T.rfind('\n', WordBegin) + 1;
+    int Open = 0;
+    for (size_t I = LineBegin; I < WordBegin; ++I)
+      Open += T[I] == '(' || T[I] == '[' ? 1 : T[I] == ')' || T[I] == ']' ? -1 : 0;
+    size_t After = WordEnd;
+    while (After < T.size() && (T[After] == ' ' || T[After] == '\t'))
+      ++After;
+    bool LineEnd = After >= T.size() || T[After] == '\n' || T[After] == '\r';
+    Text = T.substr(0, WordBegin) + Req.Placeholder + (LineEnd && Open <= 0 ? ";" : "") +
+           T.substr(WordEnd);
+  } else {
+    Req.What = CompletionRequest::Scope;
+    Req.Offset = static_cast<unsigned>(Off);
+  }
+  AnalysisResult R = query(Key, Text, Req);
+  json::Array Items;
+  for (const CompletionItem &I : R.Completion.Items) {
+    json::Object O{{"label", I.Label}, {"kind", lspCompletionKind(I.Kind)}};
+    if (!I.Detail.empty())
+      O["detail"] = I.Detail;
+    Items.push_back(std::move(O));
+  }
+  return json::Object{{"isIncomplete", false}, {"items", std::move(Items)}};
+}
+
+json::Value Server::signatureHelp(const json::Object &P) {
+  const json::Object *TD = P.getObject("textDocument");
+  const json::Object *Pos = P.getObject("position");
+  if (!TD || !Pos)
+    return nullptr;
+  auto URI = TD->getString("uri");
+  std::string Path;
+  if (!URI || !uriToPath(*URI, Path))
+    return nullptr;
+  std::string Key = overlayKey(Path);
+  auto D = Docs.find(Key);
+  if (D == Docs.end())
+    return nullptr;
+  const std::string &T = D->second.Text;
+  Position Ps;
+  Ps.Line = static_cast<unsigned>(Pos->getInteger("line").value_or(0));
+  Ps.Character = static_cast<unsigned>(Pos->getInteger("character").value_or(0));
+  size_t Off = offsetAt(T, Ps, Encoding);
+  if (inCommentOrString(T, Off))
+    return nullptr;
+  // the '(' of the call the cursor is in
+  size_t Paren = std::string::npos;
+  int Depth = 0;
+  for (size_t I = Off; I > 0 && Off - I < 4000; --I) {
+    char C = T[I - 1];
+    if (C == ')')
+      ++Depth;
+    else if (C == '(') {
+      if (Depth == 0) {
+        Paren = I - 1;
+        break;
+      }
+      --Depth;
+    } else if (C == ';' && Depth == 0)
+      break;
+  }
+  if (Paren == std::string::npos)
+    return nullptr;
+  // the name before it
+  size_t CalleeEnd = Paren;
+  while (CalleeEnd > 0 && (T[CalleeEnd - 1] == ' ' || T[CalleeEnd - 1] == '\t'))
+    --CalleeEnd;
+  if (CalleeEnd == 0 || !isWordChar(T[CalleeEnd - 1]))
+    return nullptr;
+  // the active parameter: the commas of this level before the cursor
+  unsigned Active = 0;
+  Depth = 0;
+  bool Str = false;
+  for (size_t I = Paren + 1; I < Off; ++I) {
+    char C = T[I];
+    if (C == '\'')
+      Str = !Str;
+    else if (!Str) {
+      if (C == '(' || C == '[')
+        ++Depth;
+      else if (C == ')' || C == ']')
+        --Depth;
+      else if (C == ',' && Depth == 0)
+        ++Active;
+    }
+  }
+  // the text without the argument list (to its ')' or the end of the statement)
+  size_t Cut = Paren + 1;
+  Depth = 1;
+  Str = false;
+  for (; Cut < T.size(); ++Cut) {
+    char C = T[Cut];
+    if (C == '\'')
+      Str = !Str;
+    else if (!Str) {
+      if (C == '(')
+        ++Depth;
+      else if (C == ')' && --Depth == 0) {
+        ++Cut;
+        break;
+      } else if (C == ';')
+        break;
+    }
+  }
+  std::string Text = T.substr(0, Paren) + T.substr(Cut);
+  CompletionRequest Req;
+  Req.What = CompletionRequest::Signature;
+  Req.File = Key;
+  Req.Offset = static_cast<unsigned>(CalleeEnd);
+  AnalysisResult R = query(Key, Text, Req);
+  if (R.Completion.Signatures.empty())
+    return nullptr;
+  json::Array Sigs;
+  for (const SignatureInfo &S : R.Completion.Signatures) {
+    json::Array Params;
+    for (auto &[B, E] : S.Params)
+      Params.push_back(json::Object{{"label", json::Array{B, E}}});
+    Sigs.push_back(json::Object{{"label", S.Label}, {"parameters", std::move(Params)}});
+  }
+  return json::Object{{"signatures", std::move(Sigs)}, {"activeSignature", 0}, {"activeParameter", Active}};
 }
 
 namespace {

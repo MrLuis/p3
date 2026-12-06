@@ -703,8 +703,10 @@ bool Driver::runPipeline(FileID FID) {
     Diags.setMuted(false);
   }
 
-  if (OnAnalyzed && (SyntaxOK || Tolerant))
-    OnAnalyzed({Program, Units, SM});
+  if (OnAnalyzed && (SyntaxOK || Tolerant)) {
+    std::vector<std::string> UnitDirs = unitSearchDirs();
+    OnAnalyzed({Program, Units, SM, Ctx, Diags, LangOpts, UnitDirs});
+  }
 
   if (Opts.Act == Action::EmitAST) {
     // Dump even after errors: a partial tree helps debugging. Types are
@@ -859,8 +861,10 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
         .checkUnit(*Unit, Deps);
     Diags.setMuted(false);
   }
-  if (OnAnalyzed && (SyntaxOK || TolerantUnit))
-    OnAnalyzed({Unit, Deps, SM});
+  if (OnAnalyzed && (SyntaxOK || TolerantUnit)) {
+    std::vector<std::string> UnitDirs = unitSearchDirs();
+    OnAnalyzed({Unit, Deps, SM, Ctx, Diags, LangOpts, UnitDirs});
+  }
   if (!UnitOK)
     return false;
   if (Opts.Act == Action::Check)
@@ -1073,6 +1077,13 @@ void Driver::loadUnits(llvm::ArrayRef<Identifier> Uses, ASTContext &Ctx,
   Ordered.assign(UnitsOrdered.begin(), UnitsOrdered.end());
 }
 
+std::vector<std::string> Driver::unitSearchDirs() const {
+  std::vector<std::string> Dirs{llvm::sys::path::parent_path(Opts.InputFile).str()};
+  Dirs.insert(Dirs.end(), Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
+  Dirs.push_back(findUnitLibrary());
+  return Dirs;
+}
+
 void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
                        CheckDirectives &Directives, bool InterfacesOnly) {
   // (a use that failed to load is not tried again when the units are
@@ -1086,10 +1097,7 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
     return;
   }
   // Search the input's directory, -I directories, then the unit library.
-  llvm::SmallVector<std::string, 4> Dirs{
-      llvm::sys::path::parent_path(Opts.InputFile).str()};
-  Dirs.append(Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
-  Dirs.push_back(findUnitLibrary());
+  std::vector<std::string> Dirs = unitSearchDirs();
   std::string Found;
   for (const std::string &Dir : Dirs) {
     for (std::string Base : {U.Name.str(), U.Spelling.str()})

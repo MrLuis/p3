@@ -63,6 +63,11 @@ class Server {
   /// textDocument/{definition,hover,documentSymbol}
   json::Value definition(const llvm::json::Object &P);
   json::Value hover(const llvm::json::Object &P);
+  json::Value completion(const llvm::json::Object &P);
+  json::Value signatureHelp(const llvm::json::Object &P);
+  /// Analyses the document with Text in its place, to answer Request.
+  AnalysisResult query(const std::string &Key, const std::string &Text,
+                       const CompletionRequest &Request);
   json::Value documentSymbols(const llvm::json::Object &P);
   bool queryTarget(const llvm::json::Object &P, std::shared_ptr<SymbolIndex> &Idx,
                    unsigned &File, size_t &Offset, bool NeedPosition);
