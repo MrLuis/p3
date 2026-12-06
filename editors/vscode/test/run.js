@@ -37,6 +37,19 @@ test('findProjectDir / readProject / projectOutput', () => {
   assert.strictEqual(lib.readProject(t), undefined);
 });
 
+test('parseTestResult / testsByFile / testArgs', () => {
+  const line = '{"failed":1,"p3Test":1,"passed":1,"tests":[{"file":"tests/a.pas","line":4,"name":"a.One","status":"ok"},{"file":"tests/a.pas","line":6,"message":"no","name":"a.Two","status":"fail"}]}';
+  const r = lib.parseTestResult('noise\n' + line + '\n');
+  assert.strictEqual(r.failed, 1);
+  assert.strictEqual(lib.parseTestResult('nothing'), undefined);
+  assert.strictEqual(lib.parseTestResult('{ "p3Test": broken'), undefined);
+  const by = lib.testsByFile(r, path.join(path.sep, 'w'));
+  assert.deepStrictEqual([...by.keys()], [path.join(path.sep, 'w', 'tests', 'a.pas')]);
+  assert.strictEqual([...by.values()][0].length, 2);
+  assert.deepStrictEqual(lib.testArgs('a.', false), ['--fdiagnostics-color=never', 'test', '--json', '--filter=a.']);
+  assert.deepStrictEqual(lib.testArgs(undefined, true), ['--fdiagnostics-color=never', 'test', '--json', '--list']);
+});
+
 test('parseReport / applyReport / safetyTotals', () => {
   const rep = { p3Report: 1, files: [{ path: 'a.pas', lines: 9 }, { path: 'u.pas', lines: 3 }],
     safety: [{ kind: 'unsafe', form: 'block', file: 'a.pas', line: 5, column: 3 }, { kind: 'unchecked', form: 'expression', file: 'a.pas', line: 8, column: 7 }] };

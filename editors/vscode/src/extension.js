@@ -246,6 +246,98 @@ async function newProject() {
   if (open) vscode.commands.executeCommand('vscode.openFolder', dir);
 }
 
+// --- Test Explorer (p3 test) ----------------------------------------------------
+let testController;
+const testItems = new Map(); // test id (Unit.Procedure) -> TestItem
+
+function testRoot(uri) {
+  const f = folderOf(uri);
+  return f && (lib.findProjectDir(f.uri.fsPath, f.uri.fsPath) || f.uri.fsPath);
+}
+
+/** Lists the project's tests (p3 test --list --json) and rebuilds the tree. */
+async function refreshTests() {
+  const root = testRoot();
+  if (!root || !testController) return;
+  const r = await execP3(lib.testArgs(undefined, true), root);
+  const res = lib.parseTestResult(r.stdout);
+  if (!res) { // no "tests" in the project, or a unit that does not compile
+    testController.items.replace([]);
+    testItems.clear();
+    return;
+  }
+  const files = [];
+  testItems.clear();
+  for (const [file, tests] of lib.testsByFile(res, root)) {
+    const uri = vscode.Uri.file(file);
+    const fileItem = testController.createTestItem(file, path.basename(file), uri);
+    fileItem.canResolveChildren = false;
+    for (const t of tests) {
+      const item = testController.createTestItem(t.name, t.name.slice(t.name.indexOf('.') + 1), uri);
+      const line = Math.max(0, (t.line || 1) - 1);
+      item.range = new vscode.Range(line, 0, line, 0);
+      fileItem.children.add(item);
+      testItems.set(t.name, item);
+    }
+    files.push(fileItem);
+  }
+  testController.items.replace(files);
+}
+
+async function runTests(request, token) {
+  const root = testRoot();
+  const run = testController.createTestRun(request);
+  if (!root) { run.end(); return; }
+  // what to run: the requested items (a test's name; a unit's tests: the unit's name and a dot), or all
+  const roots = request.include && request.include.length ? [...request.include] : [undefined];
+  const done = new Set();
+  for (const item of roots) {
+    if (token.isCancellationRequested) break;
+    let filter;
+    if (item && item.parent) filter = item.id; // a test
+    else if (item) { const first = [...item.children].map(([, c]) => c.id)[0]; filter = first ? first.slice(0, first.indexOf('.') + 1) : undefined; }
+    const targets = [];
+    if (!item) testItems.forEach((t) => targets.push(t));
+    else if (item.parent) targets.push(item);
+    else item.children.forEach((c) => targets.push(c));
+    targets.forEach((t) => run.started(t));
+    const r = await execP3(lib.testArgs(filter, false), root);
+    const res = lib.parseTestResult(r.stdout);
+    if (!res) {
+      const text = (r.stderr || r.stdout).trim() || 'p3 test failed';
+      targets.forEach((t) => run.errored(t, new vscode.TestMessage(text)));
+      out.appendLine(text);
+      continue;
+    }
+    for (const t of res.tests || []) {
+      const ti = testItems.get(t.name);
+      if (!ti || done.has(t.name)) continue;
+      done.add(t.name);
+      if (t.status === 'ok') run.passed(ti);
+      else {
+        const m = new vscode.TestMessage(t.message || 'failed');
+        m.location = new vscode.Location(ti.uri, new vscode.Position(Math.max(0, (t.line || 1) - 1), 0));
+        run.failed(ti, m);
+      }
+    }
+  }
+  run.end();
+}
+
+function setupTests(context) {
+  testController = vscode.tests.createTestController('p3', 'P3');
+  testController.createRunProfile('Run', vscode.TestRunProfileKind.Run, runTests, true);
+  testController.refreshHandler = refreshTests;
+  context.subscriptions.push(testController);
+  let timer;
+  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((d) => {
+    if (d.languageId !== 'p3') return;
+    clearTimeout(timer);
+    timer = setTimeout(refreshTests, 500);
+  }));
+  refreshTests();
+}
+
 // --- Claim .pas files in P3 projects ----------------------------------------------
 function claim(doc) {
   if (!cfg().get('pascalFiles') || doc.uri.scheme !== 'file') return;
@@ -290,6 +382,7 @@ function activate(context) {
     vscode.commands.registerCommand('p3.inspectAsm', () => inspect('asm')),
   );
   vscode.workspace.textDocuments.forEach(claim);
+  setupTests(context);
   startLsp(context, out);
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (e) => {
     if (e.affectsConfiguration('p3.lsp')) { await stopLsp(); await startLsp(context, out); }
