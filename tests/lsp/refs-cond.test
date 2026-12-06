@@ -1,0 +1,12 @@
+; p3-lsp: rename refuses a name that is also written where the analysis does not
+; look: here in a section the {$ifdef} leaves out. A name that is not, is renamed.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/refs-cond/. %t
+; RUN: %lsp-session %t %S/Inputs/refs-cond.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "error": {"code": -32803, "message": "'counter' is also written in main.pas:9, in a directive or a conditional section, which the analysis does not see"}, "id": 2
+; CHECK: "id": 3, "jsonrpc": "2.0", "result": {"changes": {"@URI@/src/main.pas": [
+; CHECK-SAME: "newText": "second"
+; CHECK-SAME: "newText": "second"
+; CHECK-SAME: "newText": "second"
+; CHECK: exit: 0

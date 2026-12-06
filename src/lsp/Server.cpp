@@ -69,6 +69,20 @@ json::Value Server::initializeResult(const json::Object &Params) {
             Chosen = "utf-8";
             Encoding = PosEncoding::UTF8;
           }
+  // the workspace folders: their projects' programs are analysed too
+  auto AddFolder = [&](llvm::StringRef URI) {
+    std::string Path;
+    if (uriToPath(URI, Path))
+      WorkspaceFolders.push_back(overlayKey(Path));
+  };
+  if (const json::Array *WF = Params.getArray("workspaceFolders"))
+    for (const json::Value &F : *WF)
+      if (const json::Object *FO = F.getAsObject())
+        if (auto U = FO->getString("uri"))
+          AddFolder(*U);
+  if (WorkspaceFolders.empty())
+    if (auto U = Params.getString("rootUri"))
+      AddFolder(*U);
   if (const json::Object *IO = Params.getObject("initializationOptions"))
     if (auto M = IO->getString("defaultMode"))
       Opts.DefaultMode = M->str();
@@ -84,6 +98,10 @@ json::Value Server::initializeResult(const json::Object &Params) {
             json::Object{{"triggerCharacters", json::Array{"(", ","}},
                          {"retriggerCharacters", json::Array{","}}}},
            {"documentSymbolProvider", true},
+           {"referencesProvider", true},
+           {"documentHighlightProvider", true},
+           {"renameProvider", json::Object{{"prepareProvider", true}}},
+           {"workspaceSymbolProvider", true},
            {"textDocumentSync",
             json::Object{{"openClose", true},
                          {"change", 1}, // the whole text
@@ -180,13 +198,9 @@ void Server::analyseAll() {
     Text[KV.first()] = KV.second.Text;
   // Every open program or unit is a root (an include file is analysed
   // through the file that includes it).
-  std::vector<std::string> Roots;
-  for (auto &KV : Docs) {
-    llvm::StringRef Ext = llvm::sys::path::extension(KV.second.Path);
-    if (Ext.equals_insensitive(".pas") || Ext.equals_insensitive(".pp"))
-      Roots.push_back(KV.first().str());
-  }
-  std::sort(Roots.begin(), Roots.end());
+  std::vector<std::string> Roots, ProjectRoots;
+  collectRoots(Roots, ProjectRoots);
+  (void)ProjectRoots; // (analysed when a request needs them: analyseProjects)
   for (const std::string &Root : Roots) {
     AnalysisOptions AO;
     AO.File = Root;
@@ -226,6 +240,31 @@ void Server::analyseAll() {
     PublishedBy[Root] = std::move(Now);
   }
   Dirty = false;
+  ProjectsStale = true; // (the text they were analysed from has changed)
+}
+
+/// The projects' main programs that are not open, analysed for what they know
+/// (references, rename, workspace symbols) and publishing nothing. Not with
+/// the open files' analyses: a project can be large, and the diagnostics of a
+/// file being typed must not wait for it.
+void Server::analyseProjects() {
+  if (!ProjectsStale)
+    return;
+  ProjectsStale = false;
+  Overlay Text;
+  for (auto &KV : Docs)
+    Text[KV.first()] = KV.second.Text;
+  std::vector<std::string> Open, Project;
+  collectRoots(Open, Project);
+  for (const std::string &Root : Project) {
+    AnalysisOptions AO;
+    AO.File = Root;
+    AO.DefaultMode = Opts.DefaultMode;
+    AO.Encoding = Encoding;
+    AnalysisResult R = analyze(AO, Text);
+    if (R.Index)
+      Indexes[Root] = R.Index;
+  }
 }
 
 bool Server::handle(const json::Value &Msg, int &ExitCode) {
@@ -271,6 +310,26 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
     if (!ID)
       return true;
     reply(*ID, *Method == "textDocument/completion" ? completion(*Params) : signatureHelp(*Params));
+    return true;
+  }
+  if (*Method == "textDocument/references" || *Method == "textDocument/documentHighlight" ||
+      *Method == "textDocument/prepareRename" || *Method == "textDocument/rename" ||
+      *Method == "workspace/symbol") {
+    if (!ID)
+      return true;
+    if (Dirty) // the answer is about the text as it is now
+      analyseAll();
+    analyseProjects();
+    RequestError.clear();
+    json::Value R = *Method == "textDocument/references"       ? references(*Params)
+                    : *Method == "textDocument/documentHighlight" ? documentHighlight(*Params)
+                    : *Method == "textDocument/prepareRename"   ? prepareRename(*Params)
+                    : *Method == "textDocument/rename"          ? rename(*Params)
+                                                                : workspaceSymbols(*Params);
+    if (!RequestError.empty())
+      replyError(*ID, -32803, RequestError); // RequestFailed: the client shows the message
+    else
+      reply(*ID, std::move(R));
     return true;
   }
   if (*Method == "textDocument/definition" || *Method == "textDocument/hover" ||
@@ -842,6 +901,8 @@ int lspSymbolKind(SymKind K) {
   return 13;
 }
 } // namespace
+
+int lsp::lspSymbolKindOf(SymKind K) { return lspSymbolKind(K); }
 
 json::Value Server::documentSymbols(const json::Object &P) {
   std::shared_ptr<SymbolIndex> Idx;

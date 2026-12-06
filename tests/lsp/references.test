@@ -1,0 +1,58 @@
+; p3-lsp: references, document highlights, prepareRename, workspace symbols,
+; and the refusals of rename, over a program, its unit and a unit nothing
+; analysed uses (spare.pas). The project's main program is analysed with only
+; the unit open.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/refs/. %t
+; RUN: %lsp-session %t %S/Inputs/refs.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; the capabilities
+; CHECK: "documentHighlightProvider": true
+; CHECK-SAME: "referencesProvider": true
+; CHECK-SAME: "renameProvider": {"prepareProvider": true}
+; CHECK-SAME: "workspaceSymbolProvider": true
+;
+; 1: Twice: the declaration in the interface, the heading and the result of its
+; implementation, the call
+; CHECK: "id": 2
+; CHECK-SAME: "range": {"end": {"character": 14, "line": 22}, "start": {"character": 9, "line": 22}}, "uri": "@URI@/src/shapes.pas"
+; CHECK-SAME: "range": {"end": {"character": 14, "line": 46}, "start": {"character": 9, "line": 46}}, "uri": "@URI@/src/shapes.pas"
+; CHECK-SAME: "range": {"end": {"character": 7, "line": 48}, "start": {"character": 2, "line": 48}}, "uri": "@URI@/src/shapes.pas"
+; CHECK-SAME: "range": {"end": {"character": 26, "line": 9}, "start": {"character": 21, "line": 9}}, "uri": "@URI@/src/main.pas"
+; 2: Area: both classes' declarations, implementations and results, and the call
+; (the override and what it overrides are one name)
+; CHECK: "id": 3
+; CHECK-SAME: "line": 11
+; CHECK-SAME: "line": 19
+; CHECK-SAME: "line": 31
+; CHECK-SAME: "line": 33
+; CHECK-SAME: "line": 41
+; CHECK-SAME: "line": 43
+; CHECK-SAME: "uri": "@URI@/src/main.pas"
+; 3: without the declarations: the implementation and the call
+; CHECK: "id": 4
+; CHECK-SAME: "line": 46
+; CHECK-SAME: "line": 48
+; CHECK-SAME: "uri": "@URI@/src/main.pas"
+; 4: highlights, of this file; the declaration is a write
+; CHECK: "id": 5, "jsonrpc": "2.0", "result": [{"kind": 2, "range": {"end": {"character": 9, "line": 8}, "start": {"character": 5, "line": 8}}}]
+; 5: prepareRename
+; CHECK: "id": 6, "jsonrpc": "2.0", "result": {"placeholder": "Describe", "range":
+; 6: refusals: predeclared, library, a unit no analysed program uses, an error
+; the rename would make, a name of the scope, a reserved word, not a name
+; CHECK: "error": {"code": -32803, "message": "there is no name here that can be renamed"}, "id": 7
+; CHECK: "error": {"code": -32803, "message": "'Power' is declared in p3's unit library, which a project does not edit"}, "id": 8
+; CHECK: "error": {"code": -32803, "message": "'Twice' is also written in spare.pas, which no analysed program uses"}, "id": 9
+; CHECK: "error": {"code": -32803, "message": "renaming it would make the project fail to compile (main.pas:10: 'Twice' is a variable, not a function)"}, "id": 10
+; CHECK: "error": {"code": -32803, "message": "'Area' is already declared in the same scope"}, "id": 11
+; CHECK: "error": {"code": -32803, "message": "'begin' is a reserved word"}, "id": 12
+; CHECK: "error": {"code": -32803, "message": "'1x' is not an identifier"}, "id": 13
+; 7: workspace symbols, by a part of the name or its letters in order
+; CHECK: "id": 14
+; CHECK-SAME: "containerName": "shapes", "kind": 12
+; CHECK-SAME: "name": "Twice"
+; CHECK: "id": 15
+; CHECK-SAME: "kind": 5
+; CHECK-SAME: "name": "TSquare"
+; CHECK: exit: 0

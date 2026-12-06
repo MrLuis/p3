@@ -9,7 +9,7 @@
 ; a request before initialize
 ; CHECK: "error": {"code": -32002, "message": "the server is not initialized"}, "id": 1
 ; a request the server does not know
-; CHECK: "error": {"code": -32601, "message": "method not found: textDocument/rename"}, "id": 3
+; CHECK: "error": {"code": -32601, "message": "method not found: textDocument/foldingRange"}, "id": 3
 ; the project file's error, in the project file
 ; CHECK: "message": "{{.*}}optimize{{.*}}", "range": {{.*}}"severity": 1
 ; CHECK-SAME: "uri": "@URI@/p3.json"

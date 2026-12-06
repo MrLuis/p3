@@ -203,6 +203,9 @@ config.substitutions.append(("%lsp-coverage", '"%s" "%s" "%s"' % (
     sys.executable.replace("\\", "/"),
     os.path.join(os.path.dirname(__file__), "lsp", "coverage.py").replace("\\", "/"),
     p3_lsp_under_test.replace("\\", "/"))))
+config.substitutions.append(("%lsp-apply", '"%s" "%s"' % (
+    sys.executable.replace("\\", "/"),
+    os.path.join(os.path.dirname(__file__), "lsp", "apply-edits.py").replace("\\", "/"))))
 config.substitutions.append(("%lsp-server", p3_lsp_under_test.replace("\\", "/")))
 if os.path.exists(p3_lsp_under_test) or os.path.exists(p3_lsp_under_test + ".exe"):
     config.available_features.add("lsp")

@@ -1,0 +1,6 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/src/main.pas", "languageId": "p3", "version": 1, "text": "program main;\nuses shapes, math;\nvar\n  sq: TSquare;\n  total: double;\n  c: TColor;\nbegin\n  sq := TSquare.Create('sq');\n  sq.Side := 2;\n  total := sq.Area + Twice(3) + Power(2, 3);\n  c := Green;\n  writeln(sq.Describe('x'), ' ', total:0:1, ' ', sq.Name);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/src/main.pas"}, "position": {"line": 9, "character": 15}, "newName": "Surface"}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

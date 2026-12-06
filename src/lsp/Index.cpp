@@ -625,6 +625,14 @@ struct Builder {
       if (B->getBody() && !Implements && OwnBody)
         extend(S, B->getBody()->getRange().getEnd());
     }
+    // an override: the method of the parent class in the same virtual slot
+    if (S >= 0 && R->isOverride() && R->getVMTIndex() >= 0)
+      if (const ClassType *C = R->getClass(); C && C->getParent()) {
+        auto VT = C->getParent()->getVTable();
+        size_t Slot = static_cast<size_t>(R->getVMTIndex());
+        if (Slot < VT.size() && VT[Slot] != R)
+          Idx.Symbols[S].Overrides = symbolFor(VT[Slot]);
+      }
     if (S >= 0 && Parent >= 0)
       extend(Parent, endOf(S));
     if (RoutineDecl *I = R->getImplementation(); I && I != R) {
@@ -927,6 +935,11 @@ struct Builder {
 
 std::unique_ptr<SymbolIndex> lsp::buildIndex(const AnalysisView &V) {
   auto Idx = std::make_unique<SymbolIndex>();
+  if (!V.UnitDirs.empty()) {
+    Idx->LibraryDir = overlayKey(V.UnitDirs.back());
+    for (size_t I = 0; I + 1 < V.UnitDirs.size(); ++I)
+      Idx->SearchDirs.push_back(overlayKey(V.UnitDirs[I]));
+  }
   Builder B(V.SM, *Idx);
   for (UnitDecl *U : V.Units)
     B.UnitByName[U->getName().Name] = U;
