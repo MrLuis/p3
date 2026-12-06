@@ -27,6 +27,9 @@ type
     mode: TLangMode;
     safe: TSafeLevel;
     optLevel, errorLimit: longint;
+    { "verbose": 0 off, 1 text (true or "text"), 2 json; hasVerbose: given }
+    hasVerbose: boolean;
+    verbose: longint;
     { flags, false when absent }
     debug, separateUnits, wholeProgram, warningsAsErrors, warnUnsafe: boolean;
     { switches, true when absent }
@@ -678,6 +681,24 @@ begin
                                 s.errorLimit)
     else if n = 'debug' then
       getBool(v, where + n, s.debug)
+    else if n = 'verbose' then
+    begin
+      { true or "text": a report on the compilation; "json": as JSON }
+      s.hasVerbose := true;
+      if (v^.kind = jBool) and v^.bool then
+        s.verbose := 1
+      else if (v^.kind = jBool) then
+        s.verbose := 0
+      else if (v^.kind = jString) and (v^.text = 'text') then
+        s.verbose := 1
+      else if (v^.kind = jString) and (v^.text = 'json') then
+        s.verbose := 2
+      else
+      begin
+        s.hasVerbose := false;
+        bad(v, where + n, 'true, false, "text" or "json"');
+      end;
+    end
     else if n = 'separateUnits' then
       getBool(v, where + n, s.separateUnits)
     else if n = 'wholeProgram' then
@@ -883,6 +904,8 @@ begin
   s.hasGeneratedDir := false;
   s.hasGeneratorTimeout := false;
   s.debug := false;
+  s.hasVerbose := false;
+  s.verbose := 0;
   s.separateUnits := false;
   s.wholeProgram := false;
   s.warningsAsErrors := false;
