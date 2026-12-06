@@ -60,6 +60,7 @@ var
   docs: TPtrList;      { of PDoc, in the order opened }
   dirty: boolean;
   indexes: TIntMap;       { by the id of the root's name: PIndexBox, its last good index }
+  indexRoots: TPtrList;   { of PName: the roots, in the order they were first indexed }
   lastPublished: TIntMap; { by the id of the path's name: PStrBox, the message }
   publishedBy: TIntMap;   { by the root's name id: PJVal, an array of strings }
 
@@ -323,6 +324,7 @@ begin
   begin
     box := PIndexBox(arenaAlloc(sizeof(TIndexBox)));
     mapPut(indexes, id, box);
+    listAdd(indexRoots, intern(root));
   end;
   box^.idx := idx;
 end;
@@ -510,6 +512,597 @@ begin
   dirty := false;
 end;
 
+
+{ --- Definition, hover, outline --- }
+
+{ the index holding file (a root's own first), and file's number in it; nil }
+function indexFor(const path: string; var fileNo: longint): PSymbolIndex;
+var
+  box: PIndexBox;
+  i, f: longint;
+begin
+  indexFor := nil;
+  box := PIndexBox(mapGet(indexes, intern(path)^.id));
+  if (box <> nil) and (box^.idx <> nil) then
+  begin
+    f := indexFileOf(box^.idx, path);
+    if f >= 0 then
+    begin
+      fileNo := f;
+      exit(box^.idx);
+    end;
+  end;
+  for i := 0 to indexRoots.count - 1 do
+  begin
+    box := PIndexBox(mapGet(indexes, PName(listGet(indexRoots, i))^.id));
+    if (box = nil) or (box^.idx = nil) then
+      continue;
+    f := indexFileOf(box^.idx, path);
+    if f >= 0 then
+    begin
+      fileNo := f;
+      exit(box^.idx);
+    end;
+  end;
+end;
+
+type
+  PIntArr = ^TIntArr;
+  TIntArr = array[0..$FFFFFFF] of longint;
+
+  { The index is of the text as last analysed; the document may have been
+    edited since (and not parse). Offsets map between the two by what the
+    edit left alone: the lines the two texts have in common (a diff). }
+  TEditMap = record
+    same: boolean;
+    nOld, nNew: longint;               { the lines, and a last start past the end }
+    oldToNew, newToOld: PIntArr;       { the lines left alone, else -1 }
+    oldStart, newStart: PIntArr;       { where each line starts }
+    newText: string;
+  end;
+
+{ the start of each line of t (and a last one past the end); n is how many }
+function lineStarts(const t: string; var n: longint): PIntArr;
+var
+  count, i, k: longint;
+  r: PIntArr;
+begin
+  count := 1;
+  for i := 1 to length(t) do
+    if t[i] = #10 then
+      count := count + 1;
+  count := count + 1;
+  getmem(r, int64(count) * sizeof(longint));
+  r^[0] := 0;
+  k := 1;
+  for i := 1 to length(t) do
+    if t[i] = #10 then
+    begin
+      r^[k] := i;
+      k := k + 1;
+    end;
+  if r^[k - 1] <> length(t) then
+  begin
+    r^[k] := length(t);
+    k := k + 1;
+  end;
+  n := k;
+  lineStarts := r;
+end;
+
+{ the lines of t, between the starts, as interned names (equal lines are the
+  same name) }
+function lineNames(const t: string; starts: PIntArr; n: longint): PPtrArray;
+var
+  r: PPtrArray;
+  i: longint;
+begin
+  getmem(r, int64(n + 1) * sizeof(pointer));
+  {$R-}
+  for i := 0 to n - 2 do
+    r^[i] := intern(copy(t, starts^[i] + 1, starts^[i + 1] - starts^[i]));
+  {$R+}
+  lineNames := r;
+end;
+
+{ Which lines of A are lines of B, in order: A's line I is B's line
+  aToB[I], or -1 (Myers' shortest edit script; beyond a limit of edits, only
+  the common beginning and end are matched). }
+procedure diffLines(a, bb: PPtrArray; n, m: longint; aToB, bToA: PIntArr);
+const
+  limit = 400;
+var
+  i, lo, hiA, hiB, na, nb, d, k, x, y, px, py, pk, foundD, width: longint;
+  trace: PPtrArray; { of PIntArr: V as at the start of each D }
+  v, prev, copyV: PIntArr;
+  fromAbove: boolean;
+begin
+  for i := 0 to n - 1 do
+    aToB^[i] := -1;
+  for i := 0 to m - 1 do
+    bToA^[i] := -1;
+  lo := 0;
+  {$R-}
+  while (lo < n) and (lo < m) and (a^[lo] = bb^[lo]) do
+  begin
+    aToB^[lo] := lo;
+    bToA^[lo] := lo;
+    lo := lo + 1;
+  end;
+  hiA := n;
+  hiB := m;
+  while (hiA > lo) and (hiB > lo) and (a^[hiA - 1] = bb^[hiB - 1]) do
+  begin
+    hiA := hiA - 1;
+    hiB := hiB - 1;
+    aToB^[hiA] := hiB;
+    bToA^[hiB] := hiA;
+  end;
+  na := hiA - lo;
+  nb := hiB - lo;
+  if (na = 0) or (nb = 0) then
+    exit;
+  width := 2 * limit + 3;
+  getmem(trace, int64(limit + 2) * sizeof(pointer));
+  getmem(v, int64(width) * sizeof(longint));
+  for i := 0 to width - 1 do
+    v^[i] := 0;
+  foundD := -1;
+  d := 0;
+  while (d <= limit) and (d <= na + nb) and (foundD < 0) do
+  begin
+    getmem(copyV, int64(width) * sizeof(longint));
+    for i := 0 to width - 1 do
+      copyV^[i] := v^[i];
+    trace^[d] := copyV;
+    k := -d;
+    while k <= d do
+    begin
+      if (k = -d) or ((k <> d) and (v^[k - 1 + limit + 1] < v^[k + 1 + limit + 1])) then
+        x := v^[k + 1 + limit + 1]
+      else
+        x := v^[k - 1 + limit + 1] + 1;
+      y := x - k;
+      while (x < na) and (y < nb) and (a^[lo + x] = bb^[lo + y]) do
+      begin
+        x := x + 1;
+        y := y + 1;
+      end;
+      v^[k + limit + 1] := x;
+      if (x >= na) and (y >= nb) then
+      begin
+        foundD := d;
+        break;
+      end;
+      k := k + 2;
+    end;
+    d := d + 1;
+  end;
+  if foundD < 0 then
+  begin
+    { too different: only the ends are known }
+    for i := 0 to d - 1 do
+      freemem(trace^[i]);
+    freemem(trace);
+    freemem(v);
+    exit;
+  end;
+  x := na;
+  y := nb;
+  d := foundD;
+  while d > 0 do
+  begin
+    prev := PIntArr(trace^[d]);
+    k := x - y;
+    if (k = -d) or ((k <> d) and (prev^[k - 1 + limit + 1] < prev^[k + 1 + limit + 1])) then
+      pk := k + 1
+    else
+      pk := k - 1;
+    px := prev^[pk + limit + 1];
+    py := px - pk;
+    while (x > px) and (y > py) and (x > 0) and (y > 0) and
+          (a^[lo + x - 1] = bb^[lo + y - 1]) do
+    begin
+      { the diagonal run after the edit }
+      fromAbove := pk = k + 1;
+      if fromAbove then
+      begin
+        if (x - px = 0) and (y - py = 1) then
+          break;
+      end
+      else if (x - px = 1) and (y - py = 0) then
+        break;
+      x := x - 1;
+      y := y - 1;
+      aToB^[lo + x] := lo + y;
+      bToA^[lo + y] := lo + x;
+    end;
+    x := px;
+    y := py;
+    d := d - 1;
+  end;
+  { (what remains at D = 0 is the diagonal from the start) }
+  while (x > 0) and (y > 0) do
+  begin
+    x := x - 1;
+    y := y - 1;
+    aToB^[lo + x] := lo + y;
+    bToA^[lo + y] := lo + x;
+  end;
+  for i := 0 to foundD do
+    freemem(trace^[i]);
+  freemem(trace);
+  freemem(v);
+  {$R+}
+end;
+
+{ the line of offset n in a text with these line starts (the last start at or
+  before it) }
+function lineOf(starts: PIntArr; count: longint; n: longint): longint;
+var
+  lo, hi, mid: longint;
+begin
+  { upper_bound - 1 }
+  lo := 0;
+  hi := count;
+  while lo < hi do
+  begin
+    mid := (lo + hi) div 2;
+    if starts^[mid] <= n then
+      lo := mid + 1
+    else
+      hi := mid;
+  end;
+  lineOf := lo - 1;
+end;
+
+function editToOld(const m: TEditMap; n: longint; var o: longint): boolean;
+var
+  l: longint;
+begin
+  if m.same then
+  begin
+    o := n;
+    exit(true);
+  end;
+  l := lineOf(m.newStart, m.nNew, n);
+  if (l < 0) or (l >= m.nNew - 1) then
+    exit(false);
+  if m.newToOld^[l] < 0 then
+    exit(false); { on a line the edit changed }
+  o := m.oldStart^[m.newToOld^[l]] + (n - m.newStart^[l]);
+  editToOld := true;
+end;
+
+function editToNew(const m: TEditMap; n: longint; var o: longint): boolean;
+var
+  l: longint;
+begin
+  if m.same then
+  begin
+    o := n;
+    exit(true);
+  end;
+  l := lineOf(m.oldStart, m.nOld, n);
+  if (l < 0) or (l >= m.nOld - 1) then
+    exit(false);
+  if m.oldToNew^[l] < 0 then
+    exit(false);
+  o := m.newStart^[m.oldToNew^[l]] + (n - m.oldStart^[l]);
+  editToNew := true;
+end;
+
+function editMapFor(idx: PSymbolIndex; file_: longint): TEditMap;
+var
+  m: TEditMap;
+  d: PDoc;
+  oldText, newText: string;
+  la, lb: PPtrArray;
+begin
+  m.same := true;
+  editMapFor := m;
+  d := findDoc(indexFileName(idx, file_));
+  oldText := indexText(idx, file_);
+  if (d = nil) or (d^.text = oldText) then
+    exit;
+  newText := d^.text;
+  m.same := false;
+  m.newText := newText;
+  m.oldStart := lineStarts(oldText, m.nOld);
+  m.newStart := lineStarts(newText, m.nNew);
+  la := lineNames(oldText, m.oldStart, m.nOld);
+  lb := lineNames(newText, m.newStart, m.nNew);
+  getmem(m.oldToNew, int64(m.nOld + 1) * sizeof(longint));
+  getmem(m.newToOld, int64(m.nNew + 1) * sizeof(longint));
+  diffLines(la, lb, m.nOld - 1, m.nNew - 1, m.oldToNew, m.newToOld);
+  freemem(la);
+  freemem(lb);
+  editMapFor := m;
+end;
+
+function posOf(const text: string; offset: longint): TPosition;
+var
+  s: string;
+  p: TPosition;
+begin
+  if length(text) = 0 then
+  begin
+    p.line := 0;
+    p.character := 0;
+    exit(p);
+  end;
+  s := text;
+  posOf := positionAt(PCharArray(@s[1]), length(s), offset, utf16);
+end;
+
+function posJson(p: TPosition): PJVal;
+var
+  o: PJVal;
+begin
+  o := jObj;
+  jSet(o, 'line', jInt(p.line));
+  jSet(o, 'character', jInt(p.character));
+  posJson := o;
+end;
+
+function rangeJson(const text: string; b, e: longint): PJVal;
+var
+  o: PJVal;
+begin
+  o := jObj;
+  jSet(o, 'start', posJson(posOf(text, b)));
+  jSet(o, 'end', posJson(posOf(text, e)));
+  rangeJson := o;
+end;
+
+{ a range of the indexed text as one of the current text: nil if the edit
+  changed it }
+function rangeOf(idx: PSymbolIndex; file_, b, e: longint): PJVal;
+var
+  m: TEditMap;
+  nb, ne: longint;
+begin
+  m := editMapFor(idx, file_);
+  if m.same then
+    exit(rangeJson(indexText(idx, file_), b, e));
+  if not editToNew(m, b, nb) or not editToNew(m, e, ne) then
+    exit(nil);
+  rangeOf := rangeJson(m.newText, nb, ne);
+end;
+
+{ the index, file and byte offset (in the indexed text) a request is about }
+function queryTarget(params: PJVal; var idx: PSymbolIndex; var file_, offset: longint;
+                     needPosition: boolean): boolean;
+var
+  td, pos_: PJVal;
+  path: string;
+  p: TPosition;
+  m: TEditMap;
+  d: PDoc;
+  s: string;
+  nowOff: longint;
+begin
+  queryTarget := false;
+  td := jGet(params, 'textDocument');
+  if not jIsKind(jGet(td, 'uri'), jkString) then
+    exit;
+  if not uriToPath(jAsString(jGet(td, 'uri'), ''), path) then
+    exit;
+  idx := indexFor(keyOf(path), file_);
+  if idx = nil then
+    exit;
+  if needPosition then
+  begin
+    pos_ := jGet(params, 'position');
+    if not jIsKind(pos_, jkObject) then
+      exit;
+    p.line := jAsInt(jGet(pos_, 'line'), 0);
+    p.character := jAsInt(jGet(pos_, 'character'), 0);
+    m := editMapFor(idx, file_);
+    if m.same then
+    begin
+      s := indexText(idx, file_);
+      if length(s) = 0 then
+        offset := 0
+      else
+        offset := offsetAt(PCharArray(@s[1]), length(s), p, utf16);
+    end
+    else
+    begin
+      d := findDoc(indexFileName(idx, file_));
+      s := d^.text;
+      if length(s) = 0 then
+        nowOff := 0
+      else
+        nowOff := offsetAt(PCharArray(@s[1]), length(s), p, utf16);
+      if not editToOld(m, nowOff, offset) then
+        exit; { on what was just edited: nothing is known of it }
+    end;
+  end;
+  queryTarget := true;
+end;
+
+function definition(params: PJVal): PJVal;
+var
+  idx: PSymbolIndex;
+  file_, off, s: longint;
+  r: PReference;
+  sy: PSymbol;
+  rg, o: PJVal;
+begin
+  definition := jNull;
+  if not queryTarget(params, idx, file_, off, true) then
+    exit;
+  r := indexReferenceAt(idx, file_, off);
+  if r <> nil then
+    s := r^.sym
+  else
+    s := indexDeclarationAt(idx, file_, off);
+  if s < 0 then
+    exit;
+  sy := indexSymbol(idx, s);
+  rg := rangeOf(idx, sy^.file_, sy^.nameBegin, sy^.nameEnd);
+  if rg = nil then
+    exit;
+  o := jObj;
+  jSet(o, 'uri', jStr(pathToUri(indexFileName(idx, sy^.file_))));
+  jSet(o, 'range', rg);
+  definition := o;
+end;
+
+function hover(params: PJVal): PJVal;
+var
+  idx: PSymbolIndex;
+  file_, off, s, b, e: longint;
+  r: PReference;
+  sy: PSymbol;
+  rg, o, c: PJVal;
+  md: string;
+begin
+  hover := jNull;
+  if not queryTarget(params, idx, file_, off, true) then
+    exit;
+  s := -1;
+  b := 0;
+  e := 0;
+  r := indexReferenceAt(idx, file_, off);
+  if r <> nil then
+  begin
+    s := r^.sym;
+    b := r^.begin_;
+    e := r^.end_;
+  end
+  else
+  begin
+    s := indexDeclarationAt(idx, file_, off);
+    if s >= 0 then
+    begin
+      b := indexSymbol(idx, s)^.nameBegin;
+      e := indexSymbol(idx, s)^.nameEnd;
+    end;
+  end;
+  if s < 0 then
+    exit;
+  sy := indexSymbol(idx, s);
+  md := '```pascal' + #10 + sy^.detail + #10 + '```';
+  if sy^.doc <> '' then
+    md := md + #10#10 + sy^.doc;
+  rg := rangeOf(idx, file_, b, e);
+  if rg = nil then
+    exit;
+  c := jObj;
+  jSet(c, 'kind', jStr('markdown'));
+  jSet(c, 'value', jStr(md));
+  o := jObj;
+  jSet(o, 'contents', c);
+  jSet(o, 'range', rg);
+  hover := o;
+end;
+
+function lspSymbolKind(k: TSymKind): longint;
+begin
+  case k of
+    skProgram: lspSymbolKind := 2;
+    skUnit: lspSymbolKind := 3;
+    skRoutine: lspSymbolKind := 12;
+    skMethod: lspSymbolKind := 6;
+    skConstructor: lspSymbolKind := 9;
+    skVar, skParam: lspSymbolKind := 13;
+    skConst: lspSymbolKind := 14;
+    skType: lspSymbolKind := 26;
+    skClass: lspSymbolKind := 5;
+    skRecord: lspSymbolKind := 23;
+    skInterface: lspSymbolKind := 11;
+    skEnum: lspSymbolKind := 10;
+    skEnumMember: lspSymbolKind := 22;
+    skField: lspSymbolKind := 8;
+    skProperty: lspSymbolKind := 7;
+    skLabel: lspSymbolKind := 20;
+  else
+    lspSymbolKind := 13;
+  end;
+end;
+
+function symbolRange(idx: PSymbolIndex; file_, b, e: longint): PJVal;
+var
+  r: PJVal;
+begin
+  r := rangeOf(idx, file_, b, e);
+  if r = nil then
+    r := rangeJson(indexText(idx, file_), b, e);
+  symbolRange := r;
+end;
+
+function outlineNode(idx: PSymbolIndex; file_, i: longint; endOf: PIntArr): PJVal;
+var
+  o, kids: PJVal;
+  c: longint;
+  s, cs: PSymbol;
+begin
+  s := indexSymbol(idx, i);
+  kids := jArr;
+  for c := 0 to indexNumSymbols(idx) - 1 do
+  begin
+    cs := indexSymbol(idx, c);
+    if cs^.inOutline and (cs^.parent = i) and (cs^.file_ = file_) then
+      jAdd(kids, outlineNode(idx, file_, c, endOf));
+  end;
+  { (a symbol the edit changed is shown where it was: the outline is of the
+    last good text) }
+  o := jObj;
+  jSet(o, 'name', jStr(s^.name));
+  jSet(o, 'kind', jInt(lspSymbolKind(s^.kind)));
+  jSet(o, 'range', symbolRange(idx, file_, s^.begin_, endOf^[i]));
+  jSet(o, 'selectionRange', symbolRange(idx, file_, s^.nameBegin, s^.nameEnd));
+  if jCount(kids) > 0 then
+    jSet(o, 'children', kids);
+  outlineNode := o;
+end;
+
+function documentSymbols(params: PJVal): PJVal;
+var
+  idx: PSymbolIndex;
+  file_, off, i, q, n: longint;
+  endOf: PIntArr;
+  top: PJVal;
+  s, ps: PSymbol;
+begin
+  documentSymbols := jArr;
+  if not queryTarget(params, idx, file_, off, false) then
+    exit;
+  n := indexNumSymbols(idx);
+  getmem(endOf, int64(n + 1) * sizeof(longint));
+  for i := 0 to n - 1 do
+    endOf^[i] := indexSymbol(idx, i)^.end_;
+  { the end of each, containing its members' }
+  for i := n - 1 downto 0 do
+  begin
+    q := indexSymbol(idx, i)^.parent;
+    while (q >= 0) and (indexSymbol(idx, q)^.file_ = indexSymbol(idx, i)^.file_) do
+    begin
+      if endOf^[i] > endOf^[q] then
+        endOf^[q] := endOf^[i];
+      q := indexSymbol(idx, q)^.parent;
+    end;
+  end;
+  top := jArr;
+  for i := 0 to n - 1 do
+  begin
+    s := indexSymbol(idx, i);
+    if s^.inOutline and (s^.file_ = file_) then
+    begin
+      if s^.parent >= 0 then
+        ps := indexSymbol(idx, s^.parent)
+      else
+        ps := nil;
+      if (ps = nil) or (ps^.file_ <> file_) or not ps^.inOutline then
+        jAdd(top, outlineNode(idx, file_, i, endOf));
+    end;
+  end;
+  freemem(endOf);
+  documentSymbols := top;
+end;
+
 { --- Requests --- }
 
 function initializeResult(params: PJVal): PJVal;
@@ -610,6 +1203,7 @@ var
   path, key: string;
   i, id: longint;
   last: PStrBox;
+  box: PIndexBox;
 begin
   td := jGet(p, 'textDocument');
   if not jIsKind(jGet(td, 'uri'), jkString) then
@@ -618,6 +1212,9 @@ begin
     exit;
   key := keyOf(path);
   removeDoc(key);
+  box := PIndexBox(mapGet(indexes, intern(key)^.id));
+  if box <> nil then
+    box^.idx := nil;
   { (the clearing below is always sent) }
   last := PStrBox(mapGet(lastPublished, intern(key)^.id));
   if last <> nil then
@@ -692,6 +1289,21 @@ begin
       replyError(id, -32600, 'the server is shutting down');
     exit;
   end;
+  if (method = 'textDocument/definition') or (method = 'textDocument/hover') or
+     (method = 'textDocument/documentSymbol') then
+  begin
+    if id = nil then
+      exit;
+    if dirty then { the answer is about the text as it is now }
+      analyseAll;
+    if method = 'textDocument/definition' then
+      reply(id, definition(params))
+    else if method = 'textDocument/hover' then
+      reply(id, hover(params))
+    else
+      reply(id, documentSymbols(params));
+    exit;
+  end;
   if method = 'textDocument/didOpen' then
     didOpen(params)
   else if method = 'textDocument/didChange' then
@@ -733,6 +1345,7 @@ begin
   mapInit(lastPublished);
   mapInit(publishedBy);
   mapInit(indexes);
+  listInit(indexRoots);
   exitCode := 1;
   running := true;
   closed := false;
