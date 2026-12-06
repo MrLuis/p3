@@ -656,7 +656,7 @@ bool Driver::runPipeline(FileID FID) {
     return compileUnit(P, FID, Ctx, Directives);
   ProgramDecl *Program = P.parseProgram();
   llvm::SmallVector<UnitDecl *, 4> Units;
-  if (!Diags.hasErrors())
+  if (!Diags.hasErrors() || (Opts.AnalysisOnly && Opts.TolerantAnalysis))
     loadUnits(Program->getUses(), Ctx, Directives, Units, "",
               Opts.SeparateUnits);
 
@@ -692,11 +692,18 @@ bool Driver::runPipeline(FileID FID) {
                          llvm::SmallVectorImpl<Decl *> &Methods) {
     return Parser(Lex, Diags, Ctx).reparseGenericType(G, Methods);
   };
+  bool Tolerant = Opts.AnalysisOnly && Opts.TolerantAnalysis && !SyntaxOK;
   bool SemaOK = SyntaxOK && !Diags.hasErrors() &&
                 Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
                     .check(*Program, Units, Opts.SeparateUnits);
+  if (Tolerant) { // the syntax errors are the report; Sema only annotates
+    Diags.setMuted(true);
+    Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
+        .check(*Program, Units, Opts.SeparateUnits);
+    Diags.setMuted(false);
+  }
 
-  if (OnAnalyzed && SyntaxOK)
+  if (OnAnalyzed && (SyntaxOK || Tolerant))
     OnAnalyzed({Program, Units, SM});
 
   if (Opts.Act == Action::EmitAST) {
@@ -816,7 +823,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   }
   UnitDecl *Unit = P.parseUnit();
-  if (!Unit || Diags.hasErrors())
+  if (!Unit || (Diags.hasErrors() &&
+                !(Opts.AnalysisOnly && Opts.TolerantAnalysis)))
     return false;
   llvm::SmallVector<Identifier, 8> Uses(Unit->getInterfaceUses());
   Uses.append(Unit->getImplementationUses().begin(),
@@ -844,7 +852,14 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   bool UnitOK = SyntaxOK &&
                 Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
                     .checkUnit(*Unit, Deps);
-  if (OnAnalyzed && SyntaxOK)
+  bool TolerantUnit = Opts.AnalysisOnly && Opts.TolerantAnalysis && !SyntaxOK;
+  if (TolerantUnit) {
+    Diags.setMuted(true);
+    Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
+        .checkUnit(*Unit, Deps);
+    Diags.setMuted(false);
+  }
+  if (OnAnalyzed && (SyntaxOK || TolerantUnit))
     OnAnalyzed({Unit, Deps, SM});
   if (!UnitOK)
     return false;

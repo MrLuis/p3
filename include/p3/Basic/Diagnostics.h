@@ -78,6 +78,7 @@ class DiagnosticsEngine {
   /// constants (Compiletime.cpp).
   llvm::StringSet<> WarningsSeen;
   bool SkipRepeatedWarnings = false;
+  bool Muted = false;
 
   void emit(Severity S, SourceLocation Loc, const llvm::Twine &Msg,
             llvm::ArrayRef<SourceRange> Ranges);
@@ -119,6 +120,10 @@ public:
   void disableWarning(llvm::StringRef Group) { DisabledWarnings.insert(Group); }
   void enableWarning(llvm::StringRef Group) { DisabledWarnings.erase(Group); }
   void setSkipRepeatedWarnings(bool V) { SkipRepeatedWarnings = V; }
+  /// While muted, nothing is reported or counted (Sema on a tree that has
+  /// syntax errors: its follow-on errors would only mislead).
+  void setMuted(bool V) { Muted = V; }
+  bool isMuted() const { return Muted; }
   bool isWarningEnabled(llvm::StringRef Group) const {
     return !DisabledWarnings.contains(Group);
   }

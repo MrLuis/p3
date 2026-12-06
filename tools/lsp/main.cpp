@@ -11,8 +11,10 @@
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,7 +28,8 @@
 int main(int argc, char **argv) {
   llvm::InitLLVM X(argc, argv);
   p3::lsp::ServerOptions Opts;
-  std::string DumpFile;
+  std::string DumpFile, TruncFile;
+  unsigned TruncStep = 1;
   std::vector<std::string> IncludeDirs;
   for (int I = 1; I < argc; ++I) {
     llvm::StringRef A = argv[I];
@@ -36,6 +39,14 @@ int main(int argc, char **argv) {
     }
     if (A == "--dump-index" && I + 1 < argc) {
       DumpFile = argv[++I]; // (for tests: the index of a file, as text)
+      continue;
+    }
+    if (A == "--truncation-check" && I + 1 < argc) {
+      TruncFile = argv[++I]; // (for tests: analyse every prefix of a file)
+      continue;
+    }
+    if (A.consume_front("--truncation-step=")) {
+      TruncStep = std::max(1u, static_cast<unsigned>(std::strtoul(A.str().c_str(), nullptr, 10)));
       continue;
     }
     if (A.consume_front("--debounce-ms=")) {
@@ -56,6 +67,37 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "p3-lsp: unknown option '%s'\n", argv[I]);
       return 2;
     }
+  }
+  if (!TruncFile.empty()) {
+    // Cuts the file at every TruncStep-th byte, as typing would, and analyses
+    // each prefix (the file itself comes from the overlay). Exit status 1 if
+    // any analysis crashed.
+    auto Buf = llvm::MemoryBuffer::getFile(TruncFile);
+    if (!Buf) {
+      std::fprintf(stderr, "p3-lsp: cannot read '%s'\n", TruncFile.c_str());
+      return 2;
+    }
+    std::string Text = (*Buf)->getBuffer().str();
+    p3::lsp::AnalysisOptions AO;
+    AO.File = p3::lsp::overlayKey(TruncFile);
+    AO.DefaultMode = Opts.DefaultMode;
+    AO.IncludeDirs = IncludeDirs;
+    unsigned Crashes = 0, Indexed = 0, Runs = 0;
+    for (size_t N = 0; N <= Text.size(); N += TruncStep) {
+      p3::lsp::Overlay O;
+      O[AO.File] = Text.substr(0, N);
+      p3::lsp::AnalysisResult R = p3::lsp::analyze(AO, O);
+      ++Runs;
+      Indexed += R.Index != nullptr;
+      if (R.Crashed) {
+        ++Crashes;
+        if (Crashes <= 5)
+          std::fprintf(stderr, "%s: crash at byte %zu\n", TruncFile.c_str(), N);
+      }
+    }
+    std::printf("%s: %u prefixes, %u with an index, %u crashes\n",
+                TruncFile.c_str(), Runs, Indexed, Crashes);
+    return Crashes ? 1 : 0;
   }
   if (!DumpFile.empty()) {
     p3::lsp::AnalysisOptions AO;

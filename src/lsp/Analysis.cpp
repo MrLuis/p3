@@ -94,6 +94,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
   Opts.InputFile = AO.File;
   Opts.Act = Action::Check;
   Opts.AnalysisOnly = true;
+  Opts.TolerantAnalysis = true;
   Opts.Color = ColorMode::Never;
   Opts.ErrorLimit = 0; // an editor shows them all
   Opts.GivenErrorLimit = true;

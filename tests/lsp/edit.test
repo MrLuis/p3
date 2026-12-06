@@ -1,6 +1,7 @@
 ; p3-lsp: while a file does not parse (it is being typed), requests are
-; answered from the last analysis that did, with positions mapped across what
-; the edit left alone; on what it changed, there is no answer.
+; answered from the analysis of what did parse (M3: Sema runs on the partial
+; tree) or, where that has no answer, from the last good one, with positions
+; mapped across what the edit left alone.
 ; REQUIRES: lsp
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/nav/. %t
 ; RUN: %lsp-session %t %S/Inputs/edit.transcript --debounce-ms=20 > %t.out
@@ -17,8 +18,10 @@
 ; CHECK: "id": 4
 ; CHECK-SAME: "value": "```pascal\nfunction Add(a, b: integer): integer
 ; CHECK-SAME: "range": {"end": {"character": 12, "line": 9}, "start": {"character": 9, "line": 9}}
-; in what was edited, and on the new comment: nothing
-; CHECK: "id": 5, "jsonrpc": "2.0", "result": null
+; the call that lost its ')': the tolerant analysis still resolves s.Area
+; CHECK: "id": 5
+; CHECK-SAME: "range": {"end": {"character": 17, "line": 18}, "start": {"character": 13, "line": 18}}
+; on the new comment: nothing
 ; CHECK: "id": 6, "jsonrpc": "2.0", "result": null
 ; the line below it: the enumeration value
 ; CHECK: "id": 7

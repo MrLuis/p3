@@ -25,6 +25,8 @@ bool DiagnosticsEngine::isLibraryLocation(SourceLocation L) const {
 void DiagnosticsEngine::report(Severity S, SourceLocation Loc,
                                const llvm::Twine &Msg,
                                llvm::ArrayRef<SourceRange> Ranges) {
+  if (Muted)
+    return;
   // Once we stopped, stay quiet: the "too many errors" / fatal message was the
   // last thing the user should see.
   if (FatalOccurred) {
