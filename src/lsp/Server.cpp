@@ -83,7 +83,6 @@ json::Value Server::initializeResult(const json::Object &Params) {
   if (WorkspaceFolders.empty())
     if (auto U = Params.getString("rootUri"))
       AddFolder(*U);
-  Dirty = !WorkspaceFolders.empty();
   if (const json::Object *IO = Params.getObject("initializationOptions"))
     if (auto M = IO->getString("defaultMode"))
       Opts.DefaultMode = M->str();
@@ -201,17 +200,7 @@ void Server::analyseAll() {
   // through the file that includes it).
   std::vector<std::string> Roots, ProjectRoots;
   collectRoots(Roots, ProjectRoots);
-  // The projects' main programs that are not open are analysed for what they
-  // know (references, rename, workspace symbols), publishing nothing.
-  for (const std::string &Root : ProjectRoots) {
-    AnalysisOptions AO;
-    AO.File = Root;
-    AO.DefaultMode = Opts.DefaultMode;
-    AO.Encoding = Encoding;
-    AnalysisResult R = analyze(AO, Text);
-    if (R.Index)
-      Indexes[Root] = R.Index;
-  }
+  (void)ProjectRoots; // (analysed when a request needs them: analyseProjects)
   for (const std::string &Root : Roots) {
     AnalysisOptions AO;
     AO.File = Root;
@@ -251,6 +240,31 @@ void Server::analyseAll() {
     PublishedBy[Root] = std::move(Now);
   }
   Dirty = false;
+  ProjectsStale = true; // (the text they were analysed from has changed)
+}
+
+/// The projects' main programs that are not open, analysed for what they know
+/// (references, rename, workspace symbols) and publishing nothing. Not with
+/// the open files' analyses: a project can be large, and the diagnostics of a
+/// file being typed must not wait for it.
+void Server::analyseProjects() {
+  if (!ProjectsStale)
+    return;
+  ProjectsStale = false;
+  Overlay Text;
+  for (auto &KV : Docs)
+    Text[KV.first()] = KV.second.Text;
+  std::vector<std::string> Open, Project;
+  collectRoots(Open, Project);
+  for (const std::string &Root : Project) {
+    AnalysisOptions AO;
+    AO.File = Root;
+    AO.DefaultMode = Opts.DefaultMode;
+    AO.Encoding = Encoding;
+    AnalysisResult R = analyze(AO, Text);
+    if (R.Index)
+      Indexes[Root] = R.Index;
+  }
 }
 
 bool Server::handle(const json::Value &Msg, int &ExitCode) {
@@ -305,6 +319,7 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
       return true;
     if (Dirty) // the answer is about the text as it is now
       analyseAll();
+    analyseProjects();
     RequestError.clear();
     json::Value R = *Method == "textDocument/references"       ? references(*Params)
                     : *Method == "textDocument/documentHighlight" ? documentHighlight(*Params)

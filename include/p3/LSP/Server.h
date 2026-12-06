@@ -127,6 +127,8 @@ class Server {
   json::Value workspaceSymbols(const llvm::json::Object &P);
 
   void analyseAll();
+  void analyseProjects();
+  bool ProjectsStale = true;
   void publish(const std::string &Path, const std::vector<FileDiagnostic> &D,
                std::optional<int> Version);
 
