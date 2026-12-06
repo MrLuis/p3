@@ -398,7 +398,9 @@ ClassType *Checker::genericHelperFor(Type *T){
     return nullptr;
   for (auto *G = llvm::dyn_cast_or_null<TypeDecl>(Cur->lookup(genericHelpersKey()));
        G; G = G->getPrevGenericHelper()) {
-    auto *HS = llvm::cast<HelperTypeSpec>(G->getTypeSpec());
+    auto *HS = llvm::dyn_cast_or_null<HelperTypeSpec>(G->getTypeSpec());
+    if (!HS) // (a helper whose declaration had errors)
+      continue;
     llvm::SmallVector<Type *, 2> Bound(G->getTypeParams().size(), nullptr);
     if (!matchTypePattern(G, HS->getExtended(), T, Bound))
       continue;
@@ -435,6 +437,8 @@ bool Checker::matchTypePattern(TypeDecl *G, TypeSpec *TS, Type *T,
   }
   if (auto *SS = llvm::dyn_cast<SpecializeTypeSpec>(TS)) {
     auto *GS = static_cast<Scope *>(G->getGenericScope());
+    if (!GS) // (a generic that did not get through its declaration)
+      return false;
     auto *Of = llvm::dyn_cast_or_null<TypeDecl>(
         GS->lookup(genericKey(SS->getName().Name, SS->getArgs().size())));
     if (!Of)
@@ -3091,6 +3095,10 @@ RoutineDecl *Checker::resolveInherited(InheritedExpr *I, bool &Nothing){
       Self->setCaptured();
     for (VarDecl *P : Encl->getParams())
       P->setCaptured();
+  }
+  if (!Encl->getClass()) { // (a heading whose class did not resolve: already reported)
+    Nothing = true;
+    return nullptr;
   }
   ClassType *Parent = Encl->getClass()->getParent();
   const Identifier &Name = I->isBare() ? Encl->getName() : I->getName();

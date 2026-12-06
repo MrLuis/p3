@@ -330,6 +330,10 @@ void Checker::visitVarDeclStmt(VarDeclStmt *S){
     T = resolveType(First->getTypeSpec());
     if (Init)
       ValueTy = checkValueFor(T, Init);
+  } else if (!Init) {
+    // (only in a tree with syntax errors, which the language server checks:
+    // "var x" or "const x" and nothing more)
+    T = Ctx.getErrorType();
   } else if (Type *AT = inferArrayLiteral(Init, S->hasLongStrings(),
                                           First->getName())) {
     T = AT; // var a := [1, 2, 3]: a dynamic array

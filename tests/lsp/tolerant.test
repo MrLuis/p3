@@ -15,3 +15,14 @@
 ; every prefix of a program is analysed without a crash
 ; RUN: %lsp-server --truncation-check %S/Inputs/features.pas --truncation-step=5 | FileCheck %s --check-prefix=TRUNC
 ; TRUNC: prefixes, {{[0-9]+}} with an index, 0 crashes
+;
+; Trees the checker used to trip over (found by tools/fuzz/p3-lsp-fuzz.cpp): a
+; "var" or "const" with neither type nor value, a method or class function of
+; a class that is not there. Silent unless built with the sanitizers (the
+; sanitizers CI job), where they were a null dereference.
+; RUN: cp %S/Inputs/tolerant/novalue.pas %S/Inputs/tolerant/noclass.pas %t
+; RUN: cd %t && %lsp-server --dump-index novalue.pas | FileCheck %s --check-prefix=NOVALUE
+; NOVALUE: def program novalue
+; RUN: cd %t && %lsp-server --dump-index noclass.pas | FileCheck %s --check-prefix=NOCLASS
+; NOCLASS: def class TA
+; NOCLASS: def method Run
