@@ -1,0 +1,20 @@
+ok   start
+ok   after a line feed
+ok   utf-8: after e-acute
+ok   utf-16: after e-acute
+ok   utf-8: after the emoji
+ok   utf-16: after the emoji (two units)
+ok   inside a sequence: its start
+ok   a CR before LF stays on its line
+ok   past the end
+ok   offset of 1:2 (utf-16)
+ok   offset after the emoji (utf-16)
+ok   past the end of a line: its end
+ok   past the last line: the end
+ok   uri to path
+ok   a drive path
+ok   localhost
+ok   another host
+ok   not a file uri
+ok   path to uri
+ok   a Windows path to uri

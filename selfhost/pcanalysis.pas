@@ -1,0 +1,230 @@
+{ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
+unit pcanalysis;
+{$H+} { strings of any length (DIALECT.md section 2) }
+{ The analysis of the language server, in the compiler's own process: p3
+  --lsp-analyze reads a request from standard input, checks the file the way
+  p3 --check does over the editor's unsaved text, and writes the diagnostics
+  as JSON on standard output. The server (pclsp.pas) runs it as a child
+  process: the front end keeps its state in unit-level variables, so a
+  process analyses once, and a crash costs only that analysis. The
+  counterpart of src/lsp/Analysis.cpp.
+
+  Request: a JSON object with "encoding" ("utf-8" or "utf-16") and "overlay"
+  (the text of each open file, by its path).
+  Reply: a JSON object with "diagnostics", a list of objects with "begin" and
+  "end" (each a "line" and "character"), "message", "path" ("" for none) and
+  "severity". }
+
+interface
+
+uses pcsys, pcutil, pcjson, pcdiag, pcpos, pcproject;
+
+{ Reads the request from standard input and installs its overlay and the
+  diagnostics collector; false (after saying why on standard error) if the
+  request is not valid. }
+function analysisBegin: boolean;
+
+{ Writes the collected diagnostics to standard output. }
+procedure analysisEnd;
+
+implementation
+
+type
+  TOverlayEntry = record
+    text: string;
+  end;
+  POverlayEntry = ^TOverlayEntry;
+
+var
+  overlay: TIntMap;  { by the id of the absolute path's name: POverlayEntry }
+  utf16: boolean;
+  found: PJVal;      { the array of diagnostics }
+
+function overlayText(const path: string; var data: PCharArray; var len: int64): boolean;
+var
+  e: POverlayEntry;
+  i: longint;
+begin
+  overlayText := false;
+  e := POverlayEntry(mapGet(overlay, intern(absolutePath(path))^.id));
+  if e = nil then
+    exit;
+  len := length(e^.text);
+  data := PCharArray(arenaAlloc(len + 1));
+  for i := 1 to length(e^.text) do
+    data^[i - 1] := e^.text[i];
+  data^[len] := #0;
+  overlayText := true;
+end;
+
+function isWordChar(c: char): boolean;
+begin
+  isWordChar := ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or
+                ((c >= '0') and (c <= '9')) or (c = '_');
+end;
+
+function hasLineBreak(text: PCharArray; b, e: int64): boolean;
+begin
+  hasLineBreak := false;
+  while b < e do
+  begin
+    if text^[b] = #10 then
+      exit(true);
+    b := b + 1;
+  end;
+end;
+
+function severityOf(sev: TSeverity): longint;
+begin
+  case sev of
+    sevWarning: severityOf := 2;
+    sevNote, sevRemark: severityOf := 3;
+  else
+    severityOf := 1;
+  end;
+end;
+
+function positionObject(p: TPosition): PJVal;
+var
+  o: PJVal;
+begin
+  o := jObj;
+  jSet(o, 'line', jInt(p.line));
+  jSet(o, 'character', jInt(p.character));
+  positionObject := o;
+end;
+
+{ an offset range of file fid: the diagnostic's own range, widened by the
+  ranges on its line (x := 'a': the whole assignment, not its ':=') }
+procedure sinkDiagnostic(sev: TSeverity; loc: TLoc; const msg: string; r1, r2: TRange);
+var
+  d: PJVal;
+  fid: longint;
+  text: PCharArray;
+  n, base, b, e, lb, le, rb, re, lo, hi: int64;
+  rr: TRange;
+  k: longint;
+begin
+  d := jObj;
+  jSet(d, 'message', jStr(msg));
+  jSet(d, 'severity', jInt(severityOf(sev)));
+  fid := smFileOf(loc);
+  if fid = 0 then
+  begin
+    { no location: the root's first line (the server places it) }
+    jSet(d, 'path', jStr(''));
+    jSet(d, 'begin', positionObject(positionAt(nil, 0, 0, utf16)));
+    jSet(d, 'end', positionObject(positionAt(nil, 0, 0, utf16)));
+    jAdd(found, d);
+    exit;
+  end;
+  text := smFileData(fid);
+  n := smFileLen(fid);
+  base := smFileStart(fid);
+  b := loc - base;
+  e := b;
+  lb := b;
+  le := b;
+  for k := 1 to 2 do
+  begin
+    if k = 1 then
+      rr := r1
+    else
+      rr := r2;
+    if (rr.b <> 0) and (smFileOf(rr.b) = fid) and (smFileOf(rr.e) = fid) then
+    begin
+      rb := rr.b - base;
+      re := rr.e - base;
+      lo := lb;
+      hi := le;
+      if rb < lo then
+        lo := rb;
+      if re > hi then
+        hi := re;
+      if (re >= rb) and not hasLineBreak(text, lo, hi) then
+      begin
+        lb := lo;
+        le := hi;
+      end;
+    end;
+  end;
+  if le > lb then
+  begin
+    b := lb;
+    e := le;
+  end
+  else
+  begin
+    { the word at the location, or one character }
+    while (e < n) and isWordChar(text^[e]) do
+      e := e + 1;
+    if (e = b) and (e < n) and (text^[e] <> #10) and (text^[e] <> #13) then
+      e := b + 1
+    else if (e = b) and (b > 0) and (text^[b - 1] <> #10) then
+    begin
+      { at the end of a line (a missing ';'): the character before it }
+      b := b - 1;
+      if (text^[b] = #13) and (b > 0) then
+        b := b - 1;
+    end;
+  end;
+  jSet(d, 'path', jStr(smFileName(fid)));
+  jSet(d, 'begin', positionObject(positionAt(text, n, b, utf16)));
+  jSet(d, 'end', positionObject(positionAt(text, n, e, utf16)));
+  jAdd(found, d);
+end;
+
+function analysisBegin: boolean;
+var
+  data: PCharArray;
+  len: int64;
+  req, ov, v: PJVal;
+  err: string;
+  i: longint;
+  e: POverlayEntry;
+begin
+  analysisBegin := false;
+  mapInit(overlay);
+  found := jArr;
+  utf16 := true;
+  if not sysReadFile('-', data, len) then
+  begin
+    sysWrite(sysErr, 'p3: cannot read the analysis request' + #10);
+    exit;
+  end;
+  if not jParse(data, len, req, err) or not jIsKind(req, jkObject) then
+  begin
+    sysWrite(sysErr, 'p3: the analysis request is not valid: ' + err + #10);
+    exit;
+  end;
+  utf16 := jAsString(jGet(req, 'encoding'), 'utf-16') <> 'utf-8';
+  ov := jGet(req, 'overlay');
+  if jIsKind(ov, jkObject) then
+    for i := 0 to jCount(ov) - 1 do
+    begin
+      v := PJVal(listGet(ov^.items, i));
+      if jIsKind(v, jkString) then
+      begin
+        e := POverlayEntry(arenaAlloc(sizeof(TOverlayEntry)));
+        e^.text := v^.s;
+        mapPut(overlay, intern(absolutePath(nameStr(PName(listGet(ov^.keys, i)))))^.id, e);
+      end;
+    end;
+  smSetOverlay(@overlayText);
+  diagSetSink(@sinkDiagnostic);
+  analysisBegin := true;
+end;
+
+procedure analysisEnd;
+var
+  reply: PJVal;
+  s: string;
+begin
+  reply := jObj;
+  jSet(reply, 'diagnostics', found);
+  s := jWrite(reply) + #10;
+  sysWrite(sysOut, s);
+  sysFlush;
+end;
+
+end.
