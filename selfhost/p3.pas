@@ -357,7 +357,11 @@ begin
     exit;
   end;
   if not loadProject(projectFile, inputFile, taskName, s) then
+  begin
+    if lspAnalyze then
+      leave(1); { (the error is the report) }
     sysExit(1);
+  end;
   if s.path = '' then
     exit;
   buildsMain := inputFile = '';
