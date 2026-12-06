@@ -18,6 +18,9 @@ function hostCurrentDirectory(buf: pchar; size: longint): longint; cdecl;
 function hostCanExecute(path: pchar): longint; cdecl; external name 'p3_host_can_execute';
 procedure hostMakeDirectories(path: pchar); cdecl; external name 'p3_host_make_directories';
 function hostIsSeekable(fd: longint): longint; cdecl; external name 'p3_host_is_seekable';
+function hostStdinWait(ms: longint): longint; cdecl; external name 'p3_host_stdin_wait';
+function hostStdinRead(buf: pointer; count: int64): int64; cdecl;
+  external name 'p3_host_stdin_read';
 function hostMinGWLibraries(executable: pchar; buf: pchar; size: longint): longint; cdecl;
   external name 'p3_host_mingw_libraries';
 function hostLinkMinGW(obj: pchar; units: pointer; runtime: pchar; extra: pointer;
@@ -173,4 +176,14 @@ begin
   sysFlush;
   sysLinkMinGW := hostLinkMinGW(@cobj[1], units, @cruntime[1], extra, @coutput[1],
                                 @clibs[1]);
+end;
+
+function sysStdinWait(ms: longint): boolean;
+begin
+  sysStdinWait := hostStdinWait(ms) <> 0;
+end;
+
+function sysStdinRead(buf: pointer; count: int64): int64;
+begin
+  sysStdinRead := hostStdinRead(buf, count);
 end;

@@ -209,7 +209,7 @@ if os.path.exists(p3_lsp_under_test) or os.path.exists(p3_lsp_under_test + ".exe
 config.substitutions.append(("%p3-project", p3_under_test + " -fdiagnostics-color=never"))
 config.substitutions.append(("%p3", p3_under_test + " -fdiagnostics-color=never --no-project"))
 # The tools and runtime p3 uses, if set.
-for var in ("P3_RUNTIME_LIB", "P3_RUNTIME_IR", "P3_CC", "P3_UNIT_DIR"):
+for var in ("P3_RUNTIME_LIB", "P3_RUNTIME_IR", "P3_CC", "P3_UNIT_DIR", "P3_LSP_COMPILER"):
     if os.environ.get(var):
         config.environment[var] = os.environ[var]
 # This build's unit library, whichever compiler is under test (a self-hosted

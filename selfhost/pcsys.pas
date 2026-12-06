@@ -113,6 +113,13 @@ function sysStrToReal(const s: string; var ok: boolean): double;
 function sysInfinity: double;
 { The processor time used so far, in milliseconds (p3 --verbose). }
 function sysClockMillis: int64;
+{ Standard input without the C library's buffer (the language server reads
+  its messages with it): whether a read would not block (input is ready, or
+  the end of it), waiting up to ms milliseconds (negative: as long as it
+  takes); and a read of at most count bytes: how many, 0 at the end of the
+  input, -1 on an error. }
+function sysStdinWait(ms: longint): boolean;
+function sysStdinRead(buf: pointer; count: int64): int64;
 { The Pascal source files (.pas, .pp, .p, .lpr, .dpr) in the directory dir and
   below it, but not in hidden directories: their paths in order, each with
   a line break after it (p3 fmt). Empty if dir cannot be read. }

@@ -225,11 +225,11 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze');
-  numValueOpts = 19;
+  numValueOpts = 20;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
-    'generator-timeout', 'emit-model', 'task');
+    'generator-timeout', 'emit-model', 'task', 'default-mode');
 
 function isFlag(const name: string): boolean;
 var
@@ -661,6 +661,19 @@ begin
     else if name = 'mode' then
     begin
       givenMode := true;
+      value := takeValue;
+      if value = 'tp' then
+        mode := lmTP
+      else if value = 'objfpc' then
+        mode := lmObjFPC
+      else if value = 'iso' then
+        mode := lmISO
+      else
+        clOptionError(name, 'Cannot find option named ''' + value + '''!');
+    end
+    else if name = 'default-mode' then
+    begin
+      { (for --lsp-analyze) the mode when no project file gives one }
       value := takeValue;
       if value = 'tp' then
         mode := lmTP
