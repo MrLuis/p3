@@ -16,6 +16,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,7 +42,18 @@ class UnitDecl;
 class Block;
 class Decl;
 
+/// What the checked program (or unit) is, for a tool that reads the tree
+/// (the language server's symbol index): given after Sema, even if it found
+/// errors (the tree is then only partly checked). Units: those the root uses,
+/// dependencies first.
+struct AnalysisView {
+  Decl *Root; ///< a ProgramDecl or a UnitDecl
+  llvm::ArrayRef<UnitDecl *> Units;
+  SourceManager &SM;
+};
+
 class Driver {
+  std::function<void(const AnalysisView &)> OnAnalyzed;
   CompilerOptions Opts;
   LangOptions LangOpts;
   SourceManager SM;
@@ -125,6 +137,12 @@ public:
   /// Runs the whole pipeline. Returns the process exit code. With
   /// --verbose, reports on the compilation after it.
   int run();
+
+  /// Called once Sema has run on the program or unit (not after syntax
+  /// errors, when Sema does not run). Null by default.
+  void setAnalysisCallback(std::function<void(const AnalysisView &)> F) {
+    OnAnalyzed = std::move(F);
+  }
 
   SourceManager &getSourceManager() { return SM; }
   DiagnosticsEngine &getDiagnostics() { return Diags; }

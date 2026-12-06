@@ -1,0 +1,20 @@
+; p3-lsp: what a client may get wrong or ask that is not supported, an error in
+; p3.json (published to that file), and exit without shutdown.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf '{ "main": "app.pas", "optimize": 9 }\n' > %t/p3.json
+; RUN: %lsp-session %t %S/Inputs/protocol.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; a request before initialize
+; CHECK: "error": {"code": -32002, "message": "the server is not initialized"}, "id": 1
+; a request the server does not know
+; CHECK: "error": {"code": -32601, "message": "method not found: textDocument/rename"}, "id": 3
+; the project file's error, in the project file
+; CHECK: "message": "{{.*}}optimize{{.*}}", "range": {{.*}}"severity": 1
+; CHECK-SAME: "uri": "@URI@/p3.json"
+; after shutdown, requests are refused
+; CHECK: "result": null
+; CHECK: "error": {"code": -32600, "message": "the server is shutting down"}, "id": 5
+; and exit with no shutdown asked for before it would be 1; here it did
+; CHECK: exit: 0

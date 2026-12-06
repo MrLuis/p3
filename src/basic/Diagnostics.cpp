@@ -80,6 +80,13 @@ void DiagnosticsEngine::report(Severity S, SourceLocation Loc,
 void DiagnosticsEngine::emit(Severity S, SourceLocation Loc,
                              const llvm::Twine &Msg,
                              llvm::ArrayRef<SourceRange> Ranges) {
+  if (Consumer) {
+    DiagnosticInfo D{S, Loc, Msg.str(), {}};
+    D.Ranges.append(Ranges.begin(), Ranges.end());
+    Consumer->handle(D);
+    if (!PrintWithConsumer)
+      return;
+  }
   // Fatal errors render as plain errors with a "fatal error:" prefix; the
   // other severities map 1:1 onto llvm::SourceMgr's kinds.
   if (S == Severity::Fatal) {

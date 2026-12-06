@@ -1,0 +1,23 @@
+; p3-lsp: units found next to the program or through p3.json's unitPaths, the
+; editor's unsaved text standing in for the file, diagnostics published to the
+; file they are in, the project's mode, and UTF-16 positions.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t/src/lib
+; RUN: printf '{ "name": "app", "main": "src/app.pas", "mode": "tp", "unitPaths": ["src/lib"] }\n' > %t/p3.json
+; RUN: printf 'program app;\nuses u;\nbegin\n  writeln(Twice(2));\nend.\n' > %t/src/app.pas
+; RUN: printf 'unit u;\ninterface\nfunction Twice(x: longint): longint;\nimplementation\nfunction Twice(x: longint): longint;\nbegin Twice := x * 2; end;\nend.\n' > %t/src/lib/u.pas
+; RUN: %lsp-session %t %S/Inputs/units.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; (no capability for UTF-8: UTF-16, the default)
+; CHECK: "positionEncoding": "utf-16"
+; app.pas opens: clean (u.pas is read from the disk through unitPaths)
+; CHECK: "diagnostics": [], "uri": "@URI@/src/app.pas", "version": 1
+; the unit is opened with an error in it: published to the unit's own file
+; CHECK: "message": "use of undeclared identifier 'nosuchvar'"
+; CHECK-SAME: "uri": "@URI@/src/lib/u.pas"
+; (and app.pas, which uses the open unit, has no copy of its error: nothing
+; more is sent for it)
+; a non-ASCII character before the error: UTF-16 units, not bytes
+; CHECK: "message": "use of undeclared identifier 'nosuchvar'", "range": {"end": {"character": 32, "line": 5}, "start": {"character": 23, "line": 5}}
+; CHECK: exit: 0

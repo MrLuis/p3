@@ -445,7 +445,7 @@ int Driver::runCompilation() {
 
   if (Opts.Act == Action::EmitModel)
     return emitModel() ? 0 : 1;
-  if (!Opts.Generators.empty() && !runGenerators())
+  if (!Opts.Generators.empty() && !Opts.AnalysisOnly && !runGenerators())
     return 1;
 
   auto FIDOrErr = loadSource(Opts.InputFile);
@@ -670,8 +670,10 @@ bool Driver::runPipeline(FileID FID) {
 
   // --- compiletime constants: computed, then parsed again (not for a
   // dump: --emit-ast leaves them as calls) -------------------------------
-  LangOpts.CompiletimeDeferred = Opts.Act == Action::EmitAST;
-  if (!Diags.hasErrors() && Opts.Act != Action::EmitAST) {
+  LangOpts.CompiletimeDeferred =
+      Opts.Act == Action::EmitAST || Opts.AnalysisOnly;
+  if (!Diags.hasErrors() && Opts.Act != Action::EmitAST &&
+      !Opts.AnalysisOnly) {
     bool Restart = false;
     if (!evaluateCompiletime(Program, Units, Restart))
       return false;
@@ -693,6 +695,9 @@ bool Driver::runPipeline(FileID FID) {
   bool SemaOK = SyntaxOK && !Diags.hasErrors() &&
                 Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
                     .check(*Program, Units, Opts.SeparateUnits);
+
+  if (OnAnalyzed && SyntaxOK)
+    OnAnalyzed({Program, Units, SM});
 
   if (Opts.Act == Action::EmitAST) {
     // Dump even after errors: a partial tree helps debugging. Types are
@@ -818,7 +823,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
               Unit->getImplementationUses().end());
   llvm::SmallVector<UnitDecl *, 4> Deps;
   loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name, true);
-  if (!Diags.hasErrors()) {
+  LangOpts.CompiletimeDeferred = Opts.AnalysisOnly;
+  if (!Diags.hasErrors() && !Opts.AnalysisOnly) {
     bool Restart = false;
     if (!evaluateCompiletime(Unit, Deps, Restart))
       return false;
@@ -834,9 +840,13 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
                          llvm::SmallVectorImpl<Decl *> &Methods) {
     return Parser(P.getLexer(), Diags, Ctx).reparseGenericType(G, Methods);
   };
-  if (Diags.hasErrors() ||
-      !Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
-           .checkUnit(*Unit, Deps))
+  bool SyntaxOK = !Diags.hasErrors();
+  bool UnitOK = SyntaxOK &&
+                Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
+                    .checkUnit(*Unit, Deps);
+  if (OnAnalyzed && SyntaxOK)
+    OnAnalyzed({Unit, Deps, SM});
+  if (!UnitOK)
     return false;
   if (Opts.Act == Action::Check)
     return true;

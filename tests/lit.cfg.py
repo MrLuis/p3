@@ -191,6 +191,21 @@ p3_under_test = os.environ.get("P3_UNDER_TEST") or \
 # %p3 ignores project files, so a p3.json in a directory above the tree
 # cannot change the tests; the project tests use %p3-project.
 config.p3_under_test = p3_under_test + " -fdiagnostics-color=never --no-project"
+# The language server (tests/lsp): P3_LSP_UNDER_TEST=<path> runs the
+# transcripts against another server, as P3_UNDER_TEST does for the compiler.
+p3_lsp_under_test = os.environ.get("P3_LSP_UNDER_TEST") or \
+    os.path.join(config.p3_tools_dir, "p3-lsp")
+config.substitutions.append(("%lsp-session", '"%s" "%s" "%s"' % (
+    sys.executable.replace("\\", "/"),
+    os.path.join(os.path.dirname(__file__), "lsp", "lsp-session.py").replace("\\", "/"),
+    p3_lsp_under_test.replace("\\", "/"))))
+config.substitutions.append(("%lsp-coverage", '"%s" "%s" "%s"' % (
+    sys.executable.replace("\\", "/"),
+    os.path.join(os.path.dirname(__file__), "lsp", "coverage.py").replace("\\", "/"),
+    p3_lsp_under_test.replace("\\", "/"))))
+config.substitutions.append(("%lsp-server", p3_lsp_under_test.replace("\\", "/")))
+if os.path.exists(p3_lsp_under_test) or os.path.exists(p3_lsp_under_test + ".exe"):
+    config.available_features.add("lsp")
 config.substitutions.append(("%p3-project", p3_under_test + " -fdiagnostics-color=never"))
 config.substitutions.append(("%p3", p3_under_test + " -fdiagnostics-color=never --no-project"))
 # The tools and runtime p3 uses, if set.

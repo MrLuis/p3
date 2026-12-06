@@ -1334,6 +1334,7 @@ public:
 /// A type identifier: integer, char, MyType.
 class NamedTypeSpec final : public TypeSpec {
   Identifier Name;
+  Decl *D = nullptr; ///< set by Sema: what the name is (a TypeDecl)
   /// TOuter.TInner (objfpc): the enclosing classes or records, outermost
   /// first; Name is the last name.
   llvm::ArrayRef<Identifier> Qualifiers;
@@ -1346,6 +1347,8 @@ public:
       : TypeSpec(TS_Named, R), Name(Name), Qualifiers(Qualifiers) {}
   const Identifier &getName() const { return Name; }
   llvm::ArrayRef<Identifier> getQualifiers() const { return Qualifiers; }
+  Decl *getDecl() const { return D; }
+  void setDecl(Decl *NewD) { D = NewD; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Named; }
 };
 
@@ -1471,11 +1474,14 @@ public:
 /// ^TypeName
 class PointerTypeSpec final : public TypeSpec {
   Identifier Target;
+  Decl *D = nullptr; ///< set by Sema: the type declaration Target names
 
 public:
   PointerTypeSpec(SourceRange R, Identifier Target)
       : TypeSpec(TS_Pointer, R), Target(Target) {}
   const Identifier &getTarget() const { return Target; }
+  Decl *getTargetDecl() const { return D; }
+  void setTargetDecl(Decl *NewD) { D = NewD; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Pointer; }
 };
 

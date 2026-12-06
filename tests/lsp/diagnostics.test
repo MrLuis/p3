@@ -1,0 +1,32 @@
+; p3-lsp: initialize, live diagnostics from the editor's text (not the disk's),
+; positions, and shutdown. The messages are the compiler's own.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf 'program app;\nvar x: integer;\nbegin\n  x := '"'"'a'"'"';\nend.\n' > %t/app.pas
+; RUN: %lsp-session %t %S/Inputs/diagnostics.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; initialize: UTF-8 positions are offered and chosen
+; CHECK: "id": 1
+; CHECK-SAME: "positionEncoding": "utf-8"
+; CHECK-SAME: "textDocumentSync": {"change": 1, "openClose": true, "save": {"includeText": false}}
+; the file on disk is fine, the open text is not
+; CHECK: "method": "textDocument/publishDiagnostics"
+; CHECK-SAME: "diagnostics": [{"message": "assigning to 'integer' from incompatible type 'char'", "range": {"end": {"character": 10, "line": 3}, "start": {"character": 2, "line": 3}}, "severity": 1, "source": "p3"}]
+; CHECK-SAME: "uri": "@URI@/app.pas"
+; CHECK-SAME: "version": 1
+; fixed: an empty list clears them
+; CHECK: "method": "textDocument/publishDiagnostics"
+; CHECK-SAME: "diagnostics": []
+; CHECK-SAME: "version": 2
+; a syntax error, in the unsaved text
+; CHECK: "method": "textDocument/publishDiagnostics"
+; CHECK-SAME: "message": "expected ';' after variable declaration", "range": {"end": {"character": 14, "line": 1}, "start": {"character": 13, "line": 1}}
+; CHECK-SAME: "version": 3
+; closing the file clears its diagnostics
+; CHECK: "method": "textDocument/publishDiagnostics"
+; CHECK-SAME: "diagnostics": []
+; CHECK-NOT: "version": 4
+; shutdown, exit 0
+; CHECK: "id": 2, "jsonrpc": "2.0", "result": null
+; CHECK: exit: 0

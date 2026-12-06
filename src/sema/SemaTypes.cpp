@@ -986,6 +986,7 @@ Type *Checker::buildType(TypeSpec *TS){
       Decl *D = lookupMemberPath(Quals, Id);
       if (!D)
         return errorType();
+      llvm::cast<NamedTypeSpec>(TS)->setDecl(D);
       if (auto *TD = llvm::dyn_cast<TypeDecl>(D)) {
         warnHints(TD, Id);
         return TD->getType() ? TD->getType() : errorType();
@@ -998,6 +999,7 @@ Type *Checker::buildType(TypeSpec *TS){
       return errorType();
     }
     Decl *D = Cur->lookup(Id.Name);
+    llvm::cast<NamedTypeSpec>(TS)->setDecl(D);
     if (llvm::isa_and_nonnull<TypeDecl>(D))
       warnHints(D, Id);
     if (!D) {
@@ -2422,6 +2424,7 @@ void Checker::resolvePendingPointersFrom(size_t Mark){
     auto *TD = llvm::dyn_cast_or_null<TypeDecl>(
         Cur->lookup(PendingPointers[I].first->getTarget().Name));
     if (TD && TD->getType()) {
+      PendingPointers[I].first->setTargetDecl(TD);
       if (containsSpan(TD->getType()))
         Diags.error(PendingPointers[I].first->getTarget().Loc,
                     "a pointer cannot point to a span",
@@ -2441,6 +2444,7 @@ void Checker::resolvePendingPointers(){
     Decl *D = Cur->lookup(Id.Name);
     auto *TD = llvm::dyn_cast_or_null<TypeDecl>(D);
     if (TD && TD->getType()) {
+      PS->setTargetDecl(TD);
       if (containsSpan(TD->getType()))
         Diags.error(Id.Loc, "a pointer cannot point to a span",
                     {PS->getRange()});
