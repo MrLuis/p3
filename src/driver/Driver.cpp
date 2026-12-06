@@ -14,7 +14,14 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringSet.h"
 
+#include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <tuple>
 #include <functional>
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -30,6 +37,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm-c/Core.h"
 #include "llvm-c/TargetMachine.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -415,6 +423,16 @@ bool Driver::validateTarget() {
 }
 
 int Driver::run() {
+  auto Start = std::chrono::steady_clock::now();
+  int Status = runCompilation();
+  if (Opts.Verbose != CompilerOptions::VerboseMode::Off)
+    printVerbose(Status, std::chrono::duration<double>(
+                             std::chrono::steady_clock::now() - Start)
+                             .count());
+  return Status;
+}
+
+int Driver::runCompilation() {
   // The project file's settings (p3.json), under the command line's.
   if (!applyProjectFile(Opts, SM, Diags))
     return 1;
@@ -443,6 +461,7 @@ int Driver::run() {
     // Compiletime constants were computed: again, on the new text (the
     // warnings given already are not repeated).
     CompiletimeRestart = false;
+    SafetyMarks.clear();
     UnitsDone.clear();
     UnitsInProgress.clear();
     FailedUses.clear();
@@ -458,6 +477,147 @@ int Driver::run() {
     OK = runPipeline(*Again);
   }
   return OK && !Diags.hasErrors() ? 0 : 1;
+}
+
+//===----------------------------------------------------------------------===//
+// --verbose
+//===----------------------------------------------------------------------===//
+
+namespace {
+struct FileReport {
+  std::string Path;
+  unsigned Lines = 0;
+};
+struct MarkReport {
+  SafetyMark::Kind K;
+  std::string Path;
+  unsigned Line, Column;
+};
+
+unsigned countLines(llvm::StringRef Text) {
+  if (Text.empty())
+    return 0;
+  unsigned N = static_cast<unsigned>(std::count(Text.begin(), Text.end(), '\n'));
+  return Text.back() == '\n' ? N : N + 1;
+}
+
+const char *markName(SafetyMark::Kind K) {
+  switch (K) {
+  case SafetyMark::UnsafeBlock: return "unsafe block";
+  case SafetyMark::UnsafeExpr: return "unsafe expression";
+  case SafetyMark::UncheckedBlock: return "unchecked block";
+  case SafetyMark::UncheckedExpr: return "unchecked expression";
+  case SafetyMark::CheckedBlock: return "checked block";
+  case SafetyMark::CheckedExpr: return "checked expression";
+  }
+  return "";
+}
+/// The JSON name of a kind's group: "unsafe", "unchecked" or "checked".
+const char *markGroup(SafetyMark::Kind K) {
+  switch (K) {
+  case SafetyMark::UnsafeBlock: case SafetyMark::UnsafeExpr: return "unsafe";
+  case SafetyMark::UncheckedBlock: case SafetyMark::UncheckedExpr: return "unchecked";
+  default: return "checked";
+  }
+}
+bool markIsBlock(SafetyMark::Kind K) {
+  return K == SafetyMark::UnsafeBlock || K == SafetyMark::UncheckedBlock ||
+         K == SafetyMark::CheckedBlock;
+}
+} // namespace
+
+void Driver::printVerbose(int Status, double Seconds) {
+  // The files read (once each) and their lines.
+  std::vector<FileReport> Files;
+  {
+    std::set<std::string> Seen;
+    for (FileID F = 1; F <= SM.getNumFiles(); ++F) {
+      std::string Name = SM.getFilename(F).str();
+      if (Name.empty() || llvm::StringRef(Name).ends_with(".json") ||
+          !Seen.insert(Name).second)
+        continue; // (the project file is not source)
+      Files.push_back({Name, countLines(SM.getBufferData(F))});
+    }
+  }
+  unsigned TotalLines = 0;
+  for (const FileReport &F : Files)
+    TotalLines += F.Lines;
+
+  // The safety marks, once each (units are parsed more than once), by place.
+  std::vector<MarkReport> Marks;
+  {
+    std::set<std::pair<const char *, int>> Seen;
+    for (const SafetyMark &M : SafetyMarks) {
+      if (!Seen.insert({M.Loc.getPointer(), M.K}).second)
+        continue;
+      PresumedLoc P = SM.getPresumedLoc(M.Loc);
+      if (P.isValid())
+        Marks.push_back({M.K, P.Filename.str(), P.Line, P.Column});
+    }
+    std::sort(Marks.begin(), Marks.end(),
+              [](const MarkReport &A, const MarkReport &B) {
+                return std::tie(A.Path, A.Line, A.Column, A.K) <
+                       std::tie(B.Path, B.Line, B.Column, B.K);
+              });
+  }
+  auto Count = [&](const char *Group, bool Blocks) {
+    unsigned N = 0;
+    for (const MarkReport &M : Marks)
+      if (!std::strcmp(markGroup(M.K), Group) && markIsBlock(M.K) == Blocks)
+        ++N;
+    return N;
+  };
+
+  llvm::raw_ostream &OS = llvm::errs();
+  if (Opts.Verbose == CompilerOptions::VerboseMode::Json) {
+    llvm::json::Array FileArr, MarkArr;
+    for (const FileReport &F : Files)
+      FileArr.push_back(llvm::json::Object{{"path", F.Path}, {"lines", F.Lines}});
+    for (const MarkReport &M : Marks)
+      MarkArr.push_back(llvm::json::Object{{"kind", markGroup(M.K)},
+                                           {"form", markIsBlock(M.K) ? "block" : "expression"},
+                                           {"file", M.Path},
+                                           {"line", M.Line},
+                                           {"column", M.Column}});
+    llvm::json::Object Totals{{"files", Files.size()},
+                              {"lines", TotalLines},
+                              {"warnings", Diags.getNumWarnings()},
+                              {"errors", Diags.getNumErrors()},
+                              {"unsafe", Count("unsafe", true) + Count("unsafe", false)},
+                              {"unchecked", Count("unchecked", true) + Count("unchecked", false)},
+                              {"checked", Count("checked", true) + Count("checked", false)}};
+    llvm::json::Object Root{{"p3Report", 1},
+                            {"status", Status},
+                            {"seconds", std::round(Seconds * 1000) / 1000},
+                            {"totals", std::move(Totals)},
+                            {"files", std::move(FileArr)},
+                            {"safety", std::move(MarkArr)}};
+    OS << llvm::json::Value(std::move(Root)) << "\n";
+    return;
+  }
+
+  auto Plural = [](unsigned N, const char *One, const char *Many) {
+    return std::to_string(N) + " " + (N == 1 ? One : Many);
+  };
+  OS << "p3: report: " << (Status == 0 ? "ok" : "failed") << ", "
+     << Plural(static_cast<unsigned>(Files.size()), "file", "files") << ", "
+     << Plural(TotalLines, "line", "lines") << ", "
+     << Plural(Diags.getNumWarnings(), "warning", "warnings") << ", "
+     << Plural(Diags.getNumErrors(), "error", "errors") << "\n";
+  for (const FileReport &F : Files)
+    OS << "p3:   " << F.Path << ": " << Plural(F.Lines, "line", "lines") << "\n";
+  for (const char *Group : {"unsafe", "unchecked", "checked"}) {
+    unsigned Blocks = Count(Group, true), Exprs = Count(Group, false);
+    OS << "p3: " << Group << ": " << Plural(Blocks, "block", "blocks") << ", "
+       << Plural(Exprs, "expression", "expressions") << "\n";
+    for (const MarkReport &M : Marks)
+      if (!std::strcmp(markGroup(M.K), Group))
+        OS << "p3:   " << M.Path << ":" << M.Line << ":" << M.Column << ": "
+           << markName(M.K) << "\n";
+  }
+  char Buf[32];
+  std::snprintf(Buf, sizeof Buf, "%.3f", Seconds);
+  OS << "p3: time: " << Buf << " s\n";
 }
 
 /// Opens Opts.OutputFile for a text dump, reporting failures.
@@ -840,6 +1000,7 @@ Driver::~Driver() = default;
 
 void Driver::prepareLexer(Lexer &L, CheckDirectives &Directives) {
   L.setDirectives(&Directives);
+  Directives.setMarks(&SafetyMarks);
   L.setIncludeSupport(SM, Opts.IncludeDirs);
   L.setDefines(Opts.Defines);
   L.setPredeclared(&PredeclaredNames);

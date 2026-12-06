@@ -1358,6 +1358,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `optimize` | optimization level, an integer from 0 to 3 | 0 |
 | `errorLimit` | stop after this many errors; 0 means no limit | 20 |
 | `debug` | generate debug information | false |
+| `verbose` | report on the compilation (like `--verbose`): `true` or `"text"`, or `"json"` | false |
 | `separateUnits` | link separately compiled units (like `--fseparate-units`) | false |
 | `wholeProgram` | with `separateUnits`, optimize the units as part of the program (like `--fwhole-program`) | false |
 | `unitPaths` | array of directories added to the unit search path (like `-I`) | — |
@@ -1413,6 +1414,50 @@ Pascal identifier: letters, digits and `_`, not starting with a digit, and
 not a reserved word (of any mode). It writes nothing over what is there: if any
 of its files exists it stops, with none written. There are no shell
 commands in it, so it works the same on Windows.
+
+### Formatting source: `p3 fmt`
+
+`p3 fmt [--check] [--stdout] [--indent=N] <file|directory|->...` reformats
+Pascal source in place: indentation by structure (`begin`/`end`, `try`,
+`case`, `repeat`, records, classes and their visibility sections,
+`var`/`const`/`type` sections, nested routines, `unsafe`/`checked`
+blocks), and spaces around operators and after commas and colons. It keeps
+your line breaks (it does not wrap or join lines), your comments, strings
+and `{$...}` directives (a directive line keeps its indentation, and the text
+of every `{$IFDEF}` branch is formatted), and leaves `asm` blocks as written.
+An argument that continues under an open parenthesis, or a continued
+expression, keeps the alignment you gave it when it is to the right of the
+line that began it. Letter case is not changed. Formatting formatted text
+changes nothing.
+
+A directory is searched for `.pas`, `.pp`, `.p`, `.lpr` and `.dpr` files
+(not in hidden directories). `--check` writes nothing: it lists the files that
+would change and exits with 1 if there are any. `--stdout` (and `-`, which
+reads the standard input) writes the result to the standard output, which is
+what an editor's format-on-save uses. `--indent=N` sets the spaces per level
+(default 2). Before a file is written the formatter checks that the new text
+has the tokens and comments of the old; if not (an unterminated comment, say)
+it leaves the file alone and reports it.
+
+### Reporting on a compilation: `--verbose`
+
+`p3 --verbose` (also `"verbose": true` in `p3.json`, or in a task) prints on
+the standard error, after the compilation, how many source files and lines
+it read, the warnings and errors, and where the program turns safety checks
+off or on: each `unsafe` block and `unsafe(...)` expression, each `unchecked`
+and `checked` one, with file, line and column. `--verbose=json` (or
+`"verbose": "json"`) prints the same as a JSON object on one line, for tools.
+The report is given also when the compilation fails.
+
+```
+$ p3 --verbose app.pas
+p3: report: ok, 1 file, 15 lines, 0 warnings, 0 errors
+p3:   app.pas: 15 lines
+p3: unsafe: 1 block, 1 expression
+p3:   app.pas:5:3: unsafe block
+p3:   app.pas:13:8: unsafe expression
+...
+```
 
 ### Tasks
 

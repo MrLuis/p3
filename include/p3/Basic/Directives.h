@@ -24,10 +24,33 @@
 #include "p3/Basic/SourceLocation.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <vector>
+
 namespace p3 {
 
+/// A place where the program turns safety checks off (or on again) for a
+/// region: `unsafe ... end` and unsafe(e), `unchecked ... end` and
+/// unchecked(e), and checked ... end and checked(e). p3 --verbose lists them.
+struct SafetyMark {
+  enum Kind {
+    UnsafeBlock, UnsafeExpr, UncheckedBlock, UncheckedExpr, CheckedBlock,
+    CheckedExpr
+  };
+  Kind K;
+  SourceLocation Loc;
+};
+
 class CheckDirectives {
+  std::vector<SafetyMark> *Marks = nullptr;
+
 public:
+  /// Where the parser records the safety marks it meets (null: nowhere).
+  void setMarks(std::vector<SafetyMark> *M) { Marks = M; }
+  void mark(SafetyMark::Kind K, SourceLocation L) {
+    if (Marks && L.isValid())
+      Marks->push_back({K, L});
+  }
+
   enum Switch { Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe };
 
 private:

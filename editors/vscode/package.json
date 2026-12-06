@@ -81,13 +81,18 @@
       { "command": "p3.check", "title": "P3: Check" },
       { "command": "p3.run", "title": "P3: Run" },
       { "command": "p3.inspectIR", "title": "P3: Inspect LLVM IR" },
-      { "command": "p3.inspectAsm", "title": "P3: Inspect Assembly" }
+      { "command": "p3.inspectAsm", "title": "P3: Inspect Assembly" },
+      { "command": "p3.showSafety", "title": "P3: Show Safety Report (unsafe / unchecked regions)" }
     ],
+    "configurationDefaults": {
+      "[p3]": { "editor.defaultFormatter": "MrLuis.p3-lang" }
+    },
     "configuration": {
       "title": "P3",
       "properties": {
         "p3.path": { "type": "string", "default": "p3", "description": "The p3 compiler executable." },
         "p3.checkOnSave": { "type": "boolean", "default": true, "description": "Run p3 --check when a P3 file is saved and show the diagnostics." },
+        "p3.safetyReport": { "type": "boolean", "default": true, "description": "After a check on save, mark the unsafe / unchecked / checked regions the compiler reports (p3 --verbose=json): a status bar item, line highlights, and the list of P3: Show Safety Report." },
         "p3.inspect.optimize": { "type": "integer", "enum": [0, 1, 2, 3], "default": 2, "description": "Optimization level of the IR / assembly previews." },
         "p3.pascalFiles": { "type": "boolean", "default": true, "description": "Use the P3 language for .pas, .pp and .inc files in workspaces with a p3.json." }
       }

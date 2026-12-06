@@ -226,6 +226,10 @@ public:
         L.getPointer() <= BufEnd)
       Directives->addState(L, BufBegin, BufEnd, S, St);
   }
+  void addSafetyMark(SafetyMark::Kind K, SourceLocation L) {
+    if (Directives)
+      Directives->mark(K, L);
+  }
   CheckDirectives::State checkStateAt(CheckDirectives::Switch S,
                                       SourceLocation L) const {
     return Directives ? Directives->stateAt(S, L) : CheckDirectives::Default;

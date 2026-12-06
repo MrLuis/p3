@@ -14,6 +14,8 @@ Version 0.1 works with the `p3` command line only (no language server yet).
   debug and release profiles and the project's own `tasks`), and the `$p3`
   problem matcher, so errors land in the Problems panel.
 - **Check on save**: runs `p3 --check` for the saved file (`p3.checkOnSave`).
+- **Formatting**: *Format Document* (and format on save, with `editor.formatOnSave`) runs `p3 fmt` on the buffer; the tab size sets the indentation. P3 is the default formatter of P3 files.
+- **Safety report**: the same check asks the compiler for `--verbose=json`; the status bar shows how many `unsafe` and `unchecked` regions the files checked have, the lines are highlighted (orange: unsafe, yellow: unchecked, green: checked), and *P3: Show Safety Report* lists them to jump to (`p3.safetyReport`).
 - **Debugging** (`"type": "p3"`): builds with `-g -O0`, then launches your
   debugger with pretty-printers for `string`, `array of T` and `TSpan<T>` and
   breakpoints on runtime errors (`stopOnRuntimeErrors`) and, optionally, raised
@@ -32,6 +34,7 @@ Version 0.1 works with the `p3` command line only (no language server yet).
 |---|---|---|
 | `p3.path` | `p3` | The compiler executable |
 | `p3.checkOnSave` | `true` | `p3 --check` on save |
+| `p3.safetyReport` | `true` | status bar, highlights and list of the unsafe / unchecked regions, from the check on save |
 | `p3.inspect.optimize` | `2` | `-O` level of the IR / assembly previews |
 | `p3.pascalFiles` | `true` | P3 language for `.pas`/`.pp`/`.inc` in projects |
 

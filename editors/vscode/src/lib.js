@@ -92,4 +92,39 @@ function backendConfig(backend, cfg, ctx) {
   return { ...common, type: 'lldb', initCommands };
 }
 
-module.exports = { parseDiagnostics, findProjectDir, readProject, projectOutput, taskArgs, quote, pickBackend, backendConfig };
+/**
+ * The report of `p3 --verbose=json` in the compiler's output (one line of
+ * JSON with "p3Report"), or undefined.
+ */
+function parseReport(text) {
+  for (const raw of text.split(/\r?\n/)) {
+    if (raw.startsWith('{') && raw.includes('"p3Report"')) {
+      try { const r = JSON.parse(raw); if (r && r.p3Report) return r; } catch (e) { /* not it */ }
+    }
+  }
+  return undefined;
+}
+
+/** Updates `known` (absolute file -> [{kind, form, line, column}], 1-based) with a report's: every file it read is replaced. */
+function applyReport(known, report, cwd) {
+  for (const f of report.files || []) known.set(path.resolve(cwd, f.path), []);
+  for (const m of report.safety || []) {
+    const file = path.resolve(cwd, m.file);
+    if (!known.has(file)) known.set(file, []);
+    known.get(file).push({ kind: m.kind, form: m.form, line: m.line, column: m.column });
+  }
+}
+
+/** Totals {unsafe, unchecked, checked} over the known marks. */
+function safetyTotals(known) {
+  const t = { unsafe: 0, unchecked: 0, checked: 0 };
+  for (const list of known.values()) for (const m of list) t[m.kind]++;
+  return t;
+}
+
+/** The status bar text for the totals. */
+function safetyText(t) {
+  return '$(shield) unsafe ' + t.unsafe + ' \u00b7 unchecked ' + t.unchecked;
+}
+
+module.exports = { parseReport, applyReport, safetyTotals, safetyText, parseDiagnostics, findProjectDir, readProject, projectOutput, taskArgs, quote, pickBackend, backendConfig };

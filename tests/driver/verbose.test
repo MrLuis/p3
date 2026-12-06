@@ -1,0 +1,63 @@
+; --verbose (and "verbose" in p3.json): a report of the compilation on the
+; standard error: files and lines, warnings and errors, and the places of
+; unsafe / unchecked / checked blocks and expressions. --verbose=json: the same
+; as one line of JSON. Both compilers give the same report.
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf 'program a;\nvar p: ^longint; x: longint;\nbegin\n  x := 1;\n  unsafe\n    p := @x;\n    p^ := 2;\n  end;\n  unchecked\n    x := x + 1;\n  end;\n  x := unchecked(x * 2);\n  x := unsafe(p^);\n  checked\n    x := x + 1;\n  end;\n  writeln(x)\nend.\n' > %t/a.pas
+;
+; --- Text
+; RUN: %p3 --mode=objfpc --verbose %t/a.pas -o %t/a.out 2>&1 | FileCheck --check-prefix=TEXT %s
+; TEXT: p3: report: ok, 1 file, 18 lines, 0 warnings, 0 errors
+; TEXT-NEXT: p3:   {{.*}}a.pas: 18 lines
+; TEXT-NEXT: p3: unsafe: 1 block, 1 expression
+; TEXT-NEXT: p3:   {{.*}}a.pas:5:3: unsafe block
+; TEXT-NEXT: p3:   {{.*}}a.pas:13:8: unsafe expression
+; TEXT-NEXT: p3: unchecked: 1 block, 1 expression
+; TEXT-NEXT: p3:   {{.*}}a.pas:9:3: unchecked block
+; TEXT-NEXT: p3:   {{.*}}a.pas:12:8: unchecked expression
+; TEXT-NEXT: p3: checked: 1 block, 0 expressions
+; TEXT-NEXT: p3:   {{.*}}a.pas:14:3: checked block
+; TEXT-NEXT: p3: time: {{[0-9.]+}} s
+; RUN: %t/a.out | FileCheck --check-prefix=OUT %s
+; OUT: {{^[0-9]+$}}
+;
+; --- Not given: no report
+; RUN: %p3 --mode=objfpc --check %t/a.pas 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; NONE-NOT: p3:
+;
+; --- JSON
+; RUN: %p3 --mode=objfpc --verbose=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=JSON %s
+; JSON: {"files":[{"lines":18,"path":"{{[^"]*}}a.pas"}],"p3Report":1,"safety":[
+; JSON-SAME: {"column":3,"file":"{{[^"]*}}a.pas","form":"block","kind":"unsafe","line":5}
+; JSON-SAME: "status":0
+; JSON-SAME: "totals":{"checked":1,"errors":0,"files":1,"lines":18,"unchecked":2,"unsafe":2,"warnings":0}
+;
+; --- A failed compilation is reported too
+; RUN: printf 'program b;\nbegin\n  x := 1\nend.\n' > %t/b.pas
+; RUN: not %p3 --verbose %t/b.pas 2>&1 | FileCheck --check-prefix=FAIL %s
+; FAIL: error:
+; FAIL: p3: report: failed, 1 file, 4 lines, 0 warnings, 1 error
+;
+; --- The project file: "verbose": true (text) or "json"; the command line wins
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "output": "a.out",\n  "mode": "objfpc",\n  "verbose": true\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=PROJ %s
+; PROJ: p3: report: ok, 1 file, 18 lines
+; PROJ: p3: unsafe: 1 block, 1 expression
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "verbose": "json"\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=PJSON %s
+; PJSON: {"files":
+; RUN: cd %t && %p3-project --check --verbose 2>&1 | FileCheck --check-prefix=PROJ %s
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "verbose": false\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "verbose": "yes"\n}\n' > %t/p3.json
+; RUN: cd %t && not %p3-project --check 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: p3.json:{{[0-9]+}}:{{[0-9]+}}: error: 'verbose' must be true, false, "text" or "json"
+;
+; --- Tasks may set it
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "tasks": [ { "name": "report", "verbose": true } ]\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; RUN: cd %t && %p3-project task report --check 2>&1 | FileCheck --check-prefix=PROJ %s
+;
+; --- Other values of the option
+; RUN: not %p3 --verbose=xml --check %t/a.pas 2>&1 | FileCheck --check-prefix=XML %s
+; XML: error: --verbose takes 'text' or 'json', not 'xml'

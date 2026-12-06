@@ -4309,6 +4309,7 @@ bool Parser::startsCheckedExpr() {
 Expr *Parser::parseCheckedExpr() {
   bool Checked = isIdentifierNamed("checked");
   SourceLocation Loc = Tok.getLocation();
+  Lex.addSafetyMark(Checked ? SafetyMark::CheckedExpr : SafetyMark::UncheckedExpr, Loc);
   CheckDirectives::State Before, WrapBefore;
   setCheckedSwitches(Loc, Checked, Before, WrapBefore);
   consumeToken();
@@ -4326,6 +4327,7 @@ Expr *Parser::parseCheckedExpr() {
 Stmt *Parser::parseCheckedBlock() {
   bool Checked = isIdentifierNamed("checked");
   SourceLocation Loc = Tok.getLocation();
+  Lex.addSafetyMark(Checked ? SafetyMark::CheckedBlock : SafetyMark::UncheckedBlock, Loc);
   CheckDirectives::State Before, WrapBefore;
   setCheckedSwitches(Loc, Checked, Before, WrapBefore);
   consumeToken();
@@ -4380,6 +4382,7 @@ bool Parser::startsUnsafeExpr() {
 
 Expr *Parser::parseUnsafeExpr() {
   SourceLocation Loc = Tok.getLocation();
+  Lex.addSafetyMark(SafetyMark::UnsafeExpr, Loc);
   CheckDirectives::State UnsafeBefore, PtrMathBefore, TypedBefore;
   setUnsafeSwitches(Loc, UnsafeBefore, PtrMathBefore, TypedBefore);
   consumeToken();
@@ -4394,6 +4397,7 @@ Expr *Parser::parseUnsafeExpr() {
 
 Stmt *Parser::parseUnsafeBlock() {
   SourceLocation Loc = Tok.getLocation();
+  Lex.addSafetyMark(SafetyMark::UnsafeBlock, Loc);
   CheckDirectives::State UnsafeBefore, PtrMathBefore, TypedBefore;
   setUnsafeSwitches(Loc, UnsafeBefore, PtrMathBefore, TypedBefore);
   consumeToken();
