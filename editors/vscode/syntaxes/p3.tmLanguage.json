@@ -1,0 +1,159 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "P3 Pascal",
+  "scopeName": "source.p3",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#keywords"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "meta.preprocessor.p3",
+          "begin": "\\{\\$",
+          "end": "\\}",
+          "patterns": []
+        },
+        {
+          "name": "meta.preprocessor.p3",
+          "begin": "\\(\\*\\$",
+          "end": "\\*\\)"
+        },
+        {
+          "name": "comment.block.p3",
+          "begin": "\\{",
+          "end": "\\}"
+        },
+        {
+          "name": "comment.block.p3",
+          "begin": "\\(\\*",
+          "end": "\\*\\)"
+        },
+        {
+          "name": "comment.line.double-slash.p3",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.single.p3",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.p3",
+              "match": "''"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.p3",
+          "begin": "`",
+          "end": "`",
+          "patterns": [
+            {
+              "name": "constant.character.escape.p3",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.expression.p3",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.p3"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.p3"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "constant.character.p3",
+          "match": "#(\\d+|\\$[0-9A-Fa-f]+)"
+        }
+      ]
+    },
+    "attributes": {
+      "name": "entity.other.attribute-name.p3",
+      "match": "(?<![\\w\\)\\]])\\[\\s*[A-Za-z_]\\w*(\\s*\\([^\\]]*\\))?\\s*\\]"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.p3",
+          "match": "\\$[0-9A-Fa-f_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.p3",
+          "match": "%[01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.p3",
+          "match": "\\b\\d[\\d_]*\\.\\d[\\d_]*([eE][+-]?\\d+)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.p3",
+          "match": "\\b\\d[\\d_]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.p3",
+          "match": "(?i)\\b(await|break|case|defer|do|downto|else|except|finally|for|goto|if|of|otherwise|raise|repeat|then|to|try|until|while|with|yield)\\b"
+        },
+        {
+          "name": "constant.language.p3",
+          "match": "(?i)\\b(true|false|nil)\\b"
+        },
+        {
+          "name": "keyword.declaration.p3",
+          "match": "(?i)\\b(and|array|as|asm|begin|class|const|constructor|destructor|div|end|file|finalization|function|implementation|in|inherited|initialization|inline|interface|is|label|mod|nil|not|object|or|packed|procedure|program|property|record|set|shl|shr|string|type|unit|uses|var|xor)\\b"
+        },
+        {
+          "name": "storage.modifier.p3",
+          "match": "(?i)\\b(absolute|async|at|autofree|bitpacked|checked|compiletime|constref|cvar|default|explicit|external|forward|generator|generic|helper|iterator|move|on|operator|out|overload|owned|partial|private|protected|public|published|readonly|reference|rtlproc|specialize|static|strict|unchecked|unsafe|varargs|vector)\\b"
+        },
+        {
+          "name": "storage.type.p3",
+          "match": "(?i)\\b(integer|longint|shortint|smallint|int64|byte|word|longword|cardinal|uint64|qword|boolean|char|widechar|real|single|double|extended|currency|string|ansistring|shortstring|pchar|pointer|text|variant|tspan|treadonlyspan|tobject|exception)\\b"
+        },
+        {
+          "name": "entity.name.function.p3",
+          "match": "(?i)(?<=\\b(?:function|procedure|constructor|destructor)\\s)[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)?"
+        },
+        {
+          "name": "keyword.operator.p3",
+          "match": ":=|=>|<>|<=|>=|\\.\\.|[-+*/=<>@^]"
+        }
+      ]
+    }
+  }
+}

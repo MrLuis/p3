@@ -1,0 +1,107 @@
+{
+  "program": {
+    "prefix": "program",
+    "body": [
+      "program ${1:name};",
+      "begin",
+      "  $0",
+      "end."
+    ],
+    "description": "Program"
+  },
+  "unit": {
+    "prefix": "unit",
+    "body": [
+      "unit ${1:name};",
+      "",
+      "interface",
+      "",
+      "$0",
+      "implementation",
+      "",
+      "end."
+    ],
+    "description": "Unit"
+  },
+  "record": {
+    "prefix": "record",
+    "body": [
+      "type",
+      "  T${1:Name} = record",
+      "    ${2:field}: ${3:integer};",
+      "  end;"
+    ],
+    "description": "Record type"
+  },
+  "tryfinally": {
+    "prefix": "tryfinally",
+    "body": [
+      "try",
+      "  $0",
+      "finally",
+      "",
+      "end;"
+    ],
+    "description": "try..finally"
+  },
+  "defer": {
+    "prefix": "defer",
+    "body": [
+      "defer ${1:Free(x)};"
+    ],
+    "description": "defer (objfpc)"
+  },
+  "owned": {
+    "prefix": "owned",
+    "body": [
+      "owned var ${1:o} := ${2:TObject.Create};"
+    ],
+    "description": "Owned variable"
+  },
+  "autofree": {
+    "prefix": "autofree",
+    "body": [
+      "autofree var ${1:o} := ${2:TObject.Create};"
+    ],
+    "description": "Autofree variable"
+  },
+  "unsafe": {
+    "prefix": "unsafe",
+    "body": [
+      "unsafe begin",
+      "  $0",
+      "end;"
+    ],
+    "description": "unsafe block"
+  },
+  "async": {
+    "prefix": "async",
+    "body": [
+      "async function ${1:Name}(${2}): ${3:integer};",
+      "begin",
+      "  $0",
+      "end;"
+    ],
+    "description": "async function"
+  },
+  "iterator": {
+    "prefix": "iterator",
+    "body": [
+      "iterator function ${1:Name}(${2}): ${3:integer};",
+      "begin",
+      "  yield $0;",
+      "end;"
+    ],
+    "description": "iterator"
+  },
+  "for": {
+    "prefix": "fori",
+    "body": [
+      "for ${1:i} := ${2:0} to ${3:n} do",
+      "begin",
+      "  $0",
+      "end;"
+    ],
+    "description": "for loop"
+  }
+}

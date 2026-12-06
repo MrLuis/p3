@@ -1,0 +1,56 @@
+# P3 Pascal for VS Code
+
+Language support for the [P3 Pascal compiler](https://github.com/MrLuis/p3).
+Version 0.1 works with the `p3` command line only (no language server yet).
+
+- **Syntax highlighting** for P3 Pascal, including backtick strings with
+  `${expr}` interpolation, `async`/`await`, `iterator`/`yield`, `owned`,
+  `autofree`, `defer`, `unsafe`, attributes and compiler directives. `.p3i`
+  files are always P3; `.pas`, `.pp` and `.inc` files are treated as P3 inside a
+  folder tree with a `p3.json` (setting `p3.pascalFiles`).
+- **`p3.json` schema**: completion, hover text and validation of project files,
+  tasks included.
+- **Build, check and run** tasks for every `p3.json` in the workspace (with
+  debug and release profiles and the project's own `tasks`), and the `$p3`
+  problem matcher, so errors land in the Problems panel.
+- **Check on save**: runs `p3 --check` for the saved file (`p3.checkOnSave`).
+- **Debugging** (`"type": "p3"`): builds with `-g -O0`, then launches your
+  debugger with pretty-printers for `string`, `array of T` and `TSpan<T>` and
+  breakpoints on runtime errors (`stopOnRuntimeErrors`) and, optionally, raised
+  exceptions (`stopOnPascalExceptions`). It uses
+  [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)
+  if installed, else the C/C++ extension with GDB, else `lldb-dap`
+  (`backend` in the launch configuration picks one).
+- **Inspect LLVM IR / Assembly** side by side with the source
+  (`P3: Inspect LLVM IR`, `P3: Inspect Assembly`; `p3.inspect.optimize`).
+- **`P3: New Project`**, which runs `p3 init`.
+- Snippets for the usual constructs.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `p3.path` | `p3` | The compiler executable |
+| `p3.checkOnSave` | `true` | `p3 --check` on save |
+| `p3.inspect.optimize` | `2` | `-O` level of the IR / assembly previews |
+| `p3.pascalFiles` | `true` | P3 language for `.pas`/`.pp`/`.inc` in projects |
+
+## Debugging
+
+```json
+{ "type": "p3", "request": "launch", "name": "Debug P3 project",
+  "cwd": "${workspaceFolder}", "stopOnRuntimeErrors": true }
+```
+
+`program` defaults to the `output` of the project's `p3.json`. On Windows (MinGW
+binaries, DWARF) use CodeLLDB or the GDB of the C/C++ extension: the Microsoft
+`cppvsdbg` debugger reads PDB only. On macOS, source-level debugging needs
+`dsymutil` on the executable (a compiler item still open).
+
+## Development
+
+```
+node test/run.js          # tests (no VS Code needed)
+npm run package           # p3-lang-<version>.vsix (via @vscode/vsce)
+code --install-extension p3-lang-0.1.0.vsix
+```

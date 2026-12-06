@@ -5,6 +5,15 @@ on:
   pull_request:
 
 jobs:
+  vscode-extension:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node editors/vscode/test/run.js
+
   build-and-test:
     strategy:
       fail-fast: false  # a failure on one platform does not hide the other's

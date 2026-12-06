@@ -66,10 +66,33 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
+  # The VS Code extension (editors/vscode), attached to the release next to
+  # the compiler archives: code --install-extension p3-vscode-<version>.vsix
+  vsix:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test and package
+        working-directory: editors/vscode
+        run: |
+          node test/run.js
+          npx --yes @vscode/vsce package --no-dependencies -o "../../p3-vscode-$(node -p "require('./package.json').version").vsix"
+      - name: Checksum
+        run: |
+          sha256sum p3-vscode-*.vsix > "$(ls p3-vscode-*.vsix).sha256"
+          ls -l p3-vscode-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p3-vscode
+          path: p3-vscode-*
+
   # The only job that may write to the repository, and only after every
   # platform was built, tested and tried: a release is never partly uploaded.
   publish:
-    needs: [version, package, windows]
+    needs: [version, package, windows, vsix]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

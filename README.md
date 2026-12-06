@@ -1320,6 +1320,7 @@ tests (`tests/run/rtl-odbc.pas` against the driver manager alone, and
 | `runtime/`, `rtl/` | the C runtime and the Pascal unit library |
 | `tests/`, `bench/` | lit tests and benchmarks |
 | `examples/` | example projects built with the self-hosted compiler |
+| `editors/vscode/` | the VS Code extension ([README](editors/vscode/README.md)) |
 | `utils/`, `tools/` | helper scripts |
 | `docs/` | documentation: [building](docs/build.md), [compiler parameters and directives](docs/compiler-params-and-directives.md) |
 

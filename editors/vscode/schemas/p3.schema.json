@@ -1,0 +1,354 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "p3.json",
+  "description": "A P3 project file.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "Project name."
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "Project version."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "One-line description."
+    },
+    "main": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "The program (or unit) to compile, relative to this file."
+    },
+    "output": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "The executable to write, relative to this file."
+    },
+    "target": {
+      "type": "string",
+      "description": "Target triple, e.g. x86_64-pc-linux-gnu (cross compilation)."
+    },
+    "cpu": {
+      "type": "string",
+      "description": "Target CPU, e.g. native or x86-64-v3."
+    },
+    "features": {
+      "type": "string",
+      "description": "Target features, e.g. +avx2."
+    },
+    "mode": {
+      "enum": [
+        "iso",
+        "tp",
+        "objfpc"
+      ],
+      "description": "Language dialect."
+    },
+    "optimize": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "Optimization level (-O0..-O3)."
+    },
+    "errorLimit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Stop after this many errors (0: no limit)."
+    },
+    "debug": {
+      "type": "boolean",
+      "description": "Generate debug information (-g)."
+    },
+    "separateUnits": {
+      "type": "boolean",
+      "description": "Compile each unit to its own object file."
+    },
+    "wholeProgram": {
+      "type": "boolean",
+      "description": "Whole-program optimization."
+    },
+    "unitPaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Directories searched for units (-I)."
+    },
+    "defines": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Conditional symbols defined for the build (-D)."
+    },
+    "libraryPaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Directories searched for libraries (-L)."
+    },
+    "libraries": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Libraries to link (-l)."
+    },
+    "generators": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Source generator programs run at compile time."
+    },
+    "generatedDir": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "Where the generators' output goes (default: gen)."
+    },
+    "generatorTimeout": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "description": "Seconds a generator may run."
+    },
+    "warnings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Warning settings.",
+      "properties": {
+        "asErrors": {
+          "type": "boolean"
+        },
+        "unusedVariable": {
+          "type": "boolean"
+        },
+        "deprecated": {
+          "type": "boolean"
+        },
+        "unsafe": {
+          "type": "boolean"
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Runtime checks.",
+      "properties": {
+        "range": {
+          "type": "boolean"
+        },
+        "overflow": {
+          "type": "boolean"
+        }
+      }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Memory safety.",
+      "properties": {
+        "safe": {
+          "enum": [
+            "standard",
+            "checked",
+            "verified"
+          ],
+          "description": "standard, checked (runtime checks) or verified (checked plus compile-time pointer checks)."
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "description": "Named setting overlays: p3 task <name>.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Task name: p3 task <name>."
+          },
+          "target": {
+            "type": "string",
+            "description": "Target triple, e.g. x86_64-pc-linux-gnu (cross compilation)."
+          },
+          "cpu": {
+            "type": "string",
+            "description": "Target CPU, e.g. native or x86-64-v3."
+          },
+          "features": {
+            "type": "string",
+            "description": "Target features, e.g. +avx2."
+          },
+          "mode": {
+            "enum": [
+              "iso",
+              "tp",
+              "objfpc"
+            ],
+            "description": "Language dialect."
+          },
+          "optimize": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "description": "Optimization level (-O0..-O3)."
+          },
+          "errorLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Stop after this many errors (0: no limit)."
+          },
+          "debug": {
+            "type": "boolean",
+            "description": "Generate debug information (-g)."
+          },
+          "separateUnits": {
+            "type": "boolean",
+            "description": "Compile each unit to its own object file."
+          },
+          "wholeProgram": {
+            "type": "boolean",
+            "description": "Whole-program optimization."
+          },
+          "unitPaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "description": "Directories searched for units (-I)."
+          },
+          "defines": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "description": "Conditional symbols defined for the build (-D)."
+          },
+          "libraryPaths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "description": "Directories searched for libraries (-L)."
+          },
+          "libraries": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "description": "Libraries to link (-l)."
+          },
+          "generators": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 255
+            },
+            "description": "Source generator programs run at compile time."
+          },
+          "generatedDir": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Where the generators' output goes (default: gen)."
+          },
+          "generatorTimeout": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "description": "Seconds a generator may run."
+          },
+          "warnings": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Warning settings.",
+            "properties": {
+              "asErrors": {
+                "type": "boolean"
+              },
+              "unusedVariable": {
+                "type": "boolean"
+              },
+              "deprecated": {
+                "type": "boolean"
+              },
+              "unsafe": {
+                "type": "boolean"
+              }
+            }
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Runtime checks.",
+            "properties": {
+              "range": {
+                "type": "boolean"
+              },
+              "overflow": {
+                "type": "boolean"
+              }
+            }
+          },
+          "safety": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Memory safety.",
+            "properties": {
+              "safe": {
+                "enum": [
+                  "standard",
+                  "checked",
+                  "verified"
+                ],
+                "description": "standard, checked (runtime checks) or verified (checked plus compile-time pointer checks)."
+              }
+            }
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Project version."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "One-line description."
+          },
+          "main": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "The program (or unit) to compile, relative to this file."
+          },
+          "output": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "The executable to write, relative to this file."
+          }
+        }
+      }
+    }
+  }
+}

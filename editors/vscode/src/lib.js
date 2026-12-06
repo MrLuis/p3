@@ -1,0 +1,95 @@
+'use strict';
+// Logic of the extension that does not need the vscode module (tested by test/run.js).
+const fs = require('fs');
+const path = require('path');
+
+const DIAG_RE = /^(.+?):(\d+):(\d+):\s+(fatal error|error|warning|note):\s+(.*)$/;
+
+/** Parses the compiler's diagnostics: [{file, line, column, severity, message}] (1-based). */
+function parseDiagnostics(text) {
+  const out = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const m = DIAG_RE.exec(raw);
+    if (m) out.push({ file: m[1], line: +m[2], column: +m[3], severity: m[4] === 'fatal error' ? 'error' : m[4], message: m[5] });
+  }
+  return out;
+}
+
+/** The nearest directory at or above `dir` holding a p3.json, or undefined. */
+function findProjectDir(dir, stopAt) {
+  let d = path.resolve(dir);
+  const stop = stopAt ? path.resolve(stopAt) : path.parse(d).root;
+  for (;;) {
+    if (fs.existsSync(path.join(d, 'p3.json'))) return d;
+    if (d === stop || path.dirname(d) === d) return undefined;
+    d = path.dirname(d);
+  }
+}
+
+/** Reads p3.json (the compiler's JSON has no comments); undefined if missing or malformed. */
+function readProject(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'p3.json'), 'utf8')); } catch (e) { return undefined; }
+}
+
+/** The executable a project builds, absolute; with .exe on Windows. */
+function projectOutput(dir, proj, platform) {
+  platform = platform || process.platform;
+  let out = proj && proj.output;
+  if (!out) {
+    const main = (proj && proj.main) || '';
+    out = path.basename(main, path.extname(main)) || 'a.out';
+  }
+  let abs = path.resolve(dir, out);
+  if (platform === 'win32' && !/\.exe$/i.test(abs)) abs += '.exe';
+  return abs;
+}
+
+/** Command-line arguments (after the p3 executable) for a task definition. */
+function taskArgs(def) {
+  const a = [];
+  if (def.task) a.push('task', def.task);
+  a.push('--fdiagnostics-color=never');
+  switch (def.command) {
+    case 'check': a.push('--check'); break;
+    case 'build': case 'run': break;
+    default: throw new Error('unknown p3 task command: ' + def.command);
+  }
+  if (def.profile === 'debug') a.push('-g', '-O0');
+  else if (def.profile === 'release') a.push('-O2');
+  return a;
+}
+
+/** Quotes one word for a shell command line (POSIX and cmd.exe alike: double quotes). */
+function quote(s) { return /^[\w@%+=:,./\\-]+$/.test(s) ? s : '"' + s.replace(/(["\\$`])/g, '\\$1') + '"'; }
+
+/** Which debugger backend to use, from what is installed. */
+function pickBackend(requested, installed) {
+  const has = (id) => installed.includes(id);
+  if (requested && requested !== 'auto') return requested;
+  if (has('vadimcn.vscode-lldb')) return 'codelldb';
+  if (has('ms-vscode.cpptools')) return 'cppdbg';
+  return 'lldb-dap';
+}
+
+/** The debug configuration handed to the backend. */
+function backendConfig(backend, cfg, ctx) {
+  const common = { name: cfg.name || 'Debug P3', program: ctx.program, args: cfg.args || [], cwd: cfg.cwd || ctx.cwd, request: 'launch' };
+  const pyLldb = ctx.debugDir.replace(/\\/g, '/') + '/p3_lldb.py';
+  const pyGdb = ctx.debugDir.replace(/\\/g, '/') + '/p3_gdb.py';
+  const syms = [];
+  if (cfg.stopOnRuntimeErrors !== false) syms.push('__pas_runtime_error');
+  if (cfg.stopOnPascalExceptions) syms.push('__pas_raise');
+  if (backend === 'cppdbg') {
+    return { ...common, type: 'cppdbg', MIMode: 'gdb', stopAtEntry: false,
+      setupCommands: [
+        { text: '-enable-pretty-printing', ignoreFailures: true },
+        { text: 'source ' + pyGdb, ignoreFailures: true },
+        ...syms.map((s) => ({ text: 'break ' + s, ignoreFailures: true })),
+      ] };
+  }
+  const initCommands = ['command script import "' + pyLldb + '"', ...syms.map((s) => 'breakpoint set --name ' + s)];
+  if (backend === 'lldb-dap') return { ...common, type: 'lldb-dap', initCommands };
+  return { ...common, type: 'lldb', initCommands };
+}
+
+module.exports = { parseDiagnostics, findProjectDir, readProject, projectOutput, taskArgs, quote, pickBackend, backendConfig };
