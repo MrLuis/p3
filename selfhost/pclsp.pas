@@ -12,7 +12,7 @@ unit pclsp;
 
 interface
 
-uses pcsys, pcutil, pcjson, pcpos, pcproject;
+uses pcsys, pcutil, pcjson, pcpos, pcproject, pcindex;
 
 type
   TLspOptions = record
@@ -24,6 +24,12 @@ type
 { Serves until "exit" or the end of the input; the exit code (0 after a
   shutdown request, else 1). }
 function lspRun(const opts: TLspOptions): longint;
+
+{ p3-lsp --dump-index: the symbol index of file (analysed over the disk's
+  text, with the include directories) as text on standard output; 1 if the
+  file does not parse. }
+function lspDumpIndex(const opts: TLspOptions; const file_: string;
+                      const includeDirs: TPtrList): longint;
 
 implementation
 
@@ -41,9 +47,9 @@ type
     list: PJVal;
   end;
 
-  PStrBox = ^TStrBox;
-  TStrBox = record
-    s: string;
+  PIndexBox = ^TIndexBox;
+  TIndexBox = record
+    idx: PSymbolIndex;
   end;
 
 var
@@ -53,6 +59,7 @@ var
   utf16: boolean;
   docs: TPtrList;      { of PDoc, in the order opened }
   dirty: boolean;
+  indexes: TIntMap;       { by the id of the root's name: PIndexBox, its last good index }
   lastPublished: TIntMap; { by the id of the path's name: PStrBox, the message }
   publishedBy: TIntMap;   { by the root's name id: PJVal, an array of strings }
 
@@ -305,9 +312,25 @@ end;
 
 { --- Analysis --- }
 
+procedure putIndex(const root: string; idx: PSymbolIndex);
+var
+  box: PIndexBox;
+  id: longint;
+begin
+  id := intern(root)^.id;
+  box := PIndexBox(mapGet(indexes, id));
+  if box = nil then
+  begin
+    box := PIndexBox(arenaAlloc(sizeof(TIndexBox)));
+    mapPut(indexes, id, box);
+  end;
+  box^.idx := idx;
+end;
+
 { runs the compiler on root over the open documents: the diagnostics (an
   array), or nil if the analysis failed }
-function analyse(const root: string): PJVal;
+function analyse(const root: string; const includeDirs: TPtrList; useOverlay: boolean;
+                 var index: PSymbolIndex): PJVal;
 var
   req, ov, reply_: PJVal;
   args: TPtrList;
@@ -319,13 +342,15 @@ var
   v: PJVal;
 begin
   analyse := nil;
+  index := nil;
   req := jObj;
   ov := jObj;
-  for i := 0 to docs.count - 1 do
-  begin
-    d := PDoc(listGet(docs, i));
-    jSet(ov, d^.path, jStr(d^.text));
-  end;
+  if useOverlay then
+    for i := 0 to docs.count - 1 do
+    begin
+      d := PDoc(listGet(docs, i));
+      jSet(ov, d^.path, jStr(d^.text));
+    end;
   jSet(req, 'overlay', ov);
   if utf16 then
     jSet(req, 'encoding', jStr('utf-16'))
@@ -335,6 +360,11 @@ begin
   argAdd(args, options.compiler);
   argAdd(args, '--lsp-analyze');
   argAdd(args, '--default-mode=' + options.defaultMode);
+  for i := 0 to includeDirs.count - 1 do
+  begin
+    argAdd(args, '-I');
+    argAdd(args, nameStr(PName(listGet(includeDirs, i))));
+  end;
   argAdd(args, root);
   bufInit(cap);
   code := execCapture(args, jWrite(req), cap);
@@ -361,6 +391,8 @@ begin
   v := jGet(reply_, 'diagnostics');
   if jIsKind(v, jkArray) then
     analyse := v;
+  if jIsKind(jGet(reply_, 'index'), jkObject) then
+    index := indexFromJson(jGet(reply_, 'index'));
 end;
 
 function fileSlot(var byFile: TPtrList; const path: string): PFileDiags;
@@ -397,7 +429,10 @@ var
   doc: PDoc;
   isNow: boolean;
   tmp: pointer;
+  idx: PSymbolIndex;
+  noDirs: TPtrList;
 begin
+  listInit(noDirs);
   { every open program or unit is a root (an include file is analysed
     through the file that includes it) }
   listInit(roots);
@@ -421,7 +456,9 @@ begin
   for i := 0 to roots.count - 1 do
   begin
     root := nameStr(PName(listGet(roots, i)));
-    diags := analyse(root);
+    diags := analyse(root, noDirs, true, idx);
+    if idx <> nil then
+      putIndex(root, idx);
     if diags = nil then
       continue; { keep what was published }
     { the diagnostics by file: the root's own always (an empty list clears
@@ -695,6 +732,7 @@ begin
   dirty := false;
   mapInit(lastPublished);
   mapInit(publishedBy);
+  mapInit(indexes);
   exitCode := 1;
   running := true;
   closed := false;
@@ -734,6 +772,38 @@ begin
       analyseAll;
   end;
   lspRun := exitCode;
+end;
+
+function lspDumpIndex(const opts: TLspOptions; const file_: string;
+                      const includeDirs: TPtrList): longint;
+var
+  diags: PJVal;
+  idx: PSymbolIndex;
+  root: string;
+  i: longint;
+  d: PJVal;
+begin
+  options := opts;
+  listInit(docs);
+  utf16 := false;
+  root := absolutePath(file_);
+  diags := analyse(root, includeDirs, false, idx);
+  if idx = nil then
+  begin
+    for i := 0 to jCount(diags) - 1 do
+    begin
+      d := PJVal(listGet(diags^.items, i));
+      sysWrite(sysErr, jAsString(jGet(d, 'path'), '') + ':' +
+               intToStr(jAsInt(jGet(jGet(d, 'begin'), 'line'), 0) + 1) + ':' +
+               intToStr(jAsInt(jGet(jGet(d, 'begin'), 'character'), 0) + 1) + ': ' +
+               jAsString(jGet(d, 'message'), '') + #10);
+    end;
+    sysWrite(sysErr, 'p3-lsp: no index (the file does not parse)' + #10);
+    exit(1);
+  end;
+  sysWrite(sysOut, dumpIndex(idx));
+  sysFlush;
+  lspDumpIndex := 0;
 end;
 
 end.

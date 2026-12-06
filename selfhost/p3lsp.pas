@@ -33,19 +33,34 @@ end;
 var
   opts: TLspOptions;
   i: longint;
-  a, value: string;
+  a, value, dumpFile: string;
   code: longint;
+  dirs: TPtrList;
 begin
   sysInit;
   opts.debounceMs := 150;
   opts.defaultMode := 'objfpc';
   opts.compiler := '';
+  dumpFile := '';
+  listInit(dirs);
   if not sysGetEnv('P3_LSP_COMPILER', opts.compiler) then
     opts.compiler := '';
-  for i := 1 to paramcount do
+  i := 1;
+  while i <= paramcount do
   begin
     a := sysParamStr(i);
-    if copy(a, 1, 14) = '--debounce-ms=' then
+    i := i + 1;
+    if (a = '--dump-index') and (i <= paramcount) then
+    begin
+      dumpFile := sysParamStr(i);
+      i := i + 1;
+    end
+    else if (a = '-I') and (i <= paramcount) then
+    begin
+      listAdd(dirs, intern(sysParamStr(i)));
+      i := i + 1;
+    end
+    else if copy(a, 1, 14) = '--debounce-ms=' then
       opts.debounceMs := numberOf(copy(a, 15, length(a)))
     else if copy(a, 1, 15) = '--default-mode=' then
     begin
@@ -75,7 +90,10 @@ begin
   end;
   if opts.compiler = '' then
     opts.compiler := dirOf(sysParamStr(0)) + '/p3';
-  code := lspRun(opts);
+  if dumpFile <> '' then
+    code := lspDumpIndex(opts, dumpFile, dirs)
+  else
+    code := lspRun(opts);
   sysFlush;
   sysExit(code);
 end.

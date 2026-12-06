@@ -11,18 +11,23 @@ unit pcanalysis;
 
   Request: a JSON object with "encoding" ("utf-8" or "utf-16") and "overlay"
   (the text of each open file, by its path).
-  Reply: a JSON object with "diagnostics", a list of objects with "begin" and
+  Reply: a JSON object with "index" (the symbol index, when the file parsed)
+  and "diagnostics", a list of objects with "begin" and
   "end" (each a "line" and "character"), "message", "path" ("" for none) and
   "severity". }
 
 interface
 
-uses pcsys, pcutil, pcjson, pcdiag, pcpos, pcproject;
+uses pcsys, pcutil, pcjson, pcdiag, pcast, pcpos, pcproject, pcindex;
 
 { Reads the request from standard input and installs its overlay and the
   diagnostics collector; false (after saying why on standard error) if the
   request is not valid. }
 function analysisBegin: boolean;
+
+{ Records the symbol index of the checked root (a program or a unit) and the
+  units it uses, to be written with the diagnostics. }
+procedure analysisIndex(root: PDecl; const units: TPtrList);
 
 { Writes the collected diagnostics to standard output. }
 procedure analysisEnd;
@@ -39,6 +44,7 @@ var
   overlay: TIntMap;  { by the id of the absolute path's name: POverlayEntry }
   utf16: boolean;
   found: PJVal;      { the array of diagnostics }
+  indexJson: PJVal;  { the symbol index, or nil }
 
 function overlayText(const path: string; var data: PCharArray; var len: int64): boolean;
 var
@@ -186,6 +192,7 @@ begin
   analysisBegin := false;
   mapInit(overlay);
   found := jArr;
+  indexJson := nil;
   utf16 := true;
   if not sysReadFile('-', data, len) then
   begin
@@ -215,6 +222,12 @@ begin
   analysisBegin := true;
 end;
 
+procedure analysisIndex(root: PDecl; const units: TPtrList);
+begin
+  if root <> nil then
+    indexJson := indexToJson(buildIndex(root, units));
+end;
+
 procedure analysisEnd;
 var
   reply: PJVal;
@@ -222,6 +235,8 @@ var
 begin
   reply := jObj;
   jSet(reply, 'diagnostics', found);
+  if indexJson <> nil then
+    jSet(reply, 'index', indexJson);
   s := jWrite(reply) + #10;
   sysWrite(sysOut, s);
   sysFlush;
