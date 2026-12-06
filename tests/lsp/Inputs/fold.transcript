@@ -1,0 +1,7 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/app.pas", "languageId": "p3", "version": 1, "text": "program app;\n\n{ a comment\n  over two lines }\n\n{$region types}\ntype\n  TPoint = record\n    X, Y: integer;\n  end;\n\n  TShape = class\n  private\n    FName: string;\n  public\n    procedure Draw; virtual;\n    class function Make: TShape;\n  end;\n\n  TShapeClass = class of TShape;\n{$endregion}\n\n{$ifdef DEBUG}\nconst Debug = true;\n{$endif}\n\nprocedure TShape.Draw;\nbegin\n  writeln('begin end');\nend;\n\nclass function TShape.Make: TShape;\nbegin\n  Result := TShape.Create;\nend;\n\nvar\n  i: integer;\nbegin\n  repeat\n    i := i + 1;\n  until i > 3;\n  case i of\n    1: writeln('one');\n    2: begin\n         writeln('two');\n         writeln('more');\n       end;\n  end;\n  try\n    i := 0;\n  finally\n    i := 1;\n  end;\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 1 folding ranges
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/foldingRange", "params": {"textDocument": {"uri": "@URI@/app.pas"}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

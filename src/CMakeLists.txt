@@ -118,6 +118,7 @@ target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen p3LLD)
 add_library(p3LSP STATIC
   lsp/Analysis.cpp
   lsp/Complete.cpp
+  lsp/Features.cpp
   lsp/Index.cpp
   lsp/Navigate.cpp
   lsp/Positions.cpp

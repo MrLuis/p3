@@ -126,6 +126,11 @@ class Server {
   json::Value rename(const llvm::json::Object &P);
   json::Value workspaceSymbols(const llvm::json::Object &P);
 
+  // --- folding and colour (Features.cpp)
+  json::Value foldingRanges(const llvm::json::Object &P);
+  json::Value semanticTokens(const llvm::json::Object &P);
+  static json::Value semanticTokensLegend();
+
   void analyseAll();
   void analyseProjects();
   bool ProjectsStale = true;

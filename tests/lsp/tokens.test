@@ -1,0 +1,11 @@
+; p3-lsp: semantic tokens, the names the checker resolved: relative line and
+; column, length, type and modifiers (declaration, readonly, defaultLibrary
+; for the units of p3's library and what they declare). Over a program that
+; uses a unit of the project and one of the library.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/refs/. %t
+; RUN: %lsp-session %t %S/Inputs/tokens.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "semanticTokensProvider": {"full": true, "legend": {"tokenModifiers": ["declaration", "readonly", "defaultLibrary"], "tokenTypes": ["namespace", "type", "class", "interface", "struct", "enum", "enumMember", "function", "method", "property", "variable", "parameter"]}}
+; CHECK: "id": 2, "jsonrpc": "2.0", "result": {"data": [0, 8, 4, 0, 1, 1, 5, 6, 0, 0, 0, 8, 4, 0, 4, 2, 2, 2, 10, 1, 0, 4, 7, 2, 0, 1, 2, 5, 10, 1, 1, 2, 1, 10, 1, 0, 3, 6, 5, 0, 2, 2, 2, 10, 0, 0, 6, 7, 2, 0, 0, 8, 6, 8, 0, 1, 2, 2, 10, 0, 0, 3, 4, 10, 0, 1, 2, 5, 10, 0, 0, 9, 2, 10, 0, 0, 3, 4, 8, 0, 0, 7, 5, 7, 0, 0, 11, 5, 7, 4, 1, 2, 1, 10, 0, 0, 5, 5, 6, 2, 1, 10, 2, 10, 0, 0, 3, 8, 8, 0, 0, 20, 5, 10, 0, 0, 16, 2, 10, 0, 0, 3, 4, 9, 0]}
+; CHECK: exit: 0

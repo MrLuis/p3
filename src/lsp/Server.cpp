@@ -102,6 +102,9 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"documentHighlightProvider", true},
            {"renameProvider", json::Object{{"prepareProvider", true}}},
            {"workspaceSymbolProvider", true},
+           {"foldingRangeProvider", true},
+           {"semanticTokensProvider",
+            json::Object{{"legend", semanticTokensLegend()}, {"full", true}}},
            {"textDocumentSync",
             json::Object{{"openClose", true},
                          {"change", 1}, // the whole text
@@ -330,6 +333,19 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
       replyError(*ID, -32803, RequestError); // RequestFailed: the client shows the message
     else
       reply(*ID, std::move(R));
+    return true;
+  }
+  if (*Method == "textDocument/foldingRange") {
+    if (ID)
+      reply(*ID, foldingRanges(*Params));
+    return true;
+  }
+  if (*Method == "textDocument/semanticTokens/full") {
+    if (!ID)
+      return true;
+    if (Dirty)
+      analyseAll();
+    reply(*ID, semanticTokens(*Params));
     return true;
   }
   if (*Method == "textDocument/definition" || *Method == "textDocument/hover" ||
