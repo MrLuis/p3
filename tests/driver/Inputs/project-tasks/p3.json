@@ -1,0 +1,13 @@
+{
+  "name": "demo",
+  "main": "src/app.pas",
+  "output": "bin/app",
+  "mode": "objfpc",
+  "defines": ["BASE"],
+  "optimize": 0,
+  "tasks": [
+    { "name": "dev", "debug": true, "defines": ["EXTRA", "BASE"] },
+    { "name": "release", "output": "bin/app-release", "optimize": 2, "defines": ["RELEASE"] },
+    { "name": "plain" }
+  ]
+}

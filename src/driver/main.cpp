@@ -11,6 +11,10 @@
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
+
+#include <cstring>
+#include <string>
+#include <vector>
 #ifdef P3_EMBED_LLD
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/CommandFlags.h"
@@ -239,6 +243,12 @@ static cl::opt<std::string> ProjectFile(
              "in the input file's directory or its parents)"),
     cl::value_desc("file"), cl::cat(P3Category));
 
+static cl::opt<std::string> Task(
+    "task",
+    cl::desc("Use the settings of the project file's task <name> (also: "
+             "p3 task <name>)"),
+    cl::value_desc("name"), cl::cat(P3Category));
+
 static cl::opt<bool> NoProject("no-project",
                                cl::desc("Do not read a project file (p3.json)"),
                                cl::cat(P3Category));
@@ -278,6 +288,32 @@ int main(int argc, char **argv) {
 #endif
   cl::HideUnrelatedOptions(P3Category);
   cl::SetVersionPrinter(printVersion);
+  // p3 task <name> [options]: --task=<name> [options]. "task" comes first,
+  // or after options of the --name=value form only (a wrapper's
+  // -fdiagnostics-color=never): any other option may take "task" as its value.
+  std::vector<std::string> TaskArgs;
+  std::vector<const char *> TaskArgv;
+  {
+    int T = 1;
+    while (T < argc && argv[T][0] == '-' && std::strchr(argv[T], '='))
+      ++T;
+    if (T < argc && std::string(argv[T]) == "task") {
+      if (T + 1 >= argc || argv[T + 1][0] == '-') {
+        llvm::errs() << "p3: error: 'task' needs the name of a task of the "
+                        "project file: p3 task <name>\n";
+        return 1;
+      }
+      TaskArgs.push_back(std::string("--task=") + argv[T + 1]);
+      for (int I = 0; I < T; ++I)
+        TaskArgv.push_back(argv[I]);
+      TaskArgv.push_back(TaskArgs[0].c_str());
+      for (int I = T + 2; I < argc; ++I)
+        TaskArgv.push_back(argv[I]);
+      TaskArgv.push_back(nullptr);
+      argc = static_cast<int>(TaskArgv.size()) - 1;
+      argv = const_cast<char **>(TaskArgv.data());
+    }
+  }
   cl::ParseCommandLineOptions(argc, argv,
                               "p3 - Pascal compiler targeting LLVM\n");
 
@@ -350,6 +386,7 @@ int main(int argc, char **argv) {
   Opts.ProfileInstrUse = ProfileInstrUse;
   Opts.ProjectFile = ProjectFile;
   Opts.NoProject = NoProject;
+  Opts.Task = Task;
   Opts.GivenOutput = OutputFile.getNumOccurrences() > 0;
   Opts.GivenMode = Mode.getNumOccurrences() > 0;
   Opts.GivenSafe = Safe.getNumOccurrences() > 0;

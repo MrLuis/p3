@@ -106,6 +106,9 @@ struct CompilerOptions {
   /// look for one), --no-project.
   std::string ProjectFile;
   bool NoProject = false;
+  /// --task=<name> (or `p3 task <name>`): the project file's task of that
+  /// name, whose settings go over the project's own.
+  std::string Task;
   /// Options with a value given on the command line, which override the
   /// project file's settings (flags only add to them).
   bool GivenOutput = false, GivenMode = false, GivenSafe = false,

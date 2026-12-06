@@ -1,0 +1,58 @@
+; Tasks in the project file (p3.json): "tasks" is an array of objects, each
+; with a "name" and any of the project's settings, which go over the
+; project's own (scalars and lists replace). `p3 task <name>` (or
+; --task=<name>) builds with the settings of that task; the command line
+; still wins over them.
+; RUN: rm -rf %t && mkdir -p %t && cp -R %S/Inputs/project-tasks %t/
+;
+; --- A task's settings over the project's ----------------------------------
+; "dev": defines EXTRA and BASE (the list replaces the project's), debug on.
+; RUN: cd %t/project-tasks && %p3-project task dev 2>&1 | count 0
+; RUN: %t/project-tasks/bin/app | FileCheck --check-prefix=DEV %s
+; DEV: dev, extra
+; DEV-NEXT: base
+; "release": its own output and defines (no BASE: the list replaced it).
+; RUN: cd %t/project-tasks && %p3-project task release 2>&1 | count 0
+; RUN: %t/project-tasks/bin/app-release | FileCheck --check-prefix=REL %s
+; REL: release
+; REL-NOT: base
+; A task with nothing but a name is the project itself.
+; RUN: rm -rf %t/project-tasks/bin && cd %t/project-tasks && %p3-project task plain
+; RUN: %t/project-tasks/bin/app | FileCheck --check-prefix=PLAIN %s
+; PLAIN: dev
+; PLAIN-NEXT: base
+; Without a task the tasks are not used.
+; RUN: rm -rf %t/project-tasks/bin && cd %t/project-tasks && %p3-project
+; RUN: %t/project-tasks/bin/app | FileCheck --check-prefix=PLAIN %s
+;
+; --- --task=<name>, the command line over the task -------------------------
+; RUN: cd %t/project-tasks && %p3-project --task=release -o %t/rel2 && %t/rel2 | FileCheck --check-prefix=REL %s
+; RUN: cd %t/project-tasks && %p3-project task release -o %t/rel3 && %t/rel3 | FileCheck --check-prefix=REL %s
+; RUN: cd %t/project-tasks && %p3-project task release --emit-ast | FileCheck --check-prefix=AST %s
+; AST: ProgramDecl 'app'
+;
+; --- Errors ----------------------------------------------------------------
+; RUN: cd %t/project-tasks && not %p3-project task nope 2>&1 | FileCheck --check-prefix=NOTASK %s
+; NOTASK: p3: error: no task 'nope' in the project file 'p3.json' (it has: dev, release, plain)
+; RUN: cd %t && not %p3-project task x --project=%S/Inputs/project-tasks/files/no-tasks.json 2>&1 | FileCheck --check-prefix=NONE %s
+; NONE: p3: error: no task 'x' in the project file '{{.*}}no-tasks.json' (it has no tasks)
+; RUN: cd %t/project-tasks && not %p3-project task 2>&1 | FileCheck --check-prefix=NAME %s
+; RUN: cd %t/project-tasks && not %p3-project task -g 2>&1 | FileCheck --check-prefix=NAME %s
+; NAME: p3: error: 'task' needs the name of a task of the project file: p3 task <name>
+; RUN: cd %t/project-tasks && not %p3-project task dev --no-project 2>&1 | FileCheck --check-prefix=NOPROJ %s
+; NOPROJ: p3: error: task 'dev' needs the project file, and --no-project is given
+; RUN: mkdir -p %t/lonely && cp %S/Inputs/project-tasks/files/app.pas %t/lonely/ && cd %t/lonely && not %p3-project task dev app.pas 2>&1 | FileCheck --check-prefix=NOFILE %s
+; NOFILE: p3: error: task 'dev': no project file (p3.json) found
+;
+; Tasks checked as the project's settings are: names with the task's name
+; in front, a name needed and unique, no tasks in a task.
+; RUN: not %p3-project --project=%S/Inputs/project-tasks/files/bad-tasks.json -ferror-limit=0 %S/Inputs/project-tasks/files/app.pas 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: bad-tasks.json:4:32: error: 'tasks[a].optimize' must be an integer from 0 to 3
+; BAD: bad-tasks.json:5:15: error: duplicate task 'a'
+; BAD: bad-tasks.json:6:5: error: a task needs a "name" (a non-empty string)
+; BAD: bad-tasks.json:7:20: warning: unknown setting 'tasks[b].tasks'; ignored
+; BAD: bad-tasks.json:7:33: warning: unknown setting 'tasks[b].colour'; ignored
+; BAD: bad-tasks.json:7:72: error: 'tasks[b].warnings.asErrors' must be true or false
+; BAD: bad-tasks.json:8:5: error: 'tasks[4]' must be an object
+; RUN: not %p3-project --project=%S/Inputs/project-tasks/files/not-array.json %S/Inputs/project-tasks/files/app.pas 2>&1 | FileCheck --check-prefix=ARR %s
+; ARR: not-array.json:1:31: error: 'tasks' must be an array of objects

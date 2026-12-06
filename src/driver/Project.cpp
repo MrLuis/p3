@@ -14,6 +14,7 @@
 
 #include "llvm/Support/FileSystem.h"
 
+#include <algorithm>
 #include <cctype>
 
 #include <memory>
@@ -497,23 +498,85 @@ public:
   SettingsChecker(SourceLocation Start, DiagnosticsEngine &D)
       : Start(Start), Diags(D) {}
 
-  void check(const JValue &Root, Settings &S) {
+  /// The project's settings, then its tasks: each one the project's settings
+  /// with its own over them (scalars replace, lists replace); S ends as
+  /// the selected task's (Task, if not empty).
+  void check(const JValue &Root, Settings &S, const std::string &Task) {
     checkDuplicates(Root, "");
+    members(Root, S, "", /*InTask=*/false);
+    const JValue *Tasks = nullptr;
+    for (const JValue::Member &M : Root.Members)
+      if (M.Name == "tasks")
+        Tasks = M.Value.get();
+    if (!Tasks)
+      return;
+    if (Tasks->K != JValue::Array) {
+      bad(*Tasks, "tasks", "an array of objects");
+      return;
+    }
+    std::vector<std::string> Names;
+    for (size_t I = 0; I < Tasks->Elems.size(); ++I) {
+      const JValue &T = *Tasks->Elems[I];
+      if (T.K != JValue::Object) {
+        bad(T, "tasks[" + std::to_string(I) + "]", "an object");
+        continue;
+      }
+      const JValue *NameV = nullptr;
+      for (const JValue::Member &M : T.Members)
+        if (M.Name == "name")
+          NameV = M.Value.get();
+      if (!NameV || NameV->K != JValue::String || NameV->Text.empty()) {
+        Diags.error(rangeOf(T).getBegin(),
+                    "a task needs a \"name\" (a non-empty string)",
+                    {rangeOf(T)});
+        continue;
+      }
+      if (std::find(Names.begin(), Names.end(), NameV->Text) != Names.end()) {
+        Diags.error(rangeOf(*NameV).getBegin(),
+                    "duplicate task '" + NameV->Text + "'", {rangeOf(*NameV)});
+        continue;
+      }
+      Names.push_back(NameV->Text);
+      std::string Prefix = "tasks[" + NameV->Text + "].";
+      checkDuplicates(T, Prefix);
+      Settings Own = S; // the project's, as the task's starting point
+      members(T, Own, Prefix, /*InTask=*/true);
+      if (NameV->Text == Task)
+        S = std::move(Own);
+    }
+    Known = std::move(Names);
+  }
+
+  /// The names of the project's tasks (after check).
+  const std::vector<std::string> &taskNames() const { return Known; }
+
+private:
+  std::vector<std::string> Known;
+
+  void members(const JValue &Root, Settings &S, const std::string &Where,
+               bool InTask) {
     for (const JValue::Member &M : Root.Members) {
       const JValue &V = *M.Value;
       const std::string &N = M.Name;
+      if (N == "tasks") {
+        if (InTask)
+          unknown(M, Where); // no tasks inside a task
+        continue;            // (the project's: check() reads it)
+      }
+      if (InTask && N == "name")
+        continue; // the task's own name: check() read it
       if (N == "name" || N == "version" || N == "description") {
-        string(V, N); // for people and tools: not used by p3
+        string(V, Where + N); // for people and tools: not used by p3
       } else if (N == "main") {
-        S.Main = string(V, N);
+        S.Main = string(V, Where + N);
       } else if (N == "output") {
-        S.Output = string(V, N);
+        S.Output = string(V, Where + N);
       } else if (N == "target") {
-        S.Target = string(V, N);
+        S.Target = string(V, Where + N);
       } else if (N == "cpu") {
-        S.CPU = string(V, N);
+        S.CPU = string(V, Where + N);
       } else if (N == "features") {
-        S.Features = string(V, N);
+        S.Features = string(V, Where + N);
       } else if (N == "mode") {
         if (V.K == JValue::String && V.Text == "iso")
           S.Mode = LangMode::ISO;
@@ -522,41 +585,46 @@ public:
         else if (V.K == JValue::String && V.Text == "objfpc")
           S.Mode = LangMode::ObjFPC;
         else
-          bad(V, N, "\"iso\", \"tp\" or \"objfpc\"");
+          bad(V, Where + N, "\"iso\", \"tp\" or \"objfpc\"");
       } else if (N == "optimize") {
-        S.OptLevel = integer(V, N, 3, "an integer from 0 to 3");
+        S.OptLevel = integer(V, Where + N, 3, "an integer from 0 to 3");
       } else if (N == "errorLimit") {
-        S.ErrorLimit = integer(V, N, 999999999, "an integer (0: no limit)");
+        S.ErrorLimit = integer(V, Where + N, 999999999, "an integer (0: no limit)");
       } else if (N == "debug") {
-        S.Debug = boolean(V, N);
+        S.Debug = boolean(V, Where + N);
       } else if (N == "separateUnits") {
-        S.SeparateUnits = boolean(V, N);
+        S.SeparateUnits = boolean(V, Where + N);
       } else if (N == "wholeProgram") {
-        S.WholeProgram = boolean(V, N);
+        S.WholeProgram = boolean(V, Where + N);
       } else if (N == "unitPaths") {
-        strings(V, N, S.UnitPaths);
+        S.UnitPaths.clear(); // (in a task: replaces the project's)
+        strings(V, Where + N, S.UnitPaths);
       } else if (N == "defines") {
-        strings(V, N, S.Defines);
+        S.Defines.clear(); // (in a task: replaces the project's)
+        strings(V, Where + N, S.Defines);
       } else if (N == "libraryPaths") {
-        strings(V, N, S.LibraryPaths);
+        S.LibraryPaths.clear(); // (in a task: replaces the project's)
+        strings(V, Where + N, S.LibraryPaths);
       } else if (N == "libraries") {
-        strings(V, N, S.Libraries);
+        S.Libraries.clear(); // (in a task: replaces the project's)
+        strings(V, Where + N, S.Libraries);
       } else if (N == "generators") {
-        strings(V, N, S.Generators);
+        S.Generators.clear(); // (in a task: replaces the project's)
+        strings(V, Where + N, S.Generators);
       } else if (N == "generatedDir") {
-        S.GeneratedDir = string(V, N);
+        S.GeneratedDir = string(V, Where + N);
       } else if (N == "generatorTimeout") {
-        S.GeneratorTimeout = integer(V, N, 86400, "an integer from 1 to 86400");
+        S.GeneratorTimeout = integer(V, Where + N, 86400, "an integer from 1 to 86400");
         if (S.GeneratorTimeout && *S.GeneratorTimeout == 0) {
-          bad(V, N, "an integer from 1 to 86400");
+          bad(V, Where + N, "an integer from 1 to 86400");
           S.GeneratorTimeout.reset();
         }
       } else if (N == "warnings" || N == "checks" || N == "safety") {
         if (V.K != JValue::Object) {
-          bad(V, N, "an object");
+          bad(V, Where + N, "an object");
           continue;
         }
-        std::string Prefix = N + ".";
+        std::string Prefix = Where + N + ".";
         checkDuplicates(V, Prefix);
         for (const JValue::Member &Sub : V.Members) {
           const JValue &SV = *Sub.Value;
@@ -586,7 +654,7 @@ public:
             unknown(Sub, Prefix);
         }
       } else {
-        unknown(M, "");
+        unknown(M, Where);
       }
     }
   }
@@ -602,8 +670,14 @@ std::string projectPath(const std::string &Base, const std::string &P) {
 
 bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
                            DiagnosticsEngine &Diags) {
-  if (Opts.NoProject)
+  if (Opts.NoProject) {
+    if (!Opts.Task.empty()) {
+      Diags.error("task '" + llvm::Twine(Opts.Task) +
+                  "' needs the project file, and --no-project is given");
+      return false;
+    }
     return true;
+  }
   // The file, and the directory its paths are relative to (Base).
   std::string Path, Base;
   if (!Opts.ProjectFile.empty()) {
@@ -623,8 +697,14 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
         Path = Base + "p3.json";
         break;
       }
-    if (Path.empty())
+    if (Path.empty()) {
+      if (!Opts.Task.empty()) {
+        Diags.error("task '" + llvm::Twine(Opts.Task) +
+                    "': no project file (p3.json) found");
+        return false;
+      }
       return true; // no project
+    }
   }
 
   auto FIDOrErr = SM.loadFile(Path);
@@ -640,9 +720,21 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
   if (!Root)
     return false;
   Settings S;
-  SettingsChecker(Start, Diags).check(*Root, S);
+  SettingsChecker Checker(Start, Diags);
+  Checker.check(*Root, S, Opts.Task);
   if (Diags.getNumErrors() != ErrorsBefore)
     return false;
+  if (!Opts.Task.empty() &&
+      std::find(Checker.taskNames().begin(), Checker.taskNames().end(),
+                Opts.Task) == Checker.taskNames().end()) {
+    std::string Have;
+    for (const std::string &N : Checker.taskNames())
+      Have += (Have.empty() ? "" : ", ") + N;
+    Diags.error("no task '" + llvm::Twine(Opts.Task) + "' in the project file '" +
+                llvm::Twine(Path) + "'" +
+                (Have.empty() ? " (it has no tasks)" : " (it has: " + Have + ")"));
+    return false;
+  }
 
   // Command-line values win; lists: the command line's first.
   bool BuildsMain = Opts.InputFile.empty();

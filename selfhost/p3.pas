@@ -189,6 +189,7 @@ begin
   helpLine('    =checked                   -   Runtime safety checks');
   helpLine('    =verified                  -   Checked plus compile-time pointer checks (forces {$T+})');
   helpLine('  --target=<triple>            - Target triple (default: host)');
+  helpLine('  --task=<name>                - Use the settings of the project file''s task <name> (also: p3 task <name>)');
 end;
 
 const
@@ -201,11 +202,11 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program');
-  numValueOpts = 18;
+  numValueOpts = 19;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
-    'generator-timeout', 'emit-model');
+    'generator-timeout', 'emit-model', 'task');
 
 function isFlag(const name: string): boolean;
 var
@@ -308,7 +309,7 @@ var
   targetTriple: string;
   { the project file (p3.json): --project, --no-project; options with a
     value given on the command line, which override its settings }
-  projectFile: string;
+  projectFile, taskName: string;
   noProject: boolean;
   givenOutput, givenMode, givenSafe, givenOptLevel, givenTarget, givenErrorLimit: boolean;
 
@@ -323,8 +324,16 @@ var
   i, slash: longint;
 begin
   if noProject then
+  begin
+    if taskName <> '' then
+    begin
+      diagError(noLoc, 'task ''' + taskName + ''' needs the project file, and ' +
+                       '--no-project is given');
+      sysExit(1);
+    end;
     exit;
-  if not loadProject(projectFile, inputFile, s) then
+  end;
+  if not loadProject(projectFile, inputFile, taskName, s) then
     sysExit(1);
   if s.path = '' then
     exit;
@@ -406,7 +415,7 @@ procedure parseArgs;
 var
   i: longint;
   arg, body, name, value: string;
-  hasValue, positionalOnly: boolean;
+  hasValue, positionalOnly, leadingEq: boolean;
 
   { The value of "-name=value" or of the next argument. }
   function takeValue: string;
@@ -459,6 +468,7 @@ begin
   keepUnused := false;
   separateUnits := false;
   projectFile := '';
+  taskName := '';
   noProject := false;
   givenOutput := false;
   givenMode := false;
@@ -467,10 +477,30 @@ begin
   givenTarget := false;
   givenErrorLimit := false;
   positionalOnly := false;
+  leadingEq := true;
   i := 1;
   while i <= paramcount do
   begin
     arg := sysParamStr(i);
+    { p3 task <name> [options]: --task=<name> [options]. "task" comes first,
+      or after options of the --name=value form only (a wrapper's
+      -fdiagnostics-color=never): any other option may take "task" as its value. }
+    if leadingEq and not positionalOnly and (arg = 'task') then
+    begin
+      if (i >= paramcount) or (length(sysParamStr(i + 1)) = 0) or
+         (sysParamStr(i + 1)[1] = '-') then
+      begin
+        sysWrite(sysErr, 'p3: error: ''task'' needs the name of a task of ' +
+                         'the project file: p3 task <name>' + #10);
+        sysExit(1);
+      end;
+      taskName := sysParamStr(i + 1);
+      i := i + 2;
+      leadingEq := false;
+      continue;
+    end;
+    if not ((length(arg) > 1) and (arg[1] = '-') and (pos('=', arg) > 0)) then
+      leadingEq := false;
     if positionalOnly or (length(arg) < 2) or (arg[1] <> '-') then
     begin
       { '-' alone is standard input }
@@ -566,6 +596,8 @@ begin
       noProject := true
     else if name = 'project' then
       projectFile := takeValue
+    else if name = 'task' then
+      taskName := takeValue
     else if name = 'o' then
     begin
       outputFile := takeValue;

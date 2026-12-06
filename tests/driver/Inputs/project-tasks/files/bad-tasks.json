@@ -1,0 +1,10 @@
+{
+  "main": "app.pas",
+  "tasks": [
+    { "name": "a", "optimize": 9 },
+    { "name": "a" },
+    { "optimize": 1 },
+    { "name": "b", "tasks": [], "colour": 1, "warnings": { "asErrors": 1 } },
+    3
+  ]
+}

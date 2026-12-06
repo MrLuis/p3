@@ -35,9 +35,11 @@ type
   end;
 
 { Finds (projectFile = '': from inputFile's directory up) and reads the
-  project file into s; s.path = '' when there is none. False after
-  reporting an error. }
-function loadProject(const projectFile, inputFile: string;
+  project file into s; s.path = '' when there is none. With task <> '' the
+  settings are those of the project's task of that name: the project's with
+  the task's over them (scalars and lists replace). False after reporting
+  an error. }
+function loadProject(const projectFile, inputFile, task: string;
                      var s: TProjectSettings): boolean;
 
 { A path written in the project file, relative to its directory. }
@@ -143,6 +145,9 @@ var
   len, pos: int64;
   start: TLoc;
   depth: longint;
+  taskNames: string;    { the project's tasks, ', '-separated }
+  taskKeys: string;     { ',' before and after each one: for a lookup }
+  taskFound: boolean;   { the selected task is among them }
 
 procedure jsonError(off: int64; const msg: string);
 begin
@@ -618,31 +623,39 @@ begin
                makeRange(start + m^.nb, start + m^.ne));
 end;
 
-procedure checkSettings(root: PJValue; var s: TProjectSettings);
+procedure checkMembers(root: PJValue; var s: TProjectSettings; const where: string;
+                       inTask: boolean);
 var
   i, k: longint;
   m, sub: PJMember;
   v, sv: PJValue;
   n, prefix, sn, str: string;
 begin
-  checkDuplicates(root, '');
   for i := 0 to root^.members.count - 1 do
   begin
     m := PJMember(listGet(root^.members, i));
     v := m^.value;
     n := m^.name;
+    if n = 'tasks' then
+    begin
+      if inTask then
+        unknown(m, where); { no tasks inside a task }
+      continue; { (the project's: checkSettings reads it) }
+    end;
+    if inTask and (n = 'name') then
+      continue; { the task's own name: checkSettings read it }
     if (n = 'name') or (n = 'version') or (n = 'description') then
-      getString(v, n, str) { for people and tools: not used by p3 }
+      getString(v, where + n, str) { for people and tools: not used by p3 }
     else if n = 'main' then
-      s.hasMain := getString(v, n, s.main)
+      s.hasMain := getString(v, where + n, s.main)
     else if n = 'output' then
-      s.hasOutput := getString(v, n, s.output)
+      s.hasOutput := getString(v, where + n, s.output)
     else if n = 'target' then
-      s.hasTarget := getString(v, n, s.target)
+      s.hasTarget := getString(v, where + n, s.target)
     else if n = 'cpu' then
-      s.hasCPU := getString(v, n, s.cpu)
+      s.hasCPU := getString(v, where + n, s.cpu)
     else if n = 'features' then
-      s.hasFeatures := getString(v, n, s.features)
+      s.hasFeatures := getString(v, where + n, s.features)
     else if n = 'mode' then
     begin
       s.hasMode := true;
@@ -655,39 +668,54 @@ begin
       else
       begin
         s.hasMode := false;
-        bad(v, n, '"iso", "tp" or "objfpc"');
+        bad(v, where + n, '"iso", "tp" or "objfpc"');
       end;
     end
     else if n = 'optimize' then
-      s.hasOptLevel := getInt(v, n, 3, 'an integer from 0 to 3', s.optLevel)
+      s.hasOptLevel := getInt(v, where + n, 3, 'an integer from 0 to 3', s.optLevel)
     else if n = 'errorLimit' then
-      s.hasErrorLimit := getInt(v, n, 999999999, 'an integer (0: no limit)',
+      s.hasErrorLimit := getInt(v, where + n, 999999999, 'an integer (0: no limit)',
                                 s.errorLimit)
     else if n = 'debug' then
-      getBool(v, n, s.debug)
+      getBool(v, where + n, s.debug)
     else if n = 'separateUnits' then
-      getBool(v, n, s.separateUnits)
+      getBool(v, where + n, s.separateUnits)
     else if n = 'wholeProgram' then
-      getBool(v, n, s.wholeProgram)
+      getBool(v, where + n, s.wholeProgram)
     else if n = 'unitPaths' then
-      getStrings(v, n, s.unitPaths)
+    begin
+      listInit(s.unitPaths); { (in a task: replaces the project's) }
+      getStrings(v, where + n, s.unitPaths);
+    end
     else if n = 'defines' then
-      getStrings(v, n, s.defines)
+    begin
+      listInit(s.defines); { (in a task: replaces the project's) }
+      getStrings(v, where + n, s.defines);
+    end
     else if n = 'libraryPaths' then
-      getStrings(v, n, s.libraryPaths)
+    begin
+      listInit(s.libraryPaths); { (in a task: replaces the project's) }
+      getStrings(v, where + n, s.libraryPaths);
+    end
     else if n = 'libraries' then
-      getStrings(v, n, s.libraries)
+    begin
+      listInit(s.libraries); { (in a task: replaces the project's) }
+      getStrings(v, where + n, s.libraries);
+    end
     else if n = 'generators' then
-      getStrings(v, n, s.generators)
+    begin
+      listInit(s.generators); { (in a task: replaces the project's) }
+      getStrings(v, where + n, s.generators);
+    end
     else if n = 'generatedDir' then
-      s.hasGeneratedDir := getString(v, n, s.generatedDir)
+      s.hasGeneratedDir := getString(v, where + n, s.generatedDir)
     else if n = 'generatorTimeout' then
     begin
-      s.hasGeneratorTimeout := getInt(v, n, 86400, 'an integer from 1 to 86400',
+      s.hasGeneratorTimeout := getInt(v, where + n, 86400, 'an integer from 1 to 86400',
                                       s.generatorTimeout);
       if s.hasGeneratorTimeout and (s.generatorTimeout = 0) then
       begin
-        bad(v, n, 'an integer from 1 to 86400');
+        bad(v, where + n, 'an integer from 1 to 86400');
         s.hasGeneratorTimeout := false;
       end;
     end
@@ -695,10 +723,10 @@ begin
     begin
       if v^.kind <> jObject then
       begin
-        bad(v, n, 'an object');
+        bad(v, where + n, 'an object');
         continue;
       end;
-      prefix := n + '.';
+      prefix := where + n + '.';
       checkDuplicates(v, prefix);
       for k := 0 to v^.members.count - 1 do
       begin
@@ -740,14 +768,101 @@ begin
       end;
     end
     else
-      unknown(m, '');
+      unknown(m, where);
   end;
 end;
 
-function loadProject(const projectFile, inputFile: string;
+{ A task of this name was seen (a name with a comma in it can look like two
+  others: "a,b" after "a" and "b" is taken for a duplicate). }
+function hasTask(const name: string): boolean;
+var
+  i, n: longint;
+  key: string;
+begin
+  key := ',' + name + ',';
+  n := length(key);
+  hasTask := false;
+  for i := 1 to length(taskKeys) - n + 1 do
+    if copy(taskKeys, i, n) = key then
+      exit(true);
+end;
+
+{ The project's settings, then its tasks: each is the project's settings
+  with its own over them; s ends as the selected task's (task, if not ''). }
+procedure checkSettings(root: PJValue; var s: TProjectSettings; const task: string);
+var
+  i, j: longint;
+  m, tm: PJMember;
+  tasks, t, nameV: PJValue;
+  own: TProjectSettings;
+  prefix: string;
+begin
+  checkDuplicates(root, '');
+  checkMembers(root, s, '', false);
+  tasks := nil;
+  for i := 0 to root^.members.count - 1 do
+  begin
+    m := PJMember(listGet(root^.members, i));
+    if m^.name = 'tasks' then
+      tasks := m^.value;
+  end;
+  taskNames := '';
+  taskKeys := ',';
+  taskFound := false;
+  if tasks = nil then
+    exit;
+  if tasks^.kind <> jArray then
+  begin
+    bad(tasks, 'tasks', 'an array of objects');
+    exit;
+  end;
+  for i := 0 to tasks^.elems.count - 1 do
+  begin
+    t := PJValue(listGet(tasks^.elems, i));
+    if t^.kind <> jObject then
+    begin
+      bad(t, 'tasks[' + inttostr(i) + ']', 'an object');
+      continue;
+    end;
+    nameV := nil;
+    for j := 0 to t^.members.count - 1 do
+    begin
+      tm := PJMember(listGet(t^.members, j));
+      if tm^.name = 'name' then
+        nameV := tm^.value;
+    end;
+    if (nameV = nil) or (nameV^.kind <> jString) or (nameV^.text = '') then
+    begin
+      diagErrorR(start + t^.b, 'a task needs a "name" (a non-empty string)',
+                 rangeOf(t));
+      continue;
+    end;
+    if hasTask(nameV^.text) then
+    begin
+      diagErrorR(start + nameV^.b, 'duplicate task ''' + nameV^.text + '''',
+                 rangeOf(nameV));
+      continue;
+    end;
+    if taskNames <> '' then
+      taskNames := taskNames + ', ';
+    taskNames := taskNames + nameV^.text;
+    taskKeys := taskKeys + nameV^.text + ',';
+    prefix := 'tasks[' + nameV^.text + '].';
+    checkDuplicates(t, prefix);
+    own := s; { the project's, as the task's starting point }
+    checkMembers(t, own, prefix, true);
+    if nameV^.text = task then
+    begin
+      s := own;
+      taskFound := true;
+    end;
+  end;
+end;
+
+function loadProject(const projectFile, inputFile, task: string;
                      var s: TProjectSettings): boolean;
 var
-  dir, cwd: string;
+  dir, cwd, have: string;
   sl, fid, errorsBefore: longint;
   root: PJValue;
 begin
@@ -807,7 +922,14 @@ begin
       dir := parentDir(dir);
     end;
     if s.path = '' then
+    begin
+      if task <> '' then
+      begin
+        diagError(noLoc, 'task ''' + task + ''': no project file (p3.json) found');
+        exit;
+      end;
       exit(true); { no project }
+    end;
   end;
 
   if not smLoadFile(s.path, fid) then
@@ -825,8 +947,23 @@ begin
   root := readFile;
   if root = nil then
     exit;
-  checkSettings(root, s);
-  loadProject := diagNumErrors = errorsBefore;
+  taskNames := '';
+  taskFound := false;
+  checkSettings(root, s, task);
+  if diagNumErrors <> errorsBefore then
+    exit;
+  if (task <> '') and not taskFound then
+  begin
+    have := taskNames;
+    if have = '' then
+      have := ' (it has no tasks)'
+    else
+      have := ' (it has: ' + have + ')';
+    diagError(noLoc, 'no task ''' + task + ''' in the project file ''' + s.path +
+                     '''' + have);
+    exit;
+  end;
+  loadProject := true;
 end;
 
 end.

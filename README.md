@@ -1314,6 +1314,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `warnings` | object: `asErrors`, `unusedVariable`, `deprecated` | all `true` |
 | `checks` | object: `range`, `overflow` | all `true` |
 | `safety` | object: `safe` (`"standard"`, `"checked"`, or `"verified"`) | `"standard"` |
+| `tasks` | array of objects, each a `name` and any of the settings above: see Tasks below | — |
 
 A duplicate setting is an error; an unknown one is warned about and ignored.
 Example (`examples/httploopserver/p3.json`):
@@ -1330,6 +1331,42 @@ Example (`examples/httploopserver/p3.json`):
   "optimize": 2
 }
 ```
+
+### Tasks
+
+A task is a named set of settings over the project's own: `p3 task dev`
+(or `p3 --task=dev`) builds with the project file's settings and then the
+settings of the task whose `"name"` is `dev`. A setting the task does not
+mention stays as the project has it; one it gives replaces the project's, and
+that includes the lists (`defines`, `unitPaths`, `libraryPaths`, `libraries`,
+`generators`: the task's list is the whole list, not an addition). Inside
+`warnings`, `checks` and `safety` the task's keys go over the project's one by
+one. A task has no `tasks` of its own.
+
+```json
+{
+  "name": "pg",
+  "main": "src/pg.pas",
+  "output": "bin/pg",
+  "mode": "objfpc",
+  "libraryPaths": ["/opt/homebrew/opt/libpq/lib"],
+  "tasks": [
+    { "name": "dev", "optimize": 0, "debug": true },
+    { "name": "release", "optimize": 2, "output": "bin/pg-release",
+      "defines": ["RELEASE"] }
+  ]
+}
+```
+
+`p3 task release` writes `bin/pg-release`; `p3` alone ignores the tasks, and
+the command line still wins over a task as it does over the project
+(`p3 task release -o /tmp/pg`, `p3 task dev --check`). The task name is the
+first argument, or follows options of the `--name=value` form (for example
+`p3 -fdiagnostics-color=never task dev`); `--task=<name>` can go anywhere.
+It is an error when the project file has no such task, when there is no
+project file, and with `--no-project`. A task needs a `name`, which must be
+unique; its settings are checked like the project's (messages name them
+`tasks[dev].optimize`), and the tasks you do not run are checked too.
 
 ## License
 
