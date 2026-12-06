@@ -1,0 +1,85 @@
+; p3-lsp: completion (after a dot, and in a scope) and signature help, on code
+; being typed: the text around the cursor is made to parse (a placeholder after
+; the dot; the argument list cut) and the checked tree answers. Private members
+; are offered only inside their class (or unit).
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/complete/. %t
+; RUN: %lsp-session %t %S/Inputs/complete.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; the capabilities
+; CHECK: "completionProvider": {"resolveProvider": false, "triggerCharacters": ["."]}
+; CHECK-SAME: "signatureHelpProvider": {"retriggerCharacters": [","], "triggerCharacters": ["(", ","]}
+;
+; 1: s. -- the members of TShape, with their signatures; FName is private
+; CHECK: "id": 2
+; CHECK-SAME: "detail": "function Area: real", "kind": 2, "label": "Area"
+; CHECK-SAME: "detail": "constructor Create(const AName: string)", "kind": 4, "label": "Create"
+; CHECK-SAME: "label": "Destroy"
+; CHECK-NOT: "label": "FName"
+; CHECK-SAME: "label": "Free"
+; CHECK-SAME: "detail": "string", "kind": 10, "label": "Name"
+; 2: p. -- a record's fields
+; CHECK: "id": 3
+; CHECK-SAME: "items": [{"detail": "integer", "kind": 5, "label": "X"}, {"detail": "integer", "kind": 5, "label": "Y"}]
+; 3 and 4: through the type's name, and a word being typed
+; CHECK: "id": 4
+; CHECK-SAME: "label": "Create"
+; CHECK: "id": 5
+; CHECK-SAME: "label": "Name"
+; 5: a scope: the program's names, the unit's, the predeclared; not a procedure's locals
+; CHECK: "id": 6
+; CHECK-SAME: "detail": "function Add(a: integer; b: integer): integer", "kind": 3, "label": "Add"
+; CHECK-NOT: "label": "Count"
+; CHECK-SAME: "kind": 20, "label": "Green"
+; CHECK-SAME: "label": "integer"
+; CHECK-NOT: "label": "line"
+; CHECK-SAME: "detail": "TPoint", "kind": 6, "label": "p"
+; CHECK-SAME: "detail": "TShape", "kind": 6, "label": "s"
+; CHECK-SAME: "kind": 3, "label": "Show"
+; CHECK-SAME: "label": "writeln"
+; 6: in a procedure: its parameters and locals, and the program's
+; CHECK: "id": 7
+; CHECK-SAME: "detail": "integer", "kind": 6, "label": "Count"
+; CHECK-SAME: "detail": "string", "kind": 6, "label": "line"
+; CHECK-SAME: "detail": "TShape", "kind": 6, "label": "s"
+; CHECK-SAME: "detail": "string", "kind": 6, "label": "Title"
+; 7 and 8: in a comment and in a string: nothing
+; CHECK: "id": 8, "jsonrpc": "2.0", "result": {"isIncomplete": false, "items": []}
+; CHECK: "id": 9, "jsonrpc": "2.0", "result": {"isIncomplete": false, "items": []}
+;
+; 9: Add(1, | -- the second parameter of Add
+; CHECK: "id": 10
+; CHECK-SAME: "activeParameter": 1
+; CHECK-SAME: "label": "Add(a: integer; b: integer): integer", "parameters": [{"label": [4, 14]}, {"label": [16, 26]}]
+; 10: a routine of the program
+; CHECK: "id": 11
+; CHECK-SAME: "activeParameter": 1
+; CHECK-SAME: "label": "Show(const Title: string; Count: integer)", "parameters": [{"label": [5, 24]}, {"label": [26, 40]}]
+; 11: a constructor, the first parameter
+; CHECK: "id": 12
+; CHECK-SAME: "activeParameter": 0
+; CHECK-SAME: "label": "Create(const AName: string)"
+; 12: a nested call: the outer one's
+; CHECK: "id": 13
+; CHECK-SAME: "activeParameter": 1
+; CHECK-SAME: "label": "Add(a: integer; b: integer): integer"
+;
+; 13: inside a method of TShape (in its unit), FName is there
+; CHECK: "id": 14
+; CHECK-SAME: "label": "Destroy"
+; CHECK-SAME: "label": "FName"
+; CHECK-SAME: "label": "Free"
+; 14: and a bare name there: the parameters, Self, the members
+; CHECK: "id": 15
+; CHECK-SAME: "label": "AName"
+; CHECK-SAME: "label": "Area"
+; CHECK-SAME: "label": "Self"
+; 15: in a uses clause, the units that can be used: next to the file, and the library;
+; not the file's own
+; CHECK: "id": 16
+; CHECK-NOT: "label": "app"
+; CHECK-SAME: "detail": "unit", "kind": 9, "label": "geometry"
+; CHECK-SAME: "label": "shapes"
+; CHECK-SAME: "label": "sysutils"
+; CHECK: exit: 0

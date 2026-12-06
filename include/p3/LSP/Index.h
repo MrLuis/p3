@@ -11,6 +11,7 @@
 #ifndef P3_LSP_INDEX_H
 #define P3_LSP_INDEX_H
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <memory>
@@ -22,6 +23,9 @@ class raw_ostream;
 }
 namespace p3 {
 struct AnalysisView;
+struct Identifier;
+class Decl;
+class Expr;
 }
 
 namespace p3::lsp {
@@ -66,6 +70,15 @@ public:
 
 /// Builds the index of a checked program or unit and the units it uses.
 std::unique_ptr<SymbolIndex> buildIndex(const AnalysisView &View);
+
+/// Calls Fn for each expression of the checked tree, and for each use of a name
+/// (with what it resolved to, null if it did not), the way buildIndex does.
+void forEachExpr(const AnalysisView &View, llvm::function_ref<void(Expr *)> Fn);
+void forEachRef(const AnalysisView &View,
+                llvm::function_ref<void(const Identifier &, Decl *)> Fn);
+
+/// What kind of symbol a declaration is.
+SymKind kindOfDecl(const Decl *D);
 
 /// The index as text, for tests: the declarations, then the uses with the
 /// place they resolve to (file:line:column, 1-based).

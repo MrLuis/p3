@@ -1661,6 +1661,7 @@ public:
           const CheckDirectives *Directives = nullptr);
 
   std::vector<std::string> standardNames() const;
+  std::vector<Decl *> standardDecls() const;
 
   /// Makes the interfaces of the units in Uses visible in S.
   void importUnits(Scope &S, llvm::ArrayRef<Identifier> Uses);

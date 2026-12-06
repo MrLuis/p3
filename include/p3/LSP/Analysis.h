@@ -11,6 +11,7 @@
 #define P3_LSP_ANALYSIS_H
 
 #include "p3/Basic/Diagnostics.h"
+#include "p3/LSP/Complete.h"
 #include "p3/LSP/Index.h"
 #include "p3/LSP/Positions.h"
 
@@ -39,6 +40,7 @@ struct AnalysisResult {
   /// The declarations and their uses; null if the file does not parse (Sema
   /// did not run), when the caller keeps the last one it had.
   std::shared_ptr<SymbolIndex> Index;
+  CompletionResult Completion; ///< if Opts.Request was set
 };
 
 struct AnalysisOptions {
@@ -46,6 +48,8 @@ struct AnalysisOptions {
   std::string DefaultMode = "objfpc";       ///< when no p3.json says
   std::vector<std::string> IncludeDirs;     ///< -I, for tools without a p3.json
   PosEncoding Encoding = PosEncoding::UTF16;
+  /// A completion or signature help query, answered while the tree is alive.
+  const CompletionRequest *Request = nullptr;
 };
 
 /// Analyses Opts.File with Text standing in for the files in it.

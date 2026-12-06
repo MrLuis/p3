@@ -557,6 +557,16 @@ std::vector<std::string> Checker::standardNames() const{
 }
 
 
+std::vector<Decl *> Checker::standardDecls() const{
+  std::vector<Decl *> Decls;
+  Standard.forEachName([&](llvm::StringRef N) {
+    if (Decl *D = Standard.lookupLocal(N))
+      Decls.push_back(D);
+  });
+  return Decls;
+}
+
+
 /// Makes the interfaces of the units in Uses visible in S.
 void Checker::importUnits(Scope &S, llvm::ArrayRef<Identifier> Uses){
   for (const Identifier &U : Uses) {
@@ -663,6 +673,10 @@ bool Sema::check(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units,
 
 std::vector<std::string> Sema::standardNames() {
   return Checker(Ctx, Diags, LangOpts).standardNames();
+}
+
+std::vector<Decl *> Sema::standardDecls() {
+  return Checker(Ctx, Diags, LangOpts).standardDecls();
 }
 
 bool Sema::checkUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps) {
