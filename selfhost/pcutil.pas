@@ -70,6 +70,11 @@ function internChars(p: PCharArray; start, count: int64): PName;
 function intern(const s: string): PName;
 function nameStr(n: PName): string;
 function nameEquals(n: PName; const s: string): boolean;
+{ unit.name: the Name of such an identifier has #31 between the two (its
+  spelling, "Unit.Name", is as written) }
+function nameQualified(unitPart, member: PName): PName;
+{ splits a qualified name; false if n has no #31 }
+function nameSplitQualified(n: PName; var unitPart, member: PName): boolean;
 function nameCount: longint;
 
 { Maps }
@@ -1197,6 +1202,26 @@ begin
   end;
   {$R+}
   bufContains := false;
+end;
+
+function nameQualified(unitPart, member: PName): PName;
+begin
+  nameQualified := intern(nameStr(unitPart) + #31 + nameStr(member));
+end;
+
+function nameSplitQualified(n: PName; var unitPart, member: PName): boolean;
+var
+  i: longint;
+begin
+  nameSplitQualified := false;
+  for i := 0 to n^.len - 1 do
+    if n^.chars^[i] = #31 then
+    begin
+      unitPart := internChars(n^.chars, 0, i);
+      member := internChars(n^.chars, i + 1, n^.len - i - 1);
+      nameSplitQualified := true;
+      exit;
+    end;
 end;
 
 end.

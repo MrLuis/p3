@@ -126,6 +126,8 @@ class Lexer {
   // ones, and the used units' (BeforeDeclared loads them when first needed).
   llvm::SmallVector<llvm::StringSet<>, 4> NameScopes;
   const llvm::StringSet<> *Predeclared = nullptr;
+  llvm::StringSet<> UnitDeclared;   ///< what the used units declare (declared())
+  llvm::StringSet<> UnitQualifiers; ///< unit names that can qualify a name
   std::function<void()> BeforeDeclared;
   bool isActive() const {
     return Conditionals.empty() || Conditionals.back().Active;
@@ -215,6 +217,16 @@ public:
   void setPredeclared(const llvm::StringSet<> *Names) { Predeclared = Names; }
   void setBeforeDeclared(std::function<void()> F) { BeforeDeclared = std::move(F); }
   bool isDeclared(llvm::StringRef Name);
+  /// Names the used units declare (declared() sees them; a name of the
+  /// program's own that is the same hides them).
+  void declareUnitName(llvm::StringRef Name) { UnitDeclared.insert(Name); }
+  /// Unit.Name: Name is a used unit's (or the unit being parsed); and
+  /// whether the program has declared a name that hides the unit's.
+  void addUnitQualifier(llvm::StringRef Name) { UnitQualifiers.insert(Name); }
+  bool isUnitQualifier(llvm::StringRef Name) const {
+    return UnitQualifiers.contains(Name);
+  }
+  bool isDeclaredByProgram(llvm::StringRef Name);
 
   /// Where to record {$R±} / {$Q±} switches (null: ignore directives).
   void setDirectives(CheckDirectives *D) { Directives = D; }

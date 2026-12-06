@@ -46,6 +46,11 @@ struct WithContext;
 /// `x: isolated T` (one task's; it leaves by `move`).
 enum class RaceQualifier : unsigned char { None, Shared, Isolated };
 
+/// Between the unit and the name in the Name of a unit.name identifier (the
+/// Spelling is as written, "Unit.Name"); a '.' would be taken for the dots
+/// of the compiler's own hidden names.
+constexpr char UnitQualifierSeparator = '\x1f';
+
 /// A name as it appears in the source.
 struct Identifier {
   llvm::StringRef Name;     ///< canonical lowercase, interned

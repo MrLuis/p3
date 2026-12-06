@@ -34,6 +34,8 @@ class Scope {
   /// The outermost scope of a routine: a name found beyond it belongs to
   /// an enclosing routine (or to the program).
   bool RoutineBoundary = false;
+  /// The name of the unit whose interface this is (for unit.name).
+  llvm::StringRef UnitName;
 
   /// D was found in an enclosing routine's scope S: a variable of that
   /// routine is captured, and so is the Self of the method whose members
@@ -87,6 +89,7 @@ public:
   void setParent(Scope *P) { Parent = P; }
   void setRoutineBoundary() { RoutineBoundary = true; }
   void addImport(const Scope *S) { Imports.push_back(S); }
+  void setUnitName(llvm::StringRef N) { UnitName = N; }
 
   /// Names declared directly in this scope (not imports).
   Decl *lookupOwn(llvm::StringRef Name) const {
@@ -151,11 +154,27 @@ public:
     return nullptr;
   }
 
+  /// "unit.name": name in the interface of that unit, if it is this unit or
+  /// one that the unit (or program) uses.
+  Decl *lookupQualified(llvm::StringRef Qualified) const {
+    auto [Unit, Rest] = Qualified.split(UnitQualifierSeparator);
+    for (const Scope *S = this; S; S = S->Parent) {
+      if (S->UnitName == Unit)
+        return S->lookupOwn(Rest);
+      for (auto It = S->Imports.rbegin(); It != S->Imports.rend(); ++It)
+        if ((*It)->UnitName == Unit)
+          return (*It)->lookupOwn(Rest);
+    }
+    return nullptr;
+  }
+
   /// Innermost declaration of Name visible from this scope. If it is a field
   /// found through a `with`, *W receives that with's context. A variable
   /// found in an enclosing routine is marked as captured (whatever the
   /// caller then does with it: every use of such a variable starts here).
   Decl *lookup(llvm::StringRef Name, WithContext **W = nullptr) const {
+    if (Name.contains(UnitQualifierSeparator)) // unit.name
+      return lookupQualified(Name);
     bool Outside = false;
     for (const Scope *S = this; S; S = S->Parent) {
       if (Decl *D = S->lookupLocal(Name)) {

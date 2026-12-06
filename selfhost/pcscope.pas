@@ -28,6 +28,8 @@ type
     { the outermost scope of a routine: a name found beyond it belongs
       to an enclosing routine (or to the program) }
     routineBoundary: boolean;
+    { the unit whose interface this is (for unit.name), else nil }
+    unitName: PName;
   end;
 
 function newScope(parent: PScope): PScope;
@@ -39,6 +41,7 @@ function newNestedScope(parent: PScope; c: PType): PScope;
   class variables }
 function isNestedDecl(d: PDecl): boolean;
 procedure scopeAddImport(s, imported: PScope);
+procedure scopeSetUnitName(s: PScope; name: PName);
 { sets name (a hidden one: not listed) to d in s }
 procedure scopeSet(s: PScope; name: PName; d: PDecl);
 { the declaration of name in s itself (not imports), or nil }
@@ -72,6 +75,7 @@ begin
   s^.withCtx := nil;
   listInit(s^.imports);
   s^.routineBoundary := false;
+  s^.unitName := nil;
   newScope := s;
 end;
 
@@ -127,6 +131,11 @@ end;
 procedure scopeAddImport(s, imported: PScope);
 begin
   listAdd(s^.imports, imported);
+end;
+
+procedure scopeSetUnitName(s: PScope; name: PName);
+begin
+  s^.unitName := name;
 end;
 
 procedure scopeSet(s: PScope; name: PName; d: PDecl);
@@ -214,11 +223,36 @@ begin
   end;
 end;
 
+{ unit.name: name in the interface of that unit, if it is this unit or one
+  that the unit (or program) uses. }
+function scopeLookupQualified(s: PScope; unitPart, member: PName): PDecl;
+var
+  i: longint;
+  imp: PScope;
+begin
+  while s <> nil do
+  begin
+    if s^.unitName = unitPart then
+      exit(scopeLookupOwn(s, member));
+    for i := s^.imports.count - 1 downto 0 do
+    begin
+      imp := PScope(listGet(s^.imports, i));
+      if imp^.unitName = unitPart then
+        exit(scopeLookupOwn(imp, member));
+    end;
+    s := s^.parent;
+  end;
+  scopeLookupQualified := nil;
+end;
+
 function scopeLookup(s: PScope; name: PName; var w: PWithContext): PDecl;
 var
   d: PDecl;
   outside: boolean;
+  unitPart, member: PName;
 begin
+  if nameSplitQualified(name, unitPart, member) then
+    exit(scopeLookupQualified(s, unitPart, member));
   outside := false;
   while s <> nil do
   begin

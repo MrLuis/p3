@@ -128,6 +128,11 @@ class Parser {
       UsedUnitNames;
   llvm::SmallVector<Identifier, 4> PendingUses;
   llvm::StringRef UnitName;
+  /// unit.name: Name (a used unit's, if the program has no name of its own
+  /// that hides it) followed by '.' and an identifier
+  /// becomes one identifier "unit.name", which Scope::lookup resolves in
+  /// that unit's interface. False after a syntax error.
+  bool qualifyName(Identifier &Name);
   void loadPendingUses();
   /// declared(NAME): Name is declared from here on.
   void declareName(const Identifier &Name);

@@ -944,6 +944,25 @@ faster (`bench/strings/README.md`).
 
 Code nothing refers to is left out of the executable, also at `-O0`.
 
+### Unit-qualified names
+
+A name from a used unit can be written with the unit in front of it,
+`unit.name`, for a constant, type, variable, procedure or function. It tells
+apart the same name in two units (without it the unit used last wins), and a
+unit can qualify its own names:
+
+```pascal
+uses sysutils, counter;
+var d: sysutils.TDateTime;
+begin
+  writeln(sysutils.IntToStr(5), ' ', counter.Twice(5));
+end.
+```
+
+A name of the program's own that is the same as a unit's (a variable or
+parameter `site`, with a unit `site` used) hides the unit, as in Free Pascal:
+`site.Walk` is then the variable's member.
+
 ### Attributes, partial types, compiletime functions, and JSON
 
 - **Attributes, partial types and source generators**: `[Serializable]`

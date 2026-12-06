@@ -558,6 +558,9 @@ procedure diagUndeclared(const id: TIdent);
 var
   r, d: PDecl;
   owner: PType;
+  unitPart, memberPart: PName;
+  spell: string;
+  dot: longint;
 begin
   { in a record's static method, the record's instance members }
   r := curRoutine;
@@ -581,6 +584,19 @@ begin
       break;
     end;
     r := r^.parent;
+  end;
+  if nameSplitQualified(id.name, unitPart, memberPart) then
+  begin
+    { unit.name: the unit is used (the parser saw it), the name is not in it }
+    spell := nameStr(id.spelling);
+    dot := pos('.', spell);
+    ms('''');
+    ma(copy(spell, dot + 1, length(spell)));
+    ma(''' is not declared in the interface of unit ''');
+    ma(copy(spell, 1, dot - 1));
+    ma('''');
+    errR(id.loc, identRange(id));
+    exit;
   end;
   if isGenericName(id.name) then
   begin
@@ -13614,6 +13630,7 @@ begin
   savedInterfaceOnly := checkingInterfaceOnly;
   checkingInterfaceOnly := interfaceOnly;
   iface := newScope(standard);
+  scopeSetUnitName(iface, u^.ident.name);
   importUnits(iface, u^.ifaceUses);
   cur := iface;
   declareAll(u^.iface);

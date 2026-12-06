@@ -160,7 +160,7 @@ begin
   listInit(names);
   usedUnitNames(usesList, unitName, names);
   for i := 0 to names.count - 1 do
-    lexDeclareName(l, PName(listGet(names, i)), true);
+    lexDeclareUnitName(l, PName(listGet(names, i)));
 end;
 
 procedure startParser(fid: longint; m: TLangMode);
@@ -661,7 +661,10 @@ begin
   listed := parseIdentList(usesList, 'unit name');
   { declared(NAME) right after the clause sees the units' names }
   for i := 0 to usesList.count - 1 do
+  begin
     listAdd(pendingUses, listGet(usesList, i));
+    lexAddUnitQualifier(lx, PIdent(listGet(usesList, i))^.name);
+  end;
   if not listed or not expect(tkSemi, 'after uses clause') then
   begin
     skipUntil([tkSemi, tkKwBegin, tkKwVar, tkKwConst, tkKwType,
@@ -815,6 +818,7 @@ begin
      not expect(tkSemi, 'after unit name') then
     exit;
   unitName := name.name;
+  lexAddUnitQualifier(lx, name.name);
   if not expect(tkKwInterface, 'after unit heading') then
     exit;
   listInit(ifaceUses);
@@ -4368,6 +4372,25 @@ end;
 function continuesConstExpr(k: TTokenKind): boolean; forward;
 
 { A type name, qualified by enclosing classes (objfpc): TOuter.TInner. }
+{ unit.name: name (a used unit's, if the program has no name of its own that
+  hides it) followed by '.' and an identifier becomes one identifier whose name
+  is "unit" #31 "name" (scopeLookup resolves it in that unit's interface) and
+  whose spelling is "Unit.Name". False after a syntax error. }
+function qualifyName(var name: TIdent): boolean;
+var
+  member: TIdent;
+begin
+  qualifyName := true;
+  if (tok.kind <> tkPeriod) or not lexIsUnitQualifier(lx, name.name) or
+     lexIsDeclaredByProgram(lx, name.name) then
+    exit;
+  consumeToken; { '.' }
+  if not expectIdentifier(member, 'name after the unit name and ''.''') then
+    exit(false);
+  name.name := nameQualified(name.name, member.name);
+  name.spelling := intern(nameStr(name.spelling) + '.' + nameStr(member.spelling));
+end;
+
 function parseNamedType: PTypeSpec;
 var
   name: TIdent;
@@ -4379,6 +4402,8 @@ begin
   parseNamedType := nil;
   name := makeIdentifier(tok);
   start := consumeToken;
+  if not qualifyName(name) then
+    exit;
   if (mode = lmISO) or (tok.kind <> tkPeriod) or (peekKind <> tkIdentifier) then
     exit(namedSpec(name));
   { TOuter.TInner (objfpc), or a subrange whose first bound is a qualified
@@ -6400,6 +6425,11 @@ begin
   end;
   name := makeIdentifier(tok);
   start := consumeToken;
+  if not qualifyName(name) then
+  begin
+    skipUntil([tkSemi, tkKwEnd]);
+    exit(emptyStmt(start));
+  end;
 
   target := nameRef(name);
   if tok.kind in [tkLSquare, tkPeriod, tkCaret, tkQuestionPeriod] then
@@ -7617,7 +7647,7 @@ function parseDesignator: PNode;
 var
   name: TIdent;
 begin
-  if not expectIdentifier(name, 'variable name') then
+  if not expectIdentifier(name, 'variable name') or not qualifyName(name) then
     exit(nil);
   parseDesignator := parseSelectors(nameRef(name));
 end;
@@ -7990,6 +8020,8 @@ begin
         end;
         name := makeIdentifier(tok);
         consumeToken;
+        if not qualifyName(name) then
+          exit;
         if atTemplate then { a tagged template string }
         begin
           listInit(args);
