@@ -15,8 +15,10 @@
 #include "llvm/Support/JSON.h"
 
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace p3::lsp {
 
@@ -26,6 +28,9 @@ struct ServerOptions {
   unsigned DebounceMs = 150;
   std::string DefaultMode = "objfpc"; ///< for files outside a p3.json project
 };
+
+/// The LSP SymbolKind number of a symbol.
+int lspSymbolKindOf(SymKind K);
 
 class Server {
   ServerOptions Opts;
@@ -85,6 +90,41 @@ class Server {
   /// A range of the indexed text as one of the current text: null if the
   /// edit changed it.
   json::Value range(const SymbolIndex &Idx, unsigned File, unsigned Begin, unsigned End);
+
+  // --- workspace: references, highlights, rename, workspace symbols (Navigate.cpp)
+  /// The directories of the workspace folders the client has open.
+  std::vector<std::string> WorkspaceFolders;
+  /// Set by a handler that fails: the message the client shows.
+  std::string RequestError;
+  /// The main program of the project (p3.json) above File, or "".
+  std::string projectMain(const std::string &File);
+  /// The open programs and units, and the projects' main programs not open:
+  /// the roots whose indexes together hold the workspace's names.
+  void collectRoots(std::vector<std::string> &Open, std::vector<std::string> &Project);
+  /// A place a symbol is declared or used, in an index's text.
+  struct Occurrence {
+    std::shared_ptr<SymbolIndex> Idx;
+    unsigned File = 0, Begin = 0, End = 0;
+    bool Def = false;
+  };
+  /// The symbol at a request's position, and every place it appears (with
+  /// the methods it overrides and those overriding it).
+  struct Target {
+    std::shared_ptr<SymbolIndex> Idx;
+    unsigned File = 0, Sym = 0;
+    size_t Offset = 0;
+    std::vector<Occurrence> Occs;
+  };
+  bool findTarget(const llvm::json::Object &P, Target &T);
+  std::vector<std::shared_ptr<SymbolIndex>> allIndexes();
+  /// Why T cannot be renamed to NewName, or "" if it can (the edits made).
+  std::string renameProblem(const Target &T, const std::string &NewName,
+                            std::map<std::string, std::string> &NewTexts);
+  json::Value references(const llvm::json::Object &P);
+  json::Value documentHighlight(const llvm::json::Object &P);
+  json::Value prepareRename(const llvm::json::Object &P);
+  json::Value rename(const llvm::json::Object &P);
+  json::Value workspaceSymbols(const llvm::json::Object &P);
 
   void analyseAll();
   void publish(const std::string &Path, const std::vector<FileDiagnostic> &D,

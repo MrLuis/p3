@@ -1,0 +1,9 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/src/main.pas", "languageId": "p3", "version": 1, "text": "program main;\nvar\n  counter: integer;\n  other: integer;\nbegin\n  counter := 1;\n  other := 2;\n{$ifdef NOPE}\n  counter := counter + 1;\n{$endif}\n  writeln(counter, other);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 1 a name also written in a conditional section: refused
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/src/main.pas"}, "position": {"line": 2, "character": 3}, "newName": "total"}}
+# 2 one that is not: fine
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/src/main.pas"}, "position": {"line": 3, "character": 3}, "newName": "second"}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

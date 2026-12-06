@@ -2,7 +2,7 @@
 
 `p3-lsp` speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
 on standard input and output. It is built with p3 (`bin/p3-lsp`). What it does
-today (milestones M1 to M4 of `localdocs/lsp-plan.md`): **diagnostics as you
+today (milestones M1 to M5 of `localdocs/lsp-plan.md`): **diagnostics as you
 type**, the same messages and positions as `p3 --check`, over the editor's
 unsaved text; **Go to Definition**, **Hover** (the declaration, and the comment
 above it) and the **outline** (Document Symbols), from an index of the checked
@@ -17,6 +17,20 @@ program; **completion** and **signature help** on code as it is typed.
   Private and protected members are offered where the language allows them.
   Not yet: members from helpers (`'text'.` or `arr.`), names a `with` brings
   in, and snippets.
+- **Find References**, **Document Highlight**, **Rename** (with `prepareRename`) and
+  **Workspace Symbols** work over the open files and the main program of each
+  project (`"main"` in `p3.json`, also for the workspace folders the client
+  opens); the program's index holds the units it uses. A method and the
+  methods that override it are one name.
+- Rename is meant to leave a project that compiles, so it refuses what it could
+  not do completely, with the reason in the error the client shows: predeclared
+  names and those of p3's unit library; a unit or a program (they are named by
+  their files); a name that is also written in a directive, a macro or a
+  conditional section (the analysis sees only the code a build keeps), or in a
+  unit that no analysed program uses; a name already declared in the same
+  scope; a file with unsaved changes that do not parse. Then it analyses the
+  project once more with the edits made, and refuses if that has an error it
+  did not have (a variable that would hide a routine, for one).
 - Signature help (after `(` and `,`) shows the routine, its overloads, and the
   parameter the cursor is at; for routines, methods and constructors, not yet
   for calls through a procedural variable.

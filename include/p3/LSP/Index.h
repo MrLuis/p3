@@ -47,6 +47,8 @@ struct Symbol {
   std::string Doc;    ///< the comment right above it
   int Parent = -1;    ///< the type or routine it is a member of (the outline)
   bool InOutline = false;
+  /// For an `override`: the method it overrides (a symbol of this index), else -1.
+  int Overrides = -1;
 };
 
 struct Reference {
@@ -60,6 +62,10 @@ public:
   std::vector<std::string> Texts; ///< their text, as analysed
   std::vector<Symbol> Symbols;
   std::vector<Reference> Refs; ///< sorted by (File, Begin)
+  /// Where the units came from: the unit library (not the project's own, so
+  /// not to be edited), and the directories `uses` searched before it.
+  std::string LibraryDir;
+  std::vector<std::string> SearchDirs;
 
   int fileIndex(llvm::StringRef Path) const;
   /// The use of a symbol at byte Offset of a file, or null.

@@ -1,0 +1,55 @@
+; p3-lsp: rename across a program and its unit leaves a project that compiles
+; and runs as before: an override chain (both classes, their implementations,
+; the call in the program), a private field, a parameter, a variable; also
+; with only the program open (the unit is read from disk).
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: cp -r %S/Inputs/refs/. %t/base && rm %t/base/src/spare.pas
+; RUN: %p3 --mode=objfpc %t/base/src/main.pas -o %t/base/main
+; RUN: %t/base/main | FileCheck %s --check-prefix=OUT
+; OUT: xsq 18.0 sq
+;
+; --- an override chain: Area -> Surface
+; RUN: cp -r %t/base %t/over
+; RUN: %lsp-session %t/over %S/Inputs/rename-override.transcript --debounce-ms=20 > %t/over.out
+; RUN: %lsp-apply %t/over %t/over.out 2
+; RUN: grep -c Surface %t/over/src/shapes.pas | FileCheck %s --check-prefix=SIX
+; RUN: not grep Area %t/over/src/shapes.pas %t/over/src/main.pas
+; SIX: 6
+; RUN: %p3 --mode=objfpc %t/over/src/main.pas -o %t/over/main
+; RUN: %t/over/main | FileCheck %s --check-prefix=OUT
+;
+; --- the program open only: the unit is edited on disk
+; RUN: cp -r %t/base %t/closed
+; RUN: %lsp-session %t/closed %S/Inputs/rename-closed.transcript --debounce-ms=20 > %t/closed.out
+; RUN: %lsp-apply %t/closed %t/closed.out 2
+; RUN: %p3 --mode=objfpc %t/closed/src/main.pas -o %t/closed/main
+; RUN: %t/closed/main | FileCheck %s --check-prefix=OUT
+; RUN: grep -c Surface %t/closed/src/shapes.pas | FileCheck %s --check-prefix=SIX
+;
+; --- a private field of the unit
+; RUN: cp -r %t/base %t/field
+; RUN: %lsp-session %t/field %S/Inputs/rename-field.transcript --debounce-ms=20 > %t/field.out
+; RUN: %lsp-apply %t/field %t/field.out 2
+; RUN: grep -c FTitle %t/field/src/shapes.pas | FileCheck %s --check-prefix=FIELD
+; FIELD: 4
+; RUN: %p3 --mode=objfpc %t/field/src/main.pas -o %t/field/main
+; RUN: %t/field/main | FileCheck %s --check-prefix=OUT
+;
+; --- a parameter, and the implementation heading's
+; RUN: cp -r %t/base %t/param
+; RUN: %lsp-session %t/param %S/Inputs/rename-param.transcript --debounce-ms=20 > %t/param.out
+; RUN: %lsp-apply %t/param %t/param.out 2
+; RUN: grep -c Lead %t/param/src/shapes.pas | FileCheck %s --check-prefix=PARAM
+; PARAM: 3
+; RUN: %p3 --mode=objfpc %t/param/src/main.pas -o %t/param/main
+; RUN: %t/param/main | FileCheck %s --check-prefix=OUT
+;
+; --- a variable of the program
+; RUN: cp -r %t/base %t/var
+; RUN: %lsp-session %t/var %S/Inputs/rename-var.transcript --debounce-ms=20 > %t/var.out
+; RUN: %lsp-apply %t/var %t/var.out 2
+; RUN: grep -c square %t/var/src/main.pas | FileCheck %s --check-prefix=VAR
+; VAR: 5
+; RUN: %p3 --mode=objfpc %t/var/src/main.pas -o %t/var/main
+; RUN: %t/var/main | FileCheck %s --check-prefix=OUT
