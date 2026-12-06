@@ -129,6 +129,7 @@ class Server {
   // --- folding and colour (Features.cpp)
   json::Value foldingRanges(const llvm::json::Object &P);
   json::Value semanticTokens(const llvm::json::Object &P);
+  json::Value inlayHints(const llvm::json::Object &P);
   static json::Value semanticTokensLegend();
 
   void analyseAll();

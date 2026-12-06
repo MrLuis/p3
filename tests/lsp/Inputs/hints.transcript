@@ -1,0 +1,9 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/app.pas", "languageId": "p3", "version": 1, "text": "program app;\n{$modeswitch advancedrecords}\ntype\n  TFn = function(x: integer): integer;\n  TCelsius = record\n    V: double;\n    class operator :=(x: double): TCelsius;\n  end;\nclass operator TCelsius.:=(x: double): TCelsius;\nbegin\n  Result.V := x;\nend;\nvar\n  f: TFn;\n  t: TCelsius;\nbegin\n  var n := 40 + 2;\n  var s := 'text';\n  var typed: integer := 1;\n  f := function(x) => x + n;\n  t := 36.6;\n  writeln(n, s, typed, f(1), t.V:0:1);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 1 inlay hints for the whole text
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/inlayHint", "params": {"textDocument": {"uri": "@URI@/app.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 100, "character": 0}}}}
+# 2 only the lines shown
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/inlayHint", "params": {"textDocument": {"uri": "@URI@/app.pas"}, "range": {"start": {"line": 16, "character": 0}, "end": {"line": 17, "character": 0}}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

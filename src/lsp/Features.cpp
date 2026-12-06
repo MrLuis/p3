@@ -282,3 +282,48 @@ Value Server::semanticTokens(const Object &P) {
   }
   return Object{{"data", std::move(Data)}};
 }
+
+Value Server::inlayHints(const Object &P) {
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off = 0;
+  Array R;
+  if (!queryTarget(P, Idx, File, Off, false))
+    return R;
+  EditMap M = editMap(*Idx, File);
+  llvm::StringRef Text = Idx->Texts[File];
+  if (!M.Same)
+    Text = Docs.find(Idx->Files[File])->second.Text;
+  // the range the client shows (all of the text if it does not say)
+  size_t From = 0, To = Text.size();
+  if (const Object *Rg = P.getObject("range")) {
+    auto at = [&](const Object *Pos) {
+      Position Ps;
+      Ps.Line = static_cast<unsigned>(Pos->getInteger("line").value_or(0));
+      Ps.Character = static_cast<unsigned>(Pos->getInteger("character").value_or(0));
+      return offsetAt(Text, Ps, Encoding);
+    };
+    if (const Object *S = Rg->getObject("start"))
+      From = at(S);
+    if (const Object *E = Rg->getObject("end"))
+      To = at(E);
+  }
+  for (const InlayHint &H : Idx->Hints) {
+    if (H.File != File)
+      continue;
+    size_t At = H.Offset;
+    if (!M.Same && !M.toNew(H.Offset, At))
+      continue;
+    if (At < From || At > To)
+      continue;
+    Position Ps = positionAt(Text, At, Encoding);
+    Object O{{"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}},
+             {"label", H.Label}};
+    if (H.IsType)
+      O["kind"] = 1;
+    if (H.PadLeft)
+      O["paddingLeft"] = true;
+    R.push_back(std::move(O));
+  }
+  return R;
+}

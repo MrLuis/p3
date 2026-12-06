@@ -103,6 +103,7 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"renameProvider", json::Object{{"prepareProvider", true}}},
            {"workspaceSymbolProvider", true},
            {"foldingRangeProvider", true},
+           {"inlayHintProvider", true},
            {"semanticTokensProvider",
             json::Object{{"legend", semanticTokensLegend()}, {"full", true}}},
            {"textDocumentSync",
@@ -340,12 +341,12 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
       reply(*ID, foldingRanges(*Params));
     return true;
   }
-  if (*Method == "textDocument/semanticTokens/full") {
+  if (*Method == "textDocument/semanticTokens/full" || *Method == "textDocument/inlayHint") {
     if (!ID)
       return true;
     if (Dirty)
       analyseAll();
-    reply(*ID, semanticTokens(*Params));
+    reply(*ID, *Method == "textDocument/inlayHint" ? inlayHints(*Params) : semanticTokens(*Params));
     return true;
   }
   if (*Method == "textDocument/definition" || *Method == "textDocument/hover" ||
