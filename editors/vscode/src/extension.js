@@ -6,6 +6,9 @@ const lib = require('./lib');
 
 let diagnostics;
 let out;
+let safetyBar;
+const safetyMarks = new Map(); // absolute file -> [{kind, form, line, column}]
+const safetyDecorations = {};
 
 const cfg = () => vscode.workspace.getConfiguration('p3');
 const p3Path = () => cfg().get('path') || 'p3';
@@ -22,6 +25,20 @@ function projectDirFor(uri) {
   return lib.findProjectDir(start, f && f.uri.fsPath);
 }
 
+/** Runs p3 with `input` on its standard input: {code, stdout, stderr}. */
+function execP3Stdin(args, cwd, input) {
+  return new Promise((resolve) => {
+    const child = cp.spawn(p3Path(), args, { cwd });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => resolve({ code: -1, stdout, stderr, err }));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
 function execP3(args, cwd) {
   return new Promise((resolve) => {
     cp.execFile(p3Path(), args, { cwd, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -35,6 +52,8 @@ async function checkFile(doc) {
   if (!cfg().get('checkOnSave') || doc.uri.scheme !== 'file') return;
   const dir = projectDirFor(doc.uri);
   const args = ['--fdiagnostics-color=never', '--check'];
+  const wantSafety = cfg().get('safetyReport');
+  if (wantSafety) args.push('--verbose=json');
   let cwd;
   if (dir) {
     cwd = dir; // the project's settings apply; check the saved file itself
@@ -54,10 +73,67 @@ async function checkFile(doc) {
     if (!byFile.has(file)) byFile.set(file, []);
     byFile.get(file).push(new vscode.Diagnostic(range, d.message, sev));
   }
+  if (wantSafety) {
+    const report = lib.parseReport(r.stderr + '\n' + r.stdout);
+    if (report) { lib.applyReport(safetyMarks, report, cwd); refreshSafety(); }
+  }
   diagnostics.delete(doc.uri);
   for (const [file, list] of byFile) diagnostics.set(vscode.Uri.file(file), list);
   if (!byFile.size) diagnostics.set(doc.uri, []);
 }
+
+// --- Safety telemetry (p3 --verbose=json): unsafe / unchecked regions -------------
+const KIND_STYLE = {
+  unsafe: { background: 'rgba(255, 140, 0, 0.14)', ruler: 'rgba(255, 140, 0, 0.8)' },
+  unchecked: { background: 'rgba(230, 200, 0, 0.12)', ruler: 'rgba(230, 200, 0, 0.8)' },
+  checked: { background: 'rgba(0, 160, 120, 0.10)', ruler: 'rgba(0, 160, 120, 0.8)' },
+};
+
+function refreshSafety() {
+  if (!safetyBar) return;
+  const t = lib.safetyTotals(safetyMarks);
+  const any = t.unsafe + t.unchecked + t.checked > 0;
+  safetyBar.text = lib.safetyText(t);
+  safetyBar.tooltip = 'P3 safety report: ' + t.unsafe + ' unsafe, ' + t.unchecked + ' unchecked, ' + t.checked + ' checked regions. Click to list.';
+  if (safetyMarks.size && cfg().get('safetyReport')) safetyBar.show(); else safetyBar.hide();
+  for (const ed of vscode.window.visibleTextEditors) {
+    const byKind = { unsafe: [], unchecked: [], checked: [] };
+    if (cfg().get('safetyReport') && ed.document.uri.scheme === 'file') {
+      for (const m of safetyMarks.get(path.resolve(ed.document.uri.fsPath)) || []) {
+        const line = Math.max(0, m.line - 1);
+        byKind[m.kind].push({ range: new vscode.Range(line, 0, line, 0), hoverMessage: m.kind + ' ' + m.form });
+      }
+    }
+    for (const k of Object.keys(byKind)) ed.setDecorations(safetyDecorations[k], byKind[k]);
+  }
+  return any;
+}
+
+async function showSafety() {
+  const items = [];
+  for (const [file, list] of safetyMarks)
+    for (const m of list) items.push({ label: m.kind + ' ' + m.form, description: path.basename(file) + ':' + m.line, detail: file, file, m });
+  if (!items.length) { vscode.window.showInformationMessage('P3: no unsafe, unchecked or checked regions in the files checked so far.'); return; }
+  items.sort((a, b) => a.detail.localeCompare(b.detail) || a.m.line - b.m.line);
+  const pick = await vscode.window.showQuickPick(items, { title: 'P3 safety report', matchOnDescription: true, matchOnDetail: true });
+  if (!pick) return;
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(pick.file));
+  const pos = new vscode.Position(pick.m.line - 1, Math.max(0, pick.m.column - 1));
+  await vscode.window.showTextDocument(doc, { selection: new vscode.Range(pos, pos) });
+}
+
+// --- Formatting (p3 fmt) --------------------------------------------------------
+const formatter = {
+  async provideDocumentFormattingEdits(doc, options) {
+    const dir = doc.uri.scheme === 'file' ? path.dirname(doc.uri.fsPath) : undefined;
+    const r = await execP3Stdin(['fmt', '--indent=' + Math.min(16, Math.max(1, options.tabSize || 2)), '-'], dir, doc.getText());
+    if (r.err && r.err.code === 'ENOENT') { vscode.window.showErrorMessage('P3: p3 not found: set "p3.path"'); return []; }
+    if (r.code !== 0) { out.appendLine('p3 fmt: ' + (r.stderr || 'failed').trim()); return []; }
+    if (r.stdout === doc.getText()) return [];
+    const last = doc.lineAt(doc.lineCount - 1);
+    return [vscode.TextEdit.replace(new vscode.Range(0, 0, last.lineNumber, last.text.length), r.stdout)];
+  },
+};
 
 // --- Tasks -------------------------------------------------------------------
 function makeTask(def, scope, dir) {
@@ -178,6 +254,18 @@ function claim(doc) {
 function activate(context) {
   out = vscode.window.createOutputChannel('P3');
   diagnostics = vscode.languages.createDiagnosticCollection('p3');
+  safetyBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  safetyBar.command = 'p3.showSafety';
+  for (const k of Object.keys(KIND_STYLE)) {
+    safetyDecorations[k] = vscode.window.createTextEditorDecorationType({
+      isWholeLine: true,
+      backgroundColor: KIND_STYLE[k].background,
+      overviewRulerColor: KIND_STYLE[k].ruler,
+      overviewRulerLane: vscode.OverviewRulerLane.Right,
+    });
+    context.subscriptions.push(safetyDecorations[k]);
+  }
+  context.subscriptions.push(safetyBar);
   context.subscriptions.push(
     out, diagnostics,
     vscode.tasks.registerTaskProvider('p3', taskProvider),
@@ -186,6 +274,10 @@ function activate(context) {
       onDidChange: inspectEmitter.event,
       provideTextDocumentContent: (uri) => inspectContents.get(uri.toString()) || '',
     }),
+    vscode.languages.registerDocumentFormattingEditProvider('p3', formatter),
+    vscode.window.onDidChangeVisibleTextEditors(refreshSafety),
+    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('p3.safetyReport')) refreshSafety(); }),
+    vscode.commands.registerCommand('p3.showSafety', showSafety),
     vscode.workspace.onDidSaveTextDocument((d) => { if (d.languageId === 'p3') checkFile(d); }),
     vscode.workspace.onDidOpenTextDocument(claim),
     vscode.commands.registerCommand('p3.newProject', newProject),

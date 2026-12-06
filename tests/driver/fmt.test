@@ -1,0 +1,84 @@
+; p3 fmt [--check] [--stdout] [--indent=N] <file|directory|->...: the source
+; formatter. It keeps the line breaks, comments and compiler directives, and
+; indents by the structure (begin/end, try, case, repeat, records, classes,
+; var/const/type sections, nested routines), spaces operators and
+; punctuation, and leaves asm blocks as written. Both compilers do the same.
+; RUN: rm -rf %t && mkdir -p %t/sub/.hidden
+;
+; --- To the standard output: the golden file, and formatting it again is a no-op
+; RUN: %p3-project fmt --stdout %S/Inputs/fmt/messy.pas > %t/out.pas
+; RUN: diff %S/Inputs/fmt/messy.formatted.pas %t/out.pas
+; RUN: %p3-project fmt --stdout %S/Inputs/fmt/messy.formatted.pas | diff %S/Inputs/fmt/messy.formatted.pas -
+; RUN: %p3-project fmt --check %S/Inputs/fmt/messy.formatted.pas
+;
+; --- --check lists the files that would change and exits 1; nothing is written
+; RUN: cp %S/Inputs/fmt/messy.pas %t/a.pas
+; RUN: not %p3-project fmt --check %t/a.pas | FileCheck --check-prefix=CHECK %s
+; CHECK: a.pas
+; RUN: diff %S/Inputs/fmt/messy.pas %t/a.pas
+;
+; --- In place; a directory is searched for sources (not the hidden directories)
+; RUN: cp %S/Inputs/fmt/messy.pas %t/sub/b.pas && cp %S/Inputs/fmt/messy.pas %t/sub/.hidden/c.pas
+; RUN: %p3-project fmt %t/a.pas %t/sub
+; RUN: diff %S/Inputs/fmt/messy.formatted.pas %t/a.pas
+; RUN: diff %S/Inputs/fmt/messy.formatted.pas %t/sub/b.pas
+; RUN: diff %S/Inputs/fmt/messy.pas %t/sub/.hidden/c.pas
+; RUN: %p3-project fmt --check %t/a.pas %t/sub
+;
+; --- The standard input
+; RUN: %p3-project fmt - < %S/Inputs/fmt/messy.pas | diff %S/Inputs/fmt/messy.formatted.pas -
+;
+; --- --indent
+; RUN: %p3-project fmt --indent=4 --stdout %S/Inputs/fmt/messy.pas | FileCheck --check-prefix=INDENT %s
+; INDENT: type
+; INDENT-NEXT: TShape = class(TObject)
+; INDENT-NEXT: private
+; INDENT-NEXT: FSides: Integer;
+; INDENT: begin
+; INDENT: {{^        }}Helper
+;
+; --- Line ends: CRLF files stay CRLF
+; RUN: printf 'begin\r\nx:=1;\r\nend.\r\n' > %t/crlf.pas
+; RUN: %p3-project fmt %t/crlf.pas
+; RUN: printf 'begin\r\n  x := 1;\r\nend.\r\n' | cmp - %t/crlf.pas
+;
+; --- Comments, strings and directives are kept as written
+; RUN: printf 'begin\n{ a\n   multi-line comment }\nx:=Foo(a,\n    b); // trailing\n  s := '"'"'a  :=  b'"'"';\n{$IFDEF X}\ny:=2;\n{$ENDIF}\nend.\n' > %t/keep.pas
+; RUN: %p3-project fmt --stdout %t/keep.pas | FileCheck --check-prefix=KEEP %s
+; KEEP: begin
+; KEEP-NEXT: {{^  }}{ a
+; KEEP-NEXT: {{^     }}multi-line comment }
+; KEEP-NEXT: {{^  }}x := Foo(a,
+; KEEP-NEXT: {{^      }}b); // trailing
+; KEEP-NEXT: {{^  }}s := 'a  :=  b';
+; KEEP-NEXT: {$IFDEF X}
+; KEEP-NEXT: {{^  }}y := 2;
+; KEEP-NEXT: {$ENDIF}
+; KEEP-NEXT: end.
+;
+; --- Blank lines: runs become one, none at the start, one line end at the end
+; RUN: printf '\n\n\nbegin\n\n\n\nx:=1;\n\n\nend.\n\n\n' > %t/blank.pas
+; RUN: %p3-project fmt --stdout %t/blank.pas | FileCheck --check-prefix=BLANK --match-full-lines %s
+; BLANK:begin
+; BLANK-EMPTY:
+; BLANK-NEXT:  x := 1;
+; BLANK-EMPTY:
+; BLANK-NEXT:end.
+; RUN: %p3-project fmt --stdout %t/blank.pas | wc -l | FileCheck --check-prefix=LINES %s
+; LINES: 5
+;
+; --- Text it cannot keep safely (an unterminated comment) is left alone
+; RUN: printf 'begin\nx:=1; { never closed\n' > %t/open.pas
+; RUN: not %p3-project fmt %t/open.pas 2>&1 | FileCheck --check-prefix=OPEN %s
+; OPEN: error: {{.*}}open.pas: cannot format this file safely
+; RUN: printf 'begin\nx:=1; { never closed\n' | cmp - %t/open.pas
+;
+; --- Errors
+; RUN: not %p3-project fmt 2>&1 | FileCheck --check-prefix=NOARG %s
+; NOARG: error: 'p3 fmt' needs a file or directory to format
+; RUN: not %p3-project fmt %t/nosuch.pas 2>&1 | FileCheck --check-prefix=NOFILE %s
+; NOFILE: error: cannot read '{{.*}}nosuch.pas'
+; RUN: not %p3-project fmt --bogus %t/a.pas 2>&1 | FileCheck --check-prefix=BOGUS %s
+; BOGUS: error: unknown option '--bogus' of 'p3 fmt'
+; RUN: not %p3-project fmt --indent=0 %t/a.pas 2>&1 | FileCheck --check-prefix=IND0 %s
+; IND0: error: --indent needs a number from 1 to 16

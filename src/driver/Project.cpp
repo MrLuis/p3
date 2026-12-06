@@ -407,6 +407,7 @@ struct Settings {
   std::optional<std::string> Main, Output, Target, CPU, Features, GeneratedDir;
   std::optional<LangMode> Mode;
   std::optional<SafeLevel> Safe;
+  std::optional<CompilerOptions::VerboseMode> Verbose;
   std::optional<unsigned> OptLevel, ErrorLimit, GeneratorTimeout;
   std::optional<bool> Debug, SeparateUnits, WholeProgram, WarningsAsErrors,
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
@@ -592,6 +593,21 @@ private:
         S.ErrorLimit = integer(V, Where + N, 999999999, "an integer (0: no limit)");
       } else if (N == "debug") {
         S.Debug = boolean(V, Where + N);
+      } else if (N == "verbose") {
+        // true or "text": a report on the compilation; "json": as JSON
+        if (V.K == JValue::Bool || V.K == JValue::String) {
+          if (V.K == JValue::String && V.Text == "json")
+            S.Verbose = CompilerOptions::VerboseMode::Json;
+          else if (V.K == JValue::String && V.Text == "text")
+            S.Verbose = CompilerOptions::VerboseMode::Text;
+          else if (V.K == JValue::Bool)
+            S.Verbose = V.B ? CompilerOptions::VerboseMode::Text
+                            : CompilerOptions::VerboseMode::Off;
+          else
+            bad(V, Where + N, "true, false, \"text\" or \"json\"");
+        } else {
+          bad(V, Where + N, "true, false, \"text\" or \"json\"");
+        }
       } else if (N == "separateUnits") {
         S.SeparateUnits = boolean(V, Where + N);
       } else if (N == "wholeProgram") {
@@ -762,6 +778,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
   if (S.ErrorLimit && !Opts.GivenErrorLimit)
     Opts.ErrorLimit = *S.ErrorLimit;
   Opts.DebugInfo = Opts.DebugInfo || S.Debug.value_or(false);
+  if (S.Verbose && !Opts.GivenVerbose)
+    Opts.Verbose = *S.Verbose;
   Opts.SeparateUnits = Opts.SeparateUnits || S.SeparateUnits.value_or(false);
   Opts.WholeProgram = Opts.WholeProgram || S.WholeProgram.value_or(false);
   Opts.WarningsAsErrors =

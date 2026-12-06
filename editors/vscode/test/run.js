@@ -37,6 +37,21 @@ test('findProjectDir / readProject / projectOutput', () => {
   assert.strictEqual(lib.readProject(t), undefined);
 });
 
+test('parseReport / applyReport / safetyTotals', () => {
+  const rep = { p3Report: 1, files: [{ path: 'a.pas', lines: 9 }, { path: 'u.pas', lines: 3 }],
+    safety: [{ kind: 'unsafe', form: 'block', file: 'a.pas', line: 5, column: 3 }, { kind: 'unchecked', form: 'expression', file: 'a.pas', line: 8, column: 7 }] };
+  const text = 'a.pas:1:1: warning: x\n' + JSON.stringify(rep) + '\nnoise';
+  assert.deepStrictEqual(lib.parseReport(text), rep);
+  assert.strictEqual(lib.parseReport('p3: report: ok\n{"files":[]}'), undefined);
+  const known = new Map();
+  lib.applyReport(known, rep, '/w');
+  assert.deepStrictEqual(lib.safetyTotals(known), { unsafe: 1, unchecked: 1, checked: 0 });
+  assert.deepStrictEqual(known.get(path.resolve('/w', 'u.pas')), []);
+  lib.applyReport(known, { p3Report: 1, files: [{ path: 'a.pas', lines: 9 }], safety: [] }, '/w');
+  assert.deepStrictEqual(lib.safetyTotals(known), { unsafe: 0, unchecked: 0, checked: 0 });
+  assert.ok(lib.safetyText({ unsafe: 2, unchecked: 1, checked: 0 }).includes('unsafe 2'));
+});
+
 test('taskArgs', () => {
   assert.deepStrictEqual(lib.taskArgs({ command: 'build' }), ['--fdiagnostics-color=never']);
   assert.deepStrictEqual(lib.taskArgs({ command: 'check', profile: 'release' }), ['--fdiagnostics-color=never', '--check', '-O2']);

@@ -4,6 +4,7 @@
 #define P3_DRIVER_DRIVER_H
 
 #include "p3/Basic/Diagnostics.h"
+#include "p3/Basic/Directives.h"
 #include "p3/Basic/LangOptions.h"
 #include "p3/Basic/SourceManager.h"
 #include "p3/Basic/StringPool.h"
@@ -107,6 +108,11 @@ class Driver {
   bool compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
                    CheckDirectives &Directives);
 
+  /// The pipeline of run() without the report; --verbose.
+  int runCompilation();
+  std::vector<SafetyMark> SafetyMarks;
+  void printVerbose(int Status, double Seconds);
+
   /// --emit-tokens
   void dumpTokens(FileID FID, llvm::raw_ostream &OS);
 
@@ -116,7 +122,8 @@ public:
   /// Applies Opts' language mode and diagnostic settings.
   void configure();
 
-  /// Runs the whole pipeline. Returns the process exit code.
+  /// Runs the whole pipeline. Returns the process exit code. With
+  /// --verbose, reports on the compilation after it.
   int run();
 
   SourceManager &getSourceManager() { return SM; }

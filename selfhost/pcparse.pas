@@ -5949,6 +5949,10 @@ begin
   parseCheckedExpr := nil;
   isChecked := isIdentifierNamed('checked');
   loc := tok.loc;
+  if isChecked then
+    addSafetyMark(smkCheckedExpr, loc)
+  else
+    addSafetyMark(smkUncheckedExpr, loc);
   before := checkStateAt(swOverflow, loc);
   wrapBefore := checkStateAt(swWrap, loc);
   addCheckState(loc, swOverflow, ord(isChecked));
@@ -5982,6 +5986,10 @@ var
 begin
   isChecked := isIdentifierNamed('checked');
   loc := tok.loc;
+  if isChecked then
+    addSafetyMark(smkCheckedBlock, loc)
+  else
+    addSafetyMark(smkUncheckedBlock, loc);
   before := checkStateAt(swOverflow, loc);
   wrapBefore := checkStateAt(swWrap, loc);
   addCheckState(loc, swOverflow, ord(isChecked));
@@ -6030,6 +6038,7 @@ var
 begin
   parseUnsafeExpr := nil;
   loc := tok.loc;
+  addSafetyMark(smkUnsafeExpr, loc);
   unsafeBefore := checkStateAt(swUnsafe, loc);
   ptrMathBefore := checkStateAt(swPointerMath, loc);
   typedBefore := checkStateAt(swTypedAddress, loc);
@@ -6059,6 +6068,7 @@ var
   n: PNode;
 begin
   loc := tok.loc;
+  addSafetyMark(smkUnsafeBlock, loc);
   unsafeBefore := checkStateAt(swUnsafe, loc);
   ptrMathBefore := checkStateAt(swPointerMath, loc);
   typedBefore := checkStateAt(swTypedAddress, loc);

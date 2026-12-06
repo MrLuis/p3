@@ -65,6 +65,10 @@
       "type": "boolean",
       "description": "Generate debug information (-g)."
     },
+    "verbose": {
+      "description": "Report on the compilation (--verbose): files, lines, warnings, and where unsafe/unchecked regions are. true or \"text\": as text; \"json\": as JSON.",
+      "enum": [true, false, "text", "json"]
+    },
     "separateUnits": {
       "type": "boolean",
       "description": "Compile each unit to its own object file."
@@ -220,6 +224,10 @@
           "debug": {
             "type": "boolean",
             "description": "Generate debug information (-g)."
+          },
+          "verbose": {
+            "description": "Report on the compilation (--verbose): true or \"text\", or \"json\".",
+            "enum": [true, false, "text", "json"]
           },
           "separateUnits": {
             "type": "boolean",

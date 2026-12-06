@@ -41,6 +41,12 @@ struct CompilerOptions {
   /// -Os (1) / -Oz (2): optimize for size rather than speed.
   unsigned SizeLevel = 0;
   bool DebugInfo = false;   ///< -g
+  /// --verbose (and the project file's "verbose"): a report of the
+  /// compilation (files, lines, warnings, unsafe and unchecked regions),
+  /// as text or JSON, on the standard error.
+  enum class VerboseMode { Off, Text, Json };
+  VerboseMode Verbose = VerboseMode::Off;
+  bool GivenVerbose = false; ///< on the command line (over the project file)
   std::string TargetTriple; ///< empty = host
   /// -mcpu / -mattr (and the project file's "cpu"): the target CPU and
   /// features passed to LLVM; "native" at -mcpu means the host CPU.

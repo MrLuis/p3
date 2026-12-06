@@ -3,6 +3,7 @@
 
 #include "p3/Basic/Version.h"
 #include "p3/Driver/Driver.h"
+#include "p3/Driver/Format.h"
 #include "p3/Driver/Init.h"
 #include "p3/Support/LargeStack.h"
 
@@ -108,6 +109,13 @@ static cl::opt<bool> WholeProgram(
     cl::desc("With -fseparate-units, from -O1: optimize the units' code as "
              "part of the program instead of linking their objects"),
     cl::cat(P3Category));
+
+static cl::opt<std::string>
+    Verbose("verbose",
+            cl::desc("Report on the compilation: files, lines, warnings, and the "
+                     "unsafe/unchecked regions (--verbose=json: as JSON)"),
+            cl::value_desc("text|json"), cl::ValueOptional, cl::init(""),
+            cl::cat(P3Category));
 
 static cl::opt<bool> DebugInfo("g", cl::desc("Generate debug information"),
                                cl::cat(P3Category));
@@ -301,6 +309,8 @@ int main(int argc, char **argv) {
       ++T;
     if (T < argc && std::string(argv[T]) == "init")
       return runInit(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
+    if (T < argc && std::string(argv[T]) == "fmt")
+      return runFormat(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "task") {
       if (T + 1 >= argc || argv[T + 1][0] == '-') {
         llvm::errs() << "p3: error: 'task' needs the name of a task of the "
@@ -335,6 +345,18 @@ int main(int argc, char **argv) {
     Opts.GivenOptLevel = true;
   }
   Opts.DebugInfo = DebugInfo;
+  if (Verbose.getNumOccurrences() > 0) {
+    if (Verbose.empty() || Verbose == "text") {
+      Opts.Verbose = CompilerOptions::VerboseMode::Text;
+    } else if (Verbose == "json") {
+      Opts.Verbose = CompilerOptions::VerboseMode::Json;
+    } else {
+      llvm::errs() << "p3: error: --verbose takes 'text' or 'json', not '"
+                   << Verbose << "'\n";
+      return 1;
+    }
+    Opts.GivenVerbose = true;
+  }
   Opts.IncludeDirs.assign(IncludeDirs.begin(), IncludeDirs.end());
   Opts.LibraryDirs.assign(LibraryDirs.begin(), LibraryDirs.end());
   Opts.Libraries.assign(Libraries.begin(), Libraries.end());
