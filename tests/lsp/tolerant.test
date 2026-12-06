@@ -1,0 +1,17 @@
+; Error-tolerant analysis (M3): a file with a syntax error still has an index
+; for what parsed, before and after the error; only the syntax error is
+; reported (Sema's follow-on errors are muted).
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/broken.pas %t
+; RUN: cd %t && %lsp-server --dump-index broken.pas > %t.dump
+; RUN: FileCheck %s < %t.dump
+; CHECK: def program broken broken.pas:1:9
+; CHECK: def routine bump broken.pas:3:11 in broken
+; the uses before and after the broken statement
+; CHECK: ref broken.pas:8:3 bump -> broken.pas:3:11
+; CHECK: ref broken.pas:10:3 bump -> broken.pas:3:11
+; CHECK: ref broken.pas:11:11 count -> broken.pas:2:5
+;
+; every prefix of a program is analysed without a crash
+; RUN: %lsp-server --truncation-check %S/Inputs/features.pas --truncation-step=5 | FileCheck %s --check-prefix=TRUNC
+; TRUNC: prefixes, {{[0-9]+}} with an index, 0 crashes

@@ -69,6 +69,9 @@ struct CompilerOptions {
   /// the generators nor compiletime functions (their constants stay
   /// deferred, as for --emit-ast).
   bool AnalysisOnly = false;
+  /// With AnalysisOnly: Sema also runs on a tree with syntax errors (its
+  /// own diagnostics muted), so the editor can still answer from what parsed.
+  bool TolerantAnalysis = false;
   /// -fseparate-units: the program's units were compiled separately (with
   /// -c, to <unit>.o next to their sources); link those objects.
   bool SeparateUnits = false;
