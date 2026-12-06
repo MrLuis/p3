@@ -214,7 +214,7 @@ bool runUnit(const std::string &File, const Options &O,
     size_t E = Text.find('\n', Pos);
     if (E == std::string::npos)
       E = Text.size();
-    llvm::StringRef Line(Text.data() + Pos, E - Pos);
+    llvm::StringRef Line = llvm::StringRef(Text.data() + Pos, E - Pos).rtrim('\r');
     Pos = E + 1;
     if (!Line.consume_front("p3test: "))
       continue;

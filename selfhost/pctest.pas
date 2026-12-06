@@ -259,6 +259,8 @@ begin
       line := line + text[k];
       continue;
     end;
+    if (length(line) > 0) and (line[length(line)] = #13) then
+      line := copy(line, 1, length(line) - 1); { (a Windows line end) }
     if copy(line, 1, 8) = 'p3test: ' then
     begin
       rest := copy(line, 9, length(line));
