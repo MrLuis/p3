@@ -8026,6 +8026,12 @@ begin
     add('"aarch64_pstate_sm_compatible"');
   if has('streaming') then
     add('"aarch64_pstate_sm_enabled"');
+  { [NewZA]: a frame record too (after the aarch64_ attributes, as LLVM
+    sorts them). LLVM (23) calls __arm_tpidr2_save in the prologue but, if
+    the routine calls nothing else, treats it as a leaf and does not save
+    the link register (CodeGen.cpp). }
+  if has('newza') then
+    add('"frame-pointer"="all"');
 end;
 { [NoInline]: LLVM does not expand calls to the routine. }
 procedure addRoutineNoInline(r: PDecl; f: PIRFunc);

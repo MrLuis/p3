@@ -1312,8 +1312,14 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
         F->addFnAttr("aarch64_pstate_sm_compatible");
       if (R->hasAttribute("locallystreaming"))
         F->addFnAttr("aarch64_pstate_sm_body");
-      if (R->hasAttribute("newza"))
+      if (R->hasAttribute("newza")) {
         F->addFnAttr("aarch64_new_za");
+        // LLVM (23) calls __arm_tpidr2_save in the prologue but, if the
+        // routine calls nothing else, treats it as a leaf and does not save
+        // the link register: its ret then goes back into the prologue. A
+        // frame record saves it (clang's functions get one from uwtable).
+        F->addFnAttr("frame-pointer", "all");
+      }
       if (R->hasAttribute("sharesza"))
         F->addFnAttr("aarch64_inout_za");
     }

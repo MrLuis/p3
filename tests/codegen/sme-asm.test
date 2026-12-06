@@ -1,7 +1,9 @@
 ; The matrix extension: the caller switches to streaming mode (smstart sm /
 ; smstop sm), the routine with ZA turns it on (smstart za, with the lazy save
 ; set up), TileZero is zero {za}, TileMopa is fmopa, TileStoreRow is st1w of
-; a tile slice.
+; a tile slice. The routine with ZA calls nothing but __arm_tpidr2_save,
+; and still saves the link register for it (LLVM took it for a leaf, and its
+; ret went back into its own prologue).
 ; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -mattr=+sme -O2 -S %S/Inputs/sme-asm.pas -o %t.s
 ; RUN: FileCheck %s < %t.s
 ; REQUIRES: llvm-target-aarch64
@@ -9,8 +11,12 @@
 ; CHECK: bl pas.outer
 ; CHECK: smstop sm
 ; CHECK: pas.outer:
+; CHECK: stp x29, x30, [sp
+; CHECK: bl __arm_tpidr2_save
 ; CHECK: zero {za}
 ; CHECK: smstart za
 ; CHECK: fmopa za0.s, p{{[0-9]+}}/m, p{{[0-9]+}}/m, z{{[0-9]+}}.s, z{{[0-9]+}}.s
 ; CHECK: st1w {za0h.s[w{{[0-9]+}}, 0]}, p{{[0-9]+}}
 ; CHECK: smstop za
+; CHECK: ldp x29, x30, [sp
+; CHECK-NEXT: ret
