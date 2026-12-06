@@ -232,7 +232,7 @@ std::string Checker::didYouMean(llvm::StringRef Name) const{
 void Checker::diagUndeclared(const Identifier &Id){
   // In a record's static method, the record's instance members.
   for (RoutineDecl *R = CurRoutine; R; R = R->getParent())
-    if (R->isStatic()) {
+    if (R->isStatic() && R->getClass()) {
       if (Decl *D = R->getClass()->findMember(Id.Name)) {
         Diags.error(Id.Loc,
                     (isInstanceMember(D) ? "instance member '"
