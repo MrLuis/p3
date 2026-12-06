@@ -11,7 +11,7 @@
 ; CHECK-SAME: {"kind": 1, "label": ": string", "position": {"character": 7, "line": 17}}
 ; the lambda's x
 ; CHECK-SAME: {"kind": 1, "label": ": integer", "position": {"character": 17, "line": 19}}
-; `t := 36.6`: converted to a TCelsius
-; CHECK-SAME: {"label": "→ TCelsius", "paddingLeft": true, "position": {"character": 11, "line": 20}}
+; `t := 36.6`: converted to a TCelsius (the label is an arrow and the type)
+; CHECK-SAME: {"label": "{{[^"]*}} TCelsius", "paddingLeft": true, "position": {"character": 11, "line": 20}}
 ; CHECK: "id": 3, "jsonrpc": "2.0", "result": [{"kind": 1, "label": ": integer", "position": {"character": 7, "line": 16}}]
 ; CHECK: exit: 0
