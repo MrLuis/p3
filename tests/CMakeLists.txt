@@ -5,7 +5,8 @@ add_executable(p3-unittests unit/UnitTestMain.cpp unit/DiagnosticsTest.cpp
 # The selfhost diagnostics test reads selfhost/tests/ from the source tree.
 target_compile_definitions(p3-unittests PRIVATE
   P3_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-target_link_libraries(p3-unittests PRIVATE p3Driver p3LSP pascalrt Threads::Threads)
+# (p3LSP brings p3Driver: listing both makes Apple's ld warn of a duplicate, an error with -fatal_warnings)
+target_link_libraries(p3-unittests PRIVATE p3LSP pascalrt Threads::Threads)
 if(UNIX AND NOT APPLE)
   target_link_libraries(p3-unittests PRIVATE m)
 elseif(WIN32)
