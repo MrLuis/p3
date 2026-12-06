@@ -1,0 +1,6 @@
+{
+  "name": "calc",
+  "mode": "objfpc",
+  "unitPaths": ["src"],
+  "tests": ["tests"]
+}

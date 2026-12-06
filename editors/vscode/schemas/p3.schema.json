@@ -117,6 +117,14 @@
       },
       "description": "Source generator programs run at compile time."
     },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Files and directories with the project's unit tests (units with procedures marked [Test]), which `p3 test` runs."
+    },
     "generatedDir": {
       "type": "string",
       "maxLength": 255,

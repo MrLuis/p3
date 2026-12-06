@@ -114,6 +114,10 @@ type
       id -> non-nil), which the parser adds, innermost scope last (a
       routine's own); of PIntMap }
     nameScopes: TPtrList;
+    { what the used units declare (declared()), and the unit names that can
+      qualify a name (unit.name): name id -> non-nil }
+    unitDeclared: TIntMap;
+    unitQualifiers: TIntMap;
     { template strings whose interpolation is being lexed: a closing brace
       continues the innermost one }
     templateDepth: longint;
@@ -151,6 +155,14 @@ procedure lexPopNames(var lx: TLexer);
 { the predeclared names (of PName, lower case), which declared(NAME) sees }
 procedure lexSetPredeclared(const names: TPtrList);
 function lexIsDeclared(var lx: TLexer; name: PName): boolean;
+{ the names the used units declare (a name of the program's own that is the
+  same hides them) }
+procedure lexDeclareUnitName(var lx: TLexer; name: PName);
+{ unit.name: name is a used unit's (or the unit being parsed) }
+procedure lexAddUnitQualifier(var lx: TLexer; name: PName);
+function lexIsUnitQualifier(var lx: TLexer; name: PName): boolean;
+{ whether the program has declared name itself (a variable that hides a unit) }
+function lexIsDeclaredByProgram(var lx: TLexer; name: PName): boolean;
 
 { The text of t as written. }
 function tokenText(const t: TToken): string;
@@ -377,7 +389,7 @@ begin
   hasPredeclared := true;
 end;
 
-function lexIsDeclared(var lx: TLexer; name: PName): boolean;
+function lexIsDeclaredByProgram(var lx: TLexer; name: PName): boolean;
 var
   i: longint;
 begin
@@ -386,7 +398,29 @@ begin
   for i := 0 to lx.nameScopes.count - 1 do
     if mapGet(PIntMap(listGet(lx.nameScopes, i))^, name^.id) <> nil then
       exit(true);
-  lexIsDeclared := hasPredeclared and (mapGet(predeclared, name^.id) <> nil);
+  lexIsDeclaredByProgram := false;
+end;
+
+function lexIsDeclared(var lx: TLexer; name: PName): boolean;
+begin
+  lexIsDeclared := lexIsDeclaredByProgram(lx, name) or
+    (mapGet(lx.unitDeclared, name^.id) <> nil) or
+    (hasPredeclared and (mapGet(predeclared, name^.id) <> nil));
+end;
+
+procedure lexDeclareUnitName(var lx: TLexer; name: PName);
+begin
+  mapPut(lx.unitDeclared, name^.id, name);
+end;
+
+procedure lexAddUnitQualifier(var lx: TLexer; name: PName);
+begin
+  mapPut(lx.unitQualifiers, name^.id, name);
+end;
+
+function lexIsUnitQualifier(var lx: TLexer; name: PName): boolean;
+begin
+  lexIsUnitQualifier := mapGet(lx.unitQualifiers, name^.id) <> nil;
 end;
 
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
@@ -394,6 +428,8 @@ var
   i: longint;
 begin
   listInit(lx.nameScopes);
+  mapInit(lx.unitDeclared);
+  mapInit(lx.unitQualifiers);
   lexPushNames(lx); { the file's own declarations (declared()) }
   if not keywordsReady then
     initKeywords;

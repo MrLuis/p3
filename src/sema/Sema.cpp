@@ -245,6 +245,15 @@ void Checker::diagUndeclared(const Identifier &Id){
       }
       break;
     }
+  if (Id.Name.contains(UnitQualifierSeparator)) {
+    size_t Dot = Id.Spelling.find('.');
+    // unit.name: the unit is used (the parser saw it), the name is not in it
+    Diags.error(Id.Loc,
+                "'" + Id.Spelling.substr(Dot + 1) + "' is not declared in the "
+                "interface of unit '" + Id.Spelling.substr(0, Dot) + "'",
+                {Id.getRange()});
+    return;
+  }
   if (isGenericName(Id.Name)) {
     Diags.error(Id.Loc,
                 "'" + Id.Spelling + "' is a generic; give its type "
@@ -574,6 +583,7 @@ void Checker::checkUnit(UnitDecl &U, bool InterfaceOnly){
   bool SavedInterfaceOnly = CheckingInterfaceOnly;
   CheckingInterfaceOnly = InterfaceOnly;
   auto Iface = std::make_unique<Scope>(&Standard);
+  Iface->setUnitName(U.getName().Name);
   importUnits(*Iface, U.getInterfaceUses());
   Cur = Iface.get();
   declareAll(*U.getInterface());

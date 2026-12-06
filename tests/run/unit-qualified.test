@@ -1,0 +1,15 @@
+; unit.name: a name qualified with the unit that declares it (a constant,
+; type, variable, procedure or function), also with the unit's own name inside
+; it; it tells apart the same name of two units; a name of the program's own
+; that is the same as a unit's (a variable, a field) still hides the unit.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/qualified/. %t/
+; RUN: %p3 --no-project --mode=objfpc -I %t %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck %s
+; CHECK: 12 4 11 20
+; CHECK-NEXT: 10 110 110
+; CHECK-NEXT: 1
+; CHECK-NEXT: hidden: 7
+; a name the unit does not declare
+; RUN: printf 'program e; uses shapes;\nbegin\n  writeln(shapes.Nope(1));\nend.\n' > %t/e.pas
+; RUN: not %p3 --no-project --mode=objfpc -I %t %t/e.pas -o %t/e 2>&1 | FileCheck %s --check-prefix=ERR
+; ERR: e.pas:3:11: error: 'Nope' is not declared in the interface of unit 'shapes'

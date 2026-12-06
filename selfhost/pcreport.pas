@@ -20,6 +20,9 @@ const
   mode (verboseText or verboseJson), after millis milliseconds. }
 procedure printReport(mode, status: longint; millis: int64);
 
+{ s as a JSON string, with its quotes }
+function jsonString(const s: string): string;
+
 implementation
 
 type

@@ -4,6 +4,7 @@
 #include "p3/Basic/Version.h"
 #include "p3/Driver/Driver.h"
 #include "p3/Driver/Format.h"
+#include "p3/Driver/Test.h"
 #include "p3/Driver/Init.h"
 #include "p3/Support/LargeStack.h"
 
@@ -258,6 +259,12 @@ static cl::opt<std::string> Task(
              "p3 task <name>)"),
     cl::value_desc("name"), cl::cat(P3Category));
 
+// --list-tests: for p3 test (and tools): the tests of the unit given, as
+// "unit<TAB>procedure<TAB>line" lines on the standard output (with --check).
+static cl::opt<bool> ListTests("list-tests", cl::Hidden,
+                               cl::desc("List the [Test] procedures of a unit"),
+                               cl::cat(P3Category));
+
 static cl::opt<bool> NoProject("no-project",
                                cl::desc("Do not read a project file (p3.json)"),
                                cl::cat(P3Category));
@@ -311,6 +318,8 @@ int main(int argc, char **argv) {
       return runInit(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "fmt")
       return runFormat(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
+    if (T < argc && std::string(argv[T]) == "test")
+      return runTest(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "task") {
       if (T + 1 >= argc || argv[T + 1][0] == '-') {
         llvm::errs() << "p3: error: 'task' needs the name of a task of the "
@@ -420,6 +429,8 @@ int main(int argc, char **argv) {
   Opts.GivenTarget = TargetTriple.getNumOccurrences() > 0;
   Opts.GivenErrorLimit = ErrorLimit.getNumOccurrences() > 0;
 
+  if (ListTests)
+    return runListTests(std::move(Opts));
   Driver D(std::move(Opts), llvm::errs());
   struct Compilation {
     Driver &D;

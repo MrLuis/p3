@@ -10,6 +10,9 @@ Version 0.1 works with the `p3` command line only (no language server yet).
   folder tree with a `p3.json` (setting `p3.pascalFiles`).
 - **`p3.json` schema**: completion, hover text and validation of project files,
   tasks included.
+- **Test Explorer**: the units' `[Test]` procedures (`p3 test`, see the
+  compiler's README) are listed under the project's `"tests"`; run all, a unit
+  or one test, with the failure message at the test.
 - **Build, check and run** tasks for every `p3.json` in the workspace (with
   debug and release profiles and the project's own `tasks`), and the `$p3`
   problem matcher, so errors land in the Problems panel.

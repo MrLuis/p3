@@ -35,6 +35,8 @@ type
     { switches, true when absent }
     warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks: boolean;
     unitPaths, defines, libraryPaths, libraries, generators: TPtrList; { of PName }
+    { "tests": the files and directories p3 test runs when it is given none }
+    tests: TPtrList;
   end;
 
 { Finds (projectFile = '': from inputFile's directory up) and reads the
@@ -723,6 +725,11 @@ begin
       listInit(s.libraries); { (in a task: replaces the project's) }
       getStrings(v, where + n, s.libraries);
     end
+    else if n = 'tests' then
+    begin
+      listInit(s.tests); { (in a task: replaces the project's) }
+      getStrings(v, where + n, s.tests);
+    end
     else if n = 'generators' then
     begin
       listInit(s.generators); { (in a task: replaces the project's) }
@@ -918,6 +925,7 @@ begin
   listInit(s.libraryPaths);
   listInit(s.libraries);
   listInit(s.generators);
+  listInit(s.tests);
   if projectFile <> '' then
   begin
     s.path := projectFile;

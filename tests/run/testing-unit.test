@@ -1,0 +1,17 @@
+; The testing unit (rtl/testing.pas), as `p3 test` uses it: a runner program
+; calls RunTest for each [Test] procedure; one line per test, a summary, and
+; exit status 1 if any failed; --filter=<text> and --list.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/testing/. %t/
+; RUN: %p3 --no-project --mode=objfpc -I %t %t/main.pas -o %t/runner
+; RUN: not %t/runner | FileCheck %s
+; CHECK: p3test: ok mathtests.TestAdd
+; CHECK-NEXT: p3test: fail mathtests.TestBroken: expected 5 but got 4 (sum)
+; CHECK-NEXT: p3test: ok mathtests.TestStr
+; CHECK-NEXT: p3test: 2 passed, 1 failed
+; RUN: %t/runner --filter=Str | FileCheck %s --check-prefix=FILTER
+; FILTER: p3test: ok mathtests.TestStr
+; FILTER-NEXT: p3test: 1 passed, 0 failed
+; RUN: %t/runner --list | FileCheck %s --check-prefix=LIST
+; LIST: p3test: test mathtests.TestAdd
+; LIST-NEXT: p3test: test mathtests.TestBroken
+; LIST-NEXT: p3test: test mathtests.TestStr

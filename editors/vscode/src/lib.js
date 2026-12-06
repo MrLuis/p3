@@ -127,4 +127,37 @@ function safetyText(t) {
   return '$(shield) unsafe ' + t.unsafe + ' \u00b7 unchecked ' + t.unchecked;
 }
 
-module.exports = { parseReport, applyReport, safetyTotals, safetyText, parseDiagnostics, findProjectDir, readProject, projectOutput, taskArgs, quote, pickBackend, backendConfig };
+/**
+ * The result of `p3 test --json` in the compiler's output (one line of JSON
+ * with "p3Test"): {tests: [{name, file, line, status?, message?}], passed,
+ * failed}, or undefined.
+ */
+function parseTestResult(text) {
+  for (const raw of text.split(/\r?\n/)) {
+    if (raw.startsWith('{') && raw.includes('"p3Test"')) {
+      try { const r = JSON.parse(raw); if (r && r.p3Test) return r; } catch (e) { /* not it */ }
+    }
+  }
+  return undefined;
+}
+
+/** The tests of a result grouped by file (absolute, resolved from cwd): Map file -> [test]. */
+function testsByFile(result, cwd) {
+  const byFile = new Map();
+  for (const t of result.tests || []) {
+    const file = path.resolve(cwd, t.file);
+    if (!byFile.has(file)) byFile.set(file, []);
+    byFile.get(file).push(t);
+  }
+  return byFile;
+}
+
+/** The arguments of p3 test for a test (its full name), a unit's tests (the name of the unit and a dot), or all (undefined). */
+function testArgs(filter, list) {
+  const a = ['--fdiagnostics-color=never', 'test', '--json'];
+  if (list) a.push('--list');
+  if (filter) a.push('--filter=' + filter);
+  return a;
+}
+
+module.exports = { parseTestResult, testsByFile, testArgs, parseReport, applyReport, safetyTotals, safetyText, parseDiagnostics, findProjectDir, readProject, projectOutput, taskArgs, quote, pickBackend, backendConfig };

@@ -39,7 +39,7 @@ void Parser::loadPendingUses() {
   llvm::SmallVector<Identifier, 4> Uses = std::move(PendingUses);
   PendingUses.clear();
   for (const std::string &N : UsedUnitNames(Uses, UnitName))
-    Lex.declareName(N, /*Global=*/true);
+    Lex.declareUnitName(N);
 }
 
 void Parser::nextToken(Token &T) {
@@ -739,6 +739,8 @@ bool Parser::parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses) {
   bool Listed = parseIdentList(Uses, "unit name");
   // declared(NAME) right after the clause sees the units' names.
   PendingUses.append(Uses.begin(), Uses.end());
+  for (const Identifier &U : Uses)
+    Lex.addUnitQualifier(U.Name);
   if (!Listed || !expect(tok::semi, "after uses clause")) {
     skipUntil({tok::semi, tok::kw_begin, tok::kw_var, tok::kw_const,
                tok::kw_type, tok::kw_procedure, tok::kw_function});
@@ -760,6 +762,7 @@ UnitDecl *Parser::parseUnit() {
   if (!expectIdentifier(Name, "unit name") || !expect(tok::semi, "after unit name"))
     return nullptr;
   UnitName = Name.Name;
+  Lex.addUnitQualifier(Name.Name);
 
   if (!expect(tok::kw_interface, "after unit heading"))
     return nullptr;
@@ -3161,9 +3164,26 @@ TypeSpec *Parser::parseTypeIdentifierImpl(llvm::StringRef Context) {
 /// Tokens that can continue a constant expression after an identifier.
 static bool continuesConstExpr(tok::TokenKind K);
 
+bool Parser::qualifyName(Identifier &Name) {
+  if (Tok.isNot(tok::period) || !Lex.isUnitQualifier(Name.Name) ||
+      Lex.isDeclaredByProgram(Name.Name))
+    return true;
+  consumeToken(); // '.'
+  Identifier Member;
+  if (!expectIdentifier(Member, "name after the unit name and '.'"))
+    return false;
+  Name.Name = Ctx.getStrings().intern(
+      (Name.Name + llvm::Twine(UnitQualifierSeparator) + Member.Name).str());
+  Name.Spelling =
+      Ctx.getStrings().intern((Name.Spelling + "." + Member.Spelling).str());
+  return true;
+}
+
 TypeSpec *Parser::parseNamedType() {
   Identifier Name = makeIdentifier(Tok);
   SourceLocation Start = consumeToken();
+  if (!qualifyName(Name))
+    return nullptr;
   if (LangOpts.Mode == LangMode::ISO || Tok.isNot(tok::period) ||
       peekToken().isNot(tok::identifier))
     return Ctx.create<NamedTypeSpec>(Name);
@@ -4565,6 +4585,10 @@ Stmt *Parser::parseAssignmentOrCall() {
   }
   Identifier Name = makeIdentifier(Tok);
   SourceLocation Start = consumeToken();
+  if (!qualifyName(Name)) {
+    skipUntil({tok::semi, tok::kw_end});
+    return Ctx.create<EmptyStmt>(Start);
+  }
 
   Expr *Target = Ctx.create<NameRefExpr>(Name);
   bool HasSelectors = Tok.isOneOf(tok::l_square, tok::period, tok::caret,
@@ -5436,7 +5460,7 @@ Expr *Parser::parseTerm(Expr *First) {
 // designator = ident { "[" expression { "," expression } "]" | "." ident } .
 Expr *Parser::parseDesignator() {
   Identifier Name;
-  if (!expectIdentifier(Name, "variable name"))
+  if (!expectIdentifier(Name, "variable name") || !qualifyName(Name))
     return nullptr;
   return parseSelectors(Ctx.create<NameRefExpr>(Name));
 }
@@ -5847,6 +5871,8 @@ Expr *Parser::parseFactor() {
     }
     Identifier Name = makeIdentifier(Tok);
     consumeToken();
+    if (!qualifyName(Name))
+      return nullptr;
     if (atTemplate()) { // a tagged template string: Tag`...`
       llvm::SmallVector<Expr *, 2> Args;
       if (!parseTemplateArgs(Args))

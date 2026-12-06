@@ -897,10 +897,17 @@ public:
 bool Lexer::isDeclared(llvm::StringRef Name) {
   if (BeforeDeclared)
     BeforeDeclared();
+  return isDeclaredByProgram(Name) || UnitDeclared.contains(Name) ||
+         (Predeclared && Predeclared->contains(Name));
+}
+
+bool Lexer::isDeclaredByProgram(llvm::StringRef Name) {
+  if (BeforeDeclared)
+    BeforeDeclared();
   for (const llvm::StringSet<> &S : NameScopes)
     if (S.contains(Name))
       return true;
-  return Predeclared && Predeclared->contains(Name);
+  return false;
 }
 
 bool Lexer::evalCondition(const char *Start, llvm::StringRef Expr) {
