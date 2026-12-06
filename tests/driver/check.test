@@ -9,7 +9,7 @@
 ; RUN: %p3 --mode=objfpc -fsyntax-only %t/src/lib/u.pas
 ; RUN: test ! -e %t/src/lib/u.o && test ! -e %t/src/lib/u.p3i && test ! -e u.o
 ;
-; RUN: printf 'unit badu;\ninterface\nprocedure P;\nimplementation\nprocedure P;\nvar x: longint;\nbegin x := '\''nope'\''; end;\nend.\n' > %t/badu.pas
+; RUN: printf 'unit badu;\ninterface\nprocedure P;\nimplementation\nprocedure P;\nvar x: longint;\nbegin x := nosuchvar; end;\nend.\n' > %t/badu.pas
 ; RUN: not %p3 --mode=objfpc --check %t/badu.pas 2>&1 | FileCheck --check-prefix=BADU %s
 ; BADU: badu.pas:7:{{[0-9]+}}: error:
 ;
