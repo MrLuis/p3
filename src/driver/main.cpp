@@ -3,6 +3,7 @@
 
 #include "p3/Basic/Version.h"
 #include "p3/Driver/Driver.h"
+#include "p3/Driver/Init.h"
 #include "p3/Support/LargeStack.h"
 
 #include "llvm/ADT/StringRef.h"
@@ -288,15 +289,18 @@ int main(int argc, char **argv) {
 #endif
   cl::HideUnrelatedOptions(P3Category);
   cl::SetVersionPrinter(printVersion);
-  // p3 task <name> [options]: --task=<name> [options]. "task" comes first,
-  // or after options of the --name=value form only (a wrapper's
-  // -fdiagnostics-color=never): any other option may take "task" as its value.
+  // p3 task <name> [options]: --task=<name> [options]; p3 init [<name>]:
+  // the scaffolder. The word comes first, or after options of the
+  // --name=value form only (a wrapper's -fdiagnostics-color=never): any
+  // other option may take it as its value.
   std::vector<std::string> TaskArgs;
   std::vector<const char *> TaskArgv;
   {
     int T = 1;
     while (T < argc && argv[T][0] == '-' && std::strchr(argv[T], '='))
       ++T;
+    if (T < argc && std::string(argv[T]) == "init")
+      return runInit(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "task") {
       if (T + 1 >= argc || argv[T + 1][0] == '-') {
         llvm::errs() << "p3: error: 'task' needs the name of a task of the "

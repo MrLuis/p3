@@ -1,0 +1,89 @@
+; p3 init [<name>] [--mode=iso|tp|objfpc]: a new project, p3.json (with dev
+; and release tasks), src/<name>.pas, src/lib/ and .gitignore. With a name
+; it is made in the directory <name>; without one in the current directory,
+; named after it. Nothing is overwritten. Both compilers write the same files.
+; RUN: rm -rf %t && mkdir -p %t
+;
+; --- A named project, which builds and runs, with its tasks -----------------
+; RUN: cd %t && %p3-project init hello | FileCheck --check-prefix=MSG %s
+; MSG: Created project 'hello' in directory hello:
+; MSG-NEXT: hello/p3.json
+; MSG-NEXT: hello/src/hello.pas
+; MSG-NEXT: hello/src/lib/.gitkeep
+; MSG-NEXT: hello/.gitignore
+; MSG-NEXT: cd hello, then build it with 'p3' (or 'p3 task release') and run bin/hello
+; RUN: test -f %t/hello/p3.json && test -f %t/hello/src/hello.pas && test -f %t/hello/src/lib/.gitkeep && test -f %t/hello/.gitignore
+; RUN: cat %t/hello/p3.json | FileCheck --check-prefix=JSON %s
+; JSON: "name": "hello",
+; JSON: "main": "src/hello.pas",
+; JSON: "output": "bin/hello",
+; JSON: "mode": "objfpc",
+; JSON: "unitPaths": ["src/lib"],
+; JSON: { "name": "dev", "optimize": 0, "debug": true },
+; JSON: { "name": "release", "optimize": 2, "debug": false }
+; RUN: cat %t/hello/.gitignore | FileCheck --check-prefix=IGN %s
+; IGN: bin/
+; IGN-NEXT: gen/
+; IGN-NEXT: *.o
+; IGN-NEXT: *.p3i
+; IGN-NEXT: *.dSYM/
+; RUN: cat %t/hello/src/hello.pas | FileCheck --check-prefix=SRC %s
+; SRC: program hello;
+; SRC: writeln('Hello from hello');
+; HELLO: Hello from hello
+; RUN: cd %t/hello && %p3-project 2>&1 | count 0
+; RUN: %t/hello/bin/hello | FileCheck --check-prefix=HELLO %s
+; RUN: cd %t/hello && rm -rf bin && %p3-project task release 2>&1 | count 0
+; RUN: %t/hello/bin/hello | FileCheck --check-prefix=HELLO %s
+; RUN: cd %t/hello && rm -rf bin && %p3-project task dev 2>&1 | count 0
+; RUN: %t/hello/bin/hello | FileCheck --check-prefix=HELLO %s
+; RUN: cat %t/hello/src/lib/.gitkeep | count 0
+;
+; --- In the current directory, named after it; the other modes ---------------
+; RUN: mkdir -p %t/My-Tool && cd %t/My-Tool && %p3-project init | FileCheck --check-prefix=HERE %s
+; HERE: Created project 'my_tool' in the current directory:
+; HERE-NEXT: p3.json
+; HERE-NEXT: src/my_tool.pas
+; HERE-NEXT: src/lib/.gitkeep
+; HERE-NEXT: .gitignore
+; HERE-NEXT: Build it with 'p3'
+; RUN: cd %t/My-Tool && %p3-project 2>&1 | count 0
+; RUN: %t/My-Tool/bin/my_tool | FileCheck --check-prefix=MYTOOL %s
+; MYTOOL: Hello from my_tool
+; RUN: cd %t && %p3-project init tpdemo --mode=tp | count 6
+; RUN: cat %t/tpdemo/p3.json | FileCheck --check-prefix=TP %s
+; TP: "mode": "tp",
+; RUN: cd %t/tpdemo && %p3-project 2>&1 | count 0
+; RUN: %t/tpdemo/bin/tpdemo | FileCheck --check-prefix=TPOUT %s
+; TPOUT: Hello from tpdemo
+; RUN: cd %t && %p3-project init isodemo --mode=iso | count 6
+; RUN: cat %t/isodemo/src/isodemo.pas | FileCheck --check-prefix=ISO %s
+; ISO: program isodemo(output);
+; RUN: cd %t/isodemo && %p3-project 2>&1 | count 0
+; RUN: %t/isodemo/bin/isodemo | FileCheck --check-prefix=ISOOUT %s
+; ISOOUT: Hello from isodemo
+;
+; --- Nothing is overwritten, and bad arguments are errors --------------------
+; RUN: mkdir -p %t/keep && printf '{ "main": "mine.pas" }\n' > %t/keep/p3.json
+; RUN: cd %t/keep && not %p3-project init 2>&1 | FileCheck --check-prefix=EXISTS %s
+; EXISTS: p3: error: init: 'p3.json' already exists; nothing was written
+; RUN: cat %t/keep/p3.json | FileCheck --check-prefix=KEPT %s
+; KEPT: { "main": "mine.pas" }
+; RUN: test ! -e %t/keep/src
+; RUN: cd %t && not %p3-project init hello 2>&1 | FileCheck --check-prefix=EXISTS2 %s
+; EXISTS2: p3: error: init: 'hello/p3.json' already exists; nothing was written
+; RUN: cd %t && not %p3-project init 9lives 2>&1 | FileCheck --check-prefix=BADNAME %s
+; RUN: cd %t && not %p3-project init my-tool 2>&1 | FileCheck --check-prefix=BADNAME %s
+; BADNAME: p3: error: init: '{{.*}}' is not a valid project name (letters, digits and _, not starting with a digit)
+; RUN: cd %t && not %p3-project init begin 2>&1 | FileCheck --check-prefix=RESERVED %s
+; RUN: cd %t && not %p3-project init Class 2>&1 | FileCheck --check-prefix=RESERVED %s
+; RESERVED: p3: error: init: '{{.*}}' is a reserved word of Pascal, so it cannot name a program
+; RUN: mkdir -p %t/String && cd %t/String && not %p3-project init 2>&1 | FileCheck --check-prefix=DIRNAME %s
+; DIRNAME: p3: error: init: cannot make a project name from this directory; give one: p3 init <name>
+; RUN: cd %t && not %p3-project init a b 2>&1 | FileCheck --check-prefix=MANY %s
+; MANY: p3: error: init: too many arguments
+; RUN: cd %t && not %p3-project init x --mode=pascal 2>&1 | FileCheck --check-prefix=MODE %s
+; MODE: p3: error: init: unknown mode 'pascal' (iso, tp or objfpc)
+; RUN: cd %t && not %p3-project init x -z 2>&1 | FileCheck --check-prefix=OPT %s
+; OPT: p3: error: init: unknown option '-z'
+; RUN: test ! -e %t/x && test ! -e %t/9lives && test ! -e %t/my-tool && test ! -e %t/begin && test ! -e %t/Class

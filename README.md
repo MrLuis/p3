@@ -1390,6 +1390,29 @@ Example (`examples/httploopserver/p3.json`):
 }
 ```
 
+### Starting a project: `p3 init`
+
+`p3 init [<name>] [--mode=iso|tp|objfpc]` writes a new project: a `p3.json`
+(with `dev` and `release` [tasks](#tasks)), `src/<name>.pas`, an empty
+`src/lib/` for units (kept in git by a `.gitkeep`) and a `.gitignore` for
+what the build writes (`bin/`, `gen/`, `*.o`, `*.p3i`, `*.dSYM/`). The mode
+is `objfpc` unless `--mode` says otherwise.
+
+```
+$ p3 init hello          # in the new directory hello/
+$ cd hello && p3         # builds bin/hello
+$ bin/hello
+Hello from hello
+```
+
+With a name it makes the directory `<name>`; without one (or with `.`) it
+works in the current directory, named after it (lowercase, with anything but
+letters and digits turned into `_`: `My-Tool` is `my_tool`). A name is a
+Pascal identifier: letters, digits and `_`, not starting with a digit, and
+not a reserved word (of any mode). It writes nothing over what is there: if any
+of its files exists it stops, with none written. There are no shell
+commands in it, so it works the same on Windows.
+
 ### Tasks
 
 A task is a named set of settings over the project's own: `p3 task dev`

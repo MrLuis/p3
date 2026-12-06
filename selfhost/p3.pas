@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcgen, pcproject,
-     pcdriver, pcsrcgen, pcctime;
+     pcinit, pcdriver, pcsrcgen, pcctime;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -482,9 +482,12 @@ begin
   while i <= paramcount do
   begin
     arg := sysParamStr(i);
-    { p3 task <name> [options]: --task=<name> [options]. "task" comes first,
+    { p3 init [<name>]: the scaffolder. p3 task <name> [options]:
+      --task=<name> [options]. The word comes first,
       or after options of the --name=value form only (a wrapper's
       -fdiagnostics-color=never): any other option may take "task" as its value. }
+    if leadingEq and not positionalOnly and (arg = 'init') then
+      runInit(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
     begin
       if (i >= paramcount) or (length(sysParamStr(i + 1)) = 0) or
