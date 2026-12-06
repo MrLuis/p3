@@ -327,3 +327,113 @@ Value Server::inlayHints(const Object &P) {
   }
   return R;
 }
+
+//===----------------------------------------------------------------------===//
+// Quick fixes: from the diagnostics the client sends back (their messages),
+// over the text as it is. Each is one edit to the file.
+//===----------------------------------------------------------------------===//
+
+Value Server::codeActions(const Object &P) {
+  Array R;
+  const Object *TD = P.getObject("textDocument");
+  const Object *Ctx = P.getObject("context");
+  std::string Path;
+  if (!TD || !Ctx || !TD->getString("uri") || !uriToPath(*TD->getString("uri"), Path))
+    return R;
+  auto It = Docs.find(overlayKey(Path));
+  const llvm::json::Array *Diags = Ctx->getArray("diagnostics");
+  if (It == Docs.end() || !Diags)
+    return R;
+  llvm::StringRef Text = It->second.Text;
+  std::string URI = TD->getString("uri")->str();
+
+  auto posOf = [&](const Object *O) {
+    Position Ps;
+    Ps.Line = static_cast<unsigned>(O->getInteger("line").value_or(0));
+    Ps.Character = static_cast<unsigned>(O->getInteger("character").value_or(0));
+    return Ps;
+  };
+  auto posJson = [](Position Ps) {
+    return Object{{"line", Ps.Line}, {"character", Ps.Character}};
+  };
+  auto action = [&](const std::string &Title, const Value &Diag, Position B, Position E,
+                    const std::string &NewText, bool Preferred) {
+    Object Edit{{"range", Object{{"start", posJson(B)}, {"end", posJson(E)}}},
+                {"newText", NewText}};
+    Object A{{"title", Title},
+             {"kind", "quickfix"},
+             {"diagnostics", Array{Diag}},
+             {"edit", Object{{"changes", Object{{URI, Array{std::move(Edit)}}}}}}};
+    if (Preferred)
+      A["isPreferred"] = true;
+    R.push_back(std::move(A));
+  };
+
+  for (const Value &DV : *Diags) {
+    const Object *D = DV.getAsObject();
+    const Object *Rg = D ? D->getObject("range") : nullptr;
+    auto Msg = D ? D->getString("message") : std::nullopt;
+    if (!Rg || !Rg->getObject("start") || !Rg->getObject("end") || !Msg)
+      continue;
+    Position B = posOf(Rg->getObject("start")), E = posOf(Rg->getObject("end"));
+    llvm::StringRef M = *Msg;
+
+    // "...; did you mean 'name'?"
+    size_t Q = M.find("did you mean '");
+    if (Q != llvm::StringRef::npos) {
+      llvm::StringRef Rest = M.substr(Q + 14);
+      size_t End = Rest.find('\'');
+      if (End != llvm::StringRef::npos && End > 0)
+        action("Change to '" + Rest.substr(0, End).str() + "'", DV, B, E, Rest.substr(0, End).str(), true);
+    }
+
+    // "expected ';' between statements": the ';' goes where the next statement's
+    // predecessor ends, which is where the diagnostic is
+    if (M.starts_with("expected ';'")) {
+      action("Insert ';'", DV, E, E, ";", true); // (the range is the token before it)
+    }
+
+    // "...need {$modeswitch NAME}": after the header's first ';'
+    size_t MS = M.find("{$modeswitch ");
+    if (MS != llvm::StringRef::npos) {
+      llvm::StringRef Name = M.substr(MS + 13).take_while(identChar);
+      if (!Name.empty() && !Text.contains("{$modeswitch " + Name.str())) {
+        // the first ';' outside a comment or string: the end of `program x;`
+        size_t I = 0;
+        while (I < Text.size() && Text[I] != ';') {
+          if (Text[I] == '{') {
+            I = Text.find('}', I);
+          } else if (Text.substr(I).starts_with("(*")) {
+            size_t C = Text.find("*)", I);
+            I = C == llvm::StringRef::npos ? C : C + 1;
+          } else if (Text.substr(I).starts_with("//")) {
+            I = Text.find('\n', I);
+          }
+          if (I == llvm::StringRef::npos)
+            break;
+          ++I;
+        }
+        if (I < Text.size()) {
+          Position At = positionAt(Text, I + 1, Encoding);
+          action("Add {$modeswitch " + Name.str() + "}", DV, At, At,
+                 "\n{$modeswitch " + Name.str() + "}", false);
+        }
+      }
+    }
+
+    // "variable 'x' is declared but never used": the line, if it holds just that
+    if (M.starts_with("variable '") && M.contains("is declared but never used")) {
+      llvm::StringRef Name = M.substr(10).take_until([](char C) { return C == '\''; });
+      size_t LB = offsetAt(Text, Position{B.Line, 0}, Encoding);
+      size_t LE = Text.find('\n', LB);
+      llvm::StringRef L = Text.substr(LB, LE == llvm::StringRef::npos ? llvm::StringRef::npos : LE - LB).rtrim();
+      llvm::StringRef T = L.ltrim();
+      if (T.starts_with(Name) && !identChar(T.size() > Name.size() ? T[Name.size()] : ' ') &&
+          T.drop_front(Name.size()).ltrim().starts_with(":") && T.ends_with(";") &&
+          !T.contains(',') && !T.contains('=') && LE != llvm::StringRef::npos)
+        action("Remove the unused variable '" + Name.str() + "'", DV, Position{B.Line, 0},
+               Position{B.Line + 1, 0}, "", false);
+    }
+  }
+  return R;
+}

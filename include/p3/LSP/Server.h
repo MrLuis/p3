@@ -130,6 +130,7 @@ class Server {
   json::Value foldingRanges(const llvm::json::Object &P);
   json::Value semanticTokens(const llvm::json::Object &P);
   json::Value inlayHints(const llvm::json::Object &P);
+  json::Value codeActions(const llvm::json::Object &P);
   static json::Value semanticTokensLegend();
 
   void analyseAll();

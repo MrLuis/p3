@@ -104,6 +104,7 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"workspaceSymbolProvider", true},
            {"foldingRangeProvider", true},
            {"inlayHintProvider", true},
+           {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix"}}}},
            {"semanticTokensProvider",
             json::Object{{"legend", semanticTokensLegend()}, {"full", true}}},
            {"textDocumentSync",
@@ -336,9 +337,9 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
       reply(*ID, std::move(R));
     return true;
   }
-  if (*Method == "textDocument/foldingRange") {
+  if (*Method == "textDocument/foldingRange" || *Method == "textDocument/codeAction") {
     if (ID)
-      reply(*ID, foldingRanges(*Params));
+      reply(*ID, *Method == "textDocument/codeAction" ? codeActions(*Params) : foldingRanges(*Params));
     return true;
   }
   if (*Method == "textDocument/semanticTokens/full" || *Method == "textDocument/inlayHint") {
