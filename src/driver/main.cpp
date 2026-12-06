@@ -114,7 +114,8 @@ static cl::opt<std::string>
     Verbose("verbose",
             cl::desc("Report on the compilation: files, lines, warnings, and the "
                      "unsafe/unchecked regions (--verbose=json: as JSON)"),
-            cl::ValueOptional, cl::init(""), cl::cat(P3Category));
+            cl::value_desc("text|json"), cl::ValueOptional, cl::init(""),
+            cl::cat(P3Category));
 
 static cl::opt<bool> DebugInfo("g", cl::desc("Generate debug information"),
                                cl::cat(P3Category));

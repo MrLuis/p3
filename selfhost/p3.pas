@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcgen, pcproject,
-     pcinit, pcdriver, pcsrcgen, pcctime;
+     pcinit, pcfmt, pcreport, pcdriver, pcsrcgen, pcctime;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -24,6 +24,10 @@ var
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
   rangeChecksOn, overflowChecksOn, debugInfo, separateUnits: boolean;
+  { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
+  verboseMode: longint;
+  givenVerbose: boolean;
+  startMillis: int64;
   { -ffast-math: set the fast-math flags on floating-point instructions }
   fastMath: boolean;
   { -mcpu / -mattr: the target CPU and features; "native" = the host CPU }
@@ -49,6 +53,14 @@ var
 function zeroInit: boolean;
 begin
   zeroInit := (zeroInitOpt > 0) or ((zeroInitOpt = 0) and (optLevel = 0));
+end;
+
+{ Ends the compilation with status; with --verbose, after its report. }
+procedure leave(status: longint);
+begin
+  if verboseMode <> verboseOff then
+    printReport(verboseMode, status, sysClockMillis - startMillis);
+  sysExit(status);
 end;
 
 procedure usageError(const msg: string);
@@ -190,10 +202,11 @@ begin
   helpLine('    =verified                  -   Checked plus compile-time pointer checks (forces {$T+})');
   helpLine('  --target=<triple>            - Target triple (default: host)');
   helpLine('  --task=<name>                - Use the settings of the project file''s task <name> (also: p3 task <name>)');
+  helpLine('  --verbose[=<text|json>]      - Report on the compilation: files, lines, warnings, and the unsafe/unchecked regions (--verbose=json: as JSON)');
 end;
 
 const
-  numFlags = 30;
+  numFlags = 31;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -201,7 +214,7 @@ const
     'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
-    'fno-internalize-runtime', 'fwhole-program');
+    'fno-internalize-runtime', 'fwhole-program', 'verbose');
   numValueOpts = 19;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
@@ -364,6 +377,8 @@ begin
   if s.hasErrorLimit and not givenErrorLimit then
     errorLimit := s.errorLimit;
   debugInfo := debugInfo or s.debug;
+  if s.hasVerbose and not givenVerbose then
+    verboseMode := s.verbose;
   separateUnits := separateUnits or s.separateUnits;
   if s.wholeProgram then
     enableWholeProgram;
@@ -465,6 +480,9 @@ begin
   givenCPU := false;
   sizeLevel := 0;
   debugInfo := false;
+  verboseMode := verboseOff;
+  givenVerbose := false;
+  startMillis := sysClockMillis;
   keepUnused := false;
   separateUnits := false;
   projectFile := '';
@@ -482,12 +500,14 @@ begin
   while i <= paramcount do
   begin
     arg := sysParamStr(i);
-    { p3 init [<name>]: the scaffolder. p3 task <name> [options]:
+    { p3 init [<name>]: the scaffolder. p3 fmt: the formatter. p3 task <name> [options]:
       --task=<name> [options]. The word comes first,
       or after options of the --name=value form only (a wrapper's
       -fdiagnostics-color=never): any other option may take "task" as its value. }
     if leadingEq and not positionalOnly and (arg = 'init') then
       runInit(i + 1); { exits }
+    if leadingEq and not positionalOnly and (arg = 'fmt') then
+      runFormat(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
     begin
       if (i >= paramcount) or (length(sysParamStr(i + 1)) = 0) or
@@ -583,6 +603,16 @@ begin
       disableRuntimeInlining
     else if name = 'fno-internalize-runtime' then
       disableRuntimeInternalizing
+    else if name = 'verbose' then
+    begin
+      if not hasValue or (value = 'text') then
+        verboseMode := verboseText
+      else if value = 'json' then
+        verboseMode := verboseJson
+      else
+        usageError('--verbose takes ''text'' or ''json'', not ''' + value + '''');
+      givenVerbose := true;
+    end
     else if name = 'fwhole-program' then
       enableWholeProgram
     else if name = 'fkeep-unused' then
@@ -1479,6 +1509,7 @@ begin
   computeCompiletime := true;
   if not restart then
     exit;
+  clearSafetyMarks;
   resetUnits;
   diagSetSkipRepeatedWarnings(true);
   if not loadSource(inputFile, fid) then
@@ -1660,7 +1691,7 @@ begin
     usageError('invalid optimization level ''-O' + intToStr(optLevel) +
                ''' (expected 0-3)');
   if not validateTarget(targetTriple) then
-    sysExit(1);
+    leave(1);
   addDefaultTargetFeatures(targetTriple, targetFeatures);
   cgSetTarget(targetCPU, targetFeatures);
   addTargetDefines(targetTriple);
@@ -1701,17 +1732,17 @@ begin
       begin
         diagError(noLoc, 'cannot read ''' + inputFile +
                   ''': it has syntax errors');
-        sysExit(1);
+        leave(1);
       end;
       if writeOutput then
-        sysExit(0);
-      sysExit(1);
+        leave(0);
+      leave(1);
     end;
     if generators.count > 0 then
     begin
       if not runGenerators(inputFile, generators, generatedDir, includeDirs,
                            mode, generatorTimeout) then
-        sysExit(1);
+        leave(1);
       if not loadSource(inputFile, fid) then
         usageError('cannot open input file ''' + inputFile + ''': ' +
                    sysOpenError(inputFile));
@@ -1725,13 +1756,13 @@ begin
     begin
       diagError(noLoc, '''' + inputFile + ''' is a unit; --emit-parse-tree and ' +
                        '--emit-ast need a program');
-      sysExit(1);
+      leave(1);
     end;
     if isUnit then
     begin
       if compileUnit(fid, prog) and not diagHasErrors then
-        sysExit(0);
-      sysExit(1);
+        leave(0);
+      leave(1);
     end;
   end;
   case action of
@@ -1763,7 +1794,7 @@ begin
       if not diagHasErrors and (action <> actAST) then
       begin
         if not computeCompiletime(prog, fid, action <> actParseTree) then
-          sysExit(1);
+          leave(1);
         if (units.count = 0) and not diagHasErrors then
           loadUnits(prog^.progUses, separateUnits);
       end;
@@ -1781,10 +1812,10 @@ begin
       else if semaOK then
       begin
         if not moduleLayout(targetTriple, modLayout) then
-          sysExit(1);
+          leave(1);
         listInit(unitObjects);
         if separateUnits and not findUnitObjects(unitObjects, action = actExe) then
-          sysExit(1);
+          leave(1);
         listInit(extLibs);
         for i := 0 to units.count - 1 do
         begin
@@ -1809,8 +1840,8 @@ begin
     end;
   end;
   if ok and not diagHasErrors then
-    sysExit(0);
-  sysExit(1);
+    leave(0);
+  leave(1);
 end;
 
 begin

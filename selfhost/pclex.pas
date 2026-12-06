@@ -161,6 +161,22 @@ function tokenRange(const t: TToken): TRange;
 { Is switch sw on at loc? Directives seen so far in loc's file before loc
   decide; otherwise the default from the command line. }
 function checkEnabled(sw: TCheckSwitch; loc: TLoc; default: boolean): boolean;
+{ Where the program turns safety checks off or on for a region (p3 --verbose
+  lists them): the parser records unsafe, unchecked and checked blocks and
+  expressions. A unit parsed more than once is recorded more than once. }
+const
+  smkUnsafeBlock = 0;
+  smkUnsafeExpr = 1;
+  smkUncheckedBlock = 2;
+  smkUncheckedExpr = 3;
+  smkCheckedBlock = 4;
+  smkCheckedExpr = 5;
+
+procedure addSafetyMark(kind: longint; loc: TLoc);
+function safetyMarkCount: longint;
+procedure safetyMark(i: longint; var kind: longint; var loc: TLoc);
+procedure clearSafetyMarks;
+
 { A switch state the parser sets at loc (checked / unchecked blocks), and
   the state at loc (-1: the default). }
 procedure addCheckState(loc: TLoc; sw: TCheckSwitch; state: longint);
@@ -520,6 +536,54 @@ begin
         found := true;
       end;
   end;
+end;
+
+type
+  PSafetyMark = ^TSafetyMark;
+  TSafetyMark = record
+    kind: longint;
+    loc: TLoc;
+  end;
+
+var
+  safetyMarks: TPtrList; { of PSafetyMark }
+  safetyMarksReady: boolean;
+
+procedure addSafetyMark(kind: longint; loc: TLoc);
+var
+  m: PSafetyMark;
+begin
+  if loc = 0 then
+    exit;
+  if not safetyMarksReady then
+  begin
+    listInit(safetyMarks);
+    safetyMarksReady := true;
+  end;
+  m := PSafetyMark(arenaAlloc(sizeof(TSafetyMark)));
+  m^.kind := kind;
+  m^.loc := loc;
+  listAdd(safetyMarks, m);
+end;
+
+function safetyMarkCount: longint;
+begin
+  if safetyMarksReady then
+    safetyMarkCount := safetyMarks.count
+  else
+    safetyMarkCount := 0;
+end;
+
+procedure safetyMark(i: longint; var kind: longint; var loc: TLoc);
+begin
+  kind := PSafetyMark(listGet(safetyMarks, i))^.kind;
+  loc := PSafetyMark(listGet(safetyMarks, i))^.loc;
+end;
+
+procedure clearSafetyMarks;
+begin
+  if safetyMarksReady then
+    listClear(safetyMarks);
 end;
 
 procedure addCheckState(loc: TLoc; sw: TCheckSwitch; state: longint);

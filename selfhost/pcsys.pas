@@ -111,6 +111,12 @@ function sysIsTerminal(fd: longint): boolean;
 function sysStrToReal(const s: string; var ok: boolean): double;
 { +infinity (built from its bits: computing it would trap under FPC). }
 function sysInfinity: double;
+{ The processor time used so far, in milliseconds (p3 --verbose). }
+function sysClockMillis: int64;
+{ The Pascal source files (.pas, .pp, .p, .lpr, .dpr) in the directory dir and
+  below it, but not in hidden directories: their paths in order, each with
+  a line break after it (p3 fmt). Empty if dir cannot be read. }
+function sysListSources(const dir: string): string;
 
 implementation
 
@@ -244,6 +250,38 @@ begin
 end;
 
 function c_access(path: pchar; mode: longint): longint; cdecl; external 'c' name 'access';
+
+function c_clock: int64; cdecl; external 'c' name 'clock';
+function listSourcesC(path: pchar; buf: pchar; size: int64): int64; cdecl;
+  external name 'p3_list_sources';
+
+function sysClockMillis: int64;
+begin
+{$IFDEF MSWINDOWS}
+  sysClockMillis := c_clock; { CLOCKS_PER_SEC is 1000 }
+{$ELSE}
+  sysClockMillis := c_clock div 1000; { 1000000 }
+{$ENDIF}
+end;
+
+function sysListSources(const dir: string): string;
+var
+  cpath: string;
+  buf: string;
+  need: int64;
+begin
+  toC(dir, cpath);
+  setlength(buf, 65536);
+  need := listSourcesC(@cpath[1], @buf[1], length(buf));
+  if need < 0 then
+    exit('');
+  if need > length(buf) then
+  begin
+    setlength(buf, need + 1);
+    need := listSourcesC(@cpath[1], @buf[1], length(buf));
+  end;
+  sysListSources := copy(buf, 1, need);
+end;
 
 function c_opendir(path: pchar): pointer; cdecl; external 'c' name 'opendir';
 function c_closedir(d: pointer): longint; cdecl; external 'c' name 'closedir';
