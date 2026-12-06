@@ -48,6 +48,13 @@ var
 { Source manager }
 function smAddBuffer(const name: string; data: PCharArray; len: int64): longint;
 function smLoadFile(const path: string; var fid: longint): boolean;
+{ Text that stands in for a file (the editor's unsaved text, for the language
+  server): given path as the compiler asked for it, fills data (len bytes
+  followed by #0) and returns true; false lets smLoadFile read the disk. }
+type
+  TOverlayFn = function(const path: string; var data: PCharArray;
+                        var len: int64): boolean;
+procedure smSetOverlay(fn: TOverlayFn);
 function smNumFiles: longint;
 function smFileName(fid: longint): string;
 function smFileData(fid: longint): PCharArray;
@@ -64,6 +71,14 @@ function noRange: TRange;
 
 { Diagnostics }
 procedure diagInit;
+{ Where diagnostics go instead of the stream (the language server collects
+  them): sink gets each one, after counting, with its text. nil: print. }
+type
+  TDiagSink = procedure(sev: TSeverity; loc: TLoc; const msg: string; r1, r2: TRange);
+procedure diagSetSink(sink: TDiagSink);
+{ While muted nothing is reported or counted (Sema on a tree that has syntax
+  errors: its follow-on errors would only mislead). }
+procedure diagSetMuted(value: boolean);
 procedure diagSetErrorLimit(n: longint);
 procedure diagSetWarningsAsErrors(enabled: boolean);
 procedure diagDisableWarning(const group: string);
@@ -138,8 +153,16 @@ var
   quietErrors: longint;
   warningsSeen: TIntMap; { name ids of file:line:col:message }
   skipRepeatedWarnings: boolean;
+  overlayFn: TOverlayFn;
+  sinkFn: TDiagSink;
+  muted: boolean;
 
 { --- Source manager --- }
+
+procedure smSetOverlay(fn: TOverlayFn);
+begin
+  overlayFn := fn;
+end;
 
 function getFile(fid: longint): PSourceFile;
 begin
@@ -172,8 +195,9 @@ var
   len: int64;
 begin
   fid := 0;
-  if not sysReadFile(path, data, len) then
-    exit(false);
+  if not assigned(overlayFn) or (path = '-') or not overlayFn(path, data, len) then
+    if not sysReadFile(path, data, len) then
+      exit(false);
   fid := smAddBuffer(path, data, len);
   smLoadFile := true;
 end;
@@ -324,6 +348,16 @@ begin
   lastDiagSuppressed := false;
   mapInit(warningsSeen);
   skipRepeatedWarnings := false;
+end;
+
+procedure diagSetSink(sink: TDiagSink);
+begin
+  sinkFn := sink;
+end;
+
+procedure diagSetMuted(value: boolean);
+begin
+  muted := value;
 end;
 
 procedure diagSetErrorLimit(n: longint);
@@ -496,7 +530,17 @@ procedure emit(sev: TSeverity; loc: TLoc; const msg: TBuf; r1, r2: TRange);
 var
   outText: TBuf;
   valid: boolean;
+  text: string;
+  i: int64;
 begin
+  if assigned(sinkFn) then
+  begin
+    text := '';
+    for i := 0 to msg.len - 1 do
+      text := text + msg.data^[i];
+    sinkFn(sev, loc, text, r1, r2);
+    exit;
+  end;
   bufInit(outText);
   valid := smFileOf(loc) <> 0;
   if valid then
@@ -560,6 +604,8 @@ end;
 procedure diagReportBuf(sev: TSeverity; loc: TLoc; const msg: TBuf;
                         r1, r2: TRange);
 begin
+  if muted then
+    exit;
   if quietMode then
   begin
     if (sev = sevError) or (sev = sevFatal) then

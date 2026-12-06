@@ -24,6 +24,8 @@
 
 #ifdef _WIN32
 #include <io.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -137,6 +139,42 @@ int p3_host_can_execute(const char *Path) {
 /// mkdir -p; errors are ignored (they show when the directory is used).
 void p3_host_make_directories(const char *Path) {
   (void)llvm::sys::fs::create_directories(Path);
+}
+
+/// Whether a read of standard input would not block: input is there, or its
+/// end (a closed pipe), within Ms milliseconds (negative: no limit).
+int p3_host_stdin_wait(int Ms) {
+#ifdef _WIN32
+  HANDLE H = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD Waited = 0;
+  for (;;) {
+    DWORD Avail = 0;
+    if (GetFileType(H) != FILE_TYPE_PIPE)
+      return 1; // a file or a console: a read is not held up for long
+    if (!PeekNamedPipe(H, nullptr, 0, nullptr, &Avail, nullptr))
+      return 1; // the other end is closed: the end of the input
+    if (Avail > 0)
+      return 1;
+    if (Ms >= 0 && Waited >= static_cast<DWORD>(Ms))
+      return 0;
+    Sleep(5);
+    Waited += 5;
+  }
+#else
+  (void)Ms;
+  return 1;
+#endif
+}
+
+/// A read of standard input without the C library's buffer: bytes read, 0 at
+/// the end, -1 on an error.
+long long p3_host_stdin_read(void *Buf, long long Count) {
+#ifdef _WIN32
+  int N = _read(0, Buf, static_cast<unsigned>(Count > 65536 ? 65536 : Count));
+#else
+  long long N = ::read(0, Buf, static_cast<size_t>(Count));
+#endif
+  return N;
 }
 
 int p3_host_is_seekable(int FD) {

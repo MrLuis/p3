@@ -378,3 +378,30 @@ function sysLinkMinGW(const obj: string; units: PPCharArray; const runtime: stri
 begin
   sysLinkMinGW := 1;
 end;
+
+type
+  TPollFd = record
+    fd: longint;
+    events, revents: smallint;
+  end;
+
+function c_poll(fds: pointer; n: int64; timeout: longint): longint; cdecl;
+  external 'c' name 'poll';
+
+function sysStdinWait(ms: longint): boolean;
+var
+  p: TPollFd;
+  r: longint;
+begin
+  p.fd := 0;
+  p.events := 1; { POLLIN }
+  p.revents := 0;
+  r := c_poll(@p, 1, ms);
+  { ready, an error, or a hang-up: a read will not block }
+  sysStdinWait := r <> 0;
+end;
+
+function sysStdinRead(buf: pointer; count: int64): int64;
+begin
+  sysStdinRead := c_read(0, buf, count);
+end;

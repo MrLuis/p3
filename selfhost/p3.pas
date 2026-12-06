@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcgen, pcproject,
-     pcinit, pcfmt, pctest, pcreport, pcdriver, pcsrcgen, pcctime;
+     pcinit, pcfmt, pctest, pcreport, pcdriver, pcsrcgen, pcctime, pcanalysis;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -27,6 +27,10 @@ var
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
+  { --lsp-analyze (for the language server): check the file over the text
+    given on standard input, with every error kept, and write the diagnostics
+    as JSON; semantic analysis also runs on a tree with syntax errors }
+  lspAnalyze: boolean;
   givenVerbose: boolean;
   startMillis: int64;
   { -ffast-math: set the fast-math flags on floating-point instructions }
@@ -59,6 +63,11 @@ end;
 { Ends the compilation with status; with --verbose, after its report. }
 procedure leave(status: longint);
 begin
+  if lspAnalyze then
+  begin
+    analysisEnd;
+    sysExit(0);
+  end;
   if verboseMode <> verboseOff then
     printReport(verboseMode, status, sysClockMillis - startMillis);
   sysExit(status);
@@ -207,7 +216,7 @@ begin
 end;
 
 const
-  numFlags = 32;
+  numFlags = 33;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -215,12 +224,12 @@ const
     'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
-    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests');
-  numValueOpts = 19;
+    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze');
+  numValueOpts = 20;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
-    'generator-timeout', 'emit-model', 'task');
+    'generator-timeout', 'emit-model', 'task', 'default-mode');
 
 function isFlag(const name: string): boolean;
 var
@@ -348,7 +357,11 @@ begin
     exit;
   end;
   if not loadProject(projectFile, inputFile, taskName, s) then
+  begin
+    if lspAnalyze then
+      leave(1); { (the error is the report) }
     sysExit(1);
+  end;
   if s.path = '' then
     exit;
   buildsMain := inputFile = '';
@@ -483,6 +496,7 @@ begin
   debugInfo := false;
   verboseMode := verboseOff;
   listTestsFlag := false;
+  lspAnalyze := false;
   givenVerbose := false;
   startMillis := sysClockMillis;
   keepUnused := false;
@@ -605,6 +619,12 @@ begin
       fastMath := true
     else if name = 'list-tests' then
       listTestsFlag := true
+    else if name = 'lsp-analyze' then
+    begin
+      lspAnalyze := true;
+      action := actCheck;
+      errorLimit := 0;
+    end
     else if name = 'fno-inline-runtime' then
       disableRuntimeInlining
     else if name = 'fno-internalize-runtime' then
@@ -645,6 +665,19 @@ begin
     else if name = 'mode' then
     begin
       givenMode := true;
+      value := takeValue;
+      if value = 'tp' then
+        mode := lmTP
+      else if value = 'objfpc' then
+        mode := lmObjFPC
+      else if value = 'iso' then
+        mode := lmISO
+      else
+        clOptionError(name, 'Cannot find option named ''' + value + '''!');
+    end
+    else if name = 'default-mode' then
+    begin
+      { (for --lsp-analyze) the mode when no project file gives one }
       value := takeValue;
       if value = 'tp' then
         mode := lmTP
@@ -1559,9 +1592,10 @@ var
   kind: TOutputKind;
   noObjects, dirs: TPtrList;
   p3i, srcP3i: string;
+  semaOK: boolean;
 begin
   compileUnit := false;
-  if (u = nil) or diagHasErrors then
+  if (u = nil) or (diagHasErrors and not lspAnalyze) then
     exit;
   listInit(uses_);
   for i := 0 to u^.ifaceUses.count - 1 do
@@ -1570,7 +1604,7 @@ begin
     listAdd(uses_, listGet(u^.implUses, i));
   selfUnit := u^.ident.name;
   loadUnits(uses_, true);
-  if not diagHasErrors then
+  if not diagHasErrors and not lspAnalyze then
   begin
     if not computeCompiletime(u, fid, true) then
       exit;
@@ -1581,6 +1615,19 @@ begin
       listAdd(uses_, listGet(u^.implUses, i));
     if units.count = 0 then
       loadUnits(uses_, true);
+  end;
+  if lspAnalyze then
+  begin
+    { the syntax errors are the report; Sema only annotates }
+    if diagHasErrors then
+    begin
+      diagSetMuted(true);
+      semaOK := semaCheckUnit(u, units, mode, safeLevel);
+      diagSetMuted(false);
+    end
+    else
+      semaOK := semaCheckUnit(u, units, mode, safeLevel);
+    exit(semaOK);
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
     exit;
@@ -1699,6 +1746,9 @@ begin
   listInit(commandLineDefines);
   bufInit(outBuf);
   parseArgs;
+  if lspAnalyze and not analysisBegin then
+    sysExit(1);
+  semaCompiletimeDeferred := lspAnalyze;
   diagSetErrorLimit(errorLimit);
   diagSetWarningsAsErrors(werror);
   if noUnusedVariable then
@@ -1819,11 +1869,11 @@ begin
     begin
       { --emit-ast and the code-generating actions: parse, load units and
         check (Sema is skipped after syntax errors) }
-      if not diagHasErrors then
+      if lspAnalyze or not diagHasErrors then
         loadUnits(prog^.progUses, separateUnits);
       { (not for a dump: --emit-ast leaves them as calls) }
-      semaCompiletimeDeferred := action = actAST;
-      if not diagHasErrors and (action <> actAST) then
+      semaCompiletimeDeferred := (action = actAST) or lspAnalyze;
+      if not diagHasErrors and (action <> actAST) and not lspAnalyze then
       begin
         if not computeCompiletime(prog, fid, action <> actParseTree) then
           leave(1);
@@ -1832,7 +1882,14 @@ begin
       end;
       semaOK := false;
       if not diagHasErrors then
+        semaOK := semaCheck(prog, units, mode, safeLevel, separateUnits)
+      else if lspAnalyze then
+      begin
+        { the syntax errors are the report; Sema only annotates }
+        diagSetMuted(true);
         semaOK := semaCheck(prog, units, mode, safeLevel, separateUnits);
+        diagSetMuted(false);
+      end;
       if action = actAST then
       begin
         { the dump is written even after errors; types appear if Sema ran }

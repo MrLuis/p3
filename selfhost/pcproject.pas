@@ -47,6 +47,9 @@ type
 function loadProject(const projectFile, inputFile, task: string;
                      var s: TProjectSettings): boolean;
 
+{ path made absolute without "." and ".." components }
+function absolutePath(const p: string): string;
+
 { A path written in the project file, relative to its directory. }
 function projectPath(const s: TProjectSettings; const p: string): string;
 
