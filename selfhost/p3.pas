@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcgen, pcproject,
-     pcinit, pcfmt, pcreport, pcdriver, pcsrcgen, pcctime;
+     pcinit, pcfmt, pctest, pcreport, pcdriver, pcsrcgen, pcctime;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -26,6 +26,7 @@ var
   rangeChecksOn, overflowChecksOn, debugInfo, separateUnits: boolean;
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
+  listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
   givenVerbose: boolean;
   startMillis: int64;
   { -ffast-math: set the fast-math flags on floating-point instructions }
@@ -206,7 +207,7 @@ begin
 end;
 
 const
-  numFlags = 31;
+  numFlags = 32;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -214,7 +215,7 @@ const
     'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
-    'fno-internalize-runtime', 'fwhole-program', 'verbose');
+    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests');
   numValueOpts = 19;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
@@ -481,6 +482,7 @@ begin
   sizeLevel := 0;
   debugInfo := false;
   verboseMode := verboseOff;
+  listTestsFlag := false;
   givenVerbose := false;
   startMillis := sysClockMillis;
   keepUnused := false;
@@ -508,6 +510,8 @@ begin
       runInit(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'fmt') then
       runFormat(i + 1); { exits }
+    if leadingEq and not positionalOnly and (arg = 'test') then
+      runTest(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
     begin
       if (i >= paramcount) or (length(sysParamStr(i + 1)) = 0) or
@@ -599,6 +603,8 @@ begin
       overflowChecksOn := false
     else if name = 'ffast-math' then
       fastMath := true
+    else if name = 'list-tests' then
+      listTestsFlag := true
     else if name = 'fno-inline-runtime' then
       disableRuntimeInlining
     else if name = 'fno-internalize-runtime' then
@@ -1521,6 +1527,30 @@ begin
   computeCompiletime := root <> nil;
 end;
 
+{ --list-tests: the procedures of unit u marked [Test], without parameters,
+  in its interface: unit, procedure and line, with tabs (as p3 --list-tests
+  of the C++ compiler writes). }
+procedure printUnitTests(u: PDecl);
+var
+  i: longint;
+  d: PDecl;
+  fid, line, col: longint;
+  testName: PName;
+begin
+  testName := intern('test');
+  for i := 0 to u^.iface^.decls.count - 1 do
+  begin
+    d := PDecl(listGet(u^.iface^.decls, i));
+    if (d^.kind <> dkRoutine) or d^.isFunction or (d^.params.count <> 0) or
+       (d^.methodKind <> mtNone) or (d^.ownerClass <> nil) or
+       not hasAttribute(d, testName) then
+      continue;
+    smPresumed(d^.ident.loc, fid, line, col);
+    sysWrite(sysOut, nameStr(u^.ident.spelling) + #9 + nameStr(d^.ident.spelling) +
+                     #9 + intToStr(line) + #10);
+  end;
+end;
+
 function compileUnit(fid: longint; u: PDecl): boolean;
 var
   uses_: TPtrList;
@@ -1554,6 +1584,8 @@ begin
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
     exit;
+  if listTestsFlag then
+    printUnitTests(u);
   if action = actCheck then
     exit(true);
   if (action = actObj) and (outputFile <> '-') then

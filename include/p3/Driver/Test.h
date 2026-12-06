@@ -17,6 +17,8 @@
 #ifndef P3_DRIVER_TEST_H
 #define P3_DRIVER_TEST_H
 
+#include "p3/Driver/CompilerOptions.h"
+
 #include "llvm/ADT/ArrayRef.h"
 
 namespace p3 {
@@ -24,6 +26,10 @@ namespace p3 {
 /// Runs `p3 test` with the arguments after the word "test". Returns the exit
 /// status (0; 1 after an error or if a test failed).
 int runTest(llvm::ArrayRef<const char *> Args);
+
+/// --list-tests: checks the unit in Opts.InputFile (running nothing from the
+/// workspace) and writes its tests, "unit<TAB>procedure<TAB>line" each.
+int runListTests(CompilerOptions Opts);
 
 } // namespace p3
 

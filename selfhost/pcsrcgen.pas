@@ -18,6 +18,8 @@ interface
 uses pcsys, pcutil, pcdiag, pcast, pclex, pcparse, pcdriver;
 
 { Appends s with \, tab and newline escaped. }
+{ whether d has the attribute named attr (lower case) }
+function hasAttribute(d: PDecl; attr: PName): boolean;
 procedure addEscaped(var b: TBuf; const s: string);
 { The model of the record and class types declared in root (a program's
   block, or a unit's interface) that are marked [attr] (lower case): the

@@ -108,9 +108,30 @@ CompilerOptions baseOptions(const Options &O) {
   return Opts;
 }
 
-/// The tests of the unit in File, in the order they are declared. False
-/// after a compile error (reported). Units that are not units, or have no
-/// tests, give none.
+/// The tests of the unit that V is: procedures without parameters marked
+/// [Test], in the interface, in the order declared.
+void collectTests(const AnalysisView &V, const std::string &File,
+                  std::vector<TestCase> &Out) {
+  auto *U = llvm::dyn_cast<UnitDecl>(V.Root);
+  if (!U)
+    return;
+  for (Decl *Dc : U->getInterface()->getDecls()) {
+    auto *R = llvm::dyn_cast<RoutineDecl>(Dc);
+    if (!R || !R->hasAttribute("test") || !R->isProcedure() ||
+        !R->getParams().empty() || R->isMethod())
+      continue;
+    TestCase T;
+    T.Unit = U->getName().Spelling.str();
+    T.Name = R->getName().Spelling.str();
+    T.File = File;
+    PresumedLoc P = V.SM.getPresumedLoc(R->getName().Loc);
+    T.Line = P.isValid() ? P.Line : 0;
+    Out.push_back(std::move(T));
+  }
+}
+
+/// The tests of the unit in File (see runListTests). False after a compile
+/// error (reported). Programs, and units without tests, give none.
 bool findTests(const std::string &File, const Options &O,
                std::vector<TestCase> &Out) {
   CompilerOptions Opts = baseOptions(O);
@@ -119,26 +140,9 @@ bool findTests(const std::string &File, const Options &O,
   Opts.AnalysisOnly = true; // nothing from the workspace runs
   Opts.ErrorLimit = 0;
   Opts.GivenErrorLimit = true;
-  llvm::raw_ostream &Err = llvm::errs();
-  Driver D(Opts, Err);
-  D.setAnalysisCallback([&](const AnalysisView &V) {
-    auto *U = llvm::dyn_cast<UnitDecl>(V.Root);
-    if (!U)
-      return;
-    for (Decl *Dc : U->getInterface()->getDecls()) {
-      auto *R = llvm::dyn_cast<RoutineDecl>(Dc);
-      if (!R || !R->hasAttribute("test") || !R->isProcedure() ||
-          !R->getParams().empty() || R->isMethod())
-        continue;
-      TestCase T;
-      T.Unit = U->getName().Spelling.str();
-      T.Name = R->getName().Spelling.str();
-      T.File = File;
-      PresumedLoc P = V.SM.getPresumedLoc(R->getName().Loc);
-      T.Line = P.isValid() ? P.Line : 0;
-      Out.push_back(std::move(T));
-    }
-  });
+  Driver D(Opts, llvm::errs());
+  D.setAnalysisCallback(
+      [&](const AnalysisView &V) { collectTests(V, File, Out); });
   return D.run() == 0;
 }
 
@@ -203,9 +207,8 @@ bool runUnit(const std::string &File, const Options &O,
   auto Buf = llvm::MemoryBuffer::getFile(Out);
   std::string Text = Buf ? (*Buf)->getBuffer().str() : "";
 
-  // the lines the testing unit writes; anything else a test printed is kept
-  // for the first failing test of the unit
-  std::string Extra;
+  // the lines the testing unit writes (anything else a test printed is
+  // ignored)
   size_t Pos = 0;
   while (Pos < Text.size()) {
     size_t E = Text.find('\n', Pos);
@@ -213,10 +216,8 @@ bool runUnit(const std::string &File, const Options &O,
       E = Text.size();
     llvm::StringRef Line(Text.data() + Pos, E - Pos);
     Pos = E + 1;
-    if (!Line.consume_front("p3test: ")) {
-      Extra += Line.str() + "\n";
+    if (!Line.consume_front("p3test: "))
       continue;
-    }
     llvm::StringRef Rest;
     bool IsOk = Line.consume_front("ok "), IsFail = !IsOk && Line.consume_front("fail ");
     if (!IsOk && !IsFail)
@@ -234,20 +235,36 @@ bool runUnit(const std::string &File, const Options &O,
         T.Message = Message;
       }
   }
-  if (Status != 0 && !O.List) {
-    // a test crashed or halted the runner: the ones that did not report
+  if (!O.List) {
+    // a test crashed or halted the runner: the ones (that the filter lets
+    // through) that did not report
     for (TestCase &T : Tests)
       if (T.Status.empty() &&
           (O.Filter.empty() ||
-           (T.Unit + "." + T.Name).find(O.Filter) != std::string::npos))
-        T.Status = Status > 0 && Status < 128 && Extra.empty() ? "" : "fail",
-        T.Message = T.Status.empty() ? "" : "the test program stopped (exit status " +
-                                                std::to_string(Status) + ")";
+           (T.Unit + "." + T.Name).find(O.Filter) != std::string::npos)) {
+        T.Status = "fail";
+        T.Message = "the test program stopped (exit status " +
+                    std::to_string(Status) + ")";
+      }
   }
   return true;
 }
 
 } // namespace
+
+int p3::runListTests(CompilerOptions Opts) {
+  Opts.Act = Action::Check;
+  Opts.AnalysisOnly = true;
+  std::vector<TestCase> Tests;
+  std::string File = Opts.InputFile;
+  Driver D(std::move(Opts), llvm::errs());
+  D.setAnalysisCallback(
+      [&](const AnalysisView &V) { collectTests(V, File, Tests); });
+  int Status = D.run();
+  for (const TestCase &T : Tests)
+    llvm::outs() << T.Unit << '\t' << T.Name << '\t' << T.Line << '\n';
+  return Status == 0 ? 0 : 1;
+}
 
 int p3::runTest(llvm::ArrayRef<const char *> Args) {
   Options O;

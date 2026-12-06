@@ -259,6 +259,12 @@ static cl::opt<std::string> Task(
              "p3 task <name>)"),
     cl::value_desc("name"), cl::cat(P3Category));
 
+// --list-tests: for p3 test (and tools): the tests of the unit given, as
+// "unit<TAB>procedure<TAB>line" lines on the standard output (with --check).
+static cl::opt<bool> ListTests("list-tests", cl::Hidden,
+                               cl::desc("List the [Test] procedures of a unit"),
+                               cl::cat(P3Category));
+
 static cl::opt<bool> NoProject("no-project",
                                cl::desc("Do not read a project file (p3.json)"),
                                cl::cat(P3Category));
@@ -423,6 +429,8 @@ int main(int argc, char **argv) {
   Opts.GivenTarget = TargetTriple.getNumOccurrences() > 0;
   Opts.GivenErrorLimit = ErrorLimit.getNumOccurrences() > 0;
 
+  if (ListTests)
+    return runListTests(std::move(Opts));
   Driver D(std::move(Opts), llvm::errs());
   struct Compilation {
     Driver &D;

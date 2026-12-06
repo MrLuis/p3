@@ -1379,6 +1379,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `errorLimit` | stop after this many errors; 0 means no limit | 20 |
 | `debug` | generate debug information | false |
 | `verbose` | report on the compilation (like `--verbose`): `true` or `"text"`, or `"json"` | false |
+| `tests` | files and directories with the project's unit tests, which `p3 test` runs when it is given none | none |
 | `separateUnits` | link separately compiled units (like `--fseparate-units`) | false |
 | `wholeProgram` | with `separateUnits`, optimize the units as part of the program (like `--fwhole-program`) | false |
 | `unitPaths` | array of directories added to the unit search path (like `-I`) | — |
@@ -1458,6 +1459,49 @@ what an editor's format-on-save uses. `--indent=N` sets the spaces per level
 (default 2). Before a file is written the formatter checks that the new text
 has the tokens and comments of the old; if not (an unterminated comment, say)
 it leaves the file alone and reports it.
+
+### Unit tests: `p3 test`
+
+A test is a procedure without parameters, in the interface of a unit, marked
+`[Test]`. It fails by calling `Fail` or one of the `Check` routines of the
+`testing` unit (`Check`, `CheckEquals` for integers, strings and floats), or
+by raising an exception; otherwise it passes.
+
+```pascal
+unit calctests;
+interface
+uses testing, calc;
+procedure AddWorks;
+implementation
+[Test]
+procedure AddWorks;
+begin
+  CheckEquals(5, Add(2, 3));
+end;
+end.
+```
+
+```
+p3 test [--list] [--filter=TEXT] [--json] [-I dir]... [<file|directory>...]
+```
+
+For each unit with tests, `p3 test` makes a small runner program in memory
+(one per unit, so that names of different units cannot clash), compiles it with
+the settings of the project file (`--mode=objfpc` if it has none: the `testing`
+unit needs exceptions) and runs it. It writes a line for each test and a
+summary, and exits with status 1 if a test failed or a unit does not compile:
+
+```
+ok    calctests.AddWorks
+FAIL  calctests.AddIsWrong: expected 6 but got 5 (sum)
+p3 test: 1 passed, 1 failed
+```
+
+Without files, it runs the `"tests"` of the project file. `--list` lists the
+tests without running them, `--filter` runs those whose name (`Unit.Procedure`)
+has the text in it, and `--json` writes one JSON object (the tests with their
+file and line, status and message) for tools. The self-hosted compiler does the
+same.
 
 ### Reporting on a compilation: `--verbose`
 
