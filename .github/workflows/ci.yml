@@ -69,6 +69,11 @@ jobs:
       - name: Test suite with stage 2
         run: P3_UNDER_TEST=$PWD/build/bootstrap/stage2/bin/p3 lit -sv build/tests
 
+      # The self-hosted language server (selfhost/p3lsp.pas) answers the same
+      # transcripts as the C++ one (tests/lsp), over the self-hosted compiler.
+      - name: Test the self-hosted language server
+        run: ninja -C build check-lsp-selfhost
+
       # S11: the stage-1 seed. Build it, bootstrap from it without the C++
       # p3, and keep it as an artifact, one per platform (the publish-seed
       # job releases them for a pushed tag seed-v*).

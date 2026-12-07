@@ -114,3 +114,13 @@ name = "pascal"
 language-servers = ["p3-lsp"]
 roots = ["p3.json"]
 ```
+
+## The self-hosted server
+
+`selfhost/p3lsp.pas` is the same server written in Pascal; it runs the
+self-hosted compiler (`p3 --lsp-analyze`) as a child process for each
+analysis. It answers every request the C++ server does, and the transcripts in
+`tests/lsp` pass with either. `ninja p3-lsp-self` builds it
+(`build/bin/p3-lsp-self`); `ninja check-lsp-selfhost` runs those tests with it
+(`P3_LSP_UNDER_TEST` is the server, `P3_LSP_COMPILER` the compiler it runs),
+and CI does so on each platform.

@@ -323,6 +323,20 @@ elseif(P3_SELFHOST_FLAGS)
     COMMENT "Building the self-hosted compiler (bin/p3-self)"
     VERBATIM)
   add_custom_target(p3-self DEPENDS ${PROJECT_BINARY_DIR}/bin/p3-self)
+  # `ninja p3-lsp-self`: the self-hosted language server (selfhost/p3lsp.pas),
+  # built the same way, as <build>/bin/p3-lsp-self. It runs the self-hosted
+  # compiler for its analyses (P3_LSP_COMPILER, else the p3 next to it, which
+  # is not it): `ninja check-lsp-selfhost` (tests/CMakeLists.txt) sets both.
+  add_custom_command(
+    OUTPUT ${PROJECT_BINARY_DIR}/bin/p3-lsp-self
+    COMMAND $<TARGET_FILE:p3> --no-project --mode=tp -O2 ${P3_SELFHOST_RUNTIME_FLAGS}
+            ${P3_SELFHOST_CHECK_FLAGS} ${P3_SELFHOST_FLAG_LIST}
+            -I ${PROJECT_SOURCE_DIR}/selfhost ${PROJECT_SOURCE_DIR}/selfhost/p3lsp.pas
+            -o ${PROJECT_BINARY_DIR}/bin/p3-lsp-self
+    DEPENDS p3 p3LatePasses pascalrt rtl ${P3_SELFHOST_SOURCES}
+    COMMENT "Building the self-hosted language server (bin/p3-lsp-self)"
+    VERBATIM)
+  add_custom_target(p3-lsp-self DEPENDS ${PROJECT_BINARY_DIR}/bin/p3-lsp-self)
 endif()
 
 # ---------------------------------------------------------------------------
