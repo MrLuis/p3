@@ -35,7 +35,8 @@
 ; RUN: FileCheck %s --check-prefix=CV < proj.ll
 ; RUN: %p3-project -g --debug-format=dwarf --emit-llvm hello.pas -o proj-dw.ll
 ; RUN: FileCheck %s --check-prefix=DW < proj-dw.ll
-; RUN: echo '{ "main": "hello.pas", "debugFormat": "codeview" }' > p3.json
+; (a target that is not Windows, named: a Windows host's own would do)
+; RUN: echo '{ "main": "hello.pas", "target": "x86_64-unknown-linux-gnu", "debugFormat": "codeview" }' > p3.json
 ; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=LINUX
 ; RUN: echo '{ "main": "hello.pas", "debugFormat": "stabs" }' > p3.json
 ; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=BADKEY
