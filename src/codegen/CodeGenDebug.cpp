@@ -39,6 +39,11 @@ void CodeGenModule::initDebugInfo(llvm::StringRef SourceFileName){
                               "p3", CGOpts.OptLevel > 0, "", 0);
   M.addModuleFlag(llvm::Module::Warning, "Debug Info Version",
                   llvm::DEBUG_METADATA_VERSION);
+  if (CGOpts.CodeView) {
+    // COFF .debug$S/.debug$T, which lld collects into a .pdb.
+    M.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+    return;
+  }
   // DWARF 4: GNU ld mis-merges DWARF 5 string-offset tables when our
   // objects are linked with clang-compiled ones (libpascalrt).
   M.addModuleFlag(llvm::Module::Warning, "Dwarf Version", 4);

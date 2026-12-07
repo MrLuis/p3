@@ -1,0 +1,15 @@
+; The executable's .pdb: lld writes it (through clang when the host is not
+; Windows: GNU ld cannot), with the program's procedures and source file.
+; REQUIRES: windows-runtime, clang
+; RUN: rm -rf %t.dir && mkdir -p %t.dir
+; RUN: cp %S/Inputs/hello.pas %t.dir/hello.pas
+; RUN: cd %t.dir && %p3 --debug-format=codeview --target=x86_64-w64-mingw32 hello.pas -o hello.exe
+; RUN: test -f %t.dir/hello.exe
+; RUN: llvm-pdbutil dump --symbols %t.dir/hello.pdb | FileCheck %s --check-prefix=SYM
+; SYM: S_GPROC32 {{.*}} `main`
+; RUN: llvm-pdbutil dump --files %t.dir/hello.pdb | FileCheck %s --check-prefix=FILES
+; FILES: hello.pas
+
+; the default (DWARF) writes no .pdb
+; RUN: cd %t.dir && %p3 -g --target=x86_64-w64-mingw32 hello.pas -o dwarf.exe
+; RUN: not test -e %t.dir/dwarf.pdb

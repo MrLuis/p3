@@ -14,6 +14,7 @@
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/Triple.h"
 
 #include <cstring>
 #include <string>
@@ -120,6 +121,14 @@ static cl::opt<std::string>
 
 static cl::opt<bool> DebugInfo("g", cl::desc("Generate debug information"),
                                cl::cat(P3Category));
+
+static cl::opt<std::string>
+    DebugFormat("debug-format",
+                cl::desc("With -g: the debug information's format; codeview "
+                         "(Windows targets) also writes <program>.pdb, for "
+                         "WinDbg, Visual Studio and the Windows profilers"),
+                cl::value_desc("dwarf|codeview"), cl::init("dwarf"),
+                cl::cat(P3Category));
 
 static cl::opt<std::string>
     TargetTriple("target", cl::desc("Target triple (default: host)"),
@@ -354,6 +363,24 @@ int main(int argc, char **argv) {
     Opts.GivenOptLevel = true;
   }
   Opts.DebugInfo = DebugInfo;
+  if (DebugFormat != "dwarf" && DebugFormat != "codeview") {
+    llvm::errs() << "p3: error: --debug-format takes 'dwarf' or 'codeview', not '"
+                 << DebugFormat << "'\n";
+    return 1;
+  }
+  if (DebugFormat == "codeview") {
+    llvm::Triple DebugTriple(TargetTriple.empty()
+                                 ? llvm::sys::getDefaultTargetTriple()
+                                 : llvm::Triple::normalize(TargetTriple));
+    if (!DebugTriple.isOSWindows()) {
+      llvm::errs() << "p3: error: --debug-format=codeview is for Windows "
+                      "targets (this one is "
+                   << DebugTriple.str() << ")\n";
+      return 1;
+    }
+    Opts.CodeView = true;
+    Opts.DebugInfo = true; // (as -g)
+  }
   if (Verbose.getNumOccurrences() > 0) {
     if (Verbose.empty() || Verbose == "text") {
       Opts.Verbose = CompilerOptions::VerboseMode::Text;

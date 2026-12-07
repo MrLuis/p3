@@ -160,6 +160,16 @@ compiler).
   each program re-optimizes its units, which costs the compile time
   separate units save
 - `-g` — generate debug information (off by default)
+- `--debug-format=dwarf|codeview` — the format of the debug information
+  (`dwarf` by default; it implies `-g`). `codeview` is for Windows targets:
+  the object carries CodeView, and linking writes `<program>.pdb` next to the
+  executable, which WinDbg, Visual Studio, `cppvsdbg` and the Windows
+  profilers (WPA, Superluminal) read; DWARF they cannot. lld writes the
+  `.pdb`: the Windows `p3` has it inside; from another host, p3 links through
+  `clang` (GNU ld, which `x86_64-w64-mingw32-gcc` uses, cannot). The Pascal
+  runtime's own code has no CodeView, so the debugger shows source for your
+  program and its units only. A CodeView `.pdb` does not carry typedef
+  names: a `string` or `array of T` shows as a pointer
 - `--target=<triple>` — target triple (default: host), written as
   `x86_64-pc-linux-gnu`, `aarch64-apple-darwin`, ... The release packages
   (archives, Scoop, winget) have LLVM's X86 and AArch64 targets; a p3 built

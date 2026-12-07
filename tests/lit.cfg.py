@@ -226,6 +226,10 @@ if os.path.exists(os.path.join(config.p3_obj_root, "lib", "x86_64-w64-mingw32",
                                "msvcrt", "libpascalrt.a")):
     config.available_features.add("windows-runtime")
 import shutil
+# A clang driver, with which p3 has lld write a .pdb when it links a Windows
+# program from another host (--debug-format=codeview).
+if shutil.which("clang-23") or shutil.which("clang"):
+    config.available_features.add("clang")
 config.wine = shutil.which("wine")
 if config.wine:
     config.available_features.add("wine")

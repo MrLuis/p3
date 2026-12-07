@@ -1,0 +1,28 @@
+; --debug-format=codeview (with -g, implied): Windows targets get CodeView
+; debug information in the object, for WinDbg, Visual Studio and the Windows
+; profilers, and a <program>.pdb next to the executable; DWARF stays the
+; default.
+; RUN: rm -rf %t.dir && mkdir -p %t.dir
+
+; the module carries the CodeView flag and not the DWARF version
+; RUN: %p3 --debug-format=codeview --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/hello.pas -o %t.dir/cv.ll
+; RUN: FileCheck %s --check-prefix=CV < %t.dir/cv.ll
+; CV: !llvm.dbg.cu
+; CV: !"CodeView", i32 1
+; CV-NOT: Dwarf Version
+; RUN: %p3 -g --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/hello.pas -o %t.dir/dw.ll
+; RUN: FileCheck %s --check-prefix=DW < %t.dir/dw.ll
+; DW: !"Dwarf Version", i32 4
+; DW-NOT: CodeView
+
+; the object has the .debug$S and .debug$T sections
+; RUN: %p3 --debug-format=codeview --target=x86_64-w64-mingw32 -c %S/Inputs/hello.pas -o %t.dir/cv.o
+; RUN: llvm-readobj --sections %t.dir/cv.o | FileCheck %s --check-prefix=OBJ
+; OBJ: Name: .debug$S
+; OBJ: Name: .debug$T
+
+; only for a Windows target, and only these two formats
+; RUN: not %p3 --debug-format=codeview --target=x86_64-unknown-linux-gnu --emit-llvm %S/Inputs/hello.pas -o %t.dir/x.ll 2>&1 | FileCheck %s --check-prefix=LINUX
+; LINUX: error: --debug-format=codeview is for Windows targets
+; RUN: not %p3 --debug-format=stabs --emit-llvm %S/Inputs/hello.pas -o %t.dir/x.ll 2>&1 | FileCheck %s --check-prefix=BAD
+; BAD: error: --debug-format takes 'dwarf' or 'codeview', not 'stabs'

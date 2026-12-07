@@ -42,6 +42,8 @@ function isHostTriple(const triple: string): boolean;
 function haveRuntimeLibrary(const triple: string): boolean;
 { -l and -L options, passed to the linker. }
 procedure addLinkerArg(const arg: string);
+{ --debug-format=codeview: linking a Windows program also writes its .pdb. }
+procedure setLinkCodeView(b: boolean);
 { -fno-inline-runtime: from -O1 the runtime's small functions are inlined
   when compiling for the host (the runtime's LLVM IR, libpascalrt.ll, is
   linked into the module before it is optimized) unless this is called. }
@@ -97,6 +99,14 @@ end;
 procedure disableRuntimeInternalizing;
 begin
   noInternalizeRuntime := true;
+end;
+
+var
+  linkCodeView: boolean;
+
+procedure setLinkCodeView(b: boolean);
+begin
+  linkCodeView := b;
 end;
 
 procedure enableWholeProgram;
@@ -499,7 +509,7 @@ function linkExecutable(const obj: string; const unitObjects: TPtrList;
                         const path, triple: string;
                         debugInfo: boolean): boolean;
 var
-  runtime, cc, dsymutil, e, l, f, found, lldLibs, unused, envVal: string;
+  runtime, cc, dsymutil, e, l, f, found, lldLibs, unused, envVal, pdb, clang: string;
   args, extra: TPtrList;
   timedOut, fromEnv: boolean;
   status, i: longint;
@@ -531,10 +541,21 @@ begin
                      '''; set P3_RUNTIME_LIB');
     exit;
   end;
+  { CodeView: lld writes the program's .pdb next to it (<name>.pdb) }
+  pdb := '';
+  if linkCodeView and isWindowsTriple(triple) and (path <> '/dev/null') then
+  begin
+    if (length(path) > 4) and (lowerStr(copy(path, length(path) - 3, 4)) = '.exe') then
+      pdb := copy(path, 1, length(path) - 4) + '.pdb'
+    else
+      pdb := path + '.pdb';
+  end;
   if lldLibs <> '' then
   begin
     { the -L directories, then the libraries, as Linker.cpp passes them }
     listInit(extra);
+    if pdb <> '' then
+      argAdd(extra, '--pdb=' + pdb);
     for i := 0 to libraryDirs.count - 1 do
       listAdd(extra, listGet(libraryDirs, i));
     for i := 0 to libraries.count - 1 do
@@ -562,6 +583,25 @@ begin
       exit;
     end;
     exit(true);
+  end;
+  if pdb <> '' then
+  begin
+    { GNU ld cannot write a .pdb (binutils' is incomplete): lld, through a
+      clang driver }
+    if pos('clang', copy(cc, sysLastPathSep(cc) + 1, length(cc))) = 0 then
+    begin
+      clang := sysFindProgram('clang-23');
+      if clang = '' then
+        clang := sysFindProgram('clang');
+      if clang = '' then
+      begin
+        diagError(noLoc, '--debug-format=codeview needs lld (through clang) to write ' +
+                         'the .pdb, and ''' + cc + ''' does not; install clang, or ' +
+                         'set P3_CROSS_CC / P3_CC to it');
+        exit;
+      end;
+      cc := clang;
+    end;
   end;
   listInit(args);
   argAdd(args, cc);
@@ -623,6 +663,12 @@ begin
   argAdd(args, '-lm');
   argAdd(args, '-o');
   argAdd(args, path);
+  if pdb <> '' then
+  begin
+    argAdd(args, '--target=' + triple);
+    argAdd(args, '-fuse-ld=lld');
+    argAdd(args, '-Wl,--pdb=' + pdb);
+  end;
   timedOut := false;
   status := execArgs(args, '', '', '', 0, timedOut);
   listFree(args);

@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcgen, pcproject,
-     pcinit, pcfmt, pctest, pcreport, pcdriver, pcsrcgen, pcctime, pcanalysis;
+     pcinit, pcfmt, pctest, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -23,7 +23,7 @@ var
   werror, noUnusedVariable, noDeprecated: boolean;
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
-  rangeChecksOn, overflowChecksOn, debugInfo, separateUnits: boolean;
+  rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
@@ -195,6 +195,7 @@ begin
   helpLine('  --fwhole-program             - With -fseparate-units, from -O1: optimize the units'' code as part of the program instead of linking their objects');
   helpLine('  --fzero-init                 - Local arrays, records and strings start zeroed (the default at -O0)');
   helpLine('  -g                           - Generate debug information');
+  helpLine('  --debug-format=<dwarf|codeview> - With -g: the debug information''s format; codeview (Windows targets) also writes <program>.pdb, for WinDbg, Visual Studio and the Windows profilers');
   helpLine('  --generated-dir=<dir>        - Where the generators'' code is written (default: gen next to the input)');
   helpLine('  --generator=<file>           - Build and run a source generator (a program that starts `generator Name for Attr;`) first');
   helpLine('  --generator-timeout=<seconds> - Seconds a generator may run (default 30)');
@@ -225,11 +226,11 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze');
-  numValueOpts = 20;
+  numValueOpts = 21;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
-    'generator-timeout', 'emit-model', 'task', 'default-mode');
+    'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format');
 
 function isFlag(const name: string): boolean;
 var
@@ -494,6 +495,7 @@ begin
   givenCPU := false;
   sizeLevel := 0;
   debugInfo := false;
+  codeView := false;
   verboseMode := verboseOff;
   listTestsFlag := false;
   lspAnalyze := false;
@@ -712,6 +714,13 @@ begin
     begin
       errorLimit := parseUInt(name, takeValue);
       givenErrorLimit := true;
+    end
+    else if name = 'debug-format' then
+    begin
+      value := takeValue;
+      if (value <> 'dwarf') and (value <> 'codeview') then
+        usageError('--debug-format takes ''dwarf'' or ''codeview'', not ''' + value + '''');
+      codeView := value = 'codeview';
     end
     else if name = 'target' then
     begin
@@ -1721,6 +1730,7 @@ end;
 
 var
   fid: longint;
+  cvTriple: string;
   ok, semaOK: boolean;
   prog: PDecl;
   kind: TOutputKind;
@@ -1757,6 +1767,18 @@ begin
   if noDeprecated then
     diagDisableWarning('deprecated');
   applyProject;
+  if codeView then
+  begin
+    if targetTriple = '' then
+      cvTriple := llvmDefaultTriple
+    else
+      cvTriple := targetTriple;
+    if not isWindowsTriple(cvTriple) then
+      usageError('--debug-format=codeview is for Windows targets (this one is ' + cvTriple + ')');
+    debugInfo := true; { as -g }
+    cgSetCodeView(true);
+    setLinkCodeView(true);
+  end;
   if not ((warnUnsafeOpt = 1) or
           ((warnUnsafeOpt = 0) and (safeLevel = slChecked))) then
     diagDisableWarning('unsafe');
