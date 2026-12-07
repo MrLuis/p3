@@ -18,7 +18,7 @@ unit pcanalysis;
 
 interface
 
-uses pcsys, pcutil, pcjson, pcdiag, pcast, pcpos, pcproject, pcindex, pccomplete;
+uses pcsys, pcutil, pcjson, pcdiag, pcast, pcpos, pcproject, pcindex, pccomplete, pcsplice;
 
 { Reads the request from standard input and installs its overlay and the
   diagnostics collector; false (after saying why on standard error) if the
@@ -112,6 +112,7 @@ var
   n, base, b, e, lb, le, rb, re, lo, hi: int64;
   rr: TRange;
   k: longint;
+  spliceText: string;
 begin
   d := jObj;
   jSet(d, 'message', jStr(msg));
@@ -177,6 +178,21 @@ begin
     end;
   end;
   jSet(d, 'path', jStr(smFileName(fid)));
+  if spliceHas(absolutePath(smFileName(fid))) then
+  begin
+    { the file as written }
+    spliceText := '';
+    setlength(spliceText, n);
+    for k := 0 to n - 1 do
+      spliceText[k + 1] := text^[k];
+    spliceText := spliceWithout(absolutePath(smFileName(fid)), spliceText);
+    b := spliceToOriginal(absolutePath(smFileName(fid)), b);
+    e := spliceToOriginal(absolutePath(smFileName(fid)), e);
+    jSet(d, 'begin', positionObject(positionAt(PCharArray(@spliceText[1]), length(spliceText), b, utf16)));
+    jSet(d, 'end', positionObject(positionAt(PCharArray(@spliceText[1]), length(spliceText), e, utf16)));
+    jAdd(found, d);
+    exit;
+  end;
   jSet(d, 'begin', positionObject(positionAt(text, n, b, utf16)));
   jSet(d, 'end', positionObject(positionAt(text, n, e, utf16)));
   jAdd(found, d);

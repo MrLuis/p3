@@ -15,7 +15,7 @@ unit pcsrcgen;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pcast, pclex, pcparse, pcdriver;
+uses pcsys, pcutil, pcdiag, pcast, pclex, pcparse, pcdriver, pcsplice;
 
 { Appends s with \, tab and newline escaped. }
 { whether d has the attribute named attr (lower case) }
@@ -30,7 +30,7 @@ function buildModel(root: PDecl; const attr: string; var model: TBuf): longint;
   '' for gen next to the input. False after errors, which are reported. }
 function runGenerators(const inputFile: string; const generators: TPtrList;
                        const generatedDir: string; const includeDirs: TPtrList;
-                       mode: TLangMode; timeoutSecs: longint): boolean;
+                       mode: TLangMode; timeoutSecs: longint; readOnly: boolean): boolean;
 { The text of the file path with the generated code included, if there
   is: its bytes (followed by #0) and their number. }
 function spliceFor(const path: string; var data: PCharArray;
@@ -801,7 +801,7 @@ end;
 
 function runGenerators(const inputFile: string; const generators: TPtrList;
                        const generatedDir: string; const includeDirs: TPtrList;
-                       mode: TLangMode; timeoutSecs: longint): boolean;
+                       mode: TLangMode; timeoutSecs: longint; readOnly: boolean): boolean;
 var
   genDir, binDir, inputDir, self, p: string;
   gens: TPtrList; { of PGenInfo }
@@ -882,7 +882,8 @@ begin
     genDir := generatedDir;
   genDir := absPath(genDir);
   binDir := pathJoin(genDir, '.bin');
-  sysMakeDirs(binDir);
+  if not readOnly then
+    sysMakeDirs(binDir);
   self := sysExecutablePath;
 
   { the directories units are looked for in (not the library) }
@@ -895,6 +896,8 @@ begin
   listInit(gens);
   for i := 0 to generators.count - 1 do
   begin
+    if readOnly then
+      break; { (the language server runs no generator) }
     p := generatorFile(nameStr(PName(listGet(generators, i))));
     gi := PGenInfo(arenaAlloc(sizeof(TGenInfo)));
     gi^.path := p;
@@ -1149,7 +1152,15 @@ begin
         pos := eol + 1;
       end;
     end;
-    if types.count = 0 then
+    intfPath := pathJoin(genDir, base + '.intf.inc');
+    implPath := pathJoin(genDir, base + '.impl.inc');
+    if readOnly then
+    begin
+      { what the last build wrote, if it did }
+      if not sysFileExists(intfPath) or not sysFileExists(implPath) then
+        continue;
+    end
+    else if types.count = 0 then
       continue;
 
     { the generated code: type halves (of the types given members), the
@@ -1179,9 +1190,7 @@ begin
       bufAddChars(intf, t^.decls.data, 0, t^.decls.len);
       bufAddChars(impl, t^.impl.data, 0, t^.impl.len);
     end;
-    intfPath := pathJoin(genDir, base + '.intf.inc');
-    implPath := pathJoin(genDir, base + '.impl.inc');
-    if not writeIfChanged(intfPath, intf) or not writeIfChanged(implPath, impl) then
+    if not readOnly and (not writeIfChanged(intfPath, intf) or not writeIfChanged(implPath, impl)) then
     begin
       diagError(noLoc, 'cannot write ''' + intfPath + '''');
       exit;
@@ -1205,6 +1214,8 @@ begin
       bufAddChars(spliced, srcData, a, b2 - a);
       bufAdd(spliced, incM);
       bufAddChars(spliced, srcData, b2, srcLen - b2);
+      spliceAddRange(absPath(src^.path), a, length(incI));
+      spliceAddRange(absPath(src^.path), b2 + length(incI), length(incM));
     end
     else
     begin
@@ -1213,6 +1224,7 @@ begin
       bufAdd(spliced, incI);
       bufAdd(spliced, incM);
       bufAddChars(spliced, srcData, a, srcLen - a);
+      spliceAddRange(absPath(src^.path), a, length(incI) + length(incM));
     end;
     bufAddChar(spliced, #0);
     sp := PSplice(arenaAlloc(sizeof(TSplice)));

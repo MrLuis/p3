@@ -2593,6 +2593,706 @@ begin
   workspaceSymbols := out_;
 end;
 
+{ --- Folding, semantic tokens, inlay hints, quick fixes --- }
+
+type
+  PFold = ^TFold;
+  TFold = record
+    start, end_: longint; { lines, 0-based; end_ is the last line folded }
+    kind: string;         { 'comment', 'region' or '' }
+  end;
+
+  TOpenBlock = record
+    line, kind: longint; { 0 begin-like (ends with `end`), 1 repeat, 2 record-like }
+  end;
+
+function isIdentStart(c: char): boolean;
+begin
+  isIdentStart := ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or (c = '_');
+end;
+
+function wordAt(const t: string; from: longint): string;
+var
+  j: longint;
+begin
+  j := from;
+  while (j < length(t)) and isWordCh(ch(t, j)) do
+    j := j + 1;
+  wordAt := copy(t, from + 1, j - from);
+end;
+
+function foldingRanges(params: PJVal): PJVal;
+var
+  td, res, o: PJVal;
+  path, t, prev, w, d, nxt: string;
+  doc: PDoc;
+  folds: TPtrList;
+  stack: array of TOpenBlock;
+  sp: longint;
+  regions, ifs: array of longint;
+  nReg, nIf: longint;
+  line, i, n, b, j, s, bodyBegin: longint;
+  c: char;
+  brace, paren, forward_, modifier: boolean;
+  tmp: pointer;
+  f, f2: PFold;
+
+  procedure fold(s0, e0: longint; const k: string);
+  var
+    ff: PFold;
+  begin
+    if e0 > s0 then
+    begin
+      ff := PFold(arenaAlloc(sizeof(TFold)));
+      ff^.start := s0;
+      ff^.end_ := e0;
+      ff^.kind := k;
+      listAdd(folds, ff);
+    end;
+  end;
+
+  procedure push(l, k: longint);
+  begin
+    if sp >= length(stack) then
+      setlength(stack, sp + 64);
+    stack[sp].line := l;
+    stack[sp].kind := k;
+    sp := sp + 1;
+  end;
+
+begin
+  res := jArr;
+  foldingRanges := res;
+  td := jGet(params, 'textDocument');
+  if not jIsKind(jGet(td, 'uri'), jkString) or not uriToPath(jAsString(jGet(td, 'uri'), ''), path) then
+    exit;
+  doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit;
+  t := doc^.text;
+  listInit(folds);
+  setlength(stack, 64);
+  setlength(regions, 16);
+  setlength(ifs, 16);
+  sp := 0;
+  nReg := 0;
+  nIf := 0;
+  line := 0;
+  prev := '';
+  i := 0;
+  n := length(t);
+  while i < n do
+  begin
+    c := ch(t, i);
+    if c = #10 then
+    begin
+      line := line + 1;
+      i := i + 1;
+      continue;
+    end;
+    if c = '''' then
+    begin { a string: to the closing quote on the line }
+      i := i + 1;
+      while (i < n) and (ch(t, i) <> #10) do
+      begin
+        if ch(t, i) = '''' then
+        begin
+          if (i + 1 < n) and (ch(t, i + 1) = '''') then
+          begin
+            i := i + 2;
+            continue;
+          end;
+          i := i + 1;
+          break;
+        end;
+        i := i + 1;
+      end;
+      prev := '';
+      continue;
+    end;
+    if (c = '/') and (i + 1 < n) and (ch(t, i + 1) = '/') then
+    begin
+      while (i < n) and (ch(t, i) <> #10) do
+        i := i + 1;
+      continue;
+    end;
+    brace := c = '{';
+    paren := (c = '(') and (i + 1 < n) and (ch(t, i + 1) = '*');
+    if brace or paren then
+    begin
+      s := line;
+      b := i;
+      if paren then
+        i := i + 2
+      else
+        i := i + 1;
+      while i < n do
+      begin
+        if brace then
+        begin
+          if ch(t, i) = '}' then
+            break;
+        end
+        else if (ch(t, i) = '*') and (i + 1 < n) and (ch(t, i + 1) = ')') then
+          break;
+        if ch(t, i) = #10 then
+          line := line + 1;
+        i := i + 1;
+      end;
+      bodyBegin := b;
+      j := i;
+      if paren then
+        i := i + 2
+      else
+        i := i + 1;
+      if i > n then
+        i := n;
+      if brace and (j - bodyBegin > 1) and (ch(t, bodyBegin + 1) = '$') then
+      begin { a directive }
+        d := lowerStr(wordAt(t, bodyBegin + 2));
+        if d = 'region' then
+        begin
+          if nReg >= length(regions) then
+            setlength(regions, nReg + 16);
+          regions[nReg] := s;
+          nReg := nReg + 1;
+        end
+        else if d = 'endregion' then
+        begin
+          if nReg > 0 then
+          begin
+            fold(regions[nReg - 1], line, 'region'); { the whole region, its end too }
+            nReg := nReg - 1;
+          end;
+        end
+        else if (d = 'ifdef') or (d = 'ifndef') or (d = 'if') or (d = 'ifopt') then
+        begin
+          if nIf >= length(ifs) then
+            setlength(ifs, nIf + 16);
+          ifs[nIf] := s;
+          nIf := nIf + 1;
+        end
+        else if (d = 'endif') or (d = 'ifend') then
+        begin
+          if nIf > 0 then
+          begin
+            fold(ifs[nIf - 1], line - 1, 'region'); { $endif stays visible }
+            nIf := nIf - 1;
+          end;
+        end;
+      end
+      else
+        fold(s, line, 'comment');
+      continue;
+    end;
+    if isIdentStart(c) then
+    begin
+      b := i;
+      while (i < n) and isWordCh(ch(t, i)) do
+        i := i + 1;
+      w := lowerStr(copy(t, b + 1, i - b));
+      if (w = 'begin') or (w = 'try') or (w = 'asm') then
+        push(line, 0)
+      else if w = 'repeat' then
+        push(line, 1)
+      else if w = 'case' then
+      begin
+        if (sp = 0) or (stack[sp - 1].kind <> 2) then
+          push(line, 0);
+      end
+      else if (w = 'record') or (w = 'object') or (w = 'class') or (w = 'interface') or
+              (w = 'dispinterface') then
+      begin
+        { a type: after `=` (or `packed`), and not `class of`, `class;`, `class procedure` }
+        j := i;
+        while (j < n) and ((ch(t, j) = ' ') or (ch(t, j) = #9)) do
+          j := j + 1;
+        nxt := lowerStr(wordAt(t, j));
+        forward_ := (j < n) and (ch(t, j) = ';');
+        modifier := (w = 'class') and ((nxt = 'of') or (nxt = 'procedure') or (nxt = 'function') or
+                    (nxt = 'constructor') or (nxt = 'destructor') or (nxt = 'operator') or
+                    (nxt = 'var') or (nxt = 'property'));
+        if ((prev = '=') or (prev = 'packed')) and not forward_ and not modifier then
+          push(line, 2);
+      end
+      else if w = 'end' then
+      begin
+        if (sp > 0) and (stack[sp - 1].kind <> 1) then
+        begin
+          { the lines up to the one before `end`: the closing line stays visible }
+          fold(stack[sp - 1].line, line - 1, '');
+          sp := sp - 1;
+        end;
+      end
+      else if w = 'until' then
+      begin
+        if (sp > 0) and (stack[sp - 1].kind = 1) then
+        begin
+          fold(stack[sp - 1].line, line - 1, '');
+          sp := sp - 1;
+        end;
+      end;
+      prev := w;
+      continue;
+    end;
+    if c = '=' then
+      prev := '='
+    else if not isSpaceCh(c) then
+      prev := '';
+    i := i + 1;
+  end;
+  { sorted by start, the longer first }
+  for i := 1 to folds.count - 1 do
+  begin
+    f := PFold(listGet(folds, i));
+    j := i - 1;
+    while j >= 0 do
+    begin
+      f2 := PFold(listGet(folds, j));
+      if (f2^.start > f^.start) or ((f2^.start = f^.start) and (f2^.end_ < f^.end_)) then
+      begin
+        listSet(folds, j + 1, f2);
+        j := j - 1;
+      end
+      else
+        break;
+    end;
+    listSet(folds, j + 1, f);
+  end;
+  for i := 0 to folds.count - 1 do
+  begin
+    f := PFold(listGet(folds, i));
+    o := jObj;
+    jSet(o, 'startLine', jInt(f^.start));
+    jSet(o, 'endLine', jInt(f^.end_));
+    if f^.kind <> '' then
+      jSet(o, 'kind', jStr(f^.kind));
+    jAdd(res, o);
+  end;
+  tmp := nil;
+end;
+
+function tokenType(k: TSymKind): longint;
+begin
+  case k of
+    skProgram, skUnit: tokenType := 0;
+    skType: tokenType := 1;
+    skClass: tokenType := 2;
+    skInterface: tokenType := 3;
+    skRecord: tokenType := 4;
+    skEnum: tokenType := 5;
+    skEnumMember: tokenType := 6;
+    skRoutine: tokenType := 7;
+    skMethod, skConstructor: tokenType := 8;
+    skProperty: tokenType := 9;
+    skVar, skConst, skField: tokenType := 10;
+    skParam: tokenType := 11;
+  else
+    tokenType := -1;
+  end;
+end;
+
+function semanticTokensLegend: PJVal;
+const
+  types: array[0..11] of string = ('namespace', 'type', 'class', 'interface', 'struct', 'enum',
+                                   'enumMember', 'function', 'method', 'property', 'variable',
+                                   'parameter');
+  mods: array[0..2] of string = ('declaration', 'readonly', 'defaultLibrary');
+var
+  l, a, b: PJVal;
+  i: longint;
+begin
+  a := jArr;
+  for i := 0 to 11 do
+    jAdd(a, jStr(types[i]));
+  b := jArr;
+  for i := 0 to 2 do
+    jAdd(b, jStr(mods[i]));
+  l := jObj;
+  jSet(l, 'tokenTypes', a);
+  jSet(l, 'tokenModifiers', b);
+  semanticTokensLegend := l;
+end;
+
+type
+  PTok = ^TTok;
+  TTok = record
+    b, e, ty, mods: longint;
+  end;
+
+procedure sortTokens(var l: TPtrList);
+var
+  i, j: longint;
+  t: PTok;
+begin
+  for i := 1 to l.count - 1 do
+  begin
+    t := PTok(listGet(l, i));
+    j := i - 1;
+    while (j >= 0) and (PTok(listGet(l, j))^.b > t^.b) do
+    begin
+      listSet(l, j + 1, listGet(l, j));
+      j := j - 1;
+    end;
+    listSet(l, j + 1, t);
+  end;
+end;
+
+function semanticTokens(params: PJVal): PJVal;
+var
+  idx: PSymbolIndex;
+  file_, off, i, nb, ne, dl, dc, prevLine, prevChar, prevEnd: longint;
+  m: TEditMap;
+  text: string;
+  data, res: PJVal;
+  toks: TPtrList;
+  first: boolean;
+  doc: PDoc;
+  rf: PReference;
+  tk: PTok;
+  pb, pe: TPosition;
+
+  procedure add(sy: longint; b, e: longint; decl: boolean);
+  var
+    s: PSymbol;
+    ty, mods, nb2, ne2, q: longint;
+    skip: boolean;
+    t2: PTok;
+  begin
+    s := indexSymbol(idx, sy);
+    ty := tokenType(s^.kind);
+    if ty < 0 then
+      exit;
+    mods := 0;
+    if decl then
+      mods := 1;
+    if (s^.kind = skConst) or (s^.kind = skEnumMember) then
+      mods := mods + 2;
+    if (indexLibraryDir(idx) <> '') and (s^.file_ < idx^.files.count) and
+       (copy(indexFileName(idx, s^.file_), 1, length(indexLibraryDir(idx))) = indexLibraryDir(idx)) then
+      mods := mods + 4;
+    nb2 := b;
+    ne2 := e;
+    if not m.same then
+      if not editToNew(m, b, nb2) or not editToNew(m, e, ne2) then
+        exit;
+    if (ne2 <= nb2) or (ne2 > length(text)) then
+      exit;
+    skip := false;
+    for q := nb2 to ne2 - 1 do
+      if ch(text, q) = #10 then
+        skip := true;
+    if skip then
+      exit;
+    t2 := PTok(arenaAlloc(sizeof(TTok)));
+    t2^.b := nb2;
+    t2^.e := ne2;
+    t2^.ty := ty;
+    t2^.mods := mods;
+    listAdd(toks, t2);
+  end;
+
+begin
+  data := jArr;
+  res := jObj;
+  jSet(res, 'data', data);
+  semanticTokens := res;
+  if not queryTarget(params, idx, file_, off, false) then
+    exit;
+  m := editMapFor(idx, file_);
+  text := indexText(idx, file_);
+  if not m.same then
+  begin
+    doc := findDoc(indexFileName(idx, file_));
+    if doc <> nil then
+      text := doc^.text;
+  end;
+  listInit(toks);
+  for i := 0 to indexNumSymbols(idx) - 1 do
+    if (indexSymbol(idx, i)^.file_ = file_) and
+       (indexSymbol(idx, i)^.nameEnd > indexSymbol(idx, i)^.nameBegin) then
+      add(i, indexSymbol(idx, i)^.nameBegin, indexSymbol(idx, i)^.nameEnd, true);
+  for i := 0 to indexNumRefs(idx) - 1 do
+  begin
+    rf := indexRef(idx, i);
+    if rf^.file_ = file_ then
+      add(rf^.sym, rf^.begin_, rf^.end_, false);
+  end;
+  sortTokens(toks);
+  prevLine := 0;
+  prevChar := 0;
+  prevEnd := 0;
+  first := true;
+  for i := 0 to toks.count - 1 do
+  begin
+    tk := PTok(listGet(toks, i));
+    if not first and (tk^.b < prevEnd) then
+      continue; { a name written twice for the same place }
+    first := false;
+    prevEnd := tk^.e;
+    pb := posOf(text, tk^.b);
+    pe := posOf(text, tk^.e);
+    dl := pb.line - prevLine;
+    if dl <> 0 then
+      dc := pb.character
+    else
+      dc := pb.character - prevChar;
+    jAdd(data, jInt(dl));
+    jAdd(data, jInt(dc));
+    jAdd(data, jInt(pe.character - pb.character));
+    jAdd(data, jInt(tk^.ty));
+    jAdd(data, jInt(tk^.mods));
+    prevLine := pb.line;
+    prevChar := pb.character;
+  end;
+  nb := 0;
+  ne := 0;
+  if nb < ne then
+    exit;
+end;
+
+function inlayHints(params: PJVal): PJVal;
+var
+  idx: PSymbolIndex;
+  file_, off, i, at, from, to_: longint;
+  m: TEditMap;
+  text: string;
+  res, rg, o, lab: PJVal;
+  doc: PDoc;
+  h: PHint;
+
+  function pointOf(p: PJVal): longint;
+  var
+    ps: TPosition;
+  begin
+    ps.line := jAsInt(jGet(p, 'line'), 0);
+    ps.character := jAsInt(jGet(p, 'character'), 0);
+    if length(text) = 0 then
+      pointOf := 0
+    else
+      pointOf := offsetAt(PCharArray(@text[1]), length(text), ps, utf16);
+  end;
+
+begin
+  res := jArr;
+  inlayHints := res;
+  if not queryTarget(params, idx, file_, off, false) then
+    exit;
+  m := editMapFor(idx, file_);
+  text := indexText(idx, file_);
+  if not m.same then
+  begin
+    doc := findDoc(indexFileName(idx, file_));
+    if doc <> nil then
+      text := doc^.text;
+  end;
+  from := 0;
+  to_ := length(text);
+  rg := jGet(params, 'range');
+  if jIsKind(rg, jkObject) then
+  begin
+    if jIsKind(jGet(rg, 'start'), jkObject) then
+      from := pointOf(jGet(rg, 'start'));
+    if jIsKind(jGet(rg, 'end'), jkObject) then
+      to_ := pointOf(jGet(rg, 'end'));
+  end;
+  for i := 0 to indexNumHints(idx) - 1 do
+  begin
+    h := indexHint(idx, i);
+    if h^.file_ <> file_ then
+      continue;
+    at := h^.offset;
+    if not m.same then
+      if not editToNew(m, h^.offset, at) then
+        continue;
+    if (at < from) or (at > to_) then
+      continue;
+    o := jObj;
+    jSet(o, 'position', posJson(posOf(text, at)));
+    lab := jStr(h^.label_);
+    jSet(o, 'label', lab);
+    if h^.isType then
+      jSet(o, 'kind', jInt(1));
+    if h^.padLeft then
+      jSet(o, 'paddingLeft', jBool(true));
+    jAdd(res, o);
+  end;
+end;
+
+{ Quick fixes: from the diagnostics the client sends back (their messages),
+  over the text as it is. Each is one edit to the file. }
+function codeActions(params: PJVal): PJVal;
+var
+  res, td, ctx, diags, dv, rg, dm, act, edit, ch_, chs, ds: PJVal;
+  path, uri, t, msg, name, rest, line_, tl: string;
+  doc: PDoc;
+  i, q, endq, ms, k, lb, le, atOff: longint;
+  b, e, at: TPosition;
+
+  function posIn(p: PJVal): TPosition;
+  var
+    r: TPosition;
+  begin
+    r.line := jAsInt(jGet(p, 'line'), 0);
+    r.character := jAsInt(jGet(p, 'character'), 0);
+    posIn := r;
+  end;
+
+  procedure action(const title: string; diag: PJVal; pb, pe: TPosition; const newText: string;
+                   preferred: boolean);
+  var
+    a2, ed, cs, lst, rr: PJVal;
+  begin
+    ed := jObj;
+    rr := jObj;
+    jSet(rr, 'start', posJson(pb));
+    jSet(rr, 'end', posJson(pe));
+    jSet(ed, 'range', rr);
+    jSet(ed, 'newText', jStr(newText));
+    lst := jArr;
+    jAdd(lst, ed);
+    cs := jObj;
+    jSet(cs, uri, lst);
+    a2 := jObj;
+    jSet(a2, 'title', jStr(title));
+    jSet(a2, 'kind', jStr('quickfix'));
+    ds := jArr;
+    jAdd(ds, diag);
+    jSet(a2, 'diagnostics', ds);
+    rr := jObj;
+    jSet(rr, 'changes', cs);
+    jSet(a2, 'edit', rr);
+    if preferred then
+      jSet(a2, 'isPreferred', jBool(true));
+    jAdd(res, a2);
+  end;
+
+begin
+  res := jArr;
+  codeActions := res;
+  td := jGet(params, 'textDocument');
+  ctx := jGet(params, 'context');
+  if not jIsKind(td, jkObject) or not jIsKind(ctx, jkObject) then
+    exit;
+  if not jIsKind(jGet(td, 'uri'), jkString) then
+    exit;
+  uri := jAsString(jGet(td, 'uri'), '');
+  if not uriToPath(uri, path) then
+    exit;
+  doc := findDoc(keyOf(path));
+  diags := jGet(ctx, 'diagnostics');
+  if (doc = nil) or not jIsKind(diags, jkArray) then
+    exit;
+  t := doc^.text;
+  for i := 0 to jCount(diags) - 1 do
+  begin
+    dv := PJVal(listGet(diags^.items, i));
+    rg := jGet(dv, 'range');
+    if not jIsKind(rg, jkObject) or not jIsKind(jGet(rg, 'start'), jkObject) or
+       not jIsKind(jGet(rg, 'end'), jkObject) or not jIsKind(jGet(dv, 'message'), jkString) then
+      continue;
+    b := posIn(jGet(rg, 'start'));
+    e := posIn(jGet(rg, 'end'));
+    msg := jAsString(jGet(dv, 'message'), '');
+    { "...; did you mean 'name'?" }
+    q := findText(msg, 'did you mean ''', 0);
+    if q >= 0 then
+    begin
+      rest := copy(msg, q + 15, length(msg));
+      endq := findChar(rest, '''', 0);
+      if endq > 0 then
+        action('Change to ''' + copy(rest, 1, endq) + '''', dv, b, e, copy(rest, 1, endq), true);
+    end;
+    { "expected ';' ...": the ';' goes where the token before it ends }
+    if copy(msg, 1, 12) = 'expected '';''' then
+      action('Insert '';''', dv, e, e, ';', true);
+    { a missing modeswitch: after the header ; }
+    ms := findText(msg, '{$modeswitch ', 0);
+    if ms >= 0 then
+    begin
+      name := wordAt(msg, ms + 13);
+      if (name <> '') and (findText(t, '{$modeswitch ' + name, 0) < 0) then
+      begin
+        { the first ';' outside a comment or string: the end of `program x;` }
+        k := 0;
+        while (k < length(t)) and (ch(t, k) <> ';') do
+        begin
+          if ch(t, k) = '{' then
+            k := findChar(t, '}', k)
+          else if copy(t, k + 1, 2) = '(*' then
+          begin
+            q := findText(t, '*)', k);
+            if q < 0 then
+              k := -1
+            else
+              k := q + 1;
+          end
+          else if copy(t, k + 1, 2) = '//' then
+            k := findChar(t, #10, k);
+          if k < 0 then
+            break;
+          k := k + 1;
+        end;
+        if (k >= 0) and (k < length(t)) then
+        begin
+          at := posOf(t, k + 1);
+          action('Add {$modeswitch ' + name + '}', dv, at, at, #10'{$modeswitch ' + name + '}', false);
+        end;
+      end;
+    end;
+    { "variable 'x' is declared but never used": the line, if it holds just that }
+    if (copy(msg, 1, 10) = 'variable ''') and (findText(msg, 'is declared but never used', 0) >= 0) then
+    begin
+      rest := copy(msg, 11, length(msg));
+      endq := findChar(rest, '''', 0);
+      if endq < 0 then
+        endq := length(rest);
+      name := copy(rest, 1, endq);
+      lb := b.line;
+      { the start of the line }
+      atOff := 0;
+      k := 0;
+      while (k < b.line) and (atOff < length(t)) do
+      begin
+        if ch(t, atOff) = #10 then
+          k := k + 1;
+        atOff := atOff + 1;
+      end;
+      lb := atOff;
+      le := findChar(t, #10, lb);
+      if le >= 0 then
+      begin
+        line_ := copy(t, lb + 1, le - lb);
+        while (line_ <> '') and isSpaceCh(line_[length(line_)]) do
+          line_ := copy(line_, 1, length(line_) - 1);
+        tl := line_;
+        while (tl <> '') and isSpaceCh(tl[1]) do
+          tl := copy(tl, 2, length(tl));
+        rest := copy(tl, length(name) + 1, length(tl));
+        while (rest <> '') and isSpaceCh(rest[1]) do
+          rest := copy(rest, 2, length(rest));
+        if (copy(tl, 1, length(name)) = name) and
+           ((length(tl) <= length(name)) or not isWordCh(tl[length(name) + 1])) and
+           (copy(rest, 1, 1) = ':') and (copy(tl, length(tl), 1) = ';') and
+           (findChar(tl, ',', 0) < 0) and (findChar(tl, '=', 0) < 0) then
+        begin
+          at.line := b.line;
+          at.character := 0;
+          rg := nil;
+          dm := nil;
+          edit := nil;
+          ch_ := nil;
+          chs := nil;
+          act := nil;
+          e.line := b.line + 1;
+          e.character := 0;
+          action('Remove the unused variable ''' + name + '''', dv, at, e, '', false);
+        end;
+      end;
+    end;
+  end;
+end;
+
 function initializeResult(params: PJVal): PJVal;
 var
   caps, general, encs, io, res, c, sync, save, info: PJVal;
@@ -2637,6 +3337,16 @@ begin
   jSet(c, 'prepareProvider', jBool(true));
   jSet(caps, 'renameProvider', c);
   jSet(caps, 'workspaceSymbolProvider', jBool(true));
+  jSet(caps, 'foldingRangeProvider', jBool(true));
+  jSet(caps, 'inlayHintProvider', jBool(true));
+  c := jObj;
+  jSet(c, 'codeActionKinds', jArr);
+  jAdd(jGet(c, 'codeActionKinds'), jStr('quickfix'));
+  jSet(caps, 'codeActionProvider', c);
+  c := jObj;
+  jSet(c, 'legend', semanticTokensLegend);
+  jSet(c, 'full', jBool(true));
+  jSet(caps, 'semanticTokensProvider', c);
   c := jObj;
   jSet(c, 'triggerCharacters', jArr);
   jAdd(jGet(c, 'triggerCharacters'), jStr('.'));
@@ -2846,6 +3556,27 @@ begin
       replyError(id, -32803, requestError)
     else
       reply(id, settings);
+    exit;
+  end;
+  if (method = 'textDocument/foldingRange') or (method = 'textDocument/codeAction') then
+  begin
+    if id <> nil then
+      if method = 'textDocument/codeAction' then
+        reply(id, codeActions(params))
+      else
+        reply(id, foldingRanges(params));
+    exit;
+  end;
+  if (method = 'textDocument/semanticTokens/full') or (method = 'textDocument/inlayHint') then
+  begin
+    if id = nil then
+      exit;
+    if dirty then
+      analyseAll;
+    if method = 'textDocument/inlayHint' then
+      reply(id, inlayHints(params))
+    else
+      reply(id, semanticTokens(params));
     exit;
   end;
   if (method = 'textDocument/completion') or (method = 'textDocument/signatureHelp') then
