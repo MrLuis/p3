@@ -51,7 +51,7 @@ if the registries are not used.
 
 ## Not done
 
-- The extension has no icon (`icon`, a 128×128 PNG), so its listing shows the
-  default tile.
+- The icon (`editors/vscode/icon.png`, 256×256) is a placeholder, a "P3" tile
+  drawn by a script; replace the file with a real logo whenever there is one.
 - Nothing has been published: neither registry has the `MrLuis` publisher or
   namespace yet, and the secrets are not set.
