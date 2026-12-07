@@ -1342,7 +1342,7 @@ tests (`tests/run/rtl-odbc.pas` against the driver manager alone, and
 | `editors/vscode/` | the VS Code extension ([README](editors/vscode/README.md)) |
 | `src/lsp/`, `tools/lsp/` | the language server, p3-lsp ([docs/lsp.md](docs/lsp.md)) |
 | `utils/`, `tools/` | helper scripts |
-| `docs/` | documentation: [building](docs/build.md), [compiler parameters and directives](docs/compiler-params-and-directives.md) |
+| `docs/` | documentation: [building](docs/build.md), [compiler parameters and directives](docs/compiler-params-and-directives.md), [editor integration](docs/integration.md) |
 
 ## Compiler parameters and directives
 
