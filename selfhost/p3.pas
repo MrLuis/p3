@@ -335,7 +335,7 @@ var
     value given on the command line, which override its settings }
   projectFile, taskName: string;
   noProject: boolean;
-  givenOutput, givenMode, givenSafe, givenOptLevel, givenTarget, givenErrorLimit: boolean;
+  givenOutput, givenMode, givenSafe, givenOptLevel, givenTarget, givenErrorLimit, givenDebugFormat: boolean;
 
 procedure parseArgs; forward;
 
@@ -391,6 +391,8 @@ begin
     targetFeatures := intern(s.features);
   if s.hasErrorLimit and not givenErrorLimit then
     errorLimit := s.errorLimit;
+  if s.hasDebugFormat and not givenDebugFormat then
+    codeView := s.codeView;
   debugInfo := debugInfo or s.debug;
   if s.hasVerbose and not givenVerbose then
     verboseMode := s.verbose;
@@ -512,6 +514,7 @@ begin
   givenOptLevel := false;
   givenTarget := false;
   givenErrorLimit := false;
+  givenDebugFormat := false;
   positionalOnly := false;
   leadingEq := true;
   i := 1;
@@ -721,6 +724,7 @@ begin
       if (value <> 'dwarf') and (value <> 'codeview') then
         usageError('--debug-format takes ''dwarf'' or ''codeview'', not ''' + value + '''');
       codeView := value = 'codeview';
+      givenDebugFormat := true;
     end
     else if name = 'target' then
     begin

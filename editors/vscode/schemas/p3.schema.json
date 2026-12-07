@@ -65,6 +65,10 @@
       "type": "boolean",
       "description": "Generate debug information (-g)."
     },
+    "debugFormat": {
+      "enum": ["dwarf", "codeview"],
+      "description": "The format of the debug information (--debug-format): \"codeview\" (Windows targets; implies debug) also writes <program>.pdb, for WinDbg, Visual Studio and the Windows profilers. The default is \"dwarf\"."
+    },
     "verbose": {
       "description": "Report on the compilation (--verbose): files, lines, warnings, and where unsafe/unchecked regions are. true or \"text\": as text; \"json\": as JSON.",
       "enum": [true, false, "text", "json"]
@@ -232,6 +236,10 @@
           "debug": {
             "type": "boolean",
             "description": "Generate debug information (-g)."
+          },
+          "debugFormat": {
+            "enum": ["dwarf", "codeview"],
+            "description": "The format of the debug information (--debug-format): \"codeview\" (Windows targets; implies debug) or \"dwarf\"."
           },
           "verbose": {
             "description": "Report on the compilation (--verbose): true or \"text\", or \"json\".",

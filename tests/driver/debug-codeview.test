@@ -26,3 +26,17 @@
 ; LINUX: error: --debug-format=codeview is for Windows targets
 ; RUN: not %p3 --debug-format=stabs --emit-llvm %S/Inputs/hello.pas -o %t.dir/x.ll 2>&1 | FileCheck %s --check-prefix=BAD
 ; BAD: error: --debug-format takes 'dwarf' or 'codeview', not 'stabs'
+
+; the project file's "debugFormat" is --debug-format (the command line wins)
+; RUN: mkdir -p %t.dir/proj && cd %t.dir/proj
+; RUN: cp %S/Inputs/hello.pas hello.pas
+; RUN: echo '{ "main": "hello.pas", "target": "x86_64-w64-mingw32", "debugFormat": "codeview" }' > p3.json
+; RUN: %p3-project --emit-llvm hello.pas -o proj.ll
+; RUN: FileCheck %s --check-prefix=CV < proj.ll
+; RUN: %p3-project -g --debug-format=dwarf --emit-llvm hello.pas -o proj-dw.ll
+; RUN: FileCheck %s --check-prefix=DW < proj-dw.ll
+; RUN: echo '{ "main": "hello.pas", "debugFormat": "codeview" }' > p3.json
+; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=LINUX
+; RUN: echo '{ "main": "hello.pas", "debugFormat": "stabs" }' > p3.json
+; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=BADKEY
+; BADKEY: 'debugFormat' must be "dwarf" or "codeview"

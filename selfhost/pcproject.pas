@@ -32,6 +32,8 @@ type
     verbose: longint;
     { flags, false when absent }
     debug, separateUnits, wholeProgram, warningsAsErrors, warnUnsafe: boolean;
+    { "debugFormat": "codeview" (true) or "dwarf" (false); hasDebugFormat: given }
+    hasDebugFormat, codeView: boolean;
     { switches, true when absent }
     warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks: boolean;
     unitPaths, defines, libraryPaths, libraries, generators: TPtrList; { of PName }
@@ -686,6 +688,19 @@ begin
                                 s.errorLimit)
     else if n = 'debug' then
       getBool(v, where + n, s.debug)
+    else if n = 'debugFormat' then
+    begin
+      s.hasDebugFormat := true;
+      if (v^.kind = jString) and (v^.text = 'dwarf') then
+        s.codeView := false
+      else if (v^.kind = jString) and (v^.text = 'codeview') then
+        s.codeView := true
+      else
+      begin
+        s.hasDebugFormat := false;
+        bad(v, where + n, '"dwarf" or "codeview"');
+      end;
+    end
     else if n = 'verbose' then
     begin
       { true or "text": a report on the compilation; "json": as JSON }
@@ -914,6 +929,8 @@ begin
   s.hasGeneratedDir := false;
   s.hasGeneratorTimeout := false;
   s.debug := false;
+  s.hasDebugFormat := false;
+  s.codeView := false;
   s.hasVerbose := false;
   s.verbose := 0;
   s.separateUnits := false;
