@@ -405,6 +405,7 @@ public:
 /// The settings of a project file, checked.
 struct Settings {
   std::optional<std::string> Main, Output, Target, CPU, Features, GeneratedDir;
+  std::optional<bool> CodeView; // "debugFormat": "codeview" (true) or "dwarf"
   std::optional<LangMode> Mode;
   std::optional<SafeLevel> Safe;
   std::optional<CompilerOptions::VerboseMode> Verbose;
@@ -593,6 +594,13 @@ private:
         S.ErrorLimit = integer(V, Where + N, 999999999, "an integer (0: no limit)");
       } else if (N == "debug") {
         S.Debug = boolean(V, Where + N);
+      } else if (N == "debugFormat") {
+        if (V.K == JValue::String && V.Text == "dwarf")
+          S.CodeView = false;
+        else if (V.K == JValue::String && V.Text == "codeview")
+          S.CodeView = true;
+        else
+          bad(V, Where + N, "\"dwarf\" or \"codeview\"");
       } else if (N == "verbose") {
         // true or "text": a report on the compilation; "json": as JSON
         if (V.K == JValue::Bool || V.K == JValue::String) {
@@ -780,7 +788,9 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.TargetFeatures = *S.Features;
   if (S.ErrorLimit && !Opts.GivenErrorLimit)
     Opts.ErrorLimit = *S.ErrorLimit;
-  Opts.DebugInfo = Opts.DebugInfo || S.Debug.value_or(false);
+  if (S.CodeView && !Opts.GivenDebugFormat)
+    Opts.CodeView = *S.CodeView;
+  Opts.DebugInfo = Opts.DebugInfo || S.Debug.value_or(false) || Opts.CodeView;
   if (S.Verbose && !Opts.GivenVerbose)
     Opts.Verbose = *S.Verbose;
   Opts.SeparateUnits = Opts.SeparateUnits || S.SeparateUnits.value_or(false);

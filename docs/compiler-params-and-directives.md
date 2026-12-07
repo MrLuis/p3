@@ -169,7 +169,8 @@ compiler).
   `clang` (GNU ld, which `x86_64-w64-mingw32-gcc` uses, cannot). The Pascal
   runtime's own code has no CodeView, so the debugger shows source for your
   program and its units only. A CodeView `.pdb` does not carry typedef
-  names: a `string` or `array of T` shows as a pointer
+  names, so a string and a dynamic array are pointers to structures named
+  `ansistring` and `array of T`, which `editors/vscode/debug/p3.natvis` shows
 - `--target=<triple>` — target triple (default: host), written as
   `x86_64-pc-linux-gnu`, `aarch64-apple-darwin`, ... The release packages
   (archives, Scoop, winget) have LLVM's X86 and AArch64 targets; a p3 built

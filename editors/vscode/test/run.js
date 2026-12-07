@@ -84,6 +84,19 @@ test('pickBackend', () => {
   assert.strictEqual(lib.pickBackend('cppdbg', ['vadimcn.vscode-lldb']), 'cppdbg');
 });
 
+test('p3.natvis names the types the compiler emits for CodeView', () => {
+  const x = fs.readFileSync(path.join(root, 'debug', 'p3.natvis'), 'utf8');
+  assert.ok(x.includes('<Type Name="ansistring">'));
+  assert.ok(x.includes('<Type Name="array of *">'));
+  // balanced tags (a smoke test for the XML, which is not parsed here)
+  const open = (x.match(/<[A-Za-z][^>]*[^/]>/g) || []).length;
+  const close = (x.match(/<\/[A-Za-z]+>/g) || []).length;
+  assert.strictEqual(open, close);
+  // the comment has no "--" (not allowed in XML)
+  const comment = x.match(/<!--([\s\S]*?)-->/)[1];
+  assert.ok(!comment.includes('--'));
+});
+
 test('backendConfig', () => {
   const ctx = { program: '/p/bin/app', cwd: '/p', debugDir: 'C:\\ext\\debug' };
   const l = lib.backendConfig('codelldb', { stopOnPascalExceptions: true }, ctx);

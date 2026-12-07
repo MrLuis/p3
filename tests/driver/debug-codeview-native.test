@@ -1,0 +1,21 @@
+; --debug-format=codeview on a Windows host: p3 links with the lld inside it
+; (no C toolchain), which writes <program>.pdb next to the executable. The
+; cross-built case is debug-codeview-pdb.test.
+; REQUIRES: system-windows, llvm-pdbutil
+; RUN: rm -rf %t.dir && mkdir -p %t.dir
+; RUN: cp %S/Inputs/hello.pas %t.dir/hello.pas
+; RUN: cd %t.dir && %p3 --debug-format=codeview hello.pas -o hello.exe
+; RUN: test -f %t.dir/hello.exe
+; RUN: llvm-pdbutil dump --symbols %t.dir/hello.pdb | FileCheck %s --check-prefix=SYM
+; SYM: S_GPROC32 {{.*}} `main`
+; RUN: llvm-pdbutil dump --files %t.dir/hello.pdb | FileCheck %s --check-prefix=FILES
+; FILES: hello.pas
+
+; the program runs
+; RUN: %t.dir/hello.exe | FileCheck %s --check-prefix=OUT
+; OUT: Hello, World!
+
+; the project file's "debugFormat" does the same
+; RUN: cd %t.dir && echo '{ "main": "hello.pas", "debugFormat": "codeview", "output": "viaproject.exe" }' > p3.json
+; RUN: cd %t.dir && %p3-project
+; RUN: llvm-pdbutil dump --symbols %t.dir/viaproject.pdb | FileCheck %s --check-prefix=SYM

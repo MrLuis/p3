@@ -26,3 +26,34 @@
 ; LINUX: error: --debug-format=codeview is for Windows targets
 ; RUN: not %p3 --debug-format=stabs --emit-llvm %S/Inputs/hello.pas -o %t.dir/x.ll 2>&1 | FileCheck %s --check-prefix=BAD
 ; BAD: error: --debug-format takes 'dwarf' or 'codeview', not 'stabs'
+
+; the project file's "debugFormat" is --debug-format (the command line wins)
+; RUN: mkdir -p %t.dir/proj && cd %t.dir/proj
+; RUN: cp %S/Inputs/hello.pas hello.pas
+; RUN: echo '{ "main": "hello.pas", "target": "x86_64-w64-mingw32", "debugFormat": "codeview" }' > p3.json
+; RUN: %p3-project --emit-llvm hello.pas -o proj.ll
+; RUN: FileCheck %s --check-prefix=CV < proj.ll
+; RUN: %p3-project -g --debug-format=dwarf --emit-llvm hello.pas -o proj-dw.ll
+; RUN: FileCheck %s --check-prefix=DW < proj-dw.ll
+; (a target that is not Windows, named: a Windows host's own would do)
+; RUN: echo '{ "main": "hello.pas", "target": "x86_64-unknown-linux-gnu", "debugFormat": "codeview" }' > p3.json
+; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=LINUX
+; RUN: echo '{ "main": "hello.pas", "debugFormat": "stabs" }' > p3.json
+; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=BADKEY
+; BADKEY: 'debugFormat' must be "dwarf" or "codeview"
+
+; CodeView has no typedef names, so a string and a dynamic array are pointers
+; to structures of their names (debug/p3.natvis matches them); DWARF keeps the
+; typedefs.
+; RUN: %p3 --mode=tp --debug-format=codeview --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/debug-strings.pas -o %t.dir/types-cv.ll
+; RUN: FileCheck %s --check-prefix=TYPES-CV < %t.dir/types-cv.ll
+; TYPES-CV-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "ansistring"
+; TYPES-CV-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "array of integer"
+; TYPES-CV-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "array of array of real"
+; TYPES-CV-DAG: !DIDerivedType(tag: DW_TAG_member, name: "first"
+; TYPES-CV-NOT: DW_TAG_typedef, name: "ansistring"
+; RUN: %p3 --mode=tp -g --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/debug-strings.pas -o %t.dir/types-dw.ll
+; RUN: FileCheck %s --check-prefix=TYPES-DW < %t.dir/types-dw.ll
+; TYPES-DW-DAG: DW_TAG_typedef, name: "ansistring"
+; TYPES-DW-DAG: DW_TAG_typedef, name: "array of integer"
+; TYPES-DW-NOT: DW_TAG_structure_type, name: "ansistring"

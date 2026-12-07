@@ -44,6 +44,7 @@ struct CompilerOptions {
   /// --debug-format=codeview: CodeView in the object and a .pdb next to the
   /// executable (Windows targets), rather than DWARF.
   bool CodeView = false;
+  bool GivenDebugFormat = false; ///< --debug-format on the command line
   /// --verbose (and the project file's "verbose"): a report of the
   /// compilation (files, lines, warnings, unsafe and unchecked regions),
   /// as text or JSON, on the standard error.

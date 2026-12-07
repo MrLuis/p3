@@ -72,10 +72,29 @@ Without a `p3.json`, files are read as `objfpc` (`p3.lsp.defaultMode`).
   "cwd": "${workspaceFolder}", "stopOnRuntimeErrors": true }
 ```
 
-`program` defaults to the `output` of the project's `p3.json`. On Windows (MinGW
-binaries, DWARF) use CodeLLDB or the GDB of the C/C++ extension: the Microsoft
-`cppvsdbg` debugger reads PDB only. On macOS, source-level debugging needs
-`dsymutil` on the executable (a compiler item still open).
+`program` defaults to the `output` of the project's `p3.json`. On Windows the
+launch configuration builds DWARF, which CodeLLDB and the GDB of the C/C++
+extension read (the Microsoft `cppvsdbg` debugger reads PDB only). On macOS,
+source-level debugging needs `dsymutil` on the executable (a compiler item
+still open).
+
+### Visual Studio, WinDbg and `cppvsdbg` (Windows)
+
+These read the `.pdb` of CodeView debug information: build with
+`"debugFormat": "codeview"` in `p3.json` (or `p3 --debug-format=codeview`),
+which writes `<program>.pdb` next to the executable. `debug/p3.natvis` shows
+strings and dynamic arrays (`ansistring`, `array of T`) in them; this is not
+wired into the `"type": "p3"` launch configuration yet, so use the debugger's
+own configuration:
+
+```json
+{ "type": "cppvsdbg", "request": "launch", "name": "Debug P3 (CodeView)",
+  "program": "${workspaceFolder}/bin/app.exe", "cwd": "${workspaceFolder}",
+  "visualizerFile": "${extensionInstallFolder:MrLuis.p3-lang}/debug/p3.natvis" }
+```
+
+In WinDbg: `.nvload <path>\p3.natvis`. The visualizers have not been tried in a
+debugger yet.
 
 ## Development
 

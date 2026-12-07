@@ -416,6 +416,11 @@ bool Driver::validateTarget() {
     Diags.error("unsupported target '" + llvm::Twine(TripleStr) + "': " + Err);
     return false;
   }
+  if (Opts.CodeView && !TheTriple.isOSWindows()) {
+    Diags.error("--debug-format=codeview is for Windows targets (this one is " +
+                llvm::Twine(TripleStr) + ")");
+    return false;
+  }
   Opts.TargetTriple = TripleStr;
   addTargetDefines(llvm::Triple(TripleStr), Opts.Defines);
   addDefaultTargetFeatures(llvm::Triple(TripleStr), Opts.TargetFeatures);

@@ -368,19 +368,9 @@ int main(int argc, char **argv) {
                  << DebugFormat << "'\n";
     return 1;
   }
-  if (DebugFormat == "codeview") {
-    llvm::Triple DebugTriple(TargetTriple.empty()
-                                 ? llvm::sys::getDefaultTargetTriple()
-                                 : llvm::Triple::normalize(TargetTriple));
-    if (!DebugTriple.isOSWindows()) {
-      llvm::errs() << "p3: error: --debug-format=codeview is for Windows "
-                      "targets (this one is "
-                   << DebugTriple.str() << ")\n";
-      return 1;
-    }
-    Opts.CodeView = true;
-    Opts.DebugInfo = true; // (as -g)
-  }
+  Opts.GivenDebugFormat = DebugFormat.getNumOccurrences() > 0;
+  Opts.CodeView = DebugFormat == "codeview"; // (the target is checked later)
+  Opts.DebugInfo = Opts.DebugInfo || Opts.CodeView; // (as -g)
   if (Verbose.getNumOccurrences() > 0) {
     if (Verbose.empty() || Verbose == "text") {
       Opts.Verbose = CompilerOptions::VerboseMode::Text;
