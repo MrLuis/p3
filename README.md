@@ -1035,6 +1035,28 @@ generator that uses the output of another, resolved types in the model.
 [`examples/generators`](examples/generators/README.md) is a project with
 two generators (enumeration names, JSON) and compiletime constants.
 
+## Static assertions
+
+`static assert(Condition, 'message');` (objfpc) is a declaration that checks a
+constant while compiling. It can stand wherever declarations can: in a
+program, in a unit's interface or implementation, and in a routine. It is
+checked where it stands, so it sees the constants and types declared before
+it. The message is optional.
+
+```pascal
+type
+  TColor = (Red, Green, Blue);
+const
+  Count = Ord(High(TColor)) + 1;
+static assert(Count = 3, 'TColor changed: update the tables');
+```
+
+A false condition is an error, `static assertion failed: TColor changed: ...`.
+The condition must be a constant boolean expression, and the message a string
+constant. Not done yet: `SizeOf` is not a constant for the checker (the layout
+is the back end's), so a size cannot be asserted; and a static assert inside a
+class or record body, or in a generic routine, is not read.
+
 ## Compiletime functions
 
 A function marked `compiletime` runs while compiling, to compute a constant

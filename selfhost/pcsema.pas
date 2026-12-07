@@ -11735,11 +11735,66 @@ begin
   listClear(pendingPointers);
 end;
 
+{ static assert(Cond, 'message'): the condition is a boolean constant, true. }
+procedure checkStaticAssert(a: PStaticAssert);
+var
+  c, m: TConstant;
+  text: string;
+begin
+  if not evaluateConstant(a^.cond, 'the condition of a static assert', c) then
+    exit;
+  if c.ty^.kind <> tyBoolean then
+  begin
+    ms('the condition of a static assert must be boolean');
+    errR(a^.cond^.b, nodeRange(a^.cond));
+    exit;
+  end;
+  text := '';
+  if a^.msg <> nil then
+    if evaluateConstant(a^.msg, 'the message of a static assert', m) then
+    begin
+      if m.value.kind = ckString then
+        text := nameStr(m.value.strVal)
+      else
+      begin
+        ms('the message of a static assert must be a string');
+        errR(a^.msg^.b, nodeRange(a^.msg));
+      end;
+    end;
+  if c.value.intVal = 0 then
+  begin
+    if text = '' then
+      ms('static assertion failed')
+    else
+      ms('static assertion failed: ' + text);
+    errR(a^.loc, makeRange(a^.loc, a^.e));
+  end;
+end;
+
 procedure declareAll(b: PBlock);
 var
-  i: longint;
+  i, j: longint;
   d, prev: PDecl;
+  done: array of boolean;
+
+  { the static asserts that stand after declaration after }
+  procedure runAfter(after: PDecl);
+  var
+    q: longint;
+  begin
+    for q := 0 to b^.asserts.count - 1 do
+      if not done[q] and (PStaticAssert(listGet(b^.asserts, q))^.after = after) then
+      begin
+        done[q] := true;
+        checkStaticAssert(PStaticAssert(listGet(b^.asserts, q)));
+      end;
+  end;
+
 begin
+  setlength(done, b^.asserts.count + 1);
+  for j := 0 to b^.asserts.count - 1 do
+    done[j] := false;
+  runAfter(nil);
   for i := 0 to b^.decls.count - 1 do
   begin
     if diagShouldStop then
@@ -11772,9 +11827,18 @@ begin
     else
       ;
     end;
+    if b^.asserts.count > 0 then
+    begin
+      resolvePendingPointers;
+      checkPendingClasses;
+      runAfter(d);
+    end;
   end;
   resolvePendingPointers;
   checkPendingClasses;
+  for j := 0 to b^.asserts.count - 1 do { (after a declaration not in the block) }
+    if not done[j] then
+      checkStaticAssert(PStaticAssert(listGet(b^.asserts, j)));
 end;
 
 procedure visitStmt(s: PNode); forward;

@@ -110,6 +110,9 @@ var
     being parsed, which gets these declarations (of PDecl) when it ends }
   hiddenTypeDecls: TPtrList;
   hiddenTypes: longint;
+  { the static asserts parsed in the declaration parts being parsed; a block
+    takes those from its mark }
+  pendingAsserts: TPtrList; { of PStaticAssert }
   { (also the hidden routines of lambdas, $lambda1: see parseLambda) }
   hiddenLambdas: longint;
   { declared(NAME): the units of the uses clauses read (of PIdent), not yet
@@ -175,6 +178,7 @@ begin
   parsingGeneric := false;
   listInit(genericTypes);
   listInit(hiddenTypeDecls);
+  listInit(pendingAsserts);
   hiddenTypes := 0;
   hiddenLambdas := 0;
   listInit(pendingUses);
@@ -791,7 +795,48 @@ begin
   b := PBlock(arenaAlloc(sizeof(TBlock)));
   b^.decls := decls;
   b^.body := body;
+  listInit(b^.asserts);
   newBlock := b;
+end;
+
+{ `static assert(`: objfpc, where `static` is not otherwise a declaration. }
+function startsStaticAssert: boolean;
+begin
+  startsStaticAssert := (mode = lmObjFPC) and isIdentifierNamed('static') and
+                        (peekKind = tkIdentifier) and nameEquals(peekTok.name, 'assert');
+end;
+
+{ staticassert = "static" "assert" "(" expr [ "," expr ] ")" ";" . }
+procedure parseStaticAssert(const decls: TPtrList);
+var
+  a: PStaticAssert;
+begin
+  a := PStaticAssert(arenaAlloc(sizeof(TStaticAssert)));
+  a^.loc := consumeToken; { static }
+  consumeToken;           { assert }
+  a^.after := nil;
+  if decls.count > 0 then
+    a^.after := PDecl(listGet(decls, decls.count - 1));
+  a^.cond := nil;
+  a^.msg := nil;
+  if not expect(tkLParen, 'after ''static assert''') then
+  begin
+    skipUntil([tkSemi, tkKwBegin]);
+    tryConsume(tkSemi);
+    exit;
+  end;
+  a^.cond := parseExpression;
+  if tryConsume(tkComma) then
+    a^.msg := parseExpression;
+  a^.e := tokenEnd(tok);
+  if not expect(tkRParen, 'after the static assert') or
+     not expect(tkSemi, 'after ''static assert(...)''') then
+  begin
+    skipUntil([tkSemi, tkKwBegin]);
+    tryConsume(tkSemi);
+  end;
+  if a^.cond <> nil then
+    listAdd(pendingAsserts, a);
 end;
 
 { unit = "unit" ident ";" "interface" [usesList] decls
@@ -805,7 +850,8 @@ var
   ifaceUses, implUses, ifaceDecls, implDecls, init, none: TPtrList;
   empty, body: PNode;
   u: PDecl;
-  k: longint;
+  k, ifaceAssertMark, implAssertMark: longint;
+  ifaceAsserts, implAsserts: TPtrList;
 begin
   parseUnitHere := nil;
   unitLoc := tok.loc;
@@ -826,7 +872,12 @@ begin
   if tok.kind = tkKwUses then
     parseUsesClause(ifaceUses);
   listInit(ifaceDecls);
+  ifaceAssertMark := pendingAsserts.count;
   parseDeclarations(ifaceDecls, true);
+  listInit(ifaceAsserts);
+  for k := ifaceAssertMark to pendingAsserts.count - 1 do
+    listAdd(ifaceAsserts, listGet(pendingAsserts, k));
+  pendingAsserts.count := ifaceAssertMark;
 
   implLoc := tok.loc;
   if not expect(tkKwImplementation, 'after the interface part') then
@@ -834,7 +885,12 @@ begin
   if tok.kind = tkKwUses then
     parseUsesClause(implUses);
   listInit(implDecls);
+  implAssertMark := pendingAsserts.count;
   parseDeclarations(implDecls, false);
+  listInit(implAsserts);
+  for k := implAssertMark to pendingAsserts.count - 1 do
+    listAdd(implAsserts, listGet(pendingAsserts, k));
+  pendingAsserts.count := implAssertMark;
   declsEndLoc := tok.loc;
 
   { optional initialization part }
@@ -866,6 +922,8 @@ begin
   u^.implUses := implUses;
   u^.iface := newBlock(ifaceDecls, empty);
   u^.impl := newBlock(implDecls, body);
+  u^.iface^.asserts := ifaceAsserts;
+  u^.impl^.asserts := implAsserts;
   u^.impl^.nullSafe := initNullSafe;
   u^.impl^.nilPointers := initNilPointers;
   u^.implLoc := implLoc;
@@ -989,13 +1047,19 @@ function parseBlock: PBlock;
 var
   decls: TPtrList;
   body: PNode;
-  hiddenMark, i: longint;
+  hiddenMark, i, assertMark: longint;
   nullSafe, nilPointers: boolean;
   blk: PBlock;
+  asserts: TPtrList;
 begin
   listInit(decls);
   hiddenMark := hiddenTypeDecls.count;
+  assertMark := pendingAsserts.count;
   parseDeclarations(decls, false);
+  listInit(asserts);
+  for i := assertMark to pendingAsserts.count - 1 do
+    listAdd(asserts, listGet(pendingAsserts, i));
+  pendingAsserts.count := assertMark;
   body := nil;
   nullSafe := lx.nullSafe; { (where its statements start) }
   nilPointers := lx.nilPointers;
@@ -1015,6 +1079,7 @@ begin
     listAdd(decls, listGet(hiddenTypeDecls, i));
   hiddenTypeDecls.count := hiddenMark;
   blk := newBlock(decls, body);
+  blk^.asserts := asserts;
   blk^.nullSafe := nullSafe;
   blk^.nilPointers := nilPointers;
   parseBlock := blk;
@@ -1047,7 +1112,7 @@ begin
     exit;
   end;
   while (tok.kind = tkIdentifier) and not (inMembers and isVisibilityWord) and
-        not startsGeneric and not diagShouldStop do
+        not startsGeneric and not startsStaticAssert and not diagShouldStop do
   begin
     name := makeIdentifier(tok);
     if not inMembers then
@@ -1388,7 +1453,7 @@ begin
   listInit(pending);
   while ((tok.kind = tkIdentifier) or (tok.kind = tkLSquare)) and
         not (inMembers and isVisibilityWord) and
-        not startsGeneric and not diagShouldStop do
+        not startsGeneric and not startsStaticAssert and not diagShouldStop do
   begin
     if tok.kind = tkLSquare then { [Attr] before a type declaration }
     begin
@@ -1486,7 +1551,8 @@ begin
     diagError(tok.loc, 'expected variable name after ''var''');
     exit;
   end;
-  while (tok.kind = tkIdentifier) and not startsGeneric and not diagShouldStop do
+  while (tok.kind = tkIdentifier) and not startsGeneric and not startsStaticAssert and
+        not diagShouldStop do
   begin
     listInit(names);
     ts := nil;
@@ -2871,9 +2937,14 @@ begin
   lastRank := -1;
   lastWord := '';
   listInit(pendingAttrs); { [Attr] before a routine, held until it is parsed }
-  while (startsDeclarationPart or startsGeneric or (tok.kind = tkLSquare)) and
-        not diagShouldStop do
+  while (startsDeclarationPart or startsGeneric or startsStaticAssert or
+         (tok.kind = tkLSquare)) and not diagShouldStop do
   begin
+    if startsStaticAssert then
+    begin
+      parseStaticAssert(decls);
+      continue;
+    end;
     for ci := 0 to carriedAttrs.count - 1 do
       listAdd(pendingAttrs, listGet(carriedAttrs, ci));
     listClear(carriedAttrs);

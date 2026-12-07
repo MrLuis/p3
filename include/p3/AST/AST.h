@@ -2525,8 +2525,20 @@ public:
 /// ISO 7185 block: declarations followed by the statement part. Decls keeps
 /// source order (const, type, var and routine declarations, interleaved in
 /// --mode=tp).
+/// static assert(Cond, 'message'); among the declarations of a block (objfpc):
+/// checked while compiling, where it stands (after the declaration After, or
+/// first if null); the message is optional.
+struct StaticAssert {
+  SourceLocation Loc;
+  Expr *Cond = nullptr;
+  Expr *Msg = nullptr;
+  const Decl *After = nullptr;
+  SourceRange Range; ///< from `static` to the closing `)`
+};
+
 class Block {
   llvm::ArrayRef<Decl *> Decls;
+  llvm::ArrayRef<StaticAssert> Asserts;
   CompoundStmt *Body;
   bool NullSafe = false; ///< {$nullsafe on} where its statements start
   bool NilPointers = false; ///< {$nilpointers on} where its statements start
@@ -2539,6 +2551,8 @@ public:
   bool isNilPointers() const { return NilPointers; }
   void setNilPointers(bool B) { NilPointers = B; }
   llvm::ArrayRef<Decl *> getDecls() const { return Decls; }
+  llvm::ArrayRef<StaticAssert> getStaticAsserts() const { return Asserts; }
+  void setStaticAsserts(llvm::ArrayRef<StaticAssert> A) { Asserts = A; }
   /// Sema adds the specializations of generic routines a module uses.
   void setDecls(llvm::ArrayRef<Decl *> D) { Decls = D; }
   CompoundStmt *getBody() const { return Body; }

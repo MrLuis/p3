@@ -378,7 +378,47 @@ void Checker::checkBlock(Block &B){
 }
 
 
+/// static assert(Cond, 'message'): the condition is a boolean constant, true.
+void Checker::checkStaticAssert(const StaticAssert &A){
+  auto C = evaluateConstant(A.Cond, "the condition of a static assert");
+  if (!C)
+    return;
+  if (!C->Ty->isBoolean()) {
+    Diags.error(A.Cond->getBeginLoc(),
+                "the condition of a static assert must be boolean",
+                {A.Cond->getRange()});
+    return;
+  }
+  std::string Msg;
+  if (A.Msg) {
+    auto M = evaluateConstant(A.Msg, "the message of a static assert");
+    if (M && M->Value.K == ConstValue::String)
+      Msg = M->Value.Str.str();
+    else if (M)
+      Diags.error(A.Msg->getBeginLoc(),
+                  "the message of a static assert must be a string",
+                  {A.Msg->getRange()});
+  }
+  if (C->Value.Int == 0)
+    Diags.error(A.Loc,
+                Msg.empty() ? "static assertion failed"
+                            : "static assertion failed: " + Msg,
+                {A.Range});
+}
+
+
 void Checker::declareAll(Block &B){
+  // The static asserts, each where it stands: after the declaration before it.
+  llvm::ArrayRef<StaticAssert> Asserts = B.getStaticAsserts();
+  llvm::SmallVector<bool, 4> Done(Asserts.size(), false);
+  auto RunAfter = [&](const Decl *D) {
+    for (size_t I = 0; I < Asserts.size(); ++I)
+      if (!Done[I] && Asserts[I].After == D) {
+        Done[I] = true;
+        checkStaticAssert(Asserts[I]);
+      }
+  };
+  RunAfter(nullptr);
   for (Decl *D : B.getDecls()) {
     if (Diags.shouldStop())
       return;
@@ -404,9 +444,17 @@ void Checker::declareAll(Block &B){
     }
     default: llvm_unreachable("unexpected declaration in block");
     }
+    if (!Asserts.empty()) {
+      resolvePendingPointers();
+      checkPendingClasses();
+      RunAfter(D);
+    }
   }
   resolvePendingPointers();
   checkPendingClasses();
+  for (size_t I = 0; I < Asserts.size(); ++I) // (after a declaration not in the block)
+    if (!Done[I])
+      checkStaticAssert(Asserts[I]);
 }
 
 

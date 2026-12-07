@@ -514,7 +514,9 @@ class Layout {
             oneOf(Wd, {"procedure", "function", "constructor", "destructor",
                        "operator", "var", "const", "type", "label", "uses",
                        "threadvar", "resourcestring", "exports", "class"})) ||
-           (word(I, "generic") && atDeclStart() && routineWord(nextCode(I)));
+           (word(I, "generic") && atDeclStart() && routineWord(nextCode(I))) ||
+           (word(I, "static") && atDeclStart() && nextCode(I) < T.size() &&
+            word(nextCode(I), "assert")); // static assert(...);
   }
 
   /// `unsafe ... end`, `checked ... end`, `unchecked ... end`, `scope ...

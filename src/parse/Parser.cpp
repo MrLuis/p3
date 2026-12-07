@@ -128,6 +128,47 @@ bool Parser::startsGeneric() {
          peekToken().isOneOf(tok::kw_function, tok::kw_procedure, tok::kw_class);
 }
 
+/// `static assert(`: objfpc, where `static` is not otherwise a declaration.
+bool Parser::startsStaticAssert() {
+  return LangOpts.ObjKeywords && isIdentifierNamed("static") &&
+         peekToken().is(tok::identifier) &&
+         peekToken().getRawText().equals_insensitive("assert");
+}
+
+// staticassert = "static" "assert" "(" expr [ "," expr ] ")" ";" .
+void Parser::parseStaticAssert(llvm::ArrayRef<Decl *> Before) {
+  StaticAssert A;
+  A.Loc = consumeToken(); // static
+  consumeToken();         // assert
+  A.After = Before.empty() ? nullptr : Before.back();
+  if (!expect(tok::l_paren, "after 'static assert'")) {
+    skipUntil({tok::semi, tok::kw_begin});
+    tryConsume(tok::semi);
+    return;
+  }
+  A.Cond = parseExpression();
+  if (tryConsume(tok::comma))
+    A.Msg = parseExpression();
+  SourceLocation End = Tok.getEndLocation();
+  if (!expect(tok::r_paren, "after the static assert") ||
+      !expect(tok::semi, "after 'static assert(...)'")) {
+    skipUntil({tok::semi, tok::kw_begin});
+    tryConsume(tok::semi);
+  }
+  A.Range = SourceRange(A.Loc, End);
+  if (A.Cond)
+    PendingAsserts.push_back(A);
+}
+
+llvm::ArrayRef<StaticAssert> Parser::takeStaticAsserts(size_t Mark) {
+  if (PendingAsserts.size() <= Mark)
+    return {};
+  auto R = Ctx.copyArray<StaticAssert>(
+      llvm::ArrayRef<StaticAssert>(PendingAsserts).slice(Mark));
+  PendingAsserts.resize(Mark);
+  return R;
+}
+
 bool Parser::startsSpecialize() {
   return LangOpts.ObjKeywords && isIdentifierNamed("specialize") &&
          peekToken().is(tok::identifier);
@@ -770,7 +811,9 @@ UnitDecl *Parser::parseUnit() {
   if (Tok.is(tok::kw_uses))
     parseUsesClause(IfaceUses);
   llvm::SmallVector<Decl *, 16> IfaceDecls;
+  size_t IfaceAssertMark = PendingAsserts.size();
   parseDeclarations(IfaceDecls, /*InInterface=*/true);
+  llvm::ArrayRef<StaticAssert> IfaceAsserts = takeStaticAsserts(IfaceAssertMark);
 
   SourceLocation ImplementationLoc = Tok.getLocation();
   if (!expect(tok::kw_implementation, "after the interface part"))
@@ -778,7 +821,9 @@ UnitDecl *Parser::parseUnit() {
   if (Tok.is(tok::kw_uses))
     parseUsesClause(ImplUses);
   llvm::SmallVector<Decl *, 16> ImplDecls;
+  size_t ImplAssertMark = PendingAsserts.size();
   parseDeclarations(ImplDecls, /*InInterface=*/false);
+  llvm::ArrayRef<StaticAssert> ImplAsserts = takeStaticAsserts(ImplAssertMark);
   SourceLocation DeclsEnd = Tok.getLocation();
 
   // Optional initialization part.
@@ -803,9 +848,11 @@ UnitDecl *Parser::parseUnit() {
   auto *ImplBlock = Ctx.create<Block>(Ctx.copyArray<Decl *>(ImplDecls), Body);
   ImplBlock->setNullSafe(InitNullSafe);
   ImplBlock->setNilPointers(InitNilPointers);
+  ImplBlock->setStaticAsserts(ImplAsserts);
+  auto *IfaceBlock = Ctx.create<Block>(Ctx.copyArray<Decl *>(IfaceDecls), Empty);
+  IfaceBlock->setStaticAsserts(IfaceAsserts);
   auto *UD = Ctx.create<UnitDecl>(
-      UnitLoc, Name, Ctx.copyArray<Identifier>(IfaceUses),
-      Ctx.create<Block>(Ctx.copyArray<Decl *>(IfaceDecls), Empty),
+      UnitLoc, Name, Ctx.copyArray<Identifier>(IfaceUses), IfaceBlock,
       Ctx.copyArray<Identifier>(ImplUses), ImplBlock);
   UD->setSplicePoints(ImplementationLoc, DeclsEnd);
   return UD;
@@ -829,7 +876,9 @@ static int sectionRank(tok::TokenKind K) {
 Block *Parser::parseBlock() {
   llvm::SmallVector<Decl *, 16> Decls;
   size_t HiddenMark = HiddenTypeDecls.size();
+  size_t AssertMark = PendingAsserts.size();
   parseDeclarations(Decls, /*InInterface=*/false);
+  llvm::ArrayRef<StaticAssert> Asserts = takeStaticAsserts(AssertMark);
 
   CompoundStmt *Body = nullptr;
   bool NullSafe = nullSafe(); // (where its statements start)
@@ -851,6 +900,7 @@ Block *Parser::parseBlock() {
   auto *B = Ctx.create<Block>(Ctx.copyArray<Decl *>(Decls), Body);
   B->setNullSafe(NullSafe);
   B->setNilPointers(NilPointers);
+  B->setStaticAsserts(Asserts);
   return B;
 }
 
@@ -860,9 +910,13 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
   llvm::StringRef LastWord;
   AttrList PendingAttrs; // [Attr] before a routine, held until it is parsed
 
-  while ((startsDeclarationPart() || startsGeneric() ||
+  while ((startsDeclarationPart() || startsGeneric() || startsStaticAssert() ||
           Tok.is(tok::l_square)) &&
          !Diags.shouldStop()) {
+    if (startsStaticAssert()) {
+      parseStaticAssert(Decls);
+      continue;
+    }
     PendingAttrs.append(CarriedAttrs.begin(), CarriedAttrs.end());
     CarriedAttrs.clear();
     if (Tok.is(tok::l_square)) {
@@ -1057,7 +1111,7 @@ void Parser::parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls,
     return;
   }
   while (Tok.is(tok::identifier) && !(InMembers && isVisibilityWord()) &&
-         !startsGeneric() && !Diags.shouldStop()) {
+         !startsGeneric() && !startsStaticAssert() && !Diags.shouldStop()) {
     Identifier Name = makeIdentifier(Tok);
     if (!InMembers)
       declareName(Name);
@@ -1121,7 +1175,7 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
   AttrList Pending;
   while (Tok.isOneOf(tok::identifier, tok::l_square) &&
          !(InMembers && isVisibilityWord()) && !startsGeneric() &&
-         !Diags.shouldStop()) {
+         !startsStaticAssert() && !Diags.shouldStop()) {
     if (Tok.is(tok::l_square)) { // [Attr] before a type declaration
       if (!parseAttributes(Pending))
         return skipUntil({tok::semi, tok::kw_begin});
@@ -1337,7 +1391,8 @@ void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
     return;
   }
 
-  while (Tok.is(tok::identifier) && !startsGeneric() && !Diags.shouldStop()) {
+  while (Tok.is(tok::identifier) && !startsGeneric() && !startsStaticAssert() &&
+         !Diags.shouldStop()) {
     llvm::SmallVector<Identifier, 4> Names;
     TypeSpec *TS = nullptr;
     RaceQualifier Race = RaceQualifier::None;

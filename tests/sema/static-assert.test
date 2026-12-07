@@ -1,0 +1,22 @@
+; static assert(Condition, 'message'); (objfpc): a constant boolean checked
+; while compiling, where it stands among the declarations of a program, a
+; unit's interface or implementation, or a routine. The message is optional.
+; RUN: %p3 --mode=objfpc -c %S/Inputs/static-assert/ok.pas -o %t.o
+; the formatter keeps them at the level of the declaration parts
+; RUN: %p3-project fmt --check %S/Inputs/static-assert/ok.pas
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/errors.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=ERR
+; ERR: errors.pas:4:1: error: static assertion failed: N doubled is not 9
+; ERR: errors.pas:5:1: error: static assertion failed
+; ERR-NOT: static assertion failed:
+; ERR: errors.pas:6:15: error: the condition of a static assert must be boolean
+; ERR: errors.pas:7:22: error: the message of a static assert must be a string
+; where it stands: Later is declared after it
+; ERR: errors.pas:8:15: error: use of undeclared identifier 'Later'
+; ERR: errors.pas:11:15: error: the condition of a static assert must be a constant
+; ERR: errors.pas:18:1: error: static assertion failed: inside a routine
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/unit1.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=UNIT
+; UNIT: unit1.pas:6:1: error: static assertion failed: the interface size is too small
+; UNIT: unit1.pas:10:1: error: static assertion failed: the implementation mask
+; not in Turbo Pascal mode
+; RUN: not %p3 --mode=tp -c %S/Inputs/static-assert/tp.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=TP
+; TP: tp.pas:3:
