@@ -2258,6 +2258,8 @@ begin
     for i := start to stop - 1 do
     begin
       c := at(lx, i);
+      if c = '_' then { a digit separator }
+        continue;
       if not isDigit(c) then
         ok := false
       else if (dec <> '') or (c <> '0') then
@@ -2286,6 +2288,8 @@ begin
   for i := start to stop - 1 do
   begin
     c := at(lx, i);
+    if c = '_' then { a digit separator }
+      continue;
     if isDigit(c) then
       d := ord(c) - ord('0')
     else if (c >= 'a') and (c <= 'z') then
@@ -2380,10 +2384,45 @@ begin
   realOverflows := copy(digits, 1, length(limit)) >= limit;
 end;
 
+{ Past a run of digits (anyChar: of letters too, a based number's) and, with
+  sep (the modes after ISO), a '_' between two of them (1_000, $FF_FF); seen
+  is set if there was one. }
+procedure skipDigits(var lx: TLexer; sep, anyChar: boolean; var seen: boolean);
+var
+  c, nx: char;
+begin
+  while true do
+  begin
+    c := at(lx, lx.cur);
+    nx := at(lx, lx.cur + 1);
+    if isDigit(c) or (anyChar and isAlnum(c)) then
+      lx.cur := lx.cur + 1
+    else if sep and (c = '_') and (at(lx, lx.cur - 1) <> '_') and
+            (isDigit(nx) or (anyChar and isAlnum(nx))) then
+    begin
+      seen := true;
+      lx.cur := lx.cur + 1;
+    end
+    else
+      exit;
+  end;
+end;
+
+{ A '_' right after a number is a separator with no digit on one side (1_,
+  1__0): reported, and the rest of the word is skipped. }
+procedure checkSeparatorEnd(var lx: TLexer);
+begin
+  if at(lx, lx.cur) <> '_' then
+    exit;
+  diagError(locOf(lx, lx.cur), 'a ''_'' in a number must have a digit on each side');
+  while isAlnum(at(lx, lx.cur)) or (at(lx, lx.cur) = '_') do
+    lx.cur := lx.cur + 1;
+end;
+
 procedure lexNumber(var lx: TLexer; var t: TToken);
 var
-  start, p: int64;
-  isReal, hasSign, ok: boolean;
+  start, p, stop: int64;
+  isReal, hasSign, ok, sep, seen: boolean;
   v: int64;
   text: string;
   i: int64;
@@ -2391,14 +2430,14 @@ var
 begin
   start := lx.cur;
   isReal := false;
-  while isDigit(at(lx, lx.cur)) do
-    lx.cur := lx.cur + 1;
+  sep := lx.mode <> lmISO;
+  seen := false;
+  skipDigits(lx, sep, false, seen);
   if (at(lx, lx.cur) = '.') and isDigit(at(lx, lx.cur + 1)) then
   begin
     isReal := true;
     lx.cur := lx.cur + 1;
-    while isDigit(at(lx, lx.cur)) do
-      lx.cur := lx.cur + 1;
+    skipDigits(lx, sep, false, seen);
   end;
   if (at(lx, lx.cur) = 'e') or (at(lx, lx.cur) = 'E') then
   begin
@@ -2410,8 +2449,7 @@ begin
     begin
       isReal := true;
       lx.cur := p;
-      while isDigit(at(lx, lx.cur)) do
-        lx.cur := lx.cur + 1;
+      skipDigits(lx, sep, false, seen);
     end
     else if hasSign then
     begin
@@ -2423,10 +2461,13 @@ begin
     { otherwise "e" begins the next token }
   end;
 
+  stop := lx.cur;
+  if sep then
+    checkSeparatorEnd(lx);
   if not isReal then
   begin
     formToken(lx, t, tkIntegerLiteral, start);
-    v := parseUnsigned(lx, start, lx.cur, 10, ok);
+    v := parseUnsigned(lx, start, stop, 10, ok);
     if not ok then
       diagErrorR(locOf(lx, start), 'integer literal is too large', tokenRange(t));
     t.intValue := v;
@@ -2435,8 +2476,9 @@ begin
 
   formToken(lx, t, tkRealLiteral, start);
   text := '';
-  for i := start to lx.cur - 1 do
-    text := text + at(lx, i);
+  for i := start to stop - 1 do
+    if at(lx, i) <> '_' then
+      text := text + at(lx, i);
   { a malformed exponent ("1e+", reported above) is ignored, as by
     llvm::APFloat: the value of "1e+" is 1 }
   if not isDigit(text[length(text)]) then
@@ -2455,13 +2497,18 @@ end;
 procedure lexBasedNumber(var lx: TLexer; var t: TToken; start: int64;
                          radix: longint);
 var
-  ok: boolean;
+  ok, sep, seen: boolean;
   v: int64;
+  stop: int64;
 begin
-  while isAlnum(at(lx, lx.cur)) do
-    lx.cur := lx.cur + 1;
+  sep := lx.mode <> lmISO;
+  seen := false;
+  skipDigits(lx, sep, true, seen);
+  stop := lx.cur;
+  if sep then
+    checkSeparatorEnd(lx);
   formToken(lx, t, tkIntegerLiteral, start);
-  v := parseUnsigned(lx, start + 1, lx.cur, radix, ok);
+  v := parseUnsigned(lx, start + 1, stop, radix, ok);
   if not ok then
     diagErrorR(locOf(lx, start),
                'invalid base-' + intToStr(radix) + ' number', tokenRange(t));

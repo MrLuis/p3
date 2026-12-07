@@ -1173,18 +1173,47 @@ void Lexer::lexIdentifier(Token &T) {
 // digit follows it.
 //===----------------------------------------------------------------------===//
 
+/// A run of digits that Valid accepts; with Sep (the modes after ISO) a '_'
+/// between two of them is a separator (1_000, $FF_FF), which Seen reports.
+static const char *skipDigits(const char *P, bool Sep, bool (*Valid)(char),
+                              bool &Seen) {
+  while (Valid(*P) || (Sep && *P == '_' && P[-1] != '_' && Valid(P[1]))) {
+    Seen |= *P == '_';
+    ++P;
+  }
+  return P;
+}
+
+/// The digits of a number written with separators, without them.
+static std::string withoutSeparators(llvm::StringRef Text) {
+  std::string S;
+  for (char C : Text)
+    if (C != '_')
+      S.push_back(C);
+  return S;
+}
+
+/// A '_' right after a number is a separator with no digit on one side
+/// (1_, 1__0): reported, and the rest of the word is skipped.
+void Lexer::checkSeparatorEnd() {
+  if (*Cur != '_')
+    return;
+  Diags.error(locOf(Cur), "a '_' in a number must have a digit on each side");
+  while (llvm::isAlnum(*Cur) || *Cur == '_')
+    ++Cur;
+}
+
 void Lexer::lexNumber(Token &T) {
   const char *Start = Cur;
   bool IsReal = false;
+  bool Sep = LangOpts.Mode != LangMode::ISO, Seen = false;
 
-  while (llvm::isDigit(*Cur))
-    ++Cur;
+  Cur = skipDigits(Cur, Sep, llvm::isDigit, Seen);
 
   if (*Cur == '.' && llvm::isDigit(Cur[1])) {
     IsReal = true;
     ++Cur;
-    while (llvm::isDigit(*Cur))
-      ++Cur;
+    Cur = skipDigits(Cur, Sep, llvm::isDigit, Seen);
   }
 
   if (*Cur == 'e' || *Cur == 'E') {
@@ -1195,8 +1224,7 @@ void Lexer::lexNumber(Token &T) {
     if (llvm::isDigit(*P)) {
       IsReal = true;
       Cur = P;
-      while (llvm::isDigit(*Cur))
-        ++Cur;
+      Cur = skipDigits(Cur, Sep, llvm::isDigit, Seen);
     } else if (HasSign) {
       // "1e+" -- clearly a broken exponent rather than "1 e + ...".
       Diags.error(locOf(P), "expected digits in exponent");
@@ -1206,7 +1234,13 @@ void Lexer::lexNumber(Token &T) {
     // Otherwise "e" begins the next token (the parser will complain).
   }
 
-  llvm::StringRef Text(Start, Cur - Start);
+  const char *End = Cur;
+  if (Sep)
+    checkSeparatorEnd();
+  std::string Plain = Seen ? withoutSeparators(llvm::StringRef(Start, End - Start))
+                           : std::string();
+  llvm::StringRef Text = Seen ? llvm::StringRef(Plain)
+                              : llvm::StringRef(Start, End - Start);
 
   if (!IsReal) {
     formToken(T, tok::integer_literal, Start);
@@ -1237,11 +1271,15 @@ void Lexer::lexNumber(Token &T) {
 
 /// $FF, %1010, &17 (Turbo/FPC). Cur points after the prefix character.
 void Lexer::lexBasedNumber(Token &T, const char *Start, unsigned Radix) {
-  while (llvm::isAlnum(*Cur))
-    ++Cur;
+  bool Sep = LangOpts.Mode != LangMode::ISO, Seen = false;
+  Cur = skipDigits(Cur, Sep, llvm::isAlnum, Seen);
+  const char *End = Cur;
+  if (Sep)
+    checkSeparatorEnd();
   formToken(T, tok::integer_literal, Start);
   uint64_t V;
-  if (llvm::StringRef(Start + 1, Cur - Start - 1).getAsInteger(Radix, V)) {
+  std::string Plain = withoutSeparators(llvm::StringRef(Start + 1, End - Start - 1));
+  if (llvm::StringRef(Plain).getAsInteger(Radix, V)) {
     Diags.error(locOf(Start), "invalid base-" + llvm::Twine(Radix) + " number",
                 {T.getRange()});
     V = 0;

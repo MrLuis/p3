@@ -94,6 +94,20 @@ begin
 end;
 ```
 
+### Number literals
+
+`$FF` (hex), `%1010` (binary) and `&17` (octal), and a `_` between two digits
+as a separator, in any of them and in reals (`--mode=tp` and `objfpc`; ISO
+Pascal has neither):
+
+```pascal
+const
+  Million = 1_000_000;
+  Mask    = %1111_0000;
+  Magic   = $DEAD_BEEF;
+  Avogadro = 6.022_140e23;
+```
+
 ### Type inference
 
 `var x := e`, `const x := e`, generic calls, array literals and lambda

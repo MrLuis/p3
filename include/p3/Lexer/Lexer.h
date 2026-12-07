@@ -148,6 +148,7 @@ class Lexer {
   void lexNumber(Token &T);
   void lexString(Token &T);
   void lexBasedNumber(Token &T, const char *Start, unsigned Radix);
+  void checkSeparatorEnd();
   void lexTemplate(Token &T, const char *Start, bool Raw, bool Opening);
   /// Template strings whose interpolation `${ ... }` is being lexed: a '}'
   /// continues the innermost one.

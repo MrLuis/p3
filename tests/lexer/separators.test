@@ -1,0 +1,25 @@
+; Digit separators: a '_' between two digits of a number, in the modes after
+; ISO (--mode=tp, objfpc): 1_000, 1_000.000_5, 1e1_0, $FF_FF, %1111_0000, &1_7.
+; RUN: %p3 --mode=tp --emit-tokens %S/Inputs/separators.pas | FileCheck %s
+; CHECK:      1:1 integer_literal '1_000' value=1000
+; CHECK-NEXT: 1:7 integer_literal '1_0_0' value=100
+; CHECK-NEXT: 1:13 integer_literal '$FF_FF' value=65535
+; CHECK-NEXT: 1:20 integer_literal '%1111_0000' value=240
+; CHECK-NEXT: 1:31 integer_literal '&1_7' value=15
+; CHECK-NEXT: 2:1 real_literal '1_000.000_5' value=1000
+; CHECK-NEXT: 2:13 real_literal '1e1_0' value=1e+10
+; CHECK-NEXT: 2:19 real_literal '2.5E+1_0' value=2.5e+10
+; CHECK-NEXT: eof
+
+; ISO Pascal has none: the number ends at the '_'.
+; RUN: not %p3 --emit-tokens %S/Inputs/separators.pas 2>/dev/null | FileCheck %s --check-prefix=ISO
+; ISO: 1:1 integer_literal '1' value=1
+; ISO-NEXT: 1:2 identifier '_000'
+
+; A '_' without a digit on each side is an error, and the rest of the word is
+; skipped: 1_  1__0  $F_  1_a
+; RUN: not %p3 --mode=tp -c %S/Inputs/bad-separators.pas -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+; BAD: bad-separators.pas:3:12: error: a '_' in a number must have a digit on each side
+; BAD: bad-separators.pas:4:12: error: a '_' in a number must have a digit on each side
+; BAD: bad-separators.pas:5:13: error: a '_' in a number must have a digit on each side
+; BAD: bad-separators.pas:6:12: error: a '_' in a number must have a digit on each side
