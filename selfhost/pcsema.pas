@@ -566,7 +566,7 @@ begin
   r := curRoutine;
   while r <> nil do
   begin
-    if r^.isStatic then
+    if r^.isStatic and (r^.ownerClass <> nil) then
     begin
       d := findMember(r^.ownerClass, id.name, owner);
       if d <> nil then
@@ -12108,7 +12108,7 @@ begin
     cur := newClassScope(cur, r^.ownerClass, nil);
     cur^.routineBoundary := true;
   end
-  else if (r^.methodKind <> mtNone) or
+  else if ((r^.methodKind <> mtNone) and (r^.ownerClass <> nil)) or
           (r^.isMethodLambda and (r^.ownerClass <> nil)) then
   begin
     { a method sees the members of its class through Self (a method-pointer
@@ -12142,8 +12142,8 @@ begin
   if cur^.parent = base then
     cur^.routineBoundary := true;
   curRoutine := r;
-  if ((r^.methodKind <> mtNone) and not r^.isStatic) or
-     (r^.isMethodLambda and (r^.ownerClass <> nil)) then
+  if (((r^.methodKind <> mtNone) and not r^.isStatic) or
+      (r^.isMethodLambda and (r^.ownerClass <> nil))) and (r^.selfVar <> nil) then
     scopeInsert(cur, r^.selfVar^.ident.name, r^.selfVar);
   for i := 0 to r^.params.count - 1 do
   begin

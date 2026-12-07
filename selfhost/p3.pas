@@ -1627,6 +1627,7 @@ begin
     end
     else
       semaOK := semaCheckUnit(u, units, mode, safeLevel);
+    analysisIndex(u, units);
     exit(semaOK);
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
@@ -1890,6 +1891,8 @@ begin
         semaOK := semaCheck(prog, units, mode, safeLevel, separateUnits);
         diagSetMuted(false);
       end;
+      if lspAnalyze then
+        analysisIndex(prog, units);
       if action = actAST then
       begin
         { the dump is written even after errors; types appear if Sema ran }
