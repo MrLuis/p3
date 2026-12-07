@@ -116,6 +116,19 @@ jobs:
           build/bin/p3.exe --no-project tests/driver/Inputs/hello.pas -o hello.exe
           ./hello.exe
 
+      # --debug-format=codeview: the lld inside p3 writes the executable's
+      # .pdb (tests/driver/debug-codeview-native.test runs this in the suite
+      # below, where llvm-pdbutil is found; here it must be there).
+      - name: CodeView and the .pdb
+        run: |
+          set -e
+          pdbutil=$(command -v llvm-pdbutil)
+          export PATH=/usr/bin   # no C toolchain: p3 links by itself
+          build/bin/p3.exe --no-project --debug-format=codeview tests/driver/Inputs/hello.pas -o hello-cv.exe
+          ./hello-cv.exe
+          test -f hello-cv.pdb
+          "$pdbutil" dump --symbols hello-cv.pdb | grep 'S_GPROC32.*`main`'
+
       - name: Library units, tasks, network
         run: |
           set -e

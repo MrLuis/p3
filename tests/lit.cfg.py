@@ -230,6 +230,10 @@ import shutil
 # program from another host (--debug-format=codeview).
 if shutil.which("clang-23") or shutil.which("clang"):
     config.available_features.add("clang")
+# llvm-pdbutil, which reads the .pdb files (--debug-format=codeview).
+if shutil.which("llvm-pdbutil", path=os.pathsep.join(
+        [config.llvm_tools_dir, os.environ.get("PATH", "")])):
+    config.available_features.add("llvm-pdbutil")
 config.wine = shutil.which("wine")
 if config.wine:
     config.available_features.add("wine")
