@@ -536,7 +536,18 @@ type
     caseLoc: TLoc;
   end;
 
+  { static assert(Cond, 'message'); among the declarations of a block (objfpc):
+    checked while compiling, where it stands (after the declaration `after`,
+    or first if nil); the message is optional }
+  PStaticAssert = ^TStaticAssert;
+  TStaticAssert = record
+    loc, e: TLoc;    { `static`; the end of the closing ')' }
+    cond, msg: PNode;
+    after: PDecl;
+  end;
+
   TBlock = record
+    asserts: TPtrList; { of PStaticAssert }
     decls: TPtrList; { of PDecl, in source order }
     body: PNode;     { nkCompound }
     nullSafe: boolean; { $nullsafe on where its statements start }

@@ -676,6 +676,7 @@ class Checker : public StmtVisitor<Checker>,
   //===--------------------------------------------------------------------===//
 
   void declareConst(ConstDecl *C);
+  void checkStaticAssert(const StaticAssert &A);
 
   /// The arguments of D's attributes must be constants. (An attribute names
   /// a source generator; nothing here gives one a meaning, except Target.)

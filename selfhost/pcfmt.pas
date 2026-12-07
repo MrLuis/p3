@@ -837,7 +837,9 @@ begin
               (atDeclStart and
                wordIn(i, '|procedure|function|constructor|destructor|operator|var|' +
                       'const|type|label|uses|threadvar|resourcestring|exports|class|')) or
-              (wordIs(i, 'generic') and atDeclStart and routineWord(nextCode(i)));
+              (wordIs(i, 'generic') and atDeclStart and routineWord(nextCode(i))) or
+              (wordIs(i, 'static') and atDeclStart and (nextCode(i) < toks.count) and
+               wordIs(nextCode(i), 'assert')); { static assert(...); }
 end;
 
 { unsafe ... end, checked ... end, unchecked ... end, scope ... end: blocks of

@@ -112,6 +112,12 @@ class Parser {
   /// block being parsed, which gets these declarations when it ends.
   /// (Also the hidden routines of lambdas, $lambda1: see parseLambda.)
   llvm::SmallVector<Decl *, 4> HiddenTypeDecls;
+  /// The static asserts parsed in the declaration parts being parsed; a block
+  /// takes those from its mark (takeStaticAsserts).
+  llvm::SmallVector<StaticAssert, 4> PendingAsserts;
+  llvm::ArrayRef<StaticAssert> takeStaticAsserts(size_t Mark);
+  bool startsStaticAssert();
+  void parseStaticAssert(llvm::ArrayRef<Decl *> Before);
   unsigned HiddenTypes = 0;
   unsigned HiddenLambdas = 0;
   Expr *parseLambda();
