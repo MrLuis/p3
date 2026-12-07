@@ -194,6 +194,9 @@ procedure clearSafetyMarks;
 procedure addCheckState(loc: TLoc; sw: TCheckSwitch; state: longint);
 function checkStateAt(sw: TCheckSwitch; loc: TLoc): longint;
 
+{ Is name (lower case) a reserved word in mode m? }
+function lexIsKeyword(const name: string; m: TLangMode): boolean;
+
 implementation
 
 type
@@ -2195,6 +2198,16 @@ begin
 end;
 
 { --- Identifiers and keywords --- }
+
+function lexIsKeyword(const name: string; m: TLangMode): boolean;
+var
+  k: PKeyword;
+begin
+  if not keywordsReady then
+    initKeywords;
+  k := PKeyword(mapGet(keywordMap, intern(name)^.id));
+  lexIsKeyword := (k <> nil) and (ord(m) >= k^.level);
+end;
 
 procedure lexIdentifier(var lx: TLexer; var t: TToken);
 var
