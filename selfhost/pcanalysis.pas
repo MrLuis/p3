@@ -253,6 +253,7 @@ begin
     answer := completeRequest(root, units, unitDirs, req);
     exit;
   end;
+  indexSetDirs(unitDirs);
   indexJson := indexToJson(buildIndex(root, units));
 end;
 

@@ -46,6 +46,10 @@ type
     texts: TPtrList;   { of PStrBox: their text, as analysed }
     symbols: TPtrList; { of PSymbol }
     refs: TPtrList;    { of PReference, sorted by (file, begin) }
+    { where the units came from: the unit library (not the project's own, so
+      not to be edited), and the directories `uses` searched before it }
+    libraryDir: string;
+    searchDirs: TPtrList; { of PName }
   end;
   PSymbolIndex = ^TSymbolIndex;
 
@@ -56,6 +60,13 @@ type
 
 { Builds the index of a checked program or unit (root) and the units it uses. }
 function buildIndex(root: PDecl; const units: TPtrList): PSymbolIndex;
+
+{ The directories the next buildIndex records as where units come from: those
+  `uses` searches, the unit library last (of PName). }
+procedure indexSetDirs(const dirs: TPtrList);
+function indexLibraryDir(idx: PSymbolIndex): string;
+function indexNumSearchDirs(idx: PSymbolIndex): longint;
+function indexSearchDir(idx: PSymbolIndex; i: longint): string;
 
 { What a tool that is not the index needs of the walk that builds it
   (completion: pccomplete.pas): every use of a name (with what Sema resolved
@@ -362,6 +373,8 @@ var
   hookRef: TIndexRefHook;
   hookExpr: TIndexExprHook;
   hookRefOn, hookExprOn: boolean;
+  givenDirs: TPtrList;
+  haveDirs: boolean;
 
 type
   PIntBox = ^TIntBox;
@@ -1482,12 +1495,41 @@ begin
   end;
 end;
 
+procedure indexSetDirs(const dirs: TPtrList);
+begin
+  givenDirs := dirs;
+  haveDirs := true;
+end;
+
+function indexLibraryDir(idx: PSymbolIndex): string;
+begin
+  indexLibraryDir := idx^.libraryDir;
+end;
+
+function indexNumSearchDirs(idx: PSymbolIndex): longint;
+begin
+  indexNumSearchDirs := idx^.searchDirs.count;
+end;
+
+function indexSearchDir(idx: PSymbolIndex; i: longint): string;
+begin
+  indexSearchDir := nameStr(PName(listGet(idx^.searchDirs, i)));
+end;
+
 function buildIndex(root: PDecl; const units: TPtrList): PSymbolIndex;
 var
   i: longint;
   u: PDecl;
 begin
   b.idx := PSymbolIndex(arenaAlloc(sizeof(TSymbolIndex)));
+  listInit(b.idx^.searchDirs);
+  b.idx^.libraryDir := '';
+  if haveDirs and (givenDirs.count > 0) then
+  begin
+    b.idx^.libraryDir := absolutePath(nameStr(PName(listGet(givenDirs, givenDirs.count - 1))));
+    for i := 0 to givenDirs.count - 2 do
+      listAdd(b.idx^.searchDirs, intern(absolutePath(nameStr(PName(listGet(givenDirs, i))))));
+  end;
   listInit(b.idx^.files);
   listInit(b.idx^.texts);
   listInit(b.idx^.symbols);
@@ -1727,6 +1769,11 @@ begin
     jAdd(a, r);
   end;
   jSet(o, 'refs', a);
+  jSet(o, 'library', jStr(idx^.libraryDir));
+  a := jArr;
+  for i := 0 to idx^.searchDirs.count - 1 do
+    jAdd(a, jStr(indexSearchDir(idx, i)));
+  jSet(o, 'dirs', a);
   indexToJson := o;
 end;
 
@@ -1744,6 +1791,11 @@ begin
   listInit(idx^.texts);
   listInit(idx^.symbols);
   listInit(idx^.refs);
+  listInit(idx^.searchDirs);
+  idx^.libraryDir := jAsString(jGet(v, 'library'), '');
+  a := jGet(v, 'dirs');
+  for i := 0 to jCount(a) - 1 do
+    listAdd(idx^.searchDirs, intern(jAsString(PJVal(listGet(a^.items, i)), '')));
   indexFromJson := idx;
   a := jGet(v, 'files');
   for i := 0 to jCount(a) - 1 do
