@@ -1852,7 +1852,7 @@ begin
     if generators.count > 0 then
     begin
       if not runGenerators(inputFile, generators, generatedDir, includeDirs,
-                           mode, generatorTimeout) then
+                           mode, generatorTimeout, lspAnalyze) then
         leave(1);
       if not loadSource(inputFile, fid) then
         usageError('cannot open input file ''' + inputFile + ''': ' +

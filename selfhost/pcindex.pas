@@ -12,7 +12,7 @@ unit pcindex;
 
 interface
 
-uses pcsys, pcutil, pcjson, pcdiag, pcast, pctypes, pcproject;
+uses pcsys, pcutil, pcjson, pcdiag, pcast, pctypes, pcproject, pcsplice;
 
 type
   TSymKind = (skProgram, skUnit, skRoutine, skMethod, skConstructor, skVar,
@@ -35,6 +35,15 @@ type
     overrides: longint; { the method it overrides, or -1 }
   end;
 
+  { a label the editor shows in the text: the type of a variable or lambda
+    parameter that was not written, the conversion applied }
+  PHint = ^THint;
+  THint = record
+    file_, offset: longint;
+    label_: string;
+    padLeft, isType: boolean;
+  end;
+
   PReference = ^TReference;
   TReference = record
     file_, begin_, end_: longint;
@@ -46,6 +55,7 @@ type
     texts: TPtrList;   { of PStrBox: their text, as analysed }
     symbols: TPtrList; { of PSymbol }
     refs: TPtrList;    { of PReference, sorted by (file, begin) }
+    hints: TPtrList;   { of PHint, sorted by (file, offset) }
     { where the units came from: the unit library (not the project's own, so
       not to be edited), and the directories `uses` searched before it }
     libraryDir: string;
@@ -97,6 +107,8 @@ function indexFileOf(idx: PSymbolIndex; const path: string): longint;
 function indexSymbol(idx: PSymbolIndex; i: longint): PSymbol;
 function indexNumSymbols(idx: PSymbolIndex): longint;
 function indexNumRefs(idx: PSymbolIndex): longint;
+function indexHint(idx: PSymbolIndex; i: longint): PHint;
+function indexNumHints(idx: PSymbolIndex): longint;
 function indexRef(idx: PSymbolIndex; i: longint): PReference;
 { The use of a symbol at byte offset of a file, or nil. }
 function indexReferenceAt(idx: PSymbolIndex; file_, offset: longint): PReference;
@@ -429,7 +441,7 @@ begin
     for i := 0 to n - 1 do
       s[i + 1] := data^[i];
     box := PStrBox(arenaAlloc(sizeof(TStrBox)));
-    box^.s := s;
+    box^.s := spliceWithout(absolutePath(smFileName(fid)), s); { the file as written }
     listAdd(b.idx^.texts, box);
     listAdd(b.idx^.files, intern(absolutePath(smFileName(fid))));
     putInt(b.fileMap, fid, b.idx^.files.count);
@@ -437,6 +449,8 @@ begin
   k := getInt(b.fileMap, fid);
   file_ := k - 1;
   off := l - smFileStart(fid);
+  if spliceHas(nameStr(PName(listGet(b.idx^.files, file_)))) then
+    off := spliceToOriginal(nameStr(PName(listGet(b.idx^.files, file_))), off);
   locate := true;
 end;
 
@@ -721,6 +735,40 @@ begin
     s^.inOutline := true;
     s^.parent := parent;
   end;
+end;
+
+{ A hint at loc plus add bytes. }
+procedure addHint(loc: TLoc; add: longint; const label_: string; padLeft, isType: boolean);
+var
+  file_, off: longint;
+  h: PHint;
+begin
+  if not locate(loc, file_, off) then
+    exit;
+  h := PHint(arenaAlloc(sizeof(THint)));
+  h^.file_ := file_;
+  h^.offset := off + add;
+  h^.label_ := label_;
+  h^.padLeft := padLeft;
+  h^.isType := isType;
+  listAdd(b.idx^.hints, h);
+end;
+
+{ `: T` after a name written without a type }
+procedure typeHint(v: PDecl);
+var
+  n: string;
+  sp: PName;
+begin
+  if (v = nil) or (v^.varSpec <> nil) or (v^.varType = nil) or not identValid(v^.ident) then
+    exit;
+  n := typeNameStr(v^.varType);
+  if (n = '') or (n = '?') then
+    exit;
+  sp := v^.ident.spelling;
+  if sp = nil then
+    sp := v^.ident.name;
+  addHint(v^.ident.loc, sp^.len, ': ' + n, false, true);
 end;
 
 procedure ref(const id: TIdent; d: PDecl);
@@ -1279,6 +1327,7 @@ begin
         begin
           define(PDecl(listGet(s^.vdVars, i)), -1);
           typeSpec(PDecl(listGet(s^.vdVars, i))^.varSpec, -1);
+          typeHint(PDecl(listGet(s^.vdVars, i)));
         end;
         expr(s^.vdInit);
       end;
@@ -1320,9 +1369,18 @@ begin
     exit;
   if hookExprOn then
     hookExpr(e);
+  if (e^.convOp <> nil) and (e^.typ <> nil) and (e^.e <> noLoc) then
+    addHint(e^.e, 0, #$E2#$86#$92' ' + typeNameStr(e^.typ), true, false);
   case e^.kind of
     nkNameRef: ref(e^.ref, e^.refDecl);
-    nkParen, nkDeref, nkAddrOf, nkMove: expr(e^.inner);
+    nkAddrOf:
+      begin
+        if e^.addrLambda <> nil then
+          for i := 0 to e^.addrLambda^.params.count - 1 do
+            typeHint(PDecl(listGet(e^.addrLambda^.params, i)));
+        expr(e^.inner);
+      end;
+    nkParen, nkDeref, nkMove: expr(e^.inner);
     nkUnary: expr(e^.operand);
     nkBinary:
       begin
@@ -1495,6 +1553,38 @@ begin
   end;
 end;
 
+{ sorts the hints by (file, offset), and drops a repeated one }
+procedure sortHints(var l: TPtrList);
+var
+  i, j, n: longint;
+  h, p: PHint;
+begin
+  for i := 1 to l.count - 1 do
+  begin
+    h := PHint(listGet(l, i));
+    j := i - 1;
+    while (j >= 0) and ((PHint(listGet(l, j))^.file_ > h^.file_) or
+          ((PHint(listGet(l, j))^.file_ = h^.file_) and (PHint(listGet(l, j))^.offset > h^.offset))) do
+    begin
+      listSet(l, j + 1, listGet(l, j));
+      j := j - 1;
+    end;
+    listSet(l, j + 1, h);
+  end;
+  n := 0;
+  p := nil;
+  for i := 0 to l.count - 1 do
+  begin
+    h := PHint(listGet(l, i));
+    if (p <> nil) and (p^.file_ = h^.file_) and (p^.offset = h^.offset) and (p^.label_ = h^.label_) then
+      continue;
+    listSet(l, n, h);
+    n := n + 1;
+    p := h;
+  end;
+  l.count := n;
+end;
+
 procedure indexSetDirs(const dirs: TPtrList);
 begin
   givenDirs := dirs;
@@ -1534,6 +1624,7 @@ begin
   listInit(b.idx^.texts);
   listInit(b.idx^.symbols);
   listInit(b.idx^.refs);
+  listInit(b.idx^.hints);
   mapInit(b.fileMap);
   mapInit(b.symAt);
   mapInit(b.refAt);
@@ -1553,6 +1644,7 @@ begin
     rootDecl(PDecl(listGet(units, i)));
   rootDecl(root);
   sortRefs(b.idx^.refs);
+  sortHints(b.idx^.hints);
   buildIndex := b.idx;
 end;
 
@@ -1579,6 +1671,16 @@ begin
 end;
 
 { --- Queries --- }
+
+function indexNumHints(idx: PSymbolIndex): longint;
+begin
+  indexNumHints := idx^.hints.count;
+end;
+
+function indexHint(idx: PSymbolIndex; i: longint): PHint;
+begin
+  indexHint := PHint(listGet(idx^.hints, i));
+end;
 
 function indexText(idx: PSymbolIndex; file_: longint): string;
 begin
@@ -1769,6 +1871,18 @@ begin
     jAdd(a, r);
   end;
   jSet(o, 'refs', a);
+  a := jArr;
+  for i := 0 to idx^.hints.count - 1 do
+  begin
+    r := jArr;
+    jAdd(r, jInt(PHint(listGet(idx^.hints, i))^.file_));
+    jAdd(r, jInt(PHint(listGet(idx^.hints, i))^.offset));
+    jAdd(r, jStr(PHint(listGet(idx^.hints, i))^.label_));
+    jAdd(r, jBool(PHint(listGet(idx^.hints, i))^.padLeft));
+    jAdd(r, jBool(PHint(listGet(idx^.hints, i))^.isType));
+    jAdd(a, r);
+  end;
+  jSet(o, 'hints', a);
   jSet(o, 'library', jStr(idx^.libraryDir));
   a := jArr;
   for i := 0 to idx^.searchDirs.count - 1 do
@@ -1784,6 +1898,7 @@ var
   i: longint;
   s: PSymbol;
   rf: PReference;
+  hn: PHint;
   box: PStrBox;
 begin
   idx := PSymbolIndex(arenaAlloc(sizeof(TSymbolIndex)));
@@ -1792,6 +1907,19 @@ begin
   listInit(idx^.symbols);
   listInit(idx^.refs);
   listInit(idx^.searchDirs);
+  listInit(idx^.hints);
+  a := jGet(v, 'hints');
+  for i := 0 to jCount(a) - 1 do
+  begin
+    r := PJVal(listGet(a^.items, i));
+    hn := PHint(arenaAlloc(sizeof(THint)));
+    hn^.file_ := jAsInt(PJVal(listGet(r^.items, 0)), 0);
+    hn^.offset := jAsInt(PJVal(listGet(r^.items, 1)), 0);
+    hn^.label_ := jAsString(PJVal(listGet(r^.items, 2)), '');
+    hn^.padLeft := jAsBool(PJVal(listGet(r^.items, 3)), false);
+    hn^.isType := jAsBool(PJVal(listGet(r^.items, 4)), true);
+    listAdd(idx^.hints, hn);
+  end;
   idx^.libraryDir := jAsString(jGet(v, 'library'), '');
   a := jGet(v, 'dirs');
   for i := 0 to jCount(a) - 1 do
