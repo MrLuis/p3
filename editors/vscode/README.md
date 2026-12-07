@@ -1,7 +1,20 @@
 # P3 Pascal for VS Code
 
-Language support for the [P3 Pascal compiler](https://github.com/MrLuis/p3).
-Version 0.1 works with the `p3` command line only (no language server yet).
+Language support for the [P3 Pascal compiler](https://github.com/MrLuis/p3):
+highlighting, project tasks, tests, debugging and, optionally, a language
+server.
+
+## Requirements
+
+The extension drives the compiler, which it does not include: install `p3`
+(and `p3-lsp`, for the language server) from the
+[releases](https://github.com/MrLuis/p3/releases) or the package managers
+listed in the compiler's README, and have it on the `PATH` or set `p3.path`.
+For debugging, install
+[CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)
+or the C/C++ extension.
+
+## Features
 
 - **Syntax highlighting** for P3 Pascal, including backtick strings with
   `${expr}` interpolation, `async`/`await`, `iterator`/`yield`, `owned`,
@@ -69,5 +82,10 @@ binaries, DWARF) use CodeLLDB or the GDB of the C/C++ extension: the Microsoft
 ```
 node test/run.js          # tests (no VS Code needed)
 npm run package           # p3-lang-<version>.vsix (via @vscode/vsce)
-code --install-extension p3-lang-0.1.0.vsix
+code --install-extension p3-lang-<version>.vsix
 ```
+
+The extension has its own version (`version` in `package.json`, listed in
+`CHANGELOG.md`), independent of the compiler's. Publishing is the
+`vscode-publish` workflow, run by a tag `p3-lang-v<version>` (see
+`docs/vscode-publishing.md`).

@@ -1,0 +1,16 @@
+# Changelog
+
+The extension's version is its own, independent of the compiler's.
+
+## 0.1.0
+
+- Syntax highlighting, snippets and the `p3.json` schema.
+- Build, check and run tasks, the `$p3` problem matcher, check on save.
+- Formatting with `p3 fmt`.
+- Safety report (unsafe and unchecked regions).
+- Test Explorer for `[Test]` procedures (`p3 test`).
+- Debugging (`"type": "p3"`) through CodeLLDB, the C/C++ extension or
+  `lldb-dap`, with pretty-printers for `string`, `array of T` and `TSpan<T>`.
+- LLVM IR and assembly preview.
+- Language server (`p3-lsp`), off by default: live diagnostics.
+- `P3: New Project`.

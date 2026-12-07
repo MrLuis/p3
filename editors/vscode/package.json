@@ -7,8 +7,21 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/MrLuis/p3"
+    "url": "https://github.com/MrLuis/p3",
+    "directory": "editors/vscode"
   },
+  "bugs": {
+    "url": "https://github.com/MrLuis/p3/issues"
+  },
+  "homepage": "https://github.com/MrLuis/p3#readme",
+  "keywords": [
+    "pascal",
+    "p3",
+    "object pascal",
+    "llvm",
+    "compiler",
+    "language server"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
