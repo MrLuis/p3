@@ -42,6 +42,18 @@ if(LIT_EXECUTABLE AND FILECHECK_EXECUTABLE)
     COMMENT "Running p3 test suite"
     USES_TERMINAL)
   add_test(NAME lit COMMAND ${LIT_EXECUTABLE} -sv ${CMAKE_CURRENT_BINARY_DIR})
+  # The language server's transcripts (tests/lsp) against the self-hosted
+  # server, which runs the self-hosted compiler.
+  if(TARGET p3-lsp-self AND TARGET p3-self)
+    add_custom_target(check-lsp-selfhost
+      COMMAND ${CMAKE_COMMAND} -E env
+              P3_LSP_UNDER_TEST=${PROJECT_BINARY_DIR}/bin/p3-lsp-self
+              P3_LSP_COMPILER=${PROJECT_BINARY_DIR}/bin/p3-self
+              ${LIT_EXECUTABLE} -sv ${CMAKE_CURRENT_BINARY_DIR}/lsp
+      DEPENDS ${P3_CHECK_DEPS} p3-self p3-lsp-self
+      COMMENT "Running the language server tests with the self-hosted server"
+      USES_TERMINAL)
+  endif()
 else()
   message(WARNING
     "'check' target disabled: lit='${LIT_EXECUTABLE}' FileCheck='${FILECHECK_EXECUTABLE}'.\n"
