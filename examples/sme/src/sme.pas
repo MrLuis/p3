@@ -33,7 +33,7 @@ type
   TS4 = vector[4] of Single;
 {$IFDEF CPUAARCH64}
   TSX = vector[*] of Single;
-  TMX = vector[*4] of Boolean;
+  TMX = vector[* 4] of Boolean;
 {$ENDIF}
   TKernel = procedure;
 
