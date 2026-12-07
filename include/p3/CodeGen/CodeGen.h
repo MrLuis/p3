@@ -39,6 +39,8 @@ struct CodeGenOptions {
   const CheckDirectives *Directives = nullptr;
   /// -g: emit DWARF debug information.
   bool DebugInfo = false;
+  /// With -g: CodeView (Windows targets) rather than DWARF.
+  bool CodeView = false;
   /// For the debug info's "optimized" flag.
   unsigned OptLevel = 0;
   /// -Os (1) / -Oz (2): optsize/minsize function attributes.

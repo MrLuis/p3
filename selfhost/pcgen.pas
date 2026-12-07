@@ -51,8 +51,11 @@ procedure cgSetFastMath(b: boolean);
 procedure cgSetTarget(const cpu: string; features: PName);
 { -Os (1) / -Oz (2): the definitions' optsize/minsize attributes. }
 procedure cgSetSizeLevel(n: longint);
+{ --debug-format=codeview: -g emits CodeView (Windows targets), not DWARF. }
+procedure cgSetCodeView(b: boolean);
 
 var
+  optCodeView: boolean;
   { -ffast-math, for the modules generated from now on; cgSetFastMath sets it }
   optFastMath: boolean;
   optCPU: string;
@@ -64,6 +67,11 @@ implementation
 procedure cgSetFastMath(b: boolean);
 begin
   optFastMath := b;
+end;
+
+procedure cgSetCodeView(b: boolean);
+begin
+  optCodeView := b;
 end;
 
 procedure cgSetTarget(const cpu: string; features: PName);

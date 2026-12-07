@@ -750,6 +750,7 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.TargetFeatures = Opts.TargetFeatures;
   CGOpts.Directives = &Directives;
   CGOpts.DebugInfo = Opts.DebugInfo;
+  CGOpts.CodeView = Opts.CodeView;
   CGOpts.OptLevel = Opts.OptLevel;
   CGOpts.SizeLevel = Opts.SizeLevel;
   CGOpts.ProfileInstrGenerate = Opts.ProfileInstrGenerate;
@@ -902,6 +903,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CGOpts.TargetFeatures = Opts.TargetFeatures;
   CGOpts.Directives = &Directives;
   CGOpts.DebugInfo = Opts.DebugInfo;
+  CGOpts.CodeView = Opts.CodeView;
   CGOpts.OptLevel = Opts.OptLevel;
   CGOpts.SizeLevel = Opts.SizeLevel;
   CGOpts.ProfileInstrGenerate = Opts.ProfileInstrGenerate;
@@ -1022,7 +1024,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   Libraries.insert(Libraries.end(), ExternalLibraries.begin(),
                    ExternalLibraries.end());
   return linkExecutable(ObjPath, LinkObjects, Opts.OutputFile, Opts.LibraryDirs,
-                        Libraries, Opts.TargetTriple, Diags, Opts.DebugInfo);
+                        Libraries, Opts.TargetTriple, Diags, Opts.DebugInfo,
+                        Opts.CodeView);
 }
 
 Driver::~Driver() = default;

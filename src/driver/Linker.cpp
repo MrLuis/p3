@@ -250,7 +250,7 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
                          llvm::ArrayRef<std::string> LibraryDirs,
                          llvm::ArrayRef<std::string> Libraries,
                          llvm::StringRef Triple, DiagnosticsEngine &Diags,
-                         bool DebugInfo) {
+                         bool DebugInfo, bool CodeView) {
   // A Windows host with lld inside p3 and MinGW-w64's libraries next to it
   // needs no C toolchain (P3_CC still names one).
   std::string LLDLibs;
@@ -274,6 +274,17 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
     Diags.error("cannot find the Pascal runtime library '" +
                 llvm::Twine(RuntimeLib) + "'; set P3_RUNTIME_LIB");
     return false;
+  }
+
+  // CodeView: lld writes the program's .pdb next to it (<name>.pdb).
+  std::string Pdb;
+  if (CodeView && llvm::Triple(Triple).isOSWindows() && OutputFile != "/dev/null") {
+    llvm::SmallString<256> P(OutputFile);
+    if (llvm::sys::path::extension(P).equals_insensitive(".exe"))
+      llvm::sys::path::replace_extension(P, ".pdb");
+    else
+      P += ".pdb";
+    Pdb = std::string(P);
   }
 
   // -L directories, then -l libraries (each in command-line order). A
@@ -324,6 +335,8 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
     }
   }
   if (!LLDLibs.empty()) {
+    if (!Pdb.empty())
+      Extra.push_back("--pdb=" + Pdb);
     int RC = linkMinGWWithLLD(ObjectFile, UnitObjects, RuntimeLib, Extra,
                               OutputFile, LLDLibs);
     if (RC != 0)
@@ -337,6 +350,25 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
     llvm::VersionTuple V;
     if (T.getMacOSXVersion(V))
       Extra.push_back("-mmacosx-version-min=" + V.getAsString());
+  }
+  if (!Pdb.empty()) {
+    // GNU ld cannot write a .pdb (binutils' is incomplete): lld, through a
+    // clang driver.
+    if (!llvm::sys::path::filename(CC).contains("clang")) {
+      std::string Clang;
+      for (const char *Name : {"clang-23", "clang"})
+        if (auto P = llvm::sys::findProgramByName(Name)) {
+          Clang = *P;
+          break;
+        }
+      if (Clang.empty()) {
+        Diags.error("--debug-format=codeview needs lld (through clang) to write "
+                    "the .pdb, and '" + llvm::Twine(CC) +
+                    "' does not; install clang, or set P3_CROSS_CC / P3_CC to it");
+        return false;
+      }
+      CC = Clang;
+    }
   }
   llvm::SmallVector<llvm::StringRef, 8> Args = {CC, ObjectFile};
   Args.append(UnitObjects.begin(), UnitObjects.end());
@@ -359,6 +391,12 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
   if (T.isOSWindows())
     Args.push_back("-lws2_32");
   Args.append({"-lm", "-o", OutputFile});
+  std::string PdbArg, TargetArg;
+  if (!Pdb.empty()) {
+    TargetArg = "--target=" + Triple.str();
+    PdbArg = "-Wl,--pdb=" + Pdb;
+    Args.append({TargetArg, "-fuse-ld=lld", PdbArg});
+  }
 
   std::string ErrMsg;
   int RC = llvm::sys::ExecuteAndWait(CC, Args, /*Env=*/std::nullopt,

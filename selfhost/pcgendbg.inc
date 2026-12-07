@@ -199,10 +199,14 @@ begin
   listAdd(list, cuMeta);
   irNamedMeta('llvm.dbg.cu', list);
   listClear(list);
-  { DWARF 4: GNU ld mis-merges DWARF 5 string-offset tables when these
-    objects are linked with clang-compiled ones (libpascalrt) }
   listAdd(list, md(false, '!{i32 2, !"Debug Info Version", i32 3}', nil, nil, nil, nil));
-  listAdd(list, md(false, '!{i32 2, !"Dwarf Version", i32 4}', nil, nil, nil, nil));
+  if optCodeView then
+    { COFF .debug$S/.debug$T, which lld collects into a .pdb }
+    listAdd(list, md(false, '!{i32 2, !"CodeView", i32 1}', nil, nil, nil, nil))
+  else
+    { DWARF 4: GNU ld mis-merges DWARF 5 string-offset tables when these
+      objects are linked with clang-compiled ones (libpascalrt) }
+    listAdd(list, md(false, '!{i32 2, !"Dwarf Version", i32 4}', nil, nil, nil, nil));
   irNamedMeta('llvm.module.flags', list);
   listFree(list);
 end;
