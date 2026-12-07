@@ -18,7 +18,7 @@ unit pcanalysis;
 
 interface
 
-uses pcsys, pcutil, pcjson, pcdiag, pcast, pcpos, pcproject, pcindex;
+uses pcsys, pcutil, pcjson, pcdiag, pcast, pcpos, pcproject, pcindex, pccomplete;
 
 { Reads the request from standard input and installs its overlay and the
   diagnostics collector; false (after saying why on standard error) if the
@@ -27,7 +27,7 @@ function analysisBegin: boolean;
 
 { Records the symbol index of the checked root (a program or a unit) and the
   units it uses, to be written with the diagnostics. }
-procedure analysisIndex(root: PDecl; const units: TPtrList);
+procedure analysisIndex(root: PDecl; const units: TPtrList; const unitDirs: TPtrList);
 
 { Writes the collected diagnostics to standard output. }
 procedure analysisEnd;
@@ -45,6 +45,8 @@ var
   utf16: boolean;
   found: PJVal;      { the array of diagnostics }
   indexJson: PJVal;  { the symbol index, or nil }
+  question: PJVal;   { "completion" of the request, or nil }
+  answer: PJVal;     { its answer }
 
 function overlayText(const path: string; var data: PCharArray; var len: int64): boolean;
 var
@@ -193,6 +195,8 @@ begin
   mapInit(overlay);
   found := jArr;
   indexJson := nil;
+  question := nil;
+  answer := nil;
   utf16 := true;
   if not sysReadFile('-', data, len) then
   begin
@@ -205,6 +209,9 @@ begin
     exit;
   end;
   utf16 := jAsString(jGet(req, 'encoding'), 'utf-16') <> 'utf-8';
+  question := jGet(req, 'completion');
+  if not jIsKind(question, jkObject) then
+    question := nil;
   ov := jGet(req, 'overlay');
   if jIsKind(ov, jkObject) then
     for i := 0 to jCount(ov) - 1 do
@@ -222,10 +229,31 @@ begin
   analysisBegin := true;
 end;
 
-procedure analysisIndex(root: PDecl; const units: TPtrList);
+procedure analysisIndex(root: PDecl; const units: TPtrList; const unitDirs: TPtrList);
+var
+  req: TCompletionRequest;
+  w: string;
 begin
-  if root <> nil then
-    indexJson := indexToJson(buildIndex(root, units));
+  if root = nil then
+    exit;
+  if question <> nil then
+  begin
+    w := jAsString(jGet(question, 'what'), 'scope');
+    if w = 'member' then
+      req.what := cwMember
+    else if w = 'signature' then
+      req.what := cwSignature
+    else if w = 'uses' then
+      req.what := cwUses
+    else
+      req.what := cwScope;
+    req.file_ := jAsString(jGet(question, 'file'), '');
+    req.offset := jAsInt(jGet(question, 'offset'), 0);
+    req.placeholder := jAsString(jGet(question, 'placeholder'), '');
+    answer := completeRequest(root, units, unitDirs, req);
+    exit;
+  end;
+  indexJson := indexToJson(buildIndex(root, units));
 end;
 
 procedure analysisEnd;
@@ -237,6 +265,8 @@ begin
   jSet(reply, 'diagnostics', found);
   if indexJson <> nil then
     jSet(reply, 'index', indexJson);
+  if answer <> nil then
+    jSet(reply, 'completion', answer);
   s := jWrite(reply) + #10;
   sysWrite(sysOut, s);
   sysFlush;

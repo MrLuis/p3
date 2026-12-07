@@ -63,4 +63,34 @@ int64_t p3_list_sources(const char *Dir, char *Buf, int64_t Size) {
   return static_cast<int64_t>(All.size());
 }
 
+/// The .pas and .pp files directly in Dir (not below it), their file names,
+/// sorted, a '\n' after each; as p3_list_sources otherwise (the language
+/// server's `uses` completion).
+int64_t p3_list_units(const char *Dir, char *Buf, int64_t Size) {
+  std::error_code EC;
+  fs::directory_iterator It(Dir, EC), End;
+  if (EC)
+    return -1;
+  std::vector<std::string> Files;
+  for (; It != End; It.increment(EC)) {
+    if (EC)
+      return -1;
+    std::error_code SE;
+    if (It->is_directory(SE) || SE)
+      continue;
+    std::string E = It->path().extension().string();
+    std::transform(E.begin(), E.end(), E.begin(),
+                   [](unsigned char C) { return std::tolower(C); });
+    if (E == ".pas" || E == ".pp")
+      Files.push_back(It->path().filename().string());
+  }
+  std::sort(Files.begin(), Files.end());
+  std::string All;
+  for (const std::string &F : Files)
+    All += F + "\n";
+  std::memcpy(Buf, All.data(),
+              std::min<size_t>(All.size(), static_cast<size_t>(Size)));
+  return static_cast<int64_t>(All.size());
+}
+
 } // extern "C"

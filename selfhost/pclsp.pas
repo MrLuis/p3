@@ -337,29 +337,18 @@ end;
 
 { runs the compiler on root over the open documents: the diagnostics (an
   array), or nil if the analysis failed }
-function analyse(const root: string; const includeDirs: TPtrList; useOverlay: boolean;
-                 var index: PSymbolIndex): PJVal;
+{ Runs the compiler on root over the request req (the overlay is added by
+  the caller); its reply, or nil. }
+function runChild(const root: string; const includeDirs: TPtrList; req: PJVal): PJVal;
 var
-  req, ov, reply_: PJVal;
   args: TPtrList;
   i: longint;
-  d: PDoc;
   cap: TBuf;
   code: longint;
   text, err: string;
-  v: PJVal;
+  reply_: PJVal;
 begin
-  analyse := nil;
-  index := nil;
-  req := jObj;
-  ov := jObj;
-  if useOverlay then
-    for i := 0 to docs.count - 1 do
-    begin
-      d := PDoc(listGet(docs, i));
-      jSet(ov, d^.path, jStr(d^.text));
-    end;
-  jSet(req, 'overlay', ov);
+  runChild := nil;
   if utf16 then
     jSet(req, 'encoding', jStr('utf-16'))
   else
@@ -396,6 +385,31 @@ begin
                      err + #10);
     exit;
   end;
+  runChild := reply_;
+end;
+
+function analyse(const root: string; const includeDirs: TPtrList; useOverlay: boolean;
+                 var index: PSymbolIndex): PJVal;
+var
+  req, ov, reply_: PJVal;
+  i: longint;
+  d: PDoc;
+  v: PJVal;
+begin
+  analyse := nil;
+  index := nil;
+  req := jObj;
+  ov := jObj;
+  if useOverlay then
+    for i := 0 to docs.count - 1 do
+    begin
+      d := PDoc(listGet(docs, i));
+      jSet(ov, d^.path, jStr(d^.text));
+    end;
+  jSet(req, 'overlay', ov);
+  reply_ := runChild(root, includeDirs, req);
+  if reply_ = nil then
+    exit;
   v := jGet(reply_, 'diagnostics');
   if jIsKind(v, jkArray) then
     analyse := v;
@@ -1111,6 +1125,427 @@ end;
 
 { --- Requests --- }
 
+{ --- Completion and signature help --- }
+
+function isWordCh(c: char): boolean;
+begin
+  isWordCh := ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or
+              ((c >= '0') and (c <= '9')) or (c = '_');
+end;
+
+function isSpaceCh(c: char): boolean;
+begin
+  isSpaceCh := (c = ' ') or (c = #9) or (c = #10) or (c = #13) or (c = #11) or (c = #12);
+end;
+
+{ t[i] with i counted from 0 }
+function ch(const t: string; i: longint): char;
+begin
+  ch := t[i + 1];
+end;
+
+{ the offset of the first c at or after from (0-based), or -1 }
+function findChar(const t: string; c: char; from: longint): longint;
+var
+  i: longint;
+begin
+  for i := from to length(t) - 1 do
+    if ch(t, i) = c then
+      exit(i);
+  findChar := -1;
+end;
+
+function findText(const t, what: string; from: longint): longint;
+var
+  i: longint;
+begin
+  for i := from to length(t) - length(what) do
+    if copy(t, i + 1, length(what)) = what then
+      exit(i);
+  findText := -1;
+end;
+
+{ Is off inside a comment or a string literal of t? }
+function inCommentOrString(const t: string; off: longint): boolean;
+var
+  i, j, n: longint;
+  c: char;
+  brace: boolean;
+begin
+  inCommentOrString := false;
+  n := length(t);
+  i := 0;
+  while (i < off) and (i < n) do
+  begin
+    c := ch(t, i);
+    if c = '''' then
+    begin
+      j := i + 1;
+      while (j < n) and (ch(t, j) <> '''') and (ch(t, j) <> #10) do
+        j := j + 1;
+      if off <= j then
+        exit(true);
+      i := j + 1;
+    end
+    else if (c = '/') and (i + 1 < n) and (ch(t, i + 1) = '/') then
+    begin
+      j := findChar(t, #10, i);
+      if (j < 0) or (off <= j) then
+        exit(true);
+      i := j + 1;
+    end
+    else if (c = '{') or ((c = '(') and (i + 1 < n) and (ch(t, i + 1) = '*')) then
+    begin
+      brace := c = '{';
+      if brace then
+        j := findChar(t, '}', i + 1)
+      else
+        j := findText(t, '*)', i + 2);
+      if (j < 0) or (off <= j) then
+        exit(true);
+      if brace then
+        i := j + 1
+      else
+        i := j + 2;
+    end
+    else
+      i := i + 1;
+  end;
+end;
+
+{ Is pos (the start of a word) in the list of a `uses` clause: after `uses`
+  and names with commas between? }
+function inUsesClause(const t: string; pos_: longint): boolean;
+var
+  i, e: longint;
+begin
+  i := pos_;
+  while true do
+  begin
+    while (i > 0) and isSpaceCh(ch(t, i - 1)) do
+      i := i - 1;
+    if i = 0 then
+      exit(false);
+    if ch(t, i - 1) = ',' then
+    begin
+      i := i - 1;
+      while (i > 0) and isSpaceCh(ch(t, i - 1)) do
+        i := i - 1;
+      e := i;
+      while (i > 0) and (isWordCh(ch(t, i - 1)) or (ch(t, i - 1) = '.')) do
+        i := i - 1;
+      if i = e then
+        exit(false);
+      continue;
+    end;
+    e := i;
+    while (i > 0) and isWordCh(ch(t, i - 1)) do
+      i := i - 1;
+    exit(lowerStr(copy(t, i + 1, e - i)) = 'uses');
+  end;
+end;
+
+function lspCompletionKind(k: TSymKind): longint;
+begin
+  case k of
+    skProgram, skUnit: lspCompletionKind := 9;
+    skRoutine: lspCompletionKind := 3;
+    skMethod: lspCompletionKind := 2;
+    skConstructor: lspCompletionKind := 4;
+    skVar, skParam, skLabel: lspCompletionKind := 6;
+    skConst: lspCompletionKind := 21;
+    skType, skClass: lspCompletionKind := 7;
+    skRecord: lspCompletionKind := 22;
+    skInterface: lspCompletionKind := 8;
+    skEnum: lspCompletionKind := 13;
+    skEnumMember: lspCompletionKind := 20;
+    skField: lspCompletionKind := 5;
+    skProperty: lspCompletionKind := 10;
+  else
+    lspCompletionKind := 1;
+  end;
+end;
+
+{ The compiler's answer to a completion question about the file path whose
+  text is text (the other open files as they are), or nil. }
+function askCompiler(const path, text, what, placeholder: string; offset: longint): PJVal;
+var
+  req, ov, q, reply_: PJVal;
+  i: longint;
+  d: PDoc;
+  noDirs: TPtrList;
+begin
+  askCompiler := nil;
+  req := jObj;
+  ov := jObj;
+  for i := 0 to docs.count - 1 do
+  begin
+    d := PDoc(listGet(docs, i));
+    jSet(ov, d^.path, jStr(d^.text));
+  end;
+  jSet(ov, path, jStr(text));
+  jSet(req, 'overlay', ov);
+  q := jObj;
+  jSet(q, 'what', jStr(what));
+  jSet(q, 'file', jStr(path));
+  jSet(q, 'offset', jInt(offset));
+  jSet(q, 'placeholder', jStr(placeholder));
+  jSet(req, 'completion', q);
+  listInit(noDirs);
+  reply_ := runChild(path, noDirs, req);
+  if reply_ = nil then
+    exit;
+  q := jGet(reply_, 'completion');
+  if jIsKind(q, jkObject) then
+    askCompiler := q;
+end;
+
+{ the document and the offset of a completion request; false if there is none }
+function completionTarget(params: PJVal; var d: PDoc; var path: string;
+                          var off: longint): boolean;
+var
+  td, pos_: PJVal;
+  p: TPosition;
+  s: string;
+begin
+  completionTarget := false;
+  td := jGet(params, 'textDocument');
+  pos_ := jGet(params, 'position');
+  if not jIsKind(td, jkObject) or not jIsKind(pos_, jkObject) then
+    exit;
+  if not jIsKind(jGet(td, 'uri'), jkString) then
+    exit;
+  if not uriToPath(jAsString(jGet(td, 'uri'), ''), path) then
+    exit;
+  path := keyOf(path);
+  d := findDoc(path);
+  if d = nil then
+    exit;
+  p.line := jAsInt(jGet(pos_, 'line'), 0);
+  p.character := jAsInt(jGet(pos_, 'character'), 0);
+  s := d^.text;
+  if length(s) = 0 then
+    off := 0
+  else
+    off := offsetAt(PCharArray(@s[1]), length(s), p, utf16);
+  completionTarget := true;
+end;
+
+function completion(params: PJVal): PJVal;
+var
+  d: PDoc;
+  path, ext, t, text, what, placeholder: string;
+  off, wordBegin, wordEnd, lineBegin, open_, i, after: longint;
+  lineEnd: boolean;
+  ans, items, o, res, it: PJVal;
+  k: TSymKind;
+  detail: string;
+begin
+  completion := jNull;
+  if not completionTarget(params, d, path, off) then
+    exit;
+  ext := extensionOf(path);
+  if (ext <> '.pas') and (ext <> '.pp') then
+    exit;
+  t := d^.text;
+  res := jObj;
+  jSet(res, 'isIncomplete', jBool(false));
+  jSet(res, 'items', jArr);
+  completion := res;
+  if inCommentOrString(t, off) then
+    exit;
+  wordBegin := off;
+  wordEnd := off;
+  while (wordBegin > 0) and isWordCh(ch(t, wordBegin - 1)) do
+    wordBegin := wordBegin - 1;
+  while (wordEnd < length(t)) and isWordCh(ch(t, wordEnd)) do
+    wordEnd := wordEnd + 1;
+  text := t;
+  placeholder := '';
+  if inUsesClause(t, wordBegin) then
+  begin
+    what := 'uses';
+  end
+  else if (wordBegin > 0) and (ch(t, wordBegin - 1) = '.') and
+          ((wordBegin < 2) or (ch(t, wordBegin - 2) <> '.')) then
+  begin
+    { a member: put a name of our own in its place, so the expression parses }
+    what := 'member';
+    placeholder := '__p3c';
+    off := wordBegin;
+    { at the end of a line outside parentheses it is a statement of its own,
+      and the next line's is not yet separated from it: add the ';' }
+    lineBegin := wordBegin;
+    while (lineBegin > 0) and (ch(t, lineBegin - 1) <> #10) do
+      lineBegin := lineBegin - 1;
+    open_ := 0;
+    for i := lineBegin to wordBegin - 1 do
+      if (ch(t, i) = '(') or (ch(t, i) = '[') then
+        open_ := open_ + 1
+      else if (ch(t, i) = ')') or (ch(t, i) = ']') then
+        open_ := open_ - 1;
+    after := wordEnd;
+    while (after < length(t)) and ((ch(t, after) = ' ') or (ch(t, after) = #9)) do
+      after := after + 1;
+    lineEnd := (after >= length(t)) or (ch(t, after) = #10) or (ch(t, after) = #13);
+    text := copy(t, 1, wordBegin) + placeholder;
+    if lineEnd and (open_ <= 0) then
+      text := text + ';';
+    text := text + copy(t, wordEnd + 1, length(t));
+  end
+  else
+    what := 'scope';
+  ans := askCompiler(path, text, what, placeholder, off);
+  if ans = nil then
+    exit;
+  items := jArr;
+  it := jGet(ans, 'items');
+  if jIsKind(it, jkArray) then
+    for i := 0 to jCount(it) - 1 do
+    begin
+      o := PJVal(listGet(it^.items, i));
+      k := TSymKind(jAsInt(jGet(o, 'kind'), 0));
+      detail := jAsString(jGet(o, 'detail'), '');
+      after := lspCompletionKind(k);
+      lineBegin := 0;
+      res := jObj;
+      jSet(res, 'label', jStr(jAsString(jGet(o, 'label'), '')));
+      jSet(res, 'kind', jInt(after));
+      if detail <> '' then
+        jSet(res, 'detail', jStr(detail));
+      jAdd(items, res);
+    end;
+  res := jObj;
+  jSet(res, 'isIncomplete', jBool(false));
+  jSet(res, 'items', items);
+  completion := res;
+end;
+
+function signatureHelp(params: PJVal): PJVal;
+var
+  d: PDoc;
+  path, t, text: string;
+  off, paren, depth, i, calleeEnd, active, cut: longint;
+  str: boolean;
+  c: char;
+  ans, sigs, outSigs, o, ps, outPs, pr, res: PJVal;
+  j: longint;
+begin
+  signatureHelp := jNull;
+  if not completionTarget(params, d, path, off) then
+    exit;
+  t := d^.text;
+  if inCommentOrString(t, off) then
+    exit;
+  { the '(' of the call the cursor is in }
+  paren := -1;
+  depth := 0;
+  i := off;
+  while (i > 0) and (off - i < 4000) do
+  begin
+    c := ch(t, i - 1);
+    if c = ')' then
+      depth := depth + 1
+    else if c = '(' then
+    begin
+      if depth = 0 then
+      begin
+        paren := i - 1;
+        break;
+      end;
+      depth := depth - 1;
+    end
+    else if (c = ';') and (depth = 0) then
+      break;
+    i := i - 1;
+  end;
+  if paren < 0 then
+    exit;
+  { the name before it }
+  calleeEnd := paren;
+  while (calleeEnd > 0) and ((ch(t, calleeEnd - 1) = ' ') or (ch(t, calleeEnd - 1) = #9)) do
+    calleeEnd := calleeEnd - 1;
+  if (calleeEnd = 0) or not isWordCh(ch(t, calleeEnd - 1)) then
+    exit;
+  { the active parameter: the commas of this level before the cursor }
+  active := 0;
+  depth := 0;
+  str := false;
+  for i := paren + 1 to off - 1 do
+  begin
+    c := ch(t, i);
+    if c = '''' then
+      str := not str
+    else if not str then
+    begin
+      if (c = '(') or (c = '[') then
+        depth := depth + 1
+      else if (c = ')') or (c = ']') then
+        depth := depth - 1
+      else if (c = ',') and (depth = 0) then
+        active := active + 1;
+    end;
+  end;
+  { the text without the argument list (to its ')' or the end of the statement) }
+  cut := paren + 1;
+  depth := 1;
+  str := false;
+  while cut < length(t) do
+  begin
+    c := ch(t, cut);
+    if c = '''' then
+      str := not str
+    else if not str then
+    begin
+      if c = '(' then
+        depth := depth + 1
+      else if c = ')' then
+      begin
+        depth := depth - 1;
+        if depth = 0 then
+        begin
+          cut := cut + 1;
+          break;
+        end;
+      end
+      else if c = ';' then
+        break;
+    end;
+    cut := cut + 1;
+  end;
+  text := copy(t, 1, paren) + copy(t, cut + 1, length(t));
+  ans := askCompiler(path, text, 'signature', '', calleeEnd);
+  if ans = nil then
+    exit;
+  sigs := jGet(ans, 'signatures');
+  if not jIsKind(sigs, jkArray) or (jCount(sigs) = 0) then
+    exit;
+  outSigs := jArr;
+  for i := 0 to jCount(sigs) - 1 do
+  begin
+    o := PJVal(listGet(sigs^.items, i));
+    ps := jGet(o, 'params');
+    outPs := jArr;
+    if jIsKind(ps, jkArray) then
+      for j := 0 to jCount(ps) - 1 do
+      begin
+        pr := PJVal(listGet(ps^.items, j));
+        res := jObj;
+        jSet(res, 'label', pr);
+        jAdd(outPs, res);
+      end;
+    res := jObj;
+    jSet(res, 'label', jStr(jAsString(jGet(o, 'label'), '')));
+    jSet(res, 'parameters', outPs);
+    jAdd(outSigs, res);
+  end;
+  res := jObj;
+  jSet(res, 'signatures', outSigs);
+  jSet(res, 'activeSignature', jInt(0));
+  jSet(res, 'activeParameter', jInt(active));
+  signatureHelp := res;
+end;
+
 function initializeResult(params: PJVal): PJVal;
 var
   caps, general, encs, io, res, c, sync, save, info: PJVal;
@@ -1137,6 +1572,18 @@ begin
   jSet(caps, 'definitionProvider', jBool(true));
   jSet(caps, 'hoverProvider', jBool(true));
   jSet(caps, 'documentSymbolProvider', jBool(true));
+  c := jObj;
+  jSet(c, 'triggerCharacters', jArr);
+  jAdd(jGet(c, 'triggerCharacters'), jStr('.'));
+  jSet(c, 'resolveProvider', jBool(false));
+  jSet(caps, 'completionProvider', c);
+  c := jObj;
+  jSet(c, 'triggerCharacters', jArr);
+  jAdd(jGet(c, 'triggerCharacters'), jStr('('));
+  jAdd(jGet(c, 'triggerCharacters'), jStr(','));
+  jSet(c, 'retriggerCharacters', jArr);
+  jAdd(jGet(c, 'retriggerCharacters'), jStr(','));
+  jSet(caps, 'signatureHelpProvider', c);
   sync := jObj;
   jSet(sync, 'openClose', jBool(true));
   jSet(sync, 'change', jInt(1)); { the whole text }
@@ -1308,6 +1755,16 @@ begin
       reply(id, hover(params))
     else
       reply(id, documentSymbols(params));
+    exit;
+  end;
+  if (method = 'textDocument/completion') or (method = 'textDocument/signatureHelp') then
+  begin
+    if id = nil then
+      exit;
+    if method = 'textDocument/completion' then
+      reply(id, completion(params))
+    else
+      reply(id, signatureHelp(params));
     exit;
   end;
   if method = 'textDocument/didOpen' then

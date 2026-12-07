@@ -29,6 +29,10 @@ function semaCheckUnit(u: PDecl; const deps: TPtrList; m: TLangMode;
   declared(NAME) in $IF sees. }
 function standardNames(m: TLangMode): TPtrList;
 
+{ The predeclared entities of the standard scope, as the analysis left it (for
+  the language server's completion). }
+procedure semaStandardDecls(var decls: TPtrList);
+
 implementation
 
 const
@@ -13749,6 +13753,24 @@ begin
   listInit(names);
   scopeNames(standard, names);
   standardNames := names;
+end;
+
+procedure semaStandardDecls(var decls: TPtrList);
+var
+  names: TPtrList;
+  i: longint;
+  d: PDecl;
+begin
+  listInit(decls);
+  listInit(names);
+  scopeNames(standard, names);
+  for i := 0 to names.count - 1 do
+  begin
+    d := scopeLookupLocal(standard, PName(listGet(names, i)));
+    if d <> nil then
+      listAdd(decls, d);
+  end;
+  listFree(names);
 end;
 
 function semaCheck(prog: PDecl; const units: TPtrList; m: TLangMode;
