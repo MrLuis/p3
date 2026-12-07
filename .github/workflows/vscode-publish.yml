@@ -1,0 +1,96 @@
+# Publishes the VS Code extension (editors/vscode) to the Visual Studio
+# Marketplace and to Open VSX. It has its own version (package.json's) and its
+# own tags, p3-lang-v<version> (p3-lang-v<version>-pre: a pre-release), not the
+# compiler's. Run by hand (workflow_dispatch) it only tests and packages.
+# Setup and the steps of a release: docs/vscode-publishing.md.
+name: VS Code extension
+
+on:
+  push:
+    tags: ['p3-lang-v*']
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # the GitHub release the .vsix is attached to
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: The tag names the version
+        id: v
+        working-directory: editors/vscode
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          pre=false
+          if [ "$REF_TYPE" = tag ]; then
+            tag=${REF_NAME#p3-lang-v}
+            case "$tag" in
+              "$version") ;;
+              "$version"-pre) pre=true ;;
+              *) echo "::error::the tag $REF_NAME is not p3-lang-v$version (package.json's version) or p3-lang-v$version-pre"; exit 1 ;;
+            esac
+            grep -q "^## $version\$" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $version'"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+
+      - name: Test and package
+        working-directory: editors/vscode
+        env:
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          node test/run.js
+          npm ci --omit=dev --no-audit --no-fund
+          flags=
+          if [ "$PRERELEASE" = true ]; then flags=--pre-release; fi
+          npx --yes @vscode/vsce package $flags -o "../../p3-vscode-${{ steps.v.outputs.version }}.vsix"
+          ls -l ../../p3-vscode-*.vsix
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p3-vscode
+          path: p3-vscode-*.vsix
+
+      # Only for a tag, and each registry only when its token is set.
+      - name: Visual Studio Marketplace
+        if: github.ref_type == 'tag'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "::warning::VSCE_PAT is not set: not published to the Marketplace"; exit 0; fi
+          flags=
+          if [ "$PRERELEASE" = true ]; then flags=--pre-release; fi
+          npx --yes @vscode/vsce publish $flags --packagePath p3-vscode-*.vsix
+
+      - name: Open VSX
+        if: github.ref_type == 'tag'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "::warning::OVSX_PAT is not set: not published to Open VSX"; exit 0; fi
+          flags=
+          if [ "$PRERELEASE" = true ]; then flags=--pre-release; fi
+          npx --yes ovsx publish $flags p3-vscode-*.vsix -p "$OVSX_PAT"
+
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.v.outputs.version }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          flags=
+          if [ "$PRERELEASE" = true ]; then flags=--prerelease; fi
+          gh release create "$TAG" p3-vscode-*.vsix --verify-tag $flags \
+            --title "P3 Pascal for VS Code $VERSION" --notes-file editors/vscode/CHANGELOG.md
