@@ -258,6 +258,38 @@ end;
 
 function debugType(t: PType): PMeta; forward;
 
+{ CodeView has no typedef names, so a variable of a name's type would be a
+  bare pointer: it points to a structure of that name holding the first
+  element (debug/p3.natvis matches the name). }
+function pointerToNamedStruct(const name: string; sizeBits: int64;
+                              const memberName: string; memberType: PMeta): PMeta;
+var
+  def, tup: PMeta;
+  elems: TPtrList;
+  s: string;
+  b: TBuf;
+begin
+  def := irMetaPlaceholder;
+  listInit(elems);
+  s := '!DIDerivedType(tag: DW_TAG_member, name: ' + mdStr(memberName) + ', scope: ' +
+       ref(def) + ', file: ' + ref(unitFile) + ', baseType: ' + ref(memberType) +
+       sizeField('size', sizeBits) + ')';
+  listAdd(elems, md(false, s, unitFile, def, memberType, nil));
+  tup := mdTuple(elems);
+  listFree(elems);
+  bufInit(b);
+  bufAdd(b, '!DICompositeType(tag: DW_TAG_structure_type, name: ' + mdStr(name) +
+            ', file: ' + ref(unitFile) + sizeField('size', sizeBits) + ', elements: ' +
+            ref(tup) + ')');
+  listInit(elems);
+  listAdd(elems, unitFile);
+  listAdd(elems, tup);
+  irMetaFill(def, b, elems);
+  listFree(elems);
+  bufFree(b);
+  pointerToNamedStruct := pointerType(def, 'DW_TAG_pointer_type');
+end;
+
 function buildDebugType(t: PType): PMeta;
 var
   elems: TPtrList;
@@ -283,7 +315,6 @@ begin
     tySubrange: buildDebugType := debugType(t^.host);
     tyDynArray:
       begin
-        ptr := pointerType(debugType(t^.dynElement), 'DW_TAG_pointer_type');
         bufInit(typeName);
         bufAdd(typeName, 'array of ');
         bufAddTypeName(typeName, t^.dynElement);
@@ -291,11 +322,22 @@ begin
         for i := 0 to longint(typeName.len) - 1 do
           s := s + bufCharAt(typeName, i);
         bufFree(typeName);
+        if optCodeView then
+        begin
+          buildDebugType := pointerToNamedStruct(s, sizeOf_(t^.dynElement) * 8, 'first',
+                                                 debugType(t^.dynElement));
+          exit;
+        end;
+        ptr := pointerType(debugType(t^.dynElement), 'DW_TAG_pointer_type');
         buildDebugType := typedefType(s, ptr);
       end;
     tyOpenArray, tyArrayOfConst, tyTask, tyToken, tyIterator:
       buildDebugType := pointerType(nil, 'DW_TAG_pointer_type');
     tyAnsiString:
+      if optCodeView then
+        buildDebugType := pointerToNamedStruct('ansistring', 8, 'chars',
+                            basicType('char', 8, 'DW_ATE_unsigned_char'))
+      else
       buildDebugType := typedefType('ansistring',
         pointerType(basicType('char', 8, 'DW_ATE_unsigned_char'),
                     'DW_TAG_pointer_type'));

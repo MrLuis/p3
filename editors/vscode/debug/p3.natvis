@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Natvis visualizers for P3 values, for the debuggers that read a CodeView
+  .pdb (cppvsdbg, Visual Studio, WinDbg). Build with the debug format
+  codeview (the compiler's debug-format option, or "debugFormat" in p3.json).
+  They are the counterpart of p3_lldb.py and p3_gdb.py, which are for DWARF.
+
+  In that debug information a string and a dynamic array are pointers to
+  structures of these names (the compiler emits them for this: a CodeView
+  type has no typedef name). Layouts (runtime/ansi.c): a string points at its
+  NUL-terminated characters, with the length (int64) at p - 8; a dynamic array
+  points at its elements, with the length (int64) at p - 24. A nil one (the
+  empty string, the empty array) has no object to show: the debugger shows
+  the null pointer.
+-->
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+
+  <Type Name="ansistring">
+    <DisplayString>{(char*)this,s8} (length={*((__int64*)this - 1)})</DisplayString>
+    <StringView>(char*)this,s8</StringView>
+    <Expand>
+      <Item Name="[length]">*((__int64*)this - 1)</Item>
+      <ArrayItems>
+        <Size>*((__int64*)this - 1)</Size>
+        <ValuePointer>(char*)this</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <!-- "array of T": the structure is named so, with the first element -->
+  <Type Name="array of *">
+    <DisplayString>array (length={*((__int64*)this - 3)})</DisplayString>
+    <Expand>
+      <Item Name="[length]">*((__int64*)this - 3)</Item>
+      <ArrayItems>
+        <Size>*((__int64*)this - 3)</Size>
+        <ValuePointer>&amp;first</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+</AutoVisualizer>

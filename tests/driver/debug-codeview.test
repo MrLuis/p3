@@ -40,3 +40,19 @@
 ; RUN: echo '{ "main": "hello.pas", "debugFormat": "stabs" }' > p3.json
 ; RUN: not %p3-project --emit-llvm hello.pas -o x.ll 2>&1 | FileCheck %s --check-prefix=BADKEY
 ; BADKEY: 'debugFormat' must be "dwarf" or "codeview"
+
+; CodeView has no typedef names, so a string and a dynamic array are pointers
+; to structures of their names (debug/p3.natvis matches them); DWARF keeps the
+; typedefs.
+; RUN: %p3 --mode=tp --debug-format=codeview --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/debug-strings.pas -o %t.dir/types-cv.ll
+; RUN: FileCheck %s --check-prefix=TYPES-CV < %t.dir/types-cv.ll
+; TYPES-CV-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "ansistring"
+; TYPES-CV-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "array of integer"
+; TYPES-CV-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "array of array of real"
+; TYPES-CV-DAG: !DIDerivedType(tag: DW_TAG_member, name: "first"
+; TYPES-CV-NOT: DW_TAG_typedef, name: "ansistring"
+; RUN: %p3 --mode=tp -g --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/debug-strings.pas -o %t.dir/types-dw.ll
+; RUN: FileCheck %s --check-prefix=TYPES-DW < %t.dir/types-dw.ll
+; TYPES-DW-DAG: DW_TAG_typedef, name: "ansistring"
+; TYPES-DW-DAG: DW_TAG_typedef, name: "array of integer"
+; TYPES-DW-NOT: DW_TAG_structure_type, name: "ansistring"

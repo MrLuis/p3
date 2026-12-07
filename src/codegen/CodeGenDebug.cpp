@@ -86,6 +86,25 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
     return debugType(llvm::cast<SubrangeType>(T)->getHost());
   case Type::TK_DynArray: {
     auto *DA = llvm::cast<DynArrayType>(T);
+    if (CGOpts.CodeView) {
+      // A CodeView type has no typedef name, so the variable would be a bare
+      // pointer: it points to a structure named "array of T", of the first
+      // element, which debug/p3.natvis matches.
+      Type *ET = DA->getElementType();
+      std::string Name = "array of " + ET->getName();
+      llvm::DICompositeType *Fwd = DIB->createReplaceableCompositeType(
+          llvm::dwarf::DW_TAG_structure_type, Name, CU, DIUnitFile, 0);
+      llvm::DIType *ElemDI = debugType(ET);
+      unsigned ElemBits = sizeOf(ET) * 8;
+      llvm::Metadata *Members[] = {DIB->createMemberType(
+          Fwd, "first", DIUnitFile, 0, ElemBits, 0, 0, llvm::DINode::FlagZero,
+          ElemDI)};
+      llvm::DICompositeType *Def = DIB->createStructType(
+          CU, Name, DIUnitFile, 0, ElemBits, 0, llvm::DINode::FlagZero, nullptr,
+          DIB->getOrCreateArray(Members));
+      Fwd->replaceAllUsesWith(Def);
+      return DIB->createPointerType(Def, 64);
+    }
     return DIB->createTypedef(
         DIB->createPointerType(debugType(DA->getElementType()), 64),
         "array of " + DA->getElementType()->getName(), DIUnitFile, 0, CU);
@@ -97,6 +116,20 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
   case Type::TK_Iterator:
     return DIB->createPointerType(nullptr, 64);
   case Type::TK_AnsiString:
+    if (CGOpts.CodeView) {
+      // As the dynamic array: a pointer to a structure named "ansistring"
+      // (its first character), which debug/p3.natvis matches.
+      llvm::DICompositeType *Fwd = DIB->createReplaceableCompositeType(
+          llvm::dwarf::DW_TAG_structure_type, "ansistring", CU, DIUnitFile, 0);
+      llvm::Metadata *Members[] = {DIB->createMemberType(
+          Fwd, "chars", DIUnitFile, 0, 8, 0, 0, llvm::DINode::FlagZero,
+          DIB->createBasicType("char", 8, DW_ATE_unsigned_char))};
+      llvm::DICompositeType *Def = DIB->createStructType(
+          CU, "ansistring", DIUnitFile, 0, 8, 0, llvm::DINode::FlagZero, nullptr,
+          DIB->getOrCreateArray(Members));
+      Fwd->replaceAllUsesWith(Def);
+      return DIB->createPointerType(Def, 64);
+    }
     return DIB->createTypedef(
         DIB->createPointerType(
             DIB->createBasicType("char", 8, DW_ATE_unsigned_char), 64),
