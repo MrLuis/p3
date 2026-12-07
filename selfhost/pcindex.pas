@@ -57,6 +57,22 @@ type
 { Builds the index of a checked program or unit (root) and the units it uses. }
 function buildIndex(root: PDecl; const units: TPtrList): PSymbolIndex;
 
+{ What a tool that is not the index needs of the walk that builds it
+  (completion: pccomplete.pas): every use of a name (with what Sema resolved
+  it to) and every expression, as buildIndex sees them. The counterpart of
+  forEachRef and forEachExpr of src/lsp/Index.cpp. }
+type
+  TIndexRefHook = procedure(const id: TIdent; d: PDecl);
+  TIndexExprHook = procedure(e: PNode);
+
+procedure indexWalk(root: PDecl; const units: TPtrList; onRef: TIndexRefHook;
+                    onExpr: TIndexExprHook; useRef, useExpr: boolean);
+
+{ The kind the index gives a declaration, and the name of a type as the
+  index writes it. }
+function indexKindOf(d: PDecl): TSymKind;
+function indexTypeName(t: PType): string;
+
 { The index as text, for tests: the declarations, then the uses with the
   place they resolve to (file:line:column, 1-based). }
 function dumpIndex(idx: PSymbolIndex): string;
@@ -343,6 +359,9 @@ type
 
 var
   b: TBuilder;
+  hookRef: TIndexRefHook;
+  hookExpr: TIndexExprHook;
+  hookRefOn, hookExprOn: boolean;
 
 type
   PIntBox = ^TIntBox;
@@ -697,7 +716,11 @@ var
   sp: PName;
   r: PReference;
 begin
-  if not identValid(id) or (d = nil) then
+  if not identValid(id) then
+    exit;
+  if hookRefOn then
+    hookRef(id, d);
+  if d = nil then
     exit;
   s := symbolFor(d);
   if s < 0 then
@@ -1282,6 +1305,8 @@ var
 begin
   if e = nil then
     exit;
+  if hookExprOn then
+    hookExpr(e);
   case e^.kind of
     nkNameRef: ref(e^.ref, e^.refDecl);
     nkParen, nkDeref, nkAddrOf, nkMove: expr(e^.inner);
@@ -1487,6 +1512,28 @@ begin
   rootDecl(root);
   sortRefs(b.idx^.refs);
   buildIndex := b.idx;
+end;
+
+procedure indexWalk(root: PDecl; const units: TPtrList; onRef: TIndexRefHook;
+                    onExpr: TIndexExprHook; useRef, useExpr: boolean);
+begin
+  hookRef := onRef;
+  hookExpr := onExpr;
+  hookRefOn := useRef;
+  hookExprOn := useExpr;
+  buildIndex(root, units);
+  hookRefOn := false;
+  hookExprOn := false;
+end;
+
+function indexKindOf(d: PDecl): TSymKind;
+begin
+  indexKindOf := kindOf(d);
+end;
+
+function indexTypeName(t: PType): string;
+begin
+  indexTypeName := typeNameStr(t);
 end;
 
 { --- Queries --- }

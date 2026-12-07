@@ -1636,7 +1636,12 @@ begin
     end
     else
       semaOK := semaCheckUnit(u, units, mode, safeLevel);
-    analysisIndex(u, units);
+    listInit(dirs);
+    listAdd(dirs, intern(pathDirName(inputFile)));
+    for i := 0 to includeDirs.count - 1 do
+      listAdd(dirs, listGet(includeDirs, i));
+    listAdd(dirs, intern(findUnitLibrary));
+    analysisIndex(u, units, dirs);
     exit(semaOK);
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
@@ -1737,6 +1742,7 @@ var
   modLayout: string;
   isUnit: boolean;
   unitObjects, extLibs: TPtrList;
+  analysisDirs: TPtrList;
   i: longint;
 
 { not LLVM's: C++ shared with the C++ p3 (include/p3/Support/LargeStack.h,
@@ -1914,7 +1920,14 @@ begin
         diagSetMuted(false);
       end;
       if lspAnalyze then
-        analysisIndex(prog, units);
+      begin
+        listInit(analysisDirs);
+        listAdd(analysisDirs, intern(pathDirName(inputFile)));
+        for i := 0 to includeDirs.count - 1 do
+          listAdd(analysisDirs, listGet(includeDirs, i));
+        listAdd(analysisDirs, intern(findUnitLibrary));
+        analysisIndex(prog, units, analysisDirs);
+      end;
       if action = actAST then
       begin
         { the dump is written even after errors; types appear if Sema ran }

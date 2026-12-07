@@ -124,6 +124,10 @@ function sysStdinRead(buf: pointer; count: int64): int64;
   below it, but not in hidden directories: their paths in order, each with
   a line break after it (p3 fmt). Empty if dir cannot be read. }
 function sysListSources(const dir: string): string;
+{ The .pas and .pp files directly in the directory dir (not below it): their
+  file names in order, each with a line break after it (the language
+  server's uses completion). Empty if dir cannot be read. }
+function sysListUnits(const dir: string): string;
 
 implementation
 
@@ -261,6 +265,8 @@ function c_access(path: pchar; mode: longint): longint; cdecl; external 'c' name
 function c_clock: int64; cdecl; external 'c' name 'clock';
 function listSourcesC(path: pchar; buf: pchar; size: int64): int64; cdecl;
   external name 'p3_list_sources';
+function listUnitsC(path: pchar; buf: pchar; size: int64): int64; cdecl;
+  external name 'p3_list_units';
 
 function sysClockMillis: int64;
 begin
@@ -288,6 +294,25 @@ begin
     need := listSourcesC(@cpath[1], @buf[1], length(buf));
   end;
   sysListSources := copy(buf, 1, need);
+end;
+
+function sysListUnits(const dir: string): string;
+var
+  cpath: string;
+  buf: string;
+  need: int64;
+begin
+  toC(dir, cpath);
+  setlength(buf, 65536);
+  need := listUnitsC(@cpath[1], @buf[1], length(buf));
+  if need < 0 then
+    exit('');
+  if need > length(buf) then
+  begin
+    setlength(buf, need + 1);
+    need := listUnitsC(@cpath[1], @buf[1], length(buf));
+  end;
+  sysListUnits := copy(buf, 1, need);
 end;
 
 function c_opendir(path: pchar): pointer; cdecl; external 'c' name 'opendir';
