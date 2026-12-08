@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sample bookstore catalog -->
+<catalog section="compilers">
+  <book id="101" format="Hardcover">
+    <title>Algorithms &amp; Data Structures</title>
+    <author>Niklaus Wirth</author>
+    <year>1976</year>
+    <price currency="USD">44.5</price>
+    <tags>
+      <tag>Pascal</tag>
+      <tag>algorithms</tag>
+    </tags>
+  </book>
+  <book id="102" format="Paperback">
+    <title>Notes on the &lt;Analytical Engine&gt;</title>
+    <author>Ada Lovelace</author>
+    <year>1843</year>
+    <price currency="GBP">29.0</price>
+    <tags>
+      <tag>computing</tag>
+    </tags>
+  </book>
+  <book id="103" format="Ebook">
+    <title>Compiler Construction</title>
+    <author>Grace Hopper</author>
+    <year>1952</year>
+    <price currency="USD">19.95</price>
+    <tags/>
+  </book>
+</catalog>

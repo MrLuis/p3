@@ -1,0 +1,32 @@
+DECL ver=1.0 enc=UTF-8 sa=yes
+DOCTYPE library
+PI style [type="text/xsl"]
+COMMENT [top comment]
+START library local=library pfx= ns=http://example.com/lib empty=FALSE attrs=2
+START book local=book pfx= ns=http://example.com/lib empty=FALSE attrs=3
+  id=42 raw_len=7 raw_lf=TRUE raw_tab_sp=TRUE dc:lang=en ns0= ns2=http://purl.org/dc/elements/1.1/
+START dc:title local=title pfx=dc ns=http://purl.org/dc/elements/1.1/ empty=FALSE attrs=0
+TEXT [Ada & <Analytical> Engine 🚀]
+END dc:title ns=http://purl.org/dc/elements/1.1/
+START note local=note pfx= ns=http://example.com/lib empty=FALSE attrs=0
+CDATA [x < y && z > 0]
+END note ns=http://example.com/lib
+START empty local=empty pfx= ns=http://example.com/lib empty=TRUE attrs=1
+  flag=TRUE
+END empty ns=http://example.com/lib
+END book ns=http://example.com/lib
+END library ns=http://example.com/lib
+simd edges bad: 0
+mismatch: L1:C7 closing tag 'a' does not match 'b'
+unclosed: L2:C14 unclosed element '<child>' at end of input
+dup-attr: L1:C16 duplicate attribute 'x'
+lt-in-attr: L1:C9 '<' is not allowed inside an XML attribute value
+bad-comment: L1:C12 '--' is not allowed inside an XML comment
+cdata-end-in-text: L1:C8 ']]>' is not allowed in XML character data
+unknown-entity: L1:C4 unknown XML entity &mystery;
+surrogate-ref: L1:C4 character reference names a disallowed XML character
+zero-ref: L1:C4 character reference names a disallowed XML character
+dtd-entity: L1:C15 DTD <!ENTITY> declarations are refused for security
+two-roots: L1:C5 only one root element is allowed in an XML document
+late-decl: L1:C5 XML declaration is only allowed at the very start of the document
+valid check: TRUE FALSE

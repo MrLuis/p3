@@ -1,0 +1,25 @@
+; examples/xml: unit xml and the library's xml generator, built from its
+; p3.json.
+; RUN: rm -rf %t && mkdir -p %t && cp -R %S/../../examples/xml %t/
+; RUN: rm -rf %t/xml/bin %t/xml/gen
+; RUN: cd %t/xml && %p3-project 2>&1 | count 0
+; RUN: %t/xml/bin/xmltool catalog %t/xml/data/catalog.xml | FileCheck --check-prefix=CATALOG %s
+; RUN: %t/xml/bin/xmltool get %t/xml/data/catalog.xml '/catalog/book[1]/author' | FileCheck --check-prefix=GETELEM %s
+; RUN: %t/xml/bin/xmltool get %t/xml/data/catalog.xml '/catalog/book[1]/@id' | FileCheck --check-prefix=GETATTR %s
+; RUN: %t/xml/bin/xmltool stats %t/xml/data/catalog.xml | FileCheck --check-prefix=STATS %s
+; RUN: %t/xml/bin/xmltool compact %t/xml/data/catalog.xml > %t/compact.xml
+; RUN: %t/xml/bin/xmltool pretty %t/compact.xml > %t/pretty.xml
+; RUN: %t/xml/bin/xmltool compact %t/pretty.xml | diff - %t/compact.xml
+; RUN: printf '<a>\n  <b></a>' > %t/bad.xml
+; RUN: not %t/xml/bin/xmltool check %t/bad.xml | FileCheck --check-prefix=BAD %s
+; CATALOG: compilers: 3 books
+; CATALOG-NEXT: #101 Algorithms & Data Structures — Niklaus Wirth (1976, Hardcover, USD 44.50) [Pascal] [algorithms]
+; CATALOG-NEXT: #102 Notes on the <Analytical Engine> — Ada Lovelace (1843, Paperback, GBP 29.00) [computing]
+; CATALOG-NEXT: #103 Compiler Construction — Grace Hopper (1952, Ebook, USD 19.95)
+; CATALOG-NEXT: <book id="103" format="Hardcover"><title>Compiler Construction</title><author>Grace Hopper</author><year>1952</year><price currency="USD">19.95</price><tags/></book>
+; GETELEM: <author>Ada Lovelace</author>
+; GETATTR: 102
+; STATS: element 22
+; STATS: attr 10
+; STATS: depth 4
+; BAD: bad.xml:2:6: closing tag 'a' does not match 'b'

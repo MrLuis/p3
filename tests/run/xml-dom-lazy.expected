@@ -1,0 +1,21 @@
+root=catalog ns=http://example.com/cat count=2
+b0_id=101 b0_title=Pascal & Compilers b0_price=29.5 b0_cur=USD
+b1_path_title=SIMD Vectors b1_path_id=202 b1_feat_ns=http://example.com/meta missing=FALSE def=-7
+iter sum ids=303
+attr id=101
+attr m:featured=true
+--- pretty ---
+<?xml version="1.0" encoding="UTF-8"?>
+<order id="99" paid="true">
+  <!-- first item -->
+  <item sku="A&amp;B&quot;1">
+    <name>Widget &lt;Pro&gt;</name>
+    <qty>3</qty><![CDATA[raw <tag> & stuff]]></item>
+</order>
+roundtrip sku=A&B"1 qty=3 paid=TRUE
+big 500 lookup misses: 0
+lazy title1=SIMD Vectors lazy price0=29.5 lazy attr=202 lazy miss=FALSE
+lazy iter 101 -> USD 29.5
+lazy iter 202 -> EUR 42
+lazy parse root=book id=101
+lazy skip stress bad: 0

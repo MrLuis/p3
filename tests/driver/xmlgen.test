@@ -1,0 +1,25 @@
+; The xml generator of p3's library (--generator=xml, or "generators":
+; ["xml"] in p3.json): records, classes and enumerations marked [Xml]
+; get XmlWrite/XmlRead/ToXml/FromXml, which write and read them straight
+; with unit xml's writer and reader.
+; RUN: rm -rf %t.gen
+; RUN: %p3 --mode=objfpc --generator=xml --generated-dir=%t.gen %S/Inputs/xmlgen/main.pas -o %t
+; RUN: %t | FileCheck %s
+; RUN: cat %t.gen/catalog-*.intf.inc | FileCheck --check-prefix=INTF %s
+; Fields the generator cannot write: errors at each field.
+; RUN: not %p3 --mode=objfpc --generator=xml --generated-dir=%t.bad %S/Inputs/xmlgen/bad.pas -o %t.x 2>&1 | FileCheck --check-prefix=BAD %s
+; Named in p3.json.
+; RUN: rm -rf %t.proj && mkdir %t.proj && cp %S/Inputs/xmlgen/main.pas %S/Inputs/xmlgen/catalog.pas %t.proj
+; RUN: printf '{"main": "main.pas", "output": "out/main", "mode": "objfpc", "generators": ["xml"]}' > %t.proj/p3.json
+; RUN: cd %t.proj && %p3-project
+; RUN: %t.proj/out/main | FileCheck %s
+; CHECK: <book id="42" in_stock="true" fmt="Hardcover"><Title>Pascal &amp; &lt;LLVM&gt;</Title><BigIsbn>18446744073709551615</BigIsbn><Price currency="USD">39.5</Price><tags><tag>compilers</tag><tag>simd</tag></tags></book>
+; CHECK-NEXT: TRUE Pascal & <LLVM> TRUE USD 39.5 2 simd 18446744073709551615
+; CHECK-NEXT: 7 Minimal TRUE FALSE 0
+; CHECK: <Parent section="Science"/>
+; CHECK: CS Science TRUE USD
+; INTF: TBook = partial record
+; INTF: class function XmlRead(R: TXmlReader): TBook; static;
+; INTF: TFormatXml = type helper for TFormat
+; BAD: bad.pas:9:5: error: a field of type Pointer cannot be read or written as XML
+; BAD: bad.pas:10:15: error: an array field cannot be marked [XmlAttr] or [XmlText]

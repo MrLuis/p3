@@ -1,0 +1,12 @@
+{
+  "name": "xml",
+  "version": "0.1.0",
+  "description": "A small XML tool on unit xml: pretty, compact, get, check, stats, typed records",
+  "main": "src/xmltool.pas",
+  "output": "bin/xmltool",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "generators": ["xml"],
+  "generatedDir": "gen",
+  "optimize": 2
+}

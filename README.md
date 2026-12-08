@@ -1174,6 +1174,61 @@ end.
   [`bench/json`](bench/json/README.md), and an example is in
   [`examples/json`](examples/json/README.md).
 
+## XML
+
+Unit `xml` reads, queries, and writes XML 1.0, built to the same shape as
+`json` (after Rust's [quick-xml](https://github.com/tafia/quick-xml) and
+[roxmltree](https://github.com/RazrFalcon/roxmltree)):
+
+```pascal
+uses xml;
+
+var
+  D: TXmlDocument;
+begin
+  D := XmlParse('<catalog><book id="42"><title>Ada</title></book></catalog>');
+  WriteLn(D.Root['book']['@id'].AsInt64);                  // 42
+  WriteLn(D.Root['book']['title'].Text);                   // Ada
+  D.Root['book'].AddElement('author', 'Lovelace');
+  WriteLn(D.ToXml(True));                                  // pretty
+  D.Free;
+  WriteLn(XmlGet(Text, ['book[0]', 'title']).Text);        // one element, lazily
+  WriteLn(XmlGetPath(Text, '/catalog/book[0]/@id').Text);  // path query
+end.
+```
+
+- **`TXmlReader`**: a pull reader (`xtDeclaration`, `xtDoctype`, `xtPI`,
+  `xtComment`, `xtStartElement`, `xtEndElement`, `xtText`, `xtCData`). A
+  self-closing `<item id="1"/>` yields `xtStartElement` (`IsEmptyElement =
+  True`) followed on the next `Read` by `xtEndElement`, so callers handle
+  `<item/>` and `<item></item>` alike. `Skip` jumps over an element subtree
+  16 bytes at a time; `ReadElementText`, `AsInt64`, `AsDouble`, `Attr`,
+  `NameEquals`, `Prefix`, `LocalName` and `NamespaceUri` read tokens in place.
+  External DTDs and `<!ENTITY>` declarations are refused (no XXE or entity
+  expansion).
+- **`TXmlDocument`, `TXmlNode`**: a document in blocks of arena nodes owned by
+  the document. Unescaped names, attributes and text stay in the source text
+  until decoded or changed, and write back directly from it. Elements are
+  accessed with `N['book'][0]['@id']`, `N.Path('/a/b[0]/@id')`, `Child`,
+  `Attr` and `As...Def`, iterated with `XmlElements`, `XmlElementsNamed`,
+  `XmlChildren` and `XmlAttrs`, and built or modified with `SetRootElement`,
+  `AddElement`, `SetAttr`, `AddCData`, `AddComment` and `SetText`. Elements
+  with many children index them in an open-addressed hash table on first
+  lookup.
+- **`XmlGet`, `XmlGetPath`, `XmlLazyElements`**: lazy access (`TXmlLazy`),
+  skipping unvisited subtrees with 16-byte SIMD scans without building a DOM.
+- **`TXmlWriter`**: compact or pretty output (2-space indent, self-closing
+  empty tags, inline `<tag>text</tag>`), with 16-byte SIMD escaping.
+- **Typed XML** through the library's xml generator (`--generator=xml`, or
+  `"generators": ["xml"]` in `p3.json`). A `partial` record, `partial` class
+  or enumeration marked `[Xml]` (or `[Xml('tag')]`) gets `XmlWrite`,
+  `XmlRead`, `ToXml` and `FromXml`. Fields support `[XmlName('tag')]`,
+  `[XmlWrap('outer')]` (for dynamic arrays), `[XmlAttr]` /
+  `[XmlAttr('name')]`, `[XmlText]` and `[Skip]`.
+- **Errors**: `EXmlError` with `Offset`, `Line`, `Column` and `Reason`. Strings
+  are checked as UTF-8 unless `xroNoUtf8Check` is passed. An example is in
+  [`examples/xml`](examples/xml/README.md).
+
 ## GUIDs and UUIDs
 
 `TGUID` is predeclared (as in Free Pascal) and `sysutils` has Free Pascal's
