@@ -10,9 +10,37 @@ The extension drives the compiler, which it does not include: install `p3`
 (and `p3-lsp`, for the language server) from the
 [releases](https://github.com/MrLuis/p3/releases) or the package managers
 listed in the compiler's README, and have it on the `PATH` or set `p3.path`.
-For debugging, install
+
+**For debugging, install
 [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)
-or the C/C++ extension.
+(recommended).** It includes its own debugger, so there is nothing else to set
+up. The C/C++ extension (with GDB) and LLDB DAP also work, but need a debugger
+installed separately.
+
+## Turning on the language server
+
+The language server is off by default. To turn it on, add to your settings:
+
+```json
+{
+  "p3.lsp.enabled": true
+}
+```
+
+If the programs are not found, give their full paths: `p3.path` is the
+compiler (`p3`) and `p3.lsp.path` the language server (`p3-lsp`). On macOS,
+VS Code started from the Dock may not see your shell's `PATH`; with Homebrew
+on Apple silicon:
+
+```json
+{
+  "p3.lsp.enabled": true,
+  "p3.path": "/opt/homebrew/bin/p3",
+  "p3.lsp.path": "/opt/homebrew/bin/p3-lsp"
+}
+```
+
+Then run *Developer: Reload Window*.
 
 ## Features
 

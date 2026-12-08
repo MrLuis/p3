@@ -2,6 +2,11 @@
 
 The extension's version is its own, independent of the compiler's.
 
+## 0.1.1
+
+- README: CodeLLDB is the recommended debugger; how to turn on the language
+  server, with the paths to set on macOS.
+
 ## 0.1.0
 
 - Syntax highlighting, snippets and the `p3.json` schema.
