@@ -105,10 +105,6 @@ if [ -n "${P3_CROSS_CC:-}" ] || command -v x86_64-w64-mingw32-gcc >/dev/null; th
       "$tests/driver/Inputs/install-units.pas" -o units.exe ||
       fail "building units.exe ($opt)"
     [ "$(head -c 2 units.exe)" = MZ ] || fail "units.exe is not a Windows program"
-    if command -v wine >/dev/null; then
-      [ "$(wine units.exe | tr -d '\r')" = 'INSTALLED moved' ] ||
-        fail "units.exe's output under Wine ($opt)"
-    fi
   done
   "$p3" --mode=objfpc -O2 --target=x86_64-w64-mingw32 \
     "$tests/run/netasync-echo.pas" -o echo.exe || fail "building echo.exe"

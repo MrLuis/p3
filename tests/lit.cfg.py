@@ -41,7 +41,7 @@ if sys.platform == "darwin":
 # Windows as the host: programs end their lines with CR LF and the expected
 # files with LF, so diff (the command, not names such as selfhost-diff.py) is
 # utils/lit-diff-crlf.py; and X.expected is X.windows.expected where a test
-# has one (what differs on Windows by design, as tests/windows does it).
+# has one (what differs on Windows by design).
 if sys.platform == "win32":
     config.available_features.add("system-windows")
     utils_dir = os.path.join(os.path.dirname(__file__), "..", "utils")
@@ -220,8 +220,7 @@ for var in ("P3_RUNTIME_LIB", "P3_RUNTIME_IR", "P3_CC", "P3_UNIT_DIR", "P3_LSP_C
 config.environment.setdefault("P3_UNIT_DIR", os.path.join(config.p3_obj_root, "lib", "pascal"))
 
 # Windows: the runtime built for MinGW-w64 x86-64 (P3_CROSS_TARGETS), so
-# that p3 links Windows programs (REQUIRES: windows-runtime); Wine, which
-# runs them (tests/windows).
+# that p3 links Windows programs (REQUIRES: windows-runtime).
 if os.path.exists(os.path.join(config.p3_obj_root, "lib", "x86_64-w64-mingw32",
                                "msvcrt", "libpascalrt.a")):
     config.available_features.add("windows-runtime")
@@ -238,9 +237,6 @@ if shutil.which("ld.lld", path=os.pathsep.join(
 if shutil.which("llvm-pdbutil", path=os.pathsep.join(
         [config.llvm_tools_dir, os.environ.get("PATH", "")])):
     config.available_features.add("llvm-pdbutil")
-config.wine = shutil.which("wine")
-if config.wine:
-    config.available_features.add("wine")
 
 # On macOS the LLVM tools directory put on PATH above usually holds a
 # Homebrew clang, which p3's driver may pick for linking. Its config

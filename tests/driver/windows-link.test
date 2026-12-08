@@ -1,6 +1,5 @@
 ; Windows executables from any host: with the runtime built for MinGW-w64
-; (P3_CROSS_TARGETS), p3 links with x86_64-w64-mingw32-gcc. The programs run
-; under Wine in tests/windows.
+; (P3_CROSS_TARGETS), p3 links with x86_64-w64-mingw32-gcc.
 ; REQUIRES: windows-runtime
 ; RUN: rm -rf %t.dir && mkdir -p %t.dir
 ; RUN: %p3 --target=x86_64-w64-mingw32 %S/Inputs/hello.pas -o %t.dir/hello.exe
