@@ -1,0 +1,11 @@
+; Debug information of short strings (`string` without {$H+}, and string[N]):
+; a structure of the length byte and the characters, named for the capacity,
+; which the formatters in editors/vscode/debug match.
+; RUN: %p3 --mode=objfpc -g --emit-llvm %S/Inputs/debug-shortstring.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; CHECK-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "shortstring<255>"{{.*}}size: 2048
+; CHECK-DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "shortstring<10>"{{.*}}size: 88
+; CHECK-DAG: !DIDerivedType(tag: DW_TAG_member, name: "length"
+; CHECK-DAG: !DIDerivedType(tag: DW_TAG_member, name: "chars"
+; CHECK-DAG: !DIDerivedType(tag: DW_TAG_typedef, name: "TName"
+; CHECK-NOT: DW_TAG_unspecified_type, name: "string

@@ -88,6 +88,7 @@ test('p3.natvis names the types the compiler emits for CodeView', () => {
   const x = fs.readFileSync(path.join(root, 'debug', 'p3.natvis'), 'utf8');
   assert.ok(x.includes('<Type Name="ansistring">'));
   assert.ok(x.includes('<Type Name="array of *">'));
+  assert.ok(x.includes('<Type Name="shortstring&lt;*&gt;">'));
   // balanced tags (a smoke test for the XML, which is not parsed here)
   const open = (x.match(/<[A-Za-z][^>]*[^/]>/g) || []).length;
   const close = (x.match(/<\/[A-Za-z]+>/g) || []).length;

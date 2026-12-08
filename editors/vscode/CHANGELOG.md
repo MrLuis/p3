@@ -2,6 +2,11 @@
 
 The extension's version is its own, independent of the compiler's.
 
+## 0.1.2
+
+- Debugger formatters for short strings (`string` without `{$H+}`, and
+  `string[N]`), for programs built by a p3 newer than 0.1.2-rc.2.
+
 ## 0.1.1
 
 - README: CodeLLDB is the recommended debugger; how to turn on the language

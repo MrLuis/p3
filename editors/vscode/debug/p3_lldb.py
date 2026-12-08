@@ -1,9 +1,10 @@
-# LLDB summaries and synthetic children for P3 values: ansistring,
-# "array of T" and TSpan<T>. Loaded by the P3 debug provider:
+# LLDB summaries and synthetic children for P3 values: ansistring, short
+# strings, "array of T" and TSpan<T>. Loaded by the P3 debug provider:
 #   command script import p3_lldb.py
 # Layouts (runtime/ansi.c): a string points at its characters, with the
 # length (int64) at p-8; a dynamic array points at its elements, with the
-# length (int64) at p-24.
+# length (int64) at p-24. A short string is a structure: the length byte,
+# then the characters.
 import lldb
 
 MAX_CHILDREN = 1000
@@ -30,6 +31,18 @@ def ansistring_summary(valobj, _dict):
         return '<invalid string>'
     text = data.decode('utf-8', errors='replace').replace("'", "''")
     return "'%s%s' (length=%d)" % (text, '...' if n > MAX_CHARS else '', n)
+
+
+def shortstring_summary(valobj, _dict):
+    raw = valobj.GetNonSyntheticValue()
+    n = raw.GetChildMemberWithName('length').GetValueAsUnsigned(0)
+    chars = raw.GetChildMemberWithName('chars')
+    # (a variable not yet assigned can hold any length)
+    shown = min(n, chars.GetType().GetByteSize())
+    data = chars.GetData()
+    err = lldb.SBError()
+    text = bytes(data.GetUnsignedInt8(err, i) for i in range(shown))
+    return "'%s' (length=%d)" % (text.decode('utf-8', errors='replace').replace("'", "''"), n)
 
 
 class DynArrayChildren:
@@ -95,6 +108,7 @@ def __lldb_init_module(debugger, _dict):
     m = __name__
     cmd = debugger.HandleCommand
     cmd('type summary add -x "^ansistring$" -F %s.ansistring_summary' % m)
+    cmd('type summary add -x "^shortstring<" -F %s.shortstring_summary' % m)
     cmd('type summary add -x "^array of " -F %s.dynarray_summary' % m)
     cmd('type synthetic add -x "^array of " --python-class %s.DynArrayChildren' % m)
     cmd('type summary add -x "^(TSpan|TReadOnlySpan)" -F %s.span_summary' % m)

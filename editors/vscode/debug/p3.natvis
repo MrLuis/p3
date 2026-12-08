@@ -27,6 +27,12 @@
     </Expand>
   </Type>
 
+  <!-- a short string: the length byte, then the characters -->
+  <Type Name="shortstring&lt;*&gt;">
+    <DisplayString>{chars,[length]s8} (length={(int)length})</DisplayString>
+    <StringView>chars,[length]s8</StringView>
+  </Type>
+
   <!-- "array of T": the structure is named so, with the first element -->
   <Type Name="array of *">
     <DisplayString>array (length={*((__int64*)this - 3)})</DisplayString>
