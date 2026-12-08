@@ -1414,7 +1414,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `optimize` | optimization level, an integer from 0 to 3 | 0 |
 | `errorLimit` | stop after this many errors; 0 means no limit | 20 |
 | `debug` | generate debug information | false |
-| `debugFormat` | `"dwarf"` or `"codeview"` (like `--debug-format`: Windows targets, implies `debug`, and the executable gets a `<program>.pdb`) | `dwarf` |
+| `debugFormat` | `"dwarf"` or `"codeview"` (like `--debug-format`: Windows targets, implies `debug`, and the executable gets a `<program>.pdb`; from macOS or Linux this needs `clang` and `lld`) | `dwarf` |
 | `verbose` | report on the compilation (like `--verbose`): `true` or `"text"`, or `"json"` | false |
 | `tests` | files and directories with the project's unit tests, which `p3 test` runs when it is given none | none |
 | `separateUnits` | link separately compiled units (like `--fseparate-units`) | false |
