@@ -117,15 +117,10 @@ jobs:
             --title "p3 stage-1 seed $GITHUB_REF_NAME" \
             --notes "Bootstrap the self-hosted compiler without the C++ p3: utils/seed.py bootstrap --seed <file> (see selfhost/README.md)."
 
-  # Windows programs, cross-compiled with MinGW-w64 and run under Wine:
-  # tests/windows replays the programs of tests/run, built by both
-  # compilers. (Wine is not Windows.)
-  # Not blocking (continue-on-error): the network tests hang under Wine now
-  # and then (wepoll over Wine's AFD) and pass on Windows itself, so a red
-  # step here is a flake until the log shows otherwise. Read it, don't skip it.
-  windows-wine:
+  # Windows programs cross-compiled from Linux with MinGW-w64: the tests of
+  # the cross link, and the bundle the windows job runs.
+  windows-cross:
     runs-on: ubuntu-24.04
-    continue-on-error: true
     env:
       LLVM_VERSION: 23
     steps:
@@ -136,10 +131,8 @@ jobs:
         with:
           llvm-version: ${{ env.LLVM_VERSION }}
 
-      - name: Install MinGW-w64 and Wine
-        run: |
-          sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64
-          wine --version
+      - name: Install MinGW-w64
+        run: sudo apt-get install -y gcc-mingw-w64-x86-64
 
       - name: Configure
         run: |
@@ -172,30 +165,23 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # lit skips these tests, and passes, when the Windows runtime or Wine
-      # is missing: check both, and that tests did run.
-      - name: Test Windows programs
+      # lit skips these tests, and passes, when the Windows runtime is
+      # missing: check it, and that they did run.
+      - name: Test the cross link
         run: |
           test -f build/lib/x86_64-w64-mingw32/msvcrt/libpascalrt.a
           test -f build/lib/x86_64-w64-mingw32/ucrt/libpascalrt.a
-          test -x build/bin/p3-self
-          command -v wine
-          lit -v build/tests/driver/windows-link.test build/tests/driver/windows-crt.test build/tests/windows | tee windows.log
+          lit -v build/tests/driver/windows-link.test build/tests/driver/windows-crt.test | tee windows.log
           grep -qE 'PASS: p3 :: driver/windows-link' windows.log
           grep -qE 'PASS: p3 :: driver/windows-crt' windows.log
-          grep -qE 'PASS: p3 :: windows/[^/]+\.pas ' windows.log
-          grep -qE 'PASS: p3 :: windows/self/' windows.log
         shell: bash
 
-  # Wine is not Windows: the bundled programs on Windows itself. It runs
-  # even when the Wine tests fail, once the programs are uploaded.
-  # What runs on Windows, and where: this job runs the cross-compiled
+  # The bundled programs on Windows itself.
+  # What runs on Windows, and where: the windows job runs the cross-compiled
   # programs of tests/run whose RUN lines only build, run and diff (the
   # bundle: utils/windows-bundle.py). The rest of tests/run (FileCheck, copied
   # inputs, error messages) runs on Windows in windows-compiler.yml, which
-  # builds p3 there and runs the whole lit suite, with both compilers. Wine
-  # alone runs tests/windows (the Linux-to-Windows link), so the Wine job
-  # stays, non-blocking.
+  # builds p3 there and runs the whole lit suite, with both compilers.
   # The same programs linked by a MinGW-w64 that uses UCRT (Debian
   # trixie's x86_64-w64-mingw32ucrt-gcc; Ubuntu has none), so that p3 picks
   # the runtime built for UCRT; the windows job runs them too.
@@ -246,7 +232,7 @@ jobs:
           retention-days: 3
 
   windows:
-    needs: [windows-wine, windows-ucrt]
+    needs: [windows-cross, windows-ucrt]
     if: ${{ !cancelled() }}
     runs-on: windows-latest
     defaults:
@@ -410,7 +396,7 @@ jobs:
               --new build/bin/p3-self-asan --action=--emit-llvm \
               --extra="--no-project $options" --modes=iso,tp,objfpc \
               tests/lexer tests/parser tests/sema tests/codegen tests/run \
-              tests/windows selfhost bench rtl
+              selfhost bench rtl
           done
 
       # Nothing here is random from run to run: a seed gives the same mutants

@@ -159,6 +159,3 @@ arm64 macOS. Download the tarball for your platform and run
 `python3 utils/seed.py bootstrap --seed p3-seed-<version>-<triple>.tar.gz`
 (it needs `cc`, `c++` and `llvm-config` for LLVM 23; see
 [selfhost/README.md](../selfhost/README.md)).
-
-With MinGW-w64 and Wine installed, `tests/windows` also runs the programs
-of `tests/run` as Windows executables (see the README's Cross-compiling).

@@ -13,8 +13,8 @@ run it, and compare its output with an .expected file:
 
 to <bundle dir>/NAME.exe, with the output it must print as NAME.expected
 (NAME.windows.expected when the test has one). Programs with other RUN
-lines are left to the Wine tests (tests/windows). The bundle is run with
-utils/windows-run-bundle.sh. Only the first build of a program is taken.
+lines run on Windows only natively (windows-compiler.yml). The bundle is run
+with utils/windows-run-bundle.sh. Only the first build of a program is taken.
 """
 import os
 import re
