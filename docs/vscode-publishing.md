@@ -14,15 +14,16 @@ Windsurf and Eclipse Theia read that one) by the `VS Code extension` workflow
    publisher, open *Trusted Publishing* and create a policy: repository owner
    `MrLuis`, repository `p3`, workflow file `vscode-publish.yml`, no
    environment. No token or secret is needed.
-2. **Open VSX.** Sign in at <https://open-vsx.org> with GitHub and link an
-   Eclipse account, sign the publisher agreement, create an access token
-   (Settings → Access Tokens) and store it as the repository secret
-   `OVSX_PAT`. Create the namespace once: `npx ovsx create-namespace MrLuis -p
-   <token>` (and ask for it to be verified, so the listing shows as the
-   owner's).
+2. **Open VSX.** Sign in at <https://open-vsx.org> with GitHub, link an
+   Eclipse account and sign the publisher agreement. The namespace `MrLuis`
+   exists and its ownership is verified
+   ([EclipseFdn/open-vsx.org#16904](https://github.com/EclipseFdn/open-vsx.org/issues/16904)).
+   Under *Settings → Trusted Publishers*, register one for `p3-lang`:
+   repository owner `MrLuis`, repository `p3`, workflow file
+   `vscode-publish.yml`, no environment. No token or secret is needed.
 
-Open VSX is skipped with a warning while `OVSX_PAT` is not set. The Marketplace
-step fails until its policy exists; run the workflow's failed job again then.
+A registry's step fails until its policy exists; run the workflow's failed job
+again then.
 
 ## A release
 
@@ -54,11 +55,3 @@ if the registries are not used.
 
 - The icon (`editors/vscode/icon.png`, 256×256) is a placeholder, a "P3" tile
   drawn by a script; replace the file with a real logo whenever there is one.
-- Open VSX shows the `MrLuis` namespace as unverified until the ownership
-  claim, [EclipseFdn/open-vsx.org#16904](https://github.com/EclipseFdn/open-vsx.org/issues/16904),
-  is granted.
-- Open VSX still publishes with `OVSX_PAT`. Once the namespace is owned,
-  register a trusted publisher there for `p3-lang` (the same repository and
-  workflow file), change the workflow's step to
-  `ovsx publish --trusted-publishing`, and after a release has gone out that
-  way delete the secret and revoke the token.
