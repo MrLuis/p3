@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write   # the GitHub release the .vsix is attached to
-      id-token: write   # Marketplace trusted publishing (OIDC)
+      id-token: write   # trusted publishing to both registries (OIDC)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -62,18 +62,18 @@ jobs:
           name: p3-vscode
           path: p3-vscode-*.vsix
 
-      # Only for a tag; Open VSX only when its token is set. It goes first, so
-      # a Marketplace failure does not hold it back.
+      # Only for a tag. It goes first, so a Marketplace failure does not hold
+      # it back. No token: the trusted publisher registered on Open VSX names
+      # this repository and this file (docs/vscode-publishing.md).
+      # --trusted-publishing needs ovsx 1.4.
       - name: Open VSX
         if: github.ref_type == 'tag'
         env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
           PRERELEASE: ${{ steps.v.outputs.prerelease }}
         run: |
-          if [ -z "$OVSX_PAT" ]; then echo "::warning::OVSX_PAT is not set: not published to Open VSX"; exit 0; fi
           flags=
           if [ "$PRERELEASE" = true ]; then flags=--pre-release; fi
-          npx --yes ovsx publish --skip-duplicate $flags p3-vscode-*.vsix -p "$OVSX_PAT"
+          npx --yes ovsx@^1.4.0 publish --trusted-publishing --skip-duplicate $flags p3-vscode-*.vsix
 
       # No token: the publisher's Trusted Publishing policy names this
       # repository and this file (docs/vscode-publishing.md).
