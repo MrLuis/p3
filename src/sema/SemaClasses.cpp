@@ -1692,8 +1692,11 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
     }
     const ClassType *Owner = nullptr;
     Decl *Inherited = Parent->findMember(MN.Name, &Owner);
+    // A method may hide a method, and a property a property (of another
+    // type, say: TObjectList's Items).
     if (Inherited &&
-        !(llvm::isa<RoutineDecl>(M) && llvm::isa<RoutineDecl>(Inherited))) {
+        !(llvm::isa<RoutineDecl>(M) && llvm::isa<RoutineDecl>(Inherited)) &&
+        !(llvm::isa<PropertyDecl>(M) && llvm::isa<PropertyDecl>(Inherited))) {
       Diags.error(MN.Loc,
                   "'" + MN.Spelling + "' is already declared in class '" +
                       Owner->getName() + "'",
