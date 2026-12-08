@@ -98,6 +98,11 @@ test('p3.natvis names the types the compiler emits for CodeView', () => {
   assert.ok(!comment.includes('--'));
 });
 
+test('the package keeps the runtime dependencies', () => {
+  const ignored = fs.readFileSync(path.join(root, '.vscodeignore'), 'utf8').split(/\r?\n/);
+  assert.ok(!ignored.some((l) => l.startsWith('node_modules')));
+});
+
 test('backendConfig', () => {
   const ctx = { program: '/p/bin/app', cwd: '/p', debugDir: 'C:\\ext\\debug' };
   const l = lib.backendConfig('codelldb', { stopOnPascalExceptions: true }, ctx);

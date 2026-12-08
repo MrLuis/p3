@@ -54,6 +54,8 @@ jobs:
           if [ "$PRERELEASE" = true ]; then flags=--pre-release; fi
           npx --yes @vscode/vsce package $flags -o "../../p3-vscode-${{ steps.v.outputs.version }}.vsix"
           ls -l ../../p3-vscode-*.vsix
+          unzip -Z1 ../../p3-vscode-*.vsix extension/node_modules/vscode-languageclient/node.js > /dev/null ||
+            { echo "::error::the .vsix has no vscode-languageclient"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

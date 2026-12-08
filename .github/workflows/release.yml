@@ -83,6 +83,8 @@ jobs:
           npx --yes @vscode/vsce package -o "../../p3-vscode-$(node -p "require('./package.json').version").vsix"
       - name: Checksum
         run: |
+          unzip -Z1 p3-vscode-*.vsix extension/node_modules/vscode-languageclient/node.js > /dev/null ||
+            { echo "::error::the .vsix has no vscode-languageclient"; exit 1; }
           sha256sum p3-vscode-*.vsix > "$(ls p3-vscode-*.vsix).sha256"
           ls -l p3-vscode-*
       - uses: actions/upload-artifact@v4
