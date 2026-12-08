@@ -2,6 +2,11 @@
 
 The extension's version is its own, independent of the compiler's.
 
+## 0.1.3
+
+- README: other Pascal extensions, such as OmniPascal, can report false
+  errors in p3 projects.
+
 ## 0.1.2
 
 - Fix: the language server did not start in 0.1.0 and 0.1.1, because the
