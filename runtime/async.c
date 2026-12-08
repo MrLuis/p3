@@ -2362,6 +2362,10 @@ static void fd_retire(PasFdWait *rec) {
 #endif
     }
   } else if (rec->arm_fd >= 0) {
+#ifdef _WIN32
+    /* closing does not drop it from wepoll at once */
+    epoll_ctl(EPH(c), EPOLL_CTL_DEL, SOCK(rec->arm_fd), NULL);
+#endif
     sock_close(rec->arm_fd);
   }
   rec->arm_fd = -1;
@@ -2608,6 +2612,14 @@ static int fd_arm(PasFdWait *rec) {
   ev.data.ptr = rec;
   if (!(*e & (FDT_READ | FDT_WRITE))) {
     int r;
+#ifdef _WIN32
+    /* wepoll, unlike epoll, drops a closed socket only at a later wait, and
+     * Windows reuses the handle at once: a MOD would take over the closed
+     * socket's entry, which the report of that close then deletes, and the
+     * wait would never wake. So any entry is dropped and a new one added. */
+    epoll_ctl(EPH(c), EPOLL_CTL_DEL, SOCK(rec->fd), NULL);
+    r = epoll_ctl(EPH(c), EPOLL_CTL_ADD, SOCK(rec->fd), &ev);
+#else
     if (*e & FDT_EPOLL_REG) {
       /* re-arm the registration a fired wait left disabled; the fd may
        * have been closed and its number reused since: then add */
@@ -2619,6 +2631,7 @@ static int fd_arm(PasFdWait *rec) {
       if (r < 0 && errno == EEXIST)
         r = epoll_ctl(EPH(c), EPOLL_CTL_MOD, SOCK(rec->fd), &ev);
     }
+#endif
     if (r < 0) {
       *e &= (uint8_t)~FDT_EPOLL_REG;
       return -1;
@@ -2632,6 +2645,10 @@ static int fd_arm(PasFdWait *rec) {
   int afd = sock_dup(rec->fd);
   if (afd < 0)
     return -1;
+#ifdef _WIN32
+  /* (a closed socket's entry under the same handle: see above) */
+  epoll_ctl(EPH(c), EPOLL_CTL_DEL, SOCK(afd), NULL);
+#endif
   if (epoll_ctl(EPH(c), EPOLL_CTL_ADD, SOCK(afd), &ev) < 0) {
     sock_close(afd);
     return -1;
