@@ -42,6 +42,13 @@ on Apple silicon:
 
 Then run *Developer: Reload Window*.
 
+## Other Pascal extensions
+
+Extensions such as OmniPascal also handle `.pas` files, and may report errors
+of their own, such as `Cannot find unit SysUtils`, in programs p3 compiles.
+Disable them for your p3 projects: in the Extensions view, click the gear and
+choose *Disable (Workspace)*.
+
 ## Features
 
 - **Syntax highlighting** for P3 Pascal, including backtick strings with
