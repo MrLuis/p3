@@ -17,22 +17,23 @@ async function stopLsp() {
 async function startLsp(context, out) {
   const cfg = vscode.workspace.getConfiguration('p3');
   if (!cfg.get('lsp.enabled') || client) return;
-  const { LanguageClient } = require('vscode-languageclient/node');
   const command = cfg.get('lsp.path') || 'p3-lsp';
-  const args = [];
-  const serverOptions = { run: { command, args }, debug: { command, args } };
-  const clientOptions = {
-    documentSelector: [{ scheme: 'file', language: 'p3' }],
-    outputChannel: out,
-    initializationOptions: { defaultMode: cfg.get('lsp.defaultMode') || 'objfpc' },
-  };
-  const c = new LanguageClient('p3', 'P3 Language Server', serverOptions, clientOptions);
-  client = c;
   try {
-    await c.start();
+    // (in the try: a package without the library must say so)
+    const { LanguageClient } = require('vscode-languageclient/node');
+    const args = [];
+    const serverOptions = { run: { command, args }, debug: { command, args } };
+    const clientOptions = {
+      documentSelector: [{ scheme: 'file', language: 'p3' }],
+      outputChannel: out,
+      initializationOptions: { defaultMode: cfg.get('lsp.defaultMode') || 'objfpc' },
+    };
+    client = new LanguageClient('p3', 'P3 Language Server', serverOptions, clientOptions);
+    await client.start();
     out.appendLine('p3-lsp started');
   } catch (e) {
     client = undefined;
+    out.appendLine('p3-lsp did not start: ' + (e && e.message));
     vscode.window.showErrorMessage('P3: cannot start ' + command + ' (' + (e && e.message) + '); set "p3.lsp.path", or turn off "p3.lsp.enabled".');
   }
 }

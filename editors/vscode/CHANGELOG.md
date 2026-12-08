@@ -4,6 +4,8 @@ The extension's version is its own, independent of the compiler's.
 
 ## 0.1.2
 
+- Fix: the language server did not start in 0.1.0 and 0.1.1, because the
+  package left out the library its client needs.
 - Debugger formatters for short strings (`string` without `{$H+}`, and
   `string[N]`), for programs built by a p3 newer than 0.1.2-rc.2.
 
