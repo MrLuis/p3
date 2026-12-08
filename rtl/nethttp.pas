@@ -74,6 +74,7 @@
 unit nethttp;
 
 {$H+}
+{$modeswitch advancedrecords}
 
 interface
 
@@ -81,7 +82,7 @@ interface
 uses nethttp_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, netasync, netloop, netrouter, threading;
+uses sysutils, netasync, netloop, netrouter, threading, nettls;
 
 type
   THttpLimits = record
@@ -153,6 +154,7 @@ type
     FClose: Boolean;
     FRoute: TRouteContext;
     FSocket: TSocket;          { the async engine's (-1 otherwise) }
+    FTls: TTlsStream;          { HttpsServeAsync's stream (nil otherwise) }
     { the loop engine }
     FConn: TLoopConn;
     FHandler, FAfter: THttpHandler;
@@ -237,6 +239,12 @@ type
     property Conn: TLoopConn read FConn;
     { the async engine's connection (-1 on the loop engine) }
     property Socket: TSocket read FSocket;
+    { HttpsServeAsync's TLS stream (nil on plain HTTP or the loop engine) }
+    property Tls: TTlsStream read FTls;
+    function IsTls: Boolean;
+    function TlsServerName: string;
+    function TlsAlpn: string;
+    function TlsCipherSuite: Word;
     { netrouter's context, reused (made on first use) }
     property Route: TRouteContext read GetRoute;
     { (internal) drops what a request left behind: the engines call it
@@ -272,14 +280,64 @@ function RouterHandler(R: THttpRouter): THttpHandler;
   HttpServeLoop(srv, RouterHandler(r)). }
 procedure HttpServeLoop(Server: TNetLoopServer; const Handler: THttpHandler;
                         const After: THttpHandler = nil);
+procedure HttpsServeLoop(Server: TNetLoopServer; TlsConfig: TTlsServerConfig;
+                         const Handler: THttpHandler;
+                         const After: THttpHandler = nil);
 
 { Serve the connections of Listener, each as a task (on the pool); does
   not return (run it with Wait, or spawn it). After runs after each answer
   has been sent, in the connection's task. }
 function HttpServeAsync(Listener: TSocket; Handler: THttpHandler;
                         After: THttpHandler = nil; OnPool: Boolean = true): async;
+function HttpsServeAsync(Listener: TSocket; TlsConfig: TTlsServerConfig;
+                         Handler: THttpHandler;
+                         After: THttpHandler = nil; OnPool: Boolean = true): async;
 { (a router: HttpServeAsync(listener, RouterHandler(r))). OnPool false: the
   connections' tasks stay on the thread that runs HttpServeAsync. }
+
+{ ---- HTTP/1.1 & HTTPS Client ---- }
+
+type
+  EHttpError = class(ENetError);
+
+  THttpHeaderPair = record
+    Name: string;
+    Value: string;
+  end;
+  THttpHeaderArray = array of THttpHeaderPair;
+
+  THttpClientOptions = record
+    Headers: THttpHeaderArray;
+    ContentType: string;
+    TlsConfig: TTlsClientConfig;
+    FollowRedirects: Boolean;
+    MaxRedirects: Integer;
+    procedure AddHeader(const Name, Value: string);
+  end;
+
+  THttpClientResponse = record
+    Status: Integer;
+    StatusText: string;
+    Version: string;
+    Headers: THttpHeaderArray;
+    Body: string;
+    FinalUrl: string;
+    IsTls: Boolean;
+    TlsCipherSuite: Word;
+    TlsAlpn: string;
+    function Header(const Name: string): string;
+    function HasHeader(const Name: string): Boolean;
+  end;
+
+function HttpDefaultClientOptions: THttpClientOptions;
+function HttpRequest(const Method, Url: string; const Body: string;
+                     const Opts: THttpClientOptions): async THttpClientResponse; overload;
+function HttpRequest(const Method, Url: string; const Body: string = '';
+                     TlsConfig: TTlsClientConfig = nil): async THttpClientResponse; overload;
+function HttpGet(const Url: string;
+                 TlsConfig: TTlsClientConfig = nil): async THttpClientResponse;
+function HttpPost(const Url, ContentType, Body: string;
+                  TlsConfig: TTlsClientConfig = nil): async THttpClientResponse;
 
 { the file Name: content type by extension; a directory's index.html; 404 }
 procedure ServeFile(C: THttpContext; const Name: string);
@@ -1860,6 +1918,49 @@ begin
   Server.OnData := procedure(C: TLoopConn) => LoopData(C, b);
 end;
 
+procedure HttpsServeLoop(Server: TNetLoopServer; TlsConfig: TTlsServerConfig;
+                         const Handler: THttpHandler;
+                         const After: THttpHandler = nil);
+begin
+  TlsEnableLoop(Server, TlsConfig);
+  HttpServeLoop(Server, Handler, After);
+end;
+
+function THttpContext.IsTls: Boolean;
+begin
+  Result := (FTls <> nil) or ((FConn <> nil) and (FConn.Codec is TTlsLoopCodec));
+end;
+
+function THttpContext.TlsServerName: string;
+begin
+  if FTls <> nil then
+    Result := FTls.ServerName
+  else if (FConn <> nil) and (FConn.Codec is TTlsLoopCodec) then
+    Result := TTlsLoopCodec(FConn.Codec).Engine.ServerName
+  else
+    Result := '';
+end;
+
+function THttpContext.TlsAlpn: string;
+begin
+  if FTls <> nil then
+    Result := FTls.Alpn
+  else if (FConn <> nil) and (FConn.Codec is TTlsLoopCodec) then
+    Result := TTlsLoopCodec(FConn.Codec).Engine.NegotiatedAlpn
+  else
+    Result := '';
+end;
+
+function THttpContext.TlsCipherSuite: Word;
+begin
+  if FTls <> nil then
+    Result := FTls.CipherSuite
+  else if (FConn <> nil) and (FConn.Codec is TTlsLoopCodec) then
+    Result := TTlsLoopCodec(FConn.Codec).Engine.CipherSuite
+  else
+    Result := 0;
+end;
+
 { ---- serving on netasync ---- }
 
 const
@@ -2091,6 +2192,687 @@ begin
       detached(HttpDropped) HttpLaunch(NetAcceptDirect(Listener), Handler, After)
     else
       detached(HttpDropped) HttpServeConn(NetAcceptDirect(Listener), Handler, After);
+end;
+
+function TlsSendAll(Tls: TTlsStream; P: PAnsiChar; Len: Integer): Boolean;
+begin
+  Result := true;
+  if Len <= 0 then
+    exit;
+  try
+    Tls.WritePtr(P, Len);
+  except
+    on ENetError do
+      Result := false;
+  end;
+end;
+
+function HttpsServeConn(Sock: TSocket; TlsConfig: TTlsServerConfig;
+                        Handler: THttpHandler; After: THttpHandler): async;
+var
+  tls: TTlsStream;
+  ctx: THttpContext;
+  buf: PAnsiChar;
+  cap, len, start, used, got, bits, wait: Integer;
+  res: THttpParse;
+  resp: string;
+  peerGone: Boolean;
+begin
+  unsafe
+  NetSetNoDelay(Sock);
+  try
+    tls := TlsAcceptDirect(Sock, TlsConfig, true);
+  except
+    on ENetError do
+      exit;
+  end;
+  ctx := THttpContext.Create;
+  ctx.FResumable := true;
+  ctx.FSocket := Sock;
+  ctx.FTls := tls;
+  cap := 0;
+  buf := nil;
+  len := 0;
+  start := 0;
+  peerGone := false;
+  try
+    while true do
+    begin
+      if len > start then
+        res := HttpParseRequest(buf + start, len - start, ctx, used)
+      else
+        res := hpIncomplete;
+      if res = hpIncomplete then
+      begin
+        if peerGone then
+          exit;
+        if start > 0 then
+        begin
+          len := len - start;
+          if len > 0 then
+            Move((buf + start)^, buf^, len);
+          start := 0;
+        end;
+        if (len = 0) and (tls.Engine.PeekPlaintextCount = 0) then
+        begin
+          if buf <> nil then
+          begin
+            FreeMem(buf);
+            buf := nil;
+            cap := 0;
+          end;
+          ctx.Shrink;
+          wait := HttpLimits.IdleTimeoutMs;
+          if wait > 0 then
+          begin
+            bits := NetWaitFdUntil(Sock, true, false, wait);
+            if (bits and NW_TIMEOUT) <> 0 then
+              exit;
+          end;
+        end;
+        if len = cap then
+        begin
+          if cap = 0 then cap := 4096 else cap := cap * 2;
+          ReallocMem(buf, cap);
+        end;
+        try
+          got := tls.ReadInto(buf + len, cap - len);
+        except
+          on ENetError do
+            exit;
+        end;
+        if got > 0 then
+        begin
+          len := len + got;
+          continue;
+        end;
+        peerGone := true;
+        continue;
+      end;
+      if res <> hpOk then
+      begin
+        BadRequest(ctx, res);
+        resp := ctx.Response;
+        TlsSendAll(tls, PAnsiChar(resp), Length(resp));
+        if Assigned(After) then After(ctx);
+        exit;
+      end;
+      Handler(ctx);
+      if ctx.SendsBody and (ctx.BodyLength >= 16384) then
+      begin
+        resp := ctx.ResponseHead;
+        if not TlsSendAll(tls, PAnsiChar(resp), Length(resp)) then
+          exit;
+        if not TlsSendAll(tls, ctx.BodyPtr, ctx.BodyLength) then
+          exit;
+      end
+      else
+      begin
+        resp := ctx.Response;
+        if not TlsSendAll(tls, PAnsiChar(resp), Length(resp)) then
+          exit;
+      end;
+      if Assigned(After) then After(ctx);
+      if Upgrading(ctx) then
+      begin
+        start := start + used;
+        SetLength(ctx.FPending, len - start);
+        if len > start then
+          Move((buf + start)^, ctx.FPending[1], len - start);
+        ctx.FUpgraded(ctx);
+        exit;
+      end;
+      if not ctx.KeepAlive then
+        exit;
+      start := start + used;
+    end;
+  finally
+    if buf <> nil then
+      FreeMem(buf);
+    try
+      tls.CloseNotify;
+    except
+    end;
+    ctx.Free;
+    tls.Free;
+  end;
+  end;
+end;
+
+function HttpsLaunch(Sock: TSocket; TlsConfig: TTlsServerConfig;
+                     Handler: THttpHandler; After: THttpHandler): async;
+begin
+  await Pool.Run(HttpsServeConn(Sock, TlsConfig, Handler, After));
+end;
+
+function HttpsServeAsync(Listener: TSocket; TlsConfig: TTlsServerConfig;
+                         Handler: THttpHandler; After: THttpHandler;
+                         OnPool: Boolean): async;
+begin
+  if TlsConfig = nil then
+    raise ETlsError.Create('nethttp: HttpsServeAsync requires a TTlsServerConfig');
+  while true do
+    if OnPool then
+      detached(HttpDropped) HttpsLaunch(NetAcceptDirect(Listener), TlsConfig, Handler, After)
+    else
+      detached(HttpDropped) HttpsServeConn(NetAcceptDirect(Listener), TlsConfig, Handler, After);
+end;
+
+{ ---- HTTP/1.1 & HTTPS Client ---- }
+
+procedure THttpClientOptions.AddHeader(const Name, Value: string);
+var
+  n: Integer;
+begin
+  n := Length(Headers);
+  SetLength(Headers, n + 1);
+  Headers[n].Name := Name;
+  Headers[n].Value := Value;
+end;
+
+function THttpClientResponse.Header(const Name: string): string;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Headers) do
+    if SameText(Headers[i].Name, Name) then
+      exit(Headers[i].Value);
+  Result := '';
+end;
+
+function THttpClientResponse.HasHeader(const Name: string): Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Headers) do
+    if SameText(Headers[i].Name, Name) then
+      exit(true);
+  Result := false;
+end;
+
+function HttpDefaultClientOptions: THttpClientOptions;
+begin
+  Result.Headers := nil;
+  Result.ContentType := '';
+  Result.TlsConfig := nil;
+  Result.FollowRedirects := true;
+  Result.MaxRedirects := 5;
+end;
+
+procedure ParseHttpUrl(const Url: string; out IsHttps: Boolean;
+                       out Host: string; out Port: Integer; out Target: string);
+var
+  rest, hostPort: string;
+  p, hashPos: Integer;
+begin
+  if SameText(Copy(Url, 1, 8), 'https://') then
+  begin
+    IsHttps := true;
+    Port := 443;
+    rest := Copy(Url, 9, MaxInt);
+  end
+  else if SameText(Copy(Url, 1, 7), 'http://') then
+  begin
+    IsHttps := false;
+    Port := 80;
+    rest := Copy(Url, 8, MaxInt);
+  end
+  else
+    raise EHttpError.Create('nethttp: unsupported URL scheme in ' + Url);
+
+  hashPos := Pos('#', rest);
+  if hashPos > 0 then
+    rest := Copy(rest, 1, hashPos - 1);
+
+  p := Pos('/', rest);
+  if p = 0 then
+  begin
+    hostPort := rest;
+    Target := '/';
+  end
+  else
+  begin
+    hostPort := Copy(rest, 1, p - 1);
+    Target := Copy(rest, p, MaxInt);
+  end;
+
+  p := Pos(':', hostPort);
+  if p > 0 then
+  begin
+    Host := Copy(hostPort, 1, p - 1);
+    Port := StrToIntDef(Copy(hostPort, p + 1, MaxInt), -1);
+    if (Port <= 0) or (Port > 65535) then
+      raise EHttpError.Create('nethttp: invalid port in ' + Url);
+  end
+  else
+    Host := hostPort;
+
+  if Host = '' then
+    raise EHttpError.Create('nethttp: missing host in ' + Url);
+end;
+
+function ResolveRedirectUrl(const BaseUrl, Location: string): string;
+var
+  isHttps: Boolean;
+  host, target, scheme, portPart: string;
+  port: Integer;
+begin
+  if SameText(Copy(Location, 1, 7), 'http://') or
+     SameText(Copy(Location, 1, 8), 'https://') then
+    exit(Location);
+  ParseHttpUrl(BaseUrl, isHttps, host, port, target);
+  if isHttps then
+  begin
+    scheme := 'https://';
+    if port = 443 then portPart := '' else portPart := ':' + IntToStr(port);
+  end
+  else
+  begin
+    scheme := 'http://';
+    if port = 80 then portPart := '' else portPart := ':' + IntToStr(port);
+  end;
+  if (Location <> '') and (Location[1] = '/') then
+    Result := scheme + host + portPart + Location
+  else
+    Result := scheme + host + portPart + '/' + Location;
+end;
+
+function HasOptHeader(const Headers: THttpHeaderArray; const Name: string): Boolean;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Headers) do
+    if SameText(Headers[i].Name, Name) then
+      exit(true);
+  Result := false;
+end;
+
+function ClientHasToken(const Value, Token: string): Boolean;
+var
+  v, t: string;
+  i, start: Integer;
+begin
+  v := LowerCase(Value) + ',';
+  start := 1;
+  for i := 1 to Length(v) do
+    if v[i] = ',' then
+    begin
+      t := Trim(Copy(v, start, i - start));
+      if t = Token then
+        exit(true);
+      start := i + 1;
+    end;
+  Result := false;
+end;
+
+function ParseHexChunkSize(const Line: string; out Size: Integer): Boolean;
+var
+  s: string;
+  semi, i, d: Integer;
+  v: Int64;
+  ch: AnsiChar;
+begin
+  Result := false;
+  Size := 0;
+  s := Line;
+  semi := Pos(';', s);
+  if semi > 0 then
+    s := Copy(s, 1, semi - 1);
+  s := Trim(s);
+  if s = '' then
+    exit;
+  v := 0;
+  for i := 1 to Length(s) do
+  begin
+    ch := s[i];
+    if (ch >= '0') and (ch <= '9') then d := Ord(ch) - Ord('0')
+    else if (ch >= 'a') and (ch <= 'f') then d := Ord(ch) - Ord('a') + 10
+    else if (ch >= 'A') and (ch <= 'F') then d := Ord(ch) - Ord('A') + 10
+    else exit;
+    v := (v shl 4) or d;
+    if v > HttpLimits.MaxBodyBytes then
+      raise EHttpError.Create('nethttp: chunked response exceeds MaxBodyBytes');
+  end;
+  Size := Integer(v);
+  Result := true;
+end;
+
+function ClientRecvSome(Sock: TSocket; Tls: TTlsStream): string;
+var
+  buf: array[0..16383] of AnsiChar;
+  n: LongInt;
+begin
+  unsafe
+  if Tls <> nil then
+    n := Tls.ReadInto(@buf[0], SizeOf(buf))
+  else
+    n := NetReadIntoDirect(Sock, @buf[0], SizeOf(buf));
+  if n <= 0 then
+    exit('');
+  SetLength(Result, Integer(n));
+  Move(buf[0], Result[1], Integer(n));
+  end;
+end;
+
+procedure ClientSendAll(Sock: TSocket; Tls: TTlsStream; const Data: string);
+begin
+  if Data = '' then
+    exit;
+  unsafe
+  if Tls <> nil then
+    Tls.WritePtr(@Data[1], Length(Data))
+  else
+    NetSendPtrDirect(Sock, @Data[1], Length(Data));
+  end;
+end;
+
+function HttpSingleRequest(const Method, Url, Body: string;
+                           const Opts: THttpClientOptions): async THttpClientResponse;
+var
+  isHttps, isChunked, hasNoBody: Boolean;
+  host, target, hostHdr, req, raw, headPart, line, rest, chunkOut, chunkPiece: string;
+  port, headEnd, sp1, sp2, colon, hdrCount, i, clVal, chunkSize, crlfPos, curPos: Integer;
+  sock: TSocket;
+  tls: TTlsStream;
+  res: THttpClientResponse;
+begin
+  ParseHttpUrl(Url, isHttps, host, port, target);
+  FillChar(res, SizeOf(res), 0);
+  res.FinalUrl := Url;
+  res.IsTls := isHttps;
+
+  if (isHttps and (port = 443)) or ((not isHttps) and (port = 80)) then
+    hostHdr := host
+  else
+    hostHdr := host + ':' + IntToStr(port);
+
+  req := Method + ' ' + target + ' HTTP/1.1'#13#10;
+  if not HasOptHeader(Opts.Headers, 'Host') then
+    req := req + 'Host: ' + hostHdr + #13#10;
+  if not HasOptHeader(Opts.Headers, 'User-Agent') then
+    req := req + 'User-Agent: p3-nethttp/1.0'#13#10;
+  if not HasOptHeader(Opts.Headers, 'Connection') then
+    req := req + 'Connection: close'#13#10;
+  if (Opts.ContentType <> '') and not HasOptHeader(Opts.Headers, 'Content-Type') then
+    req := req + 'Content-Type: ' + Opts.ContentType + #13#10;
+  for i := 0 to High(Opts.Headers) do
+    req := req + Opts.Headers[i].Name + ': ' + Opts.Headers[i].Value + #13#10;
+  if not HasOptHeader(Opts.Headers, 'Content-Length') and
+     not HasOptHeader(Opts.Headers, 'Transfer-Encoding') and
+     ((Body <> '') or SameText(Method, 'POST') or SameText(Method, 'PUT') or SameText(Method, 'PATCH')) then
+    req := req + 'Content-Length: ' + IntToStr(Length(Body)) + #13#10;
+  req := req + #13#10;
+
+  sock := InvalidSocket;
+  tls := nil;
+  if isHttps then
+  begin
+    tls := await TlsConnect(host, port, Opts.TlsConfig);
+    res.TlsCipherSuite := tls.CipherSuite;
+    res.TlsAlpn := tls.Alpn;
+  end
+  else
+  begin
+    sock := await NetConnect(host, port);
+    NetSetNoDelay(sock);
+  end;
+
+  try
+    ClientSendAll(sock, tls, req);
+    if Body <> '' then
+      ClientSendAll(sock, tls, Body);
+
+    raw := '';
+    headEnd := 0;
+    while headEnd = 0 do
+    begin
+      chunkPiece := ClientRecvSome(sock, tls);
+      if chunkPiece = '' then
+        raise EHttpError.Create('nethttp: server closed connection before response headers');
+      raw := raw + chunkPiece;
+      headEnd := Pos(#13#10#13#10, raw);
+      if (headEnd = 0) and (Length(raw) > HttpLimits.MaxHeadBytes) then
+        raise EHttpError.Create('nethttp: response headers exceed MaxHeadBytes');
+    end;
+
+    headPart := Copy(raw, 1, headEnd - 1);
+    raw := Copy(raw, headEnd + 4, MaxInt);
+
+    { Parse status line }
+    crlfPos := Pos(#13#10, headPart);
+    if crlfPos = 0 then
+    begin
+      line := headPart;
+      rest := '';
+    end
+    else
+    begin
+      line := Copy(headPart, 1, crlfPos - 1);
+      rest := Copy(headPart, crlfPos + 2, MaxInt);
+    end;
+    sp1 := Pos(' ', line);
+    if (sp1 < 6) or (Copy(line, 1, 5) <> 'HTTP/') then
+      raise EHttpError.Create('nethttp: invalid HTTP status line: ' + line);
+    res.Version := Copy(line, 1, sp1 - 1);
+    line := TrimLeft(Copy(line, sp1 + 1, MaxInt));
+    sp2 := Pos(' ', line);
+    if sp2 = 0 then
+    begin
+      res.Status := StrToIntDef(line, -1);
+      res.StatusText := '';
+    end
+    else
+    begin
+      res.Status := StrToIntDef(Copy(line, 1, sp2 - 1), -1);
+      res.StatusText := Copy(line, sp2 + 1, MaxInt);
+    end;
+    if (res.Status < 100) or (res.Status > 999) then
+      raise EHttpError.Create('nethttp: invalid HTTP status code');
+
+    { Parse headers }
+    hdrCount := 0;
+    while rest <> '' do
+    begin
+      crlfPos := Pos(#13#10, rest);
+      if crlfPos = 0 then
+      begin
+        line := rest;
+        rest := '';
+      end
+      else
+      begin
+        line := Copy(rest, 1, crlfPos - 1);
+        rest := Copy(rest, crlfPos + 2, MaxInt);
+      end;
+      if line = '' then
+        continue;
+      colon := Pos(':', line);
+      if colon <= 1 then
+        raise EHttpError.Create('nethttp: malformed response header');
+      SetLength(res.Headers, hdrCount + 1);
+      res.Headers[hdrCount].Name := Trim(Copy(line, 1, colon - 1));
+      res.Headers[hdrCount].Value := Trim(Copy(line, colon + 1, MaxInt));
+      Inc(hdrCount);
+    end;
+
+    hasNoBody := SameText(Method, 'HEAD') or
+                 ((res.Status >= 100) and (res.Status < 200)) or
+                 (res.Status = 204) or (res.Status = 304);
+    if hasNoBody then
+    begin
+      res.Body := '';
+      Result := res;
+      exit;
+    end;
+
+    isChunked := ClientHasToken(res.Header('Transfer-Encoding'), 'chunked');
+    if isChunked then
+    begin
+      chunkOut := '';
+      curPos := 1;
+      while true do
+      begin
+        while Pos(#13#10, Copy(raw, curPos, MaxInt)) = 0 do
+        begin
+          chunkPiece := ClientRecvSome(sock, tls);
+          if chunkPiece = '' then
+            raise EHttpError.Create('nethttp: truncated chunk header');
+          raw := raw + chunkPiece;
+        end;
+        crlfPos := curPos + Pos(#13#10, Copy(raw, curPos, MaxInt)) - 1;
+        line := Copy(raw, curPos, crlfPos - curPos);
+        curPos := crlfPos + 2;
+        if not ParseHexChunkSize(line, chunkSize) then
+          raise EHttpError.Create('nethttp: invalid chunk size "' + line + '"');
+        if chunkSize = 0 then
+        begin
+          { Consume trailers up to blank line CRLF }
+          while Pos(#13#10, Copy(raw, curPos, MaxInt)) <> 1 do
+          begin
+            crlfPos := Pos(#13#10, Copy(raw, curPos, MaxInt));
+            if crlfPos = 0 then
+            begin
+              chunkPiece := ClientRecvSome(sock, tls);
+              if chunkPiece = '' then
+                break;
+              raw := raw + chunkPiece;
+            end
+            else
+              curPos := curPos + crlfPos + 1;
+          end;
+          break;
+        end;
+        if Length(chunkOut) + chunkSize > HttpLimits.MaxBodyBytes then
+          raise EHttpError.Create('nethttp: chunked response body exceeds MaxBodyBytes');
+        while Length(raw) - curPos + 1 < chunkSize + 2 do
+        begin
+          chunkPiece := ClientRecvSome(sock, tls);
+          if chunkPiece = '' then
+            raise EHttpError.Create('nethttp: truncated chunk body');
+          raw := raw + chunkPiece;
+        end;
+        chunkOut := chunkOut + Copy(raw, curPos, chunkSize);
+        if Copy(raw, curPos + chunkSize, 2) <> #13#10 then
+          raise EHttpError.Create('nethttp: missing CRLF after chunk payload');
+        curPos := curPos + chunkSize + 2;
+        if curPos > 32768 then
+        begin
+          raw := Copy(raw, curPos, MaxInt);
+          curPos := 1;
+        end;
+      end;
+      res.Body := chunkOut;
+    end
+    else if res.HasHeader('Content-Length') then
+    begin
+      clVal := StrToIntDef(Trim(res.Header('Content-Length')), -1);
+      if (clVal < 0) or (clVal > HttpLimits.MaxBodyBytes) then
+        raise EHttpError.Create('nethttp: invalid or oversized Content-Length');
+      while Length(raw) < clVal do
+      begin
+        chunkPiece := ClientRecvSome(sock, tls);
+        if chunkPiece = '' then
+          raise EHttpError.Create('nethttp: truncated response body');
+        raw := raw + chunkPiece;
+      end;
+      res.Body := Copy(raw, 1, clVal);
+    end
+    else
+    begin
+      while true do
+      begin
+        chunkPiece := ClientRecvSome(sock, tls);
+        if chunkPiece = '' then
+          break;
+        if Length(raw) + Length(chunkPiece) > HttpLimits.MaxBodyBytes then
+          raise EHttpError.Create('nethttp: response body exceeds MaxBodyBytes');
+        raw := raw + chunkPiece;
+      end;
+      res.Body := raw;
+    end;
+
+    Result := res;
+  finally
+    if tls <> nil then
+    begin
+      try
+        tls.CloseNotify;
+      except
+      end;
+      tls.Free;
+    end
+    else if sock <> InvalidSocket then
+      NetClose(sock);
+  end;
+end;
+
+function HttpRequest(const Method, Url: string; const Body: string;
+                     const Opts: THttpClientOptions): async THttpClientResponse;
+var
+  curMethod, curUrl, curBody, loc: string;
+  curOpts: THttpClientOptions;
+  hops, maxHops: Integer;
+  res: THttpClientResponse;
+begin
+  curMethod := UpperCase(Method);
+  curUrl := Url;
+  curBody := Body;
+  curOpts := Opts;
+  if curOpts.MaxRedirects = 0 then
+    maxHops := 5
+  else if curOpts.MaxRedirects < 0 then
+    maxHops := 0
+  else
+    maxHops := curOpts.MaxRedirects;
+
+  hops := 0;
+  while true do
+  begin
+    res := await HttpSingleRequest(curMethod, curUrl, curBody, curOpts);
+    if not curOpts.FollowRedirects or (hops >= maxHops) or
+       not ((res.Status = 301) or (res.Status = 302) or (res.Status = 303) or
+            (res.Status = 307) or (res.Status = 308)) then
+      exit(res);
+    loc := res.Header('Location');
+    if loc = '' then
+      exit(res);
+    curUrl := ResolveRedirectUrl(curUrl, loc);
+    if (res.Status = 303) or
+       (((res.Status = 301) or (res.Status = 302)) and (curMethod = 'POST')) then
+    begin
+      curMethod := 'GET';
+      curBody := '';
+      curOpts.ContentType := '';
+    end;
+    Inc(hops);
+  end;
+end;
+
+function HttpRequest(const Method, Url: string; const Body: string;
+                     TlsConfig: TTlsClientConfig): async THttpClientResponse;
+var
+  opts: THttpClientOptions;
+begin
+  opts := HttpDefaultClientOptions;
+  opts.TlsConfig := TlsConfig;
+  Result := await HttpRequest(Method, Url, Body, opts);
+end;
+
+function HttpGet(const Url: string;
+                 TlsConfig: TTlsClientConfig): async THttpClientResponse;
+begin
+  Result := await HttpRequest('GET', Url, '', TlsConfig);
+end;
+
+function HttpPost(const Url, ContentType, Body: string;
+                  TlsConfig: TTlsClientConfig): async THttpClientResponse;
+var
+  opts: THttpClientOptions;
+begin
+  opts := HttpDefaultClientOptions;
+  opts.ContentType := ContentType;
+  opts.TlsConfig := TlsConfig;
+  Result := await HttpRequest('POST', Url, Body, opts);
 end;
 
 initialization

@@ -1209,11 +1209,13 @@ TGUIDs is not supported: use `IsEqualGUID` or `UuidCompare`.
 Unit `hashes` has MD5, SHA-1, SHA-256, SHA-384 and SHA-512, HMAC, PBKDF2,
 HKDF, CRC-32, CRC-32C, Adler-32, FNV-1a, xxHash, base64, base64url, hex, a
 constant-time comparison and random bytes from the operating system. Unit
-`crypto` has ChaCha20-Poly1305 and AES-GCM. Both work in every mode that has
-units (in `--mode=tp`, where there are no exceptions, a bad argument is a
-runtime error). Every result was checked against Python's `hashlib`, `hmac`,
-`zlib`, `xxhash` and `cryptography` (`tests/run/hashes-*.pas`,
-`crypto-aead.pas`).
+`crypto` has ChaCha20-Poly1305, AES-GCM, X25519, Ed25519, NIST P-256 and P-384
+(ECDH and ECDSA), and RSA (PKCS#1 v1.5 and RSASSA-PSS up to 4096 bits). Both
+work in every mode that has units (in `--mode=tp`, where there are no
+exceptions, a bad argument is a runtime error). Every result was checked
+against RFC vectors and Python's `hashlib`, `hmac`, `zlib`, `xxhash` and
+`cryptography` (`tests/run/hashes-*.pas`, `crypto-aead.pas`,
+`crypto-pubkey.pas`).
 
 ```pascal
 {$H+}                            { strings are ansistrings, as the units' are }
@@ -1263,11 +1265,57 @@ end.
   where an attacker may share the machine's cache, prefer ChaCha20-Poly1305.
   `ChaCha20Xor` and `Poly1305Mac` are there for the protocols that use the
   pieces.
+- Public-key primitives in `crypto`: `X25519PublicKey`/`X25519Shared` (rejects
+  low-order points), `Ed25519PublicKey`/`Ed25519Sign`/`Ed25519Verify` (rejects
+  non-canonical `S >= L`), `P256PublicKey`/`P256Shared`/`EcdsaP256Sign`
+  (deterministic RFC 6979) / `EcdsaP256Verify`, `P384PublicKey`/`EcdsaP384Verify`,
+  and `RsaVerifyPkcs1`/`RsaVerifyPss`/`RsaSignPss` (`haSha256`, `haSha384`,
+  `haSha512`).
 
 MD5 and SHA-1 are here for the protocols that name them (the WebSocket
 handshake, UUID versions 3 and 5, Git), not for anything new that needs
-collision resistance. No plain hash is a password hash: use `Pbkdf2`. Not here
-yet: public-key cryptography (X25519, Ed25519, RSA, ECDSA) and TLS.
+collision resistance. No plain hash is a password hash: use `Pbkdf2`.
+
+## TLS 1.3 and HTTPS
+
+Unit `nettls` implements TLS 1.3 (RFC 8446) in Pascal over `hashes` and
+`crypto` — no OpenSSL or OS TLS library to link — with ASN.1 DER/PEM, X.509v3
+certificate parsing, RFC 5280 chain validation, RFC 6125 SAN DNS wildcard and
+IPv4 matching, self-signed and CA certificate generation, and system root CA
+loading (`TlsSystemRoots`: `SSL_CERT_FILE`, POSIX PEM bundles on Linux and
+macOS, and Windows' `ROOT` store through `crypt32.dll`). `nethttp` builds an
+HTTP/1.1 and HTTPS client and HTTPS servers on top of it:
+
+```pascal
+uses sysutils, netloop, nettls, netrouter, nethttp;
+
+{ an HTTPS client (verifies against TlsSystemRoots when Config is nil) }
+var Res := Wait(HttpGet('https://example.com/'));
+writeln(Res.Status, ' ', Length(Res.Body));
+
+{ an HTTPS server on netloop (or HttpsServeAsync on netasync) }
+var CertPem, KeyPem: string;
+TlsMakeSelfSignedCert('localhost', ['localhost'], ['127.0.0.1'], CertPem, KeyPem);
+var TlsCfg := TTlsServerConfig.Create;
+TlsCfg.LoadPem(CertPem, KeyPem);
+
+var Srv := TNetLoopServer.Create(2);
+Srv.Listen('127.0.0.1', 8443);
+HttpsServeLoop(Srv, TlsCfg, RouterHandler(R));
+Srv.Run;
+```
+
+- **Cipher suites and groups:** `TLS_AES_128_GCM_SHA256`,
+  `TLS_AES_256_GCM_SHA384` and `TLS_CHACHA20_POLY1305_SHA256`; `x25519` and
+  `secp256r1` ECDHE (including `HelloRetryRequest`); `Ed25519`, `ECDSA`
+  (P-256/P-384) and `RSA-PSS` authentication; SNI, ALPN, `NewSessionTicket` and
+  `KeyUpdate`.
+- **Streams and loops:** `TlsConnect` and `TlsAccept` return a `TTlsStream` on
+  `netasync`; `TlsEnableLoop` attaches a `TTlsLoopCodec` (`TLoopCodec`) to a
+  `TNetLoopServer` so `TLoopConn` callbacks read and write plaintext.
+- **HTTP/HTTPS client:** `HttpGet`, `HttpPost` and `HttpRequest` support
+  `http://` and `https://`, `Content-Length` and `Transfer-Encoding: chunked`
+  responses, and redirects (`THttpClientOptions`).
 
 ## WebSockets
 
@@ -1290,7 +1338,7 @@ var E: TWsEvents;
 E.OnMessage := procedure(Ws: TWebSocket; const M: TWsMessage) => Ws.Send(M);
 r.Get('/echo', procedure(C: THttpContext; R: TRouteContext) => WsAcceptLoop(C, E));
 
-{ a client: await WsConnect(...) in a task, Wait(...) elsewhere }
+{ a client (ws:// or wss://): await WsConnect(...) in a task, Wait(...) elsewhere }
 Ws := Wait(WsConnect('ws://127.0.0.1:8080/echo'));
 Ws.SendText('hello');
 if Ws.Receive(M) then writeln(M.Data);
@@ -1315,7 +1363,11 @@ Ws.Free;
 - Under it is `nethttp`'s upgrade hook, `C.Upgrade`, which hands a
   connection to another protocol after a 101. See
   `examples/wschat` for a chat room.
-- Not supported: TLS (`wss://`) and extensions such as compression.
+- **TLS (`wss://`):** `WsConnect('wss://...')` verifies against
+  `TlsSystemRoots` (or an explicit `TTlsClientConfig`), and `WsAccept` /
+  `WsAcceptLoop` serve `wss://` automatically when mounted on
+  `HttpsServeAsync` / `HttpsServeLoop`.
+- Not supported: extensions such as `permessage-deflate` compression.
 
 ## ODBC
 

@@ -1,0 +1,20 @@
+chunked https: 200 "Hello, TLS13 chunked client body"
+async get: 200 tls=TRUE hdr=True body={"hello":"world","tls":true}
+async post 80k: 200 type=application/octet-stream match=TRUE
+async redirect: 200 body={"hello":"redirected","tls":true}
+async untrusted rejected: TRUE
+async wss subproto: superchat
+async wss text: TRUE
+async wss bin 100k: TRUE
+async wss close: 1000
+async crowd 20 ok: TRUE
+loop get: 200 tls=TRUE hdr=True body={"hello":"world","tls":true}
+loop post 80k: 200 type=application/octet-stream match=TRUE
+loop redirect: 200 body={"hello":"redirected","tls":true}
+loop untrusted rejected: TRUE
+loop wss subproto: superchat
+loop wss text: TRUE
+loop wss bin 100k: TRUE
+loop wss close: 1000
+loop crowd 20 ok: TRUE
+wss clean 1000 closes: 42

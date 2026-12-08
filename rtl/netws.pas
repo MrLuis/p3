@@ -45,7 +45,7 @@
    message is never cut by another); on the loop engine from the loop's own
    thread (its callbacks and timers). Sending after Close does nothing.
 
-   Not here: TLS (wss://), extensions (permessage-deflate). *)
+   Not here: extensions (permessage-deflate). *)
 unit netws;
 
 {$H+}
@@ -56,7 +56,7 @@ interface
 {$IFNDEF P3_OBJFPC}
 uses netws_needs_mode_objfpc;
 {$ELSE}
-uses sysutils, threading, netasync, netloop, nethttp, hashes;
+uses sysutils, threading, netasync, netloop, nettls, nethttp, hashes;
 
 const
   { close codes (RFC 6455, section 7.4.1) }
@@ -166,11 +166,13 @@ function WsAccept(C: THttpContext; const Session: TWsSession;
   messages, on the loop's thread. }
 function WsAcceptLoop(C: THttpContext; const Events: TWsEvents;
                       const Protocols: string = ''): Boolean;
-{ A client connection (ws://host[:port][/path]): the handshake done, or
-  EWsError (ENetError for the connection itself). Async, as NetConnect is:
-  `await WsConnect(...)` in a task, `Wait(WsConnect(...))` elsewhere. Free
-  it when done (that closes the socket; Close first for a clean end). }
-function WsConnect(const Url: string; const Protocols: string = ''): async TWebSocket;
+{ A client connection (ws:// or wss://host[:port][/path]): the handshake
+  done, or EWsError (ENetError / ETlsError for the connection itself).
+  Async, as NetConnect is: `await WsConnect(...)` in a task,
+  `Wait(WsConnect(...))` elsewhere. Free it when done (that closes the
+  socket; Close first for a clean end). }
+function WsConnect(const Url: string; const Protocols: string = '';
+                   TlsConfig: TTlsClientConfig = nil): async TWebSocket;
 
 { Sec-WebSocket-Accept for Key: base64(SHA-1(Key + the RFC's GUID)) }
 function WsAcceptKey(const Key: string): string;
@@ -589,7 +591,9 @@ type
   TWsAsync = class(TWebSocket)
   private
     FSock: TSocket;
+    FTls: TTlsStream;
     FOwnsSocket: Boolean;
+    FOwnsTls: Boolean;
     FIn: string;
     FHead: Integer;          { the first byte of FIn not read yet }
     FSendLock: LongInt;      { 1 while a task sends (atomic) }
@@ -606,10 +610,12 @@ constructor TWsAsync.Create(Sock: TSocket; const Pending: string; Client, OwnsSo
 begin
   inherited Create;
   FSock := Sock;
+  FTls := nil;
   FIn := Pending;
   FHead := 0;
   FClient := Client;
   FOwnsSocket := OwnsSocket;
+  FOwnsTls := false;
   FReader.Init(not Client);
   FCloseCode := WsAbnormal;
   FSendLock := 0;
@@ -617,7 +623,15 @@ end;
 
 destructor TWsAsync.Destroy;
 begin
-  if FOwnsSocket then
+  if FOwnsTls and (FTls <> nil) then
+  begin
+    try
+      FTls.CloseNotify;
+    except
+    end;
+    FTls.Free;
+  end
+  else if FOwnsSocket then
     NetClose(FSock);
   inherited Destroy;
 end;
@@ -632,7 +646,10 @@ begin
   try
     try
       if Length(Bytes) > 0 then
-        SockSend(FSock, @Bytes[1], Length(Bytes));
+        if FTls <> nil then
+          FTls.WritePtr(@Bytes[1], Length(Bytes))
+        else
+          SockSend(FSock, @Bytes[1], Length(Bytes));
     except
       on ENetError do ;      { the peer is gone: Receive will say so }
     end;
@@ -655,7 +672,10 @@ begin
     FHead := 0;
   end;
   try
-    n := SockRecv(FSock, @buf[0], SizeOf(buf));
+    if FTls <> nil then
+      n := FTls.ReadInto(@buf[0], SizeOf(buf))
+    else
+      n := SockRecv(FSock, @buf[0], SizeOf(buf));
   except
     on ENetError do
       n := 0;
@@ -950,6 +970,7 @@ var
   ws: TWsAsync;
 begin
   ws := TWsAsync.Create(C.Socket, C.UpgradePending, false, false);
+  ws.FTls := C.Tls;
   ws.FSubprotocol := Chosen;
   try
     Session(ws);
@@ -1011,16 +1032,26 @@ end;
 
 { ---- the client ---- }
 
-procedure ParseUrl(const Url: string; out Host: string; out Port: Integer; out Path: string);
+procedure ParseUrl(const Url: string; out IsTls: Boolean;
+                   out Host: string; out Port: Integer; out Path: string);
 var
   rest, hostPort: string;
   i: Integer;
 begin
-  if LowerCase(Copy(Url, 1, 5)) = 'wss:/' then
-    raise EWsError.Create('netws: wss:// needs TLS, which p3''s RTL does not have');
-  if LowerCase(Copy(Url, 1, 5)) <> 'ws://' then
-    raise EWsError.Create('netws: not a ws:// URL: ' + Url);
-  rest := Copy(Url, 6, MaxInt);
+  if LowerCase(Copy(Url, 1, 6)) = 'wss://' then
+  begin
+    IsTls := true;
+    Port := 443;
+    rest := Copy(Url, 7, MaxInt);
+  end
+  else if LowerCase(Copy(Url, 1, 5)) = 'ws://' then
+  begin
+    IsTls := false;
+    Port := 80;
+    rest := Copy(Url, 6, MaxInt);
+  end
+  else
+    raise EWsError.Create('netws: not a ws:// or wss:// URL: ' + Url);
   i := Pos('/', rest);
   if i = 0 then
   begin
@@ -1032,7 +1063,6 @@ begin
     hostPort := Copy(rest, 1, i - 1);
     Path := Copy(rest, i, MaxInt);
   end;
-  Port := 80;
   i := Pos(':', hostPort);
   if i > 0 then
   begin
@@ -1078,17 +1108,20 @@ begin
   end;
 end;
 
-function WsConnect(const Url: string; const Protocols: string): async TWebSocket;
+function WsConnect(const Url: string; const Protocols: string;
+                   TlsConfig: TTlsClientConfig): async TWebSocket;
 var
-  host, path, key, req, head, status: string;
+  isTls: Boolean;
+  host, path, hostHdr, key, req, head, status: string;
   port, n, e: Integer;
   sock: TSocket;
+  tls: TTlsStream;
   g: TGUID;
   raw: string;
   buf: array[0..4095] of AnsiChar;
   ws: TWsAsync;
 begin
-  ParseUrl(Url, host, port, path);
+  ParseUrl(Url, isTls, host, port, path);
   if CreateGUID(g) <> 0 then
     raise EWsError.Create('netws: no random bytes for a key');
   SetLength(raw, 16);
@@ -1096,10 +1129,22 @@ begin
   Move(g, raw[1], 16);
   end;
   key := Base64Encode(raw);
-  sock := await NetConnect(host, port);
+  sock := InvalidSocket;
+  tls := nil;
+  if isTls then
+  begin
+    tls := await TlsConnect(host, port, TlsConfig);
+    sock := tls.Socket;
+  end
+  else
+    sock := await NetConnect(host, port);
   try
+    if (isTls and (port = 443)) or ((not isTls) and (port = 80)) then
+      hostHdr := host
+    else
+      hostHdr := host + ':' + IntToStr(port);
     req := 'GET ' + path + ' HTTP/1.1'#13#10 +
-           'Host: ' + host + ':' + IntToStr(port) + #13#10 +
+           'Host: ' + hostHdr + #13#10 +
            'Upgrade: websocket'#13#10 +
            'Connection: Upgrade'#13#10 +
            'Sec-WebSocket-Key: ' + key + #13#10 +
@@ -1107,12 +1152,18 @@ begin
     if Protocols <> '' then
       req := req + 'Sec-WebSocket-Protocol: ' + Protocols + #13#10;
     req := req + #13#10;
-    SockSend(sock, @req[1], Length(req));
+    if tls <> nil then
+      tls.WritePtr(@req[1], Length(req))
+    else
+      SockSend(sock, @req[1], Length(req));
     head := '';
     e := 0;
     while e = 0 do
     begin
-      n := SockRecv(sock, @buf[0], SizeOf(buf));
+      if tls <> nil then
+        n := tls.ReadInto(@buf[0], SizeOf(buf))
+      else
+        n := SockRecv(sock, @buf[0], SizeOf(buf));
       if n <= 0 then
         raise EWsError.Create('netws: the server closed during the handshake');
       SetLength(head, Length(head) + n);
@@ -1130,10 +1181,15 @@ begin
     if HeaderOf(Copy(head, 1, e), 'Sec-WebSocket-Accept') <> WsAcceptKey(key) then
       raise EWsError.Create('netws: the server''s Sec-WebSocket-Accept is wrong');
   except
-    NetClose(sock);
+    if tls <> nil then
+      tls.Free
+    else
+      NetClose(sock);
     raise;
   end;
-  ws := TWsAsync.Create(sock, Copy(head, e + 4, MaxInt), true, true);
+  ws := TWsAsync.Create(sock, Copy(head, e + 4, MaxInt), true, tls = nil);
+  ws.FTls := tls;
+  ws.FOwnsTls := tls <> nil;
   ws.FSubprotocol := HeaderOf(Copy(head, 1, e), 'Sec-WebSocket-Protocol');
   Result := ws;
 end;

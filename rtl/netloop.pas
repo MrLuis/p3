@@ -79,6 +79,21 @@ uses sysutils, netasync;
 type
   TNetLoopServer = class;
   TNetLoop = class;
+  TLoopConn = class;
+
+  { Optional wire filter on a TLoopConn (e.g. TLS 1.3 in nettls): translates
+    raw socket bytes into plaintext via C.AppendInput / raw replies via
+    C.WriteRaw, and wraps plaintext WriteBuf / Close into C.WriteRaw. Owned
+    and freed by TLoopConn. When C.Codec = nil, TLoopConn reads and writes
+    raw TCP bytes directly. }
+  TLoopCodec = class
+  public
+    function OnRecv(C: TLoopConn; P: Pointer; N: Integer): Boolean; virtual; abstract;
+    procedure OnSend(C: TLoopConn; P: Pointer; N: Integer); virtual; abstract;
+    procedure OnClosing(C: TLoopConn); virtual; abstract;
+  end;
+
+  TLoopCodecMaker = reference to function(C: TLoopConn): TLoopCodec;
 
   { what an event names: a connection or a watched descriptor }
   TLoopItem = class
@@ -108,6 +123,7 @@ type
     { the program's: anything to keep with the connection }
     Obj: TObject;
     Tag: Pointer;
+    Codec: TLoopCodec;
     { true: the peer closing its side does not close the connection (an
       answer is still being worked on) }
     Hold: Boolean;
@@ -121,6 +137,10 @@ type
     { queues bytes to send (the loop sends them after the callback) }
     procedure Write(const S: string);
     procedure WriteBuf(P: Pointer; N: Integer);
+    { for a TLoopCodec: appends decoded plaintext / queues raw wire bytes }
+    procedure AppendInput(P: Pointer; N: Integer);
+    procedure WriteRaw(P: Pointer; N: Integer);
+    procedure MarkPeerClosed;
     { closes once the queued output is sent / at once }
     procedure Close;
     procedure Abort;
@@ -218,6 +238,7 @@ type
     FRunning: Boolean;
   public
     OnOpen, OnData, OnClose: TLoopProc;
+    MakeCodec: TLoopCodecMaker;
     { on each loop's thread: before it serves / after it has stopped }
     OnLoopStart, OnLoopStop: TNetLoopProc;
     { ms without a byte in or out before a connection is closed; 0: never }
@@ -419,6 +440,7 @@ function kevent(kq: cint; changes: PKEvent; nchanges: cint; events: PKEvent;
 destructor TLoopConn.Destroy;
 begin
   unsafe
+  Codec.Free;
   if FIn <> nil then FreeMem(FIn);
   if FOut <> nil then FreeMem(FOut);
   inherited Destroy;
@@ -496,7 +518,18 @@ begin
   FLoop.FDirty := Self;
 end;
 
-procedure TLoopConn.WriteBuf(P: Pointer; N: Integer);
+procedure TLoopConn.AppendInput(P: Pointer; N: Integer);
+begin
+  unsafe
+  if (N <= 0) or FClosed then
+    exit;
+  Grow(FIn, FInCap, FInLen + N);
+  Move(PAnsiChar(P)^, (FIn + FInLen)^, N);
+  FInLen := FInLen + N;
+end;
+end;
+
+procedure TLoopConn.WriteRaw(P: Pointer; N: Integer);
 begin
   unsafe
   if (N <= 0) or FClosed then
@@ -508,6 +541,21 @@ begin
 end;
 end;
 
+procedure TLoopConn.MarkPeerClosed;
+begin
+  FPeerClosed := true;
+end;
+
+procedure TLoopConn.WriteBuf(P: Pointer; N: Integer);
+begin
+  if (N <= 0) or FClosed then
+    exit;
+  if Codec <> nil then
+    Codec.OnSend(Self, P, N)
+  else
+    WriteRaw(P, N);
+end;
+
 procedure TLoopConn.Write(const S: string);
 begin
   if S <> '' then
@@ -516,6 +564,10 @@ end;
 
 procedure TLoopConn.Close;
 begin
+  if FClosing or FClosed then
+    exit;
+  if Codec <> nil then
+    Codec.OnClosing(Self);
   FClosing := true;
   Touched;
 end;
@@ -677,6 +729,8 @@ begin
       FHead := c;
       inc(FCount);
       Watch(c);
+      if Assigned(FServer.MakeCodec) then
+        c.Codec := FServer.MakeCodec(c);
       if Assigned(FServer.OnOpen) then
       begin
         FCurrent := c;
@@ -774,6 +828,7 @@ procedure TNetLoop.ReadSome(C: TLoopConn);
 var
   n: Int64;
   got: Boolean;
+  raw: array[0..16383] of Byte;
 begin
   unsafe
   got := false;
@@ -783,6 +838,36 @@ begin
     Move((C.FIn + C.FInOff)^, C.FIn^, C.FInLen);
     C.FInOff := 0;
   end;
+  if C.Codec <> nil then
+  begin
+    while not C.FPeerClosed and not C.FClosed and not C.FClosing do
+    begin
+      n := c_recv(C.FSock, @raw[0], sizeof(raw), 0);
+      if n > 0 then
+      begin
+        C.FLastIO := FNow;
+        if C.Codec.OnRecv(C, @raw[0], Integer(n)) then
+          got := true;
+        if C.FInLen > FServer.MaxInput then
+        begin
+          C.Abort;
+          Finish(C);
+          exit;
+        end;
+      end
+      else if (n < 0) and (errno = EINTR) then
+        continue
+      else if (n < 0) and (errno = EAGAIN) then
+        break
+      else
+      begin
+        C.FPeerClosed := true;
+        if C.Codec.OnRecv(C, nil, 0) then
+          got := true;
+      end;
+    end;
+  end
+  else
   while not C.FPeerClosed do
   begin
     C.Grow(C.FIn, C.FInCap, C.FInLen + 16384);

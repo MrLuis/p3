@@ -1,0 +1,17 @@
+san wild ok: TRUE
+chain 3-tier valid: TRUE
+chain wrong host rejected: TRUE
+chain untrusted root rejected: TRUE
+chain expired rejected: TRUE
+chain pathlen violation rejected: TRUE
+chain non-ca signer rejected: TRUE
+suite TLS_AES_128_GCM_SHA256 grp=001D alpn=h2 sni=matrix.local msg=TRUE big=TRUE
+suite TLS_AES_256_GCM_SHA384 grp=001D alpn=h2 sni=matrix.local msg=TRUE big=TRUE
+suite TLS_CHACHA20_POLY1305_SHA256 grp=001D alpn=h2 sni=matrix.local msg=TRUE big=TRUE
+hrr p256 ok: TRUE
+rsa 2048 handshake ok: TRUE
+tamper rejected: TRUE
+truncation detected: TRUE
+alpn mismatch rejected: TRUE
+netasync tls echo ok: TRUE
+netloop tls echo ok: TRUE
