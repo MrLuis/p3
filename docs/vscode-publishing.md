@@ -10,9 +10,10 @@ Windsurf and Eclipse Theia read that one) by the `VS Code extension` workflow
 
 1. **Visual Studio Marketplace.** Create the publisher `MrLuis` at
    <https://marketplace.visualstudio.com/manage> (its ID must be the
-   `publisher` of `package.json`). In Azure DevOps create a personal access
-   token for *All accessible organizations* with the scope *Marketplace →
-   Manage*, and store it as the repository secret `VSCE_PAT`.
+   `publisher` of `package.json`, and cannot be changed later). In the
+   publisher, open *Trusted Publishing* and create a policy: repository owner
+   `MrLuis`, repository `p3`, workflow file `vscode-publish.yml`, no
+   environment. No token or secret is needed.
 2. **Open VSX.** Sign in at <https://open-vsx.org> with GitHub and link an
    Eclipse account, sign the publisher agreement, create an access token
    (Settings → Access Tokens) and store it as the repository secret
@@ -20,8 +21,8 @@ Windsurf and Eclipse Theia read that one) by the `VS Code extension` workflow
    <token>` (and ask for it to be verified, so the listing shows as the
    owner's).
 
-A registry whose secret is not set is skipped with a warning, so the two can be
-set up one at a time.
+Open VSX is skipped with a warning while `OVSX_PAT` is not set. The Marketplace
+step fails until its policy exists; run the workflow's failed job again then.
 
 ## A release
 
