@@ -6665,7 +6665,10 @@ begin
     end;
     owner := nil;
     inh := findMember(parentClass, m^.ident.name, owner);
-    if (inh <> nil) and not ((m^.kind = dkRoutine) and (inh^.kind = dkRoutine)) then
+    { a method may hide a method, and a property a property (of another
+      type, say: TObjectList's Items) }
+    if (inh <> nil) and not ((m^.kind = dkRoutine) and (inh^.kind = dkRoutine)) and
+       not ((m^.kind = dkProperty) and (inh^.kind = dkProperty)) then
     begin
       ms('''');
       maN(m^.ident.spelling);
