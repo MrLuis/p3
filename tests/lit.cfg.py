@@ -230,6 +230,10 @@ import shutil
 # program from another host (--debug-format=codeview).
 if shutil.which("clang-23") or shutil.which("clang"):
     config.available_features.add("clang")
+# lld, which that clang needs for it (a separate formula in Homebrew).
+if shutil.which("ld.lld", path=os.pathsep.join(
+        [config.llvm_tools_dir, os.environ.get("PATH", "")])):
+    config.available_features.add("lld")
 # llvm-pdbutil, which reads the .pdb files (--debug-format=codeview).
 if shutil.which("llvm-pdbutil", path=os.pathsep.join(
         [config.llvm_tools_dir, os.environ.get("PATH", "")])):
