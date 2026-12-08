@@ -134,6 +134,29 @@ llvm::DIType *CodeGenModule::buildDebugType(Type *T){
         DIB->createPointerType(
             DIB->createBasicType("char", 8, DW_ATE_unsigned_char), 64),
         "ansistring", DIUnitFile, 0, CU);
+  case Type::TK_ShortString: {
+    // The length byte and the characters, in a structure named for the
+    // capacity, which the formatters (editors/vscode/debug) match.
+    unsigned Max = llvm::cast<ShortStringType>(T)->getMaxLength();
+    std::string Name = "shortstring<" + std::to_string(Max) + ">";
+    llvm::DICompositeType *Fwd = DIB->createReplaceableCompositeType(
+        DW_TAG_structure_type, Name, CU, DIUnitFile, 0);
+    llvm::DIType *Chars = DIB->createArrayType(
+        Max * 8, 0, DIB->createBasicType("char", 8, DW_ATE_unsigned_char),
+        DIB->getOrCreateArray({DIB->getOrCreateSubrange(1, Max)}));
+    llvm::Metadata *Members[] = {
+        DIB->createMemberType(Fwd, "length", DIUnitFile, 0, 8, 0, 0,
+                              llvm::DINode::FlagZero,
+                              DIB->createBasicType("byte", 8, DW_ATE_unsigned)),
+        DIB->createMemberType(Fwd, "chars", DIUnitFile, 0, Max * 8, 0, 8,
+                              llvm::DINode::FlagZero, Chars),
+    };
+    llvm::DICompositeType *Def = DIB->createStructType(
+        CU, Name, DIUnitFile, 0, (Max + 1) * 8, 0, llvm::DINode::FlagZero,
+        nullptr, DIB->getOrCreateArray(Members));
+    Fwd->replaceAllUsesWith(Def);
+    return Def;
+  }
   case Type::TK_Span: {
     llvm::DICompositeType *Fwd = DIB->createReplaceableCompositeType(
         llvm::dwarf::DW_TAG_structure_type, T->getName(), CU, DIUnitFile, 0);

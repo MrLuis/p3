@@ -1,4 +1,5 @@
-# GDB pretty-printers for P3 values: ansistring, "array of T" and TSpan<T>.
+# GDB pretty-printers for P3 values: ansistring, short strings, "array of T"
+# and TSpan<T>.
 # Loaded by the P3 debug provider (cppdbg backend): source p3_gdb.py
 # Layouts (runtime/ansi.c): a string points at its characters, with the
 # length (int64) at p-8 and the reference count at p-16 (-1: a literal).
@@ -34,6 +35,19 @@ class AnsiStringPrinter:
         text = data.decode('utf-8', errors='replace').replace("'", "''")
         more = '...' if n > MAX_CHARS else ''
         return "'%s%s' (length=%d)" % (text, more, n)
+
+
+class ShortStringPrinter:
+    def __init__(self, val):
+        self.val = val
+
+    def to_string(self):
+        n = int(self.val['length'])
+        chars = self.val['chars']
+        # (a variable not yet assigned can hold any length)
+        shown = min(n, chars.type.sizeof)
+        text = bytes(int(chars[i + 1]) for i in range(shown)).decode('utf-8', errors='replace')
+        return "'%s' (length=%d)" % (text.replace("'", "''"), n)
 
 
 class DynArrayPrinter:
@@ -88,6 +102,8 @@ def lookup(val):
     if name.startswith('array of '):
         return DynArrayPrinter(val)
     base = t.strip_typedefs()
+    if base.code == gdb.TYPE_CODE_STRUCT and (base.tag or '').startswith('shortstring<'):
+        return ShortStringPrinter(val)
     if base.code == gdb.TYPE_CODE_STRUCT and (base.tag or '').lower().startswith(('tspan', 'treadonlyspan')):
         return SpanPrinter(val)
     return None

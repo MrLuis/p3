@@ -341,6 +341,35 @@ begin
       buildDebugType := typedefType('ansistring',
         pointerType(basicType('char', 8, 'DW_ATE_unsigned_char'),
                     'DW_TAG_pointer_type'));
+    tyShortString: { the length byte and the characters, named for the capacity }
+      begin
+        s := 'shortstring<' + intToStr(t^.maxLength) + '>';
+        def := irMetaPlaceholder;
+        intT := basicType('byte', 8, 'DW_ATE_unsigned');
+        elemDI := arrayType(t^.maxLength * 8, basicType('char', 8, 'DW_ATE_unsigned_char'),
+                            subrange(1, t^.maxLength));
+        listInit(elems);
+        listAdd(elems, md(false, '!DIDerivedType(tag: DW_TAG_member, name: "length", scope: ' +
+                          ref(def) + ', file: ' + ref(unitFile) + ', baseType: ' + ref(intT) +
+                          ', size: 8)', unitFile, def, intT, nil));
+        listAdd(elems, md(false, '!DIDerivedType(tag: DW_TAG_member, name: "chars", scope: ' +
+                          ref(def) + ', file: ' + ref(unitFile) + ', baseType: ' + ref(elemDI) +
+                          sizeField('size', t^.maxLength * 8) + ', offset: 8)',
+                          unitFile, def, elemDI, nil));
+        tup := mdTuple(elems);
+        listFree(elems);
+        bufInit(b);
+        bufAdd(b, '!DICompositeType(tag: DW_TAG_structure_type, name: ' + mdStr(s) +
+                  ', file: ' + ref(unitFile) + sizeField('size', (t^.maxLength + 1) * 8) +
+                  ', elements: ' + ref(tup) + ')');
+        listInit(elems);
+        listAdd(elems, unitFile);
+        listAdd(elems, tup);
+        irMetaFill(def, b, elems);
+        listFree(elems);
+        bufFree(b);
+        buildDebugType := def;
+      end;
     tySpan: { its data pointer and element count }
       begin
         def := irMetaPlaceholder;
