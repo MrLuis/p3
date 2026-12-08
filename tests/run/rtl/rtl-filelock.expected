@@ -1,0 +1,25 @@
+two openers with no share mode
+  again: opened, 4 bytes
+  writing: opened, 4 bytes
+held fmShareExclusive
+  Exclusive: EFOpenError
+  DenyWrite: EFOpenError
+  create, Exclusive: EFCreateError
+  create, DenyWrite: EFCreateError
+  not truncated: 4
+held fmShareDenyWrite
+  a second DenyWrite reader: opened
+  Exclusive: EFOpenError
+  create, Exclusive: EFCreateError
+  Exclusive, one reader left: EFOpenError
+  Exclusive, none left: opened, 4 bytes
+held fmShareDenyWrite by a reader
+  a DenyWrite writer: EFOpenError
+  create, DenyWrite: EFCreateError
+  not truncated: 4
+held fmShareDenyWrite by a writer
+  a second DenyWrite writer: EFOpenError
+  a DenyWrite reader: EFOpenError
+  a DenyWrite writer, free: opened, 4 bytes
+  create, Exclusive, free: opened, 0 bytes
+a new file with a lock: 0 4 4

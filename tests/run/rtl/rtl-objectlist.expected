@@ -1,0 +1,34 @@
+owns by default TRUE
+01
+added (3): a b c
+IndexOf 2 -1
+First a Last c
+FindInstanceOf 2 1 -1 -1
+delete
+  free a
+now (2): b c
+remove   free c
+1
+now (1): b
+extract
+now (0):
+still alive b
+replace
+  free b
+now (4): e d nil 0
+moved (3): 0 d e
+sorted (3): 0 d e
+shrink
+  free e
+now (2): 0 d
+clear
+  free d
+  free 0
+now (0):
+through TList
+  free f
+destroy
+  free g
+not owned: mine
+  free mine
+EListError

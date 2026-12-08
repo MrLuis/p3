@@ -1,0 +1,108 @@
+-- memory
+empty: pos=0 size=0
+write 11
+written: pos=11 size=11
+seek begin 0
+read 5 ho#
+seek current 6
+read past end 5 w
+seek end 6
+seek origin 2 4
+overwrote: pos=13 size=13
+hello WORLD!!
+past end: pos=16 size=13
+read there 0
+wrote past end: pos=17 size=17
+shrunk: pos=5 size=5
+hello
+cleared: pos=0 size=0
+ABCDEFGHIJKLMNO....ansi
+65 17218 1195787588 5714589967255750984
+ansi 4
+123456789 -5
+EReadError: Stream read error
+read nothing 0 wrote nothing 0
+Clear: pos=0 size=0
+Memory af
+Abcdef
+LoadFromFile: pos=6 size=6
+Abcdef
+LoadFromStream: pos=3 size=6
+CopyFrom all 6
+AbcAbcdef
+CopyFrom 3 3
+AbcAbcdefcde
+source: pos=5 size=6
+EReadError
+grown: pos=6 size=200000
+big copy: pos=200000 size=200000
+-- file
+name data.bin
+empty: pos=0 size=0
+write 11
+written: pos=11 size=11
+seek begin 0
+read 5 ho#
+seek current 6
+read past end 5 w
+seek end 6
+seek origin 2 4
+overwrote: pos=13 size=13
+hello WORLD!!
+past end: pos=16 size=13
+read there 0
+wrote past end: pos=17 size=17
+shrunk: pos=5 size=5
+hello
+cleared: pos=0 size=0
+ABCDEFGHIJKLMNO....ansi
+65 17218 1195787588 5714589967255750984
+ansi 4
+123456789 -5
+EReadError: Stream read error
+read nothing 0 wrote nothing 0
+reopened: pos=0 size=9
+persisted
+write to read-only <= 0: TRUE
+persisted
+read, write, read: r
+pprsisted
+PErsisted
+fmCreate truncates: pos=0 size=0
+EFOpenError
+EFCreateError
+-- string
+empty: pos=0 size=0
+write 11
+written: pos=11 size=11
+seek begin 0
+read 5 ho#
+seek current 6
+read past end 5 w
+seek end 6
+seek origin 2 4
+overwrote: pos=13 size=13
+hello WORLD!!
+past end: pos=16 size=13
+read there 0
+wrote past end: pos=17 size=17
+shrunk: pos=5 size=5
+hello
+cleared: pos=0 size=0
+ABCDEFGHIJKLMNOansi
+65 17218 1195787588 5714589967255750984
+123456789 -5
+EReadError: Stream read error
+read nothing 0 wrote nothing 0
+created: pos=0 size=12
+initial text
+ReadString [initial]
+after: pos=7 size=12
+ReadString [ text]
+INITial text
+after: pos=4 size=12
+INITial text more
+saved 6 TRUE
+3 a,b,c
+loaded: pos=11 size=11
+3 a,b,c

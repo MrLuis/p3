@@ -1,5 +1,6 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
-{ p3's Classes: TList and TStringList with Free Pascal's names and results.
+{ p3's Classes: TList, TStringList and the streams with Free Pascal's names
+  and results. (TObjectList is in contnrs, as in Free Pascal.)
   Needs --mode=objfpc. }
 unit classes;
 
@@ -14,6 +15,31 @@ uses classes_needs_mode_objfpc;
 const
   MaxListSize = high(longint) div 16;
 
+  { TFileStream.Create's mode: how to open, or'ed with what to share.
+    No share mode locks nothing (unlike Free Pascal on Unix, where that
+    is exclusive), as does fmShareDenyNone. The others:
+    - Windows enforces them against every program.
+    - Linux and macOS have advisory locks (flock), which stop only openers
+      that ask for one: fmShareExclusive takes an exclusive lock;
+      fmShareDenyWrite a shared one to read and an exclusive one to write,
+      so a writer excludes other writers and such readers, as on Windows
+      (Free Pascal takes a shared one for writers too); fmShareDenyRead
+      none. }
+  fmCreate = $FF00;
+  fmOpenRead = 0;
+  fmOpenWrite = 1;
+  fmOpenReadWrite = 2;
+  fmShareCompat = $00;
+  fmShareExclusive = $10;
+  fmShareDenyWrite = $20;
+  fmShareDenyRead = $30;
+  fmShareDenyNone = $40;
+
+  { TStream.Seek's origin (or TSeekOrigin) }
+  soFromBeginning = 0;
+  soFromCurrent = 1;
+  soFromEnd = 2;
+
 type
   TPointerList = array[0..MaxListSize - 1] of pointer;
   PPointerList = ^TPointerList;
@@ -27,6 +53,109 @@ type
   EStreamError = class(Exception);
   EFCreateError = class(EStreamError);
   EFOpenError = class(EStreamError);
+  EFilerError = class(EStreamError);
+  EReadError = class(EFilerError);
+  EWriteError = class(EFilerError);
+
+  TSeekOrigin = (soBeginning, soCurrent, soEnd);
+
+  { A sequence of bytes with a position. Read and Write move what they can
+    and return how much; ReadBuffer and WriteBuffer move all or raise. }
+  TStream = class
+  private
+    function GetPosition: int64;
+    procedure SetPosition(const Value: int64);
+  protected
+    function GetSize: int64; virtual;
+    procedure SetSize(const NewSize: int64); virtual;
+  public
+    function Read(var Buffer; Count: longint): longint; virtual;
+    function Write(const Buffer; Count: longint): longint; virtual;
+    function Seek(const Offset: int64; Origin: TSeekOrigin): int64; overload; virtual;
+    function Seek(Offset: longint; Origin: word): longint; overload;
+    procedure ReadBuffer(var Buffer; Count: longint);
+    procedure WriteBuffer(const Buffer; Count: longint);
+    { Count bytes from Source's position; 0: all of Source, from its start }
+    function CopyFrom(Source: TStream; Count: int64): int64;
+    function ReadByte: byte;
+    function ReadWord: word;
+    function ReadDWord: cardinal;
+    function ReadQWord: QWord;
+    procedure WriteByte(b: byte);
+    procedure WriteWord(w: word);
+    procedure WriteDWord(d: cardinal);
+    procedure WriteQWord(q: QWord);
+    { a 4-byte length, then the characters }
+    function ReadAnsiString: string;
+    procedure WriteAnsiString(const S: string); virtual;
+    property Position: int64 read GetPosition write SetPosition;
+    property Size: int64 read GetSize write SetSize;
+  end;
+
+  { A stream over bytes held in memory }
+  TCustomMemoryStream = class(TStream)
+  private
+    FData: array of byte;   { its length is the capacity }
+    FSize, FPosition: int64;
+    function GetMemory: pointer;
+    procedure Reserve(NewCapacity: int64);
+    function WriteData(const Buffer; Count: longint): longint;
+    procedure Resize(NewSize: int64);
+  protected
+    function GetSize: int64; override;
+  public
+    function Read(var Buffer; Count: longint): longint; override;
+    function Seek(const Offset: int64; Origin: TSeekOrigin): int64; override;
+    procedure SaveToStream(Stream: TStream);
+    procedure SaveToFile(const FileName: string);
+    { valid until the stream grows; nil while nothing was ever written }
+    property Memory: pointer read GetMemory;
+  end;
+
+  TMemoryStream = class(TCustomMemoryStream)
+  public
+    procedure SetSize(const NewSize: int64); override;
+    function Write(const Buffer; Count: longint): longint; override;
+    procedure Clear;
+    { The whole of Stream, replacing what is here. As in Free Pascal, the
+      position stays, or moves back to the new end if it was past it. }
+    procedure LoadFromStream(Stream: TStream);
+    procedure LoadFromFile(const FileName: string);
+  end;
+
+  TStringStream = class(TCustomMemoryStream)
+  private
+    function GetDataString: string;
+  protected
+    procedure SetSize(const NewSize: int64); override;
+  public
+    constructor Create(const AString: string);
+    function Write(const Buffer; Count: longint): longint; override;
+    function ReadString(Count: longint): string;
+    procedure WriteString(const AString: string);
+    { as in Free Pascal: the characters only, with no length }
+    procedure WriteAnsiString(const S: string); override;
+    property DataString: string read GetDataString;
+  end;
+
+  { A file, unbuffered: what is written is the file's at once }
+  TFileStream = class(TStream)
+  private
+    FFile: pointer;
+    FHandle: longint;
+    FMode: word;
+    FFileName: string;
+  protected
+    procedure SetSize(const NewSize: int64); override;
+  public
+    constructor Create(const AFileName: string; Mode: word);
+    destructor Destroy; override;
+    function Read(var Buffer; Count: longint): longint; override;
+    function Write(const Buffer; Count: longint): longint; override;
+    function Seek(const Offset: int64; Origin: TSeekOrigin): int64; override;
+    property FileName: string read FFileName;
+    property Handle: longint read FHandle;
+  end;
 
   TPersistent = class
   private
@@ -129,6 +258,9 @@ type
     procedure Insert(Index: longint; const S: string); virtual; abstract;
     procedure InsertObject(Index: longint; const S: string; AObject: TObject);
     procedure LoadFromFile(const FileName: string); virtual;
+    { from the stream's position to its end }
+    procedure LoadFromStream(Stream: TStream); virtual;
+    procedure SaveToStream(Stream: TStream); virtual;
     procedure Move(CurIndex, NewIndex: longint); virtual;
     procedure SaveToFile(const FileName: string); virtual;
     property Capacity: longint read GetCapacity write SetCapacity;
@@ -262,12 +394,588 @@ function c_fread(p: pointer; size, n: int64; f: pointer): int64; cdecl; external
 function c_fwrite(p: pointer; size, n: int64; f: pointer): int64; cdecl; external name 'fwrite';
 function sys_strerror: pchar; cdecl; external name '__pas_sys_strerror';
 
+{ TFileStream works on the descriptor of a FILE it never reads or writes
+  through, so nothing is buffered. }
+{$IFDEF MSWINDOWS}
+function c_fileno(f: pointer): longint; cdecl; external name '_fileno';
+function c_read(fd: longint; p: pointer; n: cardinal): longint; cdecl; external name '_read';
+function c_write(fd: longint; p: pointer; n: cardinal): longint; cdecl; external name '_write';
+function c_lseek(fd: longint; offset: int64; whence: longint): int64; cdecl; external name '_lseeki64';
+function c_truncate(fd: longint; size: int64): longint; cdecl; external name '_chsize_s';
+{ its share flags have the values of fmShareExclusive .. fmShareDenyNone }
+function c_fsopen(name, mode: pchar; share: longint): pointer; cdecl; external name '_fsopen';
+{$ELSE}
+function c_fileno(f: pointer): longint; cdecl; external name 'fileno';
+function c_read(fd: longint; p: pointer; n: int64): int64; cdecl; external name 'read';
+function c_write(fd: longint; p: pointer; n: int64): int64; cdecl; external name 'write';
+function c_lseek(fd: longint; offset: int64; whence: longint): int64; cdecl; external name 'lseek';
+function c_truncate(fd: longint; size: int64): longint; cdecl; external name 'ftruncate';
+function c_flock(fd, operation: longint): longint; cdecl; external name 'flock';
+{$ENDIF}
+
 { The methods named Move and Delete hide the system's routines. }
 procedure moveBytes(src, dst: pointer; n: int64);
 begin
   unsafe
   if n > 0 then
     move(PByteArray(src)^[0], PByteArray(dst)^[0], n);
+end;
+end;
+
+{ TStream }
+
+const
+  SReadError = 'Stream read error';
+  SWriteError = 'Stream write error';
+  CopyBlock = 65536;
+
+function TStream.GetPosition: int64;
+begin
+  Result := Seek(int64(0), soCurrent);
+end;
+
+procedure TStream.SetPosition(const Value: int64);
+begin
+  Seek(Value, soBeginning);
+end;
+
+function TStream.GetSize: int64;
+var
+  at: int64;
+begin
+  at := Seek(int64(0), soCurrent);
+  Result := Seek(int64(0), soEnd);
+  Seek(at, soBeginning);
+end;
+
+procedure TStream.SetSize(const NewSize: int64);
+begin
+end;
+
+function TStream.Read(var Buffer; Count: longint): longint;
+begin
+  Result := 0;
+end;
+
+function TStream.Write(const Buffer; Count: longint): longint;
+begin
+  Result := 0;
+end;
+
+function TStream.Seek(const Offset: int64; Origin: TSeekOrigin): int64;
+begin
+  Result := 0;
+  raise EStreamError.Create(ClassName + ' cannot seek');
+end;
+
+function TStream.Seek(Offset: longint; Origin: word): longint;
+var
+  o: TSeekOrigin;
+begin
+  case Origin of
+    soFromCurrent: o := soCurrent;
+    soFromEnd: o := soEnd;
+  else
+    o := soBeginning;
+  end;
+  Result := Seek(int64(Offset), o);
+end;
+
+procedure TStream.ReadBuffer(var Buffer; Count: longint);
+var
+  p: PChar;
+  done, n: longint;
+begin
+  unsafe
+  p := PChar(@Buffer);
+  done := 0;
+  while done < Count do
+  begin
+    n := Read(p[done], Count - done);
+    if n <= 0 then
+      raise EReadError.Create(SReadError);
+    done := done + n;
+  end;
+end;
+end;
+
+procedure TStream.WriteBuffer(const Buffer; Count: longint);
+var
+  p: PChar;
+  done, n: longint;
+begin
+  unsafe
+  p := PChar(@Buffer);
+  done := 0;
+  while done < Count do
+  begin
+    n := Write(p[done], Count - done);
+    if n <= 0 then
+      raise EWriteError.Create(SWriteError);
+    done := done + n;
+  end;
+end;
+end;
+
+function TStream.CopyFrom(Source: TStream; Count: int64): int64;
+var
+  buf: array of byte;
+  left: int64;
+  n: longint;
+begin
+  if Count = 0 then
+  begin
+    Source.Position := 0;
+    Count := Source.Size;
+  end;
+  Result := Count;
+  buf := nil;
+  SetLength(buf, CopyBlock);
+  left := Count;
+  while left > 0 do
+  begin
+    if left > CopyBlock then
+      n := CopyBlock
+    else
+      n := longint(left);
+    Source.ReadBuffer(buf[0], n);
+    WriteBuffer(buf[0], n);
+    left := left - n;
+  end;
+end;
+
+function TStream.ReadByte: byte;
+begin
+  Result := 0;
+  ReadBuffer(Result, sizeof(Result));
+end;
+
+function TStream.ReadWord: word;
+begin
+  Result := 0;
+  ReadBuffer(Result, sizeof(Result));
+end;
+
+function TStream.ReadDWord: cardinal;
+begin
+  Result := 0;
+  ReadBuffer(Result, sizeof(Result));
+end;
+
+function TStream.ReadQWord: QWord;
+begin
+  Result := 0;
+  ReadBuffer(Result, sizeof(Result));
+end;
+
+procedure TStream.WriteByte(b: byte);
+begin
+  WriteBuffer(b, sizeof(b));
+end;
+
+procedure TStream.WriteWord(w: word);
+begin
+  WriteBuffer(w, sizeof(w));
+end;
+
+procedure TStream.WriteDWord(d: cardinal);
+begin
+  WriteBuffer(d, sizeof(d));
+end;
+
+procedure TStream.WriteQWord(q: QWord);
+begin
+  WriteBuffer(q, sizeof(q));
+end;
+
+function TStream.ReadAnsiString: string;
+var
+  len: longint;
+begin
+  ReadBuffer(len, sizeof(len));
+  Result := '';
+  if len > 0 then
+  begin
+    { before the allocation: a length that is not there }
+    if len > Size - Position then
+      raise EReadError.Create(SReadError);
+    SetLength(Result, len);
+    ReadBuffer(Result[1], len);
+  end;
+end;
+
+procedure TStream.WriteAnsiString(const S: string);
+var
+  len: longint;
+begin
+  len := length(S);
+  WriteBuffer(len, sizeof(len));
+  if len > 0 then
+    WriteBuffer(S[1], len);
+end;
+
+{ TCustomMemoryStream }
+
+function TCustomMemoryStream.GetMemory: pointer;
+begin
+  unsafe
+  if length(FData) = 0 then
+    Result := nil
+  else
+    Result := @FData[0];
+end;
+end;
+
+function TCustomMemoryStream.GetSize: int64;
+begin
+  Result := FSize;
+end;
+
+procedure TCustomMemoryStream.Reserve(NewCapacity: int64);
+var
+  cap: int64;
+begin
+  cap := length(FData);
+  if NewCapacity <= cap then
+    exit;
+  if cap < 256 then
+    cap := 256;
+  while cap < NewCapacity do
+    cap := cap * 2;
+  SetLength(FData, cap);
+end;
+
+function TCustomMemoryStream.Read(var Buffer; Count: longint): longint;
+var
+  n: int64;
+begin
+  unsafe
+  Result := 0;
+  if (FPosition < 0) or (FPosition >= FSize) or (Count <= 0) then
+    exit;
+  n := FSize - FPosition;
+  if n > Count then
+    n := Count;
+  moveBytes(@FData[FPosition], @Buffer, n);
+  FPosition := FPosition + n;
+  Result := longint(n);
+end;
+end;
+
+function TCustomMemoryStream.WriteData(const Buffer; Count: longint): longint;
+var
+  last: int64;
+begin
+  unsafe
+  Result := 0;
+  if (FPosition < 0) or (Count <= 0) then
+    exit;
+  last := FPosition + Count;
+  Reserve(last);
+  { written past the end: zeros between }
+  if FPosition > FSize then
+    fillchar(FData[FSize], FPosition - FSize, 0);
+  moveBytes(@Buffer, @FData[FPosition], Count);
+  FPosition := last;
+  if last > FSize then
+    FSize := last;
+  Result := Count;
+end;
+end;
+
+procedure TCustomMemoryStream.Resize(NewSize: int64);
+begin
+  unsafe
+  if NewSize < 0 then
+    raise EStreamError.Create('Invalid stream size ' + IntToStr(NewSize));
+  Reserve(NewSize);
+  if NewSize > FSize then
+    fillchar(FData[FSize], NewSize - FSize, 0);
+  FSize := NewSize;
+  if FPosition > FSize then
+    FPosition := FSize;
+end;
+end;
+
+function TCustomMemoryStream.Seek(const Offset: int64; Origin: TSeekOrigin): int64;
+begin
+  case Origin of
+    soBeginning: FPosition := Offset;
+    soCurrent: FPosition := FPosition + Offset;
+    soEnd: FPosition := FSize + Offset;
+  end;
+  Result := FPosition;
+end;
+
+procedure TCustomMemoryStream.SaveToStream(Stream: TStream);
+var
+  done: int64;
+  n: longint;
+begin
+  done := 0;
+  while done < FSize do
+  begin
+    if FSize - done > CopyBlock then
+      n := CopyBlock
+    else
+      n := longint(FSize - done);
+    Stream.WriteBuffer(FData[done], n);
+    done := done + n;
+  end;
+end;
+
+procedure TCustomMemoryStream.SaveToFile(const FileName: string);
+var
+  f: TFileStream;
+begin
+  f := TFileStream.Create(FileName, fmCreate);
+  try
+    SaveToStream(f);
+  finally
+    f.Free;
+  end;
+end;
+
+{ TMemoryStream }
+
+procedure TMemoryStream.SetSize(const NewSize: int64);
+begin
+  Resize(NewSize);
+end;
+
+function TMemoryStream.Write(const Buffer; Count: longint): longint;
+begin
+  Result := WriteData(Buffer, Count);
+end;
+
+procedure TMemoryStream.Clear;
+begin
+  FData := nil;
+  FSize := 0;
+  FPosition := 0;
+end;
+
+procedure TMemoryStream.LoadFromStream(Stream: TStream);
+var
+  n: int64;
+  done: int64;
+  part: longint;
+begin
+  if Stream = self then
+    exit;
+  Stream.Position := 0;
+  n := Stream.Size;
+  Resize(n);
+  done := 0;
+  while done < n do
+  begin
+    if n - done > CopyBlock then
+      part := CopyBlock
+    else
+      part := longint(n - done);
+    Stream.ReadBuffer(FData[done], part);
+    done := done + part;
+  end;
+end;
+
+procedure TMemoryStream.LoadFromFile(const FileName: string);
+var
+  f: TFileStream;
+begin
+  f := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    LoadFromStream(f);
+  finally
+    f.Free;
+  end;
+end;
+
+{ TStringStream }
+
+constructor TStringStream.Create(const AString: string);
+begin
+  WriteString(AString);
+  FPosition := 0;
+end;
+
+procedure TStringStream.SetSize(const NewSize: int64);
+begin
+  Resize(NewSize);
+end;
+
+function TStringStream.Write(const Buffer; Count: longint): longint;
+begin
+  Result := WriteData(Buffer, Count);
+end;
+
+function TStringStream.GetDataString: string;
+begin
+  Result := '';
+  if FSize > 0 then
+  begin
+    SetLength(Result, FSize);
+    unsafe
+      moveBytes(@FData[0], @Result[1], FSize);
+    end;
+  end;
+end;
+
+function TStringStream.ReadString(Count: longint): string;
+var
+  n: int64;
+begin
+  Result := '';
+  n := FSize - FPosition;
+  if n > Count then
+    n := Count;
+  if (FPosition < 0) or (n <= 0) then
+    exit;
+  SetLength(Result, n);
+  Read(Result[1], longint(n));
+end;
+
+procedure TStringStream.WriteString(const AString: string);
+begin
+  if length(AString) > 0 then
+    WriteBuffer(AString[1], length(AString));
+end;
+
+procedure TStringStream.WriteAnsiString(const S: string);
+begin
+  WriteString(S);
+end;
+
+{ TFileStream }
+
+constructor TFileStream.Create(const AFileName: string; Mode: word);
+var
+  how, why: string;
+  share: longint;
+  creating: boolean;
+{$IFNDEF MSWINDOWS}
+  lock: longint;
+{$ENDIF}
+
+  procedure Fail;
+  begin
+    why := StrPas(sys_strerror);
+    unsafe
+      if FFile <> nil then
+        c_fclose(FFile);
+    end;
+    FFile := nil;
+    if creating then
+      raise EFCreateError.Create('Unable to create file "' + AFileName + '": ' + why);
+    raise EFOpenError.Create('Unable to open file "' + AFileName + '": ' + why);
+  end;
+
+begin
+  unsafe
+  FFileName := AFileName;
+  FHandle := -1;
+  FFile := nil;
+  FMode := Mode and 3;
+  share := Mode and $F0;
+  creating := Mode and fmCreate = fmCreate;
+  if creating then
+  begin
+    FMode := fmOpenReadWrite;
+    how := 'w+b';
+  end
+  else if FMode = fmOpenRead then
+    how := 'rb'
+  else
+    how := 'r+b';
+  if (how = 'rb') and DirectoryExists(AFileName) then
+    raise EFOpenError.Create('Unable to open file "' + AFileName + '": it is a directory');
+{$IFDEF MSWINDOWS}
+  { a refused open, creating or not, leaves the file as it was }
+  if share = 0 then
+    share := fmShareDenyNone;
+  FFile := c_fsopen(pchar(AFileName), pchar(how), share);
+  if FFile = nil then
+    Fail;
+  FHandle := c_fileno(FFile);
+{$ELSE}
+  lock := 0;
+  if (share = fmShareExclusive) or
+     ((share = fmShareDenyWrite) and (FMode <> fmOpenRead)) then
+    lock := 2                              { LOCK_EX }
+  else if share = fmShareDenyWrite then
+    lock := 1;                             { LOCK_SH }
+  if creating and (lock <> 0) then
+  begin
+    { not truncated before the lock is ours: create it if missing ('ab'
+      keeps what is there), and empty it afterwards }
+    FFile := c_fopen(pchar(AFileName), 'ab');
+    if FFile = nil then
+      Fail;
+    c_fclose(FFile);
+    how := 'r+b';
+  end;
+  FFile := c_fopen(pchar(AFileName), pchar(how));
+  if FFile = nil then
+    Fail;
+  FHandle := c_fileno(FFile);
+  if lock <> 0 then
+  begin
+    if c_flock(FHandle, lock or 4) <> 0 then   { LOCK_NB: refused, not waited for }
+      Fail;
+    if creating and (c_truncate(FHandle, 0) <> 0) then
+      Fail;
+  end;
+{$ENDIF}
+end;
+end;
+
+destructor TFileStream.Destroy;
+begin
+  unsafe
+  if FFile <> nil then
+    c_fclose(FFile);
+  inherited Destroy;
+end;
+end;
+
+function TFileStream.Read(var Buffer; Count: longint): longint;
+begin
+  unsafe
+  Result := 0;
+  if (Count <= 0) or (FMode = fmOpenWrite) then
+    exit;
+  Result := longint(c_read(FHandle, @Buffer, Count));
+  if Result < 0 then
+    Result := 0;
+end;
+end;
+
+function TFileStream.Write(const Buffer; Count: longint): longint;
+begin
+  unsafe
+  Result := 0;
+  if (Count <= 0) or (FMode = fmOpenRead) then
+    exit;
+  Result := longint(c_write(FHandle, @Buffer, Count));
+  if Result < 0 then
+    Result := 0;
+end;
+end;
+
+{ -1, and the position unchanged, for one before the start of the file }
+function TFileStream.Seek(const Offset: int64; Origin: TSeekOrigin): int64;
+begin
+  unsafe
+  Result := c_lseek(FHandle, Offset, ord(Origin));
+end;
+end;
+
+{ The position becomes the new size, as in Free Pascal }
+procedure TFileStream.SetSize(const NewSize: int64);
+begin
+  unsafe
+  if (NewSize < 0) or (FMode = fmOpenRead) or (c_truncate(FHandle, NewSize) <> 0) then
+    raise EStreamError.Create('Unable to set the size of "' + FFileName + '"');
+  Seek(NewSize, soBeginning);
 end;
 end;
 
@@ -1285,6 +1993,33 @@ end;
 end;
 
 { TStringList }
+
+procedure TStrings.LoadFromStream(Stream: TStream);
+var
+  data: string;
+  chunk: array of char;
+  n: longint;
+begin
+  data := '';
+  chunk := nil;
+  SetLength(chunk, CopyBlock);
+  n := Stream.Read(chunk[0], CopyBlock);
+  while n > 0 do
+  begin
+    data := data + SpanToString(chunk[0..n - 1]);
+    n := Stream.Read(chunk[0], CopyBlock);
+  end;
+  SetTextStr(data);
+end;
+
+procedure TStrings.SaveToStream(Stream: TStream);
+var
+  data: string;
+begin
+  data := Text;
+  if length(data) > 0 then
+    Stream.WriteBuffer(data[1], length(data));
+end;
 
 destructor TStringList.Destroy;
 begin
