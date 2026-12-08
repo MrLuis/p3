@@ -128,6 +128,27 @@ function Time: TDateTime;
 function GetTickCount64: int64;
 procedure Sleep(ms: longint);
 
+{ Dates and times as text, with Free Pascal's and Delphi's format letters:
+    yy yyyy         year
+    m mm mmm mmmm   month, or its short or long English name
+    d dd ddd dddd   day, or the name of the weekday
+    ddddd dddddd    short date (yyyy-mm-dd), long date (5 March 2026)
+    h hh            hour; n nn minute (m mm too, after an hour and before a
+                    space or another field)
+    s ss            second; z zzz millisecond
+    t tt            short time (hh:nn), long time (hh:nn:ss)
+    am/pm a/p ampm  12-hour clock
+    c               short date and long time (no time at midnight)
+    / :             the date and time separators, - and :
+  Text in single or double quotes, and any other character, is copied as
+  written (Free Pascal 3.2.2 upper-cases it outside quotes); an empty format
+  is c. The formats and names are fixed: there are no locale settings, which
+  in Free Pascal give c, t and ddddd other defaults. }
+function FormatDateTime(const fmt: string; d: TDateTime): string;
+function DateTimeToStr(d: TDateTime): string;
+function DateToStr(d: TDateTime): string;
+function TimeToStr(d: TDateTime): string;
+
 (* GUIDs (TGUID is predeclared): the text form is
    '{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}', upper case when written, either
    case when read. CreateGUID makes a random (version 4) one and returns 0,
@@ -1731,6 +1752,208 @@ begin
   sys_localtime(f);
   Time := EncodeTime(f[3], f[4], f[5], f[6]);
 end;
+end;
+
+{ whether fmt asks for a 12-hour clock: am/pm, a/p or ampm outside quotes }
+function twelveHourClock(const fmt: string): boolean;
+var
+  i: longint;
+  quote: char;
+begin
+  twelveHourClock := false;
+  quote := #0;
+  for i := 1 to length(fmt) do
+    if quote <> #0 then
+    begin
+      if fmt[i] = quote then
+        quote := #0;
+    end
+    else if (fmt[i] = '''') or (fmt[i] = '"') then
+      quote := fmt[i]
+    else if SameText(copy(fmt, i, 5), 'am/pm') or SameText(copy(fmt, i, 3), 'a/p')
+            or SameText(copy(fmt, i, 4), 'ampm') then
+      twelveHourClock := true;
+end;
+
+function FormatDateTime(const fmt: string; d: TDateTime): string;
+const
+  months: array[1..12] of string = ('January', 'February', 'March', 'April',
+    'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December');
+  days: array[1..7] of string = ('Sunday', 'Monday', 'Tuesday', 'Wednesday',
+    'Thursday', 'Friday', 'Saturday');
+var
+  res: string;
+  year, month, day, hour, minute, second, ms, h: word;
+  i, n, k: longint;
+  c, quote: char;
+  clock12, afterHour, isMarker: boolean;
+
+  { v with at least width digits }
+  procedure number(v, width: longint);
+  var
+    s: string;
+  begin
+    s := IntToStr(v);
+    while length(s) < width do
+      s := '0' + s;
+    res := res + s;
+  end;
+
+  { am or pm, in the case the marker was written in }
+  procedure marker(const am, pm: string);
+  begin
+    if hour < 12 then
+      res := res + am
+    else
+      res := res + pm;
+  end;
+
+begin
+  if fmt = '' then
+  begin
+    FormatDateTime := FormatDateTime('c', d);
+    exit;
+  end;
+  DecodeDate(d, year, month, day);
+  DecodeTime(d, hour, minute, second, ms);
+  clock12 := twelveHourClock(fmt);
+  afterHour := false;
+  res := '';
+  i := 1;
+  while i <= length(fmt) do
+  begin
+    c := LowerCase(copy(fmt, i, 1))[1];
+    n := 1;
+    while (i + n <= length(fmt)) and (LowerCase(copy(fmt, i + n, 1)) = c) do
+      n := n + 1;
+    isMarker := false;
+    case c of
+      'y':
+        if n <= 2 then
+          number(year mod 100, 2)
+        else
+          number(year, 4);
+      'm':
+        if afterHour and (n <= 2) then
+          number(minute, n)
+        else if n <= 2 then
+          number(month, n)
+        else if n = 3 then
+          res := res + copy(months[month], 1, 3)
+        else
+          res := res + months[month];
+      'd':
+        case n of
+          1, 2: number(day, n);
+          3: res := res + copy(days[DayOfWeek(d)], 1, 3);
+          4: res := res + days[DayOfWeek(d)];
+          5: res := res + FormatDateTime('yyyy-mm-dd', d);
+        else
+          res := res + FormatDateTime('d mmmm yyyy', d);
+        end;
+      'h':
+        begin
+          h := hour;
+          if clock12 then
+          begin
+            h := hour mod 12;
+            if h = 0 then
+              h := 12;
+          end;
+          if n = 1 then
+            number(h, 1)
+          else
+            number(h, 2);
+        end;
+      'n':
+        if n = 1 then
+          number(minute, 1)
+        else
+          number(minute, 2);
+      's':
+        if n = 1 then
+          number(second, 1)
+        else
+          number(second, 2);
+      'z':
+        if n < 3 then
+          number(ms, 1)
+        else
+          number(ms, 3);
+      't':
+        if n = 1 then
+          res := res + FormatDateTime('hh:nn', d)
+        else
+          res := res + FormatDateTime('hh:nn:ss', d);
+      'c':
+        begin
+          n := 1;
+          res := res + FormatDateTime('yyyy-mm-dd', d);
+          if (hour <> 0) or (minute <> 0) or (second <> 0) then
+            res := res + ' ' + FormatDateTime('hh:nn:ss', d);
+        end;
+      'a':
+        if SameText(copy(fmt, i, 5), 'am/pm') then
+        begin
+          isMarker := true;
+          n := 5;
+          marker(copy(fmt, i, 2), copy(fmt, i + 3, 2));
+        end
+        else if SameText(copy(fmt, i, 3), 'a/p') then
+        begin
+          isMarker := true;
+          n := 3;
+          marker(copy(fmt, i, 1), copy(fmt, i + 2, 1));
+        end
+        else if SameText(copy(fmt, i, 4), 'ampm') then
+        begin
+          isMarker := true;
+          n := 4;
+          marker('AM', 'PM');
+        end
+        else
+          res := res + copy(fmt, i, n);
+      '/':
+        for k := 1 to n do
+          res := res + '-';
+      '''', '"':
+        begin
+          quote := fmt[i];
+          n := 1;
+          while (i + n <= length(fmt)) and (fmt[i + n] <> quote) do
+          begin
+            res := res + fmt[i + n];
+            n := n + 1;
+          end;
+          n := n + 1; { the closing quote }
+        end;
+    else
+      res := res + copy(fmt, i, n);
+    end;
+    { an m after an hour is a minute; punctuation and quoted text between them
+      keep it so, a space or another field does not }
+    if c = 'h' then
+      afterHour := true
+    else if isMarker or (c in ['y', 'm', 'd', 'n', 's', 'z', 't', 'c', ' ']) then
+      afterHour := false;
+    i := i + n;
+  end;
+  FormatDateTime := res;
+end;
+
+function DateTimeToStr(d: TDateTime): string;
+begin
+  DateTimeToStr := FormatDateTime('c', d);
+end;
+
+function DateToStr(d: TDateTime): string;
+begin
+  DateToStr := FormatDateTime('ddddd', d);
+end;
+
+function TimeToStr(d: TDateTime): string;
+begin
+  TimeToStr := FormatDateTime('tt', d);
 end;
 
 function GetTickCount64: int64;
