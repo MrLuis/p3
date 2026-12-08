@@ -95,8 +95,9 @@ Symbols.
 
 ### What you need
 
-- **p3 and p3-lsp.** Build them as in [build.md](build.md); `p3-lsp` is built
-  next to `p3`:
+- **p3 and p3-lsp.** The [releases](https://github.com/MrLuis/p3/releases)
+  have both, from 0.1.2-rc.2. Or build them as in [build.md](build.md); `p3-lsp`
+  is built next to `p3`:
 
   ```sh
   cmake -G Ninja -S . -B build
@@ -104,13 +105,19 @@ Symbols.
   ```
 
   The server runs the compiler's own analysis, so `p3-lsp` and `p3` should
-  come from the same build. Put `build/bin` on your `PATH` (or give the full
-  paths in the settings below).
-- **VS Code** 1.85 or later, and **Node.js** with npm to build the extension.
+  come from the same release or build. Put their `bin` directory on your `PATH`
+  (or give the full paths in the settings below).
+- **VS Code** 1.85 or later.
 
 ### 1. Install the extension
 
-The extension is not on the Marketplace yet; build the package and install it:
+Search for **P3 Pascal** in the Extensions view, or run
+`code --install-extension MrLuis.p3-lang`. It is on the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=MrLuis.p3-lang)
+and on [Open VSX](https://open-vsx.org/extension/MrLuis/p3-lang) (VSCodium,
+Cursor and others).
+
+To install it from the source instead (this needs **Node.js** with npm):
 
 ```sh
 cd editors/vscode

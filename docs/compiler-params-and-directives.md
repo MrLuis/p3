@@ -166,7 +166,9 @@ compiler).
   executable, which WinDbg, Visual Studio, `cppvsdbg` and the Windows
   profilers (WPA, Superluminal) read; DWARF they cannot. lld writes the
   `.pdb`: the Windows `p3` has it inside; from another host, p3 links through
-  `clang` (GNU ld, which `x86_64-w64-mingw32-gcc` uses, cannot). The Pascal
+  `clang` (GNU ld, which `x86_64-w64-mingw32-gcc` uses, cannot), so that host
+  needs `clang` and `lld` (on macOS, Homebrew's `lld` is a formula of its own:
+  `brew install lld`). The Pascal
   runtime's own code has no CodeView, so the debugger shows source for your
   program and its units only. A CodeView `.pdb` does not carry typedef
   names, so a string and a dynamic array are pointers to structures named

@@ -54,5 +54,11 @@ if the registries are not used.
 
 - The icon (`editors/vscode/icon.png`, 256×256) is a placeholder, a "P3" tile
   drawn by a script; replace the file with a real logo whenever there is one.
-- Nothing has been published: neither registry has the `MrLuis` publisher or
-  namespace yet, and the secrets are not set.
+- Open VSX shows the `MrLuis` namespace as unverified until the ownership
+  claim, [EclipseFdn/open-vsx.org#16904](https://github.com/EclipseFdn/open-vsx.org/issues/16904),
+  is granted.
+- Open VSX still publishes with `OVSX_PAT`. Once the namespace is owned,
+  register a trusted publisher there for `p3-lang` (the same repository and
+  workflow file), change the workflow's step to
+  `ovsx publish --trusted-publishing`, and after a release has gone out that
+  way delete the secret and revoke the token.
