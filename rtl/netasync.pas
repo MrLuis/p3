@@ -424,7 +424,7 @@ function NetListenTo(const host: string; Port, Backlog: Integer;
                      const opt: TNetListenOpts): TSocket;
 var
   addr: TSockAddrIn;
-  one: cint;
+  one, err: cint;
   s: TSocket;
 begin
   unsafe
@@ -466,13 +466,15 @@ begin
   end;
   if bind(s, @addr, sizeof(addr)) <> 0 then
   begin
+    err := errno;   { before the close, which resets it on Windows }
     libc_close(s);
-    raise ENetError.Create('net: bind failed (' + IntToStr(errno) + ')');
+    raise ENetError.Create('net: bind failed (' + IntToStr(err) + ')');
   end;
   if listen(s, Backlog) <> 0 then
   begin
+    err := errno;   { before the close, which resets it on Windows }
     libc_close(s);
-    raise ENetError.Create('net: listen failed (' + IntToStr(errno) + ')');
+    raise ENetError.Create('net: listen failed (' + IntToStr(err) + ')');
   end;
   Result := s;
 end;
@@ -625,6 +627,7 @@ var
   addr: TSockAddrIn;
   lit: cardinal;
   s, rc: TSocket;
+  err: cint;
 begin
   unsafe
   if inet_pton(AF_INET, pchar(Host), @lit) > 0 then
@@ -643,8 +646,9 @@ begin
     rc := connect(s, @addr, sizeof(addr));
     if (rc < 0) and (errno <> EINPROGRESS) and (errno <> EAGAIN) then
     begin
+      err := errno;   { before the close, which resets it on Windows }
       libc_close(s);
-      raise ENetError.Create('net: connect failed (' + IntToStr(errno) + ')');
+      raise ENetError.Create('net: connect failed (' + IntToStr(err) + ')');
     end;
     exit(NetConnectFinish(s));
   end;
@@ -916,6 +920,7 @@ function NetUdpBind(const Host: string; Port: Integer): TSocket;
 var
   addr: TSockAddrIn;
   s: TSocket;
+  err: cint;
 begin
   unsafe
   Result := -1;
@@ -926,8 +931,9 @@ begin
   NetMakePeer(Host, Port, @addr);
   if bind(s, @addr, sizeof(addr)) <> 0 then
   begin
+    err := errno;   { before the close, which resets it on Windows }
     libc_close(s);
-    raise ENetError.Create('net: bind failed (' + IntToStr(errno) + ')');
+    raise ENetError.Create('net: bind failed (' + IntToStr(err) + ')');
   end;
   Result := s;
 end;
