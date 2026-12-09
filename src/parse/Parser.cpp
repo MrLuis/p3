@@ -2898,6 +2898,23 @@ bool Parser::parseFormalParams(llvm::SmallVectorImpl<VarDecl *> &Params,
       Params.push_back(Ctx.create<VarDecl>(Name, TS, VarDecl::ValueParam));
       continue;
     }
+    // objfpc: `borrowed` / `scope` (not reserved words) before the
+    // parameter's kind or name.
+    bool IsBorrowed = false, IsScope = false;
+    auto borrowWord = [&] {
+      if (!outSwitch() || Close != tok::r_paren || !Tok.is(tok::identifier) ||
+          IsBorrowed || IsScope)
+        return;
+      bool B = Tok.getIdentifier() == "borrowed",
+           S = Tok.getIdentifier() == "scope";
+      if ((B || S) && (peekToken().is(tok::identifier) ||
+                       peekToken().isOneOf(tok::kw_var, tok::kw_const))) {
+        consumeToken();
+        IsBorrowed = B;
+        IsScope = S;
+      }
+    };
+    borrowWord();
     bool IsVar = tryConsume(tok::kw_var);
     bool IsConst = false, IsConstRef = false;
     if (!IsVar && Tok.is(tok::kw_const) && LangOpts.Mode != LangMode::ISO) {
@@ -2912,6 +2929,7 @@ bool Parser::parseFormalParams(llvm::SmallVectorImpl<VarDecl *> &Params,
       consumeToken();
       IsConst = IsConstRef = true;
     }
+    borrowWord(); // (`const scope F`)
     // objfpc: `out`, not a reserved word, is a var parameter here.
     bool IsOut = !IsVar && !IsConst && outSwitch() &&
                  Close == tok::r_paren && Tok.is(tok::identifier) &&
@@ -2974,6 +2992,10 @@ bool Parser::parseFormalParams(llvm::SmallVectorImpl<VarDecl *> &Params,
         V->setOutParam();
       if (IsConstRef)
         V->setConstRefParam();
+      if (IsBorrowed)
+        V->setBorrowed();
+      if (IsScope)
+        V->setScoped();
       Params.push_back(V);
     }
   } while (tryConsume(tok::semi));

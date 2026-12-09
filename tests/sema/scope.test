@@ -1,0 +1,21 @@
+; `borrowed` and `scope` parameters (objfpc): a borrowed one can only be used
+; during the call, so it is not stored, returned or kept by a closure; a
+; `scope` closure parameter (const, `reference to`) is also not copied, and
+; passes on only to another `scope` parameter.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/scope/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; Fine (the last routine) has no error.
+; RUN: not grep -E 'errors.pas:(8[5-9]|9[0-9])' %t.log
+; CHECK: errors.pas:19:11: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK: errors.pas:24:13: error: borrowed parameter 'B' can only be used during the call, so it cannot be returned
+; CHECK: errors.pas:29:8: error: borrowed parameter 'B' can only be used during the call, so it cannot be returned
+; CHECK: errors.pas:34:12: error: scope parameter 'F' can only be used during the call, so it cannot be copied
+; CHECK: errors.pas:41:8: error: scope parameter 'F' can only be used during the call, so it cannot be copied
+; CHECK: errors.pas:46:19: error: scope parameter 'F' can only be used during the call, so it cannot be copied
+; CHECK: errors.pas:56:8: error: scope parameter 'F' can only be used during the call, so it cannot be passed to a parameter that is not 'scope'
+; CHECK: errors.pas:61:22: error: 'B' in the list of what a lambda copies must be a variable that is not a borrowed parameter (a closure would keep it)
+; CHECK: errors.pas:66:33: error: this closure uses 'B', a borrowed parameter of 'Bad8b', which may not exist when the closure runs; copy it to a local variable first
+; CHECK: errors.pas:69:25: error: 'borrowed' applies to a reference (a class, interface, pointer, span, dynamic array or closure), not to 'R' of type 'TRec'
+; CHECK: errors.pas:73:23: error: 'scope' applies to a 'const' parameter of a 'reference to' type, not 'F' of type 'TProc'
+; CHECK: errors.pas:77:29: error: 'scope' applies to a 'const' parameter of a 'reference to' type, not 'N' of type 'integer'
+; CHECK: errors.pas:81:30: error: 'borrowed' applies to a value or 'const' parameter, not to the 'var' parameter 'B'

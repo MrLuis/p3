@@ -18,6 +18,65 @@ VarDecl *Checker::ownedVarOf(Expr *E){
 }
 
 
+/// `borrowed P: T` and `const scope F: reference to ...`: what a
+/// parameter may be.
+void Checker::checkBorrowedDecl(VarDecl *P){
+  if (!P->isBorrowed())
+    return;
+  Type *T = P->getType();
+  if (!T || T->isError())
+    return;
+  const Identifier &Id = P->getName();
+  if (P->isScoped()) {
+    auto *RT = llvm::dyn_cast<RoutineType>(T);
+    if (!RT || !RT->isReference() || !P->isConstParam()) {
+      Diags.error(Id.Loc,
+                  "'scope' applies to a 'const' parameter of a 'reference to' "
+                  "type, not '" + Id.Spelling + "' of type " + quoted(T),
+                  {Id.getRange()});
+      return;
+    }
+    return;
+  }
+  if (P->isVarParam()) {
+    Diags.error(Id.Loc,
+                "'borrowed' applies to a value or 'const' parameter, not to "
+                "the 'var' parameter '" + Id.Spelling + "'",
+                {Id.getRange()});
+    return;
+  }
+  if (!T->isClass() && !T->isInterface() && !T->isPointer() && !T->isSpan() &&
+      !T->isDynArray() && !T->isClosureType())
+    Diags.error(Id.Loc,
+                "'borrowed' applies to a reference (a class, interface, "
+                "pointer, span, dynamic array or closure), not to '" +
+                    Id.Spelling + "' of type " + quoted(T),
+                {Id.getRange()});
+}
+
+
+/// E, if it is a borrowed parameter (in parentheses or not).
+VarDecl *Checker::borrowedParamOf(Expr *E){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  auto *N = llvm::dyn_cast<NameRefExpr>(E);
+  auto *V = N && !N->getWith()
+                ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                : nullptr;
+  return V && V->isParam() && V->isBorrowed() ? V : nullptr;
+}
+
+
+void Checker::diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why){
+  Diags.error(E->getBeginLoc(),
+              std::string(BV->isScoped() ? "scope" : "borrowed") +
+                  " parameter '" + BV->getName().Spelling.str() +
+                  "' can only be used during the call, so it cannot be " +
+                  Why,
+              {E->getRange()});
+}
+
+
 /// E, if it is a variable freed when its routine ends: owned or autofree.
 VarDecl *Checker::scopeFreedVarOf(Expr *E){
   while (auto *P = llvm::dyn_cast<ParenExpr>(E))

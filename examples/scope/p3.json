@@ -1,0 +1,9 @@
+{
+  "name": "scope",
+  "version": "0.1.0",
+  "description": "borrowed and scope parameters: callbacks that keep their captures on the stack",
+  "main": "src/scope.pas",
+  "output": "bin/scope",
+  "mode": "objfpc",
+  "optimize": 2
+}

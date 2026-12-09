@@ -139,7 +139,7 @@
         },
         {
           "name": "storage.modifier.p3",
-          "match": "(?i)\\b(absolute|async|at|autofree|bitpacked|checked|compiletime|constref|cvar|default|explicit|external|forward|generator|generic|helper|iterator|move|on|operator|out|overload|owned|partial|private|protected|public|published|readonly|reference|rtlproc|specialize|static|strict|unchecked|unsafe|varargs|vector)\\b"
+          "match": "(?i)\\b(absolute|async|at|autofree|bitpacked|borrowed|checked|compiletime|constref|cvar|default|explicit|external|forward|generator|generic|helper|iterator|move|on|operator|out|overload|owned|partial|private|protected|public|published|readonly|reference|rtlproc|scope|specialize|static|strict|unchecked|unsafe|varargs|vector)\\b"
         },
         {
           "name": "storage.type.p3",

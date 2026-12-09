@@ -3379,6 +3379,74 @@ begin
     nullNarrow(PDecl(listGet(facts, i)));
 end;
 
+{ borrowed P: T and const scope F: a closure type: what a parameter may be. }
+procedure checkBorrowedDecl(p: PDecl);
+var
+  t: PType;
+begin
+  if not (p^.isBorrowedParam or p^.isScopedParam) then
+    exit;
+  t := p^.varType;
+  if (t = nil) or isError(t) then
+    exit;
+  if p^.isScopedParam then
+  begin
+    if (t^.kind <> tyRoutine) or not t^.routineReference or
+       (p^.varKind <> vkConstParam) then
+    begin
+      ms('''scope'' applies to a ''const'' parameter of a ''reference to'' type, not ''');
+      maN(p^.ident.spelling);
+      ma(''' of type ');
+      maT(t);
+      errR(p^.ident.loc, identRange(p^.ident));
+    end;
+    exit;
+  end;
+  if p^.varKind = vkVarParam then
+  begin
+    ms('''borrowed'' applies to a value or ''const'' parameter, not to the ''var'' parameter ''');
+    maN(p^.ident.spelling);
+    ma('''');
+    errR(p^.ident.loc, identRange(p^.ident));
+    exit;
+  end;
+  if not (t^.kind in [tyClass, tyInterface, tyPointer, tySpan, tyDynArray]) and
+     not isClosureType(t) then
+  begin
+    ms('''borrowed'' applies to a reference (a class, interface, pointer, span, ' +
+       'dynamic array or closure), not to ''');
+    maN(p^.ident.spelling);
+    ma(''' of type ');
+    maT(t);
+    errR(p^.ident.loc, identRange(p^.ident));
+  end;
+end;
+
+{ e, if it is a borrowed parameter (in parentheses or not). }
+function borrowedParamOf(e: PNode): PDecl;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if (e^.kind = nkNameRef) and (e^.refWith = nil) and (e^.refDecl <> nil) and
+     (e^.refDecl^.kind = dkVar) and
+     (e^.refDecl^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
+     (e^.refDecl^.isBorrowedParam or e^.refDecl^.isScopedParam) then
+    borrowedParamOf := e^.refDecl
+  else
+    borrowedParamOf := nil;
+end;
+
+procedure diagBorrowedEscape(bv: PDecl; e: PNode; const why: string);
+begin
+  if bv^.isScopedParam then
+    ms('scope parameter ''')
+  else
+    ms('borrowed parameter ''');
+  maN(bv^.ident.spelling);
+  ma(''' can only be used during the call, so it cannot be ' + why);
+  errR(e^.b, nodeRange(e));
+end;
+
 { The object of the owned variable ov would be kept (or returned)
   through e without move. }
 procedure diagOwnedEscape(ov: PDecl; e: PNode; returned: boolean);
@@ -8911,6 +8979,7 @@ begin
     p^.owner := r;
     p^.varType := resolveType(p^.varSpec, nil);
     checkParamDefault(p);
+    checkBorrowedDecl(p);
     if (p^.varType <> nil) and (p^.varType^.kind = tyUntyped) then
     begin
       ms('untyped parameter ''');
@@ -11370,7 +11439,7 @@ end;
   there is such a generic. Nil without one, and after a diagnostic. }
 function inferFor(const name: TIdent; var generics: TPtrList; const args: TPtrList;
                   want: PType): PDecl; forward;
-procedure completeLambda(a: PNode; want: PType); forward;
+procedure completeLambda(a: PNode; want: PType; scoped: boolean); forward;
 
 function inferSpecializationW(const name: TIdent; const args: TPtrList;
                               want: PType; var found: boolean;
@@ -11681,7 +11750,7 @@ var
     wantT := newRoutineType(wantParams, nil, rs^.rtCallConv = ccCDecl);
     wantT^.routineOfObject := rs^.rtOfObject;
     wantT^.routineReference := rs^.rtReference;
-    completeLambda(a, wantT);
+    completeLambda(a, wantT, false);
     rt := l^.resultType;
     if l^.lambdaBad or (rt = nil) or isError(rt) then
     begin
@@ -12855,7 +12924,7 @@ end;
 
 procedure declareAndCheckLambda(r: PDecl); forward;
 
-procedure completeLambda(a: PNode; want: PType);
+procedure completeLambda(a: PNode; want: PType; scoped: boolean);
 var
   r, p, wp, res: PDecl;
   i: longint;
@@ -12866,7 +12935,7 @@ begin
     exit;
   r^.lambdaDone := true;
   if want <> nil then
-    if want^.routineReference then
+    if want^.routineReference and not scoped then
       r^.isClosure := true;
   if want <> nil then
     if want^.routineOfObject then
@@ -13081,7 +13150,11 @@ begin
     else if containsFile(t) then
       why := 'of a type that can be copied, not a file'
     else if containsSpan(t) then
-      why := 'of a type that can be copied, not a span';
+      why := 'of a type that can be copied, not a span'
+    else if (d <> nil) and (d^.kind = dkVar) and
+            (d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
+            (d^.isBorrowedParam or d^.isScopedParam) then
+      why := 'a variable that is not a borrowed parameter (a closure would keep it)';
     if why <> '' then
     begin
       ms('''');
@@ -13135,6 +13208,12 @@ begin
     if (t <> nil) and (t^.kind in [tyClass, tyClassRef]) then
       exit('');
     exit('through the Self of ' + ofS + ' (a record, passed by reference)');
+  end;
+  if (v^.varKind <> vkVariable) and (v^.isBorrowedParam or v^.isScopedParam) then
+  begin
+    if v^.isScopedParam then
+      exit('a scope parameter of ' + ofS);
+    exit('a borrowed parameter of ' + ofS);
   end;
   if (v^.varKind = vkVariable) or (t = nil) then
     exit('');
@@ -13436,7 +13515,7 @@ begin
   if arg^.kind = nkAddrOf then { a lambda: its types }
   begin
     la := arg^.addrLambda;
-    completeLambda(arg, formal);
+    completeLambda(arg, formal, p^.isScopedParam);
     if la <> nil then
       if la^.lambdaBad then
         exit;
@@ -13447,6 +13526,10 @@ begin
     ofT := checkValueFor(formal, arg);
     if isError(ofT) then
       exit;
+    if (borrowedParamOf(arg) <> nil) and borrowedParamOf(arg)^.isScopedParam and
+       not p^.isScopedParam then
+      diagBorrowedEscape(borrowedParamOf(arg), arg,
+                         'passed to a parameter that is not ''scope''');
     if not isAssignable(formal, ofT) then
     begin
       ms('cannot pass a value of type ');

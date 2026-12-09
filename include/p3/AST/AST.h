@@ -1941,6 +1941,8 @@ private:
   bool Captured = false;        ///< set by Sema
   bool Owned = false;           ///< objfpc `x: TFoo owned` (or autofree)
   bool AutoFree = false;        ///< objfpc `x: TFoo autofree`: Owned, unchecked
+  bool Borrowed = false;        ///< objfpc `borrowed P: TFoo`: cannot escape the call
+  bool Scoped = false;          ///< objfpc `const scope F: reference to ...`: Borrowed, a stack lambda
   RaceQualifier Race = RaceQualifier::None; ///< objfpc `x: shared T`
   bool Inline = false;          ///< objfpc: declared by a `var` statement
   bool Carrier = false;         ///< see isCarrier
@@ -1996,6 +1998,16 @@ public:
   /// routine ends, however it ends; `move x` gives the object up.
   bool isOwned() const { return Owned; }
   void setOwned(bool O = true) { Owned = O; }
+  /// A `borrowed` parameter is only used during the call: it cannot be
+  /// stored (in a global, a field, a longer-lived variable), returned or
+  /// captured by a closure. A `scope` one (of a `reference to` type) is
+  /// also borrowed, and a lambda passed for it keeps its captures on the
+  /// caller's stack (no heap frame); it can only be called or passed on
+  /// to another `scope` parameter.
+  bool isBorrowed() const { return Borrowed || Scoped; }
+  void setBorrowed() { Borrowed = true; }
+  bool isScoped() const { return Scoped; }
+  void setScoped() { Scoped = true; }
   /// `x: TFoo autofree` (objfpc): freed like an owned variable (when it gets
   /// another object and when the routine ends, however it ends: it is
   /// owned for the code generator), but nothing else is checked: no `move`,

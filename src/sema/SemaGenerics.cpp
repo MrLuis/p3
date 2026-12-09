@@ -15,6 +15,7 @@ void Checker::resolveSignature(RoutineDecl *R){
     P->setOwner(R);
     P->setType(resolveType(P->getTypeSpec()));
     checkParamDefault(P);
+    checkBorrowedDecl(P);
     if (P->getType() && P->getType()->isUntyped())
       warnUnsafe(P->getLocation(),
                  "untyped parameter '" + P->getName().Spelling + "'",
@@ -2345,7 +2346,7 @@ bool Checker::congruent(llvm::ArrayRef<VarDecl *> A, Type *AResult,
 void Checker::checkRoutineArg(Expr *Arg, VarDecl *P, RoutineType *Formal){
   auto *LA = llvm::dyn_cast<AddrOfExpr>(Arg);
   if (LA) { // a lambda: its types
-    completeLambda(LA, Formal);
+    completeLambda(LA, Formal, P->isScoped());
     if (LA->getLambda() && LA->getLambda()->isLambdaBad())
       return;
   }
@@ -2354,6 +2355,8 @@ void Checker::checkRoutineArg(Expr *Arg, VarDecl *P, RoutineType *Formal){
     Type *AT = checkValueFor(Formal, Arg);
     if (AT->isError())
       return;
+    if (VarDecl *BV = borrowedParamOf(Arg); BV && BV->isScoped() && !P->isScoped())
+      diagBorrowedEscape(BV, Arg, "passed to a parameter that is not 'scope'");
     if (!isAssignable(Formal, AT))
       Diags.error(Arg->getBeginLoc(),
                   "cannot pass a value of type " + quoted(AT) + " to parameter '" +
@@ -2808,12 +2811,12 @@ Type *Checker::checkMethodAddr(AddrOfExpr *E){
 /// the current routine and in the current scope. Parameter types left
 /// out are Want's; the result type left out is Want's, or else the type
 /// of the body (set by visitAssignStmt). Then A is @routine.
-void Checker::completeLambda(AddrOfExpr *A, RoutineType *Want){
+void Checker::completeLambda(AddrOfExpr *A, RoutineType *Want, bool Scoped){
   RoutineDecl *R = A->getLambda();
   if (!R || R->isLambdaDone())
     return;
   R->setLambdaDone();
-  if (Want && Want->isReference())
+  if (Want && Want->isReference() && !Scoped)
     R->setClosure();
   if (Want && Want->isOfObject() && !makeMethodLambda(R, A))
     return;
@@ -2973,6 +2976,9 @@ bool Checker::completeCopyFactory(RoutineDecl *F, CallExpr *E, Type *Want){
       Why = "of a type that can be copied, not an open or untyped parameter";
     else if (containsFile(T))
       Why = "of a type that can be copied, not a file";
+    else if (auto *BV = llvm::dyn_cast_or_null<VarDecl>(D);
+             BV && BV->isParam() && BV->isBorrowed())
+      Why = "a variable that is not a borrowed parameter (a closure would keep it)";
     if (Why) {
       Diags.error(Id.Loc,
                   "'" + Id.Spelling + "' in the list of what a lambda copies "
@@ -3255,6 +3261,9 @@ std::string Checker::closureCannotUse(VarDecl *V){
                ? ""
                : "through the Self of " + Of + " (a record, passed by reference)";
   bool Param = V->getVarKind() != VarDecl::Variable;
+  if (Param && V->isBorrowed())
+    return std::string("a ") + (V->isScoped() ? "scope" : "borrowed") +
+           " parameter of " + Of;
   if (!Param || !T)
     return "";
   if (T->isOpenArray() || T->isArrayOfConst() || T->isUntyped())
