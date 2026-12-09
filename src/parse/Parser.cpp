@@ -382,6 +382,46 @@ TypeSpec *Parser::parseSpecializeType() {
                                         Ctx.copyArray<TypeSpec *>(TypeArgs));
 }
 
+bool Parser::startsWhere() {
+  return LangOpts.ObjKeywords && isIdentifierNamed("where") &&
+         peekToken().is(tok::identifier);
+}
+
+// where = "where" ident ":" constraint { "," constraint } .
+// constraint = "class" | "record" | "constructor" | type .
+void Parser::parseWhereClause() {
+  consumeToken(); // 'where'
+  TypeConstraint C;
+  if (!expectIdentifier(C.Param, "type parameter name after 'where'"))
+    return;
+  C.Loc = C.Param.Loc;
+  if (!expect(tok::colon, "after the type parameter in 'where'"))
+    return;
+  llvm::SmallVector<TypeSpec *, 2> Bases;
+  do {
+    if (Tok.is(tok::kw_class)) {
+      C.IsClass = true;
+      consumeToken();
+    } else if (Tok.is(tok::kw_record)) {
+      C.IsRecord = true;
+      consumeToken();
+    } else if (Tok.is(tok::kw_constructor)) {
+      C.IsConstructor = true;
+      consumeToken();
+    } else {
+      TypeSpec *T = parseTypeIdentifier("constraint");
+      if (!T)
+        return;
+      Bases.push_back(T);
+    }
+  } while (tryConsume(tok::comma));
+  C.Bases = Ctx.copyArray<TypeSpec *>(Bases);
+  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
+                                           GenericConstraints.end());
+  All.push_back(C);
+  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+}
+
 void Parser::parseTypeParamList() {
   consumeToken(); // '<'
   llvm::SmallVector<Identifier, 2> TypeParams;
@@ -392,7 +432,8 @@ void Parser::parseTypeParamList() {
     TypeParams.push_back(P);
     if (Tok.is(tok::colon)) {
       Diags.error(Tok.getLocation(),
-                  "constraints on type parameters are not supported yet");
+                  "write the constraints of type parameters in a 'where' "
+                  "clause: where " + P.Spelling + ": class");
       skipUntil({tok::greater, tok::semi});
     }
   } while (tryConsume(tok::comma) || tryConsume(tok::semi));
@@ -427,14 +468,18 @@ RoutineDecl *Parser::parseGenericMethodHeading(bool InRecord) {
   // (in a generic type, whose own type parameters are being collected)
   bool SavedParsing = ParsingGeneric;
   llvm::ArrayRef<Identifier> SavedParams = GenericTypeParams;
+  llvm::ArrayRef<TypeConstraint> SavedConstraints = GenericConstraints;
   ParsingGeneric = true;
   GenericTypeParams = {};
+  GenericConstraints = {};
   // (in an advanced record: as its methods, a class method static)
   RoutineDecl *R = InRecord ? parseMethodHeading(/*InRecord=*/true, ClassMethod)
                             : parseMethodHeading();
   llvm::ArrayRef<Identifier> Params = GenericTypeParams;
+  llvm::ArrayRef<TypeConstraint> Constraints = GenericConstraints;
   ParsingGeneric = SavedParsing;
   GenericTypeParams = SavedParams;
+  GenericConstraints = SavedConstraints;
   if (!R)
     return nullptr;
   if (Params.empty()) {
@@ -445,6 +490,7 @@ RoutineDecl *Parser::parseGenericMethodHeading(bool InRecord) {
     return nullptr;
   }
   R->setGeneric(Params, nullptr);
+  R->setConstraints(Constraints);
   R->setMemberKey(Ctx.getStrings().intern(
       (R->getName().Name + "<" + llvm::Twine(Params.size()) + ">").str()));
   if (ClassMethod)
@@ -476,6 +522,7 @@ RoutineDecl *Parser::parseGenericRoutine(bool HeadingOnly) {
   Recording = &Rec;
   ParsingGeneric = true;
   GenericTypeParams = {};
+  GenericConstraints = {};
   RoutineDecl *R = parseRoutineDecl(HeadingOnly);
   ParsingGeneric = false;
   Recording = SavedRec;
@@ -509,6 +556,7 @@ RoutineDecl *Parser::parseGenericRoutine(bool HeadingOnly) {
         Last = Last->NextMethod;
       Last->NextMethod = Toks;
       R->setGeneric(G->getTypeParams(), Toks);
+      R->setConstraints(GenericConstraints);
       R->setTemplateMember();
       return R;
     }
@@ -523,6 +571,7 @@ RoutineDecl *Parser::parseGenericRoutine(bool HeadingOnly) {
   }
   Toks->Tokens = Ctx.copyArray<Token>(Rec);
   R->setGeneric(GenericTypeParams, Toks);
+  R->setConstraints(GenericConstraints);
   return R;
 }
 
@@ -1200,12 +1249,14 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
       llvm::SmallVector<Token, 64> Rec;
       auto *SavedRec = Recording;
       Recording = &Rec;
+      GenericConstraints = {};
       TypeDecl *TD = parseTypeDecl(InMembers, /*Generic=*/true);
       Recording = SavedRec;
       if (TD) {
         Toks->Tokens = Ctx.copyArray<Token>(Rec);
         attachAttributes(Pending, {TD});
         TD->setGeneric(GenericTypeParams, Toks);
+        TD->setConstraints(GenericConstraints);
         GenericTypes[TD->getName().Name] = TD;
         Decls.push_back(TD);
       }
@@ -1246,12 +1297,15 @@ TypeDecl *Parser::parseTypeDecl(bool InMembers, bool Generic) {
           TypeParams.push_back(P);
           if (Tok.is(tok::colon)) {
             Diags.error(Tok.getLocation(),
-                        "constraints on type parameters are not supported yet");
+                        "write the constraints of type parameters in a "
+                        "'where' clause: where " + P.Spelling + ": class");
             skipUntil({tok::greater, tok::semi});
           }
         } while (tryConsume(tok::comma));
         ParamsOK = expect(tok::greater, "after the type parameters") &&
                    !TypeParams.empty();
+        while (ParamsOK && startsWhere()) // generic TBox<T> where T: class = ...
+          parseWhereClause();
       } else {
         ParamsOK = false;
       }
@@ -1632,6 +1686,11 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
       expect(tok::semi, "after 'rtlproc'");
       continue;
     }
+    if (ParsingGeneric && startsWhere()) { // generic F<T>(...); where T: IFoo;
+      parseWhereClause();
+      expect(tok::semi, "after the 'where' clause");
+      continue;
+    }
     // static: a class method's implementation repeating its declaration's
     // (Free Pascal; Sema checks it), or no effect on a plain routine
     if (isIdentifierNamed("static") && peekToken().is(tok::semi)) {
@@ -1824,6 +1883,12 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
     if (CallConv C = callConvOf(Tok); C != CallConv::Default) {
       takeCallConv(CC);
       if (!expect(tok::semi, std::string("after '") + callConvName(C) + "'"))
+        return nullptr;
+      continue;
+    }
+    if (ParsingGeneric && startsWhere()) { // generic M<T>(...); where T: IFoo;
+      parseWhereClause();
+      if (!expect(tok::semi, "after the 'where' clause"))
         return nullptr;
       continue;
     }
@@ -5655,6 +5720,13 @@ Expr *Parser::parseSelectors(Expr *Base) {
         return nullptr;
       return Ctx.create<SafeNavExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
                                      Base, Access, Hole);
+    }
+    // e? (objfpc): e's value, or an early return of its Err/None
+    if (Tok.is(tok::question) && LangOpts.Mode == LangMode::ObjFPC) {
+      SourceLocation Q = consumeToken();
+      Base = Ctx.create<PropagateExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
+                                       Base, Q);
+      continue;
     }
     if (Tok.is(tok::l_square)) {
       SourceLocation LBrack = consumeToken();

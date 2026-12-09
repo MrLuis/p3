@@ -1191,6 +1191,12 @@ public:
     IndentScope I(Indent);
     visitExpr(E->getOperand());
   }
+  void visitPropagateExpr(PropagateExpr *E) {
+    line("PropagateExpr");
+    end(E);
+    IndentScope I(Indent);
+    visitExpr(E->getOperand());
+  }
   void visitSpawnExpr(SpawnExpr *E) {
     line(E->isPoolRun() ? "SpawnExpr pool" : "SpawnExpr");
     end(E);

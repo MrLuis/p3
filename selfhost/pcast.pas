@@ -67,7 +67,7 @@ type
     nkIntegerLit, nkRealLit, nkStringLit, nkNameRef, nkParen, nkUnary,
     nkBinary, nkCall, nkFormatted, nkIndex, nkSlice, nkField, nkNil, nkDeref,
     nkSetCtor, nkAddrOf, nkAggregate, nkIndirectCall, nkInherited, nkMove,
-    nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkCaseExpr, nkAwait, nkSpawn,
+    nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkCaseExpr, nkAwait, nkPropagate, nkSpawn,
     nkSafeNav, nkCoalesce, nkWithCopy,
     { statements }
     nkEmpty, nkCompound, nkProcCall, nkAssign, nkIf, nkWhile, nkRepeat,
@@ -304,6 +304,9 @@ type
                    coResRef: PNode);
       { await e; spawn call (spawnPool: Pool.Run(call)) }
       nkAwait: (awaitOperand: PNode);
+      { e? (objfpc): e's value, or the early return of its Err/None. propQ:
+        the ?. Sema lowers it (lowCode) }
+      nkPropagate: (propOperand: PNode; propQ: TLoc);
       nkSpawn: (spawnCall: PNode; spawnPool: boolean);
       { an expression used for its effect (await e; spawn ...;) }
       nkExprStmt: (exprStmtExpr: PNode);
@@ -457,6 +460,17 @@ type
   TUnionVariant = record
     ident: TIdent;
     firstField, numFields: longint;
+  end;
+
+  { where T: class, constructor, IFoo<T> (objfpc): what the type argument
+    for the type parameter param must be; checked where the generic is
+    specialized. bases: of PTypeSpec }
+  PConstraint = ^TConstraint;
+  TConstraint = record
+    param: TIdent;
+    loc: TLoc;
+    isClass, isRecord, isConstructor: boolean;
+    bases: TPtrList;
   end;
 
   { A record of a with statement, or (objfpc) an object: of a with
@@ -749,6 +763,8 @@ type
         parameters, of PIdent; tgScope: the scope it is declared in (Sema) }
       dkType: (typeSpec: PTypeSpec; declType: PType; tgGeneric: boolean;
                tgParams: TPtrList; tgTokens, tgScope: pointer;
+               { its where clauses (of PConstraint) }
+               tgConstraints: TPtrList;
                { a generic type helper (generic TH<T> = type helper for
                  array of T): the one declared before it in scope (Sema
                  keeps them in a chain, the last declared first) }
@@ -779,6 +795,8 @@ type
                     not checked or compiled itself (Sema: the scope it is
                     declared in, and the declaration with its body) }
                   isGeneric: boolean; typeParams: TPtrList;
+                  { its where clauses (of PConstraint) }
+                  constraints: TPtrList;
                   genericTokens, genericScope: pointer; genericDef: PDecl;
                   { the implementation of a generic type's method
                     (TList.Add): a template too, parsed again for each

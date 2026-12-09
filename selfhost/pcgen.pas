@@ -4055,7 +4055,9 @@ begin
   if e^.lowCode <> nil then { a union value: built in its hidden variable }
   begin
     visitStmt(e^.lowCode);
-    exit(carriedValue(e^.lowResult^.refDecl));
+    if e^.lowResult^.kind = nkNameRef then
+      exit(carriedValue(e^.lowResult^.refDecl));
+    exit(emitAddress(e^.lowResult));
   end;
   if (e^.convOp <> nil) and not e^.convSuspended then
     exit(emitConversion(e)); { converted to a record: a temporary }
@@ -4070,7 +4072,8 @@ begin
   case e^.kind of
     nkTuple: emitAddress := emitTuple(e);
     nkWithCopy: emitAddress := emitWithCopy(e);
-    nkAwait, nkSpawn: emitAddress := visitExpr(e); { a structured result: in the task }
+    nkAwait, nkSpawn, nkPropagate:
+      emitAddress := visitExpr(e); { a structured result: in the task }
     nkCaseExpr:
       begin
         { the hidden variable, once set }
@@ -9646,9 +9649,9 @@ begin
   if e^.lowCode <> nil then { a union value: built in its hidden variable }
   begin
     visitStmt(e^.lowCode);
-    if isStructured(e^.typ) then
+    if (e^.lowResult^.kind = nkNameRef) and isStructured(e^.typ) then
       exit(carriedValue(e^.lowResult^.refDecl));
-    exit(emitAddress(e^.lowResult));
+    exit(visitExpr(e^.lowResult));
   end;
   if (e^.convOp <> nil) and not e^.convSuspended then
     visitExpr := emitConversion(e)

@@ -1605,6 +1605,145 @@ Type *Checker::checkVariantCtor(Expr *E, VariantDecl *VD,
 }
 
 
+/// The shape of a union `?` works on: Ok(Value) and Err(Error), or
+/// Some(Value) and None. Fail: the number of the variant that returns early
+/// (Err, None), Good: the other.
+static bool propagateShape(const RecordType *RT, unsigned &Good,
+                           unsigned &Fail, bool &IsResult){
+  if (!RT->isUnion() || RT->getVariants().size() != 2)
+    return false;
+  auto Find = [&](llvm::StringRef Name) -> int {
+    for (unsigned I = 0; I < 2; ++I)
+      if (RT->getVariants()[I].Name == Name)
+        return static_cast<int>(I);
+    return -1;
+  };
+  int Ok = Find("ok"), Err = Find("err"), Some = Find("some"),
+      None = Find("none");
+  auto Fields = [&](int I) { return RT->getVariants()[I].NumFields; };
+  if (Ok >= 0 && Err >= 0 && Fields(Ok) == 1 && Fields(Err) == 1) {
+    Good = Ok;
+    Fail = Err;
+    IsResult = true;
+    return true;
+  }
+  if (Some >= 0 && None >= 0 && Fields(Some) == 1 && Fields(None) == 0) {
+    Good = Some;
+    Fail = None;
+    IsResult = false;
+    return true;
+  }
+  return false;
+}
+
+
+/// e?: `tmp := e; if tmp is the Err/None then begin ret := the same Err/None
+/// (in the function's result type); Exit(ret) end;`, whose value is tmp's
+/// Ok/Some value.
+Type *Checker::visitPropagateExpr(PropagateExpr *E){
+  Type *T = check(E->getOperand());
+  if (T->isError())
+    return T;
+  SourceLocation Q = E->getQLoc();
+  unsigned Good = 0, Fail = 0;
+  bool IsResult = false;
+  auto *RT = llvm::dyn_cast<RecordType>(T);
+  if (!RT || !propagateShape(RT, Good, Fail, IsResult)) {
+    Diags.error(Q,
+                "'?' needs a TResult (Ok, Err) or a TOption (Some, None), "
+                "not " + quoted(T),
+                {E->getOperand()->getRange()});
+    return errorType();
+  }
+  Type *FT = CurRoutine ? CurRoutine->getResultType() : nullptr;
+  if (!CurRoutine || !CurRoutine->isFunction() || !FT || FT->isError()) {
+    Diags.error(Q,
+                "'?' returns early, so it can only be used in a function "
+                "that returns a TResult or a TOption",
+                {E->getRange()});
+    return errorType();
+  }
+  unsigned RGood = 0, RFail = 0;
+  bool RIsResult = false;
+  auto *FRT = llvm::dyn_cast<RecordType>(FT);
+  if (!FRT || !propagateShape(FRT, RGood, RFail, RIsResult) ||
+      RIsResult != IsResult) {
+    Diags.error(Q,
+                "'?' on " + quoted(T) + " needs the function to return a " +
+                    (IsResult ? "TResult" : "TOption") + ", not " +
+                    quoted(FT),
+                {E->getRange()});
+    return errorType();
+  }
+  const UnionVariant &Bad = RT->getVariants()[Fail];
+  const UnionVariant &RBad = FRT->getVariants()[RFail];
+  FieldDecl *ErrF = IsResult ? RT->getAllFields()[Bad.FirstField] : nullptr;
+  FieldDecl *RErrF = IsResult ? FRT->getAllFields()[RBad.FirstField] : nullptr;
+  if (IsResult && ErrF->getType() != RErrF->getType()) {
+    Diags.error(Q,
+                "cannot return an error of type " + quoted(ErrF->getType()) +
+                    " from a function whose errors are of type " +
+                    quoted(RErrF->getType()),
+                {E->getRange()});
+    return errorType();
+  }
+  VarDecl *Tmp = makeHiddenVar(T, Q);
+  VarDecl *Ret = makeHiddenVar(FT, Q);
+  if (!Tmp || !Ret) {
+    Diags.error(Q,
+                "'?' can only be used in the statements of a routine",
+                {E->getRange()});
+    return errorType();
+  }
+  Tmp->setCarrier();
+  Ret->setCarrier();
+  auto Num = [&](unsigned N) {
+    auto *L = Ctx.create<IntegerLiteralExpr>(SourceRange(Q, Q),
+                                             static_cast<uint64_t>(N));
+    check(L);
+    return L;
+  };
+  FieldDecl *Tag = RT->getAllFields()[0];
+  FieldDecl *RTag = FRT->getAllFields()[0];
+  llvm::SmallVector<Stmt *, 4> Seq;
+  Seq.push_back(assignTo(varRef(Tmp, Q), T, E->getOperand(), T));
+  Expr *Cond = Ctx.create<BinaryExpr>(E->getRange(), BinaryOp::Eq, Q,
+                                      unionField(varRef(Tmp, Q), Tag, Q),
+                                      Num(Fail));
+  check(Cond);
+  llvm::SmallVector<Stmt *, 4> Then;
+  Expr *RF = Num(RFail);
+  Then.push_back(assignTo(unionField(varRef(Ret, Q), RTag, Q),
+                          RTag->getType(), RF, check(RF)));
+  if (IsResult)
+    Then.push_back(assignTo(unionField(varRef(Ret, Q), RErrF, Q),
+                            RErrF->getType(),
+                            unionField(varRef(Tmp, Q), ErrF, Q),
+                            ErrF->getType()));
+  Expr *ExitArg = varRef(Ret, Q);
+  Identifier ExitId{Ctx.getStrings().intern("exit"),
+                    Ctx.getStrings().intern("Exit"), Q};
+  auto *Exit = Ctx.create<ProcCallStmt>(
+      SourceRange(Q, Q), ExitId, Ctx.copyArray<Expr *>({ExitArg}), true);
+  {
+    OwnedState Before = ownedGet(); // (the exit is conditional)
+    visitStmt(Exit);
+    ownedSet(Before);
+  }
+  Then.push_back(Exit);
+  Seq.push_back(Ctx.create<IfStmt>(
+      E->getRange(), Cond,
+      Ctx.create<CompoundStmt>(E->getRange(), Ctx.copyArray<Stmt *>(Then)),
+      nullptr));
+  const UnionVariant &Ok = RT->getVariants()[Good];
+  FieldDecl *Val = RT->getAllFields()[Ok.FirstField];
+  E->setLowered(Ctx.create<CompoundStmt>(E->getRange(),
+                                         Ctx.copyArray<Stmt *>(Seq)),
+                unionField(varRef(Tmp, Q), Val, Q));
+  return Val->getType();
+}
+
+
 /// (a, b): a tuple value. Want: the tuple type it is a value for (with
 /// as many elements), whose element types its elements then take; where
 /// they cannot, and without Want, each element has the type a variable

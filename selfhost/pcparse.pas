@@ -102,6 +102,8 @@ var
     (genericTypeParams receives them) }
   parsingGeneric: boolean;
   genericTypeParams: TPtrList;
+  { the where clauses of the generic being parsed (of PConstraint) }
+  genericConstraints: TPtrList;
   { the generic types declared so far (of PDecl): a method implementation
     for one of them (TList.Add) is a template }
   genericTypes: TPtrList;
@@ -649,6 +651,8 @@ function parseSimpleExpression: PNode; forward;
 function parseSimpleExpressionFrom(first: PNode): PNode; forward;
 function nameRef(const id: TIdent): PNode; forward;
 function parseSelectors(base: PNode): PNode; forward;
+function startsWhere: boolean; forward;
+procedure parseWhereClause; forward;
 function parseFormalParams(var params: TPtrList): boolean; forward;
 function parseFormalParamsClose(var params: TPtrList; close: TTokenKind): boolean; forward;
 function parseCaseLabel(allowRange: boolean): PCaseLabel; forward;
@@ -1266,13 +1270,16 @@ begin
           listAdd(typeParams, newIdent(tp));
           if tok.kind = tkColon then
           begin
-            diagError(tok.loc, 'constraints on type parameters are not supported yet');
+            diagError(tok.loc, 'write the constraints of type parameters in a ' +
+                      '''where'' clause: where ' + nameStr(tp.spelling) + ': class');
             skipUntil([tkGreater, tkSemi]);
           end;
         until not tryConsume(tkComma);
         paramsOK := expect(tkGreater, 'after the type parameters');
         if typeParams.count = 0 then
           paramsOK := false;
+        while paramsOK and startsWhere do { generic TBox<T> where T: class = ... }
+          parseWhereClause;
       end
       else
         paramsOK := false;
@@ -1485,6 +1492,7 @@ begin
       listInit(rec);
       savedRec := recording;
       recording := @rec;
+      listInit(genericConstraints);
       d := parseTypeDecl(inMembers, true);
       recording := savedRec;
       if d <> nil then
@@ -1492,6 +1500,7 @@ begin
         toks^.toks := rec;
         d^.tgGeneric := true;
         d^.tgParams := genericTypeParams;
+        d^.tgConstraints := genericConstraints;
         d^.tgTokens := toks;
         d^.tgScope := nil;
         listAdd(genericTypes, d);
@@ -1777,12 +1786,75 @@ begin
     listAdd(typeParams, newIdent(typeParam));
     if tok.kind = tkColon then
     begin
-      diagError(tok.loc, 'constraints on type parameters are not supported yet');
+      diagError(tok.loc, 'write the constraints of type parameters in a ' +
+                '''where'' clause: where ' + nameStr(typeParam.spelling) + ': class');
       skipUntil([tkGreater, tkSemi]);
     end;
   until not (tryConsume(tkComma) or tryConsume(tkSemi));
   expect(tkGreater, 'after the type parameters');
   genericTypeParams := typeParams;
+end;
+
+{ `where` starts a constraint clause here (objfpc). }
+function startsWhere: boolean;
+begin
+  startsWhere := (mode = lmObjFPC) and isIdentifierNamed('where') and
+                 (peekKind = tkIdentifier);
+end;
+
+{ where = "where" ident ":" constraint, constraint... ; a constraint is
+  "class", "record", "constructor" or a type. (Adds to genericConstraints.) }
+procedure parseWhereClause;
+var
+  c: PConstraint;
+  bases, all: TPtrList;
+  t: PTypeSpec;
+  i: longint;
+begin
+  consumeToken; { 'where' }
+  c := PConstraint(arenaAlloc(sizeof(TConstraint)));
+  c^.isClass := false;
+  c^.isRecord := false;
+  c^.isConstructor := false;
+  listInit(c^.bases);
+  if not expectIdentifier(c^.param, 'type parameter name after ''where''') then
+    exit;
+  c^.loc := c^.param.loc;
+  if not expect(tkColon, 'after the type parameter in ''where''') then
+    exit;
+  listInit(bases);
+  repeat
+    if tok.kind = tkKwClass then
+    begin
+      c^.isClass := true;
+      consumeToken;
+    end
+    else if tok.kind = tkKwRecord then
+    begin
+      c^.isRecord := true;
+      consumeToken;
+    end
+    else if tok.kind = tkKwConstructor then
+    begin
+      c^.isConstructor := true;
+      consumeToken;
+    end
+    else
+    begin
+      t := parseTypeIdentifier('constraint');
+      if t = nil then
+        exit;
+      listAdd(bases, t);
+    end;
+  until not tryConsume(tkComma);
+  c^.bases := bases;
+  { (a new list: the generic declaration keeps the one it was given, which a
+    later parse of its tokens must not change) }
+  listInit(all);
+  for i := 0 to genericConstraints.count - 1 do
+    listAdd(all, listGet(genericConstraints, i));
+  listAdd(all, c);
+  genericConstraints := all;
 end;
 
 function parseRoutineDeclBody(headingOnly: boolean): PDecl;
@@ -1923,6 +1995,12 @@ begin
     begin
       consumeToken;
       expect(tkSemi, 'after ''rtlproc''');
+      continue;
+    end;
+    if parsingGeneric and startsWhere then { generic F<T>(...); where T: IFoo; }
+    begin
+      parseWhereClause;
+      expect(tkSemi, 'after the ''where'' clause');
       continue;
     end;
     { static: a class method's implementation repeating its declaration's
@@ -2180,6 +2258,13 @@ begin
       wd := callConvName(callConvOfTok(tok));
       takeCallConv(cc);
       if not expect(tkSemi, 'after ''' + wd + '''') then
+        exit;
+      continue;
+    end;
+    if parsingGeneric and startsWhere then { generic M<T>(...); where T: IFoo; }
+    begin
+      parseWhereClause;
+      if not expect(tkSemi, 'after the ''where'' clause') then
         exit;
       continue;
     end;
@@ -2622,6 +2707,7 @@ begin
   recording := @rec;
   parsingGeneric := true;
   listInit(genericTypeParams);
+  listInit(genericConstraints);
   r := parseRoutineDecl(headingOnly);
   parsingGeneric := false;
   recording := savedRec;
@@ -2669,6 +2755,7 @@ begin
       last^.nextMethod := toks;
       r^.isGeneric := true;
       r^.typeParams := g^.tgParams;
+      r^.constraints := genericConstraints;
       r^.genericTokens := toks;
       r^.isTemplateMember := true;
       parseGenericRoutine := r;
@@ -2689,6 +2776,7 @@ begin
   toks^.toks := rec;
   r^.isGeneric := true;
   r^.typeParams := genericTypeParams;
+  r^.constraints := genericConstraints;
   r^.genericTokens := toks;
   parseGenericRoutine := r;
 end;
@@ -2698,7 +2786,7 @@ end;
 function parseGenericMethodHeading(inRecord: boolean): PDecl;
 var
   classMethod, savedParsing: boolean;
-  savedParams, params: TPtrList;
+  savedParams, params, savedConstraints, constraints: TPtrList;
   r: PDecl;
 begin
   parseGenericMethodHeading := nil;
@@ -2712,16 +2800,20 @@ begin
   { (in a generic type, whose own type parameters are being collected) }
   savedParsing := parsingGeneric;
   savedParams := genericTypeParams;
+  savedConstraints := genericConstraints;
   parsingGeneric := true;
   listInit(genericTypeParams);
+  listInit(genericConstraints);
   { (in an advanced record: as its methods, a class method static) }
   if inRecord then
     r := parseMethodHeadingR(true, classMethod)
   else
     r := parseMethodHeading;
   params := genericTypeParams;
+  constraints := genericConstraints;
   parsingGeneric := savedParsing;
   genericTypeParams := savedParams;
+  genericConstraints := savedConstraints;
   if r = nil then
     exit;
   if params.count = 0 then
@@ -2733,6 +2825,7 @@ begin
   end;
   r^.isGeneric := true;
   r^.typeParams := params;
+  r^.constraints := constraints;
   r^.genericTokens := nil;
   r^.memberKey := intern(nameStr(r^.ident.name) + '<' + intToStr(params.count) + '>');
   if classMethod then
@@ -7963,6 +8056,16 @@ begin
       n^.navAccess := access;
       n^.navHole := hole;
       exit(n);
+    end;
+    { e? (objfpc): e's value, or an early return of its Err/None }
+    if (tok.kind = tkQuestion) and (mode = lmObjFPC) then
+    begin
+      q := consumeToken;
+      n := newNode(nkPropagate, base^.b, prevTokEnd);
+      n^.propOperand := base;
+      n^.propQ := q;
+      base := n;
+      continue;
     end;
     if tok.kind = tkLSquare then
     begin

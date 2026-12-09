@@ -1,0 +1,22 @@
+; Generic constraints (objfpc): the type argument for a type parameter must
+; satisfy its `where` clause (class, record, constructor, a class to descend
+; from, an interface to implement), and is reported where the generic is
+; specialized, also when a call infers it.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/where/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:61:18: error: type 'integer' cannot be used for 'T' of 'TBox': it is not a class
+; CHECK: errors.pas:22:25: note: the constraint 'T: class' is declared here
+; CHECK: errors.pas:63:18: error: type 'TOther' cannot be used for 'T' of 'TRecBox': it is not a record
+; CHECK: errors.pas:25:28: note: the constraint 'T: record' is declared here
+; CHECK: errors.pas:65:18: error: type 'TOther' cannot be used for 'T' of 'TDerived': it is not 'TBase' or one of its descendants
+; CHECK: errors.pas:31:29: note: the constraint 'T: TBase' is declared here
+; CHECK: errors.pas:67:18: error: type 'TNoDefault' cannot be used for 'T' of 'TMaker': it has no constructor without parameters
+; CHECK: errors.pas:28:27: note: the constraint 'T: constructor' is declared here
+; CHECK: errors.pas:68:18: error: type 'integer' cannot be used for 'T' of 'TMaker': it is not a class
+; CHECK: errors.pas:28:27: note: the constraint 'T: class' is declared here
+; CHECK: errors.pas:73:19: error: type 'TOther' cannot be used for 'T' of 'Pick': it does not implement 'IShape'
+; CHECK: errors.pas:49:48: note: the constraint 'T: IShape' is declared here
+; CHECK: errors.pas:75:19: error: type 'integer' cannot be used for 'T' of 'Fresh': it is not a class
+; CHECK: errors.pas:54:37: note: the constraint 'T: class' is declared here
+; CHECK: errors.pas:76:8: error: type 'TOther' cannot be used for 'T' of 'Pick': it does not implement 'IShape'
+; CHECK: errors.pas:49:48: note: the constraint 'T: IShape' is declared here
+; CHECK-NOT: error:

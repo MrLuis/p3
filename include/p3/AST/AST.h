@@ -549,6 +549,22 @@ public:
   static bool classof(const Expr *E) { return E->getKind() == EK_Await; }
 };
 
+/// e? (objfpc): the value of e, a TResult (Ok) or TOption (Some); where e
+/// is an Err or a None, the function returns it. Sema lowers it to
+/// statements (see Expr::setLowered) that set a hidden variable and
+/// return early; the value is its field.
+class PropagateExpr final : public Expr {
+  Expr *Operand;
+  SourceLocation QLoc;
+
+public:
+  PropagateExpr(SourceRange R, Expr *Operand, SourceLocation QLoc)
+      : Expr(EK_Propagate, R), Operand(Operand), QLoc(QLoc) {}
+  Expr *getOperand() const { return Operand; }
+  SourceLocation getQLoc() const { return QLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == EK_Propagate; }
+};
+
 /// spawn F(args) / spawn begin ... end (objfpc): a child task of the
 /// innermost scope, run on the pool; Call is a call of an async routine (a
 /// block: of a hidden async procedure the parser made of it). Also
@@ -2102,6 +2118,19 @@ public:
   static bool classof(const Decl *D) { return D->getKind() == DK_Variant; }
 };
 
+/// where T: class, constructor, IFoo<T> (objfpc): what the type argument
+/// for the type parameter Param must be, checked where the generic is
+/// specialized. Class: a class; Record: a record; Constructor: a class with
+/// a constructor that takes no arguments; Bases: types it must be (a class
+/// it descends from, an interface it implements), which may use the type
+/// parameters.
+struct TypeConstraint {
+  Identifier Param;
+  SourceLocation Loc;
+  bool IsClass = false, IsRecord = false, IsConstructor = false;
+  llvm::ArrayRef<TypeSpec *> Bases;
+};
+
 /// type T = ...;  -- also the predeclared integer/real/boolean/char.
 class TypeDecl final : public Decl {
   TypeSpec *TS;       ///< null for predeclared types
@@ -2129,6 +2158,8 @@ public:
     GenericTokens = Tokens;
   }
   llvm::ArrayRef<Identifier> getTypeParams() const { return TypeParams; }
+  llvm::ArrayRef<TypeConstraint> getConstraints() const { return Constraints; }
+  void setConstraints(llvm::ArrayRef<TypeConstraint> C) { Constraints = C; }
   void *getGenericTokens() const { return GenericTokens; }
   void *getGenericScope() const { return GenericScope; }
   void setGenericScope(void *S) { GenericScope = S; }
@@ -2143,6 +2174,7 @@ private:
   bool Partial = false;
   bool Generic = false;
   llvm::ArrayRef<Identifier> TypeParams;
+  llvm::ArrayRef<TypeConstraint> Constraints;
   void *GenericTokens = nullptr; ///< the parser's GenericTokens
   void *GenericScope = nullptr;  ///< Sema: the scope it is declared in
   TypeDecl *PrevGenericHelper = nullptr;
@@ -2248,6 +2280,7 @@ class RoutineDecl final : public Decl {
   /// specialization; not checked or compiled itself (Sema: the scope it is
   /// declared in, and the declaration with its body).
   llvm::ArrayRef<Identifier> TypeParams;
+  llvm::ArrayRef<TypeConstraint> Constraints;
   bool Generic = false;
   const void *GenericTokens = nullptr;
   void *GenericScope = nullptr;
@@ -2403,6 +2436,8 @@ public:
     TypeParams = Params;
     GenericTokens = Tokens;
   }
+  llvm::ArrayRef<TypeConstraint> getConstraints() const { return Constraints; }
+  void setConstraints(llvm::ArrayRef<TypeConstraint> C) { Constraints = C; }
   /// A specialization: an ordinary routine from now on.
   void clearGeneric() { Generic = false; }
   /// The implementation of a generic type's method (TList.Add): a
