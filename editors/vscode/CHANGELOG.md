@@ -2,6 +2,11 @@
 
 The extension's version is its own, independent of the compiler's.
 
+## 0.1.4
+
+- New extension icon: the El Coquí frog head, which stays readable at small
+  sizes.
+
 ## 0.1.3
 
 - README: other Pascal extensions, such as OmniPascal, can report false
