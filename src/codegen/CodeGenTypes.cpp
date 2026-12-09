@@ -1215,6 +1215,11 @@ void CodeGenModule::bitStore(Expr *Target, llvm::Value *V){
 /// Address of a designator (variable, a[i], r.f, with-field) or of an
 /// aggregate constant (string literal / string constant).
 llvm::Value *CodeGenModule::emitAddress(Expr *E){
+  if (E->getLoweredCode()) { // a union value: built in its hidden variable
+    visitStmt(E->getLoweredCode());
+    return carriedValue(llvm::cast<VarDecl>(
+        llvm::cast<NameRefExpr>(E->getLoweredResult())->getDecl()));
+  }
   if (E->getConversion()) // converted to a record: a temporary
     return emitConversion(E);
   if (isBitPackedComponent(E)) { // (no address) a copy of its value

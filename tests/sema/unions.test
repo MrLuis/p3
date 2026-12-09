@@ -1,0 +1,17 @@
+; Unions (objfpc): a variant is built with as many values as it has fields,
+; and a case on a union names variants, binds each field at most once, has a
+; boolean `when`, and handles every variant unless it has an else part.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/unions/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:16:8: error: variant 'Circle' has 1 value, not 2
+; CHECK: errors.pas:17:8: error: variant 'Rect' has 2 values, not 1
+; CHECK: errors.pas:18:8: error: variant 'Point' has 0 values, not 1
+; CHECK: errors.pas:19:8: error: this 'case' does not handle the variant 'Point' of 'TShape'; add the missing patterns or an 'else' part
+; CHECK: errors.pas:23:3: error: this 'case' does not handle the variants 'Rect', 'Point' of 'TShape'; add the missing patterns or an 'else' part
+; CHECK: errors.pas:27:5: error: 'Square' is not a variant of 'TShape'
+; CHECK: errors.pas:28:5: error: variant 'Circle' has 1 value, the pattern names 2
+; CHECK: errors.pas:29:5: error: a pattern that binds names cannot be one of several in an arm
+; CHECK: errors.pas:33:20: error: condition of 'when' must be of type 'boolean', not 'integer'
+; CHECK: errors.pas:36:8: error: this 'case' does not handle the variant 'Circle' of 'TShape'; add the missing patterns or an 'else' part
+; CHECK: errors.pas:37:11: error: cannot tell which specialization of 'TBox' the variant 'Full' is a value of; assign it to a variable of the type or return it from a function of the type
+; CHECK: errors.pas:38:8: error: cannot tell which specialization of 'TBox' the variant 'Full' is a value of; assign it to a variable of the type or return it from a function of the type
+; CHECK-NOT: error:

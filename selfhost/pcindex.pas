@@ -1278,6 +1278,7 @@ begin
             expr(cl^.lo);
             expr(cl^.hi);
           end;
+          expr(arm^.guard);
           stmt(arm^.body);
         end;
         stmts(s^.elseBody);
@@ -1449,6 +1450,7 @@ begin
             expr(caseLabel^.lo);
             expr(caseLabel^.hi);
           end;
+          expr(caseArm^.guard);
           expr(caseArm^.value);
         end;
         expr(e^.cxElse);

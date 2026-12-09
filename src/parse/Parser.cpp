@@ -3011,6 +3011,8 @@ TypeSpec *Parser::parseTypeImpl() {
     return Ctx.create<VectorTypeSpec>(SourceRange(Start, PrevTokEnd), Elem, N,
                                       Scalable);
   }
+  if (!Packed && startsUnion())
+    return parseUnionType(Start);
   switch (Tok.getKind()) {
   case tok::kw_array:
     return parseArrayType(Start, Packed);
@@ -3420,6 +3422,89 @@ TypeSpec *Parser::parseArrayType(SourceLocation Start, bool Packed) {
 }
 
 // recordType = "record" fieldList "end" .
+// `union` is not reserved: it starts a type where a variant name or `end`
+// follows it.
+bool Parser::startsUnion() {
+  return LangOpts.ObjKeywords && isIdentifierNamed("union") &&
+         peekToken().isOneOf(tok::identifier, tok::kw_end);
+}
+
+// union = "union" { variant ";" } "end" .
+// variant = ident [ "(" identList ":" type { ";" identList ":" type } ")" ] .
+// (objfpc.) The union is a record: the tag `$tag` (a byte, the number of the
+// variant), then the fields of each variant in turn, named Variant$Field.
+TypeSpec *Parser::parseUnionType(SourceLocation Start) {
+  SourceLocation UnionLoc = consumeToken(); // 'union'
+  auto Intern = [&](llvm::StringRef S) { return Ctx.getStrings().intern(S); };
+  auto Field = [&](llvm::StringRef Variant, const Identifier &Name,
+                   TypeSpec *TS) {
+    std::string Spelling = (Variant + "$" + Name.Spelling).str();
+    Identifier Id{Intern(llvm::StringRef(Spelling).lower()), Intern(Spelling),
+                  Name.Loc};
+    return Ctx.create<FieldDecl>(Id, TS);
+  };
+  llvm::SmallVector<FieldDecl *, 8> Fields;
+  llvm::SmallVector<UnionVariant, 4> Variants;
+  Identifier TagName{Intern("$tag"), Intern("$tag"), UnionLoc};
+  Identifier ByteName{Intern("byte"), Intern("byte"), UnionLoc};
+  Fields.push_back(Ctx.create<FieldDecl>(
+      TagName, Ctx.create<NamedTypeSpec>(ByteName)));
+  bool OK = true;
+  while (Tok.is(tok::identifier)) {
+    Identifier Name = makeIdentifier(Tok);
+    consumeToken();
+    for (const UnionVariant &V : Variants)
+      if (V.Name == Name.Name) {
+        Diags.error(Name.Loc, "duplicate union variant '" + Name.Spelling + "'",
+                    {Name.getRange()});
+        OK = false;
+      }
+    unsigned First = Fields.size();
+    if (tryConsume(tok::l_paren)) {
+      while (Tok.is(tok::identifier)) {
+        llvm::SmallVector<Identifier, 4> Names;
+        if (!parseIdentList(Names, "field name") ||
+            !expect(tok::colon, "after field name"))
+          return nullptr;
+        TypeSpec *TS = parseType();
+        if (!TS)
+          return nullptr;
+        for (const Identifier &N : Names)
+          Fields.push_back(Field(Name.Spelling, N, TS));
+        if (!tryConsume(tok::semi))
+          break;
+      }
+      if (!expect(tok::r_paren, "after the fields of a union variant"))
+        return nullptr;
+    }
+    Variants.push_back(
+        {Name.Name, Name.Spelling, Name.Loc, First,
+         static_cast<unsigned>(Fields.size() - First)});
+    if (!tryConsume(tok::semi))
+      break;
+  }
+  if (!expect(tok::kw_end, "at end of union type")) {
+    Diags.note(UnionLoc, "to match this 'union'");
+    return nullptr;
+  }
+  if (Variants.empty()) {
+    Diags.error(UnionLoc, "a union needs at least one variant");
+    return nullptr;
+  }
+  if (Variants.size() > 255) {
+    Diags.error(UnionLoc, "a union has at most 255 variants");
+    return nullptr;
+  }
+  if (!OK)
+    return nullptr;
+  auto *FL = Ctx.create<FieldList>();
+  FL->Fixed = Ctx.copyArray<FieldDecl *>(Fields);
+  auto *RS = Ctx.create<RecordTypeSpec>(SourceRange(Start, PrevTokEnd), FL,
+                                        /*Packed=*/false);
+  RS->setUnion(Ctx.copyArray<UnionVariant>(Variants));
+  return RS;
+}
+
 TypeSpec *Parser::parseRecordType(SourceLocation Start, bool Packed) {
   unsigned Pack = packRecords(); // {$packrecords N} here
   TypeSpec *TS = parseRecordTypeBody(Start, Packed);
@@ -5106,6 +5191,13 @@ Stmt *Parser::parseCaseStmt() {
         OK = false;
     } while (tryConsume(tok::comma));
 
+    Expr *Guard = nullptr; // `when cond` (union patterns)
+    if (LangOpts.ObjKeywords && isIdentifierNamed("when")) {
+      consumeToken();
+      Guard = parseExpression();
+      if (!Guard)
+        OK = false;
+    }
     if (!expect(tok::colon, "after case label")) {
       OK = false;
       skipUntil({tok::semi, tok::kw_end});
@@ -5115,6 +5207,7 @@ Stmt *Parser::parseCaseStmt() {
     }
     Stmt *Body = parseStatement();
     Arms.push_back(Ctx.create<CaseArm>(Ctx.copyArray<CaseLabel *>(Labels), Body));
+    Arms.back()->setGuard(Guard);
 
     if (tryConsume(tok::semi))
       continue;
@@ -5146,6 +5239,29 @@ Stmt *Parser::parseCaseStmt() {
 
 // caseLabel = constant [ ".." constant ] .
 CaseLabel *Parser::parseCaseLabel(bool AllowRange) {
+  // Circle(r, _): a pattern of a union's variant (objfpc), the variant's
+  // name called with the names its fields are bound to.
+  if (AllowRange && LangOpts.ObjKeywords && Tok.is(tok::identifier) &&
+      peekToken().is(tok::l_paren)) {
+    Identifier Name = makeIdentifier(Tok);
+    consumeToken();
+    consumeToken();
+    llvm::SmallVector<Expr *, 4> Binds;
+    do {
+      if (Tok.isNot(tok::identifier)) {
+        Diags.error(Tok.getLocation(),
+                    "expected a name for the field of the pattern, or '_'");
+        return nullptr;
+      }
+      Binds.push_back(Ctx.create<NameRefExpr>(makeIdentifier(Tok)));
+      consumeToken();
+    } while (tryConsume(tok::comma));
+    if (!expect(tok::r_paren, "after the names of the pattern"))
+      return nullptr;
+    auto *Pattern = Ctx.create<CallExpr>(SourceRange(Name.Loc, PrevTokEnd),
+                                         Name, Ctx.copyArray<Expr *>(Binds));
+    return Ctx.create<CaseLabel>(Pattern, nullptr);
+  }
   Expr *Lo = parseConstant();
   if (!Lo)
     return nullptr;
@@ -6048,6 +6164,13 @@ Expr *Parser::parseFactor() {
           return nullptr;
         Labels.push_back(L);
       } while (tryConsume(tok::comma));
+      Expr *Guard = nullptr; // `when cond` (union patterns)
+      if (isIdentifierNamed("when")) {
+        consumeToken();
+        Guard = parseExpression();
+        if (!Guard)
+          return nullptr;
+      }
       if (!expect(tok::colon, "after case label"))
         return nullptr;
       Expr *Value = parseExpression();
@@ -6055,6 +6178,7 @@ Expr *Parser::parseFactor() {
         return nullptr;
       Arms.push_back(
           Ctx.create<CaseArm>(Ctx.copyArray<CaseLabel *>(Labels), Value));
+      Arms.back()->setGuard(Guard);
       if (tryConsume(tok::semi))
         continue;
       if (Tok.is(tok::kw_end) || isCaseElse())

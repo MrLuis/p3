@@ -834,6 +834,13 @@ void CodeGenModule::emitAnsiIndexCheck(llvm::Value *S, llvm::Value *X, SourceLoc
 
 
 llvm::Value *CodeGenModule::visitExpr(Expr *E){
+  if (E->getLoweredCode()) { // a union value: built in its hidden variable
+    visitStmt(E->getLoweredCode());
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(E->getLoweredResult()))
+      if (E->getType()->isStructured())
+        return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
+    return emitAddress(E->getLoweredResult());
+  }
   if (E->getConversion())
     return emitConversion(E);
   return ExprVisitor<CodeGenModule, llvm::Value *>::visitExpr(E);

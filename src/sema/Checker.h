@@ -664,6 +664,23 @@ class Checker : public StmtVisitor<Checker>,
   /// A hidden variable of type T of the block being checked (a tuple is
   /// built in one); null outside the statements of a block.
   VarDecl *makeHiddenVar(Type *T, SourceLocation Loc);
+  VarDecl *makeNamedVar(const Identifier &Name, Type *T);
+  void declareVariants(RecordType *UT, TypeDecl *Generic);
+  Type *checkVariantCtor(Expr *E, VariantDecl *VD,
+                         llvm::ArrayRef<Expr *> Args, const Identifier &Name,
+                         Type *Want);
+  RecordType *unionInstanceFor(TypeDecl *Generic, Type *Want);
+  NameRefExpr *varRef(VarDecl *V, SourceLocation Loc);
+  Expr *unionField(Expr *Base, FieldDecl *F, SourceLocation Loc);
+  AssignStmt *assignTo(Expr *Target, Type *TargetTy, Expr *Value,
+                       Type *ValueTy);
+  Stmt *lowerUnionCase(Expr *Selector, RecordType *RT,
+                       llvm::ArrayRef<CaseArm *> Arms,
+                       llvm::ArrayRef<Stmt *> Else, SourceRange R);
+  bool checkUnionPatterns(RecordType *RT, llvm::ArrayRef<CaseArm *> Arms,
+                          bool HasElse, SourceRange R);
+  void openArmScope(CaseArm *Arm, RecordType *RT, Scope *&Saved,
+                    std::unique_ptr<Scope> &Holder);
 
   bool addField(FieldDecl *F, llvm::SmallVectorImpl<FieldDecl *> &All,
                 llvm::StringMap<FieldDecl *> &Seen);
@@ -1971,8 +1988,9 @@ public:
   /// that assigns the branch chosen to a hidden variable.
   Type *checkCond(CondExpr *E, Type *Want);
   Type *checkCaseExpr(CaseExpr *E, Type *Want);
+  enum class CaseKind { Ordinal, String, Union };
   Type *checkCaseHeader(Expr *Selector, llvm::ArrayRef<CaseArm *> Arms,
-                        bool &IsString);
+                        CaseKind &Kind);
   Stmt *lowerStringCase(Expr *Selector, Type *SelTy,
                         llvm::ArrayRef<CaseArm *> Arms,
                         llvm::ArrayRef<Stmt *> Else, SourceRange R);

@@ -18,6 +18,7 @@
 #ifndef P3_AST_AST_H
 #define P3_AST_AST_H
 
+#include "p3/AST/Type.h"
 #include "p3/Basic/SourceLocation.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
@@ -31,6 +32,8 @@ class ClassType;
 class InterfaceType;
 class Decl;
 class FieldDecl;
+class TypeDecl;
+class RecordType;
 class LabelDecl;
 class RoutineDecl;
 class Type;
@@ -123,11 +126,22 @@ private:
   SourceRange Range;
   Type *Ty = nullptr; ///< set by Sema
   bool ConstRefAddress = false; ///< set by Sema
+  /// Set by Sema for the construction of a union value, `Circle(1.0)`: the
+  /// statements that build it in a hidden variable, and that variable
+  /// (code generation runs the statements, and the variable is the value).
+  Stmt *LoweredCode = nullptr;
+  Expr *LoweredResult = nullptr;
 
 protected:
   Expr(ExprKind K, SourceRange R) : Kind(K), Range(R) {}
 
 public:
+  Stmt *getLoweredCode() const { return LoweredCode; }
+  Expr *getLoweredResult() const { return LoweredResult; }
+  void setLowered(Stmt *Code, Expr *Result) {
+    LoweredCode = Code;
+    LoweredResult = Result;
+  }
   ExprKind getKind() const { return Kind; }
   SourceRange getRange() const { return Range; }
   SourceLocation getBeginLoc() const { return Range.getBegin(); }
@@ -1027,6 +1041,10 @@ class CaseArm {
   llvm::ArrayRef<CaseLabel *> Labels;
   Stmt *Body;
   Expr *Value = nullptr; ///< of an arm of a case expression
+  Expr *Guard = nullptr; ///< `when Guard` after the labels (union patterns)
+  /// Sema, a union pattern `Circle(r, _)`: the variable each name binds
+  /// (null for `_`), in the order of the variant's fields.
+  llvm::ArrayRef<VarDecl *> Bindings;
 
 public:
   CaseArm(llvm::ArrayRef<CaseLabel *> Labels, Stmt *Body)
@@ -1037,6 +1055,10 @@ public:
   Stmt *getBody() const { return Body; }
   void setBody(Stmt *S) { Body = S; }
   Expr *getValue() const { return Value; }
+  Expr *getGuard() const { return Guard; }
+  void setGuard(Expr *G) { Guard = G; }
+  llvm::ArrayRef<VarDecl *> getBindings() const { return Bindings; }
+  void setBindings(llvm::ArrayRef<VarDecl *> B) { Bindings = B; }
 };
 
 /// case Selector of Arms [else ElseBody] end
@@ -1501,10 +1523,21 @@ class RecordTypeSpec final : public TypeSpec {
   /// Advanced records (objfpc, {$modeswitch advancedrecords}): methods,
   /// class operators and properties, in source order.
   llvm::ArrayRef<Decl *> Members;
+  /// A union (objfpc): a record whose first field is the tag, `$tag`, and
+  /// whose other fields, one list for each variant, are the variants'
+  /// payloads, named Variant$Field.
+  llvm::ArrayRef<UnionVariant> Variants;
+  bool Union = false;
 
 public:
   RecordTypeSpec(SourceRange R, FieldList *Fields, bool Packed)
       : TypeSpec(TS_Record, R), Fields(Fields), Packed(Packed) {}
+  bool isUnion() const { return Union; }
+  llvm::ArrayRef<UnionVariant> getVariants() const { return Variants; }
+  void setUnion(llvm::ArrayRef<UnionVariant> V) {
+    Union = true;
+    Variants = V;
+  }
   FieldList *getFields() const { return Fields; }
   bool isPacked() const { return Packed; }
   bool isBitPacked() const { return BitPacked; }
@@ -1809,7 +1842,7 @@ class Decl {
 public:
   enum DeclKind {
     DK_Program, DK_Var, DK_Const, DK_Type, DK_Field, DK_Routine, DK_Builtin,
-    DK_Label, DK_Unit, DK_Property
+    DK_Label, DK_Unit, DK_Property, DK_Variant
   };
 
 private:
@@ -2047,6 +2080,26 @@ public:
   const ConstValue &getValue() const { return Value; }
   void setValue(Type *T, ConstValue V) { Ty = T; Value = V; }
   static bool classof(const Decl *D) { return D->getKind() == DK_Const; }
+};
+
+/// A variant of a union, as a name in a scope: `Circle` in
+/// `TShape = union Circle(R: Double); end`. It constructs a value of the
+/// union: Circle(1.0), or Point. A generic union's variants (Generic set,
+/// Union null) construct a specialization chosen from the type wanted.
+class VariantDecl final : public Decl {
+  RecordType *Union;
+  TypeDecl *Generic;
+  unsigned Index;
+
+public:
+  VariantDecl(SourceLocation Loc, Identifier Name, RecordType *Union,
+              TypeDecl *Generic, unsigned Index)
+      : Decl(DK_Variant, Loc, Name), Union(Union), Generic(Generic),
+        Index(Index) {}
+  RecordType *getUnion() const { return Union; }
+  TypeDecl *getGeneric() const { return Generic; }
+  unsigned getIndex() const { return Index; }
+  static bool classof(const Decl *D) { return D->getKind() == DK_Variant; }
 };
 
 /// type T = ...;  -- also the predeclared integer/real/boolean/char.

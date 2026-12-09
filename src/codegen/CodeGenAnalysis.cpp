@@ -395,6 +395,10 @@ void PinAnalysis::addWrittenStmt(Stmt *S, VarSet &Out){
     return;
   }
   if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+    if (C->getLowered()) { // (a union or string: its guards and names)
+      addWrittenStmt(C->getLowered(), Out);
+      return;
+    }
     addWrittenExpr(C->getSelector(), Out);
     for (CaseArm *A : C->getArms()) {
       for (CaseLabel *L : A->getLabels()) {
@@ -702,6 +706,10 @@ void PinAnalysis::addUsedStmt(Stmt *S, VarSet &Out){
     return;
   }
   if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+    if (C->getLowered()) {
+      addUsedStmt(C->getLowered(), Out);
+      return;
+    }
     addUsed(C->getSelector(), Out);
     for (CaseArm *A : C->getArms()) {
       for (CaseLabel *L : A->getLabels()) {
@@ -1262,6 +1270,10 @@ void CodeGenModule::hoistWalk(const Stmt *S, HoistWalk &W, bool Unconditional) c
     return;
   }
   if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+    if (C->getLowered()) {
+      hoistWalk(C->getLowered(), W, Unconditional);
+      return;
+    }
     hoistExpr(C->getSelector(), W, Unconditional);
     for (CaseArm *A : C->getArms()) {
       for (CaseLabel *L : A->getLabels()) {
@@ -1661,6 +1673,9 @@ static bool hasExternalAliasWritesStmt(Stmt *S, VarSet *AnsiWritten,
            hasExternalAliasWritesStmt(F->getBody(), AnsiWritten, DynAlias);
   }
   if (auto *Cs = llvm::dyn_cast<CaseStmt>(S)) {
+    if (Cs->getLowered())
+      return hasExternalAliasWritesStmt(Cs->getLowered(), AnsiWritten,
+                                        DynAlias);
     if (hasExternalAliasWritesExpr(Cs->getSelector(), AnsiWritten, DynAlias))
       return true;
     for (CaseArm *A : Cs->getArms())
@@ -2026,6 +2041,8 @@ bool CodeGenModule::dynKeyMutatedIn(const Stmt *S, VarDecl *Base,
       return targetMutates(F->getVar()) || exprMutates(F->getInit()) ||
              exprMutates(F->getFinal()) || stmtMutates(F->getBody());
     if (auto *Cs = llvm::dyn_cast<CaseStmt>(St)) {
+      if (Cs->getLowered())
+        return stmtMutates(Cs->getLowered());
       if (exprMutates(Cs->getSelector()))
         return true;
       for (CaseArm *A : Cs->getArms())
@@ -3418,6 +3435,8 @@ public:
       return safeTarget(F->getVar()) && safeExpr(F->getInit()) &&
              safeExpr(F->getFinal()) && safeStmt(F->getBody());
     if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+      if (C->getLowered())
+        return safeStmt(C->getLowered());
       if (!safeExpr(C->getSelector()))
         return false;
       for (CaseArm *A : C->getArms()) {
@@ -3602,6 +3621,8 @@ public:
       return checkExprNoRef(F->getVar()) && checkExprNoRef(F->getInit()) &&
              checkExprNoRef(F->getFinal()) && checkStmt(F->getBody());
     if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+      if (C->getLowered())
+        return checkStmt(C->getLowered());
       if (!checkExprNoRef(C->getSelector()))
         return false;
       for (CaseArm *A : C->getArms()) {
@@ -3810,6 +3831,10 @@ public:
       return;
     }
     if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+      if (C->getLowered()) {
+        collectWrittenVarsStmt(C->getLowered(), Out);
+        return;
+      }
       collectWrittenVars(C->getSelector(), Out);
       for (CaseArm *A : C->getArms()) {
         for (CaseLabel *L : A->getLabels()) {
@@ -4086,6 +4111,8 @@ public:
              walkStmt(F->getBody());
     }
     if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+      if (C->getLowered())
+        return walkStmt(C->getLowered());
       if (!walkExpr(C->getSelector()))
         return false;
       for (CaseArm *A : C->getArms()) {

@@ -4095,6 +4095,27 @@ end;
 
 { A hidden variable of type t of the block being checked (a tuple is built
   in one); nil outside the statements of a block. }
+{ A variable of a statement sequence that has a name and no declaration
+  statement: what a pattern binds. Nil outside a routine's statements. }
+function makeNamedVar(const name: TIdent; t: PType): PDecl;
+var
+  v: PDecl;
+begin
+  makeNamedVar := nil;
+  if inlineVars = nil then
+    exit;
+  v := newDecl(dkVar, name, name.loc);
+  v^.varSpec := nil;
+  v^.varKind := vkVariable;
+  v^.isInlineVar := true;
+  v^.isCarrier := false;
+  v^.varType := t;
+  v^.owner := curRoutine;
+  v^.isUsed := true;
+  listAdd(inlineVars^, v);
+  makeNamedVar := v;
+end;
+
 function makeHiddenVar(t: PType; loc: TLoc): PDecl;
 var
   id: TIdent;
@@ -4811,6 +4832,11 @@ begin
         t := newRecordType(ts^.fields, all, ts^.recPacked);
         t^.recordPackRecords := ts^.recPackRecords;
         t^.isReadOnlyRecord := ts^.recReadOnly;
+        if ts^.recUnion then
+        begin
+          t^.isUnionRecord := true;
+          t^.unionVariants := ts^.recVariants;
+        end;
         if ts^.recBitPacked then
         begin
           t^.isBitPackedRecord := true;
@@ -5128,6 +5154,31 @@ begin
   end;
 end;
 
+{ The names of a union's variants, which construct its values: those of the
+  union ut, or (generic) of the generic union generic, which construct a
+  specialization of it. }
+procedure declareVariants(ut: PType; gdecl: PDecl);
+var
+  variants: TPtrList;
+  i: longint;
+  uv: PUnionVariant;
+  d: PDecl;
+begin
+  if ut <> nil then
+    variants := ut^.unionVariants
+  else
+    variants := gdecl^.typeSpec^.recVariants;
+  for i := 0 to variants.count - 1 do
+  begin
+    uv := PUnionVariant(listGet(variants, i));
+    d := newDecl(dkVariant, uv^.ident, uv^.ident.loc);
+    d^.variantUnion := ut;
+    d^.variantGeneric := gdecl;
+    d^.variantIndex := i;
+    declare(d);
+  end;
+end;
+
 procedure declareType(td: PDecl);
 begin
   checkTypeAttributes(td);
@@ -5159,6 +5210,9 @@ begin
   end;
   td^.declType := resolveType(td^.typeSpec, typeDeclName(td^.ident));
   declare(td);
+  if (td^.declType^.kind = tyRecord) and td^.declType^.isUnionRecord and
+     (td^.typeSpec^.kind = tsRecord) then
+    declareVariants(td^.declType, nil); { (not an alias of a union: TA = TB) }
 end;
 
 function memberTableOf(t: PType): PType; forward;
@@ -9832,6 +9886,12 @@ type
     scope: PScope;
   end;
 
+const
+  { what the labels of a case are: constants, strings, patterns of a union }
+  caseOrdinal = 0;
+  caseString = 1;
+  caseUnion = 2;
+
 var
   typeInstances: TPtrList; { of PTypeInstance }
   typeInstancesInit: boolean;
@@ -9970,6 +10030,8 @@ begin
   td^.tgScope := cur;
   td^.isUsed := true;
   scopeInsert(cur, key, td);
+  if (td^.typeSpec^.kind = tsRecord) and td^.typeSpec^.recUnion then
+    declareVariants(nil, td);
 end;
 
 procedure declareRoutine(r: PDecl); forward;

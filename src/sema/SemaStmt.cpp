@@ -1565,13 +1565,17 @@ void Checker::visitForInStmt(ForInStmt *S){
 /// type of the selector; IsString: the labels are strings, which are tested
 /// one after the other (lowerStringCase) where ordinal labels are a switch.
 Type *Checker::checkCaseHeader(Expr *Selector, llvm::ArrayRef<CaseArm *> Arms,
-                               bool &IsString){
-  IsString = false;
+                               CaseKind &Kind){
+  Kind = CaseKind::Ordinal;
   Type *SelTy = check(Selector);
+  if (auto *UT = llvm::dyn_cast<RecordType>(SelTy); UT && UT->isUnion()) {
+    Kind = CaseKind::Union; // its labels are patterns (checkUnionPatterns)
+    return SelTy;
+  }
   if (!SelTy->isError() &&
       (SelTy->isAnsiString() || SelTy->isShortString() ||
        (SelTy->isStringType() && !SelTy->isStringLiteral()))) {
-    IsString = true;
+    Kind = CaseKind::String;
     llvm::StringMap<CaseLabel *> Seen;
     for (CaseArm *Arm : Arms)
       for (CaseLabel *L : Arm->getLabels()) {
@@ -1697,22 +1701,255 @@ Stmt *Checker::lowerStringCase(Expr *Selector, Type *SelTy,
 }
 
 
+/// The patterns of a case on the union RT: each label is the name of a
+/// variant, alone or with the names its fields are bound to (`Circle(r)`, `_`
+/// binds nothing); its number is kept in LoValue. Unless there is an else
+/// part, the arms without a `when` guard must handle every variant.
+bool Checker::checkUnionPatterns(RecordType *RT, llvm::ArrayRef<CaseArm *> Arms,
+                                 bool HasElse, SourceRange R){
+  bool OK = true;
+  llvm::SmallVector<bool, 8> Handled(RT->getVariants().size(), false);
+  for (CaseArm *Arm : Arms) {
+    bool Reported = false;
+    if (Arm->getLabels().size() > 1)
+      for (CaseLabel *L : Arm->getLabels())
+        if (auto *C = llvm::dyn_cast<CallExpr>(L->Lo))
+          for (Expr *B : C->getArgs())
+            if (!Reported &&
+                llvm::cast<NameRefExpr>(B)->getName().Spelling != "_") {
+              Diags.error(L->Lo->getBeginLoc(),
+                          "a pattern that binds names cannot be one of "
+                          "several in an arm",
+                          {L->getRange()});
+              Reported = true;
+              OK = false;
+            }
+    for (CaseLabel *L : Arm->getLabels()) {
+      Identifier Name;
+      llvm::ArrayRef<Expr *> Binds;
+      if (auto *N = llvm::dyn_cast<NameRefExpr>(L->Lo)) {
+        Name = N->getName();
+      } else if (auto *C = llvm::dyn_cast<CallExpr>(L->Lo)) {
+        Name = C->getCallee();
+        Binds = C->getArgs();
+      } else {
+        Diags.error(L->Lo->getBeginLoc(),
+                    "expected the name of a variant of " + quoted(RT),
+                    {L->getRange()});
+        OK = false;
+        continue;
+      }
+      if (L->Hi) {
+        Diags.error(L->Hi->getBeginLoc(),
+                    "a range cannot be a pattern", {L->getRange()});
+        OK = false;
+        continue;
+      }
+      unsigned Index = 0;
+      while (Index < RT->getVariants().size() &&
+             RT->getVariants()[Index].Name != Name.Name)
+        ++Index;
+      if (Index == RT->getVariants().size()) {
+        Diags.error(Name.Loc,
+                    "'" + Name.Spelling + "' is not a variant of " +
+                        quoted(RT),
+                    {Name.getRange()});
+        OK = false;
+        continue;
+      }
+      const UnionVariant &V = RT->getVariants()[Index];
+      if (!Binds.empty() && Binds.size() != V.NumFields) {
+        Diags.error(Name.Loc,
+                    "variant '" + Name.Spelling + "' has " +
+                        std::to_string(V.NumFields) + " value" +
+                        (V.NumFields == 1 ? "" : "s") +
+                        ", the pattern names " + std::to_string(Binds.size()),
+                    {L->getRange()});
+        OK = false;
+        continue;
+      }
+      L->LoValue = L->HiValue = Index;
+      if (!Arm->getGuard())
+        Handled[Index] = true;
+    }
+  }
+  if (OK && !HasElse) {
+    std::string Missing;
+    unsigned Count = 0;
+    for (unsigned I = 0; I < Handled.size(); ++I)
+      if (!Handled[I]) {
+        Missing += (Missing.empty() ? "'" : ", '") +
+                   RT->getVariants()[I].Spelling.str() + "'";
+        ++Count;
+      }
+    if (!Missing.empty()) {
+      Diags.error(R.getBegin(),
+                  std::string("this 'case' does not handle the variant") +
+                      (Count == 1 ? " " : "s ") + Missing +
+                      " of " + quoted(RT) + "; add the missing patterns or an 'else' "
+                      "part",
+                  {R});
+      OK = false;
+    }
+  }
+  return OK;
+}
+
+
+/// Opens the scope of an arm of a case on a union: the names of its pattern,
+/// each a variable of the type of its field. Saved: the scope to return to
+/// (Cur := Saved).
+void Checker::openArmScope(CaseArm *Arm, RecordType *RT, Scope *&Saved,
+                           std::unique_ptr<Scope> &Holder){
+  Saved = Cur;
+  if (Arm->getLabels().size() != 1)
+    return;
+  auto *C = llvm::dyn_cast<CallExpr>(Arm->getLabels()[0]->Lo);
+  if (!C || C->getArgs().empty())
+    return;
+  const UnionVariant &V =
+      RT->getVariants()[static_cast<size_t>(Arm->getLabels()[0]->LoValue)];
+  Holder = std::make_unique<Scope>(Cur);
+  Cur = Holder.get();
+  llvm::SmallVector<VarDecl *, 4> Binds;
+  for (unsigned I = 0; I < C->getArgs().size(); ++I) {
+    auto *N = llvm::cast<NameRefExpr>(C->getArgs()[I]);
+    if (N->getName().Spelling == "_") {
+      Binds.push_back(nullptr);
+      continue;
+    }
+    VarDecl *B = makeNamedVar(N->getName(),
+                              RT->getAllFields()[V.FirstField + I]->getType());
+    if (!B) {
+      Diags.error(N->getBeginLoc(),
+                  "a pattern can only bind names in the statements of a "
+                  "routine or program",
+                  {N->getRange()});
+      Binds.push_back(nullptr);
+      continue;
+    }
+    declare(B);
+    Binds.push_back(B);
+  }
+  Arm->setBindings(Ctx.copyArray<VarDecl *>(Binds));
+}
+
+
+/// A case on a union: `sel := Selector; matched := false;` then, for each
+/// arm in turn, if not matched and the tag is one of its variants: the
+/// names of the pattern are set from the fields; if its guard holds,
+/// `matched := true` and its body runs. The else part runs if none did.
+Stmt *Checker::lowerUnionCase(Expr *Selector, RecordType *RT,
+                              llvm::ArrayRef<CaseArm *> Arms,
+                              llvm::ArrayRef<Stmt *> Else, SourceRange R){
+  SourceLocation Loc = R.getBegin();
+  VarDecl *Sel = makeHiddenVar(RT, Loc);
+  VarDecl *Matched = makeHiddenVar(Ctx.getBooleanType(), Loc);
+  if (!Sel || !Matched) {
+    Diags.error(Loc,
+                "a 'case' on a union can only be written in the statements "
+                "of a routine or program",
+                {R});
+    return nullptr;
+  }
+  auto *True = llvm::cast<ConstDecl>(Standard.lookup("true"));
+  auto BoolRef = [&](ConstDecl *C) {
+    auto *N = Ctx.create<NameRefExpr>(C->getName());
+    N->setDecl(C);
+    N->setType(Ctx.getBooleanType());
+    return N;
+  };
+  auto *False = llvm::cast<ConstDecl>(Standard.lookup("false"));
+  FieldDecl *Tag = RT->getAllFields()[0];
+  llvm::SmallVector<Stmt *, 8> Seq;
+  Seq.push_back(assignTo(varRef(Sel, Loc), RT, Selector, RT));
+  Seq.push_back(assignTo(varRef(Matched, Loc), Ctx.getBooleanType(),
+                         BoolRef(False), Ctx.getBooleanType()));
+  auto Block = [&](llvm::ArrayRef<Stmt *> Body) {
+    return Ctx.create<CompoundStmt>(R, Ctx.copyArray<Stmt *>(Body));
+  };
+  auto NotMatched = [&]() -> Expr * {
+    return Ctx.create<UnaryExpr>(R, UnaryOp::Not, varRef(Matched, Loc));
+  };
+  for (CaseArm *Arm : Arms) {
+    Expr *Is = nullptr; // the tag is one of its variants
+    for (CaseLabel *L : Arm->getLabels()) {
+      auto *Num = Ctx.create<IntegerLiteralExpr>(
+          SourceRange(L->Lo->getBeginLoc(), L->Lo->getBeginLoc()),
+          static_cast<uint64_t>(L->LoValue));
+      Expr *Eq = Ctx.create<BinaryExpr>(
+          L->getRange(), BinaryOp::Eq, L->Lo->getBeginLoc(),
+          unionField(varRef(Sel, Loc), Tag, Loc), Num);
+      Is = Is ? Ctx.create<BinaryExpr>(L->getRange(), BinaryOp::Or,
+                                       L->Lo->getBeginLoc(), Is, Eq)
+              : Eq;
+    }
+    if (!Is)
+      continue;
+    Expr *Cond = Ctx.create<BinaryExpr>(R, BinaryOp::And, Loc, NotMatched(),
+                                        Is);
+    check(Cond);
+    llvm::SmallVector<Stmt *, 4> Then;
+    const UnionVariant &V =
+        RT->getVariants()[static_cast<size_t>(Arm->getLabels()[0]->LoValue)];
+    for (unsigned I = 0; I < Arm->getBindings().size(); ++I)
+      if (VarDecl *B = Arm->getBindings()[I]) {
+        FieldDecl *F = RT->getAllFields()[V.FirstField + I];
+        Then.push_back(assignTo(varRef(B, Loc), B->getType(),
+                                unionField(varRef(Sel, Loc), F, Loc),
+                                F->getType()));
+      }
+    llvm::SmallVector<Stmt *, 2> Run;
+    Run.push_back(assignTo(varRef(Matched, Loc), Ctx.getBooleanType(),
+                           BoolRef(True), Ctx.getBooleanType()));
+    Run.push_back(Arm->getBody());
+    if (Expr *G = Arm->getGuard())
+      Then.push_back(
+          Ctx.create<IfStmt>(G->getRange(), G, Block(Run), nullptr));
+    else
+      Then.append(Run.begin(), Run.end());
+    Seq.push_back(Ctx.create<IfStmt>(Arm->getBody()->getRange(), Cond,
+                                     Block(Then), nullptr));
+  }
+  if (!Else.empty()) {
+    Expr *Not = NotMatched();
+    check(Not);
+    Seq.push_back(Ctx.create<IfStmt>(R, Not, Block(Else), nullptr));
+  }
+  return Block(Seq);
+}
+
+
 void Checker::visitCaseStmt(CaseStmt *S){
   DirectSequence = nullptr;
-  bool IsString;
-  Type *SelTy = checkCaseHeader(S->getSelector(), S->getArms(), IsString);
+  CaseKind Kind;
+  Type *SelTy = checkCaseHeader(S->getSelector(), S->getArms(), Kind);
+  auto *UT = Kind == CaseKind::Union ? llvm::cast<RecordType>(SelTy) : nullptr;
+  bool Patterns = !UT || checkUnionPatterns(UT, S->getArms(), S->hasElse(),
+                                            S->getRange());
   OwnedState Before = ownedGet(), After;
   for (CaseArm *Arm : S->getArms()) {
     ownedSet(Before);
+    Scope *Saved = nullptr;
+    std::unique_ptr<Scope> Holder;
+    if (UT && Patterns)
+      openArmScope(Arm, UT, Saved, Holder);
+    if (Arm->getGuard())
+      checkCondition(Arm->getGuard(), "when");
     visitStmt(Arm->getBody());
+    if (Saved)
+      Cur = Saved;
     After.join(ownedGet());
   }
   ownedSet(Before); // (no else part: no arm may run)
   visitSequence(S->getElseBody().data(), S->getElseBody());
   ownedJoin(After);
-  if (IsString && !Diags.hasErrors())
+  if (Kind == CaseKind::String && !Diags.hasErrors())
     S->setLowered(lowerStringCase(S->getSelector(), SelTy, S->getArms(),
                                   S->getElseBody(), S->getRange()));
+  else if (UT && Patterns && !Diags.hasErrors())
+    S->setLowered(lowerUnionCase(S->getSelector(), UT, S->getArms(),
+                                 S->getElseBody(), S->getRange()));
 }
 
 

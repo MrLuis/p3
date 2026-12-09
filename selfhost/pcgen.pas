@@ -4052,6 +4052,11 @@ var
   w: PWithContext;
   safeBounds: boolean;
 begin
+  if e^.lowCode <> nil then { a union value: built in its hidden variable }
+  begin
+    visitStmt(e^.lowCode);
+    exit(carriedValue(e^.lowResult^.refDecl));
+  end;
   if (e^.convOp <> nil) and not e^.convSuspended then
     exit(emitConversion(e)); { converted to a record: a temporary }
   if isBitPackedComponent(e) then { (no address) a copy of its value }
@@ -9638,6 +9643,13 @@ end;
   with e's unconverted value); an address for a record. }
 function visitExpr(e: PNode): TV;
 begin
+  if e^.lowCode <> nil then { a union value: built in its hidden variable }
+  begin
+    visitStmt(e^.lowCode);
+    if isStructured(e^.typ) then
+      exit(carriedValue(e^.lowResult^.refDecl));
+    exit(emitAddress(e^.lowResult));
+  end;
   if (e^.convOp <> nil) and not e^.convSuspended then
     visitExpr := emitConversion(e)
   else

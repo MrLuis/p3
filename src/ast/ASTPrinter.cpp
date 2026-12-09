@@ -857,6 +857,12 @@ public:
         if (L->Hi)
           visitExpr(L->Hi);
       }
+      if (Arm->getGuard()) {
+        line("CaseGuard");
+        loc(Arm->getGuard()->getBeginLoc());
+        IndentScope G(Indent);
+        visitExpr(Arm->getGuard());
+      }
       visitStmt(Arm->getBody());
     }
     if (S->hasElse()) {
@@ -1220,13 +1226,21 @@ public:
     visitExpr(E->getSelector());
     for (CaseArm *Arm : E->getArms()) {
       line("CaseArm");
+      loc(Arm->getLabels()[0]->Lo->getBeginLoc());
       IndentScope J(Indent);
       for (CaseLabel *L : Arm->getLabels()) {
         line(L->isRange() ? "CaseLabelRange" : "CaseLabel");
+        loc(L->Lo->getBeginLoc());
         IndentScope K(Indent);
         visitExpr(L->Lo);
         if (L->Hi)
           visitExpr(L->Hi);
+      }
+      if (Arm->getGuard()) {
+        line("CaseGuard");
+        loc(Arm->getGuard()->getBeginLoc());
+        IndentScope G(Indent);
+        visitExpr(Arm->getGuard());
       }
       visitExpr(Arm->getValue());
     }

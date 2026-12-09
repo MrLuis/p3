@@ -5282,6 +5282,9 @@ begin
         paStmt(s^.inBody, used, written, collectUsed, collectWritten);
       end;
     nkCase:
+      if s^.caseLowered <> nil then { (a union or string: its guards and names) }
+        paStmt(s^.caseLowered, used, written, collectUsed, collectWritten)
+      else
       begin
         paExpr(s^.selector, used, written, collectUsed, collectWritten);
         for i := 0 to s^.arms.count - 1 do
@@ -5796,6 +5799,8 @@ begin
       end;
     nkCase:
       begin
+        if s^.caseLowered <> nil then
+          exit(hasExternalAliasWritesStmt(s^.caseLowered, ansiWritten, dynAlias));
         if hasExternalAliasWritesExpr(s^.selector, ansiWritten, dynAlias) then
           exit(true);
         for k := 0 to s^.arms.count - 1 do
@@ -6261,6 +6266,8 @@ var
                             exprMutates(st^.forFinal) or stmtMutates(st^.forBody);
       nkCase:
         begin
+          if st^.caseLowered <> nil then
+            exit(stmtMutates(st^.caseLowered));
           if exprMutates(st^.selector) then
             exit(true);
           for i := 0 to st^.arms.count - 1 do
@@ -7669,6 +7676,9 @@ begin
         hoistWalk(s^.inBody, w, false);
       end;
     nkCase:
+      if s^.caseLowered <> nil then
+        hoistWalk(s^.caseLowered, w, uncond)
+      else
       begin
         hoistExpr(s^.selector, w, uncond);
         for i := 0 to s^.arms.count - 1 do
@@ -8869,6 +8879,8 @@ begin
                         borrowSafeStmt(r, s^.forBody);
     nkCase:
       begin
+        if s^.caseLowered <> nil then
+          exit(borrowSafeStmt(r, s^.caseLowered));
         if not borrowSafeExpr(s^.selector) then
           exit(false);
         for i := 0 to s^.arms.count - 1 do
@@ -9129,6 +9141,8 @@ begin
                              sliceParamStmtNoRef(param, s^.forBody);
     nkCase:
       begin
+        if s^.caseLowered <> nil then
+          exit(sliceParamStmtNoRef(param, s^.caseLowered));
         if not sliceParamExprNoRef(param, s^.selector) then
           exit(false);
         for i := 0 to s^.arms.count - 1 do
@@ -9346,6 +9360,9 @@ var
           collectWrittenStmt(s^.forBody);
         end;
       nkCase:
+        if s^.caseLowered <> nil then
+          collectWrittenStmt(s^.caseLowered)
+        else
         begin
           collectWrittenExpr(s^.selector);
           for k := 0 to s^.arms.count - 1 do
@@ -9696,6 +9713,8 @@ var
         end;
       nkCase:
         begin
+          if s^.caseLowered <> nil then
+            exit(walkStmt(s^.caseLowered));
           if not walkExpr(s^.selector) then
             exit(false);
           for k := 0 to s^.arms.count - 1 do

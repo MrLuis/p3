@@ -53,6 +53,11 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
     if (!D)
       return errorType();
   }
+  if (auto *VD = llvm::dyn_cast<VariantDecl>(D)) { // Point
+    E->setDecl(D);
+    return checkVariantCtor(E, VD, {}, Id,
+                            WantedCall == E ? WantedType : nullptr);
+  }
   E->setDecl(D);
   E->setWith(W);
   Used.insert(D);
@@ -702,6 +707,11 @@ Type *Checker::visitCallExpr(CallExpr *E){
       check(argValue(Arg));
     return errorType();
   }
+  if (auto *VD = llvm::dyn_cast<VariantDecl>(D)) { // Circle(1.0)
+    E->setDecl(D);
+    return checkVariantCtor(E, VD, E->getArgs(), Callee,
+                            WantedCall == E ? WantedType : nullptr);
+  }
   if (auto *R = llvm::dyn_cast<RoutineDecl>(D)) { // objfpc: overloads
     D = resolveOverload(R, E->getArgs(), Callee, E->getRange());
     if (!D)
@@ -1140,7 +1150,7 @@ Type *Checker::checkDynArrayCtor(SetCtorExpr *S, DynArrayType *T){
 Type *Checker::checkValueFor(Type *TargetTy, Expr *Value){
   // A call: the type wanted of its result can give a generic routine a
   // type argument (inferSpecialization).
-  if (llvm::isa<CallExpr>(Value)) {
+  if (llvm::isa<CallExpr>(Value) || llvm::isa<NameRefExpr>(Value)) {
     WantedCall = Value;
     WantedType = TargetTy;
   }
@@ -1325,14 +1335,18 @@ Type *Checker::checkCond(CondExpr *E, Type *Want){
 /// must cover every value of the selector's type. It becomes a case
 /// statement that assigns the value of the arm chosen to a hidden variable.
 Type *Checker::checkCaseExpr(CaseExpr *E, Type *Want){
-  bool IsString;
-  Type *SelTy = checkCaseHeader(E->getSelector(), E->getArms(), IsString);
+  CaseKind Kind;
+  Type *SelTy = checkCaseHeader(E->getSelector(), E->getArms(), Kind);
   if (SelTy->isError())
     return errorType();
-  if (!E->getElseValue()) {
+  auto *UT = Kind == CaseKind::Union ? llvm::cast<RecordType>(SelTy) : nullptr;
+  if (UT && !checkUnionPatterns(UT, E->getArms(), E->getElseValue(),
+                                E->getRange()))
+    return errorType();
+  if (!E->getElseValue() && !UT) {
     // exhaustive: the labels together span the selector's whole range
     bool Covered = false;
-    if (!IsString) {
+    if (Kind == CaseKind::Ordinal) {
       int64_t Lo = 0, Hi = -1;
       bool Known = true;
       if (auto *Sub = llvm::dyn_cast<SubrangeType>(SelTy)) {
@@ -1379,7 +1393,16 @@ Type *Checker::checkCaseExpr(CaseExpr *E, Type *Want){
   bool OK = true;
   for (size_t I = 0; I < Values.size(); ++I) {
     ownedSet(Before);
+    CaseArm *Arm = I < E->getArms().size() ? E->getArms()[I] : nullptr;
+    Scope *Saved = nullptr;
+    std::unique_ptr<Scope> Holder;
+    if (UT && Arm)
+      openArmScope(Arm, UT, Saved, Holder);
+    if (Arm && Arm->getGuard())
+      checkCondition(Arm->getGuard(), "when");
     Type *T = Want ? checkValueFor(Want, Values[I]) : check(Values[I]);
+    if (Saved)
+      Cur = Saved;
     OK &= !T->isError();
     Types.push_back(T);
     After.join(ownedGet());
@@ -1453,15 +1476,132 @@ Type *Checker::checkCaseExpr(CaseExpr *E, Type *Want){
       E->getRange(), E->getSelector(), E->getArms(),
       E->getElseValue() ? E->getBeginLoc() : SourceLocation(),
       Ctx.copyArray<Stmt *>(Else));
-  if (IsString) {
-    Stmt *L = lowerStringCase(E->getSelector(), SelTy, CS->getArms(),
-                              CS->getElseBody(), E->getRange());
+  if (Kind != CaseKind::Ordinal) {
+    Stmt *L = UT ? lowerUnionCase(E->getSelector(), UT, CS->getArms(),
+                                  CS->getElseBody(), E->getRange())
+                 : lowerStringCase(E->getSelector(), SelTy, CS->getArms(),
+                                   CS->getElseBody(), E->getRange());
     if (!L)
       return errorType();
     CS->setLowered(L);
   }
   E->setLowered(CS, Ref(E->getBeginLoc()));
   return R;
+}
+
+
+/// A typed reference to V (a variable Sema made).
+NameRefExpr *Checker::varRef(VarDecl *V, SourceLocation Loc){
+  Identifier Id = V->getName();
+  Id.Loc = Loc;
+  auto *N = Ctx.create<NameRefExpr>(Id);
+  N->setDecl(V);
+  N->setType(V->getType());
+  return N;
+}
+
+
+/// Base.F, F a field of the record Base is (of a union: Variant$Field).
+Expr *Checker::unionField(Expr *Base, FieldDecl *F, SourceLocation Loc){
+  Identifier Id = F->getName();
+  Id.Loc = Loc;
+  auto *FE = Ctx.create<FieldExpr>(SourceRange(Loc, Loc), Base, Id);
+  check(FE);
+  return FE;
+}
+
+
+/// Target := Value, checked as an assignment is.
+AssignStmt *Checker::assignTo(Expr *Target, Type *TargetTy, Expr *Value,
+                              Type *ValueTy){
+  auto *S = Ctx.create<AssignStmt>(Value->getRange(), Target,
+                                   Value->getBeginLoc(), Value);
+  finishAssign(S, TargetTy, ValueTy);
+  return S;
+}
+
+
+/// The specialization of the generic union Generic that is the type Want,
+/// the type wanted of a variant's value.
+RecordType *Checker::unionInstanceFor(TypeDecl *Generic, Type *Want){
+  if (!Want)
+    return nullptr;
+  for (auto &[Key, I] : TypeInstances)
+    if (Key.first == Generic && I->getType() == Want)
+      return llvm::cast<RecordType>(Want);
+  return nullptr;
+}
+
+
+/// Circle(1.0), Point: a value of a union, built in a hidden variable: its
+/// tag, then the fields of the variant. Want: the type wanted of it, which
+/// names the specialization when the union is generic.
+Type *Checker::checkVariantCtor(Expr *E, VariantDecl *VD,
+                                llvm::ArrayRef<Expr *> Args,
+                                const Identifier &Name, Type *Want){
+  RecordType *RT = VD->getUnion();
+  if (!RT) {
+    RT = unionInstanceFor(VD->getGeneric(), Want);
+    if (!RT) {
+      Diags.error(Name.Loc,
+                  "cannot tell which specialization of '" +
+                      VD->getGeneric()->getName().Spelling +
+                      "' the variant '" + Name.Spelling +
+                      "' is a value of; assign it to a variable of the type "
+                      "or return it from a function of the type",
+                  {Name.getRange()});
+      for (Expr *Arg : Args)
+        check(argValue(Arg));
+      return errorType();
+    }
+  }
+  const UnionVariant &V = RT->getVariants()[VD->getIndex()];
+  if (Args.size() != V.NumFields) {
+    Diags.error(Name.Loc,
+                "variant '" + Name.Spelling + "' has " +
+                    std::to_string(V.NumFields) + " value" +
+                    (V.NumFields == 1 ? "" : "s") + ", not " +
+                    std::to_string(Args.size()),
+                {E->getRange()});
+    for (Expr *Arg : Args)
+      check(argValue(Arg));
+    return errorType();
+  }
+  llvm::SmallVector<Type *, 4> Types;
+  bool OK = true;
+  for (unsigned I = 0; I < V.NumFields; ++I) {
+    FieldDecl *F = RT->getAllFields()[V.FirstField + I];
+    Type *T = checkValueFor(F->getType(), Args[I]);
+    OK &= !T->isError();
+    Types.push_back(T);
+  }
+  if (!OK)
+    return errorType();
+  VarDecl *Tmp = makeHiddenVar(RT, E->getBeginLoc());
+  if (!Tmp) {
+    Diags.error(E->getBeginLoc(),
+                "a union value can only be built in the statements of a "
+                "routine or program",
+                {E->getRange()});
+    return errorType();
+  }
+  Tmp->setCarrier();
+  SourceLocation Loc = E->getBeginLoc();
+  llvm::SmallVector<Stmt *, 4> Seq;
+  FieldDecl *Tag = RT->getAllFields()[0];
+  auto *Index = Ctx.create<IntegerLiteralExpr>(SourceRange(Loc, Loc),
+                                               VD->getIndex());
+  Seq.push_back(assignTo(unionField(varRef(Tmp, Loc), Tag, Loc), Tag->getType(),
+                         Index, check(Index)));
+  for (unsigned I = 0; I < V.NumFields; ++I) {
+    FieldDecl *F = RT->getAllFields()[V.FirstField + I];
+    Seq.push_back(assignTo(unionField(varRef(Tmp, Loc), F, Loc), F->getType(),
+                           Args[I], Types[I]));
+  }
+  E->setLowered(Ctx.create<CompoundStmt>(E->getRange(),
+                                         Ctx.copyArray<Stmt *>(Seq)),
+                varRef(Tmp, Loc));
+  return RT;
 }
 
 

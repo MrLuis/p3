@@ -1,0 +1,13 @@
+12.0
+12.0
+0.0 3.0 0.0
+circle 1.5 sq/4 plain plain
+point shape
+first/1 second/2
+18
+7 boxed/5
+ok 42
+error bad number: x
+error empty
+ok 7
+[10]<w2>[30]
