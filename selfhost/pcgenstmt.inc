@@ -3493,6 +3493,11 @@ var
   v, span, k: int64;
   lr: PLargeRange;
 begin
+  if s^.caseLowered <> nil then { on a string }
+  begin
+    visitStmt(s^.caseLowered);
+    exit;
+  end;
   sel := visitExpr(s^.selector);
   signed := isSignedOrdinal(s^.selector^.typ);
   defaultB := irNewBlock('case.default');
@@ -5145,6 +5150,12 @@ begin
           paExpr(PAggElement(listGet(e^.withElems, i))^.value, used, written,
                  collectUsed, collectWritten);
       end;
+    nkCaseExpr:
+      begin
+        paExpr(e^.cxSelector, used, written, collectUsed, collectWritten);
+        for i := 0 to caseExprValueCount(e) - 1 do
+          paExpr(caseExprValue(e, i), used, written, collectUsed, collectWritten);
+      end;
     nkCondExpr:
       begin
         paExpr(e^.ceCond, used, written, collectUsed, collectWritten);
@@ -5662,6 +5673,14 @@ begin
         ((e^.constRef = nil) and
          ((e^.fieldDecl = nil) or (e^.fieldDecl^.kind <> dkField))) or
         hasExternalAliasWritesExpr(e^.base, ansiWritten, dynAlias);
+    nkCaseExpr:
+      begin
+        hasExternalAliasWritesExpr :=
+          hasExternalAliasWritesExpr(e^.cxSelector, ansiWritten, dynAlias);
+        for k := 0 to caseExprValueCount(e) - 1 do
+          if hasExternalAliasWritesExpr(caseExprValue(e, k), ansiWritten, dynAlias) then
+            hasExternalAliasWritesExpr := true;
+      end;
     nkCondExpr:
       hasExternalAliasWritesExpr := hasExternalAliasWritesExpr(e^.ceCond, ansiWritten, dynAlias) or
                                     hasExternalAliasWritesExpr(e^.ceThen, ansiWritten, dynAlias) or
@@ -6142,6 +6161,13 @@ var
       nkBinary: exprMutates := (e^.opDecl <> nil) or exprMutates(e^.lhs) or exprMutates(e^.rhs);
       nkIndex: exprMutates := (e^.idxProp <> nil) or exprMutates(e^.base) or exprMutates(e^.index);
       nkField: exprMutates := exprMutates(e^.base);
+      nkCaseExpr:
+        begin
+          exprMutates := exprMutates(e^.cxSelector);
+          for i := 0 to caseExprValueCount(e) - 1 do
+            if exprMutates(caseExprValue(e, i)) then
+              exprMutates := true;
+        end;
       nkCondExpr: exprMutates := exprMutates(e^.ceCond) or exprMutates(e^.ceThen) or exprMutates(e^.ceElse);
       nkWithCopy:
         begin
@@ -7513,6 +7539,12 @@ begin
         hoistExpr(e^.fmtWidth, w, uncond);
         hoistExpr(e^.fmtPrecision, w, uncond);
       end;
+    nkCaseExpr:
+      begin
+        hoistExpr(e^.cxSelector, w, uncond);
+        for i := 0 to caseExprValueCount(e) - 1 do
+          hoistExpr(caseExprValue(e, i), w, false);
+      end;
     nkCondExpr:
       begin
         hoistExpr(e^.ceCond, w, uncond);
@@ -8759,6 +8791,13 @@ begin
           exit(false);
         borrowSafeExpr := borrowSafeExpr(e^.base);
       end;
+    nkCaseExpr:
+      begin
+        borrowSafeExpr := borrowSafeExpr(e^.cxSelector);
+        for i := 0 to caseExprValueCount(e) - 1 do
+          if not borrowSafeExpr(caseExprValue(e, i)) then
+            borrowSafeExpr := false;
+      end;
     nkCondExpr:
       borrowSafeExpr := borrowSafeExpr(e^.ceCond) and borrowSafeExpr(e^.ceThen) and
                         borrowSafeExpr(e^.ceElse);
@@ -9013,6 +9052,13 @@ begin
             exit(false);
         sliceParamExprNoRef := true;
       end;
+    nkCaseExpr:
+      begin
+        sliceParamExprNoRef := sliceParamExprNoRef(param, e^.cxSelector);
+        for i := 0 to caseExprValueCount(e) - 1 do
+          if not sliceParamExprNoRef(param, caseExprValue(e, i)) then
+            sliceParamExprNoRef := false;
+      end;
     nkCondExpr:
       sliceParamExprNoRef := sliceParamExprNoRef(param, e^.ceCond) and
                              sliceParamExprNoRef(param, e^.ceThen) and
@@ -9194,6 +9240,12 @@ var
           collectWrittenExpr(e^.withBase);
           for k := 0 to e^.withElems.count - 1 do
             collectWrittenExpr(PAggElement(listGet(e^.withElems, k))^.value);
+        end;
+      nkCaseExpr:
+        begin
+          collectWrittenExpr(e^.cxSelector);
+          for k := 0 to caseExprValueCount(e) - 1 do
+            collectWrittenExpr(caseExprValue(e, k));
         end;
       nkCondExpr:
         begin
@@ -9546,6 +9598,13 @@ var
                not walkExpr(PSetElement(listGet(e^.setElems, k))^.hi) then
               exit(false);
           walkExpr := true;
+        end;
+      nkCaseExpr:
+        begin
+          walkExpr := walkExpr(e^.cxSelector);
+          for k := 0 to caseExprValueCount(e) - 1 do
+            if not walkExpr(caseExprValue(e, k)) then
+              walkExpr := false;
         end;
       nkCondExpr:
         walkExpr := walkExpr(e^.ceCond) and walkExpr(e^.ceThen) and

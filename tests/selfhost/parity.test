@@ -56,6 +56,11 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/condexpr.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/condexpr.pas %S/../sema/Inputs/condexpr | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/condexpr.pas %S/../sema/Inputs/condexpr | FileCheck %s
+; String-keyed case, and case expressions (objfpc).
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/caseexpr.pas %S/../sema/Inputs/caseexpr | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/caseexpr.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/caseexpr.pas %S/../sema/Inputs/caseexpr | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/caseexpr.pas %S/../sema/Inputs/caseexpr | FileCheck %s
 ; Generic types (objfpc).
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/generictypes.pas %S/../sema/Inputs/generictypes | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/generictypes.pas | FileCheck %s

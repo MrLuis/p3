@@ -3537,6 +3537,10 @@ void CodeGenModule::emitEnumeratorLoop(ForInStmt *S){
 
 
 void CodeGenModule::visitCaseStmt(CaseStmt *S){
+  if (S->getLowered()) { // on a string
+    visitStmt(S->getLowered());
+    return;
+  }
   llvm::Value *Sel = visitExpr(S->getSelector());
   auto *SelTy = llvm::cast<llvm::IntegerType>(Sel->getType());
   bool Signed = isSignedOrdinal(S->getSelector()->getType());
@@ -4509,6 +4513,18 @@ llvm::Value *CodeGenModule::visitCoalesceExpr(CoalesceExpr *E){
 /// if c then a else b: the if statement Sema made of it sets a hidden
 /// variable, which is the value.
 llvm::Value *CodeGenModule::visitCondExpr(CondExpr *E){
+  visitStmt(E->getLowered());
+  if (!E->getType()->isStructured())
+    return visitExpr(E->getResult());
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E->getResult()))
+    return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
+  return emitAddress(E->getResult());
+}
+
+
+/// case x of ... end: the case statement Sema made of it sets a hidden
+/// variable, which is the value.
+llvm::Value *CodeGenModule::visitCaseExpr(CaseExpr *E){
   visitStmt(E->getLowered());
   if (!E->getType()->isStructured())
     return visitExpr(E->getResult());

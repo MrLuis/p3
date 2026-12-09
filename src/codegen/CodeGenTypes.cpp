@@ -1239,6 +1239,13 @@ llvm::Value *CodeGenModule::emitAddress(Expr *E){
       return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
     return emitAddress(CE->getResult());
   }
+  case Expr::EK_Case: { // the hidden variable, once set
+    auto *CE = llvm::cast<CaseExpr>(E);
+    visitStmt(CE->getLowered());
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(CE->getResult()))
+      return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
+    return emitAddress(CE->getResult());
+  }
   case Expr::EK_Binary:
     if (NameRefExpr *Ref = llvm::cast<BinaryExpr>(E)->getConstRef())
       return emitAddress(Ref); // 'a' + 'b': a string constant

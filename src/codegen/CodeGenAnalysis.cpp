@@ -273,6 +273,13 @@ void PinAnalysis::addWrittenExpr(Expr *E, VarSet &Out){
     addWrittenExpr(N->getValue(), Out);
     return;
   }
+  if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+    addWrittenExpr(C->getSelector(), Out);
+    for (CaseArm *A : C->getArms())
+      addWrittenExpr(A->getValue(), Out);
+    addWrittenExpr(C->getElseValue(), Out);
+    return;
+  }
   if (auto *C = llvm::dyn_cast<CondExpr>(E)) {
     addWrittenExpr(C->getCond(), Out);
     addWrittenExpr(C->getThen(), Out);
@@ -590,6 +597,13 @@ void PinAnalysis::addUsed(Expr *E, VarSet &Out){
   }
   if (auto *N = llvm::dyn_cast<NamedArgExpr>(E)) {
     addUsed(N->getValue(), Out);
+    return;
+  }
+  if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+    addUsed(C->getSelector(), Out);
+    for (CaseArm *A : C->getArms())
+      addUsed(A->getValue(), Out);
+    addUsed(C->getElseValue(), Out);
     return;
   }
   if (auto *C = llvm::dyn_cast<CondExpr>(E)) {
@@ -1366,6 +1380,13 @@ void CodeGenModule::hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) c
     hoistExpr(F->getPrecision(), W, Unconditional);
     return;
   }
+  if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+    hoistExpr(C->getSelector(), W, Unconditional);
+    for (CaseArm *A : C->getArms())
+      hoistExpr(A->getValue(), W, false);
+    hoistExpr(C->getElseValue(), W, false);
+    return;
+  }
   if (auto *C = llvm::dyn_cast<CondExpr>(E)) {
     hoistExpr(C->getCond(), W, Unconditional);
     hoistExpr(C->getThen(), W, false);
@@ -1542,6 +1563,13 @@ static bool hasExternalAliasWritesExpr(Expr *E, VarSet *AnsiWritten,
     return (!F->getConstRef() &&
             !llvm::isa_and_nonnull<FieldDecl>(F->getMember())) ||
            hasExternalAliasWritesExpr(F->getBase(), AnsiWritten, DynAlias);
+  if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+    for (CaseArm *A : C->getArms())
+      if (hasExternalAliasWritesExpr(A->getValue(), AnsiWritten, DynAlias))
+        return true;
+    return hasExternalAliasWritesExpr(C->getSelector(), AnsiWritten, DynAlias) ||
+           hasExternalAliasWritesExpr(C->getElseValue(), AnsiWritten, DynAlias);
+  }
   if (auto *C = llvm::dyn_cast<CondExpr>(E))
     return hasExternalAliasWritesExpr(C->getCond(), AnsiWritten, DynAlias) ||
            hasExternalAliasWritesExpr(C->getThen(), AnsiWritten, DynAlias) ||
@@ -1909,6 +1937,12 @@ bool CodeGenModule::dynKeyMutatedIn(const Stmt *S, VarDecl *Base,
              exprMutates(Sl->getHi());
     if (auto *F = llvm::dyn_cast<FieldExpr>(E))
       return exprMutates(F->getBase());
+    if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+      for (CaseArm *A : C->getArms())
+        if (exprMutates(A->getValue()))
+          return true;
+      return exprMutates(C->getSelector()) || exprMutates(C->getElseValue());
+    }
     if (auto *C = llvm::dyn_cast<CondExpr>(E))
       return exprMutates(C->getCond()) || exprMutates(C->getThen()) || exprMutates(C->getElse());
     if (auto *SC = llvm::dyn_cast<SetCtorExpr>(E)) {
@@ -3310,6 +3344,13 @@ public:
         return false;
       return safeExpr(F->getBase());
     }
+    if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+      for (CaseArm *A : C->getArms())
+        if (!safeExpr(A->getValue()))
+          return false;
+      return safeExpr(C->getSelector()) &&
+             (!C->getElseValue() || safeExpr(C->getElseValue()));
+    }
     if (auto *C = llvm::dyn_cast<CondExpr>(E))
       return safeExpr(C->getCond()) && safeExpr(C->getThen()) &&
              safeExpr(C->getElse());
@@ -3504,6 +3545,13 @@ public:
           return false;
       return true;
     }
+    if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+      for (CaseArm *A : C->getArms())
+        if (!checkExprNoRef(A->getValue()))
+          return false;
+      return checkExprNoRef(C->getSelector()) &&
+             (!C->getElseValue() || checkExprNoRef(C->getElseValue()));
+    }
     if (auto *C = llvm::dyn_cast<CondExpr>(E))
       return checkExprNoRef(C->getCond()) && checkExprNoRef(C->getThen()) &&
              checkExprNoRef(C->getElse());
@@ -3665,6 +3713,13 @@ public:
     }
     if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
       collectWrittenVars(F->getBase(), Out);
+      return;
+    }
+    if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+      collectWrittenVars(C->getSelector(), Out);
+      for (CaseArm *A : C->getArms())
+        collectWrittenVars(A->getValue(), Out);
+      collectWrittenVars(C->getElseValue(), Out);
       return;
     }
     if (auto *C = llvm::dyn_cast<CondExpr>(E)) {
@@ -3897,6 +3952,13 @@ public:
         if (!walkExpr(El.Lo) || !walkExpr(El.Hi))
           return false;
       return true;
+    }
+    if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+      for (CaseArm *A : C->getArms())
+        if (!walkExpr(A->getValue()))
+          return false;
+      return walkExpr(C->getSelector()) &&
+             (!C->getElseValue() || walkExpr(C->getElseValue()));
     }
     if (auto *C = llvm::dyn_cast<CondExpr>(E))
       return walkExpr(C->getCond()) && walkExpr(C->getThen()) &&

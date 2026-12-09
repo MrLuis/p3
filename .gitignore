@@ -19,3 +19,10 @@ localdocs/
 /bench/json/rust/target/
 __pycache__/
 /iso7185pat-work/
+
+# local scratch files and generated output
+.DS_Store
+/dynarrays
+/strbench.tmp
+/winget/
+/tests/driver/Inputs/compiletime/gen/

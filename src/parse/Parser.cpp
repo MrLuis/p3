@@ -6019,6 +6019,62 @@ Expr *Parser::parseFactor() {
     return Ctx.create<CondExpr>(SourceRange(IfLoc, PrevTokEnd), Cond, Then,
                                 Else, Lex.longStrings());
   }
+  case tok::kw_case: { // case x of 1: a; else b end, a value (objfpc)
+    if (!LangOpts.ObjKeywords) {
+      Diags.error(Tok.getLocation(), "expected expression");
+      return nullptr;
+    }
+    SourceLocation CaseLoc = consumeToken();
+    Expr *Selector = parseExpression();
+    if (!Selector || !expect(tok::kw_of, "after 'case' selector"))
+      return nullptr;
+    llvm::SmallVector<CaseArm *, 8> Arms;
+    Expr *ElseValue = nullptr;
+    while (!Diags.shouldStop() && Tok.isNot(tok::kw_end) &&
+           Tok.isNot(tok::eof)) {
+      if (isCaseElse()) {
+        consumeToken();
+        tryConsume(tok::colon);
+        ElseValue = parseExpression();
+        if (!ElseValue)
+          return nullptr;
+        tryConsume(tok::semi);
+        break;
+      }
+      llvm::SmallVector<CaseLabel *, 4> Labels;
+      do {
+        CaseLabel *L = parseCaseLabel(/*AllowRange=*/true);
+        if (!L)
+          return nullptr;
+        Labels.push_back(L);
+      } while (tryConsume(tok::comma));
+      if (!expect(tok::colon, "after case label"))
+        return nullptr;
+      Expr *Value = parseExpression();
+      if (!Value)
+        return nullptr;
+      Arms.push_back(
+          Ctx.create<CaseArm>(Ctx.copyArray<CaseLabel *>(Labels), Value));
+      if (tryConsume(tok::semi))
+        continue;
+      if (Tok.is(tok::kw_end) || isCaseElse())
+        continue;
+      Diags.error(PrevTokEnd, "expected ';' or 'end' after case arm");
+      return nullptr;
+    }
+    if (Arms.empty()) {
+      Diags.error(Tok.getLocation(), "a 'case' expression needs at least one "
+                                     "case label");
+      return nullptr;
+    }
+    if (!expect(tok::kw_end, "at end of 'case' expression")) {
+      Diags.note(CaseLoc, "to match this 'case'");
+      return nullptr;
+    }
+    return Ctx.create<CaseExpr>(SourceRange(CaseLoc, PrevTokEnd), Selector,
+                                Ctx.copyArray<CaseArm *>(Arms), ElseValue,
+                                Lex.longStrings());
+  }
   case tok::kw_function:
   case tok::kw_procedure: // function(x) => e, a lambda (objfpc)
     if (!LangOpts.ObjKeywords) {

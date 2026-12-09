@@ -1461,9 +1461,11 @@ end;
 
 procedure visitExpr(e: PNode);
 var
-  i: longint;
+  i, j: longint;
   el: PAggElement;
   se: PSetElement;
+  caseArm: PCaseArm;
+  caseLabel: PCaseLabel;
 begin
   case e^.kind of
     nkIntegerLit:
@@ -1610,6 +1612,37 @@ begin
         visitExpr(e^.ceCond);
         visitExpr(e^.ceThen);
         visitExpr(e^.ceElse);
+        indent := indent - 2;
+      end;
+    nkCaseExpr:
+      begin
+        line('CaseExpr');
+        endExpr(e);
+        indent := indent + 2;
+        visitExpr(e^.cxSelector);
+        for i := 0 to e^.cxArms.count - 1 do
+        begin
+          caseArm := PCaseArm(listGet(e^.cxArms, i));
+          line('CaseArm');
+          indent := indent + 2;
+          for j := 0 to caseArm^.labels.count - 1 do
+          begin
+            caseLabel := PCaseLabel(listGet(caseArm^.labels, j));
+            if caseLabel^.hi <> nil then
+              line('CaseLabelRange')
+            else
+              line('CaseLabel');
+            indent := indent + 2;
+            visitExpr(caseLabel^.lo);
+            if caseLabel^.hi <> nil then
+              visitExpr(caseLabel^.hi);
+            indent := indent - 2;
+          end;
+          visitExpr(caseArm^.value);
+          indent := indent - 2;
+        end;
+        if e^.cxElse <> nil then
+          visitExpr(e^.cxElse);
         indent := indent - 2;
       end;
     nkAwait:

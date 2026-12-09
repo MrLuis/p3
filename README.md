@@ -361,6 +361,29 @@ WriteLn(Add5(10));  // 15
 var LabelText := if Count = 1 then 'one item' else `${Count} items`;
 ```
 
+### String `case` and `case` expressions
+
+`case` also takes a string selector (constant string labels, tested in
+order), and in objfpc it is an expression: the value of the arm chosen, with
+an `else` part unless the labels cover every value of an enumeration or
+boolean selector.
+
+```pascal
+case LowerCase(Cmd) of
+  'get', 'head': Fetch;
+  'post': Send;
+else
+  WriteLn('unknown command');
+end;
+
+var Code := case Method of
+  'GET':  200;
+  'POST': 201;
+else
+  405;
+end;
+```
+
 ### Management operators: `Finalize`, `AddRef`, `Copy`
 
 A record can say what happens when one of its values dies (objfpc,

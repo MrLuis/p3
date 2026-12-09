@@ -1947,6 +1947,7 @@ public:
   Type *visitTupleExpr(TupleExpr *E) { return checkTuple(E, nullptr); }
 
   Type *visitCondExpr(CondExpr *E) { return checkCond(E, nullptr); }
+  Type *visitCaseExpr(CaseExpr *E) { return checkCaseExpr(E, nullptr); }
 
   /// Can a value of type T be nil, and be tested for it (?., ??)?
   static bool isNilable(Type *T);
@@ -1969,6 +1970,12 @@ public:
   /// type is the common type of the branches. It becomes an if statement
   /// that assigns the branch chosen to a hidden variable.
   Type *checkCond(CondExpr *E, Type *Want);
+  Type *checkCaseExpr(CaseExpr *E, Type *Want);
+  Type *checkCaseHeader(Expr *Selector, llvm::ArrayRef<CaseArm *> Arms,
+                        bool &IsString);
+  Stmt *lowerStringCase(Expr *Selector, Type *SelTy,
+                        llvm::ArrayRef<CaseArm *> Arms,
+                        llvm::ArrayRef<Stmt *> Else, SourceRange R);
 
   /// (a, b): a tuple value. Want: the tuple type it is a value for (with
   /// as many elements), whose element types its elements then take; where

@@ -1213,6 +1213,26 @@ public:
     visitExpr(E->getThen());
     visitExpr(E->getElse());
   }
+  void visitCaseExpr(CaseExpr *E) {
+    line("CaseExpr");
+    end(E);
+    IndentScope I(Indent);
+    visitExpr(E->getSelector());
+    for (CaseArm *Arm : E->getArms()) {
+      line("CaseArm");
+      IndentScope J(Indent);
+      for (CaseLabel *L : Arm->getLabels()) {
+        line(L->isRange() ? "CaseLabelRange" : "CaseLabel");
+        IndentScope K(Indent);
+        visitExpr(L->Lo);
+        if (L->Hi)
+          visitExpr(L->Hi);
+      }
+      visitExpr(Arm->getValue());
+    }
+    if (E->getElseValue())
+      visitExpr(E->getElseValue());
+  }
   void visitNamedArgExpr(NamedArgExpr *E) {
     line("NamedArgExpr '") << E->getName().Name << '\'';
     end(E);
