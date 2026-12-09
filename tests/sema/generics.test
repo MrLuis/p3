@@ -20,5 +20,5 @@
 
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/generics/parse.pas -o %t.o 2>&1 | FileCheck --check-prefix=PARSE %s
 ; PARSE: parse.pas:2:18: error: expected '<' and type parameters after the name of generic function 'NoParams'
-; PARSE: parse.pas:3:31: error: constraints on type parameters are not supported yet
+; PARSE: parse.pas:3:31: error: write the constraints of type parameters in a 'where' clause: where T: class
 ; PARSE-NOT: error:

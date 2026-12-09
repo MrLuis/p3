@@ -310,6 +310,105 @@ void Checker::declareGenericMethodBody(RoutineDecl *R){
 /// arguments Types: its implementation parsed again, named M<types>, a
 /// method of the class (not a member) with G's directives; its heading
 /// resolved now, its body checked later. Null after a diagnostic.
+bool Checker::hasDefaultConstructor(const ClassType *C){
+  for (; C; C = C->getParent()) {
+    bool Declares = false;
+    for (Decl *M : C->getMembers())
+      if (auto *R = llvm::dyn_cast<RoutineDecl>(M); R && R->isConstructor()) {
+        Declares = true;
+        if (acceptsArgCount(R->getParams(), 0))
+          return true;
+      }
+    if (Declares) // (they hide the inherited ones)
+      return false;
+  }
+  return true; // TObject.Create
+}
+
+
+bool Checker::checkConstraints(const Identifier &Name, llvm::StringRef What,
+                               llvm::ArrayRef<Identifier> Params,
+                               llvm::ArrayRef<TypeConstraint> Constraints,
+                               llvm::ArrayRef<Type *> Types,
+                               Scope *GenericScope){
+  if (Constraints.empty())
+    return true;
+  // The type parameters name the type arguments (in the constraints too:
+  // where T: IComparable<T>).
+  Scope Tmp(GenericScope);
+  for (size_t K = 0; K < Types.size() && K < Params.size(); ++K)
+    Tmp.insert(Params[K].Name,
+               Ctx.create<TypeDecl>(Params[K].Loc, Params[K], Types[K]));
+  bool OK = true;
+  for (const TypeConstraint &C : Constraints) {
+    size_t Index = Params.size();
+    for (size_t K = 0; K < Params.size(); ++K)
+      if (Params[K].Name == C.Param.Name)
+        Index = K;
+    if (Index == Params.size()) {
+      Diags.error(C.Loc,
+                  "'" + C.Param.Spelling + "' in the 'where' clause is not a "
+                  "type parameter of '" + What + "'",
+                  {C.Param.getRange()});
+      OK = false;
+      continue;
+    }
+    Type *A = Types[Index];
+    if (A->isError())
+      continue;
+    std::string Shown = "'" + C.Param.Spelling.str() + ": ";
+    auto Fail = [&](const std::string &Constraint, const std::string &Why) {
+      Diags.error(Name.Loc,
+                  "type " + quoted(A) + " cannot be used for '" +
+                      C.Param.Spelling + "' of '" + What + "': " + Why,
+                  {Name.getRange()});
+      Diags.note(C.Loc, "the constraint '" + C.Param.Spelling + ": " +
+                            Constraint + "' is declared here");
+      OK = false;
+    };
+    bool ClassToo = C.IsClass; // (not reported twice: where T: class; ...)
+    for (const TypeConstraint &O : Constraints)
+      if (O.Param.Name == C.Param.Name && O.IsClass)
+        ClassToo = true;
+    bool NotClass = ClassToo && !A->isClass();
+    if (NotClass && !C.IsClass)
+      NotClass = true; // (the 'class' constraint reports it)
+    else if (NotClass)
+      Fail("class", "it is not a class");
+    if (C.IsRecord && !llvm::isa<RecordType>(A))
+      Fail("record", "it is not a record");
+    if (C.IsConstructor && !NotClass) {
+      auto *CT = llvm::dyn_cast<ClassType>(A);
+      if (!CT)
+        Fail("constructor", "it is not a class");
+      else if (!hasDefaultConstructor(CT))
+        Fail("constructor", "it has no constructor without parameters");
+    }
+    Scope *Saved = Cur;
+    Cur = &Tmp;
+    for (TypeSpec *B : C.Bases) {
+      Type *BT = resolveType(B);
+      if (BT->isError())
+        continue;
+      if (!BT->isClass() && !BT->isInterface()) {
+        Diags.error(B->getRange().getBegin(),
+                    "a constraint must be class, record, constructor, a class "
+                    "or an interface, not " + quoted(BT),
+                    {B->getRange()});
+        OK = false;
+      } else if (!isAssignable(BT, A)) {
+        Fail(BT->getName(), BT->isInterface()
+                                ? "it does not implement " + quoted(BT)
+                                : "it is not " + quoted(BT) +
+                                      " or one of its descendants");
+      }
+    }
+    Cur = Saved;
+  }
+  return OK;
+}
+
+
 RoutineDecl *Checker::instantiateMethod(const Identifier &Name, RoutineDecl *G,
                                llvm::ArrayRef<Type *> Types){
   Used.insert(G);
@@ -326,6 +425,10 @@ RoutineDecl *Checker::instantiateMethod(const Identifier &Name, RoutineDecl *G,
   auto Key = std::make_pair(G, std::vector<Type *>(Types.begin(), Types.end()));
   if (auto It = Instances.find(Key); It != Instances.end())
     return It->second;
+  if (!checkConstraints(Name, G->getName().Spelling, Def->getTypeParams(),
+                        Def->getConstraints(), Types,
+                        static_cast<Scope *>(Def->getGenericScope())))
+    return nullptr;
   RoutineDecl *I = Reparse ? Reparse(Def) : nullptr;
   if (!I) {
     if (!Reparse)
@@ -558,6 +661,10 @@ TypeDecl *Checker::specializeTypeFor(const Identifier &Name, TypeDecl *G,
   auto Key = std::make_pair(G, std::vector<Type *>(Types.begin(), Types.end()));
   if (auto It = TypeInstances.find(Key); It != TypeInstances.end())
     return It->second;
+  if (!checkConstraints(Name, G->getName().Spelling, G->getTypeParams(),
+                        G->getConstraints(), Types,
+                        static_cast<Scope *>(G->getGenericScope())))
+    return nullptr;
   llvm::SmallVector<Decl *, 8> Methods;
   TypeDecl *I = ReparseType ? ReparseType(G, Methods) : nullptr;
   if (!I) {
@@ -678,6 +785,10 @@ RoutineDecl *Checker::instantiate(const Identifier &Name, RoutineDecl *G,
   auto Key = std::make_pair(G, std::vector<Type *>(Types.begin(), Types.end()));
   if (auto It = Instances.find(Key); It != Instances.end())
     return It->second;
+  if (!checkConstraints(Name, Def->getName().Spelling, Def->getTypeParams(),
+                        Def->getConstraints(), Types,
+                        static_cast<Scope *>(Def->getGenericScope())))
+    return nullptr;
   RoutineDecl *I = Reparse ? Reparse(Def) : nullptr;
   if (!I) {
     if (!Reparse)

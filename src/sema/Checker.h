@@ -1069,6 +1069,15 @@ class Checker : public StmtVisitor<Checker>,
   /// resolved now, its body checked later. Null after a diagnostic.
   RoutineDecl *instantiateMethod(const Identifier &Name, RoutineDecl *G,
                                  llvm::ArrayRef<Type *> Types);
+  /// Do the type arguments Types satisfy the `where` constraints of a
+  /// generic (named What, with type parameters Params, declared in
+  /// GenericScope)? Reports each one that does not, at Name.
+  bool checkConstraints(const Identifier &Name, llvm::StringRef What,
+                        llvm::ArrayRef<Identifier> Params,
+                        llvm::ArrayRef<TypeConstraint> Constraints,
+                        llvm::ArrayRef<Type *> Types, Scope *GenericScope);
+  /// Has class C a constructor that takes no arguments?
+  bool hasDefaultConstructor(const ClassType *C);
 
   /// The generic methods named Name of class C or its ancestors (the
   /// nearest of each number of type parameters).
