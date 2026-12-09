@@ -7160,6 +7160,197 @@ begin
   lowerUnionCase := seq;
 end;
 
+{ The shape of a union `?` works on: Ok(Value) and Err(Error), or Some(Value)
+  and None. fail: the number of the variant that returns early (Err, None),
+  good: the other. }
+function propagateShape(rt: PType; var good, fail: longint;
+                        var isResult: boolean): boolean;
+var
+  okI, errI, someI, noneI, i: longint;
+  v: PUnionVariant;
+begin
+  propagateShape := false;
+  if not rt^.isUnionRecord or (rt^.unionVariants.count <> 2) then
+    exit;
+  okI := -1;
+  errI := -1;
+  someI := -1;
+  noneI := -1;
+  for i := 0 to 1 do
+  begin
+    v := PUnionVariant(listGet(rt^.unionVariants, i));
+    if nameEquals(v^.ident.name, 'ok') then okI := i;
+    if nameEquals(v^.ident.name, 'err') then errI := i;
+    if nameEquals(v^.ident.name, 'some') then someI := i;
+    if nameEquals(v^.ident.name, 'none') then noneI := i;
+  end;
+  if (okI >= 0) and (errI >= 0) and
+     (PUnionVariant(listGet(rt^.unionVariants, okI))^.numFields = 1) and
+     (PUnionVariant(listGet(rt^.unionVariants, errI))^.numFields = 1) then
+  begin
+    good := okI;
+    fail := errI;
+    isResult := true;
+    propagateShape := true;
+  end
+  else if (someI >= 0) and (noneI >= 0) and
+          (PUnionVariant(listGet(rt^.unionVariants, someI))^.numFields = 1) and
+          (PUnionVariant(listGet(rt^.unionVariants, noneI))^.numFields = 0) then
+  begin
+    good := someI;
+    fail := noneI;
+    isResult := false;
+    propagateShape := true;
+  end;
+end;
+
+{ e?: tmp := e; if tmp is the Err/None then begin ret := the same Err/None
+  (in the function's result type); Exit(ret) end; whose value is tmp's
+  Ok/Some value. }
+function visitPropagate(e: PNode): PType;
+var
+  t, ft: PType;
+  rt, frt: PType;
+  good, fail, rgood, rfail: longint;
+  isResult, rIsResult: boolean;
+  q: TLoc;
+  tmp, ret: PDecl;
+  errF, rErrF, tagF, rTagF, valF: PDecl;
+  seq, cond, num, rnum, exitArg, exitCall, thenB, ifN: PNode;
+  before: TOwnedState;
+  exitId: TIdent;
+  args: TPtrList;
+
+  function number(n: longint): PNode;
+  var
+    x: PNode;
+  begin
+    x := newNode(nkIntegerLit, q, q);
+    x^.intValue := n;
+    x^.intBased := false;
+    check(x);
+    number := x;
+  end;
+
+begin
+  visitPropagate := errorType;
+  t := check(e^.propOperand);
+  if isError(t) then
+    exit(t);
+  q := e^.propQ;
+  good := 0;
+  fail := 0;
+  isResult := false;
+  if (t^.kind <> tyRecord) or not propagateShape(t, good, fail, isResult) then
+  begin
+    ms('''?'' needs a TResult (Ok, Err) or a TOption (Some, None), not ');
+    maT(t);
+    errR(q, nodeRange(e^.propOperand));
+    exit;
+  end;
+  ft := nil;
+  if curRoutine <> nil then
+    ft := curRoutine^.resultType;
+  if (curRoutine = nil) or not curRoutine^.isFunction or (ft = nil) or isError(ft) then
+  begin
+    ms('''?'' returns early, so it can only be used in a function that ' +
+       'returns a TResult or a TOption');
+    errR(q, nodeRange(e));
+    exit;
+  end;
+  rgood := 0;
+  rfail := 0;
+  rIsResult := false;
+  if (ft^.kind <> tyRecord) or not propagateShape(ft, rgood, rfail, rIsResult) or
+     (rIsResult <> isResult) then
+  begin
+    ms('''?'' on ');
+    maT(t);
+    if isResult then
+      ma(' needs the function to return a TResult, not ')
+    else
+      ma(' needs the function to return a TOption, not ');
+    maT(ft);
+    errR(q, nodeRange(e));
+    exit;
+  end;
+  rt := t;
+  frt := ft;
+  errF := nil;
+  rErrF := nil;
+  if isResult then
+  begin
+    errF := PDecl(listGet(rt^.allFields,
+              PUnionVariant(listGet(rt^.unionVariants, fail))^.firstField));
+    rErrF := PDecl(listGet(frt^.allFields,
+               PUnionVariant(listGet(frt^.unionVariants, rfail))^.firstField));
+    if errF^.fieldType <> rErrF^.fieldType then
+    begin
+      ms('cannot return an error of type ');
+      maT(errF^.fieldType);
+      ma(' from a function whose errors are of type ');
+      maT(rErrF^.fieldType);
+      errR(q, nodeRange(e));
+      exit;
+    end;
+  end;
+  tmp := makeHiddenVar(t, q);
+  ret := makeHiddenVar(ft, q);
+  if (tmp = nil) or (ret = nil) then
+  begin
+    ms('''?'' can only be used in the statements of a routine');
+    errR(q, nodeRange(e));
+    exit;
+  end;
+  tmp^.isCarrier := true;
+  ret^.isCarrier := true;
+  tagF := PDecl(listGet(rt^.allFields, 0));
+  rTagF := PDecl(listGet(frt^.allFields, 0));
+  seq := newNode(nkCompound, e^.b, e^.e);
+  listInit(seq^.stmts);
+  listAdd(seq^.stmts, assignTo(hiddenRef(tmp, q), t, e^.propOperand, t));
+  cond := newNode(nkBinary, e^.b, e^.e);
+  cond^.bop := boEq;
+  cond^.opLoc := q;
+  cond^.lhs := unionField(hiddenRef(tmp, q), tagF, q);
+  cond^.rhs := number(fail);
+  check(cond);
+  thenB := newNode(nkCompound, e^.b, e^.e);
+  listInit(thenB^.stmts);
+  rnum := number(rfail);
+  listAdd(thenB^.stmts, assignTo(unionField(hiddenRef(ret, q), rTagF, q),
+                                 rTagF^.fieldType, rnum, rnum^.typ));
+  if isResult then
+    listAdd(thenB^.stmts, assignTo(unionField(hiddenRef(ret, q), rErrF, q),
+                                   rErrF^.fieldType,
+                                   unionField(hiddenRef(tmp, q), errF, q),
+                                   errF^.fieldType));
+  exitArg := hiddenRef(ret, q);
+  exitId.name := intern('exit');
+  exitId.spelling := intern('Exit');
+  exitId.loc := q;
+  listInit(args);
+  listAdd(args, exitArg);
+  exitCall := newNode(nkProcCall, q, q);
+  exitCall^.callee := exitId;
+  exitCall^.args := args;
+  exitCall^.hasParens := true;
+  ownedGet(before); { (the exit is conditional) }
+  visitStmt(exitCall);
+  ownedSet(before);
+  listAdd(thenB^.stmts, exitCall);
+  ifN := newNode(nkIf, e^.b, e^.e);
+  ifN^.cond := cond;
+  ifN^.thenStmt := thenB;
+  ifN^.elseStmt := nil;
+  listAdd(seq^.stmts, ifN);
+  valF := PDecl(listGet(rt^.allFields,
+            PUnionVariant(listGet(rt^.unionVariants, good))^.firstField));
+  e^.lowCode := seq;
+  e^.lowResult := unionField(hiddenRef(tmp, q), valF, q);
+  visitPropagate := valF^.fieldType;
+end;
+
 procedure visitCase(s: PNode);
 var
   selTy: PType;
@@ -9437,6 +9628,7 @@ begin
     nkSafeNav: visitExprNode := checkSafeNav(e);
     nkCoalesce: visitExprNode := visitCoalesce(e);
     nkAwait: visitExprNode := checkAwait(e, true);
+    nkPropagate: visitExprNode := visitPropagate(e);
     nkSpawn: visitExprNode := visitSpawn(e);
     nkTemplate:
       begin

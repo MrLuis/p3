@@ -1,0 +1,11 @@
+; The ? operator (objfpc) takes the value of a TResult or TOption and returns
+; the Err or None early, so it needs a function that returns the same kind,
+; and with the same error type.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/propagate/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:20:21: error: cannot return an error of type 'string' from a function whose errors are of type 'integer'
+; CHECK: errors.pas:25:24: error: '?' on 'TOption<integer>' needs the function to return a TOption, not 'TResult<integer, string>'
+; CHECK: errors.pas:30:17: error: '?' needs a TResult (Ok, Err) or a TOption (Some, None), not 'integer'
+; CHECK: errors.pas:35:18: error: '?' on 'TResult<integer, string>' needs the function to return a TResult, not 'integer'
+; CHECK: errors.pas:41:13: error: '?' returns early, so it can only be used in a function that returns a TResult or a TOption
+; CHECK: errors.pas:47:13: error: '?' returns early, so it can only be used in a function that returns a TResult or a TOption
+; CHECK-NOT: error:

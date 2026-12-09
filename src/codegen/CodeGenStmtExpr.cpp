@@ -839,7 +839,7 @@ llvm::Value *CodeGenModule::visitExpr(Expr *E){
     if (auto *N = llvm::dyn_cast<NameRefExpr>(E->getLoweredResult()))
       if (E->getType()->isStructured())
         return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
-    return emitAddress(E->getLoweredResult());
+    return visitExpr(E->getLoweredResult());
   }
   if (E->getConversion())
     return emitConversion(E);
@@ -4486,6 +4486,12 @@ llvm::Value *CodeGenModule::visitSafeNavExpr(SafeNavExpr *E){
 
 /// a ?? b: a in a hidden variable, replaced by b where a is nil (or where
 /// a's chain of ?. stopped).
+/// e? is always lowered by Sema (visitExpr emits its statements).
+llvm::Value *CodeGenModule::visitPropagateExpr(PropagateExpr *E){
+  llvm_unreachable("a '?' is lowered by Sema");
+}
+
+
 llvm::Value *CodeGenModule::visitCoalesceExpr(CoalesceExpr *E){
   Expr *L = E->getLeft();
   while (auto *P = llvm::dyn_cast<ParenExpr>(L))

@@ -549,6 +549,22 @@ public:
   static bool classof(const Expr *E) { return E->getKind() == EK_Await; }
 };
 
+/// e? (objfpc): the value of e, a TResult (Ok) or TOption (Some); where e
+/// is an Err or a None, the function returns it. Sema lowers it to
+/// statements (see Expr::setLowered) that set a hidden variable and
+/// return early; the value is its field.
+class PropagateExpr final : public Expr {
+  Expr *Operand;
+  SourceLocation QLoc;
+
+public:
+  PropagateExpr(SourceRange R, Expr *Operand, SourceLocation QLoc)
+      : Expr(EK_Propagate, R), Operand(Operand), QLoc(QLoc) {}
+  Expr *getOperand() const { return Operand; }
+  SourceLocation getQLoc() const { return QLoc; }
+  static bool classof(const Expr *E) { return E->getKind() == EK_Propagate; }
+};
+
 /// spawn F(args) / spawn begin ... end (objfpc): a child task of the
 /// innermost scope, run on the pool; Call is a call of an async routine (a
 /// block: of a hidden async procedure the parser made of it). Also

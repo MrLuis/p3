@@ -7964,6 +7964,16 @@ begin
       n^.navHole := hole;
       exit(n);
     end;
+    { e? (objfpc): e's value, or an early return of its Err/None }
+    if (tok.kind = tkQuestion) and (mode = lmObjFPC) then
+    begin
+      q := consumeToken;
+      n := newNode(nkPropagate, base^.b, prevTokEnd);
+      n^.propOperand := base;
+      n^.propQ := q;
+      base := n;
+      continue;
+    end;
     if tok.kind = tkLSquare then
     begin
       lbrack := consumeToken;

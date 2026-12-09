@@ -5164,6 +5164,8 @@ begin
       end;
     nkAwait:
       paExpr(e^.awaitOperand, used, written, collectUsed, collectWritten);
+    nkPropagate:
+      paExpr(e^.propOperand, used, written, collectUsed, collectWritten);
     nkSpawn:
       paExpr(e^.spawnCall, used, written, collectUsed, collectWritten);
     nkSafeNav:
@@ -5705,7 +5707,7 @@ begin
         hasExternalAliasWritesExpr := false;
       end;
     nkIndirectCall, nkInherited, nkSpawn, nkAwait, nkMove,
-    nkSafeNav, nkCoalesce:
+    nkSafeNav, nkCoalesce, nkPropagate:
       hasExternalAliasWritesExpr := true;
     nkWithCopy:
       begin
@@ -6194,7 +6196,8 @@ var
           exprMutates := false;
         end;
       nkAddrOf: exprMutates := targetMutates(e^.inner);
-      nkIndirectCall, nkInherited, nkSpawn, nkAwait, nkMove, nkSafeNav, nkCoalesce:
+      nkIndirectCall, nkInherited, nkSpawn, nkAwait, nkMove, nkSafeNav, nkCoalesce,
+      nkPropagate:
         exprMutates := true;
       nkCall:
         begin
@@ -7483,7 +7486,8 @@ begin
   case e^.kind of
     nkParen:
       hoistExpr(e^.inner, w, uncond);
-    nkSpawn, nkAwait, nkMove, nkAddrOf, nkIndirectCall, nkDeref, nkSafeNav:
+    nkSpawn, nkAwait, nkPropagate, nkMove, nkAddrOf, nkIndirectCall, nkDeref,
+    nkSafeNav:
       w.bail := true;
     nkInherited:
       begin
