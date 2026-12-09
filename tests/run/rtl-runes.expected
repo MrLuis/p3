@@ -1,0 +1,14 @@
+empty bytes=0 runes=0 valid=TRUE
+ascii bytes=3 runes=3 valid=TRUE 1:1:97 2:1:98 3:1:99
+mixed bytes=11 runes=5 valid=TRUE 1:1:104 2:2:233 4:3:10003 7:4:128512 11:1:120
+bad1 bytes=2 runes=2 valid=FALSE 1:1:97 2:1:65533
+bad2 bytes=2 runes=2 valid=FALSE 1:1:65533 2:1:65533
+bad3 bytes=3 runes=3 valid=FALSE 1:1:65533 2:1:65533 3:1:65533
+bad4 bytes=4 runes=4 valid=FALSE 1:1:65533 2:1:65533 3:1:65533 4:1:65533
+bad5 bytes=2 runes=2 valid=FALSE 1:1:65533 2:1:122
+fffd bytes=3 runes=1 valid=TRUE 1:3:65533
+sum 138972
+[hé][é✓][😀x][x][][][][hé]
+9
+TRUE
+TRUE TRUE TRUE
