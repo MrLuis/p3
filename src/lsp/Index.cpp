@@ -893,6 +893,16 @@ struct Builder {
       expr(C->getCond()); expr(C->getThen()); expr(C->getElse());
       break;
     }
+    case Expr::EK_Case: {
+      auto *C = llvm::cast<CaseExpr>(E);
+      expr(C->getSelector());
+      for (CaseArm *A : C->getArms()) {
+        for (CaseLabel *L : A->getLabels()) { expr(L->Lo); expr(L->Hi); }
+        expr(A->getValue());
+      }
+      expr(C->getElseValue());
+      break;
+    }
     case Expr::EK_SafeNav: {
       auto *S = llvm::cast<SafeNavExpr>(E);
       expr(S->getBase()); expr(S->getAccess());

@@ -1561,14 +1561,57 @@ void Checker::visitForInStmt(ForInStmt *S){
 }
 
 
-void Checker::visitCaseStmt(CaseStmt *S){
-  DirectSequence = nullptr;
-  Type *SelTy = check(S->getSelector());
+/// The selector and labels of a case statement or expression. Returns the
+/// type of the selector; IsString: the labels are strings, which are tested
+/// one after the other (lowerStringCase) where ordinal labels are a switch.
+Type *Checker::checkCaseHeader(Expr *Selector, llvm::ArrayRef<CaseArm *> Arms,
+                               bool &IsString){
+  IsString = false;
+  Type *SelTy = check(Selector);
+  if (!SelTy->isError() &&
+      (SelTy->isAnsiString() || SelTy->isShortString() ||
+       (SelTy->isStringType() && !SelTy->isStringLiteral()))) {
+    IsString = true;
+    llvm::StringMap<CaseLabel *> Seen;
+    for (CaseArm *Arm : Arms)
+      for (CaseLabel *L : Arm->getLabels()) {
+        if (L->Hi) {
+          Diags.error(L->Hi->getBeginLoc(),
+                      "a range cannot be a label of a string 'case'",
+                      {L->getRange()});
+          continue;
+        }
+        auto C = evaluateConstant(L->Lo, "case label");
+        if (!C)
+          continue;
+        std::string Key;
+        if (C->Value.K == ConstValue::String)
+          Key = C->Value.Str.str();
+        else if (C->Value.K == ConstValue::Ordinal && C->Ty->isCharLike())
+          Key = std::string(1, char(C->Value.Int));
+        else {
+          Diags.error(L->Lo->getBeginLoc(),
+                      "case label of type " + quoted(C->Ty) +
+                          " does not match selector type " + quoted(SelTy),
+                      {L->Lo->getRange()});
+          continue;
+        }
+        auto [It, New] = Seen.try_emplace(Key, L);
+        if (!New) {
+          Diags.error(L->Lo->getBeginLoc(),
+                      "duplicate case label value '" + Key + "'",
+                      {L->getRange()});
+          Diags.note(It->second->Lo->getBeginLoc(),
+                     "previous case label is here");
+        }
+      }
+    return SelTy;
+  }
   if (!SelTy->isError() && !SelTy->isOrdinal()) {
-    Diags.error(S->getSelector()->getBeginLoc(),
-                "'case' selector must be of an ordinal type, not " +
+    Diags.error(Selector->getBeginLoc(),
+                "'case' selector must be of an ordinal or a string type, not " +
                     quoted(SelTy),
-                {S->getSelector()->getRange()});
+                {Selector->getRange()});
     SelTy = errorType();
   }
   // Labels are checked against the selector's host type: a subrange
@@ -1577,8 +1620,7 @@ void Checker::visitCaseStmt(CaseStmt *S){
 
   // ISO 7185 6.8.3.5: no value may appear in more than one label.
   llvm::SmallVector<CaseLabel *, 16> Seen;
-  OwnedState Before = ownedGet(), After;
-  for (CaseArm *Arm : S->getArms()) {
+  for (CaseArm *Arm : Arms) {
     for (CaseLabel *L : Arm->getLabels()) {
       if (!checkLabel(L, LabelTy, "case label") || SelTy->isError())
         continue;
@@ -1596,6 +1638,71 @@ void Checker::visitCaseStmt(CaseStmt *S){
       }
       Seen.push_back(L);
     }
+  }
+  return SelTy;
+}
+
+
+/// A case on a string: `tmp := Selector; if tmp = 'a' then ... else if
+/// tmp = 'b' or tmp = 'c' then ... else <Else>`, with a hidden tmp. Null
+/// (after a diagnostic) outside the statements of a routine or program.
+Stmt *Checker::lowerStringCase(Expr *Selector, Type *SelTy,
+                               llvm::ArrayRef<CaseArm *> Arms,
+                               llvm::ArrayRef<Stmt *> Else, SourceRange R){
+  Type *TmpTy = SelTy;
+  VarDecl *Tmp = makeHiddenVar(TmpTy, R.getBegin());
+  if (!Tmp) {
+    Diags.error(R.getBegin(),
+                "a 'case' on a string can only be written in the statements "
+                "of a routine or program",
+                {R});
+    return nullptr;
+  }
+  auto Ref = [&](SourceLocation Loc) {
+    Identifier Id = Tmp->getName();
+    Id.Loc = Loc;
+    auto *N = Ctx.create<NameRefExpr>(Id);
+    N->setDecl(Tmp);
+    N->setType(TmpTy);
+    return N;
+  };
+  llvm::SmallVector<Stmt *, 2> Seq;
+  auto *Init = Ctx.create<AssignStmt>(Selector->getRange(),
+                                      Ref(Selector->getBeginLoc()),
+                                      Selector->getBeginLoc(), Selector);
+  finishAssign(Init, TmpTy, SelTy);
+  Seq.push_back(Init);
+  Stmt *Chain = nullptr;
+  if (!Else.empty())
+    Chain = Ctx.create<CompoundStmt>(R, Else);
+  for (size_t I = Arms.size(); I-- > 0;) {
+    Expr *Cond = nullptr;
+    for (CaseLabel *L : Arms[I]->getLabels()) {
+      Expr *Eq = Ctx.create<BinaryExpr>(L->getRange(), BinaryOp::Eq,
+                                        L->Lo->getBeginLoc(),
+                                        Ref(L->Lo->getBeginLoc()), L->Lo);
+      Cond = Cond ? Ctx.create<BinaryExpr>(L->getRange(), BinaryOp::Or,
+                                           L->Lo->getBeginLoc(), Cond, Eq)
+                  : Eq;
+    }
+    if (!Cond)
+      continue;
+    check(Cond);
+    Chain = Ctx.create<IfStmt>(Arms[I]->getBody()->getRange(), Cond,
+                               Arms[I]->getBody(), Chain);
+  }
+  if (Chain)
+    Seq.push_back(Chain);
+  return Ctx.create<CompoundStmt>(R, Ctx.copyArray<Stmt *>(Seq));
+}
+
+
+void Checker::visitCaseStmt(CaseStmt *S){
+  DirectSequence = nullptr;
+  bool IsString;
+  Type *SelTy = checkCaseHeader(S->getSelector(), S->getArms(), IsString);
+  OwnedState Before = ownedGet(), After;
+  for (CaseArm *Arm : S->getArms()) {
     ownedSet(Before);
     visitStmt(Arm->getBody());
     After.join(ownedGet());
@@ -1603,6 +1710,9 @@ void Checker::visitCaseStmt(CaseStmt *S){
   ownedSet(Before); // (no else part: no arm may run)
   visitSequence(S->getElseBody().data(), S->getElseBody());
   ownedJoin(After);
+  if (IsString && !Diags.hasErrors())
+    S->setLowered(lowerStringCase(S->getSelector(), SelTy, S->getArms(),
+                                  S->getElseBody(), S->getRange()));
 }
 
 

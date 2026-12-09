@@ -1,0 +1,18 @@
+; String-keyed case, and case as an expression (objfpc): a case expression has
+; an else part unless its labels cover the selector's values, its arms have a
+; common type, and a string case takes constant string labels, no ranges.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/caseexpr/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:9:8: error: a 'case' expression needs an 'else' part unless its labels cover every value of the selector
+; CHECK: errors.pas:10:8: error: a 'case' expression needs an 'else' part unless its labels cover every value of the selector
+; CHECK: errors.pas:11:26: error: duplicate case label value 1
+; CHECK: errors.pas:11:18: note: previous case label is here
+; CHECK: errors.pas:12:8: error: the arms of this 'case' expression have no type in common
+; CHECK: errors.pas:15:5: error: duplicate case label value 'a'
+; CHECK: errors.pas:14:5: note: previous case label is here
+; CHECK: errors.pas:16:10: error: a range cannot be a label of a string 'case'
+; CHECK: errors.pas:17:5: error: case label of type 'integer' does not match selector type 'string'
+; CHECK: errors.pas:19:8: error: 'case' selector must be of an ordinal or a string type, not 'real'
+; CHECK-NOT: error:
+;
+; RUN: not %p3 --mode=objfpc -c %S/Inputs/caseexpr/syntax.pas -o %t.o 2>&1 | FileCheck --check-prefix=SYNTAX %s
+; SYNTAX: syntax.pas:5:19: error: expected ':' after case label

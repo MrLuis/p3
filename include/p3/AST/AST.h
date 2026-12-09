@@ -521,6 +521,8 @@ public:
 };
 
 class IfStmt;
+class CaseStmt;
+class CaseArm;
 
 /// await e (objfpc): waits for task e (in an async routine: suspended);
 /// its value is the task's result (raising its exception if it failed).
@@ -574,6 +576,36 @@ public:
     Result = R;
   }
   static bool classof(const Expr *E) { return E->getKind() == EK_Cond; }
+};
+
+/// case Selector of labels: value; ... else value end, as an expression
+/// (objfpc). Each arm's Value is the arm's value (its Body is made by
+/// Sema). Sema turns it into a case statement that assigns the value of
+/// the arm chosen to a hidden variable, which is the value.
+class CaseExpr final : public Expr {
+  Expr *Selector;
+  llvm::ArrayRef<CaseArm *> Arms;
+  Expr *ElseValue; ///< null without an else part
+  bool LongStrings;
+  CaseStmt *Lowered = nullptr;
+  NameRefExpr *Result = nullptr;
+
+public:
+  CaseExpr(SourceRange R, Expr *Selector, llvm::ArrayRef<CaseArm *> Arms,
+           Expr *ElseValue, bool LongStrings)
+      : Expr(EK_Case, R), Selector(Selector), Arms(Arms),
+        ElseValue(ElseValue), LongStrings(LongStrings) {}
+  Expr *getSelector() const { return Selector; }
+  llvm::ArrayRef<CaseArm *> getArms() const { return Arms; }
+  Expr *getElseValue() const { return ElseValue; }
+  bool hasLongStrings() const { return LongStrings; }
+  CaseStmt *getLowered() const { return Lowered; }
+  NameRefExpr *getResult() const { return Result; }
+  void setLowered(CaseStmt *S, NameRefExpr *R) {
+    Lowered = S;
+    Result = R;
+  }
+  static bool classof(const Expr *E) { return E->getKind() == EK_Case; }
 };
 
 /// x?.m (objfpc), safe navigation: Access (the selectors from `?.` on,
@@ -994,12 +1026,17 @@ struct CaseLabel {
 class CaseArm {
   llvm::ArrayRef<CaseLabel *> Labels;
   Stmt *Body;
+  Expr *Value = nullptr; ///< of an arm of a case expression
 
 public:
   CaseArm(llvm::ArrayRef<CaseLabel *> Labels, Stmt *Body)
       : Labels(Labels), Body(Body) {}
+  CaseArm(llvm::ArrayRef<CaseLabel *> Labels, Expr *Value)
+      : Labels(Labels), Body(nullptr), Value(Value) {}
   llvm::ArrayRef<CaseLabel *> getLabels() const { return Labels; }
   Stmt *getBody() const { return Body; }
+  void setBody(Stmt *S) { Body = S; }
+  Expr *getValue() const { return Value; }
 };
 
 /// case Selector of Arms [else ElseBody] end
@@ -1009,6 +1046,10 @@ class CaseStmt final : public Stmt {
   llvm::ArrayRef<CaseArm *> Arms;
   llvm::ArrayRef<Stmt *> ElseBody;
   SourceLocation ElseLoc; ///< valid iff there is an else part
+  /// Set by Sema for a string selector: the statements that code generation
+  /// runs in place of the switch (a copy of the selector, tested against the
+  /// labels in turn).
+  Stmt *Lowered = nullptr;
 
 public:
   CaseStmt(SourceRange R, Expr *Selector, llvm::ArrayRef<CaseArm *> Arms,
@@ -1020,6 +1061,8 @@ public:
   bool hasElse() const { return ElseLoc.isValid(); }
   SourceLocation getElseLoc() const { return ElseLoc; }
   llvm::ArrayRef<Stmt *> getElseBody() const { return ElseBody; }
+  Stmt *getLowered() const { return Lowered; }
+  void setLowered(Stmt *S) { Lowered = S; }
   static bool classof(const Stmt *S) { return S->getKind() == SK_Case; }
 };
 

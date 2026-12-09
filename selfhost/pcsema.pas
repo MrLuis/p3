@@ -2991,6 +2991,8 @@ begin
     exit(nnMaybeNil);
   if e^.kind = nkCoalesce then
     exit(nilness(e^.coRight));
+  if e^.kind = nkCaseExpr then
+    exit(nnMaybeNil);
   if e^.kind = nkCondExpr then
   begin
     a := nilness(e^.ceThen);

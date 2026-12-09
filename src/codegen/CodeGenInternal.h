@@ -2064,6 +2064,7 @@ public:
   /// if c then a else b: the if statement Sema made of it sets a hidden
   /// variable, which is the value.
   llvm::Value *visitCondExpr(CondExpr *E);
+  llvm::Value *visitCaseExpr(CaseExpr *E);
 
   llvm::Value *visitAggregateExpr(AggregateExpr *);
 

@@ -67,7 +67,7 @@ type
     nkIntegerLit, nkRealLit, nkStringLit, nkNameRef, nkParen, nkUnary,
     nkBinary, nkCall, nkFormatted, nkIndex, nkSlice, nkField, nkNil, nkDeref,
     nkSetCtor, nkAddrOf, nkAggregate, nkIndirectCall, nkInherited, nkMove,
-    nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkAwait, nkSpawn,
+    nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkCaseExpr, nkAwait, nkSpawn,
     nkSafeNav, nkCoalesce, nkWithCopy,
     { statements }
     nkEmpty, nkCompound, nkProcCall, nkAssign, nkIf, nkWhile, nkRepeat,
@@ -274,6 +274,13 @@ type
         tmp, the value }
       nkCondExpr: (ceCond, ceThen, ceElse: PNode; ceLong: boolean;
                    ceLowered, ceResult: PNode);
+      { case cxSelector of ... end, as an expression (objfpc): the value
+        (value of PCaseArm) of the arm chosen, or cxElse (nil without an
+        else part). Sema: cxLowered, a case statement that assigns the value
+        to a hidden variable tmp, which code generation runs, and cxResult,
+        tmp, the value }
+      nkCaseExpr: (cxSelector: PNode; cxArms: TPtrList; cxElse: PNode;
+                   cxLong: boolean; cxLowered, cxResult: PNode);
       { x?.m (objfpc), safe navigation: navAccess (the selectors from ?. on,
         applied to navHole, which stands for x's value) where x is not nil;
         else the default value of its type, or nothing for a call made as
@@ -341,8 +348,10 @@ type
         declares, visible in the loop only }
       nkFor: (forVar, forInit, forFinal, forBody: PNode; isDownto: boolean;
               forInline: PDecl);
+      { caseLowered (Sema, on a string selector): the statements that code
+        generation runs in place of the switch }
       nkCase: (selector: PNode; arms: TPtrList; elseLoc: TLoc;
-               elseBody: TPtrList);
+               elseBody: TPtrList; caseLowered: PNode);
       nkWith: (withRecords: TPtrList; withBody: PNode); { of PWithContext }
       { labeled: lbl: lblBody; goto lbl }
       nkLabeled, nkGoto: (lbl: TIdent; lblBody: PNode; lblDecl: PDecl);
@@ -425,6 +434,7 @@ type
   TCaseArm = record
     labels: TPtrList; { of PCaseLabel }
     body: PNode;
+    value: PNode; { of an arm of a case expression }
   end;
 
   { A record of a with statement, or (objfpc) an object: of a with
@@ -917,6 +927,10 @@ function noIdent: TIdent;
 function identValid(const id: TIdent): boolean;
 function identRange(const id: TIdent): TRange;
 function nodeRange(n: PNode): TRange;
+{ The values of a case expression: those of its arms, then its else value
+  (if it has one). }
+function caseExprValueCount(e: PNode): longint;
+function caseExprValue(e: PNode; i: longint): PNode;
 { Does variable v's lifetime end with its block? Not if a closure may use
   it later (it is in a frame on the heap, or see outlivesBlock). }
 function hasBlockLifetime(v: PDecl): boolean;
@@ -926,6 +940,24 @@ function binaryOpSpelling(op: TBinaryOp): string;
 function isRelational(op: TBinaryOp): boolean;
 
 implementation
+
+function caseExprValueCount(e: PNode): longint;
+var
+  n: longint;
+begin
+  n := e^.cxArms.count;
+  if e^.cxElse <> nil then
+    n := n + 1;
+  caseExprValueCount := n;
+end;
+
+function caseExprValue(e: PNode; i: longint): PNode;
+begin
+  if i < e^.cxArms.count then
+    caseExprValue := PCaseArm(listGet(e^.cxArms, i))^.value
+  else
+    caseExprValue := e^.cxElse;
+end;
 
 function newNode(kind: TNodeKind; b, e: TLoc): PNode;
 var

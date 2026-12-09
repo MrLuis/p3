@@ -1360,10 +1360,12 @@ end;
 
 procedure expr(e: PNode);
 var
-  i: longint;
+  i, j: longint;
   el: PSetElement;
   ag: PAggElement;
   rt: PType;
+  caseArm: PCaseArm;
+  caseLabel: PCaseLabel;
 begin
   if e = nil then
     exit;
@@ -1434,6 +1436,22 @@ begin
         expr(e^.ceCond);
         expr(e^.ceThen);
         expr(e^.ceElse);
+      end;
+    nkCaseExpr:
+      begin
+        expr(e^.cxSelector);
+        for i := 0 to e^.cxArms.count - 1 do
+        begin
+          caseArm := PCaseArm(listGet(e^.cxArms, i));
+          for j := 0 to caseArm^.labels.count - 1 do
+          begin
+            caseLabel := PCaseLabel(listGet(caseArm^.labels, j));
+            expr(caseLabel^.lo);
+            expr(caseLabel^.hi);
+          end;
+          expr(caseArm^.value);
+        end;
+        expr(e^.cxElse);
       end;
     nkSafeNav:
       begin

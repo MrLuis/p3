@@ -6992,6 +6992,7 @@ begin
     arm := PCaseArm(arenaAlloc(sizeof(TCaseArm)));
     arm^.labels := labels;
     arm^.body := body;
+    arm^.value := nil;
     listAdd(arms, arm);
 
     if tryConsume(tkSemi) then
@@ -7023,6 +7024,7 @@ begin
   n^.arms := arms;
   n^.elseLoc := elseLoc;
   n^.elseBody := elseBody;
+  n^.caseLowered := nil;
   parseCaseStmt := n;
 end;
 
@@ -7933,7 +7935,9 @@ var
   hts: PTypeSpec;
   hd: PDecl;
   name: TIdent;
-  args, elems: TPtrList;
+  args, elems, caseArms, caseLabels: TPtrList;
+  caseLabel: PCaseLabel;
+  caseArm: PCaseArm;
   call, inner, operand, n, lo, hi, fieldNode: PNode;
   lparen, opLoc, atLoc, lbrack: TLoc;
   uop: TUnaryOp;
@@ -8198,6 +8202,74 @@ begin
         n^.ceLong := lx.longStrings;
         n^.ceLowered := nil;
         n^.ceResult := nil;
+        exit(n);
+      end
+      else
+        diagError(tok.loc, 'expected expression');
+    tkKwCase: { case x of 1: a; else b end, a value (objfpc) }
+      if mode = lmObjFPC then
+      begin
+        lparen := consumeToken;
+        inner := parseExpression;
+        if (inner = nil) or not expect(tkKwOf, 'after ''case'' selector') then
+          exit;
+        listInit(caseArms);
+        hi := nil;
+        while not diagShouldStop and (tok.kind <> tkKwEnd) and
+              (tok.kind <> tkEof) do
+        begin
+          if isCaseElse then
+          begin
+            consumeToken;
+            tryConsume(tkColon);
+            hi := parseExpression;
+            if hi = nil then
+              exit;
+            tryConsume(tkSemi);
+            break;
+          end;
+          listInit(caseLabels);
+          repeat
+            caseLabel := parseCaseLabel(true);
+            if caseLabel = nil then
+              exit;
+            listAdd(caseLabels, caseLabel);
+          until not tryConsume(tkComma);
+          if not expect(tkColon, 'after case label') then
+            exit;
+          lo := parseExpression;
+          if lo = nil then
+            exit;
+          caseArm := PCaseArm(arenaAlloc(sizeof(TCaseArm)));
+          caseArm^.labels := caseLabels;
+          caseArm^.body := nil;
+          caseArm^.value := lo;
+          listAdd(caseArms, caseArm);
+          if tryConsume(tkSemi) then
+            continue;
+          if (tok.kind = tkKwEnd) or isCaseElse then
+            continue;
+          diagError(prevTokEnd, 'expected '';'' or ''end'' after case arm');
+          exit;
+        end;
+        if caseArms.count = 0 then
+        begin
+          diagError(tok.loc, 'a ''case'' expression needs at least one case ' +
+                    'label');
+          exit;
+        end;
+        if not expect(tkKwEnd, 'at end of ''case'' expression') then
+        begin
+          diagNote(lparen, 'to match this ''case''');
+          exit;
+        end;
+        n := newNode(nkCaseExpr, lparen, prevTokEnd);
+        n^.cxSelector := inner;
+        n^.cxArms := caseArms;
+        n^.cxElse := hi;
+        n^.cxLong := lx.longStrings;
+        n^.cxLowered := nil;
+        n^.cxResult := nil;
         exit(n);
       end
       else

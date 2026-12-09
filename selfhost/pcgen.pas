@@ -4066,6 +4066,15 @@ begin
     nkTuple: emitAddress := emitTuple(e);
     nkWithCopy: emitAddress := emitWithCopy(e);
     nkAwait, nkSpawn: emitAddress := visitExpr(e); { a structured result: in the task }
+    nkCaseExpr:
+      begin
+        { the hidden variable, once set }
+        visitStmt(e^.cxLowered);
+        if e^.cxResult^.kind = nkNameRef then
+          emitAddress := carriedValue(e^.cxResult^.refDecl)
+        else
+          emitAddress := emitAddress(e^.cxResult);
+      end;
     nkCondExpr:
       begin
         { the hidden variable, once set }
@@ -9533,6 +9542,21 @@ begin
       end;
     nkSafeNav: visitExprKind := visitSafeNav(e);
     nkCoalesce: visitExprKind := visitCoalesce(e);
+    nkCaseExpr:
+      begin
+        { the case statement Sema made of it sets a hidden variable, which
+          is the value }
+        visitStmt(e^.cxLowered);
+        if isStructured(e^.typ) then
+        begin
+          if e^.cxResult^.kind = nkNameRef then
+            visitExprKind := carriedValue(e^.cxResult^.refDecl)
+          else
+            visitExprKind := emitAddress(e^.cxResult);
+        end
+        else
+          visitExprKind := visitExpr(e^.cxResult);
+      end;
     nkCondExpr:
       begin
         { the if statement Sema made of it sets a hidden variable, which

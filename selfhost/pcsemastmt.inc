@@ -4616,6 +4616,11 @@ end;
 
 function checkTuple(e: PNode; want: PType): PType; forward;
 function checkCond(e: PNode; want: PType): PType; forward;
+function checkCaseExpr(e: PNode; want: PType): PType; forward;
+function checkCaseHeader(selector: PNode; const arms: TPtrList;
+                         var isString: boolean): PType; forward;
+function lowerStringCase(selector: PNode; selTy: PType; const arms: TPtrList;
+                         const elseBody: TPtrList; b, e: TLoc): PNode; forward;
 
 function checkValueFor(targetTy: PType; value: PNode): PType;
 var
@@ -4634,6 +4639,14 @@ begin
   if (value^.kind = nkCondExpr) and (value^.typ = nil) then
   begin
     t := checkCond(value, targetTy);
+    value^.typ := t;
+    if isManaged(t) then
+      markUsesManaged;
+    exit(t);
+  end;
+  if (value^.kind = nkCaseExpr) and (value^.typ = nil) then
+  begin
+    t := checkCaseExpr(value, targetTy);
     value^.typ := t;
     if isManaged(t) then
       markUsesManaged;
@@ -5165,6 +5178,203 @@ begin
   e^.ceLowered := low;
   e^.ceResult := ref(e^.b);
   checkCond := r;
+end;
+
+{ case x of a: v; ... else w end, a value. want and the common type of the
+  arms are as for a conditional expression. Without an else part the labels
+  must cover every value of the selector's type. It becomes a case statement
+  that assigns the value of the arm chosen to a hidden variable. }
+function checkCaseExpr(e: PNode; want: PType): PType;
+var
+  selTy, r, str, t, tt: PType;
+  isString, covered, known, changed, ok: boolean;
+  lo, hi, next: int64;
+  i, j, n: longint;
+  arm: PCaseArm;
+  l: PCaseLabel;
+  tmp: PDecl;
+  types, values: TPtrList;
+  before, after, st: TOwnedState;
+  lowered, elseStmt, res: PNode;
+  elseList: TPtrList;
+
+  function assign(v: PNode; vt: PType): PNode;
+  var
+    s: PNode;
+  begin
+    s := newNode(nkAssign, v^.b, v^.e);
+    s^.target := hiddenRef(tmp, v^.b);
+    s^.assignLoc := v^.b;
+    s^.value := v;
+    s^.assignCompound := false;
+    finishAssign(s, r, vt);
+    assign := s;
+  end;
+
+begin
+  checkCaseExpr := errorType;
+  selTy := checkCaseHeader(e^.cxSelector, e^.cxArms, isString);
+  if isError(selTy) then
+    exit;
+  if e^.cxElse = nil then
+  begin
+    { exhaustive: the labels together span the selector's whole range }
+    covered := false;
+    if not isString then
+    begin
+      lo := 0;
+      hi := -1;
+      known := true;
+      if selTy^.kind = tySubrange then
+      begin
+        lo := selTy^.lo;
+        hi := selTy^.hi;
+      end
+      else if selTy^.kind = tyEnum then
+        hi := selTy^.enumValues.count - 1
+      else if selTy^.kind = tyBoolean then
+        hi := 1
+      else
+        known := false;
+      if known then
+      begin
+        next := lo; { the first value not yet covered }
+        repeat
+          changed := false;
+          for i := 0 to e^.cxArms.count - 1 do
+          begin
+            arm := PCaseArm(listGet(e^.cxArms, i));
+            for j := 0 to arm^.labels.count - 1 do
+            begin
+              l := PCaseLabel(listGet(arm^.labels, j));
+              if (l^.loValue <= next) and (l^.hiValue >= next) then
+              begin
+                next := l^.hiValue + 1;
+                changed := true;
+              end;
+            end;
+          end;
+        until not changed or (next > hi);
+        covered := next > hi;
+      end;
+    end;
+    if not covered then
+    begin
+      ms('a ''case'' expression needs an ''else'' part unless its labels ' +
+         'cover every value of the selector');
+      errR(e^.b, nodeRange(e));
+      exit;
+    end;
+  end;
+  n := e^.cxArms.count;
+  if e^.cxElse <> nil then
+    n := n + 1;
+  listInit(values);
+  listInit(types);
+  for i := 0 to e^.cxArms.count - 1 do
+    listAdd(values, PCaseArm(listGet(e^.cxArms, i))^.value);
+  if e^.cxElse <> nil then
+    listAdd(values, e^.cxElse);
+  ownedGet(before);
+  ownedClear(after);
+  ok := true;
+  for i := 0 to n - 1 do
+  begin
+    ownedSet(before);
+    if want <> nil then
+      t := checkValueFor(want, PNode(listGet(values, i)))
+    else
+      t := check(PNode(listGet(values, i)));
+    if isError(t) then
+      ok := false;
+    listAdd(types, t);
+    ownedGet(st);
+    ownedJoinInto(after, st);
+  end;
+  ownedSet(before);
+  ownedJoin(after);
+  if not ok then
+    exit;
+  r := nil;
+  if want <> nil then
+    if not isError(want) then
+    begin
+      r := want;
+      for i := 0 to n - 1 do
+        if not isAssignable(want, PType(listGet(types, i))) then
+          r := nil;
+    end;
+  if r = nil then
+  begin
+    if e^.cxLong then
+      str := ansiStringType
+    else
+      str := shortStringType(255);
+    for i := 0 to n - 1 do
+    begin
+      tt := PType(listGet(types, i));
+      if tt^.kind = tyStringLit then
+        tt := str;
+      if not isInferable(tt) then
+        continue;
+      if r = nil then
+        r := tt
+      else
+        r := commonType(r, tt, str);
+      if r = nil then
+        break;
+    end;
+    if r <> nil then
+      for i := 0 to n - 1 do
+        if not isInferable(PType(listGet(types, i))) and
+           not isAssignable(r, PType(listGet(types, i))) then
+          r := nil;
+    if r = nil then
+    begin
+      ms('the arms of this ''case'' expression have no type in common');
+      errR(e^.b, nodeRange(e));
+      exit;
+    end;
+  end;
+  tmp := makeHiddenVar(r, e^.b);
+  if tmp = nil then
+  begin
+    ms('a ''case'' expression can only be written in the statements of a ' +
+       'routine or program');
+    errR(e^.b, nodeRange(e));
+    exit;
+  end;
+  tmp^.isCarrier := true;
+  for i := 0 to e^.cxArms.count - 1 do
+  begin
+    arm := PCaseArm(listGet(e^.cxArms, i));
+    arm^.body := assign(arm^.value, PType(listGet(types, i)));
+  end;
+  listInit(elseList);
+  elseStmt := nil;
+  lowered := newNode(nkCase, e^.b, e^.e);
+  lowered^.selector := e^.cxSelector;
+  lowered^.arms := e^.cxArms;
+  lowered^.elseLoc := noLoc;
+  if e^.cxElse <> nil then
+  begin
+    elseStmt := assign(e^.cxElse, PType(listGet(types, n - 1)));
+    listAdd(elseList, elseStmt);
+    lowered^.elseLoc := e^.b;
+  end;
+  lowered^.elseBody := elseList;
+  lowered^.caseLowered := nil;
+  if isString then
+  begin
+    lowered^.caseLowered := lowerStringCase(e^.cxSelector, selTy, e^.cxArms,
+                                            elseList, e^.b, e^.e);
+    if lowered^.caseLowered = nil then
+      exit;
+  end;
+  res := hiddenRef(tmp, e^.b);
+  e^.cxLowered := lowered;
+  e^.cxResult := res;
+  checkCaseExpr := r;
 end;
 
 procedure visitAssign(s: PNode);
@@ -6240,23 +6450,89 @@ begin
   cur := outerScope;
 end;
 
-procedure visitCase(s: PNode);
+{ The selector and labels of a case statement or expression. Returns the
+  type of the selector; isString: the labels are strings, which are tested
+  one after the other (lowerStringCase) where ordinal labels are a switch. }
+function checkCaseHeader(selector: PNode; const arms: TPtrList;
+                         var isString: boolean): PType;
 var
   selTy, labelTy: PType;
   seen: TPtrList;
+  keys: TPtrList;
   i, j, k: longint;
   arm: PCaseArm;
   l, prev: PCaseLabel;
   dup: int64;
-  before, after, st: TOwnedState;
+  c: TConstant;
+  key: PName;
+  ok: boolean;
 begin
-  directSequence := nil;
-  selTy := check(s^.selector);
+  isString := false;
+  selTy := check(selector);
+  if not isError(selTy) and
+     ((selTy^.kind = tyAnsiString) or (selTy^.kind = tyShortString) or
+      (isStringType(selTy) and (selTy^.kind <> tyStringLit))) then
+  begin
+    isString := true;
+    listInit(seen);
+    listInit(keys);
+    for i := 0 to arms.count - 1 do
+    begin
+      arm := PCaseArm(listGet(arms, i));
+      for j := 0 to arm^.labels.count - 1 do
+      begin
+        l := PCaseLabel(listGet(arm^.labels, j));
+        if l^.hi <> nil then
+        begin
+          ms('a range cannot be a label of a string ''case''');
+          errR(l^.hi^.b, caseLabelRange(l));
+          continue;
+        end;
+        if not evaluateConstant(l^.lo, 'case label', c) then
+          continue;
+        key := nil;
+        if c.value.kind = ckString then
+          key := c.value.strVal
+        else if (c.value.kind = ckOrdinal) and isCharLike(c.ty) then
+          key := intern(chr(c.value.intVal and 255));
+        if key = nil then
+        begin
+          ms('case label of type ');
+          maT(c.ty);
+          ma(' does not match selector type ');
+          maT(selTy);
+          errR(l^.lo^.b, nodeRange(l^.lo));
+          continue;
+        end;
+        ok := true;
+        for k := 0 to keys.count - 1 do
+          if PName(listGet(keys, k)) = key then
+          begin
+            ms('duplicate case label value ''');
+            maN(key);
+            ma('''');
+            errR(l^.lo^.b, caseLabelRange(l));
+            ms('previous case label is here');
+            note(PCaseLabel(listGet(seen, k))^.lo^.b);
+            ok := false;
+            break;
+          end;
+        if ok then
+        begin
+          listAdd(keys, key);
+          listAdd(seen, l);
+        end;
+      end;
+    end;
+    listFree(seen);
+    listFree(keys);
+    exit(selTy);
+  end;
   if not isError(selTy) and not isOrdinal(selTy) then
   begin
-    ms('''case'' selector must be of an ordinal type, not ');
+    ms('''case'' selector must be of an ordinal or a string type, not ');
     maT(selTy);
-    errR(s^.selector^.b, nodeRange(s^.selector));
+    errR(selector^.b, nodeRange(selector));
     selTy := errorType;
   end;
   { labels are checked against the selector's host type }
@@ -6266,11 +6542,9 @@ begin
     labelTy := getBase(selTy);
   { ISO 7185 6.8.3.5: no value in more than one label }
   listInit(seen);
-  ownedGet(before);
-  ownedClear(after);
-  for i := 0 to s^.arms.count - 1 do
+  for i := 0 to arms.count - 1 do
   begin
-    arm := PCaseArm(listGet(s^.arms, i));
+    arm := PCaseArm(listGet(arms, i));
     for j := 0 to arm^.labels.count - 1 do
     begin
       l := PCaseLabel(listGet(arm^.labels, j));
@@ -6295,15 +6569,115 @@ begin
       end;
       listAdd(seen, l);
     end;
+  end;
+  listFree(seen);
+  checkCaseHeader := selTy;
+end;
+
+{ A case on a string: tmp := selector; if tmp = 'a' then ... else if
+  tmp = 'b' or tmp = 'c' then ... else <else part>, with a hidden tmp. Nil
+  (after a diagnostic) outside the statements of a routine or program. }
+function lowerStringCase(selector: PNode; selTy: PType; const arms: TPtrList;
+                         const elseBody: TPtrList; b, e: TLoc): PNode;
+var
+  tmpTy: PType;
+  tmp: PDecl;
+  init, chain, cond, eq, orN, seq: PNode;
+  i, j: longint;
+  arm: PCaseArm;
+  l: PCaseLabel;
+  lhsRef, ifN: PNode;
+begin
+  lowerStringCase := nil;
+  tmpTy := selTy;
+  tmp := makeHiddenVar(tmpTy, b);
+  if tmp = nil then
+  begin
+    ms('a ''case'' on a string can only be written in the statements of a ' +
+       'routine or program');
+    errR(b, makeRange(b, e));
+    exit;
+  end;
+  seq := newNode(nkCompound, b, e);
+  listInit(seq^.stmts);
+  init := newNode(nkAssign, selector^.b, selector^.e);
+  init^.target := hiddenRef(tmp, selector^.b);
+  init^.assignLoc := selector^.b;
+  init^.value := selector;
+  init^.assignCompound := false;
+  finishAssign(init, tmpTy, selTy);
+  listAdd(seq^.stmts, init);
+  chain := nil;
+  if elseBody.count > 0 then
+  begin
+    chain := newNode(nkCompound, b, e);
+    chain^.stmts := elseBody;
+  end;
+  for i := arms.count - 1 downto 0 do
+  begin
+    arm := PCaseArm(listGet(arms, i));
+    cond := nil;
+    for j := 0 to arm^.labels.count - 1 do
+    begin
+      l := PCaseLabel(listGet(arm^.labels, j));
+      lhsRef := hiddenRef(tmp, l^.lo^.b);
+      eq := newNode(nkBinary, l^.lo^.b, l^.lo^.e);
+      eq^.bop := boEq;
+      eq^.opLoc := l^.lo^.b;
+      eq^.lhs := lhsRef;
+      eq^.rhs := l^.lo;
+      if cond = nil then
+        cond := eq
+      else
+      begin
+        orN := newNode(nkBinary, l^.lo^.b, l^.lo^.e);
+        orN^.bop := boOr;
+        orN^.opLoc := l^.lo^.b;
+        orN^.lhs := cond;
+        orN^.rhs := eq;
+        cond := orN;
+      end;
+    end;
+    if cond = nil then
+      continue;
+    check(cond);
+    ifN := newNode(nkIf, arm^.body^.b, arm^.body^.e);
+    ifN^.cond := cond;
+    ifN^.thenStmt := arm^.body;
+    ifN^.elseStmt := chain;
+    chain := ifN;
+  end;
+  if chain <> nil then
+    listAdd(seq^.stmts, chain);
+  lowerStringCase := seq;
+end;
+
+procedure visitCase(s: PNode);
+var
+  selTy: PType;
+  i: longint;
+  arm: PCaseArm;
+  isString: boolean;
+  before, after, st: TOwnedState;
+begin
+  directSequence := nil;
+  selTy := checkCaseHeader(s^.selector, s^.arms, isString);
+  ownedGet(before);
+  ownedClear(after);
+  for i := 0 to s^.arms.count - 1 do
+  begin
+    arm := PCaseArm(listGet(s^.arms, i));
     ownedSet(before);
     visitStmt(arm^.body);
     ownedGet(st);
     ownedJoinInto(after, st);
   end;
-  listFree(seen);
   ownedSet(before); { (no else part: no arm may run) }
   visitSequence(@s^.elseBody, s^.elseBody);
   ownedJoin(after);
+  if isString and not diagHasErrors then
+    s^.caseLowered := lowerStringCase(s^.selector, selTy, s^.arms, s^.elseBody,
+                                      s^.b, s^.e);
 end;
 
 procedure visitWith(s: PNode);
@@ -8513,6 +8887,7 @@ begin
     nkCall: visitExprNode := visitCall(e);
     nkTuple: visitExprNode := checkTuple(e, nil);
     nkCondExpr: visitExprNode := checkCond(e, nil);
+    nkCaseExpr: visitExprNode := checkCaseExpr(e, nil);
     nkWithCopy: visitExprNode := checkWithCopy(e);
     nkSafeNav: visitExprNode := checkSafeNav(e);
     nkCoalesce: visitExprNode := visitCoalesce(e);

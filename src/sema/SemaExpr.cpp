@@ -1152,6 +1152,13 @@ Type *Checker::checkValueFor(Type *TargetTy, Expr *Value){
       markUsesManaged();
     return T;
   }
+  if (auto *CE = llvm::dyn_cast<CaseExpr>(Value); CE && !CE->getType()) {
+    Type *T = checkCaseExpr(CE, TargetTy);
+    CE->setType(T);
+    if (isManaged(T))
+      markUsesManaged();
+    return T;
+  }
   // A tuple written out takes the element types of the tuple wanted.
   if (auto *TE = llvm::dyn_cast<TupleExpr>(Value)) {
     auto *Want = llvm::dyn_cast<RecordType>(TargetTy);
@@ -1309,6 +1316,151 @@ Type *Checker::checkCond(CondExpr *E, Type *Want){
   AssignStmt *Else = Assign(E->getElse(), B);
   E->setLowered(Ctx.create<IfStmt>(E->getRange(), E->getCond(), Then, Else),
                 Ref(E->getBeginLoc()));
+  return R;
+}
+
+
+/// case x of a: v; ... else w end, a value. Want and the common type of the
+/// arms are as for a conditional expression. Without an else part the labels
+/// must cover every value of the selector's type. It becomes a case
+/// statement that assigns the value of the arm chosen to a hidden variable.
+Type *Checker::checkCaseExpr(CaseExpr *E, Type *Want){
+  bool IsString;
+  Type *SelTy = checkCaseHeader(E->getSelector(), E->getArms(), IsString);
+  if (SelTy->isError())
+    return errorType();
+  if (!E->getElseValue()) {
+    // exhaustive: the labels together span the selector's whole range
+    bool Covered = false;
+    if (!IsString) {
+      int64_t Lo = 0, Hi = -1;
+      bool Known = true;
+      if (auto *Sub = llvm::dyn_cast<SubrangeType>(SelTy)) {
+        Lo = Sub->getLo();
+        Hi = Sub->getHi();
+      } else if (auto *En = llvm::dyn_cast<EnumType>(SelTy)) {
+        Hi = int64_t(En->getValues().size()) - 1;
+      } else if (SelTy->isBoolean()) {
+        Hi = 1;
+      } else {
+        Known = false;
+      }
+      if (Known) {
+        llvm::SmallVector<std::pair<int64_t, int64_t>, 8> Spans;
+        for (CaseArm *A : E->getArms())
+          for (CaseLabel *L : A->getLabels())
+            Spans.push_back({L->LoValue, L->HiValue});
+        llvm::sort(Spans);
+        int64_t Next = Lo; // the first value not yet covered
+        for (auto &[A, B] : Spans) {
+          if (A > Next)
+            break;
+          if (B >= Next)
+            Next = B + 1;
+        }
+        Covered = Next > Hi;
+      }
+    }
+    if (!Covered) {
+      Diags.error(E->getBeginLoc(),
+                  "a 'case' expression needs an 'else' part unless its "
+                  "labels cover every value of the selector",
+                  {E->getRange()});
+      return errorType();
+    }
+  }
+  llvm::SmallVector<Expr *, 8> Values;
+  for (CaseArm *A : E->getArms())
+    Values.push_back(A->getValue());
+  if (E->getElseValue())
+    Values.push_back(E->getElseValue());
+  OwnedState Before = ownedGet(), After;
+  llvm::SmallVector<Type *, 8> Types;
+  bool OK = true;
+  for (size_t I = 0; I < Values.size(); ++I) {
+    ownedSet(Before);
+    Type *T = Want ? checkValueFor(Want, Values[I]) : check(Values[I]);
+    OK &= !T->isError();
+    Types.push_back(T);
+    After.join(ownedGet());
+  }
+  ownedSet(Before);
+  ownedJoin(After);
+  if (!OK)
+    return errorType();
+  Type *R = nullptr;
+  if (Want && !Want->isError()) {
+    R = Want;
+    for (Type *T : Types)
+      if (!isAssignable(Want, T))
+        R = nullptr;
+  }
+  if (!R) {
+    Type *Str = E->hasLongStrings()
+                    ? static_cast<Type *>(Ctx.getAnsiStringType())
+                    : Ctx.getShortStringType(255);
+    for (Type *T : Types) {
+      Type *TT = T->isStringLiteral() ? Str : T;
+      if (!isInferable(TT))
+        continue;
+      R = R ? commonType(R, TT, Str) : TT;
+      if (!R)
+        break;
+    }
+    if (R)
+      for (Type *T : Types)
+        if (!isInferable(T) && !isAssignable(R, T))
+          R = nullptr;
+    if (!R) {
+      Diags.error(E->getBeginLoc(),
+                  "the arms of this 'case' expression have no type in common",
+                  {E->getRange()});
+      return errorType();
+    }
+  }
+  VarDecl *Tmp = makeHiddenVar(R, E->getBeginLoc());
+  if (!Tmp) {
+    Diags.error(E->getBeginLoc(),
+                "a 'case' expression can only be written in the statements "
+                "of a routine or program",
+                {E->getRange()});
+    return errorType();
+  }
+  Tmp->setCarrier();
+  auto Ref = [&](SourceLocation Loc) {
+    Identifier Id = Tmp->getName();
+    Id.Loc = Loc;
+    auto *N = Ctx.create<NameRefExpr>(Id);
+    N->setDecl(Tmp);
+    N->setType(R);
+    return N;
+  };
+  auto Assign = [&](Expr *V, Type *VT) {
+    auto *S = Ctx.create<AssignStmt>(V->getRange(), Ref(V->getBeginLoc()),
+                                     V->getBeginLoc(), V);
+    finishAssign(S, R, VT);
+    return S;
+  };
+  size_t I = 0;
+  for (CaseArm *A : E->getArms()) {
+    A->setBody(Assign(A->getValue(), Types[I]));
+    ++I;
+  }
+  llvm::SmallVector<Stmt *, 1> Else;
+  if (E->getElseValue())
+    Else.push_back(Assign(E->getElseValue(), Types[I]));
+  auto *CS = Ctx.create<CaseStmt>(
+      E->getRange(), E->getSelector(), E->getArms(),
+      E->getElseValue() ? E->getBeginLoc() : SourceLocation(),
+      Ctx.copyArray<Stmt *>(Else));
+  if (IsString) {
+    Stmt *L = lowerStringCase(E->getSelector(), SelTy, CS->getArms(),
+                              CS->getElseBody(), E->getRange());
+    if (!L)
+      return errorType();
+    CS->setLowered(L);
+  }
+  E->setLowered(CS, Ref(E->getBeginLoc()));
   return R;
 }
 

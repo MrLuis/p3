@@ -440,6 +440,8 @@ Checker::Nilness Checker::nilness(Expr *E) {
     Nilness A = nilness(C->getThen()), B = nilness(C->getElse());
     return A == B ? A : Nilness::MaybeNil;
   }
+  if (llvm::isa<CaseExpr>(E))
+    return Nilness::MaybeNil;
   if (auto *B = llvm::dyn_cast<BinaryExpr>(E); B && B->getOp() == BinaryOp::As)
     return nilness(B->getLHS());
   if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
