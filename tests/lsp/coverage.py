@@ -15,9 +15,9 @@ KEYWORDS = set("""and array begin case const div do downto else end file for fun
 label mod nil not of or packed procedure program record repeat set then to type until var while
 with unit interface implementation uses initialization finalization string shl shr xor inline asm
 object constructor destructor class inherited is as property try except finally raise
-async await autofree bitpacked break checked compiletime cvar defer explicit external forward
+async await autofree bitpacked borrowed break checked compiletime cvar defer explicit external forward
 generator generic helper iterator move operator otherwise overload owned partial private
-protected public published readonly reference rtlproc specialize static strict unchecked unsafe
+protected public published readonly reference rtlproc scope specialize static strict unchecked unsafe
 varargs vector default out on at absolute constref yield read write index stored name message
 virtual override abstract reintroduce cdecl stdcall""".split())
 

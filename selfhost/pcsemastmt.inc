@@ -4398,6 +4398,8 @@ begin
             t := check(a0);
           if ownedVarOf(a0) <> nil then
             diagOwnedEscape(ownedVarOf(a0), a0, true);
+          if borrowedParamOf(a0) <> nil then
+            diagBorrowedEscape(borrowedParamOf(a0), a0, 'returned');
           checkLambdaEscape(a0, false);
           if anyNullSafety and not isError(t) and (curRoutine^.resultVar <> nil) then
           begin
@@ -5543,6 +5545,29 @@ begin
              ((tv^.init = nil) or tv^.isInitVar) and not tv^.isClassVar;
     if not local then
       diagOwnedEscape(ov, s^.value, (tv <> nil) and (tv^.varKind = vkResult));
+  end;
+  { A borrowed parameter may be copied only into a local variable (not a
+    scope one: a closure's frame is not counted). }
+  ov := borrowedParamOf(s^.value);
+  if (ov <> nil) and not isError(valueTy) then
+  begin
+    tv := nil;
+    if (target^.kind = nkNameRef) and (target^.refDecl <> nil) and
+       (target^.refDecl^.kind = dkVar) then
+      tv := target^.refDecl;
+    local := (tv <> nil) and not ov^.isScopedParam and (target^.refWith = nil) and
+             not tv^.isOwned and (curRoutine <> nil) and
+             (tv^.owner = curRoutine) and (tv^.varKind = vkVariable) and
+             ((tv^.init = nil) or tv^.isInitVar) and not tv^.isClassVar;
+    if not local then
+    begin
+      if (tv <> nil) and (tv^.varKind = vkResult) then
+        diagBorrowedEscape(ov, s^.value, 'returned')
+      else if ov^.isScopedParam then
+        diagBorrowedEscape(ov, s^.value, 'copied')
+      else
+        diagBorrowedEscape(ov, s^.value, 'stored');
+    end;
   end;
   { A record with owned fields owns its objects: it is not copied. }
   if containsOwned(targetTy) and not isError(valueTy) then
@@ -7760,6 +7785,8 @@ begin
     t := check(v);
   if ownedVarOf(v) <> nil then
     diagOwnedEscape(ownedVarOf(v), v, true);
+  if borrowedParamOf(v) <> nil then
+    diagBorrowedEscape(borrowedParamOf(v), v, 'yielded');
   checkLambdaEscape(v, false);
   if not isError(t) and not isError(et) and not isAssignable(et, t) and
      not convertImplicitly(v, et) then
@@ -9193,7 +9220,7 @@ var
   op: PNode;
   why: string;
 begin
-  completeLambda(e, addrOfTarget);
+  completeLambda(e, addrOfTarget, false);
   if e^.addrLambda <> nil then
     if e^.addrLambda^.lambdaBad then
       exit(errorType);

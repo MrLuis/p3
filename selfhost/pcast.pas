@@ -748,6 +748,10 @@ type
                 always passed by reference: the caller's variable, or a
                 temporary }
               isConstRef: boolean;
+              { objfpc: borrowed P: T (not kept, stored or returned), and
+                const scope F: a closure type, borrowed too, whose lambda
+                argument keeps what it uses on the caller's stack }
+              isBorrowedParam, isScopedParam: boolean;
               isAliased: boolean;
               { Turbo/FPC  x: T; [cvar;] external ['lib'] [name 'sym'];  a C
                 variable (the library and symbol: string constants,

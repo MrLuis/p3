@@ -810,6 +810,10 @@ begin
             bufAdd(outBuf, ' absolute');
           if d^.isOwned then
             bufAdd(outBuf, ' owned');
+          if d^.isScopedParam then
+            bufAdd(outBuf, ' scope')
+          else if d^.isBorrowedParam then
+            bufAdd(outBuf, ' borrowed');
           raceSuffix(d);
           if d^.paramDefault <> nil then
             bufAdd(outBuf, ' default');
@@ -825,6 +829,10 @@ begin
           bufAdd(outBuf, ' absolute');
         if d^.isOwned then
           bufAdd(outBuf, ' owned');
+        if d^.isScopedParam then
+          bufAdd(outBuf, ' scope')
+        else if d^.isBorrowedParam then
+          bufAdd(outBuf, ' borrowed');
         raceSuffix(d);
         if d^.paramDefault <> nil then
           bufAdd(outBuf, ' default');

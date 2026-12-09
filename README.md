@@ -353,6 +353,48 @@ var Add5 := MakeAdder(5);
 WriteLn(Add5(10));  // 15
 ```
 
+### `borrowed` and `scope` parameters
+
+`borrowed` and `scope` (objfpc; not reserved words) go before a parameter's
+name. A `borrowed` parameter of a class, interface, pointer, span, dynamic
+array or closure type is only used during the call: it cannot be stored in a
+global, a field or a variable of an outer routine, returned (`Result := P`,
+`Exit(P)`, `yield`), or used by a closure, which would keep it. This closes
+the gap an `owned` object leaves open, where a plain reference could be kept
+after the owner frees the object. Copying it to a local variable is fine.
+
+`const scope F: TCallback` (a `const` parameter of a `reference to` type)
+says the callback does not outlive the call. A lambda passed for it is not a
+closure: what it uses stays in the caller's frame on the stack, with no heap
+allocation. The callback can be called, or
+passed on to another `scope` parameter, and nothing else: it is not
+copied, stored, returned or captured. A closure value (made elsewhere, with
+a heap frame) is accepted too.
+
+```pascal
+type
+  TBody = reference to procedure(i: Integer);
+
+procedure Each(Count: Integer; const scope Body: TBody);
+var
+  I: Integer;
+begin
+  for I := 1 to Count do
+    Body(I);
+end;
+
+var Total := 0;
+Each(10, procedure(i) => Inc(Total, i));   // no heap frame for Total
+
+procedure Show(borrowed B: TBox);
+begin
+  Global := B;     // error: a borrowed parameter cannot be stored
+end;
+```
+
+A forward or interface declaration and its implementation should repeat the
+modifier: only the one with the body is checked.
+
 ### Conditional expressions
 
 `if c then a else b` as an expression:

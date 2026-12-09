@@ -3270,9 +3270,29 @@ var
   i: longint;
   lastName: PIdent;
   untyped, defaultOK, isOut, isConstRef: boolean;
+  isBorrowed, isScope: boolean;
   defValue: PNode;
   eqLoc: TLoc;
   v: PDecl;
+
+  { objfpc: borrowed / scope (not reserved words) before the parameter's
+    kind or name }
+  procedure borrowWord;
+  var
+    pk: TTokenKind;
+  begin
+    if not lx.outSwitch or (close <> tkRParen) or (tok.kind <> tkIdentifier) or
+       isBorrowed or isScope then
+      exit;
+    pk := peekKind;
+    if ((nameStr(tok.name) = 'borrowed') or (nameStr(tok.name) = 'scope')) and
+       ((pk = tkIdentifier) or (pk = tkKwVar) or (pk = tkKwConst)) then
+    begin
+      isBorrowed := nameStr(tok.name) = 'borrowed';
+      isScope := nameStr(tok.name) = 'scope';
+      consumeToken;
+    end;
+  end;
 
 begin
   lparen := consumeToken; { '(' or '[' }
@@ -3315,6 +3335,9 @@ begin
       listAdd(params, newVar(name, ts, vkValueParam));
       continue;
     end;
+    isBorrowed := false;
+    isScope := false;
+    borrowWord;
     isVar := tryConsume(tkKwVar);
     isConst := false;
     isConstRef := false;
@@ -3333,6 +3356,7 @@ begin
       isConst := true;
       isConstRef := true;
     end;
+    borrowWord; { (const scope F) }
     { objfpc: out, not a reserved word, is a var parameter here }
     isOut := not isVar and not isConst and lx.outSwitch and (close = tkRParen) and
              (tok.kind = tkIdentifier) and (nameStr(tok.name) = 'out');
@@ -3404,6 +3428,8 @@ begin
         v^.paramDefault := defValue;
       v^.isOut := isOut;
       v^.isConstRef := isConstRef;
+      v^.isBorrowedParam := isBorrowed;
+      v^.isScopedParam := isScope;
       listAdd(params, v);
     end;
   until not tryConsume(tkSemi);

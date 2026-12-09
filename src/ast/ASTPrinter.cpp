@@ -141,6 +141,10 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
         OS << " absolute";
       if (V->isOwned())
         OS << " owned";
+      if (V->isScoped())
+        OS << " scope";
+      else if (V->isBorrowed())
+        OS << " borrowed";
       if (V->isShared())
         OS << " shared";
       if (V->isIsolated())

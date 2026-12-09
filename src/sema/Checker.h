@@ -1789,6 +1789,13 @@ public:
   /// through E without `move`.
   void diagOwnedEscape(VarDecl *OV, Expr *E, bool Returned);
 
+  /// `borrowed` / `scope` parameters: the declaration's checks, the
+  /// borrowed parameter that E names (null if none), and the error for
+  /// keeping or returning it (Why: "stored", "returned", "passed on").
+  void checkBorrowedDecl(VarDecl *P);
+  VarDecl *borrowedParamOf(Expr *E);
+  void diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why);
+
   /// on [E:] TFoo do Body: E is a variable of type TFoo visible in Body.
   void checkHandler(ExceptHandler *H);
 
@@ -2021,7 +2028,9 @@ public:
   /// the current routine and in the current scope. Parameter types left
   /// out are Want's; the result type left out is Want's, or else the type
   /// of the body (set by visitAssignStmt). Then A is @routine.
-  void completeLambda(AddrOfExpr *A, RoutineType *Want);
+  /// Scoped: for a `scope` parameter, which only calls it: a lambda that
+  /// uses its routine's variables is then not a closure (no heap frame).
+  void completeLambda(AddrOfExpr *A, RoutineType *Want, bool Scoped = false);
 
   /// Lambda R (or a copy factory), its types known: declared here, nested
   /// in the current routine, and its body checked now, in the middle of a

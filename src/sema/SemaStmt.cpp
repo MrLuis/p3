@@ -634,6 +634,8 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
                     : check(Args[0]);
       if (VarDecl *OV = ownedVarOf(Args[0]))
         diagOwnedEscape(OV, Args[0], /*Returned=*/true);
+      if (VarDecl *BV = borrowedParamOf(Args[0]))
+        diagBorrowedEscape(BV, Args[0], "returned");
       checkLambdaEscape(Args[0], /*Local=*/false);
       if (anyNullSafety() && !T->isError())
         if (VarDecl *Res = CurRoutine->getResultVar()) {
@@ -1017,6 +1019,21 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
     if (!Local)
       diagOwnedEscape(OV, S->getValue(),
                       TV && TV->getVarKind() == VarDecl::Result);
+  }
+  // A borrowed parameter may be copied only into a local variable (not a
+  // scope one: a closure's frame is not counted).
+  if (VarDecl *BV = borrowedParamOf(S->getValue()); BV && !ValueTy->isError()) {
+    auto *TN = llvm::dyn_cast<NameRefExpr>(Target);
+    auto *TV = TN ? llvm::dyn_cast_or_null<VarDecl>(TN->getDecl()) : nullptr;
+    bool Local = TV && !BV->isScoped() && !TN->getWith() && !TV->isOwned() &&
+                 CurRoutine && TV->getOwner() == CurRoutine &&
+                 TV->getVarKind() == VarDecl::Variable &&
+                 !TV->isTypedConst() && !TV->isClassVar();
+    if (!Local)
+      diagBorrowedEscape(BV, S->getValue(),
+                         TV && TV->getVarKind() == VarDecl::Result
+                             ? "returned"
+                             : BV->isScoped() ? "copied" : "stored");
   }
   // A record with owned fields owns its objects: it is not copied.
   if (containsOwned(TargetTy) && !ValueTy->isError())
@@ -2083,6 +2100,8 @@ void Checker::visitYieldStmt(YieldStmt *S){
                 : check(V);
   if (VarDecl *OV = ownedVarOf(V))
     diagOwnedEscape(OV, V, /*Returned=*/true);
+  if (VarDecl *BV = borrowedParamOf(V))
+    diagBorrowedEscape(BV, V, "yielded");
   checkLambdaEscape(V, /*Local=*/false);
   if (!T->isError() && !ET->isError() && !isAssignable(ET, T) &&
       !convertImplicitly(V, ET))
