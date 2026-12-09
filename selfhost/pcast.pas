@@ -459,6 +459,17 @@ type
     firstField, numFields: longint;
   end;
 
+  { where T: class, constructor, IFoo<T> (objfpc): what the type argument
+    for the type parameter param must be; checked where the generic is
+    specialized. bases: of PTypeSpec }
+  PConstraint = ^TConstraint;
+  TConstraint = record
+    param: TIdent;
+    loc: TLoc;
+    isClass, isRecord, isConstructor: boolean;
+    bases: TPtrList;
+  end;
+
   { A record of a with statement, or (objfpc) an object: of a with
     statement, or Self in a method body (isSelf). }
   TWithContext = record
@@ -749,6 +760,8 @@ type
         parameters, of PIdent; tgScope: the scope it is declared in (Sema) }
       dkType: (typeSpec: PTypeSpec; declType: PType; tgGeneric: boolean;
                tgParams: TPtrList; tgTokens, tgScope: pointer;
+               { its where clauses (of PConstraint) }
+               tgConstraints: TPtrList;
                { a generic type helper (generic TH<T> = type helper for
                  array of T): the one declared before it in scope (Sema
                  keeps them in a chain, the last declared first) }
@@ -779,6 +792,8 @@ type
                     not checked or compiled itself (Sema: the scope it is
                     declared in, and the declaration with its body) }
                   isGeneric: boolean; typeParams: TPtrList;
+                  { its where clauses (of PConstraint) }
+                  constraints: TPtrList;
                   genericTokens, genericScope: pointer; genericDef: PDecl;
                   { the implementation of a generic type's method
                     (TList.Add): a template too, parsed again for each

@@ -9628,6 +9628,194 @@ begin
   specializeGeneric := specializeGenericW(name, args, w);
 end;
 
+{ Has class c a constructor that takes no arguments? }
+function hasDefaultConstructor(c: PType): boolean;
+var
+  k: PType;
+  m: PDecl;
+  i: longint;
+  declares: boolean;
+begin
+  hasDefaultConstructor := true; { TObject.Create }
+  k := c;
+  while k <> nil do
+  begin
+    declares := false;
+    for i := 0 to k^.classMembers.count - 1 do
+    begin
+      m := PDecl(listGet(k^.classMembers, i));
+      if (m^.kind = dkRoutine) and (m^.methodKind = mtConstructor) then
+      begin
+        declares := true;
+        if acceptsArgCount(m^.params, 0) then
+          exit;
+      end;
+    end;
+    if declares then { (they hide the inherited ones) }
+    begin
+      hasDefaultConstructor := false;
+      exit;
+    end;
+    k := k^.classParent;
+  end;
+end;
+
+{ Do the type arguments types satisfy the where constraints of a generic
+  (named what, with type parameters params, declared in gscope)? Reports
+  each one that does not, at name. }
+function checkConstraints(const name: TIdent; what: PName; const params: TPtrList;
+                          const constraints: TPtrList; const types: TPtrList;
+                          gscope: PScope): boolean;
+var
+  tmp, saved: PScope;
+  c, o: PConstraint;
+  i, k, j, index: longint;
+  a, bt: PType;
+  p: PIdent;
+  td: PDecl;
+  b: PTypeSpec;
+  classToo, notClass, okAll: boolean;
+
+  { the start of the message: type X cannot be used for 'T' of 'F': }
+  procedure failBegin;
+  begin
+    ms('type ');
+    maT(a);
+    ma(' cannot be used for ''');
+    maN(c^.param.spelling);
+    ma(''' of ''');
+    maN(what);
+    ma(''': ');
+  end;
+
+  { its end, and the note on the constraint (kind: class, record,
+    constructor; or bt: the type it names) }
+  procedure failEnd(const kind: string; bt: PType);
+  begin
+    errR(name.loc, identRange(name));
+    ms('the constraint ''');
+    maN(c^.param.spelling);
+    ma(': ');
+    if bt <> nil then
+      bufAddTypeName(msg, bt)
+    else
+      ma(kind);
+    ma(''' is declared here');
+    note(c^.loc);
+    okAll := false;
+  end;
+
+begin
+  okAll := true;
+  checkConstraints := true;
+  if constraints.count = 0 then
+    exit;
+  { the type parameters name the type arguments (in the constraints too:
+    where T: IComparable<T>) }
+  tmp := newScope(gscope);
+  for k := 0 to types.count - 1 do
+    if k < params.count then
+    begin
+      p := PIdent(listGet(params, k));
+      td := newDecl(dkType, p^, p^.loc);
+      td^.declType := PType(listGet(types, k));
+      td^.isUsed := true;
+      scopeInsert(tmp, p^.name, td);
+    end;
+  for i := 0 to constraints.count - 1 do
+  begin
+    c := PConstraint(listGet(constraints, i));
+    index := params.count;
+    for k := 0 to params.count - 1 do
+      if PIdent(listGet(params, k))^.name = c^.param.name then
+        index := k;
+    if index = params.count then
+    begin
+      ms('''');
+      maN(c^.param.spelling);
+      ma(''' in the ''where'' clause is not a type parameter of ''');
+      maN(what);
+      ma('''');
+      errR(c^.loc, identRange(c^.param));
+      okAll := false;
+      continue;
+    end;
+    a := PType(listGet(types, index));
+    if isError(a) then
+      continue;
+    classToo := c^.isClass; { (not reported twice: where T: class; ...) }
+    for j := 0 to constraints.count - 1 do
+    begin
+      o := PConstraint(listGet(constraints, j));
+      if (o^.param.name = c^.param.name) and o^.isClass then
+        classToo := true;
+    end;
+    notClass := classToo and (a^.kind <> tyClass);
+    if notClass and c^.isClass then
+    begin
+      failBegin;
+      ma('it is not a class');
+      failEnd('class', nil);
+    end;
+    if c^.isRecord and (a^.kind <> tyRecord) then
+    begin
+      failBegin;
+      ma('it is not a record');
+      failEnd('record', nil);
+    end;
+    if c^.isConstructor and not notClass then
+    begin
+      if a^.kind <> tyClass then
+      begin
+        failBegin;
+        ma('it is not a class');
+        failEnd('constructor', nil);
+      end
+      else if not hasDefaultConstructor(a) then
+      begin
+        failBegin;
+        ma('it has no constructor without parameters');
+        failEnd('constructor', nil);
+      end;
+    end;
+    saved := cur;
+    cur := tmp;
+    for j := 0 to c^.bases.count - 1 do
+    begin
+      b := PTypeSpec(listGet(c^.bases, j));
+      bt := resolveType(b, nil);
+      if isError(bt) then
+        continue;
+      if (bt^.kind <> tyClass) and (bt^.kind <> tyInterface) then
+      begin
+        ms('a constraint must be class, record, constructor, a class or an ' +
+           'interface, not ');
+        maT(bt);
+        errR(b^.b, specRange(b));
+        okAll := false;
+      end
+      else if not isAssignable(bt, a) then
+      begin
+        failBegin;
+        if bt^.kind = tyInterface then
+        begin
+          ma('it does not implement ');
+          maT(bt);
+        end
+        else
+        begin
+          ma('it is not ');
+          maT(bt);
+          ma(' or one of its descendants');
+        end;
+        failEnd('', bt);
+      end;
+    end;
+    cur := saved;
+  end;
+  checkConstraints := okAll;
+end;
+
 { The specialization of the generic routine g for the type arguments types
   (see specializeGeneric). }
 function instantiateGeneric(const name: TIdent; g: PDecl; const types: TPtrList): PDecl;
@@ -9669,6 +9857,9 @@ begin
         exit(inst^.r);
     end;
   end;
+  if not checkConstraints(name, def^.ident.spelling, def^.typeParams,
+                          def^.constraints, types, PScope(def^.genericScope)) then
+    exit;
   r := reparseGeneric(def);
   if r = nil then
     exit;
@@ -9789,6 +9980,9 @@ begin
         exit(inst^.r);
     end;
   end;
+  if not checkConstraints(name, g^.ident.spelling, def^.typeParams,
+                          def^.constraints, types, PScope(def^.genericScope)) then
+    exit;
   r := reparseGeneric(def);
   if r = nil then
     exit;
@@ -10194,6 +10388,9 @@ begin
         exit(ti^.td);
     end;
   end;
+  if not checkConstraints(name, g^.ident.spelling, g^.tgParams, g^.tgConstraints,
+                          types, PScope(g^.tgScope)) then
+    exit;
   listInit(methods);
   inst := reparseGenericType(g, methods);
   if inst = nil then

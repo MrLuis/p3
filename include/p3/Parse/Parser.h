@@ -126,6 +126,9 @@ class Parser {
   bool mergePartial(TypeDecl *Later, llvm::SmallVectorImpl<Decl *> &Decls);
   TypeSpec *parseSpecializeType();
   llvm::ArrayRef<Identifier> GenericTypeParams;
+  /// The `where` clauses of the generic being parsed (GenericTypeParams'
+  /// constraints).
+  llvm::ArrayRef<TypeConstraint> GenericConstraints;
   /// declared(NAME) in $IF: the used units' names (their own, and those of
   /// their interfaces), given the units of the uses clauses read since the
   /// last call and the unit being parsed (if any); set by the driver.
@@ -163,6 +166,10 @@ class Parser {
   /// `<T, U>` after a generic routine's or method's name (into
   /// GenericTypeParams).
   void parseTypeParamList();
+  /// `where` starts a constraint clause here (objfpc).
+  bool startsWhere();
+  /// where T: class, constructor, IFoo<T>   (adds to GenericConstraints)
+  void parseWhereClause();
   /// `generic [class] function M<T>(...)` in a class (objfpc).
   RoutineDecl *parseGenericMethodHeading(bool InRecord = false);
   /// In a class's or interface's heading: a type's name, or (objfpc)

@@ -196,4 +196,8 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run %S/../codegen/Inputs %S/../../rtl %S/../../bench | FileCheck %s
 ; Both read the library's precompiled interfaces (.p3i) for a unit's uses.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -o -" --modes=tp --ref p3 --new %t.p3 %S/Inputs/interface | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../sema/Inputs/where | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../sema/Inputs/where | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../sema/Inputs/where | FileCheck %s
 ; CHECK: runs, 0 differ
