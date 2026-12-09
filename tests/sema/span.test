@@ -5,7 +5,7 @@
 ; CHECK: errors.pas:9:5: error: a record field cannot contain a span
 ; CHECK: errors.pas:5:9: error: a pointer cannot point to a span
 ; CHECK: errors.pas:13:3: error: a global variable cannot contain a span
-; CHECK: errors.pas:15:19: error: function result type must be a simple or pointer type, not 'TSpan<byte>'
+; CHECK: errors.pas:15:10: error: function 'RetSpan' returns a span, so it needs a span parameter, or a 'const' or 'var' string, array or record parameter, for the span to view
 ; CHECK: errors.pas:28:3: error: expression is not assignable
 ; CHECK: errors.pas:29:6: error: assigning to 'TSpan<byte>' from incompatible type 'TReadOnlySpan<byte>'
 ; CHECK: errors.pas:30:10: error: assigning to 'TSpan<char>' from incompatible type 'ansistring'

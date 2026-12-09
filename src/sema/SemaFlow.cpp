@@ -77,6 +77,220 @@ void Checker::diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why){
 }
 
 
+Checker::SpanOrigin Checker::joinOrigin(SpanOrigin A, SpanOrigin B){
+  return B.K > A.K ? B : A;
+}
+
+
+/// Can a span returned by a routine view P's storage? A span (a view of
+/// what the caller passed), or a const or var parameter that holds the data
+/// itself (a string, an array, a record) or an object that does.
+bool Checker::isSpanSource(VarDecl *P){
+  Type *T = P->getType();
+  if (!T || T->isError() || P->isOutParam())
+    return false;
+  if (T->isSpan() || T->isClass())
+    return true;
+  if (!P->isVarParam() && !P->isConstParam())
+    return false;
+  return T->isAnsiString() || T->isShortString() || T->isArray() ||
+         T->isDynArray() || T->isOpenArray() || T->isRecord();
+}
+
+
+/// What the storage of E (a span, or what a span views: a string, an
+/// array, a record) belongs to.
+Checker::SpanOrigin Checker::originOf(Expr *E){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  SpanOrigin Static, Temp;
+  Temp.K = SpanOrigin::Temp;
+  auto selfOrigin = [&]() {
+    SpanOrigin O;
+    if (CurRoutine && CurRoutine->hasSelf() && CurRoutine->getSelfVar()) {
+      O.K = SpanOrigin::Param;
+      O.D = CurRoutine->getSelfVar();
+    }
+    return O;
+  };
+  // The origin of the parameter or variable V used as a name.
+  auto ofVar = [&](VarDecl *V) {
+    SpanOrigin O;
+    Type *T = V->getType();
+    if (!T || V->getOwner() != CurRoutine || V->isTypedConst() ||
+        V->isClassVar())
+      return O; // (a global, or a routine around: no lifetime to follow)
+    if (T->isSpan()) {
+      if (auto It = SpanVarOrigin.find(V); It != SpanVarOrigin.end())
+        return It->second;
+      if (V->isParam() && !V->isOutParam())
+        O.K = SpanOrigin::Param, O.D = V;
+      return O;
+    }
+    if (T->isClass() || T->isClassRef() || T->isPointer())
+      return O; // (what it refers to is not the variable's)
+    O.D = V;
+    if (V->getVarKind() == VarDecl::Result)
+      O.K = SpanOrigin::Local;
+    else if (V->isParam() && (V->isVarParam() || V->isConstParam()))
+      O.K = SpanOrigin::Param;
+    else
+      O.K = SpanOrigin::Local; // (a local, or a parameter passed by value)
+    return O;
+  };
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
+    Decl *D = N->getDecl();
+    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D); V && !N->getWith())
+      return ofVar(V);
+    if (llvm::isa_and_nonnull<FieldDecl>(D)) // a field of Self
+      return selfOrigin();
+    return Static;
+  }
+  if (auto *SL = llvm::dyn_cast<SliceExpr>(E))
+    return originOf(SL->getBase());
+  if (auto *I = llvm::dyn_cast<IndexExpr>(E)) {
+    if (I->getProperty())
+      return Temp;
+    return originOf(I->getBase());
+  }
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+    Expr *B = F->getBase();
+    if (llvm::isa_and_nonnull<RoutineDecl>(F->getMember())) // a method call
+      return F->getType() && F->getType()->isSpan() ? originOf(B) : Temp;
+    if (B->getType() && (B->getType()->isClass() || B->getType()->isClassRef())) {
+      // The data of an object: as long as the object is, which a
+      // parameter or Self refers to.
+      Expr *Root = B;
+      while (auto *P = llvm::dyn_cast<ParenExpr>(Root))
+        Root = P->getInner();
+      if (auto *RN = llvm::dyn_cast<NameRefExpr>(Root))
+        if (auto *V = llvm::dyn_cast_or_null<VarDecl>(RN->getDecl());
+            V && V->isParam() && V->getOwner() == CurRoutine) {
+          SpanOrigin O;
+          O.K = SpanOrigin::Param;
+          O.D = V;
+          return O;
+        }
+      return Static;
+    }
+    return originOf(B);
+  }
+  if (llvm::isa<DerefExpr>(E) || llvm::isa<StringLiteralExpr>(E))
+    return Static;
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+    auto *R = llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl());
+    if (!R || !R->isFunction() || !R->getResultType() ||
+        !R->getResultType()->isSpan())
+      return Temp;
+    // Its span views what its source parameters were given.
+    SpanOrigin O = C->getWith() ? selfOrigin() : SpanOrigin();
+    for (size_t I = 0; I < C->getArgs().size() && I < R->getParams().size(); ++I)
+      if (isSpanSource(R->getParams()[I]))
+        O = joinOrigin(O, originOf(C->getArgs()[I]));
+    return O;
+  }
+  if (auto *IC = llvm::dyn_cast<IndirectCallExpr>(E)) {
+    auto *F = llvm::dyn_cast<FieldExpr>(IC->getCallee());
+    auto *R = F ? llvm::dyn_cast_or_null<RoutineDecl>(F->getMember()) : nullptr;
+    if (!R || !R->getResultType() || !R->getResultType()->isSpan())
+      return Temp;
+    SpanOrigin O = originOf(F->getBase());
+    for (size_t I = 0; I < IC->getArgs().size() && I < R->getParams().size(); ++I)
+      if (isSpanSource(R->getParams()[I]))
+        O = joinOrigin(O, originOf(IC->getArgs()[I]));
+    return O;
+  }
+  Type *T = E->getType();
+  if (T && (T->isAnsiString() || T->isDynArray() || T->isArray() ||
+            T->isShortString() || T->isRecord()) &&
+      !isVariableReference(E))
+    return Temp; // (a concatenation, a conversion, a call's result)
+  return Static;
+}
+
+
+/// A routine that returns a span needs something to take it from.
+void Checker::checkSpanResultDecl(RoutineDecl *R){
+  Type *T = R->getResultType();
+  if (!T || !T->isSpan())
+    return;
+  const Identifier &Id = R->getName();
+  if (R->isExternal() || R->isLambda() || R->isAsync() || R->isIterator()) {
+    Diags.error(Id.Loc,
+                "an external, async, iterator or lambda routine cannot "
+                "return a span",
+                {Id.getRange()});
+    return;
+  }
+  if (R->hasSelf())
+    return;
+  for (VarDecl *P : R->getParams())
+    if (isSpanSource(P))
+      return;
+  Diags.error(Id.Loc,
+              "function '" + Id.Spelling +
+                  "' returns a span, so it needs a span parameter, or a "
+                  "'const' or 'var' string, array or record parameter, for "
+                  "the span to view",
+              {Id.getRange()});
+}
+
+
+/// The span Value is stored in Target (null: returned from the routine).
+/// A returned span, or one kept by a var parameter, must view what the
+/// caller keeps (a parameter's storage); a span kept in a local variable
+/// must not view a temporary, which ends with the statement.
+void Checker::checkSpanStore(Expr *Value, Expr *Target){
+  SpanOrigin O = originOf(Value);
+  if (O.K == SpanOrigin::Static)
+    return;
+  VarDecl *TV = nullptr;
+  if (Target) {
+    while (auto *P = llvm::dyn_cast<ParenExpr>(Target))
+      Target = P->getInner();
+    if (auto *TN = llvm::dyn_cast<NameRefExpr>(Target); TN && !TN->getWith())
+      TV = llvm::dyn_cast_or_null<VarDecl>(TN->getDecl());
+    if (!TV)
+      return;
+  }
+  bool Returned = !TV || TV->getVarKind() == VarDecl::Result;
+  bool Kept = TV && !Returned && TV->isVarParam(); // (var, out)
+  bool Local = TV && !Returned && !Kept && TV->getOwner() == CurRoutine &&
+               !TV->isTypedConst() && !TV->isClassVar();
+  if (Local) {
+    if (O.K != SpanOrigin::Temp) {
+      auto &Slot = SpanVarOrigin[TV];
+      Slot = joinOrigin(Slot, O);
+      return;
+    }
+  } else if (O.K <= SpanOrigin::Param) {
+    return;
+  }
+  diagSpanOrigin(Value, O,
+                 Returned ? "it cannot be returned"
+                 : Kept   ? "a var parameter cannot keep it"
+                 : Local  ? "it cannot be kept in a variable"
+                          : "the variable it is stored in would outlive it");
+}
+
+
+void Checker::diagSpanOrigin(Expr *Value, SpanOrigin O, const char *Then){
+  std::string Why;
+  if (O.K == SpanOrigin::Temp)
+    Why = "a temporary value that ends with the statement";
+  else if (O.D && O.D->isParam())
+    Why = "'" + O.D->getName().Spelling.str() +
+          "', a parameter passed by value that ends with the routine "
+          "(declare it 'const' to view it)";
+  else
+    Why = "'" + (O.D ? O.D->getName().Spelling.str() : std::string("a local")) +
+          "', a local variable that ends with the routine";
+  Diags.error(Value->getBeginLoc(),
+              "this span views " + Why + ", so " + Then,
+              {Value->getRange()});
+}
+
+
 /// E, if it is a variable freed when its routine ends: owned or autofree.
 VarDecl *Checker::scopeFreedVarOf(Expr *E){
   while (auto *P = llvm::dyn_cast<ParenExpr>(E))

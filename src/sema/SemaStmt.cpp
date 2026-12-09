@@ -636,6 +636,8 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
         diagOwnedEscape(OV, Args[0], /*Returned=*/true);
       if (VarDecl *BV = borrowedParamOf(Args[0]))
         diagBorrowedEscape(BV, Args[0], "returned");
+      if (!T->isError() && T->isSpan())
+        checkSpanStore(Args[0], nullptr);
       checkLambdaEscape(Args[0], /*Local=*/false);
       if (anyNullSafety() && !T->isError())
         if (VarDecl *Res = CurRoutine->getResultVar()) {
@@ -1020,6 +1022,9 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
       diagOwnedEscape(OV, S->getValue(),
                       TV && TV->getVarKind() == VarDecl::Result);
   }
+  // A span: what it views must last as long as where it is kept.
+  if (!ValueTy->isError() && ValueTy->isSpan() && TargetTy->isSpan())
+    checkSpanStore(S->getValue(), Target);
   // A borrowed parameter may be copied only into a local variable (not a
   // scope one: a closure's frame is not counted).
   if (VarDecl *BV = borrowedParamOf(S->getValue()); BV && !ValueTy->isError()) {
