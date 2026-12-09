@@ -1295,6 +1295,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
 
 public:
   llvm::Value *visitAwaitExpr(AwaitExpr *E);
+  llvm::Value *visitPropagateExpr(PropagateExpr *E);
 
   llvm::Value *visitSpawnExpr(SpawnExpr *E);
 

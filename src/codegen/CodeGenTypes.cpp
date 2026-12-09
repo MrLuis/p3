@@ -1217,8 +1217,9 @@ void CodeGenModule::bitStore(Expr *Target, llvm::Value *V){
 llvm::Value *CodeGenModule::emitAddress(Expr *E){
   if (E->getLoweredCode()) { // a union value: built in its hidden variable
     visitStmt(E->getLoweredCode());
-    return carriedValue(llvm::cast<VarDecl>(
-        llvm::cast<NameRefExpr>(E->getLoweredResult())->getDecl()));
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(E->getLoweredResult()))
+      return carriedValue(llvm::cast<VarDecl>(N->getDecl()));
+    return emitAddress(E->getLoweredResult());
   }
   if (E->getConversion()) // converted to a record: a temporary
     return emitConversion(E);
@@ -1234,6 +1235,7 @@ llvm::Value *CodeGenModule::emitAddress(Expr *E){
     return emitTuple(llvm::cast<TupleExpr>(E));
   case Expr::EK_WithCopy:
     return visitWithCopyExpr(llvm::cast<WithCopyExpr>(E));
+  case Expr::EK_Propagate: // (lowered: handled above)
   case Expr::EK_Await: // a structured result: in the task
   case Expr::EK_Spawn:
     return visitExpr(E);

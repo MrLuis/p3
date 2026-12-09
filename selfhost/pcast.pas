@@ -67,7 +67,7 @@ type
     nkIntegerLit, nkRealLit, nkStringLit, nkNameRef, nkParen, nkUnary,
     nkBinary, nkCall, nkFormatted, nkIndex, nkSlice, nkField, nkNil, nkDeref,
     nkSetCtor, nkAddrOf, nkAggregate, nkIndirectCall, nkInherited, nkMove,
-    nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkCaseExpr, nkAwait, nkSpawn,
+    nkTemplate, nkTuple, nkNamedArg, nkCondExpr, nkCaseExpr, nkAwait, nkPropagate, nkSpawn,
     nkSafeNav, nkCoalesce, nkWithCopy,
     { statements }
     nkEmpty, nkCompound, nkProcCall, nkAssign, nkIf, nkWhile, nkRepeat,
@@ -304,6 +304,9 @@ type
                    coResRef: PNode);
       { await e; spawn call (spawnPool: Pool.Run(call)) }
       nkAwait: (awaitOperand: PNode);
+      { e? (objfpc): e's value, or the early return of its Err/None. propQ:
+        the ?. Sema lowers it (lowCode) }
+      nkPropagate: (propOperand: PNode; propQ: TLoc);
       nkSpawn: (spawnCall: PNode; spawnPool: boolean);
       { an expression used for its effect (await e; spawn ...;) }
       nkExprStmt: (exprStmtExpr: PNode);

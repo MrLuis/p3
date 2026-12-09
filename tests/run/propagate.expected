@@ -1,0 +1,10 @@
+ok 8080
+err port out of range
+err bad digit in x1
+err empty
+sum 42
+sum err bad digit in q
+1 -> none
+2 -> 4
+3 -> none
+4 -> 8

@@ -888,6 +888,9 @@ struct Builder {
       break;
     case Expr::EK_Tuple: exprs(llvm::cast<TupleExpr>(E)->getElements()); break;
     case Expr::EK_Await: expr(llvm::cast<AwaitExpr>(E)->getOperand()); break;
+    case Expr::EK_Propagate:
+      expr(llvm::cast<PropagateExpr>(E)->getOperand());
+      break;
     case Expr::EK_Spawn: expr(llvm::cast<SpawnExpr>(E)->getCall()); break;
     case Expr::EK_Cond: {
       auto *C = llvm::cast<CondExpr>(E);

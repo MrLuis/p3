@@ -1672,6 +1672,14 @@ begin
         visitExpr(e^.awaitOperand);
         indent := indent - 2;
       end;
+    nkPropagate:
+      begin
+        line('PropagateExpr');
+        endExpr(e);
+        indent := indent + 2;
+        visitExpr(e^.propOperand);
+        indent := indent - 2;
+      end;
     nkSpawn:
       begin
         if e^.spawnPool then

@@ -2084,6 +2084,7 @@ public:
   Type *checkAwait(AwaitExpr *E, bool NeedValue);
 
   Type *visitAwaitExpr(AwaitExpr *E) { return checkAwait(E, true); }
+  Type *visitPropagateExpr(PropagateExpr *E);
 
   /// The hidden async procedure of spawn begin ... end: declared and
   /// checked where it is spawned (it uses the variables declared so far).

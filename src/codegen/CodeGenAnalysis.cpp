@@ -290,6 +290,10 @@ void PinAnalysis::addWrittenExpr(Expr *E, VarSet &Out){
     addWrittenExpr(A->getOperand(), Out);
     return;
   }
+  if (auto *P = llvm::dyn_cast<PropagateExpr>(E)) {
+    addWrittenExpr(P->getOperand(), Out);
+    return;
+  }
   if (auto *S = llvm::dyn_cast<SpawnExpr>(E)) {
     addWrittenExpr(S->getCall(), Out);
     return;
@@ -618,6 +622,10 @@ void PinAnalysis::addUsed(Expr *E, VarSet &Out){
   }
   if (auto *A = llvm::dyn_cast<AwaitExpr>(E)) {
     addUsed(A->getOperand(), Out);
+    return;
+  }
+  if (auto *P = llvm::dyn_cast<PropagateExpr>(E)) {
+    addUsed(P->getOperand(), Out);
     return;
   }
   if (auto *S = llvm::dyn_cast<SpawnExpr>(E)) {
@@ -1315,6 +1323,7 @@ void CodeGenModule::hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) c
   if (auto *P = llvm::dyn_cast<ParenExpr>(E))
     return hoistExpr(P->getInner(), W, Unconditional);
   if (llvm::isa<SpawnExpr>(E) || llvm::isa<AwaitExpr>(E) ||
+      llvm::isa<PropagateExpr>(E) ||
       llvm::isa<MoveExpr>(E) || llvm::isa<AddrOfExpr>(E) ||
       llvm::isa<IndirectCallExpr>(E) || llvm::isa<DerefExpr>(E) ||
       llvm::isa<SafeNavExpr>(E)) {
@@ -1608,7 +1617,7 @@ static bool hasExternalAliasWritesExpr(Expr *E, VarSet *AnsiWritten,
   if (llvm::isa<IndirectCallExpr>(E) || llvm::isa<InheritedExpr>(E) ||
       llvm::isa<SpawnExpr>(E) || llvm::isa<AwaitExpr>(E) ||
       llvm::isa<MoveExpr>(E) || llvm::isa<SafeNavExpr>(E) ||
-      llvm::isa<CoalesceExpr>(E))
+      llvm::isa<CoalesceExpr>(E) || llvm::isa<PropagateExpr>(E))
     return true;
   if (auto *Call = llvm::dyn_cast<CallExpr>(E)) {
     if (Call->isMethodCast() || Call->getCalleeValue() || Call->getWith())
@@ -1979,7 +1988,7 @@ bool CodeGenModule::dynKeyMutatedIn(const Stmt *S, VarDecl *Base,
     if (llvm::isa<IndirectCallExpr>(E) || llvm::isa<InheritedExpr>(E) ||
         llvm::isa<SpawnExpr>(E) || llvm::isa<AwaitExpr>(E) ||
         llvm::isa<MoveExpr>(E) || llvm::isa<SafeNavExpr>(E) ||
-        llvm::isa<CoalesceExpr>(E))
+        llvm::isa<CoalesceExpr>(E) || llvm::isa<PropagateExpr>(E))
       return true;
     if (auto *Call = llvm::dyn_cast<CallExpr>(E)) {
       if (Call->isMethodCast() || Call->getCalleeValue() || Call->getWith())

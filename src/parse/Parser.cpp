@@ -5656,6 +5656,13 @@ Expr *Parser::parseSelectors(Expr *Base) {
       return Ctx.create<SafeNavExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
                                      Base, Access, Hole);
     }
+    // e? (objfpc): e's value, or an early return of its Err/None
+    if (Tok.is(tok::question) && LangOpts.Mode == LangMode::ObjFPC) {
+      SourceLocation Q = consumeToken();
+      Base = Ctx.create<PropagateExpr>(SourceRange(Base->getBeginLoc(), PrevTokEnd),
+                                       Base, Q);
+      continue;
+    }
     if (Tok.is(tok::l_square)) {
       SourceLocation LBrack = consumeToken();
       if (tryConsume(tok::dotdot)) {

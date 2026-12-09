@@ -1431,6 +1431,7 @@ begin
       end;
     nkTuple: exprs(e^.tupElems);
     nkAwait: expr(e^.awaitOperand);
+    nkPropagate: expr(e^.propOperand);
     nkSpawn: expr(e^.spawnCall);
     nkCondExpr:
       begin
