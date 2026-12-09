@@ -255,6 +255,7 @@ begin
   t^.allFields := all;
   t^.isPackedRecord := packed_;
   t^.isTupleRecord := false;
+  t^.isUnionRecord := false;
   t^.recFinalizer := nil;
   t^.recAddRef := nil;
   t^.recCopyOp := nil;

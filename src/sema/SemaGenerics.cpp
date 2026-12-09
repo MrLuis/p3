@@ -490,6 +490,9 @@ void Checker::declareGenericType(TypeDecl *TD){
   TD->setGenericScope(Cur);
   Used.insert(TD);
   Cur->insert(Key, TD);
+  if (auto *RS = llvm::dyn_cast_or_null<RecordTypeSpec>(TD->getTypeSpec());
+      RS && RS->isUnion())
+    declareVariants(nullptr, TD);
 }
 
 

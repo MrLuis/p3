@@ -64,6 +64,7 @@ const char *Decl::getKindName() const {
   case DK_Label:   return "label";
   case DK_Unit:    return "unit";
   case DK_Property: return "property";
+  case DK_Variant: return "union variant";
   case DK_Routine: {
     auto *R = llvm::cast<RoutineDecl>(this);
     if (R->isConstructor())

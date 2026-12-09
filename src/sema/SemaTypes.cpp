@@ -1467,6 +1467,8 @@ Type *Checker::buildType(TypeSpec *TS){
                                      Ctx.copyArray<FieldDecl *>(All),
                                      RS->isPacked());
     R->setPackRecords(RS->getPackRecords());
+    if (RS->isUnion())
+      R->setUnion(RS->getVariants());
     if (RS->isReadOnly())
       R->setReadOnly();
     if (RS->isBitPacked()) {
@@ -1537,6 +1539,21 @@ VarDecl *Checker::makeHiddenVar(Type *T, SourceLocation Loc){
   std::string S = "$tuple" + std::to_string(++HiddenVars);
   llvm::StringRef N = Ctx.getStrings().intern(S);
   auto *V = Ctx.create<VarDecl>(Identifier{N, N, Loc}, nullptr);
+  V->setInline();
+  V->setType(T);
+  V->setOwner(CurRoutine);
+  Used.insert(V);
+  InlineVars->push_back(V);
+  return V;
+}
+
+
+/// A variable of a statement sequence that has a name and no declaration
+/// statement: what a pattern binds. Null outside a routine's statements.
+VarDecl *Checker::makeNamedVar(const Identifier &Name, Type *T){
+  if (!InlineVars)
+    return nullptr;
+  auto *V = Ctx.create<VarDecl>(Name, nullptr);
   V->setInline();
   V->setType(T);
   V->setOwner(CurRoutine);
@@ -1775,8 +1792,25 @@ void Checker::declareType(TypeDecl *TD){
     return declareAdvancedRecord(TD, RS);
   TD->setType(resolveType(TD->getTypeSpec(), typeDeclName(TD->getName())));
   declare(TD);
+  if (auto *UT = llvm::dyn_cast_or_null<RecordType>(TD->getType());
+      UT && UT->isUnion() && llvm::isa<RecordTypeSpec>(TD->getTypeSpec()))
+    declareVariants(UT, nullptr); // (not an alias of a union: TA = TB)
 }
 
+
+/// The names of a union's variants, which construct its values: those of
+/// the union UT, or (Generic) of the generic union Generic, which construct
+/// a specialization of it.
+void Checker::declareVariants(RecordType *UT, TypeDecl *Generic){
+  llvm::ArrayRef<UnionVariant> Variants =
+      UT ? UT->getVariants()
+         : llvm::cast<RecordTypeSpec>(Generic->getTypeSpec())->getVariants();
+  for (unsigned I = 0; I < Variants.size(); ++I) {
+    const UnionVariant &V = Variants[I];
+    Identifier Id{V.Name, V.Spelling, V.Loc};
+    declare(Ctx.create<VariantDecl>(V.Loc, Id, UT, Generic, I));
+  }
+}
 
 /// The variable that E, the target of an `absolute`, is in: E is a
 /// variable, a field of a record in one or an element at a constant

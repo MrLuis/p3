@@ -4085,6 +4085,121 @@ begin
 end;
 
 { type = simpleType | ["packed"] (arrayType | recordType) . }
+{ `union` is not reserved: it starts a type where a variant name or `end`
+  follows it. }
+function startsUnion: boolean;
+begin
+  startsUnion := (mode = lmObjFPC) and isIdentifierNamed('union') and
+                 (peekKind in [tkIdentifier, tkKwEnd]);
+end;
+
+// union = "union" { variant ";" } "end" .
+// variant = ident [ "(" identList ":" type { ";" identList ":" type } ")" ] .
+// (objfpc.) The union is a record: the tag $tag (a byte, the number of the
+// variant), then the fields of each variant in turn, named Variant$Field.
+function parseUnionType(start: TLoc): PTypeSpec;
+var
+  unionLoc: TLoc;
+  fixed, variants, names: TPtrList;
+  vname, fid, tagId, byteId: TIdent;
+  uv: PUnionVariant;
+  fs, ts: PTypeSpec;
+  f: PDecl;
+  fl: PFieldList;
+  first, i, j: longint;
+  ok: boolean;
+  spelling: string;
+begin
+  parseUnionType := nil;
+  unionLoc := consumeToken; { 'union' }
+  listInit(fixed);
+  listInit(variants);
+  tagId.name := intern('$tag');
+  tagId.spelling := tagId.name;
+  tagId.loc := unionLoc;
+  byteId.name := intern('byte');
+  byteId.spelling := byteId.name;
+  byteId.loc := unionLoc;
+  f := newDecl(dkField, tagId, unionLoc);
+  f^.fieldSpec := namedSpec(byteId);
+  listAdd(fixed, f);
+  ok := true;
+  while tok.kind = tkIdentifier do
+  begin
+    vname := makeIdentifier(tok);
+    consumeToken;
+    for i := 0 to variants.count - 1 do
+      if PUnionVariant(listGet(variants, i))^.ident.name = vname.name then
+      begin
+        diagErrorR(vname.loc, 'duplicate union variant ''' +
+                   nameStr(vname.spelling) + '''', identRange(vname));
+        ok := false;
+      end;
+    first := fixed.count;
+    if tryConsume(tkLParen) then
+    begin
+      while tok.kind = tkIdentifier do
+      begin
+        listInit(names);
+        if not parseIdentList(names, 'field name') or
+           not expect(tkColon, 'after field name') then
+          exit;
+        fs := parseType;
+        if fs = nil then
+          exit;
+        for j := 0 to names.count - 1 do
+        begin
+          spelling := nameStr(vname.spelling) + '$' +
+                      nameStr(PIdent(listGet(names, j))^.spelling);
+          fid.name := intern(lowerStr(spelling));
+          fid.spelling := intern(spelling);
+          fid.loc := PIdent(listGet(names, j))^.loc;
+          f := newDecl(dkField, fid, fid.loc);
+          f^.fieldSpec := fs;
+          listAdd(fixed, f);
+        end;
+        if not tryConsume(tkSemi) then
+          break;
+      end;
+      if not expect(tkRParen, 'after the fields of a union variant') then
+        exit;
+    end;
+    uv := PUnionVariant(arenaAlloc(sizeof(TUnionVariant)));
+    uv^.ident := vname;
+    uv^.firstField := first;
+    uv^.numFields := fixed.count - first;
+    listAdd(variants, uv);
+    if not tryConsume(tkSemi) then
+      break;
+  end;
+  if not expect(tkKwEnd, 'at end of union type') then
+  begin
+    diagNote(unionLoc, 'to match this ''union''');
+    exit;
+  end;
+  if variants.count = 0 then
+  begin
+    diagError(unionLoc, 'a union needs at least one variant');
+    exit;
+  end;
+  if variants.count > 255 then
+  begin
+    diagError(unionLoc, 'a union has at most 255 variants');
+    exit;
+  end;
+  if not ok then
+    exit;
+  fl := PFieldList(arenaAlloc(sizeof(TFieldList)));
+  fl^.fixed := fixed;
+  fl^.variant := nil;
+  ts := newTypeSpec(tsRecord, start, prevTokEnd);
+  ts^.fields := fl;
+  ts^.recPacked := false;
+  ts^.recUnion := true;
+  ts^.recVariants := variants;
+  parseUnionType := ts;
+end;
+
 function parseTypeImpl: PTypeSpec;
 var
   start: TLoc;
@@ -4168,6 +4283,8 @@ begin
     end;
     isReference := true;
   end;
+  if not isPacked and startsUnion then
+    exit(parseUnionType(start));
   case tok.kind of
     tkKwArray:
       exit(parseArrayType(start, isPacked));
@@ -5053,6 +5170,7 @@ begin
   ts^.fields := fl;
   ts^.recPacked := packed_;
   ts^.recMembers := members;
+  ts^.recUnion := false;
   parseAdvancedRecord := ts;
 end;
 
@@ -5106,6 +5224,7 @@ begin
   ts^.fields := fields;
   ts^.recPacked := packed_;
   ts^.recReadOnly := readOnly;
+  ts^.recUnion := false;
   parseRecordTypeBody := ts;
 end;
 
@@ -6935,7 +7054,7 @@ end;
 function parseCaseStmt: PNode;
 var
   caseLoc, elseLoc, endLoc: TLoc;
-  selector, body, n: PNode;
+  selector, body, n, guard: PNode;
   arms, elseBody, labels: TPtrList;
   ok: boolean;
   l: PCaseLabel;
@@ -6980,6 +7099,14 @@ begin
         ok := false;
     until not tryConsume(tkComma);
 
+    guard := nil; { when cond (union patterns) }
+    if (mode = lmObjFPC) and isIdentifierNamed('when') then
+    begin
+      consumeToken;
+      guard := parseExpression;
+      if guard = nil then
+        ok := false;
+    end;
     if not expect(tkColon, 'after case label') then
     begin
       ok := false;
@@ -6993,6 +7120,8 @@ begin
     arm^.labels := labels;
     arm^.body := body;
     arm^.value := nil;
+    arm^.guard := guard;
+    listInit(arm^.bindings);
     listAdd(arms, arm);
 
     if tryConsume(tkSemi) then
@@ -7033,10 +7162,45 @@ function parseConstant: PNode; forward;
 { caseLabel = constant [ ".." constant ] . }
 function parseCaseLabel(allowRange: boolean): PCaseLabel;
 var
-  lo, hi: PNode;
+  lo, hi, pattern: PNode;
   l: PCaseLabel;
+  pname: TIdent;
+  binds: TPtrList;
 begin
   parseCaseLabel := nil;
+  { Circle(r, _): a pattern of a union's variant (objfpc), the variant's
+    name called with the names its fields are bound to }
+  if allowRange and (mode = lmObjFPC) and (tok.kind = tkIdentifier) and
+     (peekKind = tkLParen) then
+  begin
+    pname := makeIdentifier(tok);
+    consumeToken;
+    consumeToken;
+    listInit(binds);
+    repeat
+      if tok.kind <> tkIdentifier then
+      begin
+        diagError(tok.loc, 'expected a name for the field of the pattern, ' +
+                  'or ''_''');
+        exit;
+      end;
+      lo := newNode(nkNameRef, tok.loc, tokenEnd(tok));
+      lo^.ref := makeIdentifier(tok);
+      lo^.refDecl := nil;
+      lo^.refWith := nil;
+      listAdd(binds, lo);
+      consumeToken;
+    until not tryConsume(tkComma);
+    if not expect(tkRParen, 'after the names of the pattern') then
+      exit;
+    pattern := newNode(nkCall, pname.loc, prevTokEnd);
+    pattern^.callee := pname;
+    pattern^.args := binds;
+    l := PCaseLabel(arenaAlloc(sizeof(TCaseLabel)));
+    l^.lo := pattern;
+    l^.hi := nil;
+    exit(l);
+  end;
   lo := parseConstant;
   if lo = nil then
     exit;
@@ -7938,6 +8102,7 @@ var
   args, elems, caseArms, caseLabels: TPtrList;
   caseLabel: PCaseLabel;
   caseArm: PCaseArm;
+  caseGuard: PNode;
   call, inner, operand, n, lo, hi, fieldNode: PNode;
   lparen, opLoc, atLoc, lbrack: TLoc;
   uop: TUnaryOp;
@@ -8235,6 +8400,14 @@ begin
               exit;
             listAdd(caseLabels, caseLabel);
           until not tryConsume(tkComma);
+          caseGuard := nil; { when cond (union patterns) }
+          if isIdentifierNamed('when') then
+          begin
+            consumeToken;
+            caseGuard := parseExpression;
+            if caseGuard = nil then
+              exit;
+          end;
           if not expect(tkColon, 'after case label') then
             exit;
           lo := parseExpression;
@@ -8244,6 +8417,8 @@ begin
           caseArm^.labels := caseLabels;
           caseArm^.body := nil;
           caseArm^.value := lo;
+          caseArm^.guard := caseGuard;
+          listInit(caseArm^.bindings);
           listAdd(caseArms, caseArm);
           if tryConsume(tkSemi) then
             continue;

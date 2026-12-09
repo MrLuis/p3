@@ -268,6 +268,8 @@ class Parser {
   TypeSpec *parseArrayType(SourceLocation Start, bool Packed);
   TypeSpec *parseRecordType(SourceLocation Start, bool Packed);
   TypeSpec *parseRecordTypeBody(SourceLocation Start, bool Packed);
+  bool startsUnion();
+  TypeSpec *parseUnionType(SourceLocation Start);
   TypeSpec *parseAdvancedRecord(SourceLocation Start, SourceLocation RecordLoc,
                                 bool Packed);
   /// parseFieldList skipped to the record's `end` after an error.

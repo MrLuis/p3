@@ -141,7 +141,11 @@ type
                  recAddRef: PDecl;
                  { class operator Copy(constref src: TR; var dst: TR):
                    does an assignment, all of it }
-                 recCopyOp: PDecl);
+                 recCopyOp: PDecl;
+                 { a union (objfpc): field 0 of allFields is the tag; the
+                   payloads of the variants follow (unionVariants, of
+                   PUnionVariant) }
+                 isUnionRecord: boolean; unionVariants: TPtrList);
       tyPointer: (pointee: PType; untyped, typedAddr: boolean);
       tySet: (setElement: PType); { nil: the empty set [] }
       tyFile: (fileElement: PType; isText: boolean);
@@ -210,6 +214,10 @@ type
     { an argument for a constref parameter that is a variable of the
       parameter's type: its address is passed (else a temporary's) (Sema) }
     constRefAddr: boolean;
+    { the construction of a union value, Circle(1.0) (Sema): the statements
+      that build it in a hidden variable, and that variable (code generation
+      runs the statements, and the variable is the value) }
+    lowCode, lowResult: PNode;
     case TNodeKind of
       { intBased: written $FF, %1010 or &17 (beyond int64: the bits of an
         int64, as in Free Pascal, not a qword) }
@@ -435,6 +443,20 @@ type
     labels: TPtrList; { of PCaseLabel }
     body: PNode;
     value: PNode; { of an arm of a case expression }
+    { when guard (union patterns) }
+    guard: PNode;
+    { Sema, a union pattern Circle(r, _): the variable each name binds (nil
+      for _), in the order of the variant's fields (of PDecl) }
+    bindings: TPtrList;
+  end;
+
+  { a variant of a union: its name, and its payload's fields, which are the
+    numFields fields of the record from field number firstField (the tag
+    is field 0) }
+  PUnionVariant = ^TUnionVariant;
+  TUnionVariant = record
+    ident: TIdent;
+    firstField, numFields: longint;
   end;
 
   { A record of a with statement, or (objfpc) an object: of a with
@@ -495,7 +517,12 @@ type
       tsRecord: (fields: PFieldList; recPacked: boolean; recMembers: TPtrList;
                  recBitPacked: boolean; recPackRecords: longint;
                  { record readonly: its fields are set only at construction }
-                 recReadOnly: boolean);
+                 recReadOnly: boolean;
+                 { a union (objfpc): a record whose first field is the tag,
+                   $tag, and whose other fields are those of the variants
+                   in turn, named Variant$Field (recVariants, of
+                   PUnionVariant) }
+                 recUnion: boolean; recVariants: TPtrList);
       tsSet, tsFile: (elemSpec: PTypeSpec);
       tsRoutine: (rtIsFunction: boolean; rtParams: TPtrList; rtResult: PTypeSpec;
                   rtCallConv: longint; rtOfObject: boolean;
@@ -565,7 +592,7 @@ type
   end;
 
   TDeclKind = (dkProgram, dkVar, dkConst, dkType, dkField, dkRoutine,
-               dkBuiltin, dkLabel, dkUnit, dkProperty);
+               dkBuiltin, dkLabel, dkUnit, dkProperty, dkVariant);
   TVarKind = (vkVariable, vkValueParam, vkVarParam, vkConstParam, vkResult);
   { objfpc: the kind of a method, the methods of TObject (no Pascal body),
     the visibility of a class member }
@@ -727,6 +754,12 @@ type
                  keeps them in a chain, the last declared first) }
                prevGenericHelper: PDecl);
       dkField: (fieldSpec: PTypeSpec; fieldType: PType);
+      { a variant of a union, as a name in a scope: it constructs a value of
+        the union variantUnion, or (variantGeneric, variantUnion nil) of a
+        specialization of the generic union, chosen from the type wanted;
+        variantIndex: its number }
+      dkVariant: (variantUnion: PType; variantGeneric: PDecl;
+                  variantIndex: longint);
       { methods (objfpc): methodClassName: TFoo of an implementation
         TFoo.Bar; ownerClass, selfVar (the hidden parameter), vmtIndex (a
         virtual method's slot, else -1) and implDecl (the implementation of
@@ -967,6 +1000,8 @@ begin
   n^.kind := kind;
   n^.b := b;
   n^.e := e;
+  n^.lowCode := nil;
+  n^.lowResult := nil;
   newNode := n;
 end;
 

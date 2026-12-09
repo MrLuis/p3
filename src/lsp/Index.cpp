@@ -739,6 +739,7 @@ struct Builder {
       expr(C->getSelector());
       for (CaseArm *A : C->getArms()) {
         for (CaseLabel *L : A->getLabels()) { expr(L->Lo); expr(L->Hi); }
+        expr(A->getGuard());
         stmt(A->getBody());
       }
       stmts(C->getElseBody());
@@ -898,6 +899,7 @@ struct Builder {
       expr(C->getSelector());
       for (CaseArm *A : C->getArms()) {
         for (CaseLabel *L : A->getLabels()) { expr(L->Lo); expr(L->Hi); }
+        expr(A->getGuard());
         expr(A->getValue());
       }
       expr(C->getElseValue());

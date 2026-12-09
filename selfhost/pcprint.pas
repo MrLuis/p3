@@ -106,6 +106,7 @@ begin
     dkLabel: declKindName := 'label';
     dkUnit: declKindName := 'unit';
     dkProperty: declKindName := 'property';
+    dkVariant: declKindName := 'union variant';
     dkRoutine:
       if d^.methodKind = mtConstructor then
         declKindName := 'constructor'
@@ -1206,6 +1207,14 @@ begin
         visitExpr(l^.hi);
       indent := indent - 2;
     end;
+    if arm^.guard <> nil then
+    begin
+      line('CaseGuard');
+      loc(arm^.guard^.b);
+      indent := indent + 2;
+      visitExpr(arm^.guard);
+      indent := indent - 2;
+    end;
     visitStmt(arm^.body);
     indent := indent - 2;
   end;
@@ -1624,6 +1633,7 @@ begin
         begin
           caseArm := PCaseArm(listGet(e^.cxArms, i));
           line('CaseArm');
+          loc(PCaseLabel(listGet(caseArm^.labels, 0))^.lo^.b);
           indent := indent + 2;
           for j := 0 to caseArm^.labels.count - 1 do
           begin
@@ -1632,10 +1642,19 @@ begin
               line('CaseLabelRange')
             else
               line('CaseLabel');
+            loc(caseLabel^.lo^.b);
             indent := indent + 2;
             visitExpr(caseLabel^.lo);
             if caseLabel^.hi <> nil then
               visitExpr(caseLabel^.hi);
+            indent := indent - 2;
+          end;
+          if caseArm^.guard <> nil then
+          begin
+            line('CaseGuard');
+            loc(caseArm^.guard^.b);
+            indent := indent + 2;
+            visitExpr(caseArm^.guard);
             indent := indent - 2;
           end;
           visitExpr(caseArm^.value);

@@ -18,6 +18,8 @@
 #ifndef P3_AST_TYPE_H
 #define P3_AST_TYPE_H
 
+#include "p3/Basic/SourceLocation.h"
+
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
@@ -34,6 +36,17 @@ class RoutineDecl;
 class PropertyDecl;
 class VarDecl;
 struct FieldList;
+
+/// A variant of a union: its name, and its payload's fields, which are
+/// the NumFields fields of the record from field number FirstField (the
+/// tag is field 0).
+struct UnionVariant {
+  llvm::StringRef Name;     ///< canonical lowercase, interned
+  llvm::StringRef Spelling; ///< as written
+  SourceLocation Loc;
+  unsigned FirstField;
+  unsigned NumFields;
+};
 
 class Type {
 public:
@@ -299,8 +312,17 @@ class RecordType final : public Type {
   /// assignment, all of it.
   RoutineDecl *CopyOp = nullptr;
   bool Tuple = false; ///< a tuple type: (integer, string)
+  /// A union: field 0 of AllFields is the tag; the variants' payloads follow.
+  llvm::ArrayRef<UnionVariant> Variants;
+  bool Union = false;
 
 public:
+  bool isUnion() const { return Union; }
+  llvm::ArrayRef<UnionVariant> getVariants() const { return Variants; }
+  void setUnion(llvm::ArrayRef<UnionVariant> V) {
+    Union = true;
+    Variants = V;
+  }
   RoutineDecl *getFinalizer() const { return Finalizer; }
   void setFinalizer(RoutineDecl *R) { Finalizer = R; }
   RoutineDecl *getAddRefOp() const { return AddRefOp; }

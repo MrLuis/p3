@@ -4618,7 +4618,12 @@ function checkTuple(e: PNode; want: PType): PType; forward;
 function checkCond(e: PNode; want: PType): PType; forward;
 function checkCaseExpr(e: PNode; want: PType): PType; forward;
 function checkCaseHeader(selector: PNode; const arms: TPtrList;
-                         var isString: boolean): PType; forward;
+                         var kind: longint): PType; forward;
+function checkUnionPatterns(rt: PType; const arms: TPtrList; hasElse: boolean;
+                            b, e: TLoc): boolean; forward;
+procedure openArmScope(arm: PCaseArm; rt: PType; var saved: PScope); forward;
+function lowerUnionCase(selector: PNode; rt: PType; const arms: TPtrList;
+                        const elseBody: TPtrList; b, e: TLoc): PNode; forward;
 function lowerStringCase(selector: PNode; selTy: PType; const arms: TPtrList;
                          const elseBody: TPtrList; b, e: TLoc): PNode; forward;
 
@@ -4630,7 +4635,7 @@ var
 begin
   { a call: the type wanted of its result can give a generic routine a
     type argument (inferSpecialization) }
-  if value^.kind = nkCall then
+  if (value^.kind = nkCall) or (value^.kind = nkNameRef) then
   begin
     wantedCall := value;
     wantedType := targetTy;
@@ -5186,13 +5191,15 @@ end;
   that assigns the value of the arm chosen to a hidden variable. }
 function checkCaseExpr(e: PNode; want: PType): PType;
 var
-  selTy, r, str, t, tt: PType;
-  isString, covered, known, changed, ok: boolean;
+  selTy, r, str, t, tt, ut: PType;
+  kind: longint;
+  covered, known, changed, ok: boolean;
   lo, hi, next: int64;
   i, j, n: longint;
   arm: PCaseArm;
   l: PCaseLabel;
   tmp: PDecl;
+  saved: PScope;
   types, values: TPtrList;
   before, after, st: TOwnedState;
   lowered, elseStmt, res: PNode;
@@ -5213,14 +5220,21 @@ var
 
 begin
   checkCaseExpr := errorType;
-  selTy := checkCaseHeader(e^.cxSelector, e^.cxArms, isString);
+  selTy := checkCaseHeader(e^.cxSelector, e^.cxArms, kind);
   if isError(selTy) then
     exit;
-  if e^.cxElse = nil then
+  ut := nil;
+  if kind = caseUnion then
+  begin
+    ut := selTy;
+    if not checkUnionPatterns(ut, e^.cxArms, e^.cxElse <> nil, e^.b, e^.e) then
+      exit;
+  end;
+  if (e^.cxElse = nil) and (ut = nil) then
   begin
     { exhaustive: the labels together span the selector's whole range }
     covered := false;
-    if not isString then
+    if kind = caseOrdinal then
     begin
       lo := 0;
       hi := -1;
@@ -5281,10 +5295,21 @@ begin
   for i := 0 to n - 1 do
   begin
     ownedSet(before);
+    saved := nil;
+    if i < e^.cxArms.count then
+    begin
+      arm := PCaseArm(listGet(e^.cxArms, i));
+      if ut <> nil then
+        openArmScope(arm, ut, saved);
+      if arm^.guard <> nil then
+        checkCondition(arm^.guard, 'when');
+    end;
     if want <> nil then
       t := checkValueFor(want, PNode(listGet(values, i)))
     else
       t := check(PNode(listGet(values, i)));
+    if saved <> nil then
+      cur := saved;
     if isError(t) then
       ok := false;
     listAdd(types, t);
@@ -5364,10 +5389,14 @@ begin
   end;
   lowered^.elseBody := elseList;
   lowered^.caseLowered := nil;
-  if isString then
+  if kind <> caseOrdinal then
   begin
-    lowered^.caseLowered := lowerStringCase(e^.cxSelector, selTy, e^.cxArms,
-                                            elseList, e^.b, e^.e);
+    if ut <> nil then
+      lowered^.caseLowered := lowerUnionCase(e^.cxSelector, ut, e^.cxArms,
+                                             elseList, e^.b, e^.e)
+    else
+      lowered^.caseLowered := lowerStringCase(e^.cxSelector, selTy, e^.cxArms,
+                                              elseList, e^.b, e^.e);
     if lowered^.caseLowered = nil then
       exit;
   end;
@@ -6454,7 +6483,7 @@ end;
   type of the selector; isString: the labels are strings, which are tested
   one after the other (lowerStringCase) where ordinal labels are a switch. }
 function checkCaseHeader(selector: PNode; const arms: TPtrList;
-                         var isString: boolean): PType;
+                         var kind: longint): PType;
 var
   selTy, labelTy: PType;
   seen: TPtrList;
@@ -6467,13 +6496,18 @@ var
   key: PName;
   ok: boolean;
 begin
-  isString := false;
+  kind := caseOrdinal;
   selTy := check(selector);
+  if (selTy^.kind = tyRecord) and selTy^.isUnionRecord then
+  begin
+    kind := caseUnion; { its labels are patterns (checkUnionPatterns) }
+    exit(selTy);
+  end;
   if not isError(selTy) and
      ((selTy^.kind = tyAnsiString) or (selTy^.kind = tyShortString) or
       (isStringType(selTy) and (selTy^.kind <> tyStringLit))) then
   begin
-    isString := true;
+    kind := caseString;
     listInit(seen);
     listInit(keys);
     for i := 0 to arms.count - 1 do
@@ -6652,32 +6686,526 @@ begin
   lowerStringCase := seq;
 end;
 
+{ A typed reference to a variable Sema made: hiddenRef. Base.F, F a field
+  of the record Base is (of a union: Variant$Field). }
+function unionField(base: PNode; f: PDecl; loc: TLoc): PNode;
+var
+  n: PNode;
+begin
+  n := newNode(nkField, loc, loc);
+  n^.base := base;
+  n^.fieldName := f^.ident;
+  n^.fieldName.loc := loc;
+  check(n);
+  unionField := n;
+end;
+
+{ target := value, checked as an assignment is. }
+function assignTo(target: PNode; targetTy: PType; value: PNode;
+                  valueTy: PType): PNode;
+var
+  s: PNode;
+begin
+  s := newNode(nkAssign, value^.b, value^.e);
+  s^.target := target;
+  s^.assignLoc := value^.b;
+  s^.value := value;
+  s^.assignCompound := false;
+  finishAssign(s, targetTy, valueTy);
+  assignTo := s;
+end;
+
+{ The specialization of the generic union gdecl that is the type want,
+  the type wanted of a variant's value. }
+function unionInstanceFor(gdecl: PDecl; want: PType): PType;
+var
+  i: longint;
+  ti: PTypeInstance;
+begin
+  unionInstanceFor := nil;
+  if (want = nil) or not typeInstancesInit then
+    exit;
+  for i := 0 to typeInstances.count - 1 do
+  begin
+    ti := PTypeInstance(listGet(typeInstances, i));
+    if (ti^.g = gdecl) and (ti^.td^.declType = want) then
+      exit(want);
+  end;
+end;
+
+{ Circle(1.0), Point: a value of a union, built in a hidden variable: its
+  tag, then the fields of the variant. want: the type wanted of it, which
+  names the specialization when the union is generic. }
+function checkVariantCtor(e: PNode; vd: PDecl; const args: TPtrList;
+                          const name: TIdent; want: PType): PType;
+var
+  rt: PType;
+  v: PUnionVariant;
+  i: longint;
+  f, tagF: PDecl;
+  t: PType;
+  types: TPtrList;
+  ok: boolean;
+  tmp: PDecl;
+  loc: TLoc;
+  seq, idx, lowered: PNode;
+begin
+  checkVariantCtor := errorType;
+  rt := vd^.variantUnion;
+  if rt = nil then
+  begin
+    rt := unionInstanceFor(vd^.variantGeneric, want);
+    if rt = nil then
+    begin
+      ms('cannot tell which specialization of ''');
+      maN(vd^.variantGeneric^.ident.spelling);
+      ma(''' the variant ''');
+      maN(name.spelling);
+      ma(''' is a value of; assign it to a variable of the type or return ' +
+         'it from a function of the type');
+      errR(name.loc, identRange(name));
+      for i := 0 to args.count - 1 do
+        check(argValue(PNode(listGet(args, i))));
+      exit;
+    end;
+  end;
+  v := PUnionVariant(listGet(rt^.unionVariants, vd^.variantIndex));
+  if args.count <> v^.numFields then
+  begin
+    ms('variant ''');
+    maN(name.spelling);
+    ma(''' has ' + intToStr(v^.numFields) + ' value');
+    if v^.numFields <> 1 then
+      ma('s');
+    ma(', not ' + intToStr(args.count));
+    errR(name.loc, nodeRange(e));
+    for i := 0 to args.count - 1 do
+      check(argValue(PNode(listGet(args, i))));
+    exit;
+  end;
+  listInit(types);
+  ok := true;
+  for i := 0 to v^.numFields - 1 do
+  begin
+    f := PDecl(listGet(rt^.allFields, v^.firstField + i));
+    t := checkValueFor(f^.fieldType, PNode(listGet(args, i)));
+    if isError(t) then
+      ok := false;
+    listAdd(types, t);
+  end;
+  if not ok then
+    exit;
+  tmp := makeHiddenVar(rt, e^.b);
+  if tmp = nil then
+  begin
+    ms('a union value can only be built in the statements of a routine or ' +
+       'program');
+    errR(e^.b, nodeRange(e));
+    exit;
+  end;
+  tmp^.isCarrier := true;
+  loc := e^.b;
+  seq := newNode(nkCompound, e^.b, e^.e);
+  listInit(seq^.stmts);
+  tagF := PDecl(listGet(rt^.allFields, 0));
+  idx := newNode(nkIntegerLit, loc, loc);
+  idx^.intValue := vd^.variantIndex;
+  idx^.intBased := false;
+  listAdd(seq^.stmts, assignTo(unionField(hiddenRef(tmp, loc), tagF, loc),
+                               tagF^.fieldType, idx, check(idx)));
+  for i := 0 to v^.numFields - 1 do
+  begin
+    f := PDecl(listGet(rt^.allFields, v^.firstField + i));
+    listAdd(seq^.stmts, assignTo(unionField(hiddenRef(tmp, loc), f, loc),
+                                 f^.fieldType, PNode(listGet(args, i)),
+                                 PType(listGet(types, i))));
+  end;
+  lowered := hiddenRef(tmp, loc);
+  e^.lowCode := seq;
+  e^.lowResult := lowered;
+  checkVariantCtor := rt;
+end;
+
+{ The patterns of a case on the union rt: each label is the name of a
+  variant, alone or with the names its fields are bound to (Circle(r), _
+  binds nothing); its number is kept in loValue. Unless there is an else
+  part, the arms without a when guard must handle every variant. }
+function checkUnionPatterns(rt: PType; const arms: TPtrList; hasElse: boolean;
+                            b, e: TLoc): boolean;
+var
+  ok, reported, found: boolean;
+  handled: array[0..255] of boolean;
+  i, j, k, count, index: longint;
+  arm: PCaseArm;
+  l: PCaseLabel;
+  pn, bn: PNode;
+  id: TIdent;
+  binds: TPtrList;
+  v: PUnionVariant;
+  missing: string;
+begin
+  ok := true;
+  for i := 0 to 255 do
+    handled[i] := false;
+  for i := 0 to arms.count - 1 do
+  begin
+    arm := PCaseArm(listGet(arms, i));
+    reported := false;
+    if arm^.labels.count > 1 then
+      for j := 0 to arm^.labels.count - 1 do
+      begin
+        pn := PCaseLabel(listGet(arm^.labels, j))^.lo;
+        if pn^.kind = nkCall then
+          for k := 0 to pn^.args.count - 1 do
+          begin
+            bn := PNode(listGet(pn^.args, k));
+            if not reported and not nameEquals(bn^.ref.spelling, '_') then
+            begin
+              ms('a pattern that binds names cannot be one of several in an ' +
+                 'arm');
+              errR(pn^.b, caseLabelRange(PCaseLabel(listGet(arm^.labels, j))));
+              reported := true;
+              ok := false;
+            end;
+          end;
+      end;
+    for j := 0 to arm^.labels.count - 1 do
+    begin
+      l := PCaseLabel(listGet(arm^.labels, j));
+      listInit(binds);
+      if l^.lo^.kind = nkNameRef then
+        id := l^.lo^.ref
+      else if l^.lo^.kind = nkCall then
+      begin
+        id := l^.lo^.callee;
+        binds := l^.lo^.args;
+      end
+      else
+      begin
+        ms('expected the name of a variant of ');
+        maT(rt);
+        errR(l^.lo^.b, caseLabelRange(l));
+        ok := false;
+        continue;
+      end;
+      if l^.hi <> nil then
+      begin
+        ms('a range cannot be a pattern');
+        errR(l^.hi^.b, caseLabelRange(l));
+        ok := false;
+        continue;
+      end;
+      count := rt^.unionVariants.count;
+      index := 0;
+      found := false;
+      while (index < count) and not found do
+        if PUnionVariant(listGet(rt^.unionVariants, index))^.ident.name = id.name then
+          found := true
+        else
+          index := index + 1;
+      if not found then
+      begin
+        ms('''');
+        maN(id.spelling);
+        ma(''' is not a variant of ');
+        maT(rt);
+        errR(id.loc, identRange(id));
+        ok := false;
+        continue;
+      end;
+      v := PUnionVariant(listGet(rt^.unionVariants, index));
+      if (binds.count > 0) and (binds.count <> v^.numFields) then
+      begin
+        ms('variant ''');
+        maN(id.spelling);
+        ma(''' has ' + intToStr(v^.numFields) + ' value');
+        if v^.numFields <> 1 then
+          ma('s');
+        ma(', the pattern names ' + intToStr(binds.count));
+        errR(id.loc, caseLabelRange(l));
+        ok := false;
+        continue;
+      end;
+      l^.loValue := index;
+      l^.hiValue := index;
+      if arm^.guard = nil then
+        handled[index] := true;
+    end;
+  end;
+  if ok and not hasElse then
+  begin
+    missing := '';
+    count := 0;
+    for i := 0 to rt^.unionVariants.count - 1 do
+      if not handled[i] then
+      begin
+        if missing <> '' then
+          missing := missing + ', ';
+        missing := missing + '''' +
+                   nameStr(PUnionVariant(listGet(rt^.unionVariants, i))^.ident.spelling) +
+                   '''';
+        count := count + 1;
+      end;
+    if missing <> '' then
+    begin
+      if count = 1 then
+        ms('this ''case'' does not handle the variant ')
+      else
+        ms('this ''case'' does not handle the variants ');
+      ma(missing + ' of ');
+      maT(rt);
+      ma('; add the missing patterns or an ''else'' part');
+      errR(b, makeRange(b, e));
+      ok := false;
+    end;
+  end;
+  checkUnionPatterns := ok;
+end;
+
+{ Opens the scope of an arm of a case on a union: the names of its pattern,
+  each a variable of the type of its field. saved: the scope to return to
+  (cur := saved). }
+procedure openArmScope(arm: PCaseArm; rt: PType; var saved: PScope);
+var
+  c, n: PNode;
+  v: PUnionVariant;
+  i: longint;
+  bind: PDecl;
+  l: PCaseLabel;
+begin
+  saved := cur;
+  if arm^.labels.count <> 1 then
+    exit;
+  l := PCaseLabel(listGet(arm^.labels, 0));
+  c := l^.lo;
+  if (c^.kind <> nkCall) or (c^.args.count = 0) then
+    exit;
+  v := PUnionVariant(listGet(rt^.unionVariants, longint(l^.loValue)));
+  cur := newScope(cur);
+  listInit(arm^.bindings);
+  for i := 0 to c^.args.count - 1 do
+  begin
+    n := PNode(listGet(c^.args, i));
+    if nameEquals(n^.ref.spelling, '_') then
+    begin
+      listAdd(arm^.bindings, nil);
+      continue;
+    end;
+    bind := makeNamedVar(n^.ref,
+                         PDecl(listGet(rt^.allFields, v^.firstField + i))^.fieldType);
+    if bind = nil then
+    begin
+      ms('a pattern can only bind names in the statements of a routine or ' +
+         'program');
+      errR(n^.b, nodeRange(n));
+      listAdd(arm^.bindings, nil);
+      continue;
+    end;
+    declare(bind);
+    listAdd(arm^.bindings, bind);
+  end;
+end;
+
+{ A case on a union: sel := selector; matched := false; then, for each arm
+  in turn, if not matched and the tag is one of its variants: the names of
+  the pattern are set from the fields; if its guard holds, matched := true
+  and its body runs. The else part runs if none did. }
+function lowerUnionCase(selector: PNode; rt: PType; const arms: TPtrList;
+                        const elseBody: TPtrList; b, e: TLoc): PNode;
+var
+  sel, matched: PDecl;
+  trueD, falseD: PDecl;
+  seq, isN, cond, num, eq, orN, thenB, runB, ifN, notN, blk: PNode;
+  tagF, f: PDecl;
+  i, j, k: longint;
+  arm: PCaseArm;
+  l: PCaseLabel;
+  v: PUnionVariant;
+  bind: PDecl;
+  boolT: PType;
+
+  function boolRef(c: PDecl): PNode;
+  var
+    n: PNode;
+  begin
+    n := newNode(nkNameRef, noLoc, noLoc);
+    n^.ref := c^.ident;
+    n^.refDecl := c;
+    n^.typ := tyBooleanT;
+    boolRef := n;
+  end;
+
+  function block(const body: TPtrList): PNode;
+  var
+    n: PNode;
+  begin
+    n := newNode(nkCompound, b, e);
+    n^.stmts := body;
+    block := n;
+  end;
+
+  function notMatched: PNode;
+  var
+    n: PNode;
+  begin
+    n := newNode(nkUnary, b, e);
+    n^.uop := uoNot;
+    n^.operand := hiddenRef(matched, b);
+    notMatched := n;
+  end;
+
+begin
+  lowerUnionCase := nil;
+  boolT := tyBooleanT;
+  sel := makeHiddenVar(rt, b);
+  matched := makeHiddenVar(boolT, b);
+  if (sel = nil) or (matched = nil) then
+  begin
+    ms('a ''case'' on a union can only be written in the statements of a ' +
+       'routine or program');
+    errR(b, makeRange(b, e));
+    exit;
+  end;
+  trueD := scopeLookupLocal(standard, intern('true'));
+  falseD := scopeLookupLocal(standard, intern('false'));
+  tagF := PDecl(listGet(rt^.allFields, 0));
+  seq := newNode(nkCompound, b, e);
+  listInit(seq^.stmts);
+  listAdd(seq^.stmts, assignTo(hiddenRef(sel, b), rt, selector, rt));
+  listAdd(seq^.stmts, assignTo(hiddenRef(matched, b), boolT, boolRef(falseD),
+                               boolT));
+  for i := 0 to arms.count - 1 do
+  begin
+    arm := PCaseArm(listGet(arms, i));
+    isN := nil; { the tag is one of its variants }
+    for j := 0 to arm^.labels.count - 1 do
+    begin
+      l := PCaseLabel(listGet(arm^.labels, j));
+      num := newNode(nkIntegerLit, l^.lo^.b, l^.lo^.b);
+      num^.intValue := l^.loValue;
+      num^.intBased := false;
+      eq := newNode(nkBinary, l^.lo^.b, l^.lo^.e);
+      eq^.bop := boEq;
+      eq^.opLoc := l^.lo^.b;
+      eq^.lhs := unionField(hiddenRef(sel, b), tagF, b);
+      eq^.rhs := num;
+      if isN = nil then
+        isN := eq
+      else
+      begin
+        orN := newNode(nkBinary, l^.lo^.b, l^.lo^.e);
+        orN^.bop := boOr;
+        orN^.opLoc := l^.lo^.b;
+        orN^.lhs := isN;
+        orN^.rhs := eq;
+        isN := orN;
+      end;
+    end;
+    if isN = nil then
+      continue;
+    cond := newNode(nkBinary, b, e);
+    cond^.bop := boAnd;
+    cond^.opLoc := b;
+    cond^.lhs := notMatched;
+    cond^.rhs := isN;
+    check(cond);
+    thenB := newNode(nkCompound, b, e);
+    listInit(thenB^.stmts);
+    v := PUnionVariant(listGet(rt^.unionVariants,
+                               longint(PCaseLabel(listGet(arm^.labels, 0))^.loValue)));
+    for k := 0 to arm^.bindings.count - 1 do
+    begin
+      bind := PDecl(listGet(arm^.bindings, k));
+      if bind <> nil then
+      begin
+        f := PDecl(listGet(rt^.allFields, v^.firstField + k));
+        listAdd(thenB^.stmts, assignTo(hiddenRef(bind, b), bind^.varType,
+                                       unionField(hiddenRef(sel, b), f, b),
+                                       f^.fieldType));
+      end;
+    end;
+    runB := newNode(nkCompound, b, e);
+    listInit(runB^.stmts);
+    listAdd(runB^.stmts, assignTo(hiddenRef(matched, b), boolT, boolRef(trueD),
+                                  boolT));
+    listAdd(runB^.stmts, arm^.body);
+    if arm^.guard <> nil then
+    begin
+      ifN := newNode(nkIf, arm^.guard^.b, arm^.guard^.e);
+      ifN^.cond := arm^.guard;
+      ifN^.thenStmt := runB;
+      ifN^.elseStmt := nil;
+      listAdd(thenB^.stmts, ifN);
+    end
+    else
+      for k := 0 to runB^.stmts.count - 1 do
+        listAdd(thenB^.stmts, listGet(runB^.stmts, k));
+    ifN := newNode(nkIf, arm^.body^.b, arm^.body^.e);
+    ifN^.cond := cond;
+    ifN^.thenStmt := thenB;
+    ifN^.elseStmt := nil;
+    listAdd(seq^.stmts, ifN);
+  end;
+  if elseBody.count > 0 then
+  begin
+    notN := notMatched;
+    check(notN);
+    blk := block(elseBody);
+    ifN := newNode(nkIf, b, e);
+    ifN^.cond := notN;
+    ifN^.thenStmt := blk;
+    ifN^.elseStmt := nil;
+    listAdd(seq^.stmts, ifN);
+  end;
+  lowerUnionCase := seq;
+end;
+
 procedure visitCase(s: PNode);
 var
   selTy: PType;
   i: longint;
   arm: PCaseArm;
-  isString: boolean;
+  kind: longint;
+  patterns: boolean;
+  ut: PType;
+  saved: PScope;
   before, after, st: TOwnedState;
 begin
   directSequence := nil;
-  selTy := checkCaseHeader(s^.selector, s^.arms, isString);
+  selTy := checkCaseHeader(s^.selector, s^.arms, kind);
+  ut := nil;
+  patterns := true;
+  if kind = caseUnion then
+  begin
+    ut := selTy;
+    patterns := checkUnionPatterns(ut, s^.arms, s^.elseLoc <> noLoc, s^.b, s^.e);
+  end;
   ownedGet(before);
   ownedClear(after);
   for i := 0 to s^.arms.count - 1 do
   begin
     arm := PCaseArm(listGet(s^.arms, i));
     ownedSet(before);
+    saved := nil;
+    if (ut <> nil) and patterns then
+      openArmScope(arm, ut, saved);
+    if arm^.guard <> nil then
+      checkCondition(arm^.guard, 'when');
     visitStmt(arm^.body);
+    if saved <> nil then
+      cur := saved;
     ownedGet(st);
     ownedJoinInto(after, st);
   end;
   ownedSet(before); { (no else part: no arm may run) }
   visitSequence(@s^.elseBody, s^.elseBody);
   ownedJoin(after);
-  if isString and not diagHasErrors then
+  if (kind = caseString) and not diagHasErrors then
     s^.caseLowered := lowerStringCase(s^.selector, selTy, s^.arms, s^.elseBody,
-                                      s^.b, s^.e);
+                                      s^.b, s^.e)
+  else if (ut <> nil) and patterns and not diagHasErrors then
+    s^.caseLowered := lowerUnionCase(s^.selector, ut, s^.arms, s^.elseBody,
+                                     s^.b, s^.e);
 end;
 
 procedure visitWith(s: PNode);
@@ -7207,6 +7735,15 @@ begin
     d := resolveOverload(d, noArgs, e^.ref, identRange(e^.ref));
     if d = nil then
       exit;
+  end;
+  if d^.kind = dkVariant then { Point }
+  begin
+    e^.refDecl := d;
+    listInit(noArgs);
+    if wantedCall = e then
+      exit(checkVariantCtor(e, d, noArgs, e^.ref, wantedType))
+    else
+      exit(checkVariantCtor(e, d, noArgs, e^.ref, nil));
   end;
   e^.refDecl := d;
   e^.refWith := w;
@@ -7819,6 +8356,14 @@ begin
     for i := 0 to e^.args.count - 1 do
       check(argValue(argNode(e, i)));
     exit;
+  end;
+  if d^.kind = dkVariant then { Circle(1.0) }
+  begin
+    e^.callDecl := d;
+    if wantedCall = e then
+      exit(checkVariantCtor(e, d, e^.args, e^.callee, wantedType))
+    else
+      exit(checkVariantCtor(e, d, e^.args, e^.callee, nil));
   end;
   if d^.kind = dkRoutine then { objfpc: overloads }
   begin
