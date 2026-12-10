@@ -1840,6 +1840,26 @@ begin
     listAdd(args, intern('-fkeep-unused'));
   if werror then
     listAdd(args, intern('--Werror'));
+  if noUnusedVariable then
+    listAdd(args, intern('-Wno-unused-variable'));
+  if noDeprecated then
+    listAdd(args, intern('-Wno-deprecated'));
+  if warnUnsafeOpt > 0 then
+    listAdd(args, intern('--Wunsafe'))
+  else if warnUnsafeOpt < 0 then
+    listAdd(args, intern('--Wno-unsafe'));
+  { the generators, and the program's directory for their code (a unit's own
+    build would otherwise write it next to the unit) }
+  for i := 0 to generators.count - 1 do
+    listAdd(args, intern('--generator=' + nameStr(PName(listGet(generators, i)))));
+  if (generators.count > 0) or (generatedDir <> '') then
+  begin
+    if generatedDir <> '' then
+      listAdd(args, intern('--generated-dir=' + generatedDir))
+    else
+      listAdd(args, intern('--generated-dir=' + pathDirName(inputFile) + '/gen'));
+    listAdd(args, intern('--generator-timeout=' + intToStr(generatorTimeout)));
+  end;
 end;
 
 function ifQueued(const queue: TPtrList; const path: string): boolean;

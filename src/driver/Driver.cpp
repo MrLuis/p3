@@ -511,6 +511,31 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fkeep-unused");
   if (O.WarningsAsErrors)
     A.push_back("--Werror");
+  if (!O.WarnUnusedVariables)
+    A.push_back("-Wno-unused-variable");
+  if (!O.WarnDeprecated)
+    A.push_back("-Wno-deprecated");
+  if (O.WarnUnsafe)
+    A.push_back(*O.WarnUnsafe ? "--Wunsafe" : "--Wno-unsafe");
+  if (!O.ProfileInstrGenerate.empty())
+    A.push_back(O.ProfileInstrGenerate == "true"
+                    ? std::string("-fprofile-instr-generate")
+                    : "-fprofile-instr-generate=" + O.ProfileInstrGenerate);
+  if (!O.ProfileInstrUse.empty())
+    A.push_back("-fprofile-instr-use=" + O.ProfileInstrUse);
+  // The generators, and the program's directory for their code (a unit's own
+  // build would otherwise write it next to the unit).
+  for (const std::string &G : O.Generators)
+    A.push_back("--generator=" + G);
+  if (!O.Generators.empty() || !O.GeneratedDir.empty()) {
+    llvm::SmallString<256> Dir(O.GeneratedDir);
+    if (Dir.empty()) {
+      Dir = llvm::sys::path::parent_path(O.InputFile);
+      llvm::sys::path::append(Dir, "gen");
+    }
+    A.push_back("--generated-dir=" + std::string(Dir));
+    A.push_back("--generator-timeout=" + std::to_string(O.GeneratorTimeout));
+  }
   return A;
 }
 
