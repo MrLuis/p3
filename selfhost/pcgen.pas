@@ -4072,8 +4072,9 @@ begin
   case e^.kind of
     nkTuple: emitAddress := emitTuple(e);
     nkWithCopy: emitAddress := emitWithCopy(e);
-    nkAwait, nkSpawn, nkPropagate:
-      emitAddress := visitExpr(e); { a structured result: in the task }
+    nkAwait, nkSpawn, nkPropagate, nkMove:
+      emitAddress := visitExpr(e); { a structured result: in the task; or a
+                                     moveonly value in a temporary }
     nkCaseExpr:
       begin
         { the hidden variable, once set }
@@ -4679,8 +4680,9 @@ begin
       begin
         { before its fields are released; a record with AddRef counts its
           copies, so it is finalized when overwritten too }
+        { (a moveonly value is the only one, so overwriting it ends its life) }
         if not addRef and (t^.recFinalizer <> nil) and
-           (ends or (t^.recAddRef <> nil)) then
+           (ends or (t^.recAddRef <> nil) or t^.isMoveOnlyRecord) then
           callRecordOp(t^.recFinalizer, addr);
         anyOwned := false;
         for j := 0 to t^.allFields.count - 1 do
@@ -5489,7 +5491,7 @@ var
   v, sPtr, sLen: TV;
   pt: PType;
   released: TPtrList; { of PTVBox, by argument: its address if released }
-  slot, tmp: TV;
+  slot, tmp, av: TV;
 begin
   { out arguments holding managed values are released first, before any
     other argument is evaluated (another may be the same variable) }
@@ -5607,7 +5609,15 @@ begin
         copies what fits into its own variable }
       irArgsAdd(buf, emitPStr(arg))
     else if (p^.varKind = vkVarParam) or isStructured(pt) then
-      irArgsAdd(buf, emitAddress(arg))
+    begin
+      av := emitAddress(arg);
+      { a moveonly value passed by value: the callee takes it over, so the
+        temporary holding it (from move or a call) is not finalized here }
+      if (p^.varKind = vkValueParam) and containsMoveOnly(pt) and
+         (av.live <> nil) then
+        irStore(irConstBool(false), PTVBox(av.live)^);
+      irArgsAdd(buf, av);
+    end
     else if pt^.kind = tySpan then
       irArgsAdd(buf, emitSpanValue(arg, not pt^.spanReadOnly))
     else if pt^.kind = tyAnsiString then
@@ -8788,12 +8798,20 @@ end;
 { move p: p's object; p is nil afterwards. }
 function emitMove(e: PNode): TV;
 var
-  slot, obj: TV;
+  slot, obj, tmp: TV;
   noHold: boolean;
 begin
   noHold := noHoldDynResult;
   noHoldDynResult := false;
   slot := emitAddress(e^.inner);
+  if containsMoveOnly(e^.typ) then { a moveonly value: the place is left zeroed }
+  begin
+    tmp := newRecordTemp(memType(e^.typ), e^.typ);
+    copyAggregate(tmp, slot, e^.typ);
+    emitZeroInit(slot, e^.typ);
+    setTempLive(tmp);
+    exit(tmp);
+  end;
   obj := irLoad(irPtrT, slot, 'moved');
   irStore(irNull, slot);
   if e^.typ^.kind = tyDynArray then { (its reference, held to the statement's end) }

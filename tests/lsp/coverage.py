@@ -16,7 +16,7 @@ label mod nil not of or packed procedure program record repeat set then to type 
 with unit interface implementation uses initialization finalization string shl shr xor inline asm
 object constructor destructor class inherited is as property try except finally raise
 async await autofree bitpacked borrowed break checked compiletime cvar defer explicit external forward
-generator generic helper iterator move operator otherwise overload owned partial private
+generator generic helper iterator move moveonly operator otherwise overload owned partial private
 protected public published readonly reference rtlproc scope specialize static strict unchecked unsafe
 varargs vector default out on at absolute constref yield read write index stored name message
 virtual override abstract reintroduce cdecl stdcall""".split())

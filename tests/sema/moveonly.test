@@ -1,0 +1,17 @@
+; `record moveonly` (objfpc): a value in a variable, field or element is not
+; copied, only taken with `move`, which leaves the place zeroed; values made
+; by a call or `move` are passed and assigned freely.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/moveonly/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; Fine (the last routine) has no error.
+; RUN: not grep -E 'errors.pas:(7[1-9]|8[0-9]):' %t.log
+; CHECK: errors.pas:35:8: error: 'THandle' is a 'moveonly' type, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:36:8: error: 'THandle' is a 'moveonly' type, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:38:8: error: 'THandle' is a 'moveonly' type, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:39:8: error: 'TConn' holds a 'moveonly' value, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:40:21: error: 'THandle' is a 'moveonly' type, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:45:13: error: 'THandle' is a 'moveonly' type, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:50:8: error: 'THandle' is a 'moveonly' type, so its values cannot be copied; use 'move' to take it
+; CHECK: errors.pas:61:13: error: cannot modify constant parameter 'C'
+; CHECK: errors.pas:62:13: error: 'move' needs an owned or isolated variable, and 'P' is not one
+; CHECK: errors.pas:67:16: error: the elements of a dynamic array cannot be 'moveonly' records

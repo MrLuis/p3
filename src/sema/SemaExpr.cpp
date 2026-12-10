@@ -162,6 +162,18 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
 }
 
 
+/// move h, for a moveonly value in a variable, field or element: the value,
+/// which the place is left without (zeroed).
+Type *Checker::checkMoveOnlyMove(MoveExpr *E, Type *T){
+  Expr *Op = E->getOperand();
+  if (T->isError() || !isVariableReference(Op))
+    return errorType();
+  if (!checkModifiable(Op))
+    return errorType();
+  return T;
+}
+
+
 /// move p: the object of the owned variable p of this routine, which
 /// gives it up; or move F / move obj.F: the object of an owned field, which
 /// is nil afterwards.
@@ -185,6 +197,11 @@ Type *Checker::visitMoveExpr(MoveExpr *E){
                   {Id.getRange()});
       noteDeclaredHere(D);
       return errorType();
+    }
+    if (V && !W && !V->isOwned() && !V->isIsolated() && V->getType() &&
+        containsMoveOnly(V->getType())) {
+      Used.insert(V);
+      return checkMoveOnlyMove(E, check(Op));
     }
     if (V && !W) {
       if (!((V->isOwned() && !V->isAutoFree()) || V->isIsolated())) {
@@ -217,6 +234,8 @@ Type *Checker::visitMoveExpr(MoveExpr *E){
   Type *T = check(Op);
   if (T->isError())
     return errorType();
+  if (containsMoveOnly(T) && isVariableReference(Op))
+    return checkMoveOnlyMove(E, T);
   if (!ownedFieldOf(Op)) {
     Diags.error(Op->getBeginLoc(),
                 "'move' needs an owned variable or field, and this is not "

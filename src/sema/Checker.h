@@ -1796,6 +1796,11 @@ public:
   VarDecl *borrowedParamOf(Expr *E);
   void diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why);
 
+  /// `record moveonly`: a value held in a variable is not copied, only
+  /// moved with `move`; the error for copying the variable that E names.
+  void diagMoveOnlyCopy(Expr *E, Type *T);
+  Type *checkMoveOnlyMove(MoveExpr *E, Type *T);
+
   /// on [E:] TFoo do Body: E is a variable of type TFoo visible in Body.
   void checkHandler(ExceptHandler *H);
 

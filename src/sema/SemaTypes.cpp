@@ -953,6 +953,13 @@ Type *Checker::buildType(TypeSpec *TS){
                   {DS->getElement()->getRange()});
       return errorType();
     }
+    if (containsMoveOnly(Elem)) {
+      Diags.error(DS->getElement()->getBeginLoc(),
+                  "the elements of a dynamic array cannot be 'moveonly' "
+                  "records",
+                  {DS->getElement()->getRange()});
+      return errorType();
+    }
     if (containsOwned(Elem)) { // (its blocks are copied element by element)
       Diags.error(DS->getElement()->getBeginLoc(),
                   "the elements of a dynamic array cannot be records with "
@@ -1471,6 +1478,8 @@ Type *Checker::buildType(TypeSpec *TS){
       R->setUnion(RS->getVariants());
     if (RS->isReadOnly())
       R->setReadOnly();
+    if (RS->isMoveOnly())
+      R->setMoveOnly();
     if (RS->isBitPacked()) {
       R->setBitPacked();
       for (FieldDecl *F : All) // ordinals, and what needs no alignment

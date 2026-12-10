@@ -3610,17 +3610,27 @@ TypeSpec *Parser::parseRecordTypeBody(SourceLocation Start, bool Packed) {
       Diags.error(Start, "a record helper cannot be packed");
     return parseTypeHelper(RecordLoc, /*Record=*/true);
   }
-  // record readonly ... (not reserved: a field may be called readonly)
-  bool ReadOnly = false;
-  if (LangOpts.Mode != LangMode::ISO && isIdentifierNamed("readonly") &&
-      !peekToken().isOneOf(tok::colon, tok::comma)) {
+  // record readonly / moveonly ... (not reserved: a field may be called
+  // readonly or moveonly)
+  bool ReadOnly = false, MoveOnly = false;
+  while (LangOpts.Mode != LangMode::ISO &&
+         !peekToken().isOneOf(tok::colon, tok::comma)) {
+    if (!ReadOnly && isIdentifierNamed("readonly"))
+      ReadOnly = true;
+    else if (!MoveOnly && isIdentifierNamed("moveonly"))
+      MoveOnly = true;
+    else
+      break;
     consumeToken();
-    ReadOnly = true;
   }
   if (LangOpts.ObjKeywords && advancedRecords()) {
     TypeSpec *TS = parseAdvancedRecord(Start, RecordLoc, Packed);
-    if (auto *RS = llvm::dyn_cast_or_null<RecordTypeSpec>(TS); RS && ReadOnly)
-      RS->setReadOnly();
+    if (auto *RS = llvm::dyn_cast_or_null<RecordTypeSpec>(TS)) {
+      if (ReadOnly)
+        RS->setReadOnly();
+      if (MoveOnly)
+        RS->setMoveOnly();
+    }
     return TS;
   }
   FieldList *Fields = parseFieldList(tok::kw_end);
@@ -3638,6 +3648,8 @@ TypeSpec *Parser::parseRecordTypeBody(SourceLocation Start, bool Packed) {
                                         Packed);
   if (ReadOnly)
     RS->setReadOnly();
+  if (MoveOnly)
+    RS->setMoveOnly();
   return RS;
 }
 

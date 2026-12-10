@@ -2667,6 +2667,8 @@ void Checker::checkCallArgs(llvm::ArrayRef<VarDecl *> Params, Decl *CalleeDecl,
       }
       continue;
     }
+    if (!P->isConstParam() && !P->isConstRefParam())
+      diagMoveOnlyCopy(Arg, PT); // (a value parameter is a copy)
     checkWideToChar(PT, Arg);
     if (!isAssignable(PT, AT) && !isPCharLiteral(PT, Arg) &&
         !isCharSpanLiteral(PT, Arg) && !convertImplicitly(Arg, PT))

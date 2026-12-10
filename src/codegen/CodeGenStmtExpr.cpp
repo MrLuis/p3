@@ -193,9 +193,16 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       // Any string: a const parameter reads it there, a value parameter
       // copies what fits into its own variable.
       Values.push_back(emitPStr(Arg));
-    else if (P->isVarParam() || P->getType()->isStructured())
-      Values.push_back(emitAddress(Arg));
-    else if (P->getType()->isSpan())
+    else if (P->isVarParam() || P->getType()->isStructured()) {
+      llvm::Value *Addr = emitAddress(Arg);
+      // a moveonly value passed by value: the callee takes it over, so the
+      // temporary holding it (from `move` or a call) is not finalized here
+      if (!P->isVarParam() && !P->isConstParam() && !P->isConstRefParam() &&
+          containsMoveOnly(P->getType()))
+        if (llvm::Value *Live = TempLive.lookup(Addr))
+          B.CreateStore(B.getFalse(), Live);
+      Values.push_back(Addr);
+    } else if (P->getType()->isSpan())
       Values.push_back(emitSpanValue(Arg, P->getType()));
     else if (P->getType()->isAnsiString())
       Values.push_back(emitAnsi(Arg));
@@ -462,7 +469,8 @@ void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T, bool Ends){
   auto *R = llvm::cast<RecordType>(T);
   // (before its fields are released; a record with AddRef counts its
   // copies, so it is finalized when overwritten too)
-  if (R->getFinalizer() && (Ends || R->getAddRefOp()))
+  // (a moveonly value is the only one, so overwriting it ends its life)
+  if (R->getFinalizer() && (Ends || R->getAddRefOp() || R->isMoveOnly()))
     callRecordOp(R->getFinalizer(), {Addr});
   llvm::SmallVector<FieldDecl *, 4> Owned;
   for (FieldDecl *F : R->getAllFields())
@@ -4017,6 +4025,14 @@ llvm::Value *CodeGenModule::visitMoveExpr(MoveExpr *E){
   bool NoHold = NoHoldDynResult;
   NoHoldDynResult = false;
   llvm::Value *Slot = emitAddress(E->getOperand());
+  if (containsMoveOnly(E->getType())) { // a moveonly value: the place is
+    Type *T = E->getType();             // left zeroed
+    llvm::Value *Tmp = newRecordTemp(memType(T), T);
+    copyAggregate(Tmp, Slot, T);
+    emitZeroInit(Slot, T);
+    setTempLive(Tmp);
+    return Tmp;
+  }
   llvm::Value *Obj = B.CreateLoad(B.getPtrTy(), Slot, "moved");
   B.CreateStore(llvm::ConstantPointerNull::get(B.getPtrTy()), Slot);
   if (E->getType()->isDynArray()) // (its reference, held to the statement's end)

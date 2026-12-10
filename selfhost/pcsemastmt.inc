@@ -4400,6 +4400,7 @@ begin
             diagOwnedEscape(ownedVarOf(a0), a0, true);
           if borrowedParamOf(a0) <> nil then
             diagBorrowedEscape(borrowedParamOf(a0), a0, 'returned');
+          diagMoveOnlyCopy(a0, t);
           checkLambdaEscape(a0, false);
           if anyNullSafety and not isError(t) and (curRoutine^.resultVar <> nil) then
           begin
@@ -5569,6 +5570,7 @@ begin
         diagBorrowedEscape(ov, s^.value, 'stored');
     end;
   end;
+  diagMoveOnlyCopy(s^.value, targetTy);
   { A record with owned fields owns its objects: it is not copied. }
   if containsOwned(targetTy) and not isError(valueTy) then
   begin
@@ -9138,6 +9140,21 @@ begin
   checkMethodAddr := t;
 end;
 
+{ move h, for a moveonly value in a variable, field or element: the value,
+  which the place is left without (zeroed). }
+function checkMoveOnlyMove(e: PNode; t: PType): PType;
+var
+  op: PNode;
+begin
+  checkMoveOnlyMove := errorType;
+  op := e^.inner;
+  if isError(t) or not isVariableReference(op) then
+    exit;
+  if not checkModifiable(op) then
+    exit;
+  checkMoveOnlyMove := t;
+end;
+
 { move p: the object of the owned variable p of this routine, which gives
   it up; or move F / move obj.F: the object of an owned field, which is nil
   afterwards. }
@@ -9168,6 +9185,13 @@ begin
       errR(n^.ref.loc, identRange(n^.ref));
       noteDeclaredHere(d);
       exit;
+    end;
+    if (d^.kind = dkVar) and (w = nil) and not d^.isOwned and
+       (d^.race <> rqIsolated) and (d^.varType <> nil) and
+       containsMoveOnly(d^.varType) then
+    begin
+      d^.isUsed := true;
+      exit(checkMoveOnlyMove(e, check(n)));
     end;
     if (d^.kind = dkVar) and (w = nil) then
     begin
@@ -9204,6 +9228,8 @@ begin
   t := check(n);
   if isError(t) then
     exit;
+  if containsMoveOnly(t) and isVariableReference(n) then
+    exit(checkMoveOnlyMove(e, t));
   if ownedFieldOf(n) = nil then
   begin
     ms('''move'' needs an owned variable or field, and this is not one');

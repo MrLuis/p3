@@ -1238,6 +1238,7 @@ llvm::Value *CodeGenModule::emitAddress(Expr *E){
   case Expr::EK_Propagate: // (lowered: handled above)
   case Expr::EK_Await: // a structured result: in the task
   case Expr::EK_Spawn:
+  case Expr::EK_Move: // a moveonly value: a temporary holding it
     return visitExpr(E);
   case Expr::EK_Cond: { // the hidden variable, once set
     auto *CE = llvm::cast<CondExpr>(E);

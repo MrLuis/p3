@@ -3447,6 +3447,27 @@ begin
   errR(e^.b, nodeRange(e));
 end;
 
+{ A moveonly value (record moveonly, or what holds one) is made by a call, a
+  literal or move; a variable, field or element that holds one is not
+  copied: move takes it, and leaves it empty. }
+procedure diagMoveOnlyCopy(e: PNode; t: PType);
+begin
+  if (t = nil) or isError(t) or not containsMoveOnly(t) then
+    exit;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if not isVariableReference(e) then
+    exit;
+  ms('');
+  maT(t);
+  if (t^.kind = tyRecord) and t^.isMoveOnlyRecord then
+    ma(' is a ''moveonly'' type')
+  else
+    ma(' holds a ''moveonly'' value');
+  ma(', so its values cannot be copied; use ''move'' to take it');
+  errR(e^.b, nodeRange(e));
+end;
+
 { The object of the owned variable ov would be kept (or returned)
   through e without move. }
 procedure diagOwnedEscape(ov: PDecl; e: PNode; returned: boolean);
@@ -4381,6 +4402,13 @@ begin
           errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
           exit;
         end;
+        if containsMoveOnly(elem) then
+        begin
+          ms('the elements of a dynamic array cannot be ''moveonly'' ' +
+             'records');
+          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
+          exit;
+        end;
         if containsOwned(elem) then { (its blocks are copied element by element) }
         begin
           ms('the elements of a dynamic array cannot be records with owned ' +
@@ -4900,6 +4928,7 @@ begin
         t := newRecordType(ts^.fields, all, ts^.recPacked);
         t^.recordPackRecords := ts^.recPackRecords;
         t^.isReadOnlyRecord := ts^.recReadOnly;
+        t^.isMoveOnlyRecord := ts^.recMoveOnly;
         if ts^.recUnion then
         begin
           t^.isUnionRecord := true;
@@ -13974,6 +14003,8 @@ begin
       end;
       continue;
     end;
+    if p^.varKind = vkValueParam then
+      diagMoveOnlyCopy(arg, pt); { (a value parameter is a copy) }
     checkWideToChar(pt, arg);
     if not isAssignable(pt, at) and not isPCharLiteral(pt, arg) and
        not isCharSpanLiteral(pt, arg) and not convertImplicitly(arg, pt) then

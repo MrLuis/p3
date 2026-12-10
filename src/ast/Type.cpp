@@ -244,6 +244,21 @@ bool p3::containsOwned(Type *T) {
   return false;
 }
 
+bool p3::containsMoveOnly(Type *T) {
+  if (!T)
+    return false;
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return containsMoveOnly(A->getElementType());
+  if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    if (R->isMoveOnly())
+      return true;
+    for (FieldDecl *F : R->getAllFields())
+      if (F->getType() && containsMoveOnly(F->getType()))
+        return true;
+  }
+  return false;
+}
+
 bool p3::containsCopyOp(Type *T) {
   if (auto *A = llvm::dyn_cast<ArrayType>(T))
     return containsCopyOp(A->getElementType());

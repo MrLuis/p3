@@ -1,0 +1,28 @@
+basics
+  peek 1
+  a=0 b=1
+  took 1
+  close 1
+  b=0
+  took 2
+  close 2
+containers
+  one 10 / 0
+  y=11 x=0
+  close 12
+  close 11
+  leaving
+  close 10
+  close 13
+returns
+  40
+  close 40
+  close 40
+  41
+  close 41
+unwinds
+  close 50
+  caught boom
+  after
+  close 60
+done
