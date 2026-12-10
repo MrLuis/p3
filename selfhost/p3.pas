@@ -1138,126 +1138,410 @@ begin
   ifImplementationOffset := len;
 end;
 
-{ Checks the .p3i's source and dependency hashes (item 22). }
-function ifInterfaceValid(const p3iPath, sourcePath: string;
-                          const dirs: TPtrList): boolean;
+{ Interface files (.p3i) and the stamps of incremental compilation; the
+  header's lines are described in src/driver/Driver.cpp, which this follows
+  byte for byte:  // p3 interface v2, // generics, // opaque, // interface H,
+  // dep UNIT FINGERPRINT, // object H. }
+
+procedure ifPut(var o: TBuf; var space: boolean; c: char);
+begin
+  if space and (o.len > 0) then
+    bufAddChar(o, ' ');
+  space := false;
+  bufAddChar(o, c);
+end;
+
+{ The text through the implementation keyword without comments (but not
+  the directives, braces and a dollar sign) and with the blanks between
+  tokens as one space. }
+procedure ifNormalize(p: PCharArray; len: int64; var o: TBuf);
+var
+  i, n, e, openLen: int64;
+  c: char;
+  space, brace, atEnd: boolean;
+begin
+  n := ifImplementationOffset(p, len);
+  space := false;
+  i := 0;
+  while i < n do
+  begin
+    c := p^[i];
+    if (c = ' ') or (c = #9) or (c = #13) or (c = #10) then
+    begin
+      space := true;
+      i := i + 1;
+    end
+    else if c = '''' then
+    begin
+      ifPut(o, space, c);
+      i := i + 1;
+      while i < n do
+      begin
+        bufAddChar(o, p^[i]);
+        i := i + 1;
+        if p^[i - 1] = '''' then
+        begin
+          if (i < n) and (p^[i] = '''') then
+          begin
+            bufAddChar(o, p^[i]);
+            i := i + 1;
+            continue;
+          end;
+          break;
+        end;
+      end;
+    end
+    else if (c = '{') or ((c = '(') and (i + 1 < n) and (p^[i + 1] = '*')) then
+    begin
+      brace := c = '{';
+      if brace then
+        openLen := 1
+      else
+        openLen := 2;
+      e := i + openLen;
+      atEnd := false;
+      while (e < n) and not atEnd do
+      begin
+        if brace then
+          atEnd := p^[e] = '}'
+        else
+          atEnd := (p^[e] = '*') and (e + 1 < n) and (p^[e + 1] = ')');
+        if not atEnd then
+          e := e + 1;
+      end;
+      if brace then
+        e := e + 1
+      else
+        e := e + 2;
+      if e > n then
+        e := n;
+      if (i + openLen < n) and (p^[i + openLen] = '$') then
+      begin
+        ifPut(o, space, p^[i]);
+        bufAddChars(o, p, i + 1, e - i - 1);
+      end
+      else
+        space := true;
+      i := e;
+    end
+    else if (c = '/') and (i + 1 < n) and (p^[i + 1] = '/') then
+    begin
+      while (i < n) and (p^[i] <> #10) do
+        i := i + 1;
+      space := true;
+    end
+    else
+    begin
+      ifPut(o, space, c);
+      i := i + 1;
+    end;
+  end;
+end;
+
+function ifInterfaceStamp(p: PCharArray; len: int64): string;
+var
+  b: TBuf;
+begin
+  bufInit(b);
+  ifNormalize(p, len, b);
+  ifInterfaceStamp := ifHashHex(ifHash(b.data, b.len));
+  bufFree(b);
+end;
+
+function ifTrim(const s: string): string;
+var
+  a, b: longint;
+begin
+  a := 1;
+  b := length(s);
+  while (a <= b) and ((s[a] = ' ') or (s[a] = #9) or (s[a] = #13)) do
+    a := a + 1;
+  while (b >= a) and ((s[b] = ' ') or (s[b] = #9) or (s[b] = #13)) do
+    b := b - 1;
+  ifTrim := copy(s, a, b - a + 1);
+end;
+
+type
+  TIfHeader = record
+    valid, generics, opaque: boolean;
+    iface, obj: string;
+    deps: TPtrList; { of PName: a unit's name, its fingerprint, ... }
+  end;
+
+procedure ifReadHeader(const path: string; var h: TIfHeader);
 var
   data: PCharArray;
   len, p, start, i: int64;
-  text: TBuf;
-  line, rest, name, hash, dep: string;
-  depData: PCharArray;
-  depLen: int64;
-  sawSource, ok, found: boolean;
+  line, rest: string;
+  found, stop: boolean;
 begin
-  ifInterfaceValid := false;
-  if not sysReadFile(p3iPath, data, len) then
+  h.valid := false;
+  h.generics := false;
+  h.opaque := false;
+  h.iface := '';
+  h.obj := '';
+  listInit(h.deps);
+  if not sysReadFile(path, data, len) then
     exit;
-  if not sysReadFile(sourcePath, depData, depLen) then
-    exit;
-  hash := ifHashHex(ifHash(depData, depLen));
-  sawSource := false;
-  ok := true;
   found := false;
-  bufInit(text);
-  bufAddChars(text, data, 0, len);
+  stop := false;
   p := 0;
-  while (p < text.len) and ok do
+  while (p < len) and not stop do
   begin
     start := p;
-    while (p < text.len) and (text.data^[p] <> #10) do
+    while (p < len) and (data^[p] <> #10) do
       p := p + 1;
     line := '';
     for i := start to p - 1 do
-      line := line + text.data^[i];
-    if p < text.len then
+      line := line + data^[i];
+    if p < len then
       p := p + 1;
     if not found then
     begin
-      if line = '// p3 interface v1' then
-        found := true;
-      continue;
-    end;
-    if copy(line, 1, 10) = '// source ' then
-    begin
-      if copy(line, 11, length(line)) <> hash then
-        ok := false
-      else
-        sawSource := true;
-      continue;
-    end;
-    if copy(line, 1, 7) = '// use ' then
-    begin
-      rest := copy(line, 8, length(line));
-      i := pos(' ', rest);
-      if i = 0 then
-        ok := false
-      else
-      begin
-        name := copy(rest, 1, i - 1);
-        hash := copy(rest, i + 1, length(rest));
-        if not ifFindUnitSource(name, dirs, dep) then
-          ok := false
-        else if not sysReadFile(dep, depData, depLen) then
-          ok := false
-        else if ifHashHex(ifHash(depData, depLen)) <> hash then
-          ok := false;
-      end;
-      continue;
-    end;
-    if copy(line, 1, 11) = '// generics' then
-    begin
-      ok := false;
+      found := line = '// p3 interface v2';
       continue;
     end;
     if copy(line, 1, 2) <> '//' then
-      break;
+      stop := true
+    else if line = '// generics' then
+      h.generics := true
+    else if line = '// opaque' then
+      h.opaque := true
+    else if copy(line, 1, 13) = '// interface ' then
+      h.iface := ifTrim(copy(line, 14, length(line)))
+    else if copy(line, 1, 10) = '// object ' then
+      h.obj := ifTrim(copy(line, 11, length(line)))
+    else if copy(line, 1, 7) = '// dep ' then
+    begin
+      rest := copy(line, 8, length(line));
+      i := pos(' ', rest);
+      if i > 0 then
+      begin
+        listAdd(h.deps, intern(copy(rest, 1, i - 1)));
+        listAdd(h.deps, intern(ifTrim(copy(rest, i + 1, length(rest)))));
+      end;
+    end;
   end;
-  bufFree(text);
-  ifInterfaceValid := found and ok and sawSource;
+  h.valid := h.iface <> '';
 end;
 
-{ Writes the unit u's precompiled interface to path (item 22). }
+function ifLowerStr(const s: string): string;
+var
+  i: longint;
+  r: string;
+begin
+  r := '';
+  for i := 1 to length(s) do
+    r := r + ifLower(s[i]);
+  ifLowerStr := r;
+end;
+
+{ A unit's source by its name, as visitUnit looks for it. }
+function ifFindUnitSourceNamed(const name: string; const dirs: TPtrList;
+                               var found: string): boolean;
+begin
+  ifFindUnitSourceNamed := ifFindUnitSource(name, dirs, found) or
+                           ifFindUnitSource(ifLowerStr(name), dirs, found);
+end;
+
+{ The fingerprint of the unit whose source is path: i: and its interface's
+  stamp, so that a change of its implementation changes nothing that depends
+  on it, or f: and the stamp of its whole source if it is opaque or has no
+  current .p3i. }
+function ifUnitFingerprint(const path: string): string;
+var
+  data: PCharArray;
+  len: int64;
+  iface: string;
+  h: TIfHeader;
+begin
+  ifUnitFingerprint := '';
+  if not sysReadFile(path, data, len) then
+    exit;
+  iface := ifInterfaceStamp(data, len);
+  ifReadHeader(replaceExt(path, '.p3i'), h);
+  if h.valid and (h.iface = iface) and not h.opaque then
+    ifUnitFingerprint := 'i:' + iface
+  else
+    ifUnitFingerprint := 'f:' + ifHashHex(ifHash(data, len));
+  listFree(h.deps);
+end;
+
+{ Is the .p3i a valid stand-in for the source: its interface the source's
+  current one? (Not if it is generic: the bodies are needed too.) }
+function ifInterfaceValid(const p3iPath, sourcePath: string): boolean;
+var
+  data: PCharArray;
+  len: int64;
+  h: TIfHeader;
+begin
+  ifInterfaceValid := false;
+  ifReadHeader(p3iPath, h);
+  if h.valid and not h.generics and sysReadFile(sourcePath, data, len) then
+    ifInterfaceValid := h.iface = ifInterfaceStamp(data, len);
+  listFree(h.deps);
+end;
+
+{ The stamp of an object built from the source with the flags. }
+function ifObjectStamp(p: PCharArray; len: int64; const flags: string): string;
+begin
+  ifObjectStamp := ifHashHex(fnvString(#0 + flags, ifHash(p, len)));
+end;
+
+{ Is the object built from the source with the flags, and the units it was
+  built against, what the .p3i says it is? }
+function ifObjectCurrent(const p3i: string; p: PCharArray; len: int64;
+                         const flags: string; const dirs: TPtrList): boolean;
+var
+  h: TIfHeader;
+  i: longint;
+  depPath: string;
+begin
+  ifObjectCurrent := false;
+  ifReadHeader(p3i, h);
+  if h.valid and (h.obj <> '') and (h.obj = ifObjectStamp(p, len, flags)) then
+  begin
+    ifObjectCurrent := true;
+    i := 0;
+    while i < h.deps.count do
+    begin
+      if not ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, i))), dirs, depPath) or
+         (ifUnitFingerprint(depPath) <> nameStr(PName(listGet(h.deps, i + 1)))) then
+      begin
+        ifObjectCurrent := false;
+        break;
+      end;
+      i := i + 2;
+    end;
+  end;
+  listFree(h.deps);
+end;
+
+{ Can the source be stamped: no included files, whose changes the stamps
+  would not see? }
+function ifStampable(p: PCharArray; len: int64): boolean;
+var
+  s, d: string;
+  i: int64;
+  k: longint;
+begin
+  s := '';
+  for i := 0 to len - 1 do
+    s := s + ifLower(p^[i]);
+  ifStampable := true;
+  for k := 1 to 4 do
+  begin
+    case k of
+      1: d := '{$i ';
+      2: d := '{$include';
+      3: d := '(*$i ';
+    else
+      d := '(*$include';
+    end;
+    if pos(d, s) > 0 then
+      ifStampable := false;
+  end;
+end;
+
+function ifHasCompiletime(const decls: TPtrList): boolean;
+var
+  i: longint;
+  d: PDecl;
+begin
+  ifHasCompiletime := true;
+  for i := 0 to decls.count - 1 do
+  begin
+    d := PDecl(listGet(decls, i));
+    if (d^.kind = dkRoutine) and d^.isCompiletime then
+      exit;
+  end;
+  ifHasCompiletime := false;
+end;
+
+function ifBoolDigit(b: boolean): string;
+begin
+  if b then
+    ifBoolDigit := '1'
+  else
+    ifBoolDigit := '0';
+end;
+
+{$I version.inc}
+
+{ Everything but the sources that decides what an object is: the compiler,
+  the language, the target and the code generation options. }
+function ifObjectFlags: string;
+var
+  r, triple: string;
+  i: longint;
+begin
+  r := 'p3 ' + p3Version;
+  case mode of
+    lmISO: r := r + ';mode=iso';
+    lmTP: r := r + ';mode=tp';
+  else
+    r := r + ';mode=objfpc';
+  end;
+  case safeLevel of
+    slStandard: r := r + ';safe=standard';
+    slChecked: r := r + ';safe=checked';
+  else
+    r := r + ';safe=verified';
+  end;
+  r := r + ';O=' + intToStr(optLevel) + ',' + intToStr(sizeLevel);
+  r := r + ';g=' + ifBoolDigit(debugInfo) + ifBoolDigit(codeView);
+  triple := targetTriple;
+  if triple = '' then
+    triple := llvmDefaultTriple;
+  r := r + ';triple=' + triple + ';cpu=' + targetCPU + ';features=' +
+       nameStr(targetFeatures);
+  r := r + ';range=' + ifBoolDigit(rangeChecksOn) + ';overflow=' +
+       ifBoolDigit(overflowChecksOn) + ';fast=' + ifBoolDigit(fastMath) +
+       ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused);
+  r := r + ';profile=,;defines=';
+  for i := 0 to commandLineDefines.count - 1 do
+    r := r + nameStr(PName(listGet(commandLineDefines, i))) + ',';
+  ifObjectFlags := r;
+end;
+
+{ Writes the unit u's precompiled interface to path (item 22); object_: the
+  stamp of the object that was built, or empty. }
 procedure ifWriteInterface(u: PDecl; const deps: TPtrList;
                            srcData: PCharArray; srcLen: int64;
-                           const dirs: TPtrList; const path: string);
+                           const dirs: TPtrList; const path, object_: string);
 var
-  off, i, j: int64;
+  off, i: int64;
   text: TBuf;
-  useName: PName;
-  dep: PDecl;
   depPath: string;
-  depData: PCharArray;
-  depLen: int64;
-  depName: PName;
+  generics, opaque: boolean;
 begin
   off := ifImplementationOffset(srcData, srcLen);
   if off >= srcLen then
     exit;
+  generics := ifUnitHasGenerics(u);
+  opaque := generics or ((u^.iface <> nil) and ifHasCompiletime(u^.iface^.decls)) or
+            ((u^.impl <> nil) and ifHasCompiletime(u^.impl^.decls));
   bufInit(text);
   bufAddChars(text, srcData, 0, off);
-  bufAdd(text, #10 + '// p3 interface v1' + #10);
-  if ifUnitHasGenerics(u) then
+  bufAdd(text, #10 + '// p3 interface v2' + #10);
+  if generics then
     bufAdd(text, '// generics' + #10);
-  bufAdd(text, '// source ' + ifHashHex(ifHash(srcData, srcLen)) + #10);
-  for i := 0 to u^.ifaceUses.count - 1 do
+  if opaque then
+    bufAdd(text, '// opaque' + #10);
+  bufAdd(text, '// interface ' + ifInterfaceStamp(srcData, srcLen) + #10);
+  for i := 0 to deps.count - 1 do
   begin
-    useName := PIdent(listGet(u^.ifaceUses, i))^.name;
-    dep := nil;
-    for j := 0 to deps.count - 1 do
+    if not ifFindUnitSourceNamed(nameStr(PDecl(listGet(deps, i))^.ident.spelling),
+                                 dirs, depPath) then
     begin
-      depName := PDecl(listGet(deps, j))^.ident.name;
-      if depName = useName then
-      begin
-        dep := PDecl(listGet(deps, j));
-        break;
-      end;
+      bufFree(text);
+      exit; { not a stamp that could be checked }
     end;
-    if (dep <> nil) and ifFindUnitSource(nameStr(useName), dirs, depPath) and
-       sysReadFile(depPath, depData, depLen) then
-      bufAdd(text, '// use ' + nameStr(useName) + ' ' +
-                    ifHashHex(ifHash(depData, depLen)) + #10);
+    bufAdd(text, '// dep ' + nameStr(PDecl(listGet(deps, i))^.ident.spelling) + ' ' +
+                 ifUnitFingerprint(depPath) + #10);
   end;
+  if object_ <> '' then
+    bufAdd(text, '// object ' + object_ + #10);
   bufAdd(text, 'implementation' + #10 + 'end.' + #10);
   if not sysWriteFile(path, text.data, text.len) then
     diagWarning(noLoc, 'cannot write interface file ''' + path + '''');
@@ -1337,7 +1621,7 @@ begin
   if interfacesOnly then
   begin
     e := replaceExt(found, '.p3i');
-    if sysFileExists(e) and ifInterfaceValid(e, found, dirs) then
+    if sysFileExists(e) and ifInterfaceValid(e, found) then
       found := e;
   end;
   if not loadSource(found, fid) then
@@ -1604,12 +1888,30 @@ var
   layout: string;
   kind: TOutputKind;
   noObjects, dirs: TPtrList;
-  p3i, srcP3i: string;
-  semaOK: boolean;
+  p3i, srcP3i, flags, objectStamp: string;
+  semaOK, stampable: boolean;
+  ok: boolean;
 begin
   compileUnit := false;
   if (u = nil) or (diagHasErrors and not lspAnalyze) then
     exit;
+  { An object that is what this compile would write is left as it is: the
+    unit, the flags and the interfaces it was built against are the same, so
+    what links it need not be redone either (Driver.cpp's compileUnit). }
+  stampable := (action = actObj) and (outputFile <> '-') and not lspAnalyze and
+               (generators.count = 0) and not hasSplices and
+               ifStampable(smFileData(fid), smFileLen(fid));
+  flags := ifObjectFlags;
+  objectStamp := ifObjectStamp(smFileData(fid), smFileLen(fid), flags);
+  listInit(dirs);
+  listAdd(dirs, intern(pathDirName(inputFile)));
+  for i := 0 to includeDirs.count - 1 do
+    listAdd(dirs, listGet(includeDirs, i));
+  listAdd(dirs, intern(findUnitLibrary));
+  if stampable and sysFileExists(outputFile) and
+     ifObjectCurrent(replaceExt(outputFile, '.p3i'), smFileData(fid), smFileLen(fid),
+                     flags, dirs) then
+    exit(true);
   listInit(uses_);
   for i := 0 to u^.ifaceUses.count - 1 do
     listAdd(uses_, listGet(u^.ifaceUses, i));
@@ -1640,11 +1942,6 @@ begin
     end
     else
       semaOK := semaCheckUnit(u, units, mode, safeLevel);
-    listInit(dirs);
-    listAdd(dirs, intern(pathDirName(inputFile)));
-    for i := 0 to includeDirs.count - 1 do
-      listAdd(dirs, listGet(includeDirs, i));
-    listAdd(dirs, intern(findUnitLibrary));
     analysisIndex(u, units, dirs);
     exit(semaOK);
   end;
@@ -1654,19 +1951,13 @@ begin
     printUnitTests(u);
   if action = actCheck then
     exit(true);
+  p3i := replaceExt(outputFile, '.p3i');
+  srcP3i := replaceExt(smFileName(fid), '.p3i');
   if (action = actObj) and (outputFile <> '-') then
   begin
-    listInit(dirs);
-    listAdd(dirs, intern(pathDirName(inputFile)));
-    for i := 0 to includeDirs.count - 1 do
-      listAdd(dirs, listGet(includeDirs, i));
-    listAdd(dirs, intern(findUnitLibrary));
-    p3i := replaceExt(outputFile, '.p3i');
-    ifWriteInterface(u, units, smFileData(fid), smFileLen(fid), dirs, p3i);
-    srcP3i := replaceExt(smFileName(fid), '.p3i');
+    ifWriteInterface(u, units, smFileData(fid), smFileLen(fid), dirs, p3i, '');
     if srcP3i <> p3i then
-      ifWriteInterface(u, units, smFileData(fid), smFileLen(fid), dirs, srcP3i);
-    listFree(dirs);
+      ifWriteInterface(u, units, smFileData(fid), smFileLen(fid), dirs, srcP3i, '');
   end;
   if action = actExe then
   begin
@@ -1692,9 +1983,16 @@ begin
     writeModuleText(outBuf, unitIRPath(outputFile))
   else if (kind = okObj) and (outputFile <> '-') then
     sysRemoveFile(unitIRPath(outputFile));
-  compileUnit := emitOutput(outBuf, smFileName(fid), kind, optLevel, sizeLevel,
-                            targetTriple, targetCPU, targetFeatures, outputFile,
-                            noObjects, debugInfo);
+  ok := emitOutput(outBuf, smFileName(fid), kind, optLevel, sizeLevel,
+                   targetTriple, targetCPU, targetFeatures, outputFile,
+                   noObjects, debugInfo);
+  if ok and stampable then
+  begin
+    ifWriteInterface(u, units, smFileData(fid), smFileLen(fid), dirs, p3i, objectStamp);
+    if srcP3i <> p3i then
+      ifWriteInterface(u, units, smFileData(fid), smFileLen(fid), dirs, srcP3i, objectStamp);
+  end;
+  compileUnit := ok;
 end;
 
 { The input file's name without directory and extension ('a' for standard

@@ -1,0 +1,63 @@
+; Incremental compilation: compiling a unit again with -c leaves its object
+; alone when it, its flags and the interfaces of the units it uses are what
+; the object was built from (its .p3i says); so what links it is not redone.
+; A change of a used unit's implementation changes nothing downstream.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/incremental/. %t/
+; RUN: %p3 --mode=objfpc -I %t -c %t/a.pas -o %t/a.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/b.pas -o %t/b.o
+; RUN: FileCheck --check-prefix=P3I %s < %t/b.p3i
+; The same compile again: nothing is written.
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: python3 %t/stamp.py old %t/b.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/a.pas -o %t/a.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py same %t/a.o
+; RUN: python3 %t/stamp.py same %t/b.o
+; The implementation of a changes: a is compiled again, b is not.
+; RUN: python3 -c "p=r'%t/a.pas'; s=open(p).read().replace('x * 2', 'x + x'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -c %t/a.pas -o %t/a.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN: python3 %t/stamp.py same %t/b.o
+; Comments and spacing in a's interface change nothing either.
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: python3 -c "p=r'%t/a.pas'; s=open(p).read().replace('interface\n', 'interface\n{ twice }\n'); s=s.replace('Twice(x: integer): integer;\nimpl', 'Twice(x:   integer):   integer; // 2x\nimpl'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -c %t/a.pas -o %t/a.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN: python3 %t/stamp.py same %t/b.o
+; The interface of a changes (a function more): b is compiled again.
+; RUN: python3 -c "p=r'%t/a.pas'; s=open(p).read().replace('implementation', 'function Thrice(x: integer): integer;\nimplementation', 1).replace('end.', 'function Thrice(x: integer): integer; begin Thrice := 3 * x; end;\nend.'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -c %t/a.pas -o %t/a.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py new %t/b.o
+; Other flags (the optimization level, a symbol defined) or another source
+; make another object; a unit that includes a file is never left alone.
+; RUN: python3 %t/stamp.py old %t/b.o
+; RUN: %p3 --mode=objfpc -I %t -O1 -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py new %t/b.o
+; RUN: python3 %t/stamp.py old %t/b.o
+; RUN: %p3 --mode=objfpc -I %t -O1 -dFOO -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py new %t/b.o
+; RUN: python3 %t/stamp.py old %t/b.o
+; RUN: python3 -c "p=r'%t/b.pas'; s=open(p).read().replace('Twice(Twice(x))', 'Twice(x) * 2'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -O1 -dFOO -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py new %t/b.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/inc.pas -o %t/inc.o
+; RUN: python3 %t/stamp.py old %t/inc.o
+; RUN: %p3 --mode=objfpc -I %t -c %t/inc.pas -o %t/inc.o
+; RUN: python3 %t/stamp.py new %t/inc.o
+; A compile that fails leaves the object and what it was built from as they
+; are: the source as it was is still up to date.
+; RUN: python3 %t/stamp.py old %t/b.o
+; RUN: python3 -c "p=r'%t/b.pas'; s=open(p).read().replace('x) * 2', 'x) * 2 +'); open(p,'w').write(s)"
+; RUN: not %p3 --mode=objfpc -I %t -O1 -dFOO -c %t/b.pas -o %t/b.o 2>&1 | FileCheck --check-prefix=ERR %s
+; RUN: python3 -c "p=r'%t/b.pas'; s=open(p).read().replace('x) * 2 +', 'x) * 2'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -O1 -dFOO -c %t/b.pas -o %t/b.o
+; RUN: python3 %t/stamp.py same %t/b.o
+
+; P3I: // p3 interface v2
+; P3I: // interface {{[0-9a-f]+}}
+; P3I: // dep a i:{{[0-9a-f]+}}
+; P3I: // object {{[0-9a-f]+}}
+; ERR: error:

@@ -47,6 +47,8 @@ function generatorFile(const path: string): string;
 { Makes data (len bytes followed by #0) the text of the file path, read by
   spliceFor (in place of what it had). }
 procedure addSplice(const path: string; data: PCharArray; len: int64);
+{ Has any file generated code included? }
+function hasSplices: boolean;
 
 { Helpers shared with pcctime (compiletime constants). }
 const
@@ -621,6 +623,11 @@ begin
   sp^.data := data;
   sp^.len := len;
   listAdd(splices, sp);
+end;
+
+function hasSplices: boolean;
+begin
+  hasSplices := splices.count > 0;
 end;
 
 function spliceFor(const path: string; var data: PCharArray;

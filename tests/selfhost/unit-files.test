@@ -12,7 +12,32 @@
 ; directory has its name) both only warn: the object does not need it.
 ; RUN: mkdir -p %t.i/ir/charcode.ll
 ; RUN: %p3 -c --mode=tp -O2 -o %t.i/ir/charcode.o %t.i/charcode.pas 2>&1 | FileCheck %s
+; RUN: rm -f %t.i/ir/charcode.o %t.i/ir/charcode.p3i
 ; RUN: %t.p3 -c --mode=tp -O2 -o %t.i/ir/charcode.o %t.i/charcode.pas 2>&1 | FileCheck %s
 
 ; CHECK: warning: cannot open '{{.*}}charcode.ll': Is a directory
 ; CHECK-NOT: error
+
+; The stamps of incremental compilation (tests/driver/incremental-units.test):
+; the same .p3i from both, and the self-hosted compiler leaves an object alone
+; that is up to date, also after a change of the implementation of a unit it uses.
+; RUN: rm -rf %t.n && mkdir -p %t.n/cpp %t.n/self && cp -r %S/../driver/Inputs/incremental/. %t.n/cpp/ && cp -r %S/../driver/Inputs/incremental/. %t.n/self/
+; RUN: %p3 --mode=objfpc -O1 -I %t.n/cpp -c %t.n/cpp/a.pas -o %t.n/cpp/a.o
+; RUN: %p3 --mode=objfpc -O1 -I %t.n/cpp -c %t.n/cpp/b.pas -o %t.n/cpp/b.o
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/a.pas -o %t.n/self/a.o
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/b.pas -o %t.n/self/b.o
+; RUN: diff %t.n/cpp/a.p3i %t.n/self/a.p3i
+; RUN: diff %t.n/cpp/b.p3i %t.n/self/b.p3i
+; RUN: python3 %t.n/self/stamp.py old %t.n/self/b.o
+; RUN: python3 -c "p=r'%t.n/self/a.pas'; s=open(p).read().replace('x * 2', 'x + x'); open(p,'w').write(s)"
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/a.pas -o %t.n/self/a.o
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/b.pas -o %t.n/self/b.o
+; RUN: python3 %t.n/self/stamp.py same %t.n/self/b.o
+; RUN: python3 -c "p=r'%t.n/self/a.pas'; s=open(p).read().replace('implementation', 'function Thrice(x: integer): integer;\nimplementation', 1).replace('end.', 'function Thrice(x: integer): integer; begin Thrice := 3 * x; end;\nend.'); open(p,'w').write(s)"
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/a.pas -o %t.n/self/a.o
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/b.pas -o %t.n/self/b.o
+; RUN: python3 %t.n/self/stamp.py new %t.n/self/b.o
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/inc.pas -o %t.n/self/inc.o
+; RUN: python3 %t.n/self/stamp.py old %t.n/self/inc.o
+; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/inc.pas -o %t.n/self/inc.o
+; RUN: python3 %t.n/self/stamp.py new %t.n/self/inc.o
