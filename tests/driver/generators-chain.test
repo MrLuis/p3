@@ -1,0 +1,28 @@
+; Semantic types and generator chaining: the model says what the types the
+; fields are written as resolve to (an alias, an enumeration or a record of
+; another unit, a named dynamic array, arrays of records, sets, with the
+; attributes of the declared types), and each generator sees what the
+; earlier ones declared for a type. Two generators declaring the same
+; member of a type is an error.
+; RUN: rm -rf %t.gen
+; RUN: %p3 --mode=objfpc --generator=%S/Inputs/generators-chain/describegen.pas --generator=%S/Inputs/generators-chain/reportgen.pas --generated-dir=%t.gen %S/Inputs/generators-chain/main.pas -o %t
+; RUN: %t | FileCheck %s
+; Without the Describe generator first, Report has nothing to call.
+; RUN: not %p3 --mode=objfpc --generator=%S/Inputs/generators-chain/reportgen.pas --generated-dir=%t.gen2 %S/Inputs/generators-chain/main.pas -o %t.x 2>&1 | FileCheck --check-prefix=NOPRIOR %s
+; Two generators declaring Describe.
+; RUN: not %p3 --mode=objfpc --generator=%S/Inputs/generators-chain/describegen.pas --generator=%S/Inputs/generators-chain/dupgen.pas --generated-dir=%t.gen3 %S/Inputs/generators-chain/main.pas -o %t.y 2>&1 | FileCheck --check-prefix=DUP %s
+; The model: the known types, and what the earlier generators declared.
+; RUN: %p3 --mode=objfpc --emit-model=report %S/Inputs/generators-chain/main.pas | FileCheck --check-prefix=MODEL %s
+; CHECK: report from DescribeGenerator (function Describe)
+; CHECK-NEXT: Name: string string
+; CHECK-NEXT: Age: integer Integer
+; CHECK-NEXT: Role: enum TRole
+; CHECK-NEXT: Home: record TAddress [Plain]
+; CHECK-NEXT: Tags: dynarray TTags of (string string)
+; CHECK-NEXT: Previous: dynarray array of TAddress of (record TAddress [Plain])
+; CHECK-NEXT: Marks: set set of TRole of (enum TRole)
+; CHECK-NEXT: Score: float Double
+; NOPRIOR: main.pas:{{[0-9]+}}:{{[0-9]+}}: error: no generator before this one declared Describe for TPerson
+; DUP: error: generator 'DupGenerator' declares 'Describe' for TPerson, which generator 'DescribeGenerator' declared already
+; MODEL: p3model{{.}}2
+; MODEL: known{{.}}TPerson{{.}}record{{.+}}Describe,Report

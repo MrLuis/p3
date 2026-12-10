@@ -14,7 +14,7 @@
 ; RUN: cd %t.proj && %p3-project
 ; RUN: %t.proj/out/main | FileCheck %s
 ; RUN: not %p3 --mode=objfpc --generator=nosuch %S/Inputs/jsongen/main.pas -o %t.x 2>&1 | FileCheck --check-prefix=MISSING %s
-; CHECK: {"Id":7,"Name":"Ada \"the Countess\"","Score":99.5,"Active":true,"Big":18446744073709551615,"Role":"Editor","Home":{"City":"London","zip_code":"NW1"},"Tags":["math","poetry"],"Matrix":{{\[\[}}1,2],[3]],"Others":[{"City":"Paris","zip_code":""}]}
+; CHECK: {"Id":7,"Name":"Ada \"the Countess\"","Score":99.5,"Active":true,"Big":18446744073709551615,"Role":"Editor","Home":{"City":"London","zip_code":"NW1"},"Tags":["math","poetry"],"Matrix":{{\[\[}}1,2],[3]],"Others":[{"City":"Paris","zip_code":""}],"Age":36,"Labels":["first"]}
 ; CHECK-NEXT: TRUE Ada "the Countess" TRUE 3 Paris 18446744073709551615
 ; CHECK-NEXT: Bo 0 0 TRUE TRUE
 ; CHECK: "Lead": null,
@@ -25,6 +25,7 @@
 ; INTF: TPerson = partial record
 ; INTF: class function JsonRead(R: TJsonReader): TPerson; static;
 ; INTF: TRoleJson = type helper for TRole
-; BAD: bad.pas:9:5: error: a field of type Pointer cannot be read or written as JSON
-; BAD: bad.pas:10:5: error: a field of type array[1..3] of Integer cannot be read or written as JSON
+; BAD: bad.pas:13:5: error: a field of type Pointer cannot be read or written as JSON
+; BAD: bad.pas:14:5: error: a field of type array[1..3] of Integer cannot be read or written as JSON
+; BAD: bad.pas:15:5: error: a field of type TSecret, a record not marked [Json], cannot be read or written as JSON; mark TSecret [Json], or the field [Skip]
 ; MISSING: cannot open generator '{{.*}}generators/nosuch.pas'

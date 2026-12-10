@@ -29,6 +29,31 @@
 ; RUN: cat %t.proj/generated/customer-*.impl.inc | FileCheck --check-prefix=FRESH %s
 ; RUN: cd %t.proj && not env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --no-project --mode=objfpc --generator=%S/../driver/Inputs/generators/slowgen.pas --generator-timeout=1 --generated-dir=%t.slow main.pas -o %t.slow.exe 2>&1 | FileCheck --check-prefix=SLOW %s
 ; RUN: not env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --project=%S/../driver/Inputs/generators-project/badtimeout.json 2>&1 | FileCheck --check-prefix=BAD %s
+; Semantic types and generator chaining: the same models (with the known
+; types and what the earlier generators declared) and generated code.
+; RUN: rm -rf %t.ccpp %t.cself
+; RUN: %p3 --mode=objfpc --generator=%S/../driver/Inputs/generators-chain/describegen.pas --generator=%S/../driver/Inputs/generators-chain/reportgen.pas --generated-dir=%t.ccpp %S/../driver/Inputs/generators-chain/main.pas -o %t.ccpp.exe
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc --generator=%S/../driver/Inputs/generators-chain/describegen.pas --generator=%S/../driver/Inputs/generators-chain/reportgen.pas --generated-dir=%t.cself %S/../driver/Inputs/generators-chain/main.pas -o %t.cself.exe
+; RUN: diff %t.ccpp/main-*.intf.inc %t.cself/main-*.intf.inc
+; RUN: diff %t.ccpp/main-*.impl.inc %t.cself/main-*.impl.inc
+; RUN: diff %t.ccpp/main-*.ReportGenerator.model %t.cself/main-*.ReportGenerator.model
+; RUN: %t.ccpp.exe > %t.ccpp.out
+; RUN: %t.cself.exe > %t.cself.out
+; RUN: diff %t.ccpp.out %t.cself.out
+; RUN: not env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc --generator=%S/../driver/Inputs/generators-chain/describegen.pas --generator=%S/../driver/Inputs/generators-chain/dupgen.pas --generated-dir=%t.cdup %S/../driver/Inputs/generators-chain/main.pas -o %t.cdup.exe 2>&1 | FileCheck --check-prefix=DUP %s
+; RUN: not env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc --generator=%S/../driver/Inputs/generators-chain/reportgen.pas --generated-dir=%t.cno %S/../driver/Inputs/generators-chain/main.pas -o %t.cno.exe 2>&1 | FileCheck --check-prefix=NOPRIOR %s
+; RUN: %p3 --mode=objfpc --emit-model=report %S/../driver/Inputs/generators-chain/main.pas > %t.cmodel.cpp
+; RUN: %t.p3 --mode=objfpc --emit-model=report %S/../driver/Inputs/generators-chain/main.pas > %t.cmodel.self
+; RUN: diff %t.cmodel.cpp %t.cmodel.self
+; The validate generator of the library, over resolved types.
+; RUN: rm -rf %t.vcpp %t.vself
+; RUN: %p3 --mode=objfpc --generator=validate --generated-dir=%t.vcpp %S/../driver/Inputs/validategen/main.pas -o %t.vcpp.exe
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc --generator=validate --generated-dir=%t.vself %S/../driver/Inputs/validategen/main.pas -o %t.vself.exe
+; RUN: diff %t.vcpp/people-*.intf.inc %t.vself/people-*.intf.inc
+; RUN: diff %t.vcpp/people-*.impl.inc %t.vself/people-*.impl.inc
+; RUN: %t.vcpp.exe > %t.vcpp.out
+; RUN: %t.vself.exe > %t.vself.out
+; RUN: diff %t.vcpp.out %t.vself.out
 ; The json generator of the library: the same code and output.
 ; RUN: rm -rf %t.jcpp %t.jself
 ; RUN: %p3 --mode=objfpc --generator=json --generated-dir=%t.jcpp %S/../driver/Inputs/jsongen/main.pas -o %t.jcpp.exe
@@ -45,3 +70,5 @@
 ; BAD: error: 'generatorTimeout' must be an integer from 1 to 86400
 ; CHECK: {"Id": 7, "Name": "Ada", "Active": true}
 ; ERR: bad.pas:8:5: error: type TObject cannot be serialized, mark the field [Skip]
+; DUP: error: generator 'DupGenerator' declares 'Describe' for TPerson, which generator 'DescribeGenerator' declared already
+; NOPRIOR: error: no generator before this one declared Describe for TPerson

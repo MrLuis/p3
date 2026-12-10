@@ -21,10 +21,26 @@ uses pcsys, pcutil, pcdiag, pcast, pclex, pcparse, pcdriver, pcsplice;
 { whether d has the attribute named attr (lower case) }
 function hasAttribute(d: PDecl; attr: PName): boolean;
 procedure addEscaped(var b: TBuf; const s: string);
+type
+  { a member an earlier generator declared for a type }
+  PGenMember = ^TGenMember;
+  TGenMember = record
+    key: PName; { the type's name, lower case }
+    generator, kind, name, text: string;
+  end;
+
+{ The kind (function, procedure, constructor, destructor, property, field)
+  and the name of a member declaration a generator wrote ('function
+  ToJson: string;'), for the models of later generators. }
+procedure describeGeneratedMember(const decl: string; var kind, name: string);
 { The model of the record and class types declared in root (a program's
   block, or a unit's interface) that are marked [attr] (lower case): the
-  number of types; model gets nothing if it is 0. }
-function buildModel(root: PDecl; const attr: string; var model: TBuf): longint;
+  number of types; model gets nothing if it is 0. It also says what the
+  types of the project are (`known` lines, those of root, then those of
+  the other files' roots, of PDecl) and what the earlier generators
+  declared (declared, of PGenMember: `generated` lines). }
+function buildModel(root: PDecl; const attr: string; var model: TBuf;
+                    const others, declared: TPtrList): longint;
 { Builds and runs the generators (PName paths) over the input and the units
   it uses (found next to it and in includeDirs, of PName). generatedDir:
   '' for gen next to the input. False after errors, which are reported. }
@@ -330,9 +346,129 @@ begin
       hasAttribute := true;
 end;
 
-function buildModel(root: PDecl; const attr: string; var model: TBuf): longint;
+procedure describeGeneratedMember(const decl: string; var kind, name: string);
 var
-  decls: TPtrList;
+  p: longint;
+
+  function word: string;
+  var
+    s0: longint;
+  begin
+    while (p <= length(decl)) and (decl[p] in [' ', #9, #10, #13]) do
+      p := p + 1;
+    s0 := p;
+    while (p <= length(decl)) and (decl[p] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do
+      p := p + 1;
+    word := copy(decl, s0, p - s0);
+  end;
+
+var
+  w, k: string;
+begin
+  p := 1;
+  w := word;
+  if lowerStr(w) = 'class' then { class function, class procedure }
+    w := word;
+  k := lowerStr(w);
+  if (k = 'function') or (k = 'procedure') or (k = 'constructor') or
+     (k = 'destructor') or (k = 'property') then
+  begin
+    kind := k;
+    name := word;
+  end
+  else
+  begin
+    kind := 'field';
+    name := w;
+  end;
+end;
+
+{ The declarations of a unit's interface and implementation, or of a
+  program's block, added to out. }
+procedure declsOf(root: PDecl; var dest: TPtrList);
+var
+  i: longint;
+begin
+  if root^.kind = dkUnit then
+  begin
+    for i := 0 to root^.iface^.decls.count - 1 do
+      listAdd(dest, listGet(root^.iface^.decls, i));
+    for i := 0 to root^.impl^.decls.count - 1 do
+      listAdd(dest, listGet(root^.impl^.decls, i));
+  end
+  else if root^.kind = dkProgram then
+    for i := 0 to root^.progBlock^.decls.count - 1 do
+      listAdd(dest, listGet(root^.progBlock^.decls, i));
+end;
+
+{ A type of the project: `known name kind target attributes` (see
+  buildModel in the C++ compiler: the kind is record, class, enum,
+  interface, alias, array, dynarray, set, pointer, procedural, subrange or
+  other). }
+procedure addKnown(var b: TBuf; td: PDecl);
+var
+  ts: PTypeSpec;
+  kind, target, attrs: string;
+  i: longint;
+begin
+  ts := td^.typeSpec;
+  if (ts = nil) or td^.tgGeneric then
+    exit;
+  kind := 'other';
+  target := '';
+  case ts^.kind of
+    tsRecord: kind := 'record';
+    tsClass:
+      begin
+        if ts^.isForwardClass then
+          exit;
+        kind := 'class';
+      end;
+    tsEnum: kind := 'enum';
+    tsInterface: kind := 'interface';
+    tsNamed:
+      begin
+        kind := 'alias';
+        target := specText(ts);
+      end;
+    tsArray:
+      begin
+        kind := 'array';
+        target := specText(ts);
+      end;
+    tsDynArray:
+      begin
+        kind := 'dynarray';
+        target := specText(ts);
+      end;
+    tsSet:
+      begin
+        kind := 'set';
+        target := specText(ts);
+      end;
+    tsPointer: kind := 'pointer';
+    tsRoutine: kind := 'procedural';
+    tsSubrange: kind := 'subrange';
+  end;
+  attrs := '';
+  for i := 0 to td^.attrs.count - 1 do
+  begin
+    if attrs <> '' then
+      attrs := attrs + ',';
+    attrs := attrs + nameStr(PAttribute(listGet(td^.attrs, i))^.name.spelling);
+  end;
+  bufAdd(b, 'known');
+  addField(b, nameStr(td^.ident.spelling));
+  addField(b, kind);
+  addField(b, target);
+  addField(b, attrs);
+  bufAddChar(b, #10);
+end;
+
+function buildModel(root: PDecl; const attr: string; var model: TBuf;
+                    const others, declared: TPtrList): longint;
+var
+  decls, allDecls: TPtrList;
   attrName: PName;
   i, j, n: longint;
   td, m: PDecl;
@@ -340,6 +476,8 @@ var
   kind, parent: string;
   all: TPtrList;
   b: TBuf;
+  gm: PGenMember;
+  tkey: PName;
 begin
   n := 0;
   attrName := intern(attr);
@@ -349,6 +487,16 @@ begin
   else if root^.kind = dkProgram then
     decls := root^.progBlock^.decls;
   bufInit(b);
+  bufAdd(b, 'p3model'#9'2'#10);
+  { the types of the project, this file's first }
+  listInit(allDecls);
+  declsOf(root, allDecls);
+  for i := 0 to others.count - 1 do
+    declsOf(PDecl(listGet(others, i)), allDecls);
+  for i := 0 to allDecls.count - 1 do
+    if PDecl(listGet(allDecls, i))^.kind = dkType then
+      addKnown(b, PDecl(listGet(allDecls, i)));
+  listFree(allDecls);
   for i := 0 to decls.count - 1 do
   begin
     td := PDecl(listGet(decls, i));
@@ -382,8 +530,6 @@ begin
       kind := 'enum'
     else
       continue;
-    if n = 0 then
-      bufAdd(b, 'p3model'#9'1'#10);
     bufAdd(b, 'type');
     addField(b, nameStr(td^.ident.spelling));
     addField(b, kind);
@@ -404,6 +550,20 @@ begin
         addPos(b, PIdent(listGet(ts^.enumNames, j))^.loc);
         bufAddChar(b, #10);
       end;
+    tkey := intern(lowerStr(nameStr(td^.ident.spelling)));
+    for j := 0 to declared.count - 1 do
+    begin
+      gm := PGenMember(listGet(declared, j));
+      if gm^.key = tkey then
+      begin
+        bufAdd(b, 'generated');
+        addField(b, gm^.generator);
+        addField(b, gm^.kind);
+        addField(b, gm^.name);
+        addField(b, gm^.text);
+        bufAddChar(b, #10);
+      end;
+    end;
     bufAdd(b, 'endtype'#10);
     n := n + 1;
   end;
@@ -665,11 +825,13 @@ var
   fid: longint;
   isUnit: boolean;
   root: PDecl;
+  none: TPtrList;
 begin
   root := parseQuietly(path, mode, fid, isUnit);
   if root = nil then
     exit(false);
-  buildModel(root, attr, model);
+  listInit(none);
+  buildModel(root, attr, model, none, none);
   modelOfFile := true;
 end;
 
@@ -710,6 +872,41 @@ type
     key: PName; { lower case name }
     members, impl, decls: TBuf;
   end;
+
+{ A declaration without the white space and case that do not matter. }
+function normalizedDecl(const s: string): string;
+var
+  i: longint;
+  r: string;
+begin
+  r := '';
+  for i := 1 to length(s) do
+    if not (s[i] in [' ', #9, #10, #13, #11, #12]) then
+      r := r + lowerChar(s[i]);
+  normalizedDecl := r;
+end;
+
+{ Where the type of that name (lower case) is declared in root's
+  interface or program block. }
+function typeLoc(root: PDecl; key: PName): TLoc;
+var
+  decls: TPtrList;
+  i: longint;
+  td: PDecl;
+begin
+  typeLoc := noLoc;
+  listInit(decls);
+  if root^.kind = dkUnit then
+    decls := root^.iface^.decls
+  else if root^.kind = dkProgram then
+    decls := root^.progBlock^.decls;
+  for i := 0 to decls.count - 1 do
+  begin
+    td := PDecl(listGet(decls, i));
+    if (td^.kind = dkType) and (intern(lowerStr(nameStr(td^.ident.spelling))) = key) then
+      typeLoc := td^.loc;
+  end;
+end;
 
 function toInt(const s: string): longint;
 var
@@ -821,6 +1018,9 @@ var
   base, ext, cand, foundPath: string;
   bb, ee: longint;
   numTypes: longint;
+  others, declared: TPtrList; { of PDecl, of PGenMember }
+  gm, old: PGenMember;
+  gkind, gname: string;
   model, intf, impl, spliced: TBuf;
   modelPath, outPath, intfPath, implPath: string;
   rc: longint;
@@ -841,6 +1041,7 @@ var
   exeLen: int64;
   buildStamp, runStamp, stampPath: string;
   incI, incM: string;
+  same: boolean;
 
   function newType(const nm, kd: string): PTypeOut;
   var
@@ -1041,13 +1242,21 @@ begin
     base := generatedFileBase(src^.path);
     listInit(types);
     cur := nil;
+    { what the generators declared, in their order: each sees what the
+      earlier ones did (generator chaining), and none may declare what
+      another did }
+    listInit(declared);
+    listInit(others);
+    for j := 0 to files.count - 1 do
+      if j <> i then
+        listAdd(others, PSource(listGet(files, j))^.root);
     for g := 0 to gens.count - 1 do
     begin
       gi := PGenInfo(listGet(gens, g));
       if gi^.attr = '' then
         continue;
       bufInit(model);
-      numTypes := buildModel(src^.root, gi^.attr, model);
+      numTypes := buildModel(src^.root, gi^.attr, model, others, declared);
       if numTypes = 0 then
       begin
         bufFree(model);
@@ -1123,6 +1332,34 @@ begin
             bufAdd(cur^.members, '    ');
             addUnescaped(cur^.members, outData, starts[1], counts[1]);
             bufAddChar(cur^.members, #10);
+            gm := PGenMember(arenaAlloc(sizeof(TGenMember)));
+            gm^.key := cur^.key;
+            gm^.generator := gi^.name;
+            gm^.text := fieldStr(outData, starts[1], counts[1]);
+            describeGeneratedMember(gm^.text, gkind, gname);
+            gm^.kind := gkind;
+            gm^.name := gname;
+            for j := 0 to declared.count - 1 do
+            begin
+              old := PGenMember(listGet(declared, j));
+              if old^.key <> gm^.key then
+                continue;
+              if (old^.kind = 'field') or (gm^.kind = 'field') or
+                 (gm^.kind = 'property') or (old^.kind = 'property') then
+                same := lowerStr(old^.name) = lowerStr(gm^.name)
+              else
+                same := normalizedDecl(old^.text) = normalizedDecl(gm^.text);
+              if same and (old^.generator <> gm^.generator) then
+              begin
+                diagError(typeLoc(src^.root, gm^.key),
+                          'generator ''' + gi^.name + ''' declares ''' + gm^.name +
+                          ''' for ' + cur^.name + ', which generator ''' +
+                          old^.generator + ''' declared already');
+                ok := false;
+                break;
+              end;
+            end;
+            listAdd(declared, gm);
           end
           else if (tag = 'line') and (cur <> nil) and (nf >= 2) then
           begin
