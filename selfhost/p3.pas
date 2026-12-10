@@ -230,11 +230,12 @@ const
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
     'fincremental');
-  numValueOpts = 21;
+  numValueOpts = 22;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
-    'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format');
+    'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
+    'coverage-file');
 
 function isFlag(const name: string): boolean;
 var
@@ -750,6 +751,8 @@ begin
       listAdd(generators, intern(takeValue))
     else if name = 'generated-dir' then
       generatedDir := takeValue
+    else if name = 'coverage-file' then { (for p3 test --coverage) }
+      llCoverageFile := takeValue
     else if name = 'generator-timeout' then
     begin
       generatorTimeout := parseUInt(name, takeValue);
@@ -2350,6 +2353,16 @@ begin
   if noDeprecated then
     diagDisableWarning('deprecated');
   applyProject;
+  if llCoverageFile <> '' then
+  begin { every line of every routine, in one module with its line numbers }
+    optLevel := 0;
+    sizeLevel := 0;
+    debugInfo := true;
+    keepUnused := true;
+    separateUnits := false;
+    disableWholeProgram;
+    incremental := false;
+  end;
   if codeView then
   begin
     if targetTriple = '' then

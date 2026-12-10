@@ -1913,7 +1913,7 @@ end.
 ```
 
 ```
-p3 test [--list] [--filter=TEXT] [--json] [-I dir]... [<file|directory>...]
+p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... [<file|directory>...]
 ```
 
 For each unit with tests, `p3 test` makes a small runner program in memory
@@ -1933,6 +1933,29 @@ tests without running them, `--filter` runs those whose name (`Unit.Procedure`)
 has the text in it, and `--json` writes one JSON object (the tests with their
 file and line, status and message) for tools. The self-hosted compiler does the
 same.
+
+`--coverage` adds what the tests did not run:
+
+```
+p3 test: 4 passed, 0 failed
+
+coverage: 6 of 8 lines run (75%)
+  src/cart.pas  75% (6 of 8)
+    never called: Discount (line 6)
+  src/stock.pas  not used by any test
+```
+
+For each source file it gives the lines of routines that ran, the ranges that
+did not (`not run: 28, 51-54`) and the routines never called, including ones
+that nothing refers to. The files that hold tests and the units that come with
+p3 are left out. With a project file, units under its `"unitPaths"` and next to
+its `"main"` that no test uses are listed too (they are not in the totals).
+With `--json` the same is in `"coverage"`.
+
+It counts lines, not branches: a line with `if a then b else c` is run when any
+of it is. For this the runners are built without optimization, with debug
+information. A runner that is killed (not one that stops with `halt` or a
+runtime error) records nothing.
 
 ### Reporting on a compilation: `--verbose`
 

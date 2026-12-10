@@ -109,6 +109,9 @@ struct CompilerOptions {
   /// nothing reachable from the program refers to (by default they are not
   /// compiled to machine code, at any optimization level).
   bool KeepUnused = false;
+  /// --coverage-file=<file>: the program records which source lines ran and
+  /// appends them to the file (p3 test --coverage).
+  std::string CoverageFile;
 
   /// From -O1, the runtime's small functions are inlined (the runtime's
   /// LLVM IR, libpascalrt.ll, is linked into the module before it is
