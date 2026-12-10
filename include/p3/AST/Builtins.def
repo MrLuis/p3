@@ -161,6 +161,13 @@ BUILTIN_FUNC(VectorAll, "vectorall")
 BUILTIN_FUNC(VectorSqrt,    "vectorsqrt")
 BUILTIN_FUNC(VectorFma,     "vectorfma")
 BUILTIN_FUNC(VectorShuffle, "vectorshuffle")
+// Table lookups and dot products (tp, objfpc; p3's own): VectorLookup16(table,
+// indices), with both of vector[16] of Byte: lane k of the result is lane
+// indices[k] of the table, or 0 where that is 16 or more (pshufb on SSSE3,
+// tbl on NEON). VectorDot(a, b): the sum of the lanes' products, as wide as
+// VectorSum (an int64 or a qword for integers, in lane order for reals).
+BUILTIN_FUNC(VectorLookup16, "vectorlookup16")
+BUILTIN_FUNC(VectorDot,      "vectordot")
 // Scalable vectors (vector[*] of T, SVE): VectorLen(T) is how many lanes a
 // vector of the type has as the program runs (the least, times the
 // hardware's vector length); VectorWhile(T, i, n) is the mask of lanes k with

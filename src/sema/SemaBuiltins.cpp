@@ -1278,6 +1278,60 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return Ctx.getBooleanType();
   }
+  case BuiltinKind::VectorLookup16: { // (table, indices): vector[16] of Byte
+    if (!Arity(2))
+      return errorType();
+    Type *T = check(Args[0]);
+    Type *I = check(Args[1]);
+    if (T->isError() || I->isError())
+      return errorType();
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT || VT->isScalable() || VT->getCount() != 16 ||
+        VT->getElementType()->getBase() != Ctx.getByteType()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a table that is a "
+                  "vector[16] of Byte, not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    if (!areCompatible(I, VT)) {
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects indices of " +
+                      quoted(VT) + ", not " + quoted(I),
+                  {Args[1]->getRange()});
+      return errorType();
+    }
+    return VT;
+  }
+  case BuiltinKind::VectorDot: { // (a, b): the products of the lanes added
+    if (!Arity(2))
+      return errorType();
+    Type *T = check(Args[0]);
+    Type *U = check(Args[1]);
+    if (T->isError() || U->isError())
+      return errorType();
+    auto *VT = llvm::dyn_cast<VectorType>(T);
+    if (!VT || !(VT->getElementType()->isIntegerLike() ||
+                 VT->getElementType()->isReal()) ||
+        VT->getElementType()->getBase()->isBoolean()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects vectors of integers or "
+                  "reals, not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    if (!areCompatible(U, VT)) {
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects a second vector of " +
+                      quoted(VT) + ", not " + quoted(U),
+                  {Args[1]->getRange()});
+      return errorType();
+    }
+    Type *Elem = VT->getElementType();
+    if (Elem->isReal())
+      return Elem;
+    return Elem->isSignedIntegerLike() ? Ctx.getInt64Type() : Ctx.getQWordType();
+  }
   case BuiltinKind::VectorSum: { // the lanes added: int64 / qword, or the lane type
     if (!Arity(1))
       return errorType();

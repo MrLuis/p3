@@ -120,6 +120,8 @@ function LLVMCopyStringRepOfTargetData(td: pointer): pchar; cdecl;
   external name 'LLVMCopyStringRepOfTargetData';
 { not LLVM's: the optimizer, C++ shared with the C++ p3
   (src/codegen/LatePasses.cpp, the library p3LatePasses) }
+procedure p3LowerTargetBuiltins(m, tm: pointer); cdecl;
+  external name 'p3_lower_target_builtins';
 procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel: longint); cdecl;
   external name 'p3_optimize_module';
 function LLVMPrintModuleToFile(m: pointer; path: pchar; var msg: pchar): longint; cdecl;
@@ -709,6 +711,8 @@ begin
   unitProblem := scalableWithoutSVE(m, ir);
   if unitProblem <> '' then
     exit;
+  if opt = 0 then
+    p3LowerTargetBuiltins(m, tm);
   if opt > 0 then
   begin
     if wholeUnits then
@@ -723,6 +727,7 @@ begin
       rtProblem := linkRuntimeIR(ctx, m, runtimeIR, cpu, features, internalize);
     { LLVM's pipeline and p3's own passes: the C++ p3's code, not the C
       API's LLVMRunPasses, which builds another pipeline at O1 }
+    p3LowerTargetBuiltins(m, tm);
     p3OptimizeModule(m, tm, opt, sizeLevel);
   end;
   llvmParseAndOptimize := m;

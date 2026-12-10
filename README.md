@@ -938,6 +938,22 @@ halves of two, and `VectorShuffle(V, 2, 2, 2, 2)` broadcasts lane 3. A
 shuffle of a mask (a vector of booleans) is a mask. A shuffle whose pattern is
 only known at run time is not here yet.
 
+**Table lookups and dot products.** `VectorLookup16(Table, Indices)`, both a
+`vector[16] of Byte`, is a lookup of 16 entries by a pattern known only at run
+time: lane `K` of the result is lane `Indices[K]` of `Table`, or 0 where the
+index is 16 or more. It is one instruction where the target has it (`pshufb`
+in a routine with SSSE3, `[Target('ssse3')]` or `-mcpu=x86-64-v3`; `tbl` on
+AArch64, NEON being always there) and a portable expansion elsewhere, with the
+same result everywhere: the stuff of hex and Base64 encoding, classifying a
+byte as a digit, a space or a delimiter, and of decoding tables. `VectorDot(A,
+B)` is the sum of the products of the lanes, of integers (an `Int64` or a
+`QWord`, like `VectorSum`; bytes are multiplied and added in 32 bits, which
+`udot` / `sdot` do in one step with `[Target('dotprod')]` or `-mattr=+dotprod`)
+or of reals (in lane order). Choose between the routines at run time with
+`CpuHas(cfNEON)` and `CpuHas(cfDOTPROD)` of the `cpu` unit, as with `cfAVX2`.
+`VectorMask` on AArch64 is `cmeq` and `shrn` (a nibble per lane, with `rbit`
+and `clz` to find the first), not a bit per lane lane by lane.
+
 **Scalable vectors (AArch64 SVE).** `vector[*] of T` has as many lanes as the
 processor's vector register holds: at least 128 bits' worth (`vector[*] of Single`
 is a multiple of 4 lanes, `vector[*] of Double` of 2), 4 to 16 times that on
