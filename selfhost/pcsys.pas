@@ -129,6 +129,15 @@ function sysListSources(const dir: string): string;
   server's uses completion). Empty if dir cannot be read. }
 function sysListUnits(const dir: string): string;
 
+{ The hashes by which the language server tells whether what an analysis read
+  has changed (include/p3/Support/InputHashes.h, in the library
+  p3LatePasses): of bytes, of a file's text (0: unreadable), and of the names
+  of the sources in a directory. }
+function p3HashBytes(data: pointer; size: int64): int64; cdecl;
+  external name 'p3_hash_bytes';
+function p3HashFile(path: pchar): int64; cdecl; external name 'p3_hash_file';
+function p3HashDir(path: pchar): int64; cdecl; external name 'p3_hash_dir';
+
 implementation
 
 function c_fopen(path, mode: pchar): pointer; cdecl; external 'c' name 'fopen';

@@ -7,7 +7,11 @@
 #   a JSON message to send ("@ROOT@" is the root directory's path, "@URI@"
 #   its file: URI; a request, with an "id", waits for its response);
 #   "wait METHOD [N]": wait for N (1) notifications of that method;
-#   "sleep MS"; a line starting with "#" or blank: ignored.
+#   "sleep MS"; a line starting with "#" or blank: ignored;
+#   "write PATH TEXT": write the file PATH under ROOT ("\n" in TEXT is a new
+#   line), as another program would;
+#   "trace": print the analyses made since the last "trace" (the server run
+#   with P3_LSP_TRACE set says which).
 # Every message the server sent is printed as one line of JSON with sorted
 # keys, the root replaced by @ROOT@; then "exit: CODE" once the input is
 # closed and the server has ended.
@@ -50,6 +54,17 @@ def reader():
 t = threading.Thread(target=reader, daemon=True)
 t.start()
 
+analysed = []
+
+def errors():
+    for line in proc.stderr:
+        text = line.decode(errors="replace").strip()
+        if text.startswith("p3-lsp: analysed "):
+            with cond:
+                analysed.append(text.replace("\\", "/").rsplit("/", 1)[-1])
+
+threading.Thread(target=errors, daemon=True).start()
+
 def send(msg):
     body = json.dumps(msg).encode()
     proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
@@ -80,6 +95,14 @@ for line in open(transcript, encoding="utf-8"):
     if line.startswith("wait "):
         parts = line.split()
         wait_method(parts[1], int(parts[2]) if len(parts) > 2 else 1)
+    elif line.startswith("write "):
+        _, path, text = line.split(" ", 2)
+        pathlib.Path(root, path).write_text(text.replace("\\n", "\n"), encoding="utf-8")
+    elif line == "trace":
+        time.sleep(0.3)
+        with cond:
+            print("analysed:", " ".join(analysed) or "nothing")
+            analysed.clear()
     elif line.startswith("sleep "):
         time.sleep(int(line.split()[1]) / 1000.0)
     else:

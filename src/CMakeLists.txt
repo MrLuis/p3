@@ -49,7 +49,8 @@ target_link_libraries(p3Sema PUBLIC p3AST)
 # it depends on nothing else of p3. It sits with the self-hosted compiler's
 # other build files.
 add_library(p3LatePasses STATIC codegen/LatePasses.cpp support/LargeStack.cpp
-            support/ListSources.cpp)
+            support/ListSources.cpp support/RunJobs.cpp
+            support/InputHashes.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(p3LatePasses PUBLIC ${P3_LLVM_LIBS} Threads::Threads)
 set_target_properties(p3LatePasses PROPERTIES

@@ -4,11 +4,14 @@
 #include "p3/Basic/SourceManager.h"
 #include "p3/Driver/CompilerOptions.h"
 #include "p3/Driver/Driver.h"
+#include "p3/Support/InputHashes.h"
 
 #include "llvm/Support/CrashRecoveryContext.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
+
+#include <set>
 
 using namespace p3;
 using namespace p3::lsp;
@@ -141,6 +144,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
                                        : LangMode::ObjFPC;
   llvm::raw_null_ostream Null;
   std::vector<FileDiagnostic> Found;
+  std::set<std::string> UnitDirs;
   auto Run = [&] {
     Driver D(Opts, Null);
     SourceManager &SM = D.getSourceManager();
@@ -157,8 +161,34 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
         complete(V, *AO.Request, R.Completion); // (a query: no index)
       else
         R.Index = buildIndex(V);
+      UnitDirs.insert(V.UnitDirs.begin(), V.UnitDirs.end());
     });
     D.run();
+    // (what generators wrote is not among the files read)
+    if (!R.Index || !D.getOptions().Generators.empty())
+      return;
+    std::set<std::string> Seen;
+    for (unsigned I = 1; I <= SM.getNumBuffers(); ++I) {
+      std::string Name = SM.getFilename(I).str();
+      std::string Key = overlayKey(Name);
+      if ((!Text.count(Key) && !llvm::sys::fs::is_regular_file(Name)) ||
+          !Seen.insert(Key).second)
+        continue;
+      llvm::StringRef Data = SM.getBufferData(I);
+      R.Files.push_back({Key, p3_hash_bytes(Data.data(), Data.size())});
+      UnitDirs.insert(llvm::sys::path::parent_path(Key).str());
+    }
+    // A project file nearer the root, or a new one, would be read instead.
+    std::string Root = overlayKey(AO.File); // (Dir points into it)
+    for (llvm::StringRef Dir = llvm::sys::path::parent_path(Root);
+         !Dir.empty(); Dir = llvm::sys::path::parent_path(Dir)) {
+      llvm::SmallString<256> P(Dir);
+      llvm::sys::path::append(P, "p3.json");
+      if (!Seen.count(std::string(P)))
+        R.Files.push_back({std::string(P), p3_hash_file(P.c_str())});
+    }
+    for (const std::string &Dir : UnitDirs)
+      R.Dirs.push_back({Dir, p3_hash_dir(Dir.c_str())});
   };
   llvm::CrashRecoveryContext CRC;
   CRC.DumpStackAndCleanupOnFailure = false;
@@ -166,6 +196,12 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
     R.Crashed = true;
     return R;
   }
+  // (a missing file may be anywhere it was looked for)
+  for (const FileDiagnostic &F : Found)
+    if (llvm::StringRef(F.Message).starts_with("cannot find")) {
+      R.Files.clear();
+      R.Dirs.clear();
+    }
   R.Diagnostics = std::move(Found);
   return R;
 }

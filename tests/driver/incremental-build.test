@@ -9,10 +9,12 @@
 ; RUN: python3 %t/stamp.py old %t/a.o
 ; RUN: python3 %t/stamp.py old %t/b.o
 ; RUN: python3 %t/stamp.py old %t/c.o
+; RUN: python3 %t/stamp.py old %t/d.o
 ; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main
 ; RUN: python3 %t/stamp.py same %t/a.o
 ; RUN: python3 %t/stamp.py same %t/b.o
 ; RUN: python3 %t/stamp.py same %t/c.o
+; RUN: python3 %t/stamp.py same %t/d.o
 ; The implementation of a changes: a alone is compiled again.
 ; RUN: python3 -c "p=r'%t/a.pas'; s=open(p).read().replace('x * 2', 'x * 3'); open(p,'w').write(s)"
 ; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main
@@ -20,6 +22,16 @@
 ; RUN: python3 %t/stamp.py same %t/b.o
 ; RUN: python3 %t/stamp.py same %t/c.o
 ; RUN: %t/main | FileCheck --check-prefix=RUN2 %s
+; d is used only by the implementation of c: its change is seen too.
+; RUN: python3 -c "p=r'%t/d.pas'; s=open(p).read().replace('One := 1', 'One := 2'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py new %t/d.o
+; RUN: %t/main | FileCheck --check-prefix=RUN3 %s
+; The options reach the units' builds.
+; RUN: python3 -c "p=r'%t/d.pas'; s=open(p).read().replace('function One: integer;\nbegin', 'function One: integer;\nvar spare: integer;\nbegin'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main 2>&1 | FileCheck --check-prefix=WARN %s
+; RUN: python3 -c "p=r'%t/d.pas'; s=open(p).read().replace('spare', 'extra'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental -Wno-unused-variable %t/main.pas -o %t/main 2>&1 | count 0
 ; A unit that does not compile stops the build.
 ; RUN: python3 -c "p=r'%t/b.pas'; s=open(p).read().replace('Twice(Twice(x))', 'Twice(Twice(x)'); open(p,'w').write(s)"
 ; RUN: not %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main 2>&1 | FileCheck --check-prefix=FAIL %s
@@ -27,5 +39,7 @@
 ; MISSING: cannot find '{{.*}}a.o', the object file of unit 'a'
 ; RUN1: 20 17
 ; RUN2: 45 25
+; RUN3: 45 26
+; WARN: warning: variable 'spare' is declared but never used
 ; FAIL: error:
 ; FAIL: unit 'b' failed to compile

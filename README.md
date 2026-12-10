@@ -1864,7 +1864,9 @@ implementations use, by running `p3 -c` on each with the program's options
 (the ones that leave an object alone leave it alone), then links. After
 editing one unit, `p3 --fincremental main.pas` compiles that unit (and those
 whose interface it changed) and links; a unit that does not compile stops the
-build. The units of p3's library are not built: they come precompiled.
+build. Units that do not use each other are compiled at the same time, one per
+processor (with source generators, one at a time). The units of p3's library
+are not built: they come precompiled.
 
 ### Unit tests: `p3 test`
 

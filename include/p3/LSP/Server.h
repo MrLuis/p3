@@ -45,6 +45,13 @@ class Server {
   };
   llvm::StringMap<Document> Docs; ///< by overlay key
   bool Dirty = false;
+  /// By root: its last analysis, which stands while what it read (Files,
+  /// Dirs) is unchanged.
+  llvm::StringMap<AnalysisResult> Analysed;
+  bool unchanged(const AnalysisResult &R);
+  /// The analysis of Root over the open files' Text: the last one, or a new
+  /// one.
+  AnalysisResult analyseRoot(const std::string &Root, const Overlay &Text);
   llvm::StringMap<std::string> LastPublished; ///< by path: the last message
   /// The files diagnostics were published for, by the root they came from.
   llvm::StringMap<std::set<std::string>> PublishedBy;

@@ -4,6 +4,7 @@
 #include "p3/AST/ASTPrinter.h"
 #include "p3/Basic/Directives.h"
 #include "p3/Basic/Version.h"
+#include "p3/Support/RunJobs.h"
 #include "p3/CodeGen/Backend.h"
 #include "p3/CodeGen/CodeGen.h"
 #include "p3/Driver/Linker.h"
@@ -28,6 +29,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Target/TargetMachine.h"
@@ -464,12 +466,17 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
     Text += "// object " + Object.str() + "\n";
   Text += "implementation\nend.\n";
   std::error_code EC;
-  llvm::raw_fd_ostream OS(Path, EC, llvm::sys::fs::OF_Text);
-  if (EC) {
+  // (whole or not at all: another unit's build may be reading it)
+  std::string Temp = (Path + ".tmp" + llvm::Twine(llvm::sys::Process::getProcessId())).str();
+  {
+    llvm::raw_fd_ostream OS(Temp, EC, llvm::sys::fs::OF_Text);
+    if (!EC)
+      OS << Text;
+  }
+  if (EC || !p3_replace_file(Temp.c_str(), Path.str().c_str())) {
     Diags.warning("cannot write interface file '" + Path + "'");
     return false;
   }
-  OS << Text;
   return true;
 }
 
@@ -511,6 +518,34 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fkeep-unused");
   if (O.WarningsAsErrors)
     A.push_back("--Werror");
+  if (O.Color != ColorMode::Auto)
+    A.push_back(O.Color == ColorMode::Always ? "-fdiagnostics-color=always"
+                                             : "-fdiagnostics-color=never");
+  if (!O.WarnUnusedVariables)
+    A.push_back("-Wno-unused-variable");
+  if (!O.WarnDeprecated)
+    A.push_back("-Wno-deprecated");
+  if (O.WarnUnsafe)
+    A.push_back(*O.WarnUnsafe ? "--Wunsafe" : "--Wno-unsafe");
+  if (!O.ProfileInstrGenerate.empty())
+    A.push_back(O.ProfileInstrGenerate == "true"
+                    ? std::string("-fprofile-instr-generate")
+                    : "-fprofile-instr-generate=" + O.ProfileInstrGenerate);
+  if (!O.ProfileInstrUse.empty())
+    A.push_back("-fprofile-instr-use=" + O.ProfileInstrUse);
+  // The generators, and the program's directory for their code (a unit's own
+  // build would otherwise write it next to the unit).
+  for (const std::string &G : O.Generators)
+    A.push_back("--generator=" + G);
+  if (!O.Generators.empty() || !O.GeneratedDir.empty()) {
+    llvm::SmallString<256> Dir(O.GeneratedDir);
+    if (Dir.empty()) {
+      Dir = llvm::sys::path::parent_path(O.InputFile);
+      llvm::sys::path::append(Dir, "gen");
+    }
+    A.push_back("--generated-dir=" + std::string(Dir));
+    A.push_back("--generator-timeout=" + std::to_string(O.GeneratorTimeout));
+  }
   return A;
 }
 
@@ -524,14 +559,21 @@ bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
   Dirs.insert(Dirs.end(), Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
   std::string Lib = findUnitLibrary();
   Dirs.push_back(Lib);
+  // The units to build, and how deep each is: those of one depth do not use
+  // each other's interfaces, and are built at the same time.
   std::vector<std::string> Queue;
+  std::vector<unsigned> Level;
   std::set<std::string> Seen;
-  auto Add = [&](llvm::StringRef Path) {
+  unsigned Levels = 0;
+  auto Add = [&](llvm::StringRef Path, unsigned Depth) {
     if (llvm::sys::path::parent_path(Path) == Lib || !Seen.insert(Path.str()).second)
       return false;
     Queue.push_back(Path.str());
+    Level.push_back(Depth);
+    Levels = std::max(Levels, Depth + 1);
     return true;
   };
+  llvm::StringMap<unsigned> DepthOf; // (Units: dependencies first)
   for (UnitDecl *U : Units) {
     llvm::SmallString<256> Src(SM.getPresumedLoc(U->getLocation()).Filename);
     if (llvm::sys::path::extension(Src) == ".p3i") {
@@ -539,34 +581,66 @@ bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
       if (!llvm::sys::fs::exists(Src))
         llvm::sys::path::replace_extension(Src, "pp");
     }
-    Add(Src);
+    unsigned Depth = 0;
+    for (const Identifier &Dep : U->getInterfaceUses())
+      if (auto It = DepthOf.find(Dep.Name); It != DepthOf.end())
+        Depth = std::max(Depth, It->second + 1);
+    DepthOf[U->getName().Name] = Depth;
+    Add(Src, Depth);
   }
   size_t FromUnits = Queue.size();
   std::string Self = selfExecutable();
   std::vector<std::string> Options = unitCompileOptions(Opts);
+  // (generators write the same files for every unit: one at a time)
+  size_t Together = Opts.Generators.empty() ? Queue.max_size() : 1;
   for (int Pass = 0; Pass < 2; ++Pass) {
-    for (size_t I = 0; I < Queue.size(); ++I) {
-      llvm::SmallString<256> Obj(Queue[I]);
-      llvm::sys::path::replace_extension(Obj, "o");
-      std::vector<std::string> Args{Self, "-c", Queue[I], "-o", std::string(Obj)};
-      Args.insert(Args.end(), Options.begin(), Options.end());
-      std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
-      std::string Err;
-      if (llvm::sys::ExecuteAndWait(Self, Refs, std::nullopt, {}, 0, 0, &Err) != 0) {
-        Diags.error("unit '" + llvm::sys::path::stem(Queue[I]) +
-                    "' failed to compile" + (Err.empty() ? "" : ": " + Err));
-        return false;
+    for (unsigned L = 0; L < Levels; ++L) {
+      std::vector<size_t> Units;
+      for (size_t I = 0; I < Queue.size(); ++I)
+        if (Level[I] == L)
+          Units.push_back(I);
+      for (size_t From = 0; From < Units.size();) {
+        size_t Count = std::min(Together, Units.size() - From);
+        std::vector<std::string> Args;
+        std::vector<size_t> Ends;
+        for (size_t K = From; K < From + Count; ++K) {
+          llvm::SmallString<256> Obj(Queue[Units[K]]);
+          llvm::sys::path::replace_extension(Obj, "o");
+          Args.insert(Args.end(), {Self, "-c", Queue[Units[K]], "-o", std::string(Obj)});
+          Args.insert(Args.end(), Options.begin(), Options.end());
+          Ends.push_back(Args.size());
+        }
+        std::vector<const char *> Argv;
+        for (size_t I = 0, End = 0; I < Args.size(); ++I) {
+          Argv.push_back(Args[I].c_str());
+          if (I + 1 == Ends[End]) {
+            Argv.push_back(nullptr);
+            ++End;
+          }
+        }
+        int Bad = p3_run_jobs(Argv.data(), static_cast<int>(Count));
+        if (Bad >= 0) {
+          Diags.error("unit '" +
+                      llvm::sys::path::stem(Queue[Units[From + Bad]]) +
+                      "' failed to compile");
+          return false;
+        }
+        From += Count;
       }
       if (Pass > 0)
         continue;
-      llvm::SmallString<256> P3I(Obj);
-      llvm::sys::path::replace_extension(P3I, "p3i");
-      for (const auto &Dep : readInterfaceHeader(P3I).Deps) {
-        std::string Path;
-        if (findUnitSourceNamed(Dep.first, Dirs, Path) && Add(Path)) {
-          llvm::SmallString<256> O(Path);
-          llvm::sys::path::replace_extension(O, "o");
-          Extra.push_back(std::string(O));
+      // Units that only implementations use, each built after those found
+      // before it.
+      for (size_t I : Units) {
+        llvm::SmallString<256> P3I(Queue[I]);
+        llvm::sys::path::replace_extension(P3I, "p3i");
+        for (const auto &Dep : readInterfaceHeader(P3I).Deps) {
+          std::string Path;
+          if (findUnitSourceNamed(Dep.first, Dirs, Path) && Add(Path, Levels)) {
+            llvm::SmallString<256> O(Path);
+            llvm::sys::path::replace_extension(O, "o");
+            Extra.push_back(std::string(O));
+          }
         }
       }
     }
@@ -1134,7 +1208,10 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   Uses.append(Unit->getImplementationUses().begin(),
               Unit->getImplementationUses().end());
   llvm::SmallVector<UnitDecl *, 4> Deps;
-  loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name, true);
+  // (an analysis reads the sources, which the editor's unsaved text stands in
+  // for)
+  loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name,
+            !Opts.AnalysisOnly);
   LangOpts.CompiletimeDeferred = Opts.AnalysisOnly;
   if (!Diags.hasErrors() && !Opts.AnalysisOnly) {
     bool Restart = false;
