@@ -1796,6 +1796,41 @@ public:
   VarDecl *borrowedParamOf(Expr *E);
   void diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why);
 
+  // A local variable that is given a borrowed value holds it: what is done
+  // with that variable is checked when the outermost routine ends, once all
+  // it is given is known (in whatever order the statements are).
+  struct BorrowEdge {
+    VarDecl *To, *From; ///< To := From
+  };
+  struct BorrowUse {
+    VarDecl *Var; ///< a local, kept or passed on
+    SourceLocation Loc;
+    SourceRange Range;
+    const char *Why;
+  };
+  struct BorrowFlow {
+    llvm::SmallVector<BorrowEdge, 4> Edges;
+    llvm::SmallVector<BorrowUse, 4> Uses;
+  };
+  llvm::DenseMap<const RoutineDecl *, BorrowFlow> BorrowFlows;
+  /// The outermost routine around the current one (null: none).
+  const RoutineDecl *borrowRoot() const;
+  /// The borrowed parameters and local references that E's value may be.
+  void borrowSources(Expr *E, llvm::SmallVectorImpl<VarDecl *> &Out);
+  /// E's value goes to Into (a local variable), or, with Into null, where it
+  /// outlives the call (Why: "stored", "returned", ...).
+  void noteBorrowedValue(Expr *E, VarDecl *Into, const char *Why);
+  /// A closure uses V, named at Loc.
+  void noteBorrowedCapture(VarDecl *V, SourceLocation Loc, SourceRange Range);
+  void checkBorrowFlow(const RoutineDecl *Root);
+  /// The implementation's heading repeats `borrowed` / `scope` as declared;
+  /// an override or interface method keeps them (may add them).
+  void checkSameBorrowing(RoutineDecl *Declared, RoutineDecl *Impl,
+                          const Identifier &At);
+  void checkKeepsBorrowing(RoutineDecl *Base, RoutineDecl *R,
+                           SourceLocation Loc, SourceRange Range,
+                           llvm::StringRef From);
+
   /// `record moveonly`: a value held in a variable is not copied, only
   /// moved with `move`; the error for copying the variable that E names.
   void diagMoveOnlyCopy(Expr *E, Type *T);

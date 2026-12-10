@@ -430,8 +430,31 @@ begin
 end;
 ```
 
-A forward or interface declaration and its implementation should repeat the
-modifier: only the one with the body is checked.
+A local variable that is given a borrowed value (directly, through another
+local, a typecast, `as`, `??` or an `if`/`case` expression) holds it, and is
+held to the same rules, wherever in the routine it is given it:
+
+```pascal
+procedure Show(borrowed B: TBox);
+var
+  Local: TBox;
+begin
+  Local := B;       // fine
+  Global := Local;  // error: 'Local' holds borrowed parameter 'B'
+end;
+```
+
+A forward or interface declaration and its implementation must agree on the
+modifiers (an implementation that omits the parameter list is fine). An
+override, or a method that implements an interface method, keeps them, and may
+add them.
+
+Under `--safe=verified`, a borrowed value (or a local holding one) can only be
+passed to a `borrowed` parameter, outside `unsafe`: any other routine might
+keep it. Not followed, in any mode: what a method does with the object it is
+called on (`B.Register`), a borrowed value given to an intrinsic such as
+`Insert` or put in an array or record literal, and a routine without the
+modifier assigned to a procedural type that has it.
 
 ### Conditional expressions
 

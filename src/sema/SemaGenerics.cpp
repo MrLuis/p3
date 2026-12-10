@@ -223,6 +223,8 @@ void Checker::declareGeneric(RoutineDecl *R){
   Used.insert(R);
   if (Prev && !Prev->getBody() && Prev->getGenericDefinition() == Prev &&
       R->getBody()) { // the definition of a forward or interface heading
+    if (R->hasParamList())
+      checkSameBorrowing(Prev, R, Id);
     Prev->setGenericDefinition(R);
     Prev->setGenericScope(Cur);
     return;
@@ -305,6 +307,7 @@ void Checker::declareGenericMethodBody(RoutineDecl *R){
     noteDeclaredHere(M);
     return;
   }
+  checkSameBorrowing(M, R, Id);
   R->setGenericScope(Cur);
   R->setClass(C);
   M->setGenericDefinition(R);
@@ -1175,7 +1178,8 @@ void Checker::declareRoutine(RoutineDecl *R){
                         "' does not match its forward declaration",
                     {Id.getRange()});
         Diags.note(Fwd->getLocation(), "forward declaration is here");
-      }
+      } else
+        checkSameBorrowing(Fwd, R, Id);
     }
     if (R->isCDecl() != Fwd->isCDecl()) {
       Diags.error(Id.Loc,
@@ -2150,6 +2154,8 @@ void Checker::checkRoutineBody(RoutineDecl *R){
     Cur->insert("result", R->getResultVar());
 
   checkBlock(*R->getBody());
+  if (!R->getParent())
+    checkBorrowFlow(R);
 
   if (R->isFunction() && !ResultAssigned.count(R) && R->getResultType() &&
       !R->getResultType()->isError())
@@ -2695,6 +2701,17 @@ void Checker::checkCallArgs(llvm::ArrayRef<VarDecl *> Params, Decl *CalleeDecl,
                                "' is of the non-null type " + quoted(PT));
     }
   }
+  // Verified code passes a borrowed value only where it stays borrowed.
+  if (LangOpts.Safe == SafeLevel::Verified &&
+      !(RD && RD->isCopyFactory())) // (a copy capture: reported above)
+    for (size_t I = 0; I < Args.size() && I < Params.size(); ++I) {
+      VarDecl *P = Params[I], *BV = borrowedParamOf(Args[I]);
+      if (P->isBorrowed() || (BV && BV->isScoped()) || // (reported above)
+          isUnsafe(Args[I]->getBeginLoc()))
+        continue;
+      noteBorrowedValue(Args[I], nullptr,
+                        "passed to a parameter that is not 'borrowed'");
+    }
 }
 
 
@@ -2988,6 +3005,9 @@ bool Checker::completeCopyFactory(RoutineDecl *F, CallExpr *E, Type *Want){
     else if (auto *BV = llvm::dyn_cast_or_null<VarDecl>(D);
              BV && BV->isParam() && BV->isBorrowed())
       Why = "a variable that is not a borrowed parameter (a closure would keep it)";
+    else
+      noteBorrowedCapture(llvm::dyn_cast_or_null<VarDecl>(D), Id.Loc,
+                          Id.getRange());
     if (Why) {
       Diags.error(Id.Loc,
                   "'" + Id.Spelling + "' in the list of what a lambda copies "
@@ -3127,6 +3147,7 @@ void Checker::noteLambdaUse(Decl *D, WithContext *W, const Identifier &Id){
                   {Id.getRange()});
       return;
     }
+    noteBorrowedCapture(Var, Id.Loc, Id.getRange());
     if (std::string Why = Var ? closureCannotUse(Var) : ""; !Why.empty()) {
       Diags.error(Id.Loc,
                   "this closure uses '" + Id.Spelling + "', " + Why +

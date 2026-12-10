@@ -4454,8 +4454,7 @@ begin
             t := check(a0);
           if ownedVarOf(a0) <> nil then
             diagOwnedEscape(ownedVarOf(a0), a0, true);
-          if borrowedParamOf(a0) <> nil then
-            diagBorrowedEscape(borrowedParamOf(a0), a0, 'returned');
+          noteBorrowedValue(a0, nil, 'returned');
           diagMoveOnlyCopy(a0, t);
           if not isError(t) and (t^.kind = tySpan) then
             checkSpanStore(a0, nil);
@@ -5573,8 +5572,9 @@ end;
 procedure finishAssign(s: PNode; targetTy, valueTy: PType);
 var
   target, savedOwnedTarget: PNode;
-  ownedV, ownedF, ov, tv, d: PDecl;
-  local, modifiable: boolean;
+  ownedV, ownedF, ov, tv, d, into: PDecl;
+  local, modifiable, scoped: boolean;
+  why: string;
 begin
   target := s^.target;
   checkIsolatedCopy(s^.value, 'assigned');
@@ -5609,28 +5609,34 @@ begin
   if not isError(valueTy) and (valueTy^.kind = tySpan) and
      (targetTy^.kind = tySpan) then
     checkSpanStore(s^.value, target);
-  { A borrowed parameter may be copied only into a local variable (not a
-    scope one: a closure's frame is not counted). }
-  ov := borrowedParamOf(s^.value);
-  if (ov <> nil) and not isError(valueTy) then
+  { A borrowed value may be copied only into a local variable (not a scope
+    one: a closure's frame is not counted), which then holds it. }
+  if not isError(valueTy) then
   begin
+    ov := borrowedParamOf(s^.value);
     tv := nil;
     if (target^.kind = nkNameRef) and (target^.refDecl <> nil) and
        (target^.refDecl^.kind = dkVar) then
       tv := target^.refDecl;
-    local := (tv <> nil) and not ov^.isScopedParam and (target^.refWith = nil) and
-             not tv^.isOwned and (curRoutine <> nil) and
-             (tv^.owner = curRoutine) and (tv^.varKind = vkVariable) and
-             ((tv^.init = nil) or tv^.isInitVar) and not tv^.isClassVar;
-    if not local then
-    begin
-      if (tv <> nil) and (tv^.varKind = vkResult) then
-        diagBorrowedEscape(ov, s^.value, 'returned')
-      else if ov^.isScopedParam then
-        diagBorrowedEscape(ov, s^.value, 'copied')
-      else
-        diagBorrowedEscape(ov, s^.value, 'stored');
-    end;
+    scoped := false;
+    if ov <> nil then
+      scoped := ov^.isScopedParam;
+    local := (tv <> nil) and not scoped;
+    if local then
+      local := (target^.refWith = nil) and not tv^.isOwned and
+               (curRoutine <> nil) and (tv^.owner = curRoutine) and
+               (tv^.varKind = vkVariable) and
+               ((tv^.init = nil) or tv^.isInitVar) and not tv^.isClassVar;
+    into := nil;
+    if local then
+      into := tv;
+    why := 'stored';
+    if scoped then
+      why := 'copied';
+    if tv <> nil then
+      if tv^.varKind = vkResult then
+        why := 'returned';
+    noteBorrowedValue(s^.value, into, why);
   end;
   diagMoveOnlyCopy(s^.value, targetTy);
   { A record with owned fields owns its objects: it is not copied. }
@@ -7868,8 +7874,7 @@ begin
     t := check(v);
   if ownedVarOf(v) <> nil then
     diagOwnedEscape(ownedVarOf(v), v, true);
-  if borrowedParamOf(v) <> nil then
-    diagBorrowedEscape(borrowedParamOf(v), v, 'yielded');
+  noteBorrowedValue(v, nil, 'yielded');
   checkLambdaEscape(v, false);
   if not isError(t) and not isError(et) and not isAssignable(et, t) and
      not convertImplicitly(v, et) then
