@@ -1,8 +1,10 @@
 name: Self-hosted
 
-# The build and the tests on a machine of ours (a Linux x86-64 runner,
-# labels self-hosted and p3-linux-x64), in a container that is removed
-# after the job: nothing a failing test leaves behind survives it.
+# The build and the tests on machines of ours: a Linux x86-64 runner (labels
+# self-hosted and p3-linux-x64), in a container that is removed after the
+# job: nothing a failing test leaves behind survives it; and a macOS ARM64
+# runner (p3-macos-arm64), where a job has no container, so it runs as a
+# user of its own and its last step empties the workspace.
 #
 # Safety, as the repository is public: no pull_request trigger (a fork can
 # never run code here), only pushes by people who can write to the
@@ -75,3 +77,39 @@ jobs:
         if: always()
         run: |
           rm -rf "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.[!.]* 2>/dev/null || true
+
+  macos-arm64:
+    runs-on: [self-hosted, macOS, ARM64, p3-macos-arm64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm" \
+            -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+
+      - name: Build
+        run: |
+          ninja -C build
+          ninja -C build p3-self
+
+      # (Homebrew's unixODBC is not on the default library path.)
+      - name: Test
+        run: |
+          export P3_ODBC_LIBDIR="$(brew --prefix unixodbc)/lib"
+          ninja -C build check
+
+      - name: Bootstrap the self-hosted compiler
+        run: ninja -C build check-bootstrap
+
+      - name: Test suite with stage 2
+        run: |
+          export P3_ODBC_LIBDIR="$(brew --prefix unixodbc)/lib"
+          P3_UNDER_TEST=$PWD/build/bootstrap/stage2/bin/p3 lit -sv build/tests
+
+      # No container here: what the job made stays on the machine.
+      - name: Clean the workspace
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.[!.]* 2>/dev/null || true
