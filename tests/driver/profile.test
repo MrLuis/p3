@@ -1,6 +1,6 @@
 ; -fprofile-instr-generate: the program writes its counts to the file named,
 ; at -O0 as with optimization, and -fprofile-instr-use takes them.
-; REQUIRES: profile-runtime
+; REQUIRES: profile-runtime, cxx-p3
 ; RUN: rm -rf %t && mkdir -p %t
 ; RUN: printf 'program h;\nprocedure used; begin writeln(1) end;\nbegin used end.\n' > %t/h.pas
 ; RUN: %p3 -O0 --fprofile-instr-generate=%t/zero.profraw %t/h.pas -o %t/zero

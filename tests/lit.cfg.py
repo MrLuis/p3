@@ -197,6 +197,9 @@ p3_under_test = os.environ.get("P3_UNDER_TEST") or \
     os.path.join(config.p3_tools_dir, "p3")
 # %p3 ignores project files, so a p3.json in a directory above the tree
 # cannot change the tests; the project tests use %p3-project.
+# What only the C++ p3 has (the profile options) says REQUIRES: cxx-p3.
+if not os.environ.get("P3_UNDER_TEST"):
+    config.available_features.add("cxx-p3")
 config.p3_under_test = p3_under_test + " -fdiagnostics-color=never --no-project"
 # The language server (tests/lsp): P3_LSP_UNDER_TEST=<path> runs the
 # transcripts against another server, as P3_UNDER_TEST does for the compiler.
