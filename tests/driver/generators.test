@@ -36,7 +36,7 @@
 ; IMPL: '"Id": ' + IntToStr(Id)
 ; IMPL-NOT: Cache
 ; ERR: bad.pas:8:5: error: type TObject cannot be serialized, mark the field [Skip]
-; DUMP: p3model{{.}}1
+; DUMP: p3model{{.}}2
 ; DUMP: type{{.}}TCustomer{{.}}record
 ; DUMP: arg{{.}}ident{{.}}Format.Json
 ; DUMP: type{{.}}TColor{{.}}enum{{.+}}19{{.}}18

@@ -53,12 +53,28 @@ end;
 
 function KindOf(const TypeName: string; out Elem: string): TKind;
 var
+  Resolved: TResolvedType;
   T: string;
   I: Integer;
   Ident: Boolean;
 begin
   T := LowerCase(Normalize(TypeName));
   Elem := '';
+  // an alias or a named array of the project is what it stands for
+  Resolved := ResolveType(TypeName);
+  if (Resolved.Kind = 'dynarray') and (Resolved.Element <> nil) and
+     (Copy(T, 1, 9) <> 'array of ') then
+  begin
+    Elem := Resolved.Element.Name;
+    Exit(tkArray);
+  end;
+  if Resolved.Name <> Normalize(TypeName) then
+  begin
+    if (Resolved.Kind = 'integer') or (Resolved.Kind = 'unsigned') or
+       (Resolved.Kind = 'float') or (Resolved.Kind = 'string') or
+       (Resolved.Kind = 'boolean') then
+      Exit(KindOf(Resolved.Name, Elem));
+  end;
   if Pos(',' + T + ',', ',integer,longint,int64,shortint,smallint,byte,word,' +
          'cardinal,longword,dword,int8,int16,int32,uint8,uint16,uint32,' +
          'nativeint,sizeint,ptrint,') > 0 then

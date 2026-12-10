@@ -50,57 +50,72 @@ begin
     end;
 end;
 
-function KindOf(const TypeName: string; out Elem: string): TKind;
+{ How a field of resolved type R is written (Elem: the elements of an array) }
+function KindOf(R: TResolvedType; out Elem: TResolvedType): TKind;
 var
-  T: string;
+  L: string;
   I: Integer;
   Ident: Boolean;
 begin
-  T := LowerCase(Normalize(TypeName));
-  Elem := '';
-  if Pos(',' + T + ',', ',integer,longint,int64,shortint,smallint,byte,word,' +
-         'cardinal,longword,dword,int8,int16,int32,uint8,uint16,uint32,' +
-         'nativeint,sizeint,ptrint,') > 0 then
+  Elem := nil;
+  L := LowerCase(R.Name);
+  if R.Kind = 'integer' then
     Exit(tkInt);
-  if Pos(',' + T + ',', ',qword,uint64,nativeuint,sizeuint,ptruint,') > 0 then
-    Exit(tkUInt);
-  if Pos(',' + T + ',', ',real,double,single,extended,') > 0 then
-    Exit(tkReal);
-  if Pos(',' + T + ',', ',string,ansistring,shortstring,utf8string,rawbytestring,') > 0 then
-    Exit(tkString);
-  if T = 'boolean' then
-    Exit(tkBool);
-  if Pos(',' + T + ',', ',pointer,pchar,pansichar,pwidechar,char,ansichar,' +
-         'widechar,variant,tobject,') > 0 then
-    Exit(tkOther);
-  if Copy(T, 1, 9) = 'array of ' then
+  if R.Kind = 'unsigned' then
   begin
-    Elem := Copy(Normalize(TypeName), 10, MaxInt);
+    if Pos(',' + L + ',', ',qword,uint64,nativeuint,sizeuint,ptruint,') > 0 then
+      Exit(tkUInt);
+    Exit(tkInt);
+  end;
+  if R.Kind = 'float' then
+    Exit(tkReal);
+  if R.Kind = 'string' then
+    Exit(tkString);
+  if R.Kind = 'boolean' then
+    Exit(tkBool);
+  if R.Kind = 'dynarray' then
+  begin
+    Elem := R.Element;
     Exit(tkArray);
   end;
-  Ident := T <> '';
-  for I := 1 to Length(T) do
-    if not (T[I] in ['a'..'z', '0'..'9', '_', '.']) then
-      Ident := False;
-  if Ident then
-    Result := tkNamed
-  else
-    Result := tkOther;
+  if (R.Kind = 'record') or (R.Kind = 'class') or (R.Kind = 'enum') then
+  begin
+    if R.HasAttribute('Json') then
+      Exit(tkNamed);
+    Exit(tkOther);
+  end;
+  if R.Kind = 'unknown' then
+  begin
+    // not declared in the project: a name may have JsonWrite and JsonRead
+    // written by hand (or by another generator's unit)
+    Ident := L <> '';
+    for I := 1 to Length(L) do
+      if not (L[I] in ['a'..'z', '0'..'9', '_', '.']) then
+        Ident := False;
+    if Ident and (Pos(',' + L + ',', ',variant,tobject,') = 0) then
+      Exit(tkNamed);
+  end;
+  Result := tkOther;
 end;
 
-{ Can values of TypeName be written? (the reason in Why if not) }
-function Supported(const TypeName: string; out Why: string): Boolean;
+{ Can values of type R be written? (the reason in Why if not) }
+function Supported(R: TResolvedType; out Why: string): Boolean;
 var
-  Elem: string;
+  Elem: TResolvedType;
 begin
   Why := '';
-  case KindOf(TypeName, Elem) of
+  case KindOf(R, Elem) of
     tkArray: Result := Supported(Elem, Why);
     tkOther:
       begin
-        Why := 'a field of type ' + Normalize(TypeName) +
-               ' cannot be read or written as JSON (only numbers, strings, ' +
-               'booleans, dynamic arrays and [Json] types); mark it [Skip]';
+        if (R.Kind = 'record') or (R.Kind = 'class') or (R.Kind = 'enum') then
+          Why := 'a field of type ' + R.Name + ', a ' + R.Kind +
+                 ' not marked [Json], cannot be read or written as JSON; ' +
+                 'mark ' + R.Name + ' [Json], or the field [Skip]'
+        else
+          Why := 'a field of type ' + R.Name + ' cannot be read or written ' +
+                 'as JSON (only numbers, strings, booleans, dynamic arrays ' +
+                 'and [Json] types); mark it [Skip]';
         Result := False;
       end;
   else
@@ -123,17 +138,18 @@ begin
 end;
 
 { lines that write E (of type TypeName) }
-procedure EmitWrite(W: TSourceWriter; const TypeName, E, Ind: string);
+procedure EmitWrite(W: TSourceWriter; R: TResolvedType; const E, Ind: string);
 var
-  Elem, J: string;
+  Elem: TResolvedType;
+  J: string;
 begin
-  case KindOf(TypeName, Elem) of
+  case KindOf(R, Elem) of
     tkInt: Put(W, Ind + 'W.Value(Int64(' + E + '));');
     tkUInt: Put(W, Ind + 'W.ValueUInt64(' + E + ');');
     tkReal: Put(W, Ind + 'W.Value(' + E + ');');
     tkString: Put(W, Ind + 'W.Value(' + E + ');');
     tkBool: Put(W, Ind + 'W.Value(' + E + ');');
-    tkNamed: Put(W, Ind + Normalize(TypeName) + '.JsonWrite(W, ' + E + ');');
+    tkNamed: Put(W, Ind + Normalize(R.Name) + '.JsonWrite(W, ' + E + ');');
     tkArray:
       begin
         J := 'J' + IntToStr(Depth);
@@ -150,17 +166,18 @@ begin
 end;
 
 { lines that read the current value into T (of type TypeName) }
-procedure EmitRead(W: TSourceWriter; const TypeName, T, Ind: string);
+procedure EmitRead(W: TSourceWriter; R: TResolvedType; const T, Ind: string);
 var
-  Elem, N: string;
+  Elem: TResolvedType;
+  N: string;
 begin
-  case KindOf(TypeName, Elem) of
+  case KindOf(R, Elem) of
     tkInt: Put(W, Ind + T + ' := R.AsInt64;');
     tkUInt: Put(W, Ind + T + ' := R.AsUInt64;');
     tkReal: Put(W, Ind + T + ' := R.AsDouble;');
     tkString: Put(W, Ind + T + ' := R.AsString;');
     tkBool: Put(W, Ind + T + ' := R.AsBoolean;');
-    tkNamed: Put(W, Ind + T + ' := ' + Normalize(TypeName) + '.JsonRead(R);');
+    tkNamed: Put(W, Ind + T + ' := ' + Normalize(R.Name) + '.JsonRead(R);');
     tkArray:
       begin
         N := 'N' + IntToStr(Depth);
@@ -297,7 +314,7 @@ begin
     F := T.Fields[I];
     if F.HasAttribute('Skip') then
       Continue;
-    if not Supported(F.TypeName, Why) then
+    if not Supported(F.Resolved, Why) then
     begin
       W.Error(F, Why);
       Continue;
@@ -319,7 +336,7 @@ begin
          T.Name + ');');
   { (the body first, to know its locals) }
   for I := 0 to Length(Fields) - 1 do
-    EmitWrite(nil, Fields[I].TypeName, 'V.' + Fields[I].Name, '  ');
+    EmitWrite(nil, Fields[I].Resolved, 'V.' + Fields[I].Name, '  ');
   EmitLocals(W, 'J');
   W.Line('begin');
   if IsClass then
@@ -334,7 +351,7 @@ begin
   for I := 0 to Length(Fields) - 1 do
   begin
     W.Line('  W.Key(' + Quoted(JsonNameOf(Fields[I])) + ');');
-    EmitWrite(W, Fields[I].TypeName, 'V.' + Fields[I].Name, '  ');
+    EmitWrite(W, Fields[I].Resolved, 'V.' + Fields[I].Name, '  ');
   end;
   W.Line('  W.EndObject;');
   W.Line('end;');
@@ -343,7 +360,7 @@ begin
   Depth := 0;
   MaxDepth := 0;
   for I := 0 to Length(Fields) - 1 do
-    EmitRead(nil, Fields[I].TypeName, 'V.' + Fields[I].Name, '');
+    EmitRead(nil, Fields[I].Resolved, 'V.' + Fields[I].Name, '');
   W.Line('class function ' + T.Name + '.JsonRead(R: TJsonReader): ' + T.Name + ';');
   EmitLocals(W, 'N');
   W.Line('var');
@@ -372,7 +389,7 @@ begin
     W.Line('    begin');
     W.Line('      R.Read;');
     Target := 'V.' + F.Name;
-    EmitRead(W, F.TypeName, Target, '      ');
+    EmitRead(W, F.Resolved, Target, '      ');
     W.Line('    end');
   end;
   if First then

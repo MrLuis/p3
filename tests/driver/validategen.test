@@ -1,0 +1,26 @@
+; The validate generator of p3's library (--generator=validate): records and
+; classes marked [Validate] get Validate (the first problem, or '') and
+; EnsureValid, from [Required], [Range], [MinLength] and [MaxLength] on
+; their fields; aliases and named arrays are what they stand for, and
+; nested [Validate] types are checked too.
+; RUN: rm -rf %t.gen
+; RUN: %p3 --mode=objfpc --generator=validate --generated-dir=%t.gen %S/Inputs/validategen/main.pas -o %t
+; RUN: %t | FileCheck %s
+; An attribute on a field it does not suit: an error at the field.
+; RUN: not %p3 --mode=objfpc --generator=validate --generated-dir=%t.bad %S/Inputs/validategen/bad.pas -o %t.x 2>&1 | FileCheck --check-prefix=BAD %s
+; CHECK: []
+; CHECK-NEXT: Name: must have at least 2
+; CHECK-NEXT: Age: must be between 0 and 150
+; CHECK-NEXT: Balance: must be between -1.5 and 1.5
+; CHECK-NEXT: Aliases: must have at least 1
+; CHECK-NEXT: Home.Zip: must have at most 5
+; CHECK-NEXT: Others[1].City: is required
+; CHECK-NEXT: []
+; CHECK-NEXT: TPerson is not valid: Age: must be between 0 and 150
+; CHECK-NEXT: Lead: is required
+; CHECK-NEXT: Lead: is required
+; CHECK-NEXT: Lead.Lead: is required
+; BAD: bad.pas:8:{{[0-9]+}}: error: [Range] needs a number, not string (string)
+; BAD: bad.pas:9:{{[0-9]+}}: error: [Required] needs a string, an array or a class, not Integer (integer)
+; BAD: bad.pas:10:{{[0-9]+}}: error: [MinLength] needs a string or an array, not Boolean (boolean)
+; BAD: bad.pas:11:{{[0-9]+}}: error: [Range] takes a minimum and a maximum

@@ -6,6 +6,10 @@ interface
 uses json;
 
 type
+  { an alias and a named array are written as what they stand for }
+  TYears = Integer;
+  TLabels = array of string;
+
   [Json]
   TRole = (Admin, Editor, Viewer);
 
@@ -27,6 +31,8 @@ type
     Tags: array of string;
     Matrix: array of array of Integer;
     Others: array of TAddress;
+    Age: TYears;
+    Labels: TLabels;
     [Skip] Cache: Pointer;
   end;
 

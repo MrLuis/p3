@@ -1217,8 +1217,30 @@ only when the model of the types it handles (or the generator) changes; it
 stops after `--generator-timeout` seconds (30), with a memory limit where the
 system has one. It is not sandboxed otherwise: it is a native program, so
 only use generators you trust. In `p3.json`: `generators`, `generatedDir`,
-`generatorTimeout`. Not done yet: generics and properties in the model, a
-generator that uses the output of another, resolved types in the model.
+`generatorTimeout`. Not done yet: generics and properties in the model.
+
+**Resolved types.** A field's type is given as written, and the model also
+says what the project's types are, so a generator can ask what it stands for:
+`F.Resolved` (or `ResolveType('TTags')`, `M.ResolvedResult`, `P.Resolved`)
+gives a `TResolvedType` with `Kind` (`integer`, `unsigned`, `float`,
+`boolean`, `char`, `string`, `enum`, `record`, `class`, `interface`, `array`,
+`dynarray`, `set`, `pointer`, `procedural` or `unknown`: not declared in the
+project), `Name` (the declared type, aliases followed), `Element` (of an array
+or a set) and the type's attributes (`HasAttribute('Json')`). The types are
+those of the project's sources, not of the library.
+
+**Generator chaining.** Generators run in the order of `p3.json`, and each
+sees what the earlier ones declared for a type (`T.Generated`,
+`T.FindGenerated('ToJson')`: the generator, the kind, the name and the text),
+so a generator can build on another's members; one that declares a member an
+earlier generator declared is an error.
+
+The library has three generators: `json` and `xml` (types marked `[Json]` and
+`[Xml]`, with the units of the same names) and `validate` (`[Validate]`:
+`Validate: string` returns the first problem or an empty string, and
+`EnsureValid` raises; fields take `[Required]`, `[Range(Min, Max)]`,
+`[MinLength(N)]` and `[MaxLength(N)]`, and fields of other `[Validate]` types
+are checked too).
 
 [`examples/generators`](examples/generators/README.md) is a project with
 two generators (enumeration names, JSON) and compiletime constants.

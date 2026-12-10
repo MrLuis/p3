@@ -27,12 +27,14 @@
 #include "p3/Sema/Sema.h"
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cctype>
 #include <map>
 #include <memory>
 #include <set>
@@ -185,11 +187,67 @@ class ModelBuilder {
     }
   }
 
+  const GeneratedMembers *Generated = nullptr;
+  std::map<std::string, std::pair<unsigned, unsigned>> *Locs = nullptr;
+
 public:
   unsigned NumTypes = 0;
 
   ModelBuilder(const SourceManager &SM, llvm::StringRef Attr)
       : SM(SM), Attr(Attr) {}
+
+  void setGenerated(const GeneratedMembers *G,
+                    std::map<std::string, std::pair<unsigned, unsigned>> *L) {
+    Generated = G;
+    Locs = L;
+  }
+
+  /// A type of the project: `known name kind target attributes`. The kind
+  /// is record, class, enum, interface, alias (target: the type it is),
+  /// array, dynarray or set (target: the whole type as written), pointer,
+  /// procedural, subrange or other.
+  void known(TypeDecl *TD) {
+    TypeSpec *TS = TD->getTypeSpec();
+    if (!TS || TD->isGeneric())
+      return;
+    const char *Kind = "other";
+    std::string Target;
+    if (llvm::isa<RecordTypeSpec>(TS))
+      Kind = "record";
+    else if (auto *CS = llvm::dyn_cast<ClassTypeSpec>(TS)) {
+      if (CS->isForward())
+        return;
+      Kind = "class";
+    } else if (llvm::isa<EnumTypeSpec>(TS))
+      Kind = "enum";
+    else if (llvm::isa<InterfaceTypeSpec>(TS))
+      Kind = "interface";
+    else if (llvm::isa<NamedTypeSpec>(TS)) {
+      Kind = "alias";
+      Target = typeText(TS);
+    } else if (llvm::isa<ArrayTypeSpec>(TS)) {
+      Kind = "array";
+      Target = typeText(TS);
+    } else if (llvm::isa<DynArrayTypeSpec>(TS)) {
+      Kind = "dynarray";
+      Target = typeText(TS);
+    } else if (llvm::isa<SetTypeSpec>(TS)) {
+      Kind = "set";
+      Target = typeText(TS);
+    } else if (llvm::isa<PointerTypeSpec>(TS))
+      Kind = "pointer";
+    else if (llvm::isa<RoutineTypeSpec>(TS))
+      Kind = "procedural";
+    else if (llvm::isa<SubrangeTypeSpec>(TS))
+      Kind = "subrange";
+    std::string Attrs;
+    for (const Attribute &A : TD->getAttributes()) {
+      if (!Attrs.empty())
+        Attrs += ',';
+      Attrs += A.Name.Spelling.str();
+    }
+    line("known", {TD->getName().Spelling.str(), Kind, Target, Attrs});
+  }
 
   void add(TypeDecl *TD) {
     TypeSpec *TS = TD->getTypeSpec();
@@ -214,9 +272,9 @@ public:
     } else {
       return;
     }
-    if (Out.empty())
-      Out = "p3model\t1\n";
     auto [L, C] = pos(TD->getLocation());
+    if (Locs)
+      (*Locs)[TD->getName().Name.str()] = {std::stoul(L), std::stoul(C)};
     line("type", {TD->getName().Spelling.str(), Kind, Parent, L, C});
     attrs(TD);
     for (Decl *M : All)
@@ -226,28 +284,96 @@ public:
         auto [VL, VC] = pos(V.Loc);
         line("value", {V.Spelling.str(), VL, VC});
       }
+    if (Generated) {
+      auto It = Generated->find(TD->getName().Name.str());
+      if (It != Generated->end())
+        for (const GeneratedMember &G : It->second)
+          line("generated", {G.Generator, G.Kind, G.Name, G.Text});
+    }
     line("endtype", {});
     ++NumTypes;
   }
 
   std::string take() { return std::move(Out); }
+  /// The `known` lines go before the types; they are written once.
+  void start() { Out = "p3model\t2\n"; }
 };
 
 } // namespace
 
+namespace {
+
+/// The declarations of a unit's interface and implementation, or of a
+/// program's block.
+void declsOf(Decl *Root, llvm::SmallVectorImpl<Decl *> &Out, bool Intf) {
+  if (auto *U = llvm::dyn_cast<UnitDecl>(Root)) {
+    Out.append(U->getInterface()->getDecls().begin(),
+               U->getInterface()->getDecls().end());
+    if (!Intf)
+      Out.append(U->getImplementation()->getDecls().begin(),
+                 U->getImplementation()->getDecls().end());
+  } else if (auto *P = llvm::dyn_cast<ProgramDecl>(Root)) {
+    Out.append(P->getBlock()->getDecls().begin(),
+               P->getBlock()->getDecls().end());
+  }
+}
+
+} // namespace
+
 std::string p3::buildModel(const SourceManager &SM, Decl *Root,
-                           llvm::StringRef AttrLower, unsigned &NumTypes) {
+                           llvm::StringRef AttrLower, unsigned &NumTypes,
+                           llvm::ArrayRef<Decl *> Others,
+                           const GeneratedMembers *Generated,
+                           std::map<std::string, std::pair<unsigned, unsigned>> *Locs) {
   ModelBuilder B(SM, AttrLower);
-  llvm::ArrayRef<Decl *> Decls;
-  if (auto *U = llvm::dyn_cast<UnitDecl>(Root))
-    Decls = U->getInterface()->getDecls();
-  else if (auto *P = llvm::dyn_cast<ProgramDecl>(Root))
-    Decls = P->getBlock()->getDecls();
-  for (Decl *D : Decls)
+  B.setGenerated(Generated, Locs);
+  llvm::SmallVector<Decl *, 64> Own;
+  declsOf(Root, Own, /*Intf=*/true);
+  // the types of the project, this file's first
+  B.start();
+  llvm::SmallVector<Decl *, 64> All;
+  declsOf(Root, All, /*Intf=*/false);
+  for (Decl *O : Others)
+    declsOf(O, All, /*Intf=*/false);
+  for (Decl *D : All)
+    if (auto *TD = llvm::dyn_cast<TypeDecl>(D))
+      B.known(TD);
+  for (Decl *D : Own)
     if (auto *TD = llvm::dyn_cast<TypeDecl>(D))
       B.add(TD);
   NumTypes = B.NumTypes;
+  if (!NumTypes)
+    return "";
   return B.take();
+}
+
+GeneratedMember p3::describeGeneratedMember(llvm::StringRef Decl) {
+  GeneratedMember G;
+  llvm::StringRef S = Decl.ltrim();
+  auto Word = [&]() {
+    size_t N = 0;
+    while (N < S.size() && (std::isalnum((unsigned char)S[N]) || S[N] == '_'))
+      ++N;
+    llvm::StringRef W = S.substr(0, N);
+    S = S.drop_front(N).ltrim();
+    return W;
+  };
+  llvm::StringRef W = Word();
+  if (W.equals_insensitive("class")) { // class function, class procedure
+    G.Kind = "";
+    W = Word();
+  }
+  std::string K = W.lower();
+  if (K == "function" || K == "procedure" || K == "constructor" ||
+      K == "destructor" || K == "property") {
+    G.Kind = K;
+    G.Name = Word().str();
+  } else {
+    G.Kind = "field";
+    G.Name = W.str();
+  }
+  G.Text = Decl.str();
+  return G;
 }
 
 //===----------------------------------------------------------------------===//
@@ -364,6 +490,15 @@ bool writeIfChanged(llvm::StringRef Path, llvm::StringRef Text) {
   if (readFileText(Path, Old) && Old == Text)
     return true;
   return writeText(Path, Text);
+}
+
+/// A declaration without the white space and case that do not matter.
+std::string normalizedDecl(llvm::StringRef S) {
+  std::string R;
+  for (char C : S)
+    if (!std::isspace((unsigned char)C))
+      R += (char)std::tolower((unsigned char)C);
+  return R;
 }
 
 /// What the generators wrote for one type.
@@ -617,11 +752,21 @@ bool Driver::runGenerators(bool ReadOnly) {
     QuietParse &Q = *F.Q;
     std::vector<TypeOutput> Types;
     std::map<std::string, size_t> TypeIndex;
+    // what the generators declared, in their order: each sees what the
+    // earlier ones did (generator chaining), and none may declare what
+    // another did
+    GeneratedMembers Declared;
+    std::map<std::string, std::pair<unsigned, unsigned>> TypeLocs;
+    std::vector<Decl *> Others;
+    for (Parsed &O : Files)
+      if (&O != &F)
+        Others.push_back(O.Q->Root);
     for (const GeneratorInfo &G : Gens) {
       if (G.Attr.empty())
         continue;
       unsigned NumTypes = 0;
-      std::string Model = buildModel(SM, Q.Root, G.Attr, NumTypes);
+      std::string Model = buildModel(SM, Q.Root, G.Attr, NumTypes, Others,
+                                     &Declared, &TypeLocs);
       if (!NumTypes)
         continue;
       llvm::SmallString<256> ModelPath(GenDir), OutPath(GenDir);
@@ -676,6 +821,28 @@ bool Driver::runGenerators(bool ReadOnly) {
           Cur = &Types[It->second];
         } else if (Tag == "member" && Cur && Fs.size() >= 2) {
           Cur->Members.push_back(Fs[1]);
+          GeneratedMember M = describeGeneratedMember(Fs[1]);
+          M.Generator = G.Name;
+          std::string Key = llvm::StringRef(Cur->Name).lower();
+          for (const GeneratedMember &Old : Declared[Key]) {
+            bool Same = Old.Kind == "field" || M.Kind == "field" ||
+                        M.Kind == "property" || Old.Kind == "property"
+                            ? llvm::StringRef(Old.Name).equals_insensitive(M.Name)
+                            : normalizedDecl(Old.Text) == normalizedDecl(M.Text);
+            if (Same && Old.Generator != M.Generator) {
+              auto Loc = TypeLocs.find(Key);
+              SourceLocation L =
+                  Loc == TypeLocs.end()
+                      ? SourceLocation()
+                      : locAt(SM, Q.FID, Loc->second.first, Loc->second.second);
+              Diags.error(L, "generator '" + G.Name + "' declares '" + M.Name +
+                                 "' for " + Cur->Name + ", which generator '" +
+                                 Old.Generator + "' declared already");
+              OK = false;
+              break;
+            }
+          }
+          Declared[Key].push_back(std::move(M));
         } else if (Tag == "line" && Cur && Fs.size() >= 2) {
           Cur->Impl.push_back(Fs[1]);
         } else if (Tag == "decl" && Cur && Fs.size() >= 2) {

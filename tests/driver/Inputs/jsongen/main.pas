@@ -25,6 +25,9 @@ begin
   P.Matrix[1][0] := 3;
   SetLength(P.Others, 1);
   P.Others[0].City := 'Paris';
+  P.Age := 36;
+  SetLength(P.Labels, 1);
+  P.Labels[0] := 'first';
   S := P.ToJson;
   WriteLn(S);
   Q := TPerson.FromJson(S);
