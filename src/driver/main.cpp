@@ -106,6 +106,12 @@ static cl::opt<bool> SeparateUnits(
              "<unit>.o next to its source)"),
     cl::cat(P3Category));
 
+static cl::opt<bool> Incremental(
+    "fincremental",
+    cl::desc("With -fseparate-units: compile the units whose object is "
+             "missing or out of date (the others are left alone), then link"),
+    cl::cat(P3Category));
+
 static cl::opt<bool> WholeProgram(
     "fwhole-program",
     cl::desc("With -fseparate-units, from -O1: optimize the units' code as "
@@ -397,6 +403,7 @@ int main(int argc, char **argv) {
   }
   Opts.SeparateUnits = SeparateUnits;
   Opts.WholeProgram = WholeProgram;
+  Opts.Incremental = Incremental;
   Opts.TargetTriple = TargetTriple;
 #ifdef P3_EMBED_LLD
   if (cl::getRegisteredOptions().lookup("mcpu")->getNumOccurrences()) {

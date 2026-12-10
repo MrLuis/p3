@@ -1700,6 +1700,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `tests` | files and directories with the project's unit tests, which `p3 test` runs when it is given none | none |
 | `separateUnits` | link separately compiled units (like `--fseparate-units`) | false |
 | `wholeProgram` | with `separateUnits`, optimize the units as part of the program (like `--fwhole-program`) | false |
+| `incremental` | with `separateUnits`, compile the units whose object is missing or out of date before linking (like `--fincremental`) | false |
 | `unitPaths` | array of directories added to the unit search path (like `-I`) | — |
 | `defines` | array of symbols defined for conditional compilation (like `-d`) | — |
 | `libraryPaths` | array of directories added to the linker's search path (like `-L`) | — |
@@ -1808,6 +1809,15 @@ interface also recompiles the units that use it, and changing a flag
 recompiles them all. A unit with `{$I file}` is never skipped (the stamps do not
 see the included file), nor is one compiled with source generators. A compile that fails leaves the
 object and its stamp as they were.
+
+**`--fincremental`** (or `"incremental": true` in `p3.json`), with
+`-fseparate-units`, does the whole build: before linking, the program compiles
+the units whose object is missing or out of date, and those that the units'
+implementations use, by running `p3 -c` on each with the program's options
+(the ones that leave an object alone leave it alone), then links. After
+editing one unit, `p3 --fincremental main.pas` compiles that unit (and those
+whose interface it changed) and links; a unit that does not compile stops the
+build. The units of p3's library are not built: they come precompiled.
 
 ### Unit tests: `p3 test`
 

@@ -24,6 +24,8 @@ var
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
   rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
+  { -fincremental: compile the units whose object is out of date first }
+  incremental: boolean;
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
@@ -192,6 +194,7 @@ begin
   helpLine('  --fno-range-checks           - Disable runtime range checks (subranges, array indices, ...)');
   helpLine('  --fno-zero-init              - Do not zero local arrays, records and strings (the default from -O1)');
   helpLine('  --fseparate-units            - Link separately compiled units (each compiled with -c to <unit>.o next to its source)');
+  helpLine('  --fincremental               - With -fseparate-units: compile the units whose object is missing or out of date (the others are left alone), then link');
   helpLine('  --fwhole-program             - With -fseparate-units, from -O1: optimize the units'' code as part of the program instead of linking their objects');
   helpLine('  --fzero-init                 - Local arrays, records and strings start zeroed (the default at -O0)');
   helpLine('  -g                           - Generate debug information');
@@ -217,7 +220,7 @@ begin
 end;
 
 const
-  numFlags = 33;
+  numFlags = 34;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -225,7 +228,8 @@ const
     'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
-    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze');
+    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
+    'fincremental');
   numValueOpts = 21;
   valueOptNames: array[1..numValueOpts] of string = (
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
@@ -397,6 +401,7 @@ begin
   if s.hasVerbose and not givenVerbose then
     verboseMode := s.verbose;
   separateUnits := separateUnits or s.separateUnits;
+  incremental := incremental or s.incremental;
   if s.wholeProgram then
     enableWholeProgram;
   werror := werror or s.warningsAsErrors;
@@ -505,6 +510,7 @@ begin
   startMillis := sysClockMillis;
   keepUnused := false;
   separateUnits := false;
+  incremental := false;
   projectFile := '';
   taskName := '';
   noProject := false;
@@ -656,6 +662,8 @@ begin
       debugInfo := true
     else if name = 'fseparate-units' then
       separateUnits := true
+    else if name = 'fincremental' then
+      incremental := true
     else if name = 'no-project' then
       noProject := true
     else if name = 'project' then
@@ -1779,6 +1787,155 @@ begin
   end;
 end;
 
+{ The options that compile one unit as the program is compiled: every one
+  that changes what an object is (Driver.cpp's unitCompileOptions). }
+procedure unitCompileOptions(var args: TPtrList);
+var
+  i: longint;
+begin
+  listAdd(args, intern('--no-project'));
+  case mode of
+    lmISO: listAdd(args, intern('--mode=iso'));
+    lmTP: listAdd(args, intern('--mode=tp'));
+  else
+    listAdd(args, intern('--mode=objfpc'));
+  end;
+  case safeLevel of
+    slStandard: listAdd(args, intern('--safe=standard'));
+    slChecked: listAdd(args, intern('--safe=checked'));
+  else
+    listAdd(args, intern('--safe=verified'));
+  end;
+  if sizeLevel = 1 then
+    listAdd(args, intern('-Os'))
+  else if sizeLevel = 2 then
+    listAdd(args, intern('-Oz'))
+  else
+    listAdd(args, intern('-O' + intToStr(optLevel)));
+  if debugInfo then
+    listAdd(args, intern('-g'));
+  if codeView then
+    listAdd(args, intern('--debug-format=codeview'));
+  if targetTriple <> '' then
+    listAdd(args, intern('--target=' + targetTriple));
+  if targetCPU <> 'generic' then
+    listAdd(args, intern('-mcpu=' + targetCPU));
+  if targetFeatures^.len > 0 then
+    listAdd(args, intern('-mattr=' + nameStr(targetFeatures)));
+  for i := 0 to includeDirs.count - 1 do
+    listAdd(args, intern('-I' + nameStr(PName(listGet(includeDirs, i)))));
+  for i := 0 to commandLineDefines.count - 1 do
+    listAdd(args, intern('-d' + nameStr(PName(listGet(commandLineDefines, i)))));
+  if not rangeChecksOn then
+    listAdd(args, intern('-fno-range-checks'));
+  if not overflowChecksOn then
+    listAdd(args, intern('-fno-overflow-checks'));
+  if fastMath then
+    listAdd(args, intern('-ffast-math'));
+  if zeroInitOpt > 0 then
+    listAdd(args, intern('-fzero-init'))
+  else if zeroInitOpt < 0 then
+    listAdd(args, intern('-fno-zero-init'));
+  if keepUnused then
+    listAdd(args, intern('-fkeep-unused'));
+  if werror then
+    listAdd(args, intern('--Werror'));
+end;
+
+function ifQueued(const queue: TPtrList; const path: string): boolean;
+var
+  i: longint;
+begin
+  ifQueued := true;
+  for i := 0 to queue.count - 1 do
+    if nameStr(PName(listGet(queue, i))) = path then
+      exit;
+  ifQueued := false;
+end;
+
+{ -fincremental: compiles the units of the program, and those that their
+  implementations use, with p3 -c, which leaves an object that is up to date
+  alone. The objects of the latter go to extra, to be linked too (Driver.cpp's
+  buildUnits). }
+function buildUnits(var extra: TPtrList): boolean;
+var
+  queue, dirs, args: TPtrList;
+  lib, src, obj, depPath, p3i: string;
+  i, j, f, line, col, pass, fromUnits: longint;
+  u: PDecl;
+  timedOut: boolean;
+  h: TIfHeader;
+begin
+  buildUnits := false;
+  listInit(queue);
+  listInit(dirs);
+  listAdd(dirs, intern(pathDirName(inputFile)));
+  for i := 0 to includeDirs.count - 1 do
+    listAdd(dirs, listGet(includeDirs, i));
+  lib := findUnitLibrary;
+  listAdd(dirs, intern(lib));
+  for i := 0 to units.count - 1 do
+  begin
+    u := PDecl(listGet(units, i));
+    smPresumed(u^.loc, f, line, col);
+    src := smFileName(f);
+    if copy(src, length(src) - 3, 4) = '.p3i' then
+    begin
+      src := replaceExt(src, '.pas');
+      if not sysFileExists(src) then
+        src := replaceExt(src, '.pp');
+    end;
+    if (pathDirName(src) <> lib) and not ifQueued(queue, src) then
+      listAdd(queue, intern(src));
+  end;
+  fromUnits := queue.count;
+  for pass := 0 to 1 do
+  begin
+    i := 0;
+    while i < queue.count do
+    begin
+      src := nameStr(PName(listGet(queue, i)));
+      obj := replaceExt(src, '.o');
+      listInit(args);
+      listAdd(args, intern(sysExecutablePath));
+      listAdd(args, intern('-c'));
+      listAdd(args, intern(src));
+      listAdd(args, intern('-o'));
+      listAdd(args, intern(obj));
+      unitCompileOptions(args);
+      timedOut := false;
+      if execArgs(args, '', '', '', 0, timedOut) <> 0 then
+      begin
+        diagError(noLoc, 'unit ''' + stem(src) + ''' failed to compile');
+        exit;
+      end;
+      if pass = 0 then
+      begin
+        p3i := replaceExt(obj, '.p3i');
+        ifReadHeader(p3i, h);
+        j := 0;
+        while j < h.deps.count do
+        begin
+          if ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, j))), dirs, depPath) and
+             (pathDirName(depPath) <> lib) and not ifQueued(queue, depPath) then
+          begin
+            listAdd(queue, intern(depPath));
+            listAdd(extra, intern(replaceExt(depPath, '.o')));
+          end;
+          j := j + 2;
+        end;
+        listFree(h.deps);
+      end;
+      i := i + 1;
+    end;
+    { units found in the implementations were compiled after those that use
+      them: once more, so that what was stamped before them is current }
+    if queue.count = fromUnits then
+      break;
+  end;
+  buildUnits := true;
+end;
+
 function findUnitObjects(var objects: TPtrList; required: boolean): boolean;
 var
   i, f, line, col: longint;
@@ -2043,7 +2200,7 @@ var
   kind: TOutputKind;
   modLayout: string;
   isUnit: boolean;
-  unitObjects, extLibs: TPtrList;
+  unitObjects, extraObjects, extLibs: TPtrList;
   analysisDirs: TPtrList;
   i: longint;
 
@@ -2243,8 +2400,13 @@ begin
         if not moduleLayout(targetTriple, modLayout) then
           leave(1);
         listInit(unitObjects);
+        listInit(extraObjects);
+        if incremental and separateUnits and not buildUnits(extraObjects) then
+          leave(1);
         if separateUnits and not findUnitObjects(unitObjects, action = actExe) then
           leave(1);
+        for i := 0 to extraObjects.count - 1 do
+          listAdd(unitObjects, listGet(extraObjects, i));
         listInit(extLibs);
         for i := 0 to units.count - 1 do
         begin

@@ -28,6 +28,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -469,6 +470,111 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
     return false;
   }
   OS << Text;
+  return true;
+}
+
+/// The command line that compiles one unit as the program is compiled:
+/// every option that changes what an object is (see objectFlags).
+std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
+  static const char *const Modes[] = {"iso", "tp", "objfpc"};
+  static const char *const Safes[] = {"standard", "checked", "verified"};
+  std::vector<std::string> A{"--no-project",
+                             std::string("--mode=") + Modes[static_cast<int>(O.Mode)],
+                             std::string("--safe=") + Safes[static_cast<int>(O.Safe)]};
+  if (O.SizeLevel)
+    A.push_back(O.SizeLevel == 1 ? "-Os" : "-Oz");
+  else
+    A.push_back("-O" + std::to_string(O.OptLevel));
+  if (O.DebugInfo)
+    A.push_back("-g");
+  if (O.CodeView)
+    A.push_back("--debug-format=codeview");
+  if (!O.TargetTriple.empty())
+    A.push_back("--target=" + O.TargetTriple);
+  if (O.TargetCPU != "generic")
+    A.push_back("-mcpu=" + O.TargetCPU);
+  if (!O.TargetFeatures.empty())
+    A.push_back("-mattr=" + O.TargetFeatures);
+  for (const std::string &D : O.IncludeDirs)
+    A.push_back("-I" + D);
+  for (const std::string &D : O.Defines)
+    A.push_back("-d" + D);
+  if (!O.RangeChecks)
+    A.push_back("-fno-range-checks");
+  if (!O.OverflowChecks)
+    A.push_back("-fno-overflow-checks");
+  if (O.FastMath)
+    A.push_back("-ffast-math");
+  if (O.ZeroInit)
+    A.push_back(*O.ZeroInit ? "-fzero-init" : "-fno-zero-init");
+  if (O.KeepUnused)
+    A.push_back("-fkeep-unused");
+  if (O.WarningsAsErrors)
+    A.push_back("--Werror");
+  return A;
+}
+
+/// -fincremental: compiles the units of a program, and those that their
+/// implementations use, with `p3 -c`, which leaves an object that is up to
+/// date alone. The objects of the latter go to Extra, to be linked too.
+bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
+                SourceManager &SM, std::vector<std::string> &Extra,
+                DiagnosticsEngine &Diags) {
+  std::vector<std::string> Dirs{llvm::sys::path::parent_path(Opts.InputFile).str()};
+  Dirs.insert(Dirs.end(), Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
+  std::string Lib = findUnitLibrary();
+  Dirs.push_back(Lib);
+  std::vector<std::string> Queue;
+  std::set<std::string> Seen;
+  auto Add = [&](llvm::StringRef Path) {
+    if (llvm::sys::path::parent_path(Path) == Lib || !Seen.insert(Path.str()).second)
+      return false;
+    Queue.push_back(Path.str());
+    return true;
+  };
+  for (UnitDecl *U : Units) {
+    llvm::SmallString<256> Src(SM.getPresumedLoc(U->getLocation()).Filename);
+    if (llvm::sys::path::extension(Src) == ".p3i") {
+      llvm::sys::path::replace_extension(Src, "pas");
+      if (!llvm::sys::fs::exists(Src))
+        llvm::sys::path::replace_extension(Src, "pp");
+    }
+    Add(Src);
+  }
+  size_t FromUnits = Queue.size();
+  std::string Self = selfExecutable();
+  std::vector<std::string> Options = unitCompileOptions(Opts);
+  for (int Pass = 0; Pass < 2; ++Pass) {
+    for (size_t I = 0; I < Queue.size(); ++I) {
+      llvm::SmallString<256> Obj(Queue[I]);
+      llvm::sys::path::replace_extension(Obj, "o");
+      std::vector<std::string> Args{Self, "-c", Queue[I], "-o", std::string(Obj)};
+      Args.insert(Args.end(), Options.begin(), Options.end());
+      std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
+      std::string Err;
+      if (llvm::sys::ExecuteAndWait(Self, Refs, std::nullopt, {}, 0, 0, &Err) != 0) {
+        Diags.error("unit '" + llvm::sys::path::stem(Queue[I]) +
+                    "' failed to compile" + (Err.empty() ? "" : ": " + Err));
+        return false;
+      }
+      if (Pass > 0)
+        continue;
+      llvm::SmallString<256> P3I(Obj);
+      llvm::sys::path::replace_extension(P3I, "p3i");
+      for (const auto &Dep : readInterfaceHeader(P3I).Deps) {
+        std::string Path;
+        if (findUnitSourceNamed(Dep.first, Dirs, Path) && Add(Path)) {
+          llvm::SmallString<256> O(Path);
+          llvm::sys::path::replace_extension(O, "o");
+          Extra.push_back(std::string(O));
+        }
+      }
+    }
+    // Units found in the implementations were compiled after those that use
+    // them: once more, so that what was stamped before them is current.
+    if (Queue.size() == FromUnits)
+      break;
+  }
   return true;
 }
 
@@ -929,7 +1035,10 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.SeparateUnits = Opts.SeparateUnits;
 
   // Separately compiled units: their objects, next to their sources.
-  std::vector<std::string> UnitObjects;
+  std::vector<std::string> UnitObjects, Extra;
+  if (Opts.Incremental && Opts.SeparateUnits && Opts.Act != Action::Check &&
+      !buildUnits(Opts, Units, SM, Extra, Diags))
+    return false;
   if (Opts.SeparateUnits)
     for (UnitDecl *U : Units) {
       llvm::SmallString<256> Obj(
@@ -956,6 +1065,8 @@ bool Driver::runPipeline(FileID FID) {
       }
       UnitObjects.push_back(std::string(Obj));
     }
+
+  UnitObjects.insert(UnitObjects.end(), Extra.begin(), Extra.end());
 
   for (UnitDecl *U : Units) {
     collectExternalLibraries(U->getInterface());

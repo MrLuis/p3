@@ -41,3 +41,20 @@
 ; RUN: python3 %t.n/self/stamp.py old %t.n/self/inc.o
 ; RUN: %t.p3 --mode=objfpc -O1 -I %t.n/self -c %t.n/self/inc.pas -o %t.n/self/inc.o
 ; RUN: python3 %t.n/self/stamp.py new %t.n/self/inc.o
+
+; -fincremental from the self-hosted compiler (tests/driver/incremental-build.test).
+; RUN: rm -rf %t.b && mkdir -p %t.b && cp -r %S/../driver/Inputs/incremental/. %t.b/
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc -I %t.b -fseparate-units -fincremental %t.b/main.pas -o %t.b/main
+; RUN: %t.b/main | FileCheck --check-prefix=INC1 %s
+; RUN: python3 %t.b/stamp.py old %t.b/a.o
+; RUN: python3 %t.b/stamp.py old %t.b/b.o
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc -I %t.b -fseparate-units -fincremental %t.b/main.pas -o %t.b/main
+; RUN: python3 %t.b/stamp.py same %t.b/a.o
+; RUN: python3 %t.b/stamp.py same %t.b/b.o
+; RUN: python3 -c "p=r'%t.b/a.pas'; s=open(p).read().replace('x * 2', 'x * 3'); open(p,'w').write(s)"
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib %t.p3 --mode=objfpc -I %t.b -fseparate-units -fincremental %t.b/main.pas -o %t.b/main
+; RUN: python3 %t.b/stamp.py new %t.b/a.o
+; RUN: python3 %t.b/stamp.py same %t.b/b.o
+; RUN: %t.b/main | FileCheck --check-prefix=INC2 %s
+; INC1: 20 17
+; INC2: 45 25
