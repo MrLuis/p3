@@ -2,7 +2,7 @@
   "name": "p3-lang",
   "displayName": "P3 Pascal",
   "description": "Language support for the P3 Pascal compiler: syntax highlighting, p3.json schema, build/check/run tasks, debugging, and LLVM IR / assembly inspection.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "MrLuis",
   "icon": "icon.png",
   "license": "Apache-2.0",
