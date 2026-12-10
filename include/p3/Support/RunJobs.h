@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===- RunJobs.h - Run child processes in parallel --------------*- C++ -*-===//
+#ifndef P3_SUPPORT_RUNJOBS_H
+#define P3_SUPPORT_RUNJOBS_H
+
+extern "C" {
+/// See src/support/RunJobs.cpp.
+int p3_run_jobs(const char *const *Args, int Count);
+int p3_process_id();
+int p3_replace_file(const char *From, const char *To);
+}
+
+#endif // P3_SUPPORT_RUNJOBS_H

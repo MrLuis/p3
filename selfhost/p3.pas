@@ -1512,12 +1512,17 @@ begin
   ifObjectFlags := r;
 end;
 
+function p3ProcessId: longint; cdecl; external name 'p3_process_id';
+function p3ReplaceFile(from_, to_: pchar): longint; cdecl; external name 'p3_replace_file';
+
 { Writes the unit u's precompiled interface to path (item 22); object_: the
   stamp of the object that was built, or empty. }
 procedure ifWriteInterface(u: PDecl; const deps: TPtrList;
                            srcData: PCharArray; srcLen: int64;
                            const dirs: TPtrList; const path, object_: string);
 var
+  temp, cTemp, cPath: string;
+  written: boolean;
   off, i: int64;
   text: TBuf;
   depPath: string;
@@ -1551,7 +1556,16 @@ begin
   if object_ <> '' then
     bufAdd(text, '// object ' + object_ + #10);
   bufAdd(text, 'implementation' + #10 + 'end.' + #10);
-  if not sysWriteFile(path, text.data, text.len) then
+  { whole or not at all: another unit's build may be reading it }
+  temp := path + '.tmp' + intToStr(p3ProcessId);
+  written := sysWriteFile(temp, text.data, text.len);
+  if written then
+  begin
+    cTemp := temp + #0;
+    cPath := path + #0;
+    written := p3ReplaceFile(@cTemp[1], @cPath[1]) <> 0;
+  end;
+  if not written then
     diagWarning(noLoc, 'cannot write interface file ''' + path + '''');
   bufFree(text);
 end;
@@ -1877,24 +1891,58 @@ end;
   implementations use, with p3 -c, which leaves an object that is up to date
   alone. The objects of the latter go to extra, to be linked too (Driver.cpp's
   buildUnits). }
+{ (include/p3/Support/RunJobs.h, in the library p3LatePasses) }
+function p3RunJobs(args: pointer; count: longint): longint; cdecl;
+  external name 'p3_run_jobs';
+
 function buildUnits(var extra: TPtrList): boolean;
 var
-  queue, dirs, args: TPtrList;
-  lib, src, obj, depPath, p3i: string;
-  i, j, f, line, col, pass, fromUnits: longint;
+  queue, dirs, args, flat: TPtrList;
+  { the units to build, and how deep each is: those of one depth do not use
+    each other's interfaces, and are built at the same time. levelOf: queue's;
+    depthNames, depths: the program's units' }
+  levelOf, depthNames, depths, batch: TPtrList;
+  lib, src, obj, depPath: string;
+  i, j, k, d, f, line, col, pass, fromUnits, levels, level, from, count, together,
+    bad, at: longint;
   u: PDecl;
-  timedOut: boolean;
   h: TIfHeader;
+  argv: PPCharArray;
+
+  procedure add(const path: string; depth: longint);
+  begin
+    listAdd(queue, intern(path));
+    listAdd(levelOf, intern(intToStr(depth)));
+    if depth + 1 > levels then
+      levels := depth + 1;
+  end;
+
+  function numberAt(const l: TPtrList; n: longint): longint;
+  var
+    v, c: longint;
+    t: string;
+  begin
+    t := nameStr(PName(listGet(l, n)));
+    v := 0;
+    for c := 1 to length(t) do
+      v := v * 10 + ord(t[c]) - ord('0');
+    numberAt := v;
+  end;
+
 begin
   buildUnits := false;
   listInit(queue);
   listInit(dirs);
+  listInit(levelOf);
+  listInit(depthNames);
+  listInit(depths);
+  levels := 0;
   listAdd(dirs, intern(pathDirName(inputFile)));
   for i := 0 to includeDirs.count - 1 do
     listAdd(dirs, listGet(includeDirs, i));
   lib := findUnitLibrary;
   listAdd(dirs, intern(lib));
-  for i := 0 to units.count - 1 do
+  for i := 0 to units.count - 1 do { (dependencies first) }
   begin
     u := PDecl(listGet(units, i));
     smPresumed(u^.loc, f, line, col);
@@ -1905,48 +1953,95 @@ begin
       if not sysFileExists(src) then
         src := replaceExt(src, '.pp');
     end;
+    d := 0;
+    for j := 0 to u^.ifaceUses.count - 1 do
+      for k := 0 to depthNames.count - 1 do
+        if PName(listGet(depthNames, k)) = PIdent(listGet(u^.ifaceUses, j))^.name then
+          if numberAt(depths, k) + 1 > d then
+            d := numberAt(depths, k) + 1;
+    listAdd(depthNames, u^.ident.name);
+    listAdd(depths, intern(intToStr(d)));
     if (pathDirName(src) <> lib) and not ifQueued(queue, src) then
-      listAdd(queue, intern(src));
+      add(src, d);
   end;
   fromUnits := queue.count;
+  { (generators write the same files for every unit: one at a time) }
+  if generators.count > 0 then
+    together := 1
+  else
+    together := $7FFFFFFF;
   for pass := 0 to 1 do
   begin
-    i := 0;
-    while i < queue.count do
+    level := 0;
+    while level < levels do
     begin
-      src := nameStr(PName(listGet(queue, i)));
-      obj := replaceExt(src, '.o');
-      listInit(args);
-      listAdd(args, intern(sysExecutablePath));
-      listAdd(args, intern('-c'));
-      listAdd(args, intern(src));
-      listAdd(args, intern('-o'));
-      listAdd(args, intern(obj));
-      unitCompileOptions(args);
-      timedOut := false;
-      if execArgs(args, '', '', '', 0, timedOut) <> 0 then
+      listInit(batch);
+      for i := 0 to queue.count - 1 do
+        if numberAt(levelOf, i) = level then
+          listAdd(batch, listGet(queue, i));
+      from := 0;
+      while from < batch.count do
       begin
-        diagError(noLoc, 'unit ''' + stem(src) + ''' failed to compile');
-        exit;
-      end;
-      if pass = 0 then
-      begin
-        p3i := replaceExt(obj, '.p3i');
-        ifReadHeader(p3i, h);
-        j := 0;
-        while j < h.deps.count do
+        count := batch.count - from;
+        if count > together then
+          count := together;
+        listInit(flat); { the argument lists, each ended by nil }
+        for i := from to from + count - 1 do
         begin
-          if ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, j))), dirs, depPath) and
-             (pathDirName(depPath) <> lib) and not ifQueued(queue, depPath) then
-          begin
-            listAdd(queue, intern(depPath));
-            listAdd(extra, intern(replaceExt(depPath, '.o')));
-          end;
-          j := j + 2;
+          src := nameStr(PName(listGet(batch, i)));
+          listInit(args);
+          listAdd(args, intern(sysExecutablePath));
+          listAdd(args, intern('-c'));
+          listAdd(args, intern(src));
+          listAdd(args, intern('-o'));
+          listAdd(args, intern(replaceExt(src, '.o')));
+          unitCompileOptions(args);
+          for j := 0 to args.count - 1 do
+            listAdd(flat, listGet(args, j));
+          listAdd(flat, nil);
+          listFree(args);
         end;
-        listFree(h.deps);
+        getmem(argv, int64(flat.count) * sizeof(pointer));
+        {$R-}
+        for at := 0 to flat.count - 1 do
+          if listGet(flat, at) = nil then
+            argv^[at] := nil
+          else
+            argv^[at] := pchar(PName(listGet(flat, at))^.chars);
+        {$R+}
+        bad := p3RunJobs(argv, count);
+        freemem(argv);
+        listFree(flat);
+        if bad >= 0 then
+        begin
+          diagError(noLoc, 'unit ''' + stem(nameStr(PName(listGet(batch, from + bad)))) +
+                           ''' failed to compile');
+          exit;
+        end;
+        from := from + count;
       end;
-      i := i + 1;
+      { units that only implementations use, each built after those found
+        before it }
+      if pass = 0 then
+        for i := 0 to batch.count - 1 do
+        begin
+          obj := replaceExt(nameStr(PName(listGet(batch, i))), '.o');
+          ifReadHeader(replaceExt(obj, '.p3i'), h);
+          j := 0;
+          while j < h.deps.count do
+          begin
+            if ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, j))), dirs, depPath) and
+               (pathDirName(depPath) <> lib) and not ifQueued(queue, depPath) then
+            begin
+              add(depPath, levels);
+              listAdd(extra, intern(replaceExt(depPath, '.o')));
+            end;
+            j := j + 2;
+          end;
+          listFree(h.deps);
+        end;
+      listFree(batch);
+      level := level + 1;
     end;
     { units found in the implementations were compiled after those that use
       them: once more, so that what was stamped before them is current }

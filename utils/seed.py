@@ -22,7 +22,8 @@ p3-seed-<version>-<triple>, holding
       [--work build/seed-bootstrap] [--llvm-config llvm-config-23]
       Bootstraps from a seed: no C++ p3 and no CMake. The runtime is
       compiled from runtime/*.c with cc, the C++ the compiler shares
-      (src/codegen/LatePasses.cpp, src/support/LargeStack.cpp, src/support/ListSources.cpp) with c++, and the LLVM-specific parts
+      (src/codegen/LatePasses.cpp, src/support/LargeStack.cpp, src/support/ListSources.cpp,
+      src/support/RunJobs.cpp) with c++, and the LLVM-specific parts
       come from llvm-config. Stage 1 is the seed's binary (or built from its IR with
       clang); stage 2 and stage 3 are built from selfhost/; stage 2 and
       stage 3 must write the same IR, and if the sources are those of the
@@ -157,7 +158,8 @@ def build_late_passes(llvm_config, cxx, out):
     objects = []
     for source in (os.path.join("src", "codegen", "LatePasses.cpp"),
                    os.path.join("src", "support", "LargeStack.cpp"),
-                   os.path.join("src", "support", "ListSources.cpp")):
+                   os.path.join("src", "support", "ListSources.cpp"),
+                   os.path.join("src", "support", "RunJobs.cpp")):
         obj = os.path.join(out, os.path.basename(source)[:-4] + ".o")
         run([cxx] + run([llvm_config, "--cxxflags"]).split() +
             ["-O2", "-fPIC", "-I", "include", "-c", source, "-o", obj])
