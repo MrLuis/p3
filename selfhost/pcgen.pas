@@ -2848,6 +2848,7 @@ function visitExpr(e: PNode): TV; forward;
 function vectorLaneBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
 function vectorReduceBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
 function vectorShuffleBuiltin(e: PNode): TV; forward;
+function vectorTableBuiltin(e: PNode; k: TBuiltinKind): TV; forward;
 procedure visitStmt(s: PNode); forward;
 function withBase(w: PWithContext): TV; forward;
 function emitObject(e: PNode): TV; forward;
@@ -7499,6 +7500,8 @@ begin
       exit(vectorShuffleBuiltin(e));
     bkVectorSum, bkVectorAny, bkVectorAll:
       exit(vectorReduceBuiltin(e, k));
+    bkVectorLookup16, bkVectorDot:
+      exit(vectorTableBuiltin(e, k));
     bkVectorLen: { the lanes: the least, times vscale }
       begin
         argE := PNode(listGet(e^.args, 0));
@@ -8268,6 +8271,70 @@ begin
   f := intrinsic('llvm.vector.reduce.add.' + vecMangle(wide), irI64, wide, nil,
                  speculatable, '');
   vectorReduceBuiltin := call1(f, v, 'vsum');
+end;
+
+{ VectorLookup16(table, indices): a call the target lowering
+  (p3LowerTargetBuiltins) turns into pshufb, tbl or a portable expansion;
+  VectorDot(a, b): the products of the lanes added, in 32 bits for bytes
+  and 64 for the rest }
+function vectorTableBuiltin(e: PNode; k: TBuiltinKind): TV;
+var
+  a, b, p, r: TV;
+  f: PIRFunc;
+  et: PType;
+  vec, wide: PIRType;
+  signed: boolean;
+begin
+  a := visitExpr(PNode(listGet(e^.args, 0)));
+  b := visitExpr(PNode(listGet(e^.args, 1)));
+  if k = bkVectorLookup16 then
+  begin
+    f := intrinsic('p3.vector.lookup16', a.t, a.t, b.t, 'nounwind', '');
+    exit(call2(f, a, b, 'vlookup'));
+  end;
+  et := PNode(listGet(e^.args, 0))^.typ^.vecElement;
+  vec := a.t;
+  if et^.kind = tyReal then
+  begin
+    p := irBin('fmul', a, b, 'vdot.mul');
+    if vec^.elem = irFloatT then
+      r := irConstFloat(-0.0)
+    else
+      r := irConstDouble(-0.0);
+    f := intrinsic('llvm.vector.reduce.fadd.' + vecMangle(vec), vec^.elem, vec^.elem,
+                   vec, speculatable, '');
+    exit(call2(f, r, p, 'vdot'));
+  end;
+  signed := isSignedOrdinal(et);
+  if vec^.elem^.bits <= 8 then
+    wide := irVectorLike(vec, irI32)
+  else
+    wide := irVectorLike(vec, irI64);
+  if not irSameType(vec, wide) then
+  begin
+    if signed then
+    begin
+      a := irCast('sext', a, wide, 'vdot.ext');
+      b := irCast('sext', b, wide, 'vdot.ext');
+    end
+    else
+    begin
+      a := irCast('zext', a, wide, 'vdot.ext');
+      b := irCast('zext', b, wide, 'vdot.ext');
+    end;
+  end;
+  p := irBin('mul', a, b, 'vdot.mul');
+  f := intrinsic('llvm.vector.reduce.add.' + vecMangle(wide), wide^.elem, wide, nil,
+                 speculatable, '');
+  r := call1(f, p, 'vdot');
+  if r.t^.bits < 64 then
+  begin
+    if signed then
+      r := irCast('sext', r, irI64, 'vdot.wide')
+    else
+      r := irCast('zext', r, irI64, 'vdot.wide');
+  end;
+  vectorTableBuiltin := r;
 end;
 
 { VectorShuffle(a, i0, ...) or (a, b, i0, ...): the lane indices are

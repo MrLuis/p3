@@ -1,0 +1,22 @@
+; VectorLookup16 is one instruction where the target has it: pshufb where
+; the routine has SSSE3 (the indices saturated first, so that 16 or more
+; gives 0 as on NEON), tbl on AArch64, and a portable expansion elsewhere. VectorDot of bytes is
+; udot / sdot with the dot product extension.
+; Checked in the assembly, so it needs no machine of the kind to run.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/vector-lookup-asm.pas -o %t.sse.s
+; RUN: FileCheck --check-prefix=SSE2 %s < %t.sse.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -mcpu=x86-64-v3 -S %S/Inputs/vector-lookup-asm.pas -o %t.avx2.s
+; RUN: FileCheck --check-prefix=SSSE3 %s < %t.avx2.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -mattr=+ssse3 -S %S/Inputs/vector-lookup-asm.pas -o %t.o0.s
+; RUN: FileCheck --check-prefix=SSSE3 %s < %t.o0.s
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -S %S/Inputs/vector-lookup-asm.pas -o %t.neon.s
+; RUN: FileCheck --check-prefix=NEON %s < %t.neon.s
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -mattr=+dotprod -S %S/Inputs/vector-lookup-asm.pas -o %t.dot.s
+; RUN: FileCheck --check-prefix=DOT %s < %t.dot.s
+; REQUIRES: llvm-target-x86, llvm-target-aarch64
+; SSE2-NOT: pshufb
+; SSE2-NOT: tbl
+; SSSE3: pshufb
+; NEON: tbl v{{[0-9]+}}.16b, { v{{[0-9]+}}.16b }, v{{[0-9]+}}.16b
+; DOT-DAG: udot v{{[0-9]+}}.4s, v{{[0-9]+}}.16b, v{{[0-9]+}}.16b
+; DOT-DAG: sdot v{{[0-9]+}}.4s, v{{[0-9]+}}.16b, v{{[0-9]+}}.16b

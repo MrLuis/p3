@@ -1575,6 +1575,45 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     return B.CreateICmpEQ(Bits, llvm::Constant::getAllOnesValue(Bits->getType()),
                           "all");
   }
+  case BuiltinKind::VectorLookup16: { // lane k of the table at indices[k], or 0
+    // (a call the target lowering turns into pshufb, tbl or a portable
+    // expansion: see lowerTargetBuiltins)
+    llvm::Value *T = visitExpr(E->getArgs()[0]);
+    llvm::Value *I = visitExpr(E->getArgs()[1]);
+    llvm::FunctionCallee F =
+        classRuntime("p3.vector.lookup16", T->getType(), {T->getType(), T->getType()});
+    return B.CreateCall(F, {T, I}, "vlookup");
+  }
+  case BuiltinKind::VectorDot: { // the products of the lanes, added wide
+    auto *VT = llvm::cast<VectorType>(E->getArgs()[0]->getType());
+    Type *ET = VT->getElementType();
+    llvm::Value *X = visitExpr(E->getArgs()[0]);
+    llvm::Value *Y = visitExpr(E->getArgs()[1]);
+    if (ET->isReal()) {
+      llvm::Value *P = B.CreateFMul(X, Y, "vdot.mul");
+      return B.CreateIntrinsic(
+          llvm::Intrinsic::vector_reduce_fadd, {P->getType()},
+          {llvm::ConstantFP::getNegativeZero(P->getType()->getScalarType()), P},
+          nullptr, "vdot");
+    }
+    unsigned Bits = X->getType()->getScalarSizeInBits();
+    bool S = isSignedOrdinal(ET);
+    // bytes multiply and add in 32 bits (what dot product instructions do),
+    // the rest in 64
+    unsigned WideBits = Bits <= 8 ? 32 : 64;
+    if (Bits < WideBits) {
+      llvm::Type *Wide = llvm::VectorType::get(B.getIntNTy(WideBits), lanesOf(VT));
+      X = S ? B.CreateSExt(X, Wide, "vdot.ext") : B.CreateZExt(X, Wide, "vdot.ext");
+      Y = S ? B.CreateSExt(Y, Wide, "vdot.ext") : B.CreateZExt(Y, Wide, "vdot.ext");
+    }
+    llvm::Value *P = B.CreateMul(X, Y, "vdot.mul");
+    llvm::Value *R = B.CreateUnaryIntrinsic(llvm::Intrinsic::vector_reduce_add, P,
+                                            nullptr, "vdot");
+    if (WideBits < 64)
+      R = S ? B.CreateSExt(R, B.getInt64Ty(), "vdot.wide")
+            : B.CreateZExt(R, B.getInt64Ty(), "vdot.wide");
+    return R;
+  }
   case BuiltinKind::VectorSum: { // in lane order for reals; wide integers for integers
     Expr *A = E->getArgs()[0];
     auto *VT = llvm::cast<VectorType>(A->getType());

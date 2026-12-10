@@ -18,10 +18,14 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsAArch64.h"
+#include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/PGOOptions.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
@@ -1348,6 +1352,64 @@ static void runLatePasses(llvm::Module &M, llvm::TargetMachine &TM,
     Rerun();
   if (vectorizeCountedLoopsWithWhile(M, TM))
     Rerun();
+}
+
+/// p3.vector.lookup16(table, indices), as the target does it best: lane k of
+/// the result is lane indices[k] of the table, or 0 for an index of 16 or
+/// more (what NEON's tbl does; for pshufb, which uses the low four bits
+/// unless the top one is set, the indices are saturated first).
+bool p3::lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM) {
+  llvm::Function *Marker = M.getFunction("p3.vector.lookup16");
+  if (!Marker)
+    return false;
+  llvm::Triple TT(M.getTargetTriple());
+  llvm::SmallVector<llvm::CallInst *, 8> Calls;
+  for (llvm::User *U : Marker->users())
+    if (auto *CI = llvm::dyn_cast<llvm::CallInst>(U))
+      Calls.push_back(CI);
+  for (llvm::CallInst *CI : Calls) {
+    llvm::IRBuilder<> B(CI);
+    llvm::Value *T = CI->getArgOperand(0), *I = CI->getArgOperand(1);
+    auto *VT = llvm::cast<llvm::FixedVectorType>(T->getType());
+    bool SSSE3 = false;
+    if (TT.isX86())
+      if (const llvm::TargetSubtargetInfo *STI =
+              TM.getSubtargetImpl(*CI->getFunction()))
+        SSSE3 = STI->checkFeatures("+ssse3");
+    llvm::Value *R;
+    if (SSSE3) {
+      llvm::Value *Sat = B.CreateBinaryIntrinsic(
+          llvm::Intrinsic::uadd_sat, I,
+          llvm::ConstantVector::getSplat(VT->getElementCount(),
+                                         B.getInt8(0x70)),
+          nullptr, "vlookup.sat");
+      R = B.CreateIntrinsic(llvm::Intrinsic::x86_ssse3_pshuf_b_128, {},
+                            {T, Sat}, nullptr, "vlookup");
+    } else if (TT.isAArch64()) {
+      R = B.CreateIntrinsic(llvm::Intrinsic::aarch64_neon_tbl1,
+                            {VT, I->getType()}, {T, I}, nullptr, "vlookup");
+    } else {
+      R = llvm::Constant::getNullValue(VT);
+      for (unsigned K = 0; K < VT->getNumElements(); ++K) {
+        llvm::Value *Idx = B.CreateExtractElement(I, B.getInt32(K), "idx");
+        llvm::Value *Lane = B.CreateExtractElement(
+            T, B.CreateAnd(Idx, B.getInt8(15)), "lane");
+        llvm::Value *In = B.CreateICmpULT(Idx, B.getInt8(16), "in");
+        llvm::Value *V = B.CreateSelect(In, Lane, B.getInt8(0), "val");
+        R = B.CreateInsertElement(R, V, B.getInt32(K), "vlookup");
+      }
+    }
+    CI->replaceAllUsesWith(R);
+    CI->eraseFromParent();
+  }
+  if (Marker->use_empty())
+    Marker->eraseFromParent();
+  return true;
+}
+
+void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM) {
+  p3::lowerTargetBuiltins(*llvm::unwrap(M),
+                          *reinterpret_cast<llvm::TargetMachine *>(TM));
 }
 
 void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,

@@ -1,0 +1,11 @@
+; VectorLookup16 and VectorDot: what is refused.
+; RUN: not %p3 --mode=objfpc -c %S/Inputs/vector-lookup-errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: 'VectorLookup16' expects a table that is a vector[16] of Byte, not 'TB8'
+; CHECK: 'VectorLookup16' expects a table that is a vector[16] of Byte, not 'TI4'
+; CHECK: 'VectorLookup16' expects indices of 'TB16', not 'TB8'
+; CHECK: 'VectorLookup16' expects a table that is a vector[16] of Byte, not 'integer'
+; CHECK: 'VectorLookup16' expects 2 arguments
+; CHECK: 'VectorDot' expects a second vector of 'TI4', not 'TF4'
+; CHECK: 'VectorDot' expects vectors of integers or reals, not 'integer'
+; CHECK: 'VectorDot' expects vectors of integers or reals, not 'TBo4'
+; CHECK: 'VectorDot' expects 2 arguments

@@ -703,7 +703,7 @@ begin
                     bkVectorMask, bkVectorLoad, bkVectorStore,
                     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
                     bkVectorSum, bkVectorAny, bkVectorAll,
-                    bkVectorSqrt, bkVectorFma, bkVectorShuffle,
+                    bkVectorSqrt, bkVectorFma, bkVectorShuffle, bkVectorLookup16, bkVectorDot,
                     bkVectorLen, bkVectorWhile,
                     bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow,
                     bkDoubleToBits, bkBitsToDouble, bkPointerAddress,

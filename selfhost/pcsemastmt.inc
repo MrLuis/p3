@@ -2508,6 +2508,74 @@ begin
         if not bad then
           res := t;
       end;
+    bkVectorLookup16: { (table, indices): vector[16] of Byte }
+      begin
+        if not arity(2) then
+          exit;
+        t := check(argNode(e, 0));
+        lt := check(argNode(e, 1));
+        if isError(t) or isError(lt) then
+          exit;
+        if (t^.kind <> tyVector) or t^.vecScalable or (t^.vecCount <> 16) or
+           (getBase(t^.vecElement) <> tyByteT) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a table that is a vector[16] of Byte, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if not areCompatible(lt, t) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects indices of ');
+          maT(t);
+          ma(', not ');
+          maT(lt);
+          errR(argNode(e, 1)^.b, nodeRange(argNode(e, 1)));
+          exit;
+        end;
+        res := t;
+      end;
+    bkVectorDot: { (a, b): the products of the lanes added }
+      begin
+        if not arity(2) then
+          exit;
+        t := check(argNode(e, 0));
+        lt := check(argNode(e, 1));
+        if isError(t) or isError(lt) then
+          exit;
+        if (t^.kind <> tyVector) or
+           not (isIntegerLike(t^.vecElement) or (t^.vecElement^.kind = tyReal)) or
+           (getBase(t^.vecElement)^.kind = tyBoolean) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects vectors of integers or reals, not ');
+          maT(t);
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
+          exit;
+        end;
+        if not areCompatible(lt, t) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a second vector of ');
+          maT(t);
+          ma(', not ');
+          maT(lt);
+          errR(argNode(e, 1)^.b, nodeRange(argNode(e, 1)));
+          exit;
+        end;
+        if t^.vecElement^.kind = tyReal then
+          res := t^.vecElement
+        else if isSignedIntegerLike(t^.vecElement) then
+          res := tyInt64T
+        else
+          res := tyQWordT;
+      end;
     bkVectorLen: { VectorLen(TVector) or (a vector) }
       begin
         if not arity(1) then

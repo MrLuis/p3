@@ -5002,7 +5002,7 @@ begin
       bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
       bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
       bkVectorSum, bkVectorAny, bkVectorAll,
-      bkVectorSqrt, bkVectorFma, bkVectorShuffle,
+      bkVectorSqrt, bkVectorFma, bkVectorShuffle, bkVectorLookup16, bkVectorDot,
       bkVectorLen, bkVectorWhile,
       bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow:
         exit;

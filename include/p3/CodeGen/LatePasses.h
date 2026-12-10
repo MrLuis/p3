@@ -24,7 +24,18 @@ void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM, unsigned OptLevel,
                     const std::string &ProfileGen = std::string(),
                     const std::string &ProfileUse = std::string());
 
+/// The builtins whose instruction depends on the processor the code is for
+/// (and on the features of the routine that uses them), which the code
+/// generators write as calls of p3.* functions: VectorLookup16 becomes
+/// pshufb where the routine has SSSE3, tbl on AArch64, and a portable
+/// expansion elsewhere. Run before the optimizer, for code that is not
+/// written as LLVM IR text. True if it changed M.
+bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
+
 } // namespace p3
+
+/// lowerTargetBuiltins for the self-hosted compiler.
+extern "C" void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM);
 
 /// optimizeModule for the self-hosted compiler (selfhost/pcllvm.pas), which
 /// has no profile options.

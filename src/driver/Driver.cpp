@@ -989,8 +989,11 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
             llvm::Triple(llvm::sys::getDefaultTargetTriple()))
       linkRuntimeIR(*M, findRuntimeIR(), Opts.TargetCPU, Opts.TargetFeatures,
                     Diags, Opts.InternalizeRuntime);
+    lowerTargetBuiltins(*M, *TM);
     optimizeModule(*M, *TM, Opts.OptLevel, Opts.SizeLevel,
                    Opts.ProfileInstrGenerate, Opts.ProfileInstrUse);
+  } else if (Opts.Act != Action::EmitLLVM) { // (the IR as written, at -O0)
+    lowerTargetBuiltins(*M, *TM);
   }
 
   switch (Opts.Act) {
