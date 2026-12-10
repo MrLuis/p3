@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 #include "p3/CodeGen/LatePasses.h"
 
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
@@ -1412,6 +1413,29 @@ void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM) {
                           *reinterpret_cast<llvm::TargetMachine *>(TM));
 }
 
+/// On Linux LLVM leaves it to the driver to pull the profile runtime out of
+/// its library (clang passes -u __llvm_profile_runtime): the module refers to
+/// it, as LLVM's own modules do on other systems. Without this the program
+/// counts and writes nothing.
+static void referToProfileRuntime(llvm::Module &M) {
+  llvm::Triple TT(M.getTargetTriple());
+  if (!TT.isOSLinux() || M.getFunction("__llvm_profile_runtime_user"))
+    return;
+  llvm::Type *Int32 = llvm::Type::getInt32Ty(M.getContext());
+  auto *Var = llvm::cast<llvm::GlobalVariable>(
+      M.getOrInsertGlobal("__llvm_profile_runtime", Int32));
+  Var->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  auto *User = llvm::Function::Create(
+      llvm::FunctionType::get(Int32, false),
+      llvm::GlobalValue::LinkOnceODRLinkage, "__llvm_profile_runtime_user", M);
+  User->addFnAttr(llvm::Attribute::NoInline);
+  User->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  User->setComdat(M.getOrInsertComdat(User->getName()));
+  llvm::IRBuilder<> B(llvm::BasicBlock::Create(M.getContext(), "", User));
+  B.CreateRet(B.CreateLoad(Int32, Var));
+  llvm::appendToCompilerUsed(M, {User});
+}
+
 void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
                         unsigned OptLevel, unsigned SizeLevel,
                         const std::string &ProfileGen,
@@ -1420,8 +1444,12 @@ void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
   if (!ProfileUse.empty())
     PGOOpt.emplace(ProfileUse, "", "", "", llvm::PGOOptions::IRUse);
   else if (!ProfileGen.empty())
-    PGOOpt = llvm::PGOOptions("", "", "", "", llvm::PGOOptions::IRInstr);
+    // ("true": a bare option, the runtime's default file name)
+    PGOOpt = llvm::PGOOptions(ProfileGen == "true" ? std::string() : ProfileGen,
+                              "", "", "", llvm::PGOOptions::IRInstr);
   runPipeline(M, TM, OptLevel, SizeLevel, PGOOpt);
+  if (!ProfileGen.empty() && ProfileUse.empty())
+    referToProfileRuntime(M);
   if (OptLevel >= 2 && SizeLevel == 0 && ProfileGen.empty() &&
       ProfileUse.empty())
     runLatePasses(M, TM, OptLevel);

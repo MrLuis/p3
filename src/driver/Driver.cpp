@@ -1351,7 +1351,10 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   // and from the self-hosted compiler's (SELFHOST.md S10).
   // (-fwhole-program: the units' code is linked as IR, not as objects.)
   llvm::ArrayRef<std::string> LinkObjects = UnitObjects;
-  if (Opts.OptLevel > 0) {
+  // (a profile's counters are added by the pipeline, at -O0 too)
+  bool Profiled = !Opts.ProfileInstrGenerate.empty() ||
+                  !Opts.ProfileInstrUse.empty();
+  if (Opts.OptLevel > 0 || Profiled) {
     std::vector<std::string> UnitIRs;
     if (Opts.WholeProgram && !UnitObjects.empty() &&
         wholeProgramIRs(UnitObjects, UnitIRs)) {

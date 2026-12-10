@@ -159,6 +159,13 @@ compiler).
   `-O0` has no `.ll`; then p3 warns and links the objects. Off by default:
   each program re-optimizes its units, which costs the compile time
   separate units save
+- `--fprofile-instr-generate[=<file>]` — build with LLVM's profile counters;
+  the program writes `<file>` (`default.profraw` without one) when it ends.
+  Needs LLVM's profile runtime (`libclang_rt.profile`, set
+  `P3_PROFILE_RUNTIME` to name it). Routines inlined at `-O1`+ have no
+  counters of their own. C++ `p3` only
+- `--fprofile-instr-use=<file>` — optimize with such a profile, merged by
+  `llvm-profdata merge` and taken at the same `-O` level. C++ `p3` only
 - `-g` — generate debug information (off by default)
 - `--debug-format=dwarf|codeview` — the format of the debug information
   (`dwarf` by default; it implies `-g`). `codeview` is for Windows targets:

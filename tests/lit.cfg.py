@@ -8,6 +8,7 @@
 #   %cmake         the CMake that configured the build
 #   %build-dir     the build directory
 #   FileCheck, not  from the LLVM tools directory
+import glob
 import os
 import re
 import sys
@@ -181,6 +182,12 @@ runtime_ir = os.path.join(config.p3_obj_root, "lib", "pascal", "libpascalrt.ll")
 if os.path.exists(runtime_ir):
     config.available_features.add("runtime-ir")
 config.substitutions.insert(0, ("%p3-runtime-ir", runtime_ir))
+# profile-runtime: LLVM's libraries have the profile runtime, which
+# -fprofile-instr-generate links (not tried on Windows).
+if sys.platform != "win32" and glob.glob(os.path.join(
+        os.path.dirname(config.llvm_tools_dir), "lib", "clang", "*", "lib",
+        "*", "libclang_rt.profile*.a")):
+    config.available_features.add("profile-runtime")
 config.substitutions.append(("%p3-unittests",
                              os.path.join(config.p3_tools_dir, "p3-unittests")))
 # Always disable colors so output is stable when run from a terminal.

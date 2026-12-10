@@ -3,6 +3,7 @@
 #include "p3/Driver/LLDLink.h"
 #include "p3/Basic/Diagnostics.h"
 
+#include "llvm/Config/llvm-config.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/FileSystem.h"
@@ -102,19 +103,31 @@ std::string p3::findProfileRuntimeLibrary() {
     llvm::sys::path::append(Clang, "clang");
     for (llvm::sys::fs::directory_iterator Ver(Clang, EC), VerEnd;
          !EC && Ver != VerEnd; Ver.increment(EC)) {
+      // The runtime of this LLVM's major version: another's writes a profile
+      // format that does not match the counters.
+      if (llvm::sys::path::filename(Ver->path()).split('.').first !=
+          std::to_string(LLVM_VERSION_MAJOR))
+        continue;
       llvm::SmallString<256> Lib(D);
       llvm::sys::path::append(Lib, "clang", llvm::sys::path::filename(Ver->path()),
                               "lib");
       llvm::SmallString<256> OsDir(Lib);
       llvm::sys::path::append(OsDir, T.isMacOSX() ? "darwin" : T.getArchName().str() + "-unknown-" +
                                         (T.isOSLinux() ? (T.isMusl() ? "musl" : "gnu") : T.getOSName().str()));
-      std::error_code FEC;
-      for (llvm::sys::fs::directory_iterator F(OsDir, FEC), FEnd;
-           !FEC && F != FEnd; F.increment(FEC)) {
-        llvm::StringRef Name(llvm::sys::path::filename(F->path()));
-        if (Name.starts_with("libclang_rt.profile") &&
-            Name.ends_with(".a"))
-          return std::string(F->path());
+      // A folder per target, or one per system with the architecture in the
+      // name (Debian's and apt.llvm.org's packages).
+      llvm::SmallString<256> SystemDir(Lib);
+      llvm::sys::path::append(SystemDir, "linux");
+      std::pair<llvm::StringRef, std::string> Places[] = {
+          {OsDir.str(), T.isMacOSX() ? "libclang_rt.profile_osx.a"
+                                     : "libclang_rt.profile.a"},
+          {SystemDir.str(),
+           "libclang_rt.profile-" + T.getArchName().str() + ".a"}};
+      for (const auto &[Dir, Name] : Places) {
+        llvm::SmallString<256> Path(Dir);
+        llvm::sys::path::append(Path, Name);
+        if (llvm::sys::fs::exists(Path))
+          return std::string(Path);
       }
     }
   }
