@@ -8826,7 +8826,7 @@ begin
     { a[0..high(a)] }
     if not isIntegerLike(it) then
     begin
-      ms('array index must be an integer');
+      ms('span index must be an integer');
       errR(e^.index^.b, nodeRange(e^.index));
       exit;
     end;
