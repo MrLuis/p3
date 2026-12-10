@@ -74,6 +74,12 @@ program; **completion** and **signature help** on code as it is typed.
 - The settings come from the `p3.json` above the file (mode, `unitPaths`,
   defines, warnings). Without one the mode is `objfpc`: `--default-mode=` or the
   `defaultMode` initialization option say otherwise.
+- An analysis is kept, and used again while what it read is unchanged: its
+  files (the open ones as edited), the names of the sources in the directories
+  searched, and `p3.json`. So an edit analyses again only the programs and
+  units that read the file. It is not kept if a file could not be found, or if
+  the project has source generators. `P3_LSP_TRACE=1` says on standard error
+  what is analysed.
 - It never runs anything from the workspace: no generators, no compiletime
   functions (their constants stay unevaluated, as in `--emit-ast`).
 - Options: `--debounce-ms=N` (150: the quiet time before analysing after an

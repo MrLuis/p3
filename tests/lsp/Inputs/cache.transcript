@@ -1,0 +1,32 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}, "rootUri": "@URI@"}}
+{"jsonrpc": "2.0", "method": "initialized", "params": {}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/app.pas", "languageId": "pascal", "version": 1, "text": "program app;\nuses u;\nbegin\n  writeln(Twice(2));\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/other.pas", "languageId": "pascal", "version": 1, "text": "program other;\nbegin\nend.\n"}}}
+wait textDocument/publishDiagnostics 2
+trace
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 2}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(2);\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+write u.pas unit u;\ninterface\nfunction Twice(x: integer): integer;\nimplementation\nfunction Twice(x: integer): integer;\nbegin Twice := nosuchvar; end;\nend.\n
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 3}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(3);\nend.\n"}]}}
+wait textDocument/publishDiagnostics 2
+trace
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 8}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(8);\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+write extra.inc { nothing }\n
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 4}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(4);\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 5}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(5);\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+write u.pas unit u;\ninterface\nfunction Twice(x: integer): integer;\nimplementation\nfunction Twice(x: integer): integer;\nbegin Twice := x * 2; end;\nend.\n
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 6}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(6);\nend.\n"}]}}
+wait textDocument/publishDiagnostics 2
+trace
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 7}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(7);\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+{"jsonrpc": "2.0", "id": 2, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

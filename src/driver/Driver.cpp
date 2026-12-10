@@ -1208,7 +1208,10 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   Uses.append(Unit->getImplementationUses().begin(),
               Unit->getImplementationUses().end());
   llvm::SmallVector<UnitDecl *, 4> Deps;
-  loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name, true);
+  // (an analysis reads the sources, which the editor's unsaved text stands in
+  // for)
+  loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name,
+            !Opts.AnalysisOnly);
   LangOpts.CompiletimeDeferred = Opts.AnalysisOnly;
   if (!Diags.hasErrors() && !Opts.AnalysisOnly) {
     bool Restart = false;

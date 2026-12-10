@@ -15,6 +15,13 @@ interface
 uses pcsys, pcutil, pcjson, pcpos, pcproject, pcindex, pclex;
 
 type
+  PInputs = ^TInputs;
+  TInputs = record
+    files, dirs: PJVal; { the reply's "inputs" and "dirs", or nil }
+    diags: PJVal;
+    index: PSymbolIndex;
+  end;
+
   TLspOptions = record
     debounceMs: longint;
     defaultMode: string; { for files outside a p3.json project }
@@ -71,6 +78,9 @@ var
   indexes: TIntMap;       { by the id of the root's name: PIndexBox, its last good index }
   indexRoots: TPtrList;   { of PName: the roots, in the order they were first indexed }
   lastPublished: TIntMap; { by the id of the path's name: PStrBox, the message }
+  { by the id of a root's name: PInputs, its last analysis, which stands
+    while what it read is unchanged }
+  rootInputs: TIntMap;
   publishedBy: TIntMap;   { by the root's name id: PJVal, an array of strings }
 
 { --- Messages --- }
@@ -391,6 +401,84 @@ begin
   runChild := reply_;
 end;
 
+{ Keeps the analysis of root (reply_), unless that does not tell when
+  another would differ. }
+procedure remember(const root: string; reply_, diags: PJVal; index: PSymbolIndex);
+var
+  box: PInputs;
+  id, i: longint;
+  ok: boolean;
+  d: PJVal;
+begin
+  id := intern(root)^.id;
+  box := PInputs(mapGet(rootInputs, id));
+  if box = nil then
+  begin
+    box := PInputs(arenaAlloc(sizeof(TInputs)));
+    mapPut(rootInputs, id, box);
+  end;
+  ok := (reply_ <> nil) and (diags <> nil);
+  if ok then
+    ok := jIsKind(jGet(reply_, 'inputs'), jkArray);
+  if ok then
+    for i := 0 to jCount(diags) - 1 do
+    begin
+      d := PJVal(listGet(diags^.items, i));
+      { (a missing file may be anywhere it was looked for) }
+      if copy(jAsString(jGet(d, 'message'), ''), 1, 11) = 'cannot find' then
+        ok := false;
+    end;
+  box^.files := nil;
+  box^.dirs := nil;
+  box^.diags := diags;
+  box^.index := index;
+  if ok then
+  begin
+    box^.files := jGet(reply_, 'inputs');
+    box^.dirs := jGet(reply_, 'dirs');
+  end;
+end;
+
+{ nothing the last analysis of root read has changed }
+function unchanged(box: PInputs): boolean;
+var
+  i: longint;
+  pair: PJVal;
+  path, want, z: string;
+  doc: PDoc;
+  now_: int64;
+begin
+  unchanged := false;
+  if box = nil then
+    exit;
+  if box^.files = nil then
+    exit;
+  for i := 0 to jCount(box^.files) - 1 do
+  begin
+    pair := PJVal(listGet(box^.files^.items, i));
+    path := jAsString(PJVal(listGet(pair^.items, 0)), '');
+    want := jAsString(PJVal(listGet(pair^.items, 1)), '');
+    doc := findDoc(path);
+    z := path + #0;
+    if doc = nil then
+      now_ := p3HashFile(@z[1])
+    else if length(doc^.text) = 0 then
+      now_ := p3HashBytes(@z[1], 0)
+    else
+      now_ := p3HashBytes(@doc^.text[1], length(doc^.text));
+    if intToStr(now_) <> want then
+      exit;
+  end;
+  for i := 0 to jCount(box^.dirs) - 1 do
+  begin
+    pair := PJVal(listGet(box^.dirs^.items, i));
+    z := jAsString(PJVal(listGet(pair^.items, 0)), '') + #0;
+    if intToStr(p3HashDir(@z[1])) <> jAsString(PJVal(listGet(pair^.items, 1)), '') then
+      exit;
+  end;
+  unchanged := true;
+end;
+
 function analyse(const root: string; const includeDirs: TPtrList; useOverlay: boolean;
                  var index: PSymbolIndex): PJVal;
 var
@@ -398,9 +486,22 @@ var
   i: longint;
   d: PDoc;
   v: PJVal;
+  last: PInputs;
+  trace: string;
 begin
   analyse := nil;
   index := nil;
+  if useOverlay then
+  begin
+    last := PInputs(mapGet(rootInputs, intern(root)^.id));
+    if unchanged(last) then
+    begin
+      index := last^.index;
+      exit(last^.diags);
+    end;
+    if sysGetEnv('P3_LSP_TRACE', trace) then
+      sysWrite(sysErr, 'p3-lsp: analysed ' + root + #10);
+  end;
   req := jObj;
   ov := jObj;
   if useOverlay then
@@ -415,9 +516,13 @@ begin
     exit;
   v := jGet(reply_, 'diagnostics');
   if jIsKind(v, jkArray) then
-    analyse := v;
+    analyse := v
+  else
+    v := nil;
   if jIsKind(jGet(reply_, 'index'), jkObject) then
     index := indexFromJson(jGet(reply_, 'index'));
+  if useOverlay then
+    remember(root, reply_, v, index);
 end;
 
 function fileSlot(var byFile: TPtrList; const path: string): PFileDiags;
@@ -3630,6 +3735,7 @@ begin
   projectsStale := true;
   dirty := false;
   mapInit(lastPublished);
+  mapInit(rootInputs);
   mapInit(publishedBy);
   mapInit(indexes);
   listInit(indexRoots);

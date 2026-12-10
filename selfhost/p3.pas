@@ -2190,7 +2190,8 @@ begin
   for i := 0 to u^.implUses.count - 1 do
     listAdd(uses_, listGet(u^.implUses, i));
   selfUnit := u^.ident.name;
-  loadUnits(uses_, true);
+  { an analysis reads the sources, which the unsaved text stands in for }
+  loadUnits(uses_, not lspAnalyze);
   if not diagHasErrors and not lspAnalyze then
   begin
     if not computeCompiletime(u, fid, true) then
@@ -2201,7 +2202,7 @@ begin
     for i := 0 to u^.implUses.count - 1 do
       listAdd(uses_, listGet(u^.implUses, i));
     if units.count = 0 then
-      loadUnits(uses_, true);
+      loadUnits(uses_, not lspAnalyze);
   end;
   if lspAnalyze then
   begin
@@ -2215,6 +2216,8 @@ begin
     else
       semaOK := semaCheckUnit(u, units, mode, safeLevel);
     analysisIndex(u, units, dirs);
+    if generators.count = 0 then { (what they wrote is not among the files) }
+      analysisInputs(inputFile, dirs);
     exit(semaOK);
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
@@ -2501,6 +2504,8 @@ begin
           listAdd(analysisDirs, listGet(includeDirs, i));
         listAdd(analysisDirs, intern(findUnitLibrary));
         analysisIndex(prog, units, analysisDirs);
+        if generators.count = 0 then
+          analysisInputs(inputFile, analysisDirs);
       end;
       if action = actAST then
       begin

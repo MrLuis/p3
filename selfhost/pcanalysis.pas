@@ -29,6 +29,12 @@ function analysisBegin: boolean;
   units it uses, to be written with the diagnostics. }
 procedure analysisIndex(root: PDecl; const units: TPtrList; const unitDirs: TPtrList);
 
+{ Adds to the reply what the analysis of root read, for the server to keep it
+  while that is unchanged: "inputs" (the files, with their contents' hashes;
+  0: not there) and "dirs" (the directories searched, with the hashes of
+  their sources' names). }
+procedure analysisInputs(const root: string; const unitDirs: TPtrList);
+
 { Writes the collected diagnostics to standard output. }
 procedure analysisEnd;
 
@@ -45,6 +51,7 @@ var
   utf16: boolean;
   found: PJVal;      { the array of diagnostics }
   indexJson: PJVal;  { the symbol index, or nil }
+  inputsJson, dirsJson: PJVal; { analysisInputs', or nil }
   question: PJVal;   { "completion" of the request, or nil }
   answer: PJVal;     { its answer }
 
@@ -273,6 +280,80 @@ begin
   indexJson := indexToJson(buildIndex(root, units));
 end;
 
+procedure analysisInputs(const root: string; const unitDirs: TPtrList);
+var
+  seen, seenDirs: TIntMap;
+  dirs: TPtrList;
+  name_, key, dir, project: string;
+  i, id: longint;
+
+  procedure addDir(const d: string);
+  var
+    n: longint;
+  begin
+    n := intern(d)^.id;
+    if mapHas(seenDirs, n) then
+      exit;
+    mapPut(seenDirs, n, @seenDirs);
+    listAdd(dirs, intern(d));
+  end;
+
+  procedure add(list: PJVal; const path: string; hash: int64);
+  var
+    pair: PJVal;
+  begin
+    pair := jArr;
+    jAdd(pair, jStr(path));
+    jAdd(pair, jStr(intToStr(hash)));
+    jAdd(list, pair);
+  end;
+
+begin
+  mapInit(seen);
+  mapInit(seenDirs);
+  listInit(dirs);
+  inputsJson := jArr;
+  dirsJson := jArr;
+  for i := 0 to unitDirs.count - 1 do
+    addDir(nameStr(PName(listGet(unitDirs, i))));
+  for i := 1 to smNumFiles do
+  begin
+    name_ := smFileName(i);
+    key := absolutePath(name_);
+    id := intern(key)^.id;
+    if (mapGet(overlay, id) = nil) and not sysIsRegularFile(name_) then
+      continue;
+    if mapHas(seen, id) then
+      continue;
+    mapPut(seen, id, @seen);
+    add(inputsJson, key, p3HashBytes(smFileData(i), smFileLen(i)));
+    addDir(pathDirName(key));
+  end;
+  { a project file nearer the root, or a new one, would be read instead }
+  dir := pathDirName(absolutePath(root));
+  while dir <> '' do
+  begin
+    if dir = '/' then
+      project := '/p3.json'
+    else
+      project := dir + '/p3.json';
+    if not mapHas(seen, intern(project)^.id) then
+    begin
+      name_ := project + #0;
+      add(inputsJson, project, p3HashFile(@name_[1]));
+    end;
+    if (dir = '/') or (pathDirName(dir) = dir) then
+      break;
+    dir := pathDirName(dir);
+  end;
+  for i := 0 to dirs.count - 1 do
+  begin
+    name_ := nameStr(PName(listGet(dirs, i)));
+    key := name_ + #0;
+    add(dirsJson, name_, p3HashDir(@key[1]));
+  end;
+end;
+
 procedure analysisEnd;
 var
   reply: PJVal;
@@ -280,6 +361,11 @@ var
 begin
   reply := jObj;
   jSet(reply, 'diagnostics', found);
+  if inputsJson <> nil then
+  begin
+    jSet(reply, 'inputs', inputsJson);
+    jSet(reply, 'dirs', dirsJson);
+  end;
   if indexJson <> nil then
     jSet(reply, 'index', indexJson);
   if answer <> nil then

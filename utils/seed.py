@@ -159,7 +159,8 @@ def build_late_passes(llvm_config, cxx, out):
     for source in (os.path.join("src", "codegen", "LatePasses.cpp"),
                    os.path.join("src", "support", "LargeStack.cpp"),
                    os.path.join("src", "support", "ListSources.cpp"),
-                   os.path.join("src", "support", "RunJobs.cpp")):
+                   os.path.join("src", "support", "RunJobs.cpp"),
+                   os.path.join("src", "support", "InputHashes.cpp")):
         obj = os.path.join(out, os.path.basename(source)[:-4] + ".o")
         run([cxx] + run([llvm_config, "--cxxflags"]).split() +
             ["-O2", "-fPIC", "-I", "include", "-c", source, "-o", obj])

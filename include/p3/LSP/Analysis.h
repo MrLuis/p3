@@ -42,6 +42,10 @@ struct AnalysisResult {
   /// did not run), when the caller keeps the last one it had.
   std::shared_ptr<SymbolIndex> Index;
   CompletionResult Completion; ///< if Opts.Request was set
+  /// What the analysis read: files (the contents' hash; 0: not there) and
+  /// directories searched (the hash of the sources' names). Empty if it
+  /// cannot be told from these when the analysis would differ.
+  std::vector<std::pair<std::string, uint64_t>> Files, Dirs;
 };
 
 struct AnalysisOptions {

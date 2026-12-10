@@ -1,0 +1,30 @@
+; p3-lsp analyses a program again only when something it read has changed: an
+; edit to another program leaves it alone; a unit changed on disk, or one that
+; appears where units are looked for, does not.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf 'program app;\nuses u;\nbegin\n  writeln(Twice(2));\nend.\n' > %t/app.pas
+; RUN: printf 'unit u;\ninterface\nfunction Twice(x: integer): integer;\nimplementation\nfunction Twice(x: integer): integer;\nbegin Twice := x * 2; end;\nend.\n' > %t/u.pas
+; RUN: printf 'program other;\nbegin\nend.\n' > %t/other.pas
+; RUN: env P3_LSP_TRACE=1 %lsp-session %t %S/Inputs/cache.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; both open
+; CHECK: analysed: app.pas other.pas
+; other.pas edited: app.pas is not analysed again
+; CHECK-NEXT: analysed: other.pas
+; u.pas changed on disk, then another edit to other.pas
+; CHECK-NEXT: analysed: app.pas other.pas
+; app.pas's result, an error in u.pas, is kept like any other
+; CHECK-NEXT: analysed: other.pas
+; a file that appears next to them
+; CHECK-NEXT: analysed: app.pas other.pas
+; CHECK-NEXT: analysed: other.pas
+; the unit is right again
+; CHECK-NEXT: analysed: app.pas other.pas
+; and nothing new: only the edited one
+; CHECK-NEXT: analysed: other.pas
+;
+; the changed unit's error reached the editor
+; CHECK: "message": "use of undeclared identifier 'nosuchvar'"
+; CHECK: exit: 0

@@ -40,6 +40,8 @@ public:
 
   /// Load a file from disk ("-" reads stdin).
   llvm::ErrorOr<FileID> loadFile(llvm::StringRef Path);
+  /// The files and buffers so far: FileIDs 1 to this.
+  unsigned getNumBuffers() const { return SM.getNumBuffers(); }
 
   /// Register an in-memory buffer (used by tests and later by `{$I file}`).
   FileID addBuffer(llvm::StringRef Contents, llvm::StringRef Name);

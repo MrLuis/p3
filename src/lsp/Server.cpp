@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/LSP/Server.h"
+#include "p3/Support/InputHashes.h"
 
 #include "p3/LSP/Transport.h"
 
@@ -207,11 +208,7 @@ void Server::analyseAll() {
   collectRoots(Roots, ProjectRoots);
   (void)ProjectRoots; // (analysed when a request needs them: analyseProjects)
   for (const std::string &Root : Roots) {
-    AnalysisOptions AO;
-    AO.File = Root;
-    AO.DefaultMode = Opts.DefaultMode;
-    AO.Encoding = Encoding;
-    AnalysisResult R = analyze(AO, Text);
+    AnalysisResult R = analyseRoot(Root, Text);
     if (R.Index)
       Indexes[Root] = R.Index;
     if (R.Crashed) {
@@ -262,14 +259,45 @@ void Server::analyseProjects() {
   std::vector<std::string> Open, Project;
   collectRoots(Open, Project);
   for (const std::string &Root : Project) {
-    AnalysisOptions AO;
-    AO.File = Root;
-    AO.DefaultMode = Opts.DefaultMode;
-    AO.Encoding = Encoding;
-    AnalysisResult R = analyze(AO, Text);
+    AnalysisResult R = analyseRoot(Root, Text);
     if (R.Index)
       Indexes[Root] = R.Index;
   }
+}
+
+AnalysisResult Server::analyseRoot(const std::string &Root,
+                                   const Overlay &Text) {
+  auto It = Analysed.find(Root);
+  if (It != Analysed.end() && unchanged(It->second))
+    return It->second;
+  if (std::getenv("P3_LSP_TRACE"))
+    std::fprintf(stderr, "p3-lsp: analysed %s\n", Root.c_str());
+  AnalysisOptions AO;
+  AO.File = Root;
+  AO.DefaultMode = Opts.DefaultMode;
+  AO.Encoding = Encoding;
+  AnalysisResult R = analyze(AO, Text);
+  if (R.Files.empty())
+    Analysed.erase(Root);
+  else
+    Analysed[Root] = R;
+  return R;
+}
+
+bool Server::unchanged(const AnalysisResult &R) {
+  for (const auto &[Path, Hash] : R.Files) {
+    auto Doc = Docs.find(Path);
+    uint64_t Now = Doc != Docs.end()
+                       ? p3_hash_bytes(Doc->second.Text.data(),
+                                       Doc->second.Text.size())
+                       : p3_hash_file(Path.c_str());
+    if (Now != Hash)
+      return false;
+  }
+  for (const auto &[Dir, Hash] : R.Dirs)
+    if (p3_hash_dir(Dir.c_str()) != Hash)
+      return false;
+  return true;
 }
 
 bool Server::handle(const json::Value &Msg, int &ExitCode) {
