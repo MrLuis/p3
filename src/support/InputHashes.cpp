@@ -30,13 +30,13 @@ uint64_t p3_hash_bytes(const char *Data, int64_t Size) {
   return H;
 }
 
-/// The hash of the file as the compiler reads it (in text mode); 0 if it
-/// cannot be read.
+/// The hash of the file's bytes, which is what both compilers read (carriage
+/// returns included); 0 if it cannot be read.
 uint64_t p3_hash_file(const char *Path) {
   std::error_code EC;
   if (!fs::is_regular_file(Path, EC))
     return 0;
-  std::ifstream In(Path);
+  std::ifstream In(Path, std::ios::binary);
   if (!In)
     return 0;
   std::string Data((std::istreambuf_iterator<char>(In)),

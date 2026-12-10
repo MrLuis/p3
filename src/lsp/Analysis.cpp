@@ -179,7 +179,8 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
       UnitDirs.insert(llvm::sys::path::parent_path(Key).str());
     }
     // A project file nearer the root, or a new one, would be read instead.
-    for (llvm::StringRef Dir = llvm::sys::path::parent_path(overlayKey(AO.File));
+    std::string Root = overlayKey(AO.File); // (Dir points into it)
+    for (llvm::StringRef Dir = llvm::sys::path::parent_path(Root);
          !Dir.empty(); Dir = llvm::sys::path::parent_path(Dir)) {
       llvm::SmallString<256> P(Dir);
       llvm::sys::path::append(P, "p3.json");
