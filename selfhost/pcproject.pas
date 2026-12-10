@@ -654,6 +654,8 @@ begin
     end;
     if inTask and (n = 'name') then
       continue; { the task's own name: checkSettings read it }
+    if (n = 'formatVersion') and not inTask then
+      continue; { the file's, not a task's: checkFormat read it }
     if (n = 'name') or (n = 'version') or (n = 'description') then
       getString(v, where + n, str) { for people and tools: not used by p3 }
     else if n = 'main' then
@@ -835,6 +837,42 @@ begin
       exit(true);
 end;
 
+{ The version of the project file's format that this compiler reads (the
+  "formatVersion" setting, 1 when absent). False after reporting one that it
+  cannot read. }
+function checkFormat(root: PJValue): boolean;
+const
+  projectFormat = 1;
+var
+  i, n: longint;
+  m: PJMember;
+  v: PJValue;
+begin
+  checkFormat := true;
+  for i := 0 to root^.members.count - 1 do
+  begin
+    m := PJMember(listGet(root^.members, i));
+    if m^.name <> 'formatVersion' then
+      continue;
+    v := m^.value;
+    if not getInt(v, m^.name, 999999999, 'a positive integer', n) then
+      exit(false);
+    if n = 0 then
+    begin
+      bad(v, m^.name, 'a positive integer');
+      exit(false);
+    end;
+    if n > projectFormat then
+    begin
+      diagErrorR(start + v^.b, '''formatVersion'' ' + inttostr(n) +
+                 ' is newer than this p3 reads (' + inttostr(projectFormat) +
+                 '); update p3', rangeOf(v));
+      exit(false);
+    end;
+    break;
+  end;
+end;
+
 { The project's settings, then its tasks: each is the project's settings
   with its own over them; s ends as the selected task's (task, if not ''). }
 procedure checkSettings(root: PJValue; var s: TProjectSettings; const task: string);
@@ -845,6 +883,9 @@ var
   own: TProjectSettings;
   prefix: string;
 begin
+  { first: nothing else is read of a format this compiler does not know }
+  if not checkFormat(root) then
+    exit;
   checkDuplicates(root, '');
   checkMembers(root, s, '', false);
   tasks := nil;

@@ -14,6 +14,7 @@
 ; MSG-NEXT: cd hello, then build it with 'p3' (or 'p3 task release') and run bin/hello
 ; RUN: test -f %t/hello/p3.json && test -f %t/hello/src/hello.pas && test -f %t/hello/src/lib/.gitkeep && test -f %t/hello/.gitignore
 ; RUN: cat %t/hello/p3.json | FileCheck --check-prefix=JSON %s
+; JSON: "formatVersion": 1,
 ; JSON: "name": "hello",
 ; JSON: "main": "src/hello.pas",
 ; JSON: "output": "bin/hello",
