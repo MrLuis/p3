@@ -1796,6 +1796,28 @@ public:
   VarDecl *borrowedParamOf(Expr *E);
   void diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why);
 
+  /// Spans (TSpan<T>, TReadOnlySpan<T>) returned from routines or kept in
+  /// variables: what the storage a span views belongs to. Static: lives
+  /// as long as the program (a literal, a constant, a global). Param: a
+  /// parameter's storage (or a span parameter's view), which the caller
+  /// keeps past the call. Local: a local variable, which ends with its
+  /// routine. Temp: a temporary value, which ends with the statement.
+  struct SpanOrigin {
+    enum Kind { Static, Param, Local, Temp } K = Static;
+    VarDecl *D = nullptr; ///< the parameter or variable (null: Temp, Static)
+  };
+  /// The origin of local span variables, from what they were given.
+  llvm::DenseMap<const VarDecl *, SpanOrigin> SpanVarOrigin;
+  static SpanOrigin joinOrigin(SpanOrigin A, SpanOrigin B);
+  SpanOrigin originOf(Expr *E);
+  /// Can a span returned by a routine view P's storage?
+  static bool isSpanSource(VarDecl *P);
+  void checkSpanResultDecl(RoutineDecl *R);
+  /// The span Value (of the current routine) is stored in Target (null: it
+  /// is returned): reports what would end before the span does.
+  void checkSpanStore(Expr *Value, Expr *Target);
+  void diagSpanOrigin(Expr *Value, SpanOrigin O, const char *Then);
+
   /// on [E:] TFoo do Body: E is a variable of type TFoo visible in Body.
   void checkHandler(ExceptHandler *H);
 

@@ -4400,6 +4400,8 @@ begin
             diagOwnedEscape(ownedVarOf(a0), a0, true);
           if borrowedParamOf(a0) <> nil then
             diagBorrowedEscape(borrowedParamOf(a0), a0, 'returned');
+          if not isError(t) and (t^.kind = tySpan) then
+            checkSpanStore(a0, nil);
           checkLambdaEscape(a0, false);
           if anyNullSafety and not isError(t) and (curRoutine^.resultVar <> nil) then
           begin
@@ -5546,6 +5548,10 @@ begin
     if not local then
       diagOwnedEscape(ov, s^.value, (tv <> nil) and (tv^.varKind = vkResult));
   end;
+  { A span: what it views must last as long as where it is kept. }
+  if not isError(valueTy) and (valueTy^.kind = tySpan) and
+     (targetTy^.kind = tySpan) then
+    checkSpanStore(s^.value, target);
   { A borrowed parameter may be copied only into a local variable (not a
     scope one: a closure's frame is not counted). }
   ov := borrowedParamOf(s^.value);
@@ -8820,7 +8826,7 @@ begin
     { a[0..high(a)] }
     if not isIntegerLike(it) then
     begin
-      ms('array index must be an integer');
+      ms('span index must be an integer');
       errR(e^.index^.b, nodeRange(e^.index));
       exit;
     end;
