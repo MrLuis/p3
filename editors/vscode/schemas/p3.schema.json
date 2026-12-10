@@ -5,6 +5,11 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "formatVersion": {
+      "type": "integer",
+      "enum": [1],
+      "description": "Version of the p3.json format (1 when absent). Not the project's version."
+    },
     "name": {
       "type": "string",
       "maxLength": 255,
@@ -80,6 +85,10 @@
     "wholeProgram": {
       "type": "boolean",
       "description": "Whole-program optimization."
+    },
+    "incremental": {
+      "type": "boolean",
+      "description": "With separateUnits, compile missing or out-of-date units before linking."
     },
     "unitPaths": {
       "type": "array",
@@ -252,6 +261,10 @@
           "wholeProgram": {
             "type": "boolean",
             "description": "Whole-program optimization."
+          },
+          "incremental": {
+            "type": "boolean",
+            "description": "With separateUnits, compile missing or out-of-date units before linking."
           },
           "unitPaths": {
             "type": "array",

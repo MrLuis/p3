@@ -125,6 +125,7 @@ function projectJson(const name, mode: string): string;
 begin
   projectJson :=
     '{' + #10 +
+    '  "formatVersion": 1,' + #10 +
     '  "name": "' + name + '",' + #10 +
     '  "version": "0.1.0",' + #10 +
     '  "main": "src/' + name + '.pas",' + #10 +

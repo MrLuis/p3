@@ -1,0 +1,22 @@
+; "formatVersion" is the version of the project file's format (1 when
+; absent), apart from "version", the project's own. A newer one than p3 reads
+; stops it before anything else in the file is read.
+; RUN: rm -rf %t && mkdir -p %t && cd %t
+; RUN: printf 'program app(output); begin writeln(1) end.\n' > app.pas
+; RUN: printf '{ "formatVersion": 1, "version": "2.3.0", "main": "app.pas" }\n' > p3.json
+; RUN: %p3-project 2>&1 | count 0
+
+; RUN: printf '{ "formatVersion": 2, "mode": 7, "new": true }\n' > p3.json
+; RUN: not %p3-project app.pas 2>&1 | FileCheck --check-prefix=NEW %s --implicit-check-not=error: --implicit-check-not=warning:
+; NEW: p3.json:1:20: error: 'formatVersion' 2 is newer than this p3 reads (1); update p3
+
+; RUN: printf '{ "formatVersion": "1" }\n' > p3.json
+; RUN: not %p3-project app.pas 2>&1 | FileCheck --check-prefix=BAD %s
+; RUN: printf '{ "formatVersion": 0 }\n' > p3.json
+; RUN: not %p3-project app.pas 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: p3.json:1:20: error: 'formatVersion' must be a positive integer
+
+; It is the file's setting, not a task's.
+; RUN: printf '{ "tasks": [ { "name": "t", "formatVersion": 1 } ] }\n' > p3.json
+; RUN: %p3-project app.pas -o app 2>&1 | FileCheck --check-prefix=TASK %s
+; TASK: warning: unknown setting 'tasks[t].formatVersion'; ignored

@@ -76,6 +76,7 @@ struct File {
 
 std::string projectJson(const std::string &Name, const std::string &Mode) {
   return "{\n"
+         "  \"formatVersion\": 1,\n"
          "  \"name\": \"" + Name + "\",\n"
          "  \"version\": \"0.1.0\",\n"
          "  \"main\": \"src/" + Name + ".pas\",\n"

@@ -402,6 +402,11 @@ public:
 // Settings
 //===----------------------------------------------------------------------===//
 
+/// The version of the project file's format that this compiler reads: the
+/// "formatVersion" setting, 1 when absent. It changes when an existing file
+/// would be read differently; "version" is the project's own.
+constexpr unsigned ProjectFormat = 1;
+
 /// The settings of a project file, checked.
 struct Settings {
   std::optional<std::string> Main, Output, Target, CPU, Features, GeneratedDir;
@@ -504,6 +509,9 @@ public:
   /// with its own over them (scalars replace, lists replace); S ends as
   /// the selected task's (Task, if not empty).
   void check(const JValue &Root, Settings &S, const std::string &Task) {
+    // First: nothing else is read of a format this compiler does not know.
+    if (!checkFormat(Root))
+      return;
     checkDuplicates(Root, "");
     members(Root, S, "", /*InTask=*/false);
     const JValue *Tasks = nullptr;
@@ -555,6 +563,32 @@ public:
 private:
   std::vector<std::string> Known;
 
+  bool checkFormat(const JValue &Root) {
+    for (const JValue::Member &M : Root.Members) {
+      if (M.Name != "formatVersion")
+        continue;
+      const JValue &V = *M.Value;
+      std::optional<unsigned> N =
+          integer(V, M.Name, 999999999, "a positive integer");
+      if (!N)
+        return false;
+      if (*N == 0) {
+        bad(V, M.Name, "a positive integer");
+        return false;
+      }
+      if (*N > ProjectFormat) {
+        Diags.error(rangeOf(V).getBegin(),
+                    "'formatVersion' " + llvm::Twine(*N) +
+                        " is newer than this p3 reads (" +
+                        llvm::Twine(ProjectFormat) + "); update p3",
+                    {rangeOf(V)});
+        return false;
+      }
+      break;
+    }
+    return true;
+  }
+
   void members(const JValue &Root, Settings &S, const std::string &Where,
                bool InTask) {
     for (const JValue::Member &M : Root.Members) {
@@ -567,6 +601,8 @@ private:
       }
       if (InTask && N == "name")
         continue; // the task's own name: check() read it
+      if (N == "formatVersion" && !InTask)
+        continue; // the file's, not a task's: checkFormat() read it
       if (N == "name" || N == "version" || N == "description") {
         string(V, Where + N); // for people and tools: not used by p3
       } else if (N == "main") {

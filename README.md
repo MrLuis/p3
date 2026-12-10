@@ -1688,7 +1688,8 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 
 | Setting | Meaning | Default when absent |
 | --- | --- | --- |
-| `name`, `version`, `description` | for people and tools; not used by p3 | — |
+| `formatVersion` | the version of this file's format (see below), an integer | 1 |
+| `name`, `version`, `description` | for people and tools; not used by p3 (`version` is the project's own) | — |
 | `main` | the main program to build when p3 runs with no input file | — (an error then) |
 | `output` | where the executable goes for a `main` build (parent directories are created) | the input name |
 | `mode` | `"iso"`, `"tp"` or `"objfpc"` | `iso` |
@@ -1717,6 +1718,14 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `tasks` | array of objects, each a `name` and any of the settings above: see Tasks below | — |
 
 A duplicate setting is an error; an unknown one is warned about and ignored.
+
+`formatVersion` says which format the file is written in. The format is 1
+today, and a file without the setting is read as 1. The number goes up only
+when an existing file would be read differently; a p3 that finds a number
+newer than the one it reads stops with an error instead of guessing. It is a
+setting of the file, not of a task. `p3 init` writes it. (p3 releases from
+before it existed warn that it is unknown and carry on.)
+
 Example (`examples/httploopserver/p3.json`):
 
 ```json
