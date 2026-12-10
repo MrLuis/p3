@@ -3,6 +3,7 @@
 #include "p3/AST/ASTContext.h"
 #include "p3/AST/ASTPrinter.h"
 #include "p3/Basic/Directives.h"
+#include "p3/Basic/Version.h"
 #include "p3/CodeGen/Backend.h"
 #include "p3/CodeGen/CodeGen.h"
 #include "p3/Driver/Linker.h"
@@ -27,6 +28,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -215,88 +217,251 @@ bool unitHasGenerics(const UnitDecl &Unit) {
           declsHaveGenerics(Unit.getImplementation()->getDecls()));
 }
 
-/// Reads a .p3i header; false if it is malformed or its source or a
-/// dependency changed. Dirs: where a dependency's source is looked for.
-bool interfaceValid(llvm::StringRef Path, llvm::StringRef SourcePath,
-                    llvm::ArrayRef<std::string> Dirs) {
+//===----------------------------------------------------------------------===//
+// Interface files (.p3i) and the stamps of incremental compilation
+//
+// A unit compiled with -c leaves <unit>.p3i: its interface text, then a
+// header of comment lines:
+//
+//   // p3 interface v2
+//   // generics            a generic is declared: not loadable instead of the source
+//   // opaque              dependents depend on the whole source (generics,
+//                          compiletime functions), not on the interface
+//   // interface <hash>    of the interface text without comments and spacing
+//   // dep <unit> <fp>     the units it was compiled against, with their
+//                          fingerprints (all of them, not only the used ones)
+//   // object <hash>       the source and the flags the object was built with:
+//                          written once the object is
+//
+// A unit's fingerprint is `i:` and its interface hash, so that a change of
+// its implementation does not touch what depends on it, or `f:` and the hash
+// of its whole source if it is opaque or has no current .p3i.
+//===----------------------------------------------------------------------===//
+
+/// S through the `implementation` keyword, without comments (but not the
+/// directives, {$...}) and with the blanks between tokens as one space.
+std::string normalizedInterface(llvm::StringRef S) {
+  S = S.substr(0, implementationOffset(S));
+  std::string Out;
+  bool Space = false;
+  auto Put = [&](char C) {
+    if (Space && !Out.empty())
+      Out += ' ';
+    Space = false;
+    Out += C;
+  };
+  size_t I = 0, N = S.size();
+  while (I < N) {
+    char C = S[I];
+    if (C == ' ' || C == '\t' || C == '\r' || C == '\n') {
+      Space = true;
+      ++I;
+    } else if (C == '\'') {
+      Put(C);
+      ++I;
+      while (I < N) {
+        Out += S[I];
+        if (S[I++] == '\'') {
+          if (I < N && S[I] == '\'') {
+            Out += S[I++];
+            continue;
+          }
+          break;
+        }
+      }
+    } else if (C == '{' || (C == '(' && I + 1 < N && S[I + 1] == '*')) {
+      bool Brace = C == '{';
+      size_t Open = Brace ? 1 : 2;
+      size_t E = I + Open;
+      while (E < N && !(Brace ? S[E] == '}' : (S[E] == '*' && E + 1 < N && S[E + 1] == ')')))
+        ++E;
+      E = std::min(N, E + (Brace ? 1 : 2));
+      if (I + Open < N && S[I + Open] == '$') {
+        Put(S[I]);
+        Out.append(S.data() + I + 1, E - I - 1);
+      } else
+        Space = true;
+      I = E;
+    } else if (C == '/' && I + 1 < N && S[I + 1] == '/') {
+      while (I < N && S[I] != '\n')
+        ++I;
+      Space = true;
+    } else {
+      Put(C);
+      ++I;
+    }
+  }
+  return Out;
+}
+
+std::string interfaceStamp(llvm::StringRef Source) {
+  return hashHex(interfaceHash(normalizedInterface(Source)));
+}
+
+struct P3IHeader {
+  bool Valid = false, Generics = false, Opaque = false;
+  std::string Interface, Object;
+  std::vector<std::pair<std::string, std::string>> Deps;
+};
+
+P3IHeader readInterfaceHeader(llvm::StringRef Path) {
+  P3IHeader H;
   std::string Text;
   if (!readFileBytes(Path, Text))
-    return false;
+    return H;
   llvm::StringRef S(Text);
-  llvm::StringRef Marker = "// p3 interface v1\n";
+  llvm::StringRef Marker = "// p3 interface v2\n";
   size_t M = S.find(Marker);
   if (M == llvm::StringRef::npos)
-    return false;
+    return H;
   S = S.drop_front(M + Marker.size());
-  std::string SourceBytes;
-  if (!readFileBytes(SourcePath, SourceBytes))
-    return false;
-  std::string SourceHash = hashHex(interfaceHash(SourceBytes));
-  bool SawSource = false;
   while (!S.empty()) {
     size_t NL = S.find('\n');
     llvm::StringRef Line = S.substr(0, NL);
-    if (NL == llvm::StringRef::npos)
-      S = "";
-    else
-      S = S.drop_front(NL + 1);
-    if (Line.consume_front("// generics")) {
-      return false;
-    }
-    if (Line.consume_front("// source ")) {
-      if (Line.trim() != SourceHash)
-        return false;
-      SawSource = true;
-    } else if (Line.consume_front("// use ")) {
+    S = NL == llvm::StringRef::npos ? llvm::StringRef() : S.drop_front(NL + 1);
+    if (!Line.starts_with("//"))
+      break;
+    if (Line == "// generics")
+      H.Generics = true;
+    else if (Line == "// opaque")
+      H.Opaque = true;
+    else if (Line.consume_front("// interface "))
+      H.Interface = Line.trim().str();
+    else if (Line.consume_front("// object "))
+      H.Object = Line.trim().str();
+    else if (Line.consume_front("// dep ")) {
       size_t Space = Line.find(' ');
-      if (Space == llvm::StringRef::npos)
-        return false;
-      llvm::StringRef Name = Line.substr(0, Space);
-      llvm::StringRef Hash = Line.substr(Space + 1).trim();
-      std::string Dep;
-      if (!findUnitSource(Name, Dirs, Dep))
-        return false;
-      std::string DepBytes;
-      if (!readFileBytes(Dep, DepBytes) ||
-          hashHex(interfaceHash(DepBytes)) != Hash)
-        return false;
-    } else if (!Line.starts_with("//")) {
-      break; // the unit text starts here
+      if (Space != llvm::StringRef::npos)
+        H.Deps.emplace_back(Line.substr(0, Space).str(),
+                            Line.substr(Space + 1).trim().str());
     }
   }
-  return SawSource;
+  H.Valid = !H.Interface.empty();
+  return H;
+}
+
+/// A unit's source by its name, as visitUnit looks for it.
+bool findUnitSourceNamed(llvm::StringRef Name, llvm::ArrayRef<std::string> Dirs,
+                         std::string &Out) {
+  return findUnitSource(Name, Dirs, Out) ||
+         findUnitSource(Name.lower(), Dirs, Out);
+}
+
+/// The fingerprint of the unit whose source is Path (see above).
+std::string unitFingerprint(llvm::StringRef Path) {
+  std::string Bytes;
+  if (!readFileBytes(Path, Bytes))
+    return "";
+  std::string Iface = interfaceStamp(Bytes);
+  llvm::SmallString<256> P3I(Path);
+  llvm::sys::path::replace_extension(P3I, "p3i");
+  P3IHeader H = readInterfaceHeader(P3I);
+  if (H.Valid && H.Interface == Iface && !H.Opaque)
+    return "i:" + Iface;
+  return "f:" + hashHex(interfaceHash(Bytes));
+}
+
+/// Whether the .p3i at Path is a valid stand-in for the source at
+/// SourcePath: its interface is the source's current one. (Not if it is
+/// generic: the bodies are then needed too.)
+bool interfaceValid(llvm::StringRef Path, llvm::StringRef SourcePath) {
+  P3IHeader H = readInterfaceHeader(Path);
+  if (!H.Valid || H.Generics)
+    return false;
+  std::string Bytes;
+  return readFileBytes(SourcePath, Bytes) && H.Interface == interfaceStamp(Bytes);
+}
+
+/// Whether the object built from Source with Flags, and the units it was
+/// built against, is still what the .p3i at Path says it is.
+bool objectCurrent(llvm::StringRef P3I, llvm::StringRef Source,
+                   llvm::StringRef Flags, llvm::ArrayRef<std::string> Dirs) {
+  P3IHeader H = readInterfaceHeader(P3I);
+  if (!H.Valid || H.Object.empty() ||
+      H.Object != hashHex(interfaceHash((Source + std::string(1, '\0') + Flags).str())))
+    return false;
+  for (const auto &[Name, Fp] : H.Deps) {
+    std::string Path;
+    if (!findUnitSourceNamed(Name, Dirs, Path) || unitFingerprint(Path) != Fp)
+      return false;
+  }
+  return true;
+}
+
+/// Whether a unit's source can be compiled without being included files or
+/// generated code that the stamps cannot see.
+bool stampable(llvm::StringRef Source) {
+  std::string L = Source.lower();
+  for (const char *D : {"{$i ", "{$include", "(*$i ", "(*$include"})
+    if (L.find(D) != std::string::npos)
+      return false;
+  return true;
+}
+
+/// Everything but the sources that decides what an object is: the compiler,
+/// the language, the target and the code generation options.
+std::string objectFlags(const CompilerOptions &O) {
+  static const char *const Modes[] = {"iso", "tp", "objfpc"};
+  static const char *const Safes[] = {"standard", "checked", "verified"};
+  std::string F = "p3 " P3_VERSION_STRING;
+  F += ";mode=" + std::string(Modes[static_cast<int>(O.Mode)]);
+  F += ";safe=" + std::string(Safes[static_cast<int>(O.Safe)]);
+  F += ";O=" + std::to_string(O.OptLevel) + "," + std::to_string(O.SizeLevel);
+  F += ";g=" + std::to_string(O.DebugInfo) + std::to_string(O.CodeView);
+  F += ";triple=" + (O.TargetTriple.empty() ? llvm::sys::getDefaultTargetTriple()
+                                            : O.TargetTriple);
+  F += ";cpu=" + O.TargetCPU + ";features=" + O.TargetFeatures;
+  F += ";range=" + std::to_string(O.RangeChecks) +
+       ";overflow=" + std::to_string(O.OverflowChecks) +
+       ";fast=" + std::to_string(O.FastMath) +
+       ";zero=" + std::to_string(O.ZeroInit.value_or(O.OptLevel == 0)) +
+       ";keep=" + std::to_string(O.KeepUnused);
+  F += ";profile=" + O.ProfileInstrGenerate + "," + O.ProfileInstrUse;
+  F += ";defines=";
+  for (const std::string &D : O.Defines)
+    F += D + ",";
+  return F;
+}
+
+bool hasCompiletime(llvm::ArrayRef<Decl *> Decls) {
+  for (const Decl *D : Decls)
+    if (const auto *RD = llvm::dyn_cast<RoutineDecl>(D))
+      if (RD->isCompiletime())
+        return true;
+  return false;
 }
 
 /// Writes the precompiled interface of Unit next to its object (item 22):
-/// the source text through the `implementation` keyword, with a header
-/// holding the source and interface dependencies' hashes.
+/// the source text through the `implementation` keyword, with the header
+/// above. Object: the stamp of the object that was built, or empty.
 bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
                         llvm::StringRef Source,
                         llvm::ArrayRef<std::string> Dirs,
-                        llvm::StringRef Path, DiagnosticsEngine &Diags) {
+                        llvm::StringRef Path, llvm::StringRef Object,
+                        DiagnosticsEngine &Diags) {
   size_t Off = implementationOffset(Source);
   if (Off >= Source.size())
     return false;
+  bool Generics = unitHasGenerics(Unit);
   std::string Text = Source.substr(0, Off).str();
-  Text += "\n// p3 interface v1\n";
-  if (unitHasGenerics(Unit))
+  Text += "\n// p3 interface v2\n";
+  if (Generics)
     Text += "// generics\n";
-  Text += "// source " + hashHex(interfaceHash(Source)) + "\n";
-  for (const Identifier &Use : Unit.getInterfaceUses()) {
-    UnitDecl *Dep = nullptr;
-    for (UnitDecl *D : Deps)
-      if (D->getName().Name == Use.Name) {
-        Dep = D;
-        break;
-      }
+  if (Generics ||
+      (Unit.getInterface() && hasCompiletime(Unit.getInterface()->getDecls())) ||
+      (Unit.getImplementation() &&
+       hasCompiletime(Unit.getImplementation()->getDecls())))
+    Text += "// opaque\n";
+  Text += "// interface " + interfaceStamp(Source) + "\n";
+  for (UnitDecl *Dep : Deps) {
     std::string DepPath;
-    std::string DepBytes;
-    if (!Dep || !findUnitSource(Use.Name, Dirs, DepPath) ||
-        !readFileBytes(DepPath, DepBytes))
-      continue;
-    Text += "// use " + Use.Name.str() + " " +
-            hashHex(interfaceHash(DepBytes)) + "\n";
+    if (!findUnitSourceNamed(Dep->getName().Spelling, Dirs, DepPath))
+      return false; // not a stamp that could be checked
+    Text += "// dep " + Dep->getName().Spelling.str() + " " +
+            unitFingerprint(DepPath) + "\n";
   }
+  if (!Object.empty())
+    Text += "// object " + Object.str() + "\n";
   Text += "implementation\nend.\n";
   std::error_code EC;
   llvm::raw_fd_ostream OS(Path, EC, llvm::sys::fs::OF_Text);
@@ -305,6 +470,111 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
     return false;
   }
   OS << Text;
+  return true;
+}
+
+/// The command line that compiles one unit as the program is compiled:
+/// every option that changes what an object is (see objectFlags).
+std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
+  static const char *const Modes[] = {"iso", "tp", "objfpc"};
+  static const char *const Safes[] = {"standard", "checked", "verified"};
+  std::vector<std::string> A{"--no-project",
+                             std::string("--mode=") + Modes[static_cast<int>(O.Mode)],
+                             std::string("--safe=") + Safes[static_cast<int>(O.Safe)]};
+  if (O.SizeLevel)
+    A.push_back(O.SizeLevel == 1 ? "-Os" : "-Oz");
+  else
+    A.push_back("-O" + std::to_string(O.OptLevel));
+  if (O.DebugInfo)
+    A.push_back("-g");
+  if (O.CodeView)
+    A.push_back("--debug-format=codeview");
+  if (!O.TargetTriple.empty())
+    A.push_back("--target=" + O.TargetTriple);
+  if (O.TargetCPU != "generic")
+    A.push_back("-mcpu=" + O.TargetCPU);
+  if (!O.TargetFeatures.empty())
+    A.push_back("-mattr=" + O.TargetFeatures);
+  for (const std::string &D : O.IncludeDirs)
+    A.push_back("-I" + D);
+  for (const std::string &D : O.Defines)
+    A.push_back("-d" + D);
+  if (!O.RangeChecks)
+    A.push_back("-fno-range-checks");
+  if (!O.OverflowChecks)
+    A.push_back("-fno-overflow-checks");
+  if (O.FastMath)
+    A.push_back("-ffast-math");
+  if (O.ZeroInit)
+    A.push_back(*O.ZeroInit ? "-fzero-init" : "-fno-zero-init");
+  if (O.KeepUnused)
+    A.push_back("-fkeep-unused");
+  if (O.WarningsAsErrors)
+    A.push_back("--Werror");
+  return A;
+}
+
+/// -fincremental: compiles the units of a program, and those that their
+/// implementations use, with `p3 -c`, which leaves an object that is up to
+/// date alone. The objects of the latter go to Extra, to be linked too.
+bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
+                SourceManager &SM, std::vector<std::string> &Extra,
+                DiagnosticsEngine &Diags) {
+  std::vector<std::string> Dirs{llvm::sys::path::parent_path(Opts.InputFile).str()};
+  Dirs.insert(Dirs.end(), Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
+  std::string Lib = findUnitLibrary();
+  Dirs.push_back(Lib);
+  std::vector<std::string> Queue;
+  std::set<std::string> Seen;
+  auto Add = [&](llvm::StringRef Path) {
+    if (llvm::sys::path::parent_path(Path) == Lib || !Seen.insert(Path.str()).second)
+      return false;
+    Queue.push_back(Path.str());
+    return true;
+  };
+  for (UnitDecl *U : Units) {
+    llvm::SmallString<256> Src(SM.getPresumedLoc(U->getLocation()).Filename);
+    if (llvm::sys::path::extension(Src) == ".p3i") {
+      llvm::sys::path::replace_extension(Src, "pas");
+      if (!llvm::sys::fs::exists(Src))
+        llvm::sys::path::replace_extension(Src, "pp");
+    }
+    Add(Src);
+  }
+  size_t FromUnits = Queue.size();
+  std::string Self = selfExecutable();
+  std::vector<std::string> Options = unitCompileOptions(Opts);
+  for (int Pass = 0; Pass < 2; ++Pass) {
+    for (size_t I = 0; I < Queue.size(); ++I) {
+      llvm::SmallString<256> Obj(Queue[I]);
+      llvm::sys::path::replace_extension(Obj, "o");
+      std::vector<std::string> Args{Self, "-c", Queue[I], "-o", std::string(Obj)};
+      Args.insert(Args.end(), Options.begin(), Options.end());
+      std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
+      std::string Err;
+      if (llvm::sys::ExecuteAndWait(Self, Refs, std::nullopt, {}, 0, 0, &Err) != 0) {
+        Diags.error("unit '" + llvm::sys::path::stem(Queue[I]) +
+                    "' failed to compile" + (Err.empty() ? "" : ": " + Err));
+        return false;
+      }
+      if (Pass > 0)
+        continue;
+      llvm::SmallString<256> P3I(Obj);
+      llvm::sys::path::replace_extension(P3I, "p3i");
+      for (const auto &Dep : readInterfaceHeader(P3I).Deps) {
+        std::string Path;
+        if (findUnitSourceNamed(Dep.first, Dirs, Path) && Add(Path)) {
+          llvm::SmallString<256> O(Path);
+          llvm::sys::path::replace_extension(O, "o");
+          Extra.push_back(std::string(O));
+        }
+      }
+    }
+    // Units found in the implementations were compiled after those that use
+    // them: once more, so that what was stamped before them is current.
+    if (Queue.size() == FromUnits)
+      break;
+  }
   return true;
 }
 
@@ -765,7 +1035,10 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.SeparateUnits = Opts.SeparateUnits;
 
   // Separately compiled units: their objects, next to their sources.
-  std::vector<std::string> UnitObjects;
+  std::vector<std::string> UnitObjects, Extra;
+  if (Opts.Incremental && Opts.SeparateUnits && Opts.Act != Action::Check &&
+      !buildUnits(Opts, Units, SM, Extra, Diags))
+    return false;
   if (Opts.SeparateUnits)
     for (UnitDecl *U : Units) {
       llvm::SmallString<256> Obj(
@@ -792,6 +1065,8 @@ bool Driver::runPipeline(FileID FID) {
       }
       UnitObjects.push_back(std::string(Obj));
     }
+
+  UnitObjects.insert(UnitObjects.end(), Extra.begin(), Extra.end());
 
   for (UnitDecl *U : Units) {
     collectExternalLibraries(U->getInterface());
@@ -834,6 +1109,27 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   if (!Unit || (Diags.hasErrors() &&
                 !(Opts.AnalysisOnly && Opts.TolerantAnalysis)))
     return false;
+  // An object that is what this compile would write is left as it is: the
+  // unit, the flags and the interfaces it was built against are the same,
+  // so what links it need not be redone either.
+  llvm::StringRef UnitSource = SM.getBufferData(FID);
+  bool Stampable = Opts.Act == Action::EmitObj && Opts.OutputFile != "-" &&
+                   !Opts.AnalysisOnly && Opts.Generators.empty() &&
+                   SplicedIn.empty() && stampable(UnitSource);
+  std::string Flags = objectFlags(Opts);
+  std::string ObjectStamp =
+      hashHex(interfaceHash((UnitSource + std::string(1, '\0') + Flags).str()));
+  llvm::SmallVector<std::string, 4> StampDirs{
+      llvm::sys::path::parent_path(Opts.InputFile).str()};
+  StampDirs.append(Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
+  StampDirs.push_back(findUnitLibrary());
+  if (Stampable && llvm::sys::fs::exists(Opts.OutputFile)) {
+    llvm::SmallString<256> OutP3I(Opts.OutputFile);
+    llvm::sys::path::replace_extension(OutP3I, "p3i");
+    if (objectCurrent(OutP3I, UnitSource, Flags, StampDirs)) {
+      return true;
+    }
+  }
   llvm::SmallVector<Identifier, 8> Uses(Unit->getInterfaceUses());
   Uses.append(Unit->getImplementationUses().begin(),
               Unit->getImplementationUses().end());
@@ -875,20 +1171,21 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   if (Opts.Act == Action::Check)
     return true;
-  if (Opts.Act == Action::EmitObj && Opts.OutputFile != "-") {
-    llvm::SmallVector<std::string, 4> Dirs{
-        llvm::sys::path::parent_path(Opts.InputFile).str()};
-    Dirs.append(Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
-    Dirs.push_back(findUnitLibrary());
+  // The interface file, next to the object and next to the source; the
+  // object's stamp goes into it once the object is written.
+  auto WriteInterfaces = [&](llvm::StringRef Stamp) {
+    if (Opts.Act != Action::EmitObj || Opts.OutputFile == "-")
+      return;
     llvm::StringRef Source = SM.getBufferData(FID);
     llvm::SmallString<256> P3I(Opts.OutputFile);
     llvm::sys::path::replace_extension(P3I, "p3i");
-    writeInterfaceFile(*Unit, Deps, Source, Dirs, P3I, Diags);
+    writeInterfaceFile(*Unit, Deps, Source, StampDirs, P3I, Stamp, Diags);
     llvm::SmallString<256> SrcP3I(SM.getFilename(FID));
     llvm::sys::path::replace_extension(SrcP3I, "p3i");
     if (SrcP3I != P3I)
-      writeInterfaceFile(*Unit, Deps, Source, Dirs, SrcP3I, Diags);
-  }
+      writeInterfaceFile(*Unit, Deps, Source, StampDirs, SrcP3I, Stamp, Diags);
+  };
+  WriteInterfaces("");
   if (Opts.Act == Action::EmitExe) {
     Diags.error("'" + llvm::Twine(Opts.InputFile) +
                 "' is a unit: compile it with -c, -S or --emit-llvm and link "
@@ -931,7 +1228,10 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     else
       llvm::sys::fs::remove(IRPath);
   }
-  return finishModule(*M, *TM, {});
+  bool Done = finishModule(*M, *TM, {});
+  if (Done && Stampable)
+    WriteInterfaces(ObjectStamp);
+  return Done;
 }
 
 /// -fwhole-program: the IR next to each unit's object (Path.o -> Path.ll),
@@ -1133,7 +1433,7 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
   if (InterfacesOnly) {
     llvm::SmallString<256> P3I(Found);
     llvm::sys::path::replace_extension(P3I, "p3i");
-    if (llvm::sys::fs::exists(P3I) && interfaceValid(P3I, Found, Dirs))
+    if (llvm::sys::fs::exists(P3I) && interfaceValid(P3I, Found))
       Found = std::string(P3I);
   }
   auto FIDOrErr = loadSource(Found);

@@ -1,0 +1,31 @@
+; -fincremental: a program built with -fseparate-units compiles the units
+; whose object is missing or out of date itself (and those that the units'
+; implementations use), leaves the others alone, and links.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/incremental/. %t/
+; RUN: not %p3 --mode=objfpc -I %t -fseparate-units %t/main.pas -o %t/main 2>&1 | FileCheck --check-prefix=MISSING %s
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck --check-prefix=RUN1 %s
+; Nothing changed: the objects are left as they are.
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: python3 %t/stamp.py old %t/b.o
+; RUN: python3 %t/stamp.py old %t/c.o
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py same %t/a.o
+; RUN: python3 %t/stamp.py same %t/b.o
+; RUN: python3 %t/stamp.py same %t/c.o
+; The implementation of a changes: a alone is compiled again.
+; RUN: python3 -c "p=r'%t/a.pas'; s=open(p).read().replace('x * 2', 'x * 3'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN: python3 %t/stamp.py same %t/b.o
+; RUN: python3 %t/stamp.py same %t/c.o
+; RUN: %t/main | FileCheck --check-prefix=RUN2 %s
+; A unit that does not compile stops the build.
+; RUN: python3 -c "p=r'%t/b.pas'; s=open(p).read().replace('Twice(Twice(x))', 'Twice(Twice(x)'); open(p,'w').write(s)"
+; RUN: not %p3 --mode=objfpc -I %t -fseparate-units -fincremental %t/main.pas -o %t/main 2>&1 | FileCheck --check-prefix=FAIL %s
+
+; MISSING: cannot find '{{.*}}a.o', the object file of unit 'a'
+; RUN1: 20 17
+; RUN2: 45 25
+; FAIL: error:
+; FAIL: unit 'b' failed to compile

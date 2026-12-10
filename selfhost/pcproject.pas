@@ -31,7 +31,7 @@ type
     hasVerbose: boolean;
     verbose: longint;
     { flags, false when absent }
-    debug, separateUnits, wholeProgram, warningsAsErrors, warnUnsafe: boolean;
+    debug, separateUnits, wholeProgram, incremental, warningsAsErrors, warnUnsafe: boolean;
     { "debugFormat": "codeview" (true) or "dwarf" (false); hasDebugFormat: given }
     hasDebugFormat, codeView: boolean;
     { switches, true when absent }
@@ -723,6 +723,8 @@ begin
       getBool(v, where + n, s.separateUnits)
     else if n = 'wholeProgram' then
       getBool(v, where + n, s.wholeProgram)
+    else if n = 'incremental' then
+      getBool(v, where + n, s.incremental)
     else if n = 'unitPaths' then
     begin
       listInit(s.unitPaths); { (in a task: replaces the project's) }
@@ -935,6 +937,7 @@ begin
   s.verbose := 0;
   s.separateUnits := false;
   s.wholeProgram := false;
+  s.incremental := false;
   s.warningsAsErrors := false;
   s.warnUnusedVariables := true;
   s.warnDeprecated := true;

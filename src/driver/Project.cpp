@@ -410,7 +410,7 @@ struct Settings {
   std::optional<SafeLevel> Safe;
   std::optional<CompilerOptions::VerboseMode> Verbose;
   std::optional<unsigned> OptLevel, ErrorLimit, GeneratorTimeout;
-  std::optional<bool> Debug, SeparateUnits, WholeProgram, WarningsAsErrors,
+  std::optional<bool> Debug, SeparateUnits, WholeProgram, Incremental, WarningsAsErrors,
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
       OverflowChecks;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
@@ -620,6 +620,8 @@ private:
         S.SeparateUnits = boolean(V, Where + N);
       } else if (N == "wholeProgram") {
         S.WholeProgram = boolean(V, Where + N);
+      } else if (N == "incremental") {
+        S.Incremental = boolean(V, Where + N);
       } else if (N == "unitPaths") {
         S.UnitPaths.clear(); // (in a task: replaces the project's)
         strings(V, Where + N, S.UnitPaths);
@@ -795,6 +797,7 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.Verbose = *S.Verbose;
   Opts.SeparateUnits = Opts.SeparateUnits || S.SeparateUnits.value_or(false);
   Opts.WholeProgram = Opts.WholeProgram || S.WholeProgram.value_or(false);
+  Opts.Incremental = Opts.Incremental || S.Incremental.value_or(false);
   Opts.WarningsAsErrors =
       Opts.WarningsAsErrors || S.WarningsAsErrors.value_or(false);
   Opts.WarnUnusedVariables =

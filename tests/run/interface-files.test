@@ -6,15 +6,22 @@
 ; RUN: test -f %t/lib/ifaceu.p3i
 ; RUN: FileCheck --check-prefix=IFACE %s < %t/lib/ifaceu.p3i
 ; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units --emit-llvm %t/main.pas -o - | FileCheck --check-prefix=IR %s
-; A changed source invalidates the interface; the source is parsed again
-; (and its deliberately broken implementation is reported).
+; A changed implementation leaves the interface valid: it is read as before,
+; though the implementation is now broken. A changed interface invalidates
+; it: the source is parsed again (and its deliberately broken implementation
+; is reported). A comment or spacing in the interface changes nothing.
 ; RUN: python3 -c "p=r'%t/lib/ifaceu.pas'; s=open(p).read().replace('Twice := x * 2;', 'this is broken'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units --emit-llvm %t/main.pas -o - | FileCheck --check-prefix=IR %s
+; RUN: python3 -c "p=r'%t/lib/ifaceu.pas'; s=open(p).read().replace('function Twice(x: integer): integer;\\nimplementation', '{ doubles }\\nfunction   Twice(x:  integer):  integer;  // yes\\nimplementation'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units --emit-llvm %t/main.pas -o - | FileCheck --check-prefix=IR %s
+; RUN: python3 -c "p=r'%t/lib/ifaceu.pas'; s=open(p).read().replace('Twice(x:  integer)', 'Twice(x: byte)'); open(p,'w').write(s)"
 ; RUN: not %p3 --mode=objfpc -I %t/lib -fseparate-units --emit-llvm %t/main.pas -o /dev/null 2>&1 | FileCheck --check-prefix=STALE %s
 
 ; IFACE: unit ifaceu;
 ; IFACE: function Twice(x: integer): integer;
-; IFACE: // p3 interface v1
-; IFACE: // source {{[0-9a-f]+}}
+; IFACE: // p3 interface v2
+; IFACE: // interface {{[0-9a-f]+}}
+; IFACE: // object {{[0-9a-f]+}}
 ; IFACE: implementation
 ; IR: define i32 @main
 ; STALE: error:
@@ -26,7 +33,7 @@
 ; RUN: %p3 --mode=objfpc -I %t.g/lib -c %t.g/lib/ng.pas -o %t.g/lib/ng.o
 ; RUN: FileCheck --check-prefix=NONGEN %s < %t.g/lib/ng.p3i
 ; NONGEN-NOT: // generics
-; NONGEN: // source {{[0-9a-f]+}}
+; NONGEN: // interface {{[0-9a-f]+}}
 
 ; RUN: printf "unit gen;\ninterface\ntype generic TBox<T> = record V: T; end;\nimplementation\nend.\n" > %t.g/lib/gen.pas
 ; RUN: %p3 --mode=objfpc -I %t.g/lib -c %t.g/lib/gen.pas -o %t.g/lib/gen.o

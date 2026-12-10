@@ -85,6 +85,10 @@ struct CompilerOptions {
   /// -fwhole-program (with -fseparate-units, from -O1): link the units'
   /// IR as the program's own internal code instead of their objects.
   bool WholeProgram = false;
+  /// -fincremental (with -fseparate-units): before linking, compile the
+  /// units whose object is missing or out of date (`p3 -c`, which leaves
+  /// the others alone) instead of stopping at a missing object.
+  bool Incremental = false;
   ColorMode Color = ColorMode::Auto;
   unsigned ErrorLimit = 20; ///< 0 = unlimited
   bool WarningsAsErrors = false;

@@ -1700,6 +1700,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `tests` | files and directories with the project's unit tests, which `p3 test` runs when it is given none | none |
 | `separateUnits` | link separately compiled units (like `--fseparate-units`) | false |
 | `wholeProgram` | with `separateUnits`, optimize the units as part of the program (like `--fwhole-program`) | false |
+| `incremental` | with `separateUnits`, compile the units whose object is missing or out of date before linking (like `--fincremental`) | false |
 | `unitPaths` | array of directories added to the unit search path (like `-I`) | — |
 | `defines` | array of symbols defined for conditional compilation (like `-d`) | — |
 | `libraryPaths` | array of directories added to the linker's search path (like `-L`) | — |
@@ -1777,6 +1778,46 @@ what an editor's format-on-save uses. `--indent=N` sets the spaces per level
 (default 2). Before a file is written the formatter checks that the new text
 has the tokens and comments of the old; if not (an unterminated comment, say)
 it leaves the file alone and reports it.
+
+### Separately compiled units and `.p3i` files
+
+`p3 -c unit.pas` compiles a unit to `unit.o` and leaves `unit.p3i` beside it
+(and beside the source): the unit's interface text, with a header of comment
+lines. A program built with `-fseparate-units` (or `separateUnits` in
+`p3.json`) links the objects and reads the `.p3i` of each unit instead of
+parsing its implementation. The header says:
+
+- `// interface <hash>`: the hash of the interface without comments and
+  spacing. The `.p3i` stands in for the source as long as that is still the
+  source's interface: a change of the *implementation* leaves it valid (and so
+  the `.p3i` files of the units that use the unit). A unit with generic
+  declarations is always read from its source.
+- `// dep <unit> <fingerprint>`: every unit it was compiled against. A unit's
+  fingerprint is `i:` and its interface hash, so an implementation change of
+  the unit does not change it; or `f:` and the hash of its whole source, for
+  a unit with generics or `compiletime` functions (whose bodies are used by
+  what depends on them) or without a current `.p3i`.
+- `// object <hash>`: the hash of the source and of everything that makes
+  another object (the compiler's version, mode, safety level, optimization
+  level, debug information, target, CPU, features, checks, `-d` symbols).
+
+`p3 -c` of a unit whose object exists and matches all of that **writes
+nothing**: its object (and its time) stay as they are, so what links it, or a
+build tool that compares times, does not redo anything. After a change of a
+unit's implementation only that unit is compiled again; a change of its
+interface also recompiles the units that use it, and changing a flag
+recompiles them all. A unit with `{$I file}` is never skipped (the stamps do not
+see the included file), nor is one compiled with source generators. A compile that fails leaves the
+object and its stamp as they were.
+
+**`--fincremental`** (or `"incremental": true` in `p3.json`), with
+`-fseparate-units`, does the whole build: before linking, the program compiles
+the units whose object is missing or out of date, and those that the units'
+implementations use, by running `p3 -c` on each with the program's options
+(the ones that leave an object alone leave it alone), then links. After
+editing one unit, `p3 --fincremental main.pas` compiles that unit (and those
+whose interface it changed) and links; a unit that does not compile stops the
+build. The units of p3's library are not built: they come precompiled.
 
 ### Unit tests: `p3 test`
 
