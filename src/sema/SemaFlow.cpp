@@ -77,6 +77,161 @@ void Checker::diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why){
 }
 
 
+namespace {
+/// A local variable that can hold on to a reference.
+bool holdsReference(VarDecl *V) {
+  Type *T = V ? V->getType() : nullptr;
+  return T && (T->isClass() || T->isInterface() || T->isPointer() ||
+               T->isSpan() || T->isDynArray() || T->isClosureType());
+}
+} // namespace
+
+
+const RoutineDecl *Checker::borrowRoot() const{
+  const RoutineDecl *R = CurRoutine;
+  while (R && R->getParent())
+    R = R->getParent();
+  return R;
+}
+
+
+void Checker::borrowSources(Expr *E, llvm::SmallVectorImpl<VarDecl *> &Out){
+  if (!E)
+    return;
+  if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    return borrowSources(P->getInner(), Out);
+  if (auto *C = llvm::dyn_cast<CondExpr>(E)) {
+    borrowSources(C->getThen(), Out);
+    return borrowSources(C->getElse(), Out);
+  }
+  if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+    for (CaseArm *A : C->getArms())
+      borrowSources(A->getValue(), Out);
+    return borrowSources(C->getElseValue(), Out);
+  }
+  if (auto *C = llvm::dyn_cast<CoalesceExpr>(E)) {
+    borrowSources(C->getLeft(), Out);
+    return borrowSources(C->getRight(), Out);
+  }
+  if (auto *B = llvm::dyn_cast<BinaryExpr>(E)) {
+    if (B->getOp() == BinaryOp::As)
+      borrowSources(B->getLHS(), Out);
+    return;
+  }
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) { // a typecast, T(x)
+    if (llvm::isa_and_nonnull<TypeDecl>(C->getDecl()) &&
+        C->getArgs().size() == 1 && C->getType() &&
+        (C->getType()->isClass() || C->getType()->isInterface() ||
+         C->getType()->isPointer() || C->getType()->isDynArray()))
+      borrowSources(C->getArgs()[0], Out);
+    return;
+  }
+  auto *N = llvm::dyn_cast<NameRefExpr>(E);
+  auto *V = N && !N->getWith()
+                ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                : nullptr;
+  if (!V)
+    return;
+  if (V->isParam() ? V->isBorrowed()
+                   : V->getOwner() && V->getVarKind() == VarDecl::Variable &&
+                         !V->isTypedConst() && !V->isClassVar() &&
+                         holdsReference(V))
+    Out.push_back(V);
+}
+
+
+void Checker::noteBorrowedValue(Expr *E, VarDecl *Into, const char *Why){
+  llvm::SmallVector<VarDecl *, 2> Sources;
+  borrowSources(E, Sources);
+  for (VarDecl *V : Sources) {
+    if (Into) {
+      BorrowFlows[borrowRoot()].Edges.push_back({Into, V});
+    } else if (V->isParam()) {
+      diagBorrowedEscape(V, E, Why);
+    } else {
+      BorrowFlows[borrowRoot()].Uses.push_back(
+          {V, E->getBeginLoc(), E->getRange(), Why});
+    }
+  }
+}
+
+
+void Checker::noteBorrowedCapture(VarDecl *V, SourceLocation Loc,
+                                  SourceRange Range){
+  if (V && !V->isParam() && V->getOwner() &&
+      V->getVarKind() == VarDecl::Variable && holdsReference(V))
+    BorrowFlows[borrowRoot()].Uses.push_back(
+        {V, Loc, Range, "kept by a closure"});
+}
+
+
+void Checker::checkBorrowFlow(const RoutineDecl *Root){
+  auto It = BorrowFlows.find(Root);
+  if (It == BorrowFlows.end())
+    return;
+  // The borrowed parameter that each local holds.
+  llvm::DenseMap<VarDecl *, VarDecl *> Holds;
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const BorrowEdge &Edge : It->second.Edges) {
+      VarDecl *From = Edge.From->isParam() ? Edge.From : Holds.lookup(Edge.From);
+      if (From && Holds.try_emplace(Edge.To, From).second)
+        Changed = true;
+    }
+  }
+  for (const BorrowUse &U : It->second.Uses)
+    if (VarDecl *P = Holds.lookup(U.Var))
+      Diags.error(U.Loc,
+                  "'" + U.Var->getName().Spelling.str() + "' holds " +
+                      (P->isScoped() ? "scope" : "borrowed") + " parameter '" +
+                      P->getName().Spelling.str() +
+                      "', which can only be used during the call, so it "
+                      "cannot be " +
+                      U.Why,
+                  {U.Range});
+  BorrowFlows.erase(It);
+}
+
+
+void Checker::checkSameBorrowing(RoutineDecl *Declared, RoutineDecl *Impl,
+                                 const Identifier &At){
+  auto A = Declared->getParams(), B = Impl->getParams();
+  for (size_t I = 0; I < A.size() && I < B.size(); ++I)
+    if (A[I]->isBorrowed() != B[I]->isBorrowed() ||
+        A[I]->isScoped() != B[I]->isScoped()) {
+      Diags.error(At.Loc,
+                  "'borrowed' and 'scope' of parameter '" +
+                      B[I]->getName().Spelling.str() +
+                      "' must be as in the declaration of '" +
+                      At.Spelling.str() + "'",
+                  {At.getRange()});
+      noteDeclaredHere(Declared);
+      return;
+    }
+}
+
+
+void Checker::checkKeepsBorrowing(RoutineDecl *Base, RoutineDecl *R,
+                                  SourceLocation Loc, SourceRange Range,
+                                  llvm::StringRef From){
+  auto A = Base->getParams(), B = R->getParams();
+  for (size_t I = 0; I < A.size() && I < B.size(); ++I) {
+    const char *Need = A[I]->isScoped() && !B[I]->isScoped() ? "scope"
+                       : A[I]->isBorrowed() && !B[I]->isBorrowed() ? "borrowed"
+                                                                   : nullptr;
+    if (!Need)
+      continue;
+    Diags.error(Loc,
+                "parameter '" + B[I]->getName().Spelling.str() + "' of '" +
+                    R->getName().Spelling.str() + "' must be '" + Need +
+                    "', as in " + From.str(),
+                {Range});
+    noteDeclaredHere(Base);
+    return;
+  }
+}
+
+
 Checker::SpanOrigin Checker::joinOrigin(SpanOrigin A, SpanOrigin B){
   return B.K > A.K ? B : A;
 }

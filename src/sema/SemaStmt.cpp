@@ -637,8 +637,7 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
                     : check(Args[0]);
       if (VarDecl *OV = ownedVarOf(Args[0]))
         diagOwnedEscape(OV, Args[0], /*Returned=*/true);
-      if (VarDecl *BV = borrowedParamOf(Args[0]))
-        diagBorrowedEscape(BV, Args[0], "returned");
+      noteBorrowedValue(Args[0], nullptr, "returned");
       diagMoveOnlyCopy(Args[0], T);
       if (!T->isError() && T->isSpan())
         checkSpanStore(Args[0], nullptr);
@@ -1029,20 +1028,21 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
   // A span: what it views must last as long as where it is kept.
   if (!ValueTy->isError() && ValueTy->isSpan() && TargetTy->isSpan())
     checkSpanStore(S->getValue(), Target);
-  // A borrowed parameter may be copied only into a local variable (not a
-  // scope one: a closure's frame is not counted).
-  if (VarDecl *BV = borrowedParamOf(S->getValue()); BV && !ValueTy->isError()) {
+  // A borrowed value may be copied only into a local variable (not a scope
+  // one: a closure's frame is not counted), which then holds it.
+  if (!ValueTy->isError()) {
+    VarDecl *BV = borrowedParamOf(S->getValue());
     auto *TN = llvm::dyn_cast<NameRefExpr>(Target);
     auto *TV = TN ? llvm::dyn_cast_or_null<VarDecl>(TN->getDecl()) : nullptr;
-    bool Local = TV && !BV->isScoped() && !TN->getWith() && !TV->isOwned() &&
-                 CurRoutine && TV->getOwner() == CurRoutine &&
+    bool Local = TV && !(BV && BV->isScoped()) && !TN->getWith() &&
+                 !TV->isOwned() && CurRoutine &&
+                 TV->getOwner() == CurRoutine &&
                  TV->getVarKind() == VarDecl::Variable &&
                  !TV->isTypedConst() && !TV->isClassVar();
-    if (!Local)
-      diagBorrowedEscape(BV, S->getValue(),
-                         TV && TV->getVarKind() == VarDecl::Result
-                             ? "returned"
-                             : BV->isScoped() ? "copied" : "stored");
+    noteBorrowedValue(S->getValue(), Local ? TV : nullptr,
+                      TV && TV->getVarKind() == VarDecl::Result ? "returned"
+                      : BV && BV->isScoped()                    ? "copied"
+                                                                : "stored");
   }
   diagMoveOnlyCopy(S->getValue(), TargetTy);
   // A record with owned fields owns its objects: it is not copied.
@@ -2125,8 +2125,7 @@ void Checker::visitYieldStmt(YieldStmt *S){
                 : check(V);
   if (VarDecl *OV = ownedVarOf(V))
     diagOwnedEscape(OV, V, /*Returned=*/true);
-  if (VarDecl *BV = borrowedParamOf(V))
-    diagBorrowedEscape(BV, V, "yielded");
+  noteBorrowedValue(V, nullptr, "yielded");
   checkLambdaEscape(V, /*Local=*/false);
   if (!T->isError() && !ET->isError() && !isAssignable(ET, T) &&
       !convertImplicitly(V, ET))

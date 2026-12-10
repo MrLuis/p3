@@ -1516,7 +1516,9 @@ llvm::ArrayRef<RoutineDecl *> Checker::implementInterface(ClassType *C, Interfac
                       M->getName().Spelling.str() + "'",
                   {Where->getRange()});
       noteDeclaredHere(M);
-    }
+    } else if (Found && Where)
+      checkKeepsBorrowing(M, Found, Where->Loc, Where->getRange(),
+                          "the interface method");
     Impl.push_back(Found);
   }
   return Ctx.copyArray<RoutineDecl *>(Impl);
@@ -1940,6 +1942,8 @@ void Checker::defineMethod(ClassType *C, ClassType *Parent, RoutineDecl *R,
       noteDeclaredHere(Inherited);
       return;
     }
+    checkKeepsBorrowing(Inherited, R, Id.Loc, Id.getRange(),
+                        "the method it overrides");
     if (R->getCallConv() == CallConv::Default) {
       if (Inherited->isCDecl())
         R->setInheritedCDecl(); // as in Free Pascal
@@ -2314,7 +2318,8 @@ void Checker::declareMethodBody(RoutineDecl *R){
                   "heading of '" + QName + "' does not match its declaration",
                   {Id.getRange()});
       noteDeclaredHere(M);
-    }
+    } else
+      checkSameBorrowing(M, R, Id);
   }
   if (SourceLocation SL = R->getStaticDirectiveLoc(); SL.isValid()) {
     if (!R->isClassMethod() || R->getMethodKind() != MethodKind::Method)

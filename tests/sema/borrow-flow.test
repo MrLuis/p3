@@ -1,0 +1,28 @@
+; What `borrowed` is followed through (objfpc): a local given a borrowed
+; value holds it, in whatever order the statements are; a forward or interface
+; heading, an override and an interface method keep the modifier. Verified code
+; also passes a borrowed value only to `borrowed` parameters (not in unsafe).
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/borrowflow/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; RUN: not grep -E 'passed to a parameter|errors.pas:1(2[0-9]|[3-4][0-9]):[0-9]+: error' %t.log
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/borrowflow/errors.pas -o %t.o > %t.verified.log 2>&1
+; RUN: FileCheck --check-prefix=VERIFIED %s < %t.verified.log
+; CHECK-DAG: errors.pas:16:15: error: parameter 'B' of 'V' must be 'borrowed', as in the method it overrides
+; CHECK-DAG: errors.pas:15:23: error: parameter 'B' of 'Take' must be 'borrowed', as in the interface method
+; CHECK-DAG: errors.pas:39:16: error: 'borrowed' and 'scope' of parameter 'B' must be as in the declaration of 'M'
+; CHECK-DAG: errors.pas:48:11: error: 'borrowed' and 'scope' of parameter 'B' must be as in the declaration of 'Fwd'
+; CHECK-DAG: errors.pas:53:19: error: 'borrowed' and 'scope' of parameter 'B' must be as in the declaration of 'Gen'
+; CHECK-DAG: errors.pas:64:10: error: 'Y' holds borrowed parameter 'B', which can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:76:10: error: 'X' holds borrowed parameter 'B', which can only be used during the call, so it cannot be returned
+; CHECK-DAG: errors.pas:77:13: error: 'X' holds borrowed parameter 'B', which can only be used during the call, so it cannot be returned
+; CHECK-DAG: errors.pas:87:8: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:88:8: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:88:8: error: borrowed parameter 'C' can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:85:8: error: 'Y' holds borrowed parameter 'B', which can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:86:8: error: 'Z' holds borrowed parameter 'C', which can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:96:29: error: 'X' holds borrowed parameter 'B', which can only be used during the call, so it cannot be kept by a closure
+; CHECK-DAG: errors.pas:97:18: error: 'X' holds borrowed parameter 'B', which can only be used during the call, so it cannot be kept by a closure
+; CHECK-DAG: errors.pas:106:10: error: 'X' holds borrowed parameter 'B', which can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:43:17: error: 'borrowed' and 'scope' of parameter 'Item' must be as in the declaration of 'Put'
+; VERIFIED-DAG: errors.pas:123:8: error: borrowed parameter 'B' can only be used during the call, so it cannot be passed to a parameter that is not 'borrowed'
+; VERIFIED-DAG: errors.pas:125:8: error: 'X' holds borrowed parameter 'B', which can only be used during the call, so it cannot be passed to a parameter that is not 'borrowed'

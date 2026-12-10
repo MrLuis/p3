@@ -58,6 +58,14 @@ type
     parent: longint;
   end;
 
+  PBorrowNote = ^TBorrowNote;
+  TBorrowNote = record
+    root, toVar, fromVar: PDecl;
+    loc: TLoc;
+    range: TRange;
+    why: string;
+  end;
+
   PPendingPointer = ^TPendingPointer;
   TPendingPointer = record
     spec: PTypeSpec;
@@ -153,6 +161,7 @@ var
     code generation }
   instances: TPtrList;        { of PInstance }
   pendingInstances: TPtrList; { of PInstance }
+  borrowNotes: TPtrList; { of PBorrowNote }
   { the pending instance whose body is being checked, or -1 }
   checkingInstance: longint;
   moduleInstances: TPtrList;  { of PDecl }
@@ -3447,6 +3456,277 @@ begin
   errR(e^.b, nodeRange(e));
 end;
 
+{ A local variable that is given a borrowed value holds it: what is done
+  with that variable is checked when the outermost routine ends, once all it
+  is given is known (in whatever order the statements are). A note with
+  toVar is the assignment toVar := fromVar; without it, a use of fromVar (a
+  local) that keeps it or passes it on. }
+
+{ the outermost routine around the current one (nil: none) }
+function borrowRoot: PDecl;
+var
+  r: PDecl;
+begin
+  r := curRoutine;
+  if r <> nil then
+    while r^.parent <> nil do
+      r := r^.parent;
+  borrowRoot := r;
+end;
+
+procedure addBorrowNote(toVar, fromVar: PDecl; loc: TLoc; range: TRange;
+                        const why: string);
+var
+  n: PBorrowNote;
+begin
+  n := PBorrowNote(arenaAlloc(sizeof(TBorrowNote)));
+  n^.root := borrowRoot;
+  n^.toVar := toVar;
+  n^.fromVar := fromVar;
+  n^.loc := loc;
+  n^.range := range;
+  n^.why := why;
+  listAdd(borrowNotes, n);
+end;
+
+{ a local variable that can hold on to a reference }
+function isReferenceLocal(d: PDecl): boolean;
+var
+  t: PType;
+begin
+  isReferenceLocal := false;
+  if (d^.owner = nil) or (d^.varKind <> vkVariable) or
+     not ((d^.init = nil) or d^.isInitVar) or d^.isClassVar then
+    exit;
+  t := d^.varType;
+  if t <> nil then
+    isReferenceLocal := (t^.kind in [tyClass, tyInterface, tyPointer, tySpan,
+                                     tyDynArray]) or isClosureType(t);
+end;
+
+{ the borrowed parameters and local references that e's value may be }
+procedure borrowSources(e: PNode; var found: TPtrList);
+var
+  i: longint;
+  d: PDecl;
+begin
+  if e = nil then
+    exit;
+  case e^.kind of
+    nkParen:
+      borrowSources(e^.inner, found);
+    nkCondExpr:
+      begin
+        borrowSources(e^.ceThen, found);
+        borrowSources(e^.ceElse, found);
+      end;
+    nkCaseExpr:
+      begin
+        for i := 0 to e^.cxArms.count - 1 do
+          borrowSources(PCaseArm(listGet(e^.cxArms, i))^.value, found);
+        borrowSources(e^.cxElse, found);
+      end;
+    nkCoalesce:
+      begin
+        borrowSources(e^.coLeft, found);
+        borrowSources(e^.coRight, found);
+      end;
+    nkBinary:
+      if e^.bop = boAs then
+        borrowSources(e^.lhs, found);
+    nkCall: { a typecast, T(x) }
+      if (e^.callDecl <> nil) and (e^.callDecl^.kind = dkType) and
+         (e^.args.count = 1) and (e^.typ <> nil) then
+        if e^.typ^.kind in [tyClass, tyInterface, tyPointer, tyDynArray] then
+          borrowSources(PNode(listGet(e^.args, 0)), found);
+    nkNameRef:
+      if (e^.refWith = nil) and (e^.refDecl <> nil) and
+         (e^.refDecl^.kind = dkVar) then
+      begin
+        d := e^.refDecl;
+        if d^.varKind in [vkValueParam, vkVarParam, vkConstParam] then
+        begin
+          if d^.isBorrowedParam or d^.isScopedParam then
+            listAdd(found, d);
+        end
+        else if isReferenceLocal(d) then
+          listAdd(found, d);
+      end;
+  else
+  end;
+end;
+
+function isBorrowSourceParam(d: PDecl): boolean;
+begin
+  isBorrowSourceParam := d^.varKind in [vkValueParam, vkVarParam, vkConstParam];
+end;
+
+{ e's value goes to into (a local variable), or, with into nil, where it
+  outlives the call (why: 'stored', 'returned', ...) }
+procedure noteBorrowedValue(e: PNode; into: PDecl; const why: string);
+var
+  found: TPtrList;
+  i: longint;
+  d: PDecl;
+begin
+  listInit(found);
+  borrowSources(e, found);
+  for i := 0 to found.count - 1 do
+  begin
+    d := PDecl(listGet(found, i));
+    if into <> nil then
+      addBorrowNote(into, d, e^.b, nodeRange(e), why)
+    else if isBorrowSourceParam(d) then
+      diagBorrowedEscape(d, e, why)
+    else
+      addBorrowNote(nil, d, e^.b, nodeRange(e), why);
+  end;
+  listFree(found);
+end;
+
+{ a closure uses v, named at id }
+procedure noteBorrowedCapture(v: PDecl; const id: TIdent);
+begin
+  if v <> nil then
+    if v^.kind = dkVar then
+      if isReferenceLocal(v) then
+        addBorrowNote(nil, v, id.loc, identRange(id), 'kept by a closure');
+end;
+
+{ the borrowed parameter that local v holds (nil: none): locals[i] holds
+  params[i] }
+function heldBy(const locals, params: TPtrList; v: PDecl): PDecl;
+var
+  i: longint;
+begin
+  for i := 0 to locals.count - 1 do
+    if PDecl(listGet(locals, i)) = v then
+      exit(PDecl(listGet(params, i)));
+  heldBy := nil;
+end;
+
+procedure checkBorrowFlow(root: PDecl);
+var
+  locals, params, kept: TPtrList;
+  i: longint;
+  n: PBorrowNote;
+  p: PDecl;
+  changed: boolean;
+begin
+  listInit(locals);
+  listInit(params);
+  changed := true;
+  while changed do
+  begin
+    changed := false;
+    for i := 0 to borrowNotes.count - 1 do
+    begin
+      n := PBorrowNote(listGet(borrowNotes, i));
+      if (n^.root <> root) or (n^.toVar = nil) then
+        continue;
+      if isBorrowSourceParam(n^.fromVar) then
+        p := n^.fromVar
+      else
+        p := heldBy(locals, params, n^.fromVar);
+      if (p <> nil) and (heldBy(locals, params, n^.toVar) = nil) then
+      begin
+        listAdd(locals, n^.toVar);
+        listAdd(params, p);
+        changed := true;
+      end;
+    end;
+  end;
+  listInit(kept);
+  for i := 0 to borrowNotes.count - 1 do
+  begin
+    n := PBorrowNote(listGet(borrowNotes, i));
+    if n^.root <> root then
+    begin
+      listAdd(kept, n);
+      continue;
+    end;
+    if n^.toVar <> nil then
+      continue;
+    p := heldBy(locals, params, n^.fromVar);
+    if p = nil then
+      continue;
+    ms('''');
+    maN(n^.fromVar^.ident.spelling);
+    if p^.isScopedParam then
+      ma(''' holds scope parameter ''')
+    else
+      ma(''' holds borrowed parameter ''');
+    maN(p^.ident.spelling);
+    ma(''', which can only be used during the call, so it cannot be ' + n^.why);
+    errR(n^.loc, n^.range);
+  end;
+  listFree(locals);
+  listFree(params);
+  listFree(borrowNotes);
+  borrowNotes := kept;
+end;
+
+{ the implementation's heading repeats borrowed / scope as declared }
+procedure checkSameBorrowing(declared, impl: PDecl; const at: TIdent);
+var
+  i: longint;
+  a, b: PDecl;
+begin
+  i := 0;
+  while (i < declared^.params.count) and (i < impl^.params.count) do
+  begin
+    a := PDecl(listGet(declared^.params, i));
+    b := PDecl(listGet(impl^.params, i));
+    if (a^.isBorrowedParam <> b^.isBorrowedParam) or
+       (a^.isScopedParam <> b^.isScopedParam) then
+    begin
+      ms('''borrowed'' and ''scope'' of parameter ''');
+      maN(b^.ident.spelling);
+      ma(''' must be as in the declaration of ''');
+      maN(at.spelling);
+      ma('''');
+      errR(at.loc, identRange(at));
+      noteDeclaredHere(declared);
+      exit;
+    end;
+    i := i + 1;
+  end;
+end;
+
+{ an override or interface method keeps them (may add them) }
+procedure checkKeepsBorrowing(base, r: PDecl; loc: TLoc; range: TRange;
+                              const from: string);
+var
+  i: longint;
+  a, b: PDecl;
+  need: string;
+begin
+  i := 0;
+  while (i < base^.params.count) and (i < r^.params.count) do
+  begin
+    a := PDecl(listGet(base^.params, i));
+    b := PDecl(listGet(r^.params, i));
+    need := '';
+    if a^.isScopedParam and not b^.isScopedParam then
+      need := 'scope'
+    else if (a^.isBorrowedParam or a^.isScopedParam) and
+            not (b^.isBorrowedParam or b^.isScopedParam) then
+      need := 'borrowed';
+    if need <> '' then
+    begin
+      ms('parameter ''');
+      maN(b^.ident.spelling);
+      ma(''' of ''');
+      maN(r^.ident.spelling);
+      ma(''' must be ''' + need + ''', as in ' + from);
+      errR(loc, range);
+      noteDeclaredHere(base);
+      exit;
+    end;
+    i := i + 1;
+  end;
+end;
+
 { A moveonly value (record moveonly, or what holds one) is made by a call, a
   literal or move; a variable, field or element that holds one is not
   copied: move takes it, and leaves it empty. }
@@ -6202,6 +6482,8 @@ begin
       noteDeclaredHere(inh);
       exit;
     end;
+    checkKeepsBorrowing(inh, r, r^.ident.loc, identRange(r^.ident),
+                        'the method it overrides');
     if r^.callConv = ccDefault then
     begin
       if isCDecl(inh) then
@@ -6945,7 +7227,10 @@ begin
       ma('''');
       errR(where^.loc, identRange(where^));
       noteDeclaredHere(m);
-    end;
+    end
+    else if (found <> nil) and (where <> nil) then
+      checkKeepsBorrowing(m, found, where^.loc, identRange(where^),
+                          'the interface method');
     listAdd(impl^.methods, found);
   end;
   implementInterface := impl;
@@ -8298,7 +8583,9 @@ begin
       ma(''' does not match its declaration');
       errR(r^.ident.loc, identRange(r^.ident));
       noteDeclaredHere(m);
-    end;
+    end
+    else
+      checkSameBorrowing(m, r, r^.ident);
   end;
   if r^.staticDirLoc <> noLoc then
   begin
@@ -9818,6 +10105,8 @@ begin
      (r^.body <> nil) then
   begin
     { the definition of a forward or interface heading }
+    if r^.hasParamList then
+      checkSameBorrowing(prev, r, r^.ident);
     prev^.genericDef := r;
     prev^.genericScope := cur;
     exit;
@@ -9954,6 +10243,7 @@ begin
     noteDeclaredHere(m);
     exit;
   end;
+  checkSameBorrowing(m, r, r^.ident);
   r^.genericScope := cur;
   r^.ownerClass := c;
   m^.genericDef := r;
@@ -11054,7 +11344,9 @@ begin
         errR(r^.ident.loc, identRange(r^.ident));
         ms('forward declaration is here');
         note(fwd^.loc);
-      end;
+      end
+      else
+        checkSameBorrowing(fwd, r, r^.ident);
     end;
     if isCDecl(r) <> isCDecl(fwd) then
     begin
@@ -12914,6 +13206,8 @@ begin
   if r^.resultName and r^.isFunction and (r^.resultVar <> nil) then
     scopeInsert(cur, intern('result'), r^.resultVar);
   checkBlock(r^.body);
+  if r^.parent = nil then
+    checkBorrowFlow(r);
   if r^.isFunction and not r^.resultAssigned and (r^.resultType <> nil) and
      not isError(r^.resultType) then
   begin
@@ -13496,7 +13790,9 @@ begin
     else if (d <> nil) and (d^.kind = dkVar) and
             (d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
             (d^.isBorrowedParam or d^.isScopedParam) then
-      why := 'a variable that is not a borrowed parameter (a closure would keep it)';
+      why := 'a variable that is not a borrowed parameter (a closure would keep it)'
+    else
+      noteBorrowedCapture(d, p^.ident);
     if why <> '' then
     begin
       ms('''');
@@ -13792,6 +14088,7 @@ begin
             exit;
           end;
         why := '';
+        noteBorrowedCapture(v, id);
         if v <> nil then
           why := closureCannotUse(v);
         if why <> '' then
@@ -14349,8 +14646,34 @@ procedure checkCallArgs(const params: TPtrList; calleeDecl: PDecl;
                         callRange: TRange);
 var
   i: longint;
+  p, bv: PDecl;
+  arg: PNode;
+  skip, factory: boolean;
 begin
   checkCallArgsOnly(params, calleeDecl, callee, args, callRange);
+  { verified code passes a borrowed value only where it stays borrowed }
+  factory := false;
+  if calleeDecl <> nil then
+    if calleeDecl^.kind = dkRoutine then
+      factory := calleeDecl^.isCopyFactory; { (a copy capture: reported above) }
+  if (safeLevel = slVerified) and not factory then
+  begin
+    i := 0;
+    while (i < args.count) and (i < params.count) do
+    begin
+      p := PDecl(listGet(params, i));
+      arg := PNode(listGet(args, i));
+      bv := borrowedParamOf(arg);
+      skip := p^.isBorrowedParam or p^.isScopedParam or isUnsafe(arg^.b);
+      if bv <> nil then
+        if bv^.isScopedParam then
+          skip := true; { reported above }
+      if not skip then
+        noteBorrowedValue(arg, nil,
+                          'passed to a parameter that is not ''borrowed''');
+      i := i + 1;
+    end;
+  end;
   if (calleeDecl <> nil) and (calleeDecl^.kind = dkRoutine) and
      ((calleeDecl^.asyncType <> nil) or (calleeDecl^.iterType <> nil)) then { (copies, which it keeps) }
     for i := 0 to args.count - 1 do
@@ -14482,6 +14805,7 @@ begin
   nestPrefix := nil;
   listInit(instances);
   listInit(pendingInstances);
+  listInit(borrowNotes);
   checkingInstance := -1;
   listInit(moduleInstances);
   handlerDepth := 0;
