@@ -1955,7 +1955,8 @@ With `--json` the same is in `"coverage"`.
 It counts lines, not branches: a line with `if a then b else c` is run when any
 of it is. For this the runners are built without optimization, with debug
 information. A runner that is killed (not one that stops with `halt` or a
-runtime error) records nothing.
+runtime error) records nothing. A generic that nothing specializes has no code,
+so it is not listed.
 
 ### Reporting on a compilation: `--verbose`
 
