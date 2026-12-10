@@ -1,0 +1,16 @@
+; async iterator T (objfpc): its body may await, and it is read with for
+; await (or await it.TryReceive) in an async routine; a plain iterator is a
+; different type, and cannot wait.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/async-iterators/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; Good (the last routine) has no error.
+; RUN: not grep -E 'errors.pas:(5[2-9]|6[0-9]):' %t.log
+; CHECK: errors.pas:22:9: error: 'await' is allowed only in an async routine; elsewhere, Wait(t) waits for a task
+; CHECK: errors.pas:32:14: error: 'yield from' cannot read an 'async iterator integer' in an iterator that cannot wait; make this routine an 'async iterator'
+; CHECK: errors.pas:41:5: error: assigning to 'iterator integer' from incompatible type 'async iterator integer'
+; CHECK: errors.pas:42:5: error: assigning to 'async iterator integer' from incompatible type 'iterator integer'
+; CHECK: errors.pas:43:16: error: 'for ... in' cannot read an 'async iterator integer', which waits as it yields; use 'for await' in an async routine
+; CHECK: errors.pas:45:22: error: 'IteratorNext' cannot read an 'async iterator integer', which waits as it yields; use 'for await'
+; CHECK: errors.pas:46:27: error: 'IteratorValue' cannot read an 'async iterator integer', which waits as it yields; use 'for await'
+; CHECK: errors.pas:47:3: error: 'await' is allowed only in an async routine; elsewhere, Wait(t) waits for a task
+; CHECK: errors.pas:49:26: error: '.' applied to a value of type 'iterator integer', which is not a record

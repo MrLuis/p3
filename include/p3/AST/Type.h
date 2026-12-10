@@ -463,10 +463,14 @@ public:
 /// generator (a pointer, nil for none).
 class IteratorType final : public Type {
   Type *Element;
+  bool Async; ///< async iterator T: its body may await, and it is consumed
+              ///< with for await (a task's body, not a plain loop's)
 
 public:
-  explicit IteratorType(Type *Element) : Type(TK_Iterator), Element(Element) {}
+  explicit IteratorType(Type *Element, bool Async = false)
+      : Type(TK_Iterator), Element(Element), Async(Async) {}
   Type *getElementType() const { return Element; }
+  bool isAsync() const { return Async; }
   static bool classof(const Type *T) { return T->getKind() == TK_Iterator; }
 };
 

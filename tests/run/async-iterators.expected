@@ -1,0 +1,22 @@
+  word10
+  word20
+  word30
+basic: 3
+records: 54
+methods: 360
+  guarded: cleanup
+  left the loop
+early: 3
+  got 1
+fails: boom
+  first
+  word10
+  word20
+  last
+chained: 4
+  word10
+  word20
+explicit: 2
+together: 160
+  slow 1
+cancelled: cancelled

@@ -407,7 +407,9 @@ std::string Type::getName() const {
   }
   case TK_Token: return "TCancelToken";
   case TK_Iterator:
-    return "iterator " + llvm::cast<IteratorType>(this)->getElementType()->getName();
+    return std::string(llvm::cast<IteratorType>(this)->isAsync() ? "async iterator "
+                                                                  : "iterator ") +
+           llvm::cast<IteratorType>(this)->getElementType()->getName();
   case TK_String:
     return "string of length " +
            std::to_string(llvm::cast<StringLiteralType>(this)->getLength());

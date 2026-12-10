@@ -3250,6 +3250,18 @@ TypeSpec *Parser::parseAsyncType() {
                                      /*Iterator=*/true);
   }
   SourceLocation Start = consumeToken(); // async
+  // async iterator T: an iterator whose body may await (`iterator` followed
+  // by a type; else it is a type's name, as before)
+  if (isIdentifierNamed("iterator") &&
+      (peekToken().isOneOf(tok::identifier, tok::kw_string) ||
+       peekToken().is(tok::l_paren))) {
+    consumeToken(); // iterator
+    TypeSpec *It = parseTypeIdentifier("the values' type of an iterator");
+    if (!It)
+      return nullptr;
+    return Ctx.create<AsyncTypeSpec>(SourceRange(Start, PrevTokEnd), It,
+                                     /*Iterator=*/true, /*AsyncIter=*/true);
+  }
   TypeSpec *Inner = nullptr;
   if ((Tok.isOneOf(tok::identifier, tok::kw_string) ||
        (Tok.is(tok::l_paren) && LangOpts.ObjKeywords)) && // (a tuple type)

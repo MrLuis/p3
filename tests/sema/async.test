@@ -9,7 +9,6 @@
 ; CHECK: errors.pas:26:10: error: an external routine cannot be async
 ; CHECK: errors.pas:28:17: error: the result of a task cannot be 'text'
 ; CHECK: errors.pas:33:12: error: async routine 'Inner' must be declared at program or unit level, or be a method (its task may outlive the routine around it)
-; CHECK: errors.pas:5:14: error: an async method cannot be virtual (not supported yet)
 ; CHECK: errors.pas:6:17: error: a constructor or a destructor cannot be async
 ; CHECK: errors.pas:10:14: error: a record's or helper's method cannot be async (its Self is passed by reference)
 ; CHECK: errors.pas:57:8: error: 'await' is allowed only in an async routine; elsewhere, Wait(t) waits for a task

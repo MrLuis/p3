@@ -20,6 +20,10 @@ type
   { Send to, or Receive from, a channel closed (and empty). }
   EChannelClosed = class(Exception);
 
+  { What a TCompletion's task raises when it was given an error (the
+    message), and what completing one twice raises. }
+  ECompletionError = class(Exception);
+
   { TCancelToken (predeclared): a cancellation token. Tasks observe the
     token of the scope they run in (`scope Token ... end`); waiting in a
     cancelled one raises EOperationCancelled. }
@@ -57,6 +61,35 @@ type
     function TryReceive: async (T, Boolean);
     procedure Close;
     function Count: Integer;
+  end;
+
+  { A value that something else will give: a callback, an event loop, a
+    thread. `await C.Task` waits (in any number of tasks) until SetResult,
+    SetError or Cancel completes it, once; the first returns the value, the
+    second makes the wait raise ECompletionError, the third
+    EOperationCancelled. It wraps an API that calls back into an awaitable
+    one: start the operation, with a callback that completes C, and await
+    C.Task. The waiting task is cancelled with its scope, as for a channel. }
+  generic TCompletion<T> = class(TSharedObject)
+  private
+    FMutex, FDone: Pointer;
+    FState: Integer; { 0 pending, 1 value, 2 error, 3 cancelled }
+    FValue: T;
+    FMessage: string;
+    function Finish(State: Integer; const Value: T; const Msg: string): Boolean;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { complete it; Set* raise ECompletionError when it was completed already,
+      Try* give False then }
+    procedure SetResult(const Value: T);
+    function TrySetResult(const Value: T): Boolean;
+    procedure SetError(const Msg: string);
+    function TrySetError(const Msg: string): Boolean;
+    { complete it as cancelled (nothing happens if it is completed) }
+    procedure Cancel;
+    function IsCompleted: Boolean;
+    function Task: async T;
   end;
 
   { A value read and changed by many tasks, one at a time: Integer and
@@ -323,6 +356,93 @@ begin
     pas_mutex_unlock(FMutex);
   end;
   Result := (Value, Got);
+end;
+
+constructor TCompletion.Create;
+begin
+  FMutex := pas_mutex_new;
+  FDone := pas_waitq_new;
+end;
+
+destructor TCompletion.Destroy;
+begin
+  pas_waitq_free(FDone);
+  pas_mutex_free(FMutex);
+  inherited;
+end;
+
+function TCompletion.Finish(State: Integer; const Value: T;
+  const Msg: string): Boolean;
+begin
+  pas_mutex_lock(FMutex);
+  try
+    Result := FState = 0;
+    if Result then
+    begin
+      FState := State;
+      if State = 1 then
+        FValue := Value
+      else
+        FMessage := Msg;
+      pas_waitq_broadcast(FDone);
+    end;
+  finally
+    pas_mutex_unlock(FMutex);
+  end;
+end;
+
+function TCompletion.TrySetResult(const Value: T): Boolean;
+begin
+  Result := Finish(1, Value, '');
+end;
+
+procedure TCompletion.SetResult(const Value: T);
+begin
+  if not TrySetResult(Value) then
+    raise ECompletionError.Create('the completion is completed already');
+end;
+
+function TCompletion.TrySetError(const Msg: string): Boolean;
+var
+  None: T;
+begin
+  Result := Finish(2, None, Msg);
+end;
+
+procedure TCompletion.SetError(const Msg: string);
+begin
+  if not TrySetError(Msg) then
+    raise ECompletionError.Create('the completion is completed already');
+end;
+
+procedure TCompletion.Cancel;
+var
+  None: T;
+begin
+  Finish(3, None, '');
+end;
+
+function TCompletion.IsCompleted: Boolean;
+begin
+  pas_mutex_lock(FMutex);
+  Result := FState <> 0;
+  pas_mutex_unlock(FMutex);
+end;
+
+function TCompletion.Task: async T;
+begin
+  pas_mutex_lock(FMutex);
+  try
+    while FState = 0 do
+      pas_waitq_wait(FDone, FMutex);
+    if FState = 2 then
+      raise ECompletionError.Create(FMessage);
+    if FState = 3 then
+      raise EOperationCancelled.Create('Operation cancelled');
+    Result := FValue;
+  finally
+    pas_mutex_unlock(FMutex);
+  end;
 end;
 
 { Atomic operations for TAtomic<Integer> and TAtomic<Int64>: the overload

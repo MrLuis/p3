@@ -4829,7 +4829,7 @@ begin
             errR(ts^.asyncInner^.b, specRange(ts^.asyncInner));
             exit(errorType);
           end;
-          exit(iteratorType(t));
+          exit(iteratorType(t, ts^.asyncIterAsync));
         end;
         if (t <> nil) and containsSpan(t) then
         begin
@@ -12184,7 +12184,7 @@ begin
       at := check(a);
       if isError(at) then
         ok := false
-      else if at^.kind = tyIterator then
+      else if (at^.kind = tyIterator) and (at^.iterAsync = ts^.asyncIterAsync) then
         give(typeParamNamed(def, ts^.asyncInner), at^.iterElement, a);
     end
     { specialize TGen<..., T, ...>: T from the specialization the argument
@@ -12763,8 +12763,11 @@ begin
       else
         why := 'a constructor or a destructor cannot be async';
     end
-    else if r^.isVirtual or r^.isAbstract or r^.isOverride or (r^.vmtIndex >= 0) then
-      why := 'an ' + rkind + ' method cannot be virtual (not supported yet)'
+    else if isIt and (r^.isVirtual or r^.isAbstract or r^.isOverride or (r^.vmtIndex >= 0)) then
+      why := 'an iterator method cannot be virtual (not supported yet)'
+    else if r^.isClassMethod and
+            (r^.isVirtual or r^.isAbstract or r^.isOverride or (r^.vmtIndex >= 0)) then
+      why := 'a class method cannot be virtual and async (not supported yet)'
     else if (r^.ownerClass <> nil) and (r^.ownerClass^.kind = tyClass) and
             ((r^.ownerClass^.classRecord <> nil) or (r^.ownerClass^.classHelperFor <> nil)) then
     begin

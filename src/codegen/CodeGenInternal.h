@@ -1261,6 +1261,12 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// are its task's functions.)
   void declareAsync(RoutineDecl *R, const std::string &Name, bool External);
 
+  /// The task parts of a method without a body (abstract, or an
+  /// interface's): the arguments' record and the finalizer, no entry. A
+  /// virtual call takes the entry from the object's method table (each
+  /// override's entry; the records are alike), the rest from here.
+  AsyncParts &bodylessAsyncParts(RoutineDecl *R);
+
   /// The parameters of R from its task's arguments: their slot index.
   unsigned firstParamSlot(RoutineDecl *R) { return R->hasSelf() ? 2 : 1; }
 
@@ -1274,8 +1280,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// A call of async routine R (link, Self: Self's value or null): its
   /// task, made with copies of the arguments and started (here: it runs
   /// until it waits or ends).
+  /// (Entry: the task's entry from a method table, for a virtual call.)
   llvm::Value *emitAsyncCall(RoutineDecl *R, llvm::Value *Link, llvm::Value *Self,
-                             llvm::ArrayRef<Expr *> Args);
+                             llvm::ArrayRef<Expr *> Args,
+                             llvm::Value *Entry = nullptr);
 
   /// A call of iterator routine R (link, Self: Self's value or null): its
   /// iterator, made with copies of the arguments; its body runs when its

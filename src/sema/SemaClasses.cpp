@@ -433,7 +433,8 @@ bool Checker::matchTypePattern(TypeDecl *G, TypeSpec *TS, Type *T,
   }
   if (auto *AS = llvm::dyn_cast<AsyncTypeSpec>(TS); AS && AS->isIterator()) {
     auto *IT = llvm::dyn_cast<IteratorType>(T);
-    return IT && matchTypePattern(G, AS->getInner(), IT->getElementType(), Bound);
+    return IT && IT->isAsync() == AS->isAsyncIterator() &&
+           matchTypePattern(G, AS->getInner(), IT->getElementType(), Bound);
   }
   if (auto *SS = llvm::dyn_cast<SpecializeTypeSpec>(TS)) {
     auto *GS = static_cast<Scope *>(G->getGenericScope());

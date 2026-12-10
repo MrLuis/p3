@@ -158,6 +158,7 @@ var
   ignoredW: TV; { (a call's value, unused) }
   { the async routines whose task's functions are still to be emitted }
   asyncsToEmit: TPtrList;
+  asyncPartsCount: longint; { the routines whose task parts are made }
   { how the next async call starts its task (set by spawn and Pool.Run,
     taken by the call): 0 here, 1 spawned in the scope, 2 on the pool }
   nextStart: longint;
@@ -2875,11 +2876,14 @@ begin
 end;
 
 function holdResult(const v: TV): TV; forward;
-function emitAsyncCall(r: PDecl; const link, self_: TV; const args: TPtrList): TV; forward;
+procedure bodylessAsyncParts(r: PDecl); forward;
+function emitAsyncCall(r: PDecl; const link, self_: TV; const args: TPtrList;
+                       viaEntry: boolean; const entryV: TV): TV; forward;
 function emitIteratorCall(r: PDecl; const link, self_: TV; const args: TPtrList): TV; forward;
 function emitIteratorNext(const it: TV): TV; forward;
 function iteratorValueAddr(const it: TV): TV; forward;
 function emitAwait(const t: TV; tt: PType): TV; forward;
+function emitIteratorTryReceive(e: PNode): TV; forward;
 function emitWhen(e: PNode; all: boolean): TV; forward;
 procedure emitWriteArg(const f: TV; arg: PNode); forward;
 function holdDynResult(const v: TV; t: PType): TV; forward;
@@ -5737,7 +5741,7 @@ var
 begin
   r := canon(r);
   if r^.asyncType <> nil then
-    exit(emitAsyncCall(r, staticLinkFor(r), irNull, args));
+    exit(emitAsyncCall(r, staticLinkFor(r), irNull, args, false, irNull));
   if r^.iterType <> nil then
     exit(emitIteratorCall(r, staticLinkFor(r), irNull, args));
   f := fnOf(r);
@@ -6349,8 +6353,14 @@ begin
   if r^.asyncType <> nil then
   begin
     if r^.isClassMethod then
-      exit(emitAsyncCall(r, irNull, receiverClass(obj, selfIsClass, loc), args));
-    exit(emitAsyncCall(r, irNull, obj, args));
+      exit(emitAsyncCall(r, irNull, receiverClass(obj, selfIsClass, loc), args,
+                         false, irNull));
+    if not inherited_ and (r^.vmtIndex >= 0) and not canDevirtualize(r) then
+    begin
+      emitNilObjectCheck(obj, loc);
+      exit(emitAsyncCall(r, irNull, obj, args, true, loadVirtual(obj, r^.vmtIndex)));
+    end;
+    exit(emitAsyncCall(r, irNull, obj, args, false, irNull));
   end;
   if r^.iterType <> nil then
   begin
@@ -6678,6 +6688,8 @@ begin
                      loc);
   slot := irGEP1(irPtrT, table, i64c(r^.vmtIndex), true, '');
   fn := irLoad(irPtrT, slot, 'method');
+  if r^.asyncType <> nil then { (the entry of the task of the method that implements it) }
+    exit(emitAsyncCall(r, irNull, obj, args, true, fn));
   res := emitCallToSelf(methodFnType(r), fn, irNull, true, obj, true, r^.params, args,
                         resultOf(r));
   if r^.isFunction then
@@ -9007,6 +9019,50 @@ begin
     r^.cgTaskFini := f;
   end;
   listFree(params);
+  asyncPartsCount := asyncPartsCount + 1;
+end;
+
+{ The task parts of a method without a body (abstract, or an interface's):
+  the arguments' record and the finalizer, no entry. A virtual call takes
+  the entry from the object's method table (each override's entry; the
+  records are alike), the rest from here. }
+procedure bodylessAsyncParts(r: PDecl);
+var
+  slots, params: TPtrList;
+  counted: boolean;
+  i: longint;
+  p: PDecl;
+  name: string;
+  f: PIRFunc;
+begin
+  name := 'dispatch' + intToStr(asyncPartsCount);
+  listInit(slots);
+  listAdd(slots, irPtrT); { the link }
+  if hasSelf(r) then
+    listAdd(slots, irPtrT);
+  counted := false;
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    listAdd(slots, memType(p^.varType));
+    if isManaged(p^.varType) then
+      counted := true;
+  end;
+  r^.cgArgsTy := irStructNamed('args.' + name, slots);
+  listFree(slots);
+  r^.cgTaskEntry := nil;
+  r^.cgTaskFini := nil;
+  if counted then
+  begin
+    listInit(params);
+    listAdd(params, irPtrT);
+    f := irCreateFunction(name + '.taskfini', 'internal', irVoidT, params);
+    irSetArgName(f, 0, 'args');
+    r^.cgTaskFini := f;
+    listFree(params);
+  end;
+  asyncPartsCount := asyncPartsCount + 1;
+  listAdd(asyncsToEmit, r);
 end;
 
 procedure emitAsyncParts(r: PDecl);
@@ -9023,6 +9079,26 @@ begin
   argsTy := PIRType(r^.cgArgsTy);
   entry := PIRFunc(r^.cgTaskEntry);
   fini := PIRFunc(r^.cgTaskFini);
+  if entry = nil then
+  begin { (no body: only the finalizer) }
+    if fini = nil then
+      exit;
+    curFn := fini;
+    resetAddrAligns;
+    irBeginBody(fini);
+    irSetInsertPoint(irNewBlock('entry'));
+    slot := firstParamSlot(r);
+    for i := 0 to r^.params.count - 1 do
+    begin
+      p := PDecl(listGet(r^.params, i));
+      addr := irStructGEP(argsTy, irArg(fini, 0), slot, '');
+      slot := slot + 1;
+      if isManaged(p^.varType) then
+        finalizeValue(addr, p^.varType);
+    end;
+    irRetVoid;
+    exit;
+  end;
   { R.task(task): R(args...), its result into the task's }
   curFn := entry;
   resetAddrAligns;
@@ -9093,7 +9169,8 @@ end;
 { A call of async routine r (link; self_: Self's value or null): its task,
   made with copies of the arguments and started (here: it runs until it
   waits or ends). }
-function emitAsyncCall(r: PDecl; const link, self_: TV; const args: TPtrList): TV;
+function emitAsyncCall(r: PDecl; const link, self_: TV; const args: TPtrList;
+                       viaEntry: boolean; const entryV: TV): TV;
 var
   mode, i, slot: longint;
   argsTy: PIRType;
@@ -9105,6 +9182,8 @@ var
 begin
   mode := nextStart;
   nextStart := 0;
+  if r^.cgArgsTy = nil then
+    bodylessAsyncParts(r);
   argsTy := PIRType(r^.cgArgsTy);
   if r^.isFunction then
     info := typeInfoOf(r^.resultType)
@@ -9117,7 +9196,10 @@ begin
   bufInit(buf);
   irArgsAdd(buf, info);
   irArgsAdd(buf, i64c(argsTy^.size));
-  irArgsAdd(buf, irFuncRef(PIRFunc(r^.cgTaskEntry)));
+  if viaEntry then
+    irArgsAdd(buf, entryV)
+  else
+    irArgsAdd(buf, irFuncRef(PIRFunc(r^.cgTaskEntry)));
   irArgsAdd(buf, finiV);
   task := irCall(classRuntime('__pas_task_new', 'ptr', 'ptr,i64,ptr,ptr'), buf, 'task');
   bufFree(buf);
@@ -9201,6 +9283,35 @@ end;
 function iteratorValueAddr(const it: TV): TV;
 begin
   iteratorValueAddr := call1(classRuntime('__pas_gen_value', 'ptr', 'ptr'), it, 'value');
+end;
+
+{ await it.TryReceive, for an async iterator: its next value (the generator's
+  body may wait, which parks this task) and whether there was one, in a
+  tuple held until the statement ends. }
+function emitIteratorTryReceive(e: PNode): TV;
+var
+  f: PNode;
+  rt: PType;
+  it, tup, more: TV;
+  fv, fok: PDecl;
+  hasB, doneB: PIRBlock;
+begin
+  f := e^.awaitOperand;
+  rt := f^.typ;
+  fv := PDecl(listGet(rt^.allFields, 0));
+  fok := PDecl(listGet(rt^.allFields, 1));
+  it := visitExpr(f^.base);
+  tup := newRecordTemp(memType(rt), rt);
+  more := emitIteratorNext(it);
+  storeScalar(fieldAddress(tup, rt, fok), more, fok^.fieldType);
+  hasB := irNewBlock('tryrecv.value');
+  doneB := irNewBlock('tryrecv.done');
+  irCondBr(more, hasB, doneB, false);
+  irSetInsertPoint(hasB);
+  copyValue(fieldAddress(tup, rt, fv), iteratorValueAddr(it), fv^.fieldType);
+  irBr(doneB);
+  irSetInsertPoint(doneB);
+  emitIteratorTryReceive := tup;
 end;
 
 { await / Wait: waits for task t (of type tt); its result (an address for
@@ -9558,7 +9669,13 @@ begin
     nkTemplate: visitExprKind := emitTemplate(e);
     nkTuple: visitExprKind := emitTuple(e);
     nkWithCopy: visitExprKind := emitWithCopy(e);
-    nkAwait: visitExprKind := emitAwait(visitExpr(e^.awaitOperand), e^.awaitOperand^.typ);
+    nkAwait:
+      if (e^.awaitOperand^.kind = nkField) and
+         (e^.awaitOperand^.base^.typ <> nil) and
+         (e^.awaitOperand^.base^.typ^.kind = tyIterator) then
+        visitExprKind := emitIteratorTryReceive(e)
+      else
+        visitExprKind := emitAwait(visitExpr(e^.awaitOperand), e^.awaitOperand^.typ);
     nkSpawn:
       begin
         if e^.spawnPool then

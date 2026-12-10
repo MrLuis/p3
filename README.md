@@ -641,6 +641,41 @@ begin
 end;
 ```
 
+#### Async iterators, virtual async, completions
+
+`async iterator T` is an iterator whose body may `await` and `Sleep`; read it
+with `for await`. Breaking out of the loop stops the generator (its `finally`
+parts run), and cancelling the consumer's scope ends a wait inside the body.
+
+```pascal
+function Lines(Count: Integer): async iterator string;
+begin
+  for var i := 1 to Count do
+  begin
+    Sleep(10);                       // may wait
+    yield 'line ' + IntToStr(i);
+  end;
+end;
+
+for await var Line in Lines(3) do
+  WriteLn(Line);
+```
+
+Async methods of classes may be `virtual`, `abstract` and `override`, and an
+interface's methods may be `async`; the call picks the object's own method:
+
+```pascal
+TShape = class
+  function Area: async Integer; virtual; abstract;
+end;
+```
+
+`TCompletion<T>` (unit `threading`) wraps a callback or an event loop into a
+task: start the operation with a callback that calls `SetResult(value)`
+(`SetError(message)` or `Cancel` otherwise), and `await C.Task` where the value
+is needed. Any number of tasks may wait; the second completion is refused
+(`TrySetResult` returns False).
+
 ### Compile-time data-race checks
 
 `shared` / `isolated` qualifiers, opt-in with `{$modeswitch racechecks}`:

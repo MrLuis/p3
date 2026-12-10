@@ -296,10 +296,13 @@ Type *Checker::inferVarType(VarDeclStmt *S, VarDecl *V, Type *T){
 }
 
 
-/// V, declared by a statement: if its type has management operators, its
+/// V, declared by a statement: if its type has management operators, or is
+/// an async iterator (whose finally parts run when it is let go), its
 /// lifetime ends with its block.
 void Checker::scopeManaged(VarDecl *V){
-  if (V->getType() && containsManagementOp(V->getType())) {
+  auto *IT = V->getType() ? llvm::dyn_cast<IteratorType>(V->getType()) : nullptr;
+  if (V->getType() &&
+      (containsManagementOp(V->getType()) || (IT && IT->isAsync()))) {
     V->setBlockScoped();
     markHasTry(); // finalized in a finally part
   }
@@ -1516,6 +1519,15 @@ void Checker::visitForInStmt(ForInStmt *S){
   } else if (auto *ST = llvm::dyn_cast<SetType>(CT)) {
     Kind = ForInStmt::Set;
     Elem = ST->getElementType(); // null for []: no elements
+  } else if (auto *IT = llvm::dyn_cast<IteratorType>(CT); IT && IT->isAsync()) {
+    Diags.error(CLoc,
+                "'for ... in' cannot read an " + quoted(CT) +
+                    ", which waits as it yields; use 'for await' in an async "
+                    "routine",
+                {C->getRange()});
+    Kind = ForInStmt::Iterator; // (checked as one, to report the rest)
+    Elem = IT->getElementType();
+    markUsesManaged();
   } else if (auto *IT = llvm::dyn_cast<IteratorType>(CT)) {
     Kind = ForInStmt::Iterator; // its values, as it yields them
     Elem = IT->getElementType();
@@ -2098,6 +2110,12 @@ void Checker::visitYieldStmt(YieldStmt *S){
       Diags.error(V->getBeginLoc(),
                   "'yield from' needs an iterator of " + quoted(ET) +
                       " values, not a value of type " + quoted(T),
+                  {V->getRange()});
+    else if (VT->isAsync() && !IT->isAsync())
+      Diags.error(V->getBeginLoc(),
+                  "'yield from' cannot read an " + quoted(T) +
+                      " in an iterator that cannot wait; make this routine "
+                      "an 'async iterator'",
                   {V->getRange()});
     markUsesManaged(); // (held while its values are yielded)
     return;

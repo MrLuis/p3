@@ -54,6 +54,7 @@ class ASTContext {
   llvm::DenseMap<Type *, DynArrayType *> DynArrayTypes;
   llvm::DenseMap<Type *, TaskType *> TaskTypes;
   llvm::DenseMap<Type *, IteratorType *> IteratorTypes;
+  llvm::DenseMap<Type *, IteratorType *> AsyncIteratorTypes;
   llvm::DenseMap<Type *, std::pair<SpanType *, SpanType *>> SpanTypes;
   TokenType *TokenTy = nullptr;
 
@@ -119,10 +120,10 @@ public:
     return T;
   }
   /// iterator T.
-  Type *getIteratorType(Type *Element) {
-    IteratorType *&T = IteratorTypes[Element];
+  Type *getIteratorType(Type *Element, bool Async = false) {
+    IteratorType *&T = (Async ? AsyncIteratorTypes : IteratorTypes)[Element];
     if (!T)
-      T = create<IteratorType>(Element);
+      T = create<IteratorType>(Element, Async);
     return T;
   }
   Type *getTokenType() {

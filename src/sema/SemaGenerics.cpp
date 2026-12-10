@@ -132,9 +132,13 @@ void Checker::checkAsyncRoutine(RoutineDecl *R){
     if (R->isConstructor() || R->isDestructor())
       Why = It ? "a constructor or a destructor cannot be an iterator"
                : "a constructor or a destructor cannot be async";
-    else if (R->isVirtual() || R->isAbstract() || R->isOverride() ||
-             R->isDispatched())
-      Why = "an " + Kind + " method cannot be virtual (not supported yet)";
+    else if (It && (R->isVirtual() || R->isAbstract() || R->isOverride() ||
+                    R->isDispatched()))
+      Why = "an iterator method cannot be virtual (not supported yet)";
+    else if (R->isClassMethod() &&
+             (R->isVirtual() || R->isAbstract() || R->isOverride() ||
+              R->isDispatched()))
+      Why = "a class method cannot be virtual and async (not supported yet)";
     else if (R->getClass() && R->getClass()->hasSelfByReference())
       Why = It ? "a record's or helper's method cannot be an iterator (its "
                  "Self is passed by reference)"
@@ -1000,7 +1004,8 @@ RoutineDecl *Checker::inferFor(const Identifier &Name,
         Type *AT = check(A);
         if (AT->isError())
           OK = false;
-        else if (auto *IT = llvm::dyn_cast<IteratorType>(AT))
+        else if (auto *IT = llvm::dyn_cast<IteratorType>(AT);
+                 IT && IT->isAsync() == AS->isAsyncIterator())
           Give(K, IT->getElementType(), A);
         continue;
       }

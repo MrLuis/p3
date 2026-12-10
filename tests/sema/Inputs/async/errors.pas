@@ -2,7 +2,7 @@ program errors;
 {$modeswitch advancedrecords}
 type
   TThing = class
-    function Load: async Integer; virtual;
+    function Load: async Integer;
     constructor Make: async;
   end;
   TRec = record
