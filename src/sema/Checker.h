@@ -1796,6 +1796,10 @@ public:
   VarDecl *borrowedParamOf(Expr *E);
   void diagBorrowedEscape(VarDecl *BV, Expr *E, const char *Why);
 
+  /// `record moveonly`: a value held in a variable is not copied, only
+  /// moved with `move`; the error for copying the variable that E names.
+  void diagMoveOnlyCopy(Expr *E, Type *T);
+  Type *checkMoveOnlyMove(MoveExpr *E, Type *T);
   /// Spans (TSpan<T>, TReadOnlySpan<T>) returned from routines or kept in
   /// variables: what the storage a span views belongs to. Static: lives
   /// as long as the program (a literal, a constant, a global). Param: a

@@ -126,6 +126,7 @@ type
                  { record readonly: its fields are set only at construction
                    (an initializer, a constructor, with) }
                  isReadOnlyRecord: boolean;
+                 isMoveOnlyRecord: boolean;
                  { a tuple type: (integer, string) }
                  isTupleRecord: boolean;
                  { its class operator Finalize(var r: TR), if declared:
@@ -532,6 +533,7 @@ type
                  recBitPacked: boolean; recPackRecords: longint;
                  { record readonly: its fields are set only at construction }
                  recReadOnly: boolean;
+                 recMoveOnly: boolean;
                  { a union (objfpc): a record whose first field is the tag,
                    $tag, and whose other fields are those of the variants
                    in turn, named Variant$Field (recVariants, of

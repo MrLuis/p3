@@ -154,6 +154,8 @@ begin
       begin
         if t^.isReadOnlyRecord then
           bufAdd(outBuf, 'readonly ');
+        if t^.isMoveOnlyRecord then
+          bufAdd(outBuf, 'moveonly ');
         if t^.isBitPackedRecord then
           bufAdd(outBuf, 'bitpacked record')
         else
@@ -520,6 +522,8 @@ begin
           line('RecordTypeSpec');
         if ts^.recReadOnly then
           bufAdd(outBuf, ' readonly');
+        if ts^.recMoveOnly then
+          bufAdd(outBuf, ' moveonly');
         if ts^.recPackRecords <> 0 then
           bufAdd(outBuf, ' packrecords ' + intToStr(ts^.recPackRecords));
         loc(ts^.b);

@@ -320,6 +320,44 @@ Writeln((q with (X: 9)).X);           // parenthesize to select from a copy
 would (the same conversions and range checks), and strings and other managed
 fields are counted as usual. A field named `readonly` is still a field.
 
+### `moveonly` records
+
+A value that owns something outside the program, such as an OS handle, should
+not be copied: both copies would close it. `record moveonly` makes a record
+move-only, with no heap allocation (`--mode=objfpc`, with advanced records):
+
+```pascal
+type
+  THandle = record moveonly
+    Fd: Integer;
+    class operator Finalize(var H: THandle);
+  end;
+
+class operator THandle.Finalize(var H: THandle);
+begin
+  if H.Fd <> 0 then
+    FileClose(H.Fd);
+end;
+
+var
+  A, B: THandle;
+
+A := Open('data.txt');   // a call makes a new value
+B := A;                  // error: 'THandle' is a 'moveonly' type, so its
+                         // values cannot be copied; use 'move' to take it
+B := move A;             // B has it now, and A is left zeroed
+Take(move B);            // passed by value: the callee closes it
+```
+
+A value in a variable, field or array element is moved with `move`, which
+leaves the place zeroed; a value made by a call, or by `move`, is assigned and
+passed by value without it. `const` and `var` parameters borrow, so `Peek(A)`
+needs no `move`. `Finalize` runs once for each handle: when its variable goes
+out of scope (also on an exception), and when an assignment overwrites it, so
+it should do nothing for a zeroed value, as above. A record that holds a
+`moveonly` field is not copied either, and `moveonly` records cannot be the
+elements of a dynamic array. A field named `moveonly` is still a field.
+
 ### Named arguments and defaults anywhere
 
 Pass arguments by name (`Name := value`) and skip parameters that have default

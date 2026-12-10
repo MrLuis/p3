@@ -5300,6 +5300,7 @@ var
   fields: PFieldList;
   ts: PTypeSpec;
   readOnly: boolean;
+  moveOnly: boolean;
 begin
   parseRecordTypeBody := nil;
   recordLoc := consumeToken; { 'record' }
@@ -5311,19 +5312,28 @@ begin
       diagError(start, 'a record helper cannot be packed');
     exit(parseTypeHelper(recordLoc, true));
   end;
-  { record readonly ... (not reserved: a field may be called readonly) }
+  { record readonly / moveonly ... (not reserved: a field may be called
+    readonly or moveonly) }
   readOnly := false;
-  if (mode <> lmISO) and isIdentifierNamed('readonly') and
-     not (peekKind in [tkColon, tkComma]) then
+  moveOnly := false;
+  while (mode <> lmISO) and not (peekKind in [tkColon, tkComma]) do
   begin
+    if (not readOnly) and isIdentifierNamed('readonly') then
+      readOnly := true
+    else if (not moveOnly) and isIdentifierNamed('moveonly') then
+      moveOnly := true
+    else
+      break;
     consumeToken;
-    readOnly := true;
   end;
   if (mode = lmObjFPC) and lx.advancedRecords then
   begin
     ts := parseAdvancedRecord(start, recordLoc, packed_);
     if (ts <> nil) and (ts^.kind = tsRecord) then
+    begin
       ts^.recReadOnly := readOnly;
+      ts^.recMoveOnly := moveOnly;
+    end;
     exit(ts);
   end;
   fields := parseFieldList(tkKwEnd);
@@ -5343,6 +5353,7 @@ begin
   ts^.fields := fields;
   ts^.recPacked := packed_;
   ts^.recReadOnly := readOnly;
+  ts^.recMoveOnly := moveOnly;
   ts^.recUnion := false;
   parseRecordTypeBody := ts;
 end;

@@ -1535,6 +1535,7 @@ class RecordTypeSpec final : public TypeSpec {
   bool Packed;
   bool BitPacked = false; ///< bitpacked (Free Pascal)
   bool ReadOnly = false;  ///< record readonly: fields are set at construction
+  bool MoveOnly = false;  ///< record moveonly: not copied, only moved
   unsigned PackRecords = 0;
   /// Advanced records (objfpc, {$modeswitch advancedrecords}): methods,
   /// class operators and properties, in source order.
@@ -1560,6 +1561,8 @@ public:
   void setBitPacked() { BitPacked = true; }
   bool isReadOnly() const { return ReadOnly; }
   void setReadOnly() { ReadOnly = true; }
+  bool isMoveOnly() const { return MoveOnly; }
+  void setMoveOnly() { MoveOnly = true; }
   /// {$packrecords N} where it was declared (0: the natural layout).
   unsigned getPackRecords() const { return PackRecords; }
   void setPackRecords(unsigned N) { PackRecords = N; }

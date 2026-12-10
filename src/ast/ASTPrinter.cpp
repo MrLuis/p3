@@ -393,6 +393,7 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       std::string S =
           std::string(llvm::cast<RecordType>(T)->isReadOnly() ? "readonly "
                                                               : "") +
+          (llvm::cast<RecordType>(T)->isMoveOnly() ? "moveonly " : "") +
           (llvm::cast<RecordType>(T)->isBitPacked() ? "bitpacked record"
                                                     : "record");
       for (FieldDecl *F : llvm::cast<RecordType>(T)->getAllFields())
@@ -550,6 +551,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
                             : "RecordTypeSpec");
       if (R->isReadOnly())
         OS << " readonly";
+      if (R->isMoveOnly())
+        OS << " moveonly";
       if (R->getPackRecords())
         OS << " packrecords " << R->getPackRecords();
       loc(TS->getBeginLoc());

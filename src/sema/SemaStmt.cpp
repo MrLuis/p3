@@ -636,6 +636,7 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
         diagOwnedEscape(OV, Args[0], /*Returned=*/true);
       if (VarDecl *BV = borrowedParamOf(Args[0]))
         diagBorrowedEscape(BV, Args[0], "returned");
+      diagMoveOnlyCopy(Args[0], T);
       if (!T->isError() && T->isSpan())
         checkSpanStore(Args[0], nullptr);
       checkLambdaEscape(Args[0], /*Local=*/false);
@@ -1040,6 +1041,7 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
                              ? "returned"
                              : BV->isScoped() ? "copied" : "stored");
   }
+  diagMoveOnlyCopy(S->getValue(), TargetTy);
   // A record with owned fields owns its objects: it is not copied.
   if (containsOwned(TargetTy) && !ValueTy->isError())
     Diags.error(S->getValue()->getBeginLoc(),

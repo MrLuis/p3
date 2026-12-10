@@ -293,6 +293,8 @@ class RecordType final : public Type {
                           ///< bitPackedWidth bits, without addresses
   bool ReadOnly = false;  ///< record readonly: its fields are set only at
                           ///< construction (an initializer, a constructor, with)
+  bool MoveOnly = false;  ///< record moveonly: its values are moved, not
+                          ///< copied (`move x`), and a copy is an error
   unsigned PackRecords = 0; ///< {$packrecords N} where declared
   /// An advanced record's (objfpc) member table: a ClassType that is not a
   /// type of values, holding the fields, methods, operators and properties
@@ -323,6 +325,8 @@ public:
     Union = true;
     Variants = V;
   }
+  bool isMoveOnly() const { return MoveOnly; }
+  void setMoveOnly() { MoveOnly = true; }
   RoutineDecl *getFinalizer() const { return Finalizer; }
   void setFinalizer(RoutineDecl *R) { Finalizer = R; }
   RoutineDecl *getAddRefOp() const { return AddRefOp; }
@@ -744,6 +748,9 @@ bool containsManagementOp(Type *T);
 /// (as a field, or an element of a static array): a value that owns objects,
 /// which cannot be copied.
 bool containsOwned(Type *T);
+/// Is T a move-only record (`record moveonly`), or an array or record that
+/// holds one? Its values are moved, not copied.
+bool containsMoveOnly(Type *T);
 
 /// True if assigning a value of type T calls a Copy operator: T is a
 /// record with one, or has fields or array elements that do. (Not through

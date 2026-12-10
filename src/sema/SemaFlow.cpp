@@ -1147,3 +1147,24 @@ Type *Checker::visitCoalesceExpr(CoalesceExpr *E){
   return T;
 }
 
+
+
+/// A moveonly value (`record moveonly`, or what holds one) is made by a
+/// call, a literal or `move`; a variable, field or element that holds one
+/// is not copied: `move` takes it, and leaves it empty.
+void Checker::diagMoveOnlyCopy(Expr *E, Type *T){
+  if (!T || T->isError() || !containsMoveOnly(T))
+    return;
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (!isVariableReference(E))
+    return;
+  Diags.error(E->getBeginLoc(),
+              quoted(T) +
+                  (llvm::isa<RecordType>(T) &&
+                           llvm::cast<RecordType>(T)->isMoveOnly()
+                       ? " is a 'moveonly' type"
+                       : " holds a 'moveonly' value") +
+                  ", so its values cannot be copied; use 'move' to take it",
+              {E->getRange()});
+}
