@@ -4601,6 +4601,21 @@ begin
     exit(ts);
   end;
   start := consumeToken; { async }
+  { async iterator T: an iterator whose body may await (iterator followed
+    by a type; else it is a type's name, as before) }
+  if isIdentifierNamed('iterator') and
+     (peekKind in [tkIdentifier, tkKwString, tkLParen]) then
+  begin
+    consumeToken; { iterator }
+    inner := parseTypeIdentifier('the values'' type of an iterator');
+    if inner = nil then
+      exit;
+    ts := newTypeSpec(tsAsync, start, prevTokEnd);
+    ts^.asyncInner := inner;
+    ts^.asyncIterator := true;
+    ts^.asyncIterAsync := true;
+    exit(ts);
+  end;
   inner := nil;
   if ((tok.kind in [tkIdentifier, tkKwString]) or
       ((tok.kind = tkLParen) and (mode = lmObjFPC))) and { (a tuple type) }

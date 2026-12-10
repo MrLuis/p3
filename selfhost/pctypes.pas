@@ -71,7 +71,7 @@ function spanType(element: PType; readOnly: boolean): PType;
 function dynArrayType(element: PType): PType;
 { async T (result nil: async), one for each; TCancelToken }
 function taskType(result_: PType): PType;
-function iteratorType(element: PType): PType;
+function iteratorType(element: PType; isAsync: boolean): PType;
 function tokenType: PType;
 { The type of a method pointer: procedure ... of object. }
 function newMethodPointerType(const params: TPtrList; result_: PType; cdecl_: boolean): PType;
@@ -546,7 +546,7 @@ begin
   taskType := t;
 end;
 
-function iteratorType(element: PType): PType;
+function iteratorType(element: PType; isAsync: boolean): PType;
 var
   i: longint;
   t: PType;
@@ -554,11 +554,12 @@ begin
   for i := 0 to iterTypes.count - 1 do
   begin
     t := PType(listGet(iterTypes, i));
-    if t^.iterElement = element then
+    if (t^.iterElement = element) and (t^.iterAsync = isAsync) then
       exit(t);
   end;
   t := newType(tyIterator);
   t^.iterElement := element;
+  t^.iterAsync := isAsync;
   listAdd(iterTypes, t);
   iteratorType := t;
 end;
@@ -1349,6 +1350,8 @@ begin
     tyToken: bufAdd(b, 'TCancelToken');
     tyIterator:
       begin
+        if t^.iterAsync then
+          bufAdd(b, 'async ');
         bufAdd(b, 'iterator ');
         bufAddTypeName(b, t^.iterElement);
       end;

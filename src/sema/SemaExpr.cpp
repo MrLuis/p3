@@ -1915,7 +1915,7 @@ bool Checker::inAsyncRoutine() const{
   RoutineDecl *R = CurRoutine;
   while (R && R->isLambda() && !R->isAsync())
     R = R->getParent();
-  return R && R->isAsync();
+  return R && (R->isAsync() || R->isAsyncIterator());
 }
 
 
@@ -1956,8 +1956,42 @@ void Checker::warnDanglingTask(const Identifier &Callee, SourceRange Range){
 }
 
 
+/// await it.TryReceive, for a variable `it` of an async iterator type: the
+/// next value and whether there was one, a (T, boolean) tuple, as a
+/// channel's TryReceive gives (`for await x in it` is written with it).
+/// Null if the operand is not that.
+Type *Checker::checkIteratorTryReceive(AwaitExpr *E){
+  auto *F = llvm::dyn_cast<FieldExpr>(E->getOperand());
+  if (!F || F->getField().Name != "tryreceive")
+    return nullptr;
+  auto *N = llvm::dyn_cast<NameRefExpr>(F->getBase());
+  if (!N)
+    return nullptr;
+  Decl *D = Cur->lookup(N->getName().Name);
+  auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
+  auto *IT = V && V->getType() ? llvm::dyn_cast<IteratorType>(V->getType())
+                               : nullptr;
+  if (!IT || !IT->isAsync())
+    return nullptr;
+  if (check(N)->isError())
+    return errorType();
+  if (!inAsyncRoutine())
+    Diags.error(E->getBeginLoc(),
+                "'await' is allowed only in an async routine; elsewhere, "
+                "Wait(t) waits for a task",
+                {E->getRange()});
+  Type *Elems[] = {IT->getElementType(), Ctx.getBooleanType()};
+  Type *Tuple = getTupleType(Elems, {});
+  F->setType(Tuple);
+  markUsesManaged(); // (the iterator is held while it is read)
+  return Tuple;
+}
+
+
 /// await e: e a task; its result (NeedValue: one is needed).
 Type *Checker::checkAwait(AwaitExpr *E, bool NeedValue){
+  if (Type *IT = checkIteratorTryReceive(E))
+    return IT;
   Type *T = check(E->getOperand());
   if (T->isError())
     return errorType();

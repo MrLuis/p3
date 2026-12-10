@@ -407,7 +407,9 @@ begin
       end;
     tsAsync:
       begin
-        if ts^.asyncIterator then
+        if ts^.asyncIterAsync then
+          line('AsyncIteratorTypeSpec')
+        else if ts^.asyncIterator then
           line('IteratorTypeSpec')
         else
           line('AsyncTypeSpec');

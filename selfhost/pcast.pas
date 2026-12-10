@@ -163,7 +163,7 @@ type
       tyTask: (taskResult: PType); { nil: async (no value) }
       tyVector: (vecElement: PType; vecCount: int64; vecScalable: boolean);
       tySpan: (spanElement: PType; spanReadOnly: boolean);
-      tyIterator: (iterElement: PType);
+      tyIterator: (iterElement: PType; iterAsync: boolean);
       { a class (objfpc): its parent (nil only for TObject), own members in
         source order, all fields (the ancestors' first), the virtual methods
         by slot, the program or unit declaring it; a forward declaration
@@ -519,8 +519,10 @@ type
       { specialize spName<spArgs> (objfpc): the type made of the generic
         type spName for these type arguments (of PTypeSpec) }
       tsSpecialize: (spName: TIdent; spArgs: TPtrList);
-      { async T (nil: async); asyncIterator: iterator T }
-      tsAsync: (asyncInner: PTypeSpec; asyncIterator: boolean);
+      { async T (nil: async); asyncIterator: iterator T; asyncIterAsync:
+        async iterator T, whose body may await }
+      tsAsync: (asyncInner: PTypeSpec; asyncIterator: boolean;
+                asyncIterAsync: boolean);
       { vector[N] of T (p3's own, like async: not reserved) }
       tsVector: (vecSpec: PTypeSpec; vecCount: PNode; vecScalable: boolean);
       tsSubrange: (lo, hi: PNode);

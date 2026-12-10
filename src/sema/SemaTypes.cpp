@@ -1238,7 +1238,7 @@ Type *Checker::buildType(TypeSpec *TS){
                     {AS->getInner()->getRange()});
         return errorType();
       }
-      return Ctx.getIteratorType(Inner);
+      return Ctx.getIteratorType(Inner, AS->isAsyncIterator());
     }
     if (Inner && containsSpan(Inner)) {
       Diags.error(AS->getInner()->getBeginLoc(),

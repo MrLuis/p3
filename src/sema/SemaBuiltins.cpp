@@ -1025,6 +1025,11 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
                   {Args[0]->getRange()});
       return errorType();
     }
+    if (IT->isAsync())
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' cannot read an " + quoted(T) +
+                      ", which waits as it yields; use 'for await'",
+                  {Args[0]->getRange()});
     markUsesManaged();
     return BD->getBuiltinKind() == BuiltinKind::IteratorNext
                ? Ctx.getBooleanType()

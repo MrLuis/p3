@@ -1656,16 +1656,21 @@ public:
 };
 
 /// async T / async (objfpc): a task type; Inner null for async. With
-/// Iterator: iterator T (Inner never null), an iterator type.
+/// Iterator: iterator T (Inner never null), an iterator type; and with
+/// AsyncIter, async iterator T, whose body may await.
 class AsyncTypeSpec final : public TypeSpec {
   TypeSpec *Inner;
   bool Iterator;
+  bool AsyncIter;
 
 public:
-  AsyncTypeSpec(SourceRange R, TypeSpec *Inner, bool Iterator = false)
-      : TypeSpec(TS_Async, R), Inner(Inner), Iterator(Iterator) {}
+  AsyncTypeSpec(SourceRange R, TypeSpec *Inner, bool Iterator = false,
+                bool AsyncIter = false)
+      : TypeSpec(TS_Async, R), Inner(Inner), Iterator(Iterator),
+        AsyncIter(AsyncIter) {}
   TypeSpec *getInner() const { return Inner; }
   bool isIterator() const { return Iterator; }
+  bool isAsyncIterator() const { return AsyncIter; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Async; }
 };
 
@@ -2520,6 +2525,8 @@ public:
   /// of type getIteratorType(), whose values its body yields; the body is
   /// that of a procedure.
   bool isIterator() const { return Iter != nullptr; }
+  /// async iterator T: its body may await (the consumer's task waits)
+  bool isAsyncIterator() const { return Iter && Iter->isAsync(); }
   IteratorType *getIteratorType() const { return Iter; }
   void setIterator(IteratorType *T) { Iter = T; }
   void setFunction(bool F) { IsFunction = F; }

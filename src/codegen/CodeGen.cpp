@@ -1270,6 +1270,9 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
   B.SetInsertPoint(ExitBlock);
   B.CreateCall(RT.Fini);
   B.CreateRet(B.getInt32(0));
+  for (size_t I = 0; I < AsyncsToEmit.size(); ++I) // (made by calls in main)
+    emitAsyncParts(AsyncsToEmit[I]);
+  AsyncsToEmit.clear();
   emitDynOps();
   markDefinedFunctionsNounwind();
   if (DIB)
@@ -1533,6 +1536,9 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   B.CreateBr(ExitBlock);
   B.SetInsertPoint(ExitBlock);
   B.CreateRetVoid();
+  for (size_t I = 0; I < AsyncsToEmit.size(); ++I) // (made by calls in the init)
+    emitAsyncParts(AsyncsToEmit[I]);
+  AsyncsToEmit.clear();
   emitDynOps();
   markDefinedFunctionsNounwind();
   if (DIB)

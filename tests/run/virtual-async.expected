@@ -1,0 +1,10 @@
+describe: big square 6
+slow: slow square 20
+circle: round circle 7
+area: 9 17 0
+total: 26
+concurrent: 917
+pool: 17
+as base: 9
+interface: cached a remote b
+fetch all: cached k0;remote k1;cached k2;

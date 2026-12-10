@@ -1945,7 +1945,8 @@ begin
   r := curRoutine;
   while (r <> nil) and r^.isLambda and (r^.asyncType = nil) do
     r := r^.parent;
-  inAsyncRoutine := (r <> nil) and (r^.asyncType <> nil);
+  inAsyncRoutine := (r <> nil) and ((r^.asyncType <> nil) or
+                    ((r^.iterType <> nil) and r^.iterType^.iterAsync));
 end;
 
 { Is e (checked) the call of an async routine? }
@@ -1997,11 +1998,57 @@ begin
 end;
 
 { await e: e a task; its result (needValue: one is needed). }
+{ await it.TryReceive, for a variable it of an async iterator type: the next
+  value and whether there was one, a (T, boolean) tuple, as a channel's
+  TryReceive gives (for await x in it is written with it). False if the
+  operand is not that. }
+function checkIteratorTryReceive(e: PNode; var res: PType): boolean;
+var
+  f, n: PNode;
+  w: PWithContext;
+  d: PDecl;
+  tys, noNames: TPtrList;
+begin
+  checkIteratorTryReceive := false;
+  f := e^.awaitOperand;
+  if (f^.kind <> nkField) or (f^.fieldName.name <> intern('tryreceive')) then
+    exit;
+  n := f^.base;
+  if n^.kind <> nkNameRef then
+    exit;
+  w := nil;
+  d := scopeLookup(cur, n^.ref.name, w);
+  if (d = nil) or (d^.kind <> dkVar) or (d^.varType = nil) or
+     (d^.varType^.kind <> tyIterator) or not d^.varType^.iterAsync then
+    exit;
+  checkIteratorTryReceive := true;
+  res := errorType;
+  if isError(check(n)) then
+    exit;
+  if not inAsyncRoutine then
+  begin
+    ms('''await'' is allowed only in an async routine; elsewhere, Wait(t) waits for a task');
+    errR(e^.b, nodeRange(e));
+  end;
+  listInit(tys);
+  listAdd(tys, d^.varType^.iterElement);
+  listAdd(tys, tyBooleanT);
+  listInit(noNames);
+  res := getTupleType(tys, noNames);
+  f^.typ := res;
+  markUsesManaged; { (the iterator is held while it is read) }
+end;
+
 function checkAwait(e: PNode; needValue: boolean): PType;
 var
   t: PType;
 begin
   checkAwait := errorType;
+  if checkIteratorTryReceive(e, t) then
+  begin
+    checkAwait := t;
+    exit;
+  end;
   t := check(e^.awaitOperand);
   if isError(t) then
     exit;
@@ -2219,6 +2266,15 @@ begin
           maT(t);
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
           exit;
+        end;
+        if t^.iterAsync then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' cannot read an ');
+          maT(t);
+          ma(', which waits as it yields; use ''for await''');
+          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
         end;
         markUsesManaged;
         if bk = bkIteratorNext then
@@ -3190,7 +3246,7 @@ begin
   end;
   if (ts^.kind = tsAsync) and ts^.asyncIterator then
   begin
-    if t^.kind <> tyIterator then
+    if (t^.kind <> tyIterator) or (t^.iterAsync <> ts^.asyncIterAsync) then
       exit;
     exit(matchTypePattern(g, ts^.asyncInner, t^.iterElement, bound));
   end;
@@ -5790,7 +5846,9 @@ end;
   lifetime ends with its block. }
 procedure scopeManaged(v: PDecl);
 begin
-  if (v^.varType <> nil) and containsManagementOp(v^.varType) then
+  if (v^.varType <> nil) and
+     (containsManagementOp(v^.varType) or
+      ((v^.varType^.kind = tyIterator) and v^.varType^.iterAsync)) then
   begin
     v^.isBlockScoped := true;
     markHasTry; { finalized in a finally part }
@@ -6449,6 +6507,16 @@ begin
   begin
     kind := fikSet;
     elem := ct^.setElement; { nil for []: no elements }
+  end
+  else if (ct^.kind = tyIterator) and ct^.iterAsync then
+  begin
+    ms('''for ... in'' cannot read an ');
+    maT(ct);
+    ma(', which waits as it yields; use ''for await'' in an async routine');
+    errR(cLoc, nodeRange(c));
+    kind := fikIterator; { (checked as one, to report the rest) }
+    elem := ct^.iterElement;
+    markUsesManaged;
   end
   else if ct^.kind = tyIterator then
   begin
@@ -7782,6 +7850,13 @@ begin
       maT(et);
       ma(' values, not a value of type ');
       maT(t);
+      errR(v^.b, nodeRange(v));
+    end
+    else if t^.iterAsync and not it^.iterAsync then
+    begin
+      ms('''yield from'' cannot read an ');
+      maT(t);
+      ma(' in an iterator that cannot wait; make this routine an ''async iterator''');
       errR(v^.b, nodeRange(v));
     end;
     markUsesManaged; { (held while its values are yielded) }

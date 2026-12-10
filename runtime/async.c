@@ -93,6 +93,9 @@ int __pas_setjmp(jmp_buf env) __attribute__((returns_twice));
 int _setjmp(jmp_buf env);
 #endif
 extern _Thread_local PasExcFrame *__pas_exc_top;
+struct PasGen;
+extern _Thread_local struct PasGen *__pas_gen_current;
+static void *gen_stack_of(struct PasGen *g); /* (its stack, below) */
 
 /* The page size and the number of processors. */
 static size_t page_size(void) {
@@ -427,6 +430,8 @@ struct PasTask {
   size_t resumer_size;
   void *fake_stack;
   PasExcFrame *exc_top;         /* its exception frames, while switched out */
+  struct PasGen *gen_cur;       /* the generator whose body it waits in (an
+                                   async iterator's), while switched out */
   void *exception;              /* TS_FAILED: the exception, until raised */
   const char *exc_where;        /* (where it was raised) */
   PasWaiter *waiters;           /* those waiting for it to end */
@@ -918,7 +923,9 @@ int32_t __pas_task_set_stack_guard(int32_t on) {
 /* After task t switched out: its stack pointer within its stack. */
 static void stack_check(PasTask *t) {
 #ifdef PAS_FAST_CTX
-  if (!stack_guard_v && t->stack && (char *)t->ctx.sp < (char *)t->stack)
+  /* (not while it waits in a generator's body: its sp is on that stack) */
+  if (!stack_guard_v && t->stack && !t->gen_cur &&
+      (char *)t->ctx.sp < (char *)t->stack)
     __pas_runtime_error("a task overflowed its stack (P3_TASK_STACK_SIZE is "
                         "too small for it; without guard pages, "
                         "P3_TASK_STACK_GUARD=0, an overflow is only seen when "
@@ -1090,12 +1097,16 @@ static void switch_into(PasTask *t, PasCtx *from) {
   PasContext *c = context();
   PasTask *prev = c->current;
   PasExcFrame *saved = __pas_exc_top;
+  struct PasGen *saved_gen = __pas_gen_current;
   c->current = t;
   __pas_exc_top = t->exc_top;
+  __pas_gen_current = t->gen_cur; /* (where an async iterator's body waited) */
   t->resumer = from;
 #ifdef PAS_ASAN
   void *fake = NULL;
-  __sanitizer_start_switch_fiber(&fake, t->stack, t->stack_size);
+  /* (it resumes on the generator's stack when it waited in a body) */
+  __sanitizer_start_switch_fiber(&fake, t->gen_cur ? gen_stack_of(t->gen_cur) : t->stack,
+                                 t->stack_size);
 #endif
 #ifdef PAS_TSAN
   t->tsan_resumer = __tsan_get_current_fiber();
@@ -1111,6 +1122,7 @@ static void switch_into(PasTask *t, PasCtx *from) {
 #endif
   c->current = prev;
   __pas_exc_top = saved;
+  __pas_gen_current = saved_gen;
   stack_check(t);
   int st = task_state(t);
   if (st == TS_DONE || st == TS_FAILED) { /* it ended */
@@ -1126,6 +1138,7 @@ static void switch_into(PasTask *t, PasCtx *from) {
 /* In t: back to whoever resumed it; returns when it is resumed. */
 static void suspend(PasTask *t) {
   t->exc_top = __pas_exc_top;
+  t->gen_cur = __pas_gen_current;
 #ifdef PAS_ASAN
   __sanitizer_start_switch_fiber(&t->fake_stack, t->resumer_bottom, t->resumer_size);
 #endif
@@ -1166,6 +1179,7 @@ static void task_main(void) {
     finish(t, f.object);
   }
   t->exc_top = NULL;
+  t->gen_cur = NULL;
 #ifdef PAS_ASAN
   __sanitizer_start_switch_fiber(NULL, t->resumer_bottom, t->resumer_size);
 #endif
@@ -3453,6 +3467,8 @@ typedef struct PasGen {
 
 /* The generator whose body is running on this thread (yield's). */
 _Thread_local PasGen *__pas_gen_current;
+
+static void *gen_stack_of(struct PasGen *g) { return g->stack; }
 
 extern void *const __pas_iteratorstop_vmt[7];
 

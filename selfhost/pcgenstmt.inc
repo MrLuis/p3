@@ -4818,6 +4818,8 @@ begin
       r := PDecl(listGet(impl^.methods, j));
       if r^.isAbstract then
         listAdd(methods, irBox(irFuncRef(classRuntime('__pas_abstract_error', 'void', ''))))
+      else if r^.asyncType <> nil then
+        listAdd(methods, irBox(irFuncRef(PIRFunc(r^.cgTaskEntry))))
       else
         listAdd(methods, irBox(irFuncRef(fnOf(r))));
     end;
@@ -4895,6 +4897,8 @@ begin
                                                     'ptr,ptr'))))
       else if r^.isAbstract then
         listAdd(elems, irBox(irFuncRef(classRuntime('__pas_abstract_error', 'void', ''))))
+      else if r^.asyncType <> nil then { (the entry of its task) }
+        listAdd(elems, irBox(irFuncRef(PIRFunc(r^.cgTaskEntry))))
       else
         listAdd(elems, irBox(irFuncRef(fnOf(r))));
     end;
@@ -10667,6 +10671,7 @@ begin
   irBr(exitBlock);
   irSetInsertPoint(exitBlock);
   irRetVoid;
+  emitAsyncs; { (made by calls in the init) }
   emitDynOps;
   emitCThunks;
   if dbgOn then
@@ -10736,6 +10741,7 @@ begin
   emitAsyncs;
   emitCleanups;
   emitMainBody(prog, units, mainFn);
+  emitAsyncs; { (made by calls in main) }
   emitDynOps;
   emitCThunks;
   if dbgOn then

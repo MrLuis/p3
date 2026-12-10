@@ -2116,6 +2116,7 @@ public:
 
   /// Is the code being checked in an async routine (or a lambda in one)?
   bool inAsyncRoutine() const;
+  Type *checkIteratorTryReceive(AwaitExpr *E);
 
   /// Is E (checked) the call of an async routine?
   static bool isAsyncCall(Expr *E);

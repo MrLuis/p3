@@ -179,7 +179,9 @@ llvm::Constant *CodeGenModule::interfaceTable(ClassType *C){
               ? llvm::cast<llvm::Function>(
                     classRuntime("__pas_abstract_error", B.getVoidTy(), {})
                         .getCallee())
-              : static_cast<llvm::Constant *>(Functions[R]));
+              : R->isAsync()
+                    ? static_cast<llvm::Constant *>(Asyncs[R].Entry)
+                    : static_cast<llvm::Constant *>(Functions[R]));
     auto *Ty = llvm::ArrayType::get(B.getPtrTy(), Methods.size());
     auto *T = new llvm::GlobalVariable(
         M, Ty, /*isConstant=*/true, llvm::GlobalValue::InternalLinkage,
@@ -382,6 +384,8 @@ void CodeGenModule::defineVMTs(){
         Slots.push_back(llvm::cast<llvm::Function>(
             classRuntime("__pas_abstract_error", B.getVoidTy(), {})
                 .getCallee()));
+      else if (R->isAsync()) // (the entry of its task)
+        Slots.push_back(Asyncs[R].Entry);
       else
         Slots.push_back(Functions[R]);
     }
@@ -820,11 +824,18 @@ void CodeGenModule::emitFree(llvm::Value *Obj){
 llvm::Value *CodeGenModule::emitMethodCall(RoutineDecl *R, llvm::Value *Obj,
                             llvm::ArrayRef<Expr *> Args, bool Inherited,
                             SourceLocation L, bool SelfIsClass){
-  if (R->isAsync())
+  if (R->isAsync()) {
+    llvm::Value *Entry = nullptr;
+    if (!Inherited && R->isDispatched() && !R->isClassMethod() &&
+        !canDevirtualize(R)) {
+      emitNilObjectCheck(Obj, L);
+      Entry = loadVirtual(Obj, static_cast<unsigned>(R->getVMTIndex()));
+    }
     return emitAsyncCall(R, nullptr,
                          R->isClassMethod() ? receiverClass(Obj, SelfIsClass, L)
                                             : Obj,
-                         Args);
+                         Args, Entry);
+  }
   if (R->isIterator())
     return emitIteratorCall(R, nullptr,
                             R->isClassMethod() ? receiverClass(Obj, SelfIsClass, L)
@@ -1033,6 +1044,8 @@ llvm::Value *CodeGenModule::emitInterfaceCall(RoutineDecl *R, Expr *Base, Source
   llvm::Value *Slot =
       B.CreateConstInBoundsGEP1_64(B.getPtrTy(), Table, R->getVMTIndex());
   llvm::Value *Fn = B.CreateLoad(B.getPtrTy(), Slot, "method");
+  if (R->isAsync()) // (the entry of the task of the method that implements it)
+    return emitAsyncCall(R, nullptr, Obj, Args, Fn);
   llvm::Value *Result =
       emitCallTo({routineFnType(R), Fn},
                  llvm::ConstantPointerNull::get(B.getPtrTy()),

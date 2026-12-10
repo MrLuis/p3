@@ -447,7 +447,9 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       return;
     case TypeSpec::TS_Async: {
       auto *AS = llvm::cast<AsyncTypeSpec>(TS);
-      line(AS->isIterator() ? "IteratorTypeSpec" : "AsyncTypeSpec");
+      line(AS->isAsyncIterator() ? "AsyncIteratorTypeSpec"
+           : AS->isIterator()    ? "IteratorTypeSpec"
+                                 : "AsyncTypeSpec");
       loc(TS->getBeginLoc());
       if (AS->getInner()) {
         IndentScope I(Indent);

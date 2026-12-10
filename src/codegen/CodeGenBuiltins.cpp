@@ -687,9 +687,50 @@ void CodeGenModule::declareAsync(RoutineDecl *R, const std::string &Name, bool E
 }
 
 
+CodeGenModule::AsyncParts &CodeGenModule::bodylessAsyncParts(RoutineDecl *R){
+  llvm::SmallVector<llvm::Type *, 8> Slots{B.getPtrTy()}; // the link
+  if (R->hasSelf())
+    Slots.push_back(B.getPtrTy());
+  bool Counted = false;
+  for (VarDecl *P : R->getParams()) {
+    Slots.push_back(memType(P->getType()));
+    Counted |= isManaged(P->getType());
+  }
+  std::string Name = "dispatch" + std::to_string(Asyncs.size());
+  AsyncParts A;
+  A.ArgsTy = llvm::StructType::create(M.getContext(), Slots, "args." + Name);
+  A.Entry = nullptr;
+  A.Fini = nullptr;
+  if (Counted) {
+    A.Fini = llvm::Function::Create(
+        llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false),
+        llvm::Function::InternalLinkage, Name + ".taskfini", M);
+    A.Fini->getArg(0)->setName("args");
+  }
+  Asyncs[R] = A;
+  AsyncsToEmit.push_back(R);
+  return Asyncs[R];
+}
+
+
 void CodeGenModule::emitAsyncParts(RoutineDecl *R){
   AsyncParts &A = Asyncs[R];
   llvm::PointerType *Ptr = B.getPtrTy();
+  if (!A.Entry) { // (no body: only the finalizer)
+    if (!A.Fini)
+      return;
+    CurFn = A.Fini;
+    AddrAligns.clear();
+    B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", A.Fini));
+    unsigned S = firstParamSlot(R);
+    for (VarDecl *P : R->getParams()) {
+      llvm::Value *Addr = B.CreateStructGEP(A.ArgsTy, A.Fini->getArg(0), S++);
+      if (isManaged(P->getType()))
+        finalizeValue(Addr, P->getType());
+    }
+    B.CreateRetVoid();
+    return;
+  }
   // R.task(task): R(args...), its result into the task's
   CurFn = A.Entry;
   AddrAligns.clear();
@@ -757,10 +798,10 @@ void CodeGenModule::emitAsyncParts(RoutineDecl *R){
 /// task, made with copies of the arguments and started (here: it runs
 /// until it waits or ends).
 llvm::Value *CodeGenModule::emitAsyncCall(RoutineDecl *R, llvm::Value *Link, llvm::Value *Self,
-                           llvm::ArrayRef<Expr *> Args){
+                           llvm::ArrayRef<Expr *> Args, llvm::Value *EntryFn){
   StartMode Mode = NextStart;
   NextStart = StartMode::Here;
-  AsyncParts &A = Asyncs[R];
+  AsyncParts &A = Asyncs.count(R) ? Asyncs[R] : bodylessAsyncParts(R);
   llvm::PointerType *Ptr = B.getPtrTy();
   llvm::Constant *Info = R->isFunction()
                              ? typeInfoOf(R->getResultType())
@@ -769,7 +810,9 @@ llvm::Value *CodeGenModule::emitAsyncCall(RoutineDecl *R, llvm::Value *Link, llv
                                 : llvm::ConstantPointerNull::get(Ptr);
   llvm::Value *Task = B.CreateCall(
       classRuntime("__pas_task_new", Ptr, {Ptr, B.getInt64Ty(), Ptr, Ptr}),
-      {Info, B.getInt64(DL.getTypeAllocSize(A.ArgsTy)), A.Entry, Fini}, "task");
+      {Info, B.getInt64(DL.getTypeAllocSize(A.ArgsTy)),
+       EntryFn ? EntryFn : A.Entry, Fini},
+      "task");
   llvm::Value *ArgsAddr =
       B.CreateCall(classRuntime("__pas_task_args", Ptr, {Ptr}), {Task}, "args");
   B.CreateStore(Link ? Link : llvm::ConstantPointerNull::get(Ptr),
@@ -852,6 +895,29 @@ llvm::Value *CodeGenModule::emitAwait(llvm::Value *T, TaskType *TT){
 }
 
 llvm::Value *CodeGenModule::visitAwaitExpr(AwaitExpr *E){
+  // await it.TryReceive, for an async iterator: its next value (the
+  // generator's body may wait, which parks this task) and whether there was
+  // one, in a tuple held until the statement ends
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E->getOperand());
+      F && F->getBase()->getType() &&
+      llvm::isa<IteratorType>(F->getBase()->getType())) {
+    auto *R = llvm::cast<RecordType>(F->getType());
+    Type *ET = R->getAllFields()[0]->getType();
+    llvm::Value *It = visitExpr(F->getBase());
+    llvm::Value *Tup = newRecordTemp(memType(R), R);
+    llvm::Value *More = emitIteratorNext(It);
+    storeScalar(fieldAddress(Tup, R, R->getAllFields()[1]), More,
+                R->getAllFields()[1]->getType());
+    auto *HasBB = newBlock("tryrecv.value");
+    auto *DoneBB = newBlock("tryrecv.done");
+    B.CreateCondBr(More, HasBB, DoneBB);
+    B.SetInsertPoint(HasBB);
+    copyValue(fieldAddress(Tup, R, R->getAllFields()[0]), iteratorValueAddr(It),
+              ET);
+    B.CreateBr(DoneBB);
+    B.SetInsertPoint(DoneBB);
+    return Tup;
+  }
   llvm::Value *T = visitExpr(E->getOperand());
   return emitAwait(T, llvm::cast<TaskType>(E->getOperand()->getType()));
 }
