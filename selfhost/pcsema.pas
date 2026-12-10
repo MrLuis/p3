@@ -3468,6 +3468,314 @@ begin
   errR(e^.b, nodeRange(e));
 end;
 
+{ Spans (TSpan<T>, TReadOnlySpan<T>) returned from routines or kept in
+  variables: what the storage a span views belongs to. k: 0 static (a
+  literal, a constant, a global), 1 a parameter's storage (or a span
+  parameter's view), which the caller keeps past the call, 2 a local
+  variable, which ends with its routine, 3 a temporary value, which ends
+  with the statement. d: the parameter or variable. }
+type
+  TSpanOrigin = record
+    k: longint;
+    d: PDecl;
+  end;
+
+procedure joinOrigin(var a: TSpanOrigin; const b: TSpanOrigin);
+begin
+  if b.k > a.k then
+    a := b;
+end;
+
+{ Can a span returned by a routine view p's storage? A span, or a const or
+  var parameter that holds the data itself (a string, an array, a record)
+  or an object that does. }
+function isSpanSource(p: PDecl): boolean;
+var
+  t: PType;
+begin
+  isSpanSource := false;
+  t := p^.varType;
+  if (t = nil) or isError(t) or p^.isOut then
+    exit;
+  if (t^.kind = tySpan) or (t^.kind = tyClass) then
+    exit(true);
+  if (p^.varKind <> vkVarParam) and (p^.varKind <> vkConstParam) then
+    exit;
+  isSpanSource := t^.kind in [tyAnsiString, tyShortString, tyArray, tyDynArray,
+                              tyOpenArray, tyRecord];
+end;
+
+procedure staticOrigin(var o: TSpanOrigin);
+begin
+  o.k := 0;
+  o.d := nil;
+end;
+
+procedure tempOrigin(var o: TSpanOrigin);
+begin
+  o.k := 3;
+  o.d := nil;
+end;
+
+procedure selfOrigin(var o: TSpanOrigin);
+begin
+  staticOrigin(o);
+  if (curRoutine <> nil) and (curRoutine^.selfVar <> nil) then
+  begin
+    o.k := 1;
+    o.d := curRoutine^.selfVar;
+  end;
+end;
+
+{ The origin of the parameter or variable v used as a name. }
+procedure varOrigin(v: PDecl; var o: TSpanOrigin);
+var
+  t: PType;
+begin
+  staticOrigin(o);
+  t := v^.varType;
+  if (t = nil) or (v^.owner <> curRoutine) or
+     ((v^.init <> nil) and not v^.isInitVar) or v^.isClassVar then
+    exit;
+  if t^.kind = tySpan then
+  begin
+    if v^.spanOrigin <> 0 then
+    begin
+      o.k := v^.spanOrigin;
+      o.d := v^.spanOriginDecl;
+    end
+    else if (v^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
+            not v^.isOut then
+    begin
+      o.k := 1;
+      o.d := v;
+    end;
+    exit;
+  end;
+  if t^.kind in [tyClass, tyClassRef, tyPointer] then
+    exit; { (what it refers to is not the variable's) }
+  o.d := v;
+  if v^.varKind = vkResult then
+    o.k := 2
+  else if (v^.varKind in [vkVarParam, vkConstParam]) then
+    o.k := 1
+  else
+    o.k := 2; { (a local, or a parameter passed by value) }
+end;
+
+{ What the storage of e (a span, or what a span views: a string, an array,
+  a record) belongs to. }
+procedure originOf(e: PNode; var o: TSpanOrigin);
+var
+  r, root: PNode;
+  rd: PDecl;
+  i: longint;
+  a: TSpanOrigin;
+  t: PType;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  staticOrigin(o);
+  case e^.kind of
+    nkNameRef:
+      begin
+        if (e^.refDecl <> nil) and (e^.refDecl^.kind = dkVar) and (e^.refWith = nil) then
+          varOrigin(e^.refDecl, o)
+        else if (e^.refDecl <> nil) and (e^.refDecl^.kind = dkField) then
+          selfOrigin(o);
+      end;
+    nkSlice: originOf(e^.sliceBase, o);
+    nkIndex:
+      if e^.idxProp <> nil then
+        tempOrigin(o)
+      else
+        originOf(e^.base, o);
+    nkField:
+      begin
+        if (e^.fieldDecl <> nil) and (e^.fieldDecl^.kind = dkRoutine) then
+        begin
+          if (e^.typ <> nil) and (e^.typ^.kind = tySpan) then
+            originOf(e^.base, o)
+          else
+            tempOrigin(o);
+        end
+        else if (e^.base^.typ <> nil) and
+                (e^.base^.typ^.kind in [tyClass, tyClassRef]) then
+        begin
+          { the data of an object: as long as the object is, which a
+            parameter or Self refers to }
+          root := e^.base;
+          while root^.kind = nkParen do
+            root := root^.inner;
+          if (root^.kind = nkNameRef) and (root^.refDecl <> nil) and
+             (root^.refDecl^.kind = dkVar) and
+             (root^.refDecl^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
+             (root^.refDecl^.owner = curRoutine) then
+          begin
+            o.k := 1;
+            o.d := root^.refDecl;
+          end;
+        end
+        else
+          originOf(e^.base, o);
+      end;
+    nkDeref, nkStringLit: ;
+    nkCall:
+      begin
+        rd := e^.callDecl;
+        if (rd = nil) or (rd^.kind <> dkRoutine) or not rd^.isFunction or
+           (rd^.resultType = nil) or (rd^.resultType^.kind <> tySpan) then
+          tempOrigin(o)
+        else
+        begin
+          { its span views what its source parameters were given }
+          if e^.callWith <> nil then
+            selfOrigin(o);
+          for i := 0 to e^.args.count - 1 do
+            if i < rd^.params.count then
+              if isSpanSource(PDecl(listGet(rd^.params, i))) then
+              begin
+                originOf(PNode(listGet(e^.args, i)), a);
+                joinOrigin(o, a);
+              end;
+        end;
+      end;
+    nkIndirectCall:
+      begin
+        r := e^.calleeExpr;
+        rd := nil;
+        if (r <> nil) and (r^.kind = nkField) then
+          rd := r^.fieldDecl;
+        if (rd = nil) or (rd^.kind <> dkRoutine) or (rd^.resultType = nil) or
+           (rd^.resultType^.kind <> tySpan) then
+          tempOrigin(o)
+        else
+        begin
+          originOf(r^.base, o);
+          for i := 0 to e^.args.count - 1 do
+            if i < rd^.params.count then
+              if isSpanSource(PDecl(listGet(rd^.params, i))) then
+              begin
+                originOf(PNode(listGet(e^.args, i)), a);
+                joinOrigin(o, a);
+              end;
+        end;
+      end;
+  else
+    begin
+      t := e^.typ;
+      if (t <> nil) and (t^.kind in [tyAnsiString, tyDynArray, tyArray,
+                                     tyShortString, tyRecord]) and
+         not isVariableReference(e) then
+        tempOrigin(o); { (a concatenation, a conversion, a call's result) }
+    end;
+  end;
+end;
+
+procedure diagSpanOrigin(value: PNode; const o: TSpanOrigin; const then_: string);
+begin
+  ms('this span views ');
+  if o.k = 3 then
+    ma('a temporary value that ends with the statement')
+  else if (o.d <> nil) and (o.d^.kind = dkVar) and
+          (o.d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) then
+  begin
+    ma('''');
+    maN(o.d^.ident.spelling);
+    ma(''', a parameter passed by value that ends with the routine ' +
+       '(declare it ''const'' to view it)');
+  end
+  else
+  begin
+    ma('''');
+    if o.d <> nil then
+      maN(o.d^.ident.spelling)
+    else
+      ma('a local');
+    ma(''', a local variable that ends with the routine');
+  end;
+  ma(', so ' + then_);
+  errR(value^.b, nodeRange(value));
+end;
+
+{ A routine that returns a span needs something to take it from. }
+procedure checkSpanResultDecl(r: PDecl);
+var
+  i: longint;
+begin
+  if (r^.resultType = nil) or (r^.resultType^.kind <> tySpan) then
+    exit;
+  if r^.isExternal or r^.isLambda or (r^.asyncType <> nil) or (r^.iterType <> nil) then
+  begin
+    ms('an external, async, iterator or lambda routine cannot return a span');
+    errR(r^.ident.loc, identRange(r^.ident));
+    exit;
+  end;
+  if (r^.ownerClass <> nil) and not r^.isStatic then { a method: Self }
+    exit;
+  for i := 0 to r^.params.count - 1 do
+    if isSpanSource(PDecl(listGet(r^.params, i))) then
+      exit;
+  ms('function ''');
+  maN(r^.ident.spelling);
+  ma(''' returns a span, so it needs a span parameter, or a ''const'' or ' +
+     '''var'' string, array or record parameter, for the span to view');
+  errR(r^.ident.loc, identRange(r^.ident));
+end;
+
+{ The span value is stored in target (nil: returned from the routine). A
+  returned span, or one kept by a var parameter, must view what the caller
+  keeps (a parameter's storage); a span kept in a local variable must not
+  view a temporary, which ends with the statement. }
+procedure checkSpanStore(value, target: PNode);
+var
+  o: TSpanOrigin;
+  tv: PDecl;
+  returned, kept, local: boolean;
+begin
+  originOf(value, o);
+  if o.k = 0 then
+    exit;
+  tv := nil;
+  if target <> nil then
+  begin
+    while target^.kind = nkParen do
+      target := target^.inner;
+    if (target^.kind = nkNameRef) and (target^.refWith = nil) and
+       (target^.refDecl <> nil) and (target^.refDecl^.kind = dkVar) then
+      tv := target^.refDecl;
+    if tv = nil then
+      exit;
+  end;
+  returned := (tv = nil) or (tv^.varKind = vkResult);
+  kept := (tv <> nil) and not returned and (tv^.varKind = vkVarParam);
+  local := (tv <> nil) and not returned and not kept and
+           (tv^.owner = curRoutine) and
+           not ((tv^.init <> nil) and not tv^.isInitVar) and not tv^.isClassVar;
+  if local then
+  begin
+    if o.k <> 3 then
+    begin
+      if o.k > tv^.spanOrigin then
+      begin
+        tv^.spanOrigin := o.k;
+        tv^.spanOriginDecl := o.d;
+      end;
+      exit;
+    end;
+  end
+  else if o.k <= 1 then
+    exit;
+  if returned then
+    diagSpanOrigin(value, o, 'it cannot be returned')
+  else if kept then
+    diagSpanOrigin(value, o, 'a var parameter cannot keep it')
+  else if local then
+    diagSpanOrigin(value, o, 'it cannot be kept in a variable')
+  else
+    diagSpanOrigin(value, o, 'the variable it is stored in would outlive it');
+end;
+
 { The object of the owned variable ov would be kept (or returned)
   through e without move. }
 procedure diagOwnedEscape(ov: PDecl; e: PNode; returned: boolean);
@@ -9050,6 +9358,7 @@ begin
       arrays (without files) }
     if not isError(resultTy) and not isValidResultType(resultTy) and
        (resultTy^.kind <> tyShortString) and not isMethodPointer(resultTy) and
+       not ((resultTy^.kind = tySpan) and not isISO) and
        not (not isISO and (resultTy^.kind in [tyRecord, tyArray]) and
             not containsFile(resultTy) and not containsSpan(resultTy)) then
     begin
@@ -9119,6 +9428,7 @@ begin
   res^.varType := resultTy;
   res^.owner := r;
   r^.resultVar := res;
+  checkSpanResultDecl(r);
 end;
 
 function sameParamList(a, b: PDecl; compareOut: boolean): boolean;

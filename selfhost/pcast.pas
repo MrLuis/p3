@@ -754,6 +754,10 @@ type
                 const scope F: a closure type, borrowed too, whose lambda
                 argument keeps what it uses on the caller's stack }
               isBorrowedParam, isScopedParam: boolean;
+              { a local span variable: what it views (Sema): 0 static,
+                1 a parameter's storage, 2 a local, 3 a temporary; and the
+                parameter or variable }
+              spanOrigin: longint; spanOriginDecl: PDecl;
               isAliased: boolean;
               { Turbo/FPC  x: T; [cvar;] external ['lib'] [name 'sym'];  a C
                 variable (the library and symbol: string constants,

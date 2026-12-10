@@ -749,6 +749,42 @@ end;
 var V := unsafe(Q)^; // expression form
 ```
 
+### Returning spans
+
+`TSpan<T>` and `TReadOnlySpan<T>` are views of memory held elsewhere:
+`S[lo..hi]` of a string, an array or another span. A span is never a field,
+a global or an array element, and a function can return one when the span
+views what the caller keeps. The function needs something to view: a span
+parameter, a `const` or `var` string, array or record parameter, or `Self`
+(a method returns a slice of its object's data). The compiler follows what a
+returned span views, and what a local variable holds:
+
+```pascal
+function Header(const Line: string): TReadOnlySpan<Char>;
+begin
+  Result := Line[1..Pos(':', Line) - 1];   // views the caller's string
+end;
+
+function Bad(const Line: string): TReadOnlySpan<Char>;
+var
+  Lower: string;
+begin
+  Lower := LowerCase(Line);
+  Result := Lower[1..4];   // error: views 'Lower', a local variable that
+end;                       // ends with the routine
+```
+
+It is an error for a returned span (or one stored in a `var` parameter) to
+view a local variable, a parameter passed by value (declare it `const` to
+view it), or a temporary value. A temporary can still be used within its
+statement (`Write(Header(Trim(S))[0])`) but not kept in a variable: the
+span would outlive the string it views. A function with several source
+parameters is checked as if the span could view any of them, so a temporary
+passed for any of them is an error when the result is kept.
+
+Not followed: spans through pointers, and a `var` span argument that receives
+a view of a temporary at a call.
+
 ### Iterators
 
 `function Fibonacci: iterator UInt64` with `yield`, usable in `for ... in`:

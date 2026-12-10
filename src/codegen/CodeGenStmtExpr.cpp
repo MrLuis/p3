@@ -84,6 +84,8 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
     return ResultTmp;
   // A string or record result comes back by value; expressions use its
   // address. (An interface, {ptr, ptr}, is a value.)
+  if (ResultTy && ResultTy->isSpan()) // {data, count}: a value
+    return Result;
   if (Result->getType()->isArrayTy() ||
       (Result->getType()->isStructTy() &&
        Result->getType() != llvm::StructType::get(B.getPtrTy(), B.getPtrTy()))) {

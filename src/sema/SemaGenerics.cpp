@@ -45,6 +45,7 @@ void Checker::resolveSignature(RoutineDecl *R){
     // Turbo/FPC also return strings, records and arrays (without files).
     if (!ResultTy->isError() && !ResultTy->isValidResultType() &&
         !ResultTy->isShortString() && !isMethodPointer(ResultTy) &&
+        !(ResultTy->isSpan() && !isISO()) &&
         !(!isISO() && (ResultTy->isRecord() || ResultTy->isArray()) &&
           !containsFile(ResultTy))) {
       Diags.error(R->getResultTypeSpec()->getBeginLoc(),
@@ -105,6 +106,7 @@ void Checker::resolveSignature(RoutineDecl *R){
   Result->setType(ResultTy);
   Result->setOwner(R);
   R->setResultVar(Result);
+  checkSpanResultDecl(R);
 }
 
 

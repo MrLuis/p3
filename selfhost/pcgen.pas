@@ -5668,6 +5668,8 @@ begin
   bufFree(buf);
   if returnsByPointer(resTy) then { expressions use a string's address }
     exit(tmp);
+  if (resTy <> nil) and (resTy^.kind = tySpan) then { (data, count): a value }
+    exit(res);
   { a string or record result comes back by value; expressions use its
     address (an interface, (ptr, ptr), is a value) }
   if (ret^.kind = ikArray) or ((ret^.kind = ikStruct) and not irSameType(ret, routinePairT)) then
