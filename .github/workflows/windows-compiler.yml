@@ -244,11 +244,14 @@ jobs:
           name: p3-windows-x86_64
           path: dist
 
+      # (Not unzip: the Windows image may or may not have one in Git's
+      # directories, and this job is meant to need nothing of ours.)
       - name: Unpack
         run: |
           (cd dist && sha256sum -c ./*.sha256)
           mkdir unpacked
-          unzip -q dist/*.zip -d unpacked
+          powershell.exe -NoProfile -Command \
+            "Expand-Archive -LiteralPath (Get-ChildItem dist/*.zip).FullName -DestinationPath unpacked"
           echo "P3=$(echo "$PWD"/unpacked/p3-*/bin/p3.exe)" >> "$GITHUB_ENV"
 
       - name: Hello, units, tasks, network
