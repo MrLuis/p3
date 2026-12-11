@@ -785,6 +785,12 @@ int Driver::runCompilation() {
   // The project file's settings (p3.json), under the command line's.
   if (!applyProjectFile(Opts, SM, Diags))
     return 1;
+  if (!Opts.CoverageFile.empty()) {
+    // Every line of every routine, in one module with its line numbers.
+    Opts.OptLevel = Opts.SizeLevel = 0;
+    Opts.DebugInfo = Opts.KeepUnused = true;
+    Opts.SeparateUnits = Opts.WholeProgram = Opts.Incremental = false;
+  }
   resolveTargetCPU();
   configure();
   if (Opts.OutputFile.empty())
@@ -1351,6 +1357,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   // and from the self-hosted compiler's (SELFHOST.md S10).
   // (-fwhole-program: the units' code is linked as IR, not as objects.)
   llvm::ArrayRef<std::string> LinkObjects = UnitObjects;
+  if (!Opts.CoverageFile.empty())
+    instrumentCoverage(*M, Opts.CoverageFile);
   // (a profile's counters are added by the pipeline, at -O0 too)
   bool Profiled = !Opts.ProfileInstrGenerate.empty() ||
                   !Opts.ProfileInstrUse.empty();

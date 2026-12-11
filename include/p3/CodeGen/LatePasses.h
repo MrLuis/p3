@@ -32,7 +32,15 @@ void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM, unsigned OptLevel,
 /// written as LLVM IR text. True if it changed M.
 bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
 
+/// p3 test --coverage: marks each source line of M's routines (it needs debug
+/// locations) when it runs, and has the program append the table to File when
+/// it ends (runtime/coverage.c).
+void instrumentCoverage(llvm::Module &M, const std::string &File);
+
 } // namespace p3
+
+/// instrumentCoverage for the self-hosted compiler.
+extern "C" void p3_instrument_coverage(LLVMModuleRef M, const char *File);
 
 /// lowerTargetBuiltins for the self-hosted compiler.
 extern "C" void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM);

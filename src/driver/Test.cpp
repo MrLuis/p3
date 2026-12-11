@@ -12,6 +12,7 @@
 #include "p3/Basic/SourceManager.h"
 #include "p3/Driver/CompilerOptions.h"
 #include "p3/Driver/Driver.h"
+#include "p3/Driver/Linker.h"
 #include "p3/Driver/Project.h"
 #include "p3/Basic/Diagnostics.h"
 
@@ -26,6 +27,8 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -44,7 +47,8 @@ struct TestCase {
 };
 
 struct Options {
-  bool List = false, Json = false;
+  bool List = false, Json = false, Coverage = false;
+  std::string CoverageData; ///< where the runners write what ran
   std::string Filter;
   std::vector<std::string> IncludeDirs, Inputs;
 };
@@ -87,7 +91,7 @@ bool expandInputs(const std::vector<std::string> &Inputs,
 }
 
 void usage(llvm::raw_ostream &OS) {
-  OS << "usage: p3 test [--list] [--filter=TEXT] [--json] [-I dir]... "
+  OS << "usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... "
         "<file|directory>...\n"
         "  Runs the tests (procedures marked [Test], without parameters, in the\n"
         "  interface of a unit) of the units in the files; a directory: its\n"
@@ -95,6 +99,7 @@ void usage(llvm::raw_ostream &OS) {
         "  --list         list the tests, run none\n"
         "  --filter=TEXT  run the tests whose name (Unit.Procedure) has TEXT\n"
         "  --json         write the result as JSON (with each test's file and line)\n"
+        "  --coverage     report the lines and routines the tests did not run\n"
         "  -I dir         where to look for units, besides the project's\n";
 }
 
@@ -180,6 +185,8 @@ bool runUnit(const std::string &File, const Options &O,
   Opts.OutputFile = std::string(Exe);
   Opts.GivenOutput = true;
   Opts.Act = Action::EmitExe;
+  if (!O.List)
+    Opts.CoverageFile = O.CoverageData;
   {
     Driver D(Opts, llvm::errs());
     std::string VirtualKey(Virtual);
@@ -250,6 +257,212 @@ bool runUnit(const std::string &File, const Options &O,
   return true;
 }
 
+//===----------------------------------------------------------------------===//
+// --coverage
+//===----------------------------------------------------------------------===//
+
+/// What the runners say of one source file.
+struct FileCoverage {
+  std::map<unsigned, bool> Lines; ///< line -> ran
+  /// The routines (by heading line and name): their lines.
+  std::map<std::pair<unsigned, std::string>, std::set<unsigned>> Routines;
+};
+
+struct FileReport {
+  std::string File;
+  unsigned Lines = 0, Covered = 0;
+  std::vector<std::pair<unsigned, unsigned>> NotRun; ///< ranges
+  std::vector<std::pair<unsigned, std::string>> NeverCalled;
+};
+
+struct CoverageReport {
+  std::vector<FileReport> Files;
+  std::vector<std::string> Unused; ///< units no test program has
+  unsigned Lines = 0, Covered = 0;
+};
+
+std::string absolutePath(llvm::StringRef Path) {
+  llvm::SmallString<256> P(Path);
+  llvm::sys::fs::make_absolute(P);
+  llvm::sys::path::remove_dots(P, /*remove_dot_dot=*/true);
+  return llvm::sys::path::convert_to_slash(P);
+}
+
+/// Path as it is shown: from the current directory, if it is below it.
+std::string shownPath(llvm::StringRef Path) {
+  std::string Here = absolutePath(".");
+  if (!Here.empty() && Here.back() != '/')
+    Here += '/';
+  llvm::StringRef P = Path;
+  P.consume_front(Here);
+  return P.str();
+}
+
+/// Does the source start (after comments) with the word 'unit'?
+bool isUnitSource(llvm::StringRef Path) {
+  auto Buf = llvm::MemoryBuffer::getFile(Path);
+  if (!Buf)
+    return false;
+  llvm::StringRef S = (*Buf)->getBuffer();
+  S.consume_front("\xEF\xBB\xBF");
+  for (;;) {
+    S = S.ltrim();
+    llvm::StringRef End = S.starts_with("{")    ? "}"
+                          : S.starts_with("(*") ? "*)"
+                          : S.starts_with("//") ? "\n"
+                                                : "";
+    if (End.empty())
+      break;
+    size_t At = S.find(End);
+    if (At == llvm::StringRef::npos)
+      return false;
+    S = S.drop_front(At + End.size());
+  }
+  return S.take_front(4).equals_insensitive("unit") && S.size() > 4 &&
+         std::isspace(static_cast<unsigned char>(S[4]));
+}
+
+CoverageReport coverageReport(const Options &O,
+                              const std::vector<std::string> &TestFiles) {
+  // (only the files that have tests: a directory given may hold the units
+  // under test too)
+  std::set<std::string> Tests;
+  for (const std::string &F : TestFiles)
+    Tests.insert(absolutePath(F));
+  std::string Library = absolutePath(findUnitLibrary()) + "/";
+  auto Skipped = [&](const std::string &File) {
+    return Tests.count(File) || llvm::StringRef(File).starts_with(Library) ||
+           llvm::sys::path::filename(File) == "p3test_runner.pas";
+  };
+
+  // hit, line, routine's line, routine, file
+  std::map<std::string, FileCoverage> Files;
+  std::set<std::string> Seen;
+  if (auto Buf = llvm::MemoryBuffer::getFile(O.CoverageData)) {
+    llvm::SmallVector<llvm::StringRef> Rows;
+    (*Buf)->getBuffer().split(Rows, '\n', -1, false);
+    for (llvm::StringRef Row : Rows) {
+      llvm::SmallVector<llvm::StringRef, 5> F;
+      Row.rtrim('\r').split(F, '\t', 4);
+      unsigned Line = 0, RoutineLine = 0;
+      if (F.size() != 5 || F[1].getAsInteger(10, Line) ||
+          F[2].getAsInteger(10, RoutineLine))
+        continue;
+      std::string File = absolutePath(F[4]);
+      Seen.insert(File);
+      if (Skipped(File))
+        continue;
+      FileCoverage &C = Files[shownPath(File)];
+      C.Lines[Line] |= F[0] == "1";
+      C.Routines[{RoutineLine, F[3].str()}].insert(Line);
+    }
+  }
+
+  CoverageReport R;
+  for (auto &[Name, C] : Files) {
+    FileReport F;
+    F.File = Name;
+    std::set<unsigned> InUncalled;
+    for (auto &[Routine, Lines] : C.Routines)
+      if (llvm::none_of(Lines, [&](unsigned L) { return C.Lines[L]; })) {
+        F.NeverCalled.push_back(Routine);
+        InUncalled.insert(Lines.begin(), Lines.end());
+      }
+    bool Open = false;
+    for (auto &[Line, Ran] : C.Lines) {
+      ++F.Lines;
+      F.Covered += Ran;
+      if (Ran || InUncalled.count(Line)) {
+        Open = false;
+        continue;
+      }
+      if (Open)
+        F.NotRun.back().second = Line;
+      else
+        F.NotRun.push_back({Line, Line});
+      Open = true;
+    }
+    R.Lines += F.Lines;
+    R.Covered += F.Covered;
+    R.Files.push_back(std::move(F));
+  }
+
+  // The project's units that no test program has: nothing in them ran.
+  CompilerOptions Opts = baseOptions(O);
+  Opts.IncludeDirs.clear();
+  SourceManager SM;
+  DiagnosticsEngine Diags(SM, llvm::errs());
+  if (!applyProjectFile(Opts, SM, Diags) || Opts.InputFile.empty())
+    return R;
+  std::vector<std::string> Dirs = Opts.IncludeDirs;
+  llvm::StringRef MainDir = llvm::sys::path::parent_path(Opts.InputFile);
+  Dirs.push_back(MainDir.empty() ? "." : MainDir.str());
+  std::set<std::string> Unused;
+  for (const std::string &Dir : Dirs) {
+    std::error_code EC;
+    for (fs::directory_iterator It(Dir, EC), End; !EC && It != End;
+         It.increment(EC)) {
+      std::string Path = It->path().string();
+      std::string Ext = llvm::StringRef(It->path().extension().string()).lower();
+      std::string File = absolutePath(Path);
+      if ((Ext == ".pas" || Ext == ".pp") && !Seen.count(File) &&
+          !Skipped(File) && isUnitSource(Path))
+        Unused.insert(shownPath(File));
+    }
+  }
+  R.Unused.assign(Unused.begin(), Unused.end());
+  return R;
+}
+
+unsigned percent(unsigned Covered, unsigned Lines) {
+  return Lines ? Covered * 100 / Lines : 0;
+}
+
+void printCoverage(const CoverageReport &R, llvm::raw_ostream &OS) {
+  OS << "\ncoverage: " << R.Covered << " of " << R.Lines << " lines run ("
+     << percent(R.Covered, R.Lines) << "%)\n";
+  for (const FileReport &F : R.Files) {
+    OS << "  " << F.File << "  " << percent(F.Covered, F.Lines) << "% ("
+       << F.Covered << " of " << F.Lines << ")\n";
+    for (size_t I = 0; I < F.NotRun.size(); ++I) {
+      OS << (I ? ", " : "    not run: ") << F.NotRun[I].first;
+      if (F.NotRun[I].second != F.NotRun[I].first)
+        OS << "-" << F.NotRun[I].second;
+    }
+    if (!F.NotRun.empty())
+      OS << "\n";
+    for (const auto &[Line, Name] : F.NeverCalled)
+      OS << "    never called: " << Name << " (line " << Line << ")\n";
+  }
+  for (const std::string &U : R.Unused)
+    OS << "  " << U << "  not used by any test\n";
+}
+
+llvm::json::Object coverageJson(const CoverageReport &R) {
+  llvm::json::Array Files, Unused;
+  for (const FileReport &F : R.Files) {
+    llvm::json::Array NotRun, NeverCalled;
+    for (auto [From, To] : F.NotRun)
+      for (unsigned L = From; L <= To; ++L)
+        NotRun.push_back(static_cast<int64_t>(L));
+    for (const auto &[Line, Name] : F.NeverCalled)
+      NeverCalled.push_back(llvm::json::Object{
+          {"name", Name}, {"line", static_cast<int64_t>(Line)}});
+    Files.push_back(llvm::json::Object{
+        {"file", F.File},
+        {"lines", static_cast<int64_t>(F.Lines)},
+        {"covered", static_cast<int64_t>(F.Covered)},
+        {"notRun", std::move(NotRun)},
+        {"neverCalled", std::move(NeverCalled)}});
+  }
+  for (const std::string &U : R.Unused)
+    Unused.push_back(U);
+  return llvm::json::Object{{"files", std::move(Files)},
+                            {"unused", std::move(Unused)},
+                            {"lines", static_cast<int64_t>(R.Lines)},
+                            {"covered", static_cast<int64_t>(R.Covered)}};
+}
+
 } // namespace
 
 int p3::runListTests(CompilerOptions Opts) {
@@ -274,6 +487,8 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
       O.List = true;
     else if (A == "--json")
       O.Json = true;
+    else if (A == "--coverage")
+      O.Coverage = true;
     else if (A.consume_front("--filter="))
       O.Filter = A.str();
     else if (A == "-I" && I + 1 < Args.size())
@@ -308,7 +523,27 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
   std::vector<std::string> Files;
   bool OK = expandInputs(O.Inputs, Files);
 
+  // (--list runs nothing)
+  O.Coverage = O.Coverage && !O.List;
+  struct RemoveData {
+    llvm::SmallString<128> Path;
+    ~RemoveData() {
+      if (!Path.empty())
+        llvm::sys::fs::remove(Path);
+    }
+  } Data;
+  if (O.Coverage) {
+    if (std::error_code EC = llvm::sys::fs::createTemporaryFile(
+            "p3test", "cov", Data.Path)) {
+      llvm::errs() << "p3: error: cannot make a temporary file: "
+                   << EC.message() << "\n";
+      return 1;
+    }
+    O.CoverageData = std::string(Data.Path);
+  }
+
   std::vector<TestCase> All;
+  std::vector<std::string> TestFiles; ///< the files that have tests
   unsigned Failed = 0;
   for (const std::string &F : Files) {
     std::vector<TestCase> Tests;
@@ -322,6 +557,7 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
       OK = false;
       continue;
     }
+    TestFiles.push_back(F);
     for (TestCase &T : Tests)
       All.push_back(std::move(T));
   }
@@ -333,6 +569,10 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
     else if (T.Status == "fail")
       ++Failed;
   }
+
+  CoverageReport Coverage;
+  if (O.Coverage)
+    Coverage = coverageReport(O, TestFiles);
 
   if (O.Json) {
     llvm::json::Array Arr;
@@ -352,6 +592,8 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
                             {"tests", std::move(Arr)},
                             {"passed", static_cast<int64_t>(Passed)},
                             {"failed", static_cast<int64_t>(Failed)}};
+    if (O.Coverage)
+      Root["coverage"] = coverageJson(Coverage);
     llvm::outs() << llvm::json::Value(std::move(Root)) << "\n";
   } else if (O.List) {
     for (const TestCase &T : All)
@@ -367,6 +609,8 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
     }
     llvm::outs() << "p3 test: " << Passed << " passed, " << Failed
                  << " failed\n";
+    if (O.Coverage)
+      printCoverage(Coverage, llvm::outs());
   }
   return (OK && Failed == 0) ? 0 : 1;
 }

@@ -11,7 +11,7 @@ unit pctest;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pcproject, pcreport;
+uses pcsys, pcutil, pcdiag, pcproject, pcreport, pcdriver;
 
 { Runs p3 test with the arguments from the first-th on (the ones after the
   word "test"), and exits: 0, or 1 after an error or if a test failed. }
@@ -28,9 +28,11 @@ type
   end;
 
 var
-  optList, optJson: boolean;
+  optList, optJson, optCoverage: boolean;
+  covData: string;       { where the runners write what ran }
   optFilter: string;
   optIncludes: TPtrList; { of PName }
+  runnerPaths: TPtrList; { of PName: the runner programs written }
 
 function hasSourceExtension(const f: string): boolean;
 var
@@ -50,7 +52,7 @@ end;
 
 procedure testUsage(f: pointer);
 begin
-  sysWrite(f, 'usage: p3 test [--list] [--filter=TEXT] [--json] [-I dir]... ' +
+  sysWrite(f, 'usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... ' +
     '<file|directory>...' + #10 +
     '  Runs the tests (procedures marked [Test], without parameters, in the' + #10 +
     '  interface of a unit) of the units in the files; a directory: its' + #10 +
@@ -58,6 +60,7 @@ begin
     '  --list         list the tests, run none' + #10 +
     '  --filter=TEXT  run the tests whose name (Unit.Procedure) has TEXT' + #10 +
     '  --json         write the result as JSON (with each test''s file and line)' + #10 +
+    '  --coverage     report the lines and routines the tests did not run' + #10 +
     '  -I dir         where to look for units, besides the project''s' + #10);
 end;
 
@@ -202,6 +205,7 @@ begin
   source := source + '  halt(Finish);' + #10 + 'end.' + #10;
 
   srcPath := sysTempFile('.pas');
+  listAdd(runnerPaths, intern(absolutePath(srcPath)));
   exePath := sysTempFile('');
   outPath := sysTempFile('.txt');
   if not sysWriteFile(srcPath, PCharArray(@source[1]), length(source)) then
@@ -226,6 +230,8 @@ begin
     argAdd(args, '-I');
     argAdd(args, nameStr(PName(listGet(optIncludes, i))));
   end;
+  if optCoverage then
+    argAdd(args, '--coverage-file=' + covData);
   argAdd(args, srcPath);
   argAdd(args, '-o');
   argAdd(args, exePath);
@@ -314,17 +320,427 @@ begin
   runUnit := true;
 end;
 
+{ --- --coverage (as in src/driver/Test.cpp) --- }
+
+type
+  PCovLine = ^TCovLine;
+  TCovLine = record
+    number: longint;
+    ran: boolean;
+  end;
+  PCovRoutine = ^TCovRoutine;
+  TCovRoutine = record
+    line: longint;     { the heading's }
+    name: string;
+    lines: TPtrList;   { of PCovLine }
+  end;
+  PCovFile = ^TCovFile;
+  TCovFile = record
+    name: string;      { as shown }
+    byNumber: TIntMap; { line number -> PCovLine }
+    lines: TPtrList;   { of PCovLine, by number }
+    routines: TPtrList; { of PCovRoutine, by heading line and name }
+  end;
+
+function inList(const list: TPtrList; const s: string): boolean;
+var
+  i: longint;
+begin
+  inList := false;
+  for i := 0 to list.count - 1 do
+    if listGet(list, i) = pointer(intern(s)) then
+      exit(true);
+end;
+
+{ Adds p to list before the first element it comes before. }
+procedure listInsert(var list: TPtrList; at: longint; p: pointer);
+var
+  i: longint;
+begin
+  listAdd(list, p);
+  for i := list.count - 1 downto at + 1 do
+    listSet(list, i, listGet(list, i - 1));
+  listSet(list, at, p);
+end;
+
+procedure addName(var list: TPtrList; const s: string);
+var
+  at: longint;
+begin
+  if inList(list, s) then
+    exit;
+  at := 0;
+  while (at < list.count) and (nameStr(PName(listGet(list, at))) < s) do
+    at := at + 1;
+  listInsert(list, at, intern(s));
+end;
+
+{ path as it is shown: from the current directory, if it is below it }
+function shownPath(const path: string): string;
+var
+  here: string;
+begin
+  here := absolutePath('.');
+  if (length(here) > 0) and (here[length(here)] <> '/') then
+    here := here + '/';
+  if copy(path, 1, length(here)) = here then
+    shownPath := copy(path, length(here) + 1, length(path))
+  else
+    shownPath := path;
+end;
+
+{ Does the source start (after comments) with the word 'unit'? }
+function isUnitSource(const path: string): boolean;
+var
+  s, stop: string;
+  i, n: longint;
+
+  function at(k: longint): char;
+  begin
+    if k <= n then
+      at := s[k]
+    else
+      at := #0;
+  end;
+
+begin
+  isUnitSource := false;
+  s := readText(path);
+  n := length(s);
+  i := 1;
+  if copy(s, 1, 3) = #$EF#$BB#$BF then
+    i := 4;
+  while true do
+  begin
+    while (i <= n) and (s[i] <= ' ') do
+      i := i + 1;
+    if at(i) = '{' then
+      stop := '}'
+    else if (at(i) = '(') and (at(i + 1) = '*') then
+      stop := '*)'
+    else if (at(i) = '/') and (at(i + 1) = '/') then
+      stop := #10
+    else
+      break;
+    while (i <= n) and (copy(s, i, length(stop)) <> stop) do
+      i := i + 1;
+    if i > n then
+      exit;
+    i := i + length(stop);
+  end;
+  isUnitSource := (lowerStr(copy(s, i, 4)) = 'unit') and (i + 4 <= n) and
+                  (at(i + 4) <= ' ');
+end;
+
+procedure covEntry(var files, seen: TPtrList; const skip: TPtrList;
+                   const lib, row: string);
+var
+  field: array[1..5] of string;
+  i, k, number, routineLine, at: longint;
+  path, shown: string;
+  f: PCovFile;
+  l: PCovLine;
+  r: PCovRoutine;
+
+  function numberOf(const t: string): longint;
+  var
+    c, v: longint;
+  begin
+    v := 0;
+    for c := 1 to length(t) do
+      v := v * 10 + ord(t[c]) - ord('0');
+    numberOf := v;
+  end;
+
+begin
+  { hit, line, the routine's line, routine, file }
+  k := 1;
+  for i := 1 to 5 do
+    field[i] := '';
+  for i := 1 to length(row) do
+    if (row[i] = #9) and (k < 5) then
+      k := k + 1
+    else if row[i] <> #13 then
+      field[k] := field[k] + row[i];
+  if k <> 5 then
+    exit;
+  number := numberOf(field[2]);
+  routineLine := numberOf(field[3]);
+  path := absolutePath(field[5]);
+  addName(seen, path);
+  if inList(skip, path) or (copy(path, 1, length(lib)) = lib) then
+    exit;
+  shown := shownPath(path);
+  f := nil;
+  at := 0;
+  while (at < files.count) and (PCovFile(listGet(files, at))^.name < shown) do
+    at := at + 1;
+  if (at < files.count) and (PCovFile(listGet(files, at))^.name = shown) then
+    f := PCovFile(listGet(files, at))
+  else
+  begin
+    f := PCovFile(arenaAlloc(sizeof(TCovFile)));
+    f^.name := shown;
+    mapInit(f^.byNumber);
+    listInit(f^.lines);
+    listInit(f^.routines);
+    listInsert(files, at, f);
+  end;
+  l := PCovLine(mapGet(f^.byNumber, number));
+  if l = nil then
+  begin
+    l := PCovLine(arenaAlloc(sizeof(TCovLine)));
+    l^.number := number;
+    l^.ran := false;
+    mapPut(f^.byNumber, number, l);
+    at := f^.lines.count;
+    while (at > 0) and (PCovLine(listGet(f^.lines, at - 1))^.number > number) do
+      at := at - 1;
+    listInsert(f^.lines, at, l);
+  end;
+  if field[1] = '1' then
+    l^.ran := true;
+  at := 0;
+  while at < f^.routines.count do
+  begin
+    r := PCovRoutine(listGet(f^.routines, at));
+    if (r^.line > routineLine) or
+       ((r^.line = routineLine) and (r^.name >= field[4])) then
+      break;
+    at := at + 1;
+  end;
+  r := nil;
+  if at < f^.routines.count then
+    r := PCovRoutine(listGet(f^.routines, at));
+  if (r = nil) or (r^.line <> routineLine) or (r^.name <> field[4]) then
+  begin
+    r := PCovRoutine(arenaAlloc(sizeof(TCovRoutine)));
+    r^.line := routineLine;
+    r^.name := field[4];
+    listInit(r^.lines);
+    listInsert(f^.routines, at, r);
+  end;
+  listAdd(r^.lines, l);
+end;
+
+function percent(covered, lines: longint): longint;
+begin
+  if lines = 0 then
+    percent := 0
+  else
+    percent := covered * 100 div lines;
+end;
+
+{ The report, as text (to append to the tests' lines) or as the JSON value
+  of "coverage". testFiles: the files the tests are in; runners: the
+  programs written to run them. }
+function coverageReport(const testFiles, runners: TPtrList; json: boolean): string;
+var
+  files, seen, skip, unused, dirs: TPtrList;
+  data: PCharArray;
+  len, p: int64;
+  row, lib, outFiles, outText, notRun, never, names, one, dir, path, ext: string;
+  i, j, k, lines, covered, allLines, allCovered, first, last: longint;
+  f: PCovFile;
+  r: PCovRoutine;
+  l: PCovLine;
+  uncalled: TIntMap;
+  called, open_: boolean;
+  s: TProjectSettings;
+
+  procedure closeRange;
+  var
+    n: longint;
+  begin
+    if not open_ then
+      exit;
+    open_ := false;
+    if json then
+    begin
+      for n := first to last do
+        if mapGet(f^.byNumber, n) <> nil then
+        begin
+          if notRun <> '' then
+            notRun := notRun + ',';
+          notRun := notRun + intToStr(n);
+        end;
+    end
+    else
+    begin
+      if notRun <> '' then
+        notRun := notRun + ', ';
+      notRun := notRun + intToStr(first);
+      if last <> first then
+        notRun := notRun + '-' + intToStr(last);
+    end;
+  end;
+
+begin
+  listInit(files);
+  listInit(seen);
+  listInit(skip);
+  listInit(unused);
+  for i := 0 to testFiles.count - 1 do
+    listAdd(skip, intern(absolutePath(nameStr(PName(listGet(testFiles, i))))));
+  for i := 0 to runners.count - 1 do
+    listAdd(skip, listGet(runners, i));
+  lib := absolutePath(findUnitLibrary) + '/';
+  if sysReadFile(covData, data, len) then
+  begin
+    row := '';
+    p := 0;
+    while p < len do
+    begin
+      if data^[p] = #10 then
+      begin
+        covEntry(files, seen, skip, lib, row);
+        row := '';
+      end
+      else
+        row := row + data^[p];
+      p := p + 1;
+    end;
+  end;
+
+  allLines := 0;
+  allCovered := 0;
+  outFiles := '';
+  for i := 0 to files.count - 1 do
+  begin
+    f := PCovFile(listGet(files, i));
+    mapInit(uncalled);
+    never := '';
+    for j := 0 to f^.routines.count - 1 do
+    begin
+      r := PCovRoutine(listGet(f^.routines, j));
+      called := false;
+      for k := 0 to r^.lines.count - 1 do
+        if PCovLine(listGet(r^.lines, k))^.ran then
+          called := true;
+      if called then
+        continue;
+      for k := 0 to r^.lines.count - 1 do
+        mapPut(uncalled, PCovLine(listGet(r^.lines, k))^.number, f);
+      if json then
+      begin
+        if never <> '' then
+          never := never + ',';
+        never := never + '{"line":' + intToStr(r^.line) + ',"name":' +
+                 jsonString(r^.name) + '}';
+      end
+      else
+        never := never + '    never called: ' + r^.name + ' (line ' +
+                 intToStr(r^.line) + ')' + #10;
+    end;
+    lines := 0;
+    covered := 0;
+    notRun := '';
+    open_ := false;
+    for j := 0 to f^.lines.count - 1 do
+    begin
+      l := PCovLine(listGet(f^.lines, j));
+      lines := lines + 1;
+      if l^.ran then
+        covered := covered + 1;
+      if l^.ran or mapHas(uncalled, l^.number) then
+      begin
+        closeRange;
+        continue;
+      end;
+      if not open_ then
+        first := l^.number;
+      last := l^.number;
+      open_ := true;
+    end;
+    closeRange;
+    allLines := allLines + lines;
+    allCovered := allCovered + covered;
+    if json then
+    begin
+      if outFiles <> '' then
+        outFiles := outFiles + ',';
+      outFiles := outFiles + '{"covered":' + intToStr(covered) + ',"file":' +
+                  jsonString(f^.name) + ',"lines":' + intToStr(lines) +
+                  ',"neverCalled":[' + never + '],"notRun":[' + notRun + ']}';
+    end
+    else
+    begin
+      outFiles := outFiles + '  ' + f^.name + '  ' + intToStr(percent(covered, lines)) +
+                  '% (' + intToStr(covered) + ' of ' + intToStr(lines) + ')' + #10;
+      if notRun <> '' then
+        outFiles := outFiles + '    not run: ' + notRun + #10;
+      outFiles := outFiles + never;
+    end;
+  end;
+
+  { the project's units that no test program has: nothing in them ran }
+  if loadProject('', 'p3test_runner.pas', '', s) then
+    if (s.path <> '') and s.hasMain then
+    begin
+      listInit(dirs);
+      for i := 0 to s.unitPaths.count - 1 do
+        listAdd(dirs, intern(projectPath(s, nameStr(PName(listGet(s.unitPaths, i))))));
+      listAdd(dirs, intern(dirOf(projectPath(s, s.main))));
+      for i := 0 to dirs.count - 1 do
+      begin
+        dir := nameStr(PName(listGet(dirs, i)));
+        names := sysListUnits(dir);
+        one := '';
+        for j := 1 to length(names) do
+          if names[j] <> #10 then
+            one := one + names[j]
+          else
+          begin
+            path := absolutePath(dir + '/' + one);
+            ext := lowerStr(copy(one, length(one) - 3, 4));
+            if ((ext = '.pas') or (copy(ext, 2, 3) = '.pp')) and
+               not inList(seen, path) and not inList(skip, path) and
+               (copy(path, 1, length(lib)) <> lib) and isUnitSource(path) then
+              addName(unused, shownPath(path));
+            one := '';
+          end;
+      end;
+    end;
+
+  outText := '';
+  if json then
+  begin
+    outText := '{"covered":' + intToStr(allCovered) + ',"files":[' + outFiles +
+               '],"lines":' + intToStr(allLines) + ',"unused":[';
+    for i := 0 to unused.count - 1 do
+    begin
+      if i > 0 then
+        outText := outText + ',';
+      outText := outText + jsonString(nameStr(PName(listGet(unused, i))));
+    end;
+    outText := outText + ']}';
+  end
+  else
+  begin
+    outText := #10 + 'coverage: ' + intToStr(allCovered) + ' of ' + intToStr(allLines) +
+               ' lines run (' + intToStr(percent(allCovered, allLines)) + '%)' + #10 +
+               outFiles;
+    for i := 0 to unused.count - 1 do
+      outText := outText + '  ' + nameStr(PName(listGet(unused, i))) +
+                 '  not used by any test' + #10;
+  end;
+  coverageReport := outText;
+end;
+
 procedure runTest(first: longint);
 var
   i, j, passed, failed: longint;
-  a, one, listText, outText: string;
-  inputs, files, all, tests: TPtrList;
+  a, one, listText, outText, covText: string;
+  inputs, files, all, tests, testFiles: TPtrList;
   ok, firstItem: boolean;
   t: PTestCase;
   s: TProjectSettings;
 begin
   optList := false;
   optJson := false;
+  optCoverage := false;
+  covData := '';
+  listInit(runnerPaths);
   optFilter := '';
   listInit(optIncludes);
   listInit(inputs);
@@ -336,6 +752,8 @@ begin
       optList := true
     else if a = '--json' then
       optJson := true
+    else if a = '--coverage' then
+      optCoverage := true
     else if copy(a, 1, 9) = '--filter=' then
       optFilter := copy(a, 10, length(a))
     else if (a = '-I') and (i < paramcount) then
@@ -407,7 +825,12 @@ begin
     end;
   end;
 
+  optCoverage := optCoverage and not optList; { (--list runs nothing) }
+  if optCoverage then
+    covData := sysTempFile('.cov');
+
   listInit(all);
+  listInit(testFiles); { the files that have tests }
   for i := 0 to files.count - 1 do
   begin
     a := nameStr(PName(listGet(files, i)));
@@ -423,6 +846,7 @@ begin
       ok := false;
       continue;
     end;
+    listAdd(testFiles, intern(a));
     for j := 0 to tests.count - 1 do
       listAdd(all, listGet(tests, j));
   end;
@@ -438,10 +862,19 @@ begin
       failed := failed + 1;
   end;
 
+  covText := '';
+  if optCoverage then
+  begin
+    covText := coverageReport(testFiles, runnerPaths, optJson);
+    sysRemoveFile(covData);
+  end;
+
   outText := '';
   if optJson then
   begin
-    outText := '{"failed":' + intToStr(failed) + ',"p3Test":1,"passed":' +
+    if optCoverage then
+      outText := '"coverage":' + covText + ',';
+    outText := '{' + outText + '"failed":' + intToStr(failed) + ',"p3Test":1,"passed":' +
                intToStr(passed) + ',"tests":[';
     firstItem := true;
     for i := 0 to all.count - 1 do
@@ -484,7 +917,7 @@ begin
                    t^.message + #10;
     end;
     outText := outText + 'p3 test: ' + intToStr(passed) + ' passed, ' +
-               intToStr(failed) + ' failed' + #10;
+               intToStr(failed) + ' failed' + #10 + covText;
   end;
   sysWrite(sysOut, outText);
   sysFlush;
