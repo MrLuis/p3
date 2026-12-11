@@ -37,7 +37,7 @@ endforeach()
 
 # Source generators of the library (--generator=NAME, "generators":
 # ["NAME"] in p3.json): <bindir>/../lib/pascal/generators/NAME.pas.
-set(P3_RTL_GENERATORS json xml toml yaml inifiles validate)
+set(P3_RTL_GENERATORS json xml toml yaml validate)
 foreach(gen ${P3_RTL_GENERATORS})
   add_custom_command(
     OUTPUT ${P3_RTL_DIR}/generators/${gen}.pas
