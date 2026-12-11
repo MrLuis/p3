@@ -1,0 +1,24 @@
+; The toml generator of p3's library (--generator=toml, or "generators":
+; ["toml"] in p3.json): records, classes and enumerations marked [Toml].
+; RUN: rm -rf %t.gen
+; RUN: %p3 --mode=objfpc --generator=toml --generated-dir=%t.gen %S/Inputs/tomlgen/main.pas -o %t
+; RUN: %t | FileCheck %s
+; CHECK:      Title = "The \"shop\""
+; CHECK-NEXT: Debug = true
+; CHECK-NEXT: Ratio = 2.0
+; CHECK-NEXT: Big = 42
+; CHECK-NEXT: Age = 36
+; CHECK-NEXT: Role = "Editor"
+; CHECK-NEXT: Roles = ["Admin", "Viewer"]
+; CHECK-NEXT: Matrix = {{\[\[}}0, 2], []]
+; CHECK-EMPTY:
+; CHECK-NEXT: [Main]
+; CHECK-NEXT: Host = "localhost"
+; CHECK-NEXT: listen-port = 8080
+; CHECK-EMPTY:
+; CHECK-NEXT: {{\[\[}}Mirrors]]
+; CHECK-NEXT: Host = "mirror"
+; CHECK-NEXT: listen-port = 0
+; CHECK-NEXT: TRUE TRUE 2
+; CHECK-NEXT: unknown TRole value 'Owner'
+; CHECK-NEXT: expected a string, found an integer
