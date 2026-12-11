@@ -98,6 +98,10 @@ type
     Name: string;
     Lines: array of TIniLine;
     Count: Integer;
+    { the lines with a key, by its hash (line + 1); empty until a lookup in a
+      long section builds it }
+    Slots: array of Integer;
+    Used: Integer;
     procedure Insert(At: Integer; const Key, Value: string; Pair: Boolean);
     procedure Delete(At: Integer);
   end;
@@ -107,6 +111,9 @@ type
     { FSections[0] holds what is before the first header }
     FSections: array of TIniSection;
     FCount: Integer;
+    { the sections by the hash of their names, as TIniSection.Slots }
+    FSlots: array of Integer;
+    FUsed: Integer;
     FDirty: Boolean;
     FCacheUpdates: Boolean;
     function AddSection(const Name: string): TIniSection;
@@ -122,6 +129,8 @@ type
   public
     constructor Create(const AFileName: string; AOptions: TIniFileOptions = [ifoStripQuotes]);
     destructor Destroy; override;
+    function SectionExists(const Section: string): Boolean; override;
+    function ValueExists(const Section, Ident: string): Boolean; override;
     function ReadString(const Section, Ident, Default: string): string; override;
     procedure WriteString(const Section, Ident, Value: string); override;
     procedure ReadSections(Strings: TStrings); override;
@@ -475,6 +484,49 @@ begin
   WriteString(Section, Name, S);
 end;
 
+{ --- the lookup ------------------------------------------------------------ }
+
+const
+  { this many or fewer are searched one by one }
+  Linear = 16;
+
+{ the same for names that differ only in case, so one index serves both }
+function NameHash(const S: string): Integer;
+var
+  I: Integer;
+  C: Char;
+  H: QWord;
+begin
+  H := 2166136261;
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if C in ['A'..'Z'] then
+      C := Chr(Ord(C) + 32);
+    H := ((H xor Ord(C)) * 16777619) and $FFFFFFFF;
+  end;
+  Result := Integer(H and $7FFFFFFF);
+end;
+
+{ a table at least four times as large as what goes in it }
+function SlotCount(N: Integer): Integer;
+begin
+  Result := 64;
+  while Result < N * 4 do
+    Result := Result * 2;
+end;
+
+{ Slots has a free place: of equal names the first added is the first found }
+procedure AddSlot(var Slots: array of Integer; const Name: string; Value: Integer);
+var
+  P: Integer;
+begin
+  P := NameHash(Name) and (Length(Slots) - 1);
+  while Slots[P] <> 0 do
+    P := (P + 1) and (Length(Slots) - 1);
+  Slots[P] := Value;
+end;
+
 { --- TIniSection ----------------------------------------------------------- }
 
 procedure TIniSection.Insert(At: Integer; const Key, Value: string; Pair: Boolean);
@@ -489,6 +541,23 @@ begin
   Lines[At].Value := Value;
   Lines[At].Pair := Pair;
   Inc(Count);
+  if Length(Slots) = 0 then
+    exit;
+  { a key that moved: the index is no longer right }
+  for I := At + 1 to Count - 1 do
+    if Lines[I].Pair then
+    begin
+      SetLength(Slots, 0);
+      exit;
+    end;
+  if Pair then
+  begin
+    Inc(Used);
+    if Used * 2 > Length(Slots) then
+      SetLength(Slots, 0)  { rebuilt, larger, at the next lookup }
+    else
+      AddSlot(Slots, Key, At + 1);
+  end;
 end;
 
 procedure TIniSection.Delete(At: Integer);
@@ -498,6 +567,7 @@ begin
   for I := At to Count - 2 do
     Lines[I] := Lines[I + 1];
   Dec(Count);
+  SetLength(Slots, 0);
 end;
 
 { --- TIniFile -------------------------------------------------------------- }
@@ -538,29 +608,80 @@ begin
   Result.Name := Name;
   FSections[FCount] := Result;
   Inc(FCount);
+  { (FSections[0] has no name to find) }
+  if (Length(FSlots) > 0) and (FCount > 1) then
+  begin
+    Inc(FUsed);
+    if FUsed * 2 > Length(FSlots) then
+      SetLength(FSlots, 0)
+    else
+      AddSlot(FSlots, Name, FCount - 1);
+  end;
 end;
 
 { the first section of this name, or -1 }
 function TIniFile.FindSection(const Name: string): Integer;
 var
-  I: Integer;
+  I, P: Integer;
 begin
-  for I := 1 to FCount - 1 do
-    if SameName(FSections[I].Name, Name) then
-      exit(I);
+  if FCount <= Linear then
+  begin
+    for I := 1 to FCount - 1 do
+      if SameName(FSections[I].Name, Name) then
+        exit(I);
+    exit(-1);
+  end;
+  if Length(FSlots) = 0 then
+  begin
+    FUsed := FCount - 1;
+    SetLength(FSlots, SlotCount(FUsed));
+    for I := 1 to FCount - 1 do
+      AddSlot(FSlots, FSections[I].Name, I);
+  end;
+  P := NameHash(Name) and (Length(FSlots) - 1);
+  while FSlots[P] <> 0 do
+  begin
+    { (a section's number is never 0, so it is stored as it is) }
+    if SameName(FSections[FSlots[P]].Name, Name) then
+      exit(FSlots[P]);
+    P := (P + 1) and (Length(FSlots) - 1);
+  end;
   Result := -1;
 end;
 
 function TIniFile.FindKey(S: TIniSection; const Ident: string): Integer;
 var
-  I: Integer;
+  I, P: Integer;
   Name: string;
 begin
   Name := Trim(Ident);
-  if Name <> '' then
+  if Name = '' then
+    exit(-1);
+  if S.Count <= Linear then
+  begin
     for I := 0 to S.Count - 1 do
       if S.Lines[I].Pair and SameName(S.Lines[I].Key, Name) then
         exit(I);
+    exit(-1);
+  end;
+  if Length(S.Slots) = 0 then
+  begin
+    S.Used := 0;
+    for I := 0 to S.Count - 1 do
+      if S.Lines[I].Pair then
+        Inc(S.Used);
+    SetLength(S.Slots, SlotCount(S.Used));
+    for I := 0 to S.Count - 1 do
+      if S.Lines[I].Pair then
+        AddSlot(S.Slots, S.Lines[I].Key, I + 1);
+  end;
+  P := NameHash(Name) and (Length(S.Slots) - 1);
+  while S.Slots[P] <> 0 do
+  begin
+    if SameName(S.Lines[S.Slots[P] - 1].Key, Name) then
+      exit(S.Slots[P] - 1);
+    P := (P + 1) and (Length(S.Slots) - 1);
+  end;
   Result := -1;
 end;
 
@@ -571,6 +692,7 @@ begin
   for I := 0 to FCount - 1 do
     FSections[I].Free;
   FCount := 0;
+  SetLength(FSlots, 0);
   AddSection('');
 end;
 
@@ -704,6 +826,27 @@ begin
   FCacheUpdates := Value;
   if FDirty and not Value then
     UpdateFile;
+end;
+
+function TIniFile.SectionExists(const Section: string): Boolean;
+var
+  I, J: Integer;
+begin
+  { it has a key }
+  I := FindSection(Section);
+  if I >= 0 then
+    for J := 0 to FSections[I].Count - 1 do
+      if FSections[I].Lines[J].Pair and (FSections[I].Lines[J].Key <> '') then
+        exit(True);
+  Result := False;
+end;
+
+function TIniFile.ValueExists(const Section, Ident: string): Boolean;
+var
+  I: Integer;
+begin
+  I := FindSection(Section);
+  Result := (I >= 0) and (FindKey(FSections[I], Ident) >= 0);
 end;
 
 function TIniFile.ReadString(const Section, Ident, Default: string): string;
@@ -851,6 +994,7 @@ begin
   for J := I to FCount - 2 do
     FSections[J] := FSections[J + 1];
   Dec(FCount);
+  SetLength(FSlots, 0);
   Changed;
 end;
 
