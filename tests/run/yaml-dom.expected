@@ -1,0 +1,77 @@
+shop 1.10 1.10 31 15 -5
+yes TRUE TRUE 0.5
+TRUE it's
+line one
+  indented
+one two
+three
+a 3 !point TRUE FALSE
+retries hosts 80 31 15 -5 
+name: shop
+version: 1.10
+ports:
+  - 80
+  - 0x1F
+  - 0o17
+  - -5
+flags:
+  "on": "yes"
+  ok: True
+  none: ~
+  ratio: .5
+  big: .inf
+quoted: "a\tb é folded"
+single: it's
+script: "line one\n  indented\n"
+folded: |-
+  one two
+  three
+base: &a1
+  retries: 3
+  hosts:
+    - name: a
+      up: true
+    - - nested
+copy: *a1
+point: !point
+  - 1
+  - 2
+text: "12"
+[a, b]: pair
+TRUE
+5
+TRUE FALSE
+copied:
+  name: a
+  up: true
+multi: |-
+  a
+  b
+kept: |+
+  x
+
+looks: "1.10"
+"yes": "yes"
+"colon: here": "- not a list"
+empty: {}
+list:
+  - k: 1
+1
+a: 2
+- 3
+1: 3: 5:x 9:a 10:y 6: 4: 2: 
+duplicate key a at line 2 column 1
+duplicate key 0x1 at line 2 column 1
+an alias inside its own anchor x at line 1 column 10
+unknown anchor nowhere at line 1 column 12
+a mapping cannot start here at line 1 column 5
+wrong indentation at line 2 column 2
+unterminated flow collection at line 1 column 7
+unterminated string at line 1 column 4
+number out of range at line 1 column 3
+not a valid !!int at line 1 column 3
+more than one document: use YamlParseAll at line 2 column 1
+control character at line 1 column 4
+the text is not valid UTF-8
+too deeply nested at line 1 column 256
+TRUE FALSE a b "no" .inf

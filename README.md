@@ -1464,6 +1464,93 @@ end.
   are checked as UTF-8 unless `xroNoUtf8Check` is passed. An example is in
   [`examples/xml`](examples/xml/README.md).
 
+## TOML
+
+Unit `toml` reads and writes [TOML 1.0](https://toml.io), built to the same
+shape as `json`:
+
+```pascal
+uses toml;
+
+var
+  D: TTomlDocument;
+begin
+  D := TomlParse('[server]' + #10 + 'hosts = ["a", "b"]' + #10);
+  WriteLn(D.Root['server']['hosts'][0].AsString);   // a
+  WriteLn(D.Root.Path('server.hosts.1').AsString);  // b
+  D.Root['server'].Put('port', 8080);
+  Write(D.ToToml);
+  D.Free;
+end.
+```
+
+- **`TTomlReader`**: a pull reader. `Read` moves to the next token (a table
+  header, a key, a value, the start or end of an array or inline table) and
+  checks the syntax.
+- **`TTomlDocument`, `TTomlValue`**: the document, which also checks that no
+  key or table is defined twice. Values are accessed with `V['key'][0]`,
+  `Path`, `Get`, `TryGet` and `As...Def`, and changed with `Put`, `Add`,
+  `Delete` and `Remove`. `TomlItems` and `TomlMembers` iterate. Dates and
+  times are read as `TTomlDateTime`.
+- **Writing**: `ToToml` writes the document anew, tables as `[a.b]` and arrays
+  of tables as `[[a]]`. Comments and the source's layout are not kept.
+- **Typed TOML** through the library's toml generator (`--generator=toml`, or
+  `"generators": ["toml"]` in `p3.json`). A `partial` record, `partial` class
+  or enumeration marked `[Toml]` gets `ToToml`, `FromToml`, `TomlWrite` and
+  `TomlRead` (an enumeration `E`: `EToToml` and `EFromToml`). Fields can be
+  numbers, strings, booleans, dynamic arrays and `[Toml]` types; `[Skip]` and
+  `[TomlName('n')]` are supported. A nil class field is left out.
+- **Errors**: `ETomlError` with `Line`, `Column` and `Reason`. A number outside
+  `Int64` or `Double` is an error.
+
+There is no lazy access as in `json`: a TOML table can be added to anywhere in
+the document, so one value cannot be found without reading all of it.
+
+## YAML
+
+Unit `yaml` reads and writes YAML 1.2, built to the same shape as `json`:
+
+```pascal
+uses yaml;
+
+var
+  D: TYamlDocument;
+begin
+  D := YamlParse('server:' + #10 + '  hosts: [a, b]' + #10);
+  WriteLn(D.Root['server']['hosts'][0].AsString);   // a
+  WriteLn(D.Root.Path('server.hosts.1').AsString);  // b
+  D.Root['server'].Put('port', 8080);
+  Write(D.ToYaml);
+  D.Free;
+end.
+```
+
+- **`TYamlReader`**: the events of a text, one per `Read`: the stream, each
+  document, sequences, mappings, scalars (with style, anchor and tag) and
+  aliases. The text is parsed whole at the first `Read`.
+- **`TYamlDocument`, `TYamlValue`**: accessed with `V['key'][0]`, `Path`,
+  `Get`, `TryGet` and `As...Def`, and changed with `Put`, `Add`, `Delete` and
+  `Remove`. `YamlItems` and `YamlMembers` iterate. `YamlParseAll` reads a text
+  with several documents.
+- **Types** are those of the core schema. `yes`, `no`, `on` and `off` are
+  strings, and `0755` is the integer 755 (octal is `0o755`). `AsText` is a
+  scalar as it was written, so a `version: 1.10` keeps its zero.
+- **Anchors**: an alias is the same value as its anchor, not a copy. An alias
+  inside its own anchor is an error, and so is a repeated key. Merge keys
+  (`<<`, from YAML 1.1) are ordinary keys.
+- **Writing**: `ToYaml` writes block style, with strings quoted where a YAML
+  1.1 or 1.2 reader would take them for something else. Comments and the
+  source's layout are not kept.
+- **Typed YAML** through the library's yaml generator (`--generator=yaml`, or
+  `"generators": ["yaml"]` in `p3.json`). A `partial` record, `partial` class
+  or enumeration marked `[Yaml]` gets `ToYaml`, `FromYaml`, `YamlWrite` and
+  `YamlRead` (an enumeration `E`: `EToYaml` and `EFromYaml`). `[Skip]` and
+  `[YamlName('n')]` are supported.
+- **Errors**: `EYamlError` with `Line`, `Column` and `Reason`.
+
+There is no lazy access as in `json`: aliases and indentation make a value
+depend on what comes before it.
+
 ## INI files
 
 Unit `inifiles` has `TCustomIniFile`, `TIniFile` and `TMemIniFile` with the
