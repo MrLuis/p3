@@ -58,6 +58,8 @@ var
   optCodeView: boolean;
   { -ffast-math, for the modules generated from now on; cgSetFastMath sets it }
   optFastMath: boolean;
+  { --memtracking: 0 auto, 1 on, 2 off }
+  optMemTracking: longint;
   optCPU: string;
   optFeatures: PName; { set by cgSetTarget }
   optSizeLevel: longint;
@@ -145,6 +147,7 @@ type
 var
   mode: TLangMode;
   optRange, optOverflow: boolean;
+  usesCheckedPointers: boolean; { a checked pointer operation was emitted }
   { local arrays, records and strings start zeroed (-fzero-init; the
     default at -O0); scalars, and what holds managed values or files,
     always do }
@@ -483,11 +486,13 @@ begin
     r := 'nounwind willreturn memory(argmem: read)'
   else if name = '__pas_astr_pchar' then
     r := 'nounwind willreturn memory(none)'
-  else if name = '__pas_new' then
+  else if (name = '__pas_new') or (name = '__pas_new_tracked') or
+          (name = '__pas_new_untracked') then
     r := 'nounwind allockind("alloc,zeroed") allocsize(0)'
   else if name = '__pas_dyn_new' then
     r := 'nounwind allockind("alloc,zeroed")'
-  else if name = '__pas_realloc' then
+  else if (name = '__pas_realloc') or (name = '__pas_realloc_tracked') or
+          (name = '__pas_realloc_untracked') then
     r := 'nounwind allockind("realloc") allocsize(1)'
   else if name = '__pas_abstract_error' then
     r := 'cold noreturn nounwind'
@@ -644,10 +649,14 @@ begin
   declareRT('__pas_runtime_error_at', 'void', 'ptr,ptr', 'cold noreturn nounwind');
   declareRT('memcmp', 'i32', 'ptr,ptr,i64', nu);
   declareRT('__pas_new', 'ptr', 'i64', nu);
+  declareRT('__pas_new_tracked', 'ptr', 'i64', nu);
+  declareRT('__pas_new_untracked', 'ptr', 'i64', nu);
   declareRT('__pas_dispose', 'void', 'ptr', nu);
   declareRT('atan', 'double', 'double', nu);
   declareRT('__pas_freemem', 'void', 'ptr', nu);
   declareRT('__pas_realloc', 'ptr', 'ptr,i64', nu);
+  declareRT('__pas_realloc_tracked', 'ptr', 'ptr,i64', nu);
+  declareRT('__pas_realloc_untracked', 'ptr', 'ptr,i64', nu);
   declareRT('__pas_halt', 'void', 'i32', 'noreturn nounwind');
   declareRT('__pas_paramcount', 'i32', '', nu);
   declareRT('__pas_paramstr', 'void', 'ptr,i32', nu);
@@ -2608,6 +2617,7 @@ var
   elemSz: int64;
   bad: TV;
 begin
+  usesCheckedPointers := true;
   elemSz := pointeeMemType(pt)^.size;
   if elemSz < 1 then
     elemSz := 1;
@@ -2622,6 +2632,7 @@ var
   elemSz: int64;
   bad: TV;
 begin
+  usesCheckedPointers := true;
   elemSz := pointeeMemType(pt)^.size;
   if elemSz < 1 then
     elemSz := 1;
@@ -2635,6 +2646,7 @@ procedure emitPointerDiffCheck(const lhs, rhs: TV; loc: TLoc);
 var
   bad: TV;
 begin
+  usesCheckedPointers := true;
   bad := call2(classRuntime('__pas_ptr_bad_diff', 'i32', 'ptr,ptr'),
                lhs, rhs, '');
   emitRuntimeCheck(irICmp('ne', bad, i32c(0), ''),
@@ -6535,6 +6547,33 @@ begin
   withIsClass := w^.rec^.typ^.kind = tyClassRef;
 end;
 
+{ The allocator for an allocation written at loc: __pas_new or
+  __pas_realloc, or their tracked or untracked forms ($memtracking,
+  --memtracking). }
+function allocFn(loc: TLoc; isRealloc: boolean): PIRFunc;
+var
+  state, track: longint;
+  name: string;
+begin
+  state := checkStateAt(swMemTracking, loc); { -1 default, 0 off, 1 on }
+  track := -1;
+  if optMemTracking = 1 then
+    track := 1
+  else if optMemTracking = 2 then
+    track := 0;
+  if state >= 0 then
+    track := state;
+  if isRealloc then
+    name := '__pas_realloc'
+  else
+    name := '__pas_new';
+  if track = 1 then
+    name := name + '_tracked'
+  else if track = 0 then
+    name := name + '_untracked';
+  allocFn := rtFn(name);
+end;
+
 { TFoo.Create(args): a new object of class c, initialized by ctor. The
   arguments are evaluated first. An exception leaving a constructor
   written in Pascal destroys and releases the new object (as in Free
@@ -6548,7 +6587,7 @@ var
 begin
   if ctor^.objMethod <> obNone then
   begin
-    obj := call1(rtFn('__pas_new'), i64c(instanceSize(c)), 'obj');
+    obj := call1(allocFn(loc, false), i64c(instanceSize(c)), 'obj');
     irStore(vmtOf(c), obj);
     obj.knownClass := c;
     ignored := emitMethodCall(ctor, obj, args, true, loc);
@@ -6556,7 +6595,7 @@ begin
   end;
   bufInit(argBuf);
   emitArgValues(ctor^.params, args, argBuf, false);
-  obj := call1(rtFn('__pas_new'), i64c(instanceSize(c)), 'obj');
+  obj := call1(allocFn(loc, false), i64c(instanceSize(c)), 'obj');
   irStore(vmtOf(c), obj);
   counted := isInterfacedClass(ctor^.ownerClass);
   if counted then
@@ -6606,12 +6645,12 @@ begin
 end;
 
 { The new object of class vmt, of its size (the VMT's slot 2). }
-function allocateThrough(const vmt: TV): TV;
+function allocateThrough(const vmt: TV; loc: TLoc): TV;
 var
   size, obj: TV;
 begin
   size := irCast('ptrtoint', loadVMTSlot(vmt, 2, 'size'), irI64, '');
-  obj := call1(rtFn('__pas_new'), size, 'obj');
+  obj := call1(allocFn(loc, false), size, 'obj');
   irStore(vmt, obj);
   allocateThrough := obj;
 end;
@@ -6631,13 +6670,13 @@ begin
   emitNilClassCheck(vmt, loc);
   if ctor^.objMethod <> obNone then
   begin
-    obj := allocateThrough(vmt);
+    obj := allocateThrough(vmt, loc);
     ignored := emitMethodCall(ctor, obj, args, true, loc);
     exit(obj);
   end;
   bufInit(argBuf);
   emitArgValues(ctor^.params, args, argBuf, false);
-  obj := allocateThrough(vmt);
+  obj := allocateThrough(vmt, loc);
   counted := isInterfacedClass(ctor^.ownerClass);
   if counted then
     intfCall1('__pas_interfaced_construct', obj);

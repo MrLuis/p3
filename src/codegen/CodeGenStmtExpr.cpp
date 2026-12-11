@@ -2244,7 +2244,8 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
   case BuiltinKind::GetMem: {
     auto A = S->getArgs();
     llvm::Value *Mem =
-        B.CreateCall(RT.New, {toI64(visitExpr(A[1]), A[1]->getType())});
+        B.CreateCall(allocFn(S->getBeginLoc()),
+                     {toI64(visitExpr(A[1]), A[1]->getType())});
     B.CreateStore(Mem, emitAddress(A[0]));
     return;
   }
@@ -2256,7 +2257,9 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
     llvm::Value *Addr = emitAddress(A[0]);
     llvm::Value *Size = toI64(visitExpr(A[1]), A[1]->getType());
     llvm::Value *Old = B.CreateLoad(B.getPtrTy(), Addr);
-    B.CreateStore(B.CreateCall(RT.Realloc, {Old, Size}), Addr);
+    B.CreateStore(
+        B.CreateCall(allocFn(S->getBeginLoc(), /*Realloc=*/true), {Old, Size}),
+        Addr);
     return;
   }
   case BuiltinKind::FillChar:
@@ -2445,7 +2448,8 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
   case BuiltinKind::New: {
     Expr *Arg = S->getArgs()[0];
     Type *Pointee = llvm::cast<PointerType>(Arg->getType())->getPointee();
-    llvm::Value *Mem = B.CreateCall(RT.New, {B.getInt64(sizeOf(Pointee))});
+    llvm::Value *Mem = B.CreateCall(allocFn(S->getBeginLoc()),
+                                    {B.getInt64(sizeOf(Pointee))});
     emitFileLifetime(Mem, Pointee, /*Init=*/true);
     B.CreateStore(Mem, emitAddress(Arg));
     return;

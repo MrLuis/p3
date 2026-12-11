@@ -277,6 +277,13 @@ void __pas_dispose(void *p);
 void __pas_freemem(void *p);
 /* reallocmem (Turbo/FPC): realloc; size <= 0 frees and returns NULL. */
 void *__pas_realloc(void *p, int64_t size);
+/* {$memtracking on} and {$memtracking off} */
+void *__pas_new_tracked(int64_t size);
+void *__pas_new_untracked(int64_t size);
+void *__pas_realloc_tracked(void *p, int64_t size);
+void *__pas_realloc_untracked(void *p, int64_t size);
+/* called at startup by a module with checked pointer arithmetic */
+void __pas_memtracking_auto(void);
 /* Checked pointer arithmetic / indexing / subtraction helpers: return 0 if ok,
  * non-zero if p (or q) is nil, outside a live heap allocation, out of bounds,
  * or in a different allocation. */

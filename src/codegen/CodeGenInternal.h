@@ -49,6 +49,7 @@ struct Runtime {
       Rewrite, Get, Put, Page, Eof, Eoln, Buffer, ReadElem, WriteElem,
       SetJmp, LongJmp, StrAssign, StrConcat, StrCompare, StrCopy, StrPos,
       StrDelete, StrInsert, WritePStr, ReadStr, FreeMem, Realloc, Halt,
+      NewTracked, NewUntracked, ReallocTracked, ReallocUntracked,
       ParamCount, ParamStr;
 
   explicit Runtime(llvm::Module &M);
@@ -551,6 +552,14 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   bool checksConversions(SourceLocation L) const;
   bool overflowChecks(SourceLocation L) const;
   bool pointerMathChecked(SourceLocation L) const;
+  /// The allocator for an allocation written at L: RT.New or RT.Realloc, or
+  /// their tracked or untracked forms ({$memtracking}, --memtracking).
+  llvm::FunctionCallee allocFn(SourceLocation L, bool Realloc = false) const;
+  /// Set by a checked pointer operation: the module turns tracking on at
+  /// startup (emitMemTrackingInit).
+  /// A module with a checked pointer operation turns tracking on at startup.
+  void emitMemTrackingInit();
+  bool UsesCheckedPointers = false;
   void emitPointerAddCheck(PointerType *PT, llvm::Value *Base,
                            llvm::Value *Delta, SourceLocation L);
   void emitPointerIndexCheck(PointerType *PT, llvm::Value *Base,

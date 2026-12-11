@@ -418,6 +418,7 @@ struct Settings {
   std::optional<bool> Debug, SeparateUnits, WholeProgram, Incremental, WarningsAsErrors,
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
       OverflowChecks;
+  std::optional<CompilerOptions::MemTrackingMode> MemTracking;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
       Generators, Tests;
 };
@@ -706,6 +707,17 @@ private:
             S.RangeChecks = boolean(SV, SN);
           else if (N == "checks" && Sub.Name == "overflow")
             S.OverflowChecks = boolean(SV, SN);
+          else if (N == "checks" && Sub.Name == "memtracking") {
+            using Mode = CompilerOptions::MemTrackingMode;
+            if (SV.K == JValue::String && SV.Text == "auto")
+              S.MemTracking = Mode::Auto;
+            else if (SV.K == JValue::String && SV.Text == "on")
+              S.MemTracking = Mode::On;
+            else if (SV.K == JValue::String && SV.Text == "off")
+              S.MemTracking = Mode::Off;
+            else
+              bad(SV, SN, "\"auto\", \"on\" or \"off\"");
+          }
           else if (N == "safety" && Sub.Name == "safe") {
             if (SV.K == JValue::String && SV.Text == "standard")
               S.Safe = SafeLevel::Standard;
@@ -843,6 +855,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.WarnUnsafe = *S.WarnUnsafe;
   Opts.RangeChecks = Opts.RangeChecks && S.RangeChecks.value_or(true);
   Opts.OverflowChecks = Opts.OverflowChecks && S.OverflowChecks.value_or(true);
+  if (!Opts.MemTracking)
+    Opts.MemTracking = S.MemTracking;
   for (const std::string &P : S.UnitPaths)
     Opts.IncludeDirs.push_back(projectPath(Base, P));
   for (const std::string &P : S.LibraryPaths)

@@ -943,7 +943,7 @@ llvm::Value *CodeGenModule::emitConstruction(ClassType *C, RoutineDecl *Ctor,
                               llvm::ArrayRef<Expr *> Args, SourceLocation L){
   if (Ctor->getBuiltin() != TObjectMethod::None) {
     llvm::Value *Obj =
-        B.CreateCall(RT.New, {B.getInt64(instanceSize(C))}, "obj");
+        B.CreateCall(allocFn(L), {B.getInt64(instanceSize(C))}, "obj");
     B.CreateStore(vmtOf(C), Obj);
     KnownClass[Obj] = C;
     emitMethodCall(Ctor, Obj, Args, /*Inherited=*/true, L);
@@ -954,7 +954,7 @@ llvm::Value *CodeGenModule::emitConstruction(ClassType *C, RoutineDecl *Ctor,
   Values.push_back(nullptr); // Self
   emitArgValues(Ctor->getParams(), Args, Values);
   llvm::Value *Obj =
-      B.CreateCall(RT.New, {B.getInt64(instanceSize(C))}, "obj");
+      B.CreateCall(allocFn(L), {B.getInt64(instanceSize(C))}, "obj");
   B.CreateStore(vmtOf(C), Obj);
   Values[1] = Obj;
   bool Counted = isInterfacedClass(Ctor->getClass());
@@ -994,7 +994,7 @@ llvm::Value *CodeGenModule::emitConstructionThrough(llvm::Value *VMT, RoutineDec
   auto Allocate = [&] {
     llvm::Value *Size =
         B.CreatePtrToInt(loadVMTSlot(VMT, 2, "size"), B.getInt64Ty());
-    llvm::Value *Obj = B.CreateCall(RT.New, {Size}, "obj");
+    llvm::Value *Obj = B.CreateCall(allocFn(L), {Size}, "obj");
     B.CreateStore(VMT, Obj);
     return Obj;
   };

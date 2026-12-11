@@ -36,6 +36,7 @@ type
     hasDebugFormat, codeView: boolean;
     { switches, true when absent }
     warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks: boolean;
+    memTracking: longint; { -1 absent, 0 auto, 1 on, 2 off }
     unitPaths, defines, libraryPaths, libraries, generators: TPtrList; { of PName }
     { "tests": the files and directories p3 test runs when it is given none }
     tests: TPtrList;
@@ -798,6 +799,17 @@ begin
           getBool(sv, sn, s.rangeChecks)
         else if (n = 'checks') and (sub^.name = 'overflow') then
           getBool(sv, sn, s.overflowChecks)
+        else if (n = 'checks') and (sub^.name = 'memtracking') then
+        begin
+          if (sv^.kind = jString) and (sv^.text = 'auto') then
+            s.memTracking := 0
+          else if (sv^.kind = jString) and (sv^.text = 'on') then
+            s.memTracking := 1
+          else if (sv^.kind = jString) and (sv^.text = 'off') then
+            s.memTracking := 2
+          else
+            bad(sv, sn, '"auto", "on" or "off"');
+        end
         else if (n = 'safety') and (sub^.name = 'safe') then
         begin
           s.hasSafe := true;
@@ -984,6 +996,7 @@ begin
   s.warnDeprecated := true;
   s.rangeChecks := true;
   s.overflowChecks := true;
+  s.memTracking := -1;
   listInit(s.unitPaths);
   listInit(s.defines);
   listInit(s.libraryPaths);

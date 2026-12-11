@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===- CodeGen.cpp - AST -> LLVM IR ---------------------------------------===//
 
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "CodeGenInternal.h"
 #include "p3/Basic/TargetFeatures.h"
 
@@ -68,7 +69,8 @@ void p3::detail::addRuntimeAttrs(llvm::Function *F) {
     F->addFnAttr(llvm::Attribute::Cold);
     F->addFnAttr(llvm::Attribute::NoReturn);
   }
-  if (Name == "__pas_new") { // calloc(1, size), and returns zeroed memory
+  if (Name == "__pas_new" || Name == "__pas_new_tracked" ||
+      Name == "__pas_new_untracked") { // calloc(1, size): zeroed memory
     llvm::AttrBuilder B(C);
     B.addAllocKindAttr(llvm::AllocFnKind::Alloc |
                        llvm::AllocFnKind::Zeroed);
@@ -79,7 +81,8 @@ void p3::detail::addRuntimeAttrs(llvm::Function *F) {
     B.addAllocKindAttr(llvm::AllocFnKind::Alloc |
                        llvm::AllocFnKind::Zeroed);
     F->addFnAttrs(B);
-  } else if (Name == "__pas_realloc") {
+  } else if (Name == "__pas_realloc" || Name == "__pas_realloc_tracked" ||
+             Name == "__pas_realloc_untracked") {
     llvm::AttrBuilder B(C);
     B.addAllocKindAttr(llvm::AllocFnKind::Realloc);
     B.addAllocSizeAttr(1, std::nullopt);
@@ -172,10 +175,14 @@ Runtime::Runtime(llvm::Module &M) {
   REA->addFnAttr(llvm::Attribute::Cold);
   Memcmp = Decl("memcmp", I32, {Ptr, Ptr, I64});
   New = Decl("__pas_new", Ptr, {I64});
+  NewTracked = Decl("__pas_new_tracked", Ptr, {I64});
+  NewUntracked = Decl("__pas_new_untracked", Ptr, {I64});
   Dispose = Decl("__pas_dispose", Void, {Ptr});
   Atan = Decl("atan", F64, {F64});
   FreeMem = Decl("__pas_freemem", Void, {Ptr});
   Realloc = Decl("__pas_realloc", Ptr, {Ptr, I64});
+  ReallocTracked = Decl("__pas_realloc_tracked", Ptr, {Ptr, I64});
+  ReallocUntracked = Decl("__pas_realloc_untracked", Ptr, {Ptr, I64});
   Halt = Decl("__pas_halt", Void, {I32});
   llvm::cast<llvm::Function>(Halt.getCallee())->addFnAttr(llvm::Attribute::NoReturn);
   ParamCount = Decl("__pas_paramcount", I32, {});
@@ -318,6 +325,37 @@ llvm::Constant *CodeGenModule::staticInitializer(VarDecl *V, llvm::Type *Ty){
   return initializerFor(V, Ty);
 }
 
+
+llvm::FunctionCallee CodeGenModule::allocFn(SourceLocation L,
+                                            bool Realloc) const {
+  CheckDirectives::State St =
+      CGOpts.Directives
+          ? CGOpts.Directives->stateAt(CheckDirectives::MemTracking, L)
+          : CheckDirectives::Default;
+  std::optional<bool> Track = CGOpts.MemTracking;
+  if (St != CheckDirectives::Default)
+    Track = St == CheckDirectives::On;
+  if (!Track)
+    return Realloc ? RT.Realloc : RT.New;
+  if (*Track)
+    return Realloc ? RT.ReallocTracked : RT.NewTracked;
+  return Realloc ? RT.ReallocUntracked : RT.NewUntracked;
+}
+
+void CodeGenModule::emitMemTrackingInit() {
+  if (!UsesCheckedPointers)
+    return;
+  llvm::FunctionCallee Enable = M.getOrInsertFunction(
+      "__pas_memtracking_auto", B.getVoidTy());
+  auto *Ctor = llvm::Function::Create(
+      llvm::FunctionType::get(B.getVoidTy(), false),
+      llvm::GlobalValue::InternalLinkage, "memtracking.init", M);
+  llvm::IRBuilder<> CB(llvm::BasicBlock::Create(M.getContext(), "entry", Ctor));
+  CB.CreateCall(Enable);
+  CB.CreateRetVoid();
+  llvm::cast<llvm::Function>(Enable.getCallee())->setDoesNotThrow();
+  llvm::appendToGlobalCtors(M, Ctor, 65535);
+}
 
 void CodeGenModule::finishStaticInits(){
   for (VarDecl *V : DeferredInits)
@@ -1274,6 +1312,7 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
     emitAsyncParts(AsyncsToEmit[I]);
   AsyncsToEmit.clear();
   emitDynOps();
+  emitMemTrackingInit();
   markDefinedFunctionsNounwind();
   if (DIB)
     DIB->finalize();
@@ -1540,6 +1579,7 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
     emitAsyncParts(AsyncsToEmit[I]);
   AsyncsToEmit.clear();
   emitDynOps();
+  emitMemTrackingInit();
   markDefinedFunctionsNounwind();
   if (DIB)
     DIB->finalize();

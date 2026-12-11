@@ -9,6 +9,7 @@
 //   Wrap (no directive; unchecked blocks) integer values converted to a
 //      narrower integer type wrap instead of being range-checked
 //   T  typed addresses  ({$T+}, {$typedaddress on}: @x yields ^typeof(x))
+//   MemTracking whether allocations are recorded ({$memtracking on|off|default})
 //   PointerMath pointer arithmetic policy ({$pointermath off|unchecked|checked})
 //   Unsafe (no directive; unsafe blocks / unsafe(e)) pointer-safety rules relaxed
 //
@@ -51,7 +52,9 @@ public:
       Marks->push_back({K, L});
   }
 
-  enum Switch { Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe };
+  enum Switch {
+    Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe, MemTracking
+  };
 
 private:
 public:

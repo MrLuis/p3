@@ -418,6 +418,9 @@ std::string objectFlags(const CompilerOptions &O) {
        ";fast=" + std::to_string(O.FastMath) +
        ";zero=" + std::to_string(O.ZeroInit.value_or(O.OptLevel == 0)) +
        ";keep=" + std::to_string(O.KeepUnused);
+  F += ";memtracking=" +
+       std::to_string(static_cast<int>(O.MemTracking.value_or(
+           CompilerOptions::MemTrackingMode::Auto)));
   F += ";profile=" + O.ProfileInstrGenerate + "," + O.ProfileInstrUse;
   F += ";defines=";
   for (const std::string &D : O.Defines)
@@ -510,6 +513,10 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fno-range-checks");
   if (!O.OverflowChecks)
     A.push_back("-fno-overflow-checks");
+  if (O.MemTracking == CompilerOptions::MemTrackingMode::On)
+    A.push_back("--memtracking=on");
+  else if (O.MemTracking == CompilerOptions::MemTrackingMode::Off)
+    A.push_back("--memtracking=off");
   if (O.FastMath)
     A.push_back("-ffast-math");
   if (O.ZeroInit)
@@ -1100,6 +1107,10 @@ bool Driver::runPipeline(FileID FID) {
   CodeGenOptions CGOpts;
   CGOpts.RangeChecks = Opts.RangeChecks;
   CGOpts.OverflowChecks = Opts.OverflowChecks;
+  if (Opts.MemTracking &&
+      *Opts.MemTracking != CompilerOptions::MemTrackingMode::Auto)
+    CGOpts.MemTracking =
+        *Opts.MemTracking == CompilerOptions::MemTrackingMode::On;
   CGOpts.FastMath = Opts.FastMath;
   CGOpts.TargetCPU = Opts.TargetCPU;
   CGOpts.TargetFeatures = Opts.TargetFeatures;
@@ -1283,6 +1294,10 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CodeGenOptions CGOpts;
   CGOpts.RangeChecks = Opts.RangeChecks;
   CGOpts.OverflowChecks = Opts.OverflowChecks;
+  if (Opts.MemTracking &&
+      *Opts.MemTracking != CompilerOptions::MemTrackingMode::Auto)
+    CGOpts.MemTracking =
+        *Opts.MemTracking == CompilerOptions::MemTrackingMode::On;
   CGOpts.FastMath = Opts.FastMath;
   CGOpts.TargetCPU = Opts.TargetCPU;
   CGOpts.TargetFeatures = Opts.TargetFeatures;

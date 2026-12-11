@@ -951,6 +951,7 @@ bool CodeGenModule::pointerMathChecked(SourceLocation L) const{
 
 void CodeGenModule::emitPointerAddCheck(PointerType *PT, llvm::Value *Base,
                                         llvm::Value *Delta, SourceLocation L){
+  UsesCheckedPointers = true;
   int64_t ElemSize = static_cast<int64_t>(DL.getTypeAllocSize(pointeeMemType(PT)));
   if (ElemSize < 1)
     ElemSize = 1;
@@ -963,6 +964,7 @@ void CodeGenModule::emitPointerAddCheck(PointerType *PT, llvm::Value *Base,
 
 void CodeGenModule::emitPointerIndexCheck(PointerType *PT, llvm::Value *Base,
                                           llvm::Value *Index, SourceLocation L){
+  UsesCheckedPointers = true;
   int64_t ElemSize = static_cast<int64_t>(DL.getTypeAllocSize(pointeeMemType(PT)));
   if (ElemSize < 1)
     ElemSize = 1;
@@ -975,6 +977,7 @@ void CodeGenModule::emitPointerIndexCheck(PointerType *PT, llvm::Value *Base,
 
 void CodeGenModule::emitPointerDiffCheck(llvm::Value *LHS, llvm::Value *RHS,
                                          SourceLocation L){
+  UsesCheckedPointers = true;
   llvm::Value *Bad = B.CreateICmpNE(
       astrCall("__pas_ptr_bad_diff", B.getInt32Ty(), {LHS, RHS}),
       B.getInt32(0));

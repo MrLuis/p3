@@ -299,7 +299,7 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
                     NullSafe, NilPointers, PackRecords,
                     CheckDirectives::Default, CheckDirectives::Default,
                     CheckDirectives::Default, CheckDirectives::Default,
-                    CheckDirectives::Default};
+                    CheckDirectives::Default, CheckDirectives::Default};
     if (Directives) {
       S.Range = Directives->stateAt(CheckDirectives::Range, locOf(Start));
       S.Overflow = Directives->stateAt(CheckDirectives::Overflow, locOf(Start));
@@ -308,6 +308,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
       S.PointerMath =
           Directives->stateAt(CheckDirectives::PointerMath, locOf(Start));
       S.Unsafe = Directives->stateAt(CheckDirectives::Unsafe, locOf(Start));
+      S.MemTracking =
+          Directives->stateAt(CheckDirectives::MemTracking, locOf(Start));
     }
     SwitchStack.push_back(S);
     return;
@@ -336,6 +338,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
                            CheckDirectives::PointerMath, S.PointerMath);
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::Unsafe, S.Unsafe);
+      Directives->addState(locOf(Start), BufBegin, BufEnd,
+                           CheckDirectives::MemTracking, S.MemTracking);
     }
     return;
   }
@@ -472,6 +476,28 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     if (Directives)
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::PointerMath, St);
+    return;
+  }
+
+  // {$memtracking on|off|default}: whether the allocations written here
+  // (new, GetMem, ReallocMem of nil, constructors) are recorded for checked
+  // pointer arithmetic. default: --memtracking, or auto.
+  if (Word.equals_insensitive("memtracking")) {
+    CheckDirectives::State St;
+    if (Arg.equals_insensitive("on"))
+      St = CheckDirectives::On;
+    else if (Arg.equals_insensitive("off"))
+      St = CheckDirectives::Off;
+    else if (Arg.equals_insensitive("default"))
+      St = CheckDirectives::Default;
+    else {
+      Diags.error(locOf(Start), "expected {$memtracking on}, {$memtracking off} "
+                                "or {$memtracking default}");
+      return;
+    }
+    if (Directives)
+      Directives->addState(locOf(Start), BufBegin, BufEnd,
+                           CheckDirectives::MemTracking, St);
     return;
   }
 

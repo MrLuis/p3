@@ -7,6 +7,7 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace llvm {
@@ -30,6 +31,9 @@ struct CodeGenOptions {
   bool RangeChecks = true;
   /// Integer + - * abs sqr and unary minus.
   bool OverflowChecks = true;
+  /// Record allocations: true always, false never, unset auto
+  /// (--memtracking).
+  std::optional<bool> MemTracking;
   /// -ffast-math: set the fast-math flags on floating-point instructions.
   bool FastMath = false;
   /// The target CPU and features (-mcpu / -mattr); the functions' target
