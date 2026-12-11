@@ -8,6 +8,7 @@
 #   %cmake         the CMake that configured the build
 #   %build-dir     the build directory
 #   FileCheck, not  from the LLVM tools directory
+import glob
 import os
 import re
 import sys
@@ -181,6 +182,12 @@ runtime_ir = os.path.join(config.p3_obj_root, "lib", "pascal", "libpascalrt.ll")
 if os.path.exists(runtime_ir):
     config.available_features.add("runtime-ir")
 config.substitutions.insert(0, ("%p3-runtime-ir", runtime_ir))
+# profile-runtime: LLVM's libraries have the profile runtime, which
+# -fprofile-instr-generate links (not tried on Windows).
+if sys.platform != "win32" and glob.glob(os.path.join(
+        os.path.dirname(config.llvm_tools_dir), "lib", "clang", "*", "lib",
+        "*", "libclang_rt.profile*.a")):
+    config.available_features.add("profile-runtime")
 config.substitutions.append(("%p3-unittests",
                              os.path.join(config.p3_tools_dir, "p3-unittests")))
 # Always disable colors so output is stable when run from a terminal.
@@ -190,6 +197,9 @@ p3_under_test = os.environ.get("P3_UNDER_TEST") or \
     os.path.join(config.p3_tools_dir, "p3")
 # %p3 ignores project files, so a p3.json in a directory above the tree
 # cannot change the tests; the project tests use %p3-project.
+# What only the C++ p3 has (the profile options) says REQUIRES: cxx-p3.
+if not os.environ.get("P3_UNDER_TEST"):
+    config.available_features.add("cxx-p3")
 config.p3_under_test = p3_under_test + " -fdiagnostics-color=never --no-project"
 # The language server (tests/lsp): P3_LSP_UNDER_TEST=<path> runs the
 # transcripts against another server, as P3_UNDER_TEST does for the compiler.

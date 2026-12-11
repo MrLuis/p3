@@ -1374,7 +1374,10 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   llvm::ArrayRef<std::string> LinkObjects = UnitObjects;
   if (!Opts.CoverageFile.empty())
     instrumentCoverage(*M, Opts.CoverageFile);
-  if (Opts.OptLevel > 0) {
+  // (a profile's counters are added by the pipeline, at -O0 too)
+  bool Profiled = !Opts.ProfileInstrGenerate.empty() ||
+                  !Opts.ProfileInstrUse.empty();
+  if (Opts.OptLevel > 0 || Profiled) {
     std::vector<std::string> UnitIRs;
     if (Opts.WholeProgram && !UnitObjects.empty() &&
         wholeProgramIRs(UnitObjects, UnitIRs)) {
