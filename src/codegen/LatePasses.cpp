@@ -15,6 +15,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
@@ -22,14 +23,20 @@
 #include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/PGOOptions.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 
+#include <map>
 #include <optional>
+#include <set>
+#include <string>
+#include <vector>
 
 static bool promoteMainGlobals(llvm::Module &M) {
   llvm::Function *Main = M.getFunction("main");
@@ -1405,6 +1412,113 @@ bool p3::lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM) {
   if (Marker->use_empty())
     Marker->eraseFromParent();
   return true;
+}
+
+void p3::instrumentCoverage(llvm::Module &M, const std::string &File) {
+  llvm::LLVMContext &C = M.getContext();
+  llvm::Type *Int8 = llvm::Type::getInt8Ty(C);
+  llvm::Type *Int32 = llvm::Type::getInt32Ty(C);
+  llvm::PointerType *Ptr = llvm::PointerType::getUnqual(C);
+
+  struct Line {
+    std::string File, Routine;
+    unsigned RoutineLine, Number;
+    std::vector<llvm::Instruction *> Marks; ///< one per block it is in
+  };
+  std::vector<Line> Lines;
+  for (llvm::Function &F : M) {
+    llvm::DISubprogram *SP = F.getSubprogram();
+    if (F.isDeclaration() || !SP)
+      continue;
+    std::map<std::pair<std::string, unsigned>, Line> Found;
+    for (llvm::BasicBlock &BB : F) {
+      std::set<std::pair<std::string, unsigned>> Seen;
+      for (llvm::Instruction &I : BB) {
+        const llvm::DebugLoc &DL = I.getDebugLoc();
+        if (!DL || !DL.getLine() || llvm::isa<llvm::PHINode>(I) ||
+            llvm::isa<llvm::AllocaInst>(I) || I.isEHPad())
+          continue;
+        auto *Scope = llvm::cast<llvm::DIScope>(DL.getScope());
+        llvm::SmallString<256> Path(Scope->getFilename());
+        if (!llvm::sys::path::is_absolute(Path)) {
+          Path = Scope->getDirectory();
+          llvm::sys::path::append(Path, Scope->getFilename());
+        }
+        std::pair<std::string, unsigned> Key(std::string(Path), DL.getLine());
+        if (!Seen.insert(Key).second)
+          continue;
+        Line &L = Found[Key];
+        L.File = Key.first;
+        L.Routine = SP->getName().str();
+        L.RoutineLine = SP->getLine();
+        L.Number = Key.second;
+        L.Marks.push_back(&I);
+      }
+    }
+    // The heading's line holds only the routine's entry code, unless the
+    // whole routine is on it. A unit's initialization with no statements has
+    // only its 'end.'.
+    if (F.getName().ends_with("$init") && Found.size() <= 1)
+      continue;
+    bool OnlyHeading = llvm::all_of(Found, [&](const auto &E) {
+      return E.second.Number == SP->getLine();
+    });
+    for (auto &E : Found)
+      if (OnlyHeading || E.second.Number != SP->getLine())
+        Lines.push_back(std::move(E.second));
+  }
+  if (Lines.empty())
+    return;
+
+  auto *HitsType = llvm::ArrayType::get(Int8, Lines.size());
+  auto *Hits = new llvm::GlobalVariable(
+      M, HitsType, false, llvm::GlobalValue::PrivateLinkage,
+      llvm::ConstantAggregateZero::get(HitsType), "p3.cov.hits");
+  std::map<std::string, llvm::Constant *> Strings;
+  llvm::IRBuilder<> B(C);
+  auto Text = [&](const std::string &S) {
+    llvm::Constant *&G = Strings[S];
+    if (!G)
+      G = B.CreateGlobalString(S, "p3.cov.str", 0, &M);
+    return G;
+  };
+  auto *EntryType = llvm::StructType::get(C, {Ptr, Ptr, Int32, Int32, Ptr});
+  std::vector<llvm::Constant *> Entries;
+  for (size_t N = 0; N < Lines.size(); ++N) {
+    llvm::Constant *Index[] = {llvm::ConstantInt::get(Int32, 0),
+                               llvm::ConstantInt::get(Int32, N)};
+    llvm::Constant *Hit = llvm::ConstantExpr::getInBoundsGetElementPtr(
+        HitsType, Hits, Index);
+    for (llvm::Instruction *I : Lines[N].Marks) {
+      B.SetInsertPoint(I);
+      B.SetCurrentDebugLocation(I->getDebugLoc());
+      B.CreateStore(llvm::ConstantInt::get(Int8, 1), Hit);
+    }
+    Entries.push_back(llvm::ConstantStruct::get(
+        EntryType,
+        {Text(Lines[N].File), Text(Lines[N].Routine),
+         llvm::ConstantInt::get(Int32, Lines[N].RoutineLine),
+         llvm::ConstantInt::get(Int32, Lines[N].Number), Hit}));
+  }
+  auto *TableType = llvm::ArrayType::get(EntryType, Entries.size());
+  auto *Table = new llvm::GlobalVariable(
+      M, TableType, true, llvm::GlobalValue::PrivateLinkage,
+      llvm::ConstantArray::get(TableType, Entries), "p3.cov.table");
+  auto *Ctor = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(C), false),
+      llvm::GlobalValue::InternalLinkage, "p3.cov.register", M);
+  B.SetInsertPoint(llvm::BasicBlock::Create(C, "", Ctor));
+  B.SetCurrentDebugLocation(llvm::DebugLoc());
+  llvm::FunctionCallee Register = M.getOrInsertFunction(
+      "__pas_cov_register", llvm::Type::getVoidTy(C), Ptr, Int32, Ptr);
+  B.CreateCall(Register, {Table, llvm::ConstantInt::get(Int32, Entries.size()),
+                          Text(File)});
+  B.CreateRetVoid();
+  llvm::appendToGlobalCtors(M, Ctor, 65535);
+}
+
+void p3_instrument_coverage(LLVMModuleRef M, const char *File) {
+  p3::instrumentCoverage(*llvm::unwrap(M), File);
 }
 
 void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM) {

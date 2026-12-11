@@ -1,0 +1,21 @@
+; p3 test --coverage: the lines and routines the tests did not run, without
+; the test files and p3's own units; the project's units no test uses.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/coverage/. %t
+; RUN: cd %t && %p3-project test --coverage | FileCheck %s --strict-whitespace
+; CHECK:      ok    carttests.TotalMultiplies
+; CHECK-NEXT: p3 test: 1 passed, 0 failed
+; CHECK-EMPTY:
+; CHECK-NEXT: coverage: 3 of 6 lines run (50%)
+; CHECK-NEXT:   src/cart.pas  50% (3 of 6)
+; CHECK-NEXT:     not run: 10
+; CHECK-NEXT:     never called: Discount (line 5)
+; CHECK-NEXT:   src/stock.pas  not used by any test
+; CHECK-NOT:  {{.}}
+;
+; RUN: cd %t && %p3-project test --coverage --json | FileCheck %s --check-prefix=JSON
+; JSON: {"coverage":{"covered":3,"files":[{"covered":3,"file":"src/cart.pas","lines":6,"neverCalled":[{"line":5,"name":"Discount"}],"notRun":[10]}],"lines":6,"unused":["src/stock.pas"]},"failed":0,"p3Test":1,"passed":1,
+;
+; --list runs nothing, so has no coverage
+; RUN: cd %t && %p3-project test --coverage --list | FileCheck %s --check-prefix=LIST
+; LIST: carttests.TotalMultiplies
+; LIST-NOT: coverage

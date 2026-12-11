@@ -19,6 +19,11 @@ uses pcsys, pcutil;
 
 { Initializes the targets, once. }
 procedure llvmInit;
+
+var
+  { --coverage-file: llvmParseAndOptimize has the program record which source
+    lines run (p3 test --coverage); '' if not given }
+  llCoverageFile: string;
 { llvm::sys::getDefaultTargetTriple, Triple::normalize, the host CPU and
   LLVM's version }
 function llvmDefaultTriple: string;
@@ -122,6 +127,8 @@ function LLVMCopyStringRepOfTargetData(td: pointer): pchar; cdecl;
   (src/codegen/LatePasses.cpp, the library p3LatePasses) }
 procedure p3LowerTargetBuiltins(m, tm: pointer); cdecl;
   external name 'p3_lower_target_builtins';
+procedure p3InstrumentCoverage(m: pointer; path: pchar); cdecl;
+  external name 'p3_instrument_coverage';
 procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel: longint); cdecl;
   external name 'p3_optimize_module';
 function LLVMPrintModuleToFile(m: pointer; path: pchar; var msg: pchar): longint; cdecl;
@@ -683,6 +690,7 @@ function llvmParseAndOptimize(const ir: TBuf; const name: string; tm: pointer; o
                               var rtProblem, unitProblem: string;
                               var err: TBuf): pointer;
 var
+  covPath: string;
   ctx, buf, m: pointer;
   msg: pchar;
   nb: string;
@@ -711,6 +719,8 @@ begin
   unitProblem := scalableWithoutSVE(m, ir);
   if unitProblem <> '' then
     exit;
+  if llCoverageFile <> '' then
+    p3InstrumentCoverage(m, cstr(llCoverageFile, covPath));
   if opt = 0 then
     p3LowerTargetBuiltins(m, tm);
   if opt > 0 then

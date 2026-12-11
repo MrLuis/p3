@@ -56,6 +56,7 @@ procedure disableRuntimeInternalizing;
   as the program's own code instead of their objects (Driver.cpp's
   wholeProgramIRs, Backend.cpp's linkUnitIRWhole). }
 procedure enableWholeProgram;
+procedure disableWholeProgram;
 { Writes the module's textual IR to path (the .ll next to a unit's object).
   If it cannot, that is only a warning: the object does not need it. }
 procedure writeModuleText(const ir: TBuf; const path: string);
@@ -112,6 +113,11 @@ end;
 procedure enableWholeProgram;
 begin
   wholeProgram := true;
+end;
+
+procedure disableWholeProgram;
+begin
+  wholeProgram := false;
 end;
 
 procedure addLinkerArg(const arg: string);

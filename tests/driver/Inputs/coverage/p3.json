@@ -1,0 +1,1 @@
+{ "name": "shop", "main": "src/shop.pas", "mode": "objfpc", "unitPaths": ["src"], "tests": ["tests"] }

@@ -239,7 +239,10 @@ static cl::opt<bool> NoInternalizeRuntime(
              "specialize)"),
     cl::cat(P3Category));
 
-static cl::opt<bool> KeepUnused(
+  // (for p3 test --coverage)
+  static cl::opt<std::string> CoverageFile("coverage-file", cl::Hidden,
+                                           cl::cat(P3Category));
+  static cl::opt<bool> KeepUnused(
     "fkeep-unused",
     cl::desc("Keep the routines and data that nothing reachable from the "
              "program refers to"),
@@ -425,6 +428,7 @@ int main(int argc, char **argv) {
   Opts.InlineRuntime = !NoInlineRuntime;
   Opts.InternalizeRuntime = !NoInternalizeRuntime;
   Opts.KeepUnused = KeepUnused;
+  Opts.CoverageFile = CoverageFile;
   if (ZeroInitOn || ZeroInitOff) // the last one given wins
     Opts.ZeroInit = !ZeroInitOff || (ZeroInitOn && ZeroInitOn.getPosition() >
                                                        ZeroInitOff.getPosition());
