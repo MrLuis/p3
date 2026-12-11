@@ -1937,7 +1937,7 @@ begin
       begin
         arg := PNode(listGet(s^.args, 1));
         sz := toI64(visitExpr(arg), arg^.typ);
-        mem := call1(rtFn('__pas_new'), sz, '');
+        mem := call1(allocFn(s^.b, false), sz, '');
         irStore(mem, emitAddress(PNode(listGet(s^.args, 0))));
       end;
     bkFreeMem:
@@ -1948,7 +1948,7 @@ begin
         arg := PNode(listGet(s^.args, 1));
         sz := toI64(visitExpr(arg), arg^.typ);
         old := irLoad(irPtrT, a0, '');
-        mem := call2(rtFn('__pas_realloc'), old, sz, '');
+        mem := call2(allocFn(s^.b, true), old, sz, '');
         irStore(mem, a0);
       end;
     bkFillChar, bkMove:
@@ -1999,7 +1999,7 @@ begin
       begin
         arg := PNode(listGet(s^.args, 0));
         pointee := arg^.typ^.pointee;
-        mem := call1(rtFn('__pas_new'), i64c(sizeOf_(pointee)), '');
+        mem := call1(allocFn(s^.b, false), i64c(sizeOf_(pointee)), '');
         emitFileLifetime(mem, pointee, true, irNull);
         irStore(mem, emitAddress(arg));
       end;
@@ -10513,6 +10513,7 @@ begin
   mode := m;
   optRange := rangeChecksOn;
   optOverflow := overflowChecksOn;
+  usesCheckedPointers := false;
   curRoutine := nil;
   pinFn := nil;
   pinTemps := true;
@@ -10602,6 +10603,47 @@ begin
     initDebugInfo(sourceName);
 end;
 
+{ A module with a checked pointer operation turns tracking on at startup. }
+procedure emitMemTrackingInit;
+var
+  noParams, fields, elems, one: TPtrList;
+  enable, initFn: PIRFunc;
+  entry: PIRBlock;
+  entryType: PIRType;
+  list: TV;
+begin
+  if not usesCheckedPointers then
+    exit;
+  listInit(noParams);
+  { declared first, as CodeGen.cpp does }
+  enable := classRuntime('__pas_memtracking_auto', 'void', '');
+  initFn := irCreateFunction('memtracking.init', 'internal', irVoidT, noParams);
+  curFn := initFn;
+  resetAddrAligns;
+  irBeginBody(initFn);
+  irSetDebugLoc(nil);
+  entry := irNewBlock('entry');
+  irSetInsertPoint(entry);
+  list := call0(enable, '');
+  irRetVoid;
+  listInit(fields);
+  listAdd(fields, irI32);
+  listAdd(fields, irPtrT);
+  listAdd(fields, irPtrT);
+  entryType := irStructLit(fields);
+  listInit(elems);
+  listAdd(elems, irBox(i32c(65535)));
+  listAdd(elems, irBox(irFuncRef(initFn)));
+  listAdd(elems, irBox(irNull));
+  listInit(one);
+  listAdd(one, irBox(irConstStruct(entryType, elems)));
+  list := irGlobal('llvm.global_ctors', 'appending', irArray(1, entryType),
+                   irConstArray(irArray(1, entryType), one), false, false, false, 0);
+  listFree(fields);
+  listFree(elems);
+  listFree(one);
+end;
+
 procedure generateUnitModule(u: PDecl; const deps: TPtrList; m: TLangMode;
                              rangeChecksOn, overflowChecksOn: boolean;
                              const sourceName, triple, dataLayout: string;
@@ -10674,6 +10716,7 @@ begin
   emitAsyncs; { (made by calls in the init) }
   emitDynOps;
   emitCThunks;
+  emitMemTrackingInit;
   if dbgOn then
     finalizeDebugInfo;
   if not keepUnused then
@@ -10744,6 +10787,7 @@ begin
   emitAsyncs; { (made by calls in main) }
   emitDynOps;
   emitCThunks;
+  emitMemTrackingInit;
   if dbgOn then
     finalizeDebugInfo;
   if not keepUnused then

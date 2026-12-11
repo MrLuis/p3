@@ -1176,9 +1176,12 @@ static void alloc_track(void *p, size_t size) {
   ALLOC_WRUNLOCK();
 }
 
-static void alloc_untrack(const void *p) {
-  if (!p)
-    return;
+/* Whether p was recorded (and now is not). */
+static int alloc_untrack(const void *p) {
+  /* Nothing recorded: no lock, no search. A block's record is made before
+   * the block can reach another thread, which therefore sees it. */
+  if (!p || !__atomic_load_n(&__pas_alloc_root, __ATOMIC_RELAXED))
+    return 0;
   uintptr_t start = (uintptr_t)p;
   ALLOC_WRLOCK();
   PasAllocNode **link = &__pas_alloc_root;
@@ -1186,7 +1189,7 @@ static void alloc_untrack(const void *p) {
     link = start < (*link)->start ? &(*link)->left : &(*link)->right;
   if (!*link) {
     ALLOC_WRUNLOCK();
-    return;
+    return 0;
   }
   while ((*link)->left && (*link)->right) {
     if ((*link)->left->prio > (*link)->right->prio) {
@@ -1201,6 +1204,7 @@ static void alloc_untrack(const void *p) {
   *link = victim->left ? victim->left : victim->right;
   ALLOC_WRUNLOCK();
   free(victim);
+  return 1;
 }
 
 /* Finds the live allocation containing addr (either start <= addr < end, or
@@ -1234,14 +1238,27 @@ static int alloc_find_locked(uintptr_t addr, int prefer_prev,
   return 1;
 }
 
-void *__pas_new(int64_t size) {
+/* Which allocations are recorded ({$memtracking}): __pas_new and
+ * __pas_realloc are "auto", recording when the program has checked pointer
+ * arithmetic anywhere; the _tracked and _untracked ones always and never do.
+ * A block with no record fails a checked operation. */
+int32_t __pas_alloc_auto = 0;
+
+void __pas_memtracking_auto(void) { __pas_alloc_auto = 1; }
+
+static void *new_block(int64_t size, int track) {
   size_t n = size > 0 ? (size_t)size : 1;
   void *p = calloc(1, n);
   if (!p)
     __pas_runtime_error("out of memory in 'new'");
-  alloc_track(p, n);
+  if (track)
+    alloc_track(p, n);
   return p;
 }
+
+void *__pas_new(int64_t size) { return new_block(size, __pas_alloc_auto); }
+void *__pas_new_tracked(int64_t size) { return new_block(size, 1); }
+void *__pas_new_untracked(int64_t size) { return new_block(size, 0); }
 
 void __pas_dispose(void *p) {
   if (!p)
@@ -1257,20 +1274,34 @@ void __pas_freemem(void *p) {
   free(p);
 }
 
-void *__pas_realloc(void *p, int64_t size) {
+/* A block keeps its record, or its lack of one, as it moves; track says
+ * what a new one (from nil) gets. */
+static void *move_block(void *p, int64_t size, int track) {
   if (size <= 0) {
     alloc_untrack(p);
     free(p);
     return NULL;
   }
+  /* (before realloc, which may give the old address to another thread) */
+  if (p)
+    track = alloc_untrack(p);
   void *q = realloc(p, (size_t)size);
   if (!q)
     __pas_runtime_error("out of memory in 'reallocmem'");
-  alloc_untrack(p);
-  alloc_track(q, (size_t)size);
+  if (track)
+    alloc_track(q, (size_t)size);
   return q;
 }
 
+void *__pas_realloc(void *p, int64_t size) {
+  return move_block(p, size, __pas_alloc_auto);
+}
+void *__pas_realloc_tracked(void *p, int64_t size) {
+  return move_block(p, size, 1);
+}
+void *__pas_realloc_untracked(void *p, int64_t size) {
+  return move_block(p, size, 0);
+}
 int32_t __pas_ptr_bad_add(const void *p, int64_t delta, int64_t elem_size) {
   if (!p || elem_size <= 0)
     return 1;

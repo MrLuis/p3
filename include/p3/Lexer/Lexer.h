@@ -63,7 +63,8 @@ class Lexer {
     bool LongStrings, CorbaInterfaces, InlineOn, ScopedEnums, NullSafe,
          NilPointers;
     unsigned PackRecords;
-    CheckDirectives::State Range, Overflow, TypedAddress, PointerMath, Unsafe;
+    CheckDirectives::State Range, Overflow, TypedAddress, PointerMath, Unsafe,
+        MemTracking;
   };
   llvm::SmallVector<SavedSwitches, 4> SwitchStack;
   bool LongStrings = false;     ///< {$H+}: `string` is an ansistring

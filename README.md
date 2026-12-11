@@ -789,6 +789,32 @@ Q := P + 2;    // ok (within live allocation)
 {$pop}
 ```
 
+### Allocation tracking
+
+A checked pointer operation looks its block up in a record the runtime keeps
+of allocations (`New`, `GetMem`, `ReallocMem`, constructors). Keeping it costs
+time, about half of a program that creates many objects, so it is kept only
+when asked for:
+
+- **`auto`** (the default): when the program, or any unit it uses, has checked
+  pointer arithmetic.
+- **`on`**, **`off`**: always, never.
+
+Set it with `--memtracking=auto|on|off`, or `"checks": {"memtracking": "off"}`
+in `p3.json`. In the source, `{$memtracking on|off|default}` decides for the
+allocations written there, where `default` is the command line's or
+`p3.json`'s setting; `{$push}` and `{$pop}` save and restore it.
+
+```pascal
+{$memtracking off}
+Node := TNode.Create;   // not recorded
+{$memtracking default}
+```
+
+A checked operation on a block with no record is a runtime error, so `off`
+cannot let an out-of-bounds access pass. `ReallocMem` keeps a block's record,
+or its lack of one, wherever it is written.
+
 ### Unsafe regions
 
 `unsafe ... end` blocks and `unsafe(expr)` (contextual in `tp` and `objfpc`

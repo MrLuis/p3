@@ -178,6 +178,10 @@
         },
         "overflow": {
           "type": "boolean"
+        },
+        "memtracking": {
+          "enum": ["auto", "on", "off"],
+          "description": "Record allocations for checked pointer arithmetic (--memtracking)."
         }
       }
     },
@@ -346,6 +350,10 @@
               },
               "overflow": {
                 "type": "boolean"
+              },
+              "memtracking": {
+                "enum": ["auto", "on", "off"],
+                "description": "Record allocations for checked pointer arithmetic (--memtracking)."
               }
             }
           },

@@ -40,7 +40,7 @@ type
   { swWrap: no directive; unchecked blocks: integer values converted to a
     narrower integer type wrap instead of being range-checked }
   TCheckSwitch = (swRange, swOverflow, swWrap, swTypedAddress, swPointerMath,
-                  swUnsafe);
+                  swUnsafe, swMemTracking);
 
   PIncludeFrame = ^TIncludeFrame;
   TIncludeFrame = record
@@ -217,7 +217,8 @@ type
     longStrings, corbaInterfaces, inlineOn, scopedEnums, nullSafe,
       nilPointers: boolean;
     packRecords: longint;
-    range, overflow, typedAddress, pointerMath, unsafeState: longint; { as TDirective.state }
+    range, overflow, typedAddress, pointerMath, unsafeState,
+      memTracking: longint; { as TDirective.state }
   end;
 
 var
@@ -1784,6 +1785,7 @@ begin
     saved^.typedAddress := directiveStateAt(swTypedAddress, locOf(lx, start));
     saved^.pointerMath := directiveStateAt(swPointerMath, locOf(lx, start));
     saved^.unsafeState := directiveStateAt(swUnsafe, locOf(lx, start));
+    saved^.memTracking := directiveStateAt(swMemTracking, locOf(lx, start));
     listAdd(lx.switchStack, saved);
     exit;
   end;
@@ -1807,6 +1809,7 @@ begin
     addDirectiveState(lx, locOf(lx, start), swTypedAddress, saved^.typedAddress);
     addDirectiveState(lx, locOf(lx, start), swPointerMath, saved^.pointerMath);
     addDirectiveState(lx, locOf(lx, start), swUnsafe, saved^.unsafeState);
+    addDirectiveState(lx, locOf(lx, start), swMemTracking, saved^.memTracking);
     exit;
   end;
   { $packrecords N|C|DEFAULT|NORMAL, $align N|ON|OFF, $aN, $a+|-: how the
@@ -1922,6 +1925,23 @@ begin
       diagError(locOf(lx, start),
                 'expected {$pointermath unchecked}, {$pointermath checked} ' +
                 'or {$pointermath off}');
+    exit;
+  end;
+  { $memtracking on | off | default: whether the allocations written here
+    (new, GetMem, ReallocMem of nil, constructors) are recorded for checked
+    pointer arithmetic. default: --memtracking, or auto. }
+  if word = 'memtracking' then
+  begin
+    arg := lowerStr(copyChars(lx, b, e));
+    if arg = 'on' then
+      addDirectiveState(lx, locOf(lx, start), swMemTracking, 1)
+    else if arg = 'off' then
+      addDirectiveState(lx, locOf(lx, start), swMemTracking, 0)
+    else if arg = 'default' then
+      addDirectiveState(lx, locOf(lx, start), swMemTracking, -1)
+    else
+      diagError(locOf(lx, start), 'expected {$memtracking on}, {$memtracking off} ' +
+                'or {$memtracking default}');
     exit;
   end;
   { $longstrings on / off: the long form of H+ and H- }

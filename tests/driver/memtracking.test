@@ -1,0 +1,47 @@
+; {$memtracking on|off|default}, --memtracking and "checks": {"memtracking"}:
+; which allocations are recorded for checked pointer arithmetic. A checked
+; operation on one that was not stops the program.
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/memtracking/*.pas %t.dir
+
+; By default (auto): recorded, because unit memchk has checked arithmetic.
+; RUN: %p3 --mode=objfpc -O2 %t.dir/main.pas -o %t.dir/auto
+; RUN: %t.dir/auto default
+; RUN: %t.dir/auto on
+; RUN: %t.dir/auto after-pop
+; RUN: %t.dir/auto nil-realloc-on
+; RUN: %t.dir/auto tracked-realloc-off
+; RUN: not %t.dir/auto off 2>&1 | FileCheck %s
+; RUN: not %t.dir/auto push 2>&1 | FileCheck %s
+; RUN: not %t.dir/auto nil-realloc-off 2>&1 | FileCheck %s
+; RUN: not %t.dir/auto untracked-realloc-on 2>&1 | FileCheck %s
+; CHECK: pointer arithmetic out of bounds
+
+; --memtracking=off: only what a directive turns on.
+; RUN: %p3 --mode=objfpc --memtracking=off %t.dir/main.pas -o %t.dir/off
+; RUN: not %t.dir/off default 2>&1 | FileCheck %s
+; RUN: not %t.dir/off after-pop 2>&1 | FileCheck %s
+; RUN: %t.dir/off on
+
+; The unit compiled on its own turns tracking on for the program.
+; RUN: %p3 --mode=objfpc -c %t.dir/memchk.pas -o %t.dir/memchk.o
+; RUN: %p3 --mode=objfpc -fseparate-units %t.dir/main.pas -o %t.dir/separate
+; RUN: %t.dir/separate default
+
+; The project file, and the command line over it.
+; RUN: echo '{"main": "main.pas", "output": "prj", "mode": "objfpc", "checks": {"memtracking": "off"}}' > %t.dir/p3.json
+; RUN: cd %t.dir && %p3-project
+; RUN: not %t.dir/prj default 2>&1 | FileCheck %s
+; RUN: cd %t.dir && %p3-project --memtracking=auto
+; RUN: %t.dir/prj default
+
+; No checked arithmetic, nothing at startup; a directive picks the call.
+; RUN: echo 'program n; var p: ^Integer; begin New(p); {$memtracking off} New(p); {$memtracking on} New(p); end.' > %t.dir/n.pas
+; RUN: %p3 -S -emit-llvm %t.dir/n.pas -o - | FileCheck --check-prefix=IR %s
+; IR-NOT: llvm.global_ctors
+; IR: call {{.*}}@__pas_new(
+; IR: call {{.*}}@__pas_new_untracked(
+; IR: call {{.*}}@__pas_new_tracked(
+
+; RUN: echo 'program b; {$memtracking yes} begin end.' > %t.dir/b.pas
+; RUN: not %p3 %t.dir/b.pas -o %t.dir/b 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: expected {$memtracking on}, {$memtracking off} or {$memtracking default}

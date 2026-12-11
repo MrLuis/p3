@@ -265,6 +265,17 @@ static cl::opt<bool>
                      cl::desc("Disable runtime integer overflow checks"),
                      cl::cat(P3Category));
 
+static cl::opt<CompilerOptions::MemTrackingMode> MemTrackingFlag(
+    "memtracking",
+    cl::desc("Record allocations for checked pointer arithmetic, where no "
+             "{$memtracking} says"),
+    cl::values(
+        clEnumValN(CompilerOptions::MemTrackingMode::Auto, "auto",
+                   "when the program has checked pointer arithmetic (default)"),
+        clEnumValN(CompilerOptions::MemTrackingMode::On, "on", "always"),
+        clEnumValN(CompilerOptions::MemTrackingMode::Off, "off", "never")),
+    cl::cat(P3Category));
+
 static cl::opt<std::string> ProjectFile(
     "project",
     cl::desc("Read project settings from <file> (default: the first p3.json "
@@ -438,6 +449,8 @@ int main(int argc, char **argv) {
     Opts.WarnUnsafe = !NoWUnsafe || (WUnsafe && WUnsafe.getPosition() >
                                                     NoWUnsafe.getPosition());
   Opts.OverflowChecks = !NoOverflowChecks;
+  if (MemTrackingFlag.getNumOccurrences())
+    Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;
   // A bare -fprofile-instr-generate takes the runtime's default profile
   // name (ValueOptional parses it as the empty string): the sentinel

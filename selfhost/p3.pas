@@ -24,6 +24,8 @@ var
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
   rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
+  { --memtracking: -1 not given; else as optMemTracking }
+  memTrackingOpt: longint;
   { -fincremental: compile the units whose object is out of date first }
   incremental: boolean;
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
@@ -187,6 +189,7 @@ begin
   helpLine('  -mcpu <cpu>                  - Target CPU (default: generic; ''native'': the host CPU)');
   helpLine('  -Os                          - Optimize for size (like -O2, SLP vectorization on)');
   helpLine('  -Oz                          - Optimize aggressively for size (like -Os)');
+  helpLine('  --memtracking=<value>        - Record allocations for checked pointer arithmetic, where no {$memtracking} says: auto, on or off');
   helpLine('  -mattr <features>            - Target features, e.g. +avx2,-sse4.2');
   helpLine('  --fno-inline-runtime         - Do not inline the runtime''s functions (from -O1 they are, when compiling for the host)');
   helpLine('  --fno-internalize-runtime    - Keep the inlined runtime''s functions in the library (from -O1 the program gets its own copies, which the optimizer may specialize)');
@@ -230,8 +233,9 @@ const
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
     'fincremental');
-  numValueOpts = 22;
+  numValueOpts = 23;
   valueOptNames: array[1..numValueOpts] of string = (
+    'memtracking',
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
     'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
@@ -417,6 +421,11 @@ begin
   end;
   rangeChecksOn := rangeChecksOn and s.rangeChecks;
   overflowChecksOn := overflowChecksOn and s.overflowChecks;
+  if (memTrackingOpt < 0) and (s.memTracking >= 0) then
+  begin
+    memTrackingOpt := s.memTracking;
+    optMemTracking := s.memTracking;
+  end;
   for i := 0 to s.unitPaths.count - 1 do
     listAdd(includeDirs, intern(projectPath(s, nameStr(PName(listGet(s.unitPaths, i))))));
   for i := 0 to s.libraryPaths.count - 1 do
@@ -498,6 +507,8 @@ begin
   rangeChecksOn := true;
   overflowChecksOn := true;
   fastMath := false;
+  memTrackingOpt := -1;
+  optMemTracking := 0;
   targetCPU := 'generic';
   targetFeatures := intern('');
   givenCPU := false;
@@ -739,6 +750,19 @@ begin
     begin
       targetTriple := takeValue;
       givenTarget := true;
+    end
+    else if name = 'memtracking' then
+    begin
+      value := takeValue;
+      if value = 'auto' then
+        memTrackingOpt := 0
+      else if value = 'on' then
+        memTrackingOpt := 1
+      else if value = 'off' then
+        memTrackingOpt := 2
+      else
+        clOptionError(name, 'Cannot find option named ''' + value + '''!');
+      optMemTracking := memTrackingOpt;
     end
     else if name = 'mcpu' then
     begin
@@ -1509,6 +1533,7 @@ begin
   r := r + ';range=' + ifBoolDigit(rangeChecksOn) + ';overflow=' +
        ifBoolDigit(overflowChecksOn) + ';fast=' + ifBoolDigit(fastMath) +
        ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused);
+  r := r + ';memtracking=' + IntToStr(optMemTracking);
   r := r + ';profile=,;defines=';
   for i := 0 to commandLineDefines.count - 1 do
     r := r + nameStr(PName(listGet(commandLineDefines, i))) + ',';
@@ -1847,6 +1872,10 @@ begin
     listAdd(args, intern('-fno-range-checks'));
   if not overflowChecksOn then
     listAdd(args, intern('-fno-overflow-checks'));
+  if optMemTracking = 1 then
+    listAdd(args, intern('--memtracking=on'))
+  else if optMemTracking = 2 then
+    listAdd(args, intern('--memtracking=off'));
   if fastMath then
     listAdd(args, intern('-ffast-math'));
   if zeroInitOpt > 0 then

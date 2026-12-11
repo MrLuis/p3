@@ -98,6 +98,11 @@ struct CompilerOptions {
   std::optional<bool> WarnUnsafe;
   bool RangeChecks = true;    ///< -fno-range-checks disables
   bool OverflowChecks = true; ///< -fno-overflow-checks disables
+  /// --memtracking=on|off|auto: whether allocations are recorded for checked
+  /// pointer arithmetic, where no {$memtracking} says. Unset is auto: when
+  /// the program has checked pointer arithmetic anywhere.
+  enum class MemTrackingMode { Auto, On, Off };
+  std::optional<MemTrackingMode> MemTracking;
   /// -ffast-math: set the fast-math flags on floating-point instructions
   /// (contraction, reassociation, no NaN/Inf assumptions, ...).
   bool FastMath = false;
