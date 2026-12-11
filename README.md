@@ -1506,6 +1506,86 @@ end.
 There is no lazy access as in `json`: a TOML table can be added to anywhere in
 the document, so one value cannot be found without reading all of it.
 
+## YAML
+
+Unit `yaml` reads and writes YAML 1.2, built to the same shape as `json`:
+
+```pascal
+uses yaml;
+
+var
+  D: TYamlDocument;
+begin
+  D := YamlParse('server:' + #10 + '  hosts: [a, b]' + #10);
+  WriteLn(D.Root['server']['hosts'][0].AsString);   // a
+  WriteLn(D.Root.Path('server.hosts.1').AsString);  // b
+  D.Root['server'].Put('port', 8080);
+  Write(D.ToYaml);
+  D.Free;
+end.
+```
+
+- **`TYamlReader`**: the events of a text, one per `Read`: the stream, each
+  document, sequences, mappings, scalars (with style, anchor and tag) and
+  aliases. The text is parsed whole at the first `Read`.
+- **`TYamlDocument`, `TYamlValue`**: accessed with `V['key'][0]`, `Path`,
+  `Get`, `TryGet` and `As...Def`, and changed with `Put`, `Add`, `Delete` and
+  `Remove`. `YamlItems` and `YamlMembers` iterate. `YamlParseAll` reads a text
+  with several documents.
+- **Types** are those of the core schema. `yes`, `no`, `on` and `off` are
+  strings, and `0755` is the integer 755 (octal is `0o755`). `AsText` is a
+  scalar as it was written, so a `version: 1.10` keeps its zero.
+- **Anchors**: an alias is the same value as its anchor, not a copy. An alias
+  inside its own anchor is an error, and so is a repeated key. Merge keys
+  (`<<`, from YAML 1.1) are ordinary keys.
+- **Writing**: `ToYaml` writes block style, with strings quoted where a YAML
+  1.1 or 1.2 reader would take them for something else. Comments and the
+  source's layout are not kept.
+- **Typed YAML** through the library's yaml generator (`--generator=yaml`, or
+  `"generators": ["yaml"]` in `p3.json`). A `partial` record, `partial` class
+  or enumeration marked `[Yaml]` gets `ToYaml`, `FromYaml`, `YamlWrite` and
+  `YamlRead` (an enumeration `E`: `EToYaml` and `EFromYaml`). `[Skip]` and
+  `[YamlName('n')]` are supported.
+- **Errors**: `EYamlError` with `Line`, `Column` and `Reason`.
+
+There is no lazy access as in `json`: aliases and indentation make a value
+depend on what comes before it.
+
+## INI files
+
+Unit `inifiles` has `TCustomIniFile`, `TIniFile` and `TMemIniFile` with the
+method names of Free Pascal and Delphi:
+
+```pascal
+uses inifiles;
+
+var
+  Ini: TIniFile;
+begin
+  Ini := TIniFile.Create('app.ini');
+  WriteLn(Ini.ReadInteger('server', 'port', 80));
+  Ini.WriteString('server', 'host', 'localhost');
+  Ini.Free;
+end.
+```
+
+`TIniFile` writes the file at each change (`CacheUpdates := True` stops that).
+`TMemIniFile` writes it at `UpdateFile`, and, as in Free Pascal, when it is
+freed with unsaved changes. In Delphi, `TMemIniFile` discards them.
+
+Reading follows Free Pascal: `;` starts a comment line, names are matched
+without regard to case, the first of two keys or sections with one name is
+found, `TIniFile` drops quotes around a value, and `ReadBool` is true for a
+value that starts with `1` (`SetBoolStrings` names other spellings). It
+differs from Free Pascal here:
+
+- dates and times are written `yyyy-mm-dd` and `hh:nn:ss`, whatever the locale;
+- saving keeps a line without `=` as it was, and keeps the comments above a
+  section with that section;
+- `ReadSection` does not list the lines without a key;
+- writing a value with a line break, or a key with `=`, raises
+  `EIniFileException` instead of damaging the file.
+
 ## GUIDs and UUIDs
 
 `TGUID` is predeclared (as in Free Pascal) and `sysutils` has Free Pascal's
