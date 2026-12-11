@@ -1,0 +1,53 @@
+default FALSE
+| [s]
+| k=v
+sections: [Server] [paths] [server]
+keys: [Host] [port] [PORT] [empty]
+values: [Host="example.org"] [port=80] [PORT=81] [empty=] [a line]
+raw: [Host="example.org"] [port=80] [PORT=81] [empty=] [a line] [; about paths]
+"example.org" 80 TRUE FALSE TRUE FALSE [] d
+| ; the app
+| orphan=1
+| 
+| [Server]
+| Host="example.org"
+| port=8080
+| PORT=81
+| user=me
+| a line
+| 
+| ; about paths
+| [paths]
+| home=/tmp;x # y
+| 
+| [server]
+| port=90
+| 
+| [new]
+| k= spaced 
+erased: [paths] [server] [new]
+0
+'x'
+| [z]
+| q='x'
+x
+options: [[A]] [K=one two]
+one two no no
+one two
+| [t]
+| int=-5
+| big=123456789012
+| yes=1
+| no=0
+| float=1.5
+| date=2026-03-05
+| time=13:04:05
+| stamp=2026-03-05 13:04:05
+| bytes=486921
+-5 123456789012 TRUE FALSE 1.50
+2026-03-05 13:04:05 5-3-2026 13:04
+3 Hi!
+31 32 7 FALSE TRUE 0
+TRUE
+a line break in a value
+not a valid key: a=b

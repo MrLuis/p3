@@ -1464,6 +1464,41 @@ end.
   are checked as UTF-8 unless `xroNoUtf8Check` is passed. An example is in
   [`examples/xml`](examples/xml/README.md).
 
+## INI files
+
+Unit `inifiles` has `TCustomIniFile`, `TIniFile` and `TMemIniFile` with the
+method names of Free Pascal and Delphi:
+
+```pascal
+uses inifiles;
+
+var
+  Ini: TIniFile;
+begin
+  Ini := TIniFile.Create('app.ini');
+  WriteLn(Ini.ReadInteger('server', 'port', 80));
+  Ini.WriteString('server', 'host', 'localhost');
+  Ini.Free;
+end.
+```
+
+`TIniFile` writes the file at each change (`CacheUpdates := True` stops that).
+`TMemIniFile` writes it at `UpdateFile`, and, as in Free Pascal, when it is
+freed with unsaved changes. In Delphi, `TMemIniFile` discards them.
+
+Reading follows Free Pascal: `;` starts a comment line, names are matched
+without regard to case, the first of two keys or sections with one name is
+found, `TIniFile` drops quotes around a value, and `ReadBool` is true for a
+value that starts with `1` (`SetBoolStrings` names other spellings). It
+differs from Free Pascal here:
+
+- dates and times are written `yyyy-mm-dd` and `hh:nn:ss`, whatever the locale;
+- saving keeps a line without `=` as it was, and keeps the comments above a
+  section with that section;
+- `ReadSection` does not list the lines without a key;
+- writing a value with a line break, or a key with `=`, raises
+  `EIniFileException` instead of damaging the file.
+
 ## GUIDs and UUIDs
 
 `TGUID` is predeclared (as in Free Pascal) and `sysutils` has Free Pascal's

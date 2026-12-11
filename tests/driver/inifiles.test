@@ -1,0 +1,7 @@
+; Unit inifiles: TIniFile and TMemIniFile - reading, writing, what saving
+; keeps, the options, typed values and errors.
+; RUN: rm -rf %t.dir %t.fast.dir
+; RUN: %p3 --mode=objfpc %S/Inputs/inifiles/main.pas -o %t
+; RUN: %t %t.dir | diff - %S/Inputs/inifiles/expected.txt
+; RUN: %p3 --mode=objfpc -O2 %S/Inputs/inifiles/main.pas -o %t.fast
+; RUN: %t.fast %t.fast.dir | diff - %S/Inputs/inifiles/expected.txt
