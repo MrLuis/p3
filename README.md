@@ -1464,6 +1464,48 @@ end.
   are checked as UTF-8 unless `xroNoUtf8Check` is passed. An example is in
   [`examples/xml`](examples/xml/README.md).
 
+## TOML
+
+Unit `toml` reads and writes [TOML 1.0](https://toml.io), built to the same
+shape as `json`:
+
+```pascal
+uses toml;
+
+var
+  D: TTomlDocument;
+begin
+  D := TomlParse('[server]' + #10 + 'hosts = ["a", "b"]' + #10);
+  WriteLn(D.Root['server']['hosts'][0].AsString);   // a
+  WriteLn(D.Root.Path('server.hosts.1').AsString);  // b
+  D.Root['server'].Put('port', 8080);
+  Write(D.ToToml);
+  D.Free;
+end.
+```
+
+- **`TTomlReader`**: a pull reader. `Read` moves to the next token (a table
+  header, a key, a value, the start or end of an array or inline table) and
+  checks the syntax.
+- **`TTomlDocument`, `TTomlValue`**: the document, which also checks that no
+  key or table is defined twice. Values are accessed with `V['key'][0]`,
+  `Path`, `Get`, `TryGet` and `As...Def`, and changed with `Put`, `Add`,
+  `Delete` and `Remove`. `TomlItems` and `TomlMembers` iterate. Dates and
+  times are read as `TTomlDateTime`.
+- **Writing**: `ToToml` writes the document anew, tables as `[a.b]` and arrays
+  of tables as `[[a]]`. Comments and the source's layout are not kept.
+- **Typed TOML** through the library's toml generator (`--generator=toml`, or
+  `"generators": ["toml"]` in `p3.json`). A `partial` record, `partial` class
+  or enumeration marked `[Toml]` gets `ToToml`, `FromToml`, `TomlWrite` and
+  `TomlRead` (an enumeration `E`: `EToToml` and `EFromToml`). Fields can be
+  numbers, strings, booleans, dynamic arrays and `[Toml]` types; `[Skip]` and
+  `[TomlName('n')]` are supported. A nil class field is left out.
+- **Errors**: `ETomlError` with `Line`, `Column` and `Reason`. A number outside
+  `Int64` or `Double` is an error.
+
+There is no lazy access as in `json`: a TOML table can be added to anywhere in
+the document, so one value cannot be found without reading all of it.
+
 ## YAML
 
 Unit `yaml` reads and writes YAML 1.2, built to the same shape as `json`:
