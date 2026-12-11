@@ -51,3 +51,5 @@ one two
 TRUE
 a line break in a value
 not a valid key: a=b
+fifty 99 - - 100 TRUE TRUE FALSE
+- 99

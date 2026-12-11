@@ -402,10 +402,33 @@ begin
     Inc(FPos);
 end;
 
+type
+  TBytes16 = vector[16] of Byte;
+
+{ From S[P], over 16 bytes at a time that have neither A, B nor a control
+  character (a tab is not one here): where the first of those is, or where
+  fewer than 16 bytes are left, for the caller to go on one by one. }
+function PlainRun(const S: string; P: Integer; A, B: Byte): Integer;
+var
+  V: TBytes16;
+  M: QWord;
+begin
+  while P + 15 <= Length(S) do
+  begin
+    V := VectorLoad(TBytes16, S, P);
+    M := VectorMask((V = A) or (V = B) or ((V < 32) and (V <> 9)) or (V = 127));
+    if M <> 0 then
+      exit(P + CountTrailingZeros(M));
+    Inc(P, 16);
+  end;
+  Result := P;
+end;
+
 procedure TTomlReader.SkipComment;
 begin
   if Peek <> '#' then
     exit;
+  FPos := PlainRun(FText, FPos, 127, 127);
   while (FPos <= FLen) and (FText[FPos] <> #10) do
   begin
     if (FText[FPos] = #13) and (Peek(1) = #10) then
@@ -558,6 +581,7 @@ begin
   Start := FPos;
   while True do
   begin
+    FPos := PlainRun(FText, FPos, Ord('"'), Ord('\'));
     if FPos > FLen then
       ErrorAt('unterminated string', Open);
     C := FText[FPos];
@@ -622,6 +646,7 @@ begin
   Start := FPos;
   while True do
   begin
+    FPos := PlainRun(FText, FPos, Ord(''''), Ord(''''));
     if FPos > FLen then
       ErrorAt('unterminated string', Open);
     C := FText[FPos];

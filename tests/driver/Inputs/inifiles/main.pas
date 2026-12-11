@@ -55,6 +55,7 @@ var
   Base: TCustomIniFile;
   Data, Back: TStringStream;
   D: TDateTime;
+  I: Integer;
 begin
   Dir := ParamStr(1);
   List := TStringList.Create;
@@ -169,5 +170,23 @@ begin
     on E: EIniFileException do WriteLn(E.Message);
   end;
   Base.Free;
+
+  { enough sections and keys to be looked up by hash }
+  Mem := TMemIniFile.Create('');
+  for I := 1 to 100 do
+  begin
+    Mem.WriteString('S' + IntToStr(I), 'k', IntToStr(I));
+    Mem.WriteString('big', 'Key' + IntToStr(I), IntToStr(I));
+  end;
+  Mem.WriteString('s50', 'K', 'fifty');
+  Mem.DeleteKey('big', 'key10');
+  Mem.EraseSection('s20');
+  WriteLn(Mem.ReadString('S50', 'k', '-'), ' ', Mem.ReadString('BIG', 'KEY99', '-'), ' ',
+          Mem.ReadString('big', 'key10', '-'), ' ', Mem.ReadString('S20', 'k', '-'), ' ',
+          Mem.ReadString('S100', 'k', '-'), ' ', Mem.ValueExists('big', 'key11'), ' ',
+          Mem.SectionExists('s21'), ' ', Mem.SectionExists('s101'));
+  Mem.CaseSensitive := True;
+  WriteLn(Mem.ReadString('big', 'KEY99', '-'), ' ', Mem.ReadString('big', 'Key99', '-'));
+  Mem.Free;
   List.Free;
 end.

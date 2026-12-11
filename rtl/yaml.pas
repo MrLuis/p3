@@ -135,6 +135,8 @@ type
     Open: Boolean;    { still being built }
     Uses_, Written: Integer; { for writing: shared nodes get anchors }
     function Find(const Name: string): Integer;
+    { is one of a mapping's keys the string Name? }
+    function HasStringKey(const Name: string): Boolean;
     procedure Append(Key, Item: TYamlNode);
     procedure Delete(Index: Integer);
     procedure Reindex;
@@ -1805,6 +1807,28 @@ begin
   Result := -1;
 end;
 
+function TYamlNode.HasStringKey(const Name: string): Boolean;
+var
+  I, P: Integer;
+begin
+  { as Find, but past a key of another kind with the same text }
+  if Length(Slots) > 0 then
+  begin
+    P := HashOf(Name) and (Length(Slots) - 1);
+    while Slots[P] <> 0 do
+    begin
+      if (Keys[Slots[P] - 1].Kind = ykString) and (Keys[Slots[P] - 1].Str = Name) then
+        exit(True);
+      P := (P + 1) and (Length(Slots) - 1);
+    end;
+    exit(False);
+  end;
+  for I := 0 to Count - 1 do
+    if (Keys[I].Kind = ykString) and (Keys[I].Str = Name) then
+      exit(True);
+  Result := False;
+end;
+
 procedure TYamlNode.Append(Key, Item: TYamlNode);
 var
   P: Integer;
@@ -2111,7 +2135,7 @@ var
   N, Key, Item: TYamlNode;
   I, At: Integer;
   Short: string;
-  { the scalar keys so far, hashed by kind and value }
+  { the keys so far that are not strings, by kind and value }
   Seen: TYamlNode;
 
   procedure Named;
@@ -2128,16 +2152,15 @@ var
     Inc(FAnchors);
   end;
 
-  { two scalar keys of one kind and value are the same key }
+  { two keys of one kind and value are the same key (not for strings) }
   function Identity(K: TYamlNode): string;
   begin
     case K.Kind of
       ykNull: Result := 'n';
       ykBoolean: if K.Bool then Result := 'bt' else Result := 'bf';
       ykInteger: Result := 'i' + IntToStr(K.Int);
-      ykFloat: Result := 'f' + JsonFloat(K.Dbl);
     else
-      Result := 's' + K.Str;
+      Result := 'f' + JsonFloat(K.Dbl);
     end;
   end;
 
@@ -2210,9 +2233,15 @@ begin
           end;
           At := R.Event.Pos;
           Key := Build(R);
-          if IsNamed(Key) then
+          { 1 and 0x1 are one key; 1 and '1' are two }
+          if Key.Kind = ykString then
           begin
-            { 1 and 0x1 are one key; 1 and '1' are two }
+            { (the mapping's own lookup: nothing to build) }
+            if N.HasStringKey(Key.Str) then
+              R.ErrorAt('duplicate key ' + Key.Str, At);
+          end
+          else if IsNamed(Key) then
+          begin
             if Seen = nil then
               Seen := NewNode(ykMapping);
             Item := NewNode(ykString);
