@@ -1,0 +1,30 @@
+; The yaml generator of p3's library (--generator=yaml, or "generators":
+; ["yaml"] in p3.json): records, classes and enumerations marked [Yaml].
+; RUN: rm -rf %t.gen
+; RUN: %p3 --mode=objfpc --generator=yaml --generated-dir=%t.gen %S/Inputs/yamlgen/main.pas -o %t
+; RUN: %t | FileCheck %s --strict-whitespace
+; CHECK:      Title: "The \"shop\": open"
+; CHECK-NEXT: Version: "1.10"
+; CHECK-NEXT: Debug: true
+; CHECK-NEXT: Ratio: 2.0
+; CHECK-NEXT: Big: 42
+; CHECK-NEXT: Age: 36
+; CHECK-NEXT: Role: Editor
+; CHECK-NEXT: Roles:
+; CHECK-NEXT:   - Admin
+; CHECK-NEXT:   - Viewer
+; CHECK-NEXT: Main:
+; CHECK-NEXT:   Host: localhost
+; CHECK-NEXT:   listen-port: 8080
+; CHECK-NEXT: Mirrors:
+; CHECK-NEXT:   - Host: mirror
+; CHECK-NEXT:     listen-port: 0
+; CHECK-NEXT: Matrix:
+; CHECK-NEXT:   - - 0
+; CHECK-NEXT:     - 2
+; CHECK-NEXT:   - []
+; CHECK-NEXT: Parent: null
+; CHECK-NEXT: TRUE TRUE 2
+; CHECK-NEXT: 1.10 0
+; CHECK-NEXT: unknown TRole value 'Owner'
+; CHECK-NEXT: expected an integer, found a string
