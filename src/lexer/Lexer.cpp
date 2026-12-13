@@ -501,6 +501,21 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     return;
   }
 
+  // {$heapstats on|off}: whether the program counts its heap blocks and
+  // bytes (GetHeapStatus, MemSize, ReportMemoryLeaksOnShutdown). The counters
+  // cost about 1.6 ns for each allocation or free, so they start off. A flag
+  // for the whole module, wherever the directive stands.
+  if (Word.equals_insensitive("heapstats")) {
+    if (!Arg.equals_insensitive("on") && !Arg.equals_insensitive("off")) {
+      Diags.error(locOf(Start),
+                  "expected {$heapstats on} or {$heapstats off}");
+      return;
+    }
+    if (Directives && Arg.equals_insensitive("on"))
+      Directives->HeapStats = true;
+    return;
+  }
+
   // {$longstrings on|off}: the long form of {$H+|-}.
   if (Word.equals_insensitive("longstrings") &&
       (Arg.equals_insensitive("on") || Arg.equals_insensitive("off"))) {

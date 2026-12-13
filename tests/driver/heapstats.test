@@ -1,0 +1,22 @@
+; {$heapstats on}: the program counts its heap blocks and bytes (GetHeapStatus,
+; GetFPCHeapStatus, MemSize). The counters cost a little for each allocation
+; or free, so they start off: 0 without the directive. One flag for the whole
+; module, wherever it stands: in a unit as well.
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/*.pas %t.dir
+; RUN: %p3 --mode=objfpc %t.dir/off.pas -o %t.dir/off
+; RUN: %t.dir/off | FileCheck --check-prefix=OFF %s
+; OFF: 0
+; RUN: %p3 --mode=objfpc %t.dir/on.pas -o %t.dir/on
+; RUN: %t.dir/on | FileCheck --check-prefix=ON %s
+; ON: TRUE
+; ON-NEXT: 0
+; RUN: %p3 --mode=objfpc -O2 %t.dir/on.pas -o %t.dir/on2
+; RUN: %t.dir/on2 | FileCheck --check-prefix=ON %s
+; RUN: %p3 --mode=objfpc %t.dir/viaunit.pas -o %t.dir/viaunit
+; RUN: %t.dir/viaunit | FileCheck --check-prefix=UNIT %s
+; UNIT: TRUE
+; RUN: %p3 --mode=objfpc -c %t.dir/counted.pas -o %t.dir/counted.o
+; RUN: %p3 --mode=objfpc -fseparate-units %t.dir/viaunit.pas -o %t.dir/separate
+; RUN: %t.dir/separate | FileCheck --check-prefix=UNIT %s
+; RUN: not %p3 --mode=objfpc %t.dir/bad.pas -o %t.dir/bad 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: expected {$heapstats on} or {$heapstats off}

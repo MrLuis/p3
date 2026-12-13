@@ -40,7 +40,7 @@ type
   { swWrap: no directive; unchecked blocks: integer values converted to a
     narrower integer type wrap instead of being range-checked }
   TCheckSwitch = (swRange, swOverflow, swWrap, swTypedAddress, swPointerMath,
-                  swUnsafe, swMemTracking);
+                  swUnsafe, swMemTracking, swHeapStats);
 
   PIncludeFrame = ^TIncludeFrame;
   TIncludeFrame = record
@@ -193,6 +193,9 @@ procedure clearSafetyMarks;
   the state at loc (-1: the default). }
 procedure addCheckState(loc: TLoc; sw: TCheckSwitch; state: longint);
 function checkStateAt(sw: TCheckSwitch; loc: TLoc): longint;
+
+{ Does any file say $heapstats on? (one flag for the whole module) }
+function heapStatsRequested: boolean;
 
 { Is name (lower case) a reserved word in mode m? }
 function lexIsKeyword(const name: string; m: TLangMode): boolean;
@@ -643,6 +646,16 @@ end;
 function checkStateAt(sw: TCheckSwitch; loc: TLoc): longint;
 begin
   checkStateAt := directiveStateAt(sw, loc);
+end;
+
+function heapStatsRequested: boolean;
+var
+  i: longint;
+begin
+  heapStatsRequested := false;
+  for i := 0 to directives.count - 1 do
+    if PDirective(listGet(directives, i))^.sw = swHeapStats then
+      heapStatsRequested := true;
 end;
 
 function checkEnabled(sw: TCheckSwitch; loc: TLoc; default: boolean): boolean;
@@ -1942,6 +1955,19 @@ begin
     else
       diagError(locOf(lx, start), 'expected {$memtracking on}, {$memtracking off} ' +
                 'or {$memtracking default}');
+    exit;
+  end;
+  { $heapstats on | off: whether the program counts its heap blocks and
+    bytes (GetHeapStatus, MemSize). The counters cost about 1.6 ns for each
+    allocation or free, so they start off. A flag for the whole module,
+    wherever the directive stands. }
+  if word = 'heapstats' then
+  begin
+    arg := lowerStr(copyChars(lx, b, e));
+    if arg = 'on' then
+      addDirectiveState(lx, locOf(lx, start), swHeapStats, 1)
+    else if arg <> 'off' then
+      diagError(locOf(lx, start), 'expected {$heapstats on} or {$heapstats off}');
     exit;
   end;
   { $longstrings on / off: the long form of H+ and H- }

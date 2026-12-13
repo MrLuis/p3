@@ -56,6 +56,11 @@ public:
     Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe, MemTracking
   };
 
+  /// {$heapstats on}: the program counts its heap blocks and bytes (the
+  /// runtime's counters are off otherwise). One flag for the whole module,
+  /// wherever the directive stands.
+  bool HeapStats = false;
+
 private:
 public:
   /// A switch's state: off, on, checked (for PointerMath), or default.
