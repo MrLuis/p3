@@ -216,6 +216,8 @@ void __pas_at_exit(void (*fn)(void *)) {
   __pas_exit_fns = e;
 }
 
+extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
+
 void __pas_fini(void) {
   IO_GUARD();
   while (__pas_exit_fns) { /* (one may halt: each runs once) */
@@ -230,6 +232,13 @@ void __pas_fini(void) {
   if (fflush(stdout) != 0 || ferror(stdout)) {
     fputs("Runtime error: error writing to output\n", stderr);
     exit(1);
+  }  if (__pas_heap_report_on) {
+    int64_t st[4];
+    __pas_heap_stats(st);
+    if (st[0] > 0)
+      fprintf(stderr, "p3: memory leak: %" PRId64 " block%s, %" PRId64
+                      " bytes not freed\n",
+              st[0], st[0] == 1 ? "" : "s", st[1]);
   }
 }
 
@@ -1265,9 +1274,18 @@ int64_t __pas_heap_peak = 0;    /* most bytes live at once */
 int64_t __pas_heap_total = 0;   /* blocks ever made */
 int32_t __pas_heap_on = 0;      /* {$heapstats on}: counting */
 
+int32_t __pas_heap_report_on = 0; /* {$heapstats report} */
+
 /* Called at startup, before the first block, by a module with
  * {$heapstats on}: from then on blocks are counted. */
 void __pas_heap_stats_on(void) { __pas_heap_on = 1; }
+
+/* {$heapstats report}: counted, and a line on stderr at the end of the
+ * program for the blocks still live (the exit code is not changed). */
+void __pas_heap_stats_report(void) {
+  __pas_heap_on = 1;
+  __pas_heap_report_on = 1;
+}
 
 size_t __pas_heap_memsize(const void *p) {
   if (!p)

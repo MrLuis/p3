@@ -1,7 +1,9 @@
 ; {$heapstats on}: the program counts its heap blocks and bytes (GetHeapStatus,
 ; GetFPCHeapStatus, MemSize). The counters cost a little for each allocation
 ; or free, so they start off: 0 without the directive. One flag for the whole
-; module, wherever it stands: in a unit as well.
+; module, wherever it stands: in a unit as well. {$heapstats report} also
+; says, at the end of the program, how many blocks are still there (stderr; the
+; exit code does not change).
 ; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/*.pas %t.dir
 ; RUN: %p3 --mode=objfpc %t.dir/off.pas -o %t.dir/off
 ; RUN: %t.dir/off | FileCheck --check-prefix=OFF %s
@@ -19,4 +21,15 @@
 ; RUN: %p3 --mode=objfpc -fseparate-units %t.dir/viaunit.pas -o %t.dir/separate
 ; RUN: %t.dir/separate | FileCheck --check-prefix=UNIT %s
 ; RUN: not %p3 --mode=objfpc %t.dir/bad.pas -o %t.dir/bad 2>&1 | FileCheck --check-prefix=BAD %s
-; BAD: expected {$heapstats on} or {$heapstats off}
+; BAD: expected {$heapstats on}, {$heapstats off} or {$heapstats report}
+
+; RUN: %p3 --mode=objfpc %t.dir/leak.pas -o %t.dir/leak
+; RUN: %t.dir/leak 2>&1 | FileCheck --check-prefix=LEAK %s
+; LEAK: done
+; LEAK-NEXT: p3: memory leak: 1 block, {{[0-9]+}} bytes not freed
+; RUN: %t.dir/leak 2>/dev/null
+; RUN: %p3 --mode=objfpc -O2 %t.dir/leak.pas -o %t.dir/leak2
+; RUN: %t.dir/leak2 2>&1 | FileCheck --check-prefix=LEAK %s
+; RUN: %p3 --mode=objfpc %t.dir/clean.pas -o %t.dir/clean
+; RUN: %t.dir/clean 2>&1 | FileCheck --check-prefix=CLEAN --implicit-check-not=leak %s
+; CLEAN: done

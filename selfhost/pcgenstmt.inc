@@ -10614,6 +10614,7 @@ var
   entryType: PIRType;
   list: TV;
   heapOn, memOn: boolean;
+  heapLevel: longint;
   heapFn, memFn: PIRFunc;
   n: longint;
 
@@ -10643,7 +10644,8 @@ var
   end;
 
 begin
-  heapOn := heapStatsRequested;
+  heapLevel := heapStatsRequested;
+  heapOn := heapLevel > 0;
   memOn := usesCheckedPointers;
   if not heapOn and not memOn then
     exit;
@@ -10652,7 +10654,10 @@ begin
   memFn := nil;
   { declared first, as CodeGen.cpp does }
   if heapOn then
-    heapFn := makeCtor('__pas_heap_stats_on', 'heapstats.init');
+    if heapLevel = 2 then
+      heapFn := makeCtor('__pas_heap_stats_report', 'heapstats.init')
+    else
+      heapFn := makeCtor('__pas_heap_stats_on', 'heapstats.init');
   if memOn then
     memFn := makeCtor('__pas_memtracking_auto', 'memtracking.init');
   listInit(fields);

@@ -137,7 +137,8 @@ procedure Sleep(ms: longint);
   are 0, or the bytes in use. The counters cost about 1.6 ns for each
   allocation or free, so they start off: a program that reads them says
   heapstats on, in a directive (anywhere in the program, it counts from the
-  start). }
+  start). With heapstats report the program also says, at its end, how many
+  blocks are still there. }
 type
   THeapStatus = record
     TotalAddrSpace: Cardinal;

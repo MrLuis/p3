@@ -56,10 +56,12 @@ public:
     Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe, MemTracking
   };
 
-  /// {$heapstats on}: the program counts its heap blocks and bytes (the
-  /// runtime's counters are off otherwise). One flag for the whole module,
+  /// {$heapstats on|report}: the program counts its heap blocks and bytes
+  /// (the runtime's counters are off otherwise); report also says at the end
+  /// how many blocks are still there. One setting for the whole module,
   /// wherever the directive stands.
-  bool HeapStats = false;
+  enum HeapStatsMode { HeapStatsOff = 0, HeapStatsOn = 1, HeapStatsReport = 2 };
+  int HeapStats = HeapStatsOff;
 
 private:
 public:

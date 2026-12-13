@@ -194,8 +194,9 @@ procedure clearSafetyMarks;
 procedure addCheckState(loc: TLoc; sw: TCheckSwitch; state: longint);
 function checkStateAt(sw: TCheckSwitch; loc: TLoc): longint;
 
-{ Does any file say $heapstats on? (one flag for the whole module) }
-function heapStatsRequested: boolean;
+{ What the files say with $heapstats: 0 nothing (or off), 1 on, 2 report
+  (one setting for the whole module) }
+function heapStatsRequested: longint;
 
 { Is name (lower case) a reserved word in mode m? }
 function lexIsKeyword(const name: string; m: TLangMode): boolean;
@@ -648,14 +649,19 @@ begin
   checkStateAt := directiveStateAt(sw, loc);
 end;
 
-function heapStatsRequested: boolean;
+function heapStatsRequested: longint;
 var
-  i: longint;
+  i, level: longint;
+  d: PDirective;
 begin
-  heapStatsRequested := false;
+  level := 0;
   for i := 0 to directives.count - 1 do
-    if PDirective(listGet(directives, i))^.sw = swHeapStats then
-      heapStatsRequested := true;
+  begin
+    d := PDirective(listGet(directives, i));
+    if (d^.sw = swHeapStats) and (d^.state > level) then
+      level := d^.state;
+  end;
+  heapStatsRequested := level;
 end;
 
 function checkEnabled(sw: TCheckSwitch; loc: TLoc; default: boolean): boolean;
@@ -1957,17 +1963,21 @@ begin
                 'or {$memtracking default}');
     exit;
   end;
-  { $heapstats on | off: whether the program counts its heap blocks and
-    bytes (GetHeapStatus, MemSize). The counters cost about 1.6 ns for each
-    allocation or free, so they start off. A flag for the whole module,
+  { $heapstats on | off | report: whether the program counts its heap blocks
+    and bytes (GetHeapStatus, MemSize), and with report says at its end how
+    many blocks are still there. The counters cost about 1.6 ns for each
+    allocation or free, so they start off. One setting for the whole module,
     wherever the directive stands. }
   if word = 'heapstats' then
   begin
     arg := lowerStr(copyChars(lx, b, e));
     if arg = 'on' then
       addDirectiveState(lx, locOf(lx, start), swHeapStats, 1)
+    else if arg = 'report' then
+      addDirectiveState(lx, locOf(lx, start), swHeapStats, 2)
     else if arg <> 'off' then
-      diagError(locOf(lx, start), 'expected {$heapstats on} or {$heapstats off}');
+      diagError(locOf(lx, start), 'expected {$heapstats on}, {$heapstats off} ' +
+                'or {$heapstats report}');
     exit;
   end;
   { $longstrings on / off: the long form of H+ and H- }

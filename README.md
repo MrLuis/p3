@@ -836,6 +836,17 @@ begin
 end.
 ```
 
+`{$heapstats report}` counts too, and at the end of the program prints a line on
+stderr for the blocks still there (the exit code does not change):
+
+```
+p3: memory leak: 3 blocks, 72 bytes not freed
+```
+
+Only what the counters count is reported, so an object a global still holds at
+the end (an interface variable, as in Free Pascal) shows as not freed, and a
+string or a dynamic array never does.
+
 ### Unsafe regions
 
 `unsafe ... end` blocks and `unsafe(expr)` (contextual in `tp` and `objfpc`
