@@ -1102,8 +1102,10 @@ begin
   CompareStr := length(a) - length(b);
 end;
 
-{ CompareStr of the two lowercased (ASCII), without making them: a
-  character pair is lowercased only where it differs (and equal blocks,
+{ CompareStr of the two uppercased (ASCII), without making them, as Free
+  Pascal's CompareText orders them (the six characters between the capitals
+  and the small letters come after the capitals): a character pair is
+  uppercased only where it differs (and equal blocks,
   equal whatever the case, are skipped whole). }
 function CompareText(const a, b: string): longint;
 var
@@ -1121,10 +1123,10 @@ begin
     cb := b[i];
     if ca <> cb then
     begin
-      if (ca >= 'A') and (ca <= 'Z') then
-        ca := chr(ord(ca) + 32);
-      if (cb >= 'A') and (cb <= 'Z') then
-        cb := chr(ord(cb) + 32);
+      if (ca >= 'a') and (ca <= 'z') then
+        ca := chr(ord(ca) - 32);
+      if (cb >= 'a') and (cb <= 'z') then
+        cb := chr(ord(cb) - 32);
       if ca <> cb then
       begin
         CompareText := ord(ca) - ord(cb);
