@@ -824,15 +824,34 @@ end;
 { ---- segment patterns ---- }
 
 {$push}{$Q-}{$R-}
+type
+  TRouteBytes16 = vector[16] of Byte;
+
+{ 16 bytes at a time, then the rest one by one (route segments are mostly
+  shorter than 16, which is all the tail loop). }
 function SameBytes(const A, B: specialize TReadOnlySpan<Char>): Boolean; inline;
 var
-  i: Integer;
+  i, n: Integer;
+  va, vb: TRouteBytes16;
 begin
-  if Length(A) <> Length(B) then
+  n := Length(A);
+  if n <> Length(B) then
     exit(false);
-  for i := 0 to High(A) do
+  i := 0;
+  while i + 16 <= n do
+  begin
+    va := VectorLoad(TRouteBytes16, A, i);
+    vb := VectorLoad(TRouteBytes16, B, i);
+    if VectorMask(va <> vb) <> 0 then
+      exit(false);
+    i := i + 16;
+  end;
+  while i < n do
+  begin
     if A[i] <> B[i] then
       exit(false);
+    i := i + 1;
+  end;
   Result := true;
 end;
 {$pop}
