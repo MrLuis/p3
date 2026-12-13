@@ -44,3 +44,4 @@ HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 2\r\nC
 HTTP/1.1 302 Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 28\r\nConnection: keep-alive\r\nLocation: /there\r\n\r\n<a href="/there">Found</a>.\n
 block offsets: 0 wrong
 chunked in pieces: 0 differences
+safe paths: 100001101111010

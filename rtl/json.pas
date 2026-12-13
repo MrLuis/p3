@@ -2010,14 +2010,15 @@ end;
 
 procedure TJsonWriter.NewLine;
 var
-  I: Integer;
+  I, N: Integer;
 begin
   AddChar(FBuf, FLen, #10);
-  for I := 1 to FDepth do
-  begin
-    AddChar(FBuf, FLen, ' ');
-    AddChar(FBuf, FLen, ' ');
-  end;
+  N := FDepth * 2;
+  if FLen + N > Length(FBuf) then
+    SetLength(FBuf, Length(FBuf) * 2 + N + 64);
+  for I := 0 to N - 1 do
+    FBuf[FLen + I] := ' ';
+  Inc(FLen, N);
 end;
 
 { the comma and line break before a value (not after a key) }

@@ -65,6 +65,22 @@ begin
   Writeln('block offsets: ', bad, ' wrong');
 end;
 
+{ HttpSafePath: a segment that is exactly '..' (between / or \\) is refused }
+procedure SafePaths;
+const
+  Cases: array[0..13] of string = ('/a/b', '/a/../b', '..', '/..', '../x', '/a/..b',
+    '/a/b..', '/a\..\b', '/a/.../b', '', '/.', '/a/.', '/a/./b/..', '/a/b/');
+var
+  i: Integer;
+  r: string;
+begin
+  r := '';
+  for i := 0 to High(Cases) do
+    if HttpSafePath(Cases[i]) then r := r + '1' else r := r + '0';
+  if HttpSafePath('a' + #0 + 'b') then r := r + '1' else r := r + '0';
+  Writeln('safe paths: ', r);
+end;
+
 function Show(const S: string): string;
 var
   i: Integer;
@@ -227,5 +243,6 @@ begin
   Writeln(Show(C.Response));
   BlockOffsets;
   Pieces;
+  SafePaths;
   C.Free;
 end.

@@ -6,7 +6,7 @@
 }
 program rtlmath;
 uses math, sysutils;
-var zero: double;
+var zero, inf, ninf, nan: double; q: QWord;
 begin
   zero := 0;
   writeln(Floor(2.5),' ',Floor(-2.5),' ',Ceil(2.5),' ',Ceil(-2.5),' ',Floor(3.0),' ',Ceil(3.0),' ',Floor64(1e12+0.5),' ',Ceil64(-1e12-0.5));
@@ -17,5 +17,9 @@ begin
   writeln(Min(1,2),' ',Max(1,2),' ',Min(int64(-5),int64(5)),' ',Max(int64(-5),int64(5)),' ',Min(1.5,2.5):0:2,' ',Max(1.5,2.5):0:2);
   writeln(Sign(int64(-3)),' ',Sign(int64(0)),' ',Sign(int64(3)),' ',Sign(-3.5),' ',Sign(0.0),' ',Sign(3.5));
   writeln(InRange(5,1,9),' ',InRange(10,1,9),' ',InRange(1.5,1.0,2.0),' ',EnsureRange(10,1,9),' ',EnsureRange(0,1,9),' ',EnsureRange(5,1,9),' ',EnsureRange(9.5,1.0,2.0):0:2);
+  q := QWord($7FF0000000000000); Move(q, inf, 8);
+  q := QWord($FFF0000000000000); Move(q, ninf, 8);
+  q := QWord($7FF8000000000000); Move(q, nan, 8);
+  writeln(IsInfinite(inf),' ',IsInfinite(ninf),' ',IsInfinite(nan),' ',IsInfinite(0.0),' ',IsInfinite(1e308),' ',IsInfinite(5e-324),' ',IsInfinite(-1.5),' ',IsInfinite(1.7976931348623157e308));
   zero := zero + 0;
 end.
