@@ -618,12 +618,10 @@ end;
 
 function TCustomMemoryStream.GetMemory: pointer;
 begin
-  unsafe
   if length(FData) = 0 then
     Result := nil
   else
     Result := @FData[0];
-end;
 end;
 
 function TCustomMemoryStream.GetSize: int64;
@@ -649,7 +647,6 @@ function TCustomMemoryStream.Read(var Buffer; Count: longint): longint;
 var
   n: int64;
 begin
-  unsafe
   Result := 0;
   if (FPosition < 0) or (FPosition >= FSize) or (Count <= 0) then
     exit;
@@ -659,7 +656,6 @@ begin
   moveBytes(@FData[FPosition], @Buffer, n);
   FPosition := FPosition + n;
   Result := longint(n);
-end;
 end;
 
 function TCustomMemoryStream.WriteData(const Buffer; Count: longint): longint;
@@ -814,9 +810,7 @@ begin
   if FSize > 0 then
   begin
     SetLength(Result, FSize);
-    unsafe
-      moveBytes(@FData[0], @Result[1], FSize);
-    end;
+    moveBytes(@FData[0], @Result[1], FSize);
   end;
 end;
 
