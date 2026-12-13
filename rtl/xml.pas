@@ -1108,9 +1108,7 @@ constructor TXmlReader.CreateRange(const Text: string; Start, Len: Integer;
 begin
   inherited Create;
   FText := Text;
-  unsafe
   FP := PChar(FText);
-  end;
   if Start < 0 then Start := 0;
   if Start > Length(Text) then Start := Length(Text);
   if Len < 0 then Len := 0;
@@ -2525,9 +2523,7 @@ begin
     SetLength(FBlocks[B], DOM_BLOCK_SIZE);
   end;
   Inc(FUsed);
-  unsafe
   Result := @FBlocks[B][Idx];
-  end;
   Result^.Kind := K;
   Result^.Parent := nil;
   Result^.NameInSource := False;
@@ -2886,7 +2882,6 @@ begin
   if (N = nil) or (N^.Kind <> xkElement) or (N^.Count = 0) then
     Exit;
   QLen := Length(ChildName);
-  unsafe
   Q := PChar(ChildName);
   if N^.Count < 16 then
   begin
@@ -2911,7 +2906,6 @@ begin
     if RecNameEquals(Doc, C, Q, QLen) then
       Exit(C);
     Slot := (Slot + 1) and Mask;
-  end;
   end;
 end;
 
@@ -3500,7 +3494,6 @@ begin
     Exit(FindChildElement(Doc, N, ElemName));
   QLen := Length(ElemName);
   Seen := 0;
-  unsafe
   Q := PChar(ElemName);
   for I := 0 to N^.Count - 1 do
   begin
@@ -3511,7 +3504,6 @@ begin
         Exit(C);
       Inc(Seen);
     end;
-  end;
   end;
 end;
 
