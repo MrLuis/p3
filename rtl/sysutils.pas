@@ -1050,6 +1050,33 @@ begin
   equalPrefixLong := i;
 end;
 
+{ From the 0-based offset from, in blocks of 16 up to n: the offset where
+  the blocks first differ after their ASCII capitals are made small (or
+  where fewer than 16 are left). }
+function equalFoldedFrom(const a, b: string; from, n: longint): longint;
+var
+  i: longint;
+  va, vb: TScan16;
+  mask: QWord;
+begin
+  i := from;
+  while i + 16 <= n do
+  begin
+    va := VectorLoad(TScan16, a, 1 + i);
+    vb := VectorLoad(TScan16, b, 1 + i);
+    va := va + TScan16((va >= 65) and (va <= 90)) * 32;
+    vb := vb + TScan16((vb >= 65) and (vb <= 90)) * 32;
+    mask := VectorMask(va <> vb);
+    if mask <> 0 then
+    begin
+      equalFoldedFrom := i + CountTrailingZeros(mask);
+      exit;
+    end;
+    i := i + 16;
+  end;
+  equalFoldedFrom := i;
+end;
+
 {$inline on}
 function equalPrefix(const a, b: string; n: longint): longint; inline;
 begin
@@ -1086,8 +1113,10 @@ begin
   n := length(a);
   if length(b) < n then
     n := length(b);
-  for i := equalPrefix(a, b, n) + 1 to n do
+  i := equalPrefix(a, b, n);
+  while i < n do
   begin
+    i := i + 1;
     ca := a[i];
     cb := b[i];
     if ca <> cb then
@@ -1101,6 +1130,9 @@ begin
         CompareText := ord(ca) - ord(cb);
         exit;
       end;
+      { they differ only in case: on, 16 bytes at a time, in the folded text }
+      if n - i >= 16 then
+        i := equalFoldedFrom(a, b, i, n);
     end;
   end;
   CompareText := length(a) - length(b);
@@ -1250,6 +1282,7 @@ end;
 function posFromText(const sub, s: string; start: longint): longint;
 var
   i, j, last, m: longint;
+  mask: QWord;
   lo, up, ca, cb, sc: char;
   ok: boolean;
 begin
@@ -1267,6 +1300,21 @@ begin
   i := start;
   while i <= last do
   begin
+    { the next place s has the first letter of sub, in either case: 16
+      bytes at a time }
+    while i + 15 <= last do
+    begin
+      mask := VectorMask((VectorLoad(TScan16, s, i) = Ord(lo)) or
+                         (VectorLoad(TScan16, s, i) = Ord(up)));
+      if mask <> 0 then
+      begin
+        i := i + CountTrailingZeros(mask);
+        break;
+      end;
+      i := i + 16;
+    end;
+    if i > last then
+      break;
     sc := s[i];
     if (sc = lo) or (sc = up) then
     begin
