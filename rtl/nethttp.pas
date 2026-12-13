@@ -2558,12 +2558,10 @@ procedure ClientSendAll(Sock: TSocket; Tls: TTlsStream; const Data: string);
 begin
   if Data = '' then
     exit;
-  unsafe
   if Tls <> nil then
     Tls.WritePtr(@Data[1], Length(Data))
   else
     NetSendPtrDirect(Sock, @Data[1], Length(Data));
-  end;
 end;
 
 function HttpSingleRequest(const Method, Url, Body: string;
