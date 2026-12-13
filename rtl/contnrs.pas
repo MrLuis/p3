@@ -57,10 +57,10 @@ end;
 procedure TObjectList.Notify(Ptr: pointer; Action: TListNotification);
 begin
   unsafe
-  if FOwnsObjects and (Action = lnDeleted) then
-    TObject(Ptr).Free;
+    if FOwnsObjects and (Action = lnDeleted) then
+      TObject(Ptr).Free;
+  end;
   inherited Notify(Ptr, Action);
-end;
 end;
 
 function TObjectList.GetItem(Index: longint): TObject;

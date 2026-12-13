@@ -622,22 +622,22 @@ function BytesEqual(P, Q: PChar; N: Integer): Boolean; inline;
 var
   I: Integer;
 begin
-  unsafe
   I := 0;
-  while I + 8 <= N do
-  begin
-    if PQWord(P + I)^ <> PQWord(Q + I)^ then
-      Exit(False);
-    Inc(I, 8);
-  end;
-  while I < N do
-  begin
-    if P[I] <> Q[I] then
-      Exit(False);
-    Inc(I);
+  unsafe
+    while I + 8 <= N do
+    begin
+      if PQWord(P + I)^ <> PQWord(Q + I)^ then
+        Exit(False);
+      Inc(I, 8);
+    end;
+    while I < N do
+    begin
+      if P[I] <> Q[I] then
+        Exit(False);
+      Inc(I);
+    end;
   end;
   Result := True;
-  end;
 end;
 
 function SliceEqualsStr(const Src: string; Start, Len: Integer; const S: string): Boolean; inline;
@@ -656,14 +656,14 @@ var
   I: Integer;
   H: Cardinal;
 begin
-  unsafe
   H := 2166136261;
-  for I := 0 to Len - 1 do
-    H := (H xor Cardinal(Ord(P[I]))) * 16777619;
+  unsafe
+    for I := 0 to Len - 1 do
+      H := (H xor Cardinal(Ord(P[I]))) * 16777619;
+  end;
   if H = 0 then
     H := 1;
   Result := H;
-  end;
 end;
 
 procedure AddChars(var Buf: TXmlCharBuf; var Len: Integer;
@@ -2398,12 +2398,12 @@ var
   Q: PChar;
 begin
   N := Length(AttrNameStr);
-  unsafe
   Q := PChar(AttrNameStr);
-  for I := 0 to FAttrCount - 1 do
-    if (FAttrs[I].NameLen = N) and
-       ((N = 0) or BytesEqual(FP + FAttrs[I].NameStart, Q, N)) then
-      Exit(I);
+  unsafe
+    for I := 0 to FAttrCount - 1 do
+      if (FAttrs[I].NameLen = N) and
+         ((N = 0) or BytesEqual(FP + FAttrs[I].NameStart, Q, N)) then
+        Exit(I)
   end;
   Result := -1;
 end;
@@ -2918,21 +2918,21 @@ begin
   if (N = nil) or (N^.Kind <> xkElement) or (N^.AttrCount = 0) then
     Exit;
   QLen := Length(AttrNameStr);
-  unsafe
   Q := PChar(AttrNameStr);
-  for I := 0 to N^.AttrCount - 1 do
-    if N^.Attrs[I].NameInSource then
-    begin
-      if (N^.Attrs[I].NameLen = QLen) and
-         ((QLen = 0) or BytesEqual(PChar(Doc.FSource) + N^.Attrs[I].NameStart, Q, QLen)) then
-        Exit(I);
-    end
-    else
-    begin
-      if (Length(N^.Attrs[I].NameStr) = QLen) and
-         ((QLen = 0) or BytesEqual(PChar(N^.Attrs[I].NameStr), Q, QLen)) then
-        Exit(I);
-    end;
+  unsafe
+    for I := 0 to N^.AttrCount - 1 do
+      if N^.Attrs[I].NameInSource then
+      begin
+        if (N^.Attrs[I].NameLen = QLen) and
+           ((QLen = 0) or BytesEqual(PChar(Doc.FSource) + N^.Attrs[I].NameStart, Q, QLen)) then
+          Exit(I);
+      end
+      else
+      begin
+        if (Length(N^.Attrs[I].NameStr) = QLen) and
+           ((QLen = 0) or BytesEqual(PChar(N^.Attrs[I].NameStr), Q, QLen)) then
+          Exit(I);
+      end
   end;
 end;
 

@@ -811,14 +811,14 @@ var
   s: string;
   i: Integer;
 begin
-  unsafe
   if Len <= 0 then
     exit(Matches(''));
   SetLength(s, Len);
-  for i := 0 to Len - 1 do
-    s[i + 1] := P[i];
+  unsafe
+    for i := 0 to Len - 1 do
+      s[i + 1] := P[i];
+  end;
   Result := Matches(s);
-end;
 end;
 
 { ---- segment patterns ---- }

@@ -328,7 +328,6 @@ var
   end;
 
 begin
-  unsafe
   Used := 0;
   Kind := weNone;
   Data := '';
@@ -336,96 +335,98 @@ begin
   Result := false;
   if Len < 2 then
     exit;
-  b0 := Byte(P[0]);
-  b1 := Byte(P[1]);
-  fin := (b0 and $80) <> 0;
-  op := b0 and $0F;
-  masked := (b1 and $80) <> 0;
-  plen := b1 and $7F;
-  h := 2;
-  if plen = 126 then
-  begin
-    if Len < 4 then exit;
-    plen := (Int64(Byte(P[2])) shl 8) or Byte(P[3]);
-    h := 4;
-  end
-  else if plen = 127 then
-  begin
-    if Len < 10 then exit;
-    if (Byte(P[2]) and $80) <> 0 then
+  unsafe
+    b0 := Byte(P[0]);
+    b1 := Byte(P[1]);
+    fin := (b0 and $80) <> 0;
+    op := b0 and $0F;
+    masked := (b1 and $80) <> 0;
+    plen := b1 and $7F;
+    h := 2;
+    if plen = 126 then
     begin
-      Result := true;
-      Fail(WsProtocolError, 'a frame length with its top bit set');
+      if Len < 4 then exit;
+      plen := (Int64(Byte(P[2])) shl 8) or Byte(P[3]);
+      h := 4;
+    end
+    else if plen = 127 then
+    begin
+      if Len < 10 then exit;
+      if (Byte(P[2]) and $80) <> 0 then
+      begin
+        Result := true;
+        Fail(WsProtocolError, 'a frame length with its top bit set');
+        exit;
+      end;
+      plen := 0;
+      for i := 2 to 9 do
+        plen := (plen shl 8) or Byte(P[i]);
+      h := 10;
+    end;
+    { what can be refused before the payload is here }
+    Result := true;
+    if (b0 and $70) <> 0 then
+    begin
+      Fail(WsProtocolError, 'reserved bits set (no extension was agreed)');
       exit;
     end;
-    plen := 0;
-    for i := 2 to 9 do
-      plen := (plen shl 8) or Byte(P[i]);
-    h := 10;
-  end;
-  { what can be refused before the payload is here }
-  Result := true;
-  if (b0 and $70) <> 0 then
-  begin
-    Fail(WsProtocolError, 'reserved bits set (no extension was agreed)');
-    exit;
-  end;
-  if not (op in [OpCont, OpText, OpBinary, OpClose, OpPing, OpPong]) then
-  begin
-    Fail(WsProtocolError, 'unknown opcode ' + IntToStr(op));
-    exit;
-  end;
-  if masked <> Server then
-  begin
-    if Server then
-      Fail(WsProtocolError, 'a client frame that is not masked')
-    else
-      Fail(WsProtocolError, 'a server frame that is masked');
-    exit;
-  end;
-  if (op >= 8) and (not fin or (plen > 125)) then
-  begin
-    Fail(WsProtocolError, 'a control frame that is fragmented or longer than 125 bytes');
-    exit;
-  end;
-  if (op < 8) and (plen + Length(Msg) > WsLimits.MaxMessageBytes) then
-  begin
-    Fail(WsTooBig, 'a message larger than ' + IntToStr(WsLimits.MaxMessageBytes) + ' bytes');
-    exit;
-  end;
-  if (op = OpCont) and not InMessage then
-  begin
-    Fail(WsProtocolError, 'a continuation frame without a message');
-    exit;
-  end;
-  if (op in [OpText, OpBinary]) and InMessage then
-  begin
-    Fail(WsProtocolError, 'a new message before the last one ended');
-    exit;
-  end;
-  if masked then
-  begin
-    if Len < h + 4 then
+    if not (op in [OpCont, OpText, OpBinary, OpClose, OpPing, OpPong]) then
     begin
-      Result := false;
+      Fail(WsProtocolError, 'unknown opcode ' + IntToStr(op));
       exit;
     end;
-    for i := 0 to 3 do
-      mask[i] := Byte(P[h + i]);
-    h := h + 4;
-  end;
-  if Len - h < plen then
-  begin
-    Result := false;               { the payload is not all here yet }
-    exit;
-  end;
-  SetLength(payload, plen);
-  if plen > 0 then
-  begin
-    Move((P + h)^, payload[1], plen);
+    if masked <> Server then
+    begin
+      if Server then
+        Fail(WsProtocolError, 'a client frame that is not masked')
+      else
+        Fail(WsProtocolError, 'a server frame that is masked');
+      exit;
+    end;
+    if (op >= 8) and (not fin or (plen > 125)) then
+    begin
+      Fail(WsProtocolError, 'a control frame that is fragmented or longer than 125 bytes');
+      exit;
+    end;
+    if (op < 8) and (plen + Length(Msg) > WsLimits.MaxMessageBytes) then
+    begin
+      Fail(WsTooBig, 'a message larger than ' + IntToStr(WsLimits.MaxMessageBytes) + ' bytes');
+      exit;
+    end;
+    if (op = OpCont) and not InMessage then
+    begin
+      Fail(WsProtocolError, 'a continuation frame without a message');
+      exit;
+    end;
+    if (op in [OpText, OpBinary]) and InMessage then
+    begin
+      Fail(WsProtocolError, 'a new message before the last one ended');
+      exit;
+    end;
     if masked then
-      for i := 0 to plen - 1 do
-        payload[i + 1] := Chr(Ord(payload[i + 1]) xor mask[i mod 4]);
+    begin
+      if Len < h + 4 then
+      begin
+        Result := false;
+        exit;
+      end;
+      for i := 0 to 3 do
+        mask[i] := Byte(P[h + i]);
+      h := h + 4;
+    end;
+    if Len - h < plen then
+    begin
+      Result := false;               { the payload is not all here yet }
+      exit;
+    end;
+    SetLength(payload, plen);
+    if plen > 0 then
+    begin
+      Move((P + h)^, payload[1], plen);
+      if masked then
+        for i := 0 to plen - 1 do
+          payload[i + 1] := Chr(Ord(payload[i + 1]) xor mask[i mod 4]);
+    end;
   end;
   Used := h + Integer(plen);
 
@@ -489,7 +490,6 @@ begin
       Kind := weMessage;
     end;
   end;
-end;
 end;
 
 { ---- TWebSocket ---- }

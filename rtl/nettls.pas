@@ -446,30 +446,30 @@ begin
   if Path = '' then
     exit;
   unsafe
-  f := c_fopen(PAnsiChar(Path), 'rb');
-  if f = nil then
-    exit;
-  total := 0;
-  cap := 0;
-  while true do
-  begin
-    got := c_fread(@buf[0], 1, SizeOf(buf), f);
-    if got = 0 then
-      break;
-    if total + Integer(got) > cap then
+    f := c_fopen(PAnsiChar(Path), 'rb');
+    if f = nil then
+      exit;
+    total := 0;
+    cap := 0;
+    while true do
     begin
-      if cap < 16384 then cap := 16384;
-      while cap < total + Integer(got) do
-        cap := cap * 2;
-      SetLength(Data, cap);
+      got := c_fread(@buf[0], 1, SizeOf(buf), f);
+      if got = 0 then
+        break;
+      if total + Integer(got) > cap then
+      begin
+        if cap < 16384 then cap := 16384;
+        while cap < total + Integer(got) do
+          cap := cap * 2;
+        SetLength(Data, cap);
+      end;
+      Move(buf[0], Data[total + 1], Integer(got));
+      total := total + Integer(got);
     end;
-    Move(buf[0], Data[total + 1], Integer(got));
-    total := total + Integer(got);
+    c_fclose(f);
   end;
-  c_fclose(f);
   SetLength(Data, total);
   Result := true;
-  end;
 end;
 
 function TlsUnixNow: Int64;
@@ -2457,17 +2457,17 @@ end;
 
 function TlsSystemRoots: TTlsRootStore;
 begin
-  unsafe
   if GSystemRoots <> nil then
     exit(GSystemRoots);
-  pas_mutex_lock(GSystemRootsMutex);
-  try
-    if GSystemRoots = nil then
-      GSystemRoots := LoadSystemRootStore;
-    Result := GSystemRoots;
-  finally
-    pas_mutex_unlock(GSystemRootsMutex);
-  end;
+  unsafe
+    pas_mutex_lock(GSystemRootsMutex);
+    try
+      if GSystemRoots = nil then
+        GSystemRoots := LoadSystemRootStore;
+      Result := GSystemRoots;
+    finally
+      pas_mutex_unlock(GSystemRootsMutex);
+    end
   end;
 end;
 
