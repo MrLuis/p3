@@ -4403,22 +4403,18 @@ end;
 
 function TlsSockRecv(S: TSocket; Buf: Pointer; Max: Integer): LongInt;
 begin
-  unsafe
   if pas_in_task <> 0 then
     Result := NetReadIntoDirect(S, Buf, Max)
   else
     Result := Wait(NetReadInto(S, Buf, Max));
-  end;
 end;
 
 procedure TlsSockSend(S: TSocket; Buf: Pointer; Len: Integer);
 begin
-  unsafe
   if pas_in_task <> 0 then
     NetSendPtrDirect(S, Buf, Len)
   else
     Wait(NetSendPtr(S, Buf, Len));
-  end;
 end;
 
 procedure TTlsStream.FlushOutbound;
@@ -4430,9 +4426,7 @@ begin
   wire := FEngine.TakeOutbound;
   if wire <> '' then
   begin
-    unsafe
     TlsSockSend(FSock, @wire[1], Length(wire));
-    end;
   end;
 end;
 
@@ -4441,7 +4435,6 @@ var
   buf: array[0..16383] of Byte;
   n: LongInt;
 begin
-  unsafe
   n := TlsSockRecv(FSock, @buf[0], SizeOf(buf));
   if n <= 0 then
   begin
@@ -4451,7 +4444,6 @@ begin
     exit;
   end;
   FEngine.FeedCiphertext(@buf[0], Integer(n));
-  end;
   if FEngine.HasOutbound then
   begin
     try
@@ -4505,9 +4497,7 @@ begin
   if Max <= 0 then
     exit('');
   SetLength(Result, Max);
-  unsafe
   n := ReadInto(@Result[1], Max);
-  end;
   SetLength(Result, n);
 end;
 
@@ -4525,9 +4515,7 @@ procedure TTlsStream.WriteAll(const S: string);
 begin
   if S = '' then
     exit;
-  unsafe
   WritePtr(@S[1], Length(S));
-  end;
 end;
 
 procedure TTlsStream.RequestKeyUpdate(RequestPeer: Boolean);
@@ -4649,9 +4637,7 @@ begin
   wire := FEngine.TakeOutbound;
   if wire <> '' then
   begin
-    unsafe
     C.WriteRaw(@wire[1], Length(wire));
-    end;
   end;
 end;
 
@@ -4685,9 +4671,7 @@ begin
     plain := FEngine.TakePlaintext;
     if plain <> '' then
     begin
-      unsafe
       C.AppendInput(@plain[1], Length(plain));
-      end;
       Result := true;
     end;
   end;
@@ -4744,9 +4728,7 @@ begin
 end;
 
 initialization
-  unsafe
   GSystemRoots := nil;
   GSystemRootsMutex := pas_mutex_new;
-  end;
 {$ENDIF}
 end.
