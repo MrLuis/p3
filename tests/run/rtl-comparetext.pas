@@ -1,9 +1,10 @@
 { CompareText and SameText: the sign of the result for 300,000 random pairs
-  (lengths 0 to 79, no [ \ ] ^ _ or backtick, capitals and small letters swapped here and there, one
+  (lengths 0 to 79, capitals and small letters swapped here and there, one
   byte changed, a tail added), and the pairs that matter for the 16-byte
   blocks: a difference in case before, inside and after a block, at the
   last byte, and a prefix. Output identical to Free Pascal 3.2.2's
-  (fpc -Mobjfpc -Sh-).
+  (fpc -Mobjfpc -Sh-): CompareText orders by the capitals, so [ \ ] ^ _ and
+  the backtick come after all the letters. Every pair of single bytes too.
   RUN: %p3 --mode=objfpc %s -o %t
   RUN: %t | diff - %S/rtl-comparetext.expected
   RUN: %p3 --mode=objfpc -O2 %s -o %t.fast
@@ -41,17 +42,9 @@ begin
     end;
 end;
 
-{ a character of ' ' to '~' but [ \ ] ^ _ and the backtick: between the
-  capitals and the small letters, Free Pascal and p3 order them differently
-  against a letter (it compares the capitals, p3 the small letters) }
 function Pick: char;
-var
-  c: Integer;
 begin
-  repeat
-    c := 32 + Rnd(95);
-  until (c < 91) or (c > 96);
-  Result := Chr(c);
+  Result := Chr(32 + Rnd(95));
 end;
 
 function Sign(r: Integer): Integer;
@@ -84,7 +77,17 @@ begin
     b := Swap(base, 100);
     b[j] := '#';
     Show(a, b);
+    b[j] := '_';
+    Show(a, b);
     Show(Swap(base, 30), Copy(base, 1, j));
+  end;
+  { every pair of single bytes: a hash of the signs of each row }
+  for i := 0 to 255 do
+  begin
+    h := 0;
+    for j := 0 to 255 do
+      h := (h * 3 + Sign(CompareText(Chr(i), Chr(j))) + 1) and $FFFFFF;
+    Writeln('row ', i, ' ', h);
   end;
   h := 0;
   for i := 1 to 300000 do
