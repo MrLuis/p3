@@ -223,7 +223,8 @@ end;
 
 function IsInfinite(x: double): boolean;
 begin
-  IsInfinite := (x = x) and (x <> 0.0) and (x / 2.0 = x);
+  { x - x is 0 for a finite x, NaN for an infinity (a NaN fails x = x) }
+  IsInfinite := (x = x) and (x - x <> 0.0);
 end;
 
 function Sum(const data: array of double): double;

@@ -642,16 +642,17 @@ end;
 
 function HttpSafePath(const P: string): Boolean;
 var
-  i, start: Integer;
+  i, start, n: Integer;
 begin
   Result := false;
   if Pos(#0, P) > 0 then
     exit;
   start := 1;
-  for i := 1 to Length(P) + 1 do
-    if (i > Length(P)) or (P[i] = '/') or (P[i] = '\') then
+  n := Length(P);
+  for i := 1 to n + 1 do
+    if (i > n) or (P[i] = '/') or (P[i] = '\') then
     begin
-      if Copy(P, start, i - start) = '..' then
+      if (i - start = 2) and (P[start] = '.') and (P[start + 1] = '.') then
         exit;
       start := i + 1;
     end;
