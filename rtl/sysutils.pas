@@ -582,7 +582,6 @@ var
   at, p, q, e, nd, o, i, ae: longint;
   negative, negExp: boolean;
 begin
-  unsafe
   if value <> value then
   begin
     FloatToStr := 'Nan';
@@ -601,126 +600,127 @@ begin
     FloatToStr := '0';
     exit;
   end;
-  sys_format_double(@buf[0], 64, value, precision);
-  negative := buf[0] = '-';
-  at := 0;
-  if negative then
-    at := 1;
-  { the digits: buf[at] and what follows the '.' up to the 'e' }
-  p := at + 2;
-  while buf[p] <> 'e' do
-    p := p + 1;
-  dg[0] := buf[at];
-  nd := 1;
-  for i := at + 2 to p - 1 do
-  begin
-    dg[nd] := buf[i];
-    nd := nd + 1;
-  end;
-  { the exponent: a sign and the digits up to the end }
-  negExp := buf[p + 1] = '-';
-  e := 0;
-  q := p + 2;
-  while buf[q] <> #0 do
-  begin
-    e := e * 10 + (ord(buf[q]) - ord('0'));
-    q := q + 1;
-  end;
-  if negExp then
-    e := -e;
-  while (nd > 1) and (dg[nd - 1] = '0') do
-    nd := nd - 1;
-  o := 0;
-  if negative then
-  begin
-    outb[o] := '-';
-    o := o + 1;
-  end;
-  if (e < -5) or (e >= precision) then
-  begin
-    outb[o] := dg[0];
-    o := o + 1;
-    if nd > 1 then
+  unsafe
+    sys_format_double(@buf[0], 64, value, precision);
+    negative := buf[0] = '-';
+    at := 0;
+    if negative then
+      at := 1;
+    { the digits: buf[at] and what follows the '.' up to the 'e' }
+    p := at + 2;
+    while buf[p] <> 'e' do
+      p := p + 1;
+    dg[0] := buf[at];
+    nd := 1;
+    for i := at + 2 to p - 1 do
     begin
+      dg[nd] := buf[i];
+      nd := nd + 1;
+    end;
+    { the exponent: a sign and the digits up to the end }
+    negExp := buf[p + 1] = '-';
+    e := 0;
+    q := p + 2;
+    while buf[q] <> #0 do
+    begin
+      e := e * 10 + (ord(buf[q]) - ord('0'));
+      q := q + 1;
+    end;
+    if negExp then
+      e := -e;
+    while (nd > 1) and (dg[nd - 1] = '0') do
+      nd := nd - 1;
+    o := 0;
+    if negative then
+    begin
+      outb[o] := '-';
+      o := o + 1;
+    end;
+    if (e < -5) or (e >= precision) then
+    begin
+      outb[o] := dg[0];
+      o := o + 1;
+      if nd > 1 then
+      begin
+        outb[o] := '.';
+        o := o + 1;
+        for i := 1 to nd - 1 do
+        begin
+          outb[o] := dg[i];
+          o := o + 1;
+        end;
+      end;
+      outb[o] := 'E';
+      o := o + 1;
+      ae := e;
+      if e < 0 then
+      begin
+        outb[o] := '-';
+        o := o + 1;
+        ae := -e;
+      end;
+      if ae >= 100 then
+      begin
+        outb[o] := chr(ord('0') + ae div 100);
+        o := o + 1;
+      end;
+      if ae >= 10 then
+      begin
+        outb[o] := chr(ord('0') + (ae div 10) mod 10);
+        o := o + 1;
+      end;
+      outb[o] := chr(ord('0') + ae mod 10);
+      o := o + 1;
+    end
+    else if e < 0 then
+    begin
+      outb[o] := '0';
+      outb[o + 1] := '.';
+      o := o + 2;
+      for i := 1 to -e - 1 do
+      begin
+        outb[o] := '0';
+        o := o + 1;
+      end;
+      for i := 0 to nd - 1 do
+      begin
+        outb[o] := dg[i];
+        o := o + 1;
+      end;
+    end
+    else if nd <= e + 1 then
+    begin
+      for i := 0 to nd - 1 do
+      begin
+        outb[o] := dg[i];
+        o := o + 1;
+      end;
+      for i := nd to e do
+      begin
+        outb[o] := '0';
+        o := o + 1;
+      end;
+    end
+    else
+    begin
+      for i := 0 to e do
+      begin
+        outb[o] := dg[i];
+        o := o + 1;
+      end;
       outb[o] := '.';
       o := o + 1;
-      for i := 1 to nd - 1 do
+      for i := e + 1 to nd - 1 do
       begin
         outb[o] := dg[i];
         o := o + 1;
       end;
     end;
-    outb[o] := 'E';
-    o := o + 1;
-    ae := e;
-    if e < 0 then
-    begin
-      outb[o] := '-';
-      o := o + 1;
-      ae := -e;
-    end;
-    if ae >= 100 then
-    begin
-      outb[o] := chr(ord('0') + ae div 100);
-      o := o + 1;
-    end;
-    if ae >= 10 then
-    begin
-      outb[o] := chr(ord('0') + (ae div 10) mod 10);
-      o := o + 1;
-    end;
-    outb[o] := chr(ord('0') + ae mod 10);
-    o := o + 1;
-  end
-  else if e < 0 then
-  begin
-    outb[o] := '0';
-    outb[o + 1] := '.';
-    o := o + 2;
-    for i := 1 to -e - 1 do
-    begin
-      outb[o] := '0';
-      o := o + 1;
-    end;
-    for i := 0 to nd - 1 do
-    begin
-      outb[o] := dg[i];
-      o := o + 1;
-    end;
-  end
-  else if nd <= e + 1 then
-  begin
-    for i := 0 to nd - 1 do
-    begin
-      outb[o] := dg[i];
-      o := o + 1;
-    end;
-    for i := nd to e do
-    begin
-      outb[o] := '0';
-      o := o + 1;
-    end;
-  end
-  else
-  begin
-    for i := 0 to e do
-    begin
-      outb[o] := dg[i];
-      o := o + 1;
-    end;
-    outb[o] := '.';
-    o := o + 1;
-    for i := e + 1 to nd - 1 do
-    begin
-      outb[o] := dg[i];
-      o := o + 1;
-    end;
+    r := '';
+    SetLengthRaw(r, o);
+    move(outb[0], r[1], o);
   end;
-  r := '';
-  SetLengthRaw(r, o);
-  move(outb[0], r[1], o);
   FloatToStr := r;
-end;
 end;
 
 function TryStrToFloat(const s: string; var value: double): boolean;
@@ -730,7 +730,6 @@ var
   v: double;
   word: boolean;
 begin
-  unsafe
   TryStrToFloat := false;
   value := 0.0;
   tmp := Trim(s);
@@ -750,11 +749,12 @@ begin
     for i := 1 to length(tmp) do
       if not (tmp[i] in ['0'..'9', '.', 'e', 'E', '+', '-']) then
         exit;
-  if sys_parse_double(pchar(tmp), v) = 0 then
-    exit;
+  unsafe
+    if sys_parse_double(pchar(tmp), v) = 0 then
+      exit;
+  end;
   value := v;
   TryStrToFloat := true;
-end;
 end;
 
 function StrToFloat(const s: string): double;
@@ -1543,9 +1543,9 @@ var
   s: string;
 begin
   unsafe
-  pas_format(@s, pointer(fmt), pointer(args));
+    pas_format(@s, pointer(fmt), pointer(args));
+  end;
   Format := s;
-end;
 end;
 
 { The directory separators, and on Windows the drive separator, that end
@@ -1835,9 +1835,9 @@ var
   f: TTimeFields;
 begin
   unsafe
-  sys_localtime(f);
+    sys_localtime(f);
+  end;
   Now := EncodeDate(f[0], f[1], f[2]) + EncodeTime(f[3], f[4], f[5], f[6]);
-end;
 end;
 
 function Date: TDateTime;
@@ -1845,9 +1845,9 @@ var
   f: TTimeFields;
 begin
   unsafe
-  sys_localtime(f);
+    sys_localtime(f);
+  end;
   Date := EncodeDate(f[0], f[1], f[2]);
-end;
 end;
 
 function Time: TDateTime;
@@ -1855,9 +1855,9 @@ var
   f: TTimeFields;
 begin
   unsafe
-  sys_localtime(f);
+    sys_localtime(f);
+  end;
   Time := EncodeTime(f[3], f[4], f[5], f[6]);
-end;
 end;
 
 { whether fmt asks for a 12-hour clock: am/pm, a/p or ampm outside quotes }

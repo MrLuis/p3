@@ -439,28 +439,28 @@ function kevent(kq: cint; changes: PKEvent; nchanges: cint; events: PKEvent;
 
 destructor TLoopConn.Destroy;
 begin
-  unsafe
   Codec.Free;
-  if FIn <> nil then FreeMem(FIn);
-  if FOut <> nil then FreeMem(FOut);
+  unsafe
+    if FIn <> nil then FreeMem(FIn);
+    if FOut <> nil then FreeMem(FOut);
+  end;
   inherited Destroy;
-end;
 end;
 
 procedure TLoopConn.Grow(var Buf: PAnsiChar; var Cap: Integer; Need: Integer);
 var
   n: Integer;
 begin
-  unsafe
   if Need <= Cap then
     exit;
   n := Cap;
   if n < 4096 then n := 4096;
   while n < Need do
     n := n * 2;
-  ReallocMem(Buf, n);
+  unsafe
+    ReallocMem(Buf, n);
+  end;
   Cap := n;
-end;
 end;
 
 function TLoopConn.InPtr: PAnsiChar;
@@ -479,12 +479,12 @@ function TLoopConn.InText: string;
 var
   t: string;
 begin
-  unsafe
   SetLength(t, FInLen - FInOff);
-  if FInLen > FInOff then
-    Move((FIn + FInOff)^, t[1], FInLen - FInOff);
+  unsafe
+    if FInLen > FInOff then
+      Move((FIn + FInOff)^, t[1], FInLen - FInOff);
+  end;
   Result := t;
-end;
 end;
 
 { Consume only moves a cursor: the bytes left are moved down once, when more
@@ -492,20 +492,20 @@ end;
   message. }
 procedure TLoopConn.Consume(N: Integer);
 begin
-  unsafe
   if N <= 0 then
     exit;
-  if N >= FInLen - FInOff then
-  begin
-    FInLen := 0;
-    FInOff := 0;
-    FreeMem(FIn);          { idle: no buffer }
-    FIn := nil;
-    FInCap := 0;
-    exit;
+  unsafe
+    if N >= FInLen - FInOff then
+    begin
+      FInLen := 0;
+      FInOff := 0;
+      FreeMem(FIn);          { idle: no buffer }
+      FIn := nil;
+      FInCap := 0;
+      exit;
+    end;
   end;
   FInOff := FInOff + N;
-end;
 end;
 
 { changed outside its own callback: the loop finishes it after this one }
@@ -520,25 +520,25 @@ end;
 
 procedure TLoopConn.AppendInput(P: Pointer; N: Integer);
 begin
-  unsafe
   if (N <= 0) or FClosed then
     exit;
   Grow(FIn, FInCap, FInLen + N);
-  Move(PAnsiChar(P)^, (FIn + FInLen)^, N);
+  unsafe
+    Move(PAnsiChar(P)^, (FIn + FInLen)^, N);
+  end;
   FInLen := FInLen + N;
-end;
 end;
 
 procedure TLoopConn.WriteRaw(P: Pointer; N: Integer);
 begin
-  unsafe
   if (N <= 0) or FClosed then
     exit;
   Grow(FOut, FOutCap, FOutLen + N);
-  Move(PAnsiChar(P)^, (FOut + FOutLen)^, N);
+  unsafe
+    Move(PAnsiChar(P)^, (FOut + FOutLen)^, N);
+  end;
   FOutLen := FOutLen + N;
   Touched;
-end;
 end;
 
 procedure TLoopConn.MarkPeerClosed;
@@ -830,24 +830,53 @@ var
   got: Boolean;
   raw: array[0..16383] of Byte;
 begin
-  unsafe
   got := false;
-  if C.FInOff > 0 then
-  begin
-    C.FInLen := C.FInLen - C.FInOff;
-    Move((C.FIn + C.FInOff)^, C.FIn^, C.FInLen);
-    C.FInOff := 0;
-  end;
-  if C.Codec <> nil then
-  begin
-    while not C.FPeerClosed and not C.FClosed and not C.FClosing do
+  unsafe
+    if C.FInOff > 0 then
     begin
-      n := c_recv(C.FSock, @raw[0], sizeof(raw), 0);
+      C.FInLen := C.FInLen - C.FInOff;
+      Move((C.FIn + C.FInOff)^, C.FIn^, C.FInLen);
+      C.FInOff := 0;
+    end;
+    if C.Codec <> nil then
+    begin
+      while not C.FPeerClosed and not C.FClosed and not C.FClosing do
+      begin
+        n := c_recv(C.FSock, @raw[0], sizeof(raw), 0);
+        if n > 0 then
+        begin
+          C.FLastIO := FNow;
+          if C.Codec.OnRecv(C, @raw[0], Integer(n)) then
+            got := true;
+          if C.FInLen > FServer.MaxInput then
+          begin
+            C.Abort;
+            Finish(C);
+            exit;
+          end;
+        end
+        else if (n < 0) and (errno = EINTR) then
+          continue
+        else if (n < 0) and (errno = EAGAIN) then
+          break
+        else
+        begin
+          C.FPeerClosed := true;
+          if C.Codec.OnRecv(C, nil, 0) then
+            got := true;
+        end;
+      end;
+    end
+    else
+    while not C.FPeerClosed do
+    begin
+      C.Grow(C.FIn, C.FInCap, C.FInLen + 16384);
+      n := c_recv(C.FSock, C.FIn + C.FInLen, C.FInCap - C.FInLen, 0);
       if n > 0 then
       begin
+        C.FInLen := C.FInLen + n;
         C.FLastIO := FNow;
-        if C.Codec.OnRecv(C, @raw[0], Integer(n)) then
-          got := true;
+        got := true;
         if C.FInLen > FServer.MaxInput then
         begin
           C.Abort;
@@ -861,44 +890,16 @@ begin
         break
       else
       begin
-        C.FPeerClosed := true;
-        if C.Codec.OnRecv(C, nil, 0) then
-          got := true;
+        C.FPeerClosed := true;    { (or broken: the same for the program) }
+        got := true;
       end;
     end;
-  end
-  else
-  while not C.FPeerClosed do
-  begin
-    C.Grow(C.FIn, C.FInCap, C.FInLen + 16384);
-    n := c_recv(C.FSock, C.FIn + C.FInLen, C.FInCap - C.FInLen, 0);
-    if n > 0 then
+    if (C.FInLen = 0) and (C.FIn <> nil) then
     begin
-      C.FInLen := C.FInLen + n;
-      C.FLastIO := FNow;
-      got := true;
-      if C.FInLen > FServer.MaxInput then
-      begin
-        C.Abort;
-        Finish(C);
-        exit;
-      end;
-    end
-    else if (n < 0) and (errno = EINTR) then
-      continue
-    else if (n < 0) and (errno = EAGAIN) then
-      break
-    else
-    begin
-      C.FPeerClosed := true;    { (or broken: the same for the program) }
-      got := true;
+      FreeMem(C.FIn);
+      C.FIn := nil;
+      C.FInCap := 0;
     end;
-  end;
-  if (C.FInLen = 0) and (C.FIn <> nil) then
-  begin
-    FreeMem(C.FIn);
-    C.FIn := nil;
-    C.FInCap := 0;
   end;
   if got and Assigned(FServer.OnData) and not C.FClosed then
   begin
@@ -907,7 +908,6 @@ begin
     FCurrent := nil;
   end;
   Finish(C);
-end;
 end;
 
 procedure TNetLoop.Sweep(Now: Int64);
@@ -1229,9 +1229,9 @@ end;
 function LoopThread(Arg: Pointer): Pointer; cdecl;
 begin
   unsafe
-  TNetLoop(Arg).Main;
+    TNetLoop(Arg).Main;
+  end;
   Result := nil;
-end;
 end;
 
 { ---- TNetLoopServer ---- }

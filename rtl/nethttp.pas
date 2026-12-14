@@ -362,17 +362,17 @@ var
   mask: QWord;
 begin
   unsafe
-  while i + 16 <= limit do
-  begin
-    mask := VectorMask(VectorLoad(THttpScan16, P + i) = 13);
-    if mask <> 0 then
-      exit(i + CountTrailingZeros(mask));
-    i := i + 16;
+    while i + 16 <= limit do
+    begin
+      mask := VectorMask(VectorLoad(THttpScan16, P + i) = 13);
+      if mask <> 0 then
+        exit(i + CountTrailingZeros(mask));
+      i := i + 16;
+    end;
+    while (i < limit) and ((P + i)^ <> #13) do
+      inc(i);
   end;
-  while (i < limit) and ((P + i)^ <> #13) do
-    inc(i);
   Result := i;
-end;
 end;
 
 { The start of the first CR LF CR LF in P[0, Len), or -1; hpHeadTooLarge
@@ -383,26 +383,26 @@ function FindHeadEnd(P: PAnsiChar; Len: Integer; out TooLarge: Boolean): Integer
 var
   i: Integer;
 begin
-  unsafe
   TooLarge := false;
   i := 0;
-  while true do
-  begin
-    i := FindCR(P, i, Len - 3);
-    if i >= Len - 3 then
-      break;
-    if i > HttpLimits.MaxHeadBytes then
+  unsafe
+    while true do
     begin
-      TooLarge := true;
-      exit(-1);
+      i := FindCR(P, i, Len - 3);
+      if i >= Len - 3 then
+        break;
+      if i > HttpLimits.MaxHeadBytes then
+      begin
+        TooLarge := true;
+        exit(-1);
+      end;
+      if ((P + i + 1)^ = #10) and ((P + i + 2)^ = #13) and ((P + i + 3)^ = #10) then
+        exit(i);
+      inc(i);
     end;
-    if ((P + i + 1)^ = #10) and ((P + i + 2)^ = #13) and ((P + i + 3)^ = #10) then
-      exit(i);
-    inc(i);
   end;
   TooLarge := Len > HttpLimits.MaxHeadBytes;
   Result := -1;
-end;
 end;
 
 {$IFDEF P3_OBJFPC}
@@ -425,14 +425,14 @@ function SameNoCaseBoth(P: PAnsiChar; Len: Integer; const S: string): Boolean;
 var
   i: Integer;
 begin
-  unsafe
   if Len <> Length(S) then
     exit(false);
-  for i := 0 to Len - 1 do
-    if LowerAscii((P + i)^) <> LowerAscii(S[i + 1]) then
-      exit(false);
+  unsafe
+    for i := 0 to Len - 1 do
+      if LowerAscii((P + i)^) <> LowerAscii(S[i + 1]) then
+        exit(false);
+  end;
   Result := true;
-end;
 end;
 
 { Span equals S, case-insensitive (S lowercase) }
@@ -454,14 +454,14 @@ function SameNoCase(P: PAnsiChar; Len: Integer; const S: string): Boolean;
 var
   i: Integer;
 begin
-  unsafe
   if Len <> Length(S) then
     exit(false);
-  for i := 0 to Len - 1 do
-    if LowerAscii((P + i)^) <> S[i + 1] then
-      exit(false);
+  unsafe
+    for i := 0 to Len - 1 do
+      if LowerAscii((P + i)^) <> S[i + 1] then
+        exit(false);
+  end;
   Result := true;
-end;
 end;
 
 function HexDigit(c: AnsiChar): Integer;
@@ -528,7 +528,6 @@ var
     end;
   end;
 begin
-  unsafe
   { two passes: the length, then the text, so the result is made once }
   n := Length(S);
   for i := 1 to Length(S) do
@@ -545,21 +544,22 @@ begin
   end;
   SetLength(r, n);
   p := PAnsiChar(r);
-  for i := 1 to Length(S) do
-    case S[i] of
-      '&': Put('&amp;');
-      '<': Put('&lt;');
-      '>': Put('&gt;');
-      '"': Put('&quot;');
-      '''': Put('&#39;');
-    else
-      begin
-        p^ := S[i];
-        Inc(p);
+  unsafe
+    for i := 1 to Length(S) do
+      case S[i] of
+        '&': Put('&amp;');
+        '<': Put('&lt;');
+        '>': Put('&gt;');
+        '"': Put('&quot;');
+        '''': Put('&#39;');
+      else
+        begin
+          p^ := S[i];
+          Inc(p);
+        end;
       end;
-    end;
-  Result := r;
   end;
+  Result := r;
 end;
 
 function HttpStatusText(Code: Integer): string;
@@ -666,23 +666,23 @@ function HasToken(P: PAnsiChar; Len: Integer; const Tok: string): Boolean;
 var
   i, s, e: Integer;
 begin
-  unsafe
   i := 0;
-  while i < Len do
-  begin
-    while (i < Len) and ((P + i)^ in [' ', #9, ',']) do
-      inc(i);
-    s := i;
-    while (i < Len) and ((P + i)^ <> ',') do
-      inc(i);
-    e := i;
-    while (e > s) and ((P + e - 1)^ in [' ', #9]) do
-      dec(e);
-    if SameNoCase(P + s, e - s, Tok) then
-      exit(true);
+  unsafe
+    while i < Len do
+    begin
+      while (i < Len) and ((P + i)^ in [' ', #9, ',']) do
+        inc(i);
+      s := i;
+      while (i < Len) and ((P + i)^ <> ',') do
+        inc(i);
+      e := i;
+      while (e > s) and ((P + e - 1)^ in [' ', #9]) do
+        dec(e);
+      if SameNoCase(P + s, e - s, Tok) then
+        exit(true);
+    end;
   end;
   Result := false;
-end;
 end;
 
 { a chunked body from P[0..Len): hpOk with Used and the decoded Body.
@@ -698,100 +698,100 @@ var
   i, n, d, size, total, k, at: Integer;
   b: string;
 begin
-  unsafe
   Used := 0;
   Body := '';
   total := ResumeTotal;
   i := ResumeI;
-  while true do
-  begin
-    { a chunk starts here (a boundary a later call can start from) }
-    ResumeI := i;
-    ResumeTotal := total;
-    { size in hex [; extensions] CRLF }
-    size := 0;
-    n := 0;
-    while i < Len do
+  unsafe
+    while true do
     begin
-      d := HexDigit((P + i)^);
-      if d < 0 then
-        break;
-      if size > HttpLimits.MaxBodyBytes then
-        exit(hpBodyTooLarge);
-      size := size * 16 + d;
-      inc(n);
-      inc(i);
-    end;
-    if i >= Len then
-      exit(hpIncomplete);
-    if n = 0 then
-      exit(hpBad);
-    while (i < Len) and ((P + i)^ <> #13) do   { (extensions: ignored) }
-    begin
-      if (P + i)^ = #10 then
+      { a chunk starts here (a boundary a later call can start from) }
+      ResumeI := i;
+      ResumeTotal := total;
+      { size in hex [; extensions] CRLF }
+      size := 0;
+      n := 0;
+      while i < Len do
+      begin
+        d := HexDigit((P + i)^);
+        if d < 0 then
+          break;
+        if size > HttpLimits.MaxBodyBytes then
+          exit(hpBodyTooLarge);
+        size := size * 16 + d;
+        inc(n);
+        inc(i);
+      end;
+      if i >= Len then
+        exit(hpIncomplete);
+      if n = 0 then
         exit(hpBad);
-      inc(i);
-    end;
-    if i + 1 >= Len then
-      exit(hpIncomplete);
-    if (P + i + 1)^ <> #10 then
-      exit(hpBad);
-    i := i + 2;
-    if size = 0 then
-      break;
-    total := total + size;
-    if total > HttpLimits.MaxBodyBytes then
-      exit(hpBodyTooLarge);
-    if i + size + 2 > Len then
-      exit(hpIncomplete);
-    i := i + size;
-    if ((P + i)^ <> #13) or ((P + i + 1)^ <> #10) then
-      exit(hpBad);
-    i := i + 2;
-  end;
-  { trailers (ignored) up to an empty line }
-  while true do
-  begin
-    if i + 1 >= Len then
-      exit(hpIncomplete);
-    if ((P + i)^ = #13) and ((P + i + 1)^ = #10) then
-    begin
+      while (i < Len) and ((P + i)^ <> #13) do   { (extensions: ignored) }
+      begin
+        if (P + i)^ = #10 then
+          exit(hpBad);
+        inc(i);
+      end;
+      if i + 1 >= Len then
+        exit(hpIncomplete);
+      if (P + i + 1)^ <> #10 then
+        exit(hpBad);
       i := i + 2;
-      break;
+      if size = 0 then
+        break;
+      total := total + size;
+      if total > HttpLimits.MaxBodyBytes then
+        exit(hpBodyTooLarge);
+      if i + size + 2 > Len then
+        exit(hpIncomplete);
+      i := i + size;
+      if ((P + i)^ <> #13) or ((P + i + 1)^ <> #10) then
+        exit(hpBad);
+      i := i + 2;
     end;
-    while (i + 1 < Len) and not (((P + i)^ = #13) and ((P + i + 1)^ = #10)) do
-      inc(i);
-    if i + 1 >= Len then
-      exit(hpIncomplete);
-    i := i + 2;
-  end;
-  { pass 2: the chunks are whole and well formed: copy them }
-  SetLengthRaw(b, total);
-  k := 0;
-  at := 0;
-  while true do
-  begin
-    size := 0;
-    while HexDigit((P + at)^) >= 0 do
+    { trailers (ignored) up to an empty line }
+    while true do
     begin
-      size := size * 16 + HexDigit((P + at)^);
-      inc(at);
+      if i + 1 >= Len then
+        exit(hpIncomplete);
+      if ((P + i)^ = #13) and ((P + i + 1)^ = #10) then
+      begin
+        i := i + 2;
+        break;
+      end;
+      while (i + 1 < Len) and not (((P + i)^ = #13) and ((P + i + 1)^ = #10)) do
+        inc(i);
+      if i + 1 >= Len then
+        exit(hpIncomplete);
+      i := i + 2;
     end;
-    while (P + at)^ <> #13 do
-      inc(at);
-    at := at + 2;
-    if size = 0 then
-      break;
-    Move((P + at)^, b[k + 1], size);
-    k := k + size;
-    at := at + size + 2;
+    { pass 2: the chunks are whole and well formed: copy them }
+    SetLengthRaw(b, total);
+    k := 0;
+    at := 0;
+    while true do
+    begin
+      size := 0;
+      while HexDigit((P + at)^) >= 0 do
+      begin
+        size := size * 16 + HexDigit((P + at)^);
+        inc(at);
+      end;
+      while (P + at)^ <> #13 do
+        inc(at);
+      at := at + 2;
+      if size = 0 then
+        break;
+      Move((P + at)^, b[k + 1], size);
+      k := k + size;
+      at := at + size + 2;
+    end;
   end;
   Body := b;
   ResumeI := 0;
   ResumeTotal := 0;
   Used := i;
   Result := hpOk;
-end;
 end;
 
 function HttpParseRequest(P: PAnsiChar; Len: Integer; C: THttpContext;
@@ -804,7 +804,6 @@ var
   bodyUsed: Integer;
   chunkBody: string;
 begin
-  unsafe
   Used := 0;
   { the head: up to the empty line }
   headEnd := FindHeadEnd(P, Len, tooLarge);
@@ -820,149 +819,151 @@ begin
   C.FPath := '';
   { the request line: METHOD SP target SP HTTP/1.x }
   lineEnd := FindCR(P, 0, headEnd + 2);
-  while (P + lineEnd + 1)^ <> #10 do
-    lineEnd := FindCR(P, lineEnd + 1, headEnd + 2);
-  sp1 := 0;
-  while (sp1 < lineEnd) and ((P + sp1)^ <> ' ') do
-  begin
-    if not ((P + sp1)^ in ['A'..'Z', 'a'..'z', '0'..'9', '!', '#', '$', '%', '&', '''',
-                           '*', '+', '-', '.', '^', '_', '`', '|', '~']) then
-      exit(hpBad);
-    inc(sp1);
-  end;
-  if (sp1 = 0) or (sp1 >= lineEnd) then
-    exit(hpBad);
-  sp2 := sp1 + 1;
-  while (sp2 < lineEnd) and ((P + sp2)^ <> ' ') do
-  begin
-    if Ord((P + sp2)^) <= 32 then
-      exit(hpBad);
-    inc(sp2);
-  end;
-  if (sp2 = sp1 + 1) or (sp2 >= lineEnd) then
-    exit(hpBad);
-  C.FMethod.Off := 0;
-  C.FMethod.Len := sp1;
-  C.FTarget.Off := sp1 + 1;
-  C.FTarget.Len := sp2 - sp1 - 1;
-  C.FVersion.Off := sp2 + 1;
-  C.FVersion.Len := lineEnd - sp2 - 1;
-  if not (((P + C.FTarget.Off)^ = '/') or
-          ((C.FTarget.Len = 1) and ((P + C.FTarget.Off)^ = '*'))) then
-    exit(hpBad);
-  if (C.FVersion.Len <> 8) or not SameNoCase(P + C.FVersion.Off, 5, 'http/') or
-     ((P + C.FVersion.Off + 6)^ <> '.') then
-    exit(hpBad);
-  if ((P + C.FVersion.Off + 5)^ <> '1') or not ((P + C.FVersion.Off + 7)^ in ['0', '1']) then
-    exit(hpBadVersion);
-  http11 := (P + C.FVersion.Off + 7)^ = '1';
-  C.FIsHead := (sp1 = 4) and (P^ = 'H') and ((P + 1)^ = 'E') and ((P + 2)^ = 'A') and
-               ((P + 3)^ = 'D');
-  { the headers }
-  hasCL := false;
-  hasTE := false;
-  chunked := false;
-  connClose := false;
-  connKeep := false;
-  cl := 0;
-  ls := lineEnd + 2;
-  while ls < headEnd + 2 do
-  begin
-    i := FindCR(P, ls, headEnd + 2);
-    while (P + i + 1)^ <> #10 do
-      i := FindCR(P, i + 1, headEnd + 2);
-    lineEnd := i;
-    if (P + ls)^ in [' ', #9] then
-      exit(hpBad);              { a folded line }
-    colon := ls;
-    while (colon < lineEnd) and ((P + colon)^ <> ':') do
+  unsafe
+    while (P + lineEnd + 1)^ <> #10 do
+      lineEnd := FindCR(P, lineEnd + 1, headEnd + 2);
+    sp1 := 0;
+    while (sp1 < lineEnd) and ((P + sp1)^ <> ' ') do
     begin
-      if (P + colon)^ in [' ', #9] then
-        exit(hpBad);            { a space in a name }
-      inc(colon);
-    end;
-    if (colon = ls) or (colon >= lineEnd) then
-      exit(hpBad);
-    vs := colon + 1;
-    while (vs < lineEnd) and ((P + vs)^ in [' ', #9]) do
-      inc(vs);
-    ve := lineEnd;
-    while (ve > vs) and ((P + ve - 1)^ in [' ', #9]) do
-      dec(ve);
-    if C.FNHeaders >= HttpLimits.MaxHeaders then
-      exit(hpHeadTooLarge);
-    if C.FNHeaders >= Length(C.FNames) then
-    begin
-      SetLength(C.FNames, C.FNHeaders + 16);
-      SetLength(C.FValues, C.FNHeaders + 16);
-    end;
-    C.FNames[C.FNHeaders].Off := ls;
-    C.FNames[C.FNHeaders].Len := colon - ls;
-    C.FValues[C.FNHeaders].Off := vs;
-    C.FValues[C.FNHeaders].Len := ve - vs;
-    inc(C.FNHeaders);
-    if SameNoCase(P + ls, colon - ls, 'content-length') then
-    begin
-      if ve = vs then
+      if not ((P + sp1)^ in ['A'..'Z', 'a'..'z', '0'..'9', '!', '#', '$', '%', '&', '''',
+                             '*', '+', '-', '.', '^', '_', '`', '|', '~']) then
         exit(hpBad);
-      v := 0;
-      for i := vs to ve - 1 do
-      begin
-        if not ((P + i)^ in ['0'..'9']) then
-          exit(hpBad);
-        v := v * 10 + (Ord((P + i)^) - Ord('0'));
-        if v > HttpLimits.MaxBodyBytes then
-          exit(hpBodyTooLarge);
-      end;
-      if hasCL and (v <> cl) then
-        exit(hpBad);            { two different lengths }
-      hasCL := true;
-      cl := v;
-    end
-    else if SameNoCase(P + ls, colon - ls, 'transfer-encoding') then
-    begin
-      hasTE := true;
-      if not SameNoCase(P + vs, ve - vs, 'chunked') then
-        exit(hpBad);            { (only chunked, alone) }
-      chunked := true;
-    end
-    else if SameNoCase(P + ls, colon - ls, 'connection') then
-    begin
-      if HasToken(P + vs, ve - vs, 'close') then connClose := true;
-      if HasToken(P + vs, ve - vs, 'keep-alive') then connKeep := true;
+      inc(sp1);
     end;
+    if (sp1 = 0) or (sp1 >= lineEnd) then
+      exit(hpBad);
+    sp2 := sp1 + 1;
+    while (sp2 < lineEnd) and ((P + sp2)^ <> ' ') do
+    begin
+      if Ord((P + sp2)^) <= 32 then
+        exit(hpBad);
+      inc(sp2);
+    end;
+    if (sp2 = sp1 + 1) or (sp2 >= lineEnd) then
+      exit(hpBad);
+    C.FMethod.Off := 0;
+    C.FMethod.Len := sp1;
+    C.FTarget.Off := sp1 + 1;
+    C.FTarget.Len := sp2 - sp1 - 1;
+    C.FVersion.Off := sp2 + 1;
+    C.FVersion.Len := lineEnd - sp2 - 1;
+    if not (((P + C.FTarget.Off)^ = '/') or
+            ((C.FTarget.Len = 1) and ((P + C.FTarget.Off)^ = '*'))) then
+      exit(hpBad);
+    if (C.FVersion.Len <> 8) or not SameNoCase(P + C.FVersion.Off, 5, 'http/') or
+       ((P + C.FVersion.Off + 6)^ <> '.') then
+      exit(hpBad);
+    if ((P + C.FVersion.Off + 5)^ <> '1') or not ((P + C.FVersion.Off + 7)^ in ['0', '1']) then
+      exit(hpBadVersion);
+    http11 := (P + C.FVersion.Off + 7)^ = '1';
+    C.FIsHead := (sp1 = 4) and (P^ = 'H') and ((P + 1)^ = 'E') and ((P + 2)^ = 'A') and
+                 ((P + 3)^ = 'D');
+    { the headers }
+    hasCL := false;
+    hasTE := false;
+    chunked := false;
+    connClose := false;
+    connKeep := false;
+    cl := 0;
     ls := lineEnd + 2;
-  end;
-  if hasCL and hasTE then
-    exit(hpBad);                { which one ends the request? refuse }
-  if http11 then
-    C.FKeepAlive := not connClose
-  else
-    C.FKeepAlive := connKeep and not connClose;
-  { the body }
-  C.FBodySpan.Off := headEnd + 4;
-  if chunked then
-  begin
-    if not C.FResumable then
+    while ls < headEnd + 2 do
     begin
-      C.FResumeI := 0;
-      C.FResumeTotal := 0;
+      i := FindCR(P, ls, headEnd + 2);
+      while (P + i + 1)^ <> #10 do
+        i := FindCR(P, i + 1, headEnd + 2);
+      lineEnd := i;
+      if (P + ls)^ in [' ', #9] then
+        exit(hpBad);              { a folded line }
+      colon := ls;
+      while (colon < lineEnd) and ((P + colon)^ <> ':') do
+      begin
+        if (P + colon)^ in [' ', #9] then
+          exit(hpBad);            { a space in a name }
+        inc(colon);
+      end;
+      if (colon = ls) or (colon >= lineEnd) then
+        exit(hpBad);
+      vs := colon + 1;
+      while (vs < lineEnd) and ((P + vs)^ in [' ', #9]) do
+        inc(vs);
+      ve := lineEnd;
+      while (ve > vs) and ((P + ve - 1)^ in [' ', #9]) do
+        dec(ve);
+      if C.FNHeaders >= HttpLimits.MaxHeaders then
+        exit(hpHeadTooLarge);
+      if C.FNHeaders >= Length(C.FNames) then
+      begin
+        SetLength(C.FNames, C.FNHeaders + 16);
+        SetLength(C.FValues, C.FNHeaders + 16);
+      end;
+      C.FNames[C.FNHeaders].Off := ls;
+      C.FNames[C.FNHeaders].Len := colon - ls;
+      C.FValues[C.FNHeaders].Off := vs;
+      C.FValues[C.FNHeaders].Len := ve - vs;
+      inc(C.FNHeaders);
+      if SameNoCase(P + ls, colon - ls, 'content-length') then
+      begin
+        if ve = vs then
+          exit(hpBad);
+        v := 0;
+        for i := vs to ve - 1 do
+        begin
+          if not ((P + i)^ in ['0'..'9']) then
+            exit(hpBad);
+          v := v * 10 + (Ord((P + i)^) - Ord('0'));
+          if v > HttpLimits.MaxBodyBytes then
+            exit(hpBodyTooLarge);
+        end;
+        if hasCL and (v <> cl) then
+          exit(hpBad);            { two different lengths }
+        hasCL := true;
+        cl := v;
+      end
+      else if SameNoCase(P + ls, colon - ls, 'transfer-encoding') then
+      begin
+        hasTE := true;
+        if not SameNoCase(P + vs, ve - vs, 'chunked') then
+          exit(hpBad);            { (only chunked, alone) }
+        chunked := true;
+      end
+      else if SameNoCase(P + ls, colon - ls, 'connection') then
+      begin
+        if HasToken(P + vs, ve - vs, 'close') then connClose := true;
+        if HasToken(P + vs, ve - vs, 'keep-alive') then connKeep := true;
+      end;
+      ls := lineEnd + 2;
     end;
-    Result := ParseChunked(P + headEnd + 4, Len - headEnd - 4, chunkBody, bodyUsed,
-                           C.FResumeI, C.FResumeTotal);
-    if Result <> hpIncomplete then
+    if hasCL and hasTE then
+      exit(hpBad);                { which one ends the request? refuse }
+    if http11 then
+      C.FKeepAlive := not connClose
+    else
+      C.FKeepAlive := connKeep and not connClose;
+    { the body }
+    C.FBodySpan.Off := headEnd + 4;
+    if chunked then
     begin
-      C.FResumeI := 0;
-      C.FResumeTotal := 0;
+      if not C.FResumable then
+      begin
+        C.FResumeI := 0;
+        C.FResumeTotal := 0;
+      end;
+      Result := ParseChunked(P + headEnd + 4, Len - headEnd - 4, chunkBody, bodyUsed,
+                             C.FResumeI, C.FResumeTotal);
+      if Result <> hpIncomplete then
+      begin
+        C.FResumeI := 0;
+        C.FResumeTotal := 0;
+      end;
+      if Result <> hpOk then
+        exit;
+      C.FChunked := true;
+      C.FChunkedBody := chunkBody;
+      C.FBodySpan.Len := 0;
+      Used := headEnd + 4 + bodyUsed;
+      C.ResetAnswer;   { a new request: a new answer }
+      exit(hpOk);
     end;
-    if Result <> hpOk then
-      exit;
-    C.FChunked := true;
-    C.FChunkedBody := chunkBody;
-    C.FBodySpan.Len := 0;
-    Used := headEnd + 4 + bodyUsed;
-    C.ResetAnswer;   { a new request: a new answer }
-    exit(hpOk);
   end;
   if Len - headEnd - 4 < cl then
     exit(hpIncomplete);
@@ -970,7 +971,6 @@ begin
   Used := headEnd + 4 + Integer(cl);
   C.ResetAnswer;     { a new request: a new answer }
   Result := hpOk;
-end;
 end;
 
 { ---- THttpContext ---- }
@@ -985,11 +985,11 @@ end;
 destructor THttpContext.Destroy;
 begin
   unsafe
-  if FBodyBuf <> nil then FreeMem(FBodyBuf);
+    if FBodyBuf <> nil then FreeMem(FBodyBuf);
+  end;
   Data.Free;
   FRoute.Free;
   inherited Destroy;
-end;
 end;
 
 function THttpContext.GetRoute: TRouteContext;
@@ -1001,10 +1001,11 @@ end;
 
 procedure THttpContext.Shrink;
 begin
-  unsafe
   SetLength(FHdr, 0);
   FHdrLen := 0;
-  if FBodyBuf <> nil then FreeMem(FBodyBuf);
+  unsafe
+    if FBodyBuf <> nil then FreeMem(FBodyBuf);
+  end;
   FBodyBuf := nil;
   FBodyLen := 0;
   FBodyCap := 0;
@@ -1020,7 +1021,6 @@ begin
   FChunkedBody := '';
   FChunked := false;
   ResetAnswer;
-end;
 end;
 
 procedure THttpContext.ResetAnswer;
@@ -1042,29 +1042,29 @@ function THttpContext.Span(const S: THttpSpan): string;
 var
   r: string;
 begin
-  unsafe
   SetLength(r, S.Len);
-  if S.Len > 0 then
-    Move((FBuf + S.Off)^, r[1], S.Len);
+  unsafe
+    if S.Len > 0 then
+      Move((FBuf + S.Off)^, r[1], S.Len);
+  end;
   Result := r;
-end;
 end;
 
 function THttpContext.Method: string;
 var
   p: PAnsiChar;
 begin
-  unsafe
   { the usual ones without an allocation }
   p := FBuf;
-  case FMethod.Len of
-    3: if (p^ = 'G') and ((p + 1)^ = 'E') and ((p + 2)^ = 'T') then exit('GET')
-       else if (p^ = 'P') and ((p + 1)^ = 'U') and ((p + 2)^ = 'T') then exit('PUT');
-    4: if (p^ = 'P') and ((p + 1)^ = 'O') and ((p + 2)^ = 'S') and ((p + 3)^ = 'T') then exit('POST')
-       else if (p^ = 'H') and ((p + 1)^ = 'E') and ((p + 2)^ = 'A') and ((p + 3)^ = 'D') then exit('HEAD');
+  unsafe
+    case FMethod.Len of
+      3: if (p^ = 'G') and ((p + 1)^ = 'E') and ((p + 2)^ = 'T') then exit('GET')
+         else if (p^ = 'P') and ((p + 1)^ = 'U') and ((p + 2)^ = 'T') then exit('PUT');
+      4: if (p^ = 'P') and ((p + 1)^ = 'O') and ((p + 2)^ = 'S') and ((p + 3)^ = 'T') then exit('POST')
+         else if (p^ = 'H') and ((p + 1)^ = 'E') and ((p + 2)^ = 'A') and ((p + 3)^ = 'D') then exit('HEAD');
+    end;
   end;
   Result := Span(FMethod);
-end;
 end;
 
 function THttpContext.RawPath: string;
@@ -1072,16 +1072,16 @@ var
   s: THttpSpan;
   i: Integer;
 begin
-  unsafe
   s := FTarget;
-  for i := 0 to FTarget.Len - 1 do
-    if (FBuf + FTarget.Off + i)^ = '?' then
-    begin
-      s.Len := i;
-      break;
-    end;
+  unsafe
+    for i := 0 to FTarget.Len - 1 do
+      if (FBuf + FTarget.Off + i)^ = '?' then
+      begin
+        s.Len := i;
+        break;
+      end;
+  end;
   Result := Span(s);
-end;
 end;
 
 function THttpContext.Path: string;
@@ -1099,16 +1099,16 @@ var
   i: Integer;
   s: THttpSpan;
 begin
-  unsafe
   Result := '';
-  for i := 0 to FTarget.Len - 1 do
-    if (FBuf + FTarget.Off + i)^ = '?' then
-    begin
-      s.Off := FTarget.Off + i + 1;
-      s.Len := FTarget.Len - i - 1;
-      exit(Span(s));
-    end;
-end;
+  unsafe
+    for i := 0 to FTarget.Len - 1 do
+      if (FBuf + FTarget.Off + i)^ = '?' then
+      begin
+        s.Off := FTarget.Off + i + 1;
+        s.Len := FTarget.Len - i - 1;
+        exit(Span(s));
+      end
+  end;
 end;
 
 function THttpContext.QueryParam(const Name: string): string;
@@ -1117,61 +1117,61 @@ var
   plain, match: Boolean;
   sp: THttpSpan;
 begin
-  unsafe
   Result := '';
   q := -1;
-  for i := 0 to FTarget.Len - 1 do
-    if (FBuf + FTarget.Off + i)^ = '?' then
-    begin
-      q := FTarget.Off + i + 1;
-      break;
-    end;
-  if q < 0 then
-    exit;
-  endq := FTarget.Off + FTarget.Len;
-  { the pairs are read where they are: only the value found is made }
-  ps := q;
-  while ps < endq do
-  begin
-    pe := ps;
-    while (pe < endq) and ((FBuf + pe)^ <> '&') do
-      Inc(pe);
-    ke := ps;
-    plain := true;
-    while (ke < pe) and ((FBuf + ke)^ <> '=') do
-    begin
-      if ((FBuf + ke)^ = '%') or ((FBuf + ke)^ = '+') then
-        plain := false;
-      Inc(ke);
-    end;
-    if plain then
-    begin
-      match := ke - ps = Length(Name);
-      i := 0;
-      while match and (i < ke - ps) do
+  unsafe
+    for i := 0 to FTarget.Len - 1 do
+      if (FBuf + FTarget.Off + i)^ = '?' then
       begin
-        if (FBuf + ps + i)^ <> Name[i + 1] then
-          match := false;
-        Inc(i);
+        q := FTarget.Off + i + 1;
+        break;
       end;
+    if q < 0 then
+      exit;
+    endq := FTarget.Off + FTarget.Len;
+    { the pairs are read where they are: only the value found is made }
+    ps := q;
+    while ps < endq do
+    begin
+      pe := ps;
+      while (pe < endq) and ((FBuf + pe)^ <> '&') do
+        Inc(pe);
+      ke := ps;
+      plain := true;
+      while (ke < pe) and ((FBuf + ke)^ <> '=') do
+      begin
+        if ((FBuf + ke)^ = '%') or ((FBuf + ke)^ = '+') then
+          plain := false;
+        Inc(ke);
+      end;
+      if plain then
+      begin
+        match := ke - ps = Length(Name);
+        i := 0;
+        while match and (i < ke - ps) do
+        begin
+          if (FBuf + ps + i)^ <> Name[i + 1] then
+            match := false;
+          Inc(i);
+        end;
+      end
+      else
+      begin
+        sp.Off := ps;
+        sp.Len := ke - ps;
+        match := HttpUrlDecode(Span(sp), true) = Name;
+      end;
+      if match then
+      begin
+        if ke >= pe then
+          exit('');
+        sp.Off := ke + 1;
+        sp.Len := pe - ke - 1;
+        exit(HttpUrlDecode(Span(sp), true));
+      end;
+      ps := pe + 1;
     end
-    else
-    begin
-      sp.Off := ps;
-      sp.Len := ke - ps;
-      match := HttpUrlDecode(Span(sp), true) = Name;
-    end;
-    if match then
-    begin
-      if ke >= pe then
-        exit('');
-      sp.Off := ke + 1;
-      sp.Len := pe - ke - 1;
-      exit(HttpUrlDecode(Span(sp), true));
-    end;
-    ps := pe + 1;
   end;
-end;
 end;
 
 function THttpContext.Target: string;
@@ -1189,11 +1189,11 @@ var
   i: Integer;
 begin
   unsafe
-  for i := 0 to FNHeaders - 1 do
-    if SameNoCaseBoth(FBuf + FNames[i].Off, FNames[i].Len, Name) then
-      exit(true);
+    for i := 0 to FNHeaders - 1 do
+      if SameNoCaseBoth(FBuf + FNames[i].Off, FNames[i].Len, Name) then
+        exit(true);
+  end;
   Result := false;
-end;
 end;
 
 function THttpContext.Header(const Name: string): string;
@@ -1201,11 +1201,11 @@ var
   i: Integer;
 begin
   unsafe
-  for i := 0 to FNHeaders - 1 do
-    if SameNoCaseBoth(FBuf + FNames[i].Off, FNames[i].Len, Name) then
-      exit(Span(FValues[i]));
+    for i := 0 to FNHeaders - 1 do
+      if SameNoCaseBoth(FBuf + FNames[i].Off, FNames[i].Len, Name) then
+        exit(Span(FValues[i]));
+  end;
   Result := '';
-end;
 end;
 
 function THttpContext.HeaderCount: Integer;
@@ -1253,21 +1253,21 @@ procedure BufAppend(var P: PAnsiChar; var Len, Cap: Integer; const S: string);
 var
   n: Integer;
 begin
-  unsafe
   if S = '' then
     exit;
-  if Len + Length(S) > Cap then
-  begin
-    n := Cap;
-    if n < 256 then n := 256;
-    while n < Len + Length(S) do
-      n := n * 2;
-    ReallocMem(P, n);
-    Cap := n;
+  unsafe
+    if Len + Length(S) > Cap then
+    begin
+      n := Cap;
+      if n < 256 then n := 256;
+      while n < Len + Length(S) do
+        n := n * 2;
+      ReallocMem(P, n);
+      Cap := n;
+    end;
+    Move(S[1], (P + Len)^, Length(S));
   end;
-  Move(S[1], (P + Len)^, Length(S));
   Len := Len + Length(S);
-end;
 end;
 
 { S at the end of the safe header buffer B (Len used), growing by doubling }
@@ -1369,13 +1369,13 @@ end;
 
 function THttpContext.GetResponseBody: string;
 begin
-  unsafe
   if not FBuffered then
     exit(FBody);
   SetLength(Result, FBodyLen);
-  if FBodyLen > 0 then
-    Move(FBodyBuf^, Result[1], FBodyLen);
-end;
+  unsafe
+    if FBodyLen > 0 then
+      Move(FBodyBuf^, Result[1], FBodyLen)
+  end;
 end;
 
 procedure THttpContext.Send(Code: Integer; const CType, Content: string);
@@ -1595,14 +1595,14 @@ function c_ftell(f: Pointer): Int64; cdecl; external 'c' name 'ftello';
   seek (a pipe) }
 function OpenFileSize(f: Pointer): Int64;
 begin
-  unsafe
   Result := -1;
-  if c_fseek(f, 0, 2) <> 0 then
-    exit;
-  Result := c_ftell(f);
-  if c_fseek(f, 0, 0) <> 0 then
-    Result := -1;
-end;
+  unsafe
+    if c_fseek(f, 0, 2) <> 0 then
+      exit;
+    Result := c_ftell(f);
+    if c_fseek(f, 0, 0) <> 0 then
+      Result := -1
+  end;
 end;
 
 { the whole file: made once at its size and read straight into the result
@@ -1616,39 +1616,39 @@ var
   n, used, size: Int64;
   r: string;
 begin
-  unsafe
   Result := false;
   Content := '';
-  f := c_fopen(PChar(Name), 'rb');
-  if f = nil then
-    exit;
-  r := '';
-  used := 0;
-  size := OpenFileSize(f);
-  if size >= 0 then
-  begin
-    if size > 0 then
+  unsafe
+    f := c_fopen(PChar(Name), 'rb');
+    if f = nil then
+      exit;
+    r := '';
+    used := 0;
+    size := OpenFileSize(f);
+    if size >= 0 then
     begin
-      SetLengthRaw(r, size);
-      used := c_fread(PChar(r), 1, size, f);
-      if used < size then
-        SetLength(r, used);
-    end;
-  end
-  else
-    repeat
-      n := c_fread(@buf[0], 1, sizeof(buf), f);
-      if n > 0 then
+      if size > 0 then
       begin
-        SetLength(r, used + n);
-        Move(buf[0], r[used + 1], n);
-        used := used + n;
+        SetLengthRaw(r, size);
+        used := c_fread(PChar(r), 1, size, f);
+        if used < size then
+          SetLength(r, used);
       end;
-    until n < sizeof(buf);
-  c_fclose(f);
+    end
+    else
+      repeat
+        n := c_fread(@buf[0], 1, sizeof(buf), f);
+        if n > 0 then
+        begin
+          SetLength(r, used + n);
+          Move(buf[0], r[used + 1], n);
+          used := used + n;
+        end;
+      until n < sizeof(buf);
+    c_fclose(f);
+  end;
   Content := r;
   Result := true;
-end;
 end;
 
 { the size of the file, or -1 }
@@ -1758,65 +1758,65 @@ var
   off, used: Integer;
   res: THttpParse;
 begin
-  unsafe
   c := Ctx.FConn;
   off := 0;
   Ctx.FInPump := true;
-  while not c.Closing do
-  begin
-    res := HttpParseRequest(c.InPtr + off, c.InCount - off, Ctx, used);
-    if res = hpIncomplete then
-      break;
-    if res <> hpOk then
+  unsafe
+    while not c.Closing do
     begin
-      BadRequest(Ctx, res);
-      c.Write(Ctx.Response);
-      c.Close;
-      if Assigned(Ctx.FAfter) then Ctx.FAfter(Ctx);
-      off := c.InCount;
-      break;
-    end;
-    Ctx.FHandler(Ctx);
-    off := off + used;
-    if Ctx.FDeferred then
-    begin
-      c.Hold := true;          { a peer that closes its side still gets it }
-      break;
-    end;
-    Ctx.WriteTo(c);
-    if Assigned(Ctx.FAfter) then Ctx.FAfter(Ctx);
-    if Upgrading(Ctx) then
-    begin
-      { the connection is the upgrade's now: no more HTTP on it }
-      Ctx.FInPump := false;
-      c.Consume(off);
-      c.Obj := nil;
-      Ctx.FUpgraded(Ctx);
-      Ctx.Free;
-      if c.Obj is THttpTakeover then
+      res := HttpParseRequest(c.InPtr + off, c.InCount - off, Ctx, used);
+      if res = hpIncomplete then
+        break;
+      if res <> hpOk then
       begin
-        if c.InCount > 0 then
-          THttpTakeover(c.Obj).Data(c);  { what came with the request }
+        BadRequest(Ctx, res);
+        c.Write(Ctx.Response);
+        c.Close;
+        if Assigned(Ctx.FAfter) then Ctx.FAfter(Ctx);
+        off := c.InCount;
+        break;
+      end;
+      Ctx.FHandler(Ctx);
+      off := off + used;
+      if Ctx.FDeferred then
+      begin
+        c.Hold := true;          { a peer that closes its side still gets it }
+        break;
+      end;
+      Ctx.WriteTo(c);
+      if Assigned(Ctx.FAfter) then Ctx.FAfter(Ctx);
+      if Upgrading(Ctx) then
+      begin
+        { the connection is the upgrade's now: no more HTTP on it }
+        Ctx.FInPump := false;
+        c.Consume(off);
+        c.Obj := nil;
+        Ctx.FUpgraded(Ctx);
+        Ctx.Free;
+        if c.Obj is THttpTakeover then
+        begin
+          if c.InCount > 0 then
+            THttpTakeover(c.Obj).Data(c);  { what came with the request }
+        end
+        else
+          c.Close;
+        exit;
+      end;
+      if not Ctx.KeepAlive then
+        c.Close;
+    end;
+    Ctx.FInPump := false;
+    c.Consume(off);
+    if (c.InCount = 0) and not Ctx.FDeferred then
+      if Ctx.Data = nil then
+      begin
+        { idle: no context at all (the next bytes make one) }
+        c.Obj := nil;
+        Ctx.Free;
       end
       else
-        c.Close;
-      exit;
-    end;
-    if not Ctx.KeepAlive then
-      c.Close;
+        Ctx.Shrink;              { (it keeps the program's Data) }
   end;
-  Ctx.FInPump := false;
-  c.Consume(off);
-  if (c.InCount = 0) and not Ctx.FDeferred then
-    if Ctx.Data = nil then
-    begin
-      { idle: no context at all (the next bytes make one) }
-      c.Obj := nil;
-      Ctx.Free;
-    end
-    else
-      Ctx.Shrink;              { (it keeps the program's Data) }
-end;
 end;
 
 procedure THttpContext.Complete;
@@ -2019,30 +2019,30 @@ var
   n: Int64;
   e, bits: Integer;
 begin
-  unsafe
   off := 0;
-  while off < Len do
-  begin
-    n := c_send(Sock, P + off, Len - off, MSG_NOSIGNAL_);
-    if n > 0 then
+  unsafe
+    while off < Len do
     begin
-      off := off + Integer(n);
-      continue;
+      n := c_send(Sock, P + off, Len - off, MSG_NOSIGNAL_);
+      if n > 0 then
+      begin
+        off := off + Integer(n);
+        continue;
+      end;
+      e := c_errno;
+      if (n < 0) and (e = EINTR_) then
+        continue;
+      if (n < 0) and (e = EAGAIN_) then
+      begin
+        bits := NetWaitFdUntil(Sock, false, true, HttpLimits.RequestTimeoutMs);
+        if (bits and NW_TIMEOUT) <> 0 then
+          exit(false);
+        continue;
+      end;
+      exit(false);
     end;
-    e := c_errno;
-    if (n < 0) and (e = EINTR_) then
-      continue;
-    if (n < 0) and (e = EAGAIN_) then
-    begin
-      bits := NetWaitFdUntil(Sock, false, true, HttpLimits.RequestTimeoutMs);
-      if (bits and NW_TIMEOUT) <> 0 then
-        exit(false);
-      continue;
-    end;
-    exit(false);
   end;
   Result := true;
-end;
 end;
 
 function HttpServeConn(Sock: TSocket; Handler: THttpHandler; After: THttpHandler): async;
@@ -2055,7 +2055,6 @@ var
   resp: string;
   peerGone: Boolean;
 begin
-  unsafe
   NetSetNoDelay(Sock);
   ctx := THttpContext.Create;
   ctx.FResumable := true;
@@ -2063,115 +2062,116 @@ begin
   cap := 0;
   buf := nil;
   len := 0;
-  start := 0;                   { the pipelined bytes before it are done with }
-  peerGone := false;
-  try
-    while true do
-    begin
-      if len > start then
-        res := HttpParseRequest(buf + start, len - start, ctx, used)
-      else
-        res := hpIncomplete;
-      if res = hpIncomplete then
+  unsafe
+    start := 0;                   { the pipelined bytes before it are done with }
+    peerGone := false;
+    try
+      while true do
       begin
-        if peerGone then
-          exit;                 { (with half a request, or none) }
-        if start > 0 then
+        if len > start then
+          res := HttpParseRequest(buf + start, len - start, ctx, used)
+        else
+          res := hpIncomplete;
+        if res = hpIncomplete then
         begin
-          { move what is left down, once per receive (not per request) }
-          len := len - start;
-          if len > 0 then
-            Move((buf + start)^, buf^, len);
-          start := 0;
-        end;
-        if len = cap then
-        begin
-          if cap = 0 then cap := 4096 else cap := cap * 2;
-          ReallocMem(buf, cap);
-        end;
-        n := c_recv(Sock, buf + len, cap - len, 0);
-        if n > 0 then
-        begin
-          len := len + Integer(n);
+          if peerGone then
+            exit;                 { (with half a request, or none) }
+          if start > 0 then
+          begin
+            { move what is left down, once per receive (not per request) }
+            len := len - start;
+            if len > 0 then
+              Move((buf + start)^, buf^, len);
+            start := 0;
+          end;
+          if len = cap then
+          begin
+            if cap = 0 then cap := 4096 else cap := cap * 2;
+            ReallocMem(buf, cap);
+          end;
+          n := c_recv(Sock, buf + len, cap - len, 0);
+          if n > 0 then
+          begin
+            len := len + Integer(n);
+            continue;
+          end;
+          if n = 0 then
+          begin
+            peerGone := true;
+            continue;
+          end;
+          e := c_errno;
+          if e = EINTR_ then
+            continue;
+          if e <> EAGAIN_ then
+            exit;
+          if len = 0 then
+          begin
+            { idle: no buffer (and a small context) while waiting }
+            FreeMem(buf);
+            buf := nil;
+            cap := 0;
+            ctx.Shrink;
+            wait := HttpLimits.IdleTimeoutMs;
+          end
+          else
+            wait := HttpLimits.RequestTimeoutMs;
+          if wait > 0 then
+            bits := NetWaitFdUntil(Sock, true, false, wait)
+          else
+            bits := NetWaitFd(Sock, true, false);
+          if (bits and NW_TIMEOUT) <> 0 then
+            exit;
           continue;
         end;
-        if n = 0 then
+        if res <> hpOk then
         begin
-          peerGone := true;
-          continue;
-        end;
-        e := c_errno;
-        if e = EINTR_ then
-          continue;
-        if e <> EAGAIN_ then
+          BadRequest(ctx, res);
+          resp := ctx.Response;
+          SendAll(Sock, PAnsiChar(resp), Length(resp));
+          if Assigned(After) then After(ctx);
           exit;
-        if len = 0 then
+        end;
+        Handler(ctx);
+        if ctx.SendsBody and (ctx.BodyLength >= 16384) then
         begin
-          { idle: no buffer (and a small context) while waiting }
-          FreeMem(buf);
-          buf := nil;
-          cap := 0;
-          ctx.Shrink;
-          wait := HttpLimits.IdleTimeoutMs;
+          { a big body goes from where it is, after its head }
+          resp := ctx.ResponseHead;
+          if not SendAll(Sock, PAnsiChar(resp), Length(resp)) then
+            exit;
+          if not SendAll(Sock, ctx.BodyPtr, ctx.BodyLength) then
+            exit;
         end
         else
-          wait := HttpLimits.RequestTimeoutMs;
-        if wait > 0 then
-          bits := NetWaitFdUntil(Sock, true, false, wait)
-        else
-          bits := NetWaitFd(Sock, true, false);
-        if (bits and NW_TIMEOUT) <> 0 then
-          exit;
-        continue;
-      end;
-      if res <> hpOk then
-      begin
-        BadRequest(ctx, res);
-        resp := ctx.Response;
-        SendAll(Sock, PAnsiChar(resp), Length(resp));
+        begin
+          resp := ctx.Response;
+          if not SendAll(Sock, PAnsiChar(resp), Length(resp)) then
+            exit;
+        end;
         if Assigned(After) then After(ctx);
-        exit;
-      end;
-      Handler(ctx);
-      if ctx.SendsBody and (ctx.BodyLength >= 16384) then
-      begin
-        { a big body goes from where it is, after its head }
-        resp := ctx.ResponseHead;
-        if not SendAll(Sock, PAnsiChar(resp), Length(resp)) then
+        if Upgrading(ctx) then
+        begin
+          { the connection is the upgrade's: it gets what came after the
+            request, and the socket closes (finally) when it returns }
+          start := start + used;
+          SetLength(ctx.FPending, len - start);
+          if len > start then
+            Move((buf + start)^, ctx.FPending[1], len - start);
+          ctx.FUpgraded(ctx);
           exit;
-        if not SendAll(Sock, ctx.BodyPtr, ctx.BodyLength) then
+        end;
+        if not ctx.KeepAlive then
           exit;
-      end
-      else
-      begin
-        resp := ctx.Response;
-        if not SendAll(Sock, PAnsiChar(resp), Length(resp)) then
-          exit;
-      end;
-      if Assigned(After) then After(ctx);
-      if Upgrading(ctx) then
-      begin
-        { the connection is the upgrade's: it gets what came after the
-          request, and the socket closes (finally) when it returns }
+        { the next request: what followed this one }
         start := start + used;
-        SetLength(ctx.FPending, len - start);
-        if len > start then
-          Move((buf + start)^, ctx.FPending[1], len - start);
-        ctx.FUpgraded(ctx);
-        exit;
       end;
-      if not ctx.KeepAlive then
-        exit;
-      { the next request: what followed this one }
-      start := start + used;
-    end;
-  finally
-    if buf <> nil then
-      FreeMem(buf);
-    ctx.Free;
-    NetClose(Sock);
+    finally
+      if buf <> nil then
+        FreeMem(buf);
+      ctx.Free;
+      NetClose(Sock);
+    end
   end;
-end;
 end;
 
 function HttpLaunch(Sock: TSocket; Handler: THttpHandler; After: THttpHandler): async;
@@ -2219,7 +2219,6 @@ var
   resp: string;
   peerGone: Boolean;
 begin
-  unsafe
   NetSetNoDelay(Sock);
   try
     tls := TlsAcceptDirect(Sock, TlsConfig, true);
@@ -2236,107 +2235,108 @@ begin
   len := 0;
   start := 0;
   peerGone := false;
-  try
-    while true do
-    begin
-      if len > start then
-        res := HttpParseRequest(buf + start, len - start, ctx, used)
-      else
-        res := hpIncomplete;
-      if res = hpIncomplete then
+  unsafe
+    try
+      while true do
       begin
-        if peerGone then
-          exit;
-        if start > 0 then
+        if len > start then
+          res := HttpParseRequest(buf + start, len - start, ctx, used)
+        else
+          res := hpIncomplete;
+        if res = hpIncomplete then
         begin
-          len := len - start;
-          if len > 0 then
-            Move((buf + start)^, buf^, len);
-          start := 0;
-        end;
-        if (len = 0) and (tls.Engine.PeekPlaintextCount = 0) then
-        begin
-          if buf <> nil then
+          if peerGone then
+            exit;
+          if start > 0 then
           begin
-            FreeMem(buf);
-            buf := nil;
-            cap := 0;
+            len := len - start;
+            if len > 0 then
+              Move((buf + start)^, buf^, len);
+            start := 0;
           end;
-          ctx.Shrink;
-          wait := HttpLimits.IdleTimeoutMs;
-          if wait > 0 then
+          if (len = 0) and (tls.Engine.PeekPlaintextCount = 0) then
           begin
-            bits := NetWaitFdUntil(Sock, true, false, wait);
-            if (bits and NW_TIMEOUT) <> 0 then
+            if buf <> nil then
+            begin
+              FreeMem(buf);
+              buf := nil;
+              cap := 0;
+            end;
+            ctx.Shrink;
+            wait := HttpLimits.IdleTimeoutMs;
+            if wait > 0 then
+            begin
+              bits := NetWaitFdUntil(Sock, true, false, wait);
+              if (bits and NW_TIMEOUT) <> 0 then
+                exit;
+            end;
+          end;
+          if len = cap then
+          begin
+            if cap = 0 then cap := 4096 else cap := cap * 2;
+            ReallocMem(buf, cap);
+          end;
+          try
+            got := tls.ReadInto(buf + len, cap - len);
+          except
+            on ENetError do
               exit;
           end;
-        end;
-        if len = cap then
-        begin
-          if cap = 0 then cap := 4096 else cap := cap * 2;
-          ReallocMem(buf, cap);
-        end;
-        try
-          got := tls.ReadInto(buf + len, cap - len);
-        except
-          on ENetError do
-            exit;
-        end;
-        if got > 0 then
-        begin
-          len := len + got;
+          if got > 0 then
+          begin
+            len := len + got;
+            continue;
+          end;
+          peerGone := true;
           continue;
         end;
-        peerGone := true;
-        continue;
-      end;
-      if res <> hpOk then
-      begin
-        BadRequest(ctx, res);
-        resp := ctx.Response;
-        TlsSendAll(tls, PAnsiChar(resp), Length(resp));
+        if res <> hpOk then
+        begin
+          BadRequest(ctx, res);
+          resp := ctx.Response;
+          TlsSendAll(tls, PAnsiChar(resp), Length(resp));
+          if Assigned(After) then After(ctx);
+          exit;
+        end;
+        Handler(ctx);
+        if ctx.SendsBody and (ctx.BodyLength >= 16384) then
+        begin
+          resp := ctx.ResponseHead;
+          if not TlsSendAll(tls, PAnsiChar(resp), Length(resp)) then
+            exit;
+          if not TlsSendAll(tls, ctx.BodyPtr, ctx.BodyLength) then
+            exit;
+        end
+        else
+        begin
+          resp := ctx.Response;
+          if not TlsSendAll(tls, PAnsiChar(resp), Length(resp)) then
+            exit;
+        end;
         if Assigned(After) then After(ctx);
-        exit;
-      end;
-      Handler(ctx);
-      if ctx.SendsBody and (ctx.BodyLength >= 16384) then
-      begin
-        resp := ctx.ResponseHead;
-        if not TlsSendAll(tls, PAnsiChar(resp), Length(resp)) then
+        if Upgrading(ctx) then
+        begin
+          start := start + used;
+          SetLength(ctx.FPending, len - start);
+          if len > start then
+            Move((buf + start)^, ctx.FPending[1], len - start);
+          ctx.FUpgraded(ctx);
           exit;
-        if not TlsSendAll(tls, ctx.BodyPtr, ctx.BodyLength) then
+        end;
+        if not ctx.KeepAlive then
           exit;
-      end
-      else
-      begin
-        resp := ctx.Response;
-        if not TlsSendAll(tls, PAnsiChar(resp), Length(resp)) then
-          exit;
-      end;
-      if Assigned(After) then After(ctx);
-      if Upgrading(ctx) then
-      begin
         start := start + used;
-        SetLength(ctx.FPending, len - start);
-        if len > start then
-          Move((buf + start)^, ctx.FPending[1], len - start);
-        ctx.FUpgraded(ctx);
-        exit;
       end;
-      if not ctx.KeepAlive then
-        exit;
-      start := start + used;
-    end;
-  finally
-    if buf <> nil then
-      FreeMem(buf);
-    try
-      tls.CloseNotify;
-    except
-    end;
-    ctx.Free;
-    tls.Free;
-  end;
+    finally
+      if buf <> nil then
+        FreeMem(buf);
+      try
+        tls.CloseNotify;
+      except
+      end;
+      ctx.Free;
+      tls.Free;
+    end
   end;
 end;
 
@@ -2543,7 +2543,6 @@ var
   buf: array[0..16383] of AnsiChar;
   n: LongInt;
 begin
-  unsafe
   if Tls <> nil then
     n := Tls.ReadInto(@buf[0], SizeOf(buf))
   else
@@ -2551,7 +2550,8 @@ begin
   if n <= 0 then
     exit('');
   SetLength(Result, Integer(n));
-  Move(buf[0], Result[1], Integer(n));
+  unsafe
+    Move(buf[0], Result[1], Integer(n))
   end;
 end;
 

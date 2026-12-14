@@ -214,10 +214,10 @@ end;
 
 class function TCancelTokenHelper.Create: TCancelToken;
 begin
-  unsafe
   Result := nil;
-  pas_token_make(nil, -1, Result);
-end;
+  unsafe
+    pas_token_make(nil, -1, Result)
+  end;
 end;
 
 procedure TCancelTokenHelper.Cancel;
@@ -243,20 +243,20 @@ end;
 
 function TCancelTokenHelper.WithTimeout(Ms: Integer): TCancelToken;
 begin
-  unsafe
   if Ms < 0 then
     Ms := 0;
   Result := nil;
-  pas_token_make(Self, Ms, Result);
-end;
+  unsafe
+    pas_token_make(Self, Ms, Result)
+  end;
 end;
 
 function TCancelTokenHelper.NewChild: TCancelToken;
 begin
-  unsafe
   Result := nil;
-  pas_token_make(Self, -1, Result);
-end;
+  unsafe
+    pas_token_make(Self, -1, Result)
+  end;
 end;
 
 constructor TChannel.Create(Capacity: Integer);
@@ -463,17 +463,17 @@ function atomic_add64(p: Pointer; d: Int64): Int64; cdecl; external name '__pas_
 function FastLoad(var X: Integer; var R: Integer): Boolean; overload;
 begin
   unsafe
-  R := atomic_load32(@X);
+    R := atomic_load32(@X);
+  end;
   Result := True;
-end;
 end;
 
 function FastLoad(var X: Int64; var R: Int64): Boolean; overload;
 begin
   unsafe
-  R := atomic_load64(@X);
+    R := atomic_load64(@X);
+  end;
   Result := True;
-end;
 end;
 
 function FastLoad(var X; var R): Boolean; overload;
@@ -484,17 +484,17 @@ end;
 function FastStore(var X: Integer; V: Integer): Boolean; overload;
 begin
   unsafe
-  atomic_store32(@X, V);
+    atomic_store32(@X, V);
+  end;
   Result := True;
-end;
 end;
 
 function FastStore(var X: Int64; V: Int64): Boolean; overload;
 begin
   unsafe
-  atomic_store64(@X, V);
+    atomic_store64(@X, V);
+  end;
   Result := True;
-end;
 end;
 
 function FastStore(var X; const V): Boolean; overload;
@@ -505,17 +505,17 @@ end;
 function FastExchange(var X: Integer; V: Integer; var R: Integer): Boolean; overload;
 begin
   unsafe
-  R := atomic_xchg32(@X, V);
+    R := atomic_xchg32(@X, V);
+  end;
   Result := True;
-end;
 end;
 
 function FastExchange(var X: Int64; V: Int64; var R: Int64): Boolean; overload;
 begin
   unsafe
-  R := atomic_xchg64(@X, V);
+    R := atomic_xchg64(@X, V);
+  end;
   Result := True;
-end;
 end;
 
 function FastExchange(var X; const V; var R): Boolean; overload;
@@ -527,17 +527,17 @@ end;
 function FastCompareExchange(var X: Integer; Expected, V: Integer; var Swapped: Boolean): Boolean; overload;
 begin
   unsafe
-  Swapped := atomic_cas32(@X, Expected, V) <> 0;
+    Swapped := atomic_cas32(@X, Expected, V) <> 0;
+  end;
   Result := True;
-end;
 end;
 
 function FastCompareExchange(var X: Int64; Expected, V: Int64; var Swapped: Boolean): Boolean; overload;
 begin
   unsafe
-  Swapped := atomic_cas64(@X, Expected, V) <> 0;
+    Swapped := atomic_cas64(@X, Expected, V) <> 0;
+  end;
   Result := True;
-end;
 end;
 
 function FastCompareExchange(var X; const Expected, V; var Swapped: Boolean): Boolean; overload;
@@ -548,17 +548,17 @@ end;
 function FastAdd(var X: Integer; D: Integer; var R: Integer): Boolean; overload;
 begin
   unsafe
-  R := atomic_add32(@X, D);
+    R := atomic_add32(@X, D);
+  end;
   Result := True;
-end;
 end;
 
 function FastAdd(var X: Int64; D: Int64; var R: Int64): Boolean; overload;
 begin
   unsafe
-  R := atomic_add64(@X, D);
+    R := atomic_add64(@X, D);
+  end;
   Result := True;
-end;
 end;
 
 function FastAdd(var X; const D; var R): Boolean; overload;
@@ -570,17 +570,17 @@ end;
 function FastStep(var X: Integer; Up: Boolean; var R: Integer): Boolean; overload;
 begin
   unsafe
-  if Up then R := atomic_add32(@X, 1) else R := atomic_add32(@X, -1);
+    if Up then R := atomic_add32(@X, 1) else R := atomic_add32(@X, -1);
+  end;
   Result := True;
-end;
 end;
 
 function FastStep(var X: Int64; Up: Boolean; var R: Int64): Boolean; overload;
 begin
   unsafe
-  if Up then R := atomic_add64(@X, 1) else R := atomic_add64(@X, -1);
+    if Up then R := atomic_add64(@X, 1) else R := atomic_add64(@X, -1);
+  end;
   Result := True;
-end;
 end;
 
 function FastStep(var X; Up: Boolean; var R): Boolean; overload;

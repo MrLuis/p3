@@ -486,17 +486,17 @@ var
   p: PChar;
   done, n: longint;
 begin
-  unsafe
   p := PChar(@Buffer);
   done := 0;
-  while done < Count do
-  begin
-    n := Read(p[done], Count - done);
-    if n <= 0 then
-      raise EReadError.Create(SReadError);
-    done := done + n;
+  unsafe
+    while done < Count do
+    begin
+      n := Read(p[done], Count - done);
+      if n <= 0 then
+        raise EReadError.Create(SReadError);
+      done := done + n;
+    end
   end;
-end;
 end;
 
 procedure TStream.WriteBuffer(const Buffer; Count: longint);
@@ -504,17 +504,17 @@ var
   p: PChar;
   done, n: longint;
 begin
-  unsafe
   p := PChar(@Buffer);
   done := 0;
-  while done < Count do
-  begin
-    n := Write(p[done], Count - done);
-    if n <= 0 then
-      raise EWriteError.Create(SWriteError);
-    done := done + n;
+  unsafe
+    while done < Count do
+    begin
+      n := Write(p[done], Count - done);
+      if n <= 0 then
+        raise EWriteError.Create(SWriteError);
+      done := done + n;
+    end
   end;
-end;
 end;
 
 function TStream.CopyFrom(Source: TStream; Count: int64): int64;
@@ -662,35 +662,35 @@ function TCustomMemoryStream.WriteData(const Buffer; Count: longint): longint;
 var
   last: int64;
 begin
-  unsafe
   Result := 0;
   if (FPosition < 0) or (Count <= 0) then
     exit;
   last := FPosition + Count;
   Reserve(last);
-  { written past the end: zeros between }
-  if FPosition > FSize then
-    fillchar(FData[FSize], FPosition - FSize, 0);
+  unsafe
+    { written past the end: zeros between }
+    if FPosition > FSize then
+      fillchar(FData[FSize], FPosition - FSize, 0);
+  end;
   moveBytes(@Buffer, @FData[FPosition], Count);
   FPosition := last;
   if last > FSize then
     FSize := last;
   Result := Count;
 end;
-end;
 
 procedure TCustomMemoryStream.Resize(NewSize: int64);
 begin
-  unsafe
   if NewSize < 0 then
     raise EStreamError.Create('Invalid stream size ' + IntToStr(NewSize));
   Reserve(NewSize);
-  if NewSize > FSize then
-    fillchar(FData[FSize], NewSize - FSize, 0);
+  unsafe
+    if NewSize > FSize then
+      fillchar(FData[FSize], NewSize - FSize, 0);
+  end;
   FSize := NewSize;
   if FPosition > FSize then
     FPosition := FSize;
-end;
 end;
 
 function TCustomMemoryStream.Seek(const Offset: int64; Origin: TSeekOrigin): int64;
@@ -925,34 +925,34 @@ end;
 destructor TFileStream.Destroy;
 begin
   unsafe
-  if FFile <> nil then
-    c_fclose(FFile);
+    if FFile <> nil then
+      c_fclose(FFile);
+  end;
   inherited Destroy;
-end;
 end;
 
 function TFileStream.Read(var Buffer; Count: longint): longint;
 begin
-  unsafe
   Result := 0;
   if (Count <= 0) or (FMode = fmOpenWrite) then
     exit;
-  Result := longint(c_read(FHandle, @Buffer, Count));
+  unsafe
+    Result := longint(c_read(FHandle, @Buffer, Count));
+  end;
   if Result < 0 then
     Result := 0;
-end;
 end;
 
 function TFileStream.Write(const Buffer; Count: longint): longint;
 begin
-  unsafe
   Result := 0;
   if (Count <= 0) or (FMode = fmOpenRead) then
     exit;
-  Result := longint(c_write(FHandle, @Buffer, Count));
+  unsafe
+    Result := longint(c_write(FHandle, @Buffer, Count));
+  end;
   if Result < 0 then
     Result := 0;
-end;
 end;
 
 { -1, and the position unchanged, for one before the start of the file }
@@ -967,10 +967,10 @@ end;
 procedure TFileStream.SetSize(const NewSize: int64);
 begin
   unsafe
-  if (NewSize < 0) or (FMode = fmOpenRead) or (c_truncate(FHandle, NewSize) <> 0) then
-    raise EStreamError.Create('Unable to set the size of "' + FFileName + '"');
+    if (NewSize < 0) or (FMode = fmOpenRead) or (c_truncate(FHandle, NewSize) <> 0) then
+      raise EStreamError.Create('Unable to set the size of "' + FFileName + '"');
+  end;
   Seek(NewSize, soBeginning);
-end;
 end;
 
 { TPersistent }
@@ -1003,11 +1003,11 @@ end;
 
 destructor TList.Destroy;
 begin
-  unsafe
   Clear;
-  freemem(FList);
+  unsafe
+    freemem(FList);
+  end;
   inherited Destroy;
-end;
 end;
 
 procedure TList.Notify(Ptr: pointer; Action: TListNotification);
@@ -1022,14 +1022,14 @@ end;
 
 procedure TList.SetCapacity(NewCapacity: longint);
 begin
-  unsafe
   if (NewCapacity < FCount) or (NewCapacity > MaxListSize) then
     raise EListError.Create(SCapacityError + IntToStr(NewCapacity) + SExceeded);
   if NewCapacity = FCapacity then
     exit;
-  reallocmem(FList, int64(NewCapacity) * sizeof(pointer));
+  unsafe
+    reallocmem(FList, int64(NewCapacity) * sizeof(pointer));
+  end;
   FCapacity := NewCapacity;
-end;
 end;
 
 procedure TList.Grow;
@@ -2017,11 +2017,11 @@ end;
 
 destructor TStringList.Destroy;
 begin
-  unsafe
   ClearFrom(0);
-  freemem(FList);
+  unsafe
+    freemem(FList);
+  end;
   inherited Destroy;
-end;
 end;
 
 procedure TStringList.CheckIndex(Index: longint);
@@ -2047,14 +2047,14 @@ end;
 
 procedure TStringList.SetCapacity(NewCapacity: longint);
 begin
-  unsafe
   if (NewCapacity < 0) or (NewCapacity > MaxListSize) then
     raise EStringListError.Create(SCapacityError + IntToStr(NewCapacity) + SExceeded);
   if NewCapacity < FCount then
     ClearFrom(NewCapacity);
-  reallocmem(FList, int64(NewCapacity) * sizeof(TStringItem));
+  unsafe
+    reallocmem(FList, int64(NewCapacity) * sizeof(TStringItem));
+  end;
   FCapacity := NewCapacity;
-end;
 end;
 
 procedure TStringList.Grow;
@@ -2137,19 +2137,19 @@ end;
 
 procedure TStringList.InsertItem(Index: longint; const S: string; AObject: TObject);
 begin
-  unsafe
   Changing;
   if FCount = FCapacity then
     Grow;
-  if Index < FCount then
-    moveBytes(@FList^[Index], @FList^[Index + 1], int64(FCount - Index) * sizeof(TStringItem));
-  { the slot holds a moved or never-used item: it owns nothing }
-  fillchar(FList^[Index], sizeof(TStringItem), 0);
-  FList^[Index].FStr := S;
-  FList^[Index].FObject := AObject;
+  unsafe
+    if Index < FCount then
+      moveBytes(@FList^[Index], @FList^[Index + 1], int64(FCount - Index) * sizeof(TStringItem));
+    { the slot holds a moved or never-used item: it owns nothing }
+    fillchar(FList^[Index], sizeof(TStringItem), 0);
+    FList^[Index].FStr := S;
+    FList^[Index].FObject := AObject;
+  end;
   FCount := FCount + 1;
   Changed;
-end;
 end;
 
 function TStringList.Find(const S: string; var Index: longint): boolean;

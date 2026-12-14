@@ -910,80 +910,80 @@ var
   Check: Boolean;
 begin
   unsafe
-  FStart := FPos; { the quote }
-  FEscaped := False;
-  Check := not (jroNoUtf8Check in FOptions);
-  I := FPos + 1;
-  while True do
-  begin
-    { 8 bytes at a time while none ends the string or needs a look (16 at
-      a time with vectors measured slower here: most strings are short) }
-    while I + 8 <= FLen do
+    FStart := FPos; { the quote }
+    FEscaped := False;
+    Check := not (jroNoUtf8Check in FOptions);
+    I := FPos + 1;
+    while True do
     begin
-      W := PQWord(FP + I)^;
-      if HasByte(W, Ord('"')) or HasByte(W, Ord('\')) or HasControl(W) or
-         (Check and (W and Highs <> 0)) then
-        Break;
-      Inc(I, 8);
-    end;
-    if I >= FLen then
-      Fail('EOF while parsing a string', FLen);
-    C := FP[I];
-    if C = '"' then
-      Break;
-    if C = '\' then
-    begin
-      FEscaped := True;
-      if I + 1 >= FLen then
-        Fail('EOF while parsing a string', FLen);
-      case FP[I + 1] of
-        '"', '\', '/', 'b', 'f', 'n', 'r', 't': Inc(I, 2);
-        'u':
-          begin
-            for N := 2 to 5 do
-            begin
-              if I + N >= FLen then
-                Fail('EOF while parsing a string', FLen);
-              if not (FP[I + N] in ['0'..'9', 'a'..'f', 'A'..'F']) then
-                Fail('invalid escape', I + N);
-            end;
-            N := Hex4(FText, I + 2);
-            if (N >= $D800) and (N <= $DBFF) then
-            begin
-              { a surrogate pair: the low half must follow }
-              if (I + 12 > FLen) or (FP[I + 6] <> '\') or (FP[I + 7] <> 'u') or
-                 not IsHex4(FText, I + 8, FLen) then
-                Fail('lone leading surrogate in hex escape', I);
-              N := Hex4(FText, I + 8);
-              if (N < $DC00) or (N > $DFFF) then
-                Fail('invalid surrogate pair in hex escape', I + 6);
-              Inc(I, 6);
-            end
-            else if (N >= $DC00) and (N <= $DFFF) then
-              Fail('lone trailing surrogate in hex escape', I);
-            Inc(I, 6);
-          end;
-      else
-        Fail('invalid escape', I + 1);
+      { 8 bytes at a time while none ends the string or needs a look (16 at
+        a time with vectors measured slower here: most strings are short) }
+      while I + 8 <= FLen do
+      begin
+        W := PQWord(FP + I)^;
+        if HasByte(W, Ord('"')) or HasByte(W, Ord('\')) or HasControl(W) or
+           (Check and (W and Highs <> 0)) then
+          Break;
+        Inc(I, 8);
       end;
-    end
-    else if C < ' ' then
-      Fail('control character (\u' + HexDigits[Ord(C) shr 4] +
-           HexDigits[Ord(C) and 15] + ') while parsing a string', I)
-    else if (C >= #128) and Check then
-    begin
-      N := Utf8SequenceLength(FText, I, FLen);
-      if N = 0 then
-        Fail('invalid UTF-8 in a string', I);
-      Inc(I, N);
-    end
-    else
-      Inc(I);
+      if I >= FLen then
+        Fail('EOF while parsing a string', FLen);
+      C := FP[I];
+      if C = '"' then
+        Break;
+      if C = '\' then
+      begin
+        FEscaped := True;
+        if I + 1 >= FLen then
+          Fail('EOF while parsing a string', FLen);
+        case FP[I + 1] of
+          '"', '\', '/', 'b', 'f', 'n', 'r', 't': Inc(I, 2);
+          'u':
+            begin
+              for N := 2 to 5 do
+              begin
+                if I + N >= FLen then
+                  Fail('EOF while parsing a string', FLen);
+                if not (FP[I + N] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+                  Fail('invalid escape', I + N);
+              end;
+              N := Hex4(FText, I + 2);
+              if (N >= $D800) and (N <= $DBFF) then
+              begin
+                { a surrogate pair: the low half must follow }
+                if (I + 12 > FLen) or (FP[I + 6] <> '\') or (FP[I + 7] <> 'u') or
+                   not IsHex4(FText, I + 8, FLen) then
+                  Fail('lone leading surrogate in hex escape', I);
+                N := Hex4(FText, I + 8);
+                if (N < $DC00) or (N > $DFFF) then
+                  Fail('invalid surrogate pair in hex escape', I + 6);
+                Inc(I, 6);
+              end
+              else if (N >= $DC00) and (N <= $DFFF) then
+                Fail('lone trailing surrogate in hex escape', I);
+              Inc(I, 6);
+            end;
+        else
+          Fail('invalid escape', I + 1);
+        end;
+      end
+      else if C < ' ' then
+        Fail('control character (\u' + HexDigits[Ord(C) shr 4] +
+             HexDigits[Ord(C) and 15] + ') while parsing a string', I)
+      else if (C >= #128) and Check then
+      begin
+        N := Utf8SequenceLength(FText, I, FLen);
+        if N = 0 then
+          Fail('invalid UTF-8 in a string', I);
+        Inc(I, N);
+      end
+      else
+        Inc(I);
+    end;
   end;
   FStart := FStart + 1;
   FStop := I;
   FPos := I + 1;
-end;
 end;
 
 { A number: its grammar checked, and its digits taken on the way (up to
@@ -995,87 +995,88 @@ var
   D: Cardinal;
   Big, ExpNeg: Boolean;
 begin
-  unsafe
   FStart := FPos;
   I := FPos;
-  FNumNeg := FP[I] = '-';
-  if FNumNeg then
-    Inc(I);
-  if I >= FLen then
-    Fail('EOF while parsing a value', I);
-  M := 0;
-  Digits := 0;
-  Frac := 0;
-  Big := False;
-  FNumIsInt := True;
-  if FP[I] = '0' then
-  begin
-    Inc(I);
-    if (I < FLen) and (Cardinal(Ord(FP[I]) - Ord('0')) < 10) then
-      Fail('invalid number', I);
-  end
-  else if Cardinal(Ord(FP[I]) - Ord('1')) < 9 then
-    while I < FLen do
-    begin
-      D := Cardinal(Ord(FP[I]) - Ord('0'));
-      if D >= 10 then
-        Break;
-      if Digits < 19 then
-        M := M * 10 + D
-      else
-        Big := True;
-      Inc(Digits);
+  unsafe
+    FNumNeg := FP[I] = '-';
+    if FNumNeg then
       Inc(I);
+    if I >= FLen then
+      Fail('EOF while parsing a value', I);
+    M := 0;
+    Digits := 0;
+    Frac := 0;
+    Big := False;
+    FNumIsInt := True;
+    if FP[I] = '0' then
+    begin
+      Inc(I);
+      if (I < FLen) and (Cardinal(Ord(FP[I]) - Ord('0')) < 10) then
+        Fail('invalid number', I);
     end
-  else
-    Fail('invalid number', I);
-  if (I < FLen) and (FP[I] = '.') then
-  begin
-    FNumIsInt := False;
-    Inc(I);
-    if (I >= FLen) or (Cardinal(Ord(FP[I]) - Ord('0')) >= 10) then
-      Fail('invalid number', I);
-    while I < FLen do
-    begin
-      D := Cardinal(Ord(FP[I]) - Ord('0'));
-      if D >= 10 then
-        Break;
-      if Digits < 19 then
+    else if Cardinal(Ord(FP[I]) - Ord('1')) < 9 then
+      while I < FLen do
       begin
-        M := M * 10 + D;
-        Inc(Frac);
-        if M <> 0 then
-          Inc(Digits); { (leading zeros are not significant) }
+        D := Cardinal(Ord(FP[I]) - Ord('0'));
+        if D >= 10 then
+          Break;
+        if Digits < 19 then
+          M := M * 10 + D
+        else
+          Big := True;
+        Inc(Digits);
+        Inc(I);
       end
-      else
-        Big := True;
-      Inc(I);
-    end;
-  end;
-  FNumExp := 0;
-  if (I < FLen) and ((FP[I] = 'e') or (FP[I] = 'E')) then
-  begin
-    FNumIsInt := False;
-    Inc(I);
-    ExpNeg := False;
-    if (I < FLen) and ((FP[I] = '+') or (FP[I] = '-')) then
-    begin
-      ExpNeg := FP[I] = '-';
-      Inc(I);
-    end;
-    if (I >= FLen) or (Cardinal(Ord(FP[I]) - Ord('0')) >= 10) then
+    else
       Fail('invalid number', I);
-    ExpVal := 0;
-    while I < FLen do
+    if (I < FLen) and (FP[I] = '.') then
     begin
-      D := Cardinal(Ord(FP[I]) - Ord('0'));
-      if D >= 10 then
-        Break;
-      if ExpVal < 100000 then
-        ExpVal := ExpVal * 10 + Integer(D);
+      FNumIsInt := False;
       Inc(I);
+      if (I >= FLen) or (Cardinal(Ord(FP[I]) - Ord('0')) >= 10) then
+        Fail('invalid number', I);
+      while I < FLen do
+      begin
+        D := Cardinal(Ord(FP[I]) - Ord('0'));
+        if D >= 10 then
+          Break;
+        if Digits < 19 then
+        begin
+          M := M * 10 + D;
+          Inc(Frac);
+          if M <> 0 then
+            Inc(Digits); { (leading zeros are not significant) }
+        end
+        else
+          Big := True;
+        Inc(I);
+      end;
     end;
-    if ExpNeg then FNumExp := -ExpVal else FNumExp := ExpVal;
+    FNumExp := 0;
+    if (I < FLen) and ((FP[I] = 'e') or (FP[I] = 'E')) then
+    begin
+      FNumIsInt := False;
+      Inc(I);
+      ExpNeg := False;
+      if (I < FLen) and ((FP[I] = '+') or (FP[I] = '-')) then
+      begin
+        ExpNeg := FP[I] = '-';
+        Inc(I);
+      end;
+      if (I >= FLen) or (Cardinal(Ord(FP[I]) - Ord('0')) >= 10) then
+        Fail('invalid number', I);
+      ExpVal := 0;
+      while I < FLen do
+      begin
+        D := Cardinal(Ord(FP[I]) - Ord('0'));
+        if D >= 10 then
+          Break;
+        if ExpVal < 100000 then
+          ExpVal := ExpVal * 10 + Integer(D);
+        Inc(I);
+      end;
+      if ExpNeg then FNumExp := -ExpVal else FNumExp := ExpVal;
+    end;
   end;
   FNumExp := FNumExp - Frac;
   FNumMant := M;
@@ -1085,7 +1086,6 @@ begin
   FPos := I;
   FToken := jtNumber;
   FNumParsed := False;
-end;
 end;
 
 procedure TJsonReader.ReadValue;
@@ -1455,122 +1455,122 @@ var
   M: QWord;
   P, Q: PChar;
 begin
-  unsafe
   P := PChar(Text);
   I := Start;
   O := 0;
   N := Length(S);
   Q := PChar(S);
   Ok := True;
-  while Ok and (I < Stop) do
-  begin
-    K := 0;
-    if P[I] <> '\' then
+  unsafe
+    while Ok and (I < Stop) do
     begin
-      { a run to the next backslash (16 bytes at a time), compared whole }
-      J := I;
-      while J < Stop do
+      K := 0;
+      if P[I] <> '\' then
       begin
-        if J + 16 <= Stop then
+        { a run to the next backslash (16 bytes at a time), compared whole }
+        J := I;
+        while J < Stop do
         begin
-          M := VectorMask(VectorLoad(TBytes16, P + J) = Ord('\'));
-          if M = 0 then
-            Inc(J, 16)
-          else
+          if J + 16 <= Stop then
           begin
-            Inc(J, CountTrailingZeros(M));
-            Break;
+            M := VectorMask(VectorLoad(TBytes16, P + J) = Ord('\'));
+            if M = 0 then
+              Inc(J, 16)
+            else
+            begin
+              Inc(J, CountTrailingZeros(M));
+              Break;
+            end;
+          end
+          else if P[J] = '\' then
+            Break
+          else
+            Inc(J);
+        end;
+        if O + (J - I) > N then
+          Ok := False
+        else
+        begin
+          T := 0;
+          while Ok and (T + 8 <= J - I) do
+          begin
+            if PQWord(P + I + T)^ <> PQWord(Q + O + T)^ then
+              Ok := False;
+            Inc(T, 8);
           end;
-        end
-        else if P[J] = '\' then
-          Break
-        else
-          Inc(J);
-      end;
-      if O + (J - I) > N then
-        Ok := False
-      else
-      begin
-        T := 0;
-        while Ok and (T + 8 <= J - I) do
-        begin
-          if PQWord(P + I + T)^ <> PQWord(Q + O + T)^ then
-            Ok := False;
-          Inc(T, 8);
+          while Ok and (T < J - I) do
+          begin
+            if P[I + T] <> Q[O + T] then
+              Ok := False;
+            Inc(T);
+          end;
         end;
-        while Ok and (T < J - I) do
-        begin
-          if P[I + T] <> Q[O + T] then
-            Ok := False;
-          Inc(T);
-        end;
-      end;
-      O := O + (J - I);
-      I := J;
-      Continue;
-    end
-    else
-    begin
-      case P[I + 1] of
-        'b': Bytes[0] := 8;
-        'f': Bytes[0] := 12;
-        'n': Bytes[0] := 10;
-        'r': Bytes[0] := 13;
-        't': Bytes[0] := 9;
-        'u': Bytes[0] := 0;
-      else
-        Bytes[0] := Ord(P[I + 1]);   { " \ / }
-      end;
-      K := 1;
-      if P[I + 1] = 'u' then
-      begin
-        CP := Hex4(Text, I + 2);
-        Inc(I, 6);
-        if (CP >= $D800) and (CP <= $DBFF) then
-        begin
-          Lo := Hex4(Text, I + 2);
-          Inc(I, 6);
-          CP := $10000 + ((CP - $D800) shl 10) + (Lo - $DC00);
-        end;
-        if CP < $80 then
-          Bytes[0] := CP
-        else if CP < $800 then
-        begin
-          Bytes[0] := $C0 or (CP shr 6);
-          Bytes[1] := $80 or (CP and $3F);
-          K := 2;
-        end
-        else if CP < $10000 then
-        begin
-          Bytes[0] := $E0 or (CP shr 12);
-          Bytes[1] := $80 or ((CP shr 6) and $3F);
-          Bytes[2] := $80 or (CP and $3F);
-          K := 3;
-        end
-        else
-        begin
-          Bytes[0] := $F0 or (CP shr 18);
-          Bytes[1] := $80 or ((CP shr 12) and $3F);
-          Bytes[2] := $80 or ((CP shr 6) and $3F);
-          Bytes[3] := $80 or (CP and $3F);
-          K := 4;
-        end;
+        O := O + (J - I);
+        I := J;
+        Continue;
       end
       else
-        Inc(I, 2);
-    end;
-    if O + K > N then
-      Ok := False
-    else
-      for CP := 0 to K - 1 do
       begin
-        if Ord(S[O + 1 + CP]) <> Bytes[CP] then
-          Ok := False;
+        case P[I + 1] of
+          'b': Bytes[0] := 8;
+          'f': Bytes[0] := 12;
+          'n': Bytes[0] := 10;
+          'r': Bytes[0] := 13;
+          't': Bytes[0] := 9;
+          'u': Bytes[0] := 0;
+        else
+          Bytes[0] := Ord(P[I + 1]);   { " \ / }
+        end;
+        K := 1;
+        if P[I + 1] = 'u' then
+        begin
+          CP := Hex4(Text, I + 2);
+          Inc(I, 6);
+          if (CP >= $D800) and (CP <= $DBFF) then
+          begin
+            Lo := Hex4(Text, I + 2);
+            Inc(I, 6);
+            CP := $10000 + ((CP - $D800) shl 10) + (Lo - $DC00);
+          end;
+          if CP < $80 then
+            Bytes[0] := CP
+          else if CP < $800 then
+          begin
+            Bytes[0] := $C0 or (CP shr 6);
+            Bytes[1] := $80 or (CP and $3F);
+            K := 2;
+          end
+          else if CP < $10000 then
+          begin
+            Bytes[0] := $E0 or (CP shr 12);
+            Bytes[1] := $80 or ((CP shr 6) and $3F);
+            Bytes[2] := $80 or (CP and $3F);
+            K := 3;
+          end
+          else
+          begin
+            Bytes[0] := $F0 or (CP shr 18);
+            Bytes[1] := $80 or ((CP shr 12) and $3F);
+            Bytes[2] := $80 or ((CP shr 6) and $3F);
+            Bytes[3] := $80 or (CP and $3F);
+            K := 4;
+          end;
+        end
+        else
+          Inc(I, 2);
       end;
-    O := O + K;
+      if O + K > N then
+        Ok := False
+      else
+        for CP := 0 to K - 1 do
+        begin
+          if Ord(S[O + 1 + CP]) <> Bytes[CP] then
+            Ok := False;
+        end;
+      O := O + K;
+    end;
   end;
   Result := Ok and (O = N);
-end;
 end;
 
 function TJsonReader.StringEquals(const S: string): Boolean;
@@ -1578,7 +1578,6 @@ var
   N, I: Integer;
   Q: PChar;
 begin
-  unsafe
   if FEscaped then
     Exit(EscapedEquals(FText, FStart, FStop, S));
   N := FStop - FStart;
@@ -1586,20 +1585,21 @@ begin
     Exit(False);
   Q := PChar(S);
   I := 0;
-  while I + 8 <= N do
-  begin
-    if PQWord(FP + FStart + I)^ <> PQWord(Q + I)^ then
-      Exit(False);
-    Inc(I, 8);
-  end;
-  while I < N do
-  begin
-    if FP[FStart + I] <> Q[I] then
-      Exit(False);
-    Inc(I);
+  unsafe
+    while I + 8 <= N do
+    begin
+      if PQWord(FP + FStart + I)^ <> PQWord(Q + I)^ then
+        Exit(False);
+      Inc(I, 8);
+    end;
+    while I < N do
+    begin
+      if FP[FStart + I] <> Q[I] then
+        Exit(False);
+      Inc(I);
+    end;
   end;
   Result := True;
-end;
 end;
 
 procedure TJsonReader.ParseNumber;
@@ -1754,7 +1754,8 @@ var
   I, N, Sign: Integer;
 begin
   unsafe
-  c_snprintf(@Buf[0], 64, '%.*e', P - 1, D);
+    c_snprintf(@Buf[0], 64, '%.*e', P - 1, D);
+  end;
   I := 0;
   if Buf[0] = '-' then
     I := 1;
@@ -1780,7 +1781,6 @@ begin
     Inc(I);
   end;
   E := E * Sign;
-end;
 end;
 
 { D as the shortest of "%.15g", "%.16g", "%.17g" that reads back as D (the
@@ -1989,7 +1989,6 @@ var
 begin
   if N <= 0 then
     Exit;
-  unsafe
   Cap := Length(FBuf);
   if FLen + N > Cap then
   begin
@@ -1998,9 +1997,10 @@ begin
       Cap := FLen + N + 64;
     SetLength(FBuf, Cap);
   end;
-  Move(P^, FBuf[FLen], N);
+  unsafe
+    Move(P^, FBuf[FLen], N);
+  end;
   Inc(FLen, N);
-end;
 end;
 
 procedure TJsonWriter.RawChars(const S: specialize TReadOnlySpan<Char>);
