@@ -859,6 +859,11 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
   (`block #7 (10 bytes) was written past its end`);
 - a freed block is filled with a poison byte and kept for a while (4096 blocks or
   64 MB), and checked when it leaves: `block #7 was written to after it was freed`;
+- a freed object keeps a VMT that says so for as long as its block is queued: a
+  virtual call on it is a runtime error (`a virtual method was called on an object
+  that was freed`), so is a second `Free` (`'Free' of an object that was already
+  freed`), and `is` says no. Calls that are not virtual, field reads and calls
+  through an interface are not caught;
 - the end-of-program report also lists the blocks still live, by number.
 
 It is slow and uses memory (a table entry, 16 guard bytes and the queue for each

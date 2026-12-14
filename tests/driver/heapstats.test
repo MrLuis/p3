@@ -69,3 +69,19 @@
 ; FINE-NEXT: TRUE
 ; FINE-NEXT: 500 500
 ; FINE-NEXT: 0
+
+; A freed object keeps a VMT that says so (until its memory leaves the queue):
+; a virtual call on it and a second Free are runtime errors, `is` says no.
+; RUN: %p3 --mode=objfpc %t.dir/freedcall.pas -o %t.dir/freedcall
+; RUN: not %t.dir/freedcall 2>&1 | FileCheck --check-prefix=FCALL %s
+; FCALL: derived
+; FCALL-NEXT: FALSE FALSE
+; FCALL-NEXT: Runtime error: a virtual method was called on an object that was freed
+; RUN: %p3 --mode=objfpc -O2 %t.dir/freedcall.pas -o %t.dir/freedcall2
+; RUN: not %t.dir/freedcall2 2>&1 | FileCheck --check-prefix=FCALL %s
+; RUN: %p3 --mode=objfpc %t.dir/freedfree.pas -o %t.dir/freedfree
+; RUN: not %t.dir/freedfree 2>&1 | FileCheck --check-prefix=FFREE %s
+; FFREE: freed once
+; FFREE-NEXT: Runtime error: 'Free' of an object that was already freed
+; RUN: %p3 --mode=objfpc -O2 %t.dir/freedfree.pas -o %t.dir/freedfree2
+; RUN: not %t.dir/freedfree2 2>&1 | FileCheck --check-prefix=FFREE %s
