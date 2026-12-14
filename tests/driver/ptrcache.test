@@ -1,0 +1,24 @@
+; Checked pointer operations remember the blocks they found, per thread, until
+; one is freed or resized (runtime/io.c alloc_find). The memory must not hide
+; what happened to the block.
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/ptrcache/*.pas %t.dir
+; RUN: %p3 --mode=objfpc -O2 %t.dir/ptrcache.pas -o %t.dir/pc
+; RUN: %t.dir/pc grow 2>&1 | FileCheck --check-prefix=OK %s
+; OK: sum 120
+; OK-NEXT: grown 1
+; RUN: not %t.dir/pc free 2>&1 | FileCheck --check-prefix=FREE %s
+; FREE: sum 120
+; FREE-NEXT: freed
+; FREE-NEXT: Runtime error: pointer index out of bounds
+; RUN: not %t.dir/pc shrink 2>&1 | FileCheck --check-prefix=SHRINK %s
+; SHRINK: sum 120
+; SHRINK-NEXT: shrunk
+; SHRINK-NEXT: 1
+; SHRINK-NEXT: Runtime error: pointer index out of bounds
+; RUN: not %t.dir/pc thread 2>&1 | FileCheck --check-prefix=THREAD %s
+; THREAD: sum 120
+; THREAD-NEXT: freed by another thread
+; THREAD-NEXT: Runtime error: pointer index out of bounds
+; RUN: %p3 --mode=objfpc -O0 %t.dir/ptrcache.pas -o %t.dir/pc0
+; RUN: not %t.dir/pc0 free 2>&1 | FileCheck --check-prefix=FREE %s
+; RUN: not %t.dir/pc0 thread 2>&1 | FileCheck --check-prefix=THREAD %s
