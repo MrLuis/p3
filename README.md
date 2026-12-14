@@ -881,6 +881,11 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
   freed object is an error too (`an interface of an object that was freed was
   used`). Calls that are not virtual, field reads and a method called through an
   interface that is not copied are not caught;
+- `ScanMemoryPoolForCorruptions` (SysUtils, FastMM's name) checks every block
+  now: the guard bytes after each live block and the poison of each freed one
+  still in the queue. The first that was written past its end or into is a
+  runtime error naming it, instead of when it is freed or leaves the queue;
+  call it where the damage must have happened and bisect;
 - the end-of-program report also lists the blocks still live, by number. Run
   the program with `P3_HEAP_SITES=1` in its environment and each one says where
   it was allocated: the routines up to `main`, each as `name+offset` and the

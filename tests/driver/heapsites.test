@@ -3,7 +3,7 @@
 ; takes, up to the program's main. The names come from the executable's symbol
 ; table (Linux) or dladdr (macOS); on Windows only module+offset is printed.
 ; UNSUPPORTED: system-windows
-; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/sites.pas %S/Inputs/heapstats/freesites.pas %S/Inputs/heapstats/afterfree.pas %S/Inputs/heapstats/overrun.pas %t.dir
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/sites.pas %S/Inputs/heapstats/freesites.pas %S/Inputs/heapstats/afterfree.pas %S/Inputs/heapstats/overrun.pas %S/Inputs/heapstats/scan.pas %t.dir
 ; RUN: %p3 --mode=objfpc -O0 %t.dir/sites.pas -o %t.dir/sites
 ; RUN: env P3_HEAP_SITES=1 %t.dir/sites 2>&1 | FileCheck --check-prefix=SITES %s
 ; SITES: done
@@ -56,6 +56,12 @@
 ; RUN: not env P3_HEAP_SITES=1 %t.dir/ov 2>&1 | FileCheck --check-prefix=OVER %s
 ; OVER: p3:   block #{{[0-9]+}} was allocated at
 ; OVER: Runtime error: block #{{[0-9]+}} ({{[0-9]+}} bytes) was written past its end
+; RUN: %p3 --mode=objfpc -O0 %t.dir/scan.pas -o %t.dir/sc
+; RUN: not env P3_HEAP_SITES=1 %t.dir/sc over 2>&1 | FileCheck --check-prefix=SCAN %s
+; (stdout is flushed by the error, after the site lines)
+; SCAN: p3:   block #1 was allocated at
+; SCAN-NEXT: p3:     at main+0x
+; SCAN: Runtime error: block #1 (10 bytes) was written past its end
 ; and nothing more than before without the variable
 ; RUN: not %t.dir/fs 2>&1 | FileCheck --check-prefix=PLAIN --implicit-check-not="p3:" %s
 ; PLAIN: Runtime error: 'freemem' of a block that was already freed (block #{{[0-9]+}}, 24 bytes)

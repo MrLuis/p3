@@ -2119,6 +2119,50 @@ __attribute__((noinline, cold)) static void hd_print_block_sites(
   hd_print_frames(title, bt + HD_FRAMES);
 }
 
+/* ScanMemoryPoolForCorruptions (debug mode): every live block's guard bytes and
+ * every freed block still in the queue are checked now, not when the block is
+ * freed or leaves the queue: the first one that was written past its end, or
+ * into, is a runtime error naming it (and its sites). */
+void __pas_hd_scan(void) {
+  if (!__pas_heap_debug)
+    return;
+  char msg[160];
+  uintptr_t sites[2 * HD_FRAMES];
+  uint64_t id = 0;
+  int have_sites = 0;
+  msg[0] = 0;
+  HD_LOCK();
+  for (size_t i = 0; i < __pas_hd_cap && !msg[0]; ++i) {
+    PasHeapRec *r = &__pas_hd_tab[i];
+    const unsigned char *p = (const unsigned char *)r->addr;
+    if (r->state == 1 && !hd_intact(p, r->size, HD_GUARD_BYTE, HD_GUARD)) {
+      snprintf(msg, sizeof msg, "block #%" PRIu64 " (%zu bytes) was written past its end",
+               r->id, r->size);
+    } else if (r->state == 2) {
+      for (size_t k = (size_t)r->head < r->size ? (size_t)r->head : r->size;
+           k < r->size; ++k)
+        if (p[k] != HD_POISON_BYTE) {
+          snprintf(msg, sizeof msg, "block #%" PRIu64 " was written to after it was freed",
+                   r->id);
+          break;
+        }
+    }
+    if (msg[0]) {
+      id = r->id;
+      if (r->bt) {
+        memcpy(sites, r->bt, sizeof sites);
+        have_sites = 1;
+      }
+    }
+  }
+  HD_UNLOCK();
+  if (msg[0]) {
+    if (have_sites)
+      hd_print_block_sites(id, sites, "was");
+    __pas_runtime_error(msg);
+  }
+}
+
 /* At the end of the program: the live blocks, by number (the first 20). */
 __attribute__((noinline, cold)) void __pas_hd_list_leaks(void) {
   HD_LOCK();
