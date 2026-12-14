@@ -1502,6 +1502,8 @@ begin
 end;
 
 function fold(e: PNode; var c: TConstant): boolean; forward;
+{ the text of a string or char constant, interned, if e is one }
+function constantName(e: PNode; var s: PName): boolean; forward;
 procedure checkParamDefault(p: PDecl); forward;
 
 function isCardinalConstant(e: PNode): boolean;
@@ -4399,6 +4401,7 @@ var
   bd: TOrdinalBounds;
   iv: int64;
   cmp, u64: boolean;
+  sa, sb: PName;
 begin
   fold := false;
   t := e^.typ;
@@ -4459,9 +4462,26 @@ begin
       begin
         if e^.binConstRef <> nil then { 'a' + 'b' }
           exit(fold(e^.binConstRef, c));
-        if not fold(e^.lhs, l) or not fold(e^.rhs, r) or
-           (l.value.kind = ckString) or (r.value.kind = ckString) then
+        if not fold(e^.lhs, l) or not fold(e^.rhs, r) then
           exit;
+        if (l.value.kind = ckString) or (r.value.kind = ckString) then
+        begin
+          { a comparison of a string with a string or a char, as when the
+            program runs: by bytes, a prefix first ('a' + 'b' is above) }
+          if not (e^.bop in [boEq, boNe, boLt, boLe, boGt, boGe]) or
+             not constantName(e^.lhs, sa) or not constantName(e^.rhs, sb) then
+            exit;
+          case e^.bop of
+            boEq: cmp := sa = sb;
+            boNe: cmp := sa <> sb;
+            boLt: cmp := nameLess(sa, sb);
+            boLe: cmp := not nameLess(sb, sa);
+            boGt: cmp := nameLess(sb, sa);
+          else
+            cmp := not nameLess(sa, sb);
+          end;
+          exit(mkConst(t, constOrdinal(ord(cmp)), c));
+        end;
         if not isOrdinal(t) and (t^.kind <> tyReal) then
           exit; { 'a' + 'b': a string (not folded) }
         isReal := (l.value.kind = ckReal) or (r.value.kind = ckReal);
@@ -4606,6 +4626,12 @@ begin
           if bk = bkHigh then
             exit(mkConst(t, constOrdinal(bd.hi), c));
           exit(mkConst(t, constOrdinal(bd.lo), c));
+        end;
+        if bk = bkLength then { of a string or char }
+        begin
+          if not constantName(PNode(listGet(e^.args, 0)), sa) then
+            exit;
+          exit(mkConst(t, constOrdinal(sa^.len), c));
         end;
         if not fold(PNode(listGet(e^.args, 0)), v) or (v.value.kind = ckString) then
           exit;
@@ -12704,6 +12730,7 @@ procedure checkStaticAssert(a: PStaticAssert);
 var
   c, m: TConstant;
   text: string;
+  s: PName;
 begin
   if not evaluateConstant(a^.cond, 'the condition of a static assert', c) then
     exit;
@@ -12717,8 +12744,8 @@ begin
   if a^.msg <> nil then
     if evaluateConstant(a^.msg, 'the message of a static assert', m) then
     begin
-      if m.value.kind = ckString then
-        text := nameStr(m.value.strVal)
+      if constantName(a^.msg, s) then { a string, or a string of one char }
+        text := nameStr(s)
       else
       begin
         ms('the message of a static assert must be a string');

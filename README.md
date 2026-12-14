@@ -1417,9 +1417,21 @@ static assert(Count = 3, 'TColor changed: update the tables');
 
 A false condition is an error, `static assertion failed: TColor changed: ...`.
 The condition must be a constant boolean expression, and the message a string
-constant. Not done yet: `SizeOf` is not a constant for the checker (the layout
-is the back end's), so a size cannot be asserted; and a static assert inside a
-class or record body, or in a generic routine, is not read.
+or char constant. `Length` of a constant string and the comparisons of
+constant strings are constants (ordered by bytes, as when the program runs):
+
+```pascal
+const
+  Magic = 'P3IF';
+static assert(Length(Magic) = 4, 'the header holds four bytes');
+```
+
+In a generic routine it is checked for each specialization, so it can depend
+on the type parameters (`static assert(Ord(High(T)) < 256);`); in a routine
+that nothing specializes it is not checked. Not done yet: `SizeOf` is not a
+constant for the checker (the layout is the back end's), so a size cannot be
+asserted; and a static assert cannot be written between statements, or in a
+class or record body.
 
 ## Compiletime functions
 

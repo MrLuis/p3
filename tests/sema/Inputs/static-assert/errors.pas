@@ -19,5 +19,13 @@ static assert(K = 8, 'inside a routine');
 begin
 end;
 
+const
+  S = 'abc';
+  Typed: string = 'abc';
+static assert(Length(S) = 4, 'x');
+static assert(S > 'abd', S);
+static assert(Length(Typed) = 3);
+static assert(Typed = 'abc');
+
 begin
 end.
