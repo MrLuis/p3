@@ -218,6 +218,7 @@ void __pas_at_exit(void (*fn)(void *)) {
 
 extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
 extern int32_t __pas_heap_debug;
+extern void *__pas_freed_vmt[];
 void __pas_hd_list_leaks(void);
 
 void __pas_fini(void) {
@@ -1291,8 +1292,38 @@ void __pas_heap_stats_report(void) {
   __pas_heap_report_on = 1;
 }
 
+/* The VMT of a freed object (debug mode): what the object points to from its
+ * free until its memory leaves the queue. A virtual call through it, which
+ * includes the Destroy of a second Free, is a runtime error; `is` says no.
+ * [parent, name, size, interface table, depth, ancestors, methods...]; the
+ * slots of the methods are all the same routine. Written once, before any
+ * object is freed; external linkage, as the other state. */
+#define HD_VMT_METHODS 1024
+void *__pas_freed_vmt[6 + HD_VMT_METHODS];
+void *__pas_freed_ancestors[1];
+
+static void freed_object_called(void) {
+  __pas_runtime_error(
+      "a virtual method was called on an object that was freed");
+}
+
+/* (slot 6 is Destroy: what Free of the object calls) */
+static void freed_object_destroyed(void) {
+  __pas_runtime_error("'Free' of an object that was already freed");
+}
+
 /* {$heapstats debug}: counted, reported, and every block checked (below). */
 void __pas_heap_stats_debug(void) {
+  __pas_freed_ancestors[0] = (void *)__pas_freed_vmt;
+  __pas_freed_vmt[0] = NULL;
+  __pas_freed_vmt[1] = (void *)"\014freed object";
+  __pas_freed_vmt[2] = (void *)(uintptr_t)sizeof(void *);
+  __pas_freed_vmt[3] = NULL;
+  __pas_freed_vmt[4] = (void *)(uintptr_t)0;
+  __pas_freed_vmt[5] = (void *)__pas_freed_ancestors;
+  for (int i = 0; i < HD_VMT_METHODS; ++i)
+    __pas_freed_vmt[6 + i] = (void *)freed_object_called;
+  __pas_freed_vmt[6] = (void *)freed_object_destroyed;
   __pas_heap_on = 1;
   __pas_heap_report_on = 1;
   __pas_heap_debug = 1;
@@ -1384,6 +1415,7 @@ typedef struct PasHeapRec {
   size_t size;
   uint64_t id;
   int32_t state; /* 0 empty, 1 live, 2 freed (queued), 3 gone (tombstone) */
+  int32_t head;  /* bytes at the start left alone when poisoned (an object's VMT) */
 } PasHeapRec;
 
 #define HD_GUARD 16
@@ -1465,6 +1497,7 @@ static void hd_insert(uintptr_t addr, size_t size) {
   __pas_hd_tab[i].size = size;
   __pas_hd_tab[i].id = __pas_hd_next++;
   __pas_hd_tab[i].state = 1;
+  __pas_hd_tab[i].head = 0;
 }
 
 /* The size asked for, of a block in the table (live or freed). */
@@ -1507,7 +1540,8 @@ static uint64_t hd_evict(void) {
   uint64_t bad = 0;
   if (r) {
     const unsigned char *p = (const unsigned char *)addr;
-    for (size_t i = 0; i < r->size; ++i)
+    for (size_t i = (size_t)r->head < r->size ? (size_t)r->head : r->size;
+         i < r->size; ++i)
       if (p[i] != HD_POISON_BYTE) {
         bad = r->id;
         break;
@@ -1520,8 +1554,9 @@ static uint64_t hd_evict(void) {
 }
 
 /* The free of every block (what: the operation, for the message): checks it,
- * poisons it and queues it. */
-static void hd_release(void *ptr, const char *what) {
+ * poisons it and queues it. head: bytes at its start not to poison (an
+ * object's VMT pointer). */
+static void hd_release(void *ptr, const char *what, size_t head) {
   char msg[160];
   uintptr_t addr = (uintptr_t)ptr;
   uint64_t bad = 0;
@@ -1542,7 +1577,10 @@ static void hd_release(void *ptr, const char *what) {
              "block #%" PRIu64 " (%zu bytes) was written past its end", r->id,
              r->size);
   } else {
-    memset(ptr, HD_POISON_BYTE, r->size);
+    if (head > r->size)
+      head = r->size;
+    memset((unsigned char *)ptr + head, HD_POISON_BYTE, r->size - head);
+    r->head = (int32_t)head;
     r->state = 2;
     if (!__pas_hd_queue)
       __pas_hd_queue =
@@ -1626,7 +1664,7 @@ void __pas_hd_list_leaks(void) {
 /* A block leaves for the C library, or for the queue of the debugger. */
 static void block_free(void *p, const char *what) {
   if (__pas_heap_debug)
-    hd_release(p, what);
+    hd_release(p, what, 0);
   else
     free(p);
 }
@@ -1681,7 +1719,7 @@ static void *move_block(void *p, int64_t size, int track) {
       memcpy(q, p, old < (size_t)size ? old : (size_t)size);
       heap_loss(p);
       track = alloc_untrack(p);
-      hd_release(p, "reallocmem");
+      hd_release(p, "reallocmem", 0);
     }
     heap_gain(q);
     if (track)
@@ -1979,7 +2017,13 @@ void __pas_free_instance(void *obj) {
   __pas_free_exc_top = outer;
   heap_loss(obj);
   alloc_untrack(obj);
-  block_free(obj, "Free");
+  if (__pas_heap_debug) {
+    /* the object keeps a VMT that says it is gone */
+    *(void **)obj = (void *)__pas_freed_vmt;
+    hd_release(obj, "Free", sizeof(void *));
+  } else {
+    free(obj);
+  }
   __pas_owned_done(&exc, 0); /* raises what an owned field's destructor raised */
 }
 
@@ -2180,6 +2224,8 @@ void __pas_raise_convert(char *msg, size_t n) {
 }
 
 void __pas_free_object(void *obj) {
+  if (__pas_heap_debug && *(void *const *)obj == (void *)__pas_freed_vmt)
+    __pas_runtime_error("'Free' of an object that was already freed");
   void (*destroy)(void *, void *) =
       (void (*)(void *, void *))(*(void *const *const *)obj)[6];
   destroy(NULL, obj);
