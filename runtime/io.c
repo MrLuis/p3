@@ -234,6 +234,7 @@ void __pas_at_exit(void (*fn)(void *)) {
 extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
 extern int32_t __pas_heap_debug;
 extern int32_t __pas_hd_sites;
+extern int64_t __pas_heap_exp_n, __pas_heap_exp_bytes;
 extern void *__pas_freed_vmt[];
 void __pas_hd_list_leaks(void);
 
@@ -254,6 +255,8 @@ void __pas_fini(void) {
   }  if (__pas_heap_report_on) {
     int64_t st[4];
     __pas_heap_stats(st);
+    st[0] -= __pas_heap_exp_n; /* (expected leaks are not reported) */
+    st[1] -= __pas_heap_exp_bytes;
     if (st[0] > 0)
       fprintf(stderr, "p3: memory leak: %" PRId64 " block%s, %" PRId64
                       " bytes not freed\n",
@@ -1430,6 +1433,101 @@ size_t __pas_heap_memsize(const void *p) {
 #endif
 }
 
+/* Expected leaks: blocks the program leaves allocated on purpose (a singleton,
+ * what lives until the process ends), marked with RegisterExpectedMemoryLeak
+ * so that the leak report does not count them. The counters keep them, so
+ * GetHeapStatus still tells the truth; the report takes them off. A set of
+ * addresses (open addressing, 0 empty, 1 removed) under its own lock, looked
+ * at on a free only while it is not empty. External linkage, as the other
+ * state (gen-runtime-ir.py). */
+int64_t __pas_heap_exp_n = 0;     /* blocks marked */
+int64_t __pas_heap_exp_bytes = 0; /* their sizes, as the counters count them */
+uintptr_t *__pas_heap_exp_tab = NULL;
+size_t __pas_heap_exp_cap = 0, __pas_heap_exp_used = 0; /* used: and removed */
+#ifndef _WIN32
+pthread_mutex_t __pas_heap_exp_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define EXP_LOCK() pthread_mutex_lock(&__pas_heap_exp_mutex)
+#define EXP_UNLOCK() pthread_mutex_unlock(&__pas_heap_exp_mutex)
+#else
+SRWLOCK __pas_heap_exp_srw = SRWLOCK_INIT;
+#define EXP_LOCK() AcquireSRWLockExclusive(&__pas_heap_exp_srw)
+#define EXP_UNLOCK() ReleaseSRWLockExclusive(&__pas_heap_exp_srw)
+#endif
+
+static size_t exp_slot(uintptr_t addr, size_t cap) {
+  return (size_t)(((uint64_t)(addr >> 4) * 0x9E3779B97F4A7C15ull) >> 24) &
+         (cap - 1);
+}
+
+/* The slot of addr, or -1 (lock held). */
+static long exp_find(uintptr_t addr) {
+  if (!__pas_heap_exp_cap)
+    return -1;
+  size_t i = exp_slot(addr, __pas_heap_exp_cap);
+  while (__pas_heap_exp_tab[i]) {
+    if (__pas_heap_exp_tab[i] == addr)
+      return (long)i;
+    i = (i + 1) & (__pas_heap_exp_cap - 1);
+  }
+  return -1;
+}
+
+/* Marks addr (lock held); 1 if it was not marked. */
+static int exp_add(uintptr_t addr) {
+  if (exp_find(addr) >= 0)
+    return 0;
+  if ((__pas_heap_exp_used + 1) * 10 > __pas_heap_exp_cap * 7) {
+    size_t cap = __pas_heap_exp_cap ? __pas_heap_exp_cap : 64;
+    while (cap < ((size_t)__pas_heap_exp_n + 1) * 4)
+      cap *= 2;
+    uintptr_t *tab = (uintptr_t *)calloc(cap, sizeof(uintptr_t));
+    if (!tab)
+      __pas_runtime_error("out of memory in the expected leaks");
+    for (size_t i = 0; i < __pas_heap_exp_cap; ++i)
+      if (__pas_heap_exp_tab[i] > 1) {
+        size_t j = exp_slot(__pas_heap_exp_tab[i], cap);
+        while (tab[j])
+          j = (j + 1) & (cap - 1);
+        tab[j] = __pas_heap_exp_tab[i];
+      }
+    free(__pas_heap_exp_tab);
+    __pas_heap_exp_tab = tab;
+    __pas_heap_exp_cap = cap;
+    __pas_heap_exp_used = (size_t)__pas_heap_exp_n;
+  }
+  size_t i = exp_slot(addr, __pas_heap_exp_cap);
+  while (__pas_heap_exp_tab[i] > 1)
+    i = (i + 1) & (__pas_heap_exp_cap - 1);
+  if (__pas_heap_exp_tab[i] == 0)
+    ++__pas_heap_exp_used;
+  __pas_heap_exp_tab[i] = addr;
+  return 1;
+}
+
+/* Whether the block is marked as expected. */
+static int exp_has(const void *p) {
+  if (!__atomic_load_n(&__pas_heap_exp_n, __ATOMIC_RELAXED))
+    return 0;
+  EXP_LOCK();
+  int r = exp_find((uintptr_t)p) >= 0;
+  EXP_UNLOCK();
+  return r;
+}
+
+/* Takes the mark off a block that is going away (or moving); 1 if it had one.
+ * n: its size, as the counters count it. */
+static int exp_forget(const void *p, int64_t n) {
+  EXP_LOCK();
+  long i = exp_find((uintptr_t)p);
+  if (i >= 0) {
+    __pas_heap_exp_tab[i] = 1;
+    __atomic_fetch_sub(&__pas_heap_exp_n, 1, __ATOMIC_RELAXED);
+    __pas_heap_exp_bytes -= n;
+  }
+  EXP_UNLOCK();
+  return i >= 0;
+}
+
 static void heap_gain(const void *p) {
   if (!__pas_heap_on)
     return;
@@ -1453,17 +1551,22 @@ static void heap_gain(const void *p) {
 }
 
 /* (before the block is freed or moved: its size is gone after) */
-static void heap_loss(const void *p) {
+/* The block is going (or moving): 1 if it was marked as an expected leak. */
+static int heap_loss(const void *p) {
   if (!__pas_heap_on)
-    return;
+    return 0;
   int64_t n = (int64_t)__pas_heap_memsize(p);
+  int expected = 0;
+  if (__builtin_expect(__atomic_load_n(&__pas_heap_exp_n, __ATOMIC_RELAXED), 0))
+    expected = exp_forget(p, n);
   if (!__pas_threads_started) {
     __pas_heap_blocks -= 1;
     __pas_heap_bytes -= n;
-    return;
+    return expected;
   }
   __atomic_fetch_sub(&__pas_heap_blocks, 1, __ATOMIC_RELAXED);
   __atomic_fetch_sub(&__pas_heap_bytes, n, __ATOMIC_RELAXED);
+  return expected;
 }
 
 /* out: blocks live, bytes live, peak bytes, blocks ever made */
@@ -1975,7 +2078,7 @@ __attribute__((noinline, cold)) void __pas_hd_list_leaks(void) {
   size_t k = 0;
   if (live)
     for (size_t i = 0; i < __pas_hd_cap; ++i)
-      if (__pas_hd_tab[i].state == 1)
+      if (__pas_hd_tab[i].state == 1 && !exp_has((const void *)__pas_hd_tab[i].addr))
         live[k++] = __pas_hd_tab[i];
   HD_UNLOCK();
   if (!live)
@@ -2000,6 +2103,37 @@ static void block_free(void *p, const char *what) {
     hd_release(p, what, 0);
   else
     free(p);
+}
+
+/* RegisterExpectedMemoryLeak: 1 if the block is now marked. Nothing to mark
+ * without {$heapstats} (0), for nil, or, in debug mode, for a pointer that is
+ * not a live block; without debug mode the pointer is believed to be one. */
+int32_t __pas_heap_expect(void *p) {
+  if (!p || !__pas_heap_on)
+    return 0;
+  if (__pas_heap_debug) {
+    HD_LOCK();
+    PasHeapRec *r = hd_find((uintptr_t)p);
+    int live = r && r->state == 1;
+    HD_UNLOCK();
+    if (!live)
+      return 0;
+  }
+  int64_t n = (int64_t)__pas_heap_memsize(p);
+  EXP_LOCK();
+  if (exp_add((uintptr_t)p)) {
+    __atomic_fetch_add(&__pas_heap_exp_n, 1, __ATOMIC_RELAXED);
+    __pas_heap_exp_bytes += n;
+  }
+  EXP_UNLOCK();
+  return 1;
+}
+
+/* UnregisterExpectedMemoryLeak: 1 if the block was marked. */
+int32_t __pas_heap_unexpect(void *p) {
+  if (!p || !__pas_heap_on || !__atomic_load_n(&__pas_heap_exp_n, __ATOMIC_RELAXED))
+    return 0;
+  return exp_forget(p, (int64_t)__pas_heap_memsize(p));
 }
 
 static void *new_block(int64_t size, int track) {
@@ -2054,26 +2188,32 @@ static void *move_block(void *p, int64_t size, int track) {
     /* a new block, the contents copied, the old one freed (and queued) */
     size_t old = p ? hd_live_size(p, "reallocmem") : 0;
     void *q = hd_new((size_t)size);
+    int expected = 0;
     if (p) {
       memcpy(q, p, old < (size_t)size ? old : (size_t)size);
-      heap_loss(p);
+      expected = heap_loss(p);
       track = alloc_untrack(p);
       hd_release(p, "reallocmem", 0);
     }
     heap_gain(q);
+    if (expected)
+      __pas_heap_expect(q);
     if (track)
       alloc_track(q, (size_t)size);
     return q;
   }
   /* (before realloc, which may give the old address to another thread) */
+  int expected = 0;
   if (p) {
-    heap_loss(p);
+    expected = heap_loss(p);
     track = alloc_untrack(p);
   }
   void *q = realloc(p, (size_t)size);
   if (!q)
     __pas_runtime_error("out of memory in 'reallocmem'");
   heap_gain(q);
+  if (expected)
+    __pas_heap_expect(q);
   if (track)
     alloc_track(q, (size_t)size);
   return q;

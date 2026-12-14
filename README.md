@@ -847,6 +847,21 @@ Only what the counters count is reported, so an object a global still holds at
 the end (an interface variable, as in Free Pascal) shows as not freed, and a
 string or a dynamic array never does.
 
+A block that the program leaves allocated on purpose (a singleton, what lives
+until the process ends) can be marked, as in Delphi, so that the report does
+not count or list it:
+
+```pascal
+RegisterExpectedMemoryLeak(Pointer(TheRegistry));   // an object, or a pointer
+                                                    // from New or GetMem
+```
+
+The result is `True` if the block is marked: `False` for `nil`, without
+`{$heapstats}`, and in debug mode for a pointer that is not a live block.
+`UnregisterExpectedMemoryLeak` takes the mark off. The mark ends when the block
+is freed and goes along when `ReallocMem` moves it. `GetHeapStatus` still counts
+the block: only the report leaves it out.
+
 `{$heapstats debug}` is Free Pascal's heaptrc and FastMM's full debug mode, with
 the C library's allocator under it. It counts and reports, and checks every
 block of `New`, `GetMem`, `ReallocMem` and class instances:
