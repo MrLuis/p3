@@ -10654,7 +10654,9 @@ begin
   memFn := nil;
   { declared first, as CodeGen.cpp does }
   if heapOn then
-    if heapLevel = 2 then
+    if heapLevel = 3 then
+      heapFn := makeCtor('__pas_heap_stats_debug', 'heapstats.init')
+    else if heapLevel = 2 then
       heapFn := makeCtor('__pas_heap_stats_report', 'heapstats.init')
     else
       heapFn := makeCtor('__pas_heap_stats_on', 'heapstats.init');

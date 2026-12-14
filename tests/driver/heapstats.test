@@ -21,7 +21,7 @@
 ; RUN: %p3 --mode=objfpc -fseparate-units %t.dir/viaunit.pas -o %t.dir/separate
 ; RUN: %t.dir/separate | FileCheck --check-prefix=UNIT %s
 ; RUN: not %p3 --mode=objfpc %t.dir/bad.pas -o %t.dir/bad 2>&1 | FileCheck --check-prefix=BAD %s
-; BAD: expected {$heapstats on}, {$heapstats off} or {$heapstats report}
+; BAD: expected {$heapstats on}, {$heapstats off}, {$heapstats report} or {$heapstats debug}
 
 ; RUN: %p3 --mode=objfpc %t.dir/leak.pas -o %t.dir/leak
 ; RUN: %t.dir/leak 2>&1 | FileCheck --check-prefix=LEAK %s
@@ -33,3 +33,39 @@
 ; RUN: %p3 --mode=objfpc %t.dir/clean.pas -o %t.dir/clean
 ; RUN: %t.dir/clean 2>&1 | FileCheck --check-prefix=CLEAN --implicit-check-not=leak %s
 ; CLEAN: done
+
+; {$heapstats debug}: every block is checked. A second free, a free of a
+; pointer that starts no block, a write past the end of a block (found at the
+; free) and a write into a freed block (found when it leaves the queue) are
+; runtime errors; the live blocks are listed at the end.
+; RUN: %p3 --mode=objfpc %t.dir/dbl.pas -o %t.dir/dbl
+; RUN: not %t.dir/dbl 2>&1 | FileCheck --check-prefix=DBL %s
+; DBL: freed once
+; DBL: 'freemem' of a block that was already freed (block #{{[0-9]+}}, 100 bytes)
+; RUN: %p3 --mode=objfpc -O2 %t.dir/dbl.pas -o %t.dir/dbl2
+; RUN: not %t.dir/dbl2 2>&1 | FileCheck --check-prefix=DBL %s
+; RUN: %p3 --mode=objfpc %t.dir/interior.pas -o %t.dir/interior
+; RUN: not %t.dir/interior 2>&1 | FileCheck --check-prefix=INT %s
+; INT: 'freemem' of a pointer that is not the start of a heap block
+; RUN: %p3 --mode=objfpc %t.dir/overrun.pas -o %t.dir/overrun
+; RUN: not %t.dir/overrun 2>&1 | FileCheck --check-prefix=OVR %s
+; OVR: inside the block: fine
+; OVR: block #{{[0-9]+}} (10 bytes) was written past its end
+; RUN: %p3 --mode=objfpc %t.dir/afterfree.pas -o %t.dir/afterfree
+; RUN: not %t.dir/afterfree 2>&1 | FileCheck --check-prefix=AFT %s
+; AFT: written after the free
+; AFT: block #{{[0-9]+}} was written to after it was freed
+; RUN: %p3 --mode=objfpc %t.dir/leaks.pas -o %t.dir/leaks
+; RUN: %t.dir/leaks 2>&1 | FileCheck --check-prefix=LKS %s
+; LKS: done
+; LKS-NEXT: p3: memory leak: 3 blocks, {{[0-9]+}} bytes not freed
+; LKS-NEXT: p3:   block #{{[0-9]+}}: 16 bytes
+; LKS-NEXT: p3:   block #{{[0-9]+}}: 100 bytes
+; LKS-NEXT: p3:   block #{{[0-9]+}}: 300 bytes
+; RUN: %p3 --mode=objfpc %t.dir/fine.pas -o %t.dir/fine
+; RUN: %t.dir/fine 2>&1 | FileCheck --check-prefix=FINE --implicit-check-not=leak %s
+; FINE: ABCDEFGHIJ TRUE 1000
+; FINE-NEXT: AE
+; FINE-NEXT: TRUE
+; FINE-NEXT: 500 500
+; FINE-NEXT: 0

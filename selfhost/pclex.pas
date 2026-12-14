@@ -194,7 +194,8 @@ procedure clearSafetyMarks;
 procedure addCheckState(loc: TLoc; sw: TCheckSwitch; state: longint);
 function checkStateAt(sw: TCheckSwitch; loc: TLoc): longint;
 
-{ What the files say with $heapstats: 0 nothing (or off), 1 on, 2 report
+{ What the files say with $heapstats: 0 nothing (or off), 1 on, 2 report,
+  3 debug
   (one setting for the whole module) }
 function heapStatsRequested: longint;
 
@@ -1963,9 +1964,10 @@ begin
                 'or {$memtracking default}');
     exit;
   end;
-  { $heapstats on | off | report: whether the program counts its heap blocks
+  { $heapstats on | off | report | debug: whether the program counts its heap blocks
     and bytes (GetHeapStatus, MemSize), and with report says at its end how
-    many blocks are still there. The counters cost about 1.6 ns for each
+    many blocks are still there, and with debug checks every block. The
+    counters cost about 1.6 ns for each
     allocation or free, so they start off. One setting for the whole module,
     wherever the directive stands. }
   if word = 'heapstats' then
@@ -1975,9 +1977,11 @@ begin
       addDirectiveState(lx, locOf(lx, start), swHeapStats, 1)
     else if arg = 'report' then
       addDirectiveState(lx, locOf(lx, start), swHeapStats, 2)
+    else if arg = 'debug' then
+      addDirectiveState(lx, locOf(lx, start), swHeapStats, 3)
     else if arg <> 'off' then
-      diagError(locOf(lx, start), 'expected {$heapstats on}, {$heapstats off} ' +
-                'or {$heapstats report}');
+      diagError(locOf(lx, start), 'expected {$heapstats on}, {$heapstats off}, ' +
+                '{$heapstats report} or {$heapstats debug}');
     exit;
   end;
   { $longstrings on / off: the long form of H+ and H- }

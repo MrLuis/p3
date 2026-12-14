@@ -847,6 +847,24 @@ Only what the counters count is reported, so an object a global still holds at
 the end (an interface variable, as in Free Pascal) shows as not freed, and a
 string or a dynamic array never does.
 
+`{$heapstats debug}` is Free Pascal's heaptrc and FastMM's full debug mode, with
+the C library's allocator under it. It counts and reports, and checks every
+block of `New`, `GetMem`, `ReallocMem` and class instances:
+
+- a second `FreeMem`, `Dispose` or `Free` of a block is a runtime error that names
+  the block (`'freemem' of a block that was already freed (block #7, 100 bytes)`);
+- so is freeing a pointer that starts no block (inside one, the stack, a global,
+  memory of the C library: not from `New` or `GetMem`);
+- 16 guard bytes after each block are checked when it is freed
+  (`block #7 (10 bytes) was written past its end`);
+- a freed block is filled with a poison byte and kept for a while (4096 blocks or
+  64 MB), and checked when it leaves: `block #7 was written to after it was freed`;
+- the end-of-program report also lists the blocks still live, by number.
+
+It is slow and uses memory (a table entry, 16 guard bytes and the queue for each
+block), and `FreeMem` of memory that a C library allocated is an error in it: it
+is for finding a bug, not for running.
+
 ### Unsafe regions
 
 `unsafe ... end` blocks and `unsafe(expr)` (contextual in `tp` and `objfpc`

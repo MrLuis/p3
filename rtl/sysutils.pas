@@ -138,7 +138,8 @@ procedure Sleep(ms: longint);
   allocation or free, so they start off: a program that reads them says
   heapstats on, in a directive (anywhere in the program, it counts from the
   start). With heapstats report the program also says, at its end, how many
-  blocks are still there. }
+  blocks are still there, and with heapstats debug it checks every block
+  (double and invalid frees, writes past the end or after the free). }
 type
   THeapStatus = record
     TotalAddrSpace: Cardinal;

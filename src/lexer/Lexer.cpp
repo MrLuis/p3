@@ -501,9 +501,10 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     return;
   }
 
-  // {$heapstats on|off|report}: whether the program counts its heap blocks
+  // {$heapstats on|off|report|debug}: whether the program counts its heap blocks
   // and bytes (GetHeapStatus, MemSize), and with report says at its end how
-  // many blocks are still there. The counters cost about 1.6 ns for each
+  // many blocks are still there, and with debug checks every block. The
+  // counters cost about 1.6 ns for each
   // allocation or free, so they start off. One setting for the whole module,
   // wherever the directive stands.
   if (Word.equals_insensitive("heapstats")) {
@@ -512,11 +513,13 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
       Mode = CheckDirectives::HeapStatsOn;
     else if (Arg.equals_insensitive("report"))
       Mode = CheckDirectives::HeapStatsReport;
+    else if (Arg.equals_insensitive("debug"))
+      Mode = CheckDirectives::HeapStatsDebug;
     else if (Arg.equals_insensitive("off"))
       Mode = CheckDirectives::HeapStatsOff;
     else {
-      Diags.error(locOf(Start), "expected {$heapstats on}, {$heapstats off} "
-                                "or {$heapstats report}");
+      Diags.error(locOf(Start), "expected {$heapstats on}, {$heapstats off}, "
+                                "{$heapstats report} or {$heapstats debug}");
       return;
     }
     if (Directives && Mode > Directives->HeapStats)
