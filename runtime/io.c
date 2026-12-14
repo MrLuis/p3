@@ -1304,9 +1304,14 @@ static int hd_size(const void *p, size_t *out);
 size_t __pas_heap_memsize(const void *p) {
   if (!p)
     return 0;
-  size_t asked;
-  if (__pas_heap_debug && hd_size(p, &asked))
+  /* In debug mode every block is in the table; a pointer that is not in it
+   * has no size (the C library is not asked: _msize aborts the process on a
+   * pointer that is not a block, where the debugger wants to say so). */
+  if (__pas_heap_debug) {
+    size_t asked = 0;
+    hd_size(p, &asked);
     return asked;
+  }
 #if defined(__APPLE__)
   return malloc_size(p);
 #elif defined(_WIN32)
