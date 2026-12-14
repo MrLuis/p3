@@ -100,3 +100,21 @@
 ; NEG: getmem 0: TRUE
 ; NEG-NEXT: realloc 0: TRUE
 ; NEG-NEXT: Runtime error: invalid size in 'getmem' or 'new': a negative size
+
+; ScanMemoryPoolForCorruptions: every live block's guard and every queued freed
+; block checked now, not when it is freed or leaves the queue.
+; RUN: cp %S/Inputs/heapstats/scan.pas %t.dir/scan.pas
+; RUN: %p3 --mode=objfpc %t.dir/scan.pas -o %t.dir/scan
+; RUN: %t.dir/scan ok 2>&1 | FileCheck --check-prefix=SCANOK --implicit-check-not="Runtime error" %s
+; SCANOK: scan 1 fine
+; SCANOK-NEXT: scan 2 fine
+; RUN: not %t.dir/scan over 2>&1 | FileCheck --check-prefix=SCANOVER %s
+; SCANOVER: scan 1 fine
+; SCANOVER-NEXT: Runtime error: block #1 (10 bytes) was written past its end
+; RUN: not %t.dir/scan after 2>&1 | FileCheck --check-prefix=SCANAFTER %s
+; SCANAFTER: scan 1 fine
+; SCANAFTER-NEXT: Runtime error: block #2 was written to after it was freed
+; Without debug mode it does nothing.
+; RUN: sed 's/{$heapstats debug}//' %t.dir/scan.pas > %t.dir/scanoff.pas
+; RUN: %p3 --mode=objfpc %t.dir/scanoff.pas -o %t.dir/scanoff
+; RUN: %t.dir/scanoff ok 2>&1 | FileCheck --check-prefix=SCANOK %s

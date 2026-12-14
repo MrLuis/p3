@@ -47,7 +47,7 @@ struct TestCase {
 };
 
 struct Options {
-  bool List = false, Json = false, Coverage = false;
+  bool List = false, Json = false, Coverage = false, Leaks = false;
   std::string CoverageData; ///< where the runners write what ran
   std::string Filter;
   std::vector<std::string> IncludeDirs, Inputs;
@@ -91,7 +91,7 @@ bool expandInputs(const std::vector<std::string> &Inputs,
 }
 
 void usage(llvm::raw_ostream &OS) {
-  OS << "usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... "
+  OS << "usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [--leaks] [-I dir]... "
         "<file|directory>...\n"
         "  Runs the tests (procedures marked [Test], without parameters, in the\n"
         "  interface of a unit) of the units in the files; a directory: its\n"
@@ -100,6 +100,8 @@ void usage(llvm::raw_ostream &OS) {
         "  --filter=TEXT  run the tests whose name (Unit.Procedure) has TEXT\n"
         "  --json         write the result as JSON (with each test's file and line)\n"
         "  --coverage     report the lines and routines the tests did not run\n"
+        "  --leaks        a test that passes but leaves blocks allocated (new, getmem,\n"
+        "                 objects) fails; RegisterExpectedMemoryLeak marks what stays\n"
         "  -I dir         where to look for units, besides the project's\n";
 }
 
@@ -156,7 +158,10 @@ bool findTests(const std::string &File, const Options &O,
 bool runUnit(const std::string &File, const Options &O,
              std::vector<TestCase> &Tests) {
   std::string Unit = Tests.front().Unit;
-  std::string Source = "program p3test_runner;\n{$H+}\nuses testing, " + Unit + ";\nbegin\n";
+  std::string Source = "program p3test_runner;\n{$H+}\n";
+  if (O.Leaks) // (the counters the check reads; a unit under test may ask for more)
+    Source += "{$heapstats on}\n";
+  Source += "uses testing, " + Unit + ";\nbegin\n";
   for (const TestCase &T : Tests)
     Source += "  RunTest('" + Unit + "." + T.Name + "', @" + T.Name + ");\n";
   Source += "  halt(Finish);\nend.\n";
@@ -205,6 +210,8 @@ bool runUnit(const std::string &File, const Options &O,
   std::vector<std::string> Args{std::string(Exe)};
   if (O.List)
     Args.push_back("--list");
+  if (O.Leaks)
+    Args.push_back("--leaks");
   if (!O.Filter.empty())
     Args.push_back("--filter=" + O.Filter);
   std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
@@ -489,6 +496,8 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
       O.Json = true;
     else if (A == "--coverage")
       O.Coverage = true;
+    else if (A == "--leaks")
+      O.Leaks = true;
     else if (A.consume_front("--filter="))
       O.Filter = A.str();
     else if (A == "-I" && I + 1 < Args.size())

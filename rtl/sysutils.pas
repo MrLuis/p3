@@ -168,6 +168,11 @@ function GetFPCHeapStatus: TFPCHeapStatus;
 function MemSize(p: pointer): PtrUInt;
 { getmem, zeroed }
 function AllocMem(Size: PtrUInt): pointer;
+{ With heapstats debug: checks every block now (the guard bytes after each live
+  one, the poison of each freed one still queued) and stops with a runtime
+  error naming the first that was written past its end or into, instead of
+  when it is freed or leaves the queue. Nothing without debug mode. }
+procedure ScanMemoryPoolForCorruptions;
 { A block that the program leaves allocated on purpose (a singleton, what lives
   until the process ends), which the leak report of heapstats report and
   heapstats debug does not count or list. P is the start of a block from new,
@@ -2064,6 +2069,7 @@ end;
 
 procedure rt_heap_stats(var out: Int64); cdecl; external name '__pas_heap_stats';
 function rt_heap_memsize(p: pointer): PtrUInt; cdecl; external name '__pas_heap_memsize';
+procedure rt_heap_scan; cdecl; external name '__pas_hd_scan';
 function rt_heap_expect(p: pointer): longint; cdecl; external name '__pas_heap_expect';
 function rt_heap_unexpect(p: pointer): longint; cdecl; external name '__pas_heap_unexpect';
 
@@ -2097,6 +2103,11 @@ end;
 function MemSize(p: pointer): PtrUInt;
 begin
   MemSize := rt_heap_memsize(p);
+end;
+
+procedure ScanMemoryPoolForCorruptions;
+begin
+  rt_heap_scan;
 end;
 
 function RegisterExpectedMemoryLeak(P: pointer): Boolean;

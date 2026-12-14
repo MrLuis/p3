@@ -1,0 +1,5 @@
+{
+  "name": "leaks",
+  "mode": "objfpc",
+  "tests": ["tests"]
+}

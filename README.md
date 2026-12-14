@@ -881,6 +881,11 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
   freed object is an error too (`an interface of an object that was freed was
   used`). Calls that are not virtual, field reads and a method called through an
   interface that is not copied are not caught;
+- `ScanMemoryPoolForCorruptions` (SysUtils, FastMM's name) checks every block
+  now: the guard bytes after each live block and the poison of each freed one
+  still in the queue. The first that was written past its end or into is a
+  runtime error naming it, instead of when it is freed or leaves the queue;
+  call it where the damage must have happened and bisect;
 - the end-of-program report also lists the blocks still live, by number. Run
   the program with `P3_HEAP_SITES=1` in its environment and each one says where
   it was allocated: the routines up to `main`, each as `name+offset` and the
@@ -890,6 +895,10 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
   from the executable's symbol table (Linux) or `dladdr` (macOS); on Windows
   only the offset is shown. Optimized, routines inlined into others show as
   the routine they were inlined into (`addr2line -i` still tells them apart).
+  The errors of the debugger name the sites too: a double free says where the
+  block was allocated, where it was freed first and where the second call is;
+  a write past the end and a write into a freed block say where the block was
+  allocated (and freed).
 
 It is slow and uses memory (a table entry, 16 guard bytes and the queue for each
 block), and `FreeMem` of memory that a C library allocated is an error in it: it
@@ -2141,7 +2150,7 @@ end.
 ```
 
 ```
-p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... [<file|directory>...]
+p3 test [--list] [--filter=TEXT] [--json] [--coverage] [--leaks] [-I dir]... [<file|directory>...]
 ```
 
 For each unit with tests, `p3 test` makes a small runner program in memory
@@ -2161,6 +2170,13 @@ tests without running them, `--filter` runs those whose name (`Unit.Procedure`)
 has the text in it, and `--json` writes one JSON object (the tests with their
 file and line, status and message) for tools. The self-hosted compiler does the
 same.
+
+`--leaks` makes a test that passes but leaves blocks allocated (`New`, `GetMem`,
+objects) fail, with how many (`leaked 2 block(s), 48 bytes`); a test that
+failed keeps its own message. The runner is built with `{$heapstats on}`, so
+the check costs what the counters cost. What a test keeps on purpose (state a
+unit makes on first use) is marked in it with `RegisterExpectedMemoryLeak`.
+Strings and dynamic arrays are not counted, so they never fail a test.
 
 `--coverage` adds what the tests did not run:
 

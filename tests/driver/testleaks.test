@@ -1,0 +1,23 @@
+; p3 test --leaks: a test that passes but leaves blocks allocated (new, getmem,
+; objects) fails, with how many; what a test keeps on purpose is marked with
+; RegisterExpectedMemoryLeak. A test that fails keeps its own message.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/leaktest/. %t
+; Without --leaks nothing is counted: all but the failing one pass.
+; RUN: cd %t && not %p3-project -fdiagnostics-color=never test | FileCheck %s --check-prefix=PLAIN
+; PLAIN: ok    leaktests.CleanTest
+; PLAIN-NEXT: ok    leaktests.LeaksBlock
+; PLAIN-NEXT: ok    leaktests.LeaksObjects
+; PLAIN-NEXT: ok    leaktests.KeepsOnPurpose
+; PLAIN-NEXT: FAIL  leaktests.LeaksAndFails: its own reason
+; PLAIN-NEXT: ok    leaktests.FreesWhatItMakes
+; PLAIN-NEXT: p3 test: 5 passed, 1 failed
+; RUN: cd %t && not %p3-project -fdiagnostics-color=never test --leaks | FileCheck %s
+; CHECK: ok    leaktests.CleanTest
+; CHECK-NEXT: FAIL  leaktests.LeaksBlock: leaked 1 block(s), {{[0-9]+}} bytes
+; CHECK-NEXT: FAIL  leaktests.LeaksObjects: leaked 2 block(s), {{[0-9]+}} bytes
+; CHECK-NEXT: ok    leaktests.KeepsOnPurpose
+; CHECK-NEXT: FAIL  leaktests.LeaksAndFails: its own reason
+; CHECK-NEXT: ok    leaktests.FreesWhatItMakes
+; CHECK-NEXT: p3 test: 3 passed, 3 failed
+; RUN: cd %t && not %p3-project test --leaks --json | FileCheck %s --check-prefix=JSON
+; JSON: "message":"leaked 1 block(s),
