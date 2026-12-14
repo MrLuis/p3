@@ -32,7 +32,7 @@ void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM, unsigned OptLevel,
 /// written as LLVM IR text. True if it changed M.
 bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
 
-/// Unwind tables for every definition of M. A program built with
+/// Unwind tables and frame pointers for every definition of M. A program built with
 /// {$heapstats debug} records where each block was allocated, and the C
 /// library's unwinder needs them to pass through the routines of the program
 /// (and the runtime's, inlined into it). Run after the optimizer.

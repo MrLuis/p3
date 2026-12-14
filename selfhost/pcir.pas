@@ -4185,6 +4185,9 @@ begin
       if f^.attrs <> '' then
         f^.attrs := f^.attrs + ' ';
       f^.attrs := f^.attrs + 'uwtable';
+      if f^.targetAttrs <> '' then
+        f^.targetAttrs := f^.targetAttrs + ' ';
+      f^.targetAttrs := f^.targetAttrs + '"frame-pointer"="all"';
     end;
     if (targetCPU <> '') and
        ((targetCPU <> 'generic') or (targetFeatures^.len > 0)) then
