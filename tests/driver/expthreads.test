@@ -1,0 +1,10 @@
+; Expected-leak marks with threads making, marking and freeing blocks: the
+; count of the report is exact at the end (one block, not the marked one).
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/expthreads.pas %t.dir
+; RUN: %p3 --mode=objfpc %t.dir/expthreads.pas -o %t.dir/t
+; RUN: %t.dir/t 2>&1 | FileCheck %s
+; RUN: %p3 --mode=objfpc -O2 %t.dir/expthreads.pas -o %t.dir/t2
+; RUN: %t.dir/t2 2>&1 | FileCheck %s
+; CHECK: TRUE
+; CHECK-NEXT: 450000
+; CHECK-NEXT: p3: memory leak: 1 block, {{[0-9]+}} bytes not freed

@@ -168,6 +168,16 @@ function GetFPCHeapStatus: TFPCHeapStatus;
 function MemSize(p: pointer): PtrUInt;
 { getmem, zeroed }
 function AllocMem(Size: PtrUInt): pointer;
+{ A block that the program leaves allocated on purpose (a singleton, what lives
+  until the process ends), which the leak report of heapstats report and
+  heapstats debug does not count or list. P is the start of a block from new,
+  getmem or an object (Pointer(Obj)). The result is True if it is marked now;
+  False for nil, without heapstats, and, in debug mode, for a pointer that is
+  not a live block. The mark ends when the block is freed, and goes along when
+  reallocmem moves it. }
+function RegisterExpectedMemoryLeak(P: pointer): Boolean;
+{ Takes the mark off: True if the block had it }
+function UnregisterExpectedMemoryLeak(P: pointer): Boolean;
 
 { Dates and times as text, with Free Pascal's and Delphi's format letters:
     yy yyyy         year
@@ -2054,6 +2064,8 @@ end;
 
 procedure rt_heap_stats(var out: Int64); cdecl; external name '__pas_heap_stats';
 function rt_heap_memsize(p: pointer): PtrUInt; cdecl; external name '__pas_heap_memsize';
+function rt_heap_expect(p: pointer): longint; cdecl; external name '__pas_heap_expect';
+function rt_heap_unexpect(p: pointer): longint; cdecl; external name '__pas_heap_unexpect';
 
 function GetFPCHeapStatus: TFPCHeapStatus;
 var
@@ -2085,6 +2097,16 @@ end;
 function MemSize(p: pointer): PtrUInt;
 begin
   MemSize := rt_heap_memsize(p);
+end;
+
+function RegisterExpectedMemoryLeak(P: pointer): Boolean;
+begin
+  RegisterExpectedMemoryLeak := rt_heap_expect(P) <> 0;
+end;
+
+function UnregisterExpectedMemoryLeak(P: pointer): Boolean;
+begin
+  UnregisterExpectedMemoryLeak := rt_heap_unexpect(P) <> 0;
 end;
 
 function AllocMem(Size: PtrUInt): pointer;

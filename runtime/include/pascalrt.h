@@ -287,6 +287,8 @@ void __pas_heap_stats_report(void); /* {$heapstats report}: and a line at the en
 void __pas_heap_stats_debug(void);  /* {$heapstats debug}: and every block checked */
 void __pas_heap_stats(int64_t *out);
 size_t __pas_heap_memsize(const void *p);
+int32_t __pas_heap_expect(void *p);   /* RegisterExpectedMemoryLeak: 1 if marked */
+int32_t __pas_heap_unexpect(void *p); /* UnregisterExpectedMemoryLeak: 1 if it was */
 /* {$memtracking on} and {$memtracking off} */
 void *__pas_new_tracked(int64_t size);
 void *__pas_new_untracked(int64_t size);

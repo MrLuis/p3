@@ -1,0 +1,56 @@
+; RegisterExpectedMemoryLeak: a block that is left allocated on purpose, which
+; the leak report of {$heapstats report} and {$heapstats debug} does not count
+; or list. The counters (GetHeapStatus) keep it; the mark ends with the block.
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/exp*.pas %t.dir
+; RUN: %p3 --mode=objfpc %t.dir/expreport.pas -o %t.dir/rep
+; RUN: %p3 --mode=objfpc %t.dir/expdebug.pas -o %t.dir/dbg
+
+; All of them marked: nothing to report.
+; RUN: %t.dir/rep all 2>&1 | FileCheck --check-prefix=ALL --implicit-check-not=leak %s
+; RUN: %t.dir/dbg all 2>&1 | FileCheck --check-prefix=ALL --implicit-check-not=leak %s
+; ALL: TRUE TRUE TRUE
+; ALL-NEXT: done
+
+; One of three marked: the other two are reported, and not the one marked.
+; RUN: %t.dir/rep some 2>&1 | FileCheck --check-prefix=SOME %s
+; SOME: TRUE
+; SOME-NEXT: done
+; SOME-NEXT: p3: memory leak: 2 blocks, {{[0-9]+}} bytes not freed
+; RUN: %t.dir/dbg some 2>&1 | FileCheck --check-prefix=DSOME --implicit-check-not="100 bytes" %s
+; DSOME: TRUE
+; DSOME-NEXT: done
+; DSOME-NEXT: p3: memory leak: 2 blocks, {{[0-9]+}} bytes not freed
+; DSOME: p3:   block #{{[0-9]+}}: 300 bytes
+
+; A marked block that is freed leaves no mark behind: the counts of the others
+; are right (a mark that stayed would take them off twice).
+; RUN: %t.dir/rep freed 2>&1 | FileCheck --check-prefix=FREED %s
+; RUN: %t.dir/dbg freed 2>&1 | FileCheck --check-prefix=FREED %s
+; FREED: TRUE
+; FREED-NEXT: done
+; FREED-NEXT: p3: memory leak: 2 blocks, {{[0-9]+}} bytes not freed
+
+; Unregistered: reported again; the second unregister says it was not marked.
+; RUN: %t.dir/rep unreg 2>&1 | FileCheck --check-prefix=UNREG %s
+; UNREG: TRUE TRUE FALSE
+; UNREG-NEXT: done
+; UNREG-NEXT: p3: memory leak: 3 blocks, {{[0-9]+}} bytes not freed
+
+; The mark goes along when reallocmem moves the block.
+; RUN: %t.dir/rep realloc 2>&1 | FileCheck --check-prefix=REALLOC %s
+; RUN: %t.dir/dbg realloc 2>&1 | FileCheck --check-prefix=REALLOC %s
+; REALLOC: TRUE
+; REALLOC-NEXT: done
+; REALLOC-NEXT: p3: memory leak: 2 blocks, {{[0-9]+}} bytes not freed
+
+; nil, and (debug mode) what is not a live block, cannot be marked.
+; RUN: %t.dir/rep bad 2>&1 | FileCheck --check-prefix=BAD --implicit-check-not="memory leak: 0" %s
+; BAD: FALSE FALSE FALSE
+; RUN: %t.dir/dbg bad 2>&1 | FileCheck --check-prefix=DBAD %s
+; DBAD: FALSE FALSE FALSE
+; DBAD-NEXT: FALSE FALSE
+
+; Without heapstats there is nothing to mark.
+; RUN: %p3 --mode=objfpc %t.dir/expoff.pas -o %t.dir/off
+; RUN: %t.dir/off | FileCheck --check-prefix=OFF %s
+; OFF: FALSE FALSE
