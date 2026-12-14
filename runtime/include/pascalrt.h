@@ -284,6 +284,7 @@ void *__pas_realloc(void *p, int64_t size);
  * runtime's own). MemSize is what the C library says a block holds. */
 void __pas_heap_stats_on(void);     /* {$heapstats on}, at startup */
 void __pas_heap_stats_report(void); /* {$heapstats report}: and a line at the end if blocks are live */
+void __pas_heap_stats_debug(void);  /* {$heapstats debug}: and every block checked */
 void __pas_heap_stats(int64_t *out);
 size_t __pas_heap_memsize(const void *p);
 /* {$memtracking on} and {$memtracking off} */

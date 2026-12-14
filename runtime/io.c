@@ -217,6 +217,8 @@ void __pas_at_exit(void (*fn)(void *)) {
 }
 
 extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
+extern int32_t __pas_heap_debug;
+void __pas_hd_list_leaks(void);
 
 void __pas_fini(void) {
   IO_GUARD();
@@ -239,6 +241,8 @@ void __pas_fini(void) {
       fprintf(stderr, "p3: memory leak: %" PRId64 " block%s, %" PRId64
                       " bytes not freed\n",
               st[0], st[0] == 1 ? "" : "s", st[1]);
+    if (st[0] > 0 && __pas_heap_debug)
+      __pas_hd_list_leaks();
   }
 }
 
@@ -1287,9 +1291,22 @@ void __pas_heap_stats_report(void) {
   __pas_heap_report_on = 1;
 }
 
+/* {$heapstats debug}: counted, reported, and every block checked (below). */
+void __pas_heap_stats_debug(void) {
+  __pas_heap_on = 1;
+  __pas_heap_report_on = 1;
+  __pas_heap_debug = 1;
+}
+
+int32_t __pas_heap_debug = 0; /* {$heapstats debug}, below */
+static int hd_size(const void *p, size_t *out);
+
 size_t __pas_heap_memsize(const void *p) {
   if (!p)
     return 0;
+  size_t asked;
+  if (__pas_heap_debug && hd_size(p, &asked))
+    return asked;
 #if defined(__APPLE__)
   return malloc_size(p);
 #elif defined(_WIN32)
@@ -1343,9 +1360,275 @@ void __pas_heap_stats(int64_t *out) {
   out[3] = __atomic_load_n(&__pas_heap_total, __ATOMIC_RELAXED);
 }
 
+/*===- Heap debugging ({$heapstats debug}) ----------------------------------===
+ * What FastMM calls its full debug mode, with the C library's allocator under
+ * it: every block of new/getmem/reallocmem/instances is entered in a table
+ * (address, size, number, live or freed) and has 16 guard bytes after it. A
+ * freed block is poisoned and kept in a queue for a while, still in the table,
+ * so that
+ *   - freeing it again is a runtime error naming the block (double free),
+ *   - freeing a pointer that starts no block (inside one, the stack, a
+ *     global, memory of the C library) is a runtime error,
+ *   - writing past the end of a block is found when it is freed,
+ *   - writing into a freed block is found when it leaves the queue.
+ * At the end of the program the blocks still live are listed, by number.
+ * Slow and memory-hungry on purpose: it is for finding the bug, not for
+ * running. The state has external linkage, as the allocation tree's. */
+typedef struct PasHeapRec {
+  uintptr_t addr;
+  size_t size;
+  uint64_t id;
+  int32_t state; /* 0 empty, 1 live, 2 freed (queued), 3 gone (tombstone) */
+} PasHeapRec;
+
+#define HD_GUARD 16
+#define HD_GUARD_BYTE 0xAB
+#define HD_POISON_BYTE 0xDD
+#define HD_QUEUE_BLOCKS 4096
+#define HD_QUEUE_BYTES ((size_t)64 << 20)
+
+PasHeapRec *__pas_hd_tab = NULL;
+size_t __pas_hd_cap = 0, __pas_hd_used = 0; /* slots; used + tombstones */
+uint64_t __pas_hd_next = 1;
+uintptr_t *__pas_hd_queue = NULL;
+size_t __pas_hd_qhead = 0, __pas_hd_qcount = 0, __pas_hd_qbytes = 0;
+#ifndef _WIN32
+pthread_mutex_t __pas_hd_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define HD_LOCK() pthread_mutex_lock(&__pas_hd_mutex)
+#define HD_UNLOCK() pthread_mutex_unlock(&__pas_hd_mutex)
+#else
+SRWLOCK __pas_hd_srw = SRWLOCK_INIT;
+#define HD_LOCK() AcquireSRWLockExclusive(&__pas_hd_srw)
+#define HD_UNLOCK() ReleaseSRWLockExclusive(&__pas_hd_srw)
+#endif
+
+static size_t hd_slot(uintptr_t addr, size_t cap) {
+  return (size_t)(((uint64_t)(addr >> 4) * 0x9E3779B97F4A7C15ull) >> 20) &
+         (cap - 1);
+}
+
+/* (lock held) */
+static PasHeapRec *hd_find(uintptr_t addr) {
+  if (!__pas_hd_cap)
+    return NULL;
+  for (size_t i = hd_slot(addr, __pas_hd_cap);; i = (i + 1) & (__pas_hd_cap - 1)) {
+    PasHeapRec *r = &__pas_hd_tab[i];
+    if (r->state == 0)
+      return NULL;
+    if (r->state != 3 && r->addr == addr)
+      return r;
+  }
+}
+
+/* (lock held) */
+static void hd_grow(void) {
+  size_t cap = __pas_hd_cap ? __pas_hd_cap : 1024;
+  size_t live = 0;
+  for (size_t i = 0; i < __pas_hd_cap; ++i)
+    if (__pas_hd_tab[i].state == 1 || __pas_hd_tab[i].state == 2)
+      ++live;
+  while (cap < (live + 1) * 4)
+    cap *= 2;
+  PasHeapRec *tab = (PasHeapRec *)calloc(cap, sizeof(PasHeapRec));
+  if (!tab)
+    __pas_runtime_error("out of memory in the heap debugger");
+  for (size_t i = 0; i < __pas_hd_cap; ++i) {
+    PasHeapRec *r = &__pas_hd_tab[i];
+    if (r->state != 1 && r->state != 2)
+      continue;
+    size_t j = hd_slot(r->addr, cap);
+    while (tab[j].state)
+      j = (j + 1) & (cap - 1);
+    tab[j] = *r;
+  }
+  free(__pas_hd_tab);
+  __pas_hd_tab = tab;
+  __pas_hd_cap = cap;
+  __pas_hd_used = live;
+}
+
+/* (lock held) */
+static void hd_insert(uintptr_t addr, size_t size) {
+  if ((__pas_hd_used + 1) * 10 > __pas_hd_cap * 7)
+    hd_grow();
+  size_t i = hd_slot(addr, __pas_hd_cap);
+  while (__pas_hd_tab[i].state == 1 || __pas_hd_tab[i].state == 2)
+    i = (i + 1) & (__pas_hd_cap - 1);
+  if (__pas_hd_tab[i].state == 0)
+    ++__pas_hd_used;
+  __pas_hd_tab[i].addr = addr;
+  __pas_hd_tab[i].size = size;
+  __pas_hd_tab[i].id = __pas_hd_next++;
+  __pas_hd_tab[i].state = 1;
+}
+
+/* The size asked for, of a block in the table (live or freed). */
+static int hd_size(const void *p, size_t *out) {
+  HD_LOCK();
+  PasHeapRec *r = hd_find((uintptr_t)p);
+  if (r)
+    *out = r->size;
+  HD_UNLOCK();
+  return r != NULL;
+}
+
+static void *hd_new(size_t n) {
+  unsigned char *p = (unsigned char *)calloc(1, n + HD_GUARD);
+  if (!p)
+    __pas_runtime_error("out of memory in 'new'");
+  memset(p + n, HD_GUARD_BYTE, HD_GUARD);
+  HD_LOCK();
+  hd_insert((uintptr_t)p, n);
+  HD_UNLOCK();
+  return p;
+}
+
+static int hd_intact(const unsigned char *p, size_t n, unsigned char byte,
+                     size_t count) {
+  for (size_t i = 0; i < count; ++i)
+    if (p[n + i] != byte)
+      return 0;
+  return 1;
+}
+
+/* A block of the queue (lock held) leaves it: still poisoned, or something
+ * wrote into it; the memory goes back to the C library. Returns the number
+ * of the block if it was written to, else 0. */
+static uint64_t hd_evict(void) {
+  uintptr_t addr = __pas_hd_queue[__pas_hd_qhead];
+  __pas_hd_qhead = (__pas_hd_qhead + 1) % HD_QUEUE_BLOCKS;
+  --__pas_hd_qcount;
+  PasHeapRec *r = hd_find(addr);
+  uint64_t bad = 0;
+  if (r) {
+    const unsigned char *p = (const unsigned char *)addr;
+    for (size_t i = 0; i < r->size; ++i)
+      if (p[i] != HD_POISON_BYTE) {
+        bad = r->id;
+        break;
+      }
+    __pas_hd_qbytes -= r->size;
+    r->state = 3;
+  }
+  free((void *)addr);
+  return bad;
+}
+
+/* The free of every block (what: the operation, for the message): checks it,
+ * poisons it and queues it. */
+static void hd_release(void *ptr, const char *what) {
+  char msg[160];
+  uintptr_t addr = (uintptr_t)ptr;
+  uint64_t bad = 0;
+  msg[0] = 0;
+  HD_LOCK();
+  PasHeapRec *r = hd_find(addr);
+  if (!r) {
+    snprintf(msg, sizeof msg,
+             "'%s' of a pointer that is not the start of a heap block", what);
+  } else if (r->state == 2) {
+    snprintf(msg, sizeof msg,
+             "'%s' of a block that was already freed (block #%" PRIu64
+             ", %zu bytes)",
+             what, r->id, r->size);
+  } else if (!hd_intact((const unsigned char *)addr, r->size, HD_GUARD_BYTE,
+                        HD_GUARD)) {
+    snprintf(msg, sizeof msg,
+             "block #%" PRIu64 " (%zu bytes) was written past its end", r->id,
+             r->size);
+  } else {
+    memset(ptr, HD_POISON_BYTE, r->size);
+    r->state = 2;
+    if (!__pas_hd_queue)
+      __pas_hd_queue =
+          (uintptr_t *)calloc(HD_QUEUE_BLOCKS, sizeof(uintptr_t));
+    if (!__pas_hd_queue) {
+      HD_UNLOCK();
+      __pas_runtime_error("out of memory in the heap debugger");
+    }
+    __pas_hd_queue[(__pas_hd_qhead + __pas_hd_qcount) % HD_QUEUE_BLOCKS] = addr;
+    ++__pas_hd_qcount;
+    __pas_hd_qbytes += r->size;
+    while (!bad && (__pas_hd_qcount > HD_QUEUE_BLOCKS - 1 ||
+                    (__pas_hd_qbytes > HD_QUEUE_BYTES && __pas_hd_qcount > 1)))
+      bad = hd_evict();
+  }
+  HD_UNLOCK();
+  if (msg[0])
+    __pas_runtime_error(msg);
+  if (bad) {
+    snprintf(msg, sizeof msg, "block #%" PRIu64 " was written to after it was freed",
+             bad);
+    __pas_runtime_error(msg);
+  }
+}
+
+/* The size of a live block, for reallocmem; errors as hd_release does. */
+static size_t hd_live_size(const void *p, const char *what) {
+  char msg[160];
+  size_t n = 0;
+  int ok = 0;
+  msg[0] = 0;
+  HD_LOCK();
+  PasHeapRec *r = hd_find((uintptr_t)p);
+  if (!r)
+    snprintf(msg, sizeof msg,
+             "'%s' of a pointer that is not the start of a heap block", what);
+  else if (r->state == 2)
+    snprintf(msg, sizeof msg,
+             "'%s' of a block that was already freed (block #%" PRIu64
+             ", %zu bytes)",
+             what, r->id, r->size);
+  else {
+    n = r->size;
+    ok = 1;
+  }
+  HD_UNLOCK();
+  if (!ok)
+    __pas_runtime_error(msg);
+  return n;
+}
+
+static int hd_cmp_rec(const void *a, const void *b) {
+  uint64_t x = ((const PasHeapRec *)a)->id, y = ((const PasHeapRec *)b)->id;
+  return x < y ? -1 : x > y;
+}
+
+/* At the end of the program: the live blocks, by number (the first 20). */
+void __pas_hd_list_leaks(void) {
+  HD_LOCK();
+  size_t n = 0;
+  for (size_t i = 0; i < __pas_hd_cap; ++i)
+    n += __pas_hd_tab[i].state == 1;
+  PasHeapRec *live = n ? (PasHeapRec *)malloc(n * sizeof(PasHeapRec)) : NULL;
+  size_t k = 0;
+  if (live)
+    for (size_t i = 0; i < __pas_hd_cap; ++i)
+      if (__pas_hd_tab[i].state == 1)
+        live[k++] = __pas_hd_tab[i];
+  HD_UNLOCK();
+  if (!live)
+    return;
+  qsort(live, k, sizeof(PasHeapRec), hd_cmp_rec);
+  for (size_t i = 0; i < k && i < 20; ++i)
+    fprintf(stderr, "p3:   block #%" PRIu64 ": %zu bytes\n", live[i].id,
+            live[i].size);
+  if (k > 20)
+    fprintf(stderr, "p3:   and %zu more\n", k - 20);
+  free(live);
+}
+
+/* A block leaves for the C library, or for the queue of the debugger. */
+static void block_free(void *p, const char *what) {
+  if (__pas_heap_debug)
+    hd_release(p, what);
+  else
+    free(p);
+}
+
 static void *new_block(int64_t size, int track) {
   size_t n = size > 0 ? (size_t)size : 1;
-  void *p = calloc(1, n);
+  void *p = __pas_heap_debug ? hd_new(n) : calloc(1, n);
   if (!p)
     __pas_runtime_error("out of memory in 'new'");
   heap_gain(p);
@@ -1363,7 +1646,7 @@ void __pas_dispose(void *p) {
     __pas_runtime_error("'dispose' of a nil pointer");
   heap_loss(p);
   alloc_untrack(p);
-  free(p);
+  block_free(p, "dispose");
 }
 
 void __pas_freemem(void *p) {
@@ -1371,18 +1654,34 @@ void __pas_freemem(void *p) {
     return;
   heap_loss(p);
   alloc_untrack(p);
-  free(p);
+  block_free(p, "freemem");
 }
 
 /* A block keeps its record, or its lack of one, as it moves; track says
  * what a new one (from nil) gets. */
 static void *move_block(void *p, int64_t size, int track) {
   if (size <= 0) {
-    if (p)
+    if (p) {
       heap_loss(p);
-    alloc_untrack(p);
-    free(p);
+      alloc_untrack(p);
+      block_free(p, "reallocmem");
+    }
     return NULL;
+  }
+  if (__pas_heap_debug) {
+    /* a new block, the contents copied, the old one freed (and queued) */
+    size_t old = p ? hd_live_size(p, "reallocmem") : 0;
+    void *q = hd_new((size_t)size);
+    if (p) {
+      memcpy(q, p, old < (size_t)size ? old : (size_t)size);
+      heap_loss(p);
+      track = alloc_untrack(p);
+      hd_release(p, "reallocmem");
+    }
+    heap_gain(q);
+    if (track)
+      alloc_track(q, (size_t)size);
+    return q;
   }
   /* (before realloc, which may give the old address to another thread) */
   if (p) {
@@ -1675,7 +1974,7 @@ void __pas_free_instance(void *obj) {
   __pas_free_exc_top = outer;
   heap_loss(obj);
   alloc_untrack(obj);
-  free(obj);
+  block_free(obj, "Free");
   __pas_owned_done(&exc, 0); /* raises what an owned field's destructor raised */
 }
 

@@ -343,10 +343,12 @@ llvm::FunctionCallee CodeGenModule::allocFn(SourceLocation L,
 }
 
 void CodeGenModule::emitMemTrackingInit() {
-  // {$heapstats on|report}: the runtime's counters, from before the first block
+  // {$heapstats on|report|debug}: the runtime's counters, from before the first block
   if (CGOpts.Directives && CGOpts.Directives->HeapStats) {
     llvm::FunctionCallee On = M.getOrInsertFunction(
-        CGOpts.Directives->HeapStats == CheckDirectives::HeapStatsReport
+        CGOpts.Directives->HeapStats == CheckDirectives::HeapStatsDebug
+            ? "__pas_heap_stats_debug"
+        : CGOpts.Directives->HeapStats == CheckDirectives::HeapStatsReport
             ? "__pas_heap_stats_report"
             : "__pas_heap_stats_on",
         B.getVoidTy());
