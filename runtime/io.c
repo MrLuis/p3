@@ -1945,10 +1945,14 @@ __attribute__((noinline, cold)) static void hd_print_site(const PasHeapRec *r) {
   for (int i = 0; i < HD_FRAMES && r->bt[i]; ++i) {
     HdWhere w;
     hd_where(r->bt[i], &w);
-    if (top && w.name &&
-        (strncmp(w.name, "hd_", 3) == 0 || strncmp(w.name, "__pas_", 6) == 0 ||
-         strcmp(w.name, "new_block") == 0 || strcmp(w.name, "move_block") == 0 ||
-         strcmp(w.name, "alloc_track") == 0))
+    /* (the underscores a platform puts before a name do not count) */
+    const char *nm = w.name;
+    while (nm && *nm == '_')
+      ++nm;
+    if (top && nm &&
+        (strncmp(nm, "hd_", 3) == 0 || strncmp(nm, "pas_", 4) == 0 ||
+         strcmp(nm, "new_block") == 0 || strcmp(nm, "move_block") == 0 ||
+         strcmp(nm, "alloc_track") == 0))
       continue;
     top = 0;
     if (w.name)
