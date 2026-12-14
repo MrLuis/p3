@@ -1,0 +1,34 @@
+; {$heapstats debug} with P3_HEAP_SITES=1: the leak list says where each block was allocated, the
+; routine and its offset, then the module's offset that addr2line (atos)
+; takes, up to the program's main. The names come from the executable's symbol
+; table (Linux) or dladdr (macOS); on Windows only module+offset is printed.
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t.dir && mkdir -p %t.dir && cp %S/Inputs/heapstats/sites.pas %t.dir
+; RUN: %p3 --mode=objfpc -O0 %t.dir/sites.pas -o %t.dir/sites
+; RUN: env P3_HEAP_SITES=1 %t.dir/sites 2>&1 | FileCheck --check-prefix=SITES %s
+; SITES: done
+; SITES-NEXT: p3: memory leak: 2 blocks, 40 bytes not freed
+; SITES-NEXT: p3:   block #{{[0-9]+}}: 16 bytes
+; SITES-NEXT: p3:     at pas.leaktwo+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+; SITES-NEXT: p3:     at main+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+; SITES-NEXT: p3:   block #{{[0-9]+}}: 24 bytes
+; SITES-NEXT: p3:     at pas.leakone+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+; SITES-NEXT: p3:     at pas.leaktwo+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+; SITES-NEXT: p3:     at main+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+
+; Optimized, the routines are inlined into main (and the runtime into the
+; program): still a site for each block, and the list stops at main.
+; RUN: %p3 --mode=objfpc -O2 %t.dir/sites.pas -o %t.dir/sites2
+; RUN: env P3_HEAP_SITES=1 %t.dir/sites2 2>&1 | FileCheck --check-prefix=OPT %s
+; OPT: p3:   block #{{[0-9]+}}: {{[0-9]+}} bytes
+; OPT-NEXT: p3:     at main+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+; OPT-NEXT: p3:   block #{{[0-9]+}}: {{[0-9]+}} bytes
+; OPT-NEXT: p3:     at main+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
+
+; Without it nothing is recorded (it takes a microsecond a block), and the
+; list says how to ask.
+; RUN: env P3_HEAP_SITES=0 %t.dir/sites 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not="at " %s
+; RUN: %t.dir/sites 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not="at " %s
+; OFF: p3:   block #{{[0-9]+}}: 16 bytes
+; OFF-NEXT: p3:   block #{{[0-9]+}}: 24 bytes
+; OFF-NEXT: p3:   (run with P3_HEAP_SITES=1 to see where they were allocated)

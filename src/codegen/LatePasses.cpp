@@ -1415,6 +1415,16 @@ bool p3::lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM) {
   return true;
 }
 
+void p3::addUnwindTables(llvm::Module &M) {
+  for (llvm::Function &F : M)
+    if (!F.isDeclaration()) {
+      F.setUWTableKind(llvm::UWTableKind::Default);
+      // (macOS walks the chain of frame pointers, which the routines of a
+      // program do not keep otherwise)
+      F.addFnAttr("frame-pointer", "all");
+    }
+}
+
 void p3::instrumentCoverage(llvm::Module &M, const std::string &File) {
   llvm::LLVMContext &C = M.getContext();
   llvm::Type *Int8 = llvm::Type::getInt8Ty(C);
@@ -1520,6 +1530,10 @@ void p3::instrumentCoverage(llvm::Module &M, const std::string &File) {
 
 void p3_instrument_coverage(LLVMModuleRef M, const char *File) {
   p3::instrumentCoverage(*llvm::unwrap(M), File);
+}
+
+void p3_add_unwind_tables(LLVMModuleRef M) {
+  p3::addUnwindTables(*llvm::unwrap(M));
 }
 
 void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM) {

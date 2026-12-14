@@ -1377,6 +1377,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   // (a profile's counters are added by the pipeline, at -O0 too)
   bool Profiled = !Opts.ProfileInstrGenerate.empty() ||
                   !Opts.ProfileInstrUse.empty();
+  // (asked before the optimizer, which inlines the call away)
+  bool HeapDebug = M->getFunction("__pas_heap_stats_debug") != nullptr;
   if (Opts.OptLevel > 0 || Profiled) {
     std::vector<std::string> UnitIRs;
     if (Opts.WholeProgram && !UnitObjects.empty() &&
@@ -1398,6 +1400,13 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   } else if (Opts.Act != Action::EmitLLVM) { // (the IR as written, at -O0)
     lowerTargetBuiltins(*M, *TM);
   }
+
+  // {$heapstats debug} records where every block was allocated, and the C
+  // library's unwinder needs unwind tables to pass through the routines of
+  // the program (and the runtime's, inlined into it): only those programs get
+  // them.
+  if (HeapDebug)
+    addUnwindTables(*M);
 
   switch (Opts.Act) {
   case Action::EmitLLVM:

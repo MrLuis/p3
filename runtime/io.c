@@ -24,6 +24,10 @@
 #define _WIN32_WINNT 0x0600
 #endif
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1 /* dl_iterate_phdr: naming the sites of the leak list */
+#endif
+
 #include "pascalrt.h"
 
 #include <inttypes.h>
@@ -45,6 +49,17 @@ void __pas_longjmp(jmp_buf env, int value) __attribute__((noreturn));
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__GLIBC__) || defined(__APPLE__)
+#define PAS_HAVE_BACKTRACE 1
+#include <execinfo.h> /* backtrace: the allocation sites of {$heapstats debug} */
+#endif
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
+#if defined(__linux__) && defined(__GLIBC__)
+#include <elf.h>
+#include <link.h>
+#endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #elif defined(_WIN32)
@@ -218,6 +233,7 @@ void __pas_at_exit(void (*fn)(void *)) {
 
 extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
 extern int32_t __pas_heap_debug;
+extern int32_t __pas_hd_sites;
 extern void *__pas_freed_vmt[];
 void __pas_hd_list_leaks(void);
 
@@ -1368,7 +1384,14 @@ static void freed_object_destroyed(void) {
 }
 
 /* {$heapstats debug}: counted, reported, and every block checked (below). */
+/* Where each block was allocated is recorded only if the environment of the
+ * run says so (P3_HEAP_SITES=1): it takes about a microsecond a block, thirty
+ * times what the rest of the debugging does. */
+int32_t __pas_hd_sites = 0;
+
 void __pas_heap_stats_debug(void) {
+  const char *sites = getenv("P3_HEAP_SITES");
+  __pas_hd_sites = sites && sites[0] && sites[0] != '0';
   __pas_freed_ancestors[0] = (void *)__pas_freed_vmt;
   __pas_freed_vmt[0] = NULL;
   __pas_freed_vmt[1] = (void *)"\014freed object";
@@ -1465,12 +1488,14 @@ void __pas_heap_stats(int64_t *out) {
  * At the end of the program the blocks still live are listed, by number.
  * Slow and memory-hungry on purpose: it is for finding the bug, not for
  * running. The state has external linkage, as the allocation tree's. */
+#define HD_FRAMES 8
 typedef struct PasHeapRec {
   uintptr_t addr;
   size_t size;
   uint64_t id;
   int32_t state; /* 0 empty, 1 live, 2 freed (queued), 3 gone (tombstone) */
   int32_t head;  /* bytes at the start left alone when poisoned (an object's VMT) */
+  uintptr_t *bt; /* where it was allocated (HD_FRAMES return addresses, 0 ends), or NULL */
 } PasHeapRec;
 
 #define HD_GUARD 16
@@ -1540,7 +1565,7 @@ static void hd_grow(void) {
 }
 
 /* (lock held) */
-static void hd_insert(uintptr_t addr, size_t size) {
+static void hd_insert(uintptr_t addr, size_t size, uintptr_t *bt) {
   if ((__pas_hd_used + 1) * 10 > __pas_hd_cap * 7)
     hd_grow();
   size_t i = hd_slot(addr, __pas_hd_cap);
@@ -1553,6 +1578,7 @@ static void hd_insert(uintptr_t addr, size_t size) {
   __pas_hd_tab[i].id = __pas_hd_next++;
   __pas_hd_tab[i].state = 1;
   __pas_hd_tab[i].head = 0;
+  __pas_hd_tab[i].bt = bt;
 }
 
 /* The size asked for, of a block in the table (live or freed). */
@@ -1565,13 +1591,37 @@ static int hd_size(const void *p, size_t *out) {
   return r != NULL;
 }
 
+/* The return addresses of the callers of hd_new, the first one (__pas_hd_capture's
+ * own) left out. Not inlined, so that what is left out is always the same.
+ * What the C library cannot do (no execinfo.h) leaves them 0. */
+/* External, so that programs that have the runtime inlined (-O1 and up) call
+ * the library's copy, whose unwind information the unwinder needs (the inlined
+ * IR is built without). */
+__attribute__((noinline)) void __pas_hd_capture(uintptr_t *out) {
+  memset(out, 0, HD_FRAMES * sizeof *out);
+#if defined(_WIN32)
+  void *f[HD_FRAMES];
+  USHORT n = CaptureStackBackTrace(1, HD_FRAMES, f, NULL);
+  for (USHORT i = 0; i < n; ++i)
+    out[i] = (uintptr_t)f[i];
+#elif defined(PAS_HAVE_BACKTRACE)
+  void *f[HD_FRAMES + 1];
+  int n = backtrace(f, HD_FRAMES + 1);
+  for (int i = 1; i < n; ++i)
+    out[i - 1] = (uintptr_t)f[i];
+#endif
+}
+
 static void *hd_new(size_t n) {
   unsigned char *p = (unsigned char *)calloc(1, n + HD_GUARD);
   if (!p)
     __pas_runtime_error("out of memory in 'new'");
   memset(p + n, HD_GUARD_BYTE, HD_GUARD);
+  uintptr_t *bt = NULL;
+  if (__pas_hd_sites && (bt = (uintptr_t *)malloc(HD_FRAMES * sizeof *bt)))
+    __pas_hd_capture(bt);
   HD_LOCK();
-  hd_insert((uintptr_t)p, n);
+  hd_insert((uintptr_t)p, n, bt);
   HD_UNLOCK();
   return p;
 }
@@ -1637,6 +1687,8 @@ static void hd_release(void *ptr, const char *what, size_t head) {
     memset((unsigned char *)ptr + head, HD_POISON_BYTE, r->size - head);
     r->head = (int32_t)head;
     r->state = 2;
+    free(r->bt); /* (where it was allocated: no longer wanted) */
+    r->bt = NULL;
     if (!__pas_hd_queue)
       __pas_hd_queue =
           (uintptr_t *)calloc(HD_QUEUE_BLOCKS, sizeof(uintptr_t));
@@ -1692,8 +1744,229 @@ static int hd_cmp_rec(const void *a, const void *b) {
   return x < y ? -1 : x > y;
 }
 
+/* Naming a return address for the leak list. On Linux the executable's own
+ * symbol table is read (dladdr sees only what is exported, and p3 programs are
+ * not linked with -rdynamic); on macOS dladdr does it. Elsewhere (and for a
+ * stripped file) only module+offset is printed, which addr2line or atos
+ * resolve, with line numbers if the program was compiled with -g. */
+typedef struct {
+  const char *name; /* the routine, or NULL */
+  uintptr_t off;    /* from its start, if named; else from the module's */
+  uintptr_t modoff; /* from the module's start (what addr2line takes) */
+  const char *mod;  /* file name of the module, or NULL */
+  int is_main;      /* the routine is `main` */
+} HdWhere;
+
+#if defined(__linux__) && defined(__GLIBC__)
+typedef struct {
+  uintptr_t value, size;
+  const char *name;
+} HdSym;
+/* (external linkage, as the other state: gen-runtime-ir.py) */
+HdSym *__pas_hd_syms;
+size_t __pas_hd_nsyms;
+unsigned char *__pas_hd_elf; /* the file, kept for the names */
+int __pas_hd_syms_state;     /* 0 not tried, 1 loaded, 2 none */
+
+static int hd_sym_cmp(const void *a, const void *b) {
+  uintptr_t x = ((const HdSym *)a)->value, y = ((const HdSym *)b)->value;
+  return x < y ? -1 : x > y;
+}
+
+__attribute__((noinline, cold)) static void hd_syms_load(void) {
+  __pas_hd_syms_state = 2;
+  FILE *f = fopen("/proc/self/exe", "rb");
+  if (!f)
+    return;
+  fseek(f, 0, SEEK_END);
+  long len = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (len < (long)sizeof(Elf64_Ehdr) || !(__pas_hd_elf = (unsigned char *)malloc((size_t)len))) {
+    fclose(f);
+    return;
+  }
+  size_t got = fread(__pas_hd_elf, 1, (size_t)len, f);
+  fclose(f);
+  const Elf64_Ehdr *eh = (const Elf64_Ehdr *)__pas_hd_elf;
+  if (got != (size_t)len || memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 ||
+      eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_shoff == 0 ||
+      eh->e_shoff + (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr) > (uint64_t)len)
+    return;
+  const Elf64_Shdr *sh = (const Elf64_Shdr *)(__pas_hd_elf + eh->e_shoff);
+  for (unsigned i = 0; i < eh->e_shnum; ++i) {
+    if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh->e_shnum)
+      continue;
+    const Elf64_Shdr *str = &sh[sh[i].sh_link];
+    if (sh[i].sh_offset + sh[i].sh_size > (uint64_t)len ||
+        str->sh_offset + str->sh_size > (uint64_t)len)
+      return;
+    const Elf64_Sym *sym = (const Elf64_Sym *)(__pas_hd_elf + sh[i].sh_offset);
+    size_t n = sh[i].sh_size / sizeof(Elf64_Sym);
+    __pas_hd_syms = (HdSym *)malloc((n ? n : 1) * sizeof(HdSym));
+    if (!__pas_hd_syms)
+      return;
+    for (size_t k = 0; k < n; ++k)
+      if (ELF64_ST_TYPE(sym[k].st_info) == STT_FUNC && sym[k].st_size > 0 &&
+          sym[k].st_name < str->sh_size) {
+        __pas_hd_syms[__pas_hd_nsyms].value = sym[k].st_value;
+        __pas_hd_syms[__pas_hd_nsyms].size = sym[k].st_size;
+        __pas_hd_syms[__pas_hd_nsyms].name = (const char *)__pas_hd_elf + str->sh_offset + sym[k].st_name;
+        ++__pas_hd_nsyms;
+      }
+    qsort(__pas_hd_syms, __pas_hd_nsyms, sizeof(HdSym), hd_sym_cmp);
+    __pas_hd_syms_state = __pas_hd_nsyms ? 1 : 2;
+    return;
+  }
+}
+
+struct HdFind {
+  uintptr_t addr;
+  int first; /* the object being visited is the program itself */
+  int found;
+  uintptr_t bias;
+  const char *name;
+};
+
+static int hd_find_cb(struct dl_phdr_info *info, size_t size, void *data) {
+  (void)size;
+  struct HdFind *f = (struct HdFind *)data;
+  for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
+    const Elf64_Phdr *ph = &info->dlpi_phdr[i];
+    if (ph->p_type == PT_LOAD && f->addr >= info->dlpi_addr + ph->p_vaddr &&
+        f->addr < info->dlpi_addr + ph->p_vaddr + ph->p_memsz) {
+      f->found = 1;
+      f->bias = info->dlpi_addr;
+      f->name = info->dlpi_name;
+      return 1;
+    }
+  }
+  f->first = 0;
+  return 0;
+}
+
+__attribute__((noinline, cold)) static void hd_where(uintptr_t ret, HdWhere *w) {
+  memset(w, 0, sizeof *w);
+  uintptr_t a = ret - 1; /* inside the call, not after it */
+  struct HdFind f = {a, 1, 0, 0, NULL};
+  dl_iterate_phdr(hd_find_cb, &f);
+  if (!f.found) {
+    w->off = a;
+    return;
+  }
+  uintptr_t off = a - f.bias;
+  if (!f.name || !f.name[0]) { /* the program */
+    w->mod = "program";
+    if (!__pas_hd_syms_state)
+      hd_syms_load();
+    if (__pas_hd_syms_state == 1) {
+      size_t lo = 0, hi = __pas_hd_nsyms; /* the last symbol that starts at or before off */
+      while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (__pas_hd_syms[mid].value <= off)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      while (lo > 0) {
+        const HdSym *y = &__pas_hd_syms[lo - 1];
+        if (off < y->value + y->size) {
+          w->name = y->name;
+          w->off = off - y->value;
+          w->modoff = off;
+          w->is_main = strcmp(y->name, "main") == 0;
+          return;
+        }
+        if (off - y->value > ((uintptr_t)1 << 20))
+          break;
+        --lo; /* (an alias that ends sooner) */
+        if (lo + 8 < hi)
+          break;
+      }
+    }
+    w->off = off;
+    w->modoff = off;
+    return;
+  }
+  const char *slash = strrchr(f.name, '/');
+  w->mod = slash ? slash + 1 : f.name;
+  w->off = off;
+  w->modoff = off;
+}
+#elif defined(__APPLE__)
+__attribute__((noinline, cold)) static void hd_where(uintptr_t ret, HdWhere *w) {
+  memset(w, 0, sizeof *w);
+  uintptr_t a = ret - 1;
+  Dl_info d;
+  if (!dladdr((void *)a, &d)) {
+    w->off = a;
+    return;
+  }
+  const char *slash = d.dli_fname ? strrchr(d.dli_fname, '/') : NULL;
+  w->mod = d.dli_fname ? (slash ? slash + 1 : d.dli_fname) : NULL;
+  if (d.dli_sname) {
+    w->name = d.dli_sname[0] == '_' ? d.dli_sname + 1 : d.dli_sname;
+    w->off = a - (uintptr_t)d.dli_saddr;
+    w->is_main = strcmp(w->name, "main") == 0;
+  } else {
+    w->off = a - (uintptr_t)d.dli_fbase;
+  }
+  w->modoff = a - (uintptr_t)d.dli_fbase;
+}
+#elif defined(_WIN32)
+__attribute__((noinline, cold)) static void hd_where(uintptr_t ret, HdWhere *w) {
+  memset(w, 0, sizeof *w);
+  uintptr_t a = ret - 1;
+  HMODULE m = NULL;
+  char file[MAX_PATH];
+  if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         (LPCSTR)a, &m) &&
+      GetModuleFileNameA(m, file, sizeof file)) {
+    const char *slash = strrchr(file, '\\');
+    w->mod = slash ? slash + 1 : file;
+    w->off = a - (uintptr_t)m;
+    w->modoff = w->off;
+  } else {
+    w->off = a;
+  }
+}
+#else
+__attribute__((noinline, cold)) static void hd_where(uintptr_t ret, HdWhere *w) {
+  memset(w, 0, sizeof *w);
+  w->off = ret - 1;
+}
+#endif
+
+/* Where a block was allocated: one line per caller, up to the program's main. */
+__attribute__((noinline, cold)) static void hd_print_site(const PasHeapRec *r) {
+  if (!r->bt)
+    return;
+  int top = 1; /* still in the runtime's own routines (named, as far as known) */
+  for (int i = 0; i < HD_FRAMES && r->bt[i]; ++i) {
+    HdWhere w;
+    hd_where(r->bt[i], &w);
+    /* (the underscores a platform puts before a name do not count) */
+    const char *nm = w.name;
+    while (nm && *nm == '_')
+      ++nm;
+    if (top && nm &&
+        (strncmp(nm, "hd_", 3) == 0 || strncmp(nm, "pas_", 4) == 0 ||
+         strcmp(nm, "new_block") == 0 || strcmp(nm, "move_block") == 0 ||
+         strcmp(nm, "alloc_track") == 0))
+      continue;
+    top = 0;
+    if (w.name)
+      fprintf(stderr, "p3:     at %s+0x%" PRIxPTR " (%s+0x%" PRIxPTR ")\n",
+              w.name, w.off, w.mod ? w.mod : "?", w.modoff);
+    else
+      fprintf(stderr, "p3:     at %s+0x%" PRIxPTR "\n", w.mod ? w.mod : "?", w.off);
+    if (w.is_main)
+      break;
+  }
+}
+
 /* At the end of the program: the live blocks, by number (the first 20). */
-void __pas_hd_list_leaks(void) {
+__attribute__((noinline, cold)) void __pas_hd_list_leaks(void) {
   HD_LOCK();
   size_t n = 0;
   for (size_t i = 0; i < __pas_hd_cap; ++i)
@@ -1708,11 +1981,16 @@ void __pas_hd_list_leaks(void) {
   if (!live)
     return;
   qsort(live, k, sizeof(PasHeapRec), hd_cmp_rec);
-  for (size_t i = 0; i < k && i < 20; ++i)
+  for (size_t i = 0; i < k && i < 20; ++i) {
     fprintf(stderr, "p3:   block #%" PRIu64 ": %zu bytes\n", live[i].id,
             live[i].size);
+    hd_print_site(&live[i]);
+  }
   if (k > 20)
     fprintf(stderr, "p3:   and %zu more\n", k - 20);
+  if (!__pas_hd_sites)
+    fprintf(stderr, "p3:   (run with P3_HEAP_SITES=1 to see where they were "
+                    "allocated)\n");
   free(live);
 }
 

@@ -127,6 +127,8 @@ function LLVMCopyStringRepOfTargetData(td: pointer): pchar; cdecl;
   (src/codegen/LatePasses.cpp, the library p3LatePasses) }
 procedure p3LowerTargetBuiltins(m, tm: pointer); cdecl;
   external name 'p3_lower_target_builtins';
+procedure p3AddUnwindTables(m: pointer); cdecl;
+  external name 'p3_add_unwind_tables';
 procedure p3InstrumentCoverage(m: pointer; path: pchar); cdecl;
   external name 'p3_instrument_coverage';
 procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel: longint); cdecl;
@@ -693,7 +695,8 @@ var
   covPath: string;
   ctx, buf, m: pointer;
   msg: pchar;
-  nb: string;
+  nb, hb: string;
+  heapDebug: boolean;
 begin
   llvmParseAndOptimize := nil;
   rtProblem := '';
@@ -719,6 +722,9 @@ begin
   unitProblem := scalableWithoutSVE(m, ir);
   if unitProblem <> '' then
     exit;
+  { heapstats debug (asked before the optimizer, which inlines the call
+    away): the program gets unwind tables, for the backtrace of each block }
+  heapDebug := LLVMGetNamedFunction(m, cstr('__pas_heap_stats_debug', hb)) <> nil;
   if llCoverageFile <> '' then
     p3InstrumentCoverage(m, cstr(llCoverageFile, covPath));
   if opt = 0 then
@@ -740,6 +746,8 @@ begin
     p3LowerTargetBuiltins(m, tm);
     p3OptimizeModule(m, tm, opt, sizeLevel);
   end;
+  if heapDebug then
+    p3AddUnwindTables(m);
   llvmParseAndOptimize := m;
 end;
 
