@@ -1126,6 +1126,25 @@ SRWLOCK __pas_alloc_srw = SRWLOCK_INIT;
 #define ALLOC_WRUNLOCK() ReleaseSRWLockExclusive(&__pas_alloc_srw)
 #endif
 
+/* Bumped (under the write lock) whenever a record disappears or changes its
+ * extent: what a thread remembers of the tree is good until it moves. A new
+ * record needs no bump, it overlaps none that is remembered (a block that was
+ * freed bumped it). */
+uint64_t __pas_alloc_epoch = 1;
+
+/* Each thread remembers the last few blocks it found, so that the checks of a
+ * loop over an array take no lock: the lock word is one cache line that every
+ * thread writes, which made eight threads of checked accesses 300 times slower
+ * than one (a read lock is an atomic update). External linkage and thread
+ * local, as the other state (gen-runtime-ir.py). */
+#define ALLOC_CACHE 4
+typedef struct {
+  uint64_t epoch;
+  uintptr_t start[ALLOC_CACHE], end[ALLOC_CACHE];
+  unsigned next;
+} PasAllocCache;
+_Thread_local PasAllocCache __pas_alloc_cache;
+
 static uint32_t alloc_next_prio(void) {
   uint32_t x = __pas_alloc_rng;
   x ^= x << 13;
@@ -1172,6 +1191,7 @@ static void alloc_track(void *p, size_t size) {
     PasAllocNode *cur = *link;
     if (start == cur->start) {
       cur->end = node->end;
+      __atomic_add_fetch(&__pas_alloc_epoch, 1, __ATOMIC_RELEASE);
       ALLOC_WRUNLOCK();
       free(node);
       return;
@@ -1223,6 +1243,7 @@ static int alloc_untrack(const void *p) {
   }
   PasAllocNode *victim = *link;
   *link = victim->left ? victim->left : victim->right;
+  __atomic_add_fetch(&__pas_alloc_epoch, 1, __ATOMIC_RELEASE);
   ALLOC_WRUNLOCK();
   free(victim);
   return 1;
@@ -1257,6 +1278,40 @@ static int alloc_find_locked(uintptr_t addr, int prefer_prev,
   *out_start = cand->start;
   *out_end = cand->end;
   return 1;
+}
+
+/* alloc_find_locked, for a caller that holds no lock: from what this thread
+ * remembers if the tree has not changed, else under the read lock. Only an
+ * address strictly inside a block (or at its start, when the block before is
+ * not wanted) is answered from memory: at the end of one block and the start
+ * of the next the answer depends on prefer_prev, and goes to the tree. */
+static int alloc_find(uintptr_t addr, int prefer_prev, uintptr_t *out_start,
+                      uintptr_t *out_end) {
+  PasAllocCache *c = &__pas_alloc_cache;
+  if (c->epoch == __atomic_load_n(&__pas_alloc_epoch, __ATOMIC_ACQUIRE)) {
+    for (int i = 0; i < ALLOC_CACHE; ++i)
+      if (c->end[i] > addr && (c->start[i] < addr ||
+                               (c->start[i] == addr && !prefer_prev))) {
+        *out_start = c->start[i];
+        *out_end = c->end[i];
+        return 1;
+      }
+  }
+  ALLOC_RDLOCK();
+  int ok = alloc_find_locked(addr, prefer_prev, out_start, out_end);
+  uint64_t ep = __atomic_load_n(&__pas_alloc_epoch, __ATOMIC_RELAXED);
+  ALLOC_RDUNLOCK();
+  if (ok && *out_end > addr) {
+    if (c->epoch != ep) {
+      memset(c->start, 0, sizeof c->start);
+      memset(c->end, 0, sizeof c->end);
+      c->epoch = ep;
+    }
+    unsigned i = c->next++ % ALLOC_CACHE;
+    c->start[i] = *out_start;
+    c->end[i] = *out_end;
+  }
+  return ok;
 }
 
 /* Which allocations are recorded ({$memtracking}): __pas_new and
@@ -1670,6 +1725,10 @@ static void block_free(void *p, const char *what) {
 }
 
 static void *new_block(int64_t size, int track) {
+  /* (Free Pascal takes the size as unsigned, so a negative one is a huge one:
+   * an error there, not a block of one byte) */
+  if (size < 0)
+    __pas_runtime_error("invalid size in 'getmem' or 'new': a negative size");
   size_t n = size > 0 ? (size_t)size : 1;
   void *p = __pas_heap_debug ? hd_new(n) : calloc(1, n);
   if (!p)
@@ -1703,7 +1762,9 @@ void __pas_freemem(void *p) {
 /* A block keeps its record, or its lack of one, as it moves; track says
  * what a new one (from nil) gets. */
 static void *move_block(void *p, int64_t size, int track) {
-  if (size <= 0) {
+  if (size < 0)
+    __pas_runtime_error("invalid size in 'reallocmem': a negative size");
+  if (size == 0) {
     if (p) {
       heap_loss(p);
       alloc_untrack(p);
@@ -1754,9 +1815,7 @@ int32_t __pas_ptr_bad_add(const void *p, int64_t delta, int64_t elem_size) {
     return 1;
   uintptr_t addr = (uintptr_t)p;
   uintptr_t b_start = 0, b_end = 0;
-  ALLOC_RDLOCK();
-  int ok = alloc_find_locked(addr, delta < 0, &b_start, &b_end);
-  ALLOC_RDUNLOCK();
+  int ok = alloc_find(addr, delta < 0, &b_start, &b_end);
   if (!ok)
     return 1;
   uint64_t abs_d = delta < 0 ? (uint64_t)(-(delta + 1)) + 1ULL : (uint64_t)delta;
@@ -1782,9 +1841,7 @@ int32_t __pas_ptr_bad_index(const void *p, int64_t index, int64_t elem_size) {
     return 1;
   uintptr_t addr = (uintptr_t)p;
   uintptr_t b_start = 0, b_end = 0;
-  ALLOC_RDLOCK();
-  int ok = alloc_find_locked(addr, index < 0, &b_start, &b_end);
-  ALLOC_RDUNLOCK();
+  int ok = alloc_find(addr, index < 0, &b_start, &b_end);
   if (!ok)
     return 1;
   uint64_t abs_i = index < 0 ? (uint64_t)(-(index + 1)) + 1ULL : (uint64_t)index;
@@ -1813,20 +1870,18 @@ int32_t __pas_ptr_bad_diff(const void *p, const void *q) {
   uintptr_t ap = (uintptr_t)p;
   uintptr_t aq = (uintptr_t)q;
   uintptr_t ps = 0, pe = 0, qs = 0, qe = 0;
-  ALLOC_RDLOCK();
-  int okp = alloc_find_locked(ap, 1, &ps, &pe);
-  int okq = okp ? alloc_find_locked(aq, 1, &qs, &qe) : 0;
+  int okp = alloc_find(ap, 1, &ps, &pe);
+  int okq = okp ? alloc_find(aq, 1, &qs, &qe) : 0;
   /* If one pointer is at the boundary between two adjacent blocks, check the
    * non-prev candidate too if needed. */
   if (okp && okq && ps != qs) {
     uintptr_t ps2 = 0, pe2 = 0, qs2 = 0, qe2 = 0;
-    if (alloc_find_locked(ap, 0, &ps2, &pe2) && ps2 == qs) {
+    if (alloc_find(ap, 0, &ps2, &pe2) && ps2 == qs) {
       ps = ps2;
-    } else if (alloc_find_locked(aq, 0, &qs2, &qe2) && ps == qs2) {
+    } else if (alloc_find(aq, 0, &qs2, &qe2) && ps == qs2) {
       qs = qs2;
     }
   }
-  ALLOC_RDUNLOCK();
   return (!okp || !okq || ps != qs) ? 1 : 0;
 }
 
@@ -1917,12 +1972,24 @@ static int32_t *refcount_of(void *obj) {
   return &((struct PasInterfacedObject *)obj)->refcount;
 }
 
+/* {$heapstats debug}: a freed object is not touched through an interface
+ * (its count would be poison), whatever is done with it. */
+static inline void intf_not_freed(const void *obj) {
+  if (__builtin_expect(__pas_heap_debug, 0) &&
+      *(void *const *)obj == (void *)__pas_freed_vmt)
+    __pas_runtime_error("an interface of an object that was freed was used");
+}
+
 void __pas_intf_addref(void *obj) {
-  if (obj)
+  if (obj) {
+    intf_not_freed(obj);
     PAS_RC_INC(refcount_of(obj));
+  }
 }
 
 void __pas_intf_release(void *obj) {
+  if (obj)
+    intf_not_freed(obj);
   if (obj && PAS_RC_DEC(refcount_of(obj)) == 0)
     __pas_free_object(obj);
 }

@@ -862,8 +862,10 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
 - a freed object keeps a VMT that says so for as long as its block is queued: a
   virtual call on it is a runtime error (`a virtual method was called on an object
   that was freed`), so is a second `Free` (`'Free' of an object that was already
-  freed`), and `is` says no. Calls that are not virtual, field reads and calls
-  through an interface are not caught;
+  freed`), and `is` says no. Assigning, copying or releasing an interface of a
+  freed object is an error too (`an interface of an object that was freed was
+  used`). Calls that are not virtual, field reads and a method called through an
+  interface that is not copied are not caught;
 - the end-of-program report also lists the blocks still live, by number.
 
 It is slow and uses memory (a table entry, 16 guard bytes and the queue for each

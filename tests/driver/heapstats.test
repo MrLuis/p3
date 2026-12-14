@@ -85,3 +85,18 @@
 ; FFREE-NEXT: Runtime error: 'Free' of an object that was already freed
 ; RUN: %p3 --mode=objfpc -O2 %t.dir/freedfree.pas -o %t.dir/freedfree2
 ; RUN: not %t.dir/freedfree2 2>&1 | FileCheck --check-prefix=FFREE %s
+
+; Used through an interface after the object was freed behind it.
+; RUN: %p3 --mode=objfpc %t.dir/freedintf.pas -o %t.dir/freedintf
+; RUN: not %t.dir/freedintf 2>&1 | FileCheck --check-prefix=FINTF %s
+; FINTF: hello
+; FINTF-NEXT: freed behind the interface
+; FINTF-NEXT: Runtime error: an interface of an object that was freed was used
+
+; A negative size is an error (Free Pascal's size is unsigned, so it is a huge
+; one), also without the directive; zero is a block (getmem) or a free (reallocmem).
+; RUN: %p3 --mode=objfpc %t.dir/negsize.pas -o %t.dir/negsize
+; RUN: not %t.dir/negsize 2>&1 | FileCheck --check-prefix=NEG %s
+; NEG: getmem 0: TRUE
+; NEG-NEXT: realloc 0: TRUE
+; NEG-NEXT: Runtime error: invalid size in 'getmem' or 'new': a negative size
