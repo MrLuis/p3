@@ -890,6 +890,10 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
   from the executable's symbol table (Linux) or `dladdr` (macOS); on Windows
   only the offset is shown. Optimized, routines inlined into others show as
   the routine they were inlined into (`addr2line -i` still tells them apart).
+  The errors of the debugger name the sites too: a double free says where the
+  block was allocated, where it was freed first and where the second call is;
+  a write past the end and a write into a freed block say where the block was
+  allocated (and freed).
 
 It is slow and uses memory (a table entry, 16 guard bytes and the queue for each
 block), and `FreeMem` of memory that a C library allocated is an error in it: it

@@ -1606,7 +1606,8 @@ typedef struct PasHeapRec {
   uint64_t id;
   int32_t state; /* 0 empty, 1 live, 2 freed (queued), 3 gone (tombstone) */
   int32_t head;  /* bytes at the start left alone when poisoned (an object's VMT) */
-  uintptr_t *bt; /* where it was allocated (HD_FRAMES return addresses, 0 ends), or NULL */
+  uintptr_t *bt; /* NULL, or 2 * HD_FRAMES return addresses (0 ends): where it was
+                  * allocated, then where it was freed; kept until it leaves the queue */
 } PasHeapRec;
 
 #define HD_GUARD 16
@@ -1729,7 +1730,7 @@ static void *hd_new(size_t n) {
     __pas_runtime_error("out of memory in 'new'");
   memset(p + n, HD_GUARD_BYTE, HD_GUARD);
   uintptr_t *bt = NULL;
-  if (__pas_hd_sites && (bt = (uintptr_t *)malloc(HD_FRAMES * sizeof *bt)))
+  if (__pas_hd_sites && (bt = (uintptr_t *)calloc(2 * HD_FRAMES, sizeof *bt)))
     __pas_hd_capture(bt);
   HD_LOCK();
   hd_insert((uintptr_t)p, n, bt);
@@ -1748,7 +1749,7 @@ static int hd_intact(const unsigned char *p, size_t n, unsigned char byte,
 /* A block of the queue (lock held) leaves it: still poisoned, or something
  * wrote into it; the memory goes back to the C library. Returns the number
  * of the block if it was written to, else 0. */
-static uint64_t hd_evict(void) {
+static uint64_t hd_evict(uintptr_t **bt_out) {
   uintptr_t addr = __pas_hd_queue[__pas_hd_qhead];
   __pas_hd_qhead = (__pas_hd_qhead + 1) % HD_QUEUE_BLOCKS;
   --__pas_hd_qcount;
@@ -1764,6 +1765,11 @@ static uint64_t hd_evict(void) {
       }
     __pas_hd_qbytes -= r->size;
     r->state = 3;
+    if (bad)
+      *bt_out = r->bt; /* (the caller prints them, then frees them) */
+    else
+      free(r->bt);
+    r->bt = NULL;
   }
   free((void *)addr);
   return bad;
@@ -1772,13 +1778,27 @@ static uint64_t hd_evict(void) {
 /* The free of every block (what: the operation, for the message): checks it,
  * poisons it and queues it. head: bytes at its start not to poison (an
  * object's VMT pointer). */
+static void hd_print_frames(const char *title, const uintptr_t *bt);
+static void hd_print_block_sites(uint64_t id, const uintptr_t *bt, const char *verb);
+
 static void hd_release(void *ptr, const char *what, size_t head) {
   char msg[160];
   uintptr_t addr = (uintptr_t)ptr;
-  uint64_t bad = 0;
+  uint64_t bad = 0, id = 0;
+  uintptr_t *badbt = NULL;
+  uintptr_t here[HD_FRAMES], sites[2 * HD_FRAMES]; /* this call; the block's */
+  int have_sites = 0;
+  memset(here, 0, sizeof here);
+  if (__pas_hd_sites)
+    __pas_hd_capture(here);
   msg[0] = 0;
   HD_LOCK();
   PasHeapRec *r = hd_find(addr);
+  if (r && r->bt) { /* (copied: another thread may evict the block) */
+    memcpy(sites, r->bt, sizeof sites);
+    have_sites = 1;
+    id = r->id;
+  }
   if (!r) {
     snprintf(msg, sizeof msg,
              "'%s' of a pointer that is not the start of a heap block", what);
@@ -1798,8 +1818,8 @@ static void hd_release(void *ptr, const char *what, size_t head) {
     memset((unsigned char *)ptr + head, HD_POISON_BYTE, r->size - head);
     r->head = (int32_t)head;
     r->state = 2;
-    free(r->bt); /* (where it was allocated: no longer wanted) */
-    r->bt = NULL;
+    if (r->bt) /* (where it is freed, next to where it was allocated) */
+      memcpy(r->bt + HD_FRAMES, here, sizeof here);
     if (!__pas_hd_queue)
       __pas_hd_queue =
           (uintptr_t *)calloc(HD_QUEUE_BLOCKS, sizeof(uintptr_t));
@@ -1812,12 +1832,20 @@ static void hd_release(void *ptr, const char *what, size_t head) {
     __pas_hd_qbytes += r->size;
     while (!bad && (__pas_hd_qcount > HD_QUEUE_BLOCKS - 1 ||
                     (__pas_hd_qbytes > HD_QUEUE_BYTES && __pas_hd_qcount > 1)))
-      bad = hd_evict();
+      bad = hd_evict(&badbt);
   }
   HD_UNLOCK();
-  if (msg[0])
+  if (msg[0]) {
+    if (have_sites)
+      hd_print_block_sites(id, sites, "was");
+    hd_print_frames("this call is at", here);
     __pas_runtime_error(msg);
+  }
   if (bad) {
+    if (badbt) {
+      hd_print_block_sites(bad, badbt, "was");
+      free(badbt);
+    }
     snprintf(msg, sizeof msg, "block #%" PRIu64 " was written to after it was freed",
              bad);
     __pas_runtime_error(msg);
@@ -2048,14 +2076,18 @@ __attribute__((noinline, cold)) static void hd_where(uintptr_t ret, HdWhere *w) 
 }
 #endif
 
-/* Where a block was allocated: one line per caller, up to the program's main. */
-__attribute__((noinline, cold)) static void hd_print_site(const PasHeapRec *r) {
-  if (!r->bt)
+/* Return addresses, one line per caller, up to the program's main, under a
+ * title line if there is one (and something to print). */
+__attribute__((noinline, cold)) static void hd_print_frames(const char *title,
+                                                            const uintptr_t *bt) {
+  if (!bt || !bt[0])
     return;
+  if (title)
+    fprintf(stderr, "p3:   %s\n", title);
   int top = 1; /* still in the runtime's own routines (named, as far as known) */
-  for (int i = 0; i < HD_FRAMES && r->bt[i]; ++i) {
+  for (int i = 0; i < HD_FRAMES && bt[i]; ++i) {
     HdWhere w;
-    hd_where(r->bt[i], &w);
+    hd_where(bt[i], &w);
     /* (the underscores a platform puts before a name do not count) */
     const char *nm = w.name;
     while (nm && *nm == '_')
@@ -2063,7 +2095,8 @@ __attribute__((noinline, cold)) static void hd_print_site(const PasHeapRec *r) {
     if (top && nm &&
         (strncmp(nm, "hd_", 3) == 0 || strncmp(nm, "pas_", 4) == 0 ||
          strcmp(nm, "new_block") == 0 || strcmp(nm, "move_block") == 0 ||
-         strcmp(nm, "alloc_track") == 0))
+         strcmp(nm, "block_free") == 0 || strcmp(nm, "alloc_track") == 0 ||
+         strcmp(nm, "alloc_untrack") == 0))
       continue;
     top = 0;
     if (w.name)
@@ -2074,6 +2107,16 @@ __attribute__((noinline, cold)) static void hd_print_site(const PasHeapRec *r) {
     if (w.is_main)
       break;
   }
+}
+
+/* Where a block was allocated and (if it was) freed: bt holds both. */
+__attribute__((noinline, cold)) static void hd_print_block_sites(
+    uint64_t id, const uintptr_t *bt, const char *verb) {
+  char title[64];
+  snprintf(title, sizeof title, "block #%" PRIu64 " %s allocated at", id, verb);
+  hd_print_frames(title, bt);
+  snprintf(title, sizeof title, "block #%" PRIu64 " %s freed at", id, verb);
+  hd_print_frames(title, bt + HD_FRAMES);
 }
 
 /* At the end of the program: the live blocks, by number (the first 20). */
@@ -2095,7 +2138,7 @@ __attribute__((noinline, cold)) void __pas_hd_list_leaks(void) {
   for (size_t i = 0; i < k && i < 20; ++i) {
     fprintf(stderr, "p3:   block #%" PRIu64 ": %zu bytes\n", live[i].id,
             live[i].size);
-    hd_print_site(&live[i]);
+    hd_print_frames(NULL, live[i].bt);
   }
   if (k > 20)
     fprintf(stderr, "p3:   and %zu more\n", k - 20);
