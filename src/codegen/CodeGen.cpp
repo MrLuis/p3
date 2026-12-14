@@ -343,6 +343,23 @@ llvm::FunctionCallee CodeGenModule::allocFn(SourceLocation L,
 }
 
 void CodeGenModule::emitMemTrackingInit() {
+  // {$heapstats on|report}: the runtime's counters, from before the first block
+  if (CGOpts.Directives && CGOpts.Directives->HeapStats) {
+    llvm::FunctionCallee On = M.getOrInsertFunction(
+        CGOpts.Directives->HeapStats == CheckDirectives::HeapStatsReport
+            ? "__pas_heap_stats_report"
+            : "__pas_heap_stats_on",
+        B.getVoidTy());
+    auto *HCtor = llvm::Function::Create(
+        llvm::FunctionType::get(B.getVoidTy(), false),
+        llvm::GlobalValue::InternalLinkage, "heapstats.init", M);
+    llvm::IRBuilder<> HB(
+        llvm::BasicBlock::Create(M.getContext(), "entry", HCtor));
+    HB.CreateCall(On);
+    HB.CreateRetVoid();
+    llvm::cast<llvm::Function>(On.getCallee())->setDoesNotThrow();
+    llvm::appendToGlobalCtors(M, HCtor, 0);
+  }
   if (!UsesCheckedPointers)
     return;
   llvm::FunctionCallee Enable = M.getOrInsertFunction(

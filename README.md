@@ -815,6 +815,38 @@ A checked operation on a block with no record is a runtime error, so `off`
 cannot let an out-of-bounds access pass. `ReallocMem` keeps a block's record,
 or its lack of one, wherever it is written.
 
+### Heap statistics
+
+`GetHeapStatus`, `GetFPCHeapStatus` and `MemSize` (and `AllocMem`) are in
+`SysUtils`, with Free Pascal's records (`THeapStatus`, `TFPCHeapStatus`). They
+count the blocks the program can free itself: `New`, `GetMem`, `ReallocMem` and
+class instances, not strings, dynamic arrays or the runtime's own blocks. The
+sizes are what the C library says each block holds, a little more than was
+asked. Counting costs about 1.6 ns for each allocation or free, so it starts
+off and reads 0; `{$heapstats on}`, anywhere in the program or in a unit it
+uses, turns it on from the first block.
+
+```pascal
+{$heapstats on}
+program Leaky;
+uses SysUtils;
+begin
+  ...
+  Writeln(GetFPCHeapStatus.CurrHeapUsed, ' bytes in use');
+end.
+```
+
+`{$heapstats report}` counts too, and at the end of the program prints a line on
+stderr for the blocks still there (the exit code does not change):
+
+```
+p3: memory leak: 3 blocks, 72 bytes not freed
+```
+
+Only what the counters count is reported, so an object a global still holds at
+the end (an interface variable, as in Free Pascal) shows as not freed, and a
+string or a dynamic array never does.
+
 ### Unsafe regions
 
 `unsafe ... end` blocks and `unsafe(expr)` (contextual in `tp` and `objfpc`

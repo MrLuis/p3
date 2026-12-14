@@ -45,6 +45,13 @@ void __pas_longjmp(jmp_buf env, int value) __attribute__((noreturn));
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(_WIN32)
+#include <malloc.h>
+#else
+#include <malloc.h>
+#endif
 #ifndef _WIN32
 #include <pthread.h>
 #include <unistd.h>
@@ -209,6 +216,8 @@ void __pas_at_exit(void (*fn)(void *)) {
   __pas_exit_fns = e;
 }
 
+extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
+
 void __pas_fini(void) {
   IO_GUARD();
   while (__pas_exit_fns) { /* (one may halt: each runs once) */
@@ -223,6 +232,13 @@ void __pas_fini(void) {
   if (fflush(stdout) != 0 || ferror(stdout)) {
     fputs("Runtime error: error writing to output\n", stderr);
     exit(1);
+  }  if (__pas_heap_report_on) {
+    int64_t st[4];
+    __pas_heap_stats(st);
+    if (st[0] > 0)
+      fprintf(stderr, "p3: memory leak: %" PRId64 " block%s, %" PRId64
+                      " bytes not freed\n",
+              st[0], st[0] == 1 ? "" : "s", st[1]);
   }
 }
 
@@ -1246,11 +1262,93 @@ int32_t __pas_alloc_auto = 0;
 
 void __pas_memtracking_auto(void) { __pas_alloc_auto = 1; }
 
+/* Heap statistics: the blocks the program can free itself (new, getmem,
+ * reallocmem, class instances; not the runtime's own, nor strings and dynamic
+ * arrays). Sizes are what the C library says the block holds, as it cannot be
+ * asked for the size asked. Plain while there is one thread, atomic once
+ * threads have started (as the reference counts are). External linkage, for
+ * the reason of the allocation tree above. */
+int64_t __pas_heap_blocks = 0;  /* live now */
+int64_t __pas_heap_bytes = 0;   /* live now */
+int64_t __pas_heap_peak = 0;    /* most bytes live at once */
+int64_t __pas_heap_total = 0;   /* blocks ever made */
+int32_t __pas_heap_on = 0;      /* {$heapstats on}: counting */
+
+int32_t __pas_heap_report_on = 0; /* {$heapstats report} */
+
+/* Called at startup, before the first block, by a module with
+ * {$heapstats on}: from then on blocks are counted. */
+void __pas_heap_stats_on(void) { __pas_heap_on = 1; }
+
+/* {$heapstats report}: counted, and a line on stderr at the end of the
+ * program for the blocks still live (the exit code is not changed). */
+void __pas_heap_stats_report(void) {
+  __pas_heap_on = 1;
+  __pas_heap_report_on = 1;
+}
+
+size_t __pas_heap_memsize(const void *p) {
+  if (!p)
+    return 0;
+#if defined(__APPLE__)
+  return malloc_size(p);
+#elif defined(_WIN32)
+  return _msize((void *)p);
+#else
+  return malloc_usable_size((void *)p);
+#endif
+}
+
+static void heap_gain(const void *p) {
+  if (!__pas_heap_on)
+    return;
+  int64_t n = (int64_t)__pas_heap_memsize(p);
+  if (!__pas_threads_started) {
+    __pas_heap_blocks += 1;
+    __pas_heap_total += 1;
+    __pas_heap_bytes += n;
+    if (__pas_heap_bytes > __pas_heap_peak)
+      __pas_heap_peak = __pas_heap_bytes;
+    return;
+  }
+  __atomic_fetch_add(&__pas_heap_blocks, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&__pas_heap_total, 1, __ATOMIC_RELAXED);
+  int64_t now = __atomic_add_fetch(&__pas_heap_bytes, n, __ATOMIC_RELAXED);
+  int64_t peak = __atomic_load_n(&__pas_heap_peak, __ATOMIC_RELAXED);
+  while (now > peak &&
+         !__atomic_compare_exchange_n(&__pas_heap_peak, &peak, now, 1,
+                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+    ;
+}
+
+/* (before the block is freed or moved: its size is gone after) */
+static void heap_loss(const void *p) {
+  if (!__pas_heap_on)
+    return;
+  int64_t n = (int64_t)__pas_heap_memsize(p);
+  if (!__pas_threads_started) {
+    __pas_heap_blocks -= 1;
+    __pas_heap_bytes -= n;
+    return;
+  }
+  __atomic_fetch_sub(&__pas_heap_blocks, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_sub(&__pas_heap_bytes, n, __ATOMIC_RELAXED);
+}
+
+/* out: blocks live, bytes live, peak bytes, blocks ever made */
+void __pas_heap_stats(int64_t *out) {
+  out[0] = __atomic_load_n(&__pas_heap_blocks, __ATOMIC_RELAXED);
+  out[1] = __atomic_load_n(&__pas_heap_bytes, __ATOMIC_RELAXED);
+  out[2] = __atomic_load_n(&__pas_heap_peak, __ATOMIC_RELAXED);
+  out[3] = __atomic_load_n(&__pas_heap_total, __ATOMIC_RELAXED);
+}
+
 static void *new_block(int64_t size, int track) {
   size_t n = size > 0 ? (size_t)size : 1;
   void *p = calloc(1, n);
   if (!p)
     __pas_runtime_error("out of memory in 'new'");
+  heap_gain(p);
   if (track)
     alloc_track(p, n);
   return p;
@@ -1263,6 +1361,7 @@ void *__pas_new_untracked(int64_t size) { return new_block(size, 0); }
 void __pas_dispose(void *p) {
   if (!p)
     __pas_runtime_error("'dispose' of a nil pointer");
+  heap_loss(p);
   alloc_untrack(p);
   free(p);
 }
@@ -1270,6 +1369,7 @@ void __pas_dispose(void *p) {
 void __pas_freemem(void *p) {
   if (!p)
     return;
+  heap_loss(p);
   alloc_untrack(p);
   free(p);
 }
@@ -1278,16 +1378,21 @@ void __pas_freemem(void *p) {
  * what a new one (from nil) gets. */
 static void *move_block(void *p, int64_t size, int track) {
   if (size <= 0) {
+    if (p)
+      heap_loss(p);
     alloc_untrack(p);
     free(p);
     return NULL;
   }
   /* (before realloc, which may give the old address to another thread) */
-  if (p)
+  if (p) {
+    heap_loss(p);
     track = alloc_untrack(p);
+  }
   void *q = realloc(p, (size_t)size);
   if (!q)
     __pas_runtime_error("out of memory in 'reallocmem'");
+  heap_gain(q);
   if (track)
     alloc_track(q, (size_t)size);
   return q;
@@ -1568,6 +1673,7 @@ void __pas_free_instance(void *obj) {
       ((void (*)(void *))intfs[1])(obj);
   }
   __pas_free_exc_top = outer;
+  heap_loss(obj);
   alloc_untrack(obj);
   free(obj);
   __pas_owned_done(&exc, 0); /* raises what an owned field's destructor raised */

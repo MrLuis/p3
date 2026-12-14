@@ -1,0 +1,9 @@
+getmem: used rose by >=1000: TRUE MemSize>=1000: TRUE
+freed: back to baseline: TRUE peak kept: TRUE
+new: TRUE
+object: TRUE
+object freed: TRUE
+allocmem: TRUE TRUE
+realloc: TRUE
+all freed: TRUE
+TRUE

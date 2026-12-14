@@ -128,6 +128,46 @@ function Time: TDateTime;
 function GetTickCount64: int64;
 procedure Sleep(ms: longint);
 
+{ The heap, as Free Pascal's System unit reports it (here, as SysUtils).
+  What is counted is what the program can free itself: new, getmem,
+  reallocmem and class instances; not strings, dynamic arrays or the
+  runtime's own blocks. The sizes are what the C library says each block
+  holds, which is a little more than was asked, and what it keeps beyond the
+  live blocks (the address space, the free lists) is not known: those fields
+  are 0, or the bytes in use. The counters cost about 1.6 ns for each
+  allocation or free, so they start off: a program that reads them says
+  heapstats on, in a directive (anywhere in the program, it counts from the
+  start). With heapstats report the program also says, at its end, how many
+  blocks are still there. }
+type
+  THeapStatus = record
+    TotalAddrSpace: Cardinal;
+    TotalUncommitted: Cardinal;
+    TotalCommitted: Cardinal;
+    TotalAllocated: Cardinal;
+    TotalFree: Cardinal;
+    FreeSmall: Cardinal;
+    FreeBig: Cardinal;
+    Unused: Cardinal;
+    Overhead: Cardinal;
+    HeapErrorCode: Cardinal;
+  end;
+
+  TFPCHeapStatus = record
+    MaxHeapSize: PtrUInt;
+    MaxHeapUsed: PtrUInt;
+    CurrHeapSize: PtrUInt;
+    CurrHeapUsed: PtrUInt;
+    CurrHeapFree: PtrUInt;
+  end;
+
+function GetHeapStatus: THeapStatus;
+function GetFPCHeapStatus: TFPCHeapStatus;
+{ The bytes a block from getmem or new holds (0 for nil) }
+function MemSize(p: pointer): PtrUInt;
+{ getmem, zeroed }
+function AllocMem(Size: PtrUInt): pointer;
+
 { Dates and times as text, with Free Pascal's and Delphi's format letters:
     yy yyyy         year
     m mm mmm mmmm   month, or its short or long English name
@@ -2009,6 +2049,55 @@ end;
 function GetTickCount64: int64;
 begin
   GetTickCount64 := sys_tick_ms;
+end;
+
+procedure rt_heap_stats(var out: Int64); cdecl; external name '__pas_heap_stats';
+function rt_heap_memsize(p: pointer): PtrUInt; cdecl; external name '__pas_heap_memsize';
+
+function GetFPCHeapStatus: TFPCHeapStatus;
+var
+  st: array[0..3] of Int64;
+  r: TFPCHeapStatus;
+begin
+  rt_heap_stats(st[0]);
+  r.MaxHeapSize := PtrUInt(st[2]);
+  r.MaxHeapUsed := PtrUInt(st[2]);
+  r.CurrHeapSize := PtrUInt(st[1]);
+  r.CurrHeapUsed := PtrUInt(st[1]);
+  r.CurrHeapFree := 0;
+  GetFPCHeapStatus := r;
+end;
+
+function GetHeapStatus: THeapStatus;
+var
+  st: array[0..3] of Int64;
+  r: THeapStatus;
+begin
+  rt_heap_stats(st[0]);
+  FillChar(r, SizeOf(r), 0);
+  r.TotalAddrSpace := Cardinal(st[1]);
+  r.TotalCommitted := Cardinal(st[1]);
+  r.TotalAllocated := Cardinal(st[1]);
+  GetHeapStatus := r;
+end;
+
+function MemSize(p: pointer): PtrUInt;
+begin
+  MemSize := rt_heap_memsize(p);
+end;
+
+function AllocMem(Size: PtrUInt): pointer;
+var
+  p: pointer;
+  c: PChar;
+begin
+  unsafe
+    GetMem(p, Size);
+    c := PChar(p);
+    if Size > 0 then
+      FillChar(c^, Size, 0);
+  end;
+  AllocMem := p;
 end;
 
 procedure Sleep(ms: longint);

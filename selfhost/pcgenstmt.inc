@@ -10603,7 +10603,9 @@ begin
     initDebugInfo(sourceName);
 end;
 
-{ A module with a checked pointer operation turns tracking on at startup. }
+{ A module with a checked pointer operation turns tracking on at startup;
+  one with $heapstats on turns the heap counters on, before everything else
+  (the order of CodeGen.cpp: appendToGlobalCtors, sorted by priority). }
 procedure emitMemTrackingInit;
 var
   noParams, fields, elems, one: TPtrList;
@@ -10611,34 +10613,73 @@ var
   entry: PIRBlock;
   entryType: PIRType;
   list: TV;
+  heapOn, memOn: boolean;
+  heapLevel: longint;
+  heapFn, memFn: PIRFunc;
+  n: longint;
+
+  function makeCtor(const runtimeName, ctorName: string): PIRFunc;
+  begin
+    enable := classRuntime(runtimeName, 'void', '');
+    initFn := irCreateFunction(ctorName, 'internal', irVoidT, noParams);
+    curFn := initFn;
+    resetAddrAligns;
+    irBeginBody(initFn);
+    irSetDebugLoc(nil);
+    entry := irNewBlock('entry');
+    irSetInsertPoint(entry);
+    list := call0(enable, '');
+    irRetVoid;
+    makeCtor := initFn;
+  end;
+
+  procedure addEntry(prio: longint; f: PIRFunc);
+  begin
+    listFree(elems);
+    listInit(elems);
+    listAdd(elems, irBox(i32c(prio)));
+    listAdd(elems, irBox(irFuncRef(f)));
+    listAdd(elems, irBox(irNull));
+    listAdd(one, irBox(irConstStruct(entryType, elems)));
+  end;
+
 begin
-  if not usesCheckedPointers then
+  heapLevel := heapStatsRequested;
+  heapOn := heapLevel > 0;
+  memOn := usesCheckedPointers;
+  if not heapOn and not memOn then
     exit;
   listInit(noParams);
+  heapFn := nil;
+  memFn := nil;
   { declared first, as CodeGen.cpp does }
-  enable := classRuntime('__pas_memtracking_auto', 'void', '');
-  initFn := irCreateFunction('memtracking.init', 'internal', irVoidT, noParams);
-  curFn := initFn;
-  resetAddrAligns;
-  irBeginBody(initFn);
-  irSetDebugLoc(nil);
-  entry := irNewBlock('entry');
-  irSetInsertPoint(entry);
-  list := call0(enable, '');
-  irRetVoid;
+  if heapOn then
+    if heapLevel = 2 then
+      heapFn := makeCtor('__pas_heap_stats_report', 'heapstats.init')
+    else
+      heapFn := makeCtor('__pas_heap_stats_on', 'heapstats.init');
+  if memOn then
+    memFn := makeCtor('__pas_memtracking_auto', 'memtracking.init');
   listInit(fields);
   listAdd(fields, irI32);
   listAdd(fields, irPtrT);
   listAdd(fields, irPtrT);
   entryType := irStructLit(fields);
   listInit(elems);
-  listAdd(elems, irBox(i32c(65535)));
-  listAdd(elems, irBox(irFuncRef(initFn)));
-  listAdd(elems, irBox(irNull));
   listInit(one);
-  listAdd(one, irBox(irConstStruct(entryType, elems)));
-  list := irGlobal('llvm.global_ctors', 'appending', irArray(1, entryType),
-                   irConstArray(irArray(1, entryType), one), false, false, false, 0);
+  n := 0;
+  if heapOn then
+  begin
+    addEntry(0, heapFn);
+    n := n + 1;
+  end;
+  if memOn then
+  begin
+    addEntry(65535, memFn);
+    n := n + 1;
+  end;
+  list := irGlobal('llvm.global_ctors', 'appending', irArray(n, entryType),
+                   irConstArray(irArray(n, entryType), one), false, false, false, 0);
   listFree(fields);
   listFree(elems);
   listFree(one);

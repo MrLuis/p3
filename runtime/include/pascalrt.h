@@ -277,6 +277,15 @@ void __pas_dispose(void *p);
 void __pas_freemem(void *p);
 /* reallocmem (Turbo/FPC): realloc; size <= 0 frees and returns NULL. */
 void *__pas_realloc(void *p, int64_t size);
+/* Heap statistics ({$heapstats on}; the counters are off otherwise, and
+ * read 0): out gets the blocks live, the
+ * bytes live, the most bytes live at once, and the blocks ever made, of the
+ * blocks the program can free itself (not strings, dynamic arrays or the
+ * runtime's own). MemSize is what the C library says a block holds. */
+void __pas_heap_stats_on(void);     /* {$heapstats on}, at startup */
+void __pas_heap_stats_report(void); /* {$heapstats report}: and a line at the end if blocks are live */
+void __pas_heap_stats(int64_t *out);
+size_t __pas_heap_memsize(const void *p);
 /* {$memtracking on} and {$memtracking off} */
 void *__pas_new_tracked(int64_t size);
 void *__pas_new_untracked(int64_t size);
