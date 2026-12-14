@@ -28,7 +28,7 @@ type
   end;
 
 var
-  optList, optJson, optCoverage: boolean;
+  optList, optJson, optCoverage, optLeaks: boolean;
   covData: string;       { where the runners write what ran }
   optFilter: string;
   optIncludes: TPtrList; { of PName }
@@ -52,7 +52,7 @@ end;
 
 procedure testUsage(f: pointer);
 begin
-  sysWrite(f, 'usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... ' +
+  sysWrite(f, 'usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [--leaks] [-I dir]... ' +
     '<file|directory>...' + #10 +
     '  Runs the tests (procedures marked [Test], without parameters, in the' + #10 +
     '  interface of a unit) of the units in the files; a directory: its' + #10 +
@@ -61,6 +61,8 @@ begin
     '  --filter=TEXT  run the tests whose name (Unit.Procedure) has TEXT' + #10 +
     '  --json         write the result as JSON (with each test''s file and line)' + #10 +
     '  --coverage     report the lines and routines the tests did not run' + #10 +
+    '  --leaks        a test that passes but leaves blocks allocated (new, getmem,' + #10 +
+    '                 objects) fails; RegisterExpectedMemoryLeak marks what stays' + #10 +
     '  -I dir         where to look for units, besides the project''s' + #10);
 end;
 
@@ -194,8 +196,10 @@ var
 begin
   runUnit := false;
   unitName := PTestCase(listGet(tests, 0))^.unitName;
-  source := 'program p3test_runner;' + #10 + '{$H+}' + #10 + 'uses testing, ' +
-            unitName + ';' + #10 + 'begin' + #10;
+  source := 'program p3test_runner;' + #10 + '{$H+}' + #10;
+  if optLeaks then { (the counters the check reads) }
+    source := source + '{$heapstats on}' + #10;
+  source := source + 'uses testing, ' + unitName + ';' + #10 + 'begin' + #10;
   for i := 0 to tests.count - 1 do
   begin
     t := PTestCase(listGet(tests, i));
@@ -248,6 +252,8 @@ begin
   argAdd(args, exePath);
   if optList then
     argAdd(args, '--list');
+  if optLeaks then
+    argAdd(args, '--leaks');
   if optFilter <> '' then
     argAdd(args, '--filter=' + optFilter);
   status := runChild(args, outPath, true);
@@ -739,6 +745,7 @@ begin
   optList := false;
   optJson := false;
   optCoverage := false;
+  optLeaks := false;
   covData := '';
   listInit(runnerPaths);
   optFilter := '';
@@ -754,6 +761,8 @@ begin
       optJson := true
     else if a = '--coverage' then
       optCoverage := true
+    else if a = '--leaks' then
+      optLeaks := true
     else if copy(a, 1, 9) = '--filter=' then
       optFilter := copy(a, 10, length(a))
     else if (a = '-I') and (i < paramcount) then

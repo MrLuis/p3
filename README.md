@@ -2141,7 +2141,7 @@ end.
 ```
 
 ```
-p3 test [--list] [--filter=TEXT] [--json] [--coverage] [-I dir]... [<file|directory>...]
+p3 test [--list] [--filter=TEXT] [--json] [--coverage] [--leaks] [-I dir]... [<file|directory>...]
 ```
 
 For each unit with tests, `p3 test` makes a small runner program in memory
@@ -2161,6 +2161,13 @@ tests without running them, `--filter` runs those whose name (`Unit.Procedure`)
 has the text in it, and `--json` writes one JSON object (the tests with their
 file and line, status and message) for tools. The self-hosted compiler does the
 same.
+
+`--leaks` makes a test that passes but leaves blocks allocated (`New`, `GetMem`,
+objects) fail, with how many (`leaked 2 block(s), 48 bytes`); a test that
+failed keeps its own message. The runner is built with `{$heapstats on}`, so
+the check costs what the counters cost. What a test keeps on purpose (state a
+unit makes on first use) is marked in it with `RegisterExpectedMemoryLeak`.
+Strings and dynamic arrays are not counted, so they never fail a test.
 
 `--coverage` adds what the tests did not run:
 

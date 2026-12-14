@@ -2,7 +2,10 @@
 { p3's Testing: the unit test framework behind `p3 test`. A test is a
   procedure without parameters marked [Test]; it fails by calling Fail or a
   Check routine (or by raising an exception). `p3 test` writes a program that
-  calls RunTest for each, and prints one line per test. }
+  calls RunTest for each, and prints one line per test. With --leaks (and the
+  heapstats directive, which `p3 test --leaks` writes into the program) a test
+  that passes but leaves blocks allocated fails: what it keeps on purpose is
+  marked with RegisterExpectedMemoryLeak. }
 unit testing;
 
 {$H+}
@@ -35,7 +38,10 @@ var
   passed, failed, skipped: longint;
   filter: string;
   listOnly: boolean;
+  leakCheck: boolean;
   inited: boolean;
+
+procedure rt_heap_unfreed(var out: Int64); cdecl; external name '__pas_heap_unfreed';
 
 function suffix(const msg: string): string;
 begin
@@ -87,6 +93,8 @@ begin
     a := paramstr(i);
     if a = '--list' then
       listOnly := true
+    else if a = '--leaks' then
+      leakCheck := true
     else if copy(a, 1, 9) = '--filter=' then
       filter := copy(a, 10, length(a));
   end;
@@ -103,6 +111,8 @@ begin
 end;
 
 procedure RunTest(const name: string; proc: TTestProc);
+var
+  before, after: array[0..1] of Int64;
 begin
   if not inited then
     init;
@@ -117,7 +127,16 @@ begin
     exit;
   end;
   try
+    if leakCheck then
+      rt_heap_unfreed(before[0]);
     proc;
+    if leakCheck then
+    begin
+      rt_heap_unfreed(after[0]);
+      if after[0] > before[0] then
+        Fail('leaked ' + IntToStr(after[0] - before[0]) + ' block(s), ' +
+             IntToStr(after[1] - before[1]) + ' bytes');
+    end;
     passed := passed + 1;
     writeln('p3test: ok ', name);
   except

@@ -253,10 +253,8 @@ void __pas_fini(void) {
     fputs("Runtime error: error writing to output\n", stderr);
     exit(1);
   }  if (__pas_heap_report_on) {
-    int64_t st[4];
-    __pas_heap_stats(st);
-    st[0] -= __pas_heap_exp_n; /* (expected leaks are not reported) */
-    st[1] -= __pas_heap_exp_bytes;
+    int64_t st[2];
+    __pas_heap_unfreed(st);
     if (st[0] > 0)
       fprintf(stderr, "p3: memory leak: %" PRId64 " block%s, %" PRId64
                       " bytes not freed\n",
@@ -1570,6 +1568,16 @@ static int heap_loss(const void *p) {
 }
 
 /* out: blocks live, bytes live, peak bytes, blocks ever made */
+/* What the program has not freed, as the leak report counts it: the live
+ * blocks and bytes less the ones marked as expected leaks. out[0]: blocks,
+ * out[1]: bytes. */
+void __pas_heap_unfreed(int64_t *out) {
+  int64_t st[4];
+  __pas_heap_stats(st);
+  out[0] = st[0] - __atomic_load_n(&__pas_heap_exp_n, __ATOMIC_RELAXED);
+  out[1] = st[1] - __pas_heap_exp_bytes;
+}
+
 void __pas_heap_stats(int64_t *out) {
   out[0] = __atomic_load_n(&__pas_heap_blocks, __ATOMIC_RELAXED);
   out[1] = __atomic_load_n(&__pas_heap_bytes, __ATOMIC_RELAXED);

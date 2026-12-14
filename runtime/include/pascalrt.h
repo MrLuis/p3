@@ -286,6 +286,7 @@ void __pas_heap_stats_on(void);     /* {$heapstats on}, at startup */
 void __pas_heap_stats_report(void); /* {$heapstats report}: and a line at the end if blocks are live */
 void __pas_heap_stats_debug(void);  /* {$heapstats debug}: and every block checked */
 void __pas_heap_stats(int64_t *out);
+void __pas_heap_unfreed(int64_t *out); /* blocks, bytes: not freed, less the expected leaks */
 size_t __pas_heap_memsize(const void *p);
 int32_t __pas_heap_expect(void *p);   /* RegisterExpectedMemoryLeak: 1 if marked */
 int32_t __pas_heap_unexpect(void *p); /* UnregisterExpectedMemoryLeak: 1 if it was */
