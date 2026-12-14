@@ -10646,6 +10646,7 @@ var
 begin
   heapLevel := heapStatsRequested;
   heapOn := heapLevel > 0;
+  irUnwindTables := heapLevel = 3; { (to unwind through the program: the backtraces) }
   memOn := usesCheckedPointers;
   if not heapOn and not memOn then
     exit;

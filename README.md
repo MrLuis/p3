@@ -866,7 +866,15 @@ block of `New`, `GetMem`, `ReallocMem` and class instances:
   freed object is an error too (`an interface of an object that was freed was
   used`). Calls that are not virtual, field reads and a method called through an
   interface that is not copied are not caught;
-- the end-of-program report also lists the blocks still live, by number.
+- the end-of-program report also lists the blocks still live, by number. Run
+  the program with `P3_HEAP_SITES=1` in its environment and each one says where
+  it was allocated: the routines up to `main`, each as `name+offset` and the
+  offset in the program that `addr2line -e program -f -i` (macOS: `atos`)
+  turns into source lines if it was compiled with `-g`. That costs about a
+  microsecond a block, so it is not on by default. The routines are named
+  from the executable's symbol table (Linux) or `dladdr` (macOS); on Windows
+  only the offset is shown. Optimized, routines inlined into others show as
+  the routine they were inlined into (`addr2line -i` still tells them apart).
 
 It is slow and uses memory (a table entry, 16 guard bytes and the queue for each
 block), and `FreeMem` of memory that a C library allocated is an error in it: it

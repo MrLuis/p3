@@ -178,6 +178,7 @@ type
 
 var
   irVoidT, irI1, irI8, irI16, irI32, irI64, irI256, irDoubleT, irFloatT, irPtrT: PIRType;
+  irUnwindTables: boolean; { every definition gets uwtable (heapstats debug) }
 
 { Starts a module for a target (data layout string as LLVM prints it). }
 procedure irInit(const sourceName, triple, dataLayout: string);
@@ -4178,6 +4179,12 @@ begin
       if f^.attrs <> '' then
         f^.attrs := f^.attrs + ' ';
       f^.attrs := f^.attrs + 'minsize';
+    end;
+    if irUnwindTables then
+    begin
+      if f^.attrs <> '' then
+        f^.attrs := f^.attrs + ' ';
+      f^.attrs := f^.attrs + 'uwtable';
     end;
     if (targetCPU <> '') and
        ((targetCPU <> 'generic') or (targetFeatures^.len > 0)) then

@@ -32,6 +32,12 @@ void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM, unsigned OptLevel,
 /// written as LLVM IR text. True if it changed M.
 bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
 
+/// Unwind tables for every definition of M. A program built with
+/// {$heapstats debug} records where each block was allocated, and the C
+/// library's unwinder needs them to pass through the routines of the program
+/// (and the runtime's, inlined into it). Run after the optimizer.
+void addUnwindTables(llvm::Module &M);
+
 /// p3 test --coverage: marks each source line of M's routines (it needs debug
 /// locations) when it runs, and has the program append the table to File when
 /// it ends (runtime/coverage.c).
@@ -41,6 +47,9 @@ void instrumentCoverage(llvm::Module &M, const std::string &File);
 
 /// instrumentCoverage for the self-hosted compiler.
 extern "C" void p3_instrument_coverage(LLVMModuleRef M, const char *File);
+
+/// addUnwindTables for the self-hosted compiler.
+extern "C" void p3_add_unwind_tables(LLVMModuleRef M);
 
 /// lowerTargetBuiltins for the self-hosted compiler.
 extern "C" void p3_lower_target_builtins(LLVMModuleRef M, LLVMTargetMachineRef TM);
