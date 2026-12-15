@@ -44,7 +44,7 @@ that. Executables go to the project's `bin/`, which git ignores.
 | Project | Shows |
 |---|---|
 | `hello` | a program with a class in a unit of its own and a unit of p3's library (`sysutils`) |
-| `entities` | game entities that refer to each other by `TSlotMap` key: a stale key finds nothing, not the value that took the slot |
+| `entities` | game entities that refer to each other by `TSlotMap` key: a stale key finds nothing, not the value that took the slot; see its [README](entities/README.md) |
 | `httpasyncserver` | an HTTP/1.1 server on the async engine: `netasync` tasks (one per connection, keep-alive), HTTP by `nethttp`, routes by `netrouter`, a handler that waits; see its [README](httpasyncserver/README.md) |
 | `httploopserver` | the same site on the loop engine: the `netloop` unit's per-thread epoll/kqueue event loops, HTTP by `nethttp`, routes by `netrouter`; see its [README](httploopserver/README.md) |
 | `json` | unit `json` (after sonic-rs): a document parsed and written, a value found by a JSON Pointer without parsing the rest, typed records through the library's json generator; see its [README](json/README.md) |
