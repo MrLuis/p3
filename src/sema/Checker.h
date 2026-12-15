@@ -1467,6 +1467,9 @@ class Checker : public StmtVisitor<Checker>,
   /// A type with a C equivalent, for external routines.
   static bool isCType(Type *T);
 
+  /// A record a C routine can take or return by value (a plain struct).
+  static bool isCRecord(Type *T);
+
   /// A procedural type C code can call: cdecl, with parameters and result
   /// of C types.
   static bool isCCallback(RoutineType *RT);

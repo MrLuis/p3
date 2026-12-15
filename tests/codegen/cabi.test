@@ -1,0 +1,73 @@
+; Records passed to and returned from external (C) routines follow the target's C ABI
+; (as clang's lowering does): the shapes of raylib's Vector2, Color, Rectangle, Matrix and
+; Texture2D, a mixed integer/float one, and the registers running out.
+; A record is passed by value as a value parameter, by pointer as var, const or constref;
+; a Boolean is a C bool (zeroext i1).
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu --emit-llvm %S/Inputs/cabi.pas -o %t.LINUXARM.ll
+; RUN: FileCheck --check-prefix=LINUXARM %s < %t.LINUXARM.ll
+; RUN: %p3 --mode=objfpc --target=arm64-apple-macos --emit-llvm %S/Inputs/cabi.pas -o %t.APPLEARM.ll
+; RUN: FileCheck --check-prefix=APPLEARM %s < %t.APPLEARM.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --emit-llvm %S/Inputs/cabi.pas -o %t.SYSV.ll
+; RUN: FileCheck --check-prefix=SYSV %s < %t.SYSV.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/cabi.pas -o %t.WIN64.ll
+; RUN: FileCheck --check-prefix=WIN64 %s < %t.WIN64.ll
+
+; AArch64 (AAPCS64): floats in arrays (alignstack(8) on the arguments), other records of up to 16 bytes in i64 or [2 x i64], larger ones by pointer to a copy / sret
+; LINUXARM-DAG: declare [2 x float] @v2_ret([2 x float] alignstack(8))
+; LINUXARM-DAG: declare void @v3_arg([3 x float] alignstack(8), i32)
+; LINUXARM-DAG: declare i32 @col_ret(i64)
+; LINUXARM-DAG: declare void @rect_arg([4 x float] alignstack(8))
+; LINUXARM-DAG: declare void @mat_ret(ptr noalias sret(%record.TMat) align 4, ptr align 4)
+; LINUXARM-DAG: declare void @tex_arg(ptr align 4, ptr align 4)
+; LINUXARM-DAG: declare i64 @iff_ret(i64)
+; LINUXARM-DAG: declare [2 x double] @d2_ret([2 x double] alignstack(8))
+; LINUXARM-DAG: declare [2 x i64] @l2_ret([2 x i64])
+; LINUXARM-DAG: declare void @spill(float, [2 x i64], double, [2 x i64], i32, [2 x i64])
+; LINUXARM-DAG: declare void @many([4 x float] alignstack(8), [4 x float] alignstack(8), [4 x float] alignstack(8), [4 x float] alignstack(8), [2 x float] alignstack(8), [4 x float] alignstack(8))
+; LINUXARM-DAG: declare void @byref(ptr, ptr)
+; LINUXARM-DAG: declare zeroext i1 @is_ok(i1 zeroext)
+
+; Apple arm64: as AAPCS64 without alignstack
+; APPLEARM-DAG: declare [2 x float] @v2_ret([2 x float])
+; APPLEARM-DAG: declare void @v3_arg([3 x float], i32)
+; APPLEARM-DAG: declare i32 @col_ret(i64)
+; APPLEARM-DAG: declare void @rect_arg([4 x float])
+; APPLEARM-DAG: declare void @mat_ret(ptr noalias sret(%record.TMat) align 4, ptr align 4)
+; APPLEARM-DAG: declare void @tex_arg(ptr align 4, ptr align 4)
+; APPLEARM-DAG: declare i64 @iff_ret(i64)
+; APPLEARM-DAG: declare [2 x double] @d2_ret([2 x double])
+; APPLEARM-DAG: declare [2 x i64] @l2_ret([2 x i64])
+; APPLEARM-DAG: declare void @spill(float, [2 x i64], double, [2 x i64], i32, [2 x i64])
+; APPLEARM-DAG: declare void @many([4 x float], [4 x float], [4 x float], [4 x float], [2 x float], [4 x float])
+; APPLEARM-DAG: declare void @byref(ptr, ptr)
+; APPLEARM-DAG: declare zeroext i1 @is_ok(i1 zeroext)
+
+; x86-64 System V: each eightbyte in a register class (<2 x float>, double, iN), 3 or more registers used up or more than 16 bytes: byval / sret
+; SYSV-DAG: declare <2 x float> @v2_ret(<2 x float>)
+; SYSV-DAG: declare void @v3_arg(<2 x float>, float, i32)
+; SYSV-DAG: declare i32 @col_ret(i32)
+; SYSV-DAG: declare void @rect_arg(<2 x float>, <2 x float>)
+; SYSV-DAG: declare void @mat_ret(ptr noalias sret(%record.TMat) align 4, ptr byval(%record.TMat) align 8)
+; SYSV-DAG: declare void @tex_arg(ptr byval(%record.TTex) align 8, ptr byval(%record.TTex) align 8)
+; SYSV-DAG: declare i64 @iff_ret(i64)
+; SYSV-DAG: declare { double, double } @d2_ret(double, double)
+; SYSV-DAG: declare { i64, i64 } @l2_ret(i64, i64)
+; SYSV-DAG: declare void @spill(float, i64, i64, double, i64, i64, i32, ptr byval(%record.TL2) align 8)
+; SYSV-DAG: declare void @many(<2 x float>, <2 x float>, <2 x float>, <2 x float>, <2 x float>, <2 x float>, <2 x float>, <2 x float>, ptr byval(%record.TV2) align 8, ptr byval(%record.TRect) align 8)
+; SYSV-DAG: declare void @byref(ptr, ptr)
+; SYSV-DAG: declare zeroext i1 @is_ok(i1 zeroext)
+
+; Win64: records of 1, 2, 4 or 8 bytes as an integer, others by pointer to a copy / sret
+; WIN64-DAG: declare i64 @v2_ret(i64)
+; WIN64-DAG: declare void @v3_arg(ptr align 4, i32)
+; WIN64-DAG: declare i32 @col_ret(i32)
+; WIN64-DAG: declare void @rect_arg(ptr align 4)
+; WIN64-DAG: declare void @mat_ret(ptr noalias sret(%record.TMat) align 4, ptr align 4)
+; WIN64-DAG: declare void @tex_arg(ptr align 4, ptr align 4)
+; WIN64-DAG: declare i64 @iff_ret(i64)
+; WIN64-DAG: declare void @d2_ret(ptr noalias sret(%record.TD2) align 8, ptr align 8)
+; WIN64-DAG: declare void @l2_ret(ptr noalias sret(%record.TL2) align 8, ptr align 8)
+; WIN64-DAG: declare void @spill(float, ptr align 8, double, ptr align 8, i32, ptr align 8)
+; WIN64-DAG: declare void @many(ptr align 4, ptr align 4, ptr align 4, ptr align 4, i64, ptr align 4)
+; WIN64-DAG: declare void @byref(ptr, ptr)
+; WIN64-DAG: declare zeroext i1 @is_ok(i1 zeroext)

@@ -515,32 +515,13 @@ llvm::FunctionType *CodeGenModule::routineFnType(RoutineDecl *R){
 /// An external (C) routine: no static link, C types (a callback: a
 /// function pointer), maybe variadic.
 void CodeGenModule::declareExternal(RoutineDecl *R){
-  llvm::SmallVector<llvm::Type *, 8> ParamTys;
-  for (VarDecl *P : R->getParams())
-    ParamTys.push_back(P->isVarParam() || P->getType()->isUntyped() ||
-                               isConstRefPtr(P) ||
-                               llvm::isa<RoutineType>(P->getType())
-                           ? B.getPtrTy()
-                           : regType(P->getType()));
-  llvm::Type *RetTy = R->isFunction() ? regType(R->getResultType()) : B.getVoidTy();
+  CRoutinePlan Plan = planExternal(R);
   llvm::StringRef Sym = R->getExternalName().empty() ? R->getName().Spelling
                                                      : R->getExternalName();
-  ExternalFns[R] = M.getOrInsertFunction(
-      Sym, llvm::FunctionType::get(RetTy, ParamTys, R->isVarArgs()));
-  // A C callee may rely on the caller having extended an argument narrower
-  // than int to 32 bits (Apple's arm64 ABI does, and clang-built callees on
-  // x86-64): sign- or zero-extend it by its Pascal type (smallint -3 is
-  // 0xFFFFFFFD, not 0x0000FFFD).
-  if (auto *F = llvm::dyn_cast<llvm::Function>(ExternalFns[R].getCallee())) {
-    unsigned I = 0;
-    for (VarDecl *P : R->getParams()) {
-      llvm::Type *T = I < ParamTys.size() ? ParamTys[I] : nullptr;
-      if (T && T->isIntegerTy() && T->getIntegerBitWidth() < 32)
-        F->addParamAttr(I, isSignedOrdinal(P->getType()) ? llvm::Attribute::SExt
-                                                         : llvm::Attribute::ZExt);
-      ++I;
-    }
-  }
+  ExternalFns[R] = M.getOrInsertFunction(Sym, Plan.FnTy);
+  if (auto *F = llvm::dyn_cast<llvm::Function>(ExternalFns[R].getCallee()))
+    addCPlanAttrs(F, Plan, R, /*Decl=*/true);
+  ExternalPlans[R] = std::move(Plan);
 }
 
 

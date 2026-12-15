@@ -10062,6 +10062,37 @@ begin
              (isOrdinal(t) and (getBase(t)^.kind <> tyBoolean));
 end;
 
+{ A record that has a C equivalent (a plain struct), for external routines
+  to take and return by value: fields of C types, booleans, enumerations,
+  static arrays of those and such records, in declaration order. Not a
+  packed, bitpacked, variant, tuple or union record, nor one with a
+  management operator or a managed field. }
+function isCRecord(t: PType): boolean;
+var
+  i: longint;
+  f: PDecl;
+  ft: PType;
+begin
+  isCRecord := false;
+  if (t^.kind <> tyRecord) or t^.isPackedRecord or t^.isBitPackedRecord or
+     t^.isUnionRecord or t^.isTupleRecord or t^.isMoveOnlyRecord or
+     hasManagementOp(t) or (t^.fieldList^.variant <> nil) or
+     (t^.allFields.count = 0) then
+    exit;
+  for i := 0 to t^.allFields.count - 1 do
+  begin
+    f := PDecl(listGet(t^.allFields, i));
+    ft := f^.fieldType;
+    while (ft <> nil) and (ft^.kind = tyArray) do
+      ft := ft^.elementType;
+    if (ft = nil) or f^.isOwned or isManaged(ft) then
+      exit;
+    if not (isCType(ft) or (getBase(ft)^.kind = tyBoolean) or isCRecord(ft)) then
+      exit;
+  end;
+  isCRecord := true;
+end;
+
 { A procedural type C code can call: cdecl, with parameters and result of
   C types. }
 function isCCallback(rt: PType): boolean;
@@ -10193,7 +10224,9 @@ begin
       end;
       continue;
     end;
-    if not isCType(p^.varType) then
+    { (a record or Boolean value: a C struct or bool; not through a callback) }
+    if not isCType(p^.varType) and (getBase(p^.varType)^.kind <> tyBoolean) and
+       not isCRecord(p^.varType) then
     begin
       ms('parameter ''');
       maN(p^.ident.spelling);
@@ -10201,11 +10234,18 @@ begin
       maN(r^.ident.spelling);
       ma(''' has type ');
       maT(p^.varType);
-      ma('; use integer, real, char, pointer, procedural or var parameters');
+      if p^.varType^.kind = tyRecord then
+        ma('; a record passed to C must hold only fields of integer, real, ' +
+           'char, pointer, Boolean, array or record types')
+      else
+        ma('; use integer, real, char, pointer, Boolean, record, procedural ' +
+           'or var parameters');
       errR(p^.loc, identRange(p^.ident));
     end;
   end;
-  if r^.isFunction and not isCType(r^.resultType) then
+  if r^.isFunction and not isCType(r^.resultType) and
+     (getBase(r^.resultType)^.kind <> tyBoolean) and
+     not isCRecord(r^.resultType) then
   begin
     ms('external function ''');
     maN(r^.ident.spelling);
