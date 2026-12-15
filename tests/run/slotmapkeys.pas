@@ -189,11 +189,76 @@ begin
   M.Free;
 end;
 
+{ Keys that are not the map's: every way in refuses them (the routines index
+  the slots unchecked, behind Live). The generations are odd, as a live
+  slot's, so only the index tells. }
+procedure Strays;
+type
+  TInts = specialize TSlotMap<Integer>;
+  PInt = specialize TSlotPtr<Integer>;
+var
+  M, Big: TInts;
+  K: array[0..4] of TSlotKey;
+  Far: TSlotKey;
+  I, Refused: Integer;
+  V: Integer;
+  P: PInt;
+begin
+  M := TInts.Create;
+  Big := TInts.Create;
+  for I := 1 to 3 do
+    M.Insert(I);
+  for I := 1 to 50 do
+    Far := Big.Insert(I);
+  { the slot after the last one used, a negative index, a huge one, none that
+    would wrap around, and the key of a map with more slots }
+  K[0].Index := 3;
+  K[1].Index := -1;
+  K[2].Index := MaxInt;
+  K[3].Index := Low(Integer);
+  K[4] := Far;
+  for I := 0 to 3 do
+    K[I].Generation := 1;
+  Refused := 0;
+  for I := 0 to 4 do
+  begin
+    if M.Contains(K[I]) then
+      Refused := Refused + 100;
+    if M.TryGet(K[I], V) then
+      Refused := Refused + 100;
+    if M.Remove(K[I]) then
+      Refused := Refused + 100;
+    if M.TryRemove(K[I], V) then
+      Refused := Refused + 100;
+    P := M.Ref(K[I]);
+    if P <> nil then
+      Refused := Refused + 100;
+    try
+      V := M[K[I]];
+      Refused := Refused + 100;
+    except
+      on ESlotKey do Refused := Refused + 1;
+    end;
+    try
+      M[K[I]] := 7;
+      Refused := Refused + 100;
+    except
+      on ESlotKey do Refused := Refused + 1;
+    end;
+  end;
+  { each of the five keys was refused by the two Items[] accesses only }
+  writeln('strays ', Refused, ' count ', M.Count);
+  writeln(M[M.Keys[0]], M[M.Keys[1]], M[M.Keys[2]]);
+  M.Free;
+  Big.Free;
+end;
+
 begin
   Basics;
   Reuse;
   Refs;
   Iteration;
   Strings;
+  Strays;
   writeln('done');
 end.

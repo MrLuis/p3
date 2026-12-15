@@ -184,6 +184,15 @@ begin
   Result := Length(FSlots);
 end;
 
+{ The routines below index the slots without range checks. Each index is
+  proved in range here, not by the check: a key is used only after Live (an
+  index within 0..FUsed - 1), FUsed never goes over the length of FSlots
+  (Insert grows it first), a free-list link is a slot used, and the
+  enumerator's Used goes with the slots it holds. The arithmetic stays
+  checked: taking it out did not make the map faster. }
+{$push}
+{$R-}
+
 { A key is live when its slot is in range and holds the value of its
   generation (the key's is odd, or it is none: then it matches no slot). }
 function TSlotMap.Live(const Key: TSlotKey): Boolean;
@@ -348,6 +357,8 @@ function TSlotEnum.GetCurrent: T;
 begin
   Result := Slots[Pos].Value;
 end;
+
+{$pop}
 
 {$ENDIF}
 
