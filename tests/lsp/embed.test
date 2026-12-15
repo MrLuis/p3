@@ -1,0 +1,21 @@
+; p3-lsp analyses a program again when a file it embeds (Embed) changes on
+; disk, and not otherwise: the static assert on the file's size fails when the
+; file grows and holds again when it is back.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf 'abcd' > %t/data.bin
+; RUN: env P3_LSP_TRACE=1 %lsp-session %t %S/Inputs/embed.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; both open
+; CHECK: analysed: app.pas other.pas
+; data.bin grows, then an edit to other.pas
+; CHECK-NEXT: analysed: app.pas other.pas
+; the file is as it was: only the edited program
+; CHECK-NEXT: analysed: other.pas
+; data.bin is four bytes again
+; CHECK-NEXT: analysed: app.pas other.pas
+;
+; the assert failed while the file was longer
+; CHECK: "message": "static assertion failed: the data changed size"
+; CHECK: exit: 0

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+#include "p3/AST/ASTContext.h"
 #include "p3/LSP/Analysis.h"
 
 #include "p3/Basic/SourceManager.h"
@@ -145,6 +146,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
   llvm::raw_null_ostream Null;
   std::vector<FileDiagnostic> Found;
   std::set<std::string> UnitDirs;
+  std::vector<std::string> Embedded; // the files `Embed` read
   auto Run = [&] {
     Driver D(Opts, Null);
     SourceManager &SM = D.getSourceManager();
@@ -162,6 +164,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
       else
         R.Index = buildIndex(V);
       UnitDirs.insert(V.UnitDirs.begin(), V.UnitDirs.end());
+      Embedded = V.Ctx.EmbeddedFiles;
     });
     D.run();
     // (what generators wrote is not among the files read)
@@ -178,6 +181,9 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
       R.Files.push_back({Key, p3_hash_bytes(Data.data(), Data.size())});
       UnitDirs.insert(llvm::sys::path::parent_path(Key).str());
     }
+    for (const std::string &File : Embedded)
+      if (Seen.insert(File).second)
+        R.Files.push_back({File, p3_hash_file(File.c_str())});
     // A project file nearer the root, or a new one, would be read instead.
     std::string Root = overlayKey(AO.File); // (Dir points into it)
     for (llvm::StringRef Dir = llvm::sys::path::parent_path(Root);
