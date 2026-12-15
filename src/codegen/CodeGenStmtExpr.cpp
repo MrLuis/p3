@@ -53,7 +53,7 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
                         llvm::Value *Self,
                         Type *ResultTy, bool ToC,
                         llvm::Value *ResultDst,
-                        uint32_t SliceMask){
+                        uint32_t SliceMask, const CRoutinePlan *CPlan){
   llvm::SmallVector<llvm::Value *, 8> Values;
   if (Link) // external (C) routines have none
     Values.push_back(Link);
@@ -65,6 +65,11 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
     ResultTmp = ResultDst ? ResultDst : createTemp(memType(ResultTy), "result");
     Values.push_back(ResultTmp);
   }
+  if (CPlan && CPlan->RK == CRoutinePlan::RSret) {
+    // a record C returns in memory: into a temporary, first
+    ResultTmp = createTemp(memType(ResultTy), "cresult");
+    Values.push_back(ResultTmp);
+  }
   if (Self) // methods: after the result pointer
     Values.push_back(Self);
   // The arguments' results are held as usual; only a direct call's own
@@ -73,13 +78,21 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
   NoHoldAnsiResult = false;
   bool NoHoldDyn = NoHoldDynResult;
   NoHoldDynResult = false;
-  emitArgValues(Params, Args, Values, ToC, SliceMask);
+  emitArgValues(Params, Args, Values, ToC, SliceMask, CPlan);
   NoHoldAnsiResult = NoHold;
   NoHoldDynResult = NoHoldDyn;
   auto *Call = B.CreateCall(Callee, Values);
   if (ByPointer)
     addResultCallAttrs(Call, ResultArgNo, ResultTy);
+  if (CPlan)
+    addCPlanAttrs(Call, *CPlan, CPlan->Routine, /*Decl=*/false);
   llvm::Value *Result = Call;
+  if (CPlan && CPlan->RK == CRoutinePlan::RCoerce) {
+    // a record in registers: stored to a temporary, which holds its bytes
+    llvm::Value *Tmp = createTemp(CPlan->RetTy, "cresult");
+    B.CreateStore(Result, Tmp);
+    return Tmp;
+  }
   if (ResultTmp) // expressions use a string's address
     return ResultTmp;
   // A string or record result comes back by value; expressions use its
@@ -118,7 +131,7 @@ Type *CodeGenModule::resultOf(RoutineDecl *R){
 void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
                    llvm::ArrayRef<Expr *> Args,
                    llvm::SmallVectorImpl<llvm::Value *> &Values,
-                   bool ToC, uint32_t SliceMask){
+                   bool ToC, uint32_t SliceMask, const CRoutinePlan *CPlan){
   // `out` arguments holding managed values are released first, before
   // any other argument is evaluated (another may be the same variable).
   llvm::SmallDenseMap<size_t, llvm::Value *, 2> Released;
@@ -162,6 +175,10 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       continue;
     }
     VarDecl *P = Params[I];
+    if (CPlan && ToC && isCRecordByValue(P)) { // a C struct by value
+      emitCRecordArg(emitAddress(Arg), CPlan->Args[I], Values);
+      continue;
+    }
     if (I < 32 && (SliceMask & (1u << I))) {
       AnsiSliceVal Sl = emitSliceExpr(Arg);
       Values.push_back(Sl.Ptr);
@@ -267,9 +284,11 @@ llvm::Value *CodeGenModule::emitCall(RoutineDecl *R, llvm::ArrayRef<Expr *> Args
     return emitAsyncCall(R, staticLinkFor(R), nullptr, Args);
   if (R->isIterator())
     return emitIteratorCall(R, staticLinkFor(R), nullptr, Args);
-  if (R->isExternal())
+  if (R->isExternal()) {
+    CRoutinePlan Plan = ExternalPlans[R]; // (a copy: the map may grow)
     return emitCallTo(ExternalFns[R], nullptr, R->getParams(), Args, nullptr,
-                      nullptr, /*ToC=*/true);
+                      resultOf(R), /*ToC=*/true, nullptr, 0, &Plan);
+  }
   if (CGOpts.OptLevel > 0 && !ResultDst && !R->isMethod() &&
       !R->hasStaticLink() && !R->hasHeapFrame() &&
       Args.size() <= R->getParams().size() && Args.size() <= 32) {

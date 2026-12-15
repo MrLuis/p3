@@ -190,6 +190,15 @@
 ; Unit slotmap: a generic class, a generic enumerator record and pointer type.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/slotmapkeys.pas %S/../../rtl/slotmap.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/slotmapkeys.pas | FileCheck %s
+; Records passed to and returned from C routines (struct by value), for the
+; C ABI of each target the compilers lower them for.
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=aarch64-unknown-linux-gnu -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/cstructs.pas %S/../codegen/Inputs/cabi.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=arm64-apple-macos -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/cstructs.pas %S/../codegen/Inputs/cabi.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=x86_64-unknown-linux-gnu -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/cstructs.pas %S/../codegen/Inputs/cabi.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=x86_64-w64-mingw32 -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/cstructs.pas %S/../codegen/Inputs/cabi.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=aarch64-unknown-linux-gnu -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../../rtl/raylib.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=x86_64-unknown-linux-gnu -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../../rtl/raylib.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=x86_64-w64-mingw32 -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../../rtl/raylib.pas | FileCheck %s
 ; Separate units (S11): the unit modules and the program importing them.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-I %S/../run/Inputs/units/lib -o -" --modes=tp --ref p3 --new %t.p3 %S/../run/Inputs/units | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-I %S/../run/Inputs/units/lib -fseparate-units -g -o -" --modes=tp --ref p3 --new %t.p3 %S/../run/Inputs/units | FileCheck %s

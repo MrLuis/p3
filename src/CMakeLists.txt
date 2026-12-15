@@ -98,6 +98,7 @@ add_library(p3CodeGen STATIC
   codegen/CodeGenClasses.cpp
   codegen/CodeGenDebug.cpp
   codegen/CodeGenBuiltins.cpp
+  codegen/CodeGenCAbi.cpp
   codegen/CodeGenStmtExpr.cpp
   codegen/Backend.cpp
 )

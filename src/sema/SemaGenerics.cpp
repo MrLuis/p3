@@ -1947,6 +1947,29 @@ bool Checker::isCType(Type *T){
 }
 
 
+/// A record that has a C equivalent (a plain struct), for external routines
+/// to take and return by value: fields of C types, booleans, enumerations,
+/// static arrays of those and such records, in declaration order. Not a
+/// packed, bitpacked, variant, tuple or union record, nor one with a
+/// management operator or a managed field.
+bool Checker::isCRecord(Type *T){
+  auto *R = llvm::dyn_cast<RecordType>(T);
+  if (!R || R->isPacked() || R->isBitPacked() || R->isUnion() || R->isTuple() ||
+      R->isMoveOnly() || R->hasManagementOp() || R->getFieldList()->Variant ||
+      R->getAllFields().empty())
+    return false;
+  for (FieldDecl *F : R->getAllFields()) {
+    Type *FT = F->getType();
+    while (auto *A = llvm::dyn_cast_or_null<ArrayType>(FT))
+      FT = A->getElementType();
+    if (!FT || F->isOwned() || isManaged(FT) ||
+        !(isCType(FT) || FT->getBase()->isBoolean() || isCRecord(FT)))
+      return false;
+  }
+  return true;
+}
+
+
 /// A procedural type C code can call: cdecl, with parameters and result
 /// of C types.
 bool Checker::isCCallback(RoutineType *RT){
@@ -1997,16 +2020,24 @@ void Checker::checkExternal(RoutineDecl *R){
                     {P->getName().getRange()});
       continue;
     }
-    if (!isCType(P->getType()))
+    // (a record or Boolean value: a C struct or bool; not through a callback)
+    if (!isCType(P->getType()) && !P->getType()->getBase()->isBoolean() &&
+        !isCRecord(P->getType()))
       Diags.error(P->getLocation(),
                   "parameter '" + P->getName().Spelling + "' of external routine '" +
                       R->getName().Spelling + "' has type " +
                       quoted(P->getType()) +
-                      "; use integer, real, char, pointer, procedural or "
-                      "var parameters",
+                      (P->getType()->isRecord()
+                           ? "; a record passed to C must hold only fields of "
+                             "integer, real, char, pointer, Boolean, array or "
+                             "record types"
+                           : "; use integer, real, char, pointer, Boolean, "
+                             "record, procedural or var parameters"),
                   {P->getName().getRange()});
   }
-  if (R->isFunction() && !isCType(R->getResultType()))
+  if (R->isFunction() && !isCType(R->getResultType()) &&
+      !R->getResultType()->getBase()->isBoolean() &&
+      !isCRecord(R->getResultType()))
     Diags.error(R->getName().Loc,
                 "external function '" + R->getName().Spelling +
                     "' cannot return " + quoted(R->getResultType()),

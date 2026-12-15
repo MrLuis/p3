@@ -4580,14 +4580,16 @@ begin
     paramIRType := regType(p^.varType);
 end;
 
-{ An external (C) routine: no static link, C types (getOrInsertFunction). }
+{ An external (C) routine: no static link, C types (getOrInsertFunction);
+  records by value as the C ABI of the target says (planExternal). }
 procedure declareExternal(r: PDecl);
 var
   sym: string;
   i: longint;
   p: PDecl;
-  ret: PIRType;
-  params: TPtrList;
+  plan: PCRoutinePlan;
+  a: PCArgPlan;
+  attrs: string;
   f: PIRFunc;
 begin
   if (r^.externalName <> nil) and (r^.externalName^.len > 0) then
@@ -4597,39 +4599,43 @@ begin
   f := irFindFunction(sym);
   if f = nil then
   begin
-    listInit(params);
+    plan := planExternal(r);
+    if r^.isVarArgs then
+      f := irDeclareFunction(sym, plan^.retTy, plan^.params, '',
+                             irVarArgParams(plan^.params))
+    else
+      f := irDeclareFunction(sym, plan^.retTy, plan^.params, '', '');
+    if plan^.retKind = crSret then
+      irSetArgAttrs(f, 0, cSretAttrs(plan));
+    { a C bool is returned zero-extended }
+    if (plan^.retKind = crScalar) and (plan^.retTy = irI1) then
+      irSetRetAttrs(f, 'zeroext');
     for i := 0 to r^.params.count - 1 do
     begin
       p := PDecl(listGet(r^.params, i));
-      if (p^.varKind = vkVarParam) or (p^.varType^.kind = tyRoutine) or
-         (p^.varType^.kind = tyUntyped) or isConstRefPtr(p) then
-        listAdd(params, irPtrT) { (a callback: a function pointer) }
-      else
-        listAdd(params, regType(p^.varType));
-    end;
-    ret := retTypeOf(nil);
-    if r^.isFunction then
-      ret := regType(r^.resultType);
-    if r^.isVarArgs then
-      f := irDeclareFunction(sym, ret, params, '', irVarArgParams(params))
-    else
-    begin
-      f := irDeclareFunction(sym, ret, params, '', '');
-      { an argument narrower than int is extended to 32 bits by its Pascal
-        type: a C callee may rely on it (Apple's arm64 ABI does), as in the
-        C++ p3 }
-      for i := 0 to r^.params.count - 1 do
+      a := PCArgPlan(listGet(plan^.args, i));
+      if a^.kind = caScalar then
       begin
-        p := PDecl(listGet(r^.params, i));
-        if (listGet(params, i) = irI1) or (listGet(params, i) = irI8) or
-           (listGet(params, i) = irI16) then
+        { an argument narrower than int is extended to 32 bits by its Pascal
+          type: a C callee may rely on it (Apple's arm64 ABI does), as in the
+          C++ p3 }
+        if not r^.isVarArgs and (p^.varKind <> vkVarParam) and
+           ((PIRType(listGet(plan^.params, a^.first)) = irI1) or
+            (PIRType(listGet(plan^.params, a^.first)) = irI8) or
+            (PIRType(listGet(plan^.params, a^.first)) = irI16)) then
+        begin
           if isSignedOrdinal(p^.varType) then
-            irSetArgAttrs(f, i, 'signext')
+            irSetArgAttrs(f, a^.first, 'signext')
           else
-            irSetArgAttrs(f, i, 'zeroext');
+            irSetArgAttrs(f, a^.first, 'zeroext');
+        end;
+      end
+      else
+      begin
+        attrs := cArgAttrs(a);
+        irSetArgAttrs(f, a^.first, attrs);
       end;
     end;
-    listFree(params);
   end;
   r^.cgFunc := f;
 end;

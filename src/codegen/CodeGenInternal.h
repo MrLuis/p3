@@ -133,6 +133,33 @@ public:
   VarSet run();
 };
 
+/// How one parameter of an external (C) routine, or its result, crosses to C:
+/// a scalar as it is, or a record as the target's C ABI wants (see
+/// CodeGenCAbi.cpp).
+struct CArgPlan {
+  enum Kind {
+    Scalar,   ///< one LLVM parameter, of the Pascal type's register type
+    Coerce,   ///< the record's bytes, as Parts (one LLVM parameter each)
+    ByVal,    ///< a pointer to the record, byval (the callee copies it)
+    Indirect, ///< a pointer to a copy the caller makes
+  } K = Scalar;
+  llvm::SmallVector<llvm::Type *, 2> Parts; ///< Coerce
+  llvm::Type *Mem = nullptr;                ///< the record's memory type
+  unsigned Align = 0;                       ///< of Mem (ByVal, Indirect)
+  bool AlignStack = false;                  ///< Coerce: alignstack(8)
+  unsigned First = 0;                       ///< its first LLVM parameter
+};
+
+struct CRoutinePlan {
+  enum RetKind { RVoid, RScalar, RCoerce, RSret } RK = RVoid;
+  llvm::Type *RetTy = nullptr;  ///< RScalar, RCoerce: what the call returns
+  llvm::Type *RetMem = nullptr; ///< RCoerce, RSret: the record's memory type
+  unsigned RetAlign = 0;
+  llvm::SmallVector<CArgPlan, 8> Args; ///< one per Pascal parameter
+  llvm::FunctionType *FnTy = nullptr;
+  RoutineDecl *Routine = nullptr;
+};
+
 class CodeGenModule : public StmtVisitor<CodeGenModule>,
                       public ExprVisitor<CodeGenModule, llvm::Value *> {
   llvm::Module &M;
@@ -161,6 +188,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::DenseMap<VarDecl *, llvm::GlobalVariable *> Globals;
   llvm::DenseMap<RoutineDecl *, llvm::Function *> Functions;
   llvm::DenseMap<RoutineDecl *, llvm::FunctionCallee> ExternalFns;
+  llvm::DenseMap<RoutineDecl *, CRoutinePlan> ExternalPlans;
   llvm::DenseMap<RoutineDecl *, llvm::StructType *> FrameTypes;
   llvm::DenseMap<VarDecl *, unsigned> FrameSlots;
   /// The current routine's variables that are not in its frame record:
@@ -1130,6 +1158,20 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// function pointer), maybe variadic.
   void declareExternal(RoutineDecl *R);
 
+  /// How R's parameters and result cross to C on this target: records by
+  /// value as the C ABI says (CodeGenCAbi.cpp).
+  CRoutinePlan planExternal(RoutineDecl *R);
+  /// Does a parameter of an external routine take a record by value (not
+  /// var, out, const or constref)?
+  static bool isCRecordByValue(VarDecl *P);
+  /// Attributes of the declaration and of every call: sret, byval, ...
+  template <class Fn>
+  void addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *R,
+                     bool Decl);
+  /// The LLVM values for the record at Addr passed as Plan says.
+  void emitCRecordArg(llvm::Value *Addr, const CArgPlan &Plan,
+                      llvm::SmallVectorImpl<llvm::Value *> &Values);
+
   /// The C-callable entry of a cdecl routine R at program or unit level
   /// (its procedural values point to it): cthunk.<symbol>, which calls R
   /// with a null static link. Created (with its body) right after R.
@@ -1328,7 +1370,8 @@ public:
                           llvm::Value *Self = nullptr,
                           Type *ResultTy = nullptr, bool ToC = false,
                           llvm::Value *ResultDst = nullptr,
-                          uint32_t SliceMask = 0);
+                          uint32_t SliceMask = 0,
+                          const CRoutinePlan *CPlan = nullptr);
 
   static Type *resultOf(RoutineDecl *R);
 
@@ -1338,7 +1381,8 @@ public:
   void emitArgValues(llvm::ArrayRef<VarDecl *> Params,
                      llvm::ArrayRef<Expr *> Args,
                      llvm::SmallVectorImpl<llvm::Value *> &Values,
-                     bool ToC = false, uint32_t SliceMask = 0);
+                     bool ToC = false, uint32_t SliceMask = 0,
+                     const CRoutinePlan *CPlan = nullptr);
 
   /// A variadic argument of an external routine, with C's promotions:
   /// ordinals to at least int, reals to double, string constants as C

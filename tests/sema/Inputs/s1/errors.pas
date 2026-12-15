@@ -1,7 +1,7 @@
 program errors;
 type
   PInt = ^longint;
-  TRec = record a: longint; end;
+  TRec = record a: longint; end; TStr = record s: string[8]; end;
   TFn = function(x: longint): longint;
   TBig = array[int64] of byte;
 const
@@ -13,7 +13,7 @@ var
   f: TFn;
   i: longint;
   t: text;
-function c_bad(r: TRec): longint; cdecl; external 'c' name 'bad';
+function c_bad(r: TStr): longint; cdecl; external 'c' name 'bad';
 procedure modify(const s: string; const r: TRec);
 begin
   s := 'x';

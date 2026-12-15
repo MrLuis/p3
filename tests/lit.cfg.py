@@ -229,6 +229,14 @@ for var in ("P3_RUNTIME_LIB", "P3_RUNTIME_IR", "P3_CC", "P3_UNIT_DIR", "P3_LSP_C
 # one built by a test does not sit next to it).
 config.environment.setdefault("P3_UNIT_DIR", os.path.join(config.p3_obj_root, "lib", "pascal"))
 
+import shutil
+# A C compiler and `ar`, for the tests that build a C library to call
+# (REQUIRES: cc; %cc is the compiler): P3_CC, as the driver uses, or cc.
+_cc = os.environ.get("P3_CC") or shutil.which("cc")
+if _cc and shutil.which("ar"):
+    config.available_features.add("cc")
+    config.substitutions.append(("%cc", '"%s"' % _cc))
+
 # Windows: the runtime built for MinGW-w64 x86-64 (P3_CROSS_TARGETS), so
 # that p3 links Windows programs (REQUIRES: windows-runtime).
 if os.path.exists(os.path.join(config.p3_obj_root, "lib", "x86_64-w64-mingw32",

@@ -2002,6 +2002,55 @@ Ws.Free;
   `HttpsServeAsync` / `HttpsServeLoop`.
 - Not supported: extensions such as `permessage-deflate` compression.
 
+## raylib
+
+Unit `raylib` is [raylib](https://www.raylib.com) 6.2, the small library for
+2D and 3D games (windows, input, drawing, textures, fonts, audio, models),
+imported from `raylib.h` by `utils/gen-raylib.py`: every routine as a
+`cdecl; external 'raylib'` declaration, the structs as records, the
+enumerators as constants and the predefined colors as `TColor` constants, all
+with raylib's names. raylib is not part of p3: install it (`brew install
+raylib`, or a release from github.com/raysan5/raylib) and point the linker at
+it with `"libraryPaths"` in `p3.json`; the program links with it
+(`"libraries": ["raylib"]` or the `external 'raylib'` names do it by
+themselves).
+
+raylib passes its structs by value, so p3 passes and returns records to C by
+value, as C does, on x86-64 (System V and Windows) and AArch64 (Linux and
+Apple): a record of integers, reals, chars, pointers, `Boolean`s, arrays and
+other such records can be a value parameter or the result of an `external`
+routine, and `var` or `const` parameters are pointers as before.
+A struct is `T<Name>` (`TVector2`, `TColor`, `TRectangle`, `TTexture2D`) and a
+pointer to it `P<Name>`; `Boolean` is C's `bool`:
+
+```pascal
+uses raylib;
+
+var
+  Ball: TVector2;
+begin
+  InitWindow(800, 450, 'hello');
+  SetTargetFPS(60);
+  Ball.x := 400; Ball.y := 225;
+  while not WindowShouldClose do
+  begin
+    if IsKeyDown(KEY_RIGHT) then Ball.x := Ball.x + 4;
+    BeginDrawing;
+    ClearBackground(RAYWHITE);
+    DrawCircleV(Ball, 20, MAROON);
+    DrawText(TextFormat('x = %.0f', Ball.x), 10, 10, 20, DARKGRAY);
+    EndDrawing;
+  end;
+  CloseWindow;
+end.
+```
+
+The unit's header comment lists the mapping (a `PChar` parameter takes a
+literal or `PChar(S)`, an array pointer is the pointer type of its element,
+the one struct a routine changes is a `var` parameter, callbacks are bare
+routine names) and what is left out (`SetTraceLogCallback`, raymath, rlgl).
+[`examples/asteroids`](examples/asteroids) is a complete game with it.
+
 ## ODBC
 
 Unit `odbc` is ODBC 3.x, imported from the specification: the driver manager's

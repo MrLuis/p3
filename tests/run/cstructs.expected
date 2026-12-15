@@ -1,0 +1,42 @@
+V2.x=11 V2.y=12 
+V2 sum 23.0 twice 46.0 mix 2376481.5
+V3.x=11 V3.y=12 V3.z=13 
+V3 sum 36.0 twice 72.0 mix 3702611.5
+V4.x=11 V4.y=12 V4.z=13 V4.w=14 
+V4 sum 50.0 twice 100.0 mix 5130751.5
+Col.r=11 Col.g=12 Col.b=13 Col.a=14 
+Col sum 50.0 twice 100.0 mix 5130751.5
+Rect.x=11 Rect.y=12 Rect.w=13 Rect.h=14 
+Rect sum 50.0 twice 100.0 mix 5130751.5
+Mat.m[0]=11 Mat.m[1]=12 Mat.m[2]=13 Mat.m[3]=14 Mat.m[4]=15 Mat.m[5]=16 Mat.m[6]=17 Mat.m[7]=18 Mat.m[8]=19 Mat.m[9]=20 Mat.m[10]=21 Mat.m[11]=22 Mat.m[12]=23 Mat.m[13]=24 Mat.m[14]=25 Mat.m[15]=26 
+Mat sum 296.0 twice 592.0 mix 30225211.5
+Tex.id=11 Tex.w=12 Tex.h=13 Tex.mip=14 Tex.fmt=15 
+Tex sum 65.0 twice 130.0 mix 6660901.5
+Img.data=11 Img.w=12 Img.h=13 Img.m=14 Img.f=15 
+Img sum 65.0 twice 130.0 mix 6660901.5
+Cam2.a=11 Cam2.b=12 Cam2.c=13 Cam2.d=14 Cam2.e=15 Cam2.f=16 
+Cam2 sum 81.0 twice 162.0 mix 8293061.5
+Coll.hit=TRUE Coll.dist=12 Coll.p[0]=13 Coll.p[1]=14 Coll.p[2]=15 Coll.n[0]=16 Coll.n[1]=17 Coll.n[2]=18 
+Coll sum 106.0 twice 211.0 mix 10842311.5
+IF.a=11 IF.b=12 
+IF sum 23.0 twice 46.0 mix 2376481.5
+D2.a=11 D2.b=12 
+D2 sum 23.0 twice 46.0 mix 2376481.5
+L2.a=11 L2.b=12 
+L2 sum 23.0 twice 46.0 mix 2376481.5
+F1.a=11 
+F1 sum 11.0 twice 22.0 mix 1152361.5
+C1.c=11 
+C1 sum 11.0 twice 22.0 mix 1152361.5
+S1.s=11 
+S1 sum 11.0 twice 22.0 mix 1152361.5
+PII.p=11 PII.a=12 PII.b=13 
+PII sum 36.0 twice 72.0 mix 3702611.5
+F5.a=11 F5.b=12 F5.c=13 F5.d=14 F5.e=15 
+F5 sum 65.0 twice 130.0 mix 6660901.5
+Mix3.c=11 Mix3.d=12 Mix3.s=13 
+Mix3 sum 36.0 twice 72.0 mix 3702611.5
+many 415.0
+manyi 120.0
+manyl 646.0
+bool FALSE TRUE TRUE FALSE

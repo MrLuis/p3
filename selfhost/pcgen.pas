@@ -5201,11 +5201,469 @@ begin
   emitSliceCompare := compareInts(op, cmp, i32c(0), true);
 end;
 
+{ --- Records passed to and returned from C routines (CodeGenCAbi.cpp) ---
+  The classification of the C ABI of the target: x86-64 System V, Win64 and
+  AArch64 (AAPCS64, Apple), as clang's lowering does. }
+type
+  TCArgKind = (caScalar, caCoerce, caByVal, caIndirect);
+  PCArgPlan = ^TCArgPlan;
+  TCArgPlan = record
+    kind: TCArgKind;
+    parts: TPtrList;     { caCoerce: of PIRType, a parameter each }
+    mem: PIRType;        { the record's memory type }
+    align: longint;      { of mem }
+    alignStack: boolean; { caCoerce: alignstack(8) }
+    first: longint;      { its first LLVM parameter }
+  end;
+  TCRetKind = (crVoid, crScalar, crCoerce, crSret);
+  PCRoutinePlan = ^TCRoutinePlan;
+  TCRoutinePlan = record
+    retKind: TCRetKind;
+    retTy: PIRType;      { crScalar, crCoerce: what the call returns }
+    retMem: PIRType;     { crCoerce, crSret: the record's memory type }
+    retAlign: longint;
+    args: TPtrList;      { of PCArgPlan, one per Pascal parameter }
+    params: TPtrList;    { of PIRType: the LLVM parameters }
+    routine: PDecl;
+  end;
+  TCAbi = (cabiSysV, cabiWin64, cabiAArch64, cabiAArch64Apple, cabiNone);
+  { a scalar inside a record: where it is, and what it is }
+  TCLeaf = record
+    off, size: int64;
+    kind: longint;       { 0 int, 1 ptr, 2 float, 3 double, 4 other }
+  end;
+
+const
+  clInt = 0;
+  clPtr = 1;
+  clF32 = 2;
+  clF64 = 3;
+  clOther = 4;
+
+var
+  cLeaves: array[0..63] of TCLeaf;
+  cLeafCount: longint;
+  cLeafBad: boolean;
+
+function cAbiOf: TCAbi;
+var
+  x86, arm, win, darwin: boolean;
+begin
+  x86 := (pos('x86_64', cgTriple) = 1) or (pos('amd64', cgTriple) = 1);
+  arm := (pos('aarch64', cgTriple) = 1) or (pos('arm64', cgTriple) = 1);
+  win := isWindowsTarget;
+  darwin := (pos('darwin', cgTriple) > 0) or (pos('macos', cgTriple) > 0) or
+            (pos('apple', cgTriple) > 0);
+  if x86 then
+  begin
+    if win then
+      cAbiOf := cabiWin64
+    else
+      cAbiOf := cabiSysV;
+  end
+  else if arm and not win then
+  begin
+    if darwin then
+      cAbiOf := cabiAArch64Apple
+    else
+      cAbiOf := cabiAArch64;
+  end
+  else
+    cAbiOf := cabiNone;
+end;
+
+{ The scalars of t from byte off. cLeafBad: more than a handful (a big
+  array), which only a record in memory has. }
+procedure collectLeaves(t: PIRType; off: int64);
+var
+  i: longint;
+  n: int64;
+begin
+  if cLeafCount > 32 then
+  begin
+    cLeafBad := true;
+    exit;
+  end;
+  case t^.kind of
+    ikStruct:
+      for i := 0 to t^.fields.count - 1 do
+        collectLeaves(PIRType(listGet(t^.fields, i)), off + t^.offsets^[i]);
+    ikArray:
+      begin
+        n := 0;
+        while (n < t^.count) and not cLeafBad do
+        begin
+          collectLeaves(t^.elem, off + n * t^.elem^.size);
+          n := n + 1;
+        end;
+      end;
+    ikInt:
+      begin
+        cLeaves[cLeafCount].off := off;
+        cLeaves[cLeafCount].size := t^.size;
+        cLeaves[cLeafCount].kind := clInt;
+        cLeafCount := cLeafCount + 1;
+      end;
+    ikPtr:
+      begin
+        cLeaves[cLeafCount].off := off;
+        cLeaves[cLeafCount].size := t^.size;
+        cLeaves[cLeafCount].kind := clPtr;
+        cLeafCount := cLeafCount + 1;
+      end;
+    ikFloat:
+      begin
+        cLeaves[cLeafCount].off := off;
+        cLeaves[cLeafCount].size := 4;
+        cLeaves[cLeafCount].kind := clF32;
+        cLeafCount := cLeafCount + 1;
+      end;
+    ikDouble:
+      begin
+        cLeaves[cLeafCount].off := off;
+        cLeaves[cLeafCount].size := 8;
+        cLeaves[cLeafCount].kind := clF64;
+        cLeafCount := cLeafCount + 1;
+      end;
+  else
+    begin
+      cLeaves[cLeafCount].off := off;
+      cLeaves[cLeafCount].size := t^.size;
+      cLeaves[cLeafCount].kind := clOther;
+      cLeafCount := cLeafCount + 1;
+    end;
+  end;
+end;
+
+{ The plan for a record of memory type mem: isRet for a result. freeInt and
+  freeSSE: the registers System V has left for the parameters. }
+function classifyCRecord(mem: PIRType; isRet: boolean; abi: TCAbi;
+                         var freeInt, freeSSE: longint): PCArgPlan;
+var
+  p: PCArgPlan;
+  size: int64;
+  i, e, nEb, nInt, nSSE: longint;
+  mixed, hfa: boolean;
+  cls: array[0..1] of longint; { 0 none, 1 int, 2 SSE }
+  cnt: array[0..1] of longint;
+  hasDouble, onlyPtr: array[0..1] of boolean;
+  bytes: int64;
+  base: PIRType;
+begin
+  new(p);
+  p^.kind := caScalar;
+  listInit(p^.parts);
+  p^.mem := mem;
+  p^.alignStack := false;
+  p^.first := 0;
+  size := mem^.size;
+  p^.align := mem^.align;
+  cLeafCount := 0;
+  cLeafBad := false;
+  collectLeaves(mem, 0);
+  classifyCRecord := p;
+  case abi of
+    cabiSysV:
+      begin
+        p^.kind := caByVal;
+        mixed := cLeafBad or (size > 16);
+        for i := 0 to cLeafCount - 1 do
+          if cLeaves[i].kind = clOther then
+            mixed := true;
+        if mixed then
+          exit;
+        nEb := longint((size + 7) div 8);
+        cls[0] := 0; cls[1] := 0;
+        cnt[0] := 0; cnt[1] := 0;
+        hasDouble[0] := false; hasDouble[1] := false;
+        onlyPtr[0] := false; onlyPtr[1] := false;
+        for i := 0 to cLeafCount - 1 do
+        begin
+          e := longint(cLeaves[i].off div 8);
+          cnt[e] := cnt[e] + 1;
+          if (cLeaves[i].kind = clF32) or (cLeaves[i].kind = clF64) then
+          begin
+            if cls[e] = 0 then
+              cls[e] := 2;
+            if cLeaves[i].kind = clF64 then
+              hasDouble[e] := true;
+          end
+          else
+          begin
+            cls[e] := 1;
+            onlyPtr[e] := (cLeaves[i].kind = clPtr) and (cnt[e] = 1);
+          end;
+        end;
+        nInt := 0;
+        nSSE := 0;
+        for e := 0 to nEb - 1 do
+          if cls[e] = 2 then
+            nSSE := nSSE + 1
+          else
+            nInt := nInt + 1;
+        if not isRet and ((nInt > freeInt) or (nSSE > freeSSE)) then
+          exit; { not enough registers: all of it in memory }
+        if not isRet then
+        begin
+          freeInt := freeInt - nInt;
+          freeSSE := freeSSE - nSSE;
+        end;
+        p^.kind := caCoerce;
+        for e := 0 to nEb - 1 do
+        begin
+          bytes := size - 8 * e;
+          if bytes > 8 then
+            bytes := 8;
+          if cls[e] = 2 then
+          begin
+            if hasDouble[e] then
+              listAdd(p^.parts, irDoubleT)
+            else if cnt[e] = 1 then
+              listAdd(p^.parts, irFloatT)
+            else
+              listAdd(p^.parts, irVector(2, irFloatT));
+          end
+          else if onlyPtr[e] and (cnt[e] = 1) then
+            listAdd(p^.parts, irPtrT)
+          else
+            listAdd(p^.parts, irInt(longint(bytes * 8)));
+        end;
+      end;
+    cabiWin64:
+      if (size = 1) or (size = 2) or (size = 4) or (size = 8) then
+      begin
+        p^.kind := caCoerce;
+        listAdd(p^.parts, irInt(longint(size * 8)));
+      end
+      else
+        p^.kind := caIndirect;
+    cabiAArch64, cabiAArch64Apple:
+      begin
+        { a homogeneous floating-point aggregate: 1 to 4 floats, or doubles }
+        hfa := not cLeafBad and (cLeafCount > 0) and (cLeafCount <= 4);
+        if hfa then
+          for i := 0 to cLeafCount - 1 do
+            hfa := hfa and (cLeaves[i].kind = cLeaves[0].kind) and
+                   ((cLeaves[i].kind = clF32) or (cLeaves[i].kind = clF64));
+        if hfa and (cLeafCount * cLeaves[0].size = size) then
+        begin
+          p^.kind := caCoerce;
+          if cLeaves[0].kind = clF32 then
+            base := irFloatT
+          else
+            base := irDoubleT;
+          listAdd(p^.parts, irArray(cLeafCount, base));
+          p^.alignStack := abi = cabiAArch64;
+        end
+        else if size <= 16 then
+        begin
+          p^.kind := caCoerce;
+          if isRet and (size <= 8) then
+            listAdd(p^.parts, irInt(longint(size * 8)))
+          else if size <= 8 then
+            listAdd(p^.parts, irI64)
+          else
+            listAdd(p^.parts, irArray(2, irI64));
+        end
+        else
+          p^.kind := caIndirect;
+      end;
+  else
+    begin
+      diagFatal(noLoc, 'passing a record to a C routine is not supported on this target');
+    end;
+  end;
+end;
+
+{ Does a parameter of an external routine take a record by value (not var,
+  out, const or constref)? }
+function isCRecordByValue(p: PDecl): boolean;
+begin
+  isCRecordByValue := (p^.varType^.kind = tyRecord) and (p^.varKind = vkValueParam);
+end;
+
+{ How r's parameters and result cross to C on this target. }
+function planExternal(r: PDecl): PCRoutinePlan;
+var
+  plan: PCRoutinePlan;
+  abi: TCAbi;
+  freeInt, freeSSE, i: longint;
+  p: PDecl;
+  pt: PType;
+  a: PCArgPlan;
+  isPtr: boolean;
+  tmp: PCArgPlan;
+  j: longint;
+begin
+  new(plan);
+  plan^.routine := r;
+  plan^.retKind := crVoid;
+  plan^.retTy := irVoidT;
+  plan^.retMem := nil;
+  plan^.retAlign := 0;
+  listInit(plan^.args);
+  listInit(plan^.params);
+  abi := cAbiOf;
+  freeInt := 6;
+  freeSSE := 8;
+  if r^.isFunction then
+  begin
+    pt := r^.resultType;
+    if pt^.kind = tyRecord then
+    begin
+      a := classifyCRecord(memType(pt), true, abi, freeInt, freeSSE);
+      plan^.retMem := a^.mem;
+      plan^.retAlign := a^.align;
+      if a^.kind = caCoerce then
+      begin
+        plan^.retKind := crCoerce;
+        if a^.parts.count = 1 then
+          plan^.retTy := PIRType(listGet(a^.parts, 0))
+        else
+          plan^.retTy := irStructLit(a^.parts);
+      end
+      else
+      begin
+        plan^.retKind := crSret;
+        plan^.retTy := irVoidT;
+        listAdd(plan^.params, irPtrT);
+        if freeInt > 0 then
+          freeInt := freeInt - 1;
+      end;
+    end
+    else
+    begin
+      plan^.retKind := crScalar;
+      plan^.retTy := regType(pt);
+    end;
+  end;
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    pt := p^.varType;
+    if isCRecordByValue(p) then
+    begin
+      a := classifyCRecord(memType(pt), false, abi, freeInt, freeSSE);
+      a^.first := plan^.params.count;
+      if a^.kind = caCoerce then
+      begin
+        for j := 0 to a^.parts.count - 1 do
+          listAdd(plan^.params, listGet(a^.parts, j));
+      end
+      else
+        listAdd(plan^.params, irPtrT); { ByVal, Indirect: a pointer }
+    end
+    else
+    begin
+      new(a);
+      a^.kind := caScalar;
+      listInit(a^.parts);
+      a^.mem := nil;
+      a^.align := 0;
+      a^.alignStack := false;
+      a^.first := plan^.params.count;
+      isPtr := (p^.varKind = vkVarParam) or (pt^.kind = tyUntyped) or
+               isConstRefPtr(p) or (pt^.kind = tyRoutine) or (pt^.kind = tyRecord);
+      if isPtr then
+        listAdd(plan^.params, irPtrT)
+      else
+        listAdd(plan^.params, regType(pt));
+      if not isPtr and (pt^.kind = tyReal) then
+      begin
+        if freeSSE > 0 then
+          freeSSE := freeSSE - 1;
+      end
+      else if freeInt > 0 then
+        freeInt := freeInt - 1;
+    end;
+    listAdd(plan^.args, a);
+  end;
+  planExternal := plan;
+end;
+
+{ The attributes of the record parameter or result a: byval, sret, ... }
+function cArgAttrs(a: PCArgPlan): string;
+begin
+  cArgAttrs := '';
+  case a^.kind of
+    caCoerce:
+      if a^.alignStack then
+        cArgAttrs := 'alignstack(8)';
+    caByVal:
+      begin
+        { (System V: at least 8, the stack slot's) }
+        if a^.align < 8 then
+          cArgAttrs := 'byval(' + a^.mem^.text + ') align 8'
+        else
+          cArgAttrs := 'byval(' + a^.mem^.text + ') align ' + intToStr(a^.align);
+      end;
+    caIndirect:
+      cArgAttrs := 'align ' + intToStr(a^.align);
+  end;
+end;
+
+{ The attributes of the first parameter of a record returned in memory. }
+function cSretAttrs(plan: PCRoutinePlan): string;
+begin
+  cSretAttrs := 'noalias sret(' + plan^.retMem^.text + ') align ' +
+                intToStr(plan^.retAlign);
+end;
+
+{ Appends the LLVM values of the record at addr passed as a says to buf. }
+procedure emitCRecordArg(const addr: TV; a: PCArgPlan; var buf: TBuf);
+var
+  size, tmpSize: int64;
+  tmp, g: TV;
+  tmpTy: PIRType;
+  i: longint;
+begin
+  size := a^.mem^.size;
+  case a^.kind of
+    caByVal:
+      irArgsAddAttr(buf, addr, cArgAttrs(a)); { (the call copies it) }
+    caIndirect:
+      begin
+        tmp := irCreateTemp(a^.mem, 'cbyval');
+        memTransfer2('llvm.memcpy.p0.p0.i64',
+                     'ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i64, i1 immarg',
+                     tmp, addr, irConstInt(irI64, size), a^.align, a^.align);
+        irArgsAddAttr(buf, tmp, cArgAttrs(a));
+      end;
+    caCoerce:
+      begin
+        if a^.parts.count = 1 then
+          tmpTy := PIRType(listGet(a^.parts, 0))
+        else
+          tmpTy := irStructLit(a^.parts);
+        tmp := irCreateTemp(tmpTy, 'ccoerce');
+        tmpSize := tmpTy^.size;
+        if tmpSize > size then { (bytes the record does not have: zero) }
+          emitMemSet(tmp, irConstInt(irI8, 0), irConstInt(irI64, tmpSize), tmpTy^.prefAlign);
+        memTransfer2('llvm.memcpy.p0.p0.i64',
+                     'ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i64, i1 immarg',
+                     tmp, addr, irConstInt(irI64, size), tmpTy^.prefAlign, a^.align);
+        for i := 0 to a^.parts.count - 1 do
+        begin
+          if a^.parts.count = 1 then
+            g := tmp
+          else
+            g := irStructGEP(tmpTy, tmp, i, '');
+          if (i = 0) and a^.alignStack then
+            irArgsAddAttr(buf, irLoad(PIRType(listGet(a^.parts, i)), g, ''),
+                          cArgAttrs(a))
+          else
+            irArgsAdd(buf, irLoad(PIRType(listGet(a^.parts, i)), g, ''));
+        end;
+      end;
+  end;
+end;
+
 { Appends the values passed for args (parameters params) to buf. toC: to
   an external (C) routine, which takes callbacks as function pointers, and
-  maybe variadic arguments after params. }
+  maybe variadic arguments after params; cplan: how it takes its records. }
 procedure emitArgValuesMask(const params, args: TPtrList; var buf: TBuf;
-                            toC: boolean; sliceMask: longint);
+                            toC: boolean; sliceMask: longint;
+                            cplan: PCRoutinePlan);
 var
   i: longint;
   p: PDecl;
@@ -5270,6 +5728,13 @@ begin
       continue;
     end;
     p := PDecl(listGet(params, i));
+    if (cplan <> nil) and toC and isCRecordByValue(p) then
+    begin
+      { a C struct by value }
+      av := emitAddress(arg);
+      emitCRecordArg(av, PCArgPlan(listGet(cplan^.args, i)), buf);
+      continue;
+    end;
     if (i < 32) and ((sliceMask and (1 shl i)) <> 0) then
     begin
       emitSliceExpr(arg, sPtr, sLen);
@@ -5351,7 +5816,7 @@ end;
 
 procedure emitArgValues(const params, args: TPtrList; var buf: TBuf; toC: boolean);
 begin
-  emitArgValuesMask(params, args, buf, toC, 0);
+  emitArgValuesMask(params, args, buf, toC, 0, nil);
 end;
 
 function emitCallToSelfMask(ret: PIRType; const callee: TV; const link: TV;
@@ -5383,7 +5848,7 @@ begin
   noHoldAnsiResult := false;
   holdDyn := noHoldDynResult;
   noHoldDynResult := false;
-  emitArgValuesMask(params, args, buf, false, sliceMask);
+  emitArgValuesMask(params, args, buf, false, sliceMask, nil);
   noHoldAnsiResult := holdAnsi;
   noHoldDynResult := holdDyn;
   res := irCallPtr(ret, callee, buf, '');
@@ -5454,8 +5919,9 @@ function emitCall(r: PDecl; const args: TPtrList): TV;
 var
   f: PIRFunc;
   buf: TBuf;
-  res: TV;
+  res, cres: TV;
   i, mask: longint;
+  cplan: PCRoutinePlan;
 begin
   r := canon(r);
   if r^.asyncType <> nil then
@@ -5465,18 +5931,34 @@ begin
   f := fnOf(r);
   if r^.isExternal then
   begin
+    cplan := planExternal(r);
     bufInit(buf);
-    emitArgValues(r^.params, args, buf, true);
+    if cplan^.retKind = crSret then
+    begin
+      { a record C returns in memory: into a temporary, first }
+      res := irCreateTemp(cplan^.retMem, 'cresult');
+      irArgsAddAttr(buf, res, cSretAttrs(cplan));
+    end;
+    emitArgValuesMask(r^.params, args, buf, true, 0, cplan);
     { the routine's own result type: another declaration of the same C
       name (another unit's) may have declared the IR function with
       another (a procedure and a function for closesocket), as the C++
       p3 calls it }
     if r^.isVarArgs then
-      res := irCallVarArg(f, irFuncRef(f), buf, '')
+      cres := irCallVarArg(f, irFuncRef(f), buf, '')
     else
-      res := irCallPtr(retTypeOf(resultOf(r)), irFuncRef(f), buf, '');
+      cres := irCallPtr(cplan^.retTy, irFuncRef(f), buf, '');
     bufFree(buf);
-    exit(res);
+    if cplan^.retKind = crSret then
+      exit(res);
+    if cplan^.retKind = crCoerce then
+    begin
+      { a record in registers: stored to a temporary, which holds its bytes }
+      res := irCreateTemp(cplan^.retTy, 'cresult');
+      irStore(cres, res);
+      exit(res);
+    end;
+    exit(cres);
   end;
   if optOptimize and not hasResultDst and (r^.methodKind = mtNone) and
      (r^.parent = nil) and not r^.heapFrame and (args.count <= r^.params.count) and

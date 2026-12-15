@@ -1,0 +1,13 @@
+{
+  "name": "asteroids",
+  "version": "0.1.0",
+  "description": "An Asteroids game with raylib and TSlotMap",
+  "main": "src/asteroids.pas",
+  "output": "bin/asteroids",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "libraryPaths": ["/opt/homebrew/lib", "/usr/local/lib"],
+  "libraries": ["raylib"],
+  "optimize": 2,
+  "debug": false
+}
