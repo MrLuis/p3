@@ -61,6 +61,9 @@ type
     { a generic type's: the next of its method implementations (a list
       that starts at the type's tokens), or nil }
     nextMethod: PGenericTokens;
+    { a method implementation's: the attributes written before it, which are
+      not among its tokens ([NoInline]); its specializations have them too }
+    attrs: TPtrList;
   end;
 
 var
@@ -1236,6 +1239,7 @@ begin
   toks^.outSwitch := lx.outSwitch;
   toks^.defaultParamsSwitch := lx.defaultParamsSwitch;
   toks^.nextMethod := nil;
+  listInit(toks^.attrs);
   captureSwitches := toks;
 end;
 
@@ -1557,6 +1561,12 @@ begin
         listAdd(decls, d);
     end;
     listClear(pending);
+  end;
+  if (pending.count > 0) and not inMembers and startsGeneric then
+  begin
+    { [Attr] generic function F<T> after a type section: the routine's }
+    carriedAttrs := pending;
+    exit;
   end;
   if pending.count > 0 then
     diagError(tok.loc, 'attributes without a declaration after them');
@@ -2930,7 +2940,8 @@ var
   savedPos, savedNesting, savedTreeDepth: longint;
   savedRec, savedStmtToks: PPtrList;
   toks: PGenericTokens;
-  savedHidden, savedLambdas: longint;
+  savedHidden, savedLambdas, ci: longint;
+  res: PDecl;
 begin
   lexOneAhead;
   savedLx := lx;
@@ -2972,7 +2983,13 @@ begin
   treeDepth := 0;
   nextToken(tok);
   parsingGeneric := true;
-  reparseGeneric := parseRoutineDecl(false);
+  res := parseRoutineDecl(false);
+  { the tokens replayed are the routine's own, not the attributes written
+    before it ([NoInline]): a specialization has those of its generic }
+  if (res <> nil) and (res^.attrs.count = 0) then
+    for ci := 0 to g^.attrs.count - 1 do
+      listAdd(res^.attrs, listGet(g^.attrs, ci));
+  reparseGeneric := res;
   lx := savedLx;
   tok := savedTok;
   peekTok := savedPeek;
@@ -3003,6 +3020,7 @@ var
   savedRec, savedStmtToks: PPtrList;
   toks, m: PGenericTokens;
   td: PDecl;
+  before, ci, cj: longint;
 begin
   lexOneAhead;
   savedLx := lx;
@@ -3033,7 +3051,13 @@ begin
   while (m <> nil) and (td <> nil) do
   begin
     startReplay(m);
+    before := methods.count;
     parseDeclarations(methods, false);
+    { (the attributes before the implementation are not in its tokens) }
+    for ci := before to methods.count - 1 do
+      if PDecl(listGet(methods, ci))^.attrs.count = 0 then
+        for cj := 0 to m^.attrs.count - 1 do
+          listAdd(PDecl(listGet(methods, ci))^.attrs, listGet(m^.attrs, cj));
     m := m^.nextMethod;
   end;
   reparseGenericType := td;
@@ -3060,7 +3084,7 @@ var
   r, g: PDecl;
   ci, firstDecl: longint;
   ok: boolean;
-  methodToks, pendingAttrs: TPtrList;
+  methodToks, pendingAttrs, one: TPtrList;
   methodSwitches, last: PGenericTokens;
 begin
   lastRank := -1;
@@ -3090,7 +3114,13 @@ begin
     begin
       r := parseGenericRoutine(inInterface);
       if r <> nil then
+      begin
         listAdd(decls, r);
+        listInit(one);
+        listAdd(one, r);
+        attachAttributes(pendingAttrs, one, 0); { [NoInline] generic function ... }
+      end;
+      listClear(pendingAttrs);
       continue;
     end;
     rank := sectionRank(tok.kind);
@@ -3227,6 +3257,8 @@ begin
         r^.typeParams := g^.tgParams;
         r^.genericTokens := methodSwitches;
         r^.isTemplateMember := true;
+        for ci := 0 to r^.attrs.count - 1 do
+          listAdd(methodSwitches^.attrs, listGet(r^.attrs, ci));
       end;
     end;
     listClear(pendingAttrs);

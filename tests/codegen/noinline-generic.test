@@ -1,0 +1,13 @@
+; [NoInline] reaches the specializations of generic routines and of the
+; methods of generic classes (also one implemented outside its class), and
+; only those that have it: the marked ones share one attribute group, the
+; others another.
+; RUN: %p3 --mode=objfpc -O0 -S -emit-llvm %S/Inputs/noinline-generic.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; CHECK-DAG: define internal i32 @"pas.twice<integer>"({{.*}}) #[[MARKED:[0-9]+]]
+; CHECK-DAG: define internal void @"pas.tbox<integer>.put"({{.*}}) #[[MARKED]]
+; CHECK-DAG: define internal void @"pas.tbox<integer>.later"({{.*}}) #[[MARKED]]
+; CHECK-DAG: define internal i32 @"pas.once<integer>"({{.*}}) #[[PLAIN:[0-9]+]]
+; CHECK-DAG: define internal void @"pas.tbox<integer>.plain"({{.*}}) #[[PLAIN]]
+; CHECK-DAG: attributes #[[MARKED]] = { {{.*}}noinline{{.*}}}
+; CHECK-DAG: attributes #[[PLAIN]] = { nounwind{{.*}}}
