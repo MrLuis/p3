@@ -35,3 +35,34 @@ bin/asteroids --demo --frames 600 --seed 3 --shot frame.png
 (1/60 s), so a seed gives the same game on every machine. `--shot` saves the
 last frame. A machine without a display runs it under `xvfb-run` with Mesa's
 software OpenGL.
+
+## How it uses the raylib binding
+
+- **Records by value.** `TVector2`, `TColor` and the rest are plain records
+  that go to C and come back by value, so the game's own vector routines
+  (`src/lib/vecmath.pas`) work on raylib's `TVector2` and their results go
+  straight into `DrawLineEx(A, B, 2, RAYWHITE)` or `DrawCircleV(Pos, 2, YELLOW)`.
+  raylib's raymath is inline C and is not in the binding, which is why
+  `vecmath` exists.
+- **Constants.** Keys (`KEY_SPACE`), config flags (`FLAG_VSYNC_HINT`) and
+  colors (`RAYWHITE`, `ORANGE`) are constants; a color is a `TColor`, so
+  `Fade(S.Tint, S.Life / S.MaxLife)` gives the sparks their fade-out.
+- **Text.** `DrawText(TextFormat('SCORE %06d', Score), ...)` uses raylib's
+  own printf (`TextFormat` is a `varargs` routine; a `LongInt` goes to `%d`).
+  A string variable goes to a `PChar` parameter as `PChar(S)`, as the
+  screenshot name does.
+- **Collisions.** `CheckCollisionCircles` takes two `TVector2` centers by value.
+- **Drawing order.** raylib batches the drawing and sends it in `EndDrawing`,
+  so `TakeScreenshot` (used by `--shot`) comes after it.
+
+The binding itself is `rtl/raylib.pas`, generated from `raylib.h` by
+`utils/gen-raylib.py`; its header comment has the whole mapping of C types and
+the list of what is left out.
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `p3.json` | the project: `libraries: ["raylib"]` and the `libraryPaths` where Homebrew and `/usr/local` put it |
+| `src/asteroids.pas` | the game: world, autopilot, step, drawing, command line |
+| `src/lib/vecmath.pas` | 2D vector routines on `TVector2` |

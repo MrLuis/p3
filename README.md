@@ -2049,7 +2049,8 @@ The unit's header comment lists the mapping (a `PChar` parameter takes a
 literal or `PChar(S)`, an array pointer is the pointer type of its element,
 the one struct a routine changes is a `var` parameter, callbacks are bare
 routine names) and what is left out (`SetTraceLogCallback`, raymath, rlgl).
-[`examples/asteroids`](examples/asteroids) is a complete game with it.
+[`examples/asteroids`](examples/asteroids/README.md) is a complete game with it
+(a README on running it, and on how it uses the binding).
 
 ## ODBC
 
