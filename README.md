@@ -999,6 +999,25 @@ var OddsSum := Range(1, 10)
   .Fold(0, function(acc, x) => acc + x);
 ```
 
+### Slot maps
+
+`TSlotMap<T>` in the `slotmap` unit gives each value a key (a generation
+counter and an index) that stays valid only while that value is in the map.
+Removing a value kills its key for good, even when the slot is reused, so a
+key never reaches another value; insertion, removal and lookup are constant
+time and values never move (see [`examples/entities`](examples/entities)):
+
+```pascal
+uses slotmap;
+
+var World := specialize TSlotMap<TEntity>.Create;
+var Boss := World.Insert(NewEntity('boss'));
+World.Remove(Boss);
+World.Contains(Boss);                    // False
+var Next := World.Insert(NewEntity('minion'));   // the slot, not the key, is reused
+for E in World do ...                    // the values, in slot order
+```
+
 ### SIMD vectors
 
 `vector[N] of T` with elementwise `+ - *`, lane comparisons giving a vector of

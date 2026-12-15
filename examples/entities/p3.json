@@ -1,0 +1,11 @@
+{
+  "name": "entities",
+  "version": "0.1.0",
+  "description": "Entities and handles: a TSlotMap whose keys cannot dangle",
+  "main": "src/entities.pas",
+  "output": "bin/entities",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "optimize": 0,
+  "debug": true
+}

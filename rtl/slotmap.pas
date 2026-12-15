@@ -1,0 +1,344 @@
+{ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
+{ p3's SlotMap: a collection that hands out a key (a handle) for each value
+  put in, and checks it when the value is asked for again. Removing a value
+  does not leave its key pointing at whatever takes its place: the key of a
+  removed value stays dead, even when its slot is used again.
+
+    var Enemies := specialize TSlotMap<TEnemy>.Create;
+    var Boss := Enemies.Insert(NewEnemy('boss'));
+    Enemies.Remove(Boss);
+    Enemies.Contains(Boss);             // False: no dangling handle
+    var Next := Enemies.Insert(...);    // reuses the slot, not the key
+
+  Insert, Remove and lookup by key take constant time, and nothing moves
+  when values come and go, so a key (or a Ref pointer) outlives the
+  insertions and removals of other values. Slots of removed values are
+  reused, last removed first; the iteration (for-in, Keys) goes over the
+  slots in order and skips the empty ones.
+
+  A key is an index and a generation. A slot's generation is odd while it
+  holds a value and even while it is empty, and goes up with every insertion
+  and removal, so a key only matches the value it was made for. A slot whose
+  generation has no room to go up again (after 2 billion reuses) is retired,
+  not reused (it keeps the even generation SlotRetired, which no empty slot
+  that is still in use has). The key of no value, SlotKeyNone, is never valid. A key is
+  valid only in the map that made it: the map does not know another's.
+
+  A map is not safe to share between threads without a lock. Needs
+  --mode=objfpc. }
+unit slotmap;
+
+{$H+}
+{$modeswitch advancedrecords}
+
+interface
+
+{$IFNDEF P3_OBJFPC}
+uses slotmap_needs_mode_objfpc;
+{$ELSE}
+
+uses SysUtils;
+
+type
+  { A key that no value (anymore) has. }
+  ESlotKey = class(Exception);
+
+  { The handle of a value in a TSlotMap. Plain data: copy it, compare it,
+    keep it in records and arrays. }
+  TSlotKey = record
+    Index: Integer;
+    Generation: Cardinal;
+  end;
+  TSlotKeys = array of TSlotKey;
+
+  { for V in Map do ...: the values, in slot order. It reads the arrays the
+    map has when it begins: removing values in the loop is fine (one not
+    reached yet is not given), but a value inserted in it may or may not be
+    given (not when the map grows), and the map must not be cleared. Keys is
+    the copy to go through when in doubt. }
+  generic TSlotEnum<T> = record
+    Values: array of T;
+    Gens: array of Cardinal;
+    Used, Pos: Integer;
+    function MoveNext: Boolean;
+    function GetCurrent: T;
+    property Current: T read GetCurrent;
+  end;
+
+  generic TSlotPtr<T> = ^T;
+
+  generic TSlotMap<T> = class
+  private
+    FValues: array of T;
+    { odd: the slot holds a value; even: it is empty }
+    FGens: array of Cardinal;
+    { of an empty slot, the next empty one (+ 1; 0: none) }
+    FNext: array of Integer;
+    { the first empty slot (+ 1; 0: none), the slots used, the values held }
+    FFree, FUsed, FCount: Integer;
+    FBlank: T;
+    function Live(const Key: TSlotKey): Boolean;
+    procedure Grow(MinCap: Integer);
+    function GetItem(const Key: TSlotKey): T;
+    procedure SetItem(const Key: TSlotKey; const Value: T);
+  public
+    { Room for Capacity values before the arrays have to grow. }
+    constructor Create(Capacity: Integer = 0);
+    { The key of the value, which is now in the map. }
+    function Insert(const Value: T): TSlotKey;
+    { Take a value out: False if the key has none (it was removed, or is
+      not from this map). }
+    function Remove(const Key: TSlotKey): Boolean;
+    function TryRemove(const Key: TSlotKey; out Value: T): Boolean;
+    function Contains(const Key: TSlotKey): Boolean;
+    { The value of a key: False (and a default Value) if it has none. }
+    function TryGet(const Key: TSlotKey; out Value: T): Boolean;
+    { Map[Key]: raises ESlotKey for a key that has no value. }
+    property Items[const Key: TSlotKey]: T read GetItem write SetItem; default;
+    { A pointer to the value inside the map, to change it where it is (a
+      record's field, say): nil for a key without a value. It stays valid
+      until that value is removed or the map is cleared, even when other
+      values are added. }
+    function Ref(const Key: TSlotKey): specialize TSlotPtr<T>;
+    { Remove every value (their keys all become dead) and keep the room. }
+    procedure Clear;
+    { The keys of the values, in slot order: a copy, so the map may change
+      while it is gone through. }
+    function Keys: TSlotKeys;
+    function GetEnumerator: specialize TSlotEnum<T>;
+    property Count: Integer read FCount;
+    { The values the map has room for without growing. }
+    function Capacity: Integer;
+  end;
+
+const
+  SlotKeyNone: TSlotKey = (Index: 0; Generation: 0);
+
+{ A key is a plain record: these are for the comparisons. }
+function SlotKeyEq(const A, B: TSlotKey): Boolean;
+function SlotKeyIsNone(const K: TSlotKey): Boolean;
+{ For logs: 'index:generation', or 'none'. }
+function SlotKeyStr(const K: TSlotKey): string;
+
+{$ENDIF}
+
+implementation
+
+{$IFDEF P3_OBJFPC}
+
+const
+  { the generation of a slot that is never used again }
+  SlotRetired = Cardinal($FFFFFFFE);
+
+function SlotKeyEq(const A, B: TSlotKey): Boolean;
+begin
+  Result := (A.Index = B.Index) and (A.Generation = B.Generation);
+end;
+
+function SlotKeyIsNone(const K: TSlotKey): Boolean;
+begin
+  Result := K.Generation = 0;
+end;
+
+function SlotKeyStr(const K: TSlotKey): string;
+begin
+  if K.Generation = 0 then
+    Result := 'none'
+  else
+    Result := IntToStr(K.Index) + ':' + IntToStr(K.Generation);
+end;
+
+constructor TSlotMap.Create(Capacity: Integer);
+begin
+  if Capacity > 0 then
+    Grow(Capacity);
+end;
+
+procedure TSlotMap.Grow(MinCap: Integer);
+var
+  N: Integer;
+begin
+  N := Length(FGens);
+  if N >= MinCap then
+    exit;
+  if N < 4 then
+    N := 4;
+  while N < MinCap do
+    N := N * 2;
+  SetLength(FValues, N);
+  SetLength(FGens, N);
+  SetLength(FNext, N);
+end;
+
+function TSlotMap.Capacity: Integer;
+begin
+  Result := Length(FGens);
+end;
+
+{ A key is live when its slot is in range and holds the value of its
+  generation (the key's is odd, or it is none: then it matches no slot). }
+function TSlotMap.Live(const Key: TSlotKey): Boolean;
+begin
+  Result := (Key.Index >= 0) and (Key.Index < FUsed) and
+            (FGens[Key.Index] = Key.Generation) and
+            ((Key.Generation and 1) = 1);
+end;
+
+function TSlotMap.Insert(const Value: T): TSlotKey;
+var
+  I: Integer;
+begin
+  if FFree <> 0 then
+  begin
+    I := FFree - 1;
+    FFree := FNext[I];
+  end
+  else
+  begin
+    Grow(FUsed + 1);
+    I := FUsed;
+    FUsed := FUsed + 1;
+  end;
+  FGens[I] := FGens[I] + 1;
+  FValues[I] := Value;
+  FCount := FCount + 1;
+  Result.Index := I;
+  Result.Generation := FGens[I];
+end;
+
+function TSlotMap.TryRemove(const Key: TSlotKey; out Value: T): Boolean;
+var
+  I: Integer;
+begin
+  Value := FBlank;
+  if not Live(Key) then
+    exit(False);
+  I := Key.Index;
+  Value := FValues[I];
+  FValues[I] := FBlank;
+  FCount := FCount - 1;
+  { odd to even; the slot is retired when that is the last even one }
+  FGens[I] := FGens[I] + 1;
+  if FGens[I] <> SlotRetired then
+  begin
+    FNext[I] := FFree;
+    FFree := I + 1;
+  end;
+  Result := True;
+end;
+
+function TSlotMap.Remove(const Key: TSlotKey): Boolean;
+var
+  Old: T;
+begin
+  Result := TryRemove(Key, Old);
+end;
+
+function TSlotMap.Contains(const Key: TSlotKey): Boolean;
+begin
+  Result := Live(Key);
+end;
+
+function TSlotMap.TryGet(const Key: TSlotKey; out Value: T): Boolean;
+begin
+  if Live(Key) then
+  begin
+    Value := FValues[Key.Index];
+    Result := True;
+  end
+  else
+  begin
+    Value := FBlank;
+    Result := False;
+  end;
+end;
+
+function TSlotMap.GetItem(const Key: TSlotKey): T;
+begin
+  if not Live(Key) then
+    raise ESlotKey.Create('slot map: no value for key ' + SlotKeyStr(Key));
+  Result := FValues[Key.Index];
+end;
+
+procedure TSlotMap.SetItem(const Key: TSlotKey; const Value: T);
+begin
+  if not Live(Key) then
+    raise ESlotKey.Create('slot map: no value for key ' + SlotKeyStr(Key));
+  FValues[Key.Index] := Value;
+end;
+
+function TSlotMap.Ref(const Key: TSlotKey): specialize TSlotPtr<T>;
+begin
+  if not Live(Key) then
+    exit(nil);
+  unsafe
+    Result := @FValues[Key.Index];
+  end;
+end;
+
+procedure TSlotMap.Clear;
+var
+  I: Integer;
+begin
+  { every value goes: its slot is empty (even generation) and reusable }
+  FFree := 0;
+  for I := FUsed - 1 downto 0 do
+  begin
+    if (FGens[I] and 1) = 1 then
+    begin
+      FValues[I] := FBlank;
+      FGens[I] := FGens[I] + 1;
+    end;
+    if FGens[I] <> SlotRetired then
+    begin
+      FNext[I] := FFree;
+      FFree := I + 1;
+    end;
+  end;
+  FCount := 0;
+end;
+
+function TSlotMap.Keys: TSlotKeys;
+var
+  I, N: Integer;
+begin
+  Result := nil;
+  SetLength(Result, FCount);
+  N := 0;
+  for I := 0 to FUsed - 1 do
+    if (FGens[I] and 1) = 1 then
+    begin
+      Result[N].Index := I;
+      Result[N].Generation := FGens[I];
+      N := N + 1;
+    end;
+end;
+
+function TSlotMap.GetEnumerator: specialize TSlotEnum<T>;
+begin
+  Result.Values := FValues;
+  Result.Gens := FGens;
+  Result.Used := FUsed;
+  Result.Pos := -1;
+end;
+
+function TSlotEnum.MoveNext: Boolean;
+begin
+  Pos := Pos + 1;
+  while Pos < Used do
+  begin
+    if (Gens[Pos] and 1) = 1 then
+      exit(True);
+    Pos := Pos + 1;
+  end;
+  Result := False;
+end;
+
+function TSlotEnum.GetCurrent: T;
+begin
+  Result := Values[Pos];
+end;
+
+{$ENDIF}
+
+end.
