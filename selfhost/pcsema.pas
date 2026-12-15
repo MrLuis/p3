@@ -707,7 +707,7 @@ begin
   isTPOnly := k in [bkBreak, bkContinue, bkExit, bkInc, bkDec, bkDelete,
                     bkInsert, bkSetLength, bkSlice, bkLength, bkCopy, bkPos, bkConcat, bkUpCase,
                     bkGetMem, bkFreeMem, bkReallocMem, bkFillChar, bkMove,
-                    bkHalt, bkSizeOf, bkLow, bkHigh, bkAssigned, bkParamCount,
+                    bkHalt, bkSizeOf, bkOffsetOf, bkLow, bkHigh, bkAssigned, bkParamCount,
                     bkParamStr, bkAssign, bkClose, bkFlush, bkBlockRead, bkBlockWrite,
                     bkSeek, bkFilePos, bkFileSize, bkGetFileHandle,
                     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
@@ -725,7 +725,8 @@ end;
 { Free Pascal's objpas built-ins, predeclared only with --mode=objfpc. }
 function isObjFPCOnly(k: TBuiltinKind): boolean;
 begin
-  isObjFPCOnly := k in [bkAssignFile, bkCloseFile, bkExceptAddr, bkAddChecked,
+  isObjFPCOnly := k in [bkAssignFile, bkCloseFile, bkExceptAddr, bkOffsetOf,
+                        bkAddChecked,
                         bkSubChecked, bkMulChecked, bkWait, bkWhenAll, bkWhenAny,
                         bkIteratorNext, bkIteratorValue];
 end;
@@ -4605,6 +4606,13 @@ begin
              (v.value.kind <> ckOrdinal) or not isOrdinal(t) then
             exit;
           exit(mkConst(t, constOrdinal(castOrdinalValue(v.value.intVal, v.ty, t)), c));
+        end;
+        if (d <> nil) and (d^.kind = dkBuiltin) and (d^.builtin = bkOffsetOf) then
+        begin
+          { (constantSize lays the record out) }
+          if not constantSize(PNode(listGet(e^.args, 0))^.typ, iv) then
+            exit;
+          exit(mkConst(t, constOrdinal(PNode(listGet(e^.args, 1))^.refDecl^.cgOffset), c));
         end;
         if (d = nil) or (d^.kind <> dkBuiltin) or (e^.args.count <> 1) then
           exit;

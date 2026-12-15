@@ -2202,7 +2202,7 @@ var
   t, lt, rt, elem: PType;
   err: string;
   tys, noNames: TPtrList;
-  a0: PNode;
+  a0, a1: PNode;
   v: PDecl;
   k: longint;
   ts: array[0..2] of PType;
@@ -2900,6 +2900,46 @@ begin
           errR(a0^.b, nodeRange(a0));
           exit;
         end;
+        res := tyInt64T;
+      end;
+    bkOffsetOf: { OffsetOf(T, Field): T a record or a variable }
+      begin
+        if not arity(2) then
+          exit;
+        a0 := argNode(e, 0);
+        t := checkTypeOrValue(a0);
+        if isError(t) then
+          exit;
+        if (t^.kind <> tyRecord) or t^.isBitPackedRecord then
+        begin
+          if t^.kind = tyRecord then { a bitpacked field may start in a byte }
+            ms('''offsetof'' cannot be applied to a bitpacked record')
+          else
+          begin
+            ms('''offsetof'' needs a record, not ');
+            maT(t);
+          end;
+          errR(a0^.b, nodeRange(a0));
+          exit;
+        end;
+        a1 := argNode(e, 1); { a name, not looked up }
+        if a1^.kind <> nkNameRef then
+        begin
+          ms('''offsetof'' needs the name of a field');
+          errR(a1^.b, nodeRange(a1));
+          exit;
+        end;
+        a1^.refDecl := findField(t, a1^.ref.name);
+        if a1^.refDecl = nil then
+        begin
+          ms('no field named ''');
+          maN(a1^.ref.spelling);
+          ma(''' in ');
+          maT(t);
+          errR(a1^.ref.loc, identRange(a1^.ref));
+          exit;
+        end;
+        a1^.typ := a1^.refDecl^.fieldType;
         res := tyInt64T;
       end;
     bkLow, bkHigh:

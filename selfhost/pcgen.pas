@@ -7382,6 +7382,12 @@ begin
                     PDecl(listGet(e^.typ^.allFields, 1))^.fieldType);
         exit(p);
       end;
+    bkOffsetOf: { neither argument is evaluated }
+      begin
+        t := PNode(listGet(e^.args, 0))^.typ;
+        sizeOf_(t); { (lays the record out) }
+        exit(i64c(PNode(listGet(e^.args, 1))^.refDecl^.cgOffset));
+      end;
     bkSizeOf: { the argument is not evaluated }
       begin
         t := PNode(listGet(e^.args, 0))^.typ;

@@ -68,6 +68,7 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::Break:
     case BuiltinKind::Continue:
     case BuiltinKind::SizeOf:
+    case BuiltinKind::OffsetOf:
     case BuiltinKind::Low:
     case BuiltinKind::High:
     case BuiltinKind::Assigned:
@@ -1511,6 +1512,7 @@ static bool aliasWriteUnsafeBuiltin(BuiltinKind BK) {
   case BuiltinKind::High:
   case BuiltinKind::Low:
   case BuiltinKind::SizeOf:
+  case BuiltinKind::OffsetOf:
   case BuiltinKind::Assigned:
   case BuiltinKind::Succ:
   case BuiltinKind::Pred:
@@ -3402,6 +3404,7 @@ public:
       case BuiltinKind::High:
       case BuiltinKind::Low:
       case BuiltinKind::SizeOf:
+      case BuiltinKind::OffsetOf:
       case BuiltinKind::Assigned:
       case BuiltinKind::Succ:
       case BuiltinKind::Pred:
@@ -3706,6 +3709,7 @@ public:
     case BuiltinKind::High:
     case BuiltinKind::Low:
     case BuiltinKind::SizeOf:
+    case BuiltinKind::OffsetOf:
     case BuiltinKind::Assigned:
     case BuiltinKind::Succ:
     case BuiltinKind::Pred:

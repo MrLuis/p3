@@ -117,6 +117,18 @@
 ; VAL: values.pas:35:3: error: static assertion failed: G of a big T
 ; VAL: values.pas:35:17: note: left side is 8, right side is 4
 ; VAL: values.pas:43:14: note: in the specialization 'G<int64>' requested here
+; OffsetOf(T, Field) is a constant: a record's field, by name
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/offsetof-errors.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=OFF
+; OFF: offsetof-errors.pas:7:1: error: static assertion failed: moved
+; OFF: offsetof-errors.pas:7:15: note: left side is 4, right side is 1
+; OFF: offsetof-errors.pas:9:16: error: 'offsetof' cannot be applied to a bitpacked record
+; OFF: offsetof-errors.pas:10:16: error: 'offsetof' needs a record, not 'TCls'
+; OFF: offsetof-errors.pas:11:16: error: 'offsetof' needs a record, not 'integer'
+; OFF: offsetof-errors.pas:12:22: error: no field named 'zz' in 'TRec'
+; OFF: offsetof-errors.pas:13:22: error: 'offsetof' needs the name of a field
+; OFF: offsetof-errors.pas:14:7: error: 'OffsetOf' expects 2 arguments
+; OFF: offsetof-errors.pas:17:22: error: 'offsetof' needs the name of a field
+; OFF: offsetof-errors.pas:20:23: error: no field named 'zz' in 'TRec'
 ; not in Turbo Pascal mode
 ; RUN: not %p3 --mode=tp -c %S/Inputs/static-assert/tp.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=TP
 ; TP: tp.pas:3:

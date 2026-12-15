@@ -12,4 +12,5 @@ type
   end;
 begin
   static assert(Size < 9);
+  static assert(OffsetOf(TRec, a) = 0);
 end.

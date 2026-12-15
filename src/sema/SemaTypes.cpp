@@ -763,6 +763,15 @@ std::optional<Constant> Checker::fold(Expr *E){
                              castOrdinalValue(V->Value.Int, V->Ty, T))};
     }
     auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(Call->getDecl());
+    if (BD && BD->getBuiltinKind() == BuiltinKind::OffsetOf) {
+      Type *RT = Call->getArgs()[0]->getType();
+      if (!sizeOfType(RT)) // (lays the record out)
+        return std::nullopt;
+      auto *F = llvm::cast<FieldDecl>(
+          llvm::cast<NameRefExpr>(Call->getArgs()[1])->getDecl());
+      return Constant{T, ConstValue::ordinal(static_cast<int64_t>(
+                             Layout->FieldOffsets.lookup(F)))};
+    }
     if (!BD || Call->getArgs().size() != 1)
       return std::nullopt;
     if (BD->getBuiltinKind() == BuiltinKind::SizeOf) {
