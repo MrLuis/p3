@@ -1417,6 +1417,8 @@ static assert(Count = 3, 'TColor changed: update the tables');
 ```
 
 A false condition is an error, `static assertion failed: TColor changed: ...`.
+If the condition is a comparison (`=`, `<>`, `<`, `<=`, `>`, `>=`), a note
+gives the values of the two sides: `left side is 4, right side is 3`.
 The condition must be a constant boolean expression, and the message a string
 or char constant. `Length` of a constant string and the comparisons of
 constant strings are constants (ordered by bytes, as when the program runs):
