@@ -165,6 +165,9 @@ begin
     Grow(Capacity);
 end;
 
+{ Out of line: SetLength, expanded in Insert, made it too big to be expanded
+  in its callers. }
+[NoInline]
 procedure TSlotMap.Grow(MinCap: Integer);
 var
   N: Integer;
@@ -184,14 +187,21 @@ begin
   Result := Length(FSlots);
 end;
 
-{ The routines below index the slots without range checks. Each index is
-  proved in range here, not by the check: a key is used only after Live (an
-  index within 0..FUsed - 1), FUsed never goes over the length of FSlots
-  (Insert grows it first), a free-list link is a slot used, and the
-  enumerator's Used goes with the slots it holds. The arithmetic stays
-  checked: taking it out did not make the map faster. }
+{ The routines below run without range and overflow checks: the invariants of
+  the map make them dead.
+  - Each index is proved in range here, not by the check: a key is used only
+    after Live (an index within 0..FUsed - 1), FUsed never goes over the
+    length of FSlots (Insert grows it first), a free-list link is a slot
+    used, and the enumerator's Used goes with the slots it holds.
+  - Grow doubles the size with its checks on, so no map has more than 2^30
+    slots: FUsed + 1 and FCount + 1 (FCount is at most FUsed) do not wrap.
+    A generation goes up from an even number below SlotRetired (Insert), or
+    from an odd one (Remove), and a slot that reaches SlotRetired is never
+    used again, so none goes over $FFFFFFFE.
+  Without the overflow checks Insert is small enough to be expanded in its
+  callers, which is most of what they cost. }
 {$push}
-{$R-}
+{$R-,Q-}
 
 { A key is live when its slot is in range and holds the value of its
   generation (the key's is odd, or it is none: then it matches no slot). }
@@ -202,7 +212,7 @@ begin
             ((Key.Generation and 1) = 1);
 end;
 
-function TSlotMap.Insert(const Value: T): TSlotKey;
+function TSlotMap.Insert(const Value: T): TSlotKey; inline;
 var
   I: Integer;
 begin
