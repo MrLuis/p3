@@ -56,9 +56,17 @@ type
     reached yet is not given), but a value inserted in it may or may not be
     given (not when the map grows), and the map must not be cleared. Keys is
     the copy to go through when in doubt. }
+  { A slot: its value, the generation (odd: it holds a value; even: it is
+    empty) and, when empty, the next empty slot (+ 1; 0: none). One record, so
+    the three are in one place of memory. }
+  generic TSlot<T> = record
+    Value: T;
+    Gen: Cardinal;
+    Next: Integer;
+  end;
+
   generic TSlotEnum<T> = record
-    Values: array of T;
-    Gens: array of Cardinal;
+    Slots: array of specialize TSlot<T>;
     Used, Pos: Integer;
     function MoveNext: Boolean;
     function GetCurrent: T;
@@ -69,11 +77,7 @@ type
 
   generic TSlotMap<T> = class
   private
-    FValues: array of T;
-    { odd: the slot holds a value; even: it is empty }
-    FGens: array of Cardinal;
-    { of an empty slot, the next empty one (+ 1; 0: none) }
-    FNext: array of Integer;
+    FSlots: array of specialize TSlot<T>;
     { the first empty slot (+ 1; 0: none), the slots used, the values held }
     FFree, FUsed, FCount: Integer;
     FBlank: T;
@@ -148,6 +152,13 @@ begin
     Result := IntToStr(K.Index) + ':' + IntToStr(K.Generation);
 end;
 
+{ The failure of Map[Key], out of its way: the routine has no string to build
+  and no exception to raise on its way to the value. }
+procedure NoValue(const Key: TSlotKey);
+begin
+  raise ESlotKey.Create('slot map: no value for key ' + SlotKeyStr(Key));
+end;
+
 constructor TSlotMap.Create(Capacity: Integer);
 begin
   if Capacity > 0 then
@@ -158,21 +169,19 @@ procedure TSlotMap.Grow(MinCap: Integer);
 var
   N: Integer;
 begin
-  N := Length(FGens);
+  N := Length(FSlots);
   if N >= MinCap then
     exit;
   if N < 4 then
     N := 4;
   while N < MinCap do
     N := N * 2;
-  SetLength(FValues, N);
-  SetLength(FGens, N);
-  SetLength(FNext, N);
+  SetLength(FSlots, N);
 end;
 
 function TSlotMap.Capacity: Integer;
 begin
-  Result := Length(FGens);
+  Result := Length(FSlots);
 end;
 
 { A key is live when its slot is in range and holds the value of its
@@ -180,7 +189,7 @@ end;
 function TSlotMap.Live(const Key: TSlotKey): Boolean;
 begin
   Result := (Key.Index >= 0) and (Key.Index < FUsed) and
-            (FGens[Key.Index] = Key.Generation) and
+            (FSlots[Key.Index].Gen = Key.Generation) and
             ((Key.Generation and 1) = 1);
 end;
 
@@ -191,7 +200,7 @@ begin
   if FFree <> 0 then
   begin
     I := FFree - 1;
-    FFree := FNext[I];
+    FFree := FSlots[I].Next;
   end
   else
   begin
@@ -199,29 +208,31 @@ begin
     I := FUsed;
     FUsed := FUsed + 1;
   end;
-  FGens[I] := FGens[I] + 1;
-  FValues[I] := Value;
+  FSlots[I].Gen := FSlots[I].Gen + 1;
+  FSlots[I].Value := Value;
   FCount := FCount + 1;
   Result.Index := I;
-  Result.Generation := FGens[I];
+  Result.Generation := FSlots[I].Gen;
 end;
 
 function TSlotMap.TryRemove(const Key: TSlotKey; out Value: T): Boolean;
 var
   I: Integer;
 begin
-  Value := FBlank;
   if not Live(Key) then
+  begin
+    Value := FBlank;
     exit(False);
+  end;
   I := Key.Index;
-  Value := FValues[I];
-  FValues[I] := FBlank;
+  Value := FSlots[I].Value;
+  FSlots[I].Value := FBlank;
   FCount := FCount - 1;
   { odd to even; the slot is retired when that is the last even one }
-  FGens[I] := FGens[I] + 1;
-  if FGens[I] <> SlotRetired then
+  FSlots[I].Gen := FSlots[I].Gen + 1;
+  if FSlots[I].Gen <> SlotRetired then
   begin
-    FNext[I] := FFree;
+    FSlots[I].Next := FFree;
     FFree := I + 1;
   end;
   Result := True;
@@ -243,7 +254,7 @@ function TSlotMap.TryGet(const Key: TSlotKey; out Value: T): Boolean;
 begin
   if Live(Key) then
   begin
-    Value := FValues[Key.Index];
+    Value := FSlots[Key.Index].Value;
     Result := True;
   end
   else
@@ -256,15 +267,15 @@ end;
 function TSlotMap.GetItem(const Key: TSlotKey): T;
 begin
   if not Live(Key) then
-    raise ESlotKey.Create('slot map: no value for key ' + SlotKeyStr(Key));
-  Result := FValues[Key.Index];
+    NoValue(Key);
+  Result := FSlots[Key.Index].Value;
 end;
 
 procedure TSlotMap.SetItem(const Key: TSlotKey; const Value: T);
 begin
   if not Live(Key) then
-    raise ESlotKey.Create('slot map: no value for key ' + SlotKeyStr(Key));
-  FValues[Key.Index] := Value;
+    NoValue(Key);
+  FSlots[Key.Index].Value := Value;
 end;
 
 function TSlotMap.Ref(const Key: TSlotKey): specialize TSlotPtr<T>;
@@ -272,7 +283,7 @@ begin
   if not Live(Key) then
     exit(nil);
   unsafe
-    Result := @FValues[Key.Index];
+    Result := @FSlots[Key.Index].Value;
   end;
 end;
 
@@ -284,14 +295,14 @@ begin
   FFree := 0;
   for I := FUsed - 1 downto 0 do
   begin
-    if (FGens[I] and 1) = 1 then
+    if (FSlots[I].Gen and 1) = 1 then
     begin
-      FValues[I] := FBlank;
-      FGens[I] := FGens[I] + 1;
+      FSlots[I].Value := FBlank;
+      FSlots[I].Gen := FSlots[I].Gen + 1;
     end;
-    if FGens[I] <> SlotRetired then
+    if FSlots[I].Gen <> SlotRetired then
     begin
-      FNext[I] := FFree;
+      FSlots[I].Next := FFree;
       FFree := I + 1;
     end;
   end;
@@ -306,18 +317,17 @@ begin
   SetLength(Result, FCount);
   N := 0;
   for I := 0 to FUsed - 1 do
-    if (FGens[I] and 1) = 1 then
+    if (FSlots[I].Gen and 1) = 1 then
     begin
       Result[N].Index := I;
-      Result[N].Generation := FGens[I];
+      Result[N].Generation := FSlots[I].Gen;
       N := N + 1;
     end;
 end;
 
 function TSlotMap.GetEnumerator: specialize TSlotEnum<T>;
 begin
-  Result.Values := FValues;
-  Result.Gens := FGens;
+  Result.Slots := FSlots;
   Result.Used := FUsed;
   Result.Pos := -1;
 end;
@@ -327,7 +337,7 @@ begin
   Pos := Pos + 1;
   while Pos < Used do
   begin
-    if (Gens[Pos] and 1) = 1 then
+    if (Slots[Pos].Gen and 1) = 1 then
       exit(True);
     Pos := Pos + 1;
   end;
@@ -336,7 +346,7 @@ end;
 
 function TSlotEnum.GetCurrent: T;
 begin
-  Result := Values[Pos];
+  Result := Slots[Pos].Value;
 end;
 
 {$ENDIF}

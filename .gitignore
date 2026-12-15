@@ -26,3 +26,4 @@ __pycache__/
 /strbench.tmp
 /winget/
 /tests/driver/Inputs/compiletime/gen/
+/bench/rust/slotmap/target/
