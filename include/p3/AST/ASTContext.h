@@ -10,6 +10,8 @@
 #ifndef P3_AST_ASTCONTEXT_H
 #define P3_AST_ASTCONTEXT_H
 
+#include <string>
+#include <vector>
 #include "p3/AST/Type.h"
 #include "p3/Basic/StringPool.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -59,6 +61,10 @@ class ASTContext {
   TokenType *TokenTy = nullptr;
 
 public:
+  /// The files `Embed` read (their absolute paths), each once: the object is
+  /// out of date when one of them changes.
+  std::vector<std::string> EmbeddedFiles;
+
   explicit ASTContext(StringPool &Strings) : Strings(Strings) {}
   ASTContext(const ASTContext &) = delete;
   ASTContext &operator=(const ASTContext &) = delete;

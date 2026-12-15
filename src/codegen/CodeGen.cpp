@@ -287,15 +287,17 @@ std::string CodeGenModule::initName(UnitDecl &U){
 /// pas.<class>.<name>).
 llvm::GlobalVariable *CodeGenModule::createGlobal(VarDecl *V, llvm::Type *Ty,
                                    llvm::Constant *Init){
+  // (`const X = Embed(...)`: never written, so in read-only memory)
+  bool Constant = V->isEmbedded() && V->isReadOnly();
   auto It = ExportNames.find(V);
   if (It == ExportNames.end())
     return new llvm::GlobalVariable(
-        M, Ty, /*isConstant=*/false, llvm::GlobalValue::InternalLinkage, Init,
+        M, Ty, Constant, llvm::GlobalValue::InternalLinkage, Init,
         V->getVarClass() ? "pas." + V->getVarClass()->getDeclName().lower() +
                                "." + V->getName().Name.str()
                          : "pas." + V->getName().Name.str());
   bool Imported = ImportedDecls.count(V);
-  auto *G = new llvm::GlobalVariable(M, Ty, /*isConstant=*/false,
+  auto *G = new llvm::GlobalVariable(M, Ty, Constant,
                                      llvm::GlobalValue::ExternalLinkage,
                                      Imported ? nullptr : Init, It->second);
   return G;
@@ -308,6 +310,9 @@ llvm::GlobalVariable *CodeGenModule::createGlobal(VarDecl *V, llvm::Type *Ty,
 
 /// Initial value of a typed constant (or zero).
 llvm::Constant *CodeGenModule::initializerFor(VarDecl *V, llvm::Type *Ty){
+  if (V->isEmbedded()) // the bytes, as one block
+    return llvm::ConstantDataArray::getRaw(
+        V->getEmbed(), V->getEmbed().size(), B.getInt8Ty());
   if (V->getInit())
     return constantFor(V->getInit(), V->getInitValue(), V->getType(), Ty);
   return llvm::Constant::getNullValue(Ty);

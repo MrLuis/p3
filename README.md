@@ -1473,6 +1473,41 @@ is one name (not `a.b`). Classes and bitpacked records are not supported.
 static assert(OffsetOf(THeader, Length) = 4, 'the length moved');
 ```
 
+## Embedded files
+
+`Embed('file')` (objfpc) is a file's bytes, taken while compiling and kept in the
+program, so nothing is read from disk when it runs. It is only the value of a
+constant of a program, unit or routine:
+
+```pascal
+{$H+}
+const
+  Logo = Embed('logo.png');                                   // read-only array of byte
+  Header: array[0..15] of byte = Embed('header.bin', 16);     // the first 16 bytes
+  Schema: AnsiString = Embed('schema.sql');                   // the text
+static assert(SizeOf(Logo) <= 65536, 'the logo grew');
+```
+
+- **Without a type** the constant is an `array[0..N-1] of byte` in read-only
+  memory, N being the file's size: assigning to it, or passing it as a `var` or
+  `out` parameter, is an error. `SizeOf`, `High` and `Length` are constants.
+- **A typed array** of `byte` or `char` must have exactly as many elements as
+  there are bytes. Like other typed constants, it can be written.
+- **A string** gets the bytes as they are (no newline or byte-order-mark
+  changes). `string` without `{$H+}` holds at most 255 bytes, and a longer file
+  is an error rather than cut: use `AnsiString`.
+- `Embed('file', N)` takes the first N bytes; a shorter file is an error.
+
+The name is a constant string, looked for as `{$I}` looks: next to the source
+file that says it (for an include file, its own directory), then in the `-I`
+directories. An empty file cannot make an array (it can make a string). A
+dynamic `array of byte` cannot be embedded: copy the constant when one is
+needed.
+
+A change of an embedded file rebuilds the unit that names it, and what uses that
+unit. The array is used where it is: indexing it, taking its address or passing
+it to a `const` open-array parameter copies nothing.
+
 ## Compiletime functions
 
 A function marked `compiletime` runs while compiling, to compute a constant
@@ -2156,6 +2191,8 @@ parsing its implementation. The header says:
   the unit does not change it; or `f:` and the hash of its whole source, for
   a unit with generics or `compiletime` functions (whose bodies are used by
   what depends on them) or without a current `.p3i`.
+- `// embed <hash> <path>`: every file that `Embed` read while compiling it,
+  the units it uses included. A unit with one is always read from its source.
 - `// object <hash>`: the hash of the source and of everything that makes
   another object (the compiler's version, mode, safety level, optimization
   level, debug information, target, CPU, features, checks, `-d` symbols).

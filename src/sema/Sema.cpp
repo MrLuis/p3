@@ -138,7 +138,7 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::GetMem: case BuiltinKind::FreeMem:
   case BuiltinKind::ReallocMem: case BuiltinKind::FillChar:
   case BuiltinKind::Move: case BuiltinKind::Halt: case BuiltinKind::SizeOf:
-  case BuiltinKind::OffsetOf:
+  case BuiltinKind::OffsetOf: case BuiltinKind::Embed:
   case BuiltinKind::Low: case BuiltinKind::High: case BuiltinKind::Assigned:
   case BuiltinKind::ParamCount: case BuiltinKind::ParamStr:
   case BuiltinKind::Assign: case BuiltinKind::Close: case BuiltinKind::Flush:
@@ -176,6 +176,7 @@ bool Checker::isTPOnly(BuiltinKind K){
 bool Checker::isObjFPCOnly(BuiltinKind K){
   return K == BuiltinKind::AssignFile || K == BuiltinKind::CloseFile ||
          K == BuiltinKind::ExceptAddr || K == BuiltinKind::OffsetOf ||
+         K == BuiltinKind::Embed ||
          K == BuiltinKind::AddChecked ||
          K == BuiltinKind::SubChecked || K == BuiltinKind::MulChecked ||
          K == BuiltinKind::Wait || K == BuiltinKind::WhenAll ||
@@ -495,6 +496,8 @@ void Checker::declareAll(Block &B){
       }
   };
   RunAfter(nullptr);
+  // `const X = Embed(...)` becomes a variable, put in X's place
+  llvm::SmallVector<std::pair<Decl *, Decl *>, 2> Embedded;
   for (Decl *D : B.getDecls()) {
     if (Diags.shouldStop())
       return;
@@ -503,7 +506,16 @@ void Checker::declareAll(Block &B){
       checkPendingClasses();
     }
     switch (D->getKind()) {
-    case Decl::DK_Const:   declareConst(llvm::cast<ConstDecl>(D)); break;
+    case Decl::DK_Const: {
+      auto *C = llvm::cast<ConstDecl>(D);
+      if (CallExpr *E = embedCall(C->getInit())) {
+        if (VarDecl *V = declareEmbedded(C, E))
+          Embedded.push_back({C, V});
+      } else {
+        declareConst(C);
+      }
+      break;
+    }
     case Decl::DK_Type:    declareType(llvm::cast<TypeDecl>(D)); break;
     case Decl::DK_Var:     declareVar(llvm::cast<VarDecl>(D)); break;
     case Decl::DK_Routine: declareRoutine(llvm::cast<RoutineDecl>(D)); break;
@@ -525,6 +537,13 @@ void Checker::declareAll(Block &B){
       checkPendingClasses();
       RunAfter(D);
     }
+  }
+  if (!Embedded.empty()) {
+    llvm::SmallVector<Decl *, 16> Decls(B.getDecls().begin(),
+                                        B.getDecls().end());
+    for (auto &[Const, Var] : Embedded)
+      std::replace(Decls.begin(), Decls.end(), Const, Var);
+    B.setDecls(Ctx.copyArray<Decl *>(Decls));
   }
   resolvePendingPointers();
   checkPendingClasses();

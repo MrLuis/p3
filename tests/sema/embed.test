@@ -1,0 +1,29 @@
+; Embed(File[, N]) (objfpc): what it rejects, and that an array constant
+; declared without a type cannot be written.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/embed/errors.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=ERR
+; ERR: errors.pas:3:13: error: cannot find file 'nope.bin' (looked next to this file and in -I directories)
+; ERR: errors.pas:4:7: error: there are no bytes to make an array of
+; ERR: errors.pas:5:25: error: 'logo.bin' is 12 bytes, fewer than the 99 asked for
+; ERR: errors.pas:6:25: error: the number of bytes must be an integer, 0 or more
+; ERR: errors.pas:7:13: error: the file name must be a string
+; ERR: errors.pas:8:7: error: 'Embed' expects a file name, then optionally a number of bytes
+; ERR: errors.pas:9:7: error: 'Embed' expects a file name, then optionally a number of bytes
+; ERR: errors.pas:10:28: error: 'array [0..3] of byte' is 4 bytes, the embedded data 12
+; ERR: errors.pas:11:28: error: 'Embed' is for an array of byte or char, or a string, not 'array [0..1] of word'
+; ERR: errors.pas:12:16: error: 'Embed' is for an array of byte or char, or a string, not 'integer'
+; ERR: errors.pas:13:18: error: the embedded data is 12 bytes, more than 'string[5]' holds (an AnsiString, or string under {$H+}, has no such limit)
+; ERR: errors.pas:14:27: error: 'Embed' can only be the value of a constant of a program, unit or routine
+; ERR: errors.pas:15:31: error: 'Embed' can only be the value of a constant of a program, unit or routine
+; ERR: errors.pas:18:15: error: 'Embed' can only be the value of a constant of a program, unit or routine
+; ERR: errors.pas:19:13: error: 'Embed' can only be the value of a constant of a program, unit or routine
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/embed/writes.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=RO
+; RO: writes.pas:9:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:10:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:11:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:12:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:13:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:14:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:15:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:16:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:17:{{[0-9]+}}: error: cannot modify constant 'Logo'
+; RO: writes.pas:18:{{[0-9]+}}: error: cannot modify constant 'Logo'

@@ -707,7 +707,7 @@ begin
   isTPOnly := k in [bkBreak, bkContinue, bkExit, bkInc, bkDec, bkDelete,
                     bkInsert, bkSetLength, bkSlice, bkLength, bkCopy, bkPos, bkConcat, bkUpCase,
                     bkGetMem, bkFreeMem, bkReallocMem, bkFillChar, bkMove,
-                    bkHalt, bkSizeOf, bkOffsetOf, bkLow, bkHigh, bkAssigned, bkParamCount,
+                    bkHalt, bkSizeOf, bkOffsetOf, bkEmbed, bkLow, bkHigh, bkAssigned, bkParamCount,
                     bkParamStr, bkAssign, bkClose, bkFlush, bkBlockRead, bkBlockWrite,
                     bkSeek, bkFilePos, bkFileSize, bkGetFileHandle,
                     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
@@ -726,7 +726,7 @@ end;
 function isObjFPCOnly(k: TBuiltinKind): boolean;
 begin
   isObjFPCOnly := k in [bkAssignFile, bkCloseFile, bkExceptAddr, bkOffsetOf,
-                        bkAddChecked,
+                        bkEmbed, bkAddChecked,
                         bkSubChecked, bkMulChecked, bkWait, bkWhenAll, bkWhenAny,
                         bkIteratorNext, bkIteratorValue];
 end;
@@ -5690,6 +5690,246 @@ begin
     typeDeclName := intern(nameStr(nestPrefix) + '.' + nameStr(id.spelling));
 end;
 
+{ Is e a call of Embed, as the value of a constant? }
+function embedCall(e: PNode): boolean;
+var
+  w: PWithContext;
+  d: PDecl;
+begin
+  embedCall := false;
+  if (e = nil) or (e^.kind <> nkCall) or (e^.typeArgs.count <> 0) then
+    exit;
+  w := nil;
+  d := scopeLookup(cur, e^.callee.name, w);
+  if (d = nil) or (d^.kind <> dkBuiltin) or (d^.builtin <> bkEmbed) then
+    exit;
+  embedCall := true;
+end;
+
+{ The bytes of Embed(File[, N]): len of them at data. False after an error. }
+function readEmbed(e: PNode; var data: PCharArray; var len: int64): boolean;
+var
+  name, limit: TConstant;
+  a0, a1: PNode;
+  fileName, path, dir: string;
+  text: PName;
+  i: longint;
+  found, hasLimit: boolean;
+  full: PName;
+begin
+  readEmbed := false;
+  if (e^.args.count < 1) or (e^.args.count > 2) then
+  begin
+    ms('''');
+    maN(e^.callee.spelling);
+    ma(''' expects a file name, then optionally a number of bytes');
+    errR(e^.callee.loc, nodeRange(e));
+    exit;
+  end;
+  a0 := PNode(listGet(e^.args, 0));
+  if not evaluateConstant(a0, 'the file name', name) then
+    exit;
+  fileName := '';
+  if constantName(a0, text) then
+    fileName := nameStr(text);
+  if fileName = '' then
+  begin
+    ms('the file name must be a string');
+    errR(a0^.b, nodeRange(a0));
+    exit;
+  end;
+  hasLimit := e^.args.count = 2;
+  if hasLimit then
+  begin
+    a1 := PNode(listGet(e^.args, 1));
+    if not evaluateConstant(a1, 'the number of bytes', limit) then
+      exit;
+    if not isIntegerLike(limit.ty) or (limit.value.intVal < 0) then
+    begin
+      ms('the number of bytes must be an integer, 0 or more');
+      errR(a1^.b, nodeRange(a1));
+      exit;
+    end;
+  end;
+  { as $I does: next to the file that names it, then the -I directories }
+  found := false;
+  if sysIsAbsolutePath(fileName) then
+  begin
+    path := fileName;
+    found := sysIsRegularFile(path);
+  end
+  else
+  begin
+    dir := pathDirName(smFileName(smFileOf(e^.b)));
+    path := pathJoin(dir, fileName);
+    found := sysIsRegularFile(path);
+    i := 0;
+    while not found and (i < includeDirs.count) do
+    begin
+      path := pathJoin(nameStr(PName(listGet(includeDirs, i))), fileName);
+      found := sysIsRegularFile(path);
+      i := i + 1;
+    end;
+  end;
+  if not found then
+  begin
+    ms('cannot find file ''');
+    ma(fileName);
+    ma(''' (looked next to this file and in -I directories)');
+    errR(a0^.b, nodeRange(a0));
+    exit;
+  end;
+  if not sysReadFile(path, data, len) then
+  begin
+    ms('cannot read file ''');
+    ma(fileName);
+    ma('''');
+    errR(a0^.b, nodeRange(a0));
+    exit;
+  end;
+  if not sysIsAbsolutePath(path) then
+    path := sysGetCwd + '/' + path;
+  full := intern(path);
+  found := false;
+  for i := 0 to embeddedFiles.count - 1 do
+    if listGet(embeddedFiles, i) = pointer(full) then
+      found := true;
+  if not found then
+    listAdd(embeddedFiles, full);
+  if len > high(longint) then
+  begin
+    ms('''');
+    ma(fileName);
+    ma(''' is too large to embed');
+    errR(a0^.b, nodeRange(a0));
+    exit;
+  end;
+  if hasLimit then
+  begin
+    if limit.value.intVal > len then
+    begin
+      ms('''');
+      ma(fileName);
+      ma(''' is ' + intToStr(len) + ' bytes, fewer than the ' +
+         intToStr(limit.value.intVal) + ' asked for');
+      errR(a1^.b, nodeRange(a1));
+      exit;
+    end;
+    len := limit.value.intVal;
+  end;
+  readEmbed := true;
+end;
+
+{ const X = Embed(...): X becomes a variable, a read-only array of bytes. }
+procedure declareEmbedded(c: PDecl);
+var
+  e: PNode;
+  data: PCharArray;
+  len: int64;
+  ok: boolean;
+  index, t: PType;
+begin
+  e := c^.constInit;
+  data := nil;
+  len := 0;
+  ok := readEmbed(e, data, len);
+  if ok and (len = 0) then
+  begin
+    ms('there are no bytes to make an array of');
+    errR(e^.b, nodeRange(e));
+    ok := false;
+  end;
+  if not ok then
+  begin
+    c^.constType := errorType;
+    c^.constValue := constNone;
+    declare(c);
+    exit;
+  end;
+  index := newSubrangeType(tyIntegerT, 0, len - 1);
+  t := newArrayType(index, tyByteT, false);
+  { the same declaration, so that what points to it still does }
+  c^.kind := dkVar;
+  fillchar(c^.varSpec, sizeof(c^.varSpec), 0);
+  c^.varSpec := nil;
+  c^.varType := t;
+  c^.varKind := vkVariable;
+  c^.owner := nil;
+  c^.init := e;
+  c^.initValue := constNone;
+  e^.typ := t;
+  c^.isReadOnly := true;
+  c^.isEmbedded := true;
+  c^.embedData := data;
+  c^.embedLen := len;
+  c^.isUsed := true;
+  declare(c);
+end;
+
+{ name: array ... = Embed(...), a typed constant: the bytes go into it (a
+  string: v^.init becomes a string literal of them). False after an error. }
+function checkEmbeddedInit(v: PDecl): boolean;
+var
+  t, elem: PType;
+  e, lit: PNode;
+  data: PCharArray;
+  len, want: int64;
+  bounds: TOrdinalBounds;
+begin
+  checkEmbeddedInit := false;
+  t := v^.varType;
+  e := v^.init;
+  data := nil;
+  len := 0;
+  if isError(t) or not readEmbed(e, data, len) then
+    exit;
+  if t^.kind = tyArray then
+  begin
+    elem := t^.elementType;
+    if (elem^.kind = tyChar) or
+       ((getBase(elem)^.kind = tyInteger) and (getBase(elem)^.bits = 8)) then
+    begin
+      bounds := getOrdinalBounds(t^.indexType);
+      want := bounds.hi - bounds.lo + 1;
+      if want <> len then
+      begin
+        ms('');
+        maT(t);
+        ma(' is ' + intToStr(want) + ' bytes, the embedded data ' + intToStr(len));
+        errR(e^.b, nodeRange(e));
+        exit;
+      end;
+      e^.typ := t;
+      v^.isEmbedded := true;
+      v^.embedData := data;
+      v^.embedLen := len;
+      exit(true);
+    end;
+  end
+  else if isStringish(t) and not isCharLike(t) then
+  begin
+    if (t^.kind = tyShortString) and (len > t^.maxLength) then
+    begin
+      ms('the embedded data is ' + intToStr(len) + ' bytes, more than ');
+      maT(t);
+      ma(' holds (an AnsiString, or string under {$H+}, has no such limit)');
+      errR(e^.b, nodeRange(e));
+      exit;
+    end;
+    { a string constant like any other }
+    lit := newNode(nkStringLit, e^.b, e^.e);
+    lit^.strValue := internChars(data, 0, len);
+    lit^.strWide := 0;
+    v^.init := lit;
+    exit(true);
+  end;
+  ms('''');
+  maN(e^.callee.spelling);
+  ma(''' is for an array of byte or char, or a string, not ');
+  maT(t);
+  errR(e^.b, nodeRange(e));
+end;
+
 procedure declareConst(c: PDecl);
 var
   v: TConstant;
@@ -9543,6 +9783,14 @@ begin
       v^.owner := nil;
       v^.isUsed := true;
     end;
+    if not v^.isInitVar and embedCall(v^.init) then
+    begin
+      if not checkEmbeddedInit(v) or v^.isEmbedded then
+      begin
+        declare(v);
+        exit;
+      end;
+    end;
     folded := constNone;
     if v^.isInitVar then
       constInitWhat := 'initial value'
@@ -12955,7 +13203,11 @@ begin
       checkPendingClasses;
     end;
     case d^.kind of
-      dkConst: declareConst(d);
+      dkConst:
+        if embedCall(d^.constInit) then
+          declareEmbedded(d)
+        else
+          declareConst(d);
       dkType: declareType(d);
       dkVar: declareVar(d);
       dkRoutine: declareRoutine(d);

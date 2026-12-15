@@ -751,6 +751,12 @@ type
               { objfpc: a parameter's default value (b: integer = 1),
                 passed by the calls that leave it out }
               paramDefault: PNode;
+              { an array constant whose value is a file's bytes (Embed),
+                kept as one block: embedData^[0..embedLen - 1]; read-only
+                (isReadOnly) if it was declared without a type }
+              isEmbedded: boolean;
+              embedData: PCharArray;
+              embedLen: int64;
               { objfpc: an out parameter, a var parameter (vkVarParam) whose
                 managed values the caller releases before the call }
               isOut: boolean;
@@ -1003,6 +1009,11 @@ function caseExprValue(e: PNode; i: longint): PNode;
 { Does variable v's lifetime end with its block? Not if a closure may use
   it later (it is in a frame on the heap, or see outlivesBlock). }
 function hasBlockLifetime(v: PDecl): boolean;
+
+var
+  { The files Embed read (their absolute paths, of PName), each once: the
+    object is out of date when one of them changes. }
+  embeddedFiles: TPtrList;
 
 function unaryOpSpelling(op: TUnaryOp): string;
 function binaryOpSpelling(op: TBinaryOp): string;

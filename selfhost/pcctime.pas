@@ -838,6 +838,28 @@ begin
   b := r;
 end;
 
+{ Does the source call Embed? }
+function mentionsEmbed(p: PCharArray; len: int64): boolean;
+var
+  i: int64;
+  k: longint;
+  w: string;
+begin
+  mentionsEmbed := false;
+  w := 'embed';
+  {$R-}
+  for i := 0 to len - 6 do
+  begin
+    k := 0;
+    while (k < 5) and (lowerChar(p^[i + k]) = w[k + 1]) do
+      k := k + 1;
+    if (k = 5) and ((p^[i + 5] = '(') or
+                    ((i + 6 < len) and (p^[i + 5] = ' ') and (p^[i + 6] = '('))) then
+      exit(true);
+  end;
+  {$R+}
+end;
+
 function evaluate(f: PFileInfo; x: PTopDecl; fn: PDecl; var value: TBuf;
                   var resultTS: PTypeSpec): boolean;
 var
@@ -860,6 +882,7 @@ var
   curLine, curCol: longint;
   kw, err, genDir, ctDir, base, srcPath, exe, outPath, errPath, stampPath,
     self, fileDir, inputDir, stamp, a: string;
+  embeds: boolean;
   key: int64;
   exeData: PCharArray;
   exeLen: int64;
@@ -1137,7 +1160,17 @@ begin
     key := fnvBytes(exeData, exeLen, key);
   stamp := hex16(key);
   bufInit(outText);
-  if not (stampIs(stampPath, stamp) and readWhole(outPath, dataP, outLen)) then
+  { (the key does not see the files Embed reads: a compilation that embeds
+    computes its values every time) }
+  embeds := false;
+  for i := 0 to files.count - 1 do
+  begin
+    j := PFileInfo(listGet(files, i))^.fid;
+    if mentionsEmbed(smFileData(j), smFileLen(j)) then
+      embeds := true;
+  end;
+  if embeds or
+     not (stampIs(stampPath, stamp) and readWhole(outPath, dataP, outLen)) then
   begin
     if not writeBuf(srcPath, o) then
     begin

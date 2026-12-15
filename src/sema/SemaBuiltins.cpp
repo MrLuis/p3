@@ -1492,6 +1492,12 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return Ctx.getInt64Type();
   }
+  case BuiltinKind::Embed: // (a constant's value is intercepted: embedCall)
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' can only be the value of a constant "
+                "of a program, unit or routine",
+                {E->getRange()});
+    return errorType();
   case BuiltinKind::OffsetOf: { // OffsetOf(T, Field): T a record or a variable
     if (!Arity(2))
       return errorType();

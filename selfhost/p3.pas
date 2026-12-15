@@ -1302,6 +1302,7 @@ type
     valid, generics, opaque: boolean;
     iface, obj: string;
     deps: TPtrList; { of PName: a unit's name, its fingerprint, ... }
+    embeds: TPtrList; { of PName: an embedded file's hash, its path, ... }
   end;
 
 procedure ifReadHeader(const path: string; var h: TIfHeader);
@@ -1317,6 +1318,7 @@ begin
   h.iface := '';
   h.obj := '';
   listInit(h.deps);
+  listInit(h.embeds);
   if not sysReadFile(path, data, len) then
     exit;
   found := false;
@@ -1347,6 +1349,16 @@ begin
       h.iface := ifTrim(copy(line, 14, length(line)))
     else if copy(line, 1, 10) = '// object ' then
       h.obj := ifTrim(copy(line, 11, length(line)))
+    else if copy(line, 1, 9) = '// embed ' then
+    begin
+      rest := copy(line, 10, length(line));
+      i := pos(' ', rest);
+      if i > 0 then
+      begin
+        listAdd(h.embeds, intern(copy(rest, 1, i - 1)));
+        listAdd(h.embeds, intern(copy(rest, i + 1, length(rest))));
+      end;
+    end
     else if copy(line, 1, 7) = '// dep ' then
     begin
       rest := copy(line, 8, length(line));
@@ -1401,6 +1413,7 @@ begin
   else
     ifUnitFingerprint := 'f:' + ifHashHex(ifHash(data, len));
   listFree(h.deps);
+  listFree(h.embeds);
 end;
 
 { Is the .p3i a valid stand-in for the source: its interface the source's
@@ -1413,9 +1426,12 @@ var
 begin
   ifInterfaceValid := false;
   ifReadHeader(p3iPath, h);
-  if h.valid and not h.generics and sysReadFile(sourcePath, data, len) then
+  { (an embedded file's name is searched next to the source) }
+  if h.valid and not h.generics and (h.embeds.count = 0) and
+     sysReadFile(sourcePath, data, len) then
     ifInterfaceValid := h.iface = ifInterfaceStamp(data, len);
   listFree(h.deps);
+  listFree(h.embeds);
 end;
 
 { The stamp of an object built from the source with the flags. }
@@ -1432,25 +1448,41 @@ var
   h: TIfHeader;
   i: longint;
   depPath: string;
+  data: PCharArray;
+  dataLen: int64;
+  current: boolean;
 begin
   ifObjectCurrent := false;
   ifReadHeader(p3i, h);
   if h.valid and (h.obj <> '') and (h.obj = ifObjectStamp(p, len, flags)) then
   begin
-    ifObjectCurrent := true;
+    current := true;
     i := 0;
-    while i < h.deps.count do
+    while i < h.embeds.count do
     begin
-      if not ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, i))), dirs, depPath) or
-         (ifUnitFingerprint(depPath) <> nameStr(PName(listGet(h.deps, i + 1)))) then
+      if not sysReadFile(nameStr(PName(listGet(h.embeds, i + 1))), data, dataLen) or
+         (ifHashHex(ifHash(data, dataLen)) <> nameStr(PName(listGet(h.embeds, i)))) then
       begin
-        ifObjectCurrent := false;
+        current := false;
         break;
       end;
       i := i + 2;
     end;
+    i := 0;
+    while current and (i < h.deps.count) do
+    begin
+      if not ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, i))), dirs, depPath) or
+         (ifUnitFingerprint(depPath) <> nameStr(PName(listGet(h.deps, i + 1)))) then
+      begin
+        current := false;
+        break;
+      end;
+      i := i + 2;
+    end;
+    ifObjectCurrent := current;
   end;
   listFree(h.deps);
+  listFree(h.embeds);
 end;
 
 { Can the source be stamped: no included files, whose changes the stamps
@@ -1556,6 +1588,8 @@ var
   text: TBuf;
   depPath: string;
   generics, opaque: boolean;
+  data: PCharArray;
+  dataLen: int64;
 begin
   off := ifImplementationOffset(srcData, srcLen);
   if off >= srcLen then
@@ -1581,6 +1615,16 @@ begin
     end;
     bufAdd(text, '// dep ' + nameStr(PDecl(listGet(deps, i))^.ident.spelling) + ' ' +
                  ifUnitFingerprint(depPath) + #10);
+  end;
+  for i := 0 to embeddedFiles.count - 1 do
+  begin
+    if not sysReadFile(nameStr(PName(listGet(embeddedFiles, i))), data, dataLen) then
+    begin
+      bufFree(text);
+      exit;
+    end;
+    bufAdd(text, '// embed ' + ifHashHex(ifHash(data, dataLen)) + ' ' +
+                 nameStr(PName(listGet(embeddedFiles, i))) + #10);
   end;
   if object_ <> '' then
     bufAdd(text, '// object ' + object_ + #10);
@@ -2072,6 +2116,7 @@ begin
             j := j + 2;
           end;
           listFree(h.deps);
+          listFree(h.embeds);
         end;
       listFree(batch);
       level := level + 1;
