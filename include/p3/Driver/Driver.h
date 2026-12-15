@@ -93,6 +93,7 @@ class Driver {
 
   bool validateOptions();
   bool validateTarget();
+  void setDataLayout();
   void resolveTargetCPU();
 
   /// lex -> parse -> sema -> codegen -> emit/link, stopping at Opts.Act.

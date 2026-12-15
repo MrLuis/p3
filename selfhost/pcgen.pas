@@ -26,7 +26,7 @@ unit pcgen;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcir;
+uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcir, pclayout;
 
 { Appends the module for prog and its units (dependencies first). }
 procedure generateModule(prog: PDecl; const units: TPtrList; m: TLangMode;
@@ -237,7 +237,6 @@ var
   { True while emitting the tail statement of a function body with no cleanups
     or non-local labels (allows moving local ansistrings to Result). }
   atRoutineTail: boolean;
-  lowered: TIntMap;          { type id -> PIRType }
   ansiConsts: TIntMap;       { name id of the characters -> PTVBox of the .astr }
   { item 13: the checks' shared error messages, file strings and locations }
   errMsgs, fileStrs, locRecs: TIntMap;
@@ -262,7 +261,7 @@ var
   mainJmpBuf: TV;
   hasMainJmpBuf: boolean;
   cgTriple: string; { the target (the C library's errno accessor) }
-  routinePairT, spanPairT, jmpBufT: PIRType;
+  jmpBufT: PIRType;
   separate: boolean;         { units compiled separately (S11) }
   { classes (objfpc): instance layouts (for offsets and sizes only) and
     VMTs by type id; the classes whose VMTs are defined in this module, in
@@ -912,295 +911,6 @@ end;
 
 { --- Types --- }
 
-function memType(t: PType): PIRType; forward;
-
-procedure shiftFieldOffsets(fl: PFieldList; delta: int64);
-var
-  i: longint;
-  f: PDecl;
-  vp: PVariantPart;
-begin
-  for i := 0 to fl^.fixed.count - 1 do
-  begin
-    f := PDecl(listGet(fl^.fixed, i));
-    f^.cgOffset := f^.cgOffset + delta;
-  end;
-  vp := fl^.variant;
-  if vp <> nil then
-  begin
-    if vp^.tag <> nil then
-    begin
-      f := vp^.tag;
-      f^.cgOffset := f^.cgOffset + delta;
-    end;
-    for i := 0 to vp^.variants.count - 1 do
-      shiftFieldOffsets(PVariant(listGet(vp^.variants, i))^.fields, delta);
-  end;
-end;
-
-{ The struct for a record field list; records each field's byte offset
-  from the start of the record. Variants are laid out as their own
-  structs, all overlaying one buffer. }
-function layoutFieldList(fl: PFieldList; const name: string; baseOffset: int64): PIRType;
-var
-  elems, fields: TPtrList;
-  vp: PVariantPart;
-  i: longint;
-  maxSize, maxAlign, bufferOffset: int64;
-  vt, st: PIRType;
-  f: PDecl;
-  tagType: PType;
-begin
-  listInit(elems);
-  listInit(fields);
-  for i := 0 to fl^.fixed.count - 1 do
-  begin
-    f := PDecl(listGet(fl^.fixed, i));
-    listAdd(elems, memType(f^.fieldType));
-    listAdd(fields, f);
-  end;
-  vp := fl^.variant;
-  if (vp <> nil) and (vp^.tag <> nil) then
-  begin
-    tagType := vp^.tag^.fieldType;
-    if tagType = nil then
-      tagType := vp^.tagType;
-    listAdd(elems, memType(tagType));
-    listAdd(fields, vp^.tag);
-  end;
-  maxSize := 0;
-  maxAlign := 1;
-  if vp <> nil then
-  begin
-    for i := 0 to vp^.variants.count - 1 do
-    begin
-      vt := layoutFieldList(PVariant(listGet(vp^.variants, i))^.fields,
-                            name + '.variant', 0);
-      if vt^.size > maxSize then
-        maxSize := vt^.size;
-      if vt^.align > maxAlign then
-        maxAlign := vt^.align;
-    end;
-    listAdd(elems, irArray((maxSize + maxAlign - 1) div maxAlign,
-                           irInt(longint(maxAlign * 8))));
-  end;
-  st := irStructNamed(name, elems);
-  for i := 0 to fields.count - 1 do
-  begin
-    f := PDecl(listGet(fields, i));
-    f^.cgOffset := baseOffset + irFieldOffset(st, i);
-  end;
-  if vp <> nil then
-  begin
-    bufferOffset := baseOffset + irFieldOffset(st, fields.count);
-    for i := 0 to vp^.variants.count - 1 do
-      shiftFieldOffsets(PVariant(listGet(vp^.variants, i))^.fields, bufferOffset);
-  end;
-  listFree(elems);
-  listFree(fields);
-  layoutFieldList := st;
-end;
-
-{ The alignment of a value of type t (a field's natural alignment). }
-function alignOf(t: PType): int64;
-begin
-  alignOf := memType(t)^.align;
-end;
-
-{ Lays out the fields of fl from byte en as Free Pascal does under
-  $packrecords n: each field at a multiple of the smaller of its alignment
-  and n; a variant part (each variant from the same offset) at a multiple
-  of the smaller of n and 16. en becomes the end of the last field; align
-  the largest alignment used. }
-procedure layoutAligned(fl: PFieldList; n: int64; var en, align: int64);
-var
-  vp: PVariantPart;
-  i: longint;
-  va, start, mx, e: int64;
-  tagType: PType;
-
-  procedure place(f: PDecl; t: PType);
-  var
-    a: int64;
-  begin
-    a := alignOf(t);
-    if n < a then
-      a := n;
-    en := (en + a - 1) div a * a;
-    f^.cgOffset := en;
-    en := en + memType(t)^.size;
-    if a > align then
-      align := a;
-  end;
-
-begin
-  for i := 0 to fl^.fixed.count - 1 do
-    place(PDecl(listGet(fl^.fixed, i)), PDecl(listGet(fl^.fixed, i))^.fieldType);
-  vp := fl^.variant;
-  if vp = nil then
-    exit;
-  if vp^.tag <> nil then
-  begin
-    tagType := vp^.tag^.fieldType;
-    if tagType = nil then
-      tagType := vp^.tagType;
-    place(vp^.tag, tagType);
-  end;
-  va := n;
-  if va > 16 then
-    va := 16;
-  start := (en + va - 1) div va * va;
-  mx := start;
-  for i := 0 to vp^.variants.count - 1 do
-  begin
-    e := start;
-    layoutAligned(PVariant(listGet(vp^.variants, i))^.fields, n, e, align);
-    if e > mx then
-      mx := e;
-  end;
-  en := mx;
-end;
-
-{ Lays out the fields of a bitpacked record from bit start, as Free
-  Pascal does: ordinals take their bitPackedWidth bits, one after another;
-  other fields and the variant part start at a byte. Returns the bit after
-  the last field. }
-function layoutBitPacked(fl: PFieldList; start: int64): int64;
-var
-  bit, varStart, e, en: int64;
-  i: longint;
-  vp: PVariantPart;
-
-  procedure place(f: PDecl);
-  begin
-    if isOrdinal(f^.fieldType) then
-    begin
-      f^.cgBitOffset := bit;
-      bit := bit + bitPackedWidth(f^.fieldType);
-      exit;
-    end;
-    bit := (bit + 7) div 8 * 8;
-    f^.cgOffset := bit div 8;
-    bit := bit + memType(f^.fieldType)^.size * 8;
-  end;
-
-begin
-  bit := start;
-  for i := 0 to fl^.fixed.count - 1 do
-    place(PDecl(listGet(fl^.fixed, i)));
-  vp := fl^.variant;
-  if vp <> nil then
-  begin
-    if vp^.tag <> nil then
-      place(vp^.tag);
-    varStart := (bit + 7) div 8 * 8;
-    en := varStart;
-    for i := 0 to vp^.variants.count - 1 do
-    begin
-      e := (layoutBitPacked(PVariant(listGet(vp^.variants, i))^.fields, varStart) + 7)
-           div 8 * 8;
-      if e > en then
-        en := e;
-    end;
-    bit := en;
-  end;
-  layoutBitPacked := bit;
-end;
-
-function lowerType(t: PType): PIRType;
-var
-  bd: TOrdinalBounds;
-  name: string;
-  bits, en, al, size: int64;
-  elems: TPtrList;
-begin
-  case t^.kind of
-    tyInteger: lowerType := irInt(t^.bits);
-    tyReal:
-      if t^.realBits = 32 then
-        lowerType := irFloatT
-      else
-        lowerType := irDoubleT;
-    tyBoolean, tyChar: lowerType := irI8;
-    tyWideChar: lowerType := irI16;
-    tyEnum: lowerType := irI32;
-    tySubrange: lowerType := memType(t^.host);
-    tyStringLit: lowerType := irArray(t^.strLength, irI8);
-    tyVector: { vector[N] of T (llvm-23.md LB-6): an LLVM vector of T }
-      if t^.vecScalable then
-        lowerType := irScalableVector(t^.vecCount, memType(t^.vecElement))
-      else
-        lowerType := irVector(t^.vecCount, memType(t^.vecElement));
-    tyArray:
-      begin
-        bd := getOrdinalBounds(t^.indexType);
-        if hasBitElements(t) then { the elements' bits, in whole bytes }
-          lowerType := irArray(((bd.hi - bd.lo + 1) * bitPackedWidth(t^.elementType) + 7)
-                               div 8, irI8)
-        else
-          lowerType := irArray(bd.hi - bd.lo + 1, memType(t^.elementType));
-      end;
-    tyRecord:
-      begin
-        if t^.declName = nil then
-          name := 'record'
-        else
-          name := 'record.' + nm(t^.declName);
-        if t^.isBitPackedRecord then
-        begin
-          bits := layoutBitPacked(t^.fieldList, 0);
-          listInit(elems);
-          listAdd(elems, irArray((bits + 7) div 8, irI8));
-          lowerType := irStructNamed(name, elems);
-          listFree(elems);
-        end
-        else if fieldAlignment(t) <> 0 then
-        begin
-          { Free Pascal's layout under $packrecords N (packed: 1), as the
-            record's bytes in units of its alignment (which LLVM then gives
-            it as a field or an element) }
-          en := 0;
-          al := 1;
-          layoutAligned(t^.fieldList, fieldAlignment(t), en, al);
-          size := (en + al - 1) div al * al;
-          listInit(elems);
-          listAdd(elems, irArray(size div al, irInt(longint(al * 8))));
-          lowerType := irStructNamed(name, elems);
-          listFree(elems);
-        end
-        else
-          lowerType := layoutFieldList(t^.fieldList, name, 0);
-      end;
-    tyPointer, tyNil, tyFile: lowerType := irPtrT;
-    tySet: lowerType := irInt(setStorageBits(t));
-    tyShortString: lowerType := irArray(t^.maxLength + 1, irI8);
-    tyAnsiString, tyArrayOfConst, tyOpenArray, tyDynArray: lowerType := irPtrT;
-    tySpan: lowerType := spanPairT;
-    tyRoutine: lowerType := routinePairT;
-    tyClass: lowerType := irPtrT; { a reference to the object }
-    tyClassRef: lowerType := irPtrT; { a reference to the class's VMT }
-    tyTask: lowerType := irPtrT;  { a counted reference to the task }
-    tyToken: lowerType := irPtrT; { a counted reference to the token }
-    tyIterator: lowerType := irPtrT; { a counted reference to the generator }
-    tyInterface: lowerType := routinePairT; { (object, method table) }
-  else
-    lowerType := irI8;
-  end;
-end;
-
-{ The in-memory representation of a Pascal type. }
-function memType(t: PType): PIRType;
-var
-  l: PIRType;
-begin
-  l := PIRType(mapGet(lowered, t^.id));
-  if l <> nil then
-    exit(l);
-  l := lowerType(t);
-  mapPut(lowered, t^.id, l);
-  memType := l;
-end;
-
 { What pointer arithmetic on a pt counts in: its pointee (bytes, for an
   untyped pointer). }
 function pointeeMemType(pt: PType): PIRType;
@@ -1218,11 +928,6 @@ begin
     regType := irI1
   else
     regType := memType(t);
-end;
-
-function sizeOf_(t: PType): int64;
-begin
-  sizeOf_ := memType(t)^.size;
 end;
 
 { The layout of an object of class c: VMT pointer, then all fields;

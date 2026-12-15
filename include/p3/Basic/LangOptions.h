@@ -3,6 +3,8 @@
 #ifndef P3_BASIC_LANGOPTIONS_H
 #define P3_BASIC_LANGOPTIONS_H
 
+#include <string>
+
 namespace p3 {
 
 /// Accepted language dialect (--mode=).
@@ -33,6 +35,9 @@ struct LangOptions {
   /// `const X = F(args)` (F compiletime) at the level of a program or
   /// unit was not computed (--emit-ast): X is left without a value, quietly.
   bool CompiletimeDeferred = false;
+  /// The target's data layout, for `SizeOf` constants; empty: sizes are
+  /// not constants.
+  std::string DataLayout;
 
   static LangOptions forMode(LangMode M, SafeLevel S = SafeLevel::Standard) {
     LangOptions LO;

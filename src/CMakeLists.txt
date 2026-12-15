@@ -23,6 +23,7 @@ target_link_libraries(p3Lexer PUBLIC p3Basic)
 add_library(p3AST STATIC
   ast/AST.cpp
   ast/Type.cpp
+  ast/TypeLayout.cpp
   ast/ASTPrinter.cpp
 )
 target_link_libraries(p3AST PUBLIC p3Basic)

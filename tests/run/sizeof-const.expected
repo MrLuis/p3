@@ -1,0 +1,21 @@
+plain ok
+packed ok
+two ok
+bits ok
+variant ok
+union ok
+array ok
+bitarray ok
+set ok
+bigset ok
+midset ok
+short ok
+vector ok
+big ok
+empty ok
+pointers ok
+method pointer ok
+ordinals ok
+bound ok
+done
+open 12

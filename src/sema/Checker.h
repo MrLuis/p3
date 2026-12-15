@@ -7,6 +7,7 @@
 #ifndef P3_SEMA_CHECKER_H
 #define P3_SEMA_CHECKER_H
 
+#include "p3/AST/TypeLayout.h"
 #include "p3/Sema/Sema.h"
 #include "p3/AST/ASTContext.h"
 #include "p3/AST/ASTVisitor.h"
@@ -46,6 +47,10 @@ class Checker : public StmtVisitor<Checker>,
   ASTContext &Ctx;
   DiagnosticsEngine &Diags;
   const LangOptions &LangOpts;
+  /// Sizes for `SizeOf` constants (sizeOfType), made when first asked.
+  std::unique_ptr<llvm::LLVMContext> LayoutContext;
+  std::unique_ptr<llvm::DataLayout> DataLayout;
+  std::unique_ptr<TypeLayout> Layout;
   const CheckDirectives *Directives;
 
   Scope Standard;              ///< predeclared entities
@@ -694,6 +699,7 @@ class Checker : public StmtVisitor<Checker>,
 
   void declareConst(ConstDecl *C);
   void checkStaticAssert(const StaticAssert &A);
+  std::optional<uint64_t> sizeOfType(Type *T);
 
   /// The arguments of D's attributes must be constants. (An attribute names
   /// a source generator; nothing here gives one a meaning, except Target.)
