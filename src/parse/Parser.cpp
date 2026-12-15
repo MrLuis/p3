@@ -135,29 +135,46 @@ bool Parser::startsStaticAssert() {
          peekToken().getRawText().equals_insensitive("assert");
 }
 
-// staticassert = "static" "assert" "(" expr [ "," expr ] ")" ";" .
-void Parser::parseStaticAssert(llvm::ArrayRef<Decl *> Before) {
-  StaticAssert A;
+// staticassert = "static" "assert" "(" expr [ "," expr ] ")" .
+bool Parser::parseStaticAssertHead(StaticAssert &A) {
   A.Loc = consumeToken(); // static
   consumeToken();         // assert
-  A.After = Before.empty() ? nullptr : Before.back();
-  if (!expect(tok::l_paren, "after 'static assert'")) {
-    skipUntil({tok::semi, tok::kw_begin});
-    tryConsume(tok::semi);
-    return;
-  }
+  if (!expect(tok::l_paren, "after 'static assert'"))
+    return false;
   A.Cond = parseExpression();
   if (tryConsume(tok::comma))
     A.Msg = parseExpression();
   SourceLocation End = Tok.getEndLocation();
-  if (!expect(tok::r_paren, "after the static assert") ||
+  A.Range = SourceRange(A.Loc, End);
+  return expect(tok::r_paren, "after the static assert");
+}
+
+// Among declarations and members, a ';' ends it.
+void Parser::parseStaticAssert(llvm::ArrayRef<Decl *> Before) {
+  StaticAssert A;
+  A.After = Before.empty() ? nullptr : Before.back();
+  if (!parseStaticAssertHead(A) ||
       !expect(tok::semi, "after 'static assert(...)'")) {
     skipUntil({tok::semi, tok::kw_begin});
     tryConsume(tok::semi);
   }
-  A.Range = SourceRange(A.Loc, End);
   if (A.Cond)
     PendingAsserts.push_back(A);
+}
+
+void Parser::parseMemberAsserts(llvm::SmallVectorImpl<StaticAssert> &Asserts) {
+  while (startsStaticAssert() && !Diags.shouldStop()) {
+    StaticAssert A;
+    // (the ';' may be left out before 'end')
+    if (!parseStaticAssertHead(A) ||
+        (!tryConsume(tok::semi) && Tok.isNot(tok::kw_end) &&
+         !expect(tok::semi, "after 'static assert(...)'"))) {
+      skipUntil({tok::semi, tok::kw_end});
+      tryConsume(tok::semi);
+    }
+    if (A.Cond)
+      Asserts.push_back(A);
+  }
 }
 
 llvm::ArrayRef<StaticAssert> Parser::takeStaticAsserts(size_t Mark) {
@@ -1872,7 +1889,8 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   CallConv CC = CallConv::Default;
   SourceLocation InlineLoc;
   Hints H;
-  while (Tok.is(tok::identifier) || Tok.is(tok::kw_inline)) {
+  while ((Tok.is(tok::identifier) && !startsStaticAssert()) ||
+         Tok.is(tok::kw_inline)) {
     if (parseSeparatedHint(H))
       continue;
     if (Tok.is(tok::kw_inline)) {
@@ -2395,6 +2413,7 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
   }
 
   llvm::SmallVector<Decl *, 16> Members;
+  llvm::SmallVector<StaticAssert, 2> Asserts;
   Visibility Vis = Visibility::Public;
   bool ClassVars = false; // in a `class var` section
   auto Fail = [&]() -> TypeSpec * {
@@ -2416,6 +2435,10 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
         AttrStart = Members.size();
       if (!parseAttributes(Pending))
         return Fail();
+      continue;
+    }
+    if (startsStaticAssert()) {
+      parseMemberAsserts(Asserts);
       continue;
     }
     if (startsGeneric()) { // generic function M<T>(...)
@@ -2598,7 +2621,9 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
     Diags.note(ClassLoc, "to match this 'class'");
     return nullptr;
   }
-  return Spec(Ctx.copyArray<Decl *>(Members));
+  auto *CS = Spec(Ctx.copyArray<Decl *>(Members));
+  CS->setStaticAsserts(Ctx.copyArray<StaticAssert>(Asserts));
+  return CS;
 }
 
 // interfaceType = "interface" ";"                          (forward)
@@ -3645,7 +3670,8 @@ TypeSpec *Parser::parseRecordTypeBody(SourceLocation Start, bool Packed) {
     }
     return TS;
   }
-  FieldList *Fields = parseFieldList(tok::kw_end);
+  llvm::SmallVector<StaticAssert, 2> Asserts;
+  FieldList *Fields = parseFieldList(tok::kw_end, &Asserts);
   if (!Fields) {
     if (RecordBodySkipped) // (methods without the mode switch)
       tryConsume(tok::kw_end);
@@ -3658,6 +3684,7 @@ TypeSpec *Parser::parseRecordTypeBody(SourceLocation Start, bool Packed) {
   }
   auto *RS = Ctx.create<RecordTypeSpec>(SourceRange(Start, PrevTokEnd), Fields,
                                         Packed);
+  RS->setStaticAsserts(Ctx.copyArray<StaticAssert>(Asserts));
   if (ReadOnly)
     RS->setReadOnly();
   if (MoveOnly)
@@ -3676,6 +3703,7 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
                                       SourceLocation RecordLoc, bool Packed) {
   llvm::SmallVector<FieldDecl *, 8> Fixed;
   llvm::SmallVector<Decl *, 8> Members;
+  llvm::SmallVector<StaticAssert, 2> Asserts;
   VariantPart *VP = nullptr;
   Visibility Vis = Visibility::Public;
   bool AfterMethods = false;
@@ -3710,6 +3738,10 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
       }
       if (!parseAttributes(Pending))
         return Fail();
+      continue;
+    }
+    if (startsStaticAssert()) {
+      parseMemberAsserts(Asserts);
       continue;
     }
     if (startsGeneric()) { // generic function M<T>(...)
@@ -3795,6 +3827,7 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
       if (!VP)
         return Fail();
       tryConsume(tok::semi);
+      parseMemberAsserts(Asserts);
       break; // the variant part is last
     }
     if (Tok.is(tok::kw_destructor)) {
@@ -3903,15 +3936,21 @@ TypeSpec *Parser::parseAdvancedRecord(SourceLocation Start,
   auto *RS = Ctx.create<RecordTypeSpec>(SourceRange(Start, PrevTokEnd), FL,
                                         Packed);
   RS->setMembers(Ctx.copyArray<Decl *>(Members));
+  RS->setStaticAsserts(Ctx.copyArray<StaticAssert>(Asserts));
   return RS;
 }
 
 // fieldList = [ identList ":" type { ";" identList ":" type } ]
 //             [ ";" variantPart ] [ ";" ] .
-FieldList *Parser::parseFieldList(tok::TokenKind Close) {
+FieldList *Parser::parseFieldList(
+    tok::TokenKind Close, llvm::SmallVectorImpl<StaticAssert> *Asserts) {
   llvm::SmallVector<FieldDecl *, 8> Fixed;
   AttrList Pending;
   while (Tok.isOneOf(tok::identifier, tok::l_square)) {
+    if (Asserts && startsStaticAssert()) {
+      parseMemberAsserts(*Asserts);
+      continue;
+    }
     if (!parseAttributes(Pending))
       return nullptr;
     if (Tok.isNot(tok::identifier)) {
@@ -3957,6 +3996,8 @@ FieldList *Parser::parseFieldList(tok::TokenKind Close) {
       return nullptr;
     tryConsume(tok::semi);
   }
+  if (Asserts) // (after the variant part)
+    parseMemberAsserts(*Asserts);
 
   if (Tok.isNot(Close)) {
     if (LangOpts.ObjKeywords && Close == tok::kw_end &&
@@ -4002,7 +4043,7 @@ VariantPart *Parser::parseVariantPart(tok::TokenKind Close) {
     return nullptr;
 
   llvm::SmallVector<Variant *, 4> Variants;
-  while (Tok.isNot(Close) && Tok.isNot(tok::eof)) {
+  while (Tok.isNot(Close) && Tok.isNot(tok::eof) && !startsStaticAssert()) {
     llvm::SmallVector<CaseLabel *, 4> Labels;
     do {
       CaseLabel *L = parseCaseLabel(/*AllowRange=*/false);
@@ -4685,6 +4726,17 @@ Stmt *Parser::parseUnsafeBlock() {
 Stmt *Parser::parseStatementImpl() {
   switch (Tok.getKind()) {
   case tok::identifier:
+    if (startsStaticAssert()) { // (the statement sequence has its ';')
+      SourceLocation Start = Tok.getLocation();
+      StaticAssert A;
+      bool OK = parseStaticAssertHead(A);
+      if (!OK)
+        skipUntil({tok::semi, tok::kw_end});
+      auto *S = Ctx.create<EmptyStmt>(Start);
+      if (A.Cond)
+        S->setStaticAssert(Ctx.create<StaticAssert>(A));
+      return S;
+    }
     if (Stmt *S = parseAsyncStatement())
       return S;
     if (startsCheckedBlock())

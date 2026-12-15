@@ -75,6 +75,7 @@ type
     nkTry, nkRaise, nkForIn, nkVarDecl, nkDestructure, nkExprStmt, nkScope,
     nkDetached, nkYield);
 
+  PStaticAssert = ^TStaticAssert;
   PNode = ^TNode;
   PDecl = ^TDecl;
   PTypeSpec = ^TTypeSpec;
@@ -220,6 +221,8 @@ type
       runs the statements, and the variable is the value) }
     lowCode, lowResult: PNode;
     case TNodeKind of
+      { nil, or a `static assert` among the statements (no code) }
+      nkEmpty: (assertion: PStaticAssert);
       { intBased: written $FF, %1010 or &17 (beyond int64: the bits of an
         int64, as in Free Pascal, not a qword) }
       nkIntegerLit: (intValue: int64; intBased: boolean);
@@ -492,6 +495,16 @@ type
                    tsArrayOfConst, tsOpenArray, tsDynArray, tsTuple,
                    tsSpecialize, tsAsync, tsVector);
 
+  { static assert(Cond, 'message') (objfpc): checked while compiling, where
+    it stands; the message is optional. Among the declarations of a block
+    (after the declaration `after`, or first if nil), among its statements,
+    or in a record or class body }
+  TStaticAssert = record
+    loc, e: TLoc;    { `static`; the end of the closing ')' }
+    cond, msg: PNode;
+    after: PDecl;
+  end;
+
   PVariantPart = ^TVariantPart;
 
   TTypeSpec = record
@@ -540,7 +553,9 @@ type
                    $tag, and whose other fields are those of the variants
                    in turn, named Variant$Field (recVariants, of
                    PUnionVariant) }
-                 recUnion: boolean; recVariants: TPtrList);
+                 recUnion: boolean; recVariants: TPtrList;
+                 { static asserts, checked once the record is complete }
+                 recAsserts: TPtrList); { of PStaticAssert }
       tsSet, tsFile: (elemSpec: PTypeSpec);
       tsRoutine: (rtIsFunction: boolean; rtParams: TPtrList; rtResult: PTypeSpec;
                   rtCallConv: longint; rtOfObject: boolean;
@@ -557,7 +572,8 @@ type
                   the parent's and the interfaces' specializations (nil
                   for a name; the interfaces' list is empty or as long as
                   interfaceNames) }
-                classParentSpec: PTypeSpec; classIntfSpecs: TPtrList);
+                classParentSpec: PTypeSpec; classIntfSpecs: TPtrList;
+                classAsserts: TPtrList); { of PStaticAssert }
       { interface (objfpc): the parent's name, method headings, forward,
         the GUID string (no effect; nil: none), declared under
         $interfaces corba (else COM) }
@@ -589,16 +605,6 @@ type
     tagType: PType;     { Sema }
     variants: TPtrList; { of PVariant }
     caseLoc: TLoc;
-  end;
-
-  { static assert(Cond, 'message'); among the declarations of a block (objfpc):
-    checked while compiling, where it stands (after the declaration `after`,
-    or first if nil); the message is optional }
-  PStaticAssert = ^TStaticAssert;
-  TStaticAssert = record
-    loc, e: TLoc;    { `static`; the end of the closing ')' }
-    cond, msg: PNode;
-    after: PDecl;
   end;
 
   TBlock = record
@@ -1032,6 +1038,8 @@ begin
   n^.e := e;
   n^.lowCode := nil;
   n^.lowResult := nil;
+  if kind = nkEmpty then
+    n^.assertion := nil;
   newNode := n;
 end;
 
@@ -1084,6 +1092,10 @@ begin
   t^.kind := kind;
   t^.b := b;
   t^.e := e;
+  if kind = tsRecord then
+    listInit(t^.recAsserts)
+  else if kind = tsClass then
+    listInit(t^.classAsserts);
   newTypeSpec := t;
 end;
 

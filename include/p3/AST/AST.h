@@ -832,10 +832,27 @@ public:
   SourceLocation getBeginLoc() const { return Range.getBegin(); }
 };
 
+/// static assert(Cond, 'message') (objfpc): checked while compiling, where
+/// it stands; the message is optional. Among the declarations of a block
+/// (after the declaration After, or first if null), among its statements, or
+/// in a record or class body.
+struct StaticAssert {
+  SourceLocation Loc;
+  Expr *Cond = nullptr;
+  Expr *Msg = nullptr;
+  const Decl *After = nullptr;
+  SourceRange Range; ///< from `static` to the closing `)`
+};
+
 /// The empty statement, e.g. between `;;` or before `end`.
 class EmptyStmt final : public Stmt {
+  const StaticAssert *Assert = nullptr;
+
 public:
   explicit EmptyStmt(SourceLocation L) : Stmt(SK_Empty, SourceRange(L)) {}
+  /// A `static assert` among the statements: no code, checked by Sema.
+  const StaticAssert *getStaticAssert() const { return Assert; }
+  void setStaticAssert(const StaticAssert *A) { Assert = A; }
   static bool classof(const Stmt *S) { return S->getKind() == SK_Empty; }
 };
 
@@ -1545,6 +1562,7 @@ class RecordTypeSpec final : public TypeSpec {
   /// payloads, named Variant$Field.
   llvm::ArrayRef<UnionVariant> Variants;
   bool Union = false;
+  llvm::ArrayRef<StaticAssert> Asserts;
 
 public:
   RecordTypeSpec(SourceRange R, FieldList *Fields, bool Packed)
@@ -1568,6 +1586,9 @@ public:
   void setPackRecords(unsigned N) { PackRecords = N; }
   llvm::ArrayRef<Decl *> getMembers() const { return Members; }
   void setMembers(llvm::ArrayRef<Decl *> M) { Members = M; }
+  /// Checked once the record is complete.
+  llvm::ArrayRef<StaticAssert> getStaticAsserts() const { return Asserts; }
+  void setStaticAsserts(llvm::ArrayRef<StaticAssert> A) { Asserts = A; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Record; }
 };
 
@@ -1767,11 +1788,15 @@ public:
   llvm::ArrayRef<Decl *> getMembers() const { return Members; }
   void setMembers(llvm::ArrayRef<Decl *> M) { Members = M; }
   bool isForward() const { return Forward; }
+  /// Checked once the class is complete.
+  llvm::ArrayRef<StaticAssert> getStaticAsserts() const { return Asserts; }
+  void setStaticAsserts(llvm::ArrayRef<StaticAssert> A) { Asserts = A; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Class; }
 
 private:
   TypeSpec *ParentSpec = nullptr;
   llvm::ArrayRef<TypeSpec *> InterfaceSpecs;
+  llvm::ArrayRef<StaticAssert> Asserts;
 
 public:
 };
@@ -2678,17 +2703,6 @@ public:
 /// ISO 7185 block: declarations followed by the statement part. Decls keeps
 /// source order (const, type, var and routine declarations, interleaved in
 /// --mode=tp).
-/// static assert(Cond, 'message'); among the declarations of a block (objfpc):
-/// checked while compiling, where it stands (after the declaration After, or
-/// first if null); the message is optional.
-struct StaticAssert {
-  SourceLocation Loc;
-  Expr *Cond = nullptr;
-  Expr *Msg = nullptr;
-  const Decl *After = nullptr;
-  SourceRange Range; ///< from `static` to the closing `)`
-};
-
 class Block {
   llvm::ArrayRef<Decl *> Decls;
   llvm::ArrayRef<StaticAssert> Asserts;

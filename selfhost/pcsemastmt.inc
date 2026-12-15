@@ -7998,7 +7998,9 @@ var
   rt: PType;
 begin
   case s^.kind of
-    nkEmpty: ;
+    nkEmpty:
+      if s^.assertion <> nil then
+        checkStaticAssert(s^.assertion);
     nkCompound: visitSequence(s, s^.stmts);
     nkLabeled: visitLabeled(s);
     nkGoto: visitGoto(s);

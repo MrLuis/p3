@@ -453,6 +453,8 @@ struct Builder {
       fields(R->getFields(), Parent);
       for (Decl *M : R->getMembers())
         decl(M, Parent);
+      for (const StaticAssert &A : R->getStaticAsserts())
+        staticAssert(A);
       break;
     }
     case TypeSpec::TS_Routine: {
@@ -491,6 +493,8 @@ struct Builder {
         type(I);
       for (Decl *M : C->getMembers())
         decl(M, Parent);
+      for (const StaticAssert &A : C->getStaticAsserts())
+        staticAssert(A);
       break;
     }
     case TypeSpec::TS_Helper: {
@@ -533,11 +537,18 @@ struct Builder {
   // --- declarations -----------------------------------------------------
   bool InInterface = false; ///< a unit's interface: its routines are headings only
 
+  void staticAssert(const StaticAssert &A) {
+    expr(A.Cond);
+    expr(A.Msg);
+  }
+
   void block(Block *B, int Parent) {
     if (!B)
       return;
     for (Decl *D : B->getDecls())
       decl(D, Parent);
+    for (const StaticAssert &A : B->getStaticAsserts())
+      staticAssert(A);
     if (B->getBody())
       stmt(B->getBody());
   }
@@ -692,6 +703,10 @@ struct Builder {
     if (!S)
       return;
     switch (S->getKind()) {
+    case Stmt::SK_Empty:
+      if (const StaticAssert *A = llvm::cast<EmptyStmt>(S)->getStaticAssert())
+        staticAssert(*A);
+      break;
     case Stmt::SK_Compound: stmts(llvm::cast<CompoundStmt>(S)->getBody()); break;
     case Stmt::SK_ProcCall: {
       auto *C = llvm::cast<ProcCallStmt>(S);

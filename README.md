@@ -1401,11 +1401,12 @@ two generators (enumeration names, JSON) and compiletime constants.
 
 ## Static assertions
 
-`static assert(Condition, 'message');` (objfpc) is a declaration that checks a
-constant while compiling. It can stand wherever declarations can: in a
-program, in a unit's interface or implementation, and in a routine. It is
-checked where it stands, so it sees the constants and types declared before
-it. The message is optional.
+`static assert(Condition, 'message');` (objfpc) checks a constant while
+compiling. It can stand among declarations (in a program, in a unit's interface
+or implementation, and in a routine), among statements, and in a record or class
+body. Among declarations and statements it is checked where it stands, so it
+sees the constants and types declared before it. The message is optional, and a
+true assert generates no code.
 
 ```pascal
 type
@@ -1426,10 +1427,24 @@ const
 static assert(Length(Magic) = 4, 'the header holds four bytes');
 ```
 
-In a generic routine it is checked for each specialization, so it can depend
-on the type parameters (`static assert(Ord(High(T)) < 256);`); in a routine
-that nothing specializes it is not checked. Not done yet: a static assert
-cannot be written between statements, or in a class or record body.
+In a record or class body it is checked once the type is complete, so it can ask
+for the type's own size:
+
+```pascal
+type
+  TEntry = record
+    Key, Value: longword;
+    static assert(SizeOf(TEntry) = 8, 'the table is mapped from disk');
+  end;
+```
+
+It sees the constants and types nested in the body, but the fields are not in
+scope there: ask about the type (`SizeOf(TEntry)`), not about a field. An
+interface or a helper does not take one.
+
+In a generic routine, record or class it is checked for each specialization, so
+it can depend on the type parameters (`static assert(Ord(High(T)) < 256);`); in
+a generic that nothing specializes it is not checked.
 
 `SizeOf` of a type or a variable is a constant, of the target being compiled
 for, so it works in static asserts, `const` declarations and array bounds:

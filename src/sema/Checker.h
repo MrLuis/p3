@@ -699,6 +699,9 @@ class Checker : public StmtVisitor<Checker>,
 
   void declareConst(ConstDecl *C);
   void checkStaticAssert(const StaticAssert &A);
+  void checkStaticAsserts(llvm::ArrayRef<StaticAssert> Asserts);
+  /// The record whose static asserts wait until its name is declared.
+  const RecordTypeSpec *DeferredAsserts = nullptr;
   std::optional<uint64_t> sizeOfType(Type *T);
 
   /// The arguments of D's attributes must be constants. (An attribute names

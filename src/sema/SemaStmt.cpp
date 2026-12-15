@@ -144,7 +144,10 @@ bool Checker::checkLabel(CaseLabel *L, Type *SelTy, llvm::StringRef What){
 // Statements
 //===--------------------------------------------------------------------===//
 
-void Checker::visitEmptyStmt(EmptyStmt *){}
+void Checker::visitEmptyStmt(EmptyStmt *S){
+  if (const StaticAssert *A = S->getStaticAssert())
+    checkStaticAssert(*A);
+}
 
 
 void Checker::visitSequence(const void *Seq, llvm::ArrayRef<Stmt *> Body){

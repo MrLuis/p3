@@ -406,6 +406,12 @@ void Checker::checkStaticAssert(const StaticAssert &A){
 }
 
 
+void Checker::checkStaticAsserts(llvm::ArrayRef<StaticAssert> Asserts){
+  for (const StaticAssert &A : Asserts)
+    checkStaticAssert(A);
+}
+
+
 void Checker::declareAll(Block &B){
   // The static asserts, each where it stands: after the declaration before it.
   llvm::ArrayRef<StaticAssert> Asserts = B.getStaticAsserts();

@@ -1533,6 +1533,9 @@ Type *Checker::buildType(TypeSpec *TS){
                           " in a bitpacked record is not supported yet",
                       {F->getName().getRange()});
     }
+    // An anonymous record's asserts: it is complete.
+    if (RS != DeferredAsserts && RS != NamedAdvancedRecord)
+      checkStaticAsserts(RS->getStaticAsserts());
     return R;
   }
   }
@@ -1842,8 +1845,14 @@ void Checker::declareType(TypeDecl *TD){
   auto *RS = llvm::dyn_cast<RecordTypeSpec>(TD->getTypeSpec());
   if (RS && !RS->getMembers().empty() && !CurRoutine)
     return declareAdvancedRecord(TD, RS);
+  // A record's static asserts may name it: after it is declared.
+  const RecordTypeSpec *Saved = DeferredAsserts;
+  DeferredAsserts = RS;
   TD->setType(resolveType(TD->getTypeSpec(), typeDeclName(TD->getName())));
+  DeferredAsserts = Saved;
   declare(TD);
+  if (RS && !TD->getType()->isError())
+    checkStaticAsserts(RS->getStaticAsserts());
   if (auto *UT = llvm::dyn_cast_or_null<RecordType>(TD->getType());
       UT && UT->isUnion() && llvm::isa<RecordTypeSpec>(TD->getTypeSpec()))
     declareVariants(UT, nullptr); // (not an alias of a union: TA = TB)
