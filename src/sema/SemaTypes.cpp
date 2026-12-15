@@ -662,9 +662,26 @@ std::optional<Constant> Checker::fold(Expr *E){
     if (NameRefExpr *Ref = B->getConstRef()) // 'a' + 'b'
       return fold(Ref);
     auto L = fold(B->getLHS()), R = fold(B->getRHS());
-    if (!L || !R || L->Value.K == ConstValue::String ||
-        R->Value.K == ConstValue::String)
+    if (!L || !R)
       return std::nullopt;
+    if (L->Value.K == ConstValue::String || R->Value.K == ConstValue::String) {
+      // A comparison of a string with a string or a char, as when the
+      // program runs: by bytes, a prefix first. ('a' + 'b' is above.)
+      std::string SA, SB;
+      if (!constantText(B->getLHS(), SA) || !constantText(B->getRHS(), SB))
+        return std::nullopt;
+      int Cmp = llvm::StringRef(SA).compare(SB);
+      auto Is = [&](bool V) { return Constant{T, ConstValue::ordinal(V)}; };
+      switch (B->getOp()) {
+      case BinaryOp::Eq: return Is(Cmp == 0);
+      case BinaryOp::Ne: return Is(Cmp != 0);
+      case BinaryOp::Lt: return Is(Cmp < 0);
+      case BinaryOp::Le: return Is(Cmp <= 0);
+      case BinaryOp::Gt: return Is(Cmp > 0);
+      case BinaryOp::Ge: return Is(Cmp >= 0);
+      default: return std::nullopt;
+      }
+    }
     if (!T->isOrdinal() && !T->isReal())
       return std::nullopt; // 'a' + 'b': a string (not folded)
     bool IsReal = L->Value.K == ConstValue::Real || R->Value.K == ConstValue::Real;
@@ -749,6 +766,12 @@ std::optional<Constant> Checker::fold(Expr *E){
       if (IsHigh && isQWord(AT)) // 2^64-1: its 64 bits
         return Constant{T, ConstValue::ordinal(-1)};
       return Constant{T, ConstValue::ordinal(IsHigh ? Bd.Hi : Bd.Lo)};
+    }
+    if (BD->getBuiltinKind() == BuiltinKind::Length) { // of a string or char
+      std::string S;
+      if (!constantText(Call->getArgs()[0], S))
+        return std::nullopt;
+      return Constant{T, ConstValue::ordinal(static_cast<int64_t>(S.size()))};
     }
     auto V = fold(Call->getArgs()[0]);
     if (!V || V->Value.K == ConstValue::String)

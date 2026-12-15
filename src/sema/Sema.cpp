@@ -393,9 +393,7 @@ void Checker::checkStaticAssert(const StaticAssert &A){
   std::string Msg;
   if (A.Msg) {
     auto M = evaluateConstant(A.Msg, "the message of a static assert");
-    if (M && M->Value.K == ConstValue::String)
-      Msg = M->Value.Str.str();
-    else if (M)
+    if (M && !constantText(A.Msg, Msg)) // a string, or a string of one char
       Diags.error(A.Msg->getBeginLoc(),
                   "the message of a static assert must be a string",
                   {A.Msg->getRange()});

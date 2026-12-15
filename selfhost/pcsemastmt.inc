@@ -8343,6 +8343,19 @@ begin
   end;
 end;
 
+function constantName(e: PNode; var s: PName): boolean;
+var
+  b: TBuf;
+  found: boolean;
+begin
+  bufInit(b);
+  found := constantText(e, b);
+  if found then
+    s := internChars(b.data, 0, b.len);
+  bufFree(b);
+  constantName := found;
+end;
+
 { e = A + B of string or char constants: the constant it is (a hidden
   constant declaration e refers to); its type, or nil if it is not one }
 function foldConcatenation(e: PNode): PType;

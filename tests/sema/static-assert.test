@@ -14,6 +14,18 @@
 ; ERR: errors.pas:8:15: error: use of undeclared identifier 'Later'
 ; ERR: errors.pas:11:15: error: the condition of a static assert must be a constant
 ; ERR: errors.pas:18:1: error: static assertion failed: inside a routine
+; ERR: errors.pas:25:1: error: static assertion failed: x
+; ERR: errors.pas:26:1: error: static assertion failed: abc
+; a typed constant is a variable, not a constant
+; ERR: errors.pas:27:15: error: the condition of a static assert must be a constant
+; ERR: errors.pas:28:15: error: the condition of a static assert must be a constant
+; in a generic routine, for each specialization; never, if there is none
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/generic.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=GEN
+; GEN: generic.pas:4:1: error: static assertion failed: T is too big
+; GEN: note: in the specialization 'Small<word>'
+; GEN: generic.pas:9:1: error: static assertion failed: does not depend on T
+; GEN: note: in the specialization 'Never<byte>'
+; GEN-NOT: static assertion failed
 ; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/unit1.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=UNIT
 ; UNIT: unit1.pas:6:1: error: static assertion failed: the interface size is too small
 ; UNIT: unit1.pas:10:1: error: static assertion failed: the implementation mask
