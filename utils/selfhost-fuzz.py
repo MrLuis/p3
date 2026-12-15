@@ -205,8 +205,15 @@ class Fuzzer:
             if made is None:
                 return None
             path, mode, src, how = made
-            results = [self.compile(c, path, mode, src, how, tmp)
-                       for c in (self.args.ref, self.args.new)]
+            results = []
+            for c in (self.args.ref, self.args.new):
+                results.append(self.compile(c, path, mode, src, how, tmp))
+                # (a unit compiled with -c leaves its object and its .p3i:
+                # the second compiler would take them as up to date and
+                # skip the unit, and with it its warnings)
+                for name in os.listdir(tmp):
+                    if os.path.join(tmp, name) != path:
+                        os.remove(os.path.join(tmp, name))
             with open(path, "rb") as f:
                 data = f.read()
         found = []
