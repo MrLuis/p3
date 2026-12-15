@@ -835,6 +835,20 @@ procedure stmt(s: PNode); forward;
 procedure decl(d: PDecl; parent: longint); forward;
 procedure block(blk: PBlock; parent: longint); forward;
 
+procedure staticAssert(a: PStaticAssert);
+begin
+  expr(a^.cond);
+  expr(a^.msg);
+end;
+
+procedure staticAsserts(const l: TPtrList);
+var
+  i: longint;
+begin
+  for i := 0 to l.count - 1 do
+    staticAssert(PStaticAssert(listGet(l, i)));
+end;
+
 procedure stmts(const l: TPtrList);
 var
   i: longint;
@@ -931,6 +945,7 @@ begin
       begin
         fields(ts^.fields, parent);
         members(ts^.recMembers, parent);
+        staticAsserts(ts^.recAsserts);
       end;
     tsRoutine:
       begin
@@ -964,6 +979,7 @@ begin
         typeSpec(ts^.classParentSpec, -1);
         typeSpecs(ts^.classIntfSpecs);
         members(ts^.memberList, parent);
+        staticAsserts(ts^.classAsserts);
       end;
     tsHelper:
       begin
@@ -1179,6 +1195,7 @@ begin
     exit;
   for i := 0 to blk^.decls.count - 1 do
     decl(PDecl(listGet(blk^.decls, i)), parent);
+  staticAsserts(blk^.asserts);
   if blk^.body <> nil then
     stmt(blk^.body);
 end;
@@ -1219,6 +1236,9 @@ begin
   if s = nil then
     exit;
   case s^.kind of
+    nkEmpty:
+      if s^.assertion <> nil then
+        staticAssert(s^.assertion);
     nkCompound: stmts(s^.stmts);
     nkProcCall:
       begin

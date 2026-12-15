@@ -1,6 +1,7 @@
 ; static assert(Condition, 'message'); (objfpc): a constant boolean checked
 ; while compiling, where it stands among the declarations of a program, a
-; unit's interface or implementation, or a routine. The message is optional.
+; unit's interface or implementation, or a routine, among the statements, or in
+; a record or class body. The message is optional.
 ; RUN: %p3 --mode=objfpc -c %S/Inputs/static-assert/ok.pas -o %t.o
 ; the formatter keeps them at the level of the declaration parts
 ; RUN: %p3-project fmt --check %S/Inputs/static-assert/ok.pas
@@ -36,6 +37,31 @@
 ; SIZE: sizeof-errors.pas:8:15: error: the condition of a static assert must be a constant
 ; SIZE: sizeof-errors.pas:13:1: error: static assertion failed: T is too big
 ; SIZE: note: in the specialization 'Small<TRec>'
+; among the statements and in record and class bodies
+; RUN: %p3 --mode=objfpc %S/Inputs/static-assert/positions.pas -o %t.pos
+; RUN: %t.pos | FileCheck %s --check-prefix=POS --match-full-lines
+; POS: 4
+; POS-NEXT: 1
+; POS-NEXT: 1TRUE
+; RUN: %p3-project fmt --check %S/Inputs/static-assert/fmt.pas
+; a record's and a class's are checked once the type is complete (a record's
+; after its name is declared), a generic one's for each specialization
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/positions-errors.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=POSERR
+; POSERR: positions-errors.pas:5:5: error: static assertion failed: plain
+; POSERR: positions-errors.pas:8:5: error: static assertion failed: class
+; POSERR: positions-errors.pas:15:19: error: use of undeclared identifier 'Later'
+; POSERR: positions-errors.pas:12:5: error: static assertion failed: box of a big T
+; POSERR: note: in the specialization 'TBox<int64>'
+; POSERR: positions-errors.pas:25:3: error: static assertion failed: main
+; POSERR: positions-errors.pas:26:17: error: the condition of a static assert must be a constant
+; POSERR: positions-errors.pas:20:3: error: static assertion failed: G of a big T
+; POSERR: note: in the specialization 'G<int64>'
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/syntax.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=SYN
+; SYN: syntax.pas:3:46: error: expected ';' after 'static assert(...)'
+; SYN: syntax.pas:4:27: error: expected '(' after 'static assert'
+; SYN: syntax.pas:5:33: error: expected ')' after the static assert
+; SYN: syntax.pas:7:16: error: expected '(' after 'static assert'
+; SYN: syntax.pas:8:22: error: expected ';' between statements
 ; not in Turbo Pascal mode
 ; RUN: not %p3 --mode=tp -c %S/Inputs/static-assert/tp.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=TP
 ; TP: tp.pas:3:

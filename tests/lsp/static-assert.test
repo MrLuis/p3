@@ -1,0 +1,17 @@
+; p3-lsp: the names in static asserts are references, among the declarations,
+; among the statements, and in record and class bodies.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/static-assert/. %t
+; RUN: %lsp-session %t %S/Inputs/static-assert.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; CHECK: "diagnostics": []
+; Size: its declaration, then lines 3, 6, 7, 10 and 13 (from 0)
+; CHECK: "id": 2
+; CHECK-SAME: "line": 2
+; CHECK-SAME: "line": 3
+; CHECK-SAME: "line": 6
+; CHECK-SAME: "line": 7
+; CHECK-SAME: "line": 10
+; CHECK-SAME: "line": 13
+; CHECK: exit: 0

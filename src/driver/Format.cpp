@@ -505,6 +505,12 @@ class Layout {
     Out += G.drop_front(NL + 1);
   }
 
+  /// Is the word at I the `static` of a `static assert(...)`?
+  bool staticAssert(size_t I) const {
+    return word(I, "static") && nextCode(I) < T.size() &&
+           word(nextCode(I), "assert");
+  }
+
   /// Does the word at I end the var/const/type section on top?
   bool endsDecl(size_t I) const {
     const std::string &Wd = W[I];
@@ -515,8 +521,7 @@ class Layout {
                        "operator", "var", "const", "type", "label", "uses",
                        "threadvar", "resourcestring", "exports", "class"})) ||
            (word(I, "generic") && atDeclStart() && routineWord(nextCode(I))) ||
-           (word(I, "static") && atDeclStart() && nextCode(I) < T.size() &&
-            word(nextCode(I), "assert")); // static assert(...);
+           (atDeclStart() && staticAssert(I));
   }
 
   /// `unsafe ... end`, `checked ... end`, `unchecked ... end`, `scope ...
@@ -587,7 +592,8 @@ public:
       // a directive line of a routine's header (cdecl; external 'lib';)
       bool HeaderDirective = false;
       if (Structural && First) {
-        HeaderDirective = InHeader && prevSym(";") &&
+        // (`static;` is a directive, `static assert` is not)
+        HeaderDirective = InHeader && prevSym(";") && !staticAssert(I) &&
                     oneOf(Wd, {"external", "cdecl", "stdcall", "register", "pascal",
                                "safecall", "overload", "inline", "forward", "varargs",
                                "virtual", "override", "abstract", "reintroduce",
@@ -617,6 +623,10 @@ public:
           pop();
         } else if (Wd == "until") {
           if (topIs(Ctx::Repeat))
+            pop();
+        } else if (atDeclStart() && staticAssert(I)) {
+          // back to the level of the declarations, or of the record
+          while (topIs(Ctx::Decl) || topIs(Ctx::Variant))
             pop();
         } else if (topIs(Ctx::Decl) && endsDecl(I)) {
           pop();

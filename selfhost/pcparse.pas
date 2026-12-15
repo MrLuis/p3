@@ -810,37 +810,72 @@ begin
                         (peekKind = tkIdentifier) and nameEquals(peekTok.name, 'assert');
 end;
 
-{ staticassert = "static" "assert" "(" expr [ "," expr ] ")" ";" . }
-procedure parseStaticAssert(const decls: TPtrList);
-var
-  a: PStaticAssert;
+{ staticassert = "static" "assert" "(" expr [ "," expr ] ")" . }
+function parseStaticAssertHead(a: PStaticAssert): boolean;
 begin
-  a := PStaticAssert(arenaAlloc(sizeof(TStaticAssert)));
   a^.loc := consumeToken; { static }
   consumeToken;           { assert }
   a^.after := nil;
-  if decls.count > 0 then
-    a^.after := PDecl(listGet(decls, decls.count - 1));
   a^.cond := nil;
   a^.msg := nil;
+  a^.e := a^.loc;
   if not expect(tkLParen, 'after ''static assert''') then
-  begin
-    skipUntil([tkSemi, tkKwBegin]);
-    tryConsume(tkSemi);
-    exit;
-  end;
+    exit(false);
   a^.cond := parseExpression;
   if tryConsume(tkComma) then
     a^.msg := parseExpression;
   a^.e := tokenEnd(tok);
-  if not expect(tkRParen, 'after the static assert') or
-     not expect(tkSemi, 'after ''static assert(...)''') then
+  parseStaticAssertHead := expect(tkRParen, 'after the static assert');
+end;
+
+function newStaticAssert: PStaticAssert;
+begin
+  newStaticAssert := PStaticAssert(arenaAlloc(sizeof(TStaticAssert)));
+end;
+
+{ Among declarations and members, a ';' ends it. }
+procedure parseStaticAssert(const decls: TPtrList);
+var
+  a: PStaticAssert;
+  ok: boolean;
+begin
+  a := newStaticAssert;
+  ok := parseStaticAssertHead(a);
+  if ok then
+    ok := expect(tkSemi, 'after ''static assert(...)''');
+  if not ok then
   begin
     skipUntil([tkSemi, tkKwBegin]);
     tryConsume(tkSemi);
   end;
+  if decls.count > 0 then
+    a^.after := PDecl(listGet(decls, decls.count - 1));
   if a^.cond <> nil then
     listAdd(pendingAsserts, a);
+end;
+
+{ The static asserts at this point of a record or class body, added to
+  asserts. }
+procedure parseMemberAsserts(var asserts: TPtrList);
+var
+  a: PStaticAssert;
+  ok: boolean;
+begin
+  while startsStaticAssert and not diagShouldStop do
+  begin
+    a := newStaticAssert;
+    ok := parseStaticAssertHead(a);
+    { (the ';' may be left out before 'end') }
+    if ok and not tryConsume(tkSemi) and (tok.kind <> tkKwEnd) then
+      ok := expect(tkSemi, 'after ''static assert(...)''');
+    if not ok then
+    begin
+      skipUntil([tkSemi, tkKwEnd]);
+      tryConsume(tkSemi);
+    end;
+    if a^.cond <> nil then
+      listAdd(asserts, a);
+  end;
 end;
 
 { unit = "unit" ident ";" "interface" [usesList] decls
@@ -2243,7 +2278,8 @@ begin
   cc := ccDefault;
   hf := 0;
   hm := nil;
-  while (tok.kind = tkIdentifier) or (tok.kind = tkKwInline) do
+  while ((tok.kind = tkIdentifier) and not startsStaticAssert) or
+        (tok.kind = tkKwInline) do
   begin
     if parseSeparatedHint(hf, hm) then
       continue;
@@ -3515,7 +3551,9 @@ var
   className, intfName: TIdent;
   intfNames, pending: TPtrList;
   attrStart: longint;
+  asserts: TPtrList;
 begin
+  listInit(asserts);
   parseClassType := nil;
   classLoc := consumeToken; { 'class' }
   listInit(members);
@@ -3583,6 +3621,11 @@ begin
         failed := true;
         break;
       end;
+      continue;
+    end;
+    if startsStaticAssert then
+    begin
+      parseMemberAsserts(asserts);
       continue;
     end;
     if startsGeneric then { generic function M<T>(...) }
@@ -3829,6 +3872,7 @@ begin
   end;
   ts := classSpec(start, prevTokEnd, parentName, members, false);
   ts^.interfaceNames := intfNames;
+  ts^.classAsserts := asserts;
   ts^.classParentSpec := parentSpec;
   if anySpec then
     ts^.classIntfSpecs := intfSpecs;
@@ -4962,7 +5006,8 @@ begin
   parseArrayType := ts;
 end;
 
-function parseFieldList(close: TTokenKind): PFieldList; forward;
+{ (asserts: where a record's body takes static asserts, else nil) }
+function parseFieldList(close: TTokenKind; asserts: PPtrList): PFieldList; forward;
 function parseVariantPart(close: TTokenKind): PVariantPart; forward;
 
 // advancedRecord = "record" { visibility | "var" | identList ":" type ";"
@@ -4987,6 +5032,7 @@ var
   fl: PFieldList;
   pending: TPtrList;
   fixedStart, memberStart: longint;
+  asserts: TPtrList;
 
   { the pending attributes go to what was added since they were read }
   procedure flushAttrs;
@@ -5012,6 +5058,7 @@ var
 
 begin
   parseAdvancedRecord := nil;
+  listInit(asserts);
   listInit(fixed);
   listInit(members);
   vp := nil;
@@ -5037,6 +5084,11 @@ begin
         failed := true;
         break;
       end;
+      continue;
+    end;
+    if startsStaticAssert then
+    begin
+      parseMemberAsserts(asserts);
       continue;
     end;
     if startsGeneric then { generic function M<T>(...) }
@@ -5153,6 +5205,7 @@ begin
         failed := true
       else
         tryConsume(tkSemi);
+      parseMemberAsserts(asserts);
       break; { the variant part is last }
     end;
     if tok.kind = tkKwDestructor then
@@ -5305,6 +5358,7 @@ begin
   ts^.recPacked := packed_;
   ts^.recMembers := members;
   ts^.recUnion := false;
+  ts^.recAsserts := asserts;
   parseAdvancedRecord := ts;
 end;
 
@@ -5316,6 +5370,7 @@ var
   ts: PTypeSpec;
   readOnly: boolean;
   moveOnly: boolean;
+  asserts: TPtrList;
 begin
   parseRecordTypeBody := nil;
   recordLoc := consumeToken; { 'record' }
@@ -5351,7 +5406,8 @@ begin
     end;
     exit(ts);
   end;
-  fields := parseFieldList(tkKwEnd);
+  listInit(asserts);
+  fields := parseFieldList(tkKwEnd, @asserts);
   if fields = nil then
   begin
     if recordBodySkipped then { (methods without the mode switch) }
@@ -5370,6 +5426,7 @@ begin
   ts^.recReadOnly := readOnly;
   ts^.recMoveOnly := moveOnly;
   ts^.recUnion := false;
+  ts^.recAsserts := asserts;
   parseRecordTypeBody := ts;
 end;
 
@@ -5387,7 +5444,7 @@ end;
 
 // fieldList = [ identList ":" type { ";" identList ":" type } ]
 // [ ";" variantPart ] [ ";" ] .
-function parseFieldList(close: TTokenKind): PFieldList;
+function parseFieldList(close: TTokenKind; asserts: PPtrList): PFieldList;
 var
   hf: longint;
   hm: PName;
@@ -5404,6 +5461,11 @@ begin
   listInit(pending);
   while (tok.kind = tkIdentifier) or (tok.kind = tkLSquare) do
   begin
+    if (asserts <> nil) and startsStaticAssert then
+    begin
+      parseMemberAsserts(asserts^);
+      continue;
+    end;
     if not parseAttributes(pending) then
       exit;
     if tok.kind <> tkIdentifier then
@@ -5453,6 +5515,8 @@ begin
       exit;
     tryConsume(tkSemi);
   end;
+  if asserts <> nil then { (after the variant part) }
+    parseMemberAsserts(asserts^);
 
   if tok.kind <> close then
   begin
@@ -5509,7 +5573,7 @@ begin
   if not expect(tkKwOf, 'after variant tag') then
     exit;
 
-  while (tok.kind <> close) and (tok.kind <> tkEof) do
+  while (tok.kind <> close) and (tok.kind <> tkEof) and not startsStaticAssert do
   begin
     listInit(labels);
     repeat
@@ -5523,7 +5587,7 @@ begin
     lparen := tok.loc;
     if not expect(tkLParen, 'before variant fields') then
       exit;
-    fields := parseFieldList(tkRParen);
+    fields := parseFieldList(tkRParen, nil);
     if fields = nil then
       exit;
     if not expect(tkRParen, 'after variant fields') then
@@ -6450,6 +6514,7 @@ end;
 
 function parseStatementImpl: PNode;
 var
+  sa: PStaticAssert;
   gotoLoc, start, l: TLoc;
   lbl: TIdent;
   n, body: PNode;
@@ -6465,7 +6530,18 @@ begin
     tkIdentifier:
       begin
         stmtTokens := savedStmtToks; { (not a designator's) }
-        n := parseAsyncStatement;
+        n := nil;
+        if startsStaticAssert then { (the statement sequence has its ';') }
+        begin
+          n := emptyStmt(tok.loc);
+          sa := newStaticAssert;
+          if not parseStaticAssertHead(sa) then
+            skipUntil([tkSemi, tkKwEnd]);
+          if sa^.cond <> nil then
+            n^.assertion := sa;
+        end;
+        if n = nil then
+          n := parseAsyncStatement;
         if n = nil then
         begin
           if startsCheckedBlock then

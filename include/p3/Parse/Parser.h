@@ -118,6 +118,11 @@ class Parser {
   llvm::ArrayRef<StaticAssert> takeStaticAsserts(size_t Mark);
   bool startsStaticAssert();
   void parseStaticAssert(llvm::ArrayRef<Decl *> Before);
+  /// `static assert(Cond [, Msg])`, without the ';'; false after an error.
+  bool parseStaticAssertHead(StaticAssert &A);
+  /// The static asserts at this point of a record or class body, added to
+  /// Asserts.
+  void parseMemberAsserts(llvm::SmallVectorImpl<StaticAssert> &Asserts);
   unsigned HiddenTypes = 0;
   unsigned HiddenLambdas = 0;
   Expr *parseLambda();
@@ -287,7 +292,10 @@ class Parser {
   TypeSpec *parseTypeHelper(SourceLocation Start, bool Record = false);
   bool parseClassVarNames(llvm::SmallVectorImpl<Decl *> &Members,
                           Visibility Vis);
-  FieldList *parseFieldList(tok::TokenKind Close);
+  /// (Asserts: where a record's body takes static asserts.)
+  FieldList *parseFieldList(
+      tok::TokenKind Close,
+      llvm::SmallVectorImpl<StaticAssert> *Asserts = nullptr);
   VariantPart *parseVariantPart(tok::TokenKind Close);
 
   // Statements

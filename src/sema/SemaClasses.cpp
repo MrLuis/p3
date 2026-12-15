@@ -654,8 +654,10 @@ void Checker::declareAdvancedRecord(TypeDecl *TD, RecordTypeSpec *RS){
   TD->setType(T);
   declare(TD); // its methods' headings may name it
   Cur = &MemberScope;
-  if (auto *RT = llvm::dyn_cast<RecordType>(T))
+  if (auto *RT = llvm::dyn_cast<RecordType>(T)) {
     defineRecordMembers(RT, RS);
+    checkStaticAsserts(RS->getStaticAsserts()); // with its nested names
+  }
   Cur = SavedScope;
   NestPrefix = SavedPrefix;
 }
@@ -1782,11 +1784,11 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
   }
   PendingClasses.resize(PendingClassMark);
   resolvePendingPointersFrom(PendingPointerMark);
-  Cur = SavedScope;
-  NestPrefix = SavedPrefix;
   C->define(Parent, Ctx.copyArray<Decl *>(Members),
             Ctx.copyArray<FieldDecl *>(Fields),
             Ctx.copyArray<RoutineDecl *>(VTable), CurModule);
+  Cur = SavedScope;
+  NestPrefix = SavedPrefix;
   // The interfaces: the parent's (with this class's overrides), then its own.
   llvm::SmallVector<InterfaceImpl, 4> Impls;
   for (const InterfaceImpl &PI : Parent->getInterfaces())
@@ -1795,6 +1797,10 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
     if (!Parent->findInterface(I))
       Impls.push_back({I, implementInterface(C, I, Where)});
   C->setInterfaces(Ctx.copyArray<InterfaceImpl>(Impls));
+  // The class is complete; its nested names are still in scope.
+  Cur = &MemberScope;
+  checkStaticAsserts(CS->getStaticAsserts());
+  Cur = SavedScope;
 }
 
 

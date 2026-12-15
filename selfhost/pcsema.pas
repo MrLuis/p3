@@ -149,6 +149,8 @@ var
   { the advanced record being declared by a type declaration (records with
     methods must be named, so others are rejected) }
   namedAdvancedRecord: PTypeSpec;
+  { the record whose static asserts wait until its name is declared }
+  deferredAsserts: PTypeSpec;
   { what a typed constant's or initialized variable's value is called in
     diagnostics (... must be a constant) }
   constInitWhat: string;
@@ -4724,6 +4726,7 @@ end;
 
 function checkLabel(l: PCaseLabel; selTy: PType; const what: string): boolean; forward;
 function resolveType(ts: PTypeSpec; declName: PName): PType; forward;
+procedure checkStaticAsserts(const asserts: TPtrList); forward;
 function lookupMemberPath(const quals: TPtrList; const name: TIdent): PDecl; forward;
 function vectorScalarBytes(t: PType): longint; forward;
 function booleanVector(n: int64; scalable: boolean): PType; forward;
@@ -5570,6 +5573,9 @@ begin
             end;
           end;
         end;
+        { an anonymous record's asserts: it is complete }
+        if (ts <> deferredAsserts) and (ts <> namedAdvancedRecord) then
+          checkStaticAsserts(ts^.recAsserts);
         buildType := t;
       end;
     tsClass:
@@ -5897,6 +5903,8 @@ begin
 end;
 
 procedure declareType(td: PDecl);
+var
+  ts, saved: PTypeSpec;
 begin
   checkTypeAttributes(td);
   if td^.tgGeneric then
@@ -5925,8 +5933,15 @@ begin
     declareInterface(td);
     exit;
   end;
+  { a record's static asserts may name it: after it is declared }
+  ts := td^.typeSpec;
+  saved := deferredAsserts;
+  deferredAsserts := ts;
   td^.declType := resolveType(td^.typeSpec, typeDeclName(td^.ident));
+  deferredAsserts := saved;
   declare(td);
+  if (ts^.kind = tsRecord) and not isError(td^.declType) then
+    checkStaticAsserts(ts^.recAsserts);
   if (td^.declType^.kind = tyRecord) and td^.declType^.isUnionRecord and
      (td^.typeSpec^.kind = tsRecord) then
     declareVariants(td^.declType, nil); { (not an alias of a union: TA = TB) }
@@ -7277,7 +7292,7 @@ var
   i, k, j: longint;
   m, prev, inh, defaultProp, overloadOf, td, fwd: PDecl;
   pi: PInterfaceImpl;
-  savedScope: PScope;
+  savedScope, memberScope: PScope;
   savedPrefix: PName;
   pendingClassMark, pendingPointerMark: longint;
 
@@ -7383,7 +7398,8 @@ begin
     so are the ancestors' }
   savedScope := cur;
   savedPrefix := nestPrefix;
-  cur := newScope(newNestedScope(cur, parentClass));
+  memberScope := newScope(newNestedScope(cur, parentClass));
+  cur := memberScope;
   nestPrefix := c^.declName;
   pendingClassMark := pendingClasses.count;
   pendingPointerMark := pendingPointers.count;
@@ -7561,6 +7577,10 @@ begin
       listAdd(impls, implementInterface(c, it, PIdent(listGet(listedWhere, k))));
   end;
   c^.classInterfaces := impls;
+  { the class is complete; its nested names are still in scope }
+  cur := memberScope;
+  checkStaticAsserts(ts^.classAsserts);
+  cur := savedScope;
 end;
 
 { The default property of c or its nearest ancestor declaring one. }
@@ -7926,7 +7946,10 @@ begin
   declare(td); { its methods' headings may name it }
   cur := memberScope;
   if t^.kind = tyRecord then
+  begin
     defineRecordMembers(t, td^.typeSpec);
+    checkStaticAsserts(td^.typeSpec^.recAsserts); { with its nested names }
+  end;
   cur := savedScope;
   nestPrefix := savedPrefix;
 end;
@@ -12768,6 +12791,14 @@ begin
   end;
 end;
 
+procedure checkStaticAsserts(const asserts: TPtrList);
+var
+  i: longint;
+begin
+  for i := 0 to asserts.count - 1 do
+    checkStaticAssert(PStaticAssert(listGet(asserts, i)));
+end;
+
 procedure declareAll(b: PBlock);
 var
   i, j: longint;
@@ -14811,6 +14842,7 @@ end;
 procedure semaInit(m: TLangMode; safe: TSafeLevel);
 begin
   layoutForget;
+  deferredAsserts := nil;
   mode := m;
   safeLevel := safe;
   bufInit(msg);

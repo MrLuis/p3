@@ -831,6 +831,13 @@ begin
 end;
 
 { Does the word at i end the var/const/type section on top? }
+{ Is the word at i the static of a static assert(...)? }
+function staticAssert(i: longint): boolean;
+begin
+  staticAssert := wordIs(i, 'static') and (nextCode(i) < toks.count) and
+                  wordIs(nextCode(i), 'assert');
+end;
+
 function endsDecl(i: longint): boolean;
 begin
   endsDecl := wordIn(i, '|begin|implementation|initialization|finalization|asm|') or
@@ -838,8 +845,7 @@ begin
                wordIn(i, '|procedure|function|constructor|destructor|operator|var|' +
                       'const|type|label|uses|threadvar|resourcestring|exports|class|')) or
               (wordIs(i, 'generic') and atDeclStart and routineWord(nextCode(i))) or
-              (wordIs(i, 'static') and atDeclStart and (nextCode(i) < toks.count) and
-               wordIs(nextCode(i), 'assert')); { static assert(...); }
+              (atDeclStart and staticAssert(i));
 end;
 
 { unsafe ... end, checked ... end, unchecked ... end, scope ... end: blocks of
@@ -939,7 +945,8 @@ begin
     headerDirective := false;
     if structural and isFirst then
     begin
-      headerDirective := inHeader and prevSym(';') and
+      { (static; is a directive, static assert is not) }
+      headerDirective := inHeader and prevSym(';') and not staticAssert(i) and
         inList(wd, '|external|cdecl|stdcall|register|pascal|safecall|overload|inline|' +
                'forward|varargs|virtual|override|abstract|reintroduce|static|export|' +
                'assembler|dynamic|message|final|nostackframe|compiletime|noreturn|');
@@ -977,6 +984,12 @@ begin
       else if wd = 'until' then
       begin
         if topIs(cxRepeat) then
+          pop;
+      end
+      else if atDeclStart and staticAssert(i) then
+      begin
+        { back to the level of the declarations, or of the record }
+        while topIs(cxDecl) or topIs(cxVariant) do
           pop;
       end
       else if topIs(cxDecl) and endsDecl(i) then
