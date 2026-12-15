@@ -4994,7 +4994,7 @@ begin
   begin
     case d^.builtin of
       bkWrite, bkWriteln, bkHalt, bkBreak, bkContinue,
-      bkSizeOf, bkLow, bkHigh, bkAssigned, bkParamCount, bkParamStr,
+      bkSizeOf, bkOffsetOf, bkLow, bkHigh, bkAssigned, bkParamCount, bkParamStr,
       bkExceptAddr, bkLength, bkCopy, bkSlice, bkPos, bkConcat, bkUpCase,
       bkEof, bkEoln, bkFilePos, bkFileSize, bkGetFileHandle,
       bkAbs, bkSqr, bkOdd, bkOrd, bkChr, bkSucc, bkPred,
@@ -5617,7 +5617,7 @@ end;
 function aliasWriteUnsafeBuiltin(bk: TBuiltinKind): boolean;
 begin
   aliasWriteUnsafeBuiltin := not (bk in [bkLength, bkCopy, bkPos, bkConcat,
-    bkOrd, bkChr, bkHigh, bkLow, bkSizeOf, bkAssigned, bkSucc, bkPred, bkAbs,
+    bkOrd, bkChr, bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkAssigned, bkSucc, bkPred, bkAbs,
     bkSqr, bkOdd, bkUpCase, bkInc, bkDec, bkSetLength, bkWrite, bkWriteln,
     bkBreak, bkContinue, bkExit, bkHalt,
     bkDoubleToBits, bkBitsToDouble, bkPointerAddress, bkSpanToString]);
@@ -8828,7 +8828,7 @@ begin
         if (d = nil) or (d^.kind <> dkBuiltin) then
           exit(false);
         if not (d^.builtin in [bkLength, bkCopy, bkPos, bkConcat, bkOrd, bkChr,
-                               bkHigh, bkLow, bkSizeOf, bkAssigned, bkSucc,
+                               bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkAssigned, bkSucc,
                                bkPred, bkAbs, bkSqr, bkOdd,
                                bkDoubleToBits, bkBitsToDouble,
                                bkPointerAddress, bkSpanToString]) then
@@ -9228,7 +9228,7 @@ var
   function isReadOnlyQueryBuiltin(bk: TBuiltinKind): boolean;
   begin
     isReadOnlyQueryBuiltin := bk in [bkLength, bkCopy, bkPos, bkConcat, bkOrd,
-      bkChr, bkHigh, bkLow, bkSizeOf, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr,
+      bkChr, bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr,
       bkOdd, bkUpCase, bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
       bkSpanToString];
   end;

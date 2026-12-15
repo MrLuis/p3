@@ -1,7 +1,9 @@
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
-{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/main.pas", "languageId": "p3", "version": 1, "text": "program main;\nconst\n  Size = 8;\nstatic assert(Size = 8);\ntype\n  TRec = record\n    a: array[1..Size] of byte;\n    static assert(SizeOf(TRec) = Size);\n  end;\n  TObj = class\n    static assert(Size > 0);\n  end;\nbegin\n  static assert(Size < 9);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/main.pas", "languageId": "p3", "version": 1, "text": "program main;\nconst\n  Size = 8;\nstatic assert(Size = 8);\ntype\n  TRec = record\n    a: array[1..Size] of byte;\n    static assert(SizeOf(TRec) = Size);\n  end;\n  TObj = class\n    static assert(Size > 0);\n  end;\nbegin\n  static assert(Size < 9);\n  static assert(OffsetOf(TRec, a) = 0);\nend.\n"}}}
 wait textDocument/publishDiagnostics
 # the references of Size, in the asserts too: declarations, records, classes, statements
 {"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 2, "character": 3}, "context": {"includeDeclaration": true}}}
-{"jsonrpc": "2.0", "id": 3, "method": "shutdown"}
+# the references of the field a: its declaration and OffsetOf's name
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 6, "character": 4}, "context": {"includeDeclaration": true}}}
+{"jsonrpc": "2.0", "id": 5, "method": "shutdown"}
 {"jsonrpc":"2.0","method":"exit"}

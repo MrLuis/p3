@@ -1492,6 +1492,37 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return Ctx.getInt64Type();
   }
+  case BuiltinKind::OffsetOf: { // OffsetOf(T, Field): T a record or a variable
+    if (!Arity(2))
+      return errorType();
+    Type *T = checkTypeOrValue(Args[0]);
+    if (T->isError())
+      return errorType();
+    auto *RT = llvm::dyn_cast<RecordType>(T);
+    if (!RT || RT->isBitPacked()) { // (a bitpacked field may start in a byte)
+      Diags.error(Args[0]->getBeginLoc(),
+                  RT ? "'offsetof' cannot be applied to a bitpacked record"
+                     : "'offsetof' needs a record, not " + quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    auto *N = llvm::dyn_cast<NameRefExpr>(Args[1]); // a name, not looked up
+    if (!N) {
+      Diags.error(Args[1]->getBeginLoc(), "'offsetof' needs the name of a field",
+                  {Args[1]->getRange()});
+      return errorType();
+    }
+    const Identifier &F = N->getName();
+    FieldDecl *FD = RT->findField(F.Name);
+    if (!FD) {
+      Diags.error(F.Loc, "no field named '" + F.Spelling + "' in " + quoted(RT),
+                  {F.getRange()});
+      return errorType();
+    }
+    N->setDecl(FD);
+    N->setType(FD->getType());
+    return Ctx.getInt64Type();
+  }
   case BuiltinKind::Low:
   case BuiltinKind::High: {
     if (!Arity(1))

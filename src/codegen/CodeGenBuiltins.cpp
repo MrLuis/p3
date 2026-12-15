@@ -1749,6 +1749,10 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     return B.CreateCall(fileRuntime("__pas_file_handle", B.getInt32Ty(),
                                     {B.getPtrTy()}),
                         {loadFile(emitAddress(E->getArgs()[0]))}, "handle");
+  case BuiltinKind::OffsetOf: // neither argument is evaluated
+    sizeOf(E->getArgs()[0]->getType()); // (lays the record out)
+    return B.getInt64(FieldOffsets.lookup(llvm::cast<FieldDecl>(
+        llvm::cast<NameRefExpr>(E->getArgs()[1])->getDecl())));
   case BuiltinKind::SizeOf: // the argument is not evaluated
     if (auto *OA = llvm::dyn_cast<OpenArrayType>(E->getArgs()[0]->getType()))
       return B.CreateMul(openCount(openDescriptor(E->getArgs()[0])),

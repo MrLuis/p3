@@ -1465,6 +1465,14 @@ var
 An open array's `SizeOf` (its length is the caller's) and a scalable vector's
 are not constants.
 
+`OffsetOf(T, Field)` (objfpc) is the offset in bytes of a record's field, also a
+constant of the target. `T` is a record type or a variable of one, and the field
+is one name (not `a.b`). Classes and bitpacked records are not supported.
+
+```pascal
+static assert(OffsetOf(THeader, Length) = 4, 'the length moved');
+```
+
 ## Compiletime functions
 
 A function marked `compiletime` runs while compiling, to compute a constant

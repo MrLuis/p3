@@ -138,6 +138,7 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::GetMem: case BuiltinKind::FreeMem:
   case BuiltinKind::ReallocMem: case BuiltinKind::FillChar:
   case BuiltinKind::Move: case BuiltinKind::Halt: case BuiltinKind::SizeOf:
+  case BuiltinKind::OffsetOf:
   case BuiltinKind::Low: case BuiltinKind::High: case BuiltinKind::Assigned:
   case BuiltinKind::ParamCount: case BuiltinKind::ParamStr:
   case BuiltinKind::Assign: case BuiltinKind::Close: case BuiltinKind::Flush:
@@ -174,7 +175,8 @@ bool Checker::isTPOnly(BuiltinKind K){
 /// Free Pascal's objpas built-ins, predeclared only with --mode=objfpc.
 bool Checker::isObjFPCOnly(BuiltinKind K){
   return K == BuiltinKind::AssignFile || K == BuiltinKind::CloseFile ||
-         K == BuiltinKind::ExceptAddr || K == BuiltinKind::AddChecked ||
+         K == BuiltinKind::ExceptAddr || K == BuiltinKind::OffsetOf ||
+         K == BuiltinKind::AddChecked ||
          K == BuiltinKind::SubChecked || K == BuiltinKind::MulChecked ||
          K == BuiltinKind::Wait || K == BuiltinKind::WhenAll ||
          K == BuiltinKind::WhenAny || K == BuiltinKind::IteratorNext ||
