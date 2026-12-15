@@ -3,8 +3,50 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
+  # The platforms of build-and-test and release. The macOS ones run on
+  # GitHub's runner, or on our Mac (docs/self-hosted-runners.md) when the
+  # repository variable CI_MAC is `self`. Unset, or any other value: GitHub's.
+  #
+  # The repository is public, so the Mac takes only what people who can write
+  # to the repository started: never a pull request from a fork, which gets
+  # GitHub's runner. A push to a branch is left to its pull request (the same
+  # commit would be built twice, on one machine): branches without one get no
+  # macOS run while CI_MAC is `self`; main, tags, pull requests and a manual
+  # run (Actions, CI, Run workflow) do.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          MAC: ${{ vars.CI_MAC }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          mac=github
+          if [ "$MAC" = self ] && [ "$FORK" != true ]; then
+            case "$EVENT:$REF" in
+              pull_request:*|workflow_dispatch:*|push:refs/tags/*|push:refs/heads/main) mac=self ;;
+              *) mac=none ;;
+            esac
+          fi
+          jq -nc --arg mac "$mac" '
+            [ {os: "ubuntu-24.04",     runs_on: ("ubuntu-24.04" | tojson)},
+              {os: "ubuntu-24.04-arm", runs_on: ("ubuntu-24.04-arm" | tojson)} ]
+            + (if $mac == "self"
+               then [{os: "macos-15", self: true,
+                      runs_on: (["self-hosted", "macOS", "ARM64", "p3-macos-arm64"] | tojson)}]
+               elif $mac == "github"
+               then [{os: "macos-15", runs_on: ("macos-15" | tojson)}]
+               else [] end)' > matrix.json
+          cat matrix.json
+          echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
+
   vscode-extension:
     runs-on: ubuntu-24.04
     steps:
@@ -15,12 +57,17 @@ jobs:
       - run: node editors/vscode/test/run.js
 
   build-and-test:
+    needs: plan
     strategy:
       fail-fast: false  # a failure on one platform does not hide the other's
       matrix:
-        # Linux x86-64 and ARM64, macOS ARM64
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-    runs-on: ${{ matrix.os }}
+        # Linux x86-64 and ARM64, macOS ARM64 (see plan)
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    # One machine: a newer run of the same branch replaces an older one.
+    concurrency:
+      group: ${{ matrix.self && format('ci-mac-build-{0}', github.head_ref || github.ref_name) || format('{0}-{1}-{2}', github.run_id, github.job, matrix.os) }}
+      cancel-in-progress: ${{ matrix.self == true }}
     env:
       LLVM_VERSION: 23
     steps:
@@ -92,6 +139,11 @@ jobs:
           path: |
             build/seed/*.tar.gz
             build/seed/*.tar.gz.sha256
+
+      # On our machine what a job made stays: the next checkout starts clean.
+      - name: Clean the workspace
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.[!.]* 2>/dev/null || true
 
   # One release for all platforms' seeds, and only when every one passed.
   publish-seed:
@@ -268,11 +320,15 @@ jobs:
         run: utils/windows-run-bundle.sh bundle/p3-ucrt
 
   release:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-    runs-on: ${{ matrix.os }}
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    concurrency:
+      group: ${{ matrix.self && format('ci-mac-release-{0}', github.head_ref || github.ref_name) || format('{0}-{1}-{2}', github.run_id, github.job, matrix.os) }}
+      cancel-in-progress: ${{ matrix.self == true }}
     env:
       LLVM_VERSION: 23
     steps:
@@ -296,6 +352,10 @@ jobs:
 
       - name: Test (Release)
         run: ninja -C build check
+
+      - name: Clean the workspace
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf "$GITHUB_WORKSPACE"/* "$GITHUB_WORKSPACE"/.[!.]* 2>/dev/null || true
 
   sanitizers:
     runs-on: ubuntu-24.04
