@@ -380,6 +380,73 @@ void Checker::checkBlock(Block &B){
 
 
 /// static assert(Cond, 'message'): the condition is a boolean constant, true.
+/// Under a failed static assert whose condition is a comparison, the values
+/// of its two sides.
+void Checker::noteComparedValues(Expr *Cond){
+  Expr *E = Cond;
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  auto *B = llvm::dyn_cast<BinaryExpr>(E);
+  if (!B)
+    return;
+  switch (B->getOp()) {
+  case BinaryOp::Eq: case BinaryOp::Ne: case BinaryOp::Lt:
+  case BinaryOp::Le: case BinaryOp::Gt: case BinaryOp::Ge: break;
+  default: return;
+  }
+  auto L = fold(B->getLHS()), R = fold(B->getRHS());
+  if (!L || !R)
+    return;
+  std::string Left, Right;
+  if (L->Value.K == ConstValue::String || R->Value.K == ConstValue::String) {
+    // as literals: quotes doubled, control characters as #n
+    auto Literal = [&](Expr *Side, std::string &Out) {
+      std::string S;
+      if (!constantText(Side, S))
+        return false;
+      bool Open = false;
+      for (char C : S) {
+        auto U = static_cast<unsigned char>(C);
+        bool Control = U < 32 || U == 127;
+        if (Control == Open) {
+          Out += '\'';
+          Open = !Open;
+        }
+        if (Control)
+          Out += "#" + std::to_string(U);
+        else
+          Out += C == '\'' ? std::string("''") : std::string(1, C);
+      }
+      if (Open)
+        Out += '\'';
+      if (S.empty())
+        Out = "''";
+      return true;
+    };
+    if (!Literal(B->getLHS(), Left) || !Literal(B->getRHS(), Right))
+      return;
+  } else {
+    auto Text = [&](const Constant &C, int Precision) {
+      if (C.Value.K != ConstValue::Real)
+        return formatValue(C.Ty, C.Value.Int);
+      char Buffer[40];
+      std::snprintf(Buffer, sizeof(Buffer), "%.*g", Precision, C.Value.RealVal);
+      return std::string(Buffer);
+    };
+    Left = Text(*L, 15);
+    Right = Text(*R, 15);
+    // two reals that differ only past 15 digits
+    if (Left == Right && asReal(*L) != asReal(*R)) {
+      Left = Text(*L, 17);
+      Right = Text(*R, 17);
+    }
+  }
+  Diags.note(E->getBeginLoc(),
+             "left side is " + Left + ", right side is " + Right,
+             {E->getRange()});
+}
+
+
 void Checker::checkStaticAssert(const StaticAssert &A){
   auto C = evaluateConstant(A.Cond, "the condition of a static assert");
   if (!C)
@@ -398,11 +465,13 @@ void Checker::checkStaticAssert(const StaticAssert &A){
                   "the message of a static assert must be a string",
                   {A.Msg->getRange()});
   }
-  if (C->Value.Int == 0)
+  if (C->Value.Int == 0) {
     Diags.error(A.Loc,
                 Msg.empty() ? "static assertion failed"
                             : "static assertion failed: " + Msg,
                 {A.Range});
+    noteComparedValues(A.Cond);
+  }
 }
 
 

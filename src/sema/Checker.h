@@ -699,6 +699,7 @@ class Checker : public StmtVisitor<Checker>,
 
   void declareConst(ConstDecl *C);
   void checkStaticAssert(const StaticAssert &A);
+  void noteComparedValues(Expr *Cond);
   void checkStaticAsserts(llvm::ArrayRef<StaticAssert> Asserts);
   /// The record whose static asserts wait until its name is declared.
   const RecordTypeSpec *DeferredAsserts = nullptr;

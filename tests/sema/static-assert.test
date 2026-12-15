@@ -62,6 +62,61 @@
 ; SYN: syntax.pas:5:33: error: expected ')' after the static assert
 ; SYN: syntax.pas:7:16: error: expected '(' after 'static assert'
 ; SYN: syntax.pas:8:22: error: expected ';' between statements
+; a failed comparison has a note with the values of its two sides; other
+; conditions have none
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/static-assert/values.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=VAL
+; VAL: values.pas:9:1: error: static assertion failed: TRec grew
+; VAL: values.pas:9:15: note: left side is 12, right side is 16
+; VAL: values.pas:10:1: error: static assertion failed
+; VAL: values.pas:10:16: note: left side is 24, right side is 3
+; VAL: values.pas:11:1: error: static assertion failed
+; VAL: values.pas:11:15: note: left side is Red, right side is Blue
+; VAL: values.pas:12:1: error: static assertion failed
+; VAL: values.pas:12:15: note: left side is Green, right side is Green
+; VAL: values.pas:13:1: error: static assertion failed
+; VAL: values.pas:13:15: note: left side is 'a', right side is 'b'
+; VAL: values.pas:14:1: error: static assertion failed
+; VAL: values.pas:14:15: note: left side is chr(10), right side is 'z'
+; VAL: values.pas:15:1: error: static assertion failed
+; VAL: values.pas:15:15: note: left side is true, right side is false
+; VAL: values.pas:16:1: error: static assertion failed
+; VAL: values.pas:16:15: note: left side is 'it''s', right side is 'its'
+; VAL: values.pas:17:1: error: static assertion failed
+; VAL: values.pas:17:15: note: left side is '', right side is ''
+; VAL: values.pas:18:1: error: static assertion failed
+; VAL: values.pas:18:15: note: left side is 'it''s'#9#9, right side is 'x'#13'y'
+; VAL: values.pas:19:1: error: static assertion failed
+; VAL: values.pas:19:15: note: left side is 1.5, right side is 2
+; VAL: values.pas:20:1: error: static assertion failed
+; VAL: values.pas:20:15: note: left side is 0.30000000000000004, right side is 0.29999999999999999
+; VAL: values.pas:21:1: error: static assertion failed
+; VAL: values.pas:21:15: note: left side is inf, right side is 0
+; VAL: values.pas:22:1: error: static assertion failed
+; VAL: values.pas:22:15: note: left side is -inf, right side is 0
+; VAL: values.pas:23:1: error: static assertion failed
+; VAL: values.pas:23:15: note: left side is 18446744073709551615, right side is 1
+; VAL: values.pas:24:1: error: static assertion failed
+; VAL: values.pas:24:15: note: left side is -5, right side is 5
+; VAL: values.pas:25:1: error: static assertion failed
+; VAL: values.pas:25:15: note: left side is #1000, right side is 'a'
+; VAL: values.pas:26:1: error: static assertion failed
+; VAL: values.pas:26:15: note: left side is 'A', right side is 'B'
+; VAL: values.pas:27:1: error: static assertion failed
+; VAL: values.pas:27:15: note: left side is chr(200), right side is 'a'
+; VAL: values.pas:28:1: error: static assertion failed
+; VAL: values.pas:28:15: note: left side is 9223372036854775807, right side is -9223372036854775808
+; VAL: values.pas:30:1: error: static assertion failed
+; VAL-NOT: note: left side
+; VAL: values.pas:31:1: error: static assertion failed
+; VAL-NOT: note: left side
+; VAL: values.pas:32:1: error: static assertion failed
+; VAL-NOT: note: left side
+; VAL: values.pas:39:5: error: static assertion failed: box
+; VAL: values.pas:39:19: note: left side is 8, right side is 1
+; VAL: values.pas:41:19: note: in the specialization 'TBox<int64>' requested here
+; VAL: values.pas:35:3: error: static assertion failed: G of a big T
+; VAL: values.pas:35:17: note: left side is 8, right side is 4
+; VAL: values.pas:43:14: note: in the specialization 'G<int64>' requested here
 ; not in Turbo Pascal mode
 ; RUN: not %p3 --mode=tp -c %S/Inputs/static-assert/tp.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=TP
 ; TP: tp.pas:3:

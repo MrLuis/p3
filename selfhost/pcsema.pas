@@ -12755,6 +12755,118 @@ begin
 end;
 
 { static assert(Cond, 'message'): the condition is a boolean constant, true. }
+{ Under a failed static assert whose condition is a comparison, the values
+  of its two sides. }
+procedure noteComparedValues(cond: PNode);
+var
+  e: PNode;
+  l, r: TConstant;
+  left, right: TBuf;
+
+  { s as a literal: quotes doubled, control characters as #n }
+  function addLiteral(side: PNode; var b: TBuf): boolean;
+  var
+    s: PName;
+    i: longint;
+    c: char;
+    open, control: boolean;
+  begin
+    addLiteral := false;
+    if not constantName(side, s) then
+      exit;
+    open := false;
+    for i := 0 to s^.len - 1 do
+    begin
+      c := s^.chars^[i];
+      control := (c < ' ') or (c = #127);
+      if control = open then
+      begin
+        bufAddChar(b, '''');
+        open := not open;
+      end;
+      if control then
+        bufAdd(b, '#' + intToStr(ord(c)))
+      else
+      begin
+        if c = '''' then
+          bufAddChar(b, c);
+        bufAddChar(b, c);
+      end;
+    end;
+    if open then
+      bufAddChar(b, '''');
+    if s^.len = 0 then
+      bufAdd(b, '''''');
+    addLiteral := true;
+  end;
+
+  procedure addValue(const v: TConstant; precision: longint; var b: TBuf);
+  begin
+    if v.value.kind = ckReal then
+      bufAdd(b, formatG(v.value.realVal, precision))
+    else
+      bufAddOrdinal(b, v.ty, v.value.intVal);
+  end;
+
+  function sameText: boolean;
+  var
+    i: longint;
+  begin
+    sameText := false;
+    if left.len <> right.len then
+      exit;
+    for i := 0 to left.len - 1 do
+      if left.data^[i] <> right.data^[i] then
+        exit;
+    sameText := true;
+  end;
+
+  procedure report;
+  var
+    i: longint;
+  begin
+    ms('left side is ');
+    for i := 0 to left.len - 1 do
+      bufAddChar(msg, left.data^[i]);
+    ma(', right side is ');
+    for i := 0 to right.len - 1 do
+      bufAddChar(msg, right.data^[i]);
+    diagReportBuf(sevNote, e^.b, msg, nodeRange(e), noRange);
+  end;
+
+begin
+  e := cond;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if (e^.kind <> nkBinary) or not (e^.bop in [boEq, boNe, boLt, boLe, boGt, boGe]) then
+    exit;
+  if not fold(e^.lhs, l) or not fold(e^.rhs, r) then
+    exit;
+  bufInit(left);
+  bufInit(right);
+  if (l.value.kind = ckString) or (r.value.kind = ckString) then
+  begin
+    if addLiteral(e^.lhs, left) and addLiteral(e^.rhs, right) then
+      report;
+  end
+  else
+  begin
+    addValue(l, 15, left);
+    addValue(r, 15, right);
+    { two reals that differ only past 15 digits }
+    if sameText and ((l.value.kind = ckReal) or (r.value.kind = ckReal)) then
+    begin
+      bufClear(left);
+      bufClear(right);
+      addValue(l, 17, left);
+      addValue(r, 17, right);
+    end;
+    report;
+  end;
+  bufFree(left);
+  bufFree(right);
+end;
+
 procedure checkStaticAssert(a: PStaticAssert);
 var
   c, m: TConstant;
@@ -12788,6 +12900,7 @@ begin
     else
       ms('static assertion failed: ' + text);
     errR(a^.loc, makeRange(a^.loc, a^.e));
+    noteComparedValues(a^.cond);
   end;
 end;
 
