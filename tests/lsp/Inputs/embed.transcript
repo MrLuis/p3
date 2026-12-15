@@ -1,0 +1,19 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}, "rootUri": "@URI@"}}
+{"jsonrpc": "2.0", "method": "initialized", "params": {}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/app.pas", "languageId": "pascal", "version": 1, "text": "program app;\nconst D = Embed('data.bin');\nstatic assert(SizeOf(D) = 4, 'the data changed size');\nbegin\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/other.pas", "languageId": "pascal", "version": 1, "text": "program other;\nbegin\n  writeln(1);\nend.\n"}}}
+wait textDocument/publishDiagnostics 2
+trace
+write data.bin abcdef
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 2}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(2);\nend.\n"}]}}
+wait textDocument/publishDiagnostics 2
+trace
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 3}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(3);\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+write data.bin abcd
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/other.pas", "version": 4}, "contentChanges": [{"text": "program other;\nbegin\n  writeln(4);\nend.\n"}]}}
+wait textDocument/publishDiagnostics 2
+trace
+{"jsonrpc": "2.0", "id": 2, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}
