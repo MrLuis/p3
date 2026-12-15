@@ -17,3 +17,22 @@ would be constant-folded away). Each builds with:
 (`-C overflow-checks=on` matches p3's checked `-O2`.) Where the port
 chooses a shape the Pascal source cannot (`&text[start..i]` slices,
 `Vec::push`'s headroom), the file says so in a comment.
+
+## slotmap (cargo, the `slotmap` crate)
+
+`bench/slotmapbench.pas` (p3's `TSlotMap`, rtl/slotmap.pas) against
+`slotmap/`, a Cargo project on the `slotmap` crate (1.1.1, pinned; a
+`DefaultKey` is 8 bytes, as `TSlotKey`). Both fill a map of 500000 values,
+churn it (4 million times: remove a random value, insert another), look every
+value up by key 40 times, ask for the 4 million stale keys (none is valid) and
+go through the values 40 times, and print the same sums (checked against
+`bench/slotmapbench.expected`). Build and run:
+
+    p3 --mode=objfpc -O2 bench/slotmapbench.pas -o slotmapbench-p3
+    (cd bench/rust/slotmap && cargo build --release)
+    ./slotmapbench-p3; bench/rust/slotmap/target/release/slotmapbench
+
+(`overflow-checks = true` in the profile, as p3's checked `-O2`.) The lookup
+loop uses `Map[Key]`, the natural form. Its failure (the exception and the
+string built for it) is in a routine of its own, `NoValue`: with the `raise`
+inline, `Map[Key]` took three times as long as `TryGet` or `Ref`.

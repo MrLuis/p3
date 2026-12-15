@@ -73,6 +73,9 @@ struct GenericTokens {
   /// A generic type's: the next of its method implementations (a list
   /// that starts at the type's tokens), or null.
   GenericTokens *NextMethod = nullptr;
+  /// A method implementation's: the attributes written before it, which are
+  /// not among its tokens ([NoInline]); its specializations have them too.
+  llvm::ArrayRef<Attribute> Attributes;
 };
 
 class Parser {

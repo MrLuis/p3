@@ -1280,7 +1280,9 @@ the other side of the same trade: a small routine such as `CompareStr` is
 worth expanding only while it stays small, and a rarely taken call to a big
 one (the AVX2 path above) in its body can make it too big to expand
 anywhere. Put that call in a `[NoInline]` routine of its own. It takes no
-arguments and applies to routines only.
+arguments and applies to routines only: also to a generic routine, a method
+of a generic class (written before its implementation too) and a generic
+method, whose specializations all have it.
 
 The unit `cpu` asks the processor once, at the first `CpuHas`: `CpuHas(f)`
 for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,

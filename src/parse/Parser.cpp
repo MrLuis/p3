@@ -223,7 +223,13 @@ TypeDecl *Parser::reparseGenericType(const TypeDecl *G,
     ReplayPos = 0;
     HasPeek = false;
     nextToken(Tok);
+    size_t Before = Methods.size();
     parseDeclarations(Methods, /*InInterface=*/false);
+    // (the attributes before the implementation are not in its tokens)
+    if (!M->Attributes.empty())
+      for (size_t K = Before; K < Methods.size(); ++K)
+        if (Methods[K]->getAttributes().empty())
+          Methods[K]->setAttributes(M->Attributes);
   }
   Replay = nullptr;
   return TD;
@@ -601,6 +607,10 @@ RoutineDecl *Parser::reparseGeneric(const RoutineDecl *G) {
   RoutineDecl *R = parseRoutineDecl(/*HeadingOnly=*/false);
   ParsingGeneric = false;
   Replay = nullptr;
+  // The tokens replayed are the routine's own, not the attributes written
+  // before it ([NoInline]): a specialization has those of its generic.
+  if (R && R->getAttributes().empty() && !G->getAttributes().empty())
+    R->setAttributes(G->getAttributes());
   return R;
 }
 
@@ -993,8 +1003,11 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
       continue;
     }
     if (Tok.is(tok::identifier)) { // generic function F<T>...
-      if (RoutineDecl *R = parseGenericRoutine(InInterface))
+      if (RoutineDecl *R = parseGenericRoutine(InInterface)) {
         Decls.push_back(R);
+        attachAttributes(PendingAttrs, {R}); // [NoInline] generic function ...
+      }
+      PendingAttrs.clear();
       continue;
     }
     int Rank = sectionRank(Tok.getKind());
@@ -1121,6 +1134,7 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
         Last->NextMethod = MethodSwitches;
         R->setGeneric(G->getTypeParams(), MethodSwitches);
         R->setTemplateMember();
+        MethodSwitches->Attributes = R->getAttributes();
       }
     }
     PendingAttrs.clear();
@@ -1286,6 +1300,11 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
         Decls.push_back(TD);
     }
     Pending.clear();
+  }
+  if (!Pending.empty() && !InMembers && startsGeneric()) {
+    // `[Attr] generic function F<T>` after a type section: the routine's
+    CarriedAttrs = std::move(Pending);
+    return;
   }
   if (!Pending.empty())
     Diags.error(Tok.getLocation(), "attributes without a declaration after "
