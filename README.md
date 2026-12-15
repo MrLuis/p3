@@ -1428,10 +1428,25 @@ static assert(Length(Magic) = 4, 'the header holds four bytes');
 
 In a generic routine it is checked for each specialization, so it can depend
 on the type parameters (`static assert(Ord(High(T)) < 256);`); in a routine
-that nothing specializes it is not checked. Not done yet: `SizeOf` is not a
-constant for the checker (the layout is the back end's), so a size cannot be
-asserted; and a static assert cannot be written between statements, or in a
-class or record body.
+that nothing specializes it is not checked. Not done yet: a static assert
+cannot be written between statements, or in a class or record body.
+
+`SizeOf` of a type or a variable is a constant, of the target being compiled
+for, so it works in static asserts, `const` declarations and array bounds:
+
+```pascal
+type
+  THeader = packed record
+    Magic: array[0..3] of char;
+    Length: longword;
+  end;
+static assert(SizeOf(THeader) = 8, 'the file header changed');
+var
+  Raw: array[0..SizeOf(THeader) - 1] of byte;
+```
+
+An open array's `SizeOf` (its length is the caller's) and a scalable vector's
+are not constants.
 
 ## Compiletime functions
 

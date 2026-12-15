@@ -603,6 +603,19 @@ bool Checker::constantInRange(int64_t V, Type *VTy, Type *T){
 }
 
 
+/// The size in bytes of a T on the target, if it is a constant.
+std::optional<uint64_t> Checker::sizeOfType(Type *T){
+  if (LangOpts.DataLayout.empty() || !hasConstantSize(T))
+    return std::nullopt;
+  if (!Layout) {
+    LayoutContext = std::make_unique<llvm::LLVMContext>();
+    DataLayout = std::make_unique<llvm::DataLayout>(LangOpts.DataLayout);
+    Layout = std::make_unique<TypeLayout>(*LayoutContext, *DataLayout);
+  }
+  return Layout->sizeOf(T);
+}
+
+
 /// Folds an already type-checked expression. Returns nullopt if it is not
 /// constant (without diagnosing).
 std::optional<Constant> Checker::fold(Expr *E){
@@ -752,6 +765,13 @@ std::optional<Constant> Checker::fold(Expr *E){
     auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(Call->getDecl());
     if (!BD || Call->getArgs().size() != 1)
       return std::nullopt;
+    if (BD->getBuiltinKind() == BuiltinKind::SizeOf) {
+      // The argument is a type, or a value that is not evaluated.
+      auto N = sizeOfType(Call->getArgs()[0]->getType());
+      if (!N)
+        return std::nullopt;
+      return Constant{T, ConstValue::ordinal(static_cast<int64_t>(*N))};
+    }
     if (BD->getBuiltinKind() == BuiltinKind::Low ||
         BD->getBuiltinKind() == BuiltinKind::High) {
       bool IsHigh = BD->getBuiltinKind() == BuiltinKind::High;

@@ -10,7 +10,7 @@ unit pcsema;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcscope, pcparse;
+uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcscope, pcparse, pclayout;
 
 var
   { const X = F(args) (F compiletime) at the level of a program or unit was
@@ -4607,6 +4607,12 @@ begin
         if (d = nil) or (d^.kind <> dkBuiltin) or (e^.args.count <> 1) then
           exit;
         bk := d^.builtin;
+        if bk = bkSizeOf then
+        begin { the argument is a type, or a value that is not evaluated }
+          if not constantSize(PNode(listGet(e^.args, 0))^.typ, iv) then
+            exit;
+          exit(mkConst(t, constOrdinal(iv), c));
+        end;
         if (bk = bkLow) or (bk = bkHigh) then
         begin
           at := PNode(listGet(e^.args, 0))^.typ;
@@ -14804,6 +14810,7 @@ end;
 
 procedure semaInit(m: TLangMode; safe: TSafeLevel);
 begin
+  layoutForget;
   mode := m;
   safeLevel := safe;
   bufInit(msg);

@@ -756,6 +756,13 @@ void Driver::resolveTargetCPU() {
   }
 }
 
+/// Gives Sema the target's data layout (sizes for `SizeOf` constants).
+void Driver::setDataLayout() {
+  if (auto TM = createTargetMachine(Opts.TargetTriple, Opts.OptLevel,
+                                    Opts.TargetCPU, Opts.TargetFeatures, Diags))
+    LangOpts.DataLayout = TM->createDataLayout().getStringRepresentation();
+}
+
 bool Driver::validateTarget() {
   initializeAllLLVMTargets();
   std::string TripleStr = Opts.TargetTriple.empty()
@@ -1032,6 +1039,7 @@ bool Driver::runPipeline(FileID FID) {
 
   // --- compiletime constants: computed, then parsed again (not for a
   // dump: --emit-ast leaves them as calls) -------------------------------
+  setDataLayout();
   LangOpts.CompiletimeDeferred =
       Opts.Act == Action::EmitAST || Opts.AnalysisOnly;
   if (!Diags.hasErrors() && Opts.Act != Action::EmitAST &&
@@ -1229,6 +1237,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   // for)
   loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name,
             !Opts.AnalysisOnly);
+  setDataLayout();
   LangOpts.CompiletimeDeferred = Opts.AnalysisOnly;
   if (!Diags.hasErrors() && !Opts.AnalysisOnly) {
     bool Restart = false;

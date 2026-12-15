@@ -10533,7 +10533,6 @@ begin
   nextStart := 0;
   listInit(dynOpElems);
   listInit(dynOpFns);
-  mapInit(lowered);
   mapInit(stringConsts);
   mapInit(enumNameTables);
   mapInit(addrAligns);
@@ -10560,17 +10559,7 @@ begin
   listInit(loopBlocks);
   hasMainJmpBuf := false;
   cgTriple := triple;
-  irInit(sourceName, triple, dataLayout);
-  listInit(fields);
-  listAdd(fields, irPtrT);
-  listAdd(fields, irPtrT);
-  routinePairT := irStructLit(fields);
-  listFree(fields);
-  listInit(fields);
-  listAdd(fields, irPtrT);
-  listAdd(fields, irI64);
-  spanPairT := irStructLit(fields);
-  listFree(fields);
+  layoutBegin(sourceName, triple, dataLayout);
   { generous for every supported libc (glibc: 200-312 bytes, macOS: 192) }
   jmpBufT := irArray(64, irI64);
   { PasExcFrame (runtime/include/pascalrt.h): prev, object, where, address,

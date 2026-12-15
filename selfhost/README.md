@@ -76,6 +76,7 @@ build/bin/p3 --mode=tp $(cat build/selfhost/flags.txt) -I selfhost selfhost/p3.p
 | `builtins.inc` | generated from `include/p3/AST/Builtins.def` |
 | `tokens.inc` | generated from `include/p3/Lexer/TokenKinds.def` by `utils/gen-selfhost-tables.py` |
 | `pcir.pas` | a builder for textual LLVM IR that prints exactly as LLVM 23 prints the C++ p3's module: constant folding, names, block order, alignments, metadata. Checked against LLVM itself (below) |
+| `pclayout.pas` | how types lie in memory: sizes and field offsets, for `pcgen` and Sema's `SizeOf` (TypeLayout.cpp) |
 | `pcgen.pas`, `pcgenstmt.inc`, `pcgendbg.inc` | code generation and debug information (CodeGen.cpp) |
 | `pcdriver.pas` | the back end of the driver: clang for `-S`, `-c` and `-O`, linking with the runtime, `--target`, `--version` |
 | `pcllvm.pas` | the LLVM-C API: parse, verify, optimize and emit in process (Backend.cpp) |

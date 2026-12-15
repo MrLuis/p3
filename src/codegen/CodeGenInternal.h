@@ -8,6 +8,7 @@
 #ifndef P3_CODEGEN_CODEGENINTERNAL_H
 #define P3_CODEGEN_CODEGENINTERNAL_H
 
+#include "p3/AST/TypeLayout.h"
 #include "p3/CodeGen/CodeGen.h"
 #include "p3/AST/ASTVisitor.h"
 #include "p3/AST/Type.h"
@@ -136,6 +137,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
                       public ExprVisitor<CodeGenModule, llvm::Value *> {
   llvm::Module &M;
   const llvm::DataLayout &DL;
+  TypeLayout Layout; ///< sizes and field offsets (shared with Sema)
   llvm::IRBuilder<> B;
   Runtime RT;
   const SourceManager &SM;
@@ -167,10 +169,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// Routines whose frame record starts with their static link (the
   /// others use their `link` argument).
   llvm::DenseSet<RoutineDecl *> LinkInFrame;
-  llvm::DenseMap<Type *, llvm::Type *> LoweredTypes;
-  llvm::DenseMap<FieldDecl *, uint64_t> FieldOffsets;
+  llvm::DenseMap<FieldDecl *, uint64_t> &FieldOffsets = Layout.FieldOffsets;
   /// The bit offsets of the ordinal fields of bitpacked records.
-  llvm::DenseMap<FieldDecl *, uint64_t> FieldBitOffsets;
+  llvm::DenseMap<FieldDecl *, uint64_t> &FieldBitOffsets =
+      Layout.FieldBitOffsets;
   /// Classes (objfpc): instance layouts (used only for offsets and sizes)
   /// and VMTs, in the order the classes were declared.
   llvm::DenseMap<ClassType *, llvm::StructType *> ClassLayouts;
@@ -429,8 +431,6 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
                                    V->isScalable());
   }
 
-  llvm::Type *lowerType(Type *T);
-
   /// Sets are bit masks: bit i is set iff ord(i) is a member. 32, 64 or
   /// 256 bits, by the element type's highest value (SetType::
   /// getStorageBits; optimization.md, item 6).
@@ -443,32 +443,8 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// Register representation: like memType, but booleans are i1.
   llvm::Type *regType(Type *T);
 
-  /// Builds the struct for a record field list and records each field's
-  /// byte offset from the start of the record. Variants are laid out as
-  /// their own structs, all overlaying one storage buffer.
-  llvm::StructType *layoutFieldList(FieldList *FL, const std::string &Name,
-                                    uint64_t BaseOffset);
-
-  /// The alignment of a value of type T (a field's natural alignment).
-  uint64_t alignOf(Type *T) { return DL.getABITypeAlign(memType(T)).value(); }
-
-  /// Lays out the fields of FL from byte End as Free Pascal does under
-  /// {$packrecords N}: each field at a multiple of the smaller of its
-  /// alignment and N; a variant part (each variant from the same offset) at
-  /// a multiple of the smaller of N and 16. End becomes the end of the
-  /// last field; Align the largest alignment used.
-  void layoutAligned(FieldList *FL, uint64_t N, uint64_t &End,
-                     uint64_t &Align);
-
-  /// Lays out the fields of a bitpacked record from bit Start, as Free
-  /// Pascal does: ordinals take their bitPackedWidth bits, one after
-  /// another; other fields and the variant part start at a byte. Returns
-  /// the bit after the last field.
-  uint64_t layoutBitPacked(FieldList *FL, uint64_t Start);
-
-  void shiftFieldOffsets(FieldList *FL, uint64_t Delta);
-
-  uint64_t sizeOf(Type *T) { return DL.getTypeAllocSize(memType(T)); }
+  uint64_t sizeOf(Type *T) { return Layout.sizeOf(T); }
+  uint64_t alignOf(Type *T) { return Layout.alignOf(T); }
 
   /// What pointer arithmetic on a PT counts in: its pointee (bytes, for an
   /// untyped pointer).

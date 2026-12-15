@@ -1200,7 +1200,8 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
 }
 
 CodeGenModule::CodeGenModule(llvm::Module &M, const SourceManager &SM,
-              const LangOptions &LangOpts, const CodeGenOptions &CGOpts): M(M), DL(M.getDataLayout()), B(M.getContext()), RT(M), SM(SM),
+              const LangOptions &LangOpts, const CodeGenOptions &CGOpts): M(M), DL(M.getDataLayout()),
+      Layout(M.getContext(), DL), B(M.getContext()), RT(M), SM(SM),
       LangOpts(LangOpts), CGOpts(CGOpts) {
   if (CGOpts.FastMath) { // on the FP instructions IRBuilder creates
     llvm::FastMathFlags FMF;

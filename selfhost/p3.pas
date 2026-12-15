@@ -7,7 +7,7 @@ program p3;
   here; the IR from pcgen goes to pcdriver, which runs clang and the
   linker for -S, -c, -O and executables. }
 
-uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pcgen, pcproject,
+uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pclayout, pcgen, pcproject,
      pcinit, pcfmt, pctest, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis;
 
 type
@@ -340,6 +340,7 @@ end;
 
 var
   targetTriple: string;
+  targetLayout: string; { its data layout }
   { the project file (p3.json): --project, --no-project; options with a
     value given on the command line, which override its settings }
   projectFile, taskName: string;
@@ -2425,6 +2426,8 @@ begin
   addDefaultTargetFeatures(targetTriple, targetFeatures);
   cgSetTarget(targetCPU, targetFeatures);
   addTargetDefines(targetTriple);
+  if moduleLayout(targetTriple, targetLayout) then { for SizeOf constants }
+    layoutSetTarget(targetTriple, targetLayout);
   if outputFile = '' then
     case action of
       actLLVM: outputFile := inputStem + '.ll';
