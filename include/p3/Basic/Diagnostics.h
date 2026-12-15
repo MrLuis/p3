@@ -87,6 +87,8 @@ class DiagnosticsEngine {
 public:
   DiagnosticsEngine(SourceManager &SM, llvm::raw_ostream &OS);
 
+  SourceManager &getSourceManager() const { return SM; }
+
   /// With a consumer every diagnostic goes to it; it is printed too only if
   /// Print (the default is not).
   void setConsumer(DiagnosticConsumer *C, bool Print = false) {

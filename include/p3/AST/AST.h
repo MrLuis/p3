@@ -1982,6 +1982,8 @@ private:
   bool BlockScoped = false;     ///< see setBlockScoped
   bool OutlivesBlock = false;   ///< see setOutlivesBlock
   bool ReadOnly = false;      ///< see isReadOnly
+  bool Embedded = false;      ///< see getEmbed
+  llvm::StringRef EmbedData;
   Expr *Absolute = nullptr;     ///< Turbo/FPC `x: T absolute y`: y
   Expr *Default = nullptr;      ///< objfpc: the parameter's default value
   bool Out = false;             ///< objfpc: an `out` parameter
@@ -2078,6 +2080,11 @@ public:
   /// declared, and not changed afterwards (Sema).
   bool isReadOnly() const { return ReadOnly; }
   void setReadOnly() { ReadOnly = true; }
+  /// An array constant whose value is a file's bytes (`Embed`), kept as one
+  /// block. Read-only if it was declared without a type.
+  bool isEmbedded() const { return Embedded; }
+  llvm::StringRef getEmbed() const { return EmbedData; }
+  void setEmbed(llvm::StringRef D) { Embedded = true; EmbedData = D; }
   /// `x: T absolute y`: x has no storage of its own, it is another view of
   /// the variable, field or element y. Null for other variables.
   Expr *getAbsolute() const { return Absolute; }

@@ -698,6 +698,15 @@ class Checker : public StmtVisitor<Checker>,
   //===--------------------------------------------------------------------===//
 
   void declareConst(ConstDecl *C);
+  /// E as a call of the builtin `Embed`, else null.
+  CallExpr *embedCall(Expr *E);
+  /// Checks the call E of `Embed` and reads its file into Data.
+  bool readEmbed(CallExpr *E, llvm::StringRef &Data);
+  /// `const X = Embed(...)`: the read-only array of bytes that X is, or null
+  /// (after an error, X being declared as an erroneous constant).
+  VarDecl *declareEmbedded(ConstDecl *C, CallExpr *E);
+  /// The same for a typed constant's value.
+  bool checkEmbeddedInit(VarDecl *V, CallExpr *E);
   void checkStaticAssert(const StaticAssert &A);
   void noteComparedValues(Expr *Cond);
   void checkStaticAsserts(llvm::ArrayRef<StaticAssert> Asserts);

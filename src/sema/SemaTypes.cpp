@@ -3,6 +3,10 @@
 
 #include "Checker.h"
 #include "p3/Basic/TargetFeatures.h"
+#include "p3/Basic/SourceManager.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -1712,6 +1716,185 @@ bool Checker::resolveFieldList(FieldList *FL, llvm::SmallVectorImpl<FieldDecl *>
 // Declarations
 //===--------------------------------------------------------------------===//
 
+CallExpr *Checker::embedCall(Expr *E){
+  auto *C = llvm::dyn_cast_or_null<CallExpr>(E);
+  if (!C || !C->getTypeArgs().empty())
+    return nullptr;
+  auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(Cur->lookup(C->getCallee().Name));
+  if (!BD || BD->getBuiltinKind() != BuiltinKind::Embed)
+    return nullptr;
+  C->setDecl(BD);
+  return C;
+}
+
+
+bool Checker::readEmbed(CallExpr *E, llvm::StringRef &Data){
+  const Identifier &Callee = E->getCallee();
+  auto Args = E->getArgs();
+  if (Args.empty() || Args.size() > 2) {
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' expects a file name, then "
+                "optionally a number of bytes",
+                {E->getRange()});
+    return false;
+  }
+  auto Name = evaluateConstant(Args[0], "the file name");
+  if (!Name)
+    return false;
+  std::string File;
+  if (!constantText(Args[0], File) || File.empty()) {
+    Diags.error(Args[0]->getBeginLoc(), "the file name must be a string",
+                {Args[0]->getRange()});
+    return false;
+  }
+  std::optional<uint64_t> Limit;
+  if (Args.size() == 2) {
+    auto N = evaluateConstant(Args[1], "the number of bytes");
+    if (!N)
+      return false;
+    if (!N->Ty->isIntegerLike() || N->Value.Int < 0) {
+      Diags.error(Args[1]->getBeginLoc(),
+                  "the number of bytes must be an integer, 0 or more",
+                  {Args[1]->getRange()});
+      return false;
+    }
+    Limit = static_cast<uint64_t>(N->Value.Int);
+  }
+  // As {$I} does: next to the file that names it, then the -I directories.
+  SourceManager &SM = Diags.getSourceManager();
+  llvm::SmallVector<std::string, 4> Dirs;
+  Dirs.push_back(llvm::sys::path::parent_path(
+                     SM.getFilename(SM.getFileID(E->getBeginLoc())))
+                     .str());
+  Dirs.append(LangOpts.IncludeDirs.begin(), LangOpts.IncludeDirs.end());
+  llvm::SmallString<256> Path;
+  bool Found = false;
+  for (const std::string &Dir : Dirs) {
+    Path = Dir;
+    if (llvm::sys::path::is_absolute(File))
+      Path = File;
+    else
+      llvm::sys::path::append(Path, File);
+    if (llvm::sys::fs::is_regular_file(Path)) {
+      Found = true;
+      break;
+    }
+  }
+  if (!Found) {
+    Diags.error(Args[0]->getBeginLoc(),
+                "cannot find file '" + File +
+                    "' (looked next to this file and in -I directories)",
+                {Args[0]->getRange()});
+    return false;
+  }
+  auto Buf = llvm::MemoryBuffer::getFile(Path, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!Buf) {
+    Diags.error(Args[0]->getBeginLoc(), "cannot read file '" + File + "'",
+                {Args[0]->getRange()});
+    return false;
+  }
+  llvm::sys::fs::make_absolute(Path);
+  if (!llvm::is_contained(Ctx.EmbeddedFiles, std::string(Path)))
+    Ctx.EmbeddedFiles.push_back(std::string(Path));
+  llvm::StringRef Bytes = (*Buf)->getBuffer();
+  if (Bytes.size() > INT32_MAX) {
+    Diags.error(Args[0]->getBeginLoc(), "'" + File + "' is too large to embed",
+                {Args[0]->getRange()});
+    return false;
+  }
+  if (Limit) {
+    if (*Limit > Bytes.size()) {
+      Diags.error(Args[1]->getBeginLoc(),
+                  "'" + File + "' is " + std::to_string(Bytes.size()) +
+                      " bytes, fewer than the " + std::to_string(*Limit) +
+                      " asked for",
+                  {Args[1]->getRange()});
+      return false;
+    }
+    Bytes = Bytes.take_front(*Limit);
+  }
+  Data = Ctx.getStrings().intern(Bytes);
+  return true;
+}
+
+
+VarDecl *Checker::declareEmbedded(ConstDecl *C, CallExpr *E){
+  llvm::StringRef Data;
+  bool OK = readEmbed(E, Data);
+  if (OK && Data.empty()) {
+    Diags.error(E->getBeginLoc(), "there are no bytes to make an array of",
+                {E->getRange()});
+    OK = false;
+  }
+  if (!OK) {
+    C->setValue(errorType(), ConstValue());
+    declare(C);
+    return nullptr;
+  }
+  auto *Index = Ctx.create<SubrangeType>(Ctx.getIntegerType(), 0,
+                                         static_cast<int64_t>(Data.size()) - 1);
+  auto *T = Ctx.create<ArrayType>(Index, Ctx.getByteType(), /*Packed=*/false);
+  auto *V = Ctx.create<VarDecl>(C->getName(), nullptr);
+  V->addHints(C->getHints(), C->getHintMessage());
+  V->setInit(E);
+  V->setType(T);
+  E->setType(T);
+  V->setReadOnly();
+  V->setEmbed(Data);
+  Used.insert(V);
+  declare(V);
+  return V;
+}
+
+
+bool Checker::checkEmbeddedInit(VarDecl *V, CallExpr *E){
+  Type *T = V->getType();
+  llvm::StringRef Data;
+  if (T->isError() || !readEmbed(E, Data))
+    return false;
+  if (auto *A = llvm::dyn_cast<ArrayType>(T)) {
+    Type *Elem = A->getElementType();
+    auto *I = llvm::dyn_cast<IntegerType>(Elem->getBase());
+    if (Elem->isChar() || (I && I->getBits() == 8)) {
+      OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+      uint64_t Want = static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
+      if (Want != Data.size()) {
+        Diags.error(E->getBeginLoc(),
+                    quoted(T) + " is " + std::to_string(Want) +
+                        " bytes, the embedded data " +
+                        std::to_string(Data.size()),
+                    {E->getRange()});
+        return false;
+      }
+      E->setType(T);
+      V->setEmbed(Data);
+      return true;
+    }
+  } else if (T->isStringish() && !T->isCharLike()) {
+    if (auto *SS = llvm::dyn_cast<ShortStringType>(T);
+        SS && Data.size() > SS->getMaxLength()) {
+      Diags.error(E->getBeginLoc(),
+                  "the embedded data is " + std::to_string(Data.size()) +
+                      " bytes, more than " + quoted(T) +
+                      " holds (an AnsiString, or string under {$H+}, has no "
+                      "such limit)",
+                  {E->getRange()});
+      return false;
+    }
+    // a string constant like any other
+    V->setInit(Ctx.create<StringLiteralExpr>(E->getRange(), Data));
+    return true;
+  }
+  Diags.error(E->getBeginLoc(),
+              "'" + E->getCallee().Spelling +
+                  "' is for an array of byte or char, or a string, not " +
+                  quoted(T),
+              {E->getRange()});
+  return false;
+}
+
+
 void Checker::declareConst(ConstDecl *C){
   // const X = F(args), F compiletime: the driver replaces it with the
   // value at the level of a program or unit (Compiletime.cpp).
@@ -2125,6 +2308,14 @@ void Checker::declareVarInit(VarDecl *V){
     if (V->isTypedConst()) {
       V->setOwner(nullptr);
       Used.insert(V);
+    }
+    if (CallExpr *E = V->isTypedConst() ? embedCall(Init) : nullptr) {
+      bool OK = checkEmbeddedInit(V, E);
+      Init = V->getInit(); // (a string literal, for a string)
+      if (!OK || V->isEmbedded()) {
+        declare(V);
+        return;
+      }
     }
     ConstValue Folded;
     ConstInitWhat = V->isTypedConst() ? "typed constant value" : "initial value";

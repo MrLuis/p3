@@ -4452,13 +4452,15 @@ var
   ty: PIRType;
   init: TV;
   name: string;
-  deferred: boolean;
+  deferred, readOnly: boolean;
 begin
   ty := memType(v^.varType);
+  { const X = Embed(...): never written, so in read-only memory }
+  readOnly := v^.isEmbedded and v^.isReadOnly;
   if v^.cgImported then
     { a variable of a separately compiled unit: declared only }
-    v^.cgValue := irBox(irGlobal(nm(v^.cgExport), 'external', ty, irNull, false, false,
-                                 true, 0))
+    v^.cgValue := irBox(irGlobal(nm(v^.cgExport), 'external', ty, irNull, readOnly,
+                                 false, true, 0))
   else
   begin
     { one holding procedural values gets its value once the routines are
@@ -4469,19 +4471,23 @@ begin
       init := irZero(ty); { (none yet: irSetGlobalInit) }
       listAdd(deferredInits, v);
     end
+    else if v^.isEmbedded then
+      init := irConstBytes(v^.embedData, 0, v^.embedLen) { (as one block) }
     else if v^.init <> nil then
       init := constantFor(v^.init, v^.initValue, v^.varType, ty)
     else
       init := irZero(ty);
     if v^.cgExport <> nil then
-      v^.cgValue := irBox(irGlobal(nm(v^.cgExport), '', ty, init, false, false, deferred, 0))
+      v^.cgValue := irBox(irGlobal(nm(v^.cgExport), '', ty, init, readOnly, false,
+                                   deferred, 0))
     else
     begin
       if v^.isClassVar then
         name := 'pas.' + lowerStr(nm(v^.varClass^.declName)) + '.' + nm(v^.ident.name)
       else
         name := 'pas.' + nm(v^.ident.name);
-      v^.cgValue := irBox(irGlobal(name, 'internal', ty, init, false, false, deferred, 0));
+      v^.cgValue := irBox(irGlobal(name, 'internal', ty, init, readOnly, false, deferred,
+                                   0));
     end;
   end;
   { class variables have no debug information }
@@ -4994,7 +5000,7 @@ begin
   begin
     case d^.builtin of
       bkWrite, bkWriteln, bkHalt, bkBreak, bkContinue,
-      bkSizeOf, bkOffsetOf, bkLow, bkHigh, bkAssigned, bkParamCount, bkParamStr,
+      bkSizeOf, bkOffsetOf, bkEmbed, bkLow, bkHigh, bkAssigned, bkParamCount, bkParamStr,
       bkExceptAddr, bkLength, bkCopy, bkSlice, bkPos, bkConcat, bkUpCase,
       bkEof, bkEoln, bkFilePos, bkFileSize, bkGetFileHandle,
       bkAbs, bkSqr, bkOdd, bkOrd, bkChr, bkSucc, bkPred,
@@ -5617,7 +5623,7 @@ end;
 function aliasWriteUnsafeBuiltin(bk: TBuiltinKind): boolean;
 begin
   aliasWriteUnsafeBuiltin := not (bk in [bkLength, bkCopy, bkPos, bkConcat,
-    bkOrd, bkChr, bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkAssigned, bkSucc, bkPred, bkAbs,
+    bkOrd, bkChr, bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkEmbed, bkAssigned, bkSucc, bkPred, bkAbs,
     bkSqr, bkOdd, bkUpCase, bkInc, bkDec, bkSetLength, bkWrite, bkWriteln,
     bkBreak, bkContinue, bkExit, bkHalt,
     bkDoubleToBits, bkBitsToDouble, bkPointerAddress, bkSpanToString]);
@@ -8828,7 +8834,7 @@ begin
         if (d = nil) or (d^.kind <> dkBuiltin) then
           exit(false);
         if not (d^.builtin in [bkLength, bkCopy, bkPos, bkConcat, bkOrd, bkChr,
-                               bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkAssigned, bkSucc,
+                               bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkEmbed, bkAssigned, bkSucc,
                                bkPred, bkAbs, bkSqr, bkOdd,
                                bkDoubleToBits, bkBitsToDouble,
                                bkPointerAddress, bkSpanToString]) then
@@ -9228,7 +9234,7 @@ var
   function isReadOnlyQueryBuiltin(bk: TBuiltinKind): boolean;
   begin
     isReadOnlyQueryBuiltin := bk in [bkLength, bkCopy, bkPos, bkConcat, bkOrd,
-      bkChr, bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr,
+      bkChr, bkHigh, bkLow, bkSizeOf, bkOffsetOf, bkEmbed, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr,
       bkOdd, bkUpCase, bkDoubleToBits, bkBitsToDouble, bkPointerAddress,
       bkSpanToString];
   end;

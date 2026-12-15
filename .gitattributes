@@ -1,1 +1,4 @@
 selfhost/tests/Inputs/diag.txt -text
+# files the Embed tests embed: their bytes, on every host
+tests/run/Inputs/embed/* -text
+tests/sema/Inputs/embed/* -text

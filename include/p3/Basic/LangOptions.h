@@ -4,6 +4,7 @@
 #define P3_BASIC_LANGOPTIONS_H
 
 #include <string>
+#include <vector>
 
 namespace p3 {
 
@@ -38,6 +39,8 @@ struct LangOptions {
   /// The target's data layout, for `SizeOf` constants; empty: sizes are
   /// not constants.
   std::string DataLayout;
+  /// The -I directories, where `Embed` looks after the file's own.
+  std::vector<std::string> IncludeDirs;
 
   static LangOptions forMode(LangMode M, SafeLevel S = SafeLevel::Standard) {
     LangOptions LO;

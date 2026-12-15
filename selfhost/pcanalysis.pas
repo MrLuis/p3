@@ -329,6 +329,17 @@ begin
     add(inputsJson, key, p3HashBytes(smFileData(i), smFileLen(i)));
     addDir(pathDirName(key));
   end;
+  { the files Embed read }
+  for i := 0 to embeddedFiles.count - 1 do
+  begin
+    key := absolutePath(nameStr(PName(listGet(embeddedFiles, i))));
+    id := intern(key)^.id;
+    if mapHas(seen, id) then
+      continue;
+    mapPut(seen, id, @seen);
+    name_ := key + #0;
+    add(inputsJson, key, p3HashFile(@name_[1]));
+  end;
   { a project file nearer the root, or a new one, would be read instead }
   dir := pathDirName(absolutePath(root));
   while dir <> '' do

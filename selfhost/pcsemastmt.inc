@@ -2902,6 +2902,15 @@ begin
         end;
         res := tyInt64T;
       end;
+    bkEmbed: { (a constant's value is intercepted: embedCall) }
+      begin
+        ms('''');
+        maN(e^.callee.spelling);
+        ma(''' can only be the value of a constant of a program, unit or ' +
+           'routine');
+        errR(e^.callee.loc, nodeRange(e));
+        exit;
+      end;
     bkOffsetOf: { OffsetOf(T, Field): T a record or a variable }
       begin
         if not arity(2) then

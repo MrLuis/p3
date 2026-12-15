@@ -304,6 +304,8 @@ struct P3IHeader {
   bool Valid = false, Generics = false, Opaque = false;
   std::string Interface, Object;
   std::vector<std::pair<std::string, std::string>> Deps;
+  /// The files `Embed` read: each one's hash and path.
+  std::vector<std::pair<std::string, std::string>> Embeds;
 };
 
 P3IHeader readInterfaceHeader(llvm::StringRef Path) {
@@ -331,7 +333,12 @@ P3IHeader readInterfaceHeader(llvm::StringRef Path) {
       H.Interface = Line.trim().str();
     else if (Line.consume_front("// object "))
       H.Object = Line.trim().str();
-    else if (Line.consume_front("// dep ")) {
+    else if (Line.consume_front("// embed ")) {
+      size_t Space = Line.find(' ');
+      if (Space != llvm::StringRef::npos)
+        H.Embeds.emplace_back(Line.substr(0, Space).str(),
+                              Line.substr(Space + 1).str());
+    } else if (Line.consume_front("// dep ")) {
       size_t Space = Line.find(' ');
       if (Space != llvm::StringRef::npos)
         H.Deps.emplace_back(Line.substr(0, Space).str(),
@@ -368,7 +375,8 @@ std::string unitFingerprint(llvm::StringRef Path) {
 /// generic: the bodies are then needed too.)
 bool interfaceValid(llvm::StringRef Path, llvm::StringRef SourcePath) {
   P3IHeader H = readInterfaceHeader(Path);
-  if (!H.Valid || H.Generics)
+  // (an embedded file's name is searched next to the source)
+  if (!H.Valid || H.Generics || !H.Embeds.empty())
     return false;
   std::string Bytes;
   return readFileBytes(SourcePath, Bytes) && H.Interface == interfaceStamp(Bytes);
@@ -382,6 +390,11 @@ bool objectCurrent(llvm::StringRef P3I, llvm::StringRef Source,
   if (!H.Valid || H.Object.empty() ||
       H.Object != hashHex(interfaceHash((Source + std::string(1, '\0') + Flags).str())))
     return false;
+  for (const auto &[Fp, File] : H.Embeds) {
+    std::string Bytes;
+    if (!readFileBytes(File, Bytes) || hashHex(interfaceHash(Bytes)) != Fp)
+      return false;
+  }
   for (const auto &[Name, Fp] : H.Deps) {
     std::string Path;
     if (!findUnitSourceNamed(Name, Dirs, Path) || unitFingerprint(Path) != Fp)
@@ -442,6 +455,7 @@ bool hasCompiletime(llvm::ArrayRef<Decl *> Decls) {
 bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
                         llvm::StringRef Source,
                         llvm::ArrayRef<std::string> Dirs,
+                        llvm::ArrayRef<std::string> Embeds,
                         llvm::StringRef Path, llvm::StringRef Object,
                         DiagnosticsEngine &Diags) {
   size_t Off = implementationOffset(Source);
@@ -464,6 +478,12 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
       return false; // not a stamp that could be checked
     Text += "// dep " + Dep->getName().Spelling.str() + " " +
             unitFingerprint(DepPath) + "\n";
+  }
+  for (const std::string &File : Embeds) {
+    std::string Bytes;
+    if (!readFileBytes(File, Bytes))
+      return false;
+    Text += "// embed " + hashHex(interfaceHash(Bytes)) + " " + File + "\n";
   }
   if (!Object.empty())
     Text += "// object " + Object.str() + "\n";
@@ -758,6 +778,7 @@ void Driver::resolveTargetCPU() {
 
 /// Gives Sema the target's data layout (sizes for `SizeOf` constants).
 void Driver::setDataLayout() {
+  LangOpts.IncludeDirs.assign(Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
   if (auto TM = createTargetMachine(Opts.TargetTriple, Opts.OptLevel,
                                     Opts.TargetCPU, Opts.TargetFeatures, Diags))
     LangOpts.DataLayout = TM->createDataLayout().getStringRepresentation();
@@ -1282,11 +1303,11 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     llvm::StringRef Source = SM.getBufferData(FID);
     llvm::SmallString<256> P3I(Opts.OutputFile);
     llvm::sys::path::replace_extension(P3I, "p3i");
-    writeInterfaceFile(*Unit, Deps, Source, StampDirs, P3I, Stamp, Diags);
+    writeInterfaceFile(*Unit, Deps, Source, StampDirs, Ctx.EmbeddedFiles, P3I, Stamp, Diags);
     llvm::SmallString<256> SrcP3I(SM.getFilename(FID));
     llvm::sys::path::replace_extension(SrcP3I, "p3i");
     if (SrcP3I != P3I)
-      writeInterfaceFile(*Unit, Deps, Source, StampDirs, SrcP3I, Stamp, Diags);
+      writeInterfaceFile(*Unit, Deps, Source, StampDirs, Ctx.EmbeddedFiles, SrcP3I, Stamp, Diags);
   };
   WriteInterfaces("");
   if (Opts.Act == Action::EmitExe) {

@@ -768,8 +768,15 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
   uint64_t Key = fnv(Out);
   for (const std::string &A : Args)
     Key = fnv(A, Key);
-  for (FileInfo &G : Files)
+  // (the key does not see the files `Embed` reads: a compilation that embeds
+  // computes its values every time)
+  bool Embeds = false;
+  for (FileInfo &G : Files) {
     Key = fnv(SM.getBufferData(G.FID), Key);
+    std::string Lower = SM.getBufferData(G.FID).lower();
+    Embeds |= Lower.find("embed(") != std::string::npos ||
+              Lower.find("embed (") != std::string::npos;
+  }
   fs::file_status St;
   if (!fs::status(Self, St))
     Key = fnv(std::to_string(St.getSize()) + ":" +
@@ -778,7 +785,8 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
                                      .count()),
               Key);
   std::string Stamp = hex16(Key), Old, Output;
-  if (!(readText(StampPath, Old) && Old == Stamp && readText(OutPath, Output))) {
+  if (Embeds ||
+      !(readText(StampPath, Old) && Old == Stamp && readText(OutPath, Output))) {
     if (!writeText(SrcPath, Out))
       return Fail("cannot write '" + SrcPath + "'");
     std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());

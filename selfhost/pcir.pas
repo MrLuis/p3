@@ -1803,8 +1803,34 @@ function irConstBytes(p: PCharArray; start, count: int64): TV;
 var
   elems: TPtrList;
   i: int64;
+  b: TBuf;
+  zero: boolean;
 begin
   listInit(elems);
+  { a large one is kept as its text only, not as an element for each byte:
+    it is only ever a global's initializer }
+  if count > 4096 then
+  begin
+    zero := true;
+    {$R-}
+    for i := start to start + count - 1 do
+      if p^[i] <> #0 then
+      begin
+        zero := false;
+        break;
+      end;
+    {$R+}
+    if zero then
+      irConstBytes := irZero(irArray(count, irI8))
+    else
+    begin
+      bufInit(b);
+      addCString(b, p, start, count);
+      irConstBytes := makeAgg(irArray(count, irI8), elems, b);
+      bufFree(b);
+    end;
+    exit;
+  end;
   {$R-}
   for i := start to start + count - 1 do
     listAdd(elems, irBox(irConstInt(irI8, ord(p^[i]))));
