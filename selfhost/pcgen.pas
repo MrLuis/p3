@@ -233,6 +233,17 @@ var
     target: no temporary holds it (noHoldAnsiResult), and the call that
     returned it took that path (tookAnsiResult). }
   noHoldAnsiResult, tookAnsiResult: boolean;
+  { G1b: a hold made now lasts to the routine's end (a span kept in a
+    variable); the call being emitted passes a dynamic array or string as
+    var }
+  holdToRoutineEnd, spanKeptInVar, callVarContainerArg: boolean;
+  { the slice about to be evaluated is a builtin's own argument: no hold }
+  noSliceHold: boolean;
+  { the effects (+1; 0: unknown) of the callee of the call being emitted: set
+    by the direct call sites just before emitCallTo, taken by
+    emitArgValuesMask }
+  pendingCalleeEff1, curCallEff1: longint;
+  oeInlineVars: TPtrList;
   noHoldDynResult, tookDynResult: boolean;
   { True while emitting the tail statement of a function body with no cleanups
     or non-local labels (allows moving local ansistrings to Result). }
@@ -297,9 +308,11 @@ function isSliceExpr(e: PNode): boolean; forward;
 procedure emitSliceExpr(e: PNode; var outPtr, outLen: TV); forward;
 function spanBaseIndex(t: PType): int64; forward;
 function spanContainerElem(t: PType): PType; forward;
-procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV); forward;
+procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV;
+                                 hold: boolean); forward;
 function emitSpanValue(e: PNode; writable: boolean): TV; forward;
 function routineWritesOnlyLocals(r: PDecl): boolean; forward;
+function ownerEffects(r: PDecl): longint; forward;
 function isSliceSafeParam(r, p: PDecl): boolean; forward;
 function getOrCreateSliceSpec(r: PDecl; mask: longint): PIRFunc; forward;
 function compareInts(op: TBinaryOp; const l, r: TV; signed: boolean): TV; forward;
@@ -4696,7 +4709,8 @@ begin
   if pinTemps then
     pinInMemory(slot);
   irStore(v, slot);
-  listAdd(liveTemps, irBox(slot));
+  if not holdToRoutineEnd then
+    listAdd(liveTemps, irBox(slot));
   if curRoutine <> nil then
     listAdd(routineTemps, irBox(slot));
   heldTemp := slot;
@@ -4735,10 +4749,121 @@ begin
   if pinTemps then
     pinInMemory(slot);
   irStore(v, slot);
-  listAdd(liveTemps, irBox(slot));
+  if not holdToRoutineEnd then
+    listAdd(liveTemps, irBox(slot));
   if curRoutine <> nil then
     listAdd(routineTemps, irBox(slot));
   heldDynTemp := slot;
+end;
+
+{ G1b: a counted reference to the dynamic array or ansistring v (of type t)
+  that a span, a const parameter or an element passed as var views: held
+  until the statement ends, or toRoutineEnd (a span kept in a variable). A
+  resize or assignment of the owner then leaves the block alive. }
+procedure holdOwner(const v: TV; t: PType; toRoutineEnd: boolean);
+var
+  ignored: TV;
+begin
+  if t^.kind = tyDynArray then
+    astrV1('__pas_dyn_addref', v)
+  else
+    astrV1('__pas_astr_addref', v);
+  holdToRoutineEnd := toRoutineEnd;
+  if t^.kind = tyDynArray then
+    ignored := heldDynTemp(v, t)
+  else
+    ignored := heldTemp(v);
+  holdToRoutineEnd := false;
+end;
+
+{ Whether the owner e (the array or string expression a callee or a span
+  may see changed) can change while the hold is needed. False for a value
+  that is not a variable, a const parameter (its caller holds it) and a
+  plain local of the routine that nothing else can reach: varContainerArg
+  (the call also passes a dynamic array or string var) makes it true
+  again. }
+function ownerMayMoveVar(e: PNode; varContainerArg: boolean): boolean;
+var
+  v: PDecl;
+begin
+  e := unwrapConst(e);
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if e^.kind = nkField then
+  begin
+    if e^.base^.typ^.kind <> tyRecord then
+      exit(true);
+    exit(ownerMayMoveVar(e^.base, true));
+  end;
+  if (e^.kind = nkIndex) or (e^.kind = nkDeref) then
+    exit(true);
+  if e^.kind <> nkNameRef then
+    exit(false); { a temporary: held by the statement already }
+  if e^.refWith <> nil then
+    exit(true);
+  v := e^.refDecl;
+  if (v = nil) or (v^.kind <> dkVar) then
+    exit(false); { a constant }
+  if v^.varKind = vkConstParam then
+    exit(false); { its caller holds it }
+  if (v^.varKind = vkVarParam) or v^.captured or v^.isAliased or
+     (v^.owner <> curRoutine) then
+    exit(true);
+  ownerMayMoveVar := varContainerArg;
+end;
+
+function ownerMayMove(e: PNode; varContainerArg: boolean): boolean;
+var
+  bit: longint;
+begin
+  { the callee of the call being emitted cannot change this kind of owner
+    (a span kept in a variable outlives the call: no skipping) }
+  if (curCallEff1 > 0) and not spanKeptInVar then
+  begin
+    if e^.typ^.kind = tyAnsiString then
+      bit := 1
+    else
+      bit := 2;
+    if ((curCallEff1 - 1) and (bit or 4)) = 0 then
+      exit(false);
+  end;
+  ownerMayMove := ownerMayMoveVar(e, varContainerArg);
+end;
+
+{ Holds the dynamic arrays whose element arg (passed as var) is. }
+procedure holdVarArgOwners(arg: PNode; varContainerArg: boolean);
+var
+  e, base: PNode;
+begin
+  e := unwrapConst(arg);
+  while e^.kind = nkParen do
+    e := e^.inner;
+  while true do
+  begin
+    if e^.kind = nkField then
+    begin
+      if e^.base^.typ^.kind <> tyRecord then
+        exit;
+      e := unwrapConst(e^.base);
+      while e^.kind = nkParen do
+        e := e^.inner;
+      continue;
+    end;
+    if (e^.kind <> nkIndex) or (e^.idxProp <> nil) then
+      exit;
+    base := unwrapConst(e^.base);
+    while base^.kind = nkParen do
+      base := base^.inner;
+    if e^.base^.typ^.kind = tyDynArray then
+    begin
+      if (base^.kind = nkNameRef) and (base^.refWith = nil) and
+         ownerMayMove(base, varContainerArg) then
+        holdOwner(visitExpr(base), base^.typ, false);
+    end
+    else if e^.base^.typ^.kind <> tyArray then
+      exit;
+    e := base;
+  end;
 end;
 
 { A temporary of type t (memory type ty), empty, that is finalized when
@@ -5672,6 +5797,8 @@ var
   pt: PType;
   released: TPtrList; { of PTVBox, by argument: its address if released }
   slot, tmp, av: TV;
+  varContainerArg, savedCVC: boolean;
+  savedEff1: longint;
 begin
   { out arguments holding managed values are released first, before any
     other argument is evaluated (another may be the same variable) }
@@ -5706,6 +5833,22 @@ begin
     else
       listAdd(released, nil);
   end;
+  { G1b: a dynamic array or string passed as var may be resized by the
+    callee: a const parameter or an element passed in the same call views
+    what it changes }
+  varContainerArg := false;
+  for i := 0 to params.count - 1 do
+  begin
+    p := PDecl(listGet(params, i));
+    if (p^.varKind = vkVarParam) and
+       ((p^.varType^.kind = tyDynArray) or (p^.varType^.kind = tyAnsiString)) then
+      varContainerArg := true;
+  end;
+  savedCVC := callVarContainerArg;
+  savedEff1 := curCallEff1;
+  callVarContainerArg := varContainerArg;
+  curCallEff1 := pendingCalleeEff1;
+  pendingCalleeEff1 := 0;
   i := -1;
   while (i + 1 < args.count) or (i + 1 < params.count) do
   begin
@@ -5728,6 +5871,8 @@ begin
       continue;
     end;
     p := PDecl(listGet(params, i));
+    if (not toC) and (p^.varKind = vkVarParam) and (i < args.count) then
+      holdVarArgOwners(arg, varContainerArg);
     if (cplan <> nil) and toC and isCRecordByValue(p) then
     begin
       { a C struct by value }
@@ -5808,10 +5953,25 @@ begin
     else if pt^.kind = tySpan then
       irArgsAdd(buf, emitSpanValue(arg, not pt^.spanReadOnly))
     else if pt^.kind = tyAnsiString then
-      irArgsAdd(buf, emitAnsi(arg))
+    begin
+      v := emitAnsi(arg);
+      irArgsAdd(buf, v);
+      if (not toC) and (p^.varKind = vkConstParam) and (not p^.isConstRef) and
+         (i < args.count) and ownerMayMove(arg, varContainerArg) then
+        holdOwner(v, pt, false);
+    end
     else
-      irArgsAdd(buf, convertForAssign(visitExpr(arg), arg^.typ, pt, arg^.b));
+    begin
+      v := convertForAssign(visitExpr(arg), arg^.typ, pt, arg^.b);
+      irArgsAdd(buf, v);
+      if (not toC) and (p^.varKind = vkConstParam) and (not p^.isConstRef) and
+         (pt^.kind = tyDynArray) and (i < args.count) and
+         ownerMayMove(arg, varContainerArg) then
+        holdOwner(v, pt, false);
+    end;
   end;
+  callVarContainerArg := savedCVC;
+  curCallEff1 := savedEff1;
 end;
 
 procedure emitArgValues(const params, args: TPtrList; var buf: TBuf; toC: boolean);
@@ -5979,12 +6139,14 @@ begin
                               irNull, false, r^.params, args, resultOf(r), mask));
     end;
   end;
+  pendingCalleeEff1 := ownerEffects(r) + 1;
   if needsLink(r) then
     emitCall := emitCallTo(f^.ret, irFuncRef(f), staticLinkFor(r), true, r^.params,
                            args, resultOf(r))
   else
     emitCall := emitCallTo(f^.ret, irFuncRef(f), irNull, false, r^.params, args,
                            resultOf(r));
+  pendingCalleeEff1 := 0;
 end;
 
 { Calls the routine value pair of type rt; nilLoc: where to report a nil
@@ -6453,8 +6615,10 @@ begin
   if not hasSelf(r) then
     exit(emitCall(r, args));
   f := fnOf(canon(r));
+  pendingCalleeEff1 := ownerEffects(r) + 1;
   res := emitCallToSelf(f^.ret, irFuncRef(f), irNull, true, obj, true, r^.params, args,
                         resultOf(r));
+  pendingCalleeEff1 := 0;
   if r^.isFunction then
     emitRecordMethodCall := res
   else
@@ -6666,8 +6830,10 @@ begin
     else
       direct := r;
     f := fnOf(direct);
+    pendingCalleeEff1 := ownerEffects(direct) + 1;
     res := emitCallToSelf(f^.ret, irFuncRef(f), irNull, true, obj, true, r^.params, args,
                           resultOf(direct));
+    pendingCalleeEff1 := 0;
   end;
   if (r^.methodKind = mtDestructor) and not inherited_ then
     intfCall1('__pas_free_instance', obj);
@@ -7775,7 +7941,7 @@ begin
         if e^.args.count = 3 then
         begin
           argE2 := PNode(listGet(e^.args, 2));
-          emitSpanContainerParts(argE, false, sPtr, sLen);
+          emitSpanContainerParts(argE, false, sPtr, sLen, false);
           offV := toI64(visitExpr(argE2), argE2^.typ);
           v := spanBaseIndex(argE^.typ);
           if v = 0 then
@@ -7966,7 +8132,7 @@ begin
       begin
         noHold := noHoldAnsiResult;
         noHoldAnsiResult := false;
-        emitSpanContainerParts(PNode(listGet(e^.args, 0)), false, sPtr, sLen);
+        emitSpanContainerParts(PNode(listGet(e^.args, 0)), false, sPtr, sLen, false);
         nonEmpty := irICmp('sgt', sLen, i64c(0), '');
         emptyBB := irInsertBlock;
         copyBB := irNewBlock('spstr.copy');
@@ -9159,7 +9325,10 @@ begin
   end;
   if t^.kind = tySpan then
   begin
-    storeValue(addr, emitSpanValue(value, not t^.spanReadOnly), t);
+    spanKeptInVar := true;
+    v := emitSpanValue(value, not t^.spanReadOnly);
+    spanKeptInVar := false;
+    storeValue(addr, v, t);
     exit;
   end;
   if isStructured(t) then
@@ -9798,9 +9967,12 @@ var
     count, offV, offsetPtr, dataPtr, pair: TV;
   bt, elemT: PType;
   elMemT: PIRType;
+  hold: boolean;
 begin
   bt := e^.sliceBase^.typ;
-  emitSpanContainerParts(e^.sliceBase, not e^.typ^.spanReadOnly, basePtr, baseLen);
+  hold := not noSliceHold;
+  noSliceHold := false;
+  emitSpanContainerParts(e^.sliceBase, not e^.typ^.spanReadOnly, basePtr, baseLen, hold);
   elemT := spanContainerElem(bt);
   if elemT <> nil then
     elMemT := memType(elemT)
@@ -9868,8 +10040,10 @@ begin
   end;
 end;
 
-procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV);
+procedure emitSpanContainerParts(e: PNode; writable: boolean; var outPtr, outLen: TV;
+                                 hold: boolean);
 var
+  u: PNode;
   v, desc, ps: TV;
   t: PType;
   bd: TOrdinalBounds;
@@ -9878,7 +10052,13 @@ begin
   case t^.kind of
     tySpan:
       begin
+        { (a builtin's own slice argument is used by the builtin alone) }
+        u := e;
+        while u^.kind = nkParen do
+          u := u^.inner;
+        noSliceHold := (not hold) and (u^.kind = nkSlice);
         v := visitExpr(e);
+        noSliceHold := false;
         outPtr := irExtract(v, 0, irPtrT, 'span.ptr');
         outLen := irExtract(v, 1, irI64, 'span.len');
       end;
@@ -9886,6 +10066,8 @@ begin
       begin
         v := visitExpr(e);
         outPtr := v;
+        if hold and ownerMayMove(e, callVarContainerArg or spanKeptInVar) then
+          holdOwner(outPtr, t, spanKeptInVar);
         outLen := dynLength(v);
       end;
     tyOpenArray:
@@ -9906,6 +10088,8 @@ begin
           outPtr := call1(classRuntime('__pas_astr_unique', 'ptr', 'ptr'), emitAddress(e), '')
         else
           outPtr := emitAnsi(e);
+        if hold and ownerMayMove(e, callVarContainerArg or spanKeptInVar) then
+          holdOwner(outPtr, t, spanKeptInVar);
         outLen := irCast('zext', call1(classRuntime('__pas_astr_length', 'i32', 'ptr'), outPtr, ''),
                          irI64, '');
       end;
@@ -9940,7 +10124,7 @@ var
 begin
   if e^.typ^.kind = tySpan then
     exit(visitExpr(e));
-  emitSpanContainerParts(e, writable, p, n);
+  emitSpanContainerParts(e, writable, p, n, true);
   { an empty span points nowhere }
   nonEmpty := irICmp('sgt', n, i64c(0), '');
   p := irSelect(nonEmpty, p, irNull, 'span.ptr');

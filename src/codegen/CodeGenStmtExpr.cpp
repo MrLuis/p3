@@ -161,6 +161,27 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       emitZeroInit(Addr, P->getType());
     Released[I] = Addr;
   }
+  // G1b: a dynamic array or string passed as var may be resized by the
+  // callee: a const parameter or an element passed in the same call views
+  // what it changes.
+  bool VarContainerArg = false;
+  for (VarDecl *P : Params)
+    if ((P->isVarParam() || P->isOutParam()) &&
+        (P->getType()->isDynArray() || P->getType()->isAnsiString()))
+      VarContainerArg = true;
+  struct RestoreFlag {
+    bool &Ref;
+    bool Saved;
+    ~RestoreFlag() { Ref = Saved; }
+  } Restore{CallVarContainerArg, CallVarContainerArg};
+  struct RestoreEff {
+    int &Ref;
+    int Saved;
+    ~RestoreEff() { Ref = Saved; }
+  } RestoreE{CurCallEffects, CurCallEffects};
+  CallVarContainerArg = VarContainerArg;
+  CurCallEffects = PendingCalleeEffects;
+  PendingCalleeEffects = -1;
   for (size_t I = 0; I < std::max(Args.size(), Params.size()); ++I) {
     // Arguments left out: the parameters' default values.
     Expr *Arg = I < Args.size() ? Args[I] : Params[I]->getDefault();
@@ -175,6 +196,8 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       continue;
     }
     VarDecl *P = Params[I];
+    if (!ToC && P->isVarParam() && I < Args.size())
+      holdVarArgOwners(Arg, VarContainerArg);
     if (CPlan && ToC && isCRecordByValue(P)) { // a C struct by value
       emitCRecordArg(emitAddress(Arg), CPlan->Args[I], Values);
       continue;
@@ -223,11 +246,19 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
       Values.push_back(Addr);
     } else if (P->getType()->isSpan())
       Values.push_back(emitSpanValue(Arg, P->getType()));
-    else if (P->getType()->isAnsiString())
+    else if (P->getType()->isAnsiString()) {
       Values.push_back(emitAnsi(Arg));
-    else
+      if (!ToC && P->isConstParam() && !P->isConstRefParam() &&
+          I < Args.size() && ownerMayMove(Arg, VarContainerArg))
+        holdOwner(Values.back(), P->getType());
+    } else {
       Values.push_back(convertForAssign(visitExpr(Arg), Arg->getType(),
                                         P->getType(), Arg->getBeginLoc()));
+      if (!ToC && P->isConstParam() && !P->isConstRefParam() &&
+          P->getType()->isDynArray() && I < Args.size() &&
+          ownerMayMove(Arg, VarContainerArg))
+        holdOwner(Values.back(), P->getType());
+    }
     if (isConstRefPtr(P)) { // a value: passed in a temporary
       llvm::Value *V = Values.pop_back_val();
       llvm::Value *Tmp = createTemp(memType(P->getType()));
@@ -301,8 +332,12 @@ llvm::Value *CodeGenModule::emitCall(RoutineDecl *R, llvm::ArrayRef<Expr *> Args
                         R->getParams(), Args, nullptr, resultOf(R),
                         /*ToC=*/false, nullptr, Mask);
   }
-  return emitCallTo(Functions[R], callLink(R), R->getParams(), Args, nullptr,
-                    resultOf(R), /*ToC=*/false, ResultDst);
+  PendingCalleeEffects = static_cast<int>(ownerEffects(R));
+  llvm::Value *Res =
+      emitCallTo(Functions[R], callLink(R), R->getParams(), Args, nullptr,
+                 resultOf(R), /*ToC=*/false, ResultDst);
+  PendingCalleeEffects = -1;
+  return Res;
 }
 
 
@@ -740,7 +775,7 @@ llvm::Value *CodeGenModule::takeOrHoldDyn(llvm::Value *V, Type *T, bool NoHold){
 
 
 /// holdResult's temporary: its address.
-llvm::Value *CodeGenModule::heldTemp(llvm::Value *V, Type *T){
+llvm::Value *CodeGenModule::heldTemp(llvm::Value *V, Type *T, bool ToRoutineEnd){
   // (released by finalizeValue: also a closure's)
   bool Dyn = T && (T->isDynArray() || T->isClosureType() || T->isTask() ||
                    T->isToken() || T->isIterator());
@@ -756,10 +791,79 @@ llvm::Value *CodeGenModule::heldTemp(llvm::Value *V, Type *T){
   if (PinTemps)
     pinInMemory(Slot);
   B.CreateStore(V, Slot);
-  LiveTemps.push_back(Slot);
+  if (!ToRoutineEnd)
+    LiveTemps.push_back(Slot);
   if (CurRoutine)
     RoutineTemps.push_back(Slot);
   return Slot;
+}
+
+
+void CodeGenModule::holdOwner(llvm::Value *V, Type *T, bool ToRoutineEnd){
+  bool Dyn = T->isDynArray();
+  astrCall(Dyn ? "__pas_dyn_addref" : "__pas_astr_addref", B.getVoidTy(), {V});
+  heldTemp(V, T, ToRoutineEnd);
+}
+
+
+bool CodeGenModule::ownerMayMove(Expr *E, bool VarContainerArg){
+  // The callee of the call being emitted cannot change this kind of owner
+  // (a span kept in a variable outlives the call: no skipping).
+  if (CurCallEffects >= 0 && !SpanKeptInVar) {
+    unsigned Bit = E->getType()->isAnsiString() ? 1 : 2;
+    if (!(static_cast<unsigned>(CurCallEffects) & (Bit | 4)))
+      return false;
+  }
+  return ownerMayMoveVar(E, VarContainerArg);
+}
+
+
+bool CodeGenModule::ownerMayMoveVar(Expr *E, bool VarContainerArg){
+  E = skipParens(unwrapConst(E));
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E))
+    return !F->getBase()->getType()->isRecord() ||
+           ownerMayMoveVar(F->getBase(), true);
+  if (llvm::isa<IndexExpr>(E) || llvm::isa<DerefExpr>(E))
+    return true;
+  auto *N = llvm::dyn_cast<NameRefExpr>(E);
+  if (!N)
+    return false; // a temporary: held by the statement already
+  if (N->getWith())
+    return true;
+  auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+  if (!V)
+    return false; // a constant
+  if (V->isConstParam())
+    return false; // its caller holds it
+  if (V->isVarParam() || V->isCaptured() || V->isAliased() ||
+      V->getOwner() != CurRoutine)
+    return true;
+  return VarContainerArg;
+}
+
+
+void CodeGenModule::holdVarArgOwners(Expr *Arg, bool VarContainerArg){
+  Expr *E = skipParens(unwrapConst(Arg));
+  for (;;) {
+    if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+      if (!F->getBase()->getType()->isRecord())
+        return;
+      E = skipParens(unwrapConst(F->getBase()));
+      continue;
+    }
+    auto *I = llvm::dyn_cast<IndexExpr>(E);
+    if (!I || I->getProperty())
+      return;
+    Expr *Base = skipParens(unwrapConst(I->getBase()));
+    if (I->getBase()->getType()->isDynArray()) {
+      auto *N = llvm::dyn_cast<NameRefExpr>(Base);
+      if (N && !N->getWith() && ownerMayMove(Base, VarContainerArg))
+        holdOwner(visitExpr(Base), Base->getType());
+    } else if (!I->getBase()->getType()->isArray()) {
+      return;
+    }
+    E = Base;
+  }
 }
 
 
@@ -1750,7 +1854,11 @@ void CodeGenModule::visitAssignStmt(AssignStmt *S){
     return;
   }
   if (TT->isSpan()) {
-    storeValue(emitAddress(Target), emitSpanValue(Value, TT), TT);
+    llvm::Value *Dst = emitAddress(Target);
+    SpanKeptInVar = true;
+    llvm::Value *Sp = emitSpanValue(Value, TT);
+    SpanKeptInVar = false;
+    storeValue(Dst, Sp, TT);
     return;
   }
   llvm::Value *V = convertForAssign(visitExpr(Value), Value->getType(), TT,
@@ -1980,7 +2088,10 @@ void CodeGenModule::storeExpr(llvm::Value *Addr, Type *T, Expr *Value){
     return;
   }
   if (T->isSpan()) {
-    storeValue(Addr, emitSpanValue(Value, T), T);
+    SpanKeptInVar = true;
+    llvm::Value *Sp = emitSpanValue(Value, T);
+    SpanKeptInVar = false;
+    storeValue(Addr, Sp, T);
     return;
   }
   storeValue(Addr,
@@ -4859,11 +4970,15 @@ llvm::Value *CodeGenModule::emitSliceCompare(BinaryOp Op, Expr *LHS, Expr *RHS) 
 
 void CodeGenModule::spanContainerParts(Expr *E, llvm::Value *&BasePtr,
                                        llvm::Value *&BaseLen, int64_t &BaseLow,
-                                       Type *&ElemTy, bool NeedUniqueAnsi) {
+                                       Type *&ElemTy, bool NeedUniqueAnsi,
+                                       bool HoldOwner) {
   Type *T = E->getType();
   BaseLow = 0;
   if (auto *SP = llvm::dyn_cast<SpanType>(T)) {
+    // (a builtin's own slice argument is used by the builtin alone)
+    NoSliceHold = !HoldOwner && llvm::isa<SliceExpr>(skipParens(E));
     llvm::Value *Sp = visitExpr(E);
+    NoSliceHold = false;
     BasePtr = B.CreateExtractValue(Sp, 0, "span.ptr");
     BaseLen = B.CreateExtractValue(Sp, 1, "span.len");
     ElemTy = SP->getElementType();
@@ -4871,6 +4986,8 @@ void CodeGenModule::spanContainerParts(Expr *E, llvm::Value *&BasePtr,
   }
   if (auto *DA = llvm::dyn_cast<DynArrayType>(T)) {
     BasePtr = visitExpr(E);
+    if (HoldOwner && ownerMayMove(E, CallVarContainerArg || SpanKeptInVar))
+      holdOwner(BasePtr, T, SpanKeptInVar);
     BaseLen = dynLength(BasePtr);
     ElemTy = DA->getElementType();
     return;
@@ -4895,6 +5012,8 @@ void CodeGenModule::spanContainerParts(Expr *E, llvm::Value *&BasePtr,
     BasePtr = NeedUniqueAnsi
                   ? astrCall("__pas_astr_unique", B.getPtrTy(), {emitAddress(E)})
                   : emitAnsi(E);
+    if (HoldOwner && ownerMayMove(E, CallVarContainerArg || SpanKeptInVar))
+      holdOwner(BasePtr, T, SpanKeptInVar);
     llvm::Value *Len32 = astrCall("__pas_astr_length", B.getInt32Ty(), {BasePtr});
     BaseLen = B.CreateZExt(Len32, B.getInt64Ty());
     ElemTy = nullptr;
@@ -4928,7 +5047,7 @@ llvm::Value *CodeGenModule::emitSpanValue(Expr *E, Type *To) {
   llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
   int64_t BaseLow = 0;
   Type *ElemTy = nullptr;
-  spanContainerParts(E, BasePtr, BaseLen, BaseLow, ElemTy);
+  spanContainerParts(E, BasePtr, BaseLen, BaseLow, ElemTy, false, true);
   llvm::Value *NonEmpty = B.CreateICmpSGT(BaseLen, B.getInt64(0));
   llvm::Value *DataPtr = B.CreateSelect(
       NonEmpty, BasePtr, llvm::ConstantPointerNull::get(B.getPtrTy()),
@@ -4943,7 +5062,10 @@ llvm::Value *CodeGenModule::visitSliceExpr(SliceExpr *E) {
   llvm::Value *BasePtr = nullptr, *BaseLen = nullptr;
   int64_t BaseLow = 0;
   Type *ElemTy = nullptr;
-  spanContainerParts(E->getBase(), BasePtr, BaseLen, BaseLow, ElemTy);
+  bool Hold = !NoSliceHold;
+  NoSliceHold = false;
+  spanContainerParts(E->getBase(), BasePtr, BaseLen, BaseLow, ElemTy, false,
+                     Hold);
   llvm::Type *ElMemTy = ElemTy ? memType(ElemTy) : B.getInt8Ty();
   llvm::Value *Low64 = B.getInt64(BaseLow);
   llvm::Value *HiMax = B.CreateAdd(Low64, B.CreateSub(BaseLen, B.getInt64(1)));

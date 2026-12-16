@@ -997,6 +997,14 @@ bool CodeGenModule::isSignedOrdinal(Type *T){ return T->isSignedIntegerLike(); }
 /// The loop's hoist scope that covers the index's base: the array whose
 /// length this for checks (null: none). Innermost loop last.
 const std::pair<VarDecl *, llvm::Value *> *CodeGenModule::checkedScopeOf(const Expr *E) const{
+  // E is the array itself: only a plain variable has a hoisted data pointer.
+  // For `keep[i]` (the base of `keep[i][j]`), countedBase would look through
+  // the index and give `keep`, whose data is the wrong level.
+  const Expr *U = unwrapConst(const_cast<Expr *>(E));
+  while (auto *P = llvm::dyn_cast<ParenExpr>(U))
+    U = unwrapConst(P->getInner());
+  if (!llvm::isa<NameRefExpr>(U))
+    return nullptr;
   auto *V = countedBase(E);
   if (!V)
     return nullptr;
@@ -3501,6 +3509,347 @@ public:
   }
 };
 
+
+/// What a routine may change that a held owner could be: bit 1 a string, bit 2
+/// a dynamic array, bit 4 anything else counted or unknown. G1b skips a hold
+/// when the callee cannot change the kind of owner. Memoized in Memo; a
+/// routine being summarized meets itself as "anything".
+class OwnerEffects {
+  RoutineDecl *R;
+  llvm::DenseMap<RoutineDecl *, unsigned> &Memo;
+  VarSet Safe;
+
+  static constexpr unsigned All = 7;
+
+  static Expr *noParens(Expr *E) {
+    while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
+      E = P->getInner();
+    return E;
+  }
+
+  static unsigned writeOf(Type *T) {
+    if (!T || !isManaged(T))
+      return 0;
+    if (T->isAnsiString())
+      return 1;
+    if (T->isDynArray())
+      return 2;
+    return All;
+  }
+
+  bool safeRoot(Expr *E) const {
+    E = noParens(E);
+    for (;;) {
+      if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+        if (!F->getBase()->getType()->isRecord() ||
+            !llvm::isa_and_nonnull<FieldDecl>(F->getMember()))
+          return false;
+        E = noParens(F->getBase());
+        continue;
+      }
+      if (auto *I = llvm::dyn_cast<IndexExpr>(E)) {
+        if (I->getProperty() || !I->getBase()->getType()->isArray())
+          return false;
+        E = noParens(I->getBase());
+        continue;
+      }
+      break;
+    }
+    auto *N = llvm::dyn_cast<NameRefExpr>(E);
+    if (!N)
+      return false;
+    if (N->getWith()) // (a constructor's fields: the new object's own)
+      return R->isConstructor();
+    auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+    return V && (Safe.count(V) || (R->isFunction() && V == R->getResultVar()));
+  }
+
+  /// A write to the target T: its sub-expressions are read, the target
+  /// itself changes (unless it is part of a local).
+  unsigned target(Expr *T) const {
+    if (!T)
+      return All;
+    unsigned E = expr(T);
+    if (safeRoot(T))
+      return E;
+    return E | writeOf(T->getType());
+  }
+
+  unsigned args(llvm::ArrayRef<Expr *> A) const {
+    unsigned E = 0;
+    for (Expr *X : A)
+      E |= expr(X);
+    return E;
+  }
+
+  unsigned callee(RoutineDecl *D) const {
+    if (D == R)
+      return All;
+    switch (D ? D->getBuiltin() : TObjectMethod::None) {
+    case TObjectMethod::Create:
+    case TObjectMethod::ExceptionCreate:
+    case TObjectMethod::ExceptionCreateFmt:
+    case TObjectMethod::ClassName:
+    case TObjectMethod::ClassType:
+    case TObjectMethod::ClassParent:
+    case TObjectMethod::InheritsFrom:
+    case TObjectMethod::InstanceSize:
+      return 0; // (the message of a new exception, or a read)
+    case TObjectMethod::Destroy:
+    case TObjectMethod::Free:
+      return All;
+    case TObjectMethod::None:
+      break;
+    }
+    if (!D || !D->getBody() || !D->getBody()->getBody() || D->isExternal() ||
+        D->isAsync() || D->isIterator() || D->isDispatched() ||
+        D->isDestructor() || D->hasTry())
+      return All;
+    auto It = Memo.find(D);
+    if (It != Memo.end())
+      return It->second;
+    Memo[D] = All; // while being summarized
+    unsigned M = OwnerEffects(D, Memo).body();
+    Memo[D] = M;
+    return M;
+  }
+
+  unsigned builtin(BuiltinKind K, llvm::ArrayRef<Expr *> A) const {
+    switch (K) {
+    case BuiltinKind::Length:
+    case BuiltinKind::Copy:
+    case BuiltinKind::Pos:
+    case BuiltinKind::Concat:
+    case BuiltinKind::Ord:
+    case BuiltinKind::Chr:
+    case BuiltinKind::High:
+    case BuiltinKind::Low:
+    case BuiltinKind::SizeOf:
+    case BuiltinKind::OffsetOf:
+    case BuiltinKind::Assigned:
+    case BuiltinKind::Succ:
+    case BuiltinKind::Pred:
+    case BuiltinKind::Abs:
+    case BuiltinKind::Sqr:
+    case BuiltinKind::Odd:
+    case BuiltinKind::UpCase:
+    case BuiltinKind::Break:
+    case BuiltinKind::Continue:
+    case BuiltinKind::Exit:
+    case BuiltinKind::Write:
+    case BuiltinKind::Writeln:
+    case BuiltinKind::Move:
+    case BuiltinKind::FillChar:
+      return args(A);
+    case BuiltinKind::SpanToString:
+    case BuiltinKind::Sin:
+    case BuiltinKind::Cos:
+    case BuiltinKind::Exp:
+    case BuiltinKind::Ln:
+    case BuiltinKind::Sqrt:
+    case BuiltinKind::Arctan:
+    case BuiltinKind::Trunc:
+    case BuiltinKind::Round:
+    case BuiltinKind::AddChecked:
+    case BuiltinKind::SubChecked:
+    case BuiltinKind::MulChecked:
+    case BuiltinKind::PopCnt:
+    case BuiltinKind::CountTrailingZeros:
+    case BuiltinKind::CountLeadingZeros:
+    case BuiltinKind::VectorMask:
+    case BuiltinKind::VectorLoad:
+    case BuiltinKind::VectorStore:
+    case BuiltinKind::VectorSelect:
+    case BuiltinKind::VectorMin:
+    case BuiltinKind::VectorMax:
+    case BuiltinKind::VectorAbs:
+    case BuiltinKind::VectorSum:
+    case BuiltinKind::VectorAny:
+    case BuiltinKind::VectorAll:
+    case BuiltinKind::VectorSqrt:
+    case BuiltinKind::VectorFma:
+    case BuiltinKind::VectorShuffle:
+    case BuiltinKind::VectorLookup16:
+    case BuiltinKind::VectorDot:
+    case BuiltinKind::VectorLen:
+    case BuiltinKind::DoubleToBits:
+    case BuiltinKind::BitsToDouble:
+      return args(A);
+    case BuiltinKind::SpanCopy:
+    case BuiltinKind::SpanFill: { // (elements that are not counted)
+      for (Expr *X : A)
+        if (X->getType() && X->getType()->isSpan() &&
+            isManaged(llvm::cast<SpanType>(X->getType())->getElementType()))
+          return All;
+      return args(A);
+    }
+    case BuiltinKind::Inc:
+    case BuiltinKind::Dec:
+      if (A.empty() || isManaged(A[0]->getType()))
+        return All;
+      return args(A);
+    case BuiltinKind::SetLength:
+      if (A.empty())
+        return All;
+      return target(A[0]) | args(A.drop_front());
+    default:
+      return All;
+    }
+  }
+
+  unsigned call(Decl *D, llvm::ArrayRef<Expr *> A, WithContext *W,
+                Expr *Value, bool Cast) const {
+    if (Value)
+      return All;
+    if (Cast)
+      return args(A);
+    if (auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(D))
+      return W ? All : builtin(BD->getBuiltinKind(), A);
+    auto *RD = llvm::dyn_cast_or_null<RoutineDecl>(D);
+    if (!RD)
+      return All;
+    unsigned E = callee(RD) | args(A);
+    if (W)
+      E |= W->Record ? expr(W->Record) : All;
+    return E;
+  }
+
+public:
+  OwnerEffects(RoutineDecl *R, llvm::DenseMap<RoutineDecl *, unsigned> &Memo)
+      : R(R), Memo(Memo) {
+    for (VarDecl *P : R->getParams())
+      if (!P->isVarParam() && !P->isOutParam() && !P->isConstParam() &&
+          !P->isCaptured())
+        Safe.insert(P);
+    if (R->getBody())
+      for (Decl *D : R->getBody()->getDecls())
+        if (auto *V = llvm::dyn_cast<VarDecl>(D);
+            V && !V->isTypedConst() && !V->getAbsolute() && !V->isOwned() &&
+            !V->isCaptured() && !V->isClassVar())
+          Safe.insert(V);
+  }
+
+  unsigned body() const {
+    if (!R->getBody() || !R->getBody()->getBody())
+      return All;
+    for (Decl *D : R->getBody()->getDecls())
+      if (llvm::isa<RoutineDecl>(D))
+        return All;
+    return stmt(R->getBody()->getBody());
+  }
+
+  unsigned expr(Expr *E) const {
+    if (!E)
+      return 0;
+    if (E->getConversion())
+      return All;
+    if (llvm::isa<IntegerLiteralExpr>(E) || llvm::isa<RealLiteralExpr>(E) ||
+        llvm::isa<StringLiteralExpr>(E) || llvm::isa<NilExpr>(E))
+      return 0;
+    if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+      return expr(P->getInner());
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
+      Decl *D = N->getDecl();
+      if (!D || llvm::isa<RoutineDecl>(D) || llvm::isa<PropertyDecl>(D))
+        return All;
+      return 0;
+    }
+    if (auto *U = llvm::dyn_cast<UnaryExpr>(E))
+      return U->getOperator() ? All : expr(U->getOperand());
+    if (auto *B = llvm::dyn_cast<BinaryExpr>(E))
+      return B->getOperator() ? All : expr(B->getLHS()) | expr(B->getRHS());
+    if (auto *I = llvm::dyn_cast<IndexExpr>(E))
+      return I->getProperty() ? All : expr(I->getBase()) | expr(I->getIndex());
+    if (auto *Sl = llvm::dyn_cast<SliceExpr>(E))
+      return expr(Sl->getBase()) | expr(Sl->getLo()) | expr(Sl->getHi());
+    if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+      if (!F->getConstRef() && !llvm::isa_and_nonnull<FieldDecl>(F->getMember()))
+        return All;
+      return expr(F->getBase());
+    }
+    if (auto *D = llvm::dyn_cast<DerefExpr>(E))
+      return expr(D->getBase());
+    if (auto *C = llvm::dyn_cast<CaseExpr>(E)) {
+      unsigned M = expr(C->getSelector()) | expr(C->getElseValue());
+      for (CaseArm *A : C->getArms())
+        M |= expr(A->getValue());
+      return M;
+    }
+    if (auto *C = llvm::dyn_cast<CondExpr>(E))
+      return expr(C->getCond()) | expr(C->getThen()) | expr(C->getElse());
+    if (auto *C = llvm::dyn_cast<CallExpr>(E))
+      return call(C->getDecl(), C->getArgs(), C->getWith(),
+                  C->getCalleeValue(), C->isVarCast());
+    if (auto *IC = llvm::dyn_cast<IndirectCallExpr>(E)) {
+      // obj.Method(args): a direct method; any other callee is unknown
+      auto *F = llvm::dyn_cast<FieldExpr>(IC->getCallee());
+      auto *M = F ? llvm::dyn_cast_or_null<RoutineDecl>(F->getMember()) : nullptr;
+      if (!M)
+        return All;
+      return callee(M) | expr(F->getBase()) | args(IC->getArgs());
+    }
+    return All;
+  }
+
+  unsigned stmt(Stmt *S) const {
+    if (!S || llvm::isa<EmptyStmt>(S))
+      return 0;
+    if (auto *C = llvm::dyn_cast<CompoundStmt>(S)) {
+      unsigned M = 0;
+      for (Stmt *X : C->getBody())
+        M |= stmt(X);
+      return M;
+    }
+    if (auto *A = llvm::dyn_cast<AssignStmt>(S))
+      return target(A->getTarget()) | expr(A->getValue());
+    if (auto *I = llvm::dyn_cast<IfStmt>(S))
+      return expr(I->getCond()) | stmt(I->getThen()) | stmt(I->getElse());
+    if (auto *W = llvm::dyn_cast<WhileStmt>(S))
+      return expr(W->getCond()) | stmt(W->getBody());
+    if (auto *Rp = llvm::dyn_cast<RepeatStmt>(S)) {
+      unsigned M = expr(Rp->getCond());
+      for (Stmt *X : Rp->getBody())
+        M |= stmt(X);
+      return M;
+    }
+    if (auto *F = llvm::dyn_cast<ForStmt>(S))
+      return target(F->getVar()) | expr(F->getInit()) | expr(F->getFinal()) |
+             stmt(F->getBody());
+    if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
+      if (C->getLowered())
+        return stmt(C->getLowered());
+      unsigned M = expr(C->getSelector());
+      for (CaseArm *A : C->getArms()) {
+        for (CaseLabel *L : A->getLabels())
+          M |= expr(L->Lo) | expr(L->Hi);
+        M |= stmt(A->getBody());
+      }
+      for (Stmt *X : C->getElseBody())
+        M |= stmt(X);
+      return M;
+    }
+    if (auto *V = llvm::dyn_cast<VarDeclStmt>(S)) {
+      for (VarDecl *VD : V->getVars())
+        if (VD->isOwned() || VD->isCaptured() || VD->getAbsolute())
+          return All;
+      unsigned M = V->getInitAssign() ? stmt(V->getInitAssign())
+                                      : expr(V->getInit());
+      for (VarDecl *VD : V->getVars())
+        const_cast<OwnerEffects *>(this)->Safe.insert(VD);
+      return M;
+    }
+    if (auto *P = llvm::dyn_cast<ProcCallStmt>(S))
+      return call(P->getDecl(), P->getArgs(), P->getWith(),
+                  P->getCalleeValue(), false);
+    if (auto *IC = llvm::dyn_cast<IndirectCallStmt>(S))
+      return expr(IC->getCall());
+    if (auto *Rs = llvm::dyn_cast<RaiseStmt>(S))
+      return expr(Rs->getObject()) | expr(Rs->getAddress()) |
+             expr(Rs->getFrame());
+    return All;
+  }
+};
+
 static Expr *unwrapParens(Expr *E) {
   while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
     E = P->getInner();
@@ -4235,3 +4584,18 @@ llvm::SmallVector<VarDecl *, 4> CodeGenModule::findSliceLocals(RoutineDecl *R) {
   return Result;
 }
 
+
+
+/// G1b: what the routine R may change of the owners a hold is for (bit 1 a
+/// string, bit 2 a dynamic array, bit 4 anything else): see OwnerEffects.
+unsigned CodeGenModule::ownerEffects(RoutineDecl *R) {
+  if (!R)
+    return 7;
+  auto It = OwnerEffectsMemo.find(R);
+  if (It != OwnerEffectsMemo.end())
+    return It->second;
+  OwnerEffectsMemo[R] = 7;
+  unsigned M = OwnerEffects(R, OwnerEffectsMemo).body();
+  OwnerEffectsMemo[R] = M;
+  return M;
+}
