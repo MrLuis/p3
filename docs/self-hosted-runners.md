@@ -40,4 +40,32 @@ workspace folder (emptied by the job's last step) and Docker's image cache.
   collaborators.
 - The runner belongs to this repository only; the workflow uses no secrets
   (`permissions: contents: read`).
-- `ci.yml` stays on GitHub's runners.
+- `ci.yml` stays on GitHub's runners, except its macOS jobs when the
+  repository variable `CI_MAC` is `self` (below).
+
+## CI's macOS jobs on our Mac
+
+GitHub's macOS runners are slow (about 45 minutes for `build-and-test`) and
+often not available (the job is cancelled with "was not acquired by Runner of
+type hosted"). The Mac registered as `p3-macos-arm64` does the same in 10 to
+15 minutes. In `ci.yml` the `plan` job chooses the runner of the macOS
+entries of `build-and-test` and `release`:
+
+- `CI_MAC` unset, or not `self` (Settings, Secrets and variables, Actions,
+  Variables): GitHub's `macos-15`, as before. This is the default; to go back
+  to it, delete the variable or set it to `github`. Do that when the Mac is
+  off: a job for an offline runner waits (up to 24 hours) instead of falling
+  back.
+- `CI_MAC` = `self`: the Mac, for pull requests from this repository, pushes
+  to `main` and to tags, and a manual run. Never a pull request from a fork
+  (it gets GitHub's runner). A push to another branch is left to its pull
+  request (the same commit would be built twice, on one machine), so a
+  branch without one gets no macOS run: open a pull request or run CI by
+  hand (Actions, CI, Run workflow).
+- One machine: runs queue, and a newer run of the same branch cancels the
+  older one on the Mac. The jobs end by emptying the workspace.
+- The jobs install LLVM, Ninja and lit with Homebrew each time
+  (`.github/actions/setup-llvm`), as on a fresh runner; that is a no-op once
+  they are there, but it needs the network.
+- The `macos-arm64` job of `self-hosted.yml` runs on the same Mac for every
+  push to `main`: with `CI_MAC` = `self` it repeats what CI does there.
