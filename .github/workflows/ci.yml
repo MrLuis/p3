@@ -93,10 +93,15 @@ jobs:
             echo "P3_ODBC_LIBDIR=$(brew --prefix unixodbc)/lib" >> "$GITHUB_ENV"
           fi
 
+      # On our machines: no Windows runtime, whatever cross compiler they
+      # have (CMake builds one where it finds MinGW-w64's gcc, and then the
+      # stage 2 compiler, which has none, fails the tests that need it).
       - name: Configure
+        env:
+          CROSS: ${{ runner.environment == 'self-hosted' && '-DP3_CROSS_TARGETS=OFF' || '' }}
         run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_BUILD_TYPE=Debug $CROSS \
             -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
             -DCMAKE_C_COMPILER="$HOST_CC" \
             -DCMAKE_CXX_COMPILER="$HOST_CXX"
@@ -340,9 +345,11 @@ jobs:
           llvm-version: ${{ env.LLVM_VERSION }}
 
       - name: Configure (Release)
+        env:
+          CROSS: ${{ runner.environment == 'self-hosted' && '-DP3_CROSS_TARGETS=OFF' || '' }}
         run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_BUILD_TYPE=Release $CROSS \
             -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
             -DCMAKE_C_COMPILER="$HOST_CC" \
             -DCMAKE_CXX_COMPILER="$HOST_CXX"
