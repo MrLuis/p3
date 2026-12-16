@@ -1,0 +1,25 @@
+wide 40 shape 24 value 16
+B 10
+empty
+circle 2.5
+xy 4
+point
+0 num 0
+1 text item1
+2 list 3 sum 9
+3 nothing
+4 num 4000000028
+5 text item5
+nothing, text item1, list 3 sum 9
+7 text in a box 1
+0 text boxed 5
+1 list 2 sum 13
+2 nothing
+0 num 0
+0 num 0
+0 num 0
+0 num 0
+0 num 0
+total 3322222
+ok 3
+err empty

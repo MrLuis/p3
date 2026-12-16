@@ -120,6 +120,8 @@ type
     v: PDecl;
     base: PNode;
     bare, conditional, badChecks: boolean;
+    { the smallest and largest c of the accesses i + c (G4) }
+    minOff, maxOff: int64;
   end;
 
   THoistWalk = record
@@ -1204,8 +1206,10 @@ begin
   end;
   if e^.kind = nkField then
   begin
-    if (e^.base^.typ^.kind = tyRecord) and (e^.base^.typ^.fieldList <> nil) and
-       (e^.base^.typ^.fieldList^.variant <> nil) then
+    if (e^.base^.typ^.kind = tyRecord) and
+       (((e^.base^.typ^.fieldList <> nil) and
+         (e^.base^.typ^.fieldList^.variant <> nil)) or
+        (e^.base^.typ^.unionOverlay <> nil)) then
       exit(true);
     exit(isAliasedExpr(e^.base, false));
   end;
@@ -1527,7 +1531,8 @@ begin
       vrHi := fb.hi;
     end;
   end;
-  if vrKnown and (isSignedOrdinal(src) or not isQWord(getBase(src))) and
+  if vrKnown and not irNoCheckElision and
+     (isSignedOrdinal(src) or not isQWord(getBase(src))) and
      isSignedOrdinal(dst) and not irIsConst(r) and
      signedTypeRange(d^.bits, tyLo, tyHi) and
      (vrLo >= tyLo) and (vrHi <= tyHi) then
@@ -1958,7 +1963,8 @@ begin
   ovf := irExtract(res, 1, irI1, '');
   emitOverflowCheck(ovf, 'integer overflow', loc);
   rv := irExtract(res, 0, l.t, name);
-  if signed and signedTypeRange(l.t^.bits, tyLo, tyHi) then
+  if signed and not irNoCheckElision and
+     signedTypeRange(l.t^.bits, tyLo, tyHi) then
   begin
     rv.rKnown := true;
     if combOk then
@@ -3194,8 +3200,8 @@ begin
           exit(irCast('trunc', openCount(openDescriptor(a0)), irI32, ''));
         if t^.kind = tyDynArray then
         begin
-          if matchDynKey(a0, baseD, baseIdxD) and (baseIdxD = nil) and
-             baseD^.cgDynLenKnown and (baseD^.cgDynLen >= 0) and
+          if not irNoCheckElision and matchDynKey(a0, baseD, baseIdxD) and
+             (baseIdxD = nil) and baseD^.cgDynLenKnown and (baseD^.cgDynLen >= 0) and
              (baseD^.cgDynLen <= $7FFFFFFF) then
             exit(i32c(baseD^.cgDynLen));
           exit(irCast('trunc', dynLength(visitExpr(a0)), irI32, ''));
@@ -4286,6 +4292,51 @@ begin
                      addr, pending, '');
 end;
 
+procedure manageValue(const addr: TV; t: PType; addRef, ends: boolean); forward;
+
+{ finalizes (or counts a copy of) the managed fields of the union t at addr:
+  those of a variant only where the tag says so }
+procedure manageUnionFields(const addr: TV; t: PType; addRef, ends: boolean);
+var
+  tag, cond: TV;
+  haveTag, any: boolean;
+  k, m: longint;
+  uv: PUnionVariant;
+  fd: PDecl;
+  thenB, nextB: PIRBlock;
+begin
+  haveTag := false;
+  for k := 0 to t^.unionVariants.count - 1 do
+  begin
+    uv := PUnionVariant(listGet(t^.unionVariants, k));
+    any := false;
+    for m := uv^.firstField to uv^.firstField + uv^.numFields - 1 do
+      if isManaged(PDecl(listGet(t^.allFields, m))^.fieldType) then
+        any := true;
+    if not any then
+      continue;
+    if not haveTag then
+    begin
+      tag := irLoad(irI8, fieldAddress(addr, t, PDecl(listGet(t^.allFields, 0))),
+                    'union.tag');
+      haveTag := true;
+    end;
+    thenB := irNewBlock('union.variant');
+    nextB := irNewBlock('union.next');
+    cond := irICmp('eq', tag, i8c(k), '');
+    irCondBr(cond, thenB, nextB, false);
+    irSetInsertPoint(thenB);
+    for m := uv^.firstField to uv^.firstField + uv^.numFields - 1 do
+    begin
+      fd := PDecl(listGet(t^.allFields, m));
+      if isManaged(fd^.fieldType) then
+        manageValue(fieldAddress(addr, t, fd), fd^.fieldType, addRef, ends);
+    end;
+    irBr(nextB);
+    irSetInsertPoint(nextB);
+  end;
+end;
+
 procedure manageValue(const addr: TV; t: PType; addRef, ends: boolean);
 var
   i, elem, next, done, obj, desc, data, n, ignored, pending: TV;
@@ -4420,14 +4471,17 @@ begin
            (ends or (t^.recAddRef <> nil) or t^.isMoveOnlyRecord) then
           callRecordOp(t^.recFinalizer, addr);
         anyOwned := false;
-        for j := 0 to t^.allFields.count - 1 do
-        begin
-          fd := PDecl(listGet(t^.allFields, j));
-          if fd^.isOwned then
-            anyOwned := true
-          else if isManaged(fd^.fieldType) then
-            manageValue(fieldAddress(addr, t, fd), fd^.fieldType, addRef, ends);
-        end;
+        if t^.unionOverlay <> nil then { (no owned fields) }
+          manageUnionFields(addr, t, addRef, ends)
+        else
+          for j := 0 to t^.allFields.count - 1 do
+          begin
+            fd := PDecl(listGet(t^.allFields, j));
+            if fd^.isOwned then
+              anyOwned := true
+            else if isManaged(fd^.fieldType) then
+              manageValue(fieldAddress(addr, t, fd), fd^.fieldType, addRef, ends);
+          end;
         if anyOwned and not addRef then
         begin
           { the owned fields' objects, the last declared first; a destructor
@@ -7402,7 +7456,7 @@ end;
 { v's range, lo..hi, unless v is a constant (whose range is exact). }
 procedure noteRange(var v: TV; lo, hi: int64);
 begin
-  if irIsConst(v) then
+  if irIsConst(v) or irNoCheckElision then
     exit;
   v.rKnown := true;
   v.rLo := lo;
@@ -8051,7 +8105,8 @@ begin
         begin
           if k = bkLow then
             exit(i32c(0));
-          if matchDynKey(PNode(listGet(e^.args, 0)), baseD, baseIdxD) and
+          if not irNoCheckElision and
+             matchDynKey(PNode(listGet(e^.args, 0)), baseD, baseIdxD) and
              (baseIdxD = nil) and baseD^.cgDynLenKnown and
              (baseD^.cgDynLen >= 0) and (baseD^.cgDynLen - 1 >= low(longint)) and
              (baseD^.cgDynLen - 1 <= $7FFFFFFF) then
@@ -8324,7 +8379,7 @@ begin
   begin
     v := loadScalarEx(emitAddress(e), e^.typ, nm(e^.ref.name),
                       not isAliasedExpr(e, true));
-    if d^.cgRangeKnown then
+    if d^.cgRangeKnown and not irNoCheckElision then
     begin
       v.rKnown := true;
       v.rLo := d^.cgRangeLo;

@@ -185,7 +185,8 @@ bool CodeGenModule::isAliasedExpr(const Expr *E, bool DirectDeref){
   }
   if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
     if (auto *RT = llvm::dyn_cast<RecordType>(F->getBase()->getType()))
-      if (RT->getFieldList() && RT->getFieldList()->Variant)
+      if ((RT->getFieldList() && RT->getFieldList()->Variant) ||
+          RT->isOverlaid())
         return true;
     return isAliasedExpr(F->getBase(), /*DirectDeref=*/false);
   }

@@ -229,6 +229,15 @@ begin
   layoutBitPacked := bit;
 end;
 
+{ the field list the layout of the record t follows }
+function layoutFieldsOf(t: PType): PFieldList;
+begin
+  if t^.unionOverlay <> nil then
+    layoutFieldsOf := t^.unionOverlay
+  else
+    layoutFieldsOf := t^.fieldList;
+end;
+
 function lowerType(t: PType): PIRType;
 var
   bd: TOrdinalBounds;
@@ -270,7 +279,7 @@ begin
           name := 'record.' + nameStr(t^.declName);
         if t^.isBitPackedRecord then
         begin
-          bits := layoutBitPacked(t^.fieldList, 0);
+          bits := layoutBitPacked(layoutFieldsOf(t), 0);
           listInit(elems);
           listAdd(elems, irArray((bits + 7) div 8, irI8));
           lowerType := irStructNamed(name, elems);
@@ -283,7 +292,7 @@ begin
             it as a field or an element) }
           en := 0;
           al := 1;
-          layoutAligned(t^.fieldList, fieldAlignment(t), en, al);
+          layoutAligned(layoutFieldsOf(t), fieldAlignment(t), en, al);
           size := (en + al - 1) div al * al;
           listInit(elems);
           listAdd(elems, irArray(size div al, irInt(longint(al * 8))));
@@ -291,7 +300,7 @@ begin
           listFree(elems);
         end
         else
-          lowerType := layoutFieldList(t^.fieldList, name, 0);
+          lowerType := layoutFieldList(layoutFieldsOf(t), name, 0);
       end;
     tyPointer, tyNil, tyFile: lowerType := irPtrT;
     tySet: lowerType := irInt(setStorageBits(t));

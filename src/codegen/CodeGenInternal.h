@@ -669,6 +669,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
     bool Bare = true;
     bool Conditional = false;
     bool BadChecks = false;
+    /// The smallest and largest c of the accesses `i + c` (G4); both 0 when
+    /// every access is the bare control variable.
+    int64_t MinOff = 0, MaxOff = 0;
+    bool HaveOff = false;
   };
 
   struct HoistWalk {
@@ -678,16 +682,19 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
     // Deterministic AST-order list of counted bases seen in the loop.
     llvm::SmallVector<HoistEntry, 4> Entries;
     void touch(VarDecl *V, Expr *Base, bool Bare, bool Unconditional,
-               bool ChecksMatch) {
+               bool ChecksMatch, int64_t Off = 0) {
       for (HoistEntry &E : Entries) {
         if (E.V == V) {
           E.Bare = E.Bare && Bare;
           E.Conditional = E.Conditional || !Unconditional;
           E.BadChecks = E.BadChecks || !ChecksMatch;
+          E.MinOff = std::min(E.MinOff, Off);
+          E.MaxOff = std::max(E.MaxOff, Off);
           return;
         }
       }
-      Entries.push_back({V, Base, Bare, !Unconditional, !ChecksMatch});
+      Entries.push_back({V, Base, Bare, !Unconditional, !ChecksMatch, Off, Off,
+                         true});
     }
   };
 
@@ -696,6 +703,13 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   void hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) const;
 
   VarDecl *CurForVar = nullptr;
+
+  /// Is Idx the control variable of the loop being walked (Off 0), or it
+  /// plus or minus a constant (a signed control variable only)?
+  bool loopIndexOffset(const Expr *Idx, int64_t &Off) const;
+  /// The smallest and largest offset of the hoisted bases' accesses, set by
+  /// hoistableBases.
+  llvm::DenseMap<VarDecl *, std::pair<int64_t, int64_t>> HoistOffsets;
 
   /// The bases the loop hoists: every access's index is the bare control
   /// variable, unconditional, with nothing that bails. Null on none.
@@ -1428,6 +1442,10 @@ public:
   /// and sets them to nil. Ends: the value's lifetime ends here, so its
   /// records' Finalize operators run (not for a value being overwritten).
   void finalizeValue(llvm::Value *Addr, Type *T, bool Ends = true);
+  /// Calls Fn for each managed field of R at Addr; in a union whose
+  /// payloads share their place, those of a variant only if the tag says so.
+  void forManagedFields(llvm::Value *Addr, RecordType *R,
+                        llvm::function_ref<void(FieldDecl *)> Fn);
 
   /// A temporary of type T (memory type Ty), empty, that is finalized
   /// when the statement ends: its address. Then setTempLive, once it

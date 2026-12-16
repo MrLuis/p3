@@ -430,7 +430,8 @@ std::string objectFlags(const CompilerOptions &O) {
        ";overflow=" + std::to_string(O.OverflowChecks) +
        ";fast=" + std::to_string(O.FastMath) +
        ";zero=" + std::to_string(O.ZeroInit.value_or(O.OptLevel == 0)) +
-       ";keep=" + std::to_string(O.KeepUnused);
+       ";keep=" + std::to_string(O.KeepUnused) +
+       ";noelide=" + std::to_string(O.NoCheckElision);
   F += ";memtracking=" +
        std::to_string(static_cast<int>(O.MemTracking.value_or(
            CompilerOptions::MemTrackingMode::Auto)));
@@ -543,6 +544,10 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back(*O.ZeroInit ? "-fzero-init" : "-fno-zero-init");
   if (O.KeepUnused)
     A.push_back("-fkeep-unused");
+  if (O.NoCheckElision)
+    A.push_back("-fno-check-elision");
+  if (O.ReportChecks)
+    A.push_back("--report-checks");
   if (O.WarningsAsErrors)
     A.push_back("--Werror");
   if (O.Color != ColorMode::Auto)
@@ -1152,6 +1157,7 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.ProfileInstrUse = Opts.ProfileInstrUse;
   CGOpts.ZeroInit = Opts.ZeroInit.value_or(Opts.OptLevel == 0);
   CGOpts.KeepUnused = Opts.KeepUnused;
+  CGOpts.NoCheckElision = Opts.NoCheckElision;
   CGOpts.SeparateUnits = Opts.SeparateUnits;
 
   // Separately compiled units: their objects, next to their sources.
@@ -1340,6 +1346,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CGOpts.ProfileInstrUse = Opts.ProfileInstrUse;
   CGOpts.ZeroInit = Opts.ZeroInit.value_or(Opts.OptLevel == 0);
   CGOpts.KeepUnused = Opts.KeepUnused;
+  CGOpts.NoCheckElision = Opts.NoCheckElision;
   CGOpts.SeparateUnits = true;
   auto M = generateUnitModule(*Unit, Deps, SM, LangOpts, CGOpts, LLVMCtx, *TM,
                               SM.getFilename(FID));
@@ -1430,6 +1437,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   } else if (Opts.Act != Action::EmitLLVM) { // (the IR as written, at -O0)
     lowerTargetBuiltins(*M, *TM);
   }
+  if (Opts.ReportChecks && Opts.Act != Action::EmitLLVM)
+    reportChecks(*M, llvm::errs());
 
   // {$heapstats debug} records where every block was allocated, and the C
   // library's unwinder needs unwind tables to pass through the routines of

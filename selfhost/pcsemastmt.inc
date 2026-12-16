@@ -4444,7 +4444,7 @@ begin
   curRoutine^.resultVar^.varType := lt;
 end;
 
-procedure visitProcCall(s: PNode);
+procedure visitProcCallBody(s: PNode);
 var
   ref: PNode;
   d: PDecl;
@@ -4670,6 +4670,15 @@ begin
   end;
   errR(s^.callee.loc, identRange(s^.callee));
   noteDeclaredHere(d);
+end;
+
+procedure visitProcCall(s: PNode);
+var
+  seq: pointer;
+begin
+  seq := directSequence;
+  visitProcCallBody(s);
+  noteOwnerWriteStmt(s, seq);
 end;
 
 { An assignment target that is a plain name: a variable, a field (inside
@@ -5583,7 +5592,7 @@ begin
   checkCaseExpr := r;
 end;
 
-procedure visitAssign(s: PNode);
+procedure visitAssignBody(s: PNode);
 var
   target, savedTarget, root, sum: PNode;
   targetTy, valueTy: PType;
@@ -5604,6 +5613,10 @@ begin
   begin
     targetTy := checkNameTarget(target);
     target^.typ := targetTy;
+    { a span variable assigned: what it held no longer counts }
+    if (spanHolders.count > 0) and (target^.refDecl <> nil) and
+       (target^.refDecl^.kind = dkVar) then
+      target^.refDecl^.spanHoldOwner := nil;
   end
   else
   begin
@@ -5683,6 +5696,18 @@ begin
   valueTy := checkValueFor(targetTy, s^.value);
   compoundResultRef := nil;
   finishAssign(s, targetTy, valueTy);
+end;
+
+procedure visitAssign(s: PNode);
+var
+  seq, savedSeq: pointer;
+begin
+  seq := directSequence;
+  savedSeq := assignSeq;
+  assignSeq := seq;
+  visitAssignBody(s);
+  assignSeq := savedSeq;
+  noteOwnerWriteStmt(s, seq);
 end;
 
 { The rest of the checks of target := value, both already checked. }
@@ -8182,6 +8207,8 @@ begin
     dkVar:
       begin
         t := d^.varType;
+        if spanHolders.count > 0 then
+          checkStaleSpanUse(d, e^.ref);
         if d^.isOwned and not d^.isAutoFree then
           ownedUse(d, identRange(e^.ref));
         if (t <> nil) and (t^.kind = tyRoutine) then

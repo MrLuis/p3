@@ -538,6 +538,13 @@ RoutineType *Checker::proceduralMember(Decl *D){
 
 
 void Checker::visitProcCallStmt(ProcCallStmt *S){
+  const void *Seq = DirectSequence;
+  visitProcCallStmtBody(S);
+  noteOwnerWriteStmt(S, Seq);
+}
+
+
+void Checker::visitProcCallStmtBody(ProcCallStmt *S){
   const Identifier &Callee = S->getCallee();
   WithContext *W = nullptr;
   Decl *D = S->getTypeArgs().empty() ? Cur->lookup(Callee.Name, &W)
@@ -914,6 +921,16 @@ void Checker::inferLambdaResult(Expr *Value){
 
 
 void Checker::visitAssignStmt(AssignStmt *S){
+  const void *Seq = DirectSequence;
+  const void *SavedSeq = AssignSeq;
+  AssignSeq = Seq;
+  visitAssignStmtBody(S);
+  AssignSeq = SavedSeq;
+  noteOwnerWriteStmt(S, Seq);
+}
+
+
+void Checker::visitAssignStmtBody(AssignStmt *S){
   Expr *Target = S->getTarget();
   // A lambda's body, $lambda := e (or, in a block body, the first
   // Result := e), where no result type is known: the type of e (a quoted
@@ -929,6 +946,10 @@ void Checker::visitAssignStmt(AssignStmt *S){
   if (auto *N = llvm::dyn_cast<NameRefExpr>(Target)) {
     TargetTy = checkNameTarget(N);
     N->setType(TargetTy);
+    // (a span variable assigned: what it held no longer counts)
+    if (!SpanHolds.empty())
+      if (auto *TV = llvm::dyn_cast_or_null<VarDecl>(N->getDecl()))
+        SpanHolds.erase(TV);
   } else {
     Expr *SavedTarget = CurAssignTarget;
     CurAssignTarget = Target;

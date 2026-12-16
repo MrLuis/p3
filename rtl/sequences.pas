@@ -78,15 +78,15 @@ type
     generic function GroupBy<K>(Key: specialize TFunc<T, K>): specialize TSeq<specialize TGroup<K, T>>;
 
     { these consume it now }
-    generic function Fold<A>(const Start: A; F: specialize TStep<A, T>): A;
+    generic function Fold<A>(const Start: A; const scope F: specialize TStep<A, T>): A;
     function ToArray: specialize TArray<T>;
     function Count: Integer;
-    function Any(F: specialize TPred<T>): Boolean;
-    function All(F: specialize TPred<T>): Boolean;
+    function Any(const scope F: specialize TPred<T>): Boolean;
+    function All(const scope F: specialize TPred<T>): Boolean;
     { raise ESequenceEmpty for an empty sequence }
     function First: T;
     function Last: T;
-    procedure ForEach(F: specialize TProc<T>);
+    procedure ForEach(const scope F: specialize TProc<T>);
   end;
 
   { Every dynamic array is a sequence: arr.Seq, and the common operations
@@ -99,7 +99,7 @@ type
     function Skip(N: Integer): specialize TSeq<T>;
     generic function OrderBy<K>(Key: specialize TFunc<T, K>): specialize TSeq<T>;
     generic function GroupBy<K>(Key: specialize TFunc<T, K>): specialize TSeq<specialize TGroup<K, T>>;
-    generic function Fold<A>(const Start: A; F: specialize TStep<A, T>): A;
+    generic function Fold<A>(const Start: A; const scope F: specialize TStep<A, T>): A;
   end;
 
   { The operations of an iterator (a function whose result is iterator T,
@@ -116,7 +116,7 @@ type
     function Take(N: Integer): specialize TSeq<T>;
     function Skip(N: Integer): specialize TSeq<T>;
     function TakeWhile(F: specialize TPred<T>): specialize TSeq<T>;
-    generic function Fold<A>(const Start: A; F: specialize TStep<A, T>): A;
+    generic function Fold<A>(const Start: A; const scope F: specialize TStep<A, T>): A;
     function ToArray: specialize TArray<T>;
   end;
 
@@ -773,7 +773,7 @@ begin
     end;
 end;
 
-generic function TSeq.Fold<A>(const Start: A; F: specialize TStep<A, T>): A;
+generic function TSeq.Fold<A>(const Start: A; const scope F: specialize TStep<A, T>): A;
 var
   X: T;
 begin
@@ -808,7 +808,7 @@ begin
     Inc(Result);
 end;
 
-function TSeq.Any(F: specialize TPred<T>): Boolean;
+function TSeq.Any(const scope F: specialize TPred<T>): Boolean;
 var
   X: T;
 begin
@@ -818,7 +818,7 @@ begin
   Result := False;
 end;
 
-function TSeq.All(F: specialize TPred<T>): Boolean;
+function TSeq.All(const scope F: specialize TPred<T>): Boolean;
 var
   X: T;
 begin
@@ -861,7 +861,7 @@ begin
   end;
 end;
 
-procedure TSeq.ForEach(F: specialize TProc<T>);
+procedure TSeq.ForEach(const scope F: specialize TProc<T>);
 var
   X: T;
 begin
@@ -978,7 +978,7 @@ begin
   Result := Seq.TakeWhile(F);
 end;
 
-generic function TIterSeq.Fold<A>(const Start: A; F: specialize TStep<A, T>): A;
+generic function TIterSeq.Fold<A>(const Start: A; const scope F: specialize TStep<A, T>): A;
 begin
   Result := Seq.specialize Fold<A>(Start, F);
 end;
@@ -1023,7 +1023,7 @@ begin
   Result := Seq.specialize GroupBy<K>(Key);
 end;
 
-generic function TArraySeq.Fold<A>(const Start: A; F: specialize TStep<A, T>): A;
+generic function TArraySeq.Fold<A>(const Start: A; const scope F: specialize TStep<A, T>): A;
 begin
   Result := Seq.specialize Fold<A>(Start, F);
 end;

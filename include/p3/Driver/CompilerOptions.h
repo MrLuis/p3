@@ -110,6 +110,12 @@ struct CompilerOptions {
   /// -fno-zero-init; without either, at -O0 only.
   std::optional<bool> ZeroInit;
 
+  /// -fno-check-elision (hidden): see CodeGenOptions::NoCheckElision.
+  bool NoCheckElision = false;
+
+  /// --report-checks: list the checks the optimized code still has.
+  bool ReportChecks = false;
+
   /// -fkeep-unused: keep the routines, constants and variables that
   /// nothing reachable from the program refers to (by default they are not
   /// compiled to machine code, at any optimization level).

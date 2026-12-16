@@ -248,6 +248,18 @@ static cl::opt<bool> NoInternalizeRuntime(
              "program refers to"),
     cl::cat(P3Category));
 
+static cl::opt<bool> ReportChecks(
+    "report-checks",
+    cl::desc("After optimization, list each range, overflow and division "
+             "check the code still has, by file, line and column"),
+    cl::cat(P3Category));
+
+static cl::opt<bool> NoCheckElision(
+    "fno-check-elision", cl::Hidden,
+    cl::desc("Emit every range and overflow check: no front-end proof, "
+             "hoisting or nsw (to fuzz their removal)"),
+    cl::cat(P3Category));
+
 static cl::opt<bool> ZeroInitOn(
     "fzero-init",
     cl::desc("Local arrays, records and strings start zeroed (the default "
@@ -439,6 +451,8 @@ int main(int argc, char **argv) {
   Opts.InlineRuntime = !NoInlineRuntime;
   Opts.InternalizeRuntime = !NoInternalizeRuntime;
   Opts.KeepUnused = KeepUnused;
+  Opts.NoCheckElision = NoCheckElision;
+  Opts.ReportChecks = ReportChecks;
   Opts.CoverageFile = CoverageFile;
   if (ZeroInitOn || ZeroInitOff) // the last one given wins
     Opts.ZeroInit = !ZeroInitOff || (ZeroInitOn && ZeroInitOn.getPosition() >

@@ -2549,6 +2549,8 @@ var
   acc: PAccumulator;
   he: PHoistEntry;
   cb: PCheckedBase;
+  lo64, hi64, limit, hiBad, hiOver: TV;
+  bits: longint;
   k, j, w: longint;
   dLo, dHi, fLo, fHi, trips, tyLo, tyHi, x, modM: int64;
   overflow, fits, covered: boolean;
@@ -2719,7 +2721,8 @@ begin
         he := PHoistEntry(listGet(hoists, k));
         hd := PTVBox(listGet(hoistDatas, k))^;
         if (he^.v^.varType^.kind <> tyOpenArray) and
-           he^.v^.cgDynLenKnown and (he^.v^.cgDynLen >= 0) then
+           he^.v^.cgDynLenKnown and (he^.v^.cgDynLen >= 0) and
+           (he^.minOff = 0) and (he^.maxOff = 0) then
         begin
           if down then
           begin
@@ -2735,6 +2738,35 @@ begin
           cnt := PTVBox(listGet(hoistCounts, k))^
         else
           cnt := call1(classRuntime('__pas_dyn_length', 'i64', 'ptr'), hd, '');
+        if (he^.minOff <> 0) or (he^.maxOff <> 0) then
+        begin
+          { every access is i + c: the lowest index is (the smallest i) +
+            minOff, the highest (the largest i) + maxOff, compared without a
+            sum that could wrap }
+          if down then
+          begin
+            lo64 := last64;
+            hi64 := start64v;
+          end
+          else
+          begin
+            lo64 := start64v;
+            hi64 := last64;
+          end;
+          emitRuntimeCheck(irICmp('slt', lo64, i64c(-he^.minOff), ''),
+                           'array index out of bounds', s^.forInit^.b);
+          limit := irBin('sub', cnt, i64c(he^.maxOff), '');
+          hiBad := irICmp('sge', hi64, limit, '');
+          bits := intBits(varTy);
+          if bits < 64 then
+          begin
+            hiOver := irICmp('sgt', hi64,
+                             i64c((int64(1) shl (bits - 1)) - 1 - he^.maxOff), '');
+            hiBad := irBin('or', hiBad, hiOver, '');
+          end;
+          emitRuntimeCheck(hiBad, 'array index out of bounds', s^.forFinal^.b);
+          continue;
+        end;
         if down then
         begin
           if not finalGe0 then
@@ -6780,6 +6812,8 @@ var
   i: longint;
 begin
   canElideAnsiBoundsCheck := false;
+  if irNoCheckElision then
+    exit;
   if rangeLocals.count = 0 then
     exit;
   baseVar := plainAnsiVar(base);
@@ -6811,6 +6845,8 @@ var
   i: longint;
 begin
   canElideDynBoundsCheck := false;
+  if irNoCheckElision then
+    exit;
   if (base = nil) or (base^.typ = nil) or (base^.typ^.kind <> tyDynArray) then
     exit;
   if not matchDynKey(base, baseVar, baseIdx) then
@@ -7474,8 +7510,58 @@ begin
   end;
 end;
 
+{ is idx the control variable of the loop being walked (off 0), or it plus
+  or minus a constant (a signed control variable only)? }
+function loopIndexOffset(idx: PNode; var off: int64): boolean;
+var
+  e, n: PNode;
+  c: int64;
+begin
+  loopIndexOffset := false;
+  off := 0;
+  n := plainVarRefNode(idx);
+  if (n <> nil) and (n^.refWith = nil) and (n^.refDecl = curForVar) then
+    exit(true);
+  e := unwrapConst(idx);
+  if (e = nil) or (e^.kind <> nkBinary) or (e^.opDecl <> nil) or
+     (curForVar = nil) or (curForVar^.varType = nil) or
+     not isSignedOrdinal(curForVar^.varType) or (e^.typ = nil) or
+     not isIntegerLike(e^.typ) or not isSignedOrdinal(e^.typ) or
+     (e^.operandType = nil) or not isSignedOrdinal(e^.operandType) then
+    exit;
+  c := 0;
+  if e^.bop = boAdd then
+  begin
+    n := plainVarRefNode(e^.lhs);
+    if (n <> nil) and (n^.refWith = nil) and (n^.refDecl = curForVar) and
+       constIntOf(e^.rhs, c) then
+      off := c
+    else
+    begin
+      n := plainVarRefNode(e^.rhs);
+      if (n <> nil) and (n^.refWith = nil) and (n^.refDecl = curForVar) and
+         constIntOf(e^.lhs, c) then
+        off := c
+      else
+        exit;
+    end;
+  end
+  else if e^.bop = boSub then
+  begin
+    n := plainVarRefNode(e^.lhs);
+    if (n <> nil) and (n^.refWith = nil) and (n^.refDecl = curForVar) and
+       constIntOf(e^.rhs, c) then
+      off := -c
+    else
+      exit;
+  end
+  else
+    exit;
+  loopIndexOffset := (off >= -(int64(1) shl 30)) and (off <= int64(1) shl 30);
+end;
+
 procedure hoistTouch(var w: THoistWalk; v: PDecl; base: PNode;
-                     bare, uncond, checksMatch: boolean);
+                     bare, uncond, checksMatch: boolean; off: int64);
 var
   i: longint;
   e: PHoistEntry;
@@ -7488,6 +7574,10 @@ begin
       e^.bare := e^.bare and bare;
       e^.conditional := e^.conditional or (not uncond);
       e^.badChecks := e^.badChecks or (not checksMatch);
+      if off < e^.minOff then
+        e^.minOff := off;
+      if off > e^.maxOff then
+        e^.maxOff := off;
       exit;
     end;
   end;
@@ -7497,6 +7587,8 @@ begin
   e^.bare := bare;
   e^.conditional := not uncond;
   e^.badChecks := not checksMatch;
+  e^.minOff := off;
+  e^.maxOff := off;
   listAdd(w.entries, e);
 end;
 
@@ -7505,6 +7597,7 @@ var
   i: longint;
   v: PDecl;
   n: PNode;
+  off: int64;
   bare, checksMatch, shortCircuit: boolean;
   se: PSetElement;
   el: PAggElement;
@@ -7554,12 +7647,9 @@ begin
         v := countedBase(e);
         if v <> nil then
         begin
-          bare := false;
-          n := plainVarRefNode(e^.index);
-          if n <> nil then
-            bare := (n^.refWith = nil) and (n^.refDecl = curForVar);
+          bare := loopIndexOffset(e^.index, off);
           checksMatch := rangeChecks(e^.index^.b) = w.wantChecks;
-          hoistTouch(w, v, e^.base, bare, uncond, checksMatch);
+          hoistTouch(w, v, e^.base, bare, uncond, checksMatch, off);
         end;
       end;
     nkField:
@@ -7750,6 +7840,8 @@ var
   bn: PNode;
 begin
   listClear(outHoists);
+  if irNoCheckElision then
+    exit;
   if (s^.forVar = nil) or (s^.forVar^.kind <> nkNameRef) then
     exit;
   fv := s^.forVar^.refDecl;

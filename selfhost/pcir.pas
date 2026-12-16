@@ -224,6 +224,11 @@ function irNull: TV;
 function irConstIntToPtr(n: int64): TV;
 function irZero(t: PIRType): TV;
 function irUndef(t: PIRType): TV;
+{ -fno-check-elision (hidden): no value carries a range, so nothing is
+  proven, hoisted or marked nsw }
+var
+  irNoCheckElision: boolean;
+
 function irIsConst(const v: TV): boolean;
 { An integer constant of at most 64 bits, and its (signed) value. }
 function irIsConstInt(const v: TV; var value: int64): boolean;
@@ -1491,7 +1496,7 @@ begin
   r.limbs := l;
   normalize(r.limbs, t^.bits);
   r.v := intText(t, r.limbs);
-  if t^.bits <= 64 then
+  if (t^.bits <= 64) and not irNoCheckElision then
   begin
     r.rKnown := true;
     r.rLo := limbsToInt(r.limbs);
@@ -1507,9 +1512,12 @@ var
 begin
   limbsOfInt(v, l);
   r := irConstLimbs(t, l);
-  r.rKnown := true;
-  r.rLo := v;
-  r.rHi := v;
+  if not irNoCheckElision then
+  begin
+    r.rKnown := true;
+    r.rLo := v;
+    r.rHi := v;
+  end;
   irConstInt := r;
 end;
 

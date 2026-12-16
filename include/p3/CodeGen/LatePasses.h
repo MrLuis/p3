@@ -11,6 +11,7 @@
 namespace llvm {
 class Module;
 class TargetMachine;
+class raw_ostream;
 } // namespace llvm
 
 namespace p3 {
@@ -43,7 +44,17 @@ void addUnwindTables(llvm::Module &M);
 /// it ends (runtime/coverage.c).
 void instrumentCoverage(llvm::Module &M, const std::string &File);
 
+/// --report-checks: lists the range, overflow, division and nil checks that
+/// M still has, each as `file:line:col: check remains: <message>` (sorted;
+/// one line for a place that has several, with their number), and a count.
+/// A hoisted check is at the position of its loop's bounds. Run after the
+/// optimizer. The routines of the library (lib/pascal) are left out.
+void reportChecks(llvm::Module &M, llvm::raw_ostream &OS);
+
 } // namespace p3
+
+/// reportChecks (to standard error) for the self-hosted compiler.
+extern "C" void p3_report_checks(LLVMModuleRef M);
 
 /// instrumentCoverage for the self-hosted compiler.
 extern "C" void p3_instrument_coverage(LLVMModuleRef M, const char *File);

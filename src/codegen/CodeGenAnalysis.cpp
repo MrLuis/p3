@@ -1058,6 +1058,8 @@ llvm::Value *CodeGenModule::toI64(llvm::Value *V, Type *T){
 /// The range of an already emitted integer value: a literal, a load of an
 /// active loop variable, or a result noted by the arithmetic below.
 CodeGenModule::ValueRange CodeGenModule::rangeOfValue(const llvm::Value *V) const {
+  if (CGOpts.NoCheckElision)
+    return {};
   auto It = ValueRanges.find(V);
   if (It != ValueRanges.end())
     return It->second;
@@ -1381,13 +1383,12 @@ void CodeGenModule::hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) c
     // an element access of a counted type (whose base is a plain
     // variable), recorded: bare index, and whether unconditional
     if (auto *V = countedBase(E)) {
-      bool Bare = false;
-      if (auto *N = plainVarRef(I->getIndex()))
-        Bare = !N->getWith() && N->getDecl() == CurForVar;
+      int64_t Off = 0;
+      bool Bare = loopIndexOffset(I->getIndex(), Off);
       bool ChecksMatch =
           rangeChecks(I->getIndex()->getBeginLoc()) == W.WantChecks;
       W.touch(V, const_cast<Expr *>(I->getBase()), Bare, Unconditional,
-              ChecksMatch);
+              ChecksMatch, Off);
     }
     return;
   }
@@ -1468,11 +1469,52 @@ void CodeGenModule::hoistExpr(const Expr *E, HoistWalk &W, bool Unconditional) c
 }
 
 
-/// The bases the loop hoists: every access's index is the bare control
-/// variable, unconditional, with nothing that bails. Null on none.
+bool CodeGenModule::loopIndexOffset(const Expr *Idx, int64_t &Off) const{
+  auto IsControl = [&](const Expr *X) {
+    auto *N = plainVarRef(X);
+    return N && !N->getWith() && N->getDecl() == CurForVar;
+  };
+  Off = 0;
+  if (IsControl(Idx))
+    return true;
+  // i + c, c + i, i - c: only for a signed control variable, whose sum is
+  // computed in a signed type (so that it is exact where it is checked).
+  auto *B = llvm::dyn_cast<BinaryExpr>(unwrapConst(const_cast<Expr *>(Idx)));
+  if (!B || B->getOperator() || !CurForVar || !CurForVar->getType() ||
+      !isSignedOrdinal(CurForVar->getType()) || !B->getType() ||
+      !B->getType()->isIntegerLike() || !isSignedOrdinal(B->getType()) ||
+      !B->getOperandType() || !isSignedOrdinal(B->getOperandType()))
+    return false;
+  int64_t C = 0;
+  const int64_t Limit = int64_t(1) << 30;
+  if (B->getOp() == BinaryOp::Add) {
+    if (IsControl(B->getLHS()) && constInt(B->getRHS(), C))
+      Off = C;
+    else if (IsControl(B->getRHS()) && constInt(B->getLHS(), C))
+      Off = C;
+    else
+      return false;
+  } else if (B->getOp() == BinaryOp::Sub) {
+    if (IsControl(B->getLHS()) && constInt(B->getRHS(), C))
+      Off = -C;
+    else
+      return false;
+  } else {
+    return false;
+  }
+  return Off >= -Limit && Off <= Limit;
+}
+
+
+/// The bases the loop hoists: every access's index is the control variable
+/// plus or minus a constant, unconditional, with nothing that bails. Null
+/// on none.
 llvm::SmallVector<std::pair<VarDecl *, Expr *>, 2>
 CodeGenModule::hoistableBases(ForStmt *S){
   llvm::SmallVector<std::pair<VarDecl *, Expr *>, 2> Out;
+  HoistOffsets.clear();
+  if (CGOpts.NoCheckElision)
+    return Out;
   auto *ForN = S->getVar() ? llvm::dyn_cast<NameRefExpr>(S->getVar()) : nullptr;
   auto *Var = ForN ? llvm::dyn_cast_or_null<VarDecl>(ForN->getDecl()) : nullptr;
   if (!Var)
@@ -1503,6 +1545,7 @@ CodeGenModule::hoistableBases(ForStmt *S){
     if (W.HasCall && (!CurRoutine || E.V->getOwner() != CurRoutine))
       continue;
     Out.push_back({E.V, E.Base});
+    HoistOffsets[E.V] = {E.MinOff, E.MaxOff};
   }
   return Out;
 }
@@ -2412,7 +2455,7 @@ void CodeGenModule::restoreRangeState(const RangeState &S) {
 
 
 bool CodeGenModule::canElideAnsiBoundsCheck(Expr *Base, Expr *Idx) const {
-  if (RangeLocals.empty())
+  if (CGOpts.NoCheckElision || RangeLocals.empty())
     return false;
   VarDecl *BaseVar = plainAnsiVar(Base);
   if (!BaseVar || !ImmutableAnsiVars.count(BaseVar))
@@ -2443,6 +2486,8 @@ bool CodeGenModule::canElideAnsiBoundsCheck(Expr *Base, Expr *Idx) const {
 
 
 bool CodeGenModule::canElideDynBoundsCheck(Expr *Base, Expr *Idx) const {
+  if (CGOpts.NoCheckElision)
+    return false;
   if (!Base || !Base->getType() || !Base->getType()->isDynArray())
     return false;
   VarDecl *BaseVar = nullptr, *BaseIdx = nullptr;

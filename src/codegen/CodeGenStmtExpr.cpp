@@ -529,11 +529,16 @@ void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T, bool Ends){
   if (R->getFinalizer() && (Ends || R->getAddRefOp() || R->isMoveOnly()))
     callRecordOp(R->getFinalizer(), {Addr});
   llvm::SmallVector<FieldDecl *, 4> Owned;
-  for (FieldDecl *F : R->getAllFields())
-    if (F->isOwned())
-      Owned.push_back(F);
-    else if (isManaged(F->getType()))
+  if (R->isOverlaid()) // (no owned fields)
+    forManagedFields(Addr, R, [&](FieldDecl *F) {
       finalizeValue(fieldAddress(Addr, R, F), F->getType(), Ends);
+    });
+  else
+    for (FieldDecl *F : R->getAllFields())
+      if (F->isOwned())
+        Owned.push_back(F);
+      else if (isManaged(F->getType()))
+        finalizeValue(fieldAddress(Addr, R, F), F->getType(), Ends);
   if (Owned.empty())
     return;
   // the owned fields' objects, the last declared first; a destructor that
@@ -549,6 +554,39 @@ void CodeGenModule::finalizeValue(llvm::Value *Addr, Type *T, bool Ends){
   B.CreateCall(classRuntime("__pas_owned_done", B.getVoidTy(),
                             {Ptr, B.getInt32Ty()}),
                {Exc, B.getInt32(0)});
+}
+
+
+void CodeGenModule::forManagedFields(llvm::Value *Addr, RecordType *R,
+                                     llvm::function_ref<void(FieldDecl *)> Fn){
+  auto Fields = R->getAllFields();
+  if (!R->isOverlaid()) {
+    for (FieldDecl *F : Fields)
+      if (isManaged(F->getType()))
+        Fn(F);
+    return;
+  }
+  llvm::Value *Tag = nullptr;
+  unsigned Index = 0;
+  for (const UnionVariant &UV : R->getVariants()) {
+    unsigned This = Index++;
+    bool Any = false;
+    for (unsigned K = 0; K < UV.NumFields; ++K)
+      Any |= isManaged(Fields[UV.FirstField + K]->getType());
+    if (!Any)
+      continue;
+    if (!Tag)
+      Tag = B.CreateLoad(B.getInt8Ty(), fieldAddress(Addr, R, Fields[0]),
+                         "union.tag");
+    auto *Then = newBlock("union.variant"), *Next = newBlock("union.next");
+    B.CreateCondBr(B.CreateICmpEQ(Tag, B.getInt8(This)), Then, Next);
+    B.SetInsertPoint(Then);
+    for (unsigned K = 0; K < UV.NumFields; ++K)
+      if (isManaged(Fields[UV.FirstField + K]->getType()))
+        Fn(Fields[UV.FirstField + K]);
+    B.CreateBr(Next);
+    B.SetInsertPoint(Next);
+  }
 }
 
 
@@ -603,9 +641,9 @@ void CodeGenModule::addRefValue(llvm::Value *Addr, Type *T){
     return;
   }
   auto *R = llvm::cast<RecordType>(T);
-  for (FieldDecl *F : R->getAllFields())
-    if (isManaged(F->getType()))
-      addRefValue(fieldAddress(Addr, R, F), F->getType());
+  forManagedFields(Addr, R, [&](FieldDecl *F) {
+    addRefValue(fieldAddress(Addr, R, F), F->getType());
+  });
   if (R->getAddRefOp()) // (after its fields', as in Free Pascal)
     callRecordOp(R->getAddRefOp(), {Addr});
 }
@@ -3104,7 +3142,9 @@ void CodeGenModule::visitForStmt(ForStmt *S){
         Type *BT = Base->getType();
         if (!BT->isOpenArray() && !BT->isSpan()) {
           auto DIt = DynConstLen.find(Base);
-          if (DIt != DynConstLen.end() && DIt->second >= 0) {
+          auto Offs = HoistOffsets.lookup(Base);
+          if (DIt != DynConstLen.end() && DIt->second >= 0 &&
+              Offs.first == 0 && Offs.second == 0) {
             bool SafeDyn = Down ? (FinalGe0 && StartRange.Known &&
                                    StartRange.Hi < DIt->second)
                                 : (StartGe0 && FinalRange.Known &&
@@ -3117,6 +3157,30 @@ void CodeGenModule::visitForStmt(ForStmt *S){
             BT->isSpan()        ? SpanCounts[HI]
             : BT->isOpenArray() ? openCount(openDescriptor(BaseNode))
                                 : astrCall("__pas_dyn_length", B.getInt64Ty(), {Data});
+        auto [MinOff, MaxOff] = HoistOffsets.lookup(Base);
+        if (MinOff != 0 || MaxOff != 0) {
+          // Every access is i + c, MinOff <= c <= MaxOff: the lowest index is
+          // (the smallest i) + MinOff and the highest (the largest i) +
+          // MaxOff. Compared without a sum that could wrap: the smallest i
+          // at least -MinOff, the largest below Count - MaxOff (and, when
+          // the sum is computed in a narrow type, within it).
+          llvm::Value *Lo64 = Down ? Last64 : Start64v;
+          llvm::Value *Hi64 = Down ? Start64v : Last64;
+          emitRuntimeCheck(B.CreateICmpSLT(Lo64, B.getInt64(-MinOff)),
+                           "array index out of bounds",
+                           S->getInit()->getBeginLoc());
+          llvm::Value *HiBad = B.CreateICmpSGE(
+              Hi64, B.CreateSub(Count, B.getInt64(MaxOff)));
+          unsigned Bits = intBits(VarTy);
+          if (Bits < 64)
+            HiBad = B.CreateOr(
+                HiBad, B.CreateICmpSGT(
+                           Hi64, B.getInt64((int64_t(1) << (Bits - 1)) - 1 -
+                                            MaxOff)));
+          emitRuntimeCheck(HiBad, "array index out of bounds",
+                           S->getFinal()->getBeginLoc());
+          continue;
+        }
         if (Down) {
           if (!FinalGe0)
             emitRuntimeCheck(B.CreateICmpSLT(Last64, B.getInt64(0)),

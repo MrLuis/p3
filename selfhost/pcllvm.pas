@@ -24,6 +24,8 @@ var
   { --coverage-file: llvmParseAndOptimize has the program record which source
     lines run (p3 test --coverage); '' if not given }
   llCoverageFile: string;
+  { --report-checks: list the checks the optimized code still has }
+  llReportChecks: boolean;
 { llvm::sys::getDefaultTargetTriple, Triple::normalize, the host CPU and
   LLVM's version }
 function llvmDefaultTriple: string;
@@ -133,6 +135,8 @@ procedure p3InstrumentCoverage(m: pointer; path: pchar); cdecl;
   external name 'p3_instrument_coverage';
 procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel: longint); cdecl;
   external name 'p3_optimize_module';
+procedure p3ReportChecks(m: pointer); cdecl;
+  external name 'p3_report_checks';
 function LLVMPrintModuleToFile(m: pointer; path: pchar; var msg: pchar): longint; cdecl;
   external name 'LLVMPrintModuleToFile';
 function LLVMTargetMachineEmitToMemoryBuffer(tm, m: pointer; kind: longint;
@@ -746,6 +750,8 @@ begin
     p3LowerTargetBuiltins(m, tm);
     p3OptimizeModule(m, tm, opt, sizeLevel);
   end;
+  if llReportChecks then
+    p3ReportChecks(m);
   if heapDebug then
     p3AddUnwindTables(m);
   llvmParseAndOptimize := m;

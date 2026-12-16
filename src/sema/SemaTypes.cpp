@@ -1530,8 +1530,33 @@ Type *Checker::buildType(TypeSpec *TS){
                                      Ctx.copyArray<FieldDecl *>(All),
                                      RS->isPacked());
     R->setPackRecords(RS->getPackRecords());
-    if (RS->isUnion())
+    if (RS->isUnion()) {
       R->setUnion(RS->getVariants());
+      // The payloads share one place after the tag, unless a field has an
+      // operator that works on its old value, or owns an object.
+      bool Overlay = true;
+      for (FieldDecl *F : All)
+        if (F->isOwned() || !F->getType() || F->getType()->isError() ||
+            containsCopyOp(F->getType()))
+          Overlay = false;
+      if (Overlay && !RS->isPacked() && !RS->isBitPacked()) {
+        auto *OL = Ctx.create<FieldList>();
+        OL->Fixed = Ctx.copyArray<FieldDecl *>(llvm::ArrayRef(All).take_front(1));
+        auto *VP = Ctx.create<VariantPart>();
+        llvm::SmallVector<Variant *, 4> Vs;
+        for (const UnionVariant &UV : RS->getVariants()) {
+          auto *V = Ctx.create<Variant>();
+          auto *VF = Ctx.create<FieldList>();
+          VF->Fixed = Ctx.copyArray<FieldDecl *>(
+              llvm::ArrayRef(All).slice(UV.FirstField, UV.NumFields));
+          V->Fields = VF;
+          Vs.push_back(V);
+        }
+        VP->Variants = Ctx.copyArray<Variant *>(Vs);
+        OL->Variant = VP;
+        R->setOverlay(OL);
+      }
+    }
     if (RS->isReadOnly())
       R->setReadOnly();
     if (RS->isMoveOnly())
