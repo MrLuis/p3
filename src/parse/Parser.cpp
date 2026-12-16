@@ -1618,6 +1618,21 @@ static const char *routineKindWord(tok::TokenKind K) {
 //               [":" typeIdent]) ";" ( "forward" | block ) ";" .
 // name = ident [ "." ident ]   (objfpc: a method implementation, TClass.M;
 // constructors and destructors are always methods)
+bool Parser::atViewsClause() {
+  return isIdentifierNamed("views") && peekToken().is(tok::identifier);
+}
+
+bool Parser::parseViewsClause(llvm::SmallVectorImpl<Identifier> &Names) {
+  consumeToken(); // views
+  do {
+    Identifier Id;
+    if (!expectIdentifier(Id, "a parameter name after 'views'"))
+      return false;
+    Names.push_back(Id);
+  } while (tryConsume(tok::comma));
+  return expect(tok::semi, "after the 'views' clause");
+}
+
 RoutineDecl *Parser::parseRoutineDecl(bool HeadingOnly) {
   if (!enterTreeLevel()) {
     consumeToken();
@@ -1704,9 +1719,16 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   llvm::StringRef ExternalName, LibraryName;
   Expr *LibraryExpr = nullptr, *NameExpr = nullptr;
   Hints H;
+  llvm::SmallVector<Identifier, 2> Views;
+  bool HasViews = false;
   while (LangOpts.Mode != LangMode::ISO) {
     if (parseSeparatedHint(H))
       continue;
+    if (atViewsClause()) {
+      HasViews = true;
+      parseViewsClause(Views);
+      continue;
+    }
     if (Tok.is(tok::kw_inline)) {
       InlineLoc = consumeToken();
       Inline = parseInlineDirective(InlineLoc);
@@ -1793,6 +1815,8 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
     auto *R = Ctx.create<RoutineDecl>(Loc, Name, IsFunction,
                                       Ctx.copyArray<VarDecl *>(Params),
                                       HasParamList, ResultTS, nullptr, false);
+    if (HasViews)
+      R->setViews(Ctx.copyArray<Identifier>(Views));
     R->setExternal(ExternalName);
     R->setLibraryName(LibraryName);
     R->setExternalExprs(LibraryExpr, NameExpr);
@@ -1823,6 +1847,8 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
       R->addHints(H.Flags, H.Message);
       R->setStaticDirectiveLoc(StaticLoc);
       R->setResultName(ResultName);
+      if (HasViews)
+        R->setViews(Ctx.copyArray<Identifier>(Views));
     }
     return R;
   };
@@ -1908,10 +1934,18 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   CallConv CC = CallConv::Default;
   SourceLocation InlineLoc;
   Hints H;
+  llvm::SmallVector<Identifier, 2> Views;
+  bool HasViews = false;
   while ((Tok.is(tok::identifier) && !startsStaticAssert()) ||
          Tok.is(tok::kw_inline)) {
     if (parseSeparatedHint(H))
       continue;
+    if (atViewsClause()) {
+      HasViews = true;
+      if (!parseViewsClause(Views))
+        return nullptr;
+      continue;
+    }
     if (Tok.is(tok::kw_inline)) {
       InlineLoc = consumeToken();
       Inline = parseInlineDirective(InlineLoc);
@@ -1983,6 +2017,8 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
     R->setInline();
   R->setCallConv(CC);
   R->addHints(H.Flags, H.Message);
+  if (HasViews)
+    R->setViews(Ctx.copyArray<Identifier>(Views));
   if (Static && !InRecord) // a class's (Sema checks it is a class method)
     R->setStatic();
   return R;

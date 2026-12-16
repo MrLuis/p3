@@ -256,6 +256,9 @@ class Parser {
   unsigned char hintFlagOf(const Token &T) const;
   Hints parseHints();
   bool parseSeparatedHint(Hints &H);
+  /// `views A, B;` after a heading: the parameters a returned span may view.
+  bool atViewsClause();
+  bool parseViewsClause(llvm::SmallVectorImpl<Identifier> &Names);
   /// Attributes (`[Name]`, `[Name(args)]`) before a declaration, collected
   /// until the declaration they belong to is made.
   using AttrList = llvm::SmallVector<Attribute, 2>;

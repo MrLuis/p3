@@ -3676,11 +3676,58 @@ begin
 end;
 
 { the implementation's heading repeats borrowed / scope as declared }
+{ (views) The bit of Self in a parameter set: bit 63. }
+function viewsSelfBit: int64;
+begin
+  viewsSelfBit := (-9223372036854775807) - 1;
+end;
+
+{ The bit of parameter i (the last bit shared from 62 on). }
+function viewsParamBit(i: longint): int64;
+begin
+  if i > 62 then
+    i := 62;
+  viewsParamBit := int64(1) shl i;
+end;
+
+{ The parameter bits a returned span of r may view: its views directive, or
+  (none written) all. }
+function viewsMask(r: PDecl): int64;
+var
+  m: int64;
+  i, k: longint;
+  id: PIdent;
+begin
+  if not r^.hasViews then
+    exit(-1);
+  m := 0;
+  for i := 0 to r^.viewsNames.count - 1 do
+  begin
+    id := PIdent(listGet(r^.viewsNames, i));
+    if nameStr(id^.name) = 'self' then
+      m := m or viewsSelfBit
+    else
+      for k := 0 to r^.params.count - 1 do
+        if PDecl(listGet(r^.params, k))^.ident.name = id^.name then
+          m := m or viewsParamBit(k);
+  end;
+  viewsMask := m;
+end;
+
 procedure checkSameBorrowing(declared, impl: PDecl; const at: TIdent);
 var
   i: longint;
   a, b: PDecl;
 begin
+  if impl^.hasParamList and (viewsMask(declared) <> viewsMask(impl)) then
+  begin
+    ms('''views'' of ''');
+    maN(at.spelling);
+    ma(''' must be as in the declaration');
+    errR(at.loc, identRange(at));
+    noteDeclaredHere(declared);
+    exit;
+  end;
   i := 0;
   while (i < declared^.params.count) and (i < impl^.params.count) do
   begin
@@ -3710,6 +3757,15 @@ var
   a, b: PDecl;
   need: string;
 begin
+  if (viewsMask(r) and not viewsMask(base)) <> 0 then
+  begin
+    ms('the result of ''');
+    maN(r^.ident.spelling);
+    ma(''' may view only what ''views'' of ' + from + ' lists');
+    errR(loc, range);
+    noteDeclaredHere(base);
+    exit;
+  end;
   i := 0;
   while (i < base^.params.count) and (i < r^.params.count) do
   begin
@@ -3767,12 +3823,34 @@ type
   TSpanOrigin = record
     k: longint;
     d: PDecl;
+    { the parameters (bit i; bit 63: Self) a Param origin may be: what a
+      views directive is checked against }
+    srcs: int64;
   end;
 
 procedure joinOrigin(var a: TSpanOrigin; const b: TSpanOrigin);
+var
+  s: int64;
 begin
+  s := a.srcs or b.srcs;
   if b.k > a.k then
     a := b;
+  a.srcs := s;
+end;
+
+{ The bit of the parameter or Self v of the current routine. }
+function srcBit(v: PDecl): int64;
+var
+  i: longint;
+begin
+  srcBit := 0;
+  if curRoutine = nil then
+    exit;
+  if v = curRoutine^.selfVar then
+    exit(viewsSelfBit);
+  for i := 0 to curRoutine^.params.count - 1 do
+    if PDecl(listGet(curRoutine^.params, i)) = v then
+      exit(viewsParamBit(i));
 end;
 
 { Can a span returned by a routine view p's storage? A span, or a const or
@@ -3798,12 +3876,14 @@ procedure staticOrigin(var o: TSpanOrigin);
 begin
   o.k := 0;
   o.d := nil;
+  o.srcs := 0;
 end;
 
 procedure tempOrigin(var o: TSpanOrigin);
 begin
   o.k := 3;
   o.d := nil;
+  o.srcs := 0;
 end;
 
 procedure selfOrigin(var o: TSpanOrigin);
@@ -3813,6 +3893,7 @@ begin
   begin
     o.k := 1;
     o.d := curRoutine^.selfVar;
+    o.srcs := viewsSelfBit;
   end;
 end;
 
@@ -3832,12 +3913,14 @@ begin
     begin
       o.k := v^.spanOrigin;
       o.d := v^.spanOriginDecl;
+      o.srcs := v^.spanOriginSrcs;
     end
     else if (v^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
             not v^.isOut then
     begin
       o.k := 1;
       o.d := v;
+      o.srcs := srcBit(v);
     end;
     exit;
   end;
@@ -3847,7 +3930,10 @@ begin
   if v^.varKind = vkResult then
     o.k := 2
   else if (v^.varKind in [vkVarParam, vkConstParam]) then
-    o.k := 1
+  begin
+    o.k := 1;
+    o.srcs := srcBit(v);
+  end
   else
     o.k := 2; { (a local, or a parameter passed by value) }
 end;
@@ -3903,6 +3989,17 @@ begin
           begin
             o.k := 1;
             o.d := root^.refDecl;
+            o.srcs := srcBit(root^.refDecl);
+          end
+          else if (root^.kind = nkNameRef) and (root^.refDecl <> nil) and
+                  (root^.refDecl^.kind = dkVar) and
+                  not (root^.refDecl^.varKind in [vkValueParam, vkVarParam, vkConstParam]) and
+                  (root^.refDecl^.owner = curRoutine) and root^.refDecl^.isOwned then
+          begin
+            { a local object that its routine frees (owned): its data ends
+              with the routine }
+            o.k := 2;
+            o.d := root^.refDecl;
           end;
         end
         else
@@ -3917,12 +4014,14 @@ begin
           tempOrigin(o)
         else
         begin
-          { its span views what its source parameters were given }
-          if e^.callWith <> nil then
+          { its span views what its source parameters were given (a
+            views directive: only those) }
+          if (e^.callWith <> nil) and ((viewsMask(rd) and viewsSelfBit) <> 0) then
             selfOrigin(o);
           for i := 0 to e^.args.count - 1 do
             if i < rd^.params.count then
-              if isSpanSource(PDecl(listGet(rd^.params, i))) then
+              if isSpanSource(PDecl(listGet(rd^.params, i))) and
+                 ((viewsMask(rd) and viewsParamBit(i)) <> 0) then
               begin
                 originOf(PNode(listGet(e^.args, i)), a);
                 joinOrigin(o, a);
@@ -3940,10 +4039,12 @@ begin
           tempOrigin(o)
         else
         begin
-          originOf(r^.base, o);
+          if (viewsMask(rd) and viewsSelfBit) <> 0 then
+            originOf(r^.base, o);
           for i := 0 to e^.args.count - 1 do
             if i < rd^.params.count then
-              if isSpanSource(PDecl(listGet(rd^.params, i))) then
+              if isSpanSource(PDecl(listGet(rd^.params, i))) and
+                 ((viewsMask(rd) and viewsParamBit(i)) <> 0) then
               begin
                 originOf(PNode(listGet(e^.args, i)), a);
                 joinOrigin(o, a);
@@ -3987,11 +4088,68 @@ begin
   errR(value^.b, nodeRange(value));
 end;
 
+{ (views) the directive of r names parameters a span can view. }
+procedure checkViewsClause(r: PDecl);
+var
+  i, k: longint;
+  id: PIdent;
+  p, q: PDecl;
+begin
+  if not r^.hasViews then
+    exit;
+  if (r^.resultType = nil) or (r^.resultType^.kind <> tySpan) then
+  begin
+    ms('''views'' is only for a function that returns a span');
+    errR(r^.ident.loc, identRange(r^.ident));
+    exit;
+  end;
+  for i := 0 to r^.viewsNames.count - 1 do
+  begin
+    id := PIdent(listGet(r^.viewsNames, i));
+    if nameStr(id^.name) = 'self' then
+    begin
+      if not ((r^.ownerClass <> nil) and not r^.isStatic) then
+      begin
+        ms('''Self'' is not a parameter of ''');
+        maN(r^.ident.spelling);
+        ma('''');
+        errR(id^.loc, identRange(id^));
+      end;
+      continue;
+    end;
+    p := nil;
+    for k := 0 to r^.params.count - 1 do
+    begin
+      q := PDecl(listGet(r^.params, k));
+      if q^.ident.name = id^.name then
+        p := q;
+    end;
+    if p = nil then
+    begin
+      ms('''');
+      maN(id^.spelling);
+      ma(''' is not a parameter of ''');
+      maN(r^.ident.spelling);
+      ma('''');
+      errR(id^.loc, identRange(id^));
+    end
+    else if not isSpanSource(p) then
+    begin
+      ms('a span cannot view parameter ''');
+      maN(id^.spelling);
+      ma(''': it must be a span, an object, or a ''const'' or ''var'' string, ' +
+         'array or record');
+      errR(id^.loc, identRange(id^));
+    end;
+  end;
+end;
+
 { A routine that returns a span needs something to take it from. }
 procedure checkSpanResultDecl(r: PDecl);
 var
   i: longint;
 begin
+  checkViewsClause(r);
   if (r^.resultType = nil) or (r^.resultType^.kind <> tySpan) then
     exit;
   if r^.isExternal or r^.isLambda or (r^.asyncType <> nil) or (r^.iterType <> nil) then
@@ -4110,6 +4268,9 @@ var
   o: TSpanOrigin;
   tv: PDecl;
   returned, kept, local: boolean;
+  bad: int64;
+  badName: PName;
+  i: longint;
 begin
   originOf(value, o);
   if o.k = 0 then
@@ -4126,6 +4287,28 @@ begin
       exit;
   end;
   returned := (tv = nil) or (tv^.varKind = vkResult);
+  { a views directive: the result may view only what it lists }
+  if returned and (curRoutine <> nil) and curRoutine^.hasViews and (o.k <> 3) then
+  begin
+    bad := o.srcs and not viewsMask(curRoutine);
+    if bad <> 0 then
+    begin
+      ms('this span views ''');
+      if (bad and viewsSelfBit) <> 0 then
+        ma('Self')
+      else
+        for i := curRoutine^.params.count - 1 downto 0 do
+          if (bad and viewsParamBit(i)) <> 0 then
+            badName := PDecl(listGet(curRoutine^.params, i))^.ident.spelling;
+      if (bad and viewsSelfBit) = 0 then
+        maN(badName);
+      ma(''', which the ''views'' clause of ''');
+      maN(curRoutine^.ident.spelling);
+      ma(''' does not list');
+      errR(value^.b, nodeRange(value));
+      exit;
+    end;
+  end;
   kept := (tv <> nil) and not returned and (tv^.varKind = vkVarParam);
   local := (tv <> nil) and not returned and not kept and
            (tv^.owner = curRoutine) and
@@ -4139,6 +4322,7 @@ begin
         tv^.spanOrigin := o.k;
         tv^.spanOriginDecl := o.d;
       end;
+      tv^.spanOriginSrcs := tv^.spanOriginSrcs or o.srcs;
       noteSpanHold(tv, o);
       exit;
     end;

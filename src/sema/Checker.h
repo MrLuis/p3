@@ -1866,7 +1866,19 @@ public:
   struct SpanOrigin {
     enum Kind { Static, Param, Local, Temp } K = Static;
     VarDecl *D = nullptr; ///< the parameter or variable (null: Temp, Static)
+    /// The parameters (bit I: the Ith; bit 63: Self) of the current routine
+    /// whose storage a Param origin may be, all of them (not only D): what a
+    /// `views` clause is checked against.
+    unsigned long long Srcs = 0;
   };
+  static constexpr unsigned long long SelfBit = 1ull << 63;
+  /// The parameter bits a returned span of R may view: the `views` clause,
+  /// or (none written) all.
+  static unsigned long long viewsMask(const RoutineDecl *R);
+  /// The bit of the parameter or Self V of the current routine.
+  unsigned long long srcBit(const VarDecl *V) const;
+  /// `views` of R names parameters a span can view.
+  void checkViewsClause(RoutineDecl *R);
   /// The origin of local span variables, from what they were given.
   llvm::DenseMap<const VarDecl *, SpanOrigin> SpanVarOrigin;
   static SpanOrigin joinOrigin(SpanOrigin A, SpanOrigin B);

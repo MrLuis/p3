@@ -2381,6 +2381,8 @@ class RoutineDecl final : public Decl {
   TObjectMethod Builtin = TObjectMethod::None;
   SourceLocation StaticDirectiveLoc; ///< see getStaticDirectiveLoc
   bool ResultName = false;           ///< see hasResultName
+  bool HasViews = false;             ///< see hasViewsClause
+  llvm::ArrayRef<Identifier> ViewsNames;
 
 public:
   RoutineDecl(SourceLocation Loc, Identifier Name, bool IsFunction,
@@ -2468,6 +2470,15 @@ public:
   bool hasResultName() const { return ResultName; }
   void setResultName(bool B) { ResultName = B; }
   void setStaticDirectiveLoc(SourceLocation L) { StaticDirectiveLoc = L; }
+  /// The `views A, B;` directive of a function that returns a span: the
+  /// parameters (or Self) the span may view. Without it: any parameter a span
+  /// can view (Sema: isSpanSource).
+  bool hasViewsClause() const { return HasViews; }
+  llvm::ArrayRef<Identifier> getViewsNames() const { return ViewsNames; }
+  void setViews(llvm::ArrayRef<Identifier> Names) {
+    HasViews = true;
+    ViewsNames = Names;
+  }
   CallConv getCallConv() const { return CC; }
   void setCallConv(CallConv C) { CC = C; }
   /// Whether it is called as 'cdecl' (written, or inherited by an override).

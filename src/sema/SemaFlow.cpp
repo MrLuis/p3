@@ -196,6 +196,14 @@ void Checker::checkBorrowFlow(const RoutineDecl *Root){
 void Checker::checkSameBorrowing(RoutineDecl *Declared, RoutineDecl *Impl,
                                  const Identifier &At){
   auto A = Declared->getParams(), B = Impl->getParams();
+  if (Impl->hasParamList() && viewsMask(Declared) != viewsMask(Impl)) {
+    Diags.error(At.Loc,
+                "'views' of '" + At.Spelling.str() +
+                    "' must be as in the declaration",
+                {At.getRange()});
+    noteDeclaredHere(Declared);
+    return;
+  }
   for (size_t I = 0; I < A.size() && I < B.size(); ++I)
     if (A[I]->isBorrowed() != B[I]->isBorrowed() ||
         A[I]->isScoped() != B[I]->isScoped()) {
@@ -215,6 +223,15 @@ void Checker::checkKeepsBorrowing(RoutineDecl *Base, RoutineDecl *R,
                                   SourceLocation Loc, SourceRange Range,
                                   llvm::StringRef From){
   auto A = Base->getParams(), B = R->getParams();
+  if (viewsMask(R) & ~viewsMask(Base)) {
+    Diags.error(Loc,
+                "the result of '" + R->getName().Spelling.str() +
+                    "' may view only what 'views' of " + From.str() +
+                    " lists",
+                {Range});
+    noteDeclaredHere(Base);
+    return;
+  }
   for (size_t I = 0; I < A.size() && I < B.size(); ++I) {
     const char *Need = A[I]->isScoped() && !B[I]->isScoped() ? "scope"
                        : A[I]->isBorrowed() && !B[I]->isBorrowed() ? "borrowed"
@@ -233,7 +250,78 @@ void Checker::checkKeepsBorrowing(RoutineDecl *Base, RoutineDecl *R,
 
 
 Checker::SpanOrigin Checker::joinOrigin(SpanOrigin A, SpanOrigin B){
-  return B.K > A.K ? B : A;
+  SpanOrigin R = B.K > A.K ? B : A;
+  R.Srcs = A.Srcs | B.Srcs;
+  return R;
+}
+
+
+unsigned long long Checker::viewsMask(const RoutineDecl *R){
+  if (!R->hasViewsClause())
+    return ~0ull;
+  unsigned long long M = 0;
+  auto Params = R->getParams();
+  for (const Identifier &Id : R->getViewsNames()) {
+    if (Id.Name == "self") {
+      M |= SelfBit;
+      continue;
+    }
+    for (size_t I = 0; I < Params.size(); ++I)
+      if (Params[I]->getName().Name == Id.Name)
+        M |= 1ull << std::min<size_t>(I, 62);
+  }
+  return M;
+}
+
+
+unsigned long long Checker::srcBit(const VarDecl *V) const {
+  if (!CurRoutine)
+    return 0;
+  if (V == CurRoutine->getSelfVar())
+    return SelfBit;
+  auto Params = CurRoutine->getParams();
+  for (size_t I = 0; I < Params.size(); ++I)
+    if (Params[I] == V)
+      return 1ull << std::min<size_t>(I, 62);
+  return 0;
+}
+
+
+void Checker::checkViewsClause(RoutineDecl *R){
+  if (!R->hasViewsClause())
+    return;
+  Type *T = R->getResultType();
+  const Identifier &Fn = R->getName();
+  if (!T || !T->isSpan()) {
+    Diags.error(Fn.Loc,
+                "'views' is only for a function that returns a span",
+                {Fn.getRange()});
+    return;
+  }
+  for (const Identifier &Id : R->getViewsNames()) {
+    if (Id.Name == "self") {
+      if (!R->hasSelf())
+        Diags.error(Id.Loc, "'Self' is not a parameter of '" +
+                                Fn.Spelling.str() + "'",
+                    {Id.getRange()});
+      continue;
+    }
+    VarDecl *P = nullptr;
+    for (VarDecl *Q : R->getParams())
+      if (Q->getName().Name == Id.Name)
+        P = Q;
+    if (!P)
+      Diags.error(Id.Loc, "'" + Id.Spelling.str() +
+                              "' is not a parameter of '" +
+                              Fn.Spelling.str() + "'",
+                  {Id.getRange()});
+    else if (!isSpanSource(P))
+      Diags.error(Id.Loc,
+                  "a span cannot view parameter '" + Id.Spelling.str() +
+                      "': it must be a span, an object, or a 'const' or "
+                      "'var' string, array or record",
+                  {Id.getRange()});
+  }
 }
 
 
@@ -265,6 +353,7 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
     if (CurRoutine && CurRoutine->hasSelf() && CurRoutine->getSelfVar()) {
       O.K = SpanOrigin::Param;
       O.D = CurRoutine->getSelfVar();
+      O.Srcs = SelfBit;
     }
     return O;
   };
@@ -279,7 +368,7 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
       if (auto It = SpanVarOrigin.find(V); It != SpanVarOrigin.end())
         return It->second;
       if (V->isParam() && !V->isOutParam())
-        O.K = SpanOrigin::Param, O.D = V;
+        O.K = SpanOrigin::Param, O.D = V, O.Srcs = srcBit(V);
       return O;
     }
     if (T->isClass() || T->isClassRef() || T->isPointer())
@@ -288,7 +377,7 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
     if (V->getVarKind() == VarDecl::Result)
       O.K = SpanOrigin::Local;
     else if (V->isParam() && (V->isVarParam() || V->isConstParam()))
-      O.K = SpanOrigin::Param;
+      O.K = SpanOrigin::Param, O.Srcs = srcBit(V);
     else
       O.K = SpanOrigin::Local; // (a local, or a parameter passed by value)
     return O;
@@ -324,6 +413,17 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
           SpanOrigin O;
           O.K = SpanOrigin::Param;
           O.D = V;
+          O.Srcs = srcBit(V);
+          return O;
+        }
+      // A local object that its routine frees (owned): its data ends with
+      // the routine.
+      if (auto *RN = llvm::dyn_cast<NameRefExpr>(Root))
+        if (auto *V = llvm::dyn_cast_or_null<VarDecl>(RN->getDecl());
+            V && !V->isParam() && V->getOwner() == CurRoutine && V->isOwned()) {
+          SpanOrigin O;
+          O.K = SpanOrigin::Local;
+          O.D = V;
           return O;
         }
       return Static;
@@ -338,9 +438,12 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
         !R->getResultType()->isSpan())
       return Temp;
     // Its span views what its source parameters were given.
-    SpanOrigin O = C->getWith() ? selfOrigin() : SpanOrigin();
+    // (a `views` clause: only those)
+    unsigned long long Views = viewsMask(R);
+    SpanOrigin O = C->getWith() && (Views & SelfBit) ? selfOrigin() : SpanOrigin();
     for (size_t I = 0; I < C->getArgs().size() && I < R->getParams().size(); ++I)
-      if (isSpanSource(R->getParams()[I]))
+      if (isSpanSource(R->getParams()[I]) &&
+          (Views & (1ull << std::min<size_t>(I, 62))))
         O = joinOrigin(O, originOf(C->getArgs()[I]));
     return O;
   }
@@ -349,9 +452,11 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
     auto *R = F ? llvm::dyn_cast_or_null<RoutineDecl>(F->getMember()) : nullptr;
     if (!R || !R->getResultType() || !R->getResultType()->isSpan())
       return Temp;
-    SpanOrigin O = originOf(F->getBase());
+    unsigned long long Views = viewsMask(R);
+    SpanOrigin O = (Views & SelfBit) ? originOf(F->getBase()) : SpanOrigin();
     for (size_t I = 0; I < IC->getArgs().size() && I < R->getParams().size(); ++I)
-      if (isSpanSource(R->getParams()[I]))
+      if (isSpanSource(R->getParams()[I]) &&
+          (Views & (1ull << std::min<size_t>(I, 62))))
         O = joinOrigin(O, originOf(IC->getArgs()[I]));
     return O;
   }
@@ -366,6 +471,7 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
 
 /// A routine that returns a span needs something to take it from.
 void Checker::checkSpanResultDecl(RoutineDecl *R){
+  checkViewsClause(R);
   Type *T = R->getResultType();
   if (!T || !T->isSpan())
     return;
@@ -409,6 +515,24 @@ void Checker::checkSpanStore(Expr *Value, Expr *Target){
       return;
   }
   bool Returned = !TV || TV->getVarKind() == VarDecl::Result;
+  // A `views` clause: the result may view only what it lists.
+  if (Returned && CurRoutine && CurRoutine->hasViewsClause() &&
+      O.K != SpanOrigin::Temp) {
+    if (unsigned long long Bad = O.Srcs & ~viewsMask(CurRoutine)) {
+      std::string Name = "Self";
+      if (!(Bad & SelfBit))
+        for (size_t I = 0; I < CurRoutine->getParams().size(); ++I)
+          if (Bad & (1ull << std::min<size_t>(I, 62))) {
+            Name = CurRoutine->getParams()[I]->getName().Spelling.str();
+            break;
+          }
+      Diags.error(Value->getBeginLoc(),
+                  "this span views '" + Name + "', which the 'views' clause of '" +
+                      CurRoutine->getName().Spelling.str() + "' does not list",
+                  {Value->getRange()});
+      return;
+    }
+  }
   bool Kept = TV && !Returned && TV->isVarParam(); // (var, out)
   bool Local = TV && !Returned && !Kept && TV->getOwner() == CurRoutine &&
                !TV->isTypedConst() && !TV->isClassVar();

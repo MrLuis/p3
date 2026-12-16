@@ -780,6 +780,9 @@ type
                 1 a parameter's storage, 2 a local, 3 a temporary; and the
                 parameter or variable }
               spanOrigin: longint; spanOriginDecl: PDecl;
+              { (views) every parameter (bit i; bit 63: Self) that a Param
+                origin of the span may be }
+              spanOriginSrcs: int64;
               { (G1d) a span variable given a view of a local dynamic array or
                 string in the sequence spanHoldSeq: the owner, whether it was
                 assigned or resized since, and where }
@@ -912,6 +915,11 @@ type
                     (Free Pascal: repeats the declaration's; ignored on
                     plain routines); 0 if none }
                   staticDirLoc: TLoc;
+                  { the views directive of a function that returns a span:
+                    the parameters (or Self) it may view (a list of
+                    identifiers); none written: any a span can view }
+                  hasViews: boolean;
+                  viewsNames: TPtrList;
                   { Result names the function's result in its body
                     ($modeswitch result, on in objfpc mode, where the body
                     is) }

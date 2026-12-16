@@ -1902,8 +1902,30 @@ begin
   genericConstraints := all;
 end;
 
+{ views A, B; after a heading: the parameters a returned span may view }
+function atViewsClause: boolean;
+begin
+  atViewsClause := isIdentifierNamed('views') and (peekKind = tkIdentifier);
+end;
+
+function parseViewsClause(var names: TPtrList): boolean;
+var
+  id: TIdent;
+begin
+  parseViewsClause := false;
+  consumeToken; { views }
+  repeat
+    if not expectIdentifier(id, 'a parameter name after ''views''') then
+      exit;
+    listAdd(names, newIdent(id));
+  until not tryConsume(tkComma);
+  parseViewsClause := expect(tkSemi, 'after the ''views'' clause');
+end;
+
 function parseRoutineDeclBody(headingOnly: boolean): PDecl;
 var
+  views: TPtrList;
+  hasViews: boolean;
   hf: longint;
   hm: PName;
   cc: longint;
@@ -2019,10 +2041,18 @@ begin
   externalName := nil;
   hf := 0;
   hm := nil;
+  listInit(views);
+  hasViews := false;
   while mode <> lmISO do
   begin
     if parseSeparatedHint(hf, hm) then
       continue;
+    if atViewsClause then
+    begin
+      hasViews := true;
+      parseViewsClause(views);
+      continue;
+    end;
     if tok.kind = tkKwInline then
     begin
       inlineLoc := consumeToken;
@@ -2129,6 +2159,8 @@ begin
     r^.isVarArgs := isVarArgs;
     r^.hasOverloadDirective := overloadDir;
     r^.callConv := cc;
+    r^.hasViews := hasViews;
+    r^.viewsNames := views;
     addHints(r, hf, hm);
     exit(r);
   end;
@@ -2152,6 +2184,8 @@ begin
       r^.callConv := cc;
       r^.staticDirLoc := staticLoc;
       r^.resultName := resultName;
+      r^.hasViews := hasViews;
+      r^.viewsNames := views;
       addHints(r, hf, hm);
       parseRoutineDeclBody := r;
     end;
@@ -2174,6 +2208,8 @@ begin
       r^.callConv := cc;
       r^.staticDirLoc := staticLoc;
       r^.resultName := resultName;
+      r^.hasViews := hasViews;
+      r^.viewsNames := views;
       addHints(r, hf, hm);
       parseRoutineDeclBody := r;
     end;
@@ -2204,6 +2240,8 @@ begin
     r^.callConv := cc;
     r^.staticDirLoc := staticLoc;
     r^.resultName := resultName;
+    r^.hasViews := hasViews;
+    r^.viewsNames := views;
     addHints(r, hf, hm);
     parseRoutineDeclBody := r;
   end;
@@ -2230,6 +2268,8 @@ end;
   record's class method, which must be static }
 function parseMethodHeadingR(inRecord, recordClassMethod: boolean): PDecl;
 var
+  views: TPtrList;
+  hasViews: boolean;
   hf: longint;
   hm: PName;
   isFunction, hasParamList, isVirtual, isOverride, isAbstract, overloadDir: boolean;
@@ -2288,11 +2328,20 @@ begin
   cc := ccDefault;
   hf := 0;
   hm := nil;
+  listInit(views);
+  hasViews := false;
   while ((tok.kind = tkIdentifier) and not startsStaticAssert) or
         (tok.kind = tkKwInline) do
   begin
     if parseSeparatedHint(hf, hm) then
       continue;
+    if atViewsClause then
+    begin
+      hasViews := true;
+      if not parseViewsClause(views) then
+        exit;
+      continue;
+    end;
     if tok.kind = tkKwInline then
     begin
       inlineLoc := consumeToken;
@@ -2367,6 +2416,8 @@ begin
   r^.hasOverloadDirective := overloadDir;
   r^.isInline := inlineDir and not isVirtual and not isOverride and not isAbstract;
   r^.callConv := cc;
+  r^.hasViews := hasViews;
+  r^.viewsNames := views;
   addHints(r, hf, hm);
   if isStatic and not inRecord then { a class's (Sema checks it is a class method) }
     r^.isStatic := true;
