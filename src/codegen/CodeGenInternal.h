@@ -1501,7 +1501,39 @@ public:
   static bool isFreshDynCall(Expr *Value);
 
   /// holdResult's temporary: its address.
-  llvm::Value *heldTemp(llvm::Value *V, Type *T = nullptr);
+  llvm::Value *heldTemp(llvm::Value *V, Type *T = nullptr, bool ToRoutineEnd = false);
+
+  /// G1b: a counted reference to the dynamic array or ansistring V (of
+  /// type T) that a span, a const parameter or an element passed as var
+  /// views: held until the statement ends, or ToRoutineEnd (a span kept in
+  /// a variable). A resize or assignment of the owner then leaves the
+  /// block alive.
+  void holdOwner(llvm::Value *V, Type *T, bool ToRoutineEnd = false);
+  /// Whether the owner E (the array or string expression a callee or a span
+  /// may see changed) can change while the hold is needed. False for a
+  /// value that is not a variable, a const parameter (its caller holds it)
+  /// and a plain local of the routine that nothing else can reach:
+  /// VarContainerArg (the call also passes a dynamic array or string
+  /// `var`) makes it true again.
+  bool ownerMayMove(Expr *E, bool VarContainerArg);
+  bool ownerMayMoveVar(Expr *E, bool VarContainerArg);
+  /// What a direct callee may change of the owners a hold is for (bit 1 a
+  /// string, bit 2 a dynamic array, bit 4 anything else), memoized.
+  unsigned ownerEffects(RoutineDecl *R);
+  llvm::DenseMap<RoutineDecl *, unsigned> OwnerEffectsMemo;
+  /// The effects of the callee of the call being emitted (-1: unknown):
+  /// set by the direct call sites just before emitCallTo, taken by
+  /// emitArgValues.
+  int PendingCalleeEffects = -1;
+  int CurCallEffects = -1;
+  /// Holds the dynamic arrays whose element Arg (passed as var) is.
+  void holdVarArgOwners(Expr *Arg, bool VarContainerArg);
+  /// A span made now is kept in a variable.
+  bool SpanKeptInVar = false;
+  /// The call being emitted passes a dynamic array or string as var.
+  bool CallVarContainerArg = false;
+  /// The slice about to be evaluated is a builtin's own argument: no hold.
+  bool NoSliceHold = false;
 
   /// A function's record result V, holding ansistrings the caller now owns:
   /// kept in a temporary until the statement ends. Returns its address.
@@ -2119,7 +2151,7 @@ public:
 
   void spanContainerParts(Expr *E, llvm::Value *&BasePtr, llvm::Value *&BaseLen,
                           int64_t &BaseLow, Type *&ElemTy,
-                          bool NeedUniqueAnsi = false);
+                          bool NeedUniqueAnsi = false, bool HoldOwner = false);
   llvm::Value *emitSpanValue(Expr *E, Type *To);
 
   llvm::Value *visitFieldExpr(FieldExpr *E);

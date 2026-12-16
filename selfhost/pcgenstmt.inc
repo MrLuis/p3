@@ -1163,7 +1163,11 @@ begin
   end;
   if tt^.kind = tySpan then
   begin
-    storeValue(emitAddress(target), emitSpanValue(value, not tt^.spanReadOnly), tt);
+    dst := emitAddress(target);
+    spanKeptInVar := true;
+    v := emitSpanValue(value, not tt^.spanReadOnly);
+    spanKeptInVar := false;
+    storeValue(dst, v, tt);
     exit;
   end;
   if isStructured(tt) then
@@ -1598,7 +1602,7 @@ begin
     arg0 := PNode(listGet(s^.args, 0));
     arg1 := PNode(listGet(s^.args, 1));
     arg2 := PNode(listGet(s^.args, 2));
-    emitSpanContainerParts(arg0, true, sPtr, sLen);
+    emitSpanContainerParts(arg0, true, sPtr, sLen, false);
     offV := toI64(visitExpr(arg1), arg1^.typ);
     baseIdx := spanBaseIndex(arg0^.typ);
     if baseIdx = 0 then
@@ -1644,7 +1648,7 @@ var
 begin
   a0 := PNode(listGet(s^.args, 0));
   a1 := PNode(listGet(s^.args, 1));
-  emitSpanContainerParts(a0, false, dp, dl);
+  emitSpanContainerParts(a0, false, dp, dl, false);
   elemT := spanContainerElem(a0^.typ);
   from := a1^.typ;
   v := visitExpr(a1);
@@ -1678,8 +1682,8 @@ var
 begin
   a0 := PNode(listGet(s^.args, 0));
   a1 := PNode(listGet(s^.args, 1));
-  emitSpanContainerParts(a0, false, sp, sl);
-  emitSpanContainerParts(a1, false, dp, dl);
+  emitSpanContainerParts(a0, false, sp, sl, false);
+  emitSpanContainerParts(a1, false, dp, dl, false);
   if rangeChecks(s^.b) then
     emitRuntimeCheck(irICmp('sgt', sl, dl, ''), 'span copy destination too small', s^.b);
   if rangeChecks(s^.b) then
@@ -7442,11 +7446,20 @@ end;
 
 function checkedScopeOf(e: PNode; var outData: TV): boolean;
 var
+  u: PNode;
   v: PDecl;
   i: longint;
   cb: PCheckedBase;
 begin
   checkedScopeOf := false;
+  { e is the array itself: only a plain variable has a hoisted data pointer.
+    For keep[i] (the base of keep[i][j]) countedBase would look through the
+    index and give keep, whose data is the wrong level. }
+  u := unwrapConst(e);
+  while (u <> nil) and (u^.kind = nkParen) do
+    u := unwrapConst(u^.inner);
+  if (u = nil) or (u^.kind <> nkNameRef) then
+    exit;
   v := countedBase(e);
   if v = nil then
     exit;
@@ -8111,6 +8124,393 @@ begin
     end;
 end;
 procedure findSliceLocals(r: PDecl; var outVars: TPtrList); forward;
+
+{ --- G1b: what a routine may change of the owners a hold is for ---
+  Bit 1 a string, bit 2 a dynamic array, bit 4 anything else counted or
+  unknown (7: everything). A hold is skipped when the callee cannot change
+  the kind of owner. Memoized in the routine (cgOwnerEffSet); a routine
+  being summarized meets itself as 7. }
+
+function oeExpr(r: PDecl; e: PNode): longint; forward;
+function oeStmt(r: PDecl; s: PNode): longint; forward;
+
+function oeSafeLocal(r, d: PDecl): boolean;
+var
+  i: longint;
+  v: PDecl;
+begin
+  oeSafeLocal := false;
+  if (d = nil) or (d^.kind <> dkVar) then
+    exit;
+  if r^.isFunction and (d = r^.resultVar) then
+    exit(true);
+  for i := 0 to r^.params.count - 1 do
+  begin
+    v := PDecl(listGet(r^.params, i));
+    if (v = d) and (v^.varKind = vkValueParam) and not v^.isOut and
+       not v^.captured then
+      exit(true);
+  end;
+  for i := 0 to r^.body^.decls.count - 1 do
+  begin
+    v := PDecl(listGet(r^.body^.decls, i));
+    if (v = d) and (v^.kind = dkVar) and ((v^.init = nil) or v^.isInitVar) and
+       (v^.absTarget = nil) and not v^.isOwned and not v^.captured and
+       not v^.isClassVar then
+      exit(true);
+  end;
+  { (variables of inline var statements: oeStmt adds them) }
+  for i := 0 to oeInlineVars.count - 1 do
+    if PDecl(listGet(oeInlineVars, i)) = d then
+      exit(true);
+end;
+
+function oeWriteOf(t: PType): longint;
+begin
+  oeWriteOf := 0;
+  if (t = nil) or not isManaged(t) then
+    exit;
+  if t^.kind = tyAnsiString then
+    oeWriteOf := 1
+  else if t^.kind = tyDynArray then
+    oeWriteOf := 2
+  else
+    oeWriteOf := 7;
+end;
+
+function oeSafeRoot(r: PDecl; e: PNode): boolean;
+begin
+  oeSafeRoot := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  while true do
+  begin
+    if e^.kind = nkField then
+    begin
+      if (e^.base^.typ^.kind <> tyRecord) or (e^.fieldDecl = nil) or
+         (e^.fieldDecl^.kind <> dkField) then
+        exit;
+      e := e^.base;
+    end
+    else if e^.kind = nkIndex then
+    begin
+      if (e^.idxProp <> nil) or (e^.base^.typ^.kind <> tyArray) then
+        exit;
+      e := e^.base;
+    end
+    else
+      break;
+    while e^.kind = nkParen do
+      e := e^.inner;
+  end;
+  if e^.kind <> nkNameRef then
+    exit;
+  if e^.refWith <> nil then { (a constructor's fields: the new object's own) }
+    exit(r^.methodKind = mtConstructor);
+  oeSafeRoot := oeSafeLocal(r, e^.refDecl);
+end;
+
+function oeTarget(r: PDecl; t: PNode): longint;
+var
+  m: longint;
+begin
+  if t = nil then
+    exit(7);
+  m := oeExpr(r, t);
+  if oeSafeRoot(r, t) then
+    exit(m);
+  oeTarget := m or oeWriteOf(t^.typ);
+end;
+
+function oeArgs(r: PDecl; const a: TPtrList; from: longint): longint;
+var
+  i, m: longint;
+begin
+  m := 0;
+  for i := from to a.count - 1 do
+    m := m or oeExpr(r, PNode(listGet(a, i)));
+  oeArgs := m;
+end;
+
+function oeCallee(r, d: PDecl): longint;
+begin
+  if d = r then
+    exit(7);
+  if d = nil then
+    exit(7);
+  case d^.objMethod of
+    obCreate, obExceptionCreate, obExceptionCreateFmt, obClassName, obClassType,
+    obClassParent, obInheritsFrom, obInstanceSize:
+      exit(0); { (the message of a new exception, or a read) }
+    obDestroy, obFree:
+      exit(7);
+  else
+    ;
+  end;
+  if (d^.body = nil) or (d^.body^.body = nil) or d^.isExternal or
+     (d^.asyncType <> nil) or (d^.iterType <> nil) or (d^.vmtIndex >= 0) or
+     (d^.methodKind = mtDestructor) or d^.hasTry then
+    exit(7);
+  oeCallee := ownerEffects(d);
+end;
+
+function oeBuiltin(r: PDecl; k: TBuiltinKind; const a: TPtrList): longint;
+var
+  i: longint;
+  x: PNode;
+begin
+  case k of
+    bkLength, bkCopy, bkPos, bkConcat, bkOrd, bkChr, bkHigh, bkLow, bkSizeOf,
+    bkOffsetOf, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr, bkOdd, bkUpCase,
+    bkBreak, bkContinue, bkExit, bkWrite, bkWriteln, bkMove, bkFillChar,
+    bkSpanToString, bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan, bkTrunc,
+    bkRound, bkAddChecked, bkSubChecked, bkMulChecked, bkPopCnt,
+    bkCountTrailingZeros, bkCountLeadingZeros, bkVectorMask, bkVectorLoad,
+    bkVectorStore, bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
+    bkVectorSum, bkVectorAny, bkVectorAll, bkVectorSqrt, bkVectorFma,
+    bkVectorShuffle, bkVectorLookup16, bkVectorDot, bkVectorLen,
+    bkDoubleToBits, bkBitsToDouble:
+      oeBuiltin := oeArgs(r, a, 0);
+    bkSpanCopy, bkSpanFill:
+      begin
+        { (elements that are not counted) }
+        for i := 0 to a.count - 1 do
+        begin
+          x := PNode(listGet(a, i));
+          if (x^.typ <> nil) and (x^.typ^.kind = tySpan) and
+             isManaged(x^.typ^.spanElement) then
+            exit(7);
+        end;
+        oeBuiltin := oeArgs(r, a, 0);
+      end;
+    bkInc, bkDec:
+      begin
+        if (a.count = 0) or isManaged(PNode(listGet(a, 0))^.typ) then
+          exit(7);
+        oeBuiltin := oeArgs(r, a, 0);
+      end;
+    bkSetLength:
+      begin
+        if a.count = 0 then
+          exit(7);
+        oeBuiltin := oeTarget(r, PNode(listGet(a, 0))) or oeArgs(r, a, 1);
+      end;
+  else
+    oeBuiltin := 7;
+  end;
+end;
+
+function oeCall(r, d: PDecl; const a: TPtrList; w: PWithContext; value: PNode;
+                cast: boolean): longint;
+var
+  m: longint;
+begin
+  if value <> nil then
+    exit(7);
+  if cast then
+    exit(oeArgs(r, a, 0));
+  if (d <> nil) and (d^.kind = dkBuiltin) then
+  begin
+    if w <> nil then
+      exit(7);
+    exit(oeBuiltin(r, d^.builtin, a));
+  end;
+  if (d = nil) or (d^.kind <> dkRoutine) then
+    exit(7);
+  m := oeCallee(r, canon(d)) or oeArgs(r, a, 0);
+  if w <> nil then
+  begin
+    if w^.rec <> nil then
+      m := m or oeExpr(r, w^.rec)
+    else
+      m := 7;
+  end;
+  oeCall := m;
+end;
+
+function oeExpr(r: PDecl; e: PNode): longint;
+var
+  i, m: longint;
+  f: PNode;
+  d: PDecl;
+begin
+  oeExpr := 7;
+  if e = nil then
+    exit(0);
+  if e^.convOp <> nil then
+    exit;
+  case e^.kind of
+    nkIntegerLit, nkRealLit, nkStringLit, nkNil:
+      oeExpr := 0;
+    nkParen:
+      oeExpr := oeExpr(r, e^.inner);
+    nkNameRef:
+      begin
+        d := e^.refDecl;
+        if (d <> nil) and not (d^.kind in [dkRoutine, dkProperty]) then
+          oeExpr := 0;
+      end;
+    nkUnary:
+      if e^.uopDecl = nil then
+        oeExpr := oeExpr(r, e^.operand);
+    nkBinary:
+      if e^.opDecl = nil then
+        oeExpr := oeExpr(r, e^.lhs) or oeExpr(r, e^.rhs);
+    nkIndex:
+      if e^.idxProp = nil then
+        oeExpr := oeExpr(r, e^.base) or oeExpr(r, e^.index);
+    nkSlice:
+      oeExpr := oeExpr(r, e^.sliceBase) or oeExpr(r, e^.sliceLo) or
+                oeExpr(r, e^.sliceHi);
+    nkField:
+      if (e^.constRef <> nil) or ((e^.fieldDecl <> nil) and (e^.fieldDecl^.kind = dkField)) then
+        oeExpr := oeExpr(r, e^.base);
+    nkDeref:
+      oeExpr := oeExpr(r, e^.inner);
+    nkCaseExpr:
+      begin
+        m := oeExpr(r, e^.cxSelector);
+        for i := 0 to caseExprValueCount(e) - 1 do
+          m := m or oeExpr(r, caseExprValue(e, i));
+        oeExpr := m;
+      end;
+    nkCondExpr:
+      oeExpr := oeExpr(r, e^.ceCond) or oeExpr(r, e^.ceThen) or oeExpr(r, e^.ceElse);
+    nkCall:
+      begin
+        f := e^.calleeExpr;
+        if f = nil then
+          f := e^.callValue;
+        oeExpr := oeCall(r, e^.callDecl, e^.args, e^.callWith, f, e^.isVarCast);
+      end;
+    nkIndirectCall:
+      begin
+        { obj.Method(args): a direct method; any other callee is unknown }
+        f := e^.calleeExpr;
+        if (f <> nil) and (f^.kind = nkField) and (f^.fieldDecl <> nil) and
+           (f^.fieldDecl^.kind = dkRoutine) then
+          oeExpr := oeCallee(r, canon(f^.fieldDecl)) or oeExpr(r, f^.base) or
+                    oeArgs(r, e^.args, 0);
+      end;
+  else
+    ;
+  end;
+end;
+
+function oeStmt(r: PDecl; s: PNode): longint;
+var
+  i, j, m: longint;
+  arm: PCaseArm;
+  lbl: PCaseLabel;
+begin
+  oeStmt := 7;
+  if (s = nil) or (s^.kind = nkEmpty) then
+    exit(0);
+  case s^.kind of
+    nkCompound:
+      begin
+        m := 0;
+        for i := 0 to s^.stmts.count - 1 do
+          m := m or oeStmt(r, PNode(listGet(s^.stmts, i)));
+        oeStmt := m;
+      end;
+    nkAssign:
+      oeStmt := oeTarget(r, s^.target) or oeExpr(r, s^.value);
+    nkIf:
+      oeStmt := oeExpr(r, s^.cond) or oeStmt(r, s^.thenStmt) or
+                oeStmt(r, s^.elseStmt);
+    nkWhile:
+      oeStmt := oeExpr(r, s^.cond) or oeStmt(r, s^.thenStmt);
+    nkRepeat:
+      begin
+        m := oeExpr(r, s^.untilCond);
+        for i := 0 to s^.stmts.count - 1 do
+          m := m or oeStmt(r, PNode(listGet(s^.stmts, i)));
+        oeStmt := m;
+      end;
+    nkFor:
+      oeStmt := oeTarget(r, s^.forVar) or oeExpr(r, s^.forInit) or
+                oeExpr(r, s^.forFinal) or oeStmt(r, s^.forBody);
+    nkCase:
+      begin
+        if s^.caseLowered <> nil then
+          exit(oeStmt(r, s^.caseLowered));
+        m := oeExpr(r, s^.selector);
+        for i := 0 to s^.arms.count - 1 do
+        begin
+          arm := PCaseArm(listGet(s^.arms, i));
+          for j := 0 to arm^.labels.count - 1 do
+          begin
+            lbl := PCaseLabel(listGet(arm^.labels, j));
+            m := m or oeExpr(r, lbl^.lo) or oeExpr(r, lbl^.hi);
+          end;
+          m := m or oeStmt(r, arm^.body);
+        end;
+        for i := 0 to s^.elseBody.count - 1 do
+          m := m or oeStmt(r, PNode(listGet(s^.elseBody, i)));
+        oeStmt := m;
+      end;
+    nkVarDecl:
+      begin
+        for i := 0 to s^.vdVars.count - 1 do
+          if PDecl(listGet(s^.vdVars, i))^.isOwned or
+             PDecl(listGet(s^.vdVars, i))^.captured or
+             (PDecl(listGet(s^.vdVars, i))^.absTarget <> nil) then
+            exit(7);
+        if s^.vdAssign <> nil then
+          m := oeStmt(r, s^.vdAssign)
+        else
+          m := oeExpr(r, s^.vdInit);
+        for i := 0 to s^.vdVars.count - 1 do
+          listAdd(oeInlineVars, listGet(s^.vdVars, i));
+        oeStmt := m;
+      end;
+    nkProcCall:
+      begin
+        if s^.calleeExpr <> nil then
+          exit(7);
+        oeStmt := oeCall(r, s^.callDecl, s^.args, s^.callWith, s^.callValue,
+                         false);
+      end;
+    nkIndirectCallStmt:
+      oeStmt := oeExpr(r, s^.calleeExpr);
+    nkRaise:
+      oeStmt := oeExpr(r, s^.raiseObj) or oeExpr(r, s^.raiseAddr) or
+                oeExpr(r, s^.raiseFrame);
+  else
+    ;
+  end;
+end;
+
+function ownerEffects(r: PDecl): longint;
+var
+  i: longint;
+  d: PDecl;
+  savedInline: TPtrList;
+begin
+  if r = nil then
+    exit(7);
+  r := canon(r);
+  if r^.cgOwnerEffSet then
+    exit(r^.cgOwnerEff);
+  r^.cgOwnerEffSet := true;
+  r^.cgOwnerEff := 7;
+  if (r^.body = nil) or (r^.body^.body = nil) then
+    exit(7);
+  for i := 0 to r^.body^.decls.count - 1 do
+  begin
+    d := PDecl(listGet(r^.body^.decls, i));
+    if d^.kind = dkRoutine then
+      exit(7);
+  end;
+  savedInline := oeInlineVars;
+  listInit(oeInlineVars);
+  r^.cgOwnerEff := oeStmt(r, r^.body^.body);
+  listFree(oeInlineVars);
+  oeInlineVars := savedInline;
+  ownerEffects := r^.cgOwnerEff;
+end;
+
 function canBorrowAnsiParams(r: PDecl): boolean; forward;
 
 { Lays out the frames of the routines declared in blk (recursively),

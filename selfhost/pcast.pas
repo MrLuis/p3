@@ -704,6 +704,10 @@ type
     cgExport: PName;
     cgImported: boolean;
     cgSlot, cgJmpSlot: longint;
+    { G1b: what the routine may change of the owners a hold is for (bit 1 a
+      string, 2 a dynamic array, 4 anything else), once computed }
+    cgOwnerEff: longint;
+    cgOwnerEffSet: boolean;
     cgOffset: int64;
     cgBitOffset: int64; { an ordinal field of a bitpacked record: its bit }
     vis: TVisibility; { class members }

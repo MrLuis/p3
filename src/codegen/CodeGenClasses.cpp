@@ -643,9 +643,11 @@ llvm::Value *CodeGenModule::emitRecordMethodCall(RoutineDecl *R, llvm::Value *Ob
                                   llvm::ArrayRef<Expr *> Args){
   if (!R->hasSelf())
     return emitCall(R, Args);
+  PendingCalleeEffects = static_cast<int>(ownerEffects(R));
   llvm::Value *Result =
       emitCallTo(Functions[R], llvm::ConstantPointerNull::get(B.getPtrTy()),
                  R->getParams(), Args, Obj, resultOf(R));
+  PendingCalleeEffects = -1;
   return R->isFunction() ? Result : nullptr;
 }
 
@@ -925,9 +927,11 @@ llvm::Value *CodeGenModule::emitMethodCall(RoutineDecl *R, llvm::Value *Obj,
                         R->getParams(), Args, Obj, resultOf(R));
   } else {
     RoutineDecl *Direct = Impl ? Impl : R;
+    PendingCalleeEffects = static_cast<int>(ownerEffects(Direct));
     Result = emitCallTo(Functions[Direct],
                         llvm::ConstantPointerNull::get(B.getPtrTy()),
                         R->getParams(), Args, Obj, resultOf(Direct));
+    PendingCalleeEffects = -1;
   }
   if (R->isDestructor() && !Inherited)
     B.CreateCall(intfRuntime("__pas_free_instance"), {Obj});
