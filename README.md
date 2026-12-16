@@ -955,6 +955,34 @@ span would outlive the string it views. A function with several source
 parameters is checked as if the span could view any of them, so a temporary
 passed for any of them is an error when the result is kept.
 
+A span copied from another span (`t := s`) views what `s` views, and a span
+of the data of a local object that its routine frees (`o: TObj owned`)
+views a local.
+
+#### What a result views: `views`
+
+A function with several parameters that a span can view is checked as if its
+result could view any of them, so a temporary passed for any of them cannot
+be kept. A `views` directive after the heading says which ones it does:
+
+```pascal
+function Field(const Line, Sep: string): TReadOnlySpan<Char>; views Line;
+begin
+  Result := Line[1..Pos(Sep, Line) - 1];     // views Line only
+end;
+
+K := Field(Line, '=' + '');     // fine: a temporary for Sep, which K does not view
+K := Field(Line + 'x', Sep);    // error: a temporary for Line
+```
+
+The list names parameters (`views A, B;`) or `Self` in a method
+(`function Head: TReadOnlySpan<Char>; views Self;`). The body is an error if
+the result may view a parameter that is not listed, a name that is not a
+parameter a span can view is an error, and `views` is only for a function that
+returns a span. The implementation of a declared function repeats the
+directive, and an override may list no more than the method it overrides. It
+changes nothing at run time, and a function without it is checked as before.
+
 Not followed: spans through pointers, and a `var` span argument that receives
 a view of a temporary at a call.
 
@@ -991,8 +1019,8 @@ where the callee provably cannot change that kind of owner (a string, or a
 dynamic array), so a parser that passes its input to `const` parameters pays
 nothing.
 
-Not followed: a span of a class field reached without naming the object, a
-span copied from another span (`t := s`), and a returned span that is kept.
+Not followed: a span of a class field reached through another object's field
+(`A.B.Buf[0..1]`) and a span stored through a pointer.
 
 #### `@` is not tracked
 

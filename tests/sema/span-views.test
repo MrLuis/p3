@@ -1,0 +1,21 @@
+; `views A, B;` after the heading of a function that returns a span names the
+; parameters (or Self) it may view. The body is checked against it, a call
+; may keep the result when a temporary was passed for a parameter that is not
+; listed, and the implementation repeats the clause of its declaration.
+; Also: a span copied from a span keeps what it views, and a local object
+; that the routine frees (owned) is a local to a span of its data.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 --check %S/Inputs/span-views.pas > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; CHECK: span-views.pas:{{[0-9]+}}:{{[0-9]+}}: error: this span views 'Sep', which the 'views' clause of 'WrongOne' does not list
+; CHECK: error: this span views 'Sep', which the 'views' clause of 'ThroughLocal' does not list
+; CHECK: error: 'Nope' is not a parameter of 'NoSuch'
+; CHECK: error: this span views 'Other', which the 'views' clause of 'ByValue' does not list
+; CHECK: error: 'views' is only for a function that returns a span
+; CHECK: span-views.pas:64:10: error: 'views' of 'Fwd' must be as in the declaration
+; CHECK: error: this span views a temporary value that ends with the statement, so it cannot be kept in a variable
+; CHECK: error: this span views a temporary value that ends with the statement, so it cannot be kept in a variable
+; CHECK: error: this span views 'o', a local variable that ends with the routine, so it cannot be returned
+; CHECK: warning: the span 't' views 'a', which was assigned or resized before
+; Nothing is said of Use (lines 70 to 77) (a temporary for 'Sep',
+; which Header does not view).
+; RUN: not grep -E 'span-views.pas:(7[0-7]):' %t.log
