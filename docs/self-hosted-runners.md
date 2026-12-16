@@ -67,5 +67,5 @@ entries of `build-and-test` and `release`:
 - The jobs install LLVM, Ninja and lit with Homebrew each time
   (`.github/actions/setup-llvm`), as on a fresh runner; that is a no-op once
   they are there, but it needs the network.
-- The `macos-arm64` job of `self-hosted.yml` runs on the same Mac for every
-  push to `main`: with `CI_MAC` = `self` it repeats what CI does there.
+- `self-hosted.yml` has no macOS job: with `CI_MAC` = `self` CI's runs on the
+  Mac for every push to `main`, and without it GitHub's runner does it.
