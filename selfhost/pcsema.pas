@@ -113,6 +113,10 @@ var
   spanDecls: TPtrList;        { of PSpanDecl: TSpan<T> / TReadOnlySpan<T> }
   containers: TPtrList;       { statement sequences / labeled statements }
   directSequence: pointer;
+  { (G1d) the sequence the assignment being checked is a direct member of;
+    the span variables that hold a view (spanHoldOwner set) }
+  assignSeq: pointer;
+  spanHolders: TPtrList;
   routineBody: PNode;
   pendingGotos: TPtrList;     { of PPendingGoto }
   programLabelCount: longint; { non-local labels of the program block }
@@ -4008,6 +4012,95 @@ begin
   errR(r^.ident.loc, identRange(r^.ident));
 end;
 
+{ (G1d) The span variable span was given a view of o, in the current
+  sequence. }
+procedure noteSpanHold(span: PDecl; const o: TSpanOrigin);
+begin
+  if span^.spanHoldOwner = nil then
+    listAdd(spanHolders, span);
+  span^.spanHoldOwner := nil;
+  if (assignSeq = nil) or (o.k <> 2) or (o.d = nil) or (o.d^.varType = nil) or
+     (o.d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) then
+    exit;
+  if not (o.d^.varType^.kind in [tyDynArray, tyAnsiString]) then
+    exit;
+  span^.spanHoldOwner := o.d;
+  span^.spanHoldSeq := assignSeq;
+  span^.spanHoldStale := false;
+end;
+
+procedure noteOwnerWrite(owner: PDecl; seq: pointer; loc: TLoc);
+var
+  i: longint;
+  h: PDecl;
+begin
+  if seq = nil then
+    exit;
+  for i := 0 to spanHolders.count - 1 do
+  begin
+    h := PDecl(listGet(spanHolders, i));
+    if (h^.spanHoldOwner = owner) and (h^.spanHoldSeq = seq) and
+       not h^.spanHoldStale then
+    begin
+      h^.spanHoldStale := true;
+      h^.spanHoldLoc := loc;
+    end;
+  end;
+end;
+
+{ s, a direct member of the sequence seq, assigns a local dynamic array or
+  string, or resizes it. }
+procedure noteOwnerWriteStmt(s: PNode; seq: pointer);
+var
+  t: PNode;
+  d: PDecl;
+begin
+  if (seq = nil) or (spanHolders.count = 0) then
+    exit;
+  t := nil;
+  if s^.kind = nkAssign then
+    t := s^.target
+  else if s^.kind = nkProcCall then
+  begin
+    d := s^.callDecl;
+    if (d = nil) or (d^.kind <> dkBuiltin) or (s^.args.count = 0) then
+      exit;
+    if not (d^.builtin in [bkSetLength, bkDelete, bkInsert]) then
+      exit;
+    t := PNode(listGet(s^.args, 0));
+  end;
+  while (t <> nil) and (t^.kind = nkParen) do
+    t := t^.inner;
+  if (t <> nil) and (t^.kind = nkNameRef) and (t^.refWith = nil) and
+     (t^.refDecl <> nil) and (t^.refDecl^.kind = dkVar) then
+    noteOwnerWrite(t^.refDecl, seq, s^.b);
+end;
+
+{ The name of the span variable v is used: after its owner changed? }
+procedure checkStaleSpanUse(v: PDecl; const id: TIdent);
+var
+  o: PDecl;
+begin
+  if (v^.spanHoldOwner = nil) or not v^.spanHoldStale then
+    exit;
+  o := v^.spanHoldOwner;
+  v^.spanHoldOwner := nil;
+  ms('the span ''');
+  maN(id.spelling);
+  ma(''' views ''');
+  maN(o^.ident.spelling);
+  ma(''', which was assigned or resized before; it still shows the old ' +
+     'contents (take the span again to see the new)');
+  if safeLevel = slVerified then
+    errR(id.loc, identRange(id))
+  else
+    diagReportBuf(sevWarning, id.loc, msg, identRange(id), noRange);
+  ms('''');
+  maN(o^.ident.spelling);
+  ma(''' changes here');
+  note(v^.spanHoldLoc);
+end;
+
 { The span value is stored in target (nil: returned from the routine). A
   returned span, or one kept by a var parameter, must view what the caller
   keeps (a parameter's storage); a span kept in a local variable must not
@@ -4046,6 +4139,7 @@ begin
         tv^.spanOrigin := o.k;
         tv^.spanOriginDecl := o.d;
       end;
+      noteSpanHold(tv, o);
       exit;
     end;
   end
@@ -5011,6 +5105,11 @@ var
   bd: TOrdinalBounds;
   seen: TIntMap;
   p: PDecl;
+  overlay: boolean;
+  ofl, vfl: PFieldList;
+  ovp: PVariantPart;
+  ov: PVariant;
+  uv: PUnionVariant;
 begin
   buildType := errorType;
   case ts^.kind of
@@ -5564,6 +5663,42 @@ begin
         begin
           t^.isUnionRecord := true;
           t^.unionVariants := ts^.recVariants;
+          { the payloads share one place after the tag, unless a field has
+            an operator that works on its old value, or owns an object }
+          overlay := not ts^.recPacked and not ts^.recBitPacked;
+          for i := 0 to all.count - 1 do
+          begin
+            cd := PDecl(listGet(all, i));
+            if cd^.isOwned or (cd^.fieldType = nil) or isError(cd^.fieldType) or
+               containsCopyOp(cd^.fieldType) then
+              overlay := false;
+          end;
+          if overlay then
+          begin
+            ofl := PFieldList(arenaAlloc(sizeof(TFieldList)));
+            listInit(ofl^.fixed);
+            listAdd(ofl^.fixed, listGet(all, 0));
+            ovp := PVariantPart(arenaAlloc(sizeof(TVariantPart)));
+            ovp^.tag := nil;
+            ovp^.tagSpec := nil;
+            ovp^.tagType := nil;
+            listInit(ovp^.variants);
+            for i := 0 to ts^.recVariants.count - 1 do
+            begin
+              uv := PUnionVariant(listGet(ts^.recVariants, i));
+              ov := PVariant(arenaAlloc(sizeof(TVariant)));
+              listInit(ov^.labels);
+              vfl := PFieldList(arenaAlloc(sizeof(TFieldList)));
+              listInit(vfl^.fixed);
+              vfl^.variant := nil;
+              for j := uv^.firstField to uv^.firstField + uv^.numFields - 1 do
+                listAdd(vfl^.fixed, listGet(all, j));
+              ov^.fields := vfl;
+              listAdd(ovp^.variants, ov);
+            end;
+            ofl^.variant := ovp;
+            t^.unionOverlay := ofl;
+          end;
         end;
         if ts^.recBitPacked then
         begin
@@ -15263,6 +15398,8 @@ begin
   listInit(pendingPointers);
   listInit(spanDecls);
   listInit(containers);
+  listInit(spanHolders);
+  assignSeq := nil;
   listInit(pendingGotos);
   mapInit(unitInterfaces);
   loopDepth := 0;

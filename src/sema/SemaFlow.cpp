@@ -416,6 +416,7 @@ void Checker::checkSpanStore(Expr *Value, Expr *Target){
     if (O.K != SpanOrigin::Temp) {
       auto &Slot = SpanVarOrigin[TV];
       Slot = joinOrigin(Slot, O);
+      noteSpanHold(TV, O);
       return;
     }
   } else if (O.K <= SpanOrigin::Param) {
@@ -426,6 +427,83 @@ void Checker::checkSpanStore(Expr *Value, Expr *Target){
                  : Kept   ? "a var parameter cannot keep it"
                  : Local  ? "it cannot be kept in a variable"
                           : "the variable it is stored in would outlive it");
+}
+
+
+/// The span variable Span was given a view of O, in the current sequence.
+void Checker::noteSpanHold(VarDecl *Span, const SpanOrigin &O){
+  SpanHolds.erase(Span);
+  if (!AssignSeq || O.K != SpanOrigin::Local || !O.D || !O.D->getType() ||
+      O.D->isParam() || !(O.D->getType()->isDynArray() ||
+                          O.D->getType()->isAnsiString()))
+    return;
+  SpanHold H;
+  H.Owner = O.D;
+  H.Seq = AssignSeq;
+  SpanHolds[Span] = H;
+}
+
+
+void Checker::noteOwnerWrite(VarDecl *Owner, const void *Seq, SourceLocation Loc){
+  if (!Seq)
+    return;
+  for (auto &KV : SpanHolds)
+    if (KV.second.Owner == Owner && KV.second.Seq == Seq && !KV.second.Stale) {
+      KV.second.Stale = true;
+      KV.second.Write = Loc;
+    }
+}
+
+
+/// S, a direct member of the sequence Seq, assigns a local dynamic array or
+/// string, or resizes it.
+void Checker::noteOwnerWriteStmt(Stmt *S, const void *Seq){
+  if (!Seq || SpanHolds.empty())
+    return;
+  Expr *T = nullptr;
+  if (auto *A = llvm::dyn_cast<AssignStmt>(S))
+    T = A->getTarget();
+  else if (auto *P = llvm::dyn_cast<ProcCallStmt>(S)) {
+    auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(P->getDecl());
+    if (!BD || P->getArgs().empty())
+      return;
+    switch (BD->getBuiltinKind()) {
+    case BuiltinKind::SetLength:
+    case BuiltinKind::Delete:
+    case BuiltinKind::Insert:
+      break;
+    default:
+      return;
+    }
+    T = P->getArgs()[0];
+  }
+  while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(T))
+    T = P->getInner();
+  auto *N = llvm::dyn_cast_or_null<NameRefExpr>(T);
+  auto *V = N && !N->getWith() ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                               : nullptr;
+  if (V)
+    noteOwnerWrite(V, Seq, S->getBeginLoc());
+}
+
+
+/// The name of the span variable V is used: after its owner changed?
+void Checker::checkStaleSpanUse(VarDecl *V, const Identifier &Id){
+  auto It = SpanHolds.find(V);
+  if (It == SpanHolds.end() || !It->second.Stale)
+    return;
+  SpanHold H = It->second;
+  SpanHolds.erase(It);
+  std::string Msg = "the span '" + Id.Spelling.str() + "' views '" +
+                    H.Owner->getName().Spelling.str() +
+                    "', which was assigned or resized before; it still shows "
+                    "the old contents (take the span again to see the new)";
+  if (LangOpts.Safe == SafeLevel::Verified)
+    Diags.error(Id.Loc, Msg, {Id.getRange()});
+  else
+    Diags.warning(Id.Loc, Msg, {Id.getRange()});
+  Diags.note(H.Write, "'" + H.Owner->getName().Spelling.str() +
+                          "' changes here");
 }
 
 

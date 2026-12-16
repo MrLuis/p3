@@ -147,7 +147,11 @@ type
                  { a union (objfpc): field 0 of allFields is the tag; the
                    payloads of the variants follow (unionVariants, of
                    PUnionVariant) }
-                 isUnionRecord: boolean; unionVariants: TPtrList);
+                 isUnionRecord: boolean; unionVariants: TPtrList;
+                 { a union whose payloads share their place after the tag:
+                   the field list its layout follows (the tag, then the
+                   variants as a variant part); nil: end to end }
+                 unionOverlay: PFieldList);
       tyPointer: (pointee: PType; untyped, typedAddr: boolean);
       tySet: (setElement: PType); { nil: the empty set [] }
       tyFile: (fileElement: PType; isText: boolean);
@@ -776,6 +780,11 @@ type
                 1 a parameter's storage, 2 a local, 3 a temporary; and the
                 parameter or variable }
               spanOrigin: longint; spanOriginDecl: PDecl;
+              { (G1d) a span variable given a view of a local dynamic array or
+                string in the sequence spanHoldSeq: the owner, whether it was
+                assigned or resized since, and where }
+              spanHoldOwner: PDecl; spanHoldSeq: pointer;
+              spanHoldStale: boolean; spanHoldLoc: TLoc;
               isAliased: boolean;
               { Turbo/FPC  x: T; [cvar;] external ['lib'] [name 'sym'];  a C
                 variable (the library and symbol: string constants,

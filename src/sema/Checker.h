@@ -1878,6 +1878,25 @@ public:
   /// is returned): reports what would end before the span does.
   void checkSpanStore(Expr *Value, Expr *Target);
   void diagSpanOrigin(Expr *Value, SpanOrigin O, const char *Then);
+  /// G1d: a span variable that was given a view of a local dynamic array or
+  /// string in a sequence of statements, and the owner changed (assigned,
+  /// resized) later in the same sequence: a use of the span after that
+  /// sees the old contents, which it holds.
+  struct SpanHold {
+    VarDecl *Owner = nullptr;
+    const void *Seq = nullptr; ///< the sequence of the statement that made it
+    bool Stale = false;
+    SourceLocation Write; ///< where the owner changed
+  };
+  llvm::DenseMap<const VarDecl *, SpanHold> SpanHolds;
+  /// The sequence the assignment being checked is a direct member of.
+  const void *AssignSeq = nullptr;
+  void noteSpanHold(VarDecl *Span, const SpanOrigin &O);
+  void noteOwnerWrite(VarDecl *Owner, const void *Seq, SourceLocation Loc);
+  void noteOwnerWriteStmt(Stmt *S, const void *Seq);
+  void checkStaleSpanUse(VarDecl *V, const Identifier &Id);
+  void visitProcCallStmtBody(ProcCallStmt *S);
+  void visitAssignStmtBody(AssignStmt *S);
 
   /// on [E:] TFoo do Body: E is a variable of type TFoo visible in Body.
   void checkHandler(ExceptHandler *H);

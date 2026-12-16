@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pclayout, pcgen, pcproject,
-     pcinit, pcfmt, pctest, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis;
+     pcinit, pcfmt, pctest, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -213,6 +213,7 @@ begin
   helpLine('  --no-project                 - Do not read a project file (p3.json)');
   helpLine('  -o <file>                    - Write output to <file>');
   helpLine('  --project=<file>             - Read project settings from <file> (default: the first p3.json in the input file''s directory or its parents)');
+  helpLine('  --report-checks              - After optimization, list each range, overflow and division check the code still has, by file, line and column');
   helpLine('  --safe=<value>               - Memory safety level:');
   helpLine('    =standard                  -   Standard language rules (default)');
   helpLine('    =checked                   -   Runtime safety checks');
@@ -223,7 +224,7 @@ begin
 end;
 
 const
-  numFlags = 34;
+  numFlags = 36;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -232,7 +233,7 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
-    'fincremental');
+    'fincremental', 'fno-check-elision', 'report-checks');
   numValueOpts = 23;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
@@ -667,6 +668,10 @@ begin
       enableWholeProgram
     else if name = 'fkeep-unused' then
       keepUnused := true
+    else if name = 'fno-check-elision' then
+      irNoCheckElision := true
+    else if name = 'report-checks' then
+      llReportChecks := true
     else if name = 'fzero-init' then
       zeroInitOpt := 1
     else if name = 'fno-zero-init' then
@@ -1565,7 +1570,8 @@ begin
        nameStr(targetFeatures);
   r := r + ';range=' + ifBoolDigit(rangeChecksOn) + ';overflow=' +
        ifBoolDigit(overflowChecksOn) + ';fast=' + ifBoolDigit(fastMath) +
-       ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused);
+       ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused) +
+       ';noelide=' + ifBoolDigit(irNoCheckElision);
   r := r + ';memtracking=' + IntToStr(optMemTracking);
   r := r + ';profile=,;defines=';
   for i := 0 to commandLineDefines.count - 1 do
@@ -1929,6 +1935,10 @@ begin
     listAdd(args, intern('-fno-zero-init'));
   if keepUnused then
     listAdd(args, intern('-fkeep-unused'));
+  if irNoCheckElision then
+    listAdd(args, intern('-fno-check-elision'));
+  if llReportChecks then
+    listAdd(args, intern('--report-checks'));
   if werror then
     listAdd(args, intern('--Werror'));
   if noUnusedVariable then

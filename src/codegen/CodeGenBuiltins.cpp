@@ -361,7 +361,8 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
       return B.CreateTrunc(openCount(openDescriptor(Args[0])), B.getInt32Ty());
     if (T->isDynArray()) {
       VarDecl *Base = nullptr, *BaseIdx = nullptr;
-      if (matchDynKey(Args[0], Base, BaseIdx) && !BaseIdx) {
+      if (!CGOpts.NoCheckElision && matchDynKey(Args[0], Base, BaseIdx) &&
+          !BaseIdx) {
         auto It = DynConstLen.find(Base);
         if (It != DynConstLen.end() && It->second >= 0 &&
             It->second <= INT32_MAX)
@@ -1772,7 +1773,8 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
       if (!IsHigh)
         return B.getInt32(0);
       VarDecl *Base = nullptr, *BaseIdx = nullptr;
-      if (matchDynKey(E->getArgs()[0], Base, BaseIdx) && !BaseIdx) {
+      if (!CGOpts.NoCheckElision &&
+          matchDynKey(E->getArgs()[0], Base, BaseIdx) && !BaseIdx) {
         auto It = DynConstLen.find(Base);
         if (It != DynConstLen.end() && It->second >= 0 &&
             It->second - 1 >= INT32_MIN && It->second - 1 <= INT32_MAX)

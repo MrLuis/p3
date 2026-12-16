@@ -3,7 +3,7 @@
 two compilers' code generation (SELFHOST.md S10): the C++ p3 and the
 self-hosted one must write identical --emit-llvm output for each.
 
-  utils/gen-pascal.py [--mode iso|tp] [--seed N] [--count N] --out DIR
+  utils/gen-pascal.py [--mode iso|tp|checks] [--seed N] [--count N] --out DIR
 
 Programs use typed expressions over integers of several sizes, reals,
 booleans, chars, enumerations, subranges, sets, arrays, records, pointers,
@@ -12,6 +12,11 @@ functions, every statement form (if, case, while, repeat, for, with, goto
 in ISO mode), and write the values they compute. Loops are bounded, so the
 programs terminate; runtime errors (range, overflow) may happen and are
 part of the behavior.
+
+--mode checks writes objfpc programs for fuzzing the removal of range and
+overflow checks instead (utils/check-elision-fuzz.py): loops over dynamic
+arrays, a static array, a string and spans, with indices such as i-1, i+1,
+Length(a)-1-i and bounds off by one, and arithmetic that may overflow.
 """
 import argparse
 import os
@@ -505,9 +510,199 @@ class Gen:
         return "\n".join(self.lines) + "\n"
 
 
+class ChecksGen:
+    """A program of procedures whose loops index arrays with offsets (i-1,
+    i+1, Length(a)-1-i) over bounds that are right, or, now and then, one
+    off, so that a check the compiler removes wrongly shows as a program that
+    goes on where it must stop. A runtime error ends the program, so most
+    loops are right: the program then runs on to its other loops."""
+
+    def __init__(self, rng):
+        self.r = rng
+        self.lines = []
+        self.indent = 0
+        self.loops = 0
+        self.bad_loop = rng.choice([-1, -1] + list(range(0, 14)))
+
+    def emit(self, s):
+        self.lines.append("  " * self.indent + s)
+
+    def off(self, c):
+        return "" if c == 0 else (" + %d" % c if c > 0 else " - %d" % -c)
+
+    def wrong(self, p=0.5):
+        """One loop of the program, chosen at random, is one off (most
+        programs are right throughout, to run all their loops)."""
+        return self.bad_loop == self.loops and self.r.random() < p
+
+    def bounds(self, lo, hi):
+        """lo and hi as source text, one off now and then."""
+        r = self.r
+        lo, hi = str(lo), str(hi)
+        if self.wrong():
+            lo = "%s - 1" % lo
+        if self.wrong():
+            hi = "%s + 1" % hi
+        return lo, hi
+
+    def offsets(self):
+        r = self.r
+        return sorted(set(r.choice([-2, -1, 0, 0, 1, 2]) for _ in range(r.randint(1, 3))))
+
+    def valid(self, length, offs, base, rev):
+        """The range of i for which every base + i + c (reversed:
+        base + L-1 - i + c) is an index of an array of the given length
+        expression, as (lo, hi) text; base is the first index."""
+        mn, mx = min(offs), max(offs)
+        if not rev:
+            lo = base + max(0, -mn)
+            hi = "%s%s" % (length, self.off(base - 1 - max(0, mx)))
+        else:
+            lo = max(0, mx)
+            hi = "%s%s" % (length, self.off(-1 + min(0, mn)))
+        return lo, hi
+
+    def element(self, arr, v, c, rev, length):
+        ix = "%s - 1 - %s%s" % (length, v, self.off(c)) if rev else "%s%s" % (v, self.off(c))
+        return "%s[%s]" % (arr, ix) if arr != "s" else "Ord(s[%s])" % ix
+
+    def stmt(self, arrs, v, offs, rev, length, ints=True):
+        """One statement using the arrays arrs (all as long as length)."""
+        r = self.r
+        el = lambda: self.element(r.choice(arrs), v, r.choice(offs), rev, length)
+        tg = lambda: self.element(r.choice([a for a in arrs if a != "s"] or ["a"]),
+                                  v, r.choice(offs), rev, length)
+        k = r.randint(0, 9)
+        if k <= 2:
+            return "x := x + %s;" % el()
+        if k == 3 and "s" not in arrs:
+            return "%s := x + %s;" % (tg(), v)
+        if k == 4 and "s" not in arrs:
+            return "%s := %s;" % (tg(), el())
+        if k == 5:
+            return "y := y mod 100003 * %d + %s;" % (r.choice([3, 7, 1000, 65537]), el())
+        if k == 6:
+            return "x := x mod 1000 * %d + %s;" % (r.choice([2, 3, 10, 1000, 100000, 3000000]), v)
+        if k == 7:
+            return "bt := (x mod 7 + 7) mod 7 + %s;" % r.choice(["3", "20", "1"])
+        if k == 8:
+            return "if %s > 0 then x := x + %s;" % (el(), v)
+        return "x := x - %s;" % el()
+
+    def loop(self):
+        r = self.r
+        self.loops += 1
+        kind = r.choice(["dyn", "dyn", "dyn", "dyn", "st", "str", "span", "mm", "while"])
+        offs = self.offsets()
+        rev = r.random() < 0.25 and kind in ("dyn", "st", "span")
+        if kind in ("dyn", "while"):
+            length, arrs, base = "Length(a)", ["a", "b"], 0
+        elif kind == "st":
+            length, arrs, base = "8", ["st"], 0
+        elif kind == "span":
+            length, arrs, base = "Length(sp)", ["sp"], 0
+        elif kind == "str":
+            length, arrs, base = "Length(s)", ["s"], 1
+        else:
+            length, arrs, base = "3", ["mm"], 0
+        lo, hi = self.valid(length, offs, base, rev)
+        lo, hi = self.bounds(lo, hi)
+        down = r.random() < 0.2
+        if kind == "mm":
+            jo = self.offsets()
+            jlo, jhi = self.valid("4", jo, 0, False)
+            jlo, jhi = self.bounds(jlo, jhi)
+            self.emit("for i := %s to %s do" % (lo, hi))
+            self.emit("  for j := %s to %s do" % (jlo, jhi))
+            self.emit("  begin")
+            self.indent += 2
+            for _ in range(r.randint(1, 3)):
+                a = "mm[i%s][j%s]" % (self.off(r.choice(offs)), self.off(r.choice(jo)))
+                t = r.randint(0, 3)
+                self.emit({0: "x := x + %s;", 1: "%s := x + i;", 2: "y := y * 3 + %s;",
+                           3: "x := x - %s;"}[t] % a)
+            self.indent -= 2
+            self.emit("  end;")
+            return
+        if kind == "while":
+            self.emit("i := %s;" % lo)
+            self.emit("while i <= %s do" % hi)
+        elif down:
+            self.emit("for i := %s downto %s do" % (hi, lo))
+        else:
+            self.emit("for i := %s to %s do" % (lo, hi))
+        self.emit("begin")
+        self.indent += 1
+        for _ in range(r.randint(1, 3)):
+            self.emit(self.stmt(arrs, "i", offs, rev, length))
+        if kind == "while":
+            self.emit("Inc(i);")
+        self.indent -= 1
+        self.emit("end;")
+
+    def statement(self):
+        r = self.r
+        k = r.randint(0, 9)
+        if k <= 6:
+            self.loop()
+        elif k == 7:
+            self.emit("sp := a[%s..%s];" % self.bounds(0, "Length(a) - 1"))
+        elif k == 8:
+            self.emit("SetLength(a, %s); SetLength(b, Length(a));" % r.choice(["2", "3", "n", "n + 1"]))
+            self.emit("for i := 0 to Length(a) - 1 do begin a[i] := (i * 7 + 3) mod 11 - 5; b[i] := i - 3; end;")
+            self.emit("if Length(a) > 0 then sp := a[0..Length(a) - 1];")
+        else:
+            self.emit("WriteLn('s ', x, ' ', y, ' ', bt);")
+
+    def routine(self, num):
+        r = self.r
+        self.emit("procedure P%d(n: Integer);" % num)
+        self.emit("var")
+        self.emit("  a, b: TInts;")
+        self.emit("  mm: array of TInts;")
+        self.emit("  st: TRow;")
+        self.emit("  s: string;")
+        self.emit("  sp: specialize TSpan<Integer>;")
+        self.emit("  i, j, x: Integer;")
+        self.emit("  y: Int64;")
+        self.emit("  bt: Byte;")
+        self.emit("begin")
+        self.indent += 1
+        self.emit("x := 0; y := 1; bt := 0;")
+        self.emit("SetLength(a, %d); SetLength(b, Length(a));" % r.randint(1, 9))
+        self.emit("for i := 0 to Length(a) - 1 do begin a[i] := (i * 7 + 3) mod 11 - 5; b[i] := i - 3; end;")
+        self.emit("SetLength(mm, 3);")
+        self.emit("for i := 0 to 2 do begin SetLength(mm[i], 4); for j := 0 to 3 do mm[i][j] := i * 4 + j - 5; end;")
+        self.emit("for i := 0 to 7 do st[i] := i * 3 - 5;")
+        self.emit("s := 'checks and ranges';")
+        self.emit("sp := a[0..Length(a) - 1];")
+        for _ in range(r.randint(2, 6)):
+            self.statement()
+        self.emit("WriteLn(x, ' ', y, ' ', bt);")
+        self.indent -= 1
+        self.emit("end;")
+        self.emit("")
+
+    def program(self):
+        r = self.r
+        self.emit("program checks;")
+        self.emit("{$H+}")
+        self.emit("type")
+        self.emit("  TInts = array of Integer;")
+        self.emit("  TRow = array[0..7] of Integer;")
+        count = r.randint(2, 4)
+        for n in range(count):
+            self.routine(n)
+        self.emit("begin")
+        for n in range(count):
+            self.emit("  P%d(%d);" % (n, r.randint(1, 8)))
+        self.emit("end.")
+        return "\n".join(self.lines) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--mode", default="iso", choices=["iso", "tp"])
+    ap.add_argument("--mode", default="iso", choices=["iso", "tp", "checks"])
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--count", type=int, default=100)
     ap.add_argument("--out", required=True)
@@ -515,7 +710,9 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     for i in range(args.count):
         seed = args.seed * 1000003 + i
-        text = Gen(random.Random(seed), args.mode).program()
+        rng = random.Random(seed)
+        text = (ChecksGen(rng) if args.mode == "checks"
+                else Gen(rng, args.mode)).program()
         with open(os.path.join(args.out, "gen%d-%s.pas" % (seed, args.mode)), "w") as f:
             f.write(text)
 

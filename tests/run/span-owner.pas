@@ -3,7 +3,9 @@
   cleared, reassigned or resized meanwhile: the old contents, which they hold
   (G1 of localdocs/todo.md). Each case then makes arrays of the owner's old
   size, so that a block freed too early is reused and shows 99, or garbage.
-  RUN: %p3 --mode=objfpc --safe=verified %s -o %t
+  The stale uses here are a warning (an error in --safe=verified, see
+  tests/sema/span-stale.test): run without it.
+  RUN: %p3 --mode=objfpc %s -o %t
   RUN: %t | diff - %S/span-owner.expected
   RUN: %p3 --mode=objfpc -O2 %s -o %t.O2
   RUN: %t.O2 | diff - %S/span-owner.expected

@@ -53,6 +53,10 @@ struct CodeGenOptions {
   /// default at -O0). Scalars, and what holds managed values or files,
   /// always do.
   bool ZeroInit = true;
+  /// -fno-check-elision (hidden, for fuzzing the removal of checks): the
+  /// front end proves nothing, hoists nothing and marks no arithmetic nsw,
+  /// so every range and overflow check is emitted.
+  bool NoCheckElision = false;
   /// Keep the internal routines and data that nothing reachable refers to
   /// (-fkeep-unused); otherwise they are generated and then removed from
   /// the module (see removeUnreachable in CodeGen.cpp).

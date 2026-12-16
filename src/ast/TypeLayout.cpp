@@ -80,7 +80,7 @@ llvm::Type *TypeLayout::lowerType(Type *T){
                            ? std::string("record")
                            : ("record." + T->getDeclName()).str();
     if (R->isBitPacked()) {
-      uint64_t Bits = layoutBitPacked(R->getFieldList(), 0);
+      uint64_t Bits = layoutBitPacked(R->getLayoutFieldList(), 0);
       return llvm::StructType::create(
           Ctx, {llvm::ArrayType::get(intType(8), (Bits + 7) / 8)},
           Name);
@@ -90,7 +90,7 @@ llvm::Type *TypeLayout::lowerType(Type *T){
       // record's bytes in units of its alignment (which LLVM then gives
       // it as a field or an element).
       uint64_t End = 0, Align = 1;
-      layoutAligned(R->getFieldList(), N, End, Align);
+      layoutAligned(R->getLayoutFieldList(), N, End, Align);
       uint64_t Size = (End + Align - 1) / Align * Align;
       return llvm::StructType::create(
           Ctx,
@@ -98,7 +98,7 @@ llvm::Type *TypeLayout::lowerType(Type *T){
                                 Size / Align)},
           Name);
     }
-    return layoutFieldList(R->getFieldList(), Name, /*BaseOffset=*/0);
+    return layoutFieldList(R->getLayoutFieldList(), Name, /*BaseOffset=*/0);
   }
   case Type::TK_Pointer:
   case Type::TK_Nil:

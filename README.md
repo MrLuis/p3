@@ -958,6 +958,52 @@ passed for any of them is an error when the result is kept.
 Not followed: spans through pointers, and a `var` span argument that receives
 a view of a temporary at a call.
 
+#### When the owner changes
+
+A span views a dynamic array or a string that something else can reassign,
+clear or resize (`a := nil`, `SetLength(a, n)`, a callee that grows its `var`
+parameter). The view must not end up on freed memory, so the program keeps
+the owner alive while it is viewed, in every mode, `--safe=verified` too:
+
+- a span made from `a[lo..hi]` (or an array or string passed as a span) holds
+  its owner until the end of the statement, or, when the span is stored in a
+  variable, until the routine ends;
+- a `const` array or `const` string parameter holds its argument for the
+  call, so the callee can clear the global it came from;
+- an element passed as `var` (`Bump(G[0])`) holds the array it is in.
+
+What a span shows after its owner changed is the old contents, and a write
+through it goes to them: `a` has moved on. So a routine that assigns or
+resizes the array and then uses a span it took before gets a warning (an
+error in `--safe=verified`):
+
+```pascal
+s := a[0..3];
+SetLength(a, 100000);
+WriteLn(s[0]);   // the span 's' views 'a', which was assigned or resized before
+```
+
+Taking the span again (`s := a[0..3]`) ends it. Only a change that is a
+statement of the same sequence as the one that made the span is seen; one in
+an `if`, a loop or another routine is safe but not reported. A hold costs an
+increment and a decrement of the owner's reference count, and is left out
+where the callee provably cannot change that kind of owner (a string, or a
+dynamic array), so a parser that passes its input to `const` parameters pays
+nothing.
+
+Not followed: a span of a class field reached without naming the object, a
+span copied from another span (`t := s`), and a returned span that is kept.
+
+#### `@` is not tracked
+
+`@x` gives a pointer to a variable, and nothing follows where the pointer goes.
+`p := @a[0]` and then `SetLength(a, n)` leaves `p` on the old block, and
+`Result := @x` of a local returns the address of a frame that is gone, also
+in `--safe=verified`, which only makes `@` typed (`^Integer`, not `pointer`).
+That is the reason to write `unsafe` around code that keeps such pointers:
+`--Wunsafe` lists the pointer escape hatches that are not inside it. Prefer a
+span, a `var` parameter or an owned class where the view must be checked.
+
 ### Iterators
 
 `function Fibonacci: iterator UInt64` with `yield`, usable in `for ... in`:

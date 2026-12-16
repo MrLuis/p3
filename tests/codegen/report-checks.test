@@ -1,0 +1,17 @@
+; --report-checks lists what is left of the range, overflow and division
+; checks after optimization, one line for each place (with the number of
+; copies if LLVM made several), sorted, to standard error. Here: the loop of
+; Blur (its three indices are checked once, before the loop: at the bounds,
+; line 11), the sums and the bound's subtraction (an overflow can still
+; happen), and the index of Pick that is not the loop's variable (line 23,
+; checked in each iteration). Nothing is listed for the library's routines.
+; RUN: %p3 --mode=objfpc -O2 --report-checks %S/Inputs/report-checks.pas -o %t 2>&1 | FileCheck %s
+; CHECK: report-checks.pas:11:{{[0-9]+}}: check remains: array index out of bounds
+; CHECK: report-checks.pas:11:{{[0-9]+}}: check remains: integer overflow
+; CHECK: report-checks.pas:12:{{[0-9]+}}: check remains: integer overflow
+; CHECK: report-checks.pas:23:28: check remains: array index out of bounds
+; CHECK-NOT: lib/pascal
+; CHECK: p3: {{[0-9]+}} checks remain
+; Without the option, nothing is listed.
+; RUN: %p3 --mode=objfpc -O2 %S/Inputs/report-checks.pas -o %t 2>&1 | FileCheck %s --check-prefix=QUIET --allow-empty
+; QUIET-NOT: check

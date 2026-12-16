@@ -257,6 +257,7 @@ begin
   t^.isPackedRecord := packed_;
   t^.isTupleRecord := false;
   t^.isUnionRecord := false;
+  t^.unionOverlay := nil;
   t^.recFinalizer := nil;
   t^.recAddRef := nil;
   t^.recCopyOp := nil;

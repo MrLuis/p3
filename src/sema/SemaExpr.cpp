@@ -67,6 +67,8 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
   switch (D->getKind()) {
   case Decl::DK_Var: {
     Type *T = llvm::cast<VarDecl>(D)->getType();
+    if (!SpanHolds.empty())
+      checkStaleSpanUse(llvm::cast<VarDecl>(D), Id);
     if (llvm::cast<VarDecl>(D)->isOwned() && !llvm::cast<VarDecl>(D)->isAutoFree())
       ownedUse(llvm::cast<VarDecl>(D), Id.getRange());
     if (auto *RT = llvm::dyn_cast_or_null<RoutineType>(T)) {

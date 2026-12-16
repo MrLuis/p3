@@ -317,9 +317,17 @@ class RecordType final : public Type {
   /// A union: field 0 of AllFields is the tag; the variants' payloads follow.
   llvm::ArrayRef<UnionVariant> Variants;
   bool Union = false;
+  /// A union whose variants' payloads share one place after the tag: the
+  /// field list its layout follows (the tag, then the variants as a variant
+  /// part). Null: the payloads are laid end to end.
+  FieldList *Overlay = nullptr;
 
 public:
   bool isUnion() const { return Union; }
+  bool isOverlaid() const { return Overlay != nullptr; }
+  void setOverlay(FieldList *FL) { Overlay = FL; }
+  /// The field list the layout follows.
+  FieldList *getLayoutFieldList() const { return Overlay ? Overlay : Fields; }
   llvm::ArrayRef<UnionVariant> getVariants() const { return Variants; }
   void setUnion(llvm::ArrayRef<UnionVariant> V) {
     Union = true;

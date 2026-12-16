@@ -1,0 +1,7 @@
+; The removal of range and overflow checks, fuzzed (G2 of localdocs/todo.md):
+; generated programs (utils/gen-pascal.py --mode checks) are built as usual
+; and with -fno-check-elision, which emits every check, at -O0 and -O2. The
+; usual build must stop wherever the one with all checks stops, and write the
+; same when both finish. More programs: utils/check-elision-fuzz.py --count.
+; RUN: python3 %S/../../utils/check-elision-fuzz.py --p3 p3 --count 24 --seed 1 --jobs 2 --out %t.d | FileCheck %s
+; CHECK: 24 programs, 0 differ, 0 skipped
