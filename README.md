@@ -1358,6 +1358,15 @@ arguments and applies to routines only: also to a generic routine, a method
 of a generic class (written before its implementation too) and a generic
 method, whose specializations all have it.
 
+`[NoOwnerEffects]` on an `external` routine says it never frees or sets a
+string or a dynamic array (nor anything that holds one). A call such as
+`Compare(List[I].Name, S)` keeps the string it reads alive for the call
+(a count taken and released), unless the compiler can see that the callee
+cannot change what holds it; it sees through the routines whose bodies it has,
+but an `external` one has none, so this attribute is the declaration's word
+for it: a wrong word is a use after free. It takes no arguments and is an
+error on anything but an external routine.
+
 The unit `cpu` asks the processor once, at the first `CpuHas`: `CpuHas(f)`
 for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,
 `cfBMI2`, `cfAVX512F`, `cfAVX512BW`, `cfAVX512VL` on x86-64; `cfNEON`, `cfAES`,
