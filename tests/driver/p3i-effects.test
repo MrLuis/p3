@@ -1,0 +1,43 @@
+; A unit compiled with -c writes what each routine may change of the owners a
+; hold is for (`// eff` lines in its .p3i); a program built with
+; -fseparate-units, which has no bodies of the unit, uses it: a string field
+; passed to a routine that cannot change it is not held. A change that
+; changes a routine's line changes the unit's fingerprint, so the units that
+; use it are compiled again.
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/p3i-effects/*.pas %t/
+; RUN: %p3 --mode=objfpc -c %t/lib.pas -o %t/lib.o
+; RUN: FileCheck --check-prefix=EFF %s < %t/lib.p3i
+; EFF: // eff quiet#0 0
+; EFF: // eff noisy#0 1
+; EFF: // eff tbox.size#0 0
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units --emit-llvm %t/main.pas -o %t/main.ll
+; RUN: FileCheck %s < %t/main.ll
+; RUN: opt -passes=verify -disable-output %t/main.ll
+; Without the lines the same program holds all of them.
+; RUN: grep -v '^// eff ' %t/lib.p3i > %t/lib.noeff
+; RUN: cp %t/lib.p3i %t/lib.p3i.keep
+; RUN: cp %t/lib.noeff %t/lib.p3i
+; RUN: %p3 --mode=objfpc -I %t -fseparate-units --emit-llvm %t/main.pas -o %t/main2.ll
+; RUN: FileCheck --check-prefix=NOEFF %s < %t/main2.ll
+; RUN: cp %t/lib.p3i.keep %t/lib.p3i
+; The program's unit depends on lib: its .p3i keeps lib's fingerprint, which
+; changes when a summary does (Quiet now writes a string).
+; RUN: %p3 --mode=objfpc -I %t -c %t/lib.pas -o %t/lib.o
+; RUN: grep -c '^// eff .* 0$' %t/lib.p3i | FileCheck --check-prefix=TWO %s
+; TWO: 2
+; RUN: python3 -c "p=r'%t/lib.pas'; s=open(p).read().replace('Result := length(a) - length(b);', 'Log := b; Result := length(a) - length(b);'); open(p,'w').write(s)"
+; RUN: %p3 --mode=objfpc -I %t -c %t/lib.pas -o %t/lib.o
+; RUN: grep -c '^// eff .* 0$' %t/lib.p3i | FileCheck --check-prefix=ONE %s
+; ONE: 1
+
+; CHECK-LABEL: define internal i32 @pas.tuser.plain(
+; CHECK-NOT: __pas_astr_addref
+; CHECK: call i32 @"pas.lib$quiet"(
+; CHECK-LABEL: define internal i32 @pas.tuser.hold(
+; CHECK: call void @__pas_astr_addref
+; CHECK: call i32 @"pas.lib$noisy"(
+; CHECK-LABEL: define internal i32 @pas.tuser.method(
+; CHECK-NOT: __pas_astr_addref
+; CHECK: call i32 @"pas.lib$tbox.size"(
+; NOEFF-LABEL: define internal i32 @pas.tuser.plain(
+; NOEFF: call void @__pas_astr_addref

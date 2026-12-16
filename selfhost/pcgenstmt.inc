@@ -8355,6 +8355,8 @@ begin
   end;
   if oeNoEffects(d) then
     exit(0);
+  if ((d^.body = nil) or (d^.body^.body = nil)) and (d^.effectsHint1 > 0) then
+    exit(d^.effectsHint1 - 1); { (the unit's .p3i says) }
   if (d^.body = nil) or (d^.body^.body = nil) or d^.isExternal or
      (d^.asyncType <> nil) or (d^.iterType <> nil) or (d^.vmtIndex >= 0) or
      (d^.methodKind = mtDestructor) or d^.hasTry then
@@ -8614,6 +8616,11 @@ begin
     r^.cgOwnerEff := 0;
     exit(0);
   end;
+  if ((r^.body = nil) or (r^.body^.body = nil)) and (r^.effectsHint1 > 0) then
+  begin
+    r^.cgOwnerEff := r^.effectsHint1 - 1;
+    exit(r^.cgOwnerEff);
+  end;
   if (r^.body = nil) or (r^.body^.body = nil) then
     exit(7);
   for i := 0 to r^.body^.decls.count - 1 do
@@ -8628,6 +8635,11 @@ begin
   listFree(oeInlineVars);
   oeInlineVars := savedInline;
   ownerEffects := r^.cgOwnerEff;
+end;
+
+function unitOwnerEffects(r: PDecl): longint;
+begin
+  unitOwnerEffects := ownerEffects(r);
 end;
 
 function canBorrowAnsiParams(r: PDecl): boolean; forward;

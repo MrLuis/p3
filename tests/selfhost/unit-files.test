@@ -58,3 +58,16 @@
 ; RUN: %t.b/main | FileCheck --check-prefix=INC2 %s
 ; INC1: 20 17
 ; INC2: 45 25
+
+; The owner effects in the .p3i (tests/driver/p3i-effects.test): the same lines
+; from both compilers, and the same code for a program that reads them.
+; RUN: rm -rf %t.e && mkdir -p %t.e/cpp %t.e/self && cp %S/../driver/Inputs/p3i-effects/*.pas %t.e/cpp/ && cp %S/../driver/Inputs/p3i-effects/*.pas %t.e/self/
+; RUN: %p3 --mode=objfpc -c %t.e/cpp/lib.pas -o %t.e/cpp/lib.o
+; RUN: %t.p3 --mode=objfpc -c %t.e/self/lib.pas -o %t.e/self/lib.o
+; RUN: diff %t.e/cpp/lib.p3i %t.e/self/lib.p3i
+; RUN: %p3 --mode=objfpc -I %t.e/cpp -fseparate-units --emit-llvm %t.e/cpp/main.pas -o %t.e/cpp/main.ll
+; RUN: %t.p3 --mode=objfpc -I %t.e/self -fseparate-units --emit-llvm %t.e/self/main.pas -o %t.e/self/main.ll
+; (the directories' names, in the file name constants, are not the code)
+; RUN: sed 's#/cpp/#/DIR/#g; s#\[[0-9]* x i8\]#[N x i8]#' %t.e/cpp/main.ll > %t.e/cpp.ll
+; RUN: sed 's#/self/#/DIR/#g; s#\[[0-9]* x i8\]#[N x i8]#' %t.e/self/main.ll > %t.e/self.ll
+; RUN: diff %t.e/cpp.ll %t.e/self.ll
