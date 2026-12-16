@@ -103,6 +103,11 @@ generateUnitModule(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps,
                    const CodeGenOptions &CGOpts, llvm::LLVMContext &Ctx,
                    llvm::TargetMachine &TM, llvm::StringRef SourceFileName);
 
+/// What R, a routine with a body, may change of the owners a hold is for (bit
+/// 1 a string, bit 2 a dynamic array, bit 4 anything else): what the .p3i of
+/// its unit says of it (see RoutineDecl::getEffectsHint). 7 is the unknown.
+unsigned unitOwnerEffects(RoutineDecl *R);
+
 } // namespace p3
 
 #endif // P3_CODEGEN_CODEGEN_H

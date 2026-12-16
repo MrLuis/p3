@@ -35,6 +35,10 @@ procedure generateModule(prog: PDecl; const units: TPtrList; m: TLangMode;
                          debugInfo, optimized, separateUnits, zeroInit,
                          keepUnused: boolean;
                          var outText: TBuf);
+{ What r, a routine with a body, may change of the owners a hold is for
+  (bit 1 a string, 2 a dynamic array, 4 anything else), for its unit's
+  .p3i: CodeGen's unitOwnerEffects. }
+function unitOwnerEffects(r: PDecl): longint;
 { The module for unit u, compiled on its own (CodeGen.cpp's
   generateUnitModule); deps: the units it uses, dependency order. }
 procedure generateUnitModule(u: PDecl; const deps: TPtrList; m: TLangMode;

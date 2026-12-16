@@ -2383,6 +2383,7 @@ class RoutineDecl final : public Decl {
   bool ResultName = false;           ///< see hasResultName
   bool HasViews = false;             ///< see hasViewsClause
   llvm::ArrayRef<Identifier> ViewsNames;
+  int EffectsHint = -1;              ///< see getEffectsHint
 
 public:
   RoutineDecl(SourceLocation Loc, Identifier Name, bool IsFunction,
@@ -2391,6 +2392,12 @@ public:
       : Decl(DK_Routine, Loc, Name), IsFunction(IsFunction), Params(Params),
         HasParamList(HasParamList), ResultTS(ResultTS), Body(Body),
         IsForward(IsForward) {}
+
+  /// What a routine whose body is not here (a unit read from its .p3i) may
+  /// change of the owners a hold is for, as that unit's .p3i says (-1: not
+  /// said). See OwnerEffects in CodeGenAnalysis.cpp.
+  int getEffectsHint() const { return EffectsHint; }
+  void setEffectsHint(int M) { EffectsHint = M; }
 
   bool isFunction() const { return IsFunction; }
   bool isProcedure() const { return !IsFunction && !Async && !Iter; }

@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <tuple>
 #include <functional>
@@ -232,12 +233,20 @@ bool unitHasGenerics(const UnitDecl &Unit) {
 //   // interface <hash>    of the interface text without comments and spacing
 //   // dep <unit> <fp>     the units it was compiled against, with their
 //                          fingerprints (all of them, not only the used ones)
+//   // eff <key> <mask>    what a routine of the interface may change of the
+//                          owners a hold is for (CodeGenModule::ownerEffects:
+//                          1 a string, 2 a dynamic array, 4 anything else;
+//                          7, the unknown, is not written); key is the
+//                          routine's lowercase name (Type.Name for a method),
+//                          #n for the nth of that name. A unit read from its
+//                          .p3i has no bodies: this is what its callers know.
 //   // object <hash>       the source and the flags the object was built with:
 //                          written once the object is
 //
-// A unit's fingerprint is `i:` and its interface hash, so that a change of
-// its implementation does not touch what depends on it, or `f:` and the hash
-// of its whole source if it is opaque or has no current .p3i.
+// A unit's fingerprint is `i:` and its interface hash (and, if the .p3i has
+// `eff` lines, `:` and their hash: an implementation change that changes what
+// callers are told does reach them), or `f:` and the hash of its whole source
+// if it is opaque or has no current .p3i.
 //===----------------------------------------------------------------------===//
 
 /// S through the `implementation` keyword, without comments (but not the
@@ -303,6 +312,9 @@ std::string interfaceStamp(llvm::StringRef Source) {
 struct P3IHeader {
   bool Valid = false, Generics = false, Opaque = false;
   std::string Interface, Object;
+  /// The `eff` lines: key and mask, and the hash of them all.
+  std::vector<std::pair<std::string, int>> Effects;
+  std::string EffectsHash;
   std::vector<std::pair<std::string, std::string>> Deps;
   /// The files `Embed` read: each one's hash and path.
   std::vector<std::pair<std::string, std::string>> Embeds;
@@ -314,6 +326,7 @@ P3IHeader readInterfaceHeader(llvm::StringRef Path) {
   if (!readFileBytes(Path, Text))
     return H;
   llvm::StringRef S(Text);
+  std::string EffText;
   llvm::StringRef Marker = "// p3 interface v2\n";
   size_t M = S.find(Marker);
   if (M == llvm::StringRef::npos)
@@ -333,6 +346,16 @@ P3IHeader readInterfaceHeader(llvm::StringRef Path) {
       H.Interface = Line.trim().str();
     else if (Line.consume_front("// object "))
       H.Object = Line.trim().str();
+    else if (Line.starts_with("// eff ")) {
+      llvm::StringRef L = Line.drop_front(7);
+      size_t Space = L.rfind(' ');
+      int Mask;
+      if (Space != llvm::StringRef::npos &&
+          !L.substr(Space + 1).trim().getAsInteger(10, Mask)) {
+        H.Effects.emplace_back(L.substr(0, Space).str(), Mask);
+        EffText += Line.str() + "\n";
+      }
+    }
     else if (Line.consume_front("// embed ")) {
       size_t Space = Line.find(' ');
       if (Space != llvm::StringRef::npos)
@@ -346,6 +369,8 @@ P3IHeader readInterfaceHeader(llvm::StringRef Path) {
     }
   }
   H.Valid = !H.Interface.empty();
+  if (!EffText.empty())
+    H.EffectsHash = hashHex(interfaceHash(EffText));
   return H;
 }
 
@@ -366,7 +391,7 @@ std::string unitFingerprint(llvm::StringRef Path) {
   llvm::sys::path::replace_extension(P3I, "p3i");
   P3IHeader H = readInterfaceHeader(P3I);
   if (H.Valid && H.Interface == Iface && !H.Opaque)
-    return "i:" + Iface;
+    return "i:" + Iface + (H.EffectsHash.empty() ? "" : ":" + H.EffectsHash);
   return "f:" + hashHex(interfaceHash(Bytes));
 }
 
@@ -450,6 +475,70 @@ bool hasCompiletime(llvm::ArrayRef<Decl *> Decls) {
   return false;
 }
 
+/// The routines of a unit's interface that an `eff` line can be about, in
+/// the order of the text, with their keys (see the header above): not the
+/// generic ones, nor anything nested in a routine.
+void summarizableRoutines(llvm::ArrayRef<Decl *> Decls, const std::string &Prefix,
+                          std::map<std::string, int> &Count,
+                          std::vector<std::pair<std::string, RoutineDecl *>> &Out) {
+  for (Decl *D : Decls) {
+    if (auto *RD = llvm::dyn_cast<RoutineDecl>(D)) {
+      if (RD->isGeneric())
+        continue;
+      std::string Key = Prefix + RD->getName().Name.str();
+      Out.emplace_back(Key + "#" + std::to_string(Count[Key]++), RD);
+    } else if (auto *TD = llvm::dyn_cast<TypeDecl>(D)) {
+      if (TD->isGeneric())
+        continue;
+      std::string P = Prefix + TD->getName().Name.str() + ".";
+      const TypeSpec *TS = TD->getTypeSpec();
+      if (const auto *RT = llvm::dyn_cast_or_null<RecordTypeSpec>(TS))
+        summarizableRoutines(RT->getMembers(), P, Count, Out);
+      else if (const auto *CT = llvm::dyn_cast_or_null<ClassTypeSpec>(TS))
+        summarizableRoutines(CT->getMembers(), P, Count, Out);
+      else if (const auto *HT = llvm::dyn_cast_or_null<HelperTypeSpec>(TS))
+        summarizableRoutines(HT->getMembers(), P, Count, Out);
+    }
+  }
+}
+
+std::vector<std::pair<std::string, RoutineDecl *>>
+summarizableRoutines(const UnitDecl &Unit) {
+  std::vector<std::pair<std::string, RoutineDecl *>> Out;
+  std::map<std::string, int> Count;
+  if (Unit.getInterface())
+    summarizableRoutines(Unit.getInterface()->getDecls(), "", Count, Out);
+  return Out;
+}
+
+/// The `eff` lines of Unit (after Sema): what each routine with a body may
+/// change of the owners a hold is for; the unknown is not written.
+std::string effectLines(const UnitDecl &Unit) {
+  std::string Text;
+  for (auto &[Key, R] : summarizableRoutines(Unit)) {
+    RoutineDecl *Def = R->getImplementation() ? R->getImplementation() : R;
+    if (!Def->getBody() || !Def->getBody()->getBody() || Def->isExternal())
+      continue;
+    unsigned M = unitOwnerEffects(Def);
+    if (M < 7)
+      Text += "// eff " + Key + " " + std::to_string(M) + "\n";
+  }
+  return Text;
+}
+
+/// A unit read from its .p3i: its `eff` lines go to its routines.
+void applyEffectLines(UnitDecl &Unit, llvm::StringRef P3I) {
+  P3IHeader H = readInterfaceHeader(P3I);
+  if (H.Effects.empty())
+    return;
+  std::map<std::string, int> ByKey(H.Effects.begin(), H.Effects.end());
+  for (auto &[Key, R] : summarizableRoutines(Unit)) {
+    auto It = ByKey.find(Key);
+    if (It != ByKey.end())
+      R->setEffectsHint(It->second);
+  }
+}
+
 /// Writes the precompiled interface of Unit next to its object (item 22):
 /// the source text through the `implementation` keyword, with the header
 /// above. Object: the stamp of the object that was built, or empty.
@@ -486,6 +575,7 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
       return false;
     Text += "// embed " + hashHex(interfaceHash(Bytes)) + " " + File + "\n";
   }
+  Text += effectLines(Unit);
   if (!Object.empty())
     Text += "// object " + Object.str() + "\n";
   Text += "implementation\nend.\n";
@@ -1609,6 +1699,8 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
     FailedUses.insert(U.Loc.getPointer());
     return;
   }
+  if (llvm::sys::path::extension(Found) == ".p3i")
+    applyEffectLines(*Unit, Found);
   if (Unit->getName().Name != U.Name)
     Diags.error(Unit->getName().Loc,
                 "file '" + llvm::Twine(Found) + "' declares unit '" +

@@ -712,6 +712,9 @@ type
       string, 2 a dynamic array, 4 anything else), once computed }
     cgOwnerEff: longint;
     cgOwnerEffSet: boolean;
+    { G9b: what the .p3i of the routine's unit says it may change, plus 1
+      (0: it does not say), for a routine without a body }
+    effectsHint1: longint;
     cgOffset: int64;
     cgBitOffset: int64; { an ordinal field of a bitpacked record: its bit }
     vis: TVisibility; { class members }

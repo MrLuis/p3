@@ -3566,6 +3566,10 @@ class OwnerEffects {
 
   static constexpr unsigned All = 7;
 
+  static bool hasBody(RoutineDecl *D) {
+    return D->getBody() && D->getBody()->getBody();
+  }
+
   static Expr *noParens(Expr *E) {
     while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
       E = P->getInner();
@@ -3648,6 +3652,8 @@ class OwnerEffects {
     }
     if (D && D->isExternal() && D->hasAttribute("noownereffects"))
       return 0; // (the declaration's word: it never frees or sets a counted value)
+    if (D && !hasBody(D) && D->getEffectsHint() >= 0)
+      return D->getEffectsHint(); // (the unit's .p3i says)
     if (!D || !D->getBody() || !D->getBody()->getBody() || D->isExternal() ||
         D->isAsync() || D->isIterator() || D->isDispatched() ||
         D->isDestructor() || D->hasTry())
@@ -3779,6 +3785,8 @@ public:
   unsigned body() const {
     if (R->isExternal() && R->hasAttribute("noownereffects"))
       return 0;
+    if (!hasBody(R) && R->getEffectsHint() >= 0)
+      return R->getEffectsHint();
     if (!R->getBody() || !R->getBody()->getBody())
       return All;
     for (Decl *D : R->getBody()->getDecls())
@@ -4654,3 +4662,11 @@ unsigned CodeGenModule::ownerEffects(RoutineDecl *R) {
   OwnerEffectsMemo[R] = M;
   return M;
 }
+
+/// The owner effects of R for a unit's .p3i (see Driver.cpp): what
+/// CodeGenModule::ownerEffects will say of it, without a code generator.
+unsigned p3::unitOwnerEffects(RoutineDecl *R) {
+  llvm::DenseMap<RoutineDecl *, unsigned> Memo;
+  return OwnerEffects(R, Memo).body();
+}
+

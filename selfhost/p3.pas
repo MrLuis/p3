@@ -1182,7 +1182,7 @@ end;
 { Interface files (.p3i) and the stamps of incremental compilation; the
   header's lines are described in src/driver/Driver.cpp, which this follows
   byte for byte:  // p3 interface v2, // generics, // opaque, // interface H,
-  // dep UNIT FINGERPRINT, // object H. }
+  // dep UNIT FINGERPRINT, // eff KEY MASK, // object H. }
 
 procedure ifPut(var o: TBuf; var space: boolean; c: char);
 begin
@@ -1305,8 +1305,9 @@ end;
 type
   TIfHeader = record
     valid, generics, opaque: boolean;
-    iface, obj: string;
+    iface, obj, effHash: string;
     deps: TPtrList; { of PName: a unit's name, its fingerprint, ... }
+    effs: TPtrList; { of PName: a routine's key, its mask, ... }
     embeds: TPtrList; { of PName: an embedded file's hash, its path, ... }
   end;
 
@@ -1316,14 +1317,18 @@ var
   len, p, start, i: int64;
   line, rest: string;
   found, stop: boolean;
+  effText: TBuf;
 begin
   h.valid := false;
   h.generics := false;
   h.opaque := false;
   h.iface := '';
   h.obj := '';
+  h.effHash := '';
   listInit(h.deps);
   listInit(h.embeds);
+  listInit(h.effs);
+  bufInit(effText);
   if not sysReadFile(path, data, len) then
     exit;
   found := false;
@@ -1354,6 +1359,19 @@ begin
       h.iface := ifTrim(copy(line, 14, length(line)))
     else if copy(line, 1, 10) = '// object ' then
       h.obj := ifTrim(copy(line, 11, length(line)))
+    else if copy(line, 1, 7) = '// eff ' then
+    begin
+      rest := copy(line, 8, length(line));
+      i := length(rest);
+      while (i > 0) and (rest[i] <> ' ') do
+        i := i - 1;
+      if (i > 0) and (ifTrim(copy(rest, i + 1, length(rest))) <> '') then
+      begin
+        listAdd(h.effs, intern(copy(rest, 1, i - 1)));
+        listAdd(h.effs, intern(ifTrim(copy(rest, i + 1, length(rest)))));
+        bufAdd(effText, line + #10);
+      end;
+    end
     else if copy(line, 1, 9) = '// embed ' then
     begin
       rest := copy(line, 10, length(line));
@@ -1376,6 +1394,9 @@ begin
     end;
   end;
   h.valid := h.iface <> '';
+  if effText.len > 0 then
+    h.effHash := ifHashHex(ifHash(effText.data, effText.len));
+  bufFree(effText);
 end;
 
 function ifLowerStr(const s: string): string;
@@ -1414,11 +1435,16 @@ begin
   iface := ifInterfaceStamp(data, len);
   ifReadHeader(replaceExt(path, '.p3i'), h);
   if h.valid and (h.iface = iface) and not h.opaque then
-    ifUnitFingerprint := 'i:' + iface
+  begin
+    ifUnitFingerprint := 'i:' + iface;
+    if h.effHash <> '' then
+      ifUnitFingerprint := 'i:' + iface + ':' + h.effHash;
+  end
   else
     ifUnitFingerprint := 'f:' + ifHashHex(ifHash(data, len));
   listFree(h.deps);
   listFree(h.embeds);
+  listFree(h.effs);
 end;
 
 { Is the .p3i a valid stand-in for the source: its interface the source's
@@ -1437,6 +1463,7 @@ begin
     ifInterfaceValid := h.iface = ifInterfaceStamp(data, len);
   listFree(h.deps);
   listFree(h.embeds);
+  listFree(h.effs);
 end;
 
 { The stamp of an object built from the source with the flags. }
@@ -1488,6 +1515,7 @@ begin
   end;
   listFree(h.deps);
   listFree(h.embeds);
+  listFree(h.effs);
 end;
 
 { Can the source be stamped: no included files, whose changes the stamps
@@ -1579,6 +1607,122 @@ begin
   ifObjectFlags := r;
 end;
 
+{ The routines of a unit's interface that an eff line can be about, in the
+  order of the text, with their keys (Driver.cpp's summarizableRoutines): not
+  the generic ones, nor anything nested in a routine. bases: the key without
+  its #n, to count. }
+procedure ifSummarizable(const decls: TPtrList; const prefix: string;
+                         var keys, routines, bases: TPtrList);
+var
+  i, j, n: longint;
+  d: PDecl;
+  ts: PTypeSpec;
+  key: string;
+begin
+  for i := 0 to decls.count - 1 do
+  begin
+    d := PDecl(listGet(decls, i));
+    if d^.kind = dkRoutine then
+    begin
+      if d^.isGeneric then
+        continue;
+      key := prefix + nameStr(d^.ident.name);
+      n := 0;
+      for j := 0 to bases.count - 1 do
+        if PName(listGet(bases, j)) = intern(key) then
+          n := n + 1;
+      listAdd(bases, intern(key));
+      listAdd(keys, intern(key + '#' + intToStr(n)));
+      listAdd(routines, d);
+    end
+    else if d^.kind = dkType then
+    begin
+      if d^.tgGeneric then
+        continue;
+      ts := d^.typeSpec;
+      if ts = nil then
+        continue;
+      key := prefix + nameStr(d^.ident.name) + '.';
+      if ts^.kind = tsRecord then
+        ifSummarizable(ts^.recMembers, key, keys, routines, bases)
+      else if ts^.kind = tsClass then
+        ifSummarizable(ts^.memberList, key, keys, routines, bases)
+      else if ts^.kind = tsHelper then
+        ifSummarizable(ts^.helperMembers, key, keys, routines, bases);
+    end;
+  end;
+end;
+
+{ The eff lines of the unit u (after Sema): what each routine with a body may
+  change of the owners a hold is for; the unknown is not written. }
+function ifEffectLines(u: PDecl): string;
+var
+  keys, routines, bases: TPtrList;
+  i: longint;
+  r, def: PDecl;
+  m: longint;
+  text: string;
+begin
+  text := '';
+  listInit(keys);
+  listInit(routines);
+  listInit(bases);
+  if u^.iface <> nil then
+    ifSummarizable(u^.iface^.decls, '', keys, routines, bases);
+  for i := 0 to routines.count - 1 do
+  begin
+    r := PDecl(listGet(routines, i));
+    def := r;
+    if r^.implDecl <> nil then
+      def := r^.implDecl;
+    if (def^.body = nil) or (def^.body^.body = nil) or def^.isExternal then
+      continue;
+    m := unitOwnerEffects(def);
+    if m < 7 then
+      text := text + '// eff ' + nameStr(PName(listGet(keys, i))) + ' ' +
+              intToStr(m) + #10;
+  end;
+  listFree(keys);
+  listFree(routines);
+  listFree(bases);
+  ifEffectLines := text;
+end;
+
+{ A unit read from its .p3i: its eff lines go to its routines. }
+procedure ifApplyEffects(u: PDecl; const p3i: string);
+var
+  h: TIfHeader;
+  keys, routines, bases: TPtrList;
+  i, j: longint;
+begin
+  ifReadHeader(p3i, h);
+  if h.effs.count > 0 then
+  begin
+    listInit(keys);
+    listInit(routines);
+    listInit(bases);
+    if u^.iface <> nil then
+      ifSummarizable(u^.iface^.decls, '', keys, routines, bases);
+    for i := 0 to keys.count - 1 do
+    begin
+      j := 0;
+      while j < h.effs.count do
+      begin
+        if PName(listGet(h.effs, j)) = PName(listGet(keys, i)) then
+          PDecl(listGet(routines, i))^.effectsHint1 :=
+            ord(nameStr(PName(listGet(h.effs, j + 1)))[1]) - 47; { (a digit 0..6) }
+        j := j + 2;
+      end;
+    end;
+    listFree(keys);
+    listFree(routines);
+    listFree(bases);
+  end;
+  listFree(h.deps);
+  listFree(h.embeds);
+  listFree(h.effs);
+end;
+
 function p3ProcessId: longint; cdecl; external name 'p3_process_id';
 function p3ReplaceFile(from_, to_: pchar): longint; cdecl; external name 'p3_replace_file';
 
@@ -1632,6 +1776,7 @@ begin
     bufAdd(text, '// embed ' + ifHashHex(ifHash(data, dataLen)) + ' ' +
                  nameStr(PName(listGet(embeddedFiles, i))) + #10);
   end;
+  bufAdd(text, ifEffectLines(u));
   if object_ <> '' then
     bufAdd(text, '// object ' + object_ + #10);
   bufAdd(text, 'implementation' + #10 + 'end.' + #10);
@@ -1738,6 +1883,8 @@ begin
     mapPut(failedUses, u.loc, u.name);
     exit;
   end;
+  if replaceExt(found, '.p3i') = found then
+    ifApplyEffects(unitDecl, found);
   if unitDecl^.ident.name <> u.name then
     diagError(unitDecl^.ident.loc, 'file ''' + found + ''' declares unit ''' +
               nameStr(unitDecl^.ident.spelling) + ''', expected ''' +
@@ -2127,6 +2274,7 @@ begin
           end;
           listFree(h.deps);
           listFree(h.embeds);
+          listFree(h.effs);
         end;
       listFree(batch);
       level := level + 1;

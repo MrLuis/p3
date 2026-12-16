@@ -2345,6 +2345,14 @@ parsing its implementation. The header says:
   the unit does not change it; or `f:` and the hash of its whole source, for
   a unit with generics or `compiletime` functions (whose bodies are used by
   what depends on them) or without a current `.p3i`.
+- `// eff <key> <mask>`: what a routine of the interface may change of the
+  strings and dynamic arrays a caller holds (`1` a string, `2` a dynamic array,
+  `4` anything else; routines that may change anything have no line). A program
+  that reads the `.p3i` has no bodies, and without this a call such as
+  `Compare(Items[I].Name, S)` into the unit must keep the string alive for the
+  call (a count taken and released). The unit's fingerprint includes these
+  lines: when an implementation change changes one, the units that use it are
+  compiled again.
 - `// embed <hash> <path>`: every file that `Embed` read while compiling it,
   the units it uses included. A unit with one is always read from its source.
 - `// object <hash>`: the hash of the source and of everything that makes
