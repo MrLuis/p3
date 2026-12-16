@@ -8324,6 +8324,20 @@ begin
   oeArgs := m;
 end;
 
+{ [NoOwnerEffects] on an external routine: it never frees or sets a counted
+  value (the declaration's word). }
+function oeNoEffects(d: PDecl): boolean;
+var
+  i: longint;
+begin
+  oeNoEffects := false;
+  if (d = nil) or not d^.isExternal then
+    exit;
+  for i := 0 to d^.attrs.count - 1 do
+    if nameStr(PAttribute(listGet(d^.attrs, i))^.name.name) = 'noownereffects' then
+      oeNoEffects := true;
+end;
+
 function oeCallee(r, d: PDecl): longint;
 begin
   if d = r then
@@ -8339,6 +8353,8 @@ begin
   else
     ;
   end;
+  if oeNoEffects(d) then
+    exit(0);
   if (d^.body = nil) or (d^.body^.body = nil) or d^.isExternal or
      (d^.asyncType <> nil) or (d^.iterType <> nil) or (d^.vmtIndex >= 0) or
      (d^.methodKind = mtDestructor) or d^.hasTry then
@@ -8439,7 +8455,9 @@ begin
     nkNameRef:
       begin
         d := e^.refDecl;
-        if (d <> nil) and not (d^.kind in [dkRoutine, dkProperty]) then
+        if (d <> nil) and (d^.kind = dkRoutine) then
+          oeExpr := oeCallee(r, d) { (a call without parentheses, or a read) }
+        else if (d <> nil) and (d^.kind <> dkProperty) then
           oeExpr := 0;
       end;
     nkUnary:
@@ -8473,7 +8491,11 @@ begin
         f := e^.calleeExpr;
         if f = nil then
           f := e^.callValue;
-        oeExpr := oeCall(r, e^.callDecl, e^.args, e^.callWith, f, e^.isVarCast);
+        if (f = nil) and (e^.callDecl <> nil) and (e^.callDecl^.kind = dkType) and
+           not isManaged(e^.typ) then
+          oeExpr := oeArgs(r, e^.args, 0) { (a typecast to a plain type) }
+        else
+          oeExpr := oeCall(r, e^.callDecl, e^.args, e^.callWith, f, e^.isVarCast);
       end;
     nkIndirectCall:
       begin
@@ -8587,6 +8609,11 @@ begin
     exit(r^.cgOwnerEff);
   r^.cgOwnerEffSet := true;
   r^.cgOwnerEff := 7;
+  if oeNoEffects(r) then
+  begin
+    r^.cgOwnerEff := 0;
+    exit(0);
+  end;
   if (r^.body = nil) or (r^.body^.body = nil) then
     exit(7);
   for i := 0 to r^.body^.decls.count - 1 do

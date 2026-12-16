@@ -3646,6 +3646,8 @@ class OwnerEffects {
     case TObjectMethod::None:
       break;
     }
+    if (D && D->isExternal() && D->hasAttribute("noownereffects"))
+      return 0; // (the declaration's word: it never frees or sets a counted value)
     if (!D || !D->getBody() || !D->getBody()->getBody() || D->isExternal() ||
         D->isAsync() || D->isIterator() || D->isDispatched() ||
         D->isDestructor() || D->hasTry())
@@ -3775,6 +3777,8 @@ public:
   }
 
   unsigned body() const {
+    if (R->isExternal() && R->hasAttribute("noownereffects"))
+      return 0;
     if (!R->getBody() || !R->getBody()->getBody())
       return All;
     for (Decl *D : R->getBody()->getDecls())
@@ -3795,7 +3799,9 @@ public:
       return expr(P->getInner());
     if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
       Decl *D = N->getDecl();
-      if (!D || llvm::isa<RoutineDecl>(D) || llvm::isa<PropertyDecl>(D))
+      if (auto *RD = llvm::dyn_cast_or_null<RoutineDecl>(D))
+        return callee(RD); // (a call written without parentheses, or a read)
+      if (!D || llvm::isa<PropertyDecl>(D))
         return All;
       return 0;
     }
@@ -3822,9 +3828,13 @@ public:
     }
     if (auto *C = llvm::dyn_cast<CondExpr>(E))
       return expr(C->getCond()) | expr(C->getThen()) | expr(C->getElse());
-    if (auto *C = llvm::dyn_cast<CallExpr>(E))
+    if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+      if (llvm::isa_and_nonnull<TypeDecl>(C->getDecl()) &&
+          !C->getCalleeValue() && C->getType() && !isManaged(C->getType()))
+        return args(C->getArgs()); // (a typecast to a plain type)
       return call(C->getDecl(), C->getArgs(), C->getWith(),
                   C->getCalleeValue(), C->isVarCast());
+    }
     if (auto *IC = llvm::dyn_cast<IndirectCallExpr>(E)) {
       // obj.Method(args): a direct method; any other callee is unknown
       auto *F = llvm::dyn_cast<FieldExpr>(IC->getCallee());

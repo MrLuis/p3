@@ -1950,7 +1950,8 @@ void Checker::declareConst(ConstDecl *C){
 /// The arguments of D's attributes must be constants. (An attribute names
 /// a source generator; nothing here gives one a meaning, with one exception:
 /// Target, which names the instruction set extensions a routine may use, and
-/// NoInline, which keeps a routine out of its callers.)
+/// NoInline, which keeps a routine out of its callers, and NoOwnerEffects, which
+/// says an external routine changes no counted owner: see OwnerEffects.)
 void Checker::checkAttributes(Decl *D){
   if (D->getAttributes().empty() || !AttributesChecked.insert(D).second)
     return;
@@ -1975,6 +1976,15 @@ void Checker::checkAttributes(Decl *D){
         Diags.error(A.Name.Loc, "attribute 'NoInline' applies to routines only");
       else if (!A.Args.empty())
         Diags.error(A.Name.Loc, "attribute 'NoInline' takes no arguments");
+      continue;
+    }
+    if (A.Name.Name == "noownereffects") {
+      auto *R = llvm::dyn_cast<RoutineDecl>(D);
+      if (!R || !R->isExternal())
+        Diags.error(A.Name.Loc,
+                    "attribute 'NoOwnerEffects' applies to external routines only");
+      else if (!A.Args.empty())
+        Diags.error(A.Name.Loc, "attribute 'NoOwnerEffects' takes no arguments");
       continue;
     }
     for (Expr *Arg : A.Args)

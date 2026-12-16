@@ -316,6 +316,7 @@ type
     procedure PutObject(Index: longint; AObject: TObject); override;
     procedure SetCapacity(NewCapacity: longint); override;
     function DoCompareText(const s1, s2: string): longint; override;
+    function SameClassCompare(const s1, s2: string): longint;
     function GetTextStr: string; override;
     procedure SetUpdateState(Updating: boolean); override;
     procedure Changed; virtual;
@@ -2107,12 +2108,17 @@ begin
   Changed;
 end;
 
-function TStringList.DoCompareText(const s1, s2: string): longint;
+function TStringList.SameClassCompare(const s1, s2: string): longint;
 begin
   if FCaseSensitive then
     Result := CompareStr(s1, s2)
   else
     Result := CompareText(s1, s2);
+end;
+
+function TStringList.DoCompareText(const s1, s2: string): longint;
+begin
+  Result := SameClassCompare(s1, s2);
 end;
 
 procedure TStringList.Changed;
@@ -2165,7 +2171,10 @@ begin
   while L <= R do
   begin
     I := L + (R - L) div 2;
-    c := DoCompareText(S, FList^[I].FStr);
+    if ClassType = TStringList then
+      c := SameClassCompare(S, FList^[I].FStr)
+    else
+      c := DoCompareText(S, FList^[I].FStr);
     if c > 0 then
       L := I + 1
     else
@@ -2191,7 +2200,12 @@ begin
   if not FSorted then
   begin
     for i := 0 to FCount - 1 do
-      if DoCompareText(FList^[i].FStr, S) = 0 then
+      if ClassType = TStringList then
+      begin
+        if SameClassCompare(FList^[i].FStr, S) = 0 then
+          exit(i);
+      end
+      else if DoCompareText(FList^[i].FStr, S) = 0 then
         exit(i);
     Result := -1;
   end
@@ -2486,7 +2500,12 @@ end;
 
 function compareItems(List: TStringList; Index1, Index2: longint): longint;
 begin
-  Result := List.DoCompareText(List.FList^[Index1].FStr, List.FList^[Index2].FStr);
+  { (a plain TStringList: the compare is a direct call the compiler can see
+    through, so the strings need no hold) }
+  if List.ClassType = TStringList then
+    Result := List.SameClassCompare(List.FList^[Index1].FStr, List.FList^[Index2].FStr)
+  else
+    Result := List.DoCompareText(List.FList^[Index1].FStr, List.FList^[Index2].FStr);
 end;
 
 procedure TStringList.Sort;

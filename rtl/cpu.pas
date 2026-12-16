@@ -58,6 +58,7 @@ function CpuFamily: string;
 
 implementation
 
+[NoOwnerEffects]
 function cpu_features: QWord; cdecl; external name '__pas_cpu_features';
 
 var
