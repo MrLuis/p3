@@ -4708,6 +4708,18 @@ var
   bit: int64;
   l: POwnedLoop;
 begin
+  if (curRoutine <> nil) and (v^.owner <> curRoutine) and arenaChecked(r.b) and
+     (v^.arenaKind <> 0) then
+  begin
+    { a nested routine or closure: the arena may end before it runs }
+    ms('''');
+    maN(v^.ident.spelling);
+    ma(''' points into arena ''');
+    maN(v^.arenaDecl^.ident.spelling);
+    ma(''' and cannot be used in a nested routine or closure');
+    errR(r.b, r);
+    exit;
+  end;
   i := arenaPtrIndex(v);
   if i < 0 then
     exit;
@@ -4881,6 +4893,32 @@ begin
 end;
 
 { The arena the pointer value e points into (none: not known to). }
+procedure arenaOf(e: PNode; var o: TArenaBind); forward;
+
+{ the arena of the block that the place e (N^.F, N^.A[I], N^) is in: the
+  arena of the pointer N it is reached through (none: not in a block) }
+procedure arenaOfBlock(e: PNode; var o: TArenaBind);
+begin
+  noArena(o);
+  while e <> nil do
+  begin
+    if e^.kind = nkParen then
+      e := e^.inner
+    else if e^.kind = nkDeref then
+    begin
+      arenaOf(e^.inner, o);
+      exit;
+    end
+    else if (e^.kind = nkField) or (e^.kind = nkIndex) then
+      e := e^.base
+    else
+      exit;
+  end;
+end;
+
+var
+  rawCasts: TPtrList; { typecasts of a raw block reported }
+
 procedure arenaOf(e: PNode; var o: TArenaBind);
 var
   rd: PDecl;
@@ -4888,6 +4926,8 @@ var
   i: longint;
   a: TArenaBind;
   views: int64;
+  a0: PNode;
+  seen: boolean;
 begin
   noArena(o);
   while (e <> nil) and (e^.kind = nkParen) do
@@ -4903,6 +4943,9 @@ begin
         o.srcs := e^.refDecl^.arenaSrcs;
         o.mask := e^.refDecl^.arenaMask;
       end;
+    nkField, nkIndex, nkDeref: { a pointer read from a block: in its arena }
+      if (e^.typ <> nil) and (e^.typ^.kind = tyPointer) then
+        arenaOfBlock(e, o);
     nkCondExpr:
       begin
         arenaOf(e^.ceThen, o);
@@ -4943,7 +4986,26 @@ begin
         if (rd <> nil) and (rd^.kind = dkType) then { a typecast }
         begin
           if (e^.args.count = 1) and (e^.typ <> nil) and (e^.typ^.kind = tyPointer) then
+          begin
             arenaOf(PNode(listGet(e^.args, 0)), o);
+            a0 := PNode(listGet(e^.args, 0));
+            if (o.k <> 0) and (a0^.typ <> nil) and (a0^.typ^.kind = tyPointer) and
+               a0^.typ^.untyped and not e^.typ^.untyped and arenaChecked(e^.b) then
+            begin
+              seen := false;
+              for i := 0 to rawCasts.count - 1 do
+                if listGet(rawCasts, i) = e then
+                  seen := true;
+              if not seen then
+              begin
+                listAdd(rawCasts, e);
+                ms('a raw block of arena ''');
+                maN(o.d^.ident.spelling);
+                ma(''' cannot be given a type: use ArenaNew, or ''unsafe''');
+                errR(e^.b, nodeRange(e));
+              end;
+            end;
+          end;
           exit;
         end;
         if (rd = nil) or (rd^.kind <> dkRoutine) or not rd^.hasViews or
@@ -5017,6 +5079,13 @@ begin
   if (rd = nil) or (rd^.kind <> dkRoutine) or not rd^.hasViews or
      (rd^.resultType = nil) or (rd^.resultType^.kind <> tyPointer) then
     exit;
+  if (rd^.resultType^.pointee <> nil) and not rd^.resultType^.untyped and
+     isManaged(rd^.resultType^.pointee) then
+  begin
+    ms('a block of this type holds a string, dynamic array or interface, ' +
+       'which an arena would never release: allocate it with New');
+    errR(e^.b, nodeRange(e));
+  end;
   views := viewsMask(rd);
   if (r <> nil) and ((views and viewsSelfBit) <> 0) then
     arenaOfObject(r^.base, true, o);
@@ -5031,7 +5100,7 @@ end;
 { The pointer value is stored in target (nil: returned). }
 procedure checkArenaStore(value, target: PNode);
 var
-  o: TArenaBind;
+  o, t: TArenaBind;
   tv: PDecl;
   returned: boolean;
   name: PName;
@@ -5039,6 +5108,17 @@ begin
   if not arenaChecked(value^.b) then
     exit;
   arenaOf(value, o);
+  { a raw block given a type: ArenaNew takes it from the type }
+  if (target <> nil) and (value^.typ <> nil) and (value^.typ^.kind = tyPointer) and
+     (target^.typ <> nil) and (target^.typ^.kind = tyPointer) and
+     (o.k <> 0) and value^.typ^.untyped and not target^.typ^.untyped then
+  begin
+    ms('a raw block of arena ''');
+    maN(o.d^.ident.spelling);
+    ma(''' cannot be given a type: use ArenaNew, or ''unsafe''');
+    errR(value^.b, nodeRange(value));
+    exit;
+  end;
   if o.k = 0 then
     exit;
   tv := nil;
@@ -5049,13 +5129,22 @@ begin
     if (target^.kind = nkNameRef) and (target^.refWith = nil) and
        (target^.refDecl <> nil) and (target^.refDecl^.kind = dkVar) then
       tv := target^.refDecl;
-    if tv = nil then
-      exit; { (kept elsewhere: not followed yet) }
   end;
-  returned := (tv = nil) or (tv^.varKind = vkResult);
+  name := o.d^.ident.spelling;
+  returned := (target = nil) or ((tv <> nil) and (tv^.varKind = vkResult));
+  if (tv <> nil) and (tv^.varKind = vkResult) then { (read back: Result^.F) }
+  begin
+    if o.k > tv^.arenaKind then
+    begin
+      tv^.arenaKind := o.k;
+      tv^.arenaDecl := o.d;
+    end;
+    tv^.arenaSrcs := tv^.arenaSrcs or o.srcs;
+    tv^.arenaMask := tv^.arenaMask or o.mask;
+  end;
   if not returned then
   begin
-    if (tv^.owner = curRoutine) and not tv^.isClassVar and
+    if (tv <> nil) and (tv^.owner = curRoutine) and not tv^.isClassVar and
        (tv^.varKind = vkVariable) and ((tv^.init = nil) or tv^.isInitVar) then
     begin
       arenaTrackPtr(tv); { (if it was not, where it was declared) }
@@ -5071,10 +5160,32 @@ begin
       end;
       tv^.arenaSrcs := tv^.arenaSrcs or o.srcs;
       tv^.arenaMask := tv^.arenaMask or o.mask;
+      exit;
     end;
+    { into a block: it must be one of the same arena }
+    noArena(t);
+    if tv = nil then
+      arenaOfBlock(target, t);
+    if t.k <> 0 then
+    begin
+      if (longint(o.mask) and not longint(t.mask)) <> 0 then
+      begin
+        ms('this pointer points into arena ''');
+        maN(name);
+        ma(''', but it is stored in a block of arena ''');
+        maN(t.d^.ident.spelling);
+        ma('''');
+        errR(value^.b, nodeRange(value));
+      end;
+      exit;
+    end;
+    ms('this pointer points into arena ''');
+    maN(name);
+    ma(''' and cannot be stored here: keep it in a local variable, or in a ' +
+       'block of the same arena');
+    errR(value^.b, nodeRange(value));
     exit;
   end;
-  name := o.d^.ident.spelling;
   if o.k = 2 then
   begin
     ms('this pointer points into arena ''');
@@ -5152,9 +5263,30 @@ var
   inv: int64;
   recv: PType;
   i: longint;
+  p: PDecl;
+  a: PNode;
+  o: TArenaBind;
 begin
   if not arenaSeen or (r = nil) or not arenaChecked(where.b) then
     exit;
+  { a pointer into an arena is passed only to a borrowed parameter }
+  for i := 0 to args.count - 1 do
+    if i < r^.params.count then
+    begin
+      p := PDecl(listGet(r^.params, i));
+      a := PNode(listGet(args, i));
+      if p^.isBorrowedParam or p^.isScopedParam or (a^.typ = nil) or
+         (a^.typ^.kind <> tyPointer) then
+        continue;
+      arenaOf(a, o);
+      if o.k <> 0 then
+      begin
+        ms('this pointer points into arena ''');
+        maN(o.d^.ident.spelling);
+        ma(''': it can be passed only to a ''borrowed'' parameter');
+        errR(a^.b, nodeRange(a));
+      end;
+    end;
   inv := invalidatesMask(r);
   recv := nil;
   if base <> nil then

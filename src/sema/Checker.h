@@ -7,6 +7,7 @@
 #ifndef P3_SEMA_CHECKER_H
 #define P3_SEMA_CHECKER_H
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "p3/AST/TypeLayout.h"
 #include "p3/Sema/Sema.h"
 #include "p3/AST/ASTContext.h"
@@ -1949,6 +1950,9 @@ public:
   ArenaBind arenaOfObject(Expr *Obj, bool Report);
   /// The arena the pointer value E points into (None: not known to).
   ArenaBind arenaOf(Expr *E);
+  /// The arena of the block that the place E (N^.F, N^.A[I], N^) is in: the
+  /// arena of the pointer N it is reached through (None: not in a block).
+  ArenaBind arenaOfBlock(Expr *E);
   /// A call of a routine that returns a pointer tied to an arena.
   void checkArenaCall(Expr *E);
   /// The pointer Value is stored in Target (null: returned).
@@ -1962,6 +1966,7 @@ public:
   /// that has an arena (a routine with `views` and a pointer result, or
   /// `invalidates`, was declared).
   bool ArenaSeen = false;
+  llvm::SmallPtrSet<const Expr *, 4> RawCasts; ///< reported once
   llvm::DenseMap<const ClassType *, bool> ArenaClasses;
   static unsigned long long invalidatesMask(const RoutineDecl *R);
   void checkInvalidatesClause(RoutineDecl *R);

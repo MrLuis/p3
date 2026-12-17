@@ -375,12 +375,32 @@ Checker::ArenaBind Checker::arenaOfObject(Expr *Obj, bool Report){
 }
 
 
+Checker::ArenaBind Checker::arenaOfBlock(Expr *E){
+  while (E) {
+    if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+      E = P->getInner();
+    else if (auto *D = llvm::dyn_cast<DerefExpr>(E))
+      return arenaOf(D->getBase());
+    else if (auto *F = llvm::dyn_cast<FieldExpr>(E))
+      E = F->getBase();
+    else if (auto *I = llvm::dyn_cast<IndexExpr>(E))
+      E = I->getBase();
+    else
+      break;
+  }
+  return ArenaBind();
+}
+
+
 Checker::ArenaBind Checker::arenaOf(Expr *E){
   ArenaBind None;
   while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
     E = P->getInner();
   if (!E)
     return None;
+  if (llvm::isa<FieldExpr>(E) || llvm::isa<IndexExpr>(E) ||
+      llvm::isa<DerefExpr>(E)) // a pointer read from a block: in its arena
+    return E->getType() && E->getType()->isPointer() ? arenaOfBlock(E) : None;
   if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
     auto *V = N->getWith() ? nullptr
                            : llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
@@ -413,8 +433,20 @@ Checker::ArenaBind Checker::arenaOf(Expr *E){
   }
   if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
     if (llvm::isa_and_nonnull<TypeDecl>(C->getDecl())) { // a typecast
-      if (C->getArgs().size() == 1 && C->getType() && C->getType()->isPointer())
-        return arenaOf(C->getArgs()[0]);
+      if (C->getArgs().size() == 1 && C->getType() && C->getType()->isPointer()) {
+        ArenaBind O = arenaOf(C->getArgs()[0]);
+        auto *From = llvm::dyn_cast_or_null<PointerType>(C->getArgs()[0]->getType());
+        auto *To = llvm::dyn_cast<PointerType>(C->getType());
+        if (O.K != ArenaBind::None && From && From->isUntyped() && To &&
+            !To->isUntyped() && arenaChecked(C->getBeginLoc()) &&
+            RawCasts.insert(C).second)
+          Diags.error(C->getBeginLoc(),
+                      "a raw block of arena '" +
+                          (O.Arena ? O.Arena->getName().Spelling.str() : "?") +
+                          "' cannot be given a type: use ArenaNew, or 'unsafe'",
+                      {C->getRange()});
+        return O;
+      }
       return None;
     }
     auto *R = llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl());
@@ -475,6 +507,13 @@ void Checker::checkArenaCall(Expr *E){
   if (!R || !R->hasViewsClause() || !R->getResultType() ||
       !R->getResultType()->isPointer())
     return;
+  if (auto *PT = llvm::dyn_cast<PointerType>(R->getResultType());
+      PT && !PT->isUntyped() && PT->getPointee() && isManaged(PT->getPointee()))
+    Diags.error(E->getBeginLoc(),
+                "a block of this type holds a string, dynamic array or "
+                "interface, which an arena would never release: allocate it "
+                "with New",
+                {E->getRange()});
   unsigned long long Views = viewsMask(R);
   if (Base && (Views & SelfBit))
     arenaOfObject(Base, /*Report=*/true);
@@ -489,6 +528,20 @@ void Checker::checkArenaStore(Expr *Value, Expr *Target){
   if (!arenaChecked(Value->getBeginLoc()))
     return;
   ArenaBind B = arenaOf(Value);
+  // a raw block given a type: ArenaNew takes it from the type
+  if (Target && Value->getType() && Value->getType()->isPointer()) {
+    auto *VP = llvm::dyn_cast<PointerType>(Value->getType());
+    auto *TP = llvm::dyn_cast_or_null<PointerType>(Target->getType());
+    if (B.K != ArenaBind::None && VP && VP->isUntyped() && TP &&
+        !TP->isUntyped()) {
+      Diags.error(Value->getBeginLoc(),
+                  "a raw block of arena '" +
+                      (B.Arena ? B.Arena->getName().Spelling.str() : "?") +
+                      "' cannot be given a type: use ArenaNew, or 'unsafe'",
+                  {Value->getRange()});
+      return;
+    }
+  }
   if (B.K == ArenaBind::None)
     return;
   VarDecl *TV = nullptr;
@@ -497,13 +550,17 @@ void Checker::checkArenaStore(Expr *Value, Expr *Target){
       Target = P->getInner();
     if (auto *TN = llvm::dyn_cast<NameRefExpr>(Target); TN && !TN->getWith())
       TV = llvm::dyn_cast_or_null<VarDecl>(TN->getDecl());
-    if (!TV)
-      return; // (kept elsewhere: not followed yet)
   }
-  bool Returned = !TV || TV->getVarKind() == VarDecl::Result;
+  std::string Name = B.Arena ? B.Arena->getName().Spelling.str() : "?";
+  bool Returned = !Target || (TV && TV->getVarKind() == VarDecl::Result);
+  if (TV && TV->getVarKind() == VarDecl::Result) { // (read back: Result^.F)
+    auto &Slot = PtrArena[TV];
+    Slot = joinArena(Slot, B);
+  }
   if (!Returned) {
-    if (TV->getOwner() == CurRoutine && !TV->isTypedConst() &&
-        !TV->isClassVar() && !TV->isParam()) {
+    if (TV && TV->getOwner() == CurRoutine && !TV->isTypedConst() &&
+        !TV->isClassVar() && !TV->isParam() &&
+        TV->getVarKind() == VarDecl::Variable) {
       arenaTrackPtr(TV); // (if it was not, where it was declared)
       if (arenaPtrIndex(TV) < 0)
         Diags.error(Value->getBeginLoc(),
@@ -512,10 +569,27 @@ void Checker::checkArenaStore(Expr *Value, Expr *Target){
                     {Value->getRange()});
       auto &Slot = PtrArena[TV];
       Slot = joinArena(Slot, B);
+      return;
     }
+    // into a block: it must be one of the same arena
+    ArenaBind T = TV ? ArenaBind() : arenaOfBlock(Target);
+    if (T.K != ArenaBind::None) {
+      if (B.Mask & ~T.Mask)
+        Diags.error(Value->getBeginLoc(),
+                    "this pointer points into arena '" + Name +
+                        "', but it is stored in a block of arena '" +
+                        (T.Arena ? T.Arena->getName().Spelling.str() : "?") +
+                        "'",
+                    {Value->getRange()});
+      return;
+    }
+    Diags.error(Value->getBeginLoc(),
+                "this pointer points into arena '" + Name +
+                    "' and cannot be stored here: keep it in a local "
+                    "variable, or in a block of the same arena",
+                {Value->getRange()});
     return;
   }
-  std::string Name = B.Arena ? B.Arena->getName().Spelling.str() : "?";
   if (B.K == ArenaBind::Local) {
     Diags.error(Value->getBeginLoc(),
                 "this pointer points into arena '" + Name +
@@ -710,6 +784,20 @@ void Checker::diagStaleArena(VarDecl *V, SourceLocation Loc, SourceRange R,
 
 /// A use of the pointer variable V.
 void Checker::arenaUse(VarDecl *V, SourceRange R){
+  if (CurRoutine && V->getOwner() != CurRoutine && arenaChecked(R.getBegin())) {
+    // a nested routine or closure: the arena may end before it runs
+    if (auto It = PtrArena.find(V);
+        It != PtrArena.end() && It->second.K != ArenaBind::None) {
+      Diags.error(R.getBegin(),
+                  "'" + V->getName().Spelling.str() + "' points into arena '" +
+                      (It->second.Arena
+                           ? It->second.Arena->getName().Spelling.str()
+                           : std::string("?")) +
+                      "' and cannot be used in a nested routine or closure",
+                  {R});
+      return;
+    }
+  }
   int I = arenaPtrIndex(V);
   if (I < 0 || !Flow->S.isLive() || !arenaChecked(R.getBegin()))
     return;
@@ -777,6 +865,20 @@ void Checker::arenaEffects(RoutineDecl *R, Expr *Base, bool Implicit,
                            llvm::ArrayRef<Expr *> Args, SourceRange Where){
   if (!ArenaSeen || !R || !arenaChecked(Where.getBegin()))
     return;
+  // a pointer into an arena is passed only to a borrowed parameter
+  for (size_t I = 0; I < Args.size() && I < R->getParams().size(); ++I) {
+    VarDecl *P = R->getParams()[I];
+    if (P->isBorrowed() || P->isScoped() || !Args[I]->getType() ||
+        !Args[I]->getType()->isPointer())
+      continue;
+    ArenaBind B = arenaOf(Args[I]);
+    if (B.K != ArenaBind::None)
+      Diags.error(Args[I]->getBeginLoc(),
+                  "this pointer points into arena '" +
+                      (B.Arena ? B.Arena->getName().Spelling.str() : "?") +
+                      "': it can be passed only to a 'borrowed' parameter",
+                  {Args[I]->getRange()});
+  }
   unsigned long long Inv = invalidatesMask(R);
   Type *Recv = nullptr;
   if (Base)

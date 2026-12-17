@@ -1118,10 +1118,14 @@ function that returns one from a `borrowed` arena says `views A`, as
 used after its arena's `Reset`, `Free`, `move` or reassignment, on any path or
 in a later iteration of a loop, is an error unless it was assigned again. A
 routine that resets an arena it was given says `invalidates A`, as
-`procedure Clear(borrowed A: TArena); invalidates A;`. **A pointer kept in a
-global, a field, an array or a parameter is not followed yet**, nor one a
-routine receives while it resets the arena: the program may read dead or
-reused memory. While testing, set `A.Poison := True` to have `Reset` and `Free` fill
+`procedure Clear(borrowed A: TArena); invalidates A;`. A pointer stays in
+local variables and in blocks of its own arena (a list or a tree): it cannot
+be stored in a global, a field, a `var` parameter, another arena's block or a
+closure, and it is passed only to `borrowed` parameters. `ArenaNew` refuses a
+type with a string, dynamic array or interface, and a raw `Alloc` block cannot
+be given a type outside `unsafe`. What is not followed: a pointer a routine
+receives while it resets the arena, and one passed through a procedural value.
+In `unsafe` code nothing is checked. While testing, set `A.Poison := True` to have `Reset` and `Free` fill
 the blocks with `$A5`, so a stale read gives that pattern instead of the old
 value (until the memory is used again). The arena does not finalize its blocks:
 clear a string, dynamic array or interface kept in one before that, or it leaks.

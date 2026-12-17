@@ -8,6 +8,9 @@
 ; RUN: FileCheck --check-prefix=ROUTES %s < %t.routes.log
 ; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/stale.pas -o %t.o > %t.stale.log 2>&1
 ; RUN: FileCheck --check-prefix=STALE %s < %t.stale.log
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/escape.pas -o %t.o > %t.escape.log 2>&1
+; RUN: FileCheck --check-prefix=ESCAPE %s < %t.escape.log
+; RUN: %p3 --mode=objfpc --safe=verified -c %S/Inputs/arenalife/escape-ok.pas -o %t.escapeok.o
 ; RUN: %p3 --mode=objfpc --safe=verified -c %S/Inputs/arenalife/ok.pas -o %t.ok.o
 ; RUN: %p3 --mode=objfpc --safe=verified -c %S/Inputs/arenalife/stale-ok.pas -o %t.staleok.o
 ; RUN: %p3 --mode=objfpc -c %S/Inputs/arenalife/errors.pas -o %t.std.o
@@ -48,3 +51,16 @@
 ; STALE-DAG: stale.pas:103:11: error: 'N' points into arena 'A', which may have been reset, freed or moved since the pointer was made
 ; STALE-DAG: stale.pas:102:3: note: reset, freed or moved here
 ; STALE-DAG: stale.pas:109:9: error: '@Note': a routine that invalidates an arena cannot be a procedural value
+; A pointer into an arena stays in locals and blocks of its own arena: not in a
+; global, field or var parameter, not passed to a parameter that is not
+; borrowed, not captured, not a raw block given a type, no managed content.
+; ESCAPE-DAG: escape.pas:28:13: error: this pointer points into arena 'A' and cannot be stored here: keep it in a local variable, or in a block of the same arena
+; ESCAPE-DAG: escape.pas:36:10: error: this pointer points into arena 'A' and cannot be stored here: keep it in a local variable, or in a block of the same arena
+; ESCAPE-DAG: escape.pas:44:10: error: this pointer points into arena 'A' and cannot be stored here: keep it in a local variable, or in a block of the same arena
+; ESCAPE-DAG: escape.pas:52:9: error: this pointer points into arena 'A': it can be passed only to a 'borrowed' parameter
+; ESCAPE-DAG: escape.pas:61:29: error: 'N' points into arena 'A' and cannot be used in a nested routine or closure
+; ESCAPE-DAG: escape.pas:71:14: error: this pointer points into arena 'B', but it is stored in a block of arena 'A'
+; ESCAPE-DAG: escape.pas:80:14: error: this pointer points into arena 'A' and cannot be stored here: keep it in a local variable, or in a block of the same arena
+; ESCAPE-DAG: escape.pas:87:8: error: a raw block of arena 'A' cannot be given a type: use ArenaNew, or 'unsafe'
+; ESCAPE-DAG: escape.pas:88:8: error: a raw block of arena 'A' cannot be given a type: use ArenaNew, or 'unsafe'
+; ESCAPE-DAG: escape.pas:95:8: error: a block of this type holds a string, dynamic array or interface, which an arena would never release: allocate it with New

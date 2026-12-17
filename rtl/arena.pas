@@ -23,9 +23,15 @@
   pointer variable used afterwards, on any path or in a later iteration of
   a loop, is an error unless it was assigned again. A routine that resets
   an arena it was given says so: procedure Clear(borrowed A: TArena);
-  invalidates A. A pointer kept in a global, a field, an array or a
-  parameter is not followed yet, so it is not detected, by the compiler or
-  when the program runs. To find such a use while testing, set Poison: Reset and
+  invalidates A.
+
+  A pointer into an arena stays in local variables and in blocks of its own
+  arena: it is not stored in a global, a field, a var parameter, a block of
+  another arena or a closure, and it is passed only to borrowed parameters.
+  ArenaNew refuses a type that holds a string, dynamic array or interface,
+  and a raw Alloc block is not given a type (outside unsafe). Not followed:
+  a pointer a routine receives while it resets the arena, and one passed
+  through a procedural value. To find such a use while testing, set Poison: Reset and
   Free then fill the blocks with ArenaPoison, so a stale read gives that
   pattern instead of the old value. It is no check: once the memory is handed
   out again, or the system has it back, a stale pointer reads something else.
