@@ -1,0 +1,19 @@
+empty: 0 0
+sum: 5050
+used: TRUE
+several chunks: TRUE
+aligned: TRUE
+default: TRUE
+empty blocks differ: TRUE
+zeroed: TRUE
+same memory: TRUE
+no growth: TRUE
+name: boss
+off by default: TRUE
+poisoned: TRUE
+zeroed again: TRUE
+TArena.Alloc: invalid size
+TArena.Alloc: invalid size
+TArena.Alloc: the alignment is not a power of two
+TArena.Alloc: the alignment is not a power of two
+TArena: invalid chunk size
