@@ -12,7 +12,9 @@
 
   Insert, Remove and lookup by key take constant time, and nothing moves
   when values come and go, so a key (or a Ref pointer) outlives the
-  insertions and removals of other values. Slots of removed values are
+  insertions and removals of other values: the slots are kept in chunks of a
+  fixed size, and a map that grows adds chunks and leaves the others where
+  they are. Slots of removed values are
   reused, last removed first; the iteration (for-in, Keys) goes over the
   slots in order and skips the empty ones.
 
@@ -51,11 +53,6 @@ type
   end;
   TSlotKeys = array of TSlotKey;
 
-  { for V in Map do ...: the values, in slot order. It reads the arrays the
-    map has when it begins: removing values in the loop is fine (one not
-    reached yet is not given), but a value inserted in it may or may not be
-    given (not when the map grows), and the map must not be cleared. Keys is
-    the copy to go through when in doubt. }
   { A slot: its value, the generation (odd: it holds a value; even: it is
     empty) and, when empty, the next empty slot (+ 1; 0: none). One record, so
     the three are in one place of memory. }
@@ -65,8 +62,13 @@ type
     Next: Integer;
   end;
 
+  { for V in Map do ...: the values, in slot order. It goes over the slots
+    used when it begins: removing values in the loop is fine (one not reached
+    yet is not given), but a value inserted in it may or may not be given, and
+    the map must not be cleared. Keys is the copy to go through when in
+    doubt. }
   generic TSlotEnum<T> = record
-    Slots: array of specialize TSlot<T>;
+    Chunks: array of array of specialize TSlot<T>;
     Used, Pos: Integer;
     function MoveNext: Boolean;
     function GetCurrent: T;
@@ -77,7 +79,9 @@ type
 
   generic TSlotMap<T> = class
   private
-    FSlots: array of specialize TSlot<T>;
+    { slot I is FChunks[I shr SlotShift][I and SlotMask]; each chunk has
+      SlotChunk slots and is never resized }
+    FChunks: array of array of specialize TSlot<T>;
     { the first empty slot (+ 1; 0: none), the slots used, the values held }
     FFree, FUsed, FCount: Integer;
     FBlank: T;
@@ -86,7 +90,7 @@ type
     function GetItem(const Key: TSlotKey): T;
     procedure SetItem(const Key: TSlotKey; const Value: T);
   public
-    { Room for Capacity values before the arrays have to grow. }
+    { Room for Capacity values before the map has to grow. }
     constructor Create(Capacity: Integer = 0);
     { The key of the value, which is now in the map. }
     function Insert(const Value: T): TSlotKey;
@@ -131,6 +135,11 @@ implementation
 {$IFDEF P3_OBJFPC}
 
 const
+  { The slots of a chunk (a power of two). A map that holds anything has at
+    least one chunk, so a larger one costs every small map memory. }
+  SlotShift = 3;
+  SlotChunk = 1 shl SlotShift;
+  SlotMask = SlotChunk - 1;
   { the generation of a slot that is never used again }
   SlotRetired = Cardinal($FFFFFFFE);
 
@@ -166,35 +175,34 @@ begin
 end;
 
 { Out of line: SetLength, expanded in Insert, made it too big to be expanded
-  in its callers. }
+  in its callers. Only the list of chunks is reallocated: the chunks, and so
+  the slots, stay where they are. }
 [NoInline]
 procedure TSlotMap.Grow(MinCap: Integer);
 var
   N: Integer;
 begin
-  N := Length(FSlots);
-  if N >= MinCap then
-    exit;
-  if N < 4 then
-    N := 4;
-  while N < MinCap do
-    N := N * 2;
-  SetLength(FSlots, N);
+  while Length(FChunks) * SlotChunk < MinCap do
+  begin
+    N := Length(FChunks);
+    SetLength(FChunks, N + 1);
+    SetLength(FChunks[N], SlotChunk);
+  end;
 end;
 
 function TSlotMap.Capacity: Integer;
 begin
-  Result := Length(FSlots);
+  Result := Length(FChunks) * SlotChunk;
 end;
 
 { The routines below run without range and overflow checks: the invariants of
   the map make them dead.
   - Each index is proved in range here, not by the check: a key is used only
     after Live (an index within 0..FUsed - 1), FUsed never goes over the
-    length of FSlots (Insert grows it first), a free-list link is a slot
-    used, and the enumerator's Used goes with the slots it holds.
-  - Grow doubles the size with its checks on, so no map has more than 2^30
-    slots: FUsed + 1 and FCount + 1 (FCount is at most FUsed) do not wrap.
+    slots of the chunks (Insert grows them first), a free-list link is a slot
+    used, and the enumerator's Used goes with the chunks it holds.
+  - Grow counts the slots with its checks on, so no map has more than MaxInt
+    of them: FUsed + 1 and FCount + 1 (FCount is at most FUsed) do not wrap.
     A generation goes up from an even number below SlotRetired (Insert), or
     from an odd one (Remove), and a slot that reaches SlotRetired is never
     used again, so none goes over $FFFFFFFE.
@@ -208,7 +216,8 @@ end;
 function TSlotMap.Live(const Key: TSlotKey): Boolean;
 begin
   Result := (Key.Index >= 0) and (Key.Index < FUsed) and
-            (FSlots[Key.Index].Gen = Key.Generation) and
+            (FChunks[Key.Index shr SlotShift][Key.Index and SlotMask].Gen =
+             Key.Generation) and
             ((Key.Generation and 1) = 1);
 end;
 
@@ -219,7 +228,7 @@ begin
   if FFree <> 0 then
   begin
     I := FFree - 1;
-    FFree := FSlots[I].Next;
+    FFree := FChunks[I shr SlotShift][I and SlotMask].Next;
   end
   else
   begin
@@ -227,11 +236,14 @@ begin
     I := FUsed;
     FUsed := FUsed + 1;
   end;
-  FSlots[I].Gen := FSlots[I].Gen + 1;
-  FSlots[I].Value := Value;
+  unsafe
+    var S: specialize TSlotPtr<specialize TSlot<T>> := @FChunks[I shr SlotShift][I and SlotMask];
+    S^.Gen := S^.Gen + 1;
+    S^.Value := Value;
+    Result.Generation := S^.Gen;
+  end;
   FCount := FCount + 1;
   Result.Index := I;
-  Result.Generation := FSlots[I].Gen;
 end;
 
 function TSlotMap.TryRemove(const Key: TSlotKey; out Value: T): Boolean;
@@ -244,16 +256,19 @@ begin
     exit(False);
   end;
   I := Key.Index;
-  Value := FSlots[I].Value;
-  FSlots[I].Value := FBlank;
-  FCount := FCount - 1;
-  { odd to even; the slot is retired when that is the last even one }
-  FSlots[I].Gen := FSlots[I].Gen + 1;
-  if FSlots[I].Gen <> SlotRetired then
-  begin
-    FSlots[I].Next := FFree;
-    FFree := I + 1;
+  unsafe
+    var S: specialize TSlotPtr<specialize TSlot<T>> := @FChunks[I shr SlotShift][I and SlotMask];
+    Value := S^.Value;
+    S^.Value := FBlank;
+    { odd to even; the slot is retired when that is the last even one }
+    S^.Gen := S^.Gen + 1;
+    if S^.Gen <> SlotRetired then
+    begin
+      S^.Next := FFree;
+      FFree := I + 1;
+    end;
   end;
+  FCount := FCount - 1;
   Result := True;
 end;
 
@@ -273,7 +288,7 @@ function TSlotMap.TryGet(const Key: TSlotKey; out Value: T): Boolean;
 begin
   if Live(Key) then
   begin
-    Value := FSlots[Key.Index].Value;
+    Value := FChunks[Key.Index shr SlotShift][Key.Index and SlotMask].Value;
     Result := True;
   end
   else
@@ -287,14 +302,14 @@ function TSlotMap.GetItem(const Key: TSlotKey): T;
 begin
   if not Live(Key) then
     NoValue(Key);
-  Result := FSlots[Key.Index].Value;
+  Result := FChunks[Key.Index shr SlotShift][Key.Index and SlotMask].Value;
 end;
 
 procedure TSlotMap.SetItem(const Key: TSlotKey; const Value: T);
 begin
   if not Live(Key) then
     NoValue(Key);
-  FSlots[Key.Index].Value := Value;
+  FChunks[Key.Index shr SlotShift][Key.Index and SlotMask].Value := Value;
 end;
 
 function TSlotMap.Ref(const Key: TSlotKey): specialize TSlotPtr<T>;
@@ -302,7 +317,7 @@ begin
   if not Live(Key) then
     exit(nil);
   unsafe
-    Result := @FSlots[Key.Index].Value;
+    Result := @FChunks[Key.Index shr SlotShift][Key.Index and SlotMask].Value;
   end;
 end;
 
@@ -314,14 +329,16 @@ begin
   FFree := 0;
   for I := FUsed - 1 downto 0 do
   begin
-    if (FSlots[I].Gen and 1) = 1 then
+    var C := I shr SlotShift;
+    var J := I and SlotMask;
+    if (FChunks[C][J].Gen and 1) = 1 then
     begin
-      FSlots[I].Value := FBlank;
-      FSlots[I].Gen := FSlots[I].Gen + 1;
+      FChunks[C][J].Value := FBlank;
+      FChunks[C][J].Gen := FChunks[C][J].Gen + 1;
     end;
-    if FSlots[I].Gen <> SlotRetired then
+    if FChunks[C][J].Gen <> SlotRetired then
     begin
-      FSlots[I].Next := FFree;
+      FChunks[C][J].Next := FFree;
       FFree := I + 1;
     end;
   end;
@@ -336,17 +353,17 @@ begin
   SetLength(Result, FCount);
   N := 0;
   for I := 0 to FUsed - 1 do
-    if (FSlots[I].Gen and 1) = 1 then
+    if (FChunks[I shr SlotShift][I and SlotMask].Gen and 1) = 1 then
     begin
       Result[N].Index := I;
-      Result[N].Generation := FSlots[I].Gen;
+      Result[N].Generation := FChunks[I shr SlotShift][I and SlotMask].Gen;
       N := N + 1;
     end;
 end;
 
 function TSlotMap.GetEnumerator: specialize TSlotEnum<T>;
 begin
-  Result.Slots := FSlots;
+  Result.Chunks := FChunks;
   Result.Used := FUsed;
   Result.Pos := -1;
 end;
@@ -356,7 +373,7 @@ begin
   Pos := Pos + 1;
   while Pos < Used do
   begin
-    if (Slots[Pos].Gen and 1) = 1 then
+    if (Chunks[Pos shr SlotShift][Pos and SlotMask].Gen and 1) = 1 then
       exit(True);
     Pos := Pos + 1;
   end;
@@ -365,7 +382,7 @@ end;
 
 function TSlotEnum.GetCurrent: T;
 begin
-  Result := Slots[Pos].Value;
+  Result := Chunks[Pos shr SlotShift][Pos and SlotMask].Value;
 end;
 
 {$pop}
