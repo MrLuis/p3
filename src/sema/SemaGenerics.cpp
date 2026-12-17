@@ -2401,11 +2401,13 @@ void Checker::checkRoutineArg(Expr *Arg, VarDecl *P, RoutineType *Formal){
       return;
     if (VarDecl *BV = borrowedParamOf(Arg); BV && BV->isScoped() && !P->isScoped())
       diagBorrowedEscape(BV, Arg, "passed to a parameter that is not 'scope'");
-    if (!isAssignable(Formal, AT))
+    if (!isAssignable(Formal, AT)) {
+      if (!diagDroppedBorrowing(Arg->getBeginLoc(), Arg->getRange(), Formal, AT))
       Diags.error(Arg->getBeginLoc(),
                   "cannot pass a value of type " + quoted(AT) + " to parameter '" +
                       P->getName().Spelling + "' of type " + quoted(Formal),
                   {Arg->getRange()});
+    }
     else if (P->isVarParam() && isBitField(Arg))
       diagBitFieldAddress(Arg);
     else if (P->isVarParam() && !isVariableReference(Arg))
@@ -2449,6 +2451,10 @@ void Checker::checkRoutineArg(Expr *Arg, VarDecl *P, RoutineType *Formal){
                       "' does not match the heading of parameter '" +
                       P->getName().Spelling + "' (" + quoted(Formal) + ")",
                   {Arg->getRange()});
+    else
+      diagDroppedBorrowing(Arg->getBeginLoc(), Arg->getRange(), Formal,
+                           R->getParams(),
+                           R->isFunction() ? R->getResultType() : nullptr);
     return;
   }
   auto *N = llvm::dyn_cast<NameRefExpr>(A ? A->getOperand() : Arg);
@@ -2509,6 +2515,9 @@ void Checker::checkRoutineArg(Expr *Arg, VarDecl *P, RoutineType *Formal){
                     " does not match the heading of parameter '" +
                     P->getName().Spelling + "' (" + quoted(Formal) + ")",
                 {Arg->getRange()});
+  else
+    diagDroppedBorrowing(Arg->getBeginLoc(), Arg->getRange(), Formal, Params,
+                         Result);
 }
 
 
@@ -2715,13 +2724,14 @@ void Checker::checkCallArgs(llvm::ArrayRef<VarDecl *> Params, Decl *CalleeDecl,
       diagMoveOnlyCopy(Arg, PT); // (a value parameter is a copy)
     checkWideToChar(PT, Arg);
     if (!isAssignable(PT, AT) && !isPCharLiteral(PT, Arg) &&
-        !isCharSpanLiteral(PT, Arg) && !convertImplicitly(Arg, PT))
+        !isCharSpanLiteral(PT, Arg) && !convertImplicitly(Arg, PT)) {
+      if (!diagDroppedBorrowing(Arg->getBeginLoc(), Arg->getRange(), PT, AT))
       Diags.error(Arg->getBeginLoc(),
                   "cannot pass a value of type " + quoted(AT) +
                       " to parameter '" + PName.Spelling + "' of type " +
                       quoted(PT),
                   {Arg->getRange()});
-    else {
+    } else {
       checkSpanWritable(PT, Arg, Arg->getBeginLoc());
       if (P->isConstRefParam() && AT == PT && !Arg->getConversion() &&
           isConstRefAddressable(Arg))
@@ -2916,6 +2926,13 @@ void Checker::completeLambda(AddrOfExpr *A, RoutineType *Want, bool Scoped){
       T = errorType();
     }
     P->setType(T);
+    // a lambda takes the 'borrowed' and 'scope' of the type wanted
+    if (Want && I < Want->getParams().size()) {
+      if (Want->getParams()[I]->isScoped())
+        P->setScoped();
+      else if (Want->getParams()[I]->isBorrowed())
+        P->setBorrowed();
+    }
   }
   if (R->isFunction()) {
     Type *ResultTy = nullptr; // (not known yet: the body's)

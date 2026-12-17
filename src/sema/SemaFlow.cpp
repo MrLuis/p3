@@ -249,6 +249,60 @@ void Checker::checkKeepsBorrowing(RoutineDecl *Base, RoutineDecl *R,
 }
 
 
+VarDecl *Checker::droppedBorrowing(llvm::ArrayRef<VarDecl *> T,
+                                   llvm::ArrayRef<VarDecl *> V,
+                                   const char *&Need){
+  for (size_t I = 0; I < T.size() && I < V.size(); ++I) {
+    if (T[I]->isScoped() && !V[I]->isScoped()) {
+      Need = "scope";
+      return V[I];
+    }
+    if (T[I]->isBorrowed() && !V[I]->isBorrowed()) {
+      Need = "borrowed";
+      return V[I];
+    }
+    auto *TR = llvm::dyn_cast_or_null<RoutineType>(T[I]->getType());
+    auto *VR = llvm::dyn_cast_or_null<RoutineType>(V[I]->getType());
+    if (TR && VR)
+      if (VarDecl *P =
+              droppedBorrowing(VR->getParams(), TR->getParams(), Need))
+        return P;
+  }
+  return nullptr;
+}
+
+
+bool Checker::diagDroppedBorrowing(SourceLocation Loc, SourceRange Range,
+                                   Type *Target,
+                                   llvm::ArrayRef<VarDecl *> V, Type *VResult){
+  auto *TR = llvm::dyn_cast_or_null<RoutineType>(Target);
+  if (!TR || !congruent(TR->getParams(), TR->getResult(), V, VResult))
+    return false;
+  const char *Need = nullptr;
+  VarDecl *P = droppedBorrowing(TR->getParams(), V, Need);
+  if (!P)
+    return false;
+  Diags.error(Loc,
+              "parameter '" + P->getName().Spelling.str() + "' must be '" +
+                  Need + "', as in " + quoted(Target),
+              {Range});
+  return true;
+}
+
+
+bool Checker::diagDroppedBorrowing(SourceLocation Loc, SourceRange Range,
+                                   Type *Target, Type *Value){
+  auto *TR = llvm::dyn_cast_or_null<RoutineType>(Target);
+  auto *VR = llvm::dyn_cast_or_null<RoutineType>(Value);
+  if (!TR || !VR || VR->isCDecl() != TR->isCDecl() ||
+      VR->isOfObject() != TR->isOfObject() ||
+      VR->isReference() != TR->isReference())
+    return false;
+  return diagDroppedBorrowing(Loc, Range, Target, VR->getParams(),
+                              VR->getResult());
+}
+
+
 Checker::SpanOrigin Checker::joinOrigin(SpanOrigin A, SpanOrigin B){
   SpanOrigin R = B.K > A.K ? B : A;
   R.Srcs = A.Srcs | B.Srcs;

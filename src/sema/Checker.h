@@ -1853,6 +1853,19 @@ public:
                            SourceLocation Loc, SourceRange Range,
                            llvm::StringRef From);
 
+  /// The parameter of a procedural value (V: its parameters) that drops a
+  /// 'borrowed' or 'scope' of the type it is given to (T), or null. Need is
+  /// the word missing. A procedural parameter is checked the other way round.
+  static VarDecl *droppedBorrowing(llvm::ArrayRef<VarDecl *> T,
+                                   llvm::ArrayRef<VarDecl *> V,
+                                   const char *&Need);
+  /// Reports it, if a value with parameters V (heading otherwise congruent)
+  /// is given to the procedural type Target.
+  bool diagDroppedBorrowing(SourceLocation Loc, SourceRange Range, Type *Target,
+                            llvm::ArrayRef<VarDecl *> V, Type *VResult);
+  bool diagDroppedBorrowing(SourceLocation Loc, SourceRange Range, Type *Target,
+                            Type *Value);
+
   /// `record moveonly`: a value held in a variable is not copied, only
   /// moved with `move`; the error for copying the variable that E names.
   void diagMoveOnlyCopy(Expr *E, Type *T);
