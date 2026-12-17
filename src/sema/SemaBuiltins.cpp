@@ -548,6 +548,8 @@ void Checker::checkNewDispose(ProcCallStmt *S, bool IsNew){
   }
   Expr *Arg = S->getArgs()[0];
   Type *T = check(Arg);
+  if (!IsNew && T->isPointer())
+    checkArenaFree(Arg);
   if (!T->isError()) {
     if (!T->isPointer())
       Diags.error(Arg->getBeginLoc(),
@@ -1664,6 +1666,8 @@ void Checker::checkMemoryProc(ProcCallStmt *S, BuiltinKind K){
   switch (K) {
   case BuiltinKind::GetMem:
   case BuiltinKind::ReallocMem:
+    if (K == BuiltinKind::ReallocMem)
+      checkArenaFree(Args[0]);
     Expect(Args[0], T[0]->isPointer() && isVariableReference(Args[0]),
            "a pointer variable");
     Expect(Args[1], T[1]->isIntegerLike(), "an integer size");
@@ -1686,6 +1690,7 @@ void Checker::checkMemoryProc(ProcCallStmt *S, BuiltinKind K){
       }
     return;
   case BuiltinKind::FreeMem:
+    checkArenaFree(Args[0]);
     Expect(Args[0], T[0]->isPointer(), "a pointer");
     if (T[0]->isPointer() && NilPointersHere) {
       requireNotNil(Args[0],

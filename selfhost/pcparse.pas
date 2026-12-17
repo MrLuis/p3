@@ -1922,10 +1922,31 @@ begin
   parseViewsClause := expect(tkSemi, 'after the ''views'' clause');
 end;
 
+{ invalidates A, B; (or Self): the objects the routine may reset or free,
+  and with them the pointers into them }
+function atInvalidatesClause: boolean;
+begin
+  atInvalidatesClause := isIdentifierNamed('invalidates') and (peekKind = tkIdentifier);
+end;
+
+function parseInvalidatesClause(var names: TPtrList): boolean;
+var
+  id: TIdent;
+begin
+  parseInvalidatesClause := false;
+  consumeToken; { invalidates }
+  repeat
+    if not expectIdentifier(id, 'a parameter name after ''invalidates''') then
+      exit;
+    listAdd(names, newIdent(id));
+  until not tryConsume(tkComma);
+  parseInvalidatesClause := expect(tkSemi, 'after the ''invalidates'' clause');
+end;
+
 function parseRoutineDeclBody(headingOnly: boolean): PDecl;
 var
-  views: TPtrList;
-  hasViews: boolean;
+  views, invalidates: TPtrList;
+  hasViews, hasInvalidates: boolean;
   hf: longint;
   hm: PName;
   cc: longint;
@@ -2043,6 +2064,8 @@ begin
   hm := nil;
   listInit(views);
   hasViews := false;
+  listInit(invalidates);
+  hasInvalidates := false;
   while mode <> lmISO do
   begin
     if parseSeparatedHint(hf, hm) then
@@ -2051,6 +2074,12 @@ begin
     begin
       hasViews := true;
       parseViewsClause(views);
+      continue;
+    end;
+    if atInvalidatesClause then
+    begin
+      hasInvalidates := true;
+      parseInvalidatesClause(invalidates);
       continue;
     end;
     if tok.kind = tkKwInline then
@@ -2161,6 +2190,8 @@ begin
     r^.callConv := cc;
     r^.hasViews := hasViews;
     r^.viewsNames := views;
+    r^.hasInvalidates := hasInvalidates;
+    r^.invalidatesNames := invalidates;
     addHints(r, hf, hm);
     exit(r);
   end;
@@ -2186,6 +2217,8 @@ begin
       r^.resultName := resultName;
       r^.hasViews := hasViews;
       r^.viewsNames := views;
+      r^.hasInvalidates := hasInvalidates;
+      r^.invalidatesNames := invalidates;
       addHints(r, hf, hm);
       parseRoutineDeclBody := r;
     end;
@@ -2210,6 +2243,8 @@ begin
       r^.resultName := resultName;
       r^.hasViews := hasViews;
       r^.viewsNames := views;
+      r^.hasInvalidates := hasInvalidates;
+      r^.invalidatesNames := invalidates;
       addHints(r, hf, hm);
       parseRoutineDeclBody := r;
     end;
@@ -2242,6 +2277,8 @@ begin
     r^.resultName := resultName;
     r^.hasViews := hasViews;
     r^.viewsNames := views;
+    r^.hasInvalidates := hasInvalidates;
+    r^.invalidatesNames := invalidates;
     addHints(r, hf, hm);
     parseRoutineDeclBody := r;
   end;
@@ -2268,8 +2305,8 @@ end;
   record's class method, which must be static }
 function parseMethodHeadingR(inRecord, recordClassMethod: boolean): PDecl;
 var
-  views: TPtrList;
-  hasViews: boolean;
+  views, invalidates: TPtrList;
+  hasViews, hasInvalidates: boolean;
   hf: longint;
   hm: PName;
   isFunction, hasParamList, isVirtual, isOverride, isAbstract, overloadDir: boolean;
@@ -2330,6 +2367,8 @@ begin
   hm := nil;
   listInit(views);
   hasViews := false;
+  listInit(invalidates);
+  hasInvalidates := false;
   while ((tok.kind = tkIdentifier) and not startsStaticAssert) or
         (tok.kind = tkKwInline) do
   begin
@@ -2339,6 +2378,13 @@ begin
     begin
       hasViews := true;
       if not parseViewsClause(views) then
+        exit;
+      continue;
+    end;
+    if atInvalidatesClause then
+    begin
+      hasInvalidates := true;
+      if not parseInvalidatesClause(invalidates) then
         exit;
       continue;
     end;
@@ -2418,6 +2464,8 @@ begin
   r^.callConv := cc;
   r^.hasViews := hasViews;
   r^.viewsNames := views;
+  r^.hasInvalidates := hasInvalidates;
+  r^.invalidatesNames := invalidates;
   addHints(r, hf, hm);
   if isStatic and not inRecord then { a class's (Sema checks it is a class method) }
     r^.isStatic := true;

@@ -258,6 +258,8 @@ class Parser {
   bool parseSeparatedHint(Hints &H);
   /// `views A, B;` after a heading: the parameters a returned span may view.
   bool atViewsClause();
+  bool atInvalidatesClause();
+  bool parseInvalidatesClause(llvm::SmallVectorImpl<Identifier> &Names);
   bool parseViewsClause(llvm::SmallVectorImpl<Identifier> &Names);
   /// Attributes (`[Name]`, `[Name(args)]`) before a declaration, collected
   /// until the declaration they belong to is made.

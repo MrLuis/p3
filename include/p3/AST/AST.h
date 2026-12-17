@@ -2383,6 +2383,8 @@ class RoutineDecl final : public Decl {
   bool ResultName = false;           ///< see hasResultName
   bool HasViews = false;             ///< see hasViewsClause
   llvm::ArrayRef<Identifier> ViewsNames;
+  bool HasInvalidates = false;       ///< see hasInvalidatesClause
+  llvm::ArrayRef<Identifier> InvalidatesNames;
   int EffectsHint = -1;              ///< see getEffectsHint
 
 public:
@@ -2485,6 +2487,16 @@ public:
   void setViews(llvm::ArrayRef<Identifier> Names) {
     HasViews = true;
     ViewsNames = Names;
+  }
+  /// The `invalidates A, B;` directive: the parameters (or Self) that the
+  /// routine may reset or free, so that the pointers into them end.
+  bool hasInvalidatesClause() const { return HasInvalidates; }
+  llvm::ArrayRef<Identifier> getInvalidatesNames() const {
+    return InvalidatesNames;
+  }
+  void setInvalidates(llvm::ArrayRef<Identifier> Names) {
+    HasInvalidates = true;
+    InvalidatesNames = Names;
   }
   CallConv getCallConv() const { return CC; }
   void setCallConv(CallConv C) { CC = C; }

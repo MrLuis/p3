@@ -1103,16 +1103,29 @@ every block and keeps the memory for the next ones, and `Free` releases it:
 ```pascal
 uses arena;
 
-var A := TArena.Create;
-defer A.Free;
+var A: TArena owned := TArena.Create;       // freed when the routine ends
 var Node := specialize ArenaNew<PNode>(A);   // typed: the size is the type's
 var Buffer := A.Alloc(4096);             // raw bytes, size not checked
 A.Reset;                                 // Node and Buffer are gone
 ```
 
-A block is never freed on its own. **A pointer used after `Reset` or `Free` is
-not detected, under `--safe=verified` too**: the program reads dead or reused
-memory. While testing, set `A.Poison := True` to have `Reset` and `Free` fill
+A block is never freed on its own. Under `--safe=verified`, outside `unsafe`,
+a pointer from the arena is tied to it: the arena must be a local `owned`
+variable or a `borrowed` parameter, a block cannot go to `Dispose`, `FreeMem` or
+`ReallocMem`, and a pointer cannot be returned out of its arena's life (a
+function that returns one from a `borrowed` arena says `views A`, as
+`function Make(borrowed A: TArena): PNode; views A;`). A pointer variable
+used after its arena's `Reset`, `Free`, `move` or reassignment, on any path or
+in a later iteration of a loop, is an error unless it was assigned again. A
+routine that resets an arena it was given says `invalidates A`, as
+`procedure Clear(borrowed A: TArena); invalidates A;`. A pointer stays in
+local variables and in blocks of its own arena (a list or a tree): it cannot
+be stored in a global, a field, a `var` parameter, another arena's block or a
+closure, and it is passed only to `borrowed` parameters. `ArenaNew` refuses a
+type with a string, dynamic array or interface, and a raw `Alloc` block cannot
+be given a type outside `unsafe`. What is not followed: a pointer a routine
+receives while it resets the arena, and one passed through a procedural value.
+In `unsafe` code nothing is checked. While testing, set `A.Poison := True` to have `Reset` and `Free` fill
 the blocks with `$A5`, so a stale read gives that pattern instead of the old
 value (until the memory is used again). The arena does not finalize its blocks:
 clear a string, dynamic array or interface kept in one before that, or it leaks.

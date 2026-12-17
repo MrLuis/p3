@@ -32,8 +32,10 @@ void Checker::resolveSignature(RoutineDecl *R){
                       "make it a 'var' or 'const' parameter",
                   {P->getName().getRange()});
   }
-  if (!R->isFunction())
+  if (!R->isFunction()) {
+    checkInvalidatesClause(R);
     return;
+  }
   Type *ResultTy = errorType();
   if (!R->getResultTypeSpec()) {
     Diags.error(R->getName().Loc,
@@ -2551,6 +2553,8 @@ void Checker::checkVarArg(Expr *Arg, size_t I, const Identifier &Callee){
 /// Why routine R cannot be a procedural value (empty: it can). Nested
 /// routines can be passed to ISO procedural parameters (AllowNested).
 std::string Checker::notProceduralValue(RoutineDecl *R, bool AllowNested){
+  if (R->hasInvalidatesClause())
+    return "a routine that invalidates an arena cannot be a procedural value";
   if (R->getParent() && !AllowNested && !R->isLambda())
     return "only routines declared at program or unit level can be "
            "procedural values";

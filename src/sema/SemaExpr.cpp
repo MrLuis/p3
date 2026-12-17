@@ -71,6 +71,8 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
       checkStaleSpanUse(llvm::cast<VarDecl>(D), Id);
     if (llvm::cast<VarDecl>(D)->isOwned() && !llvm::cast<VarDecl>(D)->isAutoFree())
       ownedUse(llvm::cast<VarDecl>(D), Id.getRange());
+    else if (ArenaSeen && !W && T && T->isPointer())
+      arenaUse(llvm::cast<VarDecl>(D), Id.getRange());
     if (auto *RT = llvm::dyn_cast_or_null<RoutineType>(T)) {
       // A functional parameter without arguments is a call.
       if (RT->isFunction() && acceptsArgCount(RT->getParams(), 0))

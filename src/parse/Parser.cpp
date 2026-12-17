@@ -1633,6 +1633,23 @@ bool Parser::parseViewsClause(llvm::SmallVectorImpl<Identifier> &Names) {
   return expect(tok::semi, "after the 'views' clause");
 }
 
+// invalidates A, B; (or Self): the objects the routine may reset or free,
+// and with them the pointers into them.
+bool Parser::atInvalidatesClause() {
+  return isIdentifierNamed("invalidates") && peekToken().is(tok::identifier);
+}
+
+bool Parser::parseInvalidatesClause(llvm::SmallVectorImpl<Identifier> &Names) {
+  consumeToken(); // invalidates
+  do {
+    Identifier Id;
+    if (!expectIdentifier(Id, "a parameter name after 'invalidates'"))
+      return false;
+    Names.push_back(Id);
+  } while (tryConsume(tok::comma));
+  return expect(tok::semi, "after the 'invalidates' clause");
+}
+
 RoutineDecl *Parser::parseRoutineDecl(bool HeadingOnly) {
   if (!enterTreeLevel()) {
     consumeToken();
@@ -1719,14 +1736,19 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   llvm::StringRef ExternalName, LibraryName;
   Expr *LibraryExpr = nullptr, *NameExpr = nullptr;
   Hints H;
-  llvm::SmallVector<Identifier, 2> Views;
-  bool HasViews = false;
+  llvm::SmallVector<Identifier, 2> Views, Invalidates;
+  bool HasViews = false, HasInvalidates = false;
   while (LangOpts.Mode != LangMode::ISO) {
     if (parseSeparatedHint(H))
       continue;
     if (atViewsClause()) {
       HasViews = true;
       parseViewsClause(Views);
+      continue;
+    }
+    if (atInvalidatesClause()) {
+      HasInvalidates = true;
+      parseInvalidatesClause(Invalidates);
       continue;
     }
     if (Tok.is(tok::kw_inline)) {
@@ -1817,6 +1839,8 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
                                       HasParamList, ResultTS, nullptr, false);
     if (HasViews)
       R->setViews(Ctx.copyArray<Identifier>(Views));
+    if (HasInvalidates)
+      R->setInvalidates(Ctx.copyArray<Identifier>(Invalidates));
     R->setExternal(ExternalName);
     R->setLibraryName(LibraryName);
     R->setExternalExprs(LibraryExpr, NameExpr);
@@ -1849,6 +1873,8 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
       R->setResultName(ResultName);
       if (HasViews)
         R->setViews(Ctx.copyArray<Identifier>(Views));
+      if (HasInvalidates)
+        R->setInvalidates(Ctx.copyArray<Identifier>(Invalidates));
     }
     return R;
   };
@@ -1934,8 +1960,8 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   CallConv CC = CallConv::Default;
   SourceLocation InlineLoc;
   Hints H;
-  llvm::SmallVector<Identifier, 2> Views;
-  bool HasViews = false;
+  llvm::SmallVector<Identifier, 2> Views, Invalidates;
+  bool HasViews = false, HasInvalidates = false;
   while ((Tok.is(tok::identifier) && !startsStaticAssert()) ||
          Tok.is(tok::kw_inline)) {
     if (parseSeparatedHint(H))
@@ -1943,6 +1969,12 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
     if (atViewsClause()) {
       HasViews = true;
       if (!parseViewsClause(Views))
+        return nullptr;
+      continue;
+    }
+    if (atInvalidatesClause()) {
+      HasInvalidates = true;
+      if (!parseInvalidatesClause(Invalidates))
         return nullptr;
       continue;
     }
@@ -2019,6 +2051,8 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   R->addHints(H.Flags, H.Message);
   if (HasViews)
     R->setViews(Ctx.copyArray<Identifier>(Views));
+  if (HasInvalidates)
+    R->setInvalidates(Ctx.copyArray<Identifier>(Invalidates));
   if (Static && !InRecord) // a class's (Sema checks it is a class method)
     R->setStatic();
   return R;

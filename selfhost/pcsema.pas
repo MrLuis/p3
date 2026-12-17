@@ -1803,6 +1803,9 @@ begin
   end;
 end;
 
+procedure checkArenaCall(e: PNode); forward;
+procedure checkArenaEffects(e: PNode); forward;
+
 function check(e: PNode): PType;
 var
   t: PType;
@@ -1836,6 +1839,12 @@ begin
   e^.typ := t;
   if isManaged(t) then
     markUsesManaged;
+  if (e^.kind = nkCall) or (e^.kind = nkIndirectCall) then
+  begin
+    if t^.kind = tyPointer then
+      checkArenaCall(e);
+    checkArenaEffects(e);
+  end;
   check := t;
 end;
 
@@ -2390,6 +2399,9 @@ type
   TOwnedState = record
     valid, moved: int64; { bit i: variable i }
     entry: array[0..maxOwned - 1] of byte;
+    { a pointer variable followed for its arena (isArena): the arenas that
+      may have been reset, freed or moved since it was last assigned }
+    stale: array[0..maxOwned - 1] of byte;
   end;
   POwnedLoop = ^TOwnedLoop;
   TOwnedLoop = record
@@ -2420,6 +2432,20 @@ type
     loop: POwnedLoop;
     depth: longint;
     tryPart: POwnedTry;
+    { arena lifetimes: isArena[i] marks a local pointer variable followed
+      for the arena it points into (its state is stale); the arenas of the
+      routine (local owned variables, borrowed parameters and Self), at most
+      8, and where each was last reset }
+    isArena: array[0..maxOwned - 1] of boolean;
+    arenaVars: array[0..7] of PDecl;
+    arenaInv: array[0..7] of TLoc;
+    nArenas: longint;
+    arenasFull: boolean;
+    { in a loop: a use of pointer variable i after an arena was reset,
+      before it was known to point into it (decided when the loop ends) }
+    pending: array[0..maxOwned - 1] of byte;
+    pendingAt: array[0..maxOwned - 1] of TRange;
+    pendingSet: array[0..maxOwned - 1] of boolean;
   end;
 
   PPScope = ^PScope;
@@ -2433,6 +2459,12 @@ var
   { the scope of the variables declared in the statement sequence being
     checked, made when the first one is (see directSequence) }
   seqScope: PPScope;
+  { an arena (views with a pointer result, or invalidates) was declared }
+  arenaSeen: boolean;
+
+function arenaChecked(loc: TLoc): boolean; forward;
+procedure arenaEnded(v: PDecl; loc: TLoc); forward;
+procedure arenaLoopEnd(var l: TOwnedLoop; const back: TOwnedState); forward;
 
 procedure ownedClear(var st: TOwnedState);
 var
@@ -2441,7 +2473,10 @@ begin
   st.valid := 0;
   st.moved := 0;
   for i := 0 to maxOwned - 1 do
+  begin
     st.entry[i] := noLoop;
+    st.stale[i] := 0;
+  end;
 end;
 
 function ownedLive(const st: TOwnedState): boolean;
@@ -2456,8 +2491,11 @@ begin
   a.valid := a.valid or b.valid;
   a.moved := a.moved or b.moved;
   for i := 0 to maxOwned - 1 do
+  begin
     if b.entry[i] < a.entry[i] then
       a.entry[i] := b.entry[i];
+    a.stale[i] := a.stale[i] or b.stale[i];
+  end;
 end;
 
 { e, if it is an owned variable (in parentheses or not). }
@@ -2667,11 +2705,12 @@ begin
 end;
 
 { v := object }
-procedure ownedAssign(v: PDecl);
+procedure ownedAssign(v: PDecl; loc: TLoc);
 var
   i: longint;
   bit: int64;
 begin
+  arenaEnded(v, loc); { (the object it held ends) }
   i := ownedIndex(v);
   if i < 0 then
     exit;
@@ -2689,6 +2728,7 @@ var
   i: longint;
   bit: int64;
 begin
+  arenaEnded(v, loc);
   i := ownedIndex(v);
   if i < 0 then
     exit;
@@ -2719,7 +2759,7 @@ begin
   flow^.moveLoc[flow^.n] := 0;
   flow^.changed[flow^.n] := 0;
   flow^.n := flow^.n + 1;
-  ownedAssign(v); { nil: nothing to free, not moved }
+  ownedAssign(v, 0); { nil: nothing to free, not moved }
 end;
 
 procedure ownedLoopBegin(var l: TOwnedLoop);
@@ -2770,6 +2810,7 @@ begin
       ms('moved here');
       note(flow^.moveLoc[i]);
     end;
+  arenaLoopEnd(l, back);
   ownedJoinInto(back, before);
   ownedJoinInto(back, l.breaks);
   for i := 0 to flow^.n - 1 do
@@ -3792,6 +3833,30 @@ begin
   viewsMask := m;
 end;
 
+{ the parameters (bit i; Self: viewsSelfBit) that an invalidates directive
+  names: the objects the routine may reset or free }
+function invalidatesMask(r: PDecl): int64;
+var
+  m: int64;
+  i, k: longint;
+  id: PIdent;
+begin
+  m := 0;
+  if not r^.hasInvalidates then
+    exit(0);
+  for i := 0 to r^.invalidatesNames.count - 1 do
+  begin
+    id := PIdent(listGet(r^.invalidatesNames, i));
+    if nameStr(id^.name) = 'self' then
+      m := m or viewsSelfBit
+    else
+      for k := 0 to r^.params.count - 1 do
+        if PDecl(listGet(r^.params, k))^.ident.name = id^.name then
+          m := m or viewsParamBit(k);
+  end;
+  invalidatesMask := m;
+end;
+
 procedure checkSameBorrowing(declared, impl: PDecl; const at: TIdent);
 var
   i: longint;
@@ -3800,6 +3865,15 @@ begin
   if impl^.hasParamList and (viewsMask(declared) <> viewsMask(impl)) then
   begin
     ms('''views'' of ''');
+    maN(at.spelling);
+    ma(''' must be as in the declaration');
+    errR(at.loc, identRange(at));
+    noteDeclaredHere(declared);
+    exit;
+  end;
+  if impl^.hasParamList and (invalidatesMask(declared) <> invalidatesMask(impl)) then
+  begin
+    ms('''invalidates'' of ''');
     maN(at.spelling);
     ma(''' must be as in the declaration');
     errR(at.loc, identRange(at));
@@ -3840,6 +3914,15 @@ begin
     ms('the result of ''');
     maN(r^.ident.spelling);
     ma(''' may view only what ''views'' of ' + from + ' lists');
+    errR(loc, range);
+    noteDeclaredHere(base);
+    exit;
+  end;
+  if (invalidatesMask(r) and not invalidatesMask(base)) <> 0 then
+  begin
+    ms('''');
+    maN(r^.ident.spelling);
+    ma(''' may invalidate only what ''invalidates'' of ' + from + ' lists');
     errR(loc, range);
     noteDeclaredHere(base);
     exit;
@@ -4175,13 +4258,58 @@ var
 begin
   if not r^.hasViews then
     exit;
+  if (r^.resultType <> nil) and (r^.resultType^.kind = tyPointer) then
+  begin
+    { the arena a pointer is in: an object }
+    arenaSeen := true;
+    for i := 0 to r^.viewsNames.count - 1 do
+    begin
+      id := PIdent(listGet(r^.viewsNames, i));
+      if nameStr(id^.name) = 'self' then
+      begin
+        if not ((r^.ownerClass <> nil) and not r^.isStatic) then
+        begin
+          ms('''Self'' is not a parameter of ''');
+          maN(r^.ident.spelling);
+          ma('''');
+          errR(id^.loc, identRange(id^));
+        end;
+        continue;
+      end;
+      p := nil;
+      for k := 0 to r^.params.count - 1 do
+      begin
+        q := PDecl(listGet(r^.params, k));
+        if q^.ident.name = id^.name then
+          p := q;
+      end;
+      if p = nil then
+      begin
+        ms('''');
+        maN(id^.spelling);
+        ma(''' is not a parameter of ''');
+        maN(r^.ident.spelling);
+        ma('''');
+        errR(id^.loc, identRange(id^));
+      end
+      else if (p^.varType = nil) or (p^.varType^.kind <> tyClass) then
+      begin
+        ms('a pointer can be tied only to an object parameter (the arena), not ''');
+        maN(id^.spelling);
+        ma('''');
+        errR(id^.loc, identRange(id^));
+      end;
+    end;
+    exit;
+  end;
   if (r^.resultType = nil) or (r^.resultType^.kind <> tySpan) then
   begin
-    ms('''views'' is only for a function that returns a span');
+    ms('''views'' is only for a function that returns a span or a pointer');
     errR(r^.ident.loc, identRange(r^.ident));
     exit;
   end;
   for i := 0 to r^.viewsNames.count - 1 do
+
   begin
     id := PIdent(listGet(r^.viewsNames, i));
     if nameStr(id^.name) = 'self' then
@@ -4223,11 +4351,61 @@ begin
 end;
 
 { A routine that returns a span needs something to take it from. }
+procedure checkInvalidatesClause(r: PDecl);
+var
+  i, k: longint;
+  id: PIdent;
+  p, q: PDecl;
+begin
+  if not r^.hasInvalidates then
+    exit;
+  arenaSeen := true;
+  for i := 0 to r^.invalidatesNames.count - 1 do
+  begin
+    id := PIdent(listGet(r^.invalidatesNames, i));
+    if nameStr(id^.name) = 'self' then
+    begin
+      if not ((r^.ownerClass <> nil) and not r^.isStatic) then
+      begin
+        ms('''Self'' is not a parameter of ''');
+        maN(r^.ident.spelling);
+        ma('''');
+        errR(id^.loc, identRange(id^));
+      end;
+      continue;
+    end;
+    p := nil;
+    for k := 0 to r^.params.count - 1 do
+    begin
+      q := PDecl(listGet(r^.params, k));
+      if q^.ident.name = id^.name then
+        p := q;
+    end;
+    if p = nil then
+    begin
+      ms('''');
+      maN(id^.spelling);
+      ma(''' is not a parameter of ''');
+      maN(r^.ident.spelling);
+      ma('''');
+      errR(id^.loc, identRange(id^));
+    end
+    else if (p^.varType = nil) or (p^.varType^.kind <> tyClass) then
+    begin
+      ms('''invalidates'' needs an object parameter (the arena), not ''');
+      maN(id^.spelling);
+      ma('''');
+      errR(id^.loc, identRange(id^));
+    end;
+  end;
+end;
+
 procedure checkSpanResultDecl(r: PDecl);
 var
   i: longint;
 begin
   checkViewsClause(r);
+  checkInvalidatesClause(r);
   if (r^.resultType = nil) or (r^.resultType^.kind <> tySpan) then
     exit;
   if r^.isExternal or r^.isLambda or (r^.asyncType <> nil) or (r^.iterType <> nil) then
@@ -4341,6 +4519,825 @@ end;
   returned span, or one kept by a var parameter, must view what the caller
   keeps (a parameter's storage); a span kept in a local variable must not
   view a temporary, which ends with the statement. }
+{ Arena lifetimes (--safe=verified, outside unsafe): a pointer that a routine
+  with a views directive returns points into the arena (an object parameter
+  or Self) the directive names, and is bound to it as long as the arena
+  lasts. k: 0 none, 1 the arena is a borrowed parameter (or Self), which the
+  caller keeps, 2 a local owned variable, which ends with the routine. }
+type
+  TArenaBind = record
+    k: longint;
+    d: PDecl;
+    srcs: int64;
+    mask: byte; { the arenas (flow^.arenaVars) it is in }
+  end;
+
+function arenaChecked(loc: TLoc): boolean;
+begin
+  arenaChecked := (safeLevel = slVerified) and not isUnsafe(loc);
+end;
+
+{ Arena invalidation: Reset, Free and what a routine declares with
+  invalidates end the blocks of an arena: a pointer into it that is used
+  afterwards, on some path, is an error. Followed only in a program that has
+  an arena (a routine with views and a pointer result, or invalidates, was
+  declared). The state of a local pointer variable i is flow^.s.stale[i]: the
+  arenas (flow^.arenaVars, a bit each) that may have been reset, freed or
+  moved since it was last assigned. }
+
+{ does an object of type t (a class) have a method that invalidates Self? }
+function isArenaClass(t: PType): boolean;
+var
+  k: PType;
+  i: longint;
+  m: PDecl;
+begin
+  isArenaClass := false;
+  if (t = nil) or (t^.kind <> tyClass) then
+    exit;
+  k := t;
+  while k <> nil do
+  begin
+    for i := 0 to k^.classMembers.count - 1 do
+    begin
+      m := PDecl(listGet(k^.classMembers, i));
+      if (m^.kind = dkRoutine) and m^.hasInvalidates and
+         ((invalidatesMask(m) and viewsSelfBit) <> 0) then
+        exit(true);
+    end;
+    k := k^.classParent;
+  end;
+end;
+
+function arenaIndex(a: PDecl; add: boolean): longint;
+var
+  i: longint;
+begin
+  arenaIndex := -1;
+  if (flow = nil) or (a = nil) then
+    exit;
+  for i := 0 to flow^.nArenas - 1 do
+    if flow^.arenaVars[i] = a then
+      exit(i);
+  if not add then
+    exit;
+  if flow^.nArenas = 8 then
+  begin
+    if not flow^.arenasFull then
+    begin
+      ms('too many arenas in one routine to follow their pointers (at most 8)');
+      errR(a^.loc, identRange(a^.ident));
+    end;
+    flow^.arenasFull := true;
+    exit;
+  end;
+  flow^.arenaVars[flow^.nArenas] := a;
+  arenaIndex := flow^.nArenas;
+  flow^.nArenas := flow^.nArenas + 1;
+end;
+
+function arenaPtrIndex(v: PDecl): longint;
+var
+  i: longint;
+begin
+  arenaPtrIndex := -1;
+  if flow = nil then
+    exit;
+  for i := 0 to flow^.n - 1 do
+    if (flow^.vars[i] = v) and flow^.isArena[i] then
+      exit(i);
+end;
+
+{ the local pointer variable v is declared: follow it }
+procedure arenaTrackPtr(v: PDecl);
+var
+  i: longint;
+begin
+  if not arenaSeen or (flow = nil) or (v^.varType = nil) or
+     (v^.varType^.kind <> tyPointer) or (v^.varKind <> vkVariable) or
+     v^.isClassVar or ((v^.init <> nil) and not v^.isInitVar) then
+    exit;
+  if not arenaChecked(v^.loc) or (arenaPtrIndex(v) >= 0) or
+     (flow^.n >= maxOwned - 8) then
+    exit;
+  i := flow^.n;
+  flow^.n := flow^.n + 1;
+  flow^.vars[i] := v;
+  flow^.isNull[i] := false;
+  flow^.isArena[i] := true;
+  flow^.moveLoc[i] := 0;
+  flow^.changed[i] := 0;
+  flow^.pending[i] := 0;
+  flow^.pendingSet[i] := false;
+  flow^.s.stale[i] := 0;
+  flow^.s.entry[i] := noLoop;
+end;
+
+{ the arena a ends its blocks here: every pointer variable may now point
+  into it no more }
+procedure arenaInvalidate(a: PDecl; loc: TLoc);
+var
+  i, x: longint;
+  t: POwnedTry;
+begin
+  if flow = nil then
+    exit;
+  if not ownedLive(flow^.s) then
+    exit;
+  x := arenaIndex(a, true);
+  if x < 0 then
+    exit;
+  flow^.arenaInv[x] := loc;
+  for i := 0 to flow^.n - 1 do
+    if flow^.isArena[i] then
+    begin
+      flow^.s.stale[i] := byte(flow^.s.stale[i] or (1 shl x));
+      flow^.tick := flow^.tick + 1;
+      flow^.changed[i] := flow^.tick;
+    end;
+  t := flow^.tryPart;
+  while t <> nil do
+  begin
+    ownedJoinInto(t^.seen, flow^.s);
+    t := t^.prev;
+  end;
+end;
+
+{ the owned variable v ends the object it held (assigned, moved) }
+procedure arenaEnded(v: PDecl; loc: TLoc);
+begin
+  if not arenaSeen or (flow = nil) or not arenaChecked(v^.loc) or
+     not isArenaClass(v^.varType) then
+    exit;
+  if arenaIndex(v, true) >= 0 then
+    arenaInvalidate(v, loc);
+end;
+
+procedure diagStaleArena(v: PDecl; loc: TLoc; const r: TRange; hit: longint;
+                         isLoop: boolean);
+var
+  x: longint;
+begin
+  x := 0;
+  while (hit and (1 shl x)) = 0 do
+    x := x + 1;
+  ms('''');
+  maN(v^.ident.spelling);
+  ma(''' points into arena ''');
+  maN(flow^.arenaVars[x]^.ident.spelling);
+  ma(''', which ');
+  if isLoop then
+    ma('an earlier iteration of the loop may have')
+  else
+    ma('may have been');
+  ma(' reset, freed or moved');
+  if not isLoop then
+    ma(' since the pointer was made');
+  errR(loc, r);
+  if flow^.arenaInv[x] <> 0 then
+  begin
+    ms('reset, freed or moved here');
+    note(flow^.arenaInv[x]);
+  end;
+end;
+
+{ a use of the pointer variable v }
+procedure arenaUse(v: PDecl; r: TRange);
+var
+  i, d, bound, hit, maybe: longint;
+  bit: int64;
+  l: POwnedLoop;
+begin
+  if (curRoutine <> nil) and (v^.owner <> curRoutine) and arenaChecked(r.b) and
+     (v^.arenaKind <> 0) then
+  begin
+    { a nested routine or closure: the arena may end before it runs }
+    ms('''');
+    maN(v^.ident.spelling);
+    ma(''' points into arena ''');
+    maN(v^.arenaDecl^.ident.spelling);
+    ma(''' and cannot be used in a nested routine or closure');
+    errR(r.b, r);
+    exit;
+  end;
+  i := arenaPtrIndex(v);
+  if i < 0 then
+    exit;
+  if not ownedLive(flow^.s) or not arenaChecked(r.b) then
+    exit;
+  bound := v^.arenaMask;
+  hit := flow^.s.stale[i] and bound;
+  if hit <> 0 then
+  begin
+    diagStaleArena(v, r.b, r, hit, false);
+    flow^.s.stale[i] := byte(flow^.s.stale[i] and not hit); { reported once }
+    exit;
+  end;
+  if flow^.depth > 0 then
+  begin
+    maybe := flow^.s.stale[i] and not bound;
+    if maybe <> 0 then
+    begin
+      flow^.pending[i] := byte(flow^.pending[i] or maybe);
+      if not flow^.pendingSet[i] then
+      begin
+        flow^.pendingAt[i] := r;
+        flow^.pendingSet[i] := true;
+      end;
+    end;
+  end;
+  bit := int64(1) shl i;
+  d := flow^.depth;
+  l := flow^.loop;
+  while (l <> nil) and (d >= flow^.s.entry[i]) do
+  begin
+    if (l^.used and bit) = 0 then
+    begin
+      l^.used := l^.used or bit;
+      l^.entryUse[i] := r.b;
+    end;
+    l := l^.prev;
+    d := d - 1;
+  end;
+end;
+
+{ the pointer variable v is assigned: it holds a block of a live arena }
+procedure arenaAssigned(v: PDecl);
+var
+  i: longint;
+begin
+  i := arenaPtrIndex(v);
+  if i < 0 then
+    exit;
+  if not ownedLive(flow^.s) then
+    exit;
+  flow^.s.stale[i] := 0;
+  ownedChanged(i);
+end;
+
+{ the loop l ends: a pointer that an iteration may leave in an arena that a
+  later iteration resets, used as the iteration found it }
+procedure arenaLoopEnd(var l: TOwnedLoop; const back: TOwnedState);
+var
+  i, bound: longint;
+  v: PDecl;
+  r: TRange;
+begin
+  for i := 0 to flow^.n - 1 do
+  begin
+    if not flow^.isArena[i] then
+      continue;
+    v := flow^.vars[i];
+    bound := v^.arenaMask;
+    if ((l.used and (int64(1) shl i)) <> 0) and ((back.stale[i] and bound) <> 0) then
+    begin
+      diagStaleArena(v, l.entryUse[i], makeRange(l.entryUse[i], l.entryUse[i]),
+                     back.stale[i] and bound, true);
+      flow^.pending[i] := 0;
+    end
+    else if (flow^.depth = 1) and ((flow^.pending[i] and bound) <> 0) then
+    begin
+      r := flow^.pendingAt[i];
+      diagStaleArena(v, r.b, r, flow^.pending[i] and bound, true);
+    end;
+    if flow^.depth = 1 then
+    begin
+      flow^.pending[i] := 0;
+      flow^.pendingSet[i] := false;
+    end;
+  end;
+end;
+
+
+procedure noArena(var o: TArenaBind);
+begin
+  o.k := 0;
+  o.d := nil;
+  o.srcs := 0;
+  o.mask := 0;
+end;
+
+procedure joinArena(var a: TArenaBind; const b: TArenaBind);
+var
+  s: int64;
+  m: byte;
+begin
+  if b.k = 0 then
+    exit;
+  s := a.srcs or b.srcs;
+  m := a.mask or b.mask;
+  if b.k > a.k then
+    a := b;
+  a.srcs := s;
+  a.mask := m;
+end;
+
+{ (the arena o.d gets a bit among the routine's arenas) }
+procedure setArenaMask(var o: TArenaBind);
+var
+  x: longint;
+begin
+  x := arenaIndex(o.d, true);
+  if x >= 0 then
+    o.mask := byte(1 shl x);
+end;
+
+{ The arena that the object obj, named by a views directive, is: a local
+  owned variable or a borrowed parameter, else (report) an error. }
+procedure arenaOfObject(obj: PNode; report: boolean; var o: TArenaBind);
+var
+  v: PDecl;
+begin
+  noArena(o);
+  while (obj <> nil) and (obj^.kind = nkParen) do
+    obj := obj^.inner;
+  v := nil;
+  if (obj <> nil) and (obj^.kind = nkNameRef) and (obj^.refWith = nil) and
+     (obj^.refDecl <> nil) and (obj^.refDecl^.kind = dkVar) then
+    v := obj^.refDecl;
+  if (v <> nil) and (curRoutine <> nil) and (curRoutine^.selfVar <> nil) and
+     (v = curRoutine^.selfVar) then
+  begin
+    o.k := 1; { (Self: the caller keeps the object) }
+    o.d := v;
+    o.srcs := viewsSelfBit;
+    setArenaMask(o);
+    exit;
+  end;
+  if (v <> nil) and (curRoutine <> nil) and (v^.owner = curRoutine) then
+  begin
+    if (v^.varKind in [vkValueParam, vkConstParam]) and v^.isBorrowedParam and
+       not v^.isScopedParam then
+    begin
+      o.k := 1;
+      o.d := v;
+      o.srcs := srcBit(v);
+      setArenaMask(o);
+      exit;
+    end;
+    if (v^.varKind = vkVariable) and v^.isOwned and
+       ((v^.init = nil) or v^.isInitVar) and not v^.isClassVar then
+    begin
+      o.k := 2;
+      o.d := v;
+      setArenaMask(o);
+      exit;
+    end;
+  end;
+  if report and (obj <> nil) then
+  begin
+    ms('the arena of this pointer cannot be followed: use a local ''owned'' ' +
+       'variable or a ''borrowed'' parameter (or ''unsafe'')');
+    errR(obj^.b, nodeRange(obj));
+  end;
+end;
+
+{ The arena the pointer value e points into (none: not known to). }
+procedure arenaOf(e: PNode; var o: TArenaBind); forward;
+
+{ the arena of the block that the place e (N^.F, N^.A[I], N^) is in: the
+  arena of the pointer N it is reached through (none: not in a block) }
+procedure arenaOfBlock(e: PNode; var o: TArenaBind);
+begin
+  noArena(o);
+  while e <> nil do
+  begin
+    if e^.kind = nkParen then
+      e := e^.inner
+    else if e^.kind = nkDeref then
+    begin
+      arenaOf(e^.inner, o);
+      exit;
+    end
+    else if (e^.kind = nkField) or (e^.kind = nkIndex) then
+      e := e^.base
+    else
+      exit;
+  end;
+end;
+
+var
+  rawCasts: TPtrList; { typecasts of a raw block reported }
+
+procedure arenaOf(e: PNode; var o: TArenaBind);
+var
+  rd: PDecl;
+  r, base, op: PNode;
+  i: longint;
+  a: TArenaBind;
+  views: int64;
+  a0: PNode;
+  seen: boolean;
+begin
+  noArena(o);
+  while (e <> nil) and (e^.kind = nkParen) do
+    e := e^.inner;
+  if e = nil then
+    exit;
+  case e^.kind of
+    nkNameRef:
+      if (e^.refWith = nil) and (e^.refDecl <> nil) and (e^.refDecl^.kind = dkVar) then
+      begin
+        o.k := e^.refDecl^.arenaKind;
+        o.d := e^.refDecl^.arenaDecl;
+        o.srcs := e^.refDecl^.arenaSrcs;
+        o.mask := e^.refDecl^.arenaMask;
+      end;
+    nkField, nkIndex, nkDeref: { a pointer read from a block: in its arena }
+      if (e^.typ <> nil) and (e^.typ^.kind = tyPointer) then
+        arenaOfBlock(e, o);
+    nkCondExpr:
+      begin
+        arenaOf(e^.ceThen, o);
+        arenaOf(e^.ceElse, a);
+        joinArena(o, a);
+      end;
+    nkAddrOf:
+      begin
+        { the address of a part of a block: @N^.F, @N^.A[I] }
+        op := e^.inner;
+        while true do
+        begin
+          while op^.kind = nkParen do
+            op := op^.inner;
+          if op^.kind = nkDeref then
+          begin
+            arenaOf(op^.inner, o);
+            exit;
+          end;
+          base := nil;
+          if op^.kind = nkField then
+            base := op^.base
+          else if op^.kind = nkIndex then
+            base := op^.base;
+          if base = nil then
+            exit;
+          if (base^.typ <> nil) and (base^.typ^.kind = tyPointer) then
+          begin
+            arenaOf(base, o);
+            exit;
+          end;
+          op := base;
+        end;
+      end;
+    nkCall:
+      begin
+        rd := e^.callDecl;
+        if (rd <> nil) and (rd^.kind = dkType) then { a typecast }
+        begin
+          if (e^.args.count = 1) and (e^.typ <> nil) and (e^.typ^.kind = tyPointer) then
+          begin
+            arenaOf(PNode(listGet(e^.args, 0)), o);
+            a0 := PNode(listGet(e^.args, 0));
+            if (o.k <> 0) and (a0^.typ <> nil) and (a0^.typ^.kind = tyPointer) and
+               a0^.typ^.untyped and not e^.typ^.untyped and arenaChecked(e^.b) then
+            begin
+              seen := false;
+              for i := 0 to rawCasts.count - 1 do
+                if listGet(rawCasts, i) = e then
+                  seen := true;
+              if not seen then
+              begin
+                listAdd(rawCasts, e);
+                ms('a raw block of arena ''');
+                maN(o.d^.ident.spelling);
+                ma(''' cannot be given a type: use ArenaNew, or ''unsafe''');
+                errR(e^.b, nodeRange(e));
+              end;
+            end;
+          end;
+          exit;
+        end;
+        if (rd = nil) or (rd^.kind <> dkRoutine) or not rd^.hasViews or
+           (rd^.resultType = nil) or (rd^.resultType^.kind <> tyPointer) then
+          exit;
+        views := viewsMask(rd);
+        if (e^.callWith <> nil) and ((views and viewsSelfBit) <> 0) and
+           (curRoutine <> nil) and (curRoutine^.selfVar <> nil) then
+        begin
+          o.k := 1; { (an own method: its object) }
+          o.d := curRoutine^.selfVar;
+          o.srcs := viewsSelfBit;
+          setArenaMask(o);
+        end;
+        for i := 0 to e^.args.count - 1 do
+          if i < rd^.params.count then
+            if (PDecl(listGet(rd^.params, i))^.varType <> nil) and
+               (PDecl(listGet(rd^.params, i))^.varType^.kind = tyClass) and
+               ((views and viewsParamBit(i)) <> 0) then
+            begin
+              arenaOfObject(PNode(listGet(e^.args, i)), false, a);
+              joinArena(o, a);
+            end;
+      end;
+    nkIndirectCall:
+      begin
+        r := e^.calleeExpr;
+        rd := nil;
+        if (r <> nil) and (r^.kind = nkField) then
+          rd := r^.fieldDecl;
+        if (rd = nil) or (rd^.kind <> dkRoutine) or not rd^.hasViews or
+           (rd^.resultType = nil) or (rd^.resultType^.kind <> tyPointer) then
+          exit;
+        views := viewsMask(rd);
+        if (views and viewsSelfBit) <> 0 then
+          arenaOfObject(r^.base, false, o);
+        for i := 0 to e^.args.count - 1 do
+          if i < rd^.params.count then
+            if (PDecl(listGet(rd^.params, i))^.varType <> nil) and
+               (PDecl(listGet(rd^.params, i))^.varType^.kind = tyClass) and
+               ((views and viewsParamBit(i)) <> 0) then
+            begin
+              arenaOfObject(PNode(listGet(e^.args, i)), false, a);
+              joinArena(o, a);
+            end;
+      end;
+  end;
+end;
+
+{ A call of a routine that returns a pointer tied to an arena. }
+procedure checkArenaCall(e: PNode);
+var
+  rd: PDecl;
+  r: PNode;
+  i: longint;
+  views: int64;
+  o: TArenaBind;
+begin
+  if not arenaChecked(e^.b) then
+    exit;
+  rd := nil;
+  r := nil;
+  if e^.kind = nkCall then
+    rd := e^.callDecl
+  else
+  begin
+    r := e^.calleeExpr;
+    if (r <> nil) and (r^.kind = nkField) then
+      rd := r^.fieldDecl;
+  end;
+  if (rd = nil) or (rd^.kind <> dkRoutine) or not rd^.hasViews or
+     (rd^.resultType = nil) or (rd^.resultType^.kind <> tyPointer) then
+    exit;
+  if (rd^.resultType^.pointee <> nil) and not rd^.resultType^.untyped and
+     isManaged(rd^.resultType^.pointee) then
+  begin
+    ms('a block of this type holds a string, dynamic array or interface, ' +
+       'which an arena would never release: allocate it with New');
+    errR(e^.b, nodeRange(e));
+  end;
+  views := viewsMask(rd);
+  if (r <> nil) and ((views and viewsSelfBit) <> 0) then
+    arenaOfObject(r^.base, true, o);
+  for i := 0 to e^.args.count - 1 do
+    if i < rd^.params.count then
+      if (PDecl(listGet(rd^.params, i))^.varType <> nil) and
+         (PDecl(listGet(rd^.params, i))^.varType^.kind = tyClass) and
+         ((views and viewsParamBit(i)) <> 0) then
+        arenaOfObject(PNode(listGet(e^.args, i)), true, o);
+end;
+
+{ The pointer value is stored in target (nil: returned). }
+procedure checkArenaStore(value, target: PNode);
+var
+  o, t: TArenaBind;
+  tv: PDecl;
+  returned: boolean;
+  name: PName;
+begin
+  if not arenaChecked(value^.b) then
+    exit;
+  arenaOf(value, o);
+  { a raw block given a type: ArenaNew takes it from the type }
+  if (target <> nil) and (value^.typ <> nil) and (value^.typ^.kind = tyPointer) and
+     (target^.typ <> nil) and (target^.typ^.kind = tyPointer) and
+     (o.k <> 0) and value^.typ^.untyped and not target^.typ^.untyped then
+  begin
+    ms('a raw block of arena ''');
+    maN(o.d^.ident.spelling);
+    ma(''' cannot be given a type: use ArenaNew, or ''unsafe''');
+    errR(value^.b, nodeRange(value));
+    exit;
+  end;
+  if o.k = 0 then
+    exit;
+  tv := nil;
+  if target <> nil then
+  begin
+    while target^.kind = nkParen do
+      target := target^.inner;
+    if (target^.kind = nkNameRef) and (target^.refWith = nil) and
+       (target^.refDecl <> nil) and (target^.refDecl^.kind = dkVar) then
+      tv := target^.refDecl;
+  end;
+  name := o.d^.ident.spelling;
+  returned := (target = nil) or ((tv <> nil) and (tv^.varKind = vkResult));
+  if (tv <> nil) and (tv^.varKind = vkResult) then { (read back: Result^.F) }
+  begin
+    if o.k > tv^.arenaKind then
+    begin
+      tv^.arenaKind := o.k;
+      tv^.arenaDecl := o.d;
+    end;
+    tv^.arenaSrcs := tv^.arenaSrcs or o.srcs;
+    tv^.arenaMask := tv^.arenaMask or o.mask;
+  end;
+  if not returned then
+  begin
+    if (tv <> nil) and (tv^.owner = curRoutine) and not tv^.isClassVar and
+       (tv^.varKind = vkVariable) and ((tv^.init = nil) or tv^.isInitVar) then
+    begin
+      arenaTrackPtr(tv); { (if it was not, where it was declared) }
+      if arenaPtrIndex(tv) < 0 then
+      begin
+        ms('too many pointer variables in this routine to follow their arenas');
+        errR(value^.b, nodeRange(value));
+      end;
+      if o.k > tv^.arenaKind then
+      begin
+        tv^.arenaKind := o.k;
+        tv^.arenaDecl := o.d;
+      end;
+      tv^.arenaSrcs := tv^.arenaSrcs or o.srcs;
+      tv^.arenaMask := tv^.arenaMask or o.mask;
+      exit;
+    end;
+    { into a block: it must be one of the same arena }
+    noArena(t);
+    if tv = nil then
+      arenaOfBlock(target, t);
+    if t.k <> 0 then
+    begin
+      if (longint(o.mask) and not longint(t.mask)) <> 0 then
+      begin
+        ms('this pointer points into arena ''');
+        maN(name);
+        ma(''', but it is stored in a block of arena ''');
+        maN(t.d^.ident.spelling);
+        ma('''');
+        errR(value^.b, nodeRange(value));
+      end;
+      exit;
+    end;
+    ms('this pointer points into arena ''');
+    maN(name);
+    ma(''' and cannot be stored here: keep it in a local variable, or in a ' +
+       'block of the same arena');
+    errR(value^.b, nodeRange(value));
+    exit;
+  end;
+  if o.k = 2 then
+  begin
+    ms('this pointer points into arena ''');
+    maN(name);
+    ma(''', a local variable that ends with the routine, so it cannot be returned');
+    errR(value^.b, nodeRange(value));
+    exit;
+  end;
+  if (curRoutine = nil) or not curRoutine^.hasViews or
+     ((o.srcs and not viewsMask(curRoutine)) <> 0) then
+  begin
+    ms('this pointer points into arena ''');
+    maN(name);
+    ma(''', which the caller keeps: say ''views ');
+    maN(name);
+    ma(''' for the function to return it');
+    errR(value^.b, nodeRange(value));
+  end;
+end;
+
+{ A block of an arena is not freed on its own. }
+procedure checkArenaFree(arg: PNode);
+var
+  o: TArenaBind;
+begin
+  if (arg = nil) or not arenaChecked(arg^.b) then
+    exit;
+  arenaOf(arg, o);
+  if o.k = 0 then
+    exit;
+  ms('this pointer points into arena ''');
+  maN(o.d^.ident.spelling);
+  ma(''': a block is freed with its arena, not on its own');
+  errR(arg^.b, nodeRange(arg));
+end;
+
+{ the arena the expression obj (named by invalidates) is, and this call ends
+  it; nil: Self. A caller that keeps the arena must be told. }
+procedure arenaEnds(obj: PNode; const where: TRange);
+var
+  o: TArenaBind;
+  name: PName;
+begin
+  noArena(o);
+  if obj <> nil then
+    arenaOfObject(obj, false, o)
+  else if (curRoutine <> nil) and (curRoutine^.ownerClass <> nil) and
+          (curRoutine^.selfVar <> nil) then
+  begin
+    o.k := 1;
+    o.d := curRoutine^.selfVar;
+    o.srcs := viewsSelfBit;
+  end;
+  if o.k = 0 then
+    exit;
+  if (o.k = 1) and ((curRoutine = nil) or
+     ((o.srcs and not invalidatesMask(curRoutine)) <> 0)) then
+  begin
+    name := o.d^.ident.spelling;
+    ms('this call may reset or free arena ''');
+    maN(name);
+    ma(''', which the caller keeps: say ''invalidates ');
+    maN(name);
+    ma(''' for the routine');
+    errR(where.b, where);
+    exit;
+  end;
+  arenaInvalidate(o.d, where.b);
+end;
+
+{ a call of r (base: its object, implicit: on Self) }
+procedure arenaEffects(r: PDecl; base: PNode; implicit: boolean;
+                       const args: TPtrList; const where: TRange);
+var
+  inv: int64;
+  recv: PType;
+  i: longint;
+  p: PDecl;
+  a: PNode;
+  o: TArenaBind;
+begin
+  if not arenaSeen or (r = nil) or not arenaChecked(where.b) then
+    exit;
+  { a pointer into an arena is passed only to a borrowed parameter }
+  for i := 0 to args.count - 1 do
+    if i < r^.params.count then
+    begin
+      p := PDecl(listGet(r^.params, i));
+      a := PNode(listGet(args, i));
+      if p^.isBorrowedParam or p^.isScopedParam or (a^.typ = nil) or
+         (a^.typ^.kind <> tyPointer) then
+        continue;
+      arenaOf(a, o);
+      if o.k <> 0 then
+      begin
+        ms('this pointer points into arena ''');
+        maN(o.d^.ident.spelling);
+        ma(''': it can be passed only to a ''borrowed'' parameter');
+        errR(a^.b, nodeRange(a));
+      end;
+    end;
+  inv := invalidatesMask(r);
+  recv := nil;
+  if base <> nil then
+    recv := base^.typ
+  else if implicit and (curRoutine <> nil) and (curRoutine^.selfVar <> nil) then
+    recv := curRoutine^.selfVar^.varType;
+  if (recv <> nil) and isArenaClass(recv) and
+     ((r^.objMethod = obFree) or (nameStr(r^.ident.name) = 'destroy')) then
+    inv := inv or viewsSelfBit; { Free calls Destroy }
+  if inv = 0 then
+    exit;
+  if (inv and viewsSelfBit) <> 0 then
+  begin
+    if base <> nil then
+      arenaEnds(base, where)
+    else if implicit then
+      arenaEnds(nil, where);
+  end;
+  for i := 0 to args.count - 1 do
+    if i < r^.params.count then
+      if (PDecl(listGet(r^.params, i))^.varType <> nil) and
+         (PDecl(listGet(r^.params, i))^.varType^.kind = tyClass) and
+         ((inv and viewsParamBit(i)) <> 0) then
+        arenaEnds(PNode(listGet(args, i)), where);
+end;
+
+{ a call that is an expression, or a method call statement }
+procedure checkArenaEffects(e: PNode);
+var
+  r: PNode;
+  rd: PDecl;
+begin
+  if not arenaSeen then
+    exit;
+  if e^.kind = nkCall then
+  begin
+    if (e^.callDecl <> nil) and (e^.callDecl^.kind = dkRoutine) then
+      arenaEffects(e^.callDecl, nil, e^.callWith <> nil, e^.args, nodeRange(e));
+  end
+  else if e^.kind = nkIndirectCall then
+  begin
+    r := e^.calleeExpr;
+    if (r <> nil) and (r^.kind = nkField) then
+    begin
+      rd := r^.fieldDecl;
+      if (rd <> nil) and (rd^.kind = dkRoutine) then
+        arenaEffects(rd, r^.base, false, e^.args, nodeRange(e));
+    end;
+  end;
+end;
+
 procedure checkSpanStore(value, target: PNode);
 var
   o: TSpanOrigin;
@@ -10351,7 +11348,10 @@ begin
     end;
   end;
   if not r^.isFunction then
+  begin
+    checkInvalidatesClause(r);
     exit;
+  end;
   resultTy := errorType;
   if r^.resultSpec = nil then
   begin
@@ -10561,6 +11561,8 @@ var
   p: PDecl;
 begin
   notProceduralValue := '';
+  if r^.hasInvalidates then
+    exit('a routine that invalidates an arena cannot be a procedural value');
   if (r^.parent <> nil) and not allowNested and not r^.isLambda then
     exit('only routines declared at program or unit level can be ' +
          'procedural values');
@@ -13831,16 +14833,25 @@ begin
   blockFlow.loop := nil;
   blockFlow.depth := 0;
   blockFlow.tryPart := nil;
+  blockFlow.nArenas := 0;
+  blockFlow.arenasFull := false;
   ownedClear(blockFlow.s);
   blockFlow.s.valid := liveBit;
   for i := 0 to maxOwned - 1 do
+  begin
     blockFlow.isNull[i] := false;
+    blockFlow.isArena[i] := false;
+    blockFlow.pending[i] := 0;
+    blockFlow.pendingSet[i] := false;
+  end;
   flow := @blockFlow;
   for i := 0 to b^.decls.count - 1 do
   begin
     d := PDecl(listGet(b^.decls, i));
     if (d^.kind = dkVar) and d^.isOwned and not d^.isAutoFree then
-      ownedDeclare(d);
+      ownedDeclare(d)
+    else if d^.kind = dkVar then
+      arenaTrackPtr(d);
   end;
   savedNullSafe := nullSafeHere;
   savedNilPointers := nilPointersHere;

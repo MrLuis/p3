@@ -748,6 +748,8 @@ begin
   end;
   arg := PNode(listGet(s^.args, 0));
   t := check(arg);
+  if not isNew and (t^.kind = tyPointer) then
+    checkArenaFree(arg);
   if not isError(t) then
   begin
     if t^.kind <> tyPointer then
@@ -1428,6 +1430,8 @@ begin
   case k of
     bkGetMem, bkReallocMem:
       begin
+        if k = bkReallocMem then
+          checkArenaFree(a[0]);
         expectArg(0, (t[0]^.kind = tyPointer) and isVariableReference(a[0]),
                   'a pointer variable');
         expectArg(1, isIntegerLike(t[1]), 'an integer size');
@@ -1456,6 +1460,7 @@ begin
       end;
     bkFreeMem:
       begin
+        checkArenaFree(a[0]);
         expectArg(0, t[0]^.kind = tyPointer, 'a pointer');
         if (t[0]^.kind = tyPointer) and nilPointersHere then
         begin
@@ -4575,6 +4580,8 @@ begin
           diagMoveOnlyCopy(a0, t);
           if not isError(t) and (t^.kind = tySpan) then
             checkSpanStore(a0, nil);
+          if not isError(t) and (t^.kind = tyPointer) then
+            checkArenaStore(a0, nil);
           checkLambdaEscape(a0, false);
           if anyNullSafety and not isError(t) and (curRoutine^.resultVar <> nil) then
           begin
@@ -4628,6 +4635,7 @@ begin
     { Turbo/FPC: a function result may be discarded }
     orderArgs(d^.params, s^.args, s^.callee);
     checkCallArgs(d^.params, d, s^.callee, s^.args, nodeRange(s));
+    arenaEffects(d, nil, s^.callWith <> nil, s^.args, nodeRange(s));
     { a constructor's call of another of its class (on Self): that one sets
       the fields }
     if nullSafeHere and (d^.methodKind = mtConstructor) and (curRoutine <> nil) and
@@ -5751,6 +5759,13 @@ begin
   if not isError(valueTy) and (valueTy^.kind = tySpan) and
      (targetTy^.kind = tySpan) then
     checkSpanStore(s^.value, target);
+  if not isError(valueTy) and (valueTy^.kind = tyPointer) and
+     (targetTy^.kind = tyPointer) then
+    checkArenaStore(s^.value, target);
+  if arenaSeen and (targetTy^.kind = tyPointer) and (target^.kind = nkNameRef) and
+     (target^.refWith = nil) and (target^.refDecl <> nil) and
+     (target^.refDecl^.kind = dkVar) then
+    arenaAssigned(target^.refDecl);
   { A borrowed value may be copied only into a local variable (not a scope
     one: a closure's frame is not counted), which then holds it. }
   if not isError(valueTy) then
@@ -5822,7 +5837,7 @@ begin
     errR(s^.value^.b, nodeRange(s^.value));
   end;
   if ownedV <> nil then
-    ownedAssign(ownedV);
+    ownedAssign(ownedV, s^.assignLoc);
   if s^.value^.kind = nkAddrOf then { a lambda: where it is kept }
   begin
     tv := nil;
@@ -6089,7 +6104,9 @@ begin
     if inlineVars <> nil then
       listAdd(inlineVars^, v);
     if v^.isOwned and not v^.isAutoFree then
-      ownedDeclare(v);
+      ownedDeclare(v)
+    else
+      arenaTrackPtr(v);
     if isNullTrackedType(t) then { (nil until assigned) }
       nullTrack(v, true, false);
   end;
@@ -7772,6 +7789,7 @@ begin
             bodyEnd.valid := (bodyEnd.valid and not bit) or (st.valid and bit);
             bodyEnd.moved := (bodyEnd.moved and not bit) or (st.moved and bit);
             bodyEnd.entry[i] := st.entry[i];
+            bodyEnd.stale[i] := st.stale[i];
           end;
         flow^.s := bodyEnd;
       end;
@@ -8091,6 +8109,7 @@ begin
           rt := checkMethodCall(s^.calleeExpr);
           if rt <> nil then
             s^.calleeExpr^.typ := rt;
+          checkArenaEffects(s^.calleeExpr);
           if (rt <> nil) and (rt^.kind = tyTask) and isAsyncCall(s^.calleeExpr) and
              (s^.calleeExpr^.calleeExpr^.kind = nkField) then
             warnDanglingTask(s^.calleeExpr^.calleeExpr^.fieldName,
@@ -8214,7 +8233,9 @@ begin
         if spanHolders.count > 0 then
           checkStaleSpanUse(d, e^.ref);
         if d^.isOwned and not d^.isAutoFree then
-          ownedUse(d, identRange(e^.ref));
+          ownedUse(d, identRange(e^.ref))
+        else if arenaSeen and (w = nil) and (t <> nil) and (t^.kind = tyPointer) then
+          arenaUse(d, identRange(e^.ref));
         if (t <> nil) and (t^.kind = tyRoutine) then
         begin
           { a functional parameter without arguments is a call }

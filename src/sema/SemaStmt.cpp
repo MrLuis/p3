@@ -371,6 +371,8 @@ void Checker::visitVarDeclStmt(VarDeclStmt *S){
       InlineVars->push_back(V);
     if (V->isOwned() && !V->isAutoFree())
       ownedDeclare(V);
+    else
+      arenaTrackPtr(V);
     if (isNullTrackedType(T)) // (nil until assigned)
       nullTrack(V, true, false);
   }
@@ -651,6 +653,8 @@ void Checker::visitProcCallStmtBody(ProcCallStmt *S){
       diagMoveOnlyCopy(Args[0], T);
       if (!T->isError() && T->isSpan())
         checkSpanStore(Args[0], nullptr);
+      if (!T->isError() && T->isPointer())
+        checkArenaStore(Args[0], nullptr);
       checkLambdaEscape(Args[0], /*Local=*/false);
       if (anyNullSafety() && !T->isError())
         if (VarDecl *Res = CurRoutine->getResultVar()) {
@@ -708,6 +712,8 @@ void Checker::visitProcCallStmtBody(ProcCallStmt *S){
       R && (R->isProcedure() || !isISO())) { // TP: discard a function result
     checkCallArgs(R, Callee, orderedArgs(S, R->getParams(), Callee),
                   S->getRange());
+    arenaEffects(R, nullptr, S->getWith() != nullptr, S->getArgs(),
+                 S->getRange());
     // A constructor's call of another of its class (on Self): that one
     // sets the fields.
     if (NullSafeHere && R->isConstructor() && CurRoutine &&
@@ -820,6 +826,7 @@ void Checker::visitIndirectCallStmt(IndirectCallStmt *S){
     Type *T = checkMethodCall(Call);
     if (T)
       Call->setType(T);
+    checkArenaEffects(Call);
     if (T && T->isTask() && isAsyncCall(Call))
       if (auto *F = llvm::dyn_cast<FieldExpr>(Call->getCallee()))
         warnDanglingTask(F->getField(), Call->getRange());
@@ -1052,6 +1059,12 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
   // A span: what it views must last as long as where it is kept.
   if (!ValueTy->isError() && ValueTy->isSpan() && TargetTy->isSpan())
     checkSpanStore(S->getValue(), Target);
+  if (!ValueTy->isError() && ValueTy->isPointer() && TargetTy->isPointer())
+    checkArenaStore(S->getValue(), Target);
+  if (ArenaSeen && TargetTy->isPointer())
+    if (auto *TN = llvm::dyn_cast<NameRefExpr>(Target); TN && !TN->getWith())
+      if (auto *TV = llvm::dyn_cast_or_null<VarDecl>(TN->getDecl()))
+        arenaAssigned(TV);
   // A borrowed value may be copied only into a local variable (not a scope
   // one: a closure's frame is not counted), which then holds it.
   if (!ValueTy->isError()) {
@@ -1100,7 +1113,7 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
                     OF->getName().Spelling + "'",
                 {S->getValue()->getRange()});
   if (OwnedV)
-    ownedAssign(OwnedV);
+    ownedAssign(OwnedV, S->getAssignLoc());
   if (llvm::isa<AddrOfExpr>(S->getValue())) { // a lambda: where it is kept
     auto *TN = llvm::dyn_cast<NameRefExpr>(Target);
     auto *TV = TN ? llvm::dyn_cast_or_null<VarDecl>(TN->getDecl()) : nullptr;
@@ -1177,6 +1190,7 @@ void Checker::visitTryStmt(TryStmt *S){
             BodyEnd.Valid = (BodyEnd.Valid & ~Bit) | (Out.Valid & Bit);
             BodyEnd.Moved = (BodyEnd.Moved & ~Bit) | (Out.Moved & Bit);
             BodyEnd.Entry[I] = Out.Entry[I];
+            BodyEnd.Stale[I] = Out.Stale[I];
           }
         Flow->S = BodyEnd;
       }
