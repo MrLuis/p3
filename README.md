@@ -447,7 +447,9 @@ end;
 A forward or interface declaration and its implementation must agree on the
 modifiers (an implementation that omits the parameter list is fine). An
 override, or a method that implements an interface method, keeps them, and may
-add them.
+add them. So does a routine, method or procedural value given to a procedural
+type: one declared without `borrowed` cannot be used where the type has it. A
+lambda takes the modifiers of the type it is written for.
 
 Under `--safe=verified`, a borrowed value (or a local holding one) can only be
 passed to a `borrowed` parameter, outside `unsafe`: any other routine might

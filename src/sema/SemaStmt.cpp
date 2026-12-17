@@ -1126,12 +1126,14 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
   checkWideToChar(TargetTy, S->getValue());
   if (!isAssignable(TargetTy, ValueTy) &&
       !isCharSpanLiteral(TargetTy, S->getValue()) &&
-      !convertImplicitly(S->getValue(), TargetTy))
+      !convertImplicitly(S->getValue(), TargetTy)) {
+    if (!diagDroppedBorrowing(S->getAssignLoc(), S->getValue()->getRange(),
+                              TargetTy, ValueTy))
     Diags.error(S->getAssignLoc(),
                 "assigning to " + quoted(TargetTy) +
                     " from incompatible type " + quoted(ValueTy),
                 {Target->getRange(), S->getValue()->getRange()});
-  else {
+  } else {
     checkSpanWritable(TargetTy, S->getValue(), S->getAssignLoc());
     if (anyNullSafety()) {
     Decl *TD = nullDeclOf(Target);

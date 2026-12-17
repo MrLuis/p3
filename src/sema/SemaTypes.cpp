@@ -262,7 +262,11 @@ bool Checker::isAssignable(Type *Target, Type *Value){
            VR->isOfObject() == TR->isOfObject() &&
            VR->isReference() == TR->isReference() &&
            congruent(TR->getParams(), TR->getResult(), VR->getParams(),
-                     VR->getResult());
+                     VR->getResult()) &&
+           [&] {
+             const char *Need = nullptr;
+             return !droppedBorrowing(TR->getParams(), VR->getParams(), Need);
+           }();
   }
   if (Target->isOrdinal() && Value->isOrdinal())
     return haveSameOrdinalHost(Target, Value); // range-checked at runtime

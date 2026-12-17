@@ -5854,11 +5854,15 @@ begin
      not isCharSpanLiteral(targetTy, s^.value) and
      not convertImplicitly(s^.value, targetTy) then
   begin
-    ms('assigning to ');
-    maT(targetTy);
-    ma(' from incompatible type ');
-    maT(valueTy);
-    errRR(s^.assignLoc, nodeRange(target), nodeRange(s^.value));
+    if not diagDroppedValue(s^.assignLoc, nodeRange(s^.value), targetTy,
+                            valueTy) then
+    begin
+      ms('assigning to ');
+      maT(targetTy);
+      ma(' from incompatible type ');
+      maT(valueTy);
+      errRR(s^.assignLoc, nodeRange(target), nodeRange(s^.value));
+    end;
   end
   else
   begin

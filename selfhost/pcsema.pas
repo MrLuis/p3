@@ -1929,7 +1929,83 @@ begin
   sameTupleShape := true;
 end;
 
+{ The parameter of a procedural value (v: its parameters) that drops a
+  'borrowed' or 'scope' of the type it is given to (t), or nil; need is the
+  word missing. A procedural parameter is checked the other way round. }
+function droppedBorrowing(const t, v: TPtrList; var need: string): PDecl;
+var
+  i: longint;
+  a, b, inner: PDecl;
+begin
+  i := 0;
+  while (i < t.count) and (i < v.count) do
+  begin
+    a := PDecl(listGet(t, i));
+    b := PDecl(listGet(v, i));
+    if a^.isScopedParam and not b^.isScopedParam then
+    begin
+      need := 'scope';
+      exit(b);
+    end;
+    if (a^.isBorrowedParam or a^.isScopedParam) and
+       not (b^.isBorrowedParam or b^.isScopedParam) then
+    begin
+      need := 'borrowed';
+      exit(b);
+    end;
+    if (a^.varType <> nil) and (b^.varType <> nil) then
+      if (a^.varType^.kind = tyRoutine) and (b^.varType^.kind = tyRoutine) then
+      begin
+        inner := droppedBorrowing(b^.varType^.routineParams,
+                                  a^.varType^.routineParams, need);
+        if inner <> nil then
+          exit(inner);
+      end;
+    i := i + 1;
+  end;
+  droppedBorrowing := nil;
+end;
+
+{ Reports it, if a value with parameters v (heading otherwise congruent) is
+  given to the procedural type target. }
+function diagDroppedBorrowing(loc: TLoc; range: TRange; target: PType;
+                              const v: TPtrList; vResult: PType): boolean;
+var
+  p: PDecl;
+  need: string;
+begin
+  if target^.kind <> tyRoutine then
+    exit(false);
+  if not congruent(target^.routineParams, target^.routineResult, v, vResult) then
+    exit(false);
+  p := droppedBorrowing(target^.routineParams, v, need);
+  if p = nil then
+    exit(false);
+  ms('parameter ''');
+  maN(p^.ident.spelling);
+  ma(''' must be ''' + need + ''', as in ');
+  maT(target);
+  errR(loc, range);
+  diagDroppedBorrowing := true;
+end;
+
+{ The same, for a value of a procedural type. }
+function diagDroppedValue(loc: TLoc; range: TRange;
+                          target, value: PType): boolean;
+begin
+  if (target^.kind <> tyRoutine) or (value^.kind <> tyRoutine) then
+    exit(false);
+  if (value^.routineCDecl <> target^.routineCDecl) or
+     (value^.routineOfObject <> target^.routineOfObject) or
+     (value^.routineReference <> target^.routineReference) then
+    exit(false);
+  diagDroppedValue := diagDroppedBorrowing(loc, range, target,
+    value^.routineParams, value^.routineResult);
+end;
+
 function isAssignable(target, value: PType): boolean;
+var
+  need: string;
 begin
   if target^.kind = tySpan then
   begin
@@ -2007,7 +2083,9 @@ begin
          (value^.routineOfObject = target^.routineOfObject) and
          (value^.routineReference = target^.routineReference) and
          congruent(target^.routineParams, target^.routineResult,
-                   value^.routineParams, value^.routineResult));
+                   value^.routineParams, value^.routineResult) and
+         (droppedBorrowing(target^.routineParams, value^.routineParams,
+                           need) = nil));
   end;
   if isOrdinal(target) and isOrdinal(value) then
     exit(haveSameOrdinalHost(target, value));
@@ -14437,6 +14515,16 @@ begin
       t := errorType;
     end;
     p^.varType := t;
+    { a lambda takes the 'borrowed' and 'scope' of the type wanted }
+    if want <> nil then
+      if i < want^.routineParams.count then
+      begin
+        wp := PDecl(listGet(want^.routineParams, i));
+        if wp^.isScopedParam then
+          p^.isScopedParam := true
+        else if wp^.isBorrowedParam then
+          p^.isBorrowedParam := true;
+      end;
   end;
   if r^.isFunction then
   begin
@@ -14981,6 +15069,8 @@ begin
                          'passed to a parameter that is not ''scope''');
     if not isAssignable(formal, ofT) then
     begin
+      if not diagDroppedValue(arg^.b, nodeRange(arg), formal, ofT) then
+      begin
       ms('cannot pass a value of type ');
       maT(ofT);
       ma(' to parameter ''');
@@ -14988,6 +15078,7 @@ begin
       ma(''' of type ');
       maT(formal);
       errR(arg^.b, nodeRange(arg));
+      end;
     end
     else if (p^.varKind = vkVarParam) and isBitPackedComponent(arg) then
       diagBitFieldAddress(arg)
@@ -15048,7 +15139,9 @@ begin
       maT(formal);
       ma(')');
       errR(arg^.b, nodeRange(arg));
-    end;
+    end
+    else
+      diagDroppedBorrowing(arg^.b, nodeRange(arg), formal, x^.params, xr);
     exit;
   end;
   d := nil;
@@ -15129,7 +15222,9 @@ begin
     maT(formal);
     ma(')');
     errR(arg^.b, nodeRange(arg));
-  end;
+  end
+  else
+    diagDroppedBorrowing(arg^.b, nodeRange(arg), formal, params, res);
 end;
 
 { Checks the arguments of a call. }
@@ -15429,6 +15524,8 @@ begin
     if not isAssignable(pt, at) and not isPCharLiteral(pt, arg) and
        not isCharSpanLiteral(pt, arg) and not convertImplicitly(arg, pt) then
     begin
+      if not diagDroppedValue(arg^.b, nodeRange(arg), pt, at) then
+      begin
       ms('cannot pass a value of type ');
       maT(at);
       ma(' to parameter ''');
@@ -15436,6 +15533,7 @@ begin
       ma(''' of type ');
       maT(pt);
       errR(arg^.b, nodeRange(arg));
+      end;
     end
     else
     begin

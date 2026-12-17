@@ -1,0 +1,16 @@
+; A routine, method, lambda or procedural value given to a procedural type keeps
+; the type's 'borrowed' and 'scope' (objfpc). It may add them, and a lambda takes
+; them from the type wanted.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/borrowprocs/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; RUN: not grep -E 'errors.pas:(49|[0-3]?[0-9]|4[0-6]):[0-9]+: error' %t.log
+; RUN: %p3 --mode=objfpc -c %S/Inputs/borrowprocs/ok.pas -o %t.ok.o
+; CHECK-DAG: errors.pas:47:5: error: parameter 'B' must be 'borrowed', as in 'TProc'
+; CHECK-DAG: errors.pas:48:5: error: parameter 'B' must be 'borrowed', as in 'TRef'
+; CHECK-DAG: errors.pas:50:5: error: parameter 'B' must be 'borrowed', as in 'TProc'
+; CHECK-DAG: errors.pas:51:5: error: parameter 'B' must be 'borrowed', as in 'TMeth'
+; CHECK-DAG: errors.pas:52:9: error: parameter 'B' must be 'borrowed', as in 'TProc'
+; CHECK-DAG: errors.pas:53:8: error: parameter 'B' must be 'borrowed', as in 'TProc'
+; CHECK-DAG: errors.pas:54:8: error: parameter 'B' must be 'borrowed', as in 'TProc'
+; CHECK-DAG: errors.pas:55:35: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK-DAG: errors.pas:56:5: error: parameter 'B' must be 'borrowed', as in 'TUsePlain'
