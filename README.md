@@ -1092,6 +1092,31 @@ var Next := World.Insert(NewEntity('minion'));   // the slot, not the key, is re
 for E in World do ...                    // the values, in slot order
 ```
 
+### Arenas
+
+`TArena` in the `arena` unit hands out many small blocks from a few large ones
+and gives them all back at once. `Alloc` returns zeroed memory, `Reset` forgets
+every block and keeps the memory for the next ones, and `Free` releases it:
+
+```pascal
+uses arena;
+
+var A := TArena.Create;
+defer A.Free;
+var Node := specialize ArenaNew<PNode>(A);   // typed: the size is the type's
+var Buffer := A.Alloc(4096);             // raw bytes, size not checked
+A.Reset;                                 // Node and Buffer are gone
+```
+
+A block is never freed on its own. **A pointer used after `Reset` or `Free` is
+not detected, under `--safe=verified` too**: the program reads dead or reused
+memory. While testing, set `A.Poison := True` to have `Reset` and `Free` fill
+the blocks with `$A5`, so a stale read gives that pattern instead of the old
+value (until the memory is used again). The arena does not finalize its blocks:
+clear a string, dynamic array or interface kept in one before that, or it leaks.
+`{$heapstats}` sees the chunks, not the blocks inside them. An arena is not safe
+to share between threads without a lock.
+
 ### SIMD vectors
 
 `vector[N] of T` with elementwise `+ - *`, lane comparisons giving a vector of
