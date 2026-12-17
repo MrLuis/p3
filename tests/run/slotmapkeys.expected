@@ -22,7 +22,8 @@ ESlotKey: slot map: no value for key 1:1
 hero 7
 TRUE
 TRUE
-101 orc 5
+1001 orc 5
+TRUE 42
 i0 i2 i4 
 3
 0:1 2:1 4:1 
@@ -32,6 +33,11 @@ new
 0:3 1:3
 FALSE
 333 long string number 999 TRUE
+TRUE
+500 249500 500
+1000 249500
+1000 1500
+0 FALSE FALSE
 strays 10 count 3
 123
 done

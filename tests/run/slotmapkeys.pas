@@ -117,9 +117,13 @@ begin
   M.Remove(A);
   writeln(M.Ref(A) = nil);
   B := M.Insert(Item('orc', 5));
-  for I := 1 to 100 do
+  P := M.Ref(B);
+  for I := 1 to 1000 do
     M.Insert(Item('x' + IntToStr(I), I));
   writeln(M.Count, ' ', M[B].Name, ' ', M[B].HP);
+  { the value did not move: the old pointer still reaches it }
+  P^.HP := 42;
+  writeln(P = M.Ref(B), ' ', M[B].HP);
   M.Free;
 end;
 
@@ -186,6 +190,45 @@ begin
       Last := K;
   end;
   writeln(M.Count, ' ', M[Last], ' ', M.Capacity >= 333);
+  M.Free;
+end;
+
+{ a map of many chunks: lookup, removal, reuse, iteration and Clear across
+  them, and a loop that makes the map grow }
+procedure Chunks;
+var
+  M: specialize TSlotMap<Integer>;
+  K: array[0..999] of TSlotKey;
+  I, V, Sum, Seen: Integer;
+begin
+  M := specialize TSlotMap<Integer>.Create(100);
+  writeln(M.Capacity >= 100);
+  for I := 0 to 999 do
+    K[I] := M.Insert(I);
+  for I := 0 to 999 do
+    if I mod 2 = 1 then
+      M.Remove(K[I]);
+  Sum := 0;
+  for V in M do
+    Sum := Sum + V;
+  writeln(M.Count, ' ', Sum, ' ', Length(M.Keys));
+  for I := 0 to 499 do
+    M.Insert(1);
+  Sum := 0;
+  for I := 0 to 999 do
+    if I mod 2 = 0 then
+      Sum := Sum + M[K[I]];
+  writeln(M.Count, ' ', Sum);
+  Seen := 0;
+  for V in M do
+  begin
+    Seen := Seen + 1;
+    if Seen <= 500 then
+      M.Insert(0);
+  end;
+  writeln(Seen, ' ', M.Count);
+  M.Clear;
+  writeln(M.Count, ' ', M.Contains(K[0]), ' ', M.Contains(K[998]));
   M.Free;
 end;
 
@@ -259,6 +302,7 @@ begin
   Refs;
   Iteration;
   Strings;
+  Chunks;
   Strays;
   writeln('done');
 end.
