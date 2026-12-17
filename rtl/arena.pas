@@ -2,8 +2,7 @@
 { p3's arena: many small blocks taken from a few large ones and given back
   all at once.
 
-    var A := TArena.Create;
-    defer A.Free;
+    var A: TArena owned := TArena.Create;
     Node := specialize ArenaNew<PNode>(A);
     Buffer := A.Alloc(4096);  // raw bytes
     A.Reset;                  // every block is gone, the memory is kept
@@ -13,9 +12,20 @@
   against the type it is assigned to. Both give zeroed memory. A block is
   never freed on its own: do not pass it to FreeMem, Dispose or ReallocMem.
 
-  Reset and Free end the life of every block. A pointer used afterwards is
-  not detected, neither by the compiler (under --safe=verified too) nor when
-  the program runs. To find such a use while testing, set Poison: Reset and
+  Under --safe=verified, outside unsafe, a pointer from an arena is tied to
+  it (Alloc and ArenaNew say so with views): the arena must be a local owned
+  variable or a borrowed parameter, a block is not freed on its own, and a
+  pointer is not returned out of its arena's life. A function that returns
+  one from a borrowed arena says so: function Make(borrowed A: TArena):
+  PNode; views A.
+
+  Reset and Free end the life of every block. Under --safe=verified a local
+  pointer variable used afterwards, on any path or in a later iteration of
+  a loop, is an error unless it was assigned again. A routine that resets
+  an arena it was given says so: procedure Clear(borrowed A: TArena);
+  invalidates A. A pointer kept in a global, a field, an array or a
+  parameter is not followed yet, so it is not detected, by the compiler or
+  when the program runs. To find such a use while testing, set Poison: Reset and
   Free then fill the blocks with ArenaPoison, so a stale read gives that
   pattern instead of the old value. It is no check: once the memory is handed
   out again, or the system has it back, a stale pointer reads something else.
@@ -75,9 +85,9 @@ type
     destructor Destroy; override;
     { Size bytes, zeroed, at a multiple of Align (a power of two). A size of
       0 gives a block of one byte. }
-    function Alloc(Size: PtrInt; Align: PtrInt = ArenaAlign): Pointer;
+    function Alloc(Size: PtrInt; Align: PtrInt = ArenaAlign): Pointer; views Self;
     { Forgets every block and keeps the chunks for the next ones. }
-    procedure Reset;
+    procedure Reset; invalidates Self;
     { the bytes asked for since the last Reset }
     property Used: PtrUInt read FUsed;
     { the bytes the arena holds in its chunks }
@@ -89,7 +99,7 @@ type
 
 { A zeroed block in A for what the pointer type P points to:
   Node := specialize ArenaNew<PNode>(A). }
-generic function ArenaNew<P>(A: TArena): P;
+generic function ArenaNew<P>(borrowed A: TArena): P; views A;
 
 implementation
 
@@ -167,7 +177,7 @@ begin
   FReserved := FReserved + Size;
 end;
 
-function TArena.Alloc(Size: PtrInt; Align: PtrInt): Pointer;
+function TArena.Alloc(Size: PtrInt; Align: PtrInt): Pointer; views Self;
 begin
   if (Size < 0) or (Size > MaxRequest) then
     raise EArena.Create('TArena.Alloc: invalid size');
@@ -220,7 +230,7 @@ begin
   end;
 end;
 
-procedure TArena.Reset;
+procedure TArena.Reset; invalidates Self;
 begin
   if FPoison then
     PoisonBlocks;
@@ -230,7 +240,7 @@ begin
   FUsed := 0;
 end;
 
-generic function ArenaNew<P>(A: TArena): P;
+generic function ArenaNew<P>(borrowed A: TArena): P; views A;
 begin
   unsafe
     Result := P(A.Alloc(SizeOf(Result^)));

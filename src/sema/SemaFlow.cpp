@@ -204,6 +204,15 @@ void Checker::checkSameBorrowing(RoutineDecl *Declared, RoutineDecl *Impl,
     noteDeclaredHere(Declared);
     return;
   }
+  if (Impl->hasParamList() &&
+      invalidatesMask(Declared) != invalidatesMask(Impl)) {
+    Diags.error(At.Loc,
+                "'invalidates' of '" + At.Spelling.str() +
+                    "' must be as in the declaration",
+                {At.getRange()});
+    noteDeclaredHere(Declared);
+    return;
+  }
   for (size_t I = 0; I < A.size() && I < B.size(); ++I)
     if (A[I]->isBorrowed() != B[I]->isBorrowed() ||
         A[I]->isScoped() != B[I]->isScoped()) {
@@ -228,6 +237,15 @@ void Checker::checkKeepsBorrowing(RoutineDecl *Base, RoutineDecl *R,
                 "the result of '" + R->getName().Spelling.str() +
                     "' may view only what 'views' of " + From.str() +
                     " lists",
+                {Range});
+    noteDeclaredHere(Base);
+    return;
+  }
+  if (invalidatesMask(R) & ~invalidatesMask(Base)) {
+    Diags.error(Loc,
+                "'" + R->getName().Spelling.str() +
+                    "' may invalidate only what 'invalidates' of " +
+                    From.str() + " lists",
                 {Range});
     noteDeclaredHere(Base);
     return;
@@ -303,6 +321,501 @@ bool Checker::diagDroppedBorrowing(SourceLocation Loc, SourceRange Range,
 }
 
 
+Checker::ArenaBind Checker::joinArena(ArenaBind A, ArenaBind B){
+  if (A.K == ArenaBind::None)
+    return B;
+  if (B.K == ArenaBind::None)
+    return A;
+  ArenaBind R = B.K > A.K ? B : A;
+  R.Srcs = A.Srcs | B.Srcs;
+  R.Mask = A.Mask | B.Mask;
+  return R;
+}
+
+
+Checker::ArenaBind Checker::arenaOfObject(Expr *Obj, bool Report){
+  while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(Obj))
+    Obj = P->getInner();
+  ArenaBind B;
+  auto *N = llvm::dyn_cast_or_null<NameRefExpr>(Obj);
+  auto *V = N && !N->getWith() ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                               : nullptr;
+  if (V && CurRoutine && CurRoutine->hasSelf() && V == CurRoutine->getSelfVar()) {
+    B.K = ArenaBind::Param; // (Self: the caller keeps the object)
+    B.Arena = V;
+    B.Srcs = SelfBit;
+    if (int X = arenaIndex(V, true); X >= 0)
+      B.Mask = uint8_t(1) << X;
+    return B;
+  }
+  if (V && CurRoutine && V->getOwner() == CurRoutine) {
+    if (V->isParam() && V->isBorrowed() && !V->isScoped()) {
+      B.K = ArenaBind::Param;
+      B.Arena = V;
+      B.Srcs = srcBit(V);
+      if (int X = arenaIndex(V, true); X >= 0)
+        B.Mask = uint8_t(1) << X;
+      return B;
+    }
+    if (!V->isParam() && V->isOwned() && V->getVarKind() == VarDecl::Variable &&
+        !V->isTypedConst() && !V->isClassVar()) {
+      B.K = ArenaBind::Local;
+      B.Arena = V;
+      if (int X = arenaIndex(V, true); X >= 0)
+        B.Mask = uint8_t(1) << X;
+      return B;
+    }
+  }
+  if (Report && Obj)
+    Diags.error(Obj->getBeginLoc(),
+                "the arena of this pointer cannot be followed: use a local "
+                "'owned' variable or a 'borrowed' parameter (or 'unsafe')",
+                {Obj->getRange()});
+  return B;
+}
+
+
+Checker::ArenaBind Checker::arenaOf(Expr *E){
+  ArenaBind None;
+  while (auto *P = llvm::dyn_cast_or_null<ParenExpr>(E))
+    E = P->getInner();
+  if (!E)
+    return None;
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
+    auto *V = N->getWith() ? nullptr
+                           : llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+    if (V)
+      if (auto It = PtrArena.find(V); It != PtrArena.end())
+        return It->second;
+    return None;
+  }
+  if (auto *C = llvm::dyn_cast<CondExpr>(E))
+    return joinArena(arenaOf(C->getThen()), arenaOf(C->getElse()));
+  if (auto *A = llvm::dyn_cast<AddrOfExpr>(E)) {
+    // the address of a part of a block: @N^.F, @N^.A[I]
+    Expr *Op = A->getOperand();
+    while (true) {
+      while (auto *P = llvm::dyn_cast<ParenExpr>(Op))
+        Op = P->getInner();
+      if (auto *D = llvm::dyn_cast<DerefExpr>(Op))
+        return arenaOf(D->getBase());
+      Expr *Base = nullptr;
+      if (auto *F = llvm::dyn_cast<FieldExpr>(Op))
+        Base = F->getBase();
+      else if (auto *I = llvm::dyn_cast<IndexExpr>(Op))
+        Base = I->getBase();
+      if (!Base)
+        return None;
+      if (Base->getType() && Base->getType()->isPointer())
+        return arenaOf(Base);
+      Op = Base;
+    }
+  }
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+    if (llvm::isa_and_nonnull<TypeDecl>(C->getDecl())) { // a typecast
+      if (C->getArgs().size() == 1 && C->getType() && C->getType()->isPointer())
+        return arenaOf(C->getArgs()[0]);
+      return None;
+    }
+    auto *R = llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl());
+    if (!R || !R->hasViewsClause() || !R->getResultType() ||
+        !R->getResultType()->isPointer())
+      return None;
+    unsigned long long Views = viewsMask(R);
+    ArenaBind O;
+    if (C->getWith() && (Views & SelfBit) && CurRoutine &&
+        CurRoutine->hasSelf() && CurRoutine->getSelfVar()) { // (own method)
+      O.K = ArenaBind::Param;
+      O.Arena = CurRoutine->getSelfVar();
+      O.Srcs = SelfBit;
+      if (int X = arenaIndex(O.Arena, true); X >= 0)
+        O.Mask = uint8_t(1) << X;
+    }
+    for (size_t I = 0; I < C->getArgs().size() && I < R->getParams().size(); ++I)
+      if (R->getParams()[I]->getType() && R->getParams()[I]->getType()->isClass() &&
+          (Views & (1ull << std::min<size_t>(I, 62))))
+        O = joinArena(O, arenaOfObject(C->getArgs()[I], false));
+    return O;
+  }
+  if (auto *IC = llvm::dyn_cast<IndirectCallExpr>(E)) {
+    auto *F = llvm::dyn_cast<FieldExpr>(IC->getCallee());
+    auto *R = F ? llvm::dyn_cast_or_null<RoutineDecl>(F->getMember()) : nullptr;
+    if (!R || !R->hasViewsClause() || !R->getResultType() ||
+        !R->getResultType()->isPointer())
+      return None;
+    unsigned long long Views = viewsMask(R);
+    ArenaBind O;
+    if (Views & SelfBit)
+      O = arenaOfObject(F->getBase(), false);
+    for (size_t I = 0; I < IC->getArgs().size() && I < R->getParams().size(); ++I)
+      if (R->getParams()[I]->getType() && R->getParams()[I]->getType()->isClass() &&
+          (Views & (1ull << std::min<size_t>(I, 62))))
+        O = joinArena(O, arenaOfObject(IC->getArgs()[I], false));
+    return O;
+  }
+  return None;
+}
+
+
+void Checker::checkArenaCall(Expr *E){
+  if (!arenaChecked(E->getBeginLoc()))
+    return;
+  llvm::ArrayRef<Expr *> Args;
+  RoutineDecl *R = nullptr;
+  Expr *Base = nullptr;
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+    R = llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl());
+    Args = C->getArgs();
+  } else if (auto *IC = llvm::dyn_cast<IndirectCallExpr>(E)) {
+    auto *F = llvm::dyn_cast<FieldExpr>(IC->getCallee());
+    R = F ? llvm::dyn_cast_or_null<RoutineDecl>(F->getMember()) : nullptr;
+    Args = IC->getArgs();
+    Base = F ? F->getBase() : nullptr;
+  }
+  if (!R || !R->hasViewsClause() || !R->getResultType() ||
+      !R->getResultType()->isPointer())
+    return;
+  unsigned long long Views = viewsMask(R);
+  if (Base && (Views & SelfBit))
+    arenaOfObject(Base, /*Report=*/true);
+  for (size_t I = 0; I < Args.size() && I < R->getParams().size(); ++I)
+    if (R->getParams()[I]->getType() && R->getParams()[I]->getType()->isClass() &&
+        (Views & (1ull << std::min<size_t>(I, 62))))
+      arenaOfObject(Args[I], /*Report=*/true);
+}
+
+
+void Checker::checkArenaStore(Expr *Value, Expr *Target){
+  if (!arenaChecked(Value->getBeginLoc()))
+    return;
+  ArenaBind B = arenaOf(Value);
+  if (B.K == ArenaBind::None)
+    return;
+  VarDecl *TV = nullptr;
+  if (Target) {
+    while (auto *P = llvm::dyn_cast<ParenExpr>(Target))
+      Target = P->getInner();
+    if (auto *TN = llvm::dyn_cast<NameRefExpr>(Target); TN && !TN->getWith())
+      TV = llvm::dyn_cast_or_null<VarDecl>(TN->getDecl());
+    if (!TV)
+      return; // (kept elsewhere: not followed yet)
+  }
+  bool Returned = !TV || TV->getVarKind() == VarDecl::Result;
+  if (!Returned) {
+    if (TV->getOwner() == CurRoutine && !TV->isTypedConst() &&
+        !TV->isClassVar() && !TV->isParam()) {
+      arenaTrackPtr(TV); // (if it was not, where it was declared)
+      if (arenaPtrIndex(TV) < 0)
+        Diags.error(Value->getBeginLoc(),
+                    "too many pointer variables in this routine to follow "
+                    "their arenas",
+                    {Value->getRange()});
+      auto &Slot = PtrArena[TV];
+      Slot = joinArena(Slot, B);
+    }
+    return;
+  }
+  std::string Name = B.Arena ? B.Arena->getName().Spelling.str() : "?";
+  if (B.K == ArenaBind::Local) {
+    Diags.error(Value->getBeginLoc(),
+                "this pointer points into arena '" + Name +
+                    "', a local variable that ends with the routine, so it "
+                    "cannot be returned",
+                {Value->getRange()});
+    return;
+  }
+  if (!CurRoutine || !CurRoutine->hasViewsClause() ||
+      (B.Srcs & ~viewsMask(CurRoutine))) {
+    Diags.error(Value->getBeginLoc(),
+                "this pointer points into arena '" + Name +
+                    "', which the caller keeps: say 'views " + Name +
+                    "' for the function to return it",
+                {Value->getRange()});
+  }
+}
+
+
+void Checker::checkArenaFree(Expr *Arg){
+  if (!Arg || !arenaChecked(Arg->getBeginLoc()))
+    return;
+  ArenaBind B = arenaOf(Arg);
+  if (B.K == ArenaBind::None)
+    return;
+  Diags.error(Arg->getBeginLoc(),
+              "this pointer points into arena '" +
+                  (B.Arena ? B.Arena->getName().Spelling.str() : "?") +
+                  "': a block is freed with its arena, not on its own",
+              {Arg->getRange()});
+}
+
+
+unsigned long long Checker::invalidatesMask(const RoutineDecl *R){
+  unsigned long long M = 0;
+  auto Params = R->getParams();
+  for (const Identifier &Id : R->getInvalidatesNames()) {
+    if (Id.Name == "self") {
+      M |= SelfBit;
+      continue;
+    }
+    for (size_t I = 0; I < Params.size(); ++I)
+      if (Params[I]->getName().Name == Id.Name)
+        M |= 1ull << std::min<size_t>(I, 62);
+  }
+  return M;
+}
+
+
+void Checker::checkInvalidatesClause(RoutineDecl *R){
+  if (!R->hasInvalidatesClause())
+    return;
+  ArenaSeen = true;
+  const Identifier &Fn = R->getName();
+  for (const Identifier &Id : R->getInvalidatesNames()) {
+    if (Id.Name == "self") {
+      if (!R->hasSelf())
+        Diags.error(Id.Loc, "'Self' is not a parameter of '" +
+                                Fn.Spelling.str() + "'",
+                    {Id.getRange()});
+      continue;
+    }
+    VarDecl *P = nullptr;
+    for (VarDecl *Q : R->getParams())
+      if (Q->getName().Name == Id.Name)
+        P = Q;
+    if (!P)
+      Diags.error(Id.Loc, "'" + Id.Spelling.str() +
+                              "' is not a parameter of '" +
+                              Fn.Spelling.str() + "'",
+                  {Id.getRange()});
+    else if (!P->getType() || !P->getType()->isClass())
+      Diags.error(Id.Loc,
+                  "'invalidates' needs an object parameter (the arena), "
+                  "not '" + Id.Spelling.str() + "'",
+                  {Id.getRange()});
+  }
+}
+
+
+bool Checker::isArenaClass(Type *T){
+  auto *C = llvm::dyn_cast_or_null<ClassType>(T);
+  if (!C)
+    return false;
+  if (auto It = ArenaClasses.find(C); It != ArenaClasses.end())
+    return It->second;
+  bool Is = false;
+  for (ClassType *K = C; K && !Is; K = K->getParent())
+    for (Decl *M : K->getMembers())
+      if (auto *R = llvm::dyn_cast<RoutineDecl>(M);
+          R && R->hasInvalidatesClause() && (invalidatesMask(R) & SelfBit))
+        Is = true;
+  ArenaClasses[C] = Is;
+  return Is;
+}
+
+
+int Checker::arenaIndex(VarDecl *A, bool Add){
+  if (!Flow || !A)
+    return -1;
+  for (unsigned I = 0; I < Flow->NArenas; ++I)
+    if (Flow->ArenaVars[I] == A)
+      return static_cast<int>(I);
+  if (!Add)
+    return -1;
+  if (Flow->NArenas == OwnedFlow::MaxArenas) {
+    if (!Flow->ArenasFull)
+      Diags.error(A->getLocation(),
+                  "too many arenas in one routine to follow their pointers "
+                  "(at most " + std::to_string(unsigned(OwnedFlow::MaxArenas)) +
+                      ")",
+                  {A->getName().getRange()});
+    Flow->ArenasFull = true;
+    return -1;
+  }
+  Flow->ArenaVars[Flow->NArenas] = A;
+  return static_cast<int>(Flow->NArenas++);
+}
+
+
+int Checker::arenaPtrIndex(const VarDecl *V){
+  if (!Flow)
+    return -1;
+  for (unsigned I = 0; I < Flow->N; ++I)
+    if (Flow->Vars[I] == V && Flow->Arena[I])
+      return static_cast<int>(I);
+  return -1;
+}
+
+
+void Checker::arenaTrackPtr(VarDecl *V){
+  if (!ArenaSeen || !Flow || !V->getType() || !V->getType()->isPointer() ||
+      V->isParam() || V->isTypedConst() || V->isClassVar() ||
+      V->getVarKind() != VarDecl::Variable ||
+      !arenaChecked(V->getLocation()) || arenaPtrIndex(V) >= 0 ||
+      Flow->N >= MaxOwned - 8)
+    return;
+  unsigned I = Flow->N++;
+  Flow->Vars[I] = V;
+  Flow->Arena[I] = true;
+  Flow->S.Stale[I] = 0;
+  Flow->S.Entry[I] = NoLoop;
+}
+
+
+/// The arena A ends its blocks here: every pointer variable may now point
+/// into it no more.
+void Checker::arenaInvalidate(VarDecl *A, SourceLocation Loc){
+  if (!Flow || !Flow->S.isLive())
+    return;
+  int X = arenaIndex(A, true);
+  if (X < 0)
+    return;
+  Flow->ArenaInv[X] = Loc;
+  uint8_t Bit = uint8_t(1) << X;
+  for (unsigned I = 0; I < Flow->N; ++I)
+    if (Flow->Arena[I]) {
+      Flow->S.Stale[I] |= Bit;
+      Flow->Changed[I] = ++Flow->Tick;
+    }
+  for (OwnedTry *T = Flow->Try; T; T = T->Prev)
+    T->Seen.join(Flow->S);
+}
+
+
+void Checker::arenaEnded(VarDecl *V, SourceLocation Loc){
+  if (!ArenaSeen || !Flow || !arenaChecked(V->getLocation()) ||
+      !isArenaClass(V->getType()))
+    return;
+  if (arenaIndex(V, true) >= 0)
+    arenaInvalidate(V, Loc);
+}
+
+
+void Checker::diagStaleArena(VarDecl *V, SourceLocation Loc, SourceRange R,
+                             uint8_t Hit, bool Loop){
+  unsigned X = 0;
+  while (!(Hit & (uint8_t(1) << X)))
+    ++X;
+  Diags.error(Loc,
+              "'" + V->getName().Spelling.str() + "' points into arena '" +
+                  Flow->ArenaVars[X]->getName().Spelling.str() + "', which " +
+                  (Loop ? "an earlier iteration of the loop may have"
+                        : "may have been") +
+                  " reset, freed or moved" +
+                  (Loop ? "" : " since the pointer was made"),
+              {R});
+  if (Flow->ArenaInv[X].isValid())
+    Diags.note(Flow->ArenaInv[X], "reset, freed or moved here");
+}
+
+
+/// A use of the pointer variable V.
+void Checker::arenaUse(VarDecl *V, SourceRange R){
+  int I = arenaPtrIndex(V);
+  if (I < 0 || !Flow->S.isLive() || !arenaChecked(R.getBegin()))
+    return;
+  OwnedState &S = Flow->S;
+  uint8_t Bound = PtrArena.lookup(V).Mask;
+  if (uint8_t Hit = S.Stale[I] & Bound) {
+    diagStaleArena(V, R.getBegin(), R, Hit, false);
+    S.Stale[I] &= ~Hit; // reported once
+    return;
+  }
+  if (Flow->Depth > 0)
+    if (uint8_t Maybe = S.Stale[I] & ~Bound) {
+      Flow->Pending[I] |= Maybe;
+      if (!Flow->PendingAt[I].isValid())
+        Flow->PendingAt[I] = R;
+    }
+  uint64_t Bit = uint64_t(1) << I;
+  unsigned D = Flow->Depth;
+  for (OwnedLoop *L = Flow->Loop; L && D >= S.Entry[I]; L = L->Prev, --D)
+    if (!(L->Used & Bit)) {
+      L->Used |= Bit;
+      L->EntryUse[I] = R.getBegin();
+    }
+}
+
+
+/// The pointer variable V is assigned: it holds a block of a live arena.
+void Checker::arenaAssigned(VarDecl *V){
+  int I = arenaPtrIndex(V);
+  if (I < 0 || !Flow->S.isLive())
+    return;
+  Flow->S.Stale[I] = 0;
+  ownedChanged(I);
+}
+
+
+/// The arena the expression Obj (named by `invalidates`) is, and this
+/// call ends it. A caller that keeps the arena must be told.
+void Checker::arenaEnds(Expr *Obj, SourceRange Where){
+  ArenaBind B;
+  if (Obj) {
+    B = arenaOfObject(Obj, /*Report=*/false);
+  } else if (CurRoutine && CurRoutine->hasSelf() && CurRoutine->getSelfVar()) {
+    B.K = ArenaBind::Param;
+    B.Arena = CurRoutine->getSelfVar();
+    B.Srcs = SelfBit;
+  }
+  if (B.K == ArenaBind::None)
+    return;
+  if (B.K == ArenaBind::Param &&
+      (!CurRoutine || (B.Srcs & ~invalidatesMask(CurRoutine)))) {
+    std::string Name = B.Arena->getName().Spelling.str();
+    Diags.error(Where.getBegin(),
+                "this call may reset or free arena '" + Name +
+                    "', which the caller keeps: say 'invalidates " + Name +
+                    "' for the routine",
+                {Where});
+    return;
+  }
+  arenaInvalidate(B.Arena, Where.getBegin());
+}
+
+
+void Checker::arenaEffects(RoutineDecl *R, Expr *Base, bool Implicit,
+                           llvm::ArrayRef<Expr *> Args, SourceRange Where){
+  if (!ArenaSeen || !R || !arenaChecked(Where.getBegin()))
+    return;
+  unsigned long long Inv = invalidatesMask(R);
+  Type *Recv = nullptr;
+  if (Base)
+    Recv = Base->getType();
+  else if (Implicit && CurRoutine && CurRoutine->hasSelf() &&
+           CurRoutine->getSelfVar())
+    Recv = CurRoutine->getSelfVar()->getType();
+  if (Recv && isArenaClass(Recv) &&
+      (R->getBuiltin() == TObjectMethod::Free || R->getName().Name == "destroy"))
+    Inv |= SelfBit; // Free calls Destroy
+  if (!Inv)
+    return;
+  if (Inv & SelfBit) {
+    if (Base)
+      arenaEnds(Base, Where);
+    else if (Implicit)
+      arenaEnds(nullptr, Where);
+  }
+  for (size_t I = 0; I < Args.size() && I < R->getParams().size(); ++I)
+    if (R->getParams()[I]->getType() && R->getParams()[I]->getType()->isClass() &&
+        (Inv & (1ull << std::min<size_t>(I, 62))))
+      arenaEnds(Args[I], Where);
+}
+
+
+/// A call that is an expression, or a method call statement.
+void Checker::checkArenaEffects(Expr *E){
+  if (!ArenaSeen)
+    return;
+  if (auto *C = llvm::dyn_cast<CallExpr>(E))
+    arenaEffects(llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl()), nullptr,
+                 C->getWith() != nullptr, C->getArgs(), E->getRange());
+  else if (auto *IC = llvm::dyn_cast<IndirectCallExpr>(E))
+    if (auto *F = llvm::dyn_cast<FieldExpr>(IC->getCallee()))
+      arenaEffects(llvm::dyn_cast_or_null<RoutineDecl>(F->getMember()),
+                   F->getBase(), false, IC->getArgs(), E->getRange());
+}
+
+
 Checker::SpanOrigin Checker::joinOrigin(SpanOrigin A, SpanOrigin B){
   SpanOrigin R = B.K > A.K ? B : A;
   R.Srcs = A.Srcs | B.Srcs;
@@ -346,9 +859,37 @@ void Checker::checkViewsClause(RoutineDecl *R){
     return;
   Type *T = R->getResultType();
   const Identifier &Fn = R->getName();
+  if (T && T->isPointer()) { // the arena a pointer is in: an object
+    ArenaSeen = true;
+    for (const Identifier &Id : R->getViewsNames()) {
+      if (Id.Name == "self") {
+        if (!R->hasSelf())
+          Diags.error(Id.Loc, "'Self' is not a parameter of '" +
+                                  Fn.Spelling.str() + "'",
+                      {Id.getRange()});
+        continue;
+      }
+      VarDecl *P = nullptr;
+      for (VarDecl *Q : R->getParams())
+        if (Q->getName().Name == Id.Name)
+          P = Q;
+      if (!P)
+        Diags.error(Id.Loc, "'" + Id.Spelling.str() +
+                                "' is not a parameter of '" +
+                                Fn.Spelling.str() + "'",
+                    {Id.getRange()});
+      else if (!P->getType() || !P->getType()->isClass())
+        Diags.error(Id.Loc,
+                    "a pointer can be tied only to an object parameter (the "
+                    "arena), not '" + Id.Spelling.str() + "'",
+                    {Id.getRange()});
+    }
+    return;
+  }
   if (!T || !T->isSpan()) {
     Diags.error(Fn.Loc,
-                "'views' is only for a function that returns a span",
+                "'views' is only for a function that returns a span or a "
+                "pointer",
                 {Fn.getRange()});
     return;
   }
@@ -526,6 +1067,7 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
 /// A routine that returns a span needs something to take it from.
 void Checker::checkSpanResultDecl(RoutineDecl *R){
   checkViewsClause(R);
+  checkInvalidatesClause(R);
   Type *T = R->getResultType();
   if (!T || !T->isSpan())
     return;
@@ -836,7 +1378,8 @@ void Checker::ownedChanged(int I){
 
 
 /// V := object.
-void Checker::ownedAssign(VarDecl *V){
+void Checker::ownedAssign(VarDecl *V, SourceLocation Loc){
+  arenaEnded(V, Loc); // (the object it held ends)
   int I = ownedIndex(V);
   if (I < 0 || !Flow->S.isLive())
     return;
@@ -848,6 +1391,7 @@ void Checker::ownedAssign(VarDecl *V){
 
 /// move V.
 void Checker::ownedMove(VarDecl *V, SourceLocation Loc){
+  arenaEnded(V, Loc);
   int I = ownedIndex(V);
   if (I < 0 || !Flow->S.isLive())
     return;
@@ -910,6 +1454,26 @@ void Checker::ownedLoopEnd(OwnedLoop &L, const OwnedState &Before){
                       "the loop");
       Diags.note(Flow->MoveLoc[I], "moved here");
     }
+  // A pointer that an iteration may leave in an arena that a later
+  // iteration resets, used as the iteration found it.
+  for (unsigned I = 0; I < Flow->N; ++I) {
+    if (!Flow->Arena[I])
+      continue;
+    auto *V = llvm::cast<VarDecl>(Flow->Vars[I]);
+    uint8_t Bound = PtrArena.lookup(V).Mask;
+    if ((L.Used & (uint64_t(1) << I)) && (Back.Stale[I] & Bound)) {
+      diagStaleArena(V, L.EntryUse[I], SourceRange(L.EntryUse[I]),
+                     Back.Stale[I] & Bound, true);
+      Flow->Pending[I] = 0;
+    } else if (Flow->Depth == 1 && (Flow->Pending[I] & Bound)) {
+      diagStaleArena(V, Flow->PendingAt[I].getBegin(), Flow->PendingAt[I],
+                     Flow->Pending[I] & Bound, true);
+    }
+    if (Flow->Depth == 1) {
+      Flow->Pending[I] = 0;
+      Flow->PendingAt[I] = SourceRange();
+    }
+  }
   Back.join(Before);
   Back.join(L.Breaks);
   for (unsigned I = 0; I < Flow->N; ++I)

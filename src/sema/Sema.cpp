@@ -345,6 +345,11 @@ Type *Checker::check(Expr *E){
   E->setType(T);
   if (isManaged(T))
     markUsesManaged();
+  if (llvm::isa<CallExpr>(E) || llvm::isa<IndirectCallExpr>(E)) {
+    if (T->isPointer())
+      checkArenaCall(E);
+    checkArenaEffects(E);
+  }
   return T;
 }
 
@@ -578,6 +583,8 @@ void Checker::finishBlock(Block &B, bool WarnUnused){
     if (auto *V = llvm::dyn_cast<VarDecl>(D);
         V && V->isOwned() && !V->isAutoFree())
       ownedDeclare(V);
+    else if (auto *PV = llvm::dyn_cast<VarDecl>(D))
+      arenaTrackPtr(PV);
   bool SavedNullSafe = NullSafeHere;
   bool SavedNilPointers = NilPointersHere;
   NullSafeHere = B.isNullSafe() && LangOpts.ObjKeywords;

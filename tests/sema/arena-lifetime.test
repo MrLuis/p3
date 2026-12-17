@@ -1,0 +1,50 @@
+; A pointer into an arena (unit arena) is tied to it, under --safe=verified and
+; outside unsafe: the arena must be a local `owned` variable or a `borrowed`
+; parameter, a block is not freed on its own, and a pointer is not returned out
+; of its arena's life. Without --safe=verified nothing here is an error.
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/routes.pas -o %t.o > %t.routes.log 2>&1
+; RUN: FileCheck --check-prefix=ROUTES %s < %t.routes.log
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/stale.pas -o %t.o > %t.stale.log 2>&1
+; RUN: FileCheck --check-prefix=STALE %s < %t.stale.log
+; RUN: %p3 --mode=objfpc --safe=verified -c %S/Inputs/arenalife/ok.pas -o %t.ok.o
+; RUN: %p3 --mode=objfpc --safe=verified -c %S/Inputs/arenalife/stale-ok.pas -o %t.staleok.o
+; RUN: %p3 --mode=objfpc -c %S/Inputs/arenalife/errors.pas -o %t.std.o
+; CHECK-DAG: errors.pas:20:13: error: this pointer points into arena 'A', a local variable that ends with the routine, so it cannot be returned
+; CHECK-DAG: errors.pas:31:8: error: this pointer points into arena 'A', a local variable that ends with the routine, so it cannot be returned
+; CHECK-DAG: errors.pas:39:13: error: this pointer points into arena 'A', a local variable that ends with the routine, so it cannot be returned
+; CHECK-DAG: errors.pas:49:13: error: this pointer points into arena 'A', a local variable that ends with the routine, so it cannot be returned
+; CHECK-DAG: errors.pas:54:13: error: this pointer points into arena 'A', which the caller keeps: say 'views A' for the function to return it
+; CHECK-DAG: errors.pas:62:11: error: this pointer points into arena 'A': a block is freed with its arena, not on its own
+; CHECK-DAG: errors.pas:63:11: error: this pointer points into arena 'A': a block is freed with its arena, not on its own
+; CHECK-DAG: errors.pas:64:14: error: this pointer points into arena 'A': a block is freed with its arena, not on its own
+; CHECK-DAG: errors.pas:71:35: error: the arena of this pointer cannot be followed: use a local 'owned' variable or a 'borrowed' parameter (or 'unsafe')
+; CHECK-DAG: errors.pas:72:35: error: the arena of this pointer cannot be followed: use a local 'owned' variable or a 'borrowed' parameter (or 'unsafe')
+; CHECK-DAG: errors.pas:73:14: error: the arena of this pointer cannot be followed: use a local 'owned' variable or a 'borrowed' parameter (or 'unsafe')
+; ROUTES-DAG: routes.pas:22:13: error: this pointer points into arena 'A', a local variable that ends with the routine, so it cannot be returned
+; ROUTES-DAG: routes.pas:31:13: error: this pointer points into arena 'A', a local variable that ends with the routine, so it cannot be returned
+; ROUTES-DAG: routes.pas:38:13: error: this pointer points into arena 'A', which the caller keeps: say 'views A' for the function to return it
+; ROUTES-DAG: routes.pas:43:13: error: this pointer points into arena 'B', which the caller keeps: say 'views B' for the function to return it
+; ROUTES-DAG: routes.pas:46:40: error: a pointer can be tied only to an object parameter (the arena), not 'P'
+; Reset, Free and `invalidates` end the blocks of an arena: a pointer used
+; afterwards, on some path or in a later iteration, is an error.
+; STALE-DAG: stale.pas:17:3: error: this call may reset or free arena 'A', which the caller keeps: say 'invalidates A' for the routine
+; STALE-DAG: stale.pas:20:38: error: 'invalidates' needs an object parameter (the arena), not 'P'
+; STALE-DAG: stale.pas:24:39: error: 'Nope' is not a parameter of 'Lost'
+; STALE-DAG: stale.pas:34:11: error: 'N' points into arena 'A', which may have been reset, freed or moved since the pointer was made
+; STALE-DAG: stale.pas:33:3: note: reset, freed or moved here
+; STALE-DAG: stale.pas:43:11: error: 'N' points into arena 'A', which may have been reset, freed or moved since the pointer was made
+; STALE-DAG: stale.pas:42:5: note: reset, freed or moved here
+; STALE-DAG: stale.pas:53:11: error: 'N' points into arena 'A', which may have been reset, freed or moved since the pointer was made
+; STALE-DAG: stale.pas:52:5: note: reset, freed or moved here
+; STALE-DAG: stale.pas:63:13: error: 'N' points into arena 'A', which an earlier iteration of the loop may have reset, freed or moved
+; STALE-DAG: stale.pas:64:5: note: reset, freed or moved here
+; STALE-DAG: stale.pas:76:15: error: 'N' points into arena 'A', which an earlier iteration of the loop may have reset, freed or moved
+; STALE-DAG: stale.pas:74:5: note: reset, freed or moved here
+; STALE-DAG: stale.pas:87:11: error: 'N' points into arena 'A', which may have been reset, freed or moved since the pointer was made
+; STALE-DAG: stale.pas:86:3: note: reset, freed or moved here
+; STALE-DAG: stale.pas:94:3: error: this call may reset or free arena 'A', which the caller keeps: say 'invalidates A' for the routine
+; STALE-DAG: stale.pas:103:11: error: 'N' points into arena 'A', which may have been reset, freed or moved since the pointer was made
+; STALE-DAG: stale.pas:102:3: note: reset, freed or moved here
+; STALE-DAG: stale.pas:109:9: error: '@Note': a routine that invalidates an arena cannot be a procedural value

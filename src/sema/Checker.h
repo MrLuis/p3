@@ -181,13 +181,22 @@ class Checker : public StmtVisitor<Checker>,
   struct OwnedState {
     uint64_t Valid = 0, Moved = 0;
     uint8_t Entry[MaxOwned];
-    OwnedState() { std::fill(Entry, Entry + MaxOwned, uint8_t(NoLoop)); }
+    /// A pointer variable followed for its arena (OwnedFlow::Arena): the
+    /// arenas (OwnedFlow::ArenaVars, one bit each) that may have been reset,
+    /// freed or moved since it was last assigned.
+    uint8_t Stale[MaxOwned];
+    OwnedState() {
+      std::fill(Entry, Entry + MaxOwned, uint8_t(NoLoop));
+      std::fill(Stale, Stale + MaxOwned, uint8_t(0));
+    }
     bool isLive() const { return (Valid | Moved) != 0; }
     void join(const OwnedState &O) {
       Valid |= O.Valid;
       Moved |= O.Moved;
-      for (unsigned I = 0; I < MaxOwned; ++I)
+      for (unsigned I = 0; I < MaxOwned; ++I) {
         Entry[I] = std::min(Entry[I], O.Entry[I]);
+        Stale[I] |= O.Stale[I];
+      }
     }
   };
   struct OwnedLoop {
@@ -215,6 +224,20 @@ class Checker : public StmtVisitor<Checker>,
     OwnedLoop *Loop = nullptr;
     unsigned Depth = 0;
     OwnedTry *Try = nullptr;
+    /// Arena lifetimes: Arena[I] marks a local pointer variable followed
+    /// for the arena it points into (its state is OwnedState::Stale). The
+    /// arenas of the routine, as many as MaxArenas: local owned variables,
+    /// borrowed parameters and Self, and where each was last reset.
+    enum { MaxArenas = 8 };
+    bool Arena[MaxOwned] = {};
+    VarDecl *ArenaVars[MaxArenas] = {};
+    SourceLocation ArenaInv[MaxArenas];
+    unsigned NArenas = 0;
+    bool ArenasFull = false;
+    /// In a loop: a use of the pointer variable I after an arena was reset,
+    /// before it was known to point into it (decided when the loop ends).
+    uint8_t Pending[MaxOwned] = {};
+    SourceRange PendingAt[MaxOwned];
   };
   OwnedFlow *Flow = nullptr; ///< of the block whose statements are checked
   /// The variables the statements of that block declare (VarDeclStmt).
@@ -250,7 +273,7 @@ class Checker : public StmtVisitor<Checker>,
   void ownedChanged(int I);
 
   /// V := object.
-  void ownedAssign(VarDecl *V);
+  void ownedAssign(VarDecl *V, SourceLocation Loc = SourceLocation());
 
   /// move V.
   void ownedMove(VarDecl *V, SourceLocation Loc);
@@ -1903,6 +1926,64 @@ public:
   /// is returned): reports what would end before the span does.
   void checkSpanStore(Expr *Value, Expr *Target);
   void diagSpanOrigin(Expr *Value, SpanOrigin O, const char *Then);
+  /// Arena lifetimes (--safe=verified, outside `unsafe`): a pointer that a
+  /// routine with a `views` clause returns points into the arena (an object
+  /// parameter or Self) the clause names, and is bound to it as long as the
+  /// arena lasts. Local: the arena is a local `owned` variable, which ends
+  /// with the routine. Param: a `borrowed` parameter (or Self), which the
+  /// caller keeps.
+  struct ArenaBind {
+    enum Kind { None, Param, Local } K = None; // (a later one ends sooner)
+    VarDecl *Arena = nullptr;
+    unsigned long long Srcs = 0; ///< the parameters (as for SpanOrigin)
+    uint8_t Mask = 0;            ///< the arenas (OwnedFlow::ArenaVars) it is in
+  };
+  /// What the local pointer variables were given.
+  llvm::DenseMap<const VarDecl *, ArenaBind> PtrArena;
+  bool arenaChecked(SourceLocation L) const {
+    return LangOpts.Safe == SafeLevel::Verified && !isUnsafe(L);
+  }
+  static ArenaBind joinArena(ArenaBind A, ArenaBind B);
+  /// The arena that the object Obj, named by a `views` clause, is: a local
+  /// `owned` variable or a `borrowed` parameter, else (Report) an error.
+  ArenaBind arenaOfObject(Expr *Obj, bool Report);
+  /// The arena the pointer value E points into (None: not known to).
+  ArenaBind arenaOf(Expr *E);
+  /// A call of a routine that returns a pointer tied to an arena.
+  void checkArenaCall(Expr *E);
+  /// The pointer Value is stored in Target (null: returned).
+  void checkArenaStore(Expr *Value, Expr *Target);
+  /// A block of an arena is not freed on its own.
+  void checkArenaFree(Expr *Arg);
+
+  /// Arena invalidation: Reset, Free and what a routine declares with
+  /// `invalidates` end the blocks of an arena: a pointer into it that is
+  /// used afterwards, on some path, is an error. Followed only in a program
+  /// that has an arena (a routine with `views` and a pointer result, or
+  /// `invalidates`, was declared).
+  bool ArenaSeen = false;
+  llvm::DenseMap<const ClassType *, bool> ArenaClasses;
+  static unsigned long long invalidatesMask(const RoutineDecl *R);
+  void checkInvalidatesClause(RoutineDecl *R);
+  /// Does an object of type T (a class) have a method that invalidates Self?
+  bool isArenaClass(Type *T);
+  int arenaIndex(VarDecl *A, bool Add);
+  int arenaPtrIndex(const VarDecl *V);
+  /// The local pointer variable V is declared: follow it.
+  void arenaTrackPtr(VarDecl *V);
+  void arenaInvalidate(VarDecl *A, SourceLocation Loc);
+  /// The owned variable V ends the object it held (assigned, moved).
+  void arenaEnded(VarDecl *V, SourceLocation Loc);
+  void arenaUse(VarDecl *V, SourceRange R);
+  void arenaAssigned(VarDecl *V);
+  void diagStaleArena(VarDecl *V, SourceLocation Loc, SourceRange R,
+                      uint8_t Hit, bool Loop);
+  /// A call of R that may invalidate the arenas named by its `invalidates`.
+  void arenaEffects(RoutineDecl *R, Expr *Base, bool Implicit,
+                    llvm::ArrayRef<Expr *> Args, SourceRange Where);
+  void arenaEnds(Expr *Obj, SourceRange Where);
+  void checkArenaEffects(Expr *Call);
+
   /// G1d: a span variable that was given a view of a local dynamic array or
   /// string in a sequence of statements, and the owner changed (assigned,
   /// resized) later in the same sequence: a use of the span after that

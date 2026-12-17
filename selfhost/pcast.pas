@@ -786,6 +786,12 @@ type
               { (views) every parameter (bit i; bit 63: Self) that a Param
                 origin of the span may be }
               spanOriginSrcs: int64;
+              { a local pointer variable that points into an arena (Sema,
+                --safe=verified): 0 none, 1 the arena is a parameter, 2 a
+                local; the arena, and its parameter bits }
+              arenaKind: longint; arenaDecl: PDecl; arenaSrcs: int64;
+              { the arenas it may be in: bit i, arena i of the routine's flow }
+              arenaMask: byte;
               { (G1d) a span variable given a view of a local dynamic array or
                 string in the sequence spanHoldSeq: the owner, whether it was
                 assigned or resized since, and where }
@@ -923,6 +929,10 @@ type
                     identifiers); none written: any a span can view }
                   hasViews: boolean;
                   viewsNames: TPtrList;
+                  { the invalidates directive: the parameters (or Self) the
+                    routine may reset or free (a list of identifiers) }
+                  hasInvalidates: boolean;
+                  invalidatesNames: TPtrList;
                   { Result names the function's result in its body
                     ($modeswitch result, on in objfpc mode, where the body
                     is) }
