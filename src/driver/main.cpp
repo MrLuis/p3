@@ -5,6 +5,7 @@
 #include "p3/Driver/Project.h"
 #include "p3/Driver/Driver.h"
 #include "p3/Driver/Format.h"
+#include "p3/Driver/Profile.h"
 #include "p3/Driver/Test.h"
 #include "p3/Driver/Init.h"
 #include "p3/Support/LargeStack.h"
@@ -12,6 +13,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
@@ -308,6 +310,13 @@ static cl::opt<bool> ListTests("list-tests", cl::Hidden,
                                cl::desc("List the [Test] procedures of a unit"),
                                cl::cat(P3Category));
 
+// --profile-build: the build of p3 profile (Profile.cpp).
+static cl::opt<std::string>
+    ProfileBuild("profile-build", cl::Hidden,
+                 cl::desc("Build for p3 profile; the program's path goes to "
+                          "<file>"),
+                 cl::value_desc("file"), cl::cat(P3Category));
+
 static cl::opt<bool> NoProject("no-project",
                                cl::desc("Do not read a project file (p3.json)"),
                                cl::cat(P3Category));
@@ -366,6 +375,13 @@ int main(int argc, char **argv) {
       return runFormat(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "test")
       return runTest(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
+    if (T < argc && std::string(argv[T]) == "profile") {
+      static int Anchor;
+      return runProfile(
+          llvm::sys::fs::getMainExecutable(argv[0], &Anchor),
+          llvm::ArrayRef<const char *>(argv + 1, argv + T),
+          llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
+    }
     if (T < argc && std::string(argv[T]) == "task") {
       if (T + 1 >= argc || argv[T + 1][0] == '-') {
         llvm::errs() << "p3: error: 'task' needs the name of a task of the "
@@ -481,6 +497,7 @@ int main(int argc, char **argv) {
   Opts.NoCheckElision = NoCheckElision;
   Opts.ReportChecks = ReportChecks;
   Opts.CoverageFile = CoverageFile;
+  Opts.ProfileBuild = ProfileBuild;
   if (ZeroInitOn || ZeroInitOff) // the last one given wins
     Opts.ZeroInit = !ZeroInitOff || (ZeroInitOn && ZeroInitOn.getPosition() >
                                                        ZeroInitOff.getPosition());

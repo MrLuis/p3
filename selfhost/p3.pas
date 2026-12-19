@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pclayout, pcgen, pcproject,
-     pcinit, pcfmt, pctest, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir;
+     pcinit, pcfmt, pctest, pcprofile, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -31,6 +31,7 @@ var
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
+  profileBuild: string; { --profile-build (for p3 profile): where the path goes }
   { --lsp-analyze (for the language server): check the file over the text
     given on standard input, with every error kept, and write the diagnostics
     as JSON; semantic analysis also runs on a tree with syntax errors }
@@ -236,13 +237,13 @@ const
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
-  numValueOpts = 23;
+  numValueOpts = 24;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
     'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
-    'coverage-file');
+    'coverage-file', 'profile-build');
 
 function isFlag(const name: string): boolean;
 var
@@ -566,6 +567,7 @@ begin
   codeView := false;
   verboseMode := verboseOff;
   listTestsFlag := false;
+  profileBuild := '';
   lspAnalyze := false;
   givenVerbose := false;
   startMillis := sysClockMillis;
@@ -608,6 +610,8 @@ begin
       runFormat(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'test') then
       runTest(i + 1); { exits }
+    if leadingEq and not positionalOnly and (arg = 'profile') then
+      runProfile(i, llvmDefaultTriple); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
     begin
       if (i >= argTotal) or (length(argAt(i + 1)) = 0) or
@@ -845,6 +849,8 @@ begin
       generatedDir := takeValue
     else if name = 'coverage-file' then { (for p3 test --coverage) }
       llCoverageFile := takeValue
+    else if name = 'profile-build' then { (for p3 profile) }
+      profileBuild := takeValue
     else if name = 'generator-timeout' then
     begin
       generatorTimeout := parseUInt(name, takeValue);
@@ -2651,6 +2657,16 @@ begin
     diagDisableWarning('unused-variable');
   if noDeprecated then
     diagDisableWarning('deprecated');
+  if profileBuild <> '' then
+  begin { defaults the project's settings go over }
+    if not givenOptLevel then
+      optLevel := 2;
+    if not givenDebugFormat and isWindowsTriple(llvmDefaultTriple) then
+      codeView := true; { what Windows profilers read }
+    debugInfo := true;
+    irFramePointers := true;
+    llFramePointers := true;
+  end;
   applyProject;
   if llCoverageFile <> '' then
   begin { every line of every routine, in one module with its line numbers }
@@ -2712,6 +2728,21 @@ begin
     else
       outputFile := '-';
     end;
+
+  if profileBuild <> '' then
+  begin
+    if action <> actExe then
+      usageError('p3 profile runs a program, so it takes no -c, -S, --check or --emit option');
+    if not givenOutput then { never over the usual build }
+    begin
+      if lowerStr(copy(outputFile, length(outputFile) - 3, 4)) = '.exe' then
+        outputFile := copy(outputFile, 1, length(outputFile) - 4) + '.profile.exe'
+      else
+        outputFile := outputFile + '.profile';
+    end;
+    if not sysWriteFile(profileBuild, PCharArray(@outputFile[1]), length(outputFile)) then
+      usageError('cannot write ''' + profileBuild + '''');
+  end;
 
   if not smLoadFile(inputFile, fid) then
     usageError('cannot open input file ''' + inputFile + ''': ' +

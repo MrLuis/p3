@@ -126,6 +126,10 @@ struct CompilerOptions {
   /// --coverage-file=<file>: the program records which source lines ran and
   /// appends them to the file (p3 test --coverage).
   std::string CoverageFile;
+  /// --profile-build=<file> (p3 profile): build <program>.profile with -g,
+  /// frame pointers and, unless a level is given, -O2; its path goes to the
+  /// file.
+  std::string ProfileBuild;
 
   /// From -O1, the runtime's small functions are inlined (the runtime's
   /// LLVM IR, libpascalrt.ll, is linked into the module before it is

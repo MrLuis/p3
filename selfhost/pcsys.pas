@@ -91,6 +91,9 @@ function sysIsExecutable(const path: string): boolean;
 function sysIsSeekable(fd: longint): boolean;
 { The current directory ('' if unknown). }
 function sysGetCwd: string;
+{ Ctrl-C from now on does not end this program while it waits for one it
+  started, which still gets it (on Windows, no change). }
+procedure sysHoldInterrupts;
 { The path of this program's executable, links resolved; '' if unknown. }
 function sysExecutablePath: string;
 { Whether c separates the parts of a path: '/', and '\' on Windows. }

@@ -187,3 +187,7 @@ function sysStdinRead(buf: pointer; count: int64): int64;
 begin
   sysStdinRead := hostStdinRead(buf, count);
 end;
+
+procedure sysHoldInterrupts;
+begin
+end;

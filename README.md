@@ -2238,7 +2238,7 @@ tests (`tests/run/rtl-odbc.pas` against the driver manager alone, and
 | `editors/vscode/` | the VS Code extension ([README](editors/vscode/README.md)) |
 | `src/lsp/`, `tools/lsp/` | the language server, p3-lsp ([docs/lsp.md](docs/lsp.md)) |
 | `utils/`, `tools/` | helper scripts |
-| `docs/` | documentation: [building](docs/build.md), [compiler parameters and directives](docs/compiler-params-and-directives.md), [editor integration](docs/integration.md) |
+| `docs/` | documentation: [building](docs/build.md), [compiler parameters and directives](docs/compiler-params-and-directives.md), [editor integration](docs/integration.md), [profiling](docs/profiling.md) |
 
 ## Compiler parameters and directives
 
@@ -2439,6 +2439,18 @@ whose interface it changed) and links; a unit that does not compile stops the
 build. Units that do not use each other are compiled at the same time, one per
 processor (with source generators, one at a time). The units of p3's library
 are not built: they come precompiled.
+
+### Profiling: `p3 profile`
+
+```sh
+p3 profile [--profiler=samply|perf] [--save=FILE] [options] [file] [-- args]
+```
+
+Builds the program (the project's `main` without a file) as
+`<program>.profile`, with debug information, frame pointers and `-O2` unless a
+level is given, and runs it under [samply](https://github.com/mstange/samply),
+or on Linux `perf` when samply is not installed. See
+[docs/profiling.md](docs/profiling.md).
 
 ### Unit tests: `p3 test`
 
