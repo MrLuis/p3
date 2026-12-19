@@ -916,6 +916,15 @@ int Driver::run() {
 }
 
 int Driver::runCompilation() {
+  if (!Opts.ProfileBuild.empty()) {
+    // (defaults the project's settings go over)
+    if (!Opts.GivenOptLevel)
+      Opts.OptLevel = 2;
+    if (!Opts.GivenDebugFormat &&
+        llvm::Triple(llvm::sys::getProcessTriple()).isOSWindows())
+      Opts.CodeView = true; // what Windows profilers read
+    Opts.DebugInfo = Opts.FramePointers = true;
+  }
   // The project file's settings (p3.json), under the command line's.
   if (!applyProjectFile(Opts, SM, Diags))
     return 1;
@@ -931,6 +940,27 @@ int Driver::runCompilation() {
     Opts.OutputFile = getDefaultOutputFile(Opts);
   if (!validateOptions())
     return 1;
+  if (!Opts.ProfileBuild.empty()) {
+    if (Opts.Act != Action::EmitExe) {
+      Diags.error("p3 profile runs a program, so it takes no -c, -S, --check "
+                  "or --emit option");
+      return 1;
+    }
+    if (!Opts.GivenOutput) { // never over the usual build
+      llvm::StringRef Out = Opts.OutputFile;
+      bool Exe = Out.ends_with_insensitive(".exe");
+      Opts.OutputFile = (Exe ? Out.drop_back(4) : Out).str() + ".profile" +
+                        (Exe ? ".exe" : "");
+    }
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(Opts.ProfileBuild, EC);
+    if (EC) {
+      Diags.error("cannot write '" + llvm::Twine(Opts.ProfileBuild) +
+                  "': " + EC.message());
+      return 1;
+    }
+    OS << Opts.OutputFile;
+  }
 
   if (Opts.Act == Action::EmitModel)
     return emitModel() ? 0 : 1;

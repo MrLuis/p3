@@ -1,0 +1,116 @@
+; p3 profile: the program is built as <program>.profile, with -g and frame
+; pointers, and run under the profiler. Stand-ins here (P3_SAMPLY, P3_PERF):
+; they print their arguments and run the program.
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t && chmod +x %t/samply %t/perf %t/silent
+;
+; samply, with the program's arguments after "--".
+; RUN: cd %t && env P3_SAMPLY=%t/samply %p3-project profile --no-project --mode=tp app.pas -- one 'two words' 2>&1 | FileCheck --check-prefix=SAMPLY %s
+; SAMPLY: p3: profiling ./app.profile with samply
+; SAMPLY-NEXT: samply: record -- ./app.profile one two words
+; SAMPLY-NEXT: args: [one] [two words]
+; RUN: not ls %t/app
+;
+; --save: recorded, nothing opened.
+; RUN: cd %t && env P3_SAMPLY=%t/samply %p3-project profile --no-project --mode=tp --save=out.json app.pas 2>&1 | FileCheck --check-prefix=SAVE %s
+; SAVE: samply: record --save-only --unstable-presymbolicate -o out.json -- ./app.profile
+; SAVE: p3: profile saved to out.json; view it with: samply load out.json
+;
+; perf: record, then report.
+; RUN: cd %t && env P3_PERF=%t/perf %p3-project profile --no-project --mode=tp --profiler=perf app.pas -- x 2>&1 | FileCheck --check-prefix=PERF %s
+; PERF: p3: profiling ./app.profile with perf
+; PERF-NEXT: perf: record -g -o ./app.profile.perf.data -- ./app.profile x
+; PERF-NEXT: args: [x]
+; PERF-NEXT: perf: report -i ./app.profile.perf.data --stdio --no-children -g none --percent-limit 1
+; PERF-NEXT: p3: recording saved to ./app.profile.perf.data; browse it with: perf report -i ./app.profile.perf.data
+;
+; The program's exit status is the command's.
+; RUN: cd %t && env P3_SAMPLY=%t/samply not %p3-project profile --no-project fail.pas
+;
+; -o is kept, and a project's "output" gets the suffix too.
+; RUN: cd %t && env P3_SAMPLY=%t/samply %p3-project profile --no-project --mode=tp app.pas -o mine 2>&1 | FileCheck --check-prefix=OUT %s
+; OUT: p3: profiling ./mine with samply
+; RUN: cd %t/proj && env P3_SAMPLY=%t/samply %p3-project profile 2>&1 | FileCheck --check-prefix=PROJ %s
+; PROJ: p3: profiling {{.*}}bin{{.}}tool.profile with samply
+; PROJ-NEXT: samply: record -- {{.*}}tool.profile
+; RUN: cd %t/proj && env P3_SAMPLY=%t/samply %p3-project profile --task=other 2>&1 | FileCheck --check-prefix=TASK %s
+; TASK: args: task
+;
+; --- Errors -----------------------------------------------------------------
+; RUN: cd %t && env P3_SAMPLY=%t/samply not %p3-project profile --no-project --mode=tp -c app.pas 2>&1 | FileCheck --check-prefix=ACT %s
+; ACT: error: p3 profile runs a program, so it takes no -c, -S, --check or --emit option
+; RUN: cd %t && not %p3-project profile --no-project --mode=tp --profiler=gprof app.pas 2>&1 | FileCheck --check-prefix=WHICH %s
+; WHICH: p3: error: --profiler takes 'samply' or 'perf', not 'gprof'
+; RUN: cd %t && env P3_SAMPLY=%t/nothing not %p3-project profile --no-project --mode=tp app.pas 2>&1 | FileCheck --check-prefix=MISSING %s
+; MISSING: p3: error: P3_SAMPLY names '{{.*}}nothing', which is not an executable file
+; A compile error: its own message, and nothing is run.
+; RUN: cd %t && env P3_SAMPLY=%t/samply not %p3-project profile --no-project bad.pas 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: bad.pas:2:{{.*}}error:
+; BAD-NOT: profiling
+; A perf that records nothing.
+; RUN: cd %t && env P3_PERF=%t/silent not %p3-project profile --no-project --mode=tp --profiler=perf app.pas 2>&1 | FileCheck --check-prefix=NODATA %s
+; NODATA: p3: error: perf did not record
+
+;--- samply
+#!/bin/sh
+echo "samply: $*"
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) echo '{}' > "$2"; shift ;;
+    --) shift; exec "$@" ;;
+  esac
+  shift
+done
+
+;--- perf
+#!/bin/sh
+echo "perf: $*"
+[ "$1" = record ] || exit 0
+while [ "$1" != -- ]; do
+  [ "$1" = -o ] && echo data > "$2"
+  shift
+done
+shift
+exec "$@"
+
+;--- silent
+#!/bin/sh
+exit 0
+
+;--- app.pas
+program app;
+var i: integer;
+begin
+  write('args:');
+  for i := 1 to paramcount do
+    write(' [', paramstr(i), ']');
+  writeln
+end.
+
+;--- fail.pas
+program fail;
+begin
+  halt(3)
+end.
+
+;--- bad.pas
+program bad;
+begin x := 1 end.
+
+;--- proj/p3.json
+{
+  "mode": "tp",
+  "main": "tool.pas",
+  "output": "bin/tool",
+  "tasks": [ { "name": "other", "defines": ["OTHER"] } ]
+}
+
+;--- proj/tool.pas
+program tool;
+begin
+{$IFDEF OTHER}
+  writeln('args: task')
+{$ELSE}
+  writeln('args: project')
+{$ENDIF}
+end.

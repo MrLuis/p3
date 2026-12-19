@@ -14,6 +14,22 @@ function c_write(fd: longint; buf: pointer; count: int64): int64; cdecl; externa
 function c_fileno(f: pointer): longint; cdecl; external 'c' name 'fileno';
 function c_kill(pid, sig: longint): longint; cdecl; external 'c' name 'kill';
 function c_usleep(usec: cardinal): longint; cdecl; external 'c' name 'usleep';
+type
+  TSignalHandler = procedure(signum: longint); cdecl;
+function c_signal(signum: longint; handler: TSignalHandler): pointer; cdecl;
+  external 'c' name 'signal';
+
+{ A handler, not SIG_IGN, which a started program would inherit. }
+procedure ignoreInterrupt(signum: longint); cdecl;
+begin
+end;
+
+procedure sysHoldInterrupts;
+var
+  previous: pointer;
+begin
+  previous := c_signal(2, @ignoreInterrupt); { SIGINT }
+end;
 function c_time(t: pointer): int64; cdecl; external 'c' name 'time';
 function c_mkstemps(template: pchar; suffixLen: longint): longint; cdecl;
   external 'c' name 'mkstemps';
