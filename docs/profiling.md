@@ -166,6 +166,24 @@ These were run on Linux ARM64.
   sees one large block).
 - A program under Valgrind runs many times slower.
 
+[heaptrack](https://github.com/KDE/heaptrack) records every allocation with the
+stack that made it, and is much faster than Valgrind. It does not find bad
+accesses.
+
+```sh
+p3 -g app.pas -o app
+heaptrack ./app                     # writes heaptrack.app.<pid>.gz (or .zst)
+heaptrack_print heaptrack.app.*     # or heaptrack_gui, to browse it
+```
+
+- With p3 0.1.4-rc.2 or older, a program that allocates a lot takes minutes
+  under heaptrack: its routines had unwind tables only in the debug
+  information.
+- The peak and the leaked bytes include what the C and C++ libraries allocate
+  for themselves (the peak of a small program is mostly that), and what globals
+  still hold at the end.
+- Like Valgrind, it sees a `TArena` as its large blocks.
+
 ## Other tools
 
 - **Profile-guided optimization:** `--fprofile-instr-generate` and
