@@ -55,6 +55,11 @@
       ],
       "description": "Language dialect."
     },
+    "params": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "Command line options added after the command line's, e.g. \"--fno-omit-frame-pointer -ffast-math\". Quotes keep blanks. A task's replaces the project's."
+    },
     "optimize": {
       "type": "integer",
       "minimum": 0,
@@ -234,6 +239,11 @@
               "objfpc"
             ],
             "description": "Language dialect."
+          },
+          "params": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Command line options added after the command line's, e.g. \"--fno-omit-frame-pointer -ffast-math\". Quotes keep blanks. A task's replaces the project's."
           },
           "optimize": {
             "type": "integer",

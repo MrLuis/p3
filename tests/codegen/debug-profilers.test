@@ -1,0 +1,63 @@
+; What profilers need: --fno-omit-frame-pointer keeps the frame pointer in
+; every routine, the runtime's linked in at -O1+ too, and with -g gives a
+; unit's routines unit.routine as their linkage name (the program's have none).
+; Without it there are no linkage names, so debuggers match the short ones.
+; RUN: rm -rf %t && split-file %s %t
+;
+; RUN: %p3 --mode=objfpc -g --emit-llvm %t/main.pas -o - | FileCheck --check-prefix=PLAIN %s
+; PLAIN-NOT: linkageName
+; RUN: %p3 --mode=objfpc -g --fno-omit-frame-pointer --emit-llvm %t/main.pas -o %t/a.ll
+; RUN: FileCheck --check-prefix=NAMES %s < %t/a.ll
+; NAMES-NOT: linkageName: "{{.*}}show
+; NAMES-DAG: DISubprogram(name: "fib", linkageName: "mathu.fib"
+; NAMES-DAG: DISubprogram(name: "TAcc.Add", linkageName: "mathu.TAcc.Add"
+; NAMES-NOT: linkageName: "{{.*}}show
+;
+; RUN: %p3 --mode=objfpc --emit-llvm %t/main.pas -o - | FileCheck --check-prefix=NOFP %s
+; NOFP-NOT: "frame-pointer"
+; RUN: %p3 --mode=objfpc --fno-omit-frame-pointer --emit-llvm %t/main.pas -o - | FileCheck --check-prefix=FP %s
+; RUN: %p3 --mode=objfpc -O2 --fno-omit-frame-pointer --emit-llvm %t/main.pas -o %t/b.ll
+; RUN: FileCheck --check-prefix=FP %s < %t/b.ll
+; FP: "frame-pointer"="all"
+; FP-NOT: define {{[^#]*}}{$
+;
+; With units compiled on their own:
+; RUN: %p3 --mode=objfpc -g -O1 --fseparate-units --fincremental --fno-omit-frame-pointer %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck --check-prefix=OUT %s
+; OUT: 6765 3
+
+;--- mathu.pas
+unit mathu;
+interface
+type
+  TAcc = class
+    total: Integer;
+    procedure Add(n: Integer);
+  end;
+function fib(n: Integer): Integer;
+implementation
+procedure TAcc.Add(n: Integer);
+begin
+  total := total + n
+end;
+function fib(n: Integer): Integer;
+begin
+  if n < 2 then fib := n else fib := fib(n - 1) + fib(n - 2)
+end;
+end.
+
+;--- main.pas
+program main1;
+uses mathu;
+var
+  a: TAcc;
+procedure show;
+begin
+  writeln(fib(20), ' ', a.total)
+end;
+begin
+  a := TAcc.Create;
+  a.Add(3);
+  show;
+  a.Free
+end.

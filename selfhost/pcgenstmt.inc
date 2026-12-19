@@ -11250,10 +11250,13 @@ begin
   for i := 0 to deps.count - 1 do
   begin
     d := PDecl(listGet(deps, i));
+    dbgUnit := nm(d^.ident.spelling);
     declareRoutines(d^.iface);
   end;
+  dbgUnit := nm(u^.ident.spelling);
   declareRoutines(u^.iface);
   declareRoutines(u^.impl);
+  dbgUnit := '';
   finishStaticInits;
   defineVMTs;
   for i := 0 to routinesToEmit.count - 1 do
@@ -11347,10 +11350,12 @@ begin
   for i := 0 to units.count - 1 do
   begin
     u := PDecl(listGet(units, i));
+    dbgUnit := nm(u^.ident.spelling);
     declareRoutines(u^.iface);
     if not separate then
       declareRoutines(u^.impl);
   end;
+  dbgUnit := '';
   declareRoutines(prog^.progBlock);
   finishStaticInits;
   defineVMTs;

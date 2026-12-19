@@ -2272,6 +2272,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `main` | the main program to build when p3 runs with no input file | — (an error then) |
 | `output` | where the executable goes for a `main` build (parent directories are created) | the input name |
 | `mode` | `"iso"`, `"tp"` or `"objfpc"` | `iso` |
+| `params` | command line options, in one string, read as if they came after the command line's (below) | — |
 | `optimize` | optimization level, an integer from 0 to 3 | 0 |
 | `errorLimit` | stop after this many errors; 0 means no limit | 20 |
 | `debug` | generate debug information | false |
@@ -2319,6 +2320,26 @@ Example (`examples/httploopserver/p3.json`):
   "optimize": 2
 }
 ```
+
+`params` gives any option that has no setting of its own:
+
+```json
+{
+  "main": "src/app.pas",
+  "tasks": [
+    { "name": "profile", "optimize": 2, "debug": true,
+      "params": "--fno-omit-frame-pointer" }
+  ]
+}
+```
+
+Options are separated by blanks; quotes keep them (`"-I 'my units'"`). Because
+they come last, an option in `params` wins over the same one on the command
+line, unlike the other settings. A task's `params` replaces the project's.
+Paths in it are relative to the current directory, not to the project file.
+`--project`, `--task` and `--no-project` are not allowed, and the string is
+limited to 255 characters. The editor's analysis (the language server) does
+not read it.
 
 ### Starting a project: `p3 init`
 

@@ -38,6 +38,8 @@ type
     warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks: boolean;
     memTracking: longint; { -1 absent, 0 auto, 1 on, 2 off }
     unitPaths, defines, libraryPaths, libraries, generators: TPtrList; { of PName }
+    { "params", split into arguments }
+    params: TPtrList; { of PName }
     { "tests": the files and directories p3 test runs when it is given none }
     tests: TPtrList;
   end;
@@ -628,6 +630,69 @@ begin
   end;
 end;
 
+{ "params": command line options, separated by blanks; a part in single or
+  double quotes is taken as it is. Not the options that choose the project
+  file or its task. }
+procedure getParams(v: PJValue; const name: string; var s: TProjectSettings);
+var
+  text, arg, option: string;
+  i, eq: longint;
+  c, quote: char;
+  inArg: boolean;
+begin
+  if not getString(v, name, text) then
+    exit;
+  listInit(s.params); { (in a task: replaces the project's) }
+  arg := '';
+  inArg := false;
+  quote := #0;
+  for i := 1 to length(text) + 1 do
+  begin
+    if i > length(text) then
+      c := ' '
+    else
+      c := text[i];
+    if quote <> #0 then
+    begin
+      if c = quote then
+        quote := #0
+      else
+        arg := arg + c;
+    end
+    else if (c = '"') or (c = '''') then
+    begin
+      quote := c;
+      inArg := true;
+    end
+    else if (c <> ' ') and (c <> #9) and (c <> #10) and (c <> #13) then
+    begin
+      arg := arg + c;
+      inArg := true;
+    end
+    else if inArg then
+    begin
+      option := arg;
+      eq := 1;
+      while (eq <= length(option)) and (option[eq] <> '=') do
+        eq := eq + 1;
+      option := copy(option, 1, eq - 1);
+      if (length(option) > 0) and (option[1] = '-') then
+      begin
+        delete(option, 1, 1);
+        if (length(option) > 0) and (option[1] = '-') then
+          delete(option, 1, 1);
+        if (option = 'project') or (option = 'task') or (option = 'no-project') then
+          bad(v, name, 'options other than --project, --task and --no-project');
+      end;
+      listAdd(s.params, intern(arg));
+      arg := '';
+      inArg := false;
+    end;
+  end;
+  if quote <> #0 then
+    bad(v, name, 'a string with its quotes closed');
+end;
+
 procedure unknown(m: PJMember; const prefix: string);
 begin
   diagWarningR(start + m^.nb, 'unknown setting ''' + prefix + m^.name + '''; ignored',
@@ -684,6 +749,8 @@ begin
         bad(v, where + n, '"iso", "tp" or "objfpc"');
       end;
     end
+    else if n = 'params' then
+      getParams(v, where + n, s)
     else if n = 'optimize' then
       s.hasOptLevel := getInt(v, where + n, 3, 'an integer from 0 to 3', s.optLevel)
     else if n = 'errorLimit' then
@@ -1003,6 +1070,7 @@ begin
   listInit(s.libraries);
   listInit(s.generators);
   listInit(s.tests);
+  listInit(s.params);
   if projectFile <> '' then
   begin
     s.path := projectFile;

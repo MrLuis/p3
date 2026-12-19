@@ -106,6 +106,9 @@ struct CompilerOptions {
   /// -ffast-math: set the fast-math flags on floating-point instructions
   /// (contraction, reassociation, no NaN/Inf assumptions, ...).
   bool FastMath = false;
+  /// -fno-omit-frame-pointer: every routine keeps its frame pointer, so that
+  /// profilers can walk the stack.
+  bool FramePointers = false;
   /// Local arrays, records and strings start zeroed: -fzero-init /
   /// -fno-zero-init; without either, at -O0 only.
   std::optional<bool> ZeroInit;

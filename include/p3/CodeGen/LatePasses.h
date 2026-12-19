@@ -33,6 +33,10 @@ void optimizeModule(llvm::Module &M, llvm::TargetMachine &TM, unsigned OptLevel,
 /// written as LLVM IR text. True if it changed M.
 bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
 
+/// -fno-omit-frame-pointer: every definition of M keeps its frame pointer.
+/// Run after the optimizer, so that the runtime's routines linked in do too.
+void keepFramePointers(llvm::Module &M);
+
 /// Unwind tables and frame pointers for every definition of M. A program built with
 /// {$heapstats debug} records where each block was allocated, and the C
 /// library's unwinder needs them to pass through the routines of the program
@@ -58,6 +62,9 @@ extern "C" void p3_report_checks(LLVMModuleRef M);
 
 /// instrumentCoverage for the self-hosted compiler.
 extern "C" void p3_instrument_coverage(LLVMModuleRef M, const char *File);
+
+/// keepFramePointers for the self-hosted compiler.
+extern "C" void p3_keep_frame_pointers(LLVMModuleRef M);
 
 /// addUnwindTables for the self-hosted compiler.
 extern "C" void p3_add_unwind_tables(LLVMModuleRef M);

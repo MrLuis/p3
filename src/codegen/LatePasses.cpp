@@ -1418,14 +1418,20 @@ bool p3::lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM) {
   return true;
 }
 
+void p3::keepFramePointers(llvm::Module &M) {
+  for (llvm::Function &F : M)
+    if (!F.isDeclaration())
+      F.addFnAttr("frame-pointer", "all");
+}
+
 void p3::addUnwindTables(llvm::Module &M) {
   for (llvm::Function &F : M)
     if (!F.isDeclaration()) {
       F.setUWTableKind(llvm::UWTableKind::Default);
-      // (macOS walks the chain of frame pointers, which the routines of a
-      // program do not keep otherwise)
-      F.addFnAttr("frame-pointer", "all");
     }
+  // (macOS walks the chain of frame pointers, which the routines of a
+  // program do not keep otherwise)
+  keepFramePointers(M);
 }
 
 void p3::instrumentCoverage(llvm::Module &M, const std::string &File) {
@@ -1533,6 +1539,10 @@ void p3::instrumentCoverage(llvm::Module &M, const std::string &File) {
 
 void p3_instrument_coverage(LLVMModuleRef M, const char *File) {
   p3::instrumentCoverage(*llvm::unwrap(M), File);
+}
+
+void p3_keep_frame_pointers(LLVMModuleRef M) {
+  p3::keepFramePointers(*llvm::unwrap(M));
 }
 
 void p3_add_unwind_tables(LLVMModuleRef M) {

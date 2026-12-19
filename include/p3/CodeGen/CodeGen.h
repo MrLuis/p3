@@ -36,6 +36,9 @@ struct CodeGenOptions {
   std::optional<bool> MemTracking;
   /// -ffast-math: set the fast-math flags on floating-point instructions.
   bool FastMath = false;
+  /// -fno-omit-frame-pointer: a build for profilers, so -g also gives a
+  /// unit's routines unit.routine as their linkage name.
+  bool FramePointers = false;
   /// The target CPU and features (-mcpu / -mattr); the functions' target
   /// attributes carry them into the IR.
   std::string TargetCPU = "generic", TargetFeatures;

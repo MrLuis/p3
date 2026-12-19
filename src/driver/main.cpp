@@ -2,6 +2,7 @@
 //===- main.cpp - p3 command line entry point ----------------------------===//
 
 #include "p3/Basic/Version.h"
+#include "p3/Driver/Project.h"
 #include "p3/Driver/Driver.h"
 #include "p3/Driver/Format.h"
 #include "p3/Driver/Test.h"
@@ -16,6 +17,7 @@
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -324,6 +326,9 @@ int main(int argc, char **argv) {
   llvm::cl::opt<bool> FastMathFlag(
       "ffast-math", llvm::cl::cat(P3Category),
       llvm::cl::desc("Use fast-math flags on floating-point instructions"));
+  llvm::cl::opt<bool> FramePointersFlag(
+      "fno-omit-frame-pointer", llvm::cl::cat(P3Category),
+      llvm::cl::desc("Keep the frame pointer in every routine, for profilers"));
   // -fprofile-instr-generate: build with the counters; =<path> gives the
   // .profraw, otherwise the environment's (or default.profraw) on exit.
   llvm::cl::opt<std::string> ProfileInstrGenerate(
@@ -378,8 +383,30 @@ int main(int argc, char **argv) {
       argv = const_cast<char **>(TaskArgv.data());
     }
   }
-  cl::ParseCommandLineOptions(argc, argv,
-                              "p3 - Pascal compiler targeting LLVM\n");
+  const char *Overview = "p3 - Pascal compiler targeting LLVM\n";
+  cl::ParseCommandLineOptions(argc, argv, Overview);
+
+  // The project's "params" are arguments after the command line's (before a
+  // "--"): parse again with them.
+  CompilerOptions Found;
+  Found.InputFile = InputFile;
+  Found.ProjectFile = ProjectFile;
+  Found.NoProject = NoProject;
+  Found.Task = Task;
+  std::vector<std::string> Params = projectParams(Found);
+  if (!Params.empty()) {
+    std::vector<const char *> All(argv, argv + argc);
+    auto At = std::find_if(All.begin() + 1, All.end(), [](const char *A) {
+      return llvm::StringRef(A) == "--";
+    });
+    std::vector<const char *> Added;
+    for (const std::string &P : Params)
+      Added.push_back(P.c_str());
+    All.insert(At, Added.begin(), Added.end());
+    cl::ResetAllOptionOccurrences();
+    cl::ParseCommandLineOptions(static_cast<int>(All.size()), All.data(),
+                                Overview);
+  }
 
   CompilerOptions Opts;
   Opts.InputFile = InputFile;
@@ -466,6 +493,7 @@ int main(int argc, char **argv) {
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;
+  Opts.FramePointers = FramePointersFlag;
   // A bare -fprofile-instr-generate takes the runtime's default profile
   // name (ValueOptional parses it as the empty string): the sentinel
   // 'true' keeps the two flags apart.

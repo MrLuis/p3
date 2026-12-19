@@ -185,6 +185,7 @@ begin
   helpLine('    =never                     -   Never');
   helpLine('  --ferror-limit=<N>           - Stop after N errors (0 = no limit)');
   helpLine('  --fkeep-unused               - Keep the routines and data that nothing reachable from the program refers to');
+  helpLine('  --fno-omit-frame-pointer     - Keep the frame pointer in every routine, for profilers');
   helpLine('  --ffast-math                 - Set the fast-math flags on floating-point instructions (contraction, reassociation, no NaN/Inf assumptions)');
   helpLine('  -mcpu <cpu>                  - Target CPU (default: generic; ''native'': the host CPU)');
   helpLine('  -Os                          - Optimize for size (like -O2, SLP vectorization on)');
@@ -224,7 +225,7 @@ begin
 end;
 
 const
-  numFlags = 36;
+  numFlags = 37;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -233,7 +234,8 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
-    'fincremental', 'fno-check-elision', 'report-checks');
+    'fincremental', 'fno-check-elision', 'report-checks',
+    'fno-omit-frame-pointer');
   numValueOpts = 23;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
@@ -464,17 +466,60 @@ procedure parseArgs;
 var
   i: longint;
   arg, body, name, value: string;
-  hasValue, positionalOnly, leadingEq: boolean;
+  hasValue, positionalOnly, leadingEq, paramsAdded: boolean;
+  extra: TPtrList; { of PName }
+  insertAt: longint;
+
+  { The arguments: the command line's, with the project's "params" (extra)
+    at insertAt }
+  function argTotal: longint;
+  begin
+    argTotal := paramcount + extra.count;
+  end;
+
+  function argAt(k: longint): string;
+  begin
+    if k < insertAt then
+      argAt := sysParamStr(k)
+    else if k < insertAt + extra.count then
+      argAt := nameStr(PName(listGet(extra, k - insertAt)))
+    else
+      argAt := sysParamStr(k - extra.count);
+  end;
+
+  { Reads the project's "params", quietly (applyProject reads the file again,
+    and reports), to be read as arguments from here on. }
+  procedure addParams;
+  var
+    s: TProjectSettings;
+    source: string;
+  begin
+    paramsAdded := true;
+    if noProject or lspAnalyze then
+      exit;
+    source := inputFile;
+    if (source = '') and (i < paramcount) then
+      source := sysParamStr(i + 1); { (after a "--") }
+    diagSetMuted(true);
+    if loadProject(projectFile, source, taskName, s) then
+    begin
+      extra := s.params;
+      insertAt := i;
+      if extra.count > 0 then
+        leadingEq := false;
+    end;
+    diagSetMuted(false);
+  end;
 
   { The value of "-name=value" or of the next argument. }
   function takeValue: string;
   begin
     if hasValue then
       exit(value);
-    if i >= paramcount then
+    if i >= argTotal then
       clOptionError(name, 'requires a value!');
     i := i + 1;
-    takeValue := sysParamStr(i);
+    takeValue := argAt(i);
   end;
 
   procedure positional;
@@ -509,6 +554,8 @@ begin
   rangeChecksOn := true;
   overflowChecksOn := true;
   fastMath := false;
+  irFramePointers := false;
+  llFramePointers := false;
   memTrackingOpt := -1;
   optMemTracking := 0;
   targetCPU := 'generic';
@@ -537,10 +584,20 @@ begin
   givenDebugFormat := false;
   positionalOnly := false;
   leadingEq := true;
+  paramsAdded := false;
+  listInit(extra);
+  insertAt := paramcount + 1;
   i := 1;
-  while i <= paramcount do
+  while true do
   begin
-    arg := sysParamStr(i);
+    if not paramsAdded then
+      if i > paramcount then
+        addParams
+      else if not positionalOnly and (sysParamStr(i) = '--') then
+        addParams;
+    if i > argTotal then
+      break;
+    arg := argAt(i);
     { p3 init [<name>]: the scaffolder. p3 fmt: the formatter. p3 task <name> [options]:
       --task=<name> [options]. The word comes first,
       or after options of the --name=value form only (a wrapper's
@@ -553,14 +610,14 @@ begin
       runTest(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
     begin
-      if (i >= paramcount) or (length(sysParamStr(i + 1)) = 0) or
-         (sysParamStr(i + 1)[1] = '-') then
+      if (i >= argTotal) or (length(argAt(i + 1)) = 0) or
+         (argAt(i + 1)[1] = '-') then
       begin
         sysWrite(sysErr, 'p3: error: ''task'' needs the name of a task of ' +
                          'the project file: p3 task <name>' + #10);
         sysExit(1);
       end;
-      taskName := sysParamStr(i + 1);
+      taskName := argAt(i + 1);
       i := i + 2;
       leadingEq := false;
       continue;
@@ -640,6 +697,11 @@ begin
       rangeChecksOn := false
     else if name = 'fno-overflow-checks' then
       overflowChecksOn := false
+    else if name = 'fno-omit-frame-pointer' then
+    begin
+      irFramePointers := true;
+      llFramePointers := true;
+    end
     else if name = 'ffast-math' then
       fastMath := true
     else if name = 'list-tests' then
@@ -1601,6 +1663,8 @@ begin
        ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused) +
        ';noelide=' + ifBoolDigit(irNoCheckElision);
   r := r + ';memtracking=' + IntToStr(optMemTracking);
+  if irFramePointers then
+    r := r + ';fp';
   r := r + ';profile=,;defines=';
   for i := 0 to commandLineDefines.count - 1 do
     r := r + nameStr(PName(listGet(commandLineDefines, i))) + ',';
@@ -2076,6 +2140,8 @@ begin
     listAdd(args, intern('--memtracking=off'));
   if fastMath then
     listAdd(args, intern('-ffast-math'));
+  if irFramePointers then
+    listAdd(args, intern('-fno-omit-frame-pointer'));
   if zeroInitOpt > 0 then
     listAdd(args, intern('-fzero-init'))
   else if zeroInitOpt < 0 then

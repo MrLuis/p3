@@ -166,6 +166,14 @@ compiler).
   counters of their own. C++ `p3` only
 - `--fprofile-instr-use=<file>` — optimize with such a profile, merged by
   `llvm-profdata merge` and taken at the same `-O` level. C++ `p3` only
+- `--fno-omit-frame-pointer` — every routine of the program and its units
+  keeps its frame pointer, so that profilers (`perf record -g`, samply, eBPF
+  tools) can walk the stack (off by default). Routines of the runtime that are
+  not inlined, and C libraries, are as they were built. With `-g`, a unit's
+  routine also gets the linkage name `unit.routine`, for tools that read
+  DWARF; gdb then shows and matches that name (`break mathu.fib`, not
+  `break fib`). Tools that name functions from the symbol table (`perf`) do not
+  use it
 - `-g` — generate debug information (off by default)
 - `--debug-format=dwarf|codeview` — the format of the debug information
   (`dwarf` by default; it implies `-g`). `codeview` is for Windows targets:
@@ -255,6 +263,9 @@ Without the runtime for a target, p3 says how to build it; the MSVC triple
 - `--project=<file>` — read project settings from `<file>` (default: the first
   `p3.json` in the input file's directory or its parents)
 - `--no-project` — do not read a project file
+
+A project file's (or task's) `params` string is read as more options after the
+command line's: see "The project file" in the [README](../README.md).
 
 **Diagnostics**
 

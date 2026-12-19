@@ -1229,10 +1229,12 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
     MainJmpBuf->setAlignment(llvm::Align(16));
   }
   for (UnitDecl *U : Units) {
+    DebugUnit = U->getName().Spelling;
     declareRoutines(*U->getInterface());
     if (!Separate)
       declareRoutines(*U->getImplementation());
   }
+  DebugUnit = {};
   declareRoutines(Blk);
   finishStaticInits();
   defineVMTs();
@@ -1540,10 +1542,14 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
     emitGlobals(*D->getInterface());
   emitGlobals(*U.getInterface());
   emitGlobals(*U.getImplementation());
-  for (UnitDecl *D : Deps)
+  for (UnitDecl *D : Deps) {
+    DebugUnit = D->getName().Spelling;
     declareRoutines(*D->getInterface());
+  }
+  DebugUnit = U.getName().Spelling;
   declareRoutines(*U.getInterface());
   declareRoutines(*U.getImplementation());
+  DebugUnit = {};
   finishStaticInits();
   defineVMTs();
   for (RoutineDecl *R : RoutinesToEmit)
