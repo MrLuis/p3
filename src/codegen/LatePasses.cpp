@@ -1425,13 +1425,14 @@ void p3::keepFramePointers(llvm::Module &M) {
 }
 
 void p3::addUnwindTables(llvm::Module &M) {
+  // (a bare-metal target: they would only take up flash)
+  llvm::Triple T(M.getTargetTriple());
+  if (!T.isOSLinux() && !T.isOSDarwin() && !T.isOSWindows() &&
+      !T.isOSFreeBSD())
+    return;
   for (llvm::Function &F : M)
-    if (!F.isDeclaration()) {
+    if (!F.isDeclaration())
       F.setUWTableKind(llvm::UWTableKind::Default);
-    }
-  // (macOS walks the chain of frame pointers, which the routines of a
-  // program do not keep otherwise)
-  keepFramePointers(M);
 }
 
 void p3::instrumentCoverage(llvm::Module &M, const std::string &File) {

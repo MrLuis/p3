@@ -17,7 +17,7 @@
 ; IR: define internal i32 @pas.countwide({{.*}}) #[[W:[0-9]+]]
 ; IR: define internal i32 @pas.countplain({{.*}}) #[[P:[0-9]+]]
 ; IR-DAG: attributes #[[W]] = {{.*}}"target-features"="+avx2"
-; IR-DAG: attributes #[[P]] = { nounwind }
+; IR-DAG: attributes #[[P]] = { nounwind uwtable }
 ; MATTR: define internal i32 @pas.countwide({{.*}}) #[[W:[0-9]+]]
 ; MATTR-DAG: attributes #[[W]] = {{.*}}"target-features"="+sse4.2,+avx2"
 ; ASM: pas.countwide:

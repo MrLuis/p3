@@ -1536,14 +1536,11 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   if (Opts.ReportChecks && Opts.Act != Action::EmitLLVM)
     reportChecks(*M, llvm::errs());
 
-  // {$heapstats debug} records where every block was allocated, and the C
-  // library's unwinder needs unwind tables to pass through the routines of
-  // the program (and the runtime's, inlined into it): only those programs get
-  // them.
-  if (HeapDebug)
-    addUnwindTables(*M);
-  // (after the optimizer: the runtime's routines linked into the module too)
-  if (Opts.FramePointers)
+  // After the optimizer: the runtime's routines linked into the module too.
+  addUnwindTables(*M);
+  // ({$heapstats debug} records where every block was allocated; macOS walks
+  // the chain of frame pointers for that)
+  if (HeapDebug || Opts.FramePointers)
     keepFramePointers(*M);
 
   switch (Opts.Act) {

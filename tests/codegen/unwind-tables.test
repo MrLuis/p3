@@ -1,0 +1,15 @@
+; Every routine has unwind tables, so that profilers and heap tools can walk
+; the stack quickly; frame pointers stay with --fno-omit-frame-pointer.
+; REQUIRES: llvm-target-x86, llvm-target-aarch64
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 -O1 --emit-llvm --target=x86_64-unknown-linux-gnu %t/u.pas -o - | FileCheck %s
+; RUN: %p3 -O0 --emit-llvm --target=aarch64-unknown-linux-gnu %t/u.pas -o - | FileCheck %s
+; CHECK: define {{.*}}@main({{.*}} #[[ATTR:[0-9]+]]
+; CHECK: attributes #[[ATTR]] = {{.*}}uwtable
+; CHECK-NOT: "frame-pointer"="all"
+
+;--- u.pas
+program u;
+function twice(x: integer): integer;
+begin twice := x * 2 end;
+begin writeln(twice(2)) end.
