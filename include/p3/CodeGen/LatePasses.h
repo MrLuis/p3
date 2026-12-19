@@ -37,10 +37,11 @@ bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
 /// Run after the optimizer, so that the runtime's routines linked in do too.
 void keepFramePointers(llvm::Module &M);
 
-/// Unwind tables and frame pointers for every definition of M. A program built with
-/// {$heapstats debug} records where each block was allocated, and the C
-/// library's unwinder needs them to pass through the routines of the program
-/// (and the runtime's, inlined into it). Run after the optimizer.
+/// Unwind tables (.eh_frame) for every definition of M, on hosted targets:
+/// what profilers, heap tools and the C library's backtrace (as {$heapstats
+/// debug} uses it) unwind through. Without them only the debug information
+/// describes a routine's frame, which is missing without -g and slow to
+/// unwind with. Run after the optimizer.
 void addUnwindTables(llvm::Module &M);
 
 /// p3 test --coverage: marks each source line of M's routines (it needs debug

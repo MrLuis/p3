@@ -180,6 +180,9 @@ var
   irVoidT, irI1, irI8, irI16, irI32, irI64, irI256, irDoubleT, irFloatT, irPtrT: PIRType;
   irUnwindTables: boolean; { every definition gets uwtable (heapstats debug) }
   irFramePointers: boolean; { -fno-omit-frame-pointer }
+  { a hosted target: every definition gets uwtable (as p3::addUnwindTables,
+    which the module gets later; this is for the IR printed at -O0) }
+  irHostedTarget: boolean;
 
 { Starts a module for a target (data layout string as LLVM prints it). }
 procedure irInit(const sourceName, triple, dataLayout: string);
@@ -4215,7 +4218,7 @@ begin
         f^.attrs := f^.attrs + ' ';
       f^.attrs := f^.attrs + 'minsize';
     end;
-    if irUnwindTables then
+    if irUnwindTables or irHostedTarget then
     begin
       if f^.attrs <> '' then
         f^.attrs := f^.attrs + ' ';

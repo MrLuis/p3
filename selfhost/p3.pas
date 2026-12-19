@@ -2710,6 +2710,9 @@ begin
     leave(1);
   addDefaultTargetFeatures(targetTriple, targetFeatures);
   cgSetTarget(targetCPU, targetFeatures);
+  irHostedTarget := (pos('linux', targetTriple) > 0) or (pos('darwin', targetTriple) > 0) or
+    (pos('apple-macos', targetTriple) > 0) or isWindowsTriple(targetTriple) or
+    (pos('freebsd', targetTriple) > 0);
   addTargetDefines(targetTriple);
   if moduleLayout(targetTriple, targetLayout) then { for SizeOf constants }
     layoutSetTarget(targetTriple, targetLayout);

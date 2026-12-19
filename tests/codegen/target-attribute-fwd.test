@@ -13,6 +13,6 @@
 ; CHECK-DAG: define internal i32 @pas.other({{.*}}) #[[OTHER:[0-9]+]]
 ; CHECK-DAG: attributes #[[TWICE]] = {{.*}}"target-features"="+avx2"
 ; CHECK-DAG: attributes #[[ADD]] = {{.*}}"target-features"="+avx2,+fma"
-; CHECK-DAG: attributes #[[OTHER]] = { nounwind }
+; CHECK-DAG: attributes #[[OTHER]] = { nounwind uwtable }
 ; MATTR-DAG: define internal i32 @pas.plain({{.*}}) #[[PLAIN:[0-9]+]]
 ; MATTR-DAG: attributes #[[PLAIN]] = {{.*}}"target-features"="+sse4.2,+avx2"

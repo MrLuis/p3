@@ -7,4 +7,4 @@
 ; RUN: %p3 --mode=objfpc -mcpu=native --emit-llvm %S/Inputs/fastmath.pas -o - | opt -passes=verify -disable-output
 
 ; CHECK-LABEL: define i32 @main(
-; CHECK: attributes #{{[0-9]+}} = { nounwind "target-cpu"="x86-64-v3"
+; CHECK: attributes #{{[0-9]+}} = { nounwind uwtable "target-cpu"="x86-64-v3"

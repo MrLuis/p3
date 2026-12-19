@@ -755,9 +755,8 @@ begin
   end;
   if llReportChecks then
     p3ReportChecks(m);
-  if heapDebug then
-    p3AddUnwindTables(m);
-  if llFramePointers then
+  p3AddUnwindTables(m);
+  if heapDebug or llFramePointers then
     p3KeepFramePointers(m);
   llvmParseAndOptimize := m;
 end;
