@@ -264,6 +264,9 @@ Without the runtime for a target, p3 says how to build it; the MSVC triple
   `p3.json` in the input file's directory or its parents)
 - `--no-project` — do not read a project file
 
+A project file's (or task's) `params` string is read as more options after the
+command line's: see "The project file" in the [README](../README.md).
+
 **Diagnostics**
 
 - `--Werror` — treat warnings as errors (off by default)

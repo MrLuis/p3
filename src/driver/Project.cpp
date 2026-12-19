@@ -421,6 +421,7 @@ struct Settings {
   std::optional<CompilerOptions::MemTrackingMode> MemTracking;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
       Generators, Tests;
+  std::vector<std::string> Params; ///< "params", split into arguments
 };
 
 class SettingsChecker {
@@ -441,6 +442,44 @@ class SettingsChecker {
       return V.Text;
     bad(V, Name, "a string");
     return std::nullopt;
+  }
+  /// "params": command line options, separated by blanks; a part in single
+  /// or double quotes is taken as it is. Not the options that choose the
+  /// project file or its task.
+  void params(const JValue &V, const std::string &Name, Settings &S) {
+    std::optional<std::string> Text = string(V, Name);
+    if (!Text)
+      return;
+    S.Params.clear(); // (in a task: replaces the project's)
+    std::string Arg;
+    bool InArg = false;
+    char Quote = 0;
+    for (char C : *Text + " ") {
+      if (Quote) {
+        if (C == Quote)
+          Quote = 0;
+        else
+          Arg += C;
+      } else if (C == '"' || C == '\'') {
+        Quote = C;
+        InArg = true;
+      } else if (C != ' ' && C != '\t' && C != '\n' && C != '\r') {
+        Arg += C;
+        InArg = true;
+      } else if (InArg) {
+        llvm::StringRef Option = llvm::StringRef(Arg).split('=').first;
+        if (Option.consume_front("-")) {
+          Option.consume_front("-");
+          if (Option == "project" || Option == "task" || Option == "no-project")
+            bad(V, Name, "options other than --project, --task and --no-project");
+        }
+        S.Params.push_back(Arg);
+        Arg.clear();
+        InArg = false;
+      }
+    }
+    if (Quote)
+      bad(V, Name, "a string with its quotes closed");
   }
   std::optional<bool> boolean(const JValue &V, const std::string &Name) {
     if (V.K == JValue::Bool)
@@ -625,6 +664,8 @@ private:
           S.Mode = LangMode::ObjFPC;
         else
           bad(V, Where + N, "\"iso\", \"tp\" or \"objfpc\"");
+      } else if (N == "params") {
+        params(V, Where + N, S);
       } else if (N == "optimize") {
         S.OptLevel = integer(V, Where + N, 3, "an integer from 0 to 3");
       } else if (N == "errorLimit") {
@@ -745,8 +786,12 @@ std::string projectPath(const std::string &Base, const std::string &P) {
 
 } // namespace
 
-bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
-                           DiagnosticsEngine &Diags) {
+/// Finds and reads Opts' project file (Path) into S, with Base the directory
+/// its paths are relative to; S and Path are left empty without one. False
+/// after reporting an error.
+static bool readProject(const CompilerOptions &Opts, SourceManager &SM,
+                        DiagnosticsEngine &Diags, Settings &S,
+                        std::string &Path, std::string &Base) {
   if (Opts.NoProject) {
     if (!Opts.Task.empty()) {
       Diags.error("task '" + llvm::Twine(Opts.Task) +
@@ -756,7 +801,6 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     return true;
   }
   // The file, and the directory its paths are relative to (Base).
-  std::string Path, Base;
   if (!Opts.ProjectFile.empty()) {
     Path = Opts.ProjectFile;
     size_t S = slashes(Path).rfind('/');
@@ -764,10 +808,10 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
   } else {
     std::string Dir;
     if (Opts.InputFile.empty() || Opts.InputFile == "-")
-      Dir = absolutePath(".");
+      Dir = p3::absolutePath(".");
     else
-      Dir = parentDir(absolutePath(Opts.InputFile));
-    std::string Cwd = absolutePath(".");
+      Dir = parentDir(p3::absolutePath(Opts.InputFile));
+    std::string Cwd = p3::absolutePath(".");
     for (; !Dir.empty(); Dir = parentDir(Dir))
       if (isRegularFile(joinPath(Dir, "p3.json"))) {
         Base = Dir == Cwd ? "" : joinPath(Dir, "");
@@ -796,7 +840,6 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
       JSONReader(SM.getBufferData(*FIDOrErr), Start, Diags).readFile();
   if (!Root)
     return false;
-  Settings S;
   SettingsChecker Checker(Start, Diags);
   Checker.check(*Root, S, Opts.Task);
   if (Diags.getNumErrors() != ErrorsBefore)
@@ -812,6 +855,28 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
                 (Have.empty() ? " (it has no tasks)" : " (it has: " + Have + ")"));
     return false;
   }
+  return true;
+}
+
+std::vector<std::string> p3::projectParams(const CompilerOptions &Opts) {
+  // (quietly: applyProjectFile reads the file again, and reports)
+  SourceManager SM;
+  DiagnosticsEngine Diags(SM, llvm::nulls());
+  Settings S;
+  std::string Path, Base;
+  if (!readProject(Opts, SM, Diags, S, Path, Base))
+    return {};
+  return S.Params;
+}
+
+bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
+                          DiagnosticsEngine &Diags) {
+  Settings S;
+  std::string Path, Base;
+  if (!readProject(Opts, SM, Diags, S, Path, Base))
+    return false;
+  if (Path.empty())
+    return true; // no project
 
   // Command-line values win; lists: the command line's first.
   bool BuildsMain = Opts.InputFile.empty();

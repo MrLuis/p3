@@ -29,6 +29,12 @@ class DiagnosticsEngine;
 bool applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
                       DiagnosticsEngine &Diags);
 
+/// The "params" of Opts' project file (and task), which the driver reads as
+/// arguments after the command line's; empty without any, or if the file has
+/// errors (applyProjectFile reports them). Uses Opts' InputFile, ProjectFile,
+/// NoProject and Task.
+std::vector<std::string> projectParams(const CompilerOptions &Opts);
+
 } // namespace p3
 
 #endif // P3_DRIVER_PROJECT_H

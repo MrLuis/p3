@@ -1,0 +1,67 @@
+; "params" in the project file (p3.json) and its tasks: options in one string,
+; read after the command line's. A task's replaces the project's.
+; RUN: rm -rf %t && split-file %s %t
+;
+; The project's, then a task's in its place; quotes keep a blank.
+; RUN: cd %t && %p3-project app.pas -o app && ./app | FileCheck --check-prefix=BASE %s
+; BASE: base
+; BASE-NOT: task
+; RUN: cd %t && %p3-project task t app.pas -o app && ./app | FileCheck --check-prefix=TASK %s
+; TASK-NOT: base
+; TASK: task
+; TASK-NEXT: helper
+;
+; They come after the command line's, so they win.
+; RUN: cd %t && %p3-project task win app.pas -o lost && ./won | FileCheck --check-prefix=BASE %s
+; RUN: not ls %t/lost
+;
+; Before a "--", which ends the options.
+; RUN: cd %t && %p3-project -o app -- app.pas && ./app | FileCheck --check-prefix=BASE %s
+;
+; --- Errors -----------------------------------------------------------------
+; RUN: cd %t && not %p3-project --project=quote.json app.pas 2>&1 | FileCheck --check-prefix=QUOTE %s
+; QUOTE: error: 'params' must be a string with its quotes closed
+; RUN: cd %t && not %p3-project --project=nested.json app.pas 2>&1 | FileCheck --check-prefix=NESTED %s
+; NESTED: error: 'tasks[n].params' must be options other than --project, --task and --no-project
+
+;--- p3.json
+{
+  "mode": "tp",
+  "params": "-dBASE",
+  "tasks": [
+    { "name": "t", "params": "-dTASK  -I 'my units'" },
+    { "name": "win", "params": "-dBASE -o won" }
+  ]
+}
+
+;--- quote.json
+{ "params": "-dA '-dB" }
+
+;--- nested.json
+{ "tasks": [ { "name": "n", "params": "--task=n" } ] }
+
+;--- app.pas
+program app;
+{$ifdef TASK}
+uses helper;
+{$endif}
+begin
+{$ifdef BASE}
+  writeln('base');
+{$endif}
+{$ifdef TASK}
+  writeln('task');
+  greet
+{$endif}
+end.
+
+;--- my units/helper.pas
+unit helper;
+interface
+procedure greet;
+implementation
+procedure greet;
+begin
+  writeln('helper')
+end;
+end.

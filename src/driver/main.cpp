@@ -2,6 +2,7 @@
 //===- main.cpp - p3 command line entry point ----------------------------===//
 
 #include "p3/Basic/Version.h"
+#include "p3/Driver/Project.h"
 #include "p3/Driver/Driver.h"
 #include "p3/Driver/Format.h"
 #include "p3/Driver/Test.h"
@@ -16,6 +17,7 @@
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -381,8 +383,30 @@ int main(int argc, char **argv) {
       argv = const_cast<char **>(TaskArgv.data());
     }
   }
-  cl::ParseCommandLineOptions(argc, argv,
-                              "p3 - Pascal compiler targeting LLVM\n");
+  const char *Overview = "p3 - Pascal compiler targeting LLVM\n";
+  cl::ParseCommandLineOptions(argc, argv, Overview);
+
+  // The project's "params" are arguments after the command line's (before a
+  // "--"): parse again with them.
+  CompilerOptions Found;
+  Found.InputFile = InputFile;
+  Found.ProjectFile = ProjectFile;
+  Found.NoProject = NoProject;
+  Found.Task = Task;
+  std::vector<std::string> Params = projectParams(Found);
+  if (!Params.empty()) {
+    std::vector<const char *> All(argv, argv + argc);
+    auto At = std::find_if(All.begin() + 1, All.end(), [](const char *A) {
+      return llvm::StringRef(A) == "--";
+    });
+    std::vector<const char *> Added;
+    for (const std::string &P : Params)
+      Added.push_back(P.c_str());
+    All.insert(At, Added.begin(), Added.end());
+    cl::ResetAllOptionOccurrences();
+    cl::ParseCommandLineOptions(static_cast<int>(All.size()), All.data(),
+                                Overview);
+  }
 
   CompilerOptions Opts;
   Opts.InputFile = InputFile;

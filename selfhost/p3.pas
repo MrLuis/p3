@@ -466,17 +466,60 @@ procedure parseArgs;
 var
   i: longint;
   arg, body, name, value: string;
-  hasValue, positionalOnly, leadingEq: boolean;
+  hasValue, positionalOnly, leadingEq, paramsAdded: boolean;
+  extra: TPtrList; { of PName }
+  insertAt: longint;
+
+  { The arguments: the command line's, with the project's "params" (extra)
+    at insertAt }
+  function argTotal: longint;
+  begin
+    argTotal := paramcount + extra.count;
+  end;
+
+  function argAt(k: longint): string;
+  begin
+    if k < insertAt then
+      argAt := sysParamStr(k)
+    else if k < insertAt + extra.count then
+      argAt := nameStr(PName(listGet(extra, k - insertAt)))
+    else
+      argAt := sysParamStr(k - extra.count);
+  end;
+
+  { Reads the project's "params", quietly (applyProject reads the file again,
+    and reports), to be read as arguments from here on. }
+  procedure addParams;
+  var
+    s: TProjectSettings;
+    source: string;
+  begin
+    paramsAdded := true;
+    if noProject or lspAnalyze then
+      exit;
+    source := inputFile;
+    if (source = '') and (i < paramcount) then
+      source := sysParamStr(i + 1); { (after a "--") }
+    diagSetMuted(true);
+    if loadProject(projectFile, source, taskName, s) then
+    begin
+      extra := s.params;
+      insertAt := i;
+      if extra.count > 0 then
+        leadingEq := false;
+    end;
+    diagSetMuted(false);
+  end;
 
   { The value of "-name=value" or of the next argument. }
   function takeValue: string;
   begin
     if hasValue then
       exit(value);
-    if i >= paramcount then
+    if i >= argTotal then
       clOptionError(name, 'requires a value!');
     i := i + 1;
-    takeValue := sysParamStr(i);
+    takeValue := argAt(i);
   end;
 
   procedure positional;
@@ -541,10 +584,20 @@ begin
   givenDebugFormat := false;
   positionalOnly := false;
   leadingEq := true;
+  paramsAdded := false;
+  listInit(extra);
+  insertAt := paramcount + 1;
   i := 1;
-  while i <= paramcount do
+  while true do
   begin
-    arg := sysParamStr(i);
+    if not paramsAdded then
+      if i > paramcount then
+        addParams
+      else if not positionalOnly and (sysParamStr(i) = '--') then
+        addParams;
+    if i > argTotal then
+      break;
+    arg := argAt(i);
     { p3 init [<name>]: the scaffolder. p3 fmt: the formatter. p3 task <name> [options]:
       --task=<name> [options]. The word comes first,
       or after options of the --name=value form only (a wrapper's
@@ -557,14 +610,14 @@ begin
       runTest(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
     begin
-      if (i >= paramcount) or (length(sysParamStr(i + 1)) = 0) or
-         (sysParamStr(i + 1)[1] = '-') then
+      if (i >= argTotal) or (length(argAt(i + 1)) = 0) or
+         (argAt(i + 1)[1] = '-') then
       begin
         sysWrite(sysErr, 'p3: error: ''task'' needs the name of a task of ' +
                          'the project file: p3 task <name>' + #10);
         sysExit(1);
       end;
-      taskName := sysParamStr(i + 1);
+      taskName := argAt(i + 1);
       i := i + 2;
       leadingEq := false;
       continue;
