@@ -324,6 +324,9 @@ int main(int argc, char **argv) {
   llvm::cl::opt<bool> FastMathFlag(
       "ffast-math", llvm::cl::cat(P3Category),
       llvm::cl::desc("Use fast-math flags on floating-point instructions"));
+  llvm::cl::opt<bool> FramePointersFlag(
+      "fno-omit-frame-pointer", llvm::cl::cat(P3Category),
+      llvm::cl::desc("Keep the frame pointer in every routine, for profilers"));
   // -fprofile-instr-generate: build with the counters; =<path> gives the
   // .profraw, otherwise the environment's (or default.profraw) on exit.
   llvm::cl::opt<std::string> ProfileInstrGenerate(
@@ -466,6 +469,7 @@ int main(int argc, char **argv) {
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;
+  Opts.FramePointers = FramePointersFlag;
   // A bare -fprofile-instr-generate takes the runtime's default profile
   // name (ValueOptional parses it as the empty string): the sentinel
   // 'true' keeps the two flags apart.

@@ -293,8 +293,15 @@ llvm::DISubprogram *CodeGenModule::createSubprogram(llvm::Function *F, llvm::Str
                       ? DIB->createReferenceType(llvm::dwarf::DW_TAG_reference_type,
                                                  debugType(P->getType()), 64)
                       : debugType(P->getType()));
+  // For profilers, a unit's routine has unit.routine as its linkage name,
+  // which tells apart routines of the same name in tools that read DWARF.
+  // Only with -fno-omit-frame-pointer: gdb shows and matches this name in
+  // place of the short one.
+  std::string Linkage;
+  if (CGOpts.FramePointers && !DebugUnit.empty())
+    Linkage = (DebugUnit + "." + Name).str();
   auto *SP = DIB->createFunction(
-      Scope, Name, /*LinkageName=*/"", File ? File : DIUnitFile, Line,
+      Scope, Name, Linkage, File ? File : DIUnitFile, Line,
       DIB->createSubroutineType(DIB->getOrCreateTypeArray(Sig)), Line,
       llvm::DINode::FlagPrototyped,
       llvm::DISubprogram::SPFlagDefinition |

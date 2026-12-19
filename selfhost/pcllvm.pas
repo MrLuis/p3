@@ -26,6 +26,7 @@ var
   llCoverageFile: string;
   { --report-checks: list the checks the optimized code still has }
   llReportChecks: boolean;
+  llFramePointers: boolean; { -fno-omit-frame-pointer }
 { llvm::sys::getDefaultTargetTriple, Triple::normalize, the host CPU and
   LLVM's version }
 function llvmDefaultTriple: string;
@@ -129,6 +130,8 @@ function LLVMCopyStringRepOfTargetData(td: pointer): pchar; cdecl;
   (src/codegen/LatePasses.cpp, the library p3LatePasses) }
 procedure p3LowerTargetBuiltins(m, tm: pointer); cdecl;
   external name 'p3_lower_target_builtins';
+procedure p3KeepFramePointers(m: pointer); cdecl;
+  external name 'p3_keep_frame_pointers';
 procedure p3AddUnwindTables(m: pointer); cdecl;
   external name 'p3_add_unwind_tables';
 procedure p3InstrumentCoverage(m: pointer; path: pchar); cdecl;
@@ -754,6 +757,8 @@ begin
     p3ReportChecks(m);
   if heapDebug then
     p3AddUnwindTables(m);
+  if llFramePointers then
+    p3KeepFramePointers(m);
   llvmParseAndOptimize := m;
 end;
 

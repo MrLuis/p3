@@ -185,6 +185,7 @@ begin
   helpLine('    =never                     -   Never');
   helpLine('  --ferror-limit=<N>           - Stop after N errors (0 = no limit)');
   helpLine('  --fkeep-unused               - Keep the routines and data that nothing reachable from the program refers to');
+  helpLine('  --fno-omit-frame-pointer     - Keep the frame pointer in every routine, for profilers');
   helpLine('  --ffast-math                 - Set the fast-math flags on floating-point instructions (contraction, reassociation, no NaN/Inf assumptions)');
   helpLine('  -mcpu <cpu>                  - Target CPU (default: generic; ''native'': the host CPU)');
   helpLine('  -Os                          - Optimize for size (like -O2, SLP vectorization on)');
@@ -224,7 +225,7 @@ begin
 end;
 
 const
-  numFlags = 36;
+  numFlags = 37;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -233,7 +234,8 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
-    'fincremental', 'fno-check-elision', 'report-checks');
+    'fincremental', 'fno-check-elision', 'report-checks',
+    'fno-omit-frame-pointer');
   numValueOpts = 23;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
@@ -509,6 +511,8 @@ begin
   rangeChecksOn := true;
   overflowChecksOn := true;
   fastMath := false;
+  irFramePointers := false;
+  llFramePointers := false;
   memTrackingOpt := -1;
   optMemTracking := 0;
   targetCPU := 'generic';
@@ -640,6 +644,11 @@ begin
       rangeChecksOn := false
     else if name = 'fno-overflow-checks' then
       overflowChecksOn := false
+    else if name = 'fno-omit-frame-pointer' then
+    begin
+      irFramePointers := true;
+      llFramePointers := true;
+    end
     else if name = 'ffast-math' then
       fastMath := true
     else if name = 'list-tests' then
@@ -1601,6 +1610,8 @@ begin
        ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused) +
        ';noelide=' + ifBoolDigit(irNoCheckElision);
   r := r + ';memtracking=' + IntToStr(optMemTracking);
+  if irFramePointers then
+    r := r + ';fp';
   r := r + ';profile=,;defines=';
   for i := 0 to commandLineDefines.count - 1 do
     r := r + nameStr(PName(listGet(commandLineDefines, i))) + ',';
@@ -2076,6 +2087,8 @@ begin
     listAdd(args, intern('--memtracking=off'));
   if fastMath then
     listAdd(args, intern('-ffast-math'));
+  if irFramePointers then
+    listAdd(args, intern('-fno-omit-frame-pointer'));
   if zeroInitOpt > 0 then
     listAdd(args, intern('-fzero-init'))
   else if zeroInitOpt < 0 then

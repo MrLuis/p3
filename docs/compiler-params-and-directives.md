@@ -166,6 +166,14 @@ compiler).
   counters of their own. C++ `p3` only
 - `--fprofile-instr-use=<file>` — optimize with such a profile, merged by
   `llvm-profdata merge` and taken at the same `-O` level. C++ `p3` only
+- `--fno-omit-frame-pointer` — every routine of the program and its units
+  keeps its frame pointer, so that profilers (`perf record -g`, samply, eBPF
+  tools) can walk the stack (off by default). Routines of the runtime that are
+  not inlined, and C libraries, are as they were built. With `-g`, a unit's
+  routine also gets the linkage name `unit.routine`, for tools that read
+  DWARF; gdb then shows and matches that name (`break mathu.fib`, not
+  `break fib`). Tools that name functions from the symbol table (`perf`) do not
+  use it
 - `-g` — generate debug information (off by default)
 - `--debug-format=dwarf|codeview` — the format of the debug information
   (`dwarf` by default; it implies `-g`). `codeview` is for Windows targets:

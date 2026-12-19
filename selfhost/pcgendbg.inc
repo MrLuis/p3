@@ -11,6 +11,7 @@ type
   TSPInfo = record
     sp, file_, typ: PMeta;
     name: string;
+    linkageName: string; { unit.name for a unit's routine, else '' }
     line: longint;
     tracked: boolean;    { a variable was created in it: retainedNodes }
   end;
@@ -20,6 +21,9 @@ var
   dbgOptimized: boolean;
   cuMeta, unitFile: PMeta;
   curSP: PSPInfo;
+  { the unit whose routines are being declared ('' for the program's): it
+    qualifies their linkage names }
+  dbgUnit: string;
   diTypes: TIntMap;      { type id -> PMeta }
   buildingDITypes: TIntMap; { type id -> non-nil while building }
   diFiles: TIntMap;      { file name id -> PMeta }
@@ -604,6 +608,11 @@ begin
   if file_ = nil then
     info^.file_ := unitFile;
   info^.name := name;
+  info^.linkageName := '';
+  { (only with -fno-omit-frame-pointer: gdb shows and matches this name in
+    place of the short one) }
+  if irFramePointers and (dbgUnit <> '') then
+    info^.linkageName := dbgUnit + '.' + name;
   info^.line := line;
   info^.tracked := false;
   if scopeFile = nil then
@@ -777,7 +786,10 @@ begin
     info := PSPInfo(listGet(allSPs, i));
     bufClear(b);
     listClear(ops);
-    bufAdd(b, 'distinct !DISubprogram(name: ' + mdStr(info^.name) + ', scope: ' +
+    bufAdd(b, 'distinct !DISubprogram(name: ' + mdStr(info^.name));
+    if info^.linkageName <> '' then
+      bufAdd(b, ', linkageName: ' + mdStr(info^.linkageName));
+    bufAdd(b, ', scope: ' +
               ref(info^.file_) + ', file: ' + ref(info^.file_) + sizeField('line', info^.line) +
               ', type: ' + ref(info^.typ) + sizeField('scopeLine', info^.line) +
               ', flags: DIFlagPrototyped, spFlags: DISPFlagDefinition');

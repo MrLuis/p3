@@ -460,6 +460,8 @@ std::string objectFlags(const CompilerOptions &O) {
   F += ";memtracking=" +
        std::to_string(static_cast<int>(O.MemTracking.value_or(
            CompilerOptions::MemTrackingMode::Auto)));
+  if (O.FramePointers)
+    F += ";fp";
   F += ";profile=" + O.ProfileInstrGenerate + "," + O.ProfileInstrUse;
   F += ";defines=";
   for (const std::string &D : O.Defines)
@@ -630,6 +632,8 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("--memtracking=off");
   if (O.FastMath)
     A.push_back("-ffast-math");
+  if (O.FramePointers)
+    A.push_back("-fno-omit-frame-pointer");
   if (O.ZeroInit)
     A.push_back(*O.ZeroInit ? "-fzero-init" : "-fno-zero-init");
   if (O.KeepUnused)
@@ -1236,6 +1240,7 @@ bool Driver::runPipeline(FileID FID) {
     CGOpts.MemTracking =
         *Opts.MemTracking == CompilerOptions::MemTrackingMode::On;
   CGOpts.FastMath = Opts.FastMath;
+  CGOpts.FramePointers = Opts.FramePointers;
   CGOpts.TargetCPU = Opts.TargetCPU;
   CGOpts.TargetFeatures = Opts.TargetFeatures;
   CGOpts.Directives = &Directives;
@@ -1425,6 +1430,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     CGOpts.MemTracking =
         *Opts.MemTracking == CompilerOptions::MemTrackingMode::On;
   CGOpts.FastMath = Opts.FastMath;
+  CGOpts.FramePointers = Opts.FramePointers;
   CGOpts.TargetCPU = Opts.TargetCPU;
   CGOpts.TargetFeatures = Opts.TargetFeatures;
   CGOpts.Directives = &Directives;
@@ -1536,6 +1542,9 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   // them.
   if (HeapDebug)
     addUnwindTables(*M);
+  // (after the optimizer: the runtime's routines linked into the module too)
+  if (Opts.FramePointers)
+    keepFramePointers(*M);
 
   switch (Opts.Act) {
   case Action::EmitLLVM:

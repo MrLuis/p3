@@ -179,6 +179,7 @@ type
 var
   irVoidT, irI1, irI8, irI16, irI32, irI64, irI256, irDoubleT, irFloatT, irPtrT: PIRType;
   irUnwindTables: boolean; { every definition gets uwtable (heapstats debug) }
+  irFramePointers: boolean; { -fno-omit-frame-pointer }
 
 { Starts a module for a target (data layout string as LLVM prints it). }
 procedure irInit(const sourceName, triple, dataLayout: string);
@@ -4219,6 +4220,10 @@ begin
       if f^.attrs <> '' then
         f^.attrs := f^.attrs + ' ';
       f^.attrs := f^.attrs + 'uwtable';
+    end;
+    if (irUnwindTables or irFramePointers) and
+       (pos('"frame-pointer"', f^.targetAttrs) = 0) then { ([NewZA] has it) }
+    begin
       if f^.targetAttrs <> '' then
         f^.targetAttrs := f^.targetAttrs + ' ';
       f^.targetAttrs := f^.targetAttrs + '"frame-pointer"="all"';

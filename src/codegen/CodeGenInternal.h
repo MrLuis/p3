@@ -398,6 +398,9 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::DICompileUnit *CU = nullptr;
   llvm::DIFile *DIUnitFile = nullptr;
   llvm::DISubprogram *CurSP = nullptr;
+  /// -g: the unit whose routines are being declared ('' for the program's):
+  /// it qualifies their linkage names.
+  llvm::StringRef DebugUnit;
   llvm::DenseMap<Type *, llvm::DIType *> DITypes;
   llvm::DenseSet<Type *> BuildingDITypes;
   llvm::DenseMap<RoutineDecl *, llvm::DISubprogram *> Subprograms;
