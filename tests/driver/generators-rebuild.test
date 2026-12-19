@@ -1,0 +1,150 @@
+; A build after one that failed, or after one that wrote more, starts afresh:
+; the outputs under gen/ are written from empty, and a failed run's is not
+; kept.
+; RUN: rm -rf %t && split-file %s %t
+;
+; Fewer fields: less generated code than the last build's.
+; RUN: cd %t && cp big.pas u.pas && %p3-project && ./demo | FileCheck --check-prefix=BIG %s
+; RUN: cd %t && cp small.pas u.pas && %p3-project && ./demo | FileCheck --check-prefix=SMALL %s
+; BIG: {"Id":0,"Title":"","Author":"","Year":0}
+; SMALL: {"Id":0}
+;
+; A field the generator refuses, then the source as it was before.
+; RUN: cd %t && cp bad.pas u.pas && not %p3-project 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: cannot be read or written as JSON
+; RUN: cd %t && cp small.pas u.pas && %p3-project && ./demo | FileCheck --check-prefix=SMALL %s
+; RUN: cd %t && cp big.pas u.pas && %p3-project && ./demo | FileCheck --check-prefix=BIG %s
+;
+; A compiletime constant that gets shorter: its output too.
+; RUN: cd %t && cp long.pas ct.pas && %p3-project --mode=objfpc ct.pas -o ct && ./ct | FileCheck --check-prefix=LONG %s
+; RUN: cd %t && cp short.pas ct.pas && %p3-project --mode=objfpc ct.pas -o ct && ./ct | FileCheck --check-prefix=SHORT %s
+; LONG: a-rather-long-first-value-of-the-constant
+; SHORT: {{^}}b{{$}}
+; RUN: cat %t/gen/.ct/*.V.out | FileCheck --check-prefix=OUT %s
+; OUT-NOT: constant
+;
+; A constant is computed again when only a file that {$I} includes changes:
+; the program's, or a unit's.
+; RUN: rm -rf %t/gen && cd %t && cp one.txt value.inc && cp one.txt unit.inc
+; RUN: cd %t && %p3-project --mode=objfpc inc.pas -o inc && ./inc | FileCheck --check-prefix=ONE %s
+; ONE: one one
+; RUN: cd %t && cp two.txt value.inc && %p3-project --mode=objfpc inc.pas -o inc && ./inc | FileCheck --check-prefix=MAIN %s
+; MAIN: two one
+; RUN: cd %t && cp two.txt unit.inc && %p3-project --mode=objfpc inc.pas -o inc && ./inc | FileCheck --check-prefix=BOTH %s
+; BOTH: two two
+
+;--- p3.json
+{ "mode": "objfpc", "main": "demo.pas", "output": "demo", "generators": ["json"] }
+
+;--- demo.pas
+program demo;
+{$H+}
+uses u;
+var
+  B: TBook;
+begin
+  FillChar(B, SizeOf(B), 0);
+  WriteLn(B.ToJson)
+end.
+
+;--- big.pas
+unit u;
+{$H+}
+{$modeswitch advancedrecords}
+interface
+uses json;
+type
+  [Json]
+  TBook = partial record
+    Id: Integer;
+    Title: string;
+    Author: string;
+    Year: Integer;
+  end;
+implementation
+end.
+
+;--- small.pas
+unit u;
+{$H+}
+{$modeswitch advancedrecords}
+interface
+uses json;
+type
+  [Json]
+  TBook = partial record
+    Id: Integer;
+  end;
+implementation
+end.
+
+;--- bad.pas
+unit u;
+{$H+}
+{$modeswitch advancedrecords}
+interface
+uses json;
+type
+  [Json]
+  TBook = partial record
+    Id: Integer;
+    P: Pointer;
+  end;
+implementation
+end.
+
+;--- long.pas
+program ct;
+function S: string; compiletime;
+begin
+  S := 'a-rather-long-first-value-of-the-constant'
+end;
+const
+  V = S;
+begin
+  WriteLn(V)
+end.
+
+;--- short.pas
+program ct;
+function S: string; compiletime;
+begin
+  S := 'b'
+end;
+const
+  V = S;
+begin
+  WriteLn(V)
+end.
+
+;--- one.txt
+'one'
+
+;--- two.txt
+'two'
+
+;--- inc.pas
+program inc_;
+uses iu;
+function S: string; compiletime;
+begin
+  S := {$I value.inc}
+end;
+const
+  V = S;
+begin
+  WriteLn(V, ' ', U)
+end.
+
+;--- iu.pas
+unit iu;
+interface
+function F: string; compiletime;
+const
+  U = F;
+implementation
+function F: string;
+begin
+  F := {$I unit.inc}
+end;
+end.

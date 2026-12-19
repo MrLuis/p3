@@ -778,11 +778,18 @@ bool Driver::runGenerators(bool ReadOnly) {
       // same: the same input gives the same output.
       std::string ExeBytes;
       readFileText(G.Exe, ExeBytes);
-      std::string RunStamp = hex16(fnv(Model, fnv(ExeBytes)));
+      // ("2:": outputs cached before they were written from empty are not
+      // trusted)
+      std::string RunStamp = "2:" + hex16(fnv(Model, fnv(ExeBytes)));
       std::string StampPath = std::string(OutPath) + ".stamp";
       if (!(fs::exists(OutPath) && stampIs(StampPath, RunStamp))) {
         std::vector<std::optional<llvm::StringRef>> Redirects = {
             llvm::StringRef(ModelPath), llvm::StringRef(OutPath), std::nullopt};
+        // A redirect writes over a file without truncating it: start from
+        // none. The stamp goes first, as a failed run leaves part of an
+        // output.
+        fs::remove(StampPath);
+        fs::remove(OutPath);
         std::string Err;
         int RC = llvm::sys::ExecuteAndWait(
             G.Exe, {G.Exe}, std::nullopt, Redirects, Opts.GeneratorTimeout,
