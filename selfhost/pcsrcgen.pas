@@ -1283,11 +1283,15 @@ begin
       if readWhole(gi^.exe, exeData, exeLen) then
         runHash := fnvBytes(exeData, exeLen, fnvSeed);
       runHash := fnvBytes(model.data, model.len, runHash);
-      runStamp := hex16(runHash);
+      { ('2:' as Generators.cpp: outputs cached before they were written
+        from empty are not trusted) }
+      runStamp := '2:' + hex16(runHash);
       stampPath := outPath + '.stamp';
       bufFree(model);
       if not (sysFileExists(outPath) and stampIs(stampPath, runStamp)) then
       begin
+        { a failed run leaves part of an output: the stamp goes first }
+        sysRemoveFile(stampPath);
         listInit(args);
         argAdd(args, gi^.exe);
         timedOut := false;

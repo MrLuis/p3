@@ -1146,16 +1146,13 @@ begin
   argAdd(args, sysHostExecutable(exe));
   argAdd(args, srcPath);
 
-  { the key: the program, the command, the sources of the compilation's
-    files and the compiler itself }
+  { the key: the program, the command, every source the compilation read
+    (the files the $I directive includes too) and the compiler itself }
   key := fnvBytes(o.data, o.len, fnvSeed);
   for i := 0 to args.count - 1 do
     key := fnvString(nameStr(PName(listGet(args, i))), key);
-  for i := 0 to files.count - 1 do
-  begin
-    j := PFileInfo(listGet(files, i))^.fid;
+  for j := 1 to smNumFiles do
     key := fnvBytes(smFileData(j), smFileLen(j), key);
-  end;
   if readWhole(self, exeData, exeLen) then
     key := fnvBytes(exeData, exeLen, key);
   stamp := hex16(key);
@@ -1163,15 +1160,16 @@ begin
   { (the key does not see the files Embed reads: a compilation that embeds
     computes its values every time) }
   embeds := false;
-  for i := 0 to files.count - 1 do
+  for j := 1 to smNumFiles do
   begin
-    j := PFileInfo(listGet(files, i))^.fid;
     if mentionsEmbed(smFileData(j), smFileLen(j)) then
       embeds := true;
   end;
   if embeds or
      not (stampIs(stampPath, stamp) and readWhole(outPath, dataP, outLen)) then
   begin
+    { a failed run leaves part of an output: the stamp goes first }
+    sysRemoveFile(stampPath);
     if not writeBuf(srcPath, o) then
     begin
       listFree(args);

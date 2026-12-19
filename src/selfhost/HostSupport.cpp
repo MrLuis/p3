@@ -80,6 +80,10 @@ int p3_host_exec(const char *const *Argv, const char *In, const char *Out,
   };
   std::optional<llvm::StringRef> Redirects[] = {Redirect(In), Redirect(Out),
                                                 Redirect(Err)};
+  // (LLVM writes over a file without truncating it)
+  for (const char *P : {Out, Err})
+    if (llvm::sys::fs::is_regular_file(P))
+      llvm::sys::fs::remove(P);
   std::string Message;
   bool Failed = false;
   int RC = llvm::sys::ExecuteAndWait(Program, Args, std::nullopt, Redirects,

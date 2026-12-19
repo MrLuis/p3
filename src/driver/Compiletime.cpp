@@ -763,17 +763,17 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
   Args.push_back(ExeS);
   Args.push_back(std::string(SrcPath));
 
-  // The key: the program, the options, the sources of the compilation's
-  // files and the compiler itself.
+  // The key: the program, the options, every source the compilation read
+  // (the files {$I} includes too) and the compiler itself.
   uint64_t Key = fnv(Out);
   for (const std::string &A : Args)
     Key = fnv(A, Key);
   // (the key does not see the files `Embed` reads: a compilation that embeds
   // computes its values every time)
   bool Embeds = false;
-  for (FileInfo &G : Files) {
-    Key = fnv(SM.getBufferData(G.FID), Key);
-    std::string Lower = SM.getBufferData(G.FID).lower();
+  for (FileID FID = 1; FID <= SM.getNumBuffers(); ++FID) {
+    Key = fnv(SM.getBufferData(FID), Key);
+    std::string Lower = SM.getBufferData(FID).lower();
     Embeds |= Lower.find("embed(") != std::string::npos ||
               Lower.find("embed (") != std::string::npos;
   }
@@ -789,6 +789,11 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
       !(readText(StampPath, Old) && Old == Stamp && readText(OutPath, Output))) {
     if (!writeText(SrcPath, Out))
       return Fail("cannot write '" + SrcPath + "'");
+    // A redirect writes over a file without truncating it: start from none.
+    // The stamp goes too, as a failed run leaves part of an output.
+    fs::remove(StampPath);
+    fs::remove(OutPath);
+    fs::remove(ErrPath);
     std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
     std::vector<std::optional<llvm::StringRef>> Redirects = {
         std::nullopt, llvm::StringRef(ErrPath), llvm::StringRef(ErrPath)};
@@ -810,6 +815,7 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
                   ") did not compile");
     }
     llvm::StringRef ExeRef(ExeS);
+    fs::remove(ErrPath); // (of the compile's warnings)
     Redirects = {llvm::StringRef(""), llvm::StringRef(OutPath),
                  llvm::StringRef(ErrPath)};
     RC = llvm::sys::ExecuteAndWait(ExeRef, {ExeRef}, std::nullopt, Redirects,
