@@ -513,6 +513,8 @@ int Encoder::target(Expr *E) {
 }
 
 void Encoder::ensures(SourceLocation L) {
+  if (Opts.ChecksOnly)
+    return;
   for (const RoutineDecl::Contract &C : Cur->getContracts()) {
     if (!C.Ensures)
       continue;

@@ -417,7 +417,9 @@ struct Settings {
   std::optional<unsigned> OptLevel, ErrorLimit, GeneratorTimeout;
   std::optional<bool> Debug, SeparateUnits, WholeProgram, Incremental, WarningsAsErrors,
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
-      OverflowChecks, Assertions, Contracts;
+      OverflowChecks, Assertions, Contracts, VerifyChecksOnly;
+  std::optional<std::string> VerifySolver;
+  std::optional<uint64_t> VerifySeconds;
   std::optional<CompilerOptions::MemTrackingMode> MemTracking;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
       Generators, Tests, Benches;
@@ -729,7 +731,8 @@ private:
           bad(V, Where + N, "an integer from 1 to 86400");
           S.GeneratorTimeout.reset();
         }
-      } else if (N == "warnings" || N == "checks" || N == "safety") {
+      } else if (N == "warnings" || N == "checks" || N == "safety" ||
+                 N == "verify") {
         if (V.K != JValue::Object) {
           bad(V, Where + N, "an object");
           continue;
@@ -747,6 +750,17 @@ private:
             S.WarnDeprecated = boolean(SV, SN);
           else if (N == "warnings" && Sub.Name == "unsafe")
             S.WarnUnsafe = boolean(SV, SN);
+          else if (N == "verify" && Sub.Name == "solver")
+            S.VerifySolver = string(SV, SN);
+          else if (N == "verify" && Sub.Name == "checksOnly")
+            S.VerifyChecksOnly = boolean(SV, SN);
+          else if (N == "verify" && Sub.Name == "timeout") {
+            S.VerifySeconds = integer(SV, SN, 3600, "an integer from 1 to 3600");
+            if (S.VerifySeconds && *S.VerifySeconds == 0) {
+              bad(SV, SN, "an integer from 1 to 3600");
+              S.VerifySeconds.reset();
+            }
+          }
           else if (N == "checks" && Sub.Name == "range")
             S.RangeChecks = boolean(SV, SN);
           else if (N == "checks" && Sub.Name == "overflow")
@@ -929,6 +943,14 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
   Opts.OverflowChecks = Opts.OverflowChecks && S.OverflowChecks.value_or(true);
   Opts.Assertions = Opts.Assertions || S.Assertions.value_or(false);
   Opts.Contracts = Opts.Contracts || S.Contracts.value_or(false);
+  Opts.VerifyChecksOnly =
+      Opts.VerifyChecksOnly || S.VerifyChecksOnly.value_or(false);
+  if (S.VerifySolver && Opts.VerifySolver.empty()) // (a name, or a path)
+    Opts.VerifySolver = slashes(*S.VerifySolver).find('/') == std::string::npos
+                            ? *S.VerifySolver
+                            : projectPath(Base, *S.VerifySolver);
+  if (S.VerifySeconds && !Opts.VerifySeconds)
+    Opts.VerifySeconds = static_cast<unsigned>(*S.VerifySeconds);
   if (!Opts.MemTracking)
     Opts.MemTracking = S.MemTracking;
   for (const std::string &P : S.UnitPaths)

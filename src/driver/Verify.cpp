@@ -17,6 +17,7 @@
 
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
@@ -32,21 +33,26 @@ namespace {
 
 struct Options {
   std::string Solver;
-  unsigned Seconds = 5; ///< per check
+  unsigned Seconds = 0; ///< per check (0: the project's, else 5)
+  bool ChecksOnly = false, Json = false;
   std::vector<std::string> IncludeDirs, Inputs;
   std::optional<LangMode> Mode;
 };
 
 void usage(llvm::raw_ostream &OS) {
-  OS << "usage: p3 verify [--solver=PATH] [--timeout=SECONDS] [--mode=MODE]\n"
-        "                 [-I dir]... <file|directory>...\n"
+  OS << "usage: p3 verify [--checks-only] [--json] [--solver=PATH] "
+        "[--timeout=SECONDS]\n"
+        "                 [--mode=MODE] [-I dir]... <file|directory>...\n"
         "  Proves, with an SMT solver, that the routines cannot fail a check\n"
         "  (overflow, division by zero, ranges, Assert) and that their ensures\n"
         "  hold where their requires do.\n"
+        "  --checks-only      what can fail, without the ensures\n"
+        "  --json             write the result as JSON\n"
         "  --solver=PATH      z3 or cvc5 (the one found on the PATH)\n"
         "  --timeout=SECONDS  for each check (5)\n"
         "  --mode=MODE        iso, tp or objfpc (objfpc, or the project's)\n"
-        "  -I dir             where to look for units, besides the project's\n";
+        "  -I dir             where to look for units, besides the project's\n"
+        "  The project file's \"verify\" gives solver, timeout and checksOnly.\n";
 }
 
 struct Solver {
@@ -163,6 +169,10 @@ std::string modelScript(const verify::Routine &R, unsigned Index) {
 
 struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
+  bool Json = false;
+  llvm::json::Array Routines; ///< (--json)
+
+  llvm::raw_ostream &text() { return Json ? llvm::nulls() : llvm::outs(); }
 };
 
 /// Proves the routines of one file and reports them. False if the solver
@@ -172,10 +182,16 @@ bool report(const std::vector<verify::Routine> &Routines,
             std::set<std::string> &Assumed) {
   for (const verify::Routine &R : Routines) {
     std::string Where = File + ":" + std::to_string(R.Line) + ": ";
+    llvm::json::Object Entry{{"name", R.Name},
+                             {"file", File},
+                             {"line", static_cast<int64_t>(R.Line)}};
     if (!R.Unsupported.empty()) {
-      llvm::outs() << Where << "unknown  " << R.Name << ": " << R.Unsupported
-                   << '\n';
+      T.text() << Where << "unknown  " << R.Name << ": " << R.Unsupported
+               << '\n';
       ++T.Unknown;
+      Entry["status"] = "unknown";
+      Entry["reason"] = R.Unsupported;
+      T.Routines.push_back(std::move(Entry));
       continue;
     }
     std::vector<std::string> Lines, Answers;
@@ -204,54 +220,95 @@ bool report(const std::vector<verify::Routine> &Routines,
       return false;
     }
     unsigned Bad = 0, Open = 0;
+    llvm::json::Array Failures;
     for (size_t I = 0; I < Answers.size(); ++I) {
       if (Answers[I] == "unsat")
         continue;
       const verify::Obligation &O = R.Obligations[I];
       std::string At = File + ":" + std::to_string(O.Line) + ":" +
                        std::to_string(O.Column) + ": ";
+      llvm::json::Object Failure{{"line", static_cast<int64_t>(O.Line)},
+                                 {"column", static_cast<int64_t>(O.Column)},
+                                 {"message", O.Message}};
       if (Answers[I] == "unknown") {
         ++Open;
-        llvm::outs() << At << "unknown  " << R.Name << ": " << O.Message
-                     << " (the solver gave up)\n";
+        T.text() << At << "unknown  " << R.Name << ": " << O.Message
+                 << " (the solver gave up)\n";
+        Failure["status"] = "unknown";
+        Failures.push_back(std::move(Failure));
         continue;
       }
       ++Bad;
-      llvm::outs() << At << "failed   " << R.Name << ": " << O.Message << '\n';
-      if (O.Inputs.empty())
-        continue;
+      T.text() << At << "failed   " << R.Name << ": " << O.Message << '\n';
+      Failure["status"] = "failed";
       std::vector<std::string> Model;
-      if (!S.run(modelScript(R, static_cast<unsigned>(I)), Model))
-        continue;
-      std::string Text;
-      bool After = false;
-      for (const std::string &L : Model) {
-        if (After)
-          Text += L + " ";
-        After |= isAnswer(L);
+      if (!O.Inputs.empty() &&
+          S.run(modelScript(R, static_cast<unsigned>(I)), Model)) {
+        std::string Text;
+        bool After = false;
+        for (const std::string &L : Model) {
+          if (After)
+            Text += L + " ";
+          After |= isAnswer(L);
+        }
+        std::map<std::string, std::string> V = values(Text);
+        std::string When;
+        llvm::json::Object Values;
+        for (const auto &[Name, Constant] : O.Inputs)
+          if (V.count(Constant)) {
+            When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
+            Values[Name] = V[Constant];
+          }
+        if (!When.empty()) {
+          T.text() << "    when " << When << '\n';
+          Failure["values"] = std::move(Values);
+        }
       }
-      std::map<std::string, std::string> V = values(Text);
-      std::string When;
-      for (const auto &[Name, Constant] : O.Inputs)
-        if (V.count(Constant))
-          When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
-      if (!When.empty())
-        llvm::outs() << "    when " << When << '\n';
+      Failures.push_back(std::move(Failure));
     }
-    if (Bad)
+    const char *Status = "proved";
+    if (Bad) {
       ++T.Failed;
-    else if (Open)
+      Status = "failed";
+    } else if (Open) {
       ++T.Unknown;
-    else {
+      Status = "unknown";
+    } else {
       ++T.Proved;
-      llvm::outs() << Where << "proved   " << R.Name << " ("
-                   << R.Obligations.size()
-                   << (R.Obligations.size() == 1 ? " check" : " checks")
-                   << ")\n";
+      T.text() << Where << "proved   " << R.Name << " ("
+               << R.Obligations.size()
+               << (R.Obligations.size() == 1 ? " check" : " checks") << ")\n";
     }
+    Entry["status"] = Status;
+    Entry["checks"] = static_cast<int64_t>(R.Obligations.size());
+    if (!Failures.empty())
+      Entry["failures"] = std::move(Failures);
+    T.Routines.push_back(std::move(Entry));
     for (const std::string &A : R.Assumptions)
       Assumed.insert(A);
   }
+  return true;
+}
+
+/// The solver Opts name, or the one found. False (reported) without one.
+bool findSolver(const CompilerOptions &Opts, Solver &S) {
+  S.Seconds = Opts.VerifySeconds ? Opts.VerifySeconds : 5;
+  S.Path = Opts.VerifySolver;
+  if (!S.Path.empty() && llvm::sys::path::parent_path(S.Path).empty())
+    if (auto Found = llvm::sys::findProgramByName(S.Path))
+      S.Path = *Found;
+  for (const char *Name : {"z3", "cvc5"}) {
+    if (!S.Path.empty())
+      break;
+    if (auto Found = llvm::sys::findProgramByName(Name))
+      S.Path = *Found;
+  }
+  if (S.Path.empty()) {
+    llvm::errs() << "p3: error: no SMT solver found: install z3 or cvc5, or "
+                    "give --solver=PATH\n";
+    return false;
+  }
+  S.Cvc5 = llvm::sys::path::filename(S.Path).contains("cvc5");
   return true;
 }
 
@@ -261,7 +318,11 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
   Options O;
   for (size_t I = 0; I < Args.size(); ++I) {
     llvm::StringRef A = Args[I];
-    if (A.consume_front("--solver="))
+    if (A == "--checks-only")
+      O.ChecksOnly = true;
+    else if (A == "--json")
+      O.Json = true;
+    else if (A.consume_front("--solver="))
       O.Solver = A.str();
     else if (A.consume_front("--timeout=")) {
       if (A.getAsInteger(10, O.Seconds) || O.Seconds == 0 ||
@@ -297,28 +358,10 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     usage(llvm::errs());
     return 1;
   }
-  Solver S;
-  S.Seconds = O.Seconds;
-  S.Path = O.Solver;
-  if (!S.Path.empty() && llvm::sys::path::parent_path(S.Path).empty())
-    if (auto Found = llvm::sys::findProgramByName(S.Path))
-      S.Path = *Found;
-  for (const char *Name : {"z3", "cvc5"}) {
-    if (!S.Path.empty())
-      break;
-    if (auto Found = llvm::sys::findProgramByName(Name))
-      S.Path = *Found;
-  }
-  if (S.Path.empty()) {
-    llvm::errs() << "p3: error: no SMT solver found: install z3 or cvc5, or "
-                    "give --solver=PATH\n";
-    return 1;
-  }
-  S.Cvc5 = llvm::sys::path::filename(S.Path).contains("cvc5");
-
   std::vector<std::string> Files;
   bool OK = runner::expandInputs(O.Inputs, Files);
   Totals T;
+  T.Json = O.Json;
   std::set<std::string> Assumed;
   for (const std::string &File : Files) {
     CompilerOptions Opts = runner::baseOptions(O.IncludeDirs);
@@ -328,19 +371,37 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       Opts.Mode = *O.Mode;
       Opts.GivenMode = true;
     }
+    Opts.VerifySolver = O.Solver;
+    Opts.VerifySeconds = O.Seconds;
+    Opts.VerifyChecksOnly = O.ChecksOnly;
     Driver D(Opts, llvm::errs());
     bool Usable = true;
     D.setVerifyCallback([&](const std::vector<verify::Routine> &Routines) {
-      Usable = report(Routines, File, S, T, Assumed);
+      Solver S; // (as the command line and the project file say)
+      Usable = findSolver(D.getOptions(), S) &&
+               report(Routines, File, S, T, Assumed);
     });
     if (D.run() != 0)
       OK = false;
     if (!Usable)
       return 1;
   }
-  for (const std::string &A : Assumed)
-    llvm::outs() << "assumed: " << A << '\n';
-  llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
-               << " failed, " << T.Unknown << " unknown\n";
+  if (O.Json) {
+    llvm::json::Array Assumptions;
+    for (const std::string &A : Assumed)
+      Assumptions.push_back(A);
+    llvm::json::Object Root{{"p3Verify", 1},
+                            {"routines", std::move(T.Routines)},
+                            {"assumed", std::move(Assumptions)},
+                            {"proved", static_cast<int64_t>(T.Proved)},
+                            {"failed", static_cast<int64_t>(T.Failed)},
+                            {"unknown", static_cast<int64_t>(T.Unknown)}};
+    llvm::outs() << llvm::json::Value(std::move(Root)) << "\n";
+  } else {
+    for (const std::string &A : Assumed)
+      llvm::outs() << "assumed: " << A << '\n';
+    llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
+                 << " failed, " << T.Unknown << " unknown\n";
+  }
   return OK && !T.Failed ? 0 : 1;
 }

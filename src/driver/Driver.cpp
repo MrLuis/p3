@@ -1365,6 +1365,7 @@ bool Driver::emitSmt(ProgramDecl *Program, UnitDecl *Unit,
                      const CheckDirectives &Directives) {
   verify::Options VO;
   VO.OverflowChecks = Opts.OverflowChecks;
+  VO.ChecksOnly = Opts.VerifyChecksOnly;
   std::vector<verify::Routine> Routines =
       verify::encode(Program, Unit, SM, Directives, LangOpts, VO);
   if (OnVerify) {

@@ -6,6 +6,17 @@
 ; RUN: not %p3-project verify %t/bugs.pas | FileCheck %s
 ; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD
 ; RUN: not %p3-project verify --solver=%t/no-such-solver %t/good.pas 2>&1 | FileCheck %s --check-prefix=NOSOLVER
+; RUN: not %p3-project verify --json %t/bugs.pas | FileCheck %s --check-prefix=JSON
+; RUN: not %p3-project verify %t/strong.pas | FileCheck %s --check-prefix=STRONG
+; RUN: %p3-project verify --checks-only %t/strong.pas | FileCheck %s --check-prefix=ONLY
+; The project file's "verify": {"checksOnly": true} does the same.
+; RUN: cp %t/strong.pas %t/settings && cd %t/settings && %p3-project verify strong.pas | FileCheck %s --check-prefix=ONLY
+
+; JSON: {"assumed":[{{.*}}],"failed":3,"p3Verify":1,"proved":0,"routines":[{"checks":1,"failures":[{"column":{{[0-9]+}},"line":{{[0-9]+}},"message":"value out of range","status":"failed","values":{"x":"{{-?[0-9]+}}"}}],
+
+; STRONG: failed   Twice: ensures (line {{[0-9]+}})
+; ONLY: proved   Twice (1 check)
+; ONLY: p3 verify: 1 proved, 0 failed, 0 unknown
 
 ; CHECK: bugs.pas:{{[0-9]+}}:{{[0-9]+}}: failed   Narrow: value out of range
 ; CHECK-NEXT: when x = {{-?[0-9]+}}
@@ -58,3 +69,15 @@ begin
 end;
 begin
 end.
+;--- strong.pas
+program strong;
+function Twice(n: Integer): Integer;
+  requires (n >= 0) and (n < 100);
+  ensures Result > n;
+begin
+  Twice := n * 2;
+end;
+begin
+end.
+;--- settings/p3.json
+{"verify": {"checksOnly": true}}

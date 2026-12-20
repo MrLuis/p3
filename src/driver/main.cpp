@@ -296,6 +296,11 @@ static cl::opt<bool> Contracts(
              "otherwise"),
     cl::cat(P3Category));
 
+static cl::opt<bool> VerifyChecksOnly(
+    "fverify-checks-only",
+    cl::desc("With --emit-smt: what can fail, without the ensures"),
+    cl::Hidden, cl::cat(P3Category));
+
 static cl::opt<CompilerOptions::MemTrackingMode> MemTrackingFlag(
     "memtracking",
     cl::desc("Record allocations for checked pointer arithmetic, where no "
@@ -533,6 +538,7 @@ int main(int argc, char **argv) {
   Opts.OverflowChecks = !NoOverflowChecks;
   Opts.Assertions = Assertions;
   Opts.Contracts = Contracts;
+  Opts.VerifyChecksOnly = VerifyChecksOnly;
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;
