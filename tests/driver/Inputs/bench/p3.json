@@ -1,0 +1,1 @@
+{ "name": "benchdemo", "mode": "objfpc", "unitPaths": ["src"], "benches": ["benches"] }

@@ -11,7 +11,7 @@ unit pctest;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pcproject, pcreport, pcdriver;
+uses pcsys, pcutil, pcdiag, pcproject, pcreport, pcdriver, pcrunner;
 
 { Runs p3 test with the arguments from the first-th on (the ones after the
   word "test"), and exits: 0, or 1 after an error or if a test failed. }
@@ -19,36 +19,12 @@ procedure runTest(first: longint);
 
 implementation
 
-type
-  PTestCase = ^TTestCase;
-  TTestCase = record
-    unitName, name, fileName: string; { as written }
-    line: longint;
-    status, message: string;          { status: 'ok', 'fail' or '' }
-  end;
-
 var
   optList, optJson, optCoverage, optLeaks: boolean;
   covData: string;       { where the runners write what ran }
   optFilter: string;
   optIncludes: TPtrList; { of PName }
   runnerPaths: TPtrList; { of PName: the runner programs written }
-
-function hasSourceExtension(const f: string): boolean;
-var
-  i: longint;
-  e: string;
-begin
-  hasSourceExtension := false;
-  i := length(f);
-  while (i > 0) and (f[i] <> '.') and not sysIsPathSep(f[i]) do
-    i := i - 1;
-  if (i = 0) or (f[i] <> '.') then
-    exit;
-  e := lowerStr(copy(f, i, length(f)));
-  hasSourceExtension := (e = '.pas') or (e = '.pp') or (e = '.p') or
-                        (e = '.lpr') or (e = '.dpr');
-end;
 
 procedure testUsage(f: pointer);
 begin
@@ -71,130 +47,19 @@ begin
   sysWrite(sysErr, 'p3: error: ' + msg + #10);
 end;
 
-{ The text of the file at path ('' if it cannot be read). }
-function readText(const path: string): string;
-var
-  data: PCharArray;
-  len: int64;
-  s: string;
-  i: int64;
-begin
-  readText := '';
-  if not sysReadFile(path, data, len) then
-    exit;
-  s := '';
-  for i := 0 to len - 1 do
-    s := s + data^[i];
-  readText := s;
-end;
-
-function containsText(const s, sub: string): boolean;
-begin
-  containsText := (sub = '') or (pos(sub, s) > 0);
-end;
-
-{ This compiler's own executable. }
-function selfExecutable: string;
-begin
-  selfExecutable := sysHostExecutable(sysParamStr(0));
-end;
-
-function dirOf(const path: string): string;
-var
-  i: longint;
-begin
-  i := sysLastPathSep(path);
-  if i = 0 then
-    dirOf := '.'
-  else
-    dirOf := copy(path, 1, i - 1);
-end;
-
-{ Runs args, with stdout (and, if both, stderr) to outPath. }
-function runChild(const args: TPtrList; const outPath: string;
-                  mergeErr: boolean): longint;
-var
-  timedOut: boolean;
-begin
-  if mergeErr then
-    runChild := execArgs(args, '', outPath, outPath, 0, timedOut)
-  else
-    runChild := execArgs(args, '', outPath, '', 0, timedOut);
-end;
-
-{ The tests of the unit in file, in the order declared: false after a compile
-  error (reported by the child). }
-function findTests(const fileName: string; var tests: TPtrList): boolean;
-var
-  args: TPtrList;
-  outPath, text, line, f1, f2, f3: string;
-  s: TProjectSettings;
-  i, p, status: longint;
-  t: PTestCase;
-begin
-  findTests := false;
-  listInit(tests);
-  listInit(args);
-  argAdd(args, selfExecutable);
-  argAdd(args, '--check');
-  argAdd(args, '--list-tests');
-  if not loadProject('', fileName, '', s) then
-    exit;
-  if not (s.hasMode and (s.path <> '')) then
-    argAdd(args, '--mode=objfpc');
-  for i := 0 to optIncludes.count - 1 do
-  begin
-    argAdd(args, '-I');
-    argAdd(args, nameStr(PName(listGet(optIncludes, i))));
-  end;
-  argAdd(args, fileName);
-  outPath := sysTempFile('.txt');
-  status := runChild(args, outPath, false);
-  text := readText(outPath);
-  sysRemoveFile(outPath);
-  if status <> 0 then
-    exit;
-  line := '';
-  for i := 1 to length(text) do
-  begin
-    if text[i] = #10 then
-    begin
-      p := pos(#9, line);
-      f1 := copy(line, 1, p - 1);
-      line := copy(line, p + 1, length(line));
-      p := pos(#9, line);
-      f2 := copy(line, 1, p - 1);
-      f3 := copy(line, p + 1, length(line));
-      t := PTestCase(arenaAlloc(sizeof(TTestCase)));
-      t^.unitName := f1;
-      t^.name := f2;
-      t^.fileName := fileName;
-      t^.line := 0;
-      for p := 1 to length(f3) do
-        t^.line := t^.line * 10 + ord(f3[p]) - ord('0');
-      t^.status := '';
-      t^.message := '';
-      listAdd(tests, t);
-      line := '';
-    end
-    else
-      line := line + text[i];
-  end;
-  findTests := true;
-end;
-
 { Writes the runner for the tests of one unit, builds it and runs it, and
   fills in the results; false if it could not be built. }
 function runUnit(const fileName: string; var tests: TPtrList): boolean;
 var
-  unitName, source, srcPath, exePath, outPath, text, line, rest, nm, msg: string;
-  args: TPtrList;
-  s: TProjectSettings;
+  unitName, source, runner, text, line, rest, nm, msg: string;
+  args, buildArgs: TPtrList;
   i, k, p, status: longint;
+  ok: boolean;
   t: PTestCase;
   isOk, isFail: boolean;
 begin
   runUnit := false;
+  runner := '';
   unitName := PTestCase(listGet(tests, 0))^.unitName;
   source := 'program p3test_runner;' + #10 + '{$H+}' + #10;
   if optLeaks then { (the counters the check reads) }
@@ -208,58 +73,22 @@ begin
   end;
   source := source + '  halt(Finish);' + #10 + 'end.' + #10;
 
-  srcPath := sysTempFile('.pas');
-  listAdd(runnerPaths, intern(absolutePath(srcPath)));
-  exePath := sysTempFile('');
-  outPath := sysTempFile('.txt');
-  if not sysWriteFile(srcPath, PCharArray(@source[1]), length(source)) then
-  begin
-    testError('cannot write ''' + srcPath + '''');
-    exit;
-  end;
-  if not loadProject('', fileName, '', s) then
-    exit;
-  listInit(args);
-  argAdd(args, selfExecutable);
-  if s.path = '' then
-    argAdd(args, '--no-project')
-  else
-    argAdd(args, '--project=' + s.path);
-  if not (s.hasMode and (s.path <> '')) then
-    argAdd(args, '--mode=objfpc');
-  argAdd(args, '-I');
-  argAdd(args, dirOf(fileName));
-  for i := 0 to optIncludes.count - 1 do
-  begin
-    argAdd(args, '-I');
-    argAdd(args, nameStr(PName(listGet(optIncludes, i))));
-  end;
+  listInit(buildArgs);
   if optCoverage then
-    argAdd(args, '--coverage-file=' + covData);
-  argAdd(args, srcPath);
-  argAdd(args, '-o');
-  argAdd(args, exePath);
-  status := runChild(args, outPath, false);
-  sysRemoveFile(srcPath);
-  if status <> 0 then
-  begin
-    sysRemoveFile(exePath);
-    sysRemoveFile(outPath);
-    exit;
-  end;
-
+    argAdd(buildArgs, '--coverage-file=' + covData);
   listInit(args);
-  argAdd(args, exePath);
   if optList then
     argAdd(args, '--list');
   if optLeaks then
     argAdd(args, '--leaks');
   if optFilter <> '' then
     argAdd(args, '--filter=' + optFilter);
-  status := runChild(args, outPath, true);
-  text := readText(outPath);
-  sysRemoveFile(outPath);
-  sysRemoveFile(exePath);
+  ok := buildAndRun(fileName, source, optIncludes, buildArgs, args, runner,
+                    text, status);
+  if runner <> '' then
+    listAdd(runnerPaths, intern(runner));
+  if not ok then
+    exit;
 
   { the lines the testing unit writes (anything else a test printed is
     ignored) }
@@ -736,7 +565,7 @@ end;
 procedure runTest(first: longint);
 var
   i, j, passed, failed: longint;
-  a, one, listText, outText, covText: string;
+  a, outText, covText: string;
   inputs, files, all, tests, testFiles: TPtrList;
   ok, firstItem: boolean;
   t: PTestCase;
@@ -805,34 +634,7 @@ begin
     end;
   end;
 
-  ok := true;
-  listInit(files);
-  for i := 0 to inputs.count - 1 do
-  begin
-    a := nameStr(PName(listGet(inputs, i)));
-    if sysIsDirectory(a) then
-    begin
-      listText := sysListSources(a);
-      one := '';
-      for j := 1 to length(listText) do
-      begin
-        if listText[j] = #10 then
-        begin
-          listAdd(files, intern(one));
-          one := '';
-        end
-        else
-          one := one + listText[j];
-      end;
-    end
-    else if sysIsRegularFile(a) then
-      listAdd(files, intern(a))
-    else
-    begin
-      testError('cannot read ''' + a + '''');
-      ok := false;
-    end;
-  end;
+  ok := expandInputs(inputs, files);
 
   optCoverage := optCoverage and not optList; { (--list runs nothing) }
   if optCoverage then
@@ -843,7 +645,7 @@ begin
   for i := 0 to files.count - 1 do
   begin
     a := nameStr(PName(listGet(files, i)));
-    if not findTests(a, tests) then
+    if not findMarked(a, '--list-tests', optIncludes, tests) then
     begin
       ok := false;
       continue;

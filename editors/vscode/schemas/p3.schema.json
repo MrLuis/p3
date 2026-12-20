@@ -135,6 +135,14 @@
       },
       "description": "Source generator programs run at compile time."
     },
+    "benches": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "description": "Files and directories with the project's benchmarks (units with procedures marked [Bench]), which `p3 bench` runs."
+    },
     "tests": {
       "type": "array",
       "items": {

@@ -2279,6 +2279,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `debugFormat` | `"dwarf"` or `"codeview"` (like `--debug-format`: Windows targets, implies `debug`, and the executable gets a `<program>.pdb`; from macOS or Linux this needs `clang` and `lld`) | `dwarf` |
 | `verbose` | report on the compilation (like `--verbose`): `true` or `"text"`, or `"json"` | false |
 | `tests` | files and directories with the project's unit tests, which `p3 test` runs when it is given none | none |
+| `benches` | files and directories with the project's benchmarks, which `p3 bench` runs when it is given none | none |
 | `separateUnits` | link separately compiled units (like `--fseparate-units`) | false |
 | `wholeProgram` | with `separateUnits`, optimize the units as part of the program (like `--fwhole-program`) | false |
 | `incremental` | with `separateUnits`, compile the units whose object is missing or out of date before linking (like `--fincremental`) | false |
@@ -2525,6 +2526,65 @@ of it is. For this the runners are built without optimization, with debug
 information. A runner that is killed (not one that stops with `halt` or a
 runtime error) records nothing. A generic that nothing specializes has no code,
 so it is not listed.
+
+### Benchmarks: `p3 bench`
+
+A benchmark is a procedure without parameters, in the interface of a unit,
+marked `[Bench]`. One call is one operation; `p3 bench` decides how many calls
+to make. Setup goes in the unit's `initialization`, which is not timed.
+
+```pascal
+unit parsebench;
+{$H+}
+interface
+uses benchmarking, parse;
+procedure ParseSmall;
+implementation
+
+var
+  Input: string;
+
+[Bench]
+procedure ParseSmall;
+begin
+  Keep(Parse(Input));
+end;
+
+initialization
+  Input := MakeSmallInput;
+end.
+```
+
+```
+p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] [--count=N]
+         [-O level] [-I dir]... [<file|directory>...]
+```
+
+```
+$ p3 bench
+bench                      time/op     spread
+parsebench.ParseSmall       182 ns    +/-1.2%
+parsebench.ParseLarge      4.31 ms    +/-0.8%
+```
+
+It takes `--count` samples (10) over `--time` seconds (1) for each benchmark,
+and reports the **median** time of a call, with the spread of the samples (the
+median absolute deviation, in percent). Without files it runs the `"benches"`
+of the project file. As `p3 test` does, it makes one runner program per unit,
+built with the project's settings, but at `-O2` unless `-O` says otherwise.
+The self-hosted compiler does the same.
+
+**Keep the optimizer honest.** At `-O2`, work whose result nobody uses is
+removed, and work on constants is done when compiling; either gives a
+benchmark that measures nothing. Say that a result is used with `Keep(x)`,
+and hide a constant input with `Opaque(x)`:
+
+```pascal
+Keep(Sqrt(Opaque(2.0)));
+```
+
+A call of the procedure itself costs a nanosecond or so, which counts in the
+time: put a loop inside a benchmark of something that small.
 
 ### Reporting on a compilation: `--verbose`
 

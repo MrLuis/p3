@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===- Bench.cpp - p3 bench, the benchmark runner -------------------------===//
+//
+// See Bench.h. The runner's output is the lines `p3bench: ...` of the
+// benchmarking unit. Times are kept in picoseconds, as integers, so that this
+// compiler and the self-hosted one round them the same way.
+//
+//===----------------------------------------------------------------------===//
+
+#include "p3/Driver/Bench.h"
+#include "Runner.h"
+
+#include "p3/Basic/Diagnostics.h"
+#include "p3/Basic/SourceManager.h"
+#include "p3/Driver/Project.h"
+
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <algorithm>
+#include <cstdint>
+
+using namespace p3;
+using namespace p3::runner;
+
+namespace {
+
+struct Bench {
+  Marked M;
+  int64_t Ps = 0, Spread = 0; ///< time per call; spread in 1/1000 percent
+  std::string Ns, Mad, Iters, Samples; ///< as the runner wrote them
+};
+
+struct Options {
+  bool List = false, Json = false;
+  std::string Filter, Time, Count;
+  unsigned OptLevel = 2;
+  std::vector<std::string> IncludeDirs, Inputs;
+};
+
+void usage(llvm::raw_ostream &OS) {
+  OS << "usage: p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] "
+        "[--count=N]\n"
+        "                [-O level] [-I dir]... <file|directory>...\n"
+        "  Times the benchmarks (procedures marked [Bench], without parameters,\n"
+        "  in the interface of a unit) of the units in the files; a directory:\n"
+        "  its .pas, .pp, .p, .lpr and .dpr files.\n"
+        "  --list          list the benchmarks, run none\n"
+        "  --filter=TEXT   run those whose name (Unit.Procedure) has TEXT\n"
+        "  --json          write the result as JSON\n"
+        "  --time=SECONDS  measuring time per benchmark (1)\n"
+        "  --count=N       samples per benchmark (10)\n"
+        "  -O level        optimization of the build (2)\n"
+        "  -I dir          where to look for units, besides the project's\n";
+}
+
+/// "123.456" as 123456 (three decimals).
+int64_t thousandths(llvm::StringRef S) {
+  auto [Whole, Frac] = S.split('.');
+  int64_t W = 0;
+  Whole.getAsInteger(10, W);
+  int64_t F = 0;
+  for (unsigned I = 0; I < 3; ++I)
+    F = F * 10 + (I < Frac.size() ? Frac[I] - '0' : 0);
+  return W * 1000 + F;
+}
+
+/// V with Decimals digits after the point; V is in units of 10^-Decimals.
+std::string fixed(int64_t V, unsigned Decimals) {
+  std::string S = std::to_string(V);
+  if (!Decimals)
+    return S;
+  while (S.size() <= Decimals)
+    S.insert(0, "0");
+  S.insert(S.size() - Decimals, ".");
+  return S;
+}
+
+/// A time per call with three digits, in the unit that suits it.
+std::string shownTime(int64_t Ps) {
+  int64_t Scale = 1000;
+  const char *Unit = " ns";
+  if (Ps >= 999500000000) {
+    Scale = 1000000000000;
+    Unit = " s";
+  } else if (Ps >= 999500000) {
+    Scale = 1000000000;
+    Unit = " ms";
+  } else if (Ps >= 999500) {
+    Scale = 1000000;
+    Unit = " us";
+  }
+  unsigned Decimals = Ps * 1000 < 9995 * Scale ? 2
+                      : Ps * 100 < 9995 * Scale ? 1
+                                                : 0;
+  int64_t Pow = Decimals == 2 ? 100 : Decimals == 1 ? 10 : 1;
+  return fixed((Ps * Pow + Scale / 2) / Scale, Decimals) + Unit;
+}
+
+std::string padRight(llvm::StringRef S, size_t W) {
+  return S.str() + std::string(S.size() < W ? W - S.size() : 0, ' ');
+}
+
+std::string padLeft(llvm::StringRef S, size_t W) {
+  return std::string(S.size() < W ? W - S.size() : 0, ' ') + S.str();
+}
+
+std::string fullName(const Bench &B) { return B.M.Unit + "." + B.M.Name; }
+
+/// Reads the runner's lines into the benchmarks of one unit.
+void readResults(llvm::StringRef Text, std::vector<Bench> &Benches) {
+  while (!Text.empty()) {
+    auto [Line, Rest] = Text.split('\n');
+    Text = Rest;
+    Line = Line.rtrim('\r');
+    if (!Line.consume_front("p3bench: "))
+      continue;
+    if (Line.consume_front("ok ")) {
+      llvm::SmallVector<llvm::StringRef, 5> F;
+      Line.split(F, ' ');
+      if (F.size() != 5 || !F[1].consume_front("ns=") ||
+          !F[2].consume_front("mad=") || !F[3].consume_front("iters=") ||
+          !F[4].consume_front("samples="))
+        continue;
+      for (Bench &B : Benches)
+        if (fullName(B) == F[0]) {
+          B.M.Status = "ok";
+          B.Ns = F[1].str();
+          B.Mad = F[2].str();
+          B.Iters = F[3].str();
+          B.Samples = F[4].str();
+          B.Ps = thousandths(F[1]);
+          B.Spread = thousandths(F[2]);
+        }
+    } else if (Line.consume_front("fail ")) {
+      auto [Name, Message] = Line.split(": ");
+      for (Bench &B : Benches)
+        if (fullName(B) == Name) {
+          B.M.Status = "fail";
+          B.M.Message = Message.str();
+        }
+    }
+  }
+}
+
+/// Builds and runs the runner for the benchmarks of one unit.
+bool runUnit(const Options &O, std::vector<Bench> &Benches) {
+  const std::string &Unit = Benches.front().M.Unit;
+  std::string Source = "program p3bench_runner;\n{$H+}\nuses benchmarking, " +
+                       Unit + ";\nbegin\n";
+  for (const Bench &B : Benches)
+    Source += "  RunBench('" + fullName(B) + "', @" + B.M.Name + ");\n";
+  Source += "  halt(Finish);\nend.\n";
+
+  CompilerOptions Opts = baseOptions(O.IncludeDirs);
+  Opts.OptLevel = O.OptLevel;
+  Opts.GivenOptLevel = true;
+  std::vector<std::string> Args;
+  if (!O.Time.empty())
+    Args.push_back("--time=" + O.Time);
+  if (!O.Count.empty())
+    Args.push_back("--count=" + O.Count);
+  std::string Text;
+  int Status = 0;
+  if (!buildAndRun(Benches.front().M.File, "p3bench_runner", Source,
+                   std::move(Opts), Args, Text, Status))
+    return false;
+  readResults(Text, Benches);
+  for (Bench &B : Benches)
+    if (B.M.Status.empty()) {
+      B.M.Status = "fail";
+      B.M.Message = "the benchmark program stopped (exit status " +
+                    std::to_string(Status) + ")";
+    }
+  return true;
+}
+
+std::string quoted(llvm::StringRef S) {
+  std::string Out;
+  llvm::raw_string_ostream OS(Out);
+  OS << llvm::json::Value(S.str());
+  return Out;
+}
+
+std::string jsonOf(const Options &O, const std::vector<Bench> &All,
+                   unsigned Passed, unsigned Failed) {
+  std::string Out = "{\"benchmarks\":[";
+  bool First = true;
+  for (const Bench &B : All) {
+    if (!First)
+      Out += ",";
+    First = false;
+    Out += "{\"file\":" + quoted(B.M.File);
+    if (!B.Iters.empty())
+      Out += ",\"iterations\":" + B.Iters;
+    Out += ",\"line\":" + std::to_string(B.M.Line);
+    if (!B.M.Message.empty())
+      Out += ",\"message\":" + quoted(B.M.Message);
+    Out += ",\"name\":" + quoted(fullName(B));
+    if (!B.Ns.empty())
+      Out += ",\"ns\":" + B.Ns + ",\"samples\":[" + B.Samples +
+             "],\"spread\":" + B.Mad;
+    if (!B.M.Status.empty())
+      Out += ",\"status\":" + quoted(B.M.Status);
+    Out += "}";
+  }
+  Out += "],\"failed\":" + std::to_string(Failed) + ",\"p3Bench\":1,\"passed\":" +
+         std::to_string(Passed) + "}\n";
+  return Out;
+}
+
+/// A decimal number above 0 and at most Max, with a point if Point allows.
+bool number(llvm::StringRef S, bool Point, double Max) {
+  if (S.empty() || S.size() > 12 ||
+      S.find_first_not_of(Point ? "0123456789." : "0123456789") !=
+          llvm::StringRef::npos ||
+      S.count('.') > 1 || S.front() == '.' || S.back() == '.')
+    return false;
+  double V = 0;
+  return !S.getAsDouble(V) && V > 0 && V <= Max;
+}
+
+} // namespace
+
+int p3::runBench(llvm::ArrayRef<const char *> Args) {
+  Options O;
+  for (size_t I = 0; I < Args.size(); ++I) {
+    llvm::StringRef A = Args[I];
+    if (A == "--list")
+      O.List = true;
+    else if (A == "--json")
+      O.Json = true;
+    else if (A.consume_front("--filter="))
+      O.Filter = A.str();
+    else if (A.consume_front("--time=")) {
+      if (!number(A, true, 3600)) {
+        llvm::errs() << "p3: error: --time needs a number of seconds, up to "
+                        "3600\n";
+        return 1;
+      }
+      O.Time = A.str();
+    } else if (A.consume_front("--count=")) {
+      if (!number(A, false, 1000)) {
+        llvm::errs() << "p3: error: --count needs a number of samples, 1 to "
+                        "1000\n";
+        return 1;
+      }
+      O.Count = A.str();
+    } else if (A.size() == 3 && A.starts_with("-O") && A[2] >= '0' &&
+               A[2] <= '3')
+      O.OptLevel = A[2] - '0';
+    else if (A == "-I" && I + 1 < Args.size())
+      O.IncludeDirs.push_back(Args[++I]);
+    else if (A.starts_with("-I") && A.size() > 2)
+      O.IncludeDirs.push_back(A.drop_front(2).str());
+    else if (A == "-h" || A == "--help") {
+      usage(llvm::outs());
+      return 0;
+    } else if (A.starts_with("-") && A != "-") {
+      llvm::errs() << "p3: error: unknown option '" << A << "' of 'p3 bench'\n";
+      usage(llvm::errs());
+      return 1;
+    } else
+      O.Inputs.push_back(A.str());
+  }
+  if (O.Inputs.empty()) { // the project's "benches"
+    CompilerOptions Opts = baseOptions(O.IncludeDirs);
+    Opts.InputFile = "p3bench_runner.pas"; // (in the current directory)
+    SourceManager SM;
+    DiagnosticsEngine Diags(SM, llvm::errs());
+    if (!applyProjectFile(Opts, SM, Diags))
+      return 1;
+    O.Inputs = Opts.BenchPaths;
+    if (O.Inputs.empty()) {
+      llvm::errs() << "p3: error: 'p3 bench' needs a file or directory with "
+                      "benchmarks (or \"benches\" in the project file)\n";
+      usage(llvm::errs());
+      return 1;
+    }
+  }
+  std::vector<std::string> Files;
+  bool OK = expandInputs(O.Inputs, Files);
+
+  // every benchmark first: the table's width, and a compile error early
+  std::vector<std::vector<Bench>> Units;
+  size_t Width = 5;
+  for (const std::string &F : Files) {
+    std::vector<Marked> Found;
+    if (!findMarked(F, O.IncludeDirs, "bench", Found)) {
+      OK = false;
+      continue;
+    }
+    std::vector<Bench> Benches;
+    for (Marked &M : Found) {
+      Bench B;
+      B.M = std::move(M);
+      if (!O.Filter.empty() &&
+          fullName(B).find(O.Filter) == std::string::npos)
+        continue;
+      Width = std::max(Width, fullName(B).size());
+      Benches.push_back(std::move(B));
+    }
+    if (!Benches.empty())
+      Units.push_back(std::move(Benches));
+  }
+
+  bool Table = !O.List && !O.Json;
+  if (Table && !Units.empty())
+    llvm::outs() << padRight("bench", Width) << padLeft("time/op", 11)
+                 << padLeft("spread", 11) << "\n";
+  std::vector<Bench> All;
+  unsigned Passed = 0, Failed = 0;
+  for (std::vector<Bench> &Benches : Units) {
+    if (!O.List) {
+      llvm::outs().flush();
+      if (!runUnit(O, Benches)) {
+        OK = false;
+        continue;
+      }
+    }
+    for (Bench &B : Benches) {
+      Passed += B.M.Status == "ok";
+      Failed += B.M.Status == "fail";
+      if (Table) {
+        if (B.M.Status == "ok")
+          llvm::outs() << padRight(fullName(B), Width)
+                       << padLeft(shownTime(B.Ps), 11)
+                       << padLeft("+/-" + fixed((B.Spread + 50) / 100, 1) + "%",
+                                  11)
+                       << "\n";
+        else
+          llvm::outs() << "FAIL  " << fullName(B) << ": " << B.M.Message << "\n";
+      }
+      All.push_back(std::move(B));
+    }
+  }
+
+  if (O.Json)
+    llvm::outs() << jsonOf(O, All, Passed, Failed);
+  else if (O.List)
+    for (const Bench &B : All)
+      llvm::outs() << fullName(B) << " (" << B.M.File << ":" << B.M.Line
+                   << ")\n";
+  else if (All.empty() && OK)
+    llvm::outs() << "p3 bench: no benchmarks\n";
+  else if (Failed)
+    llvm::outs() << "p3 bench: " << Failed << " failed\n";
+  return (OK && Failed == 0) ? 0 : 1;
+}
