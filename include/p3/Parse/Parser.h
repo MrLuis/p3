@@ -108,6 +108,7 @@ class Parser {
   /// (GenericTypeParams receives them).
   bool ParsingGeneric = false;
   bool InEnsures = false; ///< `old(x)` is the value at the routine's start
+  bool InClause = false;  ///< a contract's: `forall` and `implies`
   bool atContract();
   enum class LoopBody { None, While, For };
   LoopBody AtLoopBody = LoopBody::None; ///< the next `begin` is a loop's

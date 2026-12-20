@@ -280,7 +280,8 @@ Type *Checker::visitUnaryExpr(UnaryExpr *E){
                   {E->getRange()});
       return errorType();
     }
-    OldValues.push_back(E);
+    if (!InForAll) // (a 'forall' is not run: nothing to copy at the start)
+      OldValues.push_back(E);
     return T;
   }
   if (memberTableOf(T)) // an advanced record's operator
@@ -827,6 +828,10 @@ Type *Checker::visitCallExpr(CallExpr *E){
   if (auto *BD = llvm::dyn_cast<BuiltinDecl>(D))
     if (auto T = checkSpecialBuiltin(E, BD))
       return *T;
+
+  if (auto *BD = llvm::dyn_cast<BuiltinDecl>(D);
+      BD && BD->getBuiltinKind() == BuiltinKind::ForAll)
+    return checkForAll(E);
 
   llvm::SmallVector<Type *, 4> ArgTypes;
   for (Expr *Arg : E->getArgs())

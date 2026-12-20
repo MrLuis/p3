@@ -729,7 +729,8 @@ begin
       if inList(a^.w, spaceBeforeOpenList) then
         gap := 1
       else if isKeyword(a^.w) or (a^.w = 'requires') or (a^.w = 'ensures') or
-              (a^.w = 'modifies') then
+              (a^.w = 'modifies') or (a^.w = 'invariant') or
+              (a^.w = 'decreases') or (a^.w = 'implies') then
         gap := keep { (requires (x > 0); after a heading is not a call) }
       else
         gap := 0;

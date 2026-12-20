@@ -37,7 +37,8 @@ A routine without `requires` is checked for every value of its parameters, so
 
 ## What it understands so far
 
-Numbers, Booleans, characters and enumerations; `:=`, `if`, `Exit`, `Inc`,
+Numbers, Booleans, characters and enumerations, and [arrays](#arrays) of
+them; `:=`, `if`, `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Succ`, `Pred`, `Assert`; `requires`,
 `ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
 `repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is
@@ -100,6 +101,54 @@ Whether a routine ends is reported apart from whether a check can fail:
 
 A routine that calls others ends only if they do, which is listed under
 `assumed`.
+
+## Arrays
+
+An index out of range is one of the things looked for. A contract speaks of
+all the elements with `forall` (see [contracts.md](contracts.md)). A binary
+search, proved to find the key or to say truly that it is not there, and to
+end:
+
+```pascal
+function Search(const A: array of Integer; Key: Integer): Integer;
+  requires forall i in 0..High(A): forall j in i..High(A): A[i] <= A[j];
+  ensures (Result >= 0) implies (A[Result] = Key);
+  ensures (Result = -1) implies (forall i in 0..High(A): A[i] <> Key);
+var lo, hi, mid: Integer;
+begin
+  lo := 0; hi := High(A);
+  while lo <= hi do
+  begin
+    invariant (0 <= lo) and (hi <= High(A)) and (lo <= hi + 1);
+    invariant forall i in 0..High(A):
+      (A[i] = Key) implies ((lo <= i) and (i <= hi));
+    decreases hi - lo + 1;
+    mid := lo + (hi - lo) div 2;
+    if A[mid] < Key then lo := mid + 1
+    else if A[mid] > Key then hi := mid - 1
+    else Exit(mid);
+  end;
+  Result := -1;
+end;
+```
+
+With `hi := mid` it is reported: `decreases may not get smaller`.
+
+Arrays of one dimension are understood (static, open and dynamic), with
+`Length`, `Low`, `High`, reading and assigning elements, and assigning a whole
+array. These make a routine `unknown`:
+
+- writing an element of a dynamic array, or `SetLength`: another variable may
+  be the same array;
+- passing a global array by `var`, or by `const` to a routine that may change
+  it (one with no `modifies` clause, or one that names it). Copy it into a
+  local first;
+- passing a static array as an open array when it does not start at 0.
+
+A call forgets the contents of every dynamic array, and a loop those of the
+arrays it writes: say what is kept in the contract or the `invariant`. A
+solver can give up on a `forall`; that is `failed` or `unknown`, never
+`proved`.
 
 ## Options
 
