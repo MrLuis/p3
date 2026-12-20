@@ -42,6 +42,7 @@ type
 var
   optList, optJson: boolean;
   optFilter, optTime, optCount, optSave, optCompare, optFailAbove: string;
+  optProfileBuild: string; { p3 profile --bench: where the path goes }
   optLevel: char;
   optIncludes: TPtrList; { of PName }
 
@@ -184,8 +185,13 @@ begin
 end;
 
 function fullName(b: PBench): string;
+var
+  r: string;
 begin
-  fullName := b^.base^.unitName + '.' + b^.base^.name;
+  r := b^.base^.unitName + '.' + b^.base^.name;
+  if b^.base^.size <> '' then
+    r := r + '/' + b^.base^.size;
+  fullName := r;
 end;
 
 { The text before the first sep in s, which keeps the rest. }
@@ -386,7 +392,8 @@ end;
 { Builds and runs the runner for the benchmarks of one unit. }
 function runUnit(u: PBenchUnit): boolean;
 var
-  unitName, source, runner, text, line: string;
+  unitName, source, wrappers, calls, proc, outputAs, runner, text, line: string;
+  n: longint;
   buildArgs, args: TPtrList;
   i, status: longint;
   k: int64;
@@ -394,15 +401,26 @@ var
   built: boolean;
 begin
   unitName := PBench(listGet(u^.benches, 0))^.base^.unitName;
-  source := 'program p3bench_runner;' + #10 + '{$H+}' + #10 +
-            'uses benchmarking, ' + unitName + ';' + #10 + 'begin' + #10;
+  wrappers := '';
+  calls := '';
+  n := 0;
   for i := 0 to u^.benches.count - 1 do
   begin
     b := PBench(listGet(u^.benches, i));
-    source := source + '  RunBench(''' + fullName(b) + ''', @' + b^.base^.name +
-              ');' + #10;
+    proc := b^.base^.name;
+    if b^.base^.size <> '' then { a procedure that passes the size }
+    begin
+      n := n + 1;
+      proc := 'p3bench_' + intToStr(n);
+      wrappers := wrappers + 'procedure ' + proc + ';' + #10 + 'begin' + #10 +
+                  '  ' + b^.base^.name + '(Opaque(Int64(' + b^.base^.size + ')));' +
+                  #10 + 'end;' + #10;
+    end;
+    calls := calls + '  RunBench(''' + fullName(b) + ''', @' + proc + ');' + #10;
   end;
-  source := source + '  halt(Finish);' + #10 + 'end.' + #10;
+  source := 'program p3bench_runner;' + #10 + '{$H+}' + #10 +
+            'uses benchmarking, ' + unitName + ';' + #10 + wrappers + 'begin' +
+            #10 + calls + '  halt(Finish);' + #10 + 'end.' + #10;
 
   listInit(buildArgs);
   argAdd(buildArgs, '-O' + optLevel);
@@ -411,10 +429,24 @@ begin
     argAdd(args, '--time=' + optTime);
   if optCount <> '' then
     argAdd(args, '--count=' + optCount);
+  outputAs := '';
+  if optProfileBuild <> '' then
+  begin
+    b := PBench(listGet(u^.benches, 0));
+    outputAs := unitName + '.' + b^.base^.name;
+    if b^.base^.size <> '' then
+      outputAs := outputAs + '-' + b^.base^.size;
+    outputAs := outputAs + '.profile';
+{$IFDEF MSWINDOWS}
+    outputAs := outputAs + '.exe';
+{$ENDIF}
+    argAdd(buildArgs, '--profile-build=' + optProfileBuild);
+  end;
   built := buildAndRun(PBench(listGet(u^.benches, 0))^.base^.fileName, source,
-                       optIncludes, buildArgs, args, runner, text, status);
+                       optIncludes, buildArgs, args, outputAs, runner,
+                       text, status);
   runUnit := built;
-  if not built then
+  if not built or (outputAs <> '') then
     exit;
   line := '';
   for k := 1 to length(text) + 1 do
@@ -502,7 +534,8 @@ procedure runBench(first: longint);
 var
   i, j, passed, failed, slower, width: longint;
   a, what, was, report: string;
-  old: TPtrList;
+  old, matches, exact: TPtrList;
+  several: string;
   inputs, files, units, found, all: TPtrList;
   ok, table: boolean;
   b: PBench;
@@ -517,6 +550,7 @@ begin
   optSave := '';
   optCompare := '';
   optFailAbove := '';
+  optProfileBuild := '';
   optLevel := '2';
   listInit(optIncludes);
   listInit(inputs);
@@ -548,6 +582,8 @@ begin
         stop(1);
       end;
     end
+    else if copy(a, 1, 16) = '--profile-build=' then
+      optProfileBuild := copy(a, 17, length(a))
     else if copy(a, 1, 7) = '--save=' then
       optSave := copy(a, 8, length(a))
     else if copy(a, 1, 10) = '--compare=' then
@@ -640,6 +676,13 @@ begin
       b^.before := 0;
       b^.change := 0;
       b^.verdict := '';
+      if b^.base^.size = '?' then
+      begin
+        benchError(b^.base^.fileName + ':' + intToStr(b^.base^.line) +
+                   ': the sizes of [Bench] must be integer literals');
+        ok := false;
+        continue;
+      end;
       if not containsText(fullName(b), optFilter) then
         continue;
       if length(fullName(b)) > width then
@@ -648,6 +691,44 @@ begin
     end;
     if u^.benches.count > 0 then
       listAdd(units, u);
+  end;
+
+  if optProfileBuild <> '' then { one benchmark, built and not run }
+  begin
+    listInit(matches);
+    listInit(exact);
+    for i := 0 to units.count - 1 do
+    begin
+      u := PBenchUnit(listGet(units, i));
+      for j := 0 to u^.benches.count - 1 do
+      begin
+        b := PBench(listGet(u^.benches, j));
+        listAdd(matches, b);
+        if fullName(b) = optFilter then
+          listAdd(exact, b);
+      end;
+    end;
+    if exact.count = 1 then
+      matches := exact;
+    if matches.count <> 1 then
+    begin
+      if matches.count = 0 then
+        benchError('no benchmark matches ''' + optFilter + '''')
+      else
+      begin
+        several := '''' + optFilter + ''' matches several benchmarks:';
+        for i := 0 to matches.count - 1 do
+          several := several + ' ' + fullName(PBench(listGet(matches, i)));
+        benchError(several);
+      end;
+      stop(1);
+    end;
+    u := PBenchUnit(arenaAlloc(sizeof(TBenchUnit)));
+    listInit(u^.benches);
+    listAdd(u^.benches, listGet(matches, 0));
+    if ok and runUnit(u) then
+      stop(0);
+    stop(1);
   end;
 
   table := not optList and not optJson;

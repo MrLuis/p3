@@ -2587,6 +2587,22 @@ Keep(Sqrt(Opaque(2.0)));
 A call of the procedure itself costs a nanosecond or so, which counts in the
 time: put a loop inside a benchmark of something that small.
 
+**Sizes.** A procedure with one integer parameter is run once for each size
+its attribute lists (integer literals), as `name/size`:
+
+```pascal
+[Bench(100, 10000)]
+procedure SortRandom(n: Integer);
+```
+
+Setup that depends on the size can be kept between calls (make the data when
+`n` changes, then work on a copy).
+
+**Where does a benchmark spend its time?** `p3 profile --bench=NAME` builds
+the program of that one benchmark, runs it for 5 seconds (`--time`) under the
+[profiler](docs/profiling.md), and takes the same files or `"benches"`.
+`NAME` is the benchmark's name, or a part that only one has.
+
 **Did my change help?** Save the times before it, and compare after it:
 
 ```

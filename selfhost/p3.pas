@@ -2452,6 +2452,41 @@ var
   d: PDecl;
   fid, line, col: longint;
   testName: PName;
+
+  procedure write1(const size: string);
+  var
+    tail: string;
+  begin
+    tail := '';
+    if size <> '' then
+      tail := #9 + size;
+    sysWrite(sysOut, nameStr(u^.ident.spelling) + #9 + nameStr(d^.ident.spelling) +
+                     #9 + intToStr(line) + tail + #10);
+  end;
+
+  { the sizes of [Bench(n, ...)] on a procedure with one parameter }
+  procedure sizes;
+  var
+    j, k: longint;
+    a: PAttribute;
+    e: PNode;
+  begin
+    for j := 0 to d^.attrs.count - 1 do
+    begin
+      a := PAttribute(listGet(d^.attrs, j));
+      if a^.name.name <> testName then
+        continue;
+      for k := 0 to a^.args.count - 1 do
+      begin
+        e := PNode(listGet(a^.args, k));
+        if e^.kind = nkIntegerLit then
+          write1(intToStr(e^.intValue))
+        else
+          write1('?');
+      end;
+    end;
+  end;
+
 begin
   if listBenchesFlag then
     testName := intern('bench')
@@ -2460,13 +2495,14 @@ begin
   for i := 0 to u^.iface^.decls.count - 1 do
   begin
     d := PDecl(listGet(u^.iface^.decls, i));
-    if (d^.kind <> dkRoutine) or d^.isFunction or (d^.params.count <> 0) or
-       (d^.methodKind <> mtNone) or (d^.ownerClass <> nil) or
-       not hasAttribute(d, testName) then
+    if (d^.kind <> dkRoutine) or d^.isFunction or (d^.methodKind <> mtNone) or
+       (d^.ownerClass <> nil) or not hasAttribute(d, testName) then
       continue;
     smPresumed(d^.ident.loc, fid, line, col);
-    sysWrite(sysOut, nameStr(u^.ident.spelling) + #9 + nameStr(d^.ident.spelling) +
-                     #9 + intToStr(line) + #10);
+    if d^.params.count = 0 then
+      write1('')
+    else if (d^.params.count = 1) and listBenchesFlag then
+      sizes;
   end;
 end;
 

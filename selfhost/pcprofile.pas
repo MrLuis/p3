@@ -21,11 +21,14 @@ procedure profileUsage(f: pointer);
 begin
   sysWrite(f, 'usage: p3 profile [--profiler=samply|perf] [--save=FILE] [options] ' +
     '[file] [-- args]' + #10 +
+    '       p3 profile --bench=NAME [--time=SECONDS] [options] [file|dir]...' + #10 +
     '  Builds the program (the project''s "main" without a file) as <program>.profile,' + #10 +
     '  with -g, --fno-omit-frame-pointer and -O2 unless a level is given, and runs it' + #10 +
     '  under a profiler: samply, or on Linux perf when samply is not installed.' + #10 +
     '  --profiler=samply|perf  the profiler to use' + #10 +
     '  --save=FILE             record to FILE and open nothing' + #10 +
+    '  --bench=NAME            profile one benchmark of p3 bench, run for' + #10 +
+    '  --time=SECONDS          that long (5)' + #10 +
     '  options                 the compiler''s (--task=<name>, -O3, -d NAME, ...)' + #10 +
     '  -- args                 the program''s arguments' + #10);
 end;
@@ -82,10 +85,27 @@ begin
   hasData := sysReadFile(path, data, len) and (len > 0);
 end;
 
+{ Digits and points, with a digit above 0. }
+function isSeconds(const s: string): boolean;
+var
+  i: longint;
+  some, other: boolean;
+begin
+  some := false;
+  other := false;
+  for i := 1 to length(s) do
+    if s[i] in ['1'..'9'] then
+      some := true
+    else if not (s[i] in ['0', '.']) then
+      other := true;
+  isSeconds := some and not other;
+end;
+
 procedure runProfile(word: longint; const hostTriple: string);
 var
   i, status, report: longint;
-  a, profiler, save, samply, perf, value, resultFile, path, programName: string;
+  a, profiler, save, bench, time, samply, perf, value, resultFile, path,
+    programName: string;
   build, programArgs, command: TPtrList;
   isLinux: boolean;
   data: PCharArray;
@@ -103,6 +123,8 @@ var
 begin
   profiler := '';
   save := '';
+  bench := '';
+  time := '';
   listInit(build);
   listInit(programArgs);
   i := word + 1;
@@ -126,6 +148,10 @@ begin
       profiler := copy(a, 12, length(a))
     else if copy(a, 1, 7) = '--save=' then
       save := copy(a, 8, length(a))
+    else if copy(a, 1, 8) = '--bench=' then
+      bench := copy(a, 9, length(a))
+    else if copy(a, 1, 7) = '--time=' then
+      time := copy(a, 8, length(a))
     else if (a = '--profiler') or (a = '--save') then
     begin
       if i = paramcount then
@@ -142,6 +168,29 @@ begin
   end;
   if (profiler <> '') and (profiler <> 'samply') and (profiler <> 'perf') then
     fail('--profiler takes ''samply'' or ''perf'', not ''' + profiler + '''');
+
+  if bench = '' then
+  begin
+    if time <> '' then
+      fail('--time needs --bench=NAME');
+  end
+  else
+  begin
+    if programArgs.count > 0 then
+      fail('p3 profile --bench takes no program arguments');
+    for i := 1 to word - 1 do
+      if copy(sysParamStr(i), 1, 7) = '--task=' then
+        fail('p3 profile --bench takes no task');
+    for i := 1 to paramcount do
+      if (i < word) and (sysParamStr(i) = 'task') then
+        fail('p3 profile --bench takes no task');
+    if time = '' then
+      time := '5'
+    else if not isSeconds(time) then
+      fail('--time needs a number of seconds, up to 3600');
+    argAdd(programArgs, '--time=' + time);
+    argAdd(programArgs, '--count=1');
+  end;
 
   { The profiler first: no build for nothing. }
   isLinux := pos('linux', hostTriple) > 0;
@@ -175,9 +224,16 @@ begin
     fail('cannot create a temporary file');
   listInit(command);
   argAdd(command, sysHostExecutable(sysParamStr(0)));
-  argAdd(command, '--profile-build=' + resultFile);
+  if bench = '' then
+    argAdd(command, '--profile-build=' + resultFile);
   for i := 1 to word - 1 do
     argAdd(command, sysParamStr(i));
+  if bench <> '' then { p3 bench builds the benchmark's program }
+  begin
+    argAdd(command, 'bench');
+    argAdd(command, '--profile-build=' + resultFile);
+    argAdd(command, '--filter=' + bench);
+  end;
   for i := 0 to build.count - 1 do
     listAdd(command, listGet(build, i));
   status := run(command);

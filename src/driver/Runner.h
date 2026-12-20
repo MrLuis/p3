@@ -21,6 +21,9 @@ namespace p3::runner {
 struct Marked {
   std::string Unit, Name, File;
   unsigned Line = 0;
+  /// [Bench(n, ...)]: the size this one is run with; "?" for an argument that
+  /// is not an integer literal.
+  std::string Arg;
   std::string Status; ///< "ok", "fail" or "" (not run)
   std::string Message;
 };
@@ -33,7 +36,8 @@ bool expandInputs(const std::vector<std::string> &Inputs,
 CompilerOptions baseOptions(const std::vector<std::string> &IncludeDirs);
 
 /// The procedures marked [Attr], without parameters, in the interface of the
-/// unit that V is, in the order declared.
+/// unit that V is, in the order declared. For "bench", also those with one
+/// parameter and sizes, [Bench(10, 1000)]: once for each size.
 void collectMarked(const AnalysisView &V, const std::string &File,
                    llvm::StringRef Attr, std::vector<Marked> &Out);
 

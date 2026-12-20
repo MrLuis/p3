@@ -16,6 +16,7 @@ type
   TTestCase = record
     unitName, name, fileName: string; { as written }
     line: longint;
+    size: string;                     { [Bench(n, ...)]: this one's, or '?' }
     status, message: string;          { status: 'ok', 'fail' or '' }
   end;
 
@@ -32,11 +33,12 @@ function expandInputs(const inputs: TPtrList; var files: TPtrList): boolean;
 function findMarked(const fileName, listOption: string;
                     const includes: TPtrList; var tests: TPtrList): boolean;
 { Writes source as a program, builds it for the unit in fileName and runs it
-  with runArgs: what it wrote and its exit status. runnerPath is the source's
-  path. False if it could not be built. }
+  with runArgs: what it wrote and its exit status. With outputAs, it is built
+  there and not run. runnerPath is the source's path. False if it could not be
+  built. }
 function buildAndRun(const fileName, source: string; const includes,
-                     buildArgs, runArgs: TPtrList; var runnerPath, output: string;
-                     var status: longint): boolean;
+                     buildArgs, runArgs: TPtrList; const outputAs: string;
+                     var runnerPath, output: string; var status: longint): boolean;
 
 implementation
 
@@ -152,6 +154,13 @@ begin
       t^.unitName := f1;
       t^.name := f2;
       t^.fileName := fileName;
+      t^.size := '';
+      p := pos(#9, f3);
+      if p > 0 then
+      begin
+        t^.size := copy(f3, p + 1, length(f3));
+        f3 := copy(f3, 1, p - 1);
+      end;
       t^.line := 0;
       for p := 1 to length(f3) do
         t^.line := t^.line * 10 + ord(f3[p]) - ord('0');
@@ -205,8 +214,8 @@ begin
 end;
 
 function buildAndRun(const fileName, source: string; const includes,
-                     buildArgs, runArgs: TPtrList; var runnerPath, output: string;
-                     var status: longint): boolean;
+                     buildArgs, runArgs: TPtrList; const outputAs: string;
+                     var runnerPath, output: string; var status: longint): boolean;
 var
   srcPath, exePath, outPath: string;
   args: TPtrList;
@@ -218,7 +227,10 @@ begin
   status := 0;
   srcPath := sysTempFile('.pas');
   runnerPath := absolutePath(srcPath);
-  exePath := sysTempFile('');
+  if outputAs = '' then
+    exePath := sysTempFile('')
+  else
+    exePath := outputAs;
   outPath := sysTempFile('.txt');
   if not sysWriteFile(srcPath, PCharArray(@source[1]), length(source)) then
   begin
@@ -251,8 +263,15 @@ begin
   sysRemoveFile(srcPath);
   if status <> 0 then
   begin
-    sysRemoveFile(exePath);
+    if outputAs = '' then
+      sysRemoveFile(exePath);
     sysRemoveFile(outPath);
+    exit;
+  end;
+  if outputAs <> '' then
+  begin
+    sysRemoveFile(outPath);
+    buildAndRun := true;
     exit;
   end;
 

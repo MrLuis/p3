@@ -39,6 +39,20 @@ that took the most time, and keeps the recording in
 
 The rest of this page does the same by hand.
 
+## Profiling one benchmark
+
+A [benchmark](../README.md#benchmarks-p3-bench) is a good thing to profile:
+it repeats the code of interest, and nothing else.
+
+```sh
+p3 profile --bench=parsebench.ParseSmall          # the project's "benches"
+p3 profile --bench=ParseSmall --time=10 benches   # a part of the name is enough
+```
+
+It builds `./parsebench.ParseSmall.profile` (a size is added with a `-`), with
+the same flags as above, and records it while the benchmark runs for `--time`
+seconds (5). `--profiler` and `--save` work as above.
+
 ## Build for profiling
 
 ```sh
