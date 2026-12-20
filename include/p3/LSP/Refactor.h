@@ -11,7 +11,9 @@
 
 #include "llvm/ADT/StringRef.h"
 
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +61,35 @@ std::vector<std::string> usedUnits(llvm::StringRef Text);
 /// The edit that adds Unit to the `uses` clause of the section Offset is in
 /// (a program's; a unit's interface or implementation), or makes one.
 std::optional<TextEdit> addToUses(llvm::StringRef Text, size_t Offset, llvm::StringRef Unit);
+
+/// Whether a unit (its text) has an initialization or finalization section.
+bool hasInitialization(llvm::StringRef UnitText);
+
+/// Where Text's uses clauses are (from `uses` to after its ';'), and where
+/// its `implementation` starts (npos: a program, or not there).
+std::vector<std::pair<size_t, size_t>> usesRanges(llvm::StringRef Text);
+size_t implementationAt(llvm::StringRef Text);
+
+/// The identifiers Text uses outside its uses clauses, in lower case, every
+/// branch of a conditional section read: 1 where one is before
+/// `implementation` (all of a program), 2 after, 3 both.
+std::map<std::string, unsigned> wordsUsed(llvm::StringRef Text);
+
+/// What a file does with a unit its uses clauses name (by lower-case name).
+struct UnitUse {
+  unsigned Where = 0;          ///< as wordsUsed: 1 used before `implementation`, 2 after
+  bool Initialization = false; ///< it has an initialization or finalization section
+  std::set<std::string> Names; ///< what its interface declares, in lower case
+};
+
+/// Organise uses: the units in Units the file does not use go (unless they
+/// have an initialization section), a unit of an interface's clause used
+/// only in the implementation moves to the implementation's clause, and each
+/// clause is sorted (unless two of its units declare a name the file uses:
+/// the order says which one it is). Units not in Units stay as they are, and
+/// so do clauses with a comment or directive in them. No edits: nothing to do.
+std::vector<TextEdit> organiseUses(llvm::StringRef Text,
+                                   const std::map<std::string, UnitUse> &Units);
 
 } // namespace p3::lsp
 

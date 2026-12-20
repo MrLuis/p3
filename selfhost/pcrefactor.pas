@@ -55,6 +55,36 @@ function usedUnits(const t: string): string;
   there is no such place }
 function addToUses(const t: string; offset: longint; const unitName: string): PTextEdit;
 
+type
+  { what a file does with a unit its uses clauses name }
+  PUnitUse = ^TUnitUse;
+  TUnitUse = record
+    name: string;     { lower case }
+    where: longint;   { as wordFlags: 1 used before implementation, 2 after }
+    keep: boolean;    { it has an initialization section (or must stay) }
+    names: TPtrList;  { PName: what its interface declares, lower case }
+  end;
+
+{ whether a unit (its text) has an initialization or finalization section }
+function hasInitialization(const unitText: string): boolean;
+{ where the uses clauses of t are (PTextEdit, b and e: from uses to after
+  its ';') }
+procedure usesRanges(const t: string; var ranges: TPtrList);
+{ where implementation starts, or -1 (a program, or not there) }
+function implementationAt(const t: string): longint;
+{ the identifiers t uses outside its uses clauses, every branch of a
+  conditional section read, by the id of their lower-case name: a pointer
+  to their flags, 1 used before implementation (all of a program), 2 after }
+procedure wordsUsed(const t: string; var words: TIntMap);
+function wordFlags(const words: TIntMap; const w: string): longint;
+{ Organise uses: the units (PUnitUse) the file does not use go (unless kept),
+  a unit of an interface's clause used only in the implementation moves to
+  the implementation's clause, and each clause is sorted (unless two of its
+  units declare a name the file uses). Units not in the list stay as they
+  are, and so do clauses with a comment or directive. The edits
+  (PTextEdit, in order); none: nothing to do. }
+procedure organiseUses(const t: string; const units: TPtrList; var edits: TPtrList);
+
 implementation
 
 const
@@ -1157,6 +1187,383 @@ begin
   if pos(#13#10, gT) > 0 then
     ed^.newText := crlf(ed^.newText);
   addToUses := ed;
+end;
+
+{ --- organising uses --- }
+
+type
+  PClause = ^TClause;
+  TClause = record
+    usesTok, semiTok: longint;
+    firsts, lasts: array of longint; { each unit: its first and last token }
+    names: TPtrList;                 { PName, lower case }
+    count: longint;
+    plain: boolean;                  { no comment or directive in it }
+  end;
+
+  PFlags = ^longint;
+
+  PItem = ^TItem;
+  TItem = record
+    name, text: string;
+  end;
+
+procedure clausesOf(var cs: TPtrList);
+var
+  i, first: longint;
+  name, inner: string;
+  c: PClause;
+begin
+  listInit(cs);
+  i := 0;
+  while i < gN do
+  begin
+    if not tokIs(i, 'uses') then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    c := PClause(arenaAlloc(sizeof(TClause)));
+    listInit(c^.names);
+    c^.count := 0;
+    setlength(c^.firsts, 8);
+    setlength(c^.lasts, 8);
+    c^.usesTok := i;
+    i := i + 1;
+    while (i < gN) and not tokIs(i, ';') do
+    begin
+      first := i;
+      name := dottedName(i);
+      while (i < gN) and not tokIs(i, ',') and not tokIs(i, ';') do
+        i := i + 1;
+      if name <> '' then
+      begin
+        if c^.count >= length(c^.firsts) then
+        begin
+          setlength(c^.firsts, 2 * c^.count);
+          setlength(c^.lasts, 2 * c^.count);
+        end;
+        c^.firsts[c^.count] := first;
+        c^.lasts[c^.count] := i - 1;
+        c^.count := c^.count + 1;
+        listAdd(c^.names, intern(lowerStr(name)));
+      end;
+      if tokIs(i, ',') then
+        i := i + 1;
+    end;
+    if i >= gN then
+      break;
+    c^.semiTok := i;
+    inner := copy(gT, tok(c^.usesTok)^.e + 1, tok(i)^.b - tok(c^.usesTok)^.e);
+    c^.plain := (pos('{', inner) = 0) and (pos('(*', inner) = 0) and (pos('//', inner) = 0);
+    listAdd(cs, c);
+    i := i + 1;
+  end;
+end;
+
+function implAt: longint;
+var
+  i: longint;
+begin
+  implAt := -1;
+  if not tokIs(0, 'unit') then
+    exit;
+  for i := 0 to gN - 1 do
+    if tokIs(i, 'implementation') then
+      exit(tok(i)^.b);
+end;
+
+function hasInitialization(const unitText: string): boolean;
+begin
+  scan(unitText);
+  hasInitialization := (gAnchor >= 0) and (lowerStr(copy(gT, gAnchor + 1, 3)) <> 'end');
+end;
+
+procedure usesRanges(const t: string; var ranges: TPtrList);
+var
+  cs: TPtrList;
+  k: longint;
+  c: PClause;
+begin
+  tokensOf(t, false);
+  clausesOf(cs);
+  listInit(ranges);
+  for k := 0 to cs.count - 1 do
+  begin
+    c := PClause(listGet(cs, k));
+    listAdd(ranges, newEdit(tok(c^.usesTok)^.b, tok(c^.semiTok)^.e, ''));
+  end;
+  listFree(cs);
+end;
+
+function implementationAt(const t: string): longint;
+begin
+  tokensOf(t, false);
+  implementationAt := implAt;
+end;
+
+procedure wordsUsed(const t: string; var words: TIntMap);
+var
+  cs: TPtrList;
+  i, c, impl, id: longint;
+  cl: PClause;
+  f: PFlags;
+begin
+  tokensOf(t, true);
+  mapInit(words);
+  impl := implAt;
+  clausesOf(cs);
+  c := 0;
+  for i := 0 to gN - 1 do
+  begin
+    while (c < cs.count) and (PClause(listGet(cs, c))^.semiTok < i) do
+      c := c + 1;
+    if c < cs.count then
+    begin
+      cl := PClause(listGet(cs, c));
+      if (cl^.usesTok <= i) and (i <= cl^.semiTok) then
+        continue;
+    end;
+    if tok(i)^.kind <> tkIdent then
+      continue;
+    id := intern(tok(i)^.s)^.id;
+    f := PFlags(mapGet(words, id));
+    if f = nil then
+    begin
+      f := PFlags(arenaAlloc(sizeof(longint)));
+      f^ := 0;
+      mapPut(words, id, f);
+    end;
+    if (impl < 0) or (tok(i)^.b < impl) then
+      f^ := f^ or 1
+    else
+      f^ := f^ or 2;
+  end;
+  listFree(cs);
+end;
+
+function wordFlags(const words: TIntMap; const w: string): longint;
+var
+  f: PFlags;
+begin
+  f := PFlags(mapGet(words, intern(w)^.id));
+  if f = nil then
+    exit(0);
+  wordFlags := f^;
+end;
+
+function findUse(const units: TPtrList; const name: string): PUnitUse;
+var
+  k: longint;
+begin
+  findUse := nil;
+  for k := 0 to units.count - 1 do
+    if PUnitUse(listGet(units, k))^.name = name then
+      exit(PUnitUse(listGet(units, k)));
+end;
+
+function newItem(const name, text: string): PItem;
+var
+  it: PItem;
+begin
+  it := PItem(arenaAlloc(sizeof(TItem)));
+  it^.name := name;
+  it^.text := text;
+  newItem := it;
+end;
+
+{ sorted where the order says nothing: every unit known, and no name the
+  file uses declared by two of them }
+function sortable(const l: TPtrList; const units: TPtrList; const words: TIntMap): boolean;
+var
+  k, j, id: longint;
+  u: PUnitUse;
+  counts: TIntMap;
+  cnt: PFlags;
+begin
+  for k := 0 to l.count - 1 do
+    if findUse(units, PItem(listGet(l, k))^.name) = nil then
+      exit(false);
+  mapInit(counts);
+  for k := 0 to l.count - 1 do
+  begin
+    u := findUse(units, PItem(listGet(l, k))^.name);
+    for j := 0 to u^.names.count - 1 do
+    begin
+      id := PName(listGet(u^.names, j))^.id;
+      if not mapHas(words, id) then
+        continue;
+      cnt := PFlags(mapGet(counts, id));
+      if cnt = nil then
+      begin
+        cnt := PFlags(arenaAlloc(sizeof(longint)));
+        cnt^ := k + 1; { the unit that counted it }
+        mapPut(counts, id, cnt);
+      end
+      else if cnt^ <> k + 1 then
+        exit(false);
+    end;
+  end;
+  sortable := true;
+end;
+
+{ stable insertion sort by name, any case }
+procedure sortItems(var l: TPtrList);
+var
+  k, j: longint;
+  x: pointer;
+begin
+  for k := 1 to l.count - 1 do
+  begin
+    j := k;
+    while (j > 0) and (lowerStr(PItem(listGet(l, j - 1))^.name) > lowerStr(PItem(listGet(l, j))^.name)) do
+    begin
+      x := listGet(l, j - 1);
+      listSet(l, j - 1, listGet(l, j));
+      listSet(l, j, x);
+      j := j - 1;
+    end;
+  end;
+end;
+
+procedure organiseUses(const t: string; const units: TPtrList; var edits: TPtrList);
+var
+  cs, moved: TPtrList;
+  kept: array of TPtrList;
+  words: TIntMap;
+  impl, intf, imp, k, j, b, e, first: longint;
+  isUnit, impPlain, same: boolean;
+  c: PClause;
+  u: PUnitUse;
+  it: PItem;
+  lead, sep, between, nt: string;
+  ed, x: PTextEdit;
+begin
+  listInit(edits);
+  wordsUsed(t, words);
+  tokensOf(t, false);
+  clausesOf(cs);
+  impl := implAt;
+  isUnit := impl >= 0;
+  intf := -1;
+  imp := -1;
+  for k := 0 to cs.count - 1 do
+  begin
+    c := PClause(listGet(cs, k));
+    if isUnit and (tok(c^.usesTok)^.b > impl) then
+    begin
+      if imp < 0 then
+        imp := k;
+    end
+    else if intf < 0 then
+      intf := k;
+  end;
+  setlength(kept, cs.count + 1);
+  listInit(moved);
+  impPlain := (imp < 0) or PClause(listGet(cs, imp))^.plain;
+  for k := 0 to cs.count - 1 do
+  begin
+    c := PClause(listGet(cs, k));
+    listInit(kept[k]);
+    for j := 0 to c^.count - 1 do
+    begin
+      it := newItem(nameStr(PName(listGet(c^.names, j))),
+                    copy(gT, tok(c^.firsts[j])^.b + 1, tok(c^.lasts[j])^.e - tok(c^.firsts[j])^.b));
+      u := findUse(units, it^.name);
+      if not c^.plain or (u = nil) then
+        listAdd(kept[k], it)
+      else if (u^.where = 0) and not u^.keep then
+        { not used }
+      else if isUnit and (k = intf) and (u^.where = 2) and impPlain then
+        listAdd(moved, it)
+      else
+        listAdd(kept[k], it);
+    end;
+  end;
+  if imp >= 0 then
+    for j := 0 to moved.count - 1 do
+      listAdd(kept[imp], listGet(moved, j));
+  for k := 0 to cs.count - 1 do
+  begin
+    c := PClause(listGet(cs, k));
+    if not c^.plain then
+      continue;
+    if sortable(kept[k], units, words) then
+      sortItems(kept[k]);
+    same := kept[k].count = c^.count;
+    if same then
+      for j := 0 to c^.count - 1 do
+        if PItem(listGet(kept[k], j))^.name <> nameStr(PName(listGet(c^.names, j))) then
+          same := false;
+    if same then
+      continue;
+    b := tok(c^.usesTok)^.b;
+    e := tok(c^.semiTok)^.e;
+    if kept[k].count = 0 then { the clause goes, with the blank lines after it }
+    begin
+      while (e < length(gT)) and ((chAt(e) = ' ') or (chAt(e) = #9) or (chAt(e) = #13) or
+                                  (chAt(e) = #10)) do
+        e := e + 1;
+      listAdd(edits, newEdit(b, e, ''));
+      continue;
+    end;
+    { as it was written: what is between uses and the first unit, and
+      between units }
+    first := tok(c^.firsts[0])^.b;
+    lead := copy(gT, tok(c^.usesTok)^.e + 1, first - tok(c^.usesTok)^.e);
+    sep := ', ';
+    if c^.count > 1 then
+    begin
+      between := copy(gT, tok(c^.lasts[0])^.e + 1, tok(c^.firsts[1])^.b - tok(c^.lasts[0])^.e);
+      if pos(#10, between) > 0 then
+        sep := between;
+    end
+    else if pos(#10, lead) > 0 then
+    begin
+      j := length(lead);
+      while lead[j] <> #10 do
+        j := j - 1;
+      sep := ','#10 + copy(lead, j + 1, length(lead));
+    end;
+    nt := lead;
+    for j := 0 to kept[k].count - 1 do
+    begin
+      if j > 0 then
+        nt := nt + sep;
+      nt := nt + PItem(listGet(kept[k], j))^.text;
+    end;
+    listAdd(edits, newEdit(tok(c^.usesTok)^.e, tok(c^.semiTok)^.b, nt));
+  end;
+  if (imp < 0) and (moved.count > 0) then { a clause for the implementation }
+  begin
+    sortItems(moved);
+    nt := #10#10'uses ';
+    for j := 0 to moved.count - 1 do
+    begin
+      if j > 0 then
+        nt := nt + ', ';
+      nt := nt + PItem(listGet(moved, j))^.text;
+    end;
+    listAdd(edits, newEdit(impl + 14, impl + 14, nt + ';'));
+  end;
+  { in order }
+  for k := 1 to edits.count - 1 do
+  begin
+    j := k;
+    while (j > 0) and (PTextEdit(listGet(edits, j - 1))^.b > PTextEdit(listGet(edits, j))^.b) do
+    begin
+      x := PTextEdit(listGet(edits, j - 1));
+      listSet(edits, j - 1, listGet(edits, j));
+      listSet(edits, j, x);
+      j := j - 1;
+    end;
+  end;
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
 end;
 
 { --- completion --- }

@@ -1385,7 +1385,13 @@ type
     stamp: int64;
     ui: PUnitInterface;
     lower: string; { its names in lower case, each between bars }
+    lowerNames: TPtrList; { PName: the same }
+    { not to be removed from uses though nothing of it is used: it has an
+      initialization section, or an include file (names the scan misses) }
+    keep: boolean;
   end;
+
+  PLongintCell = ^longint;
 
 var
   unitCache: TPtrList; { PUnitInfo }
@@ -1442,8 +1448,14 @@ begin
   u^.stamp := stamp;
   u^.ui := scanUnitInterface(tx);
   u^.lower := '|';
+  listInit(u^.lowerNames);
   for j := 0 to u^.ui^.names.count - 1 do
+  begin
     u^.lower := u^.lower + lowerStr(nameStr(PName(listGet(u^.ui^.names, j)))) + '|';
+    listAdd(u^.lowerNames, intern(lowerStr(nameStr(PName(listGet(u^.ui^.names, j))))));
+  end;
+  z := lowerStr(tx);
+  u^.keep := hasInitialization(tx) or (pos('{$i ', z) > 0) or (pos('{$include ', z) > 0);
   unitInfoOf := u;
 end;
 
@@ -3444,10 +3456,18 @@ var
   b, e, at: TPosition;
   keep: boolean;
   lead, used: string;
-  units: TPtrList;
+  units, ranges, uses_, orgEdits: TPtrList;
   u: PUnitInfo;
   te: PTextEdit;
   found: array[0..4] of string;
+  idx: PSymbolIndex;
+  fileNo, impl, f: longint;
+  words, byFile: TIntMap;
+  ref: PReference;
+  inUses: boolean;
+  fl: PLongintCell;
+  uu: PUnitUse;
+  lst: PJVal;
 
   function posIn(p: PJVal): TPosition;
   var
@@ -3714,6 +3734,88 @@ begin
       end;
     end;
   end;
+  { organise uses: from what the analysis saw (the text unchanged since) and
+    the words of the text }
+  idx := indexFor(keyOf(path), fileNo);
+  if (idx <> nil) and (fileNo >= 0) and (indexText(idx, fileNo) = t) then
+  begin
+    used := usedUnits(t);
+    wordsUsed(t, words);
+    usesRanges(t, ranges);
+    impl := implementationAt(t);
+    mapInit(byFile);
+    for k := 0 to idx^.refs.count - 1 do
+    begin
+      ref := PReference(listGet(idx^.refs, k));
+      if (ref^.file_ <> fileNo) or (ref^.sym < 0) or (ref^.sym >= indexNumSymbols(idx)) then
+        continue;
+      inUses := false;
+      for q := 0 to ranges.count - 1 do
+        if (PTextEdit(listGet(ranges, q))^.b <= ref^.begin_) and
+           (ref^.begin_ < PTextEdit(listGet(ranges, q))^.e) then
+          inUses := true;
+      if inUses then
+        continue;
+      fl := PLongintCell(mapGet(byFile, indexSymbol(idx, ref^.sym)^.file_ + 1));
+      if fl = nil then
+      begin
+        fl := PLongintCell(arenaAlloc(sizeof(longint)));
+        fl^ := 0;
+        mapPut(byFile, indexSymbol(idx, ref^.sym)^.file_ + 1, fl);
+      end;
+      if (impl < 0) or (ref^.begin_ < impl) then
+        fl^ := fl^ or 1
+      else
+        fl^ := fl^ or 2;
+    end;
+    unitsFor(keyOf(path), units);
+    listInit(uses_);
+    for k := 0 to units.count - 1 do
+    begin
+      u := PUnitInfo(listGet(units, k));
+      name := lowerStr(u^.ui^.name);
+      f := indexFileOf(idx, u^.path);
+      if (f < 0) or (pos('|' + name + '|', used) = 0) then
+        continue; { (a unit the analysis did not read: as it is) }
+      uu := PUnitUse(arenaAlloc(sizeof(TUnitUse)));
+      uu^.name := name;
+      uu^.keep := u^.keep;
+      uu^.names := u^.lowerNames;
+      uu^.where := 0;
+      fl := PLongintCell(mapGet(byFile, f + 1));
+      if fl <> nil then
+        uu^.where := fl^;
+      for q := 0 to u^.lowerNames.count - 1 do
+        uu^.where := uu^.where or wordFlags(words, nameStr(PName(listGet(u^.lowerNames, q))));
+      uu^.where := uu^.where or wordFlags(words, name);
+      listAdd(uses_, uu);
+    end;
+    organiseUses(t, uses_, orgEdits);
+    if orgEdits.count > 0 then
+    begin
+      lst := jArr;
+      for k := 0 to orgEdits.count - 1 do
+      begin
+        te := PTextEdit(listGet(orgEdits, k));
+        edit := jObj;
+        rg := jObj;
+        jSet(rg, 'start', posJson(posOf(t, te^.b)));
+        jSet(rg, 'end', posJson(posOf(t, te^.e)));
+        jSet(edit, 'range', rg);
+        jSet(edit, 'newText', jStr(te^.newText));
+        jAdd(lst, edit);
+      end;
+      chs := jObj;
+      jSet(chs, uri, lst);
+      edit := jObj;
+      jSet(edit, 'changes', chs);
+      act := jObj;
+      jSet(act, 'title', jStr('Organise uses'));
+      jSet(act, 'kind', jStr('source.organizeImports'));
+      jSet(act, 'edit', edit);
+      jAdd(res, act);
+    end;
+  end;
   { from the type declaration, or a method body, at the start of the range }
   rg := jGet(params, 'range');
   if jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and (length(t) > 0) then
@@ -3794,6 +3896,7 @@ begin
   jSet(c, 'codeActionKinds', jArr);
   jAdd(jGet(c, 'codeActionKinds'), jStr('quickfix'));
   jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.rewrite'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('source.organizeImports'));
   jSet(caps, 'codeActionProvider', c);
   c := jObj;
   jSet(c, 'legend', semanticTokensLegend);

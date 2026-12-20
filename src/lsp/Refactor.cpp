@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <set>
 
 using namespace p3::lsp;
 
@@ -524,6 +526,9 @@ public:
       scanClasses();
   }
 
+  size_t tokBegin(size_t I) const { return Toks[I].B; }
+  size_t tokEnd(size_t I) const { return Toks[I].E; }
+
   /// A name as written (without the '&' of an escaped keyword).
   std::string text(size_t I) const {
     llvm::StringRef W = T.substr(Toks[I].B, Toks[I].E - Toks[I].B);
@@ -692,6 +697,69 @@ public:
       return TextEdit{0, 0, "uses " + Unit.str() + ";\n\n"};
     size_t At = Toks[S - 1].E;
     return TextEdit{At, At, "\n\nuses " + Unit.str() + ";"};
+  }
+
+  /// A uses clause: its `uses` and ';' tokens, its units (first and last
+  /// token of each: `name in 'file'`) and their names in lower case.
+  struct Clause {
+    size_t Uses = 0, Semi = 0;
+    std::vector<std::pair<size_t, size_t>> Items;
+    std::vector<std::string> Names;
+    bool Plain = true; ///< no comment or directive in it
+  };
+
+  std::vector<Clause> clauses() const {
+    std::vector<Clause> R;
+    for (size_t I = 0; I < N; ++I) {
+      if (!is(I, "uses"))
+        continue;
+      Clause C;
+      C.Uses = I++;
+      while (I < N && !is(I, ";")) {
+        size_t First = I;
+        std::string Name = dottedName(I);
+        while (I < N && !is(I, ",") && !is(I, ";"))
+          ++I;
+        if (!Name.empty()) {
+          C.Items.push_back({First, I - 1});
+          C.Names.push_back(llvm::StringRef(Name).lower());
+        }
+        if (is(I, ","))
+          ++I;
+      }
+      if (I >= N)
+        break;
+      C.Semi = I;
+      llvm::StringRef In = T.substr(Toks[C.Uses].E, Toks[C.Semi].B - Toks[C.Uses].E);
+      C.Plain = !In.contains('{') && !In.contains("(*") && !In.contains("//");
+      R.push_back(std::move(C));
+    }
+    return R;
+  }
+
+  size_t implementationAt() const {
+    if (!is(0, "unit"))
+      return llvm::StringRef::npos;
+    for (size_t I = 0; I < N; ++I)
+      if (is(I, "implementation"))
+        return Toks[I].B;
+    return llvm::StringRef::npos;
+  }
+
+  std::map<std::string, unsigned> wordsUsed() const {
+    std::map<std::string, unsigned> R;
+    size_t Impl = implementationAt();
+    std::vector<Clause> Cs = clauses();
+    size_t C = 0;
+    for (size_t I = 0; I < N; ++I) {
+      while (C < Cs.size() && Cs[C].Semi < I)
+        ++C;
+      if (C < Cs.size() && Cs[C].Uses <= I && I <= Cs[C].Semi)
+        continue;
+      if (Toks[I].K == Tok::Ident)
+        R[Toks[I].S] |= Impl == llvm::StringRef::npos || Toks[I].B < Impl ? 1 : 2;
+    }
+    return R;
   }
 
   void scanClasses() {
@@ -920,4 +988,146 @@ std::optional<TextEdit> p3::lsp::addToUses(llvm::StringRef Text, size_t Offset, 
   if (Ed)
     lineEnds(Text, Ed->NewText);
   return Ed;
+}
+
+bool p3::lsp::hasInitialization(llvm::StringRef UnitText) {
+  Scanner Sc(UnitText);
+  return Sc.Anchor != llvm::StringRef::npos &&
+         !UnitText.substr(Sc.Anchor, 3).equals_insensitive("end");
+}
+
+std::vector<std::pair<size_t, size_t>> p3::lsp::usesRanges(llvm::StringRef Text) {
+  Scanner Sc(Text, false);
+  std::vector<std::pair<size_t, size_t>> R;
+  for (const auto &C : Sc.clauses())
+    R.push_back({Sc.tokBegin(C.Uses), Sc.tokEnd(C.Semi)});
+  return R;
+}
+
+size_t p3::lsp::implementationAt(llvm::StringRef Text) {
+  return Scanner(Text, false).implementationAt();
+}
+
+std::map<std::string, unsigned> p3::lsp::wordsUsed(llvm::StringRef Text) {
+  return Scanner(Text, false, true).wordsUsed();
+}
+
+std::vector<TextEdit> p3::lsp::organiseUses(llvm::StringRef Text,
+                                            const std::map<std::string, UnitUse> &Units) {
+  Scanner Sc(Text, false);
+  std::vector<Scanner::Clause> Cs = Sc.clauses();
+  std::map<std::string, unsigned> Words = wordsUsed(Text);
+  size_t Impl = Sc.implementationAt();
+  bool IsUnit = Impl != llvm::StringRef::npos;
+  // the clauses: a program's, or a unit's interface's and implementation's
+  int Intf = -1, Imp = -1;
+  for (size_t K = 0; K < Cs.size(); ++K) {
+    if (IsUnit && Sc.tokBegin(Cs[K].Uses) > Impl)
+      Imp = Imp < 0 ? static_cast<int>(K) : Imp;
+    else
+      Intf = Intf < 0 ? static_cast<int>(K) : Intf;
+  }
+  struct Item {
+    std::string Name, Text;
+  };
+  auto items = [&](const Scanner::Clause &C) {
+    std::vector<Item> R;
+    for (size_t K = 0; K < C.Items.size(); ++K)
+      R.push_back({C.Names[K], Text.substr(Sc.tokBegin(C.Items[K].first),
+                                           Sc.tokEnd(C.Items[K].second) - Sc.tokBegin(C.Items[K].first))
+                                   .str()});
+    return R;
+  };
+  // what stays of each clause, and what moves to the implementation
+  std::vector<std::vector<Item>> Kept(Cs.size());
+  std::vector<Item> Moved;
+  bool ImpPlain = Imp < 0 || Cs[Imp].Plain;
+  for (size_t K = 0; K < Cs.size(); ++K) {
+    if (!Cs[K].Plain) {
+      Kept[K] = items(Cs[K]);
+      continue;
+    }
+    for (Item &It : items(Cs[K])) {
+      auto U = Units.find(It.Name);
+      if (U == Units.end())
+        Kept[K].push_back(std::move(It));
+      else if (U->second.Where == 0 && !U->second.Initialization)
+        ; // not used
+      else if (IsUnit && static_cast<int>(K) == Intf && U->second.Where == 2 && ImpPlain)
+        Moved.push_back(std::move(It));
+      else
+        Kept[K].push_back(std::move(It));
+    }
+  }
+  if (Imp >= 0)
+    for (Item &It : Moved)
+      Kept[Imp].push_back(std::move(It));
+  // sorted, where the order says nothing
+  auto sortable = [&](const std::vector<Item> &L) {
+    for (const Item &It : L)
+      if (!Units.count(It.Name))
+        return false;
+    for (const auto &[W, Where] : Words) {
+      unsigned In = 0;
+      for (const Item &It : L)
+        In += Units.at(It.Name).Names.count(W);
+      if (In > 1)
+        return false;
+    }
+    return true;
+  };
+  auto byName = [](const Item &A, const Item &B) {
+    return llvm::StringRef(A.Name).compare_insensitive(B.Name) < 0;
+  };
+  std::vector<TextEdit> Edits;
+  for (size_t K = 0; K < Cs.size(); ++K) {
+    const Scanner::Clause &C = Cs[K];
+    if (!C.Plain)
+      continue;
+    std::vector<Item> &L = Kept[K];
+    if (sortable(L))
+      std::stable_sort(L.begin(), L.end(), byName);
+    std::vector<std::string> Old = C.Names, New;
+    for (const Item &It : L)
+      New.push_back(It.Name);
+    if (Old == New)
+      continue;
+    size_t B = Sc.tokBegin(C.Uses), E = Sc.tokEnd(C.Semi);
+    if (L.empty()) { // the clause goes, with the blank lines after it
+      while (E < Text.size() && (Text[E] == ' ' || Text[E] == '\t' || Text[E] == '\r' || Text[E] == '\n'))
+        ++E;
+      Edits.push_back({B, E, ""});
+      continue;
+    }
+    // as it was written: what is between `uses` and the first unit, and
+    // between units (a line of their own, or a line)
+    size_t First = Sc.tokBegin(C.Items.front().first);
+    std::string Lead = Text.substr(Sc.tokEnd(C.Uses), First - Sc.tokEnd(C.Uses)).str();
+    std::string Sep = ", ";
+    if (C.Items.size() > 1) {
+      llvm::StringRef Between =
+          Text.substr(Sc.tokEnd(C.Items[0].second), Sc.tokBegin(C.Items[1].first) - Sc.tokEnd(C.Items[0].second));
+      if (Between.contains('\n'))
+        Sep = Between.str();
+    } else if (Lead.find('\n') != std::string::npos) {
+      Sep = ",\n" + Lead.substr(Lead.rfind('\n') + 1);
+    }
+    std::string NewText = Lead;
+    for (size_t I = 0; I < L.size(); ++I)
+      NewText += (I ? Sep : "") + L[I].Text;
+    Edits.push_back({Sc.tokEnd(C.Uses), Sc.tokBegin(C.Semi), NewText});
+  }
+  if (Imp < 0 && !Moved.empty()) { // a clause for the implementation
+    std::sort(Moved.begin(), Moved.end(), byName);
+    std::string NewText = "\n\nuses ";
+    for (size_t I = 0; I < Moved.size(); ++I)
+      NewText += (I ? ", " : "") + Moved[I].Text;
+    size_t At = Impl + std::string("implementation").size();
+    Edits.push_back({At, At, NewText + ";"});
+  }
+  std::sort(Edits.begin(), Edits.end(),
+            [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+  for (TextEdit &Ed : Edits)
+    lineEnds(Text, Ed.NewText);
+  return Edits;
 }

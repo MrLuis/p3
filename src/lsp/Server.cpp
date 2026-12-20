@@ -107,7 +107,7 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"foldingRangeProvider", true},
            {"inlayHintProvider", true},
            {"codeActionProvider",
-            json::Object{{"codeActionKinds", json::Array{"quickfix", "refactor.rewrite"}}}},
+            json::Object{{"codeActionKinds", json::Array{"quickfix", "refactor.rewrite", "source.organizeImports"}}}},
            {"semanticTokensProvider",
             json::Object{{"legend", semanticTokensLegend()}, {"full", true}}},
            {"textDocumentSync",
