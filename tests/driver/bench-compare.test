@@ -19,6 +19,15 @@
 ; RUN: cd %t && not %p3-project bench --compare=p3.json 2>&1 | FileCheck %s --check-prefix=OTHER
 ; RUN: cd %t && not %p3-project bench --fail-above=5 2>&1 | FileCheck %s --check-prefix=ALONE
 
+; With four samples or more, the Mann-Whitney test decides. Baselines whose
+; samples are all above, all below, or half on each side of anything measured:
+; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":1000000,"spread":0,"samples":[1000000,1000001,1000002,1000003]}]}' > %t/above.json
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=4 --compare=above.json | FileCheck %s --check-prefix=ABOVE
+; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":0.001,"spread":0,"samples":[0.001,0.001,0.001,0.001]}]}' > %t/below.json
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=4 --compare=below.json | FileCheck %s --check-prefix=BELOW
+; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":500000,"spread":0,"samples":[0.001,0.001,1000000,1000000]}]}' > %t/around.json
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=4 --compare=around.json | FileCheck %s --check-prefix=AROUND
+
 ; SAVE:   shoutbench.ShoutShort
 ; SAVED:  {"benchmarks":[{"file":"{{.*}}","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{.*}}"p3Bench":1,"passed":1}
 ; FASTER:      bench before now change
@@ -32,3 +41,7 @@
 ; MISSING: p3: error: cannot read 'missing.json'
 ; OTHER:   p3: error: 'p3.json' is not a result of 'p3 bench'
 ; ALONE:   p3: error: --fail-above needs --compare=FILE
+; ABOVE:  shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} -100.0%
+; BELOW:  shoutbench.ShoutShort 0.00 ns {{[0-9.]+}} {{ns|us}} +{{[0-9]+}}.{{[0-9]}}%
+; (the medians are far apart, but the samples do not separate)
+; AROUND: shoutbench.ShoutShort 500 us {{[0-9.]+}} {{ns|us}} ~ (within noise)

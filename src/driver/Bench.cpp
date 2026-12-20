@@ -41,6 +41,7 @@ struct Bench {
 /// What --compare knows of a benchmark.
 struct Baseline {
   int64_t Ps = 0, Spread = 0;
+  std::vector<int64_t> Samples;
 };
 
 struct Options {
@@ -127,6 +128,35 @@ std::string fullName(const Bench &B) {
   return B.M.Unit + "." + B.M.Name + (B.M.Arg.empty() ? "" : "/" + B.M.Arg);
 }
 
+/// The samples of a benchmark, as picoseconds.
+std::vector<int64_t> samplesOf(llvm::StringRef List) {
+  std::vector<int64_t> Out;
+  while (!List.empty()) {
+    auto [First, Others] = List.split(',');
+    Out.push_back(thousandths(First));
+    List = Others;
+  }
+  return Out;
+}
+
+/// Of a sorted list that is not empty.
+int64_t median(const std::vector<int64_t> &V) {
+  return (V[(V.size() - 1) / 2] + V[V.size() / 2] + 1) / 2;
+}
+
+/// The time and spread of a benchmark from the samples of all its launches.
+void summarize(Bench &B) {
+  std::vector<int64_t> Sorted = samplesOf(B.Samples);
+  std::sort(Sorted.begin(), Sorted.end());
+  B.Ps = median(Sorted);
+  for (int64_t &V : Sorted)
+    V = V > B.Ps ? V - B.Ps : B.Ps - V;
+  std::sort(Sorted.begin(), Sorted.end());
+  B.Spread = B.Ps > 0 ? (median(Sorted) * 100000 + B.Ps / 2) / B.Ps : 0;
+  B.Ns = fixed(B.Ps, 3);
+  B.Mad = fixed(B.Spread, 3);
+}
+
 /// Reads the runner's lines into the benchmarks of one unit.
 void readResults(llvm::StringRef Text, std::vector<Bench> &Benches) {
   while (!Text.empty()) {
@@ -144,13 +174,10 @@ void readResults(llvm::StringRef Text, std::vector<Bench> &Benches) {
         continue;
       for (Bench &B : Benches)
         if (fullName(B) == F[0]) {
-          B.M.Status = "ok";
-          B.Ns = F[1].str();
-          B.Mad = F[2].str();
+          if (B.M.Status != "fail") // (a launch before failed)
+            B.M.Status = "ok";
           B.Iters = F[3].str();
-          B.Samples = F[4].str();
-          B.Ps = thousandths(F[1]);
-          B.Spread = thousandths(F[2]);
+          B.Samples += (B.Samples.empty() ? "" : ",") + F[4].str();
         }
     } else if (Line.consume_front("fail ")) {
       auto [Name, Message] = Line.split(": ");
@@ -192,15 +219,53 @@ bool readBaseline(const std::string &File, std::map<std::string, Baseline> &Out)
     auto Ns = B->getNumber("ns");
     auto Spread = B->getNumber("spread");
     if (Name && Ns && Spread && *Ns > 0 && *Ns < 1e13 && *Spread >= 0 &&
-        *Spread < 1e9)
-      Out[Name->str()] = {std::llround(*Ns * 1000),
-                          std::llround(*Spread * 1000)};
+        *Spread < 1e9) {
+      Baseline &Old = Out[Name->str()];
+      Old = {std::llround(*Ns * 1000), std::llround(*Spread * 1000), {}};
+      if (const llvm::json::Array *Samples = B->getArray("samples"))
+        for (const llvm::json::Value &S : *Samples)
+          if (auto T = S.getAsNumber(); T && *T >= 0 && *T < 1e13 &&
+                                        Old.Samples.size() < 1000)
+            Old.Samples.push_back(std::llround(*T * 1000));
+    }
   }
   return true;
 }
 
-/// Compares B with its baseline: a difference within three times the larger
-/// spread, or within 2 percent, is noise.
+/// The Mann-Whitney U test: whether the two sets of samples differ more than
+/// chance would have them, at the 5 percent level (two-sided; the normal
+/// approximation, corrected for ties and continuity).
+bool significant(const std::vector<int64_t> &A, const std::vector<int64_t> &B) {
+  // U is how many pairs have A's sample above B's; a tie counts half.
+  int64_t Twice = 0;
+  for (int64_t X : A)
+    for (int64_t Y : B)
+      Twice += X > Y ? 2 : X == Y ? 1 : 0;
+  std::vector<int64_t> All(A);
+  All.insert(All.end(), B.begin(), B.end());
+  std::sort(All.begin(), All.end());
+  double Ties = 0;
+  for (size_t I = 0, J = 0; I < All.size(); I = J) {
+    while (J < All.size() && All[J] == All[I])
+      ++J;
+    double T = static_cast<double>(J - I);
+    Ties += T * T * T - T;
+  }
+  double N = static_cast<double>(A.size()), M = static_cast<double>(B.size());
+  double Total = N + M;
+  double Variance =
+      N * M / 12 * (Total + 1 - Ties / (Total * (Total - 1)));
+  double Distance = static_cast<double>(Twice) / 2 - N * M / 2;
+  if (Distance < 0)
+    Distance = -Distance;
+  Distance -= 0.5;
+  return Distance > 0 && Distance * Distance > 3.841458820694124 * Variance;
+}
+
+/// Compares B with its baseline. With four samples or more on both sides, the
+/// difference is real if the test says so and it is at least 2 percent; with
+/// fewer (too few for the test ever to say so), if it is beyond three times
+/// the larger spread, and 2 percent.
 void compare(Bench &B, const std::map<std::string, Baseline> &Old) {
   auto It = Old.find(fullName(B));
   if (It == Old.end() || It->second.Ps <= 0 || B.M.Status != "ok")
@@ -208,12 +273,18 @@ void compare(Bench &B, const std::map<std::string, Baseline> &Old) {
   B.Before = It->second.Ps;
   int64_t Diff = B.Ps - B.Before;
   int64_t Abs = Diff < 0 ? -Diff : Diff;
-  int64_t Noise = std::max<int64_t>(
-      (3 * std::max(B.Spread, It->second.Spread) + 50) / 100, 20);
+  std::vector<int64_t> Now = samplesOf(B.Samples);
+  bool Tested = Now.size() >= 4 && It->second.Samples.size() >= 4;
+  int64_t Noise = 20; // (in 1/10 percent)
+  if (!Tested)
+    Noise = std::max<int64_t>(
+        (3 * std::max(B.Spread, It->second.Spread) + 50) / 100, 20);
   B.Change = (Abs * 1000 + B.Before / 2) / B.Before;
   if (Diff < 0)
     B.Change = -B.Change;
-  B.Verdict = Abs * 1000 <= Noise * B.Before ? "same"
+  bool Same = Abs * 1000 <= Noise * B.Before ||
+              (Tested && !significant(Now, It->second.Samples));
+  B.Verdict = Same ? "same"
               : Diff > 0                     ? "slower"
                                              : "faster";
 }
@@ -245,11 +316,21 @@ bool runUnit(const Options &O, std::vector<Bench> &Benches) {
   CompilerOptions Opts = baseOptions(O.IncludeDirs);
   Opts.OptLevel = O.OptLevel;
   Opts.GivenOptLevel = true;
-  std::vector<std::string> Args;
-  if (!O.Time.empty())
-    Args.push_back("--time=" + O.Time);
+  // The samples are spread over several launches of the program: those of
+  // one launch agree better with each other than two launches do, and a
+  // comparison has to see how much launches differ.
+  int Count = 10;
   if (!O.Count.empty())
-    Args.push_back("--count=" + O.Count);
+    llvm::StringRef(O.Count).getAsInteger(10, Count);
+  int64_t Micros = thousandths(O.Time.empty() ? "1" : O.Time) * 1000;
+  int Number = std::min(Count, 10);
+  std::vector<std::vector<std::string>> Launches;
+  for (int I = 0; I < Number; ++I) {
+    int Samples = Count / Number + (I < Count % Number);
+    Launches.push_back(
+        {"--time=" + fixed(std::max<int64_t>(Micros * Samples / Count, 1), 6),
+         "--count=" + std::to_string(Samples)});
+  }
   std::string Text;
   int Status = 0;
   Opts.ProfileBuild = O.ProfileBuild;
@@ -264,16 +345,24 @@ bool runUnit(const Options &O, std::vector<Bench> &Benches) {
 #endif
   }
   if (!buildAndRun(Benches.front().M.File, "p3bench_runner", Source,
-                   std::move(Opts), Args, Text, Status))
+                   std::move(Opts), Launches, Text, Status))
     return false;
   if (!O.ProfileBuild.empty())
     return true;
   readResults(Text, Benches);
   for (Bench &B : Benches)
-    if (B.M.Status.empty()) {
+    if (B.M.Status == "ok" &&
+        samplesOf(B.Samples).size() == static_cast<size_t>(Count))
+      summarize(B);
+    else if (B.M.Status != "fail" || B.M.Message.empty()) {
       B.M.Status = "fail";
       B.M.Message = "the benchmark program stopped (exit status " +
                     std::to_string(Status) + ")";
+      B.Samples.clear();
+      B.Iters.clear();
+    } else {
+      B.Samples.clear();
+      B.Iters.clear();
     }
   return true;
 }

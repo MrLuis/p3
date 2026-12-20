@@ -48,11 +48,13 @@ bool findMarked(const std::string &File,
                 llvm::StringRef Attr, std::vector<Marked> &Out);
 
 /// Builds Source, as the program Name.pas next to the unit File, with Opts,
-/// and runs it with Args: what it wrote and its exit status. False if it
-/// could not be built.
+/// and runs it once with each of Launches: what it wrote, all launches
+/// together, and the last exit status that was not 0. False if it could not
+/// be built.
 bool buildAndRun(const std::string &File, llvm::StringRef Name,
                  const std::string &Source, CompilerOptions Opts,
-                 const std::vector<std::string> &Args, std::string &Output,
+                 const std::vector<std::vector<std::string>> &Launches,
+                 std::string &Output,
                  int &Status);
 
 } // namespace p3::runner

@@ -33,7 +33,8 @@ function expandInputs(const inputs: TPtrList; var files: TPtrList): boolean;
 function findMarked(const fileName, listOption: string;
                     const includes: TPtrList; var tests: TPtrList): boolean;
 { Writes source as a program, builds it for the unit in fileName and runs it
-  with runArgs: what it wrote and its exit status. With outputAs, it is built
+  with runArgs (an argument ';' starts another launch): what it wrote, all
+  launches together, and the last exit status that was not 0. With outputAs, it is built
   there and not run. runnerPath is the source's path. False if it could not be
   built. }
 function buildAndRun(const fileName, source: string; const includes,
@@ -220,7 +221,8 @@ var
   srcPath, exePath, outPath: string;
   args: TPtrList;
   s: TProjectSettings;
-  i: longint;
+  i, one: longint;
+  a: string;
 begin
   buildAndRun := false;
   output := '';
@@ -277,10 +279,24 @@ begin
 
   listInit(args);
   argAdd(args, exePath);
-  for i := 0 to runArgs.count - 1 do
-    argAdd(args, nameStr(PName(listGet(runArgs, i))));
-  status := runChild(args, outPath, true);
-  output := readText(outPath);
+  status := 0;
+  for i := 0 to runArgs.count do
+  begin
+    a := ';';
+    if i < runArgs.count then
+      a := nameStr(PName(listGet(runArgs, i)));
+    if a <> ';' then
+      argAdd(args, a)
+    else
+    begin
+      one := runChild(args, outPath, true);
+      if one <> 0 then
+        status := one;
+      output := output + readText(outPath) + #10;
+      listInit(args);
+      argAdd(args, exePath);
+    end;
+  end;
   sysRemoveFile(outPath);
   sysRemoveFile(exePath);
   buildAndRun := true;

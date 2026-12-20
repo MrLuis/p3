@@ -130,7 +130,7 @@ bool runner::findMarked(const std::string &File,
 
 bool runner::buildAndRun(const std::string &File, llvm::StringRef Name,
                          const std::string &Source, CompilerOptions Opts,
-                         const std::vector<std::string> &Args,
+                         const std::vector<std::vector<std::string>> &Launches,
                          std::string &Output, int &Status) {
   // the runner is in memory, next to the unit (its project file and units)
   llvm::SmallString<256> Dir(File);
@@ -175,12 +175,18 @@ bool runner::buildAndRun(const std::string &File, llvm::StringRef Name,
 
   llvm::SmallString<256> Out(Tmp);
   llvm::sys::path::append(Out, "output.txt");
-  std::vector<llvm::StringRef> Refs{Exe};
-  Refs.insert(Refs.end(), Args.begin(), Args.end());
-  std::optional<llvm::StringRef> Redirects[] = {std::nullopt, llvm::StringRef(Out),
-                                                llvm::StringRef(Out)};
-  Status = llvm::sys::ExecuteAndWait(Exe, Refs, std::nullopt, Redirects);
-  auto Buf = llvm::MemoryBuffer::getFile(Out);
-  Output = Buf ? (*Buf)->getBuffer().str() : "";
+  Output.clear();
+  Status = 0;
+  for (const std::vector<std::string> &Args : Launches) {
+    std::vector<llvm::StringRef> Refs{Exe};
+    Refs.insert(Refs.end(), Args.begin(), Args.end());
+    std::optional<llvm::StringRef> Redirects[] = {
+        std::nullopt, llvm::StringRef(Out), llvm::StringRef(Out)};
+    if (int S = llvm::sys::ExecuteAndWait(Exe, Refs, std::nullopt, Redirects))
+      Status = S;
+    if (auto Buf = llvm::MemoryBuffer::getFile(Out))
+      Output += (*Buf)->getBuffer();
+    Output += '\n';
+  }
   return true;
 }
