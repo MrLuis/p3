@@ -9,8 +9,8 @@ how to build for profiling and how to use `perf` and samply.
 | macOS | samply, or Instruments |
 | Windows | samply or Windows Performance Analyzer |
 
-The commands for Linux were run on x86-64. The macOS and Windows ones have not
-been tried with p3 yet.
+`p3 profile` with samply has been run on Linux x86-64 and on macOS, and `perf`
+on Linux x86-64. Nothing here has been tried on Windows yet.
 
 ## p3 profile
 
@@ -35,7 +35,7 @@ that took the most time, and keeps the recording in
 | `-- args` | the program's arguments |
 
 `P3_SAMPLY` and `P3_PERF` name the profilers when they are not on the `PATH`.
-Available from the release after 0.1.4-rc.2.
+`p3 profile` is in p3 0.1.4-rc.3 and newer.
 
 The rest of this page does the same by hand.
 
@@ -100,7 +100,7 @@ much larger.
 [samply](https://github.com/mstange/samply) records a program and shows the
 result in the [Firefox Profiler](https://profiler.firefox.com/): call tree,
 flame graph, timeline and source. It runs on Linux, macOS and Windows; see its
-page for installation.
+page for installation (with Homebrew: `brew install samply`).
 
 ```sh
 samply record ./app
@@ -126,11 +126,14 @@ Chrome (Safari cannot load a local profile).
 
 ## Reading the results
 
-**Routine names.** A routine's symbol is `pas.` and its name in lower case,
-without the unit: `pas.work`, or `pas.trunner.step` for a method. When two units
-each have a `work`, `perf` shows `pas.work` and `pas.work.1`; tell them apart by
-source file (`--sort sym,srcline`). With `-g` and the frame pointer flag, the
-debug information also names them `unit.work`.
+**Routine names.** samply reads the debug information, so with `-g` and the
+frame pointer flag (as `p3 profile` builds) it shows a unit's routine as
+`unit.routine`, such as `ua.work`, and a method as `TRunner.Step`.
+
+`perf` shows symbols instead: `pas.` and the name in lower case, without the
+unit (`pas.work`, `pas.trunner.step`). Two units that each have a `work` show as
+`pas.work` and `pas.work.1`; tell them apart by source file
+(`--sort sym,srcline`).
 
 **Missing routines.** At `-O2` small routines are inlined into their callers.
 Marking one `[NoInline]` shows it by itself, but changes what you measure.
