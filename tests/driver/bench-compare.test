@@ -3,11 +3,13 @@
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/bench/. %t/
 ; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --save=now.json | FileCheck %s --check-prefix=SAVE
 ; RUN: FileCheck %s --check-prefix=SAVED --input-file=%t/now.json
+; (one sample where a verdict is checked: its spread is 0, so that a busy
+; machine cannot turn the difference into noise)
 ; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":1000000,"spread":0.5}]}' > %t/slow.json
-; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --compare=slow.json --fail-above=5 | FileCheck %s --check-prefix=FASTER
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=1 --compare=slow.json --fail-above=5 | FileCheck %s --check-prefix=FASTER
 ; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":0.001,"spread":0}]}' > %t/fast.json
-; RUN: cd %t && not %p3-project bench --filter=Shout --time=0.02 --count=3 --compare=fast.json --fail-above=5 | FileCheck %s --check-prefix=SLOWER
-; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --compare=fast.json --json | FileCheck %s --check-prefix=JSON
+; RUN: cd %t && not %p3-project bench --filter=Shout --time=0.02 --count=1 --compare=fast.json --fail-above=5 | FileCheck %s --check-prefix=SLOWER
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=1 --compare=fast.json --json | FileCheck %s --check-prefix=JSON
 ; (noise wider than any difference)
 ; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":1000000,"spread":1000}]}' > %t/noisy.json
 ; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --compare=noisy.json | FileCheck %s --check-prefix=NOISE
