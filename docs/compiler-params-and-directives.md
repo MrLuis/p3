@@ -46,6 +46,8 @@ in comma-separated lists like `{$R-,Q+,T+}`.
   `--fno-range-checks`)
 - `$Q+` / `$Q-` — enable or disable runtime integer overflow checks for code
   after the directive (default: on unless disabled via `--fno-overflow-checks`)
+- `$C+` / `$C-`, `$assertions on|off` — check `Assert` statements (default: off
+  unless enabled via `--fassertions`)
 - `$T+` / `$T-`, `$typedaddress on|off` — enable or disable typed `@` addresses:
   when on, `@x` yields `^typeof(x)` instead of untyped `pointer` (in `tp` and
   `objfpc` modes; forced on by `--safe=verified`)
@@ -246,6 +248,7 @@ Without the runtime for a target, p3 says how to build it; the MSVC triple
 
 **Runtime checks**
 
+- `--fassertions` — check `Assert` statements (off by default)
 - `--fno-overflow-checks` — disable runtime integer overflow checks (on by default)
 - `--fno-range-checks` — disable runtime range checks (subranges, array
   indices, ...; on by default)

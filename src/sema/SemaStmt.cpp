@@ -684,6 +684,8 @@ void Checker::visitProcCallStmtBody(ProcCallStmt *S){
     case BuiltinKind::ReallocMem: case BuiltinKind::FillChar:
     case BuiltinKind::Move: case BuiltinKind::Halt:
       return checkMemoryProc(S, BD->getBuiltinKind());
+    case BuiltinKind::Assert:
+      return checkAssert(S);
     case BuiltinKind::VectorStore:
       return checkVectorStore(S);
     case BuiltinKind::TileZero: case BuiltinKind::TileMopa:

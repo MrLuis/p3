@@ -37,6 +37,7 @@ BUILTIN_PROC(Pack,    "pack")
 BUILTIN_PROC(Unpack,  "unpack")
 
 // Turbo/Free Pascal (M12, --mode=tp only).
+BUILTIN_PROC(Assert,   "assert")
 BUILTIN_PROC(Break,    "break")
 BUILTIN_PROC(Continue, "continue")
 BUILTIN_PROC(Exit,     "exit")

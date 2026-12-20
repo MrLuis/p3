@@ -28,6 +28,10 @@ interface
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcir, pclayout;
 
+var
+  { --fassertions: Assert is checked where no $C says otherwise }
+  genAssertions: boolean;
+
 { Appends the module for prog and its units (dependencies first). }
 procedure generateModule(prog: PDecl; const units: TPtrList; m: TLangMode;
                          rangeChecksOn, overflowChecksOn: boolean;
@@ -588,6 +592,7 @@ begin
     or an interface reference. }
   if (name <> '__pas_raise') and (name <> '__pas_raise_at') and
      (name <> '__pas_raise_divzero') and (name <> '__pas_raise_overflow') and
+     (name <> '__pas_raise_assert') and
      (name <> '__pas_reraise') and (name <> '__pas_reraise_free') and
      (name <> '__pas_free_object') and (name <> '__pas_free_instance') and
      (name <> '__pas_intf_assign') and (name <> '__pas_intf_clear') and
@@ -6375,7 +6380,12 @@ begin
     ret := 'void';
     params := 'ptr';
     attrs := 'nounwind';
-    if (name = '__pas_raise_divzero') or (name = '__pas_raise_overflow') then
+    if (name = '__pas_raise_assert') or (name = '__pas_assert_failed') then
+    begin
+      params := 'ptr,ptr';
+      attrs := 'cold noreturn nounwind';
+    end
+    else if (name = '__pas_raise_divzero') or (name = '__pas_raise_overflow') then
       attrs := 'cold noreturn nounwind'
     else if (name = '__pas_raise') or (name = '__pas_reraise_free') then
     begin

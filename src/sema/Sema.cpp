@@ -138,6 +138,7 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::GetMem: case BuiltinKind::FreeMem:
   case BuiltinKind::ReallocMem: case BuiltinKind::FillChar:
   case BuiltinKind::Move: case BuiltinKind::Halt: case BuiltinKind::SizeOf:
+  case BuiltinKind::Assert:
   case BuiltinKind::OffsetOf: case BuiltinKind::Embed:
   case BuiltinKind::Low: case BuiltinKind::High: case BuiltinKind::Assigned:
   case BuiltinKind::ParamCount: case BuiltinKind::ParamStr:

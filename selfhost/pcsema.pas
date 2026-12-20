@@ -1124,6 +1124,7 @@ begin
   d^.declType := tokenType;
   scopeInsert(standard, d^.ident.name, d);
   external_ := declareExceptionClass('EConvertError', exceptionType);
+  external_ := declareExceptionClass('EAssertionFailed', exceptionType);
 end;
 
 { IUnknown = interface end (COM; also named IInterface: Free Pascal's

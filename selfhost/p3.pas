@@ -23,7 +23,7 @@ var
   werror, noUnusedVariable, noDeprecated: boolean;
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
-  rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
+  assertionsOn, rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
   { --memtracking: -1 not given; else as optMemTracking }
   memTrackingOpt: longint;
   { -fincremental: compile the units whose object is out of date first }
@@ -196,6 +196,7 @@ begin
   helpLine('  -mattr <features>            - Target features, e.g. +avx2,-sse4.2');
   helpLine('  --fno-inline-runtime         - Do not inline the runtime''s functions (from -O1 they are, when compiling for the host)');
   helpLine('  --fno-internalize-runtime    - Keep the inlined runtime''s functions in the library (from -O1 the program gets its own copies, which the optimizer may specialize)');
+  helpLine('  --fassertions                - Check Assert statements, where no {$C-} says otherwise');
   helpLine('  --fno-overflow-checks        - Disable runtime integer overflow checks');
   helpLine('  --fno-range-checks           - Disable runtime range checks (subranges, array indices, ...)');
   helpLine('  --fno-zero-init              - Do not zero local arrays, records and strings (the default from -O1)');
@@ -227,12 +228,12 @@ begin
 end;
 
 const
-  numFlags = 38;
+  numFlags = 39;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
     'emit-llvm', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated',
-    'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
+    'Wunsafe', 'Wno-unsafe', 'fassertions', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'list-benches', 'lsp-analyze',
@@ -427,6 +428,7 @@ begin
   end;
   rangeChecksOn := rangeChecksOn and s.rangeChecks;
   overflowChecksOn := overflowChecksOn and s.overflowChecks;
+  assertionsOn := assertionsOn or s.assertions;
   if (memTrackingOpt < 0) and (s.memTracking >= 0) then
   begin
     memTrackingOpt := s.memTracking;
@@ -555,6 +557,7 @@ begin
   zeroInitOpt := 0;
   rangeChecksOn := true;
   overflowChecksOn := true;
+  assertionsOn := false;
   fastMath := false;
   irFramePointers := false;
   llFramePointers := false;
@@ -703,6 +706,8 @@ begin
       warnUnsafeOpt := -1
     else if name = 'fno-range-checks' then
       rangeChecksOn := false
+    else if name = 'fassertions' then
+      assertionsOn := true
     else if name = 'fno-overflow-checks' then
       overflowChecksOn := false
     else if name = 'fno-omit-frame-pointer' then
@@ -1671,7 +1676,8 @@ begin
   r := r + ';triple=' + triple + ';cpu=' + targetCPU + ';features=' +
        nameStr(targetFeatures);
   r := r + ';range=' + ifBoolDigit(rangeChecksOn) + ';overflow=' +
-       ifBoolDigit(overflowChecksOn) + ';fast=' + ifBoolDigit(fastMath) +
+       ifBoolDigit(overflowChecksOn) + ';assert=' + ifBoolDigit(assertionsOn) +
+       ';fast=' + ifBoolDigit(fastMath) +
        ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused) +
        ';noelide=' + ifBoolDigit(irNoCheckElision);
   r := r + ';memtracking=' + IntToStr(optMemTracking);
@@ -2146,6 +2152,8 @@ begin
     listAdd(args, intern('-fno-range-checks'));
   if not overflowChecksOn then
     listAdd(args, intern('-fno-overflow-checks'));
+  if assertionsOn then
+    listAdd(args, intern('--fassertions'));
   if optMemTracking = 1 then
     listAdd(args, intern('--memtracking=on'))
   else if optMemTracking = 2 then
@@ -2595,6 +2603,7 @@ begin
   end;
   if not moduleLayout(targetTriple, layout) then
     exit;
+  genAssertions := assertionsOn;
   generateUnitModule(u, units, mode, rangeChecksOn, overflowChecksOn, smFileName(fid),
                      targetTriple, layout, debugInfo, optLevel > 0, zeroInit, keepUnused,
                      outBuf);
@@ -2927,6 +2936,7 @@ begin
           collectExternalLibraries(PDecl(listGet(units, i))^.impl, extLibs);
         end;
         collectExternalLibraries(prog^.progBlock, extLibs);
+        genAssertions := assertionsOn;
         generateModule(prog, units, mode, rangeChecksOn, overflowChecksOn,
                        smFileName(fid), targetTriple, modLayout, debugInfo, optLevel > 0,
                        separateUnits, zeroInit, keepUnused, outBuf);

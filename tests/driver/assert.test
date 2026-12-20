@@ -1,0 +1,25 @@
+; Assert without objfpc is a runtime error; its arguments are checked; and
+; p3.json's "checks": {"assertions": true} turns it on.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=tp %t/tp.pas -o %t/tp && not %t/tp 2>&1 | FileCheck %s --check-prefix=TP
+; RUN: not %p3 --mode=objfpc %t/bad.pas -o %t/bad 2>&1 | FileCheck %s --check-prefix=BAD
+; RUN: cd %t/project && %p3-project --mode=tp app.pas -o app && not ./app 2>&1 | FileCheck %s --check-prefix=PROJECT
+
+; TP: Runtime error: boom (tp.pas, line 3)
+; BAD: bad.pas:2:14: error: 'assert' expects a Boolean condition, not 'integer'
+; BAD: bad.pas:2:18: error: 'Assert' expects 1 or 2 arguments
+; BAD: bad.pas:2:39: error: 'assert' expects a string message, not 'integer'
+; PROJECT: Runtime error: from the project (app.pas, line 2)
+
+;--- tp.pas
+program tp;
+{$C+}
+begin Assert(False, 'boom'); end.
+;--- bad.pas
+program bad;
+begin Assert(1); Assert; Assert(True, 2) end.
+;--- project/p3.json
+{"checks": {"assertions": true}}
+;--- project/app.pas
+program app;
+begin Assert(False, 'from the project'); end.

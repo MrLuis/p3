@@ -2440,6 +2440,7 @@ extern void *const __pas_einterror_vmt[7];
 extern void *const __pas_edivbyzero_vmt[7];
 extern void *const __pas_eintoverflow_vmt[7];
 extern void *const __pas_econverterror_vmt[7];
+extern void *const __pas_eassertionfailed_vmt[7];
 extern void *const __pas_eoperationcancelled_vmt[7];
 extern void *const __pas_iteratorstop_vmt[7];
 
@@ -2467,6 +2468,9 @@ static void *const eintoverflow_ancestors[5] = {
 static void *const econverterror_ancestors[3] = {
     (void *)__pas_tobject_vmt, (void *)__pas_exception_vmt,
     (void *)__pas_econverterror_vmt};
+static void *const eassertionfailed_ancestors[3] = {
+    (void *)__pas_tobject_vmt, (void *)__pas_exception_vmt,
+    (void *)__pas_eassertionfailed_vmt};
 static void *const eoperationcancelled_ancestors[3] = {
     (void *)__pas_tobject_vmt, (void *)__pas_exception_vmt,
     (void *)__pas_eoperationcancelled_vmt};
@@ -2714,6 +2718,8 @@ EXCEPTION_VMT(__pas_edivbyzero_vmt, __pas_einterror_vmt, "\012EDivByZero", 4,
               edivbyzero_ancestors);
 EXCEPTION_VMT(__pas_eintoverflow_vmt, __pas_einterror_vmt, "\014EIntOverflow", 4,
               eintoverflow_ancestors);
+EXCEPTION_VMT(__pas_eassertionfailed_vmt, __pas_exception_vmt,
+              "\020EAssertionFailed", 2, eassertionfailed_ancestors);
 EXCEPTION_VMT(__pas_econverterror_vmt, __pas_exception_vmt, "\015EConvertError", 2,
               econverterror_ancestors);
 EXCEPTION_VMT(__pas_eoperationcancelled_vmt, __pas_exception_vmt,
@@ -2804,6 +2810,47 @@ void __pas_raise_message(void *const *vmt, const char *text) {
   e->message[0] = (unsigned char)n;
   memcpy(e->message + 1, text, n);
   raise_to_frame(e, "", __builtin_return_address(0));
+}
+
+/* The text of a failed Assert, as Free Pascal writes it: the message (or
+ * "Assertion failed") and the file's name and line, from where
+ * ("file:line:column"). */
+static size_t assert_text(char *out, size_t size, const char *msg,
+                          const char *where) {
+  const char *end = where + strlen(where);
+  const char *column = end, *line, *name;
+  while (column > where && column[-1] != ':')
+    column--;
+  line = column > where ? column - 1 : where;
+  while (line > where && line[-1] != ':')
+    line--;
+  name = line > where ? line - 1 : where;
+  while (name > where && name[-1] != '/' && name[-1] != '\\')
+    name--;
+  int length = msg ? __pas_astr_length(msg) : 0;
+  int n = snprintf(out, size, "%.*s (%.*s, line %.*s)",
+                   length ? length : 16, length ? msg : "Assertion failed",
+                   (int)(line > name ? line - 1 - name : 0), name,
+                   (int)(column > line ? column - 1 - line : 0), line);
+  return n < 0 ? 0 : (size_t)n < size ? (size_t)n : size - 1;
+}
+
+void __pas_assert_failed(const char *msg, const char *where) {
+  char text[600];
+  assert_text(text, sizeof text, msg, where);
+  fflush(stdout);
+  fprintf(stderr, "Runtime error: %s\n", text);
+  exit(2);
+}
+
+void __pas_raise_assert(const char *msg, const char *where) {
+  char text[256];
+  size_t n = assert_text(text, sizeof text, msg, where);
+  struct PasExceptionObject *e = __pas_new(sizeof *e);
+  e->vmt = __pas_eassertionfailed_vmt;
+  e->message[0] = (unsigned char)n;
+  memcpy(e->message + 1, text, n);
+  raise_to_frame(e, where, __builtin_return_address(0));
 }
 
 void __pas_raise_overflow(const char *where) {

@@ -275,6 +275,7 @@ void Checker::declareException(){
                   Ctx.create<TypeDecl>(SourceLocation(), memberName("TCancelToken"),
                                        Ctx.getTokenType()));
   declareExceptionClass("EConvertError", ExceptionTy);
+  declareExceptionClass("EAssertionFailed", ExceptionTy);
 }
 
 

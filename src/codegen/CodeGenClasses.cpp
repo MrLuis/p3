@@ -249,6 +249,7 @@ llvm::FunctionCallee CodeGenModule::classRuntime(llvm::StringRef Name, llvm::Typ
 bool CodeGenModule::runtimeMayRaise(llvm::StringRef Name){
   return Name == "__pas_raise" || Name == "__pas_raise_at" ||
          Name == "__pas_raise_divzero" || Name == "__pas_raise_overflow" ||
+         Name == "__pas_raise_assert" ||
          Name == "__pas_reraise" || Name == "__pas_reraise_free" ||
          Name == "__pas_free_object" || Name == "__pas_free_instance" ||
          Name == "__pas_intf_assign" || Name == "__pas_intf_clear" ||

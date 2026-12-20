@@ -282,6 +282,11 @@ static cl::opt<bool>
                      cl::desc("Disable runtime integer overflow checks"),
                      cl::cat(P3Category));
 
+static cl::opt<bool> Assertions(
+    "fassertions",
+    cl::desc("Check Assert statements, where no {$C-} says otherwise"),
+    cl::cat(P3Category));
+
 static cl::opt<CompilerOptions::MemTrackingMode> MemTrackingFlag(
     "memtracking",
     cl::desc("Record allocations for checked pointer arithmetic, where no "
@@ -515,6 +520,7 @@ int main(int argc, char **argv) {
     Opts.WarnUnsafe = !NoWUnsafe || (WUnsafe && WUnsafe.getPosition() >
                                                     NoWUnsafe.getPosition());
   Opts.OverflowChecks = !NoOverflowChecks;
+  Opts.Assertions = Assertions;
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;

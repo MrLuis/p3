@@ -53,7 +53,8 @@ public:
   }
 
   enum Switch {
-    Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe, MemTracking
+    Range, Overflow, Wrap, TypedAddress, PointerMath, Unsafe, MemTracking,
+    Assertions
   };
 
   /// {$heapstats on|report|debug}: the program counts its heap blocks and bytes

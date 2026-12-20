@@ -976,6 +976,7 @@ function emitResultInPlace(target, value: PNode; tt: PType): boolean; forward;
 { Ranges of local variables (optimization3 item 4); after the pin
   analysis. }
 function constIntOf(e: PNode; var value: int64): boolean; forward;
+procedure emitAssert(s: PNode); forward;
 procedure paStmt(s: PNode; var used, written: TPtrList;
                  collectUsed, collectWritten: boolean); forward;
 procedure setVarRange(v: PDecl; known: boolean; lo, hi: int64); forward;
@@ -1989,6 +1990,7 @@ begin
       emitTileStmt(s, d^.builtin);
     bkSpanCopy: emitSpanCopyStmt(s);
     bkSpanFill: emitSpanFillStmt(s);
+    bkAssert: emitAssert(s);
     bkHalt:
       begin
         if s^.args.count = 0 then
@@ -2031,6 +2033,32 @@ begin
   else
     ; { Sema allows only procedures here }
   end;
+end;
+
+{ assert(cond[, msg]): nothing unless assertions are on; else, if cond is
+  false, EAssertionFailed (objfpc) or a runtime error. The message is
+  evaluated only then. }
+procedure emitAssert(s: PNode);
+var
+  cond, msg: TV;
+  failB, okB: PIRBlock;
+begin
+  if not checkEnabled(swAssertions, s^.b, genAssertions) then
+    exit;
+  cond := visitExpr(PNode(listGet(s^.args, 0)));
+  failB := irNewBlock('assert.fail');
+  okB := irNewBlock('assert.ok');
+  irCondBr(cond, okB, failB, false);
+  irSetInsertPoint(failB);
+  msg := irNull;
+  if s^.args.count > 1 then
+    msg := emitAnsi(PNode(listGet(s^.args, 1)));
+  if mode = lmObjFPC then
+    excCall2('__pas_raise_assert', msg, whereText(s^.b))
+  else
+    excCall2('__pas_assert_failed', msg, whereText(s^.b));
+  irUnreachable;
+  irSetInsertPoint(okB);
 end;
 
 procedure visitIf(s: PNode);

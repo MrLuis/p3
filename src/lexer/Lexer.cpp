@@ -299,8 +299,11 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
                     NullSafe, NilPointers, PackRecords,
                     CheckDirectives::Default, CheckDirectives::Default,
                     CheckDirectives::Default, CheckDirectives::Default,
-                    CheckDirectives::Default, CheckDirectives::Default};
+                    CheckDirectives::Default, CheckDirectives::Default,
+                    CheckDirectives::Default};
     if (Directives) {
+      S.Assertions =
+          Directives->stateAt(CheckDirectives::Assertions, locOf(Start));
       S.Range = Directives->stateAt(CheckDirectives::Range, locOf(Start));
       S.Overflow = Directives->stateAt(CheckDirectives::Overflow, locOf(Start));
       S.TypedAddress =
@@ -328,6 +331,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     NilPointers = S.NilPointers;
     PackRecords = S.PackRecords;
     if (Directives) {
+      Directives->addState(locOf(Start), BufBegin, BufEnd,
+                           CheckDirectives::Assertions, S.Assertions);
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::Range, S.Range);
       Directives->addState(locOf(Start), BufBegin, BufEnd,
@@ -527,6 +532,16 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     return;
   }
 
+  // {$assertions on|off}: the long form of {$C+|-}.
+  if (Word.equals_insensitive("assertions") &&
+      (Arg.equals_insensitive("on") || Arg.equals_insensitive("off"))) {
+    if (Directives)
+      Directives->add(locOf(Start), BufBegin, BufEnd,
+                      CheckDirectives::Assertions,
+                      Arg.equals_insensitive("on"));
+    return;
+  }
+
   // {$longstrings on|off}: the long form of {$H+|-}.
   if (Word.equals_insensitive("longstrings") &&
       (Arg.equals_insensitive("on") || Arg.equals_insensitive("off"))) {
@@ -546,6 +561,9 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
         LongStrings = On;
       if (Letter == 'A') // {$A+}: as {$A4} (FPC); {$A-}: no alignment
         PackRecords = On ? 4 : 1;
+      if (Directives && Letter == 'C')
+        Directives->add(locOf(Start), BufBegin, BufEnd,
+                        CheckDirectives::Assertions, On);
       if (Directives && (Letter == 'R' || Letter == 'Q' || Letter == 'T'))
         Directives->add(locOf(Start), BufBegin, BufEnd,
                         Letter == 'R' ? CheckDirectives::Range
