@@ -226,6 +226,9 @@ config.substitutions.append(("%p3", p3_under_test + " -fdiagnostics-color=never 
 for var in ("P3_RUNTIME_LIB", "P3_RUNTIME_IR", "P3_CC", "P3_UNIT_DIR", "P3_LSP_COMPILER"):
     if os.environ.get(var):
         config.environment[var] = os.environ[var]
+# p3 verify keeps its answers: the tests' own, none from an earlier run.
+config.environment["P3_CACHE_DIR"] = os.path.join(config.test_exec_root, "p3-cache")
+shutil.rmtree(config.environment["P3_CACHE_DIR"], ignore_errors=True)
 # This build's unit library, whichever compiler is under test (a self-hosted
 # one built by a test does not sit next to it).
 config.environment.setdefault("P3_UNIT_DIR", os.path.join(config.p3_obj_root, "lib", "pascal"))
