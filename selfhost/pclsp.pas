@@ -3319,6 +3319,85 @@ begin
   end;
 end;
 
+{ extract procedure: the edit, or why not (requestError) }
+function resolveExtraction(params: PJVal; const uri: string; b, e: longint): PJVal;
+var
+  path, why, problem, nt: string;
+  doc: PDoc;
+  x: PExtraction;
+  k, j: longint;
+  ed: PTextEdit;
+  sorted, newTexts, none: TPtrList;
+  tmp: pointer;
+  nx: PNewText;
+  lst, rg, je, edit, changes: PJVal;
+begin
+  resolveExtraction := jNull;
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+  begin
+    requestError := 'the file is not open';
+    exit;
+  end;
+  x := extractProcedure(doc^.text, b, e, why);
+  if x = nil then
+  begin
+    requestError := why;
+    exit;
+  end;
+  listInit(sorted);
+  for k := 0 to x^.edits.count - 1 do
+  begin
+    listAdd(sorted, listGet(x^.edits, k));
+    j := sorted.count - 1;
+    while (j > 0) and (PTextEdit(listGet(sorted, j - 1))^.b < PTextEdit(listGet(sorted, j))^.b) do
+    begin
+      tmp := listGet(sorted, j);
+      listSet(sorted, j, listGet(sorted, j - 1));
+      listSet(sorted, j - 1, tmp);
+      j := j - 1;
+    end;
+  end;
+  nt := doc^.text;
+  for k := 0 to sorted.count - 1 do
+  begin
+    ed := PTextEdit(listGet(sorted, k));
+    nt := copy(nt, 1, ed^.b) + ed^.newText + copy(nt, ed^.e + 1, length(nt));
+  end;
+  listInit(newTexts);
+  nx := PNewText(arenaAlloc(sizeof(TNewText)));
+  nx^.path := doc^.path;
+  nx^.text := nt;
+  listAdd(newTexts, nx);
+  listInit(none);
+  problem := newErrorProblem(newTexts, none, 'extracting it');
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit;
+  end;
+  lst := jArr;
+  for k := 0 to x^.edits.count - 1 do
+  begin
+    ed := PTextEdit(listGet(x^.edits, k));
+    rg := jObj;
+    jSet(rg, 'start', posJson(posOf(doc^.text, ed^.b)));
+    jSet(rg, 'end', posJson(posOf(doc^.text, ed^.e)));
+    je := jObj;
+    jSet(je, 'range', rg);
+    jSet(je, 'newText', jStr(ed^.newText));
+    jAdd(lst, je);
+  end;
+  changes := jObj;
+  jSet(changes, uri, lst);
+  edit := jObj;
+  jSet(edit, 'changes', changes);
+  jSet(params, 'edit', edit);
+  resolveExtraction := params;
+end;
+
 function resolveCodeAction(params: PJVal): PJVal;
 var
   d, changes, lst, rg, ed, edit: PJVal;
@@ -3336,6 +3415,8 @@ begin
      not jIsKind(jGet(d, 'offset'), jkInt) or (title = '') then
     exit;
   uri := jAsString(jGet(d, 'uri'), '');
+  if jIsKind(jGet(d, 'end'), jkInt) then { extract procedure }
+    exit(resolveExtraction(params, uri, jAsInt(jGet(d, 'offset'), 0), jAsInt(jGet(d, 'end'), 0)));
   signatureChanges(uri, jAsInt(jGet(d, 'offset'), 0), changes_);
   for k := 0 to changes_.count - 1 do
   begin
@@ -4570,6 +4651,26 @@ begin
       jAdd(res, act);
     end;
   end;
+  { extract procedure, from the statements selected: the edits when chosen }
+  rg := jGet(params, 'range');
+  if resolveEdits and jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and
+     jIsKind(jGet(rg, 'end'), jkObject) and (length(t) > 0) then
+  begin
+    lb := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'start')), utf16);
+    le := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'end')), utf16);
+    if (lb < le) and (extractProcedure(t, lb, le, msg) <> nil) then
+    begin
+      act := jObj;
+      jSet(act, 'title', jStr('Extract procedure'));
+      jSet(act, 'kind', jStr('refactor.extract'));
+      edit := jObj;
+      jSet(edit, 'uri', jStr(uri));
+      jSet(edit, 'offset', jInt(lb));
+      jSet(edit, 'end', jInt(le));
+      jSet(act, 'data', edit);
+      jAdd(res, act);
+    end;
+  end;
   { what the client asked for (context.only): a kind or its subkinds }
   only := jGet(ctx, 'only');
   if jIsKind(only, jkArray) then
@@ -4649,6 +4750,7 @@ begin
   c := jObj;
   jSet(c, 'codeActionKinds', jArr);
   jAdd(jGet(c, 'codeActionKinds'), jStr('quickfix'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.extract'));
   jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.rewrite'));
   jAdd(jGet(c, 'codeActionKinds'), jStr('source.organizeImports'));
   jSet(c, 'resolveProvider', jBool(true));

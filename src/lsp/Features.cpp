@@ -685,6 +685,19 @@ Value Server::codeActions(const Object &P) {
                          {"kind", "refactor.rewrite"},
                          {"data", Object{{"uri", URI}, {"offset", static_cast<int64_t>(At)}}}});
   }
+  // extract procedure, from the statements selected: the edits when chosen
+  if (const Object *Rg = P.getObject("range");
+      ResolveEdits && Rg && Rg->getObject("start") && Rg->getObject("end")) {
+    size_t B = offsetAt(Text, posOf(Rg->getObject("start")), Encoding),
+           E = offsetAt(Text, posOf(Rg->getObject("end")), Encoding);
+    std::string Why;
+    if (B < E && extractProcedure(Text, B, E, Why))
+      R.push_back(Object{{"title", "Extract procedure"},
+                         {"kind", "refactor.extract"},
+                         {"data", Object{{"uri", URI},
+                                         {"offset", static_cast<int64_t>(B)},
+                                         {"end", static_cast<int64_t>(E)}}}});
+  }
   // what the client asked for (context.only): a kind or its subkinds
   if (const llvm::json::Array *Only = Ctx->getArray("only")) {
     Array Kept;

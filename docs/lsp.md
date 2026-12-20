@@ -80,6 +80,13 @@ program; **completion** and **signature help** on code as it is typed.
   (forward, interface, method, overrides, bodies) and call changes; refused
   if the project would then have new errors. A routine with a single
   heading cannot take a new parameter this way.
+- **Extract procedure** (`refactor.extract`, edits on `codeAction/resolve`):
+  the statements selected in a routine's block become a procedure nested in
+  it, declared before its `begin` (it sees the routine's parameters and
+  locals, so it needs none of its own); in a program's main block, a
+  procedure before it. The selection becomes a call. Not offered for part
+  of a statement or for statements that `exit`; refused if the file would
+  then have new errors (a `break` outside its loop, say).
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them
