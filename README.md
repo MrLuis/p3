@@ -2569,7 +2569,8 @@ parsebench.ParseLarge      4.31 ms    +/-0.8%
 ```
 
 It takes `--count` samples (10) over `--time` seconds (1) for each benchmark,
-and reports the **median** time of a call, with the spread of the samples (the
+spread over up to ten launches of the program (the unit's `initialization`
+runs in each), and reports the **median** time of a call, with the spread of the samples (the
 median absolute deviation, in percent). Without files it runs the `"benches"`
 of the project file. As `p3 test` does, it makes one runner program per unit,
 built with the project's settings, but at `-O2` unless `-O` says otherwise.
@@ -2614,8 +2615,11 @@ parsebench.ParseSmall       182 ns     151 ns  -17.0%
 parsebench.ParseLarge      4.31 ms    4.33 ms  ~ (within noise)
 ```
 
-A difference within three times the larger spread of the two, or within 2%, is
-called noise. `--fail-above=P` exits with status 1 if a benchmark is more than
+A difference is called noise when a
+[Mann-Whitney U test](https://en.wikipedia.org/wiki/Mann%E2%80%93Whitney_U_test)
+on the samples of the two runs does not find it at the 5% level, or when it is
+under 2%. With fewer than four samples (`--count`), where the test can never
+say yes, the rule is three times the larger spread of the two, or 2%. `--fail-above=P` exits with status 1 if a benchmark is more than
 P percent slower, beyond the noise. Compare runs made on the same machine;
 timings of shared CI runners vary too much for this.
 

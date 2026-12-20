@@ -33,7 +33,9 @@ type
   TBaseline = record
     name: string;
     ps, spread: int64;
+    samples: TPtrList; { of PSample }
   end;
+  PSample = ^int64;
   PBenchUnit = ^TBenchUnit;
   TBenchUnit = record
     benches: TPtrList; { of PBench }
@@ -223,6 +225,87 @@ begin
   field := matches;
 end;
 
+procedure addSample(var list: TPtrList; v: int64);
+var
+  p: PSample;
+begin
+  p := PSample(arenaAlloc(sizeof(int64)));
+  p^ := v;
+  listAdd(list, p);
+end;
+
+function sampleAt(const list: TPtrList; i: longint): int64;
+begin
+  sampleAt := PSample(listGet(list, i))^;
+end;
+
+{ The samples of a benchmark, as picoseconds. }
+procedure samplesOf(const list: string; var out_: TPtrList);
+var
+  rest: string;
+begin
+  listInit(out_);
+  rest := list;
+  while rest <> '' do
+    addSample(out_, thousandths(cutAt(rest, ',')));
+end;
+
+procedure sortSamples(var a: array of int64);
+var
+  i, j: longint;
+  v: int64;
+begin
+  for i := 1 to high(a) do
+  begin
+    v := a[i];
+    j := i - 1;
+    while j >= 0 do
+    begin
+      if a[j] <= v then
+        break;
+      a[j + 1] := a[j];
+      j := j - 1;
+    end;
+    a[j + 1] := v;
+  end;
+end;
+
+{ Of a sorted array that is not empty. }
+function median(const a: array of int64): int64;
+var
+  n: longint;
+begin
+  n := length(a);
+  median := (a[(n - 1) div 2] + a[n div 2] + 1) div 2;
+end;
+
+{ The time and spread of a benchmark from the samples of all its launches. }
+procedure summarize(b: PBench);
+var
+  list: TPtrList;
+  v: array of int64;
+  i: longint;
+begin
+  samplesOf(b^.samples, list);
+  setlength(v, list.count);
+  for i := 0 to list.count - 1 do
+    v[i] := sampleAt(list, i);
+  sortSamples(v);
+  b^.ps := median(v);
+  for i := 0 to list.count - 1 do
+  begin
+    v[i] := v[i] - b^.ps;
+    if v[i] < 0 then
+      v[i] := -v[i];
+  end;
+  sortSamples(v);
+  b^.spread := 0;
+  if b^.ps > 0 then
+    b^.spread := (median(v) * 100000 + b^.ps div 2) div b^.ps;
+  b^.ns := fixed(b^.ps, 3);
+  b^.mad := fixed(b^.spread, 3);
+end;
+
 { One line of the runner. }
 procedure readLine(line: string; const benches: TPtrList);
 var
@@ -262,13 +345,12 @@ begin
       continue;
     if isOk then
     begin
-      b^.base^.status := 'ok';
-      b^.ns := ns;
-      b^.mad := mad;
+      if b^.base^.status <> 'fail' then { (a launch before failed) }
+        b^.base^.status := 'ok';
       b^.iters := iters;
-      b^.samples := samples;
-      b^.ps := thousandths(ns);
-      b^.spread := thousandths(mad);
+      if b^.samples <> '' then
+        b^.samples := b^.samples + ',';
+      b^.samples := b^.samples + samples;
     end
     else
     begin
@@ -304,9 +386,10 @@ function readBaseline(const fileName: string; var old: TPtrList): boolean;
 var
   data: PCharArray;
   len, ps, spread: int64;
-  root, arr, e: PJVal;
+  root, arr, e, all: PJVal;
   err, name: string;
-  i: longint;
+  i, j: longint;
+  t: int64;
   p: PBaseline;
 begin
   readBaseline := false;
@@ -335,19 +418,100 @@ begin
       p^.name := name;
       p^.ps := ps;
       p^.spread := spread;
+      listInit(p^.samples);
+      all := jGet(e, 'samples');
+      if jIsKind(all, jkArray) then
+        for j := 0 to jCount(all) - 1 do
+          if saved(PJVal(listGet(all^.items, j)), 1e13, t) and
+             (p^.samples.count < 1000) then
+            addSample(p^.samples, t);
       listAdd(old, p);
     end;
   end;
   readBaseline := true;
 end;
 
-{ Compares b with its baseline: a difference within three times the larger
-  spread, or within 2 percent, is noise. }
+{ The Mann-Whitney U test: whether the two sets of samples differ more than
+  chance would have them, at the 5 percent level (two-sided; the normal
+  approximation, corrected for ties and continuity). }
+function significant(const a, b: TPtrList): boolean;
+var
+  i, j, k, count: longint;
+  twice, x, y, v: int64;
+  all: array of int64;
+  ties, t, n, m, total, variance, distance: double;
+begin
+  { U is how many pairs have a's sample above b's; a tie counts half }
+  twice := 0;
+  for i := 0 to a.count - 1 do
+  begin
+    x := sampleAt(a, i);
+    for j := 0 to b.count - 1 do
+    begin
+      y := sampleAt(b, j);
+      if x > y then
+        twice := twice + 2
+      else if x = y then
+        twice := twice + 1;
+    end;
+  end;
+  count := a.count + b.count;
+  setlength(all, count);
+  for i := 0 to count - 1 do
+  begin
+    if i < a.count then
+      v := sampleAt(a, i)
+    else
+      v := sampleAt(b, i - a.count);
+    j := i - 1;
+    while (j >= 0) do
+    begin
+      if all[j] <= v then
+        break;
+      all[j + 1] := all[j];
+      j := j - 1;
+    end;
+    all[j + 1] := v;
+  end;
+  ties := 0;
+  i := 0;
+  while i < count do
+  begin
+    k := i;
+    while k < count do
+    begin
+      if all[k] <> all[i] then
+        break;
+      k := k + 1;
+    end;
+    t := k - i;
+    ties := ties + (t * t * t - t);
+    i := k;
+  end;
+  n := a.count;
+  m := b.count;
+  total := n + m;
+  variance := n * m / 12 * (total + 1 - ties / (total * (total - 1)));
+  distance := twice;
+  distance := distance / 2 - n * m / 2;
+  if distance < 0 then
+    distance := -distance;
+  distance := distance - 0.5;
+  significant := (distance > 0) and
+                 (distance * distance > 3.841458820694124 * variance);
+end;
+
+{ Compares b with its baseline. With four samples or more on both sides, the
+  difference is real if the test says so and it is at least 2 percent; with
+  fewer (too few for the test ever to say so), if it is beyond three times the
+  larger spread, and 2 percent. }
 procedure compare(b: PBench; const old: TPtrList);
 var
   i: longint;
   p, found: PBaseline;
   diff, a, noise, other: int64;
+  now: TPtrList;
+  tested, same: boolean;
 begin
   found := nil;
   for i := 0 to old.count - 1 do
@@ -366,13 +530,22 @@ begin
   other := b^.spread;
   if found^.spread > other then
     other := found^.spread;
-  noise := (3 * other + 50) div 100;
-  if noise < 20 then
-    noise := 20;
+  samplesOf(b^.samples, now);
+  tested := (now.count >= 4) and (found^.samples.count >= 4);
+  noise := 20; { (in 1/10 percent) }
+  if not tested then
+  begin
+    noise := (3 * other + 50) div 100;
+    if noise < 20 then
+      noise := 20;
+  end;
   b^.change := (a * 1000 + b^.before div 2) div b^.before;
   if diff < 0 then
     b^.change := -b^.change;
-  if a * 1000 <= noise * b^.before then
+  same := a * 1000 <= noise * b^.before;
+  if tested and not same then
+    same := not significant(now, found^.samples);
+  if same then
     b^.verdict := 'same'
   else if diff > 0 then
     b^.verdict := 'slower'
@@ -395,8 +568,9 @@ var
   unitName, source, wrappers, calls, proc, outputAs, runner, text, line: string;
   n: longint;
   buildArgs, args: TPtrList;
-  i, status: longint;
-  k: int64;
+  i, status, number: longint;
+  count, micros, share, one, k: int64;
+  got: TPtrList;
   b: PBench;
   built: boolean;
 begin
@@ -424,11 +598,33 @@ begin
 
   listInit(buildArgs);
   argAdd(buildArgs, '-O' + optLevel);
-  listInit(args);
-  if optTime <> '' then
-    argAdd(args, '--time=' + optTime);
+  { The samples are spread over several launches of the program: those of one
+    launch agree better with each other than two launches do, and a comparison
+    has to see how much launches differ. }
+  count := 10;
   if optCount <> '' then
-    argAdd(args, '--count=' + optCount);
+    count := thousandths(optCount) div 1000;
+  if optTime <> '' then
+    micros := thousandths(optTime) * 1000
+  else
+    micros := 1000000;
+  number := 10;
+  if count < number then
+    number := count;
+  listInit(args);
+  for i := 0 to number - 1 do
+  begin
+    one := count div number;
+    if i < count mod number then
+      one := one + 1;
+    share := micros * one div count;
+    if share < 1 then
+      share := 1;
+    if i > 0 then
+      argAdd(args, ';');
+    argAdd(args, '--time=' + fixed(share, 6));
+    argAdd(args, '--count=' + intToStr(one));
+  end;
   outputAs := '';
   if optProfileBuild <> '' then
   begin
@@ -464,11 +660,19 @@ begin
   for i := 0 to u^.benches.count - 1 do
   begin
     b := PBench(listGet(u^.benches, i));
-    if b^.base^.status = '' then
+    samplesOf(b^.samples, got);
+    if (b^.base^.status = 'ok') and (got.count = count) then
+      summarize(b)
+    else
     begin
-      b^.base^.status := 'fail';
-      b^.base^.message := 'the benchmark program stopped (exit status ' +
-                          intToStr(status) + ')';
+      if (b^.base^.status <> 'fail') or (b^.base^.message = '') then
+      begin
+        b^.base^.status := 'fail';
+        b^.base^.message := 'the benchmark program stopped (exit status ' +
+                            intToStr(status) + ')';
+      end;
+      b^.samples := '';
+      b^.iters := '';
     end;
   end;
 end;

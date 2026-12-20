@@ -89,7 +89,7 @@ bool runUnit(const std::string &File, const Options &O,
     Args.push_back("--filter=" + O.Filter);
   std::string Text;
   int Status = 0;
-  if (!buildAndRun(File, "p3test_runner", Source, std::move(Opts), Args, Text,
+  if (!buildAndRun(File, "p3test_runner", Source, std::move(Opts), {Args}, Text,
                    Status))
     return false;
 
