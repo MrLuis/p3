@@ -51,6 +51,18 @@ program; **completion** and **signature help** on code as it is typed.
   to the name the checker suggests ("did you mean"), insert a missing `;`, add
   the `{$modeswitch}` a feature needs, remove an unused variable declared on a
   line of its own.
+- **Class completion** (as Lazarus' Ctrl+Shift+C; a `refactor.rewrite` code
+  action, from a class declaration or one of its method bodies, and a quick
+  fix on "declared but never implemented" and "has no method"): the methods a
+  class, object, record or helper declares without a body get an empty one
+  (abstract and external ones excepted), with the heading's default values
+  left out; the bodies without a declaration get one, at the end of the class.
+  New bodies go after the class's last body, else after the last routine below
+  the class, else before the main block (a program) or at the end of the
+  implementation section (a unit). It reads the text as it is, so it works
+  while the file has those errors; of a conditional section (`{$ifdef}`) it
+  reads the first branch. Overloads are told apart by their parameters'
+  types. Not yet: nested classes, and bodies in another file (an include).
 - **Generated code.** The server never runs a generator. A project that lists
   `generators` has its units' generated code (`generatedDir`, `gen` by
   default) read as the last build left it, and spliced in as the compiler does;

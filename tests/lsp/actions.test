@@ -5,7 +5,7 @@
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/actions/. %t
 ; RUN: %lsp-session %t %S/Inputs/actions.transcript --debounce-ms=20 > %t.out
 ; RUN: FileCheck %s < %t.out
-; CHECK: "codeActionProvider": {"codeActionKinds": ["quickfix"]}
+; CHECK: "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite"]}
 ; CHECK: "id": 2
 ; CHECK-SAME: "newText": "counter"
 ; CHECK-SAME: "title": "Change to 'counter'"

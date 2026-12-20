@@ -9,12 +9,14 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "p3/LSP/Refactor.h"
 #include "p3/LSP/Server.h"
 
 #include "llvm/ADT/StringExtras.h"
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 
 using namespace p3;
 using namespace p3::lsp;
@@ -341,9 +343,12 @@ Value Server::codeActions(const Object &P) {
   if (!TD || !Ctx || !TD->getString("uri") || !uriToPath(*TD->getString("uri"), Path))
     return R;
   auto It = Docs.find(overlayKey(Path));
-  const llvm::json::Array *Diags = Ctx->getArray("diagnostics");
-  if (It == Docs.end() || !Diags)
+  if (It == Docs.end())
     return R;
+  static const llvm::json::Array NoDiags;
+  const llvm::json::Array *Diags = Ctx->getArray("diagnostics");
+  if (!Diags)
+    Diags = &NoDiags;
   llvm::StringRef Text = It->second.Text;
   std::string URI = TD->getString("uri")->str();
 
@@ -368,6 +373,24 @@ Value Server::codeActions(const Object &P) {
       A["isPreferred"] = true;
     R.push_back(std::move(A));
   };
+  // class completion: the edits, in one action
+  std::set<std::string> Completed; // the classes (lower case) already offered
+  auto completion = [&](const ClassCompletion &CC, const Value *Diag) {
+    if (!Completed.insert(llvm::StringRef(CC.ClassName).lower()).second)
+      return;
+    Array Edits;
+    for (const TextEdit &Ed : CC.Edits) {
+      Object Range{{"start", posJson(positionAt(Text, Ed.Begin, Encoding))},
+                   {"end", posJson(positionAt(Text, Ed.End, Encoding))}};
+      Edits.push_back(Object{{"range", std::move(Range)}, {"newText", Ed.NewText}});
+    }
+    Object A{{"title", "Complete class '" + CC.ClassName + "'"},
+             {"kind", Diag ? "quickfix" : "refactor.rewrite"},
+             {"edit", Object{{"changes", Object{{URI, std::move(Edits)}}}}}};
+    if (Diag)
+      A["diagnostics"] = Array{*Diag};
+    R.push_back(std::move(A));
+  };
 
   for (const Value &DV : *Diags) {
     const Object *D = DV.getAsObject();
@@ -377,6 +400,18 @@ Value Server::codeActions(const Object &P) {
       continue;
     Position B = posOf(Rg->getObject("start")), E = posOf(Rg->getObject("end"));
     llvm::StringRef M = *Msg;
+
+    // "method 'C.M' is declared but never implemented", "class 'C' has no method 'M'"
+    if (M.starts_with("method '") && M.ends_with("' is declared but never implemented")) {
+      llvm::StringRef Q = M.drop_front(8).drop_back(35);
+      if (Q.contains('.'))
+        if (auto CC = completeClassNamed(Text, Q.rsplit('.').first))
+          completion(*CC, &DV);
+    }
+    if (M.starts_with("class '") && M.contains("' has no method '"))
+      if (auto CC = completeClassNamed(
+              Text, M.drop_front(7).take_until([](char C) { return C == '\''; })))
+        completion(*CC, &DV);
 
     // "...; did you mean 'name'?"
     size_t Q = M.find("did you mean '");
@@ -434,6 +469,23 @@ Value Server::codeActions(const Object &P) {
         action("Remove the unused variable '" + Name.str() + "'", DV, Position{B.Line, 0},
                Position{B.Line + 1, 0}, "", false);
     }
+  }
+  // from the class declaration, or a method body, at the start of the range
+  if (const Object *Rg = P.getObject("range"); Rg && Rg->getObject("start"))
+    if (auto CC = completeClassAt(Text, offsetAt(Text, posOf(Rg->getObject("start")), Encoding)))
+      completion(*CC, nullptr);
+  // what the client asked for (context.only): a kind or its subkinds
+  if (const llvm::json::Array *Only = Ctx->getArray("only")) {
+    Array Kept;
+    for (Value &A : R) {
+      llvm::StringRef K = *A.getAsObject()->getString("kind");
+      for (const Value &O : *Only)
+        if (auto S = O.getAsString(); S && (K == *S || K.starts_with(S->str() + "."))) {
+          Kept.push_back(std::move(A));
+          break;
+        }
+    }
+    return Kept;
   }
   return R;
 }
