@@ -29,19 +29,19 @@
 ; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=4 --compare=around.json | FileCheck %s --check-prefix=AROUND
 
 ; SAVE:   shoutbench.ShoutShort
-; SAVED:  {"benchmarks":[{"file":"{{.*}}","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{.*}}"p3Bench":1,"passed":1}
-; FASTER:      bench before now change
-; FASTER-NEXT: shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} -100.0%
+; SAVED:  {"benchmarks":[{"allocs":1.000,"bytes":{{[0-9.]+}},"file":"{{.*}}","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{.*}}"p3Bench":1,"passed":1}
+; FASTER:      bench before now allocs/op change
+; FASTER-NEXT: shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} 1 -100.0%
 ; FASTER-NOT:  slower
-; SLOWER:      shoutbench.ShoutShort 0.00 ns {{[0-9.]+}} {{ns|us}} +{{[0-9]+}}.{{[0-9]}}%
+; SLOWER:      shoutbench.ShoutShort 0.00 ns {{[0-9.]+}} {{ns|us}} 1 +{{[0-9]+}}.{{[0-9]}}%
 ; SLOWER-NEXT: p3 bench: 1 slower by more than 5%
-; JSON: {"benchmarks":[{"before":0.001,"change":{{[0-9]+\.[0-9]}},"file":{{.*}},"status":"ok","verdict":"slower"}]
-; NOISE:  shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} ~ (within noise)
-; NEW:    shoutbench.ShoutShort - {{[0-9.]+}} {{ns|us}} new
+; JSON: {"benchmarks":[{"allocs":1.000,"before":0.001,"bytes":{{[0-9.]+}},"change":{{[0-9]+\.[0-9]}},"file":{{.*}},"status":"ok","verdict":"slower"}]
+; NOISE:  shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} 1 ~ (within noise)
+; NEW:    shoutbench.ShoutShort - {{[0-9.]+}} {{ns|us}} 1 new
 ; MISSING: p3: error: cannot read 'missing.json'
 ; OTHER:   p3: error: 'p3.json' is not a result of 'p3 bench'
 ; ALONE:   p3: error: --fail-above needs --compare=FILE
-; ABOVE:  shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} -100.0%
-; BELOW:  shoutbench.ShoutShort 0.00 ns {{[0-9.]+}} {{ns|us}} +{{[0-9]+}}.{{[0-9]}}%
+; ABOVE:  shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} 1 -100.0%
+; BELOW:  shoutbench.ShoutShort 0.00 ns {{[0-9.]+}} {{ns|us}} 1 +{{[0-9]+}}.{{[0-9]}}%
 ; (the medians are far apart, but the samples do not separate)
-; AROUND: shoutbench.ShoutShort 500 us {{[0-9.]+}} {{ns|us}} ~ (within noise)
+; AROUND: shoutbench.ShoutShort 500 us {{[0-9.]+}} {{ns|us}} 1 ~ (within noise)

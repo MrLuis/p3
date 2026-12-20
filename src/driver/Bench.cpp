@@ -33,6 +33,8 @@ struct Bench {
   Marked M;
   int64_t Ps = 0, Spread = 0; ///< time per call; spread in 1/1000 percent
   std::string Ns, Mad, Iters, Samples; ///< as the runner wrote them
+  std::string Allocs, Bytes;           ///< per call, the same
+  int64_t BeforeAllocs = -1;           ///< --compare: the baseline's, 1/1000
   int64_t Before = 0;                  ///< --compare: the baseline's time (0: none)
   int64_t Change = 0;                  ///< from Before, in 1/10 percent
   const char *Verdict = nullptr;       ///< "slower", "faster" or "same"
@@ -42,6 +44,7 @@ struct Bench {
 struct Baseline {
   int64_t Ps = 0, Spread = 0;
   std::vector<int64_t> Samples;
+  int64_t Allocs = -1; ///< 1/1000 per call (-1: not saved)
 };
 
 struct Options {
@@ -124,6 +127,13 @@ std::string padLeft(llvm::StringRef S, size_t W) {
   return std::string(S.size() < W ? W - S.size() : 0, ' ') + S.str();
 }
 
+/// Allocations per call (in 1/1000): a whole number, or two decimals.
+std::string shownCount(int64_t Milli) {
+  if (Milli % 1000 == 0)
+    return std::to_string(Milli / 1000);
+  return fixed((Milli + 5) / 10, 2);
+}
+
 std::string fullName(const Bench &B) {
   return B.M.Unit + "." + B.M.Name + (B.M.Arg.empty() ? "" : "/" + B.M.Arg);
 }
@@ -166,18 +176,21 @@ void readResults(llvm::StringRef Text, std::vector<Bench> &Benches) {
     if (!Line.consume_front("p3bench: "))
       continue;
     if (Line.consume_front("ok ")) {
-      llvm::SmallVector<llvm::StringRef, 5> F;
+      llvm::SmallVector<llvm::StringRef, 7> F;
       Line.split(F, ' ');
-      if (F.size() != 5 || !F[1].consume_front("ns=") ||
+      if (F.size() != 7 || !F[1].consume_front("ns=") ||
           !F[2].consume_front("mad=") || !F[3].consume_front("iters=") ||
-          !F[4].consume_front("samples="))
+          !F[4].consume_front("allocs=") || !F[5].consume_front("bytes=") ||
+          !F[6].consume_front("samples="))
         continue;
       for (Bench &B : Benches)
         if (fullName(B) == F[0]) {
           if (B.M.Status != "fail") // (a launch before failed)
             B.M.Status = "ok";
           B.Iters = F[3].str();
-          B.Samples += (B.Samples.empty() ? "" : ",") + F[4].str();
+          B.Allocs = F[4].str();
+          B.Bytes = F[5].str();
+          B.Samples += (B.Samples.empty() ? "" : ",") + F[6].str();
         }
     } else if (Line.consume_front("fail ")) {
       auto [Name, Message] = Line.split(": ");
@@ -221,7 +234,9 @@ bool readBaseline(const std::string &File, std::map<std::string, Baseline> &Out)
     if (Name && Ns && Spread && *Ns > 0 && *Ns < 1e13 && *Spread >= 0 &&
         *Spread < 1e9) {
       Baseline &Old = Out[Name->str()];
-      Old = {std::llround(*Ns * 1000), std::llround(*Spread * 1000), {}};
+      Old = {std::llround(*Ns * 1000), std::llround(*Spread * 1000), {}, -1};
+      if (auto A = B->getNumber("allocs"); A && *A >= 0 && *A < 1e13)
+        Old.Allocs = std::llround(*A * 1000);
       if (const llvm::json::Array *Samples = B->getArray("samples"))
         for (const llvm::json::Value &S : *Samples)
           if (auto T = S.getAsNumber(); T && *T >= 0 && *T < 1e13 &&
@@ -271,6 +286,7 @@ void compare(Bench &B, const std::map<std::string, Baseline> &Old) {
   if (It == Old.end() || It->second.Ps <= 0 || B.M.Status != "ok")
     return;
   B.Before = It->second.Ps;
+  B.BeforeAllocs = It->second.Allocs;
   int64_t Diff = B.Ps - B.Before;
   int64_t Abs = Diff < 0 ? -Diff : Diff;
   std::vector<int64_t> Now = samplesOf(B.Samples);
@@ -360,9 +376,13 @@ bool runUnit(const Options &O, std::vector<Bench> &Benches) {
                     std::to_string(Status) + ")";
       B.Samples.clear();
       B.Iters.clear();
+      B.Allocs.clear();
+      B.Bytes.clear();
     } else {
       B.Samples.clear();
       B.Iters.clear();
+      B.Allocs.clear();
+      B.Bytes.clear();
     }
   return true;
 }
@@ -383,9 +403,14 @@ std::string jsonOf(const Options &O, const std::vector<Bench> &All,
       Out += ",";
     First = false;
     Out += "{";
+    if (!B.Allocs.empty())
+      Out += "\"allocs\":" + B.Allocs + ",";
     if (B.Verdict)
-      Out += "\"before\":" + fixed(B.Before, 3) + ",\"change\":" +
-             (B.Change < 0 ? "-" : "") +
+      Out += "\"before\":" + fixed(B.Before, 3) + ",";
+    if (!B.Bytes.empty())
+      Out += "\"bytes\":" + B.Bytes + ",";
+    if (B.Verdict)
+      Out += std::string("\"change\":") + (B.Change < 0 ? "-" : "") +
              fixed(B.Change < 0 ? -B.Change : B.Change, 1) + ",";
     Out += "\"file\":" + quoted(B.M.File);
     if (!B.Iters.empty())
@@ -562,10 +587,11 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
   if (Table && !Units.empty()) {
     llvm::outs() << padRight("bench", Width);
     if (O.Compare.empty())
-      llvm::outs() << padLeft("time/op", 11) << padLeft("spread", 11) << "\n";
+      llvm::outs() << padLeft("time/op", 11) << padLeft("spread", 11)
+                   << padLeft("allocs/op", 11) << padLeft("B/op", 11) << "\n";
     else
       llvm::outs() << padLeft("before", 11) << padLeft("now", 11)
-                   << "  change\n";
+                   << padLeft("allocs/op", 13) << "  change\n";
   }
   std::vector<Bench> All;
   unsigned Passed = 0, Failed = 0, Slower = 0;
@@ -594,11 +620,23 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
                                  : signedPercent(B.Change) + "%";
           llvm::outs() << padRight(fullName(B), Width)
                        << padLeft(B.Verdict ? shownTime(B.Before) : "-", 11)
-                       << padLeft(shownTime(B.Ps), 11) << "  " << What << "\n";
+                       << padLeft(shownTime(B.Ps), 11)
+                       << padLeft(B.BeforeAllocs >= 0 &&
+                                          B.BeforeAllocs !=
+                                              thousandths(B.Allocs)
+                                      ? shownCount(B.BeforeAllocs) + " -> " +
+                                            shownCount(thousandths(B.Allocs))
+                                      : shownCount(thousandths(B.Allocs)),
+                                  13)
+                       << "  " << What << "\n";
         } else if (B.M.Status == "ok")
           llvm::outs() << padRight(fullName(B), Width)
                        << padLeft(shownTime(B.Ps), 11)
                        << padLeft("+/-" + fixed((B.Spread + 50) / 100, 1) + "%",
+                                  11)
+                       << padLeft(shownCount(thousandths(B.Allocs)), 11)
+                       << padLeft(std::to_string(
+                                      (thousandths(B.Bytes) + 500) / 1000),
                                   11)
                        << "\n";
         else

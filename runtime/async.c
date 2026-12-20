@@ -1354,6 +1354,7 @@ static int64_t round16(int64_t n) { return (n + 15) & ~(int64_t)15; }
 PasTask *__pas_task_new(const PasDynInfo *info, int64_t args_size,
                         void (*entry)(PasTask *), void (*args_fini)(void *)) {
   int64_t rs = info ? round16(info->elem_size) : 0;
+  PAS_COUNT_ALLOC(sizeof(PasTask) + (size_t)rs + (size_t)args_size);
   PasTask *t = calloc(1, sizeof(PasTask) + (size_t)rs + (size_t)args_size);
   if (!t)
     __pas_runtime_error("out of memory for a task");
@@ -3475,6 +3476,7 @@ extern void *const __pas_iteratorstop_vmt[7];
 PasGen *__pas_gen_new(const PasDynInfo *info, int64_t args_size,
                       void (*entry)(PasGen *), void (*args_fini)(void *)) {
   int64_t vs = round16(info->elem_size);
+  PAS_COUNT_ALLOC(sizeof(PasGen) + (size_t)vs + (size_t)args_size);
   PasGen *g = calloc(1, sizeof(PasGen) + (size_t)vs + (size_t)args_size);
   if (!g)
     __pas_runtime_error("out of memory for an iterator");

@@ -30,7 +30,7 @@ begin
 end;
 
 begin
-  // CHECK: p3bench: ok demo.Multiply ns={{[0-9]+\.[0-9]+}} mad={{[0-9]+\.[0-9]+}} iters={{[0-9]+}} samples={{[0-9.]+,[0-9.]+,[0-9.]+$}}
+  // CHECK: p3bench: ok demo.Multiply ns={{[0-9]+\.[0-9]+}} mad={{[0-9]+\.[0-9]+}} iters={{[0-9]+}} allocs={{[0-9.]+}} bytes={{[0-9.]+}} samples={{[0-9.]+,[0-9.]+,[0-9.]+$}}
   // CHECK-NEXT: p3bench: ok demo.Join ns=
   // a call that takes longer than a sample's share is timed once, and its
   // time is at least what it slept (nanoseconds)

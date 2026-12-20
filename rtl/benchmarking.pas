@@ -3,6 +3,9 @@
   operation. RunBench doubles the number of calls until a batch takes long
   enough, then takes samples and writes their median time per call (ns) and
   their spread (the median absolute deviation, in percent of the median).
+  Then it calls the procedure some more, counting what the runtime allocates:
+  blocks and bytes per call (strings and dynamic arrays too; not what C
+  libraries allocate).
 
   The optimizer removes work whose result nobody uses and does work on
   constants when compiling: Keep(x) says that x is used, and Opaque(x) is x
@@ -49,6 +52,8 @@ const
 
 procedure rt_keep(p: pointer); cdecl; external name '__pas_bench_keep';
 function rt_tick_ns: Int64; cdecl; external name '__pas_sys_tick_ns';
+procedure rt_count_start; cdecl; external name '__pas_alloc_count_start';
+procedure rt_count_stop(out_: pointer); cdecl; external name '__pas_alloc_count_stop';
 
 var
   failed: longint;
@@ -212,7 +217,8 @@ end;
 
 procedure measure(const name: string; proc: TBenchProc);
 var
-  n, t, perSample, enough: Int64;
+  n, t, perSample, enough, calls: Int64;
+  counted: array[0..1] of Int64;
   samples, sorted, off: array of double;
   i: longint;
   med, mad: double;
@@ -255,8 +261,15 @@ begin
   mad := 0;
   if med > 0 then
     mad := median(off) / med * 100;
+  calls := n;
+  if calls > 100 then
+    calls := 100;
+  rt_count_start;
+  batch(proc, calls);
+  rt_count_stop(@counted);
   writeln('p3bench: ok ', name, ' ns=', num(med), ' mad=', num(mad),
-          ' iters=', n, ' samples=', all);
+          ' iters=', n, ' allocs=', num(counted[0] / calls),
+          ' bytes=', num(counted[1] / calls), ' samples=', all);
 end;
 
 procedure RunBench(const name: string; proc: TBenchProc);
