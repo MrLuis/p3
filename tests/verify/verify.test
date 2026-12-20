@@ -24,7 +24,7 @@
 ; CHECK-NEXT: when a = {{-?[0-9]+}}, b = {{-?[0-9]+}}
 ; CHECK: bugs.pas:{{[0-9]+}}:{{[0-9]+}}: failed   Quot: division by zero
 ; CHECK-NEXT: when a = {{-?[0-9]+}}, b = 0
-; CHECK: bugs.pas:{{[0-9]+}}: unknown  Spin: a 'while' loop (line {{[0-9]+}})
+; CHECK: bugs.pas:{{[0-9]+}}: unknown  Spin: a 'case' statement (line {{[0-9]+}})
 ; CHECK: assumed: parameters and globals start with values of their types
 ; CHECK: p3 verify: 0 proved, 3 failed, 1 unknown
 
@@ -54,7 +54,7 @@ end;
 
 procedure Spin(n: Integer);
 begin
-  while n > 0 do n := n - 1;
+  case n of 1: n := 0; end;
 end;
 
 begin

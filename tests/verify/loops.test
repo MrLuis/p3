@@ -1,0 +1,156 @@
+; Loops: the invariant where the loop goes round, decreases for whether it
+; ends, and nothing else known of what it writes.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify %t/l.pas | FileCheck %s
+; RUN: not %p3-project verify --json %t/l.pas | FileCheck %s --check-prefix=JSON
+
+; CHECK: proved   Count (7 checks); ends
+; CHECK: proved   Root ({{[0-9]+}} checks); ends
+; CHECK: proved   NoMeasure ({{[0-9]+}} checks); may not end: a loop without decreases (line {{[0-9]+}})
+; CHECK: failed   Stuck: decreases may not get smaller: the loop may not end
+; CHECK: failed   NoInvariant: overflow in Inc
+; CHECK: proved   SumTo ({{[0-9]+}} checks); ends
+; CHECK: proved   Down (2 checks); ends
+; CHECK: proved   Find ({{[0-9]+}} checks); ends
+; CHECK: failed   Wrong: the invariant may not be kept by the loop
+; CHECK: failed   Kills: ensures
+
+; JSON: "checks":7,"ends":true,{{.*}}"name":"Count"
+; JSON: "ends":false,"endsReason":"a loop without decreases (line {{[0-9]+}})",{{.*}}"name":"NoMeasure"
+
+;--- l.pas
+program l;
+var g: Integer;
+
+function Count(n: Integer): Integer;
+  requires (n >= 0) and (n < 1000);
+  ensures Result = n;
+var i: Integer;
+begin
+  i := 0;
+  while i < n do
+  begin
+    invariant (i >= 0) and (i <= n);
+    decreases n - i;
+    Inc(i);
+  end;
+  Count := i;
+end;
+
+function Root(n: Integer): Integer;
+  requires (n >= 0) and (n < 10000);
+  ensures (Result * Result <= n) and ((Result + 1) * (Result + 1) > n);
+var lo, hi, mid: Integer;
+begin
+  lo := 0; hi := n + 1;
+  while hi - lo > 1 do
+  begin
+    invariant (0 <= lo) and (lo < hi) and (hi <= n + 1);
+    invariant (lo * lo <= n) and (hi * hi > n);
+    decreases hi - lo;
+    mid := lo + (hi - lo) div 2;
+    if mid * mid <= n then lo := mid else hi := mid;
+  end;
+  Root := lo;
+end;
+
+function NoMeasure(n: Integer): Integer;
+  requires (n >= 0) and (n < 1000);
+  ensures Result = n;
+var i: Integer;
+begin
+  i := 0;
+  while i < n do
+  begin
+    invariant (i >= 0) and (i <= n);
+    Inc(i);
+  end;
+  NoMeasure := i;
+end;
+
+procedure Stuck(n: Integer);
+var i: Integer;
+begin
+  i := 0;
+  while i < n do
+  begin
+    decreases n - i;
+  end;
+end;
+
+procedure NoInvariant(n: Integer);
+  requires (n >= 0) and (n < 100);
+var i, x: Integer;
+begin
+  x := 1;
+  for i := 1 to n do
+    Inc(x);
+end;
+
+function SumTo(n: Integer): Integer;
+  requires (n >= 0) and (n <= 100);
+  ensures (Result >= 0) and (Result <= 100 * n);
+var i, s: Integer;
+begin
+  s := 0;
+  for i := 1 to n do
+  begin
+    invariant (s >= 0) and (s <= 100 * (i - 1));
+    s := s + i;
+  end;
+  SumTo := s;
+end;
+
+function Down(n: Integer): Integer;
+  requires (n >= 0) and (n <= 100);
+  ensures Result = 0;
+var i, last: Integer;
+begin
+  last := 0;
+  for i := n downto 1 do
+    last := i - 1;
+  Down := last;
+end;
+
+function Find(n, key: Integer): Integer;
+  requires (n >= 0) and (n <= 100);
+  ensures (Result = -1) or (Result = key);
+var i: Integer;
+begin
+  Find := -1;
+  i := 0;
+  repeat
+    invariant (i >= 0) and (i <= n);
+    invariant Result = -1;
+    decreases n - i;
+    if i = n then break;
+    if i = key then begin Find := i; break; end;
+    Inc(i);
+    continue;
+  until false;
+end;
+
+procedure Wrong(n: Integer);
+  requires (n >= 0) and (n < 100);
+var i, s: Integer;
+begin
+  s := 0;
+  for i := 1 to n do
+  begin
+    invariant s <= 3;
+    s := s + 1;
+  end;
+end;
+
+procedure Kills;
+  requires g = 5;
+  ensures g = 5;
+var i: Integer;
+  procedure Z; begin g := 0; end;
+begin
+  for i := 1 to 3 do Z;
+end;
+
+begin
+end.

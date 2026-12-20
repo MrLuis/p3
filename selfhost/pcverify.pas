@@ -46,6 +46,23 @@ type
     text: string;
   end;
   { what a parameter or the result of a callee stands for }
+  { control at a point: its condition and the variables there }
+  PFlow = ^TFlow;
+  TFlow = record
+    at: string;
+    now: TPtrList; { of PStr }
+  end;
+  { the Breaks and Continues of the loop being encoded }
+  PLoop = ^TLoop;
+  TLoop = record
+    breaks, continues: TPtrList; { of PFlow }
+  end;
+  { a variable a loop writes }
+  PWrite = ^TWrite;
+  TWrite = record
+    loop: PNode;
+    decl: PDecl;
+  end;
   PBinding = ^TBinding;
   TBinding = record
     decl: PDecl;
@@ -80,10 +97,18 @@ var
     known before it (encoded again, with preload) }
   changesAll: boolean;
   preload: TPtrList;         { of PDecl }
+  { the variables each loop writes: what an earlier encoding found (known),
+    and what this one finds (writes) }
+  known_, writes: TPtrList;  { of PWrite }
+  haveKnown, hasLoops: boolean;
+  recording: TPtrList;       { of the loops (PNode) being encoded }
+  loops: TPtrList;           { of PLoop }
+  noEnd: string;             { why the routine may not end }
 
 function expr(e: PNode): string; forward;
 procedure stmt(s: PNode); forward;
 function target(e: PNode): longint; forward;
+function flow: PFlow; forward;
 
 function locLine(loc: TLoc): longint;
 var
@@ -465,6 +490,42 @@ begin
     listAdd(dst, listGet(src, i));
 end;
 
+function writes_(const list: TPtrList; loop: PNode; d: PDecl): boolean;
+var
+  i: longint;
+begin
+  writes_ := false;
+  for i := 0 to list.count - 1 do
+    if (PWrite(listGet(list, i))^.loop = loop) and
+       (PWrite(listGet(list, i))^.decl = d) then
+      exit(true);
+end;
+
+procedure written(i: longint);
+var
+  k: longint;
+  w: PWrite;
+  loop: PNode;
+begin
+  for k := 0 to recording.count - 1 do
+  begin
+    loop := PNode(listGet(recording, k));
+    if not writes_(writes, loop, varAt(i)^.decl) then
+    begin
+      new(w);
+      w^.loop := loop;
+      w^.decl := varAt(i)^.decl;
+      listAdd(writes, w);
+    end;
+  end;
+end;
+
+procedure mayNotEnd(const why: string);
+begin
+  if noEnd = '' then
+    noEnd := why;
+end;
+
 { A new constant for the variable, equal to term. }
 procedure assign(i: longint; const term: string);
 var
@@ -472,6 +533,7 @@ var
 begin
   if path = 'false' then
     exit;
+  written(i);
   c := declare(nameStr(varAt(i)^.decl^.ident.name), varAt(i)^.values.sort);
   assume(app('=', c, term));
   setCurrent(i, c);
@@ -537,25 +599,31 @@ begin
 end;
 
 { The variable has some value of its type from here on. }
-procedure forget(i: longint; isOut: boolean);
+procedure forget(i: longint);
 var
   c, was: string;
-  range_: TValues;
+  v: TValues;
   d: PDecl;
+  maybe: boolean;
 begin
   if path = 'false' then
     exit;
-  { (a local, or an out parameter, may hold any bits yet if the callee did not
-    assign it) }
-  range_ := varAt(i)^.values;
+  { a local may hold any bits yet: it is of its type after if it was before
+    (stores are checked) }
+  v := varAt(i)^.values;
   d := varAt(i)^.decl;
-  if (range_.sort = sortInt) and (range_.bits = 0) and
-     (isOut or ((d^.owner = cur) and not isParamDecl(d))) then
-    range_ := integerValues(64, true);
+  maybe := (v.sort = sortInt) and (v.bits = 0) and (d^.owner = cur) and
+           not isParamDecl(d);
+  written(i);
   was := current(i);
   c := declare(nameStr(varAt(i)^.decl^.ident.name), varAt(i)^.values.sort);
-  if varAt(i)^.values.sort = sortInt then
-    assume(within(c, range_));
+  if v.sort = sortInt then
+    if maybe then
+      assume(within(c, integerValues(64, true)))
+    else
+      assume(within(c, v));
+  if maybe then
+    assume(app('=>', within(was, v), within(c, v)));
   if path <> 'true' then { (as it was where the call is not made) }
     assume(app('=>', app1('not', path), app('=', c, was)));
   setCurrent(i, c);
@@ -912,7 +980,7 @@ begin
     if k < 0 then
       exit;
     mayModify(d, loc);
-    forget(k, false);
+    forget(k);
   end;
   if not changes then { anything outside it }
   begin
@@ -922,7 +990,7 @@ begin
       d := varAt(k)^.decl;
       if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
          ((d^.init <> nil) and not d^.isInitVar) then
-        forget(k, false);
+        forget(k);
     end;
     hasModifies := false;
     for i := 0 to cur^.contracts.count - 1 do
@@ -934,7 +1002,7 @@ begin
   end;
   for n := 0 to byCount - 1 do
   begin
-    forget(byVar[n], byParam[n]^.isOut);
+    forget(byVar[n]);
     bind(values, byParam[n], current(byVar[n]));
   end;
 
@@ -967,15 +1035,18 @@ begin
       exit;
     assume(implies(path, goal));
   end;
+  if f = cur then
+    mayNotEnd('a recursive call');
   if promises or changes then
-  begin
-    known := false;
-    for i := 0 to trusted.count - 1 do
-      if PStr(listGet(trusted, i))^.text = name then
-        known := true;
-    if not known then
-      listAdd(trusted, newStr(name));
-  end;
+    v := 'the contract of ' + name + ' holds, and it returns'
+  else
+    v := name + ' returns';
+  known := false;
+  for i := 0 to trusted.count - 1 do
+    if PStr(listGet(trusted, i))^.text = v then
+      known := true;
+  if not known then
+    listAdd(trusted, newStr(v));
   invoke := result_name;
 end;
 
@@ -1169,6 +1240,7 @@ end;
 
 procedure callProcedure(s: PNode);
 var
+  loop: PLoop;
   d: PDecl;
   name, v, by, was, n: string;
   at: TLoc;
@@ -1194,6 +1266,21 @@ begin
   if s^.args.count > 0 then
     arg := PNode(listGet(s^.args, 0));
   case d^.builtin of
+    bkBreak, bkContinue:
+      begin
+        if loops.count = 0 then
+        begin
+          unsupported('''' + name + ''' here', at);
+          exit;
+        end;
+        loop := PLoop(listGet(loops, loops.count - 1));
+        if d^.builtin = bkBreak then
+          listAdd(loop^.breaks, flow)
+        else
+          listAdd(loop^.continues, flow);
+        path := 'false';
+      end;
+    bkLoopInvariant, bkLoopDecreases: ; { (with their loop) }
     bkExit:
       begin
         if arg <> nil then
@@ -1329,6 +1416,420 @@ begin
   end;
 end;
 
+function flow: PFlow;
+var
+  f: PFlow;
+begin
+  new(f);
+  f^.at := path;
+  copyState(state, f^.now);
+  flow := f;
+end;
+
+{ Control is where it came from any of flows (no two at once). }
+procedure join(const flows: TPtrList);
+var
+  live: TPtrList; { of PFlow }
+  i, k: longint;
+  f, lastFlow: PFlow;
+  term, any, n: string;
+  same: boolean;
+begin
+  listInit(live);
+  for i := 0 to flows.count - 1 do
+  begin
+    f := PFlow(listGet(flows, i));
+    if f^.at <> 'false' then
+      listAdd(live, f);
+  end;
+  if live.count = 0 then
+  begin
+    path := 'false';
+    exit;
+  end;
+  lastFlow := PFlow(listGet(live, live.count - 1));
+  path := lastFlow^.at;
+  copyState(lastFlow^.now, state);
+  if live.count = 1 then
+    exit;
+  for i := 0 to vars.count - 1 do
+  begin
+    term := stateAt(lastFlow^.now, i);
+    same := true;
+    for k := 0 to live.count - 1 do
+      if stateAt(PFlow(listGet(live, k))^.now, i) <> term then
+        same := false;
+    if same then
+    begin
+      setCurrent(i, term);
+      continue;
+    end;
+    for k := live.count - 2 downto 0 do
+    begin
+      f := PFlow(listGet(live, k));
+      term := '(ite ' + f^.at + ' ' + stateAt(f^.now, i) + ' ' + term + ')';
+    end;
+    n := declare(nameStr(varAt(i)^.decl^.ident.name), varAt(i)^.values.sort);
+    assume(app('=', n, term));
+    setCurrent(i, n);
+  end;
+  any := PFlow(listGet(live, 0))^.at;
+  for k := 1 to live.count - 1 do
+    any := app('or', any, PFlow(listGet(live, k))^.at);
+  n := declare('path', sortBool);
+  assume(app('=', n, any));
+  path := n;
+end;
+
+function isClause(s: PNode): boolean;
+begin
+  isClause := false;
+  if (s^.kind = nkProcCall) and (s^.callDecl <> nil) then
+    if s^.callDecl^.kind = dkBuiltin then
+      isClause := s^.callDecl^.builtin in [bkLoopInvariant, bkLoopDecreases];
+end;
+
+function isMeasure(s: PNode): boolean;
+begin
+  isMeasure := s^.callDecl^.builtin = bkLoopDecreases;
+end;
+
+{ The invariant and decreases clauses at the start of a loop's body. }
+procedure clauses(const body: TPtrList; var cs: TPtrList);
+var
+  i: longint;
+begin
+  listInit(cs);
+  for i := 0 to body.count - 1 do
+  begin
+    if not isClause(PNode(listGet(body, i))) then
+      break;
+    listAdd(cs, listGet(body, i));
+  end;
+end;
+
+procedure bodyStatements(s: PNode; var body: TPtrList);
+var
+  i: longint;
+begin
+  listInit(body);
+  if s = nil then
+    exit;
+  if s^.kind = nkCompound then
+    for i := 0 to s^.stmts.count - 1 do
+      listAdd(body, listGet(s^.stmts, i))
+  else
+    listAdd(body, s);
+end;
+
+function clauseArg(c: PNode): PNode;
+begin
+  clauseArg := PNode(listGet(c^.args, 0));
+end;
+
+{ A clause as a term; the checks inside it are made where it is run. }
+function clauseValue(c: PNode): string;
+begin
+  quiet := true;
+  inClause := true;
+  clauseValue := expr(clauseArg(c));
+  quiet := false;
+  inClause := false;
+end;
+
+procedure checkInvariants(const cs: TPtrList; const message: string);
+var
+  i: longint;
+  c: PNode;
+  v: string;
+begin
+  for i := 0 to cs.count - 1 do
+  begin
+    c := PNode(listGet(cs, i));
+    if not isMeasure(c) then
+    begin
+      v := clauseValue(c);
+      check(v, message, c^.b);
+    end;
+  end;
+end;
+
+procedure startLoop(s: PNode);
+var
+  l: PLoop;
+begin
+  new(l);
+  listInit(l^.breaks);
+  listInit(l^.continues);
+  listAdd(loops, l);
+end;
+
+{ Some iteration: what the loop writes is anything. }
+procedure forgetWritten(s: PNode; keep: longint);
+var
+  i: longint;
+begin
+  if not haveKnown then
+    exit;
+  for i := 0 to vars.count - 1 do
+    if (i <> keep) and writes_(known_, s, varAt(i)^.decl) then
+      forget(i);
+end;
+
+{ while and repeat. The invariant is checked on entry and where the loop goes
+  round again; between, everything the loop writes is anything the invariant
+  allows. }
+procedure conditionalLoop(s: PNode);
+var
+  isWhile, anyMeasure: boolean;
+  cond, c: PNode;
+  body, cs, measures, measureClauses: TPtrList;
+  i, fid, line, col: longint;
+  v, m, cv: string;
+  out_: PFlow;
+  loop: PLoop;
+begin
+  isWhile := s^.kind = nkWhile;
+  if isWhile then
+  begin
+    cond := s^.cond;
+    bodyStatements(s^.thenStmt, body);
+  end
+  else
+  begin
+    cond := s^.untilCond;
+    listInit(body);
+    for i := 0 to s^.stmts.count - 1 do
+      listAdd(body, listGet(s^.stmts, i));
+  end;
+  clauses(body, cs);
+  hasLoops := true;
+  anyMeasure := false;
+  for i := 0 to cs.count - 1 do
+    if isMeasure(PNode(listGet(cs, i))) then
+      anyMeasure := true;
+  if not anyMeasure then
+  begin
+    smPresumed(s^.b, fid, line, col);
+    mayNotEnd('a loop without decreases (line ' + intToStr(line) + ')');
+  end;
+
+  checkInvariants(cs, 'the invariant may not hold on entry');
+  listAdd(recording, s);
+  forgetWritten(s, -1);
+  for i := 0 to cs.count - 1 do
+  begin
+    c := PNode(listGet(cs, i));
+    if not isMeasure(c) then
+    begin
+      v := clauseValue(c);
+      assume(implies(path, v));
+    end;
+  end;
+
+  out_ := flow;
+  out_^.at := 'false';
+  if isWhile then
+  begin
+    v := expr(cond);
+    if failed then
+      exit;
+    cv := declare('cond', sortBool);
+    assume(app('=', cv, v));
+    out_ := flow;
+    out_^.at := both(path, app1('not', cv));
+    path := both(path, cv);
+  end;
+
+  { an iteration starts: the clauses are run }
+  listInit(measures);
+  listInit(measureClauses);
+  for i := 0 to cs.count - 1 do
+  begin
+    c := PNode(listGet(cs, i));
+    inClause := true;
+    v := expr(clauseArg(c));
+    inClause := false;
+    if failed then
+      exit;
+    if not isMeasure(c) then
+      continue;
+    m := declare('measure', sortInt);
+    assume(app('=', m, v));
+    check(app('>=', m, '0'), 'decreases may be negative: the loop may not end',
+          c^.b);
+    listAdd(measures, newStr(m));
+    listAdd(measureClauses, c);
+  end;
+
+  startLoop(s);
+  for i := 0 to body.count - 1 do
+    stmt(PNode(listGet(body, i)));
+  loop := PLoop(listGet(loops, loops.count - 1));
+  loops.count := loops.count - 1;
+  if failed then
+    exit;
+  listAdd(loop^.continues, flow);
+  join(loop^.continues);
+
+  if not isWhile then
+  begin
+    v := expr(cond);
+    if failed then
+      exit;
+    cv := declare('cond', sortBool);
+    assume(app('=', cv, v));
+    out_ := flow;
+    out_^.at := both(path, cv);
+    path := both(path, app1('not', cv));
+  end;
+  recording.count := recording.count - 1;
+
+  { round again }
+  checkInvariants(cs, 'the invariant may not be kept by the loop');
+  for i := 0 to measures.count - 1 do
+  begin
+    c := PNode(listGet(measureClauses, i));
+    v := clauseValue(c);
+    check(app('<', v, PStr(listGet(measures, i))^.text),
+          'decreases may not get smaller: the loop may not end', c^.b);
+  end;
+  listAdd(loop^.breaks, out_);
+  join(loop^.breaks);
+end;
+
+{ The invariants of a for loop with its counter at counter: checked where
+  given holds (message <> ''), or assumed. }
+procedure forInvariants(const cs: TPtrList; d: PDecl;
+                        const counter, given, message: string);
+var
+  i: longint;
+  c: PNode;
+  t: string;
+begin
+  for i := 0 to cs.count - 1 do
+  begin
+    c := PNode(listGet(cs, i));
+    if isMeasure(c) then
+      continue;
+    quiet := true;
+    inClause := true;
+    listInit(bound);
+    bind(bound, d, counter);
+    t := expr(clauseArg(c));
+    listInit(bound);
+    quiet := false;
+    inClause := false;
+    if message <> '' then
+      check(implies(given, t), message, c^.b)
+    else
+      assume(implies(path, t));
+  end;
+end;
+
+{ for: the same, the counter one of the values between the bounds. After the
+  last iteration, the state is the one it leaves. }
+procedure forLoop(s: PNode);
+var
+  from, to_, a, b, runs, le, k, next: string;
+  i, n: longint;
+  d: PDecl;
+  v, fromV, toV: TValues;
+  body, cs: TPtrList;
+  skipped, done: PFlow;
+  loop: PLoop;
+  c: PNode;
+begin
+  hasLoops := true;
+  from := expr(s^.forInit);
+  if failed then
+    exit;
+  to_ := expr(s^.forFinal);
+  if failed then
+    exit;
+  i := target(s^.forVar);
+  if i < 0 then
+    exit;
+  d := varAt(i)^.decl;
+  v := varAt(i)^.values;
+  fromV := valuesOf(s^.forInit^.typ);
+  toV := valuesOf(s^.forFinal^.typ);
+  if (v.sort <> sortInt) or (fromV.sort <> sortInt) or
+     (toV.sort <> sortInt) then
+  begin
+    unsupported('a ''for'' loop over these values', s^.b);
+    exit;
+  end;
+  mayModify(d, s^.b);
+  a := declare('from', sortInt);
+  b := declare('to', sortInt);
+  assume(app('=', a, from));
+  assume(app('=', b, to_));
+  if s^.isDownto then
+    le := '>='
+  else
+    le := '<=';
+  runs := declare('runs', sortBool);
+  assume(app('=', runs, app(le, a, b)));
+
+  skipped := flow;
+  skipped^.at := both(path, app1('not', runs));
+  path := both(path, runs);
+  if exceeds(fromV, v) then
+    check(within(a, v), 'value out of range', s^.forInit^.b);
+  if exceeds(toV, v) then
+    check(within(b, v), 'value out of range', s^.forFinal^.b);
+
+  bodyStatements(s^.forBody, body);
+  clauses(body, cs);
+
+  forInvariants(cs, d, a, 'true', 'the invariant may not hold on entry');
+  listAdd(recording, s);
+  forgetWritten(s, i);
+  k := declare(nameStr(d^.ident.name), sortInt);
+  { (only where it runs: between bounds the wrong way round is nothing) }
+  assume(implies(path, app('and', app(le, a, k), app(le, k, b))));
+  setCurrent(i, k);
+  forInvariants(cs, d, k, 'true', '');
+  for n := 0 to cs.count - 1 do { (run as an iteration starts) }
+  begin
+    c := PNode(listGet(cs, n));
+    inClause := true;
+    next := expr(clauseArg(c));
+    inClause := false;
+  end;
+
+  startLoop(s);
+  for n := 0 to body.count - 1 do
+    stmt(PNode(listGet(body, n)));
+  loop := PLoop(listGet(loops, loops.count - 1));
+  loops.count := loops.count - 1;
+  recording.count := recording.count - 1;
+  if failed then
+    exit;
+  if (current(i) <> k) or (haveKnown and writes_(known_, s, d)) then
+  begin
+    unsupported('a ''for'' loop whose body changes its counter', s^.b);
+    exit;
+  end;
+  listAdd(loop^.continues, flow);
+  join(loop^.continues);
+
+  if s^.isDownto then
+    next := app('-', k, '1')
+  else
+    next := app('+', k, '1');
+  forInvariants(cs, d, next, app1('not', app('=', k, b)),
+                'the invariant may not be kept by the loop');
+  done := flow;
+  done^.at := both(path, app('=', k, b));
+  listAdd(loop^.breaks, done);
+  listAdd(loop^.breaks, skipped);
+  join(loop^.breaks);
+  { (the counter is not to be relied on after the loop) }
+  forget(i);
+end;
+
 procedure stmt(s: PNode);
 var
   i: longint;
@@ -1353,12 +1854,11 @@ begin
       end;
     nkIf: ifStatement(s);
     nkProcCall: callProcedure(s);
+    nkWhile, nkRepeat: conditionalLoop(s);
+    nkFor: forLoop(s);
   else
     begin
       case s^.kind of
-        nkWhile: what := 'a ''while'' loop';
-        nkRepeat: what := 'a ''repeat'' loop';
-        nkFor: what := 'a ''for'' loop';
         nkCase: what := 'a ''case'' statement';
         nkWith: what := 'a ''with'' statement';
         nkTry: what := 'a ''try'' statement';
@@ -1459,7 +1959,23 @@ var
     inEnsuresClause := false;
     inOld := false;
     changesAll := false;
+    listInit(writes);
+    hasLoops := false;
+    listInit(recording);
+    listInit(loops);
+    noEnd := '';
     encodeRoutine;
+  end;
+
+  procedure again;
+  var
+    k: longint;
+  begin
+    listInit(preload);
+    for k := 0 to vars.count - 1 do
+      listAdd(preload, varAt(k)^.decl);
+    bufFree(script);
+    encode;
   end;
 
 begin
@@ -1468,14 +1984,19 @@ begin
     name := nameStr(written^.methodClassName.spelling) + '.' + name;
   cur := f;
   listInit(preload);
+  haveKnown := false;
   encode;
-  if changesAll and not failed then
+  { a call that changes anything, and a loop, need what is met later: encode
+    again, knowing it }
+  if (changesAll or hasLoops) and not failed then
   begin
-    listInit(preload);
-    for i := 0 to vars.count - 1 do
-      listAdd(preload, varAt(i)^.decl);
-    bufFree(script);
-    encode;
+    again;
+    if hasLoops and not failed then
+    begin
+      copyState(writes, known_); { (a copy of the list) }
+      haveKnown := true;
+      again;
+    end;
   end;
   bufAdd(outText, '; routine ' + name + ' (line ' +
          intToStr(locLine(written^.loc)) + ')' + #10);
@@ -1485,6 +2006,10 @@ begin
     bufFree(script);
     exit;
   end;
+  if noEnd <> '' then
+    bufAdd(outText, '; ends: ' + noEnd + #10)
+  else if hasLoops then
+    bufAdd(outText, '; ends: yes' + #10);
   bufAdd(outText, '; assumes: parameters and globals start with values of ' +
                   'their types' + #10);
   if hasVarParams then
@@ -1492,8 +2017,7 @@ begin
   if usesNonLocals then
     bufAdd(outText, '; assumes: no other thread changes globals' + #10);
   for i := 0 to trusted.count - 1 do
-    bufAdd(outText, '; assumes: the contract of ' +
-           PStr(listGet(trusted, i))^.text + ' holds' + #10);
+    bufAdd(outText, '; assumes: ' + PStr(listGet(trusted, i))^.text + #10);
   bufAdd(outText, '(reset)' + #10 +
     '(set-option :produce-models true)' + #10 +
     '(set-logic ALL)' + #10 +

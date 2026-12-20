@@ -14,7 +14,7 @@ bank.pas:8:1: failed   Withdraw: ensures (line 5)
 bank.pas:10: proved   Mid (5 checks)
 bank.pas:20:17: failed   BadMid: overflow in '+'
     when lo = 1073741824, hi = 1073741824
-bank.pas:42: unknown  Loop: a 'while' loop (line 44)
+bank.pas:42: unknown  Pick: a 'case' statement (line 44)
 assumed: parameters and globals start with values of their types
 p3 verify: 1 proved, 2 failed, 1 unknown
 ```
@@ -39,7 +39,8 @@ A routine without `requires` is checked for every value of its parameters, so
 
 Numbers, Booleans, characters and enumerations; `:=`, `if`, `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Succ`, `Pred`, `Assert`; `requires`,
-`ensures`, `old`, `modifies`; calls of procedures and functions. Anything else makes its routine `unknown`; nothing is
+`ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
+`repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is
 skipped silently. That includes an operator mixing a `QWord` with a signed
 number, which compiled code does as unsigned.
 
@@ -63,6 +64,42 @@ procedure Count;
 
 Not supported yet: methods, procedural values, a global passed as a `var`
 argument, and calls inside contracts.
+
+## Loops
+
+A loop is not run. Its `invariant`s must hold when it is reached and after
+each time round; beyond that, nothing is known of the variables it changes.
+So say what the code after the loop needs:
+
+```pascal
+function Count(n: Integer): Integer;
+  requires (n >= 0) and (n < 1000);
+  ensures Result = n;
+var i: Integer;
+begin
+  i := 0;
+  while i < n do
+  begin
+    invariant (i >= 0) and (i <= n);   // also when the condition is false
+    decreases n - i;                   // why it ends
+    Inc(i);
+  end;
+  Result := i;
+end;
+```
+
+In a `for` loop the invariant speaks of the counter's next value: before the
+body, `s <= 100 * (i - 1)`; it need not hold past the last value.
+
+Whether a routine ends is reported apart from whether a check can fail:
+
+| | |
+|---|---|
+| `proved (7 checks); ends` | every `while` and `repeat` has a `decreases` that goes down |
+| `proved (4 checks); may not end: ...` | no check fails, but a loop has no `decreases`, or the routine calls itself |
+
+A routine that calls others ends only if they do, which is listed under
+`assumed`.
 
 ## Options
 
