@@ -158,11 +158,12 @@ bool isMeasure(const ProcCallStmt *S) {
 }
 
 /// An array of numbers, Booleans, characters or enumerations: static (Lo..Hi),
-/// open or dynamic (0..length-1).
+/// open or dynamic (0..length-1), or a string (characters 1..length).
 struct ArrayInfo {
   Values Elem;
-  bool Static = false, Dyn = false;
+  bool Static = false, Dyn = false, String = false;
   __int128 Lo = 0, Hi = -1;
+  int64_t Capacity = 2147483647; ///< a string's
   std::string sort() const { return "(Array Int " + Elem.Sort + ")"; }
 };
 
@@ -181,11 +182,34 @@ bool arrayOf(Type *T, ArrayInfo &A) {
   } else if (auto *D = llvm::dyn_cast_or_null<DynArrayType>(T)) {
     A.Dyn = true;
     Elem = D->getElementType();
+  } else if (auto *S = llvm::dyn_cast_or_null<ShortStringType>(T)) {
+    A.String = true;
+    A.Capacity = S->getMaxLength();
+  } else if (llvm::isa_and_nonnull<AnsiStringType>(T)) {
+    A.String = true;
   } else {
     return false;
   }
-  A.Elem = valuesOf(Elem);
+  A.Elem = A.String ? range(0, 255) : valuesOf(Elem);
   return !A.Elem.Sort.empty();
+}
+
+/// A record whose fields can be taken one by one: not a union, not one with
+/// variants, methods or operators.
+RecordType *recordOf(Type *T) {
+  auto *R = llvm::dyn_cast_or_null<RecordType>(T);
+  if (!R || R->getMemberTable() || R->isUnion() ||
+      (R->getFieldList() && R->getFieldList()->Variant))
+    return nullptr;
+  return R;
+}
+
+/// Are all its fields numbers, Booleans...: may it be copied as they are?
+bool plain(RecordType *R) {
+  for (FieldDecl *F : R->getAllFields())
+    if (valuesOf(F->getType()).Sort.empty())
+      return false;
+  return true;
 }
 
 /// An array as terms.
@@ -214,7 +238,16 @@ class Encoder {
     bool IsArray = false, IsLength = false;
     ArrayInfo A;
     int Length = -1; ///< the variable holding an array's length
+    const FieldDecl *Field = nullptr; ///< of a record variable
+    unsigned Part = 0; ///< 0: all of it, 1: its length, 2 + k: its field k
   };
+  /// The variables of each record's fields (-1: of a type not encoded).
+  llvm::DenseMap<const VarDecl *, llvm::SmallVector<int, 4>> Records;
+  /// What a callee's record parameter's fields stand for.
+  using FieldTerms =
+      llvm::DenseMap<std::pair<const VarDecl *, const FieldDecl *>,
+                     std::string>;
+  FieldTerms BoundField, OldBoundField;
   std::vector<Var> Vars; ///< in the order first met
   llvm::DenseMap<const VarDecl *, unsigned> VarIndex;
   /// The constant each is at, where not the initial one.
@@ -294,7 +327,7 @@ private:
 
   void written(unsigned I) {
     for (const Stmt *L : Recording)
-      Writes[L].insert({Vars[I].D, Vars[I].IsLength});
+      Writes[L].insert({Vars[I].D, Vars[I].Part});
   }
 
   void mayNotEnd(const std::string &Why) {
@@ -321,11 +354,13 @@ private:
     O.Column = P.Column;
     O.Message = Message;
     for (const Var &V : Vars)
-      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray)
+      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray) {
+        std::string Name = V.D->getName().Spelling.str();
+        if (V.Field)
+          Name += "." + V.Field->getName().Spelling.str();
         O.Inputs.push_back(
-            {V.IsLength ? "Length(" + V.D->getName().Spelling.str() + ")"
-                        : V.D->getName().Spelling.str(),
-             V.Initial});
+            {V.IsLength ? "Length(" + Name + ")" : Name, V.Initial});
+      }
     std::string Claim = implies(Path, Goal);
     for (size_t K = Quantified.size(); K-- > 0;)
       Claim = "(forall ((" + Quantified[K].first + " Int)) (=> " +
@@ -393,14 +428,68 @@ private:
       Values Range = integerValues(32, true);
       Range.Min = 0;
       Range.Lo = "0";
+      if (A.String) {
+        Range.Max = A.Capacity;
+        Range.Hi = unum(static_cast<uint64_t>(A.Capacity));
+      }
       assume(within(Length, Range));
-      if (Local && A.Dyn) // (a dynamic array starts empty)
+      // (a dynamic array and an ansistring start empty)
+      if (Local && (A.Dyn || (A.String && D->getType()->isAnsiString())))
         assume(app("=", Length, "0"));
       Vars[I].Length = static_cast<int>(Vars.size());
       Vars.push_back({D, Range, Length, "Int"});
       Vars.back().IsLength = true;
+      Vars.back().Part = 1;
     }
     return static_cast<int>(I);
+  }
+
+  /// The variables of a record's fields, declared when first met.
+  llvm::ArrayRef<int> fields(VarDecl *D, SourceLocation L) {
+    if (auto It = Records.find(D); It != Records.end())
+      return It->second;
+    llvm::SmallVector<int, 4> Indices;
+    RecordType *R = recordOf(D->getType());
+    if (D->getAbsolute() || D->isExternal()) {
+      unsupported("an absolute or external variable: '" +
+                      D->getName().Spelling.str() + "'",
+                  L);
+      return {};
+    }
+    bool Local =
+        D->getOwner() == Cur && !D->isParam() && !D->isTypedConst();
+    unsigned Part = 2;
+    for (FieldDecl *F : R->getAllFields()) {
+      Values V = valuesOf(F->getType());
+      if (V.Sort.empty()) {
+        Indices.push_back(-1);
+        ++Part;
+        continue;
+      }
+      std::string C = declare(
+          D->getName().Name.str() + "." + F->getName().Name.str(), V.Sort);
+      if (V.Sort == "Int") {
+        Values Start = V;
+        if ((Local || D->isOutParam()) && V.Bits == 0)
+          Start = integerValues(64, true);
+        assume(within(C, Start));
+      }
+      Indices.push_back(static_cast<int>(Vars.size()));
+      Vars.push_back({D, V, C, V.Sort});
+      Vars.back().Field = F;
+      Vars.back().Part = Part++;
+    }
+    if (D->getOwner() != Cur)
+      UsesNonLocals = true;
+    return Records[D] = Indices;
+  }
+
+  /// Declares a variable's constants, if it has any.
+  void meet(VarDecl *D, SourceLocation L) {
+    if (recordOf(D->getType()))
+      fields(D, L);
+    else
+      variable(D, L);
   }
 
   std::string current(unsigned I) const {
@@ -415,6 +504,8 @@ private:
 
   std::string baseName(unsigned I) const {
     std::string Name = Vars[I].D->getName().Name.str();
+    if (Vars[I].Field)
+      Name += "." + Vars[I].Field->getName().Name.str();
     return Vars[I].IsLength ? Name + ".len" : Name;
   }
 
@@ -519,6 +610,15 @@ private:
   std::string select(IndexExpr *E);
   std::string forAll(CallExpr *E);
   void assignArray(AssignStmt *A);
+  /// E as a string of at most Capacity characters: a variable, a literal or
+  /// a character.
+  bool stringValue(Expr *E, int64_t Capacity, ArrayTerm &T);
+  /// Whether Base names a record variable, and that variable.
+  VarDecl *recordName(Expr *Base);
+  /// The variable E.f is, or -1.
+  int field(FieldExpr *E);
+  std::string fieldValue(FieldExpr *E);
+  void assignRecord(AssignStmt *A);
   void assignElement(AssignStmt *A, IndexExpr *Target);
   std::string binary(BinaryExpr *E);
   std::string unary(UnaryExpr *E);
@@ -578,6 +678,8 @@ std::string Encoder::expr(Expr *E) {
   }
   if (auto *X = llvm::dyn_cast<IndexExpr>(E))
     return select(X);
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E))
+    return fieldValue(F);
   if (auto *B = llvm::dyn_cast<BinaryExpr>(E))
     return binary(B);
   if (auto *U = llvm::dyn_cast<UnaryExpr>(E))
@@ -631,7 +733,8 @@ std::string Encoder::element(const ArrayTerm &T, Expr *Index,
   if (failed())
     return "0";
   std::string In =
-      T.A.Static
+      T.A.String ? app("and", app("<=", "1", K), app("<=", K, T.Length))
+      : T.A.Static
           ? app("and", app("<=", range(T.A.Lo, T.A.Hi).Lo, K),
                 app("<=", K, range(T.A.Lo, T.A.Hi).Hi))
           : app("and", app("<=", "0", K), app("<", K, T.Length));
@@ -714,13 +817,113 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
   assign(I, "(store " + current(I) + " " + K + " " + Value + ")");
 }
 
-/// b := a, both whole arrays.
+bool Encoder::stringValue(Expr *E, int64_t Capacity, ArrayTerm &T) {
+  Expr *In = E;
+  while (auto *P = llvm::dyn_cast<ParenExpr>(In))
+    In = P->getInner();
+  T.A.String = true;
+  T.A.Elem = range(0, 255);
+  auto *S = llvm::dyn_cast<StringLiteralExpr>(In);
+  if (S && !S->isWideCharLiteral()) {
+    llvm::StringRef Text = S->getValue();
+    T.A.Capacity = static_cast<int64_t>(Text.size());
+    T.Term = declare("literal", T.A.sort());
+    for (size_t I = 0; I < Text.size(); ++I)
+      T.Term = "(store " + T.Term + " " + unum(I + 1) + " " +
+               unum(static_cast<unsigned char>(Text[I])) + ")";
+    T.Length = unum(Text.size());
+  } else if (E->getType()->isChar()) {
+    std::string C = expr(E);
+    if (failed())
+      return false;
+    T.A.Capacity = 1;
+    T.Term = "(store " + declare("literal", T.A.sort()) + " 1 " + C + ")";
+    T.Length = "1";
+  } else if (!array(E, T)) {
+    return false;
+  }
+  if (!T.A.String) {
+    unsupported("this string", E->getBeginLoc());
+    return false;
+  }
+  if (T.A.Capacity > Capacity) {
+    unsupported("a string that may be cut to fit", E->getBeginLoc());
+    return false;
+  }
+  return true;
+}
+
+VarDecl *Encoder::recordName(Expr *Base) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(Base))
+    Base = P->getInner();
+  auto *N = llvm::dyn_cast<NameRefExpr>(Base);
+  auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
+  if (!V || N->getWith() || !recordOf(V->getType()) || Base->getConversion())
+    return nullptr;
+  return V;
+}
+
+int Encoder::field(FieldExpr *E) {
+  VarDecl *V = recordName(E->getBase());
+  FieldDecl *F = E->getFieldDecl();
+  if (V && F) {
+    llvm::ArrayRef<FieldDecl *> All = recordOf(V->getType())->getAllFields();
+    llvm::ArrayRef<int> Indices = fields(V, E->getBeginLoc());
+    for (size_t K = 0; K < Indices.size(); ++K)
+      if (All[K] == F && Indices[K] >= 0)
+        return Indices[K];
+  }
+  unsupported("the field '" + E->getField().Spelling.str() + "'",
+              E->getBeginLoc());
+  return -1;
+}
+
+std::string Encoder::fieldValue(FieldExpr *E) {
+  VarDecl *V = recordName(E->getBase());
+  if (V && E->getFieldDecl()) {
+    if (auto It = BoundField.find({V, E->getFieldDecl()});
+        It != BoundField.end())
+      return It->second;
+  }
+  int I = field(E);
+  if (I < 0)
+    return "0";
+  if (InEnsures && !InOld && V->getOwner() == Cur &&
+      V->getVarKind() == VarDecl::ValueParam)
+    ParamsRead.insert(static_cast<unsigned>(I));
+  return current(static_cast<unsigned>(I));
+}
+
+/// b := a, both whole records.
+void Encoder::assignRecord(AssignStmt *A) {
+  VarDecl *From = recordName(A->getValue());
+  VarDecl *To = recordName(A->getTarget());
+  if (!From || !To || From->getType() != To->getType() ||
+      !plain(recordOf(To->getType()))) {
+    unsupported("assigning to this record", A->getTarget()->getBeginLoc());
+    return;
+  }
+  llvm::SmallVector<int, 4> Source(fields(From, A->getValue()->getBeginLoc()));
+  llvm::SmallVector<int, 4> Dest(fields(To, A->getTarget()->getBeginLoc()));
+  if (failed())
+    return;
+  mayModify(To, A->getTarget()->getBeginLoc());
+  for (size_t K = 0; K < Dest.size(); ++K)
+    assign(static_cast<unsigned>(Dest[K]),
+           current(static_cast<unsigned>(Source[K])));
+}
+
+/// b := a, both whole arrays or strings.
 void Encoder::assignArray(AssignStmt *A) {
   ArrayTerm From, To;
-  if (!array(A->getValue(), From) || !array(A->getTarget(), To))
+  if (!array(A->getTarget(), To))
+    return;
+  if (To.A.String ? !stringValue(A->getValue(), To.A.Capacity, From)
+                  : !array(A->getValue(), From))
     return;
   if (To.Index < 0 || From.A.Dyn != To.A.Dyn ||
-      From.A.Static != To.A.Static || From.A.sort() != To.A.sort() ||
+      From.A.String != To.A.String || From.A.Static != To.A.Static ||
+      From.A.sort() != To.A.sort() ||
       (To.A.Static && (From.A.Lo != To.A.Lo || From.A.Hi != To.A.Hi))) {
     unsupported("assigning to this array", A->getTarget()->getBeginLoc());
     return;
@@ -742,12 +945,14 @@ std::string Encoder::unary(UnaryExpr *E) {
     Now = OldState;
     Bound.swap(OldBound);
     BoundLength.swap(OldBoundLength);
+    BoundField.swap(OldBoundField);
     bool Was = InOld;
     InOld = true;
     std::string V = expr(E->getOperand());
     InOld = Was;
     Bound.swap(OldBound);
     BoundLength.swap(OldBoundLength);
+    BoundField.swap(OldBoundField);
     Now = Saved;
     return V;
   }
@@ -780,6 +985,24 @@ std::string Encoder::binary(BinaryExpr *E) {
     return "0";
   }
   BinaryOp Op = E->getOp();
+  // s = '' and s <> '': of the length
+  if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
+    auto Empty = [](Expr *X) {
+      auto *S = llvm::dyn_cast<StringLiteralExpr>(X);
+      return S && S->getValue().empty() && !S->isWideCharLiteral();
+    };
+    Expr *Other = Empty(E->getRHS())   ? E->getLHS()
+                  : Empty(E->getLHS()) ? E->getRHS()
+                                       : nullptr;
+    ArrayInfo Info;
+    if (Other && arrayOf(Other->getType(), Info) && Info.String) {
+      ArrayTerm T;
+      if (!array(Other, T))
+        return "0";
+      std::string None = app("=", T.Length, "0");
+      return Op == BinaryOp::Eq ? None : app("not", None);
+    }
+  }
   Values LV = valuesOf(E->getLHS()->getType());
   Values RV = valuesOf(E->getRHS()->getType());
   if (LV.Sort.empty() || RV.Sort.empty()) {
@@ -869,8 +1092,58 @@ std::string Encoder::invoke(RoutineDecl *Written,
     return "0";
   }
   llvm::DenseMap<const VarDecl *, std::string> Values_, Lengths;
-  std::vector<std::pair<const VarDecl *, unsigned>> ByVar;
+  struct VarArg {
+    const VarDecl *P;
+    const FieldDecl *Field;
+    unsigned I;
+  };
+  std::vector<VarArg> ByVar;
   llvm::SmallVector<unsigned, 2> ByConst;
+  FieldTerms Fields;
+  // A const argument is not copied: what the routine changes under another
+  // name must not be it.
+  auto ByReference = [&](const VarDecl *D, SourceLocation At) {
+    bool Outside = D->getOwner() != Cur || D->isTypedConst();
+    bool Changes = false, Lists = false;
+    for (const RoutineDecl::Contract &C : F->getContracts())
+      if (C.Modifies) {
+        Lists = true;
+        Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == D;
+      }
+    if ((Outside && (Changes || !Lists)) ||
+        (D->getOwner() == Cur && D->isCaptured() && F->getParent())) {
+      unsupported("passing '" + D->getName().Spelling.str() +
+                      "' by reference to '" + Name +
+                      "', which may also change it",
+                  At);
+      return false;
+    }
+    return true;
+  };
+  auto ByName = [&](const VarDecl *P, const FieldDecl *Field, unsigned I,
+                    SourceLocation At) {
+    const VarDecl *D = Vars[I].D;
+    if (D->getOwner() != Cur || D->isTypedConst()) {
+      unsupported("passing the global '" + D->getName().Spelling.str() +
+                      "' as a var parameter",
+                  At);
+      return false;
+    }
+    // (a nested routine reaches it by its own name too)
+    if (D->isCaptured() && F->getParent()) {
+      unsupported("passing '" + D->getName().Spelling.str() +
+                      "', which the routine also sees, as a var parameter",
+                  At);
+      return false;
+    }
+    for (const VarArg &Other : ByVar)
+      if (Other.I == I) {
+        unsupported("the same variable for two var parameters", At);
+        return false;
+      }
+    ByVar.push_back({P, Field, I});
+    return true;
+  };
   for (size_t K = 0; K < Args.size(); ++K) {
     const VarDecl *P = Params[K];
     Values PV = valuesOf(P->getType());
@@ -878,6 +1151,31 @@ std::string Encoder::invoke(RoutineDecl *Written,
     if (P->isConstRefParam()) { // (another name for a variable)
       unsupported("a constref parameter", A->getBeginLoc());
       return "0";
+    }
+    if (RecordType *R = recordOf(P->getType()); R && plain(R)) {
+      VarDecl *V = recordName(A);
+      if (!V || V->getType() != P->getType()) {
+        unsupported("this record argument", A->getBeginLoc());
+        return "0";
+      }
+      llvm::SmallVector<int, 4> Indices(fields(V, A->getBeginLoc()));
+      if (failed())
+        return "0";
+      if (P->isConstParam() && !ByReference(V, A->getBeginLoc()))
+        return "0";
+      for (size_t J = 0; J < Indices.size(); ++J) {
+        unsigned I = static_cast<unsigned>(Indices[J]);
+        const FieldDecl *Field = R->getAllFields()[J];
+        if (P->isVarParam()) {
+          if (!ByName(P, Field, I, A->getBeginLoc()))
+            return "0";
+          continue;
+        }
+        if (P->isConstParam())
+          ByConst.push_back(I);
+        Fields[{P, Field}] = current(I);
+      }
+      continue;
     }
     ArrayInfo PA;
     bool IsArray = PV.Sort.empty() && arrayOf(P->getType(), PA);
@@ -889,15 +1187,19 @@ std::string Encoder::invoke(RoutineDecl *Written,
     }
     ArrayTerm Arg;
     if (IsArray) {
-      if (!array(A, Arg))
+      bool Text = PA.String && !P->isVarParam();
+      if (Text ? !stringValue(A, PA.Capacity, Arg) : !array(A, Arg))
         return "0";
       // An open array takes another array as 0..length-1; a static one the
-      // same type. (A dynamic one can only be read through it.)
-      bool Fits = PA.sort() == Arg.A.sort() &&
-                  (PA.Static ? Arg.A.Static && Arg.A.Lo == PA.Lo &&
-                                   Arg.A.Hi == PA.Hi
-                             : (!Arg.A.Static || Arg.A.Lo == 0) &&
-                                   (!Arg.A.Dyn || P->isConstParam()));
+      // same type; a var string one of its capacity. (A dynamic array can
+      // only be read through an open one.)
+      bool Fits =
+          PA.sort() == Arg.A.sort() && PA.String == Arg.A.String &&
+          (PA.String ? !P->isVarParam() || PA.Capacity == Arg.A.Capacity
+           : PA.Static
+               ? Arg.A.Static && Arg.A.Lo == PA.Lo && Arg.A.Hi == PA.Hi
+               : (!Arg.A.Static || Arg.A.Lo == 0) &&
+                     (!Arg.A.Dyn || P->isConstParam()));
       if (!Fits) {
         unsupported("passing this array", A->getBeginLoc());
         return "0";
@@ -906,25 +1208,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
         Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
                                   : Arg.Length;
     }
-    // A const array is not copied: what the routine changes under another
-    // name must not be it.
     if (IsArray && P->isConstParam() && Arg.Index >= 0) {
-      const VarDecl *D = Arg.D;
-      bool Outside = D->getOwner() != Cur || D->isTypedConst();
-      bool Changes = false, Lists = false;
-      for (const RoutineDecl::Contract &C : F->getContracts())
-        if (C.Modifies) {
-          Lists = true;
-          Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == D;
-        }
-      if ((Outside && (Changes || !Lists)) ||
-          (D->getOwner() == Cur && D->isCaptured() && F->getParent())) {
-        unsupported("passing '" + D->getName().Spelling.str() +
-                        "' by reference to '" + Name +
-                        "', which may also change it",
-                    A->getBeginLoc());
+      if (!ByReference(Arg.D, A->getBeginLoc()))
         return "0";
-      }
       ByConst.push_back(static_cast<unsigned>(Arg.Index));
     }
     if (P->isVarParam()) {
@@ -934,27 +1220,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
           unsupported("assigning to this", A->getBeginLoc());
         return "0";
       }
-      const VarDecl *D = Vars[static_cast<unsigned>(I)].D;
-      if (D->getOwner() != Cur || D->isTypedConst()) {
-        unsupported("passing the global '" + D->getName().Spelling.str() +
-                        "' as a var parameter",
-                    A->getBeginLoc());
+      if (!ByName(P, nullptr, static_cast<unsigned>(I), A->getBeginLoc()))
         return "0";
-      }
-      // (a nested routine reaches it by its own name too)
-      if (D->isCaptured() && F->getParent()) {
-        unsupported("passing '" + D->getName().Spelling.str() +
-                        "', which the routine also sees, as a var parameter",
-                    A->getBeginLoc());
-        return "0";
-      }
-      for (auto &[Other, J] : ByVar)
-        if (J == static_cast<unsigned>(I)) {
-          unsupported("the same variable for two var parameters",
-                      A->getBeginLoc());
-          return "0";
-        }
-      ByVar.push_back({P, static_cast<unsigned>(I)});
     } else if (IsArray) {
       Values_[P] = Arg.Term;
     } else {
@@ -964,21 +1231,34 @@ std::string Encoder::invoke(RoutineDecl *Written,
       Values_[P] = convert(V, valuesOf(A->getType()), PV, A->getBeginLoc());
     }
   }
-  for (auto &[P, I] : ByVar) {
-    Values_[P] = current(I);
-    if (llvm::is_contained(ByConst, I)) {
+  // What the var arguments hold now, for the callee's contract to speak of.
+  auto Pass = [&] {
+    for (const VarArg &V : ByVar) {
+      if (V.Field) {
+        Fields[{V.P, V.Field}] = current(V.I);
+        continue;
+      }
+      Values_[V.P] = current(V.I);
+      if (int Length = Vars[V.I].Length; Length >= 0)
+        Lengths[V.P] = current(static_cast<unsigned>(Length));
+    }
+  };
+  Pass();
+  for (const VarArg &V : ByVar)
+    if (llvm::is_contained(ByConst, V.I)) {
       unsupported("the same variable for a var and a const parameter", L);
       return "0";
     }
-  }
 
   auto Clause = [&](const RoutineDecl::Contract &C) {
     Quiet = InClause = true;
     Bound = Values_;
     BoundLength = Lengths;
+    BoundField = Fields;
     std::string Goal = expr(C.Cond);
     Bound.clear();
     BoundLength.clear();
+    BoundField.clear();
     Quiet = InClause = false;
     return Goal;
   };
@@ -1002,17 +1282,27 @@ std::string Encoder::invoke(RoutineDecl *Written,
 
   // What the routine changes.
   State Before = Now;
-  llvm::DenseMap<const VarDecl *, std::string> Passed = Values_;
+  llvm::DenseMap<const VarDecl *, std::string> Passed = Values_,
+                                               PassedLengths = Lengths;
+  FieldTerms PassedFields = Fields;
   for (const RoutineDecl::Contract *C : Changes) {
     auto *D = llvm::cast<VarDecl>(
         llvm::cast<NameRefExpr>(C->Cond)->getDecl());
-    int I = variable(D, L);
-    if (I < 0)
+    llvm::SmallVector<int, 4> Indices;
+    if (recordOf(D->getType()))
+      Indices.assign(fields(D, L).begin(), fields(D, L).end());
+    else
+      Indices.push_back(variable(D, L));
+    if (failed())
       return "0";
     mayModify(D, L);
-    forget(static_cast<unsigned>(I));
-    if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
-      forget(static_cast<unsigned>(Length));
+    for (int I : Indices) {
+      if (I < 0)
+        continue;
+      forget(static_cast<unsigned>(I));
+      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
+        forget(static_cast<unsigned>(Length));
+    }
   }
   if (Changes.empty()) { // anything outside it
     ChangesAll = true;
@@ -1032,10 +1322,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
   for (unsigned I = 0; I < Vars.size(); ++I)
     if (Vars[I].IsArray && Vars[I].A.Dyn)
       forget(I);
-  for (auto &[P, I] : ByVar) {
-    forget(I);
-    Values_[P] = current(I);
+  for (const VarArg &V : ByVar) {
+    forget(V.I);
+    if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
+      if (Vars[V.I].A.String) // (an open array keeps its length)
+        forget(static_cast<unsigned>(Length));
   }
+  Pass();
 
   std::string Result;
   if (F->isFunction()) {
@@ -1055,11 +1348,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
       continue;
     OldState = Before;
     OldBound = Passed;
-    OldBoundLength = Lengths;
+    OldBoundLength = PassedLengths;
+    OldBoundField = PassedFields;
     std::string Goal = Clause(C);
     OldState.clear();
     OldBound.clear();
     OldBoundLength.clear();
+    OldBoundField.clear();
     if (failed())
       return "0";
     assume(implies(Path, Goal));
@@ -1086,7 +1381,8 @@ std::string Encoder::call(CallExpr *E) {
     ArrayInfo Info;
     if ((Kind == BuiltinKind::Length || Kind == BuiltinKind::Low ||
          Kind == BuiltinKind::High) &&
-        arrayOf(E->getArgs()[0]->getType(), Info)) {
+        arrayOf(E->getArgs()[0]->getType(), Info) &&
+        (Kind == BuiltinKind::Length || !Info.String)) {
       if (Info.Static) {
         Values Ix = range(Info.Lo, Info.Hi);
         if (Kind == BuiltinKind::Low)
@@ -1122,6 +1418,9 @@ std::string Encoder::call(CallExpr *E) {
   switch (B->getBuiltinKind()) {
   case BuiltinKind::Ord:
     return A.Sort == "Bool" ? "(ite " + V + " 1 0)" : V;
+  case BuiltinKind::Chr:
+    check(within(V, range(0, 255)), "'chr' argument out of range", At);
+    return V;
   case BuiltinKind::Odd:
     return app("=", app("mod", V, "2"), "1");
   case BuiltinKind::Abs:
@@ -1154,6 +1453,8 @@ std::string Encoder::call(CallExpr *E) {
 }
 
 int Encoder::target(Expr *E) {
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E))
+    return field(F);
   if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
         V && !N->getWith()) {
@@ -1299,6 +1600,10 @@ void Encoder::stmt(Stmt *S) {
     }
     if (ArrayInfo Info; arrayOf(A->getTarget()->getType(), Info)) {
       assignArray(A);
+      return;
+    }
+    if (llvm::isa_and_nonnull<RecordType>(A->getTarget()->getType())) {
+      assignRecord(A);
       return;
     }
     // (the value first, as the compiled program does)
@@ -1459,7 +1764,7 @@ void Encoder::loop(Stmt *S) {
     auto It = Known->find(S);
     if (It != Known->end())
       for (unsigned I = 0; I < Vars.size(); ++I)
-        if (It->second.count({Vars[I].D, Vars[I].IsLength}))
+        if (It->second.count({Vars[I].D, Vars[I].Part}))
           forget(I);
   }
   auto Assumed = [&] {
@@ -1599,7 +1904,7 @@ void Encoder::forLoop(ForStmt *S) {
     auto It = Known->find(S);
     if (It != Known->end())
       for (unsigned J = 0; J < Vars.size(); ++J)
-        if (J != I && It->second.count({Vars[J].D, Vars[J].IsLength}))
+        if (J != I && It->second.count({Vars[J].D, Vars[J].Part}))
           forget(J);
   }
   std::string K = declare(D->getName().Name.str(), "Int");
@@ -1649,15 +1954,17 @@ void Encoder::run() {
   for (VarDecl *P : Cur->getParams()) {
     if (P->isVarParam())
       HasVarParams = true;
-    if (ArrayInfo A; P->isConstParam() && arrayOf(P->getType(), A))
+    if (ArrayInfo A; P->isConstParam() && (arrayOf(P->getType(), A) ||
+                                           recordOf(P->getType())))
       HasRefArrays = true;
     // (those of other types are reported where they are used)
     ArrayInfo Info;
-    if (!valuesOf(P->getType()).Sort.empty() || arrayOf(P->getType(), Info))
-      variable(P, Cur->getLocation());
+    if (!valuesOf(P->getType()).Sort.empty() || arrayOf(P->getType(), Info) ||
+        recordOf(P->getType()))
+      meet(P, Cur->getLocation());
   }
   for (VarDecl *D : Preload)
-    variable(D, Cur->getLocation());
+    meet(D, Cur->getLocation());
   // Locals with an initial value.
   for (Decl *D : Body->getDecls())
     if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->isInitializedVar()) {
@@ -1695,7 +2002,7 @@ void Encoder::run() {
   if (HasVarParams)
     R.Assumptions.push_back("var parameters are different variables");
   if (HasRefArrays)
-    R.Assumptions.push_back("an array passed by reference does not change "
+    R.Assumptions.push_back("what is passed by reference does not change "
                             "while the routine runs");
   if (UsesNonLocals)
     R.Assumptions.push_back("no other thread changes globals");

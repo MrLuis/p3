@@ -15,7 +15,7 @@
 ; CHECK: failed   OffByOne: index out of range
 ; CHECK: proved   Copied ({{[0-9]+}} checks)
 ; CHECK: unknown  Shared: writing an element of a dynamic array
-; CHECK: assumed: an array passed by reference does not change while the routine runs
+; CHECK: assumed: what is passed by reference does not change while the routine runs
 
 ; A clause with a forall is not run; the others are.
 ; OUT: ran 3

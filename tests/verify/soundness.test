@@ -39,11 +39,19 @@
 ; CHECK: oldvalue.pas:{{.*}}: failed   OldValue:
 ; CHECK: qwordcompare.pas:{{.*}}: unknown  QWordCompare:
 ; CHECK: qwordinc.pas:{{.*}}: unknown  QWordInc:
+; CHECK: recboth.pas:{{.*}}: unknown  RecBoth:
+; CHECK: reccall.pas:{{.*}}: failed   RecCall:
+; CHECK: reccopy.pas:{{.*}}: failed   RecCopy:
+; CHECK: recglobal.pas:{{.*}}: failed   RecGlobal:
 ; CHECK: shortcircuit.pas:{{.*}}: failed   ShortCircuit:
 ; CHECK: square.pas:{{.*}}: failed   Square:
+; CHECK: strcut.pas:{{.*}}: unknown  StrCut:
+; CHECK: strindex.pas:{{.*}}: failed   StrIndex:
+; CHECK: strshared.pas:{{.*}}: failed   StrShared:
+; CHECK: strvar.pas:{{.*}}: failed   StrVar:
 ; CHECK: typedconst.pas:{{.*}}: failed   TypedConst:
 ; CHECK: uninitialized.pas:{{.*}}: failed   Uninitialized:
 ; CHECK: wrongcall.pas:{{.*}}: failed   WrongCall:
 ; CHECK: wrongensures.pas:{{.*}}: failed   WrongEnsures:
 ; CHECK: wrongloop.pas:{{.*}}: failed   WrongLoop:
-; CHECK: p3 verify: 9 proved, 37 failed, 7 unknown
+; CHECK: p3 verify: 13 proved, 43 failed, 9 unknown
