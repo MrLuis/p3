@@ -1,6 +1,5 @@
 // The verification conditions of routines with contracts and without: run
 // under z3 they find the seeded overflow, range, division and contract bugs.
-// REQUIRES: p3-cpp
 // RUN: %p3 --mode=objfpc --emit-smt %s > %t.smt2
 // RUN: %p3 --mode=objfpc --emit-smt %s | diff %t.smt2 -
 // RUN: FileCheck %s --check-prefix=TEXT < %t.smt2

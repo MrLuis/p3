@@ -273,7 +273,3 @@ if sys.platform == "darwin" and not os.environ.get("P3_CC"):
 for solver in ("z3", "cvc5"):
     if shutil.which(solver):
         config.available_features.add(solver)
-
-# What only the C++ compiler has yet (step 8 of the verification plan).
-if not os.environ.get("P3_UNDER_TEST"):
-    config.available_features.add("p3-cpp")

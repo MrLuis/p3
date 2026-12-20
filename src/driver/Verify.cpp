@@ -300,6 +300,9 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
   Solver S;
   S.Seconds = O.Seconds;
   S.Path = O.Solver;
+  if (!S.Path.empty() && llvm::sys::path::parent_path(S.Path).empty())
+    if (auto Found = llvm::sys::findProgramByName(S.Path))
+      S.Path = *Found;
   for (const char *Name : {"z3", "cvc5"}) {
     if (!S.Path.empty())
       break;

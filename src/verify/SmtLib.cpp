@@ -33,6 +33,12 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
       break;
     case Command::Check: {
       const Obligation &O = R.Obligations[C.Index];
+      if (!O.Inputs.empty()) { // (what a counterexample gives values to)
+        OS << "; values:";
+        for (const auto &[Name, Constant] : O.Inputs)
+          OS << ' ' << Name << '=' << Constant;
+        OS << '\n';
+      }
       OS << "(push 1)\n(echo \"" << O.Line << ':' << O.Column << ' '
          << O.Message << "\")\n(assert (not " << C.Text
          << "))\n(check-sat)\n(pop 1)\n";
