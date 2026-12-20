@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/LSP/Server.h"
+#include "p3/LSP/Refactor.h"
 #include "p3/Support/InputHashes.h"
 
 #include "p3/LSP/Transport.h"
@@ -819,13 +820,61 @@ json::Value Server::completion(const json::Object &P) {
   }
   AnalysisResult R = query(Key, Text, Req);
   json::Array Items;
+  std::set<std::string> Labels;
   for (const CompletionItem &I : R.Completion.Items) {
     json::Object O{{"label", I.Label}, {"kind", lspCompletionKind(I.Kind)}};
     if (!I.Detail.empty())
       O["detail"] = I.Detail;
     Items.push_back(std::move(O));
+    Labels.insert(llvm::StringRef(I.Label).lower());
   }
-  return json::Object{{"isIncomplete", false}, {"items", std::move(Items)}};
+  bool Incomplete = false;
+  // Auto-import: the names of the units not used yet that start as the word
+  // typed so far, with the edit that adds the unit to `uses`. Without a word,
+  // none (and the client asks again once there is one).
+  if (Req.What == CompletionRequest::Scope && R.Completion.Answered) {
+    std::string Prefix = llvm::StringRef(T).substr(WordBegin, Off - WordBegin).lower();
+    if (Prefix.empty()) {
+      Incomplete = true;
+    } else {
+      std::vector<std::string> Used = usedUnits(T);
+      std::vector<json::Object> Imports;
+      forEachUnit(Key, [&](const UnitInfo &U) {
+        std::string Unit = llvm::StringRef(U.Name).lower();
+        if (std::find(Used.begin(), Used.end(), Unit) != Used.end())
+          return;
+        std::optional<TextEdit> Ed;
+        for (size_t K = 0; K < U.Names.size(); ++K) {
+          std::string Low = llvm::StringRef(U.Names[K]).lower();
+          if (!llvm::StringRef(Low).starts_with(Prefix) || !Labels.insert(Low).second)
+            continue;
+          if (!Ed && !(Ed = addToUses(T, WordBegin, U.Name)))
+            return;
+          SymKind SK = U.Kinds[K] == 'r'   ? SymKind::Routine
+                       : U.Kinds[K] == 't' ? SymKind::Type
+                       : U.Kinds[K] == 'e' ? SymKind::EnumMember
+                       : U.Kinds[K] == 'v' ? SymKind::Var
+                                           : SymKind::Const;
+          Position EB = positionAt(T, Ed->Begin, Encoding), EE = positionAt(T, Ed->End, Encoding);
+          json::Object Range{{"start", json::Object{{"line", EB.Line}, {"character", EB.Character}}},
+                             {"end", json::Object{{"line", EE.Line}, {"character", EE.Character}}}};
+          Imports.push_back(json::Object{
+              {"label", U.Names[K]},
+              {"kind", lspCompletionKind(SK)},
+              {"detail", "uses " + U.Name},
+              {"sortText", "~" + Low},
+              {"additionalTextEdits",
+               json::Array{json::Object{{"range", std::move(Range)}, {"newText", Ed->NewText}}}}});
+        }
+      });
+      std::sort(Imports.begin(), Imports.end(), [](const json::Object &A, const json::Object &B) {
+        return *A.getString("sortText") < *B.getString("sortText");
+      });
+      for (json::Object &O : Imports)
+        Items.push_back(std::move(O));
+    }
+  }
+  return json::Object{{"isIncomplete", Incomplete}, {"items", std::move(Items)}};
 }
 
 json::Value Server::signatureHelp(const json::Object &P) {

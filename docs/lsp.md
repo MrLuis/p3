@@ -15,6 +15,9 @@ program; **completion** and **signature help** on code as it is typed.
   method, the module, the used units, the predeclared names), and in a `uses`
   clause (the units next to the file, in `unitPaths` and in the unit library).
   Private and protected members are offered where the language allows them.
+  On a word, the names of the units not used yet (next to the file, in
+  `unitPaths`, in the unit library) that start as it does are offered too,
+  and accepting one adds its unit to `uses`.
   Not yet: members from helpers (`'text'.` or `arr.`), names a `with` brings
   in, and snippets.
 - **Find References**, **Document Highlight**, **Rename** (with `prepareRename`) and
@@ -51,6 +54,12 @@ program; **completion** and **signature help** on code as it is typed.
   to the name the checker suggests ("did you mean"), insert a missing `;`, add
   the `{$modeswitch}` a feature needs, remove an unused variable declared on a
   line of its own.
+- **Add a unit to `uses`** (a quick fix on "use of undeclared identifier" and
+  "unknown type name"): the units that can be used (next to the file, in
+  `unitPaths`, in the unit library) whose interface declares the name; the
+  unit goes to the `uses` clause of the section the name is in (a unit's
+  interface or implementation), or a new clause after the heading or the
+  section's keyword.
 - **Class completion** (as Lazarus' Ctrl+Shift+C; a `refactor.rewrite` code
   action, from a class declaration or one of its method bodies, and a quick
   fix on "declared but never implemented" and "has no method"): the methods a
