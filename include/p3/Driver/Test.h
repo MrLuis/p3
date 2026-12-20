@@ -27,9 +27,10 @@ namespace p3 {
 /// status (0; 1 after an error or if a test failed).
 int runTest(llvm::ArrayRef<const char *> Args);
 
-/// --list-tests: checks the unit in Opts.InputFile (running nothing from the
-/// workspace) and writes its tests, "unit<TAB>procedure<TAB>line" each.
-int runListTests(CompilerOptions Opts);
+/// --list-tests and --list-benches: checks the unit in Opts.InputFile (running
+/// nothing from the workspace) and writes its procedures marked [Attr],
+/// "unit<TAB>procedure<TAB>line" each.
+int runListTests(CompilerOptions Opts, llvm::StringRef Attr);
 
 } // namespace p3
 

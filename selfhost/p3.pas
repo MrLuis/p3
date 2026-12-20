@@ -8,7 +8,7 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pclayout, pcgen, pcproject,
-     pcinit, pcfmt, pctest, pcprofile, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir;
+     pcinit, pcfmt, pctest, pcbench, pcprofile, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir;
 
 type
   TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
@@ -31,6 +31,7 @@ var
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
+  listBenchesFlag: boolean; { --list-benches, the same for p3 bench }
   profileBuild: string; { --profile-build (for p3 profile): where the path goes }
   { --lsp-analyze (for the language server): check the file over the text
     given on standard input, with every error kept, and write the diagnostics
@@ -226,7 +227,7 @@ begin
 end;
 
 const
-  numFlags = 37;
+  numFlags = 38;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -234,7 +235,7 @@ const
     'Wunsafe', 'Wno-unsafe', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
-    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'lsp-analyze',
+    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'list-benches', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
   numValueOpts = 24;
@@ -567,6 +568,7 @@ begin
   codeView := false;
   verboseMode := verboseOff;
   listTestsFlag := false;
+  listBenchesFlag := false;
   profileBuild := '';
   lspAnalyze := false;
   givenVerbose := false;
@@ -610,6 +612,8 @@ begin
       runFormat(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'test') then
       runTest(i + 1); { exits }
+    if leadingEq and not positionalOnly and (arg = 'bench') then
+      runBench(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'profile') then
       runProfile(i, llvmDefaultTriple); { exits }
     if leadingEq and not positionalOnly and (arg = 'task') then
@@ -710,6 +714,8 @@ begin
       fastMath := true
     else if name = 'list-tests' then
       listTestsFlag := true
+    else if name = 'list-benches' then
+      listBenchesFlag := true
     else if name = 'lsp-analyze' then
     begin
       lspAnalyze := true;
@@ -2447,7 +2453,10 @@ var
   fid, line, col: longint;
   testName: PName;
 begin
-  testName := intern('test');
+  if listBenchesFlag then
+    testName := intern('bench')
+  else
+    testName := intern('test');
   for i := 0 to u^.iface^.decls.count - 1 do
   begin
     d := PDecl(listGet(u^.iface^.decls, i));
@@ -2530,7 +2539,7 @@ begin
   end;
   if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
     exit;
-  if listTestsFlag then
+  if listTestsFlag or listBenchesFlag then
     printUnitTests(u);
   if action = actCheck then
     exit(true);

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "p3/Driver/Test.h"
+#include "Runner.h"
 
 #include "p3/AST/AST.h"
 #include "p3/Basic/SourceManager.h"
@@ -34,17 +35,12 @@
 #include <vector>
 
 using namespace p3;
+using namespace p3::runner;
 namespace fs = std::filesystem;
 
 namespace {
 
-struct TestCase {
-  std::string Unit, Name; ///< the unit's and the procedure's, as written
-  std::string File;
-  unsigned Line = 0;
-  std::string Status; ///< "ok", "fail" or "" (listed only)
-  std::string Message;
-};
+using TestCase = Marked;
 
 struct Options {
   bool List = false, Json = false, Coverage = false, Leaks = false;
@@ -52,43 +48,6 @@ struct Options {
   std::string Filter;
   std::vector<std::string> IncludeDirs, Inputs;
 };
-
-bool sourceExtension(std::string E) {
-  std::transform(E.begin(), E.end(), E.begin(),
-                 [](unsigned char C) { return std::tolower(C); });
-  return E == ".pas" || E == ".pp" || E == ".p" || E == ".lpr" || E == ".dpr";
-}
-
-/// The source files named by Inputs: a file itself, a directory's below it.
-bool expandInputs(const std::vector<std::string> &Inputs,
-                  std::vector<std::string> &Files) {
-  bool OK = true;
-  for (const std::string &In : Inputs) {
-    std::error_code EC;
-    if (fs::is_directory(In, EC)) {
-      std::vector<std::string> Found;
-      fs::recursive_directory_iterator It(In, EC), End;
-      for (; !EC && It != End; It.increment(EC)) {
-        std::string Name = It->path().filename().string();
-        if (It->is_directory(EC)) {
-          if (!Name.empty() && Name[0] == '.')
-            It.disable_recursion_pending();
-          continue;
-        }
-        if (sourceExtension(It->path().extension().string()))
-          Found.push_back(It->path().string());
-      }
-      std::sort(Found.begin(), Found.end());
-      Files.insert(Files.end(), Found.begin(), Found.end());
-    } else if (fs::is_regular_file(In, EC)) {
-      Files.push_back(In);
-    } else {
-      llvm::errs() << "p3: error: cannot read '" << In << "'\n";
-      OK = false;
-    }
-  }
-  return OK;
-}
 
 void usage(llvm::raw_ostream &OS) {
   OS << "usage: p3 test [--list] [--filter=TEXT] [--json] [--coverage] [--leaks] [-I dir]... "
@@ -105,54 +64,6 @@ void usage(llvm::raw_ostream &OS) {
         "  -I dir         where to look for units, besides the project's\n";
 }
 
-CompilerOptions baseOptions(const Options &O) {
-  CompilerOptions Opts;
-  Opts.Mode = LangMode::ObjFPC; // (the testing unit needs exceptions)
-  Opts.Color = ColorMode::Never;
-  Opts.IncludeDirs = O.IncludeDirs;
-  Opts.Verbose = CompilerOptions::VerboseMode::Off;
-  Opts.GivenVerbose = true;
-  return Opts;
-}
-
-/// The tests of the unit that V is: procedures without parameters marked
-/// [Test], in the interface, in the order declared.
-void collectTests(const AnalysisView &V, const std::string &File,
-                  std::vector<TestCase> &Out) {
-  auto *U = llvm::dyn_cast<UnitDecl>(V.Root);
-  if (!U)
-    return;
-  for (Decl *Dc : U->getInterface()->getDecls()) {
-    auto *R = llvm::dyn_cast<RoutineDecl>(Dc);
-    if (!R || !R->hasAttribute("test") || !R->isProcedure() ||
-        !R->getParams().empty() || R->isMethod())
-      continue;
-    TestCase T;
-    T.Unit = U->getName().Spelling.str();
-    T.Name = R->getName().Spelling.str();
-    T.File = File;
-    PresumedLoc P = V.SM.getPresumedLoc(R->getName().Loc);
-    T.Line = P.isValid() ? P.Line : 0;
-    Out.push_back(std::move(T));
-  }
-}
-
-/// The tests of the unit in File (see runListTests). False after a compile
-/// error (reported). Programs, and units without tests, give none.
-bool findTests(const std::string &File, const Options &O,
-               std::vector<TestCase> &Out) {
-  CompilerOptions Opts = baseOptions(O);
-  Opts.InputFile = File;
-  Opts.Act = Action::Check;
-  Opts.AnalysisOnly = true; // nothing from the workspace runs
-  Opts.ErrorLimit = 0;
-  Opts.GivenErrorLimit = true;
-  Driver D(Opts, llvm::errs());
-  D.setAnalysisCallback(
-      [&](const AnalysisView &V) { collectTests(V, File, Out); });
-  return D.run() == 0;
-}
-
 /// Writes the runner for the tests of one unit and runs it; fills in the
 /// results. False if it could not be built or did not run.
 bool runUnit(const std::string &File, const Options &O,
@@ -166,60 +77,21 @@ bool runUnit(const std::string &File, const Options &O,
     Source += "  RunTest('" + Unit + "." + T.Name + "', @" + T.Name + ");\n";
   Source += "  halt(Finish);\nend.\n";
 
-  // the runner is in memory, next to the unit (its project file and units)
-  llvm::SmallString<256> Dir(File);
-  llvm::sys::path::remove_filename(Dir);
-  llvm::SmallString<256> Virtual(Dir);
-  llvm::sys::path::append(Virtual, "p3test_runner.pas");
-  llvm::SmallString<128> Tmp;
-  if (std::error_code EC =
-          llvm::sys::fs::createUniqueDirectory("p3test", Tmp)) {
-    llvm::errs() << "p3: error: cannot make a temporary directory: "
-                 << EC.message() << "\n";
-    return false;
-  }
-  struct Cleanup {
-    llvm::SmallString<128> &D;
-    ~Cleanup() { llvm::sys::fs::remove_directories(D); }
-  } Clean{Tmp};
-  llvm::SmallString<256> Exe(Tmp);
-  llvm::sys::path::append(Exe, "runner");
-
-  CompilerOptions Opts = baseOptions(O);
-  Opts.InputFile = std::string(Virtual);
-  Opts.OutputFile = std::string(Exe);
-  Opts.GivenOutput = true;
-  Opts.Act = Action::EmitExe;
+  CompilerOptions Opts = baseOptions(O.IncludeDirs);
   if (!O.List)
     Opts.CoverageFile = O.CoverageData;
-  {
-    Driver D(Opts, llvm::errs());
-    std::string VirtualKey(Virtual);
-    D.getSourceManager().setOverlay(
-        [&](llvm::StringRef Path) -> std::optional<std::string> {
-          if (Path == VirtualKey)
-            return Source;
-          return std::nullopt;
-        });
-    if (D.run() != 0)
-      return false;
-  }
-
-  llvm::SmallString<256> Out(Tmp);
-  llvm::sys::path::append(Out, "output.txt");
-  std::vector<std::string> Args{std::string(Exe)};
+  std::vector<std::string> Args;
   if (O.List)
     Args.push_back("--list");
   if (O.Leaks)
     Args.push_back("--leaks");
   if (!O.Filter.empty())
     Args.push_back("--filter=" + O.Filter);
-  std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
-  std::optional<llvm::StringRef> Redirects[] = {std::nullopt, llvm::StringRef(Out),
-                                                llvm::StringRef(Out)};
-  int Status = llvm::sys::ExecuteAndWait(Exe, Refs, std::nullopt, Redirects);
-  auto Buf = llvm::MemoryBuffer::getFile(Out);
-  std::string Text = Buf ? (*Buf)->getBuffer().str() : "";
+  std::string Text;
+  int Status = 0;
+  if (!buildAndRun(File, "p3test_runner", Source, std::move(Opts), Args, Text,
+                   Status))
+    return false;
 
   // the lines the testing unit writes (anything else a test printed is
   // ignored)
@@ -395,8 +267,7 @@ CoverageReport coverageReport(const Options &O,
   }
 
   // The project's units that no test program has: nothing in them ran.
-  CompilerOptions Opts = baseOptions(O);
-  Opts.IncludeDirs.clear();
+  CompilerOptions Opts = baseOptions({});
   SourceManager SM;
   DiagnosticsEngine Diags(SM, llvm::errs());
   if (!applyProjectFile(Opts, SM, Diags) || Opts.InputFile.empty())
@@ -472,14 +343,14 @@ llvm::json::Object coverageJson(const CoverageReport &R) {
 
 } // namespace
 
-int p3::runListTests(CompilerOptions Opts) {
+int p3::runListTests(CompilerOptions Opts, llvm::StringRef Attr) {
   Opts.Act = Action::Check;
   Opts.AnalysisOnly = true;
   std::vector<TestCase> Tests;
   std::string File = Opts.InputFile;
   Driver D(std::move(Opts), llvm::errs());
   D.setAnalysisCallback(
-      [&](const AnalysisView &V) { collectTests(V, File, Tests); });
+      [&](const AnalysisView &V) { collectMarked(V, File, Attr, Tests); });
   int Status = D.run();
   for (const TestCase &T : Tests)
     llvm::outs() << T.Unit << '\t' << T.Name << '\t' << T.Line << '\n';
@@ -515,7 +386,7 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
       O.Inputs.push_back(A.str());
   }
   if (O.Inputs.empty()) { // the project's "tests"
-    CompilerOptions Opts = baseOptions(O);
+    CompilerOptions Opts = baseOptions(O.IncludeDirs);
     Opts.InputFile = "p3test_runner.pas"; // (in the current directory: its project; and not the main program)
     SourceManager SM;
     DiagnosticsEngine Diags(SM, llvm::errs());
@@ -556,7 +427,7 @@ int p3::runTest(llvm::ArrayRef<const char *> Args) {
   unsigned Failed = 0;
   for (const std::string &F : Files) {
     std::vector<TestCase> Tests;
-    if (!findTests(F, O, Tests)) {
+    if (!findMarked(F, O.IncludeDirs, "test", Tests)) {
       OK = false;
       continue;
     }

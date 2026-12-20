@@ -67,6 +67,8 @@ struct CompilerOptions {
   /// "tests" of the project file: the files and directories `p3 test` runs
   /// when it is given none.
   std::vector<std::string> TestPaths;
+  /// "benches": the same for `p3 bench`.
+  std::vector<std::string> BenchPaths;
   std::string GeneratedDir;
   unsigned GeneratorTimeout = 30; ///< seconds one generator may run
   bool GivenGeneratorTimeout = false;

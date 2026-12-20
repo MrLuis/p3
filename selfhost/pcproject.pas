@@ -42,6 +42,7 @@ type
     params: TPtrList; { of PName }
     { "tests": the files and directories p3 test runs when it is given none }
     tests: TPtrList;
+    benches: TPtrList;
   end;
 
 { Finds (projectFile = '': from inputFile's directory up) and reads the
@@ -815,6 +816,11 @@ begin
       listInit(s.libraries); { (in a task: replaces the project's) }
       getStrings(v, where + n, s.libraries);
     end
+    else if n = 'benches' then
+    begin
+      listInit(s.benches);
+      getStrings(v, where + n, s.benches);
+    end
     else if n = 'tests' then
     begin
       listInit(s.tests); { (in a task: replaces the project's) }
@@ -1070,6 +1076,7 @@ begin
   listInit(s.libraries);
   listInit(s.generators);
   listInit(s.tests);
+  listInit(s.benches);
   listInit(s.params);
   if projectFile <> '' then
   begin

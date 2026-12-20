@@ -1,0 +1,26 @@
+; p3 bench: finds the [Bench] procedures, times them, reports failures. The
+; times differ from run to run: only their form is checked.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/bench/. %t/
+; RUN: cd %t && %p3-project bench --list | FileCheck %s --check-prefix=LIST
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 | FileCheck %s
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 -O0 --json | FileCheck %s --check-prefix=JSON
+; RUN: cd %t && not %p3-project bench --time=0.02 --count=2 benches | FileCheck %s --check-prefix=FAIL
+; RUN: cd %t && %p3-project bench --filter=nothing | FileCheck %s --check-prefix=NONE
+; RUN: cd %t && not %p3-project bench --count=0 2>&1 | FileCheck %s --check-prefix=BAD
+
+; LIST:      shoutbench.ShoutShort ({{.*}}shoutbench.pas:5)
+; LIST-NEXT: shoutbench.Raises ({{.*}}shoutbench.pas:6)
+; LIST-NEXT: shoutbench.Halts ({{.*}}shoutbench.pas:7)
+
+; CHECK:      bench time/op spread
+; CHECK-NEXT: shoutbench.ShoutShort {{[0-9]+(\.[0-9]+)? (ns|us) \+/-[0-9]+\.[0-9]%}}
+
+; JSON: {"benchmarks":[{"file":"{{.*}}shoutbench.pas","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{[0-9]+\.[0-9]+}},"samples":[{{[0-9.]+,[0-9.]+,[0-9.]+}}],"spread":{{[0-9]+\.[0-9]+}},"status":"ok"}],"failed":0,"p3Bench":1,"passed":1}
+
+; FAIL:      shoutbench.ShoutShort
+; FAIL-NEXT: FAIL  shoutbench.Raises: broken
+; FAIL-NEXT: FAIL  shoutbench.Halts: the benchmark program stopped (exit status 3)
+; FAIL-NEXT: p3 bench: 2 failed
+
+; NONE: p3 bench: no benchmarks
+; BAD: p3: error: --count needs a number of samples, 1 to 1000

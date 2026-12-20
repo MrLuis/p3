@@ -1,0 +1,549 @@
+{ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
+unit pcbench;
+{$H+} { strings of any length (DIALECT.md section 2) }
+{ p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] [--count=N]
+  [-O level] [-I dir]... <file|directory>...: the benchmark runner. A port of
+  src/driver/Bench.cpp, with the same output. A benchmark is a procedure
+  without parameters, in the interface of a unit, marked [Bench];
+  rtl/benchmarking.pas measures. Times are kept in picoseconds, as integers,
+  so that both compilers round them the same way. }
+
+interface
+
+uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner;
+
+{ Runs p3 bench with the arguments from the first-th on (the ones after the
+  word "bench"), and exits: 0, or 1 after an error or if one failed. }
+procedure runBench(first: longint);
+
+implementation
+
+type
+  PBench = ^TBench;
+  TBench = record
+    base: PTestCase;                   { the unit, name, place and status }
+    ps, spread: int64;                 { time per call; spread in 1/1000 % }
+    ns, mad, iters, samples: string;   { as the runner wrote them }
+  end;
+  PBenchUnit = ^TBenchUnit;
+  TBenchUnit = record
+    benches: TPtrList; { of PBench }
+  end;
+
+var
+  optList, optJson: boolean;
+  optFilter, optTime, optCount: string;
+  optLevel: char;
+  optIncludes: TPtrList; { of PName }
+
+procedure benchUsage(f: pointer);
+begin
+  sysWrite(f, 'usage: p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] ' +
+    '[--count=N]' + #10 +
+    '                [-O level] [-I dir]... <file|directory>...' + #10 +
+    '  Times the benchmarks (procedures marked [Bench], without parameters,' + #10 +
+    '  in the interface of a unit) of the units in the files; a directory:' + #10 +
+    '  its .pas, .pp, .p, .lpr and .dpr files.' + #10 +
+    '  --list          list the benchmarks, run none' + #10 +
+    '  --filter=TEXT   run those whose name (Unit.Procedure) has TEXT' + #10 +
+    '  --json          write the result as JSON' + #10 +
+    '  --time=SECONDS  measuring time per benchmark (1)' + #10 +
+    '  --count=N       samples per benchmark (10)' + #10 +
+    '  -O level        optimization of the build (2)' + #10 +
+    '  -I dir          where to look for units, besides the project''s' + #10);
+end;
+
+procedure benchError(const msg: string);
+begin
+  sysWrite(sysErr, 'p3: error: ' + msg + #10);
+end;
+
+procedure stop(code: longint);
+begin
+  sysFlush;
+  sysExit(code);
+end;
+
+{ '123.456' as 123456 (three decimals). }
+function thousandths(const s: string): int64;
+var
+  i, decimals: longint;
+  v: int64;
+  point: boolean;
+begin
+  v := 0;
+  decimals := 0;
+  point := false;
+  for i := 1 to length(s) do
+    if s[i] = '.' then
+      point := true
+    else if decimals < 3 then
+    begin
+      v := v * 10 + ord(s[i]) - ord('0');
+      if point then
+        decimals := decimals + 1;
+    end;
+  while decimals < 3 do
+  begin
+    v := v * 10;
+    decimals := decimals + 1;
+  end;
+  thousandths := v;
+end;
+
+{ v with decimals digits after the point; v is in units of 10^-decimals. }
+function fixed(v: int64; decimals: longint): string;
+var
+  s: string;
+begin
+  s := intToStr(v);
+  if decimals > 0 then
+  begin
+    while length(s) <= decimals do
+      s := '0' + s;
+    s := copy(s, 1, length(s) - decimals) + '.' +
+         copy(s, length(s) - decimals + 1, decimals);
+  end;
+  fixed := s;
+end;
+
+{ A time per call with three digits, in the unit that suits it. }
+function shownTime(ps: int64): string;
+var
+  scale, pow: int64;
+  decimals: longint;
+  u: string;
+begin
+  scale := 1000;
+  u := ' ns';
+  if ps >= 999500000000 then
+  begin
+    scale := 1000000000000;
+    u := ' s';
+  end
+  else if ps >= 999500000 then
+  begin
+    scale := 1000000000;
+    u := ' ms';
+  end
+  else if ps >= 999500 then
+  begin
+    scale := 1000000;
+    u := ' us';
+  end;
+  if ps * 1000 < 9995 * scale then
+  begin
+    decimals := 2;
+    pow := 100;
+  end
+  else if ps * 100 < 9995 * scale then
+  begin
+    decimals := 1;
+    pow := 10;
+  end
+  else
+  begin
+    decimals := 0;
+    pow := 1;
+  end;
+  shownTime := fixed((ps * pow + scale div 2) div scale, decimals) + u;
+end;
+
+function padRight(const s: string; w: longint): string;
+var
+  r: string;
+begin
+  r := s;
+  while length(r) < w do
+    r := r + ' ';
+  padRight := r;
+end;
+
+function padLeft(const s: string; w: longint): string;
+var
+  r: string;
+begin
+  r := s;
+  while length(r) < w do
+    r := ' ' + r;
+  padLeft := r;
+end;
+
+function fullName(b: PBench): string;
+begin
+  fullName := b^.base^.unitName + '.' + b^.base^.name;
+end;
+
+{ The text before the first sep in s, which keeps the rest. }
+function cutAt(var s: string; const sep: string): string;
+var
+  p: longint;
+begin
+  p := pos(sep, s);
+  if p = 0 then
+  begin
+    cutAt := s;
+    s := '';
+  end
+  else
+  begin
+    cutAt := copy(s, 1, p - 1);
+    s := copy(s, p + length(sep), length(s));
+  end;
+end;
+
+{ The value of key=value, if field is that. }
+function field(const s, key: string; var value: string): boolean;
+var
+  matches: boolean;
+begin
+  matches := copy(s, 1, length(key)) = key;
+  if matches then
+    value := copy(s, length(key) + 1, length(s));
+  field := matches;
+end;
+
+{ One line of the runner. }
+procedure readLine(line: string; const benches: TPtrList);
+var
+  name, f1, f2, f3, f4: string;
+  i: longint;
+  b: PBench;
+  isOk: boolean;
+  ns, mad, iters, samples: string;
+begin
+  if copy(line, 1, 9) <> 'p3bench: ' then
+    exit;
+  line := copy(line, 10, length(line));
+  isOk := copy(line, 1, 3) = 'ok ';
+  if isOk then
+  begin
+    line := copy(line, 4, length(line));
+    name := cutAt(line, ' ');
+    f1 := cutAt(line, ' ');
+    f2 := cutAt(line, ' ');
+    f3 := cutAt(line, ' ');
+    f4 := line;
+    if not (field(f1, 'ns=', ns) and field(f2, 'mad=', mad) and
+            field(f3, 'iters=', iters) and field(f4, 'samples=', samples)) then
+      exit;
+  end
+  else if copy(line, 1, 5) = 'fail ' then
+  begin
+    line := copy(line, 6, length(line));
+    name := cutAt(line, ': ');
+  end
+  else
+    exit;
+  for i := 0 to benches.count - 1 do
+  begin
+    b := PBench(listGet(benches, i));
+    if fullName(b) <> name then
+      continue;
+    if isOk then
+    begin
+      b^.base^.status := 'ok';
+      b^.ns := ns;
+      b^.mad := mad;
+      b^.iters := iters;
+      b^.samples := samples;
+      b^.ps := thousandths(ns);
+      b^.spread := thousandths(mad);
+    end
+    else
+    begin
+      b^.base^.status := 'fail';
+      b^.base^.message := line;
+    end;
+  end;
+end;
+
+{ Builds and runs the runner for the benchmarks of one unit. }
+function runUnit(u: PBenchUnit): boolean;
+var
+  unitName, source, runner, text, line: string;
+  buildArgs, args: TPtrList;
+  i, status: longint;
+  k: int64;
+  b: PBench;
+  built: boolean;
+begin
+  unitName := PBench(listGet(u^.benches, 0))^.base^.unitName;
+  source := 'program p3bench_runner;' + #10 + '{$H+}' + #10 +
+            'uses benchmarking, ' + unitName + ';' + #10 + 'begin' + #10;
+  for i := 0 to u^.benches.count - 1 do
+  begin
+    b := PBench(listGet(u^.benches, i));
+    source := source + '  RunBench(''' + fullName(b) + ''', @' + b^.base^.name +
+              ');' + #10;
+  end;
+  source := source + '  halt(Finish);' + #10 + 'end.' + #10;
+
+  listInit(buildArgs);
+  argAdd(buildArgs, '-O' + optLevel);
+  listInit(args);
+  if optTime <> '' then
+    argAdd(args, '--time=' + optTime);
+  if optCount <> '' then
+    argAdd(args, '--count=' + optCount);
+  built := buildAndRun(PBench(listGet(u^.benches, 0))^.base^.fileName, source,
+                       optIncludes, buildArgs, args, runner, text, status);
+  runUnit := built;
+  if not built then
+    exit;
+  line := '';
+  for k := 1 to length(text) + 1 do
+  begin
+    if (k <= length(text)) and (text[k] <> #10) then
+    begin
+      line := line + text[k];
+      continue;
+    end;
+    if (length(line) > 0) and (line[length(line)] = #13) then
+      line := copy(line, 1, length(line) - 1); { (a Windows line end) }
+    readLine(line, u^.benches);
+    line := '';
+  end;
+  for i := 0 to u^.benches.count - 1 do
+  begin
+    b := PBench(listGet(u^.benches, i));
+    if b^.base^.status = '' then
+    begin
+      b^.base^.status := 'fail';
+      b^.base^.message := 'the benchmark program stopped (exit status ' +
+                          intToStr(status) + ')';
+    end;
+  end;
+end;
+
+function jsonOf(const all: TPtrList; passed, failed: longint): string;
+var
+  r: string;
+  i: longint;
+  b: PBench;
+begin
+  r := '{"benchmarks":[';
+  for i := 0 to all.count - 1 do
+  begin
+    b := PBench(listGet(all, i));
+    if i > 0 then
+      r := r + ',';
+    r := r + '{"file":' + jsonString(b^.base^.fileName);
+    if b^.iters <> '' then
+      r := r + ',"iterations":' + b^.iters;
+    r := r + ',"line":' + intToStr(b^.base^.line);
+    if b^.base^.message <> '' then
+      r := r + ',"message":' + jsonString(b^.base^.message);
+    r := r + ',"name":' + jsonString(fullName(b));
+    if b^.ns <> '' then
+      r := r + ',"ns":' + b^.ns + ',"samples":[' + b^.samples + '],"spread":' + b^.mad;
+    if b^.base^.status <> '' then
+      r := r + ',"status":' + jsonString(b^.base^.status);
+    r := r + '}';
+  end;
+  jsonOf := r + '],"failed":' + intToStr(failed) + ',"p3Bench":1,"passed":' +
+            intToStr(passed) + '}' + #10;
+end;
+
+{ A decimal number above 0 and at most max, with a point if point allows. }
+function isNumber(const s: string; point: boolean; max: int64): boolean;
+var
+  i, points: longint;
+begin
+  isNumber := false;
+  if (s = '') or (length(s) > 12) then
+    exit;
+  points := 0;
+  for i := 1 to length(s) do
+    if (s[i] = '.') and point then
+      points := points + 1
+    else if not (s[i] in ['0'..'9']) then
+      exit;
+  if (points > 1) or (s[1] = '.') or (s[length(s)] = '.') then
+    exit;
+  { (in thousandths: a smaller fraction than that counts as above 0) }
+  for i := 1 to length(s) do
+    if s[i] in ['1'..'9'] then
+      isNumber := thousandths(s) <= max * 1000;
+end;
+
+procedure runBench(first: longint);
+var
+  i, j, passed, failed, width: longint;
+  a: string;
+  inputs, files, units, found, all: TPtrList;
+  ok, table: boolean;
+  b: PBench;
+  u: PBenchUnit;
+  s: TProjectSettings;
+begin
+  optList := false;
+  optJson := false;
+  optFilter := '';
+  optTime := '';
+  optCount := '';
+  optLevel := '2';
+  listInit(optIncludes);
+  listInit(inputs);
+  i := first;
+  while i <= paramcount do
+  begin
+    a := sysParamStr(i);
+    if a = '--list' then
+      optList := true
+    else if a = '--json' then
+      optJson := true
+    else if copy(a, 1, 9) = '--filter=' then
+      optFilter := copy(a, 10, length(a))
+    else if copy(a, 1, 7) = '--time=' then
+    begin
+      optTime := copy(a, 8, length(a));
+      if not isNumber(optTime, true, 3600) then
+      begin
+        benchError('--time needs a number of seconds, up to 3600');
+        stop(1);
+      end;
+    end
+    else if copy(a, 1, 8) = '--count=' then
+    begin
+      optCount := copy(a, 9, length(a));
+      if not isNumber(optCount, false, 1000) then
+      begin
+        benchError('--count needs a number of samples, 1 to 1000');
+        stop(1);
+      end;
+    end
+    else if (length(a) = 3) and (copy(a, 1, 2) = '-O') and (a[3] in ['0'..'3']) then
+      optLevel := a[3]
+    else if (a = '-I') and (i < paramcount) then
+    begin
+      i := i + 1;
+      listAdd(optIncludes, intern(sysParamStr(i)));
+    end
+    else if (copy(a, 1, 2) = '-I') and (length(a) > 2) then
+      listAdd(optIncludes, intern(copy(a, 3, length(a))))
+    else if (a = '-h') or (a = '--help') then
+    begin
+      benchUsage(sysOut);
+      stop(0);
+    end
+    else if (length(a) > 0) and (a[1] = '-') and (a <> '-') then
+    begin
+      benchError('unknown option ''' + a + ''' of ''p3 bench''');
+      benchUsage(sysErr);
+      stop(1);
+    end
+    else
+      listAdd(inputs, intern(a));
+    i := i + 1;
+  end;
+  if inputs.count = 0 then { the project's "benches" }
+  begin
+    if not loadProject('', 'p3bench_runner.pas', '', s) then
+      stop(1);
+    for i := 0 to s.benches.count - 1 do
+      listAdd(inputs, intern(projectPath(s, nameStr(PName(listGet(s.benches, i))))));
+    if inputs.count = 0 then
+    begin
+      benchError('''p3 bench'' needs a file or directory with benchmarks (or ' +
+                 '"benches" in the project file)');
+      benchUsage(sysErr);
+      stop(1);
+    end;
+  end;
+  ok := expandInputs(inputs, files);
+
+  { every benchmark first: the table's width, and a compile error early }
+  listInit(units);
+  width := 5;
+  for i := 0 to files.count - 1 do
+  begin
+    if not findMarked(nameStr(PName(listGet(files, i))), '--list-benches',
+                      optIncludes, found) then
+    begin
+      ok := false;
+      continue;
+    end;
+    u := PBenchUnit(arenaAlloc(sizeof(TBenchUnit)));
+    listInit(u^.benches);
+    for j := 0 to found.count - 1 do
+    begin
+      b := PBench(arenaAlloc(sizeof(TBench)));
+      b^.base := PTestCase(listGet(found, j));
+      b^.ps := 0;
+      b^.spread := 0;
+      b^.ns := '';
+      b^.mad := '';
+      b^.iters := '';
+      b^.samples := '';
+      if not containsText(fullName(b), optFilter) then
+        continue;
+      if length(fullName(b)) > width then
+        width := length(fullName(b));
+      listAdd(u^.benches, b);
+    end;
+    if u^.benches.count > 0 then
+      listAdd(units, u);
+  end;
+
+  table := not optList and not optJson;
+  if table and (units.count > 0) then
+    sysWrite(sysOut, padRight('bench', width) + padLeft('time/op', 11) +
+                     padLeft('spread', 11) + #10);
+  listInit(all);
+  passed := 0;
+  failed := 0;
+  for i := 0 to units.count - 1 do
+  begin
+    u := PBenchUnit(listGet(units, i));
+    if not optList then
+    begin
+      sysFlush;
+      if not runUnit(u) then
+      begin
+        ok := false;
+        continue;
+      end;
+    end;
+    for j := 0 to u^.benches.count - 1 do
+    begin
+      b := PBench(listGet(u^.benches, j));
+      if b^.base^.status = 'ok' then
+        passed := passed + 1
+      else if b^.base^.status = 'fail' then
+        failed := failed + 1;
+      if table then
+      begin
+        if b^.base^.status = 'ok' then
+          sysWrite(sysOut, padRight(fullName(b), width) +
+                   padLeft(shownTime(b^.ps), 11) +
+                   padLeft('+/-' + fixed((b^.spread + 50) div 100, 1) + '%', 11) + #10)
+        else
+          sysWrite(sysOut, 'FAIL  ' + fullName(b) + ': ' + b^.base^.message + #10);
+      end;
+      listAdd(all, b);
+    end;
+  end;
+
+  if optJson then
+    sysWrite(sysOut, jsonOf(all, passed, failed))
+  else if optList then
+  begin
+    for i := 0 to all.count - 1 do
+    begin
+      b := PBench(listGet(all, i));
+      sysWrite(sysOut, fullName(b) + ' (' + b^.base^.fileName + ':' +
+                       intToStr(b^.base^.line) + ')' + #10);
+    end;
+  end
+  else if (all.count = 0) and ok then
+    sysWrite(sysOut, 'p3 bench: no benchmarks' + #10)
+  else if failed > 0 then
+    sysWrite(sysOut, 'p3 bench: ' + intToStr(failed) + ' failed' + #10);
+  if ok and (failed = 0) then
+    stop(0)
+  else
+    stop(1);
+end;
+
+end.

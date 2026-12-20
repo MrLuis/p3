@@ -420,7 +420,7 @@ struct Settings {
       OverflowChecks;
   std::optional<CompilerOptions::MemTrackingMode> MemTracking;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
-      Generators, Tests;
+      Generators, Tests, Benches;
   std::vector<std::string> Params; ///< "params", split into arguments
 };
 
@@ -718,6 +718,9 @@ private:
       } else if (N == "tests") {
         S.Tests.clear(); // (in a task: replaces the project's)
         strings(V, Where + N, S.Tests);
+      } else if (N == "benches") {
+        S.Benches.clear();
+        strings(V, Where + N, S.Benches);
       } else if (N == "generatedDir") {
         S.GeneratedDir = string(V, Where + N);
       } else if (N == "generatorTimeout") {
@@ -930,6 +933,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.Generators.push_back(isLibraryGenerator(P) ? P : projectPath(Base, P));
   for (const std::string &P : S.Tests)
     Opts.TestPaths.push_back(projectPath(Base, P));
+  for (const std::string &P : S.Benches)
+    Opts.BenchPaths.push_back(projectPath(Base, P));
   if (S.GeneratedDir && Opts.GeneratedDir.empty())
     Opts.GeneratedDir = projectPath(Base, *S.GeneratedDir);
   if (S.GeneratorTimeout && !Opts.GivenGeneratorTimeout)
