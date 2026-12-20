@@ -1,0 +1,23 @@
+; p3 verify without a solver: its options, and what it says when there is none.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --help | FileCheck %s --check-prefix=HELP
+; RUN: not %p3-project verify 2>&1 | FileCheck %s --check-prefix=HELP
+; RUN: not %p3-project verify --frobnicate %t/a.pas 2>&1 | FileCheck %s --check-prefix=OPTION
+; RUN: not %p3-project verify --timeout=0 %t/a.pas 2>&1 | FileCheck %s --check-prefix=TIMEOUT
+; RUN: not env PATH=%t/empty %p3-project verify %t/a.pas 2>&1 | FileCheck %s --check-prefix=NONE
+; RUN: not %p3-project verify --solver=%t/no-such-solver %t/a.pas 2>&1 | FileCheck %s --check-prefix=RUNIT
+
+; HELP: usage: p3 verify [--checks-only] [--json]
+; OPTION: p3: error: unknown option '--frobnicate' for p3 verify
+; TIMEOUT: p3: error: --timeout takes seconds, from 1 to 3600
+; NONE: p3: error: no SMT solver found: install z3 or cvc5, or give --solver=PATH
+; RUNIT: p3: error: cannot run '{{.*}}no-such-solver'
+
+;--- a.pas
+program a;
+function Half(n: Integer): Integer;
+begin
+  Half := n div 2;
+end;
+begin
+end.
