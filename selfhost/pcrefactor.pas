@@ -166,6 +166,12 @@ type
   in, before its block (in a program's main block: a procedure before it);
   the selection calls it. Nil, and why not. }
 function extractProcedure(const t: string; b, e: longint; var why: string): PExtraction;
+{ extract variable: the expression in [b, e) as var Value := ...; before
+  its statement, which then uses Value. Nil, and why not. }
+function extractVariable(const t: string; b, e: longint; var why: string): PExtraction;
+{ inline variable: the variable whose name is declared at decl and used at
+  refs (PTextEdit, b: all its uses in t, in order) replaced by its value }
+function inlineVariable(const t: string; decl: longint; const refs: TPtrList; var why: string): PExtraction;
 
 implementation
 
@@ -2951,6 +2957,389 @@ begin
       ed^.newText := crlf(ed^.newText);
     end;
   extractProcedure := x;
+end;
+
+{ --- extract and inline variable --- }
+
+{ the index of the first token at or after off }
+function tokenAt(off: longint): longint;
+var
+  lo, hi, mid: longint;
+begin
+  lo := 0;
+  hi := gN;
+  while lo < hi do
+  begin
+    mid := (lo + hi) div 2;
+    if tok(mid)^.b < off then
+      lo := mid + 1
+    else
+      hi := mid;
+  end;
+  tokenAt := lo;
+end;
+
+function isStopWord(i: longint): boolean;
+var
+  s: string;
+begin
+  s := tok(i)^.s;
+  isStopWord := (tok(i)^.kind <> tkStr) and ((s = ';') or (s = ':=') or (s = 'then') or (s = 'do') or
+    (s = 'of') or (s = 'else') or (s = 'to') or (s = 'downto') or (s = 'until') or (s = 'begin') or
+    (s = 'end') or (s = 'var') or (s = ':'));
+end;
+
+{ whether tokens f..l are an expression of their own }
+function isExpression(f, l: longint): boolean;
+var
+  i, depth: longint;
+begin
+  isExpression := false;
+  depth := 0;
+  for i := f to l do
+  begin
+    if tokIs(i, '(') or tokIs(i, '[') then
+      depth := depth + 1
+    else if tokIs(i, ')') or tokIs(i, ']') then
+    begin
+      depth := depth - 1;
+      if depth < 0 then
+        exit;
+    end
+    else if (depth = 0) and isStopWord(i) then
+      exit;
+  end;
+  if depth <> 0 then
+    exit;
+  if (f > 0) and (tokIs(f - 1, '.') or tokIs(f - 1, '@') or tokIs(f - 1, '^')) then
+    exit;
+  if (l + 1 < gN) and (tokIs(l + 1, '.') or tokIs(l + 1, '(') or tokIs(l + 1, '[') or tokIs(l + 1, '^') or
+                       tokIs(l + 1, ':=')) then
+    exit;
+  isExpression := true;
+end;
+
+{ the first token of the statement token i is in, one that starts its own
+  line in a statement list; -1, and why not }
+function statementOf(i: longint; var why: string): longint;
+var
+  depth, k, ls: longint;
+  s: string;
+  isId: boolean;
+begin
+  statementOf := -1;
+  depth := 0;
+  k := i;
+  while k > 0 do
+  begin
+    s := tok(k - 1)^.s;
+    isId := tok(k - 1)^.kind = tkIdent;
+    if (s = ')') or (s = ']') then
+      depth := depth + 1
+    else if (s = '(') or (s = '[') then
+      depth := depth - 1
+    else if (depth <= 0) and isId and ((s = 'then') or (s = 'else') or (s = 'do') or (s = 'until') or
+                                       (s = 'of') or (s = 'otherwise')) then
+    begin
+      why := 'the expression is in a condition or a lone branch; make it a begin ... end block first';
+      exit;
+    end
+    else if (depth <= 0) and ((s = ';') or (isId and ((s = 'begin') or (s = 'repeat') or (s = 'try') or
+                                                      (s = 'finally') or (s = 'except')))) then
+      break;
+    k := k - 1;
+  end;
+  if (k = 0) or tokIs(k, 'while') then
+  begin
+    why := 'the expression is in a condition or a lone branch; make it a begin ... end block first';
+    exit;
+  end;
+  ls := tok(k)^.b - 1;
+  while (ls >= 0) and (chAt(ls) <> #10) do
+  begin
+    if (chAt(ls) <> ' ') and (chAt(ls) <> #9) then
+    begin
+      why := 'the statement does not start its line';
+      exit;
+    end;
+    ls := ls - 1;
+  end;
+  statementOf := k;
+end;
+
+function extractVariable(const t: string; b, e: longint; var why: string): PExtraction;
+var
+  f, l, st, ls, n, k: longint;
+  name, indent: string;
+  x: PExtraction;
+  ed: PTextEdit;
+begin
+  extractVariable := nil;
+  tokensOf(t, false);
+  f := tokenAt(b);
+  l := f;
+  while (l < gN) and (tok(l)^.e <= e) do
+    l := l + 1;
+  if f >= l then
+  begin
+    why := 'select the expression to extract';
+    exit;
+  end;
+  l := l - 1;
+  if not isExpression(f, l) then
+  begin
+    why := 'the selection is not an expression';
+    exit;
+  end;
+  st := statementOf(f, why);
+  if st < 0 then
+    exit;
+  name := 'Value';
+  n := 2;
+  while hasWord(lowerStr(name)) do
+  begin
+    name := 'Value' + intToStr(n);
+    n := n + 1;
+  end;
+  indent := blanksOf(tok(st)^.b, ls);
+  x := PExtraction(arenaAlloc(sizeof(TExtraction)));
+  x^.name := name;
+  listInit(x^.edits);
+  listAdd(x^.edits, newEdit(ls, ls, indent + 'var ' + name + ' := ' + textOf(f, l) + ';'#10));
+  listAdd(x^.edits, newEdit(tok(f)^.b, tok(l)^.e, name));
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to x^.edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(x^.edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  extractVariable := x;
+end;
+
+{ [b, e) widened to its lines if nothing else is on them }
+procedure ownLines(b, e: longint; var ob, oe: longint);
+var
+  ls, le, k: longint;
+  alone: boolean;
+begin
+  ls := b - 1;
+  alone := true;
+  while (ls >= 0) and (chAt(ls) <> #10) do
+  begin
+    if (chAt(ls) <> ' ') and (chAt(ls) <> #9) then
+      alone := false;
+    ls := ls - 1;
+  end;
+  ls := ls + 1;
+  le := e;
+  while (le < length(gT)) and (chAt(le) <> #10) do
+  begin
+    if (chAt(le) <> ' ') and (chAt(le) <> #9) and (chAt(le) <> #13) then
+      alone := false;
+    le := le + 1;
+  end;
+  if alone then
+  begin
+    ob := ls;
+    if le < length(gT) then
+      oe := le + 1
+    else
+      oe := length(gT);
+  end
+  else
+  begin
+    ob := b;
+    oe := e;
+  end;
+  k := 0;
+end;
+
+{ from token i to before its ; (or end, else, until): the last token after
+  it in last; false if nothing }
+function valueTo(i: longint; var last: longint): boolean;
+var
+  depth, k: longint;
+begin
+  depth := 0;
+  k := i;
+  while k < gN do
+  begin
+    if tokIs(k, '(') or tokIs(k, '[') then
+      depth := depth + 1
+    else if tokIs(k, ')') or tokIs(k, ']') then
+      depth := depth - 1
+    else if (depth = 0) and (tokIs(k, ';') or tokIs(k, 'end') or tokIs(k, 'else') or tokIs(k, 'until')) then
+      break;
+    k := k + 1;
+  end;
+  last := k;
+  valueTo := k > i;
+end;
+
+function isWordOperator(const s: string): boolean;
+begin
+  isWordOperator := (s = 'and') or (s = 'or') or (s = 'not') or (s = 'div') or (s = 'mod') or
+    (s = 'xor') or (s = 'shl') or (s = 'shr') or (s = 'in') or (s = 'is') or (s = 'as');
+end;
+
+function inlineVariable(const t: string; decl: longint; const refs: TPtrList; var why: string): PExtraction;
+var
+  d, k, i, w, stop, vb, ve, remB, remE, ob, oe, vb2, ve2, lastRead, depth, q: longint;
+  writes, reads, edits: TPtrList;
+  isInline, single, plain: boolean;
+  v: string;
+  x: PExtraction;
+  tmp: pointer;
+
+  function fail(const s: string): PExtraction;
+  begin
+    why := s;
+    fail := nil;
+  end;
+
+  function tokOf(p: pointer): longint;
+  begin
+    tokOf := PTextEdit(p)^.e; { (the token's index, kept in e) }
+  end;
+
+begin
+  inlineVariable := nil;
+  tokensOf(t, false);
+  d := tokenAt(decl);
+  if (d >= gN) or (tok(d)^.b <> decl) then
+    exit(fail('the variable''s declaration is not here'));
+  listInit(writes);
+  listInit(reads);
+  for k := 0 to refs.count - 1 do
+  begin
+    i := tokenAt(PTextEdit(listGet(refs, k))^.b);
+    if (i >= gN) or (tok(i)^.b <> PTextEdit(listGet(refs, k))^.b) then
+      exit(fail('a use of the variable is not where the analysis saw it'));
+    if tokIs(i + 1, ':=') then
+      listAdd(writes, newEdit(0, i, ''))
+    else
+      listAdd(reads, newEdit(0, i, ''));
+  end;
+  listInit(edits);
+  isInline := (d > 0) and tokIs(d - 1, 'var') and tokIs(d + 1, ':=');
+  if (d > 0) and tokIs(d - 1, 'var') and tokIs(d + 1, ':') then
+  begin
+    i := d + 2;
+    while (i < gN) and not tokIs(i, ';') and not isInline do
+    begin
+      isInline := tokIs(i, ':=');
+      i := i + 1;
+    end;
+  end;
+  if isInline then
+  begin
+    if writes.count > 0 then
+      exit(fail('the variable is assigned again'));
+    i := d + 1;
+    if tokIs(i, ':') then
+      while (i < gN) and not tokIs(i, ':=') and not tokIs(i, ';') do
+        i := i + 1;
+    if not tokIs(i, ':=') or not valueTo(i + 1, stop) then
+      exit(fail('the variable has no value to inline'));
+    vb := i + 1;
+    ve := stop - 1;
+    if tokIs(stop, ';') then
+      ownLines(tok(d - 1)^.b, tok(stop)^.e, remB, remE)
+    else
+      ownLines(tok(d - 1)^.b, tok(stop - 1)^.e, remB, remE);
+    listAdd(edits, newEdit(remB, remE, ''));
+  end
+  else
+  begin
+    if writes.count <> 1 then
+      exit(fail('the variable must be assigned exactly once'));
+    w := tokOf(listGet(writes, 0));
+    if (w = 0) or not (tokIs(w - 1, 'begin') or tokIs(w - 1, ';') or tokIs(w - 1, 'repeat') or
+                       tokIs(w - 1, 'try') or tokIs(w - 1, 'finally') or tokIs(w - 1, 'except')) or
+       not valueTo(w + 2, stop) or not tokIs(stop, ';') then
+      exit(fail('the assignment is not a statement of its own'));
+    vb := w + 2;
+    ve := stop - 1;
+    for k := 0 to reads.count - 1 do
+      if tokOf(listGet(reads, k)) < w then
+        exit(fail('the variable is read before it is assigned'));
+    ownLines(tok(w)^.b, tok(stop)^.e, remB, remE);
+    listAdd(edits, newEdit(remB, remE, ''));
+    single := tokIs(d + 1, ':') and ((d = 0) or not tokIs(d - 1, ','));
+    if single then
+    begin
+      i := d + 1;
+      while (i < gN) and not tokIs(i, ';') do
+        i := i + 1;
+      if i >= gN then
+        exit(fail('the variable''s declaration is not one this can take out'));
+      ownLines(tok(d)^.b, tok(i)^.e, ob, oe);
+      if tokIs(d - 1, 'var') and not (isIdent(i + 1) and tokIs(i + 2, ':')) and
+         not (isIdent(i + 1) and tokIs(i + 2, ',')) then
+      begin
+        ownLines(tok(d - 1)^.b, tok(d - 1)^.e, vb2, ve2);
+        if ve2 = ob then
+          ob := vb2
+        else
+          exit(fail('the variable''s declaration is not one this can take out'));
+      end;
+      listAdd(edits, newEdit(ob, oe, ''));
+    end
+    else if tokIs(d + 1, ',') then
+      listAdd(edits, newEdit(tok(d)^.b, tok(d + 2)^.b, ''))
+    else if (d > 0) and tokIs(d - 1, ',') then
+      listAdd(edits, newEdit(tok(d - 2)^.e, tok(d)^.e, ''))
+    else
+      exit(fail('the variable''s declaration is not one this can take out'));
+  end;
+  { what the value reads is not assigned before the last read }
+  lastRead := 0;
+  for k := 0 to reads.count - 1 do
+    if tokOf(listGet(reads, k)) > lastRead then
+      lastRead := tokOf(listGet(reads, k));
+  for i := vb to ve do
+    if tok(i)^.kind = tkIdent then
+      for k := ve + 1 to lastRead - 1 do
+        if (tok(k)^.s = tok(i)^.s) and tokIs(k + 1, ':=') and (tok(k)^.kind = tkIdent) then
+          exit(fail('what the value reads is assigned before the variable''s last use'));
+  v := textOf(vb, ve);
+  plain := true;
+  depth := 0;
+  for i := vb to ve do
+  begin
+    if tokIs(i, '(') or tokIs(i, '[') then
+      depth := depth + 1
+    else if (tokIs(i, ')') or tokIs(i, ']')) and (depth > 0) then
+      depth := depth - 1
+    else if (depth = 0) and (tok(i)^.kind <> tkStr) and (tok(i)^.kind <> tkNum) and not tokIs(i, '.') and
+            not tokIs(i, '^') and not ((tok(i)^.kind = tkIdent) and not isWordOperator(tok(i)^.s)) then
+      plain := false;
+  end;
+  if not plain then
+    v := '(' + v + ')';
+  for k := 0 to reads.count - 1 do
+  begin
+    i := tokOf(listGet(reads, k));
+    listAdd(edits, newEdit(tok(i)^.b, tok(i)^.e, v));
+  end;
+  for k := 1 to edits.count - 1 do
+  begin
+    q := k;
+    while (q > 0) and (PTextEdit(listGet(edits, q - 1))^.b > PTextEdit(listGet(edits, q))^.b) do
+    begin
+      tmp := listGet(edits, q);
+      listSet(edits, q, listGet(edits, q - 1));
+      listSet(edits, q - 1, tmp);
+      q := q - 1;
+    end;
+  end;
+  for k := 1 to edits.count - 1 do
+    if PTextEdit(listGet(edits, k))^.b < PTextEdit(listGet(edits, k - 1))^.e then
+      exit(fail('the edits overlap'));
+  x := PExtraction(arenaAlloc(sizeof(TExtraction)));
+  x^.name := nameText(d);
+  x^.edits := edits;
+  inlineVariable := x;
 end;
 
 end.

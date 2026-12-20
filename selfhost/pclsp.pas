@@ -3319,8 +3319,65 @@ begin
   end;
 end;
 
-{ extract procedure: the edit, or why not (requestError) }
-function resolveExtraction(params: PJVal; const uri: string; b, e: longint): PJVal;
+{ inline variable: the variable at offset of the document; nil, and why not }
+function inlineAt(const uri: string; offset: longint; var why: string): PExtraction;
+var
+  path: string;
+  doc: PDoc;
+  t: TTarget;
+  k, decl, j: longint;
+  o: POccurrence;
+  refs: TPtrList;
+  tmp: pointer;
+begin
+  inlineAt := nil;
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit;
+  if not targetAt(uri, doc^.text, offset, t) or (indexSymbol(t.idx, t.sym)^.kind <> skVar) or
+     (indexText(t.idx, t.file_) <> doc^.text) then
+  begin
+    why := 'there is no variable here';
+    exit;
+  end;
+  decl := -1;
+  listInit(refs);
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    if indexFileName(o^.idx, o^.file_) <> doc^.path then
+    begin
+      why := 'the variable is used in another file';
+      exit;
+    end;
+    if o^.def then
+      decl := o^.begin_
+    else
+    begin
+      listAdd(refs, newEdit(o^.begin_, o^.begin_, ''));
+      j := refs.count - 1;
+      while (j > 0) and (PTextEdit(listGet(refs, j - 1))^.b > PTextEdit(listGet(refs, j))^.b) do
+      begin
+        tmp := listGet(refs, j);
+        listSet(refs, j, listGet(refs, j - 1));
+        listSet(refs, j - 1, tmp);
+        j := j - 1;
+      end;
+    end;
+  end;
+  if decl < 0 then
+  begin
+    why := 'the variable''s declaration is not in this file';
+    exit;
+  end;
+  inlineAt := inlineVariable(doc^.text, decl, refs, why);
+end;
+
+{ extract procedure or variable from [b, e), inline the variable at b (op:
+  procedure, variable, inline): the edit, or why not (requestError) }
+function resolveExtraction(params: PJVal; const uri: string; b, e: longint; const op: string): PJVal;
 var
   path, why, problem, nt: string;
   doc: PDoc;
@@ -3341,7 +3398,12 @@ begin
     requestError := 'the file is not open';
     exit;
   end;
-  x := extractProcedure(doc^.text, b, e, why);
+  if op = 'variable' then
+    x := extractVariable(doc^.text, b, e, why)
+  else if op = 'inline' then
+    x := inlineAt(uri, b, why)
+  else
+    x := extractProcedure(doc^.text, b, e, why);
   if x = nil then
   begin
     requestError := why;
@@ -3372,7 +3434,10 @@ begin
   nx^.text := nt;
   listAdd(newTexts, nx);
   listInit(none);
-  problem := newErrorProblem(newTexts, none, 'extracting it');
+  if op = 'inline' then
+    problem := newErrorProblem(newTexts, none, 'inlining it')
+  else
+    problem := newErrorProblem(newTexts, none, 'extracting it');
   if problem <> '' then
   begin
     requestError := problem;
@@ -3415,8 +3480,9 @@ begin
      not jIsKind(jGet(d, 'offset'), jkInt) or (title = '') then
     exit;
   uri := jAsString(jGet(d, 'uri'), '');
-  if jIsKind(jGet(d, 'end'), jkInt) then { extract procedure }
-    exit(resolveExtraction(params, uri, jAsInt(jGet(d, 'offset'), 0), jAsInt(jGet(d, 'end'), 0)));
+  if jIsKind(jGet(d, 'op'), jkString) then { extract procedure or variable, inline variable }
+    exit(resolveExtraction(params, uri, jAsInt(jGet(d, 'offset'), 0),
+                           jAsInt(jGet(d, 'end'), jAsInt(jGet(d, 'offset'), 0)), jAsString(jGet(d, 'op'), '')));
   signatureChanges(uri, jAsInt(jGet(d, 'offset'), 0), changes_);
   for k := 0 to changes_.count - 1 do
   begin
@@ -4204,6 +4270,7 @@ var
   lst: PJVal;
   implemented: string; { the titles offered, '|' between }
   sigs: TPtrList;      { PSigChange }
+  ex: PExtraction;
   others: TPtrList;    { PUnitText }
   othersRead: boolean;
 
@@ -4300,6 +4367,22 @@ var
       jSet(a2, 'edit', rr);
       jAdd(res, a2);
     end;
+  end;
+
+  procedure offerRefactor(const title, kind, op: string; ob, oe: longint);
+  var
+    a2, dt: PJVal;
+  begin
+    a2 := jObj;
+    jSet(a2, 'title', jStr(title));
+    jSet(a2, 'kind', jStr(kind));
+    dt := jObj;
+    jSet(dt, 'uri', jStr(uri));
+    jSet(dt, 'op', jStr(op));
+    jSet(dt, 'offset', jInt(ob));
+    jSet(dt, 'end', jInt(oe));
+    jSet(a2, 'data', dt);
+    jAdd(res, a2);
   end;
 
   procedure completion(cc: PClassCompletion; diag: PJVal);
@@ -4659,16 +4742,14 @@ begin
     lb := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'start')), utf16);
     le := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'end')), utf16);
     if (lb < le) and (extractProcedure(t, lb, le, msg) <> nil) then
+      offerRefactor('Extract procedure', 'refactor.extract', 'procedure', lb, le);
+    if (lb < le) and (extractVariable(t, lb, le, msg) <> nil) then
+      offerRefactor('Extract variable', 'refactor.extract', 'variable', lb, le);
+    if lb = le then
     begin
-      act := jObj;
-      jSet(act, 'title', jStr('Extract procedure'));
-      jSet(act, 'kind', jStr('refactor.extract'));
-      edit := jObj;
-      jSet(edit, 'uri', jStr(uri));
-      jSet(edit, 'offset', jInt(lb));
-      jSet(edit, 'end', jInt(le));
-      jSet(act, 'data', edit);
-      jAdd(res, act);
+      ex := inlineAt(uri, lb, msg);
+      if ex <> nil then
+        offerRefactor('Inline variable ''' + ex^.name + '''', 'refactor.inline', 'inline', lb, lb);
     end;
   end;
   { what the client asked for (context.only): a kind or its subkinds }
@@ -4751,6 +4832,7 @@ begin
   jSet(c, 'codeActionKinds', jArr);
   jAdd(jGet(c, 'codeActionKinds'), jStr('quickfix'));
   jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.extract'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.inline'));
   jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.rewrite'));
   jAdd(jGet(c, 'codeActionKinds'), jStr('source.organizeImports'));
   jSet(c, 'resolveProvider', jBool(true));

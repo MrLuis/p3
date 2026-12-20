@@ -1057,6 +1057,247 @@ public:
     return X;
   }
 
+  /// The index of the first token at or after Off.
+  size_t tokenAt(size_t Off) const {
+    return std::lower_bound(Toks.begin(), Toks.end(), Off, [](const Tok &K, size_t V) { return K.B < V; }) -
+           Toks.begin();
+  }
+
+  /// Whether tokens F..L are an expression of their own: brackets balanced,
+  /// no statement words, not part of a longer designator.
+  bool expression(size_t F, size_t L) const {
+    static const std::set<std::string> Stop{";", ":=", "then", "do", "of", "else", "to", "downto",
+                                            "until", "begin", "end", "var", ":"};
+    int Depth = 0;
+    for (size_t I = F; I <= L; ++I) {
+      if (is(I, "(") || is(I, "["))
+        ++Depth;
+      else if (is(I, ")") || is(I, "]")) {
+        if (--Depth < 0)
+          return false;
+      } else if (Depth == 0 && Stop.count(Toks[I].S) && Toks[I].K != Tok::Str)
+        return false;
+    }
+    if (Depth != 0)
+      return false;
+    if (F > 0 && (is(F - 1, ".") || is(F - 1, "@") || is(F - 1, "^")))
+      return false;
+    if (L + 1 < N && (is(L + 1, ".") || is(L + 1, "(") || is(L + 1, "[") || is(L + 1, "^") || is(L + 1, ":=")))
+      return false;
+    return true;
+  }
+
+  /// The statement token I is in, if it is one that starts its own line in
+  /// a statement list (not the lone statement of a then, else or do; not a
+  /// while's or until's condition): its first token.
+  std::optional<size_t> statementOf(size_t I, std::string &Why) const {
+    int Depth = 0;
+    size_t K = I;
+    while (K > 0) {
+      const std::string &S = Toks[K - 1].S;
+      if (S == ")" || S == "]")
+        ++Depth;
+      else if (S == "(" || S == "[")
+        --Depth;
+      else if (Depth <= 0 && Toks[K - 1].K == Tok::Ident &&
+               (S == "then" || S == "else" || S == "do" || S == "until" || S == "of" || S == "otherwise")) {
+        Why = "the expression is in a condition or a lone branch; make it a begin ... end block first";
+        return std::nullopt;
+      } else if (Depth <= 0 && (S == ";" || (Toks[K - 1].K == Tok::Ident &&
+                                             (S == "begin" || S == "repeat" || S == "try" ||
+                                              S == "finally" || S == "except"))))
+        break;
+      --K;
+    }
+    if (K == 0 || is(K, "while")) {
+      Why = "the expression is in a condition or a lone branch; make it a begin ... end block first";
+      return std::nullopt;
+    }
+    size_t LS = T.rfind('\n', Toks[K].B);
+    LS = LS == llvm::StringRef::npos ? 0 : LS + 1;
+    if (T.substr(LS, Toks[K].B - LS).find_first_not_of(" \t") != llvm::StringRef::npos) {
+      Why = "the statement does not start its line";
+      return std::nullopt;
+    }
+    return K;
+  }
+
+  std::optional<Extraction> extractVar(size_t B, size_t E, std::string &Why) const {
+    size_t F = tokenAt(B), L = F;
+    while (L < N && Toks[L].E <= E)
+      ++L;
+    if (F >= L) {
+      Why = "select the expression to extract";
+      return std::nullopt;
+    }
+    --L;
+    if (!expression(F, L)) {
+      Why = "the selection is not an expression";
+      return std::nullopt;
+    }
+    std::optional<size_t> St = statementOf(F, Why);
+    if (!St)
+      return std::nullopt;
+    std::set<std::string> Words;
+    for (const Tok &K : Toks)
+      if (K.K == Tok::Ident)
+        Words.insert(K.S);
+    std::string Name = "Value";
+    for (unsigned K = 2; Words.count(llvm::StringRef(Name).lower()); ++K)
+      Name = "Value" + std::to_string(K);
+    size_t SB = Toks[*St].B, LS = T.rfind('\n', SB);
+    LS = LS == llvm::StringRef::npos ? 0 : LS + 1;
+    std::string Indent = T.substr(LS, SB - LS).str();
+    Extraction X;
+    X.Name = Name;
+    X.Edits.push_back({LS, LS,
+                       Indent + "var " + Name + " := " +
+                           T.substr(Toks[F].B, Toks[L].E - Toks[F].B).str() + ";\n"});
+    X.Edits.push_back({Toks[F].B, Toks[L].E, Name});
+    return X;
+  }
+
+  /// Inline variable: the variable declared at Decl, used at Refs (its
+  /// name's offsets), all of its uses.
+  std::optional<Extraction> inlineVar(size_t Decl, const std::vector<size_t> &Refs, std::string &Why) const {
+    auto fail = [&](const char *W) {
+      Why = W;
+      return std::nullopt;
+    };
+    size_t D = tokenAt(Decl);
+    if (D >= N || Toks[D].B != Decl)
+      return fail("the variable's declaration is not here");
+    // the value: of an inline declaration, or of the one assignment
+    std::vector<size_t> Writes, Reads;
+    for (size_t R : Refs) {
+      size_t K = tokenAt(R);
+      if (K >= N || Toks[K].B != R)
+        return fail("a use of the variable is not where the analysis saw it");
+      (is(K + 1, ":=") ? Writes : Reads).push_back(K);
+    }
+    size_t VB, VE;              // the value's tokens
+    size_t RemB, RemE;          // the statement to take out (a line if it has one)
+    std::vector<TextEdit> Edits;
+    auto lineOfOwn = [&](size_t B, size_t E, size_t &OB, size_t &OE) {
+      size_t LS = T.rfind('\n', B);
+      LS = LS == llvm::StringRef::npos ? 0 : LS + 1;
+      size_t LE = T.find('\n', E);
+      bool Alone = T.substr(LS, B - LS).find_first_not_of(" \t") == llvm::StringRef::npos &&
+                   T.substr(E, (LE == llvm::StringRef::npos ? T.size() : LE) - E).find_first_not_of(" \t\r") ==
+                       llvm::StringRef::npos;
+      OB = Alone ? LS : B;
+      OE = Alone ? (LE == llvm::StringRef::npos ? T.size() : LE + 1) : E;
+    };
+    auto valueTo = [&](size_t I, size_t &Last) { // from token I to before its ';' (or end)
+      int Depth = 0;
+      size_t K = I;
+      for (; K < N; ++K) {
+        if (is(K, "(") || is(K, "["))
+          ++Depth;
+        else if (is(K, ")") || is(K, "]"))
+          --Depth;
+        else if (Depth == 0 && (is(K, ";") || is(K, "end") || is(K, "else") || is(K, "until")))
+          break;
+      }
+      Last = K;
+      return K > I;
+    };
+    size_t Stop;
+    bool Inline = D > 0 && is(D - 1, "var") && is(D + 1, ":=");
+    if (D > 0 && is(D - 1, "var") && is(D + 1, ":")) // var X: T := V; (not a var section's X: T;)
+      for (size_t I = D + 2; I < N && !is(I, ";") && !Inline; ++I)
+        Inline = is(I, ":=");
+    if (Inline) { // var X [: T] := V;
+      if (!Writes.empty())
+        return fail("the variable is assigned again");
+      size_t I = D + 1;
+      if (is(I, ":"))
+        while (I < N && !is(I, ":=") && !is(I, ";"))
+          ++I;
+      if (!is(I, ":=") || !valueTo(I + 1, Stop))
+        return fail("the variable has no value to inline");
+      VB = I + 1;
+      VE = Stop - 1;
+      lineOfOwn(Toks[D - 1].B, is(Stop, ";") ? Toks[Stop].E : Toks[Stop - 1].E, RemB, RemE);
+      Edits.push_back({RemB, RemE, ""});
+    } else {
+      if (Writes.size() != 1)
+        return fail("the variable must be assigned exactly once");
+      size_t W = Writes[0];
+      static const std::set<std::string> Before{"begin", ";", "repeat", "try", "finally", "except"};
+      if (W == 0 || !Before.count(Toks[W - 1].S) || !valueTo(W + 2, Stop) || !is(Stop, ";"))
+        return fail("the assignment is not a statement of its own");
+      VB = W + 2;
+      VE = Stop - 1;
+      for (size_t R : Reads)
+        if (R < W)
+          return fail("the variable is read before it is assigned");
+      lineOfOwn(Toks[W].B, Toks[Stop].E, RemB, RemE);
+      Edits.push_back({RemB, RemE, ""});
+      // the declaration: `X: T;` alone, or X in a list of names
+      bool Single = is(D + 1, ":") && (D == 0 || !is(D - 1, ","));
+      if (Single) {
+        size_t I = D + 1;
+        while (I < N && !is(I, ";"))
+          ++I;
+        if (I >= N)
+          return fail("the variable's declaration is not one this can take out");
+        size_t OB, OE;
+        lineOfOwn(Toks[D].B, Toks[I].E, OB, OE);
+        // (the last of a var section: the var goes too)
+        if (is(D - 1, "var") && !(isIdent(I + 1) && is(I + 2, ":")) && !(isIdent(I + 1) && is(I + 2, ","))) {
+          size_t VB2, VE2;
+          lineOfOwn(Toks[D - 1].B, Toks[D - 1].E, VB2, VE2);
+          if (VE2 == OB)
+            OB = VB2;
+          else
+            return fail("the variable's declaration is not one this can take out");
+        }
+        Edits.push_back({OB, OE, ""});
+      } else if (is(D + 1, ",")) {
+        Edits.push_back({Toks[D].B, Toks[D + 2].B, ""});
+      } else if (D > 0 && is(D - 1, ",")) {
+        Edits.push_back({Toks[D - 2].E, Toks[D].E, ""});
+      } else {
+        return fail("the variable's declaration is not one this can take out");
+      }
+    }
+    // what the value reads is not assigned before the last read
+    size_t LastRead = Reads.empty() ? 0 : *std::max_element(Reads.begin(), Reads.end());
+    for (size_t I = VB; I <= VE; ++I)
+      if (Toks[I].K == Tok::Ident)
+        for (size_t K = VE + 1; K < LastRead; ++K)
+          if (Toks[K].S == Toks[I].S && is(K + 1, ":=") && Toks[K].K == Tok::Ident)
+            return fail("what the value reads is assigned before the variable's last use");
+    std::string V = T.substr(Toks[VB].B, Toks[VE].E - Toks[VB].B).str();
+    // a name, a literal, a call, a designator: as it is; else in parentheses
+    bool Plain = true;
+    for (size_t I = VB, Depth = 0; I <= VE; ++I) {
+      if (is(I, "(") || is(I, "["))
+        ++Depth;
+      else if ((is(I, ")") || is(I, "]")) && Depth > 0)
+        --Depth;
+      else if (Depth == 0 && Toks[I].K != Tok::Str && Toks[I].K != Tok::Num && !is(I, ".") &&
+               !is(I, "^") && !(Toks[I].K == Tok::Ident && !(Toks[I].S == "and" || Toks[I].S == "or" ||
+                                                               Toks[I].S == "not" || Toks[I].S == "div" ||
+                                                               Toks[I].S == "mod" || Toks[I].S == "xor" ||
+                                                               Toks[I].S == "shl" || Toks[I].S == "shr" ||
+                                                               Toks[I].S == "in" || Toks[I].S == "is" ||
+                                                               Toks[I].S == "as")))
+        Plain = false;
+    }
+    for (size_t R : Reads)
+      Edits.push_back({Toks[R].B, Toks[R].E, Plain ? V : "(" + V + ")"});
+    std::sort(Edits.begin(), Edits.end(), [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+    for (size_t K = 1; K < Edits.size(); ++K)
+      if (Edits[K].Begin < Edits[K - 1].End)
+        return fail("the edits overlap");
+    Extraction X;
+    X.Name = text(D);
+    X.Edits = std::move(Edits);
+    return X;
+  }
+
   void scanClasses() {
     bool IsUnit = is(0, "unit");
     bool InImpl = !IsUnit;
@@ -1599,6 +1840,20 @@ std::optional<Extraction> p3::lsp::extractProcedure(llvm::StringRef Text, size_t
     for (TextEdit &Ed : X->Edits)
       lineEnds(Text, Ed.NewText);
   return X;
+}
+
+std::optional<Extraction> p3::lsp::extractVariable(llvm::StringRef Text, size_t Begin, size_t End,
+                                                   std::string &Why) {
+  std::optional<Extraction> X = Scanner(Text, false).extractVar(Begin, End, Why);
+  if (X)
+    for (TextEdit &Ed : X->Edits)
+      lineEnds(Text, Ed.NewText);
+  return X;
+}
+
+std::optional<Extraction> p3::lsp::inlineVariable(llvm::StringRef Text, size_t Decl,
+                                                  const std::vector<size_t> &Refs, std::string &Why) {
+  return Scanner(Text, false).inlineVar(Decl, Refs, Why);
 }
 
 UnitInterface p3::lsp::scanUnitInterface(llvm::StringRef Text) {

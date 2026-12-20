@@ -87,6 +87,15 @@ program; **completion** and **signature help** on code as it is typed.
   procedure before it. The selection becomes a call. Not offered for part
   of a statement or for statements that `exit`; refused if the file would
   then have new errors (a `break` outside its loop, say).
+- **Extract variable** (`refactor.extract`) and **inline variable**
+  (`refactor.inline`), edits on `codeAction/resolve`: a selected expression
+  becomes `var Value := …;` on a line before its statement (not in a
+  condition or a lone `then`/`else`/`do` branch, where that would change
+  how often it runs); a variable assigned once (`var x := e`, or one
+  statement `x := e` before its reads) has its reads replaced by `e`
+  (parenthesised unless a name, literal or call), its declaration and
+  assignment removed, unless what `e` reads is assigned in between. Both
+  refused if the file would then have new errors.
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them

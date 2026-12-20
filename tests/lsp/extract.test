@@ -13,7 +13,9 @@
 ; CHECK: "id": 3
 ; CHECK-SAME: "newText": "  procedure Extracted;\n  begin\n    s := 0;\n    for i := 1 to n do\n    begin\n      if i > 10 then break;\n      s := s + Twice(i);\n      writeln(i);\n    end;\n  end;\n\n", "range": {"end": {"character": 0, "line": 11}, "start": {"character": 0, "line": 11}}
 ; CHECK-SAME: "newText": "Extracted;", "range": {"end": {"character": 6, "line": 18}, "start": {"character": 2, "line": 12}}
-; CHECK: "id": 4, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 4
+; CHECK-NOT: Extract procedure
+; CHECK-SAME: "title": "Extract variable"}]}
 ; CHECK: "id": 5, "jsonrpc": "2.0", "result": []
 ; CHECK: "id": 6
 ; CHECK-SAME: "newText": "procedure Extracted;\nbegin\n  writeln(k);\n  writeln('done');\nend;\n\n"

@@ -767,8 +767,9 @@ Value Server::resolveCodeAction(const Object &A) {
   auto Off = D ? D->getInteger("offset") : std::nullopt;
   if (!Title || !URI || !Off)
     return Object(A);
-  if (auto End = D->getInteger("end")) // extract procedure
-    return resolveExtraction(A, URI->str(), static_cast<size_t>(*Off), static_cast<size_t>(*End));
+  if (auto Op = D->getString("op")) // extract procedure or variable, inline variable
+    return resolveExtraction(A, URI->str(), static_cast<size_t>(*Off),
+                             static_cast<size_t>(D->getInteger("end").value_or(*Off)), Op->str());
   for (SignatureChange &C : signatureChanges(URI->str(), static_cast<size_t>(*Off))) {
     if (C.Title != *Title)
       continue;
@@ -808,7 +809,41 @@ Value Server::resolveCodeAction(const Object &A) {
 
 //===- Extract procedure ---------------------------------------------------===//
 
-Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t Begin, size_t End) {
+std::optional<Extraction> Server::inlineAt(const std::string &URI, size_t Offset, std::string &Why) {
+  std::string Path;
+  auto D = uriToPath(URI, Path) ? Docs.find(overlayKey(Path)) : Docs.end();
+  if (D == Docs.end())
+    return std::nullopt;
+  llvm::StringRef Text = D->second.Text;
+  Position Ps = positionAt(Text, Offset, Encoding);
+  Object Q{{"textDocument", Object{{"uri", URI}}}, {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+  Target T;
+  if (!findTarget(Q, T) || T.Idx->Symbols[T.Sym].Kind != SymKind::Var || T.Idx->Texts[T.File] != Text) {
+    Why = "there is no variable here";
+    return std::nullopt;
+  }
+  std::optional<size_t> Decl;
+  std::vector<size_t> Refs;
+  for (const Occurrence &O : T.Occs) {
+    if (O.Idx->Files[O.File] != D->first()) {
+      Why = "the variable is used in another file";
+      return std::nullopt;
+    }
+    if (O.Def)
+      Decl = O.Begin;
+    else
+      Refs.push_back(O.Begin);
+  }
+  if (!Decl) {
+    Why = "the variable's declaration is not in this file";
+    return std::nullopt;
+  }
+  std::sort(Refs.begin(), Refs.end());
+  return inlineVariable(Text, *Decl, Refs, Why);
+}
+
+Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t Begin, size_t End,
+                                const std::string &Op) {
   std::string Path;
   auto D = uriToPath(URI, Path) ? Docs.find(overlayKey(Path)) : Docs.end();
   if (D == Docs.end()) {
@@ -817,7 +852,9 @@ Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t 
   }
   llvm::StringRef Text = D->second.Text;
   std::string Why;
-  std::optional<Extraction> X = extractProcedure(Text, Begin, End, Why);
+  std::optional<Extraction> X = Op == "variable" ? extractVariable(Text, Begin, End, Why)
+                                : Op == "inline" ? inlineAt(URI, Begin, Why)
+                                                 : extractProcedure(Text, Begin, End, Why);
   if (!X) {
     RequestError = Why;
     return nullptr;
@@ -827,7 +864,8 @@ Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t 
   std::sort(Es.begin(), Es.end(), [](const TextEdit &P, const TextEdit &Q) { return P.Begin > Q.Begin; });
   for (const TextEdit &Ed : Es)
     NT.replace(Ed.Begin, Ed.End - Ed.Begin, Ed.NewText);
-  std::string Problem = newErrorProblem({{D->first().str(), NT}}, {}, "extracting it");
+  std::string Problem =
+      newErrorProblem({{D->first().str(), NT}}, {}, Op == "inline" ? "inlining it" : "extracting it");
   if (!Problem.empty()) {
     RequestError = Problem;
     return nullptr;
