@@ -16,10 +16,13 @@
 
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <map>
 
 using namespace p3;
 using namespace p3::runner;
@@ -30,11 +33,19 @@ struct Bench {
   Marked M;
   int64_t Ps = 0, Spread = 0; ///< time per call; spread in 1/1000 percent
   std::string Ns, Mad, Iters, Samples; ///< as the runner wrote them
+  int64_t Before = 0;                  ///< --compare: the baseline's time (0: none)
+  int64_t Change = 0;                  ///< from Before, in 1/10 percent
+  const char *Verdict = nullptr;       ///< "slower", "faster" or "same"
+};
+
+/// What --compare knows of a benchmark.
+struct Baseline {
+  int64_t Ps = 0, Spread = 0;
 };
 
 struct Options {
   bool List = false, Json = false;
-  std::string Filter, Time, Count;
+  std::string Filter, Time, Count, Save, Compare, FailAbove;
   unsigned OptLevel = 2;
   std::vector<std::string> IncludeDirs, Inputs;
 };
@@ -42,6 +53,7 @@ struct Options {
 void usage(llvm::raw_ostream &OS) {
   OS << "usage: p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] "
         "[--count=N]\n"
+        "                [--save=FILE] [--compare=FILE] [--fail-above=PERCENT]\n"
         "                [-O level] [-I dir]... <file|directory>...\n"
         "  Times the benchmarks (procedures marked [Bench], without parameters,\n"
         "  in the interface of a unit) of the units in the files; a directory:\n"
@@ -51,6 +63,10 @@ void usage(llvm::raw_ostream &OS) {
         "  --json          write the result as JSON\n"
         "  --time=SECONDS  measuring time per benchmark (1)\n"
         "  --count=N       samples per benchmark (10)\n"
+        "  --save=FILE     also write the result, as --json does, to FILE\n"
+        "  --compare=FILE  compare with a result saved before\n"
+        "  --fail-above=P  with --compare: exit 1 if one is more than P percent\n"
+        "                  slower, beyond the noise\n"
         "  -O level        optimization of the build (2)\n"
         "  -I dir          where to look for units, besides the project's\n";
 }
@@ -144,6 +160,65 @@ void readResults(llvm::StringRef Text, std::vector<Bench> &Benches) {
   }
 }
 
+/// Reads a file written by --save (or --json).
+bool readBaseline(const std::string &File, std::map<std::string, Baseline> &Out) {
+  auto Buf = llvm::MemoryBuffer::getFile(File);
+  if (!Buf) {
+    llvm::errs() << "p3: error: cannot read '" << File << "'\n";
+    return false;
+  }
+  auto Root = llvm::json::parse((*Buf)->getBuffer());
+  const llvm::json::Object *Obj = nullptr;
+  if (Root)
+    Obj = Root->getAsObject();
+  else
+    llvm::consumeError(Root.takeError());
+  const llvm::json::Array *Arr = nullptr;
+  if (Obj && Obj->getInteger("p3Bench") == 1)
+    Arr = Obj->getArray("benchmarks");
+  if (!Arr) {
+    llvm::errs() << "p3: error: '" << File
+                 << "' is not a result of 'p3 bench'\n";
+    return false;
+  }
+  for (const llvm::json::Value &V : *Arr) {
+    const llvm::json::Object *B = V.getAsObject();
+    if (!B)
+      continue;
+    auto Name = B->getString("name");
+    auto Ns = B->getNumber("ns");
+    auto Spread = B->getNumber("spread");
+    if (Name && Ns && Spread && *Ns > 0 && *Ns < 1e13 && *Spread >= 0 &&
+        *Spread < 1e9)
+      Out[Name->str()] = {std::llround(*Ns * 1000),
+                          std::llround(*Spread * 1000)};
+  }
+  return true;
+}
+
+/// Compares B with its baseline: a difference within three times the larger
+/// spread, or within 2 percent, is noise.
+void compare(Bench &B, const std::map<std::string, Baseline> &Old) {
+  auto It = Old.find(fullName(B));
+  if (It == Old.end() || It->second.Ps <= 0 || B.M.Status != "ok")
+    return;
+  B.Before = It->second.Ps;
+  int64_t Diff = B.Ps - B.Before;
+  int64_t Abs = Diff < 0 ? -Diff : Diff;
+  int64_t Noise = std::max<int64_t>(
+      (3 * std::max(B.Spread, It->second.Spread) + 50) / 100, 20);
+  B.Change = (Abs * 1000 + B.Before / 2) / B.Before;
+  if (Diff < 0)
+    B.Change = -B.Change;
+  B.Verdict = Abs * 1000 <= Noise * B.Before ? "same"
+              : Diff > 0                     ? "slower"
+                                             : "faster";
+}
+
+std::string signedPercent(int64_t Tenths) {
+  return (Tenths < 0 ? "-" : "+") + fixed(Tenths < 0 ? -Tenths : Tenths, 1);
+}
+
 /// Builds and runs the runner for the benchmarks of one unit.
 bool runUnit(const Options &O, std::vector<Bench> &Benches) {
   const std::string &Unit = Benches.front().M.Unit;
@@ -191,7 +266,12 @@ std::string jsonOf(const Options &O, const std::vector<Bench> &All,
     if (!First)
       Out += ",";
     First = false;
-    Out += "{\"file\":" + quoted(B.M.File);
+    Out += "{";
+    if (B.Verdict)
+      Out += "\"before\":" + fixed(B.Before, 3) + ",\"change\":" +
+             (B.Change < 0 ? "-" : "") +
+             fixed(B.Change < 0 ? -B.Change : B.Change, 1) + ",";
+    Out += "\"file\":" + quoted(B.M.File);
     if (!B.Iters.empty())
       Out += ",\"iterations\":" + B.Iters;
     Out += ",\"line\":" + std::to_string(B.M.Line);
@@ -203,6 +283,8 @@ std::string jsonOf(const Options &O, const std::vector<Bench> &All,
              "],\"spread\":" + B.Mad;
     if (!B.M.Status.empty())
       Out += ",\"status\":" + quoted(B.M.Status);
+    if (B.Verdict)
+      Out += ",\"verdict\":" + quoted(B.Verdict);
     Out += "}";
   }
   Out += "],\"failed\":" + std::to_string(Failed) + ",\"p3Bench\":1,\"passed\":" +
@@ -247,6 +329,16 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
         return 1;
       }
       O.Count = A.str();
+    } else if (A.consume_front("--save="))
+      O.Save = A.str();
+    else if (A.consume_front("--compare="))
+      O.Compare = A.str();
+    else if (A.consume_front("--fail-above=")) {
+      if (!number(A, true, 1000000)) {
+        llvm::errs() << "p3: error: --fail-above needs a percentage above 0\n";
+        return 1;
+      }
+      O.FailAbove = A.str();
     } else if (A.size() == 3 && A.starts_with("-O") && A[2] >= '0' &&
                A[2] <= '3')
       O.OptLevel = A[2] - '0';
@@ -264,6 +356,17 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
     } else
       O.Inputs.push_back(A.str());
   }
+  if (!O.FailAbove.empty() && O.Compare.empty()) {
+    llvm::errs() << "p3: error: --fail-above needs --compare=FILE\n";
+    return 1;
+  }
+  if (O.List) { // (nothing runs: nothing to save or compare)
+    O.Save.clear();
+    O.Compare.clear();
+  }
+  std::map<std::string, Baseline> Old;
+  if (!O.Compare.empty() && !readBaseline(O.Compare, Old))
+    return 1;
   if (O.Inputs.empty()) { // the project's "benches"
     CompilerOptions Opts = baseOptions(O.IncludeDirs);
     Opts.InputFile = "p3bench_runner.pas"; // (in the current directory)
@@ -306,11 +409,16 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
   }
 
   bool Table = !O.List && !O.Json;
-  if (Table && !Units.empty())
-    llvm::outs() << padRight("bench", Width) << padLeft("time/op", 11)
-                 << padLeft("spread", 11) << "\n";
+  if (Table && !Units.empty()) {
+    llvm::outs() << padRight("bench", Width);
+    if (O.Compare.empty())
+      llvm::outs() << padLeft("time/op", 11) << padLeft("spread", 11) << "\n";
+    else
+      llvm::outs() << padLeft("before", 11) << padLeft("now", 11)
+                   << "  change\n";
+  }
   std::vector<Bench> All;
-  unsigned Passed = 0, Failed = 0;
+  unsigned Passed = 0, Failed = 0, Slower = 0;
   for (std::vector<Bench> &Benches : Units) {
     if (!O.List) {
       llvm::outs().flush();
@@ -322,8 +430,22 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
     for (Bench &B : Benches) {
       Passed += B.M.Status == "ok";
       Failed += B.M.Status == "fail";
+      if (!O.Compare.empty())
+        compare(B, Old);
+      if (!O.FailAbove.empty() && B.Verdict &&
+          llvm::StringRef(B.Verdict) == "slower" &&
+          B.Change * 100 > thousandths(O.FailAbove))
+        ++Slower;
       if (Table) {
-        if (B.M.Status == "ok")
+        if (B.M.Status == "ok" && !O.Compare.empty()) {
+          std::string What = !B.Verdict ? "new"
+                             : llvm::StringRef(B.Verdict) == "same"
+                                 ? "~ (within noise)"
+                                 : signedPercent(B.Change) + "%";
+          llvm::outs() << padRight(fullName(B), Width)
+                       << padLeft(B.Verdict ? shownTime(B.Before) : "-", 11)
+                       << padLeft(shownTime(B.Ps), 11) << "  " << What << "\n";
+        } else if (B.M.Status == "ok")
           llvm::outs() << padRight(fullName(B), Width)
                        << padLeft(shownTime(B.Ps), 11)
                        << padLeft("+/-" + fixed((B.Spread + 50) / 100, 1) + "%",
@@ -333,6 +455,18 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
           llvm::outs() << "FAIL  " << fullName(B) << ": " << B.M.Message << "\n";
       }
       All.push_back(std::move(B));
+    }
+  }
+
+  if (!O.Save.empty()) {
+    std::error_code EC;
+    llvm::raw_fd_ostream Out(O.Save, EC);
+    if (!EC)
+      Out << jsonOf(O, All, Passed, Failed);
+    if (EC || Out.has_error()) {
+      llvm::errs() << "p3: error: cannot write '" << O.Save << "'\n";
+      Out.clear_error();
+      OK = false;
     }
   }
 
@@ -346,5 +480,8 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
     llvm::outs() << "p3 bench: no benchmarks\n";
   else if (Failed)
     llvm::outs() << "p3 bench: " << Failed << " failed\n";
-  return (OK && Failed == 0) ? 0 : 1;
+  if (Slower && Table)
+    llvm::outs() << "p3 bench: " << Slower << " slower by more than "
+                 << O.FailAbove << "%\n";
+  return (OK && Failed == 0 && Slower == 0) ? 0 : 1;
 }

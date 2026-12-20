@@ -10,7 +10,7 @@ unit pcbench;
 
 interface
 
-uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner;
+uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner, pcjson;
 
 { Runs p3 bench with the arguments from the first-th on (the ones after the
   word "bench"), and exits: 0, or 1 after an error or if one failed. }
@@ -24,6 +24,15 @@ type
     base: PTestCase;                   { the unit, name, place and status }
     ps, spread: int64;                 { time per call; spread in 1/1000 % }
     ns, mad, iters, samples: string;   { as the runner wrote them }
+    before: int64;       { --compare: the baseline's time (0: none) }
+    change: int64;       { from before, in 1/10 percent }
+    verdict: string;     { 'slower', 'faster' or 'same' ('': none) }
+  end;
+  { what --compare knows of a benchmark }
+  PBaseline = ^TBaseline;
+  TBaseline = record
+    name: string;
+    ps, spread: int64;
   end;
   PBenchUnit = ^TBenchUnit;
   TBenchUnit = record
@@ -32,7 +41,7 @@ type
 
 var
   optList, optJson: boolean;
-  optFilter, optTime, optCount: string;
+  optFilter, optTime, optCount, optSave, optCompare, optFailAbove: string;
   optLevel: char;
   optIncludes: TPtrList; { of PName }
 
@@ -40,6 +49,7 @@ procedure benchUsage(f: pointer);
 begin
   sysWrite(f, 'usage: p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] ' +
     '[--count=N]' + #10 +
+    '                [--save=FILE] [--compare=FILE] [--fail-above=PERCENT]' + #10 +
     '                [-O level] [-I dir]... <file|directory>...' + #10 +
     '  Times the benchmarks (procedures marked [Bench], without parameters,' + #10 +
     '  in the interface of a unit) of the units in the files; a directory:' + #10 +
@@ -49,6 +59,10 @@ begin
     '  --json          write the result as JSON' + #10 +
     '  --time=SECONDS  measuring time per benchmark (1)' + #10 +
     '  --count=N       samples per benchmark (10)' + #10 +
+    '  --save=FILE     also write the result, as --json does, to FILE' + #10 +
+    '  --compare=FILE  compare with a result saved before' + #10 +
+    '  --fail-above=P  with --compare: exit 1 if one is more than P percent' + #10 +
+    '                  slower, beyond the noise' + #10 +
     '  -O level        optimization of the build (2)' + #10 +
     '  -I dir          where to look for units, besides the project''s' + #10);
 end;
@@ -258,6 +272,117 @@ begin
   end;
 end;
 
+{ A number of a saved result as thousandths; false if v is none, or below 0
+  or not below max. }
+function saved(v: PJVal; max: double; var n: int64): boolean;
+var
+  d: double;
+begin
+  saved := false;
+  if v = nil then
+    exit;
+  if v^.kind = jkInt then
+    d := v^.i
+  else if v^.kind = jkFloat then
+    d := v^.f
+  else
+    exit;
+  if not ((d >= 0) and (d < max)) then
+    exit;
+  n := round(d * 1000);
+  saved := true;
+end;
+
+{ Reads a file written by --save (or --json). }
+function readBaseline(const fileName: string; var old: TPtrList): boolean;
+var
+  data: PCharArray;
+  len, ps, spread: int64;
+  root, arr, e: PJVal;
+  err, name: string;
+  i: longint;
+  p: PBaseline;
+begin
+  readBaseline := false;
+  if not sysReadFile(fileName, data, len) then
+  begin
+    benchError('cannot read ''' + fileName + '''');
+    exit;
+  end;
+  arr := nil;
+  if jParse(data, len, root, err) then
+    if jAsInt(jGet(root, 'p3Bench'), 0) = 1 then
+      arr := jGet(root, 'benchmarks');
+  if not jIsKind(arr, jkArray) then
+  begin
+    benchError('''' + fileName + ''' is not a result of ''p3 bench''');
+    exit;
+  end;
+  for i := 0 to jCount(arr) - 1 do
+  begin
+    e := PJVal(listGet(arr^.items, i));
+    name := jAsString(jGet(e, 'name'), '');
+    if (name <> '') and saved(jGet(e, 'ns'), 1e13, ps) and (ps > 0) and
+       saved(jGet(e, 'spread'), 1e9, spread) then
+    begin
+      p := PBaseline(arenaAlloc(sizeof(TBaseline)));
+      p^.name := name;
+      p^.ps := ps;
+      p^.spread := spread;
+      listAdd(old, p);
+    end;
+  end;
+  readBaseline := true;
+end;
+
+{ Compares b with its baseline: a difference within three times the larger
+  spread, or within 2 percent, is noise. }
+procedure compare(b: PBench; const old: TPtrList);
+var
+  i: longint;
+  p, found: PBaseline;
+  diff, a, noise, other: int64;
+begin
+  found := nil;
+  for i := 0 to old.count - 1 do
+  begin
+    p := PBaseline(listGet(old, i));
+    if p^.name = fullName(b) then
+      found := p;
+  end;
+  if (found = nil) or (b^.base^.status <> 'ok') then
+    exit;
+  b^.before := found^.ps;
+  diff := b^.ps - b^.before;
+  a := diff;
+  if a < 0 then
+    a := -a;
+  other := b^.spread;
+  if found^.spread > other then
+    other := found^.spread;
+  noise := (3 * other + 50) div 100;
+  if noise < 20 then
+    noise := 20;
+  b^.change := (a * 1000 + b^.before div 2) div b^.before;
+  if diff < 0 then
+    b^.change := -b^.change;
+  if a * 1000 <= noise * b^.before then
+    b^.verdict := 'same'
+  else if diff > 0 then
+    b^.verdict := 'slower'
+  else
+    b^.verdict := 'faster';
+end;
+
+{ v (in 1/10) with its sign, if negative or plus says so. }
+function signed(v: int64; const plus: string): string;
+begin
+  if v < 0 then
+    signed := '-' + fixed(-v, 1)
+  else
+    signed := plus + fixed(v, 1);
+end;
+
 { Builds and runs the runner for the benchmarks of one unit. }
 function runUnit(u: PBenchUnit): boolean;
 var
@@ -328,7 +453,11 @@ begin
     b := PBench(listGet(all, i));
     if i > 0 then
       r := r + ',';
-    r := r + '{"file":' + jsonString(b^.base^.fileName);
+    r := r + '{';
+    if b^.verdict <> '' then
+      r := r + '"before":' + fixed(b^.before, 3) + ',"change":' +
+           signed(b^.change, '') + ',';
+    r := r + '"file":' + jsonString(b^.base^.fileName);
     if b^.iters <> '' then
       r := r + ',"iterations":' + b^.iters;
     r := r + ',"line":' + intToStr(b^.base^.line);
@@ -339,6 +468,8 @@ begin
       r := r + ',"ns":' + b^.ns + ',"samples":[' + b^.samples + '],"spread":' + b^.mad;
     if b^.base^.status <> '' then
       r := r + ',"status":' + jsonString(b^.base^.status);
+    if b^.verdict <> '' then
+      r := r + ',"verdict":' + jsonString(b^.verdict);
     r := r + '}';
   end;
   jsonOf := r + '],"failed":' + intToStr(failed) + ',"p3Bench":1,"passed":' +
@@ -369,8 +500,9 @@ end;
 
 procedure runBench(first: longint);
 var
-  i, j, passed, failed, width: longint;
-  a: string;
+  i, j, passed, failed, slower, width: longint;
+  a, what, was, report: string;
+  old: TPtrList;
   inputs, files, units, found, all: TPtrList;
   ok, table: boolean;
   b: PBench;
@@ -382,6 +514,9 @@ begin
   optFilter := '';
   optTime := '';
   optCount := '';
+  optSave := '';
+  optCompare := '';
+  optFailAbove := '';
   optLevel := '2';
   listInit(optIncludes);
   listInit(inputs);
@@ -413,6 +548,19 @@ begin
         stop(1);
       end;
     end
+    else if copy(a, 1, 7) = '--save=' then
+      optSave := copy(a, 8, length(a))
+    else if copy(a, 1, 10) = '--compare=' then
+      optCompare := copy(a, 11, length(a))
+    else if copy(a, 1, 13) = '--fail-above=' then
+    begin
+      optFailAbove := copy(a, 14, length(a));
+      if not isNumber(optFailAbove, true, 1000000) then
+      begin
+        benchError('--fail-above needs a percentage above 0');
+        stop(1);
+      end;
+    end
     else if (length(a) = 3) and (copy(a, 1, 2) = '-O') and (a[3] in ['0'..'3']) then
       optLevel := a[3]
     else if (a = '-I') and (i < paramcount) then
@@ -437,6 +585,19 @@ begin
       listAdd(inputs, intern(a));
     i := i + 1;
   end;
+  if (optFailAbove <> '') and (optCompare = '') then
+  begin
+    benchError('--fail-above needs --compare=FILE');
+    stop(1);
+  end;
+  if optList then { (nothing runs: nothing to save or compare) }
+  begin
+    optSave := '';
+    optCompare := '';
+  end;
+  listInit(old);
+  if (optCompare <> '') and not readBaseline(optCompare, old) then
+    stop(1);
   if inputs.count = 0 then { the project's "benches" }
   begin
     if not loadProject('', 'p3bench_runner.pas', '', s) then
@@ -476,6 +637,9 @@ begin
       b^.mad := '';
       b^.iters := '';
       b^.samples := '';
+      b^.before := 0;
+      b^.change := 0;
+      b^.verdict := '';
       if not containsText(fullName(b), optFilter) then
         continue;
       if length(fullName(b)) > width then
@@ -488,11 +652,18 @@ begin
 
   table := not optList and not optJson;
   if table and (units.count > 0) then
-    sysWrite(sysOut, padRight('bench', width) + padLeft('time/op', 11) +
-                     padLeft('spread', 11) + #10);
+  begin
+    if optCompare = '' then
+      sysWrite(sysOut, padRight('bench', width) + padLeft('time/op', 11) +
+                       padLeft('spread', 11) + #10)
+    else
+      sysWrite(sysOut, padRight('bench', width) + padLeft('before', 11) +
+                       padLeft('now', 11) + '  change' + #10);
+  end;
   listInit(all);
   passed := 0;
   failed := 0;
+  slower := 0;
   for i := 0 to units.count - 1 do
   begin
     u := PBenchUnit(listGet(units, i));
@@ -512,9 +683,29 @@ begin
         passed := passed + 1
       else if b^.base^.status = 'fail' then
         failed := failed + 1;
+      if optCompare <> '' then
+        compare(b, old);
+      if (optFailAbove <> '') and (b^.verdict = 'slower') and
+         (b^.change * 100 > thousandths(optFailAbove)) then
+        slower := slower + 1;
       if table then
       begin
-        if b^.base^.status = 'ok' then
+        if (b^.base^.status = 'ok') and (optCompare <> '') then
+        begin
+          was := '-';
+          what := 'new';
+          if b^.verdict <> '' then
+          begin
+            was := shownTime(b^.before);
+            if b^.verdict = 'same' then
+              what := '~ (within noise)'
+            else
+              what := signed(b^.change, '+') + '%';
+          end;
+          sysWrite(sysOut, padRight(fullName(b), width) + padLeft(was, 11) +
+                   padLeft(shownTime(b^.ps), 11) + '  ' + what + #10);
+        end
+        else if b^.base^.status = 'ok' then
           sysWrite(sysOut, padRight(fullName(b), width) +
                    padLeft(shownTime(b^.ps), 11) +
                    padLeft('+/-' + fixed((b^.spread + 50) div 100, 1) + '%', 11) + #10)
@@ -522,6 +713,16 @@ begin
           sysWrite(sysOut, 'FAIL  ' + fullName(b) + ': ' + b^.base^.message + #10);
       end;
       listAdd(all, b);
+    end;
+  end;
+
+  if optSave <> '' then
+  begin
+    report := jsonOf(all, passed, failed);
+    if not sysWriteFile(optSave, PCharArray(@report[1]), length(report)) then
+    begin
+      benchError('cannot write ''' + optSave + '''');
+      ok := false;
     end;
   end;
 
@@ -540,7 +741,10 @@ begin
     sysWrite(sysOut, 'p3 bench: no benchmarks' + #10)
   else if failed > 0 then
     sysWrite(sysOut, 'p3 bench: ' + intToStr(failed) + ' failed' + #10);
-  if ok and (failed = 0) then
+  if (slower > 0) and table then
+    sysWrite(sysOut, 'p3 bench: ' + intToStr(slower) + ' slower by more than ' +
+                     optFailAbove + '%' + #10);
+  if ok and (failed = 0) and (slower = 0) then
     stop(0)
   else
     stop(1);
