@@ -245,6 +245,8 @@ class Checker : public StmtVisitor<Checker>,
   std::vector<Decl *> *InlineVars = nullptr;
   bool ArgsFailed = false; ///< see orderedArgs
   bool InContract = false; ///< checking a `requires` or `ensures` clause
+  bool InOld = false;      ///< checking the operand of `old`
+  llvm::SmallVector<Expr *, 4> OldValues;
   void checkContracts(RoutineDecl *R, bool Ensures);
   bool KeepCharLiterals = false; ///< see visitDestructureStmt
   Expr *WantedCall = nullptr; ///< the call checked for a value of

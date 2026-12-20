@@ -101,6 +101,7 @@ struct CompilerOptions {
   bool RangeChecks = true;    ///< -fno-range-checks disables
   bool OverflowChecks = true; ///< -fno-overflow-checks disables
   bool Assertions = false;    ///< --fassertions: Assert is checked
+  bool Contracts = false;     ///< --fcontracts: requires, ensures are checked
   /// --memtracking=on|off|auto: whether allocations are recorded for checked
   /// pointer arithmetic, where no {$memtracking} says. Unset is auto: when
   /// the program has checked pointer arithmetic anywhere.

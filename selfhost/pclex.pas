@@ -40,7 +40,7 @@ type
   { swWrap: no directive; unchecked blocks: integer values converted to a
     narrower integer type wrap instead of being range-checked }
   TCheckSwitch = (swRange, swOverflow, swWrap, swTypedAddress, swPointerMath,
-                  swUnsafe, swMemTracking, swHeapStats, swAssertions);
+                  swUnsafe, swMemTracking, swHeapStats, swAssertions, swContracts);
 
   PIncludeFrame = ^TIncludeFrame;
   TIncludeFrame = record
@@ -222,7 +222,7 @@ type
     longStrings, corbaInterfaces, inlineOn, scopedEnums, nullSafe,
       nilPointers: boolean;
     packRecords: longint;
-    range, assertions, overflow, typedAddress, pointerMath, unsafeState,
+    range, assertions, contracts, overflow, typedAddress, pointerMath, unsafeState,
       memTracking: longint; { as TDirective.state }
   end;
 
@@ -1802,6 +1802,7 @@ begin
     saved^.packRecords := lx.packRecords;
     saved^.range := directiveStateAt(swRange, locOf(lx, start));
     saved^.assertions := directiveStateAt(swAssertions, locOf(lx, start));
+    saved^.contracts := directiveStateAt(swContracts, locOf(lx, start));
     saved^.overflow := directiveStateAt(swOverflow, locOf(lx, start));
     saved^.typedAddress := directiveStateAt(swTypedAddress, locOf(lx, start));
     saved^.pointerMath := directiveStateAt(swPointerMath, locOf(lx, start));
@@ -1827,6 +1828,7 @@ begin
     lx.packRecords := saved^.packRecords;
     addDirectiveState(lx, locOf(lx, start), swRange, saved^.range);
     addDirectiveState(lx, locOf(lx, start), swAssertions, saved^.assertions);
+    addDirectiveState(lx, locOf(lx, start), swContracts, saved^.contracts);
     addDirectiveState(lx, locOf(lx, start), swOverflow, saved^.overflow);
     addDirectiveState(lx, locOf(lx, start), swTypedAddress, saved^.typedAddress);
     addDirectiveState(lx, locOf(lx, start), swPointerMath, saved^.pointerMath);
@@ -1993,6 +1995,16 @@ begin
     if (arg = 'on') or (arg = 'off') then
     begin
       addDirective(lx, locOf(lx, start), swAssertions, arg = 'on');
+      exit;
+    end;
+  end;
+  { $contracts on / off: whether requires and ensures are checked }
+  if word = 'contracts' then
+  begin
+    arg := lowerStr(copyChars(lx, b, e));
+    if (arg = 'on') or (arg = 'off') then
+    begin
+      addDirective(lx, locOf(lx, start), swContracts, arg = 'on');
       exit;
     end;
   end;

@@ -910,6 +910,12 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// if (Cond) integer overflow (What): a runtime error, or (objfpc) an
   /// EIntOverflow exception, as in Free Pascal with SysUtils.
   void emitAssert(ProcCallStmt *S);
+  /// The requires (or ensures) of R that are switched on: each a check.
+  bool contractsOn(SourceLocation L) const;
+  void emitContracts(RoutineDecl *R, bool Ensures);
+  /// Keeps the values of the old() in R's ensures, at its start.
+  void emitOldValues(RoutineDecl *R);
+  llvm::DenseMap<const Expr *, llvm::Value *> OldSlots;
   void emitOverflowCheck(llvm::Value *Cond, const std::string &What,
                          SourceLocation L);
 

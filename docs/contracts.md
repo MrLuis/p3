@@ -1,0 +1,48 @@
+# Contracts
+
+`requires` says what a caller must make true, and `ensures` what the routine
+makes true in return. Available with `--mode=tp` and `--mode=objfpc`.
+
+```pascal
+{$contracts on}
+var
+  Balance: Integer;
+
+procedure Withdraw(Amount: Integer);
+  requires (Amount > 0) and (Amount <= Balance);
+  ensures Balance = old(Balance) - Amount;
+begin
+  Balance := Balance - Amount;
+end;
+```
+
+```
+Runtime error: unhandled exception EAssertionFailed at bank.pas:6:3: Precondition of Withdraw failed (bank.pas, line 6)
+```
+
+## Turning them on
+
+They are **off** by default, and then cost nothing: `{$contracts on}` /
+`{$contracts off}` in the source, `--fcontracts`, or
+`"checks": {"contracts": true}` in p3.json (which `p3 test` uses too).
+
+## Rules
+
+| | |
+|---|---|
+| Where | after the heading, on the declaration that has the body (the implementation, not the interface or the class) |
+| `requires` | checked at the start; sees parameters and globals |
+| `ensures` | checked on every normal exit, including `Exit`; not when an exception leaves |
+| `Result` | the function's result, in `ensures` |
+| `old(x)` | the value `x` had at the start, in `ensures`: a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
+| Locals | not visible: a contract is about what a caller can see |
+| Failure | `EAssertionFailed` in `objfpc`, a runtime error in `tp` |
+
+`old(x)` is evaluated at the start whatever the rest of the clause says, so
+`old(A[i])` needs `i` in range there. Put that in a `requires`.
+
+A contract should not change anything. Passing a variable to a `var` or `out`
+parameter is an error; a function that writes a global is not detected.
+
+Not supported yet: contracts on `async` routines and iterators, and on
+declarations without a body.

@@ -48,6 +48,11 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
     diagUndeclared(Id);
     return errorType();
   }
+  if (InOld && CurRoutine && D == CurRoutine->getResultVar()) {
+    Diags.error(Id.Loc, "'old' cannot use the result: there is none yet",
+                {Id.getRange()});
+    return errorType();
+  }
   if (auto *R = llvm::dyn_cast<RoutineDecl>(D)) { // objfpc: overloads
     D = resolveOverload(R, {}, Id, Id.getRange());
     if (!D)
@@ -259,11 +264,25 @@ VectorType *Checker::booleanVector(unsigned N, bool Scalable){
 
 
 Type *Checker::visitUnaryExpr(UnaryExpr *E){
+  bool SavedOld = InOld;
+  InOld = InOld || E->getOp() == UnaryOp::Old;
   Type *T = check(E->getOperand());
+  InOld = SavedOld;
   if (T->isError())
     return errorType();
-  if (E->getOp() == UnaryOp::Old) // (the value it had: of the same type)
+  if (E->getOp() == UnaryOp::Old) { // the value it had: of the same type
+    // (a copy made at entry: of a value that needs no lifetime)
+    if (!T->isOrdinal() && !T->isReal() && !T->isPointer()) {
+      Diags.error(E->getBeginLoc(),
+                  "'old' of a value of type " + quoted(T) +
+                      " is not supported: apply it to a part, as in "
+                      "old(Length(s))",
+                  {E->getRange()});
+      return errorType();
+    }
+    OldValues.push_back(E);
     return T;
+  }
   if (memberTableOf(T)) // an advanced record's operator
     return checkRecordOperator(E);
   if (E->getOp() == UnaryOp::Not) {

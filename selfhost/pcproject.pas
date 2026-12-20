@@ -35,7 +35,7 @@ type
     { "debugFormat": "codeview" (true) or "dwarf" (false); hasDebugFormat: given }
     hasDebugFormat, codeView: boolean;
     { switches, true when absent }
-    warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks, assertions: boolean;
+    warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks, assertions, contracts: boolean;
     memTracking: longint; { -1 absent, 0 auto, 1 on, 2 off }
     unitPaths, defines, libraryPaths, libraries, generators: TPtrList; { of PName }
     { "params", split into arguments }
@@ -874,6 +874,8 @@ begin
           getBool(sv, sn, s.overflowChecks)
         else if (n = 'checks') and (sub^.name = 'assertions') then
           getBool(sv, sn, s.assertions)
+        else if (n = 'checks') and (sub^.name = 'contracts') then
+          getBool(sv, sn, s.contracts)
         else if (n = 'checks') and (sub^.name = 'memtracking') then
         begin
           if (sv^.kind = jString) and (sv^.text = 'auto') then
@@ -1072,6 +1074,7 @@ begin
   s.rangeChecks := true;
   s.overflowChecks := true;
   s.assertions := false;
+  s.contracts := false;
   s.memTracking := -1;
   listInit(s.unitPaths);
   listInit(s.defines);

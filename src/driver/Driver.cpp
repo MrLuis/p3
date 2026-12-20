@@ -454,6 +454,7 @@ std::string objectFlags(const CompilerOptions &O) {
   F += ";range=" + std::to_string(O.RangeChecks) +
        ";overflow=" + std::to_string(O.OverflowChecks) +
        ";assert=" + std::to_string(O.Assertions) +
+       ";contracts=" + std::to_string(O.Contracts) +
        ";fast=" + std::to_string(O.FastMath) +
        ";zero=" + std::to_string(O.ZeroInit.value_or(O.OptLevel == 0)) +
        ";keep=" + std::to_string(O.KeepUnused) +
@@ -629,6 +630,8 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fno-overflow-checks");
   if (O.Assertions)
     A.push_back("--fassertions");
+  if (O.Contracts)
+    A.push_back("--fcontracts");
   if (O.MemTracking == CompilerOptions::MemTrackingMode::On)
     A.push_back("--memtracking=on");
   else if (O.MemTracking == CompilerOptions::MemTrackingMode::Off)
@@ -1269,6 +1272,7 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.RangeChecks = Opts.RangeChecks;
   CGOpts.OverflowChecks = Opts.OverflowChecks;
   CGOpts.Assertions = Opts.Assertions;
+  CGOpts.Contracts = Opts.Contracts;
   if (Opts.MemTracking &&
       *Opts.MemTracking != CompilerOptions::MemTrackingMode::Auto)
     CGOpts.MemTracking =
@@ -1460,6 +1464,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CGOpts.RangeChecks = Opts.RangeChecks;
   CGOpts.OverflowChecks = Opts.OverflowChecks;
   CGOpts.Assertions = Opts.Assertions;
+  CGOpts.Contracts = Opts.Contracts;
   if (Opts.MemTracking &&
       *Opts.MemTracking != CompilerOptions::MemTrackingMode::Auto)
     CGOpts.MemTracking =

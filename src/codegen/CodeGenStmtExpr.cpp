@@ -4248,6 +4248,10 @@ llvm::Value *CodeGenModule::visitMoveExpr(MoveExpr *E){
 
 
 llvm::Value *CodeGenModule::visitUnaryExpr(UnaryExpr *E){
+  if (E->getOp() == UnaryOp::Old) { // the value kept at entry
+    auto *Slot = llvm::cast<llvm::AllocaInst>(OldSlots.lookup(E));
+    return B.CreateLoad(Slot->getAllocatedType(), Slot, "old");
+  }
   if (RoutineDecl *Op = E->getOperator()) // a record's class operator
     return emitCall(Op, {E->getOperand()});
   llvm::Value *V = visitExpr(E->getOperand());
@@ -4255,8 +4259,8 @@ llvm::Value *CodeGenModule::visitUnaryExpr(UnaryExpr *E){
   if (T->isIntegerLike()) // promoted operand (byte -> integer, ...)
     V = convertOrdinal(V, E->getOperand()->getType(), T);
   switch (E->getOp()) {
-  case UnaryOp::Old: // (contracts are not generated yet)
-    llvm_unreachable("old() outside a contract");
+  case UnaryOp::Old:
+    llvm_unreachable("old() handled above");
   case UnaryOp::Plus:
     return V;
   case UnaryOp::Minus:

@@ -2245,6 +2245,7 @@ void Checker::declareMethodBody(RoutineDecl *R){
                       " cannot have parameters",
                   {Id.getRange()});
     M->setBody(R->getBody());
+    M->setContracts(R->getContracts());
     M->setResultName(R->hasResultName());
     M->setImplementation(R);
     R->setCanonical(M);
@@ -2345,6 +2346,7 @@ void Checker::declareMethodBody(RoutineDecl *R){
     noteDeclaredHere(M);
   }
   M->setBody(R->getBody());
+  M->setContracts(R->getContracts());
   M->setResultName(R->hasResultName()); // (as where its body is)
   M->setImplementation(R);
   R->setCanonical(M);

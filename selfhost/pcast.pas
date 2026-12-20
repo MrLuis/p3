@@ -936,6 +936,7 @@ type
                     the parameters (or Self) it may view (a list of
                     identifiers); none written: any a span can view }
                   contracts: TPtrList; { of PContract }
+                  oldValues: TPtrList; { the old(x) in them (Sema) }
                   hasViews: boolean;
                   viewsNames: TPtrList;
                   { the invalidates directive: the parameters (or Self) the

@@ -8383,14 +8383,30 @@ end;
 
 function visitUnary(e: PNode): PType;
 var
+  savedOld: boolean;
   t, p: PType;
 begin
   visitUnary := errorType;
+  savedOld := inOld;
+  inOld := inOld or (e^.uop = uoOld);
   t := check(e^.operand);
+  inOld := savedOld;
   if isError(t) then
     exit;
   if e^.uop = uoOld then { the value it had: of the same type }
+  begin
+    { (a copy made at entry: of a value that needs no lifetime) }
+    if not isOrdinal(t) and (t^.kind <> tyReal) and (t^.kind <> tyPointer) then
+    begin
+      ms('''old'' of a value of type ');
+      maT(t);
+      ma(' is not supported: apply it to a part, as in old(Length(s))');
+      errR(e^.b, nodeRange(e));
+      exit;
+    end;
+    listAdd(oldValues, e);
     exit(t);
+  end;
   if memberTableOf(t) <> nil then
     exit(checkRecordUnary(e)); { an advanced record's operator }
   if e^.uop = uoNot then

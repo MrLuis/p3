@@ -985,6 +985,8 @@ begin
         end;
         for i := 0 to d^.contracts.count - 1 do
         begin
+          if d^.isForward then { (they are the body's, printed with it) }
+            break;
           if PContract(listGet(d^.contracts, i))^.isEnsures then
             line('Ensures')
           else
