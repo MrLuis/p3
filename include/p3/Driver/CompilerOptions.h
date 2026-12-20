@@ -24,6 +24,7 @@ enum class Action {
   EmitModel,  ///< --emit-model=ATTR : the generator model of the types marked [ATTR]
   Check,      ///< --check / -fsyntax-only : check syntax and types only
   EmitLLVM,   ///< --emit-llvm   : textual LLVM IR (.ll)
+  EmitSMT,    ///< --emit-smt    : the verification conditions, as SMT-LIB
   EmitAsm,    ///< -S            : target assembly (.s)
   EmitObj,    ///< -c            : object file (.o)
   EmitExe,    ///< (default)     : linked executable

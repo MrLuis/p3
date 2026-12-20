@@ -33,6 +33,12 @@ add_library(p3Parse STATIC
 )
 target_link_libraries(p3Parse PUBLIC p3Lexer p3AST)
 
+add_library(p3Verify STATIC
+  verify/Encode.cpp
+  verify/SmtLib.cpp
+)
+target_link_libraries(p3Verify PUBLIC p3AST)
+
 add_library(p3Sema STATIC
   sema/Sema.cpp
   sema/SemaFlow.cpp
@@ -117,7 +123,7 @@ add_library(p3Driver STATIC
   driver/Linker.cpp
   driver/Project.cpp
 )
-target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen p3LLD)
+target_link_libraries(p3Driver PUBLIC p3Parse p3Sema p3CodeGen p3Verify p3LLD)
 
 # The language server (localdocs/lsp-plan.md): the compiler's own analysis
 # over the editor's text, on standard input and output.

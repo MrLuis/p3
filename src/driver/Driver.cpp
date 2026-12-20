@@ -3,6 +3,7 @@
 #include "p3/AST/ASTContext.h"
 #include "p3/AST/ASTPrinter.h"
 #include "p3/Basic/Directives.h"
+#include "p3/Verify/Verify.h"
 #include "p3/Basic/Version.h"
 #include "p3/Support/RunJobs.h"
 #include "p3/CodeGen/Backend.h"
@@ -60,6 +61,7 @@ const char *p3::getActionName(Action A) {
   case Action::EmitModel:  return "--emit-model";
   case Action::Check:      return "--check";
   case Action::EmitLLVM:   return "--emit-llvm";
+  case Action::EmitSMT:    return "--emit-smt";
   case Action::EmitAsm:    return "-S";
   case Action::EmitObj:    return "-c";
   case Action::EmitExe:    return "executable generation";
@@ -70,7 +72,7 @@ const char *p3::getActionName(Action A) {
 std::string p3::getDefaultOutputFile(const CompilerOptions &Opts) {
   if (Opts.Act == Action::EmitTokens || Opts.Act == Action::EmitAST ||
       Opts.Act == Action::EmitParseTree || Opts.Act == Action::EmitModel ||
-      Opts.Act == Action::Check)
+      Opts.Act == Action::EmitSMT || Opts.Act == Action::Check)
     return "-";
 
   llvm::StringRef Stem = llvm::sys::path::stem(Opts.InputFile);
@@ -1247,6 +1249,8 @@ bool Driver::runPipeline(FileID FID) {
     return false;
   if (Opts.Act == Action::Check)
     return true;
+  if (Opts.Act == Action::EmitSMT)
+    return emitSmt(Program, nullptr, Directives);
 
   // --- M3: code generation ------------------------------------------------
 
@@ -1357,6 +1361,19 @@ void Driver::collectExternalLibraries(Block *B) {
   }
 }
 
+bool Driver::emitSmt(ProgramDecl *Program, UnitDecl *Unit,
+                     const CheckDirectives &Directives) {
+  auto OS = openTextOutput(Opts.OutputFile, Diags);
+  if (!OS)
+    return false;
+  verify::Options VO;
+  VO.OverflowChecks = Opts.OverflowChecks;
+  for (const verify::Routine &R :
+       verify::encode(Program, Unit, SM, Directives, LangOpts, VO))
+    verify::printSmtLib(R, *OS);
+  return true;
+}
+
 bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
                          CheckDirectives &Directives) {
   if (Opts.Act == Action::EmitParseTree || Opts.Act == Action::EmitAST) {
@@ -1434,6 +1451,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   if (Opts.Act == Action::Check)
     return true;
+  if (Opts.Act == Action::EmitSMT)
+    return emitSmt(nullptr, Unit, Directives);
   // The interface file, next to the object and next to the source; the
   // object's stamp goes into it once the object is written.
   auto WriteInterfaces = [&](llvm::StringRef Stamp) {

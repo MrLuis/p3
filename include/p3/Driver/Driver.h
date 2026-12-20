@@ -31,6 +31,8 @@ class TargetMachine;
 } // namespace llvm
 
 namespace p3 {
+class ProgramDecl;
+class UnitDecl;
 
 class Lexer;
 class Parser;
@@ -135,6 +137,9 @@ class Driver {
   /// Verifies, optimizes and writes M (or links it with UnitObjects).
   bool finishModule(llvm::Module &M, llvm::TargetMachine &TM,
                     llvm::ArrayRef<std::string> UnitObjects);
+  /// --emit-smt: what a verifier must prove of each routine.
+  bool emitSmt(ProgramDecl *Program, UnitDecl *Unit,
+               const CheckDirectives &Directives);
   /// The pipeline for a unit file: its own module (S11).
   bool compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
                    CheckDirectives &Directives);

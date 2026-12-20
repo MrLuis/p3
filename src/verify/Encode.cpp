@@ -1,0 +1,793 @@
+//===--- Encode.cpp - A routine as a passive program ------------*- C++ -*-===//
+//
+// Part of p3, a Pascal compiler.
+//
+//===----------------------------------------------------------------------===//
+//
+// The state is the constant each variable is at (assigning declares a new
+// one); the path is the condition under which control is here ("false" after
+// an Exit). A check must hold where the path does, and is assumed from there
+// on. selfhost/pcverify.pas is the same, and must write the same text.
+//
+//===----------------------------------------------------------------------===//
+
+#include "p3/AST/AST.h"
+#include "p3/AST/Type.h"
+#include "p3/Verify/Verify.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringMap.h"
+
+using namespace p3;
+using namespace p3::verify;
+
+namespace {
+
+/// An integer as a term.
+std::string num(int64_t V) {
+  if (V < 0)
+    return "(- " + std::to_string(0 - static_cast<uint64_t>(V)) + ")";
+  return std::to_string(V);
+}
+
+std::string unum(uint64_t V) { return std::to_string(V); }
+
+std::string app(const char *Op, const std::string &A) {
+  return std::string("(") + Op + " " + A + ")";
+}
+
+std::string app(const char *Op, const std::string &A, const std::string &B) {
+  return std::string("(") + Op + " " + A + " " + B + ")";
+}
+
+std::string both(const std::string &A, const std::string &B) {
+  if (A == "false" || B == "false")
+    return "false";
+  if (A == "true")
+    return B;
+  if (B == "true")
+    return A;
+  return app("and", A, B);
+}
+
+std::string implies(const std::string &A, const std::string &B) {
+  return A == "true" ? B : app("=>", A, B);
+}
+
+/// The values of an ordinal type; Sort empty for a type not encoded.
+struct Values {
+  std::string Sort; ///< "Int" or "Bool"
+  std::string Lo, Hi; ///< Int: as terms
+  __int128 Min = 0, Max = 0;
+  /// A whole machine integer type: a value converted to it wraps.
+  unsigned Bits = 0;
+  bool Signed = true;
+};
+
+Values range(__int128 Lo, __int128 Hi) {
+  Values V;
+  V.Sort = "Int";
+  V.Min = Lo;
+  V.Max = Hi;
+  V.Lo = Lo < 0 ? num(static_cast<int64_t>(Lo))
+                : unum(static_cast<uint64_t>(Lo));
+  V.Hi = Hi < 0 ? num(static_cast<int64_t>(Hi))
+                : unum(static_cast<uint64_t>(Hi));
+  return V;
+}
+
+Values integerValues(unsigned Bits, bool Signed) {
+  __int128 One = 1;
+  Values V = Signed ? range(-(One << (Bits - 1)), (One << (Bits - 1)) - 1)
+                    : range(0, (One << Bits) - 1);
+  V.Bits = Bits;
+  V.Signed = Signed;
+  return V;
+}
+
+Values valuesOf(Type *T) {
+  if (!T)
+    return {};
+  if (auto *S = llvm::dyn_cast<SubrangeType>(T)) {
+    if (S->getHost()->getBase()->isBoolean())
+      return {};
+    return valuesOf(S->getHost()).Sort.empty() ? Values()
+                                               : range(S->getLo(), S->getHi());
+  }
+  if (auto *I = llvm::dyn_cast<IntegerType>(T))
+    return integerValues(I->getBits(), I->isSigned());
+  if (T->isBoolean()) {
+    Values V;
+    V.Sort = "Bool";
+    return V;
+  }
+  if (T->isChar())
+    return range(0, 255);
+  if (T->isWideChar())
+    return range(0, 65535);
+  if (auto *E = llvm::dyn_cast<EnumType>(T))
+    return range(0, static_cast<int64_t>(E->getValues().size()) - 1);
+  return {};
+}
+
+/// x's two's complement wrap into V's type.
+std::string wrap(const std::string &X, const Values &V) {
+  __int128 One = 1;
+  std::string Size = unum(static_cast<uint64_t>((One << (V.Bits - 1)) - 1 +
+                                                (One << (V.Bits - 1))));
+  // (2^64 does not fit: its predecessor, plus one)
+  Size = V.Bits == 64 ? "18446744073709551616"
+                      : unum(static_cast<uint64_t>(One << V.Bits));
+  if (!V.Signed)
+    return app("mod", X, Size);
+  std::string Half = unum(static_cast<uint64_t>(One << (V.Bits - 1)));
+  return app("-", app("mod", app("+", X, Half), Size), Half);
+}
+
+class Encoder {
+  const SourceManager &SM;
+  const CheckDirectives &Directives;
+  const LangOptions &LangOpts;
+  const Options &Opts;
+
+  Routine &R;
+  RoutineDecl *Cur;
+  std::string Path = "true";
+
+  struct Var {
+    VarDecl *D;
+    Values V;
+    std::string Initial; ///< its constant at the start
+  };
+  std::vector<Var> Vars; ///< in the order first met
+  llvm::DenseMap<const VarDecl *, unsigned> VarIndex;
+  /// The constant each is at, where not the initial one.
+  using State = std::vector<std::string>;
+  State Now;
+  llvm::StringMap<unsigned> Counters; ///< names declared
+  bool UsesNonLocals = false, HasVarParams = false;
+
+public:
+  Encoder(const SourceManager &SM, const CheckDirectives &Directives,
+          const LangOptions &LangOpts, const Options &Opts, Routine &R,
+          RoutineDecl *Cur)
+      : SM(SM), Directives(Directives), LangOpts(LangOpts), Opts(Opts), R(R),
+        Cur(Cur) {}
+
+  void run();
+
+private:
+  bool failed() const { return !R.Unsupported.empty(); }
+
+  void unsupported(const std::string &What, SourceLocation L) {
+    if (failed())
+      return;
+    PresumedLoc P = SM.getPresumedLoc(L);
+    R.Unsupported = What + " (line " + std::to_string(P.Line) + ")";
+  }
+
+  std::string declare(const std::string &Base, const std::string &Sort) {
+    std::string Name = Base + "." + std::to_string(Counters[Base]++);
+    R.Commands.push_back({Command::Declare, Name, Sort});
+    return Name;
+  }
+
+  void assume(const std::string &Term) {
+    R.Commands.push_back({Command::Assume, Term, ""});
+  }
+
+  /// Term must be in V's range.
+  static std::string within(const std::string &Term, const Values &V) {
+    return app("and", app("<=", V.Lo, Term), app("<=", Term, V.Hi));
+  }
+
+  void check(const std::string &Goal, const std::string &Message,
+             SourceLocation L) {
+    if (failed() || Path == "false")
+      return;
+    PresumedLoc P = SM.getPresumedLoc(L);
+    Obligation O;
+    O.Line = P.Line;
+    O.Column = P.Column;
+    O.Message = Message;
+    for (const Var &V : Vars)
+      if (V.D->isParam() || V.D->getOwner() != Cur)
+        O.Inputs.push_back({V.D->getName().Spelling.str(), V.Initial});
+    Command C{Command::Check, implies(Path, Goal), ""};
+    C.Index = static_cast<unsigned>(R.Obligations.size());
+    R.Obligations.push_back(std::move(O));
+    std::string Term = C.Text;
+    R.Commands.push_back(std::move(C));
+    assume(Term);
+  }
+
+  bool overflowChecks(SourceLocation L) const {
+    return Directives.isEnabled(CheckDirectives::Overflow, L,
+                                Opts.OverflowChecks);
+  }
+  bool wraps(SourceLocation L) const {
+    return Directives.isEnabled(CheckDirectives::Wrap, L, false);
+  }
+
+  /// The variable's index, declaring its initial value when first met.
+  int variable(VarDecl *D, SourceLocation L) {
+    auto It = VarIndex.find(D);
+    if (It != VarIndex.end())
+      return static_cast<int>(It->second);
+    std::string Name = D->getName().Name.str();
+    Values V = valuesOf(D->getType());
+    if (V.Sort.empty()) {
+      unsupported("a variable of this type: '" + D->getName().Spelling.str() +
+                      "'",
+                  L);
+      return -1;
+    }
+    if (D->getAbsolute() || D->isExternal()) {
+      unsupported("an absolute or external variable: '" +
+                      D->getName().Spelling.str() + "'",
+                  L);
+      return -1;
+    }
+    std::string C = declare(Name, V.Sort);
+    if (V.Sort == "Int") {
+      // A parameter or a global holds a value of its type; a local starts
+      // with whatever bits it has.
+      Values Start = V;
+      bool Local = D->getOwner() == Cur && !D->isParam();
+      if ((Local || D->isOutParam()) && V.Bits == 0)
+        Start = integerValues(64, true);
+      assume(within(C, Start));
+    }
+    if (D->getOwner() != Cur)
+      UsesNonLocals = true;
+    VarIndex[D] = static_cast<unsigned>(Vars.size());
+    Vars.push_back({D, V, C});
+    return static_cast<int>(Vars.size()) - 1;
+  }
+
+  std::string current(unsigned I) const {
+    return I < Now.size() && !Now[I].empty() ? Now[I] : Vars[I].Initial;
+  }
+
+  void setCurrent(unsigned I, const std::string &C) {
+    if (Now.size() <= I)
+      Now.resize(I + 1);
+    Now[I] = C;
+  }
+
+  /// A new constant for the variable, equal to Term.
+  void assign(unsigned I, const std::string &Term) {
+    if (Path == "false")
+      return;
+    std::string C = declare(Vars[I].D->getName().Name.str(), Vars[I].V.Sort);
+    assume(app("=", C, Term));
+    setCurrent(I, C);
+  }
+
+  /// Stores Term, a value of type From, in the variable.
+  void store(unsigned I, std::string Term, const Values &From,
+             SourceLocation L) {
+    const Values &To = Vars[I].V;
+    if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max)) {
+      if (wraps(L) && To.Bits)
+        Term = wrap(Term, To);
+      else
+        check(within(Term, To), "value out of range", L);
+    }
+    assign(I, Term);
+  }
+
+  /// An arithmetic result in V's type: checked, or wrapped.
+  std::string result(const std::string &Term, const Values &V,
+                     const std::string &Message, SourceLocation L) {
+    if (!overflowChecks(L))
+      return wrap(Term, V);
+    check(within(Term, V), Message, L);
+    return Term;
+  }
+
+  std::string expr(Expr *E);
+  std::string binary(BinaryExpr *E);
+  std::string unary(UnaryExpr *E);
+  std::string call(CallExpr *E);
+  void stmt(Stmt *S);
+  void call(ProcCallStmt *S);
+  /// The variable an assignment or Inc writes, or -1.
+  int target(Expr *E);
+  void ensures(SourceLocation L);
+};
+
+std::string Encoder::expr(Expr *E) {
+  if (failed())
+    return "0";
+  if (E->getConversion() || E->getLoweredCode()) {
+    unsupported("a user-defined conversion", E->getBeginLoc());
+    return "0";
+  }
+  if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    return expr(P->getInner());
+  if (auto *I = llvm::dyn_cast<IntegerLiteralExpr>(E))
+    return unum(I->getValue());
+  if (auto *S = llvm::dyn_cast<StringLiteralExpr>(E)) {
+    if (S->isCharLiteral() && E->getType()->isChar())
+      return unum(static_cast<unsigned char>(S->getValue()[0]));
+    unsupported("a string", E->getBeginLoc());
+    return "0";
+  }
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
+    Decl *D = N->getDecl();
+    if (auto *C = llvm::dyn_cast_or_null<ConstDecl>(D)) {
+      const ConstValue &V = C->getValue();
+      if (V.K == ConstValue::Ordinal && !valuesOf(E->getType()).Sort.empty()) {
+        if (E->getType()->getBase()->isBoolean())
+          return V.Int ? "true" : "false";
+        return num(V.Int);
+      }
+    }
+    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D); V && !N->getWith()) {
+      int I = variable(V, E->getBeginLoc());
+      return I < 0 ? "0" : current(static_cast<unsigned>(I));
+    }
+    unsupported("'" + N->getName().Spelling.str() + "'", E->getBeginLoc());
+    return "0";
+  }
+  if (auto *B = llvm::dyn_cast<BinaryExpr>(E))
+    return binary(B);
+  if (auto *U = llvm::dyn_cast<UnaryExpr>(E))
+    return unary(U);
+  if (auto *C = llvm::dyn_cast<CallExpr>(E))
+    return call(C);
+  unsupported("this expression", E->getBeginLoc());
+  return "0";
+}
+
+std::string Encoder::unary(UnaryExpr *E) {
+  if (E->getOperator()) {
+    unsupported("a user-defined operator", E->getBeginLoc());
+    return "0";
+  }
+  if (E->getOp() == UnaryOp::Old) { // at the start
+    State Saved;
+    std::swap(Saved, Now);
+    std::string V = expr(E->getOperand());
+    std::swap(Saved, Now);
+    return V;
+  }
+  std::string V = expr(E->getOperand());
+  if (failed())
+    return "0";
+  Values T = valuesOf(E->getType());
+  switch (E->getOp()) {
+  case UnaryOp::Plus:
+    return V;
+  case UnaryOp::Minus:
+    if (T.Sort != "Int" || T.Bits == 0) {
+      unsupported("this negation", E->getBeginLoc());
+      return "0";
+    }
+    return result(app("-", V), T, "overflow in '-'", E->getOpLoc());
+  default:
+    if (T.Sort == "Bool")
+      return app("not", V);
+    unsupported("a bitwise 'not'", E->getBeginLoc());
+    return "0";
+  }
+}
+
+std::string Encoder::binary(BinaryExpr *E) {
+  if (NameRefExpr *Ref = E->getConstRef())
+    return expr(Ref);
+  if (E->getOperator()) {
+    unsupported("a user-defined operator", E->getBeginLoc());
+    return "0";
+  }
+  BinaryOp Op = E->getOp();
+  Values LV = valuesOf(E->getLHS()->getType());
+  Values RV = valuesOf(E->getRHS()->getType());
+  if (LV.Sort.empty() || RV.Sort.empty()) {
+    unsupported(std::string("'") + getOpSpelling(Op) + "' on these types",
+                E->getOpLoc());
+    return "0";
+  }
+  std::string L = expr(E->getLHS());
+  if ((Op == BinaryOp::And || Op == BinaryOp::Or) && LV.Sort == "Bool") {
+    // (the right operand: evaluated only where the left one does not decide)
+    std::string Saved = Path;
+    Path = both(Path, Op == BinaryOp::And ? L : app("not", L));
+    std::string Right = expr(E->getRHS());
+    Path = Saved;
+    return app(Op == BinaryOp::And ? "and" : "or", L, Right);
+  }
+  std::string Rt = expr(E->getRHS());
+  if (failed())
+    return "0";
+  switch (Op) {
+  case BinaryOp::Eq: return app("=", L, Rt);
+  case BinaryOp::Ne: return app("not", app("=", L, Rt));
+  case BinaryOp::Lt:
+    return LV.Sort == "Bool" ? app("and", app("not", L), Rt) : app("<", L, Rt);
+  case BinaryOp::Le: // (of Booleans: implies)
+    return LV.Sort == "Bool" ? app("=>", L, Rt) : app("<=", L, Rt);
+  case BinaryOp::Gt:
+    return LV.Sort == "Bool" ? app("and", L, app("not", Rt)) : app(">", L, Rt);
+  case BinaryOp::Ge:
+    return LV.Sort == "Bool" ? app("=>", Rt, L) : app(">=", L, Rt);
+  case BinaryOp::Xor:
+    if (LV.Sort == "Bool")
+      return app("xor", L, Rt);
+    break;
+  default:
+    break;
+  }
+  Values T = valuesOf(E->getType());
+  SourceLocation At = E->getOpLoc();
+  if (T.Sort == "Int" && T.Bits) {
+    switch (Op) {
+    case BinaryOp::Add:
+      return result(app("+", L, Rt), T, "overflow in '+'", At);
+    case BinaryOp::Sub:
+      return result(app("-", L, Rt), T, "overflow in '-'", At);
+    case BinaryOp::Mul:
+      return result(app("*", L, Rt), T, "overflow in '*'", At);
+    case BinaryOp::IntDiv:
+      check(app("not", app("=", Rt, "0")), "division by zero", At);
+      if (T.Signed)
+        check(app("not", app("and", app("=", L, T.Lo), app("=", Rt, num(-1)))),
+              "overflow in 'div'", At);
+      return app("pas_div", L, Rt);
+    case BinaryOp::Mod:
+      if (LangOpts.Mode == LangMode::ISO) {
+        check(app(">", Rt, "0"), "'mod' by zero or a negative number", At);
+        return app("mod", L, Rt);
+      }
+      check(app("not", app("=", Rt, "0")), "division by zero", At);
+      return app("pas_mod", L, Rt);
+    default:
+      break;
+    }
+  }
+  unsupported(std::string("'") + getOpSpelling(Op) + "'", At);
+  return "0";
+}
+
+std::string Encoder::call(CallExpr *E) {
+  auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(E->getDecl());
+  if (!B || E->getArgs().size() != 1) {
+    unsupported("a call of '" + E->getCallee().Spelling.str() + "'",
+                E->getBeginLoc());
+    return "0";
+  }
+  Values A = valuesOf(E->getArgs()[0]->getType());
+  if (A.Sort.empty()) {
+    unsupported("'" + E->getCallee().Spelling.str() + "' of this type",
+                E->getBeginLoc());
+    return "0";
+  }
+  std::string V = expr(E->getArgs()[0]);
+  if (failed())
+    return "0";
+  Values T = valuesOf(E->getType());
+  SourceLocation At = E->getBeginLoc();
+  switch (B->getBuiltinKind()) {
+  case BuiltinKind::Ord:
+    return A.Sort == "Bool" ? "(ite " + V + " 1 0)" : V;
+  case BuiltinKind::Odd:
+    return app("=", app("mod", V, "2"), "1");
+  case BuiltinKind::Abs:
+    if (T.Sort == "Int" && T.Bits)
+      return result("(ite (>= " + V + " 0) " + V + " (- " + V + "))", T,
+                    "overflow in Abs", At);
+    break;
+  case BuiltinKind::Sqr:
+    if (T.Sort == "Int" && T.Bits)
+      return result(app("*", V, V), T, "overflow in Sqr", At);
+    break;
+  case BuiltinKind::Succ:
+  case BuiltinKind::Pred:
+    if (A.Sort == "Int") {
+      bool Up = B->getBuiltinKind() == BuiltinKind::Succ;
+      std::string N = app(Up ? "+" : "-", V, "1");
+      if (wraps(At) && A.Bits)
+        return wrap(N, A);
+      check(within(N, A), Up ? "Succ past the last value"
+                             : "Pred before the first value",
+            At);
+      return N;
+    }
+    break;
+  default:
+    break;
+  }
+  unsupported("'" + E->getCallee().Spelling.str() + "'", At);
+  return "0";
+}
+
+int Encoder::target(Expr *E) {
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+    if (auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+        V && !N->getWith())
+      return variable(V, E->getBeginLoc());
+  unsupported("assigning to this", E->getBeginLoc());
+  return -1;
+}
+
+void Encoder::ensures(SourceLocation L) {
+  for (const RoutineDecl::Contract &C : Cur->getContracts()) {
+    if (!C.Ensures)
+      continue;
+    std::string Goal = expr(C.Cond);
+    PresumedLoc P = SM.getPresumedLoc(C.Loc);
+    check(Goal, "ensures (line " + std::to_string(P.Line) + ")", L);
+  }
+}
+
+void Encoder::call(ProcCallStmt *S) {
+  auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(S->getDecl());
+  std::string Name = S->getCallee().Spelling.str();
+  if (!B) {
+    unsupported("a call of '" + Name + "'", S->getBeginLoc());
+    return;
+  }
+  llvm::ArrayRef<Expr *> Args = S->getArgs();
+  SourceLocation At = S->getBeginLoc();
+  switch (B->getBuiltinKind()) {
+  case BuiltinKind::Exit: {
+    if (!Args.empty()) {
+      VarDecl *Res = Cur->getResultVar();
+      int I = Res ? variable(Res, At) : -1;
+      if (I < 0) {
+        unsupported("this Exit", At);
+        return;
+      }
+      std::string V = expr(Args[0]);
+      if (failed())
+        return;
+      store(static_cast<unsigned>(I), V, valuesOf(Args[0]->getType()),
+            Args[0]->getBeginLoc());
+    }
+    ensures(At);
+    Path = "false";
+    return;
+  }
+  case BuiltinKind::Halt: // (the program ends: nothing to ensure)
+    for (Expr *A : Args)
+      expr(A);
+    Path = "false";
+    return;
+  case BuiltinKind::Assert: {
+    std::string V = expr(Args[0]);
+    check(V, "assertion", At);
+    return;
+  }
+  case BuiltinKind::Inc:
+  case BuiltinKind::Dec: {
+    bool Up = B->getBuiltinKind() == BuiltinKind::Inc;
+    int I = target(Args[0]);
+    if (I < 0)
+      return;
+    std::string By = Args.size() > 1 ? expr(Args[1]) : "1";
+    if (failed())
+      return;
+    Values To = Vars[static_cast<unsigned>(I)].V;
+    if (To.Sort != "Int") {
+      unsupported("'" + Name + "' of this type", At);
+      return;
+    }
+    std::string N =
+        app(Up ? "+" : "-", current(static_cast<unsigned>(I)), By);
+    if (!overflowChecks(At) && To.Bits)
+      N = wrap(N, To);
+    else
+      check(within(N, To), std::string("overflow in ") + (Up ? "Inc" : "Dec"),
+            At);
+    assign(static_cast<unsigned>(I), N);
+    return;
+  }
+  default:
+    unsupported("a call of '" + Name + "'", At);
+  }
+}
+
+void Encoder::stmt(Stmt *S) {
+  if (failed() || !S)
+    return;
+  if (llvm::isa<EmptyStmt>(S))
+    return;
+  if (auto *C = llvm::dyn_cast<CompoundStmt>(S)) {
+    for (Stmt *Sub : C->getBody())
+      stmt(Sub);
+    return;
+  }
+  if (auto *A = llvm::dyn_cast<AssignStmt>(S)) {
+    // (the value first, as the compiled program does)
+    std::string V = expr(A->getValue());
+    if (failed())
+      return;
+    int I = target(A->getTarget());
+    if (I >= 0)
+      store(static_cast<unsigned>(I), V, valuesOf(A->getValue()->getType()),
+            A->getValue()->getBeginLoc());
+    return;
+  }
+  if (auto *If = llvm::dyn_cast<IfStmt>(S)) {
+    std::string Cond = expr(If->getCond());
+    if (failed())
+      return;
+    std::string Before = Path;
+    std::string C = declare("cond", "Bool");
+    assume(app("=", C, Cond));
+    State Start = Now;
+    Path = both(Before, C);
+    stmt(If->getThen());
+    State Then = Now;
+    std::string ThenEnd = Path;
+    Now = Start;
+    Path = both(Before, app("not", C));
+    stmt(If->getElse());
+    State Else = Now;
+    std::string ElseEnd = Path;
+    if (failed())
+      return;
+    // Where the branches meet: a variable either changed is one or the other.
+    Now = ThenEnd == "false" ? Else : Then;
+    if (ThenEnd == "false") {
+      Path = ElseEnd;
+    } else if (ElseEnd == "false") {
+      Path = ThenEnd;
+    } else {
+      for (unsigned I = 0; I < Vars.size(); ++I) {
+        auto At = [&](const State &St) {
+          return I < St.size() && !St[I].empty() ? St[I] : Vars[I].Initial;
+        };
+        std::string T = At(Then), F = At(Else);
+        if (T == F)
+          continue;
+        std::string N = declare(Vars[I].D->getName().Name.str(), Vars[I].V.Sort);
+        assume(app("=", N, "(ite " + C + " " + T + " " + F + ")"));
+        setCurrent(I, N);
+      }
+      // (neither left: here if and only if we were before)
+      if (ThenEnd == both(Before, C) && ElseEnd == both(Before, app("not", C))) {
+        Path = Before;
+      } else {
+        std::string P = declare("path", "Bool");
+        assume(app("=", P, app("or", ThenEnd, ElseEnd)));
+        Path = P;
+      }
+    }
+    return;
+  }
+  if (auto *C = llvm::dyn_cast<ProcCallStmt>(S)) {
+    call(C);
+    return;
+  }
+  const char *What = llvm::isa<WhileStmt>(S)    ? "a 'while' loop"
+                     : llvm::isa<RepeatStmt>(S) ? "a 'repeat' loop"
+                     : llvm::isa<ForStmt>(S)    ? "a 'for' loop"
+                     : llvm::isa<CaseStmt>(S)   ? "a 'case' statement"
+                     : llvm::isa<WithStmt>(S)   ? "a 'with' statement"
+                     : llvm::isa<TryStmt>(S)    ? "a 'try' statement"
+                                                : "this statement";
+  unsupported(What, S->getBeginLoc());
+}
+
+void Encoder::run() {
+  Block *Body = Cur->getBody();
+  if (Cur->isAsync() || Cur->isIterator()) {
+    unsupported("an async routine or iterator", Cur->getLocation());
+    return;
+  }
+  for (VarDecl *P : Cur->getParams()) {
+    if (P->isVarParam())
+      HasVarParams = true;
+    // (those of other types are reported where they are used)
+    if (!valuesOf(P->getType()).Sort.empty())
+      variable(P, Cur->getLocation());
+  }
+  // Locals with an initial value.
+  for (Decl *D : Body->getDecls())
+    if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->getInit()) {
+      int I = variable(V, V->getLocation());
+      if (I < 0)
+        return;
+      const ConstValue &C = V->getInitValue();
+      if (C.K != ConstValue::Ordinal) {
+        unsupported("this initial value", V->getLocation());
+        return;
+      }
+      assign(static_cast<unsigned>(I),
+             Vars[static_cast<unsigned>(I)].V.Sort == "Bool"
+                 ? (C.Int ? "true" : "false")
+                 : num(C.Int));
+    }
+  for (const RoutineDecl::Contract &C : Cur->getContracts())
+    if (!C.Ensures) {
+      std::string Cond = expr(C.Cond);
+      if (failed())
+        return;
+      assume(implies(Path, Cond));
+    }
+  stmt(Body->getBody());
+  if (Path != "false") {
+    SourceLocation End = Body->getBody()->getRange().getEnd();
+    ensures(End.isValid() ? End.getLocWithOffset(-3) : Cur->getLocation());
+  }
+  R.Assumptions.push_back("parameters and globals start with values of their "
+                          "types");
+  if (HasVarParams)
+    R.Assumptions.push_back("var parameters are different variables");
+  if (UsesNonLocals)
+    R.Assumptions.push_back("no other thread changes globals");
+}
+
+struct Walker {
+  const SourceManager &SM;
+  const CheckDirectives &Directives;
+  const LangOptions &LangOpts;
+  const Options &Opts;
+  std::vector<Routine> Out;
+  llvm::DenseSet<const RoutineDecl *> Seen;
+
+  Routine &add(const std::string &Name, SourceLocation L) {
+    Routine R;
+    R.Name = Name;
+    PresumedLoc P = SM.getPresumedLoc(L);
+    R.Line = P.Line;
+    R.Column = P.Column;
+    Out.push_back(std::move(R));
+    return Out.back();
+  }
+
+  void decls(llvm::ArrayRef<Decl *> Ds) {
+    for (Decl *D : Ds) {
+      auto *Written = llvm::dyn_cast<RoutineDecl>(D);
+      if (!Written)
+        continue;
+      RoutineDecl *F = Written->getCanonical() ? Written->getCanonical()
+                                               : Written;
+      if (F->isExternal() || !F->getBody() || !Seen.insert(F).second)
+        continue;
+      std::string Name = Written->getName().Spelling.str();
+      if (Written->getClassName().isValid())
+        Name = Written->getClassName().Spelling.str() + "." + Name;
+      Routine &R = add(Name, Written->getLocation());
+      Encoder(SM, Directives, LangOpts, Opts, R, F).run();
+      if (!R.Unsupported.empty()) {
+        R.Commands.clear();
+        R.Obligations.clear();
+      }
+      decls(F->getBody()->getDecls());
+    }
+  }
+
+  /// The statements of the program or of a unit's initialization.
+  void block(const std::string &Name, CompoundStmt *Body) {
+    if (!Body || Body->getBody().empty())
+      return;
+    add(Name, Body->getBeginLoc()).Unsupported =
+        "the statements of a program or unit are not verified yet";
+  }
+};
+
+} // namespace
+
+std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
+                                    const SourceManager &SM,
+                                    const CheckDirectives &Directives,
+                                    const LangOptions &LangOpts,
+                                    const Options &Opts) {
+  Walker W{SM, Directives, LangOpts, Opts, {}, {}};
+  if (Program) {
+    W.decls(Program->getBlock()->getDecls());
+    W.block("(main program)", Program->getBlock()->getBody());
+  }
+  if (Unit) {
+    if (Unit->getInterface())
+      W.decls(Unit->getInterface()->getDecls());
+    if (Unit->getImplementation()) {
+      W.decls(Unit->getImplementation()->getDecls());
+      W.block("(unit initialization)", Unit->getImplementation()->getBody());
+    }
+  }
+  return std::move(W.Out);
+}

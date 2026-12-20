@@ -252,6 +252,8 @@ Without the runtime for a target, p3 says how to build it; the MSVC triple
 
 - `--fassertions` — check `Assert` statements (off by default)
 - `--fcontracts` — check `requires` and `ensures` (off by default)
+- `--emit-smt` — print what a verifier must prove of each routine, as SMT-LIB
+  (experimental; C++ compiler only so far)
 - `--fno-overflow-checks` — disable runtime integer overflow checks (on by default)
 - `--fno-range-checks` — disable runtime range checks (subranges, array
   indices, ...; on by default)
