@@ -89,6 +89,7 @@ static char *alloc_str_cap(int64_t len, int64_t cap) {
       __pas_runtime_error("out of memory in a string");
     h->capacity = cap;
   }
+  PAS_COUNT_ALLOC(str_alloc_size(cap));
   h->refs = 1;
   h->length = len;
   char *s = (char *)(h + 1);
@@ -320,6 +321,7 @@ static void astr_setlength(char **p, int32_t len, int zero_fill) {
       return;
     }
     int64_t cap = len > h->capacity ? str_capacity(h->capacity, len) : len;
+    PAS_COUNT_ALLOC(str_alloc_size(cap));
     AnsiHeader *nh = realloc(h, str_alloc_size(cap));
     if (!nh)
       __pas_runtime_error("out of memory in a string");
@@ -421,6 +423,7 @@ static inline char *astr_prepare_append(char **p, int64_t m, const char *g1,
       return s;
     }
     int64_t cap = str_capacity(h->capacity, total);
+    PAS_COUNT_ALLOC(str_alloc_size(cap));
     AnsiHeader *nh = realloc(h, str_alloc_size(cap));
     if (!nh)
       __pas_runtime_error("out of memory in a string");
@@ -671,6 +674,7 @@ static DynHeader *dyn_alloc_hdr(const PasDynInfo *info, int64_t count, int zero)
         h = __pas_dyn_pool[b][--__pas_dyn_pool_n[b]];
     }
   }
+  PAS_COUNT_ALLOC(total);
   if (!h) {
     h = (zero && total > sizeof(DynHeader) + 1024) ? calloc(1, total) : malloc(total);
     if (!h)
@@ -865,6 +869,7 @@ void __pas_dyn_setlength(void **a, const PasDynInfo *info, int64_t count) {
   /* A real growth past the room takes the headroom rule's room; a
    * truncation reallocs to what it keeps, as before. */
   int64_t cap = count < length ? count : dyn_capacity(h, count);
+  PAS_COUNT_ALLOC(dyn_size(info, cap));
   h = realloc(h, dyn_size(info, cap));
   if (!h)
     __pas_runtime_error("out of memory in a dynamic array");

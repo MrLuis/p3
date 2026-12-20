@@ -2231,12 +2231,33 @@ int32_t __pas_heap_unexpect(void *p) {
   return exp_forget(p, (int64_t)__pas_heap_memsize(p));
 }
 
+int32_t __pas_alloc_counting = 0;
+int64_t __pas_alloc_blocks = 0;
+int64_t __pas_alloc_size = 0;
+
+void __pas_alloc_note(int64_t bytes) {
+  __atomic_fetch_add(&__pas_alloc_blocks, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&__pas_alloc_size, bytes, __ATOMIC_RELAXED);
+}
+
+void __pas_alloc_count_start(void) {
+  __pas_alloc_blocks = __pas_alloc_size = 0;
+  __pas_alloc_counting = 1;
+}
+
+void __pas_alloc_count_stop(int64_t *out) {
+  __pas_alloc_counting = 0;
+  out[0] = __atomic_load_n(&__pas_alloc_blocks, __ATOMIC_RELAXED);
+  out[1] = __atomic_load_n(&__pas_alloc_size, __ATOMIC_RELAXED);
+}
+
 static void *new_block(int64_t size, int track) {
   /* (Free Pascal takes the size as unsigned, so a negative one is a huge one:
    * an error there, not a block of one byte) */
   if (size < 0)
     __pas_runtime_error("invalid size in 'getmem' or 'new': a negative size");
   size_t n = size > 0 ? (size_t)size : 1;
+  PAS_COUNT_ALLOC(n);
   void *p = __pas_heap_debug ? hd_new(n) : calloc(1, n);
   if (!p)
     __pas_runtime_error("out of memory in 'new'");
@@ -2279,6 +2300,7 @@ static void *move_block(void *p, int64_t size, int track) {
     }
     return NULL;
   }
+  PAS_COUNT_ALLOC(size);
   if (__pas_heap_debug) {
     /* a new block, the contents copied, the old one freed (and queued) */
     size_t old = p ? hd_live_size(p, "reallocmem") : 0;
@@ -2532,6 +2554,7 @@ static PasFrameHeader *frame_header(void *frame) {
 }
 
 void *__pas_frame_new(int64_t size, void (*fini)(void *frame)) {
+  PAS_COUNT_ALLOC(size);
   PasFrameHeader *h = calloc(1, sizeof(PasFrameHeader) + (size_t)size);
   if (!h)
     __pas_runtime_error("out of memory");

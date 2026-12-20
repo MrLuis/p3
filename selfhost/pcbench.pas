@@ -24,6 +24,8 @@ type
     base: PTestCase;                   { the unit, name, place and status }
     ps, spread: int64;                 { time per call; spread in 1/1000 % }
     ns, mad, iters, samples: string;   { as the runner wrote them }
+    allocs, bytes: string;             { per call, the same }
+    beforeAllocs: int64; { --compare: the baseline's, 1/1000 (-1: none) }
     before: int64;       { --compare: the baseline's time (0: none) }
     change: int64;       { from before, in 1/10 percent }
     verdict: string;     { 'slower', 'faster' or 'same' ('': none) }
@@ -34,6 +36,7 @@ type
     name: string;
     ps, spread: int64;
     samples: TPtrList; { of PSample }
+    allocs: int64;     { 1/1000 per call (-1: not saved) }
   end;
   PSample = ^int64;
   PBenchUnit = ^TBenchUnit;
@@ -122,6 +125,15 @@ begin
          copy(s, length(s) - decimals + 1, decimals);
   end;
   fixed := s;
+end;
+
+{ Allocations per call (in 1/1000): a whole number, or two decimals. }
+function shownCount(milli: int64): string;
+begin
+  if milli mod 1000 = 0 then
+    shownCount := intToStr(milli div 1000)
+  else
+    shownCount := fixed((milli + 5) div 10, 2);
 end;
 
 { A time per call with three digits, in the unit that suits it. }
@@ -309,11 +321,11 @@ end;
 { One line of the runner. }
 procedure readLine(line: string; const benches: TPtrList);
 var
-  name, f1, f2, f3, f4: string;
+  name, f1, f2, f3, f4, f5, f6: string;
   i: longint;
   b: PBench;
   isOk: boolean;
-  ns, mad, iters, samples: string;
+  ns, mad, iters, allocs, bytes, samples: string;
 begin
   if copy(line, 1, 9) <> 'p3bench: ' then
     exit;
@@ -326,9 +338,12 @@ begin
     f1 := cutAt(line, ' ');
     f2 := cutAt(line, ' ');
     f3 := cutAt(line, ' ');
-    f4 := line;
+    f4 := cutAt(line, ' ');
+    f5 := cutAt(line, ' ');
+    f6 := line;
     if not (field(f1, 'ns=', ns) and field(f2, 'mad=', mad) and
-            field(f3, 'iters=', iters) and field(f4, 'samples=', samples)) then
+            field(f3, 'iters=', iters) and field(f4, 'allocs=', allocs) and
+            field(f5, 'bytes=', bytes) and field(f6, 'samples=', samples)) then
       exit;
   end
   else if copy(line, 1, 5) = 'fail ' then
@@ -348,6 +363,8 @@ begin
       if b^.base^.status <> 'fail' then { (a launch before failed) }
         b^.base^.status := 'ok';
       b^.iters := iters;
+      b^.allocs := allocs;
+      b^.bytes := bytes;
       if b^.samples <> '' then
         b^.samples := b^.samples + ',';
       b^.samples := b^.samples + samples;
@@ -418,6 +435,8 @@ begin
       p^.name := name;
       p^.ps := ps;
       p^.spread := spread;
+      if not saved(jGet(e, 'allocs'), 1e13, p^.allocs) then
+        p^.allocs := -1;
       listInit(p^.samples);
       all := jGet(e, 'samples');
       if jIsKind(all, jkArray) then
@@ -523,6 +542,7 @@ begin
   if (found = nil) or (b^.base^.status <> 'ok') then
     exit;
   b^.before := found^.ps;
+  b^.beforeAllocs := found^.allocs;
   diff := b^.ps - b^.before;
   a := diff;
   if a < 0 then
@@ -673,6 +693,8 @@ begin
       end;
       b^.samples := '';
       b^.iters := '';
+      b^.allocs := '';
+      b^.bytes := '';
     end;
   end;
 end;
@@ -690,9 +712,14 @@ begin
     if i > 0 then
       r := r + ',';
     r := r + '{';
+    if b^.allocs <> '' then
+      r := r + '"allocs":' + b^.allocs + ',';
     if b^.verdict <> '' then
-      r := r + '"before":' + fixed(b^.before, 3) + ',"change":' +
-           signed(b^.change, '') + ',';
+      r := r + '"before":' + fixed(b^.before, 3) + ',';
+    if b^.bytes <> '' then
+      r := r + '"bytes":' + b^.bytes + ',';
+    if b^.verdict <> '' then
+      r := r + '"change":' + signed(b^.change, '') + ',';
     r := r + '"file":' + jsonString(b^.base^.fileName);
     if b^.iters <> '' then
       r := r + ',"iterations":' + b^.iters;
@@ -737,7 +764,7 @@ end;
 procedure runBench(first: longint);
 var
   i, j, passed, failed, slower, width: longint;
-  a, what, was, report: string;
+  a, what, was, count, report: string;
   old, matches, exact: TPtrList;
   several: string;
   inputs, files, units, found, all: TPtrList;
@@ -877,6 +904,9 @@ begin
       b^.mad := '';
       b^.iters := '';
       b^.samples := '';
+      b^.allocs := '';
+      b^.bytes := '';
+      b^.beforeAllocs := -1;
       b^.before := 0;
       b^.change := 0;
       b^.verdict := '';
@@ -940,10 +970,11 @@ begin
   begin
     if optCompare = '' then
       sysWrite(sysOut, padRight('bench', width) + padLeft('time/op', 11) +
-                       padLeft('spread', 11) + #10)
+                       padLeft('spread', 11) + padLeft('allocs/op', 11) +
+                       padLeft('B/op', 11) + #10)
     else
       sysWrite(sysOut, padRight('bench', width) + padLeft('before', 11) +
-                       padLeft('now', 11) + '  change' + #10);
+                       padLeft('now', 11) + padLeft('allocs/op', 13) + '  change' + #10);
   end;
   listInit(all);
   passed := 0;
@@ -987,13 +1018,20 @@ begin
             else
               what := signed(b^.change, '+') + '%';
           end;
+          count := shownCount(thousandths(b^.allocs));
+          if (b^.beforeAllocs >= 0) and
+             (b^.beforeAllocs <> thousandths(b^.allocs)) then
+            count := shownCount(b^.beforeAllocs) + ' -> ' + count;
           sysWrite(sysOut, padRight(fullName(b), width) + padLeft(was, 11) +
-                   padLeft(shownTime(b^.ps), 11) + '  ' + what + #10);
+                   padLeft(shownTime(b^.ps), 11) + padLeft(count, 13) + '  ' +
+                   what + #10);
         end
         else if b^.base^.status = 'ok' then
           sysWrite(sysOut, padRight(fullName(b), width) +
                    padLeft(shownTime(b^.ps), 11) +
-                   padLeft('+/-' + fixed((b^.spread + 50) div 100, 1) + '%', 11) + #10)
+                   padLeft('+/-' + fixed((b^.spread + 50) div 100, 1) + '%', 11) +
+                   padLeft(shownCount(thousandths(b^.allocs)), 11) +
+                   padLeft(intToStr((thousandths(b^.bytes) + 500) div 1000), 11) + #10)
         else
           sysWrite(sysOut, 'FAIL  ' + fullName(b) + ': ' + b^.base^.message + #10);
       end;

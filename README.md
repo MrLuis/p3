@@ -2563,9 +2563,9 @@ p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] [--count=N]
 
 ```
 $ p3 bench
-bench                      time/op     spread
-parsebench.ParseSmall       182 ns    +/-1.2%
-parsebench.ParseLarge      4.31 ms    +/-0.8%
+bench                      time/op     spread  allocs/op       B/op
+parsebench.ParseSmall       182 ns    +/-1.2%          2         96
+parsebench.ParseLarge      4.31 ms    +/-0.8%       1204     981344
 ```
 
 It takes `--count` samples (10) over `--time` seconds (1) for each benchmark,
@@ -2575,6 +2575,12 @@ median absolute deviation, in percent). Without files it runs the `"benches"`
 of the project file. As `p3 test` does, it makes one runner program per unit,
 built with the project's settings, but at `-O2` unless `-O` says otherwise.
 The self-hosted compiler does the same.
+
+**Allocations.** `allocs/op` and `B/op` are the blocks and bytes the runtime
+hands out in one call: `New`, `GetMem`, objects, reallocations, strings,
+dynamic arrays, closures, tasks and generators. A block taken from the
+runtime's free lists counts too. What C libraries allocate does not. They are
+counted in calls of their own, after the timed ones.
 
 **Keep the optimizer honest.** At `-O2`, work whose result nobody uses is
 removed, and work on constants is done when compiling; either gives a
@@ -2610,9 +2616,9 @@ the program of that one benchmark, runs it for 5 seconds (`--time`) under the
 $ p3 bench --save=before.json
   ... change the code ...
 $ p3 bench --compare=before.json
-bench                       before        now  change
-parsebench.ParseSmall       182 ns     151 ns  -17.0%
-parsebench.ParseLarge      4.31 ms    4.33 ms  ~ (within noise)
+bench                       before        now    allocs/op  change
+parsebench.ParseSmall       182 ns     151 ns       2 -> 1  -17.0%
+parsebench.ParseLarge      4.31 ms    4.33 ms         1204  ~ (within noise)
 ```
 
 A difference is called noise when a

@@ -15,7 +15,7 @@
 ; CHECK:      bench time/op spread
 ; CHECK-NEXT: shoutbench.ShoutShort {{[0-9]+(\.[0-9]+)? (ns|us) \+/-[0-9]+\.[0-9]%}}
 
-; JSON: {"benchmarks":[{"file":"{{.*}}shoutbench.pas","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{[0-9]+\.[0-9]+}},"samples":[{{[0-9.]+,[0-9.]+,[0-9.]+}}],"spread":{{[0-9]+\.[0-9]+}},"status":"ok"}],"failed":0,"p3Bench":1,"passed":1}
+; JSON: {"benchmarks":[{"allocs":1.000,"bytes":{{[0-9.]+}},"file":"{{.*}}shoutbench.pas","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{[0-9]+\.[0-9]+}},"samples":[{{[0-9.]+,[0-9.]+,[0-9.]+}}],"spread":{{[0-9]+\.[0-9]+}},"status":"ok"}],"failed":0,"p3Bench":1,"passed":1}
 
 ; FAIL:      shoutbench.ShoutShort
 ; FAIL-NEXT: FAIL  shoutbench.Raises: broken

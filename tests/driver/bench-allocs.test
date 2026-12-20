@@ -1,0 +1,62 @@
+; p3 bench counts what the runtime allocates for one call: blocks and bytes,
+; of New, objects, strings and dynamic arrays; and --compare shows a change.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: cd %t && %p3-project bench --time=0.02 --count=2 --save=before.json allocbench.pas | FileCheck %s
+; RUN: cd %t && %p3-project bench -O0 --time=0.02 --count=2 allocbench.pas | FileCheck %s
+; RUN: cd %t && %p3-project bench --time=0.02 --count=2 -I . changed/allocbench.pas --compare=before.json | FileCheck %s --check-prefix=CHANGED
+
+; CHECK:      bench time/op spread allocs/op B/op
+; CHECK-NEXT: allocbench.Nothing {{.*}}% 0 0
+; CHECK-NEXT: allocbench.Block {{.*}}% 1 64
+; CHECK-NEXT: allocbench.Items {{.*}}% 1 {{40[0-9][0-9]}}
+; CHECK-NEXT: allocbench.Text {{.*}}% 1 {{[0-9]+}}
+; CHECK-NEXT: allocbench.Instance {{.*}}% 1 {{[0-9]+}}
+; CHECK-NEXT: allocbench.Three {{.*}}% 3 24
+
+; CHANGED:      bench before now allocs/op change
+; CHANGED:      allocbench.Three {{.*}} 3 -> 1
+
+;--- allocbench.pas
+unit allocbench;
+{$H+}
+interface
+uses benchmarking;
+procedure Nothing;
+procedure Block;
+procedure Items;
+procedure Text;
+procedure Instance;
+procedure Three;
+implementation
+type
+  TThing = class v: Integer; end;
+[Bench] procedure Nothing;
+begin Keep(Opaque(1)); end;
+[Bench] procedure Block;
+var p: pointer;
+begin GetMem(p, 64); Keep(p); FreeMem(p); end;
+[Bench] procedure Items;
+var a: array of Integer;
+begin SetLength(a, 1000); Keep(@a[0]); end;
+[Bench] procedure Text;
+begin Keep(Opaque('a') + Opaque('b')); end;
+[Bench] procedure Instance;
+var t: TThing;
+begin t := TThing.Create; Keep(t); t.Free; end;
+[Bench] procedure Three;
+var p: array[1..3] of ^Int64; i: Integer;
+begin
+  for i := 1 to 3 do begin New(p[i]); Keep(p[i]); end;
+  for i := 1 to 3 do Dispose(p[i]);
+end;
+end.
+;--- changed/allocbench.pas
+unit allocbench;
+interface
+uses benchmarking;
+procedure Three;
+implementation
+[Bench] procedure Three;
+var p: ^Int64;
+begin New(p); Keep(p); Dispose(p); end;
+end.

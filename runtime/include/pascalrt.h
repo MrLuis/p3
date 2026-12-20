@@ -494,6 +494,21 @@ void __pas_sys_localtime(int32_t *fields);
 int64_t __pas_sys_tick_ms(void);
 int64_t __pas_sys_tick_ns(void);
 void __pas_bench_keep(const void *p);
+
+/*===- Allocation counting (p3 bench) ------------------------------------===*/
+/* While counting, every block the runtime hands out (New, GetMem, a
+ * reallocation, a string, a dynamic array, a closure's frame, a task, a
+ * generator; also one taken from a free list) is noted. Off, it costs a load
+ * and a branch. */
+extern int32_t __pas_alloc_counting;
+void __pas_alloc_note(int64_t bytes);
+void __pas_alloc_count_start(void);
+void __pas_alloc_count_stop(int64_t *out); /* blocks, bytes */
+#define PAS_COUNT_ALLOC(n)                                                    \
+  do {                                                                        \
+    if (__pas_alloc_counting)                                                 \
+      __pas_alloc_note((int64_t)(n));                                         \
+  } while (0)
 int64_t __pas_sys_unix_ms(void); /* since 1970, UTC */
 int32_t __pas_sys_random_bytes(void *buf, int32_t n); /* 1: ok, 0: failed */
 uint64_t __pas_cpu_features(void); /* a bit per feature of the cpu unit (cpu.c) */
