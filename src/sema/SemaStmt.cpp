@@ -686,6 +686,10 @@ void Checker::visitProcCallStmtBody(ProcCallStmt *S){
       return checkMemoryProc(S, BD->getBuiltinKind());
     case BuiltinKind::Assert:
       return checkAssert(S);
+    case BuiltinKind::LoopInvariant:
+    case BuiltinKind::LoopDecreases:
+      return checkLoopClause(S, BD->getBuiltinKind() ==
+                                    BuiltinKind::LoopDecreases);
     case BuiltinKind::VectorStore:
       return checkVectorStore(S);
     case BuiltinKind::TileZero: case BuiltinKind::TileMopa:

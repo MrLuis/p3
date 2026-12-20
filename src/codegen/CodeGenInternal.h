@@ -916,6 +916,14 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// Keeps the values of the old() in R's ensures, at its start.
   void emitOldValues(RoutineDecl *R);
   llvm::DenseMap<const Expr *, llvm::Value *> OldSlots;
+  /// A false Cond: EAssertionFailed or a runtime error with Message.
+  void emitClauseCheck(llvm::Value *Cond, llvm::StringRef Message,
+                       SourceLocation L);
+  /// Before a loop: the previous value of each `decreases` of its Body.
+  void initLoopMeasures(llvm::ArrayRef<Stmt *> Body);
+  void initLoopMeasures(Stmt *Body);
+  void emitLoopClause(ProcCallStmt *S, bool Decreases);
+  llvm::DenseMap<const Stmt *, llvm::Value *> MeasureSlots;
   void emitOverflowCheck(llvm::Value *Cond, const std::string &What,
                          SourceLocation L);
 

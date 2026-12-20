@@ -182,6 +182,8 @@ var
   curRoutine: PDecl;         { nil while emitting main }
   oldSlots: TPtrList;        { of PTVBox: curRoutine^.oldValues, at entry }
   oldTypes: TPtrList;        { of PIRType: their types }
+  measureLoops: TPtrList;    { of PNode: the decreases clauses met }
+  measureSlots: TPtrList;    { of PTVBox: their previous values }
   curFn: PIRFunc;
   curFrame: TV;
   pinFn: PIRFunc;            { the function pinSlot belongs to; see pinInMemory }

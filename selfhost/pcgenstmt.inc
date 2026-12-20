@@ -979,6 +979,9 @@ function constIntOf(e: PNode; var value: int64): boolean; forward;
 procedure emitAssert(s: PNode); forward;
 procedure emitContracts(r: PDecl; isEnsures: boolean); forward;
 procedure emitOldValues(r: PDecl); forward;
+procedure emitClauseCheck(const cond: TV; const text: string; loc: TLoc); forward;
+procedure initLoopMeasures(const body: TPtrList); forward;
+procedure emitLoopClause(s: PNode; isDecreases: boolean); forward;
 procedure paStmt(s: PNode; var used, written: TPtrList;
                  collectUsed, collectWritten: boolean); forward;
 procedure setVarRange(v: PDecl; known: boolean; lo, hi: int64); forward;
@@ -1993,6 +1996,7 @@ begin
     bkSpanCopy: emitSpanCopyStmt(s);
     bkSpanFill: emitSpanFillStmt(s);
     bkAssert: emitAssert(s);
+    bkLoopInvariant, bkLoopDecreases: emitLoopClause(s, k = bkLoopDecreases);
     bkHalt:
       begin
         if s^.args.count = 0 then
@@ -2069,10 +2073,7 @@ procedure emitContracts(r: PDecl; isEnsures: boolean);
 var
   i: longint;
   c: PContract;
-  cond, msg: TV;
-  failB, okB: PIRBlock;
   text: string;
-  name: PName;
 begin
   for i := 0 to r^.contracts.count - 1 do
   begin
@@ -2081,11 +2082,6 @@ begin
        not checkEnabled(swContracts, c^.loc, genContracts) then
       continue;
     setDebugLoc(c^.loc);
-    cond := visitExpr(c^.cond);
-    failB := irNewBlock('contract.fail');
-    okB := irNewBlock('contract.ok');
-    irCondBr(cond, okB, failB, false);
-    irSetInsertPoint(failB);
     text := nameStr(r^.ident.spelling);
     if identValid(r^.methodClassName) then
       text := nameStr(r^.methodClassName.spelling) + '.' + text;
@@ -2093,15 +2089,83 @@ begin
       text := 'Postcondition of ' + text + ' failed'
     else
       text := 'Precondition of ' + text + ' failed';
-    name := intern(text);
-    msg := getAnsiConstant(name^.chars, 0, name^.len);
-    if mode = lmObjFPC then
-      excCall2('__pas_raise_assert', msg, whereText(c^.loc))
-    else
-      excCall2('__pas_assert_failed', msg, whereText(c^.loc));
-    irUnreachable;
-    irSetInsertPoint(okB);
+    emitClauseCheck(visitExpr(c^.cond), text, c^.loc);
   end;
+end;
+
+procedure emitClauseCheck(const cond: TV; const text: string; loc: TLoc);
+var
+  msg: TV;
+  failB, okB: PIRBlock;
+  name: PName;
+begin
+  failB := irNewBlock('contract.fail');
+  okB := irNewBlock('contract.ok');
+  irCondBr(cond, okB, failB, false);
+  irSetInsertPoint(failB);
+  name := intern(text);
+  msg := getAnsiConstant(name^.chars, 0, name^.len);
+  if mode = lmObjFPC then
+    excCall2('__pas_raise_assert', msg, whereText(loc))
+  else
+    excCall2('__pas_assert_failed', msg, whereText(loc));
+  irUnreachable;
+  irSetInsertPoint(okB);
+end;
+
+{ Before a loop: the previous value of each decreases of its body. }
+procedure initLoopMeasures(const body: TPtrList);
+var
+  i: longint;
+  s: PNode;
+  slot: TV;
+begin
+  for i := 0 to body.count - 1 do
+  begin
+    s := PNode(listGet(body, i)); { (the clauses come first) }
+    if (s^.kind <> nkProcCall) or (s^.callDecl = nil) then
+      exit;
+    if (s^.callDecl^.kind <> dkBuiltin) or
+       not (s^.callDecl^.builtin in [bkLoopInvariant, bkLoopDecreases]) then
+      exit;
+    if (s^.callDecl^.builtin <> bkLoopDecreases) or
+       not checkEnabled(swContracts, s^.b, genContracts) then
+      continue;
+    slot := irCreateTemp(irI64, 'measure');
+    irStore(i64c($7FFFFFFFFFFFFFFF), slot);
+    listAdd(measureLoops, s);
+    listAdd(measureSlots, irBox(slot));
+  end;
+end;
+
+{ invariant E: E holds as each iteration starts. decreases E: E is not
+  negative then, and smaller than the time before. }
+procedure emitLoopClause(s: PNode; isDecreases: boolean);
+var
+  e: PNode;
+  v, slot, before, ok: TV;
+  i: longint;
+begin
+  if not checkEnabled(swContracts, s^.b, genContracts) then
+    exit;
+  e := PNode(listGet(s^.args, 0));
+  if not isDecreases then
+  begin
+    emitClauseCheck(visitExpr(e), 'Loop invariant failed', s^.b);
+    exit;
+  end;
+  v := toI64(visitExpr(e), e^.typ);
+  for i := measureLoops.count - 1 downto 0 do { (the latest of this loop) }
+    if PNode(listGet(measureLoops, i)) = s then
+    begin
+      slot := PTVBox(listGet(measureSlots, i))^;
+      break;
+    end;
+  before := irLoad(irI64, slot, 'before');
+  ok := irBin('and', irICmp('sge', v, i64c(0), ''),
+              irICmp('slt', v, before, ''), '');
+  emitClauseCheck(ok, 'Loop measure did not decrease', s^.b);
+  irStore(v, slot);
 end;
 
 { Keeps the values of the old() in r's ensures, at its start. }
@@ -2228,6 +2292,8 @@ var
   cbounds, condCBs: TConstBoundArray;
   boundCount, cboundCount, condCBCount, presCount: longint;
 begin
+  if (s^.thenStmt <> nil) and (s^.thenStmt^.kind = nkCompound) then
+    initLoopMeasures(s^.thenStmt^.stmts);
   for k := 0 to dynTrackVars.count - 1 do
   begin
     a := PDecl(listGet(dynTrackVars, k));
@@ -2413,6 +2479,7 @@ var
   k, w: longint;
   a: PDecl;
 begin
+  initLoopMeasures(s^.stmts);
   for k := 0 to dynTrackVars.count - 1 do
   begin
     a := PDecl(listGet(dynTrackVars, k));
@@ -10815,6 +10882,8 @@ begin
   { (the preconditions first: an old() may depend on them) }
   emitContracts(r, false);
   emitOldValues(r);
+  listInit(measureLoops); { (and the main program's are its own) }
+  listInit(measureSlots);
   if (r^.asyncType = nil) and (r^.iterType = nil) then
     initRangeLocals(r);
   if owned.count = 0 then

@@ -3336,6 +3336,64 @@ bool CodeGenModule::contractsOn(SourceLocation L) const{
 }
 
 
+void CodeGenModule::emitClauseCheck(llvm::Value *Cond, llvm::StringRef Message,
+                                    SourceLocation L){
+  auto *FailBB = newBlock("contract.fail");
+  auto *ContBB = newBlock("contract.ok");
+  B.CreateCondBr(Cond, ContBB, FailBB);
+  B.SetInsertPoint(FailBB);
+  B.CreateCall(excRuntime(LangOpts.ObjKeywords ? "__pas_raise_assert"
+                                               : "__pas_assert_failed"),
+               {getAnsiConstant(Message), whereText(L)});
+  B.CreateUnreachable();
+  B.SetInsertPoint(ContBB);
+}
+
+
+void CodeGenModule::initLoopMeasures(Stmt *Body){
+  if (auto *C = llvm::dyn_cast_or_null<CompoundStmt>(Body))
+    initLoopMeasures(C->getBody());
+}
+
+
+void CodeGenModule::initLoopMeasures(llvm::ArrayRef<Stmt *> Body){
+  for (Stmt *S : Body) { // (the clauses come first)
+    auto *P = llvm::dyn_cast<ProcCallStmt>(S);
+    auto *BD = P ? llvm::dyn_cast_or_null<BuiltinDecl>(P->getDecl()) : nullptr;
+    if (!BD || (BD->getBuiltinKind() != BuiltinKind::LoopInvariant &&
+                BD->getBuiltinKind() != BuiltinKind::LoopDecreases))
+      return;
+    if (BD->getBuiltinKind() != BuiltinKind::LoopDecreases ||
+        !contractsOn(P->getBeginLoc()))
+      continue;
+    llvm::Value *Slot = createTemp(B.getInt64Ty(), "measure");
+    B.CreateStore(B.getInt64(INT64_MAX), Slot);
+    MeasureSlots[P] = Slot;
+  }
+}
+
+
+/// invariant E: E holds as each iteration starts. decreases E: E is not
+/// negative then, and smaller than the time before.
+void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
+  SourceLocation L = S->getBeginLoc();
+  if (!contractsOn(L))
+    return;
+  Expr *E = S->getArgs()[0];
+  if (!Decreases) {
+    emitClauseCheck(visitExpr(E), "Loop invariant failed", L);
+    return;
+  }
+  llvm::Value *V = toI64(visitExpr(E), E->getType());
+  llvm::Value *Slot = MeasureSlots.lookup(S);
+  llvm::Value *Before = B.CreateLoad(B.getInt64Ty(), Slot, "before");
+  llvm::Value *Ok = B.CreateAnd(B.CreateICmpSGE(V, B.getInt64(0)),
+                                B.CreateICmpSLT(V, Before));
+  emitClauseCheck(Ok, "Loop measure did not decrease", L);
+  B.CreateStore(V, Slot);
+}
+
+
 /// The requires (or ensures) of R: where switched on, EAssertionFailed
 /// (objfpc) or a runtime error when false, naming the routine and the line.
 void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
@@ -3344,21 +3402,13 @@ void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
       continue;
     setDebugLoc(C.Loc);
     llvm::Value *Cond = visitExpr(C.Cond);
-    auto *FailBB = newBlock("contract.fail");
-    auto *ContBB = newBlock("contract.ok");
-    B.CreateCondBr(Cond, ContBB, FailBB);
-    B.SetInsertPoint(FailBB);
     std::string Name = R->getName().Spelling.str();
     if (R->getClassName().isValid())
       Name = R->getClassName().Spelling.str() + "." + Name;
-    B.CreateCall(
-        excRuntime(LangOpts.ObjKeywords ? "__pas_raise_assert"
-                                        : "__pas_assert_failed"),
-        {getAnsiConstant(std::string(Ensures ? "Postcondition" : "Precondition") +
-                         " of " + Name + " failed"),
-         whereText(C.Loc)});
-    B.CreateUnreachable();
-    B.SetInsertPoint(ContBB);
+    emitClauseCheck(Cond,
+                    std::string(Ensures ? "Postcondition" : "Precondition") +
+                        " of " + Name + " failed",
+                    C.Loc);
   }
 }
 

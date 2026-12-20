@@ -1617,6 +1617,23 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
 
 
 /// getmem(p, n) freemem(p) reallocmem(p, n) fillchar(x, n, v)
+/// invariant E; (Boolean) and decreases E; (an integer), of a loop.
+void Checker::checkLoopClause(ProcCallStmt *S, bool Decreases){
+  Expr *E = S->getArgs()[0];
+  InContract = true;
+  Type *T = check(E);
+  InContract = false;
+  if (T->isError())
+    return;
+  if (Decreases ? !T->isIntegerLike() : !T->isBoolean())
+    Diags.error(E->getBeginLoc(),
+                std::string(Decreases ? "'decreases' expects an integer, not "
+                                      : "'invariant' expects a Boolean, not ") +
+                    quoted(T),
+                {E->getRange()});
+}
+
+
 /// assert(condition[, message])  (Free Pascal)
 void Checker::checkAssert(ProcCallStmt *S){
   const Identifier &Callee = S->getCallee();

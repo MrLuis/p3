@@ -4221,9 +4221,59 @@ VariantPart *Parser::parseVariantPart(tok::TokenKind Close) {
 // Statements
 //===----------------------------------------------------------------------===//
 
+/// At `invariant E;` or `decreases E;` (Turbo/FPC modes; not reserved: a
+/// declared name of that spelling keeps its meaning).
+bool Parser::atLoopClause() {
+  if (LangOpts.Mode == LangMode::ISO)
+    return false;
+  llvm::StringRef Word = isIdentifierNamed("invariant")   ? "invariant"
+                         : isIdentifierNamed("decreases") ? "decreases"
+                                                          : "";
+  return !Word.empty() && !Lex.isDeclared(Word) &&
+         !peekToken().isOneOf(tok::colon_equal, tok::period, tok::l_square,
+                              tok::caret, tok::semi, tok::kw_end, tok::colon);
+}
+
+/// The clauses at the start of a loop's body, as statements.
+void Parser::parseLoopClauses(llvm::SmallVectorImpl<Stmt *> &Body,
+                              LoopBody Loop) {
+  while (atLoopClause()) {
+    bool Decreases = isIdentifierNamed("decreases");
+    SourceLocation L = consumeToken();
+    Expr *E = parseExpression();
+    if (!E || !(tryConsume(tok::semi) || Tok.isOneOf(tok::kw_end, tok::kw_until))) {
+      if (E)
+        expect(tok::semi, std::string("after the '") +
+                              (Decreases ? "decreases" : "invariant") +
+                              "' clause");
+      skipUntil({tok::semi, tok::kw_end, tok::kw_until});
+      tryConsume(tok::semi);
+      continue;
+    }
+    if (Decreases && Loop == LoopBody::For) {
+      Diags.error(L, "'decreases' is for 'while' and 'repeat': a 'for' loop "
+                     "always ends");
+      continue;
+    }
+    llvm::StringRef Name =
+        Decreases ? "contract.decreases" : "contract.invariant";
+    Identifier Id{Ctx.getStrings().intern(Name),
+                  Ctx.getStrings().intern(Decreases ? "decreases"
+                                                    : "invariant"),
+                  L};
+    Body.push_back(Ctx.create<ProcCallStmt>(
+        SourceRange(L, PrevTokEnd), Id,
+        Ctx.copyArray<Expr *>(llvm::ArrayRef<Expr *>(E)), false));
+  }
+}
+
 CompoundStmt *Parser::parseCompoundStmt() {
   SourceLocation BeginLoc = consumeToken(); // 'begin'
   llvm::SmallVector<Stmt *, 8> Body;
+  LoopBody Loop = AtLoopBody;
+  AtLoopBody = LoopBody::None;
+  if (Loop != LoopBody::None)
+    parseLoopClauses(Body, Loop);
   parseStatementSequence(Body, tok::kw_end, BeginLoc, "begin");
   SourceLocation EndLoc = Tok.getEndLocation();
   tryConsume(tok::kw_end);
@@ -4865,6 +4915,16 @@ Stmt *Parser::parseUnsafeBlock() {
 Stmt *Parser::parseStatementImpl() {
   switch (Tok.getKind()) {
   case tok::identifier:
+    if (atLoopClause() && peekToken().isNot(tok::l_paren)) {
+      Diags.error(Tok.getLocation(),
+                  "'" + std::string(isIdentifierNamed("decreases")
+                                        ? "decreases"
+                                        : "invariant") +
+                      "' is only allowed at the start of a loop's body");
+      SourceLocation Start = consumeToken();
+      skipUntil({tok::semi, tok::kw_end, tok::kw_until});
+      return Ctx.create<EmptyStmt>(Start);
+    }
     if (startsStaticAssert()) { // (the statement sequence has its ';')
       SourceLocation Start = Tok.getLocation();
       StaticAssert A;
@@ -5346,6 +5406,7 @@ Stmt *Parser::parseWhileStmt() {
     skipUntil({tok::semi, tok::kw_end});
     return Ctx.create<EmptyStmt>(WhileLoc);
   }
+  AtLoopBody = Tok.is(tok::kw_begin) ? LoopBody::While : LoopBody::None;
   Stmt *Body = parseStatement();
   if (!Cond)
     return Ctx.create<EmptyStmt>(WhileLoc);
@@ -5356,6 +5417,7 @@ Stmt *Parser::parseWhileStmt() {
 Stmt *Parser::parseRepeatStmt() {
   SourceLocation RepeatLoc = consumeToken();
   llvm::SmallVector<Stmt *, 8> Body;
+  parseLoopClauses(Body, LoopBody::While);
   parseStatementSequence(Body, tok::kw_until, RepeatLoc, "repeat");
   if (!tryConsume(tok::kw_until))
     return Ctx.create<EmptyStmt>(RepeatLoc);
@@ -5409,7 +5471,8 @@ Stmt *Parser::parseForStmt() {
       return Fail();
     if (!expect(tok::kw_do, "in 'for' statement") && !startsStatement())
       return Fail();
-    Stmt *Body = parseStatement();
+    AtLoopBody = Tok.is(tok::kw_begin) ? LoopBody::For : LoopBody::None;
+  Stmt *Body = parseStatement();
     auto *In = Ctx.create<ForInStmt>(SourceRange(ForLoc, PrevTokEnd), Var,
                                      InLoc, Collection, Body);
     In->setInlineVar(Declared);
@@ -5441,6 +5504,7 @@ Stmt *Parser::parseForStmt() {
   if (!expect(tok::kw_do, "in 'for' statement") && !startsStatement())
     return Fail();
 
+  AtLoopBody = Tok.is(tok::kw_begin) ? LoopBody::For : LoopBody::None;
   Stmt *Body = parseStatement();
   auto *For = Ctx.create<ForStmt>(SourceRange(ForLoc, PrevTokEnd), Var, Init,
                                   Final, Downto, Body);

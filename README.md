@@ -649,6 +649,8 @@ procedure Withdraw(Amount: Integer);
   ensures Balance = old(Balance) - Amount;
 ```
 
+Loops take `invariant` and `decreases` clauses at the start of their body.
+
 ### Checked arithmetic
 
 `checked ... end` and `unchecked ... end` blocks (overflow raises

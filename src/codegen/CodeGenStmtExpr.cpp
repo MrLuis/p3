@@ -2607,6 +2607,10 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
   }
   case BuiltinKind::Assert:
     return emitAssert(S);
+  case BuiltinKind::LoopInvariant:
+  case BuiltinKind::LoopDecreases:
+    return emitLoopClause(S, BD->getBuiltinKind() ==
+                                 BuiltinKind::LoopDecreases);
   case BuiltinKind::Halt: {
     llvm::Value *Code =
         S->getArgs().empty() ? B.getInt32(0) : emitI32(S->getArgs()[0]);
@@ -2709,6 +2713,7 @@ void CodeGenModule::visitIfStmt(IfStmt *S){
 
 
 void CodeGenModule::visitWhileStmt(WhileStmt *S){
+  initLoopMeasures(S->getBody());
   struct MonotonicVar {
     VarDecl *V;
     ValueRange Range;
@@ -2857,6 +2862,7 @@ void CodeGenModule::visitWhileStmt(WhileStmt *S){
 
 
 void CodeGenModule::visitRepeatStmt(RepeatStmt *S){
+  initLoopMeasures(S->getBody());
   if (!TrackableDynVars.empty()) {
     llvm::SmallVector<VarDecl *, 4> Mut;
     for (VarDecl *D : TrackableDynVars)

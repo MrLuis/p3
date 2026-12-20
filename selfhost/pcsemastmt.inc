@@ -1355,6 +1355,34 @@ begin
   end;
 end;
 
+{ invariant E; (Boolean) and decreases E; (an integer), of a loop. }
+procedure checkLoopClause(s: PNode; isDecreases: boolean);
+var
+  t: PType;
+  a: PNode;
+begin
+  a := PNode(listGet(s^.args, 0));
+  inContract := true;
+  t := check(a);
+  inContract := false;
+  if isError(t) then
+    exit;
+  if isDecreases then
+  begin
+    if isIntegerLike(t) then
+      exit;
+    ms('''decreases'' expects an integer, not ');
+  end
+  else
+  begin
+    if getBase(t)^.kind = tyBoolean then
+      exit;
+    ms('''invariant'' expects a Boolean, not ');
+  end;
+  maT(t);
+  errR(a^.b, nodeRange(a));
+end;
+
 { assert(condition[, message])  (Free Pascal) }
 procedure checkAssert(s: PNode);
 var
@@ -4643,6 +4671,8 @@ begin
       bkSetLength: checkSetLength(s);
       bkPack, bkUnpack: checkPackUnpack(s, d^.builtin = bkPack);
       bkAssert: checkAssert(s);
+      bkLoopInvariant, bkLoopDecreases:
+        checkLoopClause(s, d^.builtin = bkLoopDecreases);
       bkGetMem, bkFreeMem, bkReallocMem, bkFillChar, bkMove, bkHalt:
         checkMemoryProc(s, d^.builtin);
       bkVectorStore: checkVectorStore(s);
