@@ -799,6 +799,127 @@ public:
     return R;
   }
 
+  /// The heading Offset is in, from its first word to the end of its parameters.
+  std::optional<Signature> signatureAt(size_t Offset) const {
+    size_t Impl = implementationAt();
+    for (size_t I = 0; I < N && Toks[I].B <= Offset; ++I) {
+      if (!routineAt(I))
+        continue;
+      Heading H = heading(I);
+      if (!H.Valid || Offset > H.SigEnd)
+        continue;
+      Signature S;
+      S.Kind = H.Kind;
+      size_t J = I;
+      if (is(J, "class"))
+        ++J;
+      ++J; // the keyword
+      while (J < N) {
+        S.NameBegin = Toks[J].B;
+        S.NameEnd = Toks[J].E;
+        ++J;
+        if (is(J, "<"))
+          J = skipBrackets(J, true);
+        if (!is(J, ".") || !isIdent(J + 1))
+          break;
+        ++J;
+      }
+      S.ListBegin = S.ListEnd = Toks[J - 1].E;
+      if (is(J, "(")) {
+        size_t Close = skipBrackets(J, false);
+        S.ListBegin = Toks[J].B;
+        S.ListEnd = Toks[Close - 1].E;
+        paramList(J + 1, Close - 1, S);
+      }
+      bool InType = false;
+      for (const ClassDecl &C : Classes)
+        InType |= C.Begin <= H.Begin && H.Begin <= C.End;
+      S.Body = !H.Forward && !H.External && !InType && (Impl == llvm::StringRef::npos || H.Begin > Impl);
+      return S;
+    }
+    return std::nullopt;
+  }
+
+  /// The parameters between tokens B and E, as written.
+  void paramList(size_t B, size_t E, Signature &S) const {
+    auto text = [&](size_t F, size_t L) { return T.substr(Toks[F].B, Toks[L].E - Toks[F].B).str(); };
+    for (size_t I = B; I < E;) {
+      size_t G = I;
+      for (int Depth = 0; G < E && !(Depth == 0 && is(G, ";")); ++G) {
+        if (is(G, "(") || is(G, "["))
+          ++Depth;
+        else if (is(G, ")") || is(G, "]"))
+          --Depth;
+      }
+      Param P;
+      if (is(I, "var") || is(I, "const") || is(I, "out") || is(I, "constref"))
+        P.Mode = Toks[I++].S;
+      std::vector<std::pair<size_t, size_t>> Names;
+      for (; I < G && !is(I, ":"); ++I)
+        if (isIdent(I))
+          Names.push_back({Toks[I].B, Toks[I].E});
+      if (is(I, ":")) {
+        size_t First = ++I, Last = I;
+        for (int Depth = 0; I < G; ++I) {
+          if (is(I, "(") || is(I, "["))
+            ++Depth;
+          else if (is(I, ")") || is(I, "]"))
+            --Depth;
+          else if (Depth == 0 && is(I, "="))
+            break;
+          Last = I;
+        }
+        if (First < G && First <= Last)
+          P.Type = text(First, Last);
+        if (is(I, "=") && I + 1 < G)
+          P.Default = text(I + 1, G - 1);
+      }
+      for (auto [NB, NE] : Names) {
+        P.Name = T.substr(NB, NE - NB).str();
+        S.Params.push_back(P);
+        S.ParamNames.push_back({NB, NE});
+      }
+      I = G + 1;
+    }
+  }
+
+  /// The uses of a routine whose names end at NameEnds.
+  std::vector<CallArgs> calls(const std::vector<size_t> &NameEnds) const {
+    std::vector<CallArgs> R;
+    for (size_t NE : NameEnds) {
+      CallArgs C;
+      auto It = std::lower_bound(Toks.begin(), Toks.end(), NE,
+                                 [](const Tok &K, size_t V) { return K.E < V; });
+      if (It == Toks.end() || It->E != NE) {
+        R.push_back(C);
+        continue;
+      }
+      size_t K = It - Toks.begin();
+      C.Call = !(K > 0 && is(K - 1, "@")) && !is(K + 1, ":=") && !is(K + 1, "<");
+      C.Begin = C.End = NE;
+      if (C.Call && is(K + 1, "(")) {
+        size_t Close = skipBrackets(K + 1, false);
+        C.Parens = true;
+        C.Begin = Toks[K + 1].B;
+        C.End = Toks[Close - 1].E;
+        size_t A = K + 2;
+        for (size_t I = A, Depth = 0; I < Close; ++I) {
+          if (is(I, "(") || is(I, "["))
+            ++Depth;
+          else if ((is(I, ")") || is(I, "]")) && Depth > 0)
+            --Depth;
+          else if (Depth == 0 && (is(I, ",") || I == Close - 1)) {
+            if (A < I)
+              C.Args.push_back(T.substr(Toks[A].B, Toks[I - 1].E - Toks[A].B).str());
+            A = I + 1;
+          }
+        }
+      }
+      R.push_back(std::move(C));
+    }
+    return R;
+  }
+
   void scanClasses() {
     bool IsUnit = is(0, "unit");
     bool InImpl = !IsUnit;
@@ -1247,6 +1368,91 @@ std::optional<ClassCompletion> p3::lsp::completeClassNamed(llvm::StringRef Text,
     if (C.Low == Low)
       return complete(Text, Sc, C);
   return std::nullopt;
+}
+
+std::optional<Signature> p3::lsp::signatureAt(llvm::StringRef Text, size_t Offset) {
+  return Scanner(Text).signatureAt(Offset);
+}
+
+std::string p3::lsp::renderParams(const std::vector<Param> &Params, bool Defaults) {
+  if (Params.empty())
+    return "";
+  std::string R = "(";
+  for (size_t K = 0; K < Params.size(); ++K) {
+    const Param &P = Params[K];
+    bool Def = Defaults && !P.Default.empty();
+    // with the one before: the same mode and type, neither with a default
+    bool Join = K > 0 && Params[K - 1].Mode == P.Mode && Params[K - 1].Type == P.Type &&
+                !P.Type.empty() && !Def && !(Defaults && !Params[K - 1].Default.empty());
+    if (K > 0)
+      R += Join ? ", " : "; ";
+    if (!Join && !P.Mode.empty())
+      R += P.Mode + " ";
+    R += P.Name;
+    bool Last = K + 1 == Params.size() || Params[K + 1].Mode != P.Mode ||
+                Params[K + 1].Type != P.Type || P.Type.empty() || Def ||
+                (Defaults && !Params[K + 1].Default.empty());
+    if (Last && !P.Type.empty())
+      R += ": " + P.Type;
+    if (Def)
+      R += " = " + P.Default;
+  }
+  return R + ")";
+}
+
+bool p3::lsp::sameParams(const std::vector<Param> &A, const std::vector<Param> &B) {
+  auto norm = [](llvm::StringRef S) {
+    std::string R;
+    for (char C : S.lower())
+      if (C != ' ' && C != '\t' && C != '\r' && C != '\n')
+        R += C;
+    return R;
+  };
+  if (A.size() != B.size())
+    return false;
+  for (size_t K = 0; K < A.size(); ++K)
+    if (norm(A[K].Name) != norm(B[K].Name) || A[K].Mode != B[K].Mode || norm(A[K].Type) != norm(B[K].Type))
+      return false;
+  return true;
+}
+
+std::vector<CallArgs> p3::lsp::callArguments(llvm::StringRef Text, const std::vector<size_t> &NameEnds) {
+  return Scanner(Text, false).calls(NameEnds);
+}
+
+std::optional<std::string> p3::lsp::newArguments(const CallArgs &C, const std::vector<Param> &Old,
+                                                 const std::vector<Param> &New,
+                                                 const std::vector<int> &From) {
+  if (!C.Call)
+    return std::nullopt;
+  std::vector<std::string> A;
+  std::vector<bool> Missing; // (a default value: left out at the end)
+  for (size_t K = 0; K < New.size(); ++K) {
+    int F = From[K];
+    if (F >= 0 && static_cast<size_t>(F) < C.Args.size()) {
+      A.push_back(C.Args[F]);
+      Missing.push_back(false);
+    } else if (F >= 0) {
+      A.push_back(Old[F].Default);
+      Missing.push_back(true);
+    } else if (!New[K].Default.empty()) {
+      A.push_back(New[K].Default);
+      Missing.push_back(true);
+    } else {
+      A.push_back(New[K].Name);
+      Missing.push_back(false);
+    }
+  }
+  while (!A.empty() && Missing.back()) {
+    A.pop_back();
+    Missing.pop_back();
+  }
+  std::string R = A.empty() ? "" : "(" + llvm::join(A, ", ") + ")";
+  if (!C.Parens && A.empty())
+    return std::nullopt;
+  if (C.Parens && A == C.Args && !A.empty())
+    return std::nullopt;
+  return R;
 }
 
 UnitInterface p3::lsp::scanUnitInterface(llvm::StringRef Text) {

@@ -71,6 +71,15 @@ program; **completion** and **signature help** on code as it is typed.
   the ancestor declares it in), the bodies after the class's other bodies;
   an override of a method that is not abstract calls `inherited`. Also a
   quick fix on "class 'C' does not implement 'I.M'".
+- **Change signature** (`refactor.rewrite`, edits on `codeAction/resolve`):
+  on a parameter of a heading, move it left or right, remove it (when
+  nothing uses it), make it `var`, `const` or a value parameter; on the
+  routine's name in a heading whose parameters differ from its other
+  headings', make those and the calls agree with it (parameters match by
+  name; a new one without a default is passed by its name). Every heading
+  (forward, interface, method, overrides, bodies) and call changes; refused
+  if the project would then have new errors. A routine with a single
+  heading cannot take a new parameter this way.
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Applies the WorkspaceEdit of one response of an lsp-session.py output to the
 # files under a root, for tests that rename (or take a quick fix) and then
-# compile. A list of code actions: the first one's edit.
+# compile. A list of code actions: the first one's edit; a resolved code
+# action: its edit.
 #
 #   apply-edits.py ROOT OUTPUT ID
 #
@@ -19,7 +20,10 @@ for line in open(output, encoding="utf-8"):
     msg = json.loads(line)
     if msg.get("id") == rid and "result" in msg and msg["result"]:
         r = msg["result"]
-        edits = r[0]["edit"].get("changes") if isinstance(r, list) else r.get("changes")
+        if isinstance(r, list):
+            edits = r[0]["edit"].get("changes")
+        else:
+            edits = r.get("changes") or r.get("edit", {}).get("changes")
 if not edits:
     print("no edits in response %d" % rid)
     sys.exit(1)

@@ -11,6 +11,7 @@
 #define P3_LSP_SERVER_H
 
 #include "p3/LSP/Analysis.h"
+#include "p3/LSP/Refactor.h"
 
 #include "llvm/Support/JSON.h"
 
@@ -127,6 +128,26 @@ class Server {
   /// Why T cannot be renamed to NewName, or "" if it can (the edits made).
   std::string renameProblem(const Target &T, const std::string &NewName,
                             std::map<std::string, std::string> &NewTexts);
+  /// Why the project would have errors it does not have with the new texts
+  /// (What would do it), or "" (errors whose message starts with one of
+  /// Ignored do not count).
+  std::string newErrorProblem(const std::map<std::string, std::string> &NewTexts,
+                              const std::set<std::string> &Ignored, llvm::StringRef What);
+  /// Change signature: a change of a routine's parameters.
+  struct SignatureChange {
+    std::string Title, Name;
+    Target Routine;
+    std::vector<Param> Old, New;
+    std::vector<int> From; ///< for each of New, its index in Old or -1
+    std::set<std::string> Placeholders; ///< errors that do not count
+  };
+  /// The changes offered at Offset of the document (a heading's parameter or name).
+  std::vector<SignatureChange> signatureChanges(const std::string &URI, size_t Offset);
+  /// The edits (by file) and new texts of a change, or why it cannot be made.
+  std::string signatureEdits(const SignatureChange &C, std::map<std::string, std::vector<TextEdit>> &Edits,
+                             std::map<std::string, std::string> &NewTexts);
+  json::Value resolveCodeAction(const llvm::json::Object &A);
+  bool ResolveEdits = false; ///< the client resolves a code action's edit
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);
   json::Value prepareRename(const llvm::json::Object &P);

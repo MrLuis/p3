@@ -71,6 +71,14 @@ json::Value Server::initializeResult(const json::Object &Params) {
             Chosen = "utf-8";
             Encoding = PosEncoding::UTF8;
           }
+  // code actions whose edit the client asks for when one is chosen
+  if (const json::Object *Caps = Params.getObject("capabilities"))
+    if (const json::Object *TD = Caps->getObject("textDocument"))
+      if (const json::Object *CA = TD->getObject("codeAction"))
+        if (const json::Object *RS = CA->getObject("resolveSupport"))
+          if (const json::Array *Props = RS->getArray("properties"))
+            for (const json::Value &V : *Props)
+              ResolveEdits |= V.getAsString() == "edit";
   // the workspace folders: their projects' programs are analysed too
   auto AddFolder = [&](llvm::StringRef URI) {
     std::string Path;
@@ -107,7 +115,8 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"foldingRangeProvider", true},
            {"inlayHintProvider", true},
            {"codeActionProvider",
-            json::Object{{"codeActionKinds", json::Array{"quickfix", "refactor.rewrite", "source.organizeImports"}}}},
+            json::Object{{"codeActionKinds", json::Array{"quickfix", "refactor.rewrite", "source.organizeImports"}},
+                         {"resolveProvider", true}}},
            {"semanticTokensProvider",
             json::Object{{"legend", semanticTokensLegend()}, {"full", true}}},
            {"textDocumentSync",
@@ -363,6 +372,20 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
                                                                 : workspaceSymbols(*Params);
     if (!RequestError.empty())
       replyError(*ID, -32803, RequestError); // RequestFailed: the client shows the message
+    else
+      reply(*ID, std::move(R));
+    return true;
+  }
+  if (*Method == "codeAction/resolve") {
+    if (!ID)
+      return true;
+    if (Dirty)
+      analyseAll();
+    analyseProjects();
+    RequestError.clear();
+    json::Value R = resolveCodeAction(*Params);
+    if (!RequestError.empty())
+      replyError(*ID, -32803, RequestError);
     else
       reply(*ID, std::move(R));
     return true;
