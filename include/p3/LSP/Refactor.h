@@ -62,6 +62,19 @@ std::vector<std::string> usedUnits(llvm::StringRef Text);
 /// (a program's; a unit's interface or implementation), or makes one.
 std::optional<TextEdit> addToUses(llvm::StringRef Text, size_t Offset, llvm::StringRef Unit);
 
+/// Implement interface / override virtual methods: from the class
+/// declaration at Offset, what it must or may implement, one action each,
+/// with declarations and bodies. Others are the texts of the units it uses
+/// (where its ancestors may be).
+struct Implementation {
+  std::string Title;
+  std::vector<TextEdit> Edits;
+};
+/// Whether Offset is in the declaration of a class or object.
+bool inClassDecl(llvm::StringRef Text, size_t Offset);
+std::vector<Implementation> implementAt(llvm::StringRef Text, size_t Offset,
+                                        const std::vector<std::string> &Others);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 

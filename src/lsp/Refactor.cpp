@@ -13,8 +13,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "p3/LSP/Refactor.h"
-
 #include "llvm/ADT/StringExtras.h"
+#include <memory>
+
 
 #include <algorithm>
 #include <cctype>
@@ -150,20 +151,31 @@ struct Heading {
   std::string LastPart; ///< the last part as written
   size_t NextTok = 0; ///< the token after it
   bool Abstract = false, External = false, Forward = false;
+  bool Virtual = false, Override = false; ///< virtual or dynamic; override
   std::string Key; ///< the parameters' modes and types: tells overloads apart
+  std::vector<std::string> ParamNames; ///< as written
+  std::string Kind; ///< function, procedure, constructor, destructor (lower case)
   std::vector<std::pair<size_t, size_t>> Defaults; ///< default values (to leave out of a body)
 };
 
 struct Method {
   Heading H;
   bool NeedsBody = false;
+  std::string Section; ///< its visibility section, as ClassDecl::Sections; "" the default
 };
 
 struct ClassDecl {
   std::string Name, Low; ///< the name as written; lower case
+  std::string Kind;          ///< class, object, record, type (a helper), interface, dispinterface
   size_t Begin = 0, End = 0; ///< from its name to after its `end`
+  size_t HeadEnd = 0;        ///< the end of its heading (`class(TBase, IFoo)`)
   size_t EndTok = 0;         ///< where its `end` is
   std::vector<Method> Methods;
+  std::vector<std::string> Heritage; ///< the names in its parentheses, lower case
+  /// Its visibility sections: the keyword (lower case; `strict private` is
+  /// "private") and where it starts.
+  std::vector<std::pair<std::string, size_t>> Sections;
+  bool isInterface() const { return Kind == "interface" || Kind == "dispinterface"; }
 };
 
 struct Body {
@@ -272,6 +284,8 @@ class Scanner {
     H.Begin = Toks[I].B;
     if (is(I, "class"))
       ++I;
+    if (I < N)
+      H.Kind = Toks[I].S;
     ++I; // the keyword
     H.NameBegin = I < N ? Toks[I].B : T.size();
     while (I < N) {
@@ -322,6 +336,8 @@ class Scanner {
     ++I;
     while (isIdent(I) && isDirective(Toks[I].S)) {
       H.Abstract |= Toks[I].S == "abstract";
+      H.Virtual |= Toks[I].S == "virtual" || Toks[I].S == "dynamic";
+      H.Override |= Toks[I].S == "override";
       H.External |= Toks[I].S == "external";
       H.Forward |= Toks[I].S == "forward";
       int Depth = 0;
@@ -361,8 +377,10 @@ class Scanner {
         Mode = Toks[I++].S;
       unsigned Names = 0;
       while (I < G && !is(I, ":")) {
-        if (isIdent(I))
+        if (isIdent(I)) {
           ++Names;
+          H.ParamNames.push_back(T.substr(Toks[I].B, Toks[I].E - Toks[I].B).str());
+        }
         ++I;
       }
       std::string Type;
@@ -415,6 +433,7 @@ class Scanner {
              Kind != "dispinterface")
       return false;
     Collect = Kind != "interface" && Kind != "dispinterface";
+    C.Kind = Kind;
     ++J;
     if (is(J, ";") || is(J, "of"))
       return false; // a forward declaration, a class reference
@@ -428,10 +447,21 @@ class Scanner {
     }
     if (is(J, "abstract") || is(J, "sealed"))
       ++J;
-    if (is(J, "("))
-      J = skipBrackets(J, false);
+    if (is(J, "(")) {
+      size_t Close = skipBrackets(J, false);
+      for (size_t K = J + 1; K + 1 < Close; ++K) { // a name after '(' or ','
+        if (!is(K - 1, "(") && !is(K - 1, ","))
+          continue;
+        size_t P = is(K, "specialize") ? K + 1 : K;
+        std::string Name = dottedName(P);
+        if (!Name.empty())
+          C.Heritage.push_back(llvm::StringRef(Name).lower());
+      }
+      J = Close;
+    }
     if (is(J, ";"))
       return false; // `class(TBase);`: no members
+    C.HeadEnd = Toks[J - 1].E;
     C.Name = T.substr(Toks[I].B, Toks[I].E - Toks[I].B).str();
     C.Low = Toks[I].S;
     C.Begin = Toks[I].B;
@@ -448,11 +478,18 @@ class Scanner {
         }
       } else if (opensType(J)) {
         Stack.push_back('r');
+      } else if (Stack.size() == 1 &&
+                 (S == "private" || S == "protected" || S == "public" || S == "published" ||
+                  (S == "strict" && (is(J + 1, "private") || is(J + 1, "protected"))))) {
+        C.Sections.push_back({S == "strict" ? Toks[J + 1].S : S, Toks[J].B});
+        if (S == "strict")
+          ++J;
       } else if (Stack.size() == 1 && routineAt(J)) {
         Heading H = heading(J);
         J = std::max(H.NextTok, J + 1);
         if (H.Valid && H.Parts.size() == 1)
-          C.Methods.push_back({H, !H.Abstract && !H.External});
+          C.Methods.push_back(
+              {H, !H.Abstract && !H.External, C.Sections.empty() ? "" : C.Sections.back().first});
         continue;
       }
       ++J;
@@ -783,8 +820,7 @@ public:
       ClassDecl C;
       bool Collect = false;
       if (classDecl(I, C, Collect)) {
-        if (Collect)
-          Classes.push_back(std::move(C));
+        Classes.push_back(std::move(C)); // (interfaces too)
         continue;
       }
       if (opensType(I)) { // a record type elsewhere: to its end
@@ -851,15 +887,47 @@ std::string bodyHeading(llvm::StringRef T, const ClassDecl &C, const Heading &H)
   return rewrite(T, H.Begin, H.SigEnd, Edits) + ";";
 }
 
-/// The indentation of the line Offset is on, if only blanks precede it there.
+/// The indentation of the line Offset is on, and whether only blanks precede
+/// it there.
 bool lineIndent(llvm::StringRef T, size_t Offset, size_t &LineStart, std::string &Indent) {
   LineStart = T.rfind('\n', Offset); // (before Offset)
   LineStart = LineStart == llvm::StringRef::npos ? 0 : LineStart + 1;
-  Indent = T.substr(LineStart, Offset - LineStart).str();
-  return Indent.find_first_not_of(" \t") == std::string::npos;
+  llvm::StringRef Before = T.substr(LineStart, Offset - LineStart);
+  size_t Blanks = Before.find_first_not_of(" \t");
+  Indent = Before.substr(0, Blanks).str();
+  return Blanks == llvm::StringRef::npos;
+}
+
+/// Where new bodies of C's methods go: after the class's last body, else
+/// after the last routine (below the class), else at the start of the block.
+std::optional<TextEdit> placeBodies(llvm::StringRef T, const Scanner &Sc, const ClassDecl &C,
+                                    const std::vector<std::string> &Texts) {
+  const Body *Last = nullptr;
+  for (const Body &B : Sc.Bodies)
+    if (B.ClassLow == C.Low && (!Last || B.End > Last->End))
+      Last = &B;
+  std::string Text;
+  size_t After = Last ? Last->End : Sc.LastBody > C.End ? Sc.LastBody : 0;
+  if (After) {
+    for (const std::string &B : Texts)
+      Text += "\n\n" + B;
+    return TextEdit{After, After, Text};
+  }
+  if (Sc.Anchor == llvm::StringRef::npos)
+    return std::nullopt;
+  size_t LS;
+  std::string Indent;
+  bool OwnLine = lineIndent(T, Sc.Anchor, LS, Indent);
+  for (const std::string &B : Texts)
+    Text += B + "\n\n";
+  if (!OwnLine)
+    Text = "\n" + Text;
+  return TextEdit{OwnLine ? LS : Sc.Anchor, OwnLine ? LS : Sc.Anchor, Text};
 }
 
 std::optional<ClassCompletion> complete(llvm::StringRef T, const Scanner &Sc, const ClassDecl &C) {
+  if (C.isInterface())
+    return std::nullopt;
   std::vector<const Body *> Bodies;
   for (const Body &B : Sc.Bodies)
     if (B.ClassLow == C.Low)
@@ -921,27 +989,11 @@ std::optional<ClassCompletion> complete(llvm::StringRef T, const Scanner &Sc, co
     R.Edits.push_back({OwnLine ? LS : C.EndTok, OwnLine ? LS : C.EndTok, Text});
   }
   if (!NoBody.empty()) {
-    const Body *Last = nullptr;
-    for (const Body *B : Bodies)
-      if (!Last || B->End > Last->End)
-        Last = B;
-    std::string Text;
-    // after the class's last body, else after the last routine (below the class)
-    size_t After = Last ? Last->End : Sc.LastBody > C.End ? Sc.LastBody : 0;
-    if (After) {
-      for (const Method *M : NoBody)
-        Text += "\n\n" + bodyHeading(T, C, M->H) + "\nbegin\nend;";
-      R.Edits.push_back({After, After, Text});
-    } else if (Sc.Anchor != llvm::StringRef::npos) {
-      size_t LS;
-      std::string Indent;
-      bool OwnLine = lineIndent(T, Sc.Anchor, LS, Indent);
-      for (const Method *M : NoBody)
-        Text += bodyHeading(T, C, M->H) + "\nbegin\nend;\n\n";
-      if (!OwnLine)
-        Text = "\n" + Text;
-      R.Edits.push_back({OwnLine ? LS : Sc.Anchor, OwnLine ? LS : Sc.Anchor, Text});
-    }
+    std::vector<std::string> Texts;
+    for (const Method *M : NoBody)
+      Texts.push_back(bodyHeading(T, C, M->H) + "\nbegin\nend;");
+    if (auto Ed = placeBodies(T, Sc, C, Texts))
+      R.Edits.push_back(*Ed);
   }
   if (R.Edits.empty())
     return std::nullopt;
@@ -950,7 +1002,230 @@ std::optional<ClassCompletion> complete(llvm::StringRef T, const Scanner &Sc, co
   return R;
 }
 
+/// TObject (what a class without a base inherits) and TInterfacedObject, as
+/// the compiler declares them: their virtual methods.
+const char *const SystemText = "unit system;\ninterface\ntype\n  TObject = class\n  public\n"
+                               "    destructor Destroy; virtual;\n  end;\n"
+                               "  TInterfacedObject = class(TObject)\n  end;\nimplementation\nend.\n";
+
+/// A method of some class or interface, in the text it is declared in.
+struct Inherited {
+  llvm::StringRef Text;
+  const ClassDecl *Owner;
+  const Method *M;
+};
+
+/// The classes of the text and of the others (the units it uses), and
+/// TObject, looked up by name in that order.
+class Lookup {
+  std::vector<std::unique_ptr<Scanner>> Scs;
+  std::vector<llvm::StringRef> Texts;
+
+public:
+  Lookup(llvm::StringRef Text, const std::vector<std::string> &Others) {
+    Texts.push_back(Text);
+    for (const std::string &O : Others)
+      Texts.push_back(O);
+    Texts.push_back(SystemText);
+    for (llvm::StringRef T : Texts)
+      Scs.push_back(std::make_unique<Scanner>(T));
+  }
+  const Scanner &main() const { return *Scs.front(); }
+  /// The type declaration named Name (perhaps qualified), and its text.
+  const ClassDecl *find(llvm::StringRef Name, llvm::StringRef &Text) const {
+    size_t Dot = Name.rfind('.');
+    std::string Low = (Dot == llvm::StringRef::npos ? Name : Name.substr(Dot + 1)).lower();
+    for (size_t K = 0; K < Scs.size(); ++K)
+      for (const ClassDecl &C : Scs[K]->Classes)
+        if (C.Low == Low) {
+          Text = Texts[K];
+          return &C;
+        }
+    return nullptr;
+  }
+};
+
+std::string methodKey(const Heading &H) { return H.Parts.back() + "|" + H.Key; }
+
+bool declares(const ClassDecl &C, const Heading &H) {
+  for (const Method &M : C.Methods)
+    if (methodKey(M.H) == methodKey(H))
+      return true;
+  return false;
+}
+
+/// C's ancestors, nearest first, with their texts.
+std::vector<std::pair<const ClassDecl *, llvm::StringRef>> ancestors(const Lookup &L,
+                                                                     const ClassDecl &C) {
+  std::vector<std::pair<const ClassDecl *, llvm::StringRef>> R;
+  std::set<const ClassDecl *> Seen{&C};
+  const ClassDecl *K = &C;
+  while (true) {
+    llvm::StringRef Text;
+    const ClassDecl *Base = K->Heritage.empty() ? nullptr : L.find(K->Heritage[0], Text);
+    if (!K->Heritage.empty() && !Base)
+      break; // not known: neither is what it inherits
+    if ((!Base || Base->isInterface()) && K->Kind == "class" && K->Low != "tobject")
+      Base = L.find("TObject", Text);
+    if (!Base || Base->isInterface() || !Seen.insert(Base).second)
+      break;
+    R.push_back({Base, Text});
+    K = Base;
+  }
+  return R;
+}
+
+/// The methods of interface I and of the interfaces it inherits.
+void interfaceMethods(const Lookup &L, const ClassDecl &I, llvm::StringRef Text,
+                      std::set<const ClassDecl *> &Seen, std::set<std::string> &Keys,
+                      std::vector<Inherited> &R) {
+  if (!Seen.insert(&I).second)
+    return;
+  for (const Method &M : I.Methods)
+    if (Keys.insert(methodKey(M.H)).second)
+      R.push_back({Text, &I, &M});
+  for (const std::string &H : I.Heritage) {
+    llvm::StringRef T;
+    if (const ClassDecl *P = L.find(H, T); P && P->isInterface())
+      interfaceMethods(L, *P, T, Seen, Keys, R);
+  }
+}
+
+/// Declarations (in C) and bodies for the methods.
+std::vector<TextEdit> implement(llvm::StringRef T, const Scanner &Sc, const ClassDecl &C,
+                                const std::vector<Inherited> &Ms, bool Override) {
+  // the declarations, by visibility: the one C ends with first
+  std::string Last = C.Sections.empty() ? "public" : C.Sections.back().first;
+  std::vector<std::string> Order{Last};
+  for (const char *V : {"private", "protected", "public", "published"})
+    if (Last != V)
+      Order.push_back(V);
+  size_t LS;
+  std::string EndIndent, Indent, SecIndent;
+  bool OwnLine = lineIndent(T, C.EndTok, LS, EndIndent);
+  Indent = EndIndent + "  ";
+  SecIndent = EndIndent;
+  if (!C.Methods.empty()) {
+    size_t L;
+    std::string MI;
+    if (lineIndent(T, C.Methods.back().H.Begin, L, MI))
+      Indent = MI;
+  }
+  if (!C.Sections.empty()) {
+    size_t L;
+    std::string SI;
+    if (lineIndent(T, C.Sections.back().second, L, SI))
+      SecIndent = SI;
+  }
+  std::string Decls = OwnLine ? "" : "\n";
+  for (const std::string &V : Order) {
+    bool Any = false;
+    for (const Inherited &I : Ms) {
+      std::string Vis = Override && !I.M->Section.empty() ? I.M->Section : "public";
+      if (Vis != V)
+        continue;
+      if (!Any && V != Last)
+        Decls += SecIndent + V + "\n";
+      Any = true;
+      Decls += Indent + rewrite(I.Text, I.M->H.Begin, I.M->H.SigEnd, {}) + ";" +
+               (Override ? " override;" : "") + "\n";
+    }
+    if (Any && V != Last)
+      Last = V; // (a section opened: what follows is in it)
+  }
+  if (!OwnLine)
+    Decls += EndIndent;
+  std::vector<TextEdit> R{{OwnLine ? LS : C.EndTok, OwnLine ? LS : C.EndTok, Decls}};
+  // the bodies: empty, or calling the inherited method
+  std::vector<std::string> Bodies;
+  for (const Inherited &I : Ms) {
+    const Heading &H = I.M->H;
+    std::string B = bodyHeading(I.Text, C, H) + "\nbegin\n";
+    if (Override && !H.Abstract) {
+      if (H.Kind == "function") {
+        B += "  Result := inherited " + H.LastPart;
+        if (!H.ParamNames.empty())
+          B += "(" + llvm::join(H.ParamNames, ", ") + ")";
+        B += ";\n";
+      } else {
+        B += "  inherited;\n";
+      }
+    }
+    Bodies.push_back(B + "end;");
+  }
+  if (auto Ed = placeBodies(T, Sc, C, Bodies))
+    R.push_back(*Ed);
+  for (TextEdit &Ed : R)
+    lineEnds(T, Ed.NewText);
+  return R;
+}
+
 } // namespace
+
+bool p3::lsp::inClassDecl(llvm::StringRef Text, size_t Offset) {
+  for (const ClassDecl &K : Scanner(Text).Classes)
+    if (K.Begin <= Offset && Offset <= K.End && (K.Kind == "class" || K.Kind == "object"))
+      return true;
+  return false;
+}
+
+std::vector<Implementation> p3::lsp::implementAt(llvm::StringRef Text, size_t Offset,
+                                                 const std::vector<std::string> &Others) {
+  std::vector<Implementation> R;
+  Lookup L(Text, Others);
+  const Scanner &Sc = L.main();
+  const ClassDecl *C = nullptr;
+  for (const ClassDecl &K : Sc.Classes)
+    if (K.Begin <= Offset && Offset <= K.End && (K.Kind == "class" || K.Kind == "object"))
+      C = &K;
+  if (!C)
+    return R;
+  auto Chain = ancestors(L, *C);
+  auto implemented = [&](const Heading &H) {
+    if (declares(*C, H))
+      return true;
+    for (auto [A, T] : Chain)
+      if (declares(*A, H))
+        return true;
+    return false;
+  };
+  // the interfaces it names
+  std::set<const ClassDecl *> Done;
+  for (const std::string &H : C->Heritage) {
+    llvm::StringRef T;
+    const ClassDecl *I = L.find(H, T);
+    if (!I || !I->isInterface() || Done.count(I))
+      continue;
+    Done.insert(I);
+    std::set<const ClassDecl *> Seen;
+    std::set<std::string> Keys;
+    std::vector<Inherited> All, Missing;
+    interfaceMethods(L, *I, T, Seen, Keys, All);
+    for (const Inherited &M : All)
+      if (!implemented(M.M->H))
+        Missing.push_back(M);
+    if (!Missing.empty())
+      R.push_back({"Implement interface '" + I->Name + "'", implement(Text, Sc, *C, Missing, false)});
+  }
+  // the virtual methods it inherits (the nearest declaration of each)
+  std::set<std::string> Seen;
+  std::vector<Inherited> Virtuals, Abstracts;
+  for (auto [A, T] : Chain)
+    for (const Method &M : A->Methods) {
+      if (!Seen.insert(methodKey(M.H)).second || !(M.H.Virtual || M.H.Override || M.H.Abstract) ||
+          declares(*C, M.H))
+        continue;
+      Virtuals.push_back({T, A, &M});
+      if (M.H.Abstract)
+        Abstracts.push_back({T, A, &M});
+    }
+  if (Abstracts.size() > 1)
+    R.push_back({"Implement abstract methods", implement(Text, Sc, *C, Abstracts, true)});
+  for (size_t K = 0; K < Virtuals.size() && K < 20; ++K)
+    R.push_back({"Override '" + Virtuals[K].Owner->Name + "." + Virtuals[K].M->H.LastPart + "'",
+                 implement(Text, Sc, *C, {Virtuals[K]}, true)});
+  return R;
+}
 
 std::optional<ClassCompletion> p3::lsp::completeClassAt(llvm::StringRef Text, size_t Offset) {
   Scanner Sc(Text);

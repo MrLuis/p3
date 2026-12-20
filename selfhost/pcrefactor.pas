@@ -85,6 +85,29 @@ function wordFlags(const words: TIntMap; const w: string): longint;
   (PTextEdit, in order); none: nothing to do. }
 procedure organiseUses(const t: string; const units: TPtrList; var edits: TPtrList);
 
+type
+  { the text of a unit }
+  PUnitText = ^TUnitText;
+  TUnitText = record
+    text: string;
+  end;
+
+  { an action of implementAt }
+  PImplementation = ^TImplementation;
+  TImplementation = record
+    title: string;
+    edits: TPtrList; { PTextEdit }
+  end;
+
+{ whether offset is in the declaration of a class or object }
+function inClassDecl(const t: string; offset: longint): boolean;
+{ Implement interface, override virtual methods: from the class declaration
+  at offset, what it must or may implement, one action (PImplementation)
+  each, with declarations and bodies. Others (PUnitText) are the texts of
+  the units it uses, where its ancestors may be. }
+procedure implementAt(const t: string; offset: longint; const others: TPtrList;
+                      var actions: TPtrList);
+
 implementation
 
 const
@@ -114,17 +137,26 @@ type
     lastText: string;        { the last part as written }
     nextTok: longint;        { the token after it }
     isAbstract, isExternal, isForward: boolean;
+    isVirtual, isOverride: boolean; { virtual or dynamic; override }
     needsBody: boolean;
     key: string;             { the parameters' modes and types: tells overloads apart }
+    params: string;          { the parameters' names as written, ', ' between }
+    kind: string;            { function, procedure, constructor, destructor }
+    section: string;         { a method: its visibility section, '' the default }
     defaults: TPtrList;      { PTextEdit: default values, to leave out of a body }
   end;
 
   PTypeDecl = ^TTypeDecl;
   TTypeDecl = record
     name, low: string;
+    kind: string;    { class, object, record, type (a helper), interface, dispinterface }
+    text: string;    { the text it is in }
     b, e: longint;   { from its name to after its end }
     endTok: longint; { where its end is }
     methods: TPtrList; { PHeading }
+    heritage: TPtrList; { PName: the names in its parentheses, lower case }
+    section: string;    { its last visibility section (strict private: private), or '' }
+    sectionAt: longint; { where that starts }
   end;
 
   PBody = ^TBody;
@@ -472,7 +504,12 @@ begin
     while (i < g) and not tokIs(i, ':') do
     begin
       if isIdent(i) then
+      begin
         names := names + 1;
+        if h^.params <> '' then
+          h^.params := h^.params + ', ';
+        h^.params := h^.params + tokText(i);
+      end;
       i := i + 1;
     end;
     ty := '';
@@ -523,6 +560,8 @@ begin
   h^.b := tok(i)^.b;
   if tokIs(i, 'class') then
     i := i + 1;
+  if i < gN then
+    h^.kind := tok(i)^.s;
   i := i + 1; { the keyword }
   while i < gN do
   begin
@@ -590,6 +629,8 @@ begin
     h^.isAbstract := h^.isAbstract or (tok(i)^.s = 'abstract');
     h^.isExternal := h^.isExternal or (tok(i)^.s = 'external');
     h^.isForward := h^.isForward or (tok(i)^.s = 'forward');
+    h^.isVirtual := h^.isVirtual or (tok(i)^.s = 'virtual') or (tok(i)^.s = 'dynamic');
+    h^.isOverride := h^.isOverride or (tok(i)^.s = 'override');
     depth := 0;
     while i < gN do
     begin
@@ -666,12 +707,40 @@ begin
     (nx = 'to') or (nx = 'downto') or (nx = 'until'));
 end;
 
+function nameText(i: longint): string;
+var
+  w: string;
+begin
+  w := tokText(i);
+  if copy(w, 1, 1) = '&' then
+    w := copy(w, 2, length(w));
+  nameText := w;
+end;
+
+{ a unit's name (dotted parts joined) from token i; i moves past it }
+function dottedName(var i: longint): string;
+var
+  r: string;
+begin
+  r := '';
+  while isIdent(i) do
+  begin
+    r := r + nameText(i);
+    i := i + 1;
+    if not tokIs(i, '.') or not isIdent(i + 1) then
+      break;
+    r := r + '.';
+    i := i + 1;
+  end;
+  dottedName := r;
+end;
+
 { The type declaration whose name is token i: a class, object, record (or,
   not collected, an interface) with members; i moves past it. }
 function typeDecl(var i: longint; d: PTypeDecl; var collect: boolean): boolean;
 var
-  j, depth: longint;
-  kind, s: string;
+  j, depth, close_, k, p: longint;
+  kind, s, nm: string;
   h: PHeading;
 begin
   typeDecl := false;
@@ -697,6 +766,8 @@ begin
      (kind <> 'dispinterface') then
     exit;
   collect := (kind <> 'interface') and (kind <> 'dispinterface');
+  d^.kind := kind;
+  listInit(d^.heritage);
   j := j + 1;
   if tokIs(j, ';') or tokIs(j, 'of') then
     exit; { a forward declaration, a class reference }
@@ -715,12 +786,32 @@ begin
   if tokIs(j, 'abstract') or tokIs(j, 'sealed') then
     j := j + 1;
   if tokIs(j, '(') then
-    j := skipBrackets(j, false);
+  begin
+    close_ := skipBrackets(j, false);
+    k := j + 1;
+    while k + 1 < close_ do { a name after ( or , }
+    begin
+      if tokIs(k - 1, '(') or tokIs(k - 1, ',') then
+      begin
+        p := k;
+        if tokIs(k, 'specialize') then
+          p := k + 1;
+        nm := dottedName(p);
+        if nm <> '' then
+          listAdd(d^.heritage, intern(lowerStr(nm)));
+      end;
+      k := k + 1;
+    end;
+    j := close_;
+  end;
   if tokIs(j, ';') then
     exit; { class(TBase); has no members }
   d^.name := tokText(i);
   d^.low := tok(i)^.s;
   d^.b := tok(i)^.b;
+  d^.text := gT;
+  d^.section := '';
+  d^.sectionAt := 0;
   listInit(d^.methods);
   depth := 1;
   while j < gN do
@@ -739,6 +830,20 @@ begin
     end
     else if (tok(j)^.kind = tkIdent) and opensType(j) then
       depth := depth + 1
+    else if (depth = 1) and ((s = 'private') or (s = 'protected') or (s = 'public') or
+                             (s = 'published') or
+                             ((s = 'strict') and (tokIs(j + 1, 'private') or
+                                                  tokIs(j + 1, 'protected')))) then
+    begin
+      d^.sectionAt := tok(j)^.b;
+      if s = 'strict' then
+      begin
+        d^.section := tok(j + 1)^.s;
+        j := j + 1;
+      end
+      else
+        d^.section := s;
+    end
     else if (depth = 1) and routineAt(j) then
     begin
       h := heading(j);
@@ -746,6 +851,7 @@ begin
       if h^.valid and (h^.nParts = 1) then
       begin
         h^.needsBody := not h^.isAbstract and not h^.isExternal;
+        h^.section := d^.section;
         listAdd(d^.methods, h);
       end;
       continue;
@@ -869,8 +975,7 @@ begin
     collect := false;
     if typeDecl(i, d, collect) then
     begin
-      if collect then
-        listAdd(gTypes, d);
+      listAdd(gTypes, d); { (interfaces too) }
       continue;
     end;
     if opensType(i) then { a record type elsewhere: to its end }
@@ -929,16 +1034,6 @@ end;
 { --- units and uses --- }
 
 { a name as written (without the & of an escaped keyword) }
-function nameText(i: longint): string;
-var
-  w: string;
-begin
-  w := tokText(i);
-  if copy(w, 1, 1) = '&' then
-    w := copy(w, 2, length(w));
-  nameText := w;
-end;
-
 { past a declaration from token i: to its ';' (outside brackets and the
   members of a record or class type) }
 function declEnd(i: longint): longint;
@@ -973,24 +1068,6 @@ begin
     i := i + 1;
   end;
   declEnd := gN;
-end;
-
-{ a unit's name (dotted parts joined) from token i; i moves past it }
-function dottedName(var i: longint): string;
-var
-  r: string;
-begin
-  r := '';
-  while isIdent(i) do
-  begin
-    r := r + nameText(i);
-    i := i + 1;
-    if not tokIs(i, '.') or not isIdent(i + 1) then
-      break;
-    r := r + '.';
-    i := i + 1;
-  end;
-  dottedName := r;
 end;
 
 procedure tokensOf(const t: string; all: boolean);
@@ -1568,8 +1645,8 @@ end;
 
 { --- completion --- }
 
-{ [b, e) of the text with the edits (in order, inside it) made }
-function rewrite(b, e: longint; const edits: TPtrList): string;
+{ [b, e) of t with the edits (in order, inside it) made }
+function rewriteIn(const t: string; b, e: longint; const edits: TPtrList): string;
 var
   r: string;
   k: longint;
@@ -1579,14 +1656,19 @@ begin
   for k := 0 to edits.count - 1 do
   begin
     ed := PTextEdit(listGet(edits, k));
-    r := r + copy(gT, b + 1, ed^.b - b) + ed^.newText;
+    r := r + copy(t, b + 1, ed^.b - b) + ed^.newText;
     b := ed^.e;
   end;
-  rewrite := r + copy(gT, b + 1, e - b);
+  rewriteIn := r + copy(t, b + 1, e - b);
 end;
 
-{ the heading of a body for h, a method of d }
-function bodyHeading(d: PTypeDecl; h: PHeading): string;
+function rewrite(b, e: longint; const edits: TPtrList): string;
+begin
+  rewrite := rewriteIn(gT, b, e, edits);
+end;
+
+{ the heading of a body for h (in t), a method of d }
+function bodyHeadingIn(const t: string; d: PTypeDecl; h: PHeading): string;
 var
   edits: TPtrList;
   k: longint;
@@ -1595,11 +1677,17 @@ begin
   listAdd(edits, newEdit(h^.nameB, h^.nameE, d^.name + '.' + h^.lastText));
   for k := 0 to h^.defaults.count - 1 do
     listAdd(edits, listGet(h^.defaults, k));
-  bodyHeading := rewrite(h^.b, h^.sigEnd, edits) + ';';
+  bodyHeadingIn := rewriteIn(t, h^.b, h^.sigEnd, edits) + ';';
   listFree(edits);
 end;
 
-{ the indentation of the line offset is on, if only blanks precede it there }
+function bodyHeading(d: PTypeDecl; h: PHeading): string;
+begin
+  bodyHeading := bodyHeadingIn(gT, d, h);
+end;
+
+{ the indentation of the line offset is on, and whether only blanks
+  precede it there }
 function lineIndent(offset: longint; var lineStart: longint; var indent: string): boolean;
 var
   k: longint;
@@ -1618,7 +1706,10 @@ begin
   indent := copy(gT, lineStart + 1, offset - lineStart);
   for k := 1 to length(indent) do
     if (indent[k] <> ' ') and (indent[k] <> #9) then
+    begin
+      indent := copy(indent, 1, k - 1);
       exit(false);
+    end;
   lineIndent := true;
 end;
 
@@ -1655,11 +1746,55 @@ begin
   matches := m^.key = b^.key;
 end;
 
+function isInterfaceDecl(d: PTypeDecl): boolean;
+begin
+  isInterfaceDecl := (d^.kind = 'interface') or (d^.kind = 'dispinterface');
+end;
+
+{ where new bodies (PTextEdit, their text) of d's methods go: after the
+  type's last body, else after the last routine (below the type), else at
+  the start of the block; nil: nowhere }
+function placeBodies(d: PTypeDecl; const texts: TPtrList): PTextEdit;
+var
+  k, after, ls: longint;
+  bd, last: PBody;
+  text, indent: string;
+begin
+  placeBodies := nil;
+  last := nil;
+  for k := 0 to gBodies.count - 1 do
+  begin
+    bd := PBody(listGet(gBodies, k));
+    if (bd^.h^.owner = d^.low) and ((last = nil) or (bd^.e > last^.e)) then
+      last := bd;
+  end;
+  after := 0;
+  if last <> nil then
+    after := last^.e
+  else if gLastBody > d^.e then
+    after := gLastBody;
+  text := '';
+  if after > 0 then
+  begin
+    for k := 0 to texts.count - 1 do
+      text := text + #10#10 + PTextEdit(listGet(texts, k))^.newText;
+    exit(newEdit(after, after, text));
+  end;
+  if gAnchor < 0 then
+    exit;
+  for k := 0 to texts.count - 1 do
+    text := text + PTextEdit(listGet(texts, k))^.newText + #10#10;
+  if lineIndent(gAnchor, ls, indent) then
+    placeBodies := newEdit(ls, ls, text)
+  else
+    placeBodies := newEdit(gAnchor, gAnchor, #10 + text);
+end;
+
 function complete(d: PTypeDecl): PClassCompletion;
 var
-  bodies, noBody, noDecl, edits: TPtrList;
-  k, q, ls, l2, after: longint;
-  bd, last: PBody;
+  bodies, noBody, noDecl, edits, texts: TPtrList;
+  k, q, ls, l2: longint;
+  bd: PBody;
   m: PHeading;
   found, ownLine: boolean;
   endIndent, indent, mi, text: string;
@@ -1667,6 +1802,8 @@ var
   ed: PTextEdit;
 begin
   complete := nil;
+  if isInterfaceDecl(d) then
+    exit;
   listInit(bodies);
   for k := 0 to gBodies.count - 1 do
     if PBody(listGet(gBodies, k))^.h^.owner = d^.low then
@@ -1724,36 +1861,14 @@ begin
   end;
   if noBody.count > 0 then
   begin
-    last := nil;
-    for q := 0 to bodies.count - 1 do
-    begin
-      bd := PBody(listGet(bodies, q));
-      if (last = nil) or (bd^.e > last^.e) then
-        last := bd;
-    end;
-    { after the type's last body, else after the last routine (below the type) }
-    after := 0;
-    if last <> nil then
-      after := last^.e
-    else if gLastBody > d^.e then
-      after := gLastBody;
-    text := '';
-    if after > 0 then
-    begin
-      for k := 0 to noBody.count - 1 do
-        text := text + #10#10 + bodyHeading(d, PHeading(listGet(noBody, k))) + #10'begin'#10'end;';
-      listAdd(cc^.edits, newEdit(after, after, text));
-    end
-    else if gAnchor >= 0 then
-    begin
-      ownLine := lineIndent(gAnchor, ls, indent);
-      for k := 0 to noBody.count - 1 do
-        text := text + bodyHeading(d, PHeading(listGet(noBody, k))) + #10'begin'#10'end;'#10#10;
-      if ownLine then
-        listAdd(cc^.edits, newEdit(ls, ls, text))
-      else
-        listAdd(cc^.edits, newEdit(gAnchor, gAnchor, #10 + text));
-    end;
+    listInit(texts);
+    for k := 0 to noBody.count - 1 do
+      listAdd(texts, newEdit(0, 0, bodyHeading(d, PHeading(listGet(noBody, k))) +
+                                   #10'begin'#10'end;'));
+    ed := placeBodies(d, texts);
+    if ed <> nil then
+      listAdd(cc^.edits, ed);
+    listFree(texts);
   end;
   listFree(bodies);
   listFree(noBody);
@@ -1810,6 +1925,391 @@ begin
     d := PTypeDecl(listGet(gTypes, k));
     if d^.low = low then
       exit(complete(d));
+  end;
+end;
+
+{ --- implement an interface, override virtual methods --- }
+
+const
+  { TObject (what a class without a base inherits) and TInterfacedObject,
+    as the compiler declares them: their virtual methods }
+  systemText = 'unit system;'#10'interface'#10'type'#10'  TObject = class'#10'  public'#10 +
+               '    destructor Destroy; virtual;'#10'  end;'#10 +
+               '  TInterfacedObject = class(TObject)'#10'  end;'#10'implementation'#10'end.'#10;
+
+type
+  { a method of some class or interface }
+  PInherited = ^TInherited;
+  TInherited = record
+    owner: PTypeDecl;
+    h: PHeading;
+  end;
+
+var
+  gLook: TPtrList; { PTypeDecl: of the other texts and of systemText, in order }
+
+function newInherited(owner: PTypeDecl; h: PHeading): PInherited;
+var
+  r: PInherited;
+begin
+  r := PInherited(arenaAlloc(sizeof(TInherited)));
+  r^.owner := owner;
+  r^.h := h;
+  newInherited := r;
+end;
+
+{ the type declaration named name (perhaps qualified): of the text, then of
+  the others }
+function lookFind(const name: string): PTypeDecl;
+var
+  low: string;
+  k: longint;
+begin
+  lookFind := nil;
+  low := lowerStr(name);
+  k := length(low);
+  while (k > 0) and (low[k] <> '.') do
+    k := k - 1;
+  low := copy(low, k + 1, length(low));
+  for k := 0 to gTypes.count - 1 do
+    if PTypeDecl(listGet(gTypes, k))^.low = low then
+      exit(PTypeDecl(listGet(gTypes, k)));
+  for k := 0 to gLook.count - 1 do
+    if PTypeDecl(listGet(gLook, k))^.low = low then
+      exit(PTypeDecl(listGet(gLook, k)));
+end;
+
+function methodKey(h: PHeading): string;
+begin
+  methodKey := h^.last + '|' + h^.key;
+end;
+
+function declares(d: PTypeDecl; h: PHeading): boolean;
+var
+  k: longint;
+begin
+  for k := 0 to d^.methods.count - 1 do
+    if methodKey(PHeading(listGet(d^.methods, k))) = methodKey(h) then
+      exit(true);
+  declares := false;
+end;
+
+function hasKey(const keys: TPtrList; const key: string): boolean;
+var
+  k: longint;
+begin
+  for k := 0 to keys.count - 1 do
+    if PTextEdit(listGet(keys, k))^.newText = key then
+      exit(true);
+  hasKey := false;
+end;
+
+function listHas(const l: TPtrList; x: pointer): boolean;
+var
+  k: longint;
+begin
+  for k := 0 to l.count - 1 do
+    if listGet(l, k) = x then
+      exit(true);
+  listHas := false;
+end;
+
+{ c's ancestors, nearest first }
+procedure ancestorsOf(c: PTypeDecl; var chain: TPtrList);
+var
+  seen: TPtrList;
+  k, base: PTypeDecl;
+begin
+  listInit(chain);
+  listInit(seen);
+  listAdd(seen, c);
+  k := c;
+  while true do
+  begin
+    base := nil;
+    if k^.heritage.count > 0 then
+    begin
+      base := lookFind(nameStr(PName(listGet(k^.heritage, 0))));
+      if base = nil then
+        break; { not known: neither is what it inherits }
+    end;
+    if ((base = nil) or isInterfaceDecl(base)) and (k^.kind = 'class') and (k^.low <> 'tobject') then
+      base := lookFind('TObject');
+    if (base = nil) or isInterfaceDecl(base) or listHas(seen, base) then
+      break;
+    listAdd(seen, base);
+    listAdd(chain, base);
+    k := base;
+  end;
+  listFree(seen);
+end;
+
+{ the methods of interface d and of the interfaces it inherits }
+procedure interfaceMethods(d: PTypeDecl; var seen, keys, r: TPtrList);
+var
+  k: longint;
+  h: PHeading;
+  p: PTypeDecl;
+begin
+  if listHas(seen, d) then
+    exit;
+  listAdd(seen, d);
+  for k := 0 to d^.methods.count - 1 do
+  begin
+    h := PHeading(listGet(d^.methods, k));
+    if not hasKey(keys, methodKey(h)) then
+    begin
+      listAdd(keys, newEdit(0, 0, methodKey(h)));
+      listAdd(r, newInherited(d, h));
+    end;
+  end;
+  for k := 0 to d^.heritage.count - 1 do
+  begin
+    p := lookFind(nameStr(PName(listGet(d^.heritage, k))));
+    if (p <> nil) and isInterfaceDecl(p) then
+      interfaceMethods(p, seen, keys, r);
+  end;
+end;
+
+{ declarations (in c) and bodies for the methods (PInherited) }
+procedure implementIn(c: PTypeDecl; const ms: TPtrList; override_: boolean; var edits: TPtrList);
+var
+  order, none, bodies: TPtrList;
+  last, endIndent, indent, secIndent, mi, decls, v, vis, b: string;
+  ls, l2, k, q: longint;
+  ownLine, any: boolean;
+  it: PInherited;
+  h: PHeading;
+  ed: PTextEdit;
+begin
+  listInit(edits);
+  listInit(none);
+  { the declarations, by visibility: the one c ends with first }
+  last := c^.section;
+  if last = '' then
+    last := 'public';
+  listInit(order);
+  listAdd(order, newEdit(0, 0, last));
+  if last <> 'private' then
+    listAdd(order, newEdit(0, 0, 'private'));
+  if last <> 'protected' then
+    listAdd(order, newEdit(0, 0, 'protected'));
+  if last <> 'public' then
+    listAdd(order, newEdit(0, 0, 'public'));
+  if last <> 'published' then
+    listAdd(order, newEdit(0, 0, 'published'));
+  ownLine := lineIndent(c^.endTok, ls, endIndent);
+  indent := endIndent + '  ';
+  secIndent := endIndent;
+  if c^.methods.count > 0 then
+    if lineIndent(PHeading(listGet(c^.methods, c^.methods.count - 1))^.b, l2, mi) then
+      indent := mi;
+  if c^.section <> '' then
+    if lineIndent(c^.sectionAt, l2, mi) then
+      secIndent := mi;
+  if ownLine then
+    decls := ''
+  else
+    decls := #10;
+  for q := 0 to order.count - 1 do
+  begin
+    v := PTextEdit(listGet(order, q))^.newText;
+    any := false;
+    for k := 0 to ms.count - 1 do
+    begin
+      it := PInherited(listGet(ms, k));
+      vis := 'public';
+      if override_ and (it^.h^.section <> '') then
+        vis := it^.h^.section;
+      if vis <> v then
+        continue;
+      if not any and (v <> last) then
+        decls := decls + secIndent + v + #10;
+      any := true;
+      decls := decls + indent + rewriteIn(it^.owner^.text, it^.h^.b, it^.h^.sigEnd, none) + ';';
+      if override_ then
+        decls := decls + ' override;';
+      decls := decls + #10;
+    end;
+    if any and (v <> last) then
+      last := v; { (a section opened: what follows is in it) }
+  end;
+  if ownLine then
+    listAdd(edits, newEdit(ls, ls, decls))
+  else
+    listAdd(edits, newEdit(c^.endTok, c^.endTok, decls + endIndent));
+  { the bodies: empty, or calling the inherited method }
+  listInit(bodies);
+  for k := 0 to ms.count - 1 do
+  begin
+    it := PInherited(listGet(ms, k));
+    h := it^.h;
+    b := bodyHeadingIn(it^.owner^.text, c, h) + #10'begin'#10;
+    if override_ and not h^.isAbstract then
+    begin
+      if h^.kind = 'function' then
+      begin
+        b := b + '  Result := inherited ' + h^.lastText;
+        if h^.params <> '' then
+          b := b + '(' + h^.params + ')';
+        b := b + ';'#10;
+      end
+      else
+        b := b + '  inherited;'#10;
+    end;
+    listAdd(bodies, newEdit(0, 0, b + 'end;'));
+  end;
+  ed := placeBodies(c, bodies);
+  if ed <> nil then
+    listAdd(edits, ed);
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  listFree(order);
+  listFree(bodies);
+end;
+
+function isClassOrObject(d: PTypeDecl): boolean;
+begin
+  isClassOrObject := (d^.kind = 'class') or (d^.kind = 'object');
+end;
+
+function inClassDecl(const t: string; offset: longint): boolean;
+var
+  k: longint;
+  d: PTypeDecl;
+begin
+  scan(t);
+  for k := 0 to gTypes.count - 1 do
+  begin
+    d := PTypeDecl(listGet(gTypes, k));
+    if (d^.b <= offset) and (offset <= d^.e) and isClassOrObject(d) then
+      exit(true);
+  end;
+  inClassDecl := false;
+end;
+
+function newImplementation(const title: string): PImplementation;
+var
+  r: PImplementation;
+begin
+  r := PImplementation(arenaAlloc(sizeof(TImplementation)));
+  r^.title := title;
+  listInit(r^.edits);
+  newImplementation := r;
+end;
+
+{ whether c or one of its ancestors declares h }
+function implemented(c: PTypeDecl; const chain: TPtrList; h: PHeading): boolean;
+var
+  k: longint;
+begin
+  if declares(c, h) then
+    exit(true);
+  for k := 0 to chain.count - 1 do
+    if declares(PTypeDecl(listGet(chain, k)), h) then
+      exit(true);
+  implemented := false;
+end;
+
+procedure implementAt(const t: string; offset: longint; const others: TPtrList;
+                      var actions: TPtrList);
+var
+  k, q: longint;
+  c, d, a: PTypeDecl;
+  chain, done, seen, keys, all, missing, virtuals, abstracts, one: TPtrList;
+  it: PInherited;
+  h: PHeading;
+  act: PImplementation;
+begin
+  listInit(actions);
+  { the others' types, then systemText's; the text's last (its scan stays) }
+  listInit(gLook);
+  for k := 0 to others.count - 1 do
+  begin
+    scan(PUnitText(listGet(others, k))^.text);
+    for q := 0 to gTypes.count - 1 do
+      listAdd(gLook, listGet(gTypes, q));
+  end;
+  scan(systemText);
+  for q := 0 to gTypes.count - 1 do
+    listAdd(gLook, listGet(gTypes, q));
+  scan(t);
+  c := nil;
+  for k := 0 to gTypes.count - 1 do
+  begin
+    d := PTypeDecl(listGet(gTypes, k));
+    if (d^.b <= offset) and (offset <= d^.e) and isClassOrObject(d) then
+      c := d;
+  end;
+  if c = nil then
+    exit;
+  ancestorsOf(c, chain);
+  { the interfaces it names }
+  listInit(done);
+  for k := 0 to c^.heritage.count - 1 do
+  begin
+    d := lookFind(nameStr(PName(listGet(c^.heritage, k))));
+    if (d = nil) or not isInterfaceDecl(d) or listHas(done, d) then
+      continue;
+    listAdd(done, d);
+    listInit(seen);
+    listInit(keys);
+    listInit(all);
+    listInit(missing);
+    interfaceMethods(d, seen, keys, all);
+    for q := 0 to all.count - 1 do
+    begin
+      it := PInherited(listGet(all, q));
+      if not implemented(c, chain, it^.h) then
+        listAdd(missing, it);
+    end;
+    if missing.count > 0 then
+    begin
+      act := newImplementation('Implement interface ''' + d^.name + '''');
+      implementIn(c, missing, false, act^.edits);
+      listAdd(actions, act);
+    end;
+  end;
+  { the virtual methods it inherits (the nearest declaration of each) }
+  listInit(keys);
+  listInit(virtuals);
+  listInit(abstracts);
+  for k := 0 to chain.count - 1 do
+  begin
+    a := PTypeDecl(listGet(chain, k));
+    for q := 0 to a^.methods.count - 1 do
+    begin
+      h := PHeading(listGet(a^.methods, q));
+      if hasKey(keys, methodKey(h)) then
+        continue;
+      listAdd(keys, newEdit(0, 0, methodKey(h)));
+      if not (h^.isVirtual or h^.isOverride or h^.isAbstract) or declares(c, h) then
+        continue;
+      listAdd(virtuals, newInherited(a, h));
+      if h^.isAbstract then
+        listAdd(abstracts, newInherited(a, h));
+    end;
+  end;
+  if abstracts.count > 1 then
+  begin
+    act := newImplementation('Implement abstract methods');
+    implementIn(c, abstracts, true, act^.edits);
+    listAdd(actions, act);
+  end;
+  for k := 0 to virtuals.count - 1 do
+  begin
+    if k >= 20 then
+      break;
+    it := PInherited(listGet(virtuals, k));
+    act := newImplementation('Override ''' + it^.owner^.name + '.' + it^.h^.lastText + '''');
+    listInit(one);
+    listAdd(one, it);
+    implementIn(c, one, true, act^.edits);
+    listAdd(actions, act);
   end;
 end;
 

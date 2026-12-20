@@ -340,6 +340,32 @@ Value Server::inlayHints(const Object &P) {
 // over the text as it is. Each is one edit to the file.
 //===----------------------------------------------------------------------===//
 
+std::vector<std::string> Server::usedUnitTexts(const std::string &File, llvm::StringRef Text) {
+  // the units it uses, then the units they use, and so on: in the order the
+  // clauses name them, at most 64
+  std::map<std::string, std::string> Paths;
+  forEachUnit(File, [&](const UnitInfo &U) { Paths.emplace(llvm::StringRef(U.Name).lower(), U.Path); });
+  std::vector<std::string> Names = usedUnits(Text), Texts;
+  std::set<std::string> Seen(Names.begin(), Names.end());
+  for (size_t K = 0; K < Names.size(); ++K) {
+    auto P = Paths.find(Names[K]);
+    if (P == Paths.end())
+      continue;
+    std::string T;
+    if (auto D = Docs.find(P->second); D != Docs.end())
+      T = D->second.Text;
+    else if (auto Buf = llvm::MemoryBuffer::getFile(P->second))
+      T = (*Buf)->getBuffer().str();
+    else
+      continue;
+    for (const std::string &N : usedUnits(T))
+      if (Names.size() < 64 && Seen.insert(N).second)
+        Names.push_back(N);
+    Texts.push_back(std::move(T));
+  }
+  return Texts;
+}
+
 void Server::forEachUnit(const std::string &File,
                          llvm::function_ref<void(const UnitInfo &)> Fn) {
   unsigned FileNo;
@@ -615,6 +641,42 @@ Value Server::codeActions(const Object &P) {
   if (const Object *Rg = P.getObject("range"); Rg && Rg->getObject("start"))
     if (auto CC = completeClassAt(Text, offsetAt(Text, posOf(Rg->getObject("start")), Encoding)))
       completion(*CC, nullptr);
+  // implement an interface, override a virtual method: the class there (a
+  // quick fix for an interface's methods not implemented)
+  std::set<std::string> Implemented;
+  std::optional<std::vector<std::string>> Others; // (read once)
+  auto implementations = [&](size_t At, const Value *Diag) {
+    if (!inClassDecl(Text, At))
+      return;
+    if (!Others)
+      Others = usedUnitTexts(overlayKey(Path), Text);
+    for (const Implementation &I : implementAt(Text, At, *Others)) {
+      if (Diag && !llvm::StringRef(I.Title).starts_with("Implement interface"))
+        continue;
+      if (!Implemented.insert(I.Title).second)
+        continue;
+      Array Es;
+      for (const TextEdit &Ed : I.Edits) {
+        Object Range{{"start", posJson(positionAt(Text, Ed.Begin, Encoding))},
+                     {"end", posJson(positionAt(Text, Ed.End, Encoding))}};
+        Es.push_back(Object{{"range", std::move(Range)}, {"newText", Ed.NewText}});
+      }
+      Object A{{"title", I.Title},
+               {"kind", Diag ? "quickfix" : "refactor.rewrite"},
+               {"edit", Object{{"changes", Object{{URI, std::move(Es)}}}}}};
+      if (Diag)
+        A["diagnostics"] = Array{*Diag};
+      R.push_back(std::move(A));
+    }
+  };
+  for (const Value &D : *Diags)
+    if (const Object *DO = D.getAsObject())
+      if (auto Msg = DO->getString("message");
+          Msg && Msg->starts_with("class '") && Msg->contains("' does not implement '"))
+        if (const Object *DR = DO->getObject("range"); DR && DR->getObject("start"))
+          implementations(offsetAt(Text, posOf(DR->getObject("start")), Encoding), &D);
+  if (const Object *Rg = P.getObject("range"); Rg && Rg->getObject("start"))
+    implementations(offsetAt(Text, posOf(Rg->getObject("start")), Encoding), nullptr);
   // what the client asked for (context.only): a kind or its subkinds
   if (const llvm::json::Array *Only = Ctx->getArray("only")) {
     Array Kept;

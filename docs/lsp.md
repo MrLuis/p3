@@ -60,6 +60,17 @@ program; **completion** and **signature help** on code as it is typed.
   unit goes to the `uses` clause of the section the name is in (a unit's
   interface or implementation), or a new clause after the heading or the
   section's keyword.
+- **Implement interface / override methods** (`refactor.rewrite`): in a
+  class declaration, "Implement interface 'I'" for each interface it names
+  (with the interfaces `I` inherits) whose methods neither it nor an
+  ancestor declares; "Implement abstract methods" when it inherits more than
+  one abstract method it does not override; and "Override 'TBase.M'" for
+  each virtual method it inherits (`TObject.Destroy` too). Ancestors are
+  looked up in the file, then in the units it uses (and those they use).
+  The declarations go at the end of the class (an override in the section
+  the ancestor declares it in), the bodies after the class's other bodies;
+  an override of a method that is not abstract calls `inherited`. Also a
+  quick fix on "class 'C' does not implement 'I.M'".
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them
