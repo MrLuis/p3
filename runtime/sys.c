@@ -260,6 +260,28 @@ int64_t __pas_sys_tick_ms(void) {
 #endif
 }
 
+/* The clock of __pas_sys_tick_ms in nanoseconds (the benchmarking unit). */
+int64_t __pas_sys_tick_ns(void) {
+#ifdef _WIN32
+  LARGE_INTEGER freq, c;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&c);
+  return (int64_t)(c.QuadPart / freq.QuadPart * 1000000000 +
+                   c.QuadPart % freq.QuadPart * 1000000000 / freq.QuadPart);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+#endif
+}
+
+/* An optimization barrier (benchmarking's Keep and Opaque): the compiler must
+ * assume that p's target, and any memory p leads to, is read and written
+ * here. It holds when this function is inlined into a program. */
+void __pas_bench_keep(const void *p) {
+  __asm__ volatile("" : : "r"(p) : "memory");
+}
+
 /* Milliseconds since 1970-01-01 00:00:00 UTC (UUID version 7). */
 int64_t __pas_sys_unix_ms(void) {
 #ifdef _WIN32
