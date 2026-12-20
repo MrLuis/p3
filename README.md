@@ -623,6 +623,20 @@ var Y := 2;
 WriteLn(SwapAndFirst(X, Y));  // inferred <Integer>, or: specialize SwapAndFirst<Integer>(X, Y)
 ```
 
+### Assertions
+
+`Assert(Condition)` and `Assert(Condition, Message)`, as in Free Pascal: off by
+default, on with `{$C+}` (`{$ASSERTIONS ON}`), `--fassertions` or
+`"checks": {"assertions": true}` in p3.json. Off, the condition is not
+evaluated. A false one raises `EAssertionFailed` in `objfpc` mode and stops the
+program in `tp`, with `Message (file.pas, line 12)`. The message is evaluated
+only then. More samples are in [docs/assertions.md](docs/assertions.md).
+
+```pascal
+{$C+}
+Assert(Count > 0, 'nothing to average');
+```
+
 ### Checked arithmetic
 
 `checked ... end` and `unchecked ... end` blocks (overflow raises

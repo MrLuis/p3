@@ -1617,6 +1617,33 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
 
 
 /// getmem(p, n) freemem(p) reallocmem(p, n) fillchar(x, n, v)
+/// assert(condition[, message])  (Free Pascal)
+void Checker::checkAssert(ProcCallStmt *S){
+  const Identifier &Callee = S->getCallee();
+  auto Args = S->getArgs();
+  if (Args.empty() || Args.size() > 2) {
+    Diags.error(Callee.Loc,
+                "'" + Callee.Spelling + "' expects 1 or 2 arguments",
+                {S->getRange()});
+    for (Expr *A : Args)
+      check(A);
+    return;
+  }
+  Type *C = check(Args[0]);
+  if (!C->isError() && !C->isBoolean())
+    Diags.error(Args[0]->getBeginLoc(),
+                "'assert' expects a Boolean condition, not " + quoted(C),
+                {Args[0]->getRange()});
+  if (Args.size() < 2)
+    return;
+  Type *M = check(Args[1]);
+  if (!M->isError() && !M->isStringish() && !M->isCharLike())
+    Diags.error(Args[1]->getBeginLoc(),
+                "'assert' expects a string message, not " + quoted(M),
+                {Args[1]->getRange()});
+}
+
+
 /// move(src, dst, n) halt[(code)]  (Turbo/FPC)
 void Checker::checkMemoryProc(ProcCallStmt *S, BuiltinKind K){
   const Identifier &Callee = S->getCallee();

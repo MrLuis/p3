@@ -2605,6 +2605,8 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
                   });
     return;
   }
+  case BuiltinKind::Assert:
+    return emitAssert(S);
   case BuiltinKind::Halt: {
     llvm::Value *Code =
         S->getArgs().empty() ? B.getInt32(0) : emitI32(S->getArgs()[0]);
@@ -3863,7 +3865,11 @@ llvm::FunctionCallee CodeGenModule::excRuntime(llvm::StringRef Name){
   llvm::Type *Void = B.getVoidTy();
   bool NoReturn = false;
   llvm::FunctionCallee F;
-  if (Name == "__pas_raise_divzero" || Name == "__pas_raise_overflow") {
+  if (Name == "__pas_raise_assert" || Name == "__pas_assert_failed") {
+    F = classRuntime(Name, Void, {Ptr, Ptr});
+    llvm::cast<llvm::Function>(F.getCallee())->addFnAttr(llvm::Attribute::Cold);
+    NoReturn = true;
+  } else if (Name == "__pas_raise_divzero" || Name == "__pas_raise_overflow") {
     F = classRuntime(Name, Void, {Ptr});
     llvm::cast<llvm::Function>(F.getCallee())->addFnAttr(llvm::Attribute::Cold);
     NoReturn = true;

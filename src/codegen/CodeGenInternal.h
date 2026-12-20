@@ -909,6 +909,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
 
   /// if (Cond) integer overflow (What): a runtime error, or (objfpc) an
   /// EIntOverflow exception, as in Free Pascal with SysUtils.
+  void emitAssert(ProcCallStmt *S);
   void emitOverflowCheck(llvm::Value *Cond, const std::string &What,
                          SourceLocation L);
 

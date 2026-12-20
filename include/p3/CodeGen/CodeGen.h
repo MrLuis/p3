@@ -31,6 +31,7 @@ struct CodeGenOptions {
   bool RangeChecks = true;
   /// Integer + - * abs sqr and unary minus.
   bool OverflowChecks = true;
+  bool Assertions = false;
   /// Record allocations: true always, false never, unset auto
   /// (--memtracking).
   std::optional<bool> MemTracking;

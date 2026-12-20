@@ -417,7 +417,7 @@ struct Settings {
   std::optional<unsigned> OptLevel, ErrorLimit, GeneratorTimeout;
   std::optional<bool> Debug, SeparateUnits, WholeProgram, Incremental, WarningsAsErrors,
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
-      OverflowChecks;
+      OverflowChecks, Assertions;
   std::optional<CompilerOptions::MemTrackingMode> MemTracking;
   std::vector<std::string> UnitPaths, Defines, LibraryPaths, Libraries,
       Generators, Tests, Benches;
@@ -751,6 +751,8 @@ private:
             S.RangeChecks = boolean(SV, SN);
           else if (N == "checks" && Sub.Name == "overflow")
             S.OverflowChecks = boolean(SV, SN);
+          else if (N == "checks" && Sub.Name == "assertions")
+            S.Assertions = boolean(SV, SN);
           else if (N == "checks" && Sub.Name == "memtracking") {
             using Mode = CompilerOptions::MemTrackingMode;
             if (SV.K == JValue::String && SV.Text == "auto")
@@ -923,6 +925,7 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.WarnUnsafe = *S.WarnUnsafe;
   Opts.RangeChecks = Opts.RangeChecks && S.RangeChecks.value_or(true);
   Opts.OverflowChecks = Opts.OverflowChecks && S.OverflowChecks.value_or(true);
+  Opts.Assertions = Opts.Assertions || S.Assertions.value_or(false);
   if (!Opts.MemTracking)
     Opts.MemTracking = S.MemTracking;
   for (const std::string &P : S.UnitPaths)

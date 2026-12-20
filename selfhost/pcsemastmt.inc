@@ -1355,6 +1355,43 @@ begin
   end;
 end;
 
+{ assert(condition[, message])  (Free Pascal) }
+procedure checkAssert(s: PNode);
+var
+  i: longint;
+  t: PType;
+  a: PNode;
+begin
+  if (s^.args.count < 1) or (s^.args.count > 2) then
+  begin
+    ms('');
+    maCallee(s^.callee);
+    ma(' expects 1 or 2 arguments');
+    errR(s^.callee.loc, nodeRange(s));
+    for i := 0 to s^.args.count - 1 do
+      t := check(PNode(listGet(s^.args, i)));
+    exit;
+  end;
+  a := PNode(listGet(s^.args, 0));
+  t := check(a);
+  if not isError(t) and (getBase(t)^.kind <> tyBoolean) then
+  begin
+    ms('''assert'' expects a Boolean condition, not ');
+    maT(t);
+    errR(a^.b, nodeRange(a));
+  end;
+  if s^.args.count < 2 then
+    exit;
+  a := PNode(listGet(s^.args, 1));
+  t := check(a);
+  if not isError(t) and not isStringish(t) and not isCharLike(t) then
+  begin
+    ms('''assert'' expects a string message, not ');
+    maT(t);
+    errR(a^.b, nodeRange(a));
+  end;
+end;
+
 procedure checkMemoryProc(s: PNode; k: TBuiltinKind);
 var
   want, i, idx: longint;
@@ -4605,6 +4642,7 @@ begin
       bkDelete, bkInsert: checkDeleteInsert(s, d^.builtin = bkInsert);
       bkSetLength: checkSetLength(s);
       bkPack, bkUnpack: checkPackUnpack(s, d^.builtin = bkPack);
+      bkAssert: checkAssert(s);
       bkGetMem, bkFreeMem, bkReallocMem, bkFillChar, bkMove, bkHalt:
         checkMemoryProc(s, d^.builtin);
       bkVectorStore: checkVectorStore(s);

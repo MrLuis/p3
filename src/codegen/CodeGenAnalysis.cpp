@@ -3300,6 +3300,34 @@ llvm::Value *CodeGenModule::emitCheckedArith(llvm::Intrinsic::ID ID, llvm::Value
 }
 
 
+/// assert(cond[, msg]): nothing unless assertions are on; else, if cond is
+/// false, EAssertionFailed (objfpc) or a runtime error. The message is
+/// evaluated only then.
+void CodeGenModule::emitAssert(ProcCallStmt *S){
+  SourceLocation L = S->getBeginLoc();
+  bool On = !CGOpts.Directives
+                ? CGOpts.Assertions
+                : CGOpts.Directives->isEnabled(CheckDirectives::Assertions, L,
+                                               CGOpts.Assertions);
+  if (!On)
+    return;
+  auto Args = S->getArgs();
+  llvm::Value *Cond = visitExpr(Args[0]);
+  auto *FailBB = newBlock("assert.fail");
+  auto *ContBB = newBlock("assert.ok");
+  B.CreateCondBr(Cond, ContBB, FailBB); // (the call below is cold)
+  B.SetInsertPoint(FailBB);
+  llvm::Value *Msg = Args.size() > 1
+                         ? emitAnsi(Args[1])
+                         : llvm::ConstantPointerNull::get(B.getPtrTy());
+  B.CreateCall(excRuntime(LangOpts.ObjKeywords ? "__pas_raise_assert"
+                                               : "__pas_assert_failed"),
+               {Msg, whereText(L)});
+  B.CreateUnreachable();
+  B.SetInsertPoint(ContBB);
+}
+
+
 /// if (Cond) integer overflow (What): a runtime error, or (objfpc) an
 /// EIntOverflow exception, as in Free Pascal with SysUtils.
 void CodeGenModule::emitOverflowCheck(llvm::Value *Cond, const std::string &What,

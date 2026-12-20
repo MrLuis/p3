@@ -420,6 +420,7 @@ extern void *const __pas_einterror_vmt[7];
 extern void *const __pas_edivbyzero_vmt[7];
 /* EConvertError = class(Exception) (SysUtils). */
 extern void *const __pas_econverterror_vmt[7];
+extern void *const __pas_eassertionfailed_vmt[7];
 /* The compiled code keeps what it reads after an exception arrives in
  * memory (see pinInMemory in the code generator): _longjmp does not undo
  * changes there, as it does for registers. */
@@ -437,6 +438,12 @@ void __pas_raise_divzero(const char *where) __attribute__((noreturn));
 /* Integer overflow (objfpc): raises a new EIntOverflow, with the message
  * 'Arithmetic overflow'. */
 void __pas_raise_overflow(const char *where) __attribute__((noreturn));
+/* A failed Assert: raises EAssertionFailed (objfpc), or stops the program.
+ * msg is an AnsiString (nil: none); where is "file:line:column". */
+void __pas_raise_assert(const char *msg, const char *where)
+    __attribute__((noreturn));
+void __pas_assert_failed(const char *msg, const char *where)
+    __attribute__((noreturn));
 /* Raises f's exception again (after a finally part, or with no match). */
 void __pas_reraise(PasExcFrame *f) __attribute__((noreturn));
 /* obj.Destroy (virtual) and releases it: a handled exception. */

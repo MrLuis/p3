@@ -1717,6 +1717,7 @@ class Checker : public StmtVisitor<Checker>,
 
   /// getmem(p, n) freemem(p) reallocmem(p, n) fillchar(x, n, v)
   /// move(src, dst, n) halt[(code)]  (Turbo/FPC)
+  void checkAssert(ProcCallStmt *S);
   void checkMemoryProc(ProcCallStmt *S, BuiltinKind K);
 
   /// VectorStore(address, vector) | VectorStore(container, offset, vector)

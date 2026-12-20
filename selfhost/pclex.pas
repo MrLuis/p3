@@ -40,7 +40,7 @@ type
   { swWrap: no directive; unchecked blocks: integer values converted to a
     narrower integer type wrap instead of being range-checked }
   TCheckSwitch = (swRange, swOverflow, swWrap, swTypedAddress, swPointerMath,
-                  swUnsafe, swMemTracking, swHeapStats);
+                  swUnsafe, swMemTracking, swHeapStats, swAssertions);
 
   PIncludeFrame = ^TIncludeFrame;
   TIncludeFrame = record
@@ -222,7 +222,7 @@ type
     longStrings, corbaInterfaces, inlineOn, scopedEnums, nullSafe,
       nilPointers: boolean;
     packRecords: longint;
-    range, overflow, typedAddress, pointerMath, unsafeState,
+    range, assertions, overflow, typedAddress, pointerMath, unsafeState,
       memTracking: longint; { as TDirective.state }
   end;
 
@@ -1801,6 +1801,7 @@ begin
     saved^.nilPointers := lx.nilPointers;
     saved^.packRecords := lx.packRecords;
     saved^.range := directiveStateAt(swRange, locOf(lx, start));
+    saved^.assertions := directiveStateAt(swAssertions, locOf(lx, start));
     saved^.overflow := directiveStateAt(swOverflow, locOf(lx, start));
     saved^.typedAddress := directiveStateAt(swTypedAddress, locOf(lx, start));
     saved^.pointerMath := directiveStateAt(swPointerMath, locOf(lx, start));
@@ -1825,6 +1826,7 @@ begin
     lx.nilPointers := saved^.nilPointers;
     lx.packRecords := saved^.packRecords;
     addDirectiveState(lx, locOf(lx, start), swRange, saved^.range);
+    addDirectiveState(lx, locOf(lx, start), swAssertions, saved^.assertions);
     addDirectiveState(lx, locOf(lx, start), swOverflow, saved^.overflow);
     addDirectiveState(lx, locOf(lx, start), swTypedAddress, saved^.typedAddress);
     addDirectiveState(lx, locOf(lx, start), swPointerMath, saved^.pointerMath);
@@ -1984,6 +1986,16 @@ begin
                 '{$heapstats report} or {$heapstats debug}');
     exit;
   end;
+  { $assertions on / off: the long form of C+ and C- }
+  if word = 'assertions' then
+  begin
+    arg := lowerStr(copyChars(lx, b, e));
+    if (arg = 'on') or (arg = 'off') then
+    begin
+      addDirective(lx, locOf(lx, start), swAssertions, arg = 'on');
+      exit;
+    end;
+  end;
   { $longstrings on / off: the long form of H+ and H- }
   if word = 'longstrings' then
   begin
@@ -2025,6 +2037,8 @@ begin
         else
           lx.packRecords := 1;
       end;
+      if upperChar(at(lx, b)) = 'C' then
+        addDirective(lx, locOf(lx, start), swAssertions, c = '+');
       if upperChar(at(lx, b)) = 'R' then
         addDirective(lx, locOf(lx, start), swRange, c = '+')
       else if upperChar(at(lx, b)) = 'Q' then
