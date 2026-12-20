@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===- Verify.cpp - p3 verify ---------------------------------------------===//
+//
+// See Verify.h. The solver (z3 or cvc5) is a child process, given a script in
+// a file. A failed check is run again for the values: a solver only has them
+// after "sat". The report is the same from the self-hosted compiler.
+//
+//===----------------------------------------------------------------------===//
+
+#include "p3/Driver/Verify.h"
+#include "Runner.h"
+
+#include "p3/Basic/Diagnostics.h"
+#include "p3/Basic/SourceManager.h"
+#include "p3/Driver/Driver.h"
+#include "p3/Verify/Verify.h"
+
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Program.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <map>
+#include <optional>
+#include <set>
+
+using namespace p3;
+
+namespace {
+
+struct Options {
+  std::string Solver;
+  unsigned Seconds = 5; ///< per check
+  std::vector<std::string> IncludeDirs, Inputs;
+  std::optional<LangMode> Mode;
+};
+
+void usage(llvm::raw_ostream &OS) {
+  OS << "usage: p3 verify [--solver=PATH] [--timeout=SECONDS] [--mode=MODE]\n"
+        "                 [-I dir]... <file|directory>...\n"
+        "  Proves, with an SMT solver, that the routines cannot fail a check\n"
+        "  (overflow, division by zero, ranges, Assert) and that their ensures\n"
+        "  hold where their requires do.\n"
+        "  --solver=PATH      z3 or cvc5 (the one found on the PATH)\n"
+        "  --timeout=SECONDS  for each check (5)\n"
+        "  --mode=MODE        iso, tp or objfpc (objfpc, or the project's)\n"
+        "  -I dir             where to look for units, besides the project's\n";
+}
+
+struct Solver {
+  std::string Path;
+  bool Cvc5 = false;
+  unsigned Seconds = 5;
+
+  /// The lines the solver wrote for Script; false if it could not run.
+  bool run(const std::string &Script, std::vector<std::string> &Lines) const {
+    llvm::SmallString<128> In, Out;
+    int FD;
+    if (llvm::sys::fs::createTemporaryFile("p3verify", "smt2", FD, In))
+      return false;
+    {
+      llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
+      OS << Script;
+    }
+    if (llvm::sys::fs::createTemporaryFile("p3verify", "out", Out)) {
+      llvm::sys::fs::remove(In);
+      return false;
+    }
+    std::vector<std::string> Args{Path};
+    if (Cvc5) {
+      Args.push_back("--incremental");
+      Args.push_back("--lang=smt2");
+      Args.push_back("--tlimit-per=" + std::to_string(Seconds * 1000));
+    } else {
+      Args.push_back("-smt2");
+      Args.push_back("-t:" + std::to_string(Seconds * 1000));
+    }
+    Args.push_back(std::string(In));
+    std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
+    std::optional<llvm::StringRef> Redirects[] = {
+        std::nullopt, llvm::StringRef(Out), llvm::StringRef(Out)};
+    std::string Error;
+    bool Failed = false;
+    llvm::sys::ExecuteAndWait(Path, Refs, std::nullopt, Redirects, 0, 0,
+                              &Error, &Failed);
+    if (auto Buf = llvm::MemoryBuffer::getFile(Out)) {
+      llvm::SmallVector<llvm::StringRef, 0> Split;
+      (*Buf)->getBuffer().split(Split, '\n', -1, /*KeepEmpty=*/false);
+      for (llvm::StringRef L : Split)
+        Lines.push_back(L.rtrim('\r').str());
+    }
+    llvm::sys::fs::remove(In);
+    llvm::sys::fs::remove(Out);
+    return !Failed;
+  }
+};
+
+bool isAnswer(llvm::StringRef L) {
+  return L == "sat" || L == "unsat" || L == "unknown";
+}
+
+/// The values in the reply to (get-value ...): "((a 1) (b (- 2)))".
+std::map<std::string, std::string> values(llvm::StringRef Text) {
+  std::vector<std::string> Tokens;
+  for (size_t I = 0; I < Text.size();) {
+    char C = Text[I];
+    if (C == '(' || C == ')') {
+      Tokens.push_back(std::string(1, C));
+      ++I;
+    } else if (C == ' ' || C == '\n') {
+      ++I;
+    } else {
+      size_t J = I;
+      while (J < Text.size() && Text[J] != ' ' && Text[J] != '(' &&
+             Text[J] != ')' && Text[J] != '\n')
+        ++J;
+      Tokens.push_back(Text.slice(I, J).str());
+      I = J;
+    }
+  }
+  std::map<std::string, std::string> Out;
+  for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
+    if (Tokens[I] != "(" || Tokens[I + 1] == "(" || Tokens[I + 1] == "-")
+      continue;
+    const std::string &Name = Tokens[I + 1];
+    if (I + 2 >= Tokens.size())
+      break;
+    if (Tokens[I + 2] != "(")
+      Out[Name] = Tokens[I + 2];
+    else if (I + 4 < Tokens.size() && Tokens[I + 3] == "-")
+      Out[Name] = "-" + Tokens[I + 4];
+  }
+  return Out;
+}
+
+/// R's script with only the check of Obligation Index, asking for its values.
+std::string modelScript(const verify::Routine &R, unsigned Index) {
+  verify::Routine One = R;
+  One.Commands.clear();
+  for (const verify::Command &C : R.Commands) {
+    if (C.K != verify::Command::Check)
+      One.Commands.push_back(C);
+    else if (C.Index == Index) {
+      One.Commands.push_back(C);
+      break;
+    }
+  }
+  std::string Script;
+  llvm::raw_string_ostream OS(Script);
+  verify::printSmtLib(One, OS);
+  // the values, asked before the (pop) that ends the check
+  size_t Pop = Script.rfind("(pop 1)");
+  std::string Ask = "(get-value (";
+  for (size_t I = 0; I < R.Obligations[Index].Inputs.size(); ++I)
+    Ask += (I ? " " : "") + R.Obligations[Index].Inputs[I].second;
+  Ask += "))\n";
+  if (Pop != std::string::npos)
+    Script.insert(Pop, Ask);
+  return Script;
+}
+
+struct Totals {
+  unsigned Proved = 0, Failed = 0, Unknown = 0;
+};
+
+/// Proves the routines of one file and reports them. False if the solver
+/// could not be used.
+bool report(const std::vector<verify::Routine> &Routines,
+            const std::string &File, const Solver &S, Totals &T,
+            std::set<std::string> &Assumed) {
+  for (const verify::Routine &R : Routines) {
+    std::string Where = File + ":" + std::to_string(R.Line) + ": ";
+    if (!R.Unsupported.empty()) {
+      llvm::outs() << Where << "unknown  " << R.Name << ": " << R.Unsupported
+                   << '\n';
+      ++T.Unknown;
+      continue;
+    }
+    std::vector<std::string> Lines, Answers;
+    if (!R.Obligations.empty()) {
+      std::string Script;
+      llvm::raw_string_ostream OS(Script);
+      verify::printSmtLib(R, OS);
+      if (!S.run(Script, Lines)) {
+        llvm::errs() << "p3: error: cannot run '" << S.Path << "'\n";
+        return false;
+      }
+      for (const std::string &L : Lines) {
+        if (llvm::StringRef(L).starts_with("(error")) {
+          llvm::errs() << "p3: error: the solver rejected what p3 wrote for "
+                       << R.Name << ": " << L << '\n';
+          return false;
+        }
+        if (isAnswer(L))
+          Answers.push_back(L);
+      }
+    }
+    if (Answers.size() != R.Obligations.size()) {
+      llvm::errs() << "p3: error: the solver answered " << Answers.size()
+                   << " of " << R.Obligations.size() << " checks of " << R.Name
+                   << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
+      return false;
+    }
+    unsigned Bad = 0, Open = 0;
+    for (size_t I = 0; I < Answers.size(); ++I) {
+      if (Answers[I] == "unsat")
+        continue;
+      const verify::Obligation &O = R.Obligations[I];
+      std::string At = File + ":" + std::to_string(O.Line) + ":" +
+                       std::to_string(O.Column) + ": ";
+      if (Answers[I] == "unknown") {
+        ++Open;
+        llvm::outs() << At << "unknown  " << R.Name << ": " << O.Message
+                     << " (the solver gave up)\n";
+        continue;
+      }
+      ++Bad;
+      llvm::outs() << At << "failed   " << R.Name << ": " << O.Message << '\n';
+      if (O.Inputs.empty())
+        continue;
+      std::vector<std::string> Model;
+      if (!S.run(modelScript(R, static_cast<unsigned>(I)), Model))
+        continue;
+      std::string Text;
+      bool After = false;
+      for (const std::string &L : Model) {
+        if (After)
+          Text += L + " ";
+        After |= isAnswer(L);
+      }
+      std::map<std::string, std::string> V = values(Text);
+      std::string When;
+      for (const auto &[Name, Constant] : O.Inputs)
+        if (V.count(Constant))
+          When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
+      if (!When.empty())
+        llvm::outs() << "    when " << When << '\n';
+    }
+    if (Bad)
+      ++T.Failed;
+    else if (Open)
+      ++T.Unknown;
+    else {
+      ++T.Proved;
+      llvm::outs() << Where << "proved   " << R.Name << " ("
+                   << R.Obligations.size()
+                   << (R.Obligations.size() == 1 ? " check" : " checks")
+                   << ")\n";
+    }
+    for (const std::string &A : R.Assumptions)
+      Assumed.insert(A);
+  }
+  return true;
+}
+
+} // namespace
+
+int p3::runVerify(llvm::ArrayRef<const char *> Args) {
+  Options O;
+  for (size_t I = 0; I < Args.size(); ++I) {
+    llvm::StringRef A = Args[I];
+    if (A.consume_front("--solver="))
+      O.Solver = A.str();
+    else if (A.consume_front("--timeout=")) {
+      if (A.getAsInteger(10, O.Seconds) || O.Seconds == 0 ||
+          O.Seconds > 3600) {
+        llvm::errs() << "p3: error: --timeout takes seconds, from 1 to 3600\n";
+        return 1;
+      }
+    } else if (A.consume_front("--mode=")) {
+      if (A == "iso")
+        O.Mode = LangMode::ISO;
+      else if (A == "tp")
+        O.Mode = LangMode::TP;
+      else if (A == "objfpc")
+        O.Mode = LangMode::ObjFPC;
+      else {
+        llvm::errs() << "p3: error: unknown mode '" << A << "'\n";
+        return 1;
+      }
+    } else if (A == "-I" && I + 1 < Args.size())
+      O.IncludeDirs.push_back(Args[++I]);
+    else if (A.starts_with("-I") && A.size() > 2)
+      O.IncludeDirs.push_back(A.drop_front(2).str());
+    else if (A == "-h" || A == "--help") {
+      usage(llvm::outs());
+      return 0;
+    } else if (A.starts_with("-")) {
+      llvm::errs() << "p3: error: unknown option '" << A << "' for p3 verify\n";
+      return 1;
+    } else
+      O.Inputs.push_back(A.str());
+  }
+  if (O.Inputs.empty()) {
+    usage(llvm::errs());
+    return 1;
+  }
+  Solver S;
+  S.Seconds = O.Seconds;
+  S.Path = O.Solver;
+  for (const char *Name : {"z3", "cvc5"}) {
+    if (!S.Path.empty())
+      break;
+    if (auto Found = llvm::sys::findProgramByName(Name))
+      S.Path = *Found;
+  }
+  if (S.Path.empty()) {
+    llvm::errs() << "p3: error: no SMT solver found: install z3 or cvc5, or "
+                    "give --solver=PATH\n";
+    return 1;
+  }
+  S.Cvc5 = llvm::sys::path::filename(S.Path).contains("cvc5");
+
+  std::vector<std::string> Files;
+  bool OK = runner::expandInputs(O.Inputs, Files);
+  Totals T;
+  std::set<std::string> Assumed;
+  for (const std::string &File : Files) {
+    CompilerOptions Opts = runner::baseOptions(O.IncludeDirs);
+    Opts.InputFile = File;
+    Opts.Act = Action::EmitSMT;
+    if (O.Mode) {
+      Opts.Mode = *O.Mode;
+      Opts.GivenMode = true;
+    }
+    Driver D(Opts, llvm::errs());
+    bool Usable = true;
+    D.setVerifyCallback([&](const std::vector<verify::Routine> &Routines) {
+      Usable = report(Routines, File, S, T, Assumed);
+    });
+    if (D.run() != 0)
+      OK = false;
+    if (!Usable)
+      return 1;
+  }
+  for (const std::string &A : Assumed)
+    llvm::outs() << "assumed: " << A << '\n';
+  llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
+               << " failed, " << T.Unknown << " unknown\n";
+  return OK && !T.Failed ? 0 : 1;
+}

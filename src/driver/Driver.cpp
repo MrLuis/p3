@@ -1363,13 +1363,18 @@ void Driver::collectExternalLibraries(Block *B) {
 
 bool Driver::emitSmt(ProgramDecl *Program, UnitDecl *Unit,
                      const CheckDirectives &Directives) {
+  verify::Options VO;
+  VO.OverflowChecks = Opts.OverflowChecks;
+  std::vector<verify::Routine> Routines =
+      verify::encode(Program, Unit, SM, Directives, LangOpts, VO);
+  if (OnVerify) {
+    OnVerify(Routines);
+    return true;
+  }
   auto OS = openTextOutput(Opts.OutputFile, Diags);
   if (!OS)
     return false;
-  verify::Options VO;
-  VO.OverflowChecks = Opts.OverflowChecks;
-  for (const verify::Routine &R :
-       verify::encode(Program, Unit, SM, Directives, LangOpts, VO))
+  for (const verify::Routine &R : Routines)
     verify::printSmtLib(R, *OS);
   return true;
 }

@@ -1,0 +1,60 @@
+; p3 verify: each seeded overflow, range and division bug is reported with
+; values, what was assumed is listed, and a routine that cannot be encoded is
+; unknown.
+; REQUIRES: p3-cpp, z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify %t/bugs.pas | FileCheck %s
+; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: not %p3-project verify --solver=%t/no-such-solver %t/good.pas 2>&1 | FileCheck %s --check-prefix=NOSOLVER
+
+; CHECK: bugs.pas:{{[0-9]+}}:{{[0-9]+}}: failed   Narrow: value out of range
+; CHECK-NEXT: when x = {{-?[0-9]+}}
+; CHECK: bugs.pas:{{[0-9]+}}:{{[0-9]+}}: failed   Sum: overflow in '+'
+; CHECK-NEXT: when a = {{-?[0-9]+}}, b = {{-?[0-9]+}}
+; CHECK: bugs.pas:{{[0-9]+}}:{{[0-9]+}}: failed   Quot: division by zero
+; CHECK-NEXT: when a = {{-?[0-9]+}}, b = 0
+; CHECK: bugs.pas:{{[0-9]+}}: unknown  Spin: a 'while' loop (line {{[0-9]+}})
+; CHECK: assumed: parameters and globals start with values of their types
+; CHECK: p3 verify: 0 proved, 3 failed, 1 unknown
+
+; GOOD: good.pas:{{[0-9]+}}: proved   Half (3 checks)
+; GOOD: p3 verify: 1 proved, 0 failed, 0 unknown
+
+; NOSOLVER: p3: error: cannot run '{{.*}}no-such-solver'
+
+;--- bugs.pas
+program bugs;
+type TDigit = 0..9;
+
+function Narrow(x: Integer): TDigit;
+begin
+  Narrow := x;
+end;
+
+function Sum(a, b: Integer): Integer;
+begin
+  Sum := a + b;
+end;
+
+function Quot(a, b: Integer): Integer;
+begin
+  Quot := a div b;
+end;
+
+procedure Spin(n: Integer);
+begin
+  while n > 0 do n := n - 1;
+end;
+
+begin
+end.
+;--- good.pas
+program good;
+function Half(n: Integer): Integer;
+  requires n >= 0;
+  ensures (Result >= 0) and (Result <= n);
+begin
+  Half := n div 2;
+end;
+begin
+end.
