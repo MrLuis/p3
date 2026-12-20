@@ -84,16 +84,32 @@ void runner::collectMarked(const AnalysisView &V, const std::string &File,
     return;
   for (Decl *Dc : U->getInterface()->getDecls()) {
     auto *R = llvm::dyn_cast<RoutineDecl>(Dc);
-    if (!R || !R->hasAttribute(Attr) || !R->isProcedure() ||
-        !R->getParams().empty() || R->isMethod())
+    if (!R || !R->hasAttribute(Attr) || !R->isProcedure() || R->isMethod())
       continue;
+    std::vector<std::string> Sizes;
+    if (!R->getParams().empty()) {
+      if (Attr != "bench" || R->getParams().size() != 1)
+        continue;
+      for (const Attribute &A : R->getAttributes())
+        if (A.Name.Name == Attr)
+          for (const Expr *E : A.Args) {
+            auto *Lit = llvm::dyn_cast<IntegerLiteralExpr>(E);
+            Sizes.push_back(Lit ? std::to_string(Lit->getValue()) : "?");
+          }
+      if (Sizes.empty())
+        continue;
+    } else
+      Sizes.push_back("");
     Marked T;
     T.Unit = U->getName().Spelling.str();
     T.Name = R->getName().Spelling.str();
     T.File = File;
     PresumedLoc P = V.SM.getPresumedLoc(R->getName().Loc);
     T.Line = P.isValid() ? P.Line : 0;
-    Out.push_back(std::move(T));
+    for (std::string &Size : Sizes) {
+      T.Arg = std::move(Size);
+      Out.push_back(T);
+    }
   }
 }
 
@@ -135,8 +151,11 @@ bool runner::buildAndRun(const std::string &File, llvm::StringRef Name,
   llvm::SmallString<256> Exe(Tmp);
   llvm::sys::path::append(Exe, "runner");
 
+  // p3 profile --bench: the program is built where Opts says, and not run.
+  bool BuildOnly = !Opts.ProfileBuild.empty();
   Opts.InputFile = std::string(Virtual);
-  Opts.OutputFile = std::string(Exe);
+  if (!BuildOnly)
+    Opts.OutputFile = std::string(Exe);
   Opts.GivenOutput = true;
   Opts.Act = Action::EmitExe;
   {
@@ -151,6 +170,8 @@ bool runner::buildAndRun(const std::string &File, llvm::StringRef Name,
     if (D.run() != 0)
       return false;
   }
+  if (BuildOnly)
+    return true;
 
   llvm::SmallString<256> Out(Tmp);
   llvm::sys::path::append(Out, "output.txt");

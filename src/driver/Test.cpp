@@ -353,7 +353,8 @@ int p3::runListTests(CompilerOptions Opts, llvm::StringRef Attr) {
       [&](const AnalysisView &V) { collectMarked(V, File, Attr, Tests); });
   int Status = D.run();
   for (const TestCase &T : Tests)
-    llvm::outs() << T.Unit << '\t' << T.Name << '\t' << T.Line << '\n';
+    llvm::outs() << T.Unit << '\t' << T.Name << '\t' << T.Line
+                 << (T.Arg.empty() ? "" : "\t") << T.Arg << '\n';
   return Status == 0 ? 0 : 1;
 }
 

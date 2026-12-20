@@ -1,0 +1,53 @@
+; p3 bench with sizes, [Bench(10, 1000)] on a procedure with a parameter, and
+; p3 profile --bench. The profiler is a stand-in (P3_SAMPLY).
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/bench/. %t/ && split-file %s %t/x && chmod +x %t/x/samply
+; RUN: cd %t && %p3-project bench --time=0.02 --count=3 sizes | FileCheck %s
+; RUN: cd %t && %p3-project bench --list sizes | FileCheck %s --check-prefix=LIST
+; RUN: cd %t && %p3-project bench --list --filter=/1000 sizes | FileCheck %s --check-prefix=ONE
+; RUN: cd %t && env P3_SAMPLY=%t/x/samply %p3-project profile --bench=sizebench.Sum/10 --time=0.05 sizes 2>&1 | FileCheck %s --check-prefix=PROF
+; (the name of a part is enough when only one has it; "benches" of the project)
+; RUN: cd %t && env P3_SAMPLY=%t/x/samply %p3-project profile --bench=Short --time=0.05 2>&1 | FileCheck %s --check-prefix=PART
+; RUN: cd %t && env P3_SAMPLY=%t/x/samply not %p3-project profile --bench=Sum sizes 2>&1 | FileCheck %s --check-prefix=SEVERAL
+; RUN: cd %t && env P3_SAMPLY=%t/x/samply not %p3-project profile --bench=zzz sizes 2>&1 | FileCheck %s --check-prefix=NONE
+; RUN: cd %t && env P3_SAMPLY=%t/x/samply not %p3-project profile --bench=Sum sizes -- x 2>&1 | FileCheck %s --check-prefix=ARGS
+; RUN: cd %t && not %p3-project profile --time=1 2>&1 | FileCheck %s --check-prefix=TIME
+; RUN: cd %t && not %p3-project bench x/named.pas 2>&1 | FileCheck %s --check-prefix=LITERAL
+
+; CHECK:      bench time/op spread
+; CHECK-NEXT: sizebench.Sum/10 {{[0-9.]+}} {{ns|us}}
+; CHECK-NEXT: sizebench.Sum/1000 {{[0-9.]+}} {{ns|us}}
+; LIST:      sizebench.Sum/10 (sizes{{.}}sizebench.pas:5)
+; LIST-NEXT: sizebench.Sum/1000 (sizes{{.}}sizebench.pas:5)
+; ONE-NOT: Sum/10 (
+; ONE:     sizebench.Sum/1000 (
+; PROF:      p3: profiling ./sizebench.Sum-10.profile with samply
+; PROF-NEXT: samply: record -- ./sizebench.Sum-10.profile --time=0.05 --count=1
+; PROF-NEXT: p3bench: ok sizebench.Sum/10 ns=
+; PART: p3: profiling ./shoutbench.ShoutShort.profile with samply
+; SEVERAL: p3: error: 'Sum' matches several benchmarks: sizebench.Sum/10 sizebench.Sum/1000
+; NONE: p3: error: no benchmark matches 'zzz'
+; ARGS: p3: error: p3 profile --bench takes no program arguments
+; TIME: p3: error: --time needs --bench=NAME
+; LITERAL: p3: error: x/named.pas:{{[0-9]+}}: the sizes of [Bench] must be integer literals
+
+;--- samply
+#!/bin/sh
+echo "samply: $*"
+shift 2
+exec "$@"
+
+;--- named.pas
+unit named;
+interface
+uses benchmarking;
+procedure Run(n: Integer);
+implementation
+const
+  Big = 100;
+[Bench(Big)]
+procedure Run(n: Integer);
+begin
+  Keep(Int64(n));
+end;
+end.

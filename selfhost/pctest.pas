@@ -83,7 +83,7 @@ begin
     argAdd(args, '--leaks');
   if optFilter <> '' then
     argAdd(args, '--filter=' + optFilter);
-  ok := buildAndRun(fileName, source, optIncludes, buildArgs, args, runner,
+  ok := buildAndRun(fileName, source, optIncludes, buildArgs, args, '', runner,
                     text, status);
   if runner <> '' then
     listAdd(runnerPaths, intern(runner));

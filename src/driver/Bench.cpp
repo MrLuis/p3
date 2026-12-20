@@ -46,6 +46,7 @@ struct Baseline {
 struct Options {
   bool List = false, Json = false;
   std::string Filter, Time, Count, Save, Compare, FailAbove;
+  std::string ProfileBuild; ///< p3 profile --bench: where the path goes
   unsigned OptLevel = 2;
   std::vector<std::string> IncludeDirs, Inputs;
 };
@@ -122,7 +123,9 @@ std::string padLeft(llvm::StringRef S, size_t W) {
   return std::string(S.size() < W ? W - S.size() : 0, ' ') + S.str();
 }
 
-std::string fullName(const Bench &B) { return B.M.Unit + "." + B.M.Name; }
+std::string fullName(const Bench &B) {
+  return B.M.Unit + "." + B.M.Name + (B.M.Arg.empty() ? "" : "/" + B.M.Arg);
+}
 
 /// Reads the runner's lines into the benchmarks of one unit.
 void readResults(llvm::StringRef Text, std::vector<Bench> &Benches) {
@@ -224,9 +227,20 @@ bool runUnit(const Options &O, std::vector<Bench> &Benches) {
   const std::string &Unit = Benches.front().M.Unit;
   std::string Source = "program p3bench_runner;\n{$H+}\nuses benchmarking, " +
                        Unit + ";\nbegin\n";
-  for (const Bench &B : Benches)
-    Source += "  RunBench('" + fullName(B) + "', @" + B.M.Name + ");\n";
-  Source += "  halt(Finish);\nend.\n";
+  std::string Wrappers, Calls;
+  unsigned N = 0;
+  for (const Bench &B : Benches) {
+    std::string Proc = B.M.Name;
+    if (!B.M.Arg.empty()) { // a procedure that passes the size
+      Proc = "p3bench_" + std::to_string(++N);
+      Wrappers += "procedure " + Proc + ";\nbegin\n  " + B.M.Name +
+                  "(Opaque(Int64(" + B.M.Arg + ")));\nend;\n";
+    }
+    Calls += "  RunBench('" + fullName(B) + "', @" + Proc + ");\n";
+  }
+  size_t Begin = Source.rfind("begin\n");
+  Source.insert(Begin, Wrappers);
+  Source += Calls + "  halt(Finish);\nend.\n";
 
   CompilerOptions Opts = baseOptions(O.IncludeDirs);
   Opts.OptLevel = O.OptLevel;
@@ -238,9 +252,22 @@ bool runUnit(const Options &O, std::vector<Bench> &Benches) {
     Args.push_back("--count=" + O.Count);
   std::string Text;
   int Status = 0;
+  Opts.ProfileBuild = O.ProfileBuild;
+  if (!O.ProfileBuild.empty()) {
+    Opts.OutputFile = Unit + "." + Benches.front().M.Name +
+                      (Benches.front().M.Arg.empty()
+                           ? ""
+                           : "-" + Benches.front().M.Arg) +
+                      ".profile";
+#ifdef _WIN32
+    Opts.OutputFile += ".exe";
+#endif
+  }
   if (!buildAndRun(Benches.front().M.File, "p3bench_runner", Source,
                    std::move(Opts), Args, Text, Status))
     return false;
+  if (!O.ProfileBuild.empty())
+    return true;
   readResults(Text, Benches);
   for (Bench &B : Benches)
     if (B.M.Status.empty()) {
@@ -329,7 +356,9 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
         return 1;
       }
       O.Count = A.str();
-    } else if (A.consume_front("--save="))
+    } else if (A.consume_front("--profile-build="))
+      O.ProfileBuild = A.str();
+    else if (A.consume_front("--save="))
       O.Save = A.str();
     else if (A.consume_front("--compare="))
       O.Compare = A.str();
@@ -398,6 +427,12 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
     for (Marked &M : Found) {
       Bench B;
       B.M = std::move(M);
+      if (B.M.Arg == "?") {
+        llvm::errs() << "p3: error: " << B.M.File << ":" << B.M.Line
+                     << ": the sizes of [Bench] must be integer literals\n";
+        OK = false;
+        continue;
+      }
       if (!O.Filter.empty() &&
           fullName(B).find(O.Filter) == std::string::npos)
         continue;
@@ -406,6 +441,32 @@ int p3::runBench(llvm::ArrayRef<const char *> Args) {
     }
     if (!Benches.empty())
       Units.push_back(std::move(Benches));
+  }
+
+  if (!O.ProfileBuild.empty()) { // one benchmark, built and not run
+    std::vector<Bench> Matches, Exact;
+    for (const std::vector<Bench> &Benches : Units)
+      for (const Bench &B : Benches) {
+        Matches.push_back(B);
+        if (fullName(B) == O.Filter)
+          Exact.push_back(B);
+      }
+    if (Exact.size() == 1)
+      Matches = Exact;
+    if (Matches.size() != 1) {
+      if (Matches.empty())
+        llvm::errs() << "p3: error: no benchmark matches '" << O.Filter
+                     << "'\n";
+      else {
+        llvm::errs() << "p3: error: '" << O.Filter
+                     << "' matches several benchmarks:";
+        for (const Bench &B : Matches)
+          llvm::errs() << " " << fullName(B);
+        llvm::errs() << "\n";
+      }
+      return 1;
+    }
+    return OK && runUnit(O, Matches) ? 0 : 1;
   }
 
   bool Table = !O.List && !O.Json;

@@ -26,6 +26,7 @@ namespace {
 void usage(llvm::raw_ostream &OS) {
   OS << "usage: p3 profile [--profiler=samply|perf] [--save=FILE] [options] "
         "[file] [-- args]\n"
+        "       p3 profile --bench=NAME [--time=SECONDS] [options] [file|dir]...\n"
         "  Builds the program (the project's \"main\" without a file) as "
         "<program>.profile,\n"
         "  with -g, --fno-omit-frame-pointer and -O2 unless a level is given, "
@@ -34,6 +35,8 @@ void usage(llvm::raw_ostream &OS) {
         "installed.\n"
         "  --profiler=samply|perf  the profiler to use\n"
         "  --save=FILE             record to FILE and open nothing\n"
+        "  --bench=NAME            profile one benchmark of p3 bench, run for\n"
+        "  --time=SECONDS          that long (5)\n"
         "  options                 the compiler's (--task=<name>, -O3, -d "
         "NAME, ...)\n"
         "  -- args                 the program's arguments\n";
@@ -80,7 +83,7 @@ bool hasData(const std::string &Path) {
 int p3::runProfile(const std::string &Self,
                    llvm::ArrayRef<const char *> Leading,
                    llvm::ArrayRef<const char *> Args) {
-  std::string Profiler, Save;
+  std::string Profiler, Save, Bench, Time;
   std::vector<std::string> Build, ProgramArgs;
   for (size_t I = 0; I < Args.size(); ++I) {
     llvm::StringRef A = Args[I];
@@ -100,12 +103,33 @@ int p3::runProfile(const std::string &Self,
       if (I + 1 == Args.size())
         return error("'" + A + "' requires a value");
       (A == "--save" ? Save : Profiler) = Args[++I];
+    } else if (A.consume_front("--bench=")) {
+      Bench = A.str();
+    } else if (A.consume_front("--time=")) {
+      Time = A.str();
     } else {
       Build.push_back(A.str());
     }
   }
   if (!Profiler.empty() && Profiler != "samply" && Profiler != "perf")
     return error("--profiler takes 'samply' or 'perf', not '" + Profiler + "'");
+
+  if (Bench.empty()) {
+    if (!Time.empty())
+      return error("--time needs --bench=NAME");
+  } else {
+    if (!ProgramArgs.empty())
+      return error("p3 profile --bench takes no program arguments");
+    for (const char *A : Leading)
+      if (llvm::StringRef(A).starts_with("--task="))
+        return error("p3 profile --bench takes no task");
+    if (Time.empty())
+      Time = "5";
+    else if (Time.find_first_not_of("0123456789.") != std::string::npos ||
+             Time.find_first_of("123456789") == std::string::npos)
+      return error("--time needs a number of seconds, up to 3600");
+    ProgramArgs = {"--time=" + Time, "--count=1"};
+  }
 
   // The profiler first: no build for nothing.
   bool Linux = llvm::Triple(llvm::sys::getProcessTriple()).isOSLinux();
@@ -137,9 +161,14 @@ int p3::runProfile(const std::string &Self,
   if (std::error_code EC =
           llvm::sys::fs::createTemporaryFile("p3profile", "txt", Result))
     return error("cannot create a temporary file: " + EC.message());
-  std::vector<std::string> Command = {
-      Self, "--profile-build=" + std::string(Result)};
+  std::vector<std::string> Command = {Self};
+  if (Bench.empty())
+    Command.push_back("--profile-build=" + std::string(Result));
   Command.insert(Command.end(), Leading.begin(), Leading.end());
+  if (!Bench.empty()) // p3 bench builds the benchmark's program
+    Command.insert(Command.end(),
+                   {"bench", "--profile-build=" + std::string(Result),
+                    "--filter=" + Bench});
   Command.insert(Command.end(), Build.begin(), Build.end());
   int Status = run(Command);
   std::string Program;
