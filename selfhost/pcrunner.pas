@@ -160,7 +160,7 @@ begin
       listAdd(tests, t);
       line := '';
     end
-    else
+    else if text[i] <> #13 then { (a Windows line end) }
       line := line + text[i];
   end;
   findMarked := true;
