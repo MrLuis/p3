@@ -4255,6 +4255,8 @@ llvm::Value *CodeGenModule::visitUnaryExpr(UnaryExpr *E){
   if (T->isIntegerLike()) // promoted operand (byte -> integer, ...)
     V = convertOrdinal(V, E->getOperand()->getType(), T);
   switch (E->getOp()) {
+  case UnaryOp::Old: // (contracts are not generated yet)
+    llvm_unreachable("old() outside a contract");
   case UnaryOp::Plus:
     return V;
   case UnaryOp::Minus:

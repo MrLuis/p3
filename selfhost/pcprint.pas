@@ -983,6 +983,17 @@ begin
           visitExpr(d^.nameExpr);
           indent := indent - 2;
         end;
+        for i := 0 to d^.contracts.count - 1 do
+        begin
+          if PContract(listGet(d^.contracts, i))^.isEnsures then
+            line('Ensures')
+          else
+            line('Requires');
+          loc(PContract(listGet(d^.contracts, i))^.loc);
+          indent := indent + 2;
+          visitExpr(PContract(listGet(d^.contracts, i))^.cond);
+          indent := indent - 2;
+        end;
         if (d^.body <> nil) and not d^.isForward then
           printBlock(d^.body);
         indent := indent - 2;

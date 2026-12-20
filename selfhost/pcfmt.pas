@@ -728,8 +728,8 @@ begin
     begin
       if inList(a^.w, spaceBeforeOpenList) then
         gap := 1
-      else if isKeyword(a^.w) then
-        gap := keep
+      else if isKeyword(a^.w) or (a^.w = 'requires') or (a^.w = 'ensures') then
+        gap := keep { (requires (x > 0); after a heading is not a call) }
       else
         gap := 0;
       exit;
@@ -949,7 +949,8 @@ begin
       headerDirective := inHeader and prevSym(';') and not staticAssert(i) and
         inList(wd, '|external|cdecl|stdcall|register|pascal|safecall|overload|inline|' +
                'forward|varargs|virtual|override|abstract|reintroduce|static|export|' +
-               'assembler|dynamic|message|final|nostackframe|compiletime|noreturn|');
+               'assembler|dynamic|message|final|nostackframe|compiletime|noreturn|' +
+               'requires|ensures|');
       if not headerDirective then
         inHeader := false;
     end;

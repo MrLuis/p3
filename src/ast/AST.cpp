@@ -9,6 +9,7 @@ const char *p3::getOpSpelling(UnaryOp Op) {
   case UnaryOp::Plus:  return "+";
   case UnaryOp::Minus: return "-";
   case UnaryOp::Not:   return "not";
+  case UnaryOp::Old:   return "old";
   }
   return "?";
 }

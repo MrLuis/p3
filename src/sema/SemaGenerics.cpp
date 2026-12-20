@@ -2182,9 +2182,13 @@ void Checker::checkRoutineBody(RoutineDecl *R){
       else
         Diags.note(Prev->getLocation(), "previous parameter is here");
     }
+  // (before `Result` and the locals: a `requires` cannot use them, and an
+  // `ensures` only the former)
+  checkContracts(R, /*Ensures=*/false);
   // objfpc: `Result` names the function result.
   if (R->hasResultName() && R->isFunction() && R->getResultVar())
     Cur->insert("result", R->getResultVar());
+  checkContracts(R, /*Ensures=*/true);
 
   checkBlock(*R->getBody());
   if (!R->getParent())
@@ -2199,6 +2203,24 @@ void Checker::checkRoutineBody(RoutineDecl *R){
 
   Cur = SavedScope;
   CurRoutine = SavedRoutine;
+}
+
+
+/// The `requires` (or `ensures`) clauses of R: Boolean, and calling nothing
+/// that writes to its arguments.
+void Checker::checkContracts(RoutineDecl *R, bool Ensures){
+  for (const RoutineDecl::Contract &C : R->getContracts()) {
+    if (C.Ensures != Ensures)
+      continue;
+    InContract = true;
+    Type *T = check(C.Cond);
+    InContract = false;
+    if (!T->isError() && !T->isBoolean())
+      Diags.error(C.Cond->getBeginLoc(),
+                  std::string("'") + (Ensures ? "ensures" : "requires") +
+                      "' expects a Boolean, not " + quoted(T),
+                  {C.Cond->getRange()});
+  }
 }
 
 
@@ -2416,6 +2438,12 @@ void Checker::checkRoutineArg(Expr *Arg, VarDecl *P, RoutineType *Formal){
       Diags.error(Arg->getBeginLoc(),
                   "argument for '" + llvm::Twine(paramKeyword(P)) + "' parameter '" + P->getName().Spelling +
                       "' must be a variable",
+                  {Arg->getRange()});
+    else if (P->isVarParam() && InContract)
+      Diags.error(Arg->getBeginLoc(),
+                  "a contract cannot pass a variable to a '" +
+                      llvm::Twine(paramKeyword(P)) +
+                      "' parameter: it must not change anything",
                   {Arg->getRange()});
     else if (P->isVarParam())
       checkModifiable(Arg);
@@ -2704,6 +2732,14 @@ void Checker::checkCallArgs(llvm::ArrayRef<VarDecl *> Params, Decl *CalleeDecl,
         Diags.error(Arg->getBeginLoc(),
                     "argument for '" + llvm::Twine(paramKeyword(P)) + "' parameter '" + PName.Spelling +
                         "' must be a variable",
+                    {Arg->getRange()});
+        continue;
+      }
+      if (InContract) {
+        Diags.error(Arg->getBeginLoc(),
+                    "a contract cannot pass a variable to a '" +
+                        llvm::Twine(paramKeyword(P)) +
+                        "' parameter: it must not change anything",
                     {Arg->getRange()});
         continue;
       }

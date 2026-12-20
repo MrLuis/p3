@@ -104,6 +104,7 @@ var
   { parsing a generic routine: type parameters may follow its name
     (genericTypeParams receives them) }
   parsingGeneric: boolean;
+  inEnsures: boolean; { old(x) is the value at the routine's start }
   genericTypeParams: TPtrList;
   { the where clauses of the generic being parsed (of PConstraint) }
   genericConstraints: TPtrList;
@@ -1943,8 +1944,46 @@ begin
   parseInvalidatesClause := expect(tkSemi, 'after the ''invalidates'' clause');
 end;
 
+{ At requires E or ensures E (Turbo/FPC modes; not reserved words). }
+function atContract: boolean;
+begin
+  atContract := (mode <> lmISO) and
+                (isIdentifierNamed('requires') or isIdentifierNamed('ensures')) and
+                not (peekKind in [tkColon, tkComma, tkEqual]);
+end;
+
+function parseContract(var contracts: TPtrList): boolean;
+var
+  c: PContract;
+  word: string;
+begin
+  parseContract := false;
+  new(c);
+  c^.isEnsures := isIdentifierNamed('ensures');
+  c^.loc := consumeToken;
+  inEnsures := c^.isEnsures;
+  c^.cond := parseExpression;
+  inEnsures := false;
+  if c^.cond = nil then
+    exit;
+  listAdd(contracts, c);
+  word := 'requires';
+  if c^.isEnsures then
+    word := 'ensures';
+  parseContract := expect(tkSemi, 'after the ''' + word + ''' clause');
+end;
+
+procedure contractError(c: PContract);
+begin
+  if c^.isEnsures then
+    diagError(c^.loc, '''ensures'' is only allowed where the routine has its body')
+  else
+    diagError(c^.loc, '''requires'' is only allowed where the routine has its body');
+end;
+
 function parseRoutineDeclBody(headingOnly: boolean): PDecl;
 var
+  contracts: TPtrList;
   views, invalidates: TPtrList;
   hasViews, hasInvalidates: boolean;
   hf: longint;
@@ -1970,6 +2009,7 @@ var
   mk: TMethodKind;
 begin
   parseRoutineDeclBody := nil;
+  listInit(contracts);
   isFunction := tok.kind = tkKwFunction;
   resultName := lx.resultSwitch; { $modeswitch result here }
   mk := methodKindOf(tok.kind);
@@ -2095,6 +2135,15 @@ begin
       expect(tkSemi, 'after ''' + ccw + '''');
       continue;
     end;
+    if atContract then
+    begin
+      if not parseContract(contracts) then
+      begin
+        skipUntil([tkSemi, tkKwBegin, tkKwVar, tkKwConst, tkKwType]);
+        tryConsume(tkSemi);
+      end;
+      continue;
+    end;
     if isIdentifierNamed('rtlproc') then { Free Pascal's RTL marker: no effect }
     begin
       consumeToken;
@@ -2165,6 +2214,13 @@ begin
   end;
   if isVarArgs and not isExternal then
     diagError(varArgsLoc, '''varargs'' is only allowed on external routines');
+  { a contract is checked in the body: on a heading alone, it would be lost }
+  if isExternal or headingOnly or isIdentifierNamed('forward') then
+  begin
+    for i := 0 to contracts.count - 1 do
+      contractError(PContract(listGet(contracts, i)));
+    listInit(contracts);
+  end;
   if compiletimeDir and not isFunction then
     diagError(compiletimeLoc, 'only a function can be ''compiletime''');
   if compiletimeDir and identValid(clsName) then
@@ -2269,6 +2325,7 @@ begin
     r^.methodKind := mk;
     r^.methodClassName := clsName;
     r^.outerClassNames := outerNames;
+    r^.contracts := contracts;
     r^.hasOverloadDirective := overloadDir;
     r^.isInline := inlineDir;
     r^.isCompiletime := compiletimeDir;
@@ -2305,6 +2362,7 @@ end;
   record's class method, which must be static }
 function parseMethodHeadingR(inRecord, recordClassMethod: boolean): PDecl;
 var
+  lost: TPtrList;
   views, invalidates: TPtrList;
   hasViews, hasInvalidates: boolean;
   hf: longint;
@@ -2426,6 +2484,14 @@ begin
         rtlproc: Free Pascal's RTL marker (a field if followed by : or ,) }
     else if (wd = 'compiletime') and (peekKind = tkSemi) then
       diagError(tok.loc, 'a method cannot be ''compiletime''')
+    else if atContract then
+    begin
+      listInit(lost);
+      if not parseContract(lost) then
+        exit;
+      contractError(PContract(listGet(lost, 0)));
+      continue;
+    end
     else if (wd = 'dynamic') or (wd = 'message') or
             (wd = 'final') or (wd = 'external') or (wd = 'forward') then
     begin
@@ -8502,6 +8568,20 @@ begin
       exit(parseTemplate);
     tkIdentifier:
       begin
+        if inEnsures and isIdentifierNamed('old') and (peekKind = tkLParen) then
+        begin
+          opLoc := consumeToken;
+          consumeToken; { ( }
+          operand := parseExpression;
+          if operand = nil then
+            exit;
+          if not expect(tkRParen, 'after the operand of ''old''') then
+            exit;
+          n := newNode(nkUnary, opLoc, prevTokEnd);
+          n^.uop := uoOld;
+          n^.operand := operand;
+          exit(parseSelectors(n));
+        end;
         if startsCheckedExpr then
           exit(parseCheckedExpr);
         if startsUnsafeExpr then
