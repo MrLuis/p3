@@ -492,6 +492,8 @@ void __pas_sys_format_double(char *buf, int32_t size, double value,
 int32_t __pas_sys_parse_double(const char *s, double *value);
 void __pas_sys_localtime(int32_t *fields);
 int64_t __pas_sys_tick_ms(void);
+int64_t __pas_sys_tick_ns(void);
+void __pas_bench_keep(const void *p);
 int64_t __pas_sys_unix_ms(void); /* since 1970, UTC */
 int32_t __pas_sys_random_bytes(void *buf, int32_t n); /* 1: ok, 0: failed */
 uint64_t __pas_cpu_features(void); /* a bit per feature of the cpu unit (cpu.c) */
