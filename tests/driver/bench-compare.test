@@ -1,0 +1,34 @@
+; p3 bench --save and --compare, against results written by hand (the times
+; measured differ from run to run, so the baselines are far from them).
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/bench/. %t/
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --save=now.json | FileCheck %s --check-prefix=SAVE
+; RUN: FileCheck %s --check-prefix=SAVED --input-file=%t/now.json
+; (one sample where a verdict is checked: its spread is 0, so that a busy
+; machine cannot turn the difference into noise)
+; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":1000000,"spread":0.5}]}' > %t/slow.json
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=1 --compare=slow.json --fail-above=5 | FileCheck %s --check-prefix=FASTER
+; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":0.001,"spread":0}]}' > %t/fast.json
+; RUN: cd %t && not %p3-project bench --filter=Shout --time=0.02 --count=1 --compare=fast.json --fail-above=5 | FileCheck %s --check-prefix=SLOWER
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=1 --compare=fast.json --json | FileCheck %s --check-prefix=JSON
+; (noise wider than any difference)
+; RUN: echo '{"p3Bench":1,"benchmarks":[{"name":"shoutbench.ShoutShort","ns":1000000,"spread":1000}]}' > %t/noisy.json
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --compare=noisy.json | FileCheck %s --check-prefix=NOISE
+; RUN: echo '{"p3Bench":1,"benchmarks":[]}' > %t/empty.json
+; RUN: cd %t && %p3-project bench --filter=Shout --time=0.02 --count=3 --compare=empty.json | FileCheck %s --check-prefix=NEW
+; RUN: cd %t && not %p3-project bench --compare=missing.json 2>&1 | FileCheck %s --check-prefix=MISSING
+; RUN: cd %t && not %p3-project bench --compare=p3.json 2>&1 | FileCheck %s --check-prefix=OTHER
+; RUN: cd %t && not %p3-project bench --fail-above=5 2>&1 | FileCheck %s --check-prefix=ALONE
+
+; SAVE:   shoutbench.ShoutShort
+; SAVED:  {"benchmarks":[{"file":"{{.*}}","iterations":{{[0-9]+}},"line":5,"name":"shoutbench.ShoutShort","ns":{{.*}}"p3Bench":1,"passed":1}
+; FASTER:      bench before now change
+; FASTER-NEXT: shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} -100.0%
+; FASTER-NOT:  slower
+; SLOWER:      shoutbench.ShoutShort 0.00 ns {{[0-9.]+}} {{ns|us}} +{{[0-9]+}}.{{[0-9]}}%
+; SLOWER-NEXT: p3 bench: 1 slower by more than 5%
+; JSON: {"benchmarks":[{"before":0.001,"change":{{[0-9]+\.[0-9]}},"file":{{.*}},"status":"ok","verdict":"slower"}]
+; NOISE:  shoutbench.ShoutShort 1.00 ms {{[0-9.]+}} {{ns|us}} ~ (within noise)
+; NEW:    shoutbench.ShoutShort - {{[0-9.]+}} {{ns|us}} new
+; MISSING: p3: error: cannot read 'missing.json'
+; OTHER:   p3: error: 'p3.json' is not a result of 'p3 bench'
+; ALONE:   p3: error: --fail-above needs --compare=FILE

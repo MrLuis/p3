@@ -2557,6 +2557,7 @@ end.
 
 ```
 p3 bench [--list] [--filter=TEXT] [--json] [--time=SECONDS] [--count=N]
+         [--save=FILE] [--compare=FILE] [--fail-above=PERCENT]
          [-O level] [-I dir]... [<file|directory>...]
 ```
 
@@ -2585,6 +2586,22 @@ Keep(Sqrt(Opaque(2.0)));
 
 A call of the procedure itself costs a nanosecond or so, which counts in the
 time: put a loop inside a benchmark of something that small.
+
+**Did my change help?** Save the times before it, and compare after it:
+
+```
+$ p3 bench --save=before.json
+  ... change the code ...
+$ p3 bench --compare=before.json
+bench                       before        now  change
+parsebench.ParseSmall       182 ns     151 ns  -17.0%
+parsebench.ParseLarge      4.31 ms    4.33 ms  ~ (within noise)
+```
+
+A difference within three times the larger spread of the two, or within 2%, is
+called noise. `--fail-above=P` exits with status 1 if a benchmark is more than
+P percent slower, beyond the noise. Compare runs made on the same machine;
+timings of shared CI runners vary too much for this.
 
 ### Reporting on a compilation: `--verbose`
 
