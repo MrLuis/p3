@@ -2224,6 +2224,17 @@ void Checker::checkContracts(RoutineDecl *R, bool Ensures){
     InContract = true;
     Type *T = check(C.Cond);
     InContract = false;
+    if (C.Modifies) {
+      auto *N = llvm::dyn_cast<NameRefExpr>(C.Cond);
+      auto *V =
+          N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
+      if (!T->isError() && (!V || N->getWith() || V->isParam() ||
+                            V->getOwner() == R || V == R->getResultVar()))
+        Diags.error(C.Cond->getBeginLoc(),
+                    "'modifies' names variables declared outside the routine",
+                    {C.Cond->getRange()});
+      continue;
+    }
     if (!T->isError() && !T->isBoolean())
       Diags.error(C.Cond->getBeginLoc(),
                   std::string("'") + (Ensures ? "ensures" : "requires") +

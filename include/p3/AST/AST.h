@@ -2314,11 +2314,13 @@ enum class TObjectMethod : unsigned char {
 /// its heading in the class; its implementation is a redeclaration.
 class RoutineDecl final : public Decl {
 public:
-  /// `requires E;` or `ensures E;` after a routine's heading.
+  /// `requires E;`, `ensures E;` or `modifies a, b;` after a routine's
+  /// heading. A `modifies` clause is one entry for each name (Cond).
   struct Contract {
     bool Ensures;
     SourceLocation Loc; ///< of the word
     Expr *Cond;
+    bool Modifies = false;
   };
 
 private:

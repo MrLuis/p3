@@ -1653,14 +1653,25 @@ bool Parser::parseInvalidatesClause(llvm::SmallVectorImpl<Identifier> &Names) {
 /// At `requires E;` or `ensures E;` (Turbo/FPC modes; not reserved words).
 bool Parser::atContract() {
   return LangOpts.Mode != LangMode::ISO &&
-         (isIdentifierNamed("requires") || isIdentifierNamed("ensures")) &&
+         (isIdentifierNamed("requires") || isIdentifierNamed("ensures") ||
+          isIdentifierNamed("modifies")) &&
          !peekToken().isOneOf(tok::colon, tok::comma, tok::equal);
 }
 
 bool Parser::parseContract(
     llvm::SmallVectorImpl<RoutineDecl::Contract> &Contracts) {
   bool Ensures = isIdentifierNamed("ensures");
+  bool Modifies = isIdentifierNamed("modifies");
   SourceLocation L = consumeToken();
+  if (Modifies) {
+    do {
+      Expr *Name = parseExpression();
+      if (!Name)
+        return false;
+      Contracts.push_back({false, L, Name, true});
+    } while (tryConsume(tok::comma));
+    return expect(tok::semi, "after the 'modifies' clause");
+  }
   InEnsures = Ensures;
   Expr *Cond = parseExpression();
   InEnsures = false;
@@ -1855,7 +1866,10 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   // (a contract is checked in the body: on a heading alone, it would be lost)
   auto NoContracts = [&] {
     for (const RoutineDecl::Contract &C : Contracts)
-      Diags.error(C.Loc, std::string("'") + (C.Ensures ? "ensures" : "requires") +
+      Diags.error(C.Loc, std::string("'") +
+                             (C.Modifies  ? "modifies"
+                              : C.Ensures ? "ensures"
+                                          : "requires") +
                              "' is only allowed where the routine has its body");
     Contracts.clear();
   };
@@ -2038,7 +2052,9 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
     if (atContract()) {
       llvm::SmallVector<RoutineDecl::Contract, 1> Lost;
       SourceLocation L = Tok.getLocation();
-      std::string Word = isIdentifierNamed("ensures") ? "ensures" : "requires";
+      std::string Word = isIdentifierNamed("ensures")    ? "ensures"
+                         : isIdentifierNamed("modifies") ? "modifies"
+                                                         : "requires";
       if (!parseContract(Lost))
         return nullptr;
       Diags.error(L, "'" + Word +

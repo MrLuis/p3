@@ -1,0 +1,86 @@
+; Calls: the callee's requires must hold, what it changes is forgotten, and
+; its ensures are taken to hold.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify %t/calls.pas | FileCheck %s
+; RUN: %p3-project --mode=objfpc %t/calls.pas -o %t/calls && %t/calls
+; RUN: not %p3-project --mode=objfpc %t/bad.pas -o %t/bad 2>&1 | FileCheck %s --check-prefix=BAD
+
+; CHECK: proved   Withdraw (3 checks)
+; CHECK: proved   Right (2 checks)
+; CHECK: failed   Wrong: requires of Withdraw (line {{[0-9]+}})
+; CHECK: proved   Count
+; CHECK: proved   Keeps
+; CHECK: failed   Loses: ensures
+; CHECK: assumed: the contract of Count holds
+; CHECK: assumed: the contract of Withdraw holds
+
+; BAD: error: 'modifies' names variables declared outside the routine
+
+;--- calls.pas
+program calls;
+var total, other: Integer;
+
+procedure Withdraw(var Balance: Integer; Amount: Integer);
+  requires (Amount > 0) and (Amount <= Balance);
+  ensures Balance = old(Balance) - Amount;
+begin
+  Balance := Balance - Amount;
+end;
+
+function Right: Integer;
+  ensures Result = 60;
+var b: Integer;
+begin
+  b := 100;
+  Withdraw(b, 40);
+  Right := b;
+end;
+
+function Wrong: Integer;
+var b: Integer;
+begin
+  b := 10;
+  Withdraw(b, 40);
+  Wrong := b;
+end;
+
+procedure Count;
+  modifies total;
+  requires (total >= 0) and (total < 100);
+  ensures total = old(total) + 1;
+begin
+  total := total + 1;
+end;
+
+procedure Keeps;
+  modifies total;
+  requires (total = 0) and (other = 5);
+  ensures (total = 2) and (other = 5);
+begin
+  Count;
+  Count;
+end;
+
+procedure Silent;
+begin
+  other := 0;
+end;
+
+procedure Loses;
+  requires other = 5;
+  ensures other = 5;
+begin
+  Silent;
+end;
+
+begin
+end.
+;--- bad.pas
+program bad;
+procedure P(a: Integer);
+  modifies a;
+begin
+end;
+begin
+end.

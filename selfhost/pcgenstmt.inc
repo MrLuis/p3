@@ -2078,7 +2078,7 @@ begin
   for i := 0 to r^.contracts.count - 1 do
   begin
     c := PContract(listGet(r^.contracts, i));
-    if (c^.isEnsures <> isEnsures) or
+    if (c^.isEnsures <> isEnsures) or c^.isModifies or
        not checkEnabled(swContracts, c^.loc, genContracts) then
       continue;
     setDebugLoc(c^.loc);

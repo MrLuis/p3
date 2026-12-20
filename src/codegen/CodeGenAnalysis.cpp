@@ -3398,7 +3398,7 @@ void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
 /// (objfpc) or a runtime error when false, naming the routine and the line.
 void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
   for (const RoutineDecl::Contract &C : R->getContracts()) {
-    if (C.Ensures != Ensures || !contractsOn(C.Loc))
+    if (C.Ensures != Ensures || C.Modifies || !contractsOn(C.Loc))
       continue;
     setDebugLoc(C.Loc);
     llvm::Value *Cond = visitExpr(C.Cond);

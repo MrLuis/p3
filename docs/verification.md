@@ -39,9 +39,30 @@ A routine without `requires` is checked for every value of its parameters, so
 
 Numbers, Booleans, characters and enumerations; `:=`, `if`, `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Succ`, `Pred`, `Assert`; `requires`,
-`ensures`, `old`. Anything else makes its routine `unknown`; nothing is
+`ensures`, `old`, `modifies`; calls of procedures and functions. Anything else makes its routine `unknown`; nothing is
 skipped silently. That includes an operator mixing a `QWord` with a signed
 number, which compiled code does as unsigned.
+
+## Calls
+
+A call is not followed into the routine. Its `requires` must hold at the call;
+then what it may change is forgotten and its `ensures` are taken to be true.
+So a routine is only as well known as its contract, and each contract relied
+on is listed under `assumed` (it is proved where its own routine is).
+
+A routine without a `modifies` clause may change any global. With one, it
+changes only those named (and its `var` parameters), which `verify` also
+checks:
+
+```pascal
+procedure Count;
+  modifies Total;
+  requires Total < 100;
+  ensures Total = old(Total) + 1;
+```
+
+Not supported yet: methods, procedural values, a global passed as a `var`
+argument, and calls inside contracts.
 
 ## Options
 

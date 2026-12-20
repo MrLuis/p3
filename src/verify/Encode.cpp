@@ -18,6 +18,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include <set>
 
 using namespace p3;
 using namespace p3::verify;
@@ -160,7 +161,27 @@ class Encoder {
   llvm::StringMap<unsigned> Counters; ///< names declared
   bool UsesNonLocals = false, HasVarParams = false;
 
+  /// While a clause of a callee's contract is encoded: what its parameters
+  /// and result stand for (and, under old(), at the call).
+  llvm::DenseMap<const VarDecl *, std::string> Bound, OldBound;
+  State OldState;
+  bool Quiet = false;      ///< no checks: the clause is only assumed
+  bool InClause = false;   ///< a contract's: calls are not encoded in it
+  bool InEnsures = false, InOld = false;
+  std::set<unsigned> ParamsRead; ///< value parameters the ensures name
+  std::vector<std::string> Trusted; ///< routines whose contracts are used
+
 public:
+  /// A call may have changed any variable: those of the routine must all be
+  /// known before it (run again with Met, Preload).
+  bool ChangesAll = false;
+  std::vector<VarDecl *> Preload;
+  std::vector<VarDecl *> met() const {
+    std::vector<VarDecl *> Ds;
+    for (const Var &V : Vars)
+      Ds.push_back(V.D);
+    return Ds;
+  }
   Encoder(const SourceManager &SM, const CheckDirectives &Directives,
           const LangOptions &LangOpts, const Options &Opts, Routine &R,
           RoutineDecl *Cur)
@@ -195,8 +216,8 @@ private:
   }
 
   void check(const std::string &Goal, const std::string &Message,
-             SourceLocation L) {
-    if (failed() || Path == "false")
+             SourceLocation L, bool AssumeIt = true) {
+    if (failed() || Path == "false" || Quiet)
       return;
     PresumedLoc P = SM.getPresumedLoc(L);
     Obligation O;
@@ -211,7 +232,8 @@ private:
     R.Obligations.push_back(std::move(O));
     std::string Term = C.Text;
     R.Commands.push_back(std::move(C));
-    assume(Term);
+    if (AssumeIt)
+      assume(Term);
   }
 
   bool overflowChecks(SourceLocation L) const {
@@ -279,18 +301,65 @@ private:
     setCurrent(I, C);
   }
 
-  /// Stores Term, a value of type From, in the variable.
-  void store(unsigned I, std::string Term, const Values &From,
-             SourceLocation L) {
-    const Values &To = Vars[I].V;
+  /// Term, a value of type From, as one of type To: checked, or wrapped.
+  std::string convert(const std::string &Term, const Values &From,
+                      const Values &To, SourceLocation L) {
     if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max)) {
       if (wraps(L) && To.Bits)
-        Term = wrap(Term, To);
-      else
-        check(within(Term, To), "value out of range", L);
+        return wrap(Term, To);
+      check(within(Term, To), "value out of range", L);
     }
-    assign(I, Term);
+    return Term;
   }
+
+  /// A routine with a modifies clause changes nothing outside it that the
+  /// clause does not name.
+  void mayModify(const VarDecl *D, SourceLocation L) {
+    if (D->getOwner() == Cur)
+      return;
+    bool Any = false;
+    for (const RoutineDecl::Contract &C : Cur->getContracts())
+      if (C.Modifies) {
+        Any = true;
+        if (llvm::cast<NameRefExpr>(C.Cond)->getDecl() == D)
+          return;
+      }
+    if (Any)
+      check("false",
+            "changes '" + D->getName().Spelling.str() +
+                "', which the modifies clause does not name",
+            L, false);
+  }
+
+  /// Stores Term, a value of type From, in the variable.
+  void store(unsigned I, const std::string &Term, const Values &From,
+             SourceLocation L) {
+    mayModify(Vars[I].D, L);
+    assign(I, convert(Term, From, Vars[I].V, L));
+  }
+
+  /// The variable has some value of its type from here on.
+  void forget(unsigned I, bool Out = false) {
+    if (Path == "false")
+      return;
+    // (a local, or an out parameter, may hold any bits yet if the callee did
+    // not assign it)
+    Values Range = Vars[I].V;
+    const VarDecl *D = Vars[I].D;
+    if (Range.Sort == "Int" && Range.Bits == 0 &&
+        (Out || (D->getOwner() == Cur && !D->isParam())))
+      Range = integerValues(64, true);
+    std::string Old = current(I);
+    std::string C = declare(Vars[I].D->getName().Name.str(), Vars[I].V.Sort);
+    if (Vars[I].V.Sort == "Int")
+      assume(within(C, Range));
+    if (Path != "true") // (as it was where the call is not made)
+      assume(app("=>", app("not", Path), app("=", C, Old)));
+    setCurrent(I, C);
+  }
+
+  std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
+                     SourceLocation L);
 
   /// An arithmetic result in V's type: checked, or wrapped.
   std::string result(const std::string &Term, const Values &V,
@@ -331,6 +400,9 @@ std::string Encoder::expr(Expr *E) {
   }
   if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
     Decl *D = N->getDecl();
+    if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(D);
+        F && !N->getWith() && !valuesOf(E->getType()).Sort.empty())
+      return invoke(F, {}, E->getBeginLoc());
     if (auto *C = llvm::dyn_cast_or_null<ConstDecl>(D)) {
       const ConstValue &V = C->getValue();
       if (V.K == ConstValue::Ordinal && !valuesOf(E->getType()).Sort.empty()) {
@@ -340,8 +412,15 @@ std::string Encoder::expr(Expr *E) {
       }
     }
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D); V && !N->getWith()) {
+      if (auto It = Bound.find(V); It != Bound.end())
+        return It->second;
       int I = variable(V, E->getBeginLoc());
-      return I < 0 ? "0" : current(static_cast<unsigned>(I));
+      if (I < 0)
+        return "0";
+      if (InEnsures && !InOld && V->getOwner() == Cur &&
+          V->getVarKind() == VarDecl::ValueParam)
+        ParamsRead.insert(static_cast<unsigned>(I));
+      return current(static_cast<unsigned>(I));
     }
     unsupported("'" + N->getName().Spelling.str() + "'", E->getBeginLoc());
     return "0";
@@ -361,11 +440,16 @@ std::string Encoder::unary(UnaryExpr *E) {
     unsupported("a user-defined operator", E->getBeginLoc());
     return "0";
   }
-  if (E->getOp() == UnaryOp::Old) { // at the start
-    State Saved;
-    std::swap(Saved, Now);
+  if (E->getOp() == UnaryOp::Old) { // at the start (of a callee: the call)
+    State Saved = Now;
+    Now = OldState;
+    Bound.swap(OldBound);
+    bool Was = InOld;
+    InOld = true;
     std::string V = expr(E->getOperand());
-    std::swap(Saved, Now);
+    InOld = Was;
+    Bound.swap(OldBound);
+    Now = Saved;
     return V;
   }
   std::string V = expr(E->getOperand());
@@ -471,7 +555,160 @@ std::string Encoder::binary(BinaryExpr *E) {
   return "0";
 }
 
+std::string Encoder::invoke(RoutineDecl *Written,
+                            llvm::ArrayRef<Expr *> Args, SourceLocation L) {
+  RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
+  std::string Name = Written->getName().Spelling.str();
+  llvm::ArrayRef<VarDecl *> Params = F->getParams();
+  if (InClause) {
+    unsupported("a call in a contract", L);
+    return "0";
+  }
+  if (F->getClass() || F->getClassName().isValid() || F->isAsync() ||
+      F->isIterator() || F->isVarArgs() || Args.size() != Params.size()) {
+    unsupported("a call of '" + Name + "'", L);
+    return "0";
+  }
+  llvm::DenseMap<const VarDecl *, std::string> Values_;
+  std::vector<std::pair<const VarDecl *, unsigned>> ByVar;
+  for (size_t K = 0; K < Args.size(); ++K) {
+    const VarDecl *P = Params[K];
+    Values PV = valuesOf(P->getType());
+    Expr *A = Args[K];
+    if (P->isConstRefParam()) { // (another name for a variable)
+      unsupported("a constref parameter", A->getBeginLoc());
+      return "0";
+    }
+    if (PV.Sort.empty()) {
+      unsupported("an argument of this type", A->getBeginLoc());
+      return "0";
+    }
+    if (P->isVarParam()) {
+      int I = target(A);
+      if (I < 0)
+        return "0";
+      const VarDecl *D = Vars[static_cast<unsigned>(I)].D;
+      if (D->getOwner() != Cur || D->isTypedConst()) {
+        unsupported("passing the global '" + D->getName().Spelling.str() +
+                        "' as a var parameter",
+                    A->getBeginLoc());
+        return "0";
+      }
+      // (a nested routine reaches it by its own name too)
+      if (D->isCaptured() && F->getParent()) {
+        unsupported("passing '" + D->getName().Spelling.str() +
+                        "', which the routine also sees, as a var parameter",
+                    A->getBeginLoc());
+        return "0";
+      }
+      for (auto &[Other, J] : ByVar)
+        if (J == static_cast<unsigned>(I)) {
+          unsupported("the same variable for two var parameters",
+                      A->getBeginLoc());
+          return "0";
+        }
+      ByVar.push_back({P, static_cast<unsigned>(I)});
+    } else {
+      std::string V = expr(A);
+      if (failed())
+        return "0";
+      Values_[P] = convert(V, valuesOf(A->getType()), PV, A->getBeginLoc());
+    }
+  }
+  for (auto &[P, I] : ByVar)
+    Values_[P] = current(I);
+
+  auto Clause = [&](const RoutineDecl::Contract &C) {
+    Quiet = InClause = true;
+    Bound = Values_;
+    std::string Goal = expr(C.Cond);
+    Bound.clear();
+    Quiet = InClause = false;
+    return Goal;
+  };
+  std::vector<const RoutineDecl::Contract *> Changes;
+  bool Promises = false;
+  for (const RoutineDecl::Contract &C : F->getContracts()) {
+    if (C.Modifies) {
+      Changes.push_back(&C);
+    } else if (C.Ensures) {
+      Promises = true;
+    } else {
+      std::string Goal = Clause(C);
+      if (failed())
+        return "0";
+      check(Goal,
+            "requires of " + Name + " (line " +
+                std::to_string(SM.getPresumedLoc(C.Loc).Line) + ")",
+            L);
+    }
+  }
+
+  // What the routine changes.
+  State Before = Now;
+  llvm::DenseMap<const VarDecl *, std::string> Passed = Values_;
+  for (const RoutineDecl::Contract *C : Changes) {
+    auto *D = llvm::cast<VarDecl>(
+        llvm::cast<NameRefExpr>(C->Cond)->getDecl());
+    int I = variable(D, L);
+    if (I < 0)
+      return "0";
+    mayModify(D, L);
+    forget(static_cast<unsigned>(I));
+  }
+  if (Changes.empty()) { // anything outside it
+    ChangesAll = true;
+    for (unsigned I = 0; I < Vars.size(); ++I) {
+      const VarDecl *D = Vars[I].D;
+      if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
+          D->isTypedConst())
+        forget(I);
+    }
+    if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
+          return C.Modifies;
+        }))
+      check("false",
+            "calls '" + Name + "', which has no modifies clause", L, false);
+  }
+  for (auto &[P, I] : ByVar) {
+    forget(I, P->isOutParam());
+    Values_[P] = current(I);
+  }
+
+  std::string Result;
+  if (F->isFunction()) {
+    Values V = valuesOf(F->getResultType());
+    if (V.Sort.empty()) {
+      unsupported("the result of '" + Name + "'", L);
+      return "0";
+    }
+    Result = declare(F->getName().Name.str(), V.Sort);
+    if (V.Sort == "Int")
+      assume(within(Result, V));
+    if (F->getResultVar())
+      Values_[F->getResultVar()] = Result;
+  }
+  for (const RoutineDecl::Contract &C : F->getContracts()) {
+    if (!C.Ensures || Path == "false")
+      continue;
+    OldState = Before;
+    OldBound = Passed;
+    std::string Goal = Clause(C);
+    OldState.clear();
+    OldBound.clear();
+    if (failed())
+      return "0";
+    assume(implies(Path, Goal));
+  }
+  if ((Promises || !Changes.empty()) && !llvm::is_contained(Trusted, Name))
+    Trusted.push_back(Name);
+  return Result;
+}
+
 std::string Encoder::call(CallExpr *E) {
+  if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(E->getDecl());
+      F && !E->getWith())
+    return invoke(F, E->getArgs(), E->getBeginLoc());
   auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(E->getDecl());
   if (!B || E->getArgs().size() != 1) {
     unsupported("a call of '" + E->getCallee().Spelling.str() + "'",
@@ -535,16 +772,31 @@ int Encoder::target(Expr *E) {
 void Encoder::ensures(SourceLocation L) {
   if (Opts.ChecksOnly)
     return;
+  ParamsRead.clear();
   for (const RoutineDecl::Contract &C : Cur->getContracts()) {
     if (!C.Ensures)
       continue;
+    InEnsures = InClause = true;
     std::string Goal = expr(C.Cond);
+    InEnsures = InClause = false;
     PresumedLoc P = SM.getPresumedLoc(C.Loc);
     check(Goal, "ensures (line " + std::to_string(P.Line) + ")", L);
   }
+  // A caller puts its argument where an ensures names a value parameter.
+  for (unsigned I : ParamsRead)
+    if (current(I) != Vars[I].Initial)
+      check(app("=", current(I), Vars[I].Initial),
+            "value parameter '" + Vars[I].D->getName().Spelling.str() +
+                "' is changed, and an ensures names it",
+            L);
 }
 
 void Encoder::call(ProcCallStmt *S) {
+  if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(S->getDecl());
+      F && !S->getWith()) {
+    invoke(F, S->getArgs(), S->getBeginLoc());
+    return;
+  }
   auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(S->getDecl());
   std::string Name = S->getCallee().Spelling.str();
   if (!B) {
@@ -588,6 +840,8 @@ void Encoder::call(ProcCallStmt *S) {
     int I = target(Args[0]);
     if (I < 0)
       return;
+    // (the variable first, as the compiled program reads it)
+    std::string Old = current(static_cast<unsigned>(I));
     std::string By = Args.size() > 1 ? expr(Args[1]) : "1";
     if (failed())
       return;
@@ -597,19 +851,19 @@ void Encoder::call(ProcCallStmt *S) {
       return;
     }
     if (Args.size() > 1 &&
-        unsignedWithSigned(To, current(static_cast<unsigned>(I)),
+        unsignedWithSigned(To, Old,
                            valuesOf(Args[1]->getType()), By)) {
       unsupported("'" + Name + "' of a QWord and a signed number", At);
       return;
     }
-    std::string N =
-        app(Up ? "+" : "-", current(static_cast<unsigned>(I)), By);
+    std::string N = app(Up ? "+" : "-", Old, By);
     // ({$Q-} alone leaves the range check of a narrower type)
     if (!overflowChecks(At) && To.Bits == 64)
       N = wrap(N, To);
     else
       check(within(N, To), std::string("overflow in ") + (Up ? "Inc" : "Dec"),
             At);
+    mayModify(Vars[static_cast<unsigned>(I)].D, At);
     assign(static_cast<unsigned>(I), N);
     return;
   }
@@ -714,6 +968,8 @@ void Encoder::run() {
     if (!valuesOf(P->getType()).Sort.empty())
       variable(P, Cur->getLocation());
   }
+  for (VarDecl *D : Preload)
+    variable(D, Cur->getLocation());
   // Locals with an initial value.
   for (Decl *D : Body->getDecls())
     if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->isInitializedVar()) {
@@ -732,7 +988,11 @@ void Encoder::run() {
     }
   for (const RoutineDecl::Contract &C : Cur->getContracts())
     if (!C.Ensures) {
+      if (C.Modifies)
+        continue;
+      InClause = true;
       std::string Cond = expr(C.Cond);
+      InClause = false;
       if (failed())
         return;
       assume(implies(Path, Cond));
@@ -748,6 +1008,8 @@ void Encoder::run() {
     R.Assumptions.push_back("var parameters are different variables");
   if (UsesNonLocals)
     R.Assumptions.push_back("no other thread changes globals");
+  for (const std::string &Name : Trusted)
+    R.Assumptions.push_back("the contract of " + Name + " holds");
 }
 
 struct Walker {
@@ -781,7 +1043,16 @@ struct Walker {
       if (Written->getClassName().isValid())
         Name = Written->getClassName().Spelling.str() + "." + Name;
       Routine &R = add(Name, Written->getLocation());
-      Encoder(SM, Directives, LangOpts, Opts, R, F).run();
+      Encoder First(SM, Directives, LangOpts, Opts, R, F);
+      First.run();
+      if (First.ChangesAll && R.Unsupported.empty()) {
+        R.Commands.clear();
+        R.Obligations.clear();
+        R.Assumptions.clear();
+        Encoder Again(SM, Directives, LangOpts, Opts, R, F);
+        Again.Preload = First.met();
+        Again.run();
+      }
       if (!R.Unsupported.empty()) {
         R.Commands.clear();
         R.Obligations.clear();

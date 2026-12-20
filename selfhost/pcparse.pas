@@ -1954,7 +1954,8 @@ end;
 function atContract: boolean;
 begin
   atContract := (mode <> lmISO) and
-                (isIdentifierNamed('requires') or isIdentifierNamed('ensures')) and
+                (isIdentifierNamed('requires') or isIdentifierNamed('ensures') or
+                 isIdentifierNamed('modifies')) and
                 not (peekKind in [tkColon, tkComma, tkEqual]);
 end;
 
@@ -1962,9 +1963,27 @@ function parseContract(var contracts: TPtrList): boolean;
 var
   c: PContract;
   word: string;
+  wordLoc: TLoc;
 begin
   parseContract := false;
+  if isIdentifierNamed('modifies') then
+  begin
+    wordLoc := consumeToken;
+    repeat
+      new(c);
+      c^.isEnsures := false;
+      c^.isModifies := true;
+      c^.loc := wordLoc;
+      c^.cond := parseExpression;
+      if c^.cond = nil then
+        exit;
+      listAdd(contracts, c);
+    until not tryConsume(tkComma);
+    parseContract := expect(tkSemi, 'after the ''modifies'' clause');
+    exit;
+  end;
   new(c);
+  c^.isModifies := false;
   c^.isEnsures := isIdentifierNamed('ensures');
   c^.loc := consumeToken;
   inEnsures := c^.isEnsures;
@@ -1981,7 +2000,9 @@ end;
 
 procedure contractError(c: PContract);
 begin
-  if c^.isEnsures then
+  if c^.isModifies then
+    diagError(c^.loc, '''modifies'' is only allowed where the routine has its body')
+  else if c^.isEnsures then
     diagError(c^.loc, '''ensures'' is only allowed where the routine has its body')
   else
     diagError(c^.loc, '''requires'' is only allowed where the routine has its body');
