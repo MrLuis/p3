@@ -12,7 +12,7 @@ unit pclsp;
 
 interface
 
-uses pcsys, pcutil, pcjson, pcpos, pcproject, pcindex, pclex;
+uses pcsys, pcutil, pcjson, pcpos, pcproject, pcindex, pclex, pcrefactor;
 
 type
   PInputs = ^TInputs;
@@ -3225,14 +3225,16 @@ begin
 end;
 
 { Quick fixes: from the diagnostics the client sends back (their messages),
-  over the text as it is. Each is one edit to the file. }
+  over the text as it is. Each is one edit to the file. Class completion
+  (pcrefactor), from the type or method body at the range, or as a quick fix. }
 function codeActions(params: PJVal): PJVal;
 var
-  res, td, ctx, diags, dv, rg, dm, act, edit, ch_, chs, ds: PJVal;
-  path, uri, t, msg, name, rest, line_, tl: string;
+  res, td, ctx, diags, dv, rg, dm, act, edit, ch_, chs, ds, only, kept: PJVal;
+  path, uri, t, msg, name, rest, line_, tl, completed, kind: string;
   doc: PDoc;
-  i, q, endq, ms, k, lb, le, atOff: longint;
+  i, q, endq, ms, k, lb, le, atOff, nDiags: longint;
   b, e, at: TPosition;
+  keep: boolean;
 
   function posIn(p: PJVal): TPosition;
   var
@@ -3272,9 +3274,53 @@ var
     jAdd(res, a2);
   end;
 
+  { class completion: its edits, in one action; once for each type }
+  procedure completion(cc: PClassCompletion; diag: PJVal);
+  var
+    a2, lst, ed, rr, cs: PJVal;
+    j: longint;
+    te: PTextEdit;
+  begin
+    if cc = nil then
+      exit;
+    if pos('|' + lowerStr(cc^.className) + '|', completed) > 0 then
+      exit;
+    completed := completed + lowerStr(cc^.className) + '|';
+    lst := jArr;
+    for j := 0 to cc^.edits.count - 1 do
+    begin
+      te := PTextEdit(listGet(cc^.edits, j));
+      ed := jObj;
+      rr := jObj;
+      jSet(rr, 'start', posJson(posOf(t, te^.b)));
+      jSet(rr, 'end', posJson(posOf(t, te^.e)));
+      jSet(ed, 'range', rr);
+      jSet(ed, 'newText', jStr(te^.newText));
+      jAdd(lst, ed);
+    end;
+    cs := jObj;
+    jSet(cs, uri, lst);
+    a2 := jObj;
+    jSet(a2, 'title', jStr('Complete class ''' + cc^.className + ''''));
+    if diag <> nil then
+    begin
+      jSet(a2, 'kind', jStr('quickfix'));
+      ds := jArr;
+      jAdd(ds, diag);
+      jSet(a2, 'diagnostics', ds);
+    end
+    else
+      jSet(a2, 'kind', jStr('refactor.rewrite'));
+    rr := jObj;
+    jSet(rr, 'changes', cs);
+    jSet(a2, 'edit', rr);
+    jAdd(res, a2);
+  end;
+
 begin
   res := jArr;
   codeActions := res;
+  completed := '|';
   td := jGet(params, 'textDocument');
   ctx := jGet(params, 'context');
   if not jIsKind(td, jkObject) or not jIsKind(ctx, jkObject) then
@@ -3286,10 +3332,13 @@ begin
     exit;
   doc := findDoc(keyOf(path));
   diags := jGet(ctx, 'diagnostics');
-  if (doc = nil) or not jIsKind(diags, jkArray) then
+  if doc = nil then
     exit;
   t := doc^.text;
-  for i := 0 to jCount(diags) - 1 do
+  nDiags := 0;
+  if jIsKind(diags, jkArray) then
+    nDiags := jCount(diags);
+  for i := 0 to nDiags - 1 do
   begin
     dv := PJVal(listGet(diags^.items, i));
     rg := jGet(dv, 'range');
@@ -3299,6 +3348,22 @@ begin
     b := posIn(jGet(rg, 'start'));
     e := posIn(jGet(rg, 'end'));
     msg := jAsString(jGet(dv, 'message'), '');
+    { "method 'C.M' is declared but never implemented", "class 'C' has no method 'M'" }
+    if (copy(msg, 1, 8) = 'method ''') and (length(msg) > 43) and
+       (copy(msg, length(msg) - 34, 35) = ''' is declared but never implemented') then
+    begin
+      rest := copy(msg, 9, length(msg) - 43);
+      q := length(rest);
+      while (q > 0) and (rest[q] <> '.') do
+        q := q - 1;
+      if q > 0 then
+        completion(completeClassNamed(t, copy(rest, 1, q - 1)), dv);
+    end;
+    if (copy(msg, 1, 7) = 'class ''') and (findText(msg, ''' has no method ''', 0) >= 0) then
+    begin
+      rest := copy(msg, 8, length(msg));
+      completion(completeClassNamed(t, copy(rest, 1, findChar(rest, '''', 0))), dv);
+    end;
     { "...; did you mean 'name'?" }
     q := findText(msg, 'did you mean ''', 0);
     if q >= 0 then
@@ -3396,6 +3461,34 @@ begin
       end;
     end;
   end;
+  { from the type declaration, or a method body, at the start of the range }
+  rg := jGet(params, 'range');
+  if jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and (length(t) > 0) then
+  begin
+    b := posIn(jGet(rg, 'start'));
+    completion(completeClassAt(t, offsetAt(PCharArray(@t[1]), length(t), b, utf16)), nil);
+  end;
+  { what the client asked for (context.only): a kind or its subkinds }
+  only := jGet(ctx, 'only');
+  if jIsKind(only, jkArray) then
+  begin
+    kept := jArr;
+    for i := 0 to jCount(res) - 1 do
+    begin
+      act := PJVal(listGet(res^.items, i));
+      kind := jAsString(jGet(act, 'kind'), '');
+      keep := false;
+      for k := 0 to jCount(only) - 1 do
+      begin
+        name := jAsString(PJVal(listGet(only^.items, k)), '');
+        if (kind = name) or (copy(kind, 1, length(name) + 1) = name + '.') then
+          keep := true;
+      end;
+      if keep then
+        jAdd(kept, act);
+    end;
+    codeActions := kept;
+  end;
 end;
 
 function initializeResult(params: PJVal): PJVal;
@@ -3447,6 +3540,7 @@ begin
   c := jObj;
   jSet(c, 'codeActionKinds', jArr);
   jAdd(jGet(c, 'codeActionKinds'), jStr('quickfix'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.rewrite'));
   jSet(caps, 'codeActionProvider', c);
   c := jObj;
   jSet(c, 'legend', semanticTokensLegend);

@@ -128,6 +128,7 @@ add_library(p3LSP STATIC
   lsp/Index.cpp
   lsp/Navigate.cpp
   lsp/Positions.cpp
+  lsp/Refactor.cpp
   lsp/Server.cpp
   lsp/Transport.cpp
 )

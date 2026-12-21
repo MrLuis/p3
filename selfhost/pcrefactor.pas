@@ -1,0 +1,1125 @@
+{ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
+unit pcrefactor;
+{$H+} { strings of any length (DIALECT.md section 2) }
+{ Refactorings over a file's text, as src/lsp/Refactor.cpp does them (keep
+  the two in step): class completion. It reads the text with a scanner of its
+  own (tokens, with comments and strings skipped) rather than the parser: it
+  is wanted while the file has the errors it fixes, and its edits are text.
+
+  Class completion: the methods a class, object or record declares without a
+  body get one (begin end), after the class's last method body, else after
+  the last routine body below the type, else at the end of the implementation
+  section (a unit) or before the main block (a program); the method bodies of
+  the type without a declaration get one, at the end of the type. }
+
+interface
+
+uses pcutil;
+
+type
+  PTextEdit = ^TTextEdit;
+  TTextEdit = record
+    b, e: longint; { replace [b, e) of the text, byte offsets from 0 }
+    newText: string;
+  end;
+
+  PClassCompletion = ^TClassCompletion;
+  TClassCompletion = record
+    className: string; { as written }
+    edits: TPtrList;   { PTextEdit, in order }
+  end;
+
+{ The completion of the type declared at offset, or of the type of the method
+  body at offset; nil if there is none or nothing is missing. }
+function completeClassAt(const t: string; offset: longint): PClassCompletion;
+{ The same, for the type of that name (any case). }
+function completeClassNamed(const t, name: string): PClassCompletion;
+
+implementation
+
+const
+  tkIdent = 0;
+  tkSym = 1;
+  tkStr = 2;
+  tkNum = 3;
+
+type
+  PTok = ^TTok;
+  TTok = record
+    kind, b, e: longint;
+    s: string; { an identifier in lower case; a symbol }
+  end;
+
+  { a routine's heading, from its first word to the ';' after its last
+    directive }
+  PHeading = ^THeading;
+  THeading = record
+    valid: boolean;
+    b, e: longint;
+    sigEnd: longint;         { the end of the result type, the parameters or the name }
+    nameB, nameE: longint;   { the name, qualified, with generic arguments }
+    nParts: longint;         { the parts of the name }
+    owner: string;           { the parts before the last, lower case, '.' between }
+    last: string;            { the last part, lower case }
+    lastText: string;        { the last part as written }
+    nextTok: longint;        { the token after it }
+    isAbstract, isExternal, isForward: boolean;
+    needsBody: boolean;
+    key: string;             { the parameters' modes and types: tells overloads apart }
+    defaults: TPtrList;      { PTextEdit: default values, to leave out of a body }
+  end;
+
+  PTypeDecl = ^TTypeDecl;
+  TTypeDecl = record
+    name, low: string;
+    b, e: longint;   { from its name to after its end }
+    endTok: longint; { where its end is }
+    methods: TPtrList; { PHeading }
+  end;
+
+  PBody = ^TBody;
+  TBody = record
+    h: PHeading;
+    e: longint; { after its end; }
+  end;
+
+var
+  gT: string;
+  gToks: TPtrList;
+  gN: longint;
+  gSkip: longint; { in a branch left out: the conditionals open in it }
+  gSkipFrom: longint;
+  gSkipped: TPtrList; { PTextEdit: the branches left out, from else to after endif }
+  gTypes, gBodies: TPtrList;
+  gAnchor: longint;   { where bodies go when the type has none, or -1 }
+  gLastBody: longint; { the end of the last routine body before it }
+
+{ --- characters and tokens --- }
+
+function chAt(i: longint): char;
+begin
+  if (i < 0) or (i >= length(gT)) then
+    exit(#0);
+  chAt := gT[i + 1];
+end;
+
+function isLetter(c: char): boolean;
+begin
+  isLetter := ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or (c = '_');
+end;
+
+function isDigit(c: char): boolean;
+begin
+  isDigit := (c >= '0') and (c <= '9');
+end;
+
+function isWordChr(c: char): boolean;
+begin
+  isWordChr := isLetter(c) or isDigit(c);
+end;
+
+function isBlank(c: char): boolean;
+begin
+  isBlank := (c = ' ') or (c = #9) or (c = #10) or (c = #13) or (c = #11) or (c = #12);
+end;
+
+{ the offset of the first c at or after from, or -1 }
+function charFrom(c: char; from: longint): longint;
+var
+  i: longint;
+begin
+  for i := from to length(gT) - 1 do
+    if gT[i + 1] = c then
+      exit(i);
+  charFrom := -1;
+end;
+
+{ the offset of the first star-and-parenthesis at or after from, or -1 }
+function closeFrom(from: longint): longint;
+var
+  i: longint;
+begin
+  for i := from to length(gT) - 2 do
+    if (gT[i + 1] = '*') and (gT[i + 2] = ')') then
+      exit(i);
+  closeFrom := -1;
+end;
+
+procedure addTok(k, b, e: longint; const s: string);
+var
+  p: PTok;
+begin
+  if gSkip > 0 then
+    exit;
+  p := PTok(arenaAlloc(sizeof(TTok)));
+  p^.kind := k;
+  p^.b := b;
+  p^.e := e;
+  p^.s := s;
+  listAdd(gToks, p);
+end;
+
+function newEdit(b, e: longint; const s: string): PTextEdit;
+var
+  p: PTextEdit;
+begin
+  p := PTextEdit(arenaAlloc(sizeof(TTextEdit)));
+  p^.b := b;
+  p^.e := e;
+  p^.newText := s;
+  newEdit := p;
+end;
+
+{ a directive at i, the start of a comment that ends before close: of a
+  conditional section only the first branch is read, the others usually
+  repeat its structure }
+procedure directive(i, close: longint);
+var
+  j: longint;
+  d: string;
+begin
+  j := i + 2;
+  while isWordChr(chAt(j)) do
+    j := j + 1;
+  d := lowerStr(copy(gT, i + 3, j - i - 2));
+  if (d = 'ifdef') or (d = 'ifndef') or (d = 'if') or (d = 'ifopt') then
+  begin
+    if gSkip > 0 then
+      gSkip := gSkip + 1;
+  end
+  else if (d = 'else') or (d = 'elseif') then
+  begin
+    if gSkip = 0 then
+    begin
+      gSkip := 1;
+      gSkipFrom := i;
+    end;
+  end
+  else if (d = 'endif') or (d = 'ifend') then
+  begin
+    if gSkip > 0 then
+    begin
+      gSkip := gSkip - 1;
+      if gSkip = 0 then
+        listAdd(gSkipped, newEdit(gSkipFrom, close, ''));
+    end;
+  end;
+end;
+
+procedure tokenize;
+var
+  i, n, b, j, w: longint;
+  c: char;
+  two: string;
+begin
+  listInit(gToks);
+  listInit(gSkipped);
+  gSkip := 0;
+  n := length(gT);
+  i := 0;
+  while i < n do
+  begin
+    c := chAt(i);
+    if isBlank(c) then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    if c = '{' then
+    begin
+      j := charFrom('}', i);
+      if chAt(i + 1) = '$' then
+      begin
+        if j < 0 then
+          directive(i, n)
+        else
+          directive(i, j + 1);
+      end;
+      if j < 0 then i := n else i := j + 1;
+      continue;
+    end;
+    if (c = '(') and (chAt(i + 1) = '*') then
+    begin
+      j := closeFrom(i + 2);
+      if j < 0 then i := n else i := j + 2;
+      continue;
+    end;
+    if (c = '/') and (chAt(i + 1) = '/') then
+    begin
+      j := charFrom(#10, i);
+      if j < 0 then i := n else i := j;
+      continue;
+    end;
+    b := i;
+    if (c = '''') or (c = '#') then { a string, with the characters (#13) next to it }
+    begin
+      while (i < n) and ((chAt(i) = '''') or (chAt(i) = '#')) do
+      begin
+        i := i + 1;
+        if chAt(i - 1) = '#' then
+        begin
+          while (i < n) and (isWordChr(chAt(i)) or (chAt(i) = '$')) do
+            i := i + 1;
+        end
+        else
+        begin
+          while (i < n) and (chAt(i) <> '''') and (chAt(i) <> #10) do
+            i := i + 1;
+          if (i < n) and (chAt(i) = '''') then
+            i := i + 1;
+        end;
+      end;
+      addTok(tkStr, b, i, '');
+      continue;
+    end;
+    if (c = '`') or (((c = 'r') or (c = 'R')) and (chAt(i + 1) = '`')) then { a template string }
+    begin
+      if c = '`' then
+        j := charFrom('`', i + 1)
+      else
+        j := charFrom('`', i + 2);
+      if j < 0 then i := n else i := j + 1;
+      addTok(tkStr, b, i, '');
+      continue;
+    end;
+    if isLetter(c) or ((c = '&') and isLetter(chAt(i + 1))) then
+    begin
+      i := i + 1;
+      while (i < n) and isWordChr(chAt(i)) do
+        i := i + 1;
+      w := b;
+      if c = '&' then
+        w := b + 1;
+      addTok(tkIdent, b, i, lowerStr(copy(gT, w + 1, i - w)));
+      continue;
+    end;
+    if isDigit(c) or (c = '$') or (c = '%') or (c = '&') then
+    begin
+      i := i + 1;
+      while (i < n) and (isWordChr(chAt(i)) or ((chAt(i) = '.') and isDigit(chAt(i + 1))) or
+                         (((chAt(i) = '+') or (chAt(i) = '-')) and
+                          ((chAt(i - 1) = 'e') or (chAt(i - 1) = 'E')))) do
+        i := i + 1;
+      addTok(tkNum, b, i, '');
+      continue;
+    end;
+    two := copy(gT, i + 1, 2);
+    if (two = ':=') or (two = '<=') or (two = '>=') or (two = '<>') or (two = '..') or (two = '**') then
+    begin
+      addTok(tkSym, b, i + 2, two);
+      i := i + 2;
+    end
+    else
+    begin
+      addTok(tkSym, b, i + 1, c);
+      i := i + 1;
+    end;
+  end;
+  gN := gToks.count;
+end;
+
+function tok(i: longint): PTok;
+begin
+  tok := PTok(listGet(gToks, i));
+end;
+
+function tokIs(i: longint; const s: string): boolean;
+begin
+  if (i < 0) or (i >= gN) then
+    exit(false);
+  tokIs := tok(i)^.s = s;
+end;
+
+function isIdent(i: longint): boolean;
+begin
+  isIdent := (i >= 0) and (i < gN) and (tok(i)^.kind = tkIdent);
+end;
+
+function tokText(i: longint): string;
+begin
+  tokText := copy(gT, tok(i)^.b + 1, tok(i)^.e - tok(i)^.b);
+end;
+
+function isDirective(const s: string): boolean;
+begin
+  isDirective := (s = 'virtual') or (s = 'dynamic') or (s = 'override') or (s = 'abstract') or
+    (s = 'reintroduce') or (s = 'overload') or (s = 'static') or (s = 'inline') or
+    (s = 'final') or (s = 'message') or (s = 'cdecl') or (s = 'stdcall') or (s = 'register') or
+    (s = 'pascal') or (s = 'safecall') or (s = 'cppdecl') or (s = 'winapi') or
+    (s = 'deprecated') or (s = 'platform') or (s = 'experimental') or (s = 'unimplemented') or
+    (s = 'external') or (s = 'forward') or (s = 'assembler') or (s = 'nostackframe') or
+    (s = 'noreturn') or (s = 'varargs') or (s = 'export') or (s = 'iocheck') or
+    (s = 'vectorcall') or (s = 'mwpascal') or (s = 'compiletime') or (s = 'rtlproc');
+end;
+
+function isRoutineWord(const s: string): boolean;
+begin
+  isRoutineWord := (s = 'procedure') or (s = 'function') or (s = 'constructor') or
+    (s = 'destructor') or (s = 'operator');
+end;
+
+{ A routine heading starts at token i (not a procedural type, after ':', '=',
+  'of' or 'to'). }
+function routineAt(i: longint): boolean;
+begin
+  if not isIdent(i) then
+    exit(false);
+  if tokIs(i - 1, ':') or tokIs(i - 1, '=') or tokIs(i - 1, 'of') or tokIs(i - 1, 'to') then
+    exit(false);
+  if tok(i)^.s = 'class' then
+    exit(isIdent(i + 1) and isRoutineWord(tok(i + 1)^.s));
+  routineAt := isRoutineWord(tok(i)^.s);
+end;
+
+{ past the brackets that open at token i: ( and [, and < when angle }
+function skipBrackets(i: longint; angle: boolean): longint;
+var
+  depth: longint;
+  s: string;
+begin
+  depth := 0;
+  while i < gN do
+  begin
+    s := tok(i)^.s;
+    if (s = '(') or (s = '[') or (angle and (s = '<')) then
+      depth := depth + 1
+    else if (s = ')') or (s = ']') or (angle and (s = '>')) then
+      depth := depth - 1;
+    if depth = 0 then
+      exit(i + 1);
+    i := i + 1;
+  end;
+  skipBrackets := gN;
+end;
+
+{ the parameters between tokens b and e: their key and default values }
+procedure parameters(b, e: longint; h: PHeading);
+var
+  i, g, depth, names, k, typeEnd: longint;
+  mode, ty, piece: string;
+begin
+  i := b;
+  while i < e do
+  begin
+    g := i; { a group: [mode] names [: type [= default]] }
+    depth := 0;
+    while (g < e) and not ((depth = 0) and tokIs(g, ';')) do
+    begin
+      if tokIs(g, '(') or tokIs(g, '[') then
+        depth := depth + 1
+      else if tokIs(g, ')') or tokIs(g, ']') then
+        depth := depth - 1;
+      g := g + 1;
+    end;
+    mode := '';
+    if tokIs(i, 'var') or tokIs(i, 'const') or tokIs(i, 'out') or tokIs(i, 'constref') then
+    begin
+      mode := tok(i)^.s;
+      i := i + 1;
+    end;
+    names := 0;
+    while (i < g) and not tokIs(i, ':') do
+    begin
+      if isIdent(i) then
+        names := names + 1;
+      i := i + 1;
+    end;
+    ty := '';
+    if tokIs(i, ':') then
+    begin
+      typeEnd := 0;
+      depth := 0;
+      i := i + 1;
+      while i < g do
+      begin
+        if tokIs(i, '(') or tokIs(i, '[') then
+          depth := depth + 1
+        else if tokIs(i, ')') or tokIs(i, ']') then
+          depth := depth - 1
+        else if (depth = 0) and tokIs(i, '=') then
+        begin
+          listAdd(h^.defaults, newEdit(typeEnd, tok(g - 1)^.e, ''));
+          break;
+        end;
+        if (tok(i)^.kind = tkIdent) or (tok(i)^.kind = tkSym) then
+          piece := tok(i)^.s
+        else
+          piece := tokText(i);
+        if ty = '' then
+          ty := piece
+        else
+          ty := ty + ' ' + piece;
+        typeEnd := tok(i)^.e;
+        i := i + 1;
+      end;
+    end;
+    for k := 1 to names do
+      h^.key := h^.key + mode + ' ' + ty + ',';
+    i := g + 1;
+  end;
+end;
+
+function heading(i: longint): PHeading;
+var
+  h: PHeading;
+  p: PTok;
+  close_, depth: longint;
+  s: string;
+begin
+  h := PHeading(arenaAlloc(sizeof(THeading)));
+  listInit(h^.defaults);
+  heading := h;
+  h^.b := tok(i)^.b;
+  if tokIs(i, 'class') then
+    i := i + 1;
+  i := i + 1; { the keyword }
+  while i < gN do
+  begin
+    p := tok(i);
+    if (p^.kind = tkStr) or (p^.s = '(') or (p^.s = ';') or (p^.s = ':') then
+      break;
+    if h^.nParts = 0 then
+      h^.nameB := p^.b
+    else if h^.owner = '' then
+      h^.owner := h^.last
+    else
+      h^.owner := h^.owner + '.' + h^.last;
+    h^.nParts := h^.nParts + 1;
+    h^.last := p^.s;
+    h^.lastText := tokText(i);
+    h^.nameE := p^.e;
+    i := i + 1;
+    if (p^.kind = tkIdent) and tokIs(i, '<') then { generic arguments }
+    begin
+      i := skipBrackets(i, true);
+      h^.nameE := tok(i - 1)^.e;
+    end;
+    if not tokIs(i, '.') then
+      break;
+    i := i + 1;
+  end;
+  if h^.nParts = 0 then
+    exit;
+  h^.sigEnd := h^.nameE;
+  if tokIs(i, '(') then
+  begin
+    close_ := skipBrackets(i, false);
+    parameters(i + 1, close_ - 1, h);
+    i := close_;
+    h^.sigEnd := tok(i - 1)^.e;
+  end;
+  if tokIs(i, ':') then { the result type }
+  begin
+    depth := 0;
+    i := i + 1;
+    while i < gN do
+    begin
+      s := tok(i)^.s;
+      if (s = '(') or (s = '[') or (s = '<') then
+        depth := depth + 1
+      else if (s = ')') or (s = ']') or (s = '>') then
+        depth := depth - 1
+      else if (depth <= 0) and ((s = ';') or (s = '=') or isRoutineWord(s) or (s = 'begin')) then
+        break;
+      h^.sigEnd := tok(i)^.e;
+      i := i + 1;
+    end;
+  end;
+  if not tokIs(i, ';') then { not a heading: on to the next ';' }
+  begin
+    while (i < gN) and not tokIs(i, ';') do
+      i := i + 1;
+    h^.nextTok := i + 1;
+    exit;
+  end;
+  h^.e := tok(i)^.e;
+  i := i + 1;
+  while isIdent(i) and isDirective(tok(i)^.s) do
+  begin
+    h^.isAbstract := h^.isAbstract or (tok(i)^.s = 'abstract');
+    h^.isExternal := h^.isExternal or (tok(i)^.s = 'external');
+    h^.isForward := h^.isForward or (tok(i)^.s = 'forward');
+    depth := 0;
+    while i < gN do
+    begin
+      if tokIs(i, '(') or tokIs(i, '[') then
+        depth := depth + 1
+      else if tokIs(i, ')') or tokIs(i, ']') then
+        depth := depth - 1
+      else if (depth <= 0) and tokIs(i, ';') then
+        break;
+      i := i + 1;
+    end;
+    if i < gN then
+    begin
+      h^.e := tok(i)^.e;
+      i := i + 1;
+    end;
+  end;
+  h^.nextTok := i;
+  h^.valid := true;
+end;
+
+function maxOf(a, b: longint): longint;
+begin
+  if a > b then
+    exit(a);
+  maxOf := b;
+end;
+
+{ A type with members, closed by end, opens at token i: a record, an
+  object, a union, a class or interface type (not class; or class of). }
+function opensType(i: longint): boolean;
+var
+  s: string;
+  j: longint;
+begin
+  if not isIdent(i) then
+    exit(false);
+  s := tok(i)^.s;
+  if (s = 'record') or (s = 'object') then
+    exit(true);
+  if s = 'union' then
+    exit((tokIs(i - 1, '=') or tokIs(i - 1, ':')) and isIdent(i + 1));
+  if s = 'type' then
+    exit(tokIs(i - 1, '=') and tokIs(i + 1, 'helper'));
+  if ((s <> 'class') and (s <> 'interface')) or not tokIs(i - 1, '=') or tokIs(i + 1, 'of') then
+    exit(false);
+  j := i + 1;
+  if tokIs(j, '(') then
+    j := skipBrackets(j, false); { class(TBase); }
+  opensType := not tokIs(j, ';');
+end;
+
+{ A statement block of p3's closed by end opens at token i: unsafe, scope,
+  checked or unchecked (not reserved words: where a statement starts,
+  followed by a word that is not an operator). }
+function opensBlock(i: longint): boolean;
+var
+  s, nx: string;
+begin
+  s := tok(i)^.s;
+  if (s <> 'unsafe') and (s <> 'scope') and (s <> 'checked') and (s <> 'unchecked') then
+    exit(false);
+  if not ((i = 0) or tokIs(i - 1, ';') or tokIs(i - 1, 'begin') or tokIs(i - 1, 'do') or
+          tokIs(i - 1, 'then') or tokIs(i - 1, 'else') or tokIs(i - 1, 'repeat') or
+          tokIs(i - 1, 'try') or tokIs(i - 1, 'finally') or tokIs(i - 1, 'except') or
+          tokIs(i - 1, ':')) then
+    exit(false);
+  if not isIdent(i + 1) then
+    exit(false);
+  nx := tok(i + 1)^.s;
+  opensBlock := not ((nx = 'and') or (nx = 'or') or (nx = 'xor') or (nx = 'div') or
+    (nx = 'mod') or (nx = 'shl') or (nx = 'shr') or (nx = 'in') or (nx = 'is') or
+    (nx = 'as') or (nx = 'then') or (nx = 'do') or (nx = 'of') or (nx = 'else') or
+    (nx = 'to') or (nx = 'downto') or (nx = 'until'));
+end;
+
+{ The type declaration whose name is token i: a class, object, record (or,
+  not collected, an interface) with members; i moves past it. }
+function typeDecl(var i: longint; d: PTypeDecl; var collect: boolean): boolean;
+var
+  j, depth: longint;
+  kind, s: string;
+  h: PHeading;
+begin
+  typeDecl := false;
+  j := i + 1;
+  if tokIs(j, '<') then
+    j := skipBrackets(j, true);
+  if tokIs(j, 'where') then { constraints: to the '=' of the type }
+    while (j < gN) and not (tokIs(j, '=') and isIdent(j + 1) and
+                            (tokIs(j + 1, 'class') or tokIs(j + 1, 'object') or
+                             tokIs(j + 1, 'record') or tokIs(j + 1, 'interface') or
+                             tokIs(j + 1, 'packed') or tokIs(j + 1, 'type'))) do
+      j := j + 1;
+  if not tokIs(j, '=') then
+    exit;
+  j := j + 1;
+  if tokIs(j, 'packed') then
+    j := j + 1;
+  if not isIdent(j) then
+    exit;
+  kind := tok(j)^.s;
+  if not ((kind = 'type') and tokIs(j + 1, 'helper')) and { type helper for T }
+     (kind <> 'class') and (kind <> 'object') and (kind <> 'record') and (kind <> 'interface') and
+     (kind <> 'dispinterface') then
+    exit;
+  collect := (kind <> 'interface') and (kind <> 'dispinterface');
+  j := j + 1;
+  if tokIs(j, ';') or tokIs(j, 'of') then
+    exit; { a forward declaration, a class reference }
+  if tokIs(j, 'helper') then
+  begin
+    j := j + 1;
+    if tokIs(j, '(') then
+      j := skipBrackets(j, false);
+    if tokIs(j, 'for') then { the type, perhaps qualified }
+    begin
+      j := j + 2;
+      while tokIs(j, '.') and isIdent(j + 1) do
+        j := j + 2;
+    end;
+  end;
+  if tokIs(j, 'abstract') or tokIs(j, 'sealed') then
+    j := j + 1;
+  if tokIs(j, '(') then
+    j := skipBrackets(j, false);
+  if tokIs(j, ';') then
+    exit; { class(TBase); has no members }
+  d^.name := tokText(i);
+  d^.low := tok(i)^.s;
+  d^.b := tok(i)^.b;
+  listInit(d^.methods);
+  depth := 1;
+  while j < gN do
+  begin
+    s := tok(j)^.s;
+    if s = 'end' then
+    begin
+      depth := depth - 1;
+      if depth = 0 then
+      begin
+        d^.endTok := tok(j)^.b;
+        d^.e := tok(j)^.e;
+        i := j + 1;
+        exit(true);
+      end;
+    end
+    else if (tok(j)^.kind = tkIdent) and opensType(j) then
+      depth := depth + 1
+    else if (depth = 1) and routineAt(j) then
+    begin
+      h := heading(j);
+      j := maxOf(h^.nextTok, j + 1);
+      if h^.valid and (h^.nParts = 1) then
+      begin
+        h^.needsBody := not h^.isAbstract and not h^.isExternal;
+        listAdd(d^.methods, h);
+      end;
+      continue;
+    end;
+    j := j + 1;
+  end;
+end;
+
+{ Past a routine's body, from the token after its heading: its local
+  declarations and routines, then the block. The end of its end; }
+function bodyEnd(var i: longint): longint;
+var
+  st, s: string;
+  top: char;
+  pending: longint; { local routines whose block is to come }
+  h: PHeading;
+  e, nextB, k: longint;
+  sk: PTextEdit;
+begin
+  st := '';
+  pending := 0;
+  while i < gN do
+  begin
+    if (st = '') and routineAt(i) then
+    begin
+      h := heading(i);
+      i := maxOf(h^.nextTok, i + 1);
+      if h^.valid and not h^.isForward and not h^.isExternal then
+        pending := pending + 1;
+      continue;
+    end;
+    if tok(i)^.kind <> tkIdent then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    s := tok(i)^.s;
+    if (s = 'begin') or (s = 'asm') or (s = 'try') or opensBlock(i) then
+      st := st + 'b'
+    else if s = 'case' then
+    begin
+      if (st = '') or (st[length(st)] <> 'r') then
+        st := st + 'b';
+    end
+    else if opensType(i) then
+      st := st + 'r'
+    else if (s = 'end') and (st <> '') then
+    begin
+      top := st[length(st)];
+      st := copy(st, 1, length(st) - 1);
+      if (st = '') and (top = 'b') then
+      begin
+        if pending > 0 then
+          pending := pending - 1
+        else
+        begin
+          e := tok(i)^.e;
+          i := i + 1;
+          if tokIs(i, ';') then
+          begin
+            e := tok(i)^.e;
+            i := i + 1;
+          end;
+          { a body in a conditional section: the other branches with it }
+          if i < gN then
+            nextB := tok(i)^.b
+          else
+            nextB := length(gT);
+          for k := 0 to gSkipped.count - 1 do
+          begin
+            sk := PTextEdit(listGet(gSkipped, k));
+            if (sk^.b >= e) and (sk^.b < nextB) then
+              e := maxOf(e, sk^.e);
+          end;
+          exit(e);
+        end;
+      end;
+    end;
+    i := i + 1;
+  end;
+  bodyEnd := length(gT);
+end;
+
+procedure scan(const t: string);
+var
+  isUnit, inImpl, isLast, collect: boolean;
+  i, depth: longint;
+  s: string;
+  d: PTypeDecl;
+  h: PHeading;
+  bd: PBody;
+begin
+  gT := t;
+  tokenize;
+  listInit(gTypes);
+  listInit(gBodies);
+  gAnchor := -1;
+  gLastBody := 0;
+  isUnit := tokIs(0, 'unit');
+  inImpl := not isUnit;
+  i := 0;
+  while i < gN do
+  begin
+    if tok(i)^.kind <> tkIdent then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    s := tok(i)^.s;
+    if isUnit and (s = 'implementation') then
+      inImpl := true;
+    isLast := (s = 'end') and tokIs(i + 1, '.');
+    if inImpl and (isLast or (isUnit and ((s = 'initialization') or (s = 'finalization') or
+                                          (s = 'begin'))) or
+                   (not isUnit and (s = 'begin'))) then
+    begin
+      gAnchor := tok(i)^.b;
+      break;
+    end;
+    d := PTypeDecl(arenaAlloc(sizeof(TTypeDecl)));
+    collect := false;
+    if typeDecl(i, d, collect) then
+    begin
+      if collect then
+        listAdd(gTypes, d);
+      continue;
+    end;
+    if opensType(i) then { a record type elsewhere: to its end }
+    begin
+      depth := 0;
+      while i < gN do
+      begin
+        if opensType(i) then
+          depth := depth + 1
+        else if tokIs(i, 'end') then
+        begin
+          depth := depth - 1;
+          if depth <= 0 then
+            break;
+        end;
+        i := i + 1;
+      end;
+      i := i + 1;
+      continue;
+    end;
+    if routineAt(i) then
+    begin
+      h := heading(i);
+      i := maxOf(h^.nextTok, i + 1);
+      if not h^.valid or (isUnit and not inImpl) or h^.isForward or h^.isExternal then
+        continue;
+      bd := PBody(arenaAlloc(sizeof(TBody)));
+      bd^.e := bodyEnd(i);
+      gLastBody := bd^.e;
+      if h^.nParts >= 2 then
+      begin
+        bd^.h := h;
+        listAdd(gBodies, bd);
+      end;
+      continue;
+    end;
+    i := i + 1;
+  end;
+end;
+
+{ --- completion --- }
+
+{ [b, e) of the text with the edits (in order, inside it) made }
+function rewrite(b, e: longint; const edits: TPtrList): string;
+var
+  r: string;
+  k: longint;
+  ed: PTextEdit;
+begin
+  r := '';
+  for k := 0 to edits.count - 1 do
+  begin
+    ed := PTextEdit(listGet(edits, k));
+    r := r + copy(gT, b + 1, ed^.b - b) + ed^.newText;
+    b := ed^.e;
+  end;
+  rewrite := r + copy(gT, b + 1, e - b);
+end;
+
+{ the heading of a body for h, a method of d }
+function bodyHeading(d: PTypeDecl; h: PHeading): string;
+var
+  edits: TPtrList;
+  k: longint;
+begin
+  listInit(edits);
+  listAdd(edits, newEdit(h^.nameB, h^.nameE, d^.name + '.' + h^.lastText));
+  for k := 0 to h^.defaults.count - 1 do
+    listAdd(edits, listGet(h^.defaults, k));
+  bodyHeading := rewrite(h^.b, h^.sigEnd, edits) + ';';
+  listFree(edits);
+end;
+
+{ the indentation of the line offset is on, if only blanks precede it there }
+function lineIndent(offset: longint; var lineStart: longint; var indent: string): boolean;
+var
+  k: longint;
+begin
+  lineStart := 0;
+  k := offset - 1;
+  while k >= 0 do
+  begin
+    if chAt(k) = #10 then
+    begin
+      lineStart := k + 1;
+      break;
+    end;
+    k := k - 1;
+  end;
+  indent := copy(gT, lineStart + 1, offset - lineStart);
+  for k := 1 to length(indent) do
+    if (indent[k] <> ' ') and (indent[k] <> #9) then
+      exit(false);
+  lineIndent := true;
+end;
+
+function countMethods(d: PTypeDecl; const name: string): longint;
+var
+  k, c: longint;
+begin
+  c := 0;
+  for k := 0 to d^.methods.count - 1 do
+    if PHeading(listGet(d^.methods, k))^.last = name then
+      c := c + 1;
+  countMethods := c;
+end;
+
+function countBodies(const bodies: TPtrList; const name: string): longint;
+var
+  k, c: longint;
+begin
+  c := 0;
+  for k := 0 to bodies.count - 1 do
+    if PBody(listGet(bodies, k))^.h^.last = name then
+      c := c + 1;
+  countBodies := c;
+end;
+
+{ a method and a body go together by name, or (overloads) by name and
+  parameters }
+function matches(d: PTypeDecl; const bodies: TPtrList; m, b: PHeading): boolean;
+begin
+  if m^.last <> b^.last then
+    exit(false);
+  if (countMethods(d, m^.last) = 1) and (countBodies(bodies, m^.last) = 1) then
+    exit(true);
+  matches := m^.key = b^.key;
+end;
+
+{ s with its line ends as CR LF }
+function crlf(const s: string): string;
+var
+  r: string;
+  k: longint;
+begin
+  r := '';
+  for k := 1 to length(s) do
+    if s[k] = #10 then
+      r := r + #13#10
+    else if s[k] <> #13 then
+      r := r + s[k];
+  crlf := r;
+end;
+
+function complete(d: PTypeDecl): PClassCompletion;
+var
+  bodies, noBody, noDecl, edits: TPtrList;
+  k, q, ls, l2, after: longint;
+  bd, last: PBody;
+  m: PHeading;
+  found, ownLine: boolean;
+  endIndent, indent, mi, text: string;
+  cc: PClassCompletion;
+  ed: PTextEdit;
+begin
+  complete := nil;
+  listInit(bodies);
+  for k := 0 to gBodies.count - 1 do
+    if PBody(listGet(gBodies, k))^.h^.owner = d^.low then
+      listAdd(bodies, listGet(gBodies, k));
+  listInit(noBody);
+  for k := 0 to d^.methods.count - 1 do
+  begin
+    m := PHeading(listGet(d^.methods, k));
+    if not m^.needsBody then
+      continue;
+    found := false;
+    for q := 0 to bodies.count - 1 do
+      if matches(d, bodies, m, PBody(listGet(bodies, q))^.h) then
+        found := true;
+    if not found then
+      listAdd(noBody, m);
+  end;
+  listInit(noDecl);
+  for q := 0 to bodies.count - 1 do
+  begin
+    bd := PBody(listGet(bodies, q));
+    found := false;
+    for k := 0 to d^.methods.count - 1 do
+      if matches(d, bodies, PHeading(listGet(d^.methods, k)), bd^.h) then
+        found := true;
+    if not found then
+      listAdd(noDecl, bd);
+  end;
+  cc := PClassCompletion(arenaAlloc(sizeof(TClassCompletion)));
+  cc^.className := d^.name;
+  listInit(cc^.edits);
+  if noDecl.count > 0 then { at the end of the type, indented as its last method }
+  begin
+    ownLine := lineIndent(d^.endTok, ls, endIndent);
+    indent := endIndent + '  ';
+    if d^.methods.count > 0 then
+      if lineIndent(PHeading(listGet(d^.methods, d^.methods.count - 1))^.b, l2, mi) then
+        indent := mi;
+    if ownLine then
+      text := ''
+    else
+      text := #10;
+    for q := 0 to noDecl.count - 1 do
+    begin
+      bd := PBody(listGet(noDecl, q));
+      listInit(edits);
+      listAdd(edits, newEdit(bd^.h^.nameB, bd^.h^.nameE, bd^.h^.lastText));
+      text := text + indent + rewrite(bd^.h^.b, bd^.h^.sigEnd, edits) + ';'#10;
+      listFree(edits);
+    end;
+    if ownLine then
+      listAdd(cc^.edits, newEdit(ls, ls, text))
+    else
+      listAdd(cc^.edits, newEdit(d^.endTok, d^.endTok, text + endIndent));
+  end;
+  if noBody.count > 0 then
+  begin
+    last := nil;
+    for q := 0 to bodies.count - 1 do
+    begin
+      bd := PBody(listGet(bodies, q));
+      if (last = nil) or (bd^.e > last^.e) then
+        last := bd;
+    end;
+    { after the type's last body, else after the last routine (below the type) }
+    after := 0;
+    if last <> nil then
+      after := last^.e
+    else if gLastBody > d^.e then
+      after := gLastBody;
+    text := '';
+    if after > 0 then
+    begin
+      for k := 0 to noBody.count - 1 do
+        text := text + #10#10 + bodyHeading(d, PHeading(listGet(noBody, k))) + #10'begin'#10'end;';
+      listAdd(cc^.edits, newEdit(after, after, text));
+    end
+    else if gAnchor >= 0 then
+    begin
+      ownLine := lineIndent(gAnchor, ls, indent);
+      for k := 0 to noBody.count - 1 do
+        text := text + bodyHeading(d, PHeading(listGet(noBody, k))) + #10'begin'#10'end;'#10#10;
+      if ownLine then
+        listAdd(cc^.edits, newEdit(ls, ls, text))
+      else
+        listAdd(cc^.edits, newEdit(gAnchor, gAnchor, #10 + text));
+    end;
+  end;
+  listFree(bodies);
+  listFree(noBody);
+  listFree(noDecl);
+  if cc^.edits.count = 0 then
+    exit;
+  if pos(#13#10, gT) > 0 then { the file's line ends }
+    for k := 0 to cc^.edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(cc^.edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  complete := cc;
+end;
+
+function completeClassAt(const t: string; offset: longint): PClassCompletion;
+var
+  k, q: longint;
+  d: PTypeDecl;
+  bd: PBody;
+begin
+  completeClassAt := nil;
+  scan(t);
+  for k := 0 to gTypes.count - 1 do
+  begin
+    d := PTypeDecl(listGet(gTypes, k));
+    if (d^.b <= offset) and (offset <= d^.e) then
+      exit(complete(d));
+  end;
+  for k := 0 to gBodies.count - 1 do
+  begin
+    bd := PBody(listGet(gBodies, k));
+    if (bd^.h^.b <= offset) and (offset <= bd^.e) then
+      for q := 0 to gTypes.count - 1 do
+      begin
+        d := PTypeDecl(listGet(gTypes, q));
+        if d^.low = bd^.h^.owner then
+          exit(complete(d));
+      end;
+  end;
+end;
+
+function completeClassNamed(const t, name: string): PClassCompletion;
+var
+  k: longint;
+  d: PTypeDecl;
+  low: string;
+begin
+  completeClassNamed := nil;
+  scan(t);
+  low := lowerStr(name);
+  for k := 0 to gTypes.count - 1 do
+  begin
+    d := PTypeDecl(listGet(gTypes, k));
+    if d^.low = low then
+      exit(complete(d));
+  end;
+end;
+
+end.

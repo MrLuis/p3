@@ -1,0 +1,85 @@
+; p3-lsp: class completion (a code action): the methods a class, a generic
+; class or a record declares without a body get one, the method bodies without
+; a declaration get one in the class. Offered from the class or a method body
+; (refactor.rewrite), and as a quick fix on "declared but never implemented"
+; or "has no method". Each completion applied, the files compile.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/classcomplete/. %t
+; RUN: %lsp-session %t %S/Inputs/classcomplete.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite"]}
+;
+; From the class: TFoo.Extra declared at the end of the class; after the last
+; body, Baz, Run (an override; TBase.Run is abstract), Create, Make without
+; its default values, and the overload Over(A) (Over(S) has a body)
+; CHECK: "id": 2
+; CHECK-SAME: "newText": "    procedure Extra(var Q: integer);\n", "range": {"end": {"character": 0, "line": 18}
+; CHECK-SAME: "newText": "\n\nfunction TFoo.Baz: integer;\nbegin\nend;\n\nprocedure TFoo.Run;\nbegin\nend;\n\nconstructor TFoo.Create;\nbegin\nend;\n\nclass function TFoo.Make(X: integer; Y: string): TFoo;\nbegin\nend;\n\nprocedure TFoo.Over(A: integer);\nbegin\nend;", "range": {"end": {"character": 4, "line": 42}
+; CHECK-SAME: "kind": "refactor.rewrite", "title": "Complete class 'TFoo'"
+;
+; A quick fix; a record's operator and method; not the interface's Draw;
+; before the main block
+; CHECK: "id": 3
+; CHECK-SAME: "diagnostics": [{"message": "method 'TVec.Show' is declared but never implemented"
+; CHECK-SAME: "newText": "class operator TVec.+(A, B: TVec): TVec;\nbegin\nend;\n\nprocedure TVec.Show;\nbegin\nend;\n\n", "range": {"end": {"character": 0, "line": 15}
+; CHECK-SAME: "kind": "quickfix", "title": "Complete class 'TVec'"
+;
+; From a method body of a generic class
+; CHECK: "id": 4
+; CHECK-SAME: "newText": "\n\nprocedure TBox.Put(X: T);\nbegin\nend;", "range": {"end": {"character": 4, "line": 16}
+; CHECK-SAME: "title": "Complete class 'TBox'"
+;
+; A class of a unit's interface, without bodies: after the last routine
+; CHECK: "id": 5
+; CHECK-SAME: "newText": "\n\nprocedure TCounter.Tick;\nbegin\nend;", "range": {"end": {"character": 4, "line": 15}
+; A class below it: before initialization
+; CHECK: "id": 6
+; CHECK-SAME: "newText": "procedure TLate.Go;\nbegin\nend;\n\n", "range": {"end": {"character": 0, "line": 22}
+;
+; CR LF line ends, kept
+; CHECK: "id": 7
+; CHECK-SAME: "newText": "    procedure Two;\r\n"
+; CHECK-SAME: "newText": "\r\n\r\nprocedure TA.One;\r\nbegin\r\nend;"
+;
+; Not in a class; only quick fixes asked for
+; CHECK: "id": 8, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 9, "jsonrpc": "2.0", "result": []
+;
+; A generic class with constraints, below `TLine = class(TObject);`; a type
+; helper whose body has an unsafe block; a body in a conditional section,
+; after its {$ENDIF}
+; CHECK: "id": 10
+; CHECK-SAME: "newText": "\n\nprocedure TBag.Clear;\nbegin\nend;", "range": {"end": {"character": 4, "line": 19}
+; CHECK: "id": 11
+; CHECK-SAME: "newText": "\n\nfunction TIntHelp.Half: longint;\nbegin\nend;", "range": {"end": {"character": 4, "line": 29}
+; CHECK: "id": 12
+; CHECK-SAME: "newText": "\n\nprocedure TWin.Close;\nbegin\nend;", "range": {"end": {"character": 8, "line": 43}
+; CHECK: exit: 0
+;
+; The files, as they are
+; RUN: not %p3 --mode=objfpc --check %t/prog.pas
+; RUN: not %p3 --mode=objfpc --check %t/vec.pas
+; RUN: not %p3 --mode=objfpc --check %t/uempty.pas
+; RUN: not %p3 --mode=objfpc --check %t/crlf.pas
+; RUN: not %p3 --mode=objfpc --check %t/edge.pas
+; and completed (an edit below another in the same file goes first)
+; RUN: %lsp-apply %t %t.out 2
+; RUN: %lsp-apply %t %t.out 3
+; RUN: %lsp-apply %t %t.out 4
+; RUN: %lsp-apply %t %t.out 6
+; RUN: %lsp-apply %t %t.out 5
+; RUN: %lsp-apply %t %t.out 7
+; RUN: %lsp-apply %t %t.out 12
+; RUN: %lsp-apply %t %t.out 11
+; RUN: %lsp-apply %t %t.out 10
+; RUN: %p3 --mode=objfpc --check %t/prog.pas 2>&1 | FileCheck %s --check-prefix=CLEAN --allow-empty
+; RUN: %p3 --mode=objfpc --check %t/vec.pas 2>&1 | FileCheck %s --check-prefix=CLEAN --allow-empty
+; CLEAN-NOT: error
+; RUN: %p3 --mode=objfpc --check %t/ushapes.pas
+; RUN: %p3 --mode=objfpc --check %t/uempty.pas
+; RUN: %p3 --mode=objfpc --check %t/crlf.pas
+; RUN: %p3 --mode=objfpc --check %t/edge.pas
+; RUN: FileCheck %s --check-prefix=PROG < %t/prog.pas
+; PROG:      property X: integer read FX;
+; PROG-NEXT: procedure Extra(var Q: integer);
+; PROG-NEXT: end;
