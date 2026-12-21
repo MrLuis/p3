@@ -1,0 +1,21 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "workspace": {"workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"]}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/geometry.pas", "languageId": "p3", "version": 1, "text": "unit geometry;\n\ninterface\n\nfunction Area(w, h: longint): longint;\n\nimplementation\n\nfunction Area(w, h: longint): longint;\nbegin\n  Area := w * h;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/shapes.pas", "languageId": "p3", "version": 1, "text": "unit shapes;\n\ninterface\n\nuses geometry;\n\nfunction Square(s: longint): longint;\n\nimplementation\n\nfunction Square(s: longint): longint;\nbegin\n  Square := geometry.Area(s, s);\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses geometry, shapes;\n\nbegin\n  writeln(Area(2, 3), Square(4));\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 prepareRename on geometry in prog's uses: the client renames files, so a unit can be renamed
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/prepareRename", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 2, "character": 7}}}
+# 3 rename it plane: the heading, the uses and geometry.Area, then geometry.pas to plane.pas
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 2, "character": 7}, "newName": "plane"}}
+# 4 to shapes: there is a unit of that name
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/geometry.pas"}, "position": {"line": 0, "character": 7}, "newName": "shapes"}}
+# 5 the client renames geometry.pas to plane.pas: the same text edits
+{"jsonrpc": "2.0", "id": 5, "method": "workspace/willRenameFiles", "params": {"files": [{"oldUri": "@URI@/geometry.pas", "newUri": "@URI@/plane.pas"}]}}
+# 6 to my-plane.pas: not an identifier
+{"jsonrpc": "2.0", "id": 6, "method": "workspace/willRenameFiles", "params": {"files": [{"oldUri": "@URI@/geometry.pas", "newUri": "@URI@/my-plane.pas"}]}}
+# 7 prog.pas (a program): nothing
+{"jsonrpc": "2.0", "id": 7, "method": "workspace/willRenameFiles", "params": {"files": [{"oldUri": "@URI@/prog.pas", "newUri": "@URI@/main.pas"}]}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}
