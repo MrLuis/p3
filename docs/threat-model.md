@@ -43,7 +43,7 @@ A guarantee above holds only if all of these do:
 | The C runtime in `runtime/` and the Pascal `rtl/` | Allocation, strings, I/O, threads, the bounds table behind `{$pointermath checked}`. Written in C and in Pascal with `unsafe`. |
 | libc and the operating system | `malloc`, `memcpy`, threads, signals. |
 | `external` routines and C libraries (sqlite3, libpq, ODBC, raylib, ...) | p3 does not read their headers or contracts. A declaration that is wrong about a type or an ownership rule is trusted. `[NoOwnerEffects]` is the declaration's word. |
-| `unsafe ... end`, `unsafe(expr)` and `asm` | The pointer-safety rules are off inside. What the code does there is the author's responsibility, and `verified` code that calls into it relies on it. |
+| `unsafe ... end` and `unsafe(expr)` | The pointer-safety rules are off inside. What the code does there is the author's responsibility, and `verified` code that calls into it relies on it. |
 | `{$R-}`, `{$Q-}`, `unchecked ... end`, `--fno-range-checks`, `--fno-overflow-checks` | Range and overflow checks are off in those places. The result wraps or goes out of range silently. |
 | Check elision (`ValueRange`) | A check p3 decides is redundant is removed. A bug there is a missing check. `--fno-check-elision` and `--report-checks` show what was removed or kept. |
 | `--memtracking=off` and `{$memtracking off}` | Blocks that are not recorded cannot be bounds-checked; a checked operation on one is then a run-time error, not a pass. |
@@ -83,8 +83,28 @@ holes").
 
 ## How to read a build's reliance
 
-Today: `--verbose` lists each `unsafe`, `unchecked` and `checked` region
-with file, line and column (`--verbose=json` for tools), and `--report-checks`
-lists the run-time checks that remain. A list of `external` declarations,
-`{$R-}`/`{$Q-}` regions and pointer arithmetic in one place does not exist yet
-(todo R2).
+`p3 --report-unsafe` (or `--report-unsafe=json`) prints, on the standard
+error, each place the build relied on something this page lists as trusted:
+
+| Kind | What it is |
+|---|---|
+| `unsafe` | an `unsafe` block or `unsafe(...)` expression |
+| `unchecked` | an `unchecked` block or expression |
+| `escape` | an escape-hatch construct used *outside* `unsafe` (the text says which): pointer arithmetic and indexing, an untyped `@`, `absolute`, variant records, `GetMem`/`FreeMem`/..., untyped casts, an `external` variable used |
+| `external` | an `external` declaration |
+| `range-off`, `overflow-off` | `{$R-}` and `{$Q-}` |
+
+It also states the settings that decide the rest: the `--safe` level and
+whether `--fno-range-checks` or `--fno-overflow-checks` were given. Every unit
+the build read is included, the library's too, each with file, line and
+column, so a CI job can filter by path. The JSON has `totals` by kind; a job
+can fail when a total grows:
+
+```
+p3 --report-unsafe=json app.pas 2>&1 >/dev/null | jq -e '.totals.all <= 12'
+```
+
+`--verbose` lists the `unsafe`, `unchecked` and `checked` regions and is
+unchanged. `--report-checks` lists the run-time checks that remain. Not listed
+yet: `{$pointermath unchecked}` regions as such (the arithmetic inside them is),
+`--memtracking=off`, and `{$R-}` given in a `p3.json` or a task.

@@ -584,6 +584,10 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
                         : Letter == 'Q' ? CheckDirectives::Overflow
                                         : CheckDirectives::TypedAddress,
                         On);
+      if (Directives && !On && (Letter == 'R' || Letter == 'Q'))
+        Directives->mark(Letter == 'R' ? SafetyMark::RangeOff
+                                       : SafetyMark::OverflowOff,
+                         locOf(Start));
       continue; // other switches (listing, boolean evaluation, ...) ignored
     }
     if (P.empty())

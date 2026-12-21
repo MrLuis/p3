@@ -920,6 +920,8 @@ int Driver::run() {
     printVerbose(Status, std::chrono::duration<double>(
                              std::chrono::steady_clock::now() - Start)
                              .count());
+  if (Opts.ReportUnsafe != CompilerOptions::VerboseMode::Off)
+    printUnsafeReport();
   return Status;
 }
 
@@ -1036,8 +1038,27 @@ const char *markName(SafetyMark::Kind K) {
   case SafetyMark::UncheckedExpr: return "unchecked expression";
   case SafetyMark::CheckedBlock: return "checked block";
   case SafetyMark::CheckedExpr: return "checked expression";
+  case SafetyMark::Escape: return "escape hatch";
+  case SafetyMark::External: return "external declaration";
+  case SafetyMark::RangeOff: return "range checks off ({$R-})";
+  case SafetyMark::OverflowOff: return "overflow checks off ({$Q-})";
   }
   return "";
+}
+/// The kinds of the --verbose report (the others are for --report-unsafe).
+bool isVerboseKind(SafetyMark::Kind K) { return K <= SafetyMark::CheckedExpr; }
+/// The group of a --report-unsafe entry (a checked region turns checks on,
+/// so it is not one).
+const char *reliedGroup(SafetyMark::Kind K) {
+  switch (K) {
+  case SafetyMark::UnsafeBlock: case SafetyMark::UnsafeExpr: return "unsafe";
+  case SafetyMark::UncheckedBlock: case SafetyMark::UncheckedExpr: return "unchecked";
+  case SafetyMark::Escape: return "escape";
+  case SafetyMark::External: return "external";
+  case SafetyMark::RangeOff: return "range-off";
+  case SafetyMark::OverflowOff: return "overflow-off";
+  default: return nullptr;
+  }
 }
 /// The JSON name of a kind's group: "unsafe", "unchecked" or "checked".
 const char *markGroup(SafetyMark::Kind K) {
@@ -1075,7 +1096,7 @@ void Driver::printVerbose(int Status, double Seconds) {
   {
     std::set<std::pair<const char *, int>> Seen;
     for (const SafetyMark &M : SafetyMarks) {
-      if (!Seen.insert({M.Loc.getPointer(), M.K}).second)
+      if (!isVerboseKind(M.K) || !Seen.insert({M.Loc.getPointer(), M.K}).second)
         continue;
       PresumedLoc P = SM.getPresumedLoc(M.Loc);
       if (P.isValid())
@@ -1145,6 +1166,89 @@ void Driver::printVerbose(int Status, double Seconds) {
   char Buf[32];
   std::snprintf(Buf, sizeof Buf, "%.3f", Seconds);
   OS << "p3: time: " << Buf << " s\n";
+}
+
+void Driver::printUnsafeReport() {
+  struct Entry {
+    SafetyMark::Kind K;
+    std::string Path, Detail;
+    unsigned Line, Column;
+  };
+  std::vector<Entry> Es;
+  {
+    std::set<std::pair<const char *, int>> Seen;
+    for (const SafetyMark &M : SafetyMarks) {
+      if (!reliedGroup(M.K) || !Seen.insert({M.Loc.getPointer(), M.K}).second)
+        continue;
+      // (an external declaration is listed once, by its own mark)
+      if (M.K == SafetyMark::Escape &&
+          llvm::StringRef(M.Detail).starts_with("external "))
+        continue;
+      PresumedLoc P = SM.getPresumedLoc(M.Loc);
+      if (P.isValid())
+        Es.push_back({M.K, P.Filename.str(), M.Detail, P.Line, P.Column});
+    }
+    std::sort(Es.begin(), Es.end(), [](const Entry &A, const Entry &B) {
+      return std::tie(A.Path, A.Line, A.Column, A.K) <
+             std::tie(B.Path, B.Line, B.Column, B.K);
+    });
+  }
+  static const char *Groups[] = {"unsafe",   "unchecked", "escape",
+                                 "external", "range-off", "overflow-off"};
+  auto Count = [&](const char *G) {
+    unsigned N = 0;
+    for (const Entry &E : Es)
+      N += !std::strcmp(reliedGroup(E.K), G);
+    return N;
+  };
+  const char *Safe = Opts.Safe == SafeLevel::Standard  ? "standard"
+                     : Opts.Safe == SafeLevel::Checked ? "checked"
+                                                       : "verified";
+  llvm::raw_ostream &OS = llvm::errs();
+  if (Opts.ReportUnsafe == CompilerOptions::VerboseMode::Json) {
+    llvm::json::Array Arr;
+    for (const Entry &E : Es) {
+      llvm::json::Object O{{"kind", reliedGroup(E.K)},
+                           {"file", E.Path},
+                           {"line", E.Line},
+                           {"column", E.Column}};
+      if (isVerboseKind(E.K))
+        O["form"] = (E.K == SafetyMark::UnsafeBlock ||
+                     E.K == SafetyMark::UncheckedBlock)
+                        ? "block"
+                        : "expression";
+      if (!E.Detail.empty())
+        O["detail"] = E.Detail;
+      Arr.push_back(std::move(O));
+    }
+    llvm::json::Object Totals;
+    for (const char *G : Groups)
+      Totals[G] = Count(G);
+    Totals["all"] = Es.size();
+    llvm::json::Object Options{{"safe", Safe},
+                               {"rangeChecks", Opts.RangeChecks},
+                               {"overflowChecks", Opts.OverflowChecks}};
+    llvm::json::Object Root{{"p3UnsafeReport", 1},
+                            {"options", std::move(Options)},
+                            {"totals", std::move(Totals)},
+                            {"entries", std::move(Arr)}};
+    OS << llvm::json::Value(std::move(Root)) << "\n";
+    return;
+  }
+  OS << "p3: unsafe report: " << Es.size()
+     << (Es.size() == 1 ? " entry" : " entries") << " (safe=" << Safe
+     << ", range checks " << (Opts.RangeChecks ? "on" : "off")
+     << ", overflow checks " << (Opts.OverflowChecks ? "on" : "off") << ")\n";
+  for (const Entry &E : Es) {
+    OS << "p3:   " << E.Path << ":" << E.Line << ":" << E.Column << ": "
+       << reliedGroup(E.K) << ": "
+       << (E.K == SafetyMark::Escape ? E.Detail : std::string(markName(E.K)));
+    OS << "\n";
+  }
+  OS << "p3: totals:";
+  for (const char *G : Groups)
+    OS << " " << G << " " << Count(G) << (G == Groups[5] ? "" : ",");
+  OS << "\n";
 }
 
 /// Opens Opts.OutputFile for a text dump, reporting failures.

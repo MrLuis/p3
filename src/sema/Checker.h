@@ -443,9 +443,12 @@ class Checker : public StmtVisitor<Checker>,
   }
   void warnUnsafe(SourceLocation L, const llvm::Twine &Msg,
                   llvm::ArrayRef<SourceRange> Ranges = {}) const {
-    if (!CheckingInterfaceOnly && L.isValid() && !isUnsafe(L) &&
-        Diags.isWarningEnabled("unsafe") && !Diags.isLibraryLocation(L))
-      Diags.warning("unsafe", L, Msg, Ranges);
+    if (!CheckingInterfaceOnly && L.isValid() && !isUnsafe(L)) {
+      if (Directives) // (for --report-unsafe, whether or not it is warned)
+        Directives->mark(SafetyMark::Escape, L, Msg.str());
+      if (Diags.isWarningEnabled("unsafe") && !Diags.isLibraryLocation(L))
+        Diags.warning("unsafe", L, Msg, Ranges);
+    }
   }
 
   //===--------------------------------------------------------------------===//

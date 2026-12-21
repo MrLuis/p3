@@ -1572,6 +1572,7 @@ void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
       SourceLocation DirLoc = consumeToken();
       Expr *LibraryExpr = nullptr, *NameExpr = nullptr;
       if (!IsCVar) {
+        Lex.addSafetyMark(SafetyMark::External, DirLoc);
         if (Tok.isNot(tok::semi) && !isIdentifierNamed("name"))
           LibraryExpr = parseExpression();
         if (isIdentifierNamed("name")) {
@@ -1841,6 +1842,7 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
     }
     if (!isIdentifierNamed("external"))
       break;
+    Lex.addSafetyMark(SafetyMark::External, Tok.getLocation());
     consumeToken();
     IsExternal = true;
     // The library (linked with the program) and the symbol: string

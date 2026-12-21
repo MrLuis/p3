@@ -256,6 +256,14 @@ static cl::opt<bool> NoInternalizeRuntime(
              "program refers to"),
     cl::cat(P3Category));
 
+static cl::opt<std::string> ReportUnsafe(
+    "report-unsafe",
+    cl::desc("Report what the build relied on: unsafe and unchecked regions, "
+             "escape-hatch constructs outside unsafe, external declarations, "
+             "{$R-} and {$Q-} (--report-unsafe=json: as JSON)"),
+    cl::value_desc("text|json"), cl::ValueOptional, cl::init(""),
+    cl::cat(P3Category));
+
 static cl::opt<bool> ReportChecks(
     "report-checks",
     cl::desc("After optimization, list each range, overflow and division "
@@ -486,6 +494,17 @@ int main(int argc, char **argv) {
       return 1;
     }
     Opts.GivenVerbose = true;
+  }
+  if (ReportUnsafe.getNumOccurrences() > 0) {
+    if (ReportUnsafe.empty() || ReportUnsafe == "text") {
+      Opts.ReportUnsafe = CompilerOptions::VerboseMode::Text;
+    } else if (ReportUnsafe == "json") {
+      Opts.ReportUnsafe = CompilerOptions::VerboseMode::Json;
+    } else {
+      llvm::errs() << "p3: error: --report-unsafe takes 'text' or 'json', not '"
+                   << ReportUnsafe << "'\n";
+      return 1;
+    }
   }
   Opts.IncludeDirs.assign(IncludeDirs.begin(), IncludeDirs.end());
   Opts.LibraryDirs.assign(LibraryDirs.begin(), LibraryDirs.end());
