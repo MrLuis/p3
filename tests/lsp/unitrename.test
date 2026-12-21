@@ -1,0 +1,29 @@
+; p3-lsp: renaming a unit renames its file. With a client that applies
+; RenameFile operations, rename on a unit's name answers documentChanges:
+; the heading, every uses and unit.name qualifier, then the file to its new
+; name; refused for a name another unit has, or if the project would not
+; compile. workspace/willRenameFiles (a unit's file renamed by the client)
+; gives the same text edits. Applied, the project compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/unitrename/. %t
+; RUN: %lsp-session %t %S/Inputs/unitrename.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "workspace": {"fileOperations": {"willRename": {"filters": [{"pattern": {"glob": "**/*.{pas,pp}", "options": {"ignoreCase": true}}, "scheme": "file"}]}}}
+; CHECK: "id": 2, "jsonrpc": "2.0", "result": {"placeholder": "geometry"
+; CHECK: "id": 3
+; CHECK-SAME: {"edits": [{"newText": "plane", "range": {"end": {"character": 13, "line": 0}, "start": {"character": 5, "line": 0}}}], "textDocument": {"uri": "@URI@/geometry.pas", "version": null}}
+; CHECK-SAME: "textDocument": {"uri": "@URI@/prog.pas", "version": null}}
+; CHECK-SAME: {"newText": "plane", "range": {"end": {"character": 20, "line": 12}, "start": {"character": 12, "line": 12}}}], "textDocument": {"uri": "@URI@/shapes.pas", "version": null}}
+; CHECK-SAME: {"kind": "rename", "newUri": "@URI@/plane.pas", "oldUri": "@URI@/geometry.pas"}]}}
+; CHECK: "message": "there is already a unit named 'shapes' (shapes.pas)"}, "id": 4
+; CHECK: "id": 5
+; CHECK-SAME: "changes": {"@URI@/geometry.pas": [{"newText": "plane"
+; CHECK-SAME: {"newText": "plane", "range": {"end": {"character": 20, "line": 12}, "start": {"character": 12, "line": 12}}}]}}}
+; CHECK: "message": "'my-plane' is not an identifier"}, "id": 6
+; CHECK: "id": 7, "jsonrpc": "2.0", "result": null}
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.3 && cp -r %t %t.3 && %lsp-apply %t.3 %t.out 3
+; RUN: cd %t.3 && %p3 --mode=objfpc --check prog.pas
+; RUN: FileCheck --check-prefix=HEAD %s < %t.3/plane.pas
+; HEAD: unit plane;

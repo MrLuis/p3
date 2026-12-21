@@ -1,0 +1,49 @@
+; p3-lsp: names of units not used yet. A quick fix on "use of undeclared
+; identifier" and "unknown type name" adds the unit that declares the name
+; (next to the file, in unitPaths, in the unit library) to `uses`: to the
+; clause of the section the name is in, or a new one. Completion offers the
+; names of those units, with the same edit. The fixes applied, the files
+; compile.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/adduses/. %t
+; RUN: %lsp-session %t %S/Inputs/adduses.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; CHECK: "id": 2
+; CHECK-SAME: "newText": "\n\nuses sysutils;", "range": {"end": {"character": 13, "line": 0}
+; CHECK-SAME: "isPreferred": true, "kind": "quickfix", "title": "Add 'sysutils' to uses"
+; CHECK: "id": 3
+; CHECK-SAME: "newText": ", geometry", "range": {"end": {"character": 10, "line": 3}
+; CHECK-SAME: "title": "Add 'geometry' to uses"
+; CHECK: "id": 4
+; CHECK-SAME: "title": "Add 'geometry' to uses"
+; CHECK: "id": 5
+; CHECK-SAME: "title": "Add 'geometry' to uses"
+; CHECK: "id": 6
+; CHECK-SAME: "newText": "\n\nuses geometry;", "range": {"end": {"character": 14, "line": 8}
+; CHECK: "id": 7
+; CHECK-SAME: "newText": "\n\nuses geometry;", "range": {"end": {"character": 9, "line": 2}
+; CHECK: "id": 8, "jsonrpc": "2.0", "result": []
+;
+; Completion
+; CHECK: "id": 9
+; CHECK-SAME: {"additionalTextEdits": [{"newText": "\n\nuses geometry;", "range": {"end": {"character": 15, "line": 0}, "start": {"character": 15, "line": 0}}}], "detail": "uses geometry", "kind": 3, "label": "Square", "sortText": "~square"}
+; CHECK: "id": 10
+; CHECK-SAME: "detail": "uses sysutils", "kind": 3, "label": "IntToStr"
+; CHECK-NOT: "label": "IntToStr"
+; CHECK: "id": 11, "jsonrpc": "2.0", "result": {"isIncomplete": true
+; CHECK-NOT: additionalTextEdits
+; CHECK: exit: 0
+;
+; RUN: not %p3 --mode=objfpc --check %t/bare.pas
+; RUN: not %p3 --mode=objfpc --check %t/more.pas
+; RUN: not %p3 --mode=objfpc --check %t/ulogic.pas
+; RUN: not %p3 --mode=objfpc --check %t/uface.pas
+; RUN: %lsp-apply %t %t.out 2
+; RUN: %lsp-apply %t %t.out 3
+; RUN: %lsp-apply %t %t.out 6
+; RUN: %lsp-apply %t %t.out 7
+; RUN: %p3 --mode=objfpc --check %t/bare.pas
+; RUN: %p3 --mode=objfpc --check %t/more.pas
+; RUN: %p3 --mode=objfpc --check %t/ulogic.pas
+; RUN: %p3 --mode=objfpc --check %t/uface.pas
