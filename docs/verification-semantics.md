@@ -1,0 +1,59 @@
+# What the verifier assumes about Pascal
+
+`p3 verify` turns a routine into logical formulas. A wrong assumption about
+what the compiled program does would let it "prove" something false, so each
+rule it relies on is written here and shown by a test in `tests/run/`
+(`semantics-*.pas`, which cite the rule numbers).
+
+## Integers
+
+| # | Rule |
+|---|---|
+| T1 | `Integer` and `LongInt` are 32-bit signed in every mode (`maxint` = 2147483647). |
+| T2 | Operands narrower than 32 bits (`Byte`, `ShortInt`, `Word`, `SmallInt`, subranges of them) are widened to 32-bit signed before an operator: `Byte(200) + Byte(200)` is 400. |
+| T3 | The operation is done in: `Int64` if either operand is `Int64`; `QWord` if either is `QWord` (and the other is not `Int64`); `Cardinal` for two `Cardinal`s, or a `Cardinal` with an unsigned or non-negative constant operand; `Int64` for a `Cardinal` with a signed operand; otherwise 32-bit signed. |
+| T4 | The width of the destination does not widen an operation: `q := x * x` multiplies in 32 bits and overflows for `x` = 100000; `Int64(x) * x` does not. |
+
+## Arithmetic
+
+| # | Rule |
+|---|---|
+| A1 | `div` truncates toward zero: `-7 div 2` = -3, `7 div -2` = -3. (SMT-LIB's `div` does not.) |
+| A2 | `mod` in `tp` and `objfpc` takes the dividend's sign: `-7 mod 2` = -1, `7 mod -2` = 1. `x mod -1` is 0. |
+| A3 | `mod` in ISO mode is never negative: `-7 mod 2` = 1. A divisor of zero or less is an error. |
+| A4 | Division or `mod` by zero is an error, whatever `{$Q}` and `{$R}` say. |
+| A5 | `Low(T) div -1` is an overflow error, whatever `{$Q}` says. |
+| A6 | With `{$Q+}` (the default), `+ - *`, unary `-`, `Abs`, `Sqr`, `Inc` and `Dec` are errors when the result does not fit the operation's type. |
+| A7 | With `{$Q-}` or in `unchecked`, they wrap (two's complement). |
+| A8 | `shr` is a logical shift of the widened value: `-7 shr 1` = 2147483644; a `ShortInt` of -1 gives 2147483647. |
+| A9 | A shift count is taken modulo the width (32 or 64): `1 shl 33` = 2. |
+| A10 | On integers `and`, `or`, `xor` and `not` work on the bits, and both operands are evaluated. |
+
+## Ranges
+
+| # | Rule |
+|---|---|
+| R1 | With `{$R+}` (the default), storing a value outside the destination's range (subrange, narrower integer, `Cardinal` from a negative) is an error, and so is an index outside an array's bounds. With `{$R-}` neither is checked. |
+
+## Evaluation order
+
+| # | Rule |
+|---|---|
+| O1 | The operands of an operator, and the arguments of a call, are evaluated left to right. |
+| O2 | In `x[i] := e` and `r[i].f := e`, `e` is evaluated before `i`. |
+| O3 | `and` and `or` on Booleans evaluate the right operand only if needed. `{$B+}` does not change this. |
+| O4 | A `for` loop evaluates its bounds once, at the start; a final value of `maxint` ends normally. The encoder treats the control variable as unknown after the loop. |
+| O5 | A `case` with no matching label and no `else` does nothing. |
+| O6 | Two `var` parameters can be the same variable. |
+
+## What follows for the encoder
+
+- It takes the width of each operation from the type checker (T3), never from
+  the source types alone.
+- It encodes `div` and `mod` with its own definitions (A1–A3).
+- It does not rely on an order (O1, O2) where an operand can change what
+  another reads: an expression with a call that can write is `unknown`.
+- A routine with `var` parameters that could be aliased (O6) is verified
+  assuming they are different, and the report says so.
+- `{$R-}` and `{$Q-}` code is checked against the rules in force there: an
+  unchecked index is still an obligation, because it is undefined behavior.

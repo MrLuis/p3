@@ -1,0 +1,40 @@
+// The rules of docs/verification-semantics.md that are errors: A4-A6, R1, T3,
+// T4. Each run takes one.
+// RUN: %p3 --mode=objfpc %s -o %t
+// RUN: not %t 1 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 2 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 3 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 4 2>&1 | FileCheck %s --check-prefix=ZERO
+// RUN: not %t 5 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 6 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 7 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 8 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not %t 9 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not %t 10 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// OVERFLOW: EIntOverflow
+// ZERO: EDivByZero
+// RANGE: value out of range
+// BOUNDS: array index out of bounds
+program semanticserrors;
+uses sysutils;
+var
+  x, y: Integer;
+  t: 1..10;
+  c: Cardinal;
+  q: Int64;
+  a: array[1..3] of Integer;
+begin
+  case StrToInt(ParamStr(1)) of
+    1: begin c := 3000000000; WriteLn(c * c) end;              // T3
+    2: begin x := 100000; q := x * x; WriteLn(q) end;          // T4
+    3: begin x := Low(Integer); y := -1;                       // A5
+         {$Q-} WriteLn(x div y) {$Q+} end;
+    4: begin x := 5; y := 0; {$R-}{$Q-} WriteLn(x mod y) {$R+}{$Q+} end; // A4
+    5: begin x := maxint; WriteLn(x + 1 > x) end;              // A6
+    6: begin x := Low(Integer); WriteLn(Abs(x)) end;           // A6
+    7: begin x := 100000; WriteLn(Sqr(x)) end;                 // A6
+    8: begin x := 11; t := x; WriteLn(t) end;                  // R1
+    9: begin x := -1; c := x; WriteLn(c) end;                  // R1
+    10: begin x := 4; a[x] := 1; WriteLn(a[1]) end;            // R1
+  end;
+end.
