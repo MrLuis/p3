@@ -706,6 +706,8 @@ Value Server::codeActions(const Object &P) {
     if (B == E)
       if (auto X = inlineAt(URI, B, Why))
         offer("Inline variable '" + X->Name + "'", "refactor.inline", "inline", B, B);
+    if (B == E && withAt(URI, B, Why))
+      offer("Remove with", "refactor.rewrite", "with", B, B);
   }
   // what the client asked for (context.only): a kind or its subkinds
   if (const llvm::json::Array *Only = Ctx->getArray("only")) {

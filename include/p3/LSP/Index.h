@@ -54,6 +54,9 @@ struct Symbol {
 struct Reference {
   unsigned File = 0, Begin = 0, End = 0;
   unsigned Sym = 0;
+  /// A name found through a with statement: where its record expression
+  /// begins (in the same file), else -1.
+  int With = -1;
 };
 
 /// A label the editor shows in the text (an inlay hint): the type of a

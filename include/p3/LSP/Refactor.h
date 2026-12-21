@@ -127,6 +127,14 @@ std::optional<Extraction> extractVariable(llvm::StringRef Text, size_t Begin, si
 std::optional<Extraction> inlineVariable(llvm::StringRef Text, size_t Decl, const std::vector<size_t> &Refs,
                                          std::string &Why);
 
+/// Remove `with`: the with statement whose header holds Offset rewritten
+/// without it. Uses: each name the body resolves through a with (its
+/// offset, and the offset of its record expression); Calls: the offsets of
+/// uses of routines (a record that calls one is refused). Or Why not.
+std::optional<Extraction> removeWith(llvm::StringRef Text, size_t Offset,
+                                     const std::vector<std::pair<size_t, size_t>> &Uses,
+                                     const std::set<size_t> &Calls, std::string &Why);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 

@@ -154,6 +154,8 @@ class Server {
                                 size_t End, const std::string &Op);
   /// Inline variable: the variable at Offset of the document.
   std::optional<Extraction> inlineAt(const std::string &URI, size_t Offset, std::string &Why);
+  /// Remove with: the with statement whose header holds Offset.
+  std::optional<Extraction> withAt(const std::string &URI, size_t Offset, std::string &Why);
   bool ResolveEdits = false; ///< the client resolves a code action's edit
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);

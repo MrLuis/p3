@@ -3375,6 +3375,51 @@ begin
   inlineAt := inlineVariable(doc^.text, decl, refs, why);
 end;
 
+{ remove with: the with statement whose header holds offset }
+function withAt(const uri: string; offset: longint; var why: string): PExtraction;
+var
+  path: string;
+  doc: PDoc;
+  q, td: PJVal;
+  idx: PSymbolIndex;
+  file_, off, k: longint;
+  rf: PReference;
+  uses_: TPtrList;
+  calls: TIntMap;
+  kind: TSymKind;
+begin
+  withAt := nil;
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit;
+  q := jObj;
+  td := jObj;
+  jSet(td, 'uri', jStr(uri));
+  jSet(q, 'textDocument', td);
+  jSet(q, 'position', posJson(posOf(doc^.text, offset)));
+  if not queryTarget(q, idx, file_, off, true) or (indexText(idx, file_) <> doc^.text) then
+  begin
+    why := 'the file has not been analysed';
+    exit;
+  end;
+  listInit(uses_);
+  mapInit(calls);
+  for k := 0 to idx^.refs.count - 1 do
+  begin
+    rf := PReference(listGet(idx^.refs, k));
+    if rf^.file_ <> file_ then
+      continue;
+    if rf^.with_ >= 0 then
+      listAdd(uses_, newEdit(rf^.begin_, rf^.with_, ''));
+    kind := indexSymbol(idx, rf^.sym)^.kind;
+    if (kind = skRoutine) or (kind = skMethod) or (kind = skConstructor) then
+      mapPut(calls, rf^.begin_, rf);
+  end;
+  withAt := removeWith(doc^.text, offset, uses_, calls, why);
+end;
+
 { extract procedure or variable from [b, e), inline the variable at b (op:
   procedure, variable, inline): the edit, or why not (requestError) }
 function resolveExtraction(params: PJVal; const uri: string; b, e: longint; const op: string): PJVal;
@@ -3402,6 +3447,8 @@ begin
     x := extractVariable(doc^.text, b, e, why)
   else if op = 'inline' then
     x := inlineAt(uri, b, why)
+  else if op = 'with' then
+    x := withAt(uri, b, why)
   else
     x := extractProcedure(doc^.text, b, e, why);
   if x = nil then
@@ -3436,6 +3483,8 @@ begin
   listInit(none);
   if op = 'inline' then
     problem := newErrorProblem(newTexts, none, 'inlining it')
+  else if op = 'with' then
+    problem := newErrorProblem(newTexts, none, 'removing it')
   else
     problem := newErrorProblem(newTexts, none, 'extracting it');
   if problem <> '' then
@@ -4750,6 +4799,8 @@ begin
       ex := inlineAt(uri, lb, msg);
       if ex <> nil then
         offerRefactor('Inline variable ''' + ex^.name + '''', 'refactor.inline', 'inline', lb, lb);
+      if withAt(uri, lb, msg) <> nil then
+        offerRefactor('Remove with', 'refactor.rewrite', 'with', lb, lb);
     end;
   end;
   { what the client asked for (context.only): a kind or its subkinds }
