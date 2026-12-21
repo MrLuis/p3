@@ -651,6 +651,10 @@ procedure Withdraw(Amount: Integer);
 
 Loops take `invariant` and `decreases` clauses at the start of their body.
 
+`p3 verify` (experimental) proves with an SMT solver that routines cannot fail
+a check and that their `ensures` hold: see
+[docs/verification.md](docs/verification.md).
+
 ### Checked arithmetic
 
 `checked ... end` and `unchecked ... end` blocks (overflow raises

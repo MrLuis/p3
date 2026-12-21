@@ -56,6 +56,7 @@ struct Routine {
 
 struct Options {
   bool OverflowChecks = true; ///< where no directive says otherwise
+  bool ChecksOnly = false;    ///< leave the ensures out
 };
 
 /// The routines of the program (or of the unit), in source order.

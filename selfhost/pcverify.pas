@@ -17,7 +17,7 @@ uses pcutil, pcast, pctypes, pclex, pcdiag;
 { Appends the scripts of the routines of the program or unit root, in source
   order. overflowDefault: what holds where no directive says otherwise. }
 procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
-                     overflowDefault: boolean);
+                     overflowDefault, checksOnly: boolean);
 
 implementation
 
@@ -51,7 +51,7 @@ const
   sortBool = 2;
 
 var
-  isoModulo, overflowOn: boolean;
+  isoModulo, overflowOn, noEnsures: boolean;
   cur: PDecl;               { the routine being encoded }
   path: string;
   vars: TPtrList;           { of PVerVar, in the order first met }
@@ -757,6 +757,8 @@ var
   c: PContract;
   goal: string;
 begin
+  if noEnsures then
+    exit;
   for i := 0 to cur^.contracts.count - 1 do
   begin
     c := PContract(listGet(cur^.contracts, i));
@@ -1105,12 +1107,13 @@ begin
 end;
 
 procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
-                     overflowDefault: boolean);
+                     overflowDefault, checksOnly: boolean);
 var
   seen: TPtrList;
 begin
   isoModulo := isoMode;
   overflowOn := overflowDefault;
+  noEnsures := checksOnly;
   listInit(seen);
   if root^.kind = dkProgram then
   begin

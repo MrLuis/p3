@@ -23,7 +23,7 @@ var
   werror, noUnusedVariable, noDeprecated: boolean;
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
-  contractsFlag, assertionsOn, rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
+  checksOnlyFlag, contractsFlag, assertionsOn, rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
   { --memtracking: -1 not given; else as optMemTracking }
   memTrackingOpt: longint;
   { -fincremental: compile the units whose object is out of date first }
@@ -230,12 +230,12 @@ begin
 end;
 
 const
-  numFlags = 41;
+  numFlags = 42;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
     'emit-llvm', 'emit-smt', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated',
-    'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fno-overflow-checks',
+    'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fverify-checks-only', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'list-benches', 'lsp-analyze',
@@ -432,6 +432,7 @@ begin
   overflowChecksOn := overflowChecksOn and s.overflowChecks;
   assertionsOn := assertionsOn or s.assertions;
   contractsFlag := contractsFlag or s.contracts;
+  checksOnlyFlag := checksOnlyFlag or s.verifyChecksOnly;
   if (memTrackingOpt < 0) and (s.memTracking >= 0) then
   begin
     memTrackingOpt := s.memTracking;
@@ -562,6 +563,7 @@ begin
   overflowChecksOn := true;
   assertionsOn := false;
   contractsFlag := false;
+  checksOnlyFlag := false;
   fastMath := false;
   irFramePointers := false;
   llFramePointers := false;
@@ -718,6 +720,8 @@ begin
       assertionsOn := true
     else if name = 'fcontracts' then
       contractsFlag := true
+    else if name = 'fverify-checks-only' then
+      checksOnlyFlag := true
     else if name = 'fno-overflow-checks' then
       overflowChecksOn := false
     else if name = 'fno-omit-frame-pointer' then
@@ -2604,7 +2608,8 @@ begin
     exit(true);
   if action = actSMT then
   begin
-    emitSmtLib(outBuf, u, mode = lmISO, overflowChecksOn);
+    emitSmtLib(outBuf, u, mode = lmISO, overflowChecksOn,
+                   checksOnlyFlag);
     exit(writeOutput);
   end;
   p3i := replaceExt(outputFile, '.p3i');
@@ -2940,7 +2945,8 @@ begin
         ok := semaOK
       else if (action = actSMT) and semaOK then
       begin
-        emitSmtLib(outBuf, prog, mode = lmISO, overflowChecksOn);
+        emitSmtLib(outBuf, prog, mode = lmISO, overflowChecksOn,
+                   checksOnlyFlag);
         ok := writeOutput;
       end
       else if semaOK then

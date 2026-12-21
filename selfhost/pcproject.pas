@@ -35,7 +35,10 @@ type
     { "debugFormat": "codeview" (true) or "dwarf" (false); hasDebugFormat: given }
     hasDebugFormat, codeView: boolean;
     { switches, true when absent }
-    warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks, assertions, contracts: boolean;
+    warnUnusedVariables, warnDeprecated, rangeChecks, overflowChecks, assertions, contracts, verifyChecksOnly: boolean;
+    hasVerifySolver, hasVerifySeconds: boolean;
+    verifySolver: string;
+    verifySeconds: longint;
     memTracking: longint; { -1 absent, 0 auto, 1 on, 2 off }
     unitPaths, defines, libraryPaths, libraries, generators: TPtrList; { of PName }
     { "params", split into arguments }
@@ -843,7 +846,8 @@ begin
         s.hasGeneratorTimeout := false;
       end;
     end
-    else if (n = 'warnings') or (n = 'checks') or (n = 'safety') then
+    else if (n = 'warnings') or (n = 'checks') or (n = 'safety') or
+            (n = 'verify') then
     begin
       if v^.kind <> jObject then
       begin
@@ -867,6 +871,20 @@ begin
         begin
           s.hasWarnUnsafe := true;
           getBool(sv, sn, s.warnUnsafe);
+        end
+        else if (n = 'verify') and (sub^.name = 'solver') then
+          s.hasVerifySolver := getString(sv, sn, s.verifySolver)
+        else if (n = 'verify') and (sub^.name = 'checksOnly') then
+          getBool(sv, sn, s.verifyChecksOnly)
+        else if (n = 'verify') and (sub^.name = 'timeout') then
+        begin
+          s.hasVerifySeconds := getInt(sv, sn, 3600, 'an integer from 1 to 3600',
+                                       s.verifySeconds);
+          if s.hasVerifySeconds and (s.verifySeconds = 0) then
+          begin
+            bad(sv, sn, 'an integer from 1 to 3600');
+            s.hasVerifySeconds := false;
+          end;
         end
         else if (n = 'checks') and (sub^.name = 'range') then
           getBool(sv, sn, s.rangeChecks)
@@ -1075,6 +1093,11 @@ begin
   s.overflowChecks := true;
   s.assertions := false;
   s.contracts := false;
+  s.verifyChecksOnly := false;
+  s.hasVerifySolver := false;
+  s.hasVerifySeconds := false;
+  s.verifySolver := '';
+  s.verifySeconds := 0;
   s.memTracking := -1;
   listInit(s.unitPaths);
   listInit(s.defines);

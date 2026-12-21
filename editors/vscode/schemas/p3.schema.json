@@ -206,6 +206,27 @@
         }
       }
     },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "p3 verify.",
+      "properties": {
+        "solver": {
+          "type": "string",
+          "description": "z3 or cvc5: a name on the PATH, or a path."
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "Seconds for each check."
+        },
+        "checksOnly": {
+          "type": "boolean",
+          "description": "Look only for what can fail: leave the ensures out."
+        }
+      }
+    },
     "safety": {
       "type": "object",
       "additionalProperties": false,
@@ -388,6 +409,27 @@
               "memtracking": {
                 "enum": ["auto", "on", "off"],
                 "description": "Record allocations for checked pointer arithmetic (--memtracking)."
+              }
+            }
+          },
+          "verify": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "p3 verify.",
+            "properties": {
+              "solver": {
+                "type": "string",
+                "description": "z3 or cvc5: a name on the PATH, or a path."
+              },
+              "timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600,
+                "description": "Seconds for each check."
+              },
+              "checksOnly": {
+                "type": "boolean",
+                "description": "Look only for what can fail: leave the ensures out."
               }
             }
           },

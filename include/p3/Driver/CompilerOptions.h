@@ -103,6 +103,12 @@ struct CompilerOptions {
   bool OverflowChecks = true; ///< -fno-overflow-checks disables
   bool Assertions = false;    ///< --fassertions: Assert is checked
   bool Contracts = false;     ///< --fcontracts: requires, ensures are checked
+  /// p3 verify, and the project file's "verify": the solver ("": the one
+  /// found), seconds for each check (0: the default) and whether ensures are
+  /// left out (--fverify-checks-only).
+  std::string VerifySolver;
+  unsigned VerifySeconds = 0;
+  bool VerifyChecksOnly = false;
   /// --memtracking=on|off|auto: whether allocations are recorded for checked
   /// pointer arithmetic, where no {$memtracking} says. Unset is auto: when
   /// the program has checked pointer arithmetic anywhere.

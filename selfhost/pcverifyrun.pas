@@ -9,7 +9,7 @@ unit pcverifyrun;
 
 interface
 
-uses pcsys, pcutil, pcproject, pcdriver, pcrunner;
+uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner;
 
 { Runs p3 verify with the arguments from the first-th on (the ones after the
   word "verify"), and exits: 0, or 1 if a check failed, or after an error. }
@@ -40,6 +40,10 @@ var
   solver: string;
   cvc5: boolean;
   seconds: longint;
+  optSolver: string;
+  optSeconds: longint;
+  optChecksOnly, optJson: boolean;
+  jsonRoutines: string;
   optMode: string;
   includes: TPtrList; { of PName }
   assumed: TPtrList;  { of PStr, sorted }
@@ -47,16 +51,19 @@ var
 
 procedure verifyUsage(f: pointer);
 begin
-  sysWrite(f, 'usage: p3 verify [--solver=PATH] [--timeout=SECONDS] [--mode=MODE]' +
-    #10 +
-    '                 [-I dir]... <file|directory>...' + #10 +
+  sysWrite(f, 'usage: p3 verify [--checks-only] [--json] [--solver=PATH] ' +
+    '[--timeout=SECONDS]' + #10 +
+    '                 [--mode=MODE] [-I dir]... <file|directory>...' + #10 +
     '  Proves, with an SMT solver, that the routines cannot fail a check' + #10 +
     '  (overflow, division by zero, ranges, Assert) and that their ensures' + #10 +
     '  hold where their requires do.' + #10 +
+    '  --checks-only      what can fail, without the ensures' + #10 +
+    '  --json             write the result as JSON' + #10 +
     '  --solver=PATH      z3 or cvc5 (the one found on the PATH)' + #10 +
     '  --timeout=SECONDS  for each check (5)' + #10 +
     '  --mode=MODE        iso, tp or objfpc (objfpc, or the project''s)' + #10 +
-    '  -I dir             where to look for units, besides the project''s' + #10);
+    '  -I dir             where to look for units, besides the project''s' + #10 +
+    '  The project file''s "verify" gives solver, timeout and checksOnly.' + #10);
 end;
 
 procedure verifyError(const msg: string);
@@ -73,6 +80,8 @@ end;
 
 procedure say(const s: string);
 begin
+  if optJson then
+    exit;
   sysWrite(sysOut, s + #10);
 end;
 
@@ -350,16 +359,53 @@ begin
     end;
 end;
 
-{ The unknowns of a counterexample to obligation index, as 'a = 1, b = 2'. }
-function counterexample(r: PRoutine; index: longint): string;
+{ Sorts the names and values of an object, and writes it. }
+function jsonValues(var names, values: TPtrList): string;
 var
-  lines: TPtrList;
+  i, k: longint;
+  s: string;
+  p: pointer;
+begin
+  for i := 1 to names.count - 1 do
+  begin
+    k := i;
+    while (k > 0) and (strAt(names, k) < strAt(names, k - 1)) do
+    begin
+      p := names.items^[k];
+      names.items^[k] := names.items^[k - 1];
+      names.items^[k - 1] := p;
+      p := values.items^[k];
+      values.items^[k] := values.items^[k - 1];
+      values.items^[k - 1] := p;
+      k := k - 1;
+    end;
+  end;
+  s := '';
+  for i := 0 to names.count - 1 do
+  begin
+    { (of names twice, the last value counts) }
+    if (i + 1 < names.count) and (strAt(names, i) = strAt(names, i + 1)) then
+      continue;
+    if s <> '' then
+      s := s + ',';
+    s := s + jsonString(strAt(names, i)) + ':' + jsonString(strAt(values, i));
+  end;
+  jsonValues := '{' + s + '}';
+end;
+
+{ The unknowns of a counterexample to obligation index: as 'a = 1, b = 2',
+  and in json, the object. }
+function counterexample(r: PRoutine; index: longint;
+                        var json: string): string;
+var
+  lines, names, vals: TPtrList;
   reply, name, constant, v, s: string;
   i, k: longint;
   seen: boolean;
   o: PObligation;
 begin
   counterexample := '';
+  json := '';
   if not runSolver(modelScript(r, index), lines) then
     exit;
   reply := '';
@@ -374,6 +420,8 @@ begin
   o := PObligation(listGet(r^.obligations, index));
   s := '';
   k := 0;
+  listInit(names);
+  listInit(vals);
   while valueAt(o^.values, k, name, constant) do
   begin
     v := valueIn(reply, constant);
@@ -382,10 +430,14 @@ begin
       if s <> '' then
         s := s + ', ';
       s := s + name + ' = ' + v;
+      listAdd(names, newStr(name));
+      listAdd(vals, newStr(v));
     end;
     k := k + 1;
   end;
   counterexample := s;
+  if s <> '' then
+    json := jsonValues(names, vals);
 end;
 
 procedure note(const text: string);
@@ -403,15 +455,36 @@ begin
   assumed.items^[i] := newStr(text);
 end;
 
+{ The --json entry of a routine; the keys sorted, as the C++ p3 writes. }
+procedure addEntry(r: PRoutine; const fileName, status, failures: string;
+                   checks: longint);
+var
+  s: string;
+begin
+  s := '{';
+  if checks >= 0 then
+    s := s + '"checks":' + intToStr(checks) + ',';
+  if failures <> '' then
+    s := s + '"failures":[' + failures + '],';
+  s := s + '"file":' + jsonString(fileName) + ',"line":' + r^.line +
+       ',"name":' + jsonString(r^.name);
+  if r^.unknown <> '' then
+    s := s + ',"reason":' + jsonString(r^.unknown);
+  s := s + ',"status":"' + status + '"}';
+  if jsonRoutines <> '' then
+    jsonRoutines := jsonRoutines + ',';
+  jsonRoutines := jsonRoutines + s;
+end;
+
 { Proves the routines of one file and reports them. False if the solver could
   not be used. }
 function report(const routines: TPtrList; const fileName: string): boolean;
 var
-  n, i, wrong, open_, count: longint;
+  n, i, wrong, open_, count, colon: longint;
   r: PRoutine;
   o: PObligation;
   lines, answers: TPtrList;
-  l, where, at, when_, checks: string;
+  l, where, at, when_, checks, failures, entry, values, status: string;
 begin
   report := false;
   for n := 0 to routines.count - 1 do
@@ -422,6 +495,7 @@ begin
     begin
       say(where + 'unknown  ' + r^.name + ': ' + r^.unknown);
       unknown := unknown + 1;
+      addEntry(r, fileName, 'unknown', '', -1);
       continue;
     end;
     count := r^.obligations.count;
@@ -458,43 +532,108 @@ begin
     end;
     wrong := 0;
     open_ := 0;
+    failures := '';
     for i := 0 to count - 1 do
     begin
       if strAt(answers, i) = 'unsat' then
         continue;
       o := PObligation(listGet(r^.obligations, i));
       at := fileName + ':' + o^.at + ': ';
+      colon := pos(':', o^.at);
+      entry := '{"column":' + copy(o^.at, colon + 1, length(o^.at)) +
+               ',"line":' + copy(o^.at, 1, colon - 1) +
+               ',"message":' + jsonString(o^.message);
+      values := '';
       if strAt(answers, i) = 'unknown' then
       begin
         open_ := open_ + 1;
         say(at + 'unknown  ' + r^.name + ': ' + o^.message +
             ' (the solver gave up)');
-        continue;
+        status := 'unknown';
+      end
+      else
+      begin
+        wrong := wrong + 1;
+        say(at + 'failed   ' + r^.name + ': ' + o^.message);
+        status := 'failed';
+        if o^.values <> '' then
+        begin
+          when_ := counterexample(r, i, values);
+          if when_ <> '' then
+            say('    when ' + when_);
+        end;
       end;
-      wrong := wrong + 1;
-      say(at + 'failed   ' + r^.name + ': ' + o^.message);
-      if o^.values = '' then
-        continue;
-      when_ := counterexample(r, i);
-      if when_ <> '' then
-        say('    when ' + when_);
+      entry := entry + ',"status":"' + status + '"';
+      if values <> '' then
+        entry := entry + ',"values":' + values;
+      if failures <> '' then
+        failures := failures + ',';
+      failures := failures + entry + '}';
     end;
     if wrong > 0 then
-      bad := bad + 1
+    begin
+      bad := bad + 1;
+      status := 'failed';
+    end
     else if open_ > 0 then
-      unknown := unknown + 1
+    begin
+      unknown := unknown + 1;
+      status := 'unknown';
+    end
     else
     begin
       proved := proved + 1;
+      status := 'proved';
       checks := ' checks';
       if count = 1 then
         checks := ' check';
       say(where + 'proved   ' + r^.name + ' (' + intToStr(count) + checks + ')');
     end;
+    addEntry(r, fileName, status, failures, count);
     for i := 0 to r^.assumptions.count - 1 do
       note(strAt(r^.assumptions, i));
   end;
   report := true;
+end;
+
+{ The solver the command line or the project's settings name, or the one
+  found. False (reported) without one. }
+function findSolver(const s: TProjectSettings): boolean;
+var
+  v: string;
+begin
+  findSolver := false;
+  seconds := optSeconds;
+  if (seconds = 0) and s.hasVerifySeconds then
+    seconds := s.verifySeconds;
+  if seconds = 0 then
+    seconds := 5;
+  solver := optSolver;
+  if (solver = '') and s.hasVerifySolver then
+  begin
+    solver := s.verifySolver;
+    if pos('/', solver) > 0 then
+      solver := projectPath(s, solver);
+  end;
+  if (solver <> '') and (sysLastPathSep(solver) = 0) then
+  begin
+    v := sysFindProgram(solver);
+    if v <> '' then
+      solver := v;
+  end;
+  if solver = '' then
+    solver := sysFindProgram('z3');
+  if solver = '' then
+    solver := sysFindProgram('cvc5');
+  if solver = '' then
+  begin
+    verifyError('no SMT solver found: install z3 or cvc5, or give ' +
+                '--solver=PATH');
+    exit;
+  end;
+  cvc5 := pos('cvc5', copy(solver, sysLastPathSep(solver) + 1,
+                           length(solver))) > 0;
+  findSolver := true;
 end;
 
 procedure runVerify(first: longint);
@@ -505,8 +644,11 @@ var
   ok, timedOut: boolean;
   s: TProjectSettings;
 begin
-  solver := '';
-  seconds := 5;
+  optSolver := '';
+  optSeconds := 0;
+  optChecksOnly := false;
+  optJson := false;
+  jsonRoutines := '';
   optMode := '';
   listInit(includes);
   listInit(assumed);
@@ -518,18 +660,22 @@ begin
   while i <= paramcount do
   begin
     a := sysParamStr(i);
-    if startsWith(a, '--solver=') then
-      solver := after(a, '--solver=')
+    if a = '--checks-only' then
+      optChecksOnly := true
+    else if a = '--json' then
+      optJson := true
+    else if startsWith(a, '--solver=') then
+      optSolver := after(a, '--solver=')
     else if startsWith(a, '--timeout=') then
     begin
       v := after(a, '--timeout=');
-      seconds := 0;
+      optSeconds := 0;
       for k := 1 to length(v) do
-        if (v[k] >= '0') and (v[k] <= '9') and (seconds <= 3600) then
-          seconds := seconds * 10 + ord(v[k]) - ord('0')
+        if (v[k] >= '0') and (v[k] <= '9') and (optSeconds <= 3600) then
+          optSeconds := optSeconds * 10 + ord(v[k]) - ord('0')
         else
-          seconds := 100000;
-      if (seconds < 1) or (seconds > 3600) then
+          optSeconds := 100000;
+      if (optSeconds < 1) or (optSeconds > 3600) then
       begin
         verifyError('--timeout takes seconds, from 1 to 3600');
         stop(1);
@@ -570,25 +716,6 @@ begin
     verifyUsage(sysErr);
     stop(1);
   end;
-  if solver = '' then
-    solver := sysFindProgram('z3')
-  else if sysLastPathSep(solver) = 0 then
-  begin
-    v := sysFindProgram(solver);
-    if v <> '' then
-      solver := v;
-  end;
-  if solver = '' then
-    solver := sysFindProgram('cvc5');
-  if solver = '' then
-  begin
-    verifyError('no SMT solver found: install z3 or cvc5, or give ' +
-                '--solver=PATH');
-    stop(1);
-  end;
-  cvc5 := pos('cvc5', copy(solver, sysLastPathSep(solver) + 1,
-                           length(solver))) > 0;
-
   ok := expandInputs(inputs, files);
   for i := 0 to files.count - 1 do
   begin
@@ -597,18 +724,17 @@ begin
     argAdd(args, sysHostExecutable(sysParamStr(0)));
     argAdd(args, '--emit-smt');
     argAdd(args, '-fdiagnostics-color=never');
+    if not loadProject('', fileName, '', s) then
+    begin
+      ok := false;
+      continue;
+    end;
     if optMode <> '' then
       argAdd(args, '--mode=' + optMode)
-    else
-    begin
-      if not loadProject('', fileName, '', s) then
-      begin
-        ok := false;
-        continue;
-      end;
-      if not (s.hasMode and (s.path <> '')) then
-        argAdd(args, '--mode=objfpc');
-    end;
+    else if not (s.hasMode and (s.path <> '')) then
+      argAdd(args, '--mode=objfpc');
+    if optChecksOnly then
+      argAdd(args, '--fverify-checks-only');
     for k := 0 to includes.count - 1 do
     begin
       argAdd(args, '-I');
@@ -628,13 +754,29 @@ begin
     end;
     parseScripts(readText(outPath), routines);
     sysRemoveFile(outPath);
-    if not report(routines, fileName) then
+    if not findSolver(s) or not report(routines, fileName) then
       stop(1);
   end;
-  for i := 0 to assumed.count - 1 do
-    say('assumed: ' + strAt(assumed, i));
-  say('p3 verify: ' + intToStr(proved) + ' proved, ' + intToStr(bad) +
-      ' failed, ' + intToStr(unknown) + ' unknown');
+  if optJson then
+  begin
+    a := '';
+    for i := 0 to assumed.count - 1 do
+    begin
+      if i > 0 then
+        a := a + ',';
+      a := a + jsonString(strAt(assumed, i));
+    end;
+    sysWrite(sysOut, '{"assumed":[' + a + '],"failed":' + intToStr(bad) +
+             ',"p3Verify":1,"proved":' + intToStr(proved) + ',"routines":[' +
+             jsonRoutines + '],"unknown":' + intToStr(unknown) + '}' + #10);
+  end
+  else
+  begin
+    for i := 0 to assumed.count - 1 do
+      say('assumed: ' + strAt(assumed, i));
+    say('p3 verify: ' + intToStr(proved) + ' proved, ' + intToStr(bad) +
+        ' failed, ' + intToStr(unknown) + ' unknown');
+  end;
   if ok and (bad = 0) then
     stop(0);
   stop(1);
