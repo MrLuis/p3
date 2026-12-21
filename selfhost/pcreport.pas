@@ -383,17 +383,32 @@ begin
 end;
 
 { Is the path left out by an --report-unsafe-exclude text? }
-function reportExcluded(const path: string): boolean;
+function reportExcluded(const fname: string): boolean;
 var
   i: longint;
-  x: string;
+  x, path: string;
+
+  { a backslash is a slash, for Windows paths }
+  function slashes(const s: string): string;
+  var
+    j: longint;
+    r: string;
+  begin
+    r := s;
+    for j := 1 to length(r) do
+      if r[j] = '\' then
+        r[j] := '/';
+    slashes := r;
+  end;
+
 begin
   reportExcluded := false;
   if not reportExcludesReady then
     exit;
+  path := slashes(fname);
   for i := 0 to reportExcludes.count - 1 do
   begin
-    x := nameStr(PName(listGet(reportExcludes, i)));
+    x := slashes(nameStr(PName(listGet(reportExcludes, i))));
     if (x <> '') and ((copy(path, 1, length(x)) = x) or (pos('/' + x, path) > 0)) then
       reportExcluded := true;
   end;

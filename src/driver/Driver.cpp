@@ -1193,12 +1193,17 @@ void Driver::printUnsafeReport() {
         continue;
       // (left out: a file whose path starts with an --report-unsafe-exclude
       // text, or has it after a '/')
+      // (a backslash is a slash, for Windows paths)
       bool Excluded = false;
-      for (const std::string &X : Opts.ReportUnsafeExclude)
+      std::string Path = P.Filename.str();
+      std::replace(Path.begin(), Path.end(), '\\', '/');
+      for (std::string X : Opts.ReportUnsafeExclude) {
+        std::replace(X.begin(), X.end(), '\\', '/');
         if (!X.empty() &&
-            (P.Filename.starts_with(X) ||
-             P.Filename.contains(llvm::StringRef("/" + X))))
+            (llvm::StringRef(Path).starts_with(X) ||
+             llvm::StringRef(Path).contains(llvm::StringRef("/" + X))))
           Excluded = true;
+      }
       if (!Excluded)
         Es.push_back({M.K, P.Filename.str(), M.Detail, P.Line, P.Column});
     }
