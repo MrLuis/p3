@@ -1572,7 +1572,8 @@ RecordType *Checker::unionInstanceFor(TypeDecl *Generic, Type *Want){
     return nullptr;
   for (auto &[Key, I] : TypeInstances)
     if (Key.first == Generic && I->getType() == Want)
-      return llvm::cast<RecordType>(Want);
+      // (not a record when the specialization did not build)
+      return llvm::dyn_cast<RecordType>(Want);
   return nullptr;
 }
 
