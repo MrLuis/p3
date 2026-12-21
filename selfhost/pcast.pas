@@ -57,7 +57,8 @@ type
     strVal: PName;
   end;
 
-  TUnaryOp = (uoPlus, uoMinus, uoNot);
+  { (uoOld: old(x) in an ensures clause, x when the routine began) }
+  TUnaryOp = (uoPlus, uoMinus, uoNot, uoOld);
   TBinaryOp = (boAdd, boSub, boOr, boXor, boMul, boRealDiv, boIntDiv, boMod,
                boAnd, boShl, boShr, boEq, boNe, boLt, boLe, boGt, boGe, boIn,
                boIs, boAs);
@@ -77,6 +78,13 @@ type
 
   PStaticAssert = ^TStaticAssert;
   PNode = ^TNode;
+  { requires E and ensures E after a routine's heading }
+  PContract = ^TContract;
+  TContract = record
+    isEnsures: boolean;
+    loc: TLoc; { of the word }
+    cond: PNode;
+  end;
   PDecl = ^TDecl;
   PTypeSpec = ^TTypeSpec;
   PBlock = ^TBlock;
@@ -927,6 +935,7 @@ type
                   { the views directive of a function that returns a span:
                     the parameters (or Self) it may view (a list of
                     identifiers); none written: any a span can view }
+                  contracts: TPtrList; { of PContract }
                   hasViews: boolean;
                   viewsNames: TPtrList;
                   { the invalidates directive: the parameters (or Self) the
@@ -1189,6 +1198,7 @@ begin
     uoPlus: unaryOpSpelling := '+';
     uoMinus: unaryOpSpelling := '-';
     uoNot: unaryOpSpelling := 'not';
+    uoOld: unaryOpSpelling := 'old';
   end;
 end;
 

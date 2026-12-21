@@ -671,6 +671,8 @@ std::optional<Constant> Checker::fold(Expr *E){
         return Constant{T, ConstValue::real(-V->Value.RealVal)};
       return Constant{T, ConstValue::ordinal(static_cast<int64_t>(
                              0 - static_cast<uint64_t>(V->Value.Int)))};
+    case UnaryOp::Old:
+      return std::nullopt;
     case UnaryOp::Not: // boolean not, or bitwise in the operand's type
       if (T->getBase()->isBoolean())
         return Constant{T, ConstValue::ordinal(!V->Value.Int)};

@@ -8389,6 +8389,8 @@ begin
   t := check(e^.operand);
   if isError(t) then
     exit;
+  if e^.uop = uoOld then { the value it had: of the same type }
+    exit(t);
   if memberTableOf(t) <> nil then
     exit(checkRecordUnary(e)); { an advanced record's operator }
   if e^.uop = uoNot then

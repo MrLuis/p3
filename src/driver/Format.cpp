@@ -449,7 +449,11 @@ class Layout {
       if (A.K == TK::Word) {
         if (spaceBeforeOpen(W[I - 1]))
           return 1;
-        return keyword(W[I - 1]) ? Keep : 0;
+        // (`requires (x > 0);` after a heading is not a call)
+        return keyword(W[I - 1]) || W[I - 1] == "requires" ||
+                       W[I - 1] == "ensures"
+                   ? Keep
+                   : 0;
       }
       if (a(")") || a("]") || (a("^") && Postfix[I - 1]))
         return 0;
@@ -598,7 +602,8 @@ public:
                                "safecall", "overload", "inline", "forward", "varargs",
                                "virtual", "override", "abstract", "reintroduce",
                                "static", "export", "assembler", "dynamic", "message",
-                               "final", "nostackframe", "compiletime", "noreturn"});
+                               "final", "nostackframe", "compiletime", "noreturn",
+                               "requires", "ensures"});
         if (!HeaderDirective)
           InHeader = false;
       }

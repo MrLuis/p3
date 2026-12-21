@@ -1466,6 +1466,7 @@ end;
 
 var
   argsFailed: boolean; { see orderArgs }
+  inContract: boolean; { checking a requires or ensures clause }
   { the call checked for a value of type wantedType (checkValueFor) }
   wantedCall: PNode;
   wantedType: PType;
@@ -5797,6 +5798,7 @@ begin
         if not fold(e^.operand, v) then
           exit;
         case e^.uop of
+          uoOld: exit;
           uoPlus: exit(mkConst(t, v.value, c));
           uoMinus:
             begin
@@ -7794,6 +7796,7 @@ end;
 
 procedure resolveSignature(r: PDecl); forward;
 procedure checkRoutineBody(r: PDecl); forward;
+procedure checkContracts(r: PDecl; isEnsures: boolean); forward;
 function sameSignature(a, b: PDecl): boolean; forward;
 { compareOut false: out and var parameters count as the same, as when
   looking for routines that overloads cannot tell apart }
@@ -15102,9 +15105,13 @@ begin
       end;
     end;
   end;
+  { (before Result and the locals: a requires cannot use them, and an
+    ensures only the former) }
+  checkContracts(r, false);
   { $modeswitch result (objfpc): Result names the function result }
   if r^.resultName and r^.isFunction and (r^.resultVar <> nil) then
     scopeInsert(cur, intern('result'), r^.resultVar);
+  checkContracts(r, true);
   checkBlock(r^.body);
   if r^.parent = nil then
     checkBorrowFlow(r);
@@ -15118,6 +15125,34 @@ begin
   end;
   cur := savedScope;
   curRoutine := savedRoutine;
+end;
+
+{ The requires (or ensures) clauses of r: Boolean, and calling nothing that
+  writes to its arguments. }
+procedure checkContracts(r: PDecl; isEnsures: boolean);
+var
+  i: longint;
+  c: PContract;
+  t: PType;
+begin
+  for i := 0 to r^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(r^.contracts, i));
+    if c^.isEnsures <> isEnsures then
+      continue;
+    inContract := true;
+    t := check(c^.cond);
+    inContract := false;
+    if not isError(t) and (getBase(t)^.kind <> tyBoolean) then
+    begin
+      if isEnsures then
+        ms('''ensures'' expects a Boolean, not ')
+      else
+        ms('''requires'' expects a Boolean, not ');
+      maT(t);
+      errR(c^.cond^.b, nodeRange(c^.cond));
+    end;
+  end;
 end;
 
 procedure checkRoutineBody(r: PDecl);
@@ -16101,6 +16136,12 @@ begin
       ma(''' must be a variable');
       errR(arg^.b, nodeRange(arg));
     end
+    else if (p^.varKind = vkVarParam) and inContract then
+    begin
+      ms('a contract cannot pass a variable to a ''' + paramKeyword(p) +
+         ''' parameter: it must not change anything');
+      errR(arg^.b, nodeRange(arg));
+    end
     else if p^.varKind = vkVarParam then
       checkModifiable(arg);
     exit;
@@ -16507,6 +16548,13 @@ begin
         ms('argument for ''' + paramKeyword(p) + ''' parameter ''');
         maN(p^.ident.spelling);
         ma(''' must be a variable');
+        errR(arg^.b, nodeRange(arg));
+        continue;
+      end;
+      if inContract then
+      begin
+        ms('a contract cannot pass a variable to a ''' + paramKeyword(p) +
+           ''' parameter: it must not change anything');
         errR(arg^.b, nodeRange(arg));
         continue;
       end;

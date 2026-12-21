@@ -107,6 +107,9 @@ class Parser {
   /// Parsing a generic routine: type parameters may follow its name
   /// (GenericTypeParams receives them).
   bool ParsingGeneric = false;
+  bool InEnsures = false; ///< `old(x)` is the value at the routine's start
+  bool atContract();
+  bool parseContract(llvm::SmallVectorImpl<RoutineDecl::Contract> &Contracts);
   /// The generic types declared so far, by name: a method implementation
   /// for one of them (TList.Add) is a template.
   llvm::StringMap<TypeDecl *> GenericTypes;

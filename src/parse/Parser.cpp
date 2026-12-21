@@ -1650,6 +1650,27 @@ bool Parser::parseInvalidatesClause(llvm::SmallVectorImpl<Identifier> &Names) {
   return expect(tok::semi, "after the 'invalidates' clause");
 }
 
+/// At `requires E;` or `ensures E;` (Turbo/FPC modes; not reserved words).
+bool Parser::atContract() {
+  return LangOpts.Mode != LangMode::ISO &&
+         (isIdentifierNamed("requires") || isIdentifierNamed("ensures")) &&
+         !peekToken().isOneOf(tok::colon, tok::comma, tok::equal);
+}
+
+bool Parser::parseContract(
+    llvm::SmallVectorImpl<RoutineDecl::Contract> &Contracts) {
+  bool Ensures = isIdentifierNamed("ensures");
+  SourceLocation L = consumeToken();
+  InEnsures = Ensures;
+  Expr *Cond = parseExpression();
+  InEnsures = false;
+  if (!Cond)
+    return false;
+  Contracts.push_back({Ensures, L, Cond});
+  return expect(tok::semi, std::string("after the '") +
+                               (Ensures ? "ensures" : "requires") + "' clause");
+}
+
 RoutineDecl *Parser::parseRoutineDecl(bool HeadingOnly) {
   if (!enterTreeLevel()) {
     consumeToken();
@@ -1738,7 +1759,16 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   Hints H;
   llvm::SmallVector<Identifier, 2> Views, Invalidates;
   bool HasViews = false, HasInvalidates = false;
+  llvm::SmallVector<RoutineDecl::Contract, 2> Contracts;
   while (LangOpts.Mode != LangMode::ISO) {
+    if (atContract()) {
+      if (!parseContract(Contracts)) {
+        skipUntil({tok::semi, tok::kw_begin, tok::kw_var, tok::kw_const,
+                   tok::kw_type});
+        tryConsume(tok::semi);
+      }
+      continue;
+    }
     if (parseSeparatedHint(H))
       continue;
     if (atViewsClause()) {
@@ -1822,6 +1852,15 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   }
   if (VarArgs && !IsExternal)
     Diags.error(VarArgsLoc, "'varargs' is only allowed on external routines");
+  // (a contract is checked in the body: on a heading alone, it would be lost)
+  auto NoContracts = [&] {
+    for (const RoutineDecl::Contract &C : Contracts)
+      Diags.error(C.Loc, std::string("'") + (C.Ensures ? "ensures" : "requires") +
+                             "' is only allowed where the routine has its body");
+    Contracts.clear();
+  };
+  if (IsExternal || HeadingOnly || isIdentifierNamed("forward"))
+    NoContracts();
   if (Compiletime && !IsFunction)
     Diags.error(CompiletimeLoc, "only a function can be 'compiletime'");
   if (Compiletime && ClassName.isValid())
@@ -1915,6 +1954,7 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   R->setMethodKind(MK);
   R->setClassName(ClassName);
   R->setOuterClassNames(OuterNames);
+  R->setContracts(Ctx.copyArray<RoutineDecl::Contract>(Contracts));
   return WithDirectives(R);
 }
 
@@ -1993,6 +2033,16 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
       parseWhereClause();
       if (!expect(tok::semi, "after the 'where' clause"))
         return nullptr;
+      continue;
+    }
+    if (atContract()) {
+      llvm::SmallVector<RoutineDecl::Contract, 1> Lost;
+      SourceLocation L = Tok.getLocation();
+      std::string Word = isIdentifierNamed("ensures") ? "ensures" : "requires";
+      if (!parseContract(Lost))
+        return nullptr;
+      Diags.error(L, "'" + Word +
+                         "' is only allowed where the routine has its body");
       continue;
     }
     llvm::StringRef W = Tok.getIdentifier();
@@ -6206,6 +6256,15 @@ Expr *Parser::parseFactor() {
   case tok::template_head:
     return parseTemplate();
   case tok::identifier: {
+    if (InEnsures && isIdentifierNamed("old") && peekToken().is(tok::l_paren)) {
+      SourceLocation L = consumeToken();
+      consumeToken(); // (
+      Expr *Operand = parseExpression();
+      if (!Operand || !expect(tok::r_paren, "after the operand of 'old'"))
+        return nullptr;
+      return parseSelectors(Ctx.create<UnaryExpr>(SourceRange(L, PrevTokEnd),
+                                                  UnaryOp::Old, Operand));
+    }
     if (startsCheckedExpr())
       return parseCheckedExpr();
     if (startsUnsafeExpr()) {

@@ -244,6 +244,8 @@ class Checker : public StmtVisitor<Checker>,
   /// The variables the statements of that block declare (VarDeclStmt).
   std::vector<Decl *> *InlineVars = nullptr;
   bool ArgsFailed = false; ///< see orderedArgs
+  bool InContract = false; ///< checking a `requires` or `ensures` clause
+  void checkContracts(RoutineDecl *R, bool Ensures);
   bool KeepCharLiterals = false; ///< see visitDestructureStmt
   Expr *WantedCall = nullptr; ///< the call checked for a value of
   Type *WantedType = nullptr; ///< WantedType (checkValueFor)

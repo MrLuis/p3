@@ -262,6 +262,8 @@ Type *Checker::visitUnaryExpr(UnaryExpr *E){
   Type *T = check(E->getOperand());
   if (T->isError())
     return errorType();
+  if (E->getOp() == UnaryOp::Old) // (the value it had: of the same type)
+    return T;
   if (memberTableOf(T)) // an advanced record's operator
     return checkRecordOperator(E);
   if (E->getOp() == UnaryOp::Not) {

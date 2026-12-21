@@ -84,7 +84,8 @@ struct ConstValue {
 // Operators
 //===----------------------------------------------------------------------===//
 
-enum class UnaryOp { Plus, Minus, Not };
+/// (Old: `old(x)` in an `ensures` clause, x's value when the routine began.)
+enum class UnaryOp { Plus, Minus, Not, Old };
 
 /// A calling convention directive (Turbo/FPC), as written. p3 calls every
 /// routine with the target's C convention (a cdecl routine's procedural
@@ -2312,6 +2313,16 @@ enum class TObjectMethod : unsigned char {
 /// and marks the definition as a redeclaration. A method's canonical decl is
 /// its heading in the class; its implementation is a redeclaration.
 class RoutineDecl final : public Decl {
+public:
+  /// `requires E;` or `ensures E;` after a routine's heading.
+  struct Contract {
+    bool Ensures;
+    SourceLocation Loc; ///< of the word
+    Expr *Cond;
+  };
+
+private:
+  llvm::ArrayRef<Contract> Contracts;
   bool IsFunction;
   llvm::ArrayRef<VarDecl *> Params;
   bool HasParamList;            ///< parentheses were written
@@ -2469,6 +2480,8 @@ public:
   /// The `compiletime` directive (objfpc and tp): a function in a
   /// restricted subset (no I/O, pointers, objects or global variables)
   /// that the compiler runs to compute a constant (`const X = F(args)`).
+  llvm::ArrayRef<Contract> getContracts() const { return Contracts; }
+  void setContracts(llvm::ArrayRef<Contract> C) { Contracts = C; }
   bool isCompiletime() const { return Compiletime; }
   void setCompiletime() { Compiletime = true; }
   /// A routine or method implementation's `static` directive (Free Pascal:
