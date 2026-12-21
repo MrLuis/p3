@@ -109,6 +109,10 @@ class Parser {
   bool ParsingGeneric = false;
   bool InEnsures = false; ///< `old(x)` is the value at the routine's start
   bool atContract();
+  enum class LoopBody { None, While, For };
+  LoopBody AtLoopBody = LoopBody::None; ///< the next `begin` is a loop's
+  bool atLoopClause();
+  void parseLoopClauses(llvm::SmallVectorImpl<Stmt *> &Body, LoopBody Loop);
   bool parseContract(llvm::SmallVectorImpl<RoutineDecl::Contract> &Contracts);
   /// The generic types declared so far, by name: a method implementation
   /// for one of them (TList.Add) is a template.

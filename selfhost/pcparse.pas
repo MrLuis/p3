@@ -35,6 +35,11 @@ type
   TUsedUnitNames = procedure(const usesList: TPtrList; selfName: PName;
                              var names: TPtrList);
 
+const
+  loopNone = 0;
+  loopWhile = 1;
+  loopFor = 2;
+
 var
   usedUnitNames: TUsedUnitNames; { set by the driver }
 
@@ -105,6 +110,7 @@ var
     (genericTypeParams receives them) }
   parsingGeneric: boolean;
   inEnsures: boolean; { old(x) is the value at the routine's start }
+  atLoopBody: longint; { loopWhile, loopFor: the next begin is a loop's }
   genericTypeParams: TPtrList;
   { the where clauses of the generic being parsed (of PConstraint) }
   genericConstraints: TPtrList;
@@ -5814,14 +5820,98 @@ begin
   emptyStmt := newNode(nkEmpty, loc, loc);
 end;
 
+{ At invariant E or decreases E (Turbo/FPC modes; not reserved: a declared
+  name of that spelling keeps its meaning). }
+function atLoopClause: boolean;
+var
+  w: string;
+begin
+  atLoopClause := false;
+  if mode = lmISO then
+    exit;
+  if isIdentifierNamed('invariant') then
+    w := 'invariant'
+  else if isIdentifierNamed('decreases') then
+    w := 'decreases'
+  else
+    exit;
+  atLoopClause := not lexIsDeclared(lx, intern(w)) and
+                  not (peekKind in [tkColonEqual, tkPeriod, tkLSquare, tkCaret,
+                                    tkSemi, tkKwEnd, tkColon]);
+end;
+
+{ The clauses at the start of a loop's body, as statements. }
+procedure parseLoopClauses(var body: TPtrList; loop: longint);
+var
+  isDecreases, ended: boolean;
+  loc: TLoc;
+  e, n: PNode;
+  id: TIdent;
+  args, noTypeArgs: TPtrList;
+begin
+  while atLoopClause do
+  begin
+    isDecreases := isIdentifierNamed('decreases');
+    loc := consumeToken;
+    e := parseExpression;
+    ended := false;
+    if e <> nil then
+      ended := tryConsume(tkSemi) or (tok.kind in [tkKwEnd, tkKwUntil]);
+    if not ended then
+    begin
+      if e <> nil then
+      begin
+        if isDecreases then
+          expect(tkSemi, 'after the ''decreases'' clause')
+        else
+          expect(tkSemi, 'after the ''invariant'' clause');
+      end;
+      skipUntil([tkSemi, tkKwEnd, tkKwUntil]);
+      tryConsume(tkSemi);
+      continue;
+    end;
+    if isDecreases and (loop = loopFor) then
+    begin
+      diagError(loc, '''decreases'' is for ''while'' and ''repeat'': a ' +
+                     '''for'' loop always ends');
+      continue;
+    end;
+    if isDecreases then
+    begin
+      id.name := intern('contract.decreases');
+      id.spelling := intern('decreases');
+    end
+    else
+    begin
+      id.name := intern('contract.invariant');
+      id.spelling := intern('invariant');
+    end;
+    id.loc := loc;
+    listInit(args);
+    listAdd(args, e);
+    listInit(noTypeArgs);
+    n := newNode(nkProcCall, loc, prevTokEnd);
+    n^.callee := id;
+    n^.args := args;
+    n^.hasParens := false;
+    n^.typeArgs := noTypeArgs;
+    listAdd(body, n);
+  end;
+end;
+
 function parseCompoundStmt: PNode;
 var
+  loop: longint;
   beginLoc, endLoc: TLoc;
   body: TPtrList;
   n: PNode;
 begin
   beginLoc := consumeToken; { 'begin' }
   listInit(body);
+  loop := atLoopBody;
+  atLoopBody := loopNone;
+  if loop <> loopNone then
+    parseLoopClauses(body, loop);
   parseStatementSequence(body, tkKwEnd, beginLoc, 'begin');
   endLoc := tokenEnd(tok);
   tryConsume(tkKwEnd);
@@ -6728,6 +6818,18 @@ begin
       begin
         stmtTokens := savedStmtToks; { (not a designator's) }
         n := nil;
+        if atLoopClause and (peekKind <> tkLParen) then
+        begin
+          if isIdentifierNamed('decreases') then
+            diagError(tok.loc, '''decreases'' is only allowed at the start of ' +
+                               'a loop''s body')
+          else
+            diagError(tok.loc, '''invariant'' is only allowed at the start of ' +
+                               'a loop''s body');
+          start := consumeToken;
+          skipUntil([tkSemi, tkKwEnd, tkKwUntil]);
+          exit(emptyStmt(start));
+        end;
         if startsStaticAssert then { (the statement sequence has its ';') }
         begin
           n := emptyStmt(tok.loc);
@@ -7326,6 +7428,8 @@ begin
     skipUntil([tkSemi, tkKwEnd]);
     exit(emptyStmt(whileLoc));
   end;
+  if tok.kind = tkKwBegin then
+    atLoopBody := loopWhile;
   body := parseStatement;
   if cond = nil then
     exit(emptyStmt(whileLoc));
@@ -7345,6 +7449,7 @@ var
 begin
   repeatLoc := consumeToken;
   listInit(body);
+  parseLoopClauses(body, loopWhile);
   parseStatementSequence(body, tkKwUntil, repeatLoc, 'repeat');
   if not tryConsume(tkKwUntil) then
     exit(emptyStmt(repeatLoc));
@@ -7413,6 +7518,8 @@ begin
       exit(fail);
     if not expect(tkKwDo, 'in ''for'' statement') and not startsStatement then
       exit(fail);
+    if tok.kind = tkKwBegin then
+      atLoopBody := loopFor;
     body := parseStatement;
     n := newNode(nkForIn, forLoc, prevTokEnd);
     n^.inVar := v;
@@ -7451,6 +7558,8 @@ begin
   if not expect(tkKwDo, 'in ''for'' statement') and not startsStatement then
     exit(fail);
 
+  if tok.kind = tkKwBegin then
+    atLoopBody := loopFor;
   body := parseStatement;
   n := newNode(nkFor, forLoc, prevTokEnd);
   n^.forVar := v;

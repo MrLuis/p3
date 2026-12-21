@@ -1,7 +1,8 @@
 # Contracts
 
-`requires` says what a caller must make true, and `ensures` what the routine
-makes true in return. Available with `--mode=tp` and `--mode=objfpc`.
+`requires` says what a caller must make true, `ensures` what the routine
+makes true in return, and `invariant` and `decreases` what a loop keeps true
+and how it gets closer to its end. Available with `--mode=tp` and `--mode=objfpc`.
 
 ```pascal
 {$contracts on}
@@ -25,6 +26,31 @@ Runtime error: unhandled exception EAssertionFailed at bank.pas:6:3: Preconditio
 They are **off** by default, and then cost nothing: `{$contracts on}` /
 `{$contracts off}` in the source, `--fcontracts`, or
 `"checks": {"contracts": true}` in p3.json (which `p3 test` uses too).
+
+## Loops
+
+```pascal
+while lo < hi do
+begin
+  invariant (lo >= 0) and (hi <= Length(a));
+  decreases hi - lo;
+  ...
+end;
+```
+
+They come first in the body of a `while`, `repeat` or `for` loop, and are
+checked each time an iteration starts. `invariant` is a Boolean. `decreases`
+is an integer that must not be negative and must be smaller than the time
+before, so a loop that stops getting closer to its end is reported instead of
+running forever:
+
+```
+Loop measure did not decrease (search.pas, line 12)
+```
+
+A `for` loop always ends, so it takes only `invariant`. The invariant of a
+`while` loop is not checked after its last iteration. A variable or procedure
+of your own called `invariant` or `decreases` keeps its meaning.
 
 ## Rules
 
