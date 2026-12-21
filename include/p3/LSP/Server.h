@@ -153,6 +153,9 @@ class Server {
   llvm::StringMap<UnitInfo> UnitCache; ///< by path
   /// Calls Fn for each unit File's analysis can name in `uses` (the
   /// directories it searched, the first of a name only), not File itself.
+  /// The texts of the units File (its text) uses, and of those they use, and
+  /// so on (at most 64), in the order their uses clauses name them.
+  std::vector<std::string> usedUnitTexts(const std::string &File, llvm::StringRef Text);
   void forEachUnit(const std::string &File, llvm::function_ref<void(const UnitInfo &)> Fn);
   static json::Value semanticTokensLegend();
 

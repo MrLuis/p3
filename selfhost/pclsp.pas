@@ -3444,6 +3444,87 @@ begin
   end;
 end;
 
+{ the text of a unit: the editor's if it is open, else the file's }
+function unitText(const path: string; var tx: string): boolean;
+var
+  doc: PDoc;
+  data: PCharArray;
+  len: int64;
+  j: longint;
+begin
+  unitText := false;
+  doc := findDoc(path);
+  if doc <> nil then
+    tx := doc^.text
+  else
+  begin
+    if not sysIsRegularFile(path) or not sysReadFile(path, data, len) then
+      exit;
+    setlength(tx, len);
+    for j := 1 to len do
+      tx[j] := data^[j - 1];
+  end;
+  unitText := true;
+end;
+
+{ the names of a usedUnits answer, '|a|b|', added to names (unless seen,
+  at most 64 in all) }
+procedure addUsedNames(const used: string; var names: TPtrList);
+var
+  k, start, q: longint;
+  n: string;
+  seen: boolean;
+begin
+  start := 2;
+  for k := 2 to length(used) do
+    if used[k] = '|' then
+    begin
+      n := copy(used, start, k - start);
+      start := k + 1;
+      seen := false;
+      for q := 0 to names.count - 1 do
+        if nameStr(PName(listGet(names, q))) = n then
+          seen := true;
+      if not seen and (names.count < 64) then
+        listAdd(names, intern(n));
+    end;
+end;
+
+{ the texts (PUnitText) of the units file_ (its text t) uses, and of those
+  they use, and so on (at most 64), in the order their uses clauses name them }
+procedure usedUnitTexts(const file_, t: string; var texts: TPtrList);
+var
+  units, names: TPtrList;
+  k, q: longint;
+  u, found: PUnitInfo;
+  tx: string;
+  ut: PUnitText;
+begin
+  listInit(texts);
+  unitsFor(file_, units);
+  listInit(names);
+  addUsedNames(usedUnits(t), names);
+  k := 0;
+  while k < names.count do
+  begin
+    found := nil;
+    for q := 0 to units.count - 1 do
+    begin
+      u := PUnitInfo(listGet(units, q));
+      if (found = nil) and (lowerStr(u^.ui^.name) = nameStr(PName(listGet(names, k)))) then
+        found := u;
+    end;
+    if (found <> nil) and unitText(found^.path, tx) then
+    begin
+      addUsedNames(usedUnits(tx), names);
+      ut := PUnitText(arenaAlloc(sizeof(TUnitText)));
+      ut^.text := tx;
+      listAdd(texts, ut);
+    end;
+    k := k + 1;
+  end;
+end;
+
 { Quick fixes: from the diagnostics the client sends back (their messages),
   over the text as it is. Each is one edit to the file. Class completion
   (pcrefactor), from the type or method body at the range, or as a quick fix. }
@@ -3468,6 +3549,9 @@ var
   fl: PLongintCell;
   uu: PUnitUse;
   lst: PJVal;
+  implemented: string; { the titles offered, '|' between }
+  others: TPtrList;    { PUnitText }
+  othersRead: boolean;
 
   function posIn(p: PJVal): TPosition;
   var
@@ -3508,6 +3592,62 @@ var
   end;
 
   { class completion: its edits, in one action; once for each type }
+  procedure implementations(at: longint; diag: PJVal);
+  var
+    acts: TPtrList;
+    a2, lst, ed, rr, cs: PJVal;
+    j, q: longint;
+    te: PTextEdit;
+    im: PImplementation;
+  begin
+    if not inClassDecl(t, at) then
+      exit;
+    if not othersRead then
+    begin
+      usedUnitTexts(keyOf(path), t, others);
+      othersRead := true;
+    end;
+    implementAt(t, at, others, acts);
+    for q := 0 to acts.count - 1 do
+    begin
+      im := PImplementation(listGet(acts, q));
+      if (diag <> nil) and (copy(im^.title, 1, 19) <> 'Implement interface') then
+        continue;
+      if pos('|' + im^.title + '|', implemented) > 0 then
+        continue;
+      implemented := implemented + im^.title + '|';
+      lst := jArr;
+      for j := 0 to im^.edits.count - 1 do
+      begin
+        te := PTextEdit(listGet(im^.edits, j));
+        ed := jObj;
+        rr := jObj;
+        jSet(rr, 'start', posJson(posOf(t, te^.b)));
+        jSet(rr, 'end', posJson(posOf(t, te^.e)));
+        jSet(ed, 'range', rr);
+        jSet(ed, 'newText', jStr(te^.newText));
+        jAdd(lst, ed);
+      end;
+      cs := jObj;
+      jSet(cs, uri, lst);
+      a2 := jObj;
+      jSet(a2, 'title', jStr(im^.title));
+      if diag <> nil then
+      begin
+        jSet(a2, 'kind', jStr('quickfix'));
+        ds := jArr;
+        jAdd(ds, diag);
+        jSet(a2, 'diagnostics', ds);
+      end
+      else
+        jSet(a2, 'kind', jStr('refactor.rewrite'));
+      rr := jObj;
+      jSet(rr, 'changes', cs);
+      jSet(a2, 'edit', rr);
+      jAdd(res, a2);
+    end;
+  end;
+
   procedure completion(cc: PClassCompletion; diag: PJVal);
   var
     a2, lst, ed, rr, cs: PJVal;
@@ -3823,6 +3963,22 @@ begin
     b := posIn(jGet(rg, 'start'));
     completion(completeClassAt(t, offsetAt(PCharArray(@t[1]), length(t), b, utf16)), nil);
   end;
+  { implement an interface, override a virtual method: the class there (a
+    quick fix for an interface's methods not implemented) }
+  implemented := '|';
+  othersRead := false;
+  for i := 0 to nDiags - 1 do
+  begin
+    dv := PJVal(listGet(diags^.items, i));
+    msg := jAsString(jGet(dv, 'message'), '');
+    if (copy(msg, 1, 7) = 'class ''') and (pos(''' does not implement ''', msg) > 0) and
+       jIsKind(jGet(dv, 'range'), jkObject) and jIsKind(jGet(jGet(dv, 'range'), 'start'), jkObject) and
+       (length(t) > 0) then
+      implementations(offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(jGet(dv, 'range'), 'start')), utf16), dv);
+  end;
+  rg := jGet(params, 'range');
+  if jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and (length(t) > 0) then
+    implementations(offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'start')), utf16), nil);
   { what the client asked for (context.only): a kind or its subkinds }
   only := jGet(ctx, 'only');
   if jIsKind(only, jkArray) then
