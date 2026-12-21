@@ -1889,7 +1889,7 @@ bool Checker::checkEmbeddedInit(VarDecl *V, CallExpr *E){
     auto *I = llvm::dyn_cast<IntegerType>(Elem->getBase());
     if (Elem->isChar() || (I && I->getBits() == 8)) {
       OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
-      uint64_t Want = static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
+      uint64_t Want = static_cast<uint64_t>(Bd.Hi) - static_cast<uint64_t>(Bd.Lo) + 1;
       if (Want != Data.size()) {
         Diags.error(E->getBeginLoc(),
                     quoted(T) + " is " + std::to_string(Want) +
@@ -2393,7 +2393,7 @@ bool Checker::isCharArrayOfLength(Type *T, uint64_t N){
   if (!A || !A->getElementType()->isChar())
     return false;
   OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
-  return static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1) == N;
+  return static_cast<uint64_t>(Bd.Hi) - static_cast<uint64_t>(Bd.Lo) + 1 == N;
 }
 
 
@@ -2406,7 +2406,7 @@ bool Checker::checkConstInit(Expr *Init, Type *T, ConstValue &Folded){
     auto Elems = Agg->getElements();
     if (auto *A = llvm::dyn_cast<ArrayType>(T)) {
       OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
-      uint64_t Want = static_cast<uint64_t>(Bd.Hi - Bd.Lo + 1);
+      uint64_t Want = static_cast<uint64_t>(Bd.Hi) - static_cast<uint64_t>(Bd.Lo) + 1;
       if (Agg->isRecordForm() || Elems.size() != Want) {
         Diags.error(Init->getBeginLoc(),
                     "initializer for " + quoted(T) + " must list " +

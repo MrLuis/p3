@@ -1,0 +1,17 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/shapes.pas", "languageId": "p3", "version": 1, "text": "unit shapes;\n\ninterface\n\ntype\n  TCounter = class\n  private\n    FTotal: longint;\n  public\n    count: longint;\n    name: string;\n    procedure Bump;\n    function Twice: longint;\n  end;\n\nimplementation\n\nprocedure TCounter.Bump;\nbegin\n  count := count + 1;\n  FTotal := FTotal + count;\nend;\n\nfunction TCounter.Twice: longint;\nbegin\n  Twice := count * 2;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses shapes;\n\nvar\n  c: TCounter;\n\nprocedure Show(var n: string);\nbegin\n  writeln(n);\nend;\n\nbegin\n  c := TCounter.Create;\n  c.count := 3;\n  c.Bump;\n  writeln(c.count, c.Twice);\n  Show(c.name);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 on the field count: offered
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/shapes.pas"}, "range": {"start": {"line": 9, "character": 5}, "end": {"line": 9, "character": 5}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+# 3 count: FCount, private, with GetCount and SetCount, a public property count; uses in the methods to FCount
+{"jsonrpc": "2.0", "id": 3, "method": "codeAction/resolve", "params": {"title": "Encapsulate field", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "encapsulate", "offset": 94, "end": 94}}}
+# 4 from a use in prog.pas: the same
+{"jsonrpc": "2.0", "id": 4, "method": "codeAction/resolve", "params": {"title": "Encapsulate field", "kind": "refactor.rewrite", "data": {"uri": "@URI@/prog.pas", "op": "encapsulate", "offset": 141, "end": 141}}}
+# 5 FTotal (private): Total, a public property; no use outside to rename
+{"jsonrpc": "2.0", "id": 5, "method": "codeAction/resolve", "params": {"title": "Encapsulate field", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "encapsulate", "offset": 64, "end": 64}}}
+# 6 name, passed as a var argument outside: refused
+{"jsonrpc": "2.0", "id": 6, "method": "codeAction/resolve", "params": {"title": "Encapsulate field", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "encapsulate", "offset": 114, "end": 114}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

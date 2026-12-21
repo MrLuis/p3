@@ -55,6 +55,8 @@ type
   TOverlayFn = function(const path: string; var data: PCharArray;
                         var len: int64): boolean;
 procedure smSetOverlay(fn: TOverlayFn);
+{ whether the overlay has text for path (a file perhaps not on disk) }
+function smHasOverlay(const path: string): boolean;
 function smNumFiles: longint;
 function smFileName(fid: longint): string;
 function smFileData(fid: longint): PCharArray;
@@ -162,6 +164,14 @@ var
 procedure smSetOverlay(fn: TOverlayFn);
 begin
   overlayFn := fn;
+end;
+
+function smHasOverlay(const path: string): boolean;
+var
+  data: PCharArray;
+  len: int64;
+begin
+  smHasOverlay := assigned(overlayFn) and overlayFn(path, data, len);
 end;
 
 function getFile(fid: longint): PSourceFile;

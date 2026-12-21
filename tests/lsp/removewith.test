@@ -1,0 +1,45 @@
+; p3-lsp: remove with (refactor.rewrite), on a with statement's header: the
+; names its body finds through the with are prefixed with their record (a
+; later record of `with a, b` with the names an earlier one gives); the
+; header goes, and a begin ... end body that is a statement of a list is
+; unwrapped and dedented. Not offered when a record calls a function, or
+; when the body assigns to what a record reads. Names found through Self
+; stay. The edit comes on resolve. Applied, the file compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/removewith/. %t
+; RUN: %lsp-session %t %S/Inputs/removewith.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "kind": "refactor.rewrite", "title": "Remove with"
+; CHECK: "id": 3
+; CHECK-SAME: {"newText": "pts[i].", "range": {"end": {"character": 4, "line": 35}
+; CHECK-SAME: {"newText": "pts[i].", "range": {"end": {"character": 4, "line": 36}
+; CHECK-SAME: {"newText": "pts[i].", "range": {"end": {"character": 9, "line": 36}
+; CHECK-SAME: {"newText": ";", "range": {"end": {"character": 14, "line": 36}
+; CHECK: "id": 4
+; CHECK-SAME: {"newText": "p^.", "range": {"end": {"character": 13, "line": 39}
+; CHECK: "id": 5
+; CHECK-SAME: {"newText": "s.", "range": {"end": {"character": 4, "line": 43}
+; CHECK-SAME: {"newText": "s.origin.", "range": {"end": {"character": 4, "line": 44}
+; CHECK-SAME: {"newText": "s.", "range": {"end": {"character": 4, "line": 45}
+; CHECK: "id": 6
+; CHECK-SAME: {"newText": "", "range": {"end": {"character": 4, "line": 22}, "start": {"character": 2, "line": 21}}}, {"newText": "origin.", "range": {"end": {"character": 18, "line": 22}
+; CHECK-SAME: {"newText": "origin.", "range": {"end": {"character": 21, "line": 22}
+; CHECK-NOT: "newText"
+; CHECK: "id": 7, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 8, "jsonrpc": "2.0", "result": []
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.3 && cp -r %t %t.3 && %lsp-apply %t.3 %t.out 3
+; RUN: rm -rf %t.4 && cp -r %t %t.4 && %lsp-apply %t.4 %t.out 4
+; RUN: rm -rf %t.5 && cp -r %t %t.5 && %lsp-apply %t.5 %t.out 5
+; RUN: rm -rf %t.6 && cp -r %t %t.6 && %lsp-apply %t.6 %t.out 6
+; RUN: %p3 --mode=objfpc --check %t.3/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.4/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.5/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.6/prog.pas
+; RUN: FileCheck --check-prefix=APPLIED %s < %t.3/prog.pas
+; APPLIED: {{^}}  i := 2;
+; APPLIED-NEXT: {{^}}  pts[i].x := 1;
+; APPLIED-NEXT: {{^}}  pts[i].y := pts[i].x + 1;
+; APPLIED-NEXT: {{^}}  p := @pts[3];
