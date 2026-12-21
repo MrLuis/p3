@@ -343,7 +343,7 @@ def run(cmd, **kw):
         return None
 
 
-ERR = re.compile(r"^[^:\n]*:(\d+):\d+: error:", re.M)
+ERR = re.compile(r"^.+?:(\d+):\d+: error:", re.M)  # (a Windows path has a colon)
 
 
 def check_lines(p3, src):
