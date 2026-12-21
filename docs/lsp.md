@@ -122,6 +122,18 @@ program; **completion** and **signature help** on code as it is typed.
   methods then use the field, everything else (in any file) the property.
   Refused if the project would then have new errors (a property cannot be
   a `var` argument).
+- **Make public / private, move to another unit** (`refactor.rewrite`, edits
+  on `codeAction/resolve`), on a routine of a unit or program (not a method,
+  not a local routine). Make public: its heading goes to the unit's
+  interface (a forward declaration of it goes). Make private (not offered
+  when another file uses it): the interface's heading goes, and a forward
+  declaration comes when the unit uses the routine above its body. Move to
+  unit `U`, for each unit of the project the file uses: the body and the
+  comment lines right above it go to the end of `U`'s implementation, its
+  heading to `U`'s interface, and its other headings go; other files that
+  use the routine then name `U` (`src.Name` becomes `U.Name`) and get `U`
+  in their `uses`. Refused if the project would then have new errors (the
+  routine needs something `U` cannot see).
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them

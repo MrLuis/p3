@@ -149,6 +149,24 @@ struct Encapsulation {
 };
 std::optional<Encapsulation> encapsulateField(llvm::StringRef Text, size_t Decl, std::string &Why);
 
+/// Make a unit's routine public or private: its headings' names are at
+/// Names (one a body), Uses the routine's other uses in T. Public: its
+/// heading goes to the interface (a forward declaration goes); private: the
+/// interface's heading goes (a forward declaration comes if Uses has one
+/// above the body). Or Why not.
+std::optional<std::vector<TextEdit>> changeVisibility(llvm::StringRef T, const std::vector<size_t> &Names,
+                                                      const std::vector<size_t> &Uses, bool Public,
+                                                      std::string &Why);
+/// Move a routine (its headings' names at Names in Src) to the unit Dest:
+/// the body and its comments leave Src with its other headings; Dest gets
+/// the heading in its interface and the body at the end of its
+/// implementation. Or Why not.
+struct RoutineMove {
+  std::vector<TextEdit> SrcEdits, DestEdits;
+};
+std::optional<RoutineMove> moveRoutine(llvm::StringRef Src, const std::vector<size_t> &Names,
+                                       llvm::StringRef Dest, std::string &Why);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 

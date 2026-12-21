@@ -194,6 +194,19 @@ type
   of the field's visibility (public if it was private) that reads and
   writes through them; their bodies with the class's. Nil, and why not. }
 function encapsulateField(const t: string; decl: longint; var why: string): PEncapsulation;
+{ make a unit's routine public or private: its headings' names are at names
+  (PTextEdit b; one a body), uses (PTextEdit b) the routine's other uses in
+  t. Public: its heading goes to the interface (a forward declaration
+  goes); private: the interface's heading goes (a forward declaration comes
+  if uses has one above the body). Nil, and why not. }
+function changeVisibility(const t: string; const names, uses_: TPtrList; public_: boolean;
+                          var edits: TPtrList; var why: string): boolean;
+{ move a routine (its headings' names at names in src) to the unit dest: the
+  body and its comments leave src with its other headings; dest gets the
+  heading in its interface and the body at the end of its implementation.
+  False, and why not. }
+function moveRoutine(const src: string; const names: TPtrList; const dest: string;
+                     var srcEdits, destEdits: TPtrList; var why: string): boolean;
 
 implementation
 
@@ -3865,6 +3878,397 @@ begin
       listAdd(x^.inside, newEdit(bd^.h^.b, bd^.e, ''));
   end;
   encapsulateField := x;
+end;
+
+{ --- make public or private, move to another unit --- }
+
+type
+  { a routine's heading at the top level of the text (not a method's, not
+    a local routine's): whether it has a body (and where that ends), whether
+    it is in a unit's interface }
+  PPlace = ^TPlace;
+  TPlace = record
+    h: PHeading;
+    hasBody, inIntf: boolean;
+    bodyE: longint;
+  end;
+
+{ the place whose heading's name holds nameAt, in the text scanned; nil if none }
+function placeAt(nameAt: longint): PPlace;
+var
+  impl, i, j, k: longint;
+  inClass: boolean;
+  h: PHeading;
+  p: PPlace;
+  d: PTypeDecl;
+begin
+  placeAt := nil;
+  impl := implAt;
+  i := 0;
+  while i < gN do
+  begin
+    inClass := false;
+    for k := 0 to gTypes.count - 1 do
+    begin
+      d := PTypeDecl(listGet(gTypes, k));
+      if (d^.b <= tok(i)^.b) and (tok(i)^.b < d^.e) then
+        inClass := true;
+    end;
+    if inClass or not routineAt(i) then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    h := heading(i);
+    if not h^.valid then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    p := PPlace(arenaAlloc(sizeof(TPlace)));
+    p^.h := h;
+    p^.inIntf := (impl >= 0) and (h^.b < impl);
+    p^.hasBody := not p^.inIntf and not h^.isForward and not h^.isExternal;
+    j := h^.nextTok;
+    if j < i + 1 then
+      j := i + 1;
+    p^.bodyE := 0;
+    if p^.hasBody then
+      p^.bodyE := bodyEnd(j);
+    if (h^.nameB <= nameAt) and (nameAt < h^.nameE) then
+    begin
+      if h^.nParts = 1 then
+        placeAt := p;
+      exit;
+    end;
+    i := j;
+  end;
+end;
+
+{ where a forward declaration goes in a unit's implementation: after
+  implementation and its uses clause }
+function implementationStart: longint;
+var
+  impl, i: longint;
+begin
+  impl := implAt;
+  if impl < 0 then
+    exit(-1);
+  i := tokenAt(impl) + 1;
+  if tokIs(i, 'uses') then
+    while (i < gN) and not tokIs(i, ';') do
+      i := i + 1;
+  if (i < gN) and tokIs(i, ';') then
+    implementationStart := tok(i)^.e
+  else
+    implementationStart := tok(tokenAt(impl))^.e;
+end;
+
+function trimmed(const s: string): string;
+var
+  a, z: longint;
+begin
+  a := 1;
+  z := length(s);
+  while (a <= z) and (s[a] <= ' ') do
+    a := a + 1;
+  while (z >= a) and (s[z] <= ' ') do
+    z := z - 1;
+  trimmed := copy(s, a, z - a + 1);
+end;
+
+function countCh(const s: string; c: char): longint;
+var
+  k, n: longint;
+begin
+  n := 0;
+  for k := 1 to length(s) do
+    if s[k] = c then
+      n := n + 1;
+  countCh := n;
+end;
+
+{ the lines of [b, e), with a blank line after them (if there is one) and
+  the comment lines right above them }
+procedure withComments(b, e: longint; var ob, oe: longint);
+var
+  lb, le, nx, k, ps: longint;
+  blank, comment: boolean;
+  line: string;
+begin
+  ownLines(b, e, lb, le);
+  if (lb <> b) or (le = e) then
+  begin
+    ob := b;
+    oe := e;
+    exit;
+  end;
+  nx := nextLF(le);
+  if nx >= 0 then
+  begin
+    blank := true;
+    for k := le to nx - 1 do
+      if (chAt(k) <> ' ') and (chAt(k) <> #9) and (chAt(k) <> #13) then
+        blank := false;
+    if blank then
+      le := nx + 1;
+  end;
+  while lb > 0 do
+  begin
+    k := lb - 2;
+    while (k >= 0) and (chAt(k) <> #10) do
+      k := k - 1;
+    ps := k + 1;
+    line := trimmed(copy(gT, ps + 1, lb - ps));
+    comment := (copy(line, 1, 2) = '//') or
+               ((copy(line, 1, 1) = '{') and (copy(line, 1, 2) <> '{$') and (copy(line, length(line), 1) = '}') and
+                (countCh(line, '{') = 1) and (countCh(line, '}') = 1));
+    if not comment then
+      break;
+    lb := ps;
+  end;
+  ob := lb;
+  oe := le;
+end;
+
+{ the places of a routine's headings (names: PTextEdit b) in the text
+  scanned; false, and why, if one is not such a heading }
+function placesOf(const names: TPtrList; var ps: TPtrList; var why: string): boolean;
+var
+  k: longint;
+  p: PPlace;
+begin
+  placesOf := false;
+  listInit(ps);
+  for k := 0 to names.count - 1 do
+  begin
+    p := placeAt(PTextEdit(listGet(names, k))^.b);
+    if p = nil then
+    begin
+      why := 'the routine is a method, a local routine, or not one this can move';
+      exit;
+    end;
+    listAdd(ps, p);
+  end;
+  placesOf := true;
+end;
+
+procedure sortEdits(var edits: TPtrList);
+var
+  k, q: longint;
+  tmp: pointer;
+begin
+  for k := 1 to edits.count - 1 do
+  begin
+    q := k;
+    while (q > 0) and (PTextEdit(listGet(edits, q - 1))^.b > PTextEdit(listGet(edits, q))^.b) do
+    begin
+      tmp := listGet(edits, q);
+      listSet(edits, q, listGet(edits, q - 1));
+      listSet(edits, q - 1, tmp);
+      q := q - 1;
+    end;
+  end;
+end;
+
+function changeVisibility(const t: string; const names, uses_: TPtrList; public_: boolean;
+                          var edits: TPtrList; var why: string): boolean;
+var
+  impl, k, ls, b, e, f, at, z: longint;
+  ps, forwards: TPtrList;
+  p, body, intf: PPlace;
+  indent, head, low: string;
+  above: boolean;
+  ed: PTextEdit;
+begin
+  changeVisibility := false;
+  listInit(edits);
+  scan(t);
+  impl := implAt;
+  if impl < 0 then
+  begin
+    why := 'the routine is not in a unit';
+    exit;
+  end;
+  if not placesOf(names, ps, why) then
+    exit;
+  body := nil;
+  intf := nil;
+  listInit(forwards);
+  for k := 0 to ps.count - 1 do
+  begin
+    p := PPlace(listGet(ps, k));
+    if p^.hasBody then
+    begin
+      if body = nil then
+        body := p
+      else
+        body := nil;
+    end
+    else if p^.inIntf then
+      intf := p
+    else if p^.h^.isForward then
+      listAdd(forwards, p);
+  end;
+  if body = nil then
+  begin
+    why := 'the routine does not have one body in this unit';
+    exit;
+  end;
+  if public_ then
+  begin
+    if intf <> nil then
+    begin
+      why := 'the routine is already in the interface';
+      exit;
+    end;
+    lineIndent(impl, ls, indent);
+    if forwards.count = 0 then
+      head := copy(gT, body^.h^.b + 1, body^.h^.e - body^.h^.b)
+    else
+    begin
+      p := PPlace(listGet(forwards, 0));
+      head := copy(gT, p^.h^.b + 1, p^.h^.e - p^.h^.b);
+      { its directives, without forward }
+      low := lowerStr(head);
+      f := 0;
+      for k := length(low) - 6 downto 1 do
+        if (f = 0) and (copy(low, k, 7) = 'forward') then
+          f := k;
+      if f > 0 then
+      begin
+        z := f;
+        while (z <= length(head)) and (head[z] <> ';') do
+          z := z + 1;
+        b := f;
+        while (b > 1) and ((head[b - 1] = ' ') or (head[b - 1] = #9)) do
+          b := b - 1;
+        if z > length(head) then
+          head := copy(head, 1, b - 1)
+        else
+          head := copy(head, 1, b - 1) + copy(head, z + 1, length(head) - z);
+      end;
+    end;
+    listAdd(edits, newEdit(ls, ls, head + #10#10));
+    for k := 0 to forwards.count - 1 do
+    begin
+      p := PPlace(listGet(forwards, k));
+      ownLines(p^.h^.b, p^.h^.e, b, e);
+      listAdd(edits, newEdit(b, e, ''));
+    end;
+  end
+  else
+  begin
+    if intf = nil then
+    begin
+      why := 'the routine is not in the interface';
+      exit;
+    end;
+    ownLines(intf^.h^.b, intf^.h^.e, b, e);
+    listAdd(edits, newEdit(b, e, ''));
+    above := false;
+    for k := 0 to uses_.count - 1 do
+      if (PTextEdit(listGet(uses_, k))^.b > impl) and (PTextEdit(listGet(uses_, k))^.b < body^.h^.b) then
+        above := true;
+    if above and (forwards.count = 0) then
+    begin
+      at := implementationStart;
+      listAdd(edits, newEdit(at, at, #10#10 + copy(gT, intf^.h^.b + 1, intf^.h^.e - intf^.h^.b) + ' forward;'));
+    end;
+  end;
+  sortEdits(edits);
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  changeVisibility := true;
+end;
+
+function moveRoutine(const src: string; const names: TPtrList; const dest: string;
+                     var srcEdits, destEdits: TPtrList; var why: string): boolean;
+var
+  ps: TPtrList;
+  k, bb, be, b, e, dImpl, ls, asAt: longint;
+  p, body, intf: PPlace;
+  head, txt, indent: string;
+  ownLine: boolean;
+  ed: PTextEdit;
+begin
+  moveRoutine := false;
+  listInit(srcEdits);
+  listInit(destEdits);
+  scan(src);
+  if not placesOf(names, ps, why) then
+    exit;
+  body := nil;
+  intf := nil;
+  for k := 0 to ps.count - 1 do
+  begin
+    p := PPlace(listGet(ps, k));
+    if p^.hasBody then
+    begin
+      if body = nil then
+        body := p
+      else
+        body := nil;
+    end
+    else if p^.inIntf then
+      intf := p;
+  end;
+  if body = nil then
+  begin
+    why := 'the routine does not have one body in this file';
+    exit;
+  end;
+  { out of the source: the body (with its comments), the other headings }
+  withComments(body^.h^.b, body^.bodyE, bb, be);
+  listAdd(srcEdits, newEdit(bb, be, ''));
+  for k := 0 to ps.count - 1 do
+  begin
+    p := PPlace(listGet(ps, k));
+    if p <> body then
+    begin
+      ownLines(p^.h^.b, p^.h^.e, b, e);
+      listAdd(srcEdits, newEdit(b, e, ''));
+    end;
+  end;
+  sortEdits(srcEdits);
+  for k := 1 to srcEdits.count - 1 do
+    if PTextEdit(listGet(srcEdits, k))^.b < PTextEdit(listGet(srcEdits, k - 1))^.e then
+    begin
+      why := 'the routine''s headings overlap';
+      exit;
+    end;
+  if intf <> nil then
+    head := copy(gT, intf^.h^.b + 1, intf^.h^.e - intf^.h^.b)
+  else
+    head := copy(gT, body^.h^.b + 1, body^.h^.e - body^.h^.b);
+  txt := copy(gT, bb + 1, body^.bodyE - bb);
+  { into the other unit: its heading in the interface, the body before the
+    end of the implementation }
+  scan(dest);
+  dImpl := implAt;
+  if (dImpl < 0) or (gAnchor < 0) then
+  begin
+    why := 'the other unit has no implementation section to put it in';
+    exit;
+  end;
+  lineIndent(dImpl, ls, indent);
+  listAdd(destEdits, newEdit(ls, ls, head + #10#10));
+  ownLine := lineIndent(gAnchor, asAt, indent);
+  if ownLine then
+    listAdd(destEdits, newEdit(asAt, asAt, txt + #10#10))
+  else
+    listAdd(destEdits, newEdit(gAnchor, gAnchor, #10 + txt + #10#10));
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to destEdits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(destEdits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  moveRoutine := true;
 end;
 
 end.

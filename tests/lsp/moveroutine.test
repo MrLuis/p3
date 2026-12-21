@@ -1,0 +1,41 @@
+; p3-lsp: make a unit's routine public or private, or move it to a unit its
+; file uses (refactor.rewrite, edits on resolve). Public: its heading goes
+; to the interface (a forward declaration goes); private: the interface's
+; heading goes, and a forward declaration comes if the unit uses the
+; routine above its body (not offered when another file uses it). Move:
+; the body and the comment above it go to the end of the other unit's
+; implementation, its heading to that unit's interface, the routine's
+; other headings go; other files then name the other unit (unit.name, and
+; their uses). Refused if the project would not compile. Applied, the
+; project compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/moveroutine/. %t
+; RUN: %lsp-session %t %S/Inputs/moveroutine.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "title": "Make 'Twice' public"}
+; CHECK-SAME: "op": "move", "unit": "geometry"
+; CHECK-SAME: "title": "Move 'Twice' to unit 'geometry'"}]}
+; CHECK: "id": 3
+; CHECK-SAME: [{"newText": "function Twice(n: longint): longint;\n\n", "range": {"end": {"character": 0, "line": 11}, "start": {"character": 0, "line": 11}}}]
+; CHECK: "id": 4
+; CHECK-SAME: [{"newText": "", "range": {"end": {"character": 0, "line": 7}, "start": {"character": 0, "line": 6}}}, {"newText": "\n\nfunction Half(n: longint): longint; forward;", "range": {"end": {"character": 14, "line": 11}
+; CHECK: "message": "'Cube' is used in prog.pas, which could not see it then"}, "id": 5
+; CHECK: "id": 6
+; CHECK-SAME: "@URI@/geometry.pas": [{"newText": "function Twice(n: longint): longint;\n\n", "range": {"end": {"character": 0, "line": 6}
+; CHECK-SAME: {"newText": "{ twice a number }\nfunction Twice(n: longint): longint;\nbegin\n  Twice := n * 2;\nend;\n\n", "range": {"end": {"character": 0, "line": 13}
+; CHECK-SAME: "@URI@/shapes.pas": [{"newText": "", "range": {"end": {"character": 0, "line": 19}, "start": {"character": 0, "line": 13}}}]
+; CHECK: "message": "moving it would make the project fail to compile (geometry.pas:{{[0-9]+}}: use of undeclared identifier 'Square')"}, "id": 7
+; CHECK: "id": 8
+; CHECK-SAME: "@URI@/prog.pas": [{"newText": ", geometry", "range"
+; CHECK-SAME: {"newText": "geometry", "range": {"end": {"character": 43, "line": 5}, "start": {"character": 37, "line": 5}}}]
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.3 && cp -r %t %t.3 && %lsp-apply %t.3 %t.out 3
+; RUN: rm -rf %t.4 && cp -r %t %t.4 && %lsp-apply %t.4 %t.out 4
+; RUN: rm -rf %t.6 && cp -r %t %t.6 && %lsp-apply %t.6 %t.out 6
+; RUN: cd %t.3 && %p3 --mode=objfpc --check prog.pas
+; RUN: cd %t.4 && %p3 --mode=objfpc --check prog.pas
+; RUN: rm -rf %t.8 && cp -r %t %t.8 && %lsp-apply %t.8 %t.out 8
+; RUN: cd %t.6 && %p3 --mode=objfpc --check prog.pas
+; RUN: cd %t.8 && %p3 --mode=objfpc --check prog.pas

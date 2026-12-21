@@ -3876,6 +3876,275 @@ begin
   resolveEncapsulation := params;
 end;
 
+{ the edits of file fp (PFileEdits in edits, kept by path), made if new }
+function editsOfFile(var edits: TPtrList; const fp, text: string): PFileEdits;
+var
+  i: longint;
+  f: PFileEdits;
+  tmp: pointer;
+begin
+  for i := 0 to edits.count - 1 do
+    if PFileEdits(listGet(edits, i))^.path = fp then
+      exit(PFileEdits(listGet(edits, i)));
+  f := PFileEdits(arenaAlloc(sizeof(TFileEdits)));
+  f^.path := fp;
+  f^.text := text;
+  listInit(f^.edits);
+  listAdd(edits, f);
+  i := edits.count - 1;
+  while (i > 0) and (PFileEdits(listGet(edits, i - 1))^.path > fp) do
+  begin
+    tmp := listGet(edits, i);
+    listSet(edits, i, listGet(edits, i - 1));
+    listSet(edits, i - 1, tmp);
+    i := i - 1;
+  end;
+  editsOfFile := f;
+end;
+
+{ each file's edits in order, and its new text (PNewText); or why not }
+function finishEdits(const edits: TPtrList; var newTexts: TPtrList): string;
+var
+  k, j, q: longint;
+  fe: PFileEdits;
+  ed: PTextEdit;
+  nt: PNewText;
+  tmp: pointer;
+  ntext: string;
+begin
+  finishEdits := '';
+  listInit(newTexts);
+  for k := 0 to edits.count - 1 do
+  begin
+    fe := PFileEdits(listGet(edits, k));
+    for j := 1 to fe^.edits.count - 1 do
+    begin
+      q := j;
+      while (q > 0) and (PTextEdit(listGet(fe^.edits, q - 1))^.b > PTextEdit(listGet(fe^.edits, q))^.b) do
+      begin
+        tmp := listGet(fe^.edits, q);
+        listSet(fe^.edits, q, listGet(fe^.edits, q - 1));
+        listSet(fe^.edits, q - 1, tmp);
+        q := q - 1;
+      end;
+    end;
+    for j := 1 to fe^.edits.count - 1 do
+      if PTextEdit(listGet(fe^.edits, j))^.b < PTextEdit(listGet(fe^.edits, j - 1))^.e then
+        exit('the edits at ' + baseName(fe^.path) + ':' +
+             lineNumberOf(fe^.text, PTextEdit(listGet(fe^.edits, j))^.b) + ' overlap');
+    ntext := fe^.text;
+    for j := fe^.edits.count - 1 downto 0 do
+    begin
+      ed := PTextEdit(listGet(fe^.edits, j));
+      ntext := copy(ntext, 1, ed^.b) + ed^.newText + copy(ntext, ed^.e + 1, length(ntext));
+    end;
+    nt := PNewText(arenaAlloc(sizeof(TNewText)));
+    nt^.path := fe^.path;
+    nt^.text := ntext;
+    listAdd(newTexts, nt);
+  end;
+end;
+
+{ make the routine at offset public or private (op), or move it to unitName
+  (move): the edits of each file (PFileEdits) and their new texts; or why
+  not. asName: the other unit's name as written. }
+function routineEdits(const uri: string; offset: longint; const op, unitName: string;
+                      var edits, newTexts: TPtrList; var asName: string): string;
+var
+  path, defPath, p, defText, why, used, srcName, destPath, destName, destText, ft, fu: string;
+  doc: PDoc;
+  t: TTarget;
+  sym, s2: PSymbol;
+  k, j, us, qb, srcFile: longint;
+  o: POccurrence;
+  names, uses_, es, srcEdits, destEdits, added: TPtrList;
+  sig: PSignature;
+  fe: PFileEdits;
+  ed: PTextEdit;
+  others, dup: boolean;
+  firstOther: string;
+  tmp: pointer;
+begin
+  routineEdits := '';
+  listInit(edits);
+  listInit(newTexts);
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit('the document is not open');
+  if not targetAt(uri, doc^.text, offset, t) or (indexSymbol(t.idx, t.sym)^.kind <> skRoutine) then
+    exit('there is no routine here');
+  sym := indexSymbol(t.idx, t.sym);
+  if (sym^.parent >= 0) and (indexSymbol(t.idx, sym^.parent)^.kind <> skUnit) and
+     (indexSymbol(t.idx, sym^.parent)^.kind <> skProgram) then
+    exit('a local routine cannot move');
+  defPath := indexFileName(t.idx, sym^.file_);
+  if (indexLibraryDir(t.idx) <> '') and
+     (copy(defPath, 1, length(indexLibraryDir(t.idx))) = indexLibraryDir(t.idx)) then
+    exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    p := indexFileName(o^.idx, o^.file_);
+    doc := findDoc(p);
+    if (doc <> nil) and (doc^.text <> indexText(o^.idx, o^.file_)) then
+      exit('''' + baseName(p) + ''' has changes that do not parse; fix them first');
+  end;
+  defText := indexText(t.idx, sym^.file_);
+  listInit(names);
+  listInit(uses_);
+  others := false;
+  firstOther := '';
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    p := indexFileName(o^.idx, o^.file_);
+    if p <> defPath then
+    begin
+      if not others or (p < firstOther) then
+        firstOther := p;
+      others := true;
+      continue;
+    end;
+    sig := signatureAt(defText, o^.begin_);
+    if (sig <> nil) and (sig^.nameB = o^.begin_) then
+    begin
+      dup := false;
+      for j := 0 to names.count - 1 do
+        if PTextEdit(listGet(names, j))^.b = o^.begin_ then
+          dup := true;
+      if not dup then
+      begin
+        listAdd(names, newEdit(o^.begin_, o^.begin_, ''));
+        j := names.count - 1;
+        while (j > 0) and (PTextEdit(listGet(names, j - 1))^.b > PTextEdit(listGet(names, j))^.b) do
+        begin
+          tmp := listGet(names, j);
+          listSet(names, j, listGet(names, j - 1));
+          listSet(names, j - 1, tmp);
+          j := j - 1;
+        end;
+      end;
+    end
+    else
+      listAdd(uses_, newEdit(o^.begin_, o^.begin_, ''));
+  end;
+  why := '';
+  if (op = 'public') or (op = 'private') then
+  begin
+    if (op = 'private') and others then
+      exit('''' + sym^.name + ''' is used in ' + baseName(firstOther) + ', which could not see it then');
+    if not changeVisibility(defText, names, uses_, op = 'public', es, why) then
+      exit(why);
+    fe := editsOfFile(edits, defPath, defText);
+    for k := 0 to es.count - 1 do
+      listAdd(fe^.edits, listGet(es, k));
+  end
+  else
+  begin
+    used := usedUnits(defText);
+    if pos('|' + lowerStr(unitName) + '|', used) = 0 then
+      exit('the file does not use unit ''' + unitName + '''');
+    us := -1;
+    srcName := '';
+    for k := 0 to indexNumSymbols(t.idx) - 1 do
+    begin
+      s2 := indexSymbol(t.idx, k);
+      if (s2^.kind = skUnit) and (lowerStr(s2^.name) = lowerStr(unitName)) then
+        us := k;
+      if ((s2^.kind = skUnit) or (s2^.kind = skProgram)) and (s2^.file_ = sym^.file_) then
+        srcName := s2^.name;
+    end;
+    if us < 0 then
+      exit('unit ''' + unitName + ''' has not been analysed');
+    destPath := indexFileName(t.idx, indexSymbol(t.idx, us)^.file_);
+    destName := indexSymbol(t.idx, us)^.name;
+    asName := destName;
+    if destPath = defPath then
+      exit('the routine is in that unit');
+    if (indexLibraryDir(t.idx) <> '') and
+       (copy(destPath, 1, length(indexLibraryDir(t.idx))) = indexLibraryDir(t.idx)) then
+      exit('unit ''' + destName + ''' is in p3''s unit library, which a project does not edit');
+    doc := findDoc(destPath);
+    destText := indexText(t.idx, indexSymbol(t.idx, us)^.file_);
+    if (doc <> nil) and (doc^.text <> destText) then
+      exit('''' + baseName(destPath) + ''' has changes that do not parse; fix them first');
+    if not moveRoutine(defText, names, destText, srcEdits, destEdits, why) then
+      exit(why);
+    fe := editsOfFile(edits, defPath, defText);
+    for k := 0 to srcEdits.count - 1 do
+      listAdd(fe^.edits, listGet(srcEdits, k));
+    fe := editsOfFile(edits, destPath, destText);
+    for k := 0 to destEdits.count - 1 do
+      listAdd(fe^.edits, listGet(destEdits, k));
+    { its uses elsewhere: unit.name qualified with the other unit, which
+      their files use }
+    listInit(added);
+    for k := 0 to t.occs.count - 1 do
+    begin
+      o := POccurrence(listGet(t.occs, k));
+      p := indexFileName(o^.idx, o^.file_);
+      if p = defPath then
+        continue;
+      ft := indexText(o^.idx, o^.file_);
+      if (o^.begin_ > 1) and (ft[o^.begin_] = '.') then
+      begin
+        qb := o^.begin_ - 1;
+        while (qb > 0) and isWordCh(ft[qb]) do
+          qb := qb - 1;
+        if lowerStr(copy(ft, qb + 1, o^.begin_ - 1 - qb)) = lowerStr(srcName) then
+        begin
+          fe := editsOfFile(edits, p, ft);
+          listAdd(fe^.edits, newEdit(qb, o^.begin_ - 1, destName));
+        end;
+      end;
+      dup := false;
+      for j := 0 to added.count - 1 do
+        if nameStr(PName(listGet(added, j))) = p then
+          dup := true;
+      if (p <> destPath) and not dup then
+      begin
+        listAdd(added, intern(p));
+        fu := usedUnits(ft);
+        if pos('|' + lowerStr(destName) + '|', fu) = 0 then
+        begin
+          ed := addToUses(ft, o^.begin_, destName);
+          if ed <> nil then
+          begin
+            fe := editsOfFile(edits, p, ft);
+            listAdd(fe^.edits, ed);
+          end;
+        end;
+      end;
+    end;
+  end;
+  routineEdits := finishEdits(edits, newTexts);
+end;
+
+function resolveRoutine(params: PJVal; const uri: string; offset: longint; const op, unitName: string): PJVal;
+var
+  edits, newTexts, none: TPtrList;
+  problem, asName: string;
+begin
+  problem := routineEdits(uri, offset, op, unitName, edits, newTexts, asName);
+  listInit(none);
+  if problem = '' then
+  begin
+    if op = 'move' then
+      problem := newErrorProblem(newTexts, none, 'moving it')
+    else
+      problem := newErrorProblem(newTexts, none, 'the change');
+  end;
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit(jNull);
+  end;
+  setEdit(params, edits);
+  resolveRoutine := params;
+end;
+
 function resolveCodeAction(params: PJVal): PJVal;
 var
   d, changes, lst, rg, ed, edit: PJVal;
@@ -3895,6 +4164,10 @@ begin
   uri := jAsString(jGet(d, 'uri'), '');
   if jAsString(jGet(d, 'op'), '') = 'encapsulate' then
     exit(resolveEncapsulation(params, uri, jAsInt(jGet(d, 'offset'), 0)));
+  if (jAsString(jGet(d, 'op'), '') = 'public') or (jAsString(jGet(d, 'op'), '') = 'private') or
+     (jAsString(jGet(d, 'op'), '') = 'move') then
+    exit(resolveRoutine(params, uri, jAsInt(jGet(d, 'offset'), 0), jAsString(jGet(d, 'op'), ''),
+                        jAsString(jGet(d, 'unit'), '')));
   if jIsKind(jGet(d, 'op'), jkString) then { extract procedure or variable, inline variable }
     exit(resolveExtraction(params, uri, jAsInt(jGet(d, 'offset'), 0),
                            jAsInt(jGet(d, 'end'), jAsInt(jGet(d, 'offset'), 0)), jAsString(jGet(d, 'op'), '')));
@@ -4687,6 +4960,10 @@ var
   sigs: TPtrList;      { PSigChange }
   ex: PExtraction;
   encEdits, encTexts: TPtrList;
+  rt: TTarget;
+  rname, asName, usedList, uname: string;
+  ui, uj: longint;
+  a3, d3: PJVal;
   others: TPtrList;    { PUnitText }
   othersRead: boolean;
 
@@ -5170,6 +5447,42 @@ begin
         offerRefactor('Remove with', 'refactor.rewrite', 'with', lb, lb);
       if encapsulationEdits(uri, lb, encEdits, encTexts) = '' then
         offerRefactor('Encapsulate field', 'refactor.rewrite', 'encapsulate', lb, lb);
+      { a unit's routine: public, private, or to a unit its file uses }
+      if targetAt(uri, t, lb, rt) and (indexSymbol(rt.idx, rt.sym)^.kind = skRoutine) then
+      begin
+        rname := indexSymbol(rt.idx, rt.sym)^.name;
+        if routineEdits(uri, lb, 'public', '', encEdits, encTexts, asName) = '' then
+          offerRefactor('Make ''' + rname + ''' public', 'refactor.rewrite', 'public', lb, lb);
+        if routineEdits(uri, lb, 'private', '', encEdits, encTexts, asName) = '' then
+          offerRefactor('Make ''' + rname + ''' private', 'refactor.rewrite', 'private', lb, lb);
+        usedList := usedUnits(indexText(rt.idx, indexSymbol(rt.idx, rt.sym)^.file_));
+        ui := 2;
+        while ui <= length(usedList) do
+        begin
+          uj := ui;
+          while (uj <= length(usedList)) and (usedList[uj] <> '|') do
+            uj := uj + 1;
+          uname := copy(usedList, ui, uj - ui);
+          ui := uj + 1;
+          if uname = '' then
+            continue;
+          asName := '';
+          if routineEdits(uri, lb, 'move', uname, encEdits, encTexts, asName) = '' then
+          begin
+            a3 := jObj;
+            jSet(a3, 'title', jStr('Move ''' + rname + ''' to unit ''' + asName + ''''));
+            jSet(a3, 'kind', jStr('refactor.rewrite'));
+            d3 := jObj;
+            jSet(d3, 'uri', jStr(uri));
+            jSet(d3, 'op', jStr('move'));
+            jSet(d3, 'unit', jStr(asName));
+            jSet(d3, 'offset', jInt(lb));
+            jSet(d3, 'end', jInt(lb));
+            jSet(a3, 'data', d3);
+            jAdd(res, a3);
+          end;
+        end;
+      end;
     end;
   end;
   { what the client asked for (context.only): a kind or its subkinds }

@@ -166,6 +166,18 @@ class Server {
                                  std::map<std::string, std::string> &NewTexts,
                                  std::map<std::string, std::string> &Texts);
   json::Value resolveEncapsulation(const llvm::json::Object &A, const std::string &URI, size_t Offset);
+  /// Make the routine at Offset public or private (Op), or move it to Unit
+  /// ("move"): the edits of each file, the new texts, the texts the edits
+  /// are to; or why not. UnitName: the other unit's name as written.
+  std::string routineEdits(const std::string &URI, size_t Offset, const std::string &Op, const std::string &Unit,
+                           std::map<std::string, std::vector<TextEdit>> &Edits,
+                           std::map<std::string, std::string> &NewTexts, std::map<std::string, std::string> &Texts,
+                           std::string *UnitName = nullptr);
+  json::Value resolveRoutine(const llvm::json::Object &A, const std::string &URI, size_t Offset,
+                             const std::string &Op, const std::string &Unit);
+  /// The code action A with the edits (to Texts) as its edit.
+  json::Value withEdits(const llvm::json::Object &A, const std::map<std::string, std::vector<TextEdit>> &Edits,
+                        std::map<std::string, std::string> &Texts);
   bool ResolveEdits = false; ///< the client resolves a code action's edit
   bool RenameFiles = false;  ///< the client applies a RenameFile operation
   json::Value references(const llvm::json::Object &P);

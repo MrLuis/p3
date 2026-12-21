@@ -1539,6 +1539,56 @@ public:
     return false;
   }
 
+  /// A routine's heading at the top level of the text (not a method's, not a
+  /// local routine's), whose name holds NameAt: the heading, whether it has
+  /// a body (and where that ends), whether it is in a unit's interface.
+  struct Place {
+    Heading H;
+    bool Body = false, InInterface = false;
+    size_t BodyEnd = 0;
+  };
+  std::optional<Place> placeAt(size_t NameAt) const {
+    size_t Impl = implementationAt();
+    for (size_t I = 0; I < N;) {
+      bool InClass = false;
+      for (const ClassDecl &C : Classes)
+        InClass |= C.Begin <= Toks[I].B && Toks[I].B < C.End;
+      if (InClass || !routineAt(I)) {
+        ++I;
+        continue;
+      }
+      Heading H = heading(I);
+      if (!H.Valid) {
+        ++I;
+        continue;
+      }
+      Place P;
+      P.H = H;
+      P.InInterface = Impl != llvm::StringRef::npos && H.Begin < Impl;
+      P.Body = !P.InInterface && !H.Forward && !H.External;
+      size_t J = std::max(H.NextTok, I + 1);
+      if (P.Body)
+        P.BodyEnd = body(J);
+      if (H.NameBegin <= NameAt && NameAt < H.NameEnd)
+        return H.Parts.size() == 1 ? std::optional<Place>(P) : std::nullopt;
+      I = J;
+    }
+    return std::nullopt;
+  }
+
+  /// Where a forward declaration goes in a unit's implementation: after
+  /// `implementation` and its uses clause.
+  size_t implementationStart() const {
+    size_t Impl = implementationAt();
+    if (Impl == llvm::StringRef::npos)
+      return Impl;
+    size_t I = tokenAt(Impl) + 1;
+    if (is(I, "uses"))
+      while (I < N && !is(I, ";"))
+        ++I;
+    return I < N && is(I, ";") ? Toks[I].E : Toks[tokenAt(Impl)].E;
+  }
+
   void scanClasses() {
     bool IsUnit = is(0, "unit");
     bool InImpl = !IsUnit;
@@ -1988,7 +2038,189 @@ std::optional<Encapsulation> encapsulate(llvm::StringRef T, const Scanner &Sc, s
   return X;
 }
 
+/// [B, E) and the rest of its lines, if nothing else is on them (with the
+/// line feed), else [B, E).
+std::pair<size_t, size_t> ownLines(llvm::StringRef T, size_t B, size_t E) {
+  size_t LS = T.rfind('\n', B); // (before B)
+  LS = LS == llvm::StringRef::npos ? 0 : LS + 1;
+  size_t LE = T.find('\n', E);
+  size_t LEnd = LE == llvm::StringRef::npos ? T.size() : LE;
+  if (T.substr(LS, B - LS).find_first_not_of(" \t") != llvm::StringRef::npos ||
+      T.substr(E, LEnd - E).find_first_not_of(" \t\r") != llvm::StringRef::npos)
+    return {B, E};
+  return {LS, LE == llvm::StringRef::npos ? T.size() : LE + 1};
+}
+
+/// The lines of [B, E), with a blank line after them (if there is one) and
+/// the comment lines right above them (`//`, or `{...}` on one line).
+std::pair<size_t, size_t> withComments(llvm::StringRef T, size_t B, size_t E) {
+  auto [LB, LE] = ownLines(T, B, E);
+  if (LB != B || LE == E)
+    return {B, E};
+  // a blank line after
+  size_t Next = T.find('\n', LE);
+  if (Next != llvm::StringRef::npos && T.substr(LE, Next - LE).find_first_not_of(" \t\r") == llvm::StringRef::npos)
+    LE = Next + 1;
+  while (LB > 0) {
+    size_t PS = T.rfind('\n', LB - 1); // (before the line feed that ends the line above)
+    PS = PS == llvm::StringRef::npos ? 0 : PS + 1;
+    llvm::StringRef L = T.substr(PS, LB - PS).trim();
+    bool Comment = L.starts_with("//") || (L.starts_with("{") && !L.starts_with("{$") && L.ends_with("}") &&
+                                           L.count('{') == 1 && L.count('}') == 1);
+    if (!Comment)
+      break;
+    LB = PS;
+  }
+  return {LB, LE};
+}
+
+/// The places of a routine's headings (their names at Names) in T.
+bool placesOf(const Scanner &Sc, const std::vector<size_t> &Names, std::vector<Scanner::Place> &Ps,
+              std::string &Why) {
+  for (size_t N : Names) {
+    std::optional<Scanner::Place> P = Sc.placeAt(N);
+    if (!P) {
+      Why = "the routine is a method, a local routine, or not one this can move";
+      return false;
+    }
+    Ps.push_back(*P);
+  }
+  return true;
+}
+
 } // namespace
+
+std::optional<std::vector<TextEdit>> p3::lsp::changeVisibility(llvm::StringRef T, const std::vector<size_t> &Names,
+                                                               const std::vector<size_t> &Uses, bool Public,
+                                                               std::string &Why) {
+  Scanner Sc(T);
+  size_t Impl = Sc.implementationAt();
+  if (Impl == llvm::StringRef::npos) {
+    Why = "the routine is not in a unit";
+    return std::nullopt;
+  }
+  std::vector<Scanner::Place> Ps;
+  if (!placesOf(Sc, Names, Ps, Why))
+    return std::nullopt;
+  const Scanner::Place *Body = nullptr, *Intf = nullptr;
+  std::vector<const Scanner::Place *> Forwards;
+  for (const Scanner::Place &P : Ps)
+    if (P.Body)
+      Body = Body ? nullptr : &P;
+    else if (P.InInterface)
+      Intf = &P;
+    else if (P.H.Forward)
+      Forwards.push_back(&P);
+  if (!Body) {
+    Why = "the routine does not have one body in this unit";
+    return std::nullopt;
+  }
+  std::vector<TextEdit> Edits;
+  if (Public) {
+    if (Intf) {
+      Why = "the routine is already in the interface";
+      return std::nullopt;
+    }
+    size_t LS, _;
+    std::string Indent;
+    lineIndent(T, Impl, LS, Indent);
+    (void)_;
+    std::string Head = (Forwards.empty() ? T.substr(Body->H.Begin, Body->H.End - Body->H.Begin)
+                                         : T.substr(Forwards[0]->H.Begin, Forwards[0]->H.End - Forwards[0]->H.Begin))
+                           .str();
+    if (!Forwards.empty()) { // its directives, without forward
+      size_t F = llvm::StringRef(Head).lower().rfind("forward");
+      if (F != std::string::npos) {
+        size_t E = Head.find(';', F);
+        size_t B = F;
+        while (B > 0 && (Head[B - 1] == ' ' || Head[B - 1] == '\t'))
+          --B;
+        Head.erase(B, (E == std::string::npos ? Head.size() : E + 1) - B);
+      }
+    }
+    Edits.push_back({LS, LS, Head + "\n\n"});
+    for (const Scanner::Place *F : Forwards) {
+      auto [B, E] = ownLines(T, F->H.Begin, F->H.End);
+      Edits.push_back({B, E, ""});
+    }
+  } else {
+    if (!Intf) {
+      Why = "the routine is not in the interface";
+      return std::nullopt;
+    }
+    auto [B, E] = ownLines(T, Intf->H.Begin, Intf->H.End);
+    Edits.push_back({B, E, ""});
+    // used above its body: a forward declaration
+    bool Above = false;
+    for (size_t U : Uses)
+      Above |= U > Impl && U < Body->H.Begin;
+    if (Above && Forwards.empty()) {
+      size_t At = Sc.implementationStart();
+      Edits.push_back({At, At, "\n\n" + T.substr(Intf->H.Begin, Intf->H.End - Intf->H.Begin).str() + " forward;"});
+    }
+  }
+  std::sort(Edits.begin(), Edits.end(), [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+  for (TextEdit &Ed : Edits)
+    lineEnds(T, Ed.NewText);
+  return Edits;
+}
+
+std::optional<RoutineMove> p3::lsp::moveRoutine(llvm::StringRef Src, const std::vector<size_t> &Names,
+                                                llvm::StringRef Dest, std::string &Why) {
+  Scanner Sc(Src), Dc(Dest);
+  std::vector<Scanner::Place> Ps;
+  if (!placesOf(Sc, Names, Ps, Why))
+    return std::nullopt;
+  const Scanner::Place *Body = nullptr, *Intf = nullptr;
+  for (const Scanner::Place &P : Ps)
+    if (P.Body)
+      Body = Body ? nullptr : &P;
+    else if (P.InInterface)
+      Intf = &P;
+  if (!Body) {
+    Why = "the routine does not have one body in this file";
+    return std::nullopt;
+  }
+  size_t DImpl = Dc.implementationAt();
+  if (DImpl == llvm::StringRef::npos || Dc.Anchor == llvm::StringRef::npos) {
+    Why = "the other unit has no implementation section to put it in";
+    return std::nullopt;
+  }
+  RoutineMove M;
+  // out of the source: the body (with its comments), the other headings
+  auto [BB, BE] = withComments(Src, Body->H.Begin, Body->BodyEnd);
+  M.SrcEdits.push_back({BB, BE, ""});
+  for (const Scanner::Place &P : Ps)
+    if (&P != Body) {
+      auto [B, E] = ownLines(Src, P.H.Begin, P.H.End);
+      M.SrcEdits.push_back({B, E, ""});
+    }
+  std::sort(M.SrcEdits.begin(), M.SrcEdits.end(),
+            [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+  for (size_t K = 1; K < M.SrcEdits.size(); ++K)
+    if (M.SrcEdits[K].Begin < M.SrcEdits[K - 1].End) {
+      Why = "the routine's headings overlap";
+      return std::nullopt;
+    }
+  // into the other unit: its heading in the interface, the body before the
+  // end of the implementation
+  std::string Head = Intf ? Src.substr(Intf->H.Begin, Intf->H.End - Intf->H.Begin).str()
+                          : Src.substr(Body->H.Begin, Body->H.End - Body->H.Begin).str();
+  size_t LS;
+  std::string Indent;
+  lineIndent(Dest, DImpl, LS, Indent);
+  M.DestEdits.push_back({LS, LS, Head + "\n\n"});
+  std::string Text = Src.substr(BB, Body->BodyEnd - BB).str();
+  size_t AS;
+  bool OwnLine = lineIndent(Dest, Dc.Anchor, AS, Indent);
+  if (OwnLine)
+    M.DestEdits.push_back({AS, AS, Text + "\n\n"});
+  else
+    M.DestEdits.push_back({Dc.Anchor, Dc.Anchor, "\n" + Text + "\n\n"});
+  for (TextEdit &Ed : M.DestEdits)
+    lineEnds(Dest, Ed.NewText);
+  return M;
+}
 
 bool p3::lsp::inClassDecl(llvm::StringRef Text, size_t Offset) {
   for (const ClassDecl &K : Scanner(Text).Classes)
