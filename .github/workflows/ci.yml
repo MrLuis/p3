@@ -93,6 +93,12 @@ jobs:
             echo "P3_ODBC_LIBDIR=$(brew --prefix unixodbc)/lib" >> "$GITHUB_ENV"
           fi
 
+      # p3 verify's tests that ask a solver (tests/verify) run where z3 is
+      # installed: on one platform. The others run the rest.
+      - name: Install z3
+        if: matrix.os == 'ubuntu-24.04'
+        run: sudo apt-get install -y -qq z3
+
       # On our machines: no Windows runtime, whatever cross compiler they
       # have (CMake builds one where it finds MinGW-w64's gcc, and then the
       # stage 2 compiler, which has none, fails the tests that need it).
