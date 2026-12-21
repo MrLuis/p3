@@ -29,6 +29,7 @@ llvm::Value *CodeGenModule::callLink(RoutineDecl *R){
 
 /// {function, static link} for a routine passed as a procedural argument.
 llvm::Value *CodeGenModule::emitRoutineValue(Expr *Arg){
+  Arg = skipParens(Arg); // (@f): the routine, not a value with an address
   if (auto *A = llvm::dyn_cast<AddrOfExpr>(Arg); A && A->getCode()) {
     // @TFoo.M of a static method
     llvm::Value *Pair = llvm::UndefValue::get(memType(A->getType()));
@@ -419,6 +420,7 @@ llvm::Value *CodeGenModule::emitMethodPointer(AddrOfExpr *A){
 /// A procedural value of type T (Turbo/FPC): @routine, nil, or a
 /// procedural variable / field / element.
 llvm::Value *CodeGenModule::emitRoutinePair(Expr *E, Type *T){
+  E = skipParens(E); // (@f): the routine, not a value with an address
   if (llvm::isa<NilExpr>(E))
     return llvm::Constant::getNullValue(memType(T));
   if (llvm::cast<RoutineType>(T)->isOfObject())

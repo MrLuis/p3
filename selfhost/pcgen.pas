@@ -4136,6 +4136,8 @@ function emitRoutineValue(arg: PNode): TV;
 var
   d: PDecl;
 begin
+  while arg^.kind = nkParen do { the routine of (@f), not a value with an address }
+    arg := arg^.inner;
   if (arg^.kind = nkAddrOf) and (arg^.addrCode <> nil) then { @TFoo.M of a static method }
     exit(routinePairOf(arg^.addrCode));
   if arg^.kind = nkAddrOf then { @f (Turbo/FPC) }
@@ -6258,6 +6260,8 @@ end;
   procedural variable, field or element. }
 function emitRoutinePair(e: PNode; t: PType): TV;
 begin
+  while e^.kind = nkParen do { the routine of (@f), not a value with an address }
+    e := e^.inner;
   if e^.kind = nkNil then
     exit(irZero(memType(t)));
   if t^.routineOfObject then
