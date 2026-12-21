@@ -1488,6 +1488,57 @@ public:
     return X;
   }
 
+  /// The field whose name is at Decl, declared alone (`Name: Type;`): its
+  /// name as written, its type's text, and the end of its `;`. Or Why not.
+  bool fieldAt(size_t Decl, std::string &Name, std::string &Type, size_t &End, std::string &Why) const {
+    size_t D = tokenAt(Decl);
+    if (D >= N || Toks[D].B != Decl || Toks[D].K != Tok::Ident) {
+      Why = "there is no field here";
+      return false;
+    }
+    if (!is(D + 1, ":") || (D > 0 && is(D - 1, ","))) {
+      Why = "the field is declared with others (a, b: T); declare it alone first";
+      return false;
+    }
+    if (D > 1 && is(D - 1, "var") && is(D - 2, "class")) {
+      Why = "a class var is not a field of an object";
+      return false;
+    }
+    size_t I = D + 2;
+    for (int Depth = 0; I < N && !(Depth == 0 && is(I, ";")); ++I)
+      if (is(I, "(") || is(I, "["))
+        ++Depth;
+      else if (is(I, ")") || is(I, "]"))
+        --Depth;
+      else if (Depth == 0 && Toks[I].K == Tok::Ident && (Toks[I].S == "end" || Toks[I].S == "record"))
+        break;
+    if (!is(I, ";") || I == D + 2) {
+      Why = "the field's declaration is not one this can move";
+      return false;
+    }
+    static const std::set<std::string> TypeWords{"array", "of", "set", "file", "packed", "record", "object",
+                                                 "procedure", "function", "reference", "to", "class",
+                                                 "interface", "specialize"};
+    for (size_t K = D + 2; K < I; ++K)
+      if ((Toks[K].K != Tok::Ident && !is(K, ".") && !is(K, "<") && !is(K, ">") && !is(K, ",")) ||
+          (Toks[K].K == Tok::Ident && (TypeWords.count(Toks[K].S) || (K > D + 2 && isIdent(K - 1))))) {
+        Why = "the field's type has no name, and a getter cannot return it; declare the type first";
+        return false;
+      }
+    Name = text(D);
+    Type = T.substr(Toks[D + 2].B, Toks[I - 1].E - Toks[D + 2].B).str();
+    End = Toks[I].E;
+    return true;
+  }
+
+  /// Whether a member of the class declared in [B, E) has the name (lower case).
+  bool namedIn(size_t B, size_t E, llvm::StringRef Low) const {
+    for (size_t I = tokenAt(B); I < N && Toks[I].B < E; ++I)
+      if (Toks[I].K == Tok::Ident && Toks[I].S == Low)
+        return true;
+    return false;
+  }
+
   void scanClasses() {
     bool IsUnit = is(0, "unit");
     bool InImpl = !IsUnit;
@@ -1849,6 +1900,94 @@ std::vector<TextEdit> implement(llvm::StringRef T, const Scanner &Sc, const Clas
   return R;
 }
 
+std::string capitalised(llvm::StringRef S) {
+  std::string R = S.str();
+  if (!R.empty())
+    R[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(R[0])));
+  return R;
+}
+
+std::optional<Encapsulation> encapsulate(llvm::StringRef T, const Scanner &Sc, size_t Decl, std::string &Why) {
+  const ClassDecl *C = nullptr;
+  for (const ClassDecl &K : Sc.Classes)
+    if (K.Begin <= Decl && Decl < K.EndTok && (!C || K.Begin > C->Begin))
+      C = &K;
+  if (!C || C->Kind != "class") {
+    Why = "the field is not one of a class";
+    return std::nullopt;
+  }
+  std::string Name, Type, Vis = "public";
+  size_t End;
+  if (!Sc.fieldAt(Decl, Name, Type, End, Why))
+    return std::nullopt;
+  for (auto &[V, At] : C->Sections)
+    if (At < Decl)
+      Vis = V;
+  if (Vis == "private") // (a property no one outside can use)
+    Vis = "public";
+  Encapsulation X;
+  if (Name.size() > 1 && (Name[0] == 'F' || Name[0] == 'f') && std::isupper(static_cast<unsigned char>(Name[1]))) {
+    X.Field = Name;
+    X.Property = Name.substr(1);
+  } else {
+    X.Field = "F" + capitalised(Name);
+    X.Property = Name;
+  }
+  std::string Getter = "Get" + capitalised(X.Property), Setter = "Set" + capitalised(X.Property);
+  for (const std::string &New : {X.Field, X.Property, Getter, Setter})
+    if (New != Name && Sc.namedIn(C->Begin, C->End, llvm::StringRef(New).lower())) {
+      Why = "the class already has a member named '" + New + "'";
+      return std::nullopt;
+    }
+  // the field's line goes
+  size_t LS;
+  std::string FieldIndent;
+  size_t LE = T.find('\n', End);
+  if (!lineIndent(T, Decl, LS, FieldIndent) ||
+      T.substr(End, (LE == llvm::StringRef::npos ? T.size() : LE) - End).find_first_not_of(" \t\r") !=
+          llvm::StringRef::npos) {
+    Why = "the field does not have its line to itself";
+    return std::nullopt;
+  }
+  X.Edits.push_back({LS, LE == llvm::StringRef::npos ? T.size() : LE + 1, ""});
+  // at the end of the class: the field (private), its getter and setter, the property
+  size_t ELS;
+  std::string EndIndent, SecIndent;
+  bool OwnLine = lineIndent(T, C->EndTok, ELS, EndIndent);
+  SecIndent = EndIndent;
+  if (!C->Sections.empty()) {
+    size_t L;
+    std::string SI;
+    if (lineIndent(T, C->Sections.back().second, L, SI))
+      SecIndent = SI;
+  }
+  std::string Decls = OwnLine ? "" : "\n";
+  Decls += SecIndent + "private\n" + FieldIndent + X.Field + ": " + Type + ";\n" + FieldIndent + "function " +
+           Getter + ": " + Type + ";\n" + FieldIndent + "procedure " + Setter + "(const AValue: " + Type +
+           ");\n" + SecIndent + Vis + "\n" + FieldIndent + "property " + X.Property + ": " + Type + " read " +
+           Getter + " write " + Setter + ";\n";
+  if (!OwnLine)
+    Decls += EndIndent;
+  X.Edits.push_back({OwnLine ? ELS : C->EndTok, OwnLine ? ELS : C->EndTok, Decls});
+  std::vector<std::string> Bodies{
+      "function " + C->Name + "." + Getter + ": " + Type + ";\nbegin\n  " + Getter + " := " + X.Field + ";\nend;",
+      "procedure " + C->Name + "." + Setter + "(const AValue: " + Type + ");\nbegin\n  " + X.Field +
+          " := AValue;\nend;"};
+  if (auto Ed = placeBodies(T, Sc, *C, Bodies))
+    X.Edits.push_back(*Ed);
+  else {
+    Why = "there is nowhere to put the getter's and setter's bodies";
+    return std::nullopt;
+  }
+  for (TextEdit &Ed : X.Edits)
+    lineEnds(T, Ed.NewText);
+  X.Inside.push_back({C->Begin, C->End});
+  for (const Body &B : Sc.Bodies)
+    if (B.ClassLow == C->Low)
+      X.Inside.push_back({B.H.Begin, B.End});
+  return X;
+}
+
 } // namespace
 
 bool p3::lsp::inClassDecl(llvm::StringRef Text, size_t Offset) {
@@ -2050,6 +2189,11 @@ std::optional<Extraction> p3::lsp::removeWith(llvm::StringRef Text, size_t Offse
                                               const std::vector<std::pair<size_t, size_t>> &Uses,
                                               const std::set<size_t> &Calls, std::string &Why) {
   return Scanner(Text, false).removeWith(Offset, Uses, Calls, Why);
+}
+
+std::optional<Encapsulation> p3::lsp::encapsulateField(llvm::StringRef Text, size_t Decl, std::string &Why) {
+  Scanner Sc(Text);
+  return encapsulate(Text, Sc, Decl, Why);
 }
 
 UnitInterface p3::lsp::scanUnitInterface(llvm::StringRef Text) {

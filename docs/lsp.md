@@ -104,6 +104,15 @@ program; **completion** and **signature help** on code as it is typed.
   unwrapped and dedented. Names found through `Self` stay. Not offered when
   a record calls a function or the body assigns to what a record reads;
   refused if the file would then have new errors.
+- **Encapsulate field** (`refactor.rewrite`, edit on `codeAction/resolve`),
+  on a field of a class (declared alone, of a named type) or a use of it:
+  the field (`FName` for `name`) moves to a `private` section at the end of
+  the class with a getter `GetName` and a setter `SetName`, and a property
+  `name` of the field's visibility (`public` for a private field) reads and
+  writes through them; their bodies go with the class's. The class's own
+  methods then use the field, everything else (in any file) the property.
+  Refused if the project would then have new errors (a property cannot be
+  a `var` argument).
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them

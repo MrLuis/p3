@@ -708,6 +708,12 @@ Value Server::codeActions(const Object &P) {
         offer("Inline variable '" + X->Name + "'", "refactor.inline", "inline", B, B);
     if (B == E && withAt(URI, B, Why))
       offer("Remove with", "refactor.rewrite", "with", B, B);
+    if (B == E) {
+      std::map<std::string, std::vector<TextEdit>> Es;
+      std::map<std::string, std::string> NTs, Ts;
+      if (encapsulationEdits(URI, B, Es, NTs, Ts).empty())
+        offer("Encapsulate field", "refactor.rewrite", "encapsulate", B, B);
+    }
   }
   // what the client asked for (context.only): a kind or its subkinds
   if (const llvm::json::Array *Only = Ctx->getArray("only")) {

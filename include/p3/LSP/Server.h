@@ -156,6 +156,14 @@ class Server {
   std::optional<Extraction> inlineAt(const std::string &URI, size_t Offset, std::string &Why);
   /// Remove with: the with statement whose header holds Offset.
   std::optional<Extraction> withAt(const std::string &URI, size_t Offset, std::string &Why);
+  /// Encapsulate field, the field at Offset of the document: the edits of
+  /// each file, its new text, and (Texts) the texts the edits are to; or
+  /// why not.
+  std::string encapsulationEdits(const std::string &URI, size_t Offset,
+                                 std::map<std::string, std::vector<TextEdit>> &Edits,
+                                 std::map<std::string, std::string> &NewTexts,
+                                 std::map<std::string, std::string> &Texts);
+  json::Value resolveEncapsulation(const llvm::json::Object &A, const std::string &URI, size_t Offset);
   bool ResolveEdits = false; ///< the client resolves a code action's edit
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);
