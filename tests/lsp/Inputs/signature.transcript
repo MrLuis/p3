@@ -1,0 +1,26 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/ugeo.pas", "languageId": "p3", "version": 1, "text": "unit ugeo;\n\ninterface\n\ntype\n  TBase = class\n    procedure Run(a: longint; const s: string); virtual;\n  end;\n  TKid = class(TBase)\n    procedure Run(a: longint; const s: string); override;\n  end;\n\nprocedure Plot(x, y: longint; z: double = 1.5);\n\nimplementation\n\nprocedure Plot(x, y: longint; z: double);\nbegin\n  if x > 0 then\n    Plot(x - 1, y);\nend;\n\nprocedure TBase.Run(a: longint; const s: string);\nbegin\n  Plot(a, 2, 3.0);\nend;\n\nprocedure TKid.Run(a: longint; const s: string);\nbegin\n  inherited Run(a, s);\nend;\n\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses ugeo;\n\nvar\n  k: TBase;\nbegin\n  Plot(1, 2);\n  Plot(3, 4, 5.0);\n  k := TKid.Create;\n  k.Run(7, 'x');\n  k.Free;\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/edited.pas", "languageId": "p3", "version": 1, "text": "program edited;\n\nprocedure Show(n: longint; const t: string); forward;\n\nprocedure Main;\nbegin\n  Show(1, 'a');\nend;\n\nprocedure Show(const t: string; n: longint; w: char = '-');\nbegin\n  writeln(t, n, w);\nend;\n\nbegin\n  Main;\n  Show(2, 'b');\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/blank.pas", "languageId": "p3", "version": 1, "text": "program blank;\n\nprocedure Tick(n: longint); forward;\n\nprocedure Tick(n, step: longint);\nbegin\n  if n > 0 then\n    Tick(n - step, step);\nend;\n\nbegin\n  Tick(3);\nend.\n"}}}
+wait textDocument/publishDiagnostics 4
+# 2 ugeo.pas, on y of Plot's declaration: move left (not right: z has a default), var, const; not remove (used)
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/ugeo.pas"}, "range": {"start": {"line": 12, "character": 18}, "end": {"line": 12, "character": 18}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+# 3 move it left: both headings, the calls in ugeo.pas and prog.pas
+{"jsonrpc": "2.0", "id": 3, "method": "codeAction/resolve", "params": {"title": "Move parameter 'y' left", "kind": "refactor.rewrite", "data": {"uri": "@URI@/ugeo.pas", "offset": 214}}}
+# 4 ugeo.pas, on s of TBase.Run: nothing uses it, remove
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/ugeo.pas"}, "range": {"start": {"line": 6, "character": 36}, "end": {"line": 6, "character": 36}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+# 5 remove it: the override, the bodies, the calls (inherited too)
+{"jsonrpc": "2.0", "id": 5, "method": "codeAction/resolve", "params": {"title": "Remove parameter 's'", "kind": "refactor.rewrite", "data": {"uri": "@URI@/ugeo.pas", "offset": 80}}}
+# 6 edited.pas, on Show in the body (its parameters changed): make the rest agree
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/edited.pas"}, "range": {"start": {"line": 9, "character": 11}, "end": {"line": 9, "character": 11}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+# 7 the forward heading, the calls; the new parameter has a default value
+{"jsonrpc": "2.0", "id": 7, "method": "codeAction/resolve", "params": {"title": "Change the signature of 'Show' everywhere to this one", "kind": "refactor.rewrite", "data": {"uri": "@URI@/edited.pas", "offset": 127}}}
+# 8 blank.pas: a new parameter without a default: the calls pass its name
+{"jsonrpc": "2.0", "id": 8, "method": "codeAction/resolve", "params": {"title": "Change the signature of 'Tick' everywhere to this one", "kind": "refactor.rewrite", "data": {"uri": "@URI@/blank.pas", "offset": 65}}}
+# 9 refused: y as a var parameter, and a call passes 2
+{"jsonrpc": "2.0", "id": 9, "method": "codeAction/resolve", "params": {"title": "Make parameter 'y' var", "kind": "refactor.rewrite", "data": {"uri": "@URI@/ugeo.pas", "offset": 214}}}
+# 10 not in a heading: none
+{"jsonrpc": "2.0", "id": 10, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 7, "character": 3}, "end": {"line": 7, "character": 3}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

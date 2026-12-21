@@ -11,6 +11,7 @@
 #define P3_LSP_SERVER_H
 
 #include "p3/LSP/Analysis.h"
+#include "p3/LSP/Refactor.h"
 
 #include "llvm/Support/JSON.h"
 
@@ -125,12 +126,68 @@ class Server {
   bool findTarget(const llvm::json::Object &P, Target &T);
   std::vector<std::shared_ptr<SymbolIndex>> allIndexes();
   /// Why T cannot be renamed to NewName, or "" if it can (the edits made).
+  /// A unit is renamed with its file, given UnitPath: its new path (if
+  /// empty, set to the unit's directory, NewName and its extension).
   std::string renameProblem(const Target &T, const std::string &NewName,
-                            std::map<std::string, std::string> &NewTexts);
+                            std::map<std::string, std::string> &NewTexts, std::string *UnitPath = nullptr);
+  /// Why the project would have errors it does not have with the new texts
+  /// (What would do it), or "" (errors whose message starts with one of
+  /// Ignored do not count).
+  std::string newErrorProblem(const std::map<std::string, std::string> &NewTexts,
+                              const std::set<std::string> &Ignored, llvm::StringRef What);
+  /// Change signature: a change of a routine's parameters.
+  struct SignatureChange {
+    std::string Title, Name;
+    Target Routine;
+    std::vector<Param> Old, New;
+    std::vector<int> From; ///< for each of New, its index in Old or -1
+    std::set<std::string> Placeholders; ///< errors that do not count
+  };
+  /// The changes offered at Offset of the document (a heading's parameter or name).
+  std::vector<SignatureChange> signatureChanges(const std::string &URI, size_t Offset);
+  /// The edits (by file) and new texts of a change, or why it cannot be made.
+  std::string signatureEdits(const SignatureChange &C, std::map<std::string, std::vector<TextEdit>> &Edits,
+                             std::map<std::string, std::string> &NewTexts);
+  json::Value resolveCodeAction(const llvm::json::Object &A);
+  /// Extract procedure ("procedure") or variable ("variable") from
+  /// [Begin, End), inline the variable at Begin ("inline"): the action with
+  /// its edit, or a RequestError.
+  json::Value resolveExtraction(const llvm::json::Object &A, const std::string &URI, size_t Begin,
+                                size_t End, const std::string &Op);
+  /// Inline variable: the variable at Offset of the document.
+  std::optional<Extraction> inlineAt(const std::string &URI, size_t Offset, std::string &Why);
+  /// Remove with: the with statement whose header holds Offset.
+  std::optional<Extraction> withAt(const std::string &URI, size_t Offset, std::string &Why);
+  /// Encapsulate field, the field at Offset of the document: the edits of
+  /// each file, its new text, and (Texts) the texts the edits are to; or
+  /// why not.
+  std::string encapsulationEdits(const std::string &URI, size_t Offset,
+                                 std::map<std::string, std::vector<TextEdit>> &Edits,
+                                 std::map<std::string, std::string> &NewTexts,
+                                 std::map<std::string, std::string> &Texts);
+  json::Value resolveEncapsulation(const llvm::json::Object &A, const std::string &URI, size_t Offset);
+  /// Make the routine at Offset public or private (Op), or move it to Unit
+  /// ("move"): the edits of each file, the new texts, the texts the edits
+  /// are to; or why not. UnitName: the other unit's name as written.
+  std::string routineEdits(const std::string &URI, size_t Offset, const std::string &Op, const std::string &Unit,
+                           std::map<std::string, std::vector<TextEdit>> &Edits,
+                           std::map<std::string, std::string> &NewTexts, std::map<std::string, std::string> &Texts,
+                           std::string *UnitName = nullptr);
+  json::Value resolveRoutine(const llvm::json::Object &A, const std::string &URI, size_t Offset,
+                             const std::string &Op, const std::string &Unit);
+  /// The code action A with the edits (to Texts) as its edit.
+  json::Value withEdits(const llvm::json::Object &A, const std::map<std::string, std::vector<TextEdit>> &Edits,
+                        std::map<std::string, std::string> &Texts);
+  bool ResolveEdits = false; ///< the client resolves a code action's edit
+  bool RenameFiles = false;  ///< the client applies a RenameFile operation
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);
   json::Value prepareRename(const llvm::json::Object &P);
   json::Value rename(const llvm::json::Object &P);
+  /// workspace/willRenameFiles: a unit's file renamed, the unit too.
+  json::Value willRenameFiles(const llvm::json::Object &P);
+  /// The edits renaming T, by URI.
+  std::map<std::string, json::Array> renameEdits(const Target &T, const std::string &NewName);
   json::Value workspaceSymbols(const llvm::json::Object &P);
 
   // --- folding and colour (Features.cpp)
@@ -138,6 +195,25 @@ class Server {
   json::Value semanticTokens(const llvm::json::Object &P);
   json::Value inlayHints(const llvm::json::Object &P);
   json::Value codeActions(const llvm::json::Object &P);
+  /// What a unit's interface declares, read again when its text changes.
+  struct UnitInfo {
+    std::string Name;               ///< as written in its heading
+    std::vector<std::string> Names; ///< as written
+    std::string Kinds;              ///< UnitInterface::Kinds
+    std::string Path;               ///< as overlayKey gives it
+    /// Not to be removed from `uses` though nothing of it is used: it has an
+    /// initialization section, or an include file (names the scan misses).
+    bool Keep = false;
+    std::set<std::string> Lower;    ///< the same, in lower case
+    uint64_t Stamp = 0;
+  };
+  llvm::StringMap<UnitInfo> UnitCache; ///< by path
+  /// Calls Fn for each unit File's analysis can name in `uses` (the
+  /// directories it searched, the first of a name only), not File itself.
+  /// The texts of the units File (its text) uses, and of those they use, and
+  /// so on (at most 64), in the order their uses clauses name them.
+  std::vector<std::string> usedUnitTexts(const std::string &File, llvm::StringRef Text);
+  void forEachUnit(const std::string &File, llvm::function_ref<void(const UnitInfo &)> Fn);
   static json::Value semanticTokensLegend();
 
   void analyseAll();

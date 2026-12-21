@@ -1,0 +1,40 @@
+; p3-lsp: extract and inline variable. Extract variable: the selected
+; expression as `var Value := ...;` on a line before its statement, which
+; then uses Value; not offered in a condition or a lone then/else/do
+; branch. Inline variable: a variable assigned once (`var x := e`, or a
+; statement `x := e`) has each read replaced by e (in parentheses unless it
+; is a name, literal or call); the declaration and the assignment go. Not
+; offered if what e reads is assigned before the variable's last read. The
+; edits come on resolve. Applied, the file compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/variables/. %t
+; RUN: %lsp-session %t %S/Inputs/variables.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "kind": "refactor.extract", "title": "Extract variable"
+; CHECK: "id": 3
+; CHECK-SAME: "newText": "  var Value := w * h;\n", "range": {"end": {"character": 0, "line": 7}
+; CHECK-SAME: "newText": "Value", "range": {"end": {"character": 15, "line": 7}, "start": {"character": 10, "line": 7}}
+; CHECK: "id": 4, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 5, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 6
+; CHECK-SAME: "kind": "refactor.inline", "title": "Inline variable 'scale'"
+; CHECK: "id": 7
+; CHECK-SAME: "newText": "", "range": {"end": {"character": 0, "line": 5}, "start": {"character": 0, "line": 3}}
+; CHECK-SAME: "newText": "2", "range": {"end": {"character": 23, "line": 8}
+; CHECK: "id": 8
+; CHECK-SAME: "newText": "(n + n)"
+; CHECK: "id": 9
+; CHECK-SAME: "newText": "(n div 2)"
+; CHECK-SAME: "newText": "(n div 2)"
+; CHECK: "id": 10, "jsonrpc": "2.0", "result": []
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.3 && cp -r %t %t.3 && %lsp-apply %t.3 %t.out 3
+; RUN: rm -rf %t.7 && cp -r %t %t.7 && %lsp-apply %t.7 %t.out 7
+; RUN: rm -rf %t.8 && cp -r %t %t.8 && %lsp-apply %t.8 %t.out 8
+; RUN: rm -rf %t.9 && cp -r %t %t.9 && %lsp-apply %t.9 %t.out 9
+; RUN: %p3 --mode=objfpc --check %t.3/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.7/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.8/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.9/prog.pas

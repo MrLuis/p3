@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/LSP/Server.h"
+#include "p3/LSP/Refactor.h"
 #include "p3/Support/InputHashes.h"
 
 #include "p3/LSP/Transport.h"
@@ -70,6 +71,22 @@ json::Value Server::initializeResult(const json::Object &Params) {
             Chosen = "utf-8";
             Encoding = PosEncoding::UTF8;
           }
+  // code actions whose edit the client asks for when one is chosen
+  if (const json::Object *Caps = Params.getObject("capabilities"))
+    if (const json::Object *TD = Caps->getObject("textDocument"))
+      if (const json::Object *CA = TD->getObject("codeAction"))
+        if (const json::Object *RS = CA->getObject("resolveSupport"))
+          if (const json::Array *Props = RS->getArray("properties"))
+            for (const json::Value &V : *Props)
+              ResolveEdits |= V.getAsString() == "edit";
+  // renaming a unit renames its file, if the client can (a RenameFile operation)
+  if (const json::Object *Caps = Params.getObject("capabilities"))
+    if (const json::Object *WS = Caps->getObject("workspace"))
+      if (const json::Object *WE = WS->getObject("workspaceEdit"))
+        if (WE->getBoolean("documentChanges").value_or(false))
+          if (const json::Array *Ops = WE->getArray("resourceOperations"))
+            for (const json::Value &V : *Ops)
+              RenameFiles |= V.getAsString() == "rename";
   // the workspace folders: their projects' programs are analysed too
   auto AddFolder = [&](llvm::StringRef URI) {
     std::string Path;
@@ -103,9 +120,19 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"documentHighlightProvider", true},
            {"renameProvider", json::Object{{"prepareProvider", true}}},
            {"workspaceSymbolProvider", true},
+           {"workspace",
+            json::Object{{"fileOperations",
+                          json::Object{{"willRename",
+                                        json::Object{{"filters",
+                                                      json::Array{json::Object{
+                                                          {"scheme", "file"},
+                                                          {"pattern", json::Object{{"glob", "**/*.{pas,pp}"},
+                                                                                   {"options", json::Object{{"ignoreCase", true}}}}}}}}}}}}}},
            {"foldingRangeProvider", true},
            {"inlayHintProvider", true},
-           {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix"}}}},
+           {"codeActionProvider",
+            json::Object{{"codeActionKinds", json::Array{"quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.organizeImports"}},
+                         {"resolveProvider", true}}},
            {"semanticTokensProvider",
             json::Object{{"legend", semanticTokensLegend()}, {"full", true}}},
            {"textDocumentSync",
@@ -347,7 +374,7 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
   }
   if (*Method == "textDocument/references" || *Method == "textDocument/documentHighlight" ||
       *Method == "textDocument/prepareRename" || *Method == "textDocument/rename" ||
-      *Method == "workspace/symbol") {
+      *Method == "workspace/symbol" || *Method == "workspace/willRenameFiles") {
     if (!ID)
       return true;
     if (Dirty) // the answer is about the text as it is now
@@ -358,9 +385,24 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
                     : *Method == "textDocument/documentHighlight" ? documentHighlight(*Params)
                     : *Method == "textDocument/prepareRename"   ? prepareRename(*Params)
                     : *Method == "textDocument/rename"          ? rename(*Params)
+                    : *Method == "workspace/willRenameFiles"    ? willRenameFiles(*Params)
                                                                 : workspaceSymbols(*Params);
     if (!RequestError.empty())
       replyError(*ID, -32803, RequestError); // RequestFailed: the client shows the message
+    else
+      reply(*ID, std::move(R));
+    return true;
+  }
+  if (*Method == "codeAction/resolve") {
+    if (!ID)
+      return true;
+    if (Dirty)
+      analyseAll();
+    analyseProjects();
+    RequestError.clear();
+    json::Value R = resolveCodeAction(*Params);
+    if (!RequestError.empty())
+      replyError(*ID, -32803, RequestError);
     else
       reply(*ID, std::move(R));
     return true;
@@ -818,13 +860,61 @@ json::Value Server::completion(const json::Object &P) {
   }
   AnalysisResult R = query(Key, Text, Req);
   json::Array Items;
+  std::set<std::string> Labels;
   for (const CompletionItem &I : R.Completion.Items) {
     json::Object O{{"label", I.Label}, {"kind", lspCompletionKind(I.Kind)}};
     if (!I.Detail.empty())
       O["detail"] = I.Detail;
     Items.push_back(std::move(O));
+    Labels.insert(llvm::StringRef(I.Label).lower());
   }
-  return json::Object{{"isIncomplete", false}, {"items", std::move(Items)}};
+  bool Incomplete = false;
+  // Auto-import: the names of the units not used yet that start as the word
+  // typed so far, with the edit that adds the unit to `uses`. Without a word,
+  // none (and the client asks again once there is one).
+  if (Req.What == CompletionRequest::Scope && R.Completion.Answered) {
+    std::string Prefix = llvm::StringRef(T).substr(WordBegin, Off - WordBegin).lower();
+    if (Prefix.empty()) {
+      Incomplete = true;
+    } else {
+      std::vector<std::string> Used = usedUnits(T);
+      std::vector<json::Object> Imports;
+      forEachUnit(Key, [&](const UnitInfo &U) {
+        std::string Unit = llvm::StringRef(U.Name).lower();
+        if (std::find(Used.begin(), Used.end(), Unit) != Used.end())
+          return;
+        std::optional<TextEdit> Ed;
+        for (size_t K = 0; K < U.Names.size(); ++K) {
+          std::string Low = llvm::StringRef(U.Names[K]).lower();
+          if (!llvm::StringRef(Low).starts_with(Prefix) || !Labels.insert(Low).second)
+            continue;
+          if (!Ed && !(Ed = addToUses(T, WordBegin, U.Name)))
+            return;
+          SymKind SK = U.Kinds[K] == 'r'   ? SymKind::Routine
+                       : U.Kinds[K] == 't' ? SymKind::Type
+                       : U.Kinds[K] == 'e' ? SymKind::EnumMember
+                       : U.Kinds[K] == 'v' ? SymKind::Var
+                                           : SymKind::Const;
+          Position EB = positionAt(T, Ed->Begin, Encoding), EE = positionAt(T, Ed->End, Encoding);
+          json::Object Range{{"start", json::Object{{"line", EB.Line}, {"character", EB.Character}}},
+                             {"end", json::Object{{"line", EE.Line}, {"character", EE.Character}}}};
+          Imports.push_back(json::Object{
+              {"label", U.Names[K]},
+              {"kind", lspCompletionKind(SK)},
+              {"detail", "uses " + U.Name},
+              {"sortText", "~" + Low},
+              {"additionalTextEdits",
+               json::Array{json::Object{{"range", std::move(Range)}, {"newText", Ed->NewText}}}}});
+        }
+      });
+      std::sort(Imports.begin(), Imports.end(), [](const json::Object &A, const json::Object &B) {
+        return *A.getString("sortText") < *B.getString("sortText");
+      });
+      for (json::Object &O : Imports)
+        Items.push_back(std::move(O));
+    }
+  }
+  return json::Object{{"isIncomplete", Incomplete}, {"items", std::move(Items)}};
 }
 
 json::Value Server::signatureHelp(const json::Object &P) {
