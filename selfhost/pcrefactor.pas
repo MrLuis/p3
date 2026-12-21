@@ -154,6 +154,19 @@ procedure callArguments(const t: string; const ends: TPtrList; var calls: TPtrLi
 function newArguments(c: PCallArgs; const old_, new_: TPtrList; const from: TIntArray;
                       var text: string): boolean;
 
+type
+  { extract procedure }
+  PExtraction = ^TExtraction;
+  TExtraction = record
+    name: string;
+    edits: TPtrList; { PTextEdit }
+  end;
+
+{ the statements in [b, e) as a procedure nested in the routine they are
+  in, before its block (in a program's main block: a procedure before it);
+  the selection calls it. Nil, and why not. }
+function extractProcedure(const t: string; b, e: longint; var why: string): PExtraction;
+
 implementation
 
 const
@@ -222,6 +235,7 @@ var
   gTypes, gBodies: TPtrList;
   gAnchor: longint;   { where bodies go when the type has none, or -1 }
   gLastBody: longint; { the end of the last routine body before it }
+  gMainBegin: longint; { bodyEnd: the token of the routine's own block, or -1 }
 
 { --- characters and tokens --- }
 
@@ -919,6 +933,7 @@ var
 begin
   st := '';
   pending := 0;
+  gMainBegin := -1;
   while i < gN do
   begin
     if (st = '') and routineAt(i) then
@@ -936,7 +951,11 @@ begin
     end;
     s := tok(i)^.s;
     if (s = 'begin') or (s = 'asm') or (s = 'try') or opensBlock(i) then
-      st := st + 'b'
+    begin
+      if (st = '') and (pending = 0) then
+        gMainBegin := i;
+      st := st + 'b';
+    end
     else if s = 'case' then
     begin
       if (st = '') or (st[length(st)] <> 'r') then
@@ -2709,6 +2728,229 @@ begin
       exit;
   end;
   newArguments := true;
+end;
+
+{ --- extract procedure --- }
+
+function startsStatement(const s: string): boolean;
+begin
+  startsStatement := (s = 'begin') or (s = ';') or (s = 'do') or (s = 'then') or (s = 'else') or
+    (s = 'repeat') or (s = 'try') or (s = 'finally') or (s = 'except') or (s = ':') or
+    (s = 'otherwise');
+end;
+
+function endsStatement(const s: string): boolean;
+begin
+  endsStatement := (s = ';') or (s = 'end') or (s = 'until') or (s = 'else') or (s = 'finally') or
+    (s = 'except');
+end;
+
+{ the start of the line offset is on, and its leading blanks }
+function blanksOf(offset: longint; var ls: longint): string;
+var
+  k: longint;
+begin
+  ls := offset - 1;
+  while (ls >= 0) and (chAt(ls) <> #10) do
+    ls := ls - 1;
+  ls := ls + 1;
+  k := ls;
+  while (k < offset) and ((chAt(k) = ' ') or (chAt(k) = #9)) do
+    k := k + 1;
+  blanksOf := copy(gT, ls + 1, k - ls);
+end;
+
+function hasWord(const w: string): boolean;
+var
+  k: longint;
+begin
+  for k := 0 to gN - 1 do
+    if (tok(k)^.kind = tkIdent) and (tok(k)^.s = w) then
+      exit(true);
+  hasWord := false;
+end;
+
+function extractProcedure(const t: string; b, e: longint; var why: string): PExtraction;
+var
+  f, l, selB, selE, impl, mainB, headB, i, j, mb, ends_, k, mainLS, ls, n: longint;
+  topLevel, inType, first: boolean;
+  h: PHeading;
+  d: PTypeDecl;
+  stack, s, name, pIndent, firstIndent, mainIndent, body, sel, ln: string;
+  x: PExtraction;
+  ed: PTextEdit;
+
+  function notWhole: PExtraction;
+  begin
+    why := 'the selection is not whole statements';
+    notWhole := nil;
+  end;
+
+begin
+  extractProcedure := nil;
+  scan(t);
+  { the tokens of the selection }
+  f := 0;
+  while (f < gN) and (tok(f)^.b < b) do
+    f := f + 1;
+  l := f;
+  while (l < gN) and (tok(l)^.e <= e) do
+    l := l + 1;
+  if f >= l then
+  begin
+    why := 'select the statements to extract';
+    exit;
+  end;
+  l := l - 1;
+  selB := tok(f)^.b;
+  selE := tok(l)^.e;
+  { the routine whose block it is in: the innermost }
+  impl := implAt;
+  mainB := -1;
+  headB := 0;
+  for i := 0 to gN - 1 do
+  begin
+    if not routineAt(i) then
+      continue;
+    h := heading(i);
+    if not h^.valid or h^.isForward or h^.isExternal or ((impl >= 0) and (h^.b < impl)) then
+      continue;
+    inType := false;
+    for k := 0 to gTypes.count - 1 do
+    begin
+      d := PTypeDecl(listGet(gTypes, k));
+      if (d^.b <= h^.b) and (h^.b <= d^.e) then
+        inType := true;
+    end;
+    if inType then
+      continue;
+    j := h^.nextTok;
+    ends_ := bodyEnd(j);
+    mb := gMainBegin;
+    if (mb >= 0) and (tok(mb)^.b < selB) and (selE <= ends_) and ((mainB < 0) or (tok(mb)^.b > mainB)) then
+    begin
+      mainB := tok(mb)^.b;
+      headB := h^.b;
+    end;
+  end;
+  topLevel := false;
+  if (mainB < 0) and (impl < 0) and (gAnchor >= 0) and (gAnchor < selB) and
+     (lowerStr(copy(gT, gAnchor + 1, 5)) = 'begin') then
+  begin
+    mainB := gAnchor; { a program's main block }
+    topLevel := true;
+  end;
+  if mainB < 0 then
+  begin
+    why := 'the selection is not in a routine''s statements';
+    exit;
+  end;
+  { whole statements }
+  if (f = 0) or not startsStatement(tok(f - 1)^.s) or
+     ((l + 1 < gN) and not tokIs(l, ';') and not endsStatement(tok(l + 1)^.s)) then
+    exit(notWhole);
+  stack := ''; { ( [ e(nd) u(ntil) }
+  for i := f to l do
+  begin
+    s := tok(i)^.s;
+    if (tok(i)^.kind = tkIdent) and (s = 'exit') then
+    begin
+      why := 'the statements use exit, which would leave only the new procedure';
+      exit;
+    end;
+    if (s = '(') or (s = '[') then
+      stack := stack + s
+    else if (s = ')') or (s = ']') then
+    begin
+      if (stack = '') or ((s = ')') and (stack[length(stack)] <> '(')) or
+         ((s = ']') and (stack[length(stack)] <> '[')) then
+        exit(notWhole);
+      stack := copy(stack, 1, length(stack) - 1);
+    end
+    else if (tok(i)^.kind = tkIdent) and ((s = 'begin') or (s = 'try') or (s = 'case') or
+            (s = 'asm') or opensBlock(i) or opensType(i)) then
+      stack := stack + 'e'
+    else if (tok(i)^.kind = tkIdent) and (s = 'repeat') then
+      stack := stack + 'u'
+    else if (tok(i)^.kind = tkIdent) and ((s = 'end') or (s = 'until')) then
+    begin
+      if (stack = '') or ((s = 'end') and (stack[length(stack)] <> 'e')) or
+         ((s = 'until') and (stack[length(stack)] <> 'u')) then
+        exit(notWhole);
+      stack := copy(stack, 1, length(stack) - 1);
+    end;
+  end;
+  if stack <> '' then
+    exit(notWhole);
+  { a name nothing in the file has }
+  name := 'Extracted';
+  n := 2;
+  while hasWord(lowerStr(name)) do
+  begin
+    name := 'Extracted' + intToStr(n);
+    n := n + 1;
+  end;
+  { the procedure, before the block, indented as the routine's heading
+    (one step more for a nested one) }
+  mainIndent := blanksOf(mainB, mainLS);
+  if mainLS + length(mainIndent) <> mainB then
+  begin
+    why := 'the routine''s begin is not on a line of its own';
+    exit;
+  end;
+  if topLevel then
+    pIndent := ''
+  else
+    pIndent := blanksOf(headB, ls) + '  ';
+  firstIndent := blanksOf(selB, ls);
+  body := '';
+  sel := copy(gT, selB + 1, selE - selB);
+  first := true;
+  while true do
+  begin
+    k := pos(#10, sel);
+    if k > 0 then
+    begin
+      ln := copy(sel, 1, k - 1);
+      sel := copy(sel, k + 1, length(sel));
+    end
+    else
+    begin
+      ln := sel;
+      sel := '';
+    end;
+    while (length(ln) > 0) and (ln[length(ln)] = #13) do
+      ln := copy(ln, 1, length(ln) - 1);
+    if not first then
+    begin
+      j := 1;
+      while (j <= length(ln)) and (j <= length(firstIndent)) and ((ln[j] = ' ') or (ln[j] = #9)) do
+        j := j + 1;
+      ln := copy(ln, j, length(ln));
+    end;
+    if ln <> '' then
+      body := body + pIndent + '  ' + ln;
+    body := body + #10;
+    first := false;
+    if (k = 0) or (sel = '') then
+      break;
+  end;
+  x := PExtraction(arenaAlloc(sizeof(TExtraction)));
+  x^.name := name;
+  listInit(x^.edits);
+  listAdd(x^.edits, newEdit(mainLS, mainLS, pIndent + 'procedure ' + name + ';'#10 + pIndent +
+                                            'begin'#10 + body + pIndent + 'end;'#10#10));
+  if tokIs(l, ';') then
+    listAdd(x^.edits, newEdit(selB, selE, name + ';'))
+  else
+    listAdd(x^.edits, newEdit(selB, selE, name));
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to x^.edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(x^.edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  extractProcedure := x;
 end;
 
 end.

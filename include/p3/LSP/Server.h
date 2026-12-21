@@ -147,6 +147,8 @@ class Server {
   std::string signatureEdits(const SignatureChange &C, std::map<std::string, std::vector<TextEdit>> &Edits,
                              std::map<std::string, std::string> &NewTexts);
   json::Value resolveCodeAction(const llvm::json::Object &A);
+  json::Value resolveExtraction(const llvm::json::Object &A, const std::string &URI, size_t Begin,
+                                size_t End);
   bool ResolveEdits = false; ///< the client resolves a code action's edit
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);

@@ -8,7 +8,7 @@
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/organise/. %t
 ; RUN: %lsp-session %t %S/Inputs/organise.transcript --debounce-ms=20 > %t.out
 ; RUN: FileCheck %s < %t.out
-; CHECK: "codeActionKinds": ["quickfix", "refactor.rewrite", "source.organizeImports"]
+; CHECK: "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source.organizeImports"]
 ; CHECK: "id": 2
 ; CHECK-SAME: "newText": " ualpha, ubeta, uhelp, uinit", "range": {"end": {"character": 48, "line": 3}, "start": {"character": 4, "line": 3}}
 ; CHECK-SAME: "kind": "source.organizeImports", "title": "Organise uses"

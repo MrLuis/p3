@@ -499,7 +499,7 @@ class Scanner {
 
   /// Past a routine's body, from the token after its heading: its local
   /// declarations and routines, then the block. Returns the end of its `end;`.
-  size_t body(size_t &I) const {
+  size_t body(size_t &I, size_t *MainBegin = nullptr) const {
     std::vector<char> Stack;
     unsigned Pending = 0; // local routines whose block is to come
     while (I < N) {
@@ -515,9 +515,11 @@ class Scanner {
         ++I;
         continue;
       }
-      if (S == "begin" || S == "asm" || S == "try" || opensBlock(I))
+      if (S == "begin" || S == "asm" || S == "try" || opensBlock(I)) {
+        if (MainBegin && Stack.empty() && !Pending)
+          *MainBegin = I; // (its block: the token)
         Stack.push_back('b');
-      else if (S == "case") {
+      } else if (S == "case") {
         if (Stack.empty() || Stack.back() != 'r')
           Stack.push_back('b');
       } else if (opensType(I)) {
@@ -918,6 +920,141 @@ public:
       R.push_back(std::move(C));
     }
     return R;
+  }
+
+  /// Extract procedure: the statements in [B, E) as a procedure nested in
+  /// the routine they are in (in a program's main block: a procedure before
+  /// it). Edits, or Why not.
+  std::optional<Extraction> extract(size_t B, size_t E, std::string &Why) const {
+    // the tokens of the selection
+    size_t F = 0;
+    while (F < N && Toks[F].B < B)
+      ++F;
+    size_t L = F;
+    while (L < N && Toks[L].E <= E)
+      ++L;
+    if (F >= L) {
+      Why = "select the statements to extract";
+      return std::nullopt;
+    }
+    --L; // (the last)
+    size_t SelB = Toks[F].B, SelE = Toks[L].E;
+    // the routine whose block it is in: the innermost
+    size_t Impl = implementationAt();
+    size_t Main = llvm::StringRef::npos, HeadB = 0;
+    for (size_t I = 0; I < N; ++I) {
+      if (!routineAt(I))
+        continue;
+      Heading H = heading(I);
+      if (!H.Valid || H.Forward || H.External || (Impl != llvm::StringRef::npos && H.Begin < Impl))
+        continue;
+      bool InType = false;
+      for (const ClassDecl &C : Classes)
+        InType |= C.Begin <= H.Begin && H.Begin <= C.End;
+      if (InType)
+        continue;
+      size_t J = H.NextTok, MB = N;
+      size_t End = body(J, &MB);
+      if (MB < N && Toks[MB].B < SelB && SelE <= End && (Main == llvm::StringRef::npos || Toks[MB].B > Main)) {
+        Main = Toks[MB].B;
+        HeadB = H.Begin;
+      }
+    }
+    bool TopLevel = false;
+    if (Main == llvm::StringRef::npos && Impl == llvm::StringRef::npos && Anchor != llvm::StringRef::npos &&
+        Anchor < SelB && T.substr(Anchor, 5).equals_insensitive("begin")) {
+      Main = Anchor; // a program's main block
+      TopLevel = true;
+    }
+    if (Main == llvm::StringRef::npos) {
+      Why = "the selection is not in a routine's statements";
+      return std::nullopt;
+    }
+    // whole statements
+    static const std::set<std::string> Before{"begin", ";", "do", "then", "else", "repeat", "try",
+                                              "finally", "except", ":", "otherwise"},
+        After{";", "end", "until", "else", "finally", "except"};
+    if (F == 0 || !Before.count(Toks[F - 1].S) || (L + 1 < N && !is(L, ";") && !After.count(Toks[L + 1].S))) {
+      Why = "the selection is not whole statements";
+      return std::nullopt;
+    }
+    std::vector<std::string> Stack;
+    for (size_t I = F; I <= L; ++I) {
+      const std::string &S = Toks[I].S;
+      if (Toks[I].K == Tok::Ident && S == "exit") {
+        Why = "the statements use exit, which would leave only the new procedure";
+        return std::nullopt;
+      }
+      if (S == "(" || S == "[")
+        Stack.push_back(S);
+      else if (S == ")" || S == "]") {
+        if (Stack.empty() || Stack.back() != (S == ")" ? "(" : "["))
+          return Why = "the selection is not whole statements", std::nullopt;
+        Stack.pop_back();
+      } else if (Toks[I].K == Tok::Ident &&
+                 (S == "begin" || S == "try" || S == "case" || S == "asm" || opensBlock(I) || opensType(I))) {
+        Stack.push_back("end");
+      } else if (Toks[I].K == Tok::Ident && S == "repeat") {
+        Stack.push_back("until");
+      } else if (Toks[I].K == Tok::Ident && (S == "end" || S == "until")) {
+        if (Stack.empty() || Stack.back() != S)
+          return Why = "the selection is not whole statements", std::nullopt;
+        Stack.pop_back();
+      }
+    }
+    if (!Stack.empty()) {
+      Why = "the selection is not whole statements";
+      return std::nullopt;
+    }
+    // a name nothing in the file has
+    std::set<std::string> Words;
+    for (const Tok &K : Toks)
+      if (K.K == Tok::Ident)
+        Words.insert(K.S);
+    std::string Name = "Extracted";
+    for (unsigned K = 2; Words.count(llvm::StringRef(Name).lower()); ++K)
+      Name = "Extracted" + std::to_string(K);
+    // the procedure, before the block, indented as the routine's heading
+    // (one step more for a nested one)
+    auto blanks = [&](size_t Off) {
+      size_t LS = T.rfind('\n', Off);
+      LS = LS == llvm::StringRef::npos ? 0 : LS + 1;
+      size_t K = LS;
+      while (K < Off && (T[K] == ' ' || T[K] == '\t'))
+        ++K;
+      return std::make_pair(LS, T.substr(LS, K - LS).str());
+    };
+    auto [MainLS, MainIndent] = blanks(Main);
+    if (MainLS + MainIndent.size() != Main) {
+      Why = "the routine's begin is not on a line of its own";
+      return std::nullopt;
+    }
+    std::string PIndent = TopLevel ? "" : blanks(HeadB).second + "  ";
+    std::string FirstIndent = blanks(SelB).second;
+    std::string Body;
+    llvm::StringRef Sel = T.substr(SelB, SelE - SelB);
+    bool First = true;
+    while (!Sel.empty() || First) {
+      auto [Line, Rest] = Sel.split('\n');
+      std::string Ln = Line.rtrim("\r").str();
+      if (!First) { // without the selection's first indentation
+        size_t K = 0;
+        while (K < Ln.size() && K < FirstIndent.size() && (Ln[K] == ' ' || Ln[K] == '\t'))
+          ++K;
+        Ln = Ln.substr(K);
+      }
+      Body += (Ln.empty() ? "" : PIndent + "  " + Ln) + "\n";
+      First = false;
+      Sel = Rest;
+      if (Rest.empty())
+        break;
+    }
+    Extraction X;
+    X.Name = Name;
+    X.Edits.push_back({MainLS, MainLS,
+                       PIndent + "procedure " + Name + ";\n" + PIndent + "begin\n" + Body + PIndent + "end;\n\n"});
+    X.Edits.push_back({SelB, SelE, Name + (is(L, ";") ? ";" : "")});
+    return X;
   }
 
   void scanClasses() {
@@ -1453,6 +1590,15 @@ std::optional<std::string> p3::lsp::newArguments(const CallArgs &C, const std::v
   if (C.Parens && A == C.Args && !A.empty())
     return std::nullopt;
   return R;
+}
+
+std::optional<Extraction> p3::lsp::extractProcedure(llvm::StringRef Text, size_t Begin, size_t End,
+                                                    std::string &Why) {
+  std::optional<Extraction> X = Scanner(Text).extract(Begin, End, Why);
+  if (X)
+    for (TextEdit &Ed : X->Edits)
+      lineEnds(Text, Ed.NewText);
+  return X;
 }
 
 UnitInterface p3::lsp::scanUnitInterface(llvm::StringRef Text) {

@@ -767,6 +767,8 @@ Value Server::resolveCodeAction(const Object &A) {
   auto Off = D ? D->getInteger("offset") : std::nullopt;
   if (!Title || !URI || !Off)
     return Object(A);
+  if (auto End = D->getInteger("end")) // extract procedure
+    return resolveExtraction(A, URI->str(), static_cast<size_t>(*Off), static_cast<size_t>(*End));
   for (SignatureChange &C : signatureChanges(URI->str(), static_cast<size_t>(*Off))) {
     if (C.Title != *Title)
       continue;
@@ -802,4 +804,42 @@ Value Server::resolveCodeAction(const Object &A) {
   }
   RequestError = "the code has changed: ask for the action again";
   return nullptr;
+}
+
+//===- Extract procedure ---------------------------------------------------===//
+
+Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t Begin, size_t End) {
+  std::string Path;
+  auto D = uriToPath(URI, Path) ? Docs.find(overlayKey(Path)) : Docs.end();
+  if (D == Docs.end()) {
+    RequestError = "the file is not open";
+    return nullptr;
+  }
+  llvm::StringRef Text = D->second.Text;
+  std::string Why;
+  std::optional<Extraction> X = extractProcedure(Text, Begin, End, Why);
+  if (!X) {
+    RequestError = Why;
+    return nullptr;
+  }
+  std::string NT = Text.str();
+  std::vector<TextEdit> Es = X->Edits;
+  std::sort(Es.begin(), Es.end(), [](const TextEdit &P, const TextEdit &Q) { return P.Begin > Q.Begin; });
+  for (const TextEdit &Ed : Es)
+    NT.replace(Ed.Begin, Ed.End - Ed.Begin, Ed.NewText);
+  std::string Problem = newErrorProblem({{D->first().str(), NT}}, {}, "extracting it");
+  if (!Problem.empty()) {
+    RequestError = Problem;
+    return nullptr;
+  }
+  Array L;
+  for (const TextEdit &Ed : X->Edits) {
+    Position B = positionAt(Text, Ed.Begin, Encoding), E = positionAt(Text, Ed.End, Encoding);
+    L.push_back(Object{{"range", Object{{"start", Object{{"line", B.Line}, {"character", B.Character}}},
+                                        {"end", Object{{"line", E.Line}, {"character", E.Character}}}}},
+                       {"newText", Ed.NewText}});
+  }
+  Object R(A);
+  R["edit"] = Object{{"changes", Object{{URI, std::move(L)}}}};
+  return R;
 }

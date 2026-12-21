@@ -1,0 +1,27 @@
+; p3-lsp: extract procedure. Statements selected in a routine's block
+; become a procedure nested in it, before its begin (it sees the locals:
+; no parameters); in a program's main block, a procedure before it. The
+; selection calls it. Not offered for part of a statement, or for
+; statements with exit; refused, when resolved, if the file would have
+; errors it did not have. Applied, the file compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/extract/. %t
+; RUN: %lsp-session %t %S/Inputs/extract.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "kind": "refactor.extract", "title": "Extract procedure"
+; CHECK: "id": 3
+; CHECK-SAME: "newText": "  procedure Extracted;\n  begin\n    s := 0;\n    for i := 1 to n do\n    begin\n      if i > 10 then break;\n      s := s + Twice(i);\n      writeln(i);\n    end;\n  end;\n\n", "range": {"end": {"character": 0, "line": 11}, "start": {"character": 0, "line": 11}}
+; CHECK-SAME: "newText": "Extracted;", "range": {"end": {"character": 6, "line": 18}, "start": {"character": 2, "line": 12}}
+; CHECK: "id": 4, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 5, "jsonrpc": "2.0", "result": []
+; CHECK: "id": 6
+; CHECK-SAME: "newText": "procedure Extracted;\nbegin\n  writeln(k);\n  writeln('done');\nend;\n\n"
+; CHECK: "error": {"code": -32803, "message": "extracting it would make the project fail to compile (prog.pas:14: 'break' is only allowed inside a loop)"}, "id": 7
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.b && cp -r %t %t.b
+; RUN: %lsp-apply %t %t.out 3
+; RUN: %lsp-apply %t.b %t.out 6
+; RUN: %p3 --mode=objfpc --check %t/prog.pas
+; RUN: %p3 --mode=objfpc --check %t.b/prog.pas

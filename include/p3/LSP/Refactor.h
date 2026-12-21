@@ -110,6 +110,15 @@ std::vector<CallArgs> callArguments(llvm::StringRef Text, const std::vector<size
 std::optional<std::string> newArguments(const CallArgs &C, const std::vector<Param> &Old,
                                         const std::vector<Param> &New, const std::vector<int> &From);
 
+/// Extract procedure: the statements in [Begin, End) as a procedure nested
+/// in the routine they are in, before its block (in a program's main block:
+/// a procedure before it); the selection calls it. Or Why not.
+struct Extraction {
+  std::string Name;
+  std::vector<TextEdit> Edits;
+};
+std::optional<Extraction> extractProcedure(llvm::StringRef Text, size_t Begin, size_t End, std::string &Why);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 
