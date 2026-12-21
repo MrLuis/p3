@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <set>
 
 using namespace p3;
@@ -392,6 +393,10 @@ void Server::forEachUnit(const std::string &File,
         U.Name = I.Name;
         U.Names = std::move(I.Names);
         U.Kinds = std::move(I.Kinds);
+        U.Path = Key;
+        std::string Low = llvm::StringRef(Text).lower();
+        U.Keep = hasInitialization(Text) || Low.find("{$i ") != std::string::npos ||
+                 Low.find("{$include ") != std::string::npos;
         U.Lower.clear();
         for (const std::string &N : U.Names)
           U.Lower.insert(llvm::StringRef(N).lower());
@@ -555,6 +560,55 @@ Value Server::codeActions(const Object &P) {
           !T.contains(',') && !T.contains('=') && LE != llvm::StringRef::npos)
         action("Remove the unused variable '" + Name.str() + "'", DV, Position{B.Line, 0},
                Position{B.Line + 1, 0}, "", false);
+    }
+  }
+  // organise uses: from what the analysis saw (the text unchanged since) and
+  // the words of the text
+  unsigned FileNo;
+  if (std::shared_ptr<SymbolIndex> Idx = indexFor(overlayKey(Path), FileNo);
+      Idx && FileNo < Idx->Texts.size() && Idx->Texts[FileNo] == Text) {
+    std::vector<std::string> Used = usedUnits(Text);
+    std::map<std::string, unsigned> Words = wordsUsed(Text);
+    std::vector<std::pair<size_t, size_t>> Ranges = usesRanges(Text);
+    size_t Impl = implementationAt(Text);
+    std::map<int, unsigned> ByFile; // what this file uses of each file's declarations
+    for (const Reference &Ref : Idx->Refs) {
+      if (Ref.File != FileNo || Ref.Sym >= Idx->Symbols.size())
+        continue;
+      bool InUses = false;
+      for (auto [B, E] : Ranges)
+        InUses |= B <= Ref.Begin && Ref.Begin < E;
+      if (!InUses)
+        ByFile[static_cast<int>(Idx->Symbols[Ref.Sym].File)] |=
+            Impl == llvm::StringRef::npos || Ref.Begin < Impl ? 1 : 2;
+    }
+    std::map<std::string, UnitUse> Units;
+    forEachUnit(overlayKey(Path), [&](const UnitInfo &U) {
+      std::string Low = llvm::StringRef(U.Name).lower();
+      int F = Idx->fileIndex(U.Path);
+      if (F < 0 || std::find(Used.begin(), Used.end(), Low) == Used.end())
+        return; // (a unit the analysis did not read: as it is)
+      UnitUse &UU = Units[Low];
+      UU.Names = U.Lower;
+      UU.Initialization = U.Keep;
+      UU.Where = ByFile.count(F) ? ByFile[F] : 0;
+      for (const std::string &N : U.Lower)
+        if (auto W = Words.find(N); W != Words.end())
+          UU.Where |= W->second;
+      if (auto W = Words.find(Low); W != Words.end())
+        UU.Where |= W->second;
+    });
+    std::vector<TextEdit> Edits = organiseUses(Text, Units);
+    if (!Edits.empty()) {
+      Array Es;
+      for (const TextEdit &Ed : Edits) {
+        Object Range{{"start", posJson(positionAt(Text, Ed.Begin, Encoding))},
+                     {"end", posJson(positionAt(Text, Ed.End, Encoding))}};
+        Es.push_back(Object{{"range", std::move(Range)}, {"newText", Ed.NewText}});
+      }
+      R.push_back(Object{{"title", "Organise uses"},
+                         {"kind", "source.organizeImports"},
+                         {"edit", Object{{"changes", Object{{URI, std::move(Es)}}}}}});
     }
   }
   // from the class declaration, or a method body, at the start of the range

@@ -1,0 +1,36 @@
+; p3-lsp: organise uses (source.organizeImports). The units nothing of which
+; is used go (from the references the analysis found and the words of the
+; text), unless they have an initialization section; a unit of an interface's
+; clause used only in the implementation moves to a clause there; each
+; clause is sorted, unless two of its units declare a name the file uses.
+; Applied, the files compile.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/organise/. %t
+; RUN: %lsp-session %t %S/Inputs/organise.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "codeActionKinds": ["quickfix", "refactor.rewrite", "source.organizeImports"]
+; CHECK: "id": 2
+; CHECK-SAME: "newText": " ualpha, ubeta, uhelp, uinit", "range": {"end": {"character": 48, "line": 3}, "start": {"character": 4, "line": 3}}
+; CHECK-SAME: "kind": "source.organizeImports", "title": "Organise uses"
+; CHECK: "id": 3
+; CHECK-SAME: "newText": " udup2, udup1"
+; CHECK: "id": 4
+; CHECK-SAME: "newText": " ualpha", "range": {"end": {"character": 18, "line": 4}
+; CHECK-SAME: "newText": "\n\nuses ubeta;", "range": {"end": {"character": 14, "line": 8}
+; CHECK: "id": 5
+; CHECK-SAME: "newText": "\n  ualpha,\n  ubeta", "range": {"end": {"character": 6, "line": 5}, "start": {"character": 4, "line": 2}}
+; CHECK: "id": 6
+; CHECK-SAME: "newText": "", "range": {"end": {"character": 0, "line": 4}, "start": {"character": 0, "line": 2}}
+; CHECK: "id": 7, "jsonrpc": "2.0", "result": []
+; CHECK: exit: 0
+;
+; RUN: %lsp-apply %t %t.out 2
+; RUN: %lsp-apply %t %t.out 3
+; RUN: %lsp-apply %t %t.out 4
+; RUN: %lsp-apply %t %t.out 5
+; RUN: %lsp-apply %t %t.out 6
+; RUN: %p3 --mode=objfpc --check %t/prog.pas
+; RUN: %p3 --mode=objfpc --check %t/dup.pas
+; RUN: %p3 --mode=objfpc --check %t/umove.pas
+; RUN: %p3 --mode=objfpc --check %t/lines.pas
+; RUN: %p3 --mode=objfpc --check %t/none.pas

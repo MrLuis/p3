@@ -143,6 +143,10 @@ class Server {
     std::string Name;               ///< as written in its heading
     std::vector<std::string> Names; ///< as written
     std::string Kinds;              ///< UnitInterface::Kinds
+    std::string Path;               ///< as overlayKey gives it
+    /// Not to be removed from `uses` though nothing of it is used: it has an
+    /// initialization section, or an include file (names the scan misses).
+    bool Keep = false;
     std::set<std::string> Lower;    ///< the same, in lower case
     uint64_t Stamp = 0;
   };

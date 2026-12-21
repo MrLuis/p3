@@ -60,6 +60,15 @@ program; **completion** and **signature help** on code as it is typed.
   unit goes to the `uses` clause of the section the name is in (a unit's
   interface or implementation), or a new clause after the heading or the
   section's keyword.
+- **Organise uses** (`source.organizeImports`): the units nothing of which
+  the file uses are removed (what the analysis resolved to their files, and
+  any word of the text, conditional sections too, that one of them
+  declares), unless they have an initialization section or an include file;
+  a unit of a unit's interface clause used only in the implementation moves
+  to the implementation's clause; each clause is sorted, unless two of its
+  units declare a name the file uses (the order decides which one it is).
+  A clause with a comment or directive in it stays as it is. Offered when
+  the text is the one last analysed.
 - **Class completion** (as Lazarus' Ctrl+Shift+C; a `refactor.rewrite` code
   action, from a class declaration or one of its method bodies, and a quick
   fix on "declared but never implemented" and "has no method"): the methods a
