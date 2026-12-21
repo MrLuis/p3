@@ -40,7 +40,8 @@ A routine without `requires` is checked for every value of its parameters, so
 Numbers, Booleans, characters and enumerations; `:=`, `if`, `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Succ`, `Pred`, `Assert`; `requires`,
 `ensures`, `old`. Anything else makes its routine `unknown`; nothing is
-skipped silently.
+skipped silently. That includes an operator mixing a `QWord` with a signed
+number, which compiled code does as unsigned.
 
 ## Options
 

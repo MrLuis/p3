@@ -321,6 +321,27 @@ begin
 end;
 
 { The variable's index, declaring its initial value when first met. }
+function isDigits(const s: string): boolean;
+var
+  i: longint;
+begin
+  isDigits := s <> '';
+  for i := 1 to length(s) do
+    if (s[i] < '0') or (s[i] > '9') then
+      isDigits := false;
+end;
+
+{ The compiled program does QWord with a signed number as unsigned (-1 < q is
+  false), which the integers of the encoding do not: not encoded. (A constant
+  that is not negative is the same either way.) }
+function unsignedWithSigned(const a: TValues; const aTerm: string;
+                            const b: TValues; const bTerm: string): boolean;
+begin
+  unsignedWithSigned :=
+    (a.maxUnsigned and (b.minValue < 0) and not isDigits(bTerm)) or
+    (b.maxUnsigned and (a.minValue < 0) and not isDigits(aTerm));
+end;
+
 function variable(d: PDecl; loc: TLoc): longint;
 var
   i: longint;
@@ -351,7 +372,9 @@ begin
     { a parameter or a global holds a value of its type; a local starts with
       whatever bits it has }
     start := v;
-    if (((d^.owner = cur) and not isParamDecl(d)) or d^.isOut) and
+    { (a typed constant keeps its value between calls: like a global) }
+    if (((d^.owner = cur) and not isParamDecl(d) and
+         ((d^.init = nil) or d^.isInitVar)) or d^.isOut) and
        (v.bits = 0) then
       start := integerValues(64, true);
     assume(within(c, start));
@@ -563,6 +586,12 @@ begin
   r := expr(e^.rhs);
   if failed then
     exit;
+  if unsignedWithSigned(lv, l, rv, r) then
+  begin
+    unsupported('''' + opSpelling(op) + ''' of a QWord and a signed number',
+                e^.opLoc);
+    exit;
+  end;
   isBool := lv.sort = sortBool;
   case op of
     boEq: exit(app('=', l, r));
@@ -839,11 +868,19 @@ begin
           unsupported('''' + name + ''' of this type', at);
           exit;
         end;
+        if s^.args.count > 1 then
+          if unsignedWithSigned(dest, current(i),
+                                valuesOf(PNode(listGet(s^.args, 1))^.typ), by) then
+          begin
+            unsupported('''' + name + ''' of a QWord and a signed number', at);
+            exit;
+          end;
         if up then
           n := app('+', current(i), by)
         else
           n := app('-', current(i), by);
-        if not overflowChecks(at) and (dest.bits <> 0) then
+        { (Q- alone leaves the range check of a narrower type) }
+        if not overflowChecks(at) and (dest.bits = 64) then
           n := wrap(n, dest)
         else if up then
           check(within(n, dest), 'overflow in Inc', at)
@@ -983,7 +1020,7 @@ begin
   for i := 0 to body^.decls.count - 1 do
   begin
     d := PDecl(listGet(body^.decls, i));
-    if (d^.kind <> dkVar) or (d^.init = nil) then
+    if (d^.kind <> dkVar) or (d^.init = nil) or not d^.isInitVar then
       continue;
     k := variable(d, d^.loc);
     if k < 0 then

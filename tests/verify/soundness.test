@@ -1,0 +1,30 @@
+; Soundness: each program of Inputs/bugs has one known bug, and the routine
+; that has it is never proved. (A new way to prove something wrong gets a
+; program here.)
+; REQUIRES: z3
+; RUN: not %p3-project verify %S/Inputs/bugs | FileCheck %s
+; CHECK-NOT: proved   {{[^H]}}
+; CHECK: absolute.pas:{{.*}}: failed   Absolute:
+; CHECK: addoverflow.pas:{{.*}}: failed   AddOverflow:
+; CHECK: assertion.pas:{{.*}}: failed   Assertion:
+; CHECK: decbyte.pas:{{.*}}: failed   DecByte:
+; CHECK: divminint.pas:{{.*}}: failed   DivMinInt:
+; CHECK: divzero.pas:{{.*}}: failed   DivZero:
+; CHECK: earlyexit.pas:{{.*}}: failed   EarlyExit:
+; CHECK: incbyte.pas:{{.*}}: failed   IncByte:
+; CHECK: lastvalue.pas:{{.*}}: failed   LastValue:
+; CHECK: midpoint.pas:{{.*}}: failed   Midpoint:
+; CHECK: negate.pas:{{.*}}: failed   Negate:
+; CHECK: noresult.pas:{{.*}}: failed   NoResult:
+; CHECK: offbyone.pas:{{.*}}: failed   OffByOne:
+; CHECK: oldvalue.pas:{{.*}}: failed   OldValue:
+; CHECK: qwordcompare.pas:{{.*}}: unknown  QWordCompare:
+; CHECK: qwordinc.pas:{{.*}}: unknown  QWordInc:
+; CHECK: shortcircuit.pas:{{.*}}: failed   ShortCircuit:
+; CHECK: square.pas:{{.*}}: failed   Square:
+; CHECK: typedconst.pas:{{.*}}: failed   TypedConst:
+; CHECK: uninitialized.pas:{{.*}}: failed   Uninitialized:
+; CHECK: wrongcall.pas:{{.*}}: unknown  WrongCall:
+; CHECK: wrongensures.pas:{{.*}}: failed   WrongEnsures:
+; CHECK: wrongloop.pas:{{.*}}: unknown  WrongLoop:
+; CHECK: p3 verify: 1 proved, 19 failed, 4 unknown

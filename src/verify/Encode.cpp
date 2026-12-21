@@ -125,6 +125,18 @@ std::string wrap(const std::string &X, const Values &V) {
   return app("-", app("mod", app("+", X, Half), Size), Half);
 }
 
+/// The compiled program does QWord with a signed number as unsigned (-1 < q
+/// is false), which the integers of the encoding do not: not encoded. (A
+/// constant that is not negative is the same either way.)
+bool unsignedWithSigned(const Values &A, const std::string &ATerm,
+                        const Values &B, const std::string &BTerm) {
+  auto Mixed = [](const Values &Q, const Values &S, const std::string &Term) {
+    return Q.Max > INT64_MAX && S.Min < 0 &&
+           Term.find_first_not_of("0123456789") != std::string::npos;
+  };
+  return Mixed(A, B, BTerm) || Mixed(B, A, ATerm);
+}
+
 class Encoder {
   const SourceManager &SM;
   const CheckDirectives &Directives;
@@ -234,7 +246,9 @@ private:
       // A parameter or a global holds a value of its type; a local starts
       // with whatever bits it has.
       Values Start = V;
-      bool Local = D->getOwner() == Cur && !D->isParam();
+      // (a typed constant keeps its value between calls: like a global)
+      bool Local =
+          D->getOwner() == Cur && !D->isParam() && !D->isTypedConst();
       if ((Local || D->isOutParam()) && V.Bits == 0)
         Start = integerValues(64, true);
       assume(within(C, Start));
@@ -402,6 +416,12 @@ std::string Encoder::binary(BinaryExpr *E) {
   std::string Rt = expr(E->getRHS());
   if (failed())
     return "0";
+  if (unsignedWithSigned(LV, L, RV, Rt)) {
+    unsupported(std::string("'") + getOpSpelling(Op) +
+                    "' of a QWord and a signed number",
+                E->getOpLoc());
+    return "0";
+  }
   switch (Op) {
   case BinaryOp::Eq: return app("=", L, Rt);
   case BinaryOp::Ne: return app("not", app("=", L, Rt));
@@ -576,9 +596,16 @@ void Encoder::call(ProcCallStmt *S) {
       unsupported("'" + Name + "' of this type", At);
       return;
     }
+    if (Args.size() > 1 &&
+        unsignedWithSigned(To, current(static_cast<unsigned>(I)),
+                           valuesOf(Args[1]->getType()), By)) {
+      unsupported("'" + Name + "' of a QWord and a signed number", At);
+      return;
+    }
     std::string N =
         app(Up ? "+" : "-", current(static_cast<unsigned>(I)), By);
-    if (!overflowChecks(At) && To.Bits)
+    // ({$Q-} alone leaves the range check of a narrower type)
+    if (!overflowChecks(At) && To.Bits == 64)
       N = wrap(N, To);
     else
       check(within(N, To), std::string("overflow in ") + (Up ? "Inc" : "Dec"),
@@ -689,7 +716,7 @@ void Encoder::run() {
   }
   // Locals with an initial value.
   for (Decl *D : Body->getDecls())
-    if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->getInit()) {
+    if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->isInitializedVar()) {
       int I = variable(V, V->getLocation());
       if (I < 0)
         return;
