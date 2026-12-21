@@ -266,14 +266,17 @@ Value Server::documentHighlight(const Object &P) {
 }
 
 std::string Server::renameProblem(const Target &T, const std::string &NewName,
-                                  std::map<std::string, std::string> &NewTexts) {
+                                  std::map<std::string, std::string> &NewTexts, std::string *UnitPath) {
   const SymbolIndex &Idx = *T.Idx;
   const Symbol &Sym = Idx.Symbols[T.Sym];
   const std::string &DefPath = Idx.Files[Sym.File];
-  if (Sym.Kind == SymKind::Unit || Sym.Kind == SymKind::Program)
+  bool IsUnit = Sym.Kind == SymKind::Unit;
+  if (Sym.Kind == SymKind::Program || (IsUnit && !UnitPath))
     return "a unit or program is named by its file; rename the file and the heading by hand";
   if (!Idx.LibraryDir.empty() && llvm::StringRef(DefPath).starts_with(Idx.LibraryDir))
     return "'" + Sym.Name + "' is declared in p3's unit library, which a project does not edit";
+  if (IsUnit && !llvm::sys::path::stem(DefPath).equals_insensitive(Sym.Name))
+    return "the file of unit '" + Sym.Name + "' is not named after it; rename the file and the heading by hand";
   if (NewName.empty())
     return ""; // (a check for prepareRename)
   // a name
@@ -285,6 +288,26 @@ std::string Server::renameProblem(const Target &T, const std::string &NewName,
   if (tok::getKeywordKind(llvm::StringRef(NewName).lower(), LangOptions::forMode(LangMode::ObjFPC)) !=
       tok::identifier)
     return "'" + NewName + "' is a reserved word";
+  // a unit: its new file, and no other unit of the name
+  if (IsUnit) {
+    if (UnitPath->empty()) {
+      llvm::SmallString<256> P(llvm::sys::path::parent_path(DefPath));
+      llvm::sys::path::append(P, NewName + llvm::sys::path::extension(DefPath).str());
+      *UnitPath = overlayKey(P);
+    }
+    std::vector<std::string> Dirs = Idx.SearchDirs;
+    Dirs.push_back(llvm::sys::path::parent_path(DefPath).str());
+    if (!Idx.LibraryDir.empty())
+      Dirs.push_back(Idx.LibraryDir);
+    for (const std::string &Dir : Dirs)
+      for (const char *Ext : {".pas", ".pp"}) {
+        llvm::SmallString<256> P(Dir);
+        llvm::sys::path::append(P, NewName + Ext);
+        std::string K = overlayKey(P);
+        if ((llvm::sys::fs::exists(P) || Docs.count(K)) && !llvm::StringRef(K).equals_insensitive(DefPath))
+          return "there is already a unit named '" + NewName + "' (" + llvm::sys::path::filename(P).str() + ")";
+      }
+  }
   // the same scope
   for (size_t K = 0; K < Idx.Symbols.size(); ++K) {
     const Symbol &O = Idx.Symbols[K];
@@ -359,7 +382,14 @@ std::string Server::renameProblem(const Target &T, const std::string &NewName,
       Text.replace(O->Begin, O->End - O->Begin, NewName);
     NewTexts[Path] = std::move(Text);
   }
-  // and the project still has no errors it did not have
+  // and the project still has no errors it did not have (a unit's text at
+  // its new path)
+  if (IsUnit) {
+    std::map<std::string, std::string> Moved = NewTexts;
+    Moved[*UnitPath] = Moved[DefPath];
+    Moved.erase(DefPath);
+    return newErrorProblem(Moved, {}, "renaming it");
+  }
   return newErrorProblem(NewTexts, {}, "renaming it");
 }
 
@@ -416,7 +446,8 @@ Value Server::prepareRename(const Object &P) {
     return nullptr;
   }
   std::map<std::string, std::string> Unused;
-  std::string Problem = renameProblem(T, "", Unused);
+  std::string UnitPath;
+  std::string Problem = renameProblem(T, "", Unused, RenameFiles ? &UnitPath : nullptr);
   if (!Problem.empty()) {
     RequestError = Problem;
     return nullptr;
@@ -432,22 +463,7 @@ Value Server::prepareRename(const Object &P) {
   return nullptr;
 }
 
-Value Server::rename(const Object &P) {
-  auto NewName = P.getString("newName");
-  Target T;
-  if (!NewName || !findTarget(P, T)) {
-    RequestError = "there is no name here that can be renamed";
-    return nullptr;
-  }
-  if (llvm::StringRef(*NewName) == T.Idx->Symbols[T.Sym].Name)
-    return Object{{"changes", Object{}}};
-  std::map<std::string, std::string> NewTexts;
-  std::string Problem = renameProblem(T, NewName->str(), NewTexts);
-  if (!Problem.empty()) {
-    RequestError = Problem;
-    return nullptr;
-  }
-  Object Changes;
+std::map<std::string, Array> Server::renameEdits(const Target &T, const std::string &NewName) {
   std::map<std::string, Array> ByUri;
   std::vector<const Occurrence *> Sorted;
   for (const Occurrence &O : T.Occs)
@@ -461,9 +477,90 @@ Value Server::rename(const Object &P) {
     ByUri[pathToUri(O->Idx->Files[O->File])].push_back(Object{
         {"range", Object{{"start", Object{{"line", B.Line}, {"character", B.Character}}},
                          {"end", Object{{"line", E.Line}, {"character", E.Character}}}}},
-        {"newText", *NewName}});
+        {"newText", NewName}});
   }
-  for (auto &KV : ByUri)
+  return ByUri;
+}
+
+Value Server::willRenameFiles(const Object &P) {
+  const Array *Files = P.getArray("files");
+  std::map<std::string, Array> All;
+  for (const Value &F : Files ? *Files : Array()) {
+    const Object *FO = F.getAsObject();
+    auto Old = FO ? FO->getString("oldUri") : std::nullopt, New = FO ? FO->getString("newUri") : std::nullopt;
+    std::string OldPath, NewPath;
+    if (!Old || !New || !uriToPath(*Old, OldPath) || !uriToPath(*New, NewPath))
+      continue;
+    llvm::StringRef Ext = llvm::sys::path::extension(OldPath);
+    if (!Ext.equals_insensitive(".pas") && !Ext.equals_insensitive(".pp"))
+      continue;
+    unsigned File;
+    std::shared_ptr<SymbolIndex> Idx = indexFor(overlayKey(OldPath), File);
+    if (!Idx)
+      continue;
+    int S = -1;
+    for (size_t K = 0; K < Idx->Symbols.size(); ++K)
+      if (Idx->Symbols[K].Kind == SymKind::Unit && Idx->Symbols[K].File == File)
+        S = static_cast<int>(K);
+    std::string NewName = llvm::sys::path::stem(NewPath).str();
+    if (S < 0 || NewName == Idx->Symbols[S].Name)
+      continue;
+    llvm::StringRef Text = Idx->Texts[File];
+    if (auto D = Docs.find(Idx->Files[File]); D != Docs.end())
+      Text = D->second.Text;
+    Position Ps = positionAt(Text, Idx->Symbols[S].NameBegin, Encoding);
+    Object Q{{"textDocument", Object{{"uri", *Old}}},
+             {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+    Target T;
+    if (!findTarget(Q, T))
+      continue;
+    std::map<std::string, std::string> NewTexts;
+    std::string UnitPath = overlayKey(NewPath);
+    std::string Problem = renameProblem(T, NewName, NewTexts, &UnitPath);
+    if (!Problem.empty()) {
+      RequestError = Problem;
+      return nullptr;
+    }
+    for (auto &[URI, Es] : renameEdits(T, NewName))
+      for (Value &E : Es)
+        All[URI].push_back(std::move(E));
+  }
+  if (All.empty())
+    return nullptr;
+  Object Changes;
+  for (auto &[URI, Es] : All)
+    Changes[URI] = std::move(Es);
+  return Object{{"changes", std::move(Changes)}};
+}
+
+Value Server::rename(const Object &P) {
+  auto NewName = P.getString("newName");
+  Target T;
+  if (!NewName || !findTarget(P, T)) {
+    RequestError = "there is no name here that can be renamed";
+    return nullptr;
+  }
+  if (llvm::StringRef(*NewName) == T.Idx->Symbols[T.Sym].Name)
+    return Object{{"changes", Object{}}};
+  std::map<std::string, std::string> NewTexts;
+  std::string UnitPath;
+  std::string Problem = renameProblem(T, NewName->str(), NewTexts, RenameFiles ? &UnitPath : nullptr);
+  if (!Problem.empty()) {
+    RequestError = Problem;
+    return nullptr;
+  }
+  std::map<std::string, Array> Edits = renameEdits(T, NewName->str());
+  if (!UnitPath.empty()) { // the text edits, then the file's new name
+    Array DC;
+    for (auto &[URI, Es] : Edits)
+      DC.push_back(Object{{"textDocument", Object{{"uri", URI}, {"version", nullptr}}}, {"edits", std::move(Es)}});
+    DC.push_back(Object{{"kind", "rename"},
+                        {"oldUri", pathToUri(T.Idx->Files[T.Idx->Symbols[T.Sym].File])},
+                        {"newUri", pathToUri(UnitPath)}});
+    return Object{{"documentChanges", std::move(DC)}};
+  }
+  Object Changes;
+  for (auto &KV : Edits)
     Changes[KV.first] = std::move(KV.second);
   return Object{{"changes", std::move(Changes)}};
 }

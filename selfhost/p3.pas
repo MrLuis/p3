@@ -1929,7 +1929,7 @@ begin
         else
           ext := '.pp';
         path := pathJoin(nameStr(PName(listGet(dirs, i))), base + ext);
-        if (found = '') and sysFileExists(path) then
+        if (found = '') and (sysFileExists(path) or smHasOverlay(path)) then { (or only in the editor) }
           found := path;
       end;
   if found = '' then

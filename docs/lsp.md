@@ -27,13 +27,22 @@ program; **completion** and **signature help** on code as it is typed.
   methods that override it are one name.
 - Rename is meant to leave a project that compiles, so it refuses what it could
   not do completely, with the reason in the error the client shows: predeclared
-  names and those of p3's unit library; a unit or a program (they are named by
-  their files); a name that is also written in a directive, a macro or a
+  names and those of p3's unit library; a program, and a unit when the client
+  cannot rename files; a name that is also written in a directive, a macro or a
   conditional section (the analysis sees only the code a build keeps), or in a
   unit that no analysed program uses; a name already declared in the same
   scope; a file with unsaved changes that do not parse. Then it analyses the
   project once more with the edits made, and refuses if that has an error it
   did not have (a variable that would hide a routine, for one).
+- **Renaming a unit renames its file.** With a client that applies `RenameFile`
+  operations (`workspaceEdit.documentChanges` and `resourceOperations`), rename
+  on a unit's name answers `documentChanges`: the heading, every `uses` and
+  every `unit.name` qualifier, then the file renamed to the new name (its
+  extension kept). When the client renames a unit's file itself,
+  `workspace/willRenameFiles` gives the same text edits for the file's new
+  name. Both refuse a name another unit already has, a unit whose file is not
+  named after it, and what would not compile (the check reads the unit at
+  its new path; a unit open in the editor but not yet saved is found).
 - Signature help (after `(` and `,`) shows the routine, its overloads, and the
   parameter the cursor is at; for routines, methods and constructors, not yet
   for calls through a procedural variable.
