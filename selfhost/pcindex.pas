@@ -48,6 +48,9 @@ type
   TReference = record
     file_, begin_, end_: longint;
     sym: longint;
+    { a name found through a with statement: where its record expression
+      begins (in the same file), else -1 }
+    with_: longint;
   end;
 
   TSymbolIndex = record
@@ -771,11 +774,12 @@ begin
   addHint(v^.ident.loc, sp^.len, ': ' + n, false, true);
 end;
 
-procedure ref(const id: TIdent; d: PDecl);
+procedure refWith(const id: TIdent; d: PDecl; w: PWithContext);
 var
-  s, file_, off: longint;
-  sp: PName;
+  s, file_, off, wf, wo, len, dot, us: longint;
+  sp, up, mem: PName;
   r: PReference;
+  spell: string;
 begin
   if not identValid(id) then
     exit;
@@ -791,15 +795,52 @@ begin
     sp := id.name;
   if not locate(id.loc, file_, off) or not spelled(file_, off, sp) then
     exit;
+  len := sp^.len;
+  { unit.name: the unit's name, a use of the unit; then the name }
+  if nameSplitQualified(id.name, up, mem) then
+  begin
+    spell := nameStr(sp);
+    dot := length(spell);
+    while (dot > 0) and (spell[dot] <> '.') do
+      dot := dot - 1;
+    if dot = 0 then
+      exit;
+    if mapHas(b.unitByName, up^.id) then
+    begin
+      us := symbolFor(PDecl(mapGet(b.unitByName, up^.id)));
+      if (us >= 0) and not mapHas(b.refAt, pairKey(file_, off)) then
+      begin
+        putInt(b.refAt, pairKey(file_, off), 1);
+        r := PReference(arenaAlloc(sizeof(TReference)));
+        r^.file_ := file_;
+        r^.begin_ := off;
+        r^.end_ := off + dot - 1;
+        r^.sym := us;
+        r^.with_ := -1;
+        listAdd(b.idx^.refs, r);
+      end;
+    end;
+    off := off + dot;
+    len := length(spell) - dot;
+  end;
   if mapHas(b.refAt, pairKey(file_, off)) then
     exit;
   putInt(b.refAt, pairKey(file_, off), 1);
   r := PReference(arenaAlloc(sizeof(TReference)));
   r^.file_ := file_;
   r^.begin_ := off;
-  r^.end_ := off + sp^.len;
+  r^.end_ := off + len;
   r^.sym := s;
+  r^.with_ := -1;
+  if (w <> nil) and not w^.isSelf and (w^.rec <> nil) then
+    if locate(nodeRange(w^.rec).b, wf, wo) and (wf = file_) then
+      r^.with_ := wo;
   listAdd(b.idx^.refs, r);
+end;
+
+procedure ref(const id: TIdent; d: PDecl);
+begin
+  refWith(id, d, nil);
 end;
 
 function declOfType(t: PType): PDecl;
@@ -1242,7 +1283,7 @@ begin
     nkCompound: stmts(s^.stmts);
     nkProcCall:
       begin
-        ref(s^.callee, s^.callDecl);
+        refWith(s^.callee, s^.callDecl, s^.callWith);
         expr(s^.callValue);
         typeSpecs(s^.typeArgs);
         args(s^.args, s^.callDecl);
@@ -1395,7 +1436,7 @@ begin
   if (e^.convOp <> nil) and (e^.typ <> nil) and (e^.e <> noLoc) then
     addHint(e^.e, 0, #$E2#$86#$92' ' + typeNameStr(e^.typ), true, false);
   case e^.kind of
-    nkNameRef: ref(e^.ref, e^.refDecl);
+    nkNameRef: refWith(e^.ref, e^.refDecl, e^.refWith);
     nkAddrOf:
       begin
         if e^.addrLambda <> nil then
@@ -1412,7 +1453,7 @@ begin
       end;
     nkCall:
       begin
-        ref(e^.callee, e^.callDecl);
+        refWith(e^.callee, e^.callDecl, e^.callWith);
         expr(e^.callValue);
         typeSpecs(e^.typeArgs);
         args(e^.args, e^.callDecl);
@@ -1909,6 +1950,8 @@ begin
     jAdd(r, jInt(rf^.begin_));
     jAdd(r, jInt(rf^.end_));
     jAdd(r, jInt(rf^.sym));
+    if rf^.with_ >= 0 then
+      jAdd(r, jInt(rf^.with_));
     jAdd(a, r);
   end;
   jSet(o, 'refs', a);
@@ -2004,6 +2047,9 @@ begin
     rf^.begin_ := jAsInt(PJVal(listGet(r^.items, 1)), 0);
     rf^.end_ := jAsInt(PJVal(listGet(r^.items, 2)), 0);
     rf^.sym := jAsInt(PJVal(listGet(r^.items, 3)), 0);
+    rf^.with_ := -1;
+    if r^.items.count > 4 then
+      rf^.with_ := jAsInt(PJVal(listGet(r^.items, 4)), -1);
     listAdd(idx^.refs, rf);
   end;
 end;
