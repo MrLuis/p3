@@ -7036,7 +7036,9 @@ begin
   for i := 0 to typeInstances.count - 1 do
   begin
     ti := PTypeInstance(listGet(typeInstances, i));
-    if (ti^.g = gdecl) and (ti^.td^.declType = want) then
+    { (not a record when the specialization did not build) }
+    if (ti^.g = gdecl) and (ti^.td^.declType = want) and
+       (want^.kind = tyRecord) then
       exit(want);
   end;
 end;
