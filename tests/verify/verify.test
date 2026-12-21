@@ -1,7 +1,7 @@
 ; p3 verify: each seeded overflow, range and division bug is reported with
 ; values, what was assumed is listed, and a routine that cannot be encoded is
 ; unknown.
-; REQUIRES: p3-cpp, z3
+; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: not %p3-project verify %t/bugs.pas | FileCheck %s
 ; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD

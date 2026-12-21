@@ -1,5 +1,5 @@
 ; What z3 answers for encode.pas: "sat" is a bug found.
-; REQUIRES: p3-cpp, z3
+; REQUIRES: z3
 ; RUN: %p3 --mode=objfpc --emit-smt %S/encode.pas | z3 -in | FileCheck %s
 
 ; CHECK: {{[0-9]+:[0-9]+}} overflow in '-'

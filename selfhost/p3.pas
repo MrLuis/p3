@@ -8,10 +8,10 @@ program p3;
   linker for -S, -c, -O and executables. }
 
 uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcparse, pcprint, pcsema, pclayout, pcgen, pcproject,
-     pcinit, pcfmt, pctest, pcbench, pcprofile, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir;
+     pcinit, pcfmt, pctest, pcbench, pcprofile, pcreport, pcdriver, pcllvm, pcsrcgen, pcctime, pcanalysis, pcir, pcverify, pcverifyrun;
 
 type
-  TAction = (actTokens, actParseTree, actAST, actModel, actCheck, actLLVM, actAsm, actObj,
+  TAction = (actTokens, actParseTree, actAST, actModel, actSMT, actCheck, actLLVM, actAsm, actObj,
              actExe);
 
 var
@@ -172,6 +172,7 @@ begin
   helpLine('      --emit-parse-tree           - Dump the parse tree (no semantic analysis; for testing)');
   helpLine('      --check                     - Check syntax and types only (no code generation)');
   helpLine('      --emit-llvm                 - Emit LLVM IR (.ll)');
+  helpLine('      --emit-smt                  - Emit what a verifier must prove, as SMT-LIB');
   helpLine('      -S                         - Emit target assembly (.s)');
   helpLine('      -c                         - Emit an object file (.o)');
   helpLine('  --Werror                     - Treat warnings as errors');
@@ -229,11 +230,11 @@ begin
 end;
 
 const
-  numFlags = 40;
+  numFlags = 41;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
-    'emit-llvm', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated',
+    'emit-llvm', 'emit-smt', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated',
     'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
@@ -618,6 +619,8 @@ begin
       runFormat(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'test') then
       runTest(i + 1); { exits }
+    if leadingEq and not positionalOnly and (arg = 'verify') then
+      runVerify(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'bench') then
       runBench(i + 1); { exits }
     if leadingEq and not positionalOnly and (arg = 'profile') then
@@ -693,6 +696,8 @@ begin
       action := actAST
     else if name = 'emit-llvm' then
       action := actLLVM
+    else if name = 'emit-smt' then
+      action := actSMT
     else if name = 'S' then
       action := actAsm
     else if name = 'c' then
@@ -2522,6 +2527,8 @@ begin
   end;
 end;
 
+function writeOutput: boolean; forward;
+
 function compileUnit(fid: longint; u: PDecl): boolean;
 var
   uses_: TPtrList;
@@ -2595,6 +2602,11 @@ begin
     printUnitTests(u);
   if action = actCheck then
     exit(true);
+  if action = actSMT then
+  begin
+    emitSmtLib(outBuf, u, mode = lmISO, overflowChecksOn);
+    exit(writeOutput);
+  end;
   p3i := replaceExt(outputFile, '.p3i');
   srcP3i := replaceExt(smFileName(fid), '.p3i');
   if (action = actObj) and (outputFile <> '-') then
@@ -2926,6 +2938,11 @@ begin
       end
       else if action = actCheck then
         ok := semaOK
+      else if (action = actSMT) and semaOK then
+      begin
+        emitSmtLib(outBuf, prog, mode = lmISO, overflowChecksOn);
+        ok := writeOutput;
+      end
       else if semaOK then
       begin
         if not moduleLayout(targetTriple, modLayout) then
