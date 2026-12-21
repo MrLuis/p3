@@ -1,0 +1,33 @@
+; p3-lsp: encapsulate field (refactor.rewrite), on a field of a class or a
+; use of it: the field (FName for name, else as it is) moves to a private
+; section at the end of the class with a getter and a setter, and a
+; property (name, or Name for FName) of the field's visibility (public for
+; a private one) reads and writes through them; their bodies go with the
+; class's. Uses in the class's own methods name the field, the others the
+; property, in every file. Refused if that would not compile (a var
+; argument). The edit comes on resolve. Applied, the project compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/encapsulate/. %t
+; RUN: %lsp-session %t %S/Inputs/encapsulate.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "kind": "refactor.rewrite", "title": "Encapsulate field"
+; CHECK: "id": 3
+; CHECK-SAME: {"newText": "", "range": {"end": {"character": 0, "line": 10}, "start": {"character": 0, "line": 9}}}
+; CHECK-SAME: {"newText": "  private\n    FCount: longint;\n    function GetCount: longint;\n    procedure SetCount(const AValue: longint);\n  public\n    property count: longint read GetCount write SetCount;\n"
+; CHECK-SAME: {"newText": "FCount", "range": {"end": {"character": 7, "line": 19}
+; CHECK-SAME: {"newText": "FCount", "range": {"end": {"character": 16, "line": 25}
+; CHECK-SAME: "\n\nfunction TCounter.GetCount: longint;\nbegin\n  GetCount := FCount;\nend;\n\nprocedure TCounter.SetCount(const AValue: longint);\nbegin\n  FCount := AValue;\nend;"
+; CHECK: "id": 4
+; CHECK-SAME: property count: longint read GetCount write SetCount;
+; CHECK: "id": 5
+; CHECK-SAME: property Total: longint read GetTotal write SetTotal;
+; CHECK-NOT: prog.pas
+; CHECK-SAME: "title": "Encapsulate field"}
+; CHECK: "message": "encapsulating it would make the project fail to compile (prog.pas:18: argument for 'var' parameter 'n' must be a variable)"}, "id": 6
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.3 && cp -r %t %t.3 && %lsp-apply %t.3 %t.out 3
+; RUN: rm -rf %t.5 && cp -r %t %t.5 && %lsp-apply %t.5 %t.out 5
+; RUN: cd %t.3 && %p3 --mode=objfpc --check prog.pas
+; RUN: cd %t.5 && %p3 --mode=objfpc --check prog.pas
