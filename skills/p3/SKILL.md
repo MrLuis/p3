@@ -74,7 +74,47 @@ procedure Withdraw(A: Integer); requires A > 0; ensures Balance = old(Balance) -
 checked Total := A + B; end;               // overflow raises EIntOverflow
 ```
 
-Contracts run with `--fcontracts`; `p3 verify` tries to prove them.
+Contracts run with `--fcontracts`; `p3 verify` tries to prove them (below).
+
+## Proving things: `p3 verify` (experimental)
+
+`p3 verify file.pas` asks an SMT solver (z3 or cvc5, which the user installs;
+`--solver=PATH` picks one) to prove, for every input and without running
+the code, that a routine cannot overflow, divide by zero, leave a type's
+range, index out of bounds or fail an `Assert`, and that its `ensures` hold
+where its `requires` do.
+
+```pascal
+function Count(n: Integer): Integer;
+  requires (n >= 0) and (n < 1000);
+  ensures Result = n;
+var i: Integer;
+begin
+  i := 0;
+  while i < n do
+  begin
+    invariant (i >= 0) and (i <= n);   // holds on entry and after each pass
+    decreases n - i;                   // why the loop ends
+    Inc(i);
+  end;
+  Result := i;
+end;
+```
+
+- Results: `proved` (given what is listed under `assumed`), `failed` (it
+  shows values that break a check) and `unknown` (an unsupported construct,
+  named, or the solver gave up: not a failure).
+- A routine without `requires` is checked for every value of its
+  parameters, so `n + 1` fails: write the `requires` callers can meet.
+- A call is not followed: its `requires` must hold and its `ensures` are
+  trusted, so contracts are only as good as their own proofs. Add `modifies`
+  to say which globals a routine changes.
+- Fix a `failed` by fixing the code or stating the true precondition. Do not
+  delete the contract, weaken it until it is trivial, or pass `--checks-only`
+  to hide a failing `ensures`.
+- `--timeout=SECONDS`, `--json`, `--no-cache`; answers are cached, so a rerun
+  of an unchanged routine is fast. The details are in `docs/verification.md`,
+  and the Pascal rules it relies on in `docs/verification-semantics.md`.
 
 ## `--safe` levels
 

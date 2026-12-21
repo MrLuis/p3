@@ -60,6 +60,27 @@ lit -sv build/tests/driver --filter name                         # one test
   colon-free path.
 - A bug fix comes with a test that fails without it. Run it before and after.
 
+## Verification (`p3 verify`)
+
+`p3 verify` turns routines into SMT-LIB and asks z3 or cvc5
+([docs/verification.md](docs/verification.md)). A wrong assumption about what
+compiled Pascal does lets it "prove" something false, so the rules it relies
+on are listed in [docs/verification-semantics.md](docs/verification-semantics.md),
+each shown by a `tests/run/semantics-*.pas` test.
+
+- Change what is encoded (an operator, a type's width, a construct) only
+  together with that page and a test that runs the compiled program and
+  agrees with the proof. Both compilers must encode the same text
+  (`src/driver/Verify.cpp` and `selfhost/pcverifyrun.pas`, the encoders next to
+  them); an unsupported construct is `unknown`, never skipped silently.
+- `tests/verify/` needs z3 (`REQUIRES: z3`) and some tests cvc5; they are
+  unsupported without them, not passing. Install the solvers before relying
+  on a green run.
+- Answers are cached under a key with the solver's path and version: a
+  test of the cache must change the key's inputs, not only the program.
+- Never make a proof pass by adding an `assume`-like escape, weakening a
+  contract or marking a routine `unknown` to quiet a failure.
+
 ## Pascal pitfalls in `selfhost/`
 
 - `{$R-}` inside a `{ }` comment ends the comment: word it differently.
@@ -85,5 +106,6 @@ lit -sv build/tests/driver --filter name                         # one test
 | `utils/` | helper scripts (`random-programs.py` fuzzes both compilers) |
 
 Read first: `README.md` (features), `docs/compiler-params-and-directives.md`,
-`selfhost/README.md` and `selfhost/DIALECT.md`, and for anything about `--safe`
-or caches, `docs/threat-model.md`.
+`selfhost/README.md` and `selfhost/DIALECT.md`, for anything about `--safe`
+or caches `docs/threat-model.md`, and for contracts or proofs
+`docs/contracts.md`, `docs/verification.md` and `docs/verification-semantics.md`.
