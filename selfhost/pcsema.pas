@@ -15154,6 +15154,8 @@ var
   i: longint;
   c: PContract;
   t: PType;
+  v: PDecl;
+  outside: boolean;
 begin
   for i := 0 to r^.contracts.count - 1 do
   begin
@@ -15163,6 +15165,23 @@ begin
     inContract := true;
     t := check(c^.cond);
     inContract := false;
+    if c^.isModifies then
+    begin
+      outside := false;
+      if (c^.cond^.kind = nkNameRef) and (c^.cond^.refWith = nil) then
+        if (c^.cond^.refDecl <> nil) and (c^.cond^.refDecl^.kind = dkVar) then
+        begin
+          v := c^.cond^.refDecl;
+          outside := not (v^.varKind in [vkValueParam, vkVarParam, vkConstParam])
+                     and (v^.owner <> r) and (v <> r^.resultVar);
+        end;
+      if not isError(t) and not outside then
+      begin
+        ms('''modifies'' names variables declared outside the routine');
+        errR(c^.cond^.b, nodeRange(c^.cond));
+      end;
+      continue;
+    end;
     if not isError(t) and (getBase(t)^.kind <> tyBoolean) then
     begin
       if isEnsures then

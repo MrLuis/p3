@@ -45,6 +45,12 @@ type
   TStr = record
     text: string;
   end;
+  { what a parameter or the result of a callee stands for }
+  PBinding = ^TBinding;
+  TBinding = record
+    decl: PDecl;
+    term: string;
+  end;
 
 const
   sortInt = 1;
@@ -61,9 +67,23 @@ var
   unknownWhy: string;       { why the routine is unknown ('': encoded) }
   obligations: longint;
   usesNonLocals, hasVarParams: boolean;
+  { while a clause of a callee's contract is encoded: what its parameters and
+    result stand for (and, under old(), at the call) }
+  bound, oldBound: TPtrList; { of PBinding }
+  oldState: TPtrList;        { of PStr }
+  quiet: boolean;            { no checks: the clause is only assumed }
+  inClause: boolean;         { a contract's: calls are not encoded in it }
+  inEnsuresClause, inOld: boolean;
+  paramsRead: TPtrList;      { of PStr: indices of value parameters read }
+  trusted: TPtrList;         { of PStr: routines whose contracts are used }
+  { a call may have changed any variable: those of the routine must all be
+    known before it (encoded again, with preload) }
+  changesAll: boolean;
+  preload: TPtrList;         { of PDecl }
 
 function expr(e: PNode): string; forward;
 procedure stmt(s: PNode); forward;
+function target(e: PNode): longint; forward;
 
 function locLine(loc: TLoc): longint;
 var
@@ -283,13 +303,25 @@ begin
   isParamDecl := d^.varKind in [vkValueParam, vkVarParam, vkConstParam];
 end;
 
-procedure check(const goal, message: string; loc: TLoc);
+function invoke(written: PDecl; const args: TPtrList; loc: TLoc): string;
+  forward;
+
+function newStr(const s: string): PStr;
+var
+  p: PStr;
+begin
+  new(p);
+  p^.text := s;
+  newStr := p;
+end;
+
+procedure checkThen(const goal, message: string; loc: TLoc; assumeIt: boolean);
 var
   fid, line, col, i: longint;
   term, inputs: string;
   v: PVerVar;
 begin
-  if failed or (path = 'false') then
+  if failed or (path = 'false') or quiet then
     exit;
   smPresumed(loc, fid, line, col);
   term := implies(path, goal);
@@ -307,7 +339,13 @@ begin
          intToStr(col) + ' ' + message + '")' + #10 + '(assert (not ' + term +
          '))' + #10 + '(check-sat)' + #10 + '(pop 1)' + #10);
   obligations := obligations + 1;
-  assume(term);
+  if assumeIt then
+    assume(term);
+end;
+
+procedure check(const goal, message: string; loc: TLoc);
+begin
+  checkThen(goal, message, loc, true);
 end;
 
 function overflowChecks(loc: TLoc): boolean;
@@ -450,20 +488,77 @@ begin
     exceeds := not target.maxUnsigned and (from.maxValue > target.maxValue);
 end;
 
-{ Stores term, a value of type from, in the variable. }
-procedure store(i: longint; term: string; const from: TValues; loc: TLoc);
-var
-  target: TValues;
+{ term, a value of type from, as one of type target: checked, or wrapped. }
+function convert(const term: string; const from, target: TValues;
+                 loc: TLoc): string;
 begin
-  target := varAt(i)^.values;
+  convert := term;
   if (target.sort = sortInt) and exceeds(from, target) then
   begin
     if wraps(loc) and (target.bits <> 0) then
-      term := wrap(term, target)
+      convert := wrap(term, target)
     else
       check(within(term, target), 'value out of range', loc);
   end;
-  assign(i, term);
+end;
+
+{ A routine with a modifies clause changes nothing outside it that the
+  clause does not name. }
+procedure mayModify(d: PDecl; loc: TLoc);
+var
+  i: longint;
+  c: PContract;
+  any: boolean;
+begin
+  if d^.owner = cur then
+    exit;
+  any := false;
+  for i := 0 to cur^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(cur^.contracts, i));
+    if c^.isModifies then
+    begin
+      any := true;
+      if c^.cond^.refDecl = d then
+        exit;
+    end;
+  end;
+  if any then
+    checkThen('false', 'changes ''' + nameStr(d^.ident.spelling) +
+              ''', which the modifies clause does not name', loc, false);
+end;
+
+{ Stores term, a value of type from, in the variable. }
+procedure store(i: longint; const term: string; const from: TValues;
+                loc: TLoc);
+begin
+  mayModify(varAt(i)^.decl, loc);
+  assign(i, convert(term, from, varAt(i)^.values, loc));
+end;
+
+{ The variable has some value of its type from here on. }
+procedure forget(i: longint; isOut: boolean);
+var
+  c, was: string;
+  range_: TValues;
+  d: PDecl;
+begin
+  if path = 'false' then
+    exit;
+  { (a local, or an out parameter, may hold any bits yet if the callee did not
+    assign it) }
+  range_ := varAt(i)^.values;
+  d := varAt(i)^.decl;
+  if (range_.sort = sortInt) and (range_.bits = 0) and
+     (isOut or ((d^.owner = cur) and not isParamDecl(d))) then
+    range_ := integerValues(64, true);
+  was := current(i);
+  c := declare(nameStr(varAt(i)^.decl^.ident.name), varAt(i)^.values.sort);
+  if varAt(i)^.values.sort = sortInt then
+    assume(within(c, range_));
+  if path <> 'true' then { (as it was where the call is not made) }
+    assume(app('=>', app1('not', path), app('=', c, was)));
+  setCurrent(i, c);
 end;
 
 { An arithmetic result in v's type: checked, or wrapped. }
@@ -483,7 +578,8 @@ function unary(e: PNode): string;
 var
   v: string;
   t: TValues;
-  saved: TPtrList;
+  saved, savedBound: TPtrList;
+  was: boolean;
 begin
   unary := '0';
   if e^.uopDecl <> nil then
@@ -494,8 +590,14 @@ begin
   if e^.uop = uoOld then { at the start }
   begin
     copyState(state, saved);
-    listInit(state);
+    copyState(oldState, state);
+    copyState(bound, savedBound);
+    copyState(oldBound, bound);
+    was := inOld;
+    inOld := true;
     v := expr(e^.operand);
+    inOld := was;
+    copyState(savedBound, bound);
     copyState(saved, state);
     exit(v);
   end;
@@ -652,6 +754,231 @@ begin
   unsupported('''' + opSpelling(op) + '''', at);
 end;
 
+function boundTerm(d: PDecl; var term: string): boolean;
+var
+  i: longint;
+begin
+  boundTerm := false;
+  for i := bound.count - 1 downto 0 do
+    if PBinding(listGet(bound, i))^.decl = d then
+    begin
+      term := PBinding(listGet(bound, i))^.term;
+      exit(true);
+    end;
+end;
+
+procedure bind(var list: TPtrList; d: PDecl; const term: string);
+var
+  b: PBinding;
+begin
+  new(b);
+  b^.decl := d;
+  b^.term := term;
+  listAdd(list, b);
+end;
+
+{ A clause of a callee's contract, with its parameters as values says. }
+function calleeClause(c: PContract; const values: TPtrList): string;
+begin
+  quiet := true;
+  inClause := true;
+  copyState(values, bound);
+  calleeClause := expr(c^.cond);
+  listInit(bound);
+  quiet := false;
+  inClause := false;
+end;
+
+{ A call, replaced by the callee's contract: its requires must hold, what it
+  may change gets some value, and its ensures hold. Its result, if it is a
+  function. }
+function invoke(written: PDecl; const args: TPtrList; loc: TLoc): string;
+var
+  f, p, d: PDecl;
+  name, v, goal, result_name: string;
+  i, k, n, fid, line, col, byCount: longint;
+  pv: TValues;
+  a: PNode;
+  values, passed, before: TPtrList;
+  byParam: array[0..255] of PDecl;
+  byVar: array[0..255] of longint;
+  c: PContract;
+  changes, promises, hasModifies, known: boolean;
+begin
+  invoke := '0';
+  f := written;
+  if written^.canonical <> nil then
+    f := written^.canonical;
+  name := nameStr(written^.ident.spelling);
+  if inClause then
+  begin
+    unsupported('a call in a contract', loc);
+    exit;
+  end;
+  if (f^.ownerClass <> nil) or identValid(f^.methodClassName) or
+     (f^.asyncType <> nil) or (f^.iterType <> nil) or f^.isVarArgs or
+     (args.count <> f^.params.count) or (args.count > 255) then
+  begin
+    unsupported('a call of ''' + name + '''', loc);
+    exit;
+  end;
+  listInit(values);
+  byCount := 0;
+  for k := 0 to args.count - 1 do
+  begin
+    p := PDecl(listGet(f^.params, k));
+    pv := valuesOf(p^.varType);
+    a := PNode(listGet(args, k));
+    if p^.isConstRef then { (another name for a variable) }
+    begin
+      unsupported('a constref parameter', a^.b);
+      exit;
+    end;
+    if pv.sort = 0 then
+    begin
+      unsupported('an argument of this type', a^.b);
+      exit;
+    end;
+    if p^.varKind = vkVarParam then
+    begin
+      i := target(a);
+      if i < 0 then
+        exit;
+      d := varAt(i)^.decl;
+      if (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) then
+      begin
+        unsupported('passing the global ''' + nameStr(d^.ident.spelling) +
+                    ''' as a var parameter', a^.b);
+        exit;
+      end;
+      { (a nested routine reaches it by its own name too) }
+      if d^.captured and (f^.parent <> nil) then
+      begin
+        unsupported('passing ''' + nameStr(d^.ident.spelling) +
+                    ''', which the routine also sees, as a var parameter', a^.b);
+        exit;
+      end;
+      for n := 0 to byCount - 1 do
+        if byVar[n] = i then
+        begin
+          unsupported('the same variable for two var parameters', a^.b);
+          exit;
+        end;
+      byParam[byCount] := p;
+      byVar[byCount] := i;
+      byCount := byCount + 1;
+    end
+    else
+    begin
+      v := expr(a);
+      if failed then
+        exit;
+      bind(values, p, convert(v, valuesOf(a^.typ), pv, a^.b));
+    end;
+  end;
+  for n := 0 to byCount - 1 do
+    bind(values, byParam[n], current(byVar[n]));
+
+  changes := false;
+  promises := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if c^.isModifies then
+      changes := true
+    else if c^.isEnsures then
+      promises := true
+    else
+    begin
+      goal := calleeClause(c, values);
+      if failed then
+        exit;
+      smPresumed(c^.loc, fid, line, col);
+      check(goal, 'requires of ' + name + ' (line ' + intToStr(line) + ')',
+            loc);
+    end;
+  end;
+
+  { what the routine changes }
+  copyState(state, before);
+  copyState(values, passed);
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies then
+      continue;
+    d := c^.cond^.refDecl;
+    k := variable(d, loc);
+    if k < 0 then
+      exit;
+    mayModify(d, loc);
+    forget(k, false);
+  end;
+  if not changes then { anything outside it }
+  begin
+    changesAll := true;
+    for k := 0 to vars.count - 1 do
+    begin
+      d := varAt(k)^.decl;
+      if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
+         ((d^.init <> nil) and not d^.isInitVar) then
+        forget(k, false);
+    end;
+    hasModifies := false;
+    for i := 0 to cur^.contracts.count - 1 do
+      if PContract(listGet(cur^.contracts, i))^.isModifies then
+        hasModifies := true;
+    if hasModifies then
+      checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
+                loc, false);
+  end;
+  for n := 0 to byCount - 1 do
+  begin
+    forget(byVar[n], byParam[n]^.isOut);
+    bind(values, byParam[n], current(byVar[n]));
+  end;
+
+  result_name := '0';
+  if f^.isFunction then
+  begin
+    pv := valuesOf(f^.resultType);
+    if pv.sort = 0 then
+    begin
+      unsupported('the result of ''' + name + '''', loc);
+      exit;
+    end;
+    result_name := declare(nameStr(f^.ident.name), pv.sort);
+    if pv.sort = sortInt then
+      assume(within(result_name, pv));
+    if f^.resultVar <> nil then
+      bind(values, f^.resultVar, result_name);
+  end;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isEnsures or (path = 'false') then
+      continue;
+    copyState(before, oldState);
+    copyState(passed, oldBound);
+    goal := calleeClause(c, values);
+    listInit(oldState);
+    listInit(oldBound);
+    if failed then
+      exit;
+    assume(implies(path, goal));
+  end;
+  if promises or changes then
+  begin
+    known := false;
+    for i := 0 to trusted.count - 1 do
+      if PStr(listGet(trusted, i))^.text = name then
+        known := true;
+    if not known then
+      listAdd(trusted, newStr(name));
+  end;
+  invoke := result_name;
+end;
+
 function callFunction(e: PNode): string;
 var
   d: PDecl;
@@ -664,6 +991,8 @@ begin
   callFunction := '0';
   d := e^.callDecl;
   name := nameStr(e^.callee.spelling);
+  if (d <> nil) and (d^.kind = dkRoutine) and (e^.callWith = nil) then
+    exit(invoke(d, e^.args, e^.b));
   if (d = nil) or (d^.kind <> dkBuiltin) or (e^.args.count <> 1) then
   begin
     unsupported('a call of ''' + name + '''', e^.b);
@@ -721,6 +1050,10 @@ var
   d: PDecl;
   i: longint;
   t: PType;
+  term: string;
+  none: TPtrList;
+  n: longint;
+  known: boolean;
 begin
   expr := '0';
   if failed then
@@ -753,12 +1086,30 @@ begin
               exit('true');
             exit('false');
           end;
+        if (d <> nil) and (d^.kind = dkRoutine) and (e^.refWith = nil) and
+           (valuesOf(e^.typ).sort <> 0) then
+        begin
+          listInit(none);
+          exit(invoke(d, none, e^.b));
+        end;
         if (d <> nil) and (d^.kind = dkVar) and (e^.refWith = nil) then
         begin
+          if boundTerm(d, term) then
+            exit(term);
           i := variable(d, e^.b);
-          if i >= 0 then
-            expr := current(i);
-          exit;
+          if i < 0 then
+            exit;
+          if inEnsuresClause and not inOld and (d^.owner = cur) and
+             (d^.varKind = vkValueParam) then
+          begin
+            known := false;
+            for n := 0 to paramsRead.count - 1 do
+              if PStr(listGet(paramsRead, n))^.text = intToStr(i) then
+                known := true;
+            if not known then
+              listAdd(paramsRead, newStr(intToStr(i)));
+          end;
+          exit(current(i));
         end;
         unsupported('''' + nameStr(e^.ref.spelling) + '''', e^.b);
       end;
@@ -782,26 +1133,44 @@ end;
 
 procedure ensures(loc: TLoc);
 var
-  i: longint;
+  i, k, n: longint;
   c: PContract;
   goal: string;
 begin
   if noEnsures then
     exit;
+  listInit(paramsRead);
   for i := 0 to cur^.contracts.count - 1 do
   begin
     c := PContract(listGet(cur^.contracts, i));
     if not c^.isEnsures then
       continue;
+    inEnsuresClause := true;
+    inClause := true;
     goal := expr(c^.cond);
+    inEnsuresClause := false;
+    inClause := false;
     check(goal, 'ensures (line ' + intToStr(locLine(c^.loc)) + ')', loc);
+  end;
+  { a caller puts its argument where an ensures names a value parameter (in
+    the order of the variables, as the C++ p3) }
+  for i := 0 to vars.count - 1 do
+  begin
+    k := -1;
+    for n := 0 to paramsRead.count - 1 do
+      if PStr(listGet(paramsRead, n))^.text = intToStr(i) then
+        k := i;
+    if (k >= 0) and (current(k) <> varAt(k)^.initial) then
+      check(app('=', current(k), varAt(k)^.initial),
+            'value parameter ''' + nameStr(varAt(k)^.decl^.ident.spelling) +
+            ''' is changed, and an ensures names it', loc);
   end;
 end;
 
 procedure callProcedure(s: PNode);
 var
   d: PDecl;
-  name, v, by, n: string;
+  name, v, by, was, n: string;
   at: TLoc;
   i, k: longint;
   arg: PNode;
@@ -810,6 +1179,11 @@ var
 begin
   d := s^.callDecl;
   name := nameStr(s^.callee.spelling);
+  if (d <> nil) and (d^.kind = dkRoutine) and (s^.callWith = nil) then
+  begin
+    invoke(d, s^.args, s^.b);
+    exit;
+  end;
   if (d = nil) or (d^.kind <> dkBuiltin) then
   begin
     unsupported('a call of ''' + name + '''', s^.b);
@@ -857,6 +1231,8 @@ begin
         i := target(arg);
         if i < 0 then
           exit;
+        { (the variable first, as the compiled program reads it) }
+        was := current(i);
         by := '1';
         if s^.args.count > 1 then
           by := expr(PNode(listGet(s^.args, 1)));
@@ -869,16 +1245,16 @@ begin
           exit;
         end;
         if s^.args.count > 1 then
-          if unsignedWithSigned(dest, current(i),
+          if unsignedWithSigned(dest, was,
                                 valuesOf(PNode(listGet(s^.args, 1))^.typ), by) then
           begin
             unsupported('''' + name + ''' of a QWord and a signed number', at);
             exit;
           end;
         if up then
-          n := app('+', current(i), by)
+          n := app('+', was, by)
         else
-          n := app('-', current(i), by);
+          n := app('-', was, by);
         { (Q- alone leaves the range check of a narrower type) }
         if not overflowChecks(at) and (dest.bits = 64) then
           n := wrap(n, dest)
@@ -886,6 +1262,7 @@ begin
           check(within(n, dest), 'overflow in Inc', at)
         else
           check(within(n, dest), 'overflow in Dec', at);
+        mayModify(varAt(i)^.decl, at);
         assign(i, n);
       end;
   else
@@ -1016,6 +1393,8 @@ begin
     if valuesOf(d^.varType).sort <> 0 then
       k := variable(d, cur^.loc);
   end;
+  for i := 0 to preload.count - 1 do
+    k := variable(PDecl(listGet(preload, i)), cur^.loc);
   { locals with an initial value }
   for i := 0 to body^.decls.count - 1 do
   begin
@@ -1040,9 +1419,11 @@ begin
   for i := 0 to cur^.contracts.count - 1 do
   begin
     c := PContract(listGet(cur^.contracts, i));
-    if c^.isEnsures then
+    if c^.isEnsures or c^.isModifies then
       continue;
+    inClause := true;
     cond := expr(c^.cond);
+    inClause := false;
     if failed then
       exit;
     assume(implies(path, cond));
@@ -1055,21 +1436,47 @@ end;
 procedure addRoutine(var outText: TBuf; written, f: PDecl);
 var
   name: string;
+  i: longint;
+
+  procedure encode;
+  begin
+    path := 'true';
+    listInit(vars);
+    listInit(state);
+    listInit(counters);
+    bufInit(script);
+    unknownWhy := '';
+    obligations := 0;
+    usesNonLocals := false;
+    hasVarParams := false;
+    listInit(bound);
+    listInit(oldBound);
+    listInit(oldState);
+    listInit(trusted);
+    listInit(paramsRead);
+    quiet := false;
+    inClause := false;
+    inEnsuresClause := false;
+    inOld := false;
+    changesAll := false;
+    encodeRoutine;
+  end;
+
 begin
   name := nameStr(written^.ident.spelling);
   if identValid(written^.methodClassName) then
     name := nameStr(written^.methodClassName.spelling) + '.' + name;
   cur := f;
-  path := 'true';
-  listInit(vars);
-  listInit(state);
-  listInit(counters);
-  bufInit(script);
-  unknownWhy := '';
-  obligations := 0;
-  usesNonLocals := false;
-  hasVarParams := false;
-  encodeRoutine;
+  listInit(preload);
+  encode;
+  if changesAll and not failed then
+  begin
+    listInit(preload);
+    for i := 0 to vars.count - 1 do
+      listAdd(preload, varAt(i)^.decl);
+    bufFree(script);
+    encode;
+  end;
   bufAdd(outText, '; routine ' + name + ' (line ' +
          intToStr(locLine(written^.loc)) + ')' + #10);
   if failed then
@@ -1084,6 +1491,9 @@ begin
     bufAdd(outText, '; assumes: var parameters are different variables' + #10);
   if usesNonLocals then
     bufAdd(outText, '; assumes: no other thread changes globals' + #10);
+  for i := 0 to trusted.count - 1 do
+    bufAdd(outText, '; assumes: the contract of ' +
+           PStr(listGet(trusted, i))^.text + ' holds' + #10);
   bufAdd(outText, '(reset)' + #10 +
     '(set-option :produce-models true)' + #10 +
     '(set-logic ALL)' + #10 +

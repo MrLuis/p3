@@ -728,7 +728,8 @@ begin
     begin
       if inList(a^.w, spaceBeforeOpenList) then
         gap := 1
-      else if isKeyword(a^.w) or (a^.w = 'requires') or (a^.w = 'ensures') then
+      else if isKeyword(a^.w) or (a^.w = 'requires') or (a^.w = 'ensures') or
+              (a^.w = 'modifies') then
         gap := keep { (requires (x > 0); after a heading is not a call) }
       else
         gap := 0;
@@ -950,7 +951,7 @@ begin
         inList(wd, '|external|cdecl|stdcall|register|pascal|safecall|overload|inline|' +
                'forward|varargs|virtual|override|abstract|reintroduce|static|export|' +
                'assembler|dynamic|message|final|nostackframe|compiletime|noreturn|' +
-               'requires|ensures|');
+               'requires|ensures|modifies|');
       if not headerDirective then
         inHeader := false;
     end;

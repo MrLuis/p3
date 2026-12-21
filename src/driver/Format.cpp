@@ -451,7 +451,8 @@ class Layout {
           return 1;
         // (`requires (x > 0);` after a heading is not a call)
         return keyword(W[I - 1]) || W[I - 1] == "requires" ||
-                       W[I - 1] == "ensures" || W[I - 1] == "invariant" ||
+                       W[I - 1] == "ensures" || W[I - 1] == "modifies" ||
+                       W[I - 1] == "invariant" ||
                        W[I - 1] == "decreases"
                    ? Keep
                    : 0;
@@ -604,7 +605,7 @@ public:
                                "virtual", "override", "abstract", "reintroduce",
                                "static", "export", "assembler", "dynamic", "message",
                                "final", "nostackframe", "compiletime", "noreturn",
-                               "requires", "ensures"});
+                               "requires", "ensures", "modifies"});
         if (!HeaderDirective)
           InHeader = false;
       }

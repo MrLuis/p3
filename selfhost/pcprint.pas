@@ -987,7 +987,9 @@ begin
         begin
           if d^.isForward then { (they are the body's, printed with it) }
             break;
-          if PContract(listGet(d^.contracts, i))^.isEnsures then
+          if PContract(listGet(d^.contracts, i))^.isModifies then
+            line('Modifies')
+          else if PContract(listGet(d^.contracts, i))^.isEnsures then
             line('Ensures')
           else
             line('Requires');

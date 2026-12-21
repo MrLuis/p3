@@ -81,7 +81,7 @@ type
   { requires E and ensures E after a routine's heading }
   PContract = ^TContract;
   TContract = record
-    isEnsures: boolean;
+    isEnsures, isModifies: boolean; { modifies: one for each name (cond) }
     loc: TLoc; { of the word }
     cond: PNode;
   end;
