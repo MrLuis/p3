@@ -11,13 +11,14 @@
 import glob
 import os
 import re
+import shutil
 import sys
 
 import lit.formats
 
 config.name = "p3"
 config.test_format = lit.formats.ShTest(execute_external=False)
-config.suffixes = [".pas", ".test"]
+config.suffixes = [".pas", ".test", ".smt2"]
 config.excludes = ["Inputs", "CMakeLists.txt", "lit.cfg.py", "lit.site.cfg.py", "README.md"]
 
 config.test_source_root = os.path.dirname(__file__)
@@ -266,3 +267,9 @@ if sys.platform == "darwin" and not os.environ.get("P3_CC"):
         config.environment["P3_CC"] = "/usr/bin/cc"
     else:
         lit_config.warning("no /usr/bin/cc to link with; set P3_CC")
+
+# The SMT solvers of the verification tests (tests/verify): each is a feature,
+# so those tests are skipped where it is not installed.
+for solver in ("z3", "cvc5"):
+    if shutil.which(solver):
+        config.available_features.add(solver)

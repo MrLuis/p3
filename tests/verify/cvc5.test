@@ -1,0 +1,8 @@
+; The hand-written files under cvc5 too (z3 runs them where each lives).
+; An "unknown" is allowed only where the answer should be "sat".
+; REQUIRES: cvc5
+; RUN: cvc5 --incremental --lang=smt2 --tlimit-per=20000 %S/smt/rules.smt2 | FileCheck %S/smt/rules.smt2
+; RUN: cvc5 --incremental --lang=smt2 --tlimit-per=20000 %S/smt/withdraw.smt2 | FileCheck %S/smt/withdraw.smt2
+; RUN: cvc5 --incremental --lang=smt2 --tlimit-per=20000 %S/smt/midpoint.smt2 | FileCheck %S/smt/midpoint.smt2
+; RUN: cvc5 --incremental --lang=smt2 --tlimit-per=20000 %S/smt/search.smt2 | FileCheck %S/smt/search.smt2
+; RUN: cvc5 --incremental --lang=smt2 --tlimit-per=20000 %S/smt/search-bug.smt2 | FileCheck %S/smt/search-bug.smt2 --check-prefix=CVC5
