@@ -12,7 +12,7 @@ unit pclsp;
 
 interface
 
-uses pcsys, pcutil, pcjson, pcpos, pcproject, pcindex, pclex;
+uses pcsys, pcutil, pcjson, pcpos, pcproject, pcindex, pclex, pcrefactor;
 
 type
   PInputs = ^TInputs;
@@ -70,6 +70,8 @@ var
   inbuf: string;       { input read and not yet taken as messages }
   initialized, shutdownRequested: boolean;
   utf16: boolean;
+  resolveEdits: boolean; { the client resolves a code action's edit }
+  renameFiles: boolean;  { the client applies a RenameFile operation }
   docs: TPtrList;      { of PDoc, in the order opened }
   dirty: boolean;
   workspaceFolders: TPtrList; { of PName }
@@ -1375,6 +1377,146 @@ begin
   end;
 end;
 
+{ --- Units: what their interfaces declare (pcrefactor), for adding a unit
+  to uses --- }
+
+type
+  PUnitInfo = ^TUnitInfo;
+  TUnitInfo = record
+    path: string;
+    stamp: int64;
+    ui: PUnitInterface;
+    lower: string; { its names in lower case, each between bars }
+    lowerNames: TPtrList; { PName: the same }
+    { not to be removed from uses though nothing of it is used: it has an
+      initialization section, or an include file (names the scan misses) }
+    keep: boolean;
+  end;
+
+  PLongintCell = ^longint;
+
+var
+  unitCache: TPtrList; { PUnitInfo }
+
+{ the unit at path (its text as the editor has it, else the file's), read
+  again when it changed; nil if it cannot be read }
+function unitInfoOf(const path: string): PUnitInfo;
+var
+  doc: PDoc;
+  z, tx: string;
+  stamp, len: int64;
+  data: PCharArray;
+  u: PUnitInfo;
+  i, j: longint;
+begin
+  unitInfoOf := nil;
+  doc := findDoc(path);
+  z := path + #0;
+  if doc <> nil then
+  begin
+    if length(doc^.text) = 0 then
+      stamp := p3HashBytes(@z[1], 0)
+    else
+      stamp := p3HashBytes(@doc^.text[1], length(doc^.text));
+  end
+  else
+  begin
+    if not sysIsRegularFile(path) then
+      exit;
+    stamp := p3HashFile(@z[1]);
+  end;
+  u := nil;
+  for i := 0 to unitCache.count - 1 do
+    if PUnitInfo(listGet(unitCache, i))^.path = path then
+      u := PUnitInfo(listGet(unitCache, i));
+  if (u <> nil) and (u^.stamp = stamp) and (u^.ui <> nil) then
+    exit(u);
+  if doc <> nil then
+    tx := doc^.text
+  else
+  begin
+    if not sysReadFile(path, data, len) then
+      exit;
+    setlength(tx, len);
+    for j := 1 to len do
+      tx[j] := data^[j - 1];
+  end;
+  if u = nil then
+  begin
+    u := PUnitInfo(arenaAlloc(sizeof(TUnitInfo)));
+    u^.path := path;
+    listAdd(unitCache, u);
+  end;
+  u^.stamp := stamp;
+  u^.ui := scanUnitInterface(tx);
+  u^.lower := '|';
+  listInit(u^.lowerNames);
+  for j := 0 to u^.ui^.names.count - 1 do
+  begin
+    u^.lower := u^.lower + lowerStr(nameStr(PName(listGet(u^.ui^.names, j)))) + '|';
+    listAdd(u^.lowerNames, intern(lowerStr(nameStr(PName(listGet(u^.ui^.names, j))))));
+  end;
+  z := lowerStr(tx);
+  u^.keep := hasInitialization(tx) or (pos('{$i ', z) > 0) or (pos('{$include ', z) > 0);
+  unitInfoOf := u;
+end;
+
+{ the units file_'s analysis can name in uses (the directories it searched,
+  the first of a name only), not file_ itself: PUnitInfo, in order }
+procedure unitsFor(const file_: string; var units: TPtrList);
+var
+  idx: PSymbolIndex;
+  fileNo, i, start, at, nDirs: longint;
+  dirs: array of string;
+  seen, listing, line, p2, base: string;
+  u: PUnitInfo;
+begin
+  listInit(units);
+  idx := indexFor(file_, fileNo);
+  nDirs := 0;
+  if idx <> nil then
+  begin
+    setlength(dirs, indexNumSearchDirs(idx) + 1);
+    for i := 0 to indexNumSearchDirs(idx) - 1 do
+    begin
+      dirs[nDirs] := indexSearchDir(idx, i);
+      nDirs := nDirs + 1;
+    end;
+    if indexLibraryDir(idx) <> '' then
+    begin
+      dirs[nDirs] := indexLibraryDir(idx);
+      nDirs := nDirs + 1;
+    end;
+  end
+  else
+  begin
+    setlength(dirs, 1);
+    dirs[0] := pathDirName(file_);
+    nDirs := 1;
+  end;
+  base := copy(file_, sysLastPathSep(file_) + 1, length(file_));
+  seen := '|' + lowerStr(copy(base, 1, length(base) - length(extensionOf(base)))) + '|';
+  for i := 0 to nDirs - 1 do
+  begin
+    listing := sysListUnits(dirs[i]);
+    start := 1;
+    for at := 1 to length(listing) do
+      if listing[at] = #10 then
+      begin
+        line := copy(listing, start, at - start);
+        start := at + 1;
+        base := lowerStr(copy(line, 1, length(line) - length(extensionOf(line))));
+        if pos('|' + base + '|', seen) > 0 then
+          continue;
+        seen := seen + base + '|';
+        p2 := absolutePath(dirs[i] + '/' + line);
+        u := unitInfoOf(p2);
+        if (u <> nil) and (u^.ui^.name <> '') then
+          listAdd(units, u);
+      end;
+  end;
+end;
+
 { The compiler's answer to a completion question about the file path whose
   text is text (the other open files as they are), or nil. }
 function askCompiler(const path, text, what, placeholder: string; offset: longint): PJVal;
@@ -1444,11 +1586,14 @@ function completion(params: PJVal): PJVal;
 var
   d: PDoc;
   path, ext, t, text, what, placeholder: string;
-  off, wordBegin, wordEnd, lineBegin, open_, i, after: longint;
-  lineEnd: boolean;
-  ans, items, o, res, it: PJVal;
+  off, wordBegin, wordEnd, lineBegin, open_, i, j, after: longint;
+  lineEnd, incomplete: boolean;
+  ans, items, o, res, it, rg, edits: PJVal;
   k: TSymKind;
-  detail: string;
+  detail, labels, prefix, used, name, lw: string;
+  units, imports: TPtrList;
+  u: PUnitInfo;
+  ed: PTextEdit;
 begin
   completion := jNull;
   if not completionTarget(params, d, path, off) then
@@ -1508,6 +1653,7 @@ begin
   if ans = nil then
     exit;
   items := jArr;
+  labels := '|';
   it := jGet(ans, 'items');
   if jIsKind(it, jkArray) then
     for i := 0 to jCount(it) - 1 do
@@ -1523,9 +1669,85 @@ begin
       if detail <> '' then
         jSet(res, 'detail', jStr(detail));
       jAdd(items, res);
+      labels := labels + lowerStr(jAsString(jGet(o, 'label'), '')) + '|';
     end;
+  incomplete := false;
+  { Auto-import: the names of the units not used yet that start as the word
+    typed so far, with the edit that adds the unit to uses. Without a word,
+    none (and the client asks again once there is one). }
+  if what = 'scope' then
+  begin
+    prefix := lowerStr(copy(t, wordBegin + 1, off - wordBegin));
+    if prefix = '' then
+      incomplete := true
+    else
+    begin
+      used := usedUnits(t);
+      unitsFor(keyOf(path), units);
+      listInit(imports);
+      for i := 0 to units.count - 1 do
+      begin
+        u := PUnitInfo(listGet(units, i));
+        if pos('|' + lowerStr(u^.ui^.name) + '|', used) > 0 then
+          continue;
+        ed := nil;
+        for j := 0 to u^.ui^.names.count - 1 do
+        begin
+          name := nameStr(PName(listGet(u^.ui^.names, j)));
+          lw := lowerStr(name);
+          if (copy(lw, 1, length(prefix)) <> prefix) or (pos('|' + lw + '|', labels) > 0) then
+            continue;
+          labels := labels + lw + '|';
+          if ed = nil then
+          begin
+            ed := addToUses(t, wordBegin, u^.ui^.name);
+            if ed = nil then
+              break;
+          end;
+          case u^.ui^.kinds[j + 1] of
+            'r': k := skRoutine;
+            't': k := skType;
+            'e': k := skEnumMember;
+            'v': k := skVar;
+          else
+            k := skConst;
+          end;
+          res := jObj;
+          jSet(res, 'label', jStr(name));
+          jSet(res, 'kind', jInt(lspCompletionKind(k)));
+          jSet(res, 'detail', jStr('uses ' + u^.ui^.name));
+          jSet(res, 'sortText', jStr('~' + lw));
+          o := jObj;
+          rg := jObj;
+          jSet(rg, 'start', posJson(posOf(t, ed^.b)));
+          jSet(rg, 'end', posJson(posOf(t, ed^.e)));
+          jSet(o, 'range', rg);
+          jSet(o, 'newText', jStr(ed^.newText));
+          edits := jArr;
+          jAdd(edits, o);
+          jSet(res, 'additionalTextEdits', edits);
+          listAdd(imports, res);
+        end;
+      end;
+      { by sortText (insertion: the list is short) }
+      for i := 1 to imports.count - 1 do
+      begin
+        j := i;
+        while (j > 0) and (jAsString(jGet(PJVal(listGet(imports, j - 1)), 'sortText'), '') >
+                           jAsString(jGet(PJVal(listGet(imports, j)), 'sortText'), '')) do
+        begin
+          o := PJVal(listGet(imports, j - 1));
+          listSet(imports, j - 1, listGet(imports, j));
+          listSet(imports, j, o);
+          j := j - 1;
+        end;
+      end;
+      for i := 0 to imports.count - 1 do
+        jAdd(items, PJVal(listGet(imports, i)));
+    end;
+  end;
   res := jObj;
-  jSet(res, 'isIncomplete', jBool(false));
+  jSet(res, 'isIncomplete', jBool(incomplete));
   jSet(res, 'items', items);
   completion := res;
 end;
@@ -2252,19 +2474,97 @@ begin
   beforeColon := s;
 end;
 
+{ why the project would have errors it does not have with the new texts
+  (PNewText; what would do it), or '' (errors whose message starts with
+  one of ignored, PStrBox, do not count) }
+function newErrorProblem(const newTexts, ignored: TPtrList; const what: string): string;
+var
+  open_, project, roots, emptyTexts, errBefore, errAfter: TPtrList;
+  i, j: longint;
+  msg, m: string;
+  old_: boolean;
+begin
+  newErrorProblem := '';
+  collectRoots(open_, project);
+  listInit(roots);
+  for i := 0 to open_.count - 1 do
+    listAdd(roots, listGet(open_, i));
+  for i := 0 to project.count - 1 do
+    listAdd(roots, listGet(project, i));
+  listInit(emptyTexts);
+  listInit(errBefore);
+  listInit(errAfter);
+  if not errorsOf(roots, emptyTexts, errBefore) or not errorsOf(roots, newTexts, errAfter) then
+    exit('the analysis failed');
+  for i := 0 to errAfter.count - 1 do
+  begin
+    msg := PStrBox(listGet(errAfter, i))^.s;
+    if hasError(errBefore, msg) then
+      continue;
+    old_ := false;
+    for j := 0 to errBefore.count - 1 do
+      if (beforeColon(PStrBox(listGet(errBefore, j))^.s) = beforeColon(msg)) and
+         (afterColon(PStrBox(listGet(errBefore, j))^.s) = afterColon(msg)) then
+        old_ := true;
+    m := afterColon(msg);
+    for j := 0 to ignored.count - 1 do
+      if copy(m, 1, length(PStrBox(listGet(ignored, j))^.s)) = PStrBox(listGet(ignored, j))^.s then
+        old_ := true;
+    if not old_ then
+      exit(what + ' would make the project fail to compile (' + msg + ')');
+  end;
+end;
+
+function newStrBox(const s: string): PStrBox;
+var
+  b: PStrBox;
+begin
+  b := PStrBox(arenaAlloc(sizeof(TStrBox)));
+  b^.s := s;
+  newStrBox := b;
+end;
+
 { Why renaming the target to newName cannot be done ('' if it can); the new
   texts of the files to edit go to newTexts (of PNewText). }
-function renameProblem(var t: TTarget; const newName: string; var newTexts: TPtrList): string;
+{ the extension of a path's file name ('.pas'), and its name without it }
+function pathExtOf(const path: string): string;
+var
+  k: longint;
+begin
+  pathExtOf := '';
+  k := length(path);
+  while (k > 0) and (path[k] <> '/') do
+  begin
+    if path[k] = '.' then
+      exit(copy(path, k, length(path) - k + 1));
+    k := k - 1;
+  end;
+end;
+
+function pathStemOf(const path: string): string;
+var
+  n: string;
+begin
+  n := baseName(path);
+  pathStemOf := copy(n, 1, length(n) - length(pathExtOf(path)));
+end;
+
+{ why t cannot be renamed to newName, or '' if it can (the edits made); a
+  unit is renamed with its file, given allowUnit: unitPath is its new path
+  (if '', set to the unit's directory, newName and its extension) }
+function renameProblem(var t: TTarget; const newName: string; var newTexts: TPtrList; allowUnit: boolean;
+                       var unitPath: string): string;
 var
   idx: PSymbolIndex;
   sym, o: PSymbol;
-  defPath, path, text, ext, dirName, listing, line, p2, tx, errAfterMsg: string;
-  valid, old_: boolean;
+  defPath, path, text, ext, dirName, listing, line, p2, tx: string;
+  valid: boolean;
   i, j, k, at, start, lenL: longint;
-  files, hits, here, open_, project, roots, all, idxs, errBefore, errAfter, emptyTexts: TPtrList;
+  files, hits, here, all, idxs, none, dirs, moved: TPtrList;
   oc, any_: POccurrence;
   h: PHit;
-  nt: PNewText;
+  nt, nt2: PNewText;
+  isUnit: boolean;
   known: TIntMap;
   analysed: TIntMap;
   doc: PDoc;
@@ -2290,10 +2590,13 @@ begin
   sym := indexSymbol(idx, t.sym);
   defPath := indexFileName(idx, sym^.file_);
   renameProblem := '';
-  if (sym^.kind = skUnit) or (sym^.kind = skProgram) then
+  isUnit := sym^.kind = skUnit;
+  if (sym^.kind = skProgram) or (isUnit and not allowUnit) then
     exit('a unit or program is named by its file; rename the file and the heading by hand');
   if (indexLibraryDir(idx) <> '') and (copy(defPath, 1, length(indexLibraryDir(idx))) = indexLibraryDir(idx)) then
     exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  if isUnit and (lowerStr(pathStemOf(defPath)) <> lowerStr(sym^.name)) then
+    exit('the file of unit ''' + sym^.name + ''' is not named after it; rename the file and the heading by hand');
   if newName = '' then
     exit('');
   { a name }
@@ -2304,6 +2607,28 @@ begin
     exit('''' + newName + ''' is not an identifier');
   if lexIsKeyword(lowerStr(newName), lmObjFPC) then
     exit('''' + newName + ''' is a reserved word');
+  { a unit: its new file, and no other unit of the name }
+  if isUnit then
+  begin
+    if unitPath = '' then
+      unitPath := keyOf(pathJoin(pathDirName(defPath), newName + pathExtOf(defPath)));
+    listInit(dirs);
+    for i := 0 to indexNumSearchDirs(idx) - 1 do
+      listAdd(dirs, intern(indexSearchDir(idx, i)));
+    listAdd(dirs, intern(pathDirName(defPath)));
+    if indexLibraryDir(idx) <> '' then
+      listAdd(dirs, intern(indexLibraryDir(idx)));
+    for i := 0 to dirs.count - 1 do
+      for j := 1 to 2 do
+      begin
+        if j = 1 then
+          p2 := pathJoin(nameStr(PName(listGet(dirs, i))), newName + '.pas')
+        else
+          p2 := pathJoin(nameStr(PName(listGet(dirs, i))), newName + '.pp');
+        if (sysFileExists(p2) or (findDoc(keyOf(p2)) <> nil)) and (lowerStr(keyOf(p2)) <> lowerStr(defPath)) then
+          exit('there is already a unit named ''' + newName + ''' (' + baseName(p2) + ')');
+      end;
+  end;
   { the same scope }
   for k := 0 to indexNumSymbols(idx) - 1 do
   begin
@@ -2443,37 +2768,34 @@ begin
     nt^.text := text;
     listAdd(newTexts, nt);
   end;
-  { and the project still has no errors it did not have }
-  collectRoots(open_, project);
-  listInit(roots);
-  for i := 0 to open_.count - 1 do
-    listAdd(roots, listGet(open_, i));
-  for i := 0 to project.count - 1 do
-    listAdd(roots, listGet(project, i));
-  listInit(emptyTexts);
-  listInit(errBefore);
-  listInit(errAfter);
-  if not errorsOf(roots, emptyTexts, errBefore) or not errorsOf(roots, newTexts, errAfter) then
-    exit('the analysis failed');
-  for i := 0 to errAfter.count - 1 do
+  { and the project still has no errors it did not have (a unit's text at
+    its new path) }
+  listInit(none);
+  if isUnit then
   begin
-    errAfterMsg := PStrBox(listGet(errAfter, i))^.s;
-    if hasError(errBefore, errAfterMsg) then
-      continue;
-    old_ := false;
-    for j := 0 to errBefore.count - 1 do
-      if (beforeColon(PStrBox(listGet(errBefore, j))^.s) = beforeColon(errAfterMsg)) and
-         (afterColon(PStrBox(listGet(errBefore, j))^.s) = afterColon(errAfterMsg)) then
-        old_ := true;
-    if not old_ then
-      exit('renaming it would make the project fail to compile (' + errAfterMsg + ')');
+    listInit(moved);
+    for i := 0 to newTexts.count - 1 do
+    begin
+      nt := PNewText(listGet(newTexts, i));
+      if nt^.path = defPath then
+      begin
+        nt2 := PNewText(arenaAlloc(sizeof(TNewText)));
+        nt2^.path := unitPath;
+        nt2^.text := nt^.text;
+        listAdd(moved, nt2);
+      end
+      else
+        listAdd(moved, nt);
+    end;
+    exit(newErrorProblem(moved, none, 'renaming it'));
   end;
+  renameProblem := newErrorProblem(newTexts, none, 'renaming it');
 end;
 
 function prepareRename(params: PJVal): PJVal;
 var
   t: TTarget;
-  problem: string;
+  problem, unitPath: string;
   unused: TPtrList;
   i: longint;
   o: POccurrence;
@@ -2485,7 +2807,8 @@ begin
     requestError := 'there is no name here that can be renamed';
     exit;
   end;
-  problem := renameProblem(t, '', unused);
+  unitPath := '';
+  problem := renameProblem(t, '', unused, renameFiles, unitPath);
   if problem <> '' then
   begin
     requestError := problem;
@@ -2508,39 +2831,17 @@ begin
   requestError := 'there is no name here that can be renamed';
 end;
 
-function rename(params: PJVal): PJVal;
+{ the edits renaming t, by URI: an object of arrays }
+function renameChanges(var t: TTarget; const newName: string): PJVal;
 var
-  t: TTarget;
-  newName, problem, path, text: string;
-  newTexts, sorted: TPtrList;
-  changes, byUri, res, edit, rg: PJVal;
+  path, text, uri: string;
+  sorted: TPtrList;
+  changes, edit, rg, list: PJVal;
   i, j, k: longint;
-  o: POccurrence;
+  o, a, b: POccurrence;
   tmp: pointer;
-  uri: string;
-  list: PJVal;
-  a, b: POccurrence;
   less: boolean;
 begin
-  rename := jNull;
-  if not jIsKind(jGet(params, 'newName'), jkString) or not findTarget(params, t) then
-  begin
-    requestError := 'there is no name here that can be renamed';
-    exit;
-  end;
-  newName := jAsString(jGet(params, 'newName'), '');
-  if newName = indexSymbol(t.idx, t.sym)^.name then
-  begin
-    res := jObj;
-    jSet(res, 'changes', jObj);
-    exit(res);
-  end;
-  problem := renameProblem(t, newName, newTexts);
-  if problem <> '' then
-  begin
-    requestError := problem;
-    exit;
-  end;
   listInit(sorted);
   for i := 0 to t.occs.count - 1 do
   begin
@@ -2582,9 +2883,1335 @@ begin
     jSet(edit, 'newText', jStr(newName));
     jAdd(list, edit);
   end;
-  byUri := jObj;
-  jSet(byUri, 'changes', changes);
-  rename := byUri;
+  renameChanges := changes;
+end;
+
+function rename(params: PJVal): PJVal;
+var
+  t: TTarget;
+  newName, problem, unitPath: string;
+  newTexts: TPtrList;
+  changes, res, dc, td, op: PJVal;
+  i: longint;
+begin
+  rename := jNull;
+  if not jIsKind(jGet(params, 'newName'), jkString) or not findTarget(params, t) then
+  begin
+    requestError := 'there is no name here that can be renamed';
+    exit;
+  end;
+  newName := jAsString(jGet(params, 'newName'), '');
+  if newName = indexSymbol(t.idx, t.sym)^.name then
+  begin
+    res := jObj;
+    jSet(res, 'changes', jObj);
+    exit(res);
+  end;
+  unitPath := '';
+  problem := renameProblem(t, newName, newTexts, renameFiles, unitPath);
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit;
+  end;
+  changes := renameChanges(t, newName);
+  res := jObj;
+  if unitPath <> '' then { the text edits, then the file's new name }
+  begin
+    dc := jArr;
+    for i := 0 to changes^.keys.count - 1 do
+    begin
+      op := jObj;
+      td := jObj;
+      jSet(td, 'uri', jStr(nameStr(PName(listGet(changes^.keys, i)))));
+      jSet(td, 'version', jNull);
+      jSet(op, 'textDocument', td);
+      jSet(op, 'edits', PJVal(listGet(changes^.items, i)));
+      jAdd(dc, op);
+    end;
+    op := jObj;
+    jSet(op, 'kind', jStr('rename'));
+    jSet(op, 'oldUri', jStr(pathToUri(indexFileName(t.idx, indexSymbol(t.idx, t.sym)^.file_))));
+    jSet(op, 'newUri', jStr(pathToUri(unitPath)));
+    jAdd(dc, op);
+    jSet(res, 'documentChanges', dc);
+    exit(res);
+  end;
+  jSet(res, 'changes', changes);
+  rename := res;
+end;
+
+{ workspace/willRenameFiles: a unit's file renamed, the unit too }
+function willRenameFiles(params: PJVal): PJVal;
+var
+  files, f, all, changes, q, td, lst: PJVal;
+  i, k, j, s, fileNo: longint;
+  oldUri, newUri, oldPath, newPath, ext, newName, text, problem, unitPath, key: string;
+  idx: PSymbolIndex;
+  doc: PDoc;
+  t: TTarget;
+  newTexts: TPtrList;
+begin
+  willRenameFiles := jNull;
+  all := jObj;
+  files := jGet(params, 'files');
+  if jIsKind(files, jkArray) then
+    for i := 0 to jCount(files) - 1 do
+    begin
+      f := PJVal(listGet(files^.items, i));
+      oldUri := jAsString(jGet(f, 'oldUri'), '');
+      newUri := jAsString(jGet(f, 'newUri'), '');
+      if (oldUri = '') or (newUri = '') or not uriToPath(oldUri, oldPath) or not uriToPath(newUri, newPath) then
+        continue;
+      ext := lowerStr(pathExtOf(oldPath));
+      if (ext <> '.pas') and (ext <> '.pp') then
+        continue;
+      idx := indexFor(keyOf(oldPath), fileNo);
+      if idx = nil then
+        continue;
+      s := -1;
+      for k := 0 to indexNumSymbols(idx) - 1 do
+        if (indexSymbol(idx, k)^.kind = skUnit) and (indexSymbol(idx, k)^.file_ = fileNo) then
+          s := k;
+      newName := pathStemOf(newPath);
+      if s < 0 then
+        continue;
+      if newName = indexSymbol(idx, s)^.name then
+        continue;
+      text := indexText(idx, fileNo);
+      doc := findDoc(indexFileName(idx, fileNo));
+      if doc <> nil then
+        text := doc^.text;
+      q := jObj;
+      td := jObj;
+      jSet(td, 'uri', jStr(oldUri));
+      jSet(q, 'textDocument', td);
+      jSet(q, 'position', posJson(posOf(text, indexSymbol(idx, s)^.nameBegin)));
+      if not findTarget(q, t) then
+        continue;
+      unitPath := keyOf(newPath);
+      problem := renameProblem(t, newName, newTexts, true, unitPath);
+      if problem <> '' then
+      begin
+        requestError := problem;
+        exit;
+      end;
+      changes := renameChanges(t, newName);
+      for k := 0 to changes^.keys.count - 1 do
+      begin
+        key := nameStr(PName(listGet(changes^.keys, k)));
+        lst := jGet(all, key);
+        if not jIsKind(lst, jkArray) then
+        begin
+          lst := jArr;
+          jSet(all, key, lst);
+        end;
+        for j := 0 to jCount(PJVal(listGet(changes^.items, k))) - 1 do
+          jAdd(lst, PJVal(listGet(PJVal(listGet(changes^.items, k))^.items, j)));
+      end;
+    end;
+  if all^.keys.count = 0 then
+    exit;
+  q := jObj;
+  jSet(q, 'changes', all);
+  willRenameFiles := q;
+end;
+
+{ --- change signature ---
+  From a heading: on a parameter, move it, remove it (if nothing uses it),
+  change its mode; on the routine's name, when its other headings have
+  other parameters, make them and the calls agree with this one. Every
+  heading of the routine and every call changes; parameters go together by
+  name. The edits are made when the action is resolved, and refused if the
+  project would then have errors it did not have. }
+
+type
+  PSigChange = ^TSigChange;
+  TSigChange = record
+    title, name: string;
+    routine: TTarget;
+    old_, new_: TPtrList; { PParam }
+    from: TIntArray;      { for each of new_, its index in old_ or -1 }
+    placeholders: TPtrList; { PStrBox: errors that do not count }
+  end;
+
+  PHead = ^THead;
+  THead = record
+    path: string;
+    begin_: longint;
+    sig: PSignature;
+  end;
+
+  PFileEdits = ^TFileEdits;
+  TFileEdits = record
+    path, text: string; { the text the edits are to }
+    edits: TPtrList;    { PTextEdit, in order }
+  end;
+
+{ the heading whose name is at b, if it is one }
+function headingAt(const text: string; b: longint): PSignature;
+var
+  s: PSignature;
+begin
+  s := signatureAt(text, b);
+  if (s <> nil) and (s^.nameB <> b) then
+    s := nil;
+  headingAt := s;
+end;
+
+{ whether b is the name of a parameter in a heading }
+function inParamList(const text: string; b: longint): boolean;
+var
+  s: PSignature;
+  k: longint;
+begin
+  inParamList := false;
+  s := signatureAt(text, b);
+  if s <> nil then
+    for k := 0 to s^.paramNames.count - 1 do
+      if PTextEdit(listGet(s^.paramNames, k))^.b = b then
+        exit(true);
+end;
+
+{ the parameters' defaults in order and modes allowed }
+function validParams(const ps: TPtrList): boolean;
+var
+  k: longint;
+  def: boolean;
+  p: PParam;
+begin
+  validParams := false;
+  def := false;
+  for k := 0 to ps.count - 1 do
+  begin
+    p := PParam(listGet(ps, k));
+    if (p^.default_ <> '') and ((p^.mode = 'var') or (p^.mode = 'out')) then
+      exit;
+    if def and (p^.default_ = '') then
+      exit;
+    if p^.default_ <> '' then
+      def := true;
+  end;
+  validParams := true;
+end;
+
+function copyParams(const ps: TPtrList): TPtrList;
+var
+  r: TPtrList;
+  k: longint;
+  p: PParam;
+begin
+  listInit(r);
+  for k := 0 to ps.count - 1 do
+  begin
+    p := PParam(listGet(ps, k));
+    listAdd(r, newParam(p^.name, p^.mode, p^.ty, p^.default_));
+  end;
+  copyParams := r;
+end;
+
+{ the target at offset of the document (uri, text) }
+function targetAt(const uri, text: string; off: longint; var t: TTarget): boolean;
+var
+  q, td: PJVal;
+begin
+  q := jObj;
+  td := jObj;
+  jSet(td, 'uri', jStr(uri));
+  jSet(q, 'textDocument', td);
+  jSet(q, 'position', posJson(posOf(text, off)));
+  targetAt := findTarget(q, t);
+end;
+
+procedure signatureChanges(const uri: string; offset: longint; var res: TPtrList);
+var
+  path, text, name, title: string;
+  doc: PDoc;
+  sig, decl, other, hs: PSignature;
+  at, k, j, n, i, f: longint;
+  onName, used: boolean;
+  c, x: PSigChange;
+  sym: PSymbol;
+  heads: TPtrList;
+  hd, ha, hb: PHead;
+  o: POccurrence;
+  pt: TTarget;
+  tmp: pointer;
+  np: TPtrList;
+  fr: TIntArray;
+  p: PParam;
+  mode: string;
+
+  procedure add(const ttl: string; const nw: TPtrList; const fm: TIntArray);
+  begin
+    if not validParams(nw) then
+      exit;
+    x := PSigChange(arenaAlloc(sizeof(TSigChange)));
+    x^ := c^;
+    x^.title := ttl;
+    x^.new_ := nw;
+    x^.from := fm;
+    listAdd(res, x);
+  end;
+
+  function identity: TIntArray;
+  var
+    r: TIntArray;
+    q: longint;
+  begin
+    setlength(r, n);
+    for q := 0 to n - 1 do
+      r[q] := q;
+    identity := r;
+  end;
+
+  procedure swapped(a, b: longint);
+  var
+    ps: TPtrList;
+    fm: TIntArray;
+    t2: pointer;
+    v: longint;
+    dir: string;
+  begin
+    ps := copyParams(c^.old_);
+    fm := identity;
+    t2 := listGet(ps, a);
+    listSet(ps, a, listGet(ps, b));
+    listSet(ps, b, t2);
+    v := fm[a];
+    fm[a] := fm[b];
+    fm[b] := v;
+    if b < a then
+      dir := 'left'
+    else
+      dir := 'right';
+    add('Move parameter ''' + name + ''' ' + dir, ps, fm);
+  end;
+
+begin
+  listInit(res);
+  if not uriToPath(uri, path) then
+    exit;
+  doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit;
+  text := doc^.text;
+  sig := signatureAt(text, offset);
+  if sig = nil then
+    exit;
+  at := -1;
+  for k := 0 to sig^.paramNames.count - 1 do
+    if (PTextEdit(listGet(sig^.paramNames, k))^.b <= offset) and
+       (offset <= PTextEdit(listGet(sig^.paramNames, k))^.e) then
+      at := k;
+  onName := (sig^.nameB <= offset) and (offset <= sig^.nameE);
+  if (at < 0) and not onName then
+    exit;
+  c := PSigChange(arenaAlloc(sizeof(TSigChange)));
+  listInit(c^.placeholders);
+  if not targetAt(uri, text, sig^.nameB, c^.routine) then
+    exit;
+  sym := indexSymbol(c^.routine.idx, c^.routine.sym);
+  if (sym^.kind <> skRoutine) and (sym^.kind <> skMethod) and (sym^.kind <> skConstructor) then
+    exit;
+  if indexText(c^.routine.idx, c^.routine.file_) <> text then
+    exit; { (not the text analysed) }
+  c^.name := sym^.name;
+  { its headings (a body's name is a reference), in order (file, offset) }
+  listInit(heads);
+  for k := 0 to c^.routine.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(c^.routine.occs, k));
+    hs := headingAt(indexText(o^.idx, o^.file_), o^.begin_);
+    if hs = nil then
+      continue;
+    hd := PHead(arenaAlloc(sizeof(THead)));
+    hd^.path := indexFileName(o^.idx, o^.file_);
+    hd^.begin_ := o^.begin_;
+    hd^.sig := hs;
+    listAdd(heads, hd);
+    j := heads.count - 1;
+    while j > 0 do
+    begin
+      ha := PHead(listGet(heads, j - 1));
+      hb := PHead(listGet(heads, j));
+      if (ha^.path < hb^.path) or ((ha^.path = hb^.path) and (ha^.begin_ <= hb^.begin_)) then
+        break;
+      tmp := listGet(heads, j);
+      listSet(heads, j, listGet(heads, j - 1));
+      listSet(heads, j - 1, tmp);
+      j := j - 1;
+    end;
+  end;
+  decl := nil; { the first that is not a body }
+  for k := 0 to heads.count - 1 do
+    if (decl = nil) and not PHead(listGet(heads, k))^.sig^.body then
+      decl := PHead(listGet(heads, k))^.sig;
+  if (at >= 0) and ((decl = nil) or sameParams(decl^.params, sig^.params)) then
+  begin
+    if decl <> nil then
+      c^.old_ := decl^.params
+    else
+      c^.old_ := sig^.params;
+    n := c^.old_.count;
+    i := at;
+    name := PParam(listGet(c^.old_, i))^.name;
+    if i > 0 then
+      swapped(i, i - 1);
+    if i + 1 < n then
+      swapped(i, i + 1);
+    used := not targetAt(uri, text, PTextEdit(listGet(sig^.paramNames, i))^.b, pt);
+    if not used then
+      for k := 0 to pt.occs.count - 1 do
+      begin
+        o := POccurrence(listGet(pt.occs, k));
+        if not o^.def and not inParamList(indexText(o^.idx, o^.file_), o^.begin_) then
+          used := true;
+      end;
+    if not used then
+    begin
+      setlength(fr, n - 1);
+      j := 0;
+      listInit(np);
+      for k := 0 to n - 1 do
+        if k <> i then
+        begin
+          p := PParam(listGet(c^.old_, k));
+          listAdd(np, newParam(p^.name, p^.mode, p^.ty, p^.default_));
+          fr[j] := k;
+          j := j + 1;
+        end;
+      add('Remove parameter ''' + name + '''', np, fr);
+    end;
+    for k := 0 to 2 do
+    begin
+      if k = 0 then
+        mode := 'var'
+      else if k = 1 then
+        mode := 'const'
+      else
+        mode := '';
+      if PParam(listGet(c^.old_, i))^.mode = mode then
+        continue;
+      np := copyParams(c^.old_);
+      PParam(listGet(np, i))^.mode := mode;
+      if mode <> '' then
+        title := 'Make parameter ''' + name + ''' ' + mode
+      else
+        title := 'Make ''' + name + ''' a value parameter';
+      add(title, np, identity);
+    end;
+  end;
+  if onName then
+  begin
+    { another heading with other parameters: they were these }
+    other := nil;
+    for k := 0 to heads.count - 1 do
+      if (other = nil) and not sameParams(PHead(listGet(heads, k))^.sig^.params, sig^.params) then
+        other := PHead(listGet(heads, k))^.sig;
+    if other <> nil then
+    begin
+      if (decl <> nil) and sameParams(decl^.params, other^.params) then
+        c^.old_ := decl^.params
+      else
+        c^.old_ := other^.params;
+      c^.new_ := copyParams(sig^.params);
+      setlength(c^.from, c^.new_.count);
+      for k := 0 to c^.new_.count - 1 do
+      begin
+        p := PParam(listGet(c^.new_, k));
+        f := -1;
+        for j := 0 to c^.old_.count - 1 do
+          if lowerStr(PParam(listGet(c^.old_, j))^.name) = lowerStr(p^.name) then
+            f := j;
+        c^.from[k] := f;
+        if sig^.body and (f >= 0) then
+          p^.default_ := PParam(listGet(c^.old_, f))^.default_;
+        if (f < 0) and (p^.default_ = '') then
+          listAdd(c^.placeholders, newStrBox('use of undeclared identifier ''' + p^.name + ''''));
+      end;
+      if validParams(c^.new_) then
+      begin
+        c^.title := 'Change the signature of ''' + c^.name + ''' everywhere to this one';
+        listAdd(res, c);
+      end;
+    end;
+  end;
+end;
+
+{ the edits (PFileEdits, by file in order) and new texts (PNewText) of a
+  change, or why it cannot be made }
+function signatureEdits(c: PSigChange; var edits, newTexts: TPtrList): string;
+var
+  idx: PSymbolIndex;
+  sym: PSymbol;
+  defPath, path, text, nw, a: string;
+  files, hits, ends, calls: TPtrList;
+  k, j, q: longint;
+  o: POccurrence;
+  doc: PDoc;
+  known: TIntMap;
+  h: PHit;
+  allBodies, defaults, found: boolean;
+  s: PSignature;
+  fe: PFileEdits;
+  ed: PTextEdit;
+  ca: PCallArgs;
+  nt: PNewText;
+  tmp: pointer;
+  ntext: string;
+begin
+  signatureEdits := '';
+  listInit(edits);
+  listInit(newTexts);
+  idx := c^.routine.idx;
+  sym := indexSymbol(idx, c^.routine.sym);
+  defPath := indexFileName(idx, sym^.file_);
+  if (indexLibraryDir(idx) <> '') and (copy(defPath, 1, length(indexLibraryDir(idx))) = indexLibraryDir(idx)) then
+    exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  { the files, in order; not changed since they were analysed }
+  listInit(files);
+  mapInit(known);
+  for k := 0 to c^.routine.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(c^.routine.occs, k));
+    path := indexFileName(o^.idx, o^.file_);
+    mapPut(known, intern(path + '#' + intToStr(o^.begin_))^.id, @known);
+    found := false;
+    for j := 0 to files.count - 1 do
+      if POccurrence(listGet(files, j))^.idx <> nil then
+        if indexFileName(POccurrence(listGet(files, j))^.idx, POccurrence(listGet(files, j))^.file_) = path then
+          found := true;
+    if not found then
+    begin
+      listAdd(files, o);
+      j := files.count - 1;
+      while (j > 0) and (indexFileName(POccurrence(listGet(files, j - 1))^.idx, POccurrence(listGet(files, j - 1))^.file_) > path) do
+      begin
+        tmp := listGet(files, j);
+        listSet(files, j, listGet(files, j - 1));
+        listSet(files, j - 1, tmp);
+        j := j - 1;
+      end;
+    end;
+    doc := findDoc(path);
+    if (doc <> nil) and (doc^.text <> indexText(o^.idx, o^.file_)) then
+      exit('''' + baseName(path) + ''' has changes that do not parse; fix them first');
+  end;
+  for k := 0 to files.count - 1 do
+  begin
+    o := POccurrence(listGet(files, k));
+    path := indexFileName(o^.idx, o^.file_);
+    text := indexText(o^.idx, o^.file_);
+    scanWords(text, sym^.name, hits);
+    for j := 0 to hits.count - 1 do
+    begin
+      h := PHit(listGet(hits, j));
+      if h^.special and not mapHas(known, intern(path + '#' + intToStr(h^.begin_))^.id) then
+        exit('''' + sym^.name + ''' is also written in ' + baseName(path) + ':' +
+             lineNumberOf(text, h^.begin_) +
+             ', in a directive or a conditional section, which the analysis does not see');
+    end;
+  end;
+  { bodies leave the default values out, unless no other heading has them }
+  allBodies := true;
+  for k := 0 to c^.routine.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(c^.routine.occs, k));
+    s := headingAt(indexText(o^.idx, o^.file_), o^.begin_);
+    if (s <> nil) and not s^.body then
+      allBodies := false;
+  end;
+  for k := 0 to files.count - 1 do
+  begin
+    path := indexFileName(POccurrence(listGet(files, k))^.idx, POccurrence(listGet(files, k))^.file_);
+    text := indexText(POccurrence(listGet(files, k))^.idx, POccurrence(listGet(files, k))^.file_);
+    fe := PFileEdits(arenaAlloc(sizeof(TFileEdits)));
+    fe^.path := path;
+    fe^.text := text;
+    listInit(fe^.edits);
+    listInit(ends);
+    for j := 0 to c^.routine.occs.count - 1 do
+    begin
+      o := POccurrence(listGet(c^.routine.occs, j));
+      if indexFileName(o^.idx, o^.file_) <> path then
+        continue;
+      s := headingAt(text, o^.begin_);
+      if (s = nil) and o^.def then
+        exit('the heading at ' + baseName(path) + ':' + lineNumberOf(text, o^.begin_) +
+             ' is not one this can change');
+      if s = nil then
+      begin
+        listAdd(ends, newEdit(o^.begin_, o^.end_, ''));
+        continue;
+      end;
+      defaults := not s^.body or allBodies;
+      nw := renderParams(c^.new_, defaults);
+      if copy(text, s^.listB + 1, s^.listE - s^.listB) <> nw then
+        listAdd(fe^.edits, newEdit(s^.listB, s^.listE, nw));
+    end;
+    { (by where they end) }
+    for j := 1 to ends.count - 1 do
+    begin
+      q := j;
+      while (q > 0) and (PTextEdit(listGet(ends, q - 1))^.e > PTextEdit(listGet(ends, q))^.e) do
+      begin
+        tmp := listGet(ends, q);
+        listSet(ends, q, listGet(ends, q - 1));
+        listSet(ends, q - 1, tmp);
+        q := q - 1;
+      end;
+    end;
+    callArguments(text, ends, calls);
+    for j := 0 to calls.count - 1 do
+    begin
+      ca := PCallArgs(listGet(calls, j));
+      if newArguments(ca, c^.old_, c^.new_, c^.from, a) then
+        listAdd(fe^.edits, newEdit(ca^.b, ca^.e, a));
+    end;
+    for j := 1 to fe^.edits.count - 1 do
+    begin
+      q := j;
+      while (q > 0) and (PTextEdit(listGet(fe^.edits, q - 1))^.b > PTextEdit(listGet(fe^.edits, q))^.b) do
+      begin
+        tmp := listGet(fe^.edits, q);
+        listSet(fe^.edits, q, listGet(fe^.edits, q - 1));
+        listSet(fe^.edits, q - 1, tmp);
+        q := q - 1;
+      end;
+    end;
+    for j := 1 to fe^.edits.count - 1 do
+      if PTextEdit(listGet(fe^.edits, j))^.b < PTextEdit(listGet(fe^.edits, j - 1))^.e then
+        exit('the edits at ' + baseName(path) + ':' +
+             lineNumberOf(text, PTextEdit(listGet(fe^.edits, j))^.b) + ' overlap');
+    if fe^.edits.count = 0 then
+      continue;
+    ntext := text;
+    for j := fe^.edits.count - 1 downto 0 do
+    begin
+      ed := PTextEdit(listGet(fe^.edits, j));
+      ntext := copy(ntext, 1, ed^.b) + ed^.newText + copy(ntext, ed^.e + 1, length(ntext));
+    end;
+    listAdd(edits, fe);
+    nt := PNewText(arenaAlloc(sizeof(TNewText)));
+    nt^.path := path;
+    nt^.text := ntext;
+    listAdd(newTexts, nt);
+  end;
+end;
+
+{ inline variable: the variable at offset of the document; nil, and why not }
+function inlineAt(const uri: string; offset: longint; var why: string): PExtraction;
+var
+  path: string;
+  doc: PDoc;
+  t: TTarget;
+  k, decl, j: longint;
+  o: POccurrence;
+  refs: TPtrList;
+  tmp: pointer;
+begin
+  inlineAt := nil;
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit;
+  if not targetAt(uri, doc^.text, offset, t) or (indexSymbol(t.idx, t.sym)^.kind <> skVar) or
+     (indexText(t.idx, t.file_) <> doc^.text) then
+  begin
+    why := 'there is no variable here';
+    exit;
+  end;
+  decl := -1;
+  listInit(refs);
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    if indexFileName(o^.idx, o^.file_) <> doc^.path then
+    begin
+      why := 'the variable is used in another file';
+      exit;
+    end;
+    if o^.def then
+      decl := o^.begin_
+    else
+    begin
+      listAdd(refs, newEdit(o^.begin_, o^.begin_, ''));
+      j := refs.count - 1;
+      while (j > 0) and (PTextEdit(listGet(refs, j - 1))^.b > PTextEdit(listGet(refs, j))^.b) do
+      begin
+        tmp := listGet(refs, j);
+        listSet(refs, j, listGet(refs, j - 1));
+        listSet(refs, j - 1, tmp);
+        j := j - 1;
+      end;
+    end;
+  end;
+  if decl < 0 then
+  begin
+    why := 'the variable''s declaration is not in this file';
+    exit;
+  end;
+  inlineAt := inlineVariable(doc^.text, decl, refs, why);
+end;
+
+{ remove with: the with statement whose header holds offset }
+function withAt(const uri: string; offset: longint; var why: string): PExtraction;
+var
+  path: string;
+  doc: PDoc;
+  q, td: PJVal;
+  idx: PSymbolIndex;
+  file_, off, k: longint;
+  rf: PReference;
+  uses_: TPtrList;
+  calls: TIntMap;
+  kind: TSymKind;
+begin
+  withAt := nil;
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit;
+  q := jObj;
+  td := jObj;
+  jSet(td, 'uri', jStr(uri));
+  jSet(q, 'textDocument', td);
+  jSet(q, 'position', posJson(posOf(doc^.text, offset)));
+  if not queryTarget(q, idx, file_, off, true) or (indexText(idx, file_) <> doc^.text) then
+  begin
+    why := 'the file has not been analysed';
+    exit;
+  end;
+  listInit(uses_);
+  mapInit(calls);
+  for k := 0 to idx^.refs.count - 1 do
+  begin
+    rf := PReference(listGet(idx^.refs, k));
+    if rf^.file_ <> file_ then
+      continue;
+    if rf^.with_ >= 0 then
+      listAdd(uses_, newEdit(rf^.begin_, rf^.with_, ''));
+    kind := indexSymbol(idx, rf^.sym)^.kind;
+    if (kind = skRoutine) or (kind = skMethod) or (kind = skConstructor) then
+      mapPut(calls, rf^.begin_, rf);
+  end;
+  withAt := removeWith(doc^.text, offset, uses_, calls, why);
+end;
+
+{ extract procedure or variable from [b, e), inline the variable at b (op:
+  procedure, variable, inline): the edit, or why not (requestError) }
+function resolveExtraction(params: PJVal; const uri: string; b, e: longint; const op: string): PJVal;
+var
+  path, why, problem, nt: string;
+  doc: PDoc;
+  x: PExtraction;
+  k, j: longint;
+  ed: PTextEdit;
+  sorted, newTexts, none: TPtrList;
+  tmp: pointer;
+  nx: PNewText;
+  lst, rg, je, edit, changes: PJVal;
+begin
+  resolveExtraction := jNull;
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+  begin
+    requestError := 'the file is not open';
+    exit;
+  end;
+  if op = 'variable' then
+    x := extractVariable(doc^.text, b, e, why)
+  else if op = 'inline' then
+    x := inlineAt(uri, b, why)
+  else if op = 'with' then
+    x := withAt(uri, b, why)
+  else
+    x := extractProcedure(doc^.text, b, e, why);
+  if x = nil then
+  begin
+    requestError := why;
+    exit;
+  end;
+  listInit(sorted);
+  for k := 0 to x^.edits.count - 1 do
+  begin
+    listAdd(sorted, listGet(x^.edits, k));
+    j := sorted.count - 1;
+    while (j > 0) and (PTextEdit(listGet(sorted, j - 1))^.b < PTextEdit(listGet(sorted, j))^.b) do
+    begin
+      tmp := listGet(sorted, j);
+      listSet(sorted, j, listGet(sorted, j - 1));
+      listSet(sorted, j - 1, tmp);
+      j := j - 1;
+    end;
+  end;
+  nt := doc^.text;
+  for k := 0 to sorted.count - 1 do
+  begin
+    ed := PTextEdit(listGet(sorted, k));
+    nt := copy(nt, 1, ed^.b) + ed^.newText + copy(nt, ed^.e + 1, length(nt));
+  end;
+  listInit(newTexts);
+  nx := PNewText(arenaAlloc(sizeof(TNewText)));
+  nx^.path := doc^.path;
+  nx^.text := nt;
+  listAdd(newTexts, nx);
+  listInit(none);
+  if op = 'inline' then
+    problem := newErrorProblem(newTexts, none, 'inlining it')
+  else if op = 'with' then
+    problem := newErrorProblem(newTexts, none, 'removing it')
+  else
+    problem := newErrorProblem(newTexts, none, 'extracting it');
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit;
+  end;
+  lst := jArr;
+  for k := 0 to x^.edits.count - 1 do
+  begin
+    ed := PTextEdit(listGet(x^.edits, k));
+    rg := jObj;
+    jSet(rg, 'start', posJson(posOf(doc^.text, ed^.b)));
+    jSet(rg, 'end', posJson(posOf(doc^.text, ed^.e)));
+    je := jObj;
+    jSet(je, 'range', rg);
+    jSet(je, 'newText', jStr(ed^.newText));
+    jAdd(lst, je);
+  end;
+  changes := jObj;
+  jSet(changes, uri, lst);
+  edit := jObj;
+  jSet(edit, 'changes', changes);
+  jSet(params, 'edit', edit);
+  resolveExtraction := params;
+end;
+
+{ encapsulate field, the field at offset of the document: the edits of each
+  file (PFileEdits, by path) and its new text (PNewText); or why not }
+function encapsulationEdits(const uri: string; offset: longint; var edits, newTexts: TPtrList): string;
+var
+  path, defPath, p, nw, ntext: string;
+  doc: PDoc;
+  t: TTarget;
+  sym: PSymbol;
+  k, j, q: longint;
+  o, def: POccurrence;
+  x: PEncapsulation;
+  why: string;
+  fe, defFe: PFileEdits;
+  ed: PTextEdit;
+  nt: PNewText;
+  tmp: pointer;
+  inside: boolean;
+
+  function fileEdits(const fp, text: string): PFileEdits;
+  var
+    i: longint;
+    f: PFileEdits;
+  begin
+    for i := 0 to edits.count - 1 do
+      if PFileEdits(listGet(edits, i))^.path = fp then
+        exit(PFileEdits(listGet(edits, i)));
+    f := PFileEdits(arenaAlloc(sizeof(TFileEdits)));
+    f^.path := fp;
+    f^.text := text;
+    listInit(f^.edits);
+    listAdd(edits, f);
+    i := edits.count - 1;
+    while (i > 0) and (PFileEdits(listGet(edits, i - 1))^.path > fp) do
+    begin
+      tmp := listGet(edits, i);
+      listSet(edits, i, listGet(edits, i - 1));
+      listSet(edits, i - 1, tmp);
+      i := i - 1;
+    end;
+    fileEdits := f;
+  end;
+
+begin
+  encapsulationEdits := '';
+  listInit(edits);
+  listInit(newTexts);
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit('the document is not open');
+  if not targetAt(uri, doc^.text, offset, t) or (indexSymbol(t.idx, t.sym)^.kind <> skField) then
+    exit('there is no field here');
+  sym := indexSymbol(t.idx, t.sym);
+  defPath := indexFileName(t.idx, sym^.file_);
+  if (indexLibraryDir(t.idx) <> '') and
+     (copy(defPath, 1, length(indexLibraryDir(t.idx))) = indexLibraryDir(t.idx)) then
+    exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  def := nil;
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    p := indexFileName(o^.idx, o^.file_);
+    doc := findDoc(p);
+    if (doc <> nil) and (doc^.text <> indexText(o^.idx, o^.file_)) then
+      exit('''' + baseName(p) + ''' has changes that do not parse; fix them first');
+    if o^.def then
+      def := o;
+  end;
+  if def = nil then
+    exit('the field''s declaration is not in the project');
+  defPath := indexFileName(def^.idx, def^.file_);
+  x := encapsulateField(indexText(def^.idx, def^.file_), def^.begin_, why);
+  if x = nil then
+    exit(why);
+  defFe := fileEdits(defPath, indexText(def^.idx, def^.file_));
+  for k := 0 to x^.edits.count - 1 do
+    listAdd(defFe^.edits, listGet(x^.edits, k));
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    if o^.def then
+      continue;
+    p := indexFileName(o^.idx, o^.file_);
+    inside := false;
+    if p = defPath then
+      for j := 0 to x^.inside.count - 1 do
+      begin
+        ed := PTextEdit(listGet(x^.inside, j));
+        if (ed^.b <= o^.begin_) and (o^.begin_ < ed^.e) then
+          inside := true;
+      end;
+    if inside then
+      nw := x^.field
+    else
+      nw := x^.prop;
+    if copy(indexText(o^.idx, o^.file_), o^.begin_ + 1, o^.end_ - o^.begin_) <> nw then
+    begin
+      fe := fileEdits(p, indexText(o^.idx, o^.file_));
+      listAdd(fe^.edits, newEdit(o^.begin_, o^.end_, nw));
+    end;
+  end;
+  for k := 0 to edits.count - 1 do
+  begin
+    fe := PFileEdits(listGet(edits, k));
+    for j := 1 to fe^.edits.count - 1 do
+    begin
+      q := j;
+      while (q > 0) and (PTextEdit(listGet(fe^.edits, q - 1))^.b > PTextEdit(listGet(fe^.edits, q))^.b) do
+      begin
+        tmp := listGet(fe^.edits, q);
+        listSet(fe^.edits, q, listGet(fe^.edits, q - 1));
+        listSet(fe^.edits, q - 1, tmp);
+        q := q - 1;
+      end;
+    end;
+    for j := 1 to fe^.edits.count - 1 do
+      if PTextEdit(listGet(fe^.edits, j))^.b < PTextEdit(listGet(fe^.edits, j - 1))^.e then
+        exit('the edits at ' + baseName(fe^.path) + ':' +
+             lineNumberOf(fe^.text, PTextEdit(listGet(fe^.edits, j))^.b) + ' overlap');
+    ntext := fe^.text;
+    for j := fe^.edits.count - 1 downto 0 do
+    begin
+      ed := PTextEdit(listGet(fe^.edits, j));
+      ntext := copy(ntext, 1, ed^.b) + ed^.newText + copy(ntext, ed^.e + 1, length(ntext));
+    end;
+    nt := PNewText(arenaAlloc(sizeof(TNewText)));
+    nt^.path := fe^.path;
+    nt^.text := ntext;
+    listAdd(newTexts, nt);
+  end;
+end;
+
+{ the edits as a resolved code action's workspace edit }
+procedure setEdit(params: PJVal; const edits: TPtrList);
+var
+  changes, lst, rg, ed, edit: PJVal;
+  j, i: longint;
+  fe: PFileEdits;
+  te: PTextEdit;
+begin
+  changes := jObj;
+  for j := 0 to edits.count - 1 do
+  begin
+    fe := PFileEdits(listGet(edits, j));
+    lst := jArr;
+    for i := 0 to fe^.edits.count - 1 do
+    begin
+      te := PTextEdit(listGet(fe^.edits, i));
+      rg := jObj;
+      jSet(rg, 'start', posJson(posOf(fe^.text, te^.b)));
+      jSet(rg, 'end', posJson(posOf(fe^.text, te^.e)));
+      ed := jObj;
+      jSet(ed, 'range', rg);
+      jSet(ed, 'newText', jStr(te^.newText));
+      jAdd(lst, ed);
+    end;
+    jSet(changes, pathToUri(fe^.path), lst);
+  end;
+  edit := jObj;
+  jSet(edit, 'changes', changes);
+  jSet(params, 'edit', edit);
+end;
+
+function resolveEncapsulation(params: PJVal; const uri: string; offset: longint): PJVal;
+var
+  edits, newTexts: TPtrList;
+  problem: string;
+  none: TPtrList;
+begin
+  problem := encapsulationEdits(uri, offset, edits, newTexts);
+  listInit(none);
+  if problem = '' then
+    problem := newErrorProblem(newTexts, none, 'encapsulating it');
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit(jNull);
+  end;
+  setEdit(params, edits);
+  resolveEncapsulation := params;
+end;
+
+{ the edits of file fp (PFileEdits in edits, kept by path), made if new }
+function editsOfFile(var edits: TPtrList; const fp, text: string): PFileEdits;
+var
+  i: longint;
+  f: PFileEdits;
+  tmp: pointer;
+begin
+  for i := 0 to edits.count - 1 do
+    if PFileEdits(listGet(edits, i))^.path = fp then
+      exit(PFileEdits(listGet(edits, i)));
+  f := PFileEdits(arenaAlloc(sizeof(TFileEdits)));
+  f^.path := fp;
+  f^.text := text;
+  listInit(f^.edits);
+  listAdd(edits, f);
+  i := edits.count - 1;
+  while (i > 0) and (PFileEdits(listGet(edits, i - 1))^.path > fp) do
+  begin
+    tmp := listGet(edits, i);
+    listSet(edits, i, listGet(edits, i - 1));
+    listSet(edits, i - 1, tmp);
+    i := i - 1;
+  end;
+  editsOfFile := f;
+end;
+
+{ each file's edits in order, and its new text (PNewText); or why not }
+function finishEdits(const edits: TPtrList; var newTexts: TPtrList): string;
+var
+  k, j, q: longint;
+  fe: PFileEdits;
+  ed: PTextEdit;
+  nt: PNewText;
+  tmp: pointer;
+  ntext: string;
+begin
+  finishEdits := '';
+  listInit(newTexts);
+  for k := 0 to edits.count - 1 do
+  begin
+    fe := PFileEdits(listGet(edits, k));
+    for j := 1 to fe^.edits.count - 1 do
+    begin
+      q := j;
+      while (q > 0) and (PTextEdit(listGet(fe^.edits, q - 1))^.b > PTextEdit(listGet(fe^.edits, q))^.b) do
+      begin
+        tmp := listGet(fe^.edits, q);
+        listSet(fe^.edits, q, listGet(fe^.edits, q - 1));
+        listSet(fe^.edits, q - 1, tmp);
+        q := q - 1;
+      end;
+    end;
+    for j := 1 to fe^.edits.count - 1 do
+      if PTextEdit(listGet(fe^.edits, j))^.b < PTextEdit(listGet(fe^.edits, j - 1))^.e then
+        exit('the edits at ' + baseName(fe^.path) + ':' +
+             lineNumberOf(fe^.text, PTextEdit(listGet(fe^.edits, j))^.b) + ' overlap');
+    ntext := fe^.text;
+    for j := fe^.edits.count - 1 downto 0 do
+    begin
+      ed := PTextEdit(listGet(fe^.edits, j));
+      ntext := copy(ntext, 1, ed^.b) + ed^.newText + copy(ntext, ed^.e + 1, length(ntext));
+    end;
+    nt := PNewText(arenaAlloc(sizeof(TNewText)));
+    nt^.path := fe^.path;
+    nt^.text := ntext;
+    listAdd(newTexts, nt);
+  end;
+end;
+
+{ make the routine at offset public or private (op), or move it to unitName
+  (move): the edits of each file (PFileEdits) and their new texts; or why
+  not. asName: the other unit's name as written. }
+function routineEdits(const uri: string; offset: longint; const op, unitName: string;
+                      var edits, newTexts: TPtrList; var asName: string): string;
+var
+  path, defPath, p, defText, why, used, srcName, destPath, destName, destText, ft, fu: string;
+  doc: PDoc;
+  t: TTarget;
+  sym, s2: PSymbol;
+  k, j, us, qb, srcFile: longint;
+  o: POccurrence;
+  names, uses_, es, srcEdits, destEdits, added: TPtrList;
+  sig: PSignature;
+  fe: PFileEdits;
+  ed: PTextEdit;
+  others, dup: boolean;
+  firstOther: string;
+  tmp: pointer;
+begin
+  routineEdits := '';
+  listInit(edits);
+  listInit(newTexts);
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit('the document is not open');
+  if not targetAt(uri, doc^.text, offset, t) or (indexSymbol(t.idx, t.sym)^.kind <> skRoutine) then
+    exit('there is no routine here');
+  sym := indexSymbol(t.idx, t.sym);
+  if (sym^.parent >= 0) and (indexSymbol(t.idx, sym^.parent)^.kind <> skUnit) and
+     (indexSymbol(t.idx, sym^.parent)^.kind <> skProgram) then
+    exit('a local routine cannot move');
+  defPath := indexFileName(t.idx, sym^.file_);
+  if (indexLibraryDir(t.idx) <> '') and
+     (copy(defPath, 1, length(indexLibraryDir(t.idx))) = indexLibraryDir(t.idx)) then
+    exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    p := indexFileName(o^.idx, o^.file_);
+    doc := findDoc(p);
+    if (doc <> nil) and (doc^.text <> indexText(o^.idx, o^.file_)) then
+      exit('''' + baseName(p) + ''' has changes that do not parse; fix them first');
+  end;
+  defText := indexText(t.idx, sym^.file_);
+  listInit(names);
+  listInit(uses_);
+  others := false;
+  firstOther := '';
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    p := indexFileName(o^.idx, o^.file_);
+    if p <> defPath then
+    begin
+      if not others or (p < firstOther) then
+        firstOther := p;
+      others := true;
+      continue;
+    end;
+    sig := signatureAt(defText, o^.begin_);
+    if (sig <> nil) and (sig^.nameB = o^.begin_) then
+    begin
+      dup := false;
+      for j := 0 to names.count - 1 do
+        if PTextEdit(listGet(names, j))^.b = o^.begin_ then
+          dup := true;
+      if not dup then
+      begin
+        listAdd(names, newEdit(o^.begin_, o^.begin_, ''));
+        j := names.count - 1;
+        while (j > 0) and (PTextEdit(listGet(names, j - 1))^.b > PTextEdit(listGet(names, j))^.b) do
+        begin
+          tmp := listGet(names, j);
+          listSet(names, j, listGet(names, j - 1));
+          listSet(names, j - 1, tmp);
+          j := j - 1;
+        end;
+      end;
+    end
+    else
+      listAdd(uses_, newEdit(o^.begin_, o^.begin_, ''));
+  end;
+  why := '';
+  if (op = 'public') or (op = 'private') then
+  begin
+    if (op = 'private') and others then
+      exit('''' + sym^.name + ''' is used in ' + baseName(firstOther) + ', which could not see it then');
+    if not changeVisibility(defText, names, uses_, op = 'public', es, why) then
+      exit(why);
+    fe := editsOfFile(edits, defPath, defText);
+    for k := 0 to es.count - 1 do
+      listAdd(fe^.edits, listGet(es, k));
+  end
+  else
+  begin
+    used := usedUnits(defText);
+    if pos('|' + lowerStr(unitName) + '|', used) = 0 then
+      exit('the file does not use unit ''' + unitName + '''');
+    us := -1;
+    srcName := '';
+    for k := 0 to indexNumSymbols(t.idx) - 1 do
+    begin
+      s2 := indexSymbol(t.idx, k);
+      if (s2^.kind = skUnit) and (lowerStr(s2^.name) = lowerStr(unitName)) then
+        us := k;
+      if ((s2^.kind = skUnit) or (s2^.kind = skProgram)) and (s2^.file_ = sym^.file_) then
+        srcName := s2^.name;
+    end;
+    if us < 0 then
+      exit('unit ''' + unitName + ''' has not been analysed');
+    destPath := indexFileName(t.idx, indexSymbol(t.idx, us)^.file_);
+    destName := indexSymbol(t.idx, us)^.name;
+    asName := destName;
+    if destPath = defPath then
+      exit('the routine is in that unit');
+    if (indexLibraryDir(t.idx) <> '') and
+       (copy(destPath, 1, length(indexLibraryDir(t.idx))) = indexLibraryDir(t.idx)) then
+      exit('unit ''' + destName + ''' is in p3''s unit library, which a project does not edit');
+    doc := findDoc(destPath);
+    destText := indexText(t.idx, indexSymbol(t.idx, us)^.file_);
+    if (doc <> nil) and (doc^.text <> destText) then
+      exit('''' + baseName(destPath) + ''' has changes that do not parse; fix them first');
+    if not moveRoutine(defText, names, destText, srcEdits, destEdits, why) then
+      exit(why);
+    fe := editsOfFile(edits, defPath, defText);
+    for k := 0 to srcEdits.count - 1 do
+      listAdd(fe^.edits, listGet(srcEdits, k));
+    fe := editsOfFile(edits, destPath, destText);
+    for k := 0 to destEdits.count - 1 do
+      listAdd(fe^.edits, listGet(destEdits, k));
+    { its uses elsewhere: unit.name qualified with the other unit, which
+      their files use }
+    listInit(added);
+    for k := 0 to t.occs.count - 1 do
+    begin
+      o := POccurrence(listGet(t.occs, k));
+      p := indexFileName(o^.idx, o^.file_);
+      if p = defPath then
+        continue;
+      ft := indexText(o^.idx, o^.file_);
+      if (o^.begin_ > 1) and (ft[o^.begin_] = '.') then
+      begin
+        qb := o^.begin_ - 1;
+        while (qb > 0) and isWordCh(ft[qb]) do
+          qb := qb - 1;
+        if lowerStr(copy(ft, qb + 1, o^.begin_ - 1 - qb)) = lowerStr(srcName) then
+        begin
+          fe := editsOfFile(edits, p, ft);
+          listAdd(fe^.edits, newEdit(qb, o^.begin_ - 1, destName));
+        end;
+      end;
+      dup := false;
+      for j := 0 to added.count - 1 do
+        if nameStr(PName(listGet(added, j))) = p then
+          dup := true;
+      if (p <> destPath) and not dup then
+      begin
+        listAdd(added, intern(p));
+        fu := usedUnits(ft);
+        if pos('|' + lowerStr(destName) + '|', fu) = 0 then
+        begin
+          ed := addToUses(ft, o^.begin_, destName);
+          if ed <> nil then
+          begin
+            fe := editsOfFile(edits, p, ft);
+            listAdd(fe^.edits, ed);
+          end;
+        end;
+      end;
+    end;
+  end;
+  routineEdits := finishEdits(edits, newTexts);
+end;
+
+function resolveRoutine(params: PJVal; const uri: string; offset: longint; const op, unitName: string): PJVal;
+var
+  edits, newTexts, none: TPtrList;
+  problem, asName: string;
+begin
+  problem := routineEdits(uri, offset, op, unitName, edits, newTexts, asName);
+  listInit(none);
+  if problem = '' then
+  begin
+    if op = 'move' then
+      problem := newErrorProblem(newTexts, none, 'moving it')
+    else
+      problem := newErrorProblem(newTexts, none, 'the change');
+  end;
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit(jNull);
+  end;
+  setEdit(params, edits);
+  resolveRoutine := params;
+end;
+
+function resolveCodeAction(params: PJVal): PJVal;
+var
+  d, changes, lst, rg, ed, edit: PJVal;
+  title, uri, problem: string;
+  changes_, edits, newTexts: TPtrList;
+  k, j, i: longint;
+  c: PSigChange;
+  fe: PFileEdits;
+  te: PTextEdit;
+begin
+  resolveCodeAction := params;
+  d := jGet(params, 'data');
+  title := jAsString(jGet(params, 'title'), '');
+  if not jIsKind(d, jkObject) or not jIsKind(jGet(d, 'uri'), jkString) or
+     not jIsKind(jGet(d, 'offset'), jkInt) or (title = '') then
+    exit;
+  uri := jAsString(jGet(d, 'uri'), '');
+  if jAsString(jGet(d, 'op'), '') = 'encapsulate' then
+    exit(resolveEncapsulation(params, uri, jAsInt(jGet(d, 'offset'), 0)));
+  if (jAsString(jGet(d, 'op'), '') = 'public') or (jAsString(jGet(d, 'op'), '') = 'private') or
+     (jAsString(jGet(d, 'op'), '') = 'move') then
+    exit(resolveRoutine(params, uri, jAsInt(jGet(d, 'offset'), 0), jAsString(jGet(d, 'op'), ''),
+                        jAsString(jGet(d, 'unit'), '')));
+  if jIsKind(jGet(d, 'op'), jkString) then { extract procedure or variable, inline variable }
+    exit(resolveExtraction(params, uri, jAsInt(jGet(d, 'offset'), 0),
+                           jAsInt(jGet(d, 'end'), jAsInt(jGet(d, 'offset'), 0)), jAsString(jGet(d, 'op'), '')));
+  signatureChanges(uri, jAsInt(jGet(d, 'offset'), 0), changes_);
+  for k := 0 to changes_.count - 1 do
+  begin
+    c := PSigChange(listGet(changes_, k));
+    if c^.title <> title then
+      continue;
+    problem := signatureEdits(c, edits, newTexts);
+    if (problem = '') and (newTexts.count = 0) then
+      problem := 'there is nothing to change';
+    if problem = '' then
+      problem := newErrorProblem(newTexts, c^.placeholders, 'the change');
+    if problem <> '' then
+    begin
+      requestError := problem;
+      exit(jNull);
+    end;
+    changes := jObj;
+    for j := 0 to edits.count - 1 do
+    begin
+      fe := PFileEdits(listGet(edits, j));
+      lst := jArr;
+      for i := 0 to fe^.edits.count - 1 do
+      begin
+        te := PTextEdit(listGet(fe^.edits, i));
+        rg := jObj;
+        jSet(rg, 'start', posJson(posOf(fe^.text, te^.b)));
+        jSet(rg, 'end', posJson(posOf(fe^.text, te^.e)));
+        ed := jObj;
+        jSet(ed, 'range', rg);
+        jSet(ed, 'newText', jStr(te^.newText));
+        jAdd(lst, ed);
+      end;
+      jSet(changes, pathToUri(fe^.path), lst);
+    end;
+    edit := jObj;
+    jSet(edit, 'changes', changes);
+    jSet(params, 'edit', edit);
+    exit(params);
+  end;
+  requestError := 'the code has changed: ask for the action again';
+  resolveCodeAction := jNull;
 end;
 
 function workspaceSymbols(params: PJVal): PJVal;
@@ -3224,15 +4851,121 @@ begin
   end;
 end;
 
+{ the text of a unit: the editor's if it is open, else the file's }
+function unitText(const path: string; var tx: string): boolean;
+var
+  doc: PDoc;
+  data: PCharArray;
+  len: int64;
+  j: longint;
+begin
+  unitText := false;
+  doc := findDoc(path);
+  if doc <> nil then
+    tx := doc^.text
+  else
+  begin
+    if not sysIsRegularFile(path) or not sysReadFile(path, data, len) then
+      exit;
+    setlength(tx, len);
+    for j := 1 to len do
+      tx[j] := data^[j - 1];
+  end;
+  unitText := true;
+end;
+
+{ the names of a usedUnits answer, '|a|b|', added to names (unless seen,
+  at most 64 in all) }
+procedure addUsedNames(const used: string; var names: TPtrList);
+var
+  k, start, q: longint;
+  n: string;
+  seen: boolean;
+begin
+  start := 2;
+  for k := 2 to length(used) do
+    if used[k] = '|' then
+    begin
+      n := copy(used, start, k - start);
+      start := k + 1;
+      seen := false;
+      for q := 0 to names.count - 1 do
+        if nameStr(PName(listGet(names, q))) = n then
+          seen := true;
+      if not seen and (names.count < 64) then
+        listAdd(names, intern(n));
+    end;
+end;
+
+{ the texts (PUnitText) of the units file_ (its text t) uses, and of those
+  they use, and so on (at most 64), in the order their uses clauses name them }
+procedure usedUnitTexts(const file_, t: string; var texts: TPtrList);
+var
+  units, names: TPtrList;
+  k, q: longint;
+  u, found: PUnitInfo;
+  tx: string;
+  ut: PUnitText;
+begin
+  listInit(texts);
+  unitsFor(file_, units);
+  listInit(names);
+  addUsedNames(usedUnits(t), names);
+  k := 0;
+  while k < names.count do
+  begin
+    found := nil;
+    for q := 0 to units.count - 1 do
+    begin
+      u := PUnitInfo(listGet(units, q));
+      if (found = nil) and (lowerStr(u^.ui^.name) = nameStr(PName(listGet(names, k)))) then
+        found := u;
+    end;
+    if (found <> nil) and unitText(found^.path, tx) then
+    begin
+      addUsedNames(usedUnits(tx), names);
+      ut := PUnitText(arenaAlloc(sizeof(TUnitText)));
+      ut^.text := tx;
+      listAdd(texts, ut);
+    end;
+    k := k + 1;
+  end;
+end;
+
 { Quick fixes: from the diagnostics the client sends back (their messages),
-  over the text as it is. Each is one edit to the file. }
+  over the text as it is. Each is one edit to the file. Class completion
+  (pcrefactor), from the type or method body at the range, or as a quick fix. }
 function codeActions(params: PJVal): PJVal;
 var
-  res, td, ctx, diags, dv, rg, dm, act, edit, ch_, chs, ds: PJVal;
-  path, uri, t, msg, name, rest, line_, tl: string;
+  res, td, ctx, diags, dv, rg, dm, act, edit, ch_, chs, ds, only, kept: PJVal;
+  path, uri, t, msg, name, rest, line_, tl, completed, kind: string;
   doc: PDoc;
-  i, q, endq, ms, k, lb, le, atOff: longint;
+  i, q, endq, ms, k, lb, le, atOff, nDiags, nFound: longint;
   b, e, at: TPosition;
+  keep: boolean;
+  lead, used: string;
+  units, ranges, uses_, orgEdits: TPtrList;
+  u: PUnitInfo;
+  te: PTextEdit;
+  found: array[0..4] of string;
+  idx: PSymbolIndex;
+  fileNo, impl, f: longint;
+  words, byFile: TIntMap;
+  ref: PReference;
+  inUses: boolean;
+  fl: PLongintCell;
+  uu: PUnitUse;
+  lst: PJVal;
+  implemented: string; { the titles offered, '|' between }
+  sigs: TPtrList;      { PSigChange }
+  ex: PExtraction;
+  encEdits, encTexts: TPtrList;
+  rt: TTarget;
+  rname, asName, usedList, uname: string;
+  ui, uj: longint;
+  a3, d3: PJVal;
+  others: TPtrList;    { PUnitText }
+  othersRead: boolean;
 
   function posIn(p: PJVal): TPosition;
   var
@@ -3272,9 +5005,125 @@ var
     jAdd(res, a2);
   end;
 
+  { class completion: its edits, in one action; once for each type }
+  procedure implementations(at: longint; diag: PJVal);
+  var
+    acts: TPtrList;
+    a2, lst, ed, rr, cs: PJVal;
+    j, q: longint;
+    te: PTextEdit;
+    im: PImplementation;
+  begin
+    if not inClassDecl(t, at) then
+      exit;
+    if not othersRead then
+    begin
+      usedUnitTexts(keyOf(path), t, others);
+      othersRead := true;
+    end;
+    implementAt(t, at, others, acts);
+    for q := 0 to acts.count - 1 do
+    begin
+      im := PImplementation(listGet(acts, q));
+      if (diag <> nil) and (copy(im^.title, 1, 19) <> 'Implement interface') then
+        continue;
+      if pos('|' + im^.title + '|', implemented) > 0 then
+        continue;
+      implemented := implemented + im^.title + '|';
+      lst := jArr;
+      for j := 0 to im^.edits.count - 1 do
+      begin
+        te := PTextEdit(listGet(im^.edits, j));
+        ed := jObj;
+        rr := jObj;
+        jSet(rr, 'start', posJson(posOf(t, te^.b)));
+        jSet(rr, 'end', posJson(posOf(t, te^.e)));
+        jSet(ed, 'range', rr);
+        jSet(ed, 'newText', jStr(te^.newText));
+        jAdd(lst, ed);
+      end;
+      cs := jObj;
+      jSet(cs, uri, lst);
+      a2 := jObj;
+      jSet(a2, 'title', jStr(im^.title));
+      if diag <> nil then
+      begin
+        jSet(a2, 'kind', jStr('quickfix'));
+        ds := jArr;
+        jAdd(ds, diag);
+        jSet(a2, 'diagnostics', ds);
+      end
+      else
+        jSet(a2, 'kind', jStr('refactor.rewrite'));
+      rr := jObj;
+      jSet(rr, 'changes', cs);
+      jSet(a2, 'edit', rr);
+      jAdd(res, a2);
+    end;
+  end;
+
+  procedure offerRefactor(const title, kind, op: string; ob, oe: longint);
+  var
+    a2, dt: PJVal;
+  begin
+    a2 := jObj;
+    jSet(a2, 'title', jStr(title));
+    jSet(a2, 'kind', jStr(kind));
+    dt := jObj;
+    jSet(dt, 'uri', jStr(uri));
+    jSet(dt, 'op', jStr(op));
+    jSet(dt, 'offset', jInt(ob));
+    jSet(dt, 'end', jInt(oe));
+    jSet(a2, 'data', dt);
+    jAdd(res, a2);
+  end;
+
+  procedure completion(cc: PClassCompletion; diag: PJVal);
+  var
+    a2, lst, ed, rr, cs: PJVal;
+    j: longint;
+    te: PTextEdit;
+  begin
+    if cc = nil then
+      exit;
+    if pos('|' + lowerStr(cc^.className) + '|', completed) > 0 then
+      exit;
+    completed := completed + lowerStr(cc^.className) + '|';
+    lst := jArr;
+    for j := 0 to cc^.edits.count - 1 do
+    begin
+      te := PTextEdit(listGet(cc^.edits, j));
+      ed := jObj;
+      rr := jObj;
+      jSet(rr, 'start', posJson(posOf(t, te^.b)));
+      jSet(rr, 'end', posJson(posOf(t, te^.e)));
+      jSet(ed, 'range', rr);
+      jSet(ed, 'newText', jStr(te^.newText));
+      jAdd(lst, ed);
+    end;
+    cs := jObj;
+    jSet(cs, uri, lst);
+    a2 := jObj;
+    jSet(a2, 'title', jStr('Complete class ''' + cc^.className + ''''));
+    if diag <> nil then
+    begin
+      jSet(a2, 'kind', jStr('quickfix'));
+      ds := jArr;
+      jAdd(ds, diag);
+      jSet(a2, 'diagnostics', ds);
+    end
+    else
+      jSet(a2, 'kind', jStr('refactor.rewrite'));
+    rr := jObj;
+    jSet(rr, 'changes', cs);
+    jSet(a2, 'edit', rr);
+    jAdd(res, a2);
+  end;
+
 begin
   res := jArr;
   codeActions := res;
+  completed := '|';
   td := jGet(params, 'textDocument');
   ctx := jGet(params, 'context');
   if not jIsKind(td, jkObject) or not jIsKind(ctx, jkObject) then
@@ -3286,10 +5135,13 @@ begin
     exit;
   doc := findDoc(keyOf(path));
   diags := jGet(ctx, 'diagnostics');
-  if (doc = nil) or not jIsKind(diags, jkArray) then
+  if doc = nil then
     exit;
   t := doc^.text;
-  for i := 0 to jCount(diags) - 1 do
+  nDiags := 0;
+  if jIsKind(diags, jkArray) then
+    nDiags := jCount(diags);
+  for i := 0 to nDiags - 1 do
   begin
     dv := PJVal(listGet(diags^.items, i));
     rg := jGet(dv, 'range');
@@ -3299,6 +5151,62 @@ begin
     b := posIn(jGet(rg, 'start'));
     e := posIn(jGet(rg, 'end'));
     msg := jAsString(jGet(dv, 'message'), '');
+    { "method 'C.M' is declared but never implemented", "class 'C' has no method 'M'" }
+    if (copy(msg, 1, 8) = 'method ''') and (length(msg) > 43) and
+       (copy(msg, length(msg) - 34, 35) = ''' is declared but never implemented') then
+    begin
+      rest := copy(msg, 9, length(msg) - 43);
+      q := length(rest);
+      while (q > 0) and (rest[q] <> '.') do
+        q := q - 1;
+      if q > 0 then
+        completion(completeClassNamed(t, copy(rest, 1, q - 1)), dv);
+    end;
+    if (copy(msg, 1, 7) = 'class ''') and (findText(msg, ''' has no method ''', 0) >= 0) then
+    begin
+      rest := copy(msg, 8, length(msg));
+      completion(completeClassNamed(t, copy(rest, 1, findChar(rest, '''', 0))), dv);
+    end;
+    { "use of undeclared identifier 'X'", "unknown type name 'X'": the units
+      that declare it, added to uses }
+    lead := '';
+    if copy(msg, 1, 30) = 'use of undeclared identifier ''' then
+      lead := 'use of undeclared identifier '''
+    else if copy(msg, 1, 19) = 'unknown type name ''' then
+      lead := 'unknown type name ''';
+    if lead <> '' then
+    begin
+      rest := copy(msg, length(lead) + 1, length(msg));
+      endq := findChar(rest, '''', 0);
+      if endq >= 0 then
+        rest := copy(rest, 1, endq);
+      name := lowerStr(rest);
+      used := usedUnits(t);
+      unitsFor(keyOf(path), units);
+      nFound := 0;
+      for k := 0 to units.count - 1 do
+      begin
+        u := PUnitInfo(listGet(units, k));
+        if (pos('|' + name + '|', u^.lower) > 0) and
+           (pos('|' + lowerStr(u^.ui^.name) + '|', used) = 0) then
+        begin
+          if nFound < 5 then
+            found[nFound] := u^.ui^.name;
+          nFound := nFound + 1;
+        end;
+      end;
+      atOff := 0;
+      if length(t) > 0 then
+        atOff := offsetAt(PCharArray(@t[1]), length(t), b, utf16);
+      for k := 0 to nFound - 1 do
+        if k < 5 then
+        begin
+          te := addToUses(t, atOff, found[k]);
+          if te <> nil then
+            action('Add ''' + found[k] + ''' to uses', dv, posOf(t, te^.b), posOf(t, te^.e),
+                   te^.newText, nFound = 1);
+        end;
+    end;
     { "...; did you mean 'name'?" }
     q := findText(msg, 'did you mean ''', 0);
     if q >= 0 then
@@ -3396,11 +5304,213 @@ begin
       end;
     end;
   end;
+  { organise uses: from what the analysis saw (the text unchanged since) and
+    the words of the text }
+  idx := indexFor(keyOf(path), fileNo);
+  if (idx <> nil) and (fileNo >= 0) and (indexText(idx, fileNo) = t) then
+  begin
+    used := usedUnits(t);
+    wordsUsed(t, words);
+    usesRanges(t, ranges);
+    impl := implementationAt(t);
+    mapInit(byFile);
+    for k := 0 to idx^.refs.count - 1 do
+    begin
+      ref := PReference(listGet(idx^.refs, k));
+      if (ref^.file_ <> fileNo) or (ref^.sym < 0) or (ref^.sym >= indexNumSymbols(idx)) then
+        continue;
+      inUses := false;
+      for q := 0 to ranges.count - 1 do
+        if (PTextEdit(listGet(ranges, q))^.b <= ref^.begin_) and
+           (ref^.begin_ < PTextEdit(listGet(ranges, q))^.e) then
+          inUses := true;
+      if inUses then
+        continue;
+      fl := PLongintCell(mapGet(byFile, indexSymbol(idx, ref^.sym)^.file_ + 1));
+      if fl = nil then
+      begin
+        fl := PLongintCell(arenaAlloc(sizeof(longint)));
+        fl^ := 0;
+        mapPut(byFile, indexSymbol(idx, ref^.sym)^.file_ + 1, fl);
+      end;
+      if (impl < 0) or (ref^.begin_ < impl) then
+        fl^ := fl^ or 1
+      else
+        fl^ := fl^ or 2;
+    end;
+    unitsFor(keyOf(path), units);
+    listInit(uses_);
+    for k := 0 to units.count - 1 do
+    begin
+      u := PUnitInfo(listGet(units, k));
+      name := lowerStr(u^.ui^.name);
+      f := indexFileOf(idx, u^.path);
+      if (f < 0) or (pos('|' + name + '|', used) = 0) then
+        continue; { (a unit the analysis did not read: as it is) }
+      uu := PUnitUse(arenaAlloc(sizeof(TUnitUse)));
+      uu^.name := name;
+      uu^.keep := u^.keep;
+      uu^.names := u^.lowerNames;
+      uu^.where := 0;
+      fl := PLongintCell(mapGet(byFile, f + 1));
+      if fl <> nil then
+        uu^.where := fl^;
+      for q := 0 to u^.lowerNames.count - 1 do
+        uu^.where := uu^.where or wordFlags(words, nameStr(PName(listGet(u^.lowerNames, q))));
+      uu^.where := uu^.where or wordFlags(words, name);
+      listAdd(uses_, uu);
+    end;
+    organiseUses(t, uses_, orgEdits);
+    if orgEdits.count > 0 then
+    begin
+      lst := jArr;
+      for k := 0 to orgEdits.count - 1 do
+      begin
+        te := PTextEdit(listGet(orgEdits, k));
+        edit := jObj;
+        rg := jObj;
+        jSet(rg, 'start', posJson(posOf(t, te^.b)));
+        jSet(rg, 'end', posJson(posOf(t, te^.e)));
+        jSet(edit, 'range', rg);
+        jSet(edit, 'newText', jStr(te^.newText));
+        jAdd(lst, edit);
+      end;
+      chs := jObj;
+      jSet(chs, uri, lst);
+      edit := jObj;
+      jSet(edit, 'changes', chs);
+      act := jObj;
+      jSet(act, 'title', jStr('Organise uses'));
+      jSet(act, 'kind', jStr('source.organizeImports'));
+      jSet(act, 'edit', edit);
+      jAdd(res, act);
+    end;
+  end;
+  { from the type declaration, or a method body, at the start of the range }
+  rg := jGet(params, 'range');
+  if jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and (length(t) > 0) then
+  begin
+    b := posIn(jGet(rg, 'start'));
+    completion(completeClassAt(t, offsetAt(PCharArray(@t[1]), length(t), b, utf16)), nil);
+  end;
+  { implement an interface, override a virtual method: the class there (a
+    quick fix for an interface's methods not implemented) }
+  implemented := '|';
+  othersRead := false;
+  for i := 0 to nDiags - 1 do
+  begin
+    dv := PJVal(listGet(diags^.items, i));
+    msg := jAsString(jGet(dv, 'message'), '');
+    if (copy(msg, 1, 7) = 'class ''') and (pos(''' does not implement ''', msg) > 0) and
+       jIsKind(jGet(dv, 'range'), jkObject) and jIsKind(jGet(jGet(dv, 'range'), 'start'), jkObject) and
+       (length(t) > 0) then
+      implementations(offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(jGet(dv, 'range'), 'start')), utf16), dv);
+  end;
+  rg := jGet(params, 'range');
+  if jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and (length(t) > 0) then
+    implementations(offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'start')), utf16), nil);
+  { change signature, at a heading's parameter or name: the edits when chosen }
+  rg := jGet(params, 'range');
+  if resolveEdits and jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and (length(t) > 0) then
+  begin
+    atOff := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'start')), utf16);
+    signatureChanges(uri, atOff, sigs);
+    for k := 0 to sigs.count - 1 do
+    begin
+      act := jObj;
+      jSet(act, 'title', jStr(PSigChange(listGet(sigs, k))^.title));
+      jSet(act, 'kind', jStr('refactor.rewrite'));
+      edit := jObj;
+      jSet(edit, 'uri', jStr(uri));
+      jSet(edit, 'offset', jInt(atOff));
+      jSet(act, 'data', edit);
+      jAdd(res, act);
+    end;
+  end;
+  { extract procedure, from the statements selected: the edits when chosen }
+  rg := jGet(params, 'range');
+  if resolveEdits and jIsKind(rg, jkObject) and jIsKind(jGet(rg, 'start'), jkObject) and
+     jIsKind(jGet(rg, 'end'), jkObject) and (length(t) > 0) then
+  begin
+    lb := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'start')), utf16);
+    le := offsetAt(PCharArray(@t[1]), length(t), posIn(jGet(rg, 'end')), utf16);
+    if (lb < le) and (extractProcedure(t, lb, le, msg) <> nil) then
+      offerRefactor('Extract procedure', 'refactor.extract', 'procedure', lb, le);
+    if (lb < le) and (extractVariable(t, lb, le, msg) <> nil) then
+      offerRefactor('Extract variable', 'refactor.extract', 'variable', lb, le);
+    if lb = le then
+    begin
+      ex := inlineAt(uri, lb, msg);
+      if ex <> nil then
+        offerRefactor('Inline variable ''' + ex^.name + '''', 'refactor.inline', 'inline', lb, lb);
+      if withAt(uri, lb, msg) <> nil then
+        offerRefactor('Remove with', 'refactor.rewrite', 'with', lb, lb);
+      if encapsulationEdits(uri, lb, encEdits, encTexts) = '' then
+        offerRefactor('Encapsulate field', 'refactor.rewrite', 'encapsulate', lb, lb);
+      { a unit's routine: public, private, or to a unit its file uses }
+      if targetAt(uri, t, lb, rt) and (indexSymbol(rt.idx, rt.sym)^.kind = skRoutine) then
+      begin
+        rname := indexSymbol(rt.idx, rt.sym)^.name;
+        if routineEdits(uri, lb, 'public', '', encEdits, encTexts, asName) = '' then
+          offerRefactor('Make ''' + rname + ''' public', 'refactor.rewrite', 'public', lb, lb);
+        if routineEdits(uri, lb, 'private', '', encEdits, encTexts, asName) = '' then
+          offerRefactor('Make ''' + rname + ''' private', 'refactor.rewrite', 'private', lb, lb);
+        usedList := usedUnits(indexText(rt.idx, indexSymbol(rt.idx, rt.sym)^.file_));
+        ui := 2;
+        while ui <= length(usedList) do
+        begin
+          uj := ui;
+          while (uj <= length(usedList)) and (usedList[uj] <> '|') do
+            uj := uj + 1;
+          uname := copy(usedList, ui, uj - ui);
+          ui := uj + 1;
+          if uname = '' then
+            continue;
+          asName := '';
+          if routineEdits(uri, lb, 'move', uname, encEdits, encTexts, asName) = '' then
+          begin
+            a3 := jObj;
+            jSet(a3, 'title', jStr('Move ''' + rname + ''' to unit ''' + asName + ''''));
+            jSet(a3, 'kind', jStr('refactor.rewrite'));
+            d3 := jObj;
+            jSet(d3, 'uri', jStr(uri));
+            jSet(d3, 'op', jStr('move'));
+            jSet(d3, 'unit', jStr(asName));
+            jSet(d3, 'offset', jInt(lb));
+            jSet(d3, 'end', jInt(lb));
+            jSet(a3, 'data', d3);
+            jAdd(res, a3);
+          end;
+        end;
+      end;
+    end;
+  end;
+  { what the client asked for (context.only): a kind or its subkinds }
+  only := jGet(ctx, 'only');
+  if jIsKind(only, jkArray) then
+  begin
+    kept := jArr;
+    for i := 0 to jCount(res) - 1 do
+    begin
+      act := PJVal(listGet(res^.items, i));
+      kind := jAsString(jGet(act, 'kind'), '');
+      keep := false;
+      for k := 0 to jCount(only) - 1 do
+      begin
+        name := jAsString(PJVal(listGet(only^.items, k)), '');
+        if (kind = name) or (copy(kind, 1, length(name) + 1) = name + '.') then
+          keep := true;
+      end;
+      if keep then
+        jAdd(kept, act);
+    end;
+    codeActions := kept;
+  end;
 end;
 
 function initializeResult(params: PJVal): PJVal;
 var
-  caps, general, encs, io, res, c, sync, save, info: PJVal;
+  caps, general, encs, io, res, c, sync, save, info, pat, opts, flt, flts: PJVal;
   i: longint;
   chosen: string;
 begin
@@ -3416,6 +5526,19 @@ begin
         chosen := 'utf-8';
         utf16 := false;
       end;
+  { code actions whose edit the client asks for when one is chosen }
+  encs := jGet(jGet(jGet(jGet(jGet(params, 'capabilities'), 'textDocument'), 'codeAction'),
+                    'resolveSupport'), 'properties');
+  if jIsKind(encs, jkArray) then
+    for i := 0 to jCount(encs) - 1 do
+      if jAsString(PJVal(listGet(encs^.items, i)), '') = 'edit' then
+        resolveEdits := true;
+  { renaming a unit renames its file, if the client can (a RenameFile operation) }
+  encs := jGet(jGet(jGet(params, 'capabilities'), 'workspace'), 'workspaceEdit');
+  if jAsBool(jGet(encs, 'documentChanges'), false) and jIsKind(jGet(encs, 'resourceOperations'), jkArray) then
+    for i := 0 to jCount(jGet(encs, 'resourceOperations')) - 1 do
+      if jAsString(PJVal(listGet(jGet(encs, 'resourceOperations')^.items, i)), '') = 'rename' then
+        renameFiles := true;
   encs := jGet(params, 'workspaceFolders');
   if jIsKind(encs, jkArray) then
     for i := 0 to jCount(encs) - 1 do
@@ -3442,11 +5565,34 @@ begin
   jSet(c, 'prepareProvider', jBool(true));
   jSet(caps, 'renameProvider', c);
   jSet(caps, 'workspaceSymbolProvider', jBool(true));
+  { a unit's file renamed: workspace/willRenameFiles }
+  pat := jObj;
+  jSet(pat, 'glob', jStr('**/*.{pas,pp}'));
+  opts := jObj;
+  jSet(opts, 'ignoreCase', jBool(true));
+  jSet(pat, 'options', opts);
+  flt := jObj;
+  jSet(flt, 'scheme', jStr('file'));
+  jSet(flt, 'pattern', pat);
+  flts := jArr;
+  jAdd(flts, flt);
+  opts := jObj;
+  jSet(opts, 'filters', flts);
+  flt := jObj;
+  jSet(flt, 'willRename', opts);
+  opts := jObj;
+  jSet(opts, 'fileOperations', flt);
+  jSet(caps, 'workspace', opts);
   jSet(caps, 'foldingRangeProvider', jBool(true));
   jSet(caps, 'inlayHintProvider', jBool(true));
   c := jObj;
   jSet(c, 'codeActionKinds', jArr);
   jAdd(jGet(c, 'codeActionKinds'), jStr('quickfix'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.extract'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.inline'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('refactor.rewrite'));
+  jAdd(jGet(c, 'codeActionKinds'), jStr('source.organizeImports'));
+  jSet(c, 'resolveProvider', jBool(true));
   jSet(caps, 'codeActionProvider', c);
   c := jObj;
   jSet(c, 'legend', semanticTokensLegend);
@@ -3639,7 +5785,7 @@ begin
   end;
   if (method = 'textDocument/references') or (method = 'textDocument/documentHighlight') or
      (method = 'textDocument/prepareRename') or (method = 'textDocument/rename') or
-     (method = 'workspace/symbol') then
+     (method = 'workspace/symbol') or (method = 'workspace/willRenameFiles') then
   begin
     if id = nil then
       exit;
@@ -3655,8 +5801,25 @@ begin
       settings := prepareRename(params)
     else if method = 'textDocument/rename' then
       settings := rename(params)
+    else if method = 'workspace/willRenameFiles' then
+      settings := willRenameFiles(params)
     else
       settings := workspaceSymbols(params);
+    if requestError <> '' then
+      replyError(id, -32803, requestError)
+    else
+      reply(id, settings);
+    exit;
+  end;
+  if method = 'codeAction/resolve' then
+  begin
+    if id = nil then
+      exit;
+    if dirty then
+      analyseAll;
+    analyseProjects;
+    requestError := '';
+    settings := resolveCodeAction(params);
     if requestError <> '' then
       replyError(id, -32803, requestError)
     else

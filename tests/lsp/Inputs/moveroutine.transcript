@@ -1,0 +1,23 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/geometry.pas", "languageId": "p3", "version": 1, "text": "unit geometry;\n\ninterface\n\nfunction Area(w, h: longint): longint;\n\nimplementation\n\nfunction Area(w, h: longint): longint;\nbegin\n  Area := w * h;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/shapes.pas", "languageId": "p3", "version": 1, "text": "unit shapes;\n\ninterface\n\nuses geometry;\n\nfunction Half(n: longint): longint;\nfunction Square(s: longint): longint;\nfunction Cube(s: longint): longint;\nfunction Third(n: longint): longint;\n\nimplementation\n\n{ twice a number }\nfunction Twice(n: longint): longint;\nbegin\n  Twice := n * 2;\nend;\n\nfunction Square(s: longint): longint;\nbegin\n  Square := Area(s, s) + Half(Twice(0));\nend;\n\nfunction Half(n: longint): longint;\nbegin\n  Half := n div 2;\nend;\n\nfunction Cube(s: longint): longint;\nbegin\n  Cube := Square(s) * s;\nend;\n\nfunction Third(n: longint): longint;\nbegin\n  Third := n div 3;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses shapes;\n\nbegin\n  writeln(Square(3), shapes.Cube(2), shapes.Third(9));\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 on Twice (only in the implementation): make it public, or move it to geometry
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/shapes.pas"}, "range": {"start": {"line": 14, "character": 10}, "end": {"line": 14, "character": 10}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+# 3 make Twice public: its heading before implementation
+{"jsonrpc": "2.0", "id": 3, "method": "codeAction/resolve", "params": {"title": "Make 'Twice' public", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "public", "offset": 234, "end": 234}}}
+# 4 make Half private: Square uses it above its body, so a forward declaration
+{"jsonrpc": "2.0", "id": 4, "method": "codeAction/resolve", "params": {"title": "Make 'Half' private", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "private", "offset": 51, "end": 51}}}
+# 5 make Cube private: prog.pas uses it
+{"jsonrpc": "2.0", "id": 5, "method": "codeAction/resolve", "params": {"title": "Make 'Cube' private", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "private", "offset": 125, "end": 125}}}
+# 6 move Twice to geometry, with its comment
+{"jsonrpc": "2.0", "id": 6, "method": "codeAction/resolve", "params": {"title": "Move 'Twice' to unit 'geometry'", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "move", "offset": 234, "end": 234, "unit": "geometry"}}}
+# 7 move Cube to geometry: prog's shapes.Cube becomes geometry.Cube and prog uses geometry; but Cube calls Square, which geometry cannot see
+{"jsonrpc": "2.0", "id": 7, "method": "codeAction/resolve", "params": {"title": "Move 'Cube' to unit 'geometry'", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "move", "offset": 459, "end": 459, "unit": "geometry"}}}
+# 8 move Third to geometry: prog's shapes.Third becomes geometry.Third, and prog uses geometry
+{"jsonrpc": "2.0", "id": 8, "method": "codeAction/resolve", "params": {"title": "Move 'Third' to unit 'geometry'", "kind": "refactor.rewrite", "data": {"uri": "@URI@/shapes.pas", "op": "move", "offset": 161, "end": 161, "unit": "geometry"}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

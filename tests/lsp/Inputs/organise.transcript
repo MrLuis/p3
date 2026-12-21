@@ -1,0 +1,22 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n{$modeswitch typehelpers}\n\nuses ubeta, sysutils, ualpha, uinit, uhelp, math;\n\nvar\n  n: longint;\nbegin\n  n := 4;\n  writeln(Alpha + Beta, n.Twice);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/dup.pas", "languageId": "p3", "version": 1, "text": "program dup;\n\nuses udup2, math, udup1;\n\nbegin\n  writeln(Same);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/umove.pas", "languageId": "p3", "version": 1, "text": "unit umove;\n\ninterface\n\nuses ubeta, ualpha;\n\nfunction Both: TAlpha;\n\nimplementation\n\nfunction Both: TAlpha;\nbegin\n  Result := Alpha + Beta;\nend;\n\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/lines.pas", "languageId": "p3", "version": 1, "text": "program lines;\n\nuses\n  ubeta,\n  ualpha,\n  math;\n\nbegin\n  writeln(Alpha, Beta);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/none.pas", "languageId": "p3", "version": 1, "text": "program none;\n\nuses math;\n\nbegin\n  writeln(1);\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/ualpha.pas", "languageId": "p3", "version": 1, "text": "unit ualpha;\n\ninterface\n\ntype\n  TAlpha = longint;\n\nfunction Alpha: TAlpha;\n\nimplementation\n\nfunction Alpha: TAlpha;\nbegin\n  Result := 1;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics 6
+# 2 prog.pas: sysutils and math go (not used); uinit stays (initialization), uhelp too (a helper's method); sorted
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": [], "only": ["source.organizeImports"]}}}
+# 3 dup.pas: math goes; udup2 and udup1 both declare Same: not sorted
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/dup.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}}}
+# 4 umove.pas: ubeta is used only in the implementation: a clause there
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/umove.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}}}
+# 5 lines.pas: one unit a line, kept so
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/lines.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}}}
+# 6 none.pas: nothing used: the clause goes
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/none.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}}}
+# 7 ualpha.pas: nothing to organise
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/ualpha.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": []}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

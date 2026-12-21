@@ -1,0 +1,53 @@
+; p3-lsp: implement an interface, override virtual methods. From a class
+; declaration: "Implement interface 'I'" for each interface it names (with
+; those I inherits) whose methods it lacks; "Implement abstract methods"
+; when it inherits more than one abstract method not overridden; "Override
+; 'TBase.M'" for each virtual method it inherits (TObject's Destroy too).
+; The ancestors are found in the file and in the units it uses. Each action
+; adds the declarations (an override in its section of the ancestor) and the
+; bodies: an override that is not of an abstract method calls the inherited
+; one. A quick fix on "class 'C' does not implement 'I.M'".
+; Applied, the files compile.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/implement/. %t
+; RUN: %lsp-session %t %S/Inputs/implement.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "newText": "  protected\n    procedure Changed(Kind: longint); override;\n", "range": {"end": {"character": 0, "line": 10}, "start": {"character": 0, "line": 10}}
+; CHECK-SAME: "newText": "\n\nprocedure TCircle.Changed(Kind: longint);\nbegin\n  inherited;\nend;"
+; CHECK-SAME: "title": "Override 'TShape.Changed'"
+; CHECK-SAME: "title": "Override 'TShape.Perimeter'"
+; CHECK-SAME: "newText": "\n\nfunction TCircle.Describe(Width, Digits: longint): string;\nbegin\n  Result := inherited Describe(Width, Digits);\nend;"
+; CHECK-SAME: "title": "Override 'TShape.Describe'"
+; CHECK-SAME: "title": "Override 'TObject.Destroy'"
+; CHECK: "id": 3
+; CHECK-SAME: "newText": "    procedure Draw(Scale: double; const Caption: string = '');\n    function Name: string;\n"
+; CHECK-SAME: "newText": "\n\nprocedure TLabel.Draw(Scale: double; const Caption: string);\nbegin\nend;\n\nfunction TLabel.Name: string;\nbegin\nend;"
+; CHECK-SAME: "kind": "refactor.rewrite", "title": "Implement interface 'IDrawable'"
+; CHECK-SAME: "title": "Override 'TObject.Destroy'"
+; CHECK: "id": 4
+; CHECK-SAME: "newText": "    function Area: double; override;\n    function Perimeter: double; override;\n"
+; CHECK-SAME: "title": "Implement abstract methods"
+; CHECK-SAME: "title": "Override 'TShape.Area'"
+; CHECK: "id": 5
+; CHECK-SAME: "diagnostics": [{"message": "class 'TLabel' does not implement 'INamed.Name'"
+; CHECK-SAME: "kind": "quickfix", "title": "Implement interface 'IDrawable'"
+; CHECK-NOT: Override
+; CHECK: "id": 6
+; CHECK-SAME: "title": "Override 'TShape.Describe'"
+; CHECK: "id": 7, "jsonrpc": "2.0", "result": []
+; CHECK: exit: 0
+;
+; RUN: rm -rf %t.b && cp -r %t %t.b
+; RUN: %lsp-apply %t %t.out 2
+; RUN: %lsp-apply %t %t.out 4
+; RUN: %lsp-apply %t %t.out 6
+; RUN: %lsp-apply %t.b %t.out 3
+; RUN: FileCheck --check-prefix=APPLIED %s < %t/prog.pas
+; APPLIED:      function Area: double; override;
+; APPLIED-NEXT: protected
+; APPLIED-NEXT:   procedure Changed(Kind: longint); override;
+; APPLIED-NEXT: end;
+; RUN: %p3 --mode=objfpc --check %t/square.pas
+; RUN: %p3 --mode=objfpc --check %t/desc.pas
+; RUN: %p3 --mode=objfpc --check %t.b/prog.pas
