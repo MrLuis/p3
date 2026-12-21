@@ -264,6 +264,12 @@ static cl::opt<std::string> ReportUnsafe(
     cl::value_desc("text|json"), cl::ValueOptional, cl::init(""),
     cl::cat(P3Category));
 
+static cl::list<std::string> ReportUnsafeExclude(
+    "report-unsafe-exclude",
+    cl::desc("Leave out of --report-unsafe the files whose path starts with "
+             "<path>, or has it after a '/' (repeatable)"),
+    cl::value_desc("path"), cl::cat(P3Category));
+
 static cl::opt<bool> ReportChecks(
     "report-checks",
     cl::desc("After optimization, list each range, overflow and division "
@@ -505,7 +511,10 @@ int main(int argc, char **argv) {
                    << ReportUnsafe << "'\n";
       return 1;
     }
+    Opts.GivenReportUnsafe = true;
   }
+  Opts.ReportUnsafeExclude.assign(ReportUnsafeExclude.begin(),
+                                  ReportUnsafeExclude.end());
   Opts.IncludeDirs.assign(IncludeDirs.begin(), IncludeDirs.end());
   Opts.LibraryDirs.assign(LibraryDirs.begin(), LibraryDirs.end());
   Opts.Libraries.assign(Libraries.begin(), Libraries.end());

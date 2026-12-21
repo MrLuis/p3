@@ -93,12 +93,16 @@ error, each place the build relied on something this page lists as trusted:
 | `escape` | an escape-hatch construct used *outside* `unsafe` (the text says which): pointer arithmetic and indexing, an untyped `@`, `absolute`, variant records, `GetMem`/`FreeMem`/..., untyped casts, an `external` variable used |
 | `external` | an `external` declaration |
 | `range-off`, `overflow-off` | `{$R-}` and `{$Q-}` |
+| `pointermath-unchecked` | `{$pointermath unchecked}` |
+| `memtracking-off` | `{$memtracking off}` |
 
-It also states the settings that decide the rest: the `--safe` level and
-whether `--fno-range-checks` or `--fno-overflow-checks` were given. Every unit
-the build read is included, the library's too, each with file, line and
-column, so a CI job can filter by path. The JSON has `totals` by kind; a job
-can fail when a total grows:
+It also states the settings that decide the rest: the `--safe` level, whether
+`--fno-range-checks` or `--fno-overflow-checks` were given, and `--memtracking`.
+Every unit the build read is included, the library's too, each with file, line
+and column; `--report-unsafe-exclude=rtl/` (repeatable) leaves out the files
+whose path starts with the text or has it after a `/`. The report can be set
+in `p3.json` (`"reportUnsafe": true` or `"json"`, also in a task). The JSON has
+`totals` by kind; a job can fail when a total grows:
 
 ```
 p3 --report-unsafe=json app.pas 2>&1 >/dev/null | jq -e '.totals.all <= 12'
@@ -106,5 +110,6 @@ p3 --report-unsafe=json app.pas 2>&1 >/dev/null | jq -e '.totals.all <= 12'
 
 `--verbose` lists the `unsafe`, `unchecked` and `checked` regions and is
 unchanged. `--report-checks` lists the run-time checks that remain. Not listed
-yet: `{$pointermath unchecked}` regions as such (the arithmetic inside them is),
-`--memtracking=off`, and `{$R-}` given in a `p3.json` or a task.
+as entries: a `--memtracking=off` on the command line (it is in the settings),
+and `{$R-}`-like settings given in a `p3.json` or a task (`rangeChecks`,
+`overflowChecks`; they are in the settings).

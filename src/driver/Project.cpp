@@ -413,7 +413,7 @@ struct Settings {
   std::optional<bool> CodeView; // "debugFormat": "codeview" (true) or "dwarf"
   std::optional<LangMode> Mode;
   std::optional<SafeLevel> Safe;
-  std::optional<CompilerOptions::VerboseMode> Verbose;
+  std::optional<CompilerOptions::VerboseMode> Verbose, ReportUnsafe;
   std::optional<unsigned> OptLevel, ErrorLimit, GeneratorTimeout;
   std::optional<bool> Debug, SeparateUnits, WholeProgram, Incremental, WarningsAsErrors,
       WarnUnusedVariables, WarnDeprecated, WarnUnsafe, RangeChecks,
@@ -696,6 +696,17 @@ private:
         } else {
           bad(V, Where + N, "true, false, \"text\" or \"json\"");
         }
+      } else if (N == "reportUnsafe") {
+        // true or "text": what the build relied on; "json": as JSON
+        if (V.K == JValue::String && V.Text == "json")
+          S.ReportUnsafe = CompilerOptions::VerboseMode::Json;
+        else if (V.K == JValue::String && V.Text == "text")
+          S.ReportUnsafe = CompilerOptions::VerboseMode::Text;
+        else if (V.K == JValue::Bool)
+          S.ReportUnsafe = V.B ? CompilerOptions::VerboseMode::Text
+                               : CompilerOptions::VerboseMode::Off;
+        else
+          bad(V, Where + N, "true, false, \"text\" or \"json\"");
       } else if (N == "separateUnits") {
         S.SeparateUnits = boolean(V, Where + N);
       } else if (N == "wholeProgram") {
@@ -929,6 +940,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
   Opts.DebugInfo = Opts.DebugInfo || S.Debug.value_or(false) || Opts.CodeView;
   if (S.Verbose && !Opts.GivenVerbose)
     Opts.Verbose = *S.Verbose;
+  if (S.ReportUnsafe && !Opts.GivenReportUnsafe)
+    Opts.ReportUnsafe = *S.ReportUnsafe;
   Opts.SeparateUnits = Opts.SeparateUnits || S.SeparateUnits.value_or(false);
   Opts.WholeProgram = Opts.WholeProgram || S.WholeProgram.value_or(false);
   Opts.Incremental = Opts.Incremental || S.Incremental.value_or(false);

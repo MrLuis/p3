@@ -2689,15 +2689,17 @@ every place the program leaves the language's safety net: `unsafe` and
 arithmetic, an untyped `@`, `absolute`, `GetMem`, ...), `external`
 declarations, and `{$R-}` / `{$Q-}`, with the `--safe` level and whether the
 range and overflow checks are on. The JSON has totals by kind, so CI can fail
-when one grows. See [docs/threat-model.md](docs/threat-model.md).
+when one grows. `--report-unsafe-exclude=rtl/` leaves out files by path, and
+`"reportUnsafe": true` in `p3.json` turns the report on. See
+[docs/threat-model.md](docs/threat-model.md).
 
 ```
 $ p3 --report-unsafe app.pas
-p3: unsafe report: 3 entries (safe=standard, range checks on, overflow checks on)
+p3: unsafe report: 3 entries (safe=standard, range checks on, overflow checks on, memtracking auto)
 p3:   app.pas:7:3: range-off: range checks off ({$R-})
 p3:   app.pas:12:3: unsafe: unsafe block
 p3:   app.pas:15:10: escape: unchecked pointer arithmetic outside 'unsafe'
-p3: totals: unsafe 1, unchecked 0, escape 1, external 0, range-off 1, overflow-off 0
+p3: totals: unsafe 1, unchecked 0, escape 1, external 0, range-off 1, overflow-off 0, pointermath-unchecked 0, memtracking-off 0
 ```
 
 ### Tasks

@@ -485,6 +485,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     if (Directives)
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::PointerMath, St);
+    if (Directives && St == CheckDirectives::On)
+      Directives->mark(SafetyMark::PointerMathUnchecked, locOf(Start));
     return;
   }
 
@@ -507,6 +509,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     if (Directives)
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::MemTracking, St);
+    if (Directives && St == CheckDirectives::Off)
+      Directives->mark(SafetyMark::MemTrackingOff, locOf(Start));
     return;
   }
 

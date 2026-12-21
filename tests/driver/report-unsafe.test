@@ -7,7 +7,7 @@
 ;
 ; --- Text
 ; RUN: %p3 --mode=objfpc --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=TEXT %s
-; TEXT: p3: unsafe report: 10 entries (safe=standard, range checks on, overflow checks on)
+; TEXT: p3: unsafe report: 10 entries (safe=standard, range checks on, overflow checks on, memtracking auto)
 ; TEXT-NEXT: p3:   {{.*}}a.pas:4:5: escape: 'absolute' variable overlay outside 'unsafe'
 ; TEXT-NEXT: p3:   {{.*}}a.pas:5:34: external: external declaration
 ; TEXT-NEXT: p3:   {{.*}}a.pas:7:3: range-off: range checks off ({$R-})
@@ -18,21 +18,21 @@
 ; TEXT-NEXT: p3:   {{.*}}a.pas:19:8: unchecked: unchecked expression
 ; TEXT-NEXT: p3:   {{.*}}a.pas:20:3: escape: 'GetMem' used outside 'unsafe'
 ; TEXT-NEXT: p3:   {{.*}}a.pas:21:3: escape: 'FreeMem' used outside 'unsafe'
-; TEXT-NEXT: p3: totals: unsafe 1, unchecked 2, escape 4, external 1, range-off 1, overflow-off 1
+; TEXT-NEXT: p3: totals: unsafe 1, unchecked 2, escape 4, external 1, range-off 1, overflow-off 1, pointermath-unchecked 0, memtracking-off 0
 ;
 ; --- Not given: no report
 ; RUN: %p3 --mode=objfpc --check %t/a.pas 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
 ; NONE-NOT: p3:
 ;
 ; --- The settings in the report
-; RUN: %p3 --mode=objfpc --safe=checked --fno-range-checks --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=OPTS %s
-; OPTS: p3: unsafe report: {{[0-9]+}} entries (safe=checked, range checks off, overflow checks on)
+; RUN: %p3 --mode=objfpc --safe=checked --fno-range-checks --memtracking=off --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=OPTS %s
+; OPTS: p3: unsafe report: {{[0-9]+}} entries (safe=checked, range checks off, overflow checks on, memtracking off)
 ;
 ; --- JSON
 ; RUN: %p3 --mode=objfpc --report-unsafe=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=JSON %s
 ; JSON: {"entries":[{"column":5,"detail":"'absolute' variable overlay outside 'unsafe'","file":"{{[^"]*}}a.pas","kind":"escape","line":4},
 ; JSON-SAME: {"column":3,"file":"{{[^"]*}}a.pas","form":"block","kind":"unsafe","line":12}
-; JSON-SAME: "options":{"overflowChecks":true,"rangeChecks":true,"safe":"standard"},"p3UnsafeReport":1,"totals":{"all":10,"escape":4,"external":1,"overflow-off":1,"range-off":1,"unchecked":2,"unsafe":1}}
+; JSON-SAME: "options":{"memtracking":"auto","overflowChecks":true,"rangeChecks":true,"safe":"standard"},"p3UnsafeReport":1,"totals":{"all":10,"escape":4,"external":1,"memtracking-off":0,"overflow-off":1,"pointermath-unchecked":0,"range-off":1,"unchecked":2,"unsafe":1}}
 ;
 ; --- --verbose keeps to its own three groups
 ; RUN: %p3 --mode=objfpc --verbose --check %t/a.pas 2>&1 | FileCheck --check-prefix=VERB %s
@@ -43,3 +43,34 @@
 ; --- Other values of the option
 ; RUN: not %p3 --report-unsafe=xml --check %t/a.pas 2>&1 | FileCheck --check-prefix=XML %s
 ; XML: error: --report-unsafe takes 'text' or 'json', not 'xml'
+
+; --- {$pointermath unchecked} and {$memtracking off}
+; RUN: printf 'program b;\nvar p: ^byte;\nbegin\n  {$pointermath unchecked}\n  {$memtracking off}\n  {$memtracking on}\n  {$pointermath checked}\n  writeln(1)\nend.\n' > %t/b.pas
+; RUN: %p3 --mode=objfpc --report-unsafe --check %t/b.pas 2>&1 | FileCheck --check-prefix=PM %s
+; PM: p3: unsafe report: 2 entries
+; PM-NEXT: p3:   {{.*}}b.pas:4:3: pointermath-unchecked: unchecked pointer arithmetic ({$pointermath unchecked})
+; PM-NEXT: p3:   {{.*}}b.pas:5:3: memtracking-off: allocation tracking off ({$memtracking off})
+;
+; --- --report-unsafe-exclude: a path that starts with the text, or has it after a '/'
+; RUN: %p3 --mode=objfpc --report-unsafe --report-unsafe-exclude=%t/a --check %t/a.pas 2>&1 | FileCheck --check-prefix=EXC %s
+; EXC: p3: unsafe report: 0 entries
+; RUN: %p3 --mode=objfpc --report-unsafe --report-unsafe-exclude=nothing --report-unsafe-exclude=report-unsafe.test.tmp/a.pas --check %t/a.pas 2>&1 | FileCheck --check-prefix=EXC %s
+; RUN: %p3 --mode=objfpc --report-unsafe --report-unsafe-exclude=b.pas --check %t/a.pas 2>&1 | FileCheck --check-prefix=NOEXC %s
+; NOEXC: p3: unsafe report: 10 entries
+;
+; --- The project file: "reportUnsafe": true (text) or "json"; the command line wins; tasks may set it
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "reportUnsafe": true\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=PROJ %s
+; PROJ: p3: unsafe report: 10 entries
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "reportUnsafe": "json"\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=PJSON %s
+; PJSON: {"entries":
+; RUN: cd %t && %p3-project --check --report-unsafe 2>&1 | FileCheck --check-prefix=PROJ %s
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "reportUnsafe": false\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "reportUnsafe": "yes"\n}\n' > %t/p3.json
+; RUN: cd %t && not %p3-project --check 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: p3.json:{{[0-9]+}}:{{[0-9]+}}: error: 'reportUnsafe' must be true, false, "text" or "json"
+; RUN: printf '{\n  "name": "a",\n  "main": "a.pas",\n  "mode": "objfpc",\n  "tasks": [ { "name": "audit", "reportUnsafe": "json" } ]\n}\n' > %t/p3.json
+; RUN: cd %t && %p3-project --check 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; RUN: cd %t && %p3-project task audit --check 2>&1 | FileCheck --check-prefix=PJSON %s

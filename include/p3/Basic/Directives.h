@@ -35,11 +35,13 @@ namespace p3 {
 /// unchecked(e), and checked ... end and checked(e). p3 --verbose lists them.
 /// The kinds from Escape on are only for --report-unsafe (what a build relied
 /// on): an escape-hatch construct used outside `unsafe` (Detail says which),
-/// an `external` declaration, and {$R-} / {$Q-}.
+/// an `external` declaration, {$R-} / {$Q-}, {$pointermath unchecked} and
+/// {$memtracking off}.
 struct SafetyMark {
   enum Kind {
     UnsafeBlock, UnsafeExpr, UncheckedBlock, UncheckedExpr, CheckedBlock,
-    CheckedExpr, Escape, External, RangeOff, OverflowOff
+    CheckedExpr, Escape, External, RangeOff, OverflowOff, PointerMathUnchecked,
+    MemTrackingOff
   };
   Kind K;
   SourceLocation Loc;
