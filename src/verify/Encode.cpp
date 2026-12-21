@@ -16,6 +16,7 @@
 #include "p3/Verify/Verify.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 
 using namespace p3;
@@ -762,7 +763,9 @@ struct Walker {
 
   /// The statements of the program or of a unit's initialization.
   void block(const std::string &Name, CompoundStmt *Body) {
-    if (!Body || Body->getBody().empty())
+    if (!Body || llvm::all_of(Body->getBody(), [](const Stmt *S) {
+          return llvm::isa<EmptyStmt>(S);
+        }))
       return;
     add(Name, Body->getBeginLoc()).Unsupported =
         "the statements of a program or unit are not verified yet";

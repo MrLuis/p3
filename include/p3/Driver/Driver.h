@@ -67,8 +67,13 @@ struct AnalysisView {
   const llvm::StringMap<std::vector<SpliceRange>> &Spliced;
 };
 
+namespace verify {
+struct Routine;
+}
+
 class Driver {
   std::function<void(const AnalysisView &)> OnAnalyzed;
+  std::function<void(const std::vector<verify::Routine> &)> OnVerify;
   CompilerOptions Opts;
   LangOptions LangOpts;
   SourceManager SM;
@@ -166,6 +171,12 @@ public:
   /// errors, when Sema does not run). Null by default.
   void setAnalysisCallback(std::function<void(const AnalysisView &)> F) {
     OnAnalyzed = std::move(F);
+  }
+
+  /// --emit-smt: the routines, given to F instead of printed (p3 verify).
+  void setVerifyCallback(
+      std::function<void(const std::vector<verify::Routine> &)> F) {
+    OnVerify = std::move(F);
   }
 
   SourceManager &getSourceManager() { return SM; }

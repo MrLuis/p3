@@ -116,6 +116,7 @@ add_library(p3Driver STATIC
   driver/Generators.cpp
   driver/Format.cpp
   driver/Bench.cpp
+  driver/Verify.cpp
   driver/Runner.cpp
   driver/Test.cpp
   driver/Profile.cpp

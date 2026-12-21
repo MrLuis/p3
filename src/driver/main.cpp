@@ -7,6 +7,7 @@
 #include "p3/Driver/Format.h"
 #include "p3/Driver/Profile.h"
 #include "p3/Driver/Bench.h"
+#include "p3/Driver/Verify.h"
 #include "p3/Driver/Test.h"
 #include "p3/Driver/Init.h"
 #include "p3/Support/LargeStack.h"
@@ -394,6 +395,8 @@ int main(int argc, char **argv) {
       return runFormat(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "test")
       return runTest(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
+    if (T < argc && std::string(argv[T]) == "verify")
+      return runVerify(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "bench")
       return runBench(llvm::ArrayRef<const char *>(argv + T + 1, argv + argc));
     if (T < argc && std::string(argv[T]) == "profile") {

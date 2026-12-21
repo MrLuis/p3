@@ -58,5 +58,3 @@ end.
 // TEXT: (declare-const balance.0 Int)
 // TEXT: ; routine Loop
 // TEXT-NEXT: ; unknown: a 'while' loop (line [[#]])
-// TEXT: ; routine (main program)
-// TEXT-NEXT: ; unknown:
