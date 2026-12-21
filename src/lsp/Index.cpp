@@ -395,7 +395,7 @@ struct Builder {
     hint(V->getName().Loc, V->getName().Spelling.size(), ": " + N, false, true);
   }
 
-  void ref(const Identifier &Id, Decl *D) {
+  void ref(const Identifier &Id, Decl *D, const WithContext *W = nullptr) {
     if (!Id.isValid())
       return;
     if (OnRef)
@@ -411,8 +411,12 @@ struct Builder {
     uint64_t Key = (static_cast<uint64_t>(File) << 32) | Off;
     if (!RefAt.insert(Key).second)
       return;
+    int With = -1;
+    unsigned WF, WO;
+    if (W && !W->IsSelf && W->Record && locate(W->Record->getRange().getBegin(), WF, WO) && WF == File)
+      With = static_cast<int>(WO);
     Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Id.Spelling.size()),
-                        static_cast<unsigned>(S)});
+                        static_cast<unsigned>(S), With});
   }
 
   // --- types ------------------------------------------------------------
@@ -710,7 +714,7 @@ struct Builder {
     case Stmt::SK_Compound: stmts(llvm::cast<CompoundStmt>(S)->getBody()); break;
     case Stmt::SK_ProcCall: {
       auto *C = llvm::cast<ProcCallStmt>(S);
-      ref(C->getCallee(), C->getDecl());
+      ref(C->getCallee(), C->getDecl(), C->getWith());
       expr(C->getCalleeValue());
       for (TypeSpec *T : C->getTypeArgs()) type(T);
       args(C->getArgs(), C->getDecl());
@@ -854,7 +858,7 @@ struct Builder {
     switch (E->getKind()) {
     case Expr::EK_NameRef: {
       auto *N = llvm::cast<NameRefExpr>(E);
-      ref(N->getName(), N->getDecl());
+      ref(N->getName(), N->getDecl(), N->getWith());
       break;
     }
     case Expr::EK_Paren: expr(llvm::cast<ParenExpr>(E)->getInner()); break;
@@ -867,7 +871,7 @@ struct Builder {
     }
     case Expr::EK_Call: {
       auto *C = llvm::cast<CallExpr>(E);
-      ref(C->getCallee(), C->getDecl());
+      ref(C->getCallee(), C->getDecl(), C->getWith());
       expr(C->getCalleeValue());
       for (TypeSpec *T : C->getTypeArgs()) type(T);
       args(C->getArgs(), C->getDecl());

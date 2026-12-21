@@ -172,6 +172,12 @@ function extractVariable(const t: string; b, e: longint; var why: string): PExtr
 { inline variable: the variable whose name is declared at decl and used at
   refs (PTextEdit, b: all its uses in t, in order) replaced by its value }
 function inlineVariable(const t: string; decl: longint; const refs: TPtrList; var why: string): PExtraction;
+{ remove with: the with statement whose header holds offset rewritten
+  without it. uses: PTextEdit, b the offset of each name the body finds
+  through a with, e its record expression's; calls: the offsets of uses of
+  routines (a record that calls one is refused). Nil, and why not. }
+function removeWith(const t: string; offset: longint; const uses_: TPtrList; const calls: TIntMap;
+                    var why: string): PExtraction;
 
 implementation
 
@@ -3340,6 +3346,328 @@ begin
   x^.name := nameText(d);
   x^.edits := edits;
   inlineVariable := x;
+end;
+
+{ --- remove with --- }
+
+{ the end that closes the block opening at i, or gN }
+function blockEndOf(i: longint): longint;
+var
+  depth: longint;
+  s: string;
+begin
+  depth := 0;
+  while i < gN do
+  begin
+    if tok(i)^.kind = tkIdent then
+    begin
+      s := tok(i)^.s;
+      if (s = 'begin') or (s = 'try') or (s = 'case') or (s = 'asm') or opensBlock(i) or opensType(i) then
+        depth := depth + 1
+      else if s = 'end' then
+      begin
+        depth := depth - 1;
+        if depth = 0 then
+          exit(i);
+      end;
+    end;
+    i := i + 1;
+  end;
+  blockEndOf := gN;
+end;
+
+{ whether only blanks follow off on its line }
+function restBlank(off: longint): boolean;
+begin
+  restBlank := false;
+  while (off < length(gT)) and (chAt(off) <> #10) do
+  begin
+    if (chAt(off) <> ' ') and (chAt(off) <> #9) and (chAt(off) <> #13) then
+      exit;
+    off := off + 1;
+  end;
+  restBlank := true;
+end;
+
+{ the offset of the next line feed at or after off, or -1 }
+function nextLF(off: longint): longint;
+begin
+  while (off < length(gT)) and (chAt(off) <> #10) do
+    off := off + 1;
+  if off < length(gT) then
+    nextLF := off
+  else
+    nextLF := -1;
+end;
+
+function removeWith(const t: string; offset: longint; const uses_: TPtrList; const calls: TIntMap;
+                    var why: string): PExtraction;
+var
+  w, k, d, depth, i, f, b, bodyEnd, q, r, rf, rl, at, wls, els, afterEnd, afterEndLine,
+    beginLineEnd, withIndent, inner, delta, l, le, first, u: longint;
+  recF, recL: TIntArray;
+  prefix: array of string;
+  nRec: longint;
+  compound, inList, withAlone, endAlone, beginLast, endLineOnly, word, blank: boolean;
+  s, txt: string;
+  edits, inRec: TPtrList;
+  x: PExtraction;
+  tmp: pointer;
+  ea, eb: PTextEdit;
+
+  function fail(const m: string): PExtraction;
+  begin
+    why := m;
+    fail := nil;
+  end;
+
+  function recordAt(off: longint): longint;
+  var
+    j: longint;
+  begin
+    recordAt := -1;
+    for j := 0 to nRec - 1 do
+      if (tok(recF[j])^.b = off) and (prefix[j] <> '') then
+        exit(j);
+  end;
+
+begin
+  removeWith := nil;
+  tokensOf(t, false);
+  if gN = 0 then
+    exit(fail('there is no with statement here'));
+  { the nearest with whose header (to its do) holds offset }
+  w := gN;
+  k := tokenAt(offset);
+  if k > gN - 1 then
+    k := gN - 1;
+  while k >= 0 do
+  begin
+    if tokIs(k, 'with') and (tok(k)^.kind = tkIdent) then
+    begin
+      d := k + 1;
+      depth := 0;
+      while (d < gN) and not ((depth = 0) and tokIs(d, 'do')) do
+      begin
+        if tokIs(d, '(') or tokIs(d, '[') then
+          depth := depth + 1
+        else if tokIs(d, ')') or tokIs(d, ']') then
+          depth := depth - 1
+        else if tokIs(d, ';') then
+          break;
+        d := d + 1;
+      end;
+      if tokIs(d, 'do') and (tok(k)^.b <= offset) and (offset <= tok(d)^.e) then
+        w := k;
+      break;
+    end;
+    k := k - 1;
+  end;
+  if w >= gN then
+    exit(fail('there is no with statement here'));
+  { the records, up to do }
+  nRec := 0;
+  setLength(recF, 0);
+  setLength(recL, 0);
+  i := w + 1;
+  f := i;
+  depth := 0;
+  while i < gN do
+  begin
+    if tokIs(i, '(') or tokIs(i, '[') then
+      depth := depth + 1
+    else if tokIs(i, ')') or tokIs(i, ']') then
+      depth := depth - 1
+    else if (depth = 0) and (tokIs(i, ',') or tokIs(i, 'do')) then
+    begin
+      if i = f then
+        exit(fail('the with statement is incomplete'));
+      setLength(recF, nRec + 1);
+      setLength(recL, nRec + 1);
+      recF[nRec] := f;
+      recL[nRec] := i - 1;
+      nRec := nRec + 1;
+      f := i + 1;
+      if tokIs(i, 'do') then
+        break;
+    end;
+    i := i + 1;
+  end;
+  if (i >= gN) or (i + 1 >= gN) then
+    exit(fail('the with statement is incomplete'));
+  b := i + 1;
+  compound := tokIs(b, 'begin');
+  if compound then
+  begin
+    bodyEnd := blockEndOf(b);
+    if bodyEnd >= gN then
+      exit(fail('the with statement''s body has no end'));
+  end
+  else
+  begin
+    bodyEnd := b;
+    depth := 0;
+    k := b;
+    while k < gN do
+    begin
+      s := tok(k)^.s;
+      word := tok(k)^.kind = tkIdent;
+      if (s = '(') or (s = '[') or (word and ((s = 'begin') or (s = 'try') or (s = 'case') or (s = 'asm') or
+                                             (s = 'repeat') or opensBlock(k))) then
+        depth := depth + 1
+      else if (s = ')') or (s = ']') or (word and ((s = 'end') or (s = 'until'))) then
+      begin
+        if depth = 0 then
+          break;
+        depth := depth - 1;
+      end
+      else if (depth = 0) and (s = ';') then
+        break;
+      bodyEnd := k;
+      k := k + 1;
+    end;
+  end;
+  { the records: designators whose meaning the body cannot change }
+  for r := 0 to nRec - 1 do
+    for k := recF[r] to recL[r] do
+    begin
+      if tokIs(k, '(') then
+        exit(fail('a record of the with statement is not a variable (it calls or converts)'));
+      if mapHas(calls, tok(k)^.b) then
+        exit(fail('a record of the with statement is a function''s value'));
+      if tok(k)^.kind = tkIdent then
+        for q := b to bodyEnd do
+          if (tok(q)^.s = tok(k)^.s) and (tok(q)^.kind = tkIdent) and tokIs(q + 1, ':=') and
+             ((q = 0) or not tokIs(q - 1, '.')) then
+            exit(fail('the body assigns to what a record of the with statement reads'));
+    end;
+  { each record's text, with the prefixes of the names in it an earlier
+    record of the statement gives (with a, b do) }
+  setLength(prefix, nRec);
+  for r := 0 to nRec - 1 do
+    prefix[r] := '';
+  for r := 0 to nRec - 1 do
+  begin
+    rf := tok(recF[r])^.b;
+    rl := tok(recL[r])^.e;
+    listInit(inRec);
+    for k := 0 to uses_.count - 1 do
+    begin
+      ea := PTextEdit(listGet(uses_, k));
+      if (ea^.b >= rf) and (ea^.b < rl) and (recordAt(ea^.e) >= 0) then
+      begin
+        listAdd(inRec, ea);
+        q := inRec.count - 1;
+        while (q > 0) and (PTextEdit(listGet(inRec, q - 1))^.b > PTextEdit(listGet(inRec, q))^.b) do
+        begin
+          tmp := listGet(inRec, q);
+          listSet(inRec, q, listGet(inRec, q - 1));
+          listSet(inRec, q - 1, tmp);
+          q := q - 1;
+        end;
+      end;
+    end;
+    txt := '';
+    at := rf;
+    for k := 0 to inRec.count - 1 do
+    begin
+      ea := PTextEdit(listGet(inRec, k));
+      txt := txt + copy(gT, at + 1, ea^.b - at) + prefix[recordAt(ea^.e)];
+      at := ea^.b;
+    end;
+    prefix[r] := txt + copy(gT, at + 1, rl - at) + '.';
+  end;
+  listInit(edits);
+  for k := 0 to uses_.count - 1 do
+  begin
+    ea := PTextEdit(listGet(uses_, k));
+    u := recordAt(ea^.e);
+    if (ea^.b >= tok(b)^.b) and (ea^.b < tok(bodyEnd)^.e) and (u >= 0) then
+      listAdd(edits, newEdit(ea^.b, ea^.b, prefix[u]));
+  end;
+  { unwrap begin ... end when the with is a statement of a list }
+  withAlone := length(blanksOf(tok(w)^.b, wls)) = tok(w)^.b - wls;
+  els := 0;
+  endAlone := false;
+  if compound then
+    endAlone := length(blanksOf(tok(bodyEnd)^.b, els)) = tok(bodyEnd)^.b - els;
+  afterEnd := bodyEnd;
+  if compound and tokIs(bodyEnd + 1, ';') then
+    afterEnd := bodyEnd + 1;
+  beginLast := compound and restBlank(tok(b)^.e);
+  endLineOnly := compound and restBlank(tok(afterEnd)^.e);
+  afterEndLine := nextLF(tok(afterEnd)^.e);
+  inList := (w > 0) and (tokIs(w - 1, ';') or tokIs(w - 1, 'begin') or tokIs(w - 1, 'repeat') or
+                         tokIs(w - 1, 'try') or tokIs(w - 1, 'finally') or tokIs(w - 1, 'except'));
+  if compound and inList and withAlone and endAlone and beginLast and endLineOnly and (bodyEnd > b + 1) then
+  begin
+    beginLineEnd := nextLF(tok(b)^.e);
+    listAdd(edits, newEdit(wls, beginLineEnd + 1, ''));
+    if (afterEnd <> bodyEnd) and not tokIs(bodyEnd - 1, ';') then
+      listAdd(edits, newEdit(tok(bodyEnd - 1)^.e, tok(bodyEnd - 1)^.e, ';'));
+    if afterEndLine < 0 then
+      listAdd(edits, newEdit(els, length(gT), ''))
+    else
+      listAdd(edits, newEdit(els, afterEndLine + 1, ''));
+    { dedent the body's lines to the with's }
+    withIndent := tok(w)^.b - wls;
+    inner := -1;
+    l := beginLineEnd + 1;
+    while l < els do
+    begin
+      le := nextLF(l);
+      first := l;
+      while (first < le) and ((chAt(first) = ' ') or (chAt(first) = #9)) do
+        first := first + 1;
+      if (first < le) and (chAt(first) <> #13) then
+        if (inner < 0) or (first - l < inner) then
+          inner := first - l;
+      l := le + 1;
+    end;
+    if inner > withIndent then
+    begin
+      delta := inner - withIndent;
+      l := beginLineEnd + 1;
+      while l < els do
+      begin
+        le := nextLF(l);
+        blank := l + delta <= le;
+        for k := l to l + delta - 1 do
+          if blank and (chAt(k) <> ' ') and (chAt(k) <> #9) then
+            blank := false;
+        if blank then
+          listAdd(edits, newEdit(l, l + delta, ''));
+        l := le + 1;
+      end;
+    end;
+  end
+  else
+    listAdd(edits, newEdit(tok(w)^.b, tok(b)^.b, ''));
+  { by offset (stable), then check they do not overlap }
+  for k := 1 to edits.count - 1 do
+  begin
+    q := k;
+    while q > 0 do
+    begin
+      ea := PTextEdit(listGet(edits, q - 1));
+      eb := PTextEdit(listGet(edits, q));
+      if (ea^.b > eb^.b) or ((ea^.b = eb^.b) and (ea^.e > eb^.e)) then
+      begin
+        listSet(edits, q, ea);
+        listSet(edits, q - 1, eb);
+        q := q - 1;
+      end
+      else
+        break;
+    end;
+  end;
+  for k := 1 to edits.count - 1 do
+    if PTextEdit(listGet(edits, k))^.b < PTextEdit(listGet(edits, k - 1))^.e then
+      exit(fail('the edits overlap'));
+  x := PExtraction(arenaAlloc(sizeof(TExtraction)));
+  x^.name := 'with';
+  x^.edits := edits;
+  removeWith := x;
 end;
 
 end.

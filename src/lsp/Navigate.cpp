@@ -842,6 +842,35 @@ std::optional<Extraction> Server::inlineAt(const std::string &URI, size_t Offset
   return inlineVariable(Text, *Decl, Refs, Why);
 }
 
+std::optional<Extraction> Server::withAt(const std::string &URI, size_t Offset, std::string &Why) {
+  std::string Path;
+  auto D = uriToPath(URI, Path) ? Docs.find(overlayKey(Path)) : Docs.end();
+  if (D == Docs.end())
+    return std::nullopt;
+  llvm::StringRef Text = D->second.Text;
+  Position Ps = positionAt(Text, Offset, Encoding);
+  Object Q{{"textDocument", Object{{"uri", URI}}}, {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+  std::shared_ptr<SymbolIndex> Idx;
+  unsigned File;
+  size_t Off;
+  if (!queryTarget(Q, Idx, File, Off, true) || Idx->Texts[File] != Text) {
+    Why = "the file has not been analysed";
+    return std::nullopt;
+  }
+  std::vector<std::pair<size_t, size_t>> Uses;
+  std::set<size_t> Calls;
+  for (const Reference &R : Idx->Refs) {
+    if (R.File != File)
+      continue;
+    if (R.With >= 0)
+      Uses.push_back({R.Begin, static_cast<size_t>(R.With)});
+    SymKind K = Idx->Symbols[R.Sym].Kind;
+    if (K == SymKind::Routine || K == SymKind::Method || K == SymKind::Constructor)
+      Calls.insert(R.Begin);
+  }
+  return removeWith(Text, Offset, Uses, Calls, Why);
+}
+
 Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t Begin, size_t End,
                                 const std::string &Op) {
   std::string Path;
@@ -854,6 +883,7 @@ Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t 
   std::string Why;
   std::optional<Extraction> X = Op == "variable" ? extractVariable(Text, Begin, End, Why)
                                 : Op == "inline" ? inlineAt(URI, Begin, Why)
+                                : Op == "with"   ? withAt(URI, Begin, Why)
                                                  : extractProcedure(Text, Begin, End, Why);
   if (!X) {
     RequestError = Why;
@@ -865,7 +895,8 @@ Value Server::resolveExtraction(const Object &A, const std::string &URI, size_t 
   for (const TextEdit &Ed : Es)
     NT.replace(Ed.Begin, Ed.End - Ed.Begin, Ed.NewText);
   std::string Problem =
-      newErrorProblem({{D->first().str(), NT}}, {}, Op == "inline" ? "inlining it" : "extracting it");
+      newErrorProblem({{D->first().str(), NT}}, {},
+                      Op == "inline" ? "inlining it" : Op == "with" ? "removing it" : "extracting it");
   if (!Problem.empty()) {
     RequestError = Problem;
     return nullptr;

@@ -1298,6 +1298,196 @@ public:
     return X;
   }
 
+  /// The `end` that closes the block opening at I (begin, try, case, asm, a
+  /// p3 block or a record type), or N.
+  size_t blockEndOf(size_t I) const {
+    int Depth = 0;
+    for (; I < N; ++I) {
+      if (Toks[I].K != Tok::Ident)
+        continue;
+      const std::string &S = Toks[I].S;
+      if (S == "begin" || S == "try" || S == "case" || S == "asm" || opensBlock(I) || opensType(I))
+        ++Depth;
+      else if (S == "end" && --Depth == 0)
+        return I;
+    }
+    return N;
+  }
+
+  /// Where the line of offset Off starts, and whether only blanks precede Off on it.
+  size_t lineStart(size_t Off, bool &Alone) const {
+    size_t LS = T.rfind('\n', Off == 0 ? 0 : Off - 1);
+    LS = (LS == llvm::StringRef::npos || Off == 0) ? 0 : LS + 1;
+    if (Off > 0 && T[Off - 1] == '\n')
+      LS = Off;
+    Alone = T.substr(LS, Off - LS).find_first_not_of(" \t") == llvm::StringRef::npos;
+    return LS;
+  }
+
+  /// Remove `with`: the with statement whose header holds Off. Uses: the
+  /// names resolved through a with (their offset, and their record's), Calls:
+  /// where a routine is used.
+  std::optional<Extraction> removeWith(size_t Off, const std::vector<std::pair<size_t, size_t>> &Uses,
+                                       const std::set<size_t> &Calls, std::string &Why) const {
+    auto fail = [&](const char *W) {
+      Why = W;
+      return std::nullopt;
+    };
+    // the nearest with whose header (to its do) holds Off
+    size_t W = N;
+    for (size_t K = std::min(tokenAt(Off), N - 1) + 1; K-- > 0;) {
+      if (!(is(K, "with") && Toks[K].K == Tok::Ident))
+        continue;
+      size_t D = K + 1;
+      for (int Depth = 0; D < N && !(Depth == 0 && is(D, "do")); ++D)
+        if (is(D, "(") || is(D, "["))
+          ++Depth;
+        else if (is(D, ")") || is(D, "]"))
+          --Depth;
+        else if (is(D, ";"))
+          break;
+      if (is(D, "do") && Toks[K].B <= Off && Off <= Toks[D].E)
+        W = K;
+      break;
+    }
+    if (W >= N)
+      return fail("there is no with statement here");
+    // the records, up to do
+    std::vector<std::pair<size_t, size_t>> Records; // first and last token
+    size_t I = W + 1, F = I;
+    for (int Depth = 0; I < N; ++I) {
+      if (is(I, "(") || is(I, "["))
+        ++Depth;
+      else if (is(I, ")") || is(I, "]"))
+        --Depth;
+      else if (Depth == 0 && (is(I, ",") || is(I, "do"))) {
+        if (I == F)
+          return fail("the with statement is incomplete");
+        Records.push_back({F, I - 1});
+        F = I + 1;
+        if (is(I, "do"))
+          break;
+      }
+    }
+    if (I >= N || I + 1 >= N)
+      return fail("the with statement is incomplete");
+    size_t Do = I, B = I + 1; // the body's first token
+    size_t BodyEnd;           // the body's last token
+    bool Compound = is(B, "begin");
+    if (Compound) {
+      BodyEnd = blockEndOf(B);
+      if (BodyEnd >= N)
+        return fail("the with statement's body has no end");
+    } else {
+      BodyEnd = B;
+      // a statement: to before the ; or end, else, until of its list
+      int Depth = 0;
+      for (size_t K = B; K < N; ++K) {
+        const std::string &S = Toks[K].S;
+        bool Word = Toks[K].K == Tok::Ident;
+        if (S == "(" || S == "[" || (Word && (S == "begin" || S == "try" || S == "case" || S == "asm" ||
+                                              S == "repeat" || opensBlock(K))))
+          ++Depth;
+        else if (S == ")" || S == "]" || (Word && (S == "end" || S == "until"))) {
+          if (Depth == 0)
+            break;
+          --Depth;
+        } else if (Depth == 0 && S == ";")
+          break;
+        BodyEnd = K;
+      }
+    }
+    // the records: designators whose meaning the body cannot change
+    for (auto [RF, RL] : Records) {
+      for (size_t K = RF; K <= RL; ++K) {
+        if (is(K, "("))
+          return fail("a record of the with statement is not a variable (it calls or converts)");
+        if (Calls.count(Toks[K].B))
+          return fail("a record of the with statement is a function's value");
+        if (Toks[K].K == Tok::Ident)
+          for (size_t Q = B; Q <= BodyEnd; ++Q)
+            if (Toks[Q].S == Toks[K].S && Toks[Q].K == Tok::Ident && is(Q + 1, ":=") &&
+                (Q == 0 || !is(Q - 1, ".")))
+              return fail("the body assigns to what a record of the with statement reads");
+      }
+    }
+    // record's first offset -> its text, itself with the prefixes of the
+    // names in it an earlier record of the statement gives (with a, b do)
+    std::map<size_t, std::string> Prefix;
+    for (auto [RF, RL] : Records) {
+      std::vector<std::pair<size_t, size_t>> In; // (offset, record) of uses in it
+      for (auto [U, R] : Uses)
+        if (U >= Toks[RF].B && U < Toks[RL].E && Prefix.count(R))
+          In.push_back({U, R});
+      std::sort(In.begin(), In.end());
+      std::string Text;
+      size_t At = Toks[RF].B;
+      for (auto [U, R] : In) {
+        Text += T.substr(At, U - At).str() + Prefix[R];
+        At = U;
+      }
+      Prefix[Toks[RF].B] = Text + T.substr(At, Toks[RL].E - At).str() + ".";
+    }
+    std::vector<TextEdit> Edits;
+    for (auto [U, R] : Uses)
+      if (U >= Toks[B].B && U < Toks[BodyEnd].E && Prefix.count(R))
+        Edits.push_back({U, U, Prefix[R]});
+    // unwrap begin ... end when the with is a statement of a list
+    bool WithAlone, EndAlone, BeginLast;
+    size_t WLS = lineStart(Toks[W].B, WithAlone);
+    size_t ELS = Compound ? lineStart(Toks[BodyEnd].B, EndAlone) : 0;
+    size_t AfterEnd = Compound && is(BodyEnd + 1, ";") ? BodyEnd + 1 : BodyEnd;
+    BeginLast = Compound && T.substr(Toks[B].E, T.find('\n', Toks[B].E) - Toks[B].E).find_first_not_of(" \t\r") ==
+                                llvm::StringRef::npos;
+    size_t AfterEndLine = T.find('\n', Toks[AfterEnd].E);
+    bool EndLineOnly = Compound && T.substr(Toks[AfterEnd].E, (AfterEndLine == llvm::StringRef::npos ? T.size()
+                                                                                                    : AfterEndLine) -
+                                                                 Toks[AfterEnd].E)
+                                           .find_first_not_of(" \t\r") == llvm::StringRef::npos;
+    bool InList = W > 0 && (is(W - 1, ";") || is(W - 1, "begin") || is(W - 1, "repeat") || is(W - 1, "try") ||
+                            is(W - 1, "finally") || is(W - 1, "except"));
+    if (Compound && InList && WithAlone && EndAlone && BeginLast && EndLineOnly && BodyEnd > B + 1) {
+      size_t BeginLineEnd = T.find('\n', Toks[B].E);
+      Edits.push_back({WLS, BeginLineEnd + 1, ""});
+      std::string EndText;
+      // the with statement's ; now ends the body's last statement
+      if (AfterEnd != BodyEnd && !is(BodyEnd - 1, ";"))
+        Edits.push_back({Toks[BodyEnd - 1].E, Toks[BodyEnd - 1].E, ";"});
+      Edits.push_back({ELS, AfterEndLine == llvm::StringRef::npos ? T.size() : AfterEndLine + 1, ""});
+      // dedent the body's lines to the with's
+      size_t WithIndent = Toks[W].B - WLS, Inner = std::string::npos;
+      for (size_t L = BeginLineEnd + 1; L < ELS;) {
+        size_t LE = T.find('\n', L);
+        size_t First = T.find_first_not_of(" \t", L);
+        if (First < LE && T[First] != '\r')
+          Inner = std::min(Inner, First - L);
+        L = LE + 1;
+      }
+      if (Inner != std::string::npos && Inner > WithIndent) {
+        size_t Delta = Inner - WithIndent;
+        for (size_t L = BeginLineEnd + 1; L < ELS;) {
+          size_t LE = T.find('\n', L);
+          if (T.substr(L, Delta).find_first_not_of(" \t") == llvm::StringRef::npos && L + Delta <= LE)
+            Edits.push_back({L, L + Delta, ""});
+          L = LE + 1;
+        }
+      }
+    } else {
+      Edits.push_back({Toks[W].B, Toks[B].B, ""}); // `with r do `
+    }
+    (void)Do;
+    std::stable_sort(Edits.begin(), Edits.end(), [](const TextEdit &A, const TextEdit &B) {
+      return A.Begin != B.Begin ? A.Begin < B.Begin : A.End < B.End;
+    });
+    for (size_t K = 1; K < Edits.size(); ++K)
+      if (Edits[K].Begin < Edits[K - 1].End)
+        return fail("the edits overlap");
+    Extraction X;
+    X.Name = "with";
+    X.Edits = std::move(Edits);
+    return X;
+  }
+
   void scanClasses() {
     bool IsUnit = is(0, "unit");
     bool InImpl = !IsUnit;
@@ -1854,6 +2044,12 @@ std::optional<Extraction> p3::lsp::extractVariable(llvm::StringRef Text, size_t 
 std::optional<Extraction> p3::lsp::inlineVariable(llvm::StringRef Text, size_t Decl,
                                                   const std::vector<size_t> &Refs, std::string &Why) {
   return Scanner(Text, false).inlineVar(Decl, Refs, Why);
+}
+
+std::optional<Extraction> p3::lsp::removeWith(llvm::StringRef Text, size_t Offset,
+                                              const std::vector<std::pair<size_t, size_t>> &Uses,
+                                              const std::set<size_t> &Calls, std::string &Why) {
+  return Scanner(Text, false).removeWith(Offset, Uses, Calls, Why);
 }
 
 UnitInterface p3::lsp::scanUnitInterface(llvm::StringRef Text) {

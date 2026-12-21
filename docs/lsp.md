@@ -96,6 +96,14 @@ program; **completion** and **signature help** on code as it is typed.
   (parenthesised unless a name, literal or call), its declaration and
   assignment removed, unless what `e` reads is assigned in between. Both
   refused if the file would then have new errors.
+- **Remove `with`** (`refactor.rewrite`, edit on `codeAction/resolve`), on
+  a with statement's header: each name its body finds through the with is
+  prefixed with its record (`with r do x := 1` becomes `r.x := 1`; with
+  `with a, b do` the names in `b` that `a` gives are prefixed too), the
+  header goes, and a `begin … end` body that is a statement of a list is
+  unwrapped and dedented. Names found through `Self` stay. Not offered when
+  a record calls a function or the body assigns to what a record reads;
+  refused if the file would then have new errors.
 - **Organise uses** (`source.organizeImports`): the units nothing of which
   the file uses are removed (what the analysis resolved to their files, and
   any word of the text, conditional sections too, that one of them
