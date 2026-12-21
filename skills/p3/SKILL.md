@@ -1,0 +1,111 @@
+---
+name: p3
+description: Write and fix programs in p3, a modern Pascal (ISO 7185, Turbo/Free Pascal, plus its own features). Use when the user asks for Pascal/Delphi/Free Pascal code that p3 will compile, or when a .pas file or p3.json is involved. p3 is not Delphi or FPC: read this before writing code from habit.
+---
+
+# Writing p3 programs
+
+p3 compiles Pascal. Models default to Delphi/Free Pascal idioms; p3 has its
+own, often safer, ones. Prefer them, and check the README (or
+`docs/compiler-params-and-directives.md`) before assuming a feature exists
+or does not.
+
+## Compile
+
+```sh
+p3 hello.pas -o hello                 # ISO 7185
+p3 --mode=tp hello.pas                # Turbo/Free Pascal extensions
+p3 --mode=objfpc hello.pas            # plus classes, exceptions, p3's own features
+p3 init                               # a project: p3.json, then plain `p3`
+p3 test | p3 fmt | p3 verify          # unit tests, formatter, SMT proofs
+```
+
+p3's own features need `--mode=objfpc` (or `"mode": "objfpc"` in `p3.json`).
+Read the compiler's error: its text is meant to be acted on.
+
+## Use these, not the Delphi habit
+
+```pascal
+// the mode is a flag (--mode=objfpc) or "mode" in p3.json: `{$mode objfpc}` is ignored
+
+var Total := 0;                          // inferred type; anywhere among statements
+for var i := 1 to 10 do Total += i;      // loop variable declared in the loop
+
+var Name := 'Ada';
+WriteLn(`Hello ${Name}, total ${Total}`);  // template string (also multi-line); `${X:0:2}` formats a real
+
+var (q, r) := DivMod(17, 5);             // tuples: function DivMod(...): (Quot, Rem: Integer)
+
+var L := if Total > 0 then 'pos' else 'neg';   // conditional expression
+var Code := case Method of 'GET': 200; else 405; end;  // case expression; string case works
+
+OpenFile('a.txt', CreateNew := True);    // named arguments; defaults may be anywhere
+
+type TIntFn = reference to function(x: Integer): Integer;
+var Add5: TIntFn := function[k](x) => x + k;   // lambda; [k] copies k, so it needs a `reference to` type
+```
+
+Number literals: `$FF`, `%1010`, `&17`, and `1_000_000`.
+
+### Ownership instead of try/finally
+
+```pascal
+var Log: TLogger owned;          // freed at scope end, also on exceptions
+Backup := move Log;              // hand it over; Log is nil, use-after-move is an error
+var T: TTemp autofree := TTemp.Create;   // freed when reassigned or at scope end; not tracked
+defer Close(src);                // runs when the block ends, however it ends; last deferred runs first
+```
+
+- Prefer `owned` + `move` for an object one variable is responsible for.
+  `autofree` is for an object private to a routine; do not also call
+  `Free` on either (double free).
+- `borrowed` / `scope` before a parameter's name: it is only used during the
+  call and cannot be stored or returned.
+- `record moveonly` for handles that must not be copied.
+- A record with `Finalize`/`AddRef`/`Copy` management operators is released
+  by the compiler; do not write the release by hand.
+
+### Checks
+
+```pascal
+Assert(Count > 0, 'nothing to average');   // on with {$C+} / --fassertions
+static assert(SizeOf(TRec) = 16);          // at compile time
+procedure Withdraw(A: Integer); requires A > 0; ensures Balance = old(Balance) - A;
+checked Total := A + B; end;               // overflow raises EIntOverflow
+```
+
+Contracts run with `--fcontracts`; `p3 verify` tries to prove them.
+
+## `--safe` levels
+
+| Flag | Meaning |
+|---|---|
+| `--safe=standard` (default) | plain Pascal rules |
+| `--safe=checked` | warns (`--Wunsafe`) for each escape hatch outside an `unsafe` region; adds no run-time check |
+| `--safe=verified` | also rejects, at compile time, untyped `@x`, borrowed values escaping, stale spans, pointers outliving an `Arena` |
+
+Escape hatches (`@`, `GetMem`, pointer arithmetic, `external`) go in an
+`unsafe` region. Do not turn a check off (`{$R-}`, `{$Q-}`, `--safe=standard`)
+to make a program compile or run: fix the program. If one really must be off,
+keep it as narrow as possible and say why in a comment.
+`p3 --report-unsafe` lists what a build relied on.
+
+## Do not
+
+- Do not write Delphi-only syntax (inline `var` with generics from Delphi's
+  RTL, `System.SysUtils` dotted units, `TArray<T>` helpers, `for ... in` over
+  RTL types you have not checked) without confirming p3 accepts it. Compile
+  and see.
+- Do not `try ... finally Free; end` where `owned`/`autofree`/`defer` fits.
+- Do not assume a unit from the Delphi/FPC RTL exists: look in `rtl/` or the
+  README sections (JSON, XML, TOML, YAML, INI, hashes, TLS, WebSockets,
+  raylib, ODBC are there).
+- Do not get a program to pass by weakening a test, deleting an assert or
+  contract, or loosening a check.
+
+## Workflow
+
+1. Write the code, compile it with the mode above, run it.
+2. If the compiler rejects something, read the message and fix the cause.
+3. Add a test (`p3 test`, `unit` / `[Test]` per README "Unit tests") for
+   what you wrote and run it.
