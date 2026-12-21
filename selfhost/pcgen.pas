@@ -2293,8 +2293,6 @@ var
   d: PDecl;
 begin
   indexFlags := false;
-  if n^.kind = nkParen then
-    n := n^.operand;
   if (n^.kind <> nkNameRef) or (n^.refDecl = nil) then
     exit;
   d := n^.refDecl;
