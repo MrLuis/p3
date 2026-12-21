@@ -10757,13 +10757,16 @@ begin
     if t^.kind = tyArray then
     begin
       bd := getOrdinalBounds(t^.indexType);
+      { (unsigned, as in the C++ p3: the bounds may be the whole of int64) }
+      {$Q-}
       want := bd.hi - bd.lo + 1;
+      {$Q+}
       if recordForm or (init^.aggElems.count <> want) then
       begin
         ms('initializer for ');
         maT(t);
         ma(' must list ');
-        maI(want);
+        ma(uintToStr(want));
         ma(' element');
         if want <> 1 then
           ma('s');

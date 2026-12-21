@@ -37,6 +37,8 @@ public:
   /// editor's unsaved text). Null (the default) reads the disk.
   using OverlayFn = std::function<std::optional<std::string>(llvm::StringRef)>;
   void setOverlay(OverlayFn F) { Overlay = std::move(F); }
+  /// Whether the overlay has text for Path (a file perhaps not on disk).
+  bool hasOverlay(llvm::StringRef Path) const { return Overlay && Overlay(Path).has_value(); }
 
   /// Load a file from disk ("-" reads stdin).
   llvm::ErrorOr<FileID> loadFile(llvm::StringRef Path);
