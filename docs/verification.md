@@ -158,6 +158,7 @@ solver can give up on a `forall`; that is `failed` or `unknown`, never
 | `--json` | the result as JSON |
 | `--solver=PATH` | `z3` or `cvc5` (the one found on the `PATH`) |
 | `--timeout=SECONDS` | for each check (5) |
+| `--no-cache` | ask the solver again, keeping no answers |
 | `--mode=MODE`, `-I dir` | as for compiling |
 
 The exit status is 1 when a check failed or a file did not compile; `unknown`
@@ -166,5 +167,14 @@ alone is not a failure. In p3.json:
 ```json
 {"verify": {"solver": "z3", "timeout": 10, "checksOnly": false}}
 ```
+
+## Answers are kept
+
+Each answer is kept under a hash of everything the solver was told up to that
+check, so a routine that has not changed (nor what it assumes: the contracts
+it calls) does not start the solver again, even if its lines have moved. Only
+`proved` and `failed` answers are kept; a check the solver gave up on is asked
+again. They are in `verify/` under `P3_CACHE_DIR`, else `$XDG_CACHE_HOME/p3`,
+else `~/.cache/p3`, one small file each; deleting the folder is safe.
 
 `p3 --emit-smt file.pas` prints what is asked, as SMT-LIB.

@@ -42,7 +42,8 @@ var
   seconds: longint;
   optSolver: string;
   optSeconds: longint;
-  optChecksOnly, optJson: boolean;
+  optChecksOnly, optJson, optNoCache: boolean;
+  cacheDir: string;          { '': no cache }
   jsonRoutines: string;
   optMode: string;
   includes: TPtrList; { of PName }
@@ -61,6 +62,7 @@ begin
     '  --json             write the result as JSON' + #10 +
     '  --solver=PATH      z3 or cvc5 (the one found on the PATH)' + #10 +
     '  --timeout=SECONDS  for each check (5)' + #10 +
+    '  --no-cache         ask the solver again, keeping no answers' + #10 +
     '  --mode=MODE        iso, tp or objfpc (objfpc, or the project''s)' + #10 +
     '  -I dir             where to look for units, besides the project''s' + #10 +
     '  The project file''s "verify" gives solver, timeout and checksOnly.' + #10);
@@ -267,17 +269,6 @@ begin
   isAnswer := (l = 'sat') or (l = 'unsat') or (l = 'unknown');
 end;
 
-function scriptOf(r: PRoutine): string;
-var
-  i: longint;
-  s: string;
-begin
-  s := '';
-  for i := 0 to r^.lines.count - 1 do
-    s := s + strAt(r^.lines, i) + #10;
-  scriptOf := s;
-end;
-
 { r's script with only the check of obligation index, asking for its values. }
 function modelScript(r: PRoutine; index: longint): string;
 var
@@ -396,22 +387,18 @@ begin
   jsonValues := '{' + s + '}';
 end;
 
-{ The unknowns of a counterexample to obligation index: as 'a = 1, b = 2',
-  and in json, the object. }
-function counterexample(r: PRoutine; index: longint;
-                        var json: string): string;
+{ What the solver said the values are, asked about obligation index alone;
+  false if it could not run. }
+function modelReply(r: PRoutine; index: longint; var reply: string): boolean;
 var
-  lines, names, vals: TPtrList;
-  reply, name, constant, v, s: string;
-  i, k: longint;
+  lines: TPtrList;
+  i: longint;
   seen: boolean;
-  o: PObligation;
 begin
-  counterexample := '';
-  json := '';
+  reply := '';
+  modelReply := false;
   if not runSolver(modelScript(r, index), lines) then
     exit;
-  reply := '';
   seen := false;
   for i := 0 to lines.count - 1 do
   begin
@@ -420,7 +407,19 @@ begin
     if isAnswer(strAt(lines, i)) then
       seen := true;
   end;
-  o := PObligation(listGet(r^.obligations, index));
+  modelReply := true;
+end;
+
+{ The unknowns of a counterexample, from the reply: as 'a = 1, b = 2', and in
+  json, the object. }
+function counterexample(o: PObligation; const reply: string;
+                        var json: string): string;
+var
+  names, vals: TPtrList;
+  name, constant, v, s: string;
+  k: longint;
+begin
+  json := '';
   s := '';
   k := 0;
   listInit(names);
@@ -441,6 +440,151 @@ begin
   counterexample := s;
   if s <> '' then
     json := jsonValues(names, vals);
+end;
+
+{ The answers of earlier runs, one file for each check, named after a hash of
+  all the solver is told up to it: an 'unsat' or a 'sat' (with the values it
+  gave) holds for the same text whatever the source around it says now.
+  ('unknown' depends on the time given, so it is asked again.) }
+function cacheDirectory: string;
+var
+  v: string;
+begin
+  cacheDirectory := '';
+  if sysGetEnv('P3_CACHE_DIR', v) and (v <> '') then
+    exit(v + '/verify');
+  if sysGetEnv('XDG_CACHE_HOME', v) and (v <> '') then
+    exit(v + '/p3/verify');
+  if sysGetEnv('HOME', v) and (v <> '') then
+    exit(v + '/.cache/p3/verify');
+  if sysGetEnv('LOCALAPPDATA', v) and (v <> '') then
+    exit(v + '/p3/verify');
+end;
+
+function cacheLoad(const key: string; var answer, reply: string): boolean;
+var
+  text: string;
+  p, q, n: longint;
+begin
+  cacheLoad := false;
+  if (cacheDir = '') or not sysIsRegularFile(cacheDir + '/' + key) then
+    exit;
+  text := readText(cacheDir + '/' + key);
+  n := length(text);
+  p := pos(#10, text);
+  if (p = 0) or (n < p + 3) then
+    exit;
+  { (a file that is not whole ends without the dot) }
+  if copy(text, n - 2, 3) <> #10 + '.' + #10 then
+    exit;
+  q := n - 2;
+  answer := copy(text, 1, p - 1);
+  reply := copy(text, p + 1, q - p - 1);
+  if (pos(#10, reply) > 0) or ((answer <> 'sat') and (answer <> 'unsat')) then
+    exit;
+  cacheLoad := true;
+end;
+
+procedure cacheStore(const key, answer, reply: string);
+var
+  b: TBuf;
+begin
+  if cacheDir = '' then
+    exit;
+  sysMakeDirs(cacheDir);
+  bufInit(b);
+  bufAdd(b, answer + #10 + reply + #10 + '.' + #10);
+  sysWriteFile(cacheDir + '/' + key, b.data, b.len);
+  bufFree(b);
+end;
+
+{ FNV-1a of s and a new line, from h. }
+function feed(h: int64; const s: string): int64;
+var
+  i: longint;
+begin
+  {$Q-}{$R-}
+  for i := 1 to length(s) do
+    h := (h xor int64(ord(s[i]))) * 1099511628211;
+  h := (h xor 10) * 1099511628211;
+  {$Q+}{$R+}
+  feed := h;
+end;
+
+function hex16(h: int64): string;
+const
+  digits = '0123456789abcdef';
+var
+  i: longint;
+  s: string;
+begin
+  s := '';
+  for i := 15 downto 0 do
+    s := s + digits[((h shr (i * 4)) and 15) + 1];
+  hex16 := s;
+end;
+
+{ The name of each check's answer, in order. }
+procedure cacheKeys(r: PRoutine; var keys: TPtrList);
+var
+  h1, h2: int64;
+  i: longint;
+  l, values: string;
+begin
+  listInit(keys);
+  { two hashes of different seeds, of what is said so far }
+  h1 := feed(-3750763034362895579, solver);
+  h2 := feed(7809847782465536322, solver);
+  values := '';
+  i := 0;
+  while i < r^.lines.count do
+  begin
+    l := strAt(r^.lines, i);
+    if startsWith(l, '; values:') then
+      values := l
+    else if (l = '(push 1)') and (i + 4 < r^.lines.count) then
+    begin
+      { (not the echo: the line numbers may move) }
+      l := strAt(r^.lines, i + 2);
+      listAdd(keys, newStr(hex16(feed(feed(h1, values), l)) +
+                           hex16(feed(feed(h2, values), l))));
+      values := '';
+      i := i + 4;
+    end
+    else if not startsWith(l, ';') then
+    begin
+      h1 := feed(h1, l);
+      h2 := feed(h2, l);
+    end;
+    i := i + 1;
+  end;
+end;
+
+{ r's script without the checks that need no answer. }
+function scriptWithout(r: PRoutine; const answers: TPtrList): string;
+var
+  i, n: longint;
+  s, l: string;
+begin
+  s := '';
+  n := 0;
+  i := 0;
+  while i < r^.lines.count do
+  begin
+    l := strAt(r^.lines, i);
+    if l = '(push 1)' then
+    begin
+      n := n + 1;
+      if strAt(answers, n - 1) <> '' then
+      begin
+        i := i + 5;
+        continue;
+      end;
+    end;
+    s := s + l + #10;
+    i := i + 1;
+  end;
+  scriptWithout := s;
 end;
 
 procedure note(const text: string);
@@ -490,7 +634,10 @@ var
   n, i, wrong, open_, count, colon: longint;
   r: PRoutine;
   o: PObligation;
-  lines, answers: TPtrList;
+  lines, answers, replies, keys, cached, said: TPtrList;
+  k, missing: longint;
+  have: boolean;
+  answer, reply: string;
   l, where, at, when_, checks, failures, entry, values, status: string;
 begin
   report := false;
@@ -507,14 +654,37 @@ begin
     end;
     count := r^.obligations.count;
     listInit(answers);
+    listInit(replies);
     listInit(lines);
+    listInit(keys);
+    listInit(cached);
+    missing := 0;
     if count > 0 then
+      cacheKeys(r, keys);
+    for i := 0 to count - 1 do
     begin
-      if not runSolver(scriptOf(r), lines) then
+      answer := '';
+      reply := '';
+      if cacheLoad(strAt(keys, i), answer, reply) then
+        listAdd(cached, newStr('yes'))
+      else
+      begin
+        answer := '';
+        reply := '';
+        listAdd(cached, newStr(''));
+        missing := missing + 1;
+      end;
+      listAdd(answers, newStr(answer));
+      listAdd(replies, newStr(reply));
+    end;
+    if missing > 0 then
+    begin
+      if not runSolver(scriptWithout(r, answers), lines) then
       begin
         verifyError('cannot run ''' + solver + '''');
         exit;
       end;
+      listInit(said);
       for i := 0 to lines.count - 1 do
       begin
         l := strAt(lines, i);
@@ -525,17 +695,26 @@ begin
           exit;
         end;
         if isAnswer(l) then
-          listAdd(answers, newStr(l));
+          listAdd(said, newStr(l));
       end;
-    end;
-    if answers.count <> count then
-    begin
-      l := '';
-      if lines.count > 0 then
-        l := ': ' + strAt(lines, 0);
-      verifyError('the solver answered ' + intToStr(answers.count) + ' of ' +
-                  intToStr(count) + ' checks of ' + r^.name + l);
-      exit;
+      if said.count <> missing then
+      begin
+        l := '';
+        if lines.count > 0 then
+          l := ': ' + strAt(lines, 0);
+        verifyError('the solver answered ' + intToStr(said.count) + ' of ' +
+                    intToStr(missing) + ' checks of ' + r^.name + l);
+        exit;
+      end;
+      k := 0;
+      for i := 0 to count - 1 do
+        if strAt(cached, i) = '' then
+        begin
+          PStr(listGet(answers, i))^.text := strAt(said, k);
+          k := k + 1;
+          if strAt(answers, i) = 'unsat' then
+            cacheStore(strAt(keys, i), 'unsat', '');
+        end;
     end;
     wrong := 0;
     open_ := 0;
@@ -563,9 +742,15 @@ begin
         wrong := wrong + 1;
         say(at + 'failed   ' + r^.name + ': ' + o^.message);
         status := 'failed';
-        if o^.values <> '' then
+        reply := strAt(replies, i);
+        have := strAt(cached, i) <> '';
+        if not have and (o^.values <> '') then
+          have := modelReply(r, i, reply);
+        if (strAt(cached, i) = '') and (have or (o^.values = '')) then
+          cacheStore(strAt(keys, i), 'sat', reply);
+        if (o^.values <> '') and have then
         begin
-          when_ := counterexample(r, i, values);
+          when_ := counterexample(o, reply, values);
           if when_ <> '' then
             say('    when ' + when_);
         end;
@@ -661,6 +846,7 @@ begin
   optSeconds := 0;
   optChecksOnly := false;
   optJson := false;
+  optNoCache := false;
   jsonRoutines := '';
   optMode := '';
   listInit(includes);
@@ -677,6 +863,8 @@ begin
       optChecksOnly := true
     else if a = '--json' then
       optJson := true
+    else if a = '--no-cache' then
+      optNoCache := true
     else if startsWith(a, '--solver=') then
       optSolver := after(a, '--solver=')
     else if startsWith(a, '--timeout=') then
@@ -729,6 +917,9 @@ begin
     verifyUsage(sysErr);
     stop(1);
   end;
+  cacheDir := '';
+  if not optNoCache then
+    cacheDir := cacheDirectory;
   ok := expandInputs(inputs, files);
   for i := 0 to files.count - 1 do
   begin

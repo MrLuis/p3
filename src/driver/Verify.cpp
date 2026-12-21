@@ -34,7 +34,7 @@ namespace {
 struct Options {
   std::string Solver;
   unsigned Seconds = 0; ///< per check (0: the project's, else 5)
-  bool ChecksOnly = false, Json = false;
+  bool ChecksOnly = false, Json = false, NoCache = false;
   std::vector<std::string> IncludeDirs, Inputs;
   std::optional<LangMode> Mode;
 };
@@ -50,6 +50,7 @@ void usage(llvm::raw_ostream &OS) {
         "  --json             write the result as JSON\n"
         "  --solver=PATH      z3 or cvc5 (the one found on the PATH)\n"
         "  --timeout=SECONDS  for each check (5)\n"
+        "  --no-cache         ask the solver again, keeping no answers\n"
         "  --mode=MODE        iso, tp or objfpc (objfpc, or the project's)\n"
         "  -I dir             where to look for units, besides the project's\n"
         "  The project file's \"verify\" gives solver, timeout and checksOnly.\n";
@@ -167,6 +168,124 @@ std::string modelScript(const verify::Routine &R, unsigned Index) {
   return Script;
 }
 
+/// The answers of earlier runs, one file for each check, named after a hash
+/// of all the solver is told up to it: an "unsat" or a "sat" (with the values
+/// it gave) holds for the same text whatever the source around it says now.
+/// ("unknown" depends on the time given, so it is asked again.)
+struct Cache {
+  std::string Dir; ///< empty: none
+
+  bool load(const std::string &Key, std::string &Answer,
+            std::string &Reply) const {
+    if (Dir.empty())
+      return false;
+    auto Buf = llvm::MemoryBuffer::getFile(Dir + "/" + Key);
+    if (!Buf)
+      return false;
+    llvm::SmallVector<llvm::StringRef, 4> Lines;
+    (*Buf)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/true);
+    // (a file that is not whole ends without the dot)
+    if (Lines.size() != 4 || Lines[2] != "." || !Lines[3].empty() ||
+        (Lines[0] != "sat" && Lines[0] != "unsat"))
+      return false;
+    Answer = Lines[0].str();
+    Reply = Lines[1].str();
+    return true;
+  }
+
+  void store(const std::string &Key, const std::string &Answer,
+             const std::string &Reply) const {
+    if (Dir.empty() || llvm::sys::fs::create_directories(Dir))
+      return;
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(Dir + "/" + Key, EC);
+    if (!EC)
+      OS << Answer << '\n' << Reply << "\n.\n";
+  }
+
+  static std::string directory() {
+    auto Env = [](const char *Name) {
+      const char *V = std::getenv(Name);
+      return std::string(V ? V : "");
+    };
+    if (std::string D = Env("P3_CACHE_DIR"); !D.empty())
+      return D + "/verify";
+    if (std::string D = Env("XDG_CACHE_HOME"); !D.empty())
+      return D + "/p3/verify";
+    if (std::string D = Env("HOME"); !D.empty())
+      return D + "/.cache/p3/verify";
+    if (std::string D = Env("LOCALAPPDATA"); !D.empty())
+      return D + "/p3/verify";
+    return "";
+  }
+};
+
+/// A script as its lines, and which of them are each check's.
+struct Script {
+  struct Check {
+    size_t First; ///< its "(push 1)"; the block is five lines
+    std::string Key;
+  };
+  std::vector<std::string> Lines;
+  std::vector<Check> Checks;
+
+  Script(const verify::Routine &R, const std::string &Solver) {
+    std::string Text;
+    llvm::raw_string_ostream OS(Text);
+    verify::printSmtLib(R, OS);
+    llvm::SmallVector<llvm::StringRef, 0> Split;
+    llvm::StringRef(Text).split(Split, '\n', -1, /*KeepEmpty=*/false);
+    for (llvm::StringRef L : Split)
+      Lines.push_back(L.str());
+
+    // Two FNV-1a of different seeds, of what is said so far.
+    uint64_t H1 = 14695981039346656037ull, H2 = 7809847782465536322ull;
+    auto Feed = [](uint64_t &H, llvm::StringRef S) {
+      for (unsigned char C : S)
+        H = (H ^ C) * 1099511628211ull;
+      H = (H ^ '\n') * 1099511628211ull;
+    };
+    Feed(H1, Solver);
+    Feed(H2, Solver);
+    std::string Values;
+    for (size_t I = 0; I < Lines.size(); ++I) {
+      llvm::StringRef L = Lines[I];
+      if (L.starts_with("; values:")) {
+        Values = Lines[I];
+      } else if (L == "(push 1)" && I + 4 < Lines.size()) {
+        // (not the echo: the line numbers may move)
+        uint64_t K1 = H1, K2 = H2;
+        for (const std::string *S : {&Values, &Lines[I + 2]}) {
+          Feed(K1, *S);
+          Feed(K2, *S);
+        }
+        Checks.push_back({I, llvm::utohexstr(K1, /*LowerCase=*/true, 16) +
+                                 llvm::utohexstr(K2, true, 16)});
+        Values.clear();
+        I += 4;
+      } else if (!L.starts_with(";")) {
+        Feed(H1, L);
+        Feed(H2, L);
+      }
+    }
+  }
+
+  /// The script without the checks that need no answer.
+  std::string without(const std::vector<std::string> &Answers) const {
+    std::string Out;
+    size_t Next = 0;
+    for (size_t I = 0; I < Lines.size(); ++I) {
+      if (Next < Checks.size() && I == Checks[Next].First &&
+          !Answers[Next++].empty()) {
+        I += 4;
+        continue;
+      }
+      Out += Lines[I] + "\n";
+    }
+    return Out;
+  }
+};
+
 struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
   bool Json = false;
@@ -178,8 +297,8 @@ struct Totals {
 /// Proves the routines of one file and reports them. False if the solver
 /// could not be used.
 bool report(const std::vector<verify::Routine> &Routines,
-            const std::string &File, const Solver &S, Totals &T,
-            std::set<std::string> &Assumed) {
+            const std::string &File, const Solver &S, const Cache &C,
+            Totals &T, std::set<std::string> &Assumed) {
   for (const verify::Routine &R : Routines) {
     std::string Where = File + ":" + std::to_string(R.Line) + ": ";
     llvm::json::Object Entry{{"name", R.Name},
@@ -194,12 +313,21 @@ bool report(const std::vector<verify::Routine> &Routines,
       T.Routines.push_back(std::move(Entry));
       continue;
     }
-    std::vector<std::string> Lines, Answers;
-    if (!R.Obligations.empty()) {
-      std::string Script;
-      llvm::raw_string_ostream OS(Script);
-      verify::printSmtLib(R, OS);
-      if (!S.run(Script, Lines)) {
+    size_t Count = R.Obligations.size();
+    std::vector<std::string> Answers(Count), Replies(Count);
+    std::vector<bool> Cached(Count, false);
+    std::optional<Script> Sc;
+    size_t Missing = 0;
+    if (Count) {
+      Sc.emplace(R, S.Path);
+      for (size_t I = 0; I < Count && I < Sc->Checks.size(); ++I) {
+        Cached[I] = C.load(Sc->Checks[I].Key, Answers[I], Replies[I]);
+        Missing += !Cached[I];
+      }
+    }
+    if (Missing) {
+      std::vector<std::string> Lines, Said;
+      if (!S.run(Sc->without(Answers), Lines)) {
         llvm::errs() << "p3: error: cannot run '" << S.Path << "'\n";
         return false;
       }
@@ -210,14 +338,21 @@ bool report(const std::vector<verify::Routine> &Routines,
           return false;
         }
         if (isAnswer(L))
-          Answers.push_back(L);
+          Said.push_back(L);
       }
-    }
-    if (Answers.size() != R.Obligations.size()) {
-      llvm::errs() << "p3: error: the solver answered " << Answers.size()
-                   << " of " << R.Obligations.size() << " checks of " << R.Name
-                   << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
-      return false;
+      if (Said.size() != Missing) {
+        llvm::errs() << "p3: error: the solver answered " << Said.size()
+                     << " of " << Missing << " checks of " << R.Name
+                     << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
+        return false;
+      }
+      size_t Next = 0;
+      for (size_t I = 0; I < Count; ++I)
+        if (!Cached[I]) {
+          Answers[I] = Said[Next++];
+          if (Answers[I] == "unsat")
+            C.store(Sc->Checks[I].Key, Answers[I], "");
+        }
     }
     unsigned Bad = 0, Open = 0;
     llvm::json::Array Failures;
@@ -241,16 +376,21 @@ bool report(const std::vector<verify::Routine> &Routines,
       ++Bad;
       T.text() << At << "failed   " << R.Name << ": " << O.Message << '\n';
       Failure["status"] = "failed";
-      std::vector<std::string> Model;
-      if (!O.Inputs.empty() &&
-          S.run(modelScript(R, static_cast<unsigned>(I)), Model)) {
-        std::string Text;
+      std::string Text = Replies[I];
+      bool Have = Cached[I];
+      if (!Have && !O.Inputs.empty()) {
+        std::vector<std::string> Model;
+        Have = S.run(modelScript(R, static_cast<unsigned>(I)), Model);
         bool After = false;
         for (const std::string &L : Model) {
           if (After)
             Text += L + " ";
           After |= isAnswer(L);
         }
+      }
+      if (!Cached[I] && (Have || O.Inputs.empty()))
+        C.store(Sc->Checks[I].Key, Answers[I], Text);
+      if (!O.Inputs.empty() && Have) {
         std::map<std::string, std::string> V = values(Text);
         std::string When;
         llvm::json::Object Values;
@@ -332,6 +472,8 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       O.ChecksOnly = true;
     else if (A == "--json")
       O.Json = true;
+    else if (A == "--no-cache")
+      O.NoCache = true;
     else if (A.consume_front("--solver="))
       O.Solver = A.str();
     else if (A.consume_front("--timeout=")) {
@@ -372,6 +514,9 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
   bool OK = runner::expandInputs(O.Inputs, Files);
   Totals T;
   T.Json = O.Json;
+  Cache C;
+  if (!O.NoCache)
+    C.Dir = Cache::directory();
   std::set<std::string> Assumed;
   for (const std::string &File : Files) {
     CompilerOptions Opts = runner::baseOptions(O.IncludeDirs);
@@ -389,7 +534,7 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     D.setVerifyCallback([&](const std::vector<verify::Routine> &Routines) {
       Solver S; // (as the command line and the project file say)
       Usable = findSolver(D.getOptions(), S) &&
-               report(Routines, File, S, T, Assumed);
+               report(Routines, File, S, C, T, Assumed);
     });
     if (D.run() != 0)
       OK = false;

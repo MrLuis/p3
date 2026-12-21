@@ -1,0 +1,82 @@
+; Answers are kept by a hash of what the solver is asked: an unchanged unit
+; does not start it again, nor does one whose lines only moved.
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t
+; RUN: chmod +x %t/z3-logged && cp %t/a.pas %t/u.pas
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > %t/first
+; RUN: FileCheck %s < %t/first
+; (two routines, and the values of the one that fails)
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=THREE
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas | diff %t/first -
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=THREE
+; (lines moved: the same questions, reported where the code now is)
+; RUN: cp %t/moved.pas %t/u.pas
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas | FileCheck %s --check-prefix=MOVED
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=THREE
+; (one routine changed: it alone is asked about)
+; RUN: cp %t/changed.pas %t/u.pas
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --solver=%t/z3-logged %t/u.pas | FileCheck %s --check-prefix=CHANGED
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=FOUR
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --no-cache --solver=%t/z3-logged %t/u.pas | FileCheck %s --check-prefix=CHANGED
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=SIX
+
+; CHECK: u.pas:2: proved   Half (2 checks)
+; CHECK: u.pas:11:1: failed   Twice: ensures (line 7)
+; CHECK-NEXT: when n = {{.*}}
+; MOVED: u.pas:4: proved   Half (2 checks)
+; MOVED: u.pas:13:1: failed   Twice: ensures (line 9)
+; MOVED-NEXT: when n = {{.*}}
+; CHANGED: proved   Half (2 checks)
+; CHANGED: proved   Twice
+; THREE: {{^}}3{{$}}
+; FOUR: {{^}}4{{$}}
+; SIX: {{^}}6{{$}}
+
+;--- z3-logged
+#!/bin/sh
+echo run >> "$LOG"
+exec z3 "$@"
+;--- a.pas
+program u;
+function Half(n: Integer): Integer;
+begin
+  Half := n div 2;
+end;
+function Twice(n: Integer): Integer;
+  ensures Result >= n;
+begin
+  Twice := n div 1;
+  Twice := 0;
+end;
+begin
+end.
+;--- moved.pas
+program u;
+{ a comment }
+
+function Half(n: Integer): Integer;
+begin
+  Half := n div 2;
+end;
+function Twice(n: Integer): Integer;
+  ensures Result >= n;
+begin
+  Twice := n div 1;
+  Twice := 0;
+end;
+begin
+end.
+;--- changed.pas
+program u;
+function Half(n: Integer): Integer;
+begin
+  Half := n div 2;
+end;
+function Twice(n: Integer): Integer;
+  ensures Result = n;
+begin
+  Twice := n div 1;
+end;
+begin
+end.
