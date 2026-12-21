@@ -52,6 +52,8 @@ static cl::opt<Action> Act(
         clEnumValN(Action::Check, "check",
                    "Check syntax and types only (no code generation)"),
         clEnumValN(Action::EmitLLVM, "emit-llvm", "Emit LLVM IR (.ll)"),
+        clEnumValN(Action::EmitSMT, "emit-smt",
+                   "Emit what a verifier must prove, as SMT-LIB"),
         clEnumValN(Action::EmitAsm, "S", "Emit target assembly (.s)"),
         clEnumValN(Action::EmitObj, "c", "Emit an object file (.o)")),
     cl::init(Action::EmitExe), cl::cat(P3Category));

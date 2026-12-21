@@ -1,0 +1,50 @@
+; What z3 answers for encode.pas: "sat" is a bug found.
+; REQUIRES: p3-cpp, z3
+; RUN: %p3 --mode=objfpc --emit-smt %S/encode.pas | z3 -in | FileCheck %s
+
+; CHECK: {{[0-9]+:[0-9]+}} overflow in '-'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in '-'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} ensures (line {{[0-9]+}})
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} ensures (line {{[0-9]+}})
+; CHECK-NEXT: {{^sat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in '-'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} division by zero
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in 'div'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in '+'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} ensures (line {{[0-9]+}})
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in '+'
+; CHECK-NEXT: {{^sat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} division by zero
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in 'div'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} value out of range
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} ensures (line {{[0-9]+}})
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in Inc
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} value out of range
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} ensures (line {{[0-9]+}})
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} division by zero
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in 'div'
+; CHECK-NEXT: {{^sat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} division by zero
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} division by zero
+; CHECK-NEXT: {{^sat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} overflow in 'div'
+; CHECK-NEXT: {{^unsat$}}
+; CHECK-NEXT: {{[0-9]+:[0-9]+}} assertion
+; CHECK-NEXT: {{^sat$}}
