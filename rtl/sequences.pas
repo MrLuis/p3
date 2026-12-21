@@ -887,14 +887,20 @@ end;
 function Range(Lo, Hi: Integer): specialize TSeq<Integer>;
 var
   Cur: Integer;
+  Done: Boolean;
 begin
   Cur := Lo;
+  Done := Lo > Hi;
   Result.Next := function(var Y: Integer): Boolean => begin
-      Result := Cur <= Hi;
+      Result := not Done;
       if Result then
       begin
         Y := Cur;
-        Inc(Cur);
+        { (not past Hi: Hi may be High(Integer), which Inc would overflow) }
+        if Cur = Hi then
+          Done := True
+        else
+          Inc(Cur);
       end;
     end;
 end;

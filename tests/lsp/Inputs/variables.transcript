@@ -1,0 +1,21 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nfunction Area(w, h: longint): longint;\nvar\n  scale: longint;\nbegin\n  scale := 2;\n  writeln(w * h + 1);\n  Area := w * h * scale;\nend;\n\nprocedure Show(n: longint);\nvar\n  a, twice, b: longint;\nbegin\n  a := n;\n  b := a;\n  twice := n + n;\n  writeln(twice, a, b);\n  var half := n div 2;\n  writeln(half);\n  writeln(half * 3);\n  if n > 0 then\n    writeln(n * 7);\n  while n * 2 > 10 do\n    n := n - 1;\nend;\n\nprocedure Again(n: longint);\nvar\n  k: longint;\nbegin\n  k := n + 1;\n  n := 0;\n  writeln(k);\nend;\n\nbegin\n  writeln(Area(2, 3));\n  Show(4);\n  Again(1);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 Area: w * h in writeln, extract variable
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 7, "character": 10}, "end": {"line": 7, "character": 15}}, "context": {"diagnostics": [], "only": ["refactor.extract", "refactor.inline"]}}}
+{"jsonrpc": "2.0", "id": 3, "method": "codeAction/resolve", "params": {"title": "Extract variable", "kind": "refactor", "data": {"uri": "@URI@/prog.pas", "op": "variable", "offset": 106, "end": 111}}}
+# 4 in a lone then-branch: not offered
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 23, "character": 12}, "end": {"line": 23, "character": 17}}, "context": {"diagnostics": [], "only": ["refactor.extract", "refactor.inline"]}}}
+# 5 a while condition: not offered
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 24, "character": 8}, "end": {"line": 24, "character": 13}}, "context": {"diagnostics": [], "only": ["refactor.extract", "refactor.inline"]}}}
+# 6 scale: assigned once, inline it
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 4, "character": 3}, "end": {"line": 4, "character": 3}}, "context": {"diagnostics": [], "only": ["refactor.extract", "refactor.inline"]}}}
+{"jsonrpc": "2.0", "id": 7, "method": "codeAction/resolve", "params": {"title": "Inline variable 'scale'", "kind": "refactor", "data": {"uri": "@URI@/prog.pas", "op": "inline", "offset": 61, "end": 61}}}
+# 8 twice, in a list of names: inlined in parentheses
+{"jsonrpc": "2.0", "id": 8, "method": "codeAction/resolve", "params": {"title": "Inline variable 'twice'", "kind": "refactor", "data": {"uri": "@URI@/prog.pas", "op": "inline", "offset": 188, "end": 188}}}
+# 9 half, an inline var
+{"jsonrpc": "2.0", "id": 9, "method": "codeAction/resolve", "params": {"title": "Inline variable 'half'", "kind": "refactor", "data": {"uri": "@URI@/prog.pas", "op": "inline", "offset": 280, "end": 280}}}
+# 10 k: n is assigned before k's use: not offered
+{"jsonrpc": "2.0", "id": 10, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 30, "character": 3}, "end": {"line": 30, "character": 3}}, "context": {"diagnostics": [], "only": ["refactor.extract", "refactor.inline"]}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}
