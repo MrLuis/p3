@@ -395,7 +395,7 @@ struct Builder {
     hint(V->getName().Loc, V->getName().Spelling.size(), ": " + N, false, true);
   }
 
-  void ref(const Identifier &Id, Decl *D) {
+  void ref(const Identifier &Id, Decl *D, const WithContext *W = nullptr) {
     if (!Id.isValid())
       return;
     if (OnRef)
@@ -408,11 +408,30 @@ struct Builder {
     unsigned File, Off;
     if (!locate(Id.Loc, File, Off) || !spelled(File, Off, Id.Spelling))
       return;
+    llvm::StringRef Spelling = Id.Spelling;
+    // unit.name: the unit's name, a use of the unit; then the name
+    if (Id.Name.contains(UnitQualifierSeparator)) {
+      size_t Dot = Spelling.rfind('.');
+      if (Dot == llvm::StringRef::npos)
+        return;
+      if (UnitDecl *U = UnitByName.lookup(Id.Name.split(UnitQualifierSeparator).first)) {
+        int US = symbolFor(U);
+        uint64_t Key = (static_cast<uint64_t>(File) << 32) | Off;
+        if (US >= 0 && RefAt.insert(Key).second)
+          Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Dot), static_cast<unsigned>(US), -1});
+      }
+      Off += static_cast<unsigned>(Dot) + 1;
+      Spelling = Spelling.substr(Dot + 1);
+    }
     uint64_t Key = (static_cast<uint64_t>(File) << 32) | Off;
     if (!RefAt.insert(Key).second)
       return;
-    Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Id.Spelling.size()),
-                        static_cast<unsigned>(S)});
+    int With = -1;
+    unsigned WF, WO;
+    if (W && !W->IsSelf && W->Record && locate(W->Record->getRange().getBegin(), WF, WO) && WF == File)
+      With = static_cast<int>(WO);
+    Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Spelling.size()),
+                        static_cast<unsigned>(S), With});
   }
 
   // --- types ------------------------------------------------------------
@@ -710,7 +729,7 @@ struct Builder {
     case Stmt::SK_Compound: stmts(llvm::cast<CompoundStmt>(S)->getBody()); break;
     case Stmt::SK_ProcCall: {
       auto *C = llvm::cast<ProcCallStmt>(S);
-      ref(C->getCallee(), C->getDecl());
+      ref(C->getCallee(), C->getDecl(), C->getWith());
       expr(C->getCalleeValue());
       for (TypeSpec *T : C->getTypeArgs()) type(T);
       args(C->getArgs(), C->getDecl());
@@ -854,7 +873,7 @@ struct Builder {
     switch (E->getKind()) {
     case Expr::EK_NameRef: {
       auto *N = llvm::cast<NameRefExpr>(E);
-      ref(N->getName(), N->getDecl());
+      ref(N->getName(), N->getDecl(), N->getWith());
       break;
     }
     case Expr::EK_Paren: expr(llvm::cast<ParenExpr>(E)->getInner()); break;
@@ -867,7 +886,7 @@ struct Builder {
     }
     case Expr::EK_Call: {
       auto *C = llvm::cast<CallExpr>(E);
-      ref(C->getCallee(), C->getDecl());
+      ref(C->getCallee(), C->getDecl(), C->getWith());
       expr(C->getCalleeValue());
       for (TypeSpec *T : C->getTypeArgs()) type(T);
       args(C->getArgs(), C->getDecl());
