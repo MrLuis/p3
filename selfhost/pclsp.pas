@@ -3512,6 +3512,189 @@ begin
   resolveExtraction := params;
 end;
 
+{ encapsulate field, the field at offset of the document: the edits of each
+  file (PFileEdits, by path) and its new text (PNewText); or why not }
+function encapsulationEdits(const uri: string; offset: longint; var edits, newTexts: TPtrList): string;
+var
+  path, defPath, p, nw, ntext: string;
+  doc: PDoc;
+  t: TTarget;
+  sym: PSymbol;
+  k, j, q: longint;
+  o, def: POccurrence;
+  x: PEncapsulation;
+  why: string;
+  fe, defFe: PFileEdits;
+  ed: PTextEdit;
+  nt: PNewText;
+  tmp: pointer;
+  inside: boolean;
+
+  function fileEdits(const fp, text: string): PFileEdits;
+  var
+    i: longint;
+    f: PFileEdits;
+  begin
+    for i := 0 to edits.count - 1 do
+      if PFileEdits(listGet(edits, i))^.path = fp then
+        exit(PFileEdits(listGet(edits, i)));
+    f := PFileEdits(arenaAlloc(sizeof(TFileEdits)));
+    f^.path := fp;
+    f^.text := text;
+    listInit(f^.edits);
+    listAdd(edits, f);
+    i := edits.count - 1;
+    while (i > 0) and (PFileEdits(listGet(edits, i - 1))^.path > fp) do
+    begin
+      tmp := listGet(edits, i);
+      listSet(edits, i, listGet(edits, i - 1));
+      listSet(edits, i - 1, tmp);
+      i := i - 1;
+    end;
+    fileEdits := f;
+  end;
+
+begin
+  encapsulationEdits := '';
+  listInit(edits);
+  listInit(newTexts);
+  doc := nil;
+  if uriToPath(uri, path) then
+    doc := findDoc(keyOf(path));
+  if doc = nil then
+    exit('the document is not open');
+  if not targetAt(uri, doc^.text, offset, t) or (indexSymbol(t.idx, t.sym)^.kind <> skField) then
+    exit('there is no field here');
+  sym := indexSymbol(t.idx, t.sym);
+  defPath := indexFileName(t.idx, sym^.file_);
+  if (indexLibraryDir(t.idx) <> '') and
+     (copy(defPath, 1, length(indexLibraryDir(t.idx))) = indexLibraryDir(t.idx)) then
+    exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  def := nil;
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    p := indexFileName(o^.idx, o^.file_);
+    doc := findDoc(p);
+    if (doc <> nil) and (doc^.text <> indexText(o^.idx, o^.file_)) then
+      exit('''' + baseName(p) + ''' has changes that do not parse; fix them first');
+    if o^.def then
+      def := o;
+  end;
+  if def = nil then
+    exit('the field''s declaration is not in the project');
+  defPath := indexFileName(def^.idx, def^.file_);
+  x := encapsulateField(indexText(def^.idx, def^.file_), def^.begin_, why);
+  if x = nil then
+    exit(why);
+  defFe := fileEdits(defPath, indexText(def^.idx, def^.file_));
+  for k := 0 to x^.edits.count - 1 do
+    listAdd(defFe^.edits, listGet(x^.edits, k));
+  for k := 0 to t.occs.count - 1 do
+  begin
+    o := POccurrence(listGet(t.occs, k));
+    if o^.def then
+      continue;
+    p := indexFileName(o^.idx, o^.file_);
+    inside := false;
+    if p = defPath then
+      for j := 0 to x^.inside.count - 1 do
+      begin
+        ed := PTextEdit(listGet(x^.inside, j));
+        if (ed^.b <= o^.begin_) and (o^.begin_ < ed^.e) then
+          inside := true;
+      end;
+    if inside then
+      nw := x^.field
+    else
+      nw := x^.prop;
+    if copy(indexText(o^.idx, o^.file_), o^.begin_ + 1, o^.end_ - o^.begin_) <> nw then
+    begin
+      fe := fileEdits(p, indexText(o^.idx, o^.file_));
+      listAdd(fe^.edits, newEdit(o^.begin_, o^.end_, nw));
+    end;
+  end;
+  for k := 0 to edits.count - 1 do
+  begin
+    fe := PFileEdits(listGet(edits, k));
+    for j := 1 to fe^.edits.count - 1 do
+    begin
+      q := j;
+      while (q > 0) and (PTextEdit(listGet(fe^.edits, q - 1))^.b > PTextEdit(listGet(fe^.edits, q))^.b) do
+      begin
+        tmp := listGet(fe^.edits, q);
+        listSet(fe^.edits, q, listGet(fe^.edits, q - 1));
+        listSet(fe^.edits, q - 1, tmp);
+        q := q - 1;
+      end;
+    end;
+    for j := 1 to fe^.edits.count - 1 do
+      if PTextEdit(listGet(fe^.edits, j))^.b < PTextEdit(listGet(fe^.edits, j - 1))^.e then
+        exit('the edits at ' + baseName(fe^.path) + ':' +
+             lineNumberOf(fe^.text, PTextEdit(listGet(fe^.edits, j))^.b) + ' overlap');
+    ntext := fe^.text;
+    for j := fe^.edits.count - 1 downto 0 do
+    begin
+      ed := PTextEdit(listGet(fe^.edits, j));
+      ntext := copy(ntext, 1, ed^.b) + ed^.newText + copy(ntext, ed^.e + 1, length(ntext));
+    end;
+    nt := PNewText(arenaAlloc(sizeof(TNewText)));
+    nt^.path := fe^.path;
+    nt^.text := ntext;
+    listAdd(newTexts, nt);
+  end;
+end;
+
+{ the edits as a resolved code action's workspace edit }
+procedure setEdit(params: PJVal; const edits: TPtrList);
+var
+  changes, lst, rg, ed, edit: PJVal;
+  j, i: longint;
+  fe: PFileEdits;
+  te: PTextEdit;
+begin
+  changes := jObj;
+  for j := 0 to edits.count - 1 do
+  begin
+    fe := PFileEdits(listGet(edits, j));
+    lst := jArr;
+    for i := 0 to fe^.edits.count - 1 do
+    begin
+      te := PTextEdit(listGet(fe^.edits, i));
+      rg := jObj;
+      jSet(rg, 'start', posJson(posOf(fe^.text, te^.b)));
+      jSet(rg, 'end', posJson(posOf(fe^.text, te^.e)));
+      ed := jObj;
+      jSet(ed, 'range', rg);
+      jSet(ed, 'newText', jStr(te^.newText));
+      jAdd(lst, ed);
+    end;
+    jSet(changes, pathToUri(fe^.path), lst);
+  end;
+  edit := jObj;
+  jSet(edit, 'changes', changes);
+  jSet(params, 'edit', edit);
+end;
+
+function resolveEncapsulation(params: PJVal; const uri: string; offset: longint): PJVal;
+var
+  edits, newTexts: TPtrList;
+  problem: string;
+  none: TPtrList;
+begin
+  problem := encapsulationEdits(uri, offset, edits, newTexts);
+  listInit(none);
+  if problem = '' then
+    problem := newErrorProblem(newTexts, none, 'encapsulating it');
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit(jNull);
+  end;
+  setEdit(params, edits);
+  resolveEncapsulation := params;
+end;
+
 function resolveCodeAction(params: PJVal): PJVal;
 var
   d, changes, lst, rg, ed, edit: PJVal;
@@ -3529,6 +3712,8 @@ begin
      not jIsKind(jGet(d, 'offset'), jkInt) or (title = '') then
     exit;
   uri := jAsString(jGet(d, 'uri'), '');
+  if jAsString(jGet(d, 'op'), '') = 'encapsulate' then
+    exit(resolveEncapsulation(params, uri, jAsInt(jGet(d, 'offset'), 0)));
   if jIsKind(jGet(d, 'op'), jkString) then { extract procedure or variable, inline variable }
     exit(resolveExtraction(params, uri, jAsInt(jGet(d, 'offset'), 0),
                            jAsInt(jGet(d, 'end'), jAsInt(jGet(d, 'offset'), 0)), jAsString(jGet(d, 'op'), '')));
@@ -4320,6 +4505,7 @@ var
   implemented: string; { the titles offered, '|' between }
   sigs: TPtrList;      { PSigChange }
   ex: PExtraction;
+  encEdits, encTexts: TPtrList;
   others: TPtrList;    { PUnitText }
   othersRead: boolean;
 
@@ -4801,6 +4987,8 @@ begin
         offerRefactor('Inline variable ''' + ex^.name + '''', 'refactor.inline', 'inline', lb, lb);
       if withAt(uri, lb, msg) <> nil then
         offerRefactor('Remove with', 'refactor.rewrite', 'with', lb, lb);
+      if encapsulationEdits(uri, lb, encEdits, encTexts) = '' then
+        offerRefactor('Encapsulate field', 'refactor.rewrite', 'encapsulate', lb, lb);
     end;
   end;
   { what the client asked for (context.only): a kind or its subkinds }

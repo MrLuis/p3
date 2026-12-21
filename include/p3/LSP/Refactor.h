@@ -135,6 +135,20 @@ std::optional<Extraction> removeWith(llvm::StringRef Text, size_t Offset,
                                      const std::vector<std::pair<size_t, size_t>> &Uses,
                                      const std::set<size_t> &Calls, std::string &Why);
 
+/// Encapsulate field: the field of a class declared (alone) at Decl moved to
+/// a private section of its own with a getter and a setter, and a property
+/// of the field's visibility (public if it was private) that reads and
+/// writes through them; their bodies with the class's. Field and Property
+/// are the new names (FName and Name, from Name or FName). Uses of the field
+/// in Inside (the class's declaration and method bodies) are to name Field,
+/// the others Property: the caller renames them. Or Why not.
+struct Encapsulation {
+  std::string Field, Property;
+  std::vector<TextEdit> Edits;
+  std::vector<std::pair<size_t, size_t>> Inside;
+};
+std::optional<Encapsulation> encapsulateField(llvm::StringRef Text, size_t Decl, std::string &Why);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 

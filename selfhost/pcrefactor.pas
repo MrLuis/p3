@@ -178,6 +178,22 @@ function inlineVariable(const t: string; decl: longint; const refs: TPtrList; va
   routines (a record that calls one is refused). Nil, and why not. }
 function removeWith(const t: string; offset: longint; const uses_: TPtrList; const calls: TIntMap;
                     var why: string): PExtraction;
+type
+  { encapsulate field: the new names, the edits of the class's text, and
+    the ranges (PTextEdit b, e) of the class's declaration and method
+    bodies, where uses of the field are to name field; the others, prop }
+  PEncapsulation = ^TEncapsulation;
+  TEncapsulation = record
+    field, prop: string;
+    edits: TPtrList;  { PTextEdit }
+    inside: TPtrList; { PTextEdit }
+  end;
+
+{ encapsulate field: the field of a class declared (alone) at decl moved to
+  a private section of its own with a getter and a setter, and a property
+  of the field's visibility (public if it was private) that reads and
+  writes through them; their bodies with the class's. Nil, and why not. }
+function encapsulateField(const t: string; decl: longint; var why: string): PEncapsulation;
 
 implementation
 
@@ -3668,6 +3684,187 @@ begin
   x^.name := 'with';
   x^.edits := edits;
   removeWith := x;
+end;
+
+{ --- encapsulate field --- }
+
+function capitalised(const s: string): string;
+begin
+  capitalised := s;
+  if (length(s) > 0) and (s[1] >= 'a') and (s[1] <= 'z') then
+    capitalised := chr(ord(s[1]) - 32) + copy(s, 2, length(s) - 1);
+end;
+
+{ whether a token of [b, e) is the word low }
+function namedIn(b, e: longint; const low: string): boolean;
+var
+  i: longint;
+begin
+  namedIn := false;
+  i := tokenAt(b);
+  while (i < gN) and (tok(i)^.b < e) do
+  begin
+    if (tok(i)^.kind = tkIdent) and (tok(i)^.s = low) then
+      exit(true);
+    i := i + 1;
+  end;
+end;
+
+{ a word of a type's that is not a name }
+function isTypeWord(const s: string): boolean;
+begin
+  isTypeWord := (s = 'array') or (s = 'of') or (s = 'set') or (s = 'file') or (s = 'packed') or
+    (s = 'record') or (s = 'object') or (s = 'procedure') or (s = 'function') or (s = 'reference') or
+    (s = 'to') or (s = 'class') or (s = 'interface') or (s = 'specialize');
+end;
+
+function encapsulateField(const t: string; decl: longint; var why: string): PEncapsulation;
+var
+  k, d, i, depth, fieldEnd, ls, le, els, l2: longint;
+  c, ty: PTypeDecl;
+  name, typeText, vis, getter, setter, fieldIndent, endIndent, secIndent, si, decls, s: string;
+  x: PEncapsulation;
+  ownLine: boolean;
+  names, texts: TPtrList;
+  bd: PBody;
+  ed: PTextEdit;
+
+  function fail(const m: string): PEncapsulation;
+  begin
+    why := m;
+    fail := nil;
+  end;
+
+begin
+  encapsulateField := nil;
+  scan(t);
+  c := nil;
+  for k := 0 to gTypes.count - 1 do
+  begin
+    ty := PTypeDecl(listGet(gTypes, k));
+    if (ty^.b <= decl) and (decl < ty^.endTok) and ((c = nil) or (ty^.b > c^.b)) then
+      c := ty;
+  end;
+  if (c = nil) or (c^.kind <> 'class') then
+    exit(fail('the field is not one of a class'));
+  { the field: Name: Type; alone }
+  d := tokenAt(decl);
+  if (d >= gN) or (tok(d)^.b <> decl) or (tok(d)^.kind <> tkIdent) then
+    exit(fail('there is no field here'));
+  if not tokIs(d + 1, ':') or ((d > 0) and tokIs(d - 1, ',')) then
+    exit(fail('the field is declared with others (a, b: T); declare it alone first'));
+  if (d > 1) and tokIs(d - 1, 'var') and tokIs(d - 2, 'class') then
+    exit(fail('a class var is not a field of an object'));
+  i := d + 2;
+  depth := 0;
+  while (i < gN) and not ((depth = 0) and tokIs(i, ';')) do
+  begin
+    if tokIs(i, '(') or tokIs(i, '[') then
+      depth := depth + 1
+    else if tokIs(i, ')') or tokIs(i, ']') then
+      depth := depth - 1
+    else if (depth = 0) and (tok(i)^.kind = tkIdent) and ((tok(i)^.s = 'end') or (tok(i)^.s = 'record')) then
+      break;
+    i := i + 1;
+  end;
+  if not tokIs(i, ';') or (i = d + 2) then
+    exit(fail('the field''s declaration is not one this can move'));
+  for k := d + 2 to i - 1 do
+    if ((tok(k)^.kind <> tkIdent) and not tokIs(k, '.') and not tokIs(k, '<') and not tokIs(k, '>') and
+        not tokIs(k, ',')) or
+       ((tok(k)^.kind = tkIdent) and (isTypeWord(tok(k)^.s) or ((k > d + 2) and isIdent(k - 1)))) then
+      exit(fail('the field''s type has no name, and a getter cannot return it; declare the type first'));
+  name := nameText(d);
+  typeText := textOf(d + 2, i - 1);
+  fieldEnd := tok(i)^.e;
+  { its visibility: the last section keyword before it }
+  vis := 'public';
+  for k := tokenAt(c^.b) to d - 1 do
+    if tok(k)^.kind = tkIdent then
+    begin
+      s := tok(k)^.s;
+      if (s = 'private') or (s = 'protected') or (s = 'public') or (s = 'published') then
+        vis := s;
+    end;
+  if vis = 'private' then
+    vis := 'public';
+  x := PEncapsulation(arenaAlloc(sizeof(TEncapsulation)));
+  if (length(name) > 1) and ((name[1] = 'F') or (name[1] = 'f')) and (name[2] >= 'A') and (name[2] <= 'Z') then
+  begin
+    x^.field := name;
+    x^.prop := copy(name, 2, length(name) - 1);
+  end
+  else
+  begin
+    x^.field := 'F' + capitalised(name);
+    x^.prop := name;
+  end;
+  getter := 'Get' + capitalised(x^.prop);
+  setter := 'Set' + capitalised(x^.prop);
+  listInit(names);
+  listAdd(names, newEdit(0, 0, x^.field));
+  listAdd(names, newEdit(0, 0, x^.prop));
+  listAdd(names, newEdit(0, 0, getter));
+  listAdd(names, newEdit(0, 0, setter));
+  for k := 0 to names.count - 1 do
+  begin
+    s := PTextEdit(listGet(names, k))^.newText;
+    if (s <> name) and namedIn(c^.b, c^.e, lowerStr(s)) then
+      exit(fail('the class already has a member named ''' + s + ''''));
+  end;
+  { the field's line goes }
+  le := nextLF(fieldEnd);
+  if not lineIndent(decl, ls, fieldIndent) or not restBlank(fieldEnd) then
+    exit(fail('the field does not have its line to itself'));
+  listInit(x^.edits);
+  if le < 0 then
+    listAdd(x^.edits, newEdit(ls, length(gT), ''))
+  else
+    listAdd(x^.edits, newEdit(ls, le + 1, ''));
+  { at the end of the class: the field (private), getter, setter, property }
+  ownLine := lineIndent(c^.endTok, els, endIndent);
+  secIndent := endIndent;
+  if c^.section <> '' then
+    if lineIndent(c^.sectionAt, l2, si) then
+      secIndent := si;
+  if ownLine then
+    decls := ''
+  else
+    decls := #10;
+  decls := decls + secIndent + 'private'#10 + fieldIndent + x^.field + ': ' + typeText + ';'#10 +
+           fieldIndent + 'function ' + getter + ': ' + typeText + ';'#10 + fieldIndent + 'procedure ' +
+           setter + '(const AValue: ' + typeText + ');'#10 + secIndent + vis + #10 + fieldIndent +
+           'property ' + x^.prop + ': ' + typeText + ' read ' + getter + ' write ' + setter + ';'#10;
+  if not ownLine then
+    decls := decls + endIndent;
+  if ownLine then
+    listAdd(x^.edits, newEdit(els, els, decls))
+  else
+    listAdd(x^.edits, newEdit(c^.endTok, c^.endTok, decls));
+  listInit(texts);
+  listAdd(texts, newEdit(0, 0, 'function ' + c^.name + '.' + getter + ': ' + typeText + ';'#10'begin'#10'  ' +
+                               getter + ' := ' + x^.field + ';'#10'end;'));
+  listAdd(texts, newEdit(0, 0, 'procedure ' + c^.name + '.' + setter + '(const AValue: ' + typeText + ');'#10 +
+                               'begin'#10'  ' + x^.field + ' := AValue;'#10'end;'));
+  ed := placeBodies(c, texts);
+  if ed = nil then
+    exit(fail('there is nowhere to put the getter''s and setter''s bodies'));
+  listAdd(x^.edits, ed);
+  if pos(#13#10, gT) > 0 then
+    for k := 0 to x^.edits.count - 1 do
+    begin
+      ed := PTextEdit(listGet(x^.edits, k));
+      ed^.newText := crlf(ed^.newText);
+    end;
+  listInit(x^.inside);
+  listAdd(x^.inside, newEdit(c^.b, c^.e, ''));
+  for k := 0 to gBodies.count - 1 do
+  begin
+    bd := PBody(listGet(gBodies, k));
+    if bd^.h^.owner = c^.low then
+      listAdd(x^.inside, newEdit(bd^.h^.b, bd^.e, ''));
+  end;
+  encapsulateField := x;
 end;
 
 end.

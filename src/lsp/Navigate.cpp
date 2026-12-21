@@ -767,6 +767,8 @@ Value Server::resolveCodeAction(const Object &A) {
   auto Off = D ? D->getInteger("offset") : std::nullopt;
   if (!Title || !URI || !Off)
     return Object(A);
+  if (auto Op = D->getString("op"); Op && *Op == "encapsulate")
+    return resolveEncapsulation(A, URI->str(), static_cast<size_t>(*Off));
   if (auto Op = D->getString("op")) // extract procedure or variable, inline variable
     return resolveExtraction(A, URI->str(), static_cast<size_t>(*Off),
                              static_cast<size_t>(D->getInteger("end").value_or(*Off)), Op->str());
@@ -805,6 +807,98 @@ Value Server::resolveCodeAction(const Object &A) {
   }
   RequestError = "the code has changed: ask for the action again";
   return nullptr;
+}
+
+//===- Encapsulate field ---------------------------------------------------===//
+
+std::string Server::encapsulationEdits(const std::string &URI, size_t Offset,
+                                       std::map<std::string, std::vector<TextEdit>> &Edits,
+                                       std::map<std::string, std::string> &NewTexts,
+                                       std::map<std::string, std::string> &Texts) {
+  std::string Path;
+  auto D = uriToPath(URI, Path) ? Docs.find(overlayKey(Path)) : Docs.end();
+  if (D == Docs.end())
+    return "the document is not open";
+  llvm::StringRef Text = D->second.Text;
+  Position Ps = positionAt(Text, Offset, Encoding);
+  Object Q{{"textDocument", Object{{"uri", URI}}}, {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+  Target T;
+  if (!findTarget(Q, T) || T.Idx->Symbols[T.Sym].Kind != SymKind::Field)
+    return "there is no field here";
+  const SymbolIndex &Idx = *T.Idx;
+  const Symbol &Sym = Idx.Symbols[T.Sym];
+  if (!Idx.LibraryDir.empty() && llvm::StringRef(Idx.Files[Sym.File]).starts_with(Idx.LibraryDir))
+    return "'" + Sym.Name + "' is declared in p3's unit library, which a project does not edit";
+  const Occurrence *Def = nullptr;
+  for (const Occurrence &O : T.Occs) {
+    const std::string &P = O.Idx->Files[O.File];
+    auto Doc = Docs.find(P);
+    if (Doc != Docs.end() && Doc->second.Text != O.Idx->Texts[O.File])
+      return "'" + llvm::sys::path::filename(P).str() + "' has changes that do not parse; fix them first";
+    Texts[P] = O.Idx->Texts[O.File];
+    if (O.Def)
+      Def = &O;
+  }
+  if (!Def)
+    return "the field's declaration is not in the project";
+  const std::string &DefPath = Def->Idx->Files[Def->File];
+  llvm::StringRef DefText = Def->Idx->Texts[Def->File];
+  std::string Why;
+  std::optional<Encapsulation> X = encapsulateField(DefText, Def->Begin, Why);
+  if (!X)
+    return Why;
+  Edits[DefPath] = X->Edits;
+  for (const Occurrence &O : T.Occs) {
+    if (O.Def)
+      continue;
+    const std::string &P = O.Idx->Files[O.File];
+    bool In = false;
+    if (P == DefPath)
+      for (auto [B, E] : X->Inside)
+        In |= B <= O.Begin && O.Begin < E;
+    const std::string &New = In ? X->Field : X->Property;
+    if (Texts[P].substr(O.Begin, O.End - O.Begin) != New)
+      Edits[P].push_back({O.Begin, O.End, New});
+  }
+  for (auto &[P, Es] : Edits) {
+    std::stable_sort(Es.begin(), Es.end(), [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+    for (size_t K = 1; K < Es.size(); ++K)
+      if (Es[K].Begin < Es[K - 1].End)
+        return "the edits at " + llvm::sys::path::filename(P).str() + ":" + lineOf(Texts[P], Es[K].Begin) +
+               " overlap";
+    std::string NT = Texts[P];
+    for (auto It = Es.rbegin(); It != Es.rend(); ++It)
+      NT.replace(It->Begin, It->End - It->Begin, It->NewText);
+    NewTexts[P] = std::move(NT);
+  }
+  return "";
+}
+
+Value Server::resolveEncapsulation(const Object &A, const std::string &URI, size_t Offset) {
+  std::map<std::string, std::vector<TextEdit>> Edits;
+  std::map<std::string, std::string> NewTexts, Texts;
+  std::string Problem = encapsulationEdits(URI, Offset, Edits, NewTexts, Texts);
+  if (Problem.empty())
+    Problem = newErrorProblem(NewTexts, {}, "encapsulating it");
+  if (!Problem.empty()) {
+    RequestError = Problem;
+    return nullptr;
+  }
+  Object Changes;
+  for (auto &[Path, Es] : Edits) {
+    llvm::StringRef Text = Texts[Path];
+    Array L;
+    for (const TextEdit &Ed : Es) {
+      Position B = positionAt(Text, Ed.Begin, Encoding), E = positionAt(Text, Ed.End, Encoding);
+      L.push_back(Object{{"range", Object{{"start", Object{{"line", B.Line}, {"character", B.Character}}},
+                                          {"end", Object{{"line", E.Line}, {"character", E.Character}}}}},
+                         {"newText", Ed.NewText}});
+    }
+    Changes[pathToUri(Path)] = std::move(L);
+  }
+  Object R(A);
+  R["edit"] = Object{{"changes", std::move(Changes)}};
+  return R;
 }
 
 //===- Extract procedure ---------------------------------------------------===//
