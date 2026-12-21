@@ -1,0 +1,7 @@
+; Random programs with pruning (utils/random-programs.py, R3 of localdocs/todo.md):
+; generated lines that the compiler refuses are blanked until the rest
+; compiles, and the program is built at -O0, at -O2 and with every check
+; (-fno-check-elision); the three must agree. More programs, the self-hosted
+; compiler and Free Pascal: utils/random-programs.py --count N --self ... --fpc fpc.
+; RUN: python3 %S/../../utils/random-programs.py --p3 p3 --count 24 --seed 1 --jobs 2 --out %t.d | FileCheck %s
+; CHECK: 24 programs, 0 differ, 0 discarded, 0 skipped;
