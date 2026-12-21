@@ -453,7 +453,8 @@ class Layout {
         return keyword(W[I - 1]) || W[I - 1] == "requires" ||
                        W[I - 1] == "ensures" || W[I - 1] == "modifies" ||
                        W[I - 1] == "invariant" ||
-                       W[I - 1] == "decreases"
+                       W[I - 1] == "decreases" ||
+                       W[I - 1] == "implies"
                    ? Keep
                    : 0;
       }

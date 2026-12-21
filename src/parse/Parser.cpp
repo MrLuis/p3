@@ -1673,8 +1673,9 @@ bool Parser::parseContract(
     return expect(tok::semi, "after the 'modifies' clause");
   }
   InEnsures = Ensures;
+  InClause = true;
   Expr *Cond = parseExpression();
-  InEnsures = false;
+  InClause = InEnsures = false;
   if (!Cond)
     return false;
   Contracts.push_back({Ensures, L, Cond});
@@ -4256,7 +4257,9 @@ void Parser::parseLoopClauses(llvm::SmallVectorImpl<Stmt *> &Body,
   while (atLoopClause()) {
     bool Decreases = isIdentifierNamed("decreases");
     SourceLocation L = consumeToken();
+    InClause = true;
     Expr *E = parseExpression();
+    InClause = false;
     if (!E || !(tryConsume(tok::semi) || Tok.isOneOf(tok::kw_end, tok::kw_until))) {
       if (E)
         expect(tok::semi, std::string("after the '") +
@@ -5925,6 +5928,16 @@ Expr *Parser::parseExpression() {
                 SourceRange(E->getBeginLoc(), R->getRange().getEnd()), E, OpLoc, R)
           : nullptr;
   }
+  // (in a contract) a implies b: not a or b, grouping to the right
+  if (E && InClause && isIdentifierNamed("implies")) {
+    SourceLocation OpLoc = consumeToken();
+    Expr *R = parseExpression();
+    if (R) {
+      Expr *Not = Ctx.create<UnaryExpr>(E->getRange(), UnaryOp::Not, E);
+      E = makeBinary(Ctx, BinaryOp::Or, OpLoc, Not, R);
+    } else
+      E = nullptr;
+  }
   --Nesting;
   return E;
 }
@@ -6344,6 +6357,28 @@ Expr *Parser::parseFactor() {
         return nullptr;
       return parseSelectors(Ctx.create<UnaryExpr>(SourceRange(L, PrevTokEnd),
                                                   UnaryOp::Old, Operand));
+    }
+    if (InClause && isIdentifierNamed("forall") &&
+        peekToken().is(tok::identifier)) {
+      // forall i in Lo..Hi: P, as contract.forall(i, Lo, Hi, P)
+      SourceLocation L = consumeToken();
+      Expr *Var = parseSimpleExpression();
+      if (!Var || !expect(tok::kw_in, "after the variable of 'forall'"))
+        return nullptr;
+      Expr *Lo = parseSimpleExpression();
+      if (!Lo || !expect(tok::dotdot, "after the first bound of 'forall'"))
+        return nullptr;
+      Expr *Hi = parseSimpleExpression();
+      if (!Hi || !expect(tok::colon, "after the bounds of 'forall'"))
+        return nullptr;
+      Expr *Body = parseExpression();
+      if (!Body)
+        return nullptr;
+      Identifier Id{Ctx.getStrings().intern("contract.forall"),
+                    Ctx.getStrings().intern("forall"), L};
+      Expr *Args[] = {Var, Lo, Hi, Body};
+      return Ctx.create<CallExpr>(SourceRange(L, PrevTokEnd), Id,
+                                  Ctx.copyArray<Expr *>(Args));
     }
     if (startsCheckedExpr())
       return parseCheckedExpr();

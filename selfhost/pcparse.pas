@@ -110,6 +110,7 @@ var
     (genericTypeParams receives them) }
   parsingGeneric: boolean;
   inEnsures: boolean; { old(x) is the value at the routine's start }
+  inClause: boolean;  { a contract's: forall and implies }
   atLoopBody: longint; { loopWhile, loopFor: the next begin is a loop's }
   genericTypeParams: TPtrList;
   { the where clauses of the generic being parsed (of PConstraint) }
@@ -1987,7 +1988,9 @@ begin
   c^.isEnsures := isIdentifierNamed('ensures');
   c^.loc := consumeToken;
   inEnsures := c^.isEnsures;
+  inClause := true;
   c^.cond := parseExpression;
+  inClause := false;
   inEnsures := false;
   if c^.cond = nil then
     exit;
@@ -5874,7 +5877,9 @@ begin
   begin
     isDecreases := isIdentifierNamed('decreases');
     loc := consumeToken;
+    inClause := true;
     e := parseExpression;
+    inClause := false;
     ended := false;
     if e <> nil then
       ended := tryConsume(tkSemi) or (tok.kind in [tkKwEnd, tkKwUntil]);
@@ -6076,6 +6081,7 @@ function parseInherited: PNode; forward;
 function parseFactor: PNode; forward;
 function atTemplate: boolean; forward;
 function parseTemplate: PNode; forward;
+function parseForAll: PNode; forward;
 function parseTemplateArgs(var args: TPtrList): boolean; forward;
 function parseIfStmt: PNode; forward;
 function parseWhileStmt: PNode; forward;
@@ -8285,6 +8291,51 @@ begin
 end;
 
 { expression = simpleExpr [ relOp simpleExpr ] . }
+{ forall i in Lo..Hi: P, as contract.forall(i, Lo, Hi, P) }
+function parseForAll: PNode;
+var
+  v, lo, hi, body, n: PNode;
+  loc: TLoc;
+  id: TIdent;
+  args, noTypeArgs: TPtrList;
+begin
+  parseForAll := nil;
+  loc := consumeToken;
+  v := parseSimpleExpression;
+  if v = nil then
+    exit;
+  if not expect(tkKwIn, 'after the variable of ''forall''') then
+    exit;
+  lo := parseSimpleExpression;
+  if lo = nil then
+    exit;
+  if not expect(tkDotdot, 'after the first bound of ''forall''') then
+    exit;
+  hi := parseSimpleExpression;
+  if hi = nil then
+    exit;
+  if not expect(tkColon, 'after the bounds of ''forall''') then
+    exit;
+  body := parseExpression;
+  if body = nil then
+    exit;
+  id.name := intern('contract.forall');
+  id.spelling := intern('forall');
+  id.loc := loc;
+  listInit(args);
+  listAdd(args, v);
+  listAdd(args, lo);
+  listAdd(args, hi);
+  listAdd(args, body);
+  listInit(noTypeArgs);
+  n := newNode(nkCall, loc, prevTokEnd);
+  n^.callee := id;
+  n^.args := args;
+  n^.hasParens := true;
+  n^.typeArgs := noTypeArgs;
+  parseForAll := n;
+end;
+
 function parseExpressionImpl: PNode;
 var
   lhs, rhs, res: PNode;
@@ -8345,6 +8396,21 @@ begin
       n^.coOpLoc := opLoc;
       n^.coRight := r;
       e := n;
+    end;
+  end;
+  { (in a contract) a implies b: not a or b, grouping to the right }
+  if (e <> nil) and inClause and isIdentifierNamed('implies') then
+  begin
+    opLoc := consumeToken;
+    r := parseExpression;
+    if r = nil then
+      e := nil
+    else
+    begin
+      n := newNode(nkUnary, e^.b, e^.e);
+      n^.uop := uoNot;
+      n^.operand := e;
+      e := makeBinary(boOr, opLoc, n, r);
     end;
   end;
   parseExpression := e;
@@ -8698,6 +8764,9 @@ begin
       exit(parseTemplate);
     tkIdentifier:
       begin
+        if inClause and isIdentifierNamed('forall') and
+           (peekKind = tkIdentifier) then
+          exit(parseForAll);
         if inEnsures and isIdentifierNamed('old') and (peekKind = tkLParen) then
         begin
           opLoc := consumeToken;

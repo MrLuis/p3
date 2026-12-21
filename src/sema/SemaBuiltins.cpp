@@ -708,6 +708,42 @@ Type *Checker::checkSlice(CallExpr *E, llvm::ArrayRef<Type *> ArgTypes){
 }
 
 
+/// forall(i, Lo, Hi, P): i is a new Integer, seen only in P.
+Type *Checker::checkForAll(CallExpr *E) {
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  for (Expr *Bound : {Args[1], Args[2]}) {
+    Type *T = check(Bound);
+    if (!T->isError() && !T->isIntegerLike())
+      Diags.error(Bound->getBeginLoc(),
+                  "'forall' expects integer bounds, not " + quoted(T),
+                  {Bound->getRange()});
+  }
+  auto *Name = llvm::dyn_cast<NameRefExpr>(Args[0]);
+  if (!Name) {
+    Diags.error(Args[0]->getBeginLoc(), "'forall' expects a variable's name",
+                {Args[0]->getRange()});
+    return errorType();
+  }
+  auto *V = Ctx.create<VarDecl>(Name->getName(), nullptr);
+  V->setType(Ctx.getIntegerType());
+  V->setOwner(CurRoutine);
+  Scope Inner(Cur);
+  Scope *Saved = Cur;
+  Cur = &Inner;
+  Cur->insert(V->getName().Name, V);
+  bool Was = InForAll;
+  InForAll = true;
+  check(Args[0]);
+  Type *T = check(Args[3]);
+  InForAll = Was;
+  Cur = Saved;
+  if (!T->isError() && !T->isBoolean())
+    Diags.error(Args[3]->getBeginLoc(),
+                "'forall' expects a Boolean, not " + quoted(T),
+                {Args[3]->getRange()});
+  return Ctx.getBooleanType();
+}
+
 Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
                            llvm::ArrayRef<Type *> ArgTypes){
   if (BD->getBuiltinKind() == BuiltinKind::Slice)

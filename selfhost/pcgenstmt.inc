@@ -2069,6 +2069,30 @@ end;
 
 { The requires (or ensures) of r: where switched on, EAssertionFailed
   (objfpc) or a runtime error when false, naming the routine and the line. }
+{ Whether e has a forall: its clause is for a verifier, not checked at run
+  time (to take it for true would be wrong under not). }
+function quantified(e: PNode): boolean;
+var
+  i: longint;
+begin
+  quantified := false;
+  case e^.kind of
+    nkParen: quantified := quantified(e^.inner);
+    nkUnary: quantified := quantified(e^.operand);
+    nkBinary: quantified := quantified(e^.lhs) or quantified(e^.rhs);
+    nkCall:
+      begin
+        if (e^.callDecl <> nil) and (e^.callDecl^.kind = dkBuiltin) then
+          if e^.callDecl^.builtin = bkForAll then
+            exit(true);
+        for i := 0 to e^.args.count - 1 do
+          if quantified(PNode(listGet(e^.args, i))) then
+            exit(true);
+      end;
+  else
+  end;
+end;
+
 procedure emitContracts(r: PDecl; isEnsures: boolean);
 var
   i: longint;
@@ -2080,6 +2104,8 @@ begin
     c := PContract(listGet(r^.contracts, i));
     if (c^.isEnsures <> isEnsures) or c^.isModifies or
        not checkEnabled(swContracts, c^.loc, genContracts) then
+      continue;
+    if quantified(c^.cond) then
       continue;
     setDebugLoc(c^.loc);
     text := nameStr(r^.ident.spelling);
@@ -2146,6 +2172,8 @@ var
   v, slot, before, ok: TV;
   i: longint;
 begin
+  if quantified(PNode(listGet(s^.args, 0))) then
+    exit;
   if not checkEnabled(swContracts, s^.b, genContracts) then
     exit;
   e := PNode(listGet(s^.args, 0));

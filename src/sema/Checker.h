@@ -246,6 +246,8 @@ class Checker : public StmtVisitor<Checker>,
   bool ArgsFailed = false; ///< see orderedArgs
   bool InContract = false; ///< checking a `requires` or `ensures` clause
   bool InOld = false;      ///< checking the operand of `old`
+  bool InForAll = false;   ///< checking a `forall`
+  Type *checkForAll(CallExpr *E);
   llvm::SmallVector<Expr *, 4> OldValues;
   void checkContracts(RoutineDecl *R, bool Ensures);
   bool KeepCharLiterals = false; ///< see visitDestructureStmt

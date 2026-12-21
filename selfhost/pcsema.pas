@@ -1468,6 +1468,7 @@ var
   argsFailed: boolean; { see orderArgs }
   inContract: boolean; { checking a requires or ensures clause }
   inOld: boolean; { checking the operand of old }
+  inForAll: boolean; { checking a forall }
   oldValues: TPtrList;
   { the call checked for a value of type wantedType (checkValueFor) }
   wantedCall: PNode;

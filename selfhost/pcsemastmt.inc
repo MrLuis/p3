@@ -1735,6 +1735,58 @@ begin
   checkSlice := openArrayType(elem);
 end;
 
+{ forall(i, Lo, Hi, P): i is a new Integer, seen only in P. }
+function checkForAll(e: PNode): PType;
+var
+  i: longint;
+  bound, name: PNode;
+  t: PType;
+  v: PDecl;
+  saved: PScope;
+  was: boolean;
+  prev: PDecl;
+begin
+  checkForAll := errorType;
+  for i := 1 to 2 do
+  begin
+    bound := argNode(e, i);
+    t := check(bound);
+    if not isError(t) and not isIntegerLike(t) then
+    begin
+      ms('''forall'' expects integer bounds, not ');
+      maT(t);
+      errR(bound^.b, nodeRange(bound));
+    end;
+  end;
+  name := argNode(e, 0);
+  if name^.kind <> nkNameRef then
+  begin
+    ms('''forall'' expects a variable''s name');
+    errR(name^.b, nodeRange(name));
+    exit;
+  end;
+  v := newDecl(dkVar, name^.ref, name^.ref.loc);
+  v^.varKind := vkVariable;
+  v^.varType := tyIntegerT;
+  v^.owner := curRoutine;
+  saved := cur;
+  cur := newScope(cur);
+  prev := scopeInsert(cur, v^.ident.name, v);
+  was := inForAll;
+  inForAll := true;
+  check(name);
+  t := check(argNode(e, 3));
+  inForAll := was;
+  cur := saved;
+  if not isError(t) and (getBase(t)^.kind <> tyBoolean) then
+  begin
+    ms('''forall'' expects a Boolean, not ');
+    maT(t);
+    errR(argNode(e, 3)^.b, nodeRange(argNode(e, 3)));
+  end;
+  checkForAll := tyBooleanT;
+end;
+
 function checkBuiltinFunction(e: PNode; bk: TBuiltinKind): PType;
 var
   t: PType;
@@ -8436,7 +8488,8 @@ begin
       errR(e^.b, nodeRange(e));
       exit;
     end;
-    listAdd(oldValues, e);
+    if not inForAll then { (a forall is not run: nothing to copy) }
+      listAdd(oldValues, e);
     exit(t);
   end;
   if memberTableOf(t) <> nil then
@@ -9020,6 +9073,8 @@ begin
   if d^.kind = dkBuiltin then
     if checkSpecialBuiltin(e, d^.builtin, res) then
       exit(res);
+  if (d^.kind = dkBuiltin) and (d^.builtin = bkForAll) then
+    exit(checkForAll(e));
   for i := 0 to e^.args.count - 1 do
     check(argNode(e, i));
   if d^.kind = dkBuiltin then

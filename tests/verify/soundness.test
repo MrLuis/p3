@@ -5,6 +5,16 @@
 ; RUN: not %p3-project verify %S/Inputs/bugs | FileCheck %s
 ; CHECK: absolute.pas:{{.*}}: failed   Absolute:
 ; CHECK: addoverflow.pas:{{.*}}: failed   AddOverflow:
+; CHECK: arrboth.pas:{{.*}}: unknown  ArrBoth:
+; CHECK: arrconst.pas:{{.*}}: unknown  ArrConstCall:
+; CHECK: arrexit.pas:{{.*}}: unknown  ArrExit:
+; CHECK: arrforget.pas:{{.*}}: failed   ArrForget:
+; CHECK: arrgrow.pas:{{.*}}: unknown  Grow:
+; CHECK: arrindex.pas:{{.*}}: failed   ArrIndex:
+; CHECK: arrold.pas:{{.*}}: failed   ArrOld:
+; CHECK: arrrequires.pas:{{.*}}: failed   ArrRequires:
+; CHECK: arrshared.pas:{{.*}}: failed   ArrShared:
+; CHECK: arrsubrange.pas:{{.*}}: failed   ArrSubrange:
 ; CHECK: assertion.pas:{{.*}}: failed   Assertion:
 ; CHECK: callalias.pas:{{.*}}: unknown  CallAlias:
 ; CHECK: callglobal.pas:{{.*}}: failed   CallGlobal:
@@ -36,4 +46,4 @@
 ; CHECK: wrongcall.pas:{{.*}}: failed   WrongCall:
 ; CHECK: wrongensures.pas:{{.*}}: failed   WrongEnsures:
 ; CHECK: wrongloop.pas:{{.*}}: failed   WrongLoop:
-; CHECK: p3 verify: 5 proved, 30 failed, 3 unknown
+; CHECK: p3 verify: 9 proved, 37 failed, 7 unknown

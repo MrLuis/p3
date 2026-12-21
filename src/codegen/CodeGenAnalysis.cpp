@@ -3373,6 +3373,24 @@ void CodeGenModule::initLoopMeasures(llvm::ArrayRef<Stmt *> Body){
 }
 
 
+/// Whether E has a `forall`: its clause is for a verifier, not checked at
+/// run time (to take it for true would be wrong under `not`).
+static bool quantified(Expr *E) {
+  if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    return quantified(P->getInner());
+  if (auto *U = llvm::dyn_cast<UnaryExpr>(E))
+    return quantified(U->getOperand());
+  if (auto *B = llvm::dyn_cast<BinaryExpr>(E))
+    return quantified(B->getLHS()) || quantified(B->getRHS());
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+    auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(C->getDecl());
+    if (BD && BD->getBuiltinKind() == BuiltinKind::ForAll)
+      return true;
+    return llvm::any_of(C->getArgs(), quantified);
+  }
+  return false;
+}
+
 /// invariant E: E holds as each iteration starts. decreases E: E is not
 /// negative then, and smaller than the time before.
 void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
@@ -3380,6 +3398,8 @@ void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
   if (!contractsOn(L))
     return;
   Expr *E = S->getArgs()[0];
+  if (quantified(E))
+    return;
   if (!Decreases) {
     emitClauseCheck(visitExpr(E), "Loop invariant failed", L);
     return;
@@ -3398,7 +3418,8 @@ void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
 /// (objfpc) or a runtime error when false, naming the routine and the line.
 void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
   for (const RoutineDecl::Contract &C : R->getContracts()) {
-    if (C.Ensures != Ensures || C.Modifies || !contractsOn(C.Loc))
+    if (C.Ensures != Ensures || C.Modifies || !contractsOn(C.Loc) ||
+        quantified(C.Cond))
       continue;
     setDebugLoc(C.Loc);
     llvm::Value *Cond = visitExpr(C.Cond);

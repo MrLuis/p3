@@ -42,6 +42,8 @@ BUILTIN_PROC(Assert,   "assert")
 // names: a program cannot write them).
 BUILTIN_PROC(LoopInvariant, "contract.invariant")
 BUILTIN_PROC(LoopDecreases, "contract.decreases")
+// `forall i in Lo..Hi: P` in a contract: forall(i, Lo, Hi, P).
+BUILTIN_FUNC(ForAll, "contract.forall")
 BUILTIN_PROC(Break,    "break")
 BUILTIN_PROC(Continue, "continue")
 BUILTIN_PROC(Exit,     "exit")

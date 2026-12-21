@@ -52,6 +52,25 @@ A `for` loop always ends, so it takes only `invariant`. The invariant of a
 `while` loop is not checked after its last iteration. A variable or procedure
 of your own called `invariant` or `decreases` keeps its meaning.
 
+## `forall` and `implies`
+
+```pascal
+  requires forall i in 0..High(a): a[i] >= 0;
+  ensures (Result >= 0) implies (a[Result] = key);
+```
+
+In a contract or a loop clause, `p implies q` is `(not p) or q`. It binds
+loosest and groups to the right.
+
+`forall i in lo..hi: p` says that `p` holds for each integer `i` from `lo` to
+`hi` (for none of them when `hi < lo`). It is for [`p3 verify`](verification.md):
+**a clause that contains a `forall` is not checked at run time**, the whole
+clause, so keep what should be checked in clauses of its own. Inside `p`,
+arithmetic is that of mathematics (it does not overflow), and `old(x)` may be
+used in an `ensures`.
+
+`implies` and `forall` are words only inside these clauses.
+
 ## Rules
 
 | | |
