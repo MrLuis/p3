@@ -30,6 +30,8 @@ var
   incremental: boolean;
   { --verbose[=text|json] (verboseOff, verboseText, verboseJson); the time it started }
   verboseMode: longint;
+  { --report-unsafe[=text|json] (verboseOff, verboseText, verboseJson) }
+  reportUnsafeMode: longint;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
   listBenchesFlag: boolean; { --list-benches, the same for p3 bench }
   profileBuild: string; { --profile-build (for p3 profile): where the path goes }
@@ -76,6 +78,9 @@ begin
   end;
   if verboseMode <> verboseOff then
     printReport(verboseMode, status, sysClockMillis - startMillis);
+  if reportUnsafeMode <> verboseOff then
+    printUnsafeReport(reportUnsafeMode, ord(safeLevel), rangeChecksOn,
+                      overflowChecksOn);
   sysExit(status);
 end;
 
@@ -220,6 +225,7 @@ begin
   helpLine('  -o <file>                    - Write output to <file>');
   helpLine('  --project=<file>             - Read project settings from <file> (default: the first p3.json in the input file''s directory or its parents)');
   helpLine('  --report-checks              - After optimization, list each range, overflow and division check the code still has, by file, line and column');
+  helpLine('  --report-unsafe[=<text|json>] - Report what the build relied on: unsafe and unchecked regions, escape-hatch constructs outside unsafe, external declarations, {$R-} and {$Q-}');
   helpLine('  --safe=<value>               - Memory safety level:');
   helpLine('    =standard                  -   Standard language rules (default)');
   helpLine('    =checked                   -   Runtime safety checks');
@@ -230,7 +236,7 @@ begin
 end;
 
 const
-  numFlags = 42;
+  numFlags = 43;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -238,7 +244,7 @@ const
     'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fverify-checks-only', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
-    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'list-tests', 'list-benches', 'lsp-analyze',
+    'fno-internalize-runtime', 'fwhole-program', 'verbose', 'report-unsafe', 'list-tests', 'list-benches', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
   numValueOpts = 24;
@@ -576,6 +582,7 @@ begin
   debugInfo := false;
   codeView := false;
   verboseMode := verboseOff;
+  reportUnsafeMode := verboseOff;
   listTestsFlag := false;
   listBenchesFlag := false;
   profileBuild := '';
@@ -754,6 +761,15 @@ begin
       else
         usageError('--verbose takes ''text'' or ''json'', not ''' + value + '''');
       givenVerbose := true;
+    end
+    else if name = 'report-unsafe' then
+    begin
+      if not hasValue or (value = 'text') then
+        reportUnsafeMode := verboseText
+      else if value = 'json' then
+        reportUnsafeMode := verboseJson
+      else
+        usageError('--report-unsafe takes ''text'' or ''json'', not ''' + value + '''');
     end
     else if name = 'fwhole-program' then
       enableWholeProgram

@@ -52,6 +52,10 @@ struct CompilerOptions {
   enum class VerboseMode { Off, Text, Json };
   VerboseMode Verbose = VerboseMode::Off;
   bool GivenVerbose = false; ///< on the command line (over the project file)
+  /// --report-unsafe: what the build relied on (unsafe and unchecked regions,
+  /// escape-hatch constructs, external declarations, {$R-}/{$Q-}), as text
+  /// or JSON, on the standard error.
+  VerboseMode ReportUnsafe = VerboseMode::Off;
   std::string TargetTriple; ///< empty = host
   /// -mcpu / -mattr (and the project file's "cpu"): the target CPU and
   /// features passed to LLVM; "native" at -mcpu means the host CPU.

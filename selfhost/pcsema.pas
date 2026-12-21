@@ -218,17 +218,31 @@ begin
 end;
 
 procedure warnUnsafeR(loc: TLoc; r: TRange);
+var
+  i: longint;
+  text: string;
 begin
-  if not checkingInterfaceOnly and (loc <> 0) and not isUnsafe(loc) and
-     not isLibraryLoc(loc) then
-    diagWarningGroupBufR('unsafe', loc, msg, r);
+  if not checkingInterfaceOnly and (loc <> 0) and not isUnsafe(loc) then
+  begin
+    { (for --report-unsafe, whether or not it is warned) }
+    text := '';
+    for i := 0 to msg.len - 1 do
+      text := text + bufCharAt(msg, i);
+    addSafetyMarkText(smkEscape, loc, text);
+    if not isLibraryLoc(loc) then
+      diagWarningGroupBufR('unsafe', loc, msg, r);
+  end;
 end;
 
 procedure warnUnsafe(loc: TLoc; const s: string; r: TRange);
 begin
-  if not checkingInterfaceOnly and (loc <> 0) and not isUnsafe(loc) and
-     diagWarningEnabled('unsafe') and not isLibraryLoc(loc) then
-    diagWarningGroupR('unsafe', loc, s, r);
+  if not checkingInterfaceOnly and (loc <> 0) and not isUnsafe(loc) then
+  begin
+    { (for --report-unsafe, whether or not it is warned) }
+    addSafetyMarkText(smkEscape, loc, s);
+    if diagWarningEnabled('unsafe') and not isLibraryLoc(loc) then
+      diagWarningGroupR('unsafe', loc, s, r);
+  end;
 end;
 
 function isError(t: PType): boolean;

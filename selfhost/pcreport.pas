@@ -20,6 +20,10 @@ const
   mode (verboseText or verboseJson), after millis milliseconds. }
 procedure printReport(mode, status: longint; millis: int64);
 
+{ Writes the --report-unsafe report (what the build relied on), in the given
+  mode (verboseText or verboseJson); safe is 0, 1 or 2 for the --safe level. }
+procedure printUnsafeReport(mode, safe: longint; rangeChecks, overflowChecks: boolean);
+
 { s as a JSON string, with its quotes }
 function jsonString(const s: string): string;
 
@@ -157,6 +161,35 @@ begin
   while length(frac) < 3 do
     frac := '0' + frac;
   secondsText := intToStr(millis div 1000) + '.' + frac;
+end;
+
+{ The group of a --report-unsafe entry: 1 unsafe, 2 unchecked, 3 escape,
+  4 external, 5 range-off, 6 overflow-off; 0 for a mark that is not one. }
+function reliedGroup(kind: longint): longint;
+begin
+  case kind of
+    smkUnsafeBlock, smkUnsafeExpr: reliedGroup := 1;
+    smkUncheckedBlock, smkUncheckedExpr: reliedGroup := 2;
+    smkEscape: reliedGroup := 3;
+    smkExternal: reliedGroup := 4;
+    smkRangeOff: reliedGroup := 5;
+    smkOverflowOff: reliedGroup := 6;
+  else
+    reliedGroup := 0;
+  end;
+end;
+
+function reliedGroupName(g: longint): string;
+begin
+  case g of
+    1: reliedGroupName := 'unsafe';
+    2: reliedGroupName := 'unchecked';
+    3: reliedGroupName := 'escape';
+    4: reliedGroupName := 'external';
+    5: reliedGroupName := 'range-off';
+  else
+    reliedGroupName := 'overflow-off';
+  end;
 end;
 
 procedure printReport(mode, status: longint; millis: int64);
@@ -308,6 +341,170 @@ begin
     end;
   end;
   sysWrite(sysErr, 'p3: time: ' + secondsText(millis) + ' s' + #10);
+  sysFlush;
+end;
+
+{ The text of a --report-unsafe entry's kind. }
+function reliedName(kind: longint): string;
+begin
+  case kind of
+    smkExternal: reliedName := 'external declaration';
+    smkRangeOff: reliedName := 'range checks off ({$R-})';
+    smkOverflowOff: reliedName := 'overflow checks off ({$Q-})';
+  else
+    reliedName := markName(kind);
+  end;
+end;
+
+procedure printUnsafeReport(mode, safe: longint; rangeChecks, overflowChecks: boolean);
+var
+  ents: TPtrList;      { of PReportMark }
+  details: TPtrList;   { of PName: the text of each, same order as ents }
+  dn: PName;
+  i, j, k, kind, fid, line, col, n: longint;
+  loc: TLoc;
+  m, t: PReportMark;
+  dup: boolean;
+  txt, o, safeName: string;
+  counts: array[1..6] of longint;
+
+  function boolText(b: boolean): string;
+  begin
+    if b then
+      boolText := 'true'
+    else
+      boolText := 'false';
+  end;
+
+  function onOff(b: boolean): string;
+  begin
+    if b then
+      onOff := 'on'
+    else
+      onOff := 'off';
+  end;
+
+begin
+  listInit(ents);
+  listInit(details);
+  for i := 0 to safetyMarkCount - 1 do
+  begin
+    safetyMark(i, kind, loc);
+    if reliedGroup(kind) = 0 then
+      continue;
+    txt := safetyMarkText(i);
+    { an external declaration is listed once, by its own mark }
+    if (kind = smkEscape) and (copy(txt, 1, 9) = 'external ') then
+      continue;
+    smPresumed(loc, fid, line, col);
+    if line = 0 then
+      continue;
+    m := PReportMark(arenaAlloc(sizeof(TReportMark)));
+    m^.kind := kind;
+    m^.path := smFileName(fid);
+    m^.line := line;
+    m^.col := col;
+    dup := false;
+    for j := 0 to ents.count - 1 do
+    begin
+      t := PReportMark(listGet(ents, j));
+      if (t^.path = m^.path) and (t^.line = m^.line) and (t^.col = m^.col) and
+         (t^.kind = m^.kind) then
+        dup := true;
+    end;
+    if dup then
+      continue;
+    listAdd(ents, m);
+    listAdd(details, intern(txt));
+  end;
+  { by place (insertion sort, the details moving with the entries) }
+  for i := 1 to ents.count - 1 do
+  begin
+    m := PReportMark(listGet(ents, i));
+    dn := PName(listGet(details, i));
+    j := i - 1;
+    while (j >= 0) and markBefore(m, PReportMark(listGet(ents, j))) do
+    begin
+      listSet(ents, j + 1, listGet(ents, j));
+      listSet(details, j + 1, listGet(details, j));
+      j := j - 1;
+    end;
+    listSet(ents, j + 1, m);
+    listSet(details, j + 1, dn);
+  end;
+  for k := 1 to 6 do
+    counts[k] := 0;
+  for i := 0 to ents.count - 1 do
+  begin
+    k := reliedGroup(PReportMark(listGet(ents, i))^.kind);
+    counts[k] := counts[k] + 1;
+  end;
+  if safe = 0 then
+    safeName := 'standard'
+  else if safe = 1 then
+    safeName := 'checked'
+  else
+    safeName := 'verified';
+
+  if mode = verboseJson then
+  begin
+    o := '{"entries":[';
+    for i := 0 to ents.count - 1 do
+    begin
+      m := PReportMark(listGet(ents, i));
+      txt := nameStr(PName(listGet(details, i)));
+      if i > 0 then
+        o := o + ',';
+      o := o + '{"column":' + intToStr(m^.col);
+      if txt <> '' then
+        o := o + ',"detail":' + jsonString(txt);
+      o := o + ',"file":' + jsonString(m^.path);
+      if markIsBlock(m^.kind) then
+        o := o + ',"form":"block"'
+      else if (m^.kind = smkUnsafeExpr) or (m^.kind = smkUncheckedExpr) then
+        o := o + ',"form":"expression"';
+      o := o + ',"kind":' + jsonString(reliedGroupName(reliedGroup(m^.kind))) +
+           ',"line":' + intToStr(m^.line) + '}';
+    end;
+    o := o + '],"options":{"overflowChecks":' + boolText(overflowChecks) +
+         ',"rangeChecks":' + boolText(rangeChecks) + ',"safe":"' + safeName +
+         '"},"p3UnsafeReport":1,"totals":{"all":' + intToStr(ents.count) +
+         ',"escape":' + intToStr(counts[3]) + ',"external":' + intToStr(counts[4]) +
+         ',"overflow-off":' + intToStr(counts[6]) + ',"range-off":' +
+         intToStr(counts[5]) + ',"unchecked":' + intToStr(counts[2]) +
+         ',"unsafe":' + intToStr(counts[1]) + '}}';
+    sysWrite(sysErr, o + #10);
+    sysFlush;
+    exit;
+  end;
+
+  n := ents.count;
+  if n = 1 then
+    o := ' entry'
+  else
+    o := ' entries';
+  sysWrite(sysErr, 'p3: unsafe report: ' + intToStr(n) + o + ' (safe=' + safeName +
+           ', range checks ' + onOff(rangeChecks) + ', overflow checks ' +
+           onOff(overflowChecks) + ')' + #10);
+  for i := 0 to ents.count - 1 do
+  begin
+    m := PReportMark(listGet(ents, i));
+    if m^.kind = smkEscape then
+      txt := nameStr(PName(listGet(details, i)))
+    else
+      txt := reliedName(m^.kind);
+    sysWrite(sysErr, 'p3:   ' + m^.path + ':' + intToStr(m^.line) + ':' +
+             intToStr(m^.col) + ': ' + reliedGroupName(reliedGroup(m^.kind)) +
+             ': ' + txt + #10);
+  end;
+  o := 'p3: totals:';
+  for k := 1 to 6 do
+  begin
+    o := o + ' ' + reliedGroupName(k) + ' ' + intToStr(counts[k]);
+    if k < 6 then
+      o := o + ',';
+  end;
+  sysWrite(sysErr, o + #10);
   sysFlush;
 end;
 

@@ -1,0 +1,45 @@
+; --report-unsafe: what the build relied on, on the standard error: unsafe and
+; unchecked regions, escape-hatch constructs used outside unsafe, external
+; declarations, and {$R-} / {$Q-}. --report-unsafe=json: the same as one line
+; of JSON. Both compilers give the same report. (--verbose is unchanged.)
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf 'program a;\ntype PB = ^byte;\nvar x: longint; q: PB; p: pointer;\n    ov: longint absolute x;\nfunction getpid: longint; cdecl; external name \047getpid\047;\nbegin\n  {$R-}\n  x := 1;\n  {$R+}\n  {$Q-}\n  x := x + 1;\n  unsafe\n    q := PB(@x);\n  end;\n  q := q + 1;\n  unchecked\n    x := x + 1;\n  end;\n  x := unchecked(x * 2);\n  GetMem(p, 8);\n  FreeMem(p);\n  writeln(x)\nend.\n' > %t/a.pas
+;
+; --- Text
+; RUN: %p3 --mode=objfpc --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=TEXT %s
+; TEXT: p3: unsafe report: 10 entries (safe=standard, range checks on, overflow checks on)
+; TEXT-NEXT: p3:   {{.*}}a.pas:4:5: escape: 'absolute' variable overlay outside 'unsafe'
+; TEXT-NEXT: p3:   {{.*}}a.pas:5:34: external: external declaration
+; TEXT-NEXT: p3:   {{.*}}a.pas:7:3: range-off: range checks off ({$R-})
+; TEXT-NEXT: p3:   {{.*}}a.pas:10:3: overflow-off: overflow checks off ({$Q-})
+; TEXT-NEXT: p3:   {{.*}}a.pas:12:3: unsafe: unsafe block
+; TEXT-NEXT: p3:   {{.*}}a.pas:15:10: escape: unchecked pointer arithmetic outside 'unsafe'
+; TEXT-NEXT: p3:   {{.*}}a.pas:16:3: unchecked: unchecked block
+; TEXT-NEXT: p3:   {{.*}}a.pas:19:8: unchecked: unchecked expression
+; TEXT-NEXT: p3:   {{.*}}a.pas:20:3: escape: 'GetMem' used outside 'unsafe'
+; TEXT-NEXT: p3:   {{.*}}a.pas:21:3: escape: 'FreeMem' used outside 'unsafe'
+; TEXT-NEXT: p3: totals: unsafe 1, unchecked 2, escape 4, external 1, range-off 1, overflow-off 1
+;
+; --- Not given: no report
+; RUN: %p3 --mode=objfpc --check %t/a.pas 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; NONE-NOT: p3:
+;
+; --- The settings in the report
+; RUN: %p3 --mode=objfpc --safe=checked --fno-range-checks --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=OPTS %s
+; OPTS: p3: unsafe report: {{[0-9]+}} entries (safe=checked, range checks off, overflow checks on)
+;
+; --- JSON
+; RUN: %p3 --mode=objfpc --report-unsafe=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=JSON %s
+; JSON: {"entries":[{"column":5,"detail":"'absolute' variable overlay outside 'unsafe'","file":"{{[^"]*}}a.pas","kind":"escape","line":4},
+; JSON-SAME: {"column":3,"file":"{{[^"]*}}a.pas","form":"block","kind":"unsafe","line":12}
+; JSON-SAME: "options":{"overflowChecks":true,"rangeChecks":true,"safe":"standard"},"p3UnsafeReport":1,"totals":{"all":10,"escape":4,"external":1,"overflow-off":1,"range-off":1,"unchecked":2,"unsafe":1}}
+;
+; --- --verbose keeps to its own three groups
+; RUN: %p3 --mode=objfpc --verbose --check %t/a.pas 2>&1 | FileCheck --check-prefix=VERB %s
+; VERB: p3: unsafe: 1 block, 0 expressions
+; VERB-NOT: escape
+; VERB-NOT: external
+;
+; --- Other values of the option
+; RUN: not %p3 --report-unsafe=xml --check %t/a.pas 2>&1 | FileCheck --check-prefix=XML %s
+; XML: error: --report-unsafe takes 'text' or 'json', not 'xml'

@@ -183,10 +183,19 @@ const
   smkUncheckedExpr = 3;
   smkCheckedBlock = 4;
   smkCheckedExpr = 5;
+  { only for --report-unsafe (what a build relied on): an escape-hatch
+    construct used outside unsafe (its text says which), an external
+    declaration, and a range or overflow switch turned off }
+  smkEscape = 6;
+  smkExternal = 7;
+  smkRangeOff = 8;
+  smkOverflowOff = 9;
 
 procedure addSafetyMark(kind: longint; loc: TLoc);
+procedure addSafetyMarkText(kind: longint; loc: TLoc; const text: string);
 function safetyMarkCount: longint;
 procedure safetyMark(i: longint; var kind: longint; var loc: TLoc);
+function safetyMarkText(i: longint): string;
 procedure clearSafetyMarks;
 
 { A switch state the parser sets at loc (checked / unchecked blocks), and
@@ -588,6 +597,7 @@ type
   TSafetyMark = record
     kind: longint;
     loc: TLoc;
+    text: string;
   end;
 
 var
@@ -595,6 +605,11 @@ var
   safetyMarksReady: boolean;
 
 procedure addSafetyMark(kind: longint; loc: TLoc);
+begin
+  addSafetyMarkText(kind, loc, '');
+end;
+
+procedure addSafetyMarkText(kind: longint; loc: TLoc; const text: string);
 var
   m: PSafetyMark;
 begin
@@ -608,6 +623,7 @@ begin
   m := PSafetyMark(arenaAlloc(sizeof(TSafetyMark)));
   m^.kind := kind;
   m^.loc := loc;
+  m^.text := text;
   listAdd(safetyMarks, m);
 end;
 
@@ -623,6 +639,11 @@ procedure safetyMark(i: longint; var kind: longint; var loc: TLoc);
 begin
   kind := PSafetyMark(listGet(safetyMarks, i))^.kind;
   loc := PSafetyMark(listGet(safetyMarks, i))^.loc;
+end;
+
+function safetyMarkText(i: longint): string;
+begin
+  safetyMarkText := PSafetyMark(listGet(safetyMarks, i))^.text;
 end;
 
 procedure clearSafetyMarks;
@@ -2052,9 +2073,17 @@ begin
       if upperChar(at(lx, b)) = 'C' then
         addDirective(lx, locOf(lx, start), swAssertions, c = '+');
       if upperChar(at(lx, b)) = 'R' then
-        addDirective(lx, locOf(lx, start), swRange, c = '+')
+      begin
+        addDirective(lx, locOf(lx, start), swRange, c = '+');
+        if c = '-' then
+          addSafetyMark(smkRangeOff, locOf(lx, start));
+      end
       else if upperChar(at(lx, b)) = 'Q' then
-        addDirective(lx, locOf(lx, start), swOverflow, c = '+')
+      begin
+        addDirective(lx, locOf(lx, start), swOverflow, c = '+');
+        if c = '-' then
+          addSafetyMark(smkOverflowOff, locOf(lx, start));
+      end
       else if upperChar(at(lx, b)) = 'T' then
         addDirective(lx, locOf(lx, start), swTypedAddress, c = '+');
     end

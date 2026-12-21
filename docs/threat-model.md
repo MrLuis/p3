@@ -1,0 +1,110 @@
+# Threat model: what `--safe` guarantees and what it trusts
+
+p3 is not a proof-carrying compiler. This page says what each `--safe` level
+promises, what a promise rests on, and what is known to get through. Where a
+sentence here and the code disagree, that is a bug in one of them: report it.
+
+Status: 2026-12-21. Both compilers (`p3` and `p3-self`) behave the same in
+everything below; a difference between them is a bug.
+
+## What is being protected
+
+A program that compiles without error, runs, and is given hostile or
+unlucky input. The question for each level is: which memory errors and
+silent wrong results can the program still have, and who is to blame
+(the program, or p3)?
+
+Out of scope: a malicious *program* (p3 is not a sandbox), a malicious
+compiler or toolchain, side channels, and denial of service by a valid
+program (an infinite loop, a large allocation).
+
+## The three levels
+
+| Level | What changes | What it promises |
+|---|---|---|
+| `standard` (default) | Nothing beyond the language's own rules. Range checks (`{$R}`) and overflow checks (`{$Q}`) are on by default in every level, and stay under the program's control. | Plain Pascal: no promise about pointers, `@`, `GetMem`, or use after `Free`. |
+| `checked` | Turns on the `unsafe` warning (`--Wunsafe`) and nothing else. | A warning for each escape-hatch construct used outside an `unsafe` region. It adds **no run-time check** and changes no generated code. |
+| `verified` | Checked, plus compile-time rules: `{$T+}` forced (`@x` is typed), a borrowed value can only go to a `borrowed` parameter, pointers into an `Arena` are tied to its life, a stale span is an error instead of a warning. All of them switch off inside `unsafe`. | In code outside `unsafe`, those specific errors are rejected at compile time. It is a set of listed rules, **not** a proof that the program is memory-safe. |
+
+Note: `p3 --help` describes `checked` as "Runtime safety checks". It is not;
+the help text should say what the table says (hole H9).
+
+Rules that are **not** tied to `--safe` and apply wherever they are written:
+`owned`/`move` flow checking, `moveonly`, `{$nullsafe}`, `{$nilpointers}`, `{$pointermath}`,
+`{$memtracking}`. Choosing `verified` does not turn these on.
+
+## What each level trusts
+
+A guarantee above holds only if all of these do:
+
+| Trusted | Why it matters |
+|---|---|
+| LLVM (optimizer, code generator), and the linker | A miscompile in them is a miscompile of a verified program. |
+| The C runtime in `runtime/` and the Pascal `rtl/` | Allocation, strings, I/O, threads, the bounds table behind `{$pointermath checked}`. Written in C and in Pascal with `unsafe`. |
+| libc and the operating system | `malloc`, `memcpy`, threads, signals. |
+| `external` routines and C libraries (sqlite3, libpq, ODBC, raylib, ...) | p3 does not read their headers or contracts. A declaration that is wrong about a type or an ownership rule is trusted. `[NoOwnerEffects]` is the declaration's word. |
+| `unsafe ... end` and `unsafe(expr)` | The pointer-safety rules are off inside. What the code does there is the author's responsibility, and `verified` code that calls into it relies on it. |
+| `{$R-}`, `{$Q-}`, `unchecked ... end`, `--fno-range-checks`, `--fno-overflow-checks` | Range and overflow checks are off in those places. The result wraps or goes out of range silently. |
+| Check elision (`ValueRange`) | A check p3 decides is redundant is removed. A bug there is a missing check. `--fno-check-elision` and `--report-checks` show what was removed or kept. |
+| `--memtracking=off` and `{$memtracking off}` | Blocks that are not recorded cannot be bounds-checked; a checked operation on one is then a run-time error, not a pass. |
+| The two compilers agreeing | `p3-self` copies `p3`'s generated IR by design, so a code-generation bug they share is found by neither. |
+| `p3 verify` and its solver | Only for what `verify` says it proved, and only for the assumptions it prints. It removes no check from the program. |
+
+## Known holes
+
+Each hole is a way for a program to get past what a level appears to say, in
+code outside `unsafe`. Each has a task in `localdocs/todo.md` ("Threat model
+holes").
+
+| # | Hole | Seen at |
+|---|---|---|
+| H1 | **`@` is not tracked.** `p := @a[0]; SetLength(a, n); p^ := 1` writes to freed memory. `Result := @x` of a local returns the address of a dead frame. Also in `verified`, which only types `@`. | README "`@` is not tracked"; `lifetime.md` section 3 |
+| H2 | **Plain references to owned objects.** A non-owned class reference taken before `Free` or `move` dangles; reading an owned field into another variable is never followed. | `ownership.md` section 12 |
+| H3 | **Nested routines and closures.** An `owned` variable used in a nested routine, or captured, is not followed. | `ownership.md` sections 12, 13 |
+| H4 | **`borrowed` is half a borrow checker.** Not followed: what a method does with the object it is called on (`B.Register`), a borrowed value put in an array or record literal or given to an intrinsic such as `Insert`, a routine without the modifier assigned to a procedural type that has it. | README "borrowed"; `ownership.md` section 12 |
+| H5 | **Spans.** Not followed: a span through a pointer, a span of a class field reached through another object's field (`A.B.Buf[0..1]`), `t := s` where `s` is a span (the copy forgets the hold), a `var` span argument that receives a view of a temporary. A change to the owner inside an `if`, a loop or another routine is not reported as a stale span. | README "Spans"; `lifetime.md` section 3 |
+| H6 | **Arenas.** A callee that resets an arena it also received a pointer into is not caught; calls through procedural values are not followed; no thread checks; an arena kept in a field or global is untested. | `ownership.md` sections 12, 13 |
+| H7 | **No exclusivity.** Two mutable references to one object, and iterator invalidation (`for x in L do L.Delete(...)`), are not checked. Deliberate (`lifetime.md` section 5). | `ownership.md` section 12 |
+| H8 | **Cycles and double free by other means.** An owned `Parent` pointing at its owner recurses; there is no cycle detection. `FreeMem` of a block C allocated is a user error. | `ownership.md` section 12 |
+| H9 | **`--safe=checked` adds no checks** (see above), and its help text says it does. | `src/driver/main.cpp`; `selfhost/p3.pas` |
+| H10 | **Shared compiler back end.** A code-generation bug common to `p3` and `p3-self` is invisible to comparing them; the planned reference interpreter (R4) is the third opinion. | `rattle-comparison.md` |
+| H11 | **`p3 verify` is partial.** `shl`/`shr` counts, casts and float results are not checked; `case`-like constructs are `unknown`. A routine reported `proved` is proved only for what it lists. | `docs/verification.md` |
+| H12 | **Caches.** `.p3i` interfaces and `compiletime` results are not yet audited to be keyed on everything they depend on (R8). A stale one can make a check pass that should not. | todo R8 |
+| H13 | **Tracking limits.** More than 32 `owned` variables or 8 arenas in one routine is a compile error, not a silent skip; this one is safe but rejects programs. | `ownership.md` section 12 |
+
+## What this page does not claim
+
+- That a program accepted under `verified` has no undefined behaviour. It
+  has none of the specific errors listed in the table, outside `unsafe`, and
+  none in H1 to H8 that are not named there.
+- That `p3 verify` makes a build safe. It reports; it removes nothing.
+- That the C runtime is free of bugs. It is tested (`tests/run`, ASan and
+  UBSan runs in CI), not proved.
+
+## How to read a build's reliance
+
+`p3 --report-unsafe` (or `--report-unsafe=json`) prints, on the standard
+error, each place the build relied on something this page lists as trusted:
+
+| Kind | What it is |
+|---|---|
+| `unsafe` | an `unsafe` block or `unsafe(...)` expression |
+| `unchecked` | an `unchecked` block or expression |
+| `escape` | an escape-hatch construct used *outside* `unsafe` (the text says which): pointer arithmetic and indexing, an untyped `@`, `absolute`, variant records, `GetMem`/`FreeMem`/..., untyped casts, an `external` variable used |
+| `external` | an `external` declaration |
+| `range-off`, `overflow-off` | `{$R-}` and `{$Q-}` |
+
+It also states the settings that decide the rest: the `--safe` level and
+whether `--fno-range-checks` or `--fno-overflow-checks` were given. Every unit
+the build read is included, the library's too, each with file, line and
+column, so a CI job can filter by path. The JSON has `totals` by kind; a job
+can fail when a total grows:
+
+```
+p3 --report-unsafe=json app.pas 2>&1 >/dev/null | jq -e '.totals.all <= 12'
+```
+
+`--verbose` lists the `unsafe`, `unchecked` and `checked` regions and is
+unchanged. `--report-checks` lists the run-time checks that remain. Not listed
+yet: `{$pointermath unchecked}` regions as such (the arithmetic inside them is),
+`--memtracking=off`, and `{$R-}` given in a `p3.json` or a task.

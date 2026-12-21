@@ -153,6 +153,7 @@ class Driver {
   int runCompilation();
   std::vector<SafetyMark> SafetyMarks;
   void printVerbose(int Status, double Seconds);
+  void printUnsafeReport();
 
   /// --emit-tokens
   void dumpTokens(FileID FID, llvm::raw_ostream &OS);

@@ -1717,6 +1717,7 @@ begin
       nameExpr := nil;
       if not isCVar then
       begin
+        addSafetyMark(smkExternal, dirLoc);
         if (tok.kind <> tkSemi) and not isIdentifierNamed('name') then
           libExpr := parseExpression;
         if isIdentifierNamed('name') then
@@ -2218,6 +2219,7 @@ begin
     end;
     if not isIdentifierNamed('external') then
       break;
+    addSafetyMark(smkExternal, tok.loc);
     consumeToken;
     isExternal := true;
     { the library (linked with the program) and the symbol: string
