@@ -35,6 +35,26 @@ function completeClassAt(const t: string; offset: longint): PClassCompletion;
 { The same, for the type of that name (any case). }
 function completeClassNamed(const t, name: string): PClassCompletion;
 
+type
+  { what a unit's interface declares: the unit's name as written, and the
+    names (as written) of its types, enumeration values, constants,
+    variables and routines; name is '' if the text is not a unit }
+  PUnitInterface = ^TUnitInterface;
+  TUnitInterface = record
+    name: string;
+    names: TPtrList; { PName }
+    kinds: string;   { for each name: r routine, t type, e enumeration value, c constant, v variable }
+  end;
+
+function scanUnitInterface(const t: string): PUnitInterface;
+{ the units the uses clauses of t name, in lower case, each between bars:
+  |sysutils|geometry| }
+function usedUnits(const t: string): string;
+{ the edit that adds unitName to the uses clause of the section offset is in
+  (a program's; a unit's interface or implementation), or makes one; nil if
+  there is no such place }
+function addToUses(const t: string; offset: longint; const unitName: string): PTextEdit;
+
 implementation
 
 const
@@ -90,6 +110,7 @@ var
   gSkip: longint; { in a branch left out: the conditionals open in it }
   gSkipFrom: longint;
   gSkipped: TPtrList; { PTextEdit: the branches left out, from else to after endif }
+  gAllBranches: boolean; { read every branch of a conditional section }
   gTypes, gBodies: TPtrList;
   gAnchor: longint;   { where bodies go when the type has none, or -1 }
   gLastBody: longint; { the end of the last routine body before it }
@@ -228,7 +249,7 @@ begin
     if c = '{' then
     begin
       j := charFrom('}', i);
-      if chAt(i + 1) = '$' then
+      if (chAt(i + 1) = '$') and not gAllBranches then
       begin
         if j < 0 then
           directive(i, n)
@@ -860,6 +881,284 @@ begin
   end;
 end;
 
+{ s with its line ends as CR LF }
+function crlf(const s: string): string;
+var
+  r: string;
+  k: longint;
+begin
+  r := '';
+  for k := 1 to length(s) do
+    if s[k] = #10 then
+      r := r + #13#10
+    else if s[k] <> #13 then
+      r := r + s[k];
+  crlf := r;
+end;
+
+{ --- units and uses --- }
+
+{ a name as written (without the & of an escaped keyword) }
+function nameText(i: longint): string;
+var
+  w: string;
+begin
+  w := tokText(i);
+  if copy(w, 1, 1) = '&' then
+    w := copy(w, 2, length(w));
+  nameText := w;
+end;
+
+{ past a declaration from token i: to its ';' (outside brackets and the
+  members of a record or class type) }
+function declEnd(i: longint): longint;
+var
+  depth, d: longint;
+begin
+  depth := 0;
+  while i < gN do
+  begin
+    if opensType(i) then
+    begin
+      d := 0;
+      while i < gN do
+      begin
+        if opensType(i) then
+          d := d + 1
+        else if tokIs(i, 'end') then
+        begin
+          d := d - 1;
+          if d = 0 then
+            break;
+        end;
+        i := i + 1;
+      end;
+    end
+    else if tokIs(i, '(') or tokIs(i, '[') then
+      depth := depth + 1
+    else if tokIs(i, ')') or tokIs(i, ']') then
+      depth := depth - 1
+    else if (depth <= 0) and tokIs(i, ';') then
+      exit(i + 1);
+    i := i + 1;
+  end;
+  declEnd := gN;
+end;
+
+{ a unit's name (dotted parts joined) from token i; i moves past it }
+function dottedName(var i: longint): string;
+var
+  r: string;
+begin
+  r := '';
+  while isIdent(i) do
+  begin
+    r := r + nameText(i);
+    i := i + 1;
+    if not tokIs(i, '.') or not isIdent(i + 1) then
+      break;
+    r := r + '.';
+    i := i + 1;
+  end;
+  dottedName := r;
+end;
+
+procedure tokensOf(const t: string; all: boolean);
+begin
+  gT := t;
+  gAllBranches := all;
+  tokenize;
+  gAllBranches := false;
+end;
+
+function scanUnitInterface(const t: string): PUnitInterface;
+var
+  r: PUnitInterface;
+  i, j, k, e, nNames: longint;
+  mode, s: string;
+  h: PHeading;
+begin
+  r := PUnitInterface(arenaAlloc(sizeof(TUnitInterface)));
+  listInit(r^.names);
+  r^.kinds := '';
+  r^.name := '';
+  scanUnitInterface := r;
+  tokensOf(t, true); { every branch of a conditional section: a name too many does no harm }
+  if not tokIs(0, 'unit') then
+    exit;
+  i := 1;
+  r^.name := dottedName(i);
+  while (i < gN) and not tokIs(i, 'interface') do
+    i := i + 1;
+  mode := '';
+  while (i < gN) and not tokIs(i, 'implementation') do
+  begin
+    if tok(i)^.kind <> tkIdent then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    s := tok(i)^.s;
+    if (s = 'type') or (s = 'const') or (s = 'var') or (s = 'threadvar') or (s = 'resourcestring') then
+    begin
+      mode := s;
+      i := i + 1;
+      continue;
+    end;
+    if s = 'uses' then
+    begin
+      i := declEnd(i);
+      continue;
+    end;
+    if routineAt(i) then
+    begin
+      h := heading(i);
+      if h^.valid and (h^.nParts = 1) and isLetter(h^.lastText[1]) then
+      begin
+        listAdd(r^.names, intern(h^.lastText));
+        r^.kinds := r^.kinds + 'r';
+      end;
+      i := maxOf(h^.nextTok, i + 1);
+      continue;
+    end;
+    if (s = 'generic') or (mode = '') then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    { names [<generic parameters>] '=' or ':' }
+    j := i + 1;
+    nNames := 1; { at i, i + 2, ... }
+    while tokIs(j, ',') and isIdent(j + 1) do
+    begin
+      nNames := nNames + 1;
+      j := j + 2;
+    end;
+    if tokIs(j, '<') then
+      j := skipBrackets(j, true);
+    if not tokIs(j, '=') and not tokIs(j, ':') then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    for k := 0 to nNames - 1 do
+    begin
+      listAdd(r^.names, intern(nameText(i + 2 * k)));
+      if mode = 'type' then
+        r^.kinds := r^.kinds + 't'
+      else if (mode = 'var') or (mode = 'threadvar') then
+        r^.kinds := r^.kinds + 'v'
+      else
+        r^.kinds := r^.kinds + 'c';
+    end;
+    if (mode = 'type') and tokIs(j, '=') and tokIs(j + 1, '(') then { an enumeration's values }
+    begin
+      e := skipBrackets(j + 1, false);
+      for k := j + 2 to e - 2 do
+        if isIdent(k) and (tokIs(k - 1, '(') or tokIs(k - 1, ',')) then
+        begin
+          listAdd(r^.names, intern(nameText(k)));
+          r^.kinds := r^.kinds + 'e';
+        end;
+    end;
+    i := declEnd(j);
+  end;
+end;
+
+function usedUnits(const t: string): string;
+var
+  r, name: string;
+  i: longint;
+begin
+  tokensOf(t, false);
+  r := '|';
+  i := 0;
+  while i < gN do
+  begin
+    if not tokIs(i, 'uses') then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    i := i + 1;
+    while (i < gN) and not tokIs(i, ';') do
+    begin
+      name := dottedName(i);
+      if name = '' then
+        i := i + 1
+      else
+        r := r + lowerStr(name) + '|';
+      while (i < gN) and not tokIs(i, ',') and not tokIs(i, ';') do { in 'file' }
+        i := i + 1;
+      if tokIs(i, ',') then
+        i := i + 1;
+    end;
+    i := i + 1;
+  end;
+  usedUnits := r;
+end;
+
+function addToUses(const t: string; offset: longint; const unitName: string): PTextEdit;
+var
+  s, i, intf, impl, e, at: longint;
+  ed: PTextEdit;
+begin
+  addToUses := nil;
+  tokensOf(t, false);
+  { the token after the section's start: a program's heading, a unit's
+    interface or implementation }
+  s := 0;
+  if tokIs(0, 'unit') then
+  begin
+    intf := 0;
+    impl := 0;
+    for i := 1 to gN - 1 do
+    begin
+      if (intf = 0) and tokIs(i, 'interface') and tokIs(i - 1, ';') then
+        intf := i;
+      if tokIs(i, 'implementation') then
+      begin
+        impl := i;
+        break;
+      end;
+    end;
+    if (impl > 0) and (offset >= tok(impl)^.b) then
+      s := impl
+    else
+      s := intf;
+    if s = 0 then
+      exit;
+    s := s + 1;
+  end
+  else if tokIs(0, 'program') or tokIs(0, 'library') then
+  begin
+    while (s < gN) and not tokIs(s, ';') do
+      s := s + 1;
+    if s >= gN then
+      exit;
+    s := s + 1;
+  end;
+  if tokIs(s, 'uses') then { at the end of the clause }
+  begin
+    e := s;
+    while (e < gN) and not tokIs(e, ';') do
+      e := e + 1;
+    if e >= gN then
+      exit;
+    ed := newEdit(tok(e)^.b, tok(e)^.b, ', ' + unitName);
+  end
+  else if s = 0 then
+    ed := newEdit(0, 0, 'uses ' + unitName + ';'#10#10)
+  else
+  begin
+    at := tok(s - 1)^.e;
+    ed := newEdit(at, at, #10#10'uses ' + unitName + ';');
+  end;
+  if pos(#13#10, gT) > 0 then
+    ed^.newText := crlf(ed^.newText);
+  addToUses := ed;
+end;
+
 { --- completion --- }
 
 { [b, e) of the text with the edits (in order, inside it) made }
@@ -947,21 +1246,6 @@ begin
   if (countMethods(d, m^.last) = 1) and (countBodies(bodies, m^.last) = 1) then
     exit(true);
   matches := m^.key = b^.key;
-end;
-
-{ s with its line ends as CR LF }
-function crlf(const s: string): string;
-var
-  r: string;
-  k: longint;
-begin
-  r := '';
-  for k := 1 to length(s) do
-    if s[k] = #10 then
-      r := r + #13#10
-    else if s[k] <> #13 then
-      r := r + s[k];
-  crlf := r;
 end;
 
 function complete(d: PTypeDecl): PClassCompletion;

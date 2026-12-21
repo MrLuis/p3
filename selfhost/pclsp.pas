@@ -1375,6 +1375,134 @@ begin
   end;
 end;
 
+{ --- Units: what their interfaces declare (pcrefactor), for adding a unit
+  to uses --- }
+
+type
+  PUnitInfo = ^TUnitInfo;
+  TUnitInfo = record
+    path: string;
+    stamp: int64;
+    ui: PUnitInterface;
+    lower: string; { its names in lower case, each between bars }
+  end;
+
+var
+  unitCache: TPtrList; { PUnitInfo }
+
+{ the unit at path (its text as the editor has it, else the file's), read
+  again when it changed; nil if it cannot be read }
+function unitInfoOf(const path: string): PUnitInfo;
+var
+  doc: PDoc;
+  z, tx: string;
+  stamp, len: int64;
+  data: PCharArray;
+  u: PUnitInfo;
+  i, j: longint;
+begin
+  unitInfoOf := nil;
+  doc := findDoc(path);
+  z := path + #0;
+  if doc <> nil then
+  begin
+    if length(doc^.text) = 0 then
+      stamp := p3HashBytes(@z[1], 0)
+    else
+      stamp := p3HashBytes(@doc^.text[1], length(doc^.text));
+  end
+  else
+  begin
+    if not sysIsRegularFile(path) then
+      exit;
+    stamp := p3HashFile(@z[1]);
+  end;
+  u := nil;
+  for i := 0 to unitCache.count - 1 do
+    if PUnitInfo(listGet(unitCache, i))^.path = path then
+      u := PUnitInfo(listGet(unitCache, i));
+  if (u <> nil) and (u^.stamp = stamp) and (u^.ui <> nil) then
+    exit(u);
+  if doc <> nil then
+    tx := doc^.text
+  else
+  begin
+    if not sysReadFile(path, data, len) then
+      exit;
+    setlength(tx, len);
+    for j := 1 to len do
+      tx[j] := data^[j - 1];
+  end;
+  if u = nil then
+  begin
+    u := PUnitInfo(arenaAlloc(sizeof(TUnitInfo)));
+    u^.path := path;
+    listAdd(unitCache, u);
+  end;
+  u^.stamp := stamp;
+  u^.ui := scanUnitInterface(tx);
+  u^.lower := '|';
+  for j := 0 to u^.ui^.names.count - 1 do
+    u^.lower := u^.lower + lowerStr(nameStr(PName(listGet(u^.ui^.names, j)))) + '|';
+  unitInfoOf := u;
+end;
+
+{ the units file_'s analysis can name in uses (the directories it searched,
+  the first of a name only), not file_ itself: PUnitInfo, in order }
+procedure unitsFor(const file_: string; var units: TPtrList);
+var
+  idx: PSymbolIndex;
+  fileNo, i, start, at, nDirs: longint;
+  dirs: array of string;
+  seen, listing, line, p2, base: string;
+  u: PUnitInfo;
+begin
+  listInit(units);
+  idx := indexFor(file_, fileNo);
+  nDirs := 0;
+  if idx <> nil then
+  begin
+    setlength(dirs, indexNumSearchDirs(idx) + 1);
+    for i := 0 to indexNumSearchDirs(idx) - 1 do
+    begin
+      dirs[nDirs] := indexSearchDir(idx, i);
+      nDirs := nDirs + 1;
+    end;
+    if indexLibraryDir(idx) <> '' then
+    begin
+      dirs[nDirs] := indexLibraryDir(idx);
+      nDirs := nDirs + 1;
+    end;
+  end
+  else
+  begin
+    setlength(dirs, 1);
+    dirs[0] := pathDirName(file_);
+    nDirs := 1;
+  end;
+  base := copy(file_, sysLastPathSep(file_) + 1, length(file_));
+  seen := '|' + lowerStr(copy(base, 1, length(base) - length(extensionOf(base)))) + '|';
+  for i := 0 to nDirs - 1 do
+  begin
+    listing := sysListUnits(dirs[i]);
+    start := 1;
+    for at := 1 to length(listing) do
+      if listing[at] = #10 then
+      begin
+        line := copy(listing, start, at - start);
+        start := at + 1;
+        base := lowerStr(copy(line, 1, length(line) - length(extensionOf(line))));
+        if pos('|' + base + '|', seen) > 0 then
+          continue;
+        seen := seen + base + '|';
+        p2 := absolutePath(dirs[i] + '/' + line);
+        u := unitInfoOf(p2);
+        if (u <> nil) and (u^.ui^.name <> '') then
+          listAdd(units, u);
+      end;
+  end;
+end;
+
 { The compiler's answer to a completion question about the file path whose
   text is text (the other open files as they are), or nil. }
 function askCompiler(const path, text, what, placeholder: string; offset: longint): PJVal;
@@ -1444,11 +1572,14 @@ function completion(params: PJVal): PJVal;
 var
   d: PDoc;
   path, ext, t, text, what, placeholder: string;
-  off, wordBegin, wordEnd, lineBegin, open_, i, after: longint;
-  lineEnd: boolean;
-  ans, items, o, res, it: PJVal;
+  off, wordBegin, wordEnd, lineBegin, open_, i, j, after: longint;
+  lineEnd, incomplete: boolean;
+  ans, items, o, res, it, rg, edits: PJVal;
   k: TSymKind;
-  detail: string;
+  detail, labels, prefix, used, name, lw: string;
+  units, imports: TPtrList;
+  u: PUnitInfo;
+  ed: PTextEdit;
 begin
   completion := jNull;
   if not completionTarget(params, d, path, off) then
@@ -1508,6 +1639,7 @@ begin
   if ans = nil then
     exit;
   items := jArr;
+  labels := '|';
   it := jGet(ans, 'items');
   if jIsKind(it, jkArray) then
     for i := 0 to jCount(it) - 1 do
@@ -1523,9 +1655,85 @@ begin
       if detail <> '' then
         jSet(res, 'detail', jStr(detail));
       jAdd(items, res);
+      labels := labels + lowerStr(jAsString(jGet(o, 'label'), '')) + '|';
     end;
+  incomplete := false;
+  { Auto-import: the names of the units not used yet that start as the word
+    typed so far, with the edit that adds the unit to uses. Without a word,
+    none (and the client asks again once there is one). }
+  if what = 'scope' then
+  begin
+    prefix := lowerStr(copy(t, wordBegin + 1, off - wordBegin));
+    if prefix = '' then
+      incomplete := true
+    else
+    begin
+      used := usedUnits(t);
+      unitsFor(keyOf(path), units);
+      listInit(imports);
+      for i := 0 to units.count - 1 do
+      begin
+        u := PUnitInfo(listGet(units, i));
+        if pos('|' + lowerStr(u^.ui^.name) + '|', used) > 0 then
+          continue;
+        ed := nil;
+        for j := 0 to u^.ui^.names.count - 1 do
+        begin
+          name := nameStr(PName(listGet(u^.ui^.names, j)));
+          lw := lowerStr(name);
+          if (copy(lw, 1, length(prefix)) <> prefix) or (pos('|' + lw + '|', labels) > 0) then
+            continue;
+          labels := labels + lw + '|';
+          if ed = nil then
+          begin
+            ed := addToUses(t, wordBegin, u^.ui^.name);
+            if ed = nil then
+              break;
+          end;
+          case u^.ui^.kinds[j + 1] of
+            'r': k := skRoutine;
+            't': k := skType;
+            'e': k := skEnumMember;
+            'v': k := skVar;
+          else
+            k := skConst;
+          end;
+          res := jObj;
+          jSet(res, 'label', jStr(name));
+          jSet(res, 'kind', jInt(lspCompletionKind(k)));
+          jSet(res, 'detail', jStr('uses ' + u^.ui^.name));
+          jSet(res, 'sortText', jStr('~' + lw));
+          o := jObj;
+          rg := jObj;
+          jSet(rg, 'start', posJson(posOf(t, ed^.b)));
+          jSet(rg, 'end', posJson(posOf(t, ed^.e)));
+          jSet(o, 'range', rg);
+          jSet(o, 'newText', jStr(ed^.newText));
+          edits := jArr;
+          jAdd(edits, o);
+          jSet(res, 'additionalTextEdits', edits);
+          listAdd(imports, res);
+        end;
+      end;
+      { by sortText (insertion: the list is short) }
+      for i := 1 to imports.count - 1 do
+      begin
+        j := i;
+        while (j > 0) and (jAsString(jGet(PJVal(listGet(imports, j - 1)), 'sortText'), '') >
+                           jAsString(jGet(PJVal(listGet(imports, j)), 'sortText'), '')) do
+        begin
+          o := PJVal(listGet(imports, j - 1));
+          listSet(imports, j - 1, listGet(imports, j));
+          listSet(imports, j, o);
+          j := j - 1;
+        end;
+      end;
+      for i := 0 to imports.count - 1 do
+        jAdd(items, PJVal(listGet(imports, i)));
+    end;
+  end;
   res := jObj;
-  jSet(res, 'isIncomplete', jBool(false));
+  jSet(res, 'isIncomplete', jBool(incomplete));
   jSet(res, 'items', items);
   completion := res;
 end;
@@ -3232,9 +3440,14 @@ var
   res, td, ctx, diags, dv, rg, dm, act, edit, ch_, chs, ds, only, kept: PJVal;
   path, uri, t, msg, name, rest, line_, tl, completed, kind: string;
   doc: PDoc;
-  i, q, endq, ms, k, lb, le, atOff, nDiags: longint;
+  i, q, endq, ms, k, lb, le, atOff, nDiags, nFound: longint;
   b, e, at: TPosition;
   keep: boolean;
+  lead, used: string;
+  units: TPtrList;
+  u: PUnitInfo;
+  te: PTextEdit;
+  found: array[0..4] of string;
 
   function posIn(p: PJVal): TPosition;
   var
@@ -3363,6 +3576,46 @@ begin
     begin
       rest := copy(msg, 8, length(msg));
       completion(completeClassNamed(t, copy(rest, 1, findChar(rest, '''', 0))), dv);
+    end;
+    { "use of undeclared identifier 'X'", "unknown type name 'X'": the units
+      that declare it, added to uses }
+    lead := '';
+    if copy(msg, 1, 30) = 'use of undeclared identifier ''' then
+      lead := 'use of undeclared identifier '''
+    else if copy(msg, 1, 19) = 'unknown type name ''' then
+      lead := 'unknown type name ''';
+    if lead <> '' then
+    begin
+      rest := copy(msg, length(lead) + 1, length(msg));
+      endq := findChar(rest, '''', 0);
+      if endq >= 0 then
+        rest := copy(rest, 1, endq);
+      name := lowerStr(rest);
+      used := usedUnits(t);
+      unitsFor(keyOf(path), units);
+      nFound := 0;
+      for k := 0 to units.count - 1 do
+      begin
+        u := PUnitInfo(listGet(units, k));
+        if (pos('|' + name + '|', u^.lower) > 0) and
+           (pos('|' + lowerStr(u^.ui^.name) + '|', used) = 0) then
+        begin
+          if nFound < 5 then
+            found[nFound] := u^.ui^.name;
+          nFound := nFound + 1;
+        end;
+      end;
+      atOff := 0;
+      if length(t) > 0 then
+        atOff := offsetAt(PCharArray(@t[1]), length(t), b, utf16);
+      for k := 0 to nFound - 1 do
+        if k < 5 then
+        begin
+          te := addToUses(t, atOff, found[k]);
+          if te <> nil then
+            action('Add ''' + found[k] + ''' to uses', dv, posOf(t, te^.b), posOf(t, te^.e),
+                   te^.newText, nFound = 1);
+        end;
     end;
     { "...; did you mean 'name'?" }
     q := findText(msg, 'did you mean ''', 0);

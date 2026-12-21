@@ -34,7 +34,7 @@ struct Tok {
 
 /// The tokens of T. Of a conditional section ({$ifdef} ... {$else} ...
 /// {$endif}) only the first branch: the others usually repeat its structure
-/// (a routine's body for another system).
+/// (a routine's body for another system); with All, every branch.
 struct Tokens : std::vector<Tok> {
   unsigned Skip = 0; ///< in a branch left out: the conditionals open in it
   size_t SkipFrom = 0;
@@ -46,7 +46,7 @@ struct Tokens : std::vector<Tok> {
   }
 };
 
-Tokens tokenize(llvm::StringRef T) {
+Tokens tokenize(llvm::StringRef T, bool All) {
   Tokens R;
   size_t I = 0, N = T.size();
   constexpr size_t NPos = llvm::StringRef::npos;
@@ -58,7 +58,7 @@ Tokens tokenize(llvm::StringRef T) {
     }
     if (C == '{') {
       size_t J = T.find('}', I);
-      if (I + 1 < N && T[I + 1] == '$') {
+      if (I + 1 < N && T[I + 1] == '$' && !All) {
         std::string D = T.substr(I + 2).take_while(identChar).lower();
         if (D == "ifdef" || D == "ifndef" || D == "if" || D == "ifopt") {
           if (R.Skip)
@@ -516,7 +516,185 @@ public:
   size_t Anchor = llvm::StringRef::npos;
   size_t LastBody = 0; ///< the end of the last routine body before it
 
-  explicit Scanner(llvm::StringRef Text) : T(Text), Toks(tokenize(Text)), N(Toks.size()) {
+  /// The text as tokens; with Classes, its classes, method bodies and
+  /// anchor. With AllBranches, every branch of a conditional section.
+  explicit Scanner(llvm::StringRef Text, bool Classes = true, bool AllBranches = false)
+      : T(Text), Toks(tokenize(Text, AllBranches)), N(Toks.size()) {
+    if (Classes)
+      scanClasses();
+  }
+
+  /// A name as written (without the '&' of an escaped keyword).
+  std::string text(size_t I) const {
+    llvm::StringRef W = T.substr(Toks[I].B, Toks[I].E - Toks[I].B);
+    return W.starts_with("&") ? W.drop_front().str() : W.str();
+  }
+
+  /// Past a declaration from token I: to its ';' (outside brackets and the
+  /// members of a record or class type).
+  size_t declEnd(size_t I) const {
+    int Depth = 0;
+    while (I < N) {
+      if (opensType(I)) {
+        unsigned D = 0;
+        for (; I < N; ++I) {
+          if (opensType(I))
+            ++D;
+          else if (is(I, "end") && --D == 0)
+            break;
+        }
+      } else if (is(I, "(") || is(I, "[")) {
+        ++Depth;
+      } else if (is(I, ")") || is(I, "]")) {
+        --Depth;
+      } else if (Depth <= 0 && is(I, ";")) {
+        return I + 1;
+      }
+      ++I;
+    }
+    return N;
+  }
+
+  /// A unit's name (dotted parts joined) from token I; I moves past it.
+  std::string dottedName(size_t &I) const {
+    std::string Name;
+    while (isIdent(I)) {
+      Name += text(I++);
+      if (!is(I, ".") || !isIdent(I + 1))
+        break;
+      Name += ".";
+      ++I;
+    }
+    return Name;
+  }
+
+  UnitInterface interfaceNames() const {
+    UnitInterface R;
+    size_t I = 1;
+    if (!is(0, "unit"))
+      return R;
+    R.Name = dottedName(I);
+    while (I < N && !is(I, "interface"))
+      ++I;
+    std::string Mode;
+    while (I < N && !is(I, "implementation")) {
+      const std::string &S = Toks[I].S;
+      if (Toks[I].K != Tok::Ident) {
+        ++I;
+        continue;
+      }
+      if (S == "type" || S == "const" || S == "var" || S == "threadvar" || S == "resourcestring") {
+        Mode = S;
+        ++I;
+        continue;
+      }
+      if (S == "uses") {
+        I = declEnd(I);
+        continue;
+      }
+      if (routineAt(I)) {
+        Heading H = heading(I);
+        if (H.Valid && H.Parts.size() == 1 && identStart(H.LastPart[0])) {
+          R.Names.push_back(H.LastPart);
+          R.Kinds += 'r';
+        }
+        I = std::max(H.NextTok, I + 1);
+        continue;
+      }
+      if (S == "generic" || Mode.empty()) {
+        ++I;
+        continue;
+      }
+      // names [<generic parameters>] '=' or ':'
+      size_t J = I + 1;
+      std::vector<size_t> Names{I};
+      while (is(J, ",") && isIdent(J + 1)) {
+        Names.push_back(J + 1);
+        J += 2;
+      }
+      if (is(J, "<"))
+        J = skipBrackets(J, true);
+      if (!is(J, "=") && !is(J, ":")) {
+        ++I;
+        continue;
+      }
+      for (size_t K : Names) {
+        R.Names.push_back(text(K));
+        R.Kinds += Mode == "type" ? 't' : Mode == "var" || Mode == "threadvar" ? 'v' : 'c';
+      }
+      if (Mode == "type" && is(J, "=") && is(J + 1, "(")) { // an enumeration's values
+        size_t E = skipBrackets(J + 1, false);
+        for (size_t K = J + 2; K + 1 < E; ++K)
+          if (isIdent(K) && (is(K - 1, "(") || is(K - 1, ","))) {
+            R.Names.push_back(text(K));
+            R.Kinds += 'e';
+          }
+      }
+      I = declEnd(J);
+    }
+    return R;
+  }
+
+  std::vector<std::string> usedUnits() const {
+    std::vector<std::string> R;
+    for (size_t I = 0; I < N; ++I) {
+      if (!is(I, "uses"))
+        continue;
+      ++I;
+      while (I < N && !is(I, ";")) {
+        std::string Name = dottedName(I);
+        if (Name.empty())
+          ++I;
+        else
+          R.push_back(llvm::StringRef(Name).lower());
+        while (I < N && !is(I, ",") && !is(I, ";")) // `in 'file'`
+          ++I;
+        if (is(I, ","))
+          ++I;
+      }
+    }
+    return R;
+  }
+
+  std::optional<TextEdit> addUses(size_t Offset, llvm::StringRef Unit) const {
+    // the token after the section's start: a program's heading, a unit's
+    // `interface` or `implementation`
+    size_t S = 0;
+    if (is(0, "unit")) {
+      size_t Intf = 0, Impl = 0;
+      for (size_t I = 1; I < N; ++I) {
+        if (!Intf && is(I, "interface") && is(I - 1, ";"))
+          Intf = I;
+        if (is(I, "implementation")) {
+          Impl = I;
+          break;
+        }
+      }
+      S = Impl && Offset >= Toks[Impl].B ? Impl : Intf;
+      if (!S)
+        return std::nullopt;
+      ++S;
+    } else if (is(0, "program") || is(0, "library")) {
+      while (S < N && !is(S, ";"))
+        ++S;
+      if (S++ >= N)
+        return std::nullopt;
+    }
+    if (is(S, "uses")) { // at the end of the clause
+      size_t E = S;
+      while (E < N && !is(E, ";"))
+        ++E;
+      if (E >= N)
+        return std::nullopt;
+      return TextEdit{Toks[E].B, Toks[E].B, ", " + Unit.str()};
+    }
+    if (S == 0)
+      return TextEdit{0, 0, "uses " + Unit.str() + ";\n\n"};
+    size_t At = Toks[S - 1].E;
+    return TextEdit{At, At, "\n\nuses " + Unit.str() + ";"};
+  }
+
+  void scanClasses() {
     bool IsUnit = is(0, "unit");
     bool InImpl = !IsUnit;
     size_t I = 0;
@@ -571,6 +749,17 @@ public:
     }
   }
 };
+
+/// NewText with the line ends of T (LF, or CR LF).
+void lineEnds(llvm::StringRef T, std::string &NewText) {
+  if (!T.contains("\r\n"))
+    return;
+  std::string S;
+  for (char Ch : NewText)
+    if (Ch != '\r')
+      S += Ch == '\n' ? "\r\n" : std::string(1, Ch);
+  NewText = std::move(S);
+}
 
 /// [B, E) of T with the edits (sorted, inside it) made.
 std::string rewrite(llvm::StringRef T, size_t B, size_t E, std::vector<TextEdit> Edits) {
@@ -688,14 +877,8 @@ std::optional<ClassCompletion> complete(llvm::StringRef T, const Scanner &Sc, co
   }
   if (R.Edits.empty())
     return std::nullopt;
-  if (T.contains("\r\n")) // the file's line ends
-    for (TextEdit &Ed : R.Edits) {
-      std::string S;
-      for (char Ch : Ed.NewText)
-        if (Ch != '\r')
-          S += Ch == '\n' ? "\r\n" : std::string(1, Ch);
-      Ed.NewText = std::move(S);
-    }
+  for (TextEdit &Ed : R.Edits)
+    lineEnds(T, Ed.NewText);
   return R;
 }
 
@@ -721,4 +904,20 @@ std::optional<ClassCompletion> p3::lsp::completeClassNamed(llvm::StringRef Text,
     if (C.Low == Low)
       return complete(Text, Sc, C);
   return std::nullopt;
+}
+
+UnitInterface p3::lsp::scanUnitInterface(llvm::StringRef Text) {
+  // (every branch of a conditional section: a name too many does no harm)
+  return Scanner(Text, false, true).interfaceNames();
+}
+
+std::vector<std::string> p3::lsp::usedUnits(llvm::StringRef Text) {
+  return Scanner(Text, false).usedUnits();
+}
+
+std::optional<TextEdit> p3::lsp::addToUses(llvm::StringRef Text, size_t Offset, llvm::StringRef Unit) {
+  auto Ed = Scanner(Text, false).addUses(Offset, Unit);
+  if (Ed)
+    lineEnds(Text, Ed->NewText);
+  return Ed;
 }

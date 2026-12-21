@@ -13,6 +13,10 @@
 #include "p3/LSP/Server.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/xxhash.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/FileSystem.h"
 
 #include <algorithm>
 #include <cctype>
@@ -335,6 +339,70 @@ Value Server::inlayHints(const Object &P) {
 // over the text as it is. Each is one edit to the file.
 //===----------------------------------------------------------------------===//
 
+void Server::forEachUnit(const std::string &File,
+                         llvm::function_ref<void(const UnitInfo &)> Fn) {
+  unsigned FileNo;
+  std::shared_ptr<SymbolIndex> Idx = indexFor(File, FileNo);
+  std::vector<std::string> Dirs;
+  if (Idx) {
+    Dirs = Idx->SearchDirs;
+    if (!Idx->LibraryDir.empty())
+      Dirs.push_back(Idx->LibraryDir);
+  } else {
+    Dirs.push_back(llvm::sys::path::parent_path(File).str());
+  }
+  std::set<std::string> Seen{llvm::sys::path::stem(File).lower()};
+  for (const std::string &Dir : Dirs) {
+    std::error_code EC;
+    std::vector<std::string> Paths;
+    for (llvm::sys::fs::directory_iterator It(Dir, EC), End; !EC && It != End; It.increment(EC)) {
+      llvm::StringRef Ext = llvm::sys::path::extension(It->path());
+      if (Ext.equals_insensitive(".pas") || Ext.equals_insensitive(".pp"))
+        Paths.push_back(It->path());
+    }
+    std::sort(Paths.begin(), Paths.end());
+    for (const std::string &Path : Paths) {
+      if (!Seen.insert(llvm::sys::path::stem(Path).lower()).second)
+        continue;
+      std::string Key = overlayKey(Path);
+      // the editor's text if the unit is open, else the file's
+      std::string Text;
+      uint64_t Stamp;
+      if (auto D = Docs.find(Key); D != Docs.end()) {
+        Text = D->second.Text;
+        Stamp = llvm::xxh3_64bits(Text) | 1;
+      } else {
+        llvm::sys::fs::file_status St;
+        if (llvm::sys::fs::status(Path, St))
+          continue;
+        Stamp = (St.getLastModificationTime().time_since_epoch().count() * 31 + St.getSize()) << 1;
+        if (auto C = UnitCache.find(Key); C != UnitCache.end() && C->second.Stamp == Stamp) {
+          if (!C->second.Name.empty())
+            Fn(C->second);
+          continue;
+        }
+        auto Buf = llvm::MemoryBuffer::getFile(Path);
+        if (!Buf)
+          continue;
+        Text = (*Buf)->getBuffer().str();
+      }
+      UnitInfo &U = UnitCache[Key];
+      if (U.Stamp != Stamp) {
+        UnitInterface I = scanUnitInterface(Text);
+        U.Name = I.Name;
+        U.Names = std::move(I.Names);
+        U.Kinds = std::move(I.Kinds);
+        U.Lower.clear();
+        for (const std::string &N : U.Names)
+          U.Lower.insert(llvm::StringRef(N).lower());
+        U.Stamp = Stamp;
+      }
+      if (!U.Name.empty())
+        Fn(U);
+    }
+  }
+}
+
 Value Server::codeActions(const Object &P) {
   Array R;
   const Object *TD = P.getObject("textDocument");
@@ -412,6 +480,25 @@ Value Server::codeActions(const Object &P) {
       if (auto CC = completeClassNamed(
               Text, M.drop_front(7).take_until([](char C) { return C == '\''; })))
         completion(*CC, &DV);
+
+    // "use of undeclared identifier 'X'", "unknown type name 'X'": the units
+    // that declare it, added to `uses`
+    for (llvm::StringRef Lead : {"use of undeclared identifier '", "unknown type name '"}) {
+      if (!M.starts_with(Lead))
+        continue;
+      std::string Name = M.drop_front(Lead.size()).take_until([](char C) { return C == '\''; }).lower();
+      std::vector<std::string> Used = usedUnits(Text), Units;
+      forEachUnit(overlayKey(Path), [&](const UnitInfo &U) {
+        if (U.Lower.count(Name) &&
+            std::find(Used.begin(), Used.end(), llvm::StringRef(U.Name).lower()) == Used.end())
+          Units.push_back(U.Name);
+      });
+      size_t At = offsetAt(Text, B, Encoding);
+      for (size_t K = 0; K < Units.size() && K < 5; ++K)
+        if (auto Ed = addToUses(Text, At, Units[K]))
+          action("Add '" + Units[K] + "' to uses", DV, positionAt(Text, Ed->Begin, Encoding),
+                 positionAt(Text, Ed->End, Encoding), Ed->NewText, Units.size() == 1);
+    }
 
     // "...; did you mean 'name'?"
     size_t Q = M.find("did you mean '");

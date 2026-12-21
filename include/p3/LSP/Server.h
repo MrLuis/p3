@@ -138,6 +138,18 @@ class Server {
   json::Value semanticTokens(const llvm::json::Object &P);
   json::Value inlayHints(const llvm::json::Object &P);
   json::Value codeActions(const llvm::json::Object &P);
+  /// What a unit's interface declares, read again when its text changes.
+  struct UnitInfo {
+    std::string Name;               ///< as written in its heading
+    std::vector<std::string> Names; ///< as written
+    std::string Kinds;              ///< UnitInterface::Kinds
+    std::set<std::string> Lower;    ///< the same, in lower case
+    uint64_t Stamp = 0;
+  };
+  llvm::StringMap<UnitInfo> UnitCache; ///< by path
+  /// Calls Fn for each unit File's analysis can name in `uses` (the
+  /// directories it searched, the first of a name only), not File itself.
+  void forEachUnit(const std::string &File, llvm::function_ref<void(const UnitInfo &)> Fn);
   static json::Value semanticTokensLegend();
 
   void analyseAll();

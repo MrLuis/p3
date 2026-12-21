@@ -41,6 +41,25 @@ std::optional<ClassCompletion> completeClassAt(llvm::StringRef Text, size_t Offs
 /// The same, for the class of that name (any case).
 std::optional<ClassCompletion> completeClassNamed(llvm::StringRef Text, llvm::StringRef Name);
 
+/// What a unit's interface declares: the unit's name as written, and the
+/// names (as written) of its types, enumeration values, constants, variables
+/// and routines. Empty if Text is not a unit.
+struct UnitInterface {
+  std::string Name;
+  std::vector<std::string> Names;
+  /// What each name is: 'r' a routine, 't' a type, 'e' an enumeration's
+  /// value, 'c' a constant, 'v' a variable.
+  std::string Kinds;
+};
+UnitInterface scanUnitInterface(llvm::StringRef Text);
+
+/// The units the `uses` clauses of Text name, in lower case.
+std::vector<std::string> usedUnits(llvm::StringRef Text);
+
+/// The edit that adds Unit to the `uses` clause of the section Offset is in
+/// (a program's; a unit's interface or implementation), or makes one.
+std::optional<TextEdit> addToUses(llvm::StringRef Text, size_t Offset, llvm::StringRef Unit);
+
 } // namespace p3::lsp
 
 #endif // P3_LSP_REFACTOR_H
