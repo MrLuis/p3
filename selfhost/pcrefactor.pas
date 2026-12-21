@@ -108,6 +108,52 @@ function inClassDecl(const t: string; offset: longint): boolean;
 procedure implementAt(const t: string; offset: longint; const others: TPtrList;
                       var actions: TPtrList);
 
+type
+  { change signature: a parameter of a heading, as written }
+  PParam = ^TParam;
+  TParam = record
+    name, mode, ty, default_: string; { mode: '', var, const, out, constref }
+  end;
+
+  { a routine's heading, its parameters, where they are }
+  PSignature = ^TSignature;
+  TSignature = record
+    nameB, nameE: longint; { the last part of its name }
+    listB, listE: longint; { the parentheses with what is in them; at nameE, empty, if none }
+    params: TPtrList;      { PParam }
+    paramNames: TPtrList;  { PTextEdit: where each name is (b, e) }
+    body: boolean;         { a heading with a block (not a declaration of it) }
+    kind: string;
+  end;
+
+  { a use of a routine: the arguments after its name }
+  PCallArgs = ^TCallArgs;
+  TCallArgs = record
+    isCall: boolean; { not @Name, not Name := }
+    parens: boolean;
+    b, e: longint;   { the parentheses, or empty at the name's end }
+    args: TPtrList;  { PTextEdit: newText, each argument's text }
+  end;
+
+  TIntArray = array of longint;
+
+function newParam(const name, mode, ty, default_: string): PParam;
+function newEdit(b, e: longint; const s: string): PTextEdit;
+{ the heading offset is in (from its first word to the end of its parameters), or nil }
+function signatureAt(const t: string; offset: longint): PSignature;
+{ the parameters as a heading writes them, or '' if none; without default
+  values if not defaults }
+function renderParams(const params: TPtrList; defaults: boolean): string;
+{ whether two lists of parameters are the same (names, modes, types) }
+function sameParams(const a, b: TPtrList): boolean;
+{ the uses (PCallArgs) of a routine whose names end at ends (PTextEdit, e) }
+procedure callArguments(const t: string; const ends: TPtrList; var calls: TPtrList);
+{ what replaces a call's parentheses when the parameters old_ become new_
+  (from: the index in old_ of each, or -1); false if nothing. A new
+  parameter without a default value is given its name. }
+function newArguments(c: PCallArgs; const old_, new_: TPtrList; const from: TIntArray;
+                      var text: string): boolean;
+
 implementation
 
 const
@@ -2311,6 +2357,358 @@ begin
     implementIn(c, one, true, act^.edits);
     listAdd(actions, act);
   end;
+end;
+
+{ --- change signature --- }
+
+function newParam(const name, mode, ty, default_: string): PParam;
+var
+  p: PParam;
+begin
+  p := PParam(arenaAlloc(sizeof(TParam)));
+  p^.name := name;
+  p^.mode := mode;
+  p^.ty := ty;
+  p^.default_ := default_;
+  newParam := p;
+end;
+
+function textOf(f, l: longint): string;
+begin
+  textOf := copy(gT, tok(f)^.b + 1, tok(l)^.e - tok(f)^.b);
+end;
+
+{ the parameters between tokens b and e, as written }
+procedure paramList(b, e: longint; s: PSignature);
+var
+  i, g, depth, first, last, k: longint;
+  mode, ty, def: string;
+  names: TPtrList;
+  nm: PTextEdit;
+begin
+  i := b;
+  while i < e do
+  begin
+    g := i;
+    depth := 0;
+    while (g < e) and not ((depth = 0) and tokIs(g, ';')) do
+    begin
+      if tokIs(g, '(') or tokIs(g, '[') then
+        depth := depth + 1
+      else if tokIs(g, ')') or tokIs(g, ']') then
+        depth := depth - 1;
+      g := g + 1;
+    end;
+    mode := '';
+    ty := '';
+    def := '';
+    if tokIs(i, 'var') or tokIs(i, 'const') or tokIs(i, 'out') or tokIs(i, 'constref') then
+    begin
+      mode := tok(i)^.s;
+      i := i + 1;
+    end;
+    listInit(names);
+    while (i < g) and not tokIs(i, ':') do
+    begin
+      if isIdent(i) then
+        listAdd(names, newEdit(tok(i)^.b, tok(i)^.e, ''));
+      i := i + 1;
+    end;
+    if tokIs(i, ':') then
+    begin
+      i := i + 1;
+      first := i;
+      last := i;
+      depth := 0;
+      while i < g do
+      begin
+        if tokIs(i, '(') or tokIs(i, '[') then
+          depth := depth + 1
+        else if tokIs(i, ')') or tokIs(i, ']') then
+          depth := depth - 1
+        else if (depth = 0) and tokIs(i, '=') then
+          break;
+        last := i;
+        i := i + 1;
+      end;
+      if (first < g) and (first <= last) then
+        ty := textOf(first, last);
+      if tokIs(i, '=') and (i + 1 < g) then
+        def := textOf(i + 1, g - 1);
+    end;
+    for k := 0 to names.count - 1 do
+    begin
+      nm := PTextEdit(listGet(names, k));
+      listAdd(s^.params, newParam(copy(gT, nm^.b + 1, nm^.e - nm^.b), mode, ty, def));
+      listAdd(s^.paramNames, nm);
+    end;
+    listFree(names);
+    i := g + 1;
+  end;
+end;
+
+function signatureAt(const t: string; offset: longint): PSignature;
+var
+  i, j, close_, impl, k: longint;
+  h: PHeading;
+  s: PSignature;
+  d: PTypeDecl;
+  inType: boolean;
+begin
+  signatureAt := nil;
+  scan(t);
+  impl := implAt;
+  i := 0;
+  while (i < gN) and (tok(i)^.b <= offset) do
+  begin
+    if not routineAt(i) then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    h := heading(i);
+    if not h^.valid or (offset > h^.sigEnd) then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    s := PSignature(arenaAlloc(sizeof(TSignature)));
+    listInit(s^.params);
+    listInit(s^.paramNames);
+    s^.kind := h^.kind;
+    j := i;
+    if tokIs(j, 'class') then
+      j := j + 1;
+    j := j + 1; { the keyword }
+    while j < gN do
+    begin
+      s^.nameB := tok(j)^.b;
+      s^.nameE := tok(j)^.e;
+      j := j + 1;
+      if tokIs(j, '<') then
+        j := skipBrackets(j, true);
+      if not tokIs(j, '.') or not isIdent(j + 1) then
+        break;
+      j := j + 1;
+    end;
+    s^.listB := tok(j - 1)^.e;
+    s^.listE := s^.listB;
+    if tokIs(j, '(') then
+    begin
+      close_ := skipBrackets(j, false);
+      s^.listB := tok(j)^.b;
+      s^.listE := tok(close_ - 1)^.e;
+      paramList(j + 1, close_ - 1, s);
+    end;
+    inType := false;
+    for k := 0 to gTypes.count - 1 do
+    begin
+      d := PTypeDecl(listGet(gTypes, k));
+      if (d^.b <= h^.b) and (h^.b <= d^.e) then
+        inType := true;
+    end;
+    s^.body := not h^.isForward and not h^.isExternal and not inType and ((impl < 0) or (h^.b > impl));
+    exit(s);
+  end;
+end;
+
+function renderParams(const params: TPtrList; defaults: boolean): string;
+var
+  r: string;
+  k: longint;
+  p, q, nx: PParam;
+  def, join, last: boolean;
+begin
+  if params.count = 0 then
+    exit('');
+  r := '(';
+  for k := 0 to params.count - 1 do
+  begin
+    p := PParam(listGet(params, k));
+    def := defaults and (p^.default_ <> '');
+    join := false;
+    if k > 0 then
+    begin
+      q := PParam(listGet(params, k - 1));
+      join := (q^.mode = p^.mode) and (q^.ty = p^.ty) and (p^.ty <> '') and not def and
+              not (defaults and (q^.default_ <> ''));
+      if join then
+        r := r + ', '
+      else
+        r := r + '; ';
+    end;
+    if not join and (p^.mode <> '') then
+      r := r + p^.mode + ' ';
+    r := r + p^.name;
+    last := (k + 1 = params.count);
+    if not last then
+    begin
+      nx := PParam(listGet(params, k + 1));
+      last := (nx^.mode <> p^.mode) or (nx^.ty <> p^.ty) or (p^.ty = '') or def or
+              (defaults and (nx^.default_ <> ''));
+    end;
+    if last and (p^.ty <> '') then
+      r := r + ': ' + p^.ty;
+    if def then
+      r := r + ' = ' + p^.default_;
+  end;
+  renderParams := r + ')';
+end;
+
+function squeezed(const s: string): string;
+var
+  r, l: string;
+  k: longint;
+begin
+  r := '';
+  l := lowerStr(s);
+  for k := 1 to length(l) do
+    if (l[k] <> ' ') and (l[k] <> #9) and (l[k] <> #13) and (l[k] <> #10) then
+      r := r + l[k];
+  squeezed := r;
+end;
+
+function sameParams(const a, b: TPtrList): boolean;
+var
+  k: longint;
+  p, q: PParam;
+begin
+  if a.count <> b.count then
+    exit(false);
+  for k := 0 to a.count - 1 do
+  begin
+    p := PParam(listGet(a, k));
+    q := PParam(listGet(b, k));
+    if (squeezed(p^.name) <> squeezed(q^.name)) or (p^.mode <> q^.mode) or
+       (squeezed(p^.ty) <> squeezed(q^.ty)) then
+      exit(false);
+  end;
+  sameParams := true;
+end;
+
+procedure callArguments(const t: string; const ends: TPtrList; var calls: TPtrList);
+var
+  q, lo, hi, mid, ne, k, close_, a, i, depth: longint;
+  c: PCallArgs;
+begin
+  tokensOf(t, false);
+  listInit(calls);
+  for q := 0 to ends.count - 1 do
+  begin
+    ne := PTextEdit(listGet(ends, q))^.e;
+    c := PCallArgs(arenaAlloc(sizeof(TCallArgs)));
+    listInit(c^.args);
+    c^.isCall := false;
+    c^.parens := false;
+    listAdd(calls, c);
+    lo := 0; { the first token ending at or after ne }
+    hi := gN;
+    while lo < hi do
+    begin
+      mid := (lo + hi) div 2;
+      if tok(mid)^.e < ne then
+        lo := mid + 1
+      else
+        hi := mid;
+    end;
+    if (lo >= gN) or (tok(lo)^.e <> ne) then
+      continue;
+    k := lo;
+    c^.isCall := not ((k > 0) and tokIs(k - 1, '@')) and not tokIs(k + 1, ':=') and not tokIs(k + 1, '<');
+    c^.b := ne;
+    c^.e := ne;
+    if c^.isCall and tokIs(k + 1, '(') then
+    begin
+      close_ := skipBrackets(k + 1, false);
+      c^.parens := true;
+      c^.b := tok(k + 1)^.b;
+      c^.e := tok(close_ - 1)^.e;
+      a := k + 2;
+      depth := 0;
+      for i := a to close_ - 1 do
+      begin
+        if tokIs(i, '(') or tokIs(i, '[') then
+          depth := depth + 1
+        else if (tokIs(i, ')') or tokIs(i, ']')) and (depth > 0) then
+          depth := depth - 1
+        else if (depth = 0) and (tokIs(i, ',') or (i = close_ - 1)) then
+        begin
+          if a < i then
+            listAdd(c^.args, newEdit(0, 0, textOf(a, i - 1)));
+          a := i + 1;
+        end;
+      end;
+    end;
+  end;
+end;
+
+function newArguments(c: PCallArgs; const old_, new_: TPtrList; const from: TIntArray;
+                      var text: string): boolean;
+var
+  a: TPtrList;
+  missing: array of boolean;
+  n, k, f: longint;
+  p: PParam;
+  same: boolean;
+begin
+  newArguments := false;
+  if not c^.isCall then
+    exit;
+  listInit(a);
+  setlength(missing, new_.count + 1);
+  n := 0;
+  for k := 0 to new_.count - 1 do
+  begin
+    f := from[k];
+    p := PParam(listGet(new_, k));
+    if (f >= 0) and (f < c^.args.count) then
+    begin
+      listAdd(a, newEdit(0, 0, PTextEdit(listGet(c^.args, f))^.newText));
+      missing[n] := false;
+    end
+    else if f >= 0 then
+    begin
+      listAdd(a, newEdit(0, 0, PParam(listGet(old_, f))^.default_));
+      missing[n] := true;
+    end
+    else if p^.default_ <> '' then
+    begin
+      listAdd(a, newEdit(0, 0, p^.default_));
+      missing[n] := true;
+    end
+    else
+    begin
+      listAdd(a, newEdit(0, 0, p^.name));
+      missing[n] := false;
+    end;
+    n := n + 1;
+  end;
+  while (n > 0) and missing[n - 1] do
+    n := n - 1;
+  text := '';
+  if n > 0 then
+  begin
+    text := '(';
+    for k := 0 to n - 1 do
+    begin
+      if k > 0 then
+        text := text + ', ';
+      text := text + PTextEdit(listGet(a, k))^.newText;
+    end;
+    text := text + ')';
+  end;
+  if not c^.parens and (n = 0) then
+    exit;
+  if c^.parens and (n > 0) and (n = c^.args.count) then
+  begin
+    same := true;
+    for k := 0 to n - 1 do
+      if PTextEdit(listGet(a, k))^.newText <> PTextEdit(listGet(c^.args, k))^.newText then
+        same := false;
+    if same then
+      exit;
+  end;
+  newArguments := true;
 end;
 
 end.

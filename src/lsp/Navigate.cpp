@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "p3/Basic/LangOptions.h"
+#include "p3/LSP/Refactor.h"
 #include "p3/LSP/Server.h"
 #include "p3/Lexer/TokenKinds.h"
 
@@ -359,6 +360,11 @@ std::string Server::renameProblem(const Target &T, const std::string &NewName,
     NewTexts[Path] = std::move(Text);
   }
   // and the project still has no errors it did not have
+  return newErrorProblem(NewTexts, {}, "renaming it");
+}
+
+std::string Server::newErrorProblem(const std::map<std::string, std::string> &NewTexts,
+                                    const std::set<std::string> &Ignored, llvm::StringRef What) {
   std::vector<std::string> Open, Project;
   collectRoots(Open, Project);
   Overlay Before, After;
@@ -395,8 +401,10 @@ std::string Server::renameProblem(const Target &T, const std::string &NewName,
       for (const std::string &B : ErrBefore)
         if (B.substr(0, B.find(':')) == File && B.substr(B.find(": ") + 2) == Msg)
           Old = true;
+      for (const std::string &I : Ignored) // (an ignored message, perhaps with a hint after it)
+        Old |= llvm::StringRef(Msg).starts_with(I);
       if (!Old)
-        return "renaming it would make the project fail to compile (" + E + ")";
+        return What.str() + " would make the project fail to compile (" + E + ")";
     }
   return "";
 }
@@ -514,4 +522,284 @@ Value Server::workspaceSymbols(const Object &P) {
     Out.push_back(std::move(It.J));
   }
   return Out;
+}
+
+//===- Change signature ----------------------------------------------------===//
+//
+// From a heading: on a parameter, move it, remove it (if nothing uses it),
+// change its mode; on the routine's name, when its other headings have other
+// parameters, make them and the calls agree with this one. Every heading of
+// the routine (forward, interface, method and overrides, bodies) and every
+// call changes; parameters go together by name. The edits are made when the
+// action is resolved, and refused if the project would then have errors it
+// did not have.
+
+namespace {
+/// The heading whose name is at Begin, if it is one.
+std::optional<Signature> headingAt(llvm::StringRef Text, unsigned Begin) {
+  std::optional<Signature> S = signatureAt(Text, Begin);
+  if (S && S->NameBegin != Begin)
+    return std::nullopt;
+  return S;
+}
+
+/// Whether Begin is the name of a parameter in a heading.
+bool inParamList(llvm::StringRef Text, unsigned Begin) {
+  std::optional<Signature> S = signatureAt(Text, Begin);
+  if (S)
+    for (auto [B, E] : S->ParamNames)
+      if (B == Begin)
+        return true;
+  return false;
+}
+} // namespace
+
+std::vector<Server::SignatureChange> Server::signatureChanges(const std::string &URI, size_t Offset) {
+  std::vector<SignatureChange> R;
+  std::string Path;
+  if (!uriToPath(URI, Path))
+    return R;
+  auto D = Docs.find(overlayKey(Path));
+  if (D == Docs.end())
+    return R;
+  llvm::StringRef Text = D->second.Text;
+  std::optional<Signature> Sig = signatureAt(Text, Offset);
+  if (!Sig)
+    return R;
+  int At = -1;
+  for (size_t K = 0; K < Sig->ParamNames.size(); ++K)
+    if (Sig->ParamNames[K].first <= Offset && Offset <= Sig->ParamNames[K].second)
+      At = static_cast<int>(K);
+  bool OnName = Sig->NameBegin <= Offset && Offset <= Sig->NameEnd;
+  if (At < 0 && !OnName)
+    return R;
+  auto target = [&](size_t Off, Target &T) {
+    Position Ps = positionAt(Text, Off, Encoding);
+    Object Q{{"textDocument", Object{{"uri", URI}}},
+             {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+    return findTarget(Q, T);
+  };
+  SignatureChange C;
+  if (!target(Sig->NameBegin, C.Routine))
+    return R;
+  const Symbol &Sym = C.Routine.Idx->Symbols[C.Routine.Sym];
+  if (Sym.Kind != SymKind::Routine && Sym.Kind != SymKind::Method && Sym.Kind != SymKind::Constructor)
+    return R;
+  if (C.Routine.Idx->Texts[C.Routine.File] != Text)
+    return R; // (not the text analysed)
+  C.Name = Sym.Name;
+  // its headings (a body's name is a reference), in order (file, offset)
+  std::vector<std::tuple<std::string, unsigned, Signature>> Heads;
+  for (const Occurrence &O : C.Routine.Occs)
+    if (auto S = headingAt(O.Idx->Texts[O.File], O.Begin))
+      Heads.push_back({O.Idx->Files[O.File], O.Begin, *S});
+  std::sort(Heads.begin(), Heads.end(), [](const auto &A, const auto &B) {
+    return std::tie(std::get<0>(A), std::get<1>(A)) < std::tie(std::get<0>(B), std::get<1>(B));
+  });
+  const Signature *Decl = nullptr; // the first that is not a body
+  for (const auto &H : Heads)
+    if (!std::get<2>(H).Body) {
+      Decl = &std::get<2>(H);
+      break;
+    }
+  auto valid = [](const std::vector<Param> &Ps) {
+    bool Def = false;
+    for (const Param &P : Ps) {
+      if (!P.Default.empty() && (P.Mode == "var" || P.Mode == "out"))
+        return false;
+      if (Def && P.Default.empty())
+        return false;
+      Def |= !P.Default.empty();
+    }
+    return true;
+  };
+  if (At >= 0 && (!Decl || sameParams(Decl->Params, Sig->Params))) {
+    C.Old = Decl ? Decl->Params : Sig->Params;
+    size_t I = At, N = C.Old.size();
+    const std::string &Name = C.Old[I].Name;
+    auto add = [&](const std::string &Title, std::vector<Param> New, std::vector<int> From) {
+      if (!valid(New))
+        return;
+      SignatureChange X = C;
+      X.Title = Title;
+      X.New = std::move(New);
+      X.From = std::move(From);
+      R.push_back(std::move(X));
+    };
+    std::vector<int> Id(N);
+    for (size_t K = 0; K < N; ++K)
+      Id[K] = static_cast<int>(K);
+    auto swapped = [&](size_t A, size_t B) {
+      std::vector<Param> P = C.Old;
+      std::vector<int> F = Id;
+      std::swap(P[A], P[B]);
+      std::swap(F[A], F[B]);
+      add(std::string("Move parameter '") + Name + "' " + (B < A ? "left" : "right"), P, F);
+    };
+    if (I > 0)
+      swapped(I, I - 1);
+    if (I + 1 < N)
+      swapped(I, I + 1);
+    Target PT;
+    bool Used = !target(Sig->ParamNames[I].first, PT);
+    for (const Occurrence &O : PT.Occs) // (a heading's names count as references)
+      Used |= !O.Def && !inParamList(O.Idx->Texts[O.File], O.Begin);
+    if (!Used) {
+      std::vector<Param> P = C.Old;
+      std::vector<int> F = Id;
+      P.erase(P.begin() + I);
+      F.erase(F.begin() + I);
+      add("Remove parameter '" + Name + "'", P, F);
+    }
+    for (const char *M : {"var", "const", ""}) {
+      if (C.Old[I].Mode == M)
+        continue;
+      std::vector<Param> P = C.Old;
+      P[I].Mode = M;
+      add(*M ? "Make parameter '" + Name + "' " + M : "Make '" + Name + "' a value parameter", P, Id);
+    }
+  }
+  if (OnName) {
+    // another heading with other parameters: they were these
+    const Signature *Other = nullptr;
+    for (const auto &H : Heads)
+      if (!sameParams(std::get<2>(H).Params, Sig->Params)) {
+        Other = &std::get<2>(H);
+        break;
+      }
+    if (Other) {
+      C.Old = Decl && sameParams(Decl->Params, Other->Params) ? Decl->Params : Other->Params;
+      C.New = Sig->Params;
+      for (Param &P : C.New) {
+        int F = -1;
+        for (size_t K = 0; K < C.Old.size(); ++K)
+          if (llvm::StringRef(C.Old[K].Name).equals_insensitive(P.Name))
+            F = static_cast<int>(K);
+        C.From.push_back(F);
+        if (Sig->Body && F >= 0)
+          P.Default = C.Old[F].Default;
+        if (F < 0 && P.Default.empty())
+          C.Placeholders.insert("use of undeclared identifier '" + P.Name + "'");
+      }
+      if (valid(C.New)) {
+        C.Title = "Change the signature of '" + C.Name + "' everywhere to this one";
+        R.push_back(std::move(C));
+      }
+    }
+  }
+  return R;
+}
+
+std::string Server::signatureEdits(const SignatureChange &C,
+                                   std::map<std::string, std::vector<TextEdit>> &Edits,
+                                   std::map<std::string, std::string> &NewTexts) {
+  const SymbolIndex &Idx = *C.Routine.Idx;
+  const Symbol &Sym = Idx.Symbols[C.Routine.Sym];
+  if (!Idx.LibraryDir.empty() && llvm::StringRef(Idx.Files[Sym.File]).starts_with(Idx.LibraryDir))
+    return "'" + Sym.Name + "' is declared in p3's unit library, which a project does not edit";
+  std::map<std::string, const Occurrence *> Any;
+  std::map<std::string, std::set<unsigned>> Known;
+  for (const Occurrence &O : C.Routine.Occs) {
+    const std::string &Path = O.Idx->Files[O.File];
+    Any.emplace(Path, &O);
+    Known[Path].insert(O.Begin);
+    auto D = Docs.find(Path);
+    if (D != Docs.end() && D->second.Text != O.Idx->Texts[O.File])
+      return "'" + llvm::sys::path::filename(Path).str() + "' has changes that do not parse; fix them first";
+  }
+  for (auto &[Path, O] : Any) {
+    llvm::StringRef Text = O->Idx->Texts[O->File];
+    for (const Hit &H : scanWords(Text, Sym.Name))
+      if (H.Special && !Known[Path].count(H.Begin))
+        return "'" + Sym.Name + "' is also written in " + llvm::sys::path::filename(Path).str() + ":" +
+               lineOf(Text, H.Begin) + ", in a directive or a conditional section, which the analysis does not see";
+  }
+  // bodies leave the default values out, unless no other heading has them
+  bool AllBodies = true;
+  for (const Occurrence &O : C.Routine.Occs)
+    if (auto S = headingAt(O.Idx->Texts[O.File], O.Begin))
+      AllBodies &= S->Body;
+  for (auto &[Path, Any0] : Any) {
+    llvm::StringRef Text = Any0->Idx->Texts[Any0->File];
+    std::vector<TextEdit> &Es = Edits[Path];
+    std::vector<size_t> Ends;
+    for (const Occurrence &O : C.Routine.Occs) {
+      if (O.Idx->Files[O.File] != Path)
+        continue;
+      std::optional<Signature> S = headingAt(O.Idx->Texts[O.File], O.Begin);
+      if (!S && O.Def)
+        return "the heading at " + llvm::sys::path::filename(Path).str() + ":" + lineOf(Text, O.Begin) +
+               " is not one this can change";
+      if (!S) {
+        Ends.push_back(O.End);
+        continue;
+      }
+      bool Defaults = !S->Body || AllBodies;
+      std::string New = renderParams(C.New, Defaults);
+      if (Text.substr(S->ListBegin, S->ListEnd - S->ListBegin) != New)
+        Es.push_back({S->ListBegin, S->ListEnd, New});
+    }
+    std::sort(Ends.begin(), Ends.end());
+    std::vector<CallArgs> Calls = callArguments(Text, Ends);
+    for (const CallArgs &CA : Calls)
+      if (auto A = newArguments(CA, C.Old, C.New, C.From))
+        Es.push_back({CA.Begin, CA.End, *A});
+    std::sort(Es.begin(), Es.end(), [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+    for (size_t K = 1; K < Es.size(); ++K)
+      if (Es[K].Begin < Es[K - 1].End)
+        return "the edits at " + llvm::sys::path::filename(Path).str() + ":" + lineOf(Text, Es[K].Begin) +
+               " overlap";
+    std::string NT = Text.str();
+    for (auto It = Es.rbegin(); It != Es.rend(); ++It)
+      NT.replace(It->Begin, It->End - It->Begin, It->NewText);
+    if (Es.empty())
+      Edits.erase(Path);
+    else
+      NewTexts[Path] = std::move(NT);
+  }
+  return "";
+}
+
+Value Server::resolveCodeAction(const Object &A) {
+  const Object *D = A.getObject("data");
+  auto Title = A.getString("title");
+  auto URI = D ? D->getString("uri") : std::nullopt;
+  auto Off = D ? D->getInteger("offset") : std::nullopt;
+  if (!Title || !URI || !Off)
+    return Object(A);
+  for (SignatureChange &C : signatureChanges(URI->str(), static_cast<size_t>(*Off))) {
+    if (C.Title != *Title)
+      continue;
+    std::map<std::string, std::vector<TextEdit>> Edits;
+    std::map<std::string, std::string> NewTexts;
+    std::string Problem = signatureEdits(C, Edits, NewTexts);
+    if (Problem.empty() && NewTexts.empty())
+      Problem = "there is nothing to change";
+    if (Problem.empty())
+      Problem = newErrorProblem(NewTexts, C.Placeholders, "the change");
+    if (!Problem.empty()) {
+      RequestError = Problem;
+      return nullptr;
+    }
+    Object Changes;
+    for (auto &[Path, Es] : Edits) {
+      llvm::StringRef Text;
+      for (const Occurrence &O : C.Routine.Occs)
+        if (O.Idx->Files[O.File] == Path)
+          Text = O.Idx->Texts[O.File];
+      Array L;
+      for (const TextEdit &Ed : Es) {
+        Position B = positionAt(Text, Ed.Begin, Encoding), E = positionAt(Text, Ed.End, Encoding);
+        L.push_back(Object{{"range", Object{{"start", Object{{"line", B.Line}, {"character", B.Character}}},
+                                            {"end", Object{{"line", E.Line}, {"character", E.Character}}}}},
+                           {"newText", Ed.NewText}});
+      }
+      Changes[pathToUri(Path)] = std::move(L);
+    }
+    Object R(A);
+    R["edit"] = Object{{"changes", std::move(Changes)}};
+    return R;
+  }
+  RequestError = "the code has changed: ask for the action again";
+  return nullptr;
 }

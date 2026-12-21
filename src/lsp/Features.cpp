@@ -677,6 +677,14 @@ Value Server::codeActions(const Object &P) {
           implementations(offsetAt(Text, posOf(DR->getObject("start")), Encoding), &D);
   if (const Object *Rg = P.getObject("range"); Rg && Rg->getObject("start"))
     implementations(offsetAt(Text, posOf(Rg->getObject("start")), Encoding), nullptr);
+  // change signature, at a heading's parameter or name: the edits when chosen
+  if (const Object *Rg = P.getObject("range"); ResolveEdits && Rg && Rg->getObject("start")) {
+    size_t At = offsetAt(Text, posOf(Rg->getObject("start")), Encoding);
+    for (const SignatureChange &C : signatureChanges(URI, At))
+      R.push_back(Object{{"title", C.Title},
+                         {"kind", "refactor.rewrite"},
+                         {"data", Object{{"uri", URI}, {"offset", static_cast<int64_t>(At)}}}});
+  }
   // what the client asked for (context.only): a kind or its subkinds
   if (const llvm::json::Array *Only = Ctx->getArray("only")) {
     Array Kept;

@@ -75,6 +75,41 @@ bool inClassDecl(llvm::StringRef Text, size_t Offset);
 std::vector<Implementation> implementAt(llvm::StringRef Text, size_t Offset,
                                         const std::vector<std::string> &Others);
 
+/// Change signature. A parameter of a heading, as written.
+struct Param {
+  std::string Name, Mode, Type, Default; ///< Mode: "", var, const, out, constref
+};
+/// A routine's heading, its parameters, where they are.
+struct Signature {
+  size_t NameBegin = 0, NameEnd = 0; ///< the last part of its name
+  size_t ListBegin = 0, ListEnd = 0; ///< `(…)`; at NameEnd, empty, if there is none
+  std::vector<Param> Params;
+  std::vector<std::pair<size_t, size_t>> ParamNames; ///< where each is
+  bool Body = false; ///< a heading with a block (not a declaration of it)
+  std::string Kind;  ///< function, procedure, constructor, destructor
+};
+/// The heading Offset is in (from its first word to the end of its parameters).
+std::optional<Signature> signatureAt(llvm::StringRef Text, size_t Offset);
+/// The parameters as a heading writes them: `(a, b: T; const c: U = 1)`, or
+/// "" if none; without default values if not Defaults.
+std::string renderParams(const std::vector<Param> &Params, bool Defaults);
+/// Whether two lists of parameters are the same (names, modes, types).
+bool sameParams(const std::vector<Param> &A, const std::vector<Param> &B);
+/// A use of a routine: the arguments after its name.
+struct CallArgs {
+  bool Call = false;   ///< not `@Name`, not `Name :=` (or no use to change)
+  bool Parens = false; ///< there are parentheses
+  size_t Begin = 0, End = 0; ///< `(…)`, or empty at the name's end
+  std::vector<std::string> Args;
+};
+/// The uses of a routine whose names end at NameEnds.
+std::vector<CallArgs> callArguments(llvm::StringRef Text, const std::vector<size_t> &NameEnds);
+/// What replaces a call's `(…)` when the parameters Old become New (From:
+/// the index in Old of each, or -1 for a new one), or nullopt if nothing.
+/// A new parameter without a default value is given its name.
+std::optional<std::string> newArguments(const CallArgs &C, const std::vector<Param> &Old,
+                                        const std::vector<Param> &New, const std::vector<int> &From);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 
