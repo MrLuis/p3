@@ -278,38 +278,54 @@ begin
 end;
 
 function MinIntValue(const data: array of longint): longint;
+  requires Length(data) > 0;
+  ensures forall i in 0..High(data): Result <= data[i];
 var
   i, r: longint;
 begin
   r := data[0];
   for i := 1 to high(data) do
+  begin
+    invariant forall j in 0..i - 1: r <= data[j];
     if data[i] < r then
       r := data[i];
+  end;
   MinIntValue := r;
 end;
 
 function MaxIntValue(const data: array of longint): longint;
+  requires Length(data) > 0;
+  ensures forall i in 0..High(data): Result >= data[i];
 var
   i, r: longint;
 begin
   r := data[0];
   for i := 1 to high(data) do
+  begin
+    invariant forall j in 0..i - 1: r >= data[j];
     if data[i] > r then
       r := data[i];
+  end;
   MaxIntValue := r;
 end;
 
 function Min(a, b: int64): int64;
+  ensures (Result <= a) and (Result <= b);
+  ensures (Result = a) or (Result = b);
 begin
   if a < b then Min := a else Min := b;
 end;
 
 function Max(a, b: int64): int64;
+  ensures (Result >= a) and (Result >= b);
+  ensures (Result = a) or (Result = b);
 begin
   if a > b then Max := a else Max := b;
 end;
 
 function Sign(a: int64): longint;
+  ensures (Result >= -1) and (Result <= 1);
+  ensures ((Result < 0) = (a < 0)) and ((Result > 0) = (a > 0));
 begin
   if a < 0 then Sign := -1
   else if a > 0 then Sign := 1
@@ -317,11 +333,14 @@ begin
 end;
 
 function InRange(value, a, b: int64): boolean;
+  ensures Result = ((value >= a) and (value <= b));
 begin
   InRange := (value >= a) and (value <= b);
 end;
 
 function EnsureRange(value, a, b: int64): int64;
+  ensures (a <= b) implies ((Result >= a) and (Result <= b));
+  ensures ((value >= a) and (value <= b)) implies (Result = value);
 begin
   if value < a then EnsureRange := a
   else if value > b then EnsureRange := b
@@ -330,11 +349,15 @@ end;
 
 {$IFDEF P3_OBJFPC}
 function MinValue(const data: array of longint): longint;
+  requires Length(data) > 0;
+  ensures forall i in 0..High(data): Result <= data[i];
 begin
   MinValue := MinIntValue(data);
 end;
 
 function MaxValue(const data: array of longint): longint;
+  requires Length(data) > 0;
+  ensures forall i in 0..High(data): Result >= data[i];
 begin
   MaxValue := MaxIntValue(data);
 end;

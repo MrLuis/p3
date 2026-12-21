@@ -37,9 +37,9 @@ A routine without `requires` is checked for every value of its parameters, so
 
 ## What it understands so far
 
-Numbers, Booleans, characters and enumerations, and [arrays](#arrays) of
-them; `:=`, `if`, `Exit`, `Inc`,
-`Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Succ`, `Pred`, `Assert`; `requires`,
+Numbers, Booleans, characters and enumerations, [arrays](#arrays),
+[records and strings](#records-and-strings) of them; `:=`, `if`, `Exit`, `Inc`,
+`Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `requires`,
 `ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
 `repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is
 skipped silently. That includes an operator mixing a `QWord` with a signed
@@ -149,6 +149,26 @@ A call forgets the contents of every dynamic array, and a loop those of the
 arrays it writes: say what is kept in the contract or the `invariant`. A
 solver can give up on a `forall`; that is `failed` or `unknown`, never
 `proved`.
+
+## Records and strings
+
+The fields of a record are followed one by one: reading and assigning a field,
+assigning a whole record, and passing a record to a call. Not the fields of a
+record with variants, of an advanced record (one with methods or operators),
+or that are themselves records or arrays; a record with such a field cannot
+be copied or passed. A function's record result can be verified where it is
+made, but not used by a caller.
+
+A string is its characters and its length: `s[i]`, `Length`, assigning a
+string variable, a literal or a character, `s = ''`, and passing one to a
+call. Joining, comparing and the string routines are not understood, and
+neither is assigning a string to a shorter `string[n]`.
+
+As for arrays, a global passed by `const` to a routine that may change it is
+refused.
+
+Some of the run-time library has contracts and is verified: the integer
+functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 
 ## Options
 

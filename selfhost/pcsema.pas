@@ -15018,6 +15018,7 @@ end;
 
 procedure checkRoutineBodyAt(r: PDecl);
 var
+  body: PScope;
   savedScope, base: PScope;
   outers: TPtrList;
   o: PType;
@@ -15131,7 +15132,17 @@ begin
   { $modeswitch result (objfpc): Result names the function result }
   if r^.resultName and r^.isFunction and (r^.resultVar <> nil) then
     scopeInsert(cur, intern('result'), r^.resultVar);
+  { Result names it in an ensures in every mode that has contracts, if
+    nothing else is called that }
+  body := cur;
+  if r^.isFunction and (r^.resultVar <> nil) and
+     (scopeFind(cur, intern('result')) = nil) then
+  begin
+    cur := newScope(cur);
+    scopeInsert(cur, intern('result'), r^.resultVar);
+  end;
   checkContracts(r, true);
+  cur := body;
   r^.oldValues := oldValues;
   checkBlock(r^.body);
   if r^.parent = nil then

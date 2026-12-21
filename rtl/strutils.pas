@@ -269,6 +269,7 @@ end;
 { strAt without case (ASCII): a pair is lowercased only where it differs,
   as in CompareText; no string is made (docs/strutils-review.md ST-5). }
 function textAt(const sub, s: string; at: longint): boolean;
+  requires (at >= 1) and (Length(sub) <= Length(s) - at + 1);
 var
   i, n: longint;
   ca, cb: char;

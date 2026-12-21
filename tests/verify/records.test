@@ -1,0 +1,153 @@
+; Records, one variable for each field, and strings, as arrays of characters.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify %t/r.pas | FileCheck %s
+
+; CHECK: proved   Move (4 checks)
+; CHECK: proved   Dist (3 checks)
+; CHECK: proved   Uses_ (5 checks)
+; CHECK: unknown  Nested: the field 'x'
+; CHECK: proved   Field (3 checks)
+; CHECK: proved   Make (1 check)
+; CHECK: proved   Glob (1 check)
+; CHECK: failed   BadAlias: ensures
+; CHECK: proved   Count ({{[0-9]+}} checks); ends
+; CHECK: proved   Upper ({{[0-9]+}} checks); ends
+; CHECK: proved   Lit ({{[0-9]+}} checks)
+; CHECK: unknown  Cut: a string that may be cut to fit
+; CHECK: failed   Head: index out of range
+; CHECK: failed   Short: assertion
+
+;--- r.pas
+program r;
+{$H+}
+type
+  TPoint = record x, y: Integer; end;
+  TRect = record tl, br: TPoint; n: Integer; end;
+  TAcc = record total: Integer; count: Byte; end;
+var g: TPoint;
+
+procedure Move(var p: TPoint; dx: Integer);
+  requires (p.x < 1000) and (p.x > -1000) and (dx >= 0) and (dx < 1000);
+  ensures (p.x = old(p.x) + dx) and (p.y = old(p.y));
+begin
+  p.x := p.x + dx;
+end;
+
+function Dist(const p: TPoint): Integer;
+  requires (p.x >= 0) and (p.x < 100) and (p.y >= 0) and (p.y < 100);
+  ensures Result = p.x + p.y;
+begin
+  Result := p.x + p.y;
+end;
+
+procedure Uses_;
+var a, b: TPoint;
+begin
+  a.x := 1;
+  a.y := 2;
+  b := a;
+  Move(a, 5);
+  Assert(a.x = 6);
+  Assert(b.x = 1);
+  Assert(Dist(a) = 8);
+end;
+
+procedure Nested(var q: TRect);
+begin
+  q.n := 1;
+  q.tl.x := 2;
+end;
+
+procedure Field(var a: TAcc);
+  requires a.count < 10;
+  ensures a.count = old(a.count) + 1;
+begin
+  Inc(a.count);
+end;
+
+function Make(n: Integer): TPoint;
+  ensures Result.x = n;
+begin
+  Result.x := n;
+  Result.y := 0;
+end;
+
+procedure Glob;
+  modifies g;
+  ensures g.x = 0;
+begin
+  g.x := 0;
+end;
+
+procedure BadAlias(var p: TPoint);
+  ensures p.x = old(p.x);
+begin
+  p.x := p.x div 1;
+  p.x := 0;
+end;
+
+function Count(const s: string; c: char): Integer;
+  requires Length(s) < 1000;
+  ensures (Result >= 0) and (Result <= Length(s));
+var i: Integer;
+begin
+  Result := 0;
+  for i := 1 to Length(s) do
+  begin
+    invariant (Result >= 0) and (Result <= i - 1);
+    if s[i] = c then Inc(Result);
+  end;
+end;
+
+procedure Upper(var s: string);
+  ensures Length(s) = old(Length(s));
+  ensures forall i in 1..Length(s): (s[i] < 'a') or (s[i] > 'z');
+var i, n: Integer;
+begin
+  n := Length(s);
+  for i := 1 to Length(s) do
+  begin
+    invariant Length(s) = n;
+    invariant forall j in 1..i-1: (s[j] < 'a') or (s[j] > 'z');
+    if (s[i] >= 'a') and (s[i] <= 'z') then
+      s[i] := chr(ord(s[i]) - 32);
+  end;
+end;
+
+procedure Lit;
+var s, t: string;
+    k: string[3];
+begin
+  Assert(s = '');
+  s := 'abc';
+  Assert((Length(s) = 3) and (s[2] = 'b'));
+  t := s;
+  s[1] := 'z';
+  Assert(t[1] = 'a');
+  Assert(Count(t, 'a') <= 3);
+  Assert(Count('xx', 'x') <= 2);
+  k := 'ab';
+  k := 'c';
+  Assert((Length(k) = 1) and (s <> ''));
+end;
+
+procedure Cut;
+var k: string[2];
+begin
+  k := 'abc';
+end;
+
+function Head(const s: string): char;
+begin
+  Head := s[1];
+end;
+
+procedure Short(var k: string);
+var t: shortstring;
+begin
+  Assert(Length(t) = 0);
+end;
+
+begin
+end.

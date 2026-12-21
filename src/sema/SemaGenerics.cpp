@@ -2196,7 +2196,18 @@ void Checker::checkRoutineBody(RoutineDecl *R){
   // objfpc: `Result` names the function result.
   if (R->hasResultName() && R->isFunction() && R->getResultVar())
     Cur->insert("result", R->getResultVar());
-  checkContracts(R, /*Ensures=*/true);
+  {
+    // `Result` names it in an ensures in every mode that has contracts, if
+    // nothing else is called that.
+    Scope Named(Cur);
+    Scope *Body = Cur;
+    if (R->isFunction() && R->getResultVar() && !Cur->lookup("result")) {
+      Named.insert("result", R->getResultVar());
+      Cur = &Named;
+    }
+    checkContracts(R, /*Ensures=*/true);
+    Cur = Body;
+  }
   R->setOldValues(Ctx.copyArray<Expr *>(OldValues));
 
   checkBlock(*R->getBody());
