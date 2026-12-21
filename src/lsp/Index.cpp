@@ -408,6 +408,21 @@ struct Builder {
     unsigned File, Off;
     if (!locate(Id.Loc, File, Off) || !spelled(File, Off, Id.Spelling))
       return;
+    llvm::StringRef Spelling = Id.Spelling;
+    // unit.name: the unit's name, a use of the unit; then the name
+    if (Id.Name.contains(UnitQualifierSeparator)) {
+      size_t Dot = Spelling.rfind('.');
+      if (Dot == llvm::StringRef::npos)
+        return;
+      if (UnitDecl *U = UnitByName.lookup(Id.Name.split(UnitQualifierSeparator).first)) {
+        int US = symbolFor(U);
+        uint64_t Key = (static_cast<uint64_t>(File) << 32) | Off;
+        if (US >= 0 && RefAt.insert(Key).second)
+          Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Dot), static_cast<unsigned>(US), -1});
+      }
+      Off += static_cast<unsigned>(Dot) + 1;
+      Spelling = Spelling.substr(Dot + 1);
+    }
     uint64_t Key = (static_cast<uint64_t>(File) << 32) | Off;
     if (!RefAt.insert(Key).second)
       return;
@@ -415,7 +430,7 @@ struct Builder {
     unsigned WF, WO;
     if (W && !W->IsSelf && W->Record && locate(W->Record->getRange().getBegin(), WF, WO) && WF == File)
       With = static_cast<int>(WO);
-    Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Id.Spelling.size()),
+    Idx.Refs.push_back({File, Off, Off + static_cast<unsigned>(Spelling.size()),
                         static_cast<unsigned>(S), With});
   }
 

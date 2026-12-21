@@ -71,6 +71,7 @@ var
   initialized, shutdownRequested: boolean;
   utf16: boolean;
   resolveEdits: boolean; { the client resolves a code action's edit }
+  renameFiles: boolean;  { the client applies a RenameFile operation }
   docs: TPtrList;      { of PDoc, in the order opened }
   dirty: boolean;
   workspaceFolders: TPtrList; { of PName }
@@ -2525,17 +2526,45 @@ end;
 
 { Why renaming the target to newName cannot be done ('' if it can); the new
   texts of the files to edit go to newTexts (of PNewText). }
-function renameProblem(var t: TTarget; const newName: string; var newTexts: TPtrList): string;
+{ the extension of a path's file name ('.pas'), and its name without it }
+function pathExtOf(const path: string): string;
+var
+  k: longint;
+begin
+  pathExtOf := '';
+  k := length(path);
+  while (k > 0) and (path[k] <> '/') do
+  begin
+    if path[k] = '.' then
+      exit(copy(path, k, length(path) - k + 1));
+    k := k - 1;
+  end;
+end;
+
+function pathStemOf(const path: string): string;
+var
+  n: string;
+begin
+  n := baseName(path);
+  pathStemOf := copy(n, 1, length(n) - length(pathExtOf(path)));
+end;
+
+{ why t cannot be renamed to newName, or '' if it can (the edits made); a
+  unit is renamed with its file, given allowUnit: unitPath is its new path
+  (if '', set to the unit's directory, newName and its extension) }
+function renameProblem(var t: TTarget; const newName: string; var newTexts: TPtrList; allowUnit: boolean;
+                       var unitPath: string): string;
 var
   idx: PSymbolIndex;
   sym, o: PSymbol;
   defPath, path, text, ext, dirName, listing, line, p2, tx: string;
   valid: boolean;
   i, j, k, at, start, lenL: longint;
-  files, hits, here, all, idxs, none: TPtrList;
+  files, hits, here, all, idxs, none, dirs, moved: TPtrList;
   oc, any_: POccurrence;
   h: PHit;
-  nt: PNewText;
+  nt, nt2: PNewText;
+  isUnit: boolean;
   known: TIntMap;
   analysed: TIntMap;
   doc: PDoc;
@@ -2561,10 +2590,13 @@ begin
   sym := indexSymbol(idx, t.sym);
   defPath := indexFileName(idx, sym^.file_);
   renameProblem := '';
-  if (sym^.kind = skUnit) or (sym^.kind = skProgram) then
+  isUnit := sym^.kind = skUnit;
+  if (sym^.kind = skProgram) or (isUnit and not allowUnit) then
     exit('a unit or program is named by its file; rename the file and the heading by hand');
   if (indexLibraryDir(idx) <> '') and (copy(defPath, 1, length(indexLibraryDir(idx))) = indexLibraryDir(idx)) then
     exit('''' + sym^.name + ''' is declared in p3''s unit library, which a project does not edit');
+  if isUnit and (lowerStr(pathStemOf(defPath)) <> lowerStr(sym^.name)) then
+    exit('the file of unit ''' + sym^.name + ''' is not named after it; rename the file and the heading by hand');
   if newName = '' then
     exit('');
   { a name }
@@ -2575,6 +2607,28 @@ begin
     exit('''' + newName + ''' is not an identifier');
   if lexIsKeyword(lowerStr(newName), lmObjFPC) then
     exit('''' + newName + ''' is a reserved word');
+  { a unit: its new file, and no other unit of the name }
+  if isUnit then
+  begin
+    if unitPath = '' then
+      unitPath := keyOf(pathJoin(pathDirName(defPath), newName + pathExtOf(defPath)));
+    listInit(dirs);
+    for i := 0 to indexNumSearchDirs(idx) - 1 do
+      listAdd(dirs, intern(indexSearchDir(idx, i)));
+    listAdd(dirs, intern(pathDirName(defPath)));
+    if indexLibraryDir(idx) <> '' then
+      listAdd(dirs, intern(indexLibraryDir(idx)));
+    for i := 0 to dirs.count - 1 do
+      for j := 1 to 2 do
+      begin
+        if j = 1 then
+          p2 := pathJoin(nameStr(PName(listGet(dirs, i))), newName + '.pas')
+        else
+          p2 := pathJoin(nameStr(PName(listGet(dirs, i))), newName + '.pp');
+        if (sysFileExists(p2) or (findDoc(keyOf(p2)) <> nil)) and (lowerStr(keyOf(p2)) <> lowerStr(defPath)) then
+          exit('there is already a unit named ''' + newName + ''' (' + baseName(p2) + ')');
+      end;
+  end;
   { the same scope }
   for k := 0 to indexNumSymbols(idx) - 1 do
   begin
@@ -2714,15 +2768,34 @@ begin
     nt^.text := text;
     listAdd(newTexts, nt);
   end;
-  { and the project still has no errors it did not have }
+  { and the project still has no errors it did not have (a unit's text at
+    its new path) }
   listInit(none);
+  if isUnit then
+  begin
+    listInit(moved);
+    for i := 0 to newTexts.count - 1 do
+    begin
+      nt := PNewText(listGet(newTexts, i));
+      if nt^.path = defPath then
+      begin
+        nt2 := PNewText(arenaAlloc(sizeof(TNewText)));
+        nt2^.path := unitPath;
+        nt2^.text := nt^.text;
+        listAdd(moved, nt2);
+      end
+      else
+        listAdd(moved, nt);
+    end;
+    exit(newErrorProblem(moved, none, 'renaming it'));
+  end;
   renameProblem := newErrorProblem(newTexts, none, 'renaming it');
 end;
 
 function prepareRename(params: PJVal): PJVal;
 var
   t: TTarget;
-  problem: string;
+  problem, unitPath: string;
   unused: TPtrList;
   i: longint;
   o: POccurrence;
@@ -2734,7 +2807,8 @@ begin
     requestError := 'there is no name here that can be renamed';
     exit;
   end;
-  problem := renameProblem(t, '', unused);
+  unitPath := '';
+  problem := renameProblem(t, '', unused, renameFiles, unitPath);
   if problem <> '' then
   begin
     requestError := problem;
@@ -2757,39 +2831,17 @@ begin
   requestError := 'there is no name here that can be renamed';
 end;
 
-function rename(params: PJVal): PJVal;
+{ the edits renaming t, by URI: an object of arrays }
+function renameChanges(var t: TTarget; const newName: string): PJVal;
 var
-  t: TTarget;
-  newName, problem, path, text: string;
-  newTexts, sorted: TPtrList;
-  changes, byUri, res, edit, rg: PJVal;
+  path, text, uri: string;
+  sorted: TPtrList;
+  changes, edit, rg, list: PJVal;
   i, j, k: longint;
-  o: POccurrence;
+  o, a, b: POccurrence;
   tmp: pointer;
-  uri: string;
-  list: PJVal;
-  a, b: POccurrence;
   less: boolean;
 begin
-  rename := jNull;
-  if not jIsKind(jGet(params, 'newName'), jkString) or not findTarget(params, t) then
-  begin
-    requestError := 'there is no name here that can be renamed';
-    exit;
-  end;
-  newName := jAsString(jGet(params, 'newName'), '');
-  if newName = indexSymbol(t.idx, t.sym)^.name then
-  begin
-    res := jObj;
-    jSet(res, 'changes', jObj);
-    exit(res);
-  end;
-  problem := renameProblem(t, newName, newTexts);
-  if problem <> '' then
-  begin
-    requestError := problem;
-    exit;
-  end;
   listInit(sorted);
   for i := 0 to t.occs.count - 1 do
   begin
@@ -2831,9 +2883,138 @@ begin
     jSet(edit, 'newText', jStr(newName));
     jAdd(list, edit);
   end;
-  byUri := jObj;
-  jSet(byUri, 'changes', changes);
-  rename := byUri;
+  renameChanges := changes;
+end;
+
+function rename(params: PJVal): PJVal;
+var
+  t: TTarget;
+  newName, problem, unitPath: string;
+  newTexts: TPtrList;
+  changes, res, dc, td, op: PJVal;
+  i: longint;
+begin
+  rename := jNull;
+  if not jIsKind(jGet(params, 'newName'), jkString) or not findTarget(params, t) then
+  begin
+    requestError := 'there is no name here that can be renamed';
+    exit;
+  end;
+  newName := jAsString(jGet(params, 'newName'), '');
+  if newName = indexSymbol(t.idx, t.sym)^.name then
+  begin
+    res := jObj;
+    jSet(res, 'changes', jObj);
+    exit(res);
+  end;
+  unitPath := '';
+  problem := renameProblem(t, newName, newTexts, renameFiles, unitPath);
+  if problem <> '' then
+  begin
+    requestError := problem;
+    exit;
+  end;
+  changes := renameChanges(t, newName);
+  res := jObj;
+  if unitPath <> '' then { the text edits, then the file's new name }
+  begin
+    dc := jArr;
+    for i := 0 to changes^.keys.count - 1 do
+    begin
+      op := jObj;
+      td := jObj;
+      jSet(td, 'uri', jStr(nameStr(PName(listGet(changes^.keys, i)))));
+      jSet(td, 'version', jNull);
+      jSet(op, 'textDocument', td);
+      jSet(op, 'edits', PJVal(listGet(changes^.items, i)));
+      jAdd(dc, op);
+    end;
+    op := jObj;
+    jSet(op, 'kind', jStr('rename'));
+    jSet(op, 'oldUri', jStr(pathToUri(indexFileName(t.idx, indexSymbol(t.idx, t.sym)^.file_))));
+    jSet(op, 'newUri', jStr(pathToUri(unitPath)));
+    jAdd(dc, op);
+    jSet(res, 'documentChanges', dc);
+    exit(res);
+  end;
+  jSet(res, 'changes', changes);
+  rename := res;
+end;
+
+{ workspace/willRenameFiles: a unit's file renamed, the unit too }
+function willRenameFiles(params: PJVal): PJVal;
+var
+  files, f, all, changes, q, td, lst: PJVal;
+  i, k, j, s, fileNo: longint;
+  oldUri, newUri, oldPath, newPath, ext, newName, text, problem, unitPath, key: string;
+  idx: PSymbolIndex;
+  doc: PDoc;
+  t: TTarget;
+  newTexts: TPtrList;
+begin
+  willRenameFiles := jNull;
+  all := jObj;
+  files := jGet(params, 'files');
+  if jIsKind(files, jkArray) then
+    for i := 0 to jCount(files) - 1 do
+    begin
+      f := PJVal(listGet(files^.items, i));
+      oldUri := jAsString(jGet(f, 'oldUri'), '');
+      newUri := jAsString(jGet(f, 'newUri'), '');
+      if (oldUri = '') or (newUri = '') or not uriToPath(oldUri, oldPath) or not uriToPath(newUri, newPath) then
+        continue;
+      ext := lowerStr(pathExtOf(oldPath));
+      if (ext <> '.pas') and (ext <> '.pp') then
+        continue;
+      idx := indexFor(keyOf(oldPath), fileNo);
+      if idx = nil then
+        continue;
+      s := -1;
+      for k := 0 to indexNumSymbols(idx) - 1 do
+        if (indexSymbol(idx, k)^.kind = skUnit) and (indexSymbol(idx, k)^.file_ = fileNo) then
+          s := k;
+      newName := pathStemOf(newPath);
+      if s < 0 then
+        continue;
+      if newName = indexSymbol(idx, s)^.name then
+        continue;
+      text := indexText(idx, fileNo);
+      doc := findDoc(indexFileName(idx, fileNo));
+      if doc <> nil then
+        text := doc^.text;
+      q := jObj;
+      td := jObj;
+      jSet(td, 'uri', jStr(oldUri));
+      jSet(q, 'textDocument', td);
+      jSet(q, 'position', posJson(posOf(text, indexSymbol(idx, s)^.nameBegin)));
+      if not findTarget(q, t) then
+        continue;
+      unitPath := keyOf(newPath);
+      problem := renameProblem(t, newName, newTexts, true, unitPath);
+      if problem <> '' then
+      begin
+        requestError := problem;
+        exit;
+      end;
+      changes := renameChanges(t, newName);
+      for k := 0 to changes^.keys.count - 1 do
+      begin
+        key := nameStr(PName(listGet(changes^.keys, k)));
+        lst := jGet(all, key);
+        if not jIsKind(lst, jkArray) then
+        begin
+          lst := jArr;
+          jSet(all, key, lst);
+        end;
+        for j := 0 to jCount(PJVal(listGet(changes^.items, k))) - 1 do
+          jAdd(lst, PJVal(listGet(PJVal(listGet(changes^.items, k))^.items, j)));
+      end;
+    end;
+  if all^.keys.count = 0 then
+    exit;
+  q := jObj;
+  jSet(q, 'changes', all);
+  willRenameFiles := q;
 end;
 
 { --- change signature ---
@@ -5016,7 +5197,7 @@ end;
 
 function initializeResult(params: PJVal): PJVal;
 var
-  caps, general, encs, io, res, c, sync, save, info: PJVal;
+  caps, general, encs, io, res, c, sync, save, info, pat, opts, flt, flts: PJVal;
   i: longint;
   chosen: string;
 begin
@@ -5039,6 +5220,12 @@ begin
     for i := 0 to jCount(encs) - 1 do
       if jAsString(PJVal(listGet(encs^.items, i)), '') = 'edit' then
         resolveEdits := true;
+  { renaming a unit renames its file, if the client can (a RenameFile operation) }
+  encs := jGet(jGet(jGet(params, 'capabilities'), 'workspace'), 'workspaceEdit');
+  if jAsBool(jGet(encs, 'documentChanges'), false) and jIsKind(jGet(encs, 'resourceOperations'), jkArray) then
+    for i := 0 to jCount(jGet(encs, 'resourceOperations')) - 1 do
+      if jAsString(PJVal(listGet(jGet(encs, 'resourceOperations')^.items, i)), '') = 'rename' then
+        renameFiles := true;
   encs := jGet(params, 'workspaceFolders');
   if jIsKind(encs, jkArray) then
     for i := 0 to jCount(encs) - 1 do
@@ -5065,6 +5252,24 @@ begin
   jSet(c, 'prepareProvider', jBool(true));
   jSet(caps, 'renameProvider', c);
   jSet(caps, 'workspaceSymbolProvider', jBool(true));
+  { a unit's file renamed: workspace/willRenameFiles }
+  pat := jObj;
+  jSet(pat, 'glob', jStr('**/*.{pas,pp}'));
+  opts := jObj;
+  jSet(opts, 'ignoreCase', jBool(true));
+  jSet(pat, 'options', opts);
+  flt := jObj;
+  jSet(flt, 'scheme', jStr('file'));
+  jSet(flt, 'pattern', pat);
+  flts := jArr;
+  jAdd(flts, flt);
+  opts := jObj;
+  jSet(opts, 'filters', flts);
+  flt := jObj;
+  jSet(flt, 'willRename', opts);
+  opts := jObj;
+  jSet(opts, 'fileOperations', flt);
+  jSet(caps, 'workspace', opts);
   jSet(caps, 'foldingRangeProvider', jBool(true));
   jSet(caps, 'inlayHintProvider', jBool(true));
   c := jObj;
@@ -5267,7 +5472,7 @@ begin
   end;
   if (method = 'textDocument/references') or (method = 'textDocument/documentHighlight') or
      (method = 'textDocument/prepareRename') or (method = 'textDocument/rename') or
-     (method = 'workspace/symbol') then
+     (method = 'workspace/symbol') or (method = 'workspace/willRenameFiles') then
   begin
     if id = nil then
       exit;
@@ -5283,6 +5488,8 @@ begin
       settings := prepareRename(params)
     else if method = 'textDocument/rename' then
       settings := rename(params)
+    else if method = 'workspace/willRenameFiles' then
+      settings := willRenameFiles(params)
     else
       settings := workspaceSymbols(params);
     if requestError <> '' then

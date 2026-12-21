@@ -776,9 +776,10 @@ end;
 
 procedure refWith(const id: TIdent; d: PDecl; w: PWithContext);
 var
-  s, file_, off, wf, wo: longint;
-  sp: PName;
+  s, file_, off, wf, wo, len, dot, us: longint;
+  sp, up, mem: PName;
   r: PReference;
+  spell: string;
 begin
   if not identValid(id) then
     exit;
@@ -794,13 +795,41 @@ begin
     sp := id.name;
   if not locate(id.loc, file_, off) or not spelled(file_, off, sp) then
     exit;
+  len := sp^.len;
+  { unit.name: the unit's name, a use of the unit; then the name }
+  if nameSplitQualified(id.name, up, mem) then
+  begin
+    spell := nameStr(sp);
+    dot := length(spell);
+    while (dot > 0) and (spell[dot] <> '.') do
+      dot := dot - 1;
+    if dot = 0 then
+      exit;
+    if mapHas(b.unitByName, up^.id) then
+    begin
+      us := symbolFor(PDecl(mapGet(b.unitByName, up^.id)));
+      if (us >= 0) and not mapHas(b.refAt, pairKey(file_, off)) then
+      begin
+        putInt(b.refAt, pairKey(file_, off), 1);
+        r := PReference(arenaAlloc(sizeof(TReference)));
+        r^.file_ := file_;
+        r^.begin_ := off;
+        r^.end_ := off + dot - 1;
+        r^.sym := us;
+        r^.with_ := -1;
+        listAdd(b.idx^.refs, r);
+      end;
+    end;
+    off := off + dot;
+    len := length(spell) - dot;
+  end;
   if mapHas(b.refAt, pairKey(file_, off)) then
     exit;
   putInt(b.refAt, pairKey(file_, off), 1);
   r := PReference(arenaAlloc(sizeof(TReference)));
   r^.file_ := file_;
   r^.begin_ := off;
-  r^.end_ := off + sp^.len;
+  r^.end_ := off + len;
   r^.sym := s;
   r^.with_ := -1;
   if (w <> nil) and not w^.isSelf and (w^.rec <> nil) then

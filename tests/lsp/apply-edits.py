@@ -14,6 +14,7 @@ import sys
 
 root, output, rid = sys.argv[1], sys.argv[2], int(sys.argv[3])
 edits = None
+renames = []
 for line in open(output, encoding="utf-8"):
     if not line.startswith("{"):
         continue
@@ -22,6 +23,13 @@ for line in open(output, encoding="utf-8"):
         r = msg["result"]
         if isinstance(r, list):
             edits = r[0]["edit"].get("changes")
+        elif "documentChanges" in r:  # text edits, then files to rename
+            edits = {}
+            for c in r["documentChanges"]:
+                if "textDocument" in c:
+                    edits.setdefault(c["textDocument"]["uri"], []).extend(c["edits"])
+                elif c.get("kind") == "rename":
+                    renames.append((c["oldUri"], c["newUri"]))
         else:
             edits = r.get("changes") or r.get("edit", {}).get("changes")
 if not edits:
@@ -43,3 +51,6 @@ for uri, changes in edits.items():
         b, e = offset(c["range"]["start"]), offset(c["range"]["end"])
         data = data[:b] + c["newText"].encode("utf-8") + data[e:]
     open(path, "wb").write(data)
+for old, new in renames:
+    import os
+    os.rename(root + old.replace("@URI@", ""), root + new.replace("@URI@", ""))

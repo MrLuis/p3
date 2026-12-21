@@ -79,6 +79,14 @@ json::Value Server::initializeResult(const json::Object &Params) {
           if (const json::Array *Props = RS->getArray("properties"))
             for (const json::Value &V : *Props)
               ResolveEdits |= V.getAsString() == "edit";
+  // renaming a unit renames its file, if the client can (a RenameFile operation)
+  if (const json::Object *Caps = Params.getObject("capabilities"))
+    if (const json::Object *WS = Caps->getObject("workspace"))
+      if (const json::Object *WE = WS->getObject("workspaceEdit"))
+        if (WE->getBoolean("documentChanges").value_or(false))
+          if (const json::Array *Ops = WE->getArray("resourceOperations"))
+            for (const json::Value &V : *Ops)
+              RenameFiles |= V.getAsString() == "rename";
   // the workspace folders: their projects' programs are analysed too
   auto AddFolder = [&](llvm::StringRef URI) {
     std::string Path;
@@ -112,6 +120,14 @@ json::Value Server::initializeResult(const json::Object &Params) {
            {"documentHighlightProvider", true},
            {"renameProvider", json::Object{{"prepareProvider", true}}},
            {"workspaceSymbolProvider", true},
+           {"workspace",
+            json::Object{{"fileOperations",
+                          json::Object{{"willRename",
+                                        json::Object{{"filters",
+                                                      json::Array{json::Object{
+                                                          {"scheme", "file"},
+                                                          {"pattern", json::Object{{"glob", "**/*.{pas,pp}"},
+                                                                                   {"options", json::Object{{"ignoreCase", true}}}}}}}}}}}}}},
            {"foldingRangeProvider", true},
            {"inlayHintProvider", true},
            {"codeActionProvider",
@@ -358,7 +374,7 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
   }
   if (*Method == "textDocument/references" || *Method == "textDocument/documentHighlight" ||
       *Method == "textDocument/prepareRename" || *Method == "textDocument/rename" ||
-      *Method == "workspace/symbol") {
+      *Method == "workspace/symbol" || *Method == "workspace/willRenameFiles") {
     if (!ID)
       return true;
     if (Dirty) // the answer is about the text as it is now
@@ -369,6 +385,7 @@ bool Server::handle(const json::Value &Msg, int &ExitCode) {
                     : *Method == "textDocument/documentHighlight" ? documentHighlight(*Params)
                     : *Method == "textDocument/prepareRename"   ? prepareRename(*Params)
                     : *Method == "textDocument/rename"          ? rename(*Params)
+                    : *Method == "workspace/willRenameFiles"    ? willRenameFiles(*Params)
                                                                 : workspaceSymbols(*Params);
     if (!RequestError.empty())
       replyError(*ID, -32803, RequestError); // RequestFailed: the client shows the message

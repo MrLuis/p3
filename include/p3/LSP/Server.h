@@ -126,8 +126,10 @@ class Server {
   bool findTarget(const llvm::json::Object &P, Target &T);
   std::vector<std::shared_ptr<SymbolIndex>> allIndexes();
   /// Why T cannot be renamed to NewName, or "" if it can (the edits made).
+  /// A unit is renamed with its file, given UnitPath: its new path (if
+  /// empty, set to the unit's directory, NewName and its extension).
   std::string renameProblem(const Target &T, const std::string &NewName,
-                            std::map<std::string, std::string> &NewTexts);
+                            std::map<std::string, std::string> &NewTexts, std::string *UnitPath = nullptr);
   /// Why the project would have errors it does not have with the new texts
   /// (What would do it), or "" (errors whose message starts with one of
   /// Ignored do not count).
@@ -165,10 +167,15 @@ class Server {
                                  std::map<std::string, std::string> &Texts);
   json::Value resolveEncapsulation(const llvm::json::Object &A, const std::string &URI, size_t Offset);
   bool ResolveEdits = false; ///< the client resolves a code action's edit
+  bool RenameFiles = false;  ///< the client applies a RenameFile operation
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);
   json::Value prepareRename(const llvm::json::Object &P);
   json::Value rename(const llvm::json::Object &P);
+  /// workspace/willRenameFiles: a unit's file renamed, the unit too.
+  json::Value willRenameFiles(const llvm::json::Object &P);
+  /// The edits renaming T, by URI.
+  std::map<std::string, json::Array> renameEdits(const Target &T, const std::string &NewName);
   json::Value workspaceSymbols(const llvm::json::Object &P);
 
   // --- folding and colour (Features.cpp)
