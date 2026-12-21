@@ -277,7 +277,17 @@ bool report(const std::vector<verify::Routine> &Routines,
       ++T.Proved;
       T.text() << Where << "proved   " << R.Name << " ("
                << R.Obligations.size()
-               << (R.Obligations.size() == 1 ? " check" : " checks") << ")\n";
+               << (R.Obligations.size() == 1 ? " check" : " checks") << ")";
+      // Whether it ends is another matter than whether a check can fail.
+      if (R.Ends == "yes") {
+        T.text() << "; ends";
+        Entry["ends"] = true;
+      } else if (!R.Ends.empty()) {
+        T.text() << "; may not end: " << R.Ends;
+        Entry["ends"] = false;
+        Entry["endsReason"] = R.Ends;
+      }
+      T.text() << '\n';
     }
     Entry["status"] = Status;
     Entry["checks"] = static_cast<int64_t>(R.Obligations.size());

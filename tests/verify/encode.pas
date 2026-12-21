@@ -46,7 +46,7 @@ end;
 
 procedure Loop;
 begin
-  while Total > 0 do Total := Total - 1;
+  case Total of 1: Total := 0; end;
 end;
 
 begin
@@ -56,4 +56,4 @@ end.
 // TEXT: ; assumes: var parameters are different variables
 // TEXT: (declare-const balance.0 Int)
 // TEXT: ; routine Loop
-// TEXT-NEXT: ; unknown: a 'while' loop (line [[#]])
+// TEXT-NEXT: ; unknown: a 'case' statement (line [[#]])

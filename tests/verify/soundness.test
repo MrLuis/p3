@@ -15,8 +15,12 @@
 ; CHECK: divminint.pas:{{.*}}: failed   DivMinInt:
 ; CHECK: divzero.pas:{{.*}}: failed   DivZero:
 ; CHECK: earlyexit.pas:{{.*}}: failed   EarlyExit:
+; CHECK: emptyfor.pas:{{.*}}: failed   EmptyFor:
 ; CHECK: incbyte.pas:{{.*}}: failed   IncByte:
 ; CHECK: lastvalue.pas:{{.*}}: failed   LastValue:
+; CHECK: loopbreak.pas:{{.*}}: failed   LoopBreak:
+; CHECK: loopexit.pas:{{.*}}: failed   LoopExit:
+; CHECK: loopuninit.pas:{{.*}}: failed   LoopUninit:
 ; CHECK: midpoint.pas:{{.*}}: failed   Midpoint:
 ; CHECK: modifiesmore.pas:{{.*}}: failed   ModifiesMore:
 ; CHECK: negate.pas:{{.*}}: failed   Negate:
@@ -31,5 +35,5 @@
 ; CHECK: uninitialized.pas:{{.*}}: failed   Uninitialized:
 ; CHECK: wrongcall.pas:{{.*}}: failed   WrongCall:
 ; CHECK: wrongensures.pas:{{.*}}: failed   WrongEnsures:
-; CHECK: wrongloop.pas:{{.*}}: unknown  WrongLoop:
-; CHECK: p3 verify: 5 proved, 25 failed, 4 unknown
+; CHECK: wrongloop.pas:{{.*}}: failed   WrongLoop:
+; CHECK: p3 verify: 5 proved, 30 failed, 3 unknown

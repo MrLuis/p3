@@ -15,6 +15,8 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
     OS << "; unknown: " << R.Unsupported << '\n';
     return;
   }
+  if (!R.Ends.empty())
+    OS << "; ends: " << R.Ends << '\n';
   for (const std::string &A : R.Assumptions)
     OS << "; assumes: " << A << '\n';
   OS << "(reset)\n"

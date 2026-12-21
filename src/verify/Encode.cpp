@@ -138,6 +138,25 @@ bool unsignedWithSigned(const Values &A, const std::string &ATerm,
   return Mixed(A, B, BTerm) || Mixed(B, A, ATerm);
 }
 
+/// The invariant and decreases clauses at the start of a loop's body.
+std::vector<ProcCallStmt *> clauses(llvm::ArrayRef<Stmt *> Body) {
+  std::vector<ProcCallStmt *> Cs;
+  for (Stmt *S : Body) {
+    auto *P = llvm::dyn_cast<ProcCallStmt>(S);
+    auto *B = P ? llvm::dyn_cast_or_null<BuiltinDecl>(P->getDecl()) : nullptr;
+    if (!B || (B->getBuiltinKind() != BuiltinKind::LoopInvariant &&
+               B->getBuiltinKind() != BuiltinKind::LoopDecreases))
+      break;
+    Cs.push_back(P);
+  }
+  return Cs;
+}
+
+bool isMeasure(const ProcCallStmt *S) {
+  return llvm::cast<BuiltinDecl>(S->getDecl())->getBuiltinKind() ==
+         BuiltinKind::LoopDecreases;
+}
+
 class Encoder {
   const SourceManager &SM;
   const CheckDirectives &Directives;
@@ -172,6 +191,14 @@ class Encoder {
   std::vector<std::string> Trusted; ///< routines whose contracts are used
 
 public:
+  /// The variables each loop writes: what an earlier run found (Known), and
+  /// what this one finds (Writes).
+  using LoopWrites =
+      llvm::DenseMap<const Stmt *, llvm::DenseSet<const VarDecl *>>;
+  const LoopWrites *Known = nullptr;
+  LoopWrites Writes;
+  bool HasLoops = false;
+
   /// A call may have changed any variable: those of the routine must all be
   /// known before it (run again with Met, Preload).
   bool ChangesAll = false;
@@ -204,6 +231,27 @@ private:
     std::string Name = Base + "." + std::to_string(Counters[Base]++);
     R.Commands.push_back({Command::Declare, Name, Sort});
     return Name;
+  }
+
+  std::vector<const Stmt *> Recording; ///< the loops being encoded
+  struct Flow {
+    std::string Path;
+    State Now;
+  };
+  struct LoopFlows {
+    std::vector<Flow> Breaks, Continues;
+  };
+  std::vector<LoopFlows> Loops;
+  std::string NoEnd; ///< why the routine may not end
+
+  void written(unsigned I) {
+    for (const Stmt *L : Recording)
+      Writes[L].insert(Vars[I].D);
+  }
+
+  void mayNotEnd(const std::string &Why) {
+    if (NoEnd.empty())
+      NoEnd = Why;
   }
 
   void assume(const std::string &Term) {
@@ -296,6 +344,7 @@ private:
   void assign(unsigned I, const std::string &Term) {
     if (Path == "false")
       return;
+    written(I);
     std::string C = declare(Vars[I].D->getName().Name.str(), Vars[I].V.Sort);
     assume(app("=", C, Term));
     setCurrent(I, C);
@@ -339,24 +388,36 @@ private:
   }
 
   /// The variable has some value of its type from here on.
-  void forget(unsigned I, bool Out = false) {
+  void forget(unsigned I) {
     if (Path == "false")
       return;
-    // (a local, or an out parameter, may hold any bits yet if the callee did
-    // not assign it)
-    Values Range = Vars[I].V;
+    written(I);
+    // A local may hold any bits yet: it is of its type after if it was
+    // before (stores are checked).
+    Values V = Vars[I].V;
     const VarDecl *D = Vars[I].D;
-    if (Range.Sort == "Int" && Range.Bits == 0 &&
-        (Out || (D->getOwner() == Cur && !D->isParam())))
-      Range = integerValues(64, true);
+    bool Maybe = V.Sort == "Int" && V.Bits == 0 && D->getOwner() == Cur &&
+                 !D->isParam();
     std::string Old = current(I);
     std::string C = declare(Vars[I].D->getName().Name.str(), Vars[I].V.Sort);
-    if (Vars[I].V.Sort == "Int")
-      assume(within(C, Range));
+    if (V.Sort == "Int")
+      assume(within(C, Maybe ? integerValues(64, true) : V));
+    if (Maybe)
+      assume(app("=>", within(Old, V), within(C, V)));
     if (Path != "true") // (as it was where the call is not made)
       assume(app("=>", app("not", Path), app("=", C, Old)));
     setCurrent(I, C);
   }
+
+  Flow flow() const { return {Path, Now}; }
+  void resume(const Flow &F) {
+    Path = F.Path;
+    Now = F.Now;
+  }
+  /// Control is where it came from any of Flows (no two at once).
+  void join(llvm::ArrayRef<Flow> Flows);
+  void loop(Stmt *S);
+  void forLoop(ForStmt *S);
 
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
                      SourceLocation L);
@@ -671,7 +732,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
             "calls '" + Name + "', which has no modifies clause", L, false);
   }
   for (auto &[P, I] : ByVar) {
-    forget(I, P->isOutParam());
+    forget(I);
     Values_[P] = current(I);
   }
 
@@ -700,8 +761,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
       return "0";
     assume(implies(Path, Goal));
   }
-  if ((Promises || !Changes.empty()) && !llvm::is_contained(Trusted, Name))
-    Trusted.push_back(Name);
+  if (F == Cur)
+    mayNotEnd("a recursive call");
+  std::string Trust = Promises || !Changes.empty()
+                          ? "the contract of " + Name + " holds, and it returns"
+                          : Name + " returns";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
   return Result;
 }
 
@@ -806,6 +872,20 @@ void Encoder::call(ProcCallStmt *S) {
   llvm::ArrayRef<Expr *> Args = S->getArgs();
   SourceLocation At = S->getBeginLoc();
   switch (B->getBuiltinKind()) {
+  case BuiltinKind::Break:
+  case BuiltinKind::Continue:
+    if (Loops.empty()) {
+      unsupported("'" + Name + "' here", At);
+      return;
+    }
+    (B->getBuiltinKind() == BuiltinKind::Break ? Loops.back().Breaks
+                                               : Loops.back().Continues)
+        .push_back(flow());
+    Path = "false";
+    return;
+  case BuiltinKind::LoopInvariant: // (with their loop)
+  case BuiltinKind::LoopDecreases:
+    return;
   case BuiltinKind::Exit: {
     if (!Args.empty()) {
       VarDecl *Res = Cur->getResultVar();
@@ -945,14 +1025,281 @@ void Encoder::stmt(Stmt *S) {
     call(C);
     return;
   }
-  const char *What = llvm::isa<WhileStmt>(S)    ? "a 'while' loop"
-                     : llvm::isa<RepeatStmt>(S) ? "a 'repeat' loop"
-                     : llvm::isa<ForStmt>(S)    ? "a 'for' loop"
-                     : llvm::isa<CaseStmt>(S)   ? "a 'case' statement"
+  if (llvm::isa<WhileStmt>(S) || llvm::isa<RepeatStmt>(S)) {
+    loop(S);
+    return;
+  }
+  if (auto *F = llvm::dyn_cast<ForStmt>(S)) {
+    forLoop(F);
+    return;
+  }
+  const char *What = llvm::isa<CaseStmt>(S)   ? "a 'case' statement"
                      : llvm::isa<WithStmt>(S)   ? "a 'with' statement"
                      : llvm::isa<TryStmt>(S)    ? "a 'try' statement"
                                                 : "this statement";
   unsupported(What, S->getBeginLoc());
+}
+
+void Encoder::join(llvm::ArrayRef<Flow> Flows) {
+  std::vector<const Flow *> Live;
+  for (const Flow &F : Flows)
+    if (F.Path != "false")
+      Live.push_back(&F);
+  if (Live.empty()) {
+    Path = "false";
+    return;
+  }
+  resume(*Live.back());
+  if (Live.size() == 1)
+    return;
+  auto At = [&](const State &St, unsigned I) {
+    return I < St.size() && !St[I].empty() ? St[I] : Vars[I].Initial;
+  };
+  for (unsigned I = 0; I < Vars.size(); ++I) {
+    std::string Term = At(Live.back()->Now, I);
+    bool Same = true;
+    for (const Flow *F : Live)
+      Same &= At(F->Now, I) == Term;
+    if (Same) {
+      setCurrent(I, Term);
+      continue;
+    }
+    for (size_t K = Live.size() - 1; K-- > 0;)
+      Term = "(ite " + Live[K]->Path + " " + At(Live[K]->Now, I) + " " + Term +
+             ")";
+    std::string N = declare(Vars[I].D->getName().Name.str(), Vars[I].V.Sort);
+    assume(app("=", N, Term));
+    setCurrent(I, N);
+  }
+  std::string Any = Live[0]->Path;
+  for (size_t K = 1; K < Live.size(); ++K)
+    Any = app("or", Any, Live[K]->Path);
+  std::string P = declare("path", "Bool");
+  assume(app("=", P, Any));
+  Path = P;
+}
+
+/// while and repeat. The invariant is checked on entry and where the loop
+/// goes round again; between, everything the loop writes is anything the
+/// invariant allows.
+void Encoder::loop(Stmt *S) {
+  auto *While = llvm::dyn_cast<WhileStmt>(S);
+  auto *Repeat = llvm::dyn_cast<RepeatStmt>(S);
+  Expr *Cond = While ? While->getCond() : Repeat->getCond();
+  std::vector<Stmt *> Body;
+  if (Repeat)
+    Body.assign(Repeat->getBody().begin(), Repeat->getBody().end());
+  else if (auto *C = llvm::dyn_cast<CompoundStmt>(While->getBody()))
+    Body.assign(C->getBody().begin(), C->getBody().end());
+  else
+    Body.push_back(While->getBody());
+  std::vector<ProcCallStmt *> Cs = clauses(Body);
+  HasLoops = true;
+  if (llvm::none_of(Cs, isMeasure))
+    mayNotEnd("a loop without decreases (line " +
+              std::to_string(SM.getPresumedLoc(S->getBeginLoc()).Line) + ")");
+
+  // A clause as a term; the checks inside it are made where it is run.
+  auto Value = [&](ProcCallStmt *C) {
+    Quiet = InClause = true;
+    std::string V = expr(C->getArgs()[0]);
+    Quiet = InClause = false;
+    return V;
+  };
+  auto Invariants = [&](const char *Message) {
+    for (ProcCallStmt *C : Cs)
+      if (!isMeasure(C)) {
+        std::string V = Value(C);
+        check(V, Message, C->getBeginLoc());
+      }
+  };
+
+  Invariants("the invariant may not hold on entry");
+  Recording.push_back(S);
+  // Some iteration: what the loop writes is anything.
+  if (Known) {
+    auto It = Known->find(S);
+    if (It != Known->end())
+      for (unsigned I = 0; I < Vars.size(); ++I)
+        if (It->second.count(Vars[I].D))
+          forget(I);
+  }
+  auto Assumed = [&] {
+    for (ProcCallStmt *C : Cs)
+      if (!isMeasure(C)) {
+        std::string V = Value(C);
+        assume(implies(Path, V));
+      }
+  };
+  Assumed();
+
+  Flow Out{"false", {}};
+  if (While) {
+    std::string V = expr(Cond);
+    if (failed())
+      return;
+    std::string C = declare("cond", "Bool");
+    assume(app("=", C, V));
+    Out = {both(Path, app("not", C)), Now};
+    Path = both(Path, C);
+  }
+
+  // An iteration starts: the clauses are run.
+  std::vector<std::pair<ProcCallStmt *, std::string>> Measures;
+  for (ProcCallStmt *C : Cs) {
+    InClause = true;
+    std::string V = expr(C->getArgs()[0]);
+    InClause = false;
+    if (failed())
+      return;
+    if (!isMeasure(C))
+      continue;
+    std::string M = declare("measure", "Int");
+    assume(app("=", M, V));
+    check(app(">=", M, "0"), "decreases may be negative: the loop may not end",
+          C->getBeginLoc());
+    Measures.push_back({C, M});
+  }
+
+  Loops.push_back({});
+  for (Stmt *Sub : Body)
+    stmt(Sub);
+  LoopFlows Flows = std::move(Loops.back());
+  Loops.pop_back();
+  if (failed())
+    return;
+  Flows.Continues.push_back(flow());
+  join(Flows.Continues);
+
+  if (Repeat) {
+    std::string V = expr(Cond);
+    if (failed())
+      return;
+    std::string C = declare("cond", "Bool");
+    assume(app("=", C, V));
+    Out = {both(Path, C), Now};
+    Path = both(Path, app("not", C));
+  }
+  Recording.pop_back();
+
+  // Round again.
+  Invariants("the invariant may not be kept by the loop");
+  for (auto &[C, Before] : Measures) {
+    std::string V = Value(C);
+    check(app("<", V, Before),
+          "decreases may not get smaller: the loop may not end",
+          C->getBeginLoc());
+  }
+  Flows.Breaks.push_back(Out);
+  join(Flows.Breaks);
+}
+
+/// for: the same, the counter one of the values between the bounds. After the
+/// last iteration, the state is the one it leaves.
+void Encoder::forLoop(ForStmt *S) {
+  HasLoops = true;
+  SourceLocation At = S->getBeginLoc();
+  std::string From = expr(S->getInit());
+  if (failed())
+    return;
+  std::string To = expr(S->getFinal());
+  if (failed())
+    return;
+  int Var = target(S->getVar());
+  if (Var < 0)
+    return;
+  unsigned I = static_cast<unsigned>(Var);
+  VarDecl *D = Vars[I].D;
+  Values V = Vars[I].V;
+  if (V.Sort != "Int" || valuesOf(S->getInit()->getType()).Sort != "Int" ||
+      valuesOf(S->getFinal()->getType()).Sort != "Int") {
+    unsupported("a 'for' loop over these values", At);
+    return;
+  }
+  mayModify(D, At);
+  std::string A = declare("from", "Int"), B = declare("to", "Int");
+  assume(app("=", A, From));
+  assume(app("=", B, To));
+  const char *Le = S->isDownto() ? ">=" : "<=";
+  std::string Runs = declare("runs", "Bool");
+  assume(app("=", Runs, app(Le, A, B)));
+
+  Flow Skipped{both(Path, app("not", Runs)), Now};
+  Path = both(Path, Runs);
+  Values FromV = valuesOf(S->getInit()->getType());
+  Values ToV = valuesOf(S->getFinal()->getType());
+  if (FromV.Min < V.Min || FromV.Max > V.Max)
+    check(within(A, V), "value out of range", S->getInit()->getBeginLoc());
+  if (ToV.Min < V.Min || ToV.Max > V.Max)
+    check(within(B, V), "value out of range", S->getFinal()->getBeginLoc());
+
+  std::vector<Stmt *> Body;
+  if (auto *C = llvm::dyn_cast<CompoundStmt>(S->getBody()))
+    Body.assign(C->getBody().begin(), C->getBody().end());
+  else
+    Body.push_back(S->getBody());
+  std::vector<ProcCallStmt *> Cs = clauses(Body);
+  // The invariants with the counter at Counter.
+  auto Invariants = [&](const std::string &Counter, const std::string &Given,
+                        const char *Message) {
+    for (ProcCallStmt *C : Cs) {
+      Quiet = InClause = true;
+      Bound[D] = Counter;
+      std::string T = expr(C->getArgs()[0]);
+      Bound.clear();
+      Quiet = InClause = false;
+      if (Message)
+        check(implies(Given, T), Message, C->getBeginLoc());
+      else
+        assume(implies(Path, T));
+    }
+  };
+
+  Invariants(A, "true", "the invariant may not hold on entry");
+  Recording.push_back(S);
+  if (Known) {
+    auto It = Known->find(S);
+    if (It != Known->end())
+      for (unsigned J = 0; J < Vars.size(); ++J)
+        if (J != I && It->second.count(Vars[J].D))
+          forget(J);
+  }
+  std::string K = declare(D->getName().Name.str(), "Int");
+  // (only where it runs: between bounds the wrong way round is nothing)
+  assume(implies(Path, app("and", app(Le, A, K), app(Le, K, B))));
+  setCurrent(I, K);
+  Invariants(K, "true", nullptr);
+  for (ProcCallStmt *C : Cs) { // (run as an iteration starts)
+    InClause = true;
+    expr(C->getArgs()[0]);
+    InClause = false;
+  }
+
+  Loops.push_back({});
+  for (Stmt *Sub : Body)
+    stmt(Sub);
+  LoopFlows Flows = std::move(Loops.back());
+  Loops.pop_back();
+  Recording.pop_back();
+  if (failed())
+    return;
+  if (current(I) != K || (Known && Known->count(S) &&
+                          Known->find(S)->second.count(D))) {
+    unsupported("a 'for' loop whose body changes its counter", At);
+    return;
+  }
+  Flows.Continues.push_back(flow());
+  join(Flows.Continues);
+
+  std::string Next = app(S->isDownto() ? "-" : "+", K, "1");
+  Invariants(Next, app("not", app("=", K, B)),
+             "the invariant may not be kept by the loop");
+  Flow Done{both(Path, app("=", K, B)), Now};
+  Flows.Breaks.push_back(Done);
+  Flows.Breaks.push_back(Skipped);
+  join(Flows.Breaks);
+  // (the counter is not to be relied on after the loop)
+  forget(I);
 }
 
 void Encoder::run() {
@@ -1008,8 +1355,12 @@ void Encoder::run() {
     R.Assumptions.push_back("var parameters are different variables");
   if (UsesNonLocals)
     R.Assumptions.push_back("no other thread changes globals");
-  for (const std::string &Name : Trusted)
-    R.Assumptions.push_back("the contract of " + Name + " holds");
+  for (const std::string &A : Trusted)
+    R.Assumptions.push_back(A);
+  if (!NoEnd.empty())
+    R.Ends = NoEnd;
+  else if (HasLoops)
+    R.Ends = "yes";
 }
 
 struct Walker {
@@ -1045,13 +1396,26 @@ struct Walker {
       Routine &R = add(Name, Written->getLocation());
       Encoder First(SM, Directives, LangOpts, Opts, R, F);
       First.run();
-      if (First.ChangesAll && R.Unsupported.empty()) {
+      // A call that changes anything, and a loop, need what is met later:
+      // encode again, knowing it.
+      auto Clear = [&] {
         R.Commands.clear();
         R.Obligations.clear();
         R.Assumptions.clear();
+        R.Ends.clear();
+      };
+      if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
+        Clear();
         Encoder Again(SM, Directives, LangOpts, Opts, R, F);
         Again.Preload = First.met();
         Again.run();
+        if (Again.HasLoops && R.Unsupported.empty()) {
+          Clear();
+          Encoder Last(SM, Directives, LangOpts, Opts, R, F);
+          Last.Preload = Again.met();
+          Last.Known = &Again.Writes;
+          Last.run();
+        }
       }
       if (!R.Unsupported.empty()) {
         R.Commands.clear();

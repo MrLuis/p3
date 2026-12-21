@@ -52,6 +52,9 @@ struct Routine {
   std::vector<Command> Commands;
   std::vector<Obligation> Obligations;
   std::vector<std::string> Assumptions; ///< what the proofs rest on
+  /// Of a routine with a loop or a recursive call: "yes" if the obligations
+  /// show it ends, else why that is not shown. Empty: nothing to show.
+  std::string Ends;
 };
 
 struct Options {

@@ -30,7 +30,7 @@ type
   end;
   PRoutine = ^TRoutine;
   TRoutine = record
-    name, line, unknown: string;
+    name, line, unknown, ends: string;
     lines: TPtrList;       { of PStr: its part of the script }
     obligations: TPtrList; { of PObligation }
     assumptions: TPtrList; { of PStr }
@@ -157,6 +157,7 @@ begin
       r^.name := copy(rest, 1, p - 1);
       r^.line := copy(rest, p + 7, length(rest) - p - 7);
       r^.unknown := '';
+      r^.ends := '';
       listInit(r^.lines);
       listInit(r^.obligations);
       listInit(r^.assumptions);
@@ -166,6 +167,8 @@ begin
     begin
       if startsWith(l, '; unknown: ') then
         r^.unknown := after(l, '; unknown: ')
+      else if startsWith(l, '; ends: ') then
+        r^.ends := after(l, '; ends: ')
       else if startsWith(l, '; assumes: ') then
         listAdd(r^.assumptions, newStr(after(l, '; assumes: ')))
       else if startsWith(l, '; values:') then
@@ -464,6 +467,10 @@ begin
   s := '{';
   if checks >= 0 then
     s := s + '"checks":' + intToStr(checks) + ',';
+  if (status = 'proved') and (r^.ends = 'yes') then
+    s := s + '"ends":true,'
+  else if (status = 'proved') and (r^.ends <> '') then
+    s := s + '"ends":false,"endsReason":' + jsonString(r^.ends) + ',';
   if failures <> '' then
     s := s + '"failures":[' + failures + '],';
   s := s + '"file":' + jsonString(fileName) + ',"line":' + r^.line +
@@ -587,7 +594,13 @@ begin
       checks := ' checks';
       if count = 1 then
         checks := ' check';
-      say(where + 'proved   ' + r^.name + ' (' + intToStr(count) + checks + ')');
+      checks := ' (' + intToStr(count) + checks + ')';
+      { (whether it ends is another matter than whether a check can fail) }
+      if r^.ends = 'yes' then
+        checks := checks + '; ends'
+      else if r^.ends <> '' then
+        checks := checks + '; may not end: ' + r^.ends;
+      say(where + 'proved   ' + r^.name + checks);
     end;
     addEntry(r, fileName, status, failures, count);
     for i := 0 to r^.assumptions.count - 1 do
