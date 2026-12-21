@@ -9,12 +9,19 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "p3/LSP/Refactor.h"
 #include "p3/LSP/Server.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/xxhash.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/FileSystem.h"
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <set>
 
 using namespace p3;
 using namespace p3::lsp;
@@ -333,6 +340,100 @@ Value Server::inlayHints(const Object &P) {
 // over the text as it is. Each is one edit to the file.
 //===----------------------------------------------------------------------===//
 
+std::vector<std::string> Server::usedUnitTexts(const std::string &File, llvm::StringRef Text) {
+  // the units it uses, then the units they use, and so on: in the order the
+  // clauses name them, at most 64
+  std::map<std::string, std::string> Paths;
+  forEachUnit(File, [&](const UnitInfo &U) { Paths.emplace(llvm::StringRef(U.Name).lower(), U.Path); });
+  std::vector<std::string> Names = usedUnits(Text), Texts;
+  std::set<std::string> Seen(Names.begin(), Names.end());
+  for (size_t K = 0; K < Names.size(); ++K) {
+    auto P = Paths.find(Names[K]);
+    if (P == Paths.end())
+      continue;
+    std::string T;
+    if (auto D = Docs.find(P->second); D != Docs.end())
+      T = D->second.Text;
+    else if (auto Buf = llvm::MemoryBuffer::getFile(P->second))
+      T = (*Buf)->getBuffer().str();
+    else
+      continue;
+    for (const std::string &N : usedUnits(T))
+      if (Names.size() < 64 && Seen.insert(N).second)
+        Names.push_back(N);
+    Texts.push_back(std::move(T));
+  }
+  return Texts;
+}
+
+void Server::forEachUnit(const std::string &File,
+                         llvm::function_ref<void(const UnitInfo &)> Fn) {
+  unsigned FileNo;
+  std::shared_ptr<SymbolIndex> Idx = indexFor(File, FileNo);
+  std::vector<std::string> Dirs;
+  if (Idx) {
+    Dirs = Idx->SearchDirs;
+    if (!Idx->LibraryDir.empty())
+      Dirs.push_back(Idx->LibraryDir);
+  } else {
+    Dirs.push_back(llvm::sys::path::parent_path(File).str());
+  }
+  std::set<std::string> Seen{llvm::sys::path::stem(File).lower()};
+  for (const std::string &Dir : Dirs) {
+    std::error_code EC;
+    std::vector<std::string> Paths;
+    for (llvm::sys::fs::directory_iterator It(Dir, EC), End; !EC && It != End; It.increment(EC)) {
+      llvm::StringRef Ext = llvm::sys::path::extension(It->path());
+      if (Ext.equals_insensitive(".pas") || Ext.equals_insensitive(".pp"))
+        Paths.push_back(It->path());
+    }
+    std::sort(Paths.begin(), Paths.end());
+    for (const std::string &Path : Paths) {
+      if (!Seen.insert(llvm::sys::path::stem(Path).lower()).second)
+        continue;
+      std::string Key = overlayKey(Path);
+      // the editor's text if the unit is open, else the file's
+      std::string Text;
+      uint64_t Stamp;
+      if (auto D = Docs.find(Key); D != Docs.end()) {
+        Text = D->second.Text;
+        Stamp = llvm::xxh3_64bits(Text) | 1;
+      } else {
+        llvm::sys::fs::file_status St;
+        if (llvm::sys::fs::status(Path, St))
+          continue;
+        Stamp = (St.getLastModificationTime().time_since_epoch().count() * 31 + St.getSize()) << 1;
+        if (auto C = UnitCache.find(Key); C != UnitCache.end() && C->second.Stamp == Stamp) {
+          if (!C->second.Name.empty())
+            Fn(C->second);
+          continue;
+        }
+        auto Buf = llvm::MemoryBuffer::getFile(Path);
+        if (!Buf)
+          continue;
+        Text = (*Buf)->getBuffer().str();
+      }
+      UnitInfo &U = UnitCache[Key];
+      if (U.Stamp != Stamp) {
+        UnitInterface I = scanUnitInterface(Text);
+        U.Name = I.Name;
+        U.Names = std::move(I.Names);
+        U.Kinds = std::move(I.Kinds);
+        U.Path = Key;
+        std::string Low = llvm::StringRef(Text).lower();
+        U.Keep = hasInitialization(Text) || Low.find("{$i ") != std::string::npos ||
+                 Low.find("{$include ") != std::string::npos;
+        U.Lower.clear();
+        for (const std::string &N : U.Names)
+          U.Lower.insert(llvm::StringRef(N).lower());
+        U.Stamp = Stamp;
+      }
+      if (!U.Name.empty())
+        Fn(U);
+    }
+  }
+}
+
 Value Server::codeActions(const Object &P) {
   Array R;
   const Object *TD = P.getObject("textDocument");
@@ -341,9 +442,12 @@ Value Server::codeActions(const Object &P) {
   if (!TD || !Ctx || !TD->getString("uri") || !uriToPath(*TD->getString("uri"), Path))
     return R;
   auto It = Docs.find(overlayKey(Path));
-  const llvm::json::Array *Diags = Ctx->getArray("diagnostics");
-  if (It == Docs.end() || !Diags)
+  if (It == Docs.end())
     return R;
+  static const llvm::json::Array NoDiags;
+  const llvm::json::Array *Diags = Ctx->getArray("diagnostics");
+  if (!Diags)
+    Diags = &NoDiags;
   llvm::StringRef Text = It->second.Text;
   std::string URI = TD->getString("uri")->str();
 
@@ -368,6 +472,24 @@ Value Server::codeActions(const Object &P) {
       A["isPreferred"] = true;
     R.push_back(std::move(A));
   };
+  // class completion: the edits, in one action
+  std::set<std::string> Completed; // the classes (lower case) already offered
+  auto completion = [&](const ClassCompletion &CC, const Value *Diag) {
+    if (!Completed.insert(llvm::StringRef(CC.ClassName).lower()).second)
+      return;
+    Array Edits;
+    for (const TextEdit &Ed : CC.Edits) {
+      Object Range{{"start", posJson(positionAt(Text, Ed.Begin, Encoding))},
+                   {"end", posJson(positionAt(Text, Ed.End, Encoding))}};
+      Edits.push_back(Object{{"range", std::move(Range)}, {"newText", Ed.NewText}});
+    }
+    Object A{{"title", "Complete class '" + CC.ClassName + "'"},
+             {"kind", Diag ? "quickfix" : "refactor.rewrite"},
+             {"edit", Object{{"changes", Object{{URI, std::move(Edits)}}}}}};
+    if (Diag)
+      A["diagnostics"] = Array{*Diag};
+    R.push_back(std::move(A));
+  };
 
   for (const Value &DV : *Diags) {
     const Object *D = DV.getAsObject();
@@ -377,6 +499,37 @@ Value Server::codeActions(const Object &P) {
       continue;
     Position B = posOf(Rg->getObject("start")), E = posOf(Rg->getObject("end"));
     llvm::StringRef M = *Msg;
+
+    // "method 'C.M' is declared but never implemented", "class 'C' has no method 'M'"
+    if (M.starts_with("method '") && M.ends_with("' is declared but never implemented")) {
+      llvm::StringRef Q = M.drop_front(8).drop_back(35);
+      if (Q.contains('.'))
+        if (auto CC = completeClassNamed(Text, Q.rsplit('.').first))
+          completion(*CC, &DV);
+    }
+    if (M.starts_with("class '") && M.contains("' has no method '"))
+      if (auto CC = completeClassNamed(
+              Text, M.drop_front(7).take_until([](char C) { return C == '\''; })))
+        completion(*CC, &DV);
+
+    // "use of undeclared identifier 'X'", "unknown type name 'X'": the units
+    // that declare it, added to `uses`
+    for (llvm::StringRef Lead : {"use of undeclared identifier '", "unknown type name '"}) {
+      if (!M.starts_with(Lead))
+        continue;
+      std::string Name = M.drop_front(Lead.size()).take_until([](char C) { return C == '\''; }).lower();
+      std::vector<std::string> Used = usedUnits(Text), Units;
+      forEachUnit(overlayKey(Path), [&](const UnitInfo &U) {
+        if (U.Lower.count(Name) &&
+            std::find(Used.begin(), Used.end(), llvm::StringRef(U.Name).lower()) == Used.end())
+          Units.push_back(U.Name);
+      });
+      size_t At = offsetAt(Text, B, Encoding);
+      for (size_t K = 0; K < Units.size() && K < 5; ++K)
+        if (auto Ed = addToUses(Text, At, Units[K]))
+          action("Add '" + Units[K] + "' to uses", DV, positionAt(Text, Ed->Begin, Encoding),
+                 positionAt(Text, Ed->End, Encoding), Ed->NewText, Units.size() == 1);
+    }
 
     // "...; did you mean 'name'?"
     size_t Q = M.find("did you mean '");
@@ -434,6 +587,174 @@ Value Server::codeActions(const Object &P) {
         action("Remove the unused variable '" + Name.str() + "'", DV, Position{B.Line, 0},
                Position{B.Line + 1, 0}, "", false);
     }
+  }
+  // organise uses: from what the analysis saw (the text unchanged since) and
+  // the words of the text
+  unsigned FileNo;
+  if (std::shared_ptr<SymbolIndex> Idx = indexFor(overlayKey(Path), FileNo);
+      Idx && FileNo < Idx->Texts.size() && Idx->Texts[FileNo] == Text) {
+    std::vector<std::string> Used = usedUnits(Text);
+    std::map<std::string, unsigned> Words = wordsUsed(Text);
+    std::vector<std::pair<size_t, size_t>> Ranges = usesRanges(Text);
+    size_t Impl = implementationAt(Text);
+    std::map<int, unsigned> ByFile; // what this file uses of each file's declarations
+    for (const Reference &Ref : Idx->Refs) {
+      if (Ref.File != FileNo || Ref.Sym >= Idx->Symbols.size())
+        continue;
+      bool InUses = false;
+      for (auto [B, E] : Ranges)
+        InUses |= B <= Ref.Begin && Ref.Begin < E;
+      if (!InUses)
+        ByFile[static_cast<int>(Idx->Symbols[Ref.Sym].File)] |=
+            Impl == llvm::StringRef::npos || Ref.Begin < Impl ? 1 : 2;
+    }
+    std::map<std::string, UnitUse> Units;
+    forEachUnit(overlayKey(Path), [&](const UnitInfo &U) {
+      std::string Low = llvm::StringRef(U.Name).lower();
+      int F = Idx->fileIndex(U.Path);
+      if (F < 0 || std::find(Used.begin(), Used.end(), Low) == Used.end())
+        return; // (a unit the analysis did not read: as it is)
+      UnitUse &UU = Units[Low];
+      UU.Names = U.Lower;
+      UU.Initialization = U.Keep;
+      UU.Where = ByFile.count(F) ? ByFile[F] : 0;
+      for (const std::string &N : U.Lower)
+        if (auto W = Words.find(N); W != Words.end())
+          UU.Where |= W->second;
+      if (auto W = Words.find(Low); W != Words.end())
+        UU.Where |= W->second;
+    });
+    std::vector<TextEdit> Edits = organiseUses(Text, Units);
+    if (!Edits.empty()) {
+      Array Es;
+      for (const TextEdit &Ed : Edits) {
+        Object Range{{"start", posJson(positionAt(Text, Ed.Begin, Encoding))},
+                     {"end", posJson(positionAt(Text, Ed.End, Encoding))}};
+        Es.push_back(Object{{"range", std::move(Range)}, {"newText", Ed.NewText}});
+      }
+      R.push_back(Object{{"title", "Organise uses"},
+                         {"kind", "source.organizeImports"},
+                         {"edit", Object{{"changes", Object{{URI, std::move(Es)}}}}}});
+    }
+  }
+  // from the class declaration, or a method body, at the start of the range
+  if (const Object *Rg = P.getObject("range"); Rg && Rg->getObject("start"))
+    if (auto CC = completeClassAt(Text, offsetAt(Text, posOf(Rg->getObject("start")), Encoding)))
+      completion(*CC, nullptr);
+  // implement an interface, override a virtual method: the class there (a
+  // quick fix for an interface's methods not implemented)
+  std::set<std::string> Implemented;
+  std::optional<std::vector<std::string>> Others; // (read once)
+  auto implementations = [&](size_t At, const Value *Diag) {
+    if (!inClassDecl(Text, At))
+      return;
+    if (!Others)
+      Others = usedUnitTexts(overlayKey(Path), Text);
+    for (const Implementation &I : implementAt(Text, At, *Others)) {
+      if (Diag && !llvm::StringRef(I.Title).starts_with("Implement interface"))
+        continue;
+      if (!Implemented.insert(I.Title).second)
+        continue;
+      Array Es;
+      for (const TextEdit &Ed : I.Edits) {
+        Object Range{{"start", posJson(positionAt(Text, Ed.Begin, Encoding))},
+                     {"end", posJson(positionAt(Text, Ed.End, Encoding))}};
+        Es.push_back(Object{{"range", std::move(Range)}, {"newText", Ed.NewText}});
+      }
+      Object A{{"title", I.Title},
+               {"kind", Diag ? "quickfix" : "refactor.rewrite"},
+               {"edit", Object{{"changes", Object{{URI, std::move(Es)}}}}}};
+      if (Diag)
+        A["diagnostics"] = Array{*Diag};
+      R.push_back(std::move(A));
+    }
+  };
+  for (const Value &D : *Diags)
+    if (const Object *DO = D.getAsObject())
+      if (auto Msg = DO->getString("message");
+          Msg && Msg->starts_with("class '") && Msg->contains("' does not implement '"))
+        if (const Object *DR = DO->getObject("range"); DR && DR->getObject("start"))
+          implementations(offsetAt(Text, posOf(DR->getObject("start")), Encoding), &D);
+  if (const Object *Rg = P.getObject("range"); Rg && Rg->getObject("start"))
+    implementations(offsetAt(Text, posOf(Rg->getObject("start")), Encoding), nullptr);
+  // change signature, at a heading's parameter or name: the edits when chosen
+  if (const Object *Rg = P.getObject("range"); ResolveEdits && Rg && Rg->getObject("start")) {
+    size_t At = offsetAt(Text, posOf(Rg->getObject("start")), Encoding);
+    for (const SignatureChange &C : signatureChanges(URI, At))
+      R.push_back(Object{{"title", C.Title},
+                         {"kind", "refactor.rewrite"},
+                         {"data", Object{{"uri", URI}, {"offset", static_cast<int64_t>(At)}}}});
+  }
+  // extract procedure, from the statements selected: the edits when chosen
+  if (const Object *Rg = P.getObject("range");
+      ResolveEdits && Rg && Rg->getObject("start") && Rg->getObject("end")) {
+    size_t B = offsetAt(Text, posOf(Rg->getObject("start")), Encoding),
+           E = offsetAt(Text, posOf(Rg->getObject("end")), Encoding);
+    std::string Why;
+    auto offer = [&](const std::string &Title, const char *Kind, const char *Op, size_t OB, size_t OE) {
+      R.push_back(Object{{"title", Title},
+                         {"kind", Kind},
+                         {"data", Object{{"uri", URI},
+                                         {"op", Op},
+                                         {"offset", static_cast<int64_t>(OB)},
+                                         {"end", static_cast<int64_t>(OE)}}}});
+    };
+    if (B < E && extractProcedure(Text, B, E, Why))
+      offer("Extract procedure", "refactor.extract", "procedure", B, E);
+    if (B < E && extractVariable(Text, B, E, Why))
+      offer("Extract variable", "refactor.extract", "variable", B, E);
+    if (B == E)
+      if (auto X = inlineAt(URI, B, Why))
+        offer("Inline variable '" + X->Name + "'", "refactor.inline", "inline", B, B);
+    if (B == E && withAt(URI, B, Why))
+      offer("Remove with", "refactor.rewrite", "with", B, B);
+    if (B == E) {
+      std::map<std::string, std::vector<TextEdit>> Es;
+      std::map<std::string, std::string> NTs, Ts;
+      if (encapsulationEdits(URI, B, Es, NTs, Ts).empty())
+        offer("Encapsulate field", "refactor.rewrite", "encapsulate", B, B);
+      // a unit's routine: public, private, or to a unit its file uses
+      auto routine = [&](const std::string &Op, const std::string &Unit, std::string *Name) {
+        std::map<std::string, std::vector<TextEdit>> Es2;
+        std::map<std::string, std::string> NTs2, Ts2;
+        return routineEdits(URI, B, Op, Unit, Es2, NTs2, Ts2, Name).empty();
+      };
+      Position Ps = positionAt(Text, B, Encoding);
+      Object Q{{"textDocument", Object{{"uri", URI}}},
+               {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+      Target T;
+      if (findTarget(Q, T) && T.Idx->Symbols[T.Sym].Kind == SymKind::Routine) {
+        const std::string &Name = T.Idx->Symbols[T.Sym].Name;
+        for (const char *Op : {"public", "private"})
+          if (routine(Op, "", nullptr))
+            offer("Make '" + Name + "' " + Op, "refactor.rewrite", Op, B, B);
+        for (const std::string &U : usedUnits(T.Idx->Texts[T.Idx->Symbols[T.Sym].File])) {
+          std::string As;
+          if (routine("move", U, &As)) {
+            R.push_back(Object{{"title", "Move '" + Name + "' to unit '" + As + "'"},
+                               {"kind", "refactor.rewrite"},
+                               {"data", Object{{"uri", URI},
+                                               {"op", "move"},
+                                               {"unit", As},
+                                               {"offset", static_cast<int64_t>(B)},
+                                               {"end", static_cast<int64_t>(B)}}}});
+          }
+        }
+      }
+    }
+  }
+  // what the client asked for (context.only): a kind or its subkinds
+  if (const llvm::json::Array *Only = Ctx->getArray("only")) {
+    Array Kept;
+    for (Value &A : R) {
+      llvm::StringRef K = *A.getAsObject()->getString("kind");
+      for (const Value &O : *Only)
+        if (auto S = O.getAsString(); S && (K == *S || K.starts_with(S->str() + "."))) {
+          Kept.push_back(std::move(A));
+          break;
+        }
+    }
+    return Kept;
   }
   return R;
 }

@@ -708,7 +708,10 @@ begin
   t^.text := '[' + intToStr(n) + ' x ' + elem^.text + ']';
   t^.align := elem^.align;
   t^.prefAlign := elem^.prefAlign;
+  { (bounds that no memory holds: wraps, as the C++ p3's does) }
+  {$Q-}
   t^.size := n * elem^.size;
+  {$Q+}
   irArray := t;
 end;
 
