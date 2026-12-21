@@ -196,6 +196,10 @@
           "type": "boolean",
           "description": "Check Assert statements (--fassertions)."
         },
+        "contracts": {
+          "type": "boolean",
+          "description": "Check requires and ensures (--fcontracts)."
+        },
         "memtracking": {
           "enum": ["auto", "on", "off"],
           "description": "Record allocations for checked pointer arithmetic (--memtracking)."
@@ -376,6 +380,10 @@
               "assertions": {
                 "type": "boolean",
                 "description": "Check Assert statements (--fassertions)."
+              },
+              "contracts": {
+                "type": "boolean",
+                "description": "Check requires and ensures (--fcontracts)."
               },
               "memtracking": {
                 "enum": ["auto", "on", "off"],

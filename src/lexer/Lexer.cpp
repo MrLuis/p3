@@ -300,10 +300,12 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
                     CheckDirectives::Default, CheckDirectives::Default,
                     CheckDirectives::Default, CheckDirectives::Default,
                     CheckDirectives::Default, CheckDirectives::Default,
-                    CheckDirectives::Default};
+                    CheckDirectives::Default, CheckDirectives::Default};
     if (Directives) {
       S.Assertions =
           Directives->stateAt(CheckDirectives::Assertions, locOf(Start));
+      S.Contracts =
+          Directives->stateAt(CheckDirectives::Contracts, locOf(Start));
       S.Range = Directives->stateAt(CheckDirectives::Range, locOf(Start));
       S.Overflow = Directives->stateAt(CheckDirectives::Overflow, locOf(Start));
       S.TypedAddress =
@@ -333,6 +335,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     if (Directives) {
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::Assertions, S.Assertions);
+      Directives->addState(locOf(Start), BufBegin, BufEnd,
+                           CheckDirectives::Contracts, S.Contracts);
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::Range, S.Range);
       Directives->addState(locOf(Start), BufBegin, BufEnd,
@@ -538,6 +542,16 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     if (Directives)
       Directives->add(locOf(Start), BufBegin, BufEnd,
                       CheckDirectives::Assertions,
+                      Arg.equals_insensitive("on"));
+    return;
+  }
+
+  // {$contracts on|off}: whether requires and ensures are checked.
+  if (Word.equals_insensitive("contracts") &&
+      (Arg.equals_insensitive("on") || Arg.equals_insensitive("off"))) {
+    if (Directives)
+      Directives->add(locOf(Start), BufBegin, BufEnd,
+                      CheckDirectives::Contracts,
                       Arg.equals_insensitive("on"));
     return;
   }

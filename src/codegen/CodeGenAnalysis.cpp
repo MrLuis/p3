@@ -3328,6 +3328,57 @@ void CodeGenModule::emitAssert(ProcCallStmt *S){
 }
 
 
+bool CodeGenModule::contractsOn(SourceLocation L) const{
+  return !CGOpts.Directives
+             ? CGOpts.Contracts
+             : CGOpts.Directives->isEnabled(CheckDirectives::Contracts, L,
+                                            CGOpts.Contracts);
+}
+
+
+/// The requires (or ensures) of R: where switched on, EAssertionFailed
+/// (objfpc) or a runtime error when false, naming the routine and the line.
+void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
+  for (const RoutineDecl::Contract &C : R->getContracts()) {
+    if (C.Ensures != Ensures || !contractsOn(C.Loc))
+      continue;
+    setDebugLoc(C.Loc);
+    llvm::Value *Cond = visitExpr(C.Cond);
+    auto *FailBB = newBlock("contract.fail");
+    auto *ContBB = newBlock("contract.ok");
+    B.CreateCondBr(Cond, ContBB, FailBB);
+    B.SetInsertPoint(FailBB);
+    std::string Name = R->getName().Spelling.str();
+    if (R->getClassName().isValid())
+      Name = R->getClassName().Spelling.str() + "." + Name;
+    B.CreateCall(
+        excRuntime(LangOpts.ObjKeywords ? "__pas_raise_assert"
+                                        : "__pas_assert_failed"),
+        {getAnsiConstant(std::string(Ensures ? "Postcondition" : "Precondition") +
+                         " of " + Name + " failed"),
+         whereText(C.Loc)});
+    B.CreateUnreachable();
+    B.SetInsertPoint(ContBB);
+  }
+}
+
+
+void CodeGenModule::emitOldValues(RoutineDecl *R){
+  bool Any = false;
+  for (const RoutineDecl::Contract &C : R->getContracts())
+    Any |= C.Ensures && contractsOn(C.Loc);
+  if (!Any)
+    return;
+  for (Expr *E : R->getOldValues()) {
+    Expr *Operand = llvm::cast<UnaryExpr>(E)->getOperand();
+    llvm::Value *V = visitExpr(Operand);
+    llvm::Value *Slot = createTemp(V->getType(), "old");
+    B.CreateStore(V, Slot);
+    OldSlots[E] = Slot;
+  }
+}
+
+
 /// if (Cond) integer overflow (What): a runtime error, or (objfpc) an
 /// EIntOverflow exception, as in Free Pascal with SysUtils.
 void CodeGenModule::emitOverflowCheck(llvm::Value *Cond, const std::string &What,

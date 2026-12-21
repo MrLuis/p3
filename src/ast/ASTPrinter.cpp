@@ -253,6 +253,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
           visitExpr(E);
         }
       for (const RoutineDecl::Contract &C : R->getContracts()) {
+        if (R->isForward()) // (they are the body's, printed with it)
+          break;
         line(C.Ensures ? "Ensures" : "Requires");
         loc(C.Loc);
         IndentScope J(Indent);

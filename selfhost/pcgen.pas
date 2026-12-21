@@ -31,6 +31,8 @@ uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcir, pclayout;
 var
   { --fassertions: Assert is checked where no $C says otherwise }
   genAssertions: boolean;
+  { --fcontracts: requires and ensures are checked }
+  genContracts: boolean;
 
 { Appends the module for prog and its units (dependencies first). }
 procedure generateModule(prog: PDecl; const units: TPtrList; m: TLangMode;
@@ -178,6 +180,8 @@ var
   dynOpElems, dynOpFns: TPtrList;
   progDecl: PDecl;
   curRoutine: PDecl;         { nil while emitting main }
+  oldSlots: TPtrList;        { of PTVBox: curRoutine^.oldValues, at entry }
+  oldTypes: TPtrList;        { of PIRType: their types }
   curFn: PIRFunc;
   curFrame: TV;
   pinFn: PIRFunc;            { the function pinSlot belongs to; see pinInMemory }
@@ -8428,6 +8432,7 @@ end;
 
 function visitUnary(e: PNode): TV;
 var
+  i: longint;
   v: TV;
   t: PType;
   args: TPtrList;
@@ -8439,6 +8444,13 @@ begin
     visitUnary := emitCall(e^.uopDecl, args);
     listFree(args);
     exit;
+  end;
+  if e^.uop = uoOld then { the value kept at entry }
+  begin
+    for i := 0 to curRoutine^.oldValues.count - 1 do
+      if PNode(listGet(curRoutine^.oldValues, i)) = e then
+        exit(irLoad(PIRType(listGet(oldTypes, i)),
+                    PTVBox(listGet(oldSlots, i))^, 'old'));
   end;
   v := visitExpr(e^.operand);
   t := e^.typ;

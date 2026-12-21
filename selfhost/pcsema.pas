@@ -1467,6 +1467,8 @@ end;
 var
   argsFailed: boolean; { see orderArgs }
   inContract: boolean; { checking a requires or ensures clause }
+  inOld: boolean; { checking the operand of old }
+  oldValues: TPtrList;
   { the call checked for a value of type wantedType (checkValueFor) }
   wantedCall: PNode;
   wantedType: PType;
@@ -10176,6 +10178,7 @@ begin
       errR(r^.ident.loc, identRange(r^.ident));
     end;
     m^.body := r^.body;
+    m^.contracts := r^.contracts;
     m^.resultName := r^.resultName;
     m^.implDecl := r;
     r^.canonical := m;
@@ -10330,6 +10333,7 @@ begin
     noteDeclaredHere(m);
   end;
   m^.body := r^.body;
+  m^.contracts := r^.contracts;
   m^.resultName := r^.resultName; { (as where its body is) }
   m^.implDecl := r;
   r^.canonical := m;
@@ -13129,6 +13133,7 @@ begin
       note(fwd^.loc);
     end;
     fwd^.body := r^.body;
+    fwd^.contracts := r^.contracts;
     fwd^.resultName := r^.resultName; { (as where its body is) }
     r^.canonical := fwd;
     mergeAttributes(fwd, r);
@@ -15105,6 +15110,17 @@ begin
       end;
     end;
   end;
+  if (r^.contracts.count > 0) and
+     ((r^.asyncType <> nil) or (r^.iterType <> nil)) then
+  begin
+    if r^.asyncType <> nil then
+      diagError(PContract(listGet(r^.contracts, 0))^.loc,
+                'contracts on async routines are not supported yet')
+    else
+      diagError(PContract(listGet(r^.contracts, 0))^.loc,
+                'contracts on iterators are not supported yet');
+  end;
+  listInit(oldValues);
   { (before Result and the locals: a requires cannot use them, and an
     ensures only the former) }
   checkContracts(r, false);
@@ -15112,6 +15128,7 @@ begin
   if r^.resultName and r^.isFunction and (r^.resultVar <> nil) then
     scopeInsert(cur, intern('result'), r^.resultVar);
   checkContracts(r, true);
+  r^.oldValues := oldValues;
   checkBlock(r^.body);
   if r^.parent = nil then
     checkBorrowFlow(r);

@@ -1193,6 +1193,7 @@ void Checker::declareRoutine(RoutineDecl *R){
       Diags.note(Fwd->getLocation(), "forward declaration is here");
     }
     Fwd->setBody(R->getBody());
+    Fwd->setContracts(R->getContracts());
     Fwd->setResultName(R->hasResultName()); // (as where its body is)
     R->setCanonical(Fwd);
     mergeAttributes(Fwd, R);
@@ -2184,11 +2185,19 @@ void Checker::checkRoutineBody(RoutineDecl *R){
     }
   // (before `Result` and the locals: a `requires` cannot use them, and an
   // `ensures` only the former)
+  if (!R->getContracts().empty() && (R->isAsync() || R->isIterator())) {
+    const RoutineDecl::Contract &C = R->getContracts().front();
+    Diags.error(C.Loc, std::string("contracts on ") +
+                           (R->isAsync() ? "async routines" : "iterators") +
+                           " are not supported yet");
+  }
+  OldValues.clear();
   checkContracts(R, /*Ensures=*/false);
   // objfpc: `Result` names the function result.
   if (R->hasResultName() && R->isFunction() && R->getResultVar())
     Cur->insert("result", R->getResultVar());
   checkContracts(R, /*Ensures=*/true);
+  R->setOldValues(Ctx.copyArray<Expr *>(OldValues));
 
   checkBlock(*R->getBody());
   if (!R->getParent())

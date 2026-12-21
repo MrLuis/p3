@@ -64,7 +64,8 @@ class Lexer {
          NilPointers;
     unsigned PackRecords;
     CheckDirectives::State Range, Overflow, TypedAddress, PointerMath, Unsafe,
-        MemTracking, Assertions;
+        MemTracking, Assertions,
+        Contracts;
   };
   llvm::SmallVector<SavedSwitches, 4> SwitchStack;
   bool LongStrings = false;     ///< {$H+}: `string` is an ansistring

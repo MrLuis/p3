@@ -1,0 +1,40 @@
+; Contracts are off by default; on with --fcontracts or p3.json's
+; "checks": {"contracts": true}, also for p3 test and a routine declared in a
+; unit's interface. In tp mode a broken one is a runtime error.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=tp %t/t.pas -o %t/off && %t/off | FileCheck %s --check-prefix=OFF
+; RUN: %p3 --mode=tp --fcontracts %t/t.pas -o %t/on && not %t/on 2>&1 | FileCheck %s --check-prefix=TP
+; RUN: cd %t/project && not %p3-project test halves.pas | FileCheck %s --check-prefix=TEST
+
+; OFF: 20
+; OFF: done
+; TP: 20
+; TP: Runtime error: Precondition of Inv failed (t.pas, line 3)
+; TEST: ok    halves.Even8
+; TEST: FAIL  halves.Odd7: Precondition of Half failed (halves.pas, line 8)
+
+;--- t.pas
+program t;
+function Inv(n: Integer): Integer;
+  requires n <> 0;
+begin
+  if n = 0 then Inv := 0 else Inv := 100 div n;
+end;
+begin writeln(Inv(5)); writeln(Inv(0)); writeln('done'); end.
+;--- project/p3.json
+{"checks": {"contracts": true}}
+;--- project/halves.pas
+unit halves;
+interface
+function Half(n: Integer): Integer;
+[Test] procedure Even8;
+[Test] procedure Odd7;
+implementation
+function Half(n: Integer): Integer;
+  requires n mod 2 = 0;
+begin
+  Result := n div 2;
+end;
+procedure Even8; begin Half(8); end;
+procedure Odd7; begin Half(7); end;
+end.

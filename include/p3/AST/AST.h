@@ -2323,6 +2323,7 @@ public:
 
 private:
   llvm::ArrayRef<Contract> Contracts;
+  llvm::ArrayRef<Expr *> Olds; ///< the `old(x)` in them (Sema)
   bool IsFunction;
   llvm::ArrayRef<VarDecl *> Params;
   bool HasParamList;            ///< parentheses were written
@@ -2482,6 +2483,8 @@ public:
   /// that the compiler runs to compute a constant (`const X = F(args)`).
   llvm::ArrayRef<Contract> getContracts() const { return Contracts; }
   void setContracts(llvm::ArrayRef<Contract> C) { Contracts = C; }
+  llvm::ArrayRef<Expr *> getOldValues() const { return Olds; }
+  void setOldValues(llvm::ArrayRef<Expr *> O) { Olds = O; }
   bool isCompiletime() const { return Compiletime; }
   void setCompiletime() { Compiletime = true; }
   /// A routine or method implementation's `static` directive (Free Pascal:

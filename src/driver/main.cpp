@@ -287,6 +287,12 @@ static cl::opt<bool> Assertions(
     cl::desc("Check Assert statements, where no {$C-} says otherwise"),
     cl::cat(P3Category));
 
+static cl::opt<bool> Contracts(
+    "fcontracts",
+    cl::desc("Check requires and ensures, where no {$contracts off} says "
+             "otherwise"),
+    cl::cat(P3Category));
+
 static cl::opt<CompilerOptions::MemTrackingMode> MemTrackingFlag(
     "memtracking",
     cl::desc("Record allocations for checked pointer arithmetic, where no "
@@ -521,6 +527,7 @@ int main(int argc, char **argv) {
                                                     NoWUnsafe.getPosition());
   Opts.OverflowChecks = !NoOverflowChecks;
   Opts.Assertions = Assertions;
+  Opts.Contracts = Contracts;
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;

@@ -977,6 +977,8 @@ function emitResultInPlace(target, value: PNode; tt: PType): boolean; forward;
   analysis. }
 function constIntOf(e: PNode; var value: int64): boolean; forward;
 procedure emitAssert(s: PNode); forward;
+procedure emitContracts(r: PDecl; isEnsures: boolean); forward;
+procedure emitOldValues(r: PDecl); forward;
 procedure paStmt(s: PNode; var used, written: TPtrList;
                  collectUsed, collectWritten: boolean); forward;
 procedure setVarRange(v: PDecl; known: boolean; lo, hi: int64); forward;
@@ -2059,6 +2061,78 @@ begin
     excCall2('__pas_assert_failed', msg, whereText(s^.b));
   irUnreachable;
   irSetInsertPoint(okB);
+end;
+
+{ The requires (or ensures) of r: where switched on, EAssertionFailed
+  (objfpc) or a runtime error when false, naming the routine and the line. }
+procedure emitContracts(r: PDecl; isEnsures: boolean);
+var
+  i: longint;
+  c: PContract;
+  cond, msg: TV;
+  failB, okB: PIRBlock;
+  text: string;
+  name: PName;
+begin
+  for i := 0 to r^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(r^.contracts, i));
+    if (c^.isEnsures <> isEnsures) or
+       not checkEnabled(swContracts, c^.loc, genContracts) then
+      continue;
+    setDebugLoc(c^.loc);
+    cond := visitExpr(c^.cond);
+    failB := irNewBlock('contract.fail');
+    okB := irNewBlock('contract.ok');
+    irCondBr(cond, okB, failB, false);
+    irSetInsertPoint(failB);
+    text := nameStr(r^.ident.spelling);
+    if identValid(r^.methodClassName) then
+      text := nameStr(r^.methodClassName.spelling) + '.' + text;
+    if isEnsures then
+      text := 'Postcondition of ' + text + ' failed'
+    else
+      text := 'Precondition of ' + text + ' failed';
+    name := intern(text);
+    msg := getAnsiConstant(name^.chars, 0, name^.len);
+    if mode = lmObjFPC then
+      excCall2('__pas_raise_assert', msg, whereText(c^.loc))
+    else
+      excCall2('__pas_assert_failed', msg, whereText(c^.loc));
+    irUnreachable;
+    irSetInsertPoint(okB);
+  end;
+end;
+
+{ Keeps the values of the old() in r's ensures, at its start. }
+procedure emitOldValues(r: PDecl);
+var
+  i: longint;
+  wanted: boolean;
+  c: PContract;
+  e: PNode;
+  v, slot: TV;
+begin
+  listInit(oldSlots);
+  listInit(oldTypes);
+  wanted := false;
+  for i := 0 to r^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(r^.contracts, i));
+    if c^.isEnsures and checkEnabled(swContracts, c^.loc, genContracts) then
+      wanted := true;
+  end;
+  if not wanted then
+    exit;
+  for i := 0 to r^.oldValues.count - 1 do
+  begin
+    e := PNode(listGet(r^.oldValues, i));
+    v := visitExpr(e^.operand);
+    slot := irCreateTemp(v.t, 'old');
+    irStore(v, slot);
+    listAdd(oldSlots, irBox(slot));
+    listAdd(oldTypes, v.t);
+  end;
 end;
 
 procedure visitIf(s: PNode);
@@ -10476,7 +10550,7 @@ var
   p, v, res: PDecl;
   arg, slot, ret, excFrame, ignoredV, ptrSlot, lenSlot: TV;
   f: PIRFunc;
-  entry, raised, retB, beforeBody, bodyB: PIRBlock;
+  entry, raised, retB, beforeBody, bodyB, leave: PIRBlock;
   savedLoc: PMeta;
   managedAddrs, managedTypes: TPtrList; { of PTVBox / PType }
   managedResult, resultByPointer: boolean;
@@ -10738,11 +10812,15 @@ begin
     if (v^.kind = dkVar) and v^.isOwned and not v^.isInlineVar then
       listAdd(owned, v);
   end;
+  { (the preconditions first: an old() may depend on them) }
+  emitContracts(r, false);
+  emitOldValues(r);
   if (r^.asyncType = nil) and (r^.iterType = nil) then
     initRangeLocals(r);
   if owned.count = 0 then
   begin
-    atRoutineTail := r^.isFunction and (r^.asyncType = nil) and
+    atRoutineTail := (r^.contracts.count = 0) and { (a check follows) }
+                     r^.isFunction and (r^.asyncType = nil) and
                      (r^.iterType = nil) and (cleanups.count = 0) and
                      not hasNonLocalLabels(r^.body);
     visitStmt(r^.body^.body);
@@ -10759,6 +10837,12 @@ begin
   endRangeLocals;
   listFree(owned);
   irBr(exitBlock);
+  { the postconditions, where every normal exit goes (an exception does
+    not), before anything is released; before the block ahead of the body
+    is finished, as they can raise }
+  irSetInsertPoint(exitBlock);
+  emitContracts(r, true);
+  leave := irInsertBlock;
   if beforeBody <> nil then
   begin
     savedLoc := irDebugLoc;
@@ -10789,7 +10873,7 @@ begin
       irBr(bodyB);
     irSetDebugLoc(savedLoc);
   end;
-  irSetInsertPoint(exitBlock);
+  irSetInsertPoint(leave);
   if raised <> nil then
     excCall1('__pas_exc_pop', excFrame);
   finalizeAll;

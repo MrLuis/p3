@@ -637,6 +637,18 @@ only then. More samples are in [docs/assertions.md](docs/assertions.md).
 Assert(Count > 0, 'nothing to average');
 ```
 
+### Contracts
+
+`requires` and `ensures` after a routine's heading, with `Result` and `old(x)`,
+checked at run time with `{$contracts on}` or `--fcontracts`. See
+[docs/contracts.md](docs/contracts.md).
+
+```pascal
+procedure Withdraw(Amount: Integer);
+  requires (Amount > 0) and (Amount <= Balance);
+  ensures Balance = old(Balance) - Amount;
+```
+
 ### Checked arithmetic
 
 `checked ... end` and `unchecked ... end` blocks (overflow raises

@@ -1091,12 +1091,16 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
     if (auto *V = llvm::dyn_cast<VarDecl>(D);
         V && V->isOwned() && !V->isInline()) // (those: with their sequence)
       Owned.push_back(V);
+  // (the preconditions first: an old() may depend on them)
+  emitContracts(R, /*Ensures=*/false);
+  emitOldValues(R);
   if (!R->isAsync() && !R->isIterator())
     initRangeLocals(R);
   bool SavedTail = AtRoutineTail;
   AtRoutineTail = false;
   if (Owned.empty()) {
-    AtRoutineTail = R->isFunction() && !R->isAsync() && !R->isIterator() &&
+    AtRoutineTail = R->getContracts().empty() && // (a check follows)
+                    R->isFunction() && !R->isAsync() && !R->isIterator() &&
                     Cleanups.empty() && !hasNonLocalLabels(*R->getBody());
     visitStmt(R->getBody()->getBody());
     AtRoutineTail = false;
@@ -1107,6 +1111,12 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
   AtRoutineTail = SavedTail;
   endRangeLocals();
   B.CreateBr(ExitBlock);
+  // The postconditions, where every normal exit goes (an exception does
+  // not), before anything is released; before the block ahead of the body
+  // is finished, as they can raise.
+  B.SetInsertPoint(ExitBlock);
+  emitContracts(R, /*Ensures=*/true);
+  llvm::BasicBlock *Leave = B.GetInsertBlock();
   if (BeforeBody) {
     llvm::DebugLoc Loc = B.getCurrentDebugLocation();
     B.SetInsertPoint(BeforeBody);
@@ -1135,7 +1145,7 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
     }
     B.SetCurrentDebugLocation(Loc);
   }
-  B.SetInsertPoint(ExitBlock);
+  B.SetInsertPoint(Leave);
   // (A frame on the heap: its variables when its last reference goes.)
   auto Finalize = [&] {
     if (!FrameFini)
