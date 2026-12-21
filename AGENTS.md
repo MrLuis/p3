@@ -71,8 +71,9 @@ each shown by a `tests/run/semantics-*.pas` test.
 - Change what is encoded (an operator, a type's width, a construct) only
   together with that page and a test that runs the compiled program and
   agrees with the proof. Both compilers must encode the same text
-  (`src/driver/Verify.cpp` and `selfhost/pcverifyrun.pas`, the encoders next to
-  them); an unsupported construct is `unknown`, never skipped silently.
+  (C++: `src/verify/`, runner `src/driver/Verify.cpp`; self-hosted:
+  `selfhost/pcverify.pas`, runner `selfhost/pcverifyrun.pas`); an unsupported
+  construct is `unknown`, never skipped silently.
 - `tests/verify/` needs z3 (`REQUIRES: z3`) and some tests cvc5; they are
   unsupported without them, not passing. Install the solvers before relying
   on a green run.
