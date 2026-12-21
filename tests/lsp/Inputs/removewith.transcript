@@ -1,0 +1,18 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\ntype\n  TPoint = record\n    x, y: longint;\n  end;\n  PPoint = ^TPoint;\n  TShape = class\n    origin: TPoint;\n    name: string;\n    procedure Show;\n  end;\n\nvar\n  pts: array[1..3] of TPoint;\n  i, x: longint;\n  p: PPoint;\n  s: TShape;\n\nprocedure TShape.Show;\nbegin\n  with origin do\n    writeln(name, x, y);\nend;\n\nfunction Make: TShape;\nbegin\n  Make := TShape.Create;\nend;\n\nbegin\n  x := 7;\n  i := 2;\n  with pts[i] do\n  begin\n    x := 1;\n    y := x + 1\n  end;\n  p := @pts[3];\n  with p^ do y := 5;\n  s := TShape.Create;\n  with s, origin do\n  begin\n    name := 'a';\n    x := 2;\n    Show;\n  end;\n  with Make do\n    writeln(name);\n  with pts[i] do\n  begin\n    i := 1;\n    x := 3;\n  end;\n  writeln(x, pts[2].x, pts[2].y, pts[3].y);\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 with pts[i] do begin ... end: offered; 3 resolve: unwrapped, x and y prefixed
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 33, "character": 2}, "end": {"line": 33, "character": 2}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+{"jsonrpc": "2.0", "id": 3, "method": "codeAction/resolve", "params": {"title": "Remove with", "kind": "refactor.rewrite", "data": {"uri": "@URI@/prog.pas", "op": "with", "offset": 410, "end": 410}}}
+# 4 with p^ do y := 5 (cursor on p)
+{"jsonrpc": "2.0", "id": 4, "method": "codeAction/resolve", "params": {"title": "Remove with", "kind": "refactor.rewrite", "data": {"uri": "@URI@/prog.pas", "op": "with", "offset": 491, "end": 491}}}
+# 5 with s, origin do: name and Show through s, x through origin
+{"jsonrpc": "2.0", "id": 5, "method": "codeAction/resolve", "params": {"title": "Remove with", "kind": "refactor.rewrite", "data": {"uri": "@URI@/prog.pas", "op": "with", "offset": 536, "end": 536}}}
+# 6 a method: origin through the with, name through Self
+{"jsonrpc": "2.0", "id": 6, "method": "codeAction/resolve", "params": {"title": "Remove with", "kind": "refactor.rewrite", "data": {"uri": "@URI@/prog.pas", "op": "with", "offset": 278, "end": 278}}}
+# 7 with Make do: a function's value, not offered
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 47, "character": 2}, "end": {"line": 47, "character": 2}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+# 8 the body assigns i, which the record reads: not offered
+{"jsonrpc": "2.0", "id": 8, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 49, "character": 2}, "end": {"line": 49, "character": 2}}, "context": {"diagnostics": [], "only": ["refactor.rewrite"]}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

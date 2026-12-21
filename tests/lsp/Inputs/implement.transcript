@@ -1,0 +1,19 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses ushapes;\n\ntype\n  TCircle = class(TShape)\n  private\n    R: double;\n  public\n    function Area: double; override;\n  end;\n\n  TLabel = class(TInterfacedObject, IDrawable)\n    Text: string;\n  end;\n\nfunction TCircle.Area: double;\nbegin\n  Area := 3.14 * R * R;\nend;\n\nvar\n  c: TCircle;\nbegin\n  c := TCircle.Create;\n  c.Free;\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/square.pas", "languageId": "p3", "version": 1, "text": "program square;\n\nuses ushapes;\n\ntype\n  TSquare = class(TShape)\n    Side: double;\n  end;\n\nbegin\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/desc.pas", "languageId": "p3", "version": 1, "text": "program desc;\n\nuses ushapes;\n\ntype\n  TDot = class(TShape)\n  protected\n    procedure Changed(Kind: longint); override;\n  public\n    function Area: double; override;\n    function Perimeter: double; override;\n  end;\n\nprocedure TDot.Changed(Kind: longint);\nbegin\nend;\n\nfunction TDot.Area: double;\nbegin\n  Result := 0;\nend;\n\nfunction TDot.Perimeter: double;\nbegin\n  Result := 0;\nend;\n\nbegin\n  TDot.Create.Free;\nend.\n"}}}
+wait textDocument/publishDiagnostics 3
+# 2 prog.pas, in TCircle: override what TShape and TObject have (Area is done; Perimeter the only abstract one left)
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 5, "character": 4}, "end": {"line": 5, "character": 4}}, "context": {"diagnostics": []}}}
+# 3 prog.pas, in TLabel: IDrawable's methods and INamed's; TObject.Destroy through TInterfacedObject
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 13, "character": 6}, "end": {"line": 13, "character": 6}}, "context": {"diagnostics": []}}}
+# 4 square.pas: both abstract methods at once, then each
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/square.pas"}, "range": {"start": {"line": 5, "character": 4}, "end": {"line": 5, "character": 4}}, "context": {"diagnostics": []}}}
+# 5 prog.pas: the compiler's error on TLabel: a quick fix
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": [{"range": {"start": {"line": 12, "character": 36}, "end": {"line": 12, "character": 45}}, "severity": 1, "source": "p3", "message": "class 'TLabel' does not implement 'INamed.Name'"}]}}}
+# 6 desc.pas: Describe (a function) first: its body returns the inherited result
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/desc.pas"}, "range": {"start": {"line": 5, "character": 4}, "end": {"line": 5, "character": 4}}, "context": {"diagnostics": []}}}
+# 7 prog.pas, outside a class: none
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 22, "character": 0}, "end": {"line": 22, "character": 0}}, "context": {"diagnostics": []}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

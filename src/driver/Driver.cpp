@@ -1702,7 +1702,8 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
       for (const char *Ext : {".pas", ".pp"}) {
         llvm::SmallString<256> Path(Dir);
         llvm::sys::path::append(Path, Base + Ext);
-        if (Found.empty() && llvm::sys::fs::exists(Path))
+        // (or only in the editor, not yet on disk)
+        if (Found.empty() && (llvm::sys::fs::exists(Path) || SM.hasOverlay(Path)))
           Found = std::string(Path);
       }
   }
