@@ -713,6 +713,34 @@ Value Server::codeActions(const Object &P) {
       std::map<std::string, std::string> NTs, Ts;
       if (encapsulationEdits(URI, B, Es, NTs, Ts).empty())
         offer("Encapsulate field", "refactor.rewrite", "encapsulate", B, B);
+      // a unit's routine: public, private, or to a unit its file uses
+      auto routine = [&](const std::string &Op, const std::string &Unit, std::string *Name) {
+        std::map<std::string, std::vector<TextEdit>> Es2;
+        std::map<std::string, std::string> NTs2, Ts2;
+        return routineEdits(URI, B, Op, Unit, Es2, NTs2, Ts2, Name).empty();
+      };
+      Position Ps = positionAt(Text, B, Encoding);
+      Object Q{{"textDocument", Object{{"uri", URI}}},
+               {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+      Target T;
+      if (findTarget(Q, T) && T.Idx->Symbols[T.Sym].Kind == SymKind::Routine) {
+        const std::string &Name = T.Idx->Symbols[T.Sym].Name;
+        for (const char *Op : {"public", "private"})
+          if (routine(Op, "", nullptr))
+            offer("Make '" + Name + "' " + Op, "refactor.rewrite", Op, B, B);
+        for (const std::string &U : usedUnits(T.Idx->Texts[T.Idx->Symbols[T.Sym].File])) {
+          std::string As;
+          if (routine("move", U, &As)) {
+            R.push_back(Object{{"title", "Move '" + Name + "' to unit '" + As + "'"},
+                               {"kind", "refactor.rewrite"},
+                               {"data", Object{{"uri", URI},
+                                               {"op", "move"},
+                                               {"unit", As},
+                                               {"offset", static_cast<int64_t>(B)},
+                                               {"end", static_cast<int64_t>(B)}}}});
+          }
+        }
+      }
     }
   }
   // what the client asked for (context.only): a kind or its subkinds

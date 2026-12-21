@@ -866,6 +866,9 @@ Value Server::resolveCodeAction(const Object &A) {
     return Object(A);
   if (auto Op = D->getString("op"); Op && *Op == "encapsulate")
     return resolveEncapsulation(A, URI->str(), static_cast<size_t>(*Off));
+  if (auto Op = D->getString("op"); Op && (*Op == "public" || *Op == "private" || *Op == "move"))
+    return resolveRoutine(A, URI->str(), static_cast<size_t>(*Off), Op->str(),
+                          D->getString("unit").value_or("").str());
   if (auto Op = D->getString("op")) // extract procedure or variable, inline variable
     return resolveExtraction(A, URI->str(), static_cast<size_t>(*Off),
                              static_cast<size_t>(D->getInteger("end").value_or(*Off)), Op->str());
@@ -904,6 +907,169 @@ Value Server::resolveCodeAction(const Object &A) {
   }
   RequestError = "the code has changed: ask for the action again";
   return nullptr;
+}
+
+//===- Make public or private, move to another unit ------------------------===//
+
+std::string Server::routineEdits(const std::string &URI, size_t Offset, const std::string &Op,
+                                 const std::string &Unit, std::map<std::string, std::vector<TextEdit>> &Edits,
+                                 std::map<std::string, std::string> &NewTexts,
+                                 std::map<std::string, std::string> &Texts, std::string *UnitName) {
+  std::string Path;
+  auto D = uriToPath(URI, Path) ? Docs.find(overlayKey(Path)) : Docs.end();
+  if (D == Docs.end())
+    return "the document is not open";
+  llvm::StringRef Text = D->second.Text;
+  Position Ps = positionAt(Text, Offset, Encoding);
+  Object Q{{"textDocument", Object{{"uri", URI}}}, {"position", Object{{"line", Ps.Line}, {"character", Ps.Character}}}};
+  Target T;
+  if (!findTarget(Q, T) || T.Idx->Symbols[T.Sym].Kind != SymKind::Routine)
+    return "there is no routine here";
+  const SymbolIndex &Idx = *T.Idx;
+  const Symbol &Sym = Idx.Symbols[T.Sym];
+  if (Sym.Parent >= 0 && Idx.Symbols[Sym.Parent].Kind != SymKind::Unit &&
+      Idx.Symbols[Sym.Parent].Kind != SymKind::Program)
+    return "a local routine cannot move";
+  const std::string &DefPath = Idx.Files[Sym.File];
+  if (!Idx.LibraryDir.empty() && llvm::StringRef(DefPath).starts_with(Idx.LibraryDir))
+    return "'" + Sym.Name + "' is declared in p3's unit library, which a project does not edit";
+  for (const Occurrence &O : T.Occs) {
+    const std::string &P = O.Idx->Files[O.File];
+    auto Doc = Docs.find(P);
+    if (Doc != Docs.end() && Doc->second.Text != O.Idx->Texts[O.File])
+      return "'" + llvm::sys::path::filename(P).str() + "' has changes that do not parse; fix them first";
+    Texts[P] = O.Idx->Texts[O.File];
+  }
+  llvm::StringRef DefText = Idx.Texts[Sym.File];
+  Texts[DefPath] = DefText.str();
+  std::vector<size_t> Names, Uses;
+  std::set<std::string> Others; // the other files that use it
+  for (const Occurrence &O : T.Occs) {
+    const std::string &P = O.Idx->Files[O.File];
+    if (P != DefPath) {
+      Others.insert(P);
+      continue;
+    }
+    std::optional<Signature> S = signatureAt(DefText, O.Begin);
+    if (S && S->NameBegin == O.Begin)
+      Names.push_back(O.Begin);
+    else
+      Uses.push_back(O.Begin);
+  }
+  std::sort(Names.begin(), Names.end());
+  Names.erase(std::unique(Names.begin(), Names.end()), Names.end());
+  std::string Why;
+  if (Op == "public" || Op == "private") {
+    if (Op == "private" && !Others.empty())
+      return "'" + Sym.Name + "' is used in " + llvm::sys::path::filename(*Others.begin()).str() +
+             ", which could not see it then";
+    std::optional<std::vector<TextEdit>> Es = changeVisibility(DefText, Names, Uses, Op == "public", Why);
+    if (!Es)
+      return Why;
+    Edits[DefPath] = *Es;
+  } else {
+    // the other unit, one the routine's file uses
+    std::vector<std::string> Used = usedUnits(DefText);
+    if (std::find(Used.begin(), Used.end(), llvm::StringRef(Unit).lower()) == Used.end())
+      return "the file does not use unit '" + Unit + "'";
+    int US = -1;
+    std::string SrcName;
+    for (size_t K = 0; K < Idx.Symbols.size(); ++K) {
+      const Symbol &S = Idx.Symbols[K];
+      if (S.Kind == SymKind::Unit && llvm::StringRef(S.Name).equals_insensitive(Unit))
+        US = static_cast<int>(K);
+      if ((S.Kind == SymKind::Unit || S.Kind == SymKind::Program) && S.File == Sym.File)
+        SrcName = S.Name;
+    }
+    if (US < 0)
+      return "unit '" + Unit + "' has not been analysed";
+    const std::string &DestPath = Idx.Files[Idx.Symbols[US].File];
+    const std::string &DestName = Idx.Symbols[US].Name;
+    if (UnitName)
+      *UnitName = DestName;
+    if (DestPath == DefPath)
+      return "the routine is in that unit";
+    if (!Idx.LibraryDir.empty() && llvm::StringRef(DestPath).starts_with(Idx.LibraryDir))
+      return "unit '" + DestName + "' is in p3's unit library, which a project does not edit";
+    if (auto Doc = Docs.find(DestPath); Doc != Docs.end() && Doc->second.Text != Idx.Texts[Idx.Symbols[US].File])
+      return "'" + llvm::sys::path::filename(DestPath).str() + "' has changes that do not parse; fix them first";
+    llvm::StringRef DestText = Idx.Texts[Idx.Symbols[US].File];
+    Texts[DestPath] = DestText.str();
+    std::optional<RoutineMove> M = moveRoutine(DefText, Names, DestText, Why);
+    if (!M)
+      return Why;
+    Edits[DefPath] = M->SrcEdits;
+    for (const TextEdit &E : M->DestEdits)
+      Edits[DestPath].push_back(E);
+    // its uses elsewhere: unit.name qualified with the other unit, which
+    // their files use
+    std::set<std::string> Added;
+    for (const Occurrence &O : T.Occs) {
+      const std::string &P = O.Idx->Files[O.File];
+      if (P == DefPath)
+        continue;
+      llvm::StringRef FT = Texts[P];
+      if (O.Begin > 1 && FT[O.Begin - 1] == '.') {
+        size_t QB = O.Begin - 1;
+        while (QB > 0 && isWordChar(FT[QB - 1]))
+          --QB;
+        if (FT.substr(QB, O.Begin - 1 - QB).equals_insensitive(SrcName))
+          Edits[P].push_back({QB, O.Begin - 1, DestName});
+      }
+      if (P != DestPath && !Added.count(P)) {
+        Added.insert(P);
+        std::vector<std::string> FU = usedUnits(FT);
+        if (std::find(FU.begin(), FU.end(), llvm::StringRef(DestName).lower()) == FU.end())
+          if (std::optional<TextEdit> U = addToUses(FT, O.Begin, DestName))
+            Edits[P].push_back(*U);
+      }
+    }
+  }
+  for (auto &[P, Es] : Edits) {
+    std::stable_sort(Es.begin(), Es.end(), [](const TextEdit &A, const TextEdit &B) { return A.Begin < B.Begin; });
+    for (size_t K = 1; K < Es.size(); ++K)
+      if (Es[K].Begin < Es[K - 1].End)
+        return "the edits at " + llvm::sys::path::filename(P).str() + ":" + lineOf(Texts[P], Es[K].Begin) +
+               " overlap";
+    std::string NT = Texts[P];
+    for (auto It = Es.rbegin(); It != Es.rend(); ++It)
+      NT.replace(It->Begin, It->End - It->Begin, It->NewText);
+    NewTexts[P] = std::move(NT);
+  }
+  return "";
+}
+
+Value Server::resolveRoutine(const Object &A, const std::string &URI, size_t Offset, const std::string &Op,
+                             const std::string &Unit) {
+  std::map<std::string, std::vector<TextEdit>> Edits;
+  std::map<std::string, std::string> NewTexts, Texts;
+  std::string Problem = routineEdits(URI, Offset, Op, Unit, Edits, NewTexts, Texts);
+  if (Problem.empty())
+    Problem = newErrorProblem(NewTexts, {}, Op == "move" ? "moving it" : "the change");
+  if (!Problem.empty()) {
+    RequestError = Problem;
+    return nullptr;
+  }
+  return withEdits(A, Edits, Texts);
+}
+
+Value Server::withEdits(const Object &A, const std::map<std::string, std::vector<TextEdit>> &Edits,
+                        std::map<std::string, std::string> &Texts) {
+  Object Changes;
+  for (auto &[Path, Es] : Edits) {
+    llvm::StringRef Text = Texts[Path];
+    Array L;
+    for (const TextEdit &Ed : Es) {
+      Position B = positionAt(Text, Ed.Begin, Encoding), E = positionAt(Text, Ed.End, Encoding);
+      L.push_back(Object{{"range", Object{{"start", Object{{"line", B.Line}, {"character", B.Character}}},
+                                          {"end", Object{{"line", E.Line}, {"character", E.Character}}}}},
+                         {"newText", Ed.NewText}});
+    }
+    Changes[pathToUri(Path)] = std::move(L);
+  }
+  Object R(A);
+  R["edit"] = Object{{"changes", std::move(Changes)}};
+  return R;
 }
 
 //===- Encapsulate field ---------------------------------------------------===//
