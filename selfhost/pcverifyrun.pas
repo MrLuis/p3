@@ -38,6 +38,7 @@ type
 
 var
   solver: string;
+  solverId: string;          { what an answer was given by, for the cache's keys }
   cvc5: boolean;
   seconds: longint;
   optSolver: string;
@@ -533,8 +534,8 @@ var
 begin
   listInit(keys);
   { two hashes of different seeds, of what is said so far }
-  h1 := feed(-3750763034362895579, solver);
-  h2 := feed(7809847782465536322, solver);
+  h1 := feed(-3750763034362895579, solverId);
+  h2 := feed(7809847782465536322, solverId);
   values := '';
   i := 0;
   while i < r^.lines.count do
@@ -794,6 +795,32 @@ begin
   report := true;
 end;
 
+{ The first line that the solver writes for --version ('' if it cannot run). }
+function solverVersion: string;
+var
+  args, lines: TPtrList;
+  outPath: string;
+  status: longint;
+  timedOut: boolean;
+begin
+  solverVersion := '';
+  if not sysIsExecutable(solver) then
+    exit;
+  outPath := sysTempFile('.ver');
+  listInit(args);
+  argAdd(args, solver);
+  argAdd(args, '--version');
+  status := execArgs(args, '', outPath, outPath, 20, timedOut);
+  if (status = 0) and not timedOut then
+  begin
+    listInit(lines);
+    splitLines(readText(outPath), lines);
+    if lines.count > 0 then
+      solverVersion := strAt(lines, 0);
+  end;
+  sysRemoveFile(outPath);
+end;
+
 { The solver the command line or the project's settings name, or the one
   found. False (reported) without one. }
 function findSolver(const s: TProjectSettings): boolean;
@@ -831,6 +858,14 @@ begin
   end;
   cvc5 := pos('cvc5', copy(solver, sysLastPathSep(solver) + 1,
                            length(solver))) > 0;
+  { a new solver at the same path may answer otherwise: the key has what it
+    says it is ('cache 1' is the version of the cache's files) }
+  solverId := '';
+  v := solverVersion;
+  if v <> '' then
+    solverId := solver + #10 + v + #10 + 'cache 1'
+  else
+    cacheDir := ''; { (the solver's version is not known: no answer is kept) }
   findSolver := true;
 end;
 

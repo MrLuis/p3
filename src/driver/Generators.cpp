@@ -452,6 +452,15 @@ uint64_t fnv(llvm::StringRef Data, uint64_t Seed = 14695981039346656037ull) {
   return H;
 }
 
+/// What the compiler is, for a key: its size and when it was written.
+std::string compilerIdentity(const std::string &Self) {
+  llvm::sys::fs::file_status St;
+  if (llvm::sys::fs::status(Self, St))
+    return Self;
+  return Self + ":" + std::to_string(St.getSize()) + ":" +
+         std::to_string(St.getLastModificationTime().time_since_epoch().count());
+}
+
 std::string hex16(uint64_t V) {
   static const char Digits[] = "0123456789abcdef";
   std::string S(16, '0');
@@ -465,6 +474,25 @@ bool readFileText(llvm::StringRef Path, std::string &Out) {
   if (!B)
     return false;
   Out = (*B)->getBuffer().str();
+  return true;
+}
+
+/// The hash of every file that the list in DepsPath names (path and bytes),
+/// from Seed. False if the list is missing or a file in it cannot be read.
+bool depsHash(llvm::StringRef DepsPath, uint64_t Seed, uint64_t &Out) {
+  std::string List;
+  if (!readFileText(DepsPath, List) || List.empty())
+    return false;
+  uint64_t H = Seed;
+  llvm::SmallVector<llvm::StringRef, 16> Lines;
+  llvm::StringRef(List).split(Lines, '\n', -1, /*KeepEmpty=*/false);
+  for (llvm::StringRef L : Lines) {
+    std::string Bytes;
+    if (!readFileText(L.rtrim('\r'), Bytes))
+      return false;
+    H = fnv(Bytes, fnv(L.rtrim('\r'), H));
+  }
+  Out = H;
   return true;
 }
 
@@ -660,7 +688,9 @@ bool Driver::runGenerators(bool ReadOnly) {
       llvm::sys::path::append(Exe, llvm::sys::path::stem(Path));
       G.Exe = hostExecutable(Exe);
     }
-    // The generator is built again when its source (or the -I directories)
+    // The generator is built again when its source, a file it read (the units
+    // it uses, the files it includes: the compiler wrote their names to
+    // NAME.deps when it built it), the -I directories or the compiler
     // changed; delete gen/.bin to force it.
     std::string SrcText;
     uint64_t BuildHash = 0;
@@ -668,11 +698,15 @@ bool Driver::runGenerators(bool ReadOnly) {
       BuildHash = fnv(SrcText);
       for (const std::string &D : Opts.IncludeDirs)
         BuildHash = fnv(D, BuildHash);
+      BuildHash = fnv(compilerIdentity(Self), BuildHash);
     }
-    std::string BuildStamp = G.Exe + ".stamp";
-    if (BuildHash && fs::exists(G.Exe) && stampIs(BuildStamp, hex16(BuildHash)))
+    std::string BuildStamp = G.Exe + ".stamp", DepsPath = G.Exe + ".deps";
+    uint64_t Current = 0;
+    if (BuildHash && depsHash(DepsPath, BuildHash, Current) && fs::exists(G.Exe) &&
+        stampIs(BuildStamp, hex16(Current)))
       continue;
-    std::vector<std::string> Args{Self, "--no-project", "--mode=objfpc"};
+    std::vector<std::string> Args{Self, "--no-project", "--mode=objfpc",
+                                  "--write-deps=" + DepsPath};
     for (const std::string &D : Opts.IncludeDirs)
       Args.push_back("-I" + D);
     llvm::StringRef GenDirOfSource = llvm::sys::path::parent_path(Path);
@@ -687,8 +721,8 @@ bool Driver::runGenerators(bool ReadOnly) {
     if (RC != 0)
       return Fail("generator '" + Path + "' failed to build" +
                   (Err.empty() ? "" : ": " + Err));
-    if (BuildHash)
-      writeText(BuildStamp, hex16(BuildHash));
+    if (BuildHash && depsHash(DepsPath, BuildHash, Current))
+      writeText(BuildStamp, hex16(Current));
   }
 
   // --- the project's sources: the input and the units it uses -------------

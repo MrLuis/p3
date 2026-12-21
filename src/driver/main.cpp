@@ -276,6 +276,11 @@ static cl::opt<bool> ReportChecks(
              "check the code still has, by file, line and column"),
     cl::cat(P3Category));
 
+static cl::opt<std::string> WriteDeps(
+    "write-deps", cl::Hidden,
+    cl::desc("After a successful compilation, write the files it read to <file>"),
+    cl::value_desc("file"), cl::cat(P3Category));
+
 static cl::opt<bool> NoCheckElision(
     "fno-check-elision", cl::Hidden,
     cl::desc("Emit every range and overflow check: no front-end proof, "
@@ -552,6 +557,7 @@ int main(int argc, char **argv) {
   Opts.InternalizeRuntime = !NoInternalizeRuntime;
   Opts.KeepUnused = KeepUnused;
   Opts.NoCheckElision = NoCheckElision;
+  Opts.WriteDeps = WriteDeps;
   Opts.ReportChecks = ReportChecks;
   Opts.CoverageFile = CoverageFile;
   Opts.ProfileBuild = ProfileBuild;

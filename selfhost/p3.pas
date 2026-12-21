@@ -33,6 +33,8 @@ var
   { --report-unsafe[=text|json] (verboseOff, verboseText, verboseJson) }
   reportUnsafeMode: longint;
   givenReportUnsafe: boolean;
+  { --write-deps=FILE (hidden): the files the compilation read }
+  writeDepsPath: string;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
   listBenchesFlag: boolean; { --list-benches, the same for p3 bench }
   profileBuild: string; { --profile-build (for p3 profile): where the path goes }
@@ -82,6 +84,8 @@ begin
   if reportUnsafeMode <> verboseOff then
     printUnsafeReport(reportUnsafeMode, ord(safeLevel), rangeChecksOn,
                       overflowChecksOn, optMemTracking);
+  if (status = 0) and (writeDepsPath <> '') then
+    writeDepsFile(writeDepsPath);
   sysExit(status);
 end;
 
@@ -249,13 +253,13 @@ const
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'report-unsafe', 'list-tests', 'list-benches', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
-  numValueOpts = 25;
+  numValueOpts = 26;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
     'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
-    'coverage-file', 'profile-build', 'report-unsafe-exclude');
+    'coverage-file', 'profile-build', 'report-unsafe-exclude', 'write-deps');
 
 function isFlag(const name: string): boolean;
 var
@@ -588,6 +592,7 @@ begin
   verboseMode := verboseOff;
   reportUnsafeMode := verboseOff;
   givenReportUnsafe := false;
+  writeDepsPath := '';
   listTestsFlag := false;
   listBenchesFlag := false;
   profileBuild := '';
@@ -777,6 +782,8 @@ begin
         usageError('--report-unsafe takes ''text'' or ''json'', not ''' + value + '''');
       givenReportUnsafe := true;
     end
+    else if name = 'write-deps' then
+      writeDepsPath := takeValue
     else if name = 'report-unsafe-exclude' then
       addReportExclude(takeValue)
     else if name = 'fwhole-program' then
@@ -1686,6 +1693,26 @@ end;
 
 {$I version.inc}
 
+var
+  runtimeIRHashText: string;
+
+{ A hash of the runtime's IR, which an optimized unit gets inlined from (read
+  once): the compiler's version string does not change with it. }
+function runtimeIRHash: string;
+var
+  data: PCharArray;
+  len: int64;
+begin
+  if runtimeIRHashText = '' then
+  begin
+    if readWhole(findRuntimeIR, data, len) then
+      runtimeIRHashText := hex16(fnvBytes(data, len, fnvSeed))
+    else
+      runtimeIRHashText := 'none';
+  end;
+  runtimeIRHash := runtimeIRHashText;
+end;
+
 { Everything but the sources that decides what an object is: the compiler,
   the language, the target and the code generation options. }
 function ifObjectFlags: string;
@@ -1720,6 +1747,10 @@ begin
        ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused) +
        ';noelide=' + ifBoolDigit(irNoCheckElision);
   r := r + ';memtracking=' + IntToStr(optMemTracking);
+  r := r + ';inlinert=' + ifBoolDigit(not runtimeInliningOff) + ';internalize=' +
+       ifBoolDigit(not runtimeInternalizingOff);
+  if (optLevel > 0) and not runtimeInliningOff then { (only an optimized unit is inlined) }
+    r := r + ';rt=' + runtimeIRHash;
   if irFramePointers then
     r := r + ';fp';
   r := r + ';profile=,;defines=';
@@ -2211,6 +2242,10 @@ begin
     listAdd(args, intern('-fkeep-unused'));
   if irNoCheckElision then
     listAdd(args, intern('-fno-check-elision'));
+  if runtimeInliningOff then
+    listAdd(args, intern('-fno-inline-runtime'));
+  if runtimeInternalizingOff then
+    listAdd(args, intern('-fno-internalize-runtime'));
   if llReportChecks then
     listAdd(args, intern('--report-checks'));
   if werror then

@@ -60,6 +60,10 @@ struct Solver {
   std::string Path;
   bool Cvc5 = false;
   unsigned Seconds = 5;
+  /// What an answer was given by: the solver's path, what `--version` says
+  /// and the version of the cache's files. Empty when the version cannot be
+  /// read: no answer is kept or trusted then.
+  std::string Id;
 
   /// The lines the solver wrote for Script; false if it could not run.
   bool run(const std::string &Script, std::vector<std::string> &Lines) const {
@@ -319,7 +323,7 @@ bool report(const std::vector<verify::Routine> &Routines,
     std::optional<Script> Sc;
     size_t Missing = 0;
     if (Count) {
-      Sc.emplace(R, S.Path);
+      Sc.emplace(R, S.Id);
       for (size_t I = 0; I < Count && I < Sc->Checks.size(); ++I) {
         Cached[I] = C.load(Sc->Checks[I].Key, Answers[I], Replies[I]);
         Missing += !Cached[I];
@@ -440,6 +444,23 @@ bool report(const std::vector<verify::Routine> &Routines,
   return true;
 }
 
+/// The first line `Path --version` writes (empty if it cannot be run).
+std::string solverVersion(const std::string &Path) {
+  llvm::SmallString<128> Out;
+  if (llvm::sys::fs::createTemporaryFile("p3verify", "ver", Out))
+    return "";
+  std::vector<llvm::StringRef> Args{Path, "--version"};
+  std::optional<llvm::StringRef> Redirects[] = {
+      std::nullopt, llvm::StringRef(Out), llvm::StringRef(Out)};
+  std::string Version;
+  int RC = llvm::sys::ExecuteAndWait(Path, Args, std::nullopt, Redirects, 20);
+  if (RC == 0)
+    if (auto Buf = llvm::MemoryBuffer::getFile(Out))
+      Version = (*Buf)->getBuffer().split('\n').first.rtrim('\r').str();
+  llvm::sys::fs::remove(Out);
+  return Version;
+}
+
 /// The solver Opts name, or the one found. False (reported) without one.
 bool findSolver(const CompilerOptions &Opts, Solver &S) {
   S.Seconds = Opts.VerifySeconds ? Opts.VerifySeconds : 5;
@@ -459,6 +480,11 @@ bool findSolver(const CompilerOptions &Opts, Solver &S) {
     return false;
   }
   S.Cvc5 = llvm::sys::path::filename(S.Path).contains("cvc5");
+  // (a new solver at the same path may answer otherwise: the key has what it
+  // says it is; "1" is the version of the cache's files)
+  std::string Version = solverVersion(S.Path);
+  if (!Version.empty())
+    S.Id = S.Path + "\n" + Version + "\ncache 1";
   return true;
 }
 
@@ -533,8 +559,11 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     bool Usable = true;
     D.setVerifyCallback([&](const std::vector<verify::Routine> &Routines) {
       Solver S; // (as the command line and the project file say)
-      Usable = findSolver(D.getOptions(), S) &&
-               report(Routines, File, S, C, T, Assumed);
+      Cache Use = C;
+      Usable = findSolver(D.getOptions(), S);
+      if (S.Id.empty())
+        Use.Dir.clear(); // (the solver's version is not known)
+      Usable = Usable && report(Routines, File, S, Use, T, Assumed);
     });
     if (D.run() != 0)
       OK = false;

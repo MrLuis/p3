@@ -1,0 +1,36 @@
+; An object is current only for the options it was built with (R8 of
+; localdocs/todo.md): -fno-inline-runtime and -fno-internalize-runtime change
+; the object of a unit from -O1, so a build that changes them compiles the
+; units again, and passes them on to the units' builds.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/incremental/. %t/
+; RUN: %p3 --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck --check-prefix=RUN1 %s
+; Nothing changed: the objects are left as they are.
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: python3 %t/stamp.py old %t/d.o
+; RUN: %p3 --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py same %t/a.o
+; RUN: python3 %t/stamp.py same %t/d.o
+; The runtime is not inlined: the units are built again.
+; RUN: %p3 --mode=objfpc -I %t -O2 -fno-inline-runtime -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN: python3 %t/stamp.py new %t/d.o
+; RUN: %t/main | FileCheck --check-prefix=RUN1 %s
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: %p3 --mode=objfpc -I %t -O2 -fno-inline-runtime -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py same %t/a.o
+; The inlined functions are not internalized: again.
+; RUN: %p3 --mode=objfpc -I %t -O2 -fno-inline-runtime -fno-internalize-runtime -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN: %t/main | FileCheck --check-prefix=RUN1 %s
+; The runtime's IR that an optimized unit is inlined from changes (with the
+; same compiler version): the units are built again.
+; RUN: cp %p3-runtime-ir %t/rt.ll
+; RUN: env P3_RUNTIME_IR=%t/rt.ll %p3 --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: env P3_RUNTIME_IR=%t/rt.ll %p3 --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py same %t/a.o
+; RUN: echo '; changed' >> %t/rt.ll
+; RUN: env P3_RUNTIME_IR=%t/rt.ll %p3 --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN1: 20 17
