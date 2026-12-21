@@ -83,6 +83,10 @@
       "description": "Report on the compilation (--verbose): files, lines, warnings, and where unsafe/unchecked regions are. true or \"text\": as text; \"json\": as JSON.",
       "enum": [true, false, "text", "json"]
     },
+    "reportUnsafe": {
+      "description": "Report what the build relied on (--report-unsafe): unsafe and unchecked regions, escape-hatch constructs, external declarations, {$R-} and {$Q-}. true or \"text\": as text; \"json\": as JSON.",
+      "enum": [true, false, "text", "json"]
+    },
     "separateUnits": {
       "type": "boolean",
       "description": "Compile each unit to its own object file."
@@ -303,6 +307,10 @@
           },
           "verbose": {
             "description": "Report on the compilation (--verbose): true or \"text\", or \"json\".",
+            "enum": [true, false, "text", "json"]
+          },
+          "reportUnsafe": {
+            "description": "Report what the build relied on (--report-unsafe): true or \"text\", or \"json\".",
             "enum": [true, false, "text", "json"]
           },
           "separateUnits": {

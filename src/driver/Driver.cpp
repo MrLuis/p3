@@ -1042,6 +1042,8 @@ const char *markName(SafetyMark::Kind K) {
   case SafetyMark::External: return "external declaration";
   case SafetyMark::RangeOff: return "range checks off ({$R-})";
   case SafetyMark::OverflowOff: return "overflow checks off ({$Q-})";
+  case SafetyMark::PointerMathUnchecked: return "unchecked pointer arithmetic ({$pointermath unchecked})";
+  case SafetyMark::MemTrackingOff: return "allocation tracking off ({$memtracking off})";
   }
   return "";
 }
@@ -1057,6 +1059,8 @@ const char *reliedGroup(SafetyMark::Kind K) {
   case SafetyMark::External: return "external";
   case SafetyMark::RangeOff: return "range-off";
   case SafetyMark::OverflowOff: return "overflow-off";
+  case SafetyMark::PointerMathUnchecked: return "pointermath-unchecked";
+  case SafetyMark::MemTrackingOff: return "memtracking-off";
   default: return nullptr;
   }
 }
@@ -1185,7 +1189,22 @@ void Driver::printUnsafeReport() {
           llvm::StringRef(M.Detail).starts_with("external "))
         continue;
       PresumedLoc P = SM.getPresumedLoc(M.Loc);
-      if (P.isValid())
+      if (!P.isValid())
+        continue;
+      // (left out: a file whose path starts with an --report-unsafe-exclude
+      // text, or has it after a '/')
+      // (a backslash is a slash, for Windows paths)
+      bool Excluded = false;
+      std::string Path = P.Filename.str();
+      std::replace(Path.begin(), Path.end(), '\\', '/');
+      for (std::string X : Opts.ReportUnsafeExclude) {
+        std::replace(X.begin(), X.end(), '\\', '/');
+        if (!X.empty() &&
+            (llvm::StringRef(Path).starts_with(X) ||
+             llvm::StringRef(Path).contains(llvm::StringRef("/" + X))))
+          Excluded = true;
+      }
+      if (!Excluded)
         Es.push_back({M.K, P.Filename.str(), M.Detail, P.Line, P.Column});
     }
     std::sort(Es.begin(), Es.end(), [](const Entry &A, const Entry &B) {
@@ -1193,8 +1212,10 @@ void Driver::printUnsafeReport() {
              std::tie(B.Path, B.Line, B.Column, B.K);
     });
   }
-  static const char *Groups[] = {"unsafe",   "unchecked", "escape",
-                                 "external", "range-off", "overflow-off"};
+  static const char *Groups[] = {"unsafe",    "unchecked",
+                                 "escape",    "external",
+                                 "range-off", "overflow-off",
+                                 "pointermath-unchecked", "memtracking-off"};
   auto Count = [&](const char *G) {
     unsigned N = 0;
     for (const Entry &E : Es)
@@ -1204,6 +1225,12 @@ void Driver::printUnsafeReport() {
   const char *Safe = Opts.Safe == SafeLevel::Standard  ? "standard"
                      : Opts.Safe == SafeLevel::Checked ? "checked"
                                                        : "verified";
+  const char *Track = !Opts.MemTracking ? "auto"
+                      : *Opts.MemTracking == CompilerOptions::MemTrackingMode::On
+                          ? "on"
+                      : *Opts.MemTracking == CompilerOptions::MemTrackingMode::Off
+                          ? "off"
+                          : "auto";
   llvm::raw_ostream &OS = llvm::errs();
   if (Opts.ReportUnsafe == CompilerOptions::VerboseMode::Json) {
     llvm::json::Array Arr;
@@ -1226,6 +1253,7 @@ void Driver::printUnsafeReport() {
       Totals[G] = Count(G);
     Totals["all"] = Es.size();
     llvm::json::Object Options{{"safe", Safe},
+                               {"memtracking", Track},
                                {"rangeChecks", Opts.RangeChecks},
                                {"overflowChecks", Opts.OverflowChecks}};
     llvm::json::Object Root{{"p3UnsafeReport", 1},
@@ -1238,7 +1266,8 @@ void Driver::printUnsafeReport() {
   OS << "p3: unsafe report: " << Es.size()
      << (Es.size() == 1 ? " entry" : " entries") << " (safe=" << Safe
      << ", range checks " << (Opts.RangeChecks ? "on" : "off")
-     << ", overflow checks " << (Opts.OverflowChecks ? "on" : "off") << ")\n";
+     << ", overflow checks " << (Opts.OverflowChecks ? "on" : "off")
+     << ", memtracking " << Track << ")\n";
   for (const Entry &E : Es) {
     OS << "p3:   " << E.Path << ":" << E.Line << ":" << E.Column << ": "
        << reliedGroup(E.K) << ": "
@@ -1247,7 +1276,7 @@ void Driver::printUnsafeReport() {
   }
   OS << "p3: totals:";
   for (const char *G : Groups)
-    OS << " " << G << " " << Count(G) << (G == Groups[5] ? "" : ",");
+    OS << " " << G << " " << Count(G) << (G == Groups[7] ? "" : ",");
   OS << "\n";
 }
 

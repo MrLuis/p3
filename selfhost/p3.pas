@@ -32,6 +32,7 @@ var
   verboseMode: longint;
   { --report-unsafe[=text|json] (verboseOff, verboseText, verboseJson) }
   reportUnsafeMode: longint;
+  givenReportUnsafe: boolean;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
   listBenchesFlag: boolean; { --list-benches, the same for p3 bench }
   profileBuild: string; { --profile-build (for p3 profile): where the path goes }
@@ -80,7 +81,7 @@ begin
     printReport(verboseMode, status, sysClockMillis - startMillis);
   if reportUnsafeMode <> verboseOff then
     printUnsafeReport(reportUnsafeMode, ord(safeLevel), rangeChecksOn,
-                      overflowChecksOn);
+                      overflowChecksOn, optMemTracking);
   sysExit(status);
 end;
 
@@ -225,6 +226,7 @@ begin
   helpLine('  -o <file>                    - Write output to <file>');
   helpLine('  --project=<file>             - Read project settings from <file> (default: the first p3.json in the input file''s directory or its parents)');
   helpLine('  --report-checks              - After optimization, list each range, overflow and division check the code still has, by file, line and column');
+  helpLine('  --report-unsafe-exclude=<path> - Leave out of --report-unsafe the files whose path starts with <path>, or has it after a slash (repeatable)');
   helpLine('  --report-unsafe[=<text|json>] - Report what the build relied on: unsafe and unchecked regions, escape-hatch constructs outside unsafe, external declarations, {$R-} and {$Q-}');
   helpLine('  --safe=<value>               - Memory safety level:');
   helpLine('    =standard                  -   Standard language rules (default)');
@@ -247,13 +249,13 @@ const
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'report-unsafe', 'list-tests', 'list-benches', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
-  numValueOpts = 24;
+  numValueOpts = 25;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
     'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
-    'coverage-file', 'profile-build');
+    'coverage-file', 'profile-build', 'report-unsafe-exclude');
 
 function isFlag(const name: string): boolean;
 var
@@ -420,6 +422,8 @@ begin
   debugInfo := debugInfo or s.debug;
   if s.hasVerbose and not givenVerbose then
     verboseMode := s.verbose;
+  if s.hasReportUnsafe and not givenReportUnsafe then
+    reportUnsafeMode := s.reportUnsafe;
   separateUnits := separateUnits or s.separateUnits;
   incremental := incremental or s.incremental;
   if s.wholeProgram then
@@ -583,6 +587,7 @@ begin
   codeView := false;
   verboseMode := verboseOff;
   reportUnsafeMode := verboseOff;
+  givenReportUnsafe := false;
   listTestsFlag := false;
   listBenchesFlag := false;
   profileBuild := '';
@@ -770,7 +775,10 @@ begin
         reportUnsafeMode := verboseJson
       else
         usageError('--report-unsafe takes ''text'' or ''json'', not ''' + value + '''');
+      givenReportUnsafe := true;
     end
+    else if name = 'report-unsafe-exclude' then
+      addReportExclude(takeValue)
     else if name = 'fwhole-program' then
       enableWholeProgram
     else if name = 'fkeep-unused' then

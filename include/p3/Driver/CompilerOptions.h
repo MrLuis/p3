@@ -56,6 +56,10 @@ struct CompilerOptions {
   /// escape-hatch constructs, external declarations, {$R-}/{$Q-}), as text
   /// or JSON, on the standard error.
   VerboseMode ReportUnsafe = VerboseMode::Off;
+  bool GivenReportUnsafe = false; ///< on the command line (over the project file)
+  /// --report-unsafe-exclude: files whose path starts with one of these, or
+  /// has it after a '/', are left out of the report.
+  std::vector<std::string> ReportUnsafeExclude;
   std::string TargetTriple; ///< empty = host
   /// -mcpu / -mattr (and the project file's "cpu"): the target CPU and
   /// features passed to LLVM; "native" at -mcpu means the host CPU.

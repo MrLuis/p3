@@ -185,11 +185,14 @@ const
   smkCheckedExpr = 5;
   { only for --report-unsafe (what a build relied on): an escape-hatch
     construct used outside unsafe (its text says which), an external
-    declaration, and a range or overflow switch turned off }
+    declaration, a range or overflow switch turned off, unchecked pointer
+    arithmetic and allocation tracking turned off }
   smkEscape = 6;
   smkExternal = 7;
   smkRangeOff = 8;
   smkOverflowOff = 9;
+  smkPointerMathUnchecked = 10;
+  smkMemTrackingOff = 11;
 
 procedure addSafetyMark(kind: longint; loc: TLoc);
 procedure addSafetyMarkText(kind: longint; loc: TLoc; const text: string);
@@ -1961,7 +1964,10 @@ begin
   begin
     arg := lowerStr(copyChars(lx, b, e));
     if arg = 'unchecked' then
-      addDirectiveState(lx, locOf(lx, start), swPointerMath, 1)
+    begin
+      addDirectiveState(lx, locOf(lx, start), swPointerMath, 1);
+      addSafetyMark(smkPointerMathUnchecked, locOf(lx, start));
+    end
     else if arg = 'checked' then
       addDirectiveState(lx, locOf(lx, start), swPointerMath, 2)
     else if arg = 'off' then
@@ -1981,7 +1987,10 @@ begin
     if arg = 'on' then
       addDirectiveState(lx, locOf(lx, start), swMemTracking, 1)
     else if arg = 'off' then
-      addDirectiveState(lx, locOf(lx, start), swMemTracking, 0)
+    begin
+      addDirectiveState(lx, locOf(lx, start), swMemTracking, 0);
+      addSafetyMark(smkMemTrackingOff, locOf(lx, start));
+    end
     else if arg = 'default' then
       addDirectiveState(lx, locOf(lx, start), swMemTracking, -1)
     else

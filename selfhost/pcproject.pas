@@ -30,6 +30,9 @@ type
     { "verbose": 0 off, 1 text (true or "text"), 2 json; hasVerbose: given }
     hasVerbose: boolean;
     verbose: longint;
+    { "reportUnsafe": as "verbose" }
+    hasReportUnsafe: boolean;
+    reportUnsafe: longint;
     { flags, false when absent }
     debug, separateUnits, wholeProgram, incremental, warningsAsErrors, warnUnsafe: boolean;
     { "debugFormat": "codeview" (true) or "dwarf" (false); hasDebugFormat: given }
@@ -793,6 +796,23 @@ begin
         bad(v, where + n, 'true, false, "text" or "json"');
       end;
     end
+    else if n = 'reportUnsafe' then
+    begin
+      s.hasReportUnsafe := true;
+      if (v^.kind = jBool) and v^.bool then
+        s.reportUnsafe := 1
+      else if (v^.kind = jBool) then
+        s.reportUnsafe := 0
+      else if (v^.kind = jString) and (v^.text = 'text') then
+        s.reportUnsafe := 1
+      else if (v^.kind = jString) and (v^.text = 'json') then
+        s.reportUnsafe := 2
+      else
+      begin
+        s.hasReportUnsafe := false;
+        bad(v, where + n, 'true, false, "text" or "json"');
+      end;
+    end
     else if n = 'separateUnits' then
       getBool(v, where + n, s.separateUnits)
     else if n = 'wholeProgram' then
@@ -1083,6 +1103,8 @@ begin
   s.codeView := false;
   s.hasVerbose := false;
   s.verbose := 0;
+  s.hasReportUnsafe := false;
+  s.reportUnsafe := 0;
   s.separateUnits := false;
   s.wholeProgram := false;
   s.incremental := false;
