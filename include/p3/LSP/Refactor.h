@@ -119,6 +119,14 @@ struct Extraction {
 };
 std::optional<Extraction> extractProcedure(llvm::StringRef Text, size_t Begin, size_t End, std::string &Why);
 
+/// Extract variable: the expression in [Begin, End) as `var Value := …;`
+/// before its statement, which then uses Value. Or Why not.
+std::optional<Extraction> extractVariable(llvm::StringRef Text, size_t Begin, size_t End, std::string &Why);
+/// Inline variable: the variable whose name is declared at Decl and used
+/// at Refs (all its uses in Text) replaced by its one value. Or Why not.
+std::optional<Extraction> inlineVariable(llvm::StringRef Text, size_t Decl, const std::vector<size_t> &Refs,
+                                         std::string &Why);
+
 /// Whether a unit (its text) has an initialization or finalization section.
 bool hasInitialization(llvm::StringRef UnitText);
 

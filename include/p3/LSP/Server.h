@@ -147,8 +147,13 @@ class Server {
   std::string signatureEdits(const SignatureChange &C, std::map<std::string, std::vector<TextEdit>> &Edits,
                              std::map<std::string, std::string> &NewTexts);
   json::Value resolveCodeAction(const llvm::json::Object &A);
+  /// Extract procedure ("procedure") or variable ("variable") from
+  /// [Begin, End), inline the variable at Begin ("inline"): the action with
+  /// its edit, or a RequestError.
   json::Value resolveExtraction(const llvm::json::Object &A, const std::string &URI, size_t Begin,
-                                size_t End);
+                                size_t End, const std::string &Op);
+  /// Inline variable: the variable at Offset of the document.
+  std::optional<Extraction> inlineAt(const std::string &URI, size_t Offset, std::string &Why);
   bool ResolveEdits = false; ///< the client resolves a code action's edit
   json::Value references(const llvm::json::Object &P);
   json::Value documentHighlight(const llvm::json::Object &P);

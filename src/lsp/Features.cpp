@@ -691,12 +691,21 @@ Value Server::codeActions(const Object &P) {
     size_t B = offsetAt(Text, posOf(Rg->getObject("start")), Encoding),
            E = offsetAt(Text, posOf(Rg->getObject("end")), Encoding);
     std::string Why;
-    if (B < E && extractProcedure(Text, B, E, Why))
-      R.push_back(Object{{"title", "Extract procedure"},
-                         {"kind", "refactor.extract"},
+    auto offer = [&](const std::string &Title, const char *Kind, const char *Op, size_t OB, size_t OE) {
+      R.push_back(Object{{"title", Title},
+                         {"kind", Kind},
                          {"data", Object{{"uri", URI},
-                                         {"offset", static_cast<int64_t>(B)},
-                                         {"end", static_cast<int64_t>(E)}}}});
+                                         {"op", Op},
+                                         {"offset", static_cast<int64_t>(OB)},
+                                         {"end", static_cast<int64_t>(OE)}}}});
+    };
+    if (B < E && extractProcedure(Text, B, E, Why))
+      offer("Extract procedure", "refactor.extract", "procedure", B, E);
+    if (B < E && extractVariable(Text, B, E, Why))
+      offer("Extract variable", "refactor.extract", "variable", B, E);
+    if (B == E)
+      if (auto X = inlineAt(URI, B, Why))
+        offer("Inline variable '" + X->Name + "'", "refactor.inline", "inline", B, B);
   }
   // what the client asked for (context.only): a kind or its subkinds
   if (const llvm::json::Array *Only = Ctx->getArray("only")) {

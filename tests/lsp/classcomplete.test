@@ -7,7 +7,7 @@
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/classcomplete/. %t
 ; RUN: %lsp-session %t %S/Inputs/classcomplete.transcript --debounce-ms=20 > %t.out
 ; RUN: FileCheck %s < %t.out
-; CHECK: "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source.organizeImports"], "resolveProvider": true}
+; CHECK: "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.organizeImports"], "resolveProvider": true}
 ;
 ; From the class: TFoo.Extra declared at the end of the class; after the last
 ; body, Baz, Run (an override; TBase.Run is abstract), Create, Make without
