@@ -1,0 +1,112 @@
+; A generator is built again when a unit it uses changes, not only when its own
+; source does (R8 of localdocs/todo.md: a cache is keyed on everything it
+; depends on). The output kept for the same model is not trusted either when
+; the generator that wrote it has changed.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: cd %t && %p3-project && ./demo | FileCheck --check-prefix=ONE %s
+; ONE: tag one
+;
+; The unit the generator uses changes: its output changes.
+; RUN: cd %t && cp two.inc tagtext.pas && %p3-project && ./demo | FileCheck --check-prefix=TWO %s
+; TWO: tag two
+;
+; A unit that unit uses, one level down.
+; RUN: cd %t && cp deep-one.inc tagtext.pas && cp deeptext-one.inc deeptext.pas && %p3-project && ./demo | FileCheck --check-prefix=DONE %s
+; RUN: cd %t && cp deeptext-two.inc deeptext.pas && %p3-project && ./demo | FileCheck --check-prefix=DTWO %s
+; DONE: tag deep-one
+; DTWO: tag deep-two
+
+;--- p3.json
+{ "mode": "objfpc", "main": "demo.pas", "output": "demo", "generators": ["tagger.pas"] }
+
+;--- tagger.pas
+generator TagGenerator for Serializable;
+uses p3gen, tagtext;
+
+procedure Generate(const T: TTypeModel; W: TSourceWriter);
+begin
+  W.Member('function Tag: string;');
+  W.Line('function ' + T.Name + '.Tag: string;');
+  W.Line('begin');
+  W.Line('  Result := ''' + TagText + ''';');
+  W.Line('end;');
+end;
+
+begin
+  RunGenerator(@Generate);
+end.
+
+;--- tagtext.pas
+unit tagtext;
+interface
+const
+  TagText = 'tag one';
+implementation
+end.
+
+;--- two.inc
+unit tagtext;
+interface
+const
+  TagText = 'tag two';
+implementation
+end.
+
+;--- deep-one.inc
+unit tagtext;
+interface
+uses deeptext;
+function TagTextF: string;
+const
+  TagText = DeepText;
+implementation
+function TagTextF: string;
+begin
+  Result := DeepText;
+end;
+end.
+
+;--- deeptext-one.inc
+unit deeptext;
+interface
+const
+  DeepText = 'tag deep-one';
+implementation
+end.
+
+;--- deeptext-two.inc
+unit deeptext;
+interface
+const
+  DeepText = 'tag deep-two';
+implementation
+end.
+
+;--- deeptext.pas
+unit deeptext;
+interface
+const
+  DeepText = 'x';
+implementation
+end.
+
+;--- demo.pas
+program demo;
+uses rec;
+var
+  R: TRec;
+begin
+  WriteLn(R.Tag);
+end.
+
+;--- rec.pas
+unit rec;
+{$modeswitch advancedrecords}
+interface
+type
+  [Serializable]
+  TRec = partial record
+    Id: Integer;
+  end;
+implementation
+end.

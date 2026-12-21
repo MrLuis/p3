@@ -78,6 +78,12 @@ function hex16(h: int64): string;
 function stampIs(const path, value: string): boolean;
 procedure writeStamp(const path, value: string);
 function stem(const path: string): string;
+{ The hash of every file that the list in depsPath names (path and bytes),
+  from seed. False if the list is missing or a file in it cannot be read. }
+function depsHash(const depsPath: string; seed: int64; var h: int64): boolean;
+{ --write-deps: writes to path the files the compilation read, absolute, once
+  each, one on each line. }
+procedure writeDepsFile(const path: string);
 function generatedFileBase(const path: string): string;
 
 implementation
@@ -720,6 +726,69 @@ begin
   bufFree(b);
 end;
 
+function depsHash(const depsPath: string; seed: int64; var h: int64): boolean;
+var
+  data, fdata: PCharArray;
+  len, flen: int64;
+  i, start: int64;
+  line: string;
+  c: char;
+begin
+  depsHash := false;
+  if not readWhole(depsPath, data, len) or (len = 0) then
+    exit;
+  h := seed;
+  start := 0;
+  for i := 0 to len do
+    if (i = len) or (data^[i] = #10) then
+    begin
+      line := '';
+      while start < i do
+      begin
+        c := data^[start];
+        if c <> #13 then
+          line := line + c;
+        start := start + 1;
+      end;
+      start := i + 1;
+      if line = '' then
+        continue;
+      if not readWhole(line, fdata, flen) then
+        exit;
+      h := fnvBytes(fdata, flen, fnvString(line, h));
+    end;
+  depsHash := true;
+end;
+
+procedure writeDepsFile(const path: string);
+var
+  b: TBuf;
+  names: TPtrList;
+  i, j: longint;
+  n: string;
+  dup: boolean;
+begin
+  listInit(names);
+  bufInit(b);
+  for i := 1 to smNumFiles do
+  begin
+    n := smFileName(i);
+    if (n = '') or not sysFileExists(n) then
+      continue;
+    n := absPath(n);
+    dup := false;
+    for j := 0 to names.count - 1 do
+      if nameStr(PName(listGet(names, j))) = n then
+        dup := true;
+    if dup then
+      continue;
+    listAdd(names, intern(n));
+    bufAdd(b, n + #10);
+  end;
+  writeBuf(path, b);
+  bufFree(b);
+end;
+
 { --- The files read --- }
 
 type
@@ -1042,7 +1111,8 @@ var
   sp: PSplice;
   srcData: PCharArray;
   srcLen, a, b2: int64;
-  buildHash, runHash: int64;
+  buildHash, runHash, curHash: int64;
+  depsPath: string;
   haveHash: boolean;
   exeData: PCharArray;
   exeLen: int64;
@@ -1133,8 +1203,10 @@ begin
     else
       gi^.exe := sysHostExecutable(pathJoin(binDir, stem(p)));
     listAdd(gens, gi);
-    { the generator is built again when its source (or the -I directories)
-      changed; delete gen/.bin to force it }
+    { the generator is built again when its source, a file it read (the units
+      it uses, the files it includes: the compiler wrote their names to
+      NAME.deps when it built it), the -I directories or the compiler changed;
+      delete gen/.bin to force it }
     haveHash := readWhole(p, srcData, srcLen);
     buildHash := 0;
     if haveHash then
@@ -1142,15 +1214,19 @@ begin
       buildHash := fnvBytes(srcData, srcLen, fnvSeed);
       for j := 0 to includeDirs.count - 1 do
         buildHash := fnvString(nameStr(PName(listGet(includeDirs, j))), buildHash);
+      if readWhole(self, exeData, exeLen) then
+        buildHash := fnvBytes(exeData, exeLen, buildHash);
     end;
     buildStamp := gi^.exe + '.stamp';
-    if haveHash and sysFileExists(gi^.exe) and
-       stampIs(buildStamp, hex16(buildHash)) then
+    depsPath := gi^.exe + '.deps';
+    if haveHash and depsHash(depsPath, buildHash, curHash) and
+       sysFileExists(gi^.exe) and stampIs(buildStamp, hex16(curHash)) then
       continue;
     listInit(args);
     argAdd(args, self);
     argAdd(args, '--no-project');
     argAdd(args, '--mode=objfpc');
+    argAdd(args, '--write-deps=' + depsPath);
     for j := 0 to includeDirs.count - 1 do
       argAdd(args, '-I' + nameStr(PName(listGet(includeDirs, j))));
     if pathDirName(p) = '' then
@@ -1168,8 +1244,8 @@ begin
       diagError(noLoc, 'generator ''' + p + ''' failed to build');
       exit;
     end;
-    if haveHash then
-      writeStamp(buildStamp, hex16(buildHash));
+    if haveHash and depsHash(depsPath, buildHash, curHash) then
+      writeStamp(buildStamp, hex16(curHash));
   end;
 
   { --- the project's sources: the input and the units it uses --- }

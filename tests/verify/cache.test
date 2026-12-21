@@ -20,6 +20,23 @@
 ; RUN: grep -c run %t/log | FileCheck %s --check-prefix=FOUR
 ; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --no-cache --solver=%t/z3-logged %t/u.pas | FileCheck %s --check-prefix=CHANGED
 ; RUN: grep -c run %t/log | FileCheck %s --check-prefix=SIX
+; (the solver at the same path says it is another version: its answers are not
+; trusted, so everything is asked again; and then kept under the new version)
+; RUN: rm -rf %t/cache %t/log && cp %t/a.pas %t/u.pas
+; RUN: env TAG=one P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > /dev/null
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=THREE
+; RUN: env TAG=one P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > /dev/null
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=THREE
+; RUN: env TAG=two P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > /dev/null
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=SIX
+; RUN: env TAG=two P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > /dev/null
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=SIX
+; (a solver that does not say its version: nothing is kept)
+; RUN: rm -rf %t/cache %t/log
+; RUN: env TAG=none P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > /dev/null
+; RUN: env TAG=none P3_CACHE_DIR=%t/cache LOG=%t/log not %p3-project verify --solver=%t/z3-logged %t/u.pas > /dev/null
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=SIX
+; RUN: test ! -d %t/cache
 
 ; CHECK: u.pas:2: proved   Half (2 checks)
 ; CHECK: u.pas:11:1: failed   Twice: ensures (line 7)
@@ -35,6 +52,11 @@
 
 ;--- z3-logged
 #!/bin/sh
+if [ "$1" = "--version" ]; then
+  [ "${TAG:-}" = none ] && exit 1
+  echo "z3-logged ${TAG:-}"
+  exec z3 --version
+fi
 echo run >> "$LOG"
 exec z3 "$@"
 ;--- a.pas

@@ -52,6 +52,12 @@ procedure disableRuntimeInlining;
   become the module's own internal copies (Backend.cpp's
   internalizeFunctions) unless this is called. }
 procedure disableRuntimeInternalizing;
+{ The runtime's LLVM IR: $P3_RUNTIME_IR, else pascal/libpascalrt.ll next to
+  the runtime library. It need not exist. }
+function findRuntimeIR: string;
+{ Were they called? (the options that make an object, for its stamp) }
+function runtimeInliningOff: boolean;
+function runtimeInternalizingOff: boolean;
 { -fwhole-program: with separately compiled units, from -O1, link their IR
   as the program's own code instead of their objects (Driver.cpp's
   wholeProgramIRs, Backend.cpp's linkUnitIRWhole). }
@@ -100,6 +106,16 @@ end;
 procedure disableRuntimeInternalizing;
 begin
   noInternalizeRuntime := true;
+end;
+
+function runtimeInliningOff: boolean;
+begin
+  runtimeInliningOff := noInlineRuntime;
+end;
+
+function runtimeInternalizingOff: boolean;
+begin
+  runtimeInternalizingOff := noInternalizeRuntime;
 end;
 
 var

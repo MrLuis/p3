@@ -60,6 +60,9 @@ struct CompilerOptions {
   /// --report-unsafe-exclude: files whose path starts with one of these, or
   /// has it after a '/', are left out of the report.
   std::vector<std::string> ReportUnsafeExclude;
+  /// --write-deps=FILE: after a successful compilation, the absolute path of
+  /// every file it read, one on each line (a generator's build is keyed on them).
+  std::string WriteDeps;
   std::string TargetTriple; ///< empty = host
   /// -mcpu / -mattr (and the project file's "cpu"): the target CPU and
   /// features passed to LLVM; "native" at -mcpu means the host CPU.

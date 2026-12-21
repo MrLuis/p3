@@ -440,6 +440,18 @@ bool stampable(llvm::StringRef Source) {
   return true;
 }
 
+/// A hash of the runtime's IR, which an optimized unit gets inlined from
+/// (read once): the compiler's version string does not change with it.
+std::string runtimeIRHash() {
+  static const std::string H = [] {
+    std::string Bytes;
+    if (!readFileBytes(findRuntimeIR(), Bytes))
+      return std::string("none");
+    return hashHex(interfaceHash(Bytes));
+  }();
+  return H;
+}
+
 /// Everything but the sources that decides what an object is: the compiler,
 /// the language, the target and the code generation options.
 std::string objectFlags(const CompilerOptions &O) {
@@ -464,6 +476,10 @@ std::string objectFlags(const CompilerOptions &O) {
   F += ";memtracking=" +
        std::to_string(static_cast<int>(O.MemTracking.value_or(
            CompilerOptions::MemTrackingMode::Auto)));
+  F += ";inlinert=" + std::to_string(O.InlineRuntime) +
+       ";internalize=" + std::to_string(O.InternalizeRuntime);
+  if (O.InlineRuntime && O.OptLevel > 0) // (only an optimized unit is inlined)
+    F += ";rt=" + runtimeIRHash();
   if (O.FramePointers)
     F += ";fp";
   F += ";profile=" + O.ProfileInstrGenerate + "," + O.ProfileInstrUse;
@@ -648,6 +664,10 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fkeep-unused");
   if (O.NoCheckElision)
     A.push_back("-fno-check-elision");
+  if (!O.InlineRuntime)
+    A.push_back("-fno-inline-runtime");
+  if (!O.InternalizeRuntime)
+    A.push_back("-fno-internalize-runtime");
   if (O.ReportChecks)
     A.push_back("--report-checks");
   if (O.WarningsAsErrors)
@@ -922,6 +942,8 @@ int Driver::run() {
                              .count());
   if (Opts.ReportUnsafe != CompilerOptions::VerboseMode::Off)
     printUnsafeReport();
+  if (Status == 0 && !Opts.WriteDeps.empty())
+    writeDeps();
   return Status;
 }
 
@@ -1170,6 +1192,27 @@ void Driver::printVerbose(int Status, double Seconds) {
   char Buf[32];
   std::snprintf(Buf, sizeof Buf, "%.3f", Seconds);
   OS << "p3: time: " << Buf << " s\n";
+}
+
+/// --write-deps: the files the compilation read (the sources, the units, the
+/// files {$I} includes), absolute, once each, one on each line.
+void Driver::writeDeps() {
+  std::set<std::string> Seen;
+  std::string Text;
+  for (FileID F = 1; F <= SM.getNumFiles(); ++F) {
+    llvm::SmallString<256> Name(SM.getFilename(F));
+    if (Name.empty() || !llvm::sys::fs::exists(Name))
+      continue;
+    llvm::sys::fs::make_absolute(Name);
+    if (Seen.insert(std::string(Name)).second)
+      Text += std::string(Name) + "\n";
+  }
+  std::error_code EC;
+  llvm::raw_fd_ostream OS(Opts.WriteDeps, EC, llvm::sys::fs::OF_Text);
+  if (EC)
+    Diags.warning("cannot write '" + Opts.WriteDeps + "': " + EC.message());
+  else
+    OS << Text;
 }
 
 void Driver::printUnsafeReport() {
