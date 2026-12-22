@@ -12,6 +12,12 @@
 ; CHECK-DAG: --target=<triple>
 ; CHECK-DAG: --mode=<value>
 ; CHECK-DAG: -ferror-limit=<N>
+; --safe=checked adds only the unsafe warning, and the help says so (H9 of
+; docs/threat-model.md): it must not promise run-time checks.
+; RUN: %p3 --help | FileCheck --check-prefix=SAFE %s
+; SAFE: =checked{{ +}}-{{ +}}Standard rules, plus the unsafe warning (--Wunsafe); no run-time checks
+; RUN: %p3 --help | FileCheck --check-prefix=NOSAFE %s
+; NOSAFE-NOT: Runtime safety checks
 ; Generic LLVM options must stay hidden.
 ; RUN: %p3 --help | FileCheck --check-prefix=HIDDEN %s
 ; HIDDEN-NOT: -print-after

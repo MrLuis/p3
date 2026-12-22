@@ -163,7 +163,8 @@ static cl::opt<SafeLevel>
          cl::values(clEnumValN(SafeLevel::Standard, "standard",
                                "Standard language rules (default)"),
                     clEnumValN(SafeLevel::Checked, "checked",
-                               "Runtime safety checks"),
+                               "Standard rules, plus the unsafe warning "
+                               "(--Wunsafe); no run-time checks"),
                     clEnumValN(SafeLevel::Verified, "verified",
                                "Checked plus compile-time pointer checks "
                                "(forces {$T+})")),

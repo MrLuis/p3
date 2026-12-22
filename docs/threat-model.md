@@ -26,9 +26,6 @@ program (an infinite loop, a large allocation).
 | `checked` | Turns on the `unsafe` warning (`--Wunsafe`) and nothing else. | A warning for each escape-hatch construct used outside an `unsafe` region. It adds **no run-time check** and changes no generated code. |
 | `verified` | Checked, plus compile-time rules: `{$T+}` forced (`@x` is typed), a borrowed value can only go to a `borrowed` parameter, pointers into an `Arena` are tied to its life, a stale span is an error instead of a warning. All of them switch off inside `unsafe`. | In code outside `unsafe`, those specific errors are rejected at compile time. It is a set of listed rules, **not** a proof that the program is memory-safe. |
 
-Note: `p3 --help` describes `checked` as "Runtime safety checks". It is not;
-the help text should say what the table says (hole H9).
-
 Rules that are **not** tied to `--safe` and apply wherever they are written:
 `owned`/`move` flow checking, `moveonly`, `{$nullsafe}`, `{$nilpointers}`, `{$pointermath}`,
 `{$memtracking}`. Choosing `verified` does not turn these on.
@@ -66,7 +63,6 @@ holes").
 | H6 | **Arenas.** A callee that resets an arena it also received a pointer into is not caught; calls through procedural values are not followed; no thread checks; an arena kept in a field or global is untested. | `ownership.md` sections 12, 13 |
 | H7 | **No exclusivity.** Two mutable references to one object, and iterator invalidation (`for x in L do L.Delete(...)`), are not checked. Deliberate (`lifetime.md` section 5). | `ownership.md` section 12 |
 | H8 | **Cycles and double free by other means.** An owned `Parent` pointing at its owner recurses; there is no cycle detection. `FreeMem` of a block C allocated is a user error. | `ownership.md` section 12 |
-| H9 | **`--safe=checked` adds no checks** (see above), and its help text says it does. | `src/driver/main.cpp`; `selfhost/p3.pas` |
 | H10 | **Shared compiler back end.** A code-generation bug common to `p3` and `p3-self` is invisible to comparing them; the planned reference interpreter (R4) is the third opinion. | `rattle-comparison.md` |
 | H11 | **`p3 verify` is partial.** `shl`/`shr` counts, casts and float results are not checked; `case`-like constructs are `unknown`. A routine reported `proved` is proved only for what it lists. | `docs/verification.md` |
 | H12 | **Caches.** `.p3i` interfaces and `compiletime` results are not yet audited to be keyed on everything they depend on (R8). A stale one can make a check pass that should not. | todo R8 |

@@ -234,7 +234,7 @@ begin
   helpLine('  --report-unsafe[=<text|json>] - Report what the build relied on: unsafe and unchecked regions, escape-hatch constructs outside unsafe, external declarations, {$R-} and {$Q-}');
   helpLine('  --safe=<value>               - Memory safety level:');
   helpLine('    =standard                  -   Standard language rules (default)');
-  helpLine('    =checked                   -   Runtime safety checks');
+  helpLine('    =checked                   -   Standard rules, plus the unsafe warning (--Wunsafe); no run-time checks');
   helpLine('    =verified                  -   Checked plus compile-time pointer checks (forces {$T+})');
   helpLine('  --target=<triple>            - Target triple (default: host)');
   helpLine('  --task=<name>                - Use the settings of the project file''s task <name> (also: p3 task <name>)');
