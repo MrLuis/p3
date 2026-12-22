@@ -10,6 +10,7 @@ var
   w: Word;
   c: Cardinal;
   q: Int64;
+  qw: QWord;
 begin
   WriteLn('T1 ', maxint, ' ', SizeOf(Integer));
   // CHECK: T1 2147483647 4
@@ -54,4 +55,38 @@ begin
 {$R+}
   WriteLn('R1 ', c);
   // CHECK: R1 4294967295
+  // T3: a Cardinal with an unsigned operand, even a Word, is a Cardinal sum: with {$Q-} it wraps
+  // as one (4294907299), not as an Int64 one (-59997).
+  c := 3; w := 60000;
+{$Q-}
+  WriteLn('T3w ', c - w);
+{$Q+}
+  // CHECK: T3w 4294907299
+  // T3: a QWord and an Int64 variable make an Int64 sum.
+  qw := 18446744073709551615; q := 5;
+  WriteLn('T3v ', qw + q);
+  // CHECK: T3v 4
+  // A6: the minus of a Cardinal or a QWord is done in Int64 (a QWord is first read as Int64).
+  c := 5;
+  WriteLn('A6n ', -c, ' ', -qw);
+  // CHECK: A6n -5 1
+  // A7: with {$Q-} alone Inc and Dec wrap only a 64-bit variable; with {$R-} too any wraps.
+  q := 9223372036854775807;
+{$Q-}
+  Inc(q);
+  WriteLn('A7a ', q);
+  // CHECK: A7a -9223372036854775808
+{$R-}
+  b := 255;
+  Inc(b);
+  WriteLn('A7c ', b);
+  // CHECK: A7c 0
+{$R+}
+{$Q+}
+  // A6: Inc(v, n) of a 64-bit variable is done in v's type, n taken as an Int64 (here -1 is the
+  // QWord 2^64 - 1 for Inc(qw, q), where qw + q is an Int64 sum).
+  qw := 0; q := -1;
+  Inc(qw, q);
+  WriteLn('A6i ', qw);
+  // CHECK: A6i 18446744073709551615
 end.

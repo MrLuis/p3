@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""A reference interpreter for p3's integer rules (H10b of localdocs/todo.md).
+
+It implements what docs/verification-semantics.md says (T1-T5, A1-A11, R1,
+O1, O3), apart from both compilers: its own lexer, parser and evaluator, no
+code from p3, no LLVM. It runs a small subset only: integer and Boolean
+variables of every width, `:=`, `inc`, `dec`, `if`, `for`, `writeln`, the
+integer operators, `abs`, `sqr`, `ord`, typecasts, `{$Q-}` and `{$R-}`. A program
+outside it is refused ("outside subset"), never guessed at.
+
+  utils/p3-reference.py --run FILE              what the rules say FILE does
+  utils/p3-reference.py --p3 build/bin/p3 [--self build/bin/p3-self]
+      [--count=200] [--seed=1] [--jobs=N] [--out=DIR] [--show-stats]
+
+The second form makes random programs aimed at the rules Free Pascal gets
+differently (narrow and unsigned operands, the width of an operation, shifts,
+`not`, casts, the checks), runs the interpreter and the compilers on each, and
+compares what is written and how the program ended: the kind of run-time error
+and its line, not its message. A difference is either a bug in the compilers,
+a bug in this file, or a rule the document states wrongly; each is reported with
+the rule numbers this file applied, to be read against the document by hand.
+"""
+import argparse
+import concurrent.futures
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+
+# --- the types --------------------------------------------------------------
+
+
+class Ty:
+    def __init__(self, name, bits, signed):
+        self.name, self.bits, self.signed = name, bits, signed
+        self.lo = -(1 << (bits - 1)) if signed else 0
+        self.hi = (1 << (bits - 1)) - 1 if signed else (1 << bits) - 1
+
+    def fits(self, v):
+        return self.lo <= v <= self.hi
+
+    def wrap(self, v):
+        """Two's complement wrap into this type."""
+        v &= (1 << self.bits) - 1
+        if self.signed and v > self.hi:
+            v -= 1 << self.bits
+        return v
+
+
+TYPES = {t.name: t for t in (
+    Ty("shortint", 8, True), Ty("byte", 8, False), Ty("smallint", 16, True),
+    Ty("word", 16, False), Ty("longint", 32, True), Ty("cardinal", 32, False),
+    Ty("int64", 64, True), Ty("qword", 64, False))}
+TYPES["integer"] = TYPES["longint"]
+LONGINT, CARDINAL, INT64, QWORD = (TYPES[n] for n in ("longint", "cardinal", "int64", "qword"))
+BOOL = "bool"
+
+
+def widen(t):
+    """T2: operands narrower than 32 bits are widened to 32-bit signed."""
+    return LONGINT if t.bits < 32 else t
+
+
+def operation_type(a, x, ac, b, y, bc):
+    """T3: the type an operation on operands of types a and b (values x and y;
+    ac and bc say that the operand is a constant) is done in. A Cardinal with
+    an unsigned operand (Byte, Word, Cardinal) stays Cardinal, as the rule says,
+    though T2 widens a Byte to signed for everything else."""
+    ua, ub = not a.signed, not b.signed
+    a, b = widen(a), widen(b)
+    # (not in the document: a constant that is not negative takes the QWord
+    # of the other operand, even when it is an Int64 constant: qq + int64(5))
+    if (a is QWORD and bc and y >= 0) or (b is QWORD and ac and x >= 0):
+        return QWORD
+    if INT64 in (a, b):
+        return INT64
+    if QWORD in (a, b):
+        return QWORD
+    if CARDINAL in (a, b):
+        if a is CARDINAL and b is CARDINAL:
+            return CARDINAL
+        if a is CARDINAL:
+            return CARDINAL if ub or (bc and y >= 0) else INT64
+        return CARDINAL if ua or (ac and x >= 0) else INT64
+    return LONGINT
+
+
+def literal_type(v):
+    if LONGINT.fits(v):
+        return LONGINT
+    if INT64.fits(v):
+        return INT64
+    return QWORD
+
+
+class Const:
+    """The exact value of a constant expression."""
+    def __init__(self, x):
+        self.x = x
+
+
+class RunError(Exception):
+    def __init__(self, kind, line, rule):
+        Exception.__init__(self, kind)
+        self.kind, self.line, self.rule = kind, line, rule
+
+
+class Outside(Exception):
+    pass
+
+
+# --- the lexer ----------------------------------------------------------------
+
+def lex_lines(src):
+    """Tokens with their line, counted from the text itself."""
+    toks = []
+    for n, text in enumerate(src.split("\n"), 1):
+        text = re.sub(r"\{[^}]*\}", " ", text)
+        pos = 0
+        while pos < len(text):
+            m = re.compile(r"\s*(?:(\d+)|([A-Za-z_][A-Za-z_0-9]*)|(:=|<>|<=|>=|[-+*()=<>,;:.])|('[^']*'))").match(text, pos)
+            if not m:
+                if text[pos:].strip():
+                    raise Outside("cannot read %r" % text[pos:pos + 20])
+                break
+            pos = m.end()
+            if m.group(1):
+                toks.append(("num", int(m.group(1)), n))
+            elif m.group(2):
+                toks.append(("id", m.group(2).lower(), n))
+            elif m.group(3):
+                toks.append(("op", m.group(3), n))
+            else:
+                toks.append(("str", m.group(4)[1:-1], n))
+    return toks
+
+
+# --- the parser: standard Pascal precedence ---------------------------------
+
+RELOPS = ("=", "<>", "<", "<=", ">", ">=")
+ADDOPS = ("+", "-", "or", "xor")
+MULOPS = ("*", "div", "mod", "and", "shl", "shr")
+
+
+class Parser:
+    def __init__(self, toks):
+        self.t, self.i = toks, 0
+        self.vars = {}  # name -> Ty or BOOL
+
+    def peek(self, k=0):
+        return self.t[self.i + k] if self.i + k < len(self.t) else ("eof", None, 0)
+
+    def take(self, v=None):
+        t = self.peek()
+        if v is not None and t[1] != v:
+            raise Outside("expected %s, found %s (line %d)" % (v, t[1], t[2]))
+        self.i += 1
+        return t
+
+    def accept(self, v):
+        if self.peek()[1] == v and self.peek()[0] != "num":
+            self.i += 1
+            return True
+        return False
+
+    def program(self):
+        self.take("program"); self.take(); self.take(";")
+        while self.peek()[1] == "var":
+            self.take("var")
+            while self.peek()[0] == "id" and self.peek()[1] not in ("begin", "var"):
+                names = [self.take()[1]]
+                while self.accept(","):
+                    names.append(self.take()[1])
+                self.take(":")
+                tn = self.take()[1]
+                if tn == "boolean":
+                    ty = BOOL
+                elif tn in TYPES:
+                    ty = TYPES[tn]
+                else:
+                    raise Outside("type %s" % tn)
+                for n in names:
+                    self.vars[n] = ty
+                self.take(";")
+        self.take("begin")
+        body = self.statements("end")
+        self.take("end"); self.take(".")
+        return body
+
+    def statements(self, stop):
+        out = []
+        while self.peek()[1] != stop:
+            s = self.statement()
+            if s:
+                out.append(s)
+            if not self.accept(";"):
+                break
+        return out
+
+    def statement(self):
+        kind, v, line = self.peek()
+        if v == "begin":
+            self.take()
+            body = self.statements("end")
+            self.take("end")
+            return ("block", body)
+        if v == "if":
+            self.take()
+            c = self.expr()
+            self.take("then")
+            a = self.statement()
+            b = self.statement() if self.accept("else") else None
+            return ("if", c, a, b, line)
+        if v == "for":
+            self.take()
+            var = self.take()[1]
+            self.take(":=")
+            lo = self.expr()
+            down = self.take()[1] == "downto"
+            hi = self.expr()
+            self.take("do")
+            return ("for", var, lo, hi, down, self.statement(), line)
+        if v in ("inc", "dec"):
+            self.take(); self.take("(")
+            var = self.take()[1]
+            n = self.expr() if self.accept(",") else None
+            self.take(")")
+            return ("inc" if v == "inc" else "dec", var, n, line)
+        if v == "writeln":
+            self.take()
+            args = []
+            if self.accept("("):
+                args.append(self.expr())
+                while self.accept(","):
+                    args.append(self.expr())
+                self.take(")")
+            return ("writeln", args, line)
+        if kind == "id" and v in self.vars:
+            self.take(); self.take(":=")
+            return ("assign", v, self.expr(), line)
+        if v in (";", "end", "else"):
+            return None
+        raise Outside("statement at line %d: %s" % (line, v))
+
+    def expr(self):
+        a = self.simple()
+        if self.peek()[1] in RELOPS and self.peek()[0] == "op":
+            op, line = self.take()[1], self.t[self.i - 1][2]
+            return ("bin", op, a, self.simple(), line)
+        return a
+
+    def simple(self):
+        sign = None
+        if self.peek()[0] == "op" and self.peek()[1] in ("+", "-"):
+            sign = self.take()
+        a = self.term()
+        if sign and sign[1] == "-":
+            a = ("neg", a, sign[2])
+        while (self.peek()[1] in ADDOPS and self.peek()[0] in ("op", "id")):
+            op, line = self.take()[1], self.t[self.i - 1][2]
+            a = ("bin", op, a, self.term(), line)
+        return a
+
+    def term(self):
+        a = self.factor()
+        while self.peek()[1] in MULOPS and self.peek()[0] in ("op", "id"):
+            op, line = self.take()[1], self.t[self.i - 1][2]
+            a = ("bin", op, a, self.factor(), line)
+        return a
+
+    def factor(self):
+        kind, v, line = self.take()
+        if kind == "num":
+            return ("num", v, line)
+        if kind == "str":
+            return ("str", v, line)
+        if kind == "op" and v == "(":
+            e = self.expr()
+            self.take(")")
+            return e
+        if v == "not":
+            return ("not", self.factor(), line)
+        if v in ("true", "false"):
+            return ("bool", v == "true", line)
+        if v in ("abs", "sqr", "ord"):
+            self.take("(")
+            e = self.expr()
+            self.take(")")
+            return (v, e, line)
+        if v in TYPES and self.peek()[1] == "(":
+            self.take("(")
+            e = self.expr()
+            self.take(")")
+            return ("cast", TYPES[v], e, line)
+        if kind == "id" and v in self.vars:
+            return ("var", v, line)
+        raise Outside("expression at line %d: %s" % (line, v))
+
+
+# --- the evaluator ------------------------------------------------------------
+
+
+class Machine:
+    def __init__(self, variables, checks_q, checks_r):
+        self.types = variables
+        self.val = {n: (False if t is BOOL else 0) for n, t in variables.items()}
+        self.q, self.r = checks_q, checks_r
+        self.out = []
+        self.rules = set()
+
+    def use(self, *rules):
+        self.rules.update(rules)
+
+    # an expression gives (value, type, constant): constant is False, or a Const holding the
+    # exact mathematical value that the constant would have without any wrap (not in the
+    # document: it decides whether the constant adopts the Cardinal or QWord next to it)
+    def ev(self, e):
+        k = e[0]
+        if k == "num":
+            return e[1], literal_type(e[1]), Const(e[1])
+        if k == "bool":
+            return e[1], BOOL, Const(e[1])
+        if k == "str":
+            return e[1], "str", Const(0)
+        if k == "var":
+            return self.val[e[1]], self.types[e[1]], False
+        if k == "cast":
+            v, t, c = self.ev(e[2])
+            self.need_int(t, e[3])
+            self.use("T5")
+            w = e[1].wrap(v)
+            return w, e[1], Const(w) if c else False
+        if k == "ord":
+            v, t, c = self.ev(e[1])
+            return (int(v), LONGINT, c) if t is BOOL else (v, t, c)
+        if k == "neg":
+            v, t, c = self.ev(e[1])
+            self.need_int(t, e[2])
+            if t in (CARDINAL, QWORD):  # (not in the document: done in Int64, a QWord reinterpreted)
+                self.use("A6?neg")
+                return (self.result(-INT64.wrap(v), INT64, e[2], "A6"), INT64,
+                        Const(-c.x) if c else False)
+            return self.result(-v, widen(t), e[2], "A6"), widen(t), Const(-c.x) if c else False
+        if k == "abs":
+            v, t, c = self.ev(e[1])
+            self.need_int(t, e[2])
+            return (self.result(abs(v), widen(t), e[2], "A6"), widen(t),
+                    Const(abs(c.x)) if c else False)
+        if k == "sqr":
+            v, t, c = self.ev(e[1])
+            self.need_int(t, e[2])
+            return (self.result(v * v, widen(t), e[2], "A6"), widen(t),
+                    Const(c.x * c.x) if c else False)
+        if k == "not":
+            v, t, c = self.ev(e[1])
+            if t is BOOL:
+                return (not v), BOOL, c
+            self.use("A10", "A11")
+            w = t.wrap(~v)  # (a narrower type stays in it)
+            return w, t, Const(w) if c else False
+        return self.binary(e)
+
+    @staticmethod
+    def need_int(t, line):
+        if t is BOOL or t == "str":
+            raise Outside("Boolean where a number is needed (line %d)" % line)
+
+    def result(self, v, t, line, rule):
+        """+ - * and the like: an error if it does not fit, with {$Q+}."""
+        self.use("T2", "T3", rule)
+        if t.fits(v):
+            return v
+        if self.q:
+            raise RunError("overflow", line, rule)
+        self.use("A7")
+        return t.wrap(v)
+
+    def binary(self, e):
+        _, op, a, b, line = e
+        if op in ("and", "or") and self.is_bool(a):
+            self.use("O3")
+            x = self.ev(a)[0]
+            if (op == "and" and not x) or (op == "or" and x):
+                return x, BOOL, False
+            return self.ev(b)[0], BOOL, False
+        x, tx, cx = self.ev(a)
+        y, ty, cy = self.ev(b)
+        if tx is BOOL or ty is BOOL:
+            if tx is BOOL and ty is BOOL and op in ("=", "<>", "xor"):
+                return ({"=": x == y, "<>": x != y, "xor": x != y})[op], BOOL, False
+            raise Outside("Boolean operand of %s (line %d)" % (op, line))
+        ex = cx.x if cx else x  # the exact values, which only a constant has
+        ey = cy.x if cy else y
+        both = bool(cx and cy)
+        if op in ("shl", "shr"):
+            self.use("A8", "A9", "T2")
+            t = widen(tx)
+            n = y % t.bits
+            u = x & ((1 << t.bits) - 1)
+            w = t.wrap(u << n if op == "shl" else u >> n)
+            return w, t, Const(w) if both else False
+        t = operation_type(tx, ex, bool(cx), ty, ey, bool(cy))
+        self.use("T2", "T3")
+        if t is QWORD and (cx or cy):
+            self.use("T3?const")
+        # a constant that is not negative (exactly) takes the unsigned 32- or 64-bit type
+        # of the other operand, whatever its own type is: the exact value is the one used
+        if cx and not cy and ty in (CARDINAL, QWORD) and ex >= 0:
+            x = ex
+            self.use("T3?fold")
+        if cy and not cx and tx in (CARDINAL, QWORD) and ey >= 0:
+            y = ey
+            self.use("T3?fold")
+        x, y = t.wrap(x), t.wrap(y)
+        if op in RELOPS:
+            return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
+                    ">": x > y, ">=": x >= y}[op], BOOL, False
+        if op in ("+", "-", "*"):
+            r = {"+": x + y, "-": x - y, "*": x * y}[op]
+            exact = {"+": ex + ey, "-": ex - ey, "*": ex * ey}[op]
+            w = self.result(r, t, line, "A6")
+            return w, t, Const(exact) if both else False
+        if op in ("div", "mod"):
+            self.use("A1", "A2", "A4", "A5")
+            if y == 0:
+                raise RunError("divzero", line, "A4")
+            q = abs(x) // abs(y) * (1 if (x < 0) == (y < 0) else -1)
+            if op == "div":
+                if not t.fits(q):
+                    raise RunError("overflow", line, "A5")  # whatever {$Q} says
+                r = q
+            else:
+                r = x - y * q
+            exact = r
+            if both and ey != 0:
+                eq = abs(ex) // abs(ey) * (1 if (ex < 0) == (ey < 0) else -1)
+                exact = eq if op == "div" else ex - ey * eq
+            return r, t, Const(exact) if both else False
+        if op in ("and", "or", "xor"):
+            self.use("A10", "A11")
+            m = (1 << t.bits) - 1
+            ux, uy = x & m, y & m
+            r = ux & uy if op == "and" else ux | uy if op == "or" else ux ^ uy
+            w = t.wrap(r)
+            return w, t, Const(w) if both else False
+        raise Outside("operator %s" % op)
+
+    def is_bool(self, e):
+        k = e[0]
+        if k in ("bool",):
+            return True
+        if k == "var":
+            return self.types[e[1]] is BOOL
+        if k == "not":
+            return self.is_bool(e[1])
+        if k == "bin":
+            return e[1] in RELOPS or (e[1] in ("and", "or", "xor") and self.is_bool(e[2]))
+        return False
+
+    def store(self, name, v, line):
+        t = self.types[name]
+        if t is BOOL:
+            self.val[name] = bool(v)
+            return
+        if not t.fits(v):
+            if self.r:
+                self.use("R1")
+                raise RunError("range", line, "R1")
+            v = t.wrap(v)
+        self.val[name] = v
+
+    def run(self, stmts):
+        for s in stmts:
+            self.step(s)
+
+    def step(self, s):
+        k = s[0]
+        if k == "block":
+            self.run(s[1])
+        elif k == "assign":
+            v, t, c = self.ev(s[2])
+            self.store(s[1], v, s[3])
+        elif k in ("inc", "dec"):
+            # (not in the document: the sum is done in the T3 type of the variable and
+            # the amount, then it must fit the variable; see below for 64 bits)
+            t = self.types[s[1]]
+            if s[2] is None:
+                n, nt, nc = 1, LONGINT, True
+            else:
+                n, nt, nc = self.ev(s[2])
+                self.need_int(nt, s[3])
+
+            self.use("A6", "T3", "A7?inc")
+            # (a 64-bit variable: the sum is done in the variable's own type, so inc(q, j)
+            # of a QWord and an Int64 is a QWord sum where q + j is an Int64 one)
+            # (and the amount is first taken as an Int64, so a QWord 2^64-1 is -1)
+            n, nt, nc = INT64.wrap(n), INT64, False
+            op = t if t.bits == 64 else operation_type(t, self.val[s[1]], False, nt, n, nc)
+            a, b = op.wrap(self.val[s[1]]), op.wrap(n)
+            v = self.result(a + b if k == "inc" else a - b, op, s[3], "A6")
+            if not t.fits(v):  # the variable's own type
+                # ({$Q-} alone wraps only a 64-bit variable; a narrower one is stopped by
+                # {$R+}, and the error it raises is EIntOverflow)
+                if self.q or (self.r and t.bits < 64):
+                    raise RunError("overflow", s[3], "A6")
+                v = t.wrap(v)
+            self.val[s[1]] = v
+        elif k == "if":
+            if self.ev(s[1])[0]:
+                if s[2]:
+                    self.step(s[2])
+            elif s[3]:
+                self.step(s[3])
+        elif k == "for":
+            lo, hi = self.ev(s[2])[0], self.ev(s[3])[0]  # (O4: once)
+            self.use("O4")
+            seq = range(lo, hi - 1, -1) if s[4] else range(lo, hi + 1)
+            for i in seq:
+                self.store(s[1], i, s[6])
+                self.step(s[5])
+        elif k == "writeln":
+            for a in s[1]:  # (each argument is written as it is evaluated)
+                self.out.append(self.show(self.ev(a)))
+            self.out.append("\n")
+
+    @staticmethod
+    def show(r):
+        v, t, c = r
+        return v if t == "str" else ("true" if v else "false") if t is BOOL else str(v)
+
+
+def interpret(src):
+    """(output text, ending, rules) where ending is None or (kind, line)."""
+    q = "{$q-}" not in src.lower()
+    r = "{$r-}" not in src.lower()
+    p = Parser(lex_lines(src))
+    body = p.program()
+    m = Machine(p.vars, q, r)
+    end = None
+    try:
+        m.run(body)
+    except RunError as e:
+        end = (e.kind, e.line)
+        m.rules.add(e.rule)
+    return "".join(m.out), end, sorted(m.rules)
+
+
+# --- random programs ----------------------------------------------------------
+
+NAMES = {"shortint": "s", "byte": "b", "smallint": "m", "word": "w",
+         "longint": "i", "cardinal": "c", "int64": "j", "qword": "q"}
+VARS = [(NAMES[t] + str(n), t) for t in NAMES for n in (0, 1)]
+EDGES = {"shortint": [0, 1, -1, 127, -128, 100], "byte": [0, 1, 255, 128, 200],
+         "smallint": [0, 1, -1, 32767, -32768, 1000], "word": [0, 1, 65535, 40000],
+         "longint": [0, 1, -1, 2147483647, -2147483648, 65536, 46341, 100000],
+         "cardinal": [0, 1, 4294967295, 2147483648, 65536, 3000000000],
+         "int64": [0, 1, -1, 9223372036854775807, -9223372036854775808, 4294967296, 3037000500],
+         "qword": [0, 1, 18446744073709551615, 9223372036854775808, 4294967296]}
+SHIFTS = [0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64]
+SMALL_CONSTANTS = False  # --small-constants: the literals are 0 to 9; the large values come from variables
+
+
+def lit(v):
+    if v < 0:
+        return "(-%d)" % -v if v > -(1 << 63) and v >= -2147483647 else (
+            "(-%d - 1)" % (-v - 1))
+    return str(v)
+
+
+class Gen:
+    def __init__(self, rng):
+        self.r = rng
+
+    def var(self):
+        return self.r.choice(VARS)[0]
+
+    def atom(self):
+        r = self.r
+        k = r.random()
+        if k < 0.55:
+            return self.var()
+        t = r.choice(list(EDGES))
+        if SMALL_CONSTANTS or r.random() >= 0.7:
+            return str(r.randrange(0, 10))
+        return lit(r.choice(EDGES[t]))
+
+    def expr(self, d=0):
+        r = self.r
+        if d > 2 or r.random() < 0.25:
+            return self.atom()
+        k = r.randrange(16)
+        a = self.expr(d + 1)
+        if k < 6:
+            return "(%s %s %s)" % (a, r.choice(["+", "-", "*"]), self.expr(d + 1))
+        if k == 6:
+            return "(%s %s %s)" % (a, r.choice(["and", "or", "xor"]), self.expr(d + 1))
+        if k == 7:
+            return "(%s %s %d)" % (a, r.choice(["shl", "shr"]), r.choice(SHIFTS))
+        if k == 8:
+            return "(%s %s (abs(%s) mod 70))" % (a, r.choice(["shl", "shr"]), self.expr(d + 1))
+        if k == 9:
+            return "(not %s)" % a
+        if k == 10:
+            return "%s(%s)" % (r.choice(list(TYPES)[:8]), a)
+        if k == 11:
+            return "(%s %s (abs(%s) mod 7 + 1))" % (a, r.choice(["div", "mod"]), self.expr(d + 1))
+        if k == 12 and r.random() < 0.3:  # (a divisor that may be zero: it ends the program)
+            return "(%s %s %s)" % (a, r.choice(["div", "mod"]), self.expr(d + 1))
+        if k == 13:
+            return "abs(%s)" % a
+        if k == 14:
+            return "sqr(%s)" % a
+        return "(-%s)" % a
+
+    def cond(self):
+        r = self.r
+        c = "(%s %s %s)" % (self.expr(1), r.choice(["=", "<>", "<", "<=", ">", ">="]), self.expr(1))
+        if r.random() < 0.3:
+            c = "(%s %s (%s %s %s))" % (c, r.choice(["and", "or"]), self.expr(1),
+                                         r.choice(["<", ">"]), self.expr(1))
+        return c
+
+    def simple(self):
+        r = self.r
+        k = r.randrange(10)
+        v = self.var()
+        if k < 5:
+            return "%s := %s;" % (v, self.expr())
+        if k == 5:
+            return "inc(%s, %s);" % (v, self.expr(1))
+        if k == 6:
+            return "dec(%s);" % v
+        if k == 7:
+            return "%s := %s(%s);" % (v, NAMES_BY_VAR[v], self.expr())
+        return "%s := %s;" % (v, self.expr())
+
+    def statement(self):
+        r = self.r
+        k = r.randrange(12)
+        if k < 7:
+            return self.simple()
+        if k < 9:
+            return "if %s then %s else %s" % (self.cond(), self.simple().rstrip(";"), self.simple())
+        if k == 9:
+            return "for k := 0 to %d do %s" % (r.randrange(4), self.simple())
+        return "writeln(%s);" % ", ' ', ".join(self.expr(1) for _ in range(r.randrange(1, 3)))
+
+    def program(self):
+        r = self.r
+        lines = []
+        mode = r.choice(["", "{$Q-}", "{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}"])
+        lines.append("program rp;")
+        if mode:
+            lines.append(mode)
+        lines.append("var")
+        for t in NAMES:
+            lines.append("  %s: %s;" % (", ".join(n for n, tt in VARS if tt == t), t))
+        lines.append("  k: longint; g0, g1: boolean;")
+        lines.append("begin")
+        init = []
+        for n, t in VARS:
+            init.append("%s := %s;" % (n, lit(r.choice(EDGES[t]))))
+        lines.append("  " + " ".join(init))
+        lines.append("  k := 0; g0 := false; g1 := true;")
+        for _ in range(r.randrange(10, 28)):
+            lines.append("  " + self.statement())
+        lines.append("  writeln(%s);" % ", ' ', ".join(n for n, _ in VARS))
+        lines.append("end.")
+        return "\n".join(lines) + "\n"
+
+
+NAMES_BY_VAR = {n: t for n, t in VARS}
+
+
+# --- comparing with the compilers --------------------------------------------
+
+ENDING = re.compile(r"Runtime error: (?:unhandled exception (\w+) at \S+?:(\d+):\d+|value out of range at \S+?:(\d+):\d+)")
+KINDS = {"EIntOverflow": "overflow", "EDivByZero": "divzero", "ERangeError": "range"}
+
+
+def compiled(comp, src, tmp, tag):
+    path = os.path.join(tmp, tag + ".pas")
+    exe = os.path.join(tmp, tag)
+    with open(path, "w") as f:
+        f.write(src)
+    c = subprocess.run([comp, "--no-project", "--mode=objfpc", "-O0", "-fdiagnostics-color=never",
+                        path, "-o", exe], capture_output=True, text=True, timeout=60)
+    if c.returncode != 0:
+        return ("compile", c.stderr.strip().splitlines()[0] if c.stderr.strip() else "")
+    try:
+        p = subprocess.run([exe], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ("hang", "")
+    end = None
+    if p.returncode != 0:
+        m = ENDING.search(p.stderr + p.stdout)
+        if not m:
+            return ("odd", p.stderr[:200])
+        end = ((KINDS.get(m.group(1), m.group(1)) if m.group(1) else "range"),
+               int(m.group(2) or m.group(3)))
+    return ("run", (p.stdout, end))
+
+
+def complete(run):
+    """What a run wrote, without the line it was in the middle of when it failed: p3 writes
+    the arguments of a writeln that contain a cast one by one and the others after all
+    are evaluated, which no rule of the document speaks of."""
+    out, end = run
+    return (out[: out.rfind("\n") + 1] if end else out), end
+
+
+def one(args, i):
+    rng = random.Random(args.seed * 1000003 + i)
+    src = Gen(rng).program()
+    try:
+        out, end, rules = interpret(src)
+    except Outside as e:
+        return ("outside", i, src, str(e))
+    with tempfile.TemporaryDirectory() as tmp:
+        res = {}
+        for tag, comp in (("p3", args.p3), ("self", args.self_)):
+            if comp:
+                res[tag] = compiled(comp, src, tmp, tag)
+    if res["p3"][0] == "compile":
+        return ("compile", i, src, res["p3"][1])
+    diffs = []
+    for tag, r in res.items():
+        if r[0] != "run":
+            diffs.append("%s: %s %s" % (tag, r[0], r[1]))
+        elif complete(r[1]) != complete((out, end)):
+            diffs.append("%s: output %r ending %s\n   reference: output %r ending %s" % (
+                tag, r[1][0][-120:], r[1][1], out[-120:], end))
+    return ("differ" if diffs else "same", i, src, "\n".join(diffs) + "\nrules applied: " + " ".join(rules),
+            end)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run")
+    ap.add_argument("--p3")
+    ap.add_argument("--self", dest="self_")
+    ap.add_argument("--count", type=int, default=200)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--small-constants", action="store_true",
+                    help="literals are 0 to 9 (no folded constant at the limits of a type)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--out", default="p3-reference-out")
+    args = ap.parse_args()
+    global SMALL_CONSTANTS
+    SMALL_CONSTANTS = args.small_constants
+    if args.run:
+        out, end, rules = interpret(open(args.run).read())
+        sys.stdout.write(out)
+        print("ended:", end or "normally", "| rules:", " ".join(rules))
+        return 0
+    if not args.p3:
+        ap.error("--p3 or --run is needed")
+    os.makedirs(args.out, exist_ok=True)
+    counts = {}
+    ends = {}
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
+        for r in ex.map(lambda i: one(args, i), range(args.count)):
+            counts[r[0]] = counts.get(r[0], 0) + 1
+            if r[0] in ("same", "differ") and len(r) > 4:
+                key = r[4][0] if r[4] else "normal"
+                ends[key] = ends.get(key, 0) + 1
+            if r[0] in ("differ", "outside", "compile") and (r[0] == "differ" or args.count <= 50):
+                name = os.path.join(args.out, "rp%04d.%s" % (r[1], r[0]))
+                with open(name + ".pas", "w") as f:
+                    f.write(r[2])
+                with open(name + ".txt", "w") as f:
+                    f.write(r[3] + "\n")
+                if r[0] == "differ":
+                    print("differ", name + ".pas")
+    print("%d programs: %s" % (args.count, ", ".join("%d %s" % (v, k) for k, v in sorted(counts.items()))))
+    print("how the programs that both could run ended: " + ", ".join(
+        "%d %s" % (v, k) for k, v in sorted(ends.items())))
+    return 1 if counts.get("differ") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
