@@ -29,6 +29,7 @@ import concurrent.futures
 import os
 import random
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -738,7 +739,9 @@ def compiled(comp, src, tmp, tag):
     exe = os.path.join(tmp, tag)
     with open(path, "w") as f:
         f.write(src)
-    c = subprocess.run([comp, "--no-project", "--mode=objfpc", "-O0", "-fdiagnostics-color=never",
+    # (comp may carry options, as %p3 does in a test)
+    c = subprocess.run(shlex.split(comp, posix=os.name != "nt") +
+                       ["--no-project", "--mode=objfpc", "-O0", "-fdiagnostics-color=never",
                         path, "-o", exe], capture_output=True, text=True, timeout=60)
     if c.returncode != 0:
         return ("compile", c.stderr.strip().splitlines()[0] if c.stderr.strip() else "")

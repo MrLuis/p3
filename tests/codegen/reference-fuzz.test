@@ -1,0 +1,12 @@
+; The reference interpreter as a third opinion (utils/p3-reference.py, H10): random
+; programs of integers of every width, shifts, `not`, casts and the checks, made to
+; exercise the rules Free Pascal does differently (T2-T5, A6-A13 of
+; docs/verification-semantics.md). The interpreter, which has its own parser and
+; evaluator of those rules, and the compiler under test must agree on what each
+; program writes and on how it ends (the kind of its run-time error and its line).
+; The literals are small (--small-constants): the large values come from variables,
+; since a constant expression that reaches the limit of a type is folded by the
+; compilers in ways no rule states yet (localdocs, H10b). More programs, both
+; compilers: utils/p3-reference.py --p3 p3 --self p3-self --count N.
+; RUN: python3 %S/../../utils/p3-reference.py --p3 "%p3" --count 80 --seed 1 --small-constants --jobs 2 --out %t.d | FileCheck %s
+; CHECK: 80 programs: 80 same
