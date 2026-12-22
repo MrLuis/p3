@@ -1215,6 +1215,29 @@ void Driver::writeDeps() {
     OS << Text;
 }
 
+/// --audit-proofs: reads the checks `p3 verify` proved (one "path:line:col
+/// kind" on each line, the path absolute).
+void Driver::loadProvedChecks(CodeGenOptions &CGOpts) {
+  if (Opts.AuditProofs.empty())
+    return;
+  CGOpts.AuditProofs = true;
+  auto Buf = llvm::MemoryBuffer::getFile(Opts.AuditProofs);
+  if (!Buf) {
+    Diags.error("cannot read '" + Opts.AuditProofs + "': " +
+                Buf.getError().message());
+    return;
+  }
+  llvm::SmallVector<llvm::StringRef, 64> Lines;
+  (*Buf)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/false);
+  for (llvm::StringRef L : Lines) {
+    L = L.rtrim('\r');
+    // "path:line:col kind" -> "path:line:col:kind"
+    auto [Where, Kind] = L.rsplit(' ');
+    if (!Kind.empty())
+      CGOpts.ProvedChecks.insert((Where + ":" + Kind).str());
+  }
+}
+
 void Driver::printUnsafeReport() {
   struct Entry {
     SafetyMark::Kind K;
@@ -1471,6 +1494,7 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.ZeroInit = Opts.ZeroInit.value_or(Opts.OptLevel == 0);
   CGOpts.KeepUnused = Opts.KeepUnused;
   CGOpts.NoCheckElision = Opts.NoCheckElision;
+  loadProvedChecks(CGOpts);
   CGOpts.SeparateUnits = Opts.SeparateUnits;
 
   // Separately compiled units: their objects, next to their sources.
@@ -1684,6 +1708,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CGOpts.ZeroInit = Opts.ZeroInit.value_or(Opts.OptLevel == 0);
   CGOpts.KeepUnused = Opts.KeepUnused;
   CGOpts.NoCheckElision = Opts.NoCheckElision;
+  loadProvedChecks(CGOpts);
   CGOpts.SeparateUnits = true;
   auto M = generateUnitModule(*Unit, Deps, SM, LangOpts, CGOpts, LLVMCtx, *TM,
                               SM.getFilename(FID));

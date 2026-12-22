@@ -35,6 +35,8 @@ var
   givenReportUnsafe: boolean;
   { --write-deps=FILE (hidden): the files the compilation read }
   writeDepsPath: string;
+  { --audit-proofs=FILE: see irAuditProofs }
+  auditProofsPath: string;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
   listBenchesFlag: boolean; { --list-benches, the same for p3 bench }
   profileBuild: string; { --profile-build (for p3 profile): where the path goes }
@@ -229,6 +231,7 @@ begin
   helpLine('  --no-project                 - Do not read a project file (p3.json)');
   helpLine('  -o <file>                    - Write output to <file>');
   helpLine('  --project=<file>             - Read project settings from <file> (default: the first p3.json in the input file''s directory or its parents)');
+  helpLine('  --audit-proofs=<file>        - Keep every check, and stop with "proof violated" when one that ''p3 verify --write-proofs=<file>'' proved fails at run time (implies --fcontracts and -fno-check-elision; for testing the verifier)');
   helpLine('  --report-checks              - After optimization, list each range, overflow and division check the code still has, by file, line and column');
   helpLine('  --report-unsafe-exclude=<path> - Leave out of --report-unsafe the files whose path starts with <path>, or has it after a slash (repeatable)');
   helpLine('  --report-unsafe[=<text|json>] - Report what the build relied on: unsafe and unchecked regions, escape-hatch constructs outside unsafe, external declarations, {$R-} and {$Q-}');
@@ -253,13 +256,13 @@ const
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'report-unsafe', 'list-tests', 'list-benches', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
-  numValueOpts = 26;
+  numValueOpts = 27;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
     'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
-    'coverage-file', 'profile-build', 'report-unsafe-exclude', 'write-deps');
+    'coverage-file', 'profile-build', 'report-unsafe-exclude', 'write-deps', 'audit-proofs');
 
 function isFlag(const name: string): boolean;
 var
@@ -368,6 +371,49 @@ var
   givenOutput, givenMode, givenSafe, givenOptLevel, givenTarget, givenErrorLimit, givenDebugFormat: boolean;
 
 procedure parseArgs; forward;
+
+{ --audit-proofs: reads what `p3 verify --write-proofs` proved (one "path:line:col
+  kind" on each line) and turns on what the audit needs. }
+procedure loadAuditProofs(const path: string);
+var
+  auditMark: longint;
+  data: PCharArray;
+  len, i, start: int64;
+  line: string;
+  c: char;
+  sp: longint;
+begin
+  irAuditProofs := true;
+  contractsFlag := true;
+  irNoCheckElision := true;
+  mapInit(irProvedChecks);
+  if not readWhole(path, data, len) then
+  begin
+    diagError(noLoc, 'cannot read ''' + path + '''');
+    exit;
+  end;
+  start := 0;
+  for i := 0 to len do
+    if (i = len) or (data^[i] = #10) then
+    begin
+      line := '';
+      while start < i do
+      begin
+        c := data^[start];
+        if c <> #13 then
+          line := line + c;
+        start := start + 1;
+      end;
+      start := i + 1;
+      sp := length(line);
+      while (sp > 0) and (line[sp] <> ' ') do
+        sp := sp - 1;
+      if sp > 0 then { "path:line:col kind" -> "path:line:col:kind" }
+        mapPut(irProvedChecks,
+               intern(copy(line, 1, sp - 1) + ':' + copy(line, sp + 1, length(line)))^.id,
+               @auditMark);
+    end;
+end;
 
 { The project file's settings (p3.json, see pcproject.pas), under the
   command line's; its lists after the command line's. }
@@ -593,6 +639,7 @@ begin
   reportUnsafeMode := verboseOff;
   givenReportUnsafe := false;
   writeDepsPath := '';
+  auditProofsPath := '';
   listTestsFlag := false;
   listBenchesFlag := false;
   profileBuild := '';
@@ -784,6 +831,8 @@ begin
     end
     else if name = 'write-deps' then
       writeDepsPath := takeValue
+    else if name = 'audit-proofs' then
+      auditProofsPath := takeValue
     else if name = 'report-unsafe-exclude' then
       addReportExclude(takeValue)
     else if name = 'fwhole-program' then
@@ -2807,6 +2856,8 @@ begin
     llFramePointers := true;
   end;
   applyProject;
+  if auditProofsPath <> '' then
+    loadAuditProofs(auditProofsPath);
   if llCoverageFile <> '' then
   begin { every line of every routine, in one module with its line numbers }
     optLevel := 0;

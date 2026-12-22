@@ -1,0 +1,73 @@
+; --audit-proofs (R14, phase 0): a build that keeps every check and, when a
+; check that `p3 verify --write-proofs` proved fails at run time, stops with
+; "proof violated". It tests the verifier and the rules it assumes
+; (docs/verification-semantics.md) against real runs.
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t
+;
+; What was proved is written down: one line for each check, with the place
+; and the kind (an ensures is not a check the build can watch).
+; RUN: %p3-project verify --write-proofs=%t/proofs %t/good.pas > /dev/null
+; RUN: FileCheck %s --check-prefix=PROOFS < %t/proofs
+; PROOFS-DAG: good.pas:9:13 overflow
+; PROOFS-DAG: good.pas:9:5 index
+; PROOFS-DAG: good.pas:10:11 index
+;
+; The program built with the audit runs as it did, for inputs the contract
+; allows...
+; RUN: %p3 --mode=objfpc --audit-proofs=%t/proofs %t/good.pas -o %t/good
+; RUN: echo 5 | %t/good | FileCheck %s --check-prefix=OK
+; OK: 25
+; ...and an input outside it is the caller's fault: the contract fails first
+; (the audit turns --fcontracts on), the proof is not blamed.
+; RUN: echo 5000 | not %t/good 2>&1 | FileCheck %s --check-prefix=REQ
+; REQ-NOT: proof violated
+; REQ: Runtime error
+;
+; A claim that is false (written by hand: the verifier proves nothing wrong)
+; stops the program, and says so.
+; RUN: printf '%t/bad.pas:5:10 overflow\n' > %t/fake
+; RUN: %p3 --mode=objfpc --audit-proofs=%t/fake %t/bad.pas -o %t/bad
+; RUN: echo 2147483647 | not %t/bad 2>&1 | FileCheck %s --check-prefix=VIOLATED
+; VIOLATED: Runtime error: proof violated: integer overflow at {{.*}}bad.pas:5:10
+; The same program without the audit fails as before.
+; RUN: %p3 --mode=objfpc %t/bad.pas -o %t/plain
+; RUN: echo 2147483647 | not %t/plain 2>&1 | FileCheck %s --check-prefix=PLAIN
+; PLAIN-NOT: proof violated
+; PLAIN: Arithmetic overflow
+; A claim about another place or another kind does not turn a failure into
+; a violation.
+; RUN: printf '%t/bad.pas:5:9 overflow\n%t/bad.pas:5:10 index\n' > %t/other
+; RUN: %p3 --mode=objfpc --audit-proofs=%t/other %t/bad.pas -o %t/other.exe
+; RUN: echo 2147483647 | not %t/other.exe 2>&1 | FileCheck %s --check-prefix=PLAIN
+; An audit file that does not exist is an error.
+; RUN: not %p3 --mode=objfpc --audit-proofs=%t/missing %t/bad.pas -o %t/x 2>&1 | FileCheck %s --check-prefix=MISSING
+; MISSING: error: cannot {{read|open}} {{.*}}missing
+
+;--- good.pas
+program good;
+function Sq(x: integer): integer;
+  requires (x >= -1000) and (x <= 1000);
+  ensures Result >= 0;
+var a: array[1..3] of integer;
+begin
+  a[1] := 0;
+  a[2] := 0;
+  a[1] := x * x;
+  Sq := a[1];
+end;
+var n: integer;
+begin
+  ReadLn(n);
+  WriteLn(Sq(n));
+end.
+
+;--- bad.pas
+program bad;
+var x, y: integer;
+begin
+  ReadLn(x);
+  y := x + 1;
+  WriteLn(y);
+end.

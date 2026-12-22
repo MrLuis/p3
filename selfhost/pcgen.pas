@@ -1442,10 +1442,59 @@ begin
   bufFree(b);
 end;
 
+{ The text in b. }
+function bufText(const b: TBuf): string;
+var
+  i: int64;
+  r: string;
+begin
+  r := '';
+  for i := 0 to b.len - 1 do
+    r := r + bufCharAt(b, i);
+  bufText := r;
+end;
+
+{ --audit-proofs: the kind of check that msg is about, as `p3 verify` names
+  it ('' : it proves nothing of that kind). }
+function proofKind(const msg: string): string;
+begin
+  if pos('overflow', msg) > 0 then
+    proofKind := 'overflow'
+  else if pos('division by zero', msg) > 0 then
+    proofKind := 'div'
+  else if pos('index out of', msg) > 0 then
+    proofKind := 'index'
+  else if pos('out of range', msg) > 0 then
+    proofKind := 'range'
+  else
+    proofKind := '';
+end;
+
+{ Did `p3 verify` prove the check that msg says at loc? }
+function provedHere(const msg: string; loc: TLoc): boolean;
+var
+  fid, line, col: longint;
+  kind, fname: string;
+begin
+  provedHere := false;
+  if not irAuditProofs or (loc = noLoc) then
+    exit;
+  kind := proofKind(msg);
+  if kind = '' then
+    exit;
+  smPresumed(loc, fid, line, col);
+  fname := smFileName(fid);
+  if not sysIsAbsolutePath(fname) then
+    fname := pathJoin(sysGetCwd, fname);
+  provedHere := mapHas(irProvedChecks,
+    intern(fname + ':' + intToStr(line) + ':' + intToStr(col) + ':' + kind)^.id);
+end;
+
 { if cond then __pas_runtime_error(...) }
 procedure emitRuntimeCheckB(const cond: TV; const msg: TBuf; loc: TLoc);
 var
   errB, okB: PIRBlock;
+  text: string;
 begin
   if (cond.kind = vkInt) and irIsNullValue(cond) then
     exit; { provably fine }
@@ -1453,7 +1502,11 @@ begin
   okB := irNewBlock('rt.ok');
   irCondBr(cond, errB, okB, true);
   irSetInsertPoint(errB);
-  emitRuntimeErrorB(msg, loc);
+  text := bufText(msg);
+  if provedHere(text, loc) then
+    emitRuntimeError('proof violated: ' + text, loc)
+  else
+    emitRuntimeErrorB(msg, loc);
   irSetInsertPoint(okB);
 end;
 
@@ -1799,7 +1852,7 @@ procedure emitOverflowCheck(const cond: TV; const what: string; loc: TLoc);
 var
   errB, okB: PIRBlock;
 begin
-  if mode <> lmObjFPC then
+  if (mode <> lmObjFPC) or provedHere(what, loc) then
   begin
     emitRuntimeCheck(cond, what, loc);
     exit;
@@ -6485,7 +6538,7 @@ procedure emitDivZeroCheck(const cond: TV; loc: TLoc);
 var
   errB, okB: PIRBlock;
 begin
-  if mode <> lmObjFPC then
+  if (mode <> lmObjFPC) or provedHere('division by zero', loc) then
   begin
     emitRuntimeCheck(cond, 'division by zero', loc);
     exit;

@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace llvm {
@@ -62,6 +63,11 @@ struct CodeGenOptions {
   /// front end proves nothing, hoists nothing and marks no arithmetic nsw,
   /// so every range and overflow check is emitted.
   bool NoCheckElision = false;
+  /// --audit-proofs: the checks `p3 verify` proved, as "path:line:col:kind"
+  /// (kind: overflow, range, index or div); one of them that fails at run
+  /// time reports "proof violated: ..." instead of its usual error.
+  bool AuditProofs = false;
+  std::set<std::string> ProvedChecks;
   /// Keep the internal routines and data that nothing reachable refers to
   /// (-fkeep-unused); otherwise they are generated and then removed from
   /// the module (see removeUnreachable in CodeGen.cpp).

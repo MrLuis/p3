@@ -3454,7 +3454,7 @@ void CodeGenModule::emitOldValues(RoutineDecl *R){
 /// EIntOverflow exception, as in Free Pascal with SysUtils.
 void CodeGenModule::emitOverflowCheck(llvm::Value *Cond, const std::string &What,
                        SourceLocation L){
-  if (!LangOpts.ObjKeywords) {
+  if (!LangOpts.ObjKeywords || provedHere(What, L)) {
     emitRuntimeCheck(Cond, What, L);
     return;
   }

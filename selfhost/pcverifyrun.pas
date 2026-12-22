@@ -38,6 +38,9 @@ type
 
 var
   solver: string;
+  proofsPath: string;        { --write-proofs=FILE }
+  proofsSeen: TIntMap;
+  proofsText: TBuf;
   solverId: string;          { what an answer was given by, for the cache's keys }
   cvc5: boolean;
   seconds: longint;
@@ -64,6 +67,7 @@ begin
     '  --solver=PATH      z3 or cvc5 (the one found on the PATH)' + #10 +
     '  --timeout=SECONDS  for each check (5)' + #10 +
     '  --no-cache         ask the solver again, keeping no answers' + #10 +
+    '  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs' + #10 +
     '  --mode=MODE        iso, tp or objfpc (objfpc, or the project''s)' + #10 +
     '  -I dir             where to look for units, besides the project''s' + #10 +
     '  The project file''s "verify" gives solver, timeout and checksOnly.' + #10);
@@ -628,6 +632,42 @@ begin
   jsonRoutines := jsonRoutines + s;
 end;
 
+{ The kind of check an obligation is, as `p3 --audit-proofs` names it ('' for
+  an ensures, which it cannot watch). }
+function proofKind(const message: string): string;
+begin
+  if pos('overflow', message) > 0 then
+    proofKind := 'overflow'
+  else if pos('division by zero', message) > 0 then
+    proofKind := 'div'
+  else if pos('index out of', message) > 0 then
+    proofKind := 'index'
+  else if pos('out of range', message) > 0 then
+    proofKind := 'range'
+  else
+    proofKind := '';
+end;
+
+{ --write-proofs: o of the file fname was proved. }
+procedure noteProof(const fname: string; o: PObligation);
+var
+  kind, abs, line: string;
+  id: int64;
+begin
+  kind := proofKind(o^.message);
+  if (proofsPath = '') or (kind = '') then
+    exit;
+  abs := fname;
+  if not sysIsAbsolutePath(abs) then
+    abs := pathJoin(sysGetCwd, abs);
+  line := abs + ':' + o^.at + ' ' + kind;
+  id := intern(line)^.id;
+  if mapHas(proofsSeen, id) then
+    exit;
+  mapPut(proofsSeen, id, @proofsSeen);
+  bufAdd(proofsText, line + #10);
+end;
+
 { Proves the routines of one file and reports them. False if the solver could
   not be used. }
 function report(const routines: TPtrList; const fileName: string): boolean;
@@ -722,9 +762,12 @@ begin
     failures := '';
     for i := 0 to count - 1 do
     begin
-      if strAt(answers, i) = 'unsat' then
-        continue;
       o := PObligation(listGet(r^.obligations, i));
+      if strAt(answers, i) = 'unsat' then
+      begin
+        noteProof(fileName, o);
+        continue;
+      end;
       at := fileName + ':' + o^.at + ': ';
       colon := pos(':', o^.at);
       entry := '{"column":' + copy(o^.at, colon + 1, length(o^.at)) +
@@ -882,6 +925,9 @@ begin
   optChecksOnly := false;
   optJson := false;
   optNoCache := false;
+  proofsPath := '';
+  mapInit(proofsSeen);
+  bufInit(proofsText);
   jsonRoutines := '';
   optMode := '';
   listInit(includes);
@@ -900,6 +946,8 @@ begin
       optJson := true
     else if a = '--no-cache' then
       optNoCache := true
+    else if startsWith(a, '--write-proofs=') then
+      proofsPath := after(a, '--write-proofs=')
     else if startsWith(a, '--solver=') then
       optSolver := after(a, '--solver=')
     else if startsWith(a, '--timeout=') then
@@ -1016,6 +1064,12 @@ begin
     say('p3 verify: ' + intToStr(proved) + ' proved, ' + intToStr(bad) +
         ' failed, ' + intToStr(unknown) + ' unknown');
   end;
+  if proofsPath <> '' then
+    if not sysWriteFile(proofsPath, proofsText.data, proofsText.len) then
+    begin
+      verifyError('cannot write ''' + proofsPath + '''');
+      stop(1);
+    end;
   if ok and (bad = 0) then
     stop(0);
   stop(1);
