@@ -572,36 +572,46 @@ begin
 end;
 
 { l shl or shr c in t's width (A8, A9): the count is taken modulo the width;
-  shr is logical. }
+  shr is logical. l is a value of t, so a shr by 1 or more fits t and needs no
+  wrap; the bits of a negative l are l + 2^w. (Written without mod and bit
+  vectors: older solvers do not answer those.) }
 function shift(left: boolean; const l, c: string; const t: TValues): string;
 var
   w, k: longint;
   n: int64;
-  f: string;
+  known: boolean;
+  u, f: string;
 begin
   w := t.bits;
   n := 0;
-  if numeral(c, n) then
-  begin
-    k := n mod w;
-    if left then
-      exit(wrap(app('*', l, pow2(k)), t));
-    exit(wrap(app('div', app('mod', l, pow2(w)), pow2(k)), t));
-  end;
+  known := numeral(c, n);
   if left then
   begin
-    shift := wrap('(bv2nat (bvshl ' + bitsOf(l, w) + ' ' +
-                  bitsOf(app('mod', c, intToStr(w)), w) + '))', t);
+    if known then
+      shift := wrap(app('*', l, pow2(n mod w)), t)
+    else
+      shift := wrap('(bv2nat (bvshl ' + bitsOf(l, w) + ' ' +
+                    bitsOf(app('mod', c, intToStr(w)), w) + '))', t);
     exit;
   end;
-  { shr by a count not known: the quotient for each count, which a solver
-    reads far more easily than a bit vector shift. }
+  if t.isSigned then
+    u := '(ite (>= pas_x 0) pas_x (+ pas_x ' + pow2(w) + '))'
+  else
+    u := 'pas_x';
+  if known then
+  begin
+    k := n mod w;
+    if k = 0 then
+      exit(l);
+    exit('(let ((pas_x ' + l + ')) (div ' + u + ' ' + pow2(k) + '))');
+  end;
   f := '(div pas_u ' + pow2(w - 1) + ')';
-  for k := w - 2 downto 0 do
+  for k := w - 2 downto 1 do
     f := '(ite (= pas_k ' + intToStr(k) + ') (div pas_u ' + pow2(k) + ') ' +
          f + ')';
-  shift := '(let ((pas_u ' + app('mod', l, pow2(w)) + ') (pas_k ' +
-           app('mod', c, intToStr(w)) + ')) ' + wrap(f, t) + ')';
+  f := '(ite (= pas_k 0) pas_x ' + f + ')';
+  shift := '(let ((pas_x ' + l + ') (pas_k ' + app('mod', c, intToStr(w)) +
+           ')) (let ((pas_u ' + u + ')) ' + f + '))';
 end;
 
 { The compiled program does QWord with a signed number as unsigned (-1 < q is

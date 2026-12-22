@@ -183,27 +183,35 @@ std::string bitwise(BinaryOp Op, const std::string &L, const std::string &R,
 }
 
 /// L `shl` or `shr` C in T's width (A8, A9): the count is taken modulo the
-/// width; `shr` is logical.
+/// width; `shr` is logical. L is a value of T, so a `shr` by 1 or more fits T
+/// and needs no wrap; the bits of a negative L are L + 2^W. (Written without
+/// `mod` and bit vectors: older solvers do not answer those.)
 std::string shift(bool Left, const std::string &L, const std::string &C,
                   const Values &T) {
   unsigned W = T.Bits;
   uint64_t N = 0;
-  if (numeral(C, N)) {
-    unsigned K = static_cast<unsigned>(N % W);
-    return Left ? wrap(app("*", L, pow2(K)), T)
-                : wrap(app("div", app("mod", L, pow2(W)), pow2(K)), T);
-  }
-  if (Left)
+  bool Known = numeral(C, N);
+  if (Left) {
+    if (Known)
+      return wrap(app("*", L, pow2(static_cast<unsigned>(N % W))), T);
     return wrap("(bv2nat (bvshl " + bits(L, W) + " " +
                     bits(app("mod", C, unum(W)), W) + "))",
                 T);
-  // shr by a count not known: the quotient for each count, which a solver
-  // reads far more easily than a bit vector shift.
+  }
+  std::string U = T.Signed ? "(ite (>= pas_x 0) pas_x (+ pas_x " + pow2(W) + "))"
+                             : std::string("pas_x");
+  if (Known) {
+    unsigned K = static_cast<unsigned>(N % W);
+    if (K == 0)
+      return L;
+    return "(let ((pas_x " + L + ")) (div " + U + " " + pow2(K) + "))";
+  }
   std::string R = "(div pas_u " + pow2(W - 1) + ")";
-  for (unsigned K = W - 1; K-- > 0;)
+  for (unsigned K = W - 1; K-- > 1;)
     R = "(ite (= pas_k " + unum(K) + ") (div pas_u " + pow2(K) + ") " + R + ")";
-  return "(let ((pas_u " + app("mod", L, pow2(W)) + ") (pas_k " +
-         app("mod", C, unum(W)) + ")) " + wrap(R, T) + ")";
+  R = "(ite (= pas_k 0) pas_x " + R + ")";
+  return "(let ((pas_x " + L + ") (pas_k " + app("mod", C, unum(W)) +
+         ")) (let ((pas_u " + U + ")) " + R + "))";
 }
 
 /// The compiled program does QWord with a signed number as unsigned (-1 < q

@@ -121,7 +121,7 @@ program wrong;
 procedure WrongCast(x: Int64); requires x = 300; begin Assert(Byte(x) = 45); end;
 procedure WrongShr(x: Integer); begin Assert((x shr 1) = x div 2); end;
 procedure WrongShl(x: Integer); begin Assert((x shl 1) = x * 2); end;
-procedure WrongAndOr(x, y: Integer); begin Assert((x and y) = (x or y)); end;
+procedure WrongAndOr(x, y: Integer); begin Assert((x or y) = x + y); end;
 procedure WrongMask(x: Integer); begin Assert((x and 255) = x); end;
 procedure WrongNarrow(x: Integer); begin Assert(Byte(x) = x); end;
 procedure WrongNotNot(x: Integer); begin Assert((not x) = x); end;
