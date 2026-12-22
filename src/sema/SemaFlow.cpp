@@ -1154,7 +1154,12 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
         O.K = SpanOrigin::Param, O.D = V, O.Srcs = srcBit(V);
       return O;
     }
-    if (T->isClass() || T->isClassRef() || T->isPointer())
+    if (T->isPointer()) { // it may hold the address of a local (checkAddrStore)
+      if (auto It = SpanVarOrigin.find(V); It != SpanVarOrigin.end())
+        return It->second;
+      return O;
+    }
+    if (T->isClass() || T->isClassRef())
       return O; // (what it refers to is not the variable's)
     O.D = V;
     if (V->getVarKind() == VarDecl::Result)
@@ -1219,6 +1224,27 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
   }
   if (llvm::isa<DerefExpr>(E) || llvm::isa<StringLiteralExpr>(E))
     return Static;
+  if (auto *A = llvm::dyn_cast<AddrOfExpr>(E)) { // @x: where x lives
+    Type *PT = E->getType();
+    if (!PT || !PT->isPointer() || A->getLambda() || A->getMethod() ||
+        A->getCode())
+      return Static;
+    Expr *Op = A->getOperand();
+    while (auto *P = llvm::dyn_cast<ParenExpr>(Op))
+      Op = P->getInner();
+    // (a scalar `const` parameter is a copy in the routine's own frame)
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(Op); N && !N->getWith())
+      if (auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+          V && V->isParam() && V->getOwner() == CurRoutine &&
+          V->isConstParam() && V->getType() && !V->getType()->isStructured() &&
+          !isManaged(V->getType())) {
+        SpanOrigin O;
+        O.K = SpanOrigin::Local;
+        O.D = V;
+        return O;
+      }
+    return originOf(Op);
+  }
   if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
     auto *R = llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl());
     if (!R || !R->isFunction() || !R->getResultType() ||
@@ -1408,6 +1434,20 @@ void Checker::checkStaleSpanUse(VarDecl *V, const Identifier &Id){
     return;
   SpanHold H = It->second;
   SpanHolds.erase(It);
+  if (V->getType() && V->getType()->isPointer()) {
+    std::string PMsg = "the pointer '" + Id.Spelling.str() + "' points into '" +
+                       H.Owner->getName().Spelling.str() + "', which " +
+                       (H.Maybe ? "may have been" : "was") +
+                       " assigned or resized before; it may point to freed "
+                       "memory (take the address again)";
+    if (LangOpts.Safe == SafeLevel::Verified)
+      Diags.error(Id.Loc, PMsg, {Id.getRange()});
+    else
+      Diags.warning(Id.Loc, PMsg, {Id.getRange()});
+    Diags.note(H.Write, "'" + H.Owner->getName().Spelling.str() +
+                            "' changes here");
+    return;
+  }
   std::string Msg = "the span '" + Id.Spelling.str() + "' views '" +
                     H.Owner->getName().Spelling.str() +
                     std::string(H.Maybe ? "', which may have been assigned "
@@ -1422,6 +1462,75 @@ void Checker::checkStaleSpanUse(VarDecl *V, const Identifier &Id){
     Diags.warning(Id.Loc, Msg, {Id.getRange()});
   Diags.note(H.Write, "'" + H.Owner->getName().Spelling.str() +
                           "' changes here");
+}
+
+
+/// Where the address that the pointer value E is lives: E is `@x`, a local
+/// pointer variable that holds one, or either of them in a condition or a
+/// typecast. A pointer read from an element or a field is just a value.
+Checker::SpanOrigin Checker::addrOriginOf(Expr *E){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (llvm::isa<AddrOfExpr>(E))
+    return originOf(E);
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
+    auto *V = N->getWith() ? nullptr
+                           : llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
+    if (V && V->getType() && V->getType()->isPointer())
+      return originOf(E);
+    return SpanOrigin();
+  }
+  if (auto *C = llvm::dyn_cast<CondExpr>(E))
+    return joinOrigin(addrOriginOf(C->getThen()), addrOriginOf(C->getElse()));
+  if (auto *C = llvm::dyn_cast<CallExpr>(E))
+    if (llvm::isa_and_nonnull<TypeDecl>(C->getDecl()) && C->getArgs().size() == 1)
+      return addrOriginOf(C->getArgs()[0]);
+  return SpanOrigin();
+}
+
+
+/// The pointer Value (`@x`, or a local that holds one) is stored in Target
+/// (null: returned). Under --safe=verified, outside `unsafe`, the address of
+/// a local variable cannot leave its routine: be returned, or be stored in
+/// anything but a local variable; a local that holds one is followed like a
+/// span (and, for an element of a local dynamic array or string, warned
+/// about when that is assigned or resized, see checkStaleSpanUse).
+void Checker::checkAddrStore(Expr *Value, Expr *Target){
+  if (LangOpts.Safe != SafeLevel::Verified || isUnsafe(Value->getBeginLoc()))
+    return;
+  SpanOrigin O = addrOriginOf(Value);
+  if (O.K != SpanOrigin::Local)
+    return;
+  VarDecl *TV = nullptr;
+  if (Target) {
+    Expr *T = Target;
+    while (auto *P = llvm::dyn_cast<ParenExpr>(T))
+      T = P->getInner();
+    if (auto *TN = llvm::dyn_cast<NameRefExpr>(T); TN && !TN->getWith())
+      TV = llvm::dyn_cast_or_null<VarDecl>(TN->getDecl());
+  }
+  bool Returned = Target && TV && TV->getVarKind() == VarDecl::Result;
+  bool Local = TV && !Returned && !TV->isVarParam() &&
+               TV->getOwner() == CurRoutine && !TV->isTypedConst() &&
+               !TV->isClassVar();
+  if (!Target)
+    Returned = true;
+  if (Local) {
+    auto &Slot = SpanVarOrigin[TV];
+    Slot = joinOrigin(Slot, O);
+    noteSpanHold(TV, O);
+    return;
+  }
+  std::string Name = O.D ? O.D->getName().Spelling.str() : "a local";
+  Diags.error(Value->getBeginLoc(),
+              "this pointer is the address of '" + Name + "', " +
+                  (O.D && O.D->isParam()
+                       ? "a parameter passed by value"
+                       : "a local variable") +
+                  " that ends with the routine, so " +
+                  (Returned ? "it cannot be returned"
+                            : "the place it is stored in would outlive it"),
+              {Value->getRange()});
 }
 
 

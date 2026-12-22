@@ -55,7 +55,7 @@ holes").
 
 | # | Hole | Seen at |
 |---|---|---|
-| H1 | **`@` is not tracked.** `p := @a[0]; SetLength(a, n); p^ := 1` writes to freed memory. `Result := @x` of a local returns the address of a dead frame. Also in `verified`, which only types `@`. | README "`@` is not tracked"; `lifetime.md` section 3 |
+| H1 | **`@` is only partly tracked.** Under `verified`, the address of a local, and `@a[i]` followed by a change to `a`, are followed (see README "`@` and where the pointer goes"). Not followed: a pointer that goes through a field or an array element, the address of a `var`/`const` structured parameter stored in a global, and `@` of a field of an object; outside `verified` nothing is. | README "`@` and where the pointer goes"; `lifetime.md` section 3 |
 | H2 | **Plain references to owned objects.** A non-owned class reference taken before `Free` or `move` dangles; reading an owned field into another variable is never followed. | `ownership.md` section 12 |
 | H4 | **`borrowed` is half a borrow checker.** Not followed: what a method does with the object it is called on (`B.Register`: the method may keep `Self`). Closing it needs a way to say a method does not keep its receiver, and a check of the method's body. | README "borrowed"; `ownership.md` section 12 |
 | H5 | **Spans: staleness is partial.** A span always holds its owner (so it never views freed memory), but the warning that it shows old contents is not given for: a span of a class field reached through another object's field (`A.B.Buf[0..1]`), a change in another routine, or a change later in the same loop body than the span's use. | README "Spans"; `lifetime.md` section 3 |

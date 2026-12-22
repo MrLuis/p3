@@ -1061,15 +1061,34 @@ Not followed: a span of a class field reached through another object's field
 (`A.B.Buf[0..1]`), which is not tracked for staleness (it still holds its
 owner, so it never views freed memory).
 
-#### `@` is not tracked
+#### `@` and where the pointer goes
 
-`@x` gives a pointer to a variable, and nothing follows where the pointer goes.
-`p := @a[0]` and then `SetLength(a, n)` leaves `p` on the old block, and
-`Result := @x` of a local returns the address of a frame that is gone, also
-in `--safe=verified`, which only makes `@` typed (`^Integer`, not `pointer`).
-That is the reason to write `unsafe` around code that keeps such pointers:
-`--Wunsafe` lists the pointer escape hatches that are not inside it. Prefer a
-span, a `var` parameter or an owned class where the view must be checked.
+`@x` gives a pointer to a variable. Under `--safe=verified`, outside `unsafe`,
+the address of a local variable (also of a part of one, of a parameter passed
+by value, or of an element of a local dynamic array) cannot be returned, and
+cannot be stored anywhere but in a local variable: not in a global, a field or
+a `var` parameter. A local pointer that holds one is followed (`p := @x;
+Result := p` is the same error). `p := @a[0]` then `SetLength(a, n)` or
+`a := nil` leaves `p` on a freed block, so using `p` after that is an error
+too (also when the change is in an `if` or a loop; take the address again to
+end it):
+
+```pascal
+function Dead: PInt;
+var x: Integer;
+begin Result := @x; end;   // error: the address of 'x', a local variable that ends with the routine
+
+p := @a[0];
+SetLength(a, 100000);
+p^ := 1;                   // error: 'p' points into 'a', which was assigned or resized before
+```
+
+Not followed: a pointer that is copied through a field or an array element,
+the address of a `var` or `const` structured parameter stored in a global (the
+caller's variable may not outlive it), `@` of a field of an object, and any
+of it outside `--safe=verified` (there `@` is for the C interface; `--Wunsafe`
+lists the pointer escape hatches that are not inside `unsafe`). Prefer a span,
+a `var` parameter or an owned class where the view must be checked.
 
 ### Iterators
 

@@ -4119,7 +4119,18 @@ begin
     end;
     exit;
   end;
-  if t^.kind in [tyClass, tyClassRef, tyPointer] then
+  if t^.kind = tyPointer then
+  begin
+    { it may hold the address of a local (checkAddrStore) }
+    if v^.spanOrigin <> 0 then
+    begin
+      o.k := v^.spanOrigin;
+      o.d := v^.spanOriginDecl;
+      o.srcs := v^.spanOriginSrcs;
+    end;
+    exit;
+  end;
+  if t^.kind in [tyClass, tyClassRef] then
     exit; { (what it refers to is not the variable's) }
   o.d := v;
   if v^.varKind = vkResult then
@@ -4205,6 +4216,28 @@ begin
           originOf(e^.base, o);
       end;
     nkDeref, nkStringLit: ;
+    nkAddrOf: { @x: where x lives }
+      if (e^.typ <> nil) and (e^.typ^.kind = tyPointer) and
+         (e^.addrLambda = nil) and (e^.addrMethod = nil) and (e^.addrCode = nil) then
+      begin
+        root := e^.inner;
+        while root^.kind = nkParen do
+          root := root^.inner;
+        { (a scalar const parameter is a copy in the routine's own frame) }
+        if (root^.kind = nkNameRef) and (root^.refWith = nil) and
+           (root^.refDecl <> nil) and (root^.refDecl^.kind = dkVar) and
+           (root^.refDecl^.varKind = vkConstParam) and
+           (root^.refDecl^.owner = curRoutine) and
+           (root^.refDecl^.varType <> nil) and
+           not isStructured(root^.refDecl^.varType) and
+           not isManaged(root^.refDecl^.varType) then
+        begin
+          o.k := 2;
+          o.d := root^.refDecl;
+        end
+        else
+          originOf(root, o);
+      end;
     nkCall:
       begin
         rd := e^.callDecl;
@@ -4539,6 +4572,28 @@ begin
     exit;
   o := v^.spanHoldOwner;
   v^.spanHoldOwner := nil;
+  if (v^.varType <> nil) and (v^.varType^.kind = tyPointer) then
+  begin
+    ms('the pointer ''');
+    maN(id.spelling);
+    ma(''' points into ''');
+    maN(o^.ident.spelling);
+    if v^.spanHoldMaybe then
+      ma(''', which may have been assigned or resized before; it may point ' +
+         'to freed memory (take the address again)')
+    else
+      ma(''', which was assigned or resized before; it may point to freed ' +
+         'memory (take the address again)');
+    if safeLevel = slVerified then
+      errR(id.loc, identRange(id))
+    else
+      diagReportBuf(sevWarning, id.loc, msg, identRange(id), noRange);
+    ms('''');
+    maN(o^.ident.spelling);
+    ma(''' changes here');
+    note(v^.spanHoldLoc);
+    exit;
+  end;
   ms('the span ''');
   maN(id.spelling);
   ma(''' views ''');
@@ -5539,6 +5594,97 @@ begin
     diagSpanOrigin(value, o, 'it cannot be kept in a variable')
   else
     diagSpanOrigin(value, o, 'the variable it is stored in would outlive it');
+end;
+
+{ Where the address that the pointer value e is lives: e is @x, a local
+  pointer variable that holds one, or either of them in a condition or a
+  typecast. A pointer read from an element or a field is just a value. }
+procedure addrOriginOf(e: PNode; var o: TSpanOrigin);
+var
+  a: TSpanOrigin;
+begin
+  staticOrigin(o);
+  while e^.kind = nkParen do
+    e := e^.inner;
+  case e^.kind of
+    nkAddrOf:
+      originOf(e, o);
+    nkNameRef:
+      if (e^.refWith = nil) and (e^.refDecl <> nil) and
+         (e^.refDecl^.kind = dkVar) and (e^.refDecl^.varType <> nil) and
+         (e^.refDecl^.varType^.kind = tyPointer) then
+        originOf(e, o);
+    nkCondExpr:
+      begin
+        addrOriginOf(e^.ceThen, o);
+        addrOriginOf(e^.ceElse, a);
+        joinOrigin(o, a);
+      end;
+    nkCall:
+      if (e^.callDecl <> nil) and (e^.callDecl^.kind = dkType) and
+         (e^.args.count = 1) then
+        addrOriginOf(PNode(listGet(e^.args, 0)), o);
+  else
+  end;
+end;
+
+{ The pointer value is stored in target (nil: returned). Under
+  --safe=verified, outside unsafe, the address of a local variable cannot
+  leave its routine: be returned, or be stored in anything but a local
+  variable; a local that holds one is followed like a span (and, for an
+  element of a local dynamic array or string, warned about when that is
+  assigned or resized, see checkStaleSpanUse). }
+procedure checkAddrStore(value, target: PNode);
+var
+  o: TSpanOrigin;
+  tv: PDecl;
+  returned, local: boolean;
+begin
+  if (safeLevel <> slVerified) or isUnsafe(value^.b) then
+    exit;
+  addrOriginOf(value, o);
+  if o.k <> 2 then
+    exit;
+  tv := nil;
+  if target <> nil then
+  begin
+    while target^.kind = nkParen do
+      target := target^.inner;
+    if (target^.kind = nkNameRef) and (target^.refWith = nil) and
+       (target^.refDecl <> nil) and (target^.refDecl^.kind = dkVar) then
+      tv := target^.refDecl;
+  end;
+  returned := (target = nil) or ((tv <> nil) and (tv^.varKind = vkResult));
+  local := (tv <> nil) and not returned and (tv^.varKind <> vkVarParam) and
+           (tv^.owner = curRoutine) and
+           not ((tv^.init <> nil) and not tv^.isInitVar) and not tv^.isClassVar;
+  if local then
+  begin
+    if o.k > tv^.spanOrigin then
+    begin
+      tv^.spanOrigin := o.k;
+      tv^.spanOriginDecl := o.d;
+    end;
+    tv^.spanOriginSrcs := tv^.spanOriginSrcs or o.srcs;
+    noteSpanHold(tv, o);
+    exit;
+  end;
+  ms('this pointer is the address of ''');
+  if o.d <> nil then
+    maN(o.d^.ident.spelling)
+  else
+    ma('a local');
+  if (o.d <> nil) and (o.d^.kind = dkVar) and
+     (o.d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) then
+    ma(''', a parameter passed by value')
+  else
+    ma(''', a local variable');
+  ma(' that ends with the routine, so ');
+  if returned then
+    ma('it cannot be returned')
+  else
+    ma('the place it is stored in would outlive it');
+  errR(value^.b, nodeRange(value));
 end;
 
 { The object of the owned variable ov would be kept (or returned)

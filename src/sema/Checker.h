@@ -1937,6 +1937,8 @@ public:
   /// The span Value (of the current routine) is stored in Target (null: it
   /// is returned): reports what would end before the span does.
   void checkSpanStore(Expr *Value, Expr *Target);
+  SpanOrigin addrOriginOf(Expr *E);
+  void checkAddrStore(Expr *Value, Expr *Target);
   void diagSpanOrigin(Expr *Value, SpanOrigin O, const char *Then);
   /// Arena lifetimes (--safe=verified, outside `unsafe`): a pointer that a
   /// routine with a `views` clause returns points into the arena (an object
