@@ -11,7 +11,7 @@ rule it relies on is written here and shown by a test in `tests/run/`
 |---|---|
 | T1 | `Integer` and `LongInt` are 32-bit signed in every mode (`maxint` = 2147483647). |
 | T2 | Operands narrower than 32 bits (`Byte`, `ShortInt`, `Word`, `SmallInt`, subranges of them) are widened to 32-bit signed before an operator: `Byte(200) + Byte(200)` is 400. |
-| T3 | The operation is done in: `Int64` if either operand is `Int64`; `QWord` if either is `QWord` (and the other is not `Int64`); `Cardinal` for two `Cardinal`s, or a `Cardinal` with an unsigned or non-negative constant operand; `Int64` for a `Cardinal` with a signed operand; otherwise 32-bit signed. |
+| T3 | The operation is done in: `Int64` if either operand is `Int64`; `QWord` if either is `QWord` (and the other is not `Int64`); `Cardinal` for two `Cardinal`s, or a `Cardinal` with an unsigned or non-negative constant operand; `Int64` for a `Cardinal` with a signed operand; otherwise 32-bit signed. A `Cardinal` with a `Byte` or a `Word` counts as one with an unsigned operand (`Cardinal(3) - Word(60000)` is a `Cardinal` operation), though T2 widened that `Word` for every other operator. A constant that is not negative takes the `Cardinal` or `QWord` of the other operand, an `Int64` constant too (`qw + Int64(5)` is a `QWord` sum); an `Int64` *variable* with a `QWord` makes an `Int64` operation. |
 | T4 | The width of the destination does not widen an operation: `q := x * x` multiplies in 32 bits and overflows for `x` = 100000; `Int64(x) * x` does not. |
 | T5 | A typecast of an integer to a whole machine integer type wraps (two's complement), whatever `{$R}` says: `Byte(300)` = 44, `ShortInt(200)` = -56, `Cardinal(-1)` = 4294967295. A typecast to a subrange, a Boolean, a character or an enumeration is not encoded. |
 
@@ -25,11 +25,13 @@ rule it relies on is written here and shown by a test in `tests/run/`
 | A4 | Division or `mod` by zero is an error, whatever `{$Q}` and `{$R}` say. |
 | A5 | `Low(T) div -1` is an overflow error, whatever `{$Q}` says. |
 | A6 | With `{$Q+}` (the default), `+ - *`, unary `-`, `Abs`, `Sqr`, `Inc` and `Dec` are errors when the result does not fit the operation's type. |
-| A7 | With `{$Q-}` or in `unchecked`, they wrap (two's complement). |
+| A7 | With `{$Q-}` or in `unchecked`, they wrap (two's complement), except `Inc` and `Dec` (A13). |
 | A8 | `shr` is a logical shift of the widened value: `-7 shr 1` = 2147483644; a `ShortInt` of -1 gives 2147483647. |
 | A9 | A shift count is taken modulo the width (32 or 64): `1 shl 33` = 2. |
 | A10 | On integers `and`, `or`, `xor` and `not` work on the bits, and both operands are evaluated. |
 | A11 | `and`, `or` and `xor` of integers are done in the width of rule T3 (narrower operands are widened first); `not` of a narrower type stays in it: `not Byte(5)` = 250, `not ShortInt(5)` = -6. The verifier writes them with bit vectors (`int2bv`, `bvand`, `bvshl`, `bv2nat`), which both z3 and cvc5 read, and a mask `x and (2^k - 1)` as `mod`. |
+| A12 | The unary minus of a `Cardinal` or a `QWord` is done in `Int64`; a `QWord` is first read as an `Int64`: `-Cardinal(5)` = -5, and `-QWord(18446744073709551615)` = 1. |
+| A13 | `Inc(v, n)` and `Dec(v, n)` take `n` as an `Int64`. For a `v` narrower than 64 bits the sum is done in the type of rule T3 for `v` and `n`, and the result must fit `v`: if it does not, it is an `EIntOverflow` (with `{$Q+}` as A6 says, and with `{$Q-}` too while `{$R+}` is on, since the store is range-checked); it wraps only with `{$Q-}` and `{$R-}`. For a 64-bit `v` the sum is done in `v`'s own type (`Inc(qw, j)` of a `QWord` and an `Int64` is a `QWord` sum, where `qw + j` is an `Int64` one), and with `{$Q-}` it wraps. |
 
 ## Ranges
 
