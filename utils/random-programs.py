@@ -213,6 +213,22 @@ class Gen:
             return "(%s + 1)" % a  # (succ and pred check the narrow type in Free Pascal)
         if k == 12:
             return "(%s - 1)" % a
+        if self.audit:
+            # (only here: Free Pascal differs from p3 on a shift count past the
+            # width, and on narrow `not`; the proofs are checked against p3)
+            kind = r.randrange(7)
+            if kind == 0:
+                return "(%s shl %d)" % (a, r.choice([0, 1, 7, 31, 32, 33, 63, 64]))
+            if kind == 1:
+                return "(%s shr %d)" % (a, r.choice([0, 1, 7, 31, 32, 33, 63, 64]))
+            if kind == 2:
+                return "(%s shl (abs(%s) mod 70))" % (a, b)
+            if kind == 3:
+                return "(%s shr (abs(%s) mod 70))" % (a, b)
+            if kind == 4:
+                return "(not %s)" % a
+            if kind == 5:
+                return "%s(%s)" % (r.choice(["longint", "int64", "byte", "word", "shortint", "cardinal"]), a)
         return a  # (no calls inside expressions: the order of their output is not defined)
 
     def cond(self, depth=0):

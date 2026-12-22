@@ -13,6 +13,7 @@ rule it relies on is written here and shown by a test in `tests/run/`
 | T2 | Operands narrower than 32 bits (`Byte`, `ShortInt`, `Word`, `SmallInt`, subranges of them) are widened to 32-bit signed before an operator: `Byte(200) + Byte(200)` is 400. |
 | T3 | The operation is done in: `Int64` if either operand is `Int64`; `QWord` if either is `QWord` (and the other is not `Int64`); `Cardinal` for two `Cardinal`s, or a `Cardinal` with an unsigned or non-negative constant operand; `Int64` for a `Cardinal` with a signed operand; otherwise 32-bit signed. |
 | T4 | The width of the destination does not widen an operation: `q := x * x` multiplies in 32 bits and overflows for `x` = 100000; `Int64(x) * x` does not. |
+| T5 | A typecast of an integer to a whole machine integer type wraps (two's complement), whatever `{$R}` says: `Byte(300)` = 44, `ShortInt(200)` = -56, `Cardinal(-1)` = 4294967295. A typecast to a subrange, a Boolean, a character or an enumeration is not encoded. |
 
 ## Arithmetic
 
@@ -28,6 +29,7 @@ rule it relies on is written here and shown by a test in `tests/run/`
 | A8 | `shr` is a logical shift of the widened value: `-7 shr 1` = 2147483644; a `ShortInt` of -1 gives 2147483647. |
 | A9 | A shift count is taken modulo the width (32 or 64): `1 shl 33` = 2. |
 | A10 | On integers `and`, `or`, `xor` and `not` work on the bits, and both operands are evaluated. |
+| A11 | `and`, `or` and `xor` of integers are done in the width of rule T3 (narrower operands are widened first); `not` of a narrower type stays in it: `not Byte(5)` = 250, `not ShortInt(5)` = -6. The verifier writes them with bit vectors (`int2bv`, `bvand`, `bvshl`, `bv2nat`), which both z3 and cvc5 read, and a mask `x and (2^k - 1)` as `mod`. |
 
 ## Ranges
 

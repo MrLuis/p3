@@ -126,6 +126,71 @@ std::string wrap(const std::string &X, const Values &V) {
   return app("-", app("mod", app("+", X, Half), Size), Half);
 }
 
+/// The number that the term is, if it is a plain numeral (at most 18 digits).
+bool numeral(const std::string &T, uint64_t &N) {
+  if (T.empty() || T.size() > 18 ||
+      T.find_first_not_of("0123456789") != std::string::npos)
+    return false;
+  N = 0;
+  for (char C : T)
+    N = N * 10 + static_cast<uint64_t>(C - '0');
+  return true;
+}
+
+/// 2^K, for K up to 64, as a term.
+std::string pow2(unsigned K) {
+  return K == 64 ? "18446744073709551616" : unum(uint64_t(1) << K);
+}
+
+/// X (an integer) as the W bits of its two's complement, a bit vector.
+std::string bits(const std::string &X, unsigned W) {
+  return "((_ int2bv " + unum(W) + ") " + X + ")";
+}
+
+/// L and R, `and`, `or` or `xor` of two integers (two's complement) in T's
+/// width. `x and (2^k - 1)` is the low k bits, a `mod`.
+std::string bitwise(BinaryOp Op, const std::string &L, const std::string &R,
+                    const Values &T) {
+  unsigned W = T.Bits;
+  uint64_t A = 0, B = 0;
+  bool CA = numeral(L, A), CB = numeral(R, B);
+  if (Op == BinaryOp::And && (CA || CB)) {
+    uint64_t Mask = CA ? A : B;
+    const std::string &Other = CA ? R : L;
+    if (W < 64)
+      Mask &= (uint64_t(1) << W) - 1;
+    if (Mask == 0)
+      return "0";
+    if (((Mask + 1) & Mask) == 0) {
+      unsigned K = 0;
+      while (K < 64 && (Mask >> K) != 0)
+        ++K;
+      return K < W ? app("mod", Other, pow2(K)) : wrap(Other, T);
+    }
+  }
+  const char *F =
+      Op == BinaryOp::And ? "bvand" : Op == BinaryOp::Or ? "bvor" : "bvxor";
+  return wrap("(bv2nat (" + std::string(F) + " " + bits(L, W) + " " +
+                  bits(R, W) + "))",
+              T);
+}
+
+/// L `shl` or `shr` C in T's width (A8, A9): the count is taken modulo the
+/// width; `shr` is logical.
+std::string shift(bool Left, const std::string &L, const std::string &C,
+                  const Values &T) {
+  unsigned W = T.Bits;
+  uint64_t N = 0;
+  if (numeral(C, N)) {
+    unsigned K = static_cast<unsigned>(N % W);
+    return Left ? wrap(app("*", L, pow2(K)), T)
+                : wrap(app("div", app("mod", L, pow2(W)), pow2(K)), T);
+  }
+  return wrap("(bv2nat (" + std::string(Left ? "bvshl" : "bvlshr") + " " +
+                  bits(L, W) + " " + bits(app("mod", C, unum(W)), W) + "))",
+              T);
+}
+
 /// The compiled program does QWord with a signed number as unsigned (-1 < q
 /// is false), which the integers of the encoding do not: not encoded. (A
 /// constant that is not negative is the same either way.)
@@ -972,6 +1037,10 @@ std::string Encoder::unary(UnaryExpr *E) {
   default:
     if (T.Sort == "Bool")
       return app("not", V);
+    if (T.Sort == "Int" && T.Bits) { // -x - 1, in T's width
+      std::string N = app("-", app("-", V), "1");
+      return T.Signed ? N : wrap(N, T);
+    }
     unsupported("a bitwise 'not'", E->getBeginLoc());
     return "0";
   }
@@ -1022,7 +1091,8 @@ std::string Encoder::binary(BinaryExpr *E) {
   std::string Rt = expr(E->getRHS());
   if (failed())
     return "0";
-  if (unsignedWithSigned(LV, L, RV, Rt)) {
+  if (Op != BinaryOp::Shl && Op != BinaryOp::Shr &&
+      unsignedWithSigned(LV, L, RV, Rt)) {
     unsupported(std::string("'") + getOpSpelling(Op) +
                     "' of a QWord and a signed number",
                 E->getOpLoc());
@@ -1069,6 +1139,13 @@ std::string Encoder::binary(BinaryExpr *E) {
       }
       check(app("not", app("=", Rt, "0")), "division by zero", At);
       return app("pas_mod", L, Rt);
+    case BinaryOp::And:
+    case BinaryOp::Or:
+    case BinaryOp::Xor:
+      return bitwise(Op, L, Rt, T);
+    case BinaryOp::Shl:
+    case BinaryOp::Shr:
+      return shift(Op == BinaryOp::Shl, L, Rt, T);
     default:
       break;
     }
@@ -1397,6 +1474,17 @@ std::string Encoder::call(CallExpr *E) {
       if (!array(E->getArgs()[0], T))
         return "0";
       return Kind == BuiltinKind::Length ? T.Length : app("-", T.Length, "1");
+    }
+  }
+  if (llvm::isa_and_nonnull<TypeDecl>(E->getDecl()) &&
+      E->getArgs().size() == 1) { // an integer as another: it wraps
+    Values From = valuesOf(E->getArgs()[0]->getType());
+    Values To = valuesOf(E->getType());
+    if (From.Sort == "Int" && To.Sort == "Int" && To.Bits) {
+      std::string V = expr(E->getArgs()[0]);
+      if (failed())
+        return "0";
+      return From.Min >= To.Min && From.Max <= To.Max ? V : wrap(V, To);
     }
   }
   if (!B || E->getArgs().size() != 1) {
