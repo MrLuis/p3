@@ -1,0 +1,23 @@
+; An arena belongs to the routine that has it: a nested routine or a lambda
+; cannot reset, free or reassign it. A call that may reset an arena is not
+; given a pointer into it (or one whose arena is not known), in another
+; parameter.
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/outer.pas -o %t.o > %t.outer.log 2>&1
+; RUN: FileCheck --check-prefix=OUTER %s < %t.outer.log
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/samecall.pas -o %t.o > %t.same.log 2>&1
+; RUN: FileCheck --check-prefix=SAME %s < %t.same.log
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/arenalife/held.pas -o %t.o > %t.held.log 2>&1
+; RUN: FileCheck --check-prefix=HELD %s < %t.held.log
+; Without --safe=verified nothing here is an error.
+; RUN: %p3 --mode=objfpc -c %S/Inputs/arenalife/outer.pas -o %t.std.o
+; RUN: %p3 --mode=objfpc -c %S/Inputs/arenalife/samecall.pas -o %t.std2.o
+; OUTER: outer.pas:23:22: error: arena 'A' belongs to the routine around this one, so only that routine can reset, free or reassign it
+; OUTER: outer.pas:31:5: error: arena 'A' belongs to the routine around this one
+; OUTER: outer.pas:44:7: error: arena 'A' belongs to the routine around this one
+; OUTER-NOT: error:
+; SAME: samecall.pas:22:11: error: this pointer may point into arena 'A', which this call may reset or free, so the routine could use a freed block
+; SAME: samecall.pas:30:11: error: this pointer points into arena 'A', which this call may reset or free, so the routine could use a freed block
+; SAME-NOT: error:
+; HELD: held.pas:20:35: error: the arena of this pointer cannot be followed: use a local 'owned' variable or a 'borrowed' parameter (or 'unsafe')
+; HELD: held.pas:28:35: error: the arena of this pointer cannot be followed
+; HELD-NOT: error:
