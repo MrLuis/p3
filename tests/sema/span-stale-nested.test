@@ -1,0 +1,18 @@
+; The owner of a span is assigned or resized inside an if, a loop or a case
+; arm after the span was made, and the span is used afterwards: it may show
+; the old contents. A warning, an error in --safe=verified. Taking the span
+; again, or a change before it was made, ends or avoids it.
+; RUN: %p3 --mode=objfpc -c %S/Inputs/span-stale-nested.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=WARN --implicit-check-not=error:
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/span-stale-nested.pas -o %t.o 2>&1 | FileCheck %s --check-prefix=ERR --implicit-check-not=warning:
+
+; WARN: :16:11: warning: the span 's' views 'a', which may have been assigned or resized before
+; WARN: :15:5: note: 'a' changes here
+; WARN: :32:11: warning: the span 's' views 'a', which may have been assigned or resized before
+; WARN: :29:5: note: 'a' changes here
+; WARN: :45:11: warning: the span 's' views 'a', which may have been assigned or resized before
+; WARN: :43:8: note: 'a' changes here
+; WARN-NOT: warning:
+
+; ERR: :16:11: error: the span 's' views 'a', which may have been assigned or resized before
+; ERR: :32:11: error: the span 's' views 'a', which may have been assigned or resized before
+; ERR: :45:11: error: the span 's' views 'a', which may have been assigned or resized before

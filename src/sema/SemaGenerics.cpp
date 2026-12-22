@@ -2813,6 +2813,30 @@ void Checker::checkCallArgs(llvm::ArrayRef<VarDecl *> Params, Decl *CalleeDecl,
                                "' is of the non-null type " + quoted(PT));
     }
   }
+  // A routine with a var span parameter may keep, in it, a view of what it
+  // got through another parameter: not of a temporary, which ends with the
+  // statement.
+  if (Args.size() <= Params.size())
+    for (size_t J = 0; J < Args.size(); ++J) {
+      VarDecl *SP = Params[J];
+      if (!SP->isVarParam() || !SP->getType() || !SP->getType()->isSpan())
+        continue;
+      for (size_t I = 0; I < Args.size(); ++I) {
+        Expr *Arg = Args[I];
+        if (I == J || !isSpanSource(Params[I]) || !Arg->getType() ||
+            Arg->getType()->isError() || llvm::isa<FormattedExpr>(Arg))
+          continue;
+        if (originOf(Arg).K != SpanOrigin::Temp)
+          continue;
+        Diags.error(Arg->getBeginLoc(),
+                    "this is a temporary value that ends with the statement, "
+                    "but the call may keep a view of it in '" +
+                        llvm::Twine(paramKeyword(SP)) + "' span parameter '" +
+                        SP->getName().Spelling + "'; keep it in a variable "
+                        "first",
+                    {Arg->getRange()});
+      }
+    }
   // Verified code passes a borrowed value only where it stays borrowed.
   if (LangOpts.Safe == SafeLevel::Verified &&
       !(RD && RD->isCopyFactory())) // (a copy capture: reported above)

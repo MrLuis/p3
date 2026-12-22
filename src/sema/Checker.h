@@ -2008,6 +2008,7 @@ public:
     VarDecl *Owner = nullptr;
     const void *Seq = nullptr; ///< the sequence of the statement that made it
     bool Stale = false;
+    bool Maybe = false;   ///< the change is in an if, a loop, ... inside
     SourceLocation Write; ///< where the owner changed
   };
   llvm::DenseMap<const VarDecl *, SpanHold> SpanHolds;
