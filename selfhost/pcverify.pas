@@ -473,6 +473,147 @@ begin
       isDigits := false;
 end;
 
+{ The number that the term is, if it is a plain numeral (at most 18 digits). }
+function numeral(const t: string; var n: int64): boolean;
+var
+  i: longint;
+begin
+  numeral := false;
+  if (t = '') or (length(t) > 18) then
+    exit;
+  for i := 1 to length(t) do
+    if (t[i] < '0') or (t[i] > '9') then
+      exit;
+  n := 0;
+  for i := 1 to length(t) do
+    n := n * 10 + (ord(t[i]) - 48);
+  numeral := true;
+end;
+
+{ 2^k, for k up to 64, as a term. }
+function pow2(k: longint): string;
+begin
+  if k = 64 then
+    pow2 := '18446744073709551616'
+  else
+    pow2 := uintToStr(int64(1) shl k);
+end;
+
+{ x (an integer) as the w bits of its two's complement, a bit vector. }
+function bitsOf(const x: string; w: longint): string;
+begin
+  bitsOf := '((_ int2bv ' + intToStr(w) + ') ' + x + ')';
+end;
+
+{ l and r, and, or or xor of two integers (two's complement) in t's width.
+  x and (2^k - 1) is the low k bits, a mod. }
+function bitwise(op: TBinaryOp; const l, r: string; const t: TValues): string;
+var
+  w, k: longint;
+  a, b, mask: int64;
+  ca, cb: boolean;
+  f: string;
+begin
+  w := t.bits;
+  a := 0;
+  b := 0;
+  ca := numeral(l, a);
+  cb := numeral(r, b);
+  { identities that need no solver: x and x, x or x, x xor x; and 0, or 0,
+    xor 0 }
+  if l = r then
+  begin
+    if op = boXor then
+      exit('0');
+    exit(wrap(l, t));
+  end;
+  if (ca and (a = 0)) or (cb and (b = 0)) then
+  begin
+    if op = boAnd then
+      exit('0');
+    if ca and (a = 0) then
+      exit(wrap(r, t));
+    exit(wrap(l, t));
+  end;
+  if (op = boAnd) and (ca or cb) then
+  begin
+    if ca then
+      mask := a
+    else
+      mask := b;
+    if w < 64 then
+      mask := mask and ((int64(1) shl w) - 1);
+    if mask = 0 then
+      exit('0');
+    if ((mask + 1) and mask) = 0 then
+    begin
+      k := 0;
+      while (k < 64) and ((mask shr k) <> 0) do
+        k := k + 1;
+      if k < w then
+      begin
+        if ca then
+          exit(app('mod', r, pow2(k)));
+        exit(app('mod', l, pow2(k)));
+      end;
+      if ca then
+        exit(wrap(r, t));
+      exit(wrap(l, t));
+    end;
+  end;
+  if op = boAnd then
+    f := 'bvand'
+  else if op = boOr then
+    f := 'bvor'
+  else
+    f := 'bvxor';
+  bitwise := wrap('(bv2nat (' + f + ' ' + bitsOf(l, w) + ' ' + bitsOf(r, w) +
+                  '))', t);
+end;
+
+{ l shl or shr c in t's width (A8, A9): the count is taken modulo the width;
+  shr is logical. l is a value of t, so a shr by 1 or more fits t and needs no
+  wrap; the bits of a negative l are l + 2^w. (Written without mod and bit
+  vectors: older solvers do not answer those.) }
+function shift(left: boolean; const l, c: string; const t: TValues): string;
+var
+  w, k: longint;
+  n: int64;
+  known: boolean;
+  u, f: string;
+begin
+  w := t.bits;
+  n := 0;
+  known := numeral(c, n);
+  if left then
+  begin
+    if known then
+      shift := wrap(app('*', l, pow2(n mod w)), t)
+    else
+      shift := wrap('(bv2nat (bvshl ' + bitsOf(l, w) + ' ' +
+                    bitsOf(app('mod', c, intToStr(w)), w) + '))', t);
+    exit;
+  end;
+  if t.isSigned then
+    u := '(ite (>= pas_x 0) pas_x (+ pas_x ' + pow2(w) + '))'
+  else
+    u := 'pas_x';
+  if known then
+  begin
+    k := n mod w;
+    if k = 0 then
+      exit(l);
+    exit('(let ((pas_x ' + l + ')) (div ' + u + ' ' + pow2(k) + '))');
+  end;
+  f := '(div pas_u ' + pow2(w - 1) + ')';
+  for k := w - 2 downto 1 do
+    f := '(ite (= pas_k ' + intToStr(k) + ') (div pas_u ' + pow2(k) + ') ' +
+         f + ')';
+  f := '(ite (= pas_k 0) pas_x ' + f + ')';
+  shift := '(let ((pas_x ' + l + ') (pas_k ' + app('mod', c, intToStr(w)) +
+           ')) (let ((pas_u ' + u + ')) ' + f + '))';
+end;
+
 { The compiled program does QWord with a signed number as unsigned (-1 < q is
   false), which the integers of the encoding do not: not encoded. (A constant
   that is not negative is the same either way.) }
@@ -1351,6 +1492,14 @@ begin
   else
     if t.sort = sortBool then
       unary := app1('not', v)
+    else if (t.sort = sortInt) and (t.bits <> 0) then
+    begin
+      { -x - 1, in t's width }
+      if t.isSigned then
+        unary := app('-', app1('-', v), '1')
+      else
+        unary := wrap(app('-', app1('-', v), '1'), t);
+    end
     else
       unsupported('a bitwise ''not''', e^.b);
   end;
@@ -1454,7 +1603,7 @@ begin
   r := expr(e^.rhs);
   if failed then
     exit;
-  if unsignedWithSigned(lv, l, rv, r) then
+  if not (op in [boShl, boShr]) and unsignedWithSigned(lv, l, rv, r) then
   begin
     unsupported('''' + opSpelling(op) + ''' of a QWord and a signed number',
                 e^.opLoc);
@@ -1515,6 +1664,9 @@ begin
           check(app1('not', app('=', r, '0')), 'division by zero', at);
           exit(app('pas_mod', l, r));
         end;
+      boAnd, boOr, boXor: exit(bitwise(op, l, r, t));
+      boShl: exit(shift(true, l, r, t));
+      boShr: exit(shift(false, l, r, t));
     else
     end;
   unsupported('''' + opSpelling(op) + '''', at);
@@ -2028,6 +2180,22 @@ begin
           exit(whole.len);
         exit(app('-', whole.len, '1'));
       end;
+    end;
+  end;
+  if (d <> nil) and (d^.kind = dkType) and (e^.args.count = 1) then
+  begin
+    { an integer as another: it wraps }
+    arg := PNode(listGet(e^.args, 0));
+    a := valuesOf(arg^.typ);
+    t := valuesOf(e^.typ);
+    if (a.sort = sortInt) and (t.sort = sortInt) and (t.bits <> 0) then
+    begin
+      v := expr(arg);
+      if failed then
+        exit;
+      if exceeds(a, t) then
+        exit(wrap(v, t));
+      exit(v);
     end;
   end;
   if (d = nil) or (d^.kind <> dkBuiltin) or (e^.args.count <> 1) then

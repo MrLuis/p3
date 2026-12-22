@@ -1,0 +1,133 @@
+; p3 verify: integer casts, `and`, `or`, `xor`, `not`, `shl` and `shr`
+; (rules T2, A8-A10 of docs/verification-semantics.md). Every fact of good.pas
+; is proved, and the program checks the same facts when it runs (so the
+; proof and the compiled code agree). A claim that is false is refuted.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; (The check that the run checks: a false assertion stops it.)
+; RUN: %p3-project --mode=objfpc %t/control.pas -o %t/control
+; RUN: not %t/control 2>&1 | FileCheck %s --check-prefix=CONTROL
+; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; (The main program is the one routine not verified.)
+; GOOD: unknown  (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; CONTROL: Assertion failed
+; RUNNING: RUN-OK
+; WRONG: failed   WrongCast
+; WRONG: failed   WrongShr
+; WRONG: failed   WrongShl
+; WRONG: failed   WrongAndOr
+; WRONG: failed   WrongMask
+; WRONG: failed   WrongNarrow
+; WRONG: failed   WrongNotNot
+; WRONG: p3 verify: 0 proved, 7 failed, 0 unknown
+;--- good.pas
+{$C+}
+program good;
+
+procedure CastByte(x: Int64); requires x = 300; begin Assert(Byte(x) = 44); end;
+procedure CastByteNeg(x: Int64); requires x = -1; begin Assert(Byte(x) = 255); end;
+procedure CastWord(x: Int64); requires x = 70000; begin Assert(Word(x) = 4464); end;
+procedure CastShort(x: Int64); requires x = 200; begin Assert(ShortInt(x) = -56); end;
+procedure CastInt(x: Int64); requires x = 4294967297; begin Assert(Integer(x) = 1); end;
+procedure CastInt2(x: Int64); requires x = 3000000000; begin Assert(Integer(x) = -1294967296); end;
+procedure CastCard(x: Integer); requires x = -1; begin Assert(Cardinal(x) = 4294967295); end;
+procedure CastQ(x: Int64); requires x = -1; begin Assert(QWord(x) = 18446744073709551615); end;
+procedure CastWide(x: Cardinal); requires x = 4000000000; begin Assert(Int64(x) = 4000000000); end;
+procedure CastSame(x: Integer); begin Assert(Integer(x) = x); Assert(Int64(x) = x); end;
+
+procedure ShrLogical(x: Integer); requires x = -7; begin Assert((x shr 1) = 2147483644); end;
+procedure ShrShort(s: ShortInt); requires s = -1; begin Assert((s shr 1) = 2147483647); end;
+procedure ShrQuad(q: Int64); requires q = -7; begin Assert((q shr 1) = 9223372036854775804); end;
+procedure ShrAll(x, n: Integer); requires (x = 5) and (n = 32); begin Assert((x shr n) = 5); end;
+procedure ShrNeg(x: Int64; n: Integer); requires (x = -1) and (n = 1); begin Assert((x shr n) = 9223372036854775807); end;
+procedure ShlWrap(x, n: Integer); requires (x = 1) and (n = 33); begin Assert((x shl n) = 2); end;
+procedure ShlSign(x, n: Integer); requires (x = 1) and (n = 31); begin Assert((x shl n) = -2147483648); end;
+procedure ShlFull(x, n: Integer); requires (x = 1) and (n = 32); begin Assert((x shl n) = 1); end;
+procedure ShlNegCount(x, n: Integer); requires (x = -1) and (n = -1); begin Assert((x shl n) = -2147483648); end;
+procedure ShlQuad(x: Int64; n: Integer); requires (x = 1) and (n = 63); begin Assert((x shl n) = -9223372036854775807 - 1); end;
+procedure ShlByte(b: Byte); requires b = 200; begin Assert((b shl 1) = 400); end;
+procedure ShlConst(x: Integer); requires x = 2; begin Assert((x shl 31) = 0); end;
+
+procedure NotInt(x: Integer); requires x = 5; begin Assert((not x) = -6); end;
+procedure AndNeg(x: Integer); requires x = -6; begin Assert((x and 255) = 250); end;
+procedure XorInt(x, y: Integer); requires (x = 12) and (y = 10); begin Assert((x xor y) = 6); end;
+procedure OrInt(x: Integer); requires x = 6; begin Assert((x or 9) = 15); end;
+procedure AndBoth(x, y: Integer); requires (x = -6) and (y = 12); begin Assert((x and y) = 8); end;
+
+procedure Mask(x: Integer); begin Assert((x and 255) >= 0); Assert((x and 255) <= 255); end;
+procedure XorSelf(x: Integer); begin Assert((x xor x) = 0); end;
+procedure AndSelf(x: Integer); begin Assert((x and x) = x); Assert((x or x) = x); end;
+procedure AndZero(x: Integer); begin Assert((x and 0) = 0); Assert((x or 0) = x); end;
+procedure AndComm(x, y: Integer); begin Assert((x and y) = (y and x)); end;
+procedure NotNot(x: Integer); begin Assert((not (not x)) = x); end;
+procedure NotNeg(x: Integer); begin Assert((not x) + x = -1); end;
+procedure LowBits(x: Integer); begin Assert((x and 7) = (x mod 8 + 8) mod 8); end;
+procedure ShlDouble(x: Integer); requires (x >= 0) and (x < 1000000); begin Assert((x shl 1) = x * 2); end;
+procedure ShrHalf(x: Integer); requires x >= 0; begin Assert((x shr 1) = x div 2); end;
+procedure ShrBound(x, n: Integer); requires (n >= 1) and (n < 32); begin Assert((x shr n) >= 0); end;
+procedure OrComm(x, y: Integer); begin Assert((x or y) = (y or x)); Assert((x xor y) = (y xor x)); end;
+procedure ByteCast(x: Integer); begin Assert(Byte(x) >= 0); Assert(Byte(x) <= 255); end;
+procedure ByteMask(x: Integer); begin Assert(Byte(x) = (x and 255)); end;
+
+procedure NotCard(x: Cardinal); requires x = 5; begin Assert((not x) = 4294967290); end;
+procedure NotByte(x: Byte); requires x = 5; begin Assert((not x) = 250); end;
+procedure NotWord(x: Word); requires x = 5; begin Assert((not x) = 65530); end;
+procedure NotShort(x: ShortInt); requires x = 5; begin Assert((not x) = -6); end;
+procedure NotQuad(x: QWord); requires x = 5; begin Assert((not x) = 18446744073709551610); end;
+procedure NotInt64(x: Int64); requires x = 5; begin Assert((not x) = -6); end;
+procedure CardShl(x: Cardinal; n: Integer); requires (x = 1) and (n = 31); begin Assert((x shl n) = 2147483648); end;
+procedure CardShl32(x: Cardinal; n: Integer); requires (x = 1) and (n = 32); begin Assert((x shl n) = 1); end;
+procedure CardShr(x: Cardinal; n: Integer); requires (x = 4000000000) and (n = 4); begin Assert((x shr n) = 250000000); end;
+procedure WordShl(w: Word; n: Integer); requires (w = 40000) and (n = 1); begin Assert((w shl n) = 80000); end;
+procedure WordShl15(w: Word); requires w = 40000; begin Assert((w shl 15) = 1310720000); end;
+procedure QuadShl(q: QWord; n: Integer); requires (q = 1) and (n = 63); begin Assert((q shl n) = 9223372036854775808); end;
+procedure QuadShr(q: QWord; n: Integer); requires (q = 18446744073709551615) and (n = 60); begin Assert((q shr n) = 15); end;
+procedure QuadShl64(q: QWord; n: Integer); requires (q = 3) and (n = 64); begin Assert((q shl n) = 3); end;
+procedure ByteOps(b: Byte); requires b = 200;
+begin Assert((b and 15) = 8); Assert((b or 3) = 203); Assert((b xor 255) = 55); end;
+procedure Int64Ops(x: Int64); requires x = -2;
+begin Assert((x and 255) = 254); Assert((x or 1) = -1); Assert((x xor (-1)) = 1); end;
+procedure ShortOps(s: ShortInt); requires s = -3;
+begin Assert((s and 255) = 253); Assert((s xor 1) = -4); Assert((s or 1) = -3); end;
+procedure CardOps(c: Cardinal); requires c = 4000000000;
+begin Assert((c and 65535) = 10240); Assert((c xor 4294967295) = 294967295); end;
+procedure QuadOps(q: QWord); requires q = 18446744073709551615;
+begin Assert((q and 255) = 255); Assert((q xor 1) = 18446744073709551614); end;
+
+begin
+  CastByte(300); CastByteNeg(-1); CastWord(70000); CastShort(200);
+  CastInt(4294967297); CastInt2(3000000000); CastCard(-1); CastQ(-1);
+  CastWide(4000000000); CastSame(-5);
+  ShrLogical(-7); ShrShort(-1); ShrQuad(-7); ShrAll(5, 32); ShrNeg(-1, 1);
+  ShlWrap(1, 33); ShlSign(1, 31); ShlFull(1, 32); ShlNegCount(-1, -1);
+  ShlQuad(1, 63); ShlByte(200); ShlConst(2);
+  NotInt(5); AndNeg(-6); XorInt(12, 10); OrInt(6); AndBoth(-6, 12);
+  Mask(-12345); XorSelf(77); AndSelf(-9); AndZero(41); AndComm(-5, 33);
+  NotNot(123); NotNeg(-4); LowBits(-13); ShlDouble(999); ShrHalf(1001);
+  ShrBound(-1, 5); OrComm(9, 6); ByteCast(-300); ByteMask(-300);
+  NotCard(5); NotByte(5); NotWord(5); NotShort(5); NotQuad(5); NotInt64(5);
+  CardShl(1, 31); CardShl32(1, 32); CardShr(4000000000, 4); WordShl(40000, 1);
+  WordShl15(40000); QuadShl(1, 63); QuadShr(18446744073709551615, 60);
+  QuadShl64(3, 64); ByteOps(200); Int64Ops(-2); ShortOps(-3);
+  CardOps(4000000000); QuadOps(18446744073709551615);
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+procedure WrongCast(x: Int64); requires x = 300; begin Assert(Byte(x) = 45); end;
+procedure WrongShr(x: Integer); begin Assert((x shr 1) = x div 2); end;
+procedure WrongShl(x: Integer); begin Assert((x shl 1) = x * 2); end;
+procedure WrongAndOr(x, y: Integer); begin Assert((x or y) = x + y); end;
+procedure WrongMask(x: Integer); begin Assert((x and 255) = x); end;
+procedure WrongNarrow(x: Integer); begin Assert(Byte(x) = x); end;
+procedure WrongNotNot(x: Integer); begin Assert((not x) = x); end;
+begin end.
+;--- control.pas
+{$C+}
+program control;
+procedure Claim(x: Int64); begin Assert(Byte(x) = 45); end;
+begin Claim(300); end.

@@ -1,5 +1,5 @@
-// The rules of docs/verification-semantics.md about values (T1-T4, A1, A2,
-// A7-A10, R1 off), in tp and objfpc.
+// The rules of docs/verification-semantics.md about values (T1-T5, A1, A2,
+// A7-A11, R1 off), in tp and objfpc.
 // RUN: %p3 --mode=objfpc %s -o %t && %t | FileCheck %s
 // RUN: %p3 --mode=tp -O2 %s -o %t.tp && %t.tp | FileCheck %s
 program semanticsintegers;
@@ -19,6 +19,12 @@ begin
   c := 3000000000; x := -1;
   WriteLn('T3 ', c > x, ' ', c + x);
   // CHECK: T3 TRUE 2999999999
+  q := 300; b := Byte(q); w := Word(q * 300);
+  WriteLn('T5 ', b, ' ', ShortInt(q), ' ', w, ' ', Cardinal(-q));
+  // CHECK: T5 44 44 24464 4294966996
+  b := 5;
+  WriteLn('A11 ', not b, ' ', not w);
+  // CHECK: A11 250 41071
   x := 100000; q := Int64(x) * x;
   WriteLn('T4 ', q);
   // CHECK: T4 10000000000
