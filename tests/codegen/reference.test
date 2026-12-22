@@ -1,0 +1,28 @@
+; The reference interpreter (utils/p3-reference.py, H10b) against the examples of the
+; rules in tests/run/semantics-*.pas. It has its own parser and evaluator of the integer
+; rules of docs/verification-semantics.md, so when it reproduces what the compiled
+; programs print, the document, the interpreter and both compilers say the same.
+; A file that it runs must give every `// CHECK:` line of the test. A file with
+; something outside its subset (case, arrays, records, routines, exceptions, ISO mode)
+; is reported as such and nothing is guessed. A new semantics-*.pas has to be added
+; below, run or listed as outside: this test names every one.
+; RUN: python3 %S/../../utils/p3-reference.py --acceptance %S/../run | FileCheck %s --check-prefix=ACC
+; ACC: semantics-errors.pas: outside subset
+; ACC-NEXT: semantics-integers-errors.pas: outside subset
+; ACC-NEXT: semantics-integers.pas: ok, {{[0-9]+}} checks
+; ACC-NEXT: semantics-iso.pas: outside subset
+; ACC-NEXT: semantics-order.pas: outside subset
+; (And a check that fails is reported as one, with the status that lit sees.)
+; RUN: split-file %s %t
+; RUN: not python3 %S/../../utils/p3-reference.py --check %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; WRONG: wrong.pas: FAILED: check 2, 'B 7', is not in the output
+;--- wrong.pas
+program wrong;
+var x: Byte;
+begin
+  x := 200;
+  WriteLn('A ', x + x);
+  // CHECK: A 400
+  WriteLn('B ', x);
+  // CHECK: B 7
+end.
