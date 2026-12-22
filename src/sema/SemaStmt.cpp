@@ -653,8 +653,10 @@ void Checker::visitProcCallStmtBody(ProcCallStmt *S){
       diagMoveOnlyCopy(Args[0], T);
       if (!T->isError() && T->isSpan())
         checkSpanStore(Args[0], nullptr);
-      if (!T->isError() && T->isPointer())
+      if (!T->isError() && T->isPointer()) {
         checkArenaStore(Args[0], nullptr);
+        checkAddrStore(Args[0], nullptr);
+      }
       checkLambdaEscape(Args[0], /*Local=*/false);
       if (anyNullSafety() && !T->isError())
         if (VarDecl *Res = CurRoutine->getResultVar()) {
@@ -1065,8 +1067,10 @@ void Checker::finishAssign(AssignStmt *S, Type *TargetTy, Type *ValueTy){
   // A span: what it views must last as long as where it is kept.
   if (!ValueTy->isError() && ValueTy->isSpan() && TargetTy->isSpan())
     checkSpanStore(S->getValue(), Target);
-  if (!ValueTy->isError() && ValueTy->isPointer() && TargetTy->isPointer())
+  if (!ValueTy->isError() && ValueTy->isPointer() && TargetTy->isPointer()) {
     checkArenaStore(S->getValue(), Target);
+    checkAddrStore(S->getValue(), Target);
+  }
   if (ArenaSeen && TargetTy->isPointer())
     if (auto *TN = llvm::dyn_cast<NameRefExpr>(Target); TN && !TN->getWith())
       if (auto *TV = llvm::dyn_cast_or_null<VarDecl>(TN->getDecl()))

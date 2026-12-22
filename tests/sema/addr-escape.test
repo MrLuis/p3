@@ -1,0 +1,19 @@
+; --safe=verified (outside `unsafe`): the address of a local variable (or of
+; a part of one, or of an element of a local dynamic array) cannot be returned
+; or stored anywhere but in a local variable, which is then followed. What a
+; `var` or `const` structured parameter holds belongs to the caller.
+; RUN: not %p3 --mode=objfpc --safe=verified -ferror-limit=0 -c %S/Inputs/addr-escape.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; RUN: %p3 --mode=objfpc -c %S/Inputs/addr-escape.pas -o %t.std.o
+; CHECK: addr-escape.pas:18:13: error: this pointer is the address of 'x', a local variable that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:24:13: error: this pointer is the address of 'r', a local variable that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:30:13: error: this pointer is the address of 'r', a local variable that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:36:8: error: this pointer is the address of 'x', a local variable that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:43:13: error: this pointer is the address of 'x', a local variable that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:50:13: error: this pointer is the address of 'a', a local variable that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:55:13: error: this pointer is the address of 'x', a parameter passed by value that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:60:13: error: this pointer is the address of 'x', a parameter passed by value that ends with the routine, so it cannot be returned
+; CHECK: addr-escape.pas:66:8: error: this pointer is the address of 'x', a local variable that ends with the routine, so the place it is stored in would outlive it
+; CHECK: addr-escape.pas:72:10: error: this pointer is the address of 'x', a local variable that ends with the routine, so the place it is stored in would outlive it
+; CHECK: addr-escape.pas:78:8: error: this pointer is the address of 'x', a local variable that ends with the routine, so the place it is stored in would outlive it
+; CHECK-NOT: error:

@@ -4698,7 +4698,10 @@ begin
           if not isError(t) and (t^.kind = tySpan) then
             checkSpanStore(a0, nil);
           if not isError(t) and (t^.kind = tyPointer) then
+          begin
             checkArenaStore(a0, nil);
+            checkAddrStore(a0, nil);
+          end;
           checkLambdaEscape(a0, false);
           if anyNullSafety and not isError(t) and (curRoutine^.resultVar <> nil) then
           begin
@@ -5881,7 +5884,10 @@ begin
     checkSpanStore(s^.value, target);
   if not isError(valueTy) and (valueTy^.kind = tyPointer) and
      (targetTy^.kind = tyPointer) then
+  begin
     checkArenaStore(s^.value, target);
+    checkAddrStore(s^.value, target);
+  end;
   if arenaSeen and (targetTy^.kind = tyPointer) and (target^.kind = nkNameRef) and
      (target^.refWith = nil) and (target^.refDecl <> nil) and
      (target^.refDecl^.kind = dkVar) then
