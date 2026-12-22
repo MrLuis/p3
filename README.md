@@ -1160,8 +1160,14 @@ local variables and in blocks of its own arena (a list or a tree): it cannot
 be stored in a global, a field, a `var` parameter, another arena's block or a
 closure, and it is passed only to `borrowed` parameters. `ArenaNew` refuses a
 type with a string, dynamic array or interface, and a raw `Alloc` block cannot
-be given a type outside `unsafe`. What is not followed: a pointer a routine
-receives while it resets the arena, and one passed through a procedural value.
+be given a type outside `unsafe`. An arena belongs to its routine: a nested
+routine or a lambda cannot reset, free or reassign it. A call that may reset an
+arena is not given a pointer into it (or a pointer parameter, whose arena is not
+known) in another parameter. A routine that resets an arena it was given cannot
+be a procedural value, so a call through one cannot reset it either. An arena
+kept in a field or a global is not followed, and a pointer into one is
+rejected. What is not followed: arenas and threads (an arena is not
+thread-safe: do not share one between tasks).
 In `unsafe` code nothing is checked. While testing, set `A.Poison := True` to have `Reset` and `Free` fill
 the blocks with `$A5`, so a stale read gives that pattern instead of the old
 value (until the memory is used again). The arena does not finalize its blocks:

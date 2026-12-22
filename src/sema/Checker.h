@@ -1998,6 +1998,7 @@ public:
   void arenaEffects(RoutineDecl *R, Expr *Base, bool Implicit,
                     llvm::ArrayRef<Expr *> Args, SourceRange Where);
   void arenaEnds(Expr *Obj, SourceRange Where);
+  bool diagOuterArenaEnd(VarDecl *V, SourceLocation Loc, SourceRange Range);
   void checkArenaEffects(Expr *Call);
 
   /// G1d: a span variable that was given a view of a local dynamic array or

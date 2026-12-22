@@ -4707,11 +4707,38 @@ begin
   end;
 end;
 
+{ The arena variable v, one of a routine around the current one (a nested
+  routine, a lambda), ends its blocks here: the pointers into it that the
+  routine around follows would dangle, and cannot be seen from here. }
+function diagOuterArenaEnd(v: PDecl; loc: TLoc; const r: TRange): boolean;
+begin
+  diagOuterArenaEnd := false;
+  if (v = nil) or (curRoutine = nil) or (v^.owner = nil) or
+     (v^.owner = curRoutine) or v^.isClassVar or
+     (v^.kind <> dkVar) or not isArenaClass(v^.varType) or
+     ((v^.varKind = vkVariable) and (v^.init <> nil) and not v^.isInitVar) or
+     not arenaChecked(loc) then
+    exit;
+  ms('arena ''');
+  maN(v^.ident.spelling);
+  ma(''' belongs to the routine around this one, so only that routine can ' +
+     'reset, free or reassign it (the pointers into it that it follows ' +
+     'would dangle)');
+  errR(loc, r);
+  diagOuterArenaEnd := true;
+end;
+
 { the owned variable v ends the object it held (assigned, moved) }
 procedure arenaEnded(v: PDecl; loc: TLoc);
+var
+  r: TRange;
 begin
   if not arenaSeen or (flow = nil) or not arenaChecked(v^.loc) or
      not isArenaClass(v^.varType) then
+    exit;
+  r.b := loc;
+  r.e := loc;
+  if diagOuterArenaEnd(v, loc, r) then
     exit;
   if arenaIndex(v, true) >= 0 then
     arenaInvalidate(v, loc);
@@ -5272,8 +5299,19 @@ procedure arenaEnds(obj: PNode; const where: TRange);
 var
   o: TArenaBind;
   name: PName;
+  ob: PNode;
 begin
   noArena(o);
+  if obj <> nil then
+  begin
+    ob := obj;
+    while ob^.kind = nkParen do
+      ob := ob^.inner;
+    if (ob^.kind = nkNameRef) and (ob^.refWith = nil) and
+       (ob^.refDecl <> nil) then
+      if diagOuterArenaEnd(ob^.refDecl, where.b, where) then
+        exit;
+  end;
   if obj <> nil then
     arenaOfObject(obj, false, o)
   else if (curRoutine <> nil) and (curRoutine^.ownerClass <> nil) and
@@ -5308,8 +5346,11 @@ var
   recv: PType;
   i: longint;
   p: PDecl;
-  a: PNode;
+  a, ob: PNode;
   o: TArenaBind;
+  ended: byte;
+  endedVar: PDecl;
+  unknown: boolean;
 begin
   if not arenaSeen or (r = nil) or not arenaChecked(where.b) then
     exit;
@@ -5342,10 +5383,20 @@ begin
     inv := inv or viewsSelfBit; { Free calls Destroy }
   if inv = 0 then
     exit;
+  { The arenas this call ends: a pointer given to it in another parameter
+    may point into one, and the routine could use it after the reset. }
+  ended := 0;
+  endedVar := nil;
   if (inv and viewsSelfBit) <> 0 then
   begin
     if base <> nil then
-      arenaEnds(base, where)
+    begin
+      arenaOfObject(base, false, o);
+      ended := ended or o.mask;
+      if endedVar = nil then
+        endedVar := o.d;
+      arenaEnds(base, where);
+    end
     else if implicit then
       arenaEnds(nil, where);
   end;
@@ -5354,7 +5405,39 @@ begin
       if (PDecl(listGet(r^.params, i))^.varType <> nil) and
          (PDecl(listGet(r^.params, i))^.varType^.kind = tyClass) and
          ((inv and viewsParamBit(i)) <> 0) then
+      begin
+        arenaOfObject(PNode(listGet(args, i)), false, o);
+        ended := ended or o.mask;
+        if endedVar = nil then
+          endedVar := o.d;
         arenaEnds(PNode(listGet(args, i)), where);
+      end;
+  if endedVar = nil then
+    exit;
+  for i := 0 to args.count - 1 do
+    if i < r^.params.count then
+    begin
+      a := PNode(listGet(args, i));
+      if (a^.typ = nil) or (a^.typ^.kind <> tyPointer) then
+        continue;
+      arenaOf(a, o);
+      ob := a;
+      while ob^.kind = nkParen do
+        ob := ob^.inner;
+      unknown := (o.k = 0) and (ob^.kind = nkNameRef) and (ob^.refWith = nil) and
+                 (ob^.refDecl <> nil) and (ob^.refDecl^.kind = dkVar) and
+                 (ob^.refDecl^.varKind in [vkValueParam, vkVarParam, vkConstParam]);
+      if ((o.mask and ended) = 0) and not unknown then
+        continue;
+      if unknown then
+        ms('this pointer may point into arena ''')
+      else
+        ms('this pointer points into arena ''');
+      maN(endedVar^.ident.spelling);
+      ma(''', which this call may reset or free, so the routine could use a ' +
+         'freed block');
+      errR(a^.b, nodeRange(a));
+    end;
 end;
 
 { a call that is an expression, or a method call statement }

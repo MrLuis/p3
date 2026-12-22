@@ -774,9 +774,30 @@ void Checker::arenaInvalidate(VarDecl *A, SourceLocation Loc){
 }
 
 
+/// The arena variable V, one of a routine around the current one (a nested
+/// routine, a lambda), ends its blocks here: the pointers into it that the
+/// routine around follows would dangle, and cannot be seen from here.
+bool Checker::diagOuterArenaEnd(VarDecl *V, SourceLocation Loc,
+                                SourceRange Range){
+  if (!V || !CurRoutine || !V->getOwner() || V->getOwner() == CurRoutine ||
+      V->isTypedConst() || V->isClassVar() || !isArenaClass(V->getType()) ||
+      !arenaChecked(Loc))
+    return false;
+  Diags.error(Loc,
+              "arena '" + V->getName().Spelling.str() +
+                  "' belongs to the routine around this one, so only that "
+                  "routine can reset, free or reassign it (the pointers "
+                  "into it that it follows would dangle)",
+              {Range});
+  return true;
+}
+
+
 void Checker::arenaEnded(VarDecl *V, SourceLocation Loc){
   if (!ArenaSeen || !Flow || !arenaChecked(V->getLocation()) ||
       !isArenaClass(V->getType()))
+    return;
+  if (diagOuterArenaEnd(V, Loc, SourceRange(Loc, Loc)))
     return;
   if (arenaIndex(V, true) >= 0)
     arenaInvalidate(V, Loc);
@@ -858,6 +879,13 @@ void Checker::arenaAssigned(VarDecl *V){
 void Checker::arenaEnds(Expr *Obj, SourceRange Where){
   ArenaBind B;
   if (Obj) {
+    Expr *O = Obj;
+    while (auto *P = llvm::dyn_cast<ParenExpr>(O))
+      O = P->getInner();
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(O); N && !N->getWith())
+      if (diagOuterArenaEnd(llvm::dyn_cast_or_null<VarDecl>(N->getDecl()),
+                            Where.getBegin(), Where))
+        return;
     B = arenaOfObject(Obj, /*Report=*/false);
   } else if (CurRoutine && CurRoutine->hasSelf() && CurRoutine->getSelfVar()) {
     B.K = ArenaBind::Param;
@@ -910,16 +938,55 @@ void Checker::arenaEffects(RoutineDecl *R, Expr *Base, bool Implicit,
     Inv |= SelfBit; // Free calls Destroy
   if (!Inv)
     return;
+  // The arenas this call ends: a pointer given to it in another parameter
+  // may point into one, and the routine could use it after the reset.
+  uint8_t Ended = 0;
+  VarDecl *EndedVar = nullptr;
+  auto note = [&](Expr *Obj) {
+    ArenaBind B = arenaOfObject(Obj, /*Report=*/false);
+    Ended |= B.Mask;
+    if (!EndedVar)
+      EndedVar = B.Arena;
+  };
   if (Inv & SelfBit) {
-    if (Base)
+    if (Base) {
+      note(Base);
       arenaEnds(Base, Where);
-    else if (Implicit)
+    } else if (Implicit) {
       arenaEnds(nullptr, Where);
+    }
   }
   for (size_t I = 0; I < Args.size() && I < R->getParams().size(); ++I)
     if (R->getParams()[I]->getType() && R->getParams()[I]->getType()->isClass() &&
-        (Inv & (1ull << std::min<size_t>(I, 62))))
+        (Inv & (1ull << std::min<size_t>(I, 62)))) {
+      note(Args[I]);
       arenaEnds(Args[I], Where);
+    }
+  if (!EndedVar)
+    return;
+  for (size_t I = 0; I < Args.size() && I < R->getParams().size(); ++I) {
+    Expr *Arg = Args[I];
+    if (!Arg->getType() || !Arg->getType()->isPointer())
+      continue;
+    ArenaBind B = arenaOf(Arg);
+    Expr *O = Arg;
+    while (auto *P = llvm::dyn_cast<ParenExpr>(O))
+      O = P->getInner();
+    auto *N = llvm::dyn_cast<NameRefExpr>(O);
+    auto *V = N && !N->getWith() ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                                 : nullptr;
+    bool Unknown = B.K == ArenaBind::None && V && V->isParam();
+    if (!(B.Mask & Ended) && !Unknown)
+      continue;
+    Diags.error(Arg->getBeginLoc(),
+                "this pointer " +
+                    std::string(Unknown ? "may point"
+                                        : "points") +
+                    " into arena '" + EndedVar->getName().Spelling.str() +
+                    "', which this call may reset or free, so the routine "
+                    "could use a freed block",
+                {Arg->getRange()});
+  }
 }
 
 
