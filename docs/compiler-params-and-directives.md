@@ -134,8 +134,11 @@ compiler).
 **Language**
 
 - `--mode=<iso|tp|objfpc>` — language dialect (default: `iso`)
-- `--safe=<standard|checked|verified>` — memory safety level (default: `standard`;
-  `verified` forces `{$T+}` typed addresses on)
+- `--safe=<standard|checked|verified>` — safety level (default: `standard`).
+  `checked` turns on the `unsafe` warning (`--Wunsafe`) and nothing else: it
+  adds no run-time check. `verified` is `checked` plus compile-time rules (it
+  forces `{$T+}` typed addresses on). What each level promises, and what it
+  does not, is in [threat-model.md](threat-model.md).
 
 **Source generators**
 
