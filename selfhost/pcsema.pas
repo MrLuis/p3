@@ -3681,6 +3681,21 @@ begin
     nkBinary:
       if e^.bop = boAs then
         borrowSources(e^.lhs, found);
+    nkSetCtor: { a literal holds its elements: [b] }
+      for i := 0 to e^.setElems.count - 1 do
+      begin
+        borrowSources(PSetElement(listGet(e^.setElems, i))^.lo, found);
+        borrowSources(PSetElement(listGet(e^.setElems, i))^.hi, found);
+      end;
+    nkTuple: { (b, 1) }
+      for i := 0 to e^.tupElems.count - 1 do
+        borrowSources(PNode(listGet(e^.tupElems, i)), found);
+    nkWithCopy: { r with (f: b) }
+      begin
+        borrowSources(e^.withBase, found);
+        for i := 0 to e^.withElems.count - 1 do
+          borrowSources(PAggElement(listGet(e^.withElems, i))^.value, found);
+      end;
     nkCall: { a typecast, T(x) }
       if (e^.callDecl <> nil) and (e^.callDecl^.kind = dkType) and
          (e^.args.count = 1) and (e^.typ <> nil) then

@@ -118,6 +118,25 @@ void Checker::borrowSources(Expr *E, llvm::SmallVectorImpl<VarDecl *> &Out){
       borrowSources(B->getLHS(), Out);
     return;
   }
+  // A literal holds its elements: [b], (b, 1), r with (f: b).
+  if (auto *S = llvm::dyn_cast<SetCtorExpr>(E)) {
+    for (const SetElement &El : S->getElements()) {
+      borrowSources(El.Lo, Out);
+      borrowSources(El.Hi, Out);
+    }
+    return;
+  }
+  if (auto *T = llvm::dyn_cast<TupleExpr>(E)) {
+    for (Expr *El : T->getElements())
+      borrowSources(El, Out);
+    return;
+  }
+  if (auto *W = llvm::dyn_cast<WithCopyExpr>(E)) {
+    borrowSources(W->getBase(), Out);
+    for (AggregateElement *El : W->getElements())
+      borrowSources(El->Value, Out);
+    return;
+  }
   if (auto *C = llvm::dyn_cast<CallExpr>(E)) { // a typecast, T(x)
     if (llvm::isa_and_nonnull<TypeDecl>(C->getDecl()) &&
         C->getArgs().size() == 1 && C->getType() &&

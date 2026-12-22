@@ -453,10 +453,9 @@ lambda takes the modifiers of the type it is written for.
 
 Under `--safe=verified`, a borrowed value (or a local holding one) can only be
 passed to a `borrowed` parameter, outside `unsafe`: any other routine might
-keep it. Not followed, in any mode: what a method does with the object it is
-called on (`B.Register`), a borrowed value given to an intrinsic such as
-`Insert` or put in an array or record literal, and a routine without the
-modifier assigned to a procedural type that has it.
+keep it. A borrowed value put in an array literal, a tuple or a `with` copy
+is followed like the value itself. Not followed, in any mode: what a method
+does with the object it is called on (`B.Register`).
 
 ### Conditional expressions
 
