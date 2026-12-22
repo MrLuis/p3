@@ -54,6 +54,9 @@ at compile time a constant out of range or a division by a constant zero, which
 p3 accepts and fails on at run time; those programs are not compared with it. Mutant number I of
 seed S is always the same.
 
+With --fpc the summary also says how many programs Free Pascal compared, how many it
+refused at compile time and how many were not compared (p3 -O0 stopped).
+
 Exit status 1 if any program differs. Each is kept in --out: NAME.pas (pruned),
 NAME.KIND.txt (what each build did).
 """
@@ -71,6 +74,8 @@ TIMEOUT = 20
 VERIFY_TIMEOUT = 300  # (the solver is asked for each check)
 AUDIT = {"programs": 0, "with_proofs": 0, "proofs": 0, "unverified": 0}
 AUDIT_LOCK = threading.Lock()
+# --fpc: what became of each program that p3 -O0 ran to the end
+FPC = {"compared": 0, "refused": 0}
 MAX_PASSES = 40
 
 GLOBAL_INTS = ["i0", "i1", "j0", "j1", "b0"]
@@ -551,7 +556,12 @@ def check(args, src):
             if tag == "p3-O0":
                 continue
             if res[0] == "compile" and tag == "fpc" and FPC_FOLDS.search(res[1]):
+                with AUDIT_LOCK:
+                    FPC["refused"] += 1
                 continue  # (what Free Pascal refuses and p3 only fails on at run time, or spells otherwise)
+            if tag == "fpc" and res[0] != "compile":
+                with AUDIT_LOCK:
+                    FPC["compared"] += 1
             if res[0] == "compile":
                 found.append(("accept", "%s does not build what p3 accepted:\n%s" % (tag, res[1])))
                 continue
@@ -692,6 +702,12 @@ def main():
     print("%d programs, %d differ, %d discarded, %d skipped; %d stopped with a run-time "
           "error; %d%% of the statement lines survived pruning (kept in %s)"
           % (args.count, bad, discarded, skipped, stopped_n, pct, out))
+    if args.fpc:
+        print("fpc: %d programs compared with Free Pascal, %d refused by it at compile "
+              "time (a constant out of range or a division by zero), %d not compared "
+              "(p3 -O0 stopped)" % (FPC["compared"], FPC["refused"],
+                                    args.count - skipped - discarded - FPC["compared"]
+                                    - FPC["refused"]))
     if args.audit:
         print("audit: %d programs verified, %d with proofs, %d proofs watched, "
               "%d not verified" % (AUDIT["programs"], AUDIT["with_proofs"],
