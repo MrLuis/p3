@@ -1,0 +1,10 @@
+; A routine with a `var` span parameter may keep, in it, a view of what it was
+; given through another parameter. A temporary (a concatenation, a function's
+; result) ends with the statement, so it cannot be passed to such a call; a
+; variable, a literal or a slice of one can.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/span-var-temp.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: :27:11: error: this is a temporary value that ends with the statement, but the call may keep a view of it in 'var' span parameter 's'; keep it in a variable first
+; CHECK: :28:11: error: this is a temporary value that ends with the statement, but the call may keep a view of it in 'var' span parameter 's'
+; CHECK: :29:11: error: this is a temporary value that ends with the statement, but the call may keep a view of it in 'var' span parameter 's'
+; CHECK: :30:14: error: this is a temporary value that ends with the statement, but the call may keep a view of it in 'var' span parameter 's'
+; CHECK-NOT: error:

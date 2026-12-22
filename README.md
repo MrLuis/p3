@@ -1016,8 +1016,10 @@ returns a span. The implementation of a declared function repeats the
 directive, and an override may list no more than the method it overrides. It
 changes nothing at run time, and a function without it is checked as before.
 
-Not followed: spans through pointers, and a `var` span argument that receives
-a view of a temporary at a call.
+A routine with a `var` (or `out`) span parameter may keep in it a view of what
+it got through another parameter, so a call cannot pass it a temporary (a
+concatenation, a function's result) for that: keep the value in a variable
+first. A pointer cannot point to a span, so there is no span through a pointer.
 
 #### When the owner changes
 
@@ -1044,16 +1046,20 @@ SetLength(a, 100000);
 WriteLn(s[0]);   // the span 's' views 'a', which was assigned or resized before
 ```
 
-Taking the span again (`s := a[0..3]`) ends it. Only a change that is a
-statement of the same sequence as the one that made the span is seen; one in
-an `if`, a loop or another routine is safe but not reported. A hold costs an
+Taking the span again (`s := a[0..3]`) ends it. A change in the same
+sequence of statements as the one that made the span is reported as above; one
+in an `if`, a loop or a `case` arm inside that sequence is reported as "may
+have been assigned or resized". A change in another routine, or in a loop body
+after a use of the span in the same body (the next iteration), is safe but not
+reported. A hold costs an
 increment and a decrement of the owner's reference count, and is left out
 where the callee provably cannot change that kind of owner (a string, or a
 dynamic array), so a parser that passes its input to `const` parameters pays
 nothing.
 
 Not followed: a span of a class field reached through another object's field
-(`A.B.Buf[0..1]`) and a span stored through a pointer.
+(`A.B.Buf[0..1]`), which is not tracked for staleness (it still holds its
+owner, so it never views freed memory).
 
 #### `@` is not tracked
 

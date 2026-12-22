@@ -804,7 +804,7 @@ type
                 string in the sequence spanHoldSeq: the owner, whether it was
                 assigned or resized since, and where }
               spanHoldOwner: PDecl; spanHoldSeq: pointer;
-              spanHoldStale: boolean; spanHoldLoc: TLoc;
+              spanHoldStale, spanHoldMaybe: boolean; spanHoldLoc: TLoc;
               isAliased: boolean;
               { Turbo/FPC  x: T; [cvar;] external ['lib'] [name 'sym'];  a C
                 variable (the library and symbol: string constants,

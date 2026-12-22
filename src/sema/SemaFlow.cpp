@@ -1104,6 +1104,10 @@ Checker::SpanOrigin Checker::originOf(Expr *E){
       return ofVar(V);
     if (llvm::isa_and_nonnull<FieldDecl>(D)) // a field of Self
       return selfOrigin();
+    if (auto *R = llvm::dyn_cast_or_null<RoutineDecl>(D);
+        R && R->isFunction() && R->getResultType() &&
+        !R->getResultType()->isSpan())
+      return Temp; // a function called without parentheses
     return Static;
   }
   if (auto *SL = llvm::dyn_cast<SliceExpr>(E))
@@ -1286,11 +1290,13 @@ void Checker::noteSpanHold(VarDecl *Span, const SpanOrigin &O){
 
 
 void Checker::noteOwnerWrite(VarDecl *Owner, const void *Seq, SourceLocation Loc){
-  if (!Seq)
-    return;
+  // In the sequence that made the span, or in one inside it (the branch of
+  // an if, the body of a loop): there it only may have run.
   for (auto &KV : SpanHolds)
-    if (KV.second.Owner == Owner && KV.second.Seq == Seq && !KV.second.Stale) {
+    if (KV.second.Owner == Owner && !KV.second.Stale &&
+        (KV.second.Seq == Seq || llvm::is_contained(Containers, KV.second.Seq))) {
       KV.second.Stale = true;
+      KV.second.Maybe = KV.second.Seq != Seq;
       KV.second.Write = Loc;
     }
 }
@@ -1299,7 +1305,7 @@ void Checker::noteOwnerWrite(VarDecl *Owner, const void *Seq, SourceLocation Loc
 /// S, a direct member of the sequence Seq, assigns a local dynamic array or
 /// string, or resizes it.
 void Checker::noteOwnerWriteStmt(Stmt *S, const void *Seq){
-  if (!Seq || SpanHolds.empty())
+  if (SpanHolds.empty()) // Seq is null in the body of an if, a loop, ...
     return;
   Expr *T = nullptr;
   if (auto *A = llvm::dyn_cast<AssignStmt>(S))
@@ -1337,7 +1343,11 @@ void Checker::checkStaleSpanUse(VarDecl *V, const Identifier &Id){
   SpanHolds.erase(It);
   std::string Msg = "the span '" + Id.Spelling.str() + "' views '" +
                     H.Owner->getName().Spelling.str() +
-                    "', which was assigned or resized before; it still shows "
+                    std::string(H.Maybe ? "', which may have been assigned "
+                                              "or resized before; it still "
+                                              "shows "
+                                        : "', which was assigned or resized "
+                                          "before; it still shows ") +
                     "the old contents (take the span again to see the new)";
   if (LangOpts.Safe == SafeLevel::Verified)
     Diags.error(Id.Loc, Msg, {Id.getRange()});

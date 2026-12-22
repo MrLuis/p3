@@ -4152,7 +4152,11 @@ begin
         if (e^.refDecl <> nil) and (e^.refDecl^.kind = dkVar) and (e^.refWith = nil) then
           varOrigin(e^.refDecl, o)
         else if (e^.refDecl <> nil) and (e^.refDecl^.kind = dkField) then
-          selfOrigin(o);
+          selfOrigin(o)
+        else if (e^.refDecl <> nil) and (e^.refDecl^.kind = dkRoutine) and
+                e^.refDecl^.isFunction and (e^.refDecl^.resultType <> nil) and
+                (e^.refDecl^.resultType^.kind <> tySpan) then
+          tempOrigin(o); { a function called without parentheses }
       end;
     nkSlice: originOf(e^.sliceBase, o);
     nkIndex:
@@ -4475,6 +4479,7 @@ begin
   span^.spanHoldOwner := o.d;
   span^.spanHoldSeq := assignSeq;
   span^.spanHoldStale := false;
+  span^.spanHoldMaybe := false;
 end;
 
 procedure noteOwnerWrite(owner: PDecl; seq: pointer; loc: TLoc);
@@ -4482,15 +4487,16 @@ var
   i: longint;
   h: PDecl;
 begin
-  if seq = nil then
-    exit;
   for i := 0 to spanHolders.count - 1 do
   begin
     h := PDecl(listGet(spanHolders, i));
-    if (h^.spanHoldOwner = owner) and (h^.spanHoldSeq = seq) and
-       not h^.spanHoldStale then
+    { in the sequence that made the span, or in one inside it (the branch
+      of an if, the body of a loop): there it only may have run }
+    if (h^.spanHoldOwner = owner) and not h^.spanHoldStale and
+       ((h^.spanHoldSeq = seq) or containsPtr(containers, h^.spanHoldSeq)) then
     begin
       h^.spanHoldStale := true;
+      h^.spanHoldMaybe := h^.spanHoldSeq <> seq;
       h^.spanHoldLoc := loc;
     end;
   end;
@@ -4503,7 +4509,7 @@ var
   t: PNode;
   d: PDecl;
 begin
-  if (seq = nil) or (spanHolders.count = 0) then
+  if spanHolders.count = 0 then { seq is nil in the body of an if, a loop, ... }
     exit;
   t := nil;
   if s^.kind = nkAssign then
@@ -4537,8 +4543,12 @@ begin
   maN(id.spelling);
   ma(''' views ''');
   maN(o^.ident.spelling);
-  ma(''', which was assigned or resized before; it still shows the old ' +
-     'contents (take the span again to see the new)');
+  if v^.spanHoldMaybe then
+    ma(''', which may have been assigned or resized before; it still shows ' +
+       'the old contents (take the span again to see the new)')
+  else
+    ma(''', which was assigned or resized before; it still shows the old ' +
+       'contents (take the span again to see the new)');
   if safeLevel = slVerified then
     errR(id.loc, identRange(id))
   else
@@ -16703,12 +16713,41 @@ procedure checkCallArgs(const params: TPtrList; calleeDecl: PDecl;
                         const callee: TIdent; const args: TPtrList;
                         callRange: TRange);
 var
-  i: longint;
+  i, j: longint;
   p, bv: PDecl;
   arg: PNode;
   skip, factory: boolean;
+  so: TSpanOrigin;
 begin
   checkCallArgsOnly(params, calleeDecl, callee, args, callRange);
+  { a routine with a var span parameter may keep, in it, a view of what it got
+    through another parameter: not of a temporary, which ends with the
+    statement }
+  if args.count <= params.count then
+    for j := 0 to args.count - 1 do
+    begin
+      p := PDecl(listGet(params, j));
+      if (p^.varKind <> vkVarParam) or (p^.varType = nil) or
+         (p^.varType^.kind <> tySpan) then
+        continue;
+      for i := 0 to args.count - 1 do
+      begin
+        arg := PNode(listGet(args, i));
+        if (i = j) or not isSpanSource(PDecl(listGet(params, i))) or
+           (arg^.typ = nil) or (arg^.typ^.kind = tyError) or
+           (arg^.kind = nkFormatted) then
+          continue;
+        originOf(arg, so);
+        if so.k <> 3 then
+          continue;
+        ms('this is a temporary value that ends with the statement, but the ' +
+           'call may keep a view of it in ''' + paramKeyword(p) +
+           ''' span parameter ''');
+        maN(p^.ident.spelling);
+        ma('''; keep it in a variable first');
+        errR(arg^.b, nodeRange(arg));
+      end;
+    end;
   { verified code passes a borrowed value only where it stays borrowed }
   factory := false;
   if calleeDecl <> nil then
