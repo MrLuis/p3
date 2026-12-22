@@ -8,12 +8,29 @@ by several builds that must agree.
 
   utils/random-programs.py --p3 build/bin/p3 [--self build/bin/p3-self]
       [--fpc fpc] [--count=100] [--seed=1] [--jobs=N] [--out=DIR] [--keep]
-      [--show-stats]
+      [--show-stats] [--audit]
 
 What is built, for each program that survives pruning:
   p3 -O0 (the reference), p3 -O2, p3 -O2 -fno-check-elision, the self-hosted
   compiler at -O0 (--self), and Free Pascal with range and overflow checks
   (--fpc). The self-hosted compiler must also accept the pruned program.
+
+--audit (needs z3 or cvc5): each program is also given to `p3 verify
+--write-proofs`, built with `--audit-proofs` and run (with --self, by both
+compilers). The proofs are what the verifier believes about the program, the
+run is what happens: a check that was proved and fails is a bug in the
+verifier, its encoder or docs/verification-semantics.md. More findings:
+  proof   a proved check failed at run time ("proof violated")
+  proofs  the two compilers wrote different lists of proofs
+  (and `fail`/`output`/`accept` as above, for the audit builds)
+The programs have no contracts, so the verifier proves only what holds for
+every value: guarded indices, `mod`, `sqr`, products of small values. In this
+mode the main block is a procedure (the verifier does not follow the
+statements of a program), routines hand their result to a global instead of
+writing it, the statements `p3 verify` does not follow are blanked, and the
+globals start at the edges of longint and int64, where a wrong proof shows.
+(Checked once by planting a bug in the encoder: a check widened to twice the
+type's range was found in 45 of 600 programs.)
 
 Every routine writes a number (its result, or a sum of its variables) so a
 wrong path shows in the output. What is compared with the reference:
@@ -48,8 +65,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 
 TIMEOUT = 20
+VERIFY_TIMEOUT = 300  # (the solver is asked for each check)
+AUDIT = {"programs": 0, "with_proofs": 0, "proofs": 0, "unverified": 0}
+AUDIT_LOCK = threading.Lock()
 MAX_PASSES = 40
 
 GLOBAL_INTS = ["i0", "i1", "j0", "j1", "b0"]
@@ -58,6 +79,11 @@ INT_LITS = [0, 1, 2, 3, 4, 5, 7, 10, 20, 100, 255, 1000, 65535, 2147483647]
 SMALL_LITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 BINOPS = ["+", "-", "*", "and", "or", "xor"]
 RELOPS = ["=", "<>", "<", "<=", ">", ">="]
+# --audit: where a wrong proof shows (the edges of longint and int64)
+EDGE32 = ["0", "1", "-1", "2147483647", "(-2147483647 - 1)", "65535", "46341",
+          "-46341", "100000", "2147483646", "-2147483647"]
+EDGE64 = ["0", "1", "-1", "4294967296", "-4294967296", "9223372036854775807",
+          "(-9223372036854775807 - 1)", "3037000500", "2147483648"]
 PROTECTED = "{p}"  # marker of lines whose refusal discards the program
 
 HEADER = """program rp;
@@ -80,8 +106,12 @@ var
 
 
 class Gen:
-    def __init__(self, rng):
+    def __init__(self, rng, audit=False):
         self.r = rng
+        # --audit: a routine hands its result to a global instead of writing
+        # it, and `writeln` statements become assignments: p3 verify does not
+        # follow a call of writeln, and a routine that has one proves nothing
+        self.audit = audit
         self.lines = []  # (text, protected)
         self.routines = []  # (name, is_function, nparams, [param names])
         self.names = []  # names of every routine's locals, for out-of-scope uses
@@ -242,6 +272,8 @@ class Gen:
             return "case %s of 0: %s 1, 2: %s else %s end;" % (
                 self.expr(1), self.assign(), self.assign(), self.assign())
         if k == 12:
+            if self.audit:
+                return "j0 := %s;" % self.expr()
             return "writeln('s ', %s);" % self.expr()
         if k == 13:
             return "s0 := s0 + chr(65 + abs(%s) mod 26);" % self.expr(1)
@@ -306,9 +338,11 @@ class Gen:
         total = " + ".join(locs + params)
         if is_func:
             self.emit("Result := %s;" % total, True)
-            self.emit("writeln('%s ', Result);" % name, True)
+            self.emit("j1 := Result;" if self.audit else
+                      "writeln('%s ', Result);" % name, True)
         else:
-            self.emit("writeln('%s ', %s);" % (name, total), True)
+            self.emit("j1 := %s;" % total if self.audit else
+                      "writeln('%s ', %s);" % (name, total), True)
         self.emit("end;", True)
         self.routines.append((name, is_func, nparams, params, var_param))
         self.names += locs
@@ -320,13 +354,32 @@ class Gen:
             self.routine(n)
         self.locals = []
         self.names = []
+        self.k, self.w = "k0", "w0"  # (globals, in the main block)
+        if self.audit:
+            # the statements of the main block go in a procedure: p3 verify
+            # does not follow the statements of a program, and that is where
+            # the values get large
+            self.emit("procedure m0;", True)
+            self.emit("begin", True)
+            for _ in range(self.r.randrange(8, 24)):
+                self.emit(self.statement())
+            self.emit("end;", True)
         self.emit("begin", True)
-        self.emit("i0 := 3; i1 := 5; k0 := 0; w0 := 0; j0 := 0; j1 := 1; b0 := 0;", True)
+        if self.audit:
+            # what a proof must hold for: the values where arithmetic breaks
+            r = self.r
+            self.emit("i0 := %s; i1 := %s; k0 := 0; w0 := 0; j0 := %s; j1 := %s; b0 := 0;"
+                      % (r.choice(EDGE32), r.choice(EDGE32), r.choice(EDGE64),
+                         r.choice(EDGE64)), True)
+        else:
+            self.emit("i0 := 3; i1 := 5; k0 := 0; w0 := 0; j0 := 0; j1 := 1; b0 := 0;", True)
         self.emit("c0 := 'a'; s0 := 'x'; g0 := false; g1 := true; t0 := 0; d0 := e0;", True)
         self.emit("for k0 := 0 to 7 do a0[k0] := k0; r0.a := 1; r0.b := 2; k0 := 0;", True)
-        self.k, self.w = "k0", "w0"  # (globals, in the main block)
-        for _ in range(self.r.randrange(8, 24)):
-            self.emit(self.statement())
+        if self.audit:
+            self.emit("m0;", True)
+        else:
+            for _ in range(self.r.randrange(8, 24)):
+                self.emit(self.statement())
         self.emit("writeln('end ', i0, ' ', i1, ' ', j0, ' ', j1, ' ', b0, ' ', "
                   "ord(c0), ' ', length(s0), ' ', a0[0], ' ', a0[7], ' ', r0.a, ' ', r0.b);",
                   True)
@@ -382,6 +435,41 @@ def prune(p3, lines, path):
         if not progress:
             return None, "no progress"
     return None, "too many passes"
+
+
+UNKNOWN = re.compile(r"^.+?:\d+: unknown\s+(\S+): .*\(line (\d+)\)\s*$", re.M)
+
+
+def verify_env(args):
+    """The verifier's answers are kept apart from the user's."""
+    env = dict(os.environ)
+    env["P3_CACHE_DIR"] = os.path.join(args.cache_dir, "verify")
+    return env
+
+
+def prune_unverified(args, lines, text, path):
+    """--audit: blanks the statements that p3 verify names as what it does not
+    follow, until it follows every routine it can (or only protected lines
+    are left). The text of the program."""
+    texts = text.split("\n")
+    prot = [p for _, p in lines]
+    for _ in range(12):
+        with open(path, "w") as f:
+            f.write("\n".join(texts))
+        try:
+            v = subprocess.run([args.p3, "--mode=objfpc", "verify", "--timeout=3", path],
+                               capture_output=True, timeout=VERIFY_TIMEOUT,
+                               env=verify_env(args))
+        except subprocess.TimeoutExpired:
+            break
+        bad = {int(m.group(2)) for m in UNKNOWN.finditer(v.stdout.decode(errors="replace"))}
+        todo = [n for n in bad if 0 < n <= len(texts) and texts[n - 1] != ""
+                and not prot[n - 1]]
+        if not todo:
+            break
+        for n in todo:
+            texts[n - 1] = ""
+    return "\n".join(texts)
 
 
 FPC_FOLDS = re.compile(r"while evaluating constants|Division by zero|Range check error|overloaded function|Internal error")
@@ -441,6 +529,8 @@ def check(args, src):
             return [("skip", "p3 -O0: %s" % ref[1].splitlines()[0] if ref[1] else "p3 -O0")]
         if stopped(ref):
             found.append(("stopped", ""))
+        if args.audit:
+            found += audit(args, src, tmp, ref)
         for tag, res in builds.items():
             if tag == "p3-O0":
                 continue
@@ -454,6 +544,52 @@ def check(args, src):
                     tag, show(res), show(ref), both(ref, res))))
             elif not stopped(ref) and ref[1][1] != res[1][1]:
                 found.append(("output", "%s differs from p3 -O0\n%s" % (tag, both(ref, res))))
+    return found
+
+
+def audit(args, src, tmp, ref):
+    """The findings of --audit for the program in src, built in tmp."""
+    found = []
+    sets = {}
+    for tag, comp in (("p3", args.p3), ("self", args.self_)):
+        if not comp:
+            continue
+        proofs = os.path.join(tmp, tag + ".proofs")
+        try:
+            v = subprocess.run([comp, "--mode=objfpc", "verify", "--timeout=3",
+                                "--write-proofs=" + proofs, src],
+                               capture_output=True, timeout=VERIFY_TIMEOUT,
+                               env=verify_env(args))
+        except subprocess.TimeoutExpired:
+            v = None
+        if v is None or not os.path.exists(proofs):
+            with AUDIT_LOCK:
+                AUDIT["unverified"] += 1
+            continue
+        with open(proofs) as f:
+            sets[tag] = sorted(f.read().splitlines())
+        exe = os.path.join(tmp, tag + "-audit")
+        res = build_run([comp, "--no-project", "--mode=objfpc", "-O0",
+                         "--audit-proofs=" + proofs, src, "-o", exe], exe)
+        if res[0] == "run" and "proof violated" in res[1][1] + res[1][2]:
+            lines = [l for l in (res[1][1] + res[1][2]).splitlines() if "proof violated" in l]
+            found.append(("proof", "%s: %s\n%s" % (tag, lines[0], both(ref, res))))
+        elif res[0] == "compile":
+            found.append(("accept", "%s --audit-proofs does not build it:\n%s" % (tag, res[1])))
+        elif stopped(ref) != stopped(res):
+            found.append(("fail", "%s audit: %s, p3 -O0: %s\n%s" % (
+                tag, show(res), show(ref), both(ref, res))))
+        elif not stopped(ref) and ref[1][1] != res[1][1]:
+            found.append(("output", "%s audit differs from p3 -O0\n%s" % (tag, both(ref, res))))
+    if len(sets) == 2 and sets["p3"] != sets["self"]:
+        a, b = set(sets["p3"]), set(sets["self"])
+        found.append(("proofs", "only p3: %s\nonly self: %s" % (
+            sorted(a - b), sorted(b - a))))
+    n = len(sets.get("p3", sets.get("self", [])))
+    with AUDIT_LOCK:
+        AUDIT["programs"] += 1
+        AUDIT["with_proofs"] += n > 0
+        AUDIT["proofs"] += n
     return found
 
 
@@ -472,12 +608,14 @@ def both(ref, res):
 def make(args, i, out):
     """One pruned program: (path, kept lines, total lines) or (None, why)."""
     rng = random.Random(args.seed * 1000003 + i)
-    g = Gen(rng)
+    g = Gen(rng, args.audit)
     lines = g.program(rng.randrange(2, 6))
     path = os.path.join(out, "gen", "rp%04d.pas" % i)
     text, why = prune(args.p3, lines, path)
     if text is None:
         return None, why, 0, 0
+    if args.audit:
+        text = prune_unverified(args, lines, text, path)
     body = [(t, p) for t, p in lines if not p]
     kept = sum(1 for (t, p), s in zip(lines, text.split("\n")) if not p and s)
     return path, "", kept, len(body)
@@ -493,10 +631,13 @@ def main():
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     ap.add_argument("--out", default=None, help="where to keep the programs that differ")
     ap.add_argument("--keep", action="store_true", help="keep every program")
+    ap.add_argument("--audit", action="store_true",
+                    help="also run p3 verify and build with --audit-proofs (needs z3 or cvc5)")
     ap.add_argument("--show-stats", action="store_true",
                     help="say how much of each program survived pruning")
     args = ap.parse_args()
     out = args.out or tempfile.mkdtemp(prefix="random-programs-")
+    args.cache_dir = os.path.join(out, "cache")
     os.makedirs(os.path.join(out, "gen"), exist_ok=True)
 
     def one(i):
@@ -535,6 +676,10 @@ def main():
     print("%d programs, %d differ, %d discarded, %d skipped; %d stopped with a run-time "
           "error; %d%% of the statement lines survived pruning (kept in %s)"
           % (args.count, bad, discarded, skipped, stopped_n, pct, out))
+    if args.audit:
+        print("audit: %d programs verified, %d with proofs, %d proofs watched, "
+              "%d not verified" % (AUDIT["programs"], AUDIT["with_proofs"],
+                                   AUDIT["proofs"], AUDIT["unverified"]))
     return 1 if bad else 0
 
 
