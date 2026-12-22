@@ -3267,6 +3267,16 @@ void Checker::noteLambdaUse(Decl *D, WithContext *W, const Identifier &Id){
       return;
     }
     noteBorrowedCapture(Var, Id.Loc, Id.getRange());
+    if (Var && !W && Var->isOwned()) {
+      // Freed when its routine ends: the closure may run after that.
+      Diags.error(Id.Loc,
+                  "this closure uses owned variable '" + Id.Spelling +
+                      "', which is freed when its routine ends, so the "
+                      "closure could use a freed object; only a lambda "
+                      "passed for a 'const scope' parameter can use it",
+                  {Id.getRange()});
+      return;
+    }
     if (std::string Why = Var ? closureCannotUse(Var) : ""; !Why.empty()) {
       Diags.error(Id.Loc,
                   "this closure uses '" + Id.Spelling + "', " + Why +
