@@ -12,6 +12,7 @@
 ; ACC-NEXT: semantics-integers.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-iso.pas: outside subset
 ; ACC-NEXT: semantics-order.pas: outside subset
+; ACC-NEXT: semantics-ordinals.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-subranges.pas: ok, {{[0-9]+}} checks
 ; (And a check that fails is reported as one, with the status that lit sees.)
 ; RUN: split-file %s %t

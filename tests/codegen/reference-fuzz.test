@@ -4,7 +4,8 @@
 ; docs/verification-semantics.md). The interpreter, which has its own parser and
 ; evaluator of those rules, and the compiler under test must agree on what each
 ; program writes and on how it ends (the kind of its run-time error and its line).
-; Subranges are in the programs (rule T7), where {$R-} is off. The literals are edge values too: a constant expression has the value of the
+; Subranges (rule T7), enumerations and chars, Succ/Pred/Chr (O7) and case (O5) are in the
+; programs (the enumerations and subranges where {$R-} is off). The literals are edge values too: a constant expression has the value of the
 ; program's arithmetic and the type of its fold (rule T6). More programs, both
 ; compilers: utils/p3-reference.py --p3 p3 --self p3-self --count N.
 ; RUN: python3 %S/../../utils/p3-reference.py --p3 "%p3" --count 80 --seed 1 --jobs 2 --out %t.d | FileCheck %s
