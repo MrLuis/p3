@@ -154,6 +154,13 @@ std::string bitwise(BinaryOp Op, const std::string &L, const std::string &R,
   unsigned W = T.Bits;
   uint64_t A = 0, B = 0;
   bool CA = numeral(L, A), CB = numeral(R, B);
+  // Identities that need no solver: x and x, x or x, x xor x; and 0, or 0, xor 0.
+  if (L == R)
+    return Op == BinaryOp::Xor ? "0" : wrap(L, T);
+  if ((CA && A == 0) || (CB && B == 0)) {
+    const std::string &Other = CA && A == 0 ? R : L;
+    return Op == BinaryOp::And ? "0" : wrap(Other, T);
+  }
   if (Op == BinaryOp::And && (CA || CB)) {
     uint64_t Mask = CA ? A : B;
     const std::string &Other = CA ? R : L;
@@ -186,9 +193,17 @@ std::string shift(bool Left, const std::string &L, const std::string &C,
     return Left ? wrap(app("*", L, pow2(K)), T)
                 : wrap(app("div", app("mod", L, pow2(W)), pow2(K)), T);
   }
-  return wrap("(bv2nat (" + std::string(Left ? "bvshl" : "bvlshr") + " " +
-                  bits(L, W) + " " + bits(app("mod", C, unum(W)), W) + "))",
-              T);
+  if (Left)
+    return wrap("(bv2nat (bvshl " + bits(L, W) + " " +
+                    bits(app("mod", C, unum(W)), W) + "))",
+                T);
+  // shr by a count not known: the quotient for each count, which a solver
+  // reads far more easily than a bit vector shift.
+  std::string R = "(div pas_u " + pow2(W - 1) + ")";
+  for (unsigned K = W - 1; K-- > 0;)
+    R = "(ite (= pas_k " + unum(K) + ") (div pas_u " + pow2(K) + ") " + R + ")";
+  return "(let ((pas_u " + app("mod", L, pow2(W)) + ") (pas_k " +
+         app("mod", C, unum(W)) + ")) " + wrap(R, T) + ")";
 }
 
 /// The compiled program does QWord with a signed number as unsigned (-1 < q

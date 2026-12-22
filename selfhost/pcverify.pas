@@ -519,6 +519,22 @@ begin
   b := 0;
   ca := numeral(l, a);
   cb := numeral(r, b);
+  { identities that need no solver: x and x, x or x, x xor x; and 0, or 0,
+    xor 0 }
+  if l = r then
+  begin
+    if op = boXor then
+      exit('0');
+    exit(wrap(l, t));
+  end;
+  if (ca and (a = 0)) or (cb and (b = 0)) then
+  begin
+    if op = boAnd then
+      exit('0');
+    if ca and (a = 0) then
+      exit(wrap(r, t));
+    exit(wrap(l, t));
+  end;
   if (op = boAnd) and (ca or cb) then
   begin
     if ca then
@@ -573,11 +589,19 @@ begin
     exit(wrap(app('div', app('mod', l, pow2(w)), pow2(k)), t));
   end;
   if left then
-    f := 'bvshl'
-  else
-    f := 'bvlshr';
-  shift := wrap('(bv2nat (' + f + ' ' + bitsOf(l, w) + ' ' +
-                bitsOf(app('mod', c, intToStr(w)), w) + '))', t);
+  begin
+    shift := wrap('(bv2nat (bvshl ' + bitsOf(l, w) + ' ' +
+                  bitsOf(app('mod', c, intToStr(w)), w) + '))', t);
+    exit;
+  end;
+  { shr by a count not known: the quotient for each count, which a solver
+    reads far more easily than a bit vector shift. }
+  f := '(div pas_u ' + pow2(w - 1) + ')';
+  for k := w - 2 downto 0 do
+    f := '(ite (= pas_k ' + intToStr(k) + ') (div pas_u ' + pow2(k) + ') ' +
+         f + ')';
+  shift := '(let ((pas_u ' + app('mod', l, pow2(w)) + ') (pas_k ' +
+           app('mod', c, intToStr(w)) + ')) ' + wrap(f, t) + ')';
 end;
 
 { The compiled program does QWord with a signed number as unsigned (-1 < q is
