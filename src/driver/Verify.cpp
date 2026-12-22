@@ -35,6 +35,7 @@ struct Options {
   std::string Solver;
   unsigned Seconds = 0; ///< per check (0: the project's, else 5)
   bool ChecksOnly = false, Json = false, NoCache = false;
+  std::string WriteProofs; ///< --write-proofs=FILE
   std::vector<std::string> IncludeDirs, Inputs;
   std::optional<LangMode> Mode;
 };
@@ -51,6 +52,7 @@ void usage(llvm::raw_ostream &OS) {
         "  --solver=PATH      z3 or cvc5 (the one found on the PATH)\n"
         "  --timeout=SECONDS  for each check (5)\n"
         "  --no-cache         ask the solver again, keeping no answers\n"
+        "  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs\n"
         "  --mode=MODE        iso, tp or objfpc (objfpc, or the project's)\n"
         "  -I dir             where to look for units, besides the project's\n"
         "  The project file's \"verify\" gives solver, timeout and checksOnly.\n";
@@ -294,9 +296,25 @@ struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
   bool Json = false;
   llvm::json::Array Routines; ///< (--json)
+  /// The checks proved, "path:line:col kind" (--write-proofs).
+  std::set<std::string> Proofs;
 
   llvm::raw_ostream &text() { return Json ? llvm::nulls() : llvm::outs(); }
 };
+
+/// The kind of check an obligation is, as `p3 --audit-proofs` names it
+/// (empty for an ensures, which it cannot watch).
+llvm::StringRef proofKind(llvm::StringRef Message) {
+  if (Message.contains("overflow"))
+    return "overflow";
+  if (Message.contains("division by zero"))
+    return "div";
+  if (Message.contains("index out of"))
+    return "index";
+  if (Message.contains("out of range"))
+    return "range";
+  return "";
+}
 
 /// Proves the routines of one file and reports them. False if the solver
 /// could not be used.
@@ -361,9 +379,17 @@ bool report(const std::vector<verify::Routine> &Routines,
     unsigned Bad = 0, Open = 0;
     llvm::json::Array Failures;
     for (size_t I = 0; I < Answers.size(); ++I) {
-      if (Answers[I] == "unsat")
-        continue;
       const verify::Obligation &O = R.Obligations[I];
+      if (Answers[I] == "unsat") {
+        if (llvm::StringRef Kind = proofKind(O.Message); !Kind.empty()) {
+          llvm::SmallString<256> Abs(File);
+          llvm::sys::fs::make_absolute(Abs);
+          T.Proofs.insert((Abs + ":" + llvm::Twine(O.Line) + ":" +
+                           llvm::Twine(O.Column) + " " + Kind)
+                              .str());
+        }
+        continue;
+      }
       std::string At = File + ":" + std::to_string(O.Line) + ":" +
                        std::to_string(O.Column) + ": ";
       llvm::json::Object Failure{{"line", static_cast<int64_t>(O.Line)},
@@ -500,6 +526,8 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       O.Json = true;
     else if (A == "--no-cache")
       O.NoCache = true;
+    else if (A.consume_front("--write-proofs="))
+      O.WriteProofs = A.str();
     else if (A.consume_front("--solver="))
       O.Solver = A.str();
     else if (A.consume_front("--timeout=")) {
@@ -586,6 +614,17 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       llvm::outs() << "assumed: " << A << '\n';
     llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
                  << " failed, " << T.Unknown << " unknown\n";
+  }
+  if (!O.WriteProofs.empty()) {
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(O.WriteProofs, EC, llvm::sys::fs::OF_Text);
+    if (EC) {
+      llvm::errs() << "p3: error: cannot write '" << O.WriteProofs
+                   << "': " << EC.message() << '\n';
+      return 1;
+    }
+    for (const std::string &P : T.Proofs)
+      OS << P << '\n';
   }
   return OK && !T.Failed ? 0 : 1;
 }

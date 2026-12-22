@@ -179,6 +179,7 @@ functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 | `--solver=PATH` | `z3` or `cvc5` (the one found on the `PATH`) |
 | `--timeout=SECONDS` | for each check (5) |
 | `--no-cache` | ask the solver again, keeping no answers |
+| `--write-proofs=FILE` | write the checks that were proved, for [auditing](#auditing-the-proofs) |
 | `--mode=MODE`, `-I dir` | as for compiling |
 
 The exit status is 1 when a check failed or a file did not compile; `unknown`
@@ -187,6 +188,31 @@ alone is not a failure. In p3.json:
 ```json
 {"verify": {"solver": "z3", "timeout": 10, "checksOnly": false}}
 ```
+
+## Auditing the proofs
+
+A proof is only as good as the rules it assumes about Pascal
+([verification-semantics.md](verification-semantics.md)) and the encoder
+that applies them. To test both against real runs, write down what was proved
+and build with the audit:
+
+```
+p3 verify --write-proofs=proofs.txt prog.pas
+p3 --audit-proofs=proofs.txt prog.pas -o prog
+```
+
+The build keeps every check (`-fno-check-elision`) and checks the contracts
+(`--fcontracts`: a call that breaks a `requires` is the caller's fault, and
+fails as a contract before any proof is blamed). A check that `p3 verify`
+proved and that fails anyway stops the program with
+`Runtime error: proof violated: integer overflow at prog.pas:12:7`. That is
+a bug in the verifier, the encoder, or `verification-semantics.md`; report
+it. Nothing is removed and the output of a correct program does not change.
+
+`proofs.txt` has a line for each proved overflow, division, range and index
+check: `<absolute path>:<line>:<column> <overflow|div|range|index>`. A proof
+of an `ensures` is not in it. Build from the directory `p3 verify` was run in
+if the paths were relative. The audit is for testing: do not ship its output.
 
 ## Answers are kept
 

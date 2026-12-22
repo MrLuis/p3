@@ -232,6 +232,11 @@ function irUndef(t: PIRType): TV;
   proven, hoisted or marked nsw }
 var
   irNoCheckElision: boolean;
+  { --audit-proofs: the checks `p3 verify` proved, as "path:line:col:kind"
+    (their interned ids); one that fails at run time reports "proof
+    violated: ..." }
+  irAuditProofs: boolean;
+  irProvedChecks: TIntMap;
 
 function irIsConst(const v: TV): boolean;
 { An integer constant of at most 64 bits, and its (signed) value. }

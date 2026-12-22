@@ -281,6 +281,14 @@ static cl::opt<std::string> WriteDeps(
     cl::desc("After a successful compilation, write the files it read to <file>"),
     cl::value_desc("file"), cl::cat(P3Category));
 
+static cl::opt<std::string> AuditProofs(
+    "audit-proofs",
+    cl::desc("Keep every check, and stop with \"proof violated\" when one that "
+             "'p3 verify --write-proofs=<file>' proved fails at run time "
+             "(implies --fcontracts and -fno-check-elision; for testing the "
+             "verifier)"),
+    cl::value_desc("file"), cl::cat(P3Category));
+
 static cl::opt<bool> NoCheckElision(
     "fno-check-elision", cl::Hidden,
     cl::desc("Emit every range and overflow check: no front-end proof, "
@@ -558,6 +566,7 @@ int main(int argc, char **argv) {
   Opts.KeepUnused = KeepUnused;
   Opts.NoCheckElision = NoCheckElision;
   Opts.WriteDeps = WriteDeps;
+  Opts.AuditProofs = AuditProofs;
   Opts.ReportChecks = ReportChecks;
   Opts.CoverageFile = CoverageFile;
   Opts.ProfileBuild = ProfileBuild;
@@ -571,7 +580,9 @@ int main(int argc, char **argv) {
                                                     NoWUnsafe.getPosition());
   Opts.OverflowChecks = !NoOverflowChecks;
   Opts.Assertions = Assertions;
-  Opts.Contracts = Contracts;
+  Opts.Contracts = Contracts || !AuditProofs.empty();
+  if (!AuditProofs.empty())
+    Opts.NoCheckElision = true;
   Opts.VerifyChecksOnly = VerifyChecksOnly;
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();

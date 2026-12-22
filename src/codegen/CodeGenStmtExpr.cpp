@@ -4086,7 +4086,7 @@ llvm::Value *CodeGenModule::whereText(SourceLocation L){
 /// if (Cond) integer division by zero: a runtime error, or (objfpc) an
 /// EDivByZero exception, as in Free Pascal with SysUtils.
 void CodeGenModule::emitDivZeroCheck(llvm::Value *Cond, SourceLocation L){
-  if (!LangOpts.ObjKeywords) {
+  if (!LangOpts.ObjKeywords || provedHere("division by zero", L)) {
     emitRuntimeCheck(Cond, "division by zero", L);
     return;
   }

@@ -314,6 +314,35 @@ void CodeGenModule::emitRuntimeError(llvm::StringRef Msg, SourceLocation L){
 }
 
 
+/// --audit-proofs: the kind of check that Msg is about, as `p3 verify`
+/// names it (empty: it proves nothing of that kind).
+static llvm::StringRef proofKind(llvm::StringRef Msg) {
+  if (Msg.contains("overflow"))
+    return "overflow";
+  if (Msg.contains("division by zero"))
+    return "div";
+  if (Msg.contains("index out of"))
+    return "index";
+  if (Msg.contains("out of range"))
+    return "range";
+  return "";
+}
+
+bool CodeGenModule::provedHere(llvm::StringRef Msg, SourceLocation L) const {
+  if (!CGOpts.AuditProofs)
+    return false;
+  llvm::StringRef Kind = proofKind(Msg);
+  PresumedLoc P = SM.getPresumedLoc(L);
+  if (Kind.empty() || !P.isValid())
+    return false;
+  llvm::SmallString<256> Path(P.Filename);
+  llvm::sys::fs::make_absolute(Path);
+  return CGOpts.ProvedChecks.count((Path + ":" + llvm::Twine(P.Line) + ":" +
+                                    llvm::Twine(P.Column) + ":" + Kind)
+                                       .str()) != 0;
+}
+
+
 /// if (Cond) __pas_runtime_error("<Msg> at file:line:col");
 void CodeGenModule::emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
                       SourceLocation L){
@@ -324,7 +353,10 @@ void CodeGenModule::emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
   llvm::MDBuilder MDB(M.getContext());
   B.CreateCondBr(Cond, ErrBB, ContBB, MDB.createUnlikelyBranchWeights());
   B.SetInsertPoint(ErrBB);
-  emitRuntimeError(Msg, L);
+  if (provedHere(Msg, L))
+    emitRuntimeError(("proof violated: " + Msg).str(), L);
+  else
+    emitRuntimeError(Msg, L);
   B.SetInsertPoint(ContBB);
 }
 

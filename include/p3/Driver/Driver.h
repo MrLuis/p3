@@ -32,6 +32,7 @@ class TargetMachine;
 
 namespace p3 {
 class ProgramDecl;
+struct CodeGenOptions;
 class UnitDecl;
 
 class Lexer;
@@ -155,6 +156,7 @@ class Driver {
   void printVerbose(int Status, double Seconds);
   void printUnsafeReport();
   void writeDeps();
+  void loadProvedChecks(CodeGenOptions &CGOpts);
 
   /// --emit-tokens
   void dumpTokens(FileID FID, llvm::raw_ostream &OS);

@@ -544,6 +544,9 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// a new insertion point afterwards.
   void emitRuntimeError(llvm::StringRef Msg, SourceLocation L);
 
+  /// --audit-proofs: did `p3 verify` prove the check that Msg says at L?
+  bool provedHere(llvm::StringRef Msg, SourceLocation L) const;
+
   /// if (Cond) __pas_runtime_error("<Msg> at file:line:col");
   void emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
                         SourceLocation L);

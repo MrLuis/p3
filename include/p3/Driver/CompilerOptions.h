@@ -137,6 +137,11 @@ struct CompilerOptions {
 
   /// -fno-check-elision (hidden): see CodeGenOptions::NoCheckElision.
   bool NoCheckElision = false;
+  /// --audit-proofs=FILE (a test tool): FILE is what `p3 verify
+  /// --write-proofs=FILE` proved. A check that was proved and fails at run
+  /// time stops the program with "proof violated". Implies --fcontracts and
+  /// -fno-check-elision.
+  std::string AuditProofs;
 
   /// --report-checks: list the checks the optimized code still has.
   bool ReportChecks = false;
