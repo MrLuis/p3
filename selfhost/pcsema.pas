@@ -16099,6 +16099,16 @@ begin
           end;
         why := '';
         noteBorrowedCapture(v, id);
+        if (v <> nil) and (w = nil) and v^.isOwned then
+        begin
+          ms('this closure uses owned variable ''');
+          maN(id.spelling);
+          ma(''', which is freed when its routine ends, so the closure ' +
+             'could use a freed object; only a lambda passed for a ' +
+             '''const scope'' parameter can use it');
+          errR(id.loc, identRange(id));
+          exit;
+        end;
         if v <> nil then
           why := closureCannotUse(v);
         if why <> '' then

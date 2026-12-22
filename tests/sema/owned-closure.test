@@ -1,0 +1,9 @@
+; An owned variable is freed when its routine ends, so a closure (a lambda
+; made a `reference to` value, which may run later) cannot use it. A lambda
+; passed for a `const scope` parameter is not a closure, and a nested routine
+; cannot outlive its routine: both may use it.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/owned/closure.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: closure.pas:24:32: error: this closure uses owned variable 'F', which is freed when its routine ends, so the closure could use a freed object; only a lambda passed for a 'const scope' parameter can use it
+; CHECK: closure.pas:32:32: error: this closure uses owned variable 'G', which is freed when its routine ends
+; CHECK: closure.pas:39:32: error: this closure uses owned variable 'H', which is freed when its routine ends
+; CHECK-NOT: error
