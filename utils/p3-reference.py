@@ -9,6 +9,10 @@ integer operators, `abs`, `sqr`, `ord`, typecasts, `{$Q-}` and `{$R-}`. A progra
 outside it is refused ("outside subset"), never guessed at.
 
   utils/p3-reference.py --run FILE              what the rules say FILE does
+  utils/p3-reference.py --check FILE            ... and do FILE's `// CHECK:` lines hold?
+  utils/p3-reference.py --acceptance DIR        --check for each DIR/semantics-*.pas (the
+                                                examples of the rules): reproduced, or outside
+                                                the subset; a file it gets wrong is an error
   utils/p3-reference.py --p3 build/bin/p3 [--self build/bin/p3-self]
       [--count=200] [--seed=1] [--jobs=N] [--out=DIR] [--show-stats]
 
@@ -113,27 +117,48 @@ class Outside(Exception):
 
 # --- the lexer ----------------------------------------------------------------
 
+TOKEN = re.compile(r"\s*(?:(\{\$[QqRr][+-]\})|(\{[^}]*\})|(\d+)|([A-Za-z_][A-Za-z_0-9]*)|"
+                   r"(:=|<>|<=|>=|[-+*()=<>,;:.])|('[^']*'))")
+
+
+def strip_line_comment(text):
+    """The text without a // comment (one outside a string)."""
+    quoted = False
+    for i, ch in enumerate(text):
+        if ch == "'":
+            quoted = not quoted
+        elif ch == "/" and not quoted and text[i:i + 2] == "//":
+            return text[:i]
+    return text
+
+
 def lex_lines(src):
-    """Tokens with their line, counted from the text itself."""
+    """Tokens with their line, counted from the text itself. {$Q+}, {$Q-}, {$R+} and {$R-}
+    are tokens of their own, since they act from where they stand; other comments and
+    directives are skipped."""
     toks = []
     for n, text in enumerate(src.split("\n"), 1):
-        text = re.sub(r"\{[^}]*\}", " ", text)
+        text = strip_line_comment(text)
         pos = 0
         while pos < len(text):
-            m = re.compile(r"\s*(?:(\d+)|([A-Za-z_][A-Za-z_0-9]*)|(:=|<>|<=|>=|[-+*()=<>,;:.])|('[^']*'))").match(text, pos)
+            m = TOKEN.match(text, pos)
             if not m:
                 if text[pos:].strip():
                     raise Outside("cannot read %r" % text[pos:pos + 20])
                 break
             pos = m.end()
             if m.group(1):
-                toks.append(("num", int(m.group(1)), n))
+                toks.append(("dir", (m.group(1)[2].lower(), m.group(1)[3] == "+"), n))
             elif m.group(2):
-                toks.append(("id", m.group(2).lower(), n))
+                continue
             elif m.group(3):
-                toks.append(("op", m.group(3), n))
+                toks.append(("num", int(m.group(3)), n))
+            elif m.group(4):
+                toks.append(("id", m.group(4).lower(), n))
+            elif m.group(5):
+                toks.append(("op", m.group(5), n))
             else:
-                toks.append(("str", m.group(4)[1:-1], n))
+                toks.append(("str", m.group(6)[1:-1], n))
     return toks
 
 
@@ -148,6 +173,11 @@ class Parser:
     def __init__(self, toks):
         self.t, self.i = toks, 0
         self.vars = {}  # name -> Ty or BOOL
+        self.pre = []  # the directives before the first statement, in order
+
+    def directives(self):
+        while self.peek()[0] == "dir":
+            self.pre.append(self.take()[1])
 
     def peek(self, k=0):
         return self.t[self.i + k] if self.i + k < len(self.t) else ("eof", None, 0)
@@ -166,7 +196,9 @@ class Parser:
         return False
 
     def program(self):
+        self.directives()
         self.take("program"); self.take(); self.take(";")
+        self.directives()
         while self.peek()[1] == "var":
             self.take("var")
             while self.peek()[0] == "id" and self.peek()[1] not in ("begin", "var"):
@@ -184,6 +216,7 @@ class Parser:
                 for n in names:
                     self.vars[n] = ty
                 self.take(";")
+            self.directives()
         self.take("begin")
         body = self.statements("end")
         self.take("end"); self.take(".")
@@ -191,11 +224,14 @@ class Parser:
 
     def statements(self, stop):
         out = []
-        while self.peek()[1] != stop:
+        while self.peek()[1] != stop or self.peek()[0] == "dir":
+            if self.peek()[0] == "dir":  # (it separates statements by itself)
+                out.append(("dir",) + self.take()[1])
+                continue
             s = self.statement()
             if s:
                 out.append(s)
-            if not self.accept(";"):
+            if not self.accept(";") and self.peek()[0] != "dir":
                 break
         return out
 
@@ -284,6 +320,15 @@ class Parser:
             return ("not", self.factor(), line)
         if v in ("true", "false"):
             return ("bool", v == "true", line)
+        if v == "maxint":
+            return ("num", 2147483647, line)
+        if v == "sizeof":
+            self.take("(")
+            tn = self.take()[1]
+            self.take(")")
+            if tn not in TYPES:
+                raise Outside("SizeOf(%s) (line %d)" % (tn, line))
+            return ("num", TYPES[tn].bits // 8, line)
         if v in ("abs", "sqr", "ord"):
             self.take("(")
             e = self.expr()
@@ -479,6 +524,11 @@ class Machine:
         k = s[0]
         if k == "block":
             self.run(s[1])
+        elif k == "dir":
+            if s[1] == "q":
+                self.q = s[2]
+            else:
+                self.r = s[2]
         elif k == "assign":
             v, t, c = self.ev(s[2])
             self.store(s[1], v, s[3])
@@ -528,16 +578,19 @@ class Machine:
     @staticmethod
     def show(r):
         v, t, c = r
-        return v if t == "str" else ("true" if v else "false") if t is BOOL else str(v)
+        return v if t == "str" else ("TRUE" if v else "FALSE") if t is BOOL else str(v)
 
 
 def interpret(src):
     """(output text, ending, rules) where ending is None or (kind, line)."""
-    q = "{$q-}" not in src.lower()
-    r = "{$r-}" not in src.lower()
     p = Parser(lex_lines(src))
     body = p.program()
-    m = Machine(p.vars, q, r)
+    m = Machine(p.vars, True, True)
+    for which, on in p.pre:
+        if which == "q":
+            m.q = on
+        else:
+            m.r = on
     end = None
     try:
         m.run(body)
@@ -736,9 +789,47 @@ def one(args, i):
             end)
 
 
+CHECKLINE = re.compile(r"CHECK:\s?(.*?)\s*$")
+
+
+def check_file(path):
+    """("ok", number of checks), ("outside", why) or ("failed", what) for the CHECK lines
+    of a test of the compilers, matched in order as substrings of the lines of the output,
+    as FileCheck does. Only the lines of the program's output are in what the interpreter
+    gives: a file that ends in an error is outside, as are the ones with `not %t`."""
+    src = open(path).read()
+    wanted = [m.group(1) for line in src.split("\n") for m in [CHECKLINE.search(line)] if m]
+    try:
+        out, end, _ = interpret(src)
+    except Outside as e:
+        return "outside", str(e)
+    if end:
+        return "failed", "the interpreter stops with %s at line %d" % end
+    lines = out.split("\n")
+    at = 0
+    for n, text in enumerate(wanted, 1):
+        while at < len(lines) and text not in lines[at]:
+            at += 1
+        if at == len(lines):
+            return "failed", "check %d, %r, is not in the output after the lines matched before" % (n, text)
+        at += 1
+    return "ok", len(wanted)
+
+
+def report(name, res):
+    kind, what = res
+    if kind == "ok":
+        return "%s: ok, %d checks" % (name, what)
+    if kind == "outside":
+        return "%s: outside subset" % name
+    return "%s: FAILED: %s" % (name, what)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run")
+    ap.add_argument("--check")
+    ap.add_argument("--acceptance")
     ap.add_argument("--p3")
     ap.add_argument("--self", dest="self_")
     ap.add_argument("--count", type=int, default=200)
@@ -750,6 +841,20 @@ def main():
     args = ap.parse_args()
     global SMALL_CONSTANTS
     SMALL_CONSTANTS = args.small_constants
+    if args.check:
+        res = check_file(args.check)
+        print(report(os.path.basename(args.check), res))
+        if res[0] == "outside":
+            print("  (%s)" % res[1])
+        return 1 if res[0] == "failed" else 0
+    if args.acceptance:
+        bad = 0
+        for name in sorted(os.listdir(args.acceptance)):
+            if name.startswith("semantics-") and name.endswith(".pas"):
+                res = check_file(os.path.join(args.acceptance, name))
+                print(report(name, res))
+                bad += res[0] == "failed"
+        return 1 if bad else 0
     if args.run:
         out, end, rules = interpret(open(args.run).read())
         sys.stdout.write(out)
