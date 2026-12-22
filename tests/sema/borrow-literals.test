@@ -1,0 +1,10 @@
+; A borrowed parameter put in an array literal, a tuple or a `with` copy
+; goes wherever that value goes: storing it is an error, keeping it in a
+; local of the routine is not.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/borrowliterals/errors.pas -o %t.o > %t.log 2>&1
+; RUN: FileCheck %s < %t.log
+; CHECK: errors.pas:20:9: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK: errors.pas:27:9: error: 'A' holds borrowed parameter 'B', which can only be used during the call, so it cannot be stored
+; CHECK: errors.pas:32:9: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK: errors.pas:37:9: error: borrowed parameter 'B' can only be used during the call, so it cannot be stored
+; CHECK-NOT: error
