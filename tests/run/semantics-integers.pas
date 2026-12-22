@@ -66,6 +66,16 @@ begin
   qw := 18446744073709551615; q := 5;
   WriteLn('T3v ', qw + q);
   // CHECK: T3v 4
+  // T6: the operation type of a constant comes from its fold (64 bits, not wrapped), the value
+  // from the program's arithmetic: Sqr(131070) folds to 17179344900 (too big for a Cardinal, so
+  // an Int64 sum) and has the value -524284; Sqr(46341) folds to 2147488281 and has the value
+  // -2147479015, but the comparison is of Cardinals (FALSE; an Int64 one would be TRUE); and
+  // -128 mod 5 folds to 2 (a Cardinal sum) and has the value -3, so the sum wraps to 0.
+  c := 3;
+{$Q-}
+  WriteLn('T6 ', c + Sqr(131070), ' ', c > Sqr(46341), ' ', c + (-128 mod 5));
+{$Q+}
+  // CHECK: T6 -524281 FALSE 0
   // A6: the minus of a Cardinal or a QWord is done in Int64 (a QWord is first read as Int64).
   c := 5;
   WriteLn('A6n ', -c, ' ', -qw);
