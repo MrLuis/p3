@@ -75,6 +75,36 @@ class OrdTy(Ty):
         self.names = names  # the enumeration's constants, None for Char
 
 
+class ArrTy:
+    """array[lo..hi] of elem (several dimensions are arrays of arrays)."""
+
+    def __init__(self, lo, hi, elem):
+        self.lo, self.hi, self.elem = lo, hi, elem
+
+
+class RecTy:
+    def __init__(self, fields):
+        self.fields = fields  # name -> type, in order
+
+
+def default(t):
+    if t is BOOL:
+        return False
+    if isinstance(t, ArrTy):
+        return [default(t.elem) for _ in range(t.hi - t.lo + 1)]
+    if isinstance(t, RecTy):
+        return {f: default(ft) for f, ft in t.fields.items()}
+    return 0
+
+
+def copy_value(v):
+    if isinstance(v, list):
+        return [copy_value(x) for x in v]
+    if isinstance(v, dict):
+        return {k: copy_value(x) for k, x in v.items()}
+    return v
+
+
 CHAR = OrdTy("char", 256)
 
 TYPES = {t.name: t for t in (
@@ -146,7 +176,7 @@ class Outside(Exception):
 # --- the lexer ----------------------------------------------------------------
 
 TOKEN = re.compile(r"\s*(?:(\{\$[QqRr][+-]\})|(\{[^}]*\})|(\d+)|([A-Za-z_][A-Za-z_0-9]*)|"
-                   r"(:=|<>|<=|>=|[-+*()=<>,;:.])|('[^']*'|#\d+))")
+                   r"(:=|<>|<=|>=|[-+*()=<>,;:.\[\]])|('[^']*'|#\d+))")
 
 
 def strip_line_comment(text):
@@ -246,13 +276,8 @@ class Parser:
                     for i, n in enumerate(names):
                         self.consts[n] = (i, ty)
                     continue
-                lo = self.bound()
-                self.take("."); self.take(".")
-                hi = self.bound()
+                self.types[name] = self.type_def(name)
                 self.take(";")
-                if lo > hi:
-                    raise Outside("empty subrange %s" % name)
-                self.types[name] = Sub(name, lo, hi)
             self.directives()
         while self.peek()[1] == "var":
             self.take("var")
@@ -276,6 +301,66 @@ class Parser:
         body = self.statements("end")
         self.take("end"); self.take(".")
         return body
+
+    def type_def(self, name):
+        """array[a..b, c..d] of T, record f: T; ... end, a..b, or the name of a type."""
+        if self.accept("array"):
+            self.take("[")
+            dims = []
+            while True:
+                lo = self.bound()
+                self.take("."); self.take(".")
+                dims.append((lo, self.bound()))
+                if not self.accept(","):
+                    break
+            self.take("]")
+            self.take("of")
+            t = self.type_def(None)
+            for lo, hi in reversed(dims):
+                if lo > hi:
+                    raise Outside("empty array")
+                t = ArrTy(lo, hi, t)
+            return t
+        if self.accept("record"):
+            fields = {}
+            while self.peek()[1] != "end":
+                names = [self.take()[1]]
+                while self.accept(","):
+                    names.append(self.take()[1])
+                self.take(":")
+                ft = self.type_def(None)
+                for n in names:
+                    fields[n] = ft
+                self.accept(";")
+            self.take("end")
+            return RecTy(fields)
+        if self.peek()[0] == "id" and self.peek()[1] in self.types:
+            return self.types[self.take()[1]]
+        lo = self.bound()
+        self.take("."); self.take(".")
+        hi = self.bound()
+        if lo > hi:
+            raise Outside("empty subrange")
+        return Sub(name or "sub", lo, hi)
+
+    def lvalue(self):
+        """A variable with its selectors: [i, j], [i][j] and .f."""
+        kind, name, line = self.take()
+        if kind != "id" or name not in self.vars:
+            raise Outside("variable at line %d: %s" % (line, name))
+        sels = []
+        while True:
+            if self.accept("["):
+                idx = [self.expr()]
+                while self.accept(","):
+                    idx.append(self.expr())
+                self.take("]")
+                sels.append(("idx", idx))
+            elif self.peek()[1] == "." and self.peek(1)[0] == "id":
+                self.take()
+                sels.append(("fld", self.take()[1]))
+            else:
+                return ("lv", name, sels, line)
 
     def accept_range(self):
         if self.peek()[1] == "." and self.peek(1)[1] == ".":
@@ -349,7 +434,7 @@ class Parser:
             return ("case", sel, arms, other, line)
         if v in ("inc", "dec"):
             self.take(); self.take("(")
-            var = self.take()[1]
+            var = self.lvalue()
             n = self.expr() if self.accept(",") else None
             self.take(")")
             return ("inc" if v == "inc" else "dec", var, n, line)
@@ -363,8 +448,9 @@ class Parser:
                 self.take(")")
             return ("writeln", args, line)
         if kind == "id" and v in self.vars:
-            self.take(); self.take(":=")
-            return ("assign", v, self.expr(), line)
+            target = self.lvalue()
+            self.take(":=")
+            return ("assign", target, self.expr(), line)
         if v in (";", "end", "else"):
             return None
         raise Outside("statement at line %d: %s" % (line, v))
@@ -435,8 +521,15 @@ class Parser:
             e = self.expr()
             self.take(")")
             return ("cast", self.types[v], e, line)
+        if v in ("low", "high"):
+            self.take("(")
+            target = self.lvalue()
+            self.take(")")
+            return ("bound", v, target, line)
         if kind == "id" and v in self.vars:
-            return ("var", v, line)
+            self.i -= 1
+            target = self.lvalue()
+            return ("var", v, line) if not target[2] else target
         raise Outside("expression at line %d: %s" % (line, v))
 
 
@@ -454,7 +547,7 @@ def fold64(v, t):
 class Machine:
     def __init__(self, variables, checks_q, checks_r):
         self.types = variables
-        self.val = {n: (False if t is BOOL else 0) for n, t in variables.items()}
+        self.val = {n: default(t) for n, t in variables.items()}
         self.q, self.r = checks_q, checks_r
         self.out = []
         self.rules = set()
@@ -481,6 +574,15 @@ class Machine:
             self.use("T5")
             w = e[1].wrap(v)
             return w, e[1], Const(w) if c else False
+        if k == "lv":
+            box, key, t = self.locate(e)
+            return box[key], t, False
+        if k == "bound":
+            t = self.static_type(e[2])
+            if not isinstance(t, ArrTy):
+                raise Outside("%s of something that is not an array (line %d)" % (e[1], e[3]))
+            self.use("O8")
+            return (t.lo if e[1] == "low" else t.hi), LONGINT, Const(t.lo if e[1] == "low" else t.hi)
         if k == "char":
             return e[1], CHAR, Const(e[1])
         if k == "enum":
@@ -542,7 +644,7 @@ class Machine:
 
     @staticmethod
     def need_int(t, line):
-        if t is BOOL or t == "str" or isinstance(t, OrdTy):
+        if t is BOOL or t == "str" or isinstance(t, (OrdTy, ArrTy, RecTy)):
             raise Outside("Boolean where a number is needed (line %d)" % line)
 
     def result(self, v, t, line, rule):
@@ -565,6 +667,8 @@ class Machine:
             return self.ev(b)[0], BOOL, False
         x, tx, cx = self.ev(a)
         y, ty, cy = self.ev(b)
+        if isinstance(tx, (ArrTy, RecTy)) or isinstance(ty, (ArrTy, RecTy)):
+            raise Outside("operator %s on a whole array or record (line %d)" % (op, line))
         if isinstance(tx, OrdTy) or isinstance(ty, OrdTy):
             if tx is ty and op in RELOPS:
                 return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
@@ -649,17 +753,52 @@ class Machine:
         if t is BOOL or t == "str":
             raise Outside("case on a Boolean or a string (line %d)" % line)
 
-    def store(self, name, v, line):
-        t = self.types[name]
-        if t is BOOL:
-            self.val[name] = bool(v)
-            return
+    def static_type(self, lv):
+        t = self.types[lv[1]]
+        for sel in lv[2]:
+            if sel[0] == "idx":
+                for _ in sel[1]:
+                    if not isinstance(t, ArrTy):
+                        raise Outside("index of a non-array (line %d)" % lv[3])
+                    t = t.elem
+            else:
+                if not isinstance(t, RecTy) or sel[1] not in t.fields:
+                    raise Outside("field %s (line %d)" % (sel[1], lv[3]))
+                t = t.fields[sel[1]]
+        return t
+
+    def locate(self, lv):
+        """(container, key, type) of a variable with selectors. Each index is evaluated, in
+        order, and checked against its bounds as soon as it is (O2, R1)."""
+        box, key, t = self.val, lv[1], self.types[lv[1]]
+        for sel in lv[2]:
+            if sel[0] == "idx":
+                for ix in sel[1]:
+                    v, vt, c = self.ev(ix)
+                    self.need_int(vt, lv[3])
+                    if not t.lo <= v <= t.hi:
+                        if not self.r:
+                            raise Outside("index out of bounds under {$R-} (line %d)" % lv[3])
+                        self.use("R1")
+                        raise RunError("bounds", lv[3], "R1")
+                    box, key, t = box[key], v - t.lo, t.elem
+            else:
+                box, key, t = box[key], sel[1], t.fields[sel[1]]
+        return box, key, t
+
+    def fit(self, t, v, line):
+        """The value v for a place of type t: checked (R1) or cut to the host width."""
+        if t is BOOL or not isinstance(t, Ty):
+            return v
         if not t.fits(v):
             if self.r:
                 self.use("R1")
                 raise RunError("range", line, "R1")
             v = t.wrap(v)
-        self.val[name] = v
+        return v
+
+    def store(self, name, v, line):
+        self.val[name] = self.fit(self.types[name], v, line) if self.types[name] is not BOOL else bool(v)
 
     def run(self, stmts):
         for s in stmts:
@@ -676,11 +815,21 @@ class Machine:
                 self.r = s[2]
         elif k == "assign":
             v, t, c = self.ev(s[2])
-            self.store(s[1], v, s[3])
+            dest = self.static_type(s[1])
+            if isinstance(dest, (ArrTy, RecTy)):
+                if t is not dest:
+                    raise Outside("assignment of another type (line %d)" % s[3])
+                box, key, _ = self.locate(s[1])
+                box[key] = copy_value(v)
+                return
+            # (the value is checked against the place's type before the indexes are evaluated)
+            v = bool(v) if dest is BOOL else self.fit(dest, v, s[3])
+            box, key, _ = self.locate(s[1])
+            box[key] = v
         elif k in ("inc", "dec"):
             # (not in the document: the sum is done in the T3 type of the variable and
             # the amount, then it must fit the variable; see below for 64 bits)
-            t = self.types[s[1]]
+            box, key, t = self.locate(s[1])  # (the place first, then the amount)
             if s[2] is None:
                 n, nt, nc = 1, LONGINT, True
             else:
@@ -693,8 +842,8 @@ class Machine:
             # (and the amount is first taken as an Int64, so a QWord 2^64-1 is -1)
             n, nt, nc = INT64.wrap(n), INT64, False
             host = t.host if isinstance(t, Sub) else t
-            op = host if t.bits == 64 else operation_type(t, self.val[s[1]], False, nt, n, nc)
-            a, b = op.wrap(self.val[s[1]]), op.wrap(n)
+            op = host if t.bits == 64 else operation_type(t, box[key], False, nt, n, nc)
+            a, b = op.wrap(box[key]), op.wrap(n)
             v = self.result(a + b if k == "inc" else a - b, op, s[3], "A6")
             if not t.fits(v) and isinstance(t, Sub) and t.bits == 64:
                 # (a subrange held in 64 bits: the sum has been checked in Int64, and what is
@@ -709,7 +858,7 @@ class Machine:
                 if self.q or (self.r and t.bits < 64):
                     raise RunError("overflow", s[3], "A6")
                 v = t.wrap(v)
-            self.val[s[1]] = v
+            box[key] = v
         elif k == "case":
             v, t, c = self.ev(s[1])
             self.need_int_or_ord(t, s[4])
@@ -804,6 +953,7 @@ class Gen:
     # which the compilers then trust to be inside it where a check is on (an Int64 cast of it
     # is not checked on the way into a subrange unless -fno-check-elision; see the todo, H14).
     sub_casts = False
+    safe_index = False
     vars, names = VARS, list(NAMES)
     cvars, evars = ["h0", "h1"], []
 
@@ -820,6 +970,10 @@ class Gen:
             return self.var()
         if k < 0.62:
             return "ord(%s)" % self.r.choice(self.cvars + self.evars)
+        if k < 0.70:
+            return self.comp_place()
+        if k < 0.72:
+            return "%s(%s)" % (self.r.choice(["low", "high"]), self.r.choice(["ar1", "at1", "mx1", "ns1", "ak1"]))
         t = r.choice([t for t in EDGES if t in self.names])
         if SMALL_CONSTANTS or r.random() >= 0.7:
             return str(r.randrange(0, 10))
@@ -874,6 +1028,61 @@ class Gen:
         if k == 7 and (self.sub_casts or NAMES_BY_VAR[v] not in SUBRANGES):
             return "%s := %s(%s);" % (v, NAMES_BY_VAR[v], self.expr())
         return "%s := %s;" % (v, self.expr())
+
+    def ix(self, lo, hi):
+        """An index for lo..hi. With {$R-} an index must be inside (the compilers do not
+        check, and a write outside would be anyone's memory): abs(e mod n) + lo is."""
+        r = self.r
+        n = hi - lo + 1
+        k = r.random()
+        if self.safe_index or k < 0.6:
+            # (integer(): in a QWord, abs(...) + lo with a negative lo would wrap to a huge number)
+            return "(integer(abs(%s mod %d)) + %s)" % (self.expr(1), n, lit(lo))
+        if k < 0.85:
+            return str(r.randint(lo, hi)) if lo >= 0 else "(%d)" % r.randint(lo, hi)
+        # (may be outside: an error with {$R+}; it has a variable, as a constant one outside the
+        # bounds is refused when the program is compiled)
+        return "(%s + %s)" % (self.var(), self.expr(1))
+
+    def place(self, d, text):
+        """A random place of description d (a number, in the end), as source text."""
+        r = self.r
+        while d[0] != "int":
+            if d[0] == "arr":
+                if d[3][0] == "arr" and r.random() < 0.5:  # a[i, j]
+                    inner = d[3]
+                    text += "[%s, %s]" % (self.ix(d[1], d[2]), self.ix(inner[1], inner[2]))
+                    d = inner[3]
+                else:
+                    text += "[%s]" % self.ix(d[1], d[2])
+                    d = d[3]
+            else:
+                f, fd = r.choice(d[1])
+                text += "." + f
+                d = fd
+        return text
+
+    def comp_place(self):
+        name, tn = self.r.choice(COMP_VARS)
+        return self.place(COMP_DESC[tn], name)
+
+    def composite(self):
+        r = self.r
+        k = r.randrange(10)
+        if k < 5:
+            return "%s := %s;" % (self.comp_place(), self.expr())
+        if k == 5:
+            return "inc(%s, %s);" % (self.comp_place(), self.expr(1))
+        if k == 6:
+            return "dec(%s);" % self.comp_place()
+        if k == 7:
+            a, b = r.choice([("ar1", "ar2"), ("ar2", "ar1"), ("rc1", "rc2"), ("rc2", "rc1"),
+                             ("rd1.r", "rc1"), ("rc2", "rd1.r"), ("ak1[%s]" % self.ix(0, 1), "rc1"),
+                             ("rc1", "ak1[%s]" % self.ix(0, 1))])
+            return "%s := %s;" % (a, b)
+        if k == 8:
+            return "%s := %s;" % (self.var(), self.comp_place())
+        return "writeln(%s);" % ", ' ', ".join(self.comp_place() for _ in range(r.randrange(1, 3)))
 
     def ordinal(self):
         """A statement on the chars and enumerations, and a case."""
@@ -939,6 +1148,8 @@ class Gen:
         k = r.randrange(12)
         if r.random() < 0.18:
             return self.ordinal()
+        if r.random() < 0.22:
+            return self.composite()
         if k < 7:
             return self.simple()
         if k < 9:
@@ -963,16 +1174,20 @@ class Gen:
         lines.append("program rp;")
         if mode:
             lines.append(mode)
-        if self.evars or any(t in SUBRANGES for t in self.names):
-            lines.append("type")
+        self.safe_index = "{$R-}" in mode
+        lines.append("type")
         if self.evars:
             lines.append("  color = (%s);" % ", ".join(ENUM))
         if any(t in SUBRANGES for t in self.names):
             for n, (lo, hi, _) in SUBRANGES.items():
                 lines.append("  %s = %d..%d;" % (n, lo, hi))
+        for n, text, _ in COMP_TYPES:
+            lines.append("  %s = %s;" % (n, text))
         lines.append("var")
         for t in self.names:
             lines.append("  %s: %s;" % (", ".join(n for n, tt in self.vars if tt == t), t))
+        for n, tn in COMP_VARS:
+            lines.append("  %s: %s;" % (n, tn))
         lines.append("  h0, h1: char;")
         if self.evars:
             lines.append("  e0, e1: color;")
@@ -987,12 +1202,50 @@ class Gen:
                                                          r.choice([0, 255, 100, 200])))
         if self.evars:
             lines.append("  e0 := %s; e1 := %s;" % (r.choice(ENUM), r.choice(ENUM)))
+        for n, tn in COMP_VARS:
+            for text, leaf in leaves(n, COMP_DESC[tn]):
+                lines.append("  %s := %s;" % (text, lit(r.choice(EDGES[leaf]))))
         for _ in range(r.randrange(10, 28)):
             lines.append("  " + self.statement())
         lines.append("  writeln(%s);" % ", ' ', ".join(
             [n for n, _ in self.vars] + ["ord(%s)" % n for n in self.cvars + self.evars]))
+        for n, tn in COMP_VARS:
+            lines.append("  writeln(%s);" % ", ' ', ".join(t for t, _ in leaves(n, COMP_DESC[tn])))
         lines.append("end.")
         return "\n".join(lines) + "\n"
+
+
+# arrays and records (H10g): the type declarations, a description of each (so that the
+# generator can name its places), and the variables
+INT = lambda n: ("int", n)
+D_REC = ("rec", [("x", INT("longint")), ("y", INT("byte")), ("z", INT("int64"))])
+COMP_TYPES = [
+    ("tarr1", "array[1..4] of longint", ("arr", 1, 4, INT("longint"))),
+    ("tarr2", "array[-2..3] of byte", ("arr", -2, 3, INT("byte"))),
+    ("tmat", "array[0..2, 1..3] of int64", ("arr", 0, 2, ("arr", 1, 3, INT("int64")))),
+    ("tnest", "array[0..2] of array[1..2] of word", ("arr", 0, 2, ("arr", 1, 2, INT("word")))),
+    ("trec", "record x: longint; y: byte; z: int64 end", D_REC),
+    ("trec2", "record n: shortint; arr: array[0..2] of cardinal; r: trec end",
+     ("rec", [("n", INT("shortint")), ("arr", ("arr", 0, 2, INT("cardinal"))), ("r", D_REC)])),
+    ("tarec", "array[0..1] of trec", ("arr", 0, 1, D_REC)),
+]
+COMP_DESC = {n: d for n, _, d in COMP_TYPES}
+COMP_VARS = [("ar1", "tarr1"), ("ar2", "tarr1"), ("at1", "tarr2"), ("mx1", "tmat"), ("ns1", "tnest"),
+             ("rc1", "trec"), ("rc2", "trec"), ("rd1", "trec2"), ("ak1", "tarec")]
+
+
+def leaves(text, d):
+    """Every number of a place of description d, as source text."""
+    if d[0] == "int":
+        return [(text, d[1])]
+    out = []
+    if d[0] == "arr":
+        for i in range(d[1], d[2] + 1):
+            out += leaves("%s[%d]" % (text, i), d[3])
+    else:
+        for f, fd in d[1]:
+            out += leaves("%s.%s" % (text, f), fd)
+    return out
 
 
 NAMES_BY_VAR = {n: t for n, t in VARS}
@@ -1002,7 +1255,7 @@ ENUM = ["red", "green", "blue", "cyan", "black"]
 # --- comparing with the compilers --------------------------------------------
 
 ENDING = re.compile(r"Runtime error: (?:unhandled exception (\w+) at \S+?:(\d+):\d+|"
-                    r"(value out of range|'chr' argument out of range|'succ' of the last value of its type|"
+                    r"(array index out of bounds|value out of range|'chr' argument out of range|'succ' of the last value of its type|"
                     r"'pred' of the first value of its type) at \S+?:(\d+):\d+)")
 KINDS = {"EIntOverflow": "overflow", "EDivByZero": "divzero", "ERangeError": "range"}
 
@@ -1027,7 +1280,8 @@ def compiled(comp, src, tmp, tag):
         m = ENDING.search(p.stderr + p.stdout)
         if not m:
             return ("odd", p.stderr[:200])
-        end = ((KINDS.get(m.group(1), m.group(1)) if m.group(1) else "range"),
+        end = ((KINDS.get(m.group(1), m.group(1)) if m.group(1) else
+                "bounds" if m.group(3) == "array index out of bounds" else "range"),
                int(m.group(2) or m.group(4)))
     return ("run", (p.stdout, end))
 
