@@ -49,7 +49,8 @@ rule it relies on is written here and shown by a test in `tests/run/`
 | O2 | In `x[i] := e` and `r[i].f := e`, `e` is evaluated before `i`. |
 | O3 | `and` and `or` on Booleans evaluate the right operand only if needed. `{$B+}` does not change this. |
 | O4 | A `for` loop evaluates its bounds once, at the start; a final value of `maxint` ends normally. The encoder treats the control variable as unknown after the loop. |
-| O5 | A `case` with no matching label and no `else` does nothing. |
+| O5 | A `case` takes the first arm with a matching label (a value, a list or a range `a..b`; on an integer, a `Char` or an enumeration) and does nothing when none matches and there is no `else`. |
+| O7 | `Succ`, `Pred` and `Chr` work on the ordinal value. With `{$R+}` `Succ` of the last value of the type, `Pred` of the first and `Chr` of a number above 255 are errors (a range error); with `{$R-}` the value wraps in the byte that holds a `Char` (`Chr(300)` is `#44`, `Succ(#255)` is `#0`). `Ord` of a `Char` or of an enumeration constant is its number; a `Char` and an enumeration have no arithmetic and compare by that number. A cast of an integer to an enumeration is not checked, as one to a subrange (T7). |
 | O6 | Two `var` parameters can be the same variable. |
 
 ## What follows for the encoder

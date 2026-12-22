@@ -65,11 +65,24 @@ class Sub(Ty):
         self.lo, self.hi = lo, hi
 
 
+class OrdTy(Ty):
+    """Char, or an enumeration: values 0..n-1 held in a byte. Only comparison, ord, succ, pred,
+    chr, assignment and case apply (no arithmetic)."""
+
+    def __init__(self, name, count, names=None):
+        Ty.__init__(self, name, 8, False)
+        self.hi = count - 1
+        self.names = names  # the enumeration's constants, None for Char
+
+
+CHAR = OrdTy("char", 256)
+
 TYPES = {t.name: t for t in (
     Ty("shortint", 8, True), Ty("byte", 8, False), Ty("smallint", 16, True),
     Ty("word", 16, False), Ty("longint", 32, True), Ty("cardinal", 32, False),
     Ty("int64", 64, True), Ty("qword", 64, False))}
 TYPES["integer"] = TYPES["longint"]
+TYPES["char"] = CHAR
 LONGINT, CARDINAL, INT64, QWORD = (TYPES[n] for n in ("longint", "cardinal", "int64", "qword"))
 BOOL = "bool"
 
@@ -133,7 +146,7 @@ class Outside(Exception):
 # --- the lexer ----------------------------------------------------------------
 
 TOKEN = re.compile(r"\s*(?:(\{\$[QqRr][+-]\})|(\{[^}]*\})|(\d+)|([A-Za-z_][A-Za-z_0-9]*)|"
-                   r"(:=|<>|<=|>=|[-+*()=<>,;:.])|('[^']*'))")
+                   r"(:=|<>|<=|>=|[-+*()=<>,;:.])|('[^']*'|#\d+))")
 
 
 def strip_line_comment(text):
@@ -173,7 +186,8 @@ def lex_lines(src):
             elif m.group(5):
                 toks.append(("op", m.group(5), n))
             else:
-                toks.append(("str", m.group(6)[1:-1], n))
+                lit = m.group(6)
+                toks.append(("str", chr(int(lit[1:])) if lit[0] == "#" else lit[1:-1], n))
     return toks
 
 
@@ -215,11 +229,23 @@ class Parser:
         self.take("program"); self.take(); self.take(";")
         self.directives()
         self.types = dict(TYPES)
+        self.consts = {}  # the constants of the enumerations: name -> (value, type)
         if self.peek()[1] == "type":
             self.take("type")
             while self.peek()[0] == "id" and self.peek()[1] not in ("var", "begin"):
                 name = self.take()[1]
                 self.take("=")
+                if self.accept("("):
+                    names = [self.take()[1]]
+                    while self.accept(","):
+                        names.append(self.take()[1])
+                    self.take(")")
+                    self.take(";")
+                    ty = OrdTy(name, len(names), names)
+                    self.types[name] = ty
+                    for i, n in enumerate(names):
+                        self.consts[n] = (i, ty)
+                    continue
                 lo = self.bound()
                 self.take("."); self.take(".")
                 hi = self.bound()
@@ -250,6 +276,12 @@ class Parser:
         body = self.statements("end")
         self.take("end"); self.take(".")
         return body
+
+    def accept_range(self):
+        if self.peek()[1] == "." and self.peek(1)[1] == ".":
+            self.take(); self.take()
+            return True
+        return False
 
     def bound(self):
         neg = self.accept("-")
@@ -294,6 +326,27 @@ class Parser:
             hi = self.expr()
             self.take("do")
             return ("for", var, lo, hi, down, self.statement(), line)
+        if v == "case":
+            self.take()
+            sel = self.expr()
+            self.take("of")
+            arms, other = [], None
+            while self.peek()[1] not in ("else", "end"):
+                labels = []
+                while True:
+                    lo = self.expr()
+                    hi = self.expr() if self.accept_range() else lo
+                    labels.append((lo, hi))
+                    if not self.accept(","):
+                        break
+                self.take(":")
+                arms.append((labels, self.statement()))
+                if not self.accept(";"):
+                    break
+            if self.accept("else"):
+                other = self.statements("end")
+            self.take("end")
+            return ("case", sel, arms, other, line)
         if v in ("inc", "dec"):
             self.take(); self.take("(")
             var = self.take()[1]
@@ -347,7 +400,7 @@ class Parser:
         if kind == "num":
             return ("num", v, line)
         if kind == "str":
-            return ("str", v, line)
+            return ("char", ord(v), line) if len(v) == 1 else ("str", v, line)
         if kind == "op" and v == "(":
             e = self.expr()
             self.take(")")
@@ -365,6 +418,13 @@ class Parser:
             if tn not in TYPES:
                 raise Outside("SizeOf(%s) (line %d)" % (tn, line))
             return ("num", TYPES[tn].bits // 8, line)
+        if v in self.consts:
+            return ("enum", self.consts[v][0], line, self.consts[v][1])
+        if v in ("chr", "succ", "pred"):
+            self.take("(")
+            e = self.expr()
+            self.take(")")
+            return (v, e, line)
         if v in ("abs", "sqr", "ord"):
             self.take("(")
             e = self.expr()
@@ -421,9 +481,35 @@ class Machine:
             self.use("T5")
             w = e[1].wrap(v)
             return w, e[1], Const(w) if c else False
+        if k == "char":
+            return e[1], CHAR, Const(e[1])
+        if k == "enum":
+            return e[1], e[3], Const(e[1])
         if k == "ord":
             v, t, c = self.ev(e[1])
-            return (int(v), LONGINT, c) if t is BOOL else (v, t, c)
+            if t is BOOL or isinstance(t, OrdTy):
+                return int(v), LONGINT, c
+            return v, t, c
+        if k == "chr":
+            v, t, c = self.ev(e[1])
+            self.need_int(t, e[2])
+            self.use("O7")
+            if not CHAR.fits(v):
+                if self.r:
+                    raise RunError("range", e[2], "O7")
+                v = CHAR.wrap(v)
+            return v, CHAR, c
+        if k in ("succ", "pred"):
+            v, t, c = self.ev(e[1])
+            if not isinstance(t, OrdTy):
+                raise Outside("%s of a number (line %d)" % (k, e[2]))
+            self.use("O7")
+            w = v + (1 if k == "succ" else -1)
+            if not t.fits(w):
+                if self.r:
+                    raise RunError("range", e[2], "O7")
+                w = t.wrap(w)
+            return w, t, c
         if k == "neg":
             v, t, c = self.ev(e[1])
             self.need_int(t, e[2])
@@ -456,7 +542,7 @@ class Machine:
 
     @staticmethod
     def need_int(t, line):
-        if t is BOOL or t == "str":
+        if t is BOOL or t == "str" or isinstance(t, OrdTy):
             raise Outside("Boolean where a number is needed (line %d)" % line)
 
     def result(self, v, t, line, rule):
@@ -479,6 +565,11 @@ class Machine:
             return self.ev(b)[0], BOOL, False
         x, tx, cx = self.ev(a)
         y, ty, cy = self.ev(b)
+        if isinstance(tx, OrdTy) or isinstance(ty, OrdTy):
+            if tx is ty and op in RELOPS:
+                return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
+                        ">": x > y, ">=": x >= y}[op], BOOL, False
+            raise Outside("operator %s on %s and %s (line %d)" % (op, tx, ty, line))
         if tx is BOOL or ty is BOOL:
             if tx is BOOL and ty is BOOL and op in ("=", "<>", "xor"):
                 return ({"=": x == y, "<>": x != y, "xor": x != y})[op], BOOL, False
@@ -553,6 +644,11 @@ class Machine:
             return e[1] in RELOPS or (e[1] in ("and", "or", "xor") and self.is_bool(e[2]))
         return False
 
+    @staticmethod
+    def need_int_or_ord(t, line):
+        if t is BOOL or t == "str":
+            raise Outside("case on a Boolean or a string (line %d)" % line)
+
     def store(self, name, v, line):
         t = self.types[name]
         if t is BOOL:
@@ -614,6 +710,17 @@ class Machine:
                     raise RunError("overflow", s[3], "A6")
                 v = t.wrap(v)
             self.val[s[1]] = v
+        elif k == "case":
+            v, t, c = self.ev(s[1])
+            self.need_int_or_ord(t, s[4])
+            for labels, body in s[2]:
+                if any(self.ev(lo)[0] <= v <= self.ev(hi)[0] for lo, hi in labels):
+                    if body:
+                        self.step(body)
+                    return
+            self.use("O5")
+            if s[3] is not None:
+                self.run(s[3])
         elif k == "if":
             if self.ev(s[1])[0]:
                 if s[2]:
@@ -635,6 +742,10 @@ class Machine:
     @staticmethod
     def show(r):
         v, t, c = r
+        if isinstance(t, OrdTy):
+            if t is CHAR:
+                return chr(v)
+            raise Outside("writeln of an enumeration")
         return v if t == "str" else ("TRUE" if v else "FALSE") if t is BOOL else str(v)
 
 
@@ -694,6 +805,7 @@ class Gen:
     # is not checked on the way into a subrange unless -fno-check-elision; see the todo, H14).
     sub_casts = False
     vars, names = VARS, list(NAMES)
+    cvars, evars = ["h0", "h1"], []
 
     def __init__(self, rng):
         self.r = rng
@@ -706,6 +818,8 @@ class Gen:
         k = r.random()
         if k < 0.55:
             return self.var()
+        if k < 0.62:
+            return "ord(%s)" % self.r.choice(self.cvars + self.evars)
         t = r.choice([t for t in EDGES if t in self.names])
         if SMALL_CONSTANTS or r.random() >= 0.7:
             return str(r.randrange(0, 10))
@@ -761,9 +875,70 @@ class Gen:
             return "%s := %s(%s);" % (v, NAMES_BY_VAR[v], self.expr())
         return "%s := %s;" % (v, self.expr())
 
+    def ordinal(self):
+        """A statement on the chars and enumerations, and a case."""
+        r = self.r
+        k = r.randrange(9)
+        h = r.choice(self.cvars)
+        if k == 0:
+            return "%s := chr(abs(%s) mod 300);" % (h, self.expr(1))
+        if k == 1:
+            return "%s := %s(%s);" % (h, r.choice(["succ", "pred"]), h)
+        if k == 2:
+            return "%s := %s;" % (h, r.choice(["'a'", "'z'", "'0'", "' '", "chr(255)", "chr(0)", r.choice(self.cvars)]))
+        if k == 3 and self.evars:
+            e = r.choice(self.evars)
+            return "%s := %s;" % (e, r.choice(ENUM + [r.choice(self.evars), "%s(%s)" % (r.choice(["succ", "pred"]), e)]))
+        if k == 4:
+            return "if %s %s %s then %s" % (h, r.choice(["=", "<>", "<", ">", "<=", ">="]),
+                                         r.choice(["'a'", "'m'", r.choice(self.cvars)]), self.simple())
+        if k == 5 and self.evars:
+            return "if %s %s %s then %s" % (r.choice(self.evars), r.choice(["=", "<>", "<", ">="]),
+                                         r.choice(ENUM + self.evars), self.simple())
+        return self.case()
+
+    def case(self):
+        r = self.r
+        kind = r.choice(["int", "int", "char", "enum" if self.evars else "int"])
+        if kind == "int":
+            # (an Integer: a label outside the range of the selector's type is refused)
+            sel, dom, fmt = "integer(%s) mod 14" % self.expr(1), list(range(-3, 12)), str
+        elif kind == "char":
+            sel, dom = r.choice(self.cvars), list(range(94, 106))
+            fmt = lambda v: "'%s'" % chr(v)
+        else:
+            sel, dom, fmt = r.choice(self.evars), list(range(len(ENUM))), lambda v: ENUM[v]
+        used, arms = set(), []
+        for _ in range(r.randrange(1, 4)):
+            free = [v for v in dom if v not in used]
+            if not free:
+                break
+            lo = r.choice(free)
+            k = r.random()
+            if k < 0.35:  # a range of up to four consecutive values, all free
+                hi = lo
+                while hi + 1 in free and hi - lo < r.randrange(1, 4):
+                    hi += 1
+                used.update(range(lo, hi + 1))
+                labels = fmt(lo) if hi == lo else "%s..%s" % (fmt(lo), fmt(hi))
+            elif k < 0.6 and len(free) > 1:  # two single labels
+                other = r.choice([v for v in free if v != lo])
+                used.update((lo, other))
+                labels = "%s, %s" % (fmt(lo), fmt(other))
+            else:
+                used.add(lo)
+                labels = fmt(lo)
+            arms.append("%s: %s" % (labels, self.simple()))
+        text = "case %s of %s" % (sel, " ".join(arms))
+        if r.random() < 0.5:
+            text += " else " + self.simple()
+        return text + " end;"
+
     def statement(self):
         r = self.r
         k = r.randrange(12)
+        if r.random() < 0.18:
+            return self.ordinal()
         if k < 7:
             return self.simple()
         if k < 9:
@@ -782,16 +957,25 @@ class Gen:
         self.sub_casts = False
         self.names = [t for t in NAMES if t not in SUBRANGES or "{$R-}" not in mode]
         self.vars = [(n, t) for n, t in VARS if t in self.names]
+        # An enumeration is, like a subrange, only where {$R-} is off (a succ of its last
+        # value wraps out of its range there).
+        self.evars = ["e0", "e1"] if "{$R-}" not in mode else []
         lines.append("program rp;")
         if mode:
             lines.append(mode)
-        if any(t in SUBRANGES for t in self.names):
+        if self.evars or any(t in SUBRANGES for t in self.names):
             lines.append("type")
+        if self.evars:
+            lines.append("  color = (%s);" % ", ".join(ENUM))
+        if any(t in SUBRANGES for t in self.names):
             for n, (lo, hi, _) in SUBRANGES.items():
                 lines.append("  %s = %d..%d;" % (n, lo, hi))
         lines.append("var")
         for t in self.names:
             lines.append("  %s: %s;" % (", ".join(n for n, tt in self.vars if tt == t), t))
+        lines.append("  h0, h1: char;")
+        if self.evars:
+            lines.append("  e0, e1: color;")
         lines.append("  k: longint; g0, g1: boolean;")
         lines.append("begin")
         init = []
@@ -799,19 +983,27 @@ class Gen:
             init.append("%s := %s;" % (n, lit(r.choice(EDGES[t]))))
         lines.append("  " + " ".join(init))
         lines.append("  k := 0; g0 := false; g1 := true;")
+        lines.append("  h0 := chr(%d); h1 := chr(%d);" % (r.choice([0, 1, 65, 97, 127, 128, 254, 255]),
+                                                         r.choice([0, 255, 100, 200])))
+        if self.evars:
+            lines.append("  e0 := %s; e1 := %s;" % (r.choice(ENUM), r.choice(ENUM)))
         for _ in range(r.randrange(10, 28)):
             lines.append("  " + self.statement())
-        lines.append("  writeln(%s);" % ", ' ', ".join(n for n, _ in self.vars))
+        lines.append("  writeln(%s);" % ", ' ', ".join(
+            [n for n, _ in self.vars] + ["ord(%s)" % n for n in self.cvars + self.evars]))
         lines.append("end.")
         return "\n".join(lines) + "\n"
 
 
 NAMES_BY_VAR = {n: t for n, t in VARS}
+ENUM = ["red", "green", "blue", "cyan", "black"]
 
 
 # --- comparing with the compilers --------------------------------------------
 
-ENDING = re.compile(r"Runtime error: (?:unhandled exception (\w+) at \S+?:(\d+):\d+|value out of range at \S+?:(\d+):\d+)")
+ENDING = re.compile(r"Runtime error: (?:unhandled exception (\w+) at \S+?:(\d+):\d+|"
+                    r"(value out of range|'chr' argument out of range|'succ' of the last value of its type|"
+                    r"'pred' of the first value of its type) at \S+?:(\d+):\d+)")
 KINDS = {"EIntOverflow": "overflow", "EDivByZero": "divzero", "ERangeError": "range"}
 
 
@@ -836,7 +1028,7 @@ def compiled(comp, src, tmp, tag):
         if not m:
             return ("odd", p.stderr[:200])
         end = ((KINDS.get(m.group(1), m.group(1)) if m.group(1) else "range"),
-               int(m.group(2) or m.group(3)))
+               int(m.group(2) or m.group(4)))
     return ("run", (p.stdout, end))
 
 

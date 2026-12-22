@@ -15,15 +15,22 @@
 // RUN: not %t 12 2>&1 | FileCheck %s --check-prefix=RANGE
 // RUN: not %t 13 2>&1 | FileCheck %s --check-prefix=OVERFLOW
 // RUN: not %t 14 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not %t 15 2>&1 | FileCheck %s --check-prefix=SUCC
+// RUN: not %t 16 2>&1 | FileCheck %s --check-prefix=PRED
+// RUN: not %t 17 2>&1 | FileCheck %s --check-prefix=CHR
 // OVERFLOW: EIntOverflow
 // ZERO: EDivByZero
 // RANGE: value out of range
+// SUCC: 'succ' of the last value of its type
+// PRED: 'pred' of the first value of its type
+// CHR: 'chr' argument out of range
 // BOUNDS: array index out of bounds
 program semanticserrors;
 uses sysutils;
 type
   Small = 3..9;
   Wide = 100..4000000000;
+  Color = (red, green, blue);
 var
   x, y: Integer;
   t: 1..10;
@@ -32,6 +39,8 @@ var
   a: array[1..3] of Integer;
   sm: Small;
   wd: Wide;
+  col: Color;
+  ch: Char;
 begin
   case StrToInt(ParamStr(1)) of
     1: begin c := 3000000000; WriteLn(c * c) end;              // T3
@@ -49,5 +58,8 @@ begin
     12: begin sm := 5; sm := sm * 2; WriteLn(sm) end;          // R1
     13: begin sm := 9; Inc(sm); WriteLn(sm) end;               // A13, LongInt host
     14: begin wd := 100; Dec(wd); WriteLn(wd) end;             // A13, Int64 host
+    15: begin col := blue; col := Succ(col); WriteLn(Ord(col)) end; // O7
+    16: begin ch := #0; ch := Pred(ch); WriteLn(Ord(ch)) end;   // O7
+    17: begin x := 256; ch := Chr(x); WriteLn(Ord(ch)) end;     // O7
   end;
 end.
