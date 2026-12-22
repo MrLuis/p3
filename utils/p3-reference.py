@@ -87,8 +87,8 @@ def operation_type(a, x, ac, b, y, bc):
         if a is CARDINAL and b is CARDINAL:
             return CARDINAL
         if a is CARDINAL:
-            return CARDINAL if ub or (bc and y >= 0) else INT64
-        return CARDINAL if ua or (ac and x >= 0) else INT64
+            return CARDINAL if ub or (bc and 0 <= y <= 0xFFFFFFFF) else INT64
+        return CARDINAL if ua or (ac and 0 <= x <= 0xFFFFFFFF) else INT64
     return LONGINT
 
 
@@ -348,6 +348,14 @@ class Parser:
 # --- the evaluator ------------------------------------------------------------
 
 
+def fold64(v, t):
+    """What the compilers' folder keeps of a constant: the value in 64 bits, signed unless the
+    type is QWord. Their folder does not wrap at the narrower width of an Integer or a
+    Cardinal, so 2147483647 + 1 is 2147483648 there."""
+    v &= (1 << 64) - 1
+    return v if t is QWORD or v < (1 << 63) else v - (1 << 64)
+
+
 class Machine:
     def __init__(self, variables, checks_q, checks_r):
         self.types = variables
@@ -387,18 +395,19 @@ class Machine:
             if t in (CARDINAL, QWORD):  # (not in the document: done in Int64, a QWord reinterpreted)
                 self.use("A6?neg")
                 return (self.result(-INT64.wrap(v), INT64, e[2], "A6"), INT64,
-                        Const(-c.x) if c else False)
-            return self.result(-v, widen(t), e[2], "A6"), widen(t), Const(-c.x) if c else False
+                        Const(fold64(-c.x, INT64)) if c else False)
+            return (self.result(-v, widen(t), e[2], "A6"), widen(t),
+                    Const(fold64(-c.x, widen(t))) if c else False)
         if k == "abs":
             v, t, c = self.ev(e[1])
             self.need_int(t, e[2])
             return (self.result(abs(v), widen(t), e[2], "A6"), widen(t),
-                    Const(abs(c.x)) if c else False)
+                    Const(fold64(abs(c.x), t)) if c else False)
         if k == "sqr":
             v, t, c = self.ev(e[1])
             self.need_int(t, e[2])
             return (self.result(v * v, widen(t), e[2], "A6"), widen(t),
-                    Const(c.x * c.x) if c else False)
+                    Const(fold64(c.x * c.x, t)) if c else False)
         if k == "not":
             v, t, c = self.ev(e[1])
             if t is BOOL:
@@ -451,21 +460,13 @@ class Machine:
         self.use("T2", "T3")
         if t is QWORD and (cx or cy):
             self.use("T3?const")
-        # a constant that is not negative (exactly) takes the unsigned 32- or 64-bit type
-        # of the other operand, whatever its own type is: the exact value is the one used
-        if cx and not cy and ty in (CARDINAL, QWORD) and ex >= 0:
-            x = ex
-            self.use("T3?fold")
-        if cy and not cx and tx in (CARDINAL, QWORD) and ey >= 0:
-            y = ey
-            self.use("T3?fold")
         x, y = t.wrap(x), t.wrap(y)
         if op in RELOPS:
             return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
                     ">": x > y, ">=": x >= y}[op], BOOL, False
         if op in ("+", "-", "*"):
             r = {"+": x + y, "-": x - y, "*": x * y}[op]
-            exact = {"+": ex + ey, "-": ex - ey, "*": ex * ey}[op]
+            exact = fold64({"+": ex + ey, "-": ex - ey, "*": ex * ey}[op], t)
             w = self.result(r, t, line, "A6")
             return w, t, Const(exact) if both else False
         if op in ("div", "mod"):
@@ -480,10 +481,11 @@ class Machine:
             else:
                 r = x - y * q
             exact = r
-            if both and ey != 0:
+            folds = both and ey != 0 and (op == "div" or ey > 0) and not (ex == -(1 << 63) and ey == -1)
+            if folds:
                 eq = abs(ex) // abs(ey) * (1 if (ex < 0) == (ey < 0) else -1)
-                exact = eq if op == "div" else ex - ey * eq
-            return r, t, Const(exact) if both else False
+                exact = eq if op == "div" else ex % ey  # (their mod of a negative is not the program's)
+            return r, t, Const(fold64(exact, t)) if folds else False
         if op in ("and", "or", "xor"):
             self.use("A10", "A11")
             m = (1 << t.bits) - 1

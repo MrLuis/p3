@@ -4,9 +4,8 @@
 ; docs/verification-semantics.md). The interpreter, which has its own parser and
 ; evaluator of those rules, and the compiler under test must agree on what each
 ; program writes and on how it ends (the kind of its run-time error and its line).
-; The literals are small (--small-constants): the large values come from variables,
-; since a constant expression that reaches the limit of a type is folded by the
-; compilers in ways no rule states yet (localdocs, H10b). More programs, both
+; The literals are edge values too: a constant expression has the value of the
+; program's arithmetic and the type of its fold (rule T6). More programs, both
 ; compilers: utils/p3-reference.py --p3 p3 --self p3-self --count N.
-; RUN: python3 %S/../../utils/p3-reference.py --p3 "%p3" --count 80 --seed 1 --small-constants --jobs 2 --out %t.d | FileCheck %s
+; RUN: python3 %S/../../utils/p3-reference.py --p3 "%p3" --count 80 --seed 1 --jobs 2 --out %t.d | FileCheck %s
 ; CHECK: 80 programs: 80 same
