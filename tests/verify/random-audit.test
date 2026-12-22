@@ -1,0 +1,11 @@
+; The proofs of random programs (utils/random-programs.py --audit): each
+; program is verified, built with --audit-proofs and run, and a proved check
+; that fails is a bug in the verifier or in docs/verification-semantics.md.
+; The programs start with the globals at the edges of longint and int64.
+; (The C++ p3: a bare p3 is that one. More programs, with the self-hosted compiler
+; too, which must write the same proofs: --count 2500 --self build/bin/p3-self.)
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: python3 %S/../../utils/random-programs.py --p3 p3 --count 16 --seed 3 --jobs 2 --audit --out %t.d | FileCheck %s
+; CHECK: 16 programs, 0 differ, 0 discarded, 0 skipped;
+; CHECK: audit: 16 programs verified, {{[0-9]+}} with proofs, {{[0-9]+}} proofs watched, 0 not verified

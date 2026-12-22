@@ -211,7 +211,9 @@ it. Nothing is removed and the output of a correct program does not change.
 
 `proofs.txt` has a line for each proved overflow, division, range and index
 check: `<absolute path>:<line>:<column> <overflow|div|range|index>`. A proof
-of an `ensures` is not in it. Build from the directory `p3 verify` was run in
+of an `ensures` is not in it. `utils/random-programs.py --audit` does this
+for random programs, with both compilers, and also checks that they write the
+same proofs. Build from the directory `p3 verify` was run in
 if the paths were relative. The audit is for testing: do not ship its output.
 
 ## Answers are kept
