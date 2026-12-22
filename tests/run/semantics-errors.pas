@@ -1,4 +1,4 @@
-// The rules of docs/verification-semantics.md that are errors: A4-A6, R1, T3,
+// The rules of docs/verification-semantics.md that are errors: A4-A6, A13, R1, T3,
 // T4. Each run takes one.
 // RUN: %p3 --mode=objfpc %s -o %t
 // RUN: not %t 1 2>&1 | FileCheck %s --check-prefix=OVERFLOW
@@ -11,18 +11,27 @@
 // RUN: not %t 8 2>&1 | FileCheck %s --check-prefix=RANGE
 // RUN: not %t 9 2>&1 | FileCheck %s --check-prefix=RANGE
 // RUN: not %t 10 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: not %t 11 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not %t 12 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not %t 13 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 14 2>&1 | FileCheck %s --check-prefix=RANGE
 // OVERFLOW: EIntOverflow
 // ZERO: EDivByZero
 // RANGE: value out of range
 // BOUNDS: array index out of bounds
 program semanticserrors;
 uses sysutils;
+type
+  Small = 3..9;
+  Wide = 100..4000000000;
 var
   x, y: Integer;
   t: 1..10;
   c: Cardinal;
   q: Int64;
   a: array[1..3] of Integer;
+  sm: Small;
+  wd: Wide;
 begin
   case StrToInt(ParamStr(1)) of
     1: begin c := 3000000000; WriteLn(c * c) end;              // T3
@@ -36,5 +45,9 @@ begin
     8: begin x := 11; t := x; WriteLn(t) end;                  // R1
     9: begin x := -1; c := x; WriteLn(c) end;                  // R1
     10: begin x := 4; a[x] := 1; WriteLn(a[1]) end;            // R1
+    11: begin q := 150; sm := q; WriteLn(sm) end;              // R1, a subrange
+    12: begin sm := 5; sm := sm * 2; WriteLn(sm) end;          // R1
+    13: begin sm := 9; Inc(sm); WriteLn(sm) end;               // A13, LongInt host
+    14: begin wd := 100; Dec(wd); WriteLn(wd) end;             // A13, Int64 host
   end;
 end.

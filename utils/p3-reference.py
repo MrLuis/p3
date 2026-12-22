@@ -49,9 +49,20 @@ class Ty:
     def wrap(self, v):
         """Two's complement wrap into this type."""
         v &= (1 << self.bits) - 1
-        if self.signed and v > self.hi:
+        if self.signed and v >> (self.bits - 1):
             v -= 1 << self.bits
         return v
+
+
+class Sub(Ty):
+    """A subrange lo..hi: it is stored in the range (R1) but computed in its host type, which
+    is LongInt when the range fits it and Int64 otherwise, and always signed (not in the
+    document: `f - k` of a 0..4294967295 and a Cardinal is an Int64 difference)."""
+
+    def __init__(self, name, lo, hi):
+        self.host = LONGINT if LONGINT.fits(lo) and LONGINT.fits(hi) else INT64
+        Ty.__init__(self, name, self.host.bits, True)
+        self.lo, self.hi = lo, hi
 
 
 TYPES = {t.name: t for t in (
@@ -64,7 +75,10 @@ BOOL = "bool"
 
 
 def widen(t):
-    """T2: operands narrower than 32 bits are widened to 32-bit signed."""
+    """T2: operands narrower than 32 bits are widened to 32-bit signed; a subrange is
+    computed in its host type."""
+    if isinstance(t, Sub):
+        return t.host
     return LONGINT if t.bits < 32 else t
 
 
@@ -200,6 +214,20 @@ class Parser:
         self.directives()
         self.take("program"); self.take(); self.take(";")
         self.directives()
+        self.types = dict(TYPES)
+        if self.peek()[1] == "type":
+            self.take("type")
+            while self.peek()[0] == "id" and self.peek()[1] not in ("var", "begin"):
+                name = self.take()[1]
+                self.take("=")
+                lo = self.bound()
+                self.take("."); self.take(".")
+                hi = self.bound()
+                self.take(";")
+                if lo > hi:
+                    raise Outside("empty subrange %s" % name)
+                self.types[name] = Sub(name, lo, hi)
+            self.directives()
         while self.peek()[1] == "var":
             self.take("var")
             while self.peek()[0] == "id" and self.peek()[1] not in ("begin", "var"):
@@ -210,8 +238,8 @@ class Parser:
                 tn = self.take()[1]
                 if tn == "boolean":
                     ty = BOOL
-                elif tn in TYPES:
-                    ty = TYPES[tn]
+                elif tn in self.types:
+                    ty = self.types[tn]
                 else:
                     raise Outside("type %s" % tn)
                 for n in names:
@@ -222,6 +250,13 @@ class Parser:
         body = self.statements("end")
         self.take("end"); self.take(".")
         return body
+
+    def bound(self):
+        neg = self.accept("-")
+        t = self.take()
+        if t[0] != "num":
+            raise Outside("bound of a subrange (line %d)" % t[2])
+        return -t[1] if neg else t[1]
 
     def statements(self, stop):
         out = []
@@ -335,11 +370,11 @@ class Parser:
             e = self.expr()
             self.take(")")
             return (v, e, line)
-        if v in TYPES and self.peek()[1] == "(":
+        if v in self.types and self.peek()[1] == "(":
             self.take("(")
             e = self.expr()
             self.take(")")
-            return ("cast", TYPES[v], e, line)
+            return ("cast", self.types[v], e, line)
         if kind == "id" and v in self.vars:
             return ("var", v, line)
         raise Outside("expression at line %d: %s" % (line, v))
@@ -413,6 +448,8 @@ class Machine:
             if t is BOOL:
                 return (not v), BOOL, c
             self.use("A10", "A11")
+            if isinstance(t, Sub):  # (a subrange is computed in its host type)
+                t = t.host
             w = t.wrap(~v)  # (a narrower type stays in it)
             return w, t, Const(w) if c else False
         return self.binary(e)
@@ -455,7 +492,15 @@ class Machine:
             n = y % t.bits
             u = x & ((1 << t.bits) - 1)
             w = t.wrap(u << n if op == "shl" else u >> n)
-            return w, t, Const(w) if both else False
+            if both:  # the fold: in 64 bits for a 64-bit type, otherwise in 32 and signed
+                if t.bits == 64:
+                    ux, c = ex & ((1 << 64) - 1), ey & 63
+                    shadow = fold64(ux << c if op == "shl" else ux >> c, t)
+                else:
+                    ux, c = ex & 0xFFFFFFFF, ey & 31
+                    shadow = LONGINT.wrap(ux << c if op == "shl" else ux >> c)
+                return w, t, Const(shadow)
+            return w, t, False
         t = operation_type(tx, ex, bool(cx), ty, ey, bool(cy))
         self.use("T2", "T3")
         if t is QWORD and (cx or cy):
@@ -492,7 +537,8 @@ class Machine:
             ux, uy = x & m, y & m
             r = ux & uy if op == "and" else ux | uy if op == "or" else ux ^ uy
             w = t.wrap(r)
-            return w, t, Const(w) if both else False
+            exact = fold64({"and": ex & ey, "or": ex | ey, "xor": ex ^ ey}[op], t)
+            return w, t, Const(exact) if both else False
         raise Outside("operator %s" % op)
 
     def is_bool(self, e):
@@ -550,10 +596,18 @@ class Machine:
             # of a QWord and an Int64 is a QWord sum where q + j is an Int64 one)
             # (and the amount is first taken as an Int64, so a QWord 2^64-1 is -1)
             n, nt, nc = INT64.wrap(n), INT64, False
-            op = t if t.bits == 64 else operation_type(t, self.val[s[1]], False, nt, n, nc)
+            host = t.host if isinstance(t, Sub) else t
+            op = host if t.bits == 64 else operation_type(t, self.val[s[1]], False, nt, n, nc)
             a, b = op.wrap(self.val[s[1]]), op.wrap(n)
             v = self.result(a + b if k == "inc" else a - b, op, s[3], "A6")
-            if not t.fits(v):  # the variable's own type
+            if not t.fits(v) and isinstance(t, Sub) and t.bits == 64:
+                # (a subrange held in 64 bits: the sum has been checked in Int64, and what is
+                # left is the subrange, a range error, which {$R-} does not report)
+                if self.r:
+                    self.use("R1")
+                    raise RunError("range", s[3], "R1")
+                v = t.wrap(v)
+            elif not t.fits(v):  # the variable's own type
                 # ({$Q-} alone wraps only a 64-bit variable; a narrower one is stopped by
                 # {$R+}, and the error it raises is EIntOverflow)
                 if self.q or (self.r and t.bits < 64):
@@ -607,6 +661,12 @@ def interpret(src):
 
 NAMES = {"shortint": "s", "byte": "b", "smallint": "m", "word": "w",
          "longint": "i", "cardinal": "c", "int64": "j", "qword": "q"}
+# subranges (H10e): the range, and the first letter of the variables of that type
+SUBRANGES = {"sub1": (-5, 100, "u"), "sub2": (0, 200, "v"), "sub3": (0, 70000, "x"),
+             "sub4": (100, 4000000000, "y"), "sub5": (0, 4294967295, "z"),
+             "sub6": (5, 9223372036854775807, "t"), "sub7": (3, 9, "p"), "sub8": (-100, 100, "o")}
+for _n, (_lo, _hi, _l) in SUBRANGES.items():
+    NAMES[_n] = _l
 VARS = [(NAMES[t] + str(n), t) for t in NAMES for n in (0, 1)]
 EDGES = {"shortint": [0, 1, -1, 127, -128, 100], "byte": [0, 1, 255, 128, 200],
          "smallint": [0, 1, -1, 32767, -32768, 1000], "word": [0, 1, 65535, 40000],
@@ -614,6 +674,9 @@ EDGES = {"shortint": [0, 1, -1, 127, -128, 100], "byte": [0, 1, 255, 128, 200],
          "cardinal": [0, 1, 4294967295, 2147483648, 65536, 3000000000],
          "int64": [0, 1, -1, 9223372036854775807, -9223372036854775808, 4294967296, 3037000500],
          "qword": [0, 1, 18446744073709551615, 9223372036854775808, 4294967296]}
+for _n, (_lo, _hi, _l) in SUBRANGES.items():
+    EDGES[_n] = sorted({_lo, _hi, _lo + 1, _hi - 1, (_lo + _hi) // 2, min(max(_lo, 0), _hi),
+                        min(max(_lo, 1), _hi)})
 SHIFTS = [0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64]
 SMALL_CONSTANTS = False  # --small-constants: the literals are 0 to 9; the large values come from variables
 
@@ -626,18 +689,24 @@ def lit(v):
 
 
 class Gen:
+    # No cast to a subrange is made: it is not checked and gives a value outside the range,
+    # which the compilers then trust to be inside it where a check is on (an Int64 cast of it
+    # is not checked on the way into a subrange unless -fno-check-elision; see the todo, H14).
+    sub_casts = False
+    vars, names = VARS, list(NAMES)
+
     def __init__(self, rng):
         self.r = rng
 
     def var(self):
-        return self.r.choice(VARS)[0]
+        return self.r.choice(self.vars)[0]
 
     def atom(self):
         r = self.r
         k = r.random()
         if k < 0.55:
             return self.var()
-        t = r.choice(list(EDGES))
+        t = r.choice([t for t in EDGES if t in self.names])
         if SMALL_CONSTANTS or r.random() >= 0.7:
             return str(r.randrange(0, 10))
         return lit(r.choice(EDGES[t]))
@@ -659,7 +728,7 @@ class Gen:
         if k == 9:
             return "(not %s)" % a
         if k == 10:
-            return "%s(%s)" % (r.choice(list(TYPES)[:8]), a)
+            return "%s(%s)" % (r.choice(list(TYPES)[:8] + (list(SUBRANGES) if self.sub_casts else [])), a)
         if k == 11:
             return "(%s %s (abs(%s) mod 7 + 1))" % (a, r.choice(["div", "mod"]), self.expr(d + 1))
         if k == 12 and r.random() < 0.3:  # (a divisor that may be zero: it ends the program)
@@ -688,7 +757,7 @@ class Gen:
             return "inc(%s, %s);" % (v, self.expr(1))
         if k == 6:
             return "dec(%s);" % v
-        if k == 7:
+        if k == 7 and (self.sub_casts or NAMES_BY_VAR[v] not in SUBRANGES):
             return "%s := %s(%s);" % (v, NAMES_BY_VAR[v], self.expr())
         return "%s := %s;" % (v, self.expr())
 
@@ -707,22 +776,32 @@ class Gen:
         r = self.r
         lines = []
         mode = r.choice(["", "{$Q-}", "{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}"])
+        # Subranges are only where {$R-} is off: a subrange variable that holds a value outside
+        # its range (stored unchecked) is read by the compilers as if it were inside it (see the
+        # todo, H14), so such programs do not tell the document from the compilers.
+        self.sub_casts = False
+        self.names = [t for t in NAMES if t not in SUBRANGES or "{$R-}" not in mode]
+        self.vars = [(n, t) for n, t in VARS if t in self.names]
         lines.append("program rp;")
         if mode:
             lines.append(mode)
+        if any(t in SUBRANGES for t in self.names):
+            lines.append("type")
+            for n, (lo, hi, _) in SUBRANGES.items():
+                lines.append("  %s = %d..%d;" % (n, lo, hi))
         lines.append("var")
-        for t in NAMES:
-            lines.append("  %s: %s;" % (", ".join(n for n, tt in VARS if tt == t), t))
+        for t in self.names:
+            lines.append("  %s: %s;" % (", ".join(n for n, tt in self.vars if tt == t), t))
         lines.append("  k: longint; g0, g1: boolean;")
         lines.append("begin")
         init = []
-        for n, t in VARS:
+        for n, t in self.vars:
             init.append("%s := %s;" % (n, lit(r.choice(EDGES[t]))))
         lines.append("  " + " ".join(init))
         lines.append("  k := 0; g0 := false; g1 := true;")
         for _ in range(r.randrange(10, 28)):
             lines.append("  " + self.statement())
-        lines.append("  writeln(%s);" % ", ' ', ".join(n for n, _ in VARS))
+        lines.append("  writeln(%s);" % ", ' ', ".join(n for n, _ in self.vars))
         lines.append("end.")
         return "\n".join(lines) + "\n"
 
