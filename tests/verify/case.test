@@ -1,0 +1,242 @@
+; p3 verify: `case` on an integer (rule O5 of docs/verification-semantics.md): the
+; first arm with a matching label, ranges and lists included, and nothing when none
+; matches and there is no `else`; in ISO mode a selector that no label matches is an
+; error. Every fact of good.pas is proved, and the program checks the same facts when
+; it runs (so the proof and the compiled code agree).
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: not %p3-project verify --mode=iso %t/iso.pas | FileCheck %s --check-prefix=ISO
+; RUN: %p3-project verify --mode=objfpc %t/union.pas | FileCheck %s --check-prefix=UNION
+; GOOD: unknown  (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   WrongArm
+; WRONG: failed   WrongRange
+; WRONG: failed   WrongNoElse
+; WRONG: failed   WrongOverflow
+; WRONG: p3 verify: 0 proved, 4 failed, 0 unknown
+; ISO: failed   NoElse: no 'case' label matches the selector value
+; ISO-NEXT: when x = {{-?[0-9]+}}
+; ISO: failed   OneOf: no 'case' label matches the selector value
+; ISO: failed   Elsewhere: no 'case' label matches the selector value
+; ISO: p3 verify: 1 proved, 3 failed, 0 unknown
+; UNION: unknown  Area: a 'case' on this type
+;--- good.pas
+{$C+}
+program good;
+var g: Integer;
+procedure InRange(x: Integer); requires x = 3;
+var r: Integer;
+begin
+  r := 0;
+  case x of
+    1..5: r := 1;
+    7: r := 2;
+  end;
+  Assert(r = 1);
+end;
+procedure Lists(x: Integer); requires x = 11;
+var r: Integer;
+begin
+  case x of
+    1, 3, 5: r := 1;
+    10..12, 20: r := 2;
+  else
+    r := 3;
+  end;
+  Assert(r = 2);
+end;
+procedure None(x: Integer); requires x = 7;
+var r: Integer;
+begin
+  r := 42;
+  case x of
+    1: r := 1;
+    2..6: r := 2;
+  end;
+  Assert(r = 42);
+end;
+procedure ElseArm(x: Integer); requires x = -4;
+var r: Integer;
+begin
+  case x of
+    0: r := 1;
+  else
+    r := 9;
+  end;
+  Assert(r = 9);
+end;
+procedure Negative(x: Integer); requires x = -3;
+var r: Integer;
+begin
+  r := 0;
+  case x of
+    -5..-2: r := 1;
+    0: r := 2;
+  end;
+  Assert(r = 1);
+end;
+procedure Covers(x: Integer); requires (x >= 0) and (x <= 9);
+var r: Integer;
+begin
+  case x of
+    0..4: r := 1;
+    5..9: r := 2;
+  end;
+  Assert((r = 1) or (r = 2));
+end;
+function Sign(x: Integer): Integer;
+  ensures (Result >= -1) and (Result <= 1);
+begin
+  Sign := 0;
+  case x of
+    0: Sign := 0;
+    -2147483648..-1: Sign := -1;
+    1..2147483647: Sign := 1;
+  end;
+end;
+procedure ByteSel(b: Byte); requires b = 200;
+var r: Integer;
+begin
+  r := 0;
+  case b of
+    0..99: r := 1;
+    100..255: r := 2;
+  end;
+  Assert(r = 2);
+end;
+procedure QuadSel(q: QWord); requires q = 18446744073709551615;
+var r: Integer;
+begin
+  r := 0;
+  case q of
+    0: r := 1;
+    18446744073709551615: r := 2;
+  end;
+  Assert(r = 2);
+end;
+procedure Nested(x, y: Integer); requires (x = 2) and (y = 5);
+var r: Integer;
+begin
+  r := 0;
+  case x of
+    1: r := 10;
+    2: case y of
+         5: r := 25;
+         6: r := 26;
+       end;
+  end;
+  Assert(r = 25);
+end;
+procedure InLoop(n: Integer); requires (n >= 0) and (n <= 5);
+var i, s: Integer;
+begin
+  s := 0;
+  for i := 1 to n do
+  begin
+    invariant (s >= 0) and (s <= 10 * (i - 1));
+    case i of
+      1, 2: s := s + 1;
+      3..5: s := s + 10;
+    end;
+  end;
+  Assert(s <= 50);
+end;
+procedure Global(x: Integer); requires x = 2;
+begin
+  g := 0;
+  case x of
+    2: g := 7;
+    3: g := 8;
+  end;
+  Assert(g = 7);
+end;
+procedure Selector(x: Integer); requires x = 1;
+var r: Integer;
+begin
+  r := 0;
+  case x + 1 of
+    2: r := 1;
+  end;
+  Assert(r = 1);
+end;
+begin
+  InRange(3); Lists(11); None(7); ElseArm(-4); Negative(-3); Covers(5);
+  Assert(Sign(-9) = -1); Assert(Sign(0) = 0); Assert(Sign(9) = 1);
+  ByteSel(200); QuadSel(18446744073709551615); Nested(2, 5); InLoop(5);
+  Global(2); Selector(1);
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+procedure WrongArm(x: Integer); requires x = 3;
+var r: Integer;
+begin
+  r := 0;
+  case x of 1..2: r := 1; 3: r := 2; end;
+  Assert(r = 1);
+end;
+procedure WrongRange(x: Integer); requires (x >= 0) and (x <= 10);
+var r: Integer;
+begin
+  r := 0;
+  case x of 0..4: r := 1; 6..10: r := 2; end;
+  Assert(r <> 0);
+end;
+procedure WrongNoElse(x: Integer);
+var r: Integer;
+begin
+  r := 0;
+  case x of 1: r := 1; end;
+  Assert(r = 1);
+end;
+procedure WrongOverflow(x: Integer);
+var r: Integer;
+begin
+  r := 0;
+  case x of 1: r := x + 2147483647; end;
+  Assert(r >= 0);
+end;
+begin end.
+;--- iso.pas
+program iso(output);
+type TTwo = 1..2;
+procedure NoElse(x: Integer);
+var r: Integer;
+begin
+  r := 0;
+  case x of 1: r := 1; 2: r := 2 end;
+end;
+procedure OneOf(x: Integer);
+begin
+  case x of 1: ; 2: end;
+end;
+procedure Elsewhere(x: Integer);
+begin
+  case x of 1, 2: ; end;
+end;
+procedure Covered(x: TTwo);
+begin
+  case x of 1: ; 2: end;
+end;
+begin end.
+;--- union.pas
+program union;
+type
+  TShape = union
+    Circle(r: Integer);
+    Square(s: Integer);
+  end;
+function Area(sh: TShape): Integer;
+begin
+  Area := 0;
+  case sh of
+    Circle(r): Area := r * r;
+    Square(s): Area := s * s;
+  end;
+end;
+begin end.

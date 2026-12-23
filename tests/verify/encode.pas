@@ -4,6 +4,7 @@
 // RUN: %p3 --mode=objfpc --emit-smt %s | diff %t.smt2 -
 // RUN: FileCheck %s --check-prefix=TEXT < %t.smt2
 program encode;
+type TRec = record a: Integer; end;
 procedure Withdraw(var Balance: Integer; Amount: Integer);
   requires (Amount > 0) and (Amount <= Balance);
   ensures Balance = old(Balance) - Amount;
@@ -45,8 +46,9 @@ begin
 end;
 
 procedure Loop;
+var R: TRec;
 begin
-  case Total of 1: Total := 0; end;
+  with R do a := 0;
 end;
 
 begin
@@ -56,4 +58,4 @@ end.
 // TEXT: ; assumes: var parameters are different variables
 // TEXT: (declare-const balance.0 Int)
 // TEXT: ; routine Loop
-// TEXT-NEXT: ; unknown: a 'case' statement (line [[#]])
+// TEXT-NEXT: ; unknown: a 'with' statement (line [[#]])

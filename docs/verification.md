@@ -14,7 +14,7 @@ bank.pas:8:1: failed   Withdraw: ensures (line 5)
 bank.pas:10: proved   Mid (5 checks)
 bank.pas:20:17: failed   BadMid: overflow in '+'
     when lo = 1073741824, hi = 1073741824
-bank.pas:42: unknown  Pick: a 'case' statement (line 44)
+bank.pas:42: unknown  Pick: a 'with' statement (line 44)
 assumed: parameters and globals start with values of their types
 p3 verify: 1 proved, 2 failed, 1 unknown
 ```
@@ -38,10 +38,10 @@ A routine without `requires` is checked for every value of its parameters, so
 ## What it understands so far
 
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
-[records and strings](#records-and-strings) of them; `:=`, `if`, `Exit`, `Inc`,
+[records and strings](#records-and-strings) of them; `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
 `xor`, `not`, `shl` and `shr` of integers, and typecasts between integer types
-(which wrap); `requires`,
+(which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
 `ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
 `repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is
 skipped silently. That includes an operator mixing a `QWord` with a signed

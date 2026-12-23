@@ -1,0 +1,53 @@
+; p3 verify: an integer cast to a subrange or an enumeration (rules T7 and O7 of
+; docs/verification-semantics.md): not checked, and cut to the host type (a LongInt
+; or an Int64 for a subrange, a LongInt for an enumeration). Every fact of good.pas is
+; proved, and the program checks the same facts when it runs.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; GOOD: unknown  (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   WrongKeeps
+; WRONG: failed   WrongWide
+; WRONG: failed   WrongEnum
+; WRONG: p3 verify: 0 proved, 3 failed, 0 unknown
+;--- good.pas
+{$C+}
+{$R-}
+program good;
+type
+  TDig = 0..9;
+  TByteish = 0..200;
+  TNeg = -5..5;
+  TBig = 0..4294967295;
+  TCol = (red, green, blue);
+procedure Outside(x: Int64); requires x = 300; begin Assert(Ord(TDig(x)) = 300); end;
+procedure Wraps(x: Int64); requires x = 4294967305; begin Assert(Ord(TDig(x)) = 9); end;
+procedure Bytes(x: Int64); requires x = 70000; begin Assert(Ord(TByteish(x)) = 70000); end;
+procedure Negative(x: Int64); requires x = -300; begin Assert(Ord(TNeg(x)) = -300); end;
+procedure Wide(x: Int64); requires x = 5000000000; begin Assert(Ord(TBig(x)) = 5000000000); end;
+procedure WideNeg(x: Int64); requires x = -1; begin Assert(Ord(TBig(x)) = -1); end;
+procedure Enum(x: Integer); requires x = 1; begin Assert(TCol(x) = green); end;
+procedure EnumOut(x: Integer); requires x = 7; begin Assert(Ord(TCol(x)) = 7); end;
+procedure EnumWrap(x: Int64); requires x = 4294967298; begin Assert(Ord(TCol(x)) = 2); end;
+procedure EnumNeg(x: Int64); requires x = -1; begin Assert(Ord(TCol(x)) = -1); end;
+procedure InRange(x: Integer); requires (x >= 0) and (x <= 2); begin Assert(Ord(TCol(x)) = x); end;
+procedure Same(x: Integer); begin Assert(Ord(TDig(x)) = x); end;
+begin
+  Outside(300); Wraps(4294967305); Bytes(70000); Negative(-300); Wide(5000000000);
+  WideNeg(-1); Enum(1); EnumOut(7); EnumWrap(4294967298); EnumNeg(-1);
+  InRange(2); Same(-12345);
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+{$R-}
+program wrong;
+type TDig = 0..9; TBig = 0..4294967295; TCol = (red, green, blue);
+procedure WrongKeeps(x: Int64); requires x = 300; begin Assert(Ord(TDig(x)) = 9); end;
+procedure WrongWide(x: Int64); requires x = 5000000000; begin Assert(Ord(TBig(x)) = 705032704); end;
+procedure WrongEnum(x: Int64); requires x = 4294967298; begin Assert(Ord(TCol(x)) = 4294967298); end;
+begin end.
