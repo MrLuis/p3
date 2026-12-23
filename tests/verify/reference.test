@@ -1,0 +1,12 @@
+; The reference interpreter as a check of p3 verify (utils/p3-verify-reference.py, H10i):
+; random integer routines with a `requires`, `Assert`s and an `ensures`. What p3 verify
+; answers is held against the interpreter, which has its own parser and evaluator of the rules
+; of docs/verification-semantics.md: a routine that was proved must run clean on many inputs
+; that satisfy its requires, and the values shown for a failed one must fail it, at the line
+; of the check that was named. (utils/random-programs.py --audit watches only the checks of
+; overflow, division, range and index, and not a proved Assert or ensures.) More files, both
+; compilers: utils/p3-verify-reference.py --p3 p3 --self p3-self --count N.
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: python3 %S/../../utils/p3-verify-reference.py --p3 "%p3" --count 8 --routines 8 --seed 1 --jobs 2 --out %t.d | FileCheck %s
+; CHECK: 8 files: 8 same
