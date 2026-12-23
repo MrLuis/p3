@@ -218,6 +218,18 @@ for random programs, with both compilers, and also checks that they write the
 same proofs. Build from the directory `p3 verify` was run in
 if the paths were relative. The audit is for testing: do not ship its output.
 
+The audit looks at the checks of overflow, division, range and index. What is
+proved about an `Assert` or an `ensures` is not in `proofs.txt`, and is held
+against a second evaluator of the rules instead:
+`utils/p3-verify-reference.py` writes random integer routines with a
+`requires`, `Assert`s and an `ensures`, gives them to `p3 verify`, and runs
+them in the reference interpreter (`utils/p3-reference.py`, which shares nothing
+with the encoder or the compilers). A routine that was proved must run clean
+on inputs that satisfy its `requires`; the values shown for a failed one must
+make it fail, at the line of the check named. With the encoder's `shr` of a
+negative number or its `mod` planted wrong, 9 of 80 and 4 of 60 files showed it,
+where `random-programs.py --audit` saw nothing in 120 and 80 programs.
+
 ## Answers are kept
 
 Each answer is kept under a hash of everything the solver was told up to that

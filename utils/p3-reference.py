@@ -438,6 +438,11 @@ class Parser:
             n = self.expr() if self.accept(",") else None
             self.take(")")
             return ("inc" if v == "inc" else "dec", var, n, line)
+        if v == "assert":  # (checked only where {$C+} is on: p3 verify's programs, see p3-verify-reference.py)
+            self.take(); self.take("(")
+            c = self.expr()
+            self.take(")")
+            return ("assert", c, line)
         if v == "writeln":
             self.take()
             args = []
@@ -883,6 +888,9 @@ class Machine:
             for i in seq:
                 self.store(s[1], i, s[6])
                 self.step(s[5])
+        elif k == "assert":
+            if not self.ev(s[1])[0]:
+                raise RunError("assert", s[2], "A?assert")
         elif k == "writeln":
             for a in s[1]:  # (each argument is written as it is evaluated)
                 self.out.append(self.show(self.ev(a)))
@@ -953,6 +961,7 @@ class Gen:
     # where {$R-} is on: with checks on, whether a later store of the value is checked depends
     # on the types (T7), which no rule here says.
     sub_casts = False
+    cast_types = list(TYPES)[:8]
     safe_index = False
     vars, names = VARS, list(NAMES)
     cvars, evars = ["h0", "h1"], []
@@ -996,7 +1005,7 @@ class Gen:
         if k == 9:
             return "(not %s)" % a
         if k == 10:
-            return "%s(%s)" % (r.choice(list(TYPES)[:8] + (list(SUBRANGES) if self.sub_casts else [])), a)
+            return "%s(%s)" % (r.choice(self.cast_types + (list(SUBRANGES) if self.sub_casts else [])), a)
         if k == 11:
             return "(%s %s (abs(%s) mod 7 + 1))" % (a, r.choice(["div", "mod"]), self.expr(d + 1))
         if k == 12 and r.random() < 0.3:  # (a divisor that may be zero: it ends the program)
