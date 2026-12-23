@@ -777,13 +777,7 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
     Embeds |= Lower.find("embed(") != std::string::npos ||
               Lower.find("embed (") != std::string::npos;
   }
-  fs::file_status St;
-  if (!fs::status(Self, St))
-    Key = fnv(std::to_string(St.getSize()) + ":" +
-                  std::to_string(St.getLastModificationTime()
-                                     .time_since_epoch()
-                                     .count()),
-              Key);
+  Key = fnv(compilerHash(), Key); // (the compiler's bytes, not its size and time)
   std::string Stamp = hex16(Key), Old, Output;
   if (Embeds ||
       !(readText(StampPath, Old) && Old == Stamp && readText(OutPath, Output))) {

@@ -1,0 +1,35 @@
+; An object is current only for the compiler that built it, by its bytes (H12 of
+; localdocs/todo.md): the version string does not change with a rebuild, and a
+; rebuilt compiler may generate other code. A copy of the compiler with its last byte
+; changed (and the same size and time) keeps the version and is another compiler to the
+; stamps. (Changing the executable breaks the signature that macOS wants of it, and the
+; test copies a Unix path.)
+; UNSUPPORTED: system-windows, system-darwin
+; RUN: rm -rf %t && mkdir -p %t/bin && cp -r %S/Inputs/incremental/. %t/
+; RUN: cp %p3-exe %t/bin/p3a && cp %p3-exe %t/bin/p3b
+; RUN: python3 %t/flip.py %t/bin/p3a same && python3 %t/flip.py %t/bin/p3b flip
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib P3_RUNTIME_IR=%p3-runtime-ir %t/bin/p3a --no-project --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck --check-prefix=RUN1 %s
+; The same compiler again: the objects are left as they are.
+; RUN: python3 %t/stamp.py old %t/a.o
+; RUN: python3 %t/stamp.py old %t/d.o
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib P3_RUNTIME_IR=%p3-runtime-ir %t/bin/p3a --no-project --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py same %t/a.o
+; RUN: python3 %t/stamp.py same %t/d.o
+; The compiler with another byte (and the same version, size and time): the units are built again.
+; RUN: env P3_RUNTIME_LIB=%p3-runtime-lib P3_RUNTIME_IR=%p3-runtime-ir %t/bin/p3b --no-project --mode=objfpc -I %t -O2 -fseparate-units -fincremental %t/main.pas -o %t/main
+; RUN: python3 %t/stamp.py new %t/a.o
+; RUN: python3 %t/stamp.py new %t/d.o
+; RUN: %t/main | FileCheck --check-prefix=RUN1 %s
+; RUN1: 20 17
+; A compiletime value is computed again by another compiler (its key has the compiler's bytes,
+; not its size and time), and not by the same one.
+; RUN: printf "program ct;\nfunction Total: longint; compiletime;\nbegin Result := 42 end;\nconst S = Total;\nbegin writeln(S) end.\n" > %t/ct.pas
+; RUN: cd %t && env P3_RUNTIME_LIB=%p3-runtime-lib P3_RUNTIME_IR=%p3-runtime-ir %t/bin/p3a --no-project --mode=objfpc ct.pas -o ct
+; RUN: cd %t && ./ct | FileCheck --check-prefix=CT %s
+; RUN: python3 %t/stamp.py old %t/gen/.ct/ct-*.S.stamp
+; RUN: cd %t && env P3_RUNTIME_LIB=%p3-runtime-lib P3_RUNTIME_IR=%p3-runtime-ir %t/bin/p3a --no-project --mode=objfpc ct.pas -o ct
+; RUN: python3 %t/stamp.py same %t/gen/.ct/ct-*.S.stamp
+; RUN: cd %t && env P3_RUNTIME_LIB=%p3-runtime-lib P3_RUNTIME_IR=%p3-runtime-ir %t/bin/p3b --no-project --mode=objfpc ct.pas -o ct
+; RUN: python3 %t/stamp.py new %t/gen/.ct/ct-*.S.stamp
+; CT: 42

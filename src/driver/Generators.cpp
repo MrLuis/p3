@@ -452,13 +452,9 @@ uint64_t fnv(llvm::StringRef Data, uint64_t Seed = 14695981039346656037ull) {
   return H;
 }
 
-/// What the compiler is, for a key: its size and when it was written.
+/// What the compiler is, for a key: its path and its bytes.
 std::string compilerIdentity(const std::string &Self) {
-  llvm::sys::fs::file_status St;
-  if (llvm::sys::fs::status(Self, St))
-    return Self;
-  return Self + ":" + std::to_string(St.getSize()) + ":" +
-         std::to_string(St.getLastModificationTime().time_since_epoch().count());
+  return Self + ":" + compilerHash();
 }
 
 std::string hex16(uint64_t V) {

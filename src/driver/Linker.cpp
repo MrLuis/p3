@@ -38,6 +38,30 @@ std::string p3::selfExecutable() {
   return Exe;
 }
 
+std::string p3::compilerHash() {
+  static const std::string H = [] {
+    // (a name for the build, to give two compilers the same one on purpose)
+    std::string Id;
+    if (auto Env = llvm::sys::Process::GetEnv("P3_COMPILER_ID"); Env && !Env->empty())
+      Id = *Env;
+    auto B = Id.empty() ? llvm::MemoryBuffer::getFile(selfExecutable())
+                        : llvm::MemoryBuffer::getMemBufferCopy(Id);
+    if (!B)
+      return std::string("unreadable");
+    uint64_t V = 14695981039346656037ull; // FNV-1a, as the interface files' hash
+    for (unsigned char C : (*B)->getBuffer()) {
+      V ^= C;
+      V *= 1099511628211ull;
+    }
+    static const char Digits[] = "0123456789abcdef";
+    std::string S(16, '0');
+    for (int I = 15; I >= 0; --I, V >>= 4)
+      S[I] = Digits[V & 15];
+    return S;
+  }();
+  return H;
+}
+
 std::string p3::findRuntimeLibrary(llvm::StringRef Triple) {
   bool Host = isHostTriple(Triple);
   if (Host)

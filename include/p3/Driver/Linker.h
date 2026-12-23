@@ -28,6 +28,15 @@ class DiagnosticsEngine;
 /// link's own path, and winget installs a portable p3 as a link to it.)
 std::string selfExecutable();
 
+/// A hash of this p3 executable's bytes (16 hex digits; read once). It is in
+/// the keys of what p3 keeps, which depend on how it generates code: a
+/// rebuilt compiler of the same version has another one. "unreadable" if the
+/// executable cannot be read, which no key matches. $P3_COMPILER_ID, if set,
+/// stands in for the bytes: the same name gives the same hash, so that the C++
+/// compiler and the self-hosted one can be made to write the same stamps (the
+/// test suite does, to compare them).
+std::string compilerHash();
+
 /// The runtime library for Triple (empty: the host). For the host:
 /// $P3_RUNTIME_LIB, else <dir of p3>/../lib/libpascalrt.a; for another
 /// target, <dir of p3>/../lib/<runtimeTargetName>/libpascalrt.a (built when
