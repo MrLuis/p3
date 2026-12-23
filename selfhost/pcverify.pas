@@ -107,6 +107,7 @@ const
   sortBool = 2;
   sortIntArray = 3;
   sortBoolArray = 4;
+  sortFP64 = 5; { IEEE 754 binary64: a Double }
 
 var
   isoModulo, overflowOn, noEnsures: boolean;
@@ -295,6 +296,13 @@ begin
     tyChar: valuesOf := range(0, 255);
     tyWideChar: valuesOf := range(0, 65535);
     tyEnum: valuesOf := range(0, t^.enumValues.count - 1);
+    tyReal:
+      if t^.realBits = 64 then { (a Single has its own arithmetic: not encoded) }
+      begin
+        v := noValues;
+        v.sort := sortFP64;
+        valuesOf := v;
+      end;
   else
   end;
 end;
@@ -326,6 +334,7 @@ begin
     sortInt: sortName := 'Int';
     sortBool: sortName := 'Bool';
     sortIntArray: sortName := '(Array Int Int)';
+    sortFP64: sortName := '(_ FloatingPoint 11 53)';
   else
     sortName := '(Array Int Bool)';
   end;
@@ -670,7 +679,7 @@ begin
     a.elem := range(0, 255)
   else
     a.elem := valuesOf(elem);
-  arrayOf := a.elem.sort <> 0;
+  arrayOf := (a.elem.sort <> 0) and (a.elem.sort <> sortFP64);
 end;
 
 function arraySort(const a: TArrayInfo): longint;
@@ -982,10 +991,37 @@ begin
 end;
 
 { term, a value of type from, as one of type target: checked, or wrapped. }
+{ A Double as a term: its bits, as the compiled program has them. }
+function fpLiteral(d: double): string;
+const
+  digits = '0123456789abcdef';
+var
+  bits: int64;
+  i: longint;
+  s: string;
+begin
+  bits := DoubleToBits(d);
+  s := '';
+  for i := 15 downto 0 do
+    s := s + digits[((bits shr (i * 4)) and 15) + 1];
+  fpLiteral := '((_ to_fp 11 53) #x' + s + ')';
+end;
+
+{ term, a number of type from, as a Double (an integer is rounded to nearest). }
+function toFp(const term: string; const from: TValues): string;
+begin
+  if from.sort = sortFP64 then
+    toFp := term
+  else
+    toFp := '((_ to_fp 11 53) RNE (to_real ' + term + '))';
+end;
+
 function convert(const term: string; const from, target: TValues;
                  loc: TLoc): string;
 begin
   convert := term;
+  if target.sort = sortFP64 then
+    exit(toFp(term, from));
   if (target.sort = sortInt) and exceeds(from, target) then
   begin
     if wraps(loc) and (target.bits <> 0) then
@@ -1485,7 +1521,9 @@ begin
   case e^.uop of
     uoPlus: unary := v;
     uoMinus:
-      if (t.sort <> sortInt) or (t.bits = 0) then
+      if t.sort = sortFP64 then
+        unary := app1('fp.neg', toFp(v, valuesOf(e^.operand^.typ)))
+      else if (t.sort <> sortInt) or (t.bits = 0) then
         unsupported('this negation', e^.b)
       else
         unary := result_(app1('-', v), t, 'overflow in ''-''', e^.b);
@@ -1536,6 +1574,54 @@ begin
   isEmptyText := false;
   if (e^.kind = nkStringLit) and (e^.strWide = 0) then
     isEmptyText := e^.strValue^.len = 0;
+end;
+
+{ An operator on Doubles (an integer operand is converted: rounded to nearest).
+  Equality is IEEE's (a NaN is not equal to itself, and -0 is equal to 0), and a
+  result may be an infinity or a NaN; only / by zero stops. }
+function realBinary(e: PNode; const l: string; const lv: TValues;
+                    const r: string; const rv: TValues): string;
+var
+  a, b: string;
+  op: TBinaryOp;
+  at: TLoc;
+begin
+  realBinary := '0';
+  op := e^.bop;
+  at := e^.opLoc;
+  if not ((lv.sort in [sortFP64, sortInt]) and (rv.sort in [sortFP64, sortInt])) then
+  begin
+    unsupported('''' + opSpelling(op) + ''' on these types', at);
+    exit;
+  end;
+  a := toFp(l, lv);
+  b := toFp(r, rv);
+  case op of
+    boEq: exit(app('fp.eq', a, b));
+    boNe: exit(app1('not', app('fp.eq', a, b)));
+    boLt: exit(app('fp.lt', a, b));
+    boLe: exit(app('fp.leq', a, b));
+    boGt: exit(app('fp.gt', a, b));
+    boGe: exit(app('fp.geq', a, b));
+  else
+  end;
+  if valuesOf(e^.typ).sort <> sortFP64 then
+  begin
+    unsupported('''' + opSpelling(op) + ''' on these types', at);
+    exit;
+  end;
+  case op of
+    boAdd: exit('(fp.add RNE ' + a + ' ' + b + ')');
+    boSub: exit('(fp.sub RNE ' + a + ' ' + b + ')');
+    boMul: exit('(fp.mul RNE ' + a + ' ' + b + ')');
+    boRealDiv:
+      begin
+        check(app1('not', app1('fp.isZero', b)), 'division by zero', at);
+        exit('(fp.div RNE ' + a + ' ' + b + ')');
+      end;
+  else
+  end;
+  unsupported('''' + opSpelling(op) + '''', at);
 end;
 
 function binary(e: PNode): string;
@@ -1603,6 +1689,8 @@ begin
   r := expr(e^.rhs);
   if failed then
     exit;
+  if (lv.sort = sortFP64) or (rv.sort = sortFP64) or (op = boRealDiv) then
+    exit(realBinary(e, l, lv, r, rv));
   if not (op in [boShl, boShr]) and unsignedWithSigned(lv, l, rv, r) then
   begin
     unsupported('''' + opSpelling(op) + ''' of a QWord and a signed number',
@@ -2245,12 +2333,24 @@ begin
         exit(v);
       end;
     bkOdd: exit(app('=', app('mod', v, '2'), '1'));
+    bkSqrt:
+      if (t.sort = sortFP64) and ((a.sort = sortFP64) or (a.sort = sortInt)) then
+      begin
+        v := toFp(v, a);
+        check(app1('not', app('fp.lt', v, '(_ +zero 11 53)')),
+              '''sqrt'' of a negative number', at);
+        exit('(fp.sqrt RNE ' + v + ')');
+      end;
     bkAbs:
-      if (t.sort = sortInt) and (t.bits <> 0) then
+      if (t.sort = sortFP64) and (a.sort = sortFP64) then
+        exit(app1('fp.abs', v))
+      else if (t.sort = sortInt) and (t.bits <> 0) then
         exit(result_('(ite (>= ' + v + ' 0) ' + v + ' (- ' + v + '))', t,
                      'overflow in Abs', at));
     bkSqr:
-      if (t.sort = sortInt) and (t.bits <> 0) then
+      if (t.sort = sortFP64) and (a.sort = sortFP64) then
+        exit('(fp.mul RNE ' + v + ' ' + v + ')')
+      else if (t.sort = sortInt) and (t.bits <> 0) then
         exit(result_(app('*', v, v), t, 'overflow in Sqr', at));
     bkSucc, bkPred:
       if a.sort = sortInt then
@@ -2292,6 +2392,11 @@ begin
   case e^.kind of
     nkParen: expr := expr(e^.inner);
     nkIntegerLit: expr := uintToStr(e^.intValue);
+    nkRealLit:
+      if valuesOf(e^.typ).sort = sortFP64 then
+        expr := fpLiteral(e^.realValue)
+      else
+        unsupported('a real number of this type', e^.b);
     nkStringLit:
       if (e^.strValue^.len = 1) and (e^.strWide = 0) and
          (e^.typ^.kind = tyChar) then
@@ -2312,6 +2417,9 @@ begin
               exit('true');
             exit('false');
           end;
+        if (d <> nil) and (d^.kind = dkConst) and
+           (d^.constValue.kind = ckReal) and (valuesOf(e^.typ).sort = sortFP64) then
+          exit(fpLiteral(d^.constValue.realVal));
         if (d <> nil) and (d^.kind = dkRoutine) and (e^.refWith = nil) and
            (valuesOf(e^.typ).sort <> 0) then
         begin

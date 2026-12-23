@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <cstring>
 #include "p3/AST/AST.h"
 #include "p3/AST/Type.h"
 #include "p3/Verify/Verify.h"
@@ -33,6 +34,20 @@ std::string num(int64_t V) {
 }
 
 std::string unum(uint64_t V) { return std::to_string(V); }
+
+/// The sort of a Double (and a Real): IEEE 754 binary64.
+const std::string FP64 = "(_ FloatingPoint 11 53)";
+
+/// A Double as a term: its bits, as the compiled program has them.
+std::string fpLiteral(double D) {
+  uint64_t Bits;
+  std::memcpy(&Bits, &D, sizeof Bits);
+  static const char Digits[] = "0123456789abcdef";
+  std::string S(16, '0');
+  for (int I = 15; I >= 0; --I, Bits >>= 4)
+    S[I] = Digits[Bits & 15];
+  return "((_ to_fp 11 53) #x" + S + ")";
+}
 
 std::string app(const char *Op, const std::string &A) {
   return std::string("(") + Op + " " + A + ")";
@@ -101,6 +116,12 @@ Values valuesOf(Type *T) {
   if (T->isBoolean()) {
     Values V;
     V.Sort = "Bool";
+    return V;
+  }
+  if (auto *R = llvm::dyn_cast<RealType>(T)) {
+    Values V; // (a Single has its own arithmetic: not encoded)
+    if (R->getBits() == 64)
+      V.Sort = FP64;
     return V;
   }
   if (T->isChar())
@@ -279,7 +300,7 @@ bool arrayOf(Type *T, ArrayInfo &A) {
     return false;
   }
   A.Elem = A.String ? range(0, 255) : valuesOf(Elem);
-  return !A.Elem.Sort.empty();
+  return !A.Elem.Sort.empty() && A.Elem.Sort != FP64;
 }
 
 /// A record whose fields can be taken one by one: not a union, not one with
@@ -607,9 +628,18 @@ private:
     setCurrent(I, C);
   }
 
+  /// Term, a number of type From, as a Double (an integer is rounded to nearest).
+  static std::string toFp(const std::string &Term, const Values &From) {
+    if (From.Sort == FP64)
+      return Term;
+    return "((_ to_fp 11 53) RNE (to_real " + Term + "))";
+  }
+
   /// Term, a value of type From, as one of type To: checked, or wrapped.
   std::string convert(const std::string &Term, const Values &From,
                       const Values &To, SourceLocation L) {
+    if (To.Sort == FP64)
+      return toFp(Term, From);
     if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max)) {
       if (wraps(L) && To.Bits)
         return wrap(Term, To);
@@ -709,6 +739,8 @@ private:
   void assignRecord(AssignStmt *A);
   void assignElement(AssignStmt *A, IndexExpr *Target);
   std::string binary(BinaryExpr *E);
+  std::string realBinary(BinaryExpr *E, const std::string &L, const Values &LV,
+                         const std::string &Rt, const Values &RV);
   std::string unary(UnaryExpr *E);
   std::string call(CallExpr *E);
   void stmt(Stmt *S);
@@ -733,6 +765,12 @@ std::string Encoder::expr(Expr *E) {
     return expr(P->getInner());
   if (auto *I = llvm::dyn_cast<IntegerLiteralExpr>(E))
     return unum(I->getValue());
+  if (auto *R = llvm::dyn_cast<RealLiteralExpr>(E)) {
+    if (valuesOf(E->getType()).Sort == FP64)
+      return fpLiteral(R->getValue());
+    unsupported("a real number of this type", E->getBeginLoc());
+    return "0";
+  }
   if (auto *S = llvm::dyn_cast<StringLiteralExpr>(E)) {
     if (S->isCharLiteral() && E->getType()->isChar())
       return unum(static_cast<unsigned char>(S->getValue()[0]));
@@ -751,6 +789,8 @@ std::string Encoder::expr(Expr *E) {
           return V.Int ? "true" : "false";
         return num(V.Int);
       }
+      if (V.K == ConstValue::Real && valuesOf(E->getType()).Sort == FP64)
+        return fpLiteral(V.RealVal);
     }
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D); V && !N->getWith()) {
       if (auto It = Names.find(V); It != Names.end())
@@ -1056,6 +1096,8 @@ std::string Encoder::unary(UnaryExpr *E) {
   case UnaryOp::Plus:
     return V;
   case UnaryOp::Minus:
+    if (T.Sort == FP64)
+      return app("fp.neg", toFp(V, valuesOf(E->getOperand()->getType())));
     if (T.Sort != "Int" || T.Bits == 0) {
       unsupported("this negation", E->getBeginLoc());
       return "0";
@@ -1118,6 +1160,8 @@ std::string Encoder::binary(BinaryExpr *E) {
   std::string Rt = expr(E->getRHS());
   if (failed())
     return "0";
+  if (LV.Sort == FP64 || RV.Sort == FP64 || Op == BinaryOp::RealDiv)
+    return realBinary(E, L, LV, Rt, RV);
   if (Op != BinaryOp::Shl && Op != BinaryOp::Shr &&
       unsignedWithSigned(LV, L, RV, Rt)) {
     unsupported(std::string("'") + getOpSpelling(Op) +
@@ -1176,6 +1220,48 @@ std::string Encoder::binary(BinaryExpr *E) {
     default:
       break;
     }
+  }
+  unsupported(std::string("'") + getOpSpelling(Op) + "'", At);
+  return "0";
+}
+
+/// An operator on Doubles (an integer operand is converted: rounded to nearest).
+/// Equality is IEEE's (a NaN is not equal to itself, and -0 is equal to 0), and a
+/// result may be an infinity or a NaN; only `/` by zero stops.
+std::string Encoder::realBinary(BinaryExpr *E, const std::string &L,
+                                const Values &LV, const std::string &Rt,
+                                const Values &RV) {
+  BinaryOp Op = E->getOp();
+  SourceLocation At = E->getOpLoc();
+  auto Number = [](const Values &V) { return V.Sort == FP64 || V.Sort == "Int"; };
+  if (!Number(LV) || !Number(RV)) {
+    unsupported(std::string("'") + getOpSpelling(Op) + "' on these types", At);
+    return "0";
+  }
+  std::string A = toFp(L, LV), B = toFp(Rt, RV);
+  switch (Op) {
+  case BinaryOp::Eq: return app("fp.eq", A, B);
+  case BinaryOp::Ne: return app("not", app("fp.eq", A, B));
+  case BinaryOp::Lt: return app("fp.lt", A, B);
+  case BinaryOp::Le: return app("fp.leq", A, B);
+  case BinaryOp::Gt: return app("fp.gt", A, B);
+  case BinaryOp::Ge: return app("fp.geq", A, B);
+  default:
+    break;
+  }
+  if (valuesOf(E->getType()).Sort != FP64) {
+    unsupported(std::string("'") + getOpSpelling(Op) + "' on these types", At);
+    return "0";
+  }
+  switch (Op) {
+  case BinaryOp::Add: return "(fp.add RNE " + A + " " + B + ")";
+  case BinaryOp::Sub: return "(fp.sub RNE " + A + " " + B + ")";
+  case BinaryOp::Mul: return "(fp.mul RNE " + A + " " + B + ")";
+  case BinaryOp::RealDiv:
+    check(app("not", app("fp.isZero", B)), "division by zero", At);
+    return "(fp.div RNE " + A + " " + B + ")";
+  default:
+    break;
   }
   unsupported(std::string("'") + getOpSpelling(Op) + "'", At);
   return "0";
@@ -1551,12 +1637,24 @@ std::string Encoder::call(CallExpr *E) {
     return V;
   case BuiltinKind::Odd:
     return app("=", app("mod", V, "2"), "1");
+  case BuiltinKind::Sqrt:
+    if (T.Sort == FP64 && (A.Sort == FP64 || A.Sort == "Int")) {
+      std::string X = toFp(V, A);
+      check(app("not", app("fp.lt", X, "(_ +zero 11 53)")),
+            "'sqrt' of a negative number", At);
+      return "(fp.sqrt RNE " + X + ")";
+    }
+    break;
   case BuiltinKind::Abs:
+    if (T.Sort == FP64 && A.Sort == FP64)
+      return app("fp.abs", V);
     if (T.Sort == "Int" && T.Bits)
       return result("(ite (>= " + V + " 0) " + V + " (- " + V + "))", T,
                     "overflow in Abs", At);
     break;
   case BuiltinKind::Sqr:
+    if (T.Sort == FP64 && A.Sort == FP64)
+      return "(fp.mul RNE " + V + " " + V + ")";
     if (T.Sort == "Int" && T.Bits)
       return result(app("*", V, V), T, "overflow in Sqr", At);
     break;

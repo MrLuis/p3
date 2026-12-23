@@ -1,0 +1,76 @@
+; p3 verify: Double arithmetic (rule F1-F5 of docs/verification-semantics.md): IEEE 754
+; binary64, round to nearest even, an overflow gives an infinity, a NaN is not equal to
+; itself, and only `/` by zero and `Sqrt` of a negative number stop. Every fact of good.pas
+; is proved, and the program checks the same facts when it runs (so the proof and the
+; compiled code agree). A claim that is false is refuted, with the numbers as bits.
+; (A generous timeout: the solver bit-blasts the arithmetic, and the suite runs many tests at once.)
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=120 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --timeout=120 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; GOOD: unknown  (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   Sum
+; WRONG-NEXT: when a = 0x3FB999999999999A, b = 0x3FC999999999999A
+; WRONG: failed   Quot: division by zero
+; WRONG-NEXT: when a = {{.*}}, b = 0.0
+; WRONG: failed   Root: 'sqrt' of a negative number
+; WRONG: failed   SelfEqual
+; WRONG-NEXT: when x = NaN
+; WRONG: p3 verify: 0 proved, 4 failed, 0 unknown
+;--- good.pas
+{$C+}
+program good;
+var g: Double;
+procedure Sum(a, b: Double); requires (a = 0.1) and (b = 0.2);
+begin Assert(a + b = 0.30000000000000004); Assert(a + b <> 0.3); Assert(a + b > 0.3); end;
+procedure Small(a: Double); requires a = 1.0;
+begin Assert(a / 3.0 * 3.0 = 1.0); Assert(a / 10.0 * 10.0 = 1.0); end;
+procedure Mixed(i: Integer; d: Double); requires (i = 3) and (d = 0.5);
+begin Assert(i + d = 3.5); Assert(d * i = 1.5); Assert(i / 2 = 1.5); Assert(i < d + 3.0); end;
+procedure Big(i: Int64); requires i = 9007199254740993;
+var d: Double;
+begin d := i; Assert(d = 9007199254740992.0); Assert(d + 1.0 = d); end;
+procedure Overflow(x: Double); requires x = 1.0e308;
+var y, z: Double;
+begin
+  y := x * 10.0; z := y - y;
+  Assert(y > x); Assert(z <> z); Assert(not (z = z)); Assert(not (z < 1.0)); Assert(not (z >= 1.0));
+end;
+procedure Zeros(z: Double); requires z = 0.0;
+begin Assert(-z = z); Assert(Abs(-z) = z); end;
+procedure Roots(x: Double); requires x = 2.0;
+begin Assert(Sqrt(x) * Sqrt(x) = 2.0000000000000004); Assert(Sqr(Sqrt(x)) = Sqrt(x) * Sqrt(x)); Assert(Sqrt(4) = 2.0); end;
+procedure Order(x, y: Double); requires (x < y);
+begin Assert(x <= y); Assert(not (x >= y)); Assert(y > x); Assert(x <> y); end;
+procedure Pos(x: Double); requires (x > 0.0) and (x < 1.0e300);
+begin Assert(x + x > x); Assert(Abs(x) = x); end;
+function Twice(x: Double): Double;
+  ensures (Result = x + x) or (Result <> Result);
+begin Twice := x + x; end;
+function Magnitude(x: Double): Double;
+  requires (x > -1.0e10) and (x < 1.0e10);
+  ensures Result >= 0.0;
+begin Magnitude := Abs(x); end;
+procedure Store(x: Double); requires x = 0.75;
+begin g := x * 2.0; Assert(g = 1.5); g := g - 1; Assert(g = 0.5); end;
+begin
+  Sum(0.1, 0.2); Small(1.0); Mixed(3, 0.5); Big(9007199254740993);
+  Overflow(1.0e308); Zeros(0.0); Roots(2.0); Order(1.0, 2.0); Pos(4.0);
+  Assert(Twice(1.5) = 3.0); Assert(Magnitude(-2.5) = 2.5); Store(0.75);
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+procedure Sum(a, b: Double); requires (a = 0.1) and (b = 0.2);
+begin Assert(a + b = 0.3); end;
+function Quot(a, b: Double): Double;
+begin Quot := a / b; end;
+function Root(x: Double): Double;
+begin Root := Sqrt(x); end;
+procedure SelfEqual(x: Double);
+begin Assert(x = x); end;
+begin end.
