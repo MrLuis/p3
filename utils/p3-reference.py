@@ -90,6 +90,8 @@ class RecTy:
 def default(t):
     if t is BOOL:
         return False
+    if t == "str":
+        return ""
     if isinstance(t, ArrTy):
         return [default(t.elem) for _ in range(t.hi - t.lo + 1)]
     if isinstance(t, RecTy):
@@ -218,7 +220,13 @@ def lex_lines(src):
             else:
                 lit = m.group(6)
                 toks.append(("str", chr(int(lit[1:])) if lit[0] == "#" else lit[1:-1], n))
-    return toks
+    merged = []  # (adjacent literals, 'a'#200'b', are one string)
+    for t in toks:
+        if merged and t[0] == "str" and merged[-1][0] == "str" and merged[-1][2] == t[2]:
+            merged[-1] = ("str", merged[-1][1] + t[1], t[2])
+        else:
+            merged.append(t)
+    return merged
 
 
 # --- the parser: standard Pascal precedence ---------------------------------
@@ -289,6 +297,8 @@ class Parser:
                 tn = self.take()[1]
                 if tn == "boolean":
                     ty = BOOL
+                elif tn in ("string", "ansistring"):
+                    ty = "str"
                 elif tn in self.types:
                     ty = self.types[tn]
                 else:
@@ -443,13 +453,35 @@ class Parser:
             c = self.expr()
             self.take(")")
             return ("assert", c, line)
+        if v in ("delete", "insert") and self.peek(1)[1] == "(":
+            self.take(); self.take("(")
+            if v == "delete":
+                target = self.lvalue()
+                self.take(",")
+                a, b = self.expr(), None
+                self.take(",")
+                b = self.expr()
+                self.take(")")
+                return ("delete", target, a, b, line)
+            src = self.expr()
+            self.take(",")
+            target = self.lvalue()
+            self.take(",")
+            at = self.expr()
+            self.take(")")
+            return ("insert", src, target, at, line)
+        if v in ("checked", "unchecked") and self.peek(1)[1] != "(":
+            self.take()
+            body = self.statements("end")
+            self.take("end")
+            return ("checking", v == "checked", body, line)
         if v == "writeln":
             self.take()
             args = []
             if self.accept("("):
-                args.append(self.expr())
+                args.append(self.write_arg())
                 while self.accept(","):
-                    args.append(self.expr())
+                    args.append(self.write_arg())
                 self.take(")")
             return ("writeln", args, line)
         if kind == "id" and v in self.vars:
@@ -459,6 +491,13 @@ class Parser:
         if v in (";", "end", "else"):
             return None
         raise Outside("statement at line %d: %s" % (line, v))
+
+    def write_arg(self):
+        """An argument of writeln, with its field width: e:w."""
+        e = self.expr()
+        if self.accept(":"):
+            return ("fmt", e, self.expr())
+        return e
 
     def expr(self):
         a = self.simple()
@@ -511,6 +550,13 @@ class Parser:
             return ("num", TYPES[tn].bits // 8, line)
         if v in self.consts:
             return ("enum", self.consts[v][0], line, self.consts[v][1])
+        if v in ("length", "pos", "copy", "upcase", "ansistring") and self.peek()[1] == "(":
+            self.take("(")
+            args = [self.expr()]
+            while self.accept(","):
+                args.append(self.expr())
+            self.take(")")
+            return ("call", v, args, line)
         if v in ("chr", "succ", "pred"):
             self.take("(")
             e = self.expr()
@@ -554,8 +600,24 @@ class Machine:
         self.types = variables
         self.val = {n: default(t) for n, t in variables.items()}
         self.q, self.r = checks_q, checks_r
+        self.block = None  # "checked" or "unchecked" in such a block
         self.out = []
         self.rules = set()
+
+    def range_on(self, t):
+        """Is a value that does not fit the place t an error? With {$R+}. In a `checked` block
+        also for a number, in an `unchecked` one never; a subrange still follows {$R} (C1)."""
+        if isinstance(t, Sub) or self.block is None:
+            return self.r
+        return self.block == "checked"
+
+    def range_kind(self, t=None):
+        """A value that does not fit its place: a range error, but in a `checked` block an
+        overflow when the place is a number (the range error of a subrange stays one) (C1)."""
+        if self.block == "checked" and not isinstance(t, Sub):
+            self.use("C1")
+            return "overflow"
+        return "range"
 
     def use(self, *rules):
         self.rules.update(rules)
@@ -579,6 +641,10 @@ class Machine:
             self.use("T5")
             w = e[1].wrap(v)
             return w, e[1], Const(w) if c else False
+        if k == "call":
+            return self.call(e)
+        if k == "lv" and self.types[e[1]] == "str":
+            return self.string_index(e)
         if k == "lv":
             box, key, t = self.locate(e)
             return box[key], t, False
@@ -603,7 +669,7 @@ class Machine:
             self.use("O7")
             if not CHAR.fits(v):
                 if self.r:
-                    raise RunError("range", e[2], "O7")
+                    raise RunError(self.range_kind(), e[2], "O7")
                 v = CHAR.wrap(v)
             return v, CHAR, c
         if k in ("succ", "pred"):
@@ -614,7 +680,7 @@ class Machine:
             w = v + (1 if k == "succ" else -1)
             if not t.fits(w):
                 if self.r:
-                    raise RunError("range", e[2], "O7")
+                    raise RunError(self.range_kind(), e[2], "O7")
                 w = t.wrap(w)
             return w, t, c
         if k == "neg":
@@ -648,6 +714,62 @@ class Machine:
         return self.binary(e)
 
     @staticmethod
+    def as_str(v, t, line):
+        """A string, or a character taken as a string of one."""
+        if t == "str":
+            return v
+        if t is CHAR:
+            return chr(v)
+        raise Outside("a string was expected (line %d)" % line)
+
+    def string_index(self, e):
+        """s[i]: a character, i from 1 to Length(s) (S3)."""
+        if len(e[2]) != 1 or e[2][0][0] != "idx" or len(e[2][0][1]) != 1:
+            raise Outside("index of a string (line %d)" % e[3])
+        s = self.val[e[1]]
+        i, it, _ = self.ev(e[2][0][1][0])
+        self.need_int(it, e[3])
+        if not 1 <= i <= len(s):
+            if not self.r:
+                raise Outside("string index out of bounds under {$R-} (line %d)" % e[3])
+            self.use("S3")
+            raise RunError("bounds", e[3], "S3")
+        return ord(s[i - 1]), CHAR, False
+
+    def call(self, e):
+        """length, pos, copy and upcase (S2)."""
+        _, name, args, line = e
+        self.use("S2")
+        vals = [self.ev(a) for a in args]
+        if name == "upcase":
+            if len(vals) != 1 or vals[0][1] is not CHAR:
+                raise Outside("upcase of something that is not a character (line %d)" % line)
+            c = vals[0][0]
+            return (c - 32 if 97 <= c <= 122 else c), CHAR, False
+        if name == "ansistring":  # (a conversion: Free Pascal cannot tell which Pos is meant for two literals)
+            return self.as_str(vals[0][0], vals[0][1], line), "str", False
+        if name == "length":
+            return len(self.as_str(vals[0][0], vals[0][1], line)), LONGINT, False
+        if name == "pos":
+            a, b = (self.as_str(v, t, line) for v, t, _ in vals)
+            return (b.find(a) + 1 if a else 0), LONGINT, False  # (an empty one is not found)
+        if name == "copy":
+            s = self.as_str(vals[0][0], vals[0][1], line)
+            i, n = self.arg_ints(vals[1:], line)
+            i = max(i, 1)  # (an index below 1 is 1, and the count stays)
+            return (s[i - 1:i - 1 + n] if n > 0 else ""), "str", False
+        raise Outside("function %s (line %d)" % (name, line))
+
+    def arg_ints(self, vals, line):
+        out = []
+        for v, t, _ in vals:
+            self.need_int(t, line)
+            if not LONGINT.fits(v):
+                raise Outside("a LongInt argument that does not fit (line %d)" % line)
+            out.append(v)
+        return out
+
+    @staticmethod
     def need_int(t, line):
         if t is BOOL or t == "str" or isinstance(t, (OrdTy, ArrTy, RecTy)):
             raise Outside("Boolean where a number is needed (line %d)" % line)
@@ -674,6 +796,15 @@ class Machine:
         y, ty, cy = self.ev(b)
         if isinstance(tx, (ArrTy, RecTy)) or isinstance(ty, (ArrTy, RecTy)):
             raise Outside("operator %s on a whole array or record (line %d)" % (op, line))
+        if tx == "str" or ty == "str" or (op == "+" and tx is CHAR and ty is CHAR):
+            self.use("S1")
+            x, y = self.as_str(x, tx, line), self.as_str(y, ty, line)
+            if op == "+":
+                return x + y, "str", False
+            if op in RELOPS:  # (by the bytes, as unsigned numbers)
+                return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
+                        ">": x > y, ">=": x >= y}[op], BOOL, False
+            raise Outside("operator %s on a string (line %d)" % (op, line))
         if isinstance(tx, OrdTy) or isinstance(ty, OrdTy):
             if tx is ty and op in RELOPS:
                 return {"=": x == y, "<>": x != y, "<": x < y, "<=": x <= y,
@@ -796,9 +927,9 @@ class Machine:
         if t is BOOL or not isinstance(t, Ty):
             return v
         if not t.fits(v):
-            if self.r:
+            if self.range_on(t):
                 self.use("R1")
-                raise RunError("range", line, "R1")
+                raise RunError(self.range_kind(t), line, "R1")
             v = t.wrap(v)
         return v
 
@@ -813,11 +944,52 @@ class Machine:
         k = s[0]
         if k == "block":
             self.run(s[1])
+        elif k == "checking":
+            # checked: overflow and a value that does not fit stop with an overflow whatever
+            # {$Q} and {$R} say; unchecked: both wrap (C1)
+            saved = (self.q, self.block)
+            self.q, self.block = s[1], ("checked" if s[1] else "unchecked")
+            try:
+                self.run(s[2])
+            finally:
+                self.q, self.block = saved
         elif k == "dir":
             if s[1] == "q":
                 self.q = s[2]
             else:
                 self.r = s[2]
+        elif k == "assign" and self.types[s[1][1]] == "str" and s[1][2]:
+            # s[i] := c: the value first, then the index (S3)
+            v, t, c = self.ev(s[2])
+            if t is not CHAR:
+                raise Outside("a character was expected (line %d)" % s[3])
+            cur = self.val[s[1][1]]
+            self.string_index(s[1])
+            i = self.ev(s[1][2][0][1][0])[0]
+            self.val[s[1][1]] = cur[:i - 1] + chr(v) + cur[i:]
+        elif k == "assign" and self.types[s[1][1]] == "str":
+            v, t, c = self.ev(s[2])
+            self.val[s[1][1]] = self.as_str(v, t, s[3])
+        elif k == "delete":
+            self.use("S2")
+            name = s[1][1]
+            if self.types[name] != "str" or s[1][2]:
+                raise Outside("delete of something that is not a string (line %d)" % s[4])
+            i, n = self.arg_ints([self.ev(s[2]), self.ev(s[3])], s[4])
+            cur = self.val[name]
+            if i >= 1 and n > 0:  # (outside the string, or no count: nothing)
+                self.val[name] = cur[:i - 1] + cur[i - 1 + n:]
+        elif k == "insert":
+            self.use("S2")
+            name = s[2][1]
+            if self.types[name] != "str" or s[2][2]:
+                raise Outside("insert into something that is not a string (line %d)" % s[4])
+            src = self.ev(s[1])
+            src = self.as_str(src[0], src[1], s[4])
+            i, = self.arg_ints([self.ev(s[3])], s[4])
+            cur = self.val[name]
+            i = min(max(i, 1), len(cur) + 1)
+            self.val[name] = cur[:i - 1] + src + cur[i - 1:]
         elif k == "assign":
             v, t, c = self.ev(s[2])
             dest = self.static_type(s[1])
@@ -853,14 +1025,14 @@ class Machine:
             if not t.fits(v) and isinstance(t, Sub) and t.bits == 64:
                 # (a subrange held in 64 bits: the sum has been checked in Int64, and what is
                 # left is the subrange, a range error, which {$R-} does not report)
-                if self.r:
+                if self.range_on(t):
                     self.use("R1")
-                    raise RunError("range", s[3], "R1")
+                    raise RunError(self.range_kind(t), s[3], "R1")
                 v = t.wrap(v)
             elif not t.fits(v):  # the variable's own type
                 # ({$Q-} alone wraps only a 64-bit variable; a narrower one is stopped by
                 # {$R+}, and the error it raises is EIntOverflow)
-                if self.q or (self.r and t.bits < 64):
+                if self.q or (self.range_on(t) and t.bits < 64):
                     raise RunError("overflow", s[3], "A6")
                 v = t.wrap(v)
             box[key] = v
@@ -893,7 +1065,14 @@ class Machine:
                 raise RunError("assert", s[2], "A?assert")
         elif k == "writeln":
             for a in s[1]:  # (each argument is written as it is evaluated)
-                self.out.append(self.show(self.ev(a)))
+                if a[0] == "fmt":
+                    text = self.show(self.ev(a[1]))
+                    w = self.ev(a[2])
+                    self.need_int(w[1], s[2] if len(s) > 2 else 0)
+                    self.use("S4")
+                    self.out.append(str(text).rjust(w[0]))  # (a width below the text's changes nothing)
+                else:
+                    self.out.append(self.show(self.ev(a)))
             self.out.append("\n")
 
     @staticmethod
@@ -1152,9 +1331,26 @@ class Gen:
             text += " else " + self.simple()
         return text + " end;"
 
+    asserts = False
+
     def statement(self):
         r = self.r
         k = r.randrange(12)
+        if self.asserts and r.random() < 0.08:
+            return "assert(%s);" % self.cond()
+        if r.random() < 0.05:
+            # checked and unchecked blocks (their statements have no index outside its array:
+            # what the blocks do to that check is not said anywhere)
+            # (and no subrange: under {$R-} one can hold a value outside its range, and whether a
+            # store of it into a wider type is checked is what T7 leaves open)
+            saved = (self.safe_index, self.vars, self.sub_casts)
+            self.safe_index = True
+            self.rminus, self.sub_casts = self.sub_casts, False
+            if self.rminus:
+                self.vars = [v for v in self.vars if v[1] not in SUBRANGES]
+            body = " ".join(self.simple() for _ in range(r.randrange(1, 4)))
+            self.safe_index, self.vars, self.sub_casts = saved
+            return "%s %s end;" % (r.choice(["checked", "unchecked"]), body)
         if r.random() < 0.18:
             return self.ordinal()
         if r.random() < 0.22:
@@ -1171,6 +1367,10 @@ class Gen:
         r = self.r
         lines = []
         mode = r.choice(["", "{$Q-}", "{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}"])
+        # (H10h: with {$C+} an Assert that is false stops the program; without it none is written)
+        self.asserts = r.random() < 0.3
+        if self.asserts:
+            mode = "{$C+}" + mode
         # Casts to a subrange (unchecked, so a value outside the range) only where {$R-} is on:
         # with checks on, what is done with such a value after a cast of a cast is not defined
         # (a cast between subranges keeps the inner type for the check; see T7).
@@ -1224,6 +1424,134 @@ class Gen:
         return "\n".join(lines) + "\n"
 
 
+# strings (H10h): programs of ansistrings, characters, LongInts and Booleans, with the field
+# widths of writeln. The rules S1-S4 are those of Free Pascal, which --fpc runs as a fourth opinion
+# (it does not say where a run-time error is, and does not tell a range error from an index one).
+STRLITS = ["''", "'a'", "'abc'", "'Hello'", "'hello world'", "'ab'", "'zzz'", "'AbC'", "'  '", "'x'",
+           "#200", "#65", "'a'#200'b'", "'Z'", "'0123456789'"]
+CHARLITS = ["'a'", "'z'", "'A'", "'Z'", "' '", "'0'", "'~'", "#200", "#255", "#1", "'{'", "'`'"]
+
+
+class SGen:
+    def __init__(self, rng):
+        self.r = rng
+        self.svars = ["s0", "s1", "s2"]
+        self.cvars = ["c0", "c1"]
+        self.ivars = ["i0", "i1", "i2"]
+
+    def se(self, d=0):
+        r = self.r
+        k = r.random()
+        if d > 2 or k < 0.3:
+            return r.choice(STRLITS) if r.random() < 0.4 else r.choice(self.svars)
+        if k < 0.55:
+            return "(%s + %s)" % (self.se(d + 1), self.se(d + 1))
+        if k < 0.8:
+            # (ansistring(): Free Pascal does a copy of a literal as a ShortString one)
+            return "copy(ansistring(%s), %s, %s)" % (self.se(d + 1), self.ie(d + 1), self.ie(d + 1))
+        if k < 0.9:
+            return "(%s + %s)" % (self.se(d + 1), self.ce(d + 1))
+        return "(%s + %s)" % (self.ce(d + 1), self.ce(d + 1))
+
+    def ie(self, d=0):
+        r = self.r
+        k = r.random()
+        if d > 2 or k < 0.25:
+            return lit(r.choice([0, 1, 2, 3, 5, 7, 10, 12, -1, -2, -5, 100])) if r.random() < 0.5 \
+                else r.choice(self.ivars)
+        if k < 0.45:
+            return "length(%s)" % self.se(d + 1)
+        if k < 0.6:
+            return "pos(ansistring(%s), ansistring(%s))" % (self.se(d + 1), self.se(d + 1))
+        if k < 0.7:
+            return "ord(%s)" % self.ce(d + 1)
+        if k < 0.85:
+            return "(%s %s %s)" % (self.ie(d + 1), r.choice(["+", "-"]), self.ie(d + 1))
+        return "(%s mod 7)" % self.ie(d + 1)
+
+    def ce(self, d=0):
+        r = self.r
+        k = r.random()
+        if d > 2 or k < 0.35:
+            return r.choice(CHARLITS) if r.random() < 0.5 else r.choice(self.cvars)
+        if k < 0.55:
+            return "upcase(%s)" % self.ce(d + 1)
+        if k < 0.7:
+            return "chr(abs(longint(%s)) mod 256)" % self.ie(d + 1)
+        v = r.choice(self.svars)
+        if k < 0.97:  # (an index inside the string; an empty one divides by zero)
+            return "%s[abs(longint(%s)) mod length(%s) + 1]" % (v, self.ie(d + 1), v)
+        # (may be outside: an error; it has a variable, as Free Pascal refuses a constant one)
+        return "%s[%s + %s]" % (v, r.choice(self.ivars), self.ie(d + 1))
+
+    def cond(self):
+        r = self.r
+        k = r.random()
+        if k < 0.35:
+            return "(%s %s %s)" % (self.se(1), r.choice(["=", "<>", "<", "<=", ">", ">="]), self.se(1))
+        if k < 0.6:
+            return "(%s %s %s)" % (self.ie(1), r.choice(["=", "<>", "<", "<=", ">", ">="]), self.ie(1))
+        if k < 0.8:
+            return "(%s %s %s)" % (self.ce(1), r.choice(["=", "<>", "<", ">"]), self.ce(1))
+        return "(pos(ansistring(%s), ansistring(%s)) > 0)" % (self.se(1), self.se(1))
+
+    def simple(self):
+        r = self.r
+        k = r.randrange(12)
+        v = r.choice(self.svars)
+        if k < 3:
+            return "%s := %s;" % (v, self.se())
+        if k == 3:
+            return "%s := %s;" % (r.choice(self.cvars), self.ce())
+        if k == 4:
+            return "%s := %s;" % (r.choice(self.ivars), self.ie())
+        if k == 5:
+            return "if length(%s) > 0 then %s[abs(longint(%s)) mod length(%s) + 1] := %s;" % (
+                v, v, self.ie(1), v, self.ce(1))
+        if k == 6 and r.random() < 0.3:
+            return "%s[%s + %s] := %s;" % (v, r.choice(self.ivars), self.ie(1), self.ce(1))  # (may be outside)
+        if k == 6:
+            return "%s := %s;" % (v, self.se())
+        if k < 9:
+            return "delete(%s, %s, %s);" % (v, self.ie(1), self.ie(1))
+        return "insert(%s, %s, %s);" % (self.se(1), v, self.ie(1))
+
+    def item(self):
+        r = self.r
+        k = r.random()
+        e = self.se(1) if k < 0.4 else self.ie(1) if k < 0.7 else self.ce(1) if k < 0.85 else self.cond()
+        if r.random() < 0.5:
+            e += ":" + (lit(r.randint(-2, 12)) if r.random() < 0.6 else self.ie(2))
+        return e
+
+    def statement(self):
+        r = self.r
+        k = r.randrange(10)
+        if k < 5:
+            return self.simple()
+        if k == 5:
+            return "if %s then %s else %s" % (self.cond(), self.simple().rstrip(";"), self.simple())
+        if k == 6:
+            return "for k := 0 to %d do %s" % (r.randrange(3), self.simple())
+        return "writeln(%s);" % ", '|', ".join(self.item() for _ in range(r.randrange(1, 4)))
+
+    def program(self):
+        r = self.r
+        lines = ["program rp;", "var", "  s0, s1, s2: ansistring;", "  c0, c1: char;",
+                 "  i0, i1, i2, k: longint;", "begin"]
+        for v in self.svars:
+            lines.append("  %s := %s;" % (v, r.choice(STRLITS)))
+        lines.append("  c0 := %s; c1 := %s; i0 := %s; i1 := %d; i2 := %d;" % (
+            r.choice(CHARLITS), r.choice(CHARLITS), lit(r.randint(-3, 9)), r.randint(0, 20), r.choice([0, 1, 7, 100])))
+        for _ in range(r.randrange(8, 24)):
+            lines.append("  " + self.statement())
+        for v in self.svars:
+            lines.append("  writeln(length(%s), '|', %s, '|');" % (v, v))
+        lines.append("  writeln(c0, c1, ' ', i0, ' ', i1, ' ', i2);")
+        lines.append("end.")
+        return "\n".join(lines) + "\n"
+
+
 # arrays and records (H10g): the type declarations, a description of each (so that the
 # generator can name its places), and the variables
 INT = lambda n: ("int", n)
@@ -1264,9 +1592,10 @@ ENUM = ["red", "green", "blue", "cyan", "black"]
 # --- comparing with the compilers --------------------------------------------
 
 ENDING = re.compile(r"Runtime error: (?:unhandled exception (\w+) at \S+?:(\d+):\d+|"
-                    r"(array index out of bounds|value out of range|'chr' argument out of range|'succ' of the last value of its type|"
+                    r"(array index out of bounds|string index out of bounds|value out of range|'chr' argument out of range|'succ' of the last value of its type|"
                     r"'pred' of the first value of its type) at \S+?:(\d+):\d+)")
-KINDS = {"EIntOverflow": "overflow", "EDivByZero": "divzero", "ERangeError": "range"}
+KINDS = {"EIntOverflow": "overflow", "EDivByZero": "divzero", "ERangeError": "range",
+         "EAssertionFailed": "assert"}
 
 
 def compiled(comp, src, tmp, tag):
@@ -1281,18 +1610,63 @@ def compiled(comp, src, tmp, tag):
     if c.returncode != 0:
         return ("compile", c.stderr.strip().splitlines()[0] if c.stderr.strip() else "")
     try:
-        p = subprocess.run([exe], capture_output=True, text=True, timeout=20)
+        p = subprocess.run([exe], capture_output=True, timeout=20)
     except subprocess.TimeoutExpired:
         return ("hang", "")
+    # (no newline translation, which would turn a program's #13 into a line end; but on Windows
+    # a line end is two bytes)
+    p.stdout, p.stderr = (b.decode("latin-1").replace("\r\n", "\n") if os.name == "nt" else b.decode("latin-1")
+                          for b in (p.stdout, p.stderr))
     end = None
     if p.returncode != 0:
         m = ENDING.search(p.stderr + p.stdout)
         if not m:
             return ("odd", p.stderr[:200])
         end = ((KINDS.get(m.group(1), m.group(1)) if m.group(1) else
-                "bounds" if m.group(3) == "array index out of bounds" else "range"),
+                "bounds" if m.group(3) in ("array index out of bounds", "string index out of bounds") else "range"),
                int(m.group(2) or m.group(4)))
     return ("run", (p.stdout, end))
+
+
+def fpc_run(fpc, src, tmp):
+    """Free Pascal with range and overflow checks: its output, and its error number."""
+    path = os.path.join(tmp, "f.pas")
+    exe = os.path.join(tmp, "f")
+    with open(path, "w") as f:
+        f.write(src)
+    c = subprocess.run(shlex.split(fpc) + ["-Mobjfpc", "-Cr", "-Co", "-o" + exe, path],
+                       capture_output=True, text=True, timeout=120)
+    if c.returncode != 0:
+        return ("compile", (c.stdout.strip().splitlines() or [""])[-1])
+    try:
+        p = subprocess.run([exe], capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ("hang", "")
+    p.stdout, p.stderr = (b.decode("latin-1").replace("\r\n", "\n") if os.name == "nt" else b.decode("latin-1")
+                          for b in (p.stdout, p.stderr))
+    m = re.search(r"Runtime error (\d+)", p.stderr + p.stdout)
+    return ("run", (p.stdout[:m.start()] if m else p.stdout, int(m.group(1)) if m else None))
+
+
+FPC_KINDS = {200: "divzero", 215: "overflow", 201: "range"}
+
+
+def same_as_fpc(r, mine):
+    """What Free Pascal wrote, and the kind of its error (not its line, and a range error and
+    an index one are one error 201)."""
+    if r[0] != "run":
+        return False
+    out, end = r[1]
+    mout, mend = mine
+    kind = (mend[0] if mend else None)
+    kind = "range" if kind in ("bounds", "range") else kind
+    # (what is written before the error: the line it was in the middle of is not compared)
+    # (Free Pascal loses what it had buffered when it stops with an error, and does the value of
+    # an assignment after its index, so which error it reaches first can differ: that both stop
+    # is what is compared)
+    if end is not None or mend:
+        return (end is not None) == bool(mend)
+    return out == mout
 
 
 def complete(run):
@@ -1305,23 +1679,28 @@ def complete(run):
 
 def one(args, i):
     rng = random.Random(args.seed * 1000003 + i)
-    src = Gen(rng).program()
+    src = (SGen if args.strings else Gen)(rng).program()
     try:
         out, end, rules = interpret(src)
     except Outside as e:
         return ("outside", i, src, str(e))
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         res = {}
         # (the same compiler with check elision off must give the same: elision is a speed-up)
         for tag, comp in (("p3", args.p3), ("self", args.self_),
                           ("p3 -fno-check-elision", args.p3 + " -fno-check-elision")):
             if comp:
                 res[tag] = compiled(comp, src, tmp, tag.split()[0])
+        if args.fpc:
+            res["fpc"] = fpc_run(args.fpc, src, tmp)
     if res["p3"][0] == "compile":
         return ("compile", i, src, res["p3"][1])
     diffs = []
     for tag, r in res.items():
-        if r[0] != "run":
+        if tag == "fpc":
+            if not same_as_fpc(r, (out, end)):
+                diffs.append("fpc: %s\n   reference: output %r ending %s" % (r, out[-120:], end))
+        elif r[0] != "run":
             diffs.append("%s: %s %s" % (tag, r[0], r[1]))
         elif complete(r[1]) != complete((out, end)):
             diffs.append("%s: output %r ending %s\n   reference: output %r ending %s" % (
@@ -1375,6 +1754,8 @@ def main():
     ap.add_argument("--self", dest="self_")
     ap.add_argument("--count", type=int, default=200)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--strings", action="store_true", help="programs of strings (H10h)")
+    ap.add_argument("--fpc", help="also run Free Pascal (a command), with its range and overflow checks")
     ap.add_argument("--small-constants", action="store_true",
                     help="literals are 0 to 9 (no folded constant at the limits of a type)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
@@ -1420,6 +1801,7 @@ def main():
                     f.write(r[3] + "\n")
                 if r[0] == "differ":
                     print("differ", name + ".pas")
+                    print("   " + r[3].replace("\n", "\n   ")[:1500])  # (what differs, for a log)
     print("%d programs: %s" % (args.count, ", ".join("%d %s" % (v, k) for k, v in sorted(counts.items()))))
     print("how the programs that both could run ended: " + ", ".join(
         "%d %s" % (v, k) for k, v in sorted(ends.items())))

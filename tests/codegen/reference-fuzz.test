@@ -9,5 +9,10 @@
 ; records with their index errors (O8). The literals are edge values too: a constant expression has the value of the
 ; program's arithmetic and the type of its fold (rule T6). More programs, both
 ; compilers: utils/p3-reference.py --p3 p3 --self p3-self --count N.
+; Programs of strings (--strings, H10h: Copy, Pos, Delete, Insert, UpCase, indexing, comparison and
+; field widths) are run the same way; with --fpc fpc, Free Pascal is a fourth opinion on them. In
+; the integer programs {$C+} with Assert, and `checked` and `unchecked` blocks (C1), appear too.
 ; RUN: python3 %S/../../utils/p3-reference.py --p3 "%p3" --count 80 --seed 1 --jobs 2 --out %t.d | FileCheck %s
 ; CHECK: 80 programs: 80 same
+; RUN: python3 %S/../../utils/p3-reference.py --p3 "%p3" --strings --count 60 --seed 1 --jobs 2 --out %t.s | FileCheck %s --check-prefix=STR
+; STR: 60 programs: 60 same
