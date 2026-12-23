@@ -729,6 +729,8 @@ static int batchActive(PasFile *f) { return __pas_write_batch.file == f; }
 
 static void batchAppend(PasFile *f, const char *p, size_t n) {
   (void)f;
+  if (n == 0) // (an empty string is a null pointer: memcpy of it, even of nothing, is undefined)
+    return;
   if (__pas_write_batch.len + n > __pas_write_batch.cap) {
     size_t cap = __pas_write_batch.cap ? __pas_write_batch.cap : 256;
     while (cap < __pas_write_batch.len + n)
