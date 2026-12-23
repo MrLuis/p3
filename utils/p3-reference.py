@@ -1613,7 +1613,10 @@ def compiled(comp, src, tmp, tag):
         p = subprocess.run([exe], capture_output=True, timeout=20)
     except subprocess.TimeoutExpired:
         return ("hang", "")
-    p.stdout, p.stderr = (b.decode("latin-1") for b in (p.stdout, p.stderr))  # (no newline translation)
+    # (no newline translation, which would turn a program's #13 into a line end; but on Windows
+    # a line end is two bytes)
+    p.stdout, p.stderr = (b.decode("latin-1").replace("\r\n", "\n") if os.name == "nt" else b.decode("latin-1")
+                          for b in (p.stdout, p.stderr))
     end = None
     if p.returncode != 0:
         m = ENDING.search(p.stderr + p.stdout)
@@ -1639,7 +1642,8 @@ def fpc_run(fpc, src, tmp):
         p = subprocess.run([exe], capture_output=True, timeout=20)
     except subprocess.TimeoutExpired:
         return ("hang", "")
-    p.stdout, p.stderr = (b.decode("latin-1") for b in (p.stdout, p.stderr))
+    p.stdout, p.stderr = (b.decode("latin-1").replace("\r\n", "\n") if os.name == "nt" else b.decode("latin-1")
+                          for b in (p.stdout, p.stderr))
     m = re.search(r"Runtime error (\d+)", p.stderr + p.stdout)
     return ("run", (p.stdout[:m.start()] if m else p.stdout, int(m.group(1)) if m else None))
 
