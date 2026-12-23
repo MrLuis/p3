@@ -364,6 +364,32 @@ begin
   isSignedOrdinal := isSignedIntegerLike(t);
 end;
 
+{ The values a register of ordinal type t can hold whatever the program did:
+  those of its host (a subrange's, an enumeration's and a Boolean's storage),
+  not its declared range, which an unchecked cast or a store under R- can
+  leave. Facts about a value come from here, never from getOrdinalBounds. }
+function storageBounds(t: PType): TOrdinalBounds;
+var
+  b: PType;
+  r: TOrdinalBounds;
+begin
+  b := getBase(t);
+  if b^.kind = tyEnum then
+  begin
+    r.lo := 0;
+    r.hi := 4294967295; { held in 32 bits }
+    storageBounds := r;
+  end
+  else if b^.kind = tyBoolean then
+  begin
+    r.lo := 0;
+    r.hi := 255; { held in a byte }
+    storageBounds := r;
+  end
+  else
+    storageBounds := getOrdinalBounds(b);
+end;
+
 function isBoolBase(t: PType): boolean;
 begin
   isBoolBase := getBase(t)^.kind = tyBoolean;
@@ -1591,7 +1617,7 @@ begin
   vrHi := v.rHi;
   if not vrKnown and isOrdinal(src) and not isQWord(getBase(src)) then
   begin
-    fb := getOrdinalBounds(src);
+    fb := storageBounds(src);
     if fb.lo <= fb.hi then
     begin
       vrKnown := true;

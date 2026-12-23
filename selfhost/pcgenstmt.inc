@@ -7374,7 +7374,7 @@ begin
       if (pv^.varType <> nil) and isOrdinal(pv^.varType) and
          not isQWord(getBase(pv^.varType)) then
       begin
-        fb := getOrdinalBounds(pv^.varType);
+        fb := storageBounds(pv^.varType);
         if fb.lo <= fb.hi then
         begin
           outLo := fb.lo;
@@ -7400,7 +7400,7 @@ begin
       at := arg0^.typ;
       if (at <> nil) and isOrdinal(at) and not isQWord(getBase(at)) then
       begin
-        fb := getOrdinalBounds(at);
+        fb := storageBounds(at);
         if fb.lo <= fb.hi then
         begin
           outLo := fb.lo;
