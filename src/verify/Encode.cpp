@@ -712,6 +712,10 @@ private:
   std::string unary(UnaryExpr *E);
   std::string call(CallExpr *E);
   void stmt(Stmt *S);
+  void branch(const std::string &Cond, Stmt *ThenS, Stmt *ElseS, const CaseStmt *Case,
+              const std::string &Sel, size_t Next);
+  void caseArms(const CaseStmt *K, const std::string &Sel, size_t Next);
+  void caseStmt(const CaseStmt *K);
   void call(ProcCallStmt *S);
   /// The variable an assignment or Inc writes, or -1.
   int target(Expr *E);
@@ -1509,6 +1513,19 @@ std::string Encoder::call(CallExpr *E) {
         return "0";
       return From.Min >= To.Min && From.Max <= To.Max ? V : wrap(V, To);
     }
+    // an integer as a subrange or an enumeration: not checked, and cut to the
+    // host type (T7): a LongInt or an Int64, a LongInt for an enumeration
+    Values Host;
+    if (auto *S = llvm::dyn_cast<SubrangeType>(E->getType()))
+      Host = valuesOf(S->getHost());
+    else if (llvm::isa<EnumType>(E->getType()))
+      Host = integerValues(32, true);
+    if (From.Sort == "Int" && To.Sort == "Int" && Host.Sort == "Int" && Host.Bits) {
+      std::string V = expr(E->getArgs()[0]);
+      if (failed())
+        return "0";
+      return From.Min >= Host.Min && From.Max <= Host.Max ? V : wrap(V, Host);
+    }
   }
   if (!B || E->getArgs().size() != 1) {
     unsupported("a call of '" + E->getCallee().Spelling.str() + "'",
@@ -1694,6 +1711,110 @@ void Encoder::call(ProcCallStmt *S) {
   }
 }
 
+/// if Cond then ThenS else ElseS; where the else part is, for a case statement
+/// (Case non-null), its arms from Next on.
+void Encoder::branch(const std::string &Cond, Stmt *ThenS, Stmt *ElseS,
+                     const CaseStmt *Case, const std::string &Sel, size_t Next) {
+  std::string Before = Path;
+  std::string C = declare("cond", "Bool");
+  assume(app("=", C, Cond));
+  State Start = Now;
+  Path = both(Before, C);
+  stmt(ThenS);
+  State Then = Now;
+  std::string ThenEnd = Path;
+  Now = Start;
+  Path = both(Before, app("not", C));
+  if (Case)
+    caseArms(Case, Sel, Next);
+  else
+    stmt(ElseS);
+  State Else = Now;
+  std::string ElseEnd = Path;
+  if (failed())
+    return;
+  // Where the branches meet: a variable either changed is one or the other.
+  Now = ThenEnd == "false" ? Else : Then;
+  if (ThenEnd == "false") {
+    Path = ElseEnd;
+  } else if (ElseEnd == "false") {
+    Path = ThenEnd;
+  } else {
+    for (unsigned I = 0; I < Vars.size(); ++I) {
+      auto At = [&](const State &St) {
+        return I < St.size() && !St[I].empty() ? St[I] : Vars[I].Initial;
+      };
+      std::string T = At(Then), F = At(Else);
+      if (T == F)
+        continue;
+      std::string N = declare(baseName(I), Vars[I].Sort);
+      assume(app("=", N, "(ite " + C + " " + T + " " + F + ")"));
+      setCurrent(I, N);
+    }
+    // (neither left: here if and only if we were before)
+    if (ThenEnd == both(Before, C) && ElseEnd == both(Before, app("not", C))) {
+      Path = Before;
+    } else {
+      std::string P = declare("path", "Bool");
+      assume(app("=", P, app("or", ThenEnd, ElseEnd)));
+      Path = P;
+    }
+  }
+}
+
+/// The arms of a case statement from Next on: each is the else part of the
+/// one before it; no label matching the selector runs the else part, and is an
+/// error (ISO 7185 6.8.3.5) if there is none.
+void Encoder::caseArms(const CaseStmt *K, const std::string &Sel, size_t Next) {
+  if (failed())
+    return;
+  if (Next >= K->getArms().size()) {
+    if (K->hasElse()) {
+      for (Stmt *Sub : K->getElseBody())
+        stmt(Sub);
+    } else if (LangOpts.Mode == LangMode::ISO) {
+      check("false", "no 'case' label matches the selector value", K->getBeginLoc());
+    }
+    return;
+  }
+  const CaseArm *Arm = K->getArms()[Next];
+  Values V = valuesOf(K->getSelector()->getType());
+  auto Label = [&](int64_t X) { // (a QWord's labels are kept as int64)
+    return V.Max > INT64_MAX && X < 0 ? unum(static_cast<uint64_t>(X)) : num(X);
+  };
+  std::string Test = "false";
+  for (const CaseLabel *L : Arm->getLabels()) {
+    std::string T =
+        L->LoValue == L->HiValue
+            ? app("=", Sel, Label(L->LoValue))
+            : app("and", app("<=", Label(L->LoValue), Sel),
+                  app("<=", Sel, Label(L->HiValue)));
+    Test = Test == "false" ? T : app("or", Test, T);
+  }
+  std::string C = declare("label", "Bool");
+  assume(app("=", C, Test));
+  branch(C, Arm->getBody(), nullptr, K, Sel, Next + 1);
+}
+
+void Encoder::caseStmt(const CaseStmt *K) {
+  Values V = valuesOf(K->getSelector()->getType());
+  if (K->getLowered() || V.Sort != "Int") {
+    unsupported("a 'case' on this type", K->getBeginLoc());
+    return;
+  }
+  for (const CaseArm *Arm : K->getArms())
+    if (Arm->getGuard() || !Arm->getBindings().empty()) {
+      unsupported("a 'case' on a union", K->getBeginLoc());
+      return;
+    }
+  std::string Value = expr(K->getSelector());
+  if (failed())
+    return;
+  std::string Sel = declare("selector", "Int");
+  assume(app("=", Sel, Value));
+  caseArms(K, Sel, 0);
+}
+
 void Encoder::stmt(Stmt *S) {
   if (failed() || !S)
     return;
@@ -1731,48 +1852,11 @@ void Encoder::stmt(Stmt *S) {
     std::string Cond = expr(If->getCond());
     if (failed())
       return;
-    std::string Before = Path;
-    std::string C = declare("cond", "Bool");
-    assume(app("=", C, Cond));
-    State Start = Now;
-    Path = both(Before, C);
-    stmt(If->getThen());
-    State Then = Now;
-    std::string ThenEnd = Path;
-    Now = Start;
-    Path = both(Before, app("not", C));
-    stmt(If->getElse());
-    State Else = Now;
-    std::string ElseEnd = Path;
-    if (failed())
-      return;
-    // Where the branches meet: a variable either changed is one or the other.
-    Now = ThenEnd == "false" ? Else : Then;
-    if (ThenEnd == "false") {
-      Path = ElseEnd;
-    } else if (ElseEnd == "false") {
-      Path = ThenEnd;
-    } else {
-      for (unsigned I = 0; I < Vars.size(); ++I) {
-        auto At = [&](const State &St) {
-          return I < St.size() && !St[I].empty() ? St[I] : Vars[I].Initial;
-        };
-        std::string T = At(Then), F = At(Else);
-        if (T == F)
-          continue;
-        std::string N = declare(baseName(I), Vars[I].Sort);
-        assume(app("=", N, "(ite " + C + " " + T + " " + F + ")"));
-        setCurrent(I, N);
-      }
-      // (neither left: here if and only if we were before)
-      if (ThenEnd == both(Before, C) && ElseEnd == both(Before, app("not", C))) {
-        Path = Before;
-      } else {
-        std::string P = declare("path", "Bool");
-        assume(app("=", P, app("or", ThenEnd, ElseEnd)));
-        Path = P;
-      }
-    }
+    branch(Cond, If->getThen(), If->getElse(), nullptr, "", 0);
+    return;
+  }
+  if (auto *K = llvm::dyn_cast<CaseStmt>(S)) {
+    caseStmt(K);
     return;
   }
   if (auto *C = llvm::dyn_cast<ProcCallStmt>(S)) {

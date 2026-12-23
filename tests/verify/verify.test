@@ -24,7 +24,7 @@
 ; CHECK-NEXT: when a = {{-?[0-9]+}}, b = {{-?[0-9]+}}
 ; CHECK: bugs.pas:{{[0-9]+}}:{{[0-9]+}}: failed   Quot: division by zero
 ; CHECK-NEXT: when a = {{-?[0-9]+}}, b = 0
-; CHECK: bugs.pas:{{[0-9]+}}: unknown  Spin: a 'case' statement (line {{[0-9]+}})
+; CHECK: bugs.pas:{{[0-9]+}}: unknown  Spin: a 'with' statement (line {{[0-9]+}})
 ; CHECK: assumed: parameters and globals start with values of their types
 ; CHECK: p3 verify: 0 proved, 3 failed, 1 unknown
 
@@ -36,6 +36,7 @@
 ;--- bugs.pas
 program bugs;
 type TDigit = 0..9;
+  TPair = record a, b: Integer; end;
 
 function Narrow(x: Integer): TDigit;
 begin
@@ -53,8 +54,9 @@ begin
 end;
 
 procedure Spin(n: Integer);
+var r: TPair;
 begin
-  case n of 1: n := 0; end;
+  with r do a := n;
 end;
 
 begin

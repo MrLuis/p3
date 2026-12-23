@@ -2136,7 +2136,7 @@ end;
 function callFunction(e: PNode): string;
 var
   d: PDecl;
-  a, t: TValues;
+  a, t, host: TValues;
   v, n, name: string;
   arg: PNode;
   up: boolean;
@@ -2195,6 +2195,24 @@ begin
         exit;
       if exceeds(a, t) then
         exit(wrap(v, t));
+      exit(v);
+    end;
+    { an integer as a subrange or an enumeration: not checked, and cut to the
+      host type (T7): a LongInt or an Int64, a LongInt for an enumeration }
+    host := noValues;
+    if e^.typ <> nil then
+      if e^.typ^.kind = tySubrange then
+        host := valuesOf(e^.typ^.host)
+      else if e^.typ^.kind = tyEnum then
+        host := integerValues(32, true);
+    if (a.sort = sortInt) and (t.sort = sortInt) and (host.sort = sortInt) and
+       (host.bits <> 0) then
+    begin
+      v := expr(arg);
+      if failed then
+        exit;
+      if exceeds(a, host) then
+        exit(wrap(v, host));
       exit(v);
     end;
   end;
@@ -2505,26 +2523,31 @@ begin
   end;
 end;
 
-procedure ifStatement(s: PNode);
+procedure caseArms(s: PNode; const sel: string; next: longint); forward;
+
+{ if cond then thenS else elseS; where the else part is, for a case statement
+  (cs not nil), its arms from next on. }
+procedure branch(const cond: string; thenS, elseS, cs: PNode; const sel: string;
+                 next: longint);
 var
-  cond, before, c, thenEnd, elseEnd, t, f, n, p: string;
+  before, c, thenEnd, elseEnd, t, f, n, p: string;
   start, thenState, elseState: TPtrList;
   i: longint;
 begin
-  cond := expr(s^.cond);
-  if failed then
-    exit;
   before := path;
   c := declare('cond', sortBool);
   assume(app('=', c, cond));
   copyState(state, start);
   path := both(before, c);
-  stmt(s^.thenStmt);
+  stmt(thenS);
   copyState(state, thenState);
   thenEnd := path;
   copyState(start, state);
   path := both(before, app1('not', c));
-  stmt(s^.elseStmt);
+  if cs <> nil then
+    caseArms(cs, sel, next)
+  else
+    stmt(elseS);
   copyState(state, elseState);
   elseEnd := path;
   if failed then
@@ -2562,6 +2585,98 @@ begin
     assume(app('=', p, app('or', thenEnd, elseEnd)));
     path := p;
   end;
+end;
+
+procedure ifStatement(s: PNode);
+var
+  cond: string;
+begin
+  cond := expr(s^.cond);
+  if failed then
+    exit;
+  branch(cond, s^.thenStmt, s^.elseStmt, nil, '', 0);
+end;
+
+{ The arms of a case statement from next on: each is the else part of the one
+  before it; no label matching the selector runs the else part, and is an error
+  (ISO 7185 6.8.3.5) if there is none. }
+procedure caseArms(s: PNode; const sel: string; next: longint);
+var
+  arm: PCaseArm;
+  lab: PCaseLabel;
+  v: TValues;
+  test, t, c: string;
+  i: longint;
+
+  { (a QWord's labels are kept as int64) }
+  function labelText(x: int64): string;
+  begin
+    if v.maxUnsigned and (x < 0) then
+      labelText := uintToStr(x)
+    else
+      labelText := num(x);
+  end;
+
+begin
+  if failed then
+    exit;
+  if next >= s^.arms.count then
+  begin
+    if s^.elseLoc <> noLoc then
+    begin
+      for i := 0 to s^.elseBody.count - 1 do
+        stmt(PNode(listGet(s^.elseBody, i)));
+    end
+    else if isoModulo then
+      check('false', 'no ''case'' label matches the selector value', s^.b);
+    exit;
+  end;
+  arm := PCaseArm(listGet(s^.arms, next));
+  v := valuesOf(s^.selector^.typ);
+  test := 'false';
+  for i := 0 to arm^.labels.count - 1 do
+  begin
+    lab := PCaseLabel(listGet(arm^.labels, i));
+    if lab^.loValue = lab^.hiValue then
+      t := app('=', sel, labelText(lab^.loValue))
+    else
+      t := app('and', app('<=', labelText(lab^.loValue), sel),
+               app('<=', sel, labelText(lab^.hiValue)));
+    if test = 'false' then
+      test := t
+    else
+      test := app('or', test, t);
+  end;
+  c := declare('label', sortBool);
+  assume(app('=', c, test));
+  branch(c, arm^.body, nil, s, sel, next + 1);
+end;
+
+procedure caseStatement(s: PNode);
+var
+  v: TValues;
+  i: longint;
+  value, sel: string;
+begin
+  v := valuesOf(s^.selector^.typ);
+  if (s^.caseLowered <> nil) or (v.sort <> sortInt) then
+  begin
+    unsupported('a ''case'' on this type', s^.b);
+    exit;
+  end;
+  for i := 0 to s^.arms.count - 1 do
+    if (PCaseArm(listGet(s^.arms, i))^.guard <> nil) or
+       (PCaseArm(listGet(s^.arms, i))^.bindings.count > 0) then
+    begin
+      unsupported('a ''case'' on a union', s^.b);
+      exit;
+    end;
+  value := expr(s^.selector);
+  if failed then
+    exit;
+  sel := declare('selector', sortInt);
+  assume(app('=', sel, value));
+  caseArms(s, sel, 0);
 end;
 
 function flow: PFlow;
@@ -3010,13 +3125,13 @@ begin
           store(i, v, valuesOf(s^.value^.typ), s^.value^.b);
       end;
     nkIf: ifStatement(s);
+    nkCase: caseStatement(s);
     nkProcCall: callProcedure(s);
     nkWhile, nkRepeat: conditionalLoop(s);
     nkFor: forLoop(s);
   else
     begin
       case s^.kind of
-        nkCase: what := 'a ''case'' statement';
         nkWith: what := 'a ''with'' statement';
         nkTry: what := 'a ''try'' statement';
       else
