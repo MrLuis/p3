@@ -377,7 +377,7 @@ llvm::Value *CodeGenModule::convertOrdinal(llvm::Value *V, Type *From, Type *To)
   // conversion that keeps the value in a signed target type.
   ValueRange VR = rangeOfValue(V), DstRange;
   if (!VR.Known && From->isOrdinal() && !isQWord(From->getBase())) {
-    OrdinalBounds FB = getOrdinalBounds(From);
+    OrdinalBounds FB = storageBounds(From);
     if (FB.Lo <= FB.Hi)
       VR = {true, FB.Lo, FB.Hi};
   }

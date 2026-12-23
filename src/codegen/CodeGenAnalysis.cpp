@@ -992,6 +992,16 @@ void CodeGenModule::emitPointerDiffCheck(llvm::Value *LHS, llvm::Value *RHS,
 bool CodeGenModule::isSignedOrdinal(Type *T){ return T->isSignedIntegerLike(); }
 
 
+OrdinalBounds CodeGenModule::storageBounds(Type *T){
+  Type *B = T->getBase(); // (a subrange: its host)
+  if (B->isEnum())
+    return {0, int64_t(UINT32_MAX)}; // held in 32 bits
+  if (B->isBoolean())
+    return {0, 255}; // held in a byte
+  return getOrdinalBounds(B);
+}
+
+
 /// The loop's hoist scope that covers the index's base: the array whose
 /// length check is hoisted, innermost loop last.
 /// The loop's hoist scope that covers the index's base: the array whose
@@ -2761,7 +2771,7 @@ bool CodeGenModule::evalExprRange(Expr *E, VarDecl *V, ValueRange VR,
       }
       if (PV->getType() && PV->getType()->isOrdinal() &&
           !isQWord(PV->getType()->getBase())) {
-        OrdinalBounds FB = getOrdinalBounds(PV->getType());
+        OrdinalBounds FB = storageBounds(PV->getType());
         if (FB.Lo <= FB.Hi) {
           Out = {true, FB.Lo, FB.Hi};
           return true;
@@ -2781,7 +2791,7 @@ bool CodeGenModule::evalExprRange(Expr *E, VarDecl *V, ValueRange VR,
     if (BD->getBuiltinKind() == BuiltinKind::Ord) {
       Type *AT = Arg0->getType();
       if (AT && AT->isOrdinal() && !isQWord(AT->getBase())) {
-        OrdinalBounds FB = getOrdinalBounds(AT);
+        OrdinalBounds FB = storageBounds(AT);
         if (FB.Lo <= FB.Hi) {
           Out = {true, FB.Lo, FB.Hi};
           return true;

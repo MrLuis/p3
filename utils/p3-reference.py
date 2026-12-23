@@ -949,9 +949,9 @@ def lit(v):
 
 
 class Gen:
-    # No cast to a subrange is made: it is not checked and gives a value outside the range,
-    # which the compilers then trust to be inside it where a check is on (an Int64 cast of it
-    # is not checked on the way into a subrange unless -fno-check-elision; see the todo, H14).
+    # A cast to a subrange is not checked and gives a value outside the range. It is made only
+    # where {$R-} is on: with checks on, whether a later store of the value is checked depends
+    # on the types (T7), which no rule here says.
     sub_casts = False
     safe_index = False
     vars, names = VARS, list(NAMES)
@@ -1162,14 +1162,14 @@ class Gen:
         r = self.r
         lines = []
         mode = r.choice(["", "{$Q-}", "{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}", "{$Q-}{$R-}"])
-        # Subranges are only where {$R-} is off: a subrange variable that holds a value outside
-        # its range (stored unchecked) is read by the compilers as if it were inside it (see the
-        # todo, H14), so such programs do not tell the document from the compilers.
-        self.sub_casts = False
-        self.names = [t for t in NAMES if t not in SUBRANGES or "{$R-}" not in mode]
+        # Casts to a subrange (unchecked, so a value outside the range) only where {$R-} is on:
+        # with checks on, what is done with such a value after a cast of a cast is not defined
+        # (a cast between subranges keeps the inner type for the check; see T7).
+        self.sub_casts = "{$R-}" in mode
+        self.names = list(NAMES)
         self.vars = [(n, t) for n, t in VARS if t in self.names]
-        # An enumeration is, like a subrange, only where {$R-} is off (a succ of its last
-        # value wraps out of its range there).
+        # An enumeration only where {$R-} is off: a Succ of its last value wraps there into
+        # what its 32 bits hold (-1 for the Pred of the first), which no rule says yet.
         self.evars = ["e0", "e1"] if "{$R-}" not in mode else []
         lines.append("program rp;")
         if mode:
@@ -1303,9 +1303,11 @@ def one(args, i):
         return ("outside", i, src, str(e))
     with tempfile.TemporaryDirectory() as tmp:
         res = {}
-        for tag, comp in (("p3", args.p3), ("self", args.self_)):
+        # (the same compiler with check elision off must give the same: elision is a speed-up)
+        for tag, comp in (("p3", args.p3), ("self", args.self_),
+                          ("p3 -fno-check-elision", args.p3 + " -fno-check-elision")):
             if comp:
-                res[tag] = compiled(comp, src, tmp, tag)
+                res[tag] = compiled(comp, src, tmp, tag.split()[0])
     if res["p3"][0] == "compile":
         return ("compile", i, src, res["p3"][1])
     diffs = []

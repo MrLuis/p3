@@ -580,6 +580,11 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// Ordinal values compare as signed if their host is a signed integer
   /// type, unsigned otherwise (byte, word, cardinal, char, boolean, enum).
   static bool isSignedOrdinal(Type *T);
+  /// The values a register of ordinal type T can hold whatever the program did: those of its
+  /// host (a subrange's, an enumeration's and a Boolean's storage), not its declared range,
+  /// which an unchecked cast or a store under {$R-} can leave. Facts about a value (its range
+  /// in ValueRanges) come from here, never from getOrdinalBounds.
+  static OrdinalBounds storageBounds(Type *T);
 
   /// Converts an ordinal register value of type From to the register type of
   /// To (sign- or zero-extending by From, or truncating). No range check.
