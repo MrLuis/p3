@@ -23,6 +23,11 @@
 // RUN: not %t 20 2>&1 | FileCheck %s --check-prefix=ZERO
 // RUN: not %t 21 2>&1 | FileCheck %s --check-prefix=BOUNDS
 // RUN: not %t 22 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: not %t 23 2>&1 | FileCheck %s --check-prefix=STRING
+// RUN: not %t 24 2>&1 | FileCheck %s --check-prefix=STRING
+// RUN: not %t 25 2>&1 | FileCheck %s --check-prefix=ZERO
+// RUN: not %t 26 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not %t 27 2>&1 | FileCheck %s --check-prefix=RANGE
 // OVERFLOW: EIntOverflow
 // ZERO: EDivByZero
 // RANGE: value out of range
@@ -30,6 +35,7 @@
 // PRED: 'pred' of the first value of its type
 // CHR: 'chr' argument out of range
 // BOUNDS: array index out of bounds
+// STRING: string index out of bounds
 program semanticserrors;
 uses sysutils;
 type
@@ -48,6 +54,8 @@ var
   ch: Char;
   bytes: array[1..5] of Byte;
   mat: array[1..3, 0..4] of Integer;
+  str: AnsiString;
+  b: Byte;
 begin
   case StrToInt(ParamStr(1)) of
     1: begin c := 3000000000; WriteLn(c * c) end;              // T3
@@ -73,5 +81,10 @@ begin
     20: begin x := 7; y := 0; bytes[x] := x div y end;         // O8: the value is evaluated first
     21: begin x := 7; y := 0; mat[x, x div y] := 1 end;        // O8: each index is checked at once
     22: begin x := 7; y := 0; Inc(bytes[x], x div y) end;      // O8: Inc takes the place first
+    23: begin str := 'abc'; x := 4; ch := str[x]; WriteLn(ch) end; // S3
+    24: begin str := 'abc'; x := 0; str[x] := 'z'; WriteLn(str) end; // S3
+    25: begin str := 'abc'; x := 4; y := 0; str[x] := Chr(x div y) end; // S3: the value first
+    26: begin x := 300; checked b := x end; WriteLn(b) end;    // C1: a number that does not fit
+    27: begin x := 300; checked t := x end; WriteLn(t) end; // C1: a subrange keeps its range error
   end;
 end.
