@@ -458,6 +458,8 @@ std::string objectFlags(const CompilerOptions &O) {
   static const char *const Modes[] = {"iso", "tp", "objfpc"};
   static const char *const Safes[] = {"standard", "checked", "verified"};
   std::string F = "p3 " P3_VERSION_STRING;
+  // (the version string does not change with the code generation of a rebuilt compiler)
+  F += ";compiler=" + compilerHash();
   F += ";mode=" + std::string(Modes[static_cast<int>(O.Mode)]);
   F += ";safe=" + std::string(Safes[static_cast<int>(O.Safe)]);
   F += ";O=" + std::to_string(O.OptLevel) + "," + std::to_string(O.SizeLevel);

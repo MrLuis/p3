@@ -1743,7 +1743,7 @@ end;
 {$I version.inc}
 
 var
-  runtimeIRHashText: string;
+  runtimeIRHashText, compilerHashText: string;
 
 { A hash of the runtime's IR, which an optimized unit gets inlined from (read
   once): the compiler's version string does not change with it. }
@@ -1762,6 +1762,23 @@ begin
   runtimeIRHash := runtimeIRHashText;
 end;
 
+{ A hash of this compiler's bytes (read once): the version string does not
+  change with the code generation of a rebuilt compiler. }
+function compilerHash: string;
+var
+  data: PCharArray;
+  len: int64;
+begin
+  if compilerHashText = '' then
+  begin
+    if readWhole(sysExecutablePath, data, len) then
+      compilerHashText := hex16(fnvBytes(data, len, fnvSeed))
+    else
+      compilerHashText := 'unreadable';
+  end;
+  compilerHash := compilerHashText;
+end;
+
 { Everything but the sources that decides what an object is: the compiler,
   the language, the target and the code generation options. }
 function ifObjectFlags: string;
@@ -1770,6 +1787,7 @@ var
   i: longint;
 begin
   r := 'p3 ' + p3Version;
+  r := r + ';compiler=' + compilerHash;
   case mode of
     lmISO: r := r + ';mode=iso';
     lmTP: r := r + ';mode=tp';

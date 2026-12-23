@@ -220,6 +220,8 @@ config.substitutions.append(("%lsp-apply", '"%s" "%s"' % (
 config.substitutions.append(("%lsp-server", p3_lsp_under_test.replace("\\", "/")))
 if os.path.exists(p3_lsp_under_test) or os.path.exists(p3_lsp_under_test + ".exe"):
     config.available_features.add("lsp")
+# %p3-exe: the compiler's own path (before %p3, a prefix of it), for a test that copies it.
+config.substitutions.insert(0, ("%p3-exe", p3_under_test))
 config.substitutions.append(("%p3-project", p3_under_test + " -fdiagnostics-color=never"))
 config.substitutions.append(("%p3", p3_under_test + " -fdiagnostics-color=never --no-project"))
 # The tools and runtime p3 uses, if set.
