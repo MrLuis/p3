@@ -108,6 +108,10 @@ var
   { check allows a value of an untyped parameter (checkAllowingUntyped) }
   allowUntyped: boolean;
   activeFors: TPtrList;       { of PNode (nkFor, nkForIn), innermost last }
+  { the variables that enclosing for x in V loops go through, and whether the
+    statement being checked is followed by a Break or an Exit }
+  activeIters: TPtrList;      { of PDecl }
+  nextLeaves: boolean;
   loopDepth: longint;
   pendingPointers: TPtrList;  { of PPendingPointer }
   spanDecls: TPtrList;        { of PSpanDecl: TSpan<T> / TReadOnlySpan<T> }
@@ -15604,6 +15608,30 @@ begin
   end;
 end;
 
+{ A variable that a for x in V loop is going through, changed in its body
+  (assigned, or a var argument such as SetLength's): the loop holds the array
+  as it was when it began, which this may free. Leaving the loop at once
+  (Break, Exit) is the safe way to do it. }
+procedure warnIterated(target: PNode);
+var
+  i: longint;
+  t: PNode;
+begin
+  t := target;
+  while t^.kind = nkParen do
+    t := t^.inner;
+  if (t^.kind <> nkNameRef) or (t^.refDecl = nil) or nextLeaves then
+    exit;
+  for i := 0 to activeIters.count - 1 do
+    if PDecl(listGet(activeIters, i)) = t^.refDecl then
+    begin
+      warnUnsafe(t^.b, '''' + nameStr(t^.ref.spelling) +
+                 ''' may change while a ''for ... in'' loop goes through it',
+                 nodeRange(t));
+      exit;
+    end;
+end;
+
 { Reports an assignment to the control variable of an enclosing for
   statement; true if one was reported. }
 function checkNotForControlVar(target: PNode): boolean;
@@ -15613,6 +15641,7 @@ var
 begin
   if (target^.kind <> nkNameRef) or (target^.refDecl = nil) then
     exit(false);
+  warnIterated(target);
   for i := 0 to activeFors.count - 1 do
   begin
     f := PNode(listGet(activeFors, i));
@@ -17109,6 +17138,8 @@ begin
   safeLevel := safe;
   bufInit(msg);
   listInit(activeFors);
+  listInit(activeIters);
+  nextLeaves := false;
   listInit(pendingPointers);
   listInit(spanDecls);
   listInit(containers);

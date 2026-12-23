@@ -62,12 +62,30 @@ void Checker::checkCondition(Expr *Cond, llvm::StringRef Keyword){
 }
 
 
+/// A variable that a `for x in V` loop is going through, changed in its body
+/// (assigned, or a var argument such as SetLength's): the loop holds the array
+/// as it was when it began, which this may free. Leaving the loop at once
+/// (Break, Exit) is the safe way to do it.
+void Checker::warnIterated(Expr *Target){
+  while (auto *P = llvm::dyn_cast<ParenExpr>(Target))
+    Target = P->getInner();
+  auto *N = llvm::dyn_cast<NameRefExpr>(Target);
+  if (N && N->getDecl() && !NextLeaves &&
+      llvm::is_contained(ActiveIters, N->getDecl()))
+    warnUnsafe(N->getBeginLoc(),
+               "'" + N->getName().Spelling +
+                   "' may change while a 'for ... in' loop goes through it",
+               {N->getRange()});
+}
+
+
 /// Reports an assignment (or read / var argument) to the control variable
 /// of an enclosing for statement. Returns true if one was reported.
 bool Checker::checkNotForControlVar(Expr *Target){
   auto *N = llvm::dyn_cast<NameRefExpr>(Target);
   if (!N || !N->getDecl())
     return false;
+  warnIterated(Target);
   for (const ActiveFor &F : ActiveFors) {
     if (F.Var != N->getDecl())
       continue;
@@ -154,13 +172,20 @@ void Checker::visitSequence(const void *Seq, llvm::ArrayRef<Stmt *> Body){
   Containers.push_back(Seq);
   std::unique_ptr<Scope> Declared; // of the variables declared in it
   Scope *SavedScope = Cur;
-  for (Stmt *Child : Body) {
+  auto Leaves = [](Stmt *S) { // Break or Exit
+    auto *P = llvm::dyn_cast<ProcCallStmt>(S);
+    return P && (P->getCallee().Name == "break" || P->getCallee().Name == "exit");
+  };
+  bool SavedLeaves = NextLeaves;
+  for (size_t K = 0; K < Body.size(); ++K) {
     if (Diags.shouldStop())
       break;
     DirectSequence = Seq;
     SeqScope = &Declared;
-    visitStmt(Child);
+    NextLeaves = K + 1 < Body.size() && Leaves(Body[K + 1]);
+    visitStmt(Body[K]);
   }
+  NextLeaves = SavedLeaves;
   DirectSequence = nullptr;
   SeqScope = nullptr;
   if (Declared)
@@ -676,10 +701,18 @@ void Checker::visitProcCallStmtBody(ProcCallStmt *S){
     }
     case BuiltinKind::Inc: case BuiltinKind::Dec:
       return checkIncDec(S);
-    case BuiltinKind::Delete: case BuiltinKind::Insert:
-      return checkDeleteInsert(S, BD->getBuiltinKind() == BuiltinKind::Insert);
+    case BuiltinKind::Delete: case BuiltinKind::Insert: {
+      bool IsInsert = BD->getBuiltinKind() == BuiltinKind::Insert;
+      checkDeleteInsert(S, IsInsert);
+      if (S->getArgs().size() > (IsInsert ? 1u : 0u)) // (the arguments are checked)
+        warnIterated(S->getArgs()[IsInsert ? 1 : 0]);
+      return;
+    }
     case BuiltinKind::SetLength:
-      return checkSetLength(S);
+      checkSetLength(S);
+      if (!S->getArgs().empty())
+        warnIterated(S->getArgs()[0]);
+      return;
     case BuiltinKind::Pack: case BuiltinKind::Unpack:
       return checkPackUnpack(S, BD->getBuiltinKind() == BuiltinKind::Pack);
     case BuiltinKind::GetMem: case BuiltinKind::FreeMem:
@@ -1634,13 +1667,26 @@ void Checker::visitForInStmt(ForInStmt *S){
 
   if (Usable)
     ActiveFors.push_back({VarRef->getDecl(), S->getBeginLoc()});
+  Decl *Gone = nullptr; // (the variable the loop goes through, if it is one)
+  if (Kind == ForInStmt::DynArray || Kind == ForInStmt::AnsiString ||
+      Kind == ForInStmt::Enumerator)
+    if (auto *CN = llvm::dyn_cast<NameRefExpr>(C))
+      if (llvm::isa_and_nonnull<VarDecl>(CN->getDecl()))
+        Gone = CN->getDecl();
+  if (Gone)
+    ActiveIters.push_back(Gone);
   OwnedState Before = ownedGet();
   OwnedLoop Loop;
   ownedLoopBegin(Loop);
   ++LoopDepth;
+  bool SavedLeaves = NextLeaves;
+  NextLeaves = false;
   visitStmt(S->getBody());
+  NextLeaves = SavedLeaves;
   --LoopDepth;
   ownedLoopEnd(Loop, Before);
+  if (Gone)
+    ActiveIters.pop_back();
   if (Usable)
     ActiveFors.pop_back();
   Cur = OuterScope;

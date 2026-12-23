@@ -4430,18 +4430,31 @@ procedure visitSequence(seq: pointer; const body: TPtrList);
 var
   i: longint;
   declared, savedScope: PScope; { declared: of the variables declared in it }
+  savedLeaves: boolean;
+
+  { Break or Exit }
+  function leaves(s: PNode): boolean;
+  begin
+    leaves := (s^.kind = nkProcCall) and
+              ((nameStr(s^.callee.name) = 'break') or
+               (nameStr(s^.callee.name) = 'exit'));
+  end;
+
 begin
   listAdd(containers, seq);
   declared := nil;
   savedScope := cur;
+  savedLeaves := nextLeaves;
   for i := 0 to body.count - 1 do
   begin
     if diagShouldStop then
       break;
     directSequence := seq;
     seqScope := @declared;
+    nextLeaves := (i + 1 < body.count) and leaves(PNode(listGet(body, i + 1)));
     visitStmt(PNode(listGet(body, i)));
   end;
+  nextLeaves := savedLeaves;
   directSequence := nil;
   seqScope := nil;
   if declared <> nil then
@@ -4722,8 +4735,18 @@ begin
           end;
         end;
       bkInc, bkDec: checkIncDec(s);
-      bkDelete, bkInsert: checkDeleteInsert(s, d^.builtin = bkInsert);
-      bkSetLength: checkSetLength(s);
+      bkDelete, bkInsert:
+        begin
+          checkDeleteInsert(s, d^.builtin = bkInsert);
+          if s^.args.count > longint(d^.builtin = bkInsert) then { (checked now) }
+            warnIterated(PNode(listGet(s^.args, longint(d^.builtin = bkInsert))));
+        end;
+      bkSetLength:
+        begin
+          checkSetLength(s);
+          if s^.args.count > 0 then
+            warnIterated(PNode(listGet(s^.args, 0)));
+        end;
       bkPack, bkUnpack: checkPackUnpack(s, d^.builtin = bkPack);
       bkAssert: checkAssert(s);
       bkLoopInvariant, bkLoopDecreases:
@@ -6587,7 +6610,9 @@ var
   inScope, saved, outerScope: PScope;
   before: TOwnedState;
   loop: TOwnedLoop;
-  untyped: PDecl;
+  untyped, gone: PDecl;
+  collNode: PNode;
+  savedLeaves: boolean;
 
   function makeStep(value: PNode): PNode;
   var
@@ -6864,12 +6889,27 @@ begin
 
   if usable then
     listAdd(activeFors, s);
+  gone := nil; { (the variable the loop goes through, if it is one) }
+  collNode := s^.inColl;
+  while collNode^.kind = nkParen do
+    collNode := collNode^.inner;
+  if (s^.inKind in [fikDynArray, fikAnsiString, fikEnumerator]) and
+     (collNode^.kind = nkNameRef) and (collNode^.refDecl <> nil) and
+     (collNode^.refDecl^.kind = dkVar) then
+    gone := collNode^.refDecl;
+  if gone <> nil then
+    listAdd(activeIters, gone);
   ownedGet(before);
   ownedLoopBegin(loop);
   loopDepth := loopDepth + 1;
+  savedLeaves := nextLeaves;
+  nextLeaves := false;
   visitStmt(s^.inBody);
+  nextLeaves := savedLeaves;
   loopDepth := loopDepth - 1;
   ownedLoopEnd(loop, before);
+  if gone <> nil then
+    listPop(activeIters);
   if usable then
     listPop(activeFors);
   cur := outerScope;

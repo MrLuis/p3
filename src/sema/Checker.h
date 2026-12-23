@@ -150,6 +150,10 @@ class Checker : public StmtVisitor<Checker>,
     SourceLocation Loc;
   };
   llvm::SmallVector<ActiveFor, 4> ActiveFors;
+  /// The variables that enclosing `for x in V` loops go through (H7), and
+  /// whether the statement being checked is followed by a Break or an Exit.
+  llvm::SmallVector<Decl *, 4> ActiveIters;
+  bool NextLeaves = false;
 
   unsigned LoopDepth = 0; ///< for break / continue
 
@@ -1584,6 +1588,7 @@ class Checker : public StmtVisitor<Checker>,
   /// Reports an assignment (or read / var argument) to the control variable
   /// of an enclosing for statement. Returns true if one was reported.
   bool checkNotForControlVar(Expr *Target);
+  void warnIterated(Expr *Target);
 
   /// The order of label value V of a selector of type SelTy: qword's
   /// values compare unsigned.
