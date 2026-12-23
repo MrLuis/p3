@@ -114,6 +114,48 @@ bool isAnswer(llvm::StringRef L) {
   return L == "sat" || L == "unsat" || L == "unknown";
 }
 
+/// The bits of a number as a literal of the reply: "#b0101", "#x1f".
+bool bitsOf(const std::string &Lit, uint64_t &V, unsigned &Width) {
+  V = 0;
+  if (Lit.size() > 2 && Lit.compare(0, 2, "#b") == 0) {
+    Width = static_cast<unsigned>(Lit.size() - 2);
+    for (size_t I = 2; I < Lit.size(); ++I)
+      V = V * 2 + static_cast<uint64_t>(Lit[I] - '0');
+    return Width <= 64;
+  }
+  if (Lit.size() > 2 && Lit.compare(0, 2, "#x") == 0) {
+    Width = static_cast<unsigned>(4 * (Lit.size() - 2));
+    for (size_t I = 2; I < Lit.size(); ++I) {
+      char C = Lit[I];
+      V = V * 16 + static_cast<uint64_t>(C <= '9' ? C - '0' : (C | 32) - 'a' + 10);
+    }
+    return Width <= 64;
+  }
+  return false;
+}
+
+/// (fp sign exponent mantissa) of a Double, as its bits: "0x3FF8000000000000"
+/// (a decimal text could differ between the two compilers; the zeros, the
+/// infinities and NaNs are named).
+std::string doubleText(const std::string &Sign, const std::string &Exp,
+                       const std::string &Mant) {
+  uint64_t S, E, M;
+  unsigned WS, WE, WM;
+  if (!bitsOf(Sign, S, WS) || !bitsOf(Exp, E, WE) || !bitsOf(Mant, M, WM) ||
+      WE != 11 || WM != 52)
+    return "?";
+  if (E == 2047)
+    return M ? "NaN" : (S ? "-Infinity" : "Infinity");
+  uint64_t Bits = (S << 63) | (E << 52) | M;
+  if (!(Bits << 1))
+    return S ? "-0.0" : "0.0";
+  static const char Digits[] = "0123456789ABCDEF";
+  std::string Text = "0x";
+  for (int I = 15; I >= 0; --I)
+    Text += Digits[(Bits >> (4 * I)) & 15];
+  return Text;
+}
+
 /// The values in the reply to (get-value ...): "((a 1) (b (- 2)))".
 std::map<std::string, std::string> values(llvm::StringRef Text) {
   std::vector<std::string> Tokens;
@@ -144,6 +186,14 @@ std::map<std::string, std::string> values(llvm::StringRef Text) {
       Out[Name] = Tokens[I + 2];
     else if (I + 4 < Tokens.size() && Tokens[I + 3] == "-")
       Out[Name] = "-" + Tokens[I + 4];
+    else if (I + 7 < Tokens.size() && Tokens[I + 3] == "fp")
+      Out[Name] = doubleText(Tokens[I + 4], Tokens[I + 5], Tokens[I + 6]);
+    else if (I + 4 < Tokens.size() && Tokens[I + 3] == "_")
+      Out[Name] = Tokens[I + 4] == "+zero"  ? "0.0"
+                  : Tokens[I + 4] == "-zero" ? "-0.0"
+                  : Tokens[I + 4] == "+oo"   ? "Infinity"
+                  : Tokens[I + 4] == "-oo"   ? "-Infinity"
+                                             : "NaN";
   }
   return Out;
 }

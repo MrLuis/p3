@@ -317,6 +317,74 @@ begin
   modelScript := s;
 end;
 
+{ The bits of a number as a literal of the reply: "#b0101", "#x1f". }
+function bitsOf(const lit: string; var v: int64; var width: longint): boolean;
+var
+  i, c: longint;
+begin
+  v := 0;
+  width := 0;
+  bitsOf := false;
+  if (length(lit) <= 2) or (lit[1] <> '#') then
+    exit;
+  if lit[2] = 'b' then
+  begin
+    width := length(lit) - 2;
+    for i := 3 to length(lit) do
+      v := (v shl 1) or (ord(lit[i]) - ord('0'));
+    bitsOf := width <= 64;
+  end
+  else if lit[2] = 'x' then
+  begin
+    width := 4 * (length(lit) - 2);
+    for i := 3 to length(lit) do
+    begin
+      c := ord(lit[i]);
+      if c <= ord('9') then
+        c := c - ord('0')
+      else
+        c := (c or 32) - ord('a') + 10;
+      v := (v shl 4) or c;
+    end;
+    bitsOf := width <= 64;
+  end;
+end;
+
+{ (fp sign exponent mantissa) of a Double, as its bits: "0x3FF8000000000000"
+  (a decimal text could differ between the two compilers; the zeros, the
+  infinities and NaNs are named). }
+function doubleText(const sign, exp, mant: string): string;
+const
+  digits = '0123456789ABCDEF';
+var
+  sv, ev, mv, bits: int64;
+  sw, ew, mw, i: longint;
+  text: string;
+begin
+  if not (bitsOf(sign, sv, sw) and bitsOf(exp, ev, ew) and bitsOf(mant, mv, mw)) or
+     (ew <> 11) or (mw <> 52) then
+    exit('?');
+  if ev = 2047 then
+  begin
+    if mv <> 0 then
+      exit('NaN');
+    if sv <> 0 then
+      exit('-Infinity');
+    exit('Infinity');
+  end;
+  bits := (sv shl 63) or (ev shl 52) or mv;
+  if (bits shl 1) = 0 then
+  begin
+    if sv <> 0 then
+      exit('-0.0');
+    exit('0.0');
+  end;
+  text := '0x';
+  for i := 15 downto 0 do
+    text := text + digits[((bits shr (4 * i)) and 15) + 1];
+  doubleText := text;
+end;
+
 { The value of constant in the reply to (get-value ...): "((a 1) (b (- 2)))";
   '' if it is not there. }
 function valueIn(const reply, constant: string): string;
@@ -354,7 +422,23 @@ begin
       if strAt(tokens, i + 2) <> '(' then
         valueIn := strAt(tokens, i + 2)
       else if (i + 4 < tokens.count) and (strAt(tokens, i + 3) = '-') then
-        valueIn := '-' + strAt(tokens, i + 4);
+        valueIn := '-' + strAt(tokens, i + 4)
+      else if (i + 7 < tokens.count) and (strAt(tokens, i + 3) = 'fp') then
+        valueIn := doubleText(strAt(tokens, i + 4), strAt(tokens, i + 5),
+                              strAt(tokens, i + 6))
+      else if (i + 4 < tokens.count) and (strAt(tokens, i + 3) = '_') then
+      begin
+        if strAt(tokens, i + 4) = '+zero' then
+          valueIn := '0.0'
+        else if strAt(tokens, i + 4) = '-zero' then
+          valueIn := '-0.0'
+        else if strAt(tokens, i + 4) = '+oo' then
+          valueIn := 'Infinity'
+        else if strAt(tokens, i + 4) = '-oo' then
+          valueIn := '-Infinity'
+        else
+          valueIn := 'NaN';
+      end;
     end;
 end;
 

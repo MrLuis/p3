@@ -40,7 +40,7 @@ A routine without `requires` is checked for every value of its parameters, so
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
 [records and strings](#records-and-strings) of them; `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
-`xor`, `not`, `shl` and `shr` of integers, and typecasts between integer types
+`xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr` and `Sqrt`; not `Single`), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
 `ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
 `repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is
