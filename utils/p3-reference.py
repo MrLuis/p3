@@ -1797,6 +1797,7 @@ def main():
                     f.write(r[3] + "\n")
                 if r[0] == "differ":
                     print("differ", name + ".pas")
+                    print("   " + r[3].replace("\n", "\n   ")[:1500])  # (what differs, for a log)
     print("%d programs: %s" % (args.count, ", ".join("%d %s" % (v, k) for k, v in sorted(counts.items()))))
     print("how the programs that both could run ended: " + ", ".join(
         "%d %s" % (v, k) for k, v in sorted(ends.items())))
