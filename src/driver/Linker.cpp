@@ -40,7 +40,12 @@ std::string p3::selfExecutable() {
 
 std::string p3::compilerHash() {
   static const std::string H = [] {
-    auto B = llvm::MemoryBuffer::getFile(selfExecutable());
+    // (a name for the build, to give two compilers the same one on purpose)
+    std::string Id;
+    if (auto Env = llvm::sys::Process::GetEnv("P3_COMPILER_ID"); Env && !Env->empty())
+      Id = *Env;
+    auto B = Id.empty() ? llvm::MemoryBuffer::getFile(selfExecutable())
+                        : llvm::MemoryBuffer::getMemBufferCopy(Id);
     if (!B)
       return std::string("unreadable");
     uint64_t V = 14695981039346656037ull; // FNV-1a, as the interface files' hash

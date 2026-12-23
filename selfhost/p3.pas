@@ -1768,10 +1768,13 @@ function compilerHash: string;
 var
   data: PCharArray;
   len: int64;
+  id: string;
 begin
   if compilerHashText = '' then
   begin
-    if readWhole(sysExecutablePath, data, len) then
+    if sysGetEnv('P3_COMPILER_ID', id) and (id <> '') then
+      compilerHashText := hex16(fnvString(id, fnvSeed))
+    else if readWhole(sysExecutablePath, data, len) then
       compilerHashText := hex16(fnvBytes(data, len, fnvSeed))
     else
       compilerHashText := 'unreadable';
