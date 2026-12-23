@@ -18,6 +18,11 @@
 // RUN: not %t 15 2>&1 | FileCheck %s --check-prefix=SUCC
 // RUN: not %t 16 2>&1 | FileCheck %s --check-prefix=PRED
 // RUN: not %t 17 2>&1 | FileCheck %s --check-prefix=CHR
+// RUN: not %t 18 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: not %t 19 2>&1 | FileCheck %s --check-prefix=RANGE
+// RUN: not %t 20 2>&1 | FileCheck %s --check-prefix=ZERO
+// RUN: not %t 21 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: not %t 22 2>&1 | FileCheck %s --check-prefix=BOUNDS
 // OVERFLOW: EIntOverflow
 // ZERO: EDivByZero
 // RANGE: value out of range
@@ -41,6 +46,8 @@ var
   wd: Wide;
   col: Color;
   ch: Char;
+  bytes: array[1..5] of Byte;
+  mat: array[1..3, 0..4] of Integer;
 begin
   case StrToInt(ParamStr(1)) of
     1: begin c := 3000000000; WriteLn(c * c) end;              // T3
@@ -61,5 +68,10 @@ begin
     15: begin col := blue; col := Succ(col); WriteLn(Ord(col)) end; // O7
     16: begin ch := #0; ch := Pred(ch); WriteLn(Ord(ch)) end;   // O7
     17: begin x := 256; ch := Chr(x); WriteLn(Ord(ch)) end;     // O7
+    18: begin x := 7; bytes[x] := 1; WriteLn(bytes[1]) end;     // O8
+    19: begin x := 7; bytes[x] := 300 end;                     // O8: the value is checked first
+    20: begin x := 7; y := 0; bytes[x] := x div y end;         // O8: the value is evaluated first
+    21: begin x := 7; y := 0; mat[x, x div y] := 1 end;        // O8: each index is checked at once
+    22: begin x := 7; y := 0; Inc(bytes[x], x div y) end;      // O8: Inc takes the place first
   end;
 end.
