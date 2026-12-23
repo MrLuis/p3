@@ -1684,7 +1684,7 @@ def one(args, i):
         out, end, rules = interpret(src)
     except Outside as e:
         return ("outside", i, src, str(e))
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         res = {}
         # (the same compiler with check elision off must give the same: elision is a speed-up)
         for tag, comp in (("p3", args.p3), ("self", args.self_),

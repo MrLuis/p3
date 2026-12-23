@@ -274,7 +274,7 @@ def one(args, i):
     by = {rt.name: rt for rt in rts}
     findings = []
     stats = {"proved": 0, "failed": 0, "unknown": 0, "runs": 0, "replays": 0}
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         path = os.path.join(tmp, "vr.pas")
         with open(path, "w") as f:
             f.write(src)
