@@ -5771,6 +5771,32 @@ begin
     end;
 end;
 
+{ e may be set here: if it is a function's result or part of it, the function
+  assigns its result. }
+procedure noteResultAssigned(e: PNode);
+begin
+  while e <> nil do
+    case e^.kind of
+      nkParen: e := e^.inner;
+      nkField, nkIndex: e := e^.base;
+      nkNameRef:
+        begin
+          if (e^.refDecl <> nil) and (e^.refDecl^.kind = dkVar) then
+          begin
+            if e^.refDecl^.varKind = vkResult then
+              e^.refDecl^.owner^.resultAssigned := true;
+            exit;
+          end;
+          { (a field named inside "with Result do") }
+          if e^.refWith = nil then
+            exit;
+          e := e^.refWith^.rec;
+        end;
+    else
+      exit;
+    end;
+end;
+
 function checkModifiable(e: PNode): boolean;
 var
   v: PDecl;
@@ -5778,6 +5804,7 @@ var
   roType: PType;
   roField: TIdent;
 begin
+  noteResultAssigned(e);
   roType := readonlyFieldTarget(e, roField);
   if roType <> nil then
   begin

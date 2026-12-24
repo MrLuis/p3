@@ -641,6 +641,9 @@ class Checker : public StmtVisitor<Checker>,
 
   /// Reports a change to a `const` parameter. Returns false if reported.
   bool checkModifiable(Expr *E);
+  /// E may be set here: if it is a function's result or part of it, the
+  /// function assigns its result.
+  void noteResultAssigned(Expr *E);
   /// readonly records (SH6): where a field may be set, and what sets one.
   bool inConstructorOf(RecordType *RT) const;
   RecordType *readonlyFieldTarget(Expr *E, Identifier &Field);
