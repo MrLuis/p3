@@ -2226,12 +2226,29 @@ void Checker::checkRoutineBody(RoutineDecl *R){
 }
 
 
+/// `nothing` in a modifies clause: the word, unless something is called that.
+bool Checker::isNothing(Expr *E) const{
+  auto *N = llvm::dyn_cast<NameRefExpr>(E);
+  return N && N->getName().Name == "nothing" && !Cur->lookup("nothing");
+}
+
+
 /// The `requires` (or `ensures`) clauses of R: Boolean, and calling nothing
 /// that writes to its arguments.
 void Checker::checkContracts(RoutineDecl *R, bool Ensures){
   for (const RoutineDecl::Contract &C : R->getContracts()) {
     if (C.Ensures != Ensures)
       continue;
+    if (C.Modifies && isNothing(C.Cond)) { // (it stays without a declaration)
+      for (const RoutineDecl::Contract &Other : R->getContracts())
+        if (Other.Modifies && Other.Cond != C.Cond) {
+          Diags.error(C.Cond->getBeginLoc(),
+                      "'modifies nothing' cannot name anything else",
+                      {C.Cond->getRange()});
+          break;
+        }
+      continue;
+    }
     InContract = true;
     Type *T = check(C.Cond);
     InContract = false;

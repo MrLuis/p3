@@ -15550,11 +15550,18 @@ begin
   curRoutine := savedRoutine;
 end;
 
+{ nothing in a modifies clause: the word, unless something is called that. }
+function isNothing(e: PNode): boolean;
+begin
+  isNothing := (e^.kind = nkNameRef) and nameEquals(e^.ref.name, 'nothing') and
+               (scopeFind(cur, e^.ref.name) = nil);
+end;
+
 { The requires (or ensures) clauses of r: Boolean, and calling nothing that
   writes to its arguments. }
 procedure checkContracts(r: PDecl; isEnsures: boolean);
 var
-  i: longint;
+  i, j: longint;
   c: PContract;
   t: PType;
   v: PDecl;
@@ -15565,6 +15572,17 @@ begin
     c := PContract(listGet(r^.contracts, i));
     if c^.isEnsures <> isEnsures then
       continue;
+    if c^.isModifies and isNothing(c^.cond) then { (it stays without a declaration) }
+    begin
+      for j := 0 to r^.contracts.count - 1 do
+        if PContract(listGet(r^.contracts, j))^.isModifies and (j <> i) then
+        begin
+          ms('''modifies nothing'' cannot name anything else');
+          errR(c^.cond^.b, nodeRange(c^.cond));
+          break;
+        end;
+      continue;
+    end;
     inContract := true;
     t := check(c^.cond);
     inContract := false;

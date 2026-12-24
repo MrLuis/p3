@@ -81,6 +81,7 @@ used in an `ensures`.
 | `Result` | the function's result, in `ensures` |
 | `old(x)` | the value `x` had at the start, in `ensures`: a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
 | `modifies a, b` | the variables outside the routine that it changes: not checked at run time; [`p3 verify`](verification.md) checks and uses it |
+| `modifies nothing` | it changes no variable outside the routine (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
 | Locals | not visible: a contract is about what a caller can see |
 | Failure | `EAssertionFailed` in `objfpc`, a runtime error in `tp` |
 
