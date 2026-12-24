@@ -191,6 +191,12 @@ static cl::opt<bool> NoDeprecated(
              "library, unimplemented) declarations"),
     cl::cat(P3Category));
 
+static cl::opt<bool> NoOwnedBackref(
+    "Wno-owned-backref",
+    cl::desc("Do not warn about an owned field named like a back pointer "
+             "(Parent, Owner, Prev ...)"),
+    cl::cat(P3Category));
+
 static cl::opt<bool>
     NoUnusedVariable("Wno-unused-variable",
                      cl::desc("Do not warn about unused variables"),
@@ -576,6 +582,7 @@ int main(int argc, char **argv) {
                                                        ZeroInitOff.getPosition());
   Opts.WarnUnusedVariables = !NoUnusedVariable;
   Opts.WarnDeprecated = !NoDeprecated;
+  Opts.WarnOwnedBackref = !NoOwnedBackref;
   if (WUnsafe || NoWUnsafe)
     Opts.WarnUnsafe = !NoWUnsafe || (WUnsafe && WUnsafe.getPosition() >
                                                     NoWUnsafe.getPosition());

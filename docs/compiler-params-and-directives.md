@@ -284,6 +284,7 @@ command line's: see "The project file" in the [README](../README.md).
 
 - `--Werror` — treat warnings as errors (off by default)
 - `--Wno-deprecated` — do not warn about uses of deprecated declarations
+- `--Wno-owned-backref` — do not warn about an owned class field named `Parent`, `Owner`, `Prev`, `Previous`, `Back`, `Container` or `Outer` (an owner that points back at what owns it makes a cycle; make it a plain reference)
 - `--Wno-unused-variable` — do not warn about unused variables
 - `--fdiagnostics-color=<auto|always|never>` — colorize diagnostics (default: `auto`)
 - `-d <name>` — define a symbol for conditional compilation (`{$IFDEF}`)

@@ -2883,6 +2883,23 @@ void Checker::checkOwnedFieldType(FieldDecl *F, bool InRecord){
                     "array of one, not " +
                     quoted(F->getType()),
                 {F->getName().getRange()});
+  else if (!InRecord && Diags.isWarningEnabled("owned-backref")) {
+    // An owner that points back at what owns it makes a cycle: freeing either
+    // frees the other twice (H8). Only the names that say it are caught.
+    static const char *const Back[] = {"parent",    "owner", "prev",
+                                       "previous",  "back",  "container",
+                                       "outer"};
+    for (const char *N : Back)
+      if (F->getName().Name == N) {
+        Diags.warning("owned-backref", F->getName().Loc,
+                      "owned field '" + F->getName().Spelling +
+                          "' looks like a pointer back to its owner; an "
+                          "owned back pointer makes a cycle (freeing it "
+                          "frees the owner twice): make it a plain reference",
+                      {F->getName().getRange()});
+        break;
+      }
+  }
 }
 
 

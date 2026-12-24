@@ -681,6 +681,8 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-Wno-unused-variable");
   if (!O.WarnDeprecated)
     A.push_back("-Wno-deprecated");
+  if (!O.WarnOwnedBackref)
+    A.push_back("-Wno-owned-backref");
   if (O.WarnUnsafe)
     A.push_back(*O.WarnUnsafe ? "--Wunsafe" : "--Wno-unsafe");
   if (!O.ProfileInstrGenerate.empty())
@@ -833,6 +835,8 @@ void Driver::configure() {
     Diags.disableWarning("unused-variable");
   if (!Opts.WarnDeprecated)
     Diags.disableWarning("deprecated");
+  if (!Opts.WarnOwnedBackref)
+    Diags.disableWarning("owned-backref");
   bool EnableUnsafeWarn =
       Opts.WarnUnsafe.value_or(Opts.Safe == SafeLevel::Checked);
   if (EnableUnsafeWarn)
