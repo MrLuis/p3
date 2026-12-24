@@ -59,7 +59,7 @@
 ; RUN: %t.dir/leaks 2>&1 | FileCheck --check-prefix=LKS %s
 ; LKS: done
 ; LKS-NEXT: p3: memory leak: 3 blocks, {{[0-9]+}} bytes not freed
-; LKS-NEXT: p3:   block #{{[0-9]+}}: 16 bytes
+; LKS-NEXT: p3:   block #{{[0-9]+}}: 24 bytes
 ; LKS: p3:   block #{{[0-9]+}}: 100 bytes
 ; LKS: p3:   block #{{[0-9]+}}: 300 bytes
 ; RUN: %p3 --mode=objfpc %t.dir/fine.pas -o %t.dir/fine
