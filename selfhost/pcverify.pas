@@ -1761,17 +1761,28 @@ begin
   freeSubtree('(ite ' + current(r^.liveVar) + ' ' + intToStr(idOf(d)) + ' 0)');
 end;
 
-{ a.F := b, a.F := nil for an owned field F of an object variable (G2). }
+{ a.F := b, a.F := nil, a.F := move b.G for an owned field F of an object
+  variable (G2). }
 function assignOwned(s: PNode): boolean;
 var
-  tgt, val: PNode;
-  f, owner, held: PDecl;
-  ownerR: PRecordVars;
-  k, slot: longint;
-  old, newCode, same, cur_, hit, whom: string;
+  tgt, val, moved: PNode;
+  f, fromF, owner, held, from, o: PDecl;
+  k, slot, fromSlot, step: longint;
+  old, newCode, same, cur_, hit, name: string;
   up: TPtrList;
-  step: longint;
-  o: PDecl;
+
+  function slotOf(d, fd: PDecl): longint;
+  var
+    r: PRecordVars;
+    j: longint;
+  begin
+    slotOf := -1;
+    r := fields(d, s^.b);
+    for j := 0 to typeFieldCount(d^.varType) - 1 do
+      if typeFieldAt(d^.varType, j) = fd then
+        slotOf := fieldIndex(r, j);
+  end;
+
 begin
   assignOwned := false;
   tgt := s^.target;
@@ -1787,8 +1798,31 @@ begin
   val := s^.value;
   while val^.kind = nkParen do
     val := val^.inner;
+  { move b.G: the place is left nil, the object has no owner }
+  moved := nil;
+  if val^.kind = nkMove then
+  begin
+    moved := val^.inner;
+    while moved^.kind = nkParen do
+      moved := moved^.inner;
+    val := moved;
+  end;
   held := nil;
-  if val^.kind <> nkNil then
+  from := nil;
+  fromF := nil;
+  if moved <> nil then
+  begin { (move of a variable needs an owned one: not followed) }
+    if moved^.kind = nkField then
+      fromF := moved^.fieldDecl;
+    if (fromF <> nil) and ownedSlot(fromF) and (fromF^.fieldType = f^.fieldType) then
+      from := objectName(moved^.base);
+    if from = nil then
+    begin
+      unsupported('moving this into an owned field', s^.b);
+      exit;
+    end;
+  end
+  else if val^.kind <> nkNil then
   begin
     held := objectName(val);
     if (held = nil) or (held^.varType <> f^.fieldType) then
@@ -1797,7 +1831,7 @@ begin
       exit;
     end;
   end;
-  ownerR := fields(owner, s^.b);
+  fields(owner, s^.b);
   if failed then
     exit;
   if held <> nil then
@@ -1814,48 +1848,68 @@ begin
     listAdd(ownable, held);
     derefCheck(held, s^.b);
   end;
+  if from <> nil then
+  begin
+    fields(from, s^.b);
+    if failed then
+      exit;
+    derefCheck(from, s^.b);
+  end;
   derefCheck(owner, tgt^.b);
   if failed then
     exit;
-  slot := -1;
-  for k := 0 to typeFieldCount(owner^.varType) - 1 do
-    if typeFieldAt(owner^.varType, k) = f then
-      slot := fieldIndex(ownerR, k);
+  slot := slotOf(owner, f);
   old := current(slot);
   if held <> nil then
     newCode := intToStr(idOf(held))
   else
     newCode := '0';
-  same := app('=', old, newCode); { (the owner already holds it) }
-  if held <> nil then
-  begin
-    check(app('or', same, app('=', current(fields(held, s^.b)^.ownerVar), '0')),
-          '''' + nameStr(held^.ident.spelling) + ''' already has an owner', s^.b);
-    { a cycle: the new owned object is the owner, or above it }
-    listInit(up);
+  if from <> nil then
+  begin { the object the place holds: it has no owner, the place is nil }
+    fromSlot := slotOf(from, fromF);
+    newCode := current(fromSlot);
     for k := 0 to objList.count - 1 do
     begin
       o := PDecl(listGet(objList, k));
-      listAdd(up, newStr(current(fields(o, s^.b)^.ownerVar)));
+      assign(fields(o, s^.b)^.ownerVar,
+             '(ite (= ' + newCode + ' ' + intToStr(idOf(o)) + ') 0 ' +
+             current(fields(o, s^.b)^.ownerVar) + ')');
     end;
-    cur_ := intToStr(idOf(owner));
-    hit := 'false';
-    for step := 0 to objList.count do
-    begin
-      hit := app('or', hit, app('=', cur_, newCode));
-      cur_ := pickTerm(cur_, up, '0');
-    end;
-    check(app('or', same, app1('not', hit)),
-          '''' + nameStr(held^.ident.spelling) +
-          ''' would own itself (an ownership cycle)', s^.b);
+    assign(fromSlot, '0');
   end;
+  same := app('=', old, newCode); { (the owner already holds it) }
+  if held <> nil then
+    name := chr(39) + nameStr(held^.ident.spelling) + chr(39)
+  else
+    name := 'the object';
+  listInit(up);
+  for k := 0 to objList.count - 1 do
+  begin
+    o := PDecl(listGet(objList, k));
+    listAdd(up, newStr(current(fields(o, s^.b)^.ownerVar)));
+  end;
+  check(app('or', app('or', same, app('=', newCode, '0')),
+            app('=', pickTerm(newCode, up, '0'), '0')),
+        name + ' already has an owner', s^.b);
+  { a cycle: the new owned object is the owner, or above it }
+  cur_ := intToStr(idOf(owner));
+  hit := 'false';
+  for step := 0 to objList.count do
+  begin
+    hit := app('or', hit, app('=', cur_, newCode));
+    cur_ := pickTerm(cur_, up, '0');
+  end;
+  check(app('or', app('or', same, app('=', newCode, '0')), app1('not', hit)),
+        name + ' would own itself (an ownership cycle)', s^.b);
   { the object it held is freed, with what that one owned }
   freeSubtree('(ite ' + same + ' 0 ' + old + ')');
   assign(slot, newCode);
-  if held <> nil then
+  for k := 0 to objList.count - 1 do
   begin
-    whom := intToStr(idOf(owner));
-    assign(fields(held, s^.b)^.ownerVar, whom);
+    o := PDecl(listGet(objList, k));
+    assign(fields(o, s^.b)^.ownerVar,
+           '(ite (= ' + newCode + ' ' + intToStr(idOf(o)) + ') ' +
+           intToStr(idOf(owner)) + ' ' + current(fields(o, s^.b)^.ownerVar) + ')');
   end;
 end;
 
