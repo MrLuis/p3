@@ -1,0 +1,51 @@
+; Assigned of a routine's address: C++ p3 stopped ("expression has no address"),
+; and what p3-self made crashed. Of a procedural variable, field, element and
+; pointer to one, it still tests the value.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc -o %t/a %t/a.pas
+; RUN: %t/a | FileCheck %s
+; RUN: %p3 --mode=objfpc -O2 -o %t/a2 %t/a.pas
+; RUN: %t/a2 | FileCheck %s
+; CHECK: routine TRUE TRUE TRUE
+; CHECK-NEXT: unset FALSE FALSE FALSE FALSE
+; CHECK-NEXT: set TRUE TRUE TRUE TRUE
+;--- a.pas
+program a;
+type
+  TProc = procedure;
+  TRec = record
+    F: TProc;
+  end;
+  TC = class
+    class procedure S; static;
+  end;
+var
+  G: TProc;
+  R: TRec;
+  A: array[0..1] of TProc;
+  P: ^TProc;
+
+class procedure TC.S;
+begin
+end;
+
+procedure Hello;
+begin
+end;
+
+procedure Show(const Name: string);
+begin
+  WriteLn(Name, ' ', Assigned(G), ' ', Assigned(R.F), ' ', Assigned(A[1]), ' ',
+          Assigned(P^));
+end;
+
+begin
+  P := @R.F;
+  WriteLn('routine ', Assigned(@Hello), ' ', Assigned((@Hello)), ' ',
+          Assigned(@TC.S));
+  Show('unset');
+  G := @Hello;
+  R.F := @Hello;
+  A[1] := @Hello;
+  Show('set');
+end.
