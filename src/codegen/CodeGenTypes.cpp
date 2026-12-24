@@ -44,20 +44,21 @@ llvm::Type *CodeGenModule::pointeeMemType(PointerType *PT){
 }
 
 
-/// The layout of an object of class C: VMT pointer, then all fields.
-/// Records each field's offset; a prefix of fields has the same offsets
-/// in every descendant.
+/// The layout of an object of class C: VMT pointer, the owner word (set
+/// while an owned slot holds the object, H8), then all fields. Records each
+/// field's offset; a prefix of fields has the same offsets in every
+/// descendant.
 llvm::StructType *CodeGenModule::classLayout(ClassType *C){
   if (llvm::StructType *ST = ClassLayouts.lookup(C))
     return ST;
-  llvm::SmallVector<llvm::Type *, 8> Elems{B.getPtrTy()};
+  llvm::SmallVector<llvm::Type *, 8> Elems{B.getPtrTy(), B.getPtrTy()};
   for (FieldDecl *F : C->getAllFields())
     Elems.push_back(memType(F->getType()));
   llvm::StructType *ST = llvm::StructType::create(
       M.getContext(), Elems, ("class." + C->getDeclName()).str());
   const llvm::StructLayout *SL = DL.getStructLayout(ST);
   for (size_t I = 0; I < C->getAllFields().size(); ++I)
-    FieldOffsets[C->getAllFields()[I]] = SL->getElementOffset(I + 1);
+    FieldOffsets[C->getAllFields()[I]] = SL->getElementOffset(I + 2);
   ClassLayouts[C] = ST;
   return ST;
 }

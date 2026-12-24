@@ -6,15 +6,15 @@
 ; nested routine uses it).
 ; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/classes.pas -o - | FileCheck %s
 
-; CHECK: @vmt.ta = internal constant [8 x ptr] [ptr @__pas_tobject_vmt, ptr @.str, ptr inttoptr (i64 16 to ptr), ptr null, ptr inttoptr (i64 1 to ptr), ptr @ancestors.ta, ptr @__pas_tobject_destroy, ptr @pas.ta.v]
-; CHECK: @vmt.tb = internal constant [8 x ptr] [ptr @vmt.ta, ptr @.str.1, ptr inttoptr (i64 24 to ptr), ptr null, ptr inttoptr (i64 2 to ptr), ptr @ancestors.tb, ptr @__pas_tobject_destroy, ptr @pas.tb.v]
+; CHECK: @vmt.ta = internal constant [8 x ptr] [ptr @__pas_tobject_vmt, ptr @.str, ptr inttoptr (i64 24 to ptr), ptr null, ptr inttoptr (i64 1 to ptr), ptr @ancestors.ta, ptr @__pas_tobject_destroy, ptr @pas.ta.v]
+; CHECK: @vmt.tb = internal constant [8 x ptr] [ptr @vmt.ta, ptr @.str.1, ptr inttoptr (i64 32 to ptr), ptr null, ptr inttoptr (i64 2 to ptr), ptr @ancestors.tb, ptr @__pas_tobject_destroy, ptr @pas.tb.v]
 ; CHECK: @__pas_tobject_vmt = external constant [7 x ptr]
 ; CHECK: @.str = private unnamed_addr constant [3 x i8] c"\02TA"
 
-; TB.Create: TObject's constructor does nothing; the object is 24 bytes
-; (VMT pointer, X, padding, Y).
+; TB.Create: TObject's constructor does nothing; the object is 32 bytes
+; (VMT pointer, the owner word, X, padding, Y).
 ; CHECK-LABEL: define i32 @main(
-; CHECK:      %obj = call ptr @__pas_new(i64 24)
+; CHECK:      %obj = call ptr @__pas_new(i64 32)
 ; CHECK-NEXT: store ptr @vmt.tb, ptr %obj, align 8
 ; A virtual call (checked for nil): slot 1 is at index 7 of the VMT.
 ; CHECK:      %vmt = load ptr, ptr %a, align 8
@@ -34,7 +34,7 @@
 ; CHECK-LABEL: define internal void @pas.ta.v(ptr %link, ptr %self, i32 %n)
 ; CHECK:      %self.addr = alloca ptr, align 8
 ; CHECK:      store ptr %self, ptr %self.addr, align 8
-; CHECK:      %x = getelementptr inbounds i8, ptr %self2, i64 8
+; CHECK:      %x = getelementptr inbounds i8, ptr %self2, i64 16
 
 ; inherited V(N + 1): a static call.
 ; CHECK-LABEL: define internal void @pas.tb.v(ptr %link, ptr %self, i32 %n)
@@ -56,4 +56,4 @@
 ; DEBUG-NEXT: DW_AT_name ("TA")
 ; DEBUG:      DW_TAG_member
 ; DEBUG-NEXT: DW_AT_name ("X")
-; DEBUG:      DW_AT_data_member_location (0x08)
+; DEBUG:      DW_AT_data_member_location (0x10)

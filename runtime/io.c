@@ -1398,7 +1398,7 @@ void __pas_heap_stats_debug(void) {
   __pas_freed_ancestors[0] = (void *)__pas_freed_vmt;
   __pas_freed_vmt[0] = NULL;
   __pas_freed_vmt[1] = (void *)"\014freed object";
-  __pas_freed_vmt[2] = (void *)(uintptr_t)sizeof(void *);
+  __pas_freed_vmt[2] = (void *)(uintptr_t)(2 * sizeof(void *));
   __pas_freed_vmt[3] = NULL;
   __pas_freed_vmt[4] = (void *)(uintptr_t)0;
   __pas_freed_vmt[5] = (void *)__pas_freed_ancestors;
@@ -2480,13 +2480,15 @@ static void *const iteratorstop_ancestors[2] = {
     (void *)__pas_tobject_vmt, (void *)__pas_iteratorstop_vmt};
 
 void *const __pas_tobject_vmt[7] = {
-    NULL, (void *)"\007TObject", (void *)(uintptr_t)sizeof(void *), NULL,
+    NULL, (void *)"\007TObject", (void *)(uintptr_t)(2 * sizeof(void *)), NULL,
     (void *)(uintptr_t)0, (void *)tobject_ancestors,
     (void *)(uintptr_t)__pas_tobject_destroy};
 
-/* TInterfacedObject: TObject, then FRefCount; implements IUnknown. */
+/* TInterfacedObject: TObject (the VMT pointer and the owner word), then
+ * FRefCount; implements IUnknown. */
 struct PasInterfacedObject {
   void *const *vmt;
+  void *owner;
   int32_t refcount;
 };
 const unsigned char __pas_iunknown_iid[] = "\010IUnknown";
@@ -2505,7 +2507,7 @@ void *const __pas_tinterfacedobject_vmt[7] = {
  * classes, which `shared` variables hold. */
 void *const __pas_tsharedobject_vmt[7] = {
     (void *)__pas_tobject_vmt, (void *)"\015TSharedObject",
-    (void *)(uintptr_t)sizeof(void *), NULL, (void *)(uintptr_t)1,
+    (void *)(uintptr_t)(2 * sizeof(void *)), NULL, (void *)(uintptr_t)1,
     (void *)sharedobject_ancestors,
     (void *)(uintptr_t)__pas_tobject_destroy};
 
@@ -2756,9 +2758,11 @@ _Static_assert(sizeof(jmp_buf) <= sizeof(((PasExcFrame *)0)->buf),
 /* Each thread (and each task, which saves and restores it) has its own. */
 _Thread_local PasExcFrame *__pas_exc_top;
 
-/* An Exception instance: the VMT pointer, then Message (a short string). */
+/* An Exception instance: the VMT pointer, the owner word, then Message (a
+ * short string). */
 struct PasExceptionObject {
   void *const *vmt;
+  void *owner;
   unsigned char message[256];
 };
 
@@ -2809,7 +2813,7 @@ static void unhandled(void *obj, const char *where, void *address) {
     n += snprintf(msg + n, sizeof msg - (size_t)n, " at $%016llX",
                   (unsigned long long)(uintptr_t)address);
   if (__pas_class_is(obj, __pas_exception_vmt)) {
-    const unsigned char *text = (const unsigned char *)obj + sizeof(void *);
+    const unsigned char *text = (const unsigned char *)obj + offsetof(struct PasExceptionObject, message);
     snprintf(msg + n, sizeof msg - (size_t)n, ": %.*s", text[0],
              (const char *)text + 1);
   }

@@ -7,8 +7,8 @@
 ; RUN: %p3 --mode=objfpc -O0 %t.dir/sites.pas -o %t.dir/sites
 ; RUN: env P3_HEAP_SITES=1 %t.dir/sites 2>&1 | FileCheck --check-prefix=SITES %s
 ; SITES: done
-; SITES-NEXT: p3: memory leak: 2 blocks, 40 bytes not freed
-; SITES-NEXT: p3:   block #{{[0-9]+}}: 16 bytes
+; SITES-NEXT: p3: memory leak: 2 blocks, 48 bytes not freed
+; SITES-NEXT: p3:   block #{{[0-9]+}}: 24 bytes
 ; SITES-NEXT: p3:     at pas.leaktwo+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
 ; SITES-NEXT: p3:     at main+0x{{[0-9a-f]+}} ({{[^)]+}}+0x{{[0-9a-f]+}})
 ; SITES-NEXT: p3:   block #{{[0-9]+}}: 24 bytes
@@ -29,7 +29,7 @@
 ; list says how to ask.
 ; RUN: env P3_HEAP_SITES=0 %t.dir/sites 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not="at " %s
 ; RUN: %t.dir/sites 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not="at " %s
-; OFF: p3:   block #{{[0-9]+}}: 16 bytes
+; OFF: p3:   block #{{[0-9]+}}: 24 bytes
 ; OFF-NEXT: p3:   block #{{[0-9]+}}: 24 bytes
 ; OFF-NEXT: p3:   (run with P3_HEAP_SITES=1 to see where they were allocated)
 

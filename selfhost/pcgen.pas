@@ -986,9 +986,9 @@ begin
     regType := memType(t);
 end;
 
-{ The layout of an object of class c: VMT pointer, then all fields;
-  records each field's offset (a prefix of fields has the same offsets in
-  every descendant). }
+{ The layout of an object of class c: VMT pointer, the owner word (set while
+  an owned slot holds the object, H8), then all fields; records each field's
+  offset (a prefix of fields has the same offsets in every descendant). }
 function classLayout(c: PType): PIRType;
 var
   st: PIRType;
@@ -1001,6 +1001,7 @@ begin
     exit(st);
   listInit(elems);
   listAdd(elems, irPtrT);
+  listAdd(elems, irPtrT);
   for i := 0 to c^.classAllFields.count - 1 do
   begin
     f := PDecl(listGet(c^.classAllFields, i));
@@ -1011,7 +1012,7 @@ begin
   for i := 0 to c^.classAllFields.count - 1 do
   begin
     f := PDecl(listGet(c^.classAllFields, i));
-    f^.cgOffset := irFieldOffset(st, i + 1);
+    f^.cgOffset := irFieldOffset(st, i + 2);
   end;
   mapPut(classLayouts, c^.id, st);
   classLayout := st;
