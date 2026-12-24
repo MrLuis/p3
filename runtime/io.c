@@ -2613,16 +2613,74 @@ _Thread_local PasOwnedExc *__pas_free_exc_top;
 
 PasOwnedExc *__pas_free_exc(void) { return __pas_free_exc_top; }
 
+/* The objects whose owned fields are being freed (a set of pointers, open
+ * addressing). A cycle of owned fields reaches one of them again: freeing it twice
+ * is a double free, so that is an error. */
+_Thread_local struct {
+  void **tab;
+  size_t cap, n;
+} __pas_freeing;
+
+static size_t freeing_slot(void *const *tab, size_t cap, const void *p) {
+  size_t i = (size_t)(((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull) & (cap - 1);
+  while (tab[i] && tab[i] != p)
+    i = (i + 1) & (cap - 1);
+  return i;
+}
+
+static int freeing_has(const void *p) {
+  return __pas_freeing.n && __pas_freeing.tab[freeing_slot(__pas_freeing.tab, __pas_freeing.cap, p)];
+}
+
+static void freeing_add(void *p) {
+  if ((__pas_freeing.n + 1) * 2 > __pas_freeing.cap) {
+    size_t cap = __pas_freeing.cap ? __pas_freeing.cap * 2 : 64;
+    void **tab = (void **)calloc(cap, sizeof(void *));
+    if (!tab)
+      __pas_runtime_error("out of memory");
+    for (size_t i = 0; i < __pas_freeing.cap; ++i)
+      if (__pas_freeing.tab[i])
+        tab[freeing_slot(tab, cap, __pas_freeing.tab[i])] = __pas_freeing.tab[i];
+    free(__pas_freeing.tab);
+    __pas_freeing.tab = tab;
+    __pas_freeing.cap = cap;
+  }
+  __pas_freeing.tab[freeing_slot(__pas_freeing.tab, __pas_freeing.cap, p)] = p;
+  ++__pas_freeing.n;
+}
+
+static void freeing_remove(const void *p) {
+  size_t mask = __pas_freeing.cap - 1, i = freeing_slot(__pas_freeing.tab, __pas_freeing.cap, p);
+  if (!__pas_freeing.tab[i])
+    return;
+  __pas_freeing.tab[i] = NULL;
+  --__pas_freeing.n;
+  /* move the entries after it back (no tombstones) */
+  for (size_t j = (i + 1) & mask; __pas_freeing.tab[j]; j = (j + 1) & mask) {
+    void *q = __pas_freeing.tab[j];
+    __pas_freeing.tab[j] = NULL;
+    __pas_freeing.tab[freeing_slot(__pas_freeing.tab, __pas_freeing.cap, q)] = q;
+  }
+}
+
 void __pas_free_instance(void *obj) {
   PasOwnedExc exc = {NULL, NULL, NULL};
   PasOwnedExc *outer = __pas_free_exc_top;
   __pas_free_exc_top = &exc;
+  int tracked = 0;
   for (void *const *vmt = *(void *const *const *)obj; vmt;
        vmt = (void *const *)vmt[0]) {
     void *const *intfs = (void *const *)vmt[3];
-    if (intfs && intfs[1])
+    if (intfs && intfs[1]) {
+      if (!tracked) { /* (an object with no cleanup cannot be in a cycle) */
+        freeing_add(obj);
+        tracked = 1;
+      }
       ((void (*)(void *))intfs[1])(obj);
+    }
   }
+  if (tracked)
+    freeing_remove(obj);
   __pas_free_exc_top = outer;
   heap_loss(obj);
   alloc_untrack(obj);
@@ -2878,6 +2936,9 @@ void __pas_raise_convert(char *msg, size_t n) {
 void __pas_free_object(void *obj) {
   if (__pas_heap_debug && *(void *const *)obj == (void *)__pas_freed_vmt)
     __pas_runtime_error("'Free' of an object that was already freed");
+  if (freeing_has(obj))
+    __pas_runtime_error("owned fields form a cycle: an object would be "
+                        "freed twice");
   void (*destroy)(void *, void *) =
       (void (*)(void *, void *))(*(void *const *const *)obj)[6];
   destroy(NULL, obj);
