@@ -2955,11 +2955,28 @@ void __pas_reraise_free(PasExcFrame *f, void *obj) {
   __pas_reraise(f);
 }
 
+/* The owner word of an object (after its VMT pointer) is non-null while an
+ * owned slot holds it. A second owner would free it twice (H8). */
 void __pas_owned_set(void **slot, void *obj) {
   void *old = *slot;
+  if (obj && obj != old) {
+    void **word = (void **)obj + 1;
+    if (*word)
+      __pas_runtime_error("an object that has an owner cannot be given to a "
+                          "second one: 'move' it, or keep a plain reference");
+    *word = (void *)1;
+  }
   *slot = obj;
-  if (old && old != obj)
+  if (old && old != obj) {
+    *((void **)old + 1) = NULL;
     __pas_free_object(old);
+  }
+}
+
+/* `move` took obj out of its owned slot: it has no owner now. */
+void __pas_owned_moved(void *obj) {
+  if (obj)
+    *((void **)obj + 1) = NULL;
 }
 
 void __pas_owned_free(void **slot, PasOwnedExc *exc) {
