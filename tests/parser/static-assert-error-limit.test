@@ -1,0 +1,20 @@
+; A static assert in a record after the error limit is reached: the parser stops
+; (both compilers looped for ever: this test did not end).
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3 --mode=objfpc -ferror-limit=1 --check %t/limit.pas 2>&1 | FileCheck %s
+; CHECK: limit.pas:4:17: error: invalid character
+; CHECK: too many errors emitted, stopping now
+; Under the limit the assert is read, and the fields after it.
+; RUN: not %p3 --mode=objfpc --check %t/limit.pas 2>&1 | FileCheck %s --check-prefix=ALL
+; ALL: limit.pas:4:17: error: invalid character
+; ALL: limit.pas:4:18: error: invalid character
+; ALL: limit.pas:5:{{[0-9]+}}: error: expected
+;--- limit.pas
+program limit;
+type
+  R = record
+    A: Integer; !!static assert(SizeOf(Integer) = 4);
+    B: ;
+  end;
+begin
+end.

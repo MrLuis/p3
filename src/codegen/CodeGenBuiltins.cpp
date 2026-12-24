@@ -1816,8 +1816,8 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     if (isMethodPointerType(Arg->getType()) || Arg->getType()->isClosureType())
       P = B.CreateExtractValue(visitExpr(Arg), 0);
     else if (llvm::isa<RoutineType>(Arg->getType()))
-      P = B.CreateExtractValue(
-          B.CreateLoad(memType(Arg->getType()), emitAddress(Arg)), 0);
+      P = B.CreateExtractValue( // (@f has no address to load from)
+          emitRoutinePair(Arg, Arg->getType()), 0);
     else
       P = interfaceObject(visitExpr(Arg));
     return B.CreateIsNotNull(P, "assigned");
