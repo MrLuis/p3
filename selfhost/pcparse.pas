@@ -5688,7 +5688,7 @@ begin
   parseFieldList := nil;
   listInit(fixed);
   listInit(pending);
-  while (tok.kind = tkIdentifier) or (tok.kind = tkLSquare) do
+  while ((tok.kind = tkIdentifier) or (tok.kind = tkLSquare)) and not diagShouldStop do
   begin
     if (asserts <> nil) and startsStaticAssert then
     begin

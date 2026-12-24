@@ -4104,7 +4104,7 @@ FieldList *Parser::parseFieldList(
     tok::TokenKind Close, llvm::SmallVectorImpl<StaticAssert> *Asserts) {
   llvm::SmallVector<FieldDecl *, 8> Fixed;
   AttrList Pending;
-  while (Tok.isOneOf(tok::identifier, tok::l_square)) {
+  while (Tok.isOneOf(tok::identifier, tok::l_square) && !Diags.shouldStop()) {
     if (Asserts && startsStaticAssert()) {
       parseMemberAsserts(*Asserts);
       continue;
