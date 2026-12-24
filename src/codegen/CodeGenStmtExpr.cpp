@@ -334,9 +334,11 @@ llvm::Value *CodeGenModule::emitCall(RoutineDecl *R, llvm::ArrayRef<Expr *> Args
                         /*ToC=*/false, nullptr, Mask);
   }
   PendingCalleeEffects = static_cast<int>(ownerEffects(R));
+  // (proved code meets what the proof of R takes for granted)
+  llvm::Function *Proved = Eliding ? ProvedFns.lookup(R) : nullptr;
   llvm::Value *Res =
-      emitCallTo(Functions[R], callLink(R), R->getParams(), Args, nullptr,
-                 resultOf(R), /*ToC=*/false, ResultDst);
+      emitCallTo(Proved ? Proved : Functions[R], callLink(R), R->getParams(),
+                 Args, nullptr, resultOf(R), /*ToC=*/false, ResultDst);
   PendingCalleeEffects = -1;
   return Res;
 }
@@ -4092,6 +4094,8 @@ void CodeGenModule::emitDivZeroCheck(llvm::Value *Cond, SourceLocation L){
   }
   if (auto *C = llvm::dyn_cast<llvm::ConstantInt>(Cond); C && C->isZero())
     return; // provably fine
+  if (elidedHere("division by zero", L))
+    return;
   auto *ErrBB = newBlock("rt.error");
   auto *ContBB = newBlock("rt.ok");
   llvm::MDBuilder MDB(M.getContext());

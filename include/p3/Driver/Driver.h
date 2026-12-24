@@ -18,7 +18,9 @@
 
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace llvm {
@@ -157,6 +159,10 @@ class Driver {
   void printUnsafeReport();
   void writeDeps();
   void loadProvedChecks(CodeGenOptions &CGOpts);
+  void loadElision(CodeGenOptions &CGOpts, ProgramDecl *Program, UnitDecl *Unit,
+                   llvm::ArrayRef<UnitDecl *> Units,
+                   const CheckDirectives &Directives);
+  std::set<std::tuple<std::string, unsigned, unsigned, std::string>> Removed;
 
   /// --emit-tokens
   void dumpTokens(FileID FID, llvm::raw_ostream &OS);

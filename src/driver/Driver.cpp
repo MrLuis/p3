@@ -475,6 +475,10 @@ std::string objectFlags(const CompilerOptions &O) {
        ";zero=" + std::to_string(O.ZeroInit.value_or(O.OptLevel == 0)) +
        ";keep=" + std::to_string(O.KeepUnused) +
        ";noelide=" + std::to_string(O.NoCheckElision);
+  if (!O.ElideProved.empty()) { // (what it says, not where it is)
+    auto Buf = llvm::MemoryBuffer::getFile(O.ElideProved);
+    F += ";proved=" + (Buf ? hashHex(interfaceHash((*Buf)->getBuffer())) : "");
+  }
   F += ";memtracking=" +
        std::to_string(static_cast<int>(O.MemTracking.value_or(
            CompilerOptions::MemTrackingMode::Auto)));
@@ -666,6 +670,8 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fkeep-unused");
   if (O.NoCheckElision)
     A.push_back("-fno-check-elision");
+  if (!O.ElideProved.empty())
+    A.push_back("-felide-proved-checks=" + O.ElideProved);
   if (!O.InlineRuntime)
     A.push_back("-fno-inline-runtime");
   if (!O.InternalizeRuntime)
@@ -1072,6 +1078,7 @@ const char *markName(SafetyMark::Kind K) {
   case SafetyMark::OverflowOff: return "overflow checks off ({$Q-})";
   case SafetyMark::PointerMathUnchecked: return "unchecked pointer arithmetic ({$pointermath unchecked})";
   case SafetyMark::MemTrackingOff: return "allocation tracking off ({$memtracking off})";
+  case SafetyMark::ChecksProved: return "checks removed: proved";
   }
   return "";
 }
@@ -1089,6 +1096,7 @@ const char *reliedGroup(SafetyMark::Kind K) {
   case SafetyMark::OverflowOff: return "overflow-off";
   case SafetyMark::PointerMathUnchecked: return "pointermath-unchecked";
   case SafetyMark::MemTrackingOff: return "memtracking-off";
+  case SafetyMark::ChecksProved: return "checks-proved";
   default: return nullptr;
   }
 }
@@ -1244,6 +1252,71 @@ void Driver::loadProvedChecks(CodeGenOptions &CGOpts) {
   }
 }
 
+/// -felide-proved-checks: encodes the routines again, as strictly as `p3 verify
+/// --write-elision` did, and looks for each script in what that wrote: a routine
+/// that changed since (or whose options, types or callees did) is not in it, and
+/// keeps its checks.
+void Driver::loadElision(CodeGenOptions &CGOpts, ProgramDecl *Program,
+                         UnitDecl *Unit, llvm::ArrayRef<UnitDecl *> Units,
+                         const CheckDirectives &Directives) {
+  if (Opts.ElideProved.empty())
+    return;
+  if (!Opts.AuditProofs.empty() || Opts.NoCheckElision) {
+    Diags.error(std::string("-felide-proved-checks removes checks, and ") +
+                (Opts.AuditProofs.empty() ? "-fno-check-elision"
+                                          : "--audit-proofs") +
+                " keeps them all: give one of them");
+    return;
+  }
+  auto Buf = llvm::MemoryBuffer::getFile(Opts.ElideProved);
+  if (!Buf) {
+    Diags.error("cannot read '" + Opts.ElideProved + "'");
+    return;
+  }
+  llvm::SmallVector<llvm::StringRef, 64> Lines;
+  (*Buf)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/false);
+  if (Lines.empty() || Lines[0].rtrim('\r') != verify::elisionHeader()) {
+    Diags.warning("'" + Opts.ElideProved +
+                  "' was not written by this version of 'p3 verify "
+                  "--write-elision': every check is kept");
+    return;
+  }
+  std::set<std::string> Proved;
+  for (llvm::StringRef L : llvm::drop_begin(Lines))
+    Proved.insert(L.split(' ').first.str());
+
+  verify::Options VO;
+  VO.OverflowChecks = Opts.OverflowChecks;
+  VO.RangeChecks = Opts.RangeChecks;
+  VO.Strict = true;
+  std::vector<verify::Routine> Routines;
+  auto Encode = [&](ProgramDecl *P, UnitDecl *U) {
+    for (verify::Routine &R :
+         verify::encode(P, U, SM, Directives, LangOpts, VO))
+      Routines.push_back(std::move(R));
+  };
+  for (UnitDecl *U : Units)
+    Encode(nullptr, U);
+  Encode(Program, Unit);
+  verify::findElidable(Routines, [&](const verify::Routine &R) {
+    return Proved.count(verify::scriptHash(R)) != 0;
+  });
+  CGOpts.Removed = &Removed;
+  for (const verify::Routine &R : Routines) {
+    if (!R.Decl || !R.NotElidable.empty())
+      continue;
+    CodeGenOptions::ProvedRoutine &P = CGOpts.Elide[R.Decl];
+    P.Constants = R.Constants;
+    for (const verify::Obligation &O : R.Obligations)
+      if (llvm::StringRef Kind = verify::checkKind(O.Message); !Kind.empty())
+        P.Checks.insert(O.File + ":" + std::to_string(O.Line) + ":" +
+                        std::to_string(O.Column) + ":" + Kind.str());
+    if (!P.Checks.empty())
+      SafetyMarks.push_back(
+          {SafetyMark::ChecksProved, R.Decl->getLocation(), R.Name});
+  }
+}
+
 void Driver::printUnsafeReport() {
   struct Entry {
     SafetyMark::Kind K;
@@ -1284,10 +1357,12 @@ void Driver::printUnsafeReport() {
              std::tie(B.Path, B.Line, B.Column, B.K);
     });
   }
-  static const char *Groups[] = {"unsafe",    "unchecked",
-                                 "escape",    "external",
-                                 "range-off", "overflow-off",
-                                 "pointermath-unchecked", "memtracking-off"};
+  std::vector<const char *> Groups = {
+      "unsafe",       "unchecked",             "escape",         "external",
+      "range-off",    "overflow-off",          "pointermath-unchecked",
+      "memtracking-off"};
+  if (!Opts.ElideProved.empty())
+    Groups.push_back("checks-proved");
   auto Count = [&](const char *G) {
     unsigned N = 0;
     for (const Entry &E : Es)
@@ -1344,11 +1419,13 @@ void Driver::printUnsafeReport() {
     OS << "p3:   " << E.Path << ":" << E.Line << ":" << E.Column << ": "
        << reliedGroup(E.K) << ": "
        << (E.K == SafetyMark::Escape ? E.Detail : std::string(markName(E.K)));
+    if (E.K == SafetyMark::ChecksProved)
+      OS << " (" << E.Detail << ")";
     OS << "\n";
   }
   OS << "p3: totals:";
   for (const char *G : Groups)
-    OS << " " << G << " " << Count(G) << (G == Groups[7] ? "" : ",");
+    OS << " " << G << " " << Count(G) << (G == Groups.back() ? "" : ",");
   OS << "\n";
 }
 
@@ -1501,6 +1578,7 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.KeepUnused = Opts.KeepUnused;
   CGOpts.NoCheckElision = Opts.NoCheckElision;
   loadProvedChecks(CGOpts);
+  loadElision(CGOpts, Program, nullptr, Units, Directives);
   CGOpts.SeparateUnits = Opts.SeparateUnits;
 
   // Separately compiled units: their objects, next to their sources.
@@ -1572,6 +1650,8 @@ bool Driver::emitSmt(ProgramDecl *Program, UnitDecl *Unit,
   verify::Options VO;
   VO.OverflowChecks = Opts.OverflowChecks;
   VO.ChecksOnly = Opts.VerifyChecksOnly;
+  VO.RangeChecks = Opts.RangeChecks;
+  VO.Strict = Opts.VerifyStrict;
   std::vector<verify::Routine> Routines =
       verify::encode(Program, Unit, SM, Directives, LangOpts, VO);
   if (OnVerify) {
@@ -1715,6 +1795,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CGOpts.KeepUnused = Opts.KeepUnused;
   CGOpts.NoCheckElision = Opts.NoCheckElision;
   loadProvedChecks(CGOpts);
+  loadElision(CGOpts, nullptr, Unit, {}, Directives);
   CGOpts.SeparateUnits = true;
   auto M = generateUnitModule(*Unit, Deps, SM, LangOpts, CGOpts, LLVMCtx, *TM,
                               SM.getFilename(FID));
@@ -1805,8 +1886,16 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
   } else if (Opts.Act != Action::EmitLLVM) { // (the IR as written, at -O0)
     lowerTargetBuiltins(*M, *TM);
   }
-  if (Opts.ReportChecks && Opts.Act != Action::EmitLLVM)
+  if (Opts.ReportChecks && Opts.Act != Action::EmitLLVM) {
+    for (const auto &[File, Line, Column, Message] : Removed)
+      llvm::errs() << File << ':' << Line << ':' << Column
+                   << ": check removed: proved: " << Message << '\n';
+    if (!Opts.ElideProved.empty())
+      llvm::errs() << "p3: " << Removed.size()
+                   << (Removed.size() == 1 ? " check" : " checks")
+                   << " removed: proved\n";
     reportChecks(*M, llvm::errs());
+  }
 
   // After the optimizer: the runtime's routines linked into the module too.
   addUnwindTables(*M);

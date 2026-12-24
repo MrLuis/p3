@@ -36,6 +36,7 @@ struct Options {
   unsigned Seconds = 0; ///< per check (0: the project's, else 5)
   bool ChecksOnly = false, Json = false, NoCache = false;
   std::string WriteProofs; ///< --write-proofs=FILE
+  std::string WriteElision; ///< --write-elision=FILE
   std::vector<std::string> IncludeDirs, Inputs;
   std::optional<LangMode> Mode;
 };
@@ -53,6 +54,8 @@ void usage(llvm::raw_ostream &OS) {
         "  --timeout=SECONDS  for each check (5)\n"
         "  --no-cache         ask the solver again, keeping no answers\n"
         "  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs\n"
+        "  --write-elision=FILE  prove more strictly, and write the routines\n"
+        "                     proved, for p3 --felide-proved-checks\n"
         "  --mode=MODE        iso, tp or objfpc (objfpc, or the project's)\n"
         "  -I dir             where to look for units, besides the project's\n"
         "  The project file's \"verify\" gives solver, timeout and checksOnly.\n";
@@ -360,23 +363,11 @@ struct Totals {
   llvm::json::Array Routines; ///< (--json)
   /// The checks proved, "path:line:col kind" (--write-proofs).
   std::set<std::string> Proofs;
+  bool Strict = false;            ///< --write-elision
+  std::set<std::string> Elidable; ///< the script's hash and the name
 
   llvm::raw_ostream &text() { return Json ? llvm::nulls() : llvm::outs(); }
 };
-
-/// The kind of check an obligation is, as `p3 --audit-proofs` names it
-/// (empty for an ensures, which it cannot watch).
-llvm::StringRef proofKind(llvm::StringRef Message) {
-  if (Message.contains("overflow"))
-    return "overflow";
-  if (Message.contains("division by zero"))
-    return "div";
-  if (Message.contains("index out of"))
-    return "index";
-  if (Message.contains("out of range"))
-    return "range";
-  return "";
-}
 
 /// Proves the routines of one file and reports them. False if the solver
 /// could not be used.
@@ -453,7 +444,7 @@ bool report(const std::vector<verify::Routine> &Routines,
     for (size_t I = 0; I < Answers.size(); ++I) {
       const verify::Obligation &O = R.Obligations[I];
       if (Answers[I] == "unsat") {
-        if (llvm::StringRef Kind = proofKind(O.Message); !Kind.empty()) {
+        if (llvm::StringRef Kind = verify::checkKind(O.Message); !Kind.empty()) {
           llvm::SmallString<256> Abs(File);
           llvm::sys::fs::make_absolute(Abs);
           T.Proofs.insert((Abs + ":" + llvm::Twine(O.Line) + ":" +
@@ -529,6 +520,15 @@ bool report(const std::vector<verify::Routine> &Routines,
         Entry["ends"] = false;
         Entry["endsReason"] = R.Ends;
       }
+      if (T.Strict) {
+        if (R.NotElidable.empty()) {
+          T.text() << "; its checks can be removed";
+          T.Elidable.insert(verify::scriptHash(R) + " " + R.Name);
+        } else {
+          T.text() << "; keeps its checks: " << R.NotElidable;
+          Entry["keepsChecks"] = R.NotElidable;
+        }
+      }
       T.text() << '\n';
     }
     Entry["status"] = Status;
@@ -600,6 +600,8 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       O.NoCache = true;
     else if (A.consume_front("--write-proofs="))
       O.WriteProofs = A.str();
+    else if (A.consume_front("--write-elision="))
+      O.WriteElision = A.str();
     else if (A.consume_front("--solver="))
       O.Solver = A.str();
     else if (A.consume_front("--timeout=")) {
@@ -636,10 +638,16 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     usage(llvm::errs());
     return 1;
   }
+  if (O.ChecksOnly && !O.WriteElision.empty()) {
+    llvm::errs() << "p3: error: --write-elision needs the ensures: it cannot "
+                    "be used with --checks-only\n";
+    return 1;
+  }
   std::vector<std::string> Files;
   bool OK = runner::expandInputs(O.Inputs, Files);
   Totals T;
   T.Json = O.Json;
+  T.Strict = !O.WriteElision.empty();
   Cache C;
   if (!O.NoCache)
     C.Dir = Cache::directory();
@@ -655,6 +663,7 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     Opts.VerifySolver = O.Solver;
     Opts.VerifySeconds = O.Seconds;
     Opts.VerifyChecksOnly = O.ChecksOnly;
+    Opts.VerifyStrict = T.Strict;
     Driver D(Opts, llvm::errs());
     bool Usable = true;
     D.setVerifyCallback([&](const std::vector<verify::Routine> &Routines) {
@@ -687,16 +696,24 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
                  << " failed, " << T.Unknown << " unknown\n";
   }
-  if (!O.WriteProofs.empty()) {
+  auto Write = [](const std::string &Path, const std::string &Header,
+                  const std::set<std::string> &Lines) {
     std::error_code EC;
-    llvm::raw_fd_ostream OS(O.WriteProofs, EC, llvm::sys::fs::OF_Text);
+    llvm::raw_fd_ostream OS(Path, EC, llvm::sys::fs::OF_Text);
     if (EC) {
-      llvm::errs() << "p3: error: cannot write '" << O.WriteProofs
+      llvm::errs() << "p3: error: cannot write '" << Path
                    << "': " << EC.message() << '\n';
-      return 1;
+      return false;
     }
-    for (const std::string &P : T.Proofs)
-      OS << P << '\n';
-  }
+    OS << Header;
+    for (const std::string &L : Lines)
+      OS << L << '\n';
+    return true;
+  };
+  if (!O.WriteProofs.empty() && !Write(O.WriteProofs, "", T.Proofs))
+    return 1;
+  if (!O.WriteElision.empty() &&
+      !Write(O.WriteElision, verify::elisionHeader() + "\n", T.Elidable))
+    return 1;
   return OK && !T.Failed ? 0 : 1;
 }

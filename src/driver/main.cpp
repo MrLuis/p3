@@ -296,6 +296,14 @@ static cl::opt<std::string> AuditProofs(
              "verifier)"),
     cl::value_desc("file"), cl::cat(P3Category));
 
+static cl::opt<std::string> ElideProved(
+    "felide-proved-checks",
+    cl::desc("Leave out the checks of the routines that <file>, written by "
+             "'p3 verify --write-elision=<file>', says are proved and that "
+             "have not changed since; what the proofs take for granted is "
+             "checked where other code calls them"),
+    cl::value_desc("file"), cl::cat(P3Category));
+
 static cl::opt<bool> NoCheckElision(
     "fno-check-elision", cl::Hidden,
     cl::desc("Emit every range and overflow check: no front-end proof, "
@@ -333,6 +341,11 @@ static cl::opt<bool> Contracts(
 static cl::opt<bool> VerifyChecksOnly(
     "fverify-checks-only",
     cl::desc("With --emit-smt: what can fail, without the ensures"),
+    cl::Hidden, cl::cat(P3Category));
+
+static cl::opt<bool> VerifyStrict(
+    "fverify-strict",
+    cl::desc("With --emit-smt: what must be proved to remove checks"),
     cl::Hidden, cl::cat(P3Category));
 
 static cl::opt<CompilerOptions::MemTrackingMode> MemTrackingFlag(
@@ -574,6 +587,7 @@ int main(int argc, char **argv) {
   Opts.NoCheckElision = NoCheckElision;
   Opts.WriteDeps = WriteDeps;
   Opts.AuditProofs = AuditProofs;
+  Opts.ElideProved = ElideProved;
   Opts.ReportChecks = ReportChecks;
   Opts.CoverageFile = CoverageFile;
   Opts.ProfileBuild = ProfileBuild;
@@ -592,6 +606,7 @@ int main(int argc, char **argv) {
   if (!AuditProofs.empty())
     Opts.NoCheckElision = true;
   Opts.VerifyChecksOnly = VerifyChecksOnly;
+  Opts.VerifyStrict = VerifyStrict;
   if (MemTrackingFlag.getNumOccurrences())
     Opts.MemTracking = MemTrackingFlag.getValue();
   Opts.FastMath = FastMathFlag;

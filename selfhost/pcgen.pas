@@ -26,7 +26,8 @@ unit pcgen;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcir, pclayout;
+uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcir, pclayout,
+     pcverify;
 
 var
   { --fassertions: Assert is checked where no $C says otherwise }
@@ -1517,6 +1518,58 @@ begin
     intern(fname + ':' + intToStr(line) + ':' + intToStr(col) + ':' + kind)^.id);
 end;
 
+{ -felide-proved-checks: is the check that msg says at loc left out here? It is
+  noted then, in order. }
+function elidedHere(const msg: string; loc: TLoc): boolean;
+var
+  fid, line, col, i, k: longint;
+  key: PName;
+  found: boolean;
+  e: PEncoded;
+  r, q: PRemoved;
+begin
+  elidedHere := false;
+  if (irEliding = nil) or (loc = noLoc) then
+    exit;
+  if checkKind(msg) = '' then
+    exit;
+  smPresumed(loc, fid, line, col);
+  key := intern(smFileName(fid) + ':' + intToStr(line) + ':' + intToStr(col) +
+                ':' + checkKind(msg));
+  found := false;
+  e := PEncoded(PDecl(irEliding)^.cgElide);
+  for i := 0 to e^.checks.count - 1 do
+    if listGet(e^.checks, i) = pointer(key) then
+      found := true;
+  if not found then
+    exit;
+  elidedHere := true;
+  new(r);
+  r^.path := smFileName(fid);
+  r^.message := msg;
+  r^.line := line;
+  r^.col := col;
+  i := 0;
+  while i < irRemovedChecks.count do
+  begin
+    q := PRemoved(listGet(irRemovedChecks, i));
+    if (q^.path = r^.path) and (q^.line = line) and (q^.col = col) and
+       (q^.message = msg) then
+      exit;
+    if (q^.path > r^.path) or
+       ((q^.path = r^.path) and
+        ((q^.line > line) or
+         ((q^.line = line) and
+          ((q^.col > col) or ((q^.col = col) and (q^.message > msg)))))) then
+      break;
+    i := i + 1;
+  end;
+  listAdd(irRemovedChecks, nil);
+  for k := irRemovedChecks.count - 1 downto i + 1 do
+    listSet(irRemovedChecks, k, listGet(irRemovedChecks, k - 1));
+  listSet(irRemovedChecks, i, r);
+end;
+
 { if cond then __pas_runtime_error(...) }
 procedure emitRuntimeCheckB(const cond: TV; const msg: TBuf; loc: TLoc);
 var
@@ -1525,11 +1578,13 @@ var
 begin
   if (cond.kind = vkInt) and irIsNullValue(cond) then
     exit; { provably fine }
+  text := bufText(msg);
+  if elidedHere(text, loc) then
+    exit;
   errB := irNewBlock('rt.error');
   okB := irNewBlock('rt.ok');
   irCondBr(cond, errB, okB, true);
   irSetInsertPoint(errB);
-  text := bufText(msg);
   if provedHere(text, loc) then
     emitRuntimeError('proof violated: ' + text, loc)
   else
@@ -1884,6 +1939,8 @@ begin
     emitRuntimeCheck(cond, what, loc);
     exit;
   end;
+  if elidedHere(what, loc) then
+    exit;
   errB := irNewBlock('rt.error');
   okB := irNewBlock('rt.ok');
   irCondBr(cond, errB, okB, true);
@@ -6288,6 +6345,9 @@ begin
                               irNull, false, r^.params, args, resultOf(r), mask));
     end;
   end;
+  { (proved code meets what the proof of r takes for granted) }
+  if (irEliding <> nil) and (r^.cgProved <> nil) then
+    f := PIRFunc(r^.cgProved);
   pendingCalleeEff1 := ownerEffects(r) + 1;
   if needsLink(r) then
     emitCall := emitCallTo(f^.ret, irFuncRef(f), staticLinkFor(r), true, r^.params,
@@ -6572,6 +6632,8 @@ begin
   end;
   if (cond.kind = vkInt) and irIsNullValue(cond) then
     exit; { provably fine }
+  if elidedHere('division by zero', loc) then
+    exit;
   errB := irNewBlock('rt.error');
   okB := irNewBlock('rt.ok');
   irCondBr(cond, errB, okB, true);

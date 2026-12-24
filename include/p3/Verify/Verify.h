@@ -20,13 +20,16 @@
 #include "p3/Basic/LangOptions.h"
 #include "p3/Basic/SourceManager.h"
 #include "llvm/Support/raw_ostream.h"
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace p3 {
 class ProgramDecl;
+class RoutineDecl;
 class UnitDecl;
+class VarDecl;
 
 namespace verify {
 
@@ -39,12 +42,13 @@ struct Command {
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
   unsigned Index = 0; ///< Check: of Routine::Obligations
-  std::string Term;               ///< Define
-  std::vector<std::string> Facts; ///< Define
+  std::string Term = {};               ///< Define
+  std::vector<std::string> Facts = {}; ///< Define
 };
 
 /// Something that must be proved.
 struct Obligation {
+  std::string File; ///< as the SourceManager names it
   unsigned Line = 0, Column = 0;
   std::string Message;
   /// The unknowns a counterexample is about: (as written, its constant).
@@ -61,11 +65,24 @@ struct Routine {
   /// Of a routine with a loop or a recursive call: "yes" if the obligations
   /// show it ends, else why that is not shown. Empty: nothing to show.
   std::string Ends;
+
+  // For removing the checks that are proved (Options::Strict only):
+  const RoutineDecl *Decl = nullptr;
+  /// Why its proofs cannot be used to remove checks; empty if they can.
+  std::string NotElidable;
+  std::vector<const RoutineDecl *> Callees; ///< whose contracts are relied on
+  std::vector<const VarDecl *> Constants;   ///< the typed constants it reads
 };
 
 struct Options {
   bool OverflowChecks = true; ///< where no directive says otherwise
   bool ChecksOnly = false;    ///< leave the ensures out
+  bool RangeChecks = true;    ///< where no directive says otherwise
+  /// Prove also that what is given to another routine, returned or stored
+  /// outside the routine is in the range of its type (a local that was never
+  /// assigned may not be), instead of assuming that it always is. Such proofs
+  /// can remove checks.
+  bool Strict = false;
 };
 
 /// The routines of the program (or of the unit), in source order.
@@ -76,6 +93,25 @@ std::vector<Routine> encode(ProgramDecl *Program, UnitDecl *Unit,
 
 /// The script of one routine (nothing but comments if it is unknown).
 void printSmtLib(const Routine &R, llvm::raw_ostream &OS);
+
+/// A name for all that the solver is told and asked about R (32 hex digits):
+/// two 64-bit hashes of its script without the comments and the messages.
+std::string scriptHash(const Routine &R);
+
+/// The first line of the file of `p3 verify --write-elision`: it is of use to
+/// the same version of the compiler only.
+std::string elisionHeader();
+
+/// The kind of run-time check that Message is about: "overflow", "div",
+/// "index" or "range" (empty: none of them, such as an ensures).
+llvm::StringRef checkKind(llvm::StringRef Message);
+
+/// Leaves the reason in NotElidable of each routine whose proof cannot be used
+/// to remove checks, because Proved does not know it or a routine it calls, or
+/// that has none to remove, nor calls one that has;
+/// gives the others the typed constants that those they call read.
+void findElidable(std::vector<Routine> &Routines,
+                  const std::function<bool(const Routine &)> &Proved);
 
 } // namespace verify
 } // namespace p3

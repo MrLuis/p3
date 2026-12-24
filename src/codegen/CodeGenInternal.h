@@ -547,6 +547,17 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// --audit-proofs: did `p3 verify` prove the check that Msg says at L?
   bool provedHere(llvm::StringRef Msg, SourceLocation L) const;
 
+  /// -felide-proved-checks: the body of each proved routine, without its proved
+  /// checks; the routine itself is the entry for code that is not proved.
+  llvm::DenseMap<RoutineDecl *, llvm::Function *> ProvedFns;
+  /// The routine whose proved body is being emitted.
+  const CodeGenOptions::ProvedRoutine *Eliding = nullptr;
+  /// Is the check that Msg says at L left out here (and noted)?
+  bool elidedHere(llvm::StringRef Msg, SourceLocation L) const;
+  void emitProofEntry(RoutineDecl *R);
+  void emitWithinType(llvm::Value *Addr, Type *T, llvm::StringRef Msg,
+                      SourceLocation L);
+
   /// if (Cond) __pas_runtime_error("<Msg> at file:line:col");
   void emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
                         SourceLocation L);
@@ -920,7 +931,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   void emitAssert(ProcCallStmt *S);
   /// The requires (or ensures) of R that are switched on: each a check.
   bool contractsOn(SourceLocation L) const;
-  void emitContracts(RoutineDecl *R, bool Ensures);
+  void emitContracts(RoutineDecl *R, bool Ensures, bool Always = false);
   /// Keeps the values of the old() in R's ensures, at its start.
   void emitOldValues(RoutineDecl *R);
   llvm::Value *emitForAll(CallExpr *E);

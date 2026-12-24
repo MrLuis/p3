@@ -344,11 +344,29 @@ bool CodeGenModule::provedHere(llvm::StringRef Msg, SourceLocation L) const {
 }
 
 
+bool CodeGenModule::elidedHere(llvm::StringRef Msg, SourceLocation L) const {
+  if (!Eliding)
+    return false;
+  llvm::StringRef Kind = proofKind(Msg);
+  PresumedLoc P = SM.getPresumedLoc(L);
+  if (Kind.empty() || !P.isValid() ||
+      !Eliding->Checks.count((P.Filename + ":" + llvm::Twine(P.Line) + ":" +
+                              llvm::Twine(P.Column) + ":" + Kind)
+                                 .str()))
+    return false;
+  if (CGOpts.Removed)
+    CGOpts.Removed->insert({P.Filename.str(), P.Line, P.Column, Msg.str()});
+  return true;
+}
+
+
 /// if (Cond) __pas_runtime_error("<Msg> at file:line:col");
 void CodeGenModule::emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
                       SourceLocation L){
   if (auto *C = llvm::dyn_cast<llvm::ConstantInt>(Cond); C && C->isZero())
     return; // provably fine
+  if (elidedHere(Msg, L))
+    return;
   auto *ErrBB = newBlock("rt.error");
   auto *ContBB = newBlock("rt.ok");
   llvm::MDBuilder MDB(M.getContext());

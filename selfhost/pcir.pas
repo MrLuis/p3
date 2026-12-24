@@ -237,6 +237,18 @@ var
     violated: ..." }
   irAuditProofs: boolean;
   irProvedChecks: TIntMap;
+  { -felide-proved-checks: the routine (PDecl) whose proved body is being emitted,
+    or nil; the places of the checks left out, "file:line:col: ...: message" }
+  irEliding: pointer;
+  irRemovedChecks: TPtrList; { of PRemoved }
+
+type
+  PRemoved = ^TRemoved;
+  TRemoved = record
+    path, message: string;
+    line, col: longint;
+  end;
+
 
 function irIsConst(const v: TV): boolean;
 { An integer constant of at most 64 bits, and its (signed) value. }

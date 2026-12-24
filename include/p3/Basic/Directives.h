@@ -41,7 +41,7 @@ struct SafetyMark {
   enum Kind {
     UnsafeBlock, UnsafeExpr, UncheckedBlock, UncheckedExpr, CheckedBlock,
     CheckedExpr, Escape, External, RangeOff, OverflowOff, PointerMathUnchecked,
-    MemTrackingOff
+    MemTrackingOff, ChecksProved
   };
   Kind K;
   SourceLocation Loc;

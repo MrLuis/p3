@@ -121,6 +121,7 @@ struct CompilerOptions {
   std::string VerifySolver;
   unsigned VerifySeconds = 0;
   bool VerifyChecksOnly = false;
+  bool VerifyStrict = false; ///< (see verify::Options::Strict)
   /// --memtracking=on|off|auto: whether allocations are recorded for checked
   /// pointer arithmetic, where no {$memtracking} says. Unset is auto: when
   /// the program has checked pointer arithmetic anywhere.
@@ -143,6 +144,10 @@ struct CompilerOptions {
   /// time stops the program with "proof violated". Implies --fcontracts and
   /// -fno-check-elision.
   std::string AuditProofs;
+
+  /// -felide-proved-checks=FILE: leave out the checks of the routines that FILE,
+  /// written by `p3 verify --write-elision=FILE`, says are proved as they are.
+  std::string ElideProved;
 
   /// --report-checks: list the checks the optimized code still has.
   bool ReportChecks = false;
