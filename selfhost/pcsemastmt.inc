@@ -763,6 +763,15 @@ begin
       maT(t);
       errR(arg^.b, nodeRange(arg));
     end
+    else if t^.untyped then
+    begin
+      ms('');
+      maCallee(s^.callee);
+      ma(' needs a typed pointer: ');
+      maT(t);
+      ma(' does not say what it points to');
+      errR(arg^.b, nodeRange(arg));
+    end
     else if isNew and not isVariableReference(arg) then
     begin
       ms('argument to ''new'' must be a variable');
