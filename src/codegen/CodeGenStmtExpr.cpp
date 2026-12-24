@@ -4249,6 +4249,10 @@ llvm::Value *CodeGenModule::visitMoveExpr(MoveExpr *E){
   }
   llvm::Value *Obj = B.CreateLoad(B.getPtrTy(), Slot, "moved");
   B.CreateStore(llvm::ConstantPointerNull::get(B.getPtrTy()), Slot);
+  if (E->getType()->isClass()) // (it has no owner now)
+    B.CreateCall(classRuntime("__pas_owned_moved", B.getVoidTy(),
+                              {B.getPtrTy()}),
+                 {Obj});
   if (E->getType()->isDynArray()) // (its reference, held to the statement's end)
     return takeOrHoldDyn(Obj, E->getType(), NoHold);
   return Obj;

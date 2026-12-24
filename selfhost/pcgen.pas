@@ -9442,7 +9442,7 @@ end;
 { move p: p's object; p is nil afterwards. }
 function emitMove(e: PNode): TV;
 var
-  slot, obj, tmp: TV;
+  slot, obj, tmp, ignored: TV;
   noHold: boolean;
 begin
   noHold := noHoldDynResult;
@@ -9458,6 +9458,8 @@ begin
   end;
   obj := irLoad(irPtrT, slot, 'moved');
   irStore(irNull, slot);
+  if e^.typ^.kind = tyClass then { (it has no owner now) }
+    ignored := call1(classRuntime('__pas_owned_moved', 'void', 'ptr'), obj, '');
   if e^.typ^.kind = tyDynArray then { (its reference, held to the statement's end) }
     exit(takeOrHoldDyn(obj, e^.typ, noHold));
   emitMove := obj;

@@ -466,6 +466,7 @@ typedef struct PasOwnedExc {
   void *address;
 } PasOwnedExc;
 void __pas_owned_set(void **slot, void *obj);
+void __pas_owned_moved(void *obj);
 void __pas_owned_free(void **slot, PasOwnedExc *exc);
 void __pas_owned_done(PasOwnedExc *exc, int32_t raised);
 /* The owned fields of a class (`F: TFoo owned`) are freed by the class's
