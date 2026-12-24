@@ -1,0 +1,36 @@
+; New and Dispose take their size from what the pointer points to: an untyped one
+; has none (both compilers crashed).
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3 --mode=objfpc --check %t/bad.pas 2>&1 | FileCheck %s
+; CHECK: bad.pas:7:7: error: 'New' needs a typed pointer: 'pointer' does not say what it points to
+; CHECK: bad.pas:8:11: error: 'Dispose' needs a typed pointer: 'pointer' does not say what it points to
+; CHECK: bad.pas:9:11: error: 'Dispose' needs a typed pointer: 'pointer' does not say what it points to
+; CHECK-NOT: error:
+; RUN: %p3 --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=GOOD
+; GOOD: 7
+
+;--- bad.pas
+program bad;
+type PInt = ^Integer;
+var
+  U: Pointer;
+  N: PInt;
+begin
+  New(U);
+  Dispose(U);
+  Dispose(@N);
+end.
+;--- good.pas
+program good;
+type PInt = ^Integer;
+var
+  U: Pointer;
+  N: PInt;
+begin
+  New(N);
+  N^ := 7;
+  U := N;
+  WriteLn(PInt(U)^);
+  Dispose(PInt(U));
+end.
