@@ -171,7 +171,8 @@ cycle) and freeing an object that an owner holds are failed checks; assigning
 an owned field frees what it held, and freeing an object frees what it owns.
 This is the compile-time counterpart of the runtime errors for a second owner
 and for a cycle (rule O10). An object variable that is made twice, or in a
-loop, and then given to an owner is `unknown`.
+loop, and then given to an owner is `unknown`, and so is giving an owned field
+anything but a variable, `nil` or `move b.G`.
 
 The variable must be local and have no other name: passing it to a call, returning it, storing it in a
 field, capturing it or assigning it to another variable makes the routine

@@ -1286,14 +1286,45 @@ bool Encoder::assignOwned(AssignStmt *A) {
   Expr *Val = A->getValue();
   while (auto *P = llvm::dyn_cast<ParenExpr>(Val))
     Val = P->getInner();
-  VarDecl *Held = llvm::isa<NilExpr>(Val) ? nullptr : objectName(Val);
-  if (!llvm::isa<NilExpr>(Val) && (!Held || Held->getType() != F->getType())) {
+  // `move b.G`: the place is left nil, the object has no owner
+  Expr *Moved = nullptr;
+  if (auto *M = llvm::dyn_cast<MoveExpr>(Val)) {
+    Moved = M->getOperand();
+    while (auto *P = llvm::dyn_cast<ParenExpr>(Moved))
+      Moved = P->getInner();
+    Val = Moved;
+  }
+  VarDecl *Held =
+      llvm::isa<NilExpr>(Val) || Moved ? nullptr : objectName(Val);
+  VarDecl *From = nullptr; // `move b.G`: the owner b
+  FieldDecl *FromF = nullptr;
+  if (Moved) { // (`move x` of a variable needs an owned one: not followed)
+    auto *MF = llvm::dyn_cast<FieldExpr>(Moved);
+    FromF = MF ? MF->getFieldDecl() : nullptr;
+    From = FromF && ownedSlot(FromF) && FromF->getType() == F->getType()
+               ? objectName(MF->getBase())
+               : nullptr;
+    if (!From) {
+      unsupported("moving this into an owned field", L);
+      return true;
+    }
+  } else if (!llvm::isa<NilExpr>(Val) &&
+             (!Held || Held->getType() != F->getType())) {
     unsupported("giving an owned field this object", L);
     return true;
   }
   llvm::ArrayRef<int> OwnerFields = fields(Owner, L);
   if (failed())
     return true;
+  auto slotOf = [&](VarDecl *O, FieldDecl *Fd) {
+    llvm::ArrayRef<int> Fs = fields(O, L);
+    llvm::ArrayRef<FieldDecl *> All = allFieldsOf(O->getType());
+    unsigned S = 0;
+    for (size_t K = 0; K < All.size(); ++K)
+      if (All[K] == Fd)
+        S = static_cast<unsigned>(Fs[K]);
+    return S;
+  };
   if (Held) {
     fields(Held, L);
     if (failed())
@@ -1307,40 +1338,53 @@ bool Encoder::assignOwned(AssignStmt *A) {
     Ownable.insert(Held);
     derefCheck(Held, L);
   }
+  if (From) {
+    fields(From, L);
+    if (failed())
+      return true;
+    derefCheck(From, L);
+  }
   derefCheck(Owner, Tgt->getBeginLoc());
   if (failed())
     return true;
-  llvm::ArrayRef<FieldDecl *> All = allFieldsOf(Owner->getType());
-  unsigned Slot = 0;
-  for (size_t K = 0; K < All.size(); ++K)
-    if (All[K] == F)
-      Slot = static_cast<unsigned>(OwnerFields[K]);
+  (void)OwnerFields;
+  unsigned Slot = slotOf(Owner, F);
   std::string Old = current(Slot);
   std::string New = Held ? idOf(Held) : "0";
-  std::string Same = app("=", Old, New); // (the owner already holds it)
-  if (Held) {
-    check(app("or", Same,
-              app("=", current(static_cast<unsigned>(Owners[Held])), "0")),
-          "'" + Held->getName().Spelling.str() + "' already has an owner", L);
-    // a cycle: the new owned object is the owner, or above it
-    std::vector<std::string> Up;
-    for (VarDecl *O : ObjList)
-      Up.push_back(current(static_cast<unsigned>(Owners[O])));
-    std::string Cur = idOf(Owner), Hit = "false";
-    for (size_t Step = 0; Step <= ObjList.size(); ++Step) {
-      Hit = app("or", Hit, app("=", Cur, New));
-      Cur = pick(Cur, Up, "0");
+  if (From) { // the object the place holds: it has no owner, the place is nil
+    unsigned FromSlot = slotOf(From, FromF);
+    New = current(FromSlot);
+    for (VarDecl *O : ObjList) {
+      unsigned W = static_cast<unsigned>(Owners[O]);
+      assign(W, "(ite (= " + New + " " + idOf(O) + ") 0 " + current(W) + ")");
     }
-    check(app("or", Same, app("not", Hit)),
-          "'" + Held->getName().Spelling.str() +
-              "' would own itself (an ownership cycle)",
-          L);
+    assign(FromSlot, "0");
   }
+  std::string Same = app("=", Old, New); // (the owner already holds it)
+  std::string Name = Held ? "'" + Held->getName().Spelling.str() + "'"
+                          : std::string("the object");
+  std::vector<std::string> Up;
+  for (VarDecl *O : ObjList)
+    Up.push_back(current(static_cast<unsigned>(Owners[O])));
+  check(app("or", app("or", Same, app("=", New, "0")),
+            app("=", pick(New, Up, "0"), "0")),
+        Name + " already has an owner", L);
+  // a cycle: the new owned object is the owner, or above it
+  std::string Cur = idOf(Owner), Hit = "false";
+  for (size_t Step = 0; Step <= ObjList.size(); ++Step) {
+    Hit = app("or", Hit, app("=", Cur, New));
+    Cur = pick(Cur, Up, "0");
+  }
+  check(app("or", app("or", Same, app("=", New, "0")), app("not", Hit)),
+        Name + " would own itself (an ownership cycle)", L);
   // the object it held is freed, with what that one owned
   freeSubtree("(ite " + Same + " 0 " + Old + ")");
   assign(Slot, New);
-  if (Held)
-    assign(static_cast<unsigned>(Owners[Held]), idOf(Owner));
+  for (VarDecl *O : ObjList) {
+    unsigned W = static_cast<unsigned>(Owners[O]);
+    assign(W, "(ite (= " + New + " " + idOf(O) + ") " + idOf(Owner) + " " +
+                  current(W) + ")");
+  }
   return true;
 }
 

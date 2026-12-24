@@ -6,7 +6,7 @@
 ; the object it held, and freeing an object frees the objects it owns. The compiled program
 ; stops at the same places: a second owner at the assignment, a cycle when it is freed.
 ; Limits: an object variable is made once and not in a loop (else `unknown` when it is given
-; to an owner), and only a variable is given to an owned field (not Create, move or a call).
+; to an owner), and an owned field is given a variable, nil or `move b.G` (not Create or a call).
 ; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
@@ -15,15 +15,20 @@
 ; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
 ; RUN: %p3-project --mode=objfpc %t/two.pas -o %t/two
 ; RUN: not %t/two 2>&1 | FileCheck %s --check-prefix=TWO
+; RUN: %p3-project --mode=objfpc %t/movecycle.pas -o %t/movecycle
+; RUN: not %t/movecycle 2>&1 | FileCheck %s --check-prefix=CYCLE
 ; RUN: %p3-project --mode=objfpc %t/cycle.pas -o %t/cycle
 ; RUN: not %t/cycle 2>&1 | FileCheck %s --check-prefix=CYCLE
 ; GOOD: proved   Tree
 ; GOOD: proved   Release
 ; GOOD: proved   Same
+; GOOD: proved   MoveField
+; GOOD: proved   MoveNil
+; GOOD: proved   MoveBack
 ; GOOD: unknown Twice: an object variable that is assigned more than once
 ; GOOD: unknown Moved: giving an owned field this object
 ; GOOD: unknown (main program)
-; GOOD: p3 verify: 3 proved, 0 failed, 3 unknown
+; GOOD: p3 verify: 6 proved, 0 failed, 3 unknown
 ; RUNNING: RUN-OK
 ; WRONG: failed   TwoOwners: 'c' already has an owner
 ; WRONG: failed   Cycle: 'a' would own itself
@@ -31,7 +36,9 @@
 ; WRONG: failed   Chain: 'b' was freed
 ; WRONG: failed   FreeOwned: 'b' is freed, but an owner would free it again
 ; WRONG: failed   Dropped: 'b' was freed
-; WRONG: p3 verify: 0 proved, 6 failed, 0 unknown
+; WRONG: failed   MoveCycle: the object would own itself
+; WRONG: failed   MoveThenFree: 'c' was freed
+; WRONG: p3 verify: 0 proved, 8 failed, 0 unknown
 ; TWO: Runtime error: an object that has an owner cannot be given to a second one
 ; CYCLE: Runtime error: owned fields form a cycle: an object would be freed twice
 ;--- good.pas
@@ -69,6 +76,33 @@ begin
   b.v := 5; Assert(b.v = 5);
   a.Free;
 end;
+procedure MoveField;
+var a, b, c: TNode;
+begin
+  a := TNode.Create; b := TNode.Create; c := TNode.Create;
+  a.Next := c;
+  b.Other := move a.Next; { c has one owner again, b }
+  a.Next := nil;          { nothing is freed: a.Next is nil }
+  c.v := 1;
+  Assert(c.v = 1);
+  a.Free; b.Free;
+end;
+procedure MoveNil;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  b.Other := move a.Next;
+  a.Free; b.Free;
+end;
+procedure MoveBack;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  a.Next := b;
+  a.Next := move a.Next;
+  b.v := 1;
+  a.Free;
+end;
 procedure Twice;
 var a, b: TNode; i: longint;
 begin
@@ -89,7 +123,7 @@ begin
   a.Free; b.Free;
 end;
 begin
-  Tree; Release; Same;
+  Tree; Release; Same; MoveField; MoveNil; MoveBack;
   WriteLn('RUN-OK');
 end.
 ;--- wrong.pas
@@ -116,7 +150,26 @@ begin a := TNode.Create; b := TNode.Create; a.Next := b; b.Free; end;
 procedure Dropped;
 var a, b: TNode;
 begin a := TNode.Create; b := TNode.Create; a.Next := b; a.Next := nil; b.v := 1; end;
+procedure MoveCycle;
+var a, b: TNode;
+begin a := TNode.Create; b := TNode.Create; a.Next := b; b.Next := move a.Next; end;
+procedure MoveThenFree;
+var a, b, c: TNode;
+begin
+  a := TNode.Create; b := TNode.Create; c := TNode.Create;
+  a.Next := c; b.Next := move a.Next; b.Free; c.v := 1;
+end;
 begin end.
+;--- movecycle.pas
+program movecycle;
+type TNode = class Next: TNode owned; end;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  a.Next := b;
+  b.Next := move a.Next;
+  b.Free;
+end.
 ;--- two.pas
 program two;
 type TNode = class Next: TNode owned; end;
