@@ -1,0 +1,93 @@
+; Operations on bits are first given to the solver with only their bounds; what needs more
+; is asked again with all they mean, and only that can fail.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: env P3_CACHE_DIR=%t/cache %p3-project verify --timeout=20 %t/bitbounds.pas > %t/out.txt || true
+; RUN: FileCheck %s < %t/out.txt
+; RUN: env P3_CACHE_DIR=%t/cache %p3-project verify --timeout=20 %t/bitbounds.pas > %t/again.txt || true
+; RUN: diff %t/out.txt %t/again.txt
+; RUN: %p3 --mode=objfpc --emit-smt %t/bitbounds.pas | FileCheck %s --check-prefix=SMT
+
+; CHECK: proved   Refill
+; CHECK: proved   Bounds
+; CHECK: proved   Exact
+; CHECK: proved   Negative
+; CHECK: {{failed|unknown}} TooSmall: index out of range
+; CHECK: failed   NotSum: assertion
+; CHECK: failed   Signs: assertion
+; CHECK: p3 verify: 4 proved, {{2 failed, 1|3 failed, 0}} unknown
+
+; SMT: ; weaker: (declare-const bits.0 Int)
+; SMT-NEXT: ; weaker: (assert (and (<= 0 bits.0) (<= bits.0 18446744073709551615)))
+; SMT-NEXT: (define-fun bits.0 () Int (mod (bv2nat (bvshl
+
+;--- bitbounds.pas
+program bitbounds;
+type
+  TLook = array[0..1023] of SmallInt;
+
+{ (the bit buffer of a decompressor) }
+function Refill(const Look: TLook; const Src: array of Byte; Buf: QWord;
+                Pos, Count: Integer): SmallInt;
+  requires (Pos >= 0) and (Pos <= Length(Src) - 2) and (Length(Src) >= 2);
+  requires (Count >= 0) and (Count < 48);
+  modifies nothing;
+begin
+  Buf := Buf or (QWord(Src[Pos]) shl Count);
+  Buf := Buf or (QWord(Src[Pos + 1]) shl (Count + 8));
+  Refill := Look[Buf and 1023];
+end;
+
+procedure Bounds(A, B, N: Integer);
+  requires (A >= 0) and (A <= 1000) and (B >= 0) and (B <= 1000);
+  modifies nothing;
+var
+  C: Integer;
+begin
+  C := A and B; Assert((C >= 0) and (C <= A) and (C <= B));
+  C := A or B; Assert((C >= A) and (C >= B) and (C <= A + B));
+  C := A xor B; Assert((C >= 0) and (C <= 2000));
+  C := A shr N; Assert((C >= 0) and (C <= A));
+end;
+
+{ (these need the meaning, not the bounds) }
+procedure Exact(A: Byte; N: Integer);
+  requires (N >= 0) and (N <= 3);
+  modifies nothing;
+begin
+  Assert((A and 5) <> 2);
+  Assert((A or 1) mod 2 = 1);
+  Assert((1 shl N) >= 1);
+  Assert((A xor 1) <> A);
+end;
+
+procedure Negative;
+  modifies nothing;
+var
+  A, B, N: Integer;
+begin
+  A := -1; B := -2; N := 1;
+  Assert((A and B) = -2);
+  Assert((A shr N) = 2147483647);
+end;
+
+function TooSmall(const Look: TLook; Buf: QWord; Count: Integer): SmallInt;
+begin
+  Buf := Buf shl Count;
+  TooSmall := Look[Buf and 2047];
+end;
+
+procedure NotSum(A, B: Integer);
+  requires (A >= 0) and (A <= 7) and (B >= 0) and (B <= 7);
+begin
+  Assert((A or B) = A + B);
+end;
+
+procedure Signs(A, B: Integer);
+  requires (A >= -2) and (A <= 1) and (B >= -2) and (B <= 1);
+begin
+  Assert((A and B) <= A);
+end;
+
+begin
+end.

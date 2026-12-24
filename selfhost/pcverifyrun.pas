@@ -649,8 +649,20 @@ begin
   end;
 end;
 
-{ r's script without the checks that need no answer. }
-function scriptWithout(r: PRoutine; const answers: TPtrList): string;
+{ Has r's script a weaker form (lines that start with "; weaker: ")? }
+function hasWeaker(r: PRoutine): boolean;
+var
+  i: longint;
+begin
+  hasWeaker := false;
+  for i := 0 to r^.lines.count - 1 do
+    if startsWith(strAt(r^.lines, i), '; weaker: ') then
+      exit(true);
+end;
+
+{ r's script without the checks that need no answer; if weak, its weaker form. }
+function scriptWithout(r: PRoutine; const answers: TPtrList;
+                       weak: boolean): string;
 var
   i, n: longint;
   s, l: string;
@@ -669,6 +681,14 @@ begin
         i := i + 5;
         continue;
       end;
+    end;
+    if weak and startsWith(l, '; weaker: ') then
+    begin
+      s := s + after(l, '; weaker: ') + #10;
+      i := i + 1;
+      if not startsWith(strAt(r^.lines, i), '; weaker: ') then
+        i := i + 1; { (the definition they stand for) }
+      continue;
     end;
     s := s + l + #10;
     i := i + 1;
@@ -761,7 +781,7 @@ var
   o: PObligation;
   lines, answers, replies, keys, cached, said: TPtrList;
   k, missing: longint;
-  have: boolean;
+  have, weak: boolean;
   answer, reply: string;
   l, where, at, when_, checks, failures, entry, values, status: string;
 begin
@@ -802,9 +822,14 @@ begin
       listAdd(answers, newStr(answer));
       listAdd(replies, newStr(reply));
     end;
-    if missing > 0 then
+    { First without the exact meaning of operations on bits, which can keep a
+      solver from what does not need it. Only "unsat" counts then: it knows
+      less than is true, so it proves nothing false, but a "sat" may be. }
+    for weak := true downto false do
     begin
-      if not runSolver(scriptWithout(r, answers), lines) then
+      if (missing = 0) or (weak and not hasWeaker(r)) then
+        continue;
+      if not runSolver(scriptWithout(r, answers, weak), lines) then
       begin
         verifyError('cannot run ''' + solver + '''');
         exit;
@@ -833,11 +858,15 @@ begin
       end;
       k := 0;
       for i := 0 to count - 1 do
-        if strAt(cached, i) = '' then
+        if strAt(answers, i) = '' then
         begin
-          PStr(listGet(answers, i))^.text := strAt(said, k);
+          answer := strAt(said, k);
           k := k + 1;
-          if strAt(answers, i) = 'unsat' then
+          if weak and (answer <> 'unsat') then
+            continue;
+          PStr(listGet(answers, i))^.text := answer;
+          missing := missing - 1;
+          if answer = 'unsat' then
             cacheStore(strAt(keys, i), 'unsat', '');
         end;
     end;

@@ -282,8 +282,10 @@ struct Script {
     size_t First; ///< its "(push 1)"; the block is five lines
     std::string Key;
   };
+  static constexpr llvm::StringLiteral Weaker = "; weaker: ";
   std::vector<std::string> Lines;
   std::vector<Check> Checks;
+  bool HasWeaker = false; ///< it has a weaker form (Command::Define)
 
   Script(const verify::Routine &R, const std::string &Solver) {
     std::string Text;
@@ -319,6 +321,8 @@ struct Script {
                                  llvm::utohexstr(K2, true, 16)});
         Values.clear();
         I += 4;
+      } else if (L.starts_with(Weaker)) {
+        HasWeaker = true;
       } else if (!L.starts_with(";")) {
         Feed(H1, L);
         Feed(H2, L);
@@ -326,14 +330,22 @@ struct Script {
     }
   }
 
-  /// The script without the checks that need no answer.
-  std::string without(const std::vector<std::string> &Answers) const {
+  /// The script without the checks that need no answer; if Weak, its weaker
+  /// form.
+  std::string without(const std::vector<std::string> &Answers,
+                      bool Weak) const {
     std::string Out;
     size_t Next = 0;
     for (size_t I = 0; I < Lines.size(); ++I) {
       if (Next < Checks.size() && I == Checks[Next].First &&
           !Answers[Next++].empty()) {
         I += 4;
+        continue;
+      }
+      if (Weak && llvm::StringRef(Lines[I]).starts_with(Weaker)) {
+        Out += Lines[I].substr(Weaker.size()) + "\n";
+        if (!llvm::StringRef(Lines[I + 1]).starts_with(Weaker))
+          ++I; // (the definition they stand for)
         continue;
       }
       Out += Lines[I] + "\n";
@@ -397,9 +409,14 @@ bool report(const std::vector<verify::Routine> &Routines,
         Missing += !Cached[I];
       }
     }
-    if (Missing) {
+    // First without the exact meaning of operations on bits, which can keep a
+    // solver from what does not need it. Only "unsat" counts then: it knows
+    // less than is true, so it proves nothing false, but a "sat" may be.
+    for (bool Weak : {true, false}) {
+      if (!Missing || (Weak && !Sc->HasWeaker))
+        continue;
       std::vector<std::string> Lines, Said;
-      if (!S.run(Sc->without(Answers), Lines)) {
+      if (!S.run(Sc->without(Answers, Weak), Lines)) {
         llvm::errs() << "p3: error: cannot run '" << S.Path << "'\n";
         return false;
       }
@@ -419,12 +436,17 @@ bool report(const std::vector<verify::Routine> &Routines,
         return false;
       }
       size_t Next = 0;
-      for (size_t I = 0; I < Count; ++I)
-        if (!Cached[I]) {
-          Answers[I] = Said[Next++];
-          if (Answers[I] == "unsat")
-            C.store(Sc->Checks[I].Key, Answers[I], "");
-        }
+      for (size_t I = 0; I < Count; ++I) {
+        if (!Answers[I].empty())
+          continue;
+        const std::string &Answer = Said[Next++];
+        if (Weak && Answer != "unsat")
+          continue;
+        Answers[I] = Answer;
+        --Missing;
+        if (Answer == "unsat")
+          C.store(Sc->Checks[I].Key, Answer, "");
+      }
     }
     unsigned Bad = 0, Open = 0;
     llvm::json::Array Failures;

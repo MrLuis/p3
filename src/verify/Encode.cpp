@@ -977,6 +977,21 @@ private:
     return Term;
   }
 
+  /// Term, which works on bits, as a new name for it with the Facts that are
+  /// easier to reason about (V: its type); the solver is first asked without
+  /// the rest. In a `forall` it depends on what that ranges over: as it is.
+  std::string opaque(const std::string &Term, const Values &V,
+                     llvm::function_ref<std::string(const std::string &)> Facts) {
+    if (!Quantified.empty())
+      return Term;
+    std::string C = "bits." + std::to_string(Counters["bits"]++);
+    Command D{Command::Define, C, "Int", 0, Term, {within(C, V)}};
+    if (std::string F = Facts(C); !F.empty())
+      D.Facts.push_back(F);
+    R.Commands.push_back(D);
+    return C;
+  }
+
   std::string expr(Expr *E);
   /// E, the name of a whole array, as terms; false (reported) otherwise.
   bool array(Expr *E, ArrayTerm &T);
@@ -1836,11 +1851,42 @@ std::string Encoder::binary(BinaryExpr *E) {
       return app("pas_mod", L, Rt);
     case BinaryOp::And:
     case BinaryOp::Or:
-    case BinaryOp::Xor:
-      return bitwise(Op, L, Rt, T);
+    case BinaryOp::Xor: {
+      std::string Term = bitwise(Op, L, Rt, T);
+      if (Term.find("(bv2nat ") == std::string::npos ||
+          (Op != BinaryOp::And && Op != BinaryOp::Or && Op != BinaryOp::Xor))
+        return Term;
+      return opaque(Term, T, [&](const std::string &C) {
+        // of numbers that are not negative (and that T holds)
+        auto Plain = [&](const std::string &X) {
+          return app("and", app("<=", "0", X), app("<=", X, T.Hi));
+        };
+        if (Op == BinaryOp::And) // no more than either of them
+          return app("and",
+                     implies(Plain(L), app("and", app("<=", "0", C),
+                                           app("<=", C, L))),
+                     implies(Plain(Rt), app("and", app("<=", "0", C),
+                                            app("<=", C, Rt))));
+        std::string Sum = app("<=", C, app("+", L, Rt));
+        std::string Low =
+            Op == BinaryOp::Or
+                ? app("and", app("<=", L, C), app("<=", Rt, C))
+                : app("<=", "0", C);
+        return implies(app("and", Plain(L), Plain(Rt)), app("and", Low, Sum));
+      });
+    }
     case BinaryOp::Shl:
-    case BinaryOp::Shr:
-      return shift(Op == BinaryOp::Shl, L, Rt, T);
+    case BinaryOp::Shr: {
+      std::string Term = shift(Op == BinaryOp::Shl, L, Rt, T);
+      if (int64_t N; constantTerm(Rt, N))
+        return Term;
+      return opaque(Term, T, [&](const std::string &C) {
+        if (Op == BinaryOp::Shl)
+          return std::string();
+        return implies(app("and", app("<=", "0", L), app("<=", L, T.Hi)),
+                       app("and", app("<=", "0", C), app("<=", C, L)));
+      });
+    }
     default:
       break;
     }

@@ -687,6 +687,13 @@ begin
     pow2 := uintToStr(int64(1) shl k);
 end;
 
+{ a and b within 0..the largest of v: numbers that are not negative and that
+  v holds. }
+function plainNumber(const x: string; const v: TValues): string;
+begin
+  plainNumber := app('and', app('<=', '0', x), app('<=', x, hiText(v)));
+end;
+
 { x (an integer) as the w bits of its two's complement, a bit vector. }
 function bitsOf(const x: string; w: longint): string;
 begin
@@ -1521,6 +1528,47 @@ begin
     check(within(term, v), message, loc);
     result_ := term;
   end;
+end;
+
+{ term, which works on bits, as a new name for it with facts that are easier
+  to reason about (t: its type); the solver is first asked without the rest.
+  In a forall it depends on what that ranges over: as it is. }
+function opaque(const term: string; const t: TValues; op: TBinaryOp;
+                const l, r: string): string;
+var
+  c, low, facts: string;
+begin
+  if quantified.count > 0 then
+    exit(term);
+  c := nextName('bits');
+  bufAdd(script, '; weaker: (declare-const ' + c + ' Int)' + #10);
+  bufAdd(script, '; weaker: (assert ' + within(c, t) + ')' + #10);
+  facts := '';
+  case op of
+    boAnd: { no more than either of them }
+      facts := app('and',
+                   implies(plainNumber(l, t), app('and', app('<=', '0', c),
+                                                  app('<=', c, l))),
+                   implies(plainNumber(r, t), app('and', app('<=', '0', c),
+                                                  app('<=', c, r))));
+    boOr, boXor:
+      begin
+        if op = boOr then
+          low := app('and', app('<=', l, c), app('<=', r, c))
+        else
+          low := app('<=', '0', c);
+        facts := implies(app('and', plainNumber(l, t), plainNumber(r, t)),
+                         app('and', low, app('<=', c, app('+', l, r))));
+      end;
+    boShr:
+      facts := implies(plainNumber(l, t),
+                       app('and', app('<=', '0', c), app('<=', c, l)));
+  else
+  end;
+  if facts <> '' then
+    bufAdd(script, '; weaker: (assert ' + facts + ')' + #10);
+  bufAdd(script, '(define-fun ' + c + ' () Int ' + term + ')' + #10);
+  opaque := c;
 end;
 
 { Notes that an ensures names the value parameter. }
@@ -2493,6 +2541,7 @@ var
   other: PNode;
   info: TArrayInfo;
   whole: TArrayTerm;
+  count: int64;
 begin
   binary := '0';
   if e^.binConstRef <> nil then
@@ -2619,9 +2668,20 @@ begin
           check(app1('not', app('=', r, '0')), 'division by zero', at);
           exit(app('pas_mod', l, r));
         end;
-      boAnd, boOr, boXor: exit(bitwise(op, l, r, t));
-      boShl: exit(shift(true, l, r, t));
-      boShr: exit(shift(false, l, r, t));
+      boAnd, boOr, boXor:
+        begin
+          right_ := bitwise(op, l, r, t);
+          if pos('(bv2nat ', right_) = 0 then
+            exit(right_);
+          exit(opaque(right_, t, op, l, r));
+        end;
+      boShl, boShr:
+        begin
+          right_ := shift(op = boShl, l, r, t);
+          if constantTerm(r, count) then
+            exit(right_);
+          exit(opaque(right_, t, op, l, r));
+        end;
     else
     end;
   unsupported('''' + opSpelling(op) + '''', at);
