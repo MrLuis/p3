@@ -8397,20 +8397,24 @@ begin
   if has('newza') then
     add('"frame-pointer"="all"');
 end;
-{ [NoInline]: LLVM does not expand calls to the routine. }
-procedure addRoutineNoInline(r: PDecl; f: PIRFunc);
+{ [NoInline]: LLVM does not expand calls to the routine; [AlwaysInline]: it does
+  wherever it can. }
+procedure addRoutineInlining(r: PDecl; f: PIRFunc);
 var
   i: longint;
+  n, hint: string;
 begin
+  hint := '';
+  if r^.isInline then
+    hint := 'inlinehint ';
   for i := 0 to r^.attrs.count - 1 do
-    if nameStr(PAttribute(listGet(r^.attrs, i))^.name.name) = 'noinline' then
-    begin
-      if r^.isInline then
-        f^.attrs := 'inlinehint noinline nounwind'
-      else
-        f^.attrs := 'noinline nounwind';
-      exit;
-    end;
+  begin
+    n := nameStr(PAttribute(listGet(r^.attrs, i))^.name.name);
+    if n = 'noinline' then
+      f^.attrs := hint + 'noinline nounwind';
+    if n = 'alwaysinline' then
+      f^.attrs := 'alwaysinline ' + hint + 'nounwind';
+  end;
 end;
 procedure findSliceLocals(r: PDecl; var outVars: TPtrList); forward;
 
@@ -9188,7 +9192,7 @@ begin
       f^.attrs := 'inlinehint nounwind';
     r^.cgFunc := f;
     addRoutineTargetFeatures(r, f);
-    addRoutineNoInline(r, f);
+    addRoutineInlining(r, f);
     addRoutineSmeAttrs(r, f);
     if r^.cgExport <> nil then
       declareCThunk(r, nm(r^.cgExport))
@@ -10606,6 +10610,7 @@ begin
   end;
   if r^.isInline then
     f^.attrs := 'inlinehint nounwind';
+  addRoutineInlining(r, f); { (what the calls name instead of r) }
   if r^.cgFunc <> nil then
   begin
     origF := PIRFunc(r^.cgFunc);

@@ -1460,6 +1460,16 @@ arguments and applies to routines only: also to a generic routine, a method
 of a generic class (written before its implementation too) and a generic
 method, whose specializations all have it.
 
+`[AlwaysInline]` is the opposite: LLVM expands every direct call to the
+routine, however large. The `inline` directive is only a hint, which LLVM
+ignores for a routine it finds too big, and a small `var` record that such a
+routine updates then has to live in memory. Use it for a routine called in one
+or two hot loops, and measure: each call is a copy of the code. A call through
+a procedural variable or a virtual method, a call from another unit compiled
+separately (`-fseparate-units`) and the calls a recursive routine makes to
+itself stay calls. It cannot go with `[NoInline]`, `[Target]` or the SME
+attributes, nor on an `external` routine.
+
 `[NoOwnerEffects]` on an `external` routine says it never frees or sets a
 string or a dynamic array (nor anything that holds one). A call such as
 `Compare(List[I].Name, S)` keeps the string it reads alive for the call

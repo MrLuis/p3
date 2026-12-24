@@ -1,0 +1,19 @@
+; [AlwaysInline] puts LLVM's alwaysinline on the routine (a method, a
+; specialization), and no direct call is left, whatever the size.
+; RUN: %p3 --mode=objfpc -O0 -S -emit-llvm %S/Inputs/alwaysinline-attribute.pas -o %t.ll
+; RUN: FileCheck %s < %t.ll
+; CHECK-DAG: define internal i32 @pas.quick({{.*}}) #[[A:[0-9]+]]
+; CHECK-DAG: define internal i32 @pas.marked({{.*}}) #[[H:[0-9]+]]
+; CHECK-DAG: define internal i32 @"pas.same<integer>"({{.*}}) #[[A]]
+; CHECK-DAG: define internal void @pas.tbox.add({{.*}}) #[[A]]
+; CHECK-DAG: attributes #[[A]] = { alwaysinline nounwind{{.*}}}
+; CHECK-DAG: attributes #[[H]] = { alwaysinline inlinehint nounwind{{.*}}}
+
+; RUN: %p3 --mode=objfpc -O2 -S -emit-llvm %S/Inputs/alwaysinline-attribute.pas -o %t.o2.ll
+; RUN: FileCheck --check-prefix=O2 %s < %t.o2.ll
+; O2-NOT: call {{.*}}@pas.{{big|quick|marked|tbox.add|sum}}
+
+; RUN: %p3 --mode=objfpc -O0 %S/Inputs/alwaysinline-attribute.pas -o %t.0 && %t.0 | FileCheck --check-prefix=OUT %s
+; RUN: %p3 --mode=objfpc -O2 %S/Inputs/alwaysinline-attribute.pas -o %t.2 && %t.2 | FileCheck --check-prefix=OUT %s
+; OUT: 17
+; OUT: 20 TRUE FALSE 10

@@ -874,6 +874,15 @@ llvm::FunctionCallee CodeGenModule::frameRuntime(llvm::StringRef Name){
 }
 
 
+/// [NoInline]: LLVM does not expand calls to the routine; [AlwaysInline]: it does
+/// wherever it can.
+static void addInliningAttrs(const RoutineDecl *R, llvm::Function *F) {
+  if (R->hasAttribute("noinline"))
+    F->addFnAttr(llvm::Attribute::NoInline);
+  if (R->hasAttribute("alwaysinline"))
+    F->addFnAttr(llvm::Attribute::AlwaysInline);
+}
+
 llvm::Function *CodeGenModule::getOrCreateSliceSpec(RoutineDecl *R,
                                                     uint32_t SliceMask){
   llvm::Function *&Slot = SliceSpecFns[{R, SliceMask}];
@@ -908,6 +917,7 @@ llvm::Function *CodeGenModule::getOrCreateSliceSpec(RoutineDecl *R,
   }
   if (R->isInline())
     Slot->addFnAttr(llvm::Attribute::InlineHint);
+  addInliningAttrs(R, Slot); // (what the calls name instead of R)
   if (auto *Orig = Functions.lookup(R); Orig && NoRaiseFns.count(Orig))
     NoRaiseFns.insert(Slot);
   SliceSpecsToEmit.push_back({R, SliceMask, Slot});
@@ -1386,10 +1396,9 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
       if (R->hasAttribute("sharesza"))
         F->addFnAttr("aarch64_inout_za");
     }
-  // [NoInline]: LLVM does not expand calls to the routine
   for (auto &[R, F] : Functions)
-    if (F && !F->isDeclaration() && R->hasAttribute("noinline"))
-      F->addFnAttr(llvm::Attribute::NoInline);
+    if (F && !F->isDeclaration())
+      addInliningAttrs(R, F);
 }
 
 
