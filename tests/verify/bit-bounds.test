@@ -83,8 +83,9 @@ begin
   Assert((A or B) = A + B);
 end;
 
+{ (not a bound when A is negative; z3 4.8.12 gives up on wider ranges) }
 procedure Signs(A, B: Integer);
-  requires (A >= -2) and (A <= 1) and (B >= -2) and (B <= 1);
+  requires (A >= -2) and (A <= -1) and (B >= 0) and (B <= 1);
 begin
   Assert((A and B) <= A);
 end;
