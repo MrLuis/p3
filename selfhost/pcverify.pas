@@ -45,6 +45,7 @@ type
     values: TValues;        { of an array, only its sort }
     initial: string;        { its constant at the start }
     isArray, isLength: boolean;
+    isLive, isFreed: boolean; { of an object variable: not nil; its object freed }
     info: TArrayInfo;
     lengthVar: longint;     { the variable holding an array's length, or -1 }
     field: PDecl;           { of a record variable }
@@ -55,6 +56,7 @@ type
   TRecordVars = record
     decl: PDecl;
     indices: TPtrList;      { of PStr }
+    liveVar, goneVar: longint; { of an object variable: its flags, or -1 }
   end;
   { an array as terms }
   TArrayTerm = record
@@ -396,6 +398,10 @@ begin
   s := nameStr(v^.decl^.ident.name);
   if v^.field <> nil then
     s := s + '.' + nameStr(v^.field^.ident.name);
+  if v^.isLive then
+    s := s + '.live';
+  if v^.isFreed then
+    s := s + '.freed';
   if v^.isLength then
     s := s + '.len';
   baseName := s;
@@ -705,6 +711,60 @@ begin
   isRecordOf := true;
 end;
 
+{ The fields of a record or class type, in order. }
+function typeFieldCount(t: PType): longint;
+begin
+  if t^.kind = tyClass then
+    typeFieldCount := t^.classAllFields.count
+  else
+    typeFieldCount := t^.allFields.count;
+end;
+
+function typeFieldAt(t: PType; i: longint): PDecl;
+begin
+  if t^.kind = tyClass then
+    typeFieldAt := PDecl(listGet(t^.classAllFields, i))
+  else
+    typeFieldAt := PDecl(listGet(t^.allFields, i));
+end;
+
+{ A class whose objects are followed (H8-G1): every field a number, a
+  Boolean...; no constructor, destructor or Free of its own, so Create zeroes
+  the fields and Free does nothing else. }
+function isObjectOf(t: PType): boolean;
+var
+  k: PType;
+  i: longint;
+  m: PDecl;
+  v: TValues;
+begin
+  isObjectOf := false;
+  if (t = nil) or (t^.kind <> tyClass) then
+    exit;
+  if t^.classInterfaces.count > 0 then
+    exit;
+  k := t;
+  while (k <> nil) and (k^.classParent <> nil) do
+  begin
+    for i := 0 to k^.classMembers.count - 1 do
+    begin
+      m := PDecl(listGet(k^.classMembers, i));
+      if m^.kind = dkRoutine then
+        if (m^.methodKind = mtConstructor) or (m^.methodKind = mtDestructor) or
+           (nameStr(m^.ident.name) = 'free') then
+          exit;
+    end;
+    k := k^.classParent;
+  end;
+  for i := 0 to t^.classAllFields.count - 1 do
+  begin
+    v := valuesOf(PDecl(listGet(t^.classAllFields, i))^.fieldType);
+    if (v.sort = 0) or (v.sort = sortFP64) then
+      exit;
+  end;
+  isObjectOf := true;
+end;
+
 { Are all its fields numbers, Booleans...: may it be copied as they are? }
 function plain(t: PType): boolean;
 var
@@ -726,6 +786,8 @@ begin
   w^.initial := c;
   w^.isArray := false;
   w^.isLength := false;
+  w^.isLive := false;
+  w^.isFreed := false;
   w^.lengthVar := -1;
   w^.field := nil;
   w^.part := 0;
@@ -811,7 +873,7 @@ var
   r: PRecordVars;
   f: PDecl;
   t: PType;
-  v, start: TValues;
+  v, start, bv: TValues;
   c: string;
   w: PVerVar;
   isLocal: boolean;
@@ -821,6 +883,8 @@ begin
       exit(PRecordVars(listGet(records, i)));
   new(r);
   r^.decl := d;
+  r^.liveVar := -1;
+  r^.goneVar := -1;
   listInit(r^.indices);
   fields := r;
   t := d^.varType;
@@ -832,9 +896,26 @@ begin
   end;
   isLocal := (d^.owner = cur) and not isParamDecl(d) and
              ((d^.init = nil) or d^.isInitVar);
-  for i := 0 to t^.allFields.count - 1 do
+  if isObjectOf(t) then { (a local starts without an object) }
   begin
-    f := PDecl(listGet(t^.allFields, i));
+    c := declare(nameStr(d^.ident.name) + '.live', sortBool);
+    assume(app1('not', c));
+    r^.liveVar := vars.count;
+    bv := noValues;
+    bv.sort := sortBool;
+    w := newVar(d, bv, c);
+    w^.isLive := true;
+    listAdd(vars, w);
+    c := declare(nameStr(d^.ident.name) + '.freed', sortBool);
+    assume(app1('not', c));
+    r^.goneVar := vars.count;
+    w := newVar(d, bv, c);
+    w^.isFreed := true;
+    listAdd(vars, w);
+  end;
+  for i := 0 to typeFieldCount(t) - 1 do
+  begin
+    f := typeFieldAt(t, i);
     v := valuesOf(f^.fieldType);
     if v.sort = 0 then
     begin
@@ -1346,6 +1427,31 @@ begin
 end;
 
 { The record variable base names, or nil. }
+{ A local variable of a class that is followed (G1): its object cannot be
+  reached by any other name, because it is never passed, returned, stored or
+  assigned to another variable. }
+function objectName(base: PNode): PDecl;
+var
+  d: PDecl;
+begin
+  objectName := nil;
+  while base^.kind = nkParen do
+    base := base^.inner;
+  if base^.kind <> nkNameRef then
+    exit;
+  d := base^.refDecl;
+  if (d = nil) or (d^.kind <> dkVar) or (base^.refWith <> nil) then
+    exit;
+  if ((base^.convOp <> nil) and not base^.convSuspended) or
+     not isObjectOf(d^.varType) then
+    exit;
+  if (d^.owner <> cur) or isParamDecl(d) or (d^.init <> nil) and not d^.isInitVar then
+    exit;
+  if d^.captured or (d^.absTarget <> nil) or d^.varExternal or d^.isOwned then
+    exit;
+  objectName := d;
+end;
+
 function recordName(base: PNode): PDecl;
 var
   d: PDecl;
@@ -1358,8 +1464,9 @@ begin
   d := base^.refDecl;
   if (d = nil) or (d^.kind <> dkVar) or (base^.refWith <> nil) then
     exit;
-  if not isRecordOf(d^.varType) or
-     ((base^.convOp <> nil) and not base^.convSuspended) then
+  if ((base^.convOp <> nil) and not base^.convSuspended) then
+    exit;
+  if not isRecordOf(d^.varType) and (objectName(base) = nil) then
     exit;
   recordName := d;
 end;
@@ -1375,8 +1482,14 @@ begin
   if (d <> nil) and (e^.fieldDecl <> nil) then
   begin
     r := fields(d, e^.b);
+    if r^.liveVar >= 0 then
+    begin
+      check(current(r^.liveVar), '''' + nameStr(d^.ident.spelling) + ''' is nil', e^.b);
+      check(app1('not', current(r^.goneVar)),
+            '''' + nameStr(d^.ident.spelling) + ''' was freed', e^.b);
+    end;
     for k := 0 to r^.indices.count - 1 do
-      if (PDecl(listGet(d^.varType^.allFields, k)) = e^.fieldDecl) and
+      if (typeFieldAt(d^.varType, k) = e^.fieldDecl) and
          (fieldIndex(r, k) >= 0) then
         exit(fieldIndex(r, k));
   end;
@@ -1419,6 +1532,126 @@ begin
      (d^.varKind = vkValueParam) then
     readParam(i);
   fieldValue := current(i);
+end;
+
+{ x := nil, and x := T.Create for an object variable (G1). false: not this. }
+function assignObject(s: PNode): boolean;
+var
+  d: PDecl;
+  r: PRecordVars;
+  val, base: PNode;
+  k: longint;
+  fv: TValues;
+begin
+  assignObject := false;
+  d := objectName(s^.target);
+  if d = nil then
+    exit;
+  assignObject := true;
+  r := fields(d, s^.b);
+  if failed then
+    exit;
+  val := s^.value;
+  while val^.kind = nkParen do
+    val := val^.inner;
+  if val^.kind = nkNil then
+  begin
+    assign(r^.liveVar, 'false');
+    assign(r^.goneVar, 'false');
+    exit;
+  end;
+  if val^.kind = nkField then
+  begin
+    base := val^.base;
+    if (nameStr(val^.fieldName.name) = 'create') and (base^.kind = nkNameRef) and
+       (val^.typ = d^.varType) and (base^.typ = d^.varType) and
+       (base^.refDecl <> nil) and (base^.refDecl^.kind = dkType) then
+    begin
+      for k := 0 to r^.indices.count - 1 do
+      begin
+        fv := valuesOf(typeFieldAt(d^.varType, k)^.fieldType);
+        if (fv.sort = sortInt) and ((fv.minValue > 0) or (fv.maxValue < 0)) then
+        begin
+          unsupported('a field whose type does not hold 0', s^.b);
+          exit;
+        end;
+      end;
+      for k := 0 to r^.indices.count - 1 do
+      begin
+        fv := valuesOf(typeFieldAt(d^.varType, k)^.fieldType);
+        if fv.sort = sortBool then
+          assign(fieldIndex(r, k), 'false')
+        else
+          assign(fieldIndex(r, k), '0');
+      end;
+      assign(r^.liveVar, 'true');
+      assign(r^.goneVar, 'false');
+      exit;
+    end;
+  end;
+  unsupported('assigning this to an object variable', s^.b);
+end;
+
+{ x.Free for an object variable: the object is gone. }
+function freeObject(s: PNode): boolean;
+var
+  call, f: PNode;
+  d: PDecl;
+  r: PRecordVars;
+begin
+  freeObject := false;
+  call := s^.calleeExpr;
+  if (call = nil) or (call^.kind <> nkIndirectCall) or (call^.calleeExpr = nil) then
+    exit;
+  f := call^.calleeExpr;
+  if (f^.kind <> nkField) or (nameStr(f^.fieldName.name) <> 'free') or
+     (call^.args.count > 0) then
+    exit;
+  d := objectName(f^.base);
+  if d = nil then
+    exit;
+  freeObject := true;
+  r := fields(d, s^.b);
+  if failed then
+    exit;
+  { (Free of nil does nothing; of a freed object it frees twice) }
+  check(app1('not', app('and', current(r^.liveVar), current(r^.goneVar))),
+        '''' + nameStr(d^.ident.spelling) + ''' is freed twice', s^.b);
+  assign(r^.goneVar, app('or', current(r^.goneVar), current(r^.liveVar)));
+end;
+
+{ x = nil and x <> nil for an object variable. }
+function nilTest(e: PNode; var term: string): boolean;
+var
+  obj, nilNode: PNode;
+  d: PDecl;
+  r: PRecordVars;
+  live: string;
+begin
+  nilTest := false;
+  if (e^.bop <> boEq) and (e^.bop <> boNe) then
+    exit;
+  obj := e^.lhs;
+  nilNode := e^.rhs;
+  if obj^.kind = nkNil then
+  begin
+    obj := e^.rhs;
+    nilNode := e^.lhs;
+  end;
+  if nilNode^.kind <> nkNil then
+    exit;
+  d := objectName(obj);
+  if d = nil then
+    exit;
+  r := fields(d, e^.b);
+  if failed then
+    exit;
+  live := current(r^.liveVar);
+  if e^.bop = boEq then
+    term := app1('not', live)
+  else
+    term := live;
+  nilTest := true;
 end;
 
 { b := a, both whole records. }
@@ -1644,6 +1877,8 @@ begin
     exit;
   end;
   op := e^.bop;
+  if nilTest(e, l) then
+    exit(l);
   { s = '' and s <> '': of the length }
   if op in [boEq, boNe] then
   begin
@@ -3216,7 +3451,9 @@ begin
       for i := 0 to s^.stmts.count - 1 do
         stmt(PNode(listGet(s^.stmts, i)));
     nkAssign:
-      if s^.target^.kind = nkIndex then
+      if assignObject(s) then
+        { (an object variable) }
+      else if s^.target^.kind = nkIndex then
         assignElement(s)
       else if arrayOf(s^.target^.typ, info) then
         assignArray(s)
@@ -3237,6 +3474,9 @@ begin
     nkProcCall: callProcedure(s);
     nkWhile, nkRepeat: conditionalLoop(s);
     nkFor: forLoop(s);
+    nkIndirectCallStmt:
+      if not freeObject(s) then
+        unsupported('this statement', s^.b);
   else
     begin
       case s^.kind of

@@ -1,0 +1,96 @@
+; p3 verify: objects of a class (rule O9 of docs/verification-semantics.md; H8-G1). A local
+; variable of a class whose fields are numbers, Booleans... (no constructor, destructor or
+; Free of its own) is followed: Create zeroes the fields, nil and Free are tracked, a field
+; of a nil or freed object is a failed check. Free leaves the variable pointing at the freed
+; object (it is not nil). The object has no other name: an object variable is never passed,
+; returned, stored or assigned to another variable, and any of those is `unknown`.
+; Every fact of good.pas is proved, and the program checks the same facts when it runs.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: %p3-project --mode=objfpc %t/nilref.pas -o %t/nilref
+; RUN: not %t/nilref 2>&1 | FileCheck %s --check-prefix=NILREF
+; GOOD: proved   Fields
+; GOOD: proved   Branches
+; GOOD: proved   Gone
+; GOOD: unknown  Alias: assigning this to an object variable
+; GOOD: unknown  Pass{{.*}}
+; GOOD: p3 verify: 3 proved, 0 failed, 3 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   NilField: 'x' is nil
+; WRONG: failed   Freed: 'x' was freed
+; WRONG: failed   Twice: 'x' is freed twice
+; WRONG: failed   AfterFree
+; WRONG: p3 verify: 0 proved, 4 failed, 0 unknown
+; NILREF: Runtime error: use of a nil object reference
+;--- good.pas
+{$C+}
+program good;
+type
+  TNode = class a, b: longint; ok: boolean; end;
+procedure Fields(n: longint); requires (n > 0) and (n < 100);
+var x: TNode;
+begin
+  x := TNode.Create;
+  Assert(x.a = 0); Assert(not x.ok); Assert(x <> nil);
+  x.a := n; x.b := x.a + 1; x.ok := x.b > x.a;
+  Assert(x.ok); Assert(x.b = n + 1);
+  x.Free;
+end;
+procedure Branches(n: longint);
+var x: TNode;
+begin
+  x := nil;
+  Assert(x = nil);
+  if n > 0 then x := TNode.Create;
+  if x <> nil then begin x.a := n; Assert(x.a > 0); x.Free; end;
+end;
+procedure Gone;
+var x: TNode;
+begin
+  x := TNode.Create;
+  x.Free;
+  Assert(x <> nil);  { Free does not make the variable nil }
+  x := nil;
+  Assert(x = nil);
+  x.Free;            { Free of nil does nothing }
+end;
+procedure Alias;
+var x, y: TNode;
+begin
+  x := TNode.Create;
+  y := x;
+  y.Free;
+end;
+procedure Pass(var x: TNode);
+begin
+  x := TNode.Create;
+end;
+begin
+  Fields(5); Branches(3); Branches(-1); Gone;
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+type TNode = class a: longint; end;
+procedure NilField;
+var x: TNode;
+begin x.a := 1; end;
+procedure Freed;
+var x: TNode;
+begin x := TNode.Create; x.Free; x.a := 1; end;
+procedure Twice;
+var x: TNode;
+begin x := TNode.Create; x.Free; x.Free; end;
+procedure AfterFree;
+var x: TNode;
+begin x := TNode.Create; x.Free; Assert(x = nil); end;
+begin end.
+;--- nilref.pas
+program nilref;
+type TNode = class a: longint; end;
+var x: TNode;
+begin x := nil; x.a := 1; end.
