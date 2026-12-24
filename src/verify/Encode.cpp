@@ -313,6 +313,36 @@ RecordType *recordOf(Type *T) {
   return R;
 }
 
+/// A class whose objects are followed (H8-G1): every field a number, a
+/// Boolean...; no constructor, destructor or `Free` of its own, so `Create`
+/// zeroes the fields and `Free` does nothing else.
+ClassType *objectOf(Type *T) {
+  auto *C = llvm::dyn_cast_or_null<ClassType>(T);
+  if (!C || !C->getInterfaces().empty())
+    return nullptr;
+  for (const ClassType *K = C; K && K->getParent(); K = K->getParent()) {
+    for (Decl *D : K->getMembers())
+      if (auto *R = llvm::dyn_cast<RoutineDecl>(D);
+          R && (R->isConstructor() || R->isDestructor() ||
+                R->getName().Name == "free"))
+        return nullptr;
+    for (FieldDecl *F : K->getAllFields())
+      if (valuesOf(F->getType()).Sort.empty() ||
+          valuesOf(F->getType()).Sort == FP64)
+        return nullptr;
+  }
+  return C;
+}
+
+/// The fields of a record or of an object, in order.
+llvm::ArrayRef<FieldDecl *> allFieldsOf(Type *T) {
+  if (auto *R = llvm::dyn_cast_or_null<RecordType>(T))
+    return R->getAllFields();
+  if (auto *C = llvm::dyn_cast_or_null<ClassType>(T))
+    return C->getAllFields();
+  return {};
+}
+
 /// Are all its fields numbers, Booleans...: may it be copied as they are?
 bool plain(RecordType *R) {
   for (FieldDecl *F : R->getAllFields())
@@ -345,6 +375,8 @@ class Encoder {
     std::string Initial; ///< its constant at the start
     std::string Sort;
     bool IsArray = false, IsLength = false;
+    bool IsLive = false; ///< of an object variable: it is not nil
+    bool IsFreed = false; ///< of an object variable: its object was freed
     ArrayInfo A;
     int Length = -1; ///< the variable holding an array's length
     const FieldDecl *Field = nullptr; ///< of a record variable
@@ -352,6 +384,8 @@ class Encoder {
   };
   /// The variables of each record's fields (-1: of a type not encoded).
   llvm::DenseMap<const VarDecl *, llvm::SmallVector<int, 4>> Records;
+  /// The variable of each object variable that says it holds an object.
+  llvm::DenseMap<const VarDecl *, int> Lives, Gones;
   /// What a callee's record parameter's fields stand for.
   using FieldTerms =
       llvm::DenseMap<std::pair<const VarDecl *, const FieldDecl *>,
@@ -558,7 +592,7 @@ private:
     if (auto It = Records.find(D); It != Records.end())
       return It->second;
     llvm::SmallVector<int, 4> Indices;
-    RecordType *R = recordOf(D->getType());
+    llvm::ArrayRef<FieldDecl *> AllFields = allFieldsOf(D->getType());
     if (D->getAbsolute() || D->isExternal()) {
       unsupported("an absolute or external variable: '" +
                       D->getName().Spelling.str() + "'",
@@ -568,7 +602,19 @@ private:
     bool Local =
         D->getOwner() == Cur && !D->isParam() && !D->isTypedConst();
     unsigned Part = 2;
-    for (FieldDecl *F : R->getAllFields()) {
+    if (objectOf(D->getType())) { // (a local starts without an object)
+      std::string C = declare(D->getName().Name.str() + ".live", "Bool");
+      assume(app("not", C));
+      Lives[D] = static_cast<int>(Vars.size());
+      Vars.push_back({D, Values{"Bool"}, C, "Bool"});
+      Vars.back().IsLive = true;
+      std::string G = declare(D->getName().Name.str() + ".freed", "Bool");
+      assume(app("not", G));
+      Gones[D] = static_cast<int>(Vars.size());
+      Vars.push_back({D, Values{"Bool"}, G, "Bool"});
+      Vars.back().IsFreed = true;
+    }
+    for (FieldDecl *F : AllFields) {
       Values V = valuesOf(F->getType());
       if (V.Sort.empty()) {
         Indices.push_back(-1);
@@ -615,6 +661,10 @@ private:
     std::string Name = Vars[I].D->getName().Name.str();
     if (Vars[I].Field)
       Name += "." + Vars[I].Field->getName().Name.str();
+    if (Vars[I].IsLive)
+      return Name + ".live";
+    if (Vars[I].IsFreed)
+      return Name + ".freed";
     return Vars[I].IsLength ? Name + ".len" : Name;
   }
 
@@ -733,6 +783,10 @@ private:
   bool stringValue(Expr *E, int64_t Capacity, ArrayTerm &T);
   /// Whether Base names a record variable, and that variable.
   VarDecl *recordName(Expr *Base);
+  VarDecl *objectName(Expr *Base);
+  bool assignObject(AssignStmt *A);
+  bool freeObject(IndirectCallStmt *S);
+  bool nilTest(BinaryExpr *E, std::string &Out);
   /// The variable E.f is, or -1.
   int field(FieldExpr *E);
   std::string fieldValue(FieldExpr *E);
@@ -990,7 +1044,24 @@ VarDecl *Encoder::recordName(Expr *Base) {
     Base = P->getInner();
   auto *N = llvm::dyn_cast<NameRefExpr>(Base);
   auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
-  if (!V || N->getWith() || !recordOf(V->getType()) || Base->getConversion())
+  if (!V || N->getWith() || Base->getConversion())
+    return nullptr;
+  if (!recordOf(V->getType()) && !objectName(Base))
+    return nullptr;
+  return V;
+}
+
+/// A local variable of a class that is followed (G1): its object cannot be
+/// reached by any other name, because it is never passed, returned, stored
+/// or assigned to another variable.
+VarDecl *Encoder::objectName(Expr *Base) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(Base))
+    Base = P->getInner();
+  auto *N = llvm::dyn_cast<NameRefExpr>(Base);
+  auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
+  if (!V || N->getWith() || Base->getConversion() || !objectOf(V->getType()) ||
+      V->getOwner() != Cur || V->isParam() || V->isTypedConst() ||
+      V->isCaptured() || V->getAbsolute() || V->isExternal() || V->isOwned())
     return nullptr;
   return V;
 }
@@ -999,8 +1070,14 @@ int Encoder::field(FieldExpr *E) {
   VarDecl *V = recordName(E->getBase());
   FieldDecl *F = E->getFieldDecl();
   if (V && F) {
-    llvm::ArrayRef<FieldDecl *> All = recordOf(V->getType())->getAllFields();
+    llvm::ArrayRef<FieldDecl *> All = allFieldsOf(V->getType());
     llvm::ArrayRef<int> Indices = fields(V, E->getBeginLoc());
+    if (auto Live = Lives.find(V); Live != Lives.end()) {
+      check(current(static_cast<unsigned>(Live->second)),
+            "'" + V->getName().Spelling.str() + "' is nil", E->getBeginLoc());
+      check(app("not", current(static_cast<unsigned>(Gones[V]))),
+            "'" + V->getName().Spelling.str() + "' was freed", E->getBeginLoc());
+    }
     for (size_t K = 0; K < Indices.size(); ++K)
       if (All[K] == F && Indices[K] >= 0)
         return Indices[K];
@@ -1024,6 +1101,98 @@ std::string Encoder::fieldValue(FieldExpr *E) {
       V->getVarKind() == VarDecl::ValueParam)
     ParamsRead.insert(static_cast<unsigned>(I));
   return current(static_cast<unsigned>(I));
+}
+
+/// The zero of a field's sort, which `Create` stores.
+static std::string zeroOf(const Values &V) {
+  if (V.Sort == "Bool")
+    return "false";
+  return "0";
+}
+
+/// x := nil, and x := T.Create for an object variable (G1). false: not this.
+bool Encoder::assignObject(AssignStmt *A) {
+  VarDecl *V = objectName(A->getTarget());
+  if (!V)
+    return false;
+  SourceLocation L = A->getBeginLoc();
+  llvm::ArrayRef<int> Indices = fields(V, L);
+  if (failed())
+    return true;
+  unsigned Live = static_cast<unsigned>(Lives[V]);
+  unsigned Gone = static_cast<unsigned>(Gones[V]);
+  Expr *Val = A->getValue();
+  while (auto *P = llvm::dyn_cast<ParenExpr>(Val))
+    Val = P->getInner();
+  if (llvm::isa<NilExpr>(Val)) {
+    assign(Live, "false");
+    assign(Gone, "false");
+    return true;
+  }
+  auto *Ctor = llvm::dyn_cast<FieldExpr>(Val);
+  auto *Cls = Ctor ? llvm::dyn_cast<NameRefExpr>(Ctor->getBase()) : nullptr;
+  if (Ctor && Cls && Ctor->getField().Name == "create" &&
+      Val->getType() == V->getType() && Cls->getType() == V->getType() &&
+      llvm::isa_and_nonnull<TypeDecl>(Cls->getDecl())) {
+    llvm::ArrayRef<FieldDecl *> All = allFieldsOf(V->getType());
+    for (size_t K = 0; K < Indices.size(); ++K) {
+      Values FV = valuesOf(All[K]->getType());
+      if (FV.Sort == "Int" && (FV.Min > 0 || FV.Max < 0)) {
+        unsupported("a field whose type does not hold 0",
+                    A->getBeginLoc());
+        return true;
+      }
+    }
+    for (size_t K = 0; K < Indices.size(); ++K)
+      assign(static_cast<unsigned>(Indices[K]),
+             zeroOf(valuesOf(All[K]->getType())));
+    assign(Live, "true");
+    assign(Gone, "false");
+    return true;
+  }
+  unsupported("assigning this to an object variable", L);
+  return true;
+}
+
+/// x.Free for an object variable: the object is gone.
+bool Encoder::freeObject(IndirectCallStmt *S) {
+  auto *C = S->getCall();
+  auto *F = C ? llvm::dyn_cast<FieldExpr>(C->getCallee()) : nullptr;
+  if (!F || F->getField().Name != "free" || !C->getArgs().empty())
+    return false;
+  VarDecl *V = objectName(F->getBase());
+  if (!V)
+    return false;
+  fields(V, S->getBeginLoc());
+  if (failed())
+    return true;
+  unsigned Live = static_cast<unsigned>(Lives[V]),
+           Gone = static_cast<unsigned>(Gones[V]);
+  // (Free of nil does nothing; of a freed object it frees twice)
+  check(app("not", app("and", current(Live), current(Gone))),
+        "'" + V->getName().Spelling.str() + "' is freed twice", S->getBeginLoc());
+  assign(Gone, app("or", current(Gone), current(Live)));
+  return true;
+}
+
+/// x = nil and x <> nil for an object variable.
+bool Encoder::nilTest(BinaryExpr *E, std::string &Out) {
+  if (E->getOp() != BinaryOp::Eq && E->getOp() != BinaryOp::Ne)
+    return false;
+  Expr *Obj = E->getLHS(), *Nil = E->getRHS();
+  if (llvm::isa<NilExpr>(Obj))
+    std::swap(Obj, Nil);
+  if (!llvm::isa<NilExpr>(Nil))
+    return false;
+  VarDecl *V = objectName(Obj);
+  if (!V)
+    return false;
+  fields(V, E->getBeginLoc());
+  if (failed())
+    return false;
+  std::string Live = current(static_cast<unsigned>(Lives[V]));
+  Out = E->getOp() == BinaryOp::Eq ? app("not", Live) : Live;
+  return true;
 }
 
 /// b := a, both whole records.
@@ -1123,6 +1292,8 @@ std::string Encoder::binary(BinaryExpr *E) {
     return "0";
   }
   BinaryOp Op = E->getOp();
+  if (std::string Out; nilTest(E, Out))
+    return Out;
   // s = '' and s <> '': of the length
   if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
     auto Empty = [](Expr *X) {
@@ -1924,6 +2095,8 @@ void Encoder::stmt(Stmt *S) {
     return;
   }
   if (auto *A = llvm::dyn_cast<AssignStmt>(S)) {
+    if (assignObject(A))
+      return;
     if (auto *X = llvm::dyn_cast<IndexExpr>(A->getTarget())) {
       assignElement(A, X);
       return;
@@ -1961,6 +2134,9 @@ void Encoder::stmt(Stmt *S) {
     call(C);
     return;
   }
+  if (auto *C = llvm::dyn_cast<IndirectCallStmt>(S))
+    if (freeObject(C))
+      return;
   if (llvm::isa<WhileStmt>(S) || llvm::isa<RepeatStmt>(S)) {
     loop(S);
     return;

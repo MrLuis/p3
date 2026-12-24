@@ -38,7 +38,7 @@ A routine without `requires` is checked for every value of its parameters, so
 ## What it understands so far
 
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
-[records and strings](#records-and-strings) of them; `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
+[records and strings](#records-and-strings) of them, and local [objects](#objects); `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
 `xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr` and `Sqrt`; not `Single`), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
@@ -151,6 +151,22 @@ A call forgets the contents of every dynamic array, and a loop those of the
 arrays it writes: say what is kept in the contract or the `invariant`. A
 solver can give up on a `forall`; that is `failed` or `unknown`, never
 `proved`.
+
+## Objects
+
+A local variable of a class is followed when the class has only number, Boolean,
+character or enumeration fields (no `Double`), no constructor, destructor or
+`Free` of its own, and no interfaces. `x := T.Create` zeroes the fields,
+`x := nil` and `x.Free` are tracked (`Free` leaves `x` pointing at the freed
+object, as the compiled program does), and `x = nil` / `x <> nil` compare the
+pointer. A field of a nil object is a failed check (`'x' is nil`), of a freed
+one `'x' was freed`, and `Free` twice `'x' is freed twice`.
+
+The variable must be local and have no other name: passing it to a call, returning it, storing it in a
+field, capturing it or assigning it to another variable makes the routine
+`unknown` ("assigning this to an object variable", ...). That is what makes it sound without a model of
+the heap (rule O9 of [verification-semantics.md](verification-semantics.md)); owned
+fields and cycles are not followed yet.
 
 ## Records and strings
 
