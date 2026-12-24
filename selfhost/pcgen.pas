@@ -8374,8 +8374,8 @@ begin
         if isMethodPointer(argE^.typ) or isClosureType(argE^.typ) then
           p := irExtract(visitExpr(argE), 0, irPtrT, '')
         else if argE^.typ^.kind = tyRoutine then
-        begin
-          tmp := irLoad(memType(argE^.typ), emitAddress(argE), '');
+        begin { (@f has no address to load from) }
+          tmp := emitRoutinePair(argE, argE^.typ);
           p := irExtract(tmp, 0, irPtrT, '');
         end
         else

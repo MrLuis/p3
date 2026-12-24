@@ -557,6 +557,11 @@ void Checker::checkNewDispose(ProcCallStmt *S, bool IsNew){
                       (IsNew ? "variable" : "") + ", not a value of type " +
                       quoted(T),
                   {Arg->getRange()});
+    else if (llvm::cast<PointerType>(T)->isUntyped())
+      Diags.error(Arg->getBeginLoc(),
+                  "'" + Callee.Spelling + "' needs a typed pointer: " + quoted(T) +
+                      " does not say what it points to",
+                  {Arg->getRange()});
     else if (IsNew && !isVariableReference(Arg))
       Diags.error(Arg->getBeginLoc(), "argument to 'new' must be a variable",
                   {Arg->getRange()});
