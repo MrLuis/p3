@@ -108,6 +108,7 @@ struct CompilerOptions {
   bool WarningsAsErrors = false;
   bool WarnUnusedVariables = true; ///< -Wno-unused-variable disables
   bool WarnDeprecated = true;      ///< -Wno-deprecated disables
+  bool WarnOwnedBackref = true;    ///< -Wno-owned-backref disables
   /// --Wunsafe / -Wno-unsafe (implied by --safe=checked if omitted).
   std::optional<bool> WarnUnsafe;
   bool RangeChecks = true;    ///< -fno-range-checks disables

@@ -20,7 +20,7 @@ var
   mode: TLangMode;
   safeLevel: TSafeLevel;
   errorLimit: longint;
-  werror, noUnusedVariable, noDeprecated: boolean;
+  werror, noUnusedVariable, noDeprecated, noOwnedBackref: boolean;
   { --Wunsafe / --Wno-unsafe (0: default, on for --safe=checked) }
   warnUnsafeOpt: longint;
   checksOnlyFlag, contractsFlag, assertionsOn, rangeChecksOn, overflowChecksOn, debugInfo, separateUnits, codeView: boolean;
@@ -189,6 +189,7 @@ begin
   helpLine('      -c                         - Emit an object file (.o)');
   helpLine('  --Werror                     - Treat warnings as errors');
   helpLine('  --Wno-deprecated             - Do not warn about uses of deprecated (experimental, platform, library, unimplemented) declarations');
+  helpLine('  --Wno-owned-backref          - Do not warn about an owned field named like a back pointer (Parent, Owner, Prev ...)');
   helpLine('  --Wno-unsafe                 - Do not warn about unsafe constructs outside ''unsafe'' regions');
   helpLine('  --Wno-unused-variable        - Do not warn about unused variables');
   helpLine('  --Wunsafe                    - Warn about unsafe constructs outside ''unsafe'' regions');
@@ -245,11 +246,11 @@ begin
 end;
 
 const
-  numFlags = 43;
+  numFlags = 44;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
-    'emit-llvm', 'emit-smt', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated',
+    'emit-llvm', 'emit-smt', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated', 'Wno-owned-backref',
     'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fverify-checks-only', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
@@ -522,6 +523,8 @@ begin
     diagDisableWarning('unused-variable');
   if noDeprecated then
     diagDisableWarning('deprecated');
+  if noOwnedBackref then
+    diagDisableWarning('owned-backref');
   if buildsMain and not s.hasMain then
   begin
     diagError(noLoc, 'no input file, and the project file ''' + s.path +
@@ -617,6 +620,7 @@ begin
   werror := false;
   noUnusedVariable := false;
   noDeprecated := false;
+  noOwnedBackref := false;
   optLevel := 0;
   zeroInitOpt := 0;
   rangeChecksOn := true;
@@ -774,6 +778,8 @@ begin
       noUnusedVariable := true
     else if name = 'Wno-deprecated' then
       noDeprecated := true
+    else if name = 'Wno-owned-backref' then
+      noOwnedBackref := true
     else if name = 'Wunsafe' then
       warnUnsafeOpt := 1
     else if name = 'Wno-unsafe' then
@@ -2324,6 +2330,8 @@ begin
     listAdd(args, intern('-Wno-unused-variable'));
   if noDeprecated then
     listAdd(args, intern('-Wno-deprecated'));
+  if noOwnedBackref then
+    listAdd(args, intern('-Wno-owned-backref'));
   if warnUnsafeOpt > 0 then
     listAdd(args, intern('--Wunsafe'))
   else if warnUnsafeOpt < 0 then
@@ -2866,6 +2874,8 @@ begin
     diagDisableWarning('unused-variable');
   if noDeprecated then
     diagDisableWarning('deprecated');
+  if noOwnedBackref then
+    diagDisableWarning('owned-backref');
   if profileBuild <> '' then
   begin { defaults the project's settings go over }
     if not givenOptLevel then

@@ -6601,9 +6601,10 @@ end;
 
 { `F: ... owned` in a class or a record: of a class, a static array (of
   arrays) of one, or a dynamic array of one: the elements are the objects. }
-procedure checkOwnedFieldType(m: PDecl);
+procedure checkOwnedFieldType(m: PDecl; inRecord: boolean);
 var
   elemTy: PType;
+  nm: string;
 begin
   if not m^.isOwned or (m^.fieldType = nil) or isError(m^.fieldType) then
     exit;
@@ -6620,6 +6621,23 @@ begin
        'not ');
     maT(m^.fieldType);
     errR(m^.ident.loc, identRange(m^.ident));
+  end
+  else if not inRecord and diagWarningEnabled('owned-backref') then
+  begin
+    { An owner that points back at what owns it makes a cycle: freeing either
+      frees the other twice (H8). Only the names that say it are caught. }
+    nm := nameStr(m^.ident.name);
+    if (nm = 'parent') or (nm = 'owner') or (nm = 'prev') or
+       (nm = 'previous') or (nm = 'back') or (nm = 'container') or
+       (nm = 'outer') then
+    begin
+      ms('owned field ''');
+      maN(m^.ident.spelling);
+      ma(''' looks like a pointer back to its owner; an owned back pointer ' +
+         'makes a cycle (freeing it frees the owner twice): make it a plain ' +
+         'reference');
+      diagWarningGroupBufR('owned-backref', m^.ident.loc, msg, identRange(m^.ident));
+    end;
   end;
 end;
 
@@ -7191,7 +7209,7 @@ begin
         if not resolveFieldList(ts^.fields, all, seen) then
           exit;
         for i := 0 to all.count - 1 do
-          checkOwnedFieldType(PDecl(listGet(all, i)));
+          checkOwnedFieldType(PDecl(listGet(all, i)), true);
         t := newRecordType(ts^.fields, all, ts^.recPacked);
         t^.recordPackRecords := ts^.recPackRecords;
         t^.isReadOnlyRecord := ts^.recReadOnly;
@@ -9444,7 +9462,7 @@ begin
           end
           else
             checkRaceDecl(m^.race, m^.fieldType, m^.ident, 'field');
-          checkOwnedFieldType(m);
+          checkOwnedFieldType(m, false);
           listAdd(fields, m);
         end;
       dkRoutine:
