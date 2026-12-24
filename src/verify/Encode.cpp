@@ -17,6 +17,7 @@
 #include "p3/Verify/Verify.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include <set>
@@ -316,22 +317,41 @@ RecordType *recordOf(Type *T) {
 /// A class whose objects are followed (H8-G1): every field a number, a
 /// Boolean...; no constructor, destructor or `Free` of its own, so `Create`
 /// zeroes the fields and `Free` does nothing else.
-ClassType *objectOf(Type *T) {
+/// An owned field of a class type (G2): its slot holds the number of the
+/// object variable it holds, or 0.
+bool ownedSlot(const FieldDecl *F) {
+  return F->isOwned() && llvm::isa_and_nonnull<ClassType>(F->getType());
+}
+
+static ClassType *objectOf(Type *T, llvm::SmallPtrSetImpl<Type *> &Seen) {
   auto *C = llvm::dyn_cast_or_null<ClassType>(T);
   if (!C || !C->getInterfaces().empty())
     return nullptr;
+  if (!Seen.insert(C).second) // (a class that owns its own type)
+    return C;
   for (const ClassType *K = C; K && K->getParent(); K = K->getParent()) {
     for (Decl *D : K->getMembers())
       if (auto *R = llvm::dyn_cast<RoutineDecl>(D);
           R && (R->isConstructor() || R->isDestructor() ||
                 R->getName().Name == "free"))
         return nullptr;
-    for (FieldDecl *F : K->getAllFields())
+    for (FieldDecl *F : K->getAllFields()) {
+      if (ownedSlot(F)) {
+        if (!objectOf(F->getType(), Seen))
+          return nullptr;
+        continue;
+      }
       if (valuesOf(F->getType()).Sort.empty() ||
           valuesOf(F->getType()).Sort == FP64)
         return nullptr;
+    }
   }
   return C;
+}
+
+ClassType *objectOf(Type *T) {
+  llvm::SmallPtrSet<Type *, 4> Seen;
+  return objectOf(T, Seen);
 }
 
 /// The fields of a record or of an object, in order.
@@ -377,6 +397,7 @@ class Encoder {
     bool IsArray = false, IsLength = false;
     bool IsLive = false; ///< of an object variable: it is not nil
     bool IsFreed = false; ///< of an object variable: its object was freed
+    bool IsOwner = false; ///< of an object variable: the number of its owner, or 0
     ArrayInfo A;
     int Length = -1; ///< the variable holding an array's length
     const FieldDecl *Field = nullptr; ///< of a record variable
@@ -385,7 +406,12 @@ class Encoder {
   /// The variables of each record's fields (-1: of a type not encoded).
   llvm::DenseMap<const VarDecl *, llvm::SmallVector<int, 4>> Records;
   /// The variable of each object variable that says it holds an object.
-  llvm::DenseMap<const VarDecl *, int> Lives, Gones;
+  llvm::DenseMap<const VarDecl *, int> Lives, Gones, Owners;
+  /// The object variables met, in order: the number of one is its place + 1.
+  std::vector<VarDecl *> ObjList;
+  llvm::DenseMap<const VarDecl *, unsigned> Creates;  ///< `x := T.Create` seen
+  llvm::DenseSet<const VarDecl *> Ownable;            ///< given to an owned field
+  llvm::DenseSet<const VarDecl *> Reassigned;         ///< made twice, or in a loop
   /// What a callee's record parameter's fields stand for.
   using FieldTerms =
       llvm::DenseMap<std::pair<const VarDecl *, const FieldDecl *>,
@@ -613,9 +639,15 @@ private:
       Gones[D] = static_cast<int>(Vars.size());
       Vars.push_back({D, Values{"Bool"}, G, "Bool"});
       Vars.back().IsFreed = true;
+      std::string W = declare(D->getName().Name.str() + ".owner", "Int");
+      assume(app("=", W, "0"));
+      Owners[D] = static_cast<int>(Vars.size());
+      Vars.push_back({D, range(0, 1 << 20), W, "Int"});
+      Vars.back().IsOwner = true;
+      ObjList.push_back(D);
     }
     for (FieldDecl *F : AllFields) {
-      Values V = valuesOf(F->getType());
+      Values V = ownedSlot(F) ? range(0, 1 << 20) : valuesOf(F->getType());
       if (V.Sort.empty()) {
         Indices.push_back(-1);
         ++Part;
@@ -665,6 +697,8 @@ private:
       return Name + ".live";
     if (Vars[I].IsFreed)
       return Name + ".freed";
+    if (Vars[I].IsOwner)
+      return Name + ".owner";
     return Vars[I].IsLength ? Name + ".len" : Name;
   }
 
@@ -785,6 +819,12 @@ private:
   VarDecl *recordName(Expr *Base);
   VarDecl *objectName(Expr *Base);
   bool assignObject(AssignStmt *A);
+  bool assignOwned(AssignStmt *A);
+  std::string idOf(const VarDecl *D) const;
+  std::string pick(const std::string &Code, const std::vector<std::string> &Of,
+                   const std::string &Else) const;
+  void freeSubtree(const std::string &Code);
+  void derefCheck(VarDecl *V, SourceLocation L);
   bool freeObject(IndirectCallStmt *S);
   bool nilTest(BinaryExpr *E, std::string &Out);
   /// The variable E.f is, or -1.
@@ -1124,6 +1164,14 @@ bool Encoder::assignObject(AssignStmt *A) {
   Expr *Val = A->getValue();
   while (auto *P = llvm::dyn_cast<ParenExpr>(Val))
     Val = P->getInner();
+  bool Again = ++Creates[V] > 1 || !Loops.empty() || !Recording.empty();
+  if (Again)
+    Reassigned.insert(V);
+  if (Ownable.count(V)) { // (its number would name another object)
+    unsupported("assigning an object variable that has been given to an owner",
+                L);
+    return true;
+  }
   if (llvm::isa<NilExpr>(Val)) {
     assign(Live, "false");
     assign(Gone, "false");
@@ -1137,7 +1185,7 @@ bool Encoder::assignObject(AssignStmt *A) {
     llvm::ArrayRef<FieldDecl *> All = allFieldsOf(V->getType());
     for (size_t K = 0; K < Indices.size(); ++K) {
       Values FV = valuesOf(All[K]->getType());
-      if (FV.Sort == "Int" && (FV.Min > 0 || FV.Max < 0)) {
+      if (!ownedSlot(All[K]) && FV.Sort == "Int" && (FV.Min > 0 || FV.Max < 0)) {
         unsupported("a field whose type does not hold 0",
                     A->getBeginLoc());
         return true;
@@ -1145,7 +1193,7 @@ bool Encoder::assignObject(AssignStmt *A) {
     }
     for (size_t K = 0; K < Indices.size(); ++K)
       assign(static_cast<unsigned>(Indices[K]),
-             zeroOf(valuesOf(All[K]->getType())));
+             ownedSlot(All[K]) ? "0" : zeroOf(valuesOf(All[K]->getType())));
     assign(Live, "true");
     assign(Gone, "false");
     return true;
@@ -1171,7 +1219,128 @@ bool Encoder::freeObject(IndirectCallStmt *S) {
   // (Free of nil does nothing; of a freed object it frees twice)
   check(app("not", app("and", current(Live), current(Gone))),
         "'" + V->getName().Spelling.str() + "' is freed twice", S->getBeginLoc());
-  assign(Gone, app("or", current(Gone), current(Live)));
+  // (an object that an owned field holds is freed again by its owner)
+  check(app("=", current(static_cast<unsigned>(Owners[V])), "0"),
+        "'" + V->getName().Spelling.str() +
+            "' is freed, but an owner would free it again",
+        S->getBeginLoc());
+  freeSubtree("(ite " + current(Live) + " " + idOf(V) + " 0)");
+  return true;
+}
+
+std::string Encoder::idOf(const VarDecl *D) const {
+  for (size_t K = 0; K < ObjList.size(); ++K)
+    if (ObjList[K] == D)
+      return std::to_string(K + 1);
+  return "0";
+}
+
+/// The term of Of[k] where Code is k + 1 (Else for 0).
+std::string Encoder::pick(const std::string &Code,
+                          const std::vector<std::string> &Of,
+                          const std::string &Else) const {
+  std::string T = Else;
+  for (size_t K = Of.size(); K-- > 0;)
+    T = "(ite (= " + Code + " " + std::to_string(K + 1) + ") " + Of[K] + " " +
+        T + ")";
+  return T;
+}
+
+/// The object whose number is Code (0: none) is freed, and every object it
+/// owns, and theirs: a freed object's owned fields are freed with it.
+void Encoder::freeSubtree(const std::string &Code) {
+  for (size_t K = 0; K < ObjList.size(); ++K) {
+    unsigned G = static_cast<unsigned>(Gones[ObjList[K]]);
+    assign(G, app("or", current(G), app("=", Code, std::to_string(K + 1))));
+  }
+  for (size_t Round = 0; Round < ObjList.size(); ++Round) {
+    std::vector<std::string> Freed, Owner;
+    for (VarDecl *O : ObjList) {
+      Freed.push_back(current(static_cast<unsigned>(Gones[O])));
+      Owner.push_back(current(static_cast<unsigned>(Owners[O])));
+    }
+    for (size_t K = 0; K < ObjList.size(); ++K) {
+      unsigned G = static_cast<unsigned>(Gones[ObjList[K]]);
+      assign(G, app("or", current(G), pick(Owner[K], Freed, "false")));
+    }
+  }
+}
+
+void Encoder::derefCheck(VarDecl *V, SourceLocation L) {
+  check(current(static_cast<unsigned>(Lives[V])),
+        "'" + V->getName().Spelling.str() + "' is nil", L);
+  check(app("not", current(static_cast<unsigned>(Gones[V]))),
+        "'" + V->getName().Spelling.str() + "' was freed", L);
+}
+
+/// a.F := b, a.F := nil for an owned field F of an object variable (G2).
+bool Encoder::assignOwned(AssignStmt *A) {
+  auto *Tgt = llvm::dyn_cast<FieldExpr>(A->getTarget());
+  FieldDecl *F = Tgt ? Tgt->getFieldDecl() : nullptr;
+  if (!F || !ownedSlot(F))
+    return false;
+  VarDecl *Owner = objectName(Tgt->getBase());
+  if (!Owner)
+    return false;
+  SourceLocation L = A->getBeginLoc();
+  Expr *Val = A->getValue();
+  while (auto *P = llvm::dyn_cast<ParenExpr>(Val))
+    Val = P->getInner();
+  VarDecl *Held = llvm::isa<NilExpr>(Val) ? nullptr : objectName(Val);
+  if (!llvm::isa<NilExpr>(Val) && (!Held || Held->getType() != F->getType())) {
+    unsupported("giving an owned field this object", L);
+    return true;
+  }
+  llvm::ArrayRef<int> OwnerFields = fields(Owner, L);
+  if (failed())
+    return true;
+  if (Held) {
+    fields(Held, L);
+    if (failed())
+      return true;
+    if (Reassigned.count(Held)) {
+      unsupported("an object variable that is assigned more than once or in a "
+                  "loop, given to an owned field",
+                  L);
+      return true;
+    }
+    Ownable.insert(Held);
+    derefCheck(Held, L);
+  }
+  derefCheck(Owner, Tgt->getBeginLoc());
+  if (failed())
+    return true;
+  llvm::ArrayRef<FieldDecl *> All = allFieldsOf(Owner->getType());
+  unsigned Slot = 0;
+  for (size_t K = 0; K < All.size(); ++K)
+    if (All[K] == F)
+      Slot = static_cast<unsigned>(OwnerFields[K]);
+  std::string Old = current(Slot);
+  std::string New = Held ? idOf(Held) : "0";
+  std::string Same = app("=", Old, New); // (the owner already holds it)
+  if (Held) {
+    check(app("or", Same,
+              app("=", current(static_cast<unsigned>(Owners[Held])), "0")),
+          "'" + Held->getName().Spelling.str() + "' already has an owner", L);
+    // a cycle: the new owned object is the owner, or above it
+    std::vector<std::string> Up;
+    for (VarDecl *O : ObjList)
+      Up.push_back(current(static_cast<unsigned>(Owners[O])));
+    std::string Cur = idOf(Owner), Hit = "false";
+    for (size_t Step = 0; Step <= ObjList.size(); ++Step) {
+      Hit = app("or", Hit, app("=", Cur, New));
+      Cur = pick(Cur, Up, "0");
+    }
+    check(app("or", Same, app("not", Hit)),
+          "'" + Held->getName().Spelling.str() +
+              "' would own itself (an ownership cycle)",
+          L);
+  }
+  // the object it held is freed, with what that one owned
+  freeSubtree("(ite " + Same + " 0 " + Old + ")");
+  assign(Slot, New);
+  if (Held)
+    assign(static_cast<unsigned>(Owners[Held]), idOf(Owner));
   return true;
 }
 
@@ -2096,6 +2265,8 @@ void Encoder::stmt(Stmt *S) {
   }
   if (auto *A = llvm::dyn_cast<AssignStmt>(S)) {
     if (assignObject(A))
+      return;
+    if (assignOwned(A))
       return;
     if (auto *X = llvm::dyn_cast<IndexExpr>(A->getTarget())) {
       assignElement(A, X);

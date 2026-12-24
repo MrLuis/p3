@@ -45,7 +45,7 @@ type
     values: TValues;        { of an array, only its sort }
     initial: string;        { its constant at the start }
     isArray, isLength: boolean;
-    isLive, isFreed: boolean; { of an object variable: not nil; its object freed }
+    isLive, isFreed, isOwner: boolean; { of an object variable: not nil; its object freed; the number of its owner }
     info: TArrayInfo;
     lengthVar: longint;     { the variable holding an array's length, or -1 }
     field: PDecl;           { of a record variable }
@@ -56,7 +56,7 @@ type
   TRecordVars = record
     decl: PDecl;
     indices: TPtrList;      { of PStr }
-    liveVar, goneVar: longint; { of an object variable: its flags, or -1 }
+    liveVar, goneVar, ownerVar: longint; { of an object variable: its flags, or -1 }
   end;
   { an array as terms }
   TArrayTerm = record
@@ -126,6 +126,8 @@ var
   quantified: TPtrList;      { of PQuant }
   names: TPtrList;           { of PBinding: their variables, seen under old }
   records: TPtrList;         { of PRecordVars }
+  objList: TPtrList;         { of PDecl: the object variables met (number = place + 1) }
+  creates, ownable, reassigned: TPtrList; { of PDecl: Create seen (one entry each); given to an owned field; assigned twice or in a loop }
   { what a callee's record parameter's fields stand for }
   boundField, oldBoundField: TPtrList; { of PBinding }
   { while a clause of a callee's contract is encoded: what its parameters and
@@ -402,6 +404,8 @@ begin
     s := s + '.live';
   if v^.isFreed then
     s := s + '.freed';
+  if v^.isOwner then
+    s := s + '.owner';
   if v^.isLength then
     s := s + '.len';
   baseName := s;
@@ -728,21 +732,66 @@ begin
     typeFieldAt := PDecl(listGet(t^.allFields, i));
 end;
 
-{ A class whose objects are followed (H8-G1): every field a number, a
-  Boolean...; no constructor, destructor or Free of its own, so Create zeroes
-  the fields and Free does nothing else. }
-function isObjectOf(t: PType): boolean;
+{ How many times d is in the list. }
+function countIn(const l: TPtrList; d: PDecl): longint;
+var
+  i, n: longint;
+begin
+  n := 0;
+  for i := 0 to l.count - 1 do
+    if PDecl(listGet(l, i)) = d then
+      n := n + 1;
+  countIn := n;
+end;
+
+{ The number of object variable d (its place, 1-based; 0: none). }
+function idOf(d: PDecl): longint;
+var
+  i: longint;
+begin
+  idOf := 0;
+  for i := 0 to objList.count - 1 do
+    if PDecl(listGet(objList, i)) = d then
+      exit(i + 1);
+end;
+
+{ The term of of[k] where code is k + 1 (elseTerm for 0). }
+function pickTerm(const code: string; const items: TPtrList;
+                  const elseTerm: string): string;
+var
+  k: longint;
+  t: string;
+begin
+  t := elseTerm;
+  for k := items.count - 1 downto 0 do
+    t := '(ite (= ' + code + ' ' + intToStr(k + 1) + ') ' +
+         PStr(listGet(items, k))^.text + ' ' + t + ')';
+  pickTerm := t;
+end;
+
+{ An owned field of a class type (G2): its slot holds the number of the
+  object variable it holds, or 0. }
+function ownedSlot(f: PDecl): boolean;
+begin
+  ownedSlot := f^.isOwned and (f^.fieldType <> nil) and
+               (f^.fieldType^.kind = tyClass);
+end;
+
+function isObjectRec(t: PType; var seen: TPtrList): boolean;
 var
   k: PType;
   i: longint;
-  m: PDecl;
+  m, f: PDecl;
   v: TValues;
 begin
-  isObjectOf := false;
+  isObjectRec := false;
   if (t = nil) or (t^.kind <> tyClass) then
     exit;
   if t^.classInterfaces.count > 0 then
     exit;
+  if countIn(seen, PDecl(t)) > 0 then { (a class that owns its own type) }
+    exit(true);
+  listAdd(seen, t);
   k := t;
   while (k <> nil) and (k^.classParent <> nil) do
   begin
@@ -758,11 +807,30 @@ begin
   end;
   for i := 0 to t^.classAllFields.count - 1 do
   begin
-    v := valuesOf(PDecl(listGet(t^.classAllFields, i))^.fieldType);
+    f := PDecl(listGet(t^.classAllFields, i));
+    if ownedSlot(f) then
+    begin
+      if not isObjectRec(f^.fieldType, seen) then
+        exit;
+      continue;
+    end;
+    v := valuesOf(f^.fieldType);
     if (v.sort = 0) or (v.sort = sortFP64) then
       exit;
   end;
-  isObjectOf := true;
+  isObjectRec := true;
+end;
+
+{ A class whose objects are followed (H8-G1, G2): every field a number, a
+  Boolean...  or an owned object of such a class; no constructor, destructor
+  or Free of its own, so Create zeroes the fields and Free does nothing else. }
+function isObjectOf(t: PType): boolean;
+var
+  seen: TPtrList;
+begin
+  listInit(seen);
+  isObjectOf := isObjectRec(t, seen);
+  listFree(seen);
 end;
 
 { Are all its fields numbers, Booleans...: may it be copied as they are? }
@@ -788,6 +856,7 @@ begin
   w^.isLength := false;
   w^.isLive := false;
   w^.isFreed := false;
+  w^.isOwner := false;
   w^.lengthVar := -1;
   w^.field := nil;
   w^.part := 0;
@@ -885,6 +954,7 @@ begin
   r^.decl := d;
   r^.liveVar := -1;
   r^.goneVar := -1;
+  r^.ownerVar := -1;
   listInit(r^.indices);
   fields := r;
   t := d^.varType;
@@ -912,11 +982,21 @@ begin
     w := newVar(d, bv, c);
     w^.isFreed := true;
     listAdd(vars, w);
+    c := declare(nameStr(d^.ident.name) + '.owner', sortInt);
+    assume(app('=', c, '0'));
+    r^.ownerVar := vars.count;
+    w := newVar(d, range(0, 1048576), c);
+    w^.isOwner := true;
+    listAdd(vars, w);
+    listAdd(objList, d);
   end;
   for i := 0 to typeFieldCount(t) - 1 do
   begin
     f := typeFieldAt(t, i);
-    v := valuesOf(f^.fieldType);
+    if ownedSlot(f) then
+      v := range(0, 1048576)
+    else
+      v := valuesOf(f^.fieldType);
     if v.sort = 0 then
     begin
       listAdd(r^.indices, newStr('-1'));
@@ -1534,6 +1614,51 @@ begin
   fieldValue := current(i);
 end;
 
+{ The object whose number is code (0: none) is freed, and every object it
+  owns, and theirs: a freed object's owned fields are freed with it. }
+procedure freeSubtree(const code: string);
+var
+  k, round: longint;
+  g: longint;
+  freed, owner: TPtrList;
+  d: PDecl;
+begin
+  for k := 0 to objList.count - 1 do
+  begin
+    d := PDecl(listGet(objList, k));
+    g := fields(d, d^.ident.loc)^.goneVar;
+    assign(g, app('or', current(g), app('=', code, intToStr(k + 1))));
+  end;
+  for round := 0 to objList.count - 1 do
+  begin
+    listInit(freed);
+    listInit(owner);
+    for k := 0 to objList.count - 1 do
+    begin
+      d := PDecl(listGet(objList, k));
+      listAdd(freed, newStr(current(fields(d, d^.ident.loc)^.goneVar)));
+      listAdd(owner, newStr(current(fields(d, d^.ident.loc)^.ownerVar)));
+    end;
+    for k := 0 to objList.count - 1 do
+    begin
+      d := PDecl(listGet(objList, k));
+      g := fields(d, d^.ident.loc)^.goneVar;
+      assign(g, app('or', current(g),
+                    pickTerm(PStr(listGet(owner, k))^.text, freed, 'false')));
+    end;
+  end;
+end;
+
+procedure derefCheck(d: PDecl; loc: TLoc);
+var
+  r: PRecordVars;
+begin
+  r := fields(d, loc);
+  check(current(r^.liveVar), '''' + nameStr(d^.ident.spelling) + ''' is nil', loc);
+  check(app1('not', current(r^.goneVar)),
+        '''' + nameStr(d^.ident.spelling) + ''' was freed', loc);
+end;
+
 { x := nil, and x := T.Create for an object variable (G1). false: not this. }
 function assignObject(s: PNode): boolean;
 var
@@ -1554,6 +1679,15 @@ begin
   val := s^.value;
   while val^.kind = nkParen do
     val := val^.inner;
+  listAdd(creates, d);
+  if (countIn(creates, d) > 1) or (loops.count > 0) or (recording.count > 0) then
+    listAdd(reassigned, d);
+  if countIn(ownable, d) > 0 then { (its number would name another object) }
+  begin
+    unsupported('assigning an object variable that has been given to an owner',
+                s^.b);
+    exit;
+  end;
   if val^.kind = nkNil then
   begin
     assign(r^.liveVar, 'false');
@@ -1570,7 +1704,8 @@ begin
       for k := 0 to r^.indices.count - 1 do
       begin
         fv := valuesOf(typeFieldAt(d^.varType, k)^.fieldType);
-        if (fv.sort = sortInt) and ((fv.minValue > 0) or (fv.maxValue < 0)) then
+        if (not ownedSlot(typeFieldAt(d^.varType, k))) and (fv.sort = sortInt) and
+           ((fv.minValue > 0) or (fv.maxValue < 0)) then
         begin
           unsupported('a field whose type does not hold 0', s^.b);
           exit;
@@ -1579,7 +1714,9 @@ begin
       for k := 0 to r^.indices.count - 1 do
       begin
         fv := valuesOf(typeFieldAt(d^.varType, k)^.fieldType);
-        if fv.sort = sortBool then
+        if ownedSlot(typeFieldAt(d^.varType, k)) then
+          assign(fieldIndex(r, k), '0')
+        else if fv.sort = sortBool then
           assign(fieldIndex(r, k), 'false')
         else
           assign(fieldIndex(r, k), '0');
@@ -1617,7 +1754,109 @@ begin
   { (Free of nil does nothing; of a freed object it frees twice) }
   check(app1('not', app('and', current(r^.liveVar), current(r^.goneVar))),
         '''' + nameStr(d^.ident.spelling) + ''' is freed twice', s^.b);
-  assign(r^.goneVar, app('or', current(r^.goneVar), current(r^.liveVar)));
+  { (an object that an owned field holds is freed again by its owner) }
+  check(app('=', current(r^.ownerVar), '0'),
+        '''' + nameStr(d^.ident.spelling) +
+        ''' is freed, but an owner would free it again', s^.b);
+  freeSubtree('(ite ' + current(r^.liveVar) + ' ' + intToStr(idOf(d)) + ' 0)');
+end;
+
+{ a.F := b, a.F := nil for an owned field F of an object variable (G2). }
+function assignOwned(s: PNode): boolean;
+var
+  tgt, val: PNode;
+  f, owner, held: PDecl;
+  ownerR: PRecordVars;
+  k, slot: longint;
+  old, newCode, same, cur_, hit, whom: string;
+  up: TPtrList;
+  step: longint;
+  o: PDecl;
+begin
+  assignOwned := false;
+  tgt := s^.target;
+  if tgt^.kind <> nkField then
+    exit;
+  f := tgt^.fieldDecl;
+  if (f = nil) or not ownedSlot(f) then
+    exit;
+  owner := objectName(tgt^.base);
+  if owner = nil then
+    exit;
+  assignOwned := true;
+  val := s^.value;
+  while val^.kind = nkParen do
+    val := val^.inner;
+  held := nil;
+  if val^.kind <> nkNil then
+  begin
+    held := objectName(val);
+    if (held = nil) or (held^.varType <> f^.fieldType) then
+    begin
+      unsupported('giving an owned field this object', s^.b);
+      exit;
+    end;
+  end;
+  ownerR := fields(owner, s^.b);
+  if failed then
+    exit;
+  if held <> nil then
+  begin
+    fields(held, s^.b);
+    if failed then
+      exit;
+    if countIn(reassigned, held) > 0 then
+    begin
+      unsupported('an object variable that is assigned more than once or in a ' +
+                  'loop, given to an owned field', s^.b);
+      exit;
+    end;
+    listAdd(ownable, held);
+    derefCheck(held, s^.b);
+  end;
+  derefCheck(owner, tgt^.b);
+  if failed then
+    exit;
+  slot := -1;
+  for k := 0 to typeFieldCount(owner^.varType) - 1 do
+    if typeFieldAt(owner^.varType, k) = f then
+      slot := fieldIndex(ownerR, k);
+  old := current(slot);
+  if held <> nil then
+    newCode := intToStr(idOf(held))
+  else
+    newCode := '0';
+  same := app('=', old, newCode); { (the owner already holds it) }
+  if held <> nil then
+  begin
+    check(app('or', same, app('=', current(fields(held, s^.b)^.ownerVar), '0')),
+          '''' + nameStr(held^.ident.spelling) + ''' already has an owner', s^.b);
+    { a cycle: the new owned object is the owner, or above it }
+    listInit(up);
+    for k := 0 to objList.count - 1 do
+    begin
+      o := PDecl(listGet(objList, k));
+      listAdd(up, newStr(current(fields(o, s^.b)^.ownerVar)));
+    end;
+    cur_ := intToStr(idOf(owner));
+    hit := 'false';
+    for step := 0 to objList.count do
+    begin
+      hit := app('or', hit, app('=', cur_, newCode));
+      cur_ := pickTerm(cur_, up, '0');
+    end;
+    check(app('or', same, app1('not', hit)),
+          '''' + nameStr(held^.ident.spelling) +
+          ''' would own itself (an ownership cycle)', s^.b);
+  end;
+  { the object it held is freed, with what that one owned }
+  freeSubtree('(ite ' + same + ' 0 ' + old + ')');
+  assign(slot, newCode);
+  if held <> nil then
+  begin
+    whom := intToStr(idOf(owner));
+    assign(fields(held, s^.b)^.ownerVar, whom);
+  end;
 end;
 
 { x = nil and x <> nil for an object variable. }
@@ -3453,6 +3692,8 @@ begin
     nkAssign:
       if assignObject(s) then
         { (an object variable) }
+      else if assignOwned(s) then
+        { (an owned field) }
       else if s^.target^.kind = nkIndex then
         assignElement(s)
       else if arrayOf(s^.target^.typ, info) then
@@ -3580,6 +3821,10 @@ var
     listInit(quantified);
     listInit(names);
     listInit(records);
+    listInit(objList);
+    listInit(creates);
+    listInit(ownable);
+    listInit(reassigned);
     listInit(boundField);
     listInit(oldBoundField);
     listInit(bound);

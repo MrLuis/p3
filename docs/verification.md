@@ -162,6 +162,17 @@ object, as the compiled program does), and `x = nil` / `x <> nil` compare the
 pointer. A field of a nil object is a failed check (`'x' is nil`), of a freed
 one `'x' was freed`, and `Free` twice `'x' is freed twice`.
 
+### Owned fields
+
+An owned field of a class type (`Next: TNode owned`) may hold another local
+object. `p3 verify` tracks who owns each object: giving an object a second
+owner, an object owning itself (directly or through others: an ownership
+cycle) and freeing an object that an owner holds are failed checks; assigning
+an owned field frees what it held, and freeing an object frees what it owns.
+This is the compile-time counterpart of the runtime errors for a second owner
+and for a cycle (rule O10). An object variable that is made twice, or in a
+loop, and then given to an owner is `unknown`.
+
 The variable must be local and have no other name: passing it to a call, returning it, storing it in a
 field, capturing it or assigning it to another variable makes the routine
 `unknown` ("assigning this to an object variable", ...). That is what makes it sound without a model of

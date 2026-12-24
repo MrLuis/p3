@@ -1,0 +1,137 @@
+; p3 verify: owned fields of local objects (rule O10 of docs/verification-semantics.md;
+; H8-G2, G3, G4). An owned field of a class type holds an object variable of the routine; the
+; verifier tracks who owns each one. Giving an object a second owner, forming an ownership
+; cycle (an object owning itself, directly or through others), freeing an object that an owner
+; holds, and using an object that was freed are failed checks; assigning an owned field frees
+; the object it held, and freeing an object frees the objects it owns. The compiled program
+; stops at the same places: a second owner at the assignment, a cycle when it is freed.
+; Limits: an object variable is made once and not in a loop (else `unknown` when it is given
+; to an owner), and only a variable is given to an owned field (not Create, move or a call).
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: %p3-project --mode=objfpc %t/two.pas -o %t/two
+; RUN: not %t/two 2>&1 | FileCheck %s --check-prefix=TWO
+; RUN: %p3-project --mode=objfpc %t/cycle.pas -o %t/cycle
+; RUN: not %t/cycle 2>&1 | FileCheck %s --check-prefix=CYCLE
+; GOOD: proved   Tree
+; GOOD: proved   Release
+; GOOD: proved   Same
+; GOOD: unknown Twice: an object variable that is assigned more than once
+; GOOD: unknown Moved: giving an owned field this object
+; GOOD: unknown (main program)
+; GOOD: p3 verify: 3 proved, 0 failed, 3 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   TwoOwners: 'c' already has an owner
+; WRONG: failed   Cycle: 'a' would own itself
+; WRONG: failed   SelfOwn: 'a' would own itself
+; WRONG: failed   Chain: 'b' was freed
+; WRONG: failed   FreeOwned: 'b' is freed, but an owner would free it again
+; WRONG: failed   Dropped: 'b' was freed
+; WRONG: p3 verify: 0 proved, 6 failed, 0 unknown
+; TWO: Runtime error: an object that has an owner cannot be given to a second one
+; CYCLE: Runtime error: owned fields form a cycle: an object would be freed twice
+;--- good.pas
+{$C+}
+program good;
+type
+  TNode = class
+    v: longint;
+    Next, Other: TNode owned;
+  end;
+procedure Tree;
+var a, b, c: TNode;
+begin
+  a := TNode.Create; b := TNode.Create; c := TNode.Create;
+  a.Next := b; a.Other := c; b.Next := nil;
+  a.v := 1; b.v := a.v + 1; c.v := b.v + 1;
+  Assert(c.v = 3);
+  a.Free; { frees b and c too }
+end;
+procedure Release;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  a.Next := b;
+  a.Next := nil; { frees b }
+  Assert(a <> nil); Assert(b <> nil);
+  a.Free;
+end;
+procedure Same;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  a.Next := b;
+  a.Next := b; { the same owner again: nothing is freed }
+  b.v := 5; Assert(b.v = 5);
+  a.Free;
+end;
+procedure Twice;
+var a, b: TNode; i: longint;
+begin
+  a := TNode.Create;
+  for i := 1 to 2 do
+  begin
+    b := TNode.Create;
+    a.Next := b;
+  end;
+  a.Free;
+end;
+procedure Moved;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  a.Next := TNode.Create;
+  b := a.Next;
+  a.Free; b.Free;
+end;
+begin
+  Tree; Release; Same;
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+type TNode = class v: longint; Next: TNode owned; end;
+procedure TwoOwners;
+var a, b, c: TNode;
+begin a := TNode.Create; b := TNode.Create; c := TNode.Create; a.Next := c; b.Next := c; end;
+procedure Cycle;
+var a, b: TNode;
+begin a := TNode.Create; b := TNode.Create; a.Next := b; b.Next := a; end;
+procedure SelfOwn;
+var a: TNode;
+begin a := TNode.Create; a.Next := a; end;
+procedure Chain;
+var a, b, c: TNode;
+begin
+  a := TNode.Create; b := TNode.Create; c := TNode.Create;
+  a.Next := b; b.Next := c; a.Free; b.v := 1;
+end;
+procedure FreeOwned;
+var a, b: TNode;
+begin a := TNode.Create; b := TNode.Create; a.Next := b; b.Free; end;
+procedure Dropped;
+var a, b: TNode;
+begin a := TNode.Create; b := TNode.Create; a.Next := b; a.Next := nil; b.v := 1; end;
+begin end.
+;--- two.pas
+program two;
+type TNode = class Next: TNode owned; end;
+var a, b, c: TNode;
+begin
+  a := TNode.Create; b := TNode.Create; c := TNode.Create;
+  a.Next := c;
+  b.Next := c;
+end.
+;--- cycle.pas
+program cycle;
+type TNode = class Next: TNode owned; end;
+var a, b: TNode;
+begin
+  a := TNode.Create; b := TNode.Create;
+  a.Next := b; b.Next := a;
+  a.Free;
+end.
