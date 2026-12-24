@@ -12,8 +12,10 @@
 //===----------------------------------------------------------------------===//
 
 #include <cstring>
+#include <optional>
 #include "p3/AST/AST.h"
 #include "p3/AST/Type.h"
+#include "p3/AST/TypeLayout.h"
 #include "p3/Verify/Verify.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -134,8 +136,114 @@ Values valuesOf(Type *T) {
   return {};
 }
 
+/// Where the term of T that starts at I ends.
+size_t termEnd(const std::string &T, size_t I) {
+  int Depth = 0;
+  for (; I < T.size(); ++I) {
+    if (T[I] == '(')
+      ++Depth;
+    else if (T[I] == ')' && --Depth <= 0)
+      return Depth < 0 ? I : I + 1;
+    else if (T[I] == ' ' && Depth == 0)
+      return I;
+  }
+  return I;
+}
+
+/// The operands of T, "(op a)" or "(op a b)" with a one-character op.
+bool operands(const std::string &T, char &Op, std::string &A, std::string &B) {
+  if (T.size() < 5 || T[0] != '(' || T[2] != ' ')
+    return false;
+  Op = T[1];
+  size_t E = termEnd(T, 3);
+  A = T.substr(3, E - 3);
+  B.clear();
+  if (E < T.size() && T[E] == ' ') {
+    size_t F = termEnd(T, E + 1);
+    B = T.substr(E + 1, F - E - 1);
+    E = F;
+  }
+  return E + 1 == T.size() && T[E] == ')';
+}
+
+/// The number that T is, if it is made of numerals with `+`, `-` and `*`
+/// (and every step is small: none can overflow here).
+bool constantTerm(const std::string &T, int64_t &N) {
+  const int64_t Big = int64_t(1) << 61;
+  if (!T.empty() && T.size() <= 18 &&
+      T.find_first_not_of("0123456789") == std::string::npos) {
+    N = 0;
+    for (char C : T)
+      N = N * 10 + (C - '0');
+    return N < Big;
+  }
+  char Op;
+  std::string A, B;
+  int64_t X, Y = 0;
+  if (!operands(T, Op, A, B) || (Op != '+' && Op != '-' && Op != '*') ||
+      !constantTerm(A, X))
+    return false;
+  if (B.empty()) {
+    N = -X;
+    return Op == '-';
+  }
+  if (!constantTerm(B, Y))
+    return false;
+  if (Op == '*') {
+    const int64_t Half = int64_t(1) << 30;
+    if (X <= -Half || X >= Half || Y <= -Half || Y >= Half)
+      return false;
+    N = X * Y;
+  } else {
+    N = Op == '+' ? X + Y : X - Y;
+  }
+  return N > -Big && N < Big;
+}
+
+/// T, as a numeral if it is a constant: `Size - 1` is as good as its value.
+std::string folded(const std::string &T) {
+  int64_t N;
+  return constantTerm(T, N) ? num(N) : T;
+}
+
+/// Is T a multiple of S, as it is written?
+bool multipleOf(const std::string &T, int64_t S) {
+  int64_t N;
+  if (S == 1)
+    return true;
+  if (constantTerm(T, N))
+    return N % S == 0;
+  char Op;
+  std::string A, B;
+  if (!operands(T, Op, A, B) || B.empty())
+    return false;
+  if (Op == '*')
+    return multipleOf(A, S) || multipleOf(B, S);
+  return (Op == '+' || Op == '-') && multipleOf(A, S) && multipleOf(B, S);
+}
+
+/// T / S, for a T that is a multiple of S.
+std::string quotient(const std::string &T, int64_t S) {
+  int64_t N;
+  if (S == 1)
+    return folded(T);
+  if (constantTerm(T, N))
+    return num(N / S);
+  char Op;
+  std::string A, B;
+  if (operands(T, Op, A, B) && Op == '*') {
+    if (constantTerm(A, N) && N == S)
+      return B;
+    if (constantTerm(B, N) && N == S)
+      return A;
+  }
+  return app("div", T, num(S));
+}
+
 /// x's two's complement wrap into V's type.
 std::string wrap(const std::string &X, const Values &V) {
+  if (int64_t N; constantTerm(X, N) && N >= V.Min && N <= V.Max)
+    return num(N);
   __int128 One = 1;
   std::string Size = unum(static_cast<uint64_t>((One << (V.Bits - 1)) - 1 +
                                                 (One << (V.Bits - 1))));
@@ -274,7 +382,26 @@ struct ArrayInfo {
   bool Static = false, Dyn = false, String = false;
   __int128 Lo = 0, Hi = -1;
   int64_t Capacity = 2147483647; ///< a string's
-  std::string sort() const { return "(Array Int " + Elem.Sort + ")"; }
+  /// Of an array of (static) arrays: the bounds of the inner dimensions; Elem
+  /// is the element of the innermost.
+  std::vector<std::pair<__int128, __int128>> Inner;
+  static constexpr size_t MaxInner = 3;
+  std::string sort() const {
+    std::string S = "(Array Int " + Elem.Sort + ")";
+    for (size_t I = 0; I < Inner.size(); ++I)
+      S = "(Array Int " + S + ")";
+    return S;
+  }
+  /// The array that an element of this one is.
+  ArrayInfo row() const {
+    ArrayInfo A;
+    A.Elem = Elem;
+    A.Static = true;
+    A.Lo = Inner.front().first;
+    A.Hi = Inner.front().second;
+    A.Inner.assign(Inner.begin() + 1, Inner.end());
+    return A;
+  }
 };
 
 bool arrayOf(Type *T, ArrayInfo &A) {
@@ -301,7 +428,18 @@ bool arrayOf(Type *T, ArrayInfo &A) {
     return false;
   }
   A.Elem = A.String ? range(0, 255) : valuesOf(Elem);
+  if (ArrayInfo Row; !A.String && A.Elem.Sort.empty() && arrayOf(Elem, Row) &&
+                     Row.Static && Row.Inner.size() < ArrayInfo::MaxInner) {
+    A.Elem = Row.Elem;
+    A.Inner = Row.Inner;
+    A.Inner.insert(A.Inner.begin(), {Row.Lo, Row.Hi});
+  }
   return !A.Elem.Sort.empty() && A.Elem.Sort != FP64;
+}
+
+/// A static array, as a record's field can be one.
+bool fieldArray(Type *T, ArrayInfo &A) {
+  return valuesOf(T).Sort.empty() && arrayOf(T, A) && A.Static;
 }
 
 /// A record whose fields can be taken one by one: not a union, not one with
@@ -363,10 +501,12 @@ llvm::ArrayRef<FieldDecl *> allFieldsOf(Type *T) {
   return {};
 }
 
-/// Are all its fields numbers, Booleans...: may it be copied as they are?
+/// Are all its fields numbers, Booleans... or static arrays of them: may it be
+/// copied as they are?
 bool plain(RecordType *R) {
   for (FieldDecl *F : R->getAllFields())
-    if (valuesOf(F->getType()).Sort.empty())
+    if (ArrayInfo A; valuesOf(F->getType()).Sort.empty() &&
+                     !fieldArray(F->getType(), A))
       return false;
   return true;
 }
@@ -377,7 +517,19 @@ struct ArrayTerm {
   std::string Term, Length; ///< Length: of an open or dynamic one
   const VarDecl *D = nullptr;
   int Index = -1; ///< its variable, or -1: a callee's parameter
+  /// Of a row of an array of arrays: where it is in the variable.
+  std::vector<std::string> Path;
+  bool Shared = false; ///< it is, or is in, a dynamic array
 };
+
+/// Array with Value at Path[From..] of it.
+std::string put(const std::string &Array, const std::vector<std::string> &Path,
+                size_t From, const std::string &Value) {
+  if (From == Path.size())
+    return Value;
+  return "(store " + Array + " " + Path[From] + " " +
+         put(app("select", Array, Path[From]), Path, From + 1, Value) + ")";
+}
 
 class Encoder {
   const SourceManager &SM;
@@ -648,6 +800,17 @@ private:
     }
     for (FieldDecl *F : AllFields) {
       Values V = ownedSlot(F) ? range(0, 1 << 20) : valuesOf(F->getType());
+      if (ArrayInfo A; fieldArray(F->getType(), A)) {
+        std::string C = declare(
+            D->getName().Name.str() + "." + F->getName().Name.str(), A.sort());
+        Indices.push_back(static_cast<int>(Vars.size()));
+        Vars.push_back({D, V, C, A.sort()});
+        Vars.back().IsArray = true;
+        Vars.back().A = A;
+        Vars.back().Field = F;
+        Vars.back().Part = Part++;
+        continue;
+      }
       if (V.Sort.empty()) {
         Indices.push_back(-1);
         ++Part;
@@ -792,11 +955,21 @@ private:
 
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
                      SourceLocation L);
+  std::string expand(RoutineDecl *F, const std::string &Name,
+                     llvm::ArrayRef<Expr *> Args, SourceLocation L);
+  std::vector<const RoutineDecl *> Expanding; ///< the functions being expanded
+  /// Is what is being encoded computed when the program runs? Not in the
+  /// `forall` of a clause, except in a function that the clause calls.
+  bool runs() const {
+    return Quantified.empty() || !InClause || !Expanding.empty();
+  }
+  static bool fits(const ArrayInfo &PA, const ArrayTerm &Arg,
+                   const VarDecl *P);
 
   /// An arithmetic result in V's type: checked, or wrapped.
   std::string result(const std::string &Term, const Values &V,
                      const std::string &Message, SourceLocation L) {
-    if (!Quantified.empty()) // (never run: the numbers of mathematics)
+    if (!runs()) // (the numbers of mathematics)
       return Term;
     if (!overflowChecks(L))
       return wrap(Term, V);
@@ -843,6 +1016,14 @@ private:
   void caseArms(const CaseStmt *K, const std::string &Sel, size_t Next);
   void caseStmt(const CaseStmt *K);
   void call(ProcCallStmt *S);
+  std::optional<int64_t> sizeOf(Type *T);
+  bool bytes(Expr *E, ArrayTerm &T, std::string &Start, std::string &Room,
+             int64_t &Size);
+  std::string overwrite(const ArrayTerm &T, const std::string &Start,
+                        const std::string &N, const std::string &With,
+                        const std::string &From, const std::string &FromStart);
+  void fillChar(ProcCallStmt *S);
+  void moveBytes(ProcCallStmt *S);
   /// The variable an assignment or Inc writes, or -1.
   int target(Expr *E);
   void ensures(SourceLocation L);
@@ -917,21 +1098,60 @@ std::string Encoder::expr(Expr *E) {
 }
 
 bool Encoder::array(Expr *E, ArrayTerm &T) {
+  T = ArrayTerm();
   while (auto *P = llvm::dyn_cast<ParenExpr>(E))
     E = P->getInner();
-  auto *N = llvm::dyn_cast<NameRefExpr>(E);
-  auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
-  if (!V || N->getWith() || !arrayOf(V->getType(), T.A) || E->getConversion()) {
-    unsupported("this array", E->getBeginLoc());
-    return false;
-  }
-  T.D = V;
-  if (auto It = Bound.find(V); It != Bound.end()) {
-    T.Term = It->second;
-    T.Length = BoundLength.lookup(V);
+  // a[i] of an array of arrays: a row
+  if (auto *X = llvm::dyn_cast<IndexExpr>(E);
+      X && !X->getProperty() && !E->getConversion()) {
+    if (!array(X->getBase(), T))
+      return false;
+    if (T.A.Inner.empty()) {
+      unsupported("this array", E->getBeginLoc());
+      return false;
+    }
+    std::string K = element(T, X->getIndex(), X->getIndex()->getBeginLoc());
+    if (failed())
+      return false;
+    T.Term = app("select", T.Term, K);
+    T.Length.clear();
+    T.Path.push_back(K);
+    T.A = T.A.row();
     return true;
   }
-  int I = variable(V, E->getBeginLoc());
+  VarDecl *V = nullptr;
+  int I = -1;
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E)) { // r.f
+    V = recordName(F->getBase());
+    if (!V || !F->getFieldDecl() || E->getConversion() ||
+        !fieldArray(F->getFieldDecl()->getType(), T.A)) {
+      unsupported("this array", E->getBeginLoc());
+      return false;
+    }
+    T.D = V;
+    if (auto It = BoundField.find({V, F->getFieldDecl()});
+        It != BoundField.end()) {
+      T.Term = It->second;
+      return true;
+    }
+    I = field(F);
+  } else {
+    auto *N = llvm::dyn_cast<NameRefExpr>(E);
+    V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
+    if (!V || N->getWith() || !arrayOf(V->getType(), T.A) ||
+        E->getConversion()) {
+      unsupported("this array", E->getBeginLoc());
+      return false;
+    }
+    T.D = V;
+    T.Shared = T.A.Dyn;
+    if (auto It = Bound.find(V); It != Bound.end()) {
+      T.Term = It->second;
+      T.Length = BoundLength.lookup(V);
+      return true;
+    }
+    I = variable(V, E->getBeginLoc());
+  }
   if (I < 0)
     return false;
   T.Index = I;
@@ -979,12 +1199,19 @@ std::string Encoder::select(IndexExpr *E) {
   std::string K = element(T, E->getIndex(), E->getIndex()->getBeginLoc());
   if (failed())
     return "0";
+  if (!T.A.Inner.empty()) { // (a row, where a number is wanted)
+    unsupported("this array", E->getBeginLoc());
+    return "0";
+  }
   std::string Sel = app("select", T.Term, K);
   // An element holds a value of its type (a local array's may not yet).
   bool Local = T.D->getOwner() == Cur && !T.D->isParam();
-  if (T.A.Elem.Sort == "Int" && (T.A.Elem.Bits || !Local) &&
-      Quantified.empty() && Path != "false")
-    assume(implies(Path, within(Sel, T.A.Elem)));
+  if (T.A.Elem.Sort == "Int" && (T.A.Elem.Bits || !Local) && Path != "false") {
+    if (Quantified.empty())
+      assume(implies(Path, within(Sel, T.A.Elem)));
+    else if (runs()) // (for the checks that follow, for this index)
+      Path = both(Path, within(Sel, T.A.Elem));
+  }
   return Sel;
 }
 
@@ -997,6 +1224,12 @@ std::string Encoder::forAll(CallExpr *E) {
   std::string Hi = expr(Args[2]);
   if (failed())
     return "true";
+  if (runs()) { // (its bounds are Integers)
+    Lo = convert(Lo, valuesOf(Args[1]->getType()), valuesOf(V->getType()),
+                 Args[1]->getBeginLoc());
+    Hi = convert(Hi, valuesOf(Args[2]->getType()), valuesOf(V->getType()),
+                 Args[2]->getBeginLoc());
+  }
   std::string Base = V->getName().Name.str();
   std::string Name = Base + "." + std::to_string(Counters[Base]++);
   std::string Range = app("and", app("<=", Lo, Name), app("<=", Name, Hi));
@@ -1023,7 +1256,7 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
   ArrayTerm T;
   if (!array(Target->getBase(), T))
     return;
-  if (T.A.Dyn) { // (another variable may be the same array)
+  if (T.Shared) { // (another variable may be the same array)
     unsupported("writing an element of a dynamic array",
                 Target->getBeginLoc());
     return;
@@ -1040,7 +1273,8 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
   mayModify(Vars[I].D, Target->getBeginLoc());
   std::string Value = convert(V, valuesOf(A->getValue()->getType()), T.A.Elem,
                               A->getValue()->getBeginLoc());
-  assign(I, "(store " + current(I) + " " + K + " " + Value + ")");
+  T.Path.push_back(K);
+  assign(I, put(current(I), T.Path, 0, Value));
 }
 
 bool Encoder::stringValue(Expr *E, int64_t Capacity, ArrayTerm &T) {
@@ -1435,16 +1669,16 @@ void Encoder::assignArray(AssignStmt *A) {
   if (To.A.String ? !stringValue(A->getValue(), To.A.Capacity, From)
                   : !array(A->getValue(), From))
     return;
-  if (To.Index < 0 || From.A.Dyn != To.A.Dyn ||
+  if (To.Index < 0 || From.A.Dyn != To.A.Dyn || (To.Shared && !To.A.Dyn) ||
       From.A.String != To.A.String || From.A.Static != To.A.Static ||
-      From.A.sort() != To.A.sort() ||
+      From.A.sort() != To.A.sort() || From.A.Inner != To.A.Inner ||
       (To.A.Static && (From.A.Lo != To.A.Lo || From.A.Hi != To.A.Hi))) {
     unsupported("assigning to this array", A->getTarget()->getBeginLoc());
     return;
   }
   unsigned I = static_cast<unsigned>(To.Index);
   mayModify(Vars[I].D, A->getTarget()->getBeginLoc());
-  assign(I, From.Term);
+  assign(I, put(current(I), To.Path, 0, From.Term));
   if (Vars[I].Length >= 0)
     assign(static_cast<unsigned>(Vars[I].Length), From.Length);
 }
@@ -1546,6 +1780,12 @@ std::string Encoder::binary(BinaryExpr *E) {
     return "0";
   if (LV.Sort == FP64 || RV.Sort == FP64 || Op == BinaryOp::RealDiv)
     return realBinary(E, L, LV, Rt, RV);
+  if (Op == BinaryOp::And || Op == BinaryOp::Or || Op == BinaryOp::Xor ||
+      Op == BinaryOp::Shl || Op == BinaryOp::Shr ||
+      unsignedWithSigned(LV, L, RV, Rt)) { // (a mask such as Size - 1)
+    L = folded(L);
+    Rt = folded(Rt);
+  }
   if (Op != BinaryOp::Shl && Op != BinaryOp::Shr &&
       unsignedWithSigned(LV, L, RV, Rt)) {
     unsupported(std::string("'") + getOpSpelling(Op) +
@@ -1651,15 +1891,131 @@ std::string Encoder::realBinary(BinaryExpr *E, const std::string &L,
   return "0";
 }
 
+/// Can the array Arg be given to parameter P (of type PA)?
+bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
+                   const VarDecl *P) {
+  if (!Arg.Path.empty() && P->isVarParam()) // (a row, by reference)
+    return false;
+  return PA.sort() == Arg.A.sort() && PA.String == Arg.A.String &&
+         PA.Inner == Arg.A.Inner &&
+         (PA.String ? !P->isVarParam() || PA.Capacity == Arg.A.Capacity
+          : PA.Static
+              ? Arg.A.Static && Arg.A.Lo == PA.Lo && Arg.A.Hi == PA.Hi
+              : (!Arg.A.Static || Arg.A.Lo == 0) &&
+                    (!Arg.A.Dyn || P->isConstParam()));
+}
+
+/// A call in a contract: of a function whose body is one expression, which
+/// stands there as if it were written out.
+std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
+                            llvm::ArrayRef<Expr *> Args, SourceLocation L) {
+  auto No = [&] {
+    unsupported("a call of '" + Name +
+                    "' in a contract (not a function that is one expression)",
+                L);
+    return std::string("0");
+  };
+  if (!F->isFunction() || F->getClass() || F->getClassName().isValid() ||
+      F->isAsync() || F->isIterator() || F->isVarArgs() || F->isExternal() ||
+      !F->getBody() || !F->getBody()->getDecls().empty() ||
+      Args.size() != F->getParams().size() ||
+      llvm::is_contained(Expanding, F) ||
+      llvm::any_of(F->getContracts(), [](const RoutineDecl::Contract &C) {
+        return !C.Ensures && !C.Modifies; // (a requires: it could fail)
+      }))
+    return No();
+  Expr *Value = nullptr;
+  for (Stmt *S : F->getBody()->getBody()->getBody()) {
+    if (llvm::isa<EmptyStmt>(S))
+      continue;
+    auto *A = llvm::dyn_cast<AssignStmt>(S);
+    auto *N = A ? llvm::dyn_cast<NameRefExpr>(A->getTarget()) : nullptr;
+    if (Value || !N || N->getDecl() != F->getResultVar())
+      return No();
+    Value = A->getValue();
+  }
+  Values To = valuesOf(F->getResultType());
+  if (!Value || To.Sort.empty())
+    return No();
+
+  llvm::DenseMap<const VarDecl *, std::string> Terms, Lengths;
+  FieldTerms Fields;
+  for (size_t K = 0; K < Args.size(); ++K) {
+    const VarDecl *P = F->getParams()[K];
+    if (P->isVarParam() || P->isConstRefParam())
+      return No();
+    if (RecordType *R = recordOf(P->getType()); R && plain(R)) {
+      VarDecl *V = recordName(Args[K]);
+      if (!V || V->getType() != P->getType()) {
+        unsupported("this record argument", Args[K]->getBeginLoc());
+        return "0";
+      }
+      for (size_t J = 0; J < R->getAllFields().size(); ++J) {
+        const FieldDecl *Field = R->getAllFields()[J];
+        if (auto It = BoundField.find({V, Field}); It != BoundField.end()) {
+          Fields[{P, Field}] = It->second;
+          continue;
+        }
+        llvm::ArrayRef<int> Indices = fields(V, Args[K]->getBeginLoc());
+        if (failed())
+          return "0";
+        unsigned I = static_cast<unsigned>(Indices[J]);
+        if (InEnsures && !InOld && V->getOwner() == Cur &&
+            V->getVarKind() == VarDecl::ValueParam)
+          ParamsRead.insert(I);
+        Fields[{P, Field}] = current(I);
+      }
+      continue;
+    }
+    Values PV = valuesOf(P->getType());
+    if (ArrayInfo PA; PV.Sort.empty() && arrayOf(P->getType(), PA)) {
+      ArrayTerm Arg;
+      if (PA.String ? !stringValue(Args[K], PA.Capacity, Arg)
+                    : !array(Args[K], Arg))
+        return "0";
+      if (PA.Dyn ? !Arg.A.Dyn || PA.sort() != Arg.A.sort() ||
+                       PA.Inner != Arg.A.Inner
+                 : !fits(PA, Arg, P)) {
+        unsupported("passing this array", Args[K]->getBeginLoc());
+        return "0";
+      }
+      Terms[P] = Arg.Term;
+      if (!PA.Static)
+        Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
+                                  : Arg.Length;
+      continue;
+    }
+    if (PV.Sort.empty()) {
+      unsupported("an argument of this type", Args[K]->getBeginLoc());
+      return "0";
+    }
+    std::string V = expr(Args[K]);
+    if (failed())
+      return "0";
+    Terms[P] =
+        convert(V, valuesOf(Args[K]->getType()), PV, Args[K]->getBeginLoc());
+  }
+  Bound.swap(Terms);
+  BoundLength.swap(Lengths);
+  BoundField.swap(Fields);
+  Expanding.push_back(F);
+  std::string V = expr(Value);
+  if (!failed())
+    V = convert(V, valuesOf(Value->getType()), To, Value->getBeginLoc());
+  Expanding.pop_back();
+  Bound.swap(Terms);
+  BoundLength.swap(Lengths);
+  BoundField.swap(Fields);
+  return V;
+}
+
 std::string Encoder::invoke(RoutineDecl *Written,
                             llvm::ArrayRef<Expr *> Args, SourceLocation L) {
   RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
   std::string Name = Written->getName().Spelling.str();
   llvm::ArrayRef<VarDecl *> Params = F->getParams();
-  if (InClause) {
-    unsupported("a call in a contract", L);
-    return "0";
-  }
+  if (InClause)
+    return expand(F, Name, Args, L);
   if (F->getClass() || F->getClassName().isValid() || F->isAsync() ||
       F->isIterator() || F->isVarArgs() || Args.size() != Params.size()) {
     unsupported("a call of '" + Name + "'", L);
@@ -1767,14 +2123,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       // An open array takes another array as 0..length-1; a static one the
       // same type; a var string one of its capacity. (A dynamic array can
       // only be read through an open one.)
-      bool Fits =
-          PA.sort() == Arg.A.sort() && PA.String == Arg.A.String &&
-          (PA.String ? !P->isVarParam() || PA.Capacity == Arg.A.Capacity
-           : PA.Static
-               ? Arg.A.Static && Arg.A.Lo == PA.Lo && Arg.A.Hi == PA.Hi
-               : (!Arg.A.Static || Arg.A.Lo == 0) &&
-                     (!Arg.A.Dyn || P->isConstParam()));
-      if (!Fits) {
+      if (!fits(PA, Arg, P)) {
         unsupported("passing this array", A->getBeginLoc());
         return "0";
       }
@@ -1952,6 +2301,18 @@ std::string Encoder::call(CallExpr *E) {
   auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(E->getDecl());
   if (B && B->getBuiltinKind() == BuiltinKind::ForAll)
     return forAll(E);
+  if (B && B->getBuiltinKind() == BuiltinKind::SizeOf) { // (not evaluated)
+    Type *T = E->getArgs()[0]->getType();
+    if (std::optional<int64_t> N = sizeOf(T))
+      return num(*N);
+    auto *O = llvm::dyn_cast<OpenArrayType>(T);
+    std::optional<int64_t> N = O ? sizeOf(O->getElementType()) : std::nullopt;
+    ArrayTerm A;
+    if (N && array(E->getArgs()[0], A) && !A.A.Static)
+      return *N == 1 ? A.Length : app("*", A.Length, num(*N));
+    unsupported("'SizeOf' of this", E->getBeginLoc());
+    return "0";
+  }
   if (B && E->getArgs().size() == 1) {
     BuiltinKind Kind = B->getBuiltinKind();
     ArrayInfo Info;
@@ -2100,6 +2461,253 @@ void Encoder::ensures(SourceLocation L) {
             L);
 }
 
+std::optional<int64_t> Encoder::sizeOf(Type *T) {
+  if (LangOpts.DataLayout.empty() || !hasConstantSize(T))
+    return std::nullopt;
+  llvm::LLVMContext Context;
+  llvm::DataLayout DL(LangOpts.DataLayout);
+  return static_cast<int64_t>(TypeLayout(Context, DL).sizeOf(T));
+}
+
+/// Where FillChar or Move starts: E, an array of numbers (its first element)
+/// or an element of one. T, the array; Start, the element; Room, how many there
+/// are from it on; Size, of each in bytes.
+bool Encoder::bytes(Expr *E, ArrayTerm &T, std::string &Start,
+                    std::string &Room, int64_t &Size) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  Type *Array = E->getType();
+  if (ArrayInfo A; arrayOf(E->getType(), A)) {
+    if (!array(E, T))
+      return false;
+    Start = T.A.Static ? range(T.A.Lo, T.A.Hi).Lo : "0";
+  } else if (auto *X = llvm::dyn_cast<IndexExpr>(E);
+             X && !X->getProperty()) {
+    if (!array(X->getBase(), T))
+      return false;
+    Start = element(T, X->getIndex(), X->getIndex()->getBeginLoc());
+    Array = X->getBase()->getType();
+  } else {
+    unsupported("the bytes of this", E->getBeginLoc());
+  }
+  if (failed())
+    return false;
+  Type *Elem = nullptr;
+  if (auto *S = llvm::dyn_cast<ArrayType>(Array))
+    Elem = S->isBitPacked() ? nullptr : S->getElementType();
+  else if (auto *O = llvm::dyn_cast<OpenArrayType>(Array))
+    Elem = O->getElementType();
+  else if (auto *D = llvm::dyn_cast<DynArrayType>(Array))
+    Elem = D->getElementType();
+  std::optional<int64_t> Bytes = Elem ? sizeOf(Elem) : std::nullopt;
+  if (!Bytes || !T.A.Inner.empty()) {
+    unsupported("the bytes of this", E->getBeginLoc());
+    return false;
+  }
+  Size = *Bytes;
+  Room = T.A.Static
+             ? folded(app("-", app("+", range(T.A.Lo, T.A.Hi).Hi, "1"), Start))
+         : Start == "0" ? T.Length
+                        : app("-", T.Length, Start);
+  return true;
+}
+
+/// The array of T with N elements from Start on being With or, if that is
+/// empty, those of From from FromStart on. A few are stores; else, it is a new
+/// constant with a quantifier.
+std::string Encoder::overwrite(const ArrayTerm &T, const std::string &Start,
+                               const std::string &N, const std::string &With,
+                               const std::string &From,
+                               const std::string &FromStart) {
+  if (int64_t Few; constantTerm(N, Few) && Few <= 16) {
+    std::string Term = T.Term;
+    for (int64_t I = 0; I < Few; ++I) {
+      std::string At = num(I);
+      std::string V =
+          With.empty()
+              ? app("select", From, folded(app("+", FromStart, At)))
+              : With;
+      Term = "(store " + Term + " " + folded(app("+", Start, At)) + " " + V +
+             ")";
+    }
+    return Term;
+  }
+  std::string Place =
+      FromStart == Start ? "pas_i"
+                         : app("+", app("-", "pas_i", Start), FromStart);
+  std::string Value = With.empty() ? app("select", From, Place) : With;
+  std::string C = declare(baseName(static_cast<unsigned>(T.Index)), T.A.sort());
+  std::string Sel = app("select", C, "pas_i");
+  std::string In = app("and", app("<=", Start, "pas_i"),
+                       app("<", "pas_i", Start == "0" ? N : app("+", Start, N)));
+  assume("(forall ((pas_i Int)) (! (= " + Sel + " (ite " + In + " " + Value +
+         " " + app("select", T.Term, "pas_i") + ")) :pattern (" + Sel + ")))");
+  return C;
+}
+
+/// FillChar(x, n, v). A whole variable of zeros, or n bytes of an array.
+void Encoder::fillChar(ProcCallStmt *S) {
+  Expr *X = S->getArgs()[0];
+  while (auto *P = llvm::dyn_cast<ParenExpr>(X))
+    X = P->getInner();
+  SourceLocation At = X->getBeginLoc();
+  if (valuesOf(S->getArgs()[2]->getType()).Sort != "Int") {
+    unsupported("a FillChar with this value", At);
+    return;
+  }
+  auto Zero = [&](const Values &V) -> std::string {
+    if (V.Sort == FP64)
+      return fpLiteral(0);
+    if (V.Sort == "Bool")
+      return "false";
+    if (V.Min > 0 || V.Max < 0)
+      unsupported("a FillChar with 0 of a type that does not hold it", At);
+    return "0";
+  };
+  auto Zeros = [&](const ArrayInfo &A) {
+    std::string Z = Zero(A.Elem), Of = "(Array Int " + A.Elem.Sort + ")";
+    for (size_t I = 0; I <= A.Inner.size(); ++I) {
+      Z = "((as const " + Of + ") " + Z + ")";
+      Of = "(Array Int " + Of + ")";
+    }
+    return Z;
+  };
+
+  RecordType *Rec = recordOf(X->getType());
+  ArrayInfo A;
+  bool Nested = arrayOf(X->getType(), A) && !A.Inner.empty();
+  if (Rec || Nested ||
+      (llvm::isa<NameRefExpr, FieldExpr>(X) &&
+       !valuesOf(X->getType()).Sort.empty())) { // all of it, with 0
+    ArrayTerm T;
+    VarDecl *V = Rec ? recordName(X) : nullptr;
+    int I = -1;
+    if (Rec) {
+      if (!V || !plain(Rec)) {
+        unsupported("a FillChar of this record", At);
+        return;
+      }
+      fields(V, At);
+    } else if (Nested) {
+      if (!array(X, T))
+        return;
+      I = T.Index;
+    } else {
+      I = target(X);
+    }
+    if (failed())
+      return;
+    std::string N = folded(expr(S->getArgs()[1]));
+    std::string With = folded(expr(S->getArgs()[2]));
+    if (failed())
+      return;
+    std::optional<int64_t> Size = sizeOf(X->getType());
+    int64_t Count = 0;
+    if (!Size || !constantTerm(N, Count) || Count != *Size || With != "0" ||
+        T.Shared || (!Rec && I < 0)) {
+      unsupported("a FillChar of a part of this, or not with 0", At);
+      return;
+    }
+    if (!Rec) {
+      unsigned K = static_cast<unsigned>(I);
+      std::string Z = Nested ? Zeros(A) : Zero(Vars[K].V);
+      if (failed())
+        return;
+      mayModify(Vars[K].D, At);
+      assign(K, Nested ? put(current(K), T.Path, 0, Z) : Z);
+      return;
+    }
+    mayModify(V, At);
+    llvm::SmallVector<int, 4> Indices(fields(V, At));
+    for (int Field : Indices) {
+      unsigned K = static_cast<unsigned>(Field);
+      std::string Z = Vars[K].IsArray ? Zeros(Vars[K].A) : Zero(Vars[K].V);
+      if (failed())
+        return;
+      assign(K, Z);
+    }
+    return;
+  }
+
+  ArrayTerm T;
+  std::string Start, Room;
+  int64_t Size = 0;
+  if (!bytes(X, T, Start, Room, Size))
+    return;
+  std::string N = folded(expr(S->getArgs()[1]));
+  std::string With = folded(expr(S->getArgs()[2]));
+  if (failed())
+    return;
+  if (T.Shared || T.Index < 0 || T.A.String) {
+    unsupported("a FillChar of this", At);
+    return;
+  }
+  if (!multipleOf(N, Size)) {
+    unsupported("a FillChar whose size is not a number of elements",
+                S->getArgs()[1]->getBeginLoc());
+    return;
+  }
+  if (With == "0") {
+    With = Zero(T.A.Elem);
+  } else if (Size == 1 && T.A.Elem.Sort == "Int" && T.A.Elem.Min == 0 &&
+             T.A.Elem.Max == 255) { // (a byte of any value)
+    int64_t B = 0;
+    if (!constantTerm(With, B) || B < 0 || B > 255)
+      With = app("mod", With, "256");
+  } else {
+    unsupported("a FillChar of these elements, not with 0", At);
+  }
+  if (failed())
+    return;
+  unsigned I = static_cast<unsigned>(T.Index);
+  std::string Count = quotient(N, Size);
+  check(app("<=", Count, Room), "FillChar writes past the end",
+        S->getBeginLoc());
+  mayModify(Vars[I].D, At);
+  // (all of a static array: a constant one, which needs no quantifier)
+  std::string C =
+      T.A.Static && Count == Room && Start == range(T.A.Lo, T.A.Hi).Lo
+          ? "((as const " + T.A.sort() + ") " + With + ")"
+          : overwrite(T, Start, Count, With, "", "");
+  assign(I, put(current(I), T.Path, 0, C));
+}
+
+/// Move(a, b, n): n bytes, between arrays of the same elements. (The source
+/// is what it was before: the two may overlap.)
+void Encoder::moveBytes(ProcCallStmt *S) {
+  ArrayTerm From, To;
+  std::string FromStart, FromRoom, ToStart, ToRoom;
+  int64_t FromSize = 0, ToSize = 0;
+  if (!bytes(S->getArgs()[1], To, ToStart, ToRoom, ToSize))
+    return;
+  std::string N = folded(expr(S->getArgs()[2]));
+  if (failed() ||
+      !bytes(S->getArgs()[0], From, FromStart, FromRoom, FromSize))
+    return;
+  SourceLocation At = S->getBeginLoc();
+  if (To.Shared || To.Index < 0 || To.A.String || From.A.String) {
+    unsupported("a Move of this", At);
+    return;
+  }
+  if (FromSize != ToSize || From.A.Elem.Sort != To.A.Elem.Sort ||
+      From.A.Elem.Min != To.A.Elem.Min || From.A.Elem.Max != To.A.Elem.Max) {
+    unsupported("a Move between arrays of different elements", At);
+    return;
+  }
+  if (!multipleOf(N, ToSize)) {
+    unsupported("a Move whose size is not a number of elements",
+                S->getArgs()[2]->getBeginLoc());
+    return;
+  }
+  std::string Count = quotient(N, ToSize);
+  check(app("<=", Count, FromRoom), "Move reads past the end", At);
+  check(app("<=", Count, ToRoom), "Move writes past the end", At);
+  unsigned I = static_cast<unsigned>(To.Index);
+  mayModify(Vars[I].D, At);
+  std::string C = overwrite(To, ToStart, Count, "", From.Term, FromStart);
+  assign(I, put(current(I), To.Path, 0, C));
+}
+
 void Encoder::call(ProcCallStmt *S) {
   if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(S->getDecl());
       F && !S->getWith()) {
@@ -2115,6 +2723,12 @@ void Encoder::call(ProcCallStmt *S) {
   llvm::ArrayRef<Expr *> Args = S->getArgs();
   SourceLocation At = S->getBeginLoc();
   switch (B->getBuiltinKind()) {
+  case BuiltinKind::FillChar:
+    fillChar(S);
+    return;
+  case BuiltinKind::Move:
+    moveBytes(S);
+    return;
   case BuiltinKind::Break:
   case BuiltinKind::Continue:
     if (Loops.empty()) {
@@ -2165,7 +2779,7 @@ void Encoder::call(ProcCallStmt *S) {
       return;
     // (the variable first, as the compiled program reads it)
     std::string Old = current(static_cast<unsigned>(I));
-    std::string By = Args.size() > 1 ? expr(Args[1]) : "1";
+    std::string By = Args.size() > 1 ? folded(expr(Args[1])) : "1";
     if (failed())
       return;
     Values To = Vars[static_cast<unsigned>(I)].V;
@@ -2314,12 +2928,12 @@ void Encoder::stmt(Stmt *S) {
       return;
     if (assignOwned(A))
       return;
-    if (auto *X = llvm::dyn_cast<IndexExpr>(A->getTarget())) {
-      assignElement(A, X);
-      return;
-    }
     if (ArrayInfo Info; arrayOf(A->getTarget()->getType(), Info)) {
       assignArray(A);
+      return;
+    }
+    if (auto *X = llvm::dyn_cast<IndexExpr>(A->getTarget())) {
+      assignElement(A, X);
       return;
     }
     if (llvm::isa_and_nonnull<RecordType>(A->getTarget()->getType())) {

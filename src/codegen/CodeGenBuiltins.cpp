@@ -1465,6 +1465,8 @@ llvm::FunctionCallee CodeGenModule::fileRuntime(llvm::StringRef Name, llvm::Type
 
 llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
   switch (BD->getBuiltinKind()) {
+  case BuiltinKind::ForAll:
+    return emitForAll(E);
   case BuiltinKind::Wait:
     return emitAwait(visitExpr(E->getArgs()[0]),
                      llvm::cast<TaskType>(E->getArgs()[0]->getType()));

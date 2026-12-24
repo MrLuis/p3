@@ -1363,8 +1363,11 @@ var
 begin
   a := PNode(listGet(s^.args, 0));
   inContract := true;
+  inInvariant := true;
+  clauseLoc := s^.b;
   t := check(a);
   inContract := false;
+  inInvariant := false;
   if isError(t) then
     exit;
   if isDecreases then
@@ -1773,9 +1776,11 @@ begin
   cur := newScope(cur);
   prev := scopeInsert(cur, v^.ident.name, v);
   was := inForAll;
-  inForAll := true;
+  inForAll := was or inContract;
+  listAdd(forAllVars, v);
   check(name);
   t := check(argNode(e, 3));
+  listPop(forAllVars);
   inForAll := was;
   cur := saved;
   if not isError(t) and (getBase(t)^.kind <> tyBoolean) then
@@ -8350,6 +8355,8 @@ var
   d: PDecl;
   t: PType;
   noArgs: TPtrList;
+  i: longint;
+  isForAll: boolean;
 begin
   if e = compoundResultRef then
   begin
@@ -8365,6 +8372,31 @@ begin
     diagUndeclared(e^.ref);
     exit;
   end;
+  if inOld and (curRoutine <> nil) then
+    if d = curRoutine^.resultVar then
+    begin
+      ms('''old'' cannot use the result: there is none yet');
+      errR(e^.ref.loc, identRange(e^.ref));
+      exit;
+    end;
+  if inOld and inInvariant and (w = nil) and (d^.kind = dkVar) and
+     (curRoutine <> nil) then
+    if (d^.owner = curRoutine) and
+       not (d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) then
+    begin
+      isForAll := false;
+      for i := 0 to forAllVars.count - 1 do
+        if listGet(forAllVars, i) = d then
+          isForAll := true;
+      if not isForAll then
+      begin
+        ms('''old'' cannot use the local variable ''');
+        maN(e^.ref.spelling);
+        ma(''': it has no value yet when the routine begins');
+        errR(e^.ref.loc, identRange(e^.ref));
+        exit;
+      end;
+    end;
   if d^.kind = dkRoutine then { objfpc: overloads }
   begin
     listInit(noArgs);
@@ -8508,6 +8540,7 @@ end;
 
 function visitUnary(e: PNode): PType;
 var
+  bad: boolean;
   savedOld: boolean;
   t, p: PType;
 begin
@@ -8529,7 +8562,18 @@ begin
       errR(e^.b, nodeRange(e));
       exit;
     end;
-    if not inForAll then { (a forall is not run: nothing to copy) }
+    bad := inInvariant and (curRoutine = nil);
+    if inInvariant and (curRoutine <> nil) then
+      bad := (curRoutine^.asyncType <> nil) or (curRoutine^.iterType <> nil);
+    if bad then
+    begin
+      ms('''old'' in an ''invariant'' needs a routine that is not async ');
+      ma('and not an iterator');
+      errR(e^.b, nodeRange(e));
+      exit;
+    end;
+    e^.uopClause := clauseLoc;
+    if not inForAll then { (the clause is not run: nothing to copy) }
       listAdd(oldValues, e);
     exit(t);
   end;

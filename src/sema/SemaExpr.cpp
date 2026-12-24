@@ -53,6 +53,16 @@ Type *Checker::visitNameRefExpr(NameRefExpr *E){
                 {Id.getRange()});
     return errorType();
   }
+  if (auto *V = llvm::dyn_cast<VarDecl>(D);
+      V && InOld && InInvariant && !W && CurRoutine &&
+      V->getOwner() == CurRoutine &&
+      !V->isParam() && !llvm::is_contained(ForAllVars, V)) {
+    Diags.error(Id.Loc,
+                "'old' cannot use the local variable '" + Id.Spelling +
+                    "': it has no value yet when the routine begins",
+                {Id.getRange()});
+    return errorType();
+  }
   if (auto *R = llvm::dyn_cast<RoutineDecl>(D)) { // objfpc: overloads
     D = resolveOverload(R, {}, Id, Id.getRange());
     if (!D)
@@ -280,7 +290,16 @@ Type *Checker::visitUnaryExpr(UnaryExpr *E){
                   {E->getRange()});
       return errorType();
     }
-    if (!InForAll) // (a 'forall' is not run: nothing to copy at the start)
+    if (InInvariant && (!CurRoutine || CurRoutine->isAsync() ||
+                        CurRoutine->isIterator())) {
+      Diags.error(E->getBeginLoc(),
+                  "'old' in an 'invariant' needs a routine that is not async "
+                  "and not an iterator",
+                  {E->getRange()});
+      return errorType();
+    }
+    E->setClauseLoc(ClauseLoc);
+    if (!InForAll) // (the clause is not run: nothing to copy at the start)
       OldValues.push_back(E);
     return T;
   }

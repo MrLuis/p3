@@ -109,8 +109,8 @@ var
   { parsing a generic routine: type parameters may follow its name
     (genericTypeParams receives them) }
   parsingGeneric: boolean;
-  inEnsures: boolean; { old(x) is the value at the routine's start }
-  inClause: boolean;  { a contract's: forall and implies }
+  { in an ensures or an invariant: old(x) is the value at the routine's start }
+  inEnsures: boolean;
   atLoopBody: longint; { loopWhile, loopFor: the next begin is a loop's }
   genericTypeParams: TPtrList;
   { the where clauses of the generic being parsed (of PConstraint) }
@@ -1989,9 +1989,7 @@ begin
   c^.isEnsures := isIdentifierNamed('ensures');
   c^.loc := consumeToken;
   inEnsures := c^.isEnsures;
-  inClause := true;
   c^.cond := parseExpression;
-  inClause := false;
   inEnsures := false;
   if c^.cond = nil then
     exit;
@@ -5879,9 +5877,9 @@ begin
   begin
     isDecreases := isIdentifierNamed('decreases');
     loc := consumeToken;
-    inClause := true;
+    inEnsures := not isDecreases; { (old) }
     e := parseExpression;
-    inClause := false;
+    inEnsures := false;
     ended := false;
     if e <> nil then
       ended := tryConsume(tkSemi) or (tok.kind in [tkKwEnd, tkKwUntil]);
@@ -8400,8 +8398,8 @@ begin
       e := n;
     end;
   end;
-  { (in a contract) a implies b: not a or b, grouping to the right }
-  if (e <> nil) and inClause and isIdentifierNamed('implies') then
+  { a implies b (not in ISO mode): not a or b, grouping to the right }
+  if (e <> nil) and (mode <> lmISO) and isIdentifierNamed('implies') then
   begin
     opLoc := consumeToken;
     r := parseExpression;
@@ -8766,7 +8764,7 @@ begin
       exit(parseTemplate);
     tkIdentifier:
       begin
-        if inClause and isIdentifierNamed('forall') and
+        if (mode <> lmISO) and isIdentifierNamed('forall') and
            (peekKind = tkIdentifier) then
           exit(parseForAll);
         if inEnsures and isIdentifierNamed('old') and (peekKind = tkLParen) then

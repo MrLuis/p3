@@ -250,7 +250,11 @@ class Checker : public StmtVisitor<Checker>,
   bool ArgsFailed = false; ///< see orderedArgs
   bool InContract = false; ///< checking a `requires` or `ensures` clause
   bool InOld = false;      ///< checking the operand of `old`
-  bool InForAll = false;   ///< checking a `forall`
+  bool InForAll = false;   ///< checking a `forall` (in a clause)
+  bool InInvariant = false; ///< checking an `invariant`
+  SourceLocation ClauseLoc; ///< the clause being checked
+  /// The variables of the `forall`s being checked.
+  llvm::SmallVector<const VarDecl *, 2> ForAllVars;
   Type *checkForAll(CallExpr *E);
   llvm::SmallVector<Expr *, 4> OldValues;
   void checkContracts(RoutineDecl *R, bool Ensures);

@@ -1674,9 +1674,8 @@ bool Parser::parseContract(
     return expect(tok::semi, "after the 'modifies' clause");
   }
   InEnsures = Ensures;
-  InClause = true;
   Expr *Cond = parseExpression();
-  InClause = InEnsures = false;
+  InEnsures = false;
   if (!Cond)
     return false;
   Contracts.push_back({Ensures, L, Cond});
@@ -4259,9 +4258,9 @@ void Parser::parseLoopClauses(llvm::SmallVectorImpl<Stmt *> &Body,
   while (atLoopClause()) {
     bool Decreases = isIdentifierNamed("decreases");
     SourceLocation L = consumeToken();
-    InClause = true;
+    InEnsures = !Decreases; // (old)
     Expr *E = parseExpression();
-    InClause = false;
+    InEnsures = false;
     if (!E || !(tryConsume(tok::semi) || Tok.isOneOf(tok::kw_end, tok::kw_until))) {
       if (E)
         expect(tok::semi, std::string("after the '") +
@@ -5930,8 +5929,8 @@ Expr *Parser::parseExpression() {
                 SourceRange(E->getBeginLoc(), R->getRange().getEnd()), E, OpLoc, R)
           : nullptr;
   }
-  // (in a contract) a implies b: not a or b, grouping to the right
-  if (E && InClause && isIdentifierNamed("implies")) {
+  // a implies b (not in ISO mode): not a or b, grouping to the right
+  if (E && LangOpts.Mode != LangMode::ISO && isIdentifierNamed("implies")) {
     SourceLocation OpLoc = consumeToken();
     Expr *R = parseExpression();
     if (R) {
@@ -6360,7 +6359,7 @@ Expr *Parser::parseFactor() {
       return parseSelectors(Ctx.create<UnaryExpr>(SourceRange(L, PrevTokEnd),
                                                   UnaryOp::Old, Operand));
     }
-    if (InClause && isIdentifierNamed("forall") &&
+    if (LangOpts.Mode != LangMode::ISO && isIdentifierNamed("forall") &&
         peekToken().is(tok::identifier)) {
       // forall i in Lo..Hi: P, as contract.forall(i, Lo, Hi, P)
       SourceLocation L = consumeToken();

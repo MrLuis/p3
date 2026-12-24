@@ -2200,25 +2200,20 @@ end;
 procedure emitOldValues(r: PDecl);
 var
   i: longint;
-  wanted: boolean;
-  c: PContract;
   e: PNode;
   v, slot: TV;
 begin
   listInit(oldSlots);
   listInit(oldTypes);
-  wanted := false;
-  for i := 0 to r^.contracts.count - 1 do
-  begin
-    c := PContract(listGet(r^.contracts, i));
-    if c^.isEnsures and checkEnabled(swContracts, c^.loc, genContracts) then
-      wanted := true;
-  end;
-  if not wanted then
-    exit;
   for i := 0 to r^.oldValues.count - 1 do
   begin
     e := PNode(listGet(r^.oldValues, i));
+    if not checkEnabled(swContracts, e^.uopClause, genContracts) then
+    begin
+      listAdd(oldSlots, nil);
+      listAdd(oldTypes, nil);
+      continue;
+    end;
     v := visitExpr(e^.operand);
     slot := irCreateTemp(v.t, 'old');
     irStore(v, slot);

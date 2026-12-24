@@ -7997,6 +7997,53 @@ begin
     emitRoundTrunc := irCast('fptosi', x, resT, 'trunc');
 end;
 
+{ forall i in Lo..Hi: P, in ordinary code: a loop that ends at the first i for
+  which P is false. The bounds are Integers. }
+function emitForAll(e: PNode): TV;
+var
+  v: PDecl;
+  t: PType;
+  k: longint;
+  bound: PNode;
+  x, slot, i, holds, res: TV;
+  bounds: array[0..1] of TV;
+  loopB, nextB, endB, preB, bodyEnd: PIRBlock;
+  phi, iPhi: PIRInst;
+begin
+  v := PNode(listGet(e^.args, 0))^.refDecl;
+  t := v^.varType;
+  for k := 0 to 1 do
+  begin
+    bound := PNode(listGet(e^.args, k + 1));
+    x := visitExpr(bound);
+    emitRangeCheck(x, bound^.typ, t, bound^.b);
+    bounds[k] := toI64(convertOrdinal(x, bound^.typ, t), t);
+  end;
+  slot := irCreateTemp(memType(t), 'forall');
+  v^.cgValue := irBox(slot);
+  loopB := irNewBlock('forall.body');
+  nextB := irNewBlock('forall.next');
+  endB := irNewBlock('forall.end');
+  preB := irInsertBlock;
+  irCondBr(irICmp('sle', bounds[0], bounds[1], ''), loopB, endB, false);
+  irSetInsertPoint(loopB);
+  i := irPhi(irI64, 'forall.index', iPhi);
+  irAddIncoming(iPhi, bounds[0], preB);
+  storeScalar(slot, irCast('trunc', i, memType(t), ''), t);
+  holds := visitExpr(PNode(listGet(e^.args, 3)));
+  bodyEnd := irInsertBlock;
+  irCondBr(holds, nextB, endB, false);
+  irSetInsertPoint(nextB);
+  irAddIncoming(iPhi, irBin('add', i, i64c(1), 'forall.inc'), nextB);
+  irCondBr(irICmp('eq', i, bounds[1], 'forall.done'), endB, loopB, false);
+  irSetInsertPoint(endB);
+  res := irPhi(irI1, 'forall.holds', phi);
+  irAddIncoming(phi, irConstBool(true), preB);
+  irAddIncoming(phi, irConstBool(false), bodyEnd);
+  irAddIncoming(phi, irConstBool(true), nextB);
+  emitForAll := res;
+end;
+
 function emitBuiltinCall(e: PNode; k: TBuiltinKind): TV;
 var
   opName: string;
@@ -8017,6 +8064,7 @@ var
   phi: PIRInst;
 begin
   case k of
+    bkForAll: exit(emitForAll(e));
     bkWait:
       exit(emitAwait(visitExpr(PNode(listGet(e^.args, 0))),
                      PNode(listGet(e^.args, 0))^.typ));
