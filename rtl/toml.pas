@@ -413,7 +413,7 @@ var
   V: TBytes16;
   M: QWord;
 begin
-  while P + 15 <= Length(S) do
+  while P <= Length(S) - 15 do
   begin
     V := VectorLoad(TBytes16, S, P);
     M := VectorMask((V = A) or (V = B) or ((V < 32) and (V <> 9)) or (V = 127));
