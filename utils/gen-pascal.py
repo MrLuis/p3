@@ -16,7 +16,8 @@ part of the behavior.
 --mode checks writes objfpc programs for fuzzing the removal of range and
 overflow checks instead (utils/check-elision-fuzz.py): loops over dynamic
 arrays, a static array, a string and spans, with indices such as i-1, i+1,
-Length(a)-1-i and bounds off by one, and arithmetic that may overflow.
+Length(a)-1-i and bounds off by one, arithmetic that may overflow, and sums
+that end within a few units of their type's limit.
 """
 import argparse
 import os
@@ -683,6 +684,60 @@ class ChecksGen:
         self.emit("end;")
         self.emit("")
 
+    INTS = {"ShortInt": (-128, 127), "Byte": (0, 255),
+            "SmallInt": (-32768, 32767), "Word": (0, 65535),
+            "Integer": (-2**31, 2**31 - 1), "Cardinal": (0, 2**32 - 1),
+            "Int64": (-2**63, 2**63 - 1)}
+
+    def sums(self, num):
+        """A sum of elements at the ends of their type, that starts so that it
+        ends within a few units of its own type's limit (R15b): what a loop
+        can add at most decides whether the overflow check is needed, and one
+        iteration or unit more must still fail."""
+        r = self.r
+        et = r.choice(["ShortInt", "Byte", "SmallInt", "Word", "Integer", "Cardinal"])
+        elo, ehi = self.INTS[et]
+        xt = r.choice(["SmallInt", "Integer", "Integer", "Int64", "Int64"])
+        xlo, xhi = self.INTS[xt]
+        trips = r.randint(1, 40)
+        up = r.random() < 0.6 or elo == 0
+        # form: the text of the new value, and the most it adds (up) or takes
+        el, small = "u[i and 3]", r.randint(0, 9)
+        forms = [("x + %s" % el, ehi, elo), ("%s + x" % el, ehi, elo),
+                 ("x - %s" % el, -elo, -ehi), ("x + %s + %d" % (el, small), ehi + small, elo + small),
+                 ("x + (%s and 7)" % el, 7, 0), ("x + (i mod 5)", None, 0),
+                 ("x + %s - k" % el, ehi + 3, elo - 3)]
+        text, most, least = r.choice(forms)
+        if most is None:
+            most = 4
+        step = most if up else least
+        start = (xhi if step > 0 else xlo) - trips * step + r.choice([-2, -1, 0, 0, 0, 1, 2])
+        # The literal must fit; a sum of narrow steps may not reach the limit.
+        start = max(xlo + 1, min(xhi, start))
+        self.emit("procedure S%d(n: Integer);" % num)
+        self.emit("var i, k: Integer; x: %s; u: array[0..3] of %s;" % (xt, et))
+        self.emit("begin")
+        self.indent += 1
+        self.emit("k := %s;" % r.choice(["n mod 4", "3 - n mod 4", "3"]))
+        for i in range(4):
+            v = r.choice([elo, ehi, ehi, elo + 1, ehi - 1] if r.random() < 0.3
+                         else [ehi if (up != text.startswith("x - ")) else elo])
+            self.emit("u[%d] := %s;" % (i, "Low(Integer)" if v == -2**31 else v))
+        self.emit("x := %d;" % start)
+        limit = r.choice(["%d" % trips, "n"])
+        self.emit(r.choice(["for i := 1 to %s do", "for i := %s downto 1 do"]) % limit)
+        body = "x := %s;" % text
+        self.emit("  " + r.choice([body, "if i > 0 then %s" % body,
+                                   "begin %s k := (k + 1) mod 4; end;" % body]))
+        # What the loop leaves is within a few units of the limit too.
+        if r.random() < 0.6:
+            self.emit("x := x %s %d;" % ("+" if step > 0 else "-", r.randint(1, 3)))
+        self.emit("WriteLn('sum ', x);")
+        self.indent -= 1
+        self.emit("end;")
+        self.emit("")
+        return trips
+
     def program(self):
         r = self.r
         self.emit("program checks;")
@@ -693,9 +748,12 @@ class ChecksGen:
         count = r.randint(2, 4)
         for n in range(count):
             self.routine(n)
+        calls = ["  P%d(%d);" % (n, r.randint(1, 8)) for n in range(count)]
+        # (first: a sum is what fails least often, and a failure ends the run)
+        sums = ["  S%d(%d);" % (n, self.sums(n)) for n in range(r.randint(1, 3))]
         self.emit("begin")
-        for n in range(count):
-            self.emit("  P%d(%d);" % (n, r.randint(1, 8)))
+        for c in r.choice([sums + calls, calls + sums]):
+            self.emit(c)
         self.emit("end.")
         return "\n".join(self.lines) + "\n"
 
