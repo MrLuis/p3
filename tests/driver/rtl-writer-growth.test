@@ -1,0 +1,14 @@
+; The buffers of the json and xml writers grow in GrowBuf only, which stops at
+; maxint. A doubling or a "Len + N > Cap" beside it wraps where the output
+; passes 1 or 2 GB ({$Q-}): too much for a test to write, so the text is looked
+; at. tests/run/writer-lengths.pas has what can be run.
+; RUN: cat %S/../../rtl/json.pas %S/../../rtl/xml.pas > %t
+; RUN: FileCheck %s < %t
+; CHECK-NOT: SetLength({{F?}}Buf, Length(
+; CHECK-NOT: {{F?}}Len + {{[A-Za-z0-9]+}} > {{(Cap|Length)}}
+; CHECK: procedure GrowBuf(var Buf: TJsonCharBuf;
+; CHECK-NOT: SetLength({{F?}}Buf, Length(
+; CHECK-NOT: {{F?}}Len + {{[A-Za-z0-9]+}} > {{(Cap|Length)}}
+; CHECK: procedure GrowBuf(var Buf: TXmlCharBuf;
+; CHECK-NOT: SetLength({{F?}}Buf, Length(
+; CHECK-NOT: {{F?}}Len + {{[A-Za-z0-9]+}} > {{(Cap|Length)}}

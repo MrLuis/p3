@@ -666,30 +666,48 @@ begin
   Result := H;
 end;
 
+{ Room in Buf for N more bytes after the Len used: twice what there was, up to
+  maxint. Nothing here may wrap (this unit does not check overflow): the write
+  after it would be outside the buffer. Bytes past maxint: EIntOverflow. }
+[NoInline]
+procedure GrowBuf(var Buf: TXmlCharBuf; Len, N: Integer);
+var
+  Need, Cap: Integer;
+begin
+  {$push}{$Q+}
+  Need := Len + N;
+  {$pop}
+  Cap := Length(Buf);
+  if Cap <= MaxInt div 2 then
+    Cap := Cap * 2
+  else
+    Cap := MaxInt;
+  if Cap < Need then
+    if Need <= MaxInt - 64 then
+      Cap := Need + 64
+    else
+      Cap := MaxInt;
+  SetLength(Buf, Cap);
+end;
+
 procedure AddChars(var Buf: TXmlCharBuf; var Len: Integer;
                    const S: specialize TReadOnlySpan<Char>);
 var
-  Cap, N: Integer;
+  N: Integer;
 begin
   N := Length(S);
   if N <= 0 then
     Exit;
-  Cap := Length(Buf);
-  if Len + N > Cap then
-  begin
-    Cap := Cap * 2;
-    if Cap < Len + N then
-      Cap := Len + N + 64;
-    SetLength(Buf, Cap);
-  end;
+  if N > Length(Buf) - Len then
+    GrowBuf(Buf, Len, N);
   SpanCopy(S, Buf[Len..Len + N - 1]);
   Inc(Len, N);
 end;
 
 procedure AddChar(var Buf: TXmlCharBuf; var Len: Integer; C: Char); inline;
 begin
-  if Len + 1 > Length(Buf) then
-    SetLength(Buf, Length(Buf) * 2 + 64);
+  if Len >= Length(Buf) then
+    GrowBuf(Buf, Len, 1);
   Buf[Len] := C;
   Inc(Len);
 end;
@@ -837,7 +855,7 @@ var
 begin
   if S = '' then
     Exit('');
-  SetLength(Buf, Length(S) + 16);
+  GrowBuf(Buf, 0, Length(S));
   Len := 0;
   XmlEscapeTo(Buf, Len, S, ForAttribute);
   if Len = 0 then

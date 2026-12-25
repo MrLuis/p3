@@ -634,30 +634,48 @@ const
   HexDigits: array[0..15] of Char = ('0', '1', '2', '3', '4', '5', '6', '7',
     '8', '9', 'a', 'b', 'c', 'd', 'e', 'f');
 
+{ Room in Buf for N more bytes after the Len used: twice what there was, up to
+  maxint. Nothing here may wrap (this unit does not check overflow): the write
+  after it would be outside the buffer. Bytes past maxint: EIntOverflow. }
+[NoInline]
+procedure GrowBuf(var Buf: TJsonCharBuf; Len, N: Integer);
+var
+  Need, Cap: Integer;
+begin
+  {$push}{$Q+}
+  Need := Len + N;
+  {$pop}
+  Cap := Length(Buf);
+  if Cap <= MaxInt div 2 then
+    Cap := Cap * 2
+  else
+    Cap := MaxInt;
+  if Cap < Need then
+    if Need <= MaxInt - 64 then
+      Cap := Need + 64
+    else
+      Cap := MaxInt;
+  SetLength(Buf, Cap);
+end;
+
 procedure AddChars(var Buf: TJsonCharBuf; var Len: Integer;
                    const S: specialize TReadOnlySpan<Char>);
 var
-  Cap, N: Integer;
+  N: Integer;
 begin
   N := Length(S);
   if N <= 0 then
     Exit;
-  Cap := Length(Buf);
-  if Len + N > Cap then
-  begin
-    Cap := Cap * 2;
-    if Cap < Len + N then
-      Cap := Len + N + 64;
-    SetLength(Buf, Cap);
-  end;
+  if N > Length(Buf) - Len then
+    GrowBuf(Buf, Len, N);
   SpanCopy(S, Buf[Len..Len + N - 1]);
   Inc(Len, N);
 end;
 
 procedure AddChar(var Buf: TJsonCharBuf; var Len: Integer; C: Char); inline;
 begin
-  if Len + 1 > Length(Buf) then
-    SetLength(Buf, Length(Buf) * 2 + 64);
+  if Len >= Length(Buf) then
+    GrowBuf(Buf, Len, 1);
   Buf[Len] := C;
   Inc(Len);
 end;
@@ -717,24 +735,39 @@ begin
     AddChars(Buf, Len, S[1 + Run..N]);
 end;
 
+[NoInline]
+procedure GrowBuf(var Buf: string; Len, N: Integer);
+var
+  Need, Cap: Integer;
+begin
+  {$push}{$Q+}
+  Need := Len + N;
+  {$pop}
+  Cap := Length(Buf);
+  if Cap <= MaxInt div 2 then
+    Cap := Cap * 2
+  else
+    Cap := MaxInt;
+  if Cap < Need then
+    if Need <= MaxInt - 64 then
+      Cap := Need + 64
+    else
+      Cap := MaxInt;
+  SetLength(Buf, Cap);
+end;
+
 procedure JsonEscapeTo(var Buf: string; var Len: Integer; const S: string);
 var
   Tmp: TJsonCharBuf;
-  TmpLen, Cap, I: Integer;
+  TmpLen, I: Integer;
 begin
-  SetLength(Tmp, Length(S) + 16);
+  GrowBuf(Tmp, 0, Length(S));
   TmpLen := 0;
   JsonEscapeTo(Tmp, TmpLen, S);
   if TmpLen <= 0 then
     Exit;
-  Cap := Length(Buf);
-  if Len + TmpLen > Cap then
-  begin
-    Cap := Cap * 2;
-    if Cap < Len + TmpLen then
-      Cap := Len + TmpLen + 64;
-    SetLength(Buf, Cap);
-  end;
+  if TmpLen > Length(Buf) - Len then
+    GrowBuf(Buf, Len, TmpLen);
   for I := 0 to TmpLen - 1 do
     Buf[Len + 1 + I] := Tmp[I];
   Inc(Len, TmpLen);
@@ -745,7 +778,7 @@ var
   Buf: TJsonCharBuf;
   Len: Integer;
 begin
-  SetLength(Buf, Length(S) + 16);
+  GrowBuf(Buf, 0, Length(S));
   Len := 0;
   AddChar(Buf, Len, '"');
   JsonEscapeTo(Buf, Len, S);
@@ -1988,19 +2021,11 @@ begin
 end;
 
 procedure TJsonWriter.RawChars(P: PChar; N: Integer);
-var
-  Cap: Integer;
 begin
   if N <= 0 then
     Exit;
-  Cap := Length(FBuf);
-  if FLen + N > Cap then
-  begin
-    Cap := Cap * 2;
-    if Cap < FLen + N then
-      Cap := FLen + N + 64;
-    SetLength(FBuf, Cap);
-  end;
+  if N > Length(FBuf) - FLen then
+    GrowBuf(FBuf, FLen, N);
   unsafe
     Move(P^, FBuf[FLen], N);
   end;
@@ -2018,8 +2043,8 @@ var
 begin
   AddChar(FBuf, FLen, #10);
   N := FDepth * 2;
-  if FLen + N > Length(FBuf) then
-    SetLength(FBuf, Length(FBuf) * 2 + N + 64);
+  if N > Length(FBuf) - FLen then
+    GrowBuf(FBuf, FLen, N);
   for I := 0 to N - 1 do
     FBuf[FLen + I] := ' ';
   Inc(FLen, N);
