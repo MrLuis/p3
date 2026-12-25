@@ -254,7 +254,7 @@ var
 begin
   n := length(sub);
   i := 0;
-  while i + 16 <= n do
+  while i <= n - 16 do
   begin
     if VectorMask(VectorLoad(TScan16, sub, 1 + i) <>
                   VectorLoad(TScan16, s, at + i)) <> 0 then
@@ -410,7 +410,7 @@ begin
   first := ord(fc);
   final := ord(sub[m]);
   { 16 starts at a time: those whose first and last bytes are sub's }
-  while i + 15 <= last do
+  while i <= last - 15 do
   begin
     mask := VectorMask((VectorLoad(TScan16, s, i) = first) and
                        (VectorLoad(TScan16, s, i + m - 1) = final));
@@ -427,11 +427,13 @@ begin
       end;
       mask := mask and (mask - 1);
     end;
+    { (last can be maxint) }
+    if last - i < 16 then
+      exit;
     i := i + 16;
   end;
   { the last starts one by one }
-  while i <= last do
-  begin
+  for i := i to last do
     if s[i] = fc then
     begin
       j := 1;
@@ -443,8 +445,6 @@ begin
         exit;
       end;
     end;
-    i := i + 1;
-  end;
 end;
 
 { From 128 starts on: the 32-byte passes where the processor has AVX2, then
@@ -470,6 +470,9 @@ begin
   if m = 0 then
     exit;
   last := length(s) - m + 1;
+  { nowhere to start (and what follows can take from last without wrapping) }
+  if start > last then
+    exit;
   if last - start >= MinLength - 1 then
     findFrom := findAvx2Start(sub, s, m, start, last)
   else

@@ -362,7 +362,7 @@ var
   mask: QWord;
 begin
   unsafe
-    while i + 16 <= limit do
+    while i <= limit - 16 do
     begin
       mask := VectorMask(VectorLoad(THttpScan16, P + i) = 13);
       if mask <> 0 then

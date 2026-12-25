@@ -360,7 +360,7 @@ var
   v: TTextScan16;
   mask: QWord;
 begin
-  while i + 16 <= n do
+  while i <= n - 16 do
   begin
     v := VectorLoad(TTextScan16, s, i);
     mask := VectorMask((v = 10) or (v = 13));

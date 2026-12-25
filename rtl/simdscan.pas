@@ -67,7 +67,7 @@ function EqualPrefix32(const a, b: string; n, i: longint): longint;
 var
   mask: QWord;
 begin
-  while i + 32 <= n do
+  while i <= n - 32 do
   begin
     mask := VectorMask(VectorLoad(TScan32, a, 1 + i) <>
                        VectorLoad(TScan32, b, 1 + i));
@@ -87,7 +87,7 @@ var
   v: TScan32;
   mask: QWord;
 begin
-  while i + 31 <= n do
+  while i <= n - 31 do
   begin
     v := VectorLoad(TScan32, s, i);
     mask := VectorMask((v >= lo) and (v <= hi));
@@ -108,7 +108,7 @@ var
   v: TScan32;
 begin
   if down then
-    while j + 32 <= n do
+    while j <= n - 32 do
     begin
       v := VectorLoad(TScan32, buf, j);
       v := v - TScan32((v >= lo) and (v <= hi)) * 32;
@@ -116,7 +116,7 @@ begin
       j := j + 32;
     end
   else
-    while j + 32 <= n do
+    while j <= n - 32 do
     begin
       v := VectorLoad(TScan32, buf, j);
       v := v + TScan32((v >= lo) and (v <= hi)) * 32;
@@ -137,8 +137,9 @@ begin
   found := 0;
   first := ord(sub[1]);
   final := ord(sub[m]);
-  { 32 starts at a time: those whose first and last bytes are sub's }
-  while i + 31 <= last do
+  { 32 starts at a time: those whose first and last bytes are sub's (last
+    can be maxint: i + 32 stays within it) }
+  while i < last - 31 do
   begin
     mask := VectorMask((VectorLoad(TScan32, s, i) = first) and
                        (VectorLoad(TScan32, s, i + m - 1) = final));
