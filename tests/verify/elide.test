@@ -1,0 +1,229 @@
+; -felide-proved-checks (R16g): a build that leaves out the checks of the
+; routines that `p3 verify --write-elision` proved. What a proof takes for
+; granted about a call (the requires, values of their types, separate var
+; parameters) is checked where code that is not proved calls the routine.
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: %p3-project verify --mode=objfpc --write-elision=e.txt lib.pas | FileCheck %s --check-prefix=VERIFY
+; VERIFY: lib.pas:{{[0-9]+}}: proved   At (1 check); its checks can be removed
+; RUN: FileCheck %s --check-prefix=RECORD < e.txt
+; RECORD: p3 elision 1 {{.}}
+; RECORD: {{^[0-9a-f]+}} At{{$}}
+; Both compilers write the same record and the same code from it.
+; RUN: p3 verify --mode=objfpc --write-elision=ref.txt lib.pas > /dev/null
+; RUN: cmp e.txt ref.txt
+; RUN: %p3 --mode=objfpc -felide-proved-checks=e.txt --emit-llvm main.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=e.txt --emit-llvm main.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+; RUN: %p3 --mode=objfpc -g -felide-proved-checks=e.txt --emit-llvm main.pas -o new.ll
+; RUN: p3 --mode=objfpc -g -felide-proved-checks=e.txt --emit-llvm main.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+;
+; The checks are gone, and the report says which; without the file they stay.
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=e.txt --report-checks --report-unsafe main.pas -o main 2>&1 | FileCheck %s --check-prefix=GONE
+; GONE: lib.pas:{{[0-9]+:[0-9]+}}: check removed: proved: array index out of bounds
+; GONE: p3: 8 checks removed: proved
+; GONE-NOT: lib.pas:{{[0-9]+:[0-9]+}}: check remains: array index
+; GONE-NOT: lib.pas:{{[0-9]+:[0-9]+}}: check remains: integer overflow
+; GONE: checks-proved: checks removed: proved (At)
+; GONE: totals: {{.*}}checks-proved 7
+; RUN: %p3 --mode=objfpc -O0 --report-checks --report-unsafe main.pas -o plain 2>&1 | FileCheck %s --check-prefix=KEPT
+; KEPT-NOT: check removed
+; KEPT: lib.pas:{{[0-9]+:[0-9]+}}: check remains: array index out of bounds
+; KEPT-NOT: checks-proved
+;
+; The program does what it did...
+; RUN: ./plain > plain.txt && ./main > main.txt && diff plain.txt main.txt
+; RUN: FileCheck %s --check-prefix=RUNS < main.txt
+; RUNS: 9 16 49 13
+; RUNS: plain -1
+; ...and a call that breaks what was assumed stops it, optimized or not, with
+; debug information, and from another object.
+; RUN: sh %S/Inputs/elide-violations.sh ./main | FileCheck %s --check-prefix=BAD
+; RUN: %p3 --mode=objfpc -O2 -g -felide-proved-checks=e.txt main.pas -o main2
+; RUN: sh %S/Inputs/elide-violations.sh ./main2 | FileCheck %s --check-prefix=BAD
+; RUN: mkdir sep && cp lib.pas main.pas sep
+; RUN: %p3 --mode=objfpc -c -felide-proved-checks=e.txt sep/lib.pas -o sep/lib.o
+; RUN: %p3 --mode=objfpc -fseparate-units -felide-proved-checks=e.txt sep/main.pas -o sep/main
+; RUN: sh %S/Inputs/elide-violations.sh sep/main | FileCheck %s --check-prefix=BAD
+; BAD: Precondition of At failed
+; BAD-NEXT: parameter 'src' of Copy2 overlaps parameter 'dst': its checks were removed for separate ones
+; BAD-NEXT: parameter 'd' of Pick is outside its type
+; BAD-NEXT: typed constant 'Next', which Follow reads, is outside its type
+; BAD-NEXT: parameter 'ds' of SumOf is outside its type
+; BAD-NEXT: Precondition of MakePair failed
+; BAD-NEXT: parameter 'x' of Both overlaps parameter 'y'
+; BAD-NEXT: Precondition of Fact failed
+; BAD-NEXT: empty ok
+;
+; A build that keeps the objects makes them again when the file says something
+; else, or is no longer given.
+; RUN: %p3 --mode=objfpc -fseparate-units -fincremental -felide-proved-checks=e.txt sep/main.pas -o sep/inc
+; RUN: not ./sep/inc 3 2>&1 | FileCheck %s --check-prefix=INC1
+; INC1: parameter 'd' of Pick is outside its type
+; RUN: %p3 --mode=objfpc -fseparate-units -fincremental sep/main.pas -o sep/inc
+; RUN: not ./sep/inc 3 2>&1 | FileCheck %s --check-prefix=INC2
+; INC2: array index out of bounds at {{.*}}lib.pas
+;
+; A routine that changed keeps its checks, and so do its callers; so does one
+; whose callee's contract changed.
+; RUN: mkdir changed && sed -e 's/At := a\[i\]/At := a[i + 1]/' lib.pas > changed/lib.pas && cp main.pas changed
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=e.txt --report-unsafe changed/main.pas -o changed/main 2>&1 | FileCheck %s --check-prefix=CHANGED
+; CHANGED-NOT: proved (At)
+; CHANGED: proved (Copy2)
+; RUN: not ./changed/main 1 2>&1 | FileCheck %s --check-prefix=INC2
+; RUN: sed -e 's/(i <= 9)/(i <= 20)/' lib.pas > changed/lib.pas
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=e.txt changed/main.pas -o changed/main
+; RUN: not ./changed/main 1 2>&1 | FileCheck %s --check-prefix=INC2
+;
+; What keeps a routine's checks: a proof that needs more than the entry can
+; check, and a call to a routine that keeps its own (the compiler looks at
+; that one: verify sees a file at a time).
+; RUN: not %p3-project verify --mode=objfpc --write-elision=k.txt keeps.pas | FileCheck %s --check-prefix=KEEPS
+; KEEPS: failed   Unset: index out of range
+; KEEPS: proved   Global (1 check); keeps its checks: it uses the variable 'g' of others
+; KEEPS: proved   Calls ({{.*}}); its checks can be removed
+; KEEPS: proved   Fine (1 check); its checks can be removed
+; RUN: FileCheck %s --check-prefix=KEEPSREC < k.txt
+; KEEPSREC-NOT: {{Unset|Global}}
+; KEEPSREC: Fine
+; KEEPSREC-NOT: {{Unset|Global}}
+; RUN: %p3 --mode=objfpc -O0 -c -felide-proved-checks=k.txt --report-checks --report-unsafe keeps.pas -o keeps.o 2>&1 | FileCheck %s --check-prefix=KEEPSBUILD
+; KEEPSBUILD: p3: 1 check removed: proved
+; KEEPSBUILD-NOT: proved ({{Unset|Global|Calls}})
+; KEEPSBUILD: checks removed: proved (Fine)
+; KEEPSBUILD-NOT: proved ({{Unset|Global|Calls}})
+;
+; Not a record of this version, no record, flags that say the opposite.
+; RUN: sed -e '1s/.*/p3 elision 0 old/' e.txt > old.txt
+; RUN: %p3 --mode=objfpc -felide-proved-checks=old.txt --report-checks main.pas -o old 2>&1 | FileCheck %s --check-prefix=OLD
+; OLD: warning: 'old.txt' was not written by this version of 'p3 verify --write-elision': every check is kept
+; OLD: p3: 0 checks removed: proved
+; RUN: not %p3 --mode=objfpc -felide-proved-checks=none.txt main.pas -o x 2>&1 | FileCheck %s --check-prefix=NONE
+; NONE: error: cannot read 'none.txt'
+; RUN: not %p3 --mode=objfpc -felide-proved-checks=e.txt --audit-proofs=e.txt main.pas -o x 2>&1 | FileCheck %s --check-prefix=AUDIT
+; AUDIT: error: -felide-proved-checks removes checks, and --audit-proofs keeps them all: give one of them
+; RUN: not %p3 --mode=objfpc -felide-proved-checks=e.txt -fno-check-elision main.pas -o x 2>&1 | FileCheck %s --check-prefix=NOELISION
+; NOELISION: error: -felide-proved-checks removes checks, and -fno-check-elision keeps them all: give one of them
+; RUN: not %p3-project verify --checks-only --write-elision=x lib.pas 2>&1 | FileCheck %s --check-prefix=ONLY
+; ONLY: --write-elision needs the ensures: it cannot be used with --checks-only
+
+;--- lib.pas
+unit lib;
+interface
+type
+  TDigit = 0..9;
+  TPair = record lo, hi: Integer end;
+  TNums = array[0..9] of Integer;
+  TDigits = array[1..4] of TDigit;
+const
+  Next: array[TDigit] of TDigit = (1, 2, 3, 4, 5, 6, 7, 8, 9, 0);
+function At(const a: TNums; i: Integer): Integer;
+function Pick(const a: TNums; d: TDigit): Integer;
+procedure Copy2(const src: array of Byte; var dst: array of Byte; n: Integer);
+function Follow(const a: TNums; d: TDigit): Integer;
+function SumOf(const a: TNums; const ds: TDigits): Int64;
+function MakePair(p: TPair): TPair;
+function Fact(n: Integer): Int64;
+procedure Both(var x, y: Integer);
+function Plain(n: Integer): Integer;
+implementation
+function At(const a: TNums; i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 0) and (i <= 9);
+begin At := a[i] end;
+function Pick(const a: TNums; d: TDigit): Integer;
+  modifies nothing;
+begin Pick := At(a, d) end;
+procedure Copy2(const src: array of Byte; var dst: array of Byte; n: Integer);
+  modifies nothing;
+  requires (n >= 0) and (n <= Length(src)) and (n <= Length(dst));
+var i: Integer;
+begin
+  for i := 0 to n - 1 do dst[i] := src[i]
+end;
+function Follow(const a: TNums; d: TDigit): Integer;
+  modifies nothing;
+begin Follow := a[Next[Next[d]]] end;
+function SumOf(const a: TNums; const ds: TDigits): Int64;
+  modifies nothing;
+begin SumOf := Int64(a[ds[1]]) + a[ds[2]] + a[ds[3]] + a[ds[4]] end;
+function MakePair(p: TPair): TPair;
+  modifies nothing;
+  requires (p.lo < p.hi);
+begin p.lo := p.lo + 1; MakePair := p end;
+function Fact(n: Integer): Int64;
+  modifies nothing;
+  requires (n >= 0) and (n <= 5);
+  ensures (Result >= 1) and (Result <= 1000000);
+begin Fact := n * 3 + 1 end;
+procedure Both(var x, y: Integer);
+  modifies nothing;
+  requires (x >= 0) and (x <= 5) and (y >= 0) and (y <= 5);
+begin x := 100; y := y + 2147483000 end;
+function Plain(n: Integer): Integer;
+  modifies nothing;
+  requires n > 0;
+begin Plain := n end;
+end.
+;--- main.pas
+program main;
+uses SysUtils, lib;
+type PI = ^Integer;
+var a: TNums; b: array[0..7] of Byte; c: array[0..3] of Byte; p: TPair; ds: TDigits; i, x, y: Integer; d: TDigit;
+begin
+  for i := 0 to 9 do a[i] := i * i;
+  for i := 0 to 7 do b[i] := i;
+  WriteLn(At(a, 3), ' ', Pick(a, 4), ' ', Follow(a, 5), ' ', Fact(4));
+  Copy2(b, c, 4); WriteLn(c[0], c[3]);
+  p.lo := 1; p.hi := 5; p := MakePair(p); WriteLn(p.lo, p.hi);
+  ds[1] := 1; ds[2] := 2; ds[3] := 3; ds[4] := 4; WriteLn(SumOf(a, ds));
+  x := 1; y := 2; Both(x, y); WriteLn(x, ' ', y);
+  { (it loses no check: its requires is not switched on) }
+  WriteLn('plain ', Plain(-1));
+  i := ParamCount;
+{$R-}
+  case StrToIntDef(ParamStr(1), 0) of
+    1: WriteLn(At(a, 10));
+    2: Copy2(b, b, 4);
+    3: begin PI(@d)^ := 77; WriteLn(Pick(a, d)) end;
+    4: begin PI(@Next[6])^ := 77; WriteLn(Follow(a, 5)) end;
+    5: begin PI(@ds[4])^ := 77; WriteLn(SumOf(a, ds)) end;
+    6: begin p.lo := High(Integer); WriteLn(MakePair(p).lo) end;
+    7: Both(x, x);
+    8: WriteLn(Fact(6));
+    9: begin Copy2(Slice(b, 0), b, 0); WriteLn('empty ok') end;
+  end;
+end.
+;--- keeps.pas
+unit keeps;
+interface
+type
+  TDigit = 0..9;
+  TNums = array[0..9] of Integer;
+var
+  g: Integer;
+function Unset(const a: TNums): Integer;
+function Global(const a: TNums): Integer;
+function Calls(const a: TNums): Integer;
+function Fine(const a: TNums; i: Integer): Integer;
+implementation
+{ (a local that is not set may hold any bytes, not only a digit) }
+function Unset(const a: TNums): Integer;
+  modifies nothing;
+var d: array[0..1] of TDigit;
+begin Unset := a[d[0]] end;
+function Global(const a: TNums): Integer;
+  modifies nothing;
+begin
+  if (g >= 0) and (g <= 9) then Global := a[g] else Global := 0
+end;
+function Calls(const a: TNums): Integer;
+  modifies nothing;
+begin Calls := Global(a) div 2 end;
+function Fine(const a: TNums; i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 0) and (i <= 9);
+begin Fine := a[i] end;
+end.

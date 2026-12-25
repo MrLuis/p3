@@ -14,12 +14,55 @@ interface
 
 uses pcutil, pcast, pctypes, pclex, pcdiag, pclayout;
 
+type
+  { a routine encoded, for removing the checks that are proved (strict only) }
+  PEncoded = ^TEncoded;
+  TEncoded = record
+    decl: PDecl;
+    name, hash: string;
+    keeps: string;       { why its checks are not removed ('': they can be) }
+    callees: TPtrList;   { of PDecl: whose contracts are relied on }
+    constants: TPtrList; { of PDecl: the typed constants it reads }
+    checks: TPtrList;    { of PName: 'file:line:col:kind' }
+  end;
+
 { Appends the scripts of the routines of the program or unit root, in source
-  order. overflowDefault: what holds where no directive says otherwise. }
+  order. overflowDefault, rangeDefault: what holds where no directive says
+  otherwise. strict: prove also that what is given to another routine, returned
+  or stored outside the routine is in the range of its type (a local that was
+  never assigned may not be), instead of assuming that it always is: such
+  proofs can remove checks. encoded: the routines are added to it. }
 procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
-                     overflowDefault, checksOnly: boolean);
+                     overflowDefault, rangeDefault, checksOnly, strict: boolean;
+                     var encoded: TPtrList);
+
+{ Leaves the reason in keeps of each routine whose proof cannot be used to
+  remove checks, because its hash is not in proved (their interned ids) or a
+  routine it calls has one; gives the others the typed constants that those they
+  call read. }
+procedure findElidable(const encoded: TPtrList; var proved: TIntMap);
+
+{ The first line of the file of `p3 verify --write-elision`: it is of use to the
+  same version of the compiler only. }
+function elisionHeader: string;
+
+{ The kind of run-time check that message is about: 'overflow', 'div', 'index'
+  or 'range' ('': none of them, such as an ensures). }
+function checkKind(const message: string): string;
+
+{ FNV-1a of s and a new line, from h; a hash as 16 digits. }
+function feed(h: int64; const s: string): int64;
+function hex16(h: int64): string;
+const
+  firstSeed = -3750763034362895579;
+  secondSeed = 7809847782465536322;
+{ Is the line l of a script part of what the solver is told and asked (not a
+  comment, nor a message)? }
+function isTold(const l: string): boolean;
 
 implementation
+
+{$I version.inc}
 
 const
   maxInner = 3;
@@ -32,6 +75,7 @@ type
     maxUnsigned: boolean;   { the maximum is that of QWord }
     bits: longint;          { a whole machine integer type: it wraps }
     isSigned: boolean;
+    isCharacter: boolean;   { Char or WideChar: as many as its bits hold }
   end;
   { an array of numbers, Booleans, characters or enumerations: static
     (lo..hi), open or dynamic (0..length-1), or a string (characters
@@ -123,7 +167,10 @@ const
   sortFP64 = 5; { IEEE 754 binary64: a Double }
 
 var
-  isoModulo, overflowOn, noEnsures: boolean;
+  isoModulo, overflowOn, rangeOn, noEnsures, strictOn: boolean;
+  notElidable: string;      { why its proofs cannot remove checks }
+  callees, constants: TPtrList; { of PDecl }
+  checkKeys: TPtrList;      { of PName }
   cur: PDecl;               { the routine being encoded }
   path: string;
   vars: TPtrList;           { of PVerVar, in the order first met }
@@ -245,6 +292,7 @@ begin
   v.maxUnsigned := false;
   v.bits := 0;
   v.isSigned := true;
+  v.isCharacter := false;
   noValues := v;
 end;
 
@@ -257,6 +305,15 @@ begin
   v.minValue := lo;
   v.maxValue := hi;
   range := v;
+end;
+
+function characters(last: int64): TValues;
+var
+  v: TValues;
+begin
+  v := range(0, last);
+  v.isCharacter := true;
+  characters := v;
 end;
 
 function integerValues(bits: longint; isSigned: boolean): TValues;
@@ -312,8 +369,8 @@ begin
         v.sort := sortBool;
         valuesOf := v;
       end;
-    tyChar: valuesOf := range(0, 255);
-    tyWideChar: valuesOf := range(0, 65535);
+    tyChar: valuesOf := characters(255);
+    tyWideChar: valuesOf := characters(65535);
     tyEnum: valuesOf := range(0, t^.enumValues.count - 1);
     tyReal:
       if t^.realBits = 64 then { (a Single has its own arithmetic: not encoded) }
@@ -614,6 +671,20 @@ begin
   newStr := p;
 end;
 
+function checkKind(const message: string): string;
+begin
+  if pos('overflow', message) > 0 then
+    checkKind := 'overflow'
+  else if pos('division by zero', message) > 0 then
+    checkKind := 'div'
+  else if pos('index out of', message) > 0 then
+    checkKind := 'index'
+  else if pos('out of range', message) > 0 then
+    checkKind := 'range'
+  else
+    checkKind := '';
+end;
+
 procedure checkThen(const goal, message: string; loc: TLoc; assumeIt: boolean);
 var
   fid, line, col, i: longint;
@@ -648,6 +719,9 @@ begin
          intToStr(col) + ' ' + message + '")' + #10 + '(assert (not ' + term +
          '))' + #10 + '(check-sat)' + #10 + '(pop 1)' + #10);
   obligations := obligations + 1;
+  if strictOn and (checkKind(message) <> '') then
+    listAdd(checkKeys, intern(smFileName(fid) + ':' + intToStr(line) + ':' +
+                              intToStr(col) + ':' + checkKind(message)));
   if assumeIt then
     assume(term);
 end;
@@ -865,7 +939,7 @@ begin
     exit;
   end;
   if a.isString then
-    a.elem := range(0, 255)
+    a.elem := characters(255)
   else
     a.elem := valuesOf(elem);
   if not a.isString and (a.elem.sort = 0) then
@@ -1378,6 +1452,95 @@ begin
     noEnd := why;
 end;
 
+{ Is v a type that has fewer values than its storage can hold: a subrange or an
+  enumeration? (0..255 is one: it is stored as an Integer.) }
+function partial(const v: TValues): boolean;
+begin
+  partial := (v.sort = sortInt) and (v.bits = 0) and not v.isCharacter;
+end;
+
+function isTypedConst(d: PDecl): boolean;
+begin
+  isTypedConst := (d^.init <> nil) and not d^.isInitVar;
+end;
+
+{ Could d (a variable of this routine) hold what its type cannot, because
+  nothing was stored in it yet? }
+function mayBeUnset(d: PDecl): boolean;
+begin
+  mayBeUnset := (d^.owner = cur) and not isParamDecl(d);
+end;
+
+{ All elements of array_, a term of a's sort, are in the range of their type. }
+function elementsWithin(const a: TArrayInfo; const array_, len: string): string;
+var
+  goal, close_, elem, n, inside: string;
+  i: longint;
+begin
+  goal := '';
+  close_ := '';
+  elem := array_;
+  for i := 0 to a.innerCount do
+  begin
+    n := 'each.' + intToStr(i);
+    if i > 0 then
+      inside := within(n, range(a.innerLo[i - 1], a.innerHi[i - 1]))
+    else if a.isStatic then
+      inside := within(n, range(a.lo, a.hi))
+    else
+      inside := app('and', app('<=', '0', n), app('<', n, len));
+    goal := goal + '(forall ((' + n + ' Int)) (=> ' + inside + ' ';
+    close_ := close_ + '))';
+    elem := app('select', elem, n);
+  end;
+  elementsWithin := goal + within(elem, a.elem) + close_;
+end;
+
+{ The array t goes where its elements are taken to be in range: to a routine, or
+  into another variable (strict). }
+procedure handOverArray(const t: TArrayTerm; loc: TLoc);
+begin
+  if strictOn and partial(t.info.elem) then
+    if mayBeUnset(t.decl) then
+      check(elementsWithin(t.info, t.term, t.len),
+            'an element may be outside its type', loc);
+end;
+
+{ The same for variable i, a scalar, or an array that is a field. }
+procedure handOver(i: longint; loc: TLoc);
+var
+  t: TArrayTerm;
+  v: PVerVar;
+begin
+  if not strictOn then
+    exit;
+  v := varAt(i);
+  if v^.isArray then
+  begin
+    t.info := v^.info;
+    t.decl := v^.decl;
+    t.term := current(i);
+    t.len := '';
+    if v^.lengthVar >= 0 then
+      t.len := current(v^.lengthVar);
+    handOverArray(t, loc);
+  end
+  else if partial(v^.values) and mayBeUnset(v^.decl) then
+    check(within(current(i), v^.values), 'value out of range', loc);
+end;
+
+procedure keepChecks(const why: string);
+begin
+  if notElidable = '' then
+    notElidable := why;
+end;
+
+procedure calls(f: PDecl);
+begin
+  if countIn(callees, f) = 0 then
+    listAdd(callees, f);
+end;
+
 { A new constant for the variable, equal to term. }
 procedure assign(i: longint; const term: string);
 var
@@ -1434,7 +1597,8 @@ begin
   convert := term;
   if target.sort = sortFP64 then
     exit(toFp(term, from));
-  if (target.sort = sortInt) and exceeds(from, target) then
+  if (target.sort = sortInt) and
+     (exceeds(from, target) or (strictOn and partial(target))) then
   begin
     if wraps(loc) and (target.bits <> 0) then
       convert := wrap(term, target)
@@ -1451,6 +1615,9 @@ var
   c: PContract;
   any: boolean;
 begin
+  if isTypedConst(d) then { (what is passed as const may be the same one) }
+    keepChecks('it changes the typed constant ''' +
+               nameStr(d^.ident.spelling) + '''');
   if d^.owner = cur then
     exit;
   any := false;
@@ -1503,6 +1670,11 @@ begin
       assume(within(c, v));
   if maybe then
     assume(app('=>', within(was, v), within(c, v)));
+  if strictOn and varAt(i)^.isArray then
+    if varAt(i)^.info.isStatic and partial(varAt(i)^.info.elem) and
+       mayBeUnset(d) then
+      assume(app('=>', elementsWithin(varAt(i)^.info, was, ''),
+                 elementsWithin(varAt(i)^.info, c, '')));
   if path <> 'true' then { (as it was where the call is not made) }
     assume(app('=>', app1('not', path), app('=', c, was)));
   setCurrent(i, c);
@@ -1846,7 +2018,7 @@ begin
   t.info.isString := true;
   t.info.isDyn := false;
   t.info.isStatic := false;
-  t.info.elem := range(0, 255);
+  t.info.elem := characters(255);
   t.info.innerCount := 0;
   t.index := -1;
   t.pathCount := 0;
@@ -2350,6 +2522,8 @@ begin
   if failed then
     exit;
   mayModify(dest, s^.target^.b);
+  for k := 0 to a^.indices.count - 1 do
+    handOver(fieldIndex(a, k), s^.value^.b);
   for k := 0 to b^.indices.count - 1 do
     assign(fieldIndex(b, k), current(fieldIndex(a, k)));
 end;
@@ -2382,6 +2556,7 @@ begin
     exit;
   end;
   mayModify(varAt(dest.index)^.decl, s^.target^.b);
+  handOverArray(source, s^.value^.b);
   assign(dest.index, put(current(dest.index), dest, 0, source.term));
   k := varAt(dest.index)^.lengthVar;
   if k >= 0 then
@@ -2966,6 +3141,7 @@ begin
         if failed then
           exit;
         i := fieldIndex(rec, j);
+        handOver(i, a^.b);
         if inEnsuresClause and not inOld and (d^.owner = cur) and
            (d^.varKind = vkValueParam) then
           readParam(i);
@@ -2996,6 +3172,7 @@ begin
         unsupported('passing this array', a^.b);
         exit;
       end;
+      handOverArray(arg, a^.b);
       bind(terms, p, arg.term);
       if not pa.isStatic then
         if arg.info.isStatic then
@@ -3014,6 +3191,7 @@ begin
       exit;
     bind(terms, p, convert(v, valuesOf(a^.typ), pv, a^.b));
   end;
+  calls(f);
   swap(bound, terms);
   swap(boundLength, lengths);
   swap(boundField, fieldTerms);
@@ -3101,6 +3279,7 @@ begin
       begin
         i := fieldIndex(rec, n);
         fd := PDecl(listGet(p^.varType^.allFields, n));
+        handOver(i, a^.b);
         if p^.varKind = vkVarParam then
         begin
           if not byName(f, p, fd, i, byVar, a^.b) then
@@ -3138,6 +3317,7 @@ begin
         unsupported('passing this array', a^.b);
         exit;
       end;
+      handOverArray(arg, a^.b);
       if not pa.isStatic then
         if arg.info.isStatic then
           bind(lengths, p, num(arg.info.hi + 1))
@@ -3162,6 +3342,8 @@ begin
           unsupported('assigning to this', a^.b);
         exit;
       end;
+      if not isArray then
+        handOver(i, a^.b);
       if not byName(f, p, nil, i, byVar, a^.b) then
         exit;
     end
@@ -3187,6 +3369,7 @@ begin
       end;
   end;
 
+  calls(f);
   changes := false;
   promises := false;
   for i := 0 to f^.contracts.count - 1 do
@@ -3597,6 +3780,13 @@ var
   c: PContract;
   goal: string;
 begin
+  if strictOn and cur^.isFunction and (cur^.resultVar <> nil) then
+    if partial(valuesOf(cur^.resultType)) then
+    begin
+      i := variable(cur^.resultVar, loc);
+      if i >= 0 then
+        handOver(i, loc);
+    end;
   if noEnsures then
     exit;
   listInit(paramsRead);
@@ -3949,6 +4139,7 @@ begin
   check(app('<=', count, sourceRoom), 'Move reads past the end', at);
   check(app('<=', count, destRoom), 'Move writes past the end', at);
   mayModify(varAt(dest.index)^.decl, at);
+  handOverArray(source, at);
   c := overwrite(dest, destStart, count, '', source.term, sourceStart);
   assign(dest.index, put(current(dest.index), dest, 0, c));
 end;
@@ -4558,6 +4749,7 @@ var
   skipped, done: PFlow;
   loop: PLoop;
   c: PNode;
+  always: boolean;
 begin
   hasLoops := true;
   from := expr(s^.forInit);
@@ -4594,9 +4786,10 @@ begin
   skipped := flow;
   skipped^.at := both(path, app1('not', runs));
   path := both(path, runs);
-  if exceeds(fromV, v) then
+  always := strictOn and partial(v);
+  if exceeds(fromV, v) or always then
     check(within(a, v), 'value out of range', s^.forInit^.b);
-  if exceeds(toV, v) then
+  if exceeds(toV, v) or always then
     check(within(b, v), 'value out of range', s^.forFinal^.b);
 
   bodyStatements(s^.forBody, body);
@@ -4704,6 +4897,85 @@ begin
   end;
 end;
 
+{ Can the proofs of cur remove its checks? Only if all that they rest on can be
+  checked where code that is not proved calls it: see the entry check in the
+  code generator (emitProofEntry), which knows these kinds of parameters. }
+procedure elidability;
+var
+  i: longint;
+  p, d: PDecl;
+  name: string;
+  v: TValues;
+  a: TArrayInfo;
+  isRec, isArray: boolean;
+  c: PContract;
+begin
+  if (cur^.ownerClass <> nil) or identValid(cur^.methodClassName) or
+     (cur^.asyncType <> nil) or (cur^.iterType <> nil) or cur^.isVarArgs then
+    keepChecks('it is not a plain routine');
+  if cur^.parent <> nil then
+    keepChecks('it is a nested routine');
+  if objList.count > 0 then
+    keepChecks('it uses objects');
+  for i := 0 to cur^.params.count - 1 do
+  begin
+    p := PDecl(listGet(cur^.params, i));
+    name := 'parameter ''' + nameStr(p^.ident.spelling) + '''';
+    v := valuesOf(p^.varType);
+    isRec := false;
+    if isRecordOf(p^.varType) then
+      isRec := plain(p^.varType);
+    if v.sort <> 0 then
+    begin
+      if p^.isOut and partial(v) then
+        keepChecks(name + ' is ''out'' and of a type with a range');
+    end
+    else if isRec then
+    begin
+      if p^.isOut then
+        keepChecks(name + ' is an ''out'' record');
+    end
+    else
+    begin
+      isArray := arrayOf(p^.varType, a);
+      if isArray then
+        isArray := not a.isDyn and not a.isString;
+      if not isArray then
+        keepChecks(name + ' is of a type that cannot be checked')
+      else if p^.isOut then
+        keepChecks(name + ' is an ''out'' array');
+    end;
+    if p^.isConstRef or p^.captured then
+      keepChecks(name + ' can be reached by another name');
+  end;
+  for i := 0 to vars.count - 1 do
+  begin
+    d := varAt(i)^.decl;
+    if (d^.owner = cur) and not isTypedConst(d) then
+    begin
+      if d^.captured then
+        keepChecks('a nested routine uses its variables');
+      continue;
+    end;
+    if isTypedConst(d) and (d^.owner <> nil) then
+      keepChecks('it has the typed constant ''' + nameStr(d^.ident.spelling) +
+                 ''' of its own')
+    else if not isTypedConst(d) then
+      keepChecks('it uses the variable ''' + nameStr(d^.ident.spelling) +
+                 ''' of others')
+    else if countIn(constants, d) = 0 then
+      listAdd(constants, d);
+  end;
+  for i := 0 to cur^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(cur^.contracts, i));
+    if not c^.isEnsures and not c^.isModifies then
+      if not overflowChecks(c^.loc) or wraps(c^.loc) or
+         not checkEnabled(swRange, c^.loc, rangeOn) then
+        keepChecks('a ''requires'' is where checks are off');
+  end;
+end;
+
 procedure encodeRoutine;
 var
   body: PBlock;
@@ -4770,12 +5042,166 @@ begin
   stmt(body^.body);
   if path <> 'false' then
     ensures(body^.body^.e - 3);
+  if strictOn then
+    elidability;
 end;
 
-procedure addRoutine(var outText: TBuf; written, f: PDecl);
+function feed(h: int64; const s: string): int64;
+var
+  i: longint;
+begin
+  {$Q-}{$R-}
+  for i := 1 to length(s) do
+    h := (h xor int64(ord(s[i]))) * 1099511628211;
+  h := (h xor 10) * 1099511628211;
+  {$Q+}{$R+}
+  feed := h;
+end;
+
+function hex16(h: int64): string;
+const
+  digits = '0123456789abcdef';
+var
+  i: longint;
+  s: string;
+begin
+  s := '';
+  for i := 15 downto 0 do
+    s := s + digits[((h shr (i * 4)) and 15) + 1];
+  hex16 := s;
+end;
+
+function isTold(const l: string): boolean;
+begin
+  isTold := (l <> '') and (copy(l, 1, 1) <> ';') and
+            (copy(l, 1, 7) <> '(echo "');
+end;
+
+{ A name for all that the solver is told and asked by the script at start of
+  text: two hashes of it without the comments and the messages. }
+function scriptHash(const text: TBuf; start: int64): string;
+var
+  h1, h2, i, k: int64;
+  l: string;
+begin
+  h1 := firstSeed;
+  h2 := secondSeed;
+  i := start;
+  while i < text.len do
+  begin
+    k := i;
+    while bufCharAt(text, k) <> #10 do { (every line has its end) }
+      k := k + 1;
+    setLength(l, k - i);
+    for k := i to i + length(l) - 1 do
+      l[k - i + 1] := bufCharAt(text, k);
+    if isTold(l) then
+    begin
+      h1 := feed(h1, l);
+      h2 := feed(h2, l);
+    end;
+    i := i + length(l) + 1;
+  end;
+  scriptHash := hex16(h1) + hex16(h2);
+end;
+
+function elisionHeader: string;
+begin
+  elisionHeader := 'p3 elision 1 ' + p3Version;
+end;
+
+procedure findElidable(const encoded: TPtrList; var proved: TIntMap);
+var
+  i, k, n, m: longint;
+  r, called: PEncoded;
+  c, d: PDecl;
+  changed, found: boolean;
+  loses: TPtrList;
+begin
+  for i := 0 to encoded.count - 1 do
+  begin
+    r := PEncoded(listGet(encoded, i));
+    if r^.keeps = '' then
+      if not mapHas(proved, intern(r^.hash)^.id) then
+        r^.keeps := 'it is not proved as it is now';
+  end;
+  changed := true;
+  while changed do
+  begin
+    changed := false;
+    for i := 0 to encoded.count - 1 do
+    begin
+      r := PEncoded(listGet(encoded, i));
+      for k := 0 to r^.callees.count - 1 do
+      begin
+        if r^.keeps <> '' then
+          break;
+        c := PDecl(listGet(r^.callees, k));
+        called := nil;
+        for n := 0 to encoded.count - 1 do
+          if PEncoded(listGet(encoded, n))^.decl = c then
+            called := PEncoded(listGet(encoded, n));
+        if called <> nil then
+          if called^.keeps <> '' then
+            called := nil;
+        if called = nil then
+        begin
+          r^.keeps := 'it calls ''' + nameStr(c^.ident.spelling) +
+                      ''', which keeps its checks';
+          changed := true;
+          break;
+        end;
+        for m := 0 to called^.constants.count - 1 do
+        begin
+          d := PDecl(listGet(called^.constants, m));
+          if countIn(r^.constants, d) = 0 then
+          begin
+            listAdd(r^.constants, d);
+            changed := true;
+          end;
+        end;
+      end;
+    end;
+  end;
+  { an entry is worth it for a routine that loses a check, or calls one that
+    does: another stays as it is (and its requires as they are switched) }
+  listInit(loses);
+  changed := true;
+  while changed do
+  begin
+    changed := false;
+    for i := 0 to encoded.count - 1 do
+    begin
+      r := PEncoded(listGet(encoded, i));
+      if (r^.keeps <> '') or (countIn(loses, r^.decl) > 0) then
+        continue;
+      found := r^.checks.count > 0;
+      for k := 0 to r^.callees.count - 1 do
+        if countIn(loses, listGet(r^.callees, k)) > 0 then
+          found := true;
+      if found then
+      begin
+        listAdd(loses, r^.decl);
+        changed := true;
+      end;
+    end;
+  end;
+  for i := 0 to encoded.count - 1 do
+  begin
+    r := PEncoded(listGet(encoded, i));
+    if (r^.keeps = '') and (countIn(loses, r^.decl) = 0) then
+      r^.keeps := 'it has none to remove';
+  end;
+  listFree(loses);
+end;
+
+procedure addRoutine(var outText: TBuf; written, f: PDecl;
+                     var encoded: TPtrList);
 var
   name: string;
   i: longint;
+  start: int64;
+  r: PEncoded;
 
   procedure encode;
   begin
@@ -4806,6 +5232,10 @@ var
     listInit(trusted);
     listInit(expanding);
     listInit(paramsRead);
+    notElidable := '';
+    listInit(callees);
+    listInit(constants);
+    listInit(checkKeys);
     quiet := false;
     inClause := false;
     inEnsuresClause := false;
@@ -4850,10 +5280,24 @@ begin
       again;
     end;
   end;
+  start := outText.len;
   bufAdd(outText, '; routine ' + name + ' (line ' +
          intToStr(locLine(written^.loc)) + ')' + #10);
+  new(r);
+  if strictOn then
+  begin
+    r^.decl := f;
+    r^.name := name;
+    r^.hash := '';
+    r^.keeps := notElidable;
+    r^.callees := callees;
+    r^.constants := constants;
+    r^.checks := checkKeys;
+    listAdd(encoded, r);
+  end;
   if failed then
   begin
+    r^.keeps := unknownWhy;
     bufAdd(outText, '; unknown: ' + unknownWhy + #10);
     bufFree(script);
     exit;
@@ -4873,6 +5317,8 @@ begin
     bufAdd(outText, '; assumes: no other thread changes globals' + #10);
   for i := 0 to trusted.count - 1 do
     bufAdd(outText, '; assumes: ' + PStr(listGet(trusted, i))^.text + #10);
+  if strictOn and (notElidable <> '') then
+    bufAdd(outText, '; keeps its checks: ' + notElidable + #10);
   bufAdd(outText, '(reset)' + #10 +
     '(set-option :produce-models true)' + #10 +
     '(set-logic ALL)' + #10 +
@@ -4882,10 +5328,12 @@ begin
     #10);
   bufAddChars(outText, script.data, 0, script.len);
   bufFree(script);
+  if strictOn then
+    r^.hash := scriptHash(outText, start);
 end;
 
 procedure routines(var outText: TBuf; const decls: TPtrList;
-                   var seen: TPtrList);
+                   var seen, encoded: TPtrList);
 var
   i, k: longint;
   written, f: PDecl;
@@ -4908,8 +5356,8 @@ begin
     if done then
       continue;
     listAdd(seen, f);
-    addRoutine(outText, written, f);
-    routines(outText, f^.body^.decls, seen);
+    addRoutine(outText, written, f, encoded);
+    routines(outText, f^.body^.decls, seen, encoded);
   end;
 end;
 
@@ -4933,26 +5381,29 @@ begin
 end;
 
 procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
-                     overflowDefault, checksOnly: boolean);
+                     overflowDefault, rangeDefault, checksOnly, strict: boolean;
+                     var encoded: TPtrList);
 var
   seen: TPtrList;
 begin
   isoModulo := isoMode;
   overflowOn := overflowDefault;
+  rangeOn := rangeDefault;
+  strictOn := strict;
   noEnsures := checksOnly;
   listInit(seen);
   if root^.kind = dkProgram then
   begin
-    routines(outText, root^.progBlock^.decls, seen);
+    routines(outText, root^.progBlock^.decls, seen, encoded);
     statements(outText, '(main program)', root^.progBlock^.body);
   end
   else
   begin
     if root^.iface <> nil then
-      routines(outText, root^.iface^.decls, seen);
+      routines(outText, root^.iface^.decls, seen, encoded);
     if root^.impl <> nil then
     begin
-      routines(outText, root^.impl^.decls, seen);
+      routines(outText, root^.impl^.decls, seen, encoded);
       statements(outText, '(unit initialization)', root^.impl^.body);
     end;
   end;

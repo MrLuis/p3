@@ -1523,7 +1523,7 @@ llvm::SmallVector<std::pair<VarDecl *, Expr *>, 2>
 CodeGenModule::hoistableBases(ForStmt *S){
   llvm::SmallVector<std::pair<VarDecl *, Expr *>, 2> Out;
   HoistOffsets.clear();
-  if (CGOpts.NoCheckElision)
+  if (CGOpts.NoCheckElision || Eliding) // (a proved check needs no other place)
     return Out;
   auto *ForN = S->getVar() ? llvm::dyn_cast<NameRefExpr>(S->getVar()) : nullptr;
   auto *Var = ForN ? llvm::dyn_cast_or_null<VarDecl>(ForN->getDecl()) : nullptr;
@@ -3465,10 +3465,11 @@ void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
 
 /// The requires (or ensures) of R: where switched on, EAssertionFailed
 /// (objfpc) or a runtime error when false, naming the routine and the line.
-void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
+/// Always: all of them, switched on or not (the entry of a proved routine).
+void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures, bool Always){
   for (const RoutineDecl::Contract &C : R->getContracts()) {
-    if (C.Ensures != Ensures || C.Modifies || !contractsOn(C.Loc) ||
-        quantified(C.Cond))
+    if (C.Ensures != Ensures || C.Modifies ||
+        (!Always && (!contractsOn(C.Loc) || quantified(C.Cond))))
       continue;
     setDebugLoc(C.Loc);
     llvm::Value *Cond = visitExpr(C.Cond);
@@ -3496,6 +3497,170 @@ void CodeGenModule::emitOldValues(RoutineDecl *R){
 }
 
 
+/// Has T values that are not of its type, or parts that have? (A subrange or
+/// an enumeration has: see partial() in src/verify/Encode.cpp.)
+static bool canBeOutside(Type *T) {
+  if (auto *R = llvm::dyn_cast<RecordType>(T))
+    return llvm::any_of(R->getAllFields(), [](FieldDecl *F) {
+      return canBeOutside(F->getType());
+    });
+  if (auto *A = llvm::dyn_cast<ArrayType>(T))
+    return canBeOutside(A->getElementType());
+  if (auto *O = llvm::dyn_cast<OpenArrayType>(T))
+    return canBeOutside(O->getElementType());
+  return llvm::isa<SubrangeType>(T) ||
+         (llvm::isa<EnumType>(T) && !T->isBoolean());
+}
+
+
+/// Checks that the variable of type T at Addr (an open array: the slot of its
+/// descriptor) holds values of its type.
+void CodeGenModule::emitWithinType(llvm::Value *Addr, Type *T,
+                                   llvm::StringRef Msg, SourceLocation L){
+  if (!canBeOutside(T))
+    return;
+  if (auto *R = llvm::dyn_cast<RecordType>(T)) {
+    for (FieldDecl *F : R->getAllFields())
+      if (canBeOutside(F->getType()))
+        emitWithinType(fieldAddress(Addr, R, F), F->getType(), Msg, L);
+    return;
+  }
+  if (auto *A = llvm::dyn_cast<ArrayType>(T)) {
+    forEachElement(
+        Addr, A,
+        [&](llvm::Value *Elem) {
+          emitWithinType(Elem, A->getElementType(), Msg, L);
+        },
+        "within");
+    return;
+  }
+  if (auto *O = llvm::dyn_cast<OpenArrayType>(T)) {
+    forEachOpenElement(
+        Addr, O,
+        [&](llvm::Value *Elem) {
+          emitWithinType(Elem, O->getElementType(), Msg, L);
+        },
+        "within");
+    return;
+  }
+  OrdinalBounds Bd = getOrdinalBounds(T);
+  emitRuntimeCheck(outsideRange(toI64(loadScalar(Addr, T, "within"), T), Bd.Lo,
+                                Bd.Hi),
+                   Msg, L);
+}
+
+
+/// The entry of a proved routine, for code that is not proved: checks what the
+/// proof takes for granted (Encoder::elidability in src/verify/Encode.cpp says
+/// of which routines all of it can be), then calls the proved body:
+/// - parameters, and the typed constants read, hold values of their types;
+/// - the requires hold;
+/// - a var parameter overlaps no other by reference, nor a typed constant.
+void CodeGenModule::emitProofEntry(RoutineDecl *R){
+  llvm::Function *F = Functions[R];
+  CurFn = F;
+  NoRaiseCalls.clear();
+  AddrAligns.clear();
+  CurRoutine = R;
+  CurSP = nullptr;
+  CurFrame = nullptr;
+  CurPin = nullptr;
+  PinTemps = false;
+  LocalAddrs.clear();
+  SliceLocals.clear();
+  SliceParams.clear();
+  B.SetCurrentDebugLocation(llvm::DebugLoc());
+  B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", F));
+  std::string Name = R->getName().Spelling.str();
+  SourceLocation At = R->getLocation();
+
+  struct Memory {
+    std::string What;
+    llvm::Value *Start, *End;
+    bool Var, MayBeEmpty;
+  };
+  llvm::SmallVector<Memory, 8> Refs;
+  unsigned ArgNo =
+      R->isFunction() && returnsByPointer(R->getResultType()) ? 1 : 0;
+  for (VarDecl *P : R->getParams()) {
+    llvm::Value *Arg = F->getArg(ArgNo++);
+    if (!isByRef(P) && P->getType()->isStructured() &&
+        !P->getType()->isOpenArray()) {
+      LocalAddrs[P] = Arg; // (only read here: the body makes its copy)
+      continue;
+    }
+    llvm::Value *Slot = B.CreateAlloca(
+        isByRef(P) ? B.getPtrTy() : memType(P->getType()), nullptr,
+        P->getName().Name + ".addr");
+    LocalAddrs[P] = Slot;
+    if (isByRef(P) || P->getType()->isOpenArray())
+      B.CreateStore(Arg, Slot);
+    else
+      storeScalar(Slot, Arg, P->getType());
+  }
+  for (VarDecl *P : R->getParams()) {
+    std::string What = "parameter '" + P->getName().Spelling.str() + "'";
+    emitWithinType(varAddress(P), P->getType(),
+                   What + " of " + Name + " is outside its type", At);
+    if (auto *O = llvm::dyn_cast<OpenArrayType>(P->getType())) {
+      if (!P->isVarParam() && !P->isConstParam())
+        continue; // (copied)
+      llvm::Value *Desc = B.CreateLoad(B.getPtrTy(), varSlot(P), "open");
+      llvm::Value *Data = B.CreateLoad(B.getPtrTy(), Desc, "data");
+      llvm::Value *N = openCount(Desc);
+      Refs.push_back({What, Data,
+                      B.CreateInBoundsGEP(memType(O->getElementType()), Data, N,
+                                          "end"),
+                      P->isVarParam(), true});
+    } else if (isByRef(P)) {
+      llvm::Value *Start = varAddress(P);
+      Refs.push_back({What, Start,
+                      B.CreateConstInBoundsGEP1_64(memType(P->getType()), Start,
+                                                   1, "end"),
+                      P->isVarParam(), false});
+    }
+  }
+  size_t Params = Refs.size();
+  for (const VarDecl *C : CGOpts.Elide.find(R)->second.Constants) {
+    std::string What = "typed constant '" + C->getName().Spelling.str() + "'";
+    llvm::Value *Start = varAddress(const_cast<VarDecl *>(C));
+    emitWithinType(Start, C->getType(),
+                   What + ", which " + Name + " reads, is outside its type", At);
+    Refs.push_back({What, Start,
+                    B.CreateConstInBoundsGEP1_64(memType(C->getType()), Start, 1,
+                                                 "end"),
+                    false, false});
+  }
+  for (size_t I = 0; I < Params; ++I)
+    for (size_t J = I + 1; J < Refs.size(); ++J) {
+      const Memory &X = Refs[I], &Y = Refs[J];
+      if (!X.Var && !Y.Var)
+        continue;
+      llvm::Value *Before = B.CreateICmpULT(X.Start, Y.End);
+      llvm::Value *After = B.CreateICmpULT(Y.Start, X.End);
+      llvm::Value *Both = B.CreateAnd(Before, After);
+      for (const Memory *E : {&X, &Y})
+        if (E->MayBeEmpty)
+          Both = B.CreateAnd(Both, B.CreateICmpULT(E->Start, E->End));
+      emitRuntimeCheck(Both,
+                       X.What + " of " + Name + " overlaps " + Y.What +
+                           ": its checks were removed for separate ones",
+                       At);
+    }
+  emitContracts(R, /*Ensures=*/false, /*Always=*/true);
+  llvm::SmallVector<llvm::Value *, 8> Args;
+  for (llvm::Argument &A : F->args())
+    Args.push_back(&A);
+  llvm::CallInst *Call = B.CreateCall(ProvedFns[R], Args);
+  if (R->isFunction() && returnsByPointer(R->getResultType()))
+    addResultCallAttrs(Call, 0, R->getResultType());
+  if (F->getReturnType()->isVoidTy())
+    B.CreateRetVoid();
+  else
+    B.CreateRet(Call);
+}
+
+
 /// if (Cond) integer overflow (What): a runtime error, or (objfpc) an
 /// EIntOverflow exception, as in Free Pascal with SysUtils.
 void CodeGenModule::emitOverflowCheck(llvm::Value *Cond, const std::string &What,
@@ -3504,6 +3669,8 @@ void CodeGenModule::emitOverflowCheck(llvm::Value *Cond, const std::string &What
     emitRuntimeCheck(Cond, What, L);
     return;
   }
+  if (elidedHere(What, L))
+    return;
   auto *ErrBB = newBlock("rt.error");
   auto *ContBB = newBlock("rt.ok");
   llvm::MDBuilder MDB(M.getContext());

@@ -26,6 +26,8 @@ var
   llCoverageFile: string;
   { --report-checks: list the checks the optimized code still has }
   llReportChecks: boolean;
+  { what it says first: the checks left out as proved }
+  llRemovedReport: TBuf;
   llFramePointers: boolean; { -fno-omit-frame-pointer }
 { llvm::sys::getDefaultTargetTriple, Triple::normalize, the host CPU and
   LLVM's version }
@@ -754,7 +756,14 @@ begin
     p3OptimizeModule(m, tm, opt, sizeLevel);
   end;
   if llReportChecks then
+  begin
+    if llRemovedReport.len > 0 then
+    begin
+      bufWrite(llRemovedReport, sysErr);
+      sysFlush;
+    end;
     p3ReportChecks(m);
+  end;
   p3AddUnwindTables(m);
   if heapDebug or llFramePointers then
     p3KeepFramePointers(m);

@@ -245,4 +245,6 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/rtl-runes.pas | FileCheck %s
 ; What a verifier must prove (--emit-smt), in tp and objfpc.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-smt --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run %S/../verify %S/../../rtl | FileCheck %s
+; (and what must be proved to remove checks)
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-smt --extra="--fverify-strict -o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run %S/../verify %S/../../rtl | FileCheck %s
 ; CHECK: runs, 0 differ

@@ -37,6 +37,10 @@ var
   writeDepsPath: string;
   { --audit-proofs=FILE: see irAuditProofs }
   auditProofsPath: string;
+  { -felide-proved-checks=FILE: see loadElision }
+  elideProvedPath: string;
+  { --fverify-strict (hidden): what must be proved to remove checks }
+  verifyStrictFlag: boolean;
   listTestsFlag: boolean; { --list-tests (for p3 test): the unit's tests }
   listBenchesFlag: boolean; { --list-benches, the same for p3 bench }
   profileBuild: string; { --profile-build (for p3 profile): where the path goes }
@@ -233,6 +237,7 @@ begin
   helpLine('  -o <file>                    - Write output to <file>');
   helpLine('  --project=<file>             - Read project settings from <file> (default: the first p3.json in the input file''s directory or its parents)');
   helpLine('  --audit-proofs=<file>        - Keep every check, and stop with "proof violated" when one that ''p3 verify --write-proofs=<file>'' proved fails at run time (implies --fcontracts and -fno-check-elision; for testing the verifier)');
+  helpLine('  --felide-proved-checks=<file> - Leave out the checks of the routines that <file>, written by ''p3 verify --write-elision=<file>'', says are proved and that have not changed since; what the proofs take for granted is checked where other code calls them');
   helpLine('  --report-checks              - After optimization, list each range, overflow and division check the code still has, by file, line and column');
   helpLine('  --report-unsafe-exclude=<path> - Leave out of --report-unsafe the files whose path starts with <path>, or has it after a slash (repeatable)');
   helpLine('  --report-unsafe[=<text|json>] - Report what the build relied on: unsafe and unchecked regions, escape-hatch constructs outside unsafe, external declarations, {$R-} and {$Q-}');
@@ -246,24 +251,25 @@ begin
 end;
 
 const
-  numFlags = 44;
+  numFlags = 45;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
     'emit-llvm', 'emit-smt', 'S', 'c', 'Werror', 'Wno-unused-variable', 'Wno-deprecated', 'Wno-owned-backref',
-    'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fverify-checks-only', 'fno-overflow-checks',
+    'Wunsafe', 'Wno-unsafe', 'fassertions', 'fcontracts', 'fverify-checks-only', 'fverify-strict', 'fno-overflow-checks',
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'report-unsafe', 'list-tests', 'list-benches', 'lsp-analyze',
     'fincremental', 'fno-check-elision', 'report-checks',
     'fno-omit-frame-pointer');
-  numValueOpts = 27;
+  numValueOpts = 28;
   valueOptNames: array[1..numValueOpts] of string = (
     'memtracking',
     'o', 'mode', 'safe', 'fdiagnostics-color', 'ferror-limit', 'target', 'I', 'O',
     'L', 'l', 'd', 'project', 'mcpu', 'mattr', 'generator', 'generated-dir',
     'generator-timeout', 'emit-model', 'task', 'default-mode', 'debug-format',
-    'coverage-file', 'profile-build', 'report-unsafe-exclude', 'write-deps', 'audit-proofs');
+    'coverage-file', 'profile-build', 'report-unsafe-exclude', 'write-deps', 'audit-proofs',
+    'felide-proved-checks');
 
 function isFlag(const name: string): boolean;
 var
@@ -414,6 +420,115 @@ begin
                intern(copy(line, 1, sp - 1) + ':' + copy(line, sp + 1, length(line)))^.id,
                @auditMark);
     end;
+end;
+
+{ -felide-proved-checks: encodes the routines again, as strictly as `p3 verify
+  --write-elision` did, and looks for each script in what that wrote: a routine
+  that changed since (or whose options, types or callees did) is not in it, and
+  keeps its checks. units: the program's, compiled with it. }
+procedure loadElision(root: PDecl; const units: TPtrList);
+var
+  text: TBuf;
+  encoded: TPtrList;
+  proved: TIntMap;
+  data: PCharArray;
+  len, i, start: int64;
+  line: string;
+  k: longint;
+  r: PEncoded;
+  first: boolean;
+begin
+  reportElided := elideProvedPath <> '';
+  irEliding := nil;
+  listInit(irRemovedChecks);
+  bufInit(llRemovedReport);
+  if not reportElided then
+    exit;
+  if irNoCheckElision then
+  begin
+    if auditProofsPath <> '' then
+      line := '--audit-proofs'
+    else
+      line := '-fno-check-elision';
+    diagError(noLoc, '-felide-proved-checks removes checks, and ' + line +
+                     ' keeps them all: give one of them');
+    exit;
+  end;
+  if not readWhole(elideProvedPath, data, len) then
+  begin
+    diagError(noLoc, 'cannot read ''' + elideProvedPath + '''');
+    exit;
+  end;
+  mapInit(proved);
+  first := true;
+  start := 0;
+  line := '';
+  for i := 0 to len do
+    if (i = len) or (data^[i] = #10) then
+    begin
+      line := '';
+      while start < i do
+      begin
+        if data^[start] <> #13 then
+          line := line + data^[start];
+        start := start + 1;
+      end;
+      start := i + 1;
+      if first then
+      begin
+        first := false;
+        if line <> elisionHeader then
+        begin
+          diagWarning(noLoc, '''' + elideProvedPath + ''' was not written by ' +
+                      'this version of ''p3 verify --write-elision'': every ' +
+                      'check is kept');
+          exit;
+        end;
+      end
+      else if pos(' ', line) > 0 then
+        mapPut(proved, intern(copy(line, 1, pos(' ', line) - 1))^.id, root);
+    end;
+
+  bufInit(text);
+  listInit(encoded);
+  for k := 0 to units.count - 1 do
+    emitSmtLib(text, PDecl(listGet(units, k)), mode = lmISO, overflowChecksOn,
+               rangeChecksOn, false, true, encoded);
+  emitSmtLib(text, root, mode = lmISO, overflowChecksOn, rangeChecksOn, false,
+             true, encoded);
+  bufFree(text);
+  findElidable(encoded, proved);
+  for k := 0 to encoded.count - 1 do
+  begin
+    r := PEncoded(listGet(encoded, k));
+    if r^.keeps <> '' then
+      continue;
+    r^.decl^.cgElide := r;
+    if r^.checks.count > 0 then
+      addSafetyMarkText(smkChecksProved, r^.decl^.loc, r^.name);
+  end;
+end;
+
+{ --report-checks: the checks left out as proved, for llRemovedReport. }
+procedure reportRemoved;
+var
+  i: longint;
+  r: PRemoved;
+begin
+  if not reportElided then
+    exit;
+  for i := 0 to irRemovedChecks.count - 1 do
+  begin
+    r := PRemoved(listGet(irRemovedChecks, i));
+    bufAdd(llRemovedReport, r^.path + ':' + intToStr(r^.line) + ':' +
+           intToStr(r^.col) + ': check removed: proved: ' + r^.message + #10);
+  end;
+  bufAdd(llRemovedReport, 'p3: ' + intToStr(irRemovedChecks.count));
+  if irRemovedChecks.count = 1 then
+    bufAdd(llRemovedReport, ' check')
+  else
+    bufAdd(llRemovedReport, ' checks');
+  bufAdd(llRemovedReport, ' removed: proved' + #10);
 end;
 
 { The project file's settings (p3.json, see pcproject.pas), under the
@@ -644,6 +759,8 @@ begin
   givenReportUnsafe := false;
   writeDepsPath := '';
   auditProofsPath := '';
+  elideProvedPath := '';
+  verifyStrictFlag := false;
   listTestsFlag := false;
   listBenchesFlag := false;
   profileBuild := '';
@@ -792,6 +909,8 @@ begin
       contractsFlag := true
     else if name = 'fverify-checks-only' then
       checksOnlyFlag := true
+    else if name = 'fverify-strict' then
+      verifyStrictFlag := true
     else if name = 'fno-overflow-checks' then
       overflowChecksOn := false
     else if name = 'fno-omit-frame-pointer' then
@@ -839,6 +958,8 @@ begin
       writeDepsPath := takeValue
     else if name = 'audit-proofs' then
       auditProofsPath := takeValue
+    else if name = 'felide-proved-checks' then
+      elideProvedPath := takeValue
     else if name = 'report-unsafe-exclude' then
       addReportExclude(takeValue)
     else if name = 'fwhole-program' then
@@ -1794,6 +1915,8 @@ function ifObjectFlags: string;
 var
   r, triple: string;
   i: longint;
+  data: PCharArray;
+  len: int64;
 begin
   r := 'p3 ' + p3Version;
   r := r + ';compiler=' + compilerHash;
@@ -1822,6 +1945,12 @@ begin
        ';fast=' + ifBoolDigit(fastMath) +
        ';zero=' + ifBoolDigit(zeroInit) + ';keep=' + ifBoolDigit(keepUnused) +
        ';noelide=' + ifBoolDigit(irNoCheckElision);
+  if elideProvedPath <> '' then { (what it says, not where it is) }
+  begin
+    r := r + ';proved=';
+    if readWhole(elideProvedPath, data, len) then
+      r := r + ifHashHex(ifHash(data, len));
+  end;
   r := r + ';memtracking=' + IntToStr(optMemTracking);
   r := r + ';inlinert=' + ifBoolDigit(not runtimeInliningOff) + ';internalize=' +
        ifBoolDigit(not runtimeInternalizingOff);
@@ -2318,6 +2447,8 @@ begin
     listAdd(args, intern('-fkeep-unused'));
   if irNoCheckElision then
     listAdd(args, intern('-fno-check-elision'));
+  if elideProvedPath <> '' then
+    listAdd(args, intern('-felide-proved-checks=' + elideProvedPath));
   if runtimeInliningOff then
     listAdd(args, intern('-fno-inline-runtime'));
   if runtimeInternalizingOff then
@@ -2678,6 +2809,7 @@ var
   kind: TOutputKind;
   noObjects, dirs: TPtrList;
   p3i, srcP3i, flags, objectStamp: string;
+  encoded: TPtrList;
   semaOK, stampable: boolean;
   ok: boolean;
 begin
@@ -2745,8 +2877,9 @@ begin
     exit(true);
   if action = actSMT then
   begin
-    emitSmtLib(outBuf, u, mode = lmISO, overflowChecksOn,
-                   checksOnlyFlag);
+    listInit(encoded);
+    emitSmtLib(outBuf, u, mode = lmISO, overflowChecksOn, rangeChecksOn,
+               checksOnlyFlag, verifyStrictFlag, encoded);
     exit(writeOutput);
   end;
   p3i := replaceExt(outputFile, '.p3i');
@@ -2767,9 +2900,14 @@ begin
     exit;
   genAssertions := assertionsOn;
   genContracts := contractsFlag;
+  listInit(encoded);
+  loadElision(u, encoded);
+  if diagHasErrors then
+    exit;
   generateUnitModule(u, units, mode, rangeChecksOn, overflowChecksOn, smFileName(fid),
                      targetTriple, layout, debugInfo, optLevel > 0, zeroInit, keepUnused,
                      outBuf);
+  reportRemoved;
   case action of
     actLLVM: kind := okLLVM;
     actAsm: kind := okAsm;
@@ -2843,7 +2981,7 @@ var
   kind: TOutputKind;
   modLayout: string;
   isUnit: boolean;
-  unitObjects, extraObjects, extLibs: TPtrList;
+  unitObjects, extraObjects, extLibs, encoded: TPtrList;
   analysisDirs: TPtrList;
   i: longint;
 
@@ -3086,8 +3224,9 @@ begin
         ok := semaOK
       else if (action = actSMT) and semaOK then
       begin
-        emitSmtLib(outBuf, prog, mode = lmISO, overflowChecksOn,
-                   checksOnlyFlag);
+        listInit(encoded);
+        emitSmtLib(outBuf, prog, mode = lmISO, overflowChecksOn, rangeChecksOn,
+                   checksOnlyFlag, verifyStrictFlag, encoded);
         ok := writeOutput;
       end
       else if semaOK then
@@ -3111,9 +3250,13 @@ begin
         collectExternalLibraries(prog^.progBlock, extLibs);
         genAssertions := assertionsOn;
         genContracts := contractsFlag;
+        loadElision(prog, units);
+        if diagHasErrors then
+          leave(1);
         generateModule(prog, units, mode, rangeChecksOn, overflowChecksOn,
                        smFileName(fid), targetTriple, modLayout, debugInfo, optLevel > 0,
                        separateUnits, zeroInit, keepUnused, outBuf);
+        reportRemoved;
         case action of
           actLLVM: kind := okLLVM;
           actAsm: kind := okAsm;

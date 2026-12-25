@@ -683,6 +683,10 @@ type
       a routine's function, frame type and jmp_buf slot, the frame slot of
       a local, a field's byte offset, a label's basic block }
     cgValue, cgFunc, cgFrame, cgBlock, cgDbg: pointer;
+    { -felide-proved-checks: of a routine that `p3 verify` proved, what is known
+      of it (PEncoded of pcverify), and its body without the proved checks
+      (PIRFunc); cgFunc is then the entry for code that is not proved }
+    cgElide, cgProved: pointer;
     { optimization2 item 1: an active for-loop variable's range, set while
       its body is emitted }
     cgRangeKnown: boolean;

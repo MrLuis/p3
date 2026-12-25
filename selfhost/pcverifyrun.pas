@@ -9,7 +9,8 @@ unit pcverifyrun;
 
 interface
 
-uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner;
+uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner,
+     pcverify;
 
 { Runs p3 verify with the arguments from the first-th on (the ones after the
   word "verify"), and exits: 0, or 1 if a check failed, or after an error. }
@@ -30,7 +31,7 @@ type
   end;
   PRoutine = ^TRoutine;
   TRoutine = record
-    name, line, unknown, ends: string;
+    name, line, unknown, ends, keeps: string;
     lines: TPtrList;       { of PStr: its part of the script }
     obligations: TPtrList; { of PObligation }
     assumptions: TPtrList; { of PStr }
@@ -41,6 +42,8 @@ var
   proofsPath: string;        { --write-proofs=FILE }
   proofsSeen: TIntMap;
   proofsText: TBuf;
+  elisionPath: string;       { --write-elision=FILE: strict }
+  elidable: TPtrList;        { of PStr, sorted: the script's hash and the name }
   solverId: string;          { what an answer was given by, for the cache's keys }
   cvc5: boolean;
   seconds: longint;
@@ -68,6 +71,8 @@ begin
     '  --timeout=SECONDS  for each check (5)' + #10 +
     '  --no-cache         ask the solver again, keeping no answers' + #10 +
     '  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs' + #10 +
+    '  --write-elision=FILE  prove more strictly, and write the routines' + #10 +
+    '                     proved, for p3 --felide-proved-checks' + #10 +
     '  --mode=MODE        iso, tp or objfpc (objfpc, or the project''s)' + #10 +
     '  -I dir             where to look for units, besides the project''s' + #10 +
     '  The project file''s "verify" gives solver, timeout and checksOnly.' + #10);
@@ -165,6 +170,7 @@ begin
       r^.line := copy(rest, p + 7, length(rest) - p - 7);
       r^.unknown := '';
       r^.ends := '';
+      r^.keeps := '';
       listInit(r^.lines);
       listInit(r^.obligations);
       listInit(r^.assumptions);
@@ -176,6 +182,8 @@ begin
         r^.unknown := after(l, '; unknown: ')
       else if startsWith(l, '; ends: ') then
         r^.ends := after(l, '; ends: ')
+      else if startsWith(l, '; keeps its checks: ') then
+        r^.keeps := after(l, '; keeps its checks: ')
       else if startsWith(l, '; assumes: ') then
         listAdd(r^.assumptions, newStr(after(l, '; assumes: ')))
       else if startsWith(l, '; values:') then
@@ -587,32 +595,6 @@ begin
   bufFree(b);
 end;
 
-{ FNV-1a of s and a new line, from h. }
-function feed(h: int64; const s: string): int64;
-var
-  i: longint;
-begin
-  {$Q-}{$R-}
-  for i := 1 to length(s) do
-    h := (h xor int64(ord(s[i]))) * 1099511628211;
-  h := (h xor 10) * 1099511628211;
-  {$Q+}{$R+}
-  feed := h;
-end;
-
-function hex16(h: int64): string;
-const
-  digits = '0123456789abcdef';
-var
-  i: longint;
-  s: string;
-begin
-  s := '';
-  for i := 15 downto 0 do
-    s := s + digits[((h shr (i * 4)) and 15) + 1];
-  hex16 := s;
-end;
-
 { The name of each check's answer, in order. }
 procedure cacheKeys(r: PRoutine; var keys: TPtrList);
 var
@@ -622,8 +604,8 @@ var
 begin
   listInit(keys);
   { two hashes of different seeds, of what is said so far }
-  h1 := feed(-3750763034362895579, solverId);
-  h2 := feed(7809847782465536322, solverId);
+  h1 := feed(firstSeed, solverId);
+  h2 := feed(secondSeed, solverId);
   values := '';
   i := 0;
   while i < r^.lines.count do
@@ -696,19 +678,43 @@ begin
   scriptWithout := s;
 end;
 
-procedure note(const text: string);
+{ Adds text to the sorted list, once. }
+procedure noteIn(var list: TPtrList; const text: string);
 var
   i, k: longint;
 begin
   i := 0;
-  while (i < assumed.count) and (strAt(assumed, i) < text) do
+  while (i < list.count) and (strAt(list, i) < text) do
     i := i + 1;
-  if (i < assumed.count) and (strAt(assumed, i) = text) then
+  if (i < list.count) and (strAt(list, i) = text) then
     exit;
-  listAdd(assumed, nil);
-  for k := assumed.count - 1 downto i + 1 do
-    assumed.items^[k] := assumed.items^[k - 1];
-  assumed.items^[i] := newStr(text);
+  listAdd(list, nil);
+  for k := list.count - 1 downto i + 1 do
+    list.items^[k] := list.items^[k - 1];
+  list.items^[i] := newStr(text);
+end;
+
+procedure note(const text: string);
+begin
+  noteIn(assumed, text);
+end;
+
+{ The name of all that the solver is told and asked about r, as scriptHash of
+  pcverify gives it. }
+function routineHash(r: PRoutine): string;
+var
+  h1, h2: int64;
+  i: longint;
+begin
+  h1 := firstSeed;
+  h2 := secondSeed;
+  for i := 0 to r^.lines.count - 1 do
+    if isTold(strAt(r^.lines, i)) then
+    begin
+      h1 := feed(h1, strAt(r^.lines, i));
+      h2 := feed(h2, strAt(r^.lines, i));
+    end;
+  routineHash := hex16(h1) + hex16(h2);
 end;
 
 { The --json entry of a routine; the keys sorted, as the C++ p3 writes. }
@@ -726,7 +732,10 @@ begin
     s := s + '"ends":false,"endsReason":' + jsonString(r^.ends) + ',';
   if failures <> '' then
     s := s + '"failures":[' + failures + '],';
-  s := s + '"file":' + jsonString(fileName) + ',"line":' + r^.line +
+  s := s + '"file":' + jsonString(fileName);
+  if (elisionPath <> '') and (status = 'proved') and (r^.keeps <> '') then
+    s := s + ',"keepsChecks":' + jsonString(r^.keeps);
+  s := s + ',"line":' + r^.line +
        ',"name":' + jsonString(r^.name);
   if r^.unknown <> '' then
     s := s + ',"reason":' + jsonString(r^.unknown);
@@ -736,29 +745,13 @@ begin
   jsonRoutines := jsonRoutines + s;
 end;
 
-{ The kind of check an obligation is, as `p3 --audit-proofs` names it ('' for
-  an ensures, which it cannot watch). }
-function proofKind(const message: string): string;
-begin
-  if pos('overflow', message) > 0 then
-    proofKind := 'overflow'
-  else if pos('division by zero', message) > 0 then
-    proofKind := 'div'
-  else if pos('index out of', message) > 0 then
-    proofKind := 'index'
-  else if pos('out of range', message) > 0 then
-    proofKind := 'range'
-  else
-    proofKind := '';
-end;
-
 { --write-proofs: o of the file fname was proved. }
 procedure noteProof(const fname: string; o: PObligation);
 var
   kind, abs, line: string;
   id: int64;
 begin
-  kind := proofKind(o^.message);
+  kind := checkKind(o^.message);
   if (proofsPath = '') or (kind = '') then
     exit;
   abs := fname;
@@ -942,6 +935,14 @@ begin
         checks := checks + '; ends'
       else if r^.ends <> '' then
         checks := checks + '; may not end: ' + r^.ends;
+      if elisionPath <> '' then
+        if r^.keeps = '' then
+        begin
+          checks := checks + '; its checks can be removed';
+          noteIn(elidable, routineHash(r) + ' ' + r^.name);
+        end
+        else
+          checks := checks + '; keeps its checks: ' + r^.keeps;
       say(where + 'proved   ' + r^.name + checks);
     end;
     addEntry(r, fileName, status, failures, count);
@@ -1041,6 +1042,8 @@ begin
   proofsPath := '';
   mapInit(proofsSeen);
   bufInit(proofsText);
+  elisionPath := '';
+  listInit(elidable);
   jsonRoutines := '';
   optMode := '';
   listInit(includes);
@@ -1061,6 +1064,8 @@ begin
       optNoCache := true
     else if startsWith(a, '--write-proofs=') then
       proofsPath := after(a, '--write-proofs=')
+    else if startsWith(a, '--write-elision=') then
+      elisionPath := after(a, '--write-elision=')
     else if startsWith(a, '--solver=') then
       optSolver := after(a, '--solver=')
     else if startsWith(a, '--timeout=') then
@@ -1113,6 +1118,12 @@ begin
     verifyUsage(sysErr);
     stop(1);
   end;
+  if optChecksOnly and (elisionPath <> '') then
+  begin
+    verifyError('--write-elision needs the ensures: it cannot be used with ' +
+                '--checks-only');
+    stop(1);
+  end;
   cacheDir := '';
   if not optNoCache then
     cacheDir := cacheDirectory;
@@ -1135,6 +1146,8 @@ begin
       argAdd(args, '--mode=objfpc');
     if optChecksOnly then
       argAdd(args, '--fverify-checks-only');
+    if elisionPath <> '' then
+      argAdd(args, '--fverify-strict');
     for k := 0 to includes.count - 1 do
     begin
       argAdd(args, '-I');
@@ -1183,6 +1196,18 @@ begin
       verifyError('cannot write ''' + proofsPath + '''');
       stop(1);
     end;
+  if elisionPath <> '' then
+  begin
+    bufInit(proofsText);
+    bufAdd(proofsText, elisionHeader + #10);
+    for i := 0 to elidable.count - 1 do
+      bufAdd(proofsText, strAt(elidable, i) + #10);
+    if not sysWriteFile(elisionPath, proofsText.data, proofsText.len) then
+    begin
+      verifyError('cannot write ''' + elisionPath + '''');
+      stop(1);
+    end;
+  end;
   if ok and (bad = 0) then
     stop(0);
   stop(1);

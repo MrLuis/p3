@@ -82,6 +82,7 @@ struct Values {
   /// A whole machine integer type: a value converted to it wraps.
   unsigned Bits = 0;
   bool Signed = true;
+  bool Character = false; ///< Char or WideChar: as many as its bits hold
 };
 
 Values range(__int128 Lo, __int128 Hi) {
@@ -93,6 +94,12 @@ Values range(__int128 Lo, __int128 Hi) {
                 : unum(static_cast<uint64_t>(Lo));
   V.Hi = Hi < 0 ? num(static_cast<int64_t>(Hi))
                 : unum(static_cast<uint64_t>(Hi));
+  return V;
+}
+
+Values characters(int64_t Last) {
+  Values V = range(0, Last);
+  V.Character = true;
   return V;
 }
 
@@ -128,9 +135,9 @@ Values valuesOf(Type *T) {
     return V;
   }
   if (T->isChar())
-    return range(0, 255);
+    return characters(255);
   if (T->isWideChar())
-    return range(0, 65535);
+    return characters(65535);
   if (auto *E = llvm::dyn_cast<EnumType>(T))
     return range(0, static_cast<int64_t>(E->getValues().size()) - 1);
   return {};
@@ -356,6 +363,12 @@ bool unsignedWithSigned(const Values &A, const std::string &ATerm,
   return Mixed(A, B, BTerm) || Mixed(B, A, ATerm);
 }
 
+/// Is V a type that has fewer values than its storage can hold: a subrange or
+/// an enumeration? (0..255 is one: it is stored as an Integer.)
+bool partial(const Values &V) {
+  return V.Sort == "Int" && V.Bits == 0 && !V.Character;
+}
+
 /// The invariant and decreases clauses at the start of a loop's body.
 std::vector<ProcCallStmt *> clauses(llvm::ArrayRef<Stmt *> Body) {
   std::vector<ProcCallStmt *> Cs;
@@ -427,7 +440,7 @@ bool arrayOf(Type *T, ArrayInfo &A) {
   } else {
     return false;
   }
-  A.Elem = A.String ? range(0, 255) : valuesOf(Elem);
+  A.Elem = A.String ? characters(255) : valuesOf(Elem);
   if (ArrayInfo Row; !A.String && A.Elem.Sort.empty() && arrayOf(Elem, Row) &&
                      Row.Static && Row.Inner.size() < ArrayInfo::MaxInner) {
     A.Elem = Row.Elem;
@@ -671,6 +684,7 @@ private:
       return;
     PresumedLoc P = SM.getPresumedLoc(L);
     Obligation O;
+    O.File = P.Filename.str();
     O.Line = P.Line;
     O.Column = P.Column;
     O.Message = Message;
@@ -887,7 +901,8 @@ private:
                       const Values &To, SourceLocation L) {
     if (To.Sort == FP64)
       return toFp(Term, From);
-    if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max)) {
+    if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max ||
+                             (Opts.Strict && partial(To)))) {
       if (wraps(L) && To.Bits)
         return wrap(Term, To);
       check(within(Term, To), "value out of range", L);
@@ -895,9 +910,66 @@ private:
     return Term;
   }
 
+  /// Could D (a variable of this routine) hold what its type cannot, because
+  /// nothing was stored in it yet?
+  bool mayBeUnset(const VarDecl *D) const {
+    return D->getOwner() == Cur && !D->isParam();
+  }
+
+  /// All elements of Array, a term of A's sort, are in the range of their type.
+  static std::string elementsWithin(const ArrayInfo &A, const std::string &Array,
+                                    const std::string &Length) {
+    std::string Element = Array, Goal, Close;
+    for (size_t I = 0; I <= A.Inner.size(); ++I) {
+      std::string N = "each." + std::to_string(I);
+      std::string In =
+          I ? within(N, range(A.Inner[I - 1].first, A.Inner[I - 1].second))
+          : A.Static ? within(N, range(A.Lo, A.Hi))
+                     : app("and", app("<=", "0", N), app("<", N, Length));
+      Goal += "(forall ((" + N + " Int)) (=> " + In + " ";
+      Close += "))";
+      Element = app("select", Element, N);
+    }
+    return Goal + within(Element, A.Elem) + Close;
+  }
+
+  /// The array T goes where its elements are taken to be in range: to a
+  /// routine, or into another variable (Strict).
+  void handOver(const ArrayTerm &T, SourceLocation L) {
+    if (Opts.Strict && partial(T.A.Elem) && mayBeUnset(T.D))
+      check(elementsWithin(T.A, T.Term, T.Length),
+            "an element may be outside its type", L);
+  }
+
+  /// The same for variable I, a scalar, or an array that is a field.
+  void handOver(unsigned I, SourceLocation L) {
+    if (!Opts.Strict)
+      return;
+    if (Vars[I].IsArray) {
+      ArrayTerm T;
+      T.A = Vars[I].A;
+      T.D = Vars[I].D;
+      T.Term = current(I);
+      if (Vars[I].Length >= 0)
+        T.Length = current(static_cast<unsigned>(Vars[I].Length));
+      handOver(T, L);
+    } else if (partial(Vars[I].V) && mayBeUnset(Vars[I].D)) {
+      check(within(current(I), Vars[I].V), "value out of range", L);
+    }
+  }
+
+  void notElidable(const std::string &Why) {
+    if (Opts.Strict && R.NotElidable.empty())
+      R.NotElidable = Why;
+  }
+  void elidability();
+
   /// A routine with a modifies clause changes nothing outside it that the
   /// clause does not name.
   void mayModify(const VarDecl *D, SourceLocation L) {
+    if (D->isTypedConst()) // (what is passed as const may be the same one)
+      notElidable("it changes the typed constant '" +
+                  D->getName().Spelling.str() + "'");
     if (D->getOwner() == Cur)
       return;
     bool Any = false;
@@ -938,6 +1010,9 @@ private:
       assume(within(C, Maybe ? integerValues(64, true) : V));
     if (Maybe)
       assume(app("=>", within(Old, V), within(C, V)));
+    if (const ArrayInfo &A = Vars[I].A; Opts.Strict && Vars[I].IsArray &&
+        A.Static && partial(A.Elem) && mayBeUnset(D))
+      assume(app("=>", elementsWithin(A, Old, ""), elementsWithin(A, C, "")));
     if (Path != "true") // (as it was where the call is not made)
       assume(app("=>", app("not", Path), app("=", C, Old)));
     setCurrent(I, C);
@@ -957,6 +1032,10 @@ private:
                      SourceLocation L);
   std::string expand(RoutineDecl *F, const std::string &Name,
                      llvm::ArrayRef<Expr *> Args, SourceLocation L);
+  void calls(const RoutineDecl *F) {
+    if (!llvm::is_contained(R.Callees, F))
+      R.Callees.push_back(F);
+  }
   std::vector<const RoutineDecl *> Expanding; ///< the functions being expanded
   /// Is what is being encoded computed when the program runs? Not in the
   /// `forall` of a clause, except in a function that the clause calls.
@@ -1297,7 +1376,7 @@ bool Encoder::stringValue(Expr *E, int64_t Capacity, ArrayTerm &T) {
   while (auto *P = llvm::dyn_cast<ParenExpr>(In))
     In = P->getInner();
   T.A.String = true;
-  T.A.Elem = range(0, 255);
+  T.A.Elem = characters(255);
   auto *S = llvm::dyn_cast<StringLiteralExpr>(In);
   if (S && !S->isWideCharLiteral()) {
     llvm::StringRef Text = S->getValue();
@@ -1671,6 +1750,8 @@ void Encoder::assignRecord(AssignStmt *A) {
   if (failed())
     return;
   mayModify(To, A->getTarget()->getBeginLoc());
+  for (int K : Source)
+    handOver(static_cast<unsigned>(K), A->getValue()->getBeginLoc());
   for (size_t K = 0; K < Dest.size(); ++K)
     assign(static_cast<unsigned>(Dest[K]),
            current(static_cast<unsigned>(Source[K])));
@@ -1693,6 +1774,7 @@ void Encoder::assignArray(AssignStmt *A) {
   }
   unsigned I = static_cast<unsigned>(To.Index);
   mayModify(Vars[I].D, A->getTarget()->getBeginLoc());
+  handOver(From, A->getValue()->getBeginLoc());
   assign(I, put(current(I), To.Path, 0, From.Term));
   if (Vars[I].Length >= 0)
     assign(static_cast<unsigned>(Vars[I].Length), From.Length);
@@ -2006,6 +2088,7 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
         if (failed())
           return "0";
         unsigned I = static_cast<unsigned>(Indices[J]);
+        handOver(I, Args[K]->getBeginLoc());
         if (InEnsures && !InOld && V->getOwner() == Cur &&
             V->getVarKind() == VarDecl::ValueParam)
           ParamsRead.insert(I);
@@ -2025,6 +2108,7 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
         unsupported("passing this array", Args[K]->getBeginLoc());
         return "0";
       }
+      handOver(Arg, Args[K]->getBeginLoc());
       Terms[P] = Arg.Term;
       if (!PA.Static)
         Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
@@ -2041,6 +2125,7 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
     Terms[P] =
         convert(V, valuesOf(Args[K]->getType()), PV, Args[K]->getBeginLoc());
   }
+  calls(F);
   Bound.swap(Terms);
   BoundLength.swap(Lengths);
   BoundField.swap(Fields);
@@ -2142,6 +2227,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       for (size_t J = 0; J < Indices.size(); ++J) {
         unsigned I = static_cast<unsigned>(Indices[J]);
         const FieldDecl *Field = R->getAllFields()[J];
+        handOver(I, A->getBeginLoc());
         if (P->isVarParam()) {
           if (!ByName(P, Field, I, A->getBeginLoc()))
             return "0";
@@ -2173,6 +2259,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
         unsupported("passing this array", A->getBeginLoc());
         return "0";
       }
+      handOver(Arg, A->getBeginLoc());
       if (!PA.Static)
         Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
                                   : Arg.Length;
@@ -2189,6 +2276,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
           unsupported("assigning to this", A->getBeginLoc());
         return "0";
       }
+      if (!IsArray)
+        handOver(static_cast<unsigned>(I), A->getBeginLoc());
       if (!ByName(P, nullptr, static_cast<unsigned>(I), A->getBeginLoc()))
         return "0";
     } else if (IsArray) {
@@ -2231,6 +2320,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     Quiet = InClause = false;
     return Goal;
   };
+  calls(F);
   std::vector<const RoutineDecl::Contract *> Changes;
   bool Promises = false;
   for (const RoutineDecl::Contract &C : F->getContracts()) {
@@ -2486,6 +2576,10 @@ int Encoder::target(Expr *E) {
 }
 
 void Encoder::ensures(SourceLocation L) {
+  if (Opts.Strict && Cur->isFunction() && Cur->getResultVar() &&
+      partial(valuesOf(Cur->getResultType())))
+    if (int I = variable(Cur->getResultVar(), L); I >= 0)
+      handOver(static_cast<unsigned>(I), L);
   if (Opts.ChecksOnly)
     return;
   ParamsRead.clear();
@@ -2750,6 +2844,7 @@ void Encoder::moveBytes(ProcCallStmt *S) {
   check(app("<=", Count, ToRoom), "Move writes past the end", At);
   unsigned I = static_cast<unsigned>(To.Index);
   mayModify(Vars[I].D, At);
+  handOver(From, At);
   std::string C = overwrite(To, ToStart, Count, "", From.Term, FromStart);
   assign(I, put(current(I), To.Path, 0, C));
 }
@@ -3217,9 +3312,10 @@ void Encoder::forLoop(ForStmt *S) {
   Path = both(Path, Runs);
   Values FromV = valuesOf(S->getInit()->getType());
   Values ToV = valuesOf(S->getFinal()->getType());
-  if (FromV.Min < V.Min || FromV.Max > V.Max)
+  bool Always = Opts.Strict && partial(V);
+  if (FromV.Min < V.Min || FromV.Max > V.Max || Always)
     check(within(A, V), "value out of range", S->getInit()->getBeginLoc());
-  if (ToV.Min < V.Min || ToV.Max > V.Max)
+  if (ToV.Min < V.Min || ToV.Max > V.Max || Always)
     check(within(B, V), "value out of range", S->getFinal()->getBeginLoc());
 
   std::vector<Stmt *> Body;
@@ -3343,6 +3439,8 @@ void Encoder::run() {
     SourceLocation End = Body->getBody()->getRange().getEnd();
     ensures(End.isValid() ? End.getLocWithOffset(-3) : Cur->getLocation());
   }
+  if (Opts.Strict)
+    elidability();
   R.Assumptions.push_back("parameters and globals start with values of their "
                           "types");
   if (HasVarParams)
@@ -3358,6 +3456,58 @@ void Encoder::run() {
     R.Ends = NoEnd;
   else if (HasLoops)
     R.Ends = "yes";
+}
+
+/// Can the proofs of Cur remove its checks? Only if all that they rest on can
+/// be checked where code that is not proved calls it: see the entry check in
+/// the code generator (emitProofEntry), which knows these kinds of parameters.
+void Encoder::elidability() {
+  if (Cur->getClass() || Cur->getClassName().isValid() || Cur->isAsync() ||
+      Cur->isIterator() || Cur->isVarArgs())
+    notElidable("it is not a plain routine");
+  if (Cur->getParent())
+    notElidable("it is a nested routine");
+  if (!ObjList.empty())
+    notElidable("it uses objects");
+  for (const VarDecl *P : Cur->getParams()) {
+    std::string Name = "parameter '" + P->getName().Spelling.str() + "'";
+    ArrayInfo A;
+    RecordType *Rec = recordOf(P->getType());
+    if (!valuesOf(P->getType()).Sort.empty()) {
+      if (P->isOutParam() && partial(valuesOf(P->getType())))
+        notElidable(Name + " is 'out' and of a type with a range");
+    } else if (Rec && plain(Rec)) {
+      if (P->isOutParam())
+        notElidable(Name + " is an 'out' record");
+    } else if (!arrayOf(P->getType(), A) || A.Dyn || A.String) {
+      notElidable(Name + " is of a type that cannot be checked");
+    } else if (P->isOutParam()) {
+      notElidable(Name + " is an 'out' array");
+    }
+    if (P->isConstRefParam() || P->isCaptured())
+      notElidable(Name + " can be reached by another name");
+  }
+  for (const Var &V : Vars) {
+    if (V.D->getOwner() == Cur && !V.D->isTypedConst()) {
+      if (V.D->isCaptured())
+        notElidable("a nested routine uses its variables");
+      continue;
+    }
+    if (V.D->isTypedConst() && V.D->getOwner())
+      notElidable("it has the typed constant '" +
+                  V.D->getName().Spelling.str() + "' of its own");
+    else if (!V.D->isTypedConst())
+      notElidable("it uses the variable '" + V.D->getName().Spelling.str() +
+                  "' of others");
+    else if (!llvm::is_contained(R.Constants, V.D))
+      R.Constants.push_back(V.D);
+  }
+  for (const RoutineDecl::Contract &C : Cur->getContracts())
+    if (!C.Ensures && !C.Modifies &&
+        (!overflowChecks(C.Loc) || wraps(C.Loc) ||
+         !Directives.isEnabled(CheckDirectives::Range, C.Loc,
+                               Opts.RangeChecks)))
+      notElidable("a 'requires' is where checks are off");
 }
 
 struct Walker {
@@ -3391,6 +3541,7 @@ struct Walker {
       if (Written->getClassName().isValid())
         Name = Written->getClassName().Spelling.str() + "." + Name;
       Routine &R = add(Name, Written->getLocation());
+      R.Decl = F;
       Encoder First(SM, Directives, LangOpts, Opts, R, F);
       First.run();
       // A call that changes anything, and a loop, need what is met later:
@@ -3400,6 +3551,9 @@ struct Walker {
         R.Obligations.clear();
         R.Assumptions.clear();
         R.Ends.clear();
+        R.NotElidable.clear();
+        R.Callees.clear();
+        R.Constants.clear();
       };
       if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
         Clear();

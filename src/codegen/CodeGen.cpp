@@ -790,6 +790,16 @@ void CodeGenModule::declareRoutine(RoutineDecl *R){
   if (R->isInline()) // the `inline` directive
     F->addFnAttr(llvm::Attribute::InlineHint);
   Functions[R] = F;
+  if (CGOpts.Elide.count(R)) {
+    auto *P = llvm::Function::Create(F->getFunctionType(),
+                                     llvm::Function::InternalLinkage,
+                                     Name + "$proved", M);
+    P->copyAttributesFrom(F);
+    P->setDSOLocal(true); // (F, of a separate unit's interface, may not be)
+    for (llvm::Argument &A : F->args())
+      P->getArg(A.getArgNo())->setName(A.getName());
+    ProvedFns[R] = P;
+  }
   declareCThunk(R);
   if (R->isAsync() || R->isIterator())
     declareAsync(R, Export == ExportNames.end() ? Name : Export->second,
@@ -800,7 +810,7 @@ void CodeGenModule::declareRoutine(RoutineDecl *R){
     // debuggers look up enclosing variables through DW_AT_static_link,
     // which LLVM cannot emit. Use the debugger's `up` to reach them.
     Subprograms[R] = createSubprogram(
-        F,
+        ProvedFns.count(R) ? ProvedFns[R] : F, // (the one with the code)
         R->isMethod() ? R->getClass()->getName() + "." +
                             R->getName().Spelling.str()
                       : R->getName().Spelling.str(),
@@ -942,7 +952,9 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
   llvm::Function *FrameFini =
       !SpecFn && FrameTypes.lookup(R) && R->hasHeapFrame() ? emitFrameFini(R)
                                                            : nullptr;
-  llvm::Function *F = SpecFn ? SpecFn : Functions[R];
+  llvm::Function *Proved = SpecFn ? nullptr : ProvedFns.lookup(R);
+  llvm::Function *F = SpecFn ? SpecFn : Proved ? Proved : Functions[R];
+  Eliding = Proved ? &CGOpts.Elide.find(R)->second : nullptr;
   CurFn = F;
   NoRaiseCalls.clear();
   AddrAligns.clear();
@@ -1203,6 +1215,7 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
   BorrowedAnsiParams.clear();
   SliceLocals.clear();
   SliceParams.clear();
+  Eliding = nullptr;
 }
 
 CodeGenModule::CodeGenModule(llvm::Module &M, const SourceManager &SM,
@@ -1258,8 +1271,11 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
   declareRoutines(Blk);
   finishStaticInits();
   defineVMTs();
-  for (RoutineDecl *R : RoutinesToEmit)
+  for (RoutineDecl *R : RoutinesToEmit) {
     emitRoutineBody(R);
+    if (ProvedFns.count(R))
+      emitProofEntry(R);
+  }
   emitSliceSpecs();
   for (RoutineDecl *R : AsyncsToEmit)
     emitAsyncParts(R);
@@ -1368,15 +1384,18 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
           F.addFnAttr("target-features", CGOpts.TargetFeatures);
       }
     }
+  llvm::SmallVector<std::pair<RoutineDecl *, llvm::Function *>, 0> Codes(
+      Functions.begin(), Functions.end());
+  Codes.append(ProvedFns.begin(), ProvedFns.end());
   // [Target('avx2')]: the routine may use these whatever the program is
   // built for (after the program's own, so that these win)
-  for (auto &[R, F] : Functions)
+  for (auto &[R, F] : Codes)
     if (F && !F->isDeclaration() && R->hasAttribute("target"))
       addRoutineTargetFeatures(R, F);
   // [Streaming], [StreamingCompatible], [LocallyStreaming], [NewZA],
   // [SharesZA]: the matrix extension's modes (AArch64 only)
   if (llvm::Triple(M.getTargetTriple()).isAArch64())
-    for (auto &[R, F] : Functions) {
+    for (auto &[R, F] : Codes) {
       if (!F || F->isDeclaration())
         continue;
       if (R->hasAttribute("streaming"))
@@ -1396,7 +1415,7 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
       if (R->hasAttribute("sharesza"))
         F->addFnAttr("aarch64_inout_za");
     }
-  for (auto &[R, F] : Functions)
+  for (auto &[R, F] : Codes)
     if (F && !F->isDeclaration())
       addInliningAttrs(R, F);
 }
@@ -1571,8 +1590,11 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   DebugUnit = {};
   finishStaticInits();
   defineVMTs();
-  for (RoutineDecl *R : RoutinesToEmit)
+  for (RoutineDecl *R : RoutinesToEmit) {
     emitRoutineBody(R);
+    if (ProvedFns.count(R))
+      emitProofEntry(R);
+  }
   emitSliceSpecs();
   for (RoutineDecl *R : AsyncsToEmit)
     emitAsyncParts(R);

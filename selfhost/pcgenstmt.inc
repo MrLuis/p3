@@ -977,7 +977,7 @@ function emitResultInPlace(target, value: PNode; tt: PType): boolean; forward;
   analysis. }
 function constIntOf(e: PNode; var value: int64): boolean; forward;
 procedure emitAssert(s: PNode); forward;
-procedure emitContracts(r: PDecl; isEnsures: boolean); forward;
+procedure emitContracts(r: PDecl; isEnsures, always: boolean); forward;
 procedure emitOldValues(r: PDecl); forward;
 procedure emitClauseCheck(const cond: TV; const text: string; loc: TLoc); forward;
 procedure initLoopMeasures(const body: TPtrList); forward;
@@ -2093,7 +2093,8 @@ begin
   end;
 end;
 
-procedure emitContracts(r: PDecl; isEnsures: boolean);
+{ always: all of them, switched on or not (the entry of a proved routine). }
+procedure emitContracts(r: PDecl; isEnsures, always: boolean);
 var
   i: longint;
   c: PContract;
@@ -2102,11 +2103,12 @@ begin
   for i := 0 to r^.contracts.count - 1 do
   begin
     c := PContract(listGet(r^.contracts, i));
-    if (c^.isEnsures <> isEnsures) or c^.isModifies or
-       not checkEnabled(swContracts, c^.loc, genContracts) then
+    if (c^.isEnsures <> isEnsures) or c^.isModifies then
       continue;
-    if quantified(c^.cond) then
-      continue;
+    if not always then
+      if not checkEnabled(swContracts, c^.loc, genContracts) or
+         quantified(c^.cond) then
+        continue;
     setDebugLoc(c^.loc);
     text := nameStr(r^.ident.spelling);
     if identValid(r^.methodClassName) then
@@ -8032,7 +8034,7 @@ var
   bn: PNode;
 begin
   listClear(outHoists);
-  if irNoCheckElision then
+  if irNoCheckElision or (irEliding <> nil) then { (a proved check needs no other place) }
     exit;
   if (s^.forVar = nil) or (s^.forVar^.kind <> nkNameRef) then
     exit;
@@ -9057,6 +9059,7 @@ var
   f: PIRFunc;
   ret: PIRType;
   loc: TLoc;
+  g: PIRFunc;
   hasNested, pinAll, borrowAnsi: boolean;
 
   procedure addSlot(x: PDecl; isParam: boolean);
@@ -9189,6 +9192,22 @@ begin
     addRoutineTargetFeatures(r, f);
     addRoutineInlining(r, f);
     addRoutineSmeAttrs(r, f);
+    if r^.cgElide <> nil then
+    begin
+      listInit(params);
+      routineParamTypes(r, params);
+      g := irCreateFunction(name + '$proved', 'internal', ret, params);
+      listFree(params);
+      for j := 0 to f^.argNames.count - 1 do
+        if listGet(f^.argNames, j) <> nil then
+          irSetArgName(g, j, nameStr(PName(listGet(f^.argNames, j))));
+      g^.paramAttrs := f^.paramAttrs;
+      g^.attrs := f^.attrs;
+      addRoutineTargetFeatures(r, g);
+      addRoutineSmeAttrs(r, g);
+      r^.cgProved := g;
+      f := g; { (the one with the code, for the debugger) }
+    end;
     if r^.cgExport <> nil then
       declareCThunk(r, nm(r^.cgExport))
     else
@@ -10703,8 +10722,14 @@ begin
     frameFini := emitFrameFini(r);
   listInit(managedAddrs);
   listInit(managedTypes);
+  irEliding := nil;
   if specFn <> nil then
     f := specFn
+  else if r^.cgProved <> nil then
+  begin
+    f := PIRFunc(r^.cgProved);
+    irEliding := r;
+  end
   else
     f := fnOf(r);
   curFn := f;
@@ -10908,7 +10933,7 @@ begin
       listAdd(owned, v);
   end;
   { (the preconditions first: an old() may depend on them) }
-  emitContracts(r, false);
+  emitContracts(r, false, false);
   emitOldValues(r);
   listInit(measureLoops); { (and the main program's are its own) }
   listInit(measureSlots);
@@ -10938,7 +10963,7 @@ begin
     not), before anything is released; before the block ahead of the body
     is finished, as they can raise }
   irSetInsertPoint(exitBlock);
-  emitContracts(r, true);
+  emitContracts(r, true, false);
   leave := irInsertBlock;
   if beforeBody <> nil then
   begin
@@ -11024,11 +11049,246 @@ begin
     v^.cgSliceLen := nil;
   end;
   pinTemps := true;
+  irEliding := nil;
+end;
+
+{ Has t values that are not of its type, or parts that have? (A subrange or an
+  enumeration has: see partial in pcverify.pas.) }
+function canBeOutside(t: PType): boolean;
+var
+  i: longint;
+begin
+  canBeOutside := false;
+  case t^.kind of
+    tyRecord:
+      for i := 0 to t^.allFields.count - 1 do
+        if canBeOutside(PDecl(listGet(t^.allFields, i))^.fieldType) then
+          exit(true);
+    tyArray: canBeOutside := canBeOutside(t^.elementType);
+    tyOpenArray: canBeOutside := canBeOutside(t^.openElement);
+    tySubrange, tyEnum: canBeOutside := true;
+  else
+  end;
+end;
+
+{ Checks that the variable of type t at addr (an open array: the slot of its
+  descriptor) holds values of its type. }
+procedure emitWithinType(const addr: TV; t: PType; const msg: string; loc: TLoc);
+var
+  i, elem, next, done, desc, data, n: TV;
+  bd: TOrdinalBounds;
+  pre, loopB, doneB: PIRBlock;
+  phi: PIRInst;
+  j: longint;
+  fd: PDecl;
+begin
+  if not canBeOutside(t) then
+    exit;
+  case t^.kind of
+    tyRecord:
+      for j := 0 to t^.allFields.count - 1 do
+      begin
+        fd := PDecl(listGet(t^.allFields, j));
+        if canBeOutside(fd^.fieldType) then
+          emitWithinType(fieldAddress(addr, t, fd), fd^.fieldType, msg, loc);
+      end;
+    tyArray:
+      begin
+        bd := getOrdinalBounds(t^.indexType);
+        pre := irInsertBlock;
+        loopB := irNewBlock('within.loop');
+        doneB := irNewBlock('within.done');
+        irBr(loopB);
+        irSetInsertPoint(loopB);
+        i := irPhi(irI64, 'i', phi);
+        irAddIncoming(phi, i64c(0), pre);
+        elem := irGEP2(memType(t), addr, i64c(0), i, '');
+        emitWithinType(elem, t^.elementType, msg, loc);
+        next := irBin('add', i, i64c(1), '');
+        irAddIncoming(phi, next, irInsertBlock);
+        done := irICmp('eq', next, i64c(bd.hi - bd.lo + 1), '');
+        irCondBr(done, doneB, loopB, false);
+        irSetInsertPoint(doneB);
+      end;
+    tyOpenArray:
+      begin
+        desc := irLoad(irPtrT, addr, 'open');
+        data := irLoad(irPtrT, desc, 'data');
+        n := openCount(desc);
+        pre := irInsertBlock;
+        loopB := irNewBlock('within.loop');
+        doneB := irNewBlock('within.done');
+        irCondBr(irICmp('eq', n, i64c(0), ''), doneB, loopB, false);
+        irSetInsertPoint(loopB);
+        i := irPhi(irI64, 'i', phi);
+        irAddIncoming(phi, i64c(0), pre);
+        elem := irGEP1(memType(t^.openElement), data, i, true, '');
+        emitWithinType(elem, t^.openElement, msg, loc);
+        next := irBin('add', i, i64c(1), '');
+        irAddIncoming(phi, next, irInsertBlock);
+        done := irICmp('eq', next, n, '');
+        irCondBr(done, doneB, loopB, false);
+        irSetInsertPoint(doneB);
+      end;
+  else
+    bd := getOrdinalBounds(t);
+    emitRuntimeCheck(outsideRange(toI64(loadScalar(addr, t, 'within'), t), bd.lo,
+                                  bd.hi), msg, loc);
+  end;
+end;
+
+{ The entry of a proved routine, for code that is not proved: checks what the
+  proof takes for granted (elidability in pcverify.pas says of which routines
+  all of it can be), then calls the proved body:
+  - parameters, and the typed constants read, hold values of their types;
+  - the requires hold;
+  - a var parameter overlaps no other by reference, nor a typed constant. }
+procedure emitProofEntry(r: PDecl);
+type
+  PMemory = ^TMemory;
+  TMemory = record
+    what: string;
+    start, end_: TV;
+    isVar, mayBeEmpty: boolean;
+  end;
+var
+  f, g: PIRFunc;
+  i, j, argNo, numParams: longint;
+  p: PDecl;
+  t: PType;
+  name, what: string;
+  arg, slot, start, desc, data, n, before, after, both, res: TV;
+  refs: TPtrList; { of PMemory }
+  e: PEncoded;
+  x, y: PMemory;
+  args: TBuf;
+
+  procedure add(const what: string; const start, end_: TV;
+                isVar, mayBeEmpty: boolean);
+  var
+    m: PMemory;
+  begin
+    new(m);
+    m^.what := what;
+    m^.start := start;
+    m^.end_ := end_;
+    m^.isVar := isVar;
+    m^.mayBeEmpty := mayBeEmpty;
+    listAdd(refs, m);
+  end;
+
+begin
+  f := fnOf(r);
+  g := PIRFunc(r^.cgProved);
+  curFn := f;
+  resetAddrAligns;
+  curRoutine := r;
+  curSP := nil;
+  curFrame := irNull;
+  pinTemps := false;
+  irBeginBody(f);
+  irSetDebugLoc(nil);
+  irSetInsertPoint(irNewBlock('entry'));
+  name := nm(r^.ident.spelling);
+  listInit(refs);
+  argNo := 0;
+  if r^.isFunction and returnsByPointer(r^.resultType) then
+    argNo := 1;
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    arg := irArg(f, argNo + i);
+    if not isByRef(p) and isStructured(p^.varType) and
+       (p^.varType^.kind <> tyOpenArray) then
+    begin
+      p^.cgLocal := irBox(arg); { (only read here: the body makes its copy) }
+      continue;
+    end;
+    if isByRef(p) then
+      slot := irAlloca(irPtrT, nm(p^.ident.name) + '.addr')
+    else
+      slot := irAlloca(memType(p^.varType), nm(p^.ident.name) + '.addr');
+    p^.cgLocal := irBox(slot);
+    if isByRef(p) or (p^.varType^.kind = tyOpenArray) then
+      irStore(arg, slot)
+    else
+      storeScalar(slot, arg, p^.varType);
+  end;
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    t := p^.varType;
+    what := 'parameter ''' + nm(p^.ident.spelling) + '''';
+    emitWithinType(varAddress(p), t,
+                   what + ' of ' + name + ' is outside its type', r^.loc);
+    if t^.kind = tyOpenArray then
+    begin
+      if (p^.varKind <> vkVarParam) and (p^.varKind <> vkConstParam) then
+        continue; { (copied) }
+      desc := irLoad(irPtrT, varSlot(p), 'open');
+      data := irLoad(irPtrT, desc, 'data');
+      n := openCount(desc);
+      add(what, data, irGEP1(memType(t^.openElement), data, n, true, 'end'),
+          p^.varKind = vkVarParam, true);
+    end
+    else if isByRef(p) then
+    begin
+      start := varAddress(p);
+      add(what, start, irGEP1(memType(t), start, i64c(1), true, 'end'),
+          p^.varKind = vkVarParam, false);
+    end;
+  end;
+  numParams := refs.count;
+  e := PEncoded(r^.cgElide);
+  for i := 0 to e^.constants.count - 1 do
+  begin
+    p := PDecl(listGet(e^.constants, i));
+    t := p^.varType;
+    what := 'typed constant ''' + nm(p^.ident.spelling) + '''';
+    start := varAddress(p);
+    emitWithinType(start, t, what + ', which ' + name +
+                   ' reads, is outside its type', r^.loc);
+    add(what, start, irGEP1(memType(t), start, i64c(1), true, 'end'), false,
+        false);
+  end;
+  for i := 0 to numParams - 1 do
+    for j := i + 1 to refs.count - 1 do
+    begin
+      x := PMemory(listGet(refs, i));
+      y := PMemory(listGet(refs, j));
+      if not x^.isVar and not y^.isVar then
+        continue;
+      before := irICmp('ult', x^.start, y^.end_, '');
+      after := irICmp('ult', y^.start, x^.end_, '');
+      both := irBin('and', before, after, '');
+      if x^.mayBeEmpty then
+        both := irBin('and', both, irICmp('ult', x^.start, x^.end_, ''), '');
+      if y^.mayBeEmpty then
+        both := irBin('and', both, irICmp('ult', y^.start, y^.end_, ''), '');
+      emitRuntimeCheck(both, x^.what + ' of ' + name + ' overlaps ' + y^.what +
+                       ': its checks were removed for separate ones', r^.loc);
+    end;
+  emitContracts(r, false, true);
+  bufInit(args);
+  for i := 0 to f^.params.count - 1 do
+    if (i = 0) and (argNo = 1) then
+      irArgsAddAttr(args, irArg(f, i), resultCallAttr(r^.resultType))
+    else
+      irArgsAdd(args, irArg(f, i));
+  res := irCall(g, args, '');
+  bufFree(args);
+  if f^.ret^.kind = ikVoid then
+    irRetVoid
+  else
+    irRet(res);
+  pinTemps := true;
 end;
 
 procedure emitRoutineBody(r: PDecl);
 begin
   emitRoutineBodyMask(r, 0, nil);
+  if r^.cgProved <> nil then
+    emitProofEntry(r);
 end;
 
 { --- Separate units (S11) --- }

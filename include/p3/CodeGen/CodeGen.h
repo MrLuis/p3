@@ -8,8 +8,10 @@
 
 #include <memory>
 #include <optional>
+#include <map>
 #include <set>
 #include <string>
+#include <tuple>
 
 namespace llvm {
 class LLVMContext;
@@ -68,6 +70,17 @@ struct CodeGenOptions {
   /// time reports "proof violated: ..." instead of its usual error.
   bool AuditProofs = false;
   std::set<std::string> ProvedChecks;
+  /// -felide-proved-checks: the routines whose checks `p3 verify` proved.
+  /// Code that is not proved calls them through an entry that checks what the
+  /// proof takes for granted.
+  struct ProvedRoutine {
+    std::set<std::string> Checks; ///< "file:line:col:kind"
+    std::vector<const VarDecl *> Constants; ///< typed ones, read by it
+  };
+  std::map<const RoutineDecl *, ProvedRoutine> Elide;
+  /// Where the checks left out are noted: file, line, column, message.
+  std::set<std::tuple<std::string, unsigned, unsigned, std::string>> *Removed =
+      nullptr;
   /// Keep the internal routines and data that nothing reachable refers to
   /// (-fkeep-unused); otherwise they are generated and then removed from
   /// the module (see removeUnreachable in CodeGen.cpp).

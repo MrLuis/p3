@@ -45,7 +45,8 @@ A guarantee above holds only if all of these do:
 | Check elision (`ValueRange`) | A check p3 decides is redundant is removed. A bug there is a missing check. `--fno-check-elision` and `--report-checks` show what was removed or kept. |
 | `--memtracking=off` and `{$memtracking off}` | Blocks that are not recorded cannot be bounds-checked; a checked operation on one is then a run-time error, not a pass. |
 | The two compilers agreeing | `p3-self` copies `p3`'s generated IR by design, so a code-generation bug they share is found by neither. |
-| `p3 verify` and its solver | Only for what `verify` says it proved, and only for the assumptions it prints. It removes no check from the program. |
+| `p3 verify` and its solver | Only for what `verify` says it proved, and only for the assumptions it prints. By itself it removes no check from the program. |
+| `-felide-proved-checks=FILE` | The checks of the routines that `FILE` says are proved are left out. This trusts the verifier, the solver, [verification-semantics.md](verification-semantics.md) and `FILE` itself (whoever writes it can remove checks); a bug there is a missing check. What a proof assumes about a call is checked at the routine's entry; that no other thread writes what it reads by reference is not. Off unless given. |
 
 ## Known holes
 
@@ -72,7 +73,8 @@ holes").
 - That a program accepted under `verified` has no undefined behaviour. It
   has none of the specific errors listed in the table, outside `unsafe`, and
   none in H1 to H8 that are not named there.
-- That `p3 verify` makes a build safe. It reports; it removes nothing.
+- That `p3 verify` makes a build safe. It reports; a build removes nothing for it
+  unless `-felide-proved-checks` is given, and is then no safer, only faster.
 - That the C runtime is free of bugs. It is tested (`tests/run`, ASan and
   UBSan runs in CI), not proved.
 
@@ -90,6 +92,7 @@ error, each place the build relied on something this page lists as trusted:
 | `range-off`, `overflow-off` | `{$R-}` and `{$Q-}` |
 | `pointermath-unchecked` | `{$pointermath unchecked}` |
 | `memtracking-off` | `{$memtracking off}` |
+| `checks-proved` | a routine whose checks `-felide-proved-checks` left out (only when it is given) |
 
 It also states the settings that decide the rest: the `--safe` level, whether
 `--fno-range-checks` or `--fno-overflow-checks` were given, and `--memtracking`.
@@ -104,7 +107,8 @@ p3 --report-unsafe=json app.pas 2>&1 >/dev/null | jq -e '.totals.all <= 12'
 ```
 
 `--verbose` lists the `unsafe`, `unchecked` and `checked` regions and is
-unchanged. `--report-checks` lists the run-time checks that remain. Not listed
+unchanged. `--report-checks` lists the run-time checks that remain (and,
+with `-felide-proved-checks`, those left out as proved). Not listed
 as entries: a `--memtracking=off` on the command line (it is in the settings),
 and `{$R-}`-like settings given in a `p3.json` or a task (`rangeChecks`,
 `overflowChecks`; they are in the settings).

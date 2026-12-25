@@ -230,6 +230,7 @@ functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 | `--timeout=SECONDS` | for each check (5) |
 | `--no-cache` | ask the solver again, keeping no answers |
 | `--write-proofs=FILE` | write the checks that were proved, for [auditing](#auditing-the-proofs) |
+| `--write-elision=FILE` | write the routines that were proved, to build them [without their checks](#a-build-without-the-proved-checks); not with `--checks-only` |
 | `--mode=MODE`, `-I dir` | as for compiling |
 
 The exit status is 1 when a check failed or a file did not compile; `unknown`
@@ -277,6 +278,76 @@ on inputs that satisfy its `requires`; the values shown for a failed one must
 make it fail, at the line of the check named. With the encoder's `shr` of a
 negative number or its `mod` planted wrong, 9 of 80 and 4 of 60 files showed it,
 where `random-programs.py --audit` saw nothing in 120 and 80 programs.
+
+## A build without the proved checks
+
+A check that was proved cannot fail, so a build can leave it out:
+
+```
+p3 verify --write-elision=proved.txt prog.pas inflate.pas
+p3 -O2 -felide-proved-checks=proved.txt prog.pas -o prog
+```
+
+`p3 verify` says of each proved routine whether `its checks can be removed`, or
+that it `keeps its checks` and why. A routine loses its checks only as a
+whole: when all that is asked of it is proved, the `ensures` too.
+
+**What is proved for this is more than for a plain `p3 verify`.** There, what
+is given to a routine is taken to be a value of its type. Here nothing checks
+it at run time, so it is asked for: a variable that is not set yet may hold
+any bytes, and an array of a subrange or an enumeration with such an element
+is not to be read, returned or given to a routine (`FillChar` it first, or set
+it in a loop with an `invariant`). A routine can so be `proved` without the
+option and `failed` with it.
+
+**What a proof takes for granted is checked at the entry.** Code that is not
+proved (the main program, a routine that keeps its checks, a pointer to the
+routine, another unit's object) calls a routine that lost its checks through an
+entry that stops the program when
+
+- a `requires` does not hold (`Precondition of At failed`), with or without
+  `--fcontracts`, also one with a `forall`;
+- a parameter, an element or a field of one, or a typed constant that the
+  routine reads holds bytes that are no value of its type (`parameter 'd' of
+  Pick is outside its type`);
+- a `var` parameter overlaps another parameter given by reference, or such a
+  typed constant (`parameter 'x' of Both overlaps parameter 'y': its checks were
+  removed for separate ones`). A program that does this on purpose, and correctly,
+  must not build that routine without its checks.
+
+One proved routine calls another directly: its proof has shown all of this. The
+entry of a routine with a large array of a subrange looks at each element, so
+put the contract on the routine that is called once, not only on those it calls
+in its loop. A routine with nothing to remove, in itself or in what it calls,
+gets no entry.
+
+**What keeps a routine's checks**, though it is proved: a variable of others that
+it uses, an object, a nested routine or one inside another, an `out` or
+`constref` parameter, a parameter used by a nested routine, a typed constant of
+its own or one that it changes, a `requires` where checks are off, and a call to
+a routine that keeps its own.
+
+**The file is a claim about exact code.** Each line is a hash of all that the
+solver was told and asked about a routine. The build encodes the routines again
+and looks for the hash: a routine that changed since, or whose types, options
+(`{$Q-}`, `{$R-}`) or callees' contracts did, is not found and keeps its checks,
+without an error. So does every routine when the file is of another version of
+`p3` (a warning says so). The file is trusted: whoever can write it can remove
+checks, as whoever can write `{$R-}` in the source can. A unit's object is made
+again when what the file says changes.
+
+To see what a build did: `--report-checks` lists each check that was removed
+(`check removed: proved: integer overflow`) before those that remain, and
+`--report-unsafe` has an entry for each routine (`checks-proved`).
+`--audit-proofs` and `-fno-check-elision` keep every check, and cannot be given
+with it.
+
+What is still assumed, and not checked: that no other thread writes what a
+routine reads by reference while it runs, that `unsafe` code elsewhere does not
+either, that the solver's `unsat` is right, and the rules of
+[verification-semantics.md](verification-semantics.md).
+`utils/random-elide.py` tests this against real runs: random routines, called
+with values that keep and that break the assumptions, with and without the checks.
 
 ## Answers are kept
 

@@ -258,6 +258,10 @@ Without the runtime for a target, p3 says how to build it; the MSVC triple
 - `--fcontracts` — check `requires` and `ensures` (off by default)
 - `p3 verify <files>` — prove with z3 or cvc5 that routines cannot fail a check
   and that their `ensures` hold (experimental)
+- `-felide-proved-checks=<file>` — leave out the checks of the routines that
+  `p3 verify --write-elision=<file>` proved and that have not changed since; what
+  the proofs assume is checked where other code calls them (see
+  [verification.md](verification.md#a-build-without-the-proved-checks))
 - `--emit-smt` — print what a verifier must prove of each routine, as SMT-LIB
   (experimental)
 - `--fno-overflow-checks` — disable runtime integer overflow checks (on by default)

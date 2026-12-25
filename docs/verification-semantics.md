@@ -80,5 +80,12 @@ rule it relies on is written here and shown by a test in `tests/run/`
   assuming they are different, and the report says so.
 - The checks inside `p` of a `forall` that runs (M3) must hold for every `i` of
   the range, also for those after the first that is `False`.
+- A value of a subrange or an enumeration can be outside its type (R1, T7), so a
+  proof that is used to remove checks (`--write-elision`, `--emit-smt
+  --fverify-strict`) also asks for what is otherwise assumed: that a value
+  converted to such a type fits, that a value or an array given to a routine,
+  copied or returned holds values of its type, and that a `for` loop's bounds
+  fit its variable. The routine's own parameters are checked when the program
+  runs, by the entry the compiler makes (O6 too).
 - `{$R-}` and `{$Q-}` code is checked against the rules in force there: an
   unchecked index is still an obligation, because it is undefined behavior.

@@ -1,0 +1,10 @@
+; Random programs without the checks that were proved (utils/random-elide.py):
+; a call that meets what the proofs assume does what the checked build does, and
+; one that does not is stopped where it is made.
+; (The C++ p3: a bare p3 is that one. More programs, with the self-hosted compiler
+; too, which must write the same records and code: --count 160
+; --self build/bin/p3-self.)
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: python3 %S/../../utils/random-elide.py --p3 p3 --count 8 --seed 3 --jobs 2 --out %t.d | FileCheck %s
+; CHECK: 8 programs, 0 differ; {{[1-9][0-9]*}} routines proved, {{[1-9][0-9]*}} checks removed, {{[1-9][0-9]*}} calls stopped at the entry

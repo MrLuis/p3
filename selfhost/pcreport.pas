@@ -32,6 +32,10 @@ procedure addReportExclude(const text: string);
 { s as a JSON string, with its quotes }
 function jsonString(const s: string): string;
 
+var
+  { -felide-proved-checks is given: --report-unsafe counts what it did }
+  reportElided: boolean;
+
 implementation
 
 type
@@ -170,7 +174,7 @@ end;
 
 { The group of a --report-unsafe entry: 1 unsafe, 2 unchecked, 3 escape,
   4 external, 5 range-off, 6 overflow-off, 7 pointermath-unchecked,
-  8 memtracking-off; 0 for a mark that is not one. }
+  8 memtracking-off, 9 checks-proved; 0 for a mark that is not one. }
 function reliedGroup(kind: longint): longint;
 begin
   case kind of
@@ -182,6 +186,7 @@ begin
     smkOverflowOff: reliedGroup := 6;
     smkPointerMathUnchecked: reliedGroup := 7;
     smkMemTrackingOff: reliedGroup := 8;
+    smkChecksProved: reliedGroup := 9;
   else
     reliedGroup := 0;
   end;
@@ -197,6 +202,7 @@ begin
     5: reliedGroupName := 'range-off';
     6: reliedGroupName := 'overflow-off';
     7: reliedGroupName := 'pointermath-unchecked';
+    9: reliedGroupName := 'checks-proved';
   else
     reliedGroupName := 'memtracking-off';
   end;
@@ -363,6 +369,7 @@ begin
     smkOverflowOff: reliedName := 'overflow checks off ({$Q-})';
     smkPointerMathUnchecked: reliedName := 'unchecked pointer arithmetic ({$pointermath unchecked})';
     smkMemTrackingOff: reliedName := 'allocation tracking off ({$memtracking off})';
+    smkChecksProved: reliedName := 'checks removed: proved';
   else
     reliedName := markName(kind);
   end;
@@ -425,7 +432,8 @@ var
   m, t: PReportMark;
   dup: boolean;
   txt, o, safeName: string;
-  counts: array[1..8] of longint;
+  counts: array[1..9] of longint;
+  groups: longint;
   trackName: string;
 
   function boolText(b: boolean): string;
@@ -494,7 +502,10 @@ begin
     listSet(ents, j + 1, m);
     listSet(details, j + 1, dn);
   end;
-  for k := 1 to 8 do
+  groups := 8;
+  if reportElided then
+    groups := 9;
+  for k := 1 to 9 do
     counts[k] := 0;
   for i := 0 to ents.count - 1 do
   begin
@@ -537,8 +548,10 @@ begin
     o := o + '],"options":{"memtracking":"' + trackName + '","overflowChecks":' +
          boolText(overflowChecks) +
          ',"rangeChecks":' + boolText(rangeChecks) + ',"safe":"' + safeName +
-         '"},"p3UnsafeReport":1,"totals":{"all":' + intToStr(ents.count) +
-         ',"escape":' + intToStr(counts[3]) + ',"external":' + intToStr(counts[4]) +
+         '"},"p3UnsafeReport":1,"totals":{"all":' + intToStr(ents.count);
+    if reportElided then
+      o := o + ',"checks-proved":' + intToStr(counts[9]);
+    o := o + ',"escape":' + intToStr(counts[3]) + ',"external":' + intToStr(counts[4]) +
          ',"memtracking-off":' + intToStr(counts[8]) +
          ',"overflow-off":' + intToStr(counts[6]) + ',"pointermath-unchecked":' +
          intToStr(counts[7]) + ',"range-off":' +
@@ -564,15 +577,17 @@ begin
       txt := nameStr(PName(listGet(details, i)))
     else
       txt := reliedName(m^.kind);
+    if m^.kind = smkChecksProved then
+      txt := txt + ' (' + nameStr(PName(listGet(details, i))) + ')';
     sysWrite(sysErr, 'p3:   ' + m^.path + ':' + intToStr(m^.line) + ':' +
              intToStr(m^.col) + ': ' + reliedGroupName(reliedGroup(m^.kind)) +
              ': ' + txt + #10);
   end;
   o := 'p3: totals:';
-  for k := 1 to 8 do
+  for k := 1 to groups do
   begin
     o := o + ' ' + reliedGroupName(k) + ' ' + intToStr(counts[k]);
-    if k < 8 then
+    if k < groups then
       o := o + ',';
   end;
   sysWrite(sysErr, o + #10);

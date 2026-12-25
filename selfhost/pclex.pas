@@ -193,6 +193,7 @@ const
   smkOverflowOff = 9;
   smkPointerMathUnchecked = 10;
   smkMemTrackingOff = 11;
+  smkChecksProved = 12; { -felide-proved-checks: its text is the routine }
 
 procedure addSafetyMark(kind: longint; loc: TLoc);
 procedure addSafetyMarkText(kind: longint; loc: TLoc; const text: string);
