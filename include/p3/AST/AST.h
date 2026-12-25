@@ -270,6 +270,7 @@ class UnaryExpr final : public Expr {
   UnaryOp Op;
   Expr *Operand;
   RoutineDecl *Operator = nullptr; ///< a record's class operator (Sema)
+  SourceLocation ClauseLoc; ///< of `old`: the clause it is in (Sema)
 
 public:
   UnaryExpr(SourceRange R, UnaryOp Op, Expr *Operand)
@@ -279,6 +280,8 @@ public:
   Expr *getOperand() const { return Operand; }
   RoutineDecl *getOperator() const { return Operator; }
   void setOperator(RoutineDecl *R) { Operator = R; }
+  SourceLocation getClauseLoc() const { return ClauseLoc; }
+  void setClauseLoc(SourceLocation L) { ClauseLoc = L; }
   static bool classof(const Expr *E) { return E->getKind() == EK_Unary; }
 };
 

@@ -923,6 +923,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   void emitContracts(RoutineDecl *R, bool Ensures);
   /// Keeps the values of the old() in R's ensures, at its start.
   void emitOldValues(RoutineDecl *R);
+  llvm::Value *emitForAll(CallExpr *E);
   llvm::DenseMap<const Expr *, llvm::Value *> OldSlots;
   /// A false Cond: EAssertionFailed or a runtime error with Message.
   void emitClauseCheck(llvm::Value *Cond, llvm::StringRef Message,

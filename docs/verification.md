@@ -139,16 +139,23 @@ end;
 
 With `hi := mid` it is reported: `decreases may not get smaller`.
 
-Arrays of one dimension are understood (static, open and dynamic), with
-`Length`, `Low`, `High`, reading and assigning elements, and assigning a whole
-array. These make a routine `unknown`:
+Arrays are understood (static, open and dynamic), with `Length`, `Low`,
+`High`, reading and assigning elements, and assigning a whole array. So are
+arrays of up to three more static dimensions (`T.Look[k][i]`), their rows
+(`Row := M[i]`, or a row as a `const` or value argument), and arrays that are
+fields of a record. `FillChar` and `Move` are understood when they work on
+whole elements of an array (write the size as `n * SizeOf(A[0])`), and
+`FillChar(x, SizeOf(x), 0)` of any variable; past the end is a failed check
+(rules M1 and M2 of [verification-semantics.md](verification-semantics.md)).
+These make a routine `unknown`:
 
 - writing an element of a dynamic array, or `SetLength`: another variable may
   be the same array;
 - passing a global array by `var`, or by `const` to a routine that may change
   it (one with no `modifies` clause, or one that names it). Copy it into a
   local first;
-- passing a static array as an open array when it does not start at 0.
+- passing a static array as an open array when it does not start at 0;
+- passing a row of an array of arrays by `var`.
 
 A call forgets the contents of every dynamic array, and a loop those of the
 arrays it writes: say what is kept in the contract or the `invariant`. A
@@ -188,8 +195,8 @@ fields and cycles are not followed yet.
 The fields of a record are followed one by one: reading and assigning a field,
 assigning a whole record, and passing a record to a call. Not the fields of a
 record with variants, of an advanced record (one with methods or operators),
-or that are themselves records or arrays; a record with such a field cannot
-be copied or passed. A function's record result can be verified where it is
+or that are themselves records, strings or dynamic arrays; a record with such
+a field cannot be copied or passed. (A static array of numbers can be a field.) A function's record result can be verified where it is
 made, but not used by a caller.
 
 A string is its characters and its length: `s[i]`, `Length`, assigning a

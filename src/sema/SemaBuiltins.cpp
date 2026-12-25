@@ -737,9 +737,11 @@ Type *Checker::checkForAll(CallExpr *E) {
   Cur = &Inner;
   Cur->insert(V->getName().Name, V);
   bool Was = InForAll;
-  InForAll = true;
+  InForAll = Was || InContract;
+  ForAllVars.push_back(V);
   check(Args[0]);
   Type *T = check(Args[3]);
+  ForAllVars.pop_back();
   InForAll = Was;
   Cur = Saved;
   if (!T->isError() && !T->isBoolean())
@@ -1662,8 +1664,10 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
 void Checker::checkLoopClause(ProcCallStmt *S, bool Decreases){
   Expr *E = S->getArgs()[0];
   InContract = true;
+  InInvariant = true;
+  ClauseLoc = S->getBeginLoc();
   Type *T = check(E);
-  InContract = false;
+  InContract = InInvariant = false;
   if (T->isError())
     return;
   if (Decreases ? !T->isIntegerLike() : !T->isBoolean())

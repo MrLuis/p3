@@ -8,6 +8,7 @@
 ; below, run or listed as outside: this test names every one.
 ; RUN: python3 %S/../../utils/p3-reference.py --acceptance %S/../run | FileCheck %s --check-prefix=ACC
 ; ACC: semantics-arrays.pas: ok, {{[0-9]+}} checks
+; ACC-NEXT: semantics-bytes.pas: outside subset
 ; ACC-NEXT: semantics-errors.pas: outside subset
 ; ACC-NEXT: semantics-integers-errors.pas: outside subset
 ; ACC-NEXT: semantics-integers.pas: ok, {{[0-9]+}} checks

@@ -252,7 +252,9 @@ type
                                          addrLambda: PDecl);
       { opDecl: an advanced record's class operator implementing it
         (Sema); opNegated: <> through the = operator }
-      nkUnary: (uop: TUnaryOp; operand: PNode; uopDecl: PDecl);
+      { uopClause: of old, the clause it is in (Sema) }
+      nkUnary: (uop: TUnaryOp; operand: PNode; uopDecl: PDecl;
+                uopClause: TLoc);
       { binConstRef: a concatenation of string constants ('a' + 'b'):
         Sema's reference to the constant it is, used in its place }
       nkBinary: (bop: TBinaryOp; opLoc: TLoc; lhs, rhs: PNode;

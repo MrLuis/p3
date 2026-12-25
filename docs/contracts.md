@@ -59,17 +59,42 @@ of your own called `invariant` or `decreases` keeps its meaning.
   ensures (Result >= 0) implies (a[Result] = key);
 ```
 
-In a contract or a loop clause, `p implies q` is `(not p) or q`. It binds
-loosest and groups to the right.
+`p implies q` is `(not p) or q`. It binds loosest and groups to the right.
 
 `forall i in lo..hi: p` says that `p` holds for each integer `i` from `lo` to
-`hi` (for none of them when `hi < lo`). It is for [`p3 verify`](verification.md):
-**a clause that contains a `forall` is not checked at run time**, the whole
-clause, so keep what should be checked in clauses of its own. Inside `p`,
-arithmetic is that of mathematics (it does not overflow), and `old(x)` may be
-used in an `ensures`.
+`hi` (it is true when `hi < lo`). In a contract or a loop clause it is for
+[`p3 verify`](verification.md): **a clause that contains a `forall` is not
+checked at run time**, the whole clause, so keep what should be checked in
+clauses of its own. Inside `p`, arithmetic is that of mathematics (it does not
+overflow), and `old(x)` may be used in an `ensures` or an `invariant`.
 
-`implies` and `forall` are words only inside these clauses.
+Elsewhere `forall` is a Boolean expression that runs: it tries each `i` in
+turn and stops at the first for which `p` is false.
+
+The two are words only where nothing else can be meant (`forall` before a
+name, `implies` after an expression), and not in ISO mode.
+
+## Named predicates
+
+A clause can call a function, so what several contracts say can be given a
+name:
+
+```pascal
+function Valid(const T: TTable; Max: Integer): Boolean;
+begin
+  Valid := forall i in 0..High(T.Look): (T.Look[i] >= 0) and (T.Look[i] <= Max);
+end;
+
+function Decode(const T: TTable; I: Integer): Integer;
+  requires Valid(T, 287) and (I >= 0) and (I <= High(T.Look));
+  ensures Result <= 287;
+```
+
+`p3 verify` reads the call as the expression in the function. For that, the
+body must be one assignment to the result, with no locals, no `requires`, no
+`var` parameters and no call of itself; any other function in a clause makes
+the routine `unknown`. At run time it is an ordinary call: with contracts on,
+`Valid` above **is** run, and costs a pass over the table each time.
 
 ## Rules
 
@@ -79,7 +104,7 @@ used in an `ensures`.
 | `requires` | checked at the start; sees parameters and globals |
 | `ensures` | checked on every normal exit, including `Exit`; not when an exception leaves |
 | `Result` | the function's result, in `ensures` |
-| `old(x)` | the value `x` had at the start, in `ensures`: a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
+| `old(x)` | the value `x` had at the start of the routine, in `ensures` and in a loop's `invariant` (of parameters and globals, not of locals): a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
 | `modifies a, b` | the variables outside the routine that it changes: not checked at run time; [`p3 verify`](verification.md) checks and uses it |
 | `modifies nothing` | it changes no variable outside the routine (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
 | Locals | not visible: a contract is about what a caller can see |

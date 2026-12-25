@@ -1,0 +1,398 @@
+; Arrays in records, arrays of arrays, FillChar, Move and constant masks. What is
+; proved holds when it runs too.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project verify --write-proofs=%t/proofs %t/good.pas > %t/again
+; RUN: %p3-project --mode=objfpc --audit-proofs=%t/proofs %t/good.pas -o %t/good && %t/good | FileCheck %s --check-prefix=OUT
+; RUN: not %p3-project verify %t/bad.pas > %t/bad.txt
+; RUN: FileCheck %s --check-prefix=BAD < %t/bad.txt
+; RUN: %p3-project verify %t/unknown.pas | FileCheck %s --check-prefix=UNKNOWN
+
+; GOOD-NOT: failed
+; GOOD-NOT: unknown
+; GOOD: unknown  (main program)
+; GOOD-NOT: failed
+; GOOD-NOT: unknown
+; GOOD: p3 verify: 17 proved, 0 failed, 1 unknown
+; OUT: ok
+
+; BAD-DAG: failed   Inner: index out of range
+; BAD-DAG: failed   Outer: index out of range
+; BAD-DAG: failed   OtherRow: assertion
+; BAD-DAG: failed   Copied: assertion
+; BAD-DAG: failed   Partly: assertion
+; BAD-DAG: failed   TooLong: FillChar writes past the end
+; BAD-DAG: failed   FromTooFar: Move reads past the end
+; BAD-DAG: failed   ToTooFar: Move writes past the end
+; BAD-DAG: failed   Overlap: assertion
+; BAD-DAG: failed   Changed: assertion
+; BAD-DAG: failed   Mask: index out of range
+; BAD: 1 proved, 11 failed, 0 unknown
+
+; UNKNOWN: unknown  NotZero: a FillChar with 0 of a type that does not hold it
+; UNKNOWN: unknown  Half: a FillChar whose size is not a number of elements
+; UNKNOWN: unknown  Ones: a FillChar of these elements, not with 0
+; UNKNOWN: unknown  Mixed: a Move between arrays of different elements
+; UNKNOWN: unknown  Shared: a FillChar of this
+; UNKNOWN: unknown  SharedRow: writing an element of a dynamic array
+; UNKNOWN: unknown  RowByVar: passing this array
+; UNKNOWN: unknown  Negative: 'and' of a QWord and a signed number
+; UNKNOWN: 1 proved, 0 failed, 8 unknown
+
+;--- good.pas
+program good;
+const
+  Size = 1024;
+type
+  TRow = array[0..3] of Word;
+  TTables = record
+    Look: array[0..1] of TRow;
+    Len: array[1..5] of Byte;
+    N: Integer;
+  end;
+  TCube = array[0..1, 2..3, 0..2] of Integer;
+var
+  G: TTables;
+
+function Get(const T: TTables; K, I: Integer): Word;
+  requires (K >= 0) and (K <= 1) and (I >= 0) and (I < 4);
+  modifies nothing;
+  ensures Result = T.Look[K][I];
+begin
+  Get := T.Look[K, I];
+end;
+
+procedure Put(var T: TTables; K, I: Integer; V: Word);
+  requires (K >= 0) and (K <= 1) and (I >= 0) and (I < 4);
+  modifies nothing;
+  ensures T.Look[K][I] = V;
+  ensures T.N = old(T.N);
+  ensures forall a in 0..1: forall b in 0..3:
+    ((a <> K) or (b <> I)) implies (T.Look[a][b] = old(T.Look[a][b]));
+begin
+  T.Look[K][I] := V;
+end;
+
+procedure Tables;
+  modifies nothing;
+var
+  T: TTables;
+begin
+  T.Look[1][2] := 7;
+  T.N := 3;
+  Put(T, 0, 2, 9);
+  Assert(Get(T, 1, 2) = 7);
+  Assert(T.Look[0, 2] = 9);
+  Assert(T.N = 3);
+end;
+
+procedure CopyRecord;
+  modifies nothing;
+var
+  A, B: TTables;
+begin
+  A.Look[0][1] := 5;
+  A.Len[5] := 1;
+  B := A;
+  A.Look[0][1] := 6;
+  Assert((B.Look[0][1] = 5) and (B.Len[5] = 1));
+end;
+
+procedure CopyRow;
+  modifies nothing;
+var
+  T: TTables;
+  R: TRow;
+begin
+  T.Look[0][3] := 1;
+  T.Look[1][3] := 2;
+  R := T.Look[1];
+  Assert(R[3] = 2);
+  R[3] := 8;
+  T.Look[0] := R;
+  Assert((T.Look[0][3] = 8) and (T.Look[1][3] = 2));
+end;
+
+procedure Cube;
+  modifies nothing;
+var
+  C: TCube;
+  I: Integer;
+begin
+  FillChar(C, SizeOf(C), 0);
+  I := C[1, 3, 2];
+  Assert(I = 0);
+  C[1, 3, 2] := 4;
+  Assert((C[1][3][2] = 4) and (C[0][3][2] = 0) and (High(C[0]) = 3));
+end;
+
+function Sum(const R: array of Word): Integer;
+  modifies nothing;
+  ensures (Length(R) > 0) implies (Result = R[0]);
+begin
+  Result := 0;
+  if Length(R) > 0 then
+    Result := R[0];
+end;
+
+procedure RowArgument;
+  modifies nothing;
+var
+  T: TTables;
+begin
+  T.Look[1][0] := 12;
+  Assert(Sum(T.Look[1]) = 12);
+end;
+
+procedure Global;
+  modifies G;
+  ensures G.Look[1][1] = 3;
+  ensures G.Len[2] = 0;
+begin
+  FillChar(G, SizeOf(G), 0);
+  G.Look[1][1] := 3;
+end;
+
+procedure Clear(var A: array of Word; N: Integer);
+  requires (N >= 0) and (N <= Length(A));
+  modifies nothing;
+  ensures forall i in 0..N - 1: A[i] = 0;
+  ensures forall i in N..High(A): A[i] = old(A[i]);
+begin
+  FillChar(A, N * SizeOf(Word), 0);
+end;
+
+procedure Bytes(var B: array of Byte; From, N, V: Integer);
+  requires (N >= 0) and (From >= 0) and (From < Length(B)) and (N <= Length(B) - From);
+  modifies nothing;
+  ensures forall i in From..From + N - 1: B[i] = V and 255;
+  ensures forall i in 0..From - 1: B[i] = old(B[i]);
+begin
+  FillChar(B[From], N, V);
+end;
+
+procedure Whole;
+  modifies nothing;
+var
+  A: TRow;
+  N: Int64;
+begin
+  A[0] := 1;
+  FillChar(A, SizeOf(A), 0);
+  Assert((A[0] = 0) and (A[3] = 0));
+  N := 5;
+  FillChar(N, SizeOf(N), 0);
+  Assert(N = 0);
+  A[3] := 4;
+  FillChar(A[1], 2 * SizeOf(A[1]), 0);
+  Assert((A[1] = 0) and (A[2] = 0) and (A[3] = 4));
+end;
+
+procedure Copies(var D: array of Byte; const S: array of Byte; N: Integer);
+  requires (N >= 0) and (N <= Length(D)) and (N <= Length(S)) and (Length(D) > 0) and (Length(S) > 0);
+  modifies nothing;
+  ensures forall i in 0..N - 1: D[i] = S[i];
+begin
+  Move(S[0], D[0], N);
+end;
+
+{ (Move copies as if the source were read first) }
+procedure Slides;
+  modifies nothing;
+var
+  A: TRow;
+begin
+  A[0] := 1; A[1] := 2; A[2] := 3; A[3] := 4;
+  Move(A[0], A[1], 3 * SizeOf(Word));
+  Assert((A[0] = 1) and (A[1] = 1) and (A[2] = 2) and (A[3] = 3));
+  Move(A[2], A[0], -2);
+  Assert(A[0] = 1);
+end;
+
+procedure MoveRow;
+  modifies nothing;
+var
+  T: TTables;
+begin
+  T.Look[0][0] := 5; T.Look[0][1] := 6;
+  Move(T.Look[0], T.Look[1][1], 2 * SizeOf(Word));
+  Assert((T.Look[1][1] = 5) and (T.Look[1][2] = 6) and (T.Look[0][0] = 5));
+end;
+
+function Masked(const A: array of Byte; Buf: QWord): Byte;
+  requires Length(A) = Size;
+  modifies nothing;
+begin
+  Result := A[Buf and (Size - 1)];
+end;
+
+function Masked2(const A: array of Byte; Buf: QWord): Byte;
+  requires Length(A) = 1024;
+  modifies nothing;
+begin
+  Result := A[Buf and ((1 shl 10) - 1)];
+end;
+
+var
+  B, D: array[0..1023] of Byte;
+  W: TRow;
+begin
+  Tables; CopyRecord; CopyRow; Cube; RowArgument; Global; Whole; Slides; MoveRow;
+  Bytes(B, 3, 5, 258);
+  Copies(D, B, 8);
+  W[1] := 7; W[2] := 6;
+  Clear(W, 2);
+  if (B[2] = 0) and (B[7] = 2) and (D[7] = 2) and (W[1] = 0) and (W[2] = 6) and
+     (Masked(B, 1024 + 4) = 2) and (Masked2(B, 1024 + 4) = 2) then
+    WriteLn('ok');
+end.
+
+;--- bad.pas
+program bad;
+type
+  TTables = record
+    Look: array[0..1] of array[0..3] of Word;
+    N: Integer;
+  end;
+  TRow = array[0..3] of Word;
+
+function Inner(const T: TTables; I: Integer): Word;
+  requires (I >= 0) and (I <= 4);
+begin
+  Inner := T.Look[1][I];
+end;
+
+function Outer(const T: TTables; I: Integer): Word;
+  requires (I >= 0) and (I <= 3);
+begin
+  Outer := T.Look[I][0];
+end;
+
+procedure OtherRow;
+var T: TTables;
+begin
+  T.Look[0][1] := 1;
+  T.Look[1][1] := 2;
+  Assert(T.Look[0][1] = 2);
+end;
+
+procedure Copied;
+var A, B: TTables;
+begin
+  A.Look[0][1] := 5;
+  B := A;
+  A.Look[0][1] := 6;
+  Assert(B.Look[0][1] = 6);
+end;
+
+procedure Partly;
+var A: TRow;
+begin
+  A[2] := 1;
+  FillChar(A, 2 * SizeOf(Word), 0);
+  Assert(A[2] = 0);
+end;
+
+procedure TooLong(var A: array of Byte; N: Integer);
+  requires (N >= 0) and (N - 1 <= Length(A));
+begin
+  FillChar(A, N, 0);
+end;
+
+procedure FromTooFar(var D: TRow; const S: array of Word);
+begin
+  Move(S, D, SizeOf(D));
+end;
+
+procedure ToTooFar(var D: TRow; const S: TRow);
+begin
+  Move(S[0], D[1], SizeOf(S));
+end;
+
+procedure Overlap;
+var A: TRow;
+begin
+  A[0] := 1; A[1] := 2; A[2] := 3;
+  Move(A[0], A[1], 2 * SizeOf(Word));
+  Assert(A[2] = 1);
+end;
+
+procedure Set1(var T: TTables);
+begin
+  T.Look[0][0] := 1;
+end;
+
+procedure Changed;
+var T: TTables;
+begin
+  T.Look[1][1] := 4;
+  Set1(T);
+  Assert(T.Look[1][1] = 4);
+end;
+
+function Mask(const A: array of Byte; Buf: QWord): Byte;
+  requires Length(A) = 1023;
+begin
+  Mask := A[Buf and (1024 - 1)];
+end;
+
+begin
+end.
+
+;--- unknown.pas
+program unknown;
+type
+  TDyn = array of array[0..1] of Byte;
+  TRow = array[0..1] of Byte;
+
+procedure NotZero;
+var A: array[0..3] of 1..5;
+begin
+  FillChar(A, SizeOf(A), 0);
+end;
+
+procedure Half(var A: array of Word; N: Integer);
+begin
+  FillChar(A, N, 0);
+end;
+
+procedure Ones(var A: array of Word);
+begin
+  FillChar(A, 2, 1);
+end;
+
+procedure Mixed(var A: array of Word; const B: array of SmallInt);
+begin
+  Move(B, A, 2);
+end;
+
+procedure Shared(A: array of Byte; D: TDyn);
+var B: array of Byte;
+begin
+  FillChar(B[0], 1, 0);
+end;
+
+procedure SharedRow(D: TDyn);
+begin
+  D[0][1] := 1;
+end;
+
+procedure SetRow(var R: TRow);
+begin
+  R[0] := 1;
+end;
+
+procedure RowByVar;
+var A: array[0..1] of TRow;
+begin
+  SetRow(A[1]);
+end;
+
+function Negative(Q: QWord): QWord;
+begin
+  Negative := Q and (1 - 2);
+end;
+
+begin
+end.

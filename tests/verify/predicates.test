@@ -1,0 +1,182 @@
+; A function in a contract stands for the expression it is; old() in an invariant.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: not %p3-project verify %t/bad.pas > %t/bad.txt
+; RUN: FileCheck %s --check-prefix=BAD < %t/bad.txt
+; RUN: not %p3-project --mode=objfpc %t/errors.pas -o %t/errors 2> %t/errors.txt
+; RUN: FileCheck %s --check-prefix=ERR < %t/errors.txt
+; RUN: %p3 --mode=iso %t/iso.pas -o %t/iso && %t/iso | FileCheck %s --check-prefix=ISO
+; RUN: %p3-project --mode=objfpc --fcontracts %t/broken.pas -o %t/broken
+; RUN: not %t/broken 2> %t/broken.txt
+; RUN: FileCheck %s --check-prefix=BROKEN < %t/broken.txt
+
+; GOOD: 4 proved, 0 failed, 0 unknown
+
+; BAD-DAG: unknown  A: a call of 'Two' in a contract (not a function that is one expression) (line 16)
+; BAD-DAG: unknown  B: a call of 'Rec' in a contract (not a function that is one expression) (line 7)
+; BAD-DAG: unknown  C: a call of 'Req' in a contract (not a function that is one expression) (line 18)
+; BAD-DAG: 12:16: failed   D: overflow in '+'
+; BAD-DAG: 20:41: failed   E: value out of range
+; BAD-DAG: 21:86: failed   F: overflow in '+'
+; BAD-DAG: 12:16: failed   H: overflow in '+'
+; BAD-DAG: 26:35: failed   K: overflow in '+'
+; BAD-DAG: 28:32: failed   L: index out of range
+; BAD-DAG: failed   M: the invariant may not be kept by the loop
+
+; ERR: :4:15: error: 'old' cannot use the result: there is none yet
+; ERR: :10:19: error: 'old' cannot use the local variable 'I': it has no value yet when the routine begins
+; ERR: :11:19: error: 'old' cannot use the result: there is none yet
+; ERR: :17:15: error: use of undeclared identifier 'old'
+; ERR: :23:20: error: 'old' in an 'invariant' needs a routine that is not async and not an iterator
+; ERR: :26:21: error: 'forall' expects integer bounds, not 'char'
+; ERR: :27:24: error: 'forall' expects a Boolean, not 'integer'
+; ERR-NOT: error:
+
+; ISO: 1
+; BROKEN: Loop invariant failed
+
+;--- good.pas
+program good;
+type
+  TTab = record L: array[0..3] of SmallInt; T: array[0..1] of array[0..2] of Byte; end;
+var
+  T: TTab; I, N, Total: Integer; S: array[0..2] of AnsiString;
+
+function Small(X: Integer): Boolean;
+begin
+  Small := (X >= -5) and (X <= 7);
+end;
+
+function Valid(const T: TTab; Max: Integer): Boolean;
+begin
+  Valid := (forall i in 0..3: (T.L[i] >= 0) implies (T.L[i] * 2 <= Max)) and
+           (forall i in 0..1: forall j in 0..2: T.T[i][j] < 4);
+end;
+
+procedure Work(var T: TTab; K: Integer);
+  requires Valid(T, 14);
+  requires (K >= 0) and (K <= 3);
+  modifies nothing;
+  ensures Valid(T, 14);
+  ensures Small(T.L[K]);
+begin
+  T.L[K] := 7;
+end;
+
+procedure Count(var X: Integer; By: Integer);
+  requires (By >= 0) and (By <= 100) and (X >= 0) and (X <= 100);
+  modifies Total;
+  ensures X = old(X) + By;
+var J: Integer;
+begin
+  for J := 1 to By do
+  begin
+    invariant X = old(X) + J - 1;
+    invariant Total = old(Total);
+    X := X + 1;
+  end;
+  J := 0;
+  while J < By do
+  begin
+    invariant (J >= 0) and (J <= By);
+    invariant X = old(X + By);
+    decreases By - J;
+    J := J + 1;
+  end;
+end;
+
+begin
+end.
+
+;--- bad.pas
+program u;
+type TA = array[0..3] of Integer;
+var G: Integer;
+function Two(X: Integer): Integer;
+begin Two := X; Two := X + 1; end;
+function Rec(X: Integer): Boolean;
+begin Rec := (X = 0) or Rec(X - 1); end;
+function Req(X: Integer): Boolean;
+  requires X > 0;
+begin Req := X > 1; end;
+function Big(X: Integer): Boolean;
+begin Big := X + 1 > X; end;
+function Glob(X: Integer): Boolean; forward;
+function Bytes(X: Byte): Boolean;
+begin Bytes := X < 200; end;
+procedure A(X: Integer); requires Two(X) > 1; begin end;
+procedure B(X: Integer); requires Rec(X); begin end;
+procedure C(X: Integer); requires Req(X); begin end;
+procedure D(X: Integer); requires Big(X); begin end;
+procedure E(X: Integer); requires Bytes(X); begin end;
+procedure F(X: Integer); requires Glob(X); modifies G; ensures Glob(X); begin G := G + 1; end;
+procedure H(const T: TA); requires forall i in 0..3: Big(T[i]); begin end;
+function Glob(X: Integer): Boolean;
+begin Glob := X < G; end;
+function K(const T: TA): Boolean;
+begin K := forall i in 0..3: T[i] + 1 > T[i]; end;
+function L(const T: TA): Boolean;
+begin L := forall i in 0..4: T[i] > 0; end;
+procedure M(var X: Integer);
+  requires (X >= 0) and (X < 100);
+begin
+  while X < 200 do
+  begin
+    invariant X = old(X);
+    X := X + 1;
+  end;
+end;
+begin end.
+
+;--- errors.pas
+program e1;
+var G: Integer;
+function F(X: Integer): Integer;
+  ensures old(Result) = 1;
+var I: Integer;
+begin
+  Result := 0;
+  for I := 1 to X do
+  begin
+    invariant old(I) = 1;
+    invariant old(Result) = 0;
+    invariant forall k in 1..old(X): k <= old(k) + I;
+    invariant old(X) = X;
+    Result := Result + 1;
+  end;
+  while X > 0 do begin
+    decreases old(X);
+    X := X - 1;
+  end;
+end;
+begin
+  while G < 3 do begin
+    invariant G >= old(G);
+    G := G + 1;
+  end;
+  if forall k in 1..'a': k > 1 then;
+  if forall k in 1..2: k + 1 then;
+end.
+
+;--- iso.pas
+program iso(output);
+var forall, implies: integer;
+begin forall := 1; implies := forall; writeln(implies) end.
+
+;--- broken.pas
+program broken;
+procedure Up(var X: Integer);
+var I: Integer;
+begin
+  for I := 1 to 3 do
+  begin
+    invariant X = old(X) + I - 1;
+    if I < 2 then X := X + 1;
+  end;
+end;
+var N: Integer;
+begin
+  N := 5;
+  Up(N);
+end.

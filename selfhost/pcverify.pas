@@ -12,7 +12,7 @@ unit pcverify;
 
 interface
 
-uses pcutil, pcast, pctypes, pclex, pcdiag;
+uses pcutil, pcast, pctypes, pclex, pcdiag, pclayout;
 
 { Appends the scripts of the routines of the program or unit root, in source
   order. overflowDefault: what holds where no directive says otherwise. }
@@ -20,6 +20,9 @@ procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
                      overflowDefault, checksOnly: boolean);
 
 implementation
+
+const
+  maxInner = 3;
 
 type
   { the values of an ordinal type; sort 0 for a type not encoded }
@@ -38,6 +41,10 @@ type
     isStatic, isDyn, isString: boolean;
     lo, hi: int64;
     capacity: int64;        { a string's }
+    { of an array of (static) arrays: the bounds of the inner dimensions; elem
+      is the element of the innermost }
+    innerCount: longint;
+    innerLo, innerHi: array[0..maxInner - 1] of int64;
   end;
   PVerVar = ^TVerVar;
   TVerVar = record
@@ -64,6 +71,10 @@ type
     term, len: string;      { len: of an open or dynamic one }
     decl: PDecl;
     index: longint;         { its variable, or -1: a callee's parameter }
+    { of a row of an array of arrays: where it is in the variable }
+    pathCount: longint;
+    path: array[0..maxInner] of string;
+    isShared: boolean;      { it is, or is in, a dynamic array }
   end;
   { a forall around what is being encoded }
   PQuant = ^TQuant;
@@ -150,6 +161,7 @@ var
   recording: TPtrList;       { of the loops (PNode) being encoded }
   loops: TPtrList;           { of PLoop }
   noEnd: string;             { why the routine may not end }
+  expanding: TPtrList;       { of PDecl: the functions being expanded }
 
 function expr(e: PNode): string; forward;
 procedure stmt(s: PNode); forward;
@@ -157,6 +169,9 @@ function target(e: PNode): longint; forward;
 function flow: PFlow; forward;
 function boundTerm(const list: TPtrList; d: PDecl;
                    var term: string): boolean; forward;
+function boundFieldTerm(d, f: PDecl; var term: string): boolean; forward;
+function field(e: PNode): longint; forward;
+function recordName(base: PNode): PDecl; forward;
 procedure bind(var list: TPtrList; d: PDecl; const term: string); forward;
 
 function locLine(loc: TLoc): longint;
@@ -311,11 +326,179 @@ begin
   end;
 end;
 
+{ The number that the term is, if it is a plain numeral (at most 18 digits). }
+function numeral(const t: string; var n: int64): boolean;
+var
+  i: longint;
+begin
+  numeral := false;
+  if (t = '') or (length(t) > 18) then
+    exit;
+  for i := 1 to length(t) do
+    if (t[i] < '0') or (t[i] > '9') then
+      exit;
+  n := 0;
+  for i := 1 to length(t) do
+    n := n * 10 + (ord(t[i]) - 48);
+  numeral := true;
+end;
+
+{ Where the term of t that starts at i ends (the character after it). }
+function termEnd(const t: string; i: longint): longint;
+var
+  depth: longint;
+begin
+  depth := 0;
+  while i <= length(t) do
+  begin
+    if t[i] = '(' then
+      depth := depth + 1
+    else if t[i] = ')' then
+    begin
+      depth := depth - 1;
+      if depth < 0 then
+        exit(i);
+      if depth = 0 then
+        exit(i + 1);
+    end
+    else if (t[i] = ' ') and (depth = 0) then
+      exit(i);
+    i := i + 1;
+  end;
+  termEnd := i;
+end;
+
+{ The operands of t, "(op a)" or "(op a b)" with a one-character op. }
+function operands(const t: string; var op: char; var a, b: string): boolean;
+var
+  e, f: longint;
+begin
+  operands := false;
+  if length(t) < 5 then
+    exit;
+  if (t[1] <> '(') or (t[3] <> ' ') then
+    exit;
+  op := t[2];
+  e := termEnd(t, 4);
+  a := copy(t, 4, e - 4);
+  b := '';
+  if e <= length(t) then
+    if t[e] = ' ' then
+    begin
+      f := termEnd(t, e + 1);
+      b := copy(t, e + 1, f - e - 1);
+      e := f;
+    end;
+  if e = length(t) then
+    operands := t[e] = ')';
+end;
+
+{ The number that t is, if it is made of numerals with + - * (and every step
+  is small: none can overflow here). }
+function constantTerm(const t: string; var n: int64): boolean;
+const
+  big = int64(1) shl 61;
+  half = int64(1) shl 30;
+var
+  op: char;
+  a, b: string;
+  x, y: int64;
+begin
+  constantTerm := false;
+  if numeral(t, n) then
+    exit(n < big);
+  if not operands(t, op, a, b) then
+    exit;
+  if (op <> '+') and (op <> '-') and (op <> '*') then
+    exit;
+  if not constantTerm(a, x) then
+    exit;
+  if b = '' then
+  begin
+    n := -x;
+    exit(op = '-');
+  end;
+  if not constantTerm(b, y) then
+    exit;
+  if op = '*' then
+  begin
+    if (x <= -half) or (x >= half) or (y <= -half) or (y >= half) then
+      exit;
+    n := x * y;
+  end
+  else if op = '+' then
+    n := x + y
+  else
+    n := x - y;
+  constantTerm := (n > -big) and (n < big);
+end;
+
+{ t, as a numeral if it is a constant: `Size - 1` is as good as its value. }
+function folded(const t: string): string;
+var
+  n: int64;
+begin
+  if constantTerm(t, n) then
+    folded := num(n)
+  else
+    folded := t;
+end;
+
+{ Is t a multiple of s, as it is written? }
+function multipleOf(const t: string; s: int64): boolean;
+var
+  n: int64;
+  op: char;
+  a, b: string;
+begin
+  multipleOf := false;
+  if s = 1 then
+    exit(true);
+  if constantTerm(t, n) then
+    exit(n mod s = 0);
+  if not operands(t, op, a, b) then
+    exit;
+  if b = '' then
+    exit;
+  if op = '*' then
+    exit(multipleOf(a, s) or multipleOf(b, s));
+  multipleOf := ((op = '+') or (op = '-')) and multipleOf(a, s) and
+                multipleOf(b, s);
+end;
+
+{ t / s, for a t that is a multiple of s. }
+function quotient(const t: string; s: int64): string;
+var
+  n: int64;
+  op: char;
+  a, b: string;
+begin
+  if s = 1 then
+    exit(folded(t));
+  if constantTerm(t, n) then
+    exit(num(n div s));
+  if operands(t, op, a, b) then
+    if op = '*' then
+    begin
+      if constantTerm(a, n) then
+        if n = s then
+          exit(b);
+      if constantTerm(b, n) then
+        if n = s then
+          exit(a);
+    end;
+  quotient := app('div', t, num(s));
+end;
+
 { x's two's complement wrap into v's type. }
 function wrap(const x: string; const v: TValues): string;
 var
   size, half: string;
+  n: int64;
 begin
+  if constantTerm(x, n) then
+    if (n >= v.minValue) and (v.maxUnsigned or (n <= v.maxValue)) then
+      exit(num(n));
   case v.bits of
     8: begin size := '256'; half := '128'; end;
     16: begin size := '65536'; half := '32768'; end;
@@ -332,8 +515,11 @@ begin
     wrap := app('-', app('mod', app('+', x, half), size), half);
 end;
 
+{ (an array of arrays: 10 more for each inner dimension) }
 function sortName(sort: longint): string;
 begin
+  if sort > 10 then
+    exit('(Array Int ' + sortName(sort - 10) + ')');
   case sort of
     sortInt: sortName := 'Int';
     sortBool: sortName := 'Bool';
@@ -492,23 +678,6 @@ begin
       isDigits := false;
 end;
 
-{ The number that the term is, if it is a plain numeral (at most 18 digits). }
-function numeral(const t: string; var n: int64): boolean;
-var
-  i: longint;
-begin
-  numeral := false;
-  if (t = '') or (length(t) > 18) then
-    exit;
-  for i := 1 to length(t) do
-    if (t[i] < '0') or (t[i] > '9') then
-      exit;
-  n := 0;
-  for i := 1 to length(t) do
-    n := n * 10 + (ord(t[i]) - 48);
-  numeral := true;
-end;
-
 { 2^k, for k up to 64, as a term. }
 function pow2(k: longint): string;
 begin
@@ -648,8 +817,11 @@ function arrayOf(t: PType; var a: TArrayInfo): boolean;
 var
   index: TValues;
   elem: PType;
+  row: TArrayInfo;
+  i: longint;
 begin
   arrayOf := false;
+  a.innerCount := 0;
   a.isStatic := false;
   a.isDyn := false;
   a.isString := false;
@@ -689,15 +861,66 @@ begin
     a.elem := range(0, 255)
   else
     a.elem := valuesOf(elem);
+  if not a.isString and (a.elem.sort = 0) then
+    if arrayOf(elem, row) then
+      if row.isStatic and (row.innerCount < maxInner) then
+      begin
+        a.elem := row.elem;
+        a.innerCount := row.innerCount + 1;
+        a.innerLo[0] := row.lo;
+        a.innerHi[0] := row.hi;
+        for i := 0 to row.innerCount - 1 do
+        begin
+          a.innerLo[i + 1] := row.innerLo[i];
+          a.innerHi[i + 1] := row.innerHi[i];
+        end;
+      end;
   arrayOf := (a.elem.sort <> 0) and (a.elem.sort <> sortFP64);
 end;
 
 function arraySort(const a: TArrayInfo): longint;
 begin
   if a.elem.sort = sortInt then
-    arraySort := sortIntArray
+    arraySort := sortIntArray + 10 * a.innerCount
   else
-    arraySort := sortBoolArray;
+    arraySort := sortBoolArray + 10 * a.innerCount;
+end;
+
+{ The array that an element of a is. }
+procedure toRow(var a: TArrayInfo);
+var
+  i: longint;
+begin
+  a.isStatic := true;
+  a.isDyn := false;
+  a.lo := a.innerLo[0];
+  a.hi := a.innerHi[0];
+  a.innerCount := a.innerCount - 1;
+  for i := 0 to a.innerCount - 1 do
+  begin
+    a.innerLo[i] := a.innerLo[i + 1];
+    a.innerHi[i] := a.innerHi[i + 1];
+  end;
+end;
+
+function sameInner(const a, b: TArrayInfo): boolean;
+var
+  i: longint;
+begin
+  sameInner := a.innerCount = b.innerCount;
+  if a.innerCount = b.innerCount then
+    for i := 0 to a.innerCount - 1 do
+      if (a.innerLo[i] <> b.innerLo[i]) or (a.innerHi[i] <> b.innerHi[i]) then
+        sameInner := false;
+end;
+
+{ A static array, as a record's field can be one. }
+function fieldArray(t: PType; var a: TArrayInfo): boolean;
+begin
+  fieldArray := false;
+  if valuesOf(t).sort = 0 then
+    if arrayOf(t, a) then
+      fieldArray := a.isStatic;
 end;
 
 { A record whose fields can be taken one by one: not a union, not one with
@@ -833,15 +1056,22 @@ begin
   listFree(seen);
 end;
 
-{ Are all its fields numbers, Booleans...: may it be copied as they are? }
+{ Are all its fields numbers, Booleans... or static arrays of them: may it be
+  copied as they are? }
 function plain(t: PType): boolean;
 var
   i: longint;
+  f: PType;
+  a: TArrayInfo;
 begin
   plain := true;
   for i := 0 to t^.allFields.count - 1 do
-    if valuesOf(PDecl(listGet(t^.allFields, i))^.fieldType).sort = 0 then
-      plain := false;
+  begin
+    f := PDecl(listGet(t^.allFields, i))^.fieldType;
+    if valuesOf(f).sort = 0 then
+      if not fieldArray(f, a) then
+        plain := false;
+  end;
 end;
 
 function newVar(d: PDecl; const v: TValues; const c: string): PVerVar;
@@ -946,6 +1176,7 @@ var
   c: string;
   w: PVerVar;
   isLocal: boolean;
+  info: TArrayInfo;
 begin
   for i := 0 to records.count - 1 do
     if PRecordVars(listGet(records, i))^.decl = d then
@@ -997,6 +1228,19 @@ begin
       v := range(0, 1048576)
     else
       v := valuesOf(f^.fieldType);
+    if fieldArray(f^.fieldType, info) then
+    begin
+      v.sort := arraySort(info);
+      c := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name), v.sort);
+      listAdd(r^.indices, newStr(intToStr(vars.count)));
+      w := newVar(d, v, c);
+      w^.isArray := true;
+      w^.info := info;
+      w^.field := f;
+      w^.part := 2 + i;
+      listAdd(vars, w);
+      continue;
+    end;
     if v.sort = 0 then
     begin
       listAdd(r^.indices, newStr('-1'));
@@ -1257,11 +1501,18 @@ begin
   setCurrent(i, c);
 end;
 
+{ Is what is being encoded computed when the program runs? Not in the forall
+  of a clause, except in a function that the clause calls. }
+function runs: boolean;
+begin
+  runs := (quantified.count = 0) or not inClause or (expanding.count > 0);
+end;
+
 { An arithmetic result in v's type: checked, or wrapped. }
 function result_(const term: string; const v: TValues; const message: string;
                  loc: TLoc): string;
 begin
-  if quantified.count > 0 then { (never run: the numbers of mathematics) }
+  if not runs then { (the numbers of mathematics) }
     exit(term);
   if not overflowChecks(loc) then
     result_ := wrap(term, v)
@@ -1284,54 +1535,6 @@ begin
       known := true;
   if not known then
     listAdd(paramsRead, newStr(intToStr(i)));
-end;
-
-{ e, the name of a whole array, as terms; false (reported) otherwise. }
-function arrayTerm(e: PNode; var t: TArrayTerm): boolean;
-var
-  d: PDecl;
-  i, k: longint;
-  term: string;
-begin
-  arrayTerm := false;
-  while e^.kind = nkParen do
-    e := e^.inner;
-  d := nil;
-  if e^.kind = nkNameRef then
-    d := e^.refDecl;
-  t.index := -1;
-  t.len := '';
-  if (d = nil) or (d^.kind <> dkVar) or (e^.refWith <> nil) or
-     not arrayOf(d^.varType, t.info) or
-     ((e^.convOp <> nil) and not e^.convSuspended) then
-  begin
-    unsupported('this array', e^.b);
-    exit;
-  end;
-  t.decl := d;
-  if boundTerm(bound, d, term) then
-  begin
-    t.term := term;
-    if boundTerm(boundLength, d, term) then
-      t.len := term;
-    exit(true);
-  end;
-  i := variable(d, e^.b);
-  if i < 0 then
-    exit;
-  t.index := i;
-  t.term := current(i);
-  k := varAt(i)^.lengthVar;
-  if k >= 0 then
-    t.len := current(k);
-  if inEnsuresClause and not inOld and (d^.owner = cur) and
-     (d^.varKind = vkValueParam) then
-  begin
-    readParam(i);
-    if k >= 0 then
-      readParam(k);
-  end;
-  arrayTerm := true;
 end;
 
 { The index of an element of t, checked. }
@@ -1363,6 +1566,114 @@ begin
   element := k;
 end;
 
+{ array_ with value at t.path[from..] of it. }
+function put(const array_: string; const t: TArrayTerm; from: longint;
+             const value: string): string;
+begin
+  if from = t.pathCount then
+    put := value
+  else
+    put := '(store ' + array_ + ' ' + t.path[from] + ' ' +
+           put(app('select', array_, t.path[from]), t, from + 1, value) + ')';
+end;
+
+{ e, a whole array (a variable, a record's field, a row of an array of
+  arrays), as terms; false (reported) otherwise. }
+function arrayTerm(e: PNode; var t: TArrayTerm): boolean;
+var
+  d: PDecl;
+  i, k: longint;
+  term: string;
+  ok: boolean;
+begin
+  arrayTerm := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  { a[i] of an array of arrays: a row }
+  if (e^.kind = nkIndex) and (e^.idxProp = nil) and
+     ((e^.convOp = nil) or e^.convSuspended) then
+  begin
+    if not arrayTerm(e^.base, t) then
+      exit;
+    if t.info.innerCount = 0 then
+    begin
+      unsupported('this array', e^.b);
+      exit;
+    end;
+    term := element(t, e^.index, e^.index^.b);
+    if failed then
+      exit;
+    t.term := app('select', t.term, term);
+    t.len := '';
+    t.path[t.pathCount] := term;
+    t.pathCount := t.pathCount + 1;
+    toRow(t.info);
+    exit(true);
+  end;
+  t.index := -1;
+  t.len := '';
+  t.pathCount := 0;
+  t.isShared := false;
+  if e^.kind = nkField then { r.f }
+  begin
+    d := recordName(e^.base);
+    ok := (d <> nil) and (e^.fieldDecl <> nil) and
+          ((e^.convOp = nil) or e^.convSuspended);
+    if ok then
+      ok := fieldArray(e^.fieldDecl^.fieldType, t.info);
+    if not ok then
+    begin
+      unsupported('this array', e^.b);
+      exit;
+    end;
+    t.decl := d;
+    if boundFieldTerm(d, e^.fieldDecl, term) then
+    begin
+      t.term := term;
+      exit(true);
+    end;
+    i := field(e);
+  end
+  else
+  begin
+    d := nil;
+    if e^.kind = nkNameRef then
+      d := e^.refDecl;
+    if (d = nil) or (d^.kind <> dkVar) or (e^.refWith <> nil) or
+       not arrayOf(d^.varType, t.info) or
+       ((e^.convOp <> nil) and not e^.convSuspended) then
+    begin
+      unsupported('this array', e^.b);
+      exit;
+    end;
+    t.decl := d;
+    t.isShared := t.info.isDyn;
+    if boundTerm(bound, d, term) then
+    begin
+      t.term := term;
+      if boundTerm(boundLength, d, term) then
+        t.len := term;
+      exit(true);
+    end;
+    i := variable(d, e^.b);
+  end;
+  if i < 0 then
+    exit;
+  t.index := i;
+  t.term := current(i);
+  k := varAt(i)^.lengthVar;
+  if k >= 0 then
+    t.len := current(k);
+  if inEnsuresClause and not inOld and (d^.owner = cur) and
+     (d^.varKind = vkValueParam) then
+  begin
+    readParam(i);
+    if k >= 0 then
+      readParam(k);
+  end;
+  arrayTerm := true;
+end;
+
 function select_(e: PNode): string;
 var
   t: TArrayTerm;
@@ -1380,12 +1691,20 @@ begin
   k := element(t, e^.index, e^.index^.b);
   if failed then
     exit;
+  if t.info.innerCount > 0 then { (a row, where a number is wanted) }
+  begin
+    unsupported('this array', e^.b);
+    exit;
+  end;
   sel := app('select', t.term, k);
   { an element holds a value of its type (a local array's may not yet) }
   isLocal := (t.decl^.owner = cur) and not isParamDecl(t.decl);
   if (t.info.elem.sort = sortInt) and ((t.info.elem.bits <> 0) or not isLocal) and
-     (quantified.count = 0) and (path <> 'false') then
-    assume(implies(path, within(sel, t.info.elem)));
+     (path <> 'false') then
+    if quantified.count = 0 then
+      assume(implies(path, within(sel, t.info.elem)))
+    else if runs then { (for the checks that follow, for this index) }
+      path := both(path, within(sel, t.info.elem));
   select_ := sel;
 end;
 
@@ -1402,6 +1721,13 @@ begin
   hi := expr(PNode(listGet(e^.args, 2)));
   if failed then
     exit;
+  if runs then { (its bounds are Integers) }
+  begin
+    lo := convert(lo, valuesOf(PNode(listGet(e^.args, 1))^.typ),
+                  valuesOf(d^.varType), PNode(listGet(e^.args, 1))^.b);
+    hi := convert(hi, valuesOf(PNode(listGet(e^.args, 2))^.typ),
+                  valuesOf(d^.varType), PNode(listGet(e^.args, 2))^.b);
+  end;
   base := nameStr(d^.ident.name);
   name := nextName(base);
   range_ := app('and', app('<=', lo, name), app('<=', name, hi));
@@ -1437,7 +1763,7 @@ begin
   end;
   if not arrayTerm(x^.base, t) then
     exit;
-  if t.info.isDyn then { (another variable may be the same array) }
+  if t.isShared then { (another variable may be the same array) }
   begin
     unsupported('writing an element of a dynamic array', x^.b);
     exit;
@@ -1452,7 +1778,9 @@ begin
   end;
   mayModify(varAt(t.index)^.decl, x^.b);
   value := convert(v, valuesOf(s^.value^.typ), t.info.elem, s^.value^.b);
-  assign(t.index, '(store ' + current(t.index) + ' ' + k + ' ' + value + ')');
+  t.path[t.pathCount] := k;
+  t.pathCount := t.pathCount + 1;
+  assign(t.index, put(current(t.index), t, 0, value));
 end;
 
 { e as a string of at most capacity characters: a variable, a literal or a
@@ -1471,7 +1799,10 @@ begin
   t.info.isDyn := false;
   t.info.isStatic := false;
   t.info.elem := range(0, 255);
+  t.info.innerCount := 0;
   t.index := -1;
+  t.pathCount := 0;
+  t.isShared := false;
   if (inner^.kind = nkStringLit) and (inner^.strWide = 0) then
   begin
     n := inner^.strValue^.len;
@@ -1991,6 +2322,8 @@ begin
   else if not arrayTerm(s^.value, source) then
     exit;
   if (dest.index < 0) or (source.info.isDyn <> dest.info.isDyn) or
+     (dest.isShared and not dest.info.isDyn) or
+     not sameInner(source.info, dest.info) or
      (source.info.isString <> dest.info.isString) or
      (source.info.isStatic <> dest.info.isStatic) or
      (arraySort(source.info) <> arraySort(dest.info)) or
@@ -2001,7 +2334,7 @@ begin
     exit;
   end;
   mayModify(varAt(dest.index)^.decl, s^.target^.b);
-  assign(dest.index, source.term);
+  assign(dest.index, put(current(dest.index), dest, 0, source.term));
   k := varAt(dest.index)^.lengthVar;
   if k >= 0 then
     assign(k, source.len);
@@ -2219,6 +2552,12 @@ begin
     exit;
   if (lv.sort = sortFP64) or (rv.sort = sortFP64) or (op = boRealDiv) then
     exit(realBinary(e, l, lv, r, rv));
+  if (op in [boAnd, boOr, boXor, boShl, boShr]) or
+     unsignedWithSigned(lv, l, rv, r) then { (a mask such as Size - 1) }
+  begin
+    l := folded(l);
+    r := folded(r);
+  end;
   if not (op in [boShl, boShr]) and unsignedWithSigned(lv, l, rv, r) then
   begin
     unsupported('''' + opSpelling(op) + ''' of a QWord and a signed number',
@@ -2440,6 +2779,195 @@ begin
   end;
 end;
 
+{ Can the array arg be given to parameter p (of type pa)? An open array takes
+  another array as 0..length-1; a static one the same type; a var string one of
+  its capacity. (A dynamic array can only be read through an open one.) }
+function fits(const pa: TArrayInfo; const arg: TArrayTerm; p: PDecl): boolean;
+begin
+  fits := false;
+  if (arg.pathCount > 0) and (p^.varKind = vkVarParam) then
+    exit; { (a row, by reference) }
+  if (arraySort(pa) <> arraySort(arg.info)) or
+     (pa.isString <> arg.info.isString) or not sameInner(pa, arg.info) then
+    exit;
+  if pa.isString then
+    fits := (p^.varKind <> vkVarParam) or (pa.capacity = arg.info.capacity)
+  else if pa.isStatic then
+    fits := arg.info.isStatic and (arg.info.lo = pa.lo) and
+            (arg.info.hi = pa.hi)
+  else
+    fits := (not arg.info.isStatic or (arg.info.lo = 0)) and
+            (not arg.info.isDyn or (p^.varKind = vkConstParam));
+end;
+
+{ A call in a contract: of a function whose body is one expression, which
+  stands there as if it were written out. }
+function expand(f: PDecl; const name: string; const args: TPtrList;
+                loc: TLoc): string;
+var
+  value, st, a: PNode;
+  target_, pv: TValues;
+  i, j, n: longint;
+  p, d, fd: PDecl;
+  terms, lengths, fieldTerms: TPtrList;
+  rec: PRecordVars;
+  pa: TArrayInfo;
+  arg: TArrayTerm;
+  v, term: string;
+  ok: boolean;
+
+  procedure no;
+  begin
+    unsupported('a call of ''' + name +
+                ''' in a contract (not a function that is one expression)', loc);
+  end;
+
+  procedure swap(var x, y: TPtrList);
+  var
+    z: TPtrList;
+  begin
+    z := x;
+    x := y;
+    y := z;
+  end;
+
+begin
+  expand := '0';
+  ok := f^.isFunction and (f^.ownerClass = nil) and
+        not identValid(f^.methodClassName) and (f^.asyncType = nil) and
+        (f^.iterType = nil) and not f^.isVarArgs and not f^.isExternal and
+        (f^.body <> nil) and (args.count = f^.params.count) and
+        (countIn(expanding, f) = 0);
+  if ok then
+    ok := f^.body^.decls.count = 0;
+  for i := 0 to f^.contracts.count - 1 do { (a requires: it could fail) }
+    if not PContract(listGet(f^.contracts, i))^.isEnsures and
+       not PContract(listGet(f^.contracts, i))^.isModifies then
+      ok := false;
+  value := nil;
+  if ok then
+    for i := 0 to f^.body^.body^.stmts.count - 1 do
+    begin
+      st := PNode(listGet(f^.body^.body^.stmts, i));
+      if st^.kind = nkEmpty then
+        continue;
+      if (value <> nil) or (st^.kind <> nkAssign) then
+        ok := false
+      else if (st^.target^.kind <> nkNameRef) or
+              (st^.target^.refDecl <> f^.resultVar) then
+        ok := false
+      else
+        value := st^.value;
+    end;
+  if ok then
+    ok := value <> nil;
+  target_ := valuesOf(f^.resultType);
+  if not ok or (target_.sort = 0) then
+  begin
+    no;
+    exit;
+  end;
+
+  listInit(terms);
+  listInit(lengths);
+  listInit(fieldTerms);
+  for n := 0 to args.count - 1 do
+  begin
+    p := PDecl(listGet(f^.params, n));
+    a := PNode(listGet(args, n));
+    if (p^.varKind = vkVarParam) or p^.isConstRef then
+    begin
+      no;
+      exit;
+    end;
+    ok := false;
+    if isRecordOf(p^.varType) then
+      ok := plain(p^.varType);
+    if ok then
+    begin
+      d := recordName(a);
+      ok := d <> nil;
+      if ok then
+        ok := d^.varType = p^.varType;
+      if not ok then
+      begin
+        unsupported('this record argument', a^.b);
+        exit;
+      end;
+      for j := 0 to p^.varType^.allFields.count - 1 do
+      begin
+        fd := PDecl(listGet(p^.varType^.allFields, j));
+        if boundFieldTerm(d, fd, term) then
+        begin
+          bindField(fieldTerms, p, fd, term);
+          continue;
+        end;
+        rec := fields(d, a^.b);
+        if failed then
+          exit;
+        i := fieldIndex(rec, j);
+        if inEnsuresClause and not inOld and (d^.owner = cur) and
+           (d^.varKind = vkValueParam) then
+          readParam(i);
+        bindField(fieldTerms, p, fd, current(i));
+      end;
+      continue;
+    end;
+    pv := valuesOf(p^.varType);
+    ok := false;
+    if pv.sort = 0 then
+      ok := arrayOf(p^.varType, pa);
+    if ok then
+    begin
+      if pa.isString then
+      begin
+        if not stringValue(a, pa.capacity, arg) then
+          exit;
+      end
+      else if not arrayTerm(a, arg) then
+        exit;
+      if pa.isDyn then
+        ok := arg.info.isDyn and (arraySort(pa) = arraySort(arg.info)) and
+              sameInner(pa, arg.info)
+      else
+        ok := fits(pa, arg, p);
+      if not ok then
+      begin
+        unsupported('passing this array', a^.b);
+        exit;
+      end;
+      bind(terms, p, arg.term);
+      if not pa.isStatic then
+        if arg.info.isStatic then
+          bind(lengths, p, num(arg.info.hi + 1))
+        else
+          bind(lengths, p, arg.len);
+      continue;
+    end;
+    if pv.sort = 0 then
+    begin
+      unsupported('an argument of this type', a^.b);
+      exit;
+    end;
+    v := expr(a);
+    if failed then
+      exit;
+    bind(terms, p, convert(v, valuesOf(a^.typ), pv, a^.b));
+  end;
+  swap(bound, terms);
+  swap(boundLength, lengths);
+  swap(boundField, fieldTerms);
+  listAdd(expanding, f);
+  v := expr(value);
+  if not failed then
+    v := convert(v, valuesOf(value^.typ), target_, value^.b);
+  expanding.count := expanding.count - 1;
+  swap(bound, terms);
+  swap(boundLength, lengths);
+  swap(boundField, fieldTerms);
+  expand := v;
+end;
+
 { A call, replaced by the callee's contract: its requires must hold, what it
   may change gets some value, and its ensures hold. Its result, if it is a
   function. }
@@ -2454,7 +2982,7 @@ var
     byConst, byVar, indices: TPtrList;
   pa: TArrayInfo;
   arg: TArrayTerm;
-  isArray, fits, ok: boolean;
+  isArray, ok: boolean;
   rec: PRecordVars;
   va: PVarArg;
   c: PContract;
@@ -2466,10 +2994,7 @@ begin
     f := written^.canonical;
   name := nameStr(written^.ident.spelling);
   if inClause then
-  begin
-    unsupported('a call in a contract', loc);
-    exit;
-  end;
+    exit(expand(f, name, args, loc));
   if (f^.ownerClass <> nil) or identValid(f^.methodClassName) or
      (f^.asyncType <> nil) or (f^.iterType <> nil) or f^.isVarArgs or
      (args.count <> f^.params.count) or (args.count > 255) then
@@ -2548,21 +3073,7 @@ begin
       end
       else if not arrayTerm(a, arg) then
         exit;
-      { an open array takes another array as 0..length-1; a static one the
-        same type; a var string one of its capacity. (A dynamic array can
-        only be read through an open one.) }
-      fits := (arraySort(pa) = arraySort(arg.info)) and
-              (pa.isString = arg.info.isString);
-      if pa.isString then
-        fits := fits and ((p^.varKind <> vkVarParam) or
-                          (pa.capacity = arg.info.capacity))
-      else if pa.isStatic then
-        fits := fits and arg.info.isStatic and (arg.info.lo = pa.lo) and
-                (arg.info.hi = pa.hi)
-      else
-        fits := fits and (not arg.info.isStatic or (arg.info.lo = 0)) and
-                (not arg.info.isDyn or (p^.varKind = vkConstParam));
-      if not fits then
+      if not fits(pa, arg, p) then
       begin
         unsupported('passing this array', a^.b);
         exit;
@@ -2763,6 +3274,7 @@ var
   whole: TArrayTerm;
   r: TValues;
   bounded: boolean;
+  size: int64;
 begin
   callFunction := '0';
   d := e^.callDecl;
@@ -2773,6 +3285,23 @@ begin
   begin
     if d^.builtin = bkForAll then
       exit(forAll_(e));
+    if (d^.builtin = bkSizeOf) and (e^.args.count = 1) then { (not evaluated) }
+    begin
+      arg := PNode(listGet(e^.args, 0));
+      if constantSize(arg^.typ, size) then
+        exit(num(size));
+      if arg^.typ^.kind = tyOpenArray then
+        if constantSize(arg^.typ^.openElement, size) then
+          if arrayTerm(arg, whole) then
+            if not whole.info.isStatic then
+            begin
+              if size = 1 then
+                exit(whole.len);
+              exit(app('*', whole.len, num(size)));
+            end;
+      unsupported('''SizeOf'' of this', e^.b);
+      exit;
+    end;
     if (e^.args.count = 1) and (d^.builtin in [bkLength, bkLow, bkHigh]) then
     begin
       arg := PNode(listGet(e^.args, 0));
@@ -3038,6 +3567,332 @@ begin
   end;
 end;
 
+{ Where FillChar or Move starts: e, an array of numbers (its first element) or
+  an element of one. t, the array; start, the element; room, how many there are
+  from it on; size, of each in bytes. }
+function bytes(e: PNode; var t: TArrayTerm; var start, room: string;
+               var size: int64): boolean;
+var
+  array_, elem: PType;
+  info: TArrayInfo;
+  ok: boolean;
+begin
+  bytes := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  array_ := e^.typ;
+  if arrayOf(e^.typ, info) then
+  begin
+    if not arrayTerm(e, t) then
+      exit;
+    if t.info.isStatic then
+      start := loText(range(t.info.lo, t.info.hi))
+    else
+      start := '0';
+  end
+  else if (e^.kind = nkIndex) and (e^.idxProp = nil) then
+  begin
+    if not arrayTerm(e^.base, t) then
+      exit;
+    start := element(t, e^.index, e^.index^.b);
+    array_ := e^.base^.typ;
+  end
+  else
+    unsupported('the bytes of this', e^.b);
+  if failed then
+    exit;
+  elem := nil;
+  case array_^.kind of
+    tyArray:
+      if not array_^.isBitPackedArray then
+        elem := array_^.elementType;
+    tyOpenArray: elem := array_^.openElement;
+    tyDynArray: elem := array_^.dynElement;
+  else
+  end;
+  ok := (elem <> nil) and (t.info.innerCount = 0);
+  if ok then
+    ok := constantSize(elem, size);
+  if not ok then
+  begin
+    unsupported('the bytes of this', e^.b);
+    exit;
+  end;
+  if t.info.isStatic then
+    room := folded(app('-', app('+', hiText(range(t.info.lo, t.info.hi)), '1'),
+                       start))
+  else if start = '0' then
+    room := t.len
+  else
+    room := app('-', t.len, start);
+  bytes := true;
+end;
+
+{ The array of t with n elements from start on being with_ or, if that is
+  empty, those of from from fromStart on. A few are stores; else, it is a new
+  constant with a quantifier. }
+function overwrite(const t: TArrayTerm; const start, n, with_, from,
+                   fromStart: string): string;
+var
+  few, i: int64;
+  term, at, v, place, c, sel, in_, last: string;
+begin
+  if constantTerm(n, few) then
+    if few <= 16 then
+    begin
+      term := t.term;
+      i := 0;
+      while i < few do
+      begin
+        at := num(i);
+        if with_ = '' then
+          v := app('select', from, folded(app('+', fromStart, at)))
+        else
+          v := with_;
+        term := '(store ' + term + ' ' + folded(app('+', start, at)) + ' ' + v +
+                ')';
+        i := i + 1;
+      end;
+      exit(term);
+    end;
+  if fromStart = start then
+    place := 'pas_i'
+  else
+    place := app('+', app('-', 'pas_i', start), fromStart);
+  if with_ = '' then
+    v := app('select', from, place)
+  else
+    v := with_;
+  c := declare(baseName(t.index), arraySort(t.info));
+  sel := app('select', c, 'pas_i');
+  if start = '0' then
+    last := n
+  else
+    last := app('+', start, n);
+  in_ := app('and', app('<=', start, 'pas_i'), app('<', 'pas_i', last));
+  assume('(forall ((pas_i Int)) (! (= ' + sel + ' (ite ' + in_ + ' ' + v + ' ' +
+         app('select', t.term, 'pas_i') + ')) :pattern (' + sel + ')))');
+  overwrite := c;
+end;
+
+{ 0 as a value of v. }
+function zero(const v: TValues; at: TLoc): string;
+begin
+  zero := '0';
+  if v.sort = sortFP64 then
+    zero := fpLiteral(0)
+  else if v.sort = sortBool then
+    zero := 'false'
+  else if (v.minValue > 0) or (not v.maxUnsigned and (v.maxValue < 0)) then
+    unsupported('a FillChar with 0 of a type that does not hold it', at);
+end;
+
+function zeros(const a: TArrayInfo; at: TLoc): string;
+var
+  z: string;
+  i, sort: longint;
+begin
+  z := zero(a.elem, at);
+  sort := arraySort(a) - 10 * a.innerCount;
+  for i := 0 to a.innerCount do
+  begin
+    z := '((as const ' + sortName(sort) + ') ' + z + ')';
+    sort := sort + 10;
+  end;
+  zeros := z;
+end;
+
+{ FillChar(x, n, v). A whole variable of zeros, or n bytes of an array. }
+procedure fillChar_(s: PNode);
+var
+  x, sizeArg, withArg: PNode;
+  at: TLoc;
+  isRec, nested, ok: boolean;
+  a: TArrayInfo;
+  t: TArrayTerm;
+  d: PDecl;
+  rec: PRecordVars;
+  i, k: longint;
+  n, w, z, start, room, count, c: string;
+  size, num_: int64;
+begin
+  x := PNode(listGet(s^.args, 0));
+  while x^.kind = nkParen do
+    x := x^.inner;
+  sizeArg := PNode(listGet(s^.args, 1));
+  withArg := PNode(listGet(s^.args, 2));
+  at := x^.b;
+  if valuesOf(withArg^.typ).sort <> sortInt then
+  begin
+    unsupported('a FillChar with this value', at);
+    exit;
+  end;
+  isRec := isRecordOf(x^.typ);
+  nested := false;
+  if arrayOf(x^.typ, a) then
+    nested := a.innerCount > 0;
+  if isRec or nested or
+     ((x^.kind in [nkNameRef, nkField]) and (valuesOf(x^.typ).sort <> 0)) then
+  begin { all of it, with 0 }
+    i := -1;
+    d := nil;
+    rec := nil;
+    t.isShared := false;
+    if isRec then
+    begin
+      d := recordName(x);
+      if (d = nil) or not plain(x^.typ) then
+      begin
+        unsupported('a FillChar of this record', at);
+        exit;
+      end;
+      rec := fields(d, at);
+    end
+    else if nested then
+    begin
+      if not arrayTerm(x, t) then
+        exit;
+      i := t.index;
+    end
+    else
+      i := target(x);
+    if failed then
+      exit;
+    n := folded(expr(sizeArg));
+    w := folded(expr(withArg));
+    if failed then
+      exit;
+    ok := constantSize(x^.typ, size);
+    if ok then
+      ok := constantTerm(n, num_);
+    if ok then
+      ok := (num_ = size) and (w = '0') and not t.isShared and
+            (isRec or (i >= 0));
+    if not ok then
+    begin
+      unsupported('a FillChar of a part of this, or not with 0', at);
+      exit;
+    end;
+    if not isRec then
+    begin
+      if nested then
+        z := zeros(a, at)
+      else
+        z := zero(varAt(i)^.values, at);
+      if failed then
+        exit;
+      mayModify(varAt(i)^.decl, at);
+      if nested then
+        z := put(current(i), t, 0, z);
+      assign(i, z);
+      exit;
+    end;
+    mayModify(d, at);
+    for k := 0 to rec^.indices.count - 1 do
+    begin
+      i := fieldIndex(rec, k);
+      if varAt(i)^.isArray then
+        z := zeros(varAt(i)^.info, at)
+      else
+        z := zero(varAt(i)^.values, at);
+      if failed then
+        exit;
+      assign(i, z);
+    end;
+    exit;
+  end;
+
+  if not bytes(x, t, start, room, size) then
+    exit;
+  n := folded(expr(sizeArg));
+  w := folded(expr(withArg));
+  if failed then
+    exit;
+  if t.isShared or (t.index < 0) or t.info.isString then
+  begin
+    unsupported('a FillChar of this', at);
+    exit;
+  end;
+  if not multipleOf(n, size) then
+  begin
+    unsupported('a FillChar whose size is not a number of elements', sizeArg^.b);
+    exit;
+  end;
+  if w = '0' then
+    w := zero(t.info.elem, at)
+  else if (size = 1) and (t.info.elem.sort = sortInt) and
+          (t.info.elem.minValue = 0) and (t.info.elem.maxValue = 255) then
+  begin { (a byte of any value) }
+    ok := constantTerm(w, num_);
+    if ok then
+      ok := (num_ >= 0) and (num_ <= 255);
+    if not ok then
+      w := app('mod', w, '256');
+  end
+  else
+    unsupported('a FillChar of these elements, not with 0', at);
+  if failed then
+    exit;
+  count := quotient(n, size);
+  check(app('<=', count, room), 'FillChar writes past the end', s^.b);
+  mayModify(varAt(t.index)^.decl, at);
+  { (all of a static array: a constant one, which needs no quantifier) }
+  if t.info.isStatic and (count = room) and
+     (start = loText(range(t.info.lo, t.info.hi))) then
+    c := '((as const ' + sortName(arraySort(t.info)) + ') ' + w + ')'
+  else
+    c := overwrite(t, start, count, w, '', '');
+  assign(t.index, put(current(t.index), t, 0, c));
+end;
+
+{ Move(a, b, n): n bytes, between arrays of the same elements. (The source is
+  what it was before: the two may overlap.) }
+procedure moveBytes(s: PNode);
+var
+  source, dest: TArrayTerm;
+  sourceStart, sourceRoom, destStart, destRoom, n, count, c: string;
+  sourceSize, destSize: int64;
+  at: TLoc;
+begin
+  if not bytes(PNode(listGet(s^.args, 1)), dest, destStart, destRoom,
+               destSize) then
+    exit;
+  n := folded(expr(PNode(listGet(s^.args, 2))));
+  if failed then
+    exit;
+  if not bytes(PNode(listGet(s^.args, 0)), source, sourceStart, sourceRoom,
+               sourceSize) then
+    exit;
+  at := s^.b;
+  if dest.isShared or (dest.index < 0) or dest.info.isString or
+     source.info.isString then
+  begin
+    unsupported('a Move of this', at);
+    exit;
+  end;
+  if (sourceSize <> destSize) or
+     (source.info.elem.sort <> dest.info.elem.sort) or
+     (source.info.elem.minValue <> dest.info.elem.minValue) or
+     (source.info.elem.maxValue <> dest.info.elem.maxValue) or
+     (source.info.elem.maxUnsigned <> dest.info.elem.maxUnsigned) then
+  begin
+    unsupported('a Move between arrays of different elements', at);
+    exit;
+  end;
+  if not multipleOf(n, destSize) then
+  begin
+    unsupported('a Move whose size is not a number of elements',
+                PNode(listGet(s^.args, 2))^.b);
+    exit;
+  end;
+  count := quotient(n, destSize);
+  check(app('<=', count, sourceRoom), 'Move reads past the end', at);
+  check(app('<=', count, destRoom), 'Move writes past the end', at);
+  mayModify(varAt(dest.index)^.decl, at);
+  c := overwrite(dest, destStart, count, '', source.term, sourceStart);
+  assign(dest.index, put(current(dest.index), dest, 0, c));
+end;
+
 procedure callProcedure(s: PNode);
 var
   loop: PLoop;
@@ -3067,6 +3922,8 @@ begin
   if s^.args.count > 0 then
     arg := PNode(listGet(s^.args, 0));
   case d^.builtin of
+    bkFillChar: fillChar_(s);
+    bkMove: moveBytes(s);
     bkBreak, bkContinue:
       begin
         if loops.count = 0 then
@@ -3126,7 +3983,7 @@ begin
         was := current(i);
         by := '1';
         if s^.args.count > 1 then
-          by := expr(PNode(listGet(s^.args, 1)));
+          by := folded(expr(PNode(listGet(s^.args, 1))));
         if failed then
           exit;
         dest := varAt(i)^.values;
@@ -3750,10 +4607,10 @@ begin
         { (an object variable) }
       else if assignOwned(s) then
         { (an owned field) }
-      else if s^.target^.kind = nkIndex then
-        assignElement(s)
       else if arrayOf(s^.target^.typ, info) then
         assignArray(s)
+      else if s^.target^.kind = nkIndex then
+        assignElement(s)
       else if (s^.target^.typ <> nil) and (s^.target^.typ^.kind = tyRecord) then
         assignRecord(s)
       else
@@ -3887,6 +4744,7 @@ var
     listInit(oldBound);
     listInit(oldState);
     listInit(trusted);
+    listInit(expanding);
     listInit(paramsRead);
     quiet := false;
     inClause := false;

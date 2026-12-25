@@ -1486,6 +1486,9 @@ var
   argsFailed: boolean; { see orderArgs }
   inContract: boolean; { checking a requires or ensures clause }
   inOld: boolean; { checking the operand of old }
+  inInvariant: boolean; { checking an invariant }
+  clauseLoc: TLoc; { the clause being checked }
+  forAllVars: TPtrList; { of PDecl: the variables of the foralls being checked }
   inForAll: boolean; { checking a forall }
   oldValues: TPtrList;
   { the call checked for a value of type wantedType (checkValueFor) }
@@ -15417,6 +15420,7 @@ var
   i: longint;
   selfRef: PNode;
   w: PWithContext;
+  outerOldValues: TPtrList;
 begin
   if deferredBodies <> nil then { of a specialization being declared: later }
   begin
@@ -15516,6 +15520,7 @@ begin
       diagError(PContract(listGet(r^.contracts, 0))^.loc,
                 'contracts on iterators are not supported yet');
   end;
+  outerOldValues := oldValues;
   listInit(oldValues);
   { (before Result and the locals: a requires cannot use them, and an
     ensures only the former) }
@@ -15534,8 +15539,9 @@ begin
   end;
   checkContracts(r, true);
   cur := body;
-  r^.oldValues := oldValues;
   checkBlock(r^.body);
+  r^.oldValues := oldValues; { (of invariants too) }
+  oldValues := outerOldValues;
   if r^.parent = nil then
     checkBorrowFlow(r);
   if r^.isFunction and not r^.resultAssigned and (r^.resultType <> nil) and
@@ -15584,6 +15590,7 @@ begin
       continue;
     end;
     inContract := true;
+    clauseLoc := c^.loc;
     t := check(c^.cond);
     inContract := false;
     if c^.isModifies then

@@ -3383,6 +3383,45 @@ void CodeGenModule::initLoopMeasures(llvm::ArrayRef<Stmt *> Body){
 }
 
 
+/// forall i in Lo..Hi: P, in ordinary code: a loop that ends at the first i
+/// for which P is false. The bounds are Integers.
+llvm::Value *CodeGenModule::emitForAll(CallExpr *E){
+  auto Args = E->getArgs();
+  auto *V = llvm::cast<VarDecl>(
+      llvm::cast<NameRefExpr>(Args[0])->getDecl());
+  Type *T = V->getType();
+  llvm::Value *Bounds[2];
+  for (unsigned I = 0; I < 2; ++I) {
+    Expr *Bound = Args[I + 1];
+    llvm::Value *X = visitExpr(Bound);
+    emitRangeCheck(X, Bound->getType(), T, Bound->getBeginLoc());
+    Bounds[I] = toI64(convertOrdinal(X, Bound->getType(), T), T);
+  }
+  llvm::Value *Slot = createTemp(memType(T), "forall");
+  HandlerVars[V] = Slot;
+  auto *LoopBB = newBlock("forall.body");
+  auto *NextBB = newBlock("forall.next");
+  auto *EndBB = newBlock("forall.end");
+  llvm::BasicBlock *PreBB = B.GetInsertBlock();
+  B.CreateCondBr(B.CreateICmpSLE(Bounds[0], Bounds[1]), LoopBB, EndBB);
+  B.SetInsertPoint(LoopBB);
+  llvm::PHINode *I = B.CreatePHI(B.getInt64Ty(), 2, "forall.index");
+  I->addIncoming(Bounds[0], PreBB);
+  storeScalar(Slot, B.CreateTrunc(I, memType(T)), T);
+  llvm::Value *Holds = visitExpr(Args[3]);
+  llvm::BasicBlock *BodyEnd = B.GetInsertBlock();
+  B.CreateCondBr(Holds, NextBB, EndBB);
+  B.SetInsertPoint(NextBB);
+  I->addIncoming(B.CreateAdd(I, B.getInt64(1), "forall.inc"), NextBB);
+  B.CreateCondBr(B.CreateICmpEQ(I, Bounds[1], "forall.done"), EndBB, LoopBB);
+  B.SetInsertPoint(EndBB);
+  llvm::PHINode *Phi = B.CreatePHI(B.getInt1Ty(), 3, "forall.holds");
+  Phi->addIncoming(B.getTrue(), PreBB);
+  Phi->addIncoming(B.getFalse(), BodyEnd);
+  Phi->addIncoming(B.getTrue(), NextBB);
+  return Phi;
+}
+
 /// Whether E has a `forall`: its clause is for a verifier, not checked at
 /// run time (to take it for true would be wrong under `not`).
 static bool quantified(Expr *E) {
@@ -3445,12 +3484,9 @@ void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures){
 
 
 void CodeGenModule::emitOldValues(RoutineDecl *R){
-  bool Any = false;
-  for (const RoutineDecl::Contract &C : R->getContracts())
-    Any |= C.Ensures && contractsOn(C.Loc);
-  if (!Any)
-    return;
   for (Expr *E : R->getOldValues()) {
+    if (!contractsOn(llvm::cast<UnaryExpr>(E)->getClauseLoc()))
+      continue;
     Expr *Operand = llvm::cast<UnaryExpr>(E)->getOperand();
     llvm::Value *V = visitExpr(Operand);
     llvm::Value *Slot = createTemp(V->getType(), "old");

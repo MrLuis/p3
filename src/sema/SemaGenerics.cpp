@@ -2191,7 +2191,8 @@ void Checker::checkRoutineBody(RoutineDecl *R){
                            (R->isAsync() ? "async routines" : "iterators") +
                            " are not supported yet");
   }
-  OldValues.clear();
+  llvm::SmallVector<Expr *, 4> OuterOldValues;
+  std::swap(OuterOldValues, OldValues);
   checkContracts(R, /*Ensures=*/false);
   // objfpc: `Result` names the function result.
   if (R->hasResultName() && R->isFunction() && R->getResultVar())
@@ -2208,9 +2209,10 @@ void Checker::checkRoutineBody(RoutineDecl *R){
     checkContracts(R, /*Ensures=*/true);
     Cur = Body;
   }
-  R->setOldValues(Ctx.copyArray<Expr *>(OldValues));
 
   checkBlock(*R->getBody());
+  R->setOldValues(Ctx.copyArray<Expr *>(OldValues)); // (of invariants too)
+  std::swap(OuterOldValues, OldValues);
   if (!R->getParent())
     checkBorrowFlow(R);
 
@@ -2250,6 +2252,7 @@ void Checker::checkContracts(RoutineDecl *R, bool Ensures){
       continue;
     }
     InContract = true;
+    ClauseLoc = C.Loc;
     Type *T = check(C.Cond);
     InContract = false;
     if (C.Modifies) {
