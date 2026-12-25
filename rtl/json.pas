@@ -588,7 +588,7 @@ begin
     N := 4
   else
     Exit;
-  if I + N > Len then
+  if I > Len - N then
     Exit;
   B1 := Ord(S[2 + I]);
   case B of
@@ -614,7 +614,7 @@ begin
   while I < Len do
   begin
     { ASCII runs: 16 bytes at a time }
-    if (I + 16 <= Len) and
+    if (I <= Len - 16) and
        (VectorMask(VectorLoad(TBytes16, S, 1 + I) >= 128) = 0) then
     begin
       Inc(I, 16);
@@ -675,7 +675,7 @@ begin
   while I < N do
   begin
     { 16 bytes at a time, to the next one to escape }
-    if I + 16 <= N then
+    if I <= N - 16 then
     begin
       V := VectorLoad(TBytes16, S, 1 + I);
       M := VectorMask((V = Ord('"')) or (V = Ord('\')) or (V < 32));
@@ -776,7 +776,7 @@ function IsHex4(const S: string; I, Len: Integer): Boolean;
 var
   K: Integer;
 begin
-  Result := I + 4 <= Len;
+  Result := I <= Len - 4;
   if Result then
     for K := I to I + 3 do
       if not (S[1 + K] in ['0'..'9', 'a'..'f', 'A'..'F']) then
@@ -803,7 +803,11 @@ begin
   Create(Text, Options);
   if Start < 0 then
     Start := 0;
-  if Start + Len > Length(FText) then
+  if Start > Length(FText) then
+    Start := Length(FText);
+  if Len < 0 then
+    Len := 0;
+  if Len > Length(FText) - Start then
     Len := Length(FText) - Start;
   FPos := Start;
   FLen := Start + Len;
@@ -861,7 +865,7 @@ begin
     if C = ' ' then
     begin
       { (indentation: runs of spaces, 8 at a time) }
-      if (FPos + 8 <= FLen) and (PQWord(FP + FPos)^ = Spaces8) then
+      if (FPos <= FLen - 8) and (PQWord(FP + FPos)^ = Spaces8) then
         Inc(FPos, 8)
       else
         Inc(FPos);
@@ -918,7 +922,7 @@ begin
     begin
       { 8 bytes at a time while none ends the string or needs a look (16 at
         a time with vectors measured slower here: most strings are short) }
-      while I + 8 <= FLen do
+      while I <= FLen - 8 do
       begin
         W := PQWord(FP + I)^;
         if HasByte(W, Ord('"')) or HasByte(W, Ord('\')) or HasControl(W) or
@@ -942,7 +946,7 @@ begin
             begin
               for N := 2 to 5 do
               begin
-                if I + N >= FLen then
+                if I >= FLen - N then
                   Fail('EOF while parsing a string', FLen);
                 if not (FP[I + N] in ['0'..'9', 'a'..'f', 'A'..'F']) then
                   Fail('invalid escape', I + N);
@@ -951,7 +955,7 @@ begin
               if (N >= $D800) and (N <= $DBFF) then
               begin
                 { a surrogate pair: the low half must follow }
-                if (I + 12 > FLen) or (FP[I + 6] <> '\') or (FP[I + 7] <> 'u') or
+                if (I > FLen - 12) or (FP[I + 6] <> '\') or (FP[I + 7] <> 'u') or
                    not IsHex4(FText, I + 8, FLen) then
                   Fail('lone leading surrogate in hex escape', I);
                 N := Hex4(FText, I + 8);
@@ -1308,7 +1312,7 @@ begin
   I := FPos;
   Skip := 0;
   InString := False;
-  while I + 16 <= FLen do
+  while I <= FLen - 16 do
   begin
     V := VectorLoad(TBytes16, FText, 1 + I);
     M := VectorMask((V = Ord('"')) or (V = Ord('\')) or (V = Ord('{')) or
@@ -1370,7 +1374,7 @@ begin
     if Text[1 + I] <> '\' then
     begin
       { on to the next backslash, 16 bytes at a time }
-      if I + 16 <= Stop then
+      if I <= Stop - 16 then
       begin
         M := VectorMask(VectorLoad(TBytes16, Text, 1 + I) = Ord('\'));
         if M = 0 then
@@ -1471,7 +1475,7 @@ begin
         J := I;
         while J < Stop do
         begin
-          if J + 16 <= Stop then
+          if J <= Stop - 16 then
           begin
             M := VectorMask(VectorLoad(TBytes16, P + J) = Ord('\'));
             if M = 0 then
@@ -1487,12 +1491,12 @@ begin
           else
             Inc(J);
         end;
-        if O + (J - I) > N then
+        if J - I > N - O then
           Ok := False
         else
         begin
           T := 0;
-          while Ok and (T + 8 <= J - I) do
+          while Ok and (T <= J - I - 8) do
           begin
             if PQWord(P + I + T)^ <> PQWord(Q + O + T)^ then
               Ok := False;
@@ -1559,7 +1563,7 @@ begin
         else
           Inc(I, 2);
       end;
-      if O + K > N then
+      if K > N - O then
         Ok := False
       else
         for CP := 0 to K - 1 do
@@ -1586,7 +1590,7 @@ begin
   Q := PChar(S);
   I := 0;
   unsafe
-    while I + 8 <= N do
+    while I <= N - 8 do
     begin
       if PQWord(FP + FStart + I)^ <> PQWord(Q + I)^ then
         Exit(False);

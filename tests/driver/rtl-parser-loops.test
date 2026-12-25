@@ -1,0 +1,10 @@
+; The readers ask "is there room for 16 bytes at I" as "I <= Len - 16". With
+; "I + 16 <= Len" and {$Q-} the sum passes maxint where a text ends near it,
+; is negative, and the reader reads outside the text (JsonValidUtf8 of 2 GB
+; crashed; toml and yaml call it too). tests/driver/rtl-scan-loops.test is the
+; same for the string routines. (+ 1 after an "I < Len" fits.)
+; RUN: cat %S/../../rtl/json.pas %S/../../rtl/xml.pas %S/../../rtl/toml.pas > %t
+; RUN: FileCheck %s < %t
+; CHECK-NOT: {{[A-Za-z]}} + {{([2-9]|[1-9][0-9])}} {{[<>]=?}} {{(FLen|Len|N|Stop|Length)}}
+; CHECK: I <= Len - 16
+; CHECK-NOT: {{[A-Za-z]}} + {{([2-9]|[1-9][0-9])}} {{[<>]=?}} {{(FLen|Len|N|Stop|Length)}}

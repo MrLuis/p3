@@ -524,7 +524,7 @@ begin
   end;
   if (B0 >= $C2) and (B0 <= $DF) then
   begin
-    if I + 2 > Len then Exit;
+    if I > Len - 2 then Exit;
     B1 := Ord(S[2 + I]);
     if (B1 < $80) or (B1 > $BF) then Exit;
     CodePoint := ((B0 and $1F) shl 6) or (B1 and $3F);
@@ -533,7 +533,7 @@ begin
   end;
   if (B0 >= $E0) and (B0 <= $EF) then
   begin
-    if I + 3 > Len then Exit;
+    if I > Len - 3 then Exit;
     B1 := Ord(S[2 + I]);
     B2 := Ord(S[3 + I]);
     if (B2 < $80) or (B2 > $BF) then Exit;
@@ -549,7 +549,7 @@ begin
   end;
   if (B0 >= $F0) and (B0 <= $F4) then
   begin
-    if I + 4 > Len then Exit;
+    if I > Len - 4 then Exit;
     B1 := Ord(S[2 + I]);
     B2 := Ord(S[3 + I]);
     B3 := Ord(S[4 + I]);
@@ -624,7 +624,7 @@ var
 begin
   I := 0;
   unsafe
-    while I + 8 <= N do
+    while I <= N - 8 do
     begin
       if PQWord(P + I)^ <> PQWord(Q + I)^ then
         Exit(False);
@@ -787,7 +787,7 @@ begin
   Run := 0;
   while I < N do
   begin
-    if I + 16 <= N then
+    if I <= N - 16 then
     begin
       V := VectorLoad(TBytes16, S, 1 + I);
       if ForAttribute then
@@ -953,7 +953,7 @@ begin
   Run := Start;
   while I < Stop do
   begin
-    if I + 16 <= Stop then
+    if I <= Stop - 16 then
     begin
       V := VectorLoad(TBytes16, Text, 1 + I);
       if ForAttribute then
@@ -1112,7 +1112,7 @@ begin
   if Start < 0 then Start := 0;
   if Start > Length(Text) then Start := Length(Text);
   if Len < 0 then Len := 0;
-  if Start + Len > Length(Text) then
+  if Len > Length(Text) - Start then
     Len := Length(Text) - Start;
   FBase := Start;
   FPos := Start;
@@ -1122,7 +1122,7 @@ begin
   FMaxDepth := 512;
   FPendingNsPop := -1;
   { Skip optional UTF-8 BOM ($EF $BB $BF) at start }
-  if (FPos + 3 <= FLen) and
+  if (FPos <= FLen - 3) and
      (Ord(FText[1 + FPos]) = $EF) and
      (Ord(FText[2 + FPos]) = $BB) and
      (Ord(FText[3 + FPos]) = $BF) then
@@ -1153,7 +1153,7 @@ begin
   I := Start;
   while I < Stop do
   begin
-    if (I + 16 <= Stop) and
+    if (I <= Stop - 16) and
        (VectorMask(VectorLoad(TBytes16, FText, 1 + I) >= 128) = 0) then
     begin
       Inc(I, 16);
@@ -1306,7 +1306,7 @@ begin
 
     while FPos < FLen do
     begin
-      if FPos + 16 <= FLen then
+      if FPos <= FLen - 16 then
       begin
         V := VectorLoad(TBytes16, FText, 1 + FPos);
         if xroNoUtf8Check in FOptions then
@@ -1453,7 +1453,7 @@ begin
     ParseAttributes(True);
     while (FPos < FLen) and IsXmlSpace(FText[1 + FPos]) do
       Inc(FPos);
-    if (FPos + 2 > FLen) or (FText[1 + FPos] <> '?') or (FText[2 + FPos] <> '>') then
+    if (FPos > FLen - 2) or (FText[1 + FPos] <> '?') or (FText[2 + FPos] <> '>') then
       Fail('expected ''?>'' at end of XML declaration', FPos);
     Inc(FPos, 2);
     Ver := Attr('version');
@@ -1488,14 +1488,14 @@ begin
 
   FAttrCount := 0;
   if (FPos < FLen) and not IsXmlSpace(FText[1 + FPos]) and
-     not ((FPos + 2 <= FLen) and (FText[1 + FPos] = '?') and (FText[2 + FPos] = '>')) then
+     not ((FPos <= FLen - 2) and (FText[1 + FPos] = '?') and (FText[2 + FPos] = '>')) then
     Fail('whitespace required after processing instruction target', FPos);
   while (FPos < FLen) and IsXmlSpace(FText[1 + FPos]) do
     Inc(FPos);
   DStart := FPos;
   while FPos < FLen do
   begin
-    if FPos + 16 <= FLen then
+    if FPos <= FLen - 16 then
     begin
       V := VectorLoad(TBytes16, FText, 1 + FPos);
       M := VectorMask((V = Ord('?')) or (V < 32));
@@ -1538,7 +1538,7 @@ begin
   HasCR := False;
   while FPos < FLen do
   begin
-    if FPos + 16 <= FLen then
+    if FPos <= FLen - 16 then
     begin
       V := VectorLoad(TBytes16, FText, 1 + FPos);
       M := VectorMask((V = Ord('-')) or (V < 32));
@@ -1553,7 +1553,7 @@ begin
     begin
       if (FPos + 1 < FLen) and (FText[2 + FPos] = '-') then
       begin
-        if (FPos + 2 < FLen) and (FText[3 + FPos] = '>') then
+        if (FPos < FLen - 2) and (FText[3 + FPos] = '>') then
         begin
           CheckUtf8Range(CStart, FPos);
           FAttrCount := 0;
@@ -1595,7 +1595,7 @@ begin
   HasCR := False;
   while FPos < FLen do
   begin
-    if FPos + 16 <= FLen then
+    if FPos <= FLen - 16 then
     begin
       V := VectorLoad(TBytes16, FText, 1 + FPos);
       M := VectorMask((V = Ord(']')) or (V < 32));
@@ -1606,7 +1606,7 @@ begin
       end;
       Inc(FPos, CountTrailingZeros(M));
     end;
-    if (FText[1 + FPos] = ']') and (FPos + 2 < FLen) and
+    if (FText[1 + FPos] = ']') and (FPos < FLen - 2) and
        (FText[2 + FPos] = ']') and (FText[3 + FPos] = '>') then
     begin
       CheckUtf8Range(CStart, FPos);
@@ -1664,12 +1664,12 @@ begin
       Inc(FPos);
       Continue;
     end;
-    if (C = '<') and (FPos + 4 <= FLen) and SliceEqualsStr(FText, FPos, 4, '<!--') then
+    if (C = '<') and (FPos <= FLen - 4) and SliceEqualsStr(FText, FPos, 4, '<!--') then
     begin
       ReadComment(FPos);
       Continue;
     end;
-    if (C = '<') and (FPos + 9 <= FLen) and SliceEqualsStr(FText, FPos, 8, '<!ENTITY') then
+    if (C = '<') and (FPos <= FLen - 9) and SliceEqualsStr(FText, FPos, 8, '<!ENTITY') then
       Fail('DTD <!ENTITY> declarations are refused for security', FPos);
     if C = '[' then
     begin
@@ -1797,7 +1797,7 @@ begin
 
   while FPos < FLen do
   begin
-    if FPos + 16 <= FLen then
+    if FPos <= FLen - 16 then
     begin
       V := VectorLoad(TBytes16, FText, 1 + FPos);
       if xroNoUtf8Check in FOptions then
@@ -1839,7 +1839,7 @@ begin
     end;
     if C = ']' then
     begin
-      if (FPos + 2 < FLen) and (FText[2 + FPos] = ']') and (FText[3 + FPos] = '>') then
+      if (FPos < FLen - 2) and (FText[2 + FPos] = ']') and (FText[3 + FPos] = '>') then
         Fail(''']]>'' is not allowed in XML character data', FPos);
       AllWs := False;
       Inc(FPos);
@@ -1959,19 +1959,19 @@ begin
         end;
       '!':
         begin
-          if (FPos + 4 <= FLen) and SliceEqualsStr(FText, FPos, 4, '<!--') then
+          if (FPos <= FLen - 4) and SliceEqualsStr(FText, FPos, 4, '<!--') then
           begin
             ReadComment(TagAt);
             if xroIgnoreComments in FOptions then
               Continue;
             Exit(True);
           end
-          else if (FPos + 9 <= FLen) and SliceEqualsStr(FText, FPos, 9, '<![CDATA[') then
+          else if (FPos <= FLen - 9) and SliceEqualsStr(FText, FPos, 9, '<![CDATA[') then
           begin
             ReadCData(TagAt);
             Exit(True);
           end
-          else if (FPos + 9 <= FLen) and SliceEqualsStr(FText, FPos, 9, '<!DOCTYPE') then
+          else if (FPos <= FLen - 9) and SliceEqualsStr(FText, FPos, 9, '<!DOCTYPE') then
           begin
             ReadDoctype(TagAt);
             Exit(True);
@@ -2008,7 +2008,7 @@ begin
   while FPos < FLen do
   begin
     { Scan 16 bytes at a time directly to the next '<' }
-    while FPos + 16 <= FLen do
+    while FPos <= FLen - 16 do
     begin
       V := VectorLoad(TBytes16, FText, 1 + FPos);
       M := VectorMask(V = Ord('<'));
@@ -2063,9 +2063,9 @@ begin
     end
     else if C = '!' then
     begin
-      if (FPos + 4 <= FLen) and SliceEqualsStr(FText, FPos, 4, '<!--') then
+      if (FPos <= FLen - 4) and SliceEqualsStr(FText, FPos, 4, '<!--') then
         ReadComment(TagAt)
-      else if (FPos + 9 <= FLen) and SliceEqualsStr(FText, FPos, 9, '<![CDATA[') then
+      else if (FPos <= FLen - 9) and SliceEqualsStr(FText, FPos, 9, '<![CDATA[') then
         ReadCData(TagAt)
       else
         Fail('unexpected ''<!'' construct inside element', TagAt);
