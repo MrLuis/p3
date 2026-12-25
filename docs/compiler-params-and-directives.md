@@ -215,7 +215,8 @@ compiler).
   and `features`; the command line wins. A single routine can ask for features
   with the attribute `[Target('avx2')]` (README, "One executable for old and
   new CPUs"); no option is needed for that. `[NoInline]` on a routine keeps LLVM
-  from expanding calls to it.
+  from expanding calls to it, and `[AlwaysInline]` makes it expand them all
+  (`inline` is only a hint).
 
 **Cross-compiling**
 

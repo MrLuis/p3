@@ -757,6 +757,7 @@ class Checker : public StmtVisitor<Checker>,
   /// The arguments of D's attributes must be constants. (An attribute names
   /// a source generator; nothing here gives one a meaning, except Target.)
   void checkAttributes(Decl *D);
+  void checkInlineConflict(llvm::ArrayRef<Attribute> As);
   void mergeAttributes(Decl *Canon, Decl *R);
   void checkTargetAttribute(Decl *D, const Attribute &A);
 

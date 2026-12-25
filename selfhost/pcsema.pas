@@ -7745,6 +7745,52 @@ begin
   end;
 end;
 
+{ The attribute in list that AlwaysInline (always), if it is there, cannot go
+  with (nil: none). LLVM expands an alwaysinline routine without asking whether
+  the caller has its instructions, so one with a Target must not be. }
+function notWithAlwaysInline(const list: TPtrList; var always: PAttribute): PAttribute;
+var
+  i: longint;
+  a: PAttribute;
+  n: string;
+begin
+  notWithAlwaysInline := nil;
+  always := nil;
+  for i := 0 to list.count - 1 do
+  begin
+    a := PAttribute(listGet(list, i));
+    if nameStr(a^.name.name) = 'alwaysinline' then
+      always := a;
+  end;
+  if always = nil then
+    exit;
+  for i := 0 to list.count - 1 do
+  begin
+    a := PAttribute(listGet(list, i));
+    n := nameStr(a^.name.name);
+    if (n = 'noinline') or (n = 'target') or (n = 'streaming') or
+       (n = 'streamingcompatible') or (n = 'locallystreaming') or
+       (n = 'newza') or (n = 'sharesza') then
+    begin
+      notWithAlwaysInline := a;
+      exit;
+    end;
+  end;
+end;
+
+procedure checkInlineConflict(const list: TPtrList);
+var
+  always, other: PAttribute;
+begin
+  other := notWithAlwaysInline(list, always);
+  if other <> nil then
+  begin
+    ms('attribute ''AlwaysInline'' cannot go with ''' +
+       nameStr(other^.name.spelling) + '''');
+    err(always^.name.loc);
+  end;
+end;
+
 { The arguments of d's attributes must be constants. (An attribute names a
   source generator; nothing here gives one a meaning, with one exception:
   Target, which names the instruction set extensions a routine may use.) }
@@ -7797,6 +7843,27 @@ begin
       end;
       continue;
     end;
+    if nameStr(a^.name.name) = 'alwaysinline' then
+    begin
+      if d^.kind <> dkRoutine then
+      begin
+        ms('attribute ''AlwaysInline'' applies to routines only');
+        err(a^.name.loc);
+      end
+      else if a^.args.count > 0 then
+      begin
+        ms('attribute ''AlwaysInline'' takes no arguments');
+        err(a^.name.loc);
+      end
+      else if d^.isExternal then
+      begin
+        ms('attribute ''AlwaysInline'' does not apply to an external routine');
+        err(a^.name.loc);
+      end
+      else
+        checkInlineConflict(d^.attrs);
+      continue;
+    end;
     if nameStr(a^.name.name) = 'noownereffects' then
     begin
       if (d^.kind <> dkRoutine) or not d^.isExternal then
@@ -7824,12 +7891,19 @@ end;
 procedure mergeAttributes(canon, r: PDecl);
 var
   i: longint;
+  always: PAttribute;
+  apart: boolean;
 begin
   if r^.attrs.count = 0 then
     exit;
   checkAttributes(r);
+  { (each alone is fine: not the two together) }
+  apart := (notWithAlwaysInline(canon^.attrs, always) = nil) and
+           (notWithAlwaysInline(r^.attrs, always) = nil);
   for i := 0 to r^.attrs.count - 1 do
     listAdd(canon^.attrs, listGet(r^.attrs, i));
+  if apart then
+    checkInlineConflict(canon^.attrs);
   canon^.attrsChecked := true;
 end;
 

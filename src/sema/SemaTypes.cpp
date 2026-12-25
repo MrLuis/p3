@@ -1976,10 +1976,39 @@ void Checker::declareConst(ConstDecl *C){
 }
 
 
+/// The attribute in As that AlwaysInline, if it is there, cannot go with (null:
+/// none). LLVM expands an `alwaysinline` routine without asking whether the
+/// caller has its instructions, so one with a Target must not be.
+static const Attribute *notWithAlwaysInline(llvm::ArrayRef<Attribute> As,
+                                            const Attribute *&Always) {
+  Always = nullptr;
+  for (const Attribute &A : As)
+    if (A.Name.Name == "alwaysinline")
+      Always = &A;
+  if (Always)
+    for (const Attribute &A : As)
+      if (A.Name.Name == "noinline" || A.Name.Name == "target" ||
+          A.Name.Name == "streaming" ||
+          A.Name.Name == "streamingcompatible" ||
+          A.Name.Name == "locallystreaming" || A.Name.Name == "newza" ||
+          A.Name.Name == "sharesza")
+        return &A;
+  return nullptr;
+}
+
+void Checker::checkInlineConflict(llvm::ArrayRef<Attribute> As){
+  const Attribute *Always;
+  if (const Attribute *Other = notWithAlwaysInline(As, Always))
+    Diags.error(Always->Name.Loc, "attribute 'AlwaysInline' cannot go with '" +
+                                      Other->Name.Spelling.str() + "'");
+}
+
+
 /// The arguments of D's attributes must be constants. (An attribute names
 /// a source generator; nothing here gives one a meaning, with one exception:
-/// Target, which names the instruction set extensions a routine may use, and
-/// NoInline, which keeps a routine out of its callers, and NoOwnerEffects, which
+/// Target, which names the instruction set extensions a routine may use,
+/// NoInline, which keeps a routine out of its callers, AlwaysInline, which
+/// expands it in them, and NoOwnerEffects, which
 /// says an external routine changes no counted owner: see OwnerEffects.)
 void Checker::checkAttributes(Decl *D){
   if (D->getAttributes().empty() || !AttributesChecked.insert(D).second)
@@ -2005,6 +2034,20 @@ void Checker::checkAttributes(Decl *D){
         Diags.error(A.Name.Loc, "attribute 'NoInline' applies to routines only");
       else if (!A.Args.empty())
         Diags.error(A.Name.Loc, "attribute 'NoInline' takes no arguments");
+      continue;
+    }
+    if (A.Name.Name == "alwaysinline") {
+      auto *R = llvm::dyn_cast<RoutineDecl>(D);
+      if (!R)
+        Diags.error(A.Name.Loc,
+                    "attribute 'AlwaysInline' applies to routines only");
+      else if (!A.Args.empty())
+        Diags.error(A.Name.Loc, "attribute 'AlwaysInline' takes no arguments");
+      else if (R->isExternal())
+        Diags.error(A.Name.Loc, "attribute 'AlwaysInline' does not apply to an "
+                                "external routine");
+      else
+        checkInlineConflict(D->getAttributes());
       continue;
     }
     if (A.Name.Name == "noownereffects") {
@@ -2033,6 +2076,10 @@ void Checker::mergeAttributes(Decl *Canon, Decl *R){
   llvm::SmallVector<Attribute, 4> As(Canon->getAttributes().begin(),
                                      Canon->getAttributes().end());
   As.append(R->getAttributes().begin(), R->getAttributes().end());
+  const Attribute *Always; // (each alone is fine: not the two together)
+  if (!notWithAlwaysInline(Canon->getAttributes(), Always) &&
+      !notWithAlwaysInline(R->getAttributes(), Always))
+    checkInlineConflict(As);
   Canon->setAttributes(Ctx.copyArray<Attribute>(As));
   AttributesChecked.insert(Canon);
 }

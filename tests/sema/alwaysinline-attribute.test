@@ -1,0 +1,10 @@
+; [AlwaysInline] goes on a routine with a body, takes no arguments, and cannot go
+; with what LLVM would ignore ([NoInline]) or expand where the instructions are
+; missing ([Target]), also when the two are on two declarations.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/alwaysinline/errors.pas -o %t.o 2>&1 | FileCheck --implicit-check-not=error: %s
+; CHECK: errors.pas:3:4: error: attribute 'AlwaysInline' applies to routines only
+; CHECK: errors.pas:6:2: error: attribute 'AlwaysInline' takes no arguments
+; CHECK: errors.pas:9:2: error: attribute 'AlwaysInline' does not apply to an external routine
+; CHECK: errors.pas:12:13: error: attribute 'AlwaysInline' cannot go with 'NoInline'
+; CHECK: errors.pas:15:2: error: attribute 'AlwaysInline' cannot go with 'Target'
+; CHECK: errors.pas:21:2: error: attribute 'AlwaysInline' cannot go with 'Target'
