@@ -5757,7 +5757,7 @@ end;
 
 procedure visitAssignBody(s: PNode);
 var
-  target, savedTarget, root, sum: PNode;
+  target, savedTarget, sum: PNode;
   targetTy, valueTy: PType;
   p, d: PDecl;
 begin
@@ -5788,12 +5788,7 @@ begin
     targetTy := check(target);
     curAssignTarget := savedTarget;
     { r.f := v / Result.f := v: assigns the result (a record) in part }
-    root := target;
-    while root^.kind in [nkField, nkIndex] do
-      root := root^.base;
-    if (root^.kind = nkNameRef) and (root^.refDecl <> nil) and
-       (root^.refDecl^.kind = dkVar) and (root^.refDecl^.varKind = vkResult) then
-      root^.refDecl^.owner^.resultAssigned := true;
+    noteResultAssigned(target);
     p := assignedProperty(target);
     if (p <> nil) and not isError(targetTy) then
     begin
@@ -9823,6 +9818,7 @@ begin
     exit;
   end;
   markAliasedBase(op);
+  noteResultAssigned(op); { (perhaps, through the pointer) }
   if t^.kind <> tyUntyped then
   begin
     if ((safeLevel = slVerified) and not isUnsafe(e^.b)) or

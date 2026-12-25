@@ -498,8 +498,31 @@ RecordType *Checker::readonlyFieldTarget(Expr *E, Identifier &Field){
 }
 
 
+void Checker::noteResultAssigned(Expr *E){
+  while (E) {
+    if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+      E = P->getInner();
+    else if (auto *F = llvm::dyn_cast<FieldExpr>(E))
+      E = F->getBase();
+    else if (auto *I = llvm::dyn_cast<IndexExpr>(E))
+      E = I->getBase();
+    else if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
+      if (auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl())) {
+        if (V->getVarKind() == VarDecl::Result)
+          ResultAssigned.insert(V->getOwner());
+        return;
+      }
+      // (a field named inside `with Result do`)
+      E = N->getWith() ? N->getWith()->Record : nullptr;
+    } else
+      return;
+  }
+}
+
+
 /// Reports a change to a `const` parameter. Returns false if reported.
 bool Checker::checkModifiable(Expr *E){
+  noteResultAssigned(E);
   Identifier ROField;
   if (RecordType *RO = readonlyFieldTarget(E, ROField)) {
     Diags.error(E->getBeginLoc(),

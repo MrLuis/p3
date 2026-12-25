@@ -1004,19 +1004,7 @@ void Checker::visitAssignStmtBody(AssignStmt *S){
     TargetTy = check(Target);
     CurAssignTarget = SavedTarget;
     // r.f := v / Result.f := v: assigns the result (a record) in part
-    Expr *Root = Target;
-    while (true) {
-      if (auto *FE = llvm::dyn_cast<FieldExpr>(Root))
-        Root = FE->getBase();
-      else if (auto *IE = llvm::dyn_cast<IndexExpr>(Root))
-        Root = IE->getBase();
-      else
-        break;
-    }
-    if (auto *RN = llvm::dyn_cast<NameRefExpr>(Root))
-      if (auto *V = llvm::dyn_cast_or_null<VarDecl>(RN->getDecl());
-          V && V->getVarKind() == VarDecl::Result)
-        ResultAssigned.insert(V->getOwner());
+    noteResultAssigned(Target);
     if (auto *P = assignedProperty(Target); P && !TargetTy->isError()) {
       auto *I = llvm::dyn_cast<IndexExpr>(Target);
       TargetTy = checkPropertyWrite(

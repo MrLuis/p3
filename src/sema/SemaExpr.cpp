@@ -2235,6 +2235,7 @@ Type *Checker::visitAddrOfExpr(AddrOfExpr *E){
     return errorType();
   }
   markAliasedBase(E->getOperand());
+  noteResultAssigned(E->getOperand()); // (perhaps, through the pointer)
   bool Typed = (LangOpts.Safe == SafeLevel::Verified &&
                 !isUnsafe(E->getBeginLoc())) ||
                (Directives &&

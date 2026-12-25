@@ -1,0 +1,12 @@
+; "never assigns its result": a result given to a `var` or `out` parameter, to a
+; built-in that sets it, or whose address is taken may be assigned; one that is
+; only read is not.
+; RUN: %p3 --mode=objfpc -c %S/Inputs/resultassigned.pas -o %t.o 2>&1 | FileCheck --implicit-check-not="never assigns" %s
+
+; CHECK: resultassigned.pas:42:10: warning: function 'Nothing' never assigns its result
+; CHECK: warning: function 'Reads' never assigns its result
+; CHECK: warning: function 'Writes' never assigns its result
+; CHECK: warning: function 'Source' never assigns its result
+; CHECK: warning: function 'Sees' never assigns its result
+; CHECK: warning: function 'WithOther' never assigns its result
+; CHECK: warning: function 'OtherResult' never assigns its result
