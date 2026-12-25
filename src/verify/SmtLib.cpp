@@ -30,6 +30,14 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
     case Command::Declare:
       OS << "(declare-const " << C.Text << ' ' << C.Sort << ")\n";
       break;
+    case Command::Define:
+      // (the runner uses these instead of the next line at first)
+      OS << "; weaker: (declare-const " << C.Text << ' ' << C.Sort << ")\n";
+      for (const std::string &F : C.Facts)
+        OS << "; weaker: (assert " << F << ")\n";
+      OS << "(define-fun " << C.Text << " () " << C.Sort << ' ' << C.Term
+         << ")\n";
+      break;
     case Command::Assume:
       OS << "(assert " << C.Text << ")\n";
       break;

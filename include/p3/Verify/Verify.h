@@ -31,10 +31,16 @@ class UnitDecl;
 namespace verify {
 
 struct Command {
-  enum Kind { Declare, Assume, Check } K;
+  /// Define: a name for the term Term, the result of an operation on bits.
+  /// Facts are true of it and easier to reason about. A solver that is told
+  /// only them (that the name is some constant, and the Facts) can prove
+  /// nothing false, but a check that holds can fail.
+  enum Kind { Declare, Assume, Check, Define } K;
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
   unsigned Index = 0; ///< Check: of Routine::Obligations
+  std::string Term;               ///< Define
+  std::vector<std::string> Facts; ///< Define
 };
 
 /// Something that must be proved.

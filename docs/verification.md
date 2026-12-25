@@ -107,6 +107,16 @@ Whether a routine ends is reported apart from whether a check can fail:
 A routine that calls others ends only if they do, which is listed under
 `assumed`.
 
+## Operations on bits
+
+`and`, `or`, `xor` and shifts by a variable are hard for a solver that also
+reasons about numbers. It is first told only their bounds (`0 <= A and B <= A`
+for numbers that are not negative, the range of the type for `shl`), which is
+enough for an index such as `Look[Buf and 1023]`. What that does not prove is
+asked again with their exact meaning, and only that answer can be `failed`.
+`--emit-smt` shows the exact script, with the bounds in comments
+(`; weaker: ...`).
+
 ## Arrays
 
 An index out of range is one of the things looked for. A contract speaks of
