@@ -860,7 +860,7 @@ begin
   lim := n;
   if lim > MinLength then
     lim := MinLength;
-  while i + 15 <= lim do
+  while i <= lim - 15 do
   begin
     v := VectorLoad(TScan16, s, i);
     mask := VectorMask((v >= lo) and (v <= hi));
@@ -873,7 +873,7 @@ begin
   end;
   if (i = MinLength + 1) and CpuHas(cfAVX2) then
     i := FindInRange32(s, i, n, lo, hi);
-  while i + 63 <= n do
+  while i <= n - 63 do
   begin
     v := VectorLoad(TScan16, s, i);
     w := VectorLoad(TScan16, s, i + 16);
@@ -885,7 +885,7 @@ begin
       break;
     i := i + 64;
   end;
-  while i + 15 <= n do
+  while i <= n - 15 do
   begin
     v := VectorLoad(TScan16, s, i);
     mask := VectorMask((v >= lo) and (v <= hi));
@@ -914,9 +914,10 @@ var
 begin
   n := length(s);
   i := firstInRange(s, n, lo, hi);
-  while (i <= n) and not ((ord(s[i]) >= lo) and (ord(s[i]) <= hi)) do
+  { (n can be maxint: i stops at it) }
+  while (i < n) and not ((ord(s[i]) >= lo) and (ord(s[i]) <= hi)) do
     i := i + 1;
-  if i > n then
+  if (i > n) or not ((ord(s[i]) >= lo) and (ord(s[i]) <= hi)) then
   begin
     r := s;
     exit;
@@ -932,7 +933,7 @@ begin
     j := j + 1;
     if (n - j >= MinLength) and CpuHas(cfAVX2) then
       j := ChangeCase32(stack, j, n, lo, hi, down);
-    while j + 16 <= n do
+    while j <= n - 16 do
     begin
       v := VectorLoad(TScan16, stack, j);
       if down then
@@ -961,7 +962,7 @@ begin
   j := j + 1;
   if (n - j >= MinLength) and CpuHas(cfAVX2) then
     j := ChangeCase32(buf, j, n, lo, hi, down);
-  while j + 16 <= n do
+  while j <= n - 16 do
   begin
     v := VectorLoad(TScan16, buf, j);
     if down then
@@ -1069,7 +1070,7 @@ begin
   lim := n;
   if lim > MinLength then
     lim := MinLength;
-  while i + 16 <= lim do
+  while i <= lim - 16 do
   begin
     mask := VectorMask(VectorLoad(TScan16, a, 1 + i) <>
                        VectorLoad(TScan16, b, 1 + i));
@@ -1082,7 +1083,7 @@ begin
   end;
   if i = MinLength then
     i := equalPrefixWide(a, b, n, i);
-  while i + 32 <= n do
+  while i <= n - 32 do
   begin
     mask := VectorMask((VectorLoad(TScan16, a, 1 + i) <>
                         VectorLoad(TScan16, b, 1 + i)) or
@@ -1092,7 +1093,7 @@ begin
       break;
     i := i + 32;
   end;
-  while i + 16 <= n do
+  while i <= n - 16 do
   begin
     mask := VectorMask(VectorLoad(TScan16, a, 1 + i) <>
                        VectorLoad(TScan16, b, 1 + i));
@@ -1116,7 +1117,7 @@ var
   mask: QWord;
 begin
   i := from;
-  while i + 16 <= n do
+  while i <= n - 16 do
   begin
     va := VectorLoad(TScan16, a, 1 + i);
     vb := VectorLoad(TScan16, b, 1 + i);
@@ -1268,7 +1269,7 @@ begin
   first := ord(fc);
   final := ord(sub[m]);
   { 16 starts at a time: those whose first and last bytes are sub's }
-  while i + 15 <= last do
+  while i <= last - 15 do
   begin
     mask := VectorMask((VectorLoad(TScan16, s, i) = first) and
                        (VectorLoad(TScan16, s, i + m - 1) = final));
@@ -1285,11 +1286,13 @@ begin
       end;
       mask := mask and (mask - 1);
     end;
+    { (last can be maxint) }
+    if last - i < 16 then
+      exit;
     i := i + 16;
   end;
   { the last starts one by one }
-  while i <= last do
-  begin
+  for i := i to last do
     if s[i] = fc then
     begin
       j := 1;
@@ -1301,8 +1304,6 @@ begin
         exit;
       end;
     end;
-    i := i + 1;
-  end;
 end;
 
 { From 64 starts on: the 32-byte passes where the processor has AVX2, then
@@ -1328,6 +1329,9 @@ begin
   if (m = 0) or (start < 1) then
     exit;
   last := length(s) - m + 1;
+  { nowhere to start (and what follows can take from last without wrapping) }
+  if start > last then
+    exit;
   if last - start >= MinLength - 1 then
     posFrom := posAvx2Start(sub, s, m, start, last)
   else
@@ -1349,6 +1353,9 @@ begin
   if (m = 0) or (start < 1) then
     exit;
   last := length(s) - m + 1;
+  { nowhere to start (and what follows can take from last without wrapping) }
+  if start > last then
+    exit;
   lo := sub[1];
   if (lo >= 'A') and (lo <= 'Z') then
     lo := chr(ord(lo) + 32);
@@ -1360,7 +1367,7 @@ begin
   begin
     { the next place s has the first letter of sub, in either case: 16
       bytes at a time }
-    while i + 15 <= last do
+    while i <= last - 15 do
     begin
       mask := VectorMask((VectorLoad(TScan16, s, i) = Ord(lo)) or
                          (VectorLoad(TScan16, s, i) = Ord(up)));
@@ -1369,6 +1376,9 @@ begin
         i := i + CountTrailingZeros(mask);
         break;
       end;
+      { (last can be maxint) }
+      if last - i < 16 then
+        exit;
       i := i + 16;
     end;
     if i > last then
@@ -1400,6 +1410,8 @@ begin
         exit;
       end;
     end;
+    if i = last then
+      exit;
     i := i + 1;
   end;
 end;

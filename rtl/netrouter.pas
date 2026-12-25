@@ -838,7 +838,7 @@ begin
   if n <> Length(B) then
     exit(false);
   i := 0;
-  while i + 16 <= n do
+  while i <= n - 16 do
   begin
     va := VectorLoad(TRouteBytes16, A, i);
     vb := VectorLoad(TRouteBytes16, B, i);

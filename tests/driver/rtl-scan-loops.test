@@ -1,0 +1,11 @@
+; A string can be 2147483647 bytes long, so a loop over blocks of it that asks
+; "i + 16 <= n" adds past maxint near the end: with {$Q-} the sum is negative,
+; the loop goes on and reads outside the string (CompareStr of two equal
+; strings of 2 GB crashed). The loops of these units ask "i <= n - 16".
+; (A test that runs one needs 2 GB of memory; tests/run/rtl-scan-edges.pas
+; checks what the loops find.)
+; RUN: cat %S/../../rtl/classes.pas %S/../../rtl/nethttp.pas %S/../../rtl/netrouter.pas %S/../../rtl/simdscan.pas %S/../../rtl/strutils.pas %S/../../rtl/sysutils.pas > %t
+; RUN: FileCheck %s < %t
+; CHECK-NOT: while {{[a-z]+}} + {{[0-9]+}} <=
+; CHECK: while i <= n - 32 do
+; CHECK-NOT: while {{[a-z]+}} + {{[0-9]+}} <=
