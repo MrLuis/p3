@@ -1,0 +1,63 @@
+; A for loop's accumulator whose step is a value (R15b): no overflow check
+; where the step's storage type and the loop's largest count bound the sum;
+; the check stays where they do not.
+; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/accumulators.pas -o - | FileCheck %s
+; RUN: %p3 --mode=objfpc --emit-llvm -fno-check-elision %S/Inputs/accumulators.pas -o - | FileCheck %s --check-prefix=ALL
+; RUN: %p3 --mode=objfpc %S/Inputs/accumulators.pas -o %t && %t | FileCheck %s --check-prefix=OUT
+; RUN: %p3 --mode=objfpc -O2 %S/Inputs/accumulators.pas -o %t && %t | FileCheck %s --check-prefix=OUT
+
+; CHECK-LABEL: define internal i64 @pas.sum(
+; CHECK-NOT: with.overflow
+; CHECK: add nsw i64
+
+; Counting down; subtracting, the other way round, and two terms in an if.
+; (b[i] + n is 32-bit arithmetic of its own, and taking it from the sum
+; needs one step more than the bound leaves.)
+; CHECK-LABEL: define internal i64 @pas.shapes(
+; CHECK: sub nsw i64
+; CHECK: add nsw i64
+; CHECK: add nsw i64
+; CHECK: llvm.sadd.with.overflow.i32
+; CHECK: llvm.ssub.with.overflow.i64
+
+; CHECK-LABEL: define internal i32 @pas.fields(
+; CHECK-NOT: with.overflow
+; CHECK: add nsw i32
+
+; CHECK-LABEL: define internal i64 @pas.counted(
+; CHECK-NOT: with.overflow
+; CHECK: add nsw i64
+
+; CHECK-LABEL: define internal i64 @pas.bothends(
+; CHECK: llvm.sadd.with.overflow.i64
+
+; CHECK-LABEL: define internal i64 @pas.limited(
+; CHECK-NOT: with.overflow
+; CHECK: add nsw i64
+; CHECK-LABEL: define internal i64 @pas.wrapped(
+; CHECK: llvm.sadd.with.overflow.i64
+
+; CHECK-LABEL: define internal i64 @pas.quads(
+; CHECK: llvm.sadd.with.overflow.i64
+; CHECK-LABEL: define internal i64 @pas.longloop(
+; CHECK: llvm.sadd.with.overflow.i64
+; CHECK-LABEL: define internal i32 @pas.narrow(
+; CHECK: llvm.sadd.with.overflow.i32
+
+; The step's storage counts, not its declared 0..15: the range check stays.
+; CHECK-LABEL: define internal i16 @pas.declared(
+; CHECK: icmp ugt i64 %{{.*}}, 65535
+; CHECK-LABEL: define internal i64 @pas.doubling(
+; CHECK: llvm.sadd.with.overflow.i64
+; CHECK-LABEL: define internal i32 @pas.moving(
+; CHECK: llvm.sadd.with.overflow.i32
+
+; Without elision every sum has its check.
+; ALL-LABEL: define internal i64 @pas.sum(
+; ALL: llvm.sadd.with.overflow.i64
+; ALL-LABEL: define internal i32 @pas.fields(
+; ALL: llvm.sadd.with.overflow.i32
+; ALL-LABEL: define internal i64 @pas.counted(
+; ALL: llvm.sadd.with.overflow.i64
+
+; OUT: 19898600 24842941 6548550 199 11979 44930 44930 19900 -70 44930 1468 1099511627776 35938

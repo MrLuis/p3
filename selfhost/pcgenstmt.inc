@@ -990,7 +990,10 @@ procedure forgetRanges(const l: TPtrList); forward;
 procedure realLocalsWrittenBy(s: PNode; var outl: TPtrList); forward;
 procedure forgetRealBounds(const l: TPtrList); forward;
 procedure setRealFloatBound(v: PDecl; nonNeg, nonZero: boolean; minPos: double); forward;
-function accumulatorSteps(s: PNode; v: PDecl; var dLo, dHi: int64): boolean; forward;
+function accumulatorSteps(s: PNode; v: PDecl; const written: TPtrList;
+                          var dLo, dHi: int64): boolean; forward;
+function forBoundRange(const val: TV; e: PNode; varTy: PType;
+                       var lo, hi: int64): boolean; forward;
 procedure initRangeLocals(r: PDecl); forward;
 procedure endRangeLocals; forward;
 function matchLengthExpr(e: PNode): PDecl; forward;
@@ -2747,6 +2750,7 @@ var
   bits: longint;
   k, j, w: longint;
   dLo, dHi, fLo, fHi, trips, tyLo, tyHi, x, modM: int64;
+  firstLo, firstHi, lastLo, lastHi: int64;
   overflow, fits, covered: boolean;
   growStmt: PNode;
   gr: PDynGrowRule;
@@ -2806,12 +2810,15 @@ begin
   varTy := v^.varType;
   down := s^.isDownto;
   { Variables of rangeLocals the loop writes: their ranges are forgotten in
-    it and after it, except for accumulators (x := x + c), which stay
+    it and after it, except for accumulators (x := x + e), which stay
     within their start value plus the most the loop can add. }
   listInit(written);
   listInit(accs);
   if rangeLocals.count > 0 then
   begin
+    listInit(usedW);
+    listInit(allW);
+    paStmt(s, usedW, allW, false, true);
     listFree(written);
     rangeLocalsWrittenBy(s, written);
     for k := 0 to written.count - 1 do
@@ -2819,7 +2826,8 @@ begin
       a := PDecl(listGet(written, k));
       dLo := 0;
       dHi := 0;
-      if a^.cgRangeKnown and accumulatorSteps(s^.forBody, a, dLo, dHi) then
+      if a^.cgRangeKnown and
+         accumulatorSteps(s^.forBody, a, allW, dLo, dHi) then
       begin
         acc := PAccumulator(arenaAlloc(sizeof(TAccumulator)));
         acc^.v := a;
@@ -2831,6 +2839,8 @@ begin
         listAdd(accs, acc);
       end;
     end;
+    listFree(usedW);
+    listFree(allW);
   end;
   start := visitExpr(s^.forInit);
   final := visitExpr(s^.forFinal);
@@ -3031,13 +3041,14 @@ begin
     point of the loop and after it. Only a bound that fits its type counts
     (so that no step can have wrapped), computed in int64 (an overflow: no
     bound). }
-  if (accs.count > 0) and isSignedOrdinal(varTy) and start.rKnown and
-     final.rKnown then
+  if (accs.count > 0) and isSignedOrdinal(varTy) and
+     forBoundRange(start, s^.forInit, varTy, firstLo, firstHi) and
+     forBoundRange(final, s^.forFinal, varTy, lastLo, lastHi) then
   begin
     if down then
-      overflow := subOverflows(start.rHi, final.rLo, trips)
+      overflow := subOverflows(firstHi, lastLo, trips)
     else
-      overflow := subOverflows(final.rHi, start.rLo, trips);
+      overflow := subOverflows(lastHi, firstLo, trips);
     if not overflow then
       overflow := addOverflows(trips, 1, trips);
     if not overflow and (trips < 0) then
@@ -5789,13 +5800,114 @@ begin
   end;
 end;
 
-{ Does every write of v in s (a for loop's body) add a constant to it, each
-  at most once per iteration (not inside an inner loop)? Adds the possible
-  change per iteration to dLo..dHi; false if that overflows int64. }
-function accumulatorSteps(s: PNode; v: PDecl; var dLo, dHi: int64): boolean;
+function evalExprRange(e: PNode; v: PDecl; vrLo, vrHi: int64;
+                       const written: TPtrList;
+                       var outLo, outHi: int64): boolean; forward;
+
+{ The values the step e of an accumulator can have in any iteration of a loop
+  that writes the variables written: those evalExprRange finds, or what a
+  register of e's type can hold whatever the program did. }
+function stepRange(e: PNode; const written: TPtrList;
+                   var outLo, outHi: int64): boolean;
+var
+  sb: TOrdinalBounds;
+begin
+  if evalExprRange(e, nil, 0, 0, written, outLo, outHi) then
+    exit(true);
+  stepRange := false;
+  if (e^.typ = nil) or not isOrdinal(e^.typ) or isQWord(getBase(e^.typ)) then
+    exit;
+  sb := storageBounds(e^.typ);
+  if sb.lo > sb.hi then
+    exit;
+  outLo := sb.lo;
+  outHi := sb.hi;
+  stepRange := true;
+end;
+
+{ Is e v plus or minus any number of steps (v, v + e, e + v, v - e,
+  v + e - f)? Then outLo..outHi is the range of their sum. }
+function accumulatorChange(e: PNode; v: PDecl; const written: TPtrList;
+                           var outLo, outHi: int64): boolean;
+var
+  rLo, rHi, sLo, sHi: int64;
+begin
+  accumulatorChange := false;
+  while (e <> nil) and (e^.kind = nkParen) do
+    e := e^.inner;
+  if e = nil then
+    exit;
+  if plainAssignTarget(e) = v then
+  begin
+    outLo := 0;
+    outHi := 0;
+    exit(true);
+  end;
+  if (e^.kind <> nkBinary) or (e^.opDecl <> nil) or (e^.typ = nil) or
+     not isIntegerLike(e^.typ) or not isSignedOrdinal(e^.typ) or
+     (e^.operandType = nil) or not isSignedOrdinal(e^.operandType) or
+     not (e^.bop in [boAdd, boSub]) then
+    exit;
+  if accumulatorChange(e^.lhs, v, written, rLo, rHi) then
+  begin
+    if not stepRange(e^.rhs, written, sLo, sHi) then
+      exit;
+    if e^.bop = boAdd then
+      accumulatorChange := combineRange('add', true, rLo, rHi, true, sLo, sHi, outLo, outHi)
+    else
+      accumulatorChange := combineRange('sub', true, rLo, rHi, true, sLo, sHi, outLo, outHi);
+    exit;
+  end;
+  if (e^.bop <> boAdd) or not accumulatorChange(e^.rhs, v, written, rLo, rHi) or
+     not stepRange(e^.lhs, written, sLo, sHi) then
+    exit;
+  accumulatorChange := combineRange('add', true, rLo, rHi, true, sLo, sHi, outLo, outHi);
+end;
+
+{ The values the bound e of a for loop, converted to the variable's type
+  varTy (a signed one) as val, can have: val's range if known, or else what
+  both types can hold. False if the conversion may have wrapped. }
+function forBoundRange(const val: TV; e: PNode; varTy: PType;
+                       var lo, hi: int64): boolean;
+var
+  sb: TOrdinalBounds;
+  q: boolean;
+begin
+  forBoundRange := false;
+  if irNoCheckElision then
+    exit;
+  if val.rKnown then
+  begin
+    lo := val.rLo;
+    hi := val.rHi;
+    exit(true);
+  end;
+  if not signedTypeRange(intBits(varTy), lo, hi) then
+    exit;
+  q := isQWord(getBase(e^.typ));
+  sb := storageBounds(e^.typ);
+  { (checked: the bound was in the variable's type before the conversion) }
+  if not rangeChecks(e^.b) and (q or (sb.lo < lo) or (sb.hi > hi)) then
+    exit;
+  if not q then
+  begin
+    if sb.lo > lo then
+      lo := sb.lo;
+    if sb.hi < hi then
+      hi := sb.hi;
+  end;
+  forBoundRange := true;
+end;
+
+{ Does every write of v in s (a for loop's body) add something of known range
+  to it, each at most once per iteration (not inside an inner loop)? Adds the
+  possible change per iteration to dLo..dHi; false if that overflows int64.
+  written: what the loop writes. }
+function accumulatorSteps(s: PNode; v: PDecl; const written: TPtrList;
+                          var dLo, dHi: int64): boolean;
 var
   i: longint;
-  step, r: int64;
+  cLo, cHi, r: int64;
   arm: PCaseArm;
   used, w: TPtrList;
 begin
@@ -5806,41 +5918,42 @@ begin
     nkCompound:
       begin
         for i := 0 to s^.stmts.count - 1 do
-          if not accumulatorSteps(PNode(listGet(s^.stmts, i)), v, dLo, dHi) then
+          if not accumulatorSteps(PNode(listGet(s^.stmts, i)), v, written, dLo, dHi) then
             exit(false);
       end;
     nkAssign:
       begin
         if plainAssignTarget(s^.target) <> v then
           exit; { (v is only written by assignments to it) }
-        if not accumulatorStep(s, v, step) then
+        { Steps that may go either way count for both ends. }
+        if not accumulatorChange(s^.value, v, written, cLo, cHi) then
           exit(false);
-        if step < 0 then
+        if cLo < 0 then
         begin
-          if addOverflows(dLo, step, r) then
+          if addOverflows(dLo, cLo, r) then
             exit(false);
           dLo := r;
-        end
-        else
+        end;
+        if cHi > 0 then
         begin
-          if addOverflows(dHi, step, r) then
+          if addOverflows(dHi, cHi, r) then
             exit(false);
           dHi := r;
         end;
       end;
     nkIf:
-      accumulatorSteps := accumulatorSteps(s^.thenStmt, v, dLo, dHi) and
-                          accumulatorSteps(s^.elseStmt, v, dLo, dHi);
+      accumulatorSteps := accumulatorSteps(s^.thenStmt, v, written, dLo, dHi) and
+                          accumulatorSteps(s^.elseStmt, v, written, dLo, dHi);
     nkCase:
       begin
         for i := 0 to s^.arms.count - 1 do
         begin
           arm := PCaseArm(listGet(s^.arms, i));
-          if not accumulatorSteps(arm^.body, v, dLo, dHi) then
+          if not accumulatorSteps(arm^.body, v, written, dLo, dHi) then
             exit(false);
         end;
         for i := 0 to s^.elseBody.count - 1 do
-          if not accumulatorSteps(PNode(listGet(s^.elseBody, i)), v, dLo, dHi) then
+          if not accumulatorSteps(PNode(listGet(s^.elseBody, i)), v, written, dLo, dHi) then
             exit(false);
       end;
   else

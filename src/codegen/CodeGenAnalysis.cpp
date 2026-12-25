@@ -3026,38 +3026,80 @@ bool CodeGenModule::accumulatorStep(AssignStmt *A, VarDecl *V, int64_t &Step){
 }
 
 
-/// Does every write of V in S (a for loop's body) add a constant to it,
-/// each at most once per iteration (not inside an inner loop)? Adds the
-/// possible change per iteration to [DLo, DHi]; false if that overflows
-/// int64 (as everywhere in this rule: the self-hosted compiler has no
-/// wider integers, and must come to the same answer).
-bool CodeGenModule::accumulatorSteps(Stmt *S, VarDecl *V, int64_t &DLo, int64_t &DHi){
+bool CodeGenModule::stepRange(Expr *E, const VarSet &Written,
+                              ValueRange &Out) const {
+  if (evalExprRange(E, nullptr, {}, &Written, Out))
+    return true;
+  Type *T = E->getType();
+  if (!T || !T->isOrdinal() || isQWord(T->getBase()))
+    return false;
+  OrdinalBounds SB = storageBounds(T);
+  if (SB.Lo > SB.Hi)
+    return false;
+  Out = {true, SB.Lo, SB.Hi};
+  return true;
+}
+
+
+bool CodeGenModule::accumulatorChange(Expr *E, VarDecl *V,
+                                      const VarSet &Written,
+                                      ValueRange &Out) const {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (PinAnalysis::plainAssignTarget(E) == V) {
+    Out = {true, 0, 0};
+    return true;
+  }
+  auto *B = llvm::dyn_cast<BinaryExpr>(E);
+  if (!B || B->getOperator() || !B->getType() ||
+      !B->getType()->isIntegerLike() || !isSignedOrdinal(B->getType()) ||
+      !B->getOperandType() || !isSignedOrdinal(B->getOperandType()) ||
+      (B->getOp() != BinaryOp::Add && B->getOp() != BinaryOp::Sub))
+    return false;
+  ValueRange Rest, Step;
+  if (accumulatorChange(B->getLHS(), V, Written, Rest))
+    return stepRange(B->getRHS(), Written, Step) &&
+           combineRange(B->getOp(), Rest, Step, Out);
+  return B->getOp() == BinaryOp::Add &&
+         accumulatorChange(B->getRHS(), V, Written, Rest) &&
+         stepRange(B->getLHS(), Written, Step) &&
+         combineRange(BinaryOp::Add, Rest, Step, Out);
+}
+
+
+/// Does every write of V in S (a for loop's body) add something of known
+/// range to it, each at most once per iteration (not inside an inner loop)?
+/// Adds the possible change per iteration to [DLo, DHi]; false if that
+/// overflows int64 (as everywhere in this rule: the self-hosted compiler
+/// has no wider integers, and must come to the same answer).
+bool CodeGenModule::accumulatorSteps(Stmt *S, VarDecl *V, const VarSet &Written,
+                                     int64_t &DLo, int64_t &DHi){
   if (!S)
     return true;
   if (auto *C = llvm::dyn_cast<CompoundStmt>(S)) {
     for (Stmt *X : C->getBody())
-      if (!accumulatorSteps(X, V, DLo, DHi))
+      if (!accumulatorSteps(X, V, Written, DLo, DHi))
         return false;
     return true;
   }
   if (auto *A = llvm::dyn_cast<AssignStmt>(S)) {
     if (PinAnalysis::plainAssignTarget(A->getTarget()) != V)
       return true; // (V is only written by assignments to it)
-    int64_t Step;
-    if (!accumulatorStep(A, V, Step))
-      return false;
-    return !__builtin_add_overflow(Step < 0 ? DLo : DHi, Step,
-                                   Step < 0 ? &DLo : &DHi);
+    // Steps that may go either way count for both ends.
+    ValueRange Change;
+    return accumulatorChange(A->getValue(), V, Written, Change) &&
+           !__builtin_add_overflow(DLo, std::min<int64_t>(Change.Lo, 0), &DLo) &&
+           !__builtin_add_overflow(DHi, std::max<int64_t>(Change.Hi, 0), &DHi);
   }
   if (auto *I = llvm::dyn_cast<IfStmt>(S))
-    return accumulatorSteps(I->getThen(), V, DLo, DHi) &&
-           accumulatorSteps(I->getElse(), V, DLo, DHi);
+    return accumulatorSteps(I->getThen(), V, Written, DLo, DHi) &&
+           accumulatorSteps(I->getElse(), V, Written, DLo, DHi);
   if (auto *C = llvm::dyn_cast<CaseStmt>(S)) {
     for (CaseArm *A : C->getArms())
-      if (!accumulatorSteps(A->getBody(), V, DLo, DHi))
+      if (!accumulatorSteps(A->getBody(), V, Written, DLo, DHi))
         return false;
     for (Stmt *X : C->getElseBody())
-      if (!accumulatorSteps(X, V, DLo, DHi))
+      if (!accumulatorSteps(X, V, Written, DLo, DHi))
         return false;
     return true;
   }
@@ -3065,6 +3107,25 @@ bool CodeGenModule::accumulatorSteps(Stmt *S, VarDecl *V, int64_t &DLo, int64_t 
   VarSet W;
   PinAnalysis(CurRoutine).writtenBy(S, W);
   return !W.count(V);
+}
+
+
+CodeGenModule::ValueRange
+CodeGenModule::forBoundRange(llvm::Value *V, Expr *E, Type *VarTy) const {
+  ValueRange R = rangeOfValue(V), TR;
+  if (R.Known || CGOpts.NoCheckElision || !signedRange(intBits(VarTy), TR))
+    return R; // (with -fno-check-elision, unknown)
+  bool QWord = isQWord(E->getType()->getBase());
+  OrdinalBounds SB = storageBounds(E->getType());
+  // (checked: the bound was in the variable's type before the conversion)
+  if (!rangeChecks(E->getBeginLoc()) &&
+      (QWord || SB.Lo < TR.Lo || SB.Hi > TR.Hi))
+    return {};
+  if (!QWord) {
+    TR.Lo = std::max(TR.Lo, SB.Lo);
+    TR.Hi = std::min(TR.Hi, SB.Hi);
+  }
+  return TR;
 }
 
 

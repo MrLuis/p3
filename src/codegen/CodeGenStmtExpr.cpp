@@ -3058,7 +3058,7 @@ void CodeGenModule::visitForStmt(ForStmt *S){
   bool Down = S->isDownto();
 
   // Variables of RangeLocals the loop writes: their ranges are forgotten
-  // in it and after it, except for accumulators (x := x + c), which stay
+  // in it and after it, except for accumulators (x := x + e), which stay
   // within their start value plus the most the loop can add.
   struct Accumulator {
     VarDecl *V;
@@ -3068,12 +3068,14 @@ void CodeGenModule::visitForStmt(ForStmt *S){
   llvm::SmallVector<Accumulator, 2> Accs;
   VarSet Written;
   if (!RangeLocals.empty()) {
+    VarSet AllWritten;
+    PinAnalysis(CurRoutine).writtenBy(S, AllWritten);
     Written = rangeLocalsWrittenBy(S);
     for (VarDecl *A : Written) {
       auto It = VarRanges.find(A);
       int64_t DLo = 0, DHi = 0;
       if (It != VarRanges.end() &&
-          accumulatorSteps(S->getBody(), A, DLo, DHi))
+          accumulatorSteps(S->getBody(), A, AllWritten, DLo, DHi))
         Accs.push_back({A, It->second, DLo, DHi});
     }
   }
@@ -3249,12 +3251,16 @@ void CodeGenModule::visitForStmt(ForStmt *S){
   // (an overflow: no bound).
   llvm::SmallVector<std::pair<VarDecl *, ValueRange>, 2> Bounds;
   llvm::SmallVector<std::pair<VarDecl *, std::optional<ValueRange>>, 2> OldLoop;
-  if (!Accs.empty() && isSignedOrdinal(VarTy) && StartRange.Known &&
-      FinalRange.Known) {
+  ValueRange First, Last;
+  if (!Accs.empty() && isSignedOrdinal(VarTy)) {
+    First = forBoundRange(Start, S->getInit(), VarTy);
+    Last = forBoundRange(Final, S->getFinal(), VarTy);
+  }
+  if (First.Known && Last.Known) {
     int64_t Trips;
     bool Overflow =
-        Down ? __builtin_sub_overflow(StartRange.Hi, FinalRange.Lo, &Trips)
-             : __builtin_sub_overflow(FinalRange.Hi, StartRange.Lo, &Trips);
+        Down ? __builtin_sub_overflow(First.Hi, Last.Lo, &Trips)
+             : __builtin_sub_overflow(Last.Hi, First.Lo, &Trips);
     Overflow = Overflow || __builtin_add_overflow(Trips, 1, &Trips);
     if (!Overflow && Trips < 0)
       Trips = 0;

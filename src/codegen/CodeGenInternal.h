@@ -782,12 +782,29 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// V := V + c, V := c + V or V := V - c, for a constant c: its step.
   static bool accumulatorStep(AssignStmt *A, VarDecl *V, int64_t &Step);
 
-  /// Does every write of V in S (a for loop's body) add a constant to it,
-  /// each at most once per iteration (not inside an inner loop)? Adds the
-  /// possible change per iteration to [DLo, DHi]; false if that overflows
-  /// int64 (as everywhere in this rule: the self-hosted compiler has no
-  /// wider integers, and must come to the same answer).
-  bool accumulatorSteps(Stmt *S, VarDecl *V, int64_t &DLo, int64_t &DHi);
+  /// The values the step E of an accumulator can have in any iteration of a
+  /// loop that writes the variables Written: those evalExprRange finds, or
+  /// what a register of E's type can hold whatever the program did.
+  bool stepRange(Expr *E, const VarSet &Written, ValueRange &Out) const;
+
+  /// Is E V plus or minus any number of steps (V, V + e, e + V, V - e,
+  /// V + e - f)? Then Out is the range of their sum.
+  bool accumulatorChange(Expr *E, VarDecl *V, const VarSet &Written,
+                         ValueRange &Out) const;
+
+  /// Does every write of V in S (a for loop's body) add something of known
+  /// range to it, each at most once per iteration (not inside an inner
+  /// loop)? Adds the possible change per iteration to [DLo, DHi]; false if
+  /// that overflows int64 (as everywhere in this rule: the self-hosted
+  /// compiler has no wider integers, and must come to the same answer).
+  /// Written: what the loop writes.
+  bool accumulatorSteps(Stmt *S, VarDecl *V, const VarSet &Written,
+                        int64_t &DLo, int64_t &DHi);
+
+  /// The values the bound E of a for loop, converted to the variable's type
+  /// VarTy (a signed one) as V, can have: V's range if known, or else what
+  /// both types can hold. Unknown if the conversion may have wrapped.
+  ValueRange forBoundRange(llvm::Value *V, Expr *E, Type *VarTy) const;
 
   /// The bounds of a signed integer type of Bits bits.
   static bool signedRange(unsigned Bits, ValueRange &R);
