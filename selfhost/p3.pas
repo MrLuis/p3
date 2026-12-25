@@ -393,6 +393,7 @@ begin
   irAuditProofs := true;
   contractsFlag := true;
   irNoCheckElision := true;
+  llKeepChecks := true;
   mapInit(irProvedChecks);
   if not readWhole(path, data, len) then
   begin
@@ -967,7 +968,10 @@ begin
     else if name = 'fkeep-unused' then
       keepUnused := true
     else if name = 'fno-check-elision' then
-      irNoCheckElision := true
+    begin
+      irNoCheckElision := true;
+      llKeepChecks := true;
+    end
     else if name = 'report-checks' then
       llReportChecks := true
     else if name = 'fzero-init' then

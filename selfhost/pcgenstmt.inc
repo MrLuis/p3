@@ -9296,7 +9296,9 @@ begin
     begin
       p := PDecl(listGet(r^.params, j));
       irSetArgName(f, j + argNo, nm(p^.ident.name));
-      if isByRef(p) then
+      if p^.varType^.kind = tyOpenArray then
+        irSetArgAttrs(f, j + argNo, openArrayParamAttr)
+      else if isByRef(p) then
         irSetArgAttrs(f, j + argNo, byRefParamAttr(p^.varType));
     end;
     if r^.isInline then { the inline directive }
@@ -10731,7 +10733,9 @@ begin
       continue;
     end;
     irSetArgName(f, argNo, nm(p^.ident.name));
-    if isByRef(p) then
+    if p^.varType^.kind = tyOpenArray then
+      irSetArgAttrs(f, argNo, openArrayParamAttr)
+    else if isByRef(p) then
       irSetArgAttrs(f, argNo, byRefParamAttr(p^.varType));
     argNo := argNo + 1;
   end;

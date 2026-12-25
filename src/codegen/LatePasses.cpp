@@ -1581,7 +1581,7 @@ static void referToProfileRuntime(llvm::Module &M) {
 void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
                         unsigned OptLevel, unsigned SizeLevel,
                         const std::string &ProfileGen,
-                        const std::string &ProfileUse) {
+                        const std::string &ProfileUse, bool MergeChecks) {
   std::optional<llvm::PGOOptions> PGOOpt;
   if (!ProfileUse.empty())
     PGOOpt.emplace(ProfileUse, "", "", "", llvm::PGOOptions::IRUse);
@@ -1593,8 +1593,11 @@ void p3::optimizeModule(llvm::Module &M, llvm::TargetMachine &TM,
   if (!ProfileGen.empty() && ProfileUse.empty())
     referToProfileRuntime(M);
   if (OptLevel >= 2 && SizeLevel == 0 && ProfileGen.empty() &&
-      ProfileUse.empty())
+      ProfileUse.empty()) {
     runLatePasses(M, TM, OptLevel);
+    if (MergeChecks)
+      mergeIndexChecks(M, TM);
+  }
 }
 
 void p3::reportChecks(llvm::Module &M, llvm::raw_ostream &OS) {
@@ -1696,9 +1699,10 @@ void p3_report_checks(LLVMModuleRef M) {
 }
 
 void p3_optimize_module(LLVMModuleRef M, LLVMTargetMachineRef TM,
-                        unsigned OptLevel, unsigned SizeLevel) {
+                        unsigned OptLevel, unsigned SizeLevel,
+                        int MergeChecks) {
   // LLVM's own conversion for target machines is private to its C API.
   p3::optimizeModule(*llvm::unwrap(M),
                      *reinterpret_cast<llvm::TargetMachine *>(TM), OptLevel,
-                     SizeLevel, "", "");
+                     SizeLevel, "", "", MergeChecks != 0);
 }

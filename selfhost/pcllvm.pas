@@ -26,6 +26,8 @@ var
   llCoverageFile: string;
   { --report-checks: list the checks the optimized code still has }
   llReportChecks: boolean;
+  { -fno-check-elision: checks of neighbouring indexes are not merged }
+  llKeepChecks: boolean;
   { what it says first: the checks left out as proved }
   llRemovedReport: TBuf;
   llFramePointers: boolean; { -fno-omit-frame-pointer }
@@ -138,7 +140,8 @@ procedure p3AddUnwindTables(m: pointer); cdecl;
   external name 'p3_add_unwind_tables';
 procedure p3InstrumentCoverage(m: pointer; path: pchar); cdecl;
   external name 'p3_instrument_coverage';
-procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel: longint); cdecl;
+procedure p3OptimizeModule(m, tm: pointer; optLevel, sizeLevel, mergeChecks: longint);
+  cdecl;
   external name 'p3_optimize_module';
 procedure p3ReportChecks(m: pointer); cdecl;
   external name 'p3_report_checks';
@@ -753,7 +756,7 @@ begin
     { LLVM's pipeline and p3's own passes: the C++ p3's code, not the C
       API's LLVMRunPasses, which builds another pipeline at O1 }
     p3LowerTargetBuiltins(m, tm);
-    p3OptimizeModule(m, tm, opt, sizeLevel);
+    p3OptimizeModule(m, tm, opt, sizeLevel, ord(not llKeepChecks));
   end;
   if llReportChecks then
   begin
