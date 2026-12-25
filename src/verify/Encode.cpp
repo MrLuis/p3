@@ -1860,8 +1860,10 @@ std::string Encoder::invoke(RoutineDecl *Written,
                                                PassedLengths = Lengths;
   FieldTerms PassedFields = Fields;
   for (const RoutineDecl::Contract *C : Changes) {
-    auto *D = llvm::cast<VarDecl>(
+    auto *D = llvm::cast_or_null<VarDecl>(
         llvm::cast<NameRefExpr>(C->Cond)->getDecl());
+    if (!D) // `modifies nothing`
+      continue;
     llvm::SmallVector<int, 4> Indices;
     if (recordOf(D->getType()))
       Indices.assign(fields(D, L).begin(), fields(D, L).end());

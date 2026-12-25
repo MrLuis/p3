@@ -65,6 +65,9 @@ procedure Count;
   ensures Total = old(Total) + 1;
 ```
 
+A routine that changes no global says `modifies nothing`: without it, a caller
+forgets every global at the call.
+
 Not supported yet: methods, procedural values, a global passed as a `var`
 argument, and calls inside contracts.
 

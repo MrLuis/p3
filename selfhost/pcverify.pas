@@ -2647,6 +2647,8 @@ begin
     if not c^.isModifies then
       continue;
     d := c^.cond^.refDecl;
+    if d = nil then { modifies nothing }
+      continue;
     listInit(indices);
     if isRecordOf(d^.varType) then
     begin

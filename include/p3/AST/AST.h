@@ -2315,7 +2315,8 @@ enum class TObjectMethod : unsigned char {
 class RoutineDecl final : public Decl {
 public:
   /// `requires E;`, `ensures E;` or `modifies a, b;` after a routine's
-  /// heading. A `modifies` clause is one entry for each name (Cond).
+  /// heading. A `modifies` clause is one entry for each name (Cond, a name
+  /// without a declaration for `modifies nothing`).
   struct Contract {
     bool Ensures;
     SourceLocation Loc; ///< of the word

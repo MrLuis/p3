@@ -254,6 +254,7 @@ class Checker : public StmtVisitor<Checker>,
   Type *checkForAll(CallExpr *E);
   llvm::SmallVector<Expr *, 4> OldValues;
   void checkContracts(RoutineDecl *R, bool Ensures);
+  bool isNothing(Expr *E) const;
   bool KeepCharLiterals = false; ///< see visitDestructureStmt
   Expr *WantedCall = nullptr; ///< the call checked for a value of
   Type *WantedType = nullptr; ///< WantedType (checkValueFor)

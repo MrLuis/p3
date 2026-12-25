@@ -17,6 +17,22 @@
 
 ; BAD: error: 'modifies' names variables declared outside the routine
 
+; `modifies nothing`: a caller keeps what it knows of the globals, and the
+; routine is held to it; a variable called that keeps its meaning.
+; RUN: not %p3-project verify %t/nothing.pas | FileCheck %s --check-prefix=NOTHING
+; RUN: %p3-project verify %t/named.pas | FileCheck %s --check-prefix=NAMED
+; RUN: not %p3-project --mode=objfpc %t/both.pas -o %t/both 2>&1 | FileCheck %s --check-prefix=BOTH
+; NOTHING: proved   Twice
+; NOTHING: proved   Keeps
+; NOTHING: failed   Lies: changes 'total', which the modifies clause does not name
+; NOTHING: failed   Calls: calls 'Anything', which has no modifies clause
+; NOTHING: failed   Forgets: ensures
+; NAMED: proved   Sets
+; NAMED: proved   Reads
+; BOTH: both.pas:4:12: error: 'modifies nothing' cannot name anything else
+; BOTH: both.pas:8:12: error: 'modifies nothing' cannot name anything else
+; BOTH: both.pas:16:12: error: use of undeclared identifier 'nothin'
+
 ;--- calls.pas
 program calls;
 var total, other: Integer;
@@ -80,6 +96,94 @@ end.
 program bad;
 procedure P(a: Integer);
   modifies a;
+begin
+end;
+begin
+end.
+
+;--- nothing.pas
+program nothing;
+var total: Integer;
+
+function Twice(n: Integer): Integer;
+  requires (n >= 0) and (n < 1000);
+  modifies nothing;
+  ensures Result = 2 * n;
+begin
+  Twice := n + n;
+end;
+
+procedure Keeps;
+  modifies Nothing;
+  ensures total = old(total);
+var x: Integer;
+begin
+  x := Twice(3);
+  x := Twice(x);
+end;
+
+procedure Lies;
+  modifies nothing;
+begin
+  total := 1;
+end;
+
+procedure Anything;
+begin
+end;
+
+procedure Calls;
+  modifies nothing;
+begin
+  Anything;
+end;
+
+procedure Forgets;
+  ensures total = old(total);
+begin
+  Anything;
+end;
+
+begin
+end.
+
+;--- named.pas
+program named;
+var nothing: Integer;
+
+procedure Sets;
+  modifies nothing;
+  ensures nothing = 5;
+begin
+  nothing := 5;
+end;
+
+procedure Reads;
+begin
+  Sets;
+  Assert(nothing = 5);
+end;
+
+begin
+end.
+
+;--- both.pas
+program both;
+var g: Integer;
+procedure P;
+  modifies nothing, g;
+begin
+end;
+procedure Q;
+  modifies nothing;
+  modifies g;
+begin
+end;
+procedure R;
+begin
+end;
+procedure S;
+  modifies nothin;
 begin
 end;
 begin
