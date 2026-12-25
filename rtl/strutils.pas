@@ -138,7 +138,10 @@ begin
     DupeString := s;
     exit;
   end;
+  { (a result past maxint is an overflow, not a short buffer) }
+  {$push}{$Q+}
   total := n * count;
+  {$pop}
   if total <= 256 then
   begin
     if n = 1 then
@@ -187,13 +190,13 @@ var
   stack: array[0..255] of char;
   buf: array of char;
 begin
-  k := n - length(s);
-  if k <= 0 then
+  sl := length(s);
+  if n <= sl then
   begin
     AddChar := s;
     exit;
   end;
-  sl := length(s);
+  k := n - sl;
   if n <= 256 then
   begin
     SpanFill(stack[0..k - 1], c);
@@ -215,13 +218,13 @@ var
   stack: array[0..255] of char;
   buf: array of char;
 begin
-  k := n - length(s);
-  if k <= 0 then
+  sl := length(s);
+  if n <= sl then
   begin
     AddCharR := s;
     exit;
   end;
-  sl := length(s);
+  k := n - sl;
   if n <= 256 then
   begin
     if sl > 0 then
@@ -300,8 +303,9 @@ end;
 
 function EndsStr(const sub, s: string): boolean;
 begin
-  EndsStr := (length(sub) <= length(s)) and
-    strAt(sub, s, length(s) - length(sub) + 1);
+  { (without sub = '' the + 1 cannot pass maxint) }
+  EndsStr := (sub = '') or ((length(sub) <= length(s)) and
+    strAt(sub, s, length(s) - length(sub) + 1));
 end;
 
 function StartsText(const sub, s: string): boolean;
@@ -311,8 +315,8 @@ end;
 
 function EndsText(const sub, s: string): boolean;
 begin
-  EndsText := (length(sub) <= length(s)) and
-    textAt(sub, s, length(s) - length(sub) + 1);
+  EndsText := (sub = '') or ((length(sub) <= length(s)) and
+    textAt(sub, s, length(s) - length(sub) + 1));
 end;
 
 function ContainsStr(const s, sub: string): boolean;
@@ -333,8 +337,10 @@ var
 begin
   ContainsText := false;
   n := length(sub);
+  if n = 0 then
+    exit;
   last := length(s) - n + 1;
-  if (n = 0) or (last < 1) then
+  if last < 1 then
     exit;
   lo := sub[1];
   if (lo >= 'A') and (lo <= 'Z') then
@@ -518,24 +524,31 @@ end;
 function StuffString(const s: string; start, count: longint; const sub: string): string;
 var
   n, head, from, tail, m: longint;
+  next: int64;
   stack: array[0..255] of char;
   buf: array of char;
 begin
   n := length(s);
-  head := start - 1;
-  if head < 0 then
+  if start < 1 then
     head := 0
-  else if head > n then
-    head := n;
-  from := start + count;
-  if from < 1 then
-    from := 1;
-  if from > n then
+  else if start > n then
+    head := n
+  else
+    head := start - 1;
+  { (in 64 bits: count can be maxint, for the rest of s) }
+  next := int64(start) + count;
+  if next < 1 then
+    next := 1;
+  if next > n then
     tail := 0
   else
-    tail := n - from + 1;
+    tail := n - next + 1;
+  from := n - tail + 1;
   m := length(sub);
+  { (a result past maxint is an overflow, not a short buffer) }
+  {$push}{$Q+}
   n := head + m + tail;
+  {$pop}
   if n = 0 then
   begin
     StuffString := '';
