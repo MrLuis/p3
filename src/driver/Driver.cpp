@@ -1882,7 +1882,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
                     Diags, Opts.InternalizeRuntime);
     lowerTargetBuiltins(*M, *TM);
     optimizeModule(*M, *TM, Opts.OptLevel, Opts.SizeLevel,
-                   Opts.ProfileInstrGenerate, Opts.ProfileInstrUse);
+                   Opts.ProfileInstrGenerate, Opts.ProfileInstrUse,
+                   !Opts.NoCheckElision);
   } else if (Opts.Act != Action::EmitLLVM) { // (the IR as written, at -O0)
     lowerTargetBuiltins(*M, *TM);
   }

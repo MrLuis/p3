@@ -1308,6 +1308,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// value of its type (item 9). LLVM cannot infer this across a call.
   void addByRefParamAttrs(llvm::Argument *A, Type *T);
 
+  /// An open array parameter: the address of a descriptor that nothing writes
+  /// during the call.
+  void addOpenArrayParamAttrs(llvm::Argument *A);
+
   /// The hidden result pointer is a fresh caller temporary (item 4): it
   /// cannot alias an argument, and LLVM's ABI can return through it.
   void addResultParamAttrs(llvm::Argument *A, Type *T);

@@ -20,6 +20,9 @@ What is compared, for each of -O0 and -O2:
           check fails before the loop), and what was written before the
           failure may differ, so when both fail nothing else is compared.
   output  both finish, and their output differs.
+  exact   (programs whose first line starts with { exact }: those of
+          neighbouring elements) both stop, at another place, or after
+          another output or with other array elements stored.
 The usual build at -O0 and at -O2 are compared too ("opt"): a mismatch there
 is an optimizer bug, or a program with undefined behavior.
 
@@ -63,6 +66,8 @@ def build_and_run(p3, src, tmp, tag, opt, noelide):
 def check(args, src):
     """The findings for one program: a list of (kind, text)."""
     found = []
+    with open(src) as f:
+        exact = f.readline().startswith("{ exact }")
     with tempfile.TemporaryDirectory() as tmp:
         res = {}
         for opt in ("0", "2"):
@@ -80,10 +85,17 @@ def check(args, src):
                               "--- usual\n%s%s\n--- all checks\n%s%s"
                               % (opt, usual[0], ref[0], usual[1], usual[2],
                                  ref[1], ref[2])))
+            elif exact and usual != ref:
+                found.append(("exact", "-O%s: they stop, but not alike\n--- usual\n%s%s\n"
+                              "--- all checks\n%s%s"
+                              % (opt, usual[1], usual[2], ref[1], ref[2])))
             elif usual[0] == 0 and usual[1] != ref[1]:
                 found.append(("output", "-O%s: output differs\n--- usual\n%s\n"
                               "--- all checks\n%s" % (opt, usual[1], ref[1])))
         u0, u2 = res["o0"][1], res["o2"][1]
+        if exact and u0 != u2:
+            found.append(("exact", "-O0 and -O2 stop, but not alike\n--- -O0\n%s%s\n"
+                          "--- -O2\n%s%s" % (u0[1], u0[2], u2[1], u2[2])))
         if (u0[0] == 0) != (u2[0] == 0) or (u0[0] == 0 and u0[1] != u2[1]):
             found.append(("opt", "-O0 and -O2 differ\n--- -O0 (%d)\n%s%s\n--- -O2 (%d)\n%s%s"
                           % (u0[0], u0[1], u0[2], u2[0], u2[1], u2[2])))

@@ -2183,6 +2183,16 @@ begin
     byRefParamAttr := 'nonnull dereferenceable(' + intToStr(sizeOf_(t)) + ')';
 end;
 
+{ An open array parameter is the address of a descriptor (data, count) that
+  the caller built for the call and nothing writes while it runs: the
+  program has no name for it. Without noalias LLVM has to read the count
+  again, and repeat the index checks, after every store through a byte
+  element, which may alias anything. }
+function openArrayParamAttr: string;
+begin
+  openArrayParamAttr := 'noalias';
+end;
+
 { Item 4: the hidden result pointer is a fresh caller temporary: it cannot
   alias an argument, and LLVM's ABI can return through it. }
 function resultParamAttr(t: PType): string;

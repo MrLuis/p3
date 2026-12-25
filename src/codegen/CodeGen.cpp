@@ -664,6 +664,16 @@ void CodeGenModule::addByRefParamAttrs(llvm::Argument *A, Type *T){
 }
 
 
+/// An open array parameter is the address of a descriptor {data, count} that
+/// the caller built for the call and nothing writes while it runs: the
+/// program has no name for it. Without `noalias` LLVM has to read the count
+/// again, and repeat the index checks, after every store through a byte
+/// element, which may alias anything.
+void CodeGenModule::addOpenArrayParamAttrs(llvm::Argument *A){
+  A->addAttr(llvm::Attribute::NoAlias);
+}
+
+
 /// The hidden result pointer is a fresh caller temporary (item 4): it
 /// cannot alias an argument, and LLVM's ABI can return through it.
 void CodeGenModule::addResultParamAttrs(llvm::Argument *A, Type *T){
@@ -784,7 +794,9 @@ void CodeGenModule::declareRoutine(RoutineDecl *R){
   for (VarDecl *P : R->getParams()) {
     llvm::Argument *A = F->getArg(ArgNo++);
     A->setName(P->getName().Name);
-    if (isByRef(P))
+    if (P->getType()->isOpenArray())
+      addOpenArrayParamAttrs(A);
+    else if (isByRef(P))
       addByRefParamAttrs(A, P->getType());
   }
   if (R->isInline()) // the `inline` directive
@@ -922,7 +934,9 @@ llvm::Function *CodeGenModule::getOrCreateSliceSpec(RoutineDecl *R,
     }
     llvm::Argument *A = Slot->getArg(ArgNo++);
     A->setName(P->getName().Name);
-    if (isByRef(P))
+    if (P->getType()->isOpenArray())
+      addOpenArrayParamAttrs(A);
+    else if (isByRef(P))
       addByRefParamAttrs(A, P->getType());
   }
   if (R->isInline())

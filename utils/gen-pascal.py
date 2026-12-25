@@ -738,8 +738,131 @@ class ChecksGen:
         self.emit("")
         return trips
 
+    def neighbours(self, num):
+        """A while loop that uses elements next to each other through one or
+        two indexes (R18c: their checks become one, before a copy of the code
+        without them), called with starts near the ends of the array and of
+        the index's type. A failure must come at the same place, after the
+        same output. Returns the calls, most of which run to the end."""
+        r = self.r
+        it = r.choice(["Integer"] * 4 + ["Int64"] * 4 + ["SmallInt", "Cardinal"])
+        ilo, ihi = self.INTS[it]
+        et = r.choice(["Byte", "Byte", "Word", "Integer", "Int64"])
+        length = r.randint(6, 40)
+        kind = r.choice(["open"] * 6 + ["dyn", "static"])
+        self.emit("type TA%d = array%s of %s;" % (
+            num, "[0..%d]" % (length - 1) if kind == "static" else "", et))
+        par = "array of %s" % et if kind == "open" else "TA%d" % num
+        self.emit("[NoInline]")
+        self.emit("procedure N%d(var a: %s; p, q: %s; n: Integer);" % (num, par, it))
+        self.emit("var i, j: %s; k: Integer; x: Int64;" % it)
+        self.emit("begin")
+        self.indent += 1
+        self.emit("i := p; j := q; k := 0; x := 0;")
+        self.emit("while k < n do")
+        self.emit("begin")
+        self.indent += 1
+        lo = 0 if r.random() < 0.7 else r.choice([-1, -2, -3, 1, 2])
+        width = r.randint(1, 5)
+        used = {"i": [], "j": []}
+
+        def el():
+            v = r.choice(["i", "i", "j"])
+            c = lo + r.randint(0, width)
+            used[v].append(c)
+            if c > 1 and r.random() < 0.1: # (two additions)
+                return "a[%s + %d + %d]" % (v, 1, c - 1)
+            return "a[%s%s]" % (v, self.off(c))
+
+        for _ in range(r.randint(3, 9)):
+            f = r.random()
+            if f < 0.35:
+                self.emit("%s := k and 63;" % el())
+            elif f < 0.6:
+                self.emit("%s := %s;" % (el(), el()))
+            elif f < 0.9:
+                self.emit("x := (x + %s) mod 1000003;" % el())
+            elif f < 0.97:
+                self.emit("Write(x mod 10);")
+            else:
+                self.emit("if x mod 5 = k then x := x + %s;" % el())
+        step = {"i": r.randint(0, 4), "j": r.randint(0, 3)}
+        for v in ("i", "j"):
+            if step[v]:
+                self.emit("%s := %s + %d;" % (v, v, step[v]))
+        self.emit("k := k + 1;")
+        self.indent -= 1
+        self.emit("end;")
+        self.emit("WriteLn('near ', x, ' ', i, ' ', j);")
+        self.indent -= 1
+        self.emit("end;")
+        self.emit("var g%d: TA%d; z%d: Integer;" % (num, num, num))
+        self.emit("")
+
+        def good(v, trips):
+            """The first and the last start for which nothing fails."""
+            cs = used[v] or [0]
+            return max(0, -min(cs)), length - 1 - max(0, max(cs)) - step[v] * (trips - 1)
+
+        calls = []
+        if kind != "static": # (an open array is given a dynamic one)
+            calls.append("  SetLength(g%d, %d);" % (num, length))
+        calls.append("  for z%d := 0 to %d do g%d[z%d] := z%d * 3 and 63;"
+                     % (num, length - 1, num, num, num))
+        bad = r.random() < 0.7
+        for c in range(r.randint(1, 4)):
+            trips = r.randint(1, 5)
+            at = {}
+            for v in ("i", "j"):
+                a, b = good(v, trips)
+                at[v] = r.choice([a, b, r.randint(a, b)]) if a <= b else 0
+                if a > b:
+                    trips = 0
+            calls.append("  N%d(g%d, %d + zero, %d + zero, %d + zero);"
+                         % (num, num, at["i"], at["j"], trips))
+        if bad:
+            trips = r.randint(1, 6)
+            at = {v: max(0, min(good(v, 1))) for v in ("i", "j")}
+            v = r.choice(["i", "j"])
+            wrong = r.choice([
+                good(v, trips)[1] + r.randint(1, 4), good(v, 1)[1] + r.randint(1, 3),
+                good(v, 1)[0] - r.randint(1, 3), good(v, 1)[0] - 1,
+                length - 1, ihi - r.randint(0, 9), ilo + r.randint(0, 9)])
+            at[v] = max(ilo, min(ihi, wrong))
+            args = ["Low(Int64)" if at[k] == -2**63 else "%d" % at[k] for k in ("i", "j")]
+            calls.append("  N%d(g%d, %s + zero, %s + zero, %d + zero);"
+                         % (num, num, args[0], args[1], trips))
+        return calls
+
+    def near_program(self):
+        """Programs of `neighbours` only: marked, because a failure of theirs is
+        compared too (utils/check-elision-fuzz.py)."""
+        self.emit("{ exact } program near;")
+        self.emit("{$H+}")
+        self.emit("type TBye = procedure; cdecl;")
+        self.emit("function c_atexit(p: TBye): Integer; cdecl; external name 'atexit';")
+        self.emit("var zero: Integer;")
+        count = self.r.randint(1, 4)
+        calls = [c for n in range(count) for c in self.neighbours(n)]
+        # The arrays as the end or a failure leaves them.
+        self.emit("procedure Bye; cdecl;")
+        self.emit("begin")
+        for n in range(count):
+            self.emit("  for z%d := 0 to High(g%d) do Write(g%d[z%d], ' ');" % (n, n, n, n))
+        self.emit("  WriteLn('bye'); Flush(Output);")
+        self.emit("end;")
+        self.emit("begin")
+        # (0, which the compiler does not know: the arguments are not constants)
+        self.emit("  zero := c_atexit(@Bye);")
+        for c in calls:
+            self.emit(c)
+        self.emit("end.")
+        return "\n".join(self.lines) + "\n"
+
     def program(self):
         r = self.r
+        if r.random() < 0.3:
+            return self.near_program()
         self.emit("program checks;")
         self.emit("{$H+}")
         self.emit("type")

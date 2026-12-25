@@ -42,7 +42,7 @@ A guarantee above holds only if all of these do:
 | `external` routines and C libraries (sqlite3, libpq, ODBC, raylib, ...) | p3 does not read their headers or contracts. A declaration that is wrong about a type or an ownership rule is trusted. `[NoOwnerEffects]` is the declaration's word. |
 | `unsafe ... end` and `unsafe(expr)` | The pointer-safety rules are off inside. What the code does there is the author's responsibility, and `verified` code that calls into it relies on it. |
 | `{$R-}`, `{$Q-}`, `unchecked ... end`, `--fno-range-checks`, `--fno-overflow-checks` | Range and overflow checks are off in those places. The result wraps or goes out of range silently. |
-| Check elision (`ValueRange`) | A check p3 decides is redundant is removed. A bug there is a missing check. `--fno-check-elision` and `--report-checks` show what was removed or kept. |
+| Check elision (`ValueRange`) | A check p3 decides is redundant is removed. A bug there is a missing check. The same goes for the checks of neighbouring elements in a loop (`a[i]`, `a[i + 1]`, ...), which `-O2` and `-O3` turn into one test before a copy of the code without them. `--fno-check-elision` and `--report-checks` show what was removed or kept. |
 | `--memtracking=off` and `{$memtracking off}` | Blocks that are not recorded cannot be bounds-checked; a checked operation on one is then a run-time error, not a pass. |
 | The two compilers agreeing | `p3-self` copies `p3`'s generated IR by design, so a code-generation bug they share is found by neither. |
 | `p3 verify` and its solver | Only for what `verify` says it proved, and only for the assumptions it prints. By itself it removes no check from the program. |

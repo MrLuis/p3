@@ -1,0 +1,32 @@
+; Checks of neighbouring indexes in a loop (R18c) become one test of the first
+; and the last, before a copy of the code without them; the code with the
+; checks stays, for when one of them would fail.
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm %S/Inputs/merge-checks.pas -o - | FileCheck %s
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm -fno-check-elision %S/Inputs/merge-checks.pas -o - | FileCheck %s --check-prefix=NONE
+; RUN: %p3 --mode=objfpc -Os --emit-llvm %S/Inputs/merge-checks.pas -o - | FileCheck %s --check-prefix=NONE
+; RUN: %p3 --mode=objfpc -O2 --report-checks %S/Inputs/merge-checks.pas -o %t 2>&1 | FileCheck %s --check-prefix=REPORT
+; RUN: %t | FileCheck %s --check-prefix=OUT
+; RUN: %p3 --mode=objfpc -O0 %S/Inputs/merge-checks.pas -o %t && %t | FileCheck %s --check-prefix=OUT
+
+; Two tests, one for each index, and three loads and stores without checks.
+; CHECK-LABEL: define internal {{.*}}@pas.copythree(ptr noalias
+; CHECK: %in.range{{[0-9.a-z]*}} = icmp
+; CHECK: %in.range{{[0-9.a-z]*}} = icmp
+; CHECK: load i8
+; CHECK-NEXT: getelementptr
+; CHECK-NEXT: store i8
+
+; The 32-bit index is tested in 64 bits.
+; CHECK-LABEL: define internal {{.*}}@pas.words(
+; CHECK: %in.range{{[0-9.a-z]*}} = icmp {{[a-z]+}} i64
+; CHECK-LABEL: define internal {{.*}}@pas.once(
+; CHECK-NOT: in.range
+
+; NONE-NOT: in.range
+
+; (the checks are still in the program)
+; REPORT: merge-checks.pas:13:7: check remains: array index out of bounds
+; REPORT: merge-checks.pas:15:7: check remains: array index out of bounds
+
+; OUT: 0123456012123456012123456456012345601012
+; OUT-NEXT: 644310 65537 4
