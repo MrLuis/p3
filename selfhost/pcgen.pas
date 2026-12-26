@@ -3350,12 +3350,18 @@ var
   c, lo, hi, isLower, dec, s0, s1, tmp, n1, n2, n32, ignored, len: TV;
   i: longint;
   noHold: boolean;
+  bd: TOrdinalBounds;
 begin
   a0 := PNode(listGet(e^.args, 0));
   case k of
     bkLength:
       begin
         t := a0^.typ;
+        if t^.kind = tyArray then { (not evaluated) }
+        begin
+          bd := getOrdinalBounds(t^.indexType);
+          exit(i32c(bd.hi - bd.lo + 1));
+        end;
         if t^.kind = tyOpenArray then
           exit(irCast('trunc', openCount(openDescriptor(a0)), irI32, ''));
         if t^.kind = tyDynArray then

@@ -613,9 +613,9 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
       return errorType();
     return ArgTypes[0]->isStringish() || ArgTypes[0]->isArrayOfConst() ||
                    ArgTypes[0]->isOpenArray() || ArgTypes[0]->isDynArray() ||
-                   ArgTypes[0]->isSpan()
+                   ArgTypes[0]->isSpan() || llvm::isa<ArrayType>(ArgTypes[0])
                ? Ctx.getIntegerType()
-               : Bad(Args[0], "a string");
+               : Bad(Args[0], "a string or an array");
   case BuiltinKind::UpCase:
     if (!Arity(1))
       return errorType();
@@ -1574,6 +1574,14 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     N->setType(FD->getType());
     return Ctx.getInt64Type();
   }
+  case BuiltinKind::Length: // of an array type; a value's is below
+    if (Args.size() == 1)
+      if (TypeDecl *TD = typeNamedBy(Args[0]);
+          TD && llvm::isa_and_nonnull<ArrayType>(TD->getType())) {
+        checkTypeOrValue(Args[0]);
+        return Ctx.getIntegerType();
+      }
+    return std::nullopt;
   case BuiltinKind::Low:
   case BuiltinKind::High: {
     if (!Arity(1))

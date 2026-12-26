@@ -1,5 +1,5 @@
 // The rules of docs/verification-semantics.md about arrays and records (O8): several
-// dimensions, nested records and arrays, copying a whole array or record, Low and High, and
+// dimensions, nested records and arrays, copying a whole array or record, Low, High and Length, and
 // the places Inc and Dec work on. The errors (an index outside the bounds, and which of
 // several errors comes first) are in semantics-errors.pas.
 // RUN: %p3 --mode=objfpc %s -o %t && %t | FileCheck %s
@@ -35,4 +35,6 @@ begin
   // CHECK: O8i 201 95 -5 256 257
   WriteLn('O8b ', Low(a), ' ', High(a), ' ', Low(m), ' ', High(m), ' ', Low(q), ' ', High(q));
   // CHECK: O8b 1 5 1 3 -2 2
+  WriteLn('O8l ', Length(a), ' ', Length(m), ' ', Length(m[1]), ' ', Length(q), ' ', Length(r.a));
+  // CHECK: O8l 5 3 5 5 5
 end.

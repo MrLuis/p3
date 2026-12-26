@@ -1621,10 +1621,10 @@ begin
         if not arity(1) then
           exit;
         if isStringish(argType(e, 0)) or
-           (argType(e, 0)^.kind in [tyArrayOfConst, tyOpenArray, tyDynArray, tySpan]) then
+           (argType(e, 0)^.kind in [tyArrayOfConst, tyOpenArray, tyDynArray, tySpan, tyArray]) then
           checkStringFunction := tyIntegerT
         else
-          checkStringFunction := bad(argNode(e, 0), 'a string');
+          checkStringFunction := bad(argNode(e, 0), 'a string or an array');
       end;
     bkUpCase:
       begin
@@ -3086,6 +3086,19 @@ begin
         end;
         a1^.typ := a1^.refDecl^.fieldType;
         res := tyInt64T;
+      end;
+    bkLength: { of an array type; a value's is in checkStringFunction }
+      begin
+        checkSpecialBuiltin := false;
+        if e^.args.count <> 1 then
+          exit;
+        a0 := argNode(e, 0);
+        v := typeNamedBy(a0);
+        if (v = nil) or (v^.declType = nil) or (v^.declType^.kind <> tyArray) then
+          exit;
+        checkTypeOrValue(a0);
+        checkSpecialBuiltin := true;
+        res := tyIntegerT;
       end;
     bkLow, bkHigh:
       begin

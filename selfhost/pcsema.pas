@@ -6304,8 +6304,16 @@ begin
             exit(mkConst(t, constOrdinal(bd.hi), c));
           exit(mkConst(t, constOrdinal(bd.lo), c));
         end;
-        if bk = bkLength then { of a string or char }
+        if bk = bkLength then
         begin
+          { of a static array (its first dimension; the array is not
+            evaluated), or of a string or char }
+          at := PNode(listGet(e^.args, 0))^.typ;
+          if at^.kind = tyArray then
+          begin
+            bd := getOrdinalBounds(at^.indexType);
+            exit(mkConst(t, constOrdinal(bd.hi - bd.lo + 1), c));
+          end;
           if not constantName(PNode(listGet(e^.args, 0)), sa) then
             exit;
           exit(mkConst(t, constOrdinal(sa^.len), c));

@@ -829,8 +829,13 @@ std::optional<Constant> Checker::fold(Expr *E){
         return Constant{T, ConstValue::ordinal(-1)};
       return Constant{T, ConstValue::ordinal(IsHigh ? Bd.Hi : Bd.Lo)};
     }
-    if (BD->getBuiltinKind() == BuiltinKind::Length) { // of a string or char
-      std::string S;
+    if (BD->getBuiltinKind() == BuiltinKind::Length) {
+      // of a static array (its first dimension; the array is not evaluated)
+      if (auto *A = llvm::dyn_cast<ArrayType>(Call->getArgs()[0]->getType())) {
+        OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+        return Constant{T, ConstValue::ordinal(Bd.Hi - Bd.Lo + 1)};
+      }
+      std::string S; // of a string or char
       if (!constantText(Call->getArgs()[0], S))
         return std::nullopt;
       return Constant{T, ConstValue::ordinal(static_cast<int64_t>(S.size()))};

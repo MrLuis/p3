@@ -357,6 +357,10 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
   switch (K) {
   case BuiltinKind::Length: {
     Type *T = Args[0]->getType();
+    if (auto *A = llvm::dyn_cast<ArrayType>(T)) { // (not evaluated)
+      OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+      return B.getInt32(static_cast<uint32_t>(Bd.Hi - Bd.Lo + 1));
+    }
     if (T->isOpenArray())
       return B.CreateTrunc(openCount(openDescriptor(Args[0])), B.getInt32Ty());
     if (T->isDynArray()) {
