@@ -671,13 +671,46 @@ function parseActualParams(var args: TPtrList; allowFormat: boolean): boolean; f
 
 { --- Program and units --- }
 
+{ A unit's name in a uses clause; System.SysUtils is unit sysutils. }
+function parseUsedUnit(var u: TIdent): boolean;
+var
+  part: TIdent;
+  name, spelling: string;
+begin
+  if not expectIdentifier(u, 'unit name') then
+    exit(false);
+  if (tok.kind <> tkPeriod) or not isUnitScope(nameStr(u.name)) then
+    exit(true);
+  { The scope is only in the spelling. What follows it may have more parts
+    (System.Generics.Collections is unit Generics.Collections). }
+  name := '';
+  spelling := nameStr(u.spelling);
+  while tryConsume(tkPeriod) do
+  begin
+    if not expectIdentifier(part, 'unit name after ''.''') then
+      exit(false);
+    if name <> '' then
+      name := name + '.';
+    name := name + nameStr(part.name);
+    spelling := spelling + '.' + nameStr(part.spelling);
+  end;
+  u.name := intern(name);
+  u.spelling := intern(spelling);
+  parseUsedUnit := true;
+end;
+
 function parseUsesClause(var usesList: TPtrList): boolean;
 var
   listed: boolean;
   i: longint;
+  u: TIdent;
 begin
   consumeToken; { 'uses' }
-  listed := parseIdentList(usesList, 'unit name');
+  repeat
+    listed := parseUsedUnit(u);
+    if listed then
+      listAdd(usesList, newIdent(u));
+  until not listed or not tryConsume(tkComma);
   { declared(NAME) right after the clause sees the units' names }
   for i := 0 to usesList.count - 1 do
   begin
@@ -3784,6 +3817,8 @@ end;
 function parseArrayType(start: TLoc; packed_: boolean): PTypeSpec; forward;
 function parseRecordType(start: TLoc; packed_: boolean): PTypeSpec; forward;
 
+function qualifyName(var name: TIdent): boolean; forward;
+
 { In a class's or interface's heading: a type's name, or (objfpc)
   specialize TGen<...> (spec, name its generic's name). }
 function parseHeadingType(var name: TIdent; var spec: PTypeSpec; const what: string): boolean;
@@ -3797,7 +3832,7 @@ begin
     name := spec^.spName;
     exit(true);
   end;
-  parseHeadingType := expectIdentifier(name, what);
+  parseHeadingType := expectIdentifier(name, what) and qualifyName(name);
 end;
 
 function classSpec(b, e: TLoc; const parentName: TIdent;
@@ -5032,11 +5067,34 @@ function continuesConstExpr(k: TTokenKind): boolean; forward;
 function qualifyName(var name: TIdent): boolean;
 var
   member: TIdent;
+  scoped: boolean;
 begin
   qualifyName := true;
-  if (tok.kind <> tkPeriod) or not lexIsUnitQualifier(lx, name.name) or
-     lexIsDeclaredByProgram(lx, name.name) then
+  if tok.kind <> tkPeriod then
     exit;
+  { System.SysUtils.name, whichever way the uses clause names the unit }
+  scoped := not lexIsUnitQualifier(lx, name.name);
+  if scoped then
+  begin
+    if not isUnitScope(nameStr(name.name)) then
+      exit;
+    if peekKind <> tkIdentifier then
+      exit;
+    if not lexIsUnitQualifier(lx, peekTok.name) then
+      exit;
+  end;
+  if lexIsDeclaredByProgram(lx, name.name) then { (this may load the units) }
+    exit;
+  if scoped then
+  begin
+    consumeToken; { '.' }
+    member := makeIdentifier(tok);
+    name.name := member.name;
+    name.spelling := intern(nameStr(name.spelling) + '.' + nameStr(member.spelling));
+    consumeToken;
+    if tok.kind <> tkPeriod then
+      exit(expect(tkPeriod, 'after the unit name'));
+  end;
   consumeToken; { '.' }
   if not expectIdentifier(member, 'name after the unit name and ''.''') then
     exit(false);
@@ -8140,7 +8198,8 @@ begin
     begin
       onLoc := consumeToken;
       varName := noIdent;
-      if not expectIdentifier(className, 'exception class name after ''on''') then
+      if not expectIdentifier(className, 'exception class name after ''on''') or
+         not qualifyName(className) then
       begin
         ok := false;
         skipUntil([tkSemi, tkKwEnd]);
@@ -8151,7 +8210,8 @@ begin
       if tryConsume(tkColon) then
       begin
         varName := className;
-        if not expectIdentifier(className, 'exception class name after '':''') then
+        if not expectIdentifier(className, 'exception class name after '':''') or
+           not qualifyName(className) then
         begin
           ok := false;
           skipUntil([tkSemi, tkKwEnd]);

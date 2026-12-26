@@ -1,0 +1,26 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses System.SysUtils, math, System.StrUtils;\n\nbegin\n  writeln(System.SysUtils.IntToStr(1), DupeString('a', 2));\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/typing.pas", "languageId": "p3", "version": 1, "text": "program typing;\n\nuses System.SysUtils;\n\nbegin\n  IntToS\n  DupeStr\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/clause.pas", "languageId": "p3", "version": 1, "text": "program clause;\n\nuses System.Sys, Winapi.\n\nbegin\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/member.pas", "languageId": "p3", "version": 1, "text": "program member;\n\nuses System.SysUtils;\n\nbegin\n  Other.Sys\nend.\n"}}}
+wait textDocument/publishDiagnostics 4
+# 2 organise: math goes, the scopes stay
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 0}}, "context": {"diagnostics": [], "only": ["source.organizeImports"]}}}
+# 3 the unit, from the uses clause
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 2, "character": 14}}}
+# 4 the unit, from a qualified name
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 20}}}
+# 5 the name after it
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 28}}}
+# 6 a name of a unit used under its scope: no edit of the uses clause
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/typing.pas"}, "position": {"line": 5, "character": 8}}}
+# 7 a name of a unit not used: added to the clause
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/typing.pas"}, "position": {"line": 6, "character": 9}}}
+# 8 in the clause, after System.: units
+{"jsonrpc": "2.0", "id": 8, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/clause.pas"}, "position": {"line": 2, "character": 15}}}
+# 9 and after Winapi., the second
+{"jsonrpc": "2.0", "id": 9, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/clause.pas"}, "position": {"line": 2, "character": 24}}}
+# 10 not a scope: no units
+{"jsonrpc": "2.0", "id": 10, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/member.pas"}, "position": {"line": 5, "character": 11}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

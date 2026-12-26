@@ -1,0 +1,31 @@
+; p3-lsp: units used under Delphi's unit scope names (uses System.SysUtils).
+; Organise uses keeps the scopes, go to definition finds the unit and its names,
+; a name of such a unit is not added to the clause again, and completion after a
+; scope in a uses clause offers units.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/unitscopes/. %t
+; RUN: %lsp-session %t %S/Inputs/unitscopes.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; CHECK: "diagnostics": [], "uri": "{{[^"]*}}/prog.pas"
+; CHECK: "id": 2
+; CHECK-SAME: "newText": " System.StrUtils, System.SysUtils"
+; CHECK: "id": 3
+; CHECK-SAME: sysutils.pas"
+; CHECK: "id": 4
+; CHECK-SAME: sysutils.pas"
+; CHECK: "id": 5
+; CHECK-SAME: "range": {"end": {"character": 17,
+; CHECK-SAME: sysutils.pas"
+; CHECK: "id": 6
+; CHECK-SAME: {"detail": "function IntToStr(value: int64): ansistring", "kind": 3, "label": "IntToStr"}
+; CHECK: "id": 7
+; CHECK-SAME: "newText": ", strutils"
+; CHECK-SAME: "label": "DupeString"
+; CHECK: "id": 8
+; CHECK-SAME: "label": "arena"
+; CHECK-SAME: "label": "sysutils"
+; CHECK: "id": 9
+; CHECK-SAME: "label": "sysutils"
+; CHECK: "id": 10
+; CHECK-SAME: "items": []

@@ -626,7 +626,9 @@ begin
   begin
     { unit.name: the unit is used (the parser saw it), the name is not in it }
     spell := nameStr(id.spelling);
-    dot := pos('.', spell);
+    dot := length(spell); { the last one: System.SysUtils.Nope }
+    while (dot > 0) and (spell[dot] <> '.') do
+      dot := dot - 1;
     ms('''');
     ma(copy(spell, dot + 1, length(spell)));
     ma(''' is not declared in the interface of unit ''');

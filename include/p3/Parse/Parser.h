@@ -231,6 +231,8 @@ class Parser {
   /// Declaration parts; InInterface: routine headings without bodies.
   void parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls, bool InInterface);
   bool parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses);
+  /// A unit's name in a uses clause; System.SysUtils is unit sysutils.
+  bool parseUsedUnit(Identifier &Unit);
   /// InMembers: a section of a class or advanced record, which ends at a
   /// visibility word (private, public, ...).
   void parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls, bool InMembers = false);

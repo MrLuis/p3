@@ -279,7 +279,7 @@ void Checker::diagUndeclared(const Identifier &Id){
       break;
     }
   if (Id.Name.contains(UnitQualifierSeparator)) {
-    size_t Dot = Id.Spelling.find('.');
+    size_t Dot = Id.Spelling.rfind('.');
     // unit.name: the unit is used (the parser saw it), the name is not in it
     Diags.error(Id.Loc,
                 "'" + Id.Spelling.substr(Dot + 1) + "' is not declared in the "

@@ -1542,6 +1542,15 @@ begin
 end.
 ```
 
+The unit may also stand before a parent class or an interface
+(`class(classes.TStringList)`) and the class of a handler (`on E: shapes.EShape do`).
+
+Delphi's unit scope names `System.` and `Winapi.` may be written in front of a
+unit, in `uses` and before a name: `uses System.SysUtils` is `uses sysutils`,
+and `System.SysUtils.IntToStr(5)` works whichever way the clause names the unit.
+Units p3 does not have are still missing (`System.Generics.Collections`), and
+other names with dots are not unit names.
+
 A name of the program's own that is the same as a unit's (a variable or
 parameter `site`, with a unit `site` used) hides the unit, as in Free Pascal:
 `site.Walk` is then the variable's member.

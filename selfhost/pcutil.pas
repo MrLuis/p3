@@ -75,6 +75,13 @@ function nameEquals(n: PName; const s: string): boolean;
 function nameQualified(unitPart, member: PName): PName;
 { splits a qualified name; false if n has no #31 }
 function nameSplitQualified(n: PName; var unitPart, member: PName): boolean;
+{ Delphi's unit scope names: System.SysUtils and Winapi.Windows are the units
+  p3 (as Free Pascal) calls SysUtils and Windows. Keep in step with
+  include/p3/Basic/UnitScopes.h. low is in lower case. }
+function isUnitScope(const low: string): boolean;
+{ the unit that a name in a uses clause stands for: system.sysutils is
+  sysutils }
+function withoutUnitScope(const low: string): string;
 function nameCount: longint;
 
 { Maps }
@@ -1222,6 +1229,21 @@ begin
       nameSplitQualified := true;
       exit;
     end;
+end;
+
+function isUnitScope(const low: string): boolean;
+begin
+  isUnitScope := (low = 'system') or (low = 'winapi');
+end;
+
+function withoutUnitScope(const low: string): string;
+var
+  dot: longint;
+begin
+  withoutUnitScope := low;
+  dot := pos('.', low);
+  if (dot > 0) and (dot < length(low)) and isUnitScope(copy(low, 1, dot - 1)) then
+    withoutUnitScope := copy(low, dot + 1, length(low) - dot);
 end;
 
 end.

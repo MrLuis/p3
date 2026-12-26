@@ -2,6 +2,7 @@
 #include "p3/Parse/Parser.h"
 #include "p3/AST/ASTContext.h"
 #include "p3/Basic/Diagnostics.h"
+#include "p3/Basic/UnitScopes.h"
 #include "p3/Lexer/Lexer.h"
 
 using namespace p3;
@@ -475,7 +476,7 @@ bool Parser::parseHeadingType(Identifier &Name, TypeSpec *&Spec,
     Name = llvm::cast<SpecializeTypeSpec>(S)->getName();
     return true;
   }
-  return expectIdentifier(Name, What);
+  return expectIdentifier(Name, What) && qualifyName(Name);
 }
 
 // genericMethod = "generic" [ "class" ] ( "function" | "procedure" ) name
@@ -850,10 +851,37 @@ ProgramDecl *Parser::parseProgram() {
   return PD;
 }
 
-// uses = "uses" ident { "," ident } ";" .
+// usedUnit = [ ("System" | "Winapi") "." ] ident .
+bool Parser::parseUsedUnit(Identifier &Unit) {
+  if (!expectIdentifier(Unit, "unit name"))
+    return false;
+  if (Tok.isNot(tok::period) || !isUnitScope(Unit.Name))
+    return true;
+  // The scope is only in the spelling. What follows it may have more parts
+  // (System.Generics.Collections is unit Generics.Collections).
+  std::string Name, Spelling = Unit.Spelling.str();
+  while (tryConsume(tok::period)) {
+    Identifier Part;
+    if (!expectIdentifier(Part, "unit name after '.'"))
+      return false;
+    Name += (Name.empty() ? "" : ".") + Part.Name.str();
+    Spelling += "." + Part.Spelling.str();
+  }
+  Unit.Name = Ctx.getStrings().intern(Name);
+  Unit.Spelling = Ctx.getStrings().intern(Spelling);
+  return true;
+}
+
+// uses = "uses" usedUnit { "," usedUnit } ";" .
 bool Parser::parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses) {
   consumeToken(); // 'uses'
-  bool Listed = parseIdentList(Uses, "unit name");
+  bool Listed;
+  do {
+    Identifier Unit;
+    Listed = parseUsedUnit(Unit);
+    if (Listed)
+      Uses.push_back(Unit);
+  } while (Listed && tryConsume(tok::comma));
   // declared(NAME) right after the clause sees the units' names.
   PendingUses.append(Uses.begin(), Uses.end());
   for (const Identifier &U : Uses)
@@ -3540,9 +3568,25 @@ TypeSpec *Parser::parseTypeIdentifierImpl(llvm::StringRef Context) {
 static bool continuesConstExpr(tok::TokenKind K);
 
 bool Parser::qualifyName(Identifier &Name) {
-  if (Tok.isNot(tok::period) || !Lex.isUnitQualifier(Name.Name) ||
-      Lex.isDeclaredByProgram(Name.Name))
+  if (Tok.isNot(tok::period))
     return true;
+  // System.SysUtils.name, whichever way the uses clause names the unit
+  bool Scoped = !Lex.isUnitQualifier(Name.Name);
+  if (Scoped && (!isUnitScope(Name.Name) ||
+                 peekToken().isNot(tok::identifier) ||
+                 !Lex.isUnitQualifier(peekToken().getIdentifier())))
+    return true;
+  if (Lex.isDeclaredByProgram(Name.Name)) // (this may load the units)
+    return true;
+  if (Scoped) {
+    consumeToken(); // '.'
+    Name.Name = Tok.getIdentifier();
+    Name.Spelling = Ctx.getStrings().intern(
+        (Name.Spelling + "." + Tok.getRawText()).str());
+    consumeToken();
+    if (Tok.isNot(tok::period))
+      return expect(tok::period, "after the unit name");
+  }
   consumeToken(); // '.'
   Identifier Member;
   if (!expectIdentifier(Member, "name after the unit name and '.'"))
@@ -5785,7 +5829,8 @@ Stmt *Parser::parseTryStmt() {
     while (!Diags.shouldStop() && isOnHandler()) {
       SourceLocation OnLoc = consumeToken();
       Identifier VarName, ClassName;
-      if (!expectIdentifier(ClassName, "exception class name after 'on'")) {
+      if (!expectIdentifier(ClassName, "exception class name after 'on'") ||
+          !qualifyName(ClassName)) {
         OK = false;
         skipUntil({tok::semi, tok::kw_end});
         if (tryConsume(tok::semi))
@@ -5794,7 +5839,8 @@ Stmt *Parser::parseTryStmt() {
       }
       if (tryConsume(tok::colon)) {
         VarName = ClassName;
-        if (!expectIdentifier(ClassName, "exception class name after ':'")) {
+        if (!expectIdentifier(ClassName, "exception class name after ':'") ||
+            !qualifyName(ClassName)) {
           OK = false;
           skipUntil({tok::semi, tok::kw_end});
           if (tryConsume(tok::semi))

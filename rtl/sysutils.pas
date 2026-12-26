@@ -41,6 +41,9 @@ type
   TReplaceFlag = (rfReplaceAll, rfIgnoreCase);
   TReplaceFlags = set of TReplaceFlag;
   TDateTime = double;
+{$IFDEF P3_OBJFPC}
+  TBytes = array of Byte;
+{$ENDIF}
 
 { integers }
 function IntToStr(value: int64): string;

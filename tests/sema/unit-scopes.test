@@ -1,0 +1,21 @@
+; Unit scope names (System., Winapi.): errors name the unit as it is written,
+; and say which file was looked for.
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/unit-scopes/missing.pas 2>&1 | FileCheck --check-prefix=MISSING %s
+; MISSING-NOT: error
+; MISSING: missing.pas:2:23: error: cannot find unit 'System.Generics.Collections' (looked for generics.collections.pas next
+; MISSING: missing.pas:2:52: error: cannot find unit 'Winapi.Nowhere' (looked for nowhere.pas next
+; MISSING-NOT: error:
+;
+; A name the unit does not declare; a unit that is not used; a unit alone.
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/unit-scopes/names.pas 2>&1 | FileCheck --check-prefix=NAMES %s
+; NAMES: names.pas:6:26: error: expected '.' after the unit name
+; RUN: sed -e '6d' %S/Inputs/unit-scopes/names.pas > %t.pas
+; RUN: not %p3 --mode=objfpc --check %t.pas 2>&1 | FileCheck --check-prefix=UNUSED %s
+; UNUSED: :4:11: error: 'Nope' is not declared in the interface of unit 'System.SysUtils'
+; UNUSED: :5:11: error: use of undeclared identifier 'System'
+;
+; Only these scopes: other dotted unit names are not supported.
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/unit-scopes/other.pas 2>&1 | FileCheck --check-prefix=OTHER %s
+; OTHER: other.pas:2:20: error: expected ';' after uses clause
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/unit-scopes/cut.pas 2>&1 | FileCheck --check-prefix=CUT %s
+; CUT: cut.pas:2:13: error: expected unit name after '.'

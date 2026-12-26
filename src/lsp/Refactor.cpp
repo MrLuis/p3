@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "p3/LSP/Refactor.h"
+#include "p3/Basic/UnitScopes.h"
 #include "llvm/ADT/StringExtras.h"
 #include <memory>
 
@@ -679,6 +680,7 @@ public:
     return R;
   }
 
+  /// The units of the uses clauses, in lower case, without a scope name.
   std::vector<std::string> usedUnits() const {
     std::vector<std::string> R;
     for (size_t I = 0; I < N; ++I) {
@@ -690,7 +692,7 @@ public:
         if (Name.empty())
           ++I;
         else
-          R.push_back(llvm::StringRef(Name).lower());
+          R.push_back(p3::withoutUnitScope(llvm::StringRef(Name).lower()).str());
         while (I < N && !is(I, ",") && !is(I, ";")) // `in 'file'`
           ++I;
         if (is(I, ","))
@@ -761,7 +763,7 @@ public:
           ++I;
         if (!Name.empty()) {
           C.Items.push_back({First, I - 1});
-          C.Names.push_back(llvm::StringRef(Name).lower());
+          C.Names.push_back(p3::withoutUnitScope(llvm::StringRef(Name).lower()).str());
         }
         if (is(I, ","))
           ++I;
