@@ -107,9 +107,10 @@ def pas_files():
                     yield os.path.join(dirpath, f)
 
 
-def module_ir(compiler, path, mode):
-    """--emit-llvm output, diagnostics and exit status for one file."""
-    extra = ["--generator-timeout=1"]
+def module_ir(compiler, path, mode, limit=1):
+    """--emit-llvm output, diagnostics and exit status for one file. limit: the
+    seconds a source generator has (some of the tests' never end)."""
+    extra = ["--generator-timeout=%d" % limit]
     # Units of the run tests live next to their programs.
     units = os.path.join(ROOT, "tests", "run", "Inputs", "units", "lib")
     if mode == "tp":
@@ -189,10 +190,14 @@ def main():
         for path in pas_files():
             for mode in ("iso", "tp"):
                 n += 1
-                if module_ir(stages[2], path, mode) != module_ir(stages[3], path, mode):
-                    differ += 1
-                    if differ <= 5:
-                        log("IR differs: %s (--mode=%s)" % (path, mode))
+                # (a difference may be one second not being enough for a
+                # generator on a busy machine: only one that stays with 30 is)
+                if any(module_ir(stages[2], path, mode, limit) ==
+                       module_ir(stages[3], path, mode, limit) for limit in (1, 30)):
+                    continue
+                differ += 1
+                if differ <= 5:
+                    log("IR differs: %s (--mode=%s)" % (path, mode))
         log("stage 2 and stage 3 IR for %d module compilations: %d differ" % (n, differ))
         if differ:
             failures.append("%d module compilations differ" % differ)

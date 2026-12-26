@@ -73,6 +73,16 @@
 ; OPEN: error: {{.*}}open.pas: cannot format this file safely
 ; RUN: printf 'begin\nx:=1; { never closed\n' | cmp - %t/open.pas
 ;
+; --- ... and so is a program nested deeper than the formatter follows
+; RUN: python3 -c "print('begin\n' * 9000 + 'end;\n' * 8999 + 'end.')" > %t/deep.pas
+; RUN: cp %t/deep.pas %t/deep.copy
+; RUN: not %p3-project fmt %t/deep.pas 2>&1 | FileCheck --check-prefix=DEEP %s
+; DEEP: error: {{.*}}deep.pas: cannot format this file: its statements are nested too deeply (more than 8192 levels); left as it is
+; RUN: cmp %t/deep.pas %t/deep.copy
+; RUN: python3 -c "print('begin\n' + 'if a then\n' * 9000 + 'b\nend.')" > %t/ifs.pas
+; RUN: not %p3-project fmt %t/ifs.pas 2>&1 | FileCheck --check-prefix=DEEP2 %s
+; DEEP2: error: {{.*}}ifs.pas: cannot format this file: its statements are nested too deeply
+;
 ; --- Errors
 ; RUN: not %p3-project fmt 2>&1 | FileCheck --check-prefix=NOARG %s
 ; NOARG: error: 'p3 fmt' needs a file or directory to format

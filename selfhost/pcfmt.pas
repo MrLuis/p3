@@ -71,6 +71,7 @@ var
   ifDepth: array[0..maxDepth] of longint; { the open if statements: the depth of the stack }
   ifCont: array[0..maxDepth] of longint;  { and Cont where each began }
   ifTop: 0..maxDepth;
+  tooDeep: boolean;     { a stack is full }
   cont: longint;        { single-statement bodies open (if, else, do) }
   paren: longint;
   inHeader: boolean;    { in the directives after a routine's header }
@@ -444,7 +445,10 @@ end;
 procedure push(k: TFCtx);
 begin
   if stTop >= maxDepth then
+  begin
+    tooDeep := true;
     exit;
+  end;
   stKind[stTop] := k;
   stSaved[stTop] := cont;
   stTop := stTop + 1;
@@ -929,6 +933,8 @@ begin
   prepare;
   for i := 0 to toks.count - 1 do
   begin
+    if tooDeep then
+      break;
     t := tk(i);
     isComment := isCommentTok(t);
     isFirst := (i = 0) or (t^.newlines > 0);
@@ -1195,7 +1201,9 @@ begin
           ifDepth[ifTop] := stTop;
           ifCont[ifTop] := cont;
           ifTop := ifTop + 1;
-        end;
+        end
+        else
+          tooDeep := true;
       end;
       if header then
         push(cxRoutine)
@@ -1367,6 +1375,7 @@ begin
     scan(src, srcLen, toks);
   stTop := 0;
   ifTop := 0;
+  tooDeep := false;
   cont := 0;
   paren := 0;
   inHeader := false;
@@ -1381,6 +1390,12 @@ begin
   anchorNew := 0;
   bufInit(fout);
   layout;
+  if tooDeep then
+  begin
+    err := 'cannot format this file: its statements are nested too deeply (more ' +
+           'than 8192 levels); left as it is';
+    exit;
+  end;
   bufInit(sigIn);
   bufInit(sigOut);
   signature(src, srcLen, sigIn);

@@ -955,7 +955,7 @@ function limbOr(x, y: int64): int64;
   requires (x >= 0) and (x <= limbMask) and (y >= 0) and (y <= limbMask);
   ensures (result >= 0) and (result <= limbMask);
 begin
-  limbOr := x or y;
+  limbOr := (x or y) and limbMask; { (the mask changes nothing: it is a bound to prove) }
 end;
 
 function limbFill(x, mask: int64): int64;
@@ -1131,7 +1131,7 @@ begin
   for j := 7 downto 1 do
   begin
     invariant limbsOk(t);
-    t[j] := ((t[j] shl 1) and limbMask) or (t[j - 1] shr 31);
+    t[j] := limbOr((t[j] shl 1) and limbMask, t[j - 1] shr 31);
   end;
   t[0] := (t[0] shl 1) and limbMask;
 end;
@@ -1168,7 +1168,7 @@ begin
     for j := 0 to 6 do
     begin
       invariant limbsOk(t);
-      t[j] := (t[j] shr 1) or ((t[j + 1] and 1) shl 31);
+      t[j] := limbOr(t[j] shr 1, (t[j + 1] and 1) shl 31);
     end;
     t[7] := t[7] shr 1;
   end;
