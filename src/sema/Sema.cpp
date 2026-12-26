@@ -75,6 +75,31 @@ void Checker::declareStandardScope(){
     Ty("pansichar", PChar);
     Ty("ansistring", Ctx.getAnsiStringType());
     Ty("shortstring", Ctx.getShortStringType());
+    // Free Pascal's pointers to the types above (names of one type are one
+    // pointer type).
+    auto Ptr = [&](Type *Pointee, std::initializer_list<llvm::StringRef> Names) {
+      auto *P = Ctx.create<PointerType>(Pointee);
+      P->setDeclName(*Names.begin());
+      for (llvm::StringRef N : Names)
+        Ty(N, P);
+    };
+    Ptr(Ctx.getByteType(), {"pbyte"});
+    Ptr(Ctx.getShortIntType(), {"pshortint"});
+    Ptr(Ctx.getWordType(), {"pword"});
+    Ptr(Ctx.getSmallIntType(), {"psmallint"});
+    Ptr(Ctx.getIntegerType(), {"pinteger", "plongint"});
+    Ptr(Ctx.getCardinalType(), {"pcardinal", "plongword", "pdword"});
+    Ptr(Ctx.getInt64Type(), {"pint64", "psizeint", "pptrint", "pnativeint"});
+    Ptr(Ctx.getQWordType(),
+        {"pqword", "puint64", "psizeuint", "pptruint", "pnativeuint"});
+    Ptr(Ctx.getBooleanType(), {"pboolean"});
+    Ptr(Ctx.getRealType(), {"pdouble"});
+    Ptr(Ctx.getSingleType(), {"psingle"});
+    Ptr(Ctx.getWideCharType(), {"pwidechar", "punicodechar"});
+    Ptr(Ctx.getAnsiStringType(), {"pansistring"});
+    Ptr(Ctx.getShortStringType(), {"pshortstring"});
+    Ptr(Ctx.getUntypedPointerType(), {"ppointer"});
+    Ptr(PChar, {"ppchar", "ppansichar"});
     declareTGUID();
   }
 
@@ -148,6 +173,8 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::Seek: case BuiltinKind::FilePos:
   case BuiltinKind::FileSize: case BuiltinKind::GetFileHandle:
     return true;
+  case BuiltinKind::BEtoN: case BuiltinKind::NtoBE: case BuiltinKind::LEtoN:
+  case BuiltinKind::NtoLE: case BuiltinKind::SwapEndian:
   case BuiltinKind::PopCnt: case BuiltinKind::CountTrailingZeros:
   case BuiltinKind::CountLeadingZeros: case BuiltinKind::VectorMask:
   case BuiltinKind::VectorLoad: case BuiltinKind::VectorStore:

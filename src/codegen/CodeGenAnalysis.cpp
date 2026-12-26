@@ -101,6 +101,11 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::Arctan:
     case BuiltinKind::Trunc:
     case BuiltinKind::Round:
+    case BuiltinKind::BEtoN:
+    case BuiltinKind::NtoBE:
+    case BuiltinKind::LEtoN:
+    case BuiltinKind::NtoLE:
+    case BuiltinKind::SwapEndian:
     case BuiltinKind::PopCnt:
     case BuiltinKind::CountTrailingZeros:
     case BuiltinKind::CountLeadingZeros:
@@ -4130,6 +4135,11 @@ class OwnerEffects {
     case BuiltinKind::AddChecked:
     case BuiltinKind::SubChecked:
     case BuiltinKind::MulChecked:
+    case BuiltinKind::BEtoN:
+    case BuiltinKind::NtoBE:
+    case BuiltinKind::LEtoN:
+    case BuiltinKind::NtoLE:
+    case BuiltinKind::SwapEndian:
     case BuiltinKind::PopCnt:
     case BuiltinKind::CountTrailingZeros:
     case BuiltinKind::CountLeadingZeros:

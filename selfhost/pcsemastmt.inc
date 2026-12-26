@@ -2338,6 +2338,38 @@ end;
 
 { Built-ins whose arguments are not ordinary values (type names,
   procedural variables) or that take none. false for the others. }
+{ The type BEtoN and the like work in, for an argument a of type t: its own,
+  at least 16 bits; an untyped constant has the smallest one that holds it (as
+  Free Pascal chooses the overload: BEtoN($1234) is a smallint). }
+function byteOrderType(a: PNode; t: PType): PType;
+var
+  c: TConstant;
+  v: int64;
+begin
+  t := getBase(t);
+  while a^.kind = nkParen do
+    a := a^.inner;
+  byteOrderType := t;
+  if (a^.kind <> nkCall) and ((t = tyIntegerT) or (t = tyInt64T)) then { (not Word(5)) }
+    if fold(a, c) and (c.value.kind = ckOrdinal) then
+    begin
+      v := c.value.intVal;
+      if (v >= -32768) and (v <= 32767) then
+        exit(tySmallIntT);
+      if (v >= 0) and (v <= 65535) then
+        exit(tyWordT);
+      if (v >= low(longint)) and (v <= high(longint)) then
+        exit(tyIntegerT);
+      if (v >= 0) and (v <= 4294967295) then
+        exit(tyCardinalT);
+      exit;
+    end;
+  if t = tyByteT then
+    exit(tyWordT);
+  if t = tyShortIntT then
+    exit(tySmallIntT);
+end;
+
 function checkSpecialBuiltin(e: PNode; bk: TBuiltinKind; var res: PType): boolean;
 var
   t, lt, rt, elem: PType;
@@ -2980,6 +3012,7 @@ begin
         end;
         res := ansiStringType;
       end;
+    bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian,
     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros: { the bits of an integer }
       begin
         if not arity(1) then
@@ -2996,7 +3029,10 @@ begin
           errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
           exit;
         end;
-        res := tyIntegerT;
+        if bk in [bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros] then
+          res := tyIntegerT
+        else
+          res := byteOrderType(argNode(e, 0), t);
       end;
     bkAddChecked, bkSubChecked, bkMulChecked: { (a op b, ok) in the type of a op b }
       begin

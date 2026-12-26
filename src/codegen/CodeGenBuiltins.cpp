@@ -1702,6 +1702,18 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     return B.CreateAlignedLoad(memType(E->getType()), Addr, llvm::MaybeAlign(1),
                                "vload");
   }
+  case BuiltinKind::BEtoN:
+  case BuiltinKind::NtoBE:
+  case BuiltinKind::LEtoN:
+  case BuiltinKind::NtoLE:
+  case BuiltinKind::SwapEndian: { // (every target is little-endian)
+    Expr *A = E->getArgs()[0];
+    llvm::Value *V = convertOrdinal(visitExpr(A), A->getType(), E->getType());
+    if (BD->getBuiltinKind() == BuiltinKind::LEtoN ||
+        BD->getBuiltinKind() == BuiltinKind::NtoLE)
+      return V;
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, V);
+  }
   case BuiltinKind::PopCnt:
   case BuiltinKind::CountTrailingZeros:
   case BuiltinKind::CountLeadingZeros: { // in the width of the argument's type

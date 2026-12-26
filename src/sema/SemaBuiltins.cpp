@@ -873,6 +873,34 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
 }
 
 
+/// The type BEtoN and the like work in, for an argument A of type T: T's own,
+/// at least 16 bits; an untyped constant has the smallest one that holds it
+/// (as Free Pascal chooses the overload: BEtoN($1234) is a smallint).
+Type *Checker::byteOrderType(Expr *A, Type *T){
+  T = T->getBase();
+  while (auto *P = llvm::dyn_cast<ParenExpr>(A))
+    A = P->getInner();
+  bool Plain = !llvm::isa<CallExpr>(A) && // (not Word(5))
+               (T == Ctx.getIntegerType() || T == Ctx.getInt64Type());
+  if (auto C = Plain ? fold(A) : std::nullopt;
+      C && C->Value.K == ConstValue::Ordinal) {
+    int64_t V = C->Value.Int;
+    if (V >= INT16_MIN && V <= INT16_MAX)
+      return Ctx.getSmallIntType();
+    if (V >= 0 && V <= UINT16_MAX)
+      return Ctx.getWordType();
+    if (V >= INT32_MIN && V <= INT32_MAX)
+      return Ctx.getIntegerType();
+    if (V >= 0 && V <= UINT32_MAX)
+      return Ctx.getCardinalType();
+    return T;
+  }
+  if (T == Ctx.getByteType())
+    return Ctx.getWordType();
+  return T == Ctx.getShortIntType() ? Ctx.getSmallIntType() : T;
+}
+
+
 /// T(x) (Turbo/FPC): between ordinal types (integer types wrap, nothing
 /// is range-checked) and between pointer types.
 Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
@@ -1509,6 +1537,25 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
       return errorType();
     }
     return Ctx.getIntegerType();
+  }
+  case BuiltinKind::BEtoN:
+  case BuiltinKind::NtoBE:
+  case BuiltinKind::LEtoN:
+  case BuiltinKind::NtoLE:
+  case BuiltinKind::SwapEndian: { // in the width of the argument's type
+    if (!Arity(1))
+      return errorType();
+    Type *T = check(Args[0]);
+    if (T->isError())
+      return T;
+    if (!T->isIntegerLike()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects an integer, not " +
+                      quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    return byteOrderType(Args[0], T);
   }
   case BuiltinKind::AddChecked:
   case BuiltinKind::SubChecked:

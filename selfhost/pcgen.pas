@@ -8258,6 +8258,15 @@ begin
         end;
         exit(irLoadAlign(memType(e^.typ), visitExpr(argE), 1, 'vload'));
       end;
+    bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian: { (every target is little-endian) }
+      begin
+        argE := PNode(listGet(e^.args, 0));
+        arg := convertOrdinal(visitExpr(argE), argE^.typ, e^.typ);
+        if (k = bkLEtoN) or (k = bkNtoLE) then
+          exit(arg);
+        exit(call1(intrinsic('llvm.bswap.' + arg.t^.text, arg.t, arg.t, nil,
+                             speculatable, ''), arg, ''));
+      end;
     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros:
       begin
         { in the width of the argument's type }

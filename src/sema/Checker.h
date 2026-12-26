@@ -1733,6 +1733,9 @@ class Checker : public StmtVisitor<Checker>,
   /// returns its type (also stored on the argument).
   Type *checkTypeOrValue(Expr *Arg);
 
+  /// The type BEtoN and the like work in, for an argument A of type T.
+  Type *byteOrderType(Expr *A, Type *T);
+
   /// Built-in functions whose arguments are not ordinary values (type
   /// names, procedural variables) or that take no arguments. Returns
   /// nullopt for the others.

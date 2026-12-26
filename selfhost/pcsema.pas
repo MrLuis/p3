@@ -732,6 +732,7 @@ begin
                     bkHalt, bkSizeOf, bkOffsetOf, bkEmbed, bkLow, bkHigh, bkAssigned, bkParamCount,
                     bkParamStr, bkAssign, bkClose, bkFlush, bkBlockRead, bkBlockWrite,
                     bkSeek, bkFilePos, bkFileSize, bkGetFileHandle,
+                    bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian,
                     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
                     bkVectorMask, bkVectorLoad, bkVectorStore,
                     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
@@ -1221,6 +1222,27 @@ begin
   scopeInsert(standard, d^.ident.name, d);
 end;
 
+{ The pointer to pointee under each of the names (separated by commas). }
+procedure stdPointer(pointee: PType; names: string);
+var
+  t: PType;
+  i: longint;
+begin
+  t := newPointerType(pointee);
+  i := pos(',', names);
+  if i = 0 then
+    setDeclName(t, intern(names))
+  else
+    setDeclName(t, intern(copy(names, 1, i - 1)));
+  while i > 0 do
+  begin
+    stdType(copy(names, 1, i - 1), t);
+    delete(names, 1, i);
+    i := pos(',', names);
+  end;
+  stdType(names, t);
+end;
+
 procedure declareStandardScope;
 var
   pchar: PType;
@@ -1273,6 +1295,24 @@ begin
     stdType('pansichar', pchar);
     stdType('ansistring', ansiStringType);
     stdType('shortstring', shortStringType(255));
+    { Free Pascal's pointers to the types above (names of one type are one
+      pointer type) }
+    stdPointer(tyByteT, 'pbyte');
+    stdPointer(tyShortIntT, 'pshortint');
+    stdPointer(tyWordT, 'pword');
+    stdPointer(tySmallIntT, 'psmallint');
+    stdPointer(tyIntegerT, 'pinteger,plongint');
+    stdPointer(tyCardinalT, 'pcardinal,plongword,pdword');
+    stdPointer(tyInt64T, 'pint64,psizeint,pptrint,pnativeint');
+    stdPointer(tyQWordT, 'pqword,puint64,psizeuint,pptruint,pnativeuint');
+    stdPointer(tyBooleanT, 'pboolean');
+    stdPointer(tyRealT, 'pdouble');
+    stdPointer(tySingleT, 'psingle');
+    stdPointer(tyWideCharT, 'pwidechar,punicodechar');
+    stdPointer(ansiStringType, 'pansistring');
+    stdPointer(shortStringType(255), 'pshortstring');
+    stdPointer(tyUntypedPointerT, 'ppointer');
+    stdPointer(pchar, 'ppchar,ppansichar');
     declareTGUID;
   end;
   if mode = lmTP then

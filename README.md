@@ -1503,6 +1503,20 @@ faster (`bench/strings/README.md`).
 
 Code nothing refers to is left out of the executable, also at `-O0`.
 
+### Byte order
+
+`BEtoN`, `NtoBE`, `LEtoN`, `NtoLE` and `SwapEndian` (Free Pascal's; no `uses`
+needed) take a 16, 32 or 64-bit integer, signed or not, and return the same
+type: `BEtoN(PWord(p)^)` reads a big-endian word. A `Byte` counts as a `Word`,
+and an untyped constant has the smallest type that holds it (`NtoBE(300)` is a
+`SmallInt`: write `NtoBE(LongInt(300))` for 32 bits); a subrange has its base
+type, usually `LongInt`.
+
+The pointer types of the simple types are declared too: `PByte`, `PWord`,
+`PSmallInt`, `PInteger`, `PLongInt`, `PCardinal`, `PDWord`, `PInt64`, `PQWord`,
+`PSizeInt`, `PPtrUInt`, `PDouble`, `PSingle`, `PBoolean`, `PPointer`, `PWideChar`,
+`PPAnsiChar`, `PAnsiString`, `PShortString` and so on.
+
 ### Unit-qualified names
 
 A name from a used unit can be written with the unit in front of it,

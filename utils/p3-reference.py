@@ -739,6 +739,12 @@ class Machine:
     def call(self, e):
         """length, pos, copy and upcase (S2)."""
         _, name, args, line = e
+        if name == "length" and len(args) == 1 and args[0][0] in ("var", "lv"):
+            a = args[0]
+            t = self.static_type(a if a[0] == "lv" else ("lv", a[1], [], line))
+            if isinstance(t, ArrTy):  # (of an array: not evaluated)
+                self.use("O8")
+                return t.hi - t.lo + 1, LONGINT, Const(t.hi - t.lo + 1)
         self.use("S2")
         vals = [self.ev(a) for a in args]
         if name == "upcase":
@@ -1161,7 +1167,7 @@ class Gen:
         if k < 0.70:
             return self.comp_place()
         if k < 0.72:
-            return "%s(%s)" % (self.r.choice(["low", "high"]), self.r.choice(["ar1", "at1", "mx1", "ns1", "ak1"]))
+            return "%s(%s)" % (self.r.choice(["low", "high", "length"]), self.r.choice(["ar1", "at1", "mx1", "ns1", "ak1"]))
         t = r.choice([t for t in EDGES if t in self.names])
         if SMALL_CONSTANTS or r.random() >= 0.7:
             return str(r.randrange(0, 10))
