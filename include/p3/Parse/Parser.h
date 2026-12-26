@@ -178,6 +178,10 @@ class Parser {
   bool corbaInterfaces() const;
   bool inlineOn() const;
   bool startsGeneric();
+  /// The word of a section that is not reserved (`threadvar`): it is one
+  /// where a declaration starts and a name follows it.
+  bool startsWordSection(llvm::StringRef Word);
+  bool startsWordSection();
   bool startsSpecialize();
   RoutineDecl *parseGenericRoutine(bool HeadingOnly);
   /// `<T, U>` after a generic routine's or method's name (into

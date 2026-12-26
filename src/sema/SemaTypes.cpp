@@ -2349,11 +2349,40 @@ void Checker::declareVar(VarDecl *V){
                 "known as the program runs)",
                 {V->getName().getRange()});
   checkOwnedDecl(V);
+  if (V->isThreadVar())
+    checkThreadVar(V);
   if (V->isExternal() || V->isCVar())
     checkExternalVar(V);
   if (Expr *Target = V->getAbsolute())
     checkAbsolute(V, Target);
   declareVarInit(V);
+}
+
+
+/// A variable of a `threadvar` section: of the program or a unit, starting at
+/// zero in each thread, where no code runs for it as the thread starts or ends.
+void Checker::checkThreadVar(VarDecl *V){
+  const Identifier &Id = V->getName();
+  auto Error = [&](const llvm::Twine &Text) {
+    Diags.error(Id.Loc, Text, {Id.getRange()});
+  };
+  if (CurRoutine)
+    Error("a 'threadvar' section is only allowed in a program or unit, not in "
+          "a routine");
+  else if (V->getInit())
+    Error("the 'threadvar' variable '" + Id.Spelling +
+          "' cannot be initialized: it is zero when a thread starts");
+  else if (V->getAbsolute())
+    Error("the 'threadvar' variable '" + Id.Spelling + "' cannot be 'absolute'");
+  else if (V->getType()->isError())
+    return;
+  else if (containsFile(V->getType()))
+    Error("the 'threadvar' variable '" + Id.Spelling +
+          "' cannot be or contain a file");
+  else if (containsManagementOp(V->getType()) || containsOwned(V->getType()))
+    Error("the 'threadvar' variable '" + Id.Spelling +
+          "' cannot hold records with management operators or owned fields: "
+          "nothing finalizes it when a thread ends");
 }
 
 

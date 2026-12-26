@@ -752,6 +752,22 @@ task: start the operation with a callback that calls `SetResult(value)`
 is needed. Any number of tasks may wait; the second completion is refused
 (`TrySetResult` returns False).
 
+#### `threadvar`
+
+A `threadvar` section of a program or unit declares variables of which each thread
+has its own, as in Free Pascal and Delphi:
+
+```pascal
+threadvar
+  Depth: Integer;
+  LastError: string;
+```
+
+They are zero (empty, `nil`) when a thread starts and cannot be initialized. Nothing
+runs for them when a thread ends: give a string or a dynamic array back by
+assigning `''` or `nil`. Files and records with management operators or owned
+fields are refused. Tasks that share a thread of the pool share its variables too.
+
 ### Compile-time data-race checks
 
 `shared` / `isolated` qualifiers, opt-in with `{$modeswitch racechecks}`:

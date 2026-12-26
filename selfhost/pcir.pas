@@ -180,6 +180,7 @@ var
   irVoidT, irI1, irI8, irI16, irI32, irI64, irI256, irDoubleT, irFloatT, irPtrT: PIRType;
   irUnwindTables: boolean; { every definition gets uwtable (heapstats debug) }
   irFramePointers: boolean; { -fno-omit-frame-pointer }
+  irThreadLocal: boolean; { the next global (irGlobal) is thread_local }
   { a hosted target: every definition gets uwtable (as p3::addUnwindTables,
     which the module gets later; this is for the IR printed at -O0) }
   irHostedTarget: boolean;
@@ -2063,6 +2064,9 @@ begin
   bufInit(g^.text);
   if linkage <> '' then
     bufAdd(g^.text, linkage + ' ');
+  if irThreadLocal then
+    bufAdd(g^.text, 'thread_local ');
+  irThreadLocal := false;
   if unnamedAddr then
     bufAdd(g^.text, 'unnamed_addr ');
   if isConstant then

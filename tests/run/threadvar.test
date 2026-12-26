@@ -1,0 +1,17 @@
+; threadvar: each thread has its own variables, zero when it starts.
+; RUN: %p3 --mode=objfpc %S/Inputs/threadvar/main.pas -o %t && %t | FileCheck %s
+; RUN: %p3 --mode=objfpc -O2 -g %S/Inputs/threadvar/main.pas -o %t.2 && %t.2 | FileCheck %s
+; RUN: rm -rf %t.d && mkdir -p %t.d && cp %S/Inputs/threadvar/state.pas %S/Inputs/threadvar/main.pas %t.d
+; RUN: %p3 --mode=objfpc -fseparate-units --fincremental -O1 %t.d/main.pas -o %t.d/main && %t.d/main | FileCheck %s
+; CHECK: 1 4 9
+; CHECK-NEXT: thread 00[]0 1 4
+; CHECK-NEXT: thread 56[other]7 10
+; CHECK-NEXT: thread 00[]0 1 4
+; CHECK-NEXT: thread 56[other]7 10
+; CHECK-NEXT: main 10 20 main 30 16 3
+;
+; RUN: %p3 --mode=objfpc -fseparate-units --emit-llvm %t.d/main.pas -o - | FileCheck %s --check-prefix=IR
+; IR-DAG: @"pas.state$depth" = external thread_local global i32
+; IR-DAG: @"pas.state$total" = external global i32
+; IR-DAG: @pas.mine = internal thread_local global i32 0
+; IR-DAG: @pas.threadvar = internal global i32 0

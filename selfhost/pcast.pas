@@ -817,6 +817,9 @@ type
                 evaluated by Sema; the symbol: the name as written unless
                 given) }
               varExternal, varCVar: boolean; varLibName, varExtName: PName;
+              { in a threadvar section: each thread has its own, zero when it
+                starts }
+              isThreadVar: boolean;
               varLibExpr, varNameExpr: PNode);
       dkConst: (constInit: PNode; constType: PType; constValue: TConstValue);
       { tgGeneric: generic TList<T> = ... (objfpc), a template. Its tokens

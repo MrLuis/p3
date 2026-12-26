@@ -11642,6 +11642,34 @@ begin
   checkRaceDecl(v^.race, v^.varType, v^.ident, 'variable');
 end;
 
+{ A variable of a threadvar section: of the program or a unit, starting at zero
+  in each thread, where no code runs for it as the thread starts or ends. }
+procedure checkThreadVar(v: PDecl);
+begin
+  if curRoutine <> nil then
+    ms('a ''threadvar'' section is only allowed in a program or unit, not in a ' +
+       'routine')
+  else
+  begin
+    ms('the ''threadvar'' variable ''');
+    maN(v^.ident.spelling);
+    if v^.init <> nil then
+      ma(''' cannot be initialized: it is zero when a thread starts')
+    else if v^.absTarget <> nil then
+      ma(''' cannot be ''absolute''')
+    else if isError(v^.varType) then
+      exit
+    else if containsFile(v^.varType) then
+      ma(''' cannot be or contain a file')
+    else if containsManagementOp(v^.varType) or containsOwned(v^.varType) then
+      ma(''' cannot hold records with management operators or owned fields: ' +
+         'nothing finalizes it when a thread ends')
+    else
+      exit;
+  end;
+  errR(v^.ident.loc, identRange(v^.ident));
+end;
+
 procedure declareVar(v: PDecl);
 var
   folded: TConstValue;
@@ -11663,6 +11691,8 @@ begin
        'the program runs)');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
+  if v^.isThreadVar then
+    checkThreadVar(v);
   if v^.varExternal or v^.varCVar then
     checkExternalVar(v);
   if v^.absTarget <> nil then

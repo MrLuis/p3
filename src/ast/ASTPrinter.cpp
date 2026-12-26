@@ -135,6 +135,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
         typeSpec(V->getTypeSpec(), V->getType());
       if (V->isClassVar())
         OS << " class";
+      if (V->isThreadVar())
+        OS << " thread";
       if (V->isInitializedVar())
         OS << " initialized";
       if (V->getAbsolute())

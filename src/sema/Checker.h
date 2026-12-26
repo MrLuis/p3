@@ -1054,6 +1054,7 @@ class Checker : public StmtVisitor<Checker>,
   /// `x: T owned`: a variable of a routine (or one declared among the
   /// statements), of a class type.
   void checkOwnedDecl(VarDecl *V);
+  void checkThreadVar(VarDecl *V);
 
   /// Can values of type T be shared between tasks? A task, a token, or an
   /// object of a class derived from TSharedObject (which synchronizes what

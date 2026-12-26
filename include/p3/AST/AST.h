@@ -1975,6 +1975,7 @@ private:
   /// descendants (VarClass: set by Sema).
   bool IsClassVar = false;
   ClassType *VarClass = nullptr;
+  bool ThreadVar = false;       ///< Turbo/FPC: in a `threadvar` section
   bool Captured = false;        ///< set by Sema
   bool Owned = false;           ///< objfpc `x: TFoo owned` (or autofree)
   bool AutoFree = false;        ///< objfpc `x: TFoo autofree`: Owned, unchecked
@@ -2023,6 +2024,9 @@ public:
   /// always passed by reference: the caller's variable, or a temporary.
   bool isConstRefParam() const { return ConstRef; }
   void setConstRefParam() { ConstRef = true; }
+  /// A variable of which each thread has its own, zero when it starts.
+  bool isThreadVar() const { return ThreadVar; }
+  void setThreadVar() { ThreadVar = true; }
   bool isAliased() const { return Aliased; }
   void setAliased() { Aliased = true; }
   RoutineDecl *getOwner() const { return Owner; }

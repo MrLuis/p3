@@ -4698,6 +4698,7 @@ begin
   ty := memType(v^.varType);
   { const X = Embed(...): never written, so in read-only memory }
   readOnly := v^.isEmbedded and v^.isReadOnly;
+  irThreadLocal := v^.isThreadVar;
   if v^.cgImported then
     { a variable of a separately compiled unit: declared only }
     v^.cgValue := irBox(irGlobal(nm(v^.cgExport), 'external', ty, irNull, readOnly,
@@ -4800,9 +4801,11 @@ begin
       { a C variable: its symbol, defined elsewhere }
       if not isErrno(d) then
       begin
+        irThreadLocal := d^.isThreadVar;
         if not irFindGlobal(externalVarName(d), g) then
           g := irGlobal(externalVarName(d), 'external', memType(d^.varType), irNull,
                         false, false, true, 0);
+        irThreadLocal := false;
         d^.cgValue := irBox(g);
       end;
       continue;

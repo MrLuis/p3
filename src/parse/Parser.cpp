@@ -129,6 +129,13 @@ bool Parser::startsGeneric() {
          peekToken().isOneOf(tok::kw_function, tok::kw_procedure, tok::kw_class);
 }
 
+bool Parser::startsWordSection(llvm::StringRef Word) {
+  return LangOpts.Mode != LangMode::ISO && isIdentifierNamed(Word) &&
+         peekToken().is(tok::identifier);
+}
+
+bool Parser::startsWordSection() { return startsWordSection("threadvar"); }
+
 /// `static assert(`: objfpc, where `static` is not otherwise a declaration.
 bool Parser::startsStaticAssert() {
   return LangOpts.ObjKeywords && isIdentifierNamed("static") &&
@@ -792,7 +799,7 @@ ProgramDecl *Parser::parseProgram() {
     Diags.error(Tok.getLocation(), "expected 'program'");
     // Recover by looking for the program's block.
     while (Tok.isNot(tok::eof) && !Tok.is(tok::kw_begin) &&
-           !startsDeclarationPart())
+           !startsDeclarationPart() && !startsWordSection())
       consumeToken();
   } else {
     if (Tok.is(tok::identifier)) {
@@ -1055,8 +1062,8 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
   llvm::StringRef LastWord;
   AttrList PendingAttrs; // [Attr] before a routine, held until it is parsed
 
-  while ((startsDeclarationPart() || startsGeneric() || startsStaticAssert() ||
-          Tok.is(tok::l_square)) &&
+  while ((startsDeclarationPart() || startsWordSection() || startsGeneric() ||
+          startsStaticAssert() || Tok.is(tok::l_square)) &&
          !Diags.shouldStop()) {
     if (startsStaticAssert()) {
       parseStaticAssert(Decls);
@@ -1069,6 +1076,10 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
         PendingAttrs.clear();
         skipUntil({tok::semi, tok::kw_begin});
       }
+      continue;
+    }
+    if (startsWordSection("threadvar")) {
+      parseVarPart(Decls);
       continue;
     }
     if (Tok.is(tok::identifier)) { // generic function F<T>...
@@ -1260,7 +1271,8 @@ void Parser::parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls,
     return;
   }
   while (Tok.is(tok::identifier) && !(InMembers && isVisibilityWord()) &&
-         !startsGeneric() && !startsStaticAssert() && !Diags.shouldStop()) {
+         !startsGeneric() && !startsStaticAssert() && !startsWordSection() &&
+         !Diags.shouldStop()) {
     Identifier Name = makeIdentifier(Tok);
     if (!InMembers)
       declareName(Name);
@@ -1324,7 +1336,7 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
   AttrList Pending;
   while (Tok.isOneOf(tok::identifier, tok::l_square) &&
          !(InMembers && isVisibilityWord()) && !startsGeneric() &&
-         !startsStaticAssert() && !Diags.shouldStop()) {
+         !startsStaticAssert() && !startsWordSection() && !Diags.shouldStop()) {
     if (Tok.is(tok::l_square)) { // [Attr] before a type declaration
       if (!parseAttributes(Pending))
         return skipUntil({tok::semi, tok::kw_begin});
@@ -1544,14 +1556,15 @@ bool Parser::mergePartial(TypeDecl *Later,
 
 // varPart = "var" identList ":" type ";" { identList ":" type ";" } .
 void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
-  consumeToken(); // 'var'
+  bool ThreadVar = Tok.is(tok::identifier); // 'threadvar'
+  consumeToken();                           // or 'var'
   if (Tok.isNot(tok::identifier)) {
     Diags.error(Tok.getLocation(), "expected variable name after 'var'");
     return;
   }
 
   while (Tok.is(tok::identifier) && !startsGeneric() && !startsStaticAssert() &&
-         !Diags.shouldStop()) {
+         !startsWordSection() && !Diags.shouldStop()) {
     llvm::SmallVector<Identifier, 4> Names;
     TypeSpec *TS = nullptr;
     RaceQualifier Race = RaceQualifier::None;
@@ -1614,6 +1627,8 @@ void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
     } else {
       for (const Identifier &N : Names) {
         auto *V = Ctx.create<VarDecl>(N, TS);
+        if (ThreadVar)
+          V->setThreadVar();
         if (Init)
           V->setInitializedVar(Init);
         V->setAbsolute(Absolute);

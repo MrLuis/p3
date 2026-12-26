@@ -290,16 +290,20 @@ llvm::GlobalVariable *CodeGenModule::createGlobal(VarDecl *V, llvm::Type *Ty,
   // (`const X = Embed(...)`: never written, so in read-only memory)
   bool Constant = V->isEmbedded() && V->isReadOnly();
   auto It = ExportNames.find(V);
-  if (It == ExportNames.end())
-    return new llvm::GlobalVariable(
+  if (It == ExportNames.end()) {
+    auto *G = new llvm::GlobalVariable(
         M, Ty, Constant, llvm::GlobalValue::InternalLinkage, Init,
         V->getVarClass() ? "pas." + V->getVarClass()->getDeclName().lower() +
                                "." + V->getName().Name.str()
                          : "pas." + V->getName().Name.str());
+    G->setThreadLocal(V->isThreadVar());
+    return G;
+  }
   bool Imported = ImportedDecls.count(V);
   auto *G = new llvm::GlobalVariable(M, Ty, Constant,
                                      llvm::GlobalValue::ExternalLinkage,
                                      Imported ? nullptr : Init, It->second);
+  G->setThreadLocal(V->isThreadVar());
   return G;
 }
 
@@ -438,11 +442,13 @@ void CodeGenModule::emitGlobals(Block &Blk){
     if (V->isExternal()) { // a C variable: its symbol, defined elsewhere
       if (!isErrno(V)) {
         llvm::GlobalVariable *G = M.getNamedGlobal(V->getExternalName());
-        if (!G)
+        if (!G) {
           G = new llvm::GlobalVariable(M, memType(V->getType()),
                                        /*isConstant=*/false,
                                        llvm::GlobalValue::ExternalLinkage,
                                        nullptr, V->getExternalName());
+          G->setThreadLocal(V->isThreadVar());
+        }
         Globals[V] = G;
       }
       continue;

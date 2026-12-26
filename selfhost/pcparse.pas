@@ -379,6 +379,19 @@ begin
                                   tkKwTry, tkKwRaise];
 end;
 
+{ The word of a section that is not reserved (threadvar): it is one where a
+  declaration starts and a name follows it. }
+function startsSectionNamed(const word: string): boolean;
+begin
+  startsSectionNamed := (mode <> lmISO) and (tok.kind = tkIdentifier) and
+                        nameEquals(tok.name, word) and (peekKind = tkIdentifier);
+end;
+
+function startsWordSection: boolean;
+begin
+  startsWordSection := startsSectionNamed('threadvar');
+end;
+
 function startsDeclarationPart: boolean;
 begin
   if (mode = lmObjFPC) and (tok.kind in [tkKwConstructor, tkKwDestructor, tkKwClass]) then
@@ -766,7 +779,7 @@ begin
     diagError(tok.loc, 'expected ''program''');
     { recover by looking for the program's block }
     while (tok.kind <> tkEof) and (tok.kind <> tkKwBegin) and
-          not startsDeclarationPart do
+          not startsDeclarationPart and not startsWordSection do
       consumeToken;
   end
   else
@@ -1249,7 +1262,8 @@ begin
     exit;
   end;
   while (tok.kind = tkIdentifier) and not (inMembers and isVisibilityWord) and
-        not startsGeneric and not startsStaticAssert and not diagShouldStop do
+        not startsGeneric and not startsStaticAssert and not startsWordSection and
+        not diagShouldStop do
   begin
     name := makeIdentifier(tok);
     if not inMembers then
@@ -1594,7 +1608,8 @@ begin
   listInit(pending);
   while ((tok.kind = tkIdentifier) or (tok.kind = tkLSquare)) and
         not (inMembers and isVisibilityWord) and
-        not startsGeneric and not startsStaticAssert and not diagShouldStop do
+        not startsGeneric and not startsStaticAssert and not startsWordSection and
+        not diagShouldStop do
   begin
     if tok.kind = tkLSquare then { [Attr] before a type declaration }
     begin
@@ -1683,7 +1698,7 @@ var
   isCVar: boolean;
   dirLoc: TLoc;
   libExpr, nameExpr: PNode;
-  listed, owned, autoFree: boolean;
+  listed, owned, autoFree, threadVar_: boolean;
   race: longint;
   hf: longint;
   hm: PName;
@@ -1694,14 +1709,15 @@ var
   eqLoc, absLoc: TLoc;
   v: PDecl;
 begin
-  consumeToken; { 'var' }
+  threadVar_ := tok.kind = tkIdentifier; { 'threadvar', }
+  consumeToken; { or 'var' }
   if tok.kind <> tkIdentifier then
   begin
     diagError(tok.loc, 'expected variable name after ''var''');
     exit;
   end;
   while (tok.kind = tkIdentifier) and not startsGeneric and not startsStaticAssert and
-        not diagShouldStop do
+        not startsWordSection and not diagShouldStop do
   begin
     listInit(names);
     ts := nil;
@@ -1770,6 +1786,7 @@ begin
       for i := 0 to names.count - 1 do
       begin
         v := newVar(PIdent(listGet(names, i))^, ts, vkVariable);
+        v^.isThreadVar := threadVar_;
         if init <> nil then
         begin
           v^.init := init;
@@ -3436,8 +3453,8 @@ begin
   lastRank := -1;
   lastWord := '';
   listInit(pendingAttrs); { [Attr] before a routine, held until it is parsed }
-  while (startsDeclarationPart or startsGeneric or startsStaticAssert or
-         (tok.kind = tkLSquare)) and not diagShouldStop do
+  while (startsDeclarationPart or startsWordSection or startsGeneric or
+         startsStaticAssert or (tok.kind = tkLSquare)) and not diagShouldStop do
   begin
     if startsStaticAssert then
     begin
@@ -3454,6 +3471,11 @@ begin
         listClear(pendingAttrs);
         skipUntil([tkSemi, tkKwBegin]);
       end;
+      continue;
+    end;
+    if startsSectionNamed('threadvar') then
+    begin
+      parseVarPart(decls);
       continue;
     end;
     if tok.kind = tkIdentifier then { generic function F<T>... }
