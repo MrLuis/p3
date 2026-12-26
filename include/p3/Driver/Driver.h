@@ -109,22 +109,25 @@ class Driver {
   /// lex -> parse -> sema -> codegen -> emit/link, stopping at Opts.Act.
   bool runPipeline(FileID FID);
 
-  /// Self: the unit being compiled, if any (using it is circular). Units
-  /// are loaded once: early for declared(NAME) in $IF, then again for Sema
-  /// (all of those loaded, dependencies first, in Ordered).
+  /// The units that Uses names and those they use, in the order in which they
+  /// are initialized (dependencies first), in Ordered. Interfaces may not use
+  /// each other in a circle; an implementation may use a unit whose interface
+  /// uses this one. Self: the unit being compiled, if any (not in Ordered).
+  /// InterfacesOnly: not the units that only implementations use.
   void loadUnits(llvm::ArrayRef<Identifier> Uses, ASTContext &Ctx,
                  CheckDirectives &Directives,
                  llvm::SmallVectorImpl<UnitDecl *> &Ordered,
-                 llvm::StringRef Self = "", bool InterfacesOnly = false);
-  void visitUnit(const Identifier &U, ASTContext &Ctx,
-                 CheckDirectives &Directives, bool InterfacesOnly);
+                 UnitDecl *Self = nullptr, bool InterfacesOnly = false);
+  /// Finds and parses unit U and those its interface uses, once each: early
+  /// for declared(NAME) in $IF, or for loadUnits.
+  void loadUnit(const Identifier &U, ASTContext &Ctx,
+                CheckDirectives &Directives, bool InterfacesOnly);
+  bool unitsAllowed(llvm::ArrayRef<Identifier> Uses);
   /// Where a unit is looked for: the input's directory, -I, the unit library.
   std::vector<std::string> unitSearchDirs() const;
-  llvm::StringMap<UnitDecl *> UnitsDone;
-  llvm::StringSet<> UnitsInProgress;
+  llvm::StringMap<UnitDecl *> UnitsDone; ///< null: being parsed
   llvm::DenseSet<const char *> FailedUses; ///< by the location of the name
   std::vector<std::unique_ptr<Lexer>> UnitLexers;
-  std::vector<UnitDecl *> UnitsOrdered;
 
   /// declared(NAME): the predeclared names, and the lexer and parser of a
   /// file set up for it (the used units' names come from loading them).

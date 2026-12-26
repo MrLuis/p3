@@ -56,6 +56,7 @@ type
       pendingInstances), -1 if none: an error in it notes that one's use
       too, so it leads back to the code outside the generics }
     parent: longint;
+    module: PDecl; { curModule where it was asked for }
   end;
 
   PBorrowNote = ^TBorrowNote;
@@ -103,6 +104,7 @@ var
   safeLevel: TSafeLevel;
   standard, cur: PScope;
   unitInterfaces: TIntMap;    { unit name id -> PScope }
+  unitDecls: TIntMap;         { unit name id -> PDecl }
   curUnitInterface: PScope;   { while checking a unit's implementation }
   curRoutine: PDecl;          { nil in the program block }
   { check allows a value of an untyped parameter (checkAllowingUntyped) }
@@ -626,7 +628,9 @@ begin
   begin
     { unit.name: the unit is used (the parser saw it), the name is not in it }
     spell := nameStr(id.spelling);
-    dot := pos('.', spell);
+    dot := length(spell); { the last one: System.SysUtils.Nope }
+    while (dot > 0) and (spell[dot] <> '.') do
+      dot := dot - 1;
     ms('''');
     ma(copy(spell, dot + 1, length(spell)));
     ma(''' is not declared in the interface of unit ''');
@@ -732,6 +736,7 @@ begin
                     bkHalt, bkSizeOf, bkOffsetOf, bkEmbed, bkLow, bkHigh, bkAssigned, bkParamCount,
                     bkParamStr, bkAssign, bkClose, bkFlush, bkBlockRead, bkBlockWrite,
                     bkSeek, bkFilePos, bkFileSize, bkGetFileHandle,
+                    bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian,
                     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
                     bkVectorMask, bkVectorLoad, bkVectorStore,
                     bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
@@ -1221,6 +1226,27 @@ begin
   scopeInsert(standard, d^.ident.name, d);
 end;
 
+{ The pointer to pointee under each of the names (separated by commas). }
+procedure stdPointer(pointee: PType; names: string);
+var
+  t: PType;
+  i: longint;
+begin
+  t := newPointerType(pointee);
+  i := pos(',', names);
+  if i = 0 then
+    setDeclName(t, intern(names))
+  else
+    setDeclName(t, intern(copy(names, 1, i - 1)));
+  while i > 0 do
+  begin
+    stdType(copy(names, 1, i - 1), t);
+    delete(names, 1, i);
+    i := pos(',', names);
+  end;
+  stdType(names, t);
+end;
+
 procedure declareStandardScope;
 var
   pchar: PType;
@@ -1273,6 +1299,24 @@ begin
     stdType('pansichar', pchar);
     stdType('ansistring', ansiStringType);
     stdType('shortstring', shortStringType(255));
+    { Free Pascal's pointers to the types above (names of one type are one
+      pointer type) }
+    stdPointer(tyByteT, 'pbyte');
+    stdPointer(tyShortIntT, 'pshortint');
+    stdPointer(tyWordT, 'pword');
+    stdPointer(tySmallIntT, 'psmallint');
+    stdPointer(tyIntegerT, 'pinteger,plongint');
+    stdPointer(tyCardinalT, 'pcardinal,plongword,pdword');
+    stdPointer(tyInt64T, 'pint64,psizeint,pptrint,pnativeint');
+    stdPointer(tyQWordT, 'pqword,puint64,psizeuint,pptruint,pnativeuint');
+    stdPointer(tyBooleanT, 'pboolean');
+    stdPointer(tyRealT, 'pdouble');
+    stdPointer(tySingleT, 'psingle');
+    stdPointer(tyWideCharT, 'pwidechar,punicodechar');
+    stdPointer(ansiStringType, 'pansistring');
+    stdPointer(shortStringType(255), 'pshortstring');
+    stdPointer(tyUntypedPointerT, 'ppointer');
+    stdPointer(pchar, 'ppchar,ppansichar');
     declareTGUID;
   end;
   if mode = lmTP then
@@ -6304,8 +6348,16 @@ begin
             exit(mkConst(t, constOrdinal(bd.hi), c));
           exit(mkConst(t, constOrdinal(bd.lo), c));
         end;
-        if bk = bkLength then { of a string or char }
+        if bk = bkLength then
         begin
+          { of a static array (its first dimension; the array is not
+            evaluated), or of a string or char }
+          at := PNode(listGet(e^.args, 0))^.typ;
+          if at^.kind = tyArray then
+          begin
+            bd := getOrdinalBounds(at^.indexType);
+            exit(mkConst(t, constOrdinal(bd.hi - bd.lo + 1), c));
+          end;
           if not constantName(PNode(listGet(e^.args, 0)), sa) then
             exit;
           exit(mkConst(t, constOrdinal(sa^.len), c));
@@ -6671,6 +6723,61 @@ begin
   end;
 end;
 
+{ The element type of ts if it is a dynamic array: array of T, or (objfpc) the
+  built-in generic TArray<T>, unless the program or a unit declares a generic
+  of that name; else nil. }
+function dynArrayElement(ts: PTypeSpec): PTypeSpec;
+begin
+  dynArrayElement := nil;
+  if ts = nil then
+    exit;
+  if ts^.kind = tsDynArray then
+    exit(ts^.dynSpec);
+  if (ts^.kind <> tsSpecialize) or (mode <> lmObjFPC) then
+    exit;
+  if (ts^.spName.name <> intern('tarray')) or (ts^.spArgs.count <> 1) then
+    exit;
+  if lookup(genericKey(ts^.spName.name, 1)) = nil then
+    dynArrayElement := PTypeSpec(listGet(ts^.spArgs, 0));
+end;
+
+function buildDynArray(element: PTypeSpec): PType;
+var
+  elem: PType;
+begin
+  buildDynArray := errorType;
+  elem := resolveType(element, nil);
+  if isError(elem) then
+    exit;
+  if containsFile(elem) then
+  begin
+    ms('the elements of a dynamic array cannot be files');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  if containsSpan(elem) then
+  begin
+    ms('the elements of a dynamic array cannot contain a span');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  if containsMoveOnly(elem) then
+  begin
+    ms('the elements of a dynamic array cannot be ''moveonly'' ' +
+       'records');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  if containsOwned(elem) then { (its blocks are copied element by element) }
+  begin
+    ms('the elements of a dynamic array cannot be records with owned ' +
+       'fields');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  buildDynArray := dynArrayType(elem);
+end;
+
 function buildType(ts: PTypeSpec): PType;
 var
   tupTypes, tupIds: TPtrList;
@@ -6701,38 +6808,7 @@ begin
     tsArrayOfConst:
       buildType := arrayOfConstT;
     tsDynArray:
-      begin
-        elem := resolveType(ts^.dynSpec, nil);
-        if isError(elem) then
-          exit;
-        if containsFile(elem) then
-        begin
-          ms('the elements of a dynamic array cannot be files');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        if containsSpan(elem) then
-        begin
-          ms('the elements of a dynamic array cannot contain a span');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        if containsMoveOnly(elem) then
-        begin
-          ms('the elements of a dynamic array cannot be ''moveonly'' ' +
-             'records');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        if containsOwned(elem) then { (its blocks are copied element by element) }
-        begin
-          ms('the elements of a dynamic array cannot be records with owned ' +
-             'fields');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        buildType := dynArrayType(elem);
-      end;
+      buildType := buildDynArray(ts^.dynSpec);
     tsOpenArray:
       begin
         elem := resolveType(ts^.openSpec, nil);
@@ -6848,6 +6924,9 @@ begin
       end;
     tsSpecialize:
       begin
+        es := dynArrayElement(ts);
+        if es <> nil then { TArray<T> }
+          exit(buildDynArray(es));
         d := specializeType(ts^.spName, ts^.spArgs);
         if d = nil then
           exit;
@@ -11563,12 +11642,43 @@ begin
   checkRaceDecl(v^.race, v^.varType, v^.ident, 'variable');
 end;
 
+{ A variable of a threadvar section: of the program or a unit, starting at zero
+  in each thread, where no code runs for it as the thread starts or ends. }
+procedure checkThreadVar(v: PDecl);
+begin
+  if curRoutine <> nil then
+    ms('a ''threadvar'' section is only allowed in a program or unit, not in a ' +
+       'routine')
+  else
+  begin
+    ms('the ''threadvar'' variable ''');
+    maN(v^.ident.spelling);
+    if v^.init <> nil then
+      ma(''' cannot be initialized: it is zero when a thread starts')
+    else if v^.absTarget <> nil then
+      ma(''' cannot be ''absolute''')
+    else if isError(v^.varType) then
+      exit
+    else if containsFile(v^.varType) then
+      ma(''' cannot be or contain a file')
+    else if containsManagementOp(v^.varType) or containsOwned(v^.varType) then
+      ma(''' cannot hold records with management operators or owned fields: ' +
+         'nothing finalizes it when a thread ends')
+    else
+      exit;
+  end;
+  errR(v^.ident.loc, identRange(v^.ident));
+end;
+
 procedure declareVar(v: PDecl);
 var
   folded: TConstValue;
   unimaged: PType;
 begin
-  v^.varType := resolveType(v^.varSpec, nil);
+  if v^.isResourceString then
+    v^.varType := ansiStringType
+  else
+    v^.varType := resolveType(v^.varSpec, nil);
   v^.owner := curRoutine;
   checkOwnedDecl(v);
   if (not isError(v^.varType)) and containsSpan(v^.varType) and
@@ -11584,6 +11694,8 @@ begin
        'the program runs)');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
+  if v^.isThreadVar then
+    checkThreadVar(v);
   if v^.varExternal or v^.varCVar then
     checkExternalVar(v);
   if v^.absTarget <> nil then
@@ -11608,6 +11720,8 @@ begin
     folded := constNone;
     if v^.isInitVar then
       constInitWhat := 'initial value'
+    else if v^.isResourceString then
+      constInitWhat := 'resource string'
     else
       constInitWhat := 'typed constant value';
     unimaged := nil;
@@ -12799,6 +12913,7 @@ begin
   nestPrefix := savedPrefix;
   r^.isUsed := true;
   inst^.parent := checkingInstance;
+  inst^.module := curModule;
   listAdd(pendingInstances, inst);
   listAdd(moduleInstances, r);
   instantiateGeneric := r;
@@ -12931,6 +13046,7 @@ begin
   nestPrefix := savedPrefix;
   r^.isUsed := true;
   inst^.parent := checkingInstance;
+  inst^.module := curModule;
   listAdd(pendingInstances, inst);
   listAdd(moduleInstances, r);
   instantiateMethod := r;
@@ -12971,6 +13087,8 @@ var
   n: longint;
 begin
   if not isISO and ((name = intern('tspan')) or (name = intern('treadonlyspan'))) then
+    exit(true);
+  if (mode = lmObjFPC) and (name = intern('tarray')) then
     exit(true);
   isGenericName := false;
   for n := 1 to 16 do
@@ -13338,6 +13456,7 @@ begin
     pending^.scope := sc;
     pending^.use := name.loc;
     pending^.parent := checkingInstance;
+    pending^.module := curModule;
     listAdd(pendingInstances, pending);
   end;
   { the type and its methods' implementations are the module's }
@@ -13351,12 +13470,33 @@ procedure checkInstances(b: PBlock);
 var
   k, q, errors, savedChecking: longint;
   inst, qi: PInstance;
-  savedScope: PScope;
+  savedScope, home: PScope;
+  savedModule, homeUnit: PDecl;
+  later: TPtrList;
 begin
+  listInit(later);
   k := 0;
   while (k < pendingInstances.count) and not diagShouldStop do
   begin
     inst := PInstance(listGet(pendingInstances, k));
+    { (of a unit whose implementation is checked later: with that) }
+    home := inst^.scope;
+    while (home <> nil) and (home^.unitName = nil) do
+      home := home^.parent;
+    if home <> nil then
+    begin
+      homeUnit := PDecl(mapGet(unitDecls, home^.unitName^.id));
+      if homeUnit <> nil then
+        if not homeUnit^.unitDone then
+        begin
+          inst^.parent := -1;
+          listAdd(later, inst);
+          k := k + 1;
+          continue;
+        end;
+    end;
+    savedModule := curModule;
+    curModule := inst^.module;
     savedScope := cur;
     cur := inst^.scope;
     errors := diagNumErrors;
@@ -13379,9 +13519,13 @@ begin
       q := qi^.parent;
     end;
     cur := savedScope;
+    curModule := savedModule;
     k := k + 1;
   end;
   listClear(pendingInstances);
+  for k := 0 to later.count - 1 do
+    listAdd(pendingInstances, listGet(later, k));
+  listFree(later);
   for k := 0 to moduleInstances.count - 1 do
     listAdd(b^.decls, listGet(moduleInstances, k));
   listClear(moduleInstances);
@@ -13395,6 +13539,8 @@ var
   inInterface: boolean;
 begin
   if r^.isLambda then { completed where it is used (completeLambda) }
+    exit;
+  if r^.earlyGeneric then { declared with its unit's interface }
     exit;
   if r^.isSpawnBlock then { completed where it is spawned (visitSpawn) }
     exit;
@@ -13570,6 +13716,10 @@ begin
     exit(false);
   if value^.kind = nkStringLit then
     exit(true);
+  if (value^.kind = nkBinary) and (value^.binConstRef <> nil) then { 'a' + 'b' }
+    value := value^.binConstRef;
+  if (value^.kind = nkField) and (value^.constRef <> nil) then { TShape.Name }
+    value := value^.constRef;
   if value^.kind <> nkNameRef then
     exit(false);
   c := value^.refDecl;
@@ -14423,14 +14573,14 @@ var
         q := typeParamNamed(def, ta);
         if q >= 0 then
           give(q, tof, v)
-        else if ta^.kind = tsSpecialize then
-          inferFromSpecialization(ta, tof, v)
-        else if ta^.kind = tsDynArray then
+        else if dynArrayElement(ta) <> nil then
         begin
-          q := typeParamNamed(def, ta^.dynSpec);
+          q := typeParamNamed(def, dynArrayElement(ta));
           if (q >= 0) and (tof^.kind = tyDynArray) then
             give(q, tof^.dynElement, v);
-        end;
+        end
+        else if ta^.kind = tsSpecialize then
+          inferFromSpecialization(ta, tof, v);
       end;
       exit;
     end;
@@ -14615,8 +14765,8 @@ begin
     elem := nil;
     if (ts <> nil) and (ts^.kind = tsOpenArray) then
       elem := ts^.openSpec
-    else if (ts <> nil) and (ts^.kind = tsDynArray) then
-      elem := ts^.dynSpec;
+    else
+      elem := dynArrayElement(ts);
     k := typeParamNamed(def, elem);
     if k >= 0 then
     begin
@@ -17198,54 +17348,100 @@ begin
   end;
 end;
 
-{ interfaceOnly: u was compiled separately, so only its interface is
-  declared, for the units and program using it }
-procedure checkUnit(u: PDecl; interfaceOnly: boolean);
+procedure addUnit(u: PDecl; interfaceOnly: boolean);
+begin
+  u^.unitImplScope := nil;
+  u^.unitInterfaceOnly := interfaceOnly;
+  u^.unitDone := false;
+  mapPut(unitDecls, u^.ident.name^.id, u);
+end;
+
+procedure declareUnitInterfaces(const usesList: TPtrList); forward;
+
+{ Declares u's interface, after those it uses, unless it was declared.
+  early: for another unit, before its implementation is checked. }
+procedure declareUnitInterface(u: PDecl; early: boolean);
 var
   iface, impl: PScope;
   i: longint;
   r: PDecl;
   savedInterfaceOnly: boolean;
 begin
+  if u^.unitImplScope <> nil then
+    exit;
+  iface := newScope(standard);
+  impl := newScope(iface);
+  u^.unitImplScope := impl;
+  declareUnitInterfaces(u^.ifaceUses);
   curModule := u;
   savedInterfaceOnly := checkingInterfaceOnly;
-  checkingInterfaceOnly := interfaceOnly;
-  iface := newScope(standard);
+  checkingInterfaceOnly := u^.unitInterfaceOnly;
   scopeSetUnitName(iface, u^.ident.name);
   importUnits(iface, u^.ifaceUses);
   cur := iface;
   declareAll(u^.iface);
-  if interfaceOnly then
+  { interface variables may be used by other units: never unused }
+  for i := 0 to u^.iface^.decls.count - 1 do
   begin
-    for i := 0 to u^.iface^.decls.count - 1 do
-    begin
-      r := PDecl(listGet(u^.iface^.decls, i));
-      r^.isUsed := true;
-    end;
-    { the definitions of its generic routines, which the units and the
-      program using it specialize; they see the unit's interface only }
-    impl := newScope(iface);
-    importUnits(impl, u^.implUses);
+    r := PDecl(listGet(u^.iface^.decls, i));
+    r^.isUsed := true;
+  end;
+  if early or u^.unitInterfaceOnly then
+  begin
+    { the definitions of its generic routines, which other units and the
+      program specialize. If u was compiled separately they see its
+      interface only; else they are checked after its implementation
+      (checkInstances), which adds to the same scope }
     cur := impl;
     curUnitInterface := iface;
     for i := 0 to u^.impl^.decls.count - 1 do
     begin
       r := PDecl(listGet(u^.impl^.decls, i));
       if (r^.kind = dkRoutine) and r^.isGeneric then
+      begin
         declareRoutine(r);
+        r^.earlyGeneric := true;
+      end;
     end;
     curUnitInterface := nil;
-    checkingInterfaceOnly := savedInterfaceOnly;
-    mapPut(unitInterfaces, u^.ident.name^.id, iface);
-    cur := standard;
-    exit;
   end;
   checkingInterfaceOnly := savedInterfaceOnly;
+  mapPut(unitInterfaces, u^.ident.name^.id, iface);
+  cur := standard;
+end;
 
-  impl := newScope(iface);
-  importUnits(impl, u^.implUses);
-  cur := impl;
-  curUnitInterface := iface;
+{ The interfaces of the units named in usesList, for another unit. }
+procedure declareUnitInterfaces(const usesList: TPtrList);
+var
+  i: longint;
+  d: PDecl;
+begin
+  for i := 0 to usesList.count - 1 do
+  begin
+    d := PDecl(mapGet(unitDecls, PIdent(listGet(usesList, i))^.name^.id));
+    if d <> nil then
+      declareUnitInterface(d, true);
+  end;
+end;
+
+{ Checks unit u. If it was compiled separately, only its interface is
+  declared, for the units and program using it. The units an implementation
+  uses may use this unit in their interfaces: then their interfaces are
+  declared first, and their implementations checked later. }
+procedure checkUnit(u: PDecl);
+var
+  i: longint;
+  r: PDecl;
+begin
+  declareUnitInterface(u, false);
+  declareUnitInterfaces(u^.implUses);
+  importUnits(PScope(u^.unitImplScope), u^.implUses);
+  u^.unitDone := true;
+  if u^.unitInterfaceOnly then
+    exit;
+  curModule := u;
+  cur := PScope(u^.unitImplScope);
+  curUnitInterface := PScope(mapGet(unitInterfaces, u^.ident.name^.id));
   declareAll(u^.impl);
   for i := 0 to u^.iface^.decls.count - 1 do
   begin
@@ -17264,13 +17460,6 @@ begin
   finishBlock(u^.impl, true);
   checkInstances(u^.impl);
   curUnitInterface := nil;
-  { interface variables may be used by other units: never unused }
-  for i := 0 to u^.iface^.decls.count - 1 do
-  begin
-    r := PDecl(listGet(u^.iface^.decls, i));
-    r^.isUsed := true;
-  end;
-  mapPut(unitInterfaces, u^.ident.name^.id, iface);
   cur := standard;
 end;
 
@@ -17291,6 +17480,7 @@ begin
   assignSeq := nil;
   listInit(pendingGotos);
   mapInit(unitInterfaces);
+  mapInit(unitDecls);
   loopDepth := 0;
   directSequence := nil;
   routineBody := nil;
@@ -17366,7 +17556,9 @@ begin
   errorsBefore := diagNumErrors;
   semaInit(m, safe);
   for i := 0 to units.count - 1 do
-    checkUnit(PDecl(listGet(units, i)), separateUnits);
+    addUnit(PDecl(listGet(units, i)), separateUnits);
+  for i := 0 to units.count - 1 do
+    checkUnit(PDecl(listGet(units, i)));
   checkProgramParams(prog);
   curModule := prog;
   programScope := newScope(standard);
@@ -17388,8 +17580,11 @@ begin
   errorsBefore := diagNumErrors;
   semaInit(m, safe);
   for i := 0 to deps.count - 1 do
-    checkUnit(PDecl(listGet(deps, i)), true);
-  checkUnit(u, false);
+    addUnit(PDecl(listGet(deps, i)), true);
+  addUnit(u, false);
+  for i := 0 to deps.count - 1 do
+    checkUnit(PDecl(listGet(deps, i)));
+  checkUnit(u);
   checkGotos;
   semaCheckUnit := (diagNumErrors = errorsBefore) and not diagShouldStop;
 end;

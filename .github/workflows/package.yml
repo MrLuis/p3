@@ -24,6 +24,7 @@ on:
       - utils/package-macos.sh
       - .github/workflows/release.yml
       - utils/package-smoke.sh
+      - utils/version.sh
       - LICENSE
       - THIRD_PARTY_NOTICES.md
       - licenses/**

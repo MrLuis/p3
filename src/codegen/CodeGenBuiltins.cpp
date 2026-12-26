@@ -357,6 +357,10 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
   switch (K) {
   case BuiltinKind::Length: {
     Type *T = Args[0]->getType();
+    if (auto *A = llvm::dyn_cast<ArrayType>(T)) { // (not evaluated)
+      OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+      return B.getInt32(static_cast<uint32_t>(Bd.Hi - Bd.Lo + 1));
+    }
     if (T->isOpenArray())
       return B.CreateTrunc(openCount(openDescriptor(Args[0])), B.getInt32Ty());
     if (T->isDynArray()) {
@@ -1422,6 +1426,9 @@ llvm::Value *CodeGenModule::emitTypecast(CallExpr *E){
     return emitAnsi(Arg);
   if (E->getType()->isShortString())
     return emitPStr(Arg);
+  if (!Arg->getType()->isAnsiString())
+    if (llvm::Constant *C = cStringFor(E->getType(), Arg)) // PAnsiChar('abc')
+      return C;
   llvm::Value *V = visitExpr(Arg);
   if (auto *TV = llvm::dyn_cast<VectorType>(E->getType())) { // lane by lane
     Type *SE = llvm::cast<VectorType>(Arg->getType())->getElementType();
@@ -1694,6 +1701,18 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
     llvm::Value *Addr = B.CreateGEP(ElMemTy, BasePtr, Rel, "vptr");
     return B.CreateAlignedLoad(memType(E->getType()), Addr, llvm::MaybeAlign(1),
                                "vload");
+  }
+  case BuiltinKind::BEtoN:
+  case BuiltinKind::NtoBE:
+  case BuiltinKind::LEtoN:
+  case BuiltinKind::NtoLE:
+  case BuiltinKind::SwapEndian: { // (every target is little-endian)
+    Expr *A = E->getArgs()[0];
+    llvm::Value *V = convertOrdinal(visitExpr(A), A->getType(), E->getType());
+    if (BD->getBuiltinKind() == BuiltinKind::LEtoN ||
+        BD->getBuiltinKind() == BuiltinKind::NtoLE)
+      return V;
+    return B.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, V);
   }
   case BuiltinKind::PopCnt:
   case BuiltinKind::CountTrailingZeros:

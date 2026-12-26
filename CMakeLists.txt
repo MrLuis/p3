@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(p3 VERSION 0.1.5 LANGUAGES C CXX)
+# What follows the number in the version: "-rc.N" for the pre-release being
+# made, "" for a release. A release's tag is v<number><suffix> exactly
+# (release.yml). After a change of either: utils/gen-selfhost-tables.py.
+set(P3_VERSION_SUFFIX "-rc.3")
+set(P3_VERSION "${PROJECT_VERSION}${P3_VERSION_SUFFIX}")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

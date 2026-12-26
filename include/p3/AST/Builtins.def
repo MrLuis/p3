@@ -137,6 +137,16 @@ BUILTIN_FUNC(PopCnt,             "popcnt")
 BUILTIN_FUNC(CountTrailingZeros, "counttrailingzeros")
 BUILTIN_FUNC(CountLeadingZeros,  "countleadingzeros")
 
+// Byte order (tp, objfpc; Free Pascal's): a 16, 32 or 64-bit integer from or
+// to big-endian and with its bytes swapped; from or to little-endian, the
+// order of every target, it is unchanged. The result has the type of the
+// argument (a byte's is word).
+BUILTIN_FUNC(BEtoN,      "beton")
+BUILTIN_FUNC(NtoBE,      "ntobe")
+BUILTIN_FUNC(LEtoN,      "leton")
+BUILTIN_FUNC(NtoLE,      "ntole")
+BUILTIN_FUNC(SwapEndian, "swapendian")
+
 // Vectors (tp, objfpc; p3's own): VectorMask(m), a vector of booleans as
 // the bits of a qword (bit 0: the first lane); VectorLoad(T, p), a vector
 // of type T read from address p, and VectorStore(p, v), written there (any

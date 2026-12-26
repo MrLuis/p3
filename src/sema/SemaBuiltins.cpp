@@ -613,9 +613,9 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
       return errorType();
     return ArgTypes[0]->isStringish() || ArgTypes[0]->isArrayOfConst() ||
                    ArgTypes[0]->isOpenArray() || ArgTypes[0]->isDynArray() ||
-                   ArgTypes[0]->isSpan()
+                   ArgTypes[0]->isSpan() || llvm::isa<ArrayType>(ArgTypes[0])
                ? Ctx.getIntegerType()
-               : Bad(Args[0], "a string");
+               : Bad(Args[0], "a string or an array");
   case BuiltinKind::UpCase:
     if (!Arity(1))
       return errorType();
@@ -873,6 +873,34 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
 }
 
 
+/// The type BEtoN and the like work in, for an argument A of type T: T's own,
+/// at least 16 bits; an untyped constant has the smallest one that holds it
+/// (as Free Pascal chooses the overload: BEtoN($1234) is a smallint).
+Type *Checker::byteOrderType(Expr *A, Type *T){
+  T = T->getBase();
+  while (auto *P = llvm::dyn_cast<ParenExpr>(A))
+    A = P->getInner();
+  bool Plain = !llvm::isa<CallExpr>(A) && // (not Word(5))
+               (T == Ctx.getIntegerType() || T == Ctx.getInt64Type());
+  if (auto C = Plain ? fold(A) : std::nullopt;
+      C && C->Value.K == ConstValue::Ordinal) {
+    int64_t V = C->Value.Int;
+    if (V >= INT16_MIN && V <= INT16_MAX)
+      return Ctx.getSmallIntType();
+    if (V >= 0 && V <= UINT16_MAX)
+      return Ctx.getWordType();
+    if (V >= INT32_MIN && V <= INT32_MAX)
+      return Ctx.getIntegerType();
+    if (V >= 0 && V <= UINT32_MAX)
+      return Ctx.getCardinalType();
+    return T;
+  }
+  if (T == Ctx.getByteType())
+    return Ctx.getWordType();
+  return T == Ctx.getShortIntType() ? Ctx.getSmallIntType() : T;
+}
+
+
 /// T(x) (Turbo/FPC): between ordinal types (integer types wrap, nothing
 /// is range-checked) and between pointer types.
 Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
@@ -905,6 +933,8 @@ Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
   if (T->isAnsiString() && (AT->isStringish() || AT->isPointer()))
     return T; // an untyped pointer is taken to be an ansistring
   if (T->isShortString() && AT->isStringish())
+    return T;
+  if (isPCharLiteral(T, Args[0])) // PAnsiChar('abc'): a C string constant
     return T;
   // vector[N] of T: lane by lane, between vectors of one length, from
   // ordinal lanes to ordinal or real ones (a mask's booleans become 0 and
@@ -951,7 +981,11 @@ Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
   }
   Diags.error(E->getBeginLoc(),
               "invalid typecast from " + quoted(AT) + " to " + quoted(T) +
-                  " (only between ordinal types and between pointer types)",
+                  (isPChar(T) && AT->isShortString()
+                       ? " (a short string has no end marker: use an "
+                         "'AnsiString')"
+                       : " (only between ordinal types and between pointer "
+                         "types)"),
               {E->getRange()});
   return errorType();
 }
@@ -1504,6 +1538,25 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     }
     return Ctx.getIntegerType();
   }
+  case BuiltinKind::BEtoN:
+  case BuiltinKind::NtoBE:
+  case BuiltinKind::LEtoN:
+  case BuiltinKind::NtoLE:
+  case BuiltinKind::SwapEndian: { // in the width of the argument's type
+    if (!Arity(1))
+      return errorType();
+    Type *T = check(Args[0]);
+    if (T->isError())
+      return T;
+    if (!T->isIntegerLike()) {
+      Diags.error(Args[0]->getBeginLoc(),
+                  "'" + Callee.Spelling + "' expects an integer, not " +
+                      quoted(T),
+                  {Args[0]->getRange()});
+      return errorType();
+    }
+    return byteOrderType(Args[0], T);
+  }
   case BuiltinKind::AddChecked:
   case BuiltinKind::SubChecked:
   case BuiltinKind::MulChecked: { // (a op b, ok) in the type of a op b
@@ -1574,6 +1627,14 @@ std::optional<Type *> Checker::checkSpecialBuiltin(CallExpr *E, BuiltinDecl *BD)
     N->setType(FD->getType());
     return Ctx.getInt64Type();
   }
+  case BuiltinKind::Length: // of an array type; a value's is below
+    if (Args.size() == 1)
+      if (TypeDecl *TD = typeNamedBy(Args[0]);
+          TD && llvm::isa_and_nonnull<ArrayType>(TD->getType())) {
+        checkTypeOrValue(Args[0]);
+        return Ctx.getIntegerType();
+      }
+    return std::nullopt;
   case BuiltinKind::Low:
   case BuiltinKind::High: {
     if (!Arity(1))

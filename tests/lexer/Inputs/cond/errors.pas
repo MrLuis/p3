@@ -6,7 +6,7 @@ program errors;
 {$endif}
 {$define}
 {$define x := 3}
-{$ifopt R+}{$endif}
+{$ifopt R}{$endif}
 {$ifdef A}
 {$else}
 {$else}

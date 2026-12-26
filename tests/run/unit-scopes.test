@@ -1,0 +1,28 @@
+; Delphi's unit scope names: System.SysUtils and Winapi.Gauges are the units
+; SysUtils and Gauges, in a uses clause (of a program, an interface and an
+; implementation) and before a name, whichever way the clause names the unit.
+; A name of the program's own (System) hides the scope.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/unit-scopes/. %t/
+; RUN: %p3 --no-project --mode=objfpc -I %t %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck %s
+; RUN: %p3 --no-project --mode=objfpc -fseparate-units --fincremental -I %t %t/main.pas -o %t/main2
+; RUN: %t/main2 | FileCheck %s
+; CHECK: ***50 ***50 ***50
+; CHECK-NEXT: 4 42 UP
+; CHECK-NEXT: 2 200
+; CHECK-NEXT: 1 one
+; CHECK-NEXT: hidden: 7
+;
+; in --mode=tp too
+; RUN: printf 'program t; uses System.SysUtils;\nbegin\n  writeln(System.SysUtils.IntToStr(5), IntToStr(6));\nend.\n' > %t/t.pas
+; RUN: %p3 --no-project --mode=tp %t/t.pas -o %t/t
+; RUN: %t/t | FileCheck %s --check-prefix=TP
+; TP: 56
+;
+; a parent class, an interface and a handler's class named with their unit
+; RUN: %p3 --no-project --mode=objfpc -I %t %S/Inputs/unit-scopes/heading.pas -o %t/heading
+; RUN: %t/heading | FileCheck %s --check-prefix=HEAD
+; HEAD: 1
+; HEAD-NEXT: hi
+; HEAD-NEXT: m
+; HEAD-NEXT: caught

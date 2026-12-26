@@ -817,6 +817,13 @@ type
                 evaluated by Sema; the symbol: the name as written unless
                 given) }
               varExternal, varCVar: boolean; varLibName, varExtName: PName;
+              { in a threadvar section: each thread has its own, zero when it
+                starts }
+              isThreadVar: boolean;
+              { resourcestring X = 'text';: a typed constant of type
+                ansistring that cannot be assigned (isReadOnly), without a
+                varSpec }
+              isResourceString: boolean;
               varLibExpr, varNameExpr: PNode);
       dkConst: (constInit: PNode; constType: PType; constValue: TConstValue);
       { tgGeneric: generic TList<T> = ... (objfpc), a template. Its tokens
@@ -857,7 +864,8 @@ type
                     PGenericTokens), parsed again for each specialization;
                     not checked or compiled itself (Sema: the scope it is
                     declared in, and the declaration with its body) }
-                  isGeneric: boolean; typeParams: TPtrList;
+                  { earlyGeneric (Sema): declared with its unit's interface }
+                  isGeneric, earlyGeneric: boolean; typeParams: TPtrList;
                   { its where clauses (of PConstraint) }
                   constraints: TPtrList;
                   genericTokens, genericScope: pointer; genericDef: PDecl;
@@ -881,6 +889,9 @@ type
                     it uses of the routines around it (valid: it must not
                     outlive them) }
                   isLambda, lambdaDone, lambdaBad: boolean;
+                  { the finalization part of a unit: a hidden procedure of
+                    that name }
+                  isFinalization: boolean;
                   lambdaCapture: TIdent;
                   { isClosure: a lambda made a reference to value; it may
                     outlive the routines around it, whose frames it uses
@@ -988,7 +999,11 @@ type
       dkLabel: (labelOwner: PDecl; labelTarget: PNode; labelSequence: pointer;
                 labelTopLevel, labelNonLocal: boolean; labelIndex: longint);
       dkProgram: (progParams: TPtrList; progUses: TPtrList; progBlock: PBlock);
-      dkUnit: (ifaceUses, implUses: TPtrList; iface, impl: PBlock);
+      { unitImplScope (Sema): nil until the unit's interface is declared;
+        unitInterfaceOnly: it was compiled separately; unitDone: its
+        implementation is checked }
+      dkUnit: (ifaceUses, implUses: TPtrList; iface, impl: PBlock;
+               unitImplScope: pointer; unitInterfaceOnly, unitDone: boolean);
       { property (objfpc): the accessors' names and declarations (Sema) }
       { an array property's index parameters (passed to the accessors
         first), index N (passed next), default V and nodefault (no effect),

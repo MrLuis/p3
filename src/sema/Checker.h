@@ -60,6 +60,18 @@ class Checker : public StmtVisitor<Checker>,
   std::vector<std::unique_ptr<Scope>> UnitScopes;
   llvm::StringMap<Scope *> UnitInterfaces;
   Scope *CurUnitInterface = nullptr; ///< while checking an implementation
+  /// The units there are, by canonical name. The units an implementation uses
+  /// may use this unit in their interfaces: then their interfaces are
+  /// declared first, and their implementations checked later.
+  struct UnitState {
+    UnitDecl *U = nullptr;
+    bool InterfaceOnly = false; ///< compiled separately (see checkUnit)
+    Scope *Impl = nullptr;      ///< null: the interface is not declared yet
+    bool Done = false;          ///< the implementation is checked too
+  };
+  llvm::StringMap<UnitState> UnitStates;
+  /// Generics of an implementation, declared with their unit's interface.
+  llvm::DenseSet<const RoutineDecl *> EarlyGenerics;
   RoutineDecl *CurRoutine = nullptr; ///< null in the program block
   /// The program or unit being checked (classes remember theirs: private
   /// members are visible in the same module).
@@ -126,6 +138,7 @@ class Checker : public StmtVisitor<Checker>,
     /// PendingInstances), -1 if none: an error in it notes that one's use
     /// too, so it leads back to the code outside the generics.
     int Parent = CheckingInstance;
+    const void *Module = nullptr;
   };
   /// The pending instance whose body is being checked, or -1.
   static inline int CheckingInstance = -1;
@@ -701,6 +714,8 @@ class Checker : public StmtVisitor<Checker>,
   Type *resolveType(TypeSpec *TS, llvm::StringRef DeclName = {});
 
   Type *buildType(TypeSpec *TS);
+  TypeSpec *dynArrayElement(TypeSpec *TS);
+  Type *buildDynArray(TypeSpec *Element);
 
   /// The name of a tuple's N-th element that has none: ItemN.
   Identifier tupleItemName(size_t N, SourceLocation Loc);
@@ -1039,6 +1054,7 @@ class Checker : public StmtVisitor<Checker>,
   /// `x: T owned`: a variable of a routine (or one declared among the
   /// statements), of a class type.
   void checkOwnedDecl(VarDecl *V);
+  void checkThreadVar(VarDecl *V);
 
   /// Can values of type T be shared between tasks? A task, a token, or an
   /// object of a class derived from TSharedObject (which synchronizes what
@@ -1228,12 +1244,12 @@ class Checker : public StmtVisitor<Checker>,
         Type *Of = Key.second[K];
         if (int P = typeParamNamed(Def, TA); P >= 0)
           Give(P, Of, A);
-        else if (auto *Nested = llvm::dyn_cast<SpecializeTypeSpec>(TA))
-          inferFromSpecialization(Def, Nested, Of, A, Give);
-        else if (auto *DS = llvm::dyn_cast<DynArrayTypeSpec>(TA))
-          if (int Q = typeParamNamed(Def, DS->getElement()); Q >= 0)
+        else if (TypeSpec *Element = dynArrayElement(TA)) {
+          if (int Q = typeParamNamed(Def, Element); Q >= 0)
             if (auto *DT = llvm::dyn_cast<DynArrayType>(Of))
               Give(Q, DT->getElementType(), A);
+        } else if (auto *Nested = llvm::dyn_cast<SpecializeTypeSpec>(TA))
+          inferFromSpecialization(Def, Nested, Of, A, Give);
       }
       return;
     }
@@ -1733,6 +1749,9 @@ class Checker : public StmtVisitor<Checker>,
   /// returns its type (also stored on the argument).
   Type *checkTypeOrValue(Expr *Arg);
 
+  /// The type BEtoN and the like work in, for an argument A of type T.
+  Type *byteOrderType(Expr *A, Type *T);
+
   /// Built-in functions whose arguments are not ordinary values (type
   /// names, procedural variables) or that take no arguments. Returns
   /// nullopt for the others.
@@ -1766,7 +1785,11 @@ public:
 
   /// Checks unit U. InterfaceOnly: U was compiled separately (S11), so
   /// only its interface is declared, for the units and program using it.
-  void checkUnit(UnitDecl &U, bool InterfaceOnly = false);
+  void checkUnit(UnitDecl &U);
+  /// Declares U's interface, after those it uses, unless it was declared.
+  /// Early: for another unit, before its implementation is checked.
+  void declareUnitInterface(UnitDecl &U, bool Early);
+  void addUnits(llvm::ArrayRef<UnitDecl *> Units, bool InterfaceOnly);
 
   void checkProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units,
                     bool SeparateUnits);

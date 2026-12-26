@@ -1,0 +1,45 @@
+; Units whose implementations use each other. The order of initialization is
+; Free Pascal's: a unit's used units first, except those already begun.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/units-circular/. %t/
+; RUN: %p3 --mode=objfpc %t/main.pas -o %t/main && %t/main | FileCheck %s
+; RUN: %p3 --mode=objfpc %t/main2.pas -o %t/main2 && %t/main2 | FileCheck %s --check-prefix=SECOND
+; CHECK: init ub 1
+; CHECK-NEXT: init uc 2 12
+; CHECK-NEXT: init ua 3 7
+; CHECK-NEXT: 115 22
+; SECOND: init uc 1 12
+; SECOND-NEXT: init ua 2 7
+; SECOND-NEXT: init ub 3
+; SECOND-NEXT: 230 22
+;
+; Generics specialized by a unit in the circle see the whole implementation.
+; RUN: %p3 --mode=objfpc %t/gen/gm.pas -o %t/gen/gm && %t/gen/gm | FileCheck %s --check-prefix=GEN
+; GEN: c
+; GEN-NEXT: 517
+;
+; Separate units: each initializes those it uses, also when only its
+; implementation uses them (the program does not know of uc); the second time
+; nothing is compiled.
+; RUN: %p3 --mode=objfpc -fseparate-units --fincremental %t/main.pas -o %t/smain && %t/smain | FileCheck %s
+; RUN: %p3 --mode=objfpc -fseparate-units --fincremental %t/main2.pas -o %t/smain2 && %t/smain2 | FileCheck %s --check-prefix=SECOND
+; RUN: cp %t/ua.o %t/ua.first && cp %t/ub.p3i %t/ub.first
+; RUN: %p3 --mode=objfpc -fseparate-units --fincremental %t/main.pas -o %t/smain && %t/smain | FileCheck %s
+; RUN: cmp %t/ua.o %t/ua.first && cmp %t/ub.p3i %t/ub.first
+;
+; Compiled one by one, and linked with the object that only ua.pas needs.
+; RUN: rm %t/ua.o %t/ub.o %t/uc.o %t/ua.p3i %t/ub.p3i %t/uc.p3i
+; RUN: %p3 --mode=objfpc -c %t/ua.pas -o %t/ua.o
+; RUN: %p3 --mode=objfpc -c %t/ub.pas -o %t/ub.o
+; RUN: not %p3 --mode=objfpc -fseparate-units %t/main.pas -o %t/smain3 2>&1 | FileCheck %s --check-prefix=NOOBJ
+; NOOBJ: error: cannot find '{{.*}}uc.o', the object file of unit 'uc'; compile the unit with -c
+; RUN: %p3 --mode=objfpc -c %t/uc.pas -o %t/uc.o
+; RUN: %p3 --mode=objfpc -fseparate-units %t/main.pas -o %t/smain3 && %t/smain3 | FileCheck %s
+;
+; Interfaces may not use each other in a circle, wherever it is reached from;
+; nor may a unit use itself.
+; RUN: not %p3 --mode=objfpc --check %t/bad/bad.pas 2>&1 | FileCheck %s --check-prefix=BAD
+; BAD-NOT: 'ba'
+; BAD: bc.pas:3:10: error: circular unit reference to 'bb'
+; BAD-NOT: error:
+; RUN: not %p3 --mode=objfpc --check %t/bad/slf.pas 2>&1 | FileCheck %s --check-prefix=SELF
+; SELF: slf.pas:4:6: error: circular unit reference to 'slf'

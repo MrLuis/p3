@@ -1325,12 +1325,21 @@ begin
 end;
 
 { Is pos (the start of a word) in the list of a `uses` clause: after `uses`
-  and names with commas between? }
+  and names with commas between? (After System. too.) }
 function inUsesClause(const t: string; pos_: longint): boolean;
 var
   i, e: longint;
 begin
   i := pos_;
+  if (i > 0) and (ch(t, i - 1) = '.') then
+  begin
+    i := i - 1;
+    e := i;
+    while (i > 0) and isWordCh(ch(t, i - 1)) do
+      i := i - 1;
+    if not isUnitScope(lowerStr(copy(t, i + 1, e - i))) then
+      exit(false);
+  end;
   while true do
   begin
     while (i > 0) and isSpaceCh(ch(t, i - 1)) do

@@ -75,6 +75,31 @@ void Checker::declareStandardScope(){
     Ty("pansichar", PChar);
     Ty("ansistring", Ctx.getAnsiStringType());
     Ty("shortstring", Ctx.getShortStringType());
+    // Free Pascal's pointers to the types above (names of one type are one
+    // pointer type).
+    auto Ptr = [&](Type *Pointee, std::initializer_list<llvm::StringRef> Names) {
+      auto *P = Ctx.create<PointerType>(Pointee);
+      P->setDeclName(*Names.begin());
+      for (llvm::StringRef N : Names)
+        Ty(N, P);
+    };
+    Ptr(Ctx.getByteType(), {"pbyte"});
+    Ptr(Ctx.getShortIntType(), {"pshortint"});
+    Ptr(Ctx.getWordType(), {"pword"});
+    Ptr(Ctx.getSmallIntType(), {"psmallint"});
+    Ptr(Ctx.getIntegerType(), {"pinteger", "plongint"});
+    Ptr(Ctx.getCardinalType(), {"pcardinal", "plongword", "pdword"});
+    Ptr(Ctx.getInt64Type(), {"pint64", "psizeint", "pptrint", "pnativeint"});
+    Ptr(Ctx.getQWordType(),
+        {"pqword", "puint64", "psizeuint", "pptruint", "pnativeuint"});
+    Ptr(Ctx.getBooleanType(), {"pboolean"});
+    Ptr(Ctx.getRealType(), {"pdouble"});
+    Ptr(Ctx.getSingleType(), {"psingle"});
+    Ptr(Ctx.getWideCharType(), {"pwidechar", "punicodechar"});
+    Ptr(Ctx.getAnsiStringType(), {"pansistring"});
+    Ptr(Ctx.getShortStringType(), {"pshortstring"});
+    Ptr(Ctx.getUntypedPointerType(), {"ppointer"});
+    Ptr(PChar, {"ppchar", "ppansichar"});
     declareTGUID();
   }
 
@@ -148,6 +173,8 @@ bool Checker::isTPOnly(BuiltinKind K){
   case BuiltinKind::Seek: case BuiltinKind::FilePos:
   case BuiltinKind::FileSize: case BuiltinKind::GetFileHandle:
     return true;
+  case BuiltinKind::BEtoN: case BuiltinKind::NtoBE: case BuiltinKind::LEtoN:
+  case BuiltinKind::NtoLE: case BuiltinKind::SwapEndian:
   case BuiltinKind::PopCnt: case BuiltinKind::CountTrailingZeros:
   case BuiltinKind::CountLeadingZeros: case BuiltinKind::VectorMask:
   case BuiltinKind::VectorLoad: case BuiltinKind::VectorStore:
@@ -252,7 +279,7 @@ void Checker::diagUndeclared(const Identifier &Id){
       break;
     }
   if (Id.Name.contains(UnitQualifierSeparator)) {
-    size_t Dot = Id.Spelling.find('.');
+    size_t Dot = Id.Spelling.rfind('.');
     // unit.name: the unit is used (the parser saw it), the name is not in it
     Diags.error(Id.Loc,
                 "'" + Id.Spelling.substr(Dot + 1) + "' is not declared in the "
@@ -738,43 +765,74 @@ void Checker::importUnits(Scope &S, llvm::ArrayRef<Identifier> Uses){
 }
 
 
-/// Checks unit U. InterfaceOnly: U was compiled separately (S11), so
-/// only its interface is declared, for the units and program using it.
-void Checker::checkUnit(UnitDecl &U, bool InterfaceOnly){
+void Checker::addUnits(llvm::ArrayRef<UnitDecl *> Units, bool InterfaceOnly){
+  for (UnitDecl *U : Units) {
+    UnitState &S = UnitStates[U->getName().Name];
+    S.U = U;
+    S.InterfaceOnly = InterfaceOnly;
+  }
+}
+
+
+/// Declares U's interface, after those it uses, unless it was declared.
+/// Early: for another unit, before its implementation is checked.
+void Checker::declareUnitInterface(UnitDecl &U, bool Early){
+  UnitState &State = UnitStates[U.getName().Name];
+  if (State.Impl)
+    return;
+  auto Iface = std::make_unique<Scope>(&Standard);
+  auto Impl = std::make_unique<Scope>(Iface.get());
+  State.Impl = Impl.get();
+  for (const Identifier &Dep : U.getInterfaceUses())
+    if (UnitDecl *D = UnitStates.lookup(Dep.Name).U)
+      declareUnitInterface(*D, /*Early=*/true);
   CurModule = &U;
   bool SavedInterfaceOnly = CheckingInterfaceOnly;
-  CheckingInterfaceOnly = InterfaceOnly;
-  auto Iface = std::make_unique<Scope>(&Standard);
+  CheckingInterfaceOnly = State.InterfaceOnly;
   Iface->setUnitName(U.getName().Name);
   importUnits(*Iface, U.getInterfaceUses());
   Cur = Iface.get();
   declareAll(*U.getInterface());
-  if (InterfaceOnly) {
-    for (Decl *D : U.getInterface()->getDecls())
-      Used.insert(D);
-    // The definitions of its generic routines, which the units and the
-    // program using it specialize; they see the unit's interface only.
-    auto Impl = std::make_unique<Scope>(Iface.get());
-    importUnits(*Impl, U.getImplementationUses());
+  // Interface variables may be used by other units: never "unused".
+  for (Decl *D : U.getInterface()->getDecls())
+    Used.insert(D);
+  if (Early || State.InterfaceOnly) {
+    // The definitions of its generic routines, which other units and the
+    // program specialize. If U was compiled separately they see its
+    // interface only; else they are checked after its implementation
+    // (checkInstances), which adds to the same scope.
     Cur = Impl.get();
     CurUnitInterface = Iface.get();
     for (Decl *D : U.getImplementation()->getDecls())
-      if (auto *R = llvm::dyn_cast<RoutineDecl>(D); R && R->isGeneric())
+      if (auto *R = llvm::dyn_cast<RoutineDecl>(D); R && R->isGeneric()) {
         declareRoutine(R);
+        EarlyGenerics.insert(R);
+      }
     CurUnitInterface = nullptr;
-    CheckingInterfaceOnly = SavedInterfaceOnly;
-    UnitInterfaces[U.getName().Name] = Iface.get();
-    UnitScopes.push_back(std::move(Iface));
-    UnitScopes.push_back(std::move(Impl));
-    Cur = &Standard;
-    return;
   }
   CheckingInterfaceOnly = SavedInterfaceOnly;
+  UnitInterfaces[U.getName().Name] = Iface.get();
+  UnitScopes.push_back(std::move(Iface));
+  UnitScopes.push_back(std::move(Impl));
+  Cur = &Standard;
+}
 
-  auto Impl = std::make_unique<Scope>(Iface.get());
-  importUnits(*Impl, U.getImplementationUses());
-  Cur = Impl.get();
-  CurUnitInterface = Iface.get();
+
+/// Checks unit U. If it was compiled separately (S11), only its interface is
+/// declared, for the units and program using it.
+void Checker::checkUnit(UnitDecl &U){
+  declareUnitInterface(U, /*Early=*/false);
+  for (const Identifier &Dep : U.getImplementationUses())
+    if (UnitDecl *D = UnitStates.lookup(Dep.Name).U)
+      declareUnitInterface(*D, /*Early=*/true);
+  UnitState &State = UnitStates[U.getName().Name];
+  importUnits(*State.Impl, U.getImplementationUses());
+  State.Done = true;
+  if (State.InterfaceOnly)
+    return;
+  CurModule = &U;
+  Cur = State.Impl;
+  CurUnitInterface = UnitInterfaces.lookup(U.getName().Name);
   declareAll(*U.getImplementation());
   for (Decl *D : U.getInterface()->getDecls())
     if (auto *R = llvm::dyn_cast<RoutineDecl>(D);
@@ -788,21 +846,15 @@ void Checker::checkUnit(UnitDecl &U, bool InterfaceOnly){
   finishBlock(*U.getImplementation(), /*WarnUnused=*/true);
   checkInstances(*U.getImplementation());
   CurUnitInterface = nullptr;
-
-  // Interface variables may be used by other units: never "unused".
-  for (Decl *D : U.getInterface()->getDecls())
-    Used.insert(D);
-  UnitInterfaces[U.getName().Name] = Iface.get();
-  UnitScopes.push_back(std::move(Iface));
-  UnitScopes.push_back(std::move(Impl));
   Cur = &Standard;
 }
 
 
 void Checker::checkProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units,
                   bool SeparateUnits){
+  addUnits(Units, SeparateUnits);
   for (UnitDecl *U : Units)
-    checkUnit(*U, SeparateUnits);
+    checkUnit(*U);
   checkProgramParams(P);
   CurModule = &P;
   Scope ProgramScope(&Standard);
@@ -818,8 +870,10 @@ void Checker::checkProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units,
 
 /// A unit compiled on its own: the units it uses were compiled separately.
 void Checker::checkSeparateUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
+  addUnits(&U, /*InterfaceOnly=*/false);
+  addUnits(Deps, /*InterfaceOnly=*/true);
   for (UnitDecl *D : Deps)
-    checkUnit(*D, /*InterfaceOnly=*/true);
+    checkUnit(*D);
   checkUnit(U);
   checkGotos();
 }

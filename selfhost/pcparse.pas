@@ -379,6 +379,20 @@ begin
                                   tkKwTry, tkKwRaise];
 end;
 
+{ The word of a section that is not reserved (threadvar or resourcestring): it
+  is one where a declaration starts and a name follows it. }
+function startsSectionNamed(const word: string): boolean;
+begin
+  startsSectionNamed := (mode <> lmISO) and (tok.kind = tkIdentifier) and
+                        nameEquals(tok.name, word) and (peekKind = tkIdentifier);
+end;
+
+function startsWordSection: boolean;
+begin
+  startsWordSection := startsSectionNamed('threadvar') or
+                       startsSectionNamed('resourcestring');
+end;
+
 function startsDeclarationPart: boolean;
 begin
   if (mode = lmObjFPC) and (tok.kind in [tkKwConstructor, tkKwDestructor, tkKwClass]) then
@@ -586,6 +600,13 @@ procedure rejectAutoFreeField; forward;
 function parseCompoundStmt: PNode; forward;
 procedure parseStatementSequence(var body: TPtrList; terminator: TTokenKind;
                                  openLoc: TLoc; const openWord: string); forward;
+procedure parseStatementSequenceAlt(var body: TPtrList;
+                                    terminator, alt: TTokenKind; openLoc: TLoc;
+                                    const openWord: string); forward;
+function newRoutine(loc: TLoc; const name: TIdent; isFunction: boolean;
+                    const params: TPtrList; hasParamList: boolean;
+                    resultSpec: PTypeSpec; body: PBlock;
+                    isForward: boolean): PDecl; forward;
 function parseExpression: PNode; forward;
 
 { attributes = ( "[" attribute ( "," attribute )* "]" )* .
@@ -671,13 +692,46 @@ function parseActualParams(var args: TPtrList; allowFormat: boolean): boolean; f
 
 { --- Program and units --- }
 
+{ A unit's name in a uses clause; System.SysUtils is unit sysutils. }
+function parseUsedUnit(var u: TIdent): boolean;
+var
+  part: TIdent;
+  name, spelling: string;
+begin
+  if not expectIdentifier(u, 'unit name') then
+    exit(false);
+  if (tok.kind <> tkPeriod) or not isUnitScope(nameStr(u.name)) then
+    exit(true);
+  { The scope is only in the spelling. What follows it may have more parts
+    (System.Generics.Collections is unit Generics.Collections). }
+  name := '';
+  spelling := nameStr(u.spelling);
+  while tryConsume(tkPeriod) do
+  begin
+    if not expectIdentifier(part, 'unit name after ''.''') then
+      exit(false);
+    if name <> '' then
+      name := name + '.';
+    name := name + nameStr(part.name);
+    spelling := spelling + '.' + nameStr(part.spelling);
+  end;
+  u.name := intern(name);
+  u.spelling := intern(spelling);
+  parseUsedUnit := true;
+end;
+
 function parseUsesClause(var usesList: TPtrList): boolean;
 var
   listed: boolean;
   i: longint;
+  u: TIdent;
 begin
   consumeToken; { 'uses' }
-  listed := parseIdentList(usesList, 'unit name');
+  repeat
+    listed := parseUsedUnit(u);
+    if listed then
+      listAdd(usesList, newIdent(u));
+  until not listed or not tryConsume(tkComma);
   { declared(NAME) right after the clause sees the units' names }
   for i := 0 to usesList.count - 1 do
   begin
@@ -726,7 +780,7 @@ begin
     diagError(tok.loc, 'expected ''program''');
     { recover by looking for the program's block }
     while (tok.kind <> tkEof) and (tok.kind <> tkKwBegin) and
-          not startsDeclarationPart do
+          not startsDeclarationPart and not startsWordSection do
       consumeToken;
   end
   else
@@ -889,12 +943,46 @@ begin
   end;
 end;
 
+{ The finalization part of a unit, up to its 'end'. }
+function parseFinalization: PDecl;
+var
+  loc: TLoc;
+  name: TIdent;
+  stmts, decls, none: TPtrList;
+  hiddenMark, i: longint;
+  nullSafe, nilPointers: boolean;
+  body: PNode;
+  r: PDecl;
+begin
+  loc := consumeToken;
+  name.name := intern('finalization');
+  name.spelling := name.name;
+  name.loc := loc;
+  hiddenMark := hiddenTypeDecls.count;
+  nullSafe := lx.nullSafe;
+  nilPointers := lx.nilPointers;
+  listInit(stmts);
+  parseStatementSequence(stmts, tkKwEnd, loc, 'finalization');
+  body := newNode(nkCompound, loc, tokenEnd(tok));
+  body^.stmts := stmts;
+  listInit(decls);
+  for i := hiddenMark to hiddenTypeDecls.count - 1 do
+    listAdd(decls, listGet(hiddenTypeDecls, i));
+  hiddenTypeDecls.count := hiddenMark;
+  listInit(none);
+  r := newRoutine(loc, name, false, none, false, nil, newBlock(decls, body), false);
+  r^.body^.nullSafe := nullSafe;
+  r^.body^.nilPointers := nilPointers;
+  r^.isFinalization := true;
+  parseFinalization := r;
+end;
+
 { unit = "unit" ident ";" "interface" [usesList] decls
          "implementation" [usesList] decls [("begin"|"initialization") stmts]
-         "end" "." . }
+         ["finalization" stmts] "end" "." . }
 function parseUnitHere: PDecl;
 var
-  initNullSafe, initNilPointers: boolean;
+  initNullSafe, initNilPointers, isBegin: boolean;
   unitLoc, initLoc, endLoc, implLoc, declsEndLoc: TLoc;
   name: TIdent;
   ifaceUses, implUses, ifaceDecls, implDecls, init, none: TPtrList;
@@ -950,18 +1038,31 @@ begin
   initNilPointers := lx.nilPointers;
   if tok.kind in [tkKwBegin, tkKwInitialization] then
   begin
+    isBegin := tok.kind = tkKwBegin;
     initLoc := consumeToken;
-    parseStatementSequence(init, tkKwEnd, initLoc, 'begin');
+    if isBegin then
+      parseStatementSequenceAlt(init, tkKwEnd, tkKwFinalization, initLoc, 'begin')
+    else
+      parseStatementSequenceAlt(init, tkKwEnd, tkKwFinalization, initLoc,
+                                'initialization');
+    if isBegin and (tok.kind = tkKwFinalization) then
+    begin
+      diagErrorR(tok.loc, 'a unit with a ''finalization'' part starts its statements ' +
+                 'with ''initialization'', not ''begin''', tokenRange(tok));
+      diagNote(initLoc, '''begin'' is here');
+    end;
   end;
   endLoc := tokenEnd(tok);
-  if not expect(tkKwEnd, 'at end of unit') or
-     not expect(tkPeriod, 'after ''end''') then
-    exit;
-
   { the types the initialization statements specialized by the way }
   for k := 0 to hiddenTypeDecls.count - 1 do
     listAdd(implDecls, listGet(hiddenTypeDecls, k));
   hiddenTypeDecls.count := 0;
+  { optional finalization part: a hidden procedure }
+  if tok.kind = tkKwFinalization then
+    listAdd(implDecls, parseFinalization);
+  if not expect(tkKwEnd, 'at end of unit') or
+     not expect(tkPeriod, 'after ''end''') then
+    exit;
   listInit(none);
   empty := newNode(nkCompound, initLoc, initLoc);
   empty^.stmts := none;
@@ -1162,7 +1263,8 @@ begin
     exit;
   end;
   while (tok.kind = tkIdentifier) and not (inMembers and isVisibilityWord) and
-        not startsGeneric and not startsStaticAssert and not diagShouldStop do
+        not startsGeneric and not startsStaticAssert and not startsWordSection and
+        not diagShouldStop do
   begin
     name := makeIdentifier(tok);
     if not inMembers then
@@ -1217,6 +1319,47 @@ begin
     else
       skipUntil([tkSemi, tkKwBegin]);
     if not expect(tkSemi, 'after constant declaration') then
+    begin
+      skipUntil([tkSemi, tkKwBegin]);
+      tryConsume(tkSemi);
+    end;
+  end;
+end;
+
+{ resourceStringPart = "resourcestring" ident "=" expr ";"
+                       ( ident "=" expr ";" )* . }
+procedure parseResourceStrings(var decls: TPtrList);
+var
+  hf: longint;
+  hm: PName;
+  name: TIdent;
+  init: PNode;
+  v: PDecl;
+begin
+  consumeToken; { 'resourcestring' }
+  while (tok.kind = tkIdentifier) and not startsGeneric and not startsStaticAssert and
+        not startsWordSection and not diagShouldStop do
+  begin
+    name := makeIdentifier(tok);
+    declareName(name);
+    consumeToken;
+    init := nil;
+    if expect(tkEqual, 'after the name of a resource string') then
+      init := parseExpression;
+    parseHints(hf, hm);
+    if init <> nil then
+    begin
+      v := newDecl(dkVar, name, name.loc);
+      v^.varKind := vkVariable;
+      v^.init := init;
+      v^.isResourceString := true;
+      v^.isReadOnly := true;
+      addHints(v, hf, hm);
+      listAdd(decls, v);
+    end
+    else
+      skipUntil([tkSemi, tkKwBegin]);
+    if not expect(tkSemi, 'after resource string') then
     begin
       skipUntil([tkSemi, tkKwBegin]);
       tryConsume(tkSemi);
@@ -1507,7 +1650,8 @@ begin
   listInit(pending);
   while ((tok.kind = tkIdentifier) or (tok.kind = tkLSquare)) and
         not (inMembers and isVisibilityWord) and
-        not startsGeneric and not startsStaticAssert and not diagShouldStop do
+        not startsGeneric and not startsStaticAssert and not startsWordSection and
+        not diagShouldStop do
   begin
     if tok.kind = tkLSquare then { [Attr] before a type declaration }
     begin
@@ -1596,7 +1740,7 @@ var
   isCVar: boolean;
   dirLoc: TLoc;
   libExpr, nameExpr: PNode;
-  listed, owned, autoFree: boolean;
+  listed, owned, autoFree, threadVar_: boolean;
   race: longint;
   hf: longint;
   hm: PName;
@@ -1607,14 +1751,15 @@ var
   eqLoc, absLoc: TLoc;
   v: PDecl;
 begin
-  consumeToken; { 'var' }
+  threadVar_ := tok.kind = tkIdentifier; { 'threadvar', }
+  consumeToken; { or 'var' }
   if tok.kind <> tkIdentifier then
   begin
     diagError(tok.loc, 'expected variable name after ''var''');
     exit;
   end;
   while (tok.kind = tkIdentifier) and not startsGeneric and not startsStaticAssert and
-        not diagShouldStop do
+        not startsWordSection and not diagShouldStop do
   begin
     listInit(names);
     ts := nil;
@@ -1683,6 +1828,7 @@ begin
       for i := 0 to names.count - 1 do
       begin
         v := newVar(PIdent(listGet(names, i))^, ts, vkVariable);
+        v^.isThreadVar := threadVar_;
         if init <> nil then
         begin
           v^.init := init;
@@ -2599,9 +2745,64 @@ begin
   parseMethodHeading := parseMethodHeadingR(false, false);
 end;
 
+{ The operator of one of Delphi's names (in lower case), or ''. }
+function delphiOperator(const word: string): string;
+begin
+  delphiOperator := '';
+  if word = 'implicit' then
+    exit(':=');
+  if word = 'add' then
+    exit('+');
+  if word = 'subtract' then
+    exit('-');
+  if word = 'multiply' then
+    exit('*');
+  if word = 'divide' then
+    exit('/');
+  if word = 'intdivide' then
+    exit('div');
+  if word = 'modulus' then
+    exit('mod');
+  if word = 'negative' then
+    exit('-');
+  if word = 'positive' then
+    exit('+');
+  if word = 'equal' then
+    exit('=');
+  if word = 'notequal' then
+    exit('<>');
+  if word = 'lessthan' then
+    exit('<');
+  if word = 'greaterthan' then
+    exit('>');
+  if word = 'lessthanorequal' then
+    exit('<=');
+  if word = 'greaterthanorequal' then
+    exit('>=');
+  if word = 'logicalnot' then
+    exit('not');
+  if word = 'logicaland' then
+    exit('and');
+  if word = 'logicalor' then
+    exit('or');
+  if word = 'logicalxor' then
+    exit('xor');
+  if word = 'bitwiseand' then
+    exit('and');
+  if word = 'bitwiseor' then
+    exit('or');
+  if word = 'bitwisexor' then
+    exit('xor');
+  if word = 'leftshift' then
+    exit('shl');
+  if word = 'rightshift' then
+    exit('shr');
+end;
+
 { operatorName = "+" | "-" | "*" | "/" | "=" | "<>" | "<" | ">" | "<=" | ">="
                  | ":=" | "div" | "mod" | "and" | "or" | "xor" | "shl" | "shr"
-                 | "in" | "not" | "explicit" | "finalize" | "addref" | "copy" .
+                 | "in" | "not" | "explicit" | "finalize" | "addref" | "copy"
+                 | a Delphi name ("Add" is "+", "Implicit" ":=") .
   The name of the operator's routine: "operator" followed by the symbol
   (lower case), spelled "operator <symbol>". }
 function parseOperatorName(var name: TIdent): boolean;
@@ -2632,6 +2833,8 @@ begin
   else
     sym := '';
   end;
+  if (sym = '') and (tok.kind = tkIdentifier) then
+    sym := delphiOperator(nameStr(tok.name));
   if (sym = '') and isIdentifierNamed('explicit') then
     sym := 'explicit';
   if (sym = '') and isIdentifierNamed('finalize') then
@@ -2644,7 +2847,7 @@ begin
   begin
     diagError(tok.loc, 'expected an operator (+, -, *, /, =, <>, <, >, <=, >=, :=, ' +
               'div, mod, and, or, xor, shl, shr, in, not, Explicit, Finalize, ' +
-              'AddRef or Copy)');
+              'AddRef or Copy) or its Delphi name (Add, Subtract, Implicit, ...)');
     exit(false);
   end;
   name.name := intern('operator' + sym);
@@ -3074,15 +3277,13 @@ begin
   parseGenericMethodHeading := r;
 end;
 
-{ specialize Name<T1, ...>, after which a call's arguments may follow. }
-function parseSpecialization(var name: TIdent; var typeArgs: TPtrList): boolean;
+{ typeArgs = "<" typeIdentifier [ "," typeIdentifier ]... ">" . }
+function parseTypeArgs(var typeArgs: TPtrList): boolean;
 var
   t: PTypeSpec;
 begin
-  parseSpecialization := false;
-  consumeToken; { 'specialize' }
-  if not expectIdentifier(name, 'generic name after ''specialize''') or
-     not expect(tkLess, 'after the name of a generic') then
+  parseTypeArgs := false;
+  if not expect(tkLess, 'after the name of a generic') then
     exit;
   repeat
     t := parseTypeIdentifier('type argument');
@@ -3090,7 +3291,16 @@ begin
       exit;
     listAdd(typeArgs, t);
   until not tryConsume(tkComma);
-  parseSpecialization := expect(tkGreater, 'after the type arguments');
+  parseTypeArgs := expect(tkGreater, 'after the type arguments');
+end;
+
+{ specialize Name<T1, ...>, after which a call's arguments may follow. }
+function parseSpecialization(var name: TIdent; var typeArgs: TPtrList): boolean;
+begin
+  parseSpecialization := false;
+  consumeToken; { 'specialize' }
+  if expectIdentifier(name, 'generic name after ''specialize''') then
+    parseSpecialization := parseTypeArgs(typeArgs);
 end;
 
 { specialize TList<integer>, a type (objfpc) }
@@ -3285,8 +3495,8 @@ begin
   lastRank := -1;
   lastWord := '';
   listInit(pendingAttrs); { [Attr] before a routine, held until it is parsed }
-  while (startsDeclarationPart or startsGeneric or startsStaticAssert or
-         (tok.kind = tkLSquare)) and not diagShouldStop do
+  while (startsDeclarationPart or startsWordSection or startsGeneric or
+         startsStaticAssert or (tok.kind = tkLSquare)) and not diagShouldStop do
   begin
     if startsStaticAssert then
     begin
@@ -3303,6 +3513,16 @@ begin
         listClear(pendingAttrs);
         skipUntil([tkSemi, tkKwBegin]);
       end;
+      continue;
+    end;
+    if startsSectionNamed('threadvar') then
+    begin
+      parseVarPart(decls);
+      continue;
+    end;
+    if startsSectionNamed('resourcestring') then
+    begin
+      parseResourceStrings(decls);
       continue;
     end;
     if tok.kind = tkIdentifier then { generic function F<T>... }
@@ -3559,6 +3779,9 @@ var
 
 begin
   lparen := consumeToken; { '(' or '[' }
+  { procedure P() is procedure P (objfpc, where a call may be P()) }
+  if (close = tkRParen) and (mode = lmObjFPC) and tryConsume(tkRParen) then
+    exit(true);
   repeat
     if tok.kind in [tkKwProcedure, tkKwFunction] then
     begin
@@ -3724,6 +3947,8 @@ end;
 function parseArrayType(start: TLoc; packed_: boolean): PTypeSpec; forward;
 function parseRecordType(start: TLoc; packed_: boolean): PTypeSpec; forward;
 
+function qualifyName(var name: TIdent): boolean; forward;
+
 { In a class's or interface's heading: a type's name, or (objfpc)
   specialize TGen<...> (spec, name its generic's name). }
 function parseHeadingType(var name: TIdent; var spec: PTypeSpec; const what: string): boolean;
@@ -3737,7 +3962,7 @@ begin
     name := spec^.spName;
     exit(true);
   end;
-  parseHeadingType := expectIdentifier(name, what);
+  parseHeadingType := expectIdentifier(name, what) and qualifyName(name);
 end;
 
 function classSpec(b, e: TLoc; const parentName: TIdent;
@@ -4972,11 +5197,34 @@ function continuesConstExpr(k: TTokenKind): boolean; forward;
 function qualifyName(var name: TIdent): boolean;
 var
   member: TIdent;
+  scoped: boolean;
 begin
   qualifyName := true;
-  if (tok.kind <> tkPeriod) or not lexIsUnitQualifier(lx, name.name) or
-     lexIsDeclaredByProgram(lx, name.name) then
+  if tok.kind <> tkPeriod then
     exit;
+  { System.SysUtils.name, whichever way the uses clause names the unit }
+  scoped := not lexIsUnitQualifier(lx, name.name);
+  if scoped then
+  begin
+    if not isUnitScope(nameStr(name.name)) then
+      exit;
+    if peekKind <> tkIdentifier then
+      exit;
+    if not lexIsUnitQualifier(lx, peekTok.name) then
+      exit;
+  end;
+  if lexIsDeclaredByProgram(lx, name.name) then { (this may load the units) }
+    exit;
+  if scoped then
+  begin
+    consumeToken; { '.' }
+    member := makeIdentifier(tok);
+    name.name := member.name;
+    name.spelling := intern(nameStr(name.spelling) + '.' + nameStr(member.spelling));
+    consumeToken;
+    if tok.kind <> tkPeriod then
+      exit(expect(tkPeriod, 'after the unit name'));
+  end;
   consumeToken; { '.' }
   if not expectIdentifier(member, 'name after the unit name and ''.''') then
     exit(false);
@@ -4997,6 +5245,18 @@ begin
   start := consumeToken;
   if not qualifyName(name) then
     exit;
+  { TArray<T>, as in Delphi (the other generics need 'specialize') }
+  if (mode = lmObjFPC) and (tok.kind = tkLess) then
+    if nameEquals(name.name, 'tarray') then
+    begin
+      listInit(quals);
+      if not parseTypeArgs(quals) then
+        exit;
+      ts := newTypeSpec(tsSpecialize, start, prevTokEnd);
+      ts^.spName := name;
+      ts^.spArgs := quals;
+      exit(ts);
+    end;
   if (mode = lmISO) or (tok.kind <> tkPeriod) or (peekKind <> tkIdentifier) then
     exit(namedSpec(name));
   { TOuter.TInner (objfpc), or a subrange whose first bound is a qualified
@@ -6967,7 +7227,8 @@ begin
     tkLParen: { not objfpc }
       diagError(tok.loc, 'expected statement');
     { the empty statement: nothing before a separator or terminator }
-    tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept, tkKwFinally, tkEof:
+    tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept, tkKwFinally, tkKwFinalization,
+    tkEof:
       exit(emptyStmt(tok.loc));
     tkKwGoto:
       begin
@@ -8080,7 +8341,8 @@ begin
     begin
       onLoc := consumeToken;
       varName := noIdent;
-      if not expectIdentifier(className, 'exception class name after ''on''') then
+      if not expectIdentifier(className, 'exception class name after ''on''') or
+         not qualifyName(className) then
       begin
         ok := false;
         skipUntil([tkSemi, tkKwEnd]);
@@ -8091,7 +8353,8 @@ begin
       if tryConsume(tkColon) then
       begin
         varName := className;
-        if not expectIdentifier(className, 'exception class name after '':''') then
+        if not expectIdentifier(className, 'exception class name after '':''') or
+           not qualifyName(className) then
         begin
           ok := false;
           skipUntil([tkSemi, tkKwEnd]);
@@ -8167,7 +8430,7 @@ begin
   addr := nil;
   frame := nil;
   if not (tok.kind in [tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept,
-                       tkKwFinally, tkEof]) then
+                       tkKwFinally, tkKwFinalization, tkEof]) then
   begin
     obj := parseExpression;
     if (obj <> nil) and isIdentifierNamed('at') then

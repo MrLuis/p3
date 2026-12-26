@@ -1,0 +1,13 @@
+; resourcestring: constants of type AnsiString.
+; RUN: %p3 --mode=objfpc %S/Inputs/resourcestring/main.pas -o %t && %t | FileCheck %s
+; RUN: rm -rf %t.d && mkdir -p %t.d && cp %S/Inputs/resourcestring/*.pas %t.d
+; RUN: %p3 --mode=objfpc -O2 -fseparate-units --fincremental %t.d/main.pas -o %t.d/main && %t.d/main | FileCheck %s
+; CHECK: string x
+; CHECK-NEXT: string x
+; CHECK-NEXT: Hello, you! Pre post []5l
+; CHECK-NEXT: it's private
+; CHECK-NEXT: xmorelocal TRUE TRUE
+; CHECK-NEXT: More more
+; CHECK-NEXT: later
+; CHECK-NEXT: Hello, error!
+; CHECK-NEXT: 3copied

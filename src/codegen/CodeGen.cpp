@@ -290,16 +290,20 @@ llvm::GlobalVariable *CodeGenModule::createGlobal(VarDecl *V, llvm::Type *Ty,
   // (`const X = Embed(...)`: never written, so in read-only memory)
   bool Constant = V->isEmbedded() && V->isReadOnly();
   auto It = ExportNames.find(V);
-  if (It == ExportNames.end())
-    return new llvm::GlobalVariable(
+  if (It == ExportNames.end()) {
+    auto *G = new llvm::GlobalVariable(
         M, Ty, Constant, llvm::GlobalValue::InternalLinkage, Init,
         V->getVarClass() ? "pas." + V->getVarClass()->getDeclName().lower() +
                                "." + V->getName().Name.str()
                          : "pas." + V->getName().Name.str());
+    G->setThreadLocal(V->isThreadVar());
+    return G;
+  }
   bool Imported = ImportedDecls.count(V);
   auto *G = new llvm::GlobalVariable(M, Ty, Constant,
                                      llvm::GlobalValue::ExternalLinkage,
                                      Imported ? nullptr : Init, It->second);
+  G->setThreadLocal(V->isThreadVar());
   return G;
 }
 
@@ -438,11 +442,13 @@ void CodeGenModule::emitGlobals(Block &Blk){
     if (V->isExternal()) { // a C variable: its symbol, defined elsewhere
       if (!isErrno(V)) {
         llvm::GlobalVariable *G = M.getNamedGlobal(V->getExternalName());
-        if (!G)
+        if (!G) {
           G = new llvm::GlobalVariable(M, memType(V->getType()),
                                        /*isConstant=*/false,
                                        llvm::GlobalValue::ExternalLinkage,
                                        nullptr, V->getExternalName());
+          G->setThreadLocal(V->isThreadVar());
+        }
         Globals[V] = G;
       }
       continue;
@@ -1297,12 +1303,14 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
   emitCleanups();
   // The global variables with Finalize operators, a function for each
   // unit's and one for the program's.
-  llvm::SmallVector<llvm::Function *, 8> UnitFinis;
+  llvm::SmallVector<llvm::Function *, 8> UnitFinis, Finalizations;
   if (!Separate)
-    for (UnitDecl *U : Units)
+    for (UnitDecl *U : Units) {
       UnitFinis.push_back(emitGlobalsFini(
           U->getInterface()->getDecls(), U->getImplementation()->getDecls(),
           "pas.globals.fini." + U->getName().Name));
+      Finalizations.push_back(emitFinalization(*U));
+    }
   llvm::Function *ProgramFini =
       emitGlobalsFini(Blk.getDecls(), {}, "pas.globals.fini");
 
@@ -1337,21 +1345,29 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
     if (Param.Name != "input" && Param.Name != "output")
       ParamIndex.try_emplace(Param.Name, ParamIndex.size() + 1);
   if (Separate) {
-    // Separately compiled units initialize themselves, in uses order.
-    for (UnitDecl *U : Units)
-      B.CreateCall(M.getOrInsertFunction(
-          initName(*U), llvm::FunctionType::get(B.getVoidTy(), false)));
+    // Separately compiled units initialize themselves, and first those that
+    // they use.
+    callUnitInits(P.getUses(), Units);
   } else {
     // Units: their files, then their initialization parts, in uses order.
     for (UnitDecl *U : Units) {
       initFileVars(U->getInterface()->getDecls(), nullptr);
       initFileVars(U->getImplementation()->getDecls(), nullptr);
     }
-    for (auto [U, Fini] : llvm::zip_equal(Units, UnitFinis)) {
+    for (auto [U, Fini, Finalization] :
+         llvm::zip_equal(Units, UnitFinis, Finalizations)) {
       registerGlobalsFini(Fini);
       emitClassInits(U->getInterface()->getDecls(),
                      U->getImplementation()->getDecls());
+      if (U->getImplementation()->getBody()->getBody().empty()) {
+        registerGlobalsFini(Finalization);
+        continue;
+      }
+      ExitBlock = newBlock("unit.exit"); // (Exit leaves the unit's part)
       visitStmt(U->getImplementation()->getBody());
+      B.CreateBr(ExitBlock);
+      B.SetInsertPoint(ExitBlock);
+      registerGlobalsFini(Finalization);
     }
   }
   initFileVars(Blk.getDecls(), &ParamIndex);
@@ -1578,8 +1594,21 @@ void CodeGenModule::emitClassInits(llvm::ArrayRef<Decl *> Decls, llvm::ArrayRef<
 }
 
 
+/// Calls the initialization functions of the separately compiled units that
+/// Uses names (those in Units).
+void CodeGenModule::callUnitInits(llvm::ArrayRef<Identifier> Uses,
+                                  llvm::ArrayRef<UnitDecl *> Units){
+  for (const Identifier &Use : Uses)
+    for (UnitDecl *U : Units)
+      if (U->getName().Name == Use.Name)
+        B.CreateCall(M.getOrInsertFunction(
+            initName(*U), llvm::FunctionType::get(B.getVoidTy(), false)));
+}
+
+
 /// A unit compiled on its own: its variables and routines, and its
-/// initialization part as pas.<unit>$$init (files, then the statements).
+/// initialization part as pas.<unit>$$init: once, the units that it uses,
+/// then its files and its statements.
 void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   llvm::LLVMContext &C = M.getContext();
   llvm::Function *Init = llvm::Function::Create(
@@ -1617,6 +1646,7 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   llvm::Function *GlobalsFini = emitGlobalsFini(
       U.getInterface()->getDecls(), U.getImplementation()->getDecls(),
       "pas.globals.fini." + U.getName().Name);
+  llvm::Function *Finalization = emitFinalization(U);
 
   CurFn = Init;
 
@@ -1632,6 +1662,20 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   B.SetCurrentDebugLocation(llvm::DebugLoc());
   B.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", Init));
   setDebugLoc(U.getLocation());
+  // (external: mutable private state would keep the unit from being inlined,
+  // see linkUnitIR)
+  auto *Started = new llvm::GlobalVariable(
+      M, B.getInt8Ty(), false, llvm::GlobalValue::ExternalLinkage,
+      B.getInt8(0), "pas." + U.getName().Name + "$$started");
+  llvm::BasicBlock *First = newBlock("first"), *Again = newBlock("again");
+  B.CreateCondBr(B.CreateIsNull(B.CreateLoad(B.getInt8Ty(), Started)), First,
+                 Again);
+  B.SetInsertPoint(Again);
+  B.CreateRetVoid();
+  B.SetInsertPoint(First);
+  B.CreateStore(B.getInt8(1), Started);
+  callUnitInits(U.getInterfaceUses(), Deps);
+  callUnitInits(U.getImplementationUses(), Deps);
   initFileVars(U.getInterface()->getDecls(), nullptr);
   initFileVars(U.getImplementation()->getDecls(), nullptr);
   registerGlobalsFini(GlobalsFini);
@@ -1641,6 +1685,7 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   visitStmt(U.getImplementation()->getBody());
   B.CreateBr(ExitBlock);
   B.SetInsertPoint(ExitBlock);
+  registerGlobalsFini(Finalization);
   B.CreateRetVoid();
   for (size_t I = 0; I < AsyncsToEmit.size(); ++I) // (made by calls in the init)
     emitAsyncParts(AsyncsToEmit[I]);

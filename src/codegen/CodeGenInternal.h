@@ -417,6 +417,8 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   void collectExports(UnitDecl &U, bool Imported);
 
   static std::string initName(UnitDecl &U);
+  void callUnitInits(llvm::ArrayRef<Identifier> Uses,
+                     llvm::ArrayRef<UnitDecl *> Units);
 
   /// A unit-level or program variable's global (or a class variable's,
   /// pas.<class>.<name>).
@@ -1649,6 +1651,7 @@ public:
                                   llvm::ArrayRef<Decl *> More,
                                   const llvm::Twine &Name);
   void registerGlobalsFini(llvm::Function *F);
+  llvm::Function *emitFinalization(UnitDecl &U);
 
   void emitCleanups();
 

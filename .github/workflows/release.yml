@@ -1,9 +1,9 @@
 # Releases: a pushed tag v<version> builds, tests and packages every
 # platform from the tagged commit (package.yml; windows-compiler.yml for
 # Windows), and publishes the archives
-# only once all of them have passed. A tag with a suffix (v0.2.0-rc.1) is a
-# pre-release; its number must be CMakeLists.txt's version, and so must a
-# plain tag's.
+# only once all of them have passed. The tag must be CMakeLists.txt's version,
+# P3_VERSION_SUFFIX included, which is what p3 --version says; one with a
+# suffix (v0.2.0-rc.1) is a pre-release.
 #
 # Run by hand (workflow_dispatch), it does the same from the chosen branch,
 # without publishing: a rehearsal. (seed-v* tags are ci.yml's.)
@@ -36,19 +36,14 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          cmake_version=$(sed -n 's/^project(p3 VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)
-          [ -n "$cmake_version" ] || { echo "::error::no version in CMakeLists.txt"; exit 1; }
-          if [ "$REF_TYPE" = tag ]; then
-            version=${REF_NAME#v}
-          else
-            version=$cmake_version
+          version=$(utils/version.sh) || { echo "::error::no version in CMakeLists.txt"; exit 1; }
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::tag $REF_NAME is not version $version (CMakeLists.txt, P3_VERSION_SUFFIX)"
+            exit 1
           fi
           case $version in
-            "$cmake_version") prerelease=false ;;
-            "$cmake_version"-?*) prerelease=true ;;
-            *)
-              echo "::error::tag $REF_NAME does not name version $cmake_version (CMakeLists.txt)"
-              exit 1 ;;
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"

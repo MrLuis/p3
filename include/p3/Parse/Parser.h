@@ -178,6 +178,11 @@ class Parser {
   bool corbaInterfaces() const;
   bool inlineOn() const;
   bool startsGeneric();
+  /// The word of a section that is not reserved (`threadvar` or
+  /// `resourcestring`): it is one where a declaration starts and a name
+  /// follows it.
+  bool startsWordSection(llvm::StringRef Word);
+  bool startsWordSection();
   bool startsSpecialize();
   RoutineDecl *parseGenericRoutine(bool HeadingOnly);
   /// `<T, U>` after a generic routine's or method's name (into
@@ -195,6 +200,7 @@ class Parser {
   /// specialize Name<T1, ...>, after which a call's arguments may follow.
   bool parseSpecialization(Identifier &Name,
                            llvm::SmallVectorImpl<TypeSpec *> &TypeArgs);
+  bool parseTypeArgs(llvm::SmallVectorImpl<TypeSpec *> &TypeArgs);
   bool HasPeek = false;
   SourceLocation PrevTokEnd;  ///< end of the last consumed token
   /// The body of a lambda that copies everything it uses ([=]): the names
@@ -231,6 +237,8 @@ class Parser {
   /// Declaration parts; InInterface: routine headings without bodies.
   void parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls, bool InInterface);
   bool parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses);
+  /// A unit's name in a uses clause; System.SysUtils is unit sysutils.
+  bool parseUsedUnit(Identifier &Unit);
   /// InMembers: a section of a class or advanced record, which ends at a
   /// visibility word (private, public, ...).
   void parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls, bool InMembers = false);
@@ -238,6 +246,7 @@ class Parser {
   bool isVisibilityWord() const;
   /// A type name, qualified by enclosing classes (objfpc): TOuter.TInner.
   TypeSpec *parseNamedType();
+  void parseResourceStrings(llvm::SmallVectorImpl<Decl *> &Decls);
   void parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls);
   RoutineDecl *parseRoutineDecl(bool HeadingOnly = false);
   RoutineDecl *parseRoutineDeclImpl(bool HeadingOnly);
@@ -321,6 +330,7 @@ class Parser {
   /// (or Alt, if given: the body of a try statement ends at `except` or
   /// `finally`). OpenLoc/OpenWord name the construct for "to match this
   /// ..." notes.
+  RoutineDecl *parseFinalization();
   void parseStatementSequence(llvm::SmallVectorImpl<Stmt *> &Body,
                               tok::TokenKind Terminator,
                               SourceLocation OpenLoc, llvm::StringRef OpenWord,

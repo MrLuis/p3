@@ -4698,6 +4698,7 @@ begin
   ty := memType(v^.varType);
   { const X = Embed(...): never written, so in read-only memory }
   readOnly := v^.isEmbedded and v^.isReadOnly;
+  irThreadLocal := v^.isThreadVar;
   if v^.cgImported then
     { a variable of a separately compiled unit: declared only }
     v^.cgValue := irBox(irGlobal(nm(v^.cgExport), 'external', ty, irNull, readOnly,
@@ -4800,9 +4801,11 @@ begin
       { a C variable: its symbol, defined elsewhere }
       if not isErrno(d) then
       begin
+        irThreadLocal := d^.isThreadVar;
         if not irFindGlobal(externalVarName(d), g) then
           g := irGlobal(externalVarName(d), 'external', memType(d^.varType), irNull,
                         false, false, true, 0);
+        irThreadLocal := false;
         d^.cgValue := irBox(g);
       end;
       continue;
@@ -5252,6 +5255,7 @@ begin
       bkEof, bkEoln, bkFilePos, bkFileSize, bkGetFileHandle,
       bkAbs, bkSqr, bkOdd, bkOrd, bkChr, bkSucc, bkPred,
       bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan, bkTrunc, bkRound,
+      bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian,
       bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros,
       bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
       bkVectorSum, bkVectorAny, bkVectorAll,
@@ -8685,7 +8689,8 @@ begin
     bkOffsetOf, bkAssigned, bkSucc, bkPred, bkAbs, bkSqr, bkOdd, bkUpCase,
     bkBreak, bkContinue, bkExit, bkWrite, bkWriteln, bkMove, bkFillChar,
     bkSpanToString, bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan, bkTrunc,
-    bkRound, bkAddChecked, bkSubChecked, bkMulChecked, bkPopCnt,
+    bkRound, bkAddChecked, bkSubChecked, bkMulChecked,
+    bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian, bkPopCnt,
     bkCountTrailingZeros, bkCountLeadingZeros, bkVectorMask, bkVectorLoad,
     bkVectorStore, bkVectorSelect, bkVectorMin, bkVectorMax, bkVectorAbs,
     bkVectorSum, bkVectorAny, bkVectorAll, bkVectorSqrt, bkVectorFma,
@@ -9473,6 +9478,39 @@ begin
   irRetVoid;
   listFree(vars);
   emitGlobalsFini := f;
+end;
+
+{ pas.fini.<unit>: the unit's finalization part, as __pas_at_exit runs it (nil
+  if there is none). Registered after the initialization part, so it runs
+  before the unit's class destructors, and only if the unit was initialized. }
+function emitFinalization(u: PDecl): PIRFunc;
+var
+  i: longint;
+  r: PDecl;
+  f: PIRFunc;
+  params: TPtrList;
+  ignored: TV;
+begin
+  emitFinalization := nil;
+  for i := 0 to u^.impl^.decls.count - 1 do
+  begin
+    r := PDecl(listGet(u^.impl^.decls, i));
+    if r^.kind <> dkRoutine then
+      continue;
+    if not r^.isFinalization or (r^.cgFunc = nil) then
+      continue;
+    listInit(params);
+    listAdd(params, irPtrT);
+    f := irCreateFunction('pas.fini.' + nm(u^.ident.name), 'internal', irVoidT, params);
+    listFree(params);
+    irSetArgName(f, 0, 'link');
+    irBeginBody(f);
+    irSetDebugLoc(nil);
+    irSetInsertPoint(irNewBlock('entry'));
+    ignored := call0(fnOf(r), '');
+    irRetVoid;
+    exit(f);
+  end;
 end;
 
 procedure registerGlobalsFini(f: PIRFunc);
@@ -11524,6 +11562,32 @@ begin
                      irFuncRef(fnOf(PDecl(listGet(dtors, i)))), '');
 end;
 
+{ Calls the initialization functions of the separately compiled units that
+  usesList names (those in units). }
+procedure callUnitInits(const usesList, units: TPtrList);
+var
+  i, k: longint;
+  u: PDecl;
+  initFn: PIRFunc;
+  noParams: TPtrList;
+  ignored: TV;
+begin
+  for i := 0 to usesList.count - 1 do
+    for k := 0 to units.count - 1 do
+    begin
+      u := PDecl(listGet(units, k));
+      if u^.ident.name <> PIdent(listGet(usesList, i))^.name then
+        continue;
+      initFn := irFindFunction(initName(u));
+      if initFn = nil then
+      begin
+        listInit(noParams);
+        initFn := irDeclareFunction(initName(u), irVoidT, noParams, '', '');
+      end;
+      ignored := call0(initFn, '');
+    end;
+end;
+
 { --- The program --- }
 
 procedure emitMainBody(prog: PDecl; const units: TPtrList; mainFn: PIRFunc);
@@ -11534,21 +11598,22 @@ var
   ignored, tp: TV;
   entry: PIRBlock;
   noParams, noDecls: TPtrList;
-  initFn: PIRFunc;
   needsPin: boolean;
-  unitFinis: TPtrList;
+  unitFinis, finalizations: TPtrList;
   programFini: PIRFunc;
 begin
   blk := prog^.progBlock;
   { the global variables with Finalize operators, a function for each
     unit's and one for the program's }
   listInit(unitFinis);
+  listInit(finalizations);
   if not separate then
     for i := 0 to units.count - 1 do
     begin
       u := PDecl(listGet(units, i));
       listAdd(unitFinis, emitGlobalsFini(u^.iface^.decls, u^.impl^.decls,
                                          'pas.globals.fini.' + nm(u^.ident.name)));
+      listAdd(finalizations, emitFinalization(u));
     end;
   listInit(noDecls);
   programFini := emitGlobalsFini(blk^.decls, noDecls, 'pas.globals.fini');
@@ -11583,21 +11648,9 @@ begin
     tp := irGlobal('__pas_tp_mode', 'external', irI32, irNull, false, false, true, 0);
     irStore(i32c(1), tp);
   end;
-  if separate then
-  begin
-    { separately compiled units initialize themselves, in uses order }
-    for i := 0 to units.count - 1 do
-    begin
-      u := PDecl(listGet(units, i));
-      initFn := irFindFunction(initName(u));
-      if initFn = nil then
-      begin
-        listInit(noParams);
-        initFn := irDeclareFunction(initName(u), irVoidT, noParams, '', '');
-      end;
-      ignored := call0(initFn, '');
-    end;
-  end
+  if separate then { separately compiled units initialize themselves, and first
+                     those that they use }
+    callUnitInits(prog^.progUses, units)
   else
   begin
     { units: their files, then their initialization parts, in uses order }
@@ -11612,8 +11665,14 @@ begin
       u := PDecl(listGet(units, i));
       registerGlobalsFini(PIRFunc(listGet(unitFinis, i)));
       emitClassInits(u^.iface^.decls, u^.impl^.decls);
-      if u^.impl^.body <> nil then
+      if u^.impl^.body^.stmts.count > 0 then
+      begin
+        exitBlock := irNewBlock('unit.exit'); { (Exit leaves the unit's part) }
         visitStmt(u^.impl^.body);
+        irBr(exitBlock);
+        irSetInsertPoint(exitBlock);
+      end;
+      registerGlobalsFini(PIRFunc(listGet(finalizations, i)));
     end;
   end;
   initFileVars(blk^.decls, true);
@@ -11815,8 +11874,9 @@ var
   i: longint;
   d: PDecl;
   noParams: TPtrList;
-  initFn, globalsFini: PIRFunc;
-  entry: PIRBlock;
+  initFn, globalsFini, finalization_: PIRFunc;
+  entry, first, again: PIRBlock;
+  started: TV;
 begin
   separate := true;
   optZeroInit := zeroInit;
@@ -11852,6 +11912,7 @@ begin
   emitCleanups;
   globalsFini := emitGlobalsFini(u^.iface^.decls, u^.impl^.decls,
                                  'pas.globals.fini.' + nm(u^.ident.name));
+  finalization_ := emitFinalization(u);
 
   { the initialization part: files, then the statements }
   curFn := initFn;
@@ -11868,6 +11929,20 @@ begin
   entry := irNewBlock('entry');
   irSetInsertPoint(entry);
   setDebugLoc(u^.loc);
+  { once; and first the units that it uses (external: mutable private state
+    would keep the unit from being inlined) }
+  started := irGlobal('pas.' + nm(u^.ident.name) + '$$started', '', irI8,
+                      irConstInt(irI8, 0), false, false, false, 0);
+  first := irNewBlock('first');
+  again := irNewBlock('again');
+  irCondBr(irICmp('eq', irLoad(irI8, started, ''), irConstInt(irI8, 0), ''), first, again,
+           false);
+  irSetInsertPoint(again);
+  irRetVoid;
+  irSetInsertPoint(first);
+  irStore(irConstInt(irI8, 1), started);
+  callUnitInits(u^.ifaceUses, deps);
+  callUnitInits(u^.implUses, deps);
   initFileVars(u^.iface^.decls, false);
   initFileVars(u^.impl^.decls, false);
   registerGlobalsFini(globalsFini);
@@ -11877,6 +11952,7 @@ begin
     visitStmt(u^.impl^.body);
   irBr(exitBlock);
   irSetInsertPoint(exitBlock);
+  registerGlobalsFini(finalization_);
   irRetVoid;
   emitAsyncs; { (made by calls in the init) }
   emitDynOps;

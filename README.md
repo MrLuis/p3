@@ -488,6 +488,25 @@ else
 end;
 ```
 
+### `TArray<T>`
+
+`TArray<Integer>` is the type `array of Integer`, in every place a type name may
+stand (Free Pascal's `specialize TArray<Integer>` too): variables, fields,
+parameters and results of it are compatible with any other array of integers,
+and `TArray<TArray<Char>>` nests. A generic of that name that the program or a
+unit it uses declares goes first. It is a type only: `TArray<Integer>.Create(1, 2)`
+is not accepted (write `[1, 2]`), nor are Delphi's `TArray.Sort` and the like.
+
+### Delphi's operator names
+
+A record's operator may have its Delphi name in place of the symbol: `class
+operator Add(const A, B: TVec): TVec` is `class operator +`. They are
+`Implicit` (`:=`), `Explicit`, `Add`, `Subtract`, `Multiply`, `Divide` (`/`),
+`IntDivide` (`div`), `Modulus`, `Negative` and `Positive` (one operand),
+`Equal`, `NotEqual`, `LessThan`, `GreaterThan`, `LessThanOrEqual`,
+`GreaterThanOrEqual`, `LogicalNot`, `LogicalAnd` or `BitwiseAnd` (both are
+`and`; likewise `Or` and `Xor`), `LeftShift` and `RightShift`.
+
 ### Management operators: `Finalize`, `AddRef`, `Copy`
 
 A record can say what happens when one of its values dies (objfpc,
@@ -732,6 +751,22 @@ task: start the operation with a callback that calls `SetResult(value)`
 (`SetError(message)` or `Cancel` otherwise), and `await C.Task` where the value
 is needed. Any number of tasks may wait; the second completion is refused
 (`TrySetResult` returns False).
+
+#### `threadvar`
+
+A `threadvar` section of a program or unit declares variables of which each thread
+has its own, as in Free Pascal and Delphi:
+
+```pascal
+threadvar
+  Depth: Integer;
+  LastError: string;
+```
+
+They are zero (empty, `nil`) when a thread starts and cannot be initialized. Nothing
+runs for them when a thread ends: give a string or a dynamic array back by
+assigning `''` or `nil`. Files and records with management operators or owned
+fields are refused. Tasks that share a thread of the pool share its variables too.
 
 ### Compile-time data-race checks
 
@@ -1503,6 +1538,68 @@ faster (`bench/strings/README.md`).
 
 Code nothing refers to is left out of the executable, also at `-O0`.
 
+### Byte order
+
+`BEtoN`, `NtoBE`, `LEtoN`, `NtoLE` and `SwapEndian` (Free Pascal's; no `uses`
+needed) take a 16, 32 or 64-bit integer, signed or not, and return the same
+type: `BEtoN(PWord(p)^)` reads a big-endian word. A `Byte` counts as a `Word`,
+and an untyped constant has the smallest type that holds it (`NtoBE(300)` is a
+`SmallInt`: write `NtoBE(LongInt(300))` for 32 bits); a subrange has its base
+type, usually `LongInt`.
+
+The pointer types of the simple types are declared too: `PByte`, `PWord`,
+`PSmallInt`, `PInteger`, `PLongInt`, `PCardinal`, `PDWord`, `PInt64`, `PQWord`,
+`PSizeInt`, `PPtrUInt`, `PDouble`, `PSingle`, `PBoolean`, `PPointer`, `PWideChar`,
+`PPAnsiChar`, `PAnsiString`, `PShortString` and so on.
+
+### Units that use each other
+
+An implementation may use a unit whose interface uses this one, so two units can
+work together (as in Free Pascal and Delphi):
+
+```pascal
+unit shapes;                         unit drawing;
+interface                            interface
+type TShape = class ... end;         uses shapes;
+implementation                       procedure Draw(S: TShape);
+uses drawing;                        ...
+```
+
+Interfaces may not use each other in a circle: `circular unit reference to 'shapes'`.
+Units are initialized in Free Pascal's order: the units that a unit uses go before
+it, except those already begun. The same holds with `-fseparate-units`, where each
+unit initializes those it uses, and the program links the units that only
+implementations use too.
+
+### `initialization` and `finalization`
+
+```pascal
+initialization
+  Log := TLog.Create('app.log');
+finalization
+  Log.Free;
+end.
+```
+
+The `finalization` part of a unit runs when the program ends, in the reverse
+order of initialization and before the unit's class destructors, also after
+`Halt`, an unhandled exception or a runtime error. A unit whose initialization
+did not reach its end is not finalized. One finalization part that fails does not
+keep the others from running. A unit may have either part alone; `begin` in place
+of `initialization` goes without a `finalization` part (as in Free Pascal), and a
+program has none.
+
+### `resourcestring`
+
+```pascal
+resourcestring
+  SNotFound = 'File %s not found';
+```
+
+declares constants of type `AnsiString`, in a unit, a program or a routine. They
+are strings in every use (also one of a single character) and cannot be assigned.
+There are no translation tables: the text is the one in the source.
+
 ### Unit-qualified names
 
 A name from a used unit can be written with the unit in front of it,
@@ -1517,6 +1614,15 @@ begin
   writeln(sysutils.IntToStr(5), ' ', counter.Twice(5));
 end.
 ```
+
+The unit may also stand before a parent class or an interface
+(`class(classes.TStringList)`) and the class of a handler (`on E: shapes.EShape do`).
+
+Delphi's unit scope names `System.` and `Winapi.` may be written in front of a
+unit, in `uses` and before a name: `uses System.SysUtils` is `uses sysutils`,
+and `System.SysUtils.IntToStr(5)` works whichever way the clause names the unit.
+Units p3 does not have are still missing (`System.Generics.Collections`), and
+other names with dots are not unit names.
 
 A name of the program's own that is the same as a unit's (a variable or
 parameter `site`, with a unit `site` used) hides the unit, as in Free Pascal:

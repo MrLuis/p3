@@ -1,0 +1,4 @@
+; A unit of the library whose implementation alone uses another (classes uses
+; sysutils) is linked with it when units are compiled separately.
+; RUN: %p3 --mode=objfpc -fseparate-units %S/Inputs/units-library/main.pas -o %t && %t | FileCheck %s
+; CHECK: 2 a

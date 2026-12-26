@@ -2,6 +2,7 @@
 #include "p3/Parse/Parser.h"
 #include "p3/AST/ASTContext.h"
 #include "p3/Basic/Diagnostics.h"
+#include "p3/Basic/UnitScopes.h"
 #include "p3/Lexer/Lexer.h"
 
 using namespace p3;
@@ -126,6 +127,15 @@ const Token &Parser::peekToken() {
 bool Parser::startsGeneric() {
   return LangOpts.ObjKeywords && isIdentifierNamed("generic") &&
          peekToken().isOneOf(tok::kw_function, tok::kw_procedure, tok::kw_class);
+}
+
+bool Parser::startsWordSection(llvm::StringRef Word) {
+  return LangOpts.Mode != LangMode::ISO && isIdentifierNamed(Word) &&
+         peekToken().is(tok::identifier);
+}
+
+bool Parser::startsWordSection() {
+  return startsWordSection("threadvar") || startsWordSection("resourcestring");
 }
 
 /// `static assert(`: objfpc, where `static` is not otherwise a declaration.
@@ -475,7 +485,7 @@ bool Parser::parseHeadingType(Identifier &Name, TypeSpec *&Spec,
     Name = llvm::cast<SpecializeTypeSpec>(S)->getName();
     return true;
   }
-  return expectIdentifier(Name, What);
+  return expectIdentifier(Name, What) && qualifyName(Name);
 }
 
 // genericMethod = "generic" [ "class" ] ( "function" | "procedure" ) name
@@ -617,8 +627,13 @@ RoutineDecl *Parser::reparseGeneric(const RoutineDecl *G) {
 bool Parser::parseSpecialization(Identifier &Name,
                                  llvm::SmallVectorImpl<TypeSpec *> &TypeArgs) {
   consumeToken(); // 'specialize'
-  if (!expectIdentifier(Name, "generic name after 'specialize'") ||
-      !expect(tok::less, "after the name of a generic"))
+  return expectIdentifier(Name, "generic name after 'specialize'") &&
+         parseTypeArgs(TypeArgs);
+}
+
+// typeArgs = "<" typeIdentifier { "," typeIdentifier } ">" .
+bool Parser::parseTypeArgs(llvm::SmallVectorImpl<TypeSpec *> &TypeArgs) {
+  if (!expect(tok::less, "after the name of a generic"))
     return false;
   do {
     TypeSpec *T = parseTypeIdentifier("type argument");
@@ -786,7 +801,7 @@ ProgramDecl *Parser::parseProgram() {
     Diags.error(Tok.getLocation(), "expected 'program'");
     // Recover by looking for the program's block.
     while (Tok.isNot(tok::eof) && !Tok.is(tok::kw_begin) &&
-           !startsDeclarationPart())
+           !startsDeclarationPart() && !startsWordSection())
       consumeToken();
   } else {
     if (Tok.is(tok::identifier)) {
@@ -850,10 +865,37 @@ ProgramDecl *Parser::parseProgram() {
   return PD;
 }
 
-// uses = "uses" ident { "," ident } ";" .
+// usedUnit = [ ("System" | "Winapi") "." ] ident .
+bool Parser::parseUsedUnit(Identifier &Unit) {
+  if (!expectIdentifier(Unit, "unit name"))
+    return false;
+  if (Tok.isNot(tok::period) || !isUnitScope(Unit.Name))
+    return true;
+  // The scope is only in the spelling. What follows it may have more parts
+  // (System.Generics.Collections is unit Generics.Collections).
+  std::string Name, Spelling = Unit.Spelling.str();
+  while (tryConsume(tok::period)) {
+    Identifier Part;
+    if (!expectIdentifier(Part, "unit name after '.'"))
+      return false;
+    Name += (Name.empty() ? "" : ".") + Part.Name.str();
+    Spelling += "." + Part.Spelling.str();
+  }
+  Unit.Name = Ctx.getStrings().intern(Name);
+  Unit.Spelling = Ctx.getStrings().intern(Spelling);
+  return true;
+}
+
+// uses = "uses" usedUnit { "," usedUnit } ";" .
 bool Parser::parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses) {
   consumeToken(); // 'uses'
-  bool Listed = parseIdentList(Uses, "unit name");
+  bool Listed;
+  do {
+    Identifier Unit;
+    Listed = parseUsedUnit(Unit);
+    if (Listed)
+      Uses.push_back(Unit);
+  } while (Listed && tryConsume(tok::comma));
   // declared(NAME) right after the clause sees the units' names.
   PendingUses.append(Uses.begin(), Uses.end());
   for (const Identifier &U : Uses)
@@ -908,18 +950,31 @@ UnitDecl *Parser::parseUnit() {
   bool InitNullSafe = nullSafe();
   bool InitNilPointers = nilPointers();
   if (Tok.isOneOf(tok::kw_begin, tok::kw_initialization)) {
+    bool Begin = Tok.is(tok::kw_begin);
     InitLoc = consumeToken();
-    parseStatementSequence(Init, tok::kw_end, InitLoc, "begin");
+    parseStatementSequence(Init, tok::kw_end, InitLoc,
+                           Begin ? "begin" : "initialization",
+                           tok::kw_finalization);
+    if (Begin && Tok.is(tok::kw_finalization)) {
+      Diags.error(Tok.getLocation(),
+                  "a unit with a 'finalization' part starts its statements "
+                  "with 'initialization', not 'begin'",
+                  {Tok.getRange()});
+      Diags.note(InitLoc, "'begin' is here");
+    }
   }
-  SourceLocation EndLoc = Tok.getEndLocation();
-  if (!expect(tok::kw_end, "at end of unit") || !expect(tok::period, "after 'end'"))
-    return nullptr;
-
+  SourceLocation InitEnd = Tok.getEndLocation();
   // The types the initialization statements specialized by the way.
   ImplDecls.append(HiddenTypeDecls.begin(), HiddenTypeDecls.end());
   HiddenTypeDecls.clear();
+  // Optional finalization part: a hidden procedure.
+  if (Tok.is(tok::kw_finalization))
+    ImplDecls.push_back(parseFinalization());
+  if (!expect(tok::kw_end, "at end of unit") || !expect(tok::period, "after 'end'"))
+    return nullptr;
+
   auto *Empty = Ctx.create<CompoundStmt>(SourceRange(InitLoc), llvm::ArrayRef<Stmt *>());
-  auto *Body = Ctx.create<CompoundStmt>(SourceRange(InitLoc, EndLoc),
+  auto *Body = Ctx.create<CompoundStmt>(SourceRange(InitLoc, InitEnd),
                                         Ctx.copyArray<Stmt *>(Init));
   auto *ImplBlock = Ctx.create<Block>(Ctx.copyArray<Decl *>(ImplDecls), Body);
   ImplBlock->setNullSafe(InitNullSafe);
@@ -932,6 +987,29 @@ UnitDecl *Parser::parseUnit() {
       Ctx.copyArray<Identifier>(ImplUses), ImplBlock);
   UD->setSplicePoints(ImplementationLoc, DeclsEnd);
   return UD;
+}
+
+/// The finalization part of a unit, up to its 'end'.
+RoutineDecl *Parser::parseFinalization() {
+  SourceLocation Loc = consumeToken();
+  llvm::StringRef N = Ctx.getStrings().intern("finalization");
+  size_t HiddenMark = HiddenTypeDecls.size();
+  bool NullSafe = nullSafe(), NilPointers = nilPointers();
+  llvm::SmallVector<Stmt *, 8> Stmts;
+  parseStatementSequence(Stmts, tok::kw_end, Loc, "finalization");
+  auto *Body = Ctx.create<CompoundStmt>(SourceRange(Loc, Tok.getEndLocation()),
+                                        Ctx.copyArray<Stmt *>(Stmts));
+  llvm::SmallVector<Decl *, 2> Decls(HiddenTypeDecls.begin() + HiddenMark,
+                                     HiddenTypeDecls.end());
+  HiddenTypeDecls.resize(HiddenMark);
+  auto *R = Ctx.create<RoutineDecl>(
+      Loc, Identifier{N, N, Loc}, /*IsFunction=*/false,
+      llvm::ArrayRef<VarDecl *>(), /*HasParamList=*/false, nullptr,
+      Ctx.create<Block>(Ctx.copyArray<Decl *>(Decls), Body), false);
+  R->getBody()->setNullSafe(NullSafe);
+  R->getBody()->setNilPointers(NilPointers);
+  R->setFinalization();
+  return R;
 }
 
 //===----------------------------------------------------------------------===//
@@ -986,8 +1064,8 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
   llvm::StringRef LastWord;
   AttrList PendingAttrs; // [Attr] before a routine, held until it is parsed
 
-  while ((startsDeclarationPart() || startsGeneric() || startsStaticAssert() ||
-          Tok.is(tok::l_square)) &&
+  while ((startsDeclarationPart() || startsWordSection() || startsGeneric() ||
+          startsStaticAssert() || Tok.is(tok::l_square)) &&
          !Diags.shouldStop()) {
     if (startsStaticAssert()) {
       parseStaticAssert(Decls);
@@ -1000,6 +1078,14 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
         PendingAttrs.clear();
         skipUntil({tok::semi, tok::kw_begin});
       }
+      continue;
+    }
+    if (startsWordSection("threadvar")) {
+      parseVarPart(Decls);
+      continue;
+    }
+    if (startsWordSection("resourcestring")) {
+      parseResourceStrings(Decls);
       continue;
     }
     if (Tok.is(tok::identifier)) { // generic function F<T>...
@@ -1191,7 +1277,8 @@ void Parser::parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls,
     return;
   }
   while (Tok.is(tok::identifier) && !(InMembers && isVisibilityWord()) &&
-         !startsGeneric() && !startsStaticAssert() && !Diags.shouldStop()) {
+         !startsGeneric() && !startsStaticAssert() && !startsWordSection() &&
+         !Diags.shouldStop()) {
     Identifier Name = makeIdentifier(Tok);
     if (!InMembers)
       declareName(Name);
@@ -1243,6 +1330,33 @@ void Parser::parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls,
   }
 }
 
+// resourceStringPart = "resourcestring" ident "=" expr ";" { ident "=" expr ";" } .
+void Parser::parseResourceStrings(llvm::SmallVectorImpl<Decl *> &Decls) {
+  consumeToken(); // 'resourcestring'
+  while (Tok.is(tok::identifier) && !startsGeneric() && !startsStaticAssert() &&
+         !startsWordSection() && !Diags.shouldStop()) {
+    Identifier Name = makeIdentifier(Tok);
+    declareName(Name);
+    consumeToken();
+    Expr *Init = nullptr;
+    if (expect(tok::equal, "after the name of a resource string"))
+      Init = parseExpression();
+    Hints H = parseHints();
+    if (Init) {
+      auto *V = Ctx.create<VarDecl>(Name, nullptr);
+      V->setInit(Init);
+      V->setResourceString();
+      V->addHints(H.Flags, H.Message);
+      Decls.push_back(V);
+    } else
+      skipUntil({tok::semi, tok::kw_begin});
+    if (!expect(tok::semi, "after resource string")) {
+      skipUntil({tok::semi, tok::kw_begin});
+      tryConsume(tok::semi);
+    }
+  }
+}
+
 // typePart = "type" ident "=" type ";" { ident "=" type ";" } .
 void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
                            bool InMembers) {
@@ -1255,7 +1369,7 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
   AttrList Pending;
   while (Tok.isOneOf(tok::identifier, tok::l_square) &&
          !(InMembers && isVisibilityWord()) && !startsGeneric() &&
-         !startsStaticAssert() && !Diags.shouldStop()) {
+         !startsStaticAssert() && !startsWordSection() && !Diags.shouldStop()) {
     if (Tok.is(tok::l_square)) { // [Attr] before a type declaration
       if (!parseAttributes(Pending))
         return skipUntil({tok::semi, tok::kw_begin});
@@ -1475,14 +1589,15 @@ bool Parser::mergePartial(TypeDecl *Later,
 
 // varPart = "var" identList ":" type ";" { identList ":" type ";" } .
 void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
-  consumeToken(); // 'var'
+  bool ThreadVar = Tok.is(tok::identifier); // 'threadvar'
+  consumeToken();                           // or 'var'
   if (Tok.isNot(tok::identifier)) {
     Diags.error(Tok.getLocation(), "expected variable name after 'var'");
     return;
   }
 
   while (Tok.is(tok::identifier) && !startsGeneric() && !startsStaticAssert() &&
-         !Diags.shouldStop()) {
+         !startsWordSection() && !Diags.shouldStop()) {
     llvm::SmallVector<Identifier, 4> Names;
     TypeSpec *TS = nullptr;
     RaceQualifier Race = RaceQualifier::None;
@@ -1545,6 +1660,8 @@ void Parser::parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls) {
     } else {
       for (const Identifier &N : Names) {
         auto *V = Ctx.create<VarDecl>(N, TS);
+        if (ThreadVar)
+          V->setThreadVar();
         if (Init)
           V->setInitializedVar(Init);
         V->setAbsolute(Absolute);
@@ -2298,7 +2415,8 @@ bool Parser::parseInlineDirective(SourceLocation Loc) {
 
 // operatorName = "+" | "-" | "*" | "/" | "=" | "<>" | "<" | ">" | "<=" | ">="
 //              | ":=" | "div" | "mod" | "and" | "or" | "xor" | "shl" | "shr"
-//              | "in" | "not" | "explicit" | "finalize" | "addref" | "copy" .
+//              | "in" | "not" | "explicit" | "finalize" | "addref" | "copy"
+//              | a Delphi name ("Add" is "+", "Implicit" ":=") .
 // The name of the operator's routine: "operator" followed by the symbol
 // (lower case), spelled "operator <symbol>".
 bool Parser::parseOperatorName(Identifier &Name) {
@@ -2315,9 +2433,41 @@ bool Parser::parseOperatorName(Identifier &Name) {
              {tok::kw_or, "or"},        {tok::kw_xor, "xor"},
              {tok::kw_shl, "shl"},      {tok::kw_shr, "shr"},
              {tok::kw_in, "in"},        {tok::kw_not, "not"}};
+  // Delphi's names of the operators.
+  static const struct {
+    const char *Word;
+    const char *Sym;
+  } Delphi[] = {
+      {"implicit", ":="},
+      {"add", "+"},
+      {"subtract", "-"},
+      {"multiply", "*"},
+      {"divide", "/"},
+      {"intdivide", "div"},
+      {"modulus", "mod"},
+      {"negative", "-"},
+      {"positive", "+"},
+      {"equal", "="},
+      {"notequal", "<>"},
+      {"lessthan", "<"},
+      {"greaterthan", ">"},
+      {"lessthanorequal", "<="},
+      {"greaterthanorequal", ">="},
+      {"logicalnot", "not"},
+      {"logicaland", "and"},
+      {"logicalor", "or"},
+      {"logicalxor", "xor"},
+      {"bitwiseand", "and"},
+      {"bitwiseor", "or"},
+      {"bitwisexor", "xor"},
+      {"leftshift", "shl"},
+      {"rightshift", "shr"}};
   std::string Sym;
   for (const auto &O : Ops)
     if (Tok.is(O.K))
+      Sym = O.Sym;
+  for (const auto &O : Delphi)
+    if (Sym.empty() && isIdentifierNamed(O.Word))
       Sym = O.Sym;
   if (Sym.empty() && isIdentifierNamed("explicit"))
     Sym = "explicit";
@@ -2328,7 +2478,8 @@ bool Parser::parseOperatorName(Identifier &Name) {
     Diags.error(Tok.getLocation(),
                 "expected an operator (+, -, *, /, =, <>, <, >, <=, >=, :=, "
                 "div, mod, and, or, xor, shl, shr, in, not, Explicit, "
-                "Finalize, AddRef or Copy)");
+                "Finalize, AddRef or Copy) or its Delphi name (Add, "
+                "Subtract, Implicit, ...)");
     return false;
   }
   StringPool &S = Ctx.getStrings();
@@ -3050,6 +3201,9 @@ TypeSpec *Parser::parseTypeHelper(SourceLocation Start, bool Record) {
 bool Parser::parseFormalParams(llvm::SmallVectorImpl<VarDecl *> &Params,
                                tok::TokenKind Close) {
   SourceLocation LParen = consumeToken(); // '(' or '['
+  // `procedure P();` is `procedure P;` (objfpc, where a call may be `P()`).
+  if (Close == tok::r_paren && LangOpts.ObjKeywords && tryConsume(tok::r_paren))
+    return true;
   do {
     if (Tok.isOneOf(tok::kw_procedure, tok::kw_function)) {
       // procedure p(params) / function f(params): T
@@ -3503,9 +3657,25 @@ TypeSpec *Parser::parseTypeIdentifierImpl(llvm::StringRef Context) {
 static bool continuesConstExpr(tok::TokenKind K);
 
 bool Parser::qualifyName(Identifier &Name) {
-  if (Tok.isNot(tok::period) || !Lex.isUnitQualifier(Name.Name) ||
-      Lex.isDeclaredByProgram(Name.Name))
+  if (Tok.isNot(tok::period))
     return true;
+  // System.SysUtils.name, whichever way the uses clause names the unit
+  bool Scoped = !Lex.isUnitQualifier(Name.Name);
+  if (Scoped && (!isUnitScope(Name.Name) ||
+                 peekToken().isNot(tok::identifier) ||
+                 !Lex.isUnitQualifier(peekToken().getIdentifier())))
+    return true;
+  if (Lex.isDeclaredByProgram(Name.Name)) // (this may load the units)
+    return true;
+  if (Scoped) {
+    consumeToken(); // '.'
+    Name.Name = Tok.getIdentifier();
+    Name.Spelling = Ctx.getStrings().intern(
+        (Name.Spelling + "." + Tok.getRawText()).str());
+    consumeToken();
+    if (Tok.isNot(tok::period))
+      return expect(tok::period, "after the unit name");
+  }
   consumeToken(); // '.'
   Identifier Member;
   if (!expectIdentifier(Member, "name after the unit name and '.'"))
@@ -3522,6 +3692,14 @@ TypeSpec *Parser::parseNamedType() {
   SourceLocation Start = consumeToken();
   if (!qualifyName(Name))
     return nullptr;
+  // TArray<T>, as in Delphi (the other generics need 'specialize')
+  if (LangOpts.ObjKeywords && Name.Name == "tarray" && Tok.is(tok::less)) {
+    llvm::SmallVector<TypeSpec *, 1> TypeArgs;
+    if (!parseTypeArgs(TypeArgs))
+      return nullptr;
+    return Ctx.create<SpecializeTypeSpec>(SourceRange(Start, PrevTokEnd), Name,
+                                          Ctx.copyArray<TypeSpec *>(TypeArgs));
+  }
   if (LangOpts.Mode == LangMode::ISO || Tok.isNot(tok::period) ||
       peekToken().isNot(tok::identifier))
     return Ctx.create<NamedTypeSpec>(Name);
@@ -5050,6 +5228,7 @@ Stmt *Parser::parseStatementImpl() {
   case tok::kw_until:
   case tok::kw_except:
   case tok::kw_finally:
+  case tok::kw_finalization:
   case tok::eof:
     return Ctx.create<EmptyStmt>(Tok.getLocation());
 
@@ -5748,7 +5927,8 @@ Stmt *Parser::parseTryStmt() {
     while (!Diags.shouldStop() && isOnHandler()) {
       SourceLocation OnLoc = consumeToken();
       Identifier VarName, ClassName;
-      if (!expectIdentifier(ClassName, "exception class name after 'on'")) {
+      if (!expectIdentifier(ClassName, "exception class name after 'on'") ||
+          !qualifyName(ClassName)) {
         OK = false;
         skipUntil({tok::semi, tok::kw_end});
         if (tryConsume(tok::semi))
@@ -5757,7 +5937,8 @@ Stmt *Parser::parseTryStmt() {
       }
       if (tryConsume(tok::colon)) {
         VarName = ClassName;
-        if (!expectIdentifier(ClassName, "exception class name after ':'")) {
+        if (!expectIdentifier(ClassName, "exception class name after ':'") ||
+            !qualifyName(ClassName)) {
           OK = false;
           skipUntil({tok::semi, tok::kw_end});
           if (tryConsume(tok::semi))
@@ -5826,7 +6007,8 @@ Stmt *Parser::parseRaiseStmt() {
   SourceLocation RaiseLoc = consumeToken();
   Expr *Object = nullptr, *Address = nullptr, *Frame = nullptr;
   if (!Tok.isOneOf(tok::semi, tok::kw_end, tok::kw_else, tok::kw_until,
-                   tok::kw_except, tok::kw_finally, tok::eof)) {
+                   tok::kw_except, tok::kw_finally,
+                   tok::kw_finalization, tok::eof)) {
     Object = parseExpression();
     if (Object && Tok.is(tok::identifier) && Tok.getIdentifier() == "at") {
       consumeToken();

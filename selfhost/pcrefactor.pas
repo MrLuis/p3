@@ -1300,7 +1300,7 @@ begin
       if name = '' then
         i := i + 1
       else
-        r := r + lowerStr(name) + '|';
+        r := r + withoutUnitScope(lowerStr(name)) + '|';
       while (i < gN) and not tokIs(i, ',') and not tokIs(i, ';') do { in 'file' }
         i := i + 1;
       if tokIs(i, ',') then
@@ -1429,7 +1429,7 @@ begin
         c^.firsts[c^.count] := first;
         c^.lasts[c^.count] := i - 1;
         c^.count := c^.count + 1;
-        listAdd(c^.names, intern(lowerStr(name)));
+        listAdd(c^.names, intern(withoutUnitScope(lowerStr(name))));
       end;
       if tokIs(i, ',') then
         i := i + 1;

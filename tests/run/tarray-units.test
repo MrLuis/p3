@@ -1,0 +1,9 @@
+; TArray<T> across units, where it is one type, also with a unit (sequences) that
+; declares a generic of that name; and the program's own.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/tarray/. %t/
+; RUN: %p3 --mode=objfpc %t/main.pas -o %t/main && %t/main | FileCheck %s
+; RUN: %p3 --mode=objfpc -fseparate-units --fincremental %t/main.pas -o %t/main2 && %t/main2 | FileCheck %s
+; CHECK: 3 three
+; CHECK-NEXT: 3
+; RUN: %p3 --mode=objfpc %t/own.pas -o %t/own && %t/own | FileCheck %s --check-prefix=OWN
+; OWN: 4q

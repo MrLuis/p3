@@ -2,8 +2,9 @@
 ; (its interface variables and routines become external symbols
 ; pas.<unit>$<name>, its initialization part pas.<unit>$$init); the program,
 ; built with -fseparate-units, declares them, calls the initialization
-; functions in dependency order and links <unit>.o from next to each
-; unit's source. It must behave like the whole-program build (units.test).
+; functions in the order of its uses clause, each of which first calls those of
+; the units it uses, once, and links <unit>.o from next to each unit's source.
+; It must behave like the whole-program build (units.test).
 ; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/units/. %t/
 ; RUN: %p3 --mode=tp -I %t/lib -c %t/lib/mathutils.pas -o %t/lib/mathutils.o
 ; RUN: %p3 --mode=tp -I %t/lib -c %t/shapes.pas -o %t/shapes.o
@@ -25,8 +26,13 @@
 ; RUN: FileCheck --check-prefix=INIT %s < %t/main.ll
 ; PROG-DAG: @"pas.mathutils$calls" = external global i32
 ; PROG-DAG: declare i32 @"pas.mathutils$gcd"(i32, i32)
-; INIT: call void @"pas.mathutils$$init"()
-; INIT-NEXT: call void @"pas.shapes$$init"()
+; INIT: call void @"pas.shapes$$init"()
+; INIT-NEXT: call void @"pas.mathutils$$init"()
+; RUN: %p3 --mode=tp -I %t/lib --emit-llvm %t/shapes.pas -o - | FileCheck --check-prefix=DEPS %s
+; DEPS: define void @"pas.shapes$$init"()
+; DEPS: load i8, ptr @"pas.shapes$$started"
+; DEPS: store i8 1, ptr @"pas.shapes$$started"
+; DEPS-NEXT: call void @"pas.mathutils$$init"()
 ;
 ; Errors: a unit is not a program; objects must exist; no unit uses itself.
 ; RUN: not %p3 --mode=tp -I %t/lib %t/shapes.pas -o %t/x 2>&1 | FileCheck --check-prefix=LINK %s

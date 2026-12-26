@@ -3350,12 +3350,18 @@ var
   c, lo, hi, isLower, dec, s0, s1, tmp, n1, n2, n32, ignored, len: TV;
   i: longint;
   noHold: boolean;
+  bd: TOrdinalBounds;
 begin
   a0 := PNode(listGet(e^.args, 0));
   case k of
     bkLength:
       begin
         t := a0^.typ;
+        if t^.kind = tyArray then { (not evaluated) }
+        begin
+          bd := getOrdinalBounds(t^.indexType);
+          exit(i32c(bd.hi - bd.lo + 1));
+        end;
         if t^.kind = tyOpenArray then
           exit(irCast('trunc', openCount(openDescriptor(a0)), irI32, ''));
         if t^.kind = tyDynArray then
@@ -7974,6 +7980,9 @@ begin
     exit(emitAnsi(arg));
   if e^.typ^.kind = tyShortString then
     exit(emitPStr(arg));
+  if arg^.typ^.kind <> tyAnsiString then
+    if cStringFor(e^.typ, arg, v) then { PAnsiChar('abc') }
+      exit(v);
   v := visitExpr(arg);
   if e^.typ^.kind = tyVector then { lane by lane }
   begin
@@ -8248,6 +8257,15 @@ begin
           exit(irLoadAlign(memType(e^.typ), irGEP1(r, sPtr, byteOffV, false, 'vptr'), 1, 'vload'));
         end;
         exit(irLoadAlign(memType(e^.typ), visitExpr(argE), 1, 'vload'));
+      end;
+    bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian: { (every target is little-endian) }
+      begin
+        argE := PNode(listGet(e^.args, 0));
+        arg := convertOrdinal(visitExpr(argE), argE^.typ, e^.typ);
+        if (k = bkLEtoN) or (k = bkNtoLE) then
+          exit(arg);
+        exit(call1(intrinsic('llvm.bswap.' + arg.t^.text, arg.t, arg.t, nil,
+                             speculatable, ''), arg, ''));
       end;
     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros:
       begin

@@ -4,6 +4,7 @@
 #include "p3/Support/InputHashes.h"
 
 #include "p3/LSP/Transport.h"
+#include "p3/Basic/UnitScopes.h"
 
 #include "llvm/Support/Path.h"
 
@@ -740,9 +741,16 @@ bool inCommentOrString(llvm::StringRef T, size_t Off) {
 }
 
 /// Is the position (the start of a word) in the list of a `uses` clause: after
-/// `uses` and names with commas between?
+/// `uses` and names with commas between? (After System. too.)
 bool inUsesClause(llvm::StringRef T, size_t Pos) {
   size_t I = Pos;
+  if (I > 0 && T[I - 1] == '.') {
+    size_t E = --I;
+    while (I > 0 && isWordChar(T[I - 1]))
+      --I;
+    if (!isUnitScope(T.slice(I, E).lower()))
+      return false;
+  }
   for (;;) {
     while (I > 0 && std::isspace(static_cast<unsigned char>(T[I - 1])))
       --I;

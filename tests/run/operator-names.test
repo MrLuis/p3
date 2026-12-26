@@ -1,0 +1,13 @@
+; Delphi's names of the operators (class operator Add) are the symbols (+), also
+; through a unit's interface and when a heading and its body are written with one
+; each. Free Pascal's Delphi mode prints the same.
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: %p3 --mode=objfpc %S/Inputs/operator-names/main.pas -o %t/main
+; RUN: %t/main | FileCheck %s
+; CHECK: 17 $17
+; CHECK-NEXT: 22 12 85 3.40 3 2
+; CHECK-NEXT: -17 17 -18
+; CHECK-NEXT: FALSE TRUE FALSE TRUE FALSE TRUE
+; CHECK-NEXT: 1 21 20 68 8
+; CHECK-NEXT: FALSE TRUE FALSE
+; CHECK-NEXT: 6 0

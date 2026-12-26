@@ -829,8 +829,13 @@ std::optional<Constant> Checker::fold(Expr *E){
         return Constant{T, ConstValue::ordinal(-1)};
       return Constant{T, ConstValue::ordinal(IsHigh ? Bd.Hi : Bd.Lo)};
     }
-    if (BD->getBuiltinKind() == BuiltinKind::Length) { // of a string or char
-      std::string S;
+    if (BD->getBuiltinKind() == BuiltinKind::Length) {
+      // of a static array (its first dimension; the array is not evaluated)
+      if (auto *A = llvm::dyn_cast<ArrayType>(Call->getArgs()[0]->getType())) {
+        OrdinalBounds Bd = getOrdinalBounds(A->getIndexType());
+        return Constant{T, ConstValue::ordinal(Bd.Hi - Bd.Lo + 1)};
+      }
+      std::string S; // of a string or char
       if (!constantText(Call->getArgs()[0], S))
         return std::nullopt;
       return Constant{T, ConstValue::ordinal(static_cast<int64_t>(S.size()))};
@@ -1021,39 +1026,56 @@ Type *Checker::resolveType(TypeSpec *TS, llvm::StringRef DeclName){
 }
 
 
+/// The element type of TS if it is a dynamic array: array of T, or (objfpc)
+/// the built-in generic TArray<T>, unless the program or a unit declares a
+/// generic of that name; else null.
+TypeSpec *Checker::dynArrayElement(TypeSpec *TS){
+  if (auto *DS = llvm::dyn_cast_or_null<DynArrayTypeSpec>(TS))
+    return DS->getElement();
+  auto *SS = llvm::dyn_cast_or_null<SpecializeTypeSpec>(TS);
+  if (SS && LangOpts.ObjKeywords && SS->getName().Name == "tarray" &&
+      SS->getArgs().size() == 1 && !Cur->lookup(genericKey("tarray", 1)))
+    return SS->getArgs()[0];
+  return nullptr;
+}
+
+
+Type *Checker::buildDynArray(TypeSpec *Element){
+  Type *Elem = resolveType(Element);
+  if (Elem->isError())
+    return errorType();
+  if (containsFile(Elem) || containsSpan(Elem)) {
+    Diags.error(Element->getBeginLoc(),
+                containsSpan(Elem)
+                    ? "the elements of a dynamic array cannot contain a span"
+                    : "the elements of a dynamic array cannot be files",
+                {Element->getRange()});
+    return errorType();
+  }
+  if (containsMoveOnly(Elem)) {
+    Diags.error(Element->getBeginLoc(),
+                "the elements of a dynamic array cannot be 'moveonly' "
+                "records",
+                {Element->getRange()});
+    return errorType();
+  }
+  if (containsOwned(Elem)) { // (its blocks are copied element by element)
+    Diags.error(Element->getBeginLoc(),
+                "the elements of a dynamic array cannot be records with "
+                "owned fields",
+                {Element->getRange()});
+    return errorType();
+  }
+  return Ctx.getDynArrayType(Elem);
+}
+
+
 Type *Checker::buildType(TypeSpec *TS){
   switch (TS->getKind()) {
   case TypeSpec::TS_ArrayOfConst:
     return ArrayOfConstTy;
-  case TypeSpec::TS_DynArray: {
-    auto *DS = llvm::cast<DynArrayTypeSpec>(TS);
-    Type *Elem = resolveType(DS->getElement());
-    if (Elem->isError())
-      return errorType();
-    if (containsFile(Elem) || containsSpan(Elem)) {
-      Diags.error(DS->getElement()->getBeginLoc(),
-                  containsSpan(Elem)
-                      ? "the elements of a dynamic array cannot contain a span"
-                      : "the elements of a dynamic array cannot be files",
-                  {DS->getElement()->getRange()});
-      return errorType();
-    }
-    if (containsMoveOnly(Elem)) {
-      Diags.error(DS->getElement()->getBeginLoc(),
-                  "the elements of a dynamic array cannot be 'moveonly' "
-                  "records",
-                  {DS->getElement()->getRange()});
-      return errorType();
-    }
-    if (containsOwned(Elem)) { // (its blocks are copied element by element)
-      Diags.error(DS->getElement()->getBeginLoc(),
-                  "the elements of a dynamic array cannot be records with "
-                  "owned fields",
-                  {DS->getElement()->getRange()});
-      return errorType();
-    }
-    return Ctx.getDynArrayType(Elem);
-  }
+  case TypeSpec::TS_DynArray:
+    return buildDynArray(llvm::cast<DynArrayTypeSpec>(TS)->getElement());
   case TypeSpec::TS_OpenArray: {
     auto *OS = llvm::cast<OpenArrayTypeSpec>(TS);
     Type *Elem = resolveType(OS->getElement());
@@ -1129,6 +1151,8 @@ Type *Checker::buildType(TypeSpec *TS){
   }
 
   case TypeSpec::TS_Specialize: {
+    if (TypeSpec *Element = dynArrayElement(TS)) // TArray<T>
+      return buildDynArray(Element);
     auto *SS = llvm::cast<SpecializeTypeSpec>(TS);
     TypeDecl *I = specializeType(SS->getName(), SS->getArgs());
     if (!I)
@@ -2311,7 +2335,8 @@ void Checker::checkExternalVar(VarDecl *V){
 
 
 void Checker::declareVar(VarDecl *V){
-  V->setType(resolveType(V->getTypeSpec()));
+  V->setType(V->isResourceString() ? Ctx.getAnsiStringType()
+                                   : resolveType(V->getTypeSpec()));
   V->setOwner(CurRoutine);
   if ((!CurRoutine || V->isTypedConst()) && containsSpan(V->getType()))
     Diags.error(V->getLocation(),
@@ -2325,11 +2350,40 @@ void Checker::declareVar(VarDecl *V){
                 "known as the program runs)",
                 {V->getName().getRange()});
   checkOwnedDecl(V);
+  if (V->isThreadVar())
+    checkThreadVar(V);
   if (V->isExternal() || V->isCVar())
     checkExternalVar(V);
   if (Expr *Target = V->getAbsolute())
     checkAbsolute(V, Target);
   declareVarInit(V);
+}
+
+
+/// A variable of a `threadvar` section: of the program or a unit, starting at
+/// zero in each thread, where no code runs for it as the thread starts or ends.
+void Checker::checkThreadVar(VarDecl *V){
+  const Identifier &Id = V->getName();
+  auto Error = [&](const llvm::Twine &Text) {
+    Diags.error(Id.Loc, Text, {Id.getRange()});
+  };
+  if (CurRoutine)
+    Error("a 'threadvar' section is only allowed in a program or unit, not in "
+          "a routine");
+  else if (V->getInit())
+    Error("the 'threadvar' variable '" + Id.Spelling +
+          "' cannot be initialized: it is zero when a thread starts");
+  else if (V->getAbsolute())
+    Error("the 'threadvar' variable '" + Id.Spelling + "' cannot be 'absolute'");
+  else if (V->getType()->isError())
+    return;
+  else if (containsFile(V->getType()))
+    Error("the 'threadvar' variable '" + Id.Spelling +
+          "' cannot be or contain a file");
+  else if (containsManagementOp(V->getType()) || containsOwned(V->getType()))
+    Error("the 'threadvar' variable '" + Id.Spelling +
+          "' cannot hold records with management operators or owned fields: "
+          "nothing finalizes it when a thread ends");
 }
 
 
@@ -2429,7 +2483,9 @@ void Checker::declareVarInit(VarDecl *V){
       }
     }
     ConstValue Folded;
-    ConstInitWhat = V->isTypedConst() ? "typed constant value" : "initial value";
+    ConstInitWhat = V->isResourceString() ? "resource string"
+                    : V->isTypedConst()   ? "typed constant value"
+                                          : "initial value";
     Type *Unimaged = containsAlignedRecord(V->getType())
                          ? notByteImage(V->getType())
                          : nullptr;

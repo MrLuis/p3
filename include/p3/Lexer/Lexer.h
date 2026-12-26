@@ -135,6 +135,7 @@ class Lexer {
     return Conditionals.empty() || Conditionals.back().Active;
   }
   /// Handles Word if it is a conditional-compilation directive.
+  bool evalSwitch(const char *Start, llvm::StringRef Arg);
   bool handleConditional(const char *Start, llvm::StringRef Word,
                          llvm::StringRef Arg);
   bool evalCondition(const char *Start, llvm::StringRef Expr);

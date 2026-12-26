@@ -810,6 +810,10 @@ begin
           end;
           if d^.isClassVar then
             bufAdd(outBuf, ' class');
+          if d^.isThreadVar then
+            bufAdd(outBuf, ' thread');
+          if d^.isResourceString then
+            bufAdd(outBuf, ' resource');
           if d^.isInitVar then
             bufAdd(outBuf, ' initialized');
           if d^.absTarget <> nil then
@@ -829,6 +833,10 @@ begin
         end;
         if d^.isClassVar then
           bufAdd(outBuf, ' class');
+        if d^.isThreadVar then
+          bufAdd(outBuf, ' thread');
+        if d^.isResourceString then
+          bufAdd(outBuf, ' resource');
         if d^.isInitVar then
           bufAdd(outBuf, ' initialized');
         if d^.absTarget <> nil then

@@ -11,7 +11,7 @@
 # builtins, from llvm-mingw (github.com/mstorsjo/llvm-mingw), in
 # lib/mingw-w64, where p3 links programs from: nothing else to install.
 #
-#   P3_VERSION   names a release (0.2.0-rc.1); its number must be CMake's
+#   P3_VERSION   the release being made (0.2.0-rc.1); it must be CMakeLists.txt's
 set -eu
 
 if [ $# -ne 3 ]; then
@@ -27,12 +27,8 @@ fail() {
   exit 1
 }
 
-version=$(sed -n 's/^project(p3 VERSION \([0-9.]*\) .*/\1/p' "$(dirname "$0")/../CMakeLists.txt")
-[ -n "$version" ] || fail "no version in CMakeLists.txt"
-case ${P3_VERSION:-$version} in
-  "$version" | "$version"-*) version=${P3_VERSION:-$version} ;;
-  *) fail "P3_VERSION $P3_VERSION is not version $version" ;;
-esac
+version=$("$(dirname "$0")/version.sh") || fail "no version in CMakeLists.txt"
+[ "${P3_VERSION:-$version}" = "$version" ] || fail "P3_VERSION $P3_VERSION is not version $version"
 name=p3-$version-windows-x86_64
 
 work=$(mktemp -d)

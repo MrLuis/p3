@@ -610,9 +610,10 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
 namespace {
 /// A value in a {$IF} expression.
 struct CondValue {
-  enum Kind { Bool, Int, Str } K = Bool;
+  enum Kind { Bool, Int, Real, Str } K = Bool;
   bool B = false;
   int64_t I = 0;
+  double R = 0;
   std::string S;
   static CondValue boolean(bool V) {
     CondValue C;
@@ -625,7 +626,22 @@ struct CondValue {
     C.I = V;
     return C;
   }
+  static CondValue real(double V) {
+    CondValue C;
+    C.K = Real;
+    C.R = V;
+    return C;
+  }
 };
+
+/// The Delphi whose CompilerVersion and RTLVersion {$IF} sees: 2007, the last
+/// whose strings are of one-byte characters, as p3's are.
+constexpr double DelphiVersion = 18.5;
+
+static bool isDelphiVersionName(llvm::StringRef Name) {
+  return Name.equals_insensitive("compilerversion") ||
+         Name.equals_insensitive("rtlversion");
+}
 
 /// The size in bytes of the predefined type named Upper (upper case) in
 /// tp and objfpc modes, or -1. Must agree with sizeof in the generated code:
@@ -674,6 +690,9 @@ class ConditionParser {
     } else if (llvm::isDigit(C)) {
       while (E < S.size() && llvm::isDigit(S[E]))
         ++E;
+      if (E + 1 < S.size() && S[E] == '.' && llvm::isDigit(S[E + 1])) // 18.5
+        for (++E; E < S.size() && llvm::isDigit(S[E]);)
+          ++E;
     } else if (C == '$') {
       ++E;
       while (E < S.size() && llvm::isHexDigit(S[E]))
@@ -712,6 +731,14 @@ class ConditionParser {
     return fail("invalid $IF expression (expected values, macros, "
                 "defined(NAME), comparisons, + - * div mod, not, and, or)");
   }
+  /// An integer beside a real becomes one; are L and R now of one kind?
+  static bool unify(CondValue &L, CondValue &R) {
+    if (L.K == CondValue::Int && R.K == CondValue::Real)
+      L = CondValue::real(static_cast<double>(L.I));
+    if (R.K == CondValue::Int && L.K == CondValue::Real)
+      R = CondValue::real(static_cast<double>(R.I));
+    return L.K == R.K;
+  }
   bool bothAre(const CondValue &L, const CondValue &R, CondValue::Kind K) {
     if (L.K == K && R.K == K)
       return true;
@@ -725,6 +752,8 @@ class ConditionParser {
       return L.S < R.S ? -1 : L.S > R.S ? 1 : 0;
     if (L.K == CondValue::Int)
       return L.I < R.I ? -1 : L.I > R.I ? 1 : 0;
+    if (L.K == CondValue::Real)
+      return L.R < R.R ? -1 : L.R > R.R ? 1 : 0;
     return static_cast<int>(L.B) - static_cast<int>(R.B);
   }
 
@@ -746,10 +775,11 @@ class ConditionParser {
             Hi = parseSimple();
           if (!Error.empty())
             return {};
-          if (Lo.K != L.K || (Range && Hi.K != L.K))
+          CondValue V = L, W = L;
+          if (!unify(Lo, V) || (Range && !unify(Hi, W)))
             return fail("incompatible types in $IF expression");
-          if (Range ? compare(Lo, L) <= 0 && compare(L, Hi) <= 0
-                    : compare(Lo, L) == 0)
+          if (Range ? compare(Lo, V) <= 0 && compare(W, Hi) <= 0
+                    : compare(Lo, V) == 0)
             In = true;
         } while (accept(","));
         if (!accept("]"))
@@ -764,7 +794,7 @@ class ConditionParser {
     CondValue R = parseSimple();
     if (!Error.empty())
       return {};
-    if (L.K != R.K)
+    if (!unify(L, R))
       return fail("incompatible types in $IF expression");
     int C = compare(L, R);
     bool V = Op == "="    ? C == 0
@@ -786,11 +816,12 @@ class ConditionParser {
     if (!Error.empty())
       return {};
     if (Neg) {
-      if (V.K != CondValue::Int)
+      if (V.K != CondValue::Int && V.K != CondValue::Real)
         return fail("incompatible types in $IF expression");
       if (V.I == INT64_MIN)
         return fail("integer overflow in $IF expression");
       V.I = -V.I;
+      V.R = -V.R;
     }
     while (Error.empty()) {
       llvm::StringRef Op = peek();
@@ -805,6 +836,8 @@ class ConditionParser {
           V.B = V.B || R.B;
       } else if (Op == "+" && V.K == CondValue::Str && R.K == CondValue::Str) {
         V.S += R.S;
+      } else if (unify(V, R) && V.K == CondValue::Real) {
+        V.R = Op == "+" ? V.R + R.R : V.R - R.R;
       } else if (bothAre(V, R, CondValue::Int)) {
         int64_t X;
         if (Op == "+" ? llvm::AddOverflow(V.I, R.I, X)
@@ -830,6 +863,10 @@ class ConditionParser {
       if (Op.equals_insensitive("and")) {
         if (bothAre(V, R, CondValue::Bool))
           V.B = V.B && R.B;
+        continue;
+      }
+      if (Op == "*" && unify(V, R) && V.K == CondValue::Real) {
+        V.R *= R.R;
         continue;
       }
       if (!bothAre(V, R, CondValue::Int))
@@ -871,6 +908,8 @@ class ConditionParser {
       return invalid();
     if (llvm::isDigit(T[0]) || T[0] == '$') {
       P += T.size();
+      if (double D; T.contains('.'))
+        return T.getAsDouble(D) ? invalid() : CondValue::real(D);
       uint64_t U;
       if (T[0] == '$' ? T.drop_front().getAsInteger(16, U)
                       : T.getAsInteger(10, U))
@@ -916,7 +955,8 @@ class ConditionParser {
       P += Name.size();
       if (!accept(")"))
         return invalid();
-      return CondValue::boolean(Lex && Lex->isDeclared(Name.lower()));
+      return CondValue::boolean((HasSizeOf && isDelphiVersionName(Name)) ||
+                                (Lex && Lex->isDeclared(Name.lower())));
     }
     if (HasSizeOf && !Values.count("SIZEOF") && accept("sizeof")) {
       if (!accept("("))
@@ -937,6 +977,8 @@ class ConditionParser {
       return invalid();
     P += T.size();
     auto It = Values.find(T.upper());
+    if (It == Values.end() && HasSizeOf && isDelphiVersionName(T))
+      return CondValue::real(DelphiVersion);
     if (It == Values.end())
       return fail("'" + T.str() +
                   "' has no value in $IF (a macro needs {$macro on} and "
@@ -952,7 +994,7 @@ class ConditionParser {
     llvm::StringRef T = Sub.peek();
     bool Single = !T.empty() && Sub.P + T.size() == Text.size();
     if (Single && (llvm::isDigit(T[0]) || T[0] == '$' || T[0] == '\'')) {
-      CondValue V = Sub.parseFactor(); // an integer or string literal
+      CondValue V = Sub.parseFactor(); // a number or string literal
       if (Sub.Error.empty())
         return V;
     } else if (Single && isIdentStart(T[0]) && Values.count(T.upper())) {
@@ -1044,6 +1086,41 @@ bool Lexer::expandMacro(const Token &T, const char *Start) {
   return true;
 }
 
+/// {$IFOPT R+}: is the switch as written? What p3 compiles the text here with,
+/// so an included file's R, Q, C and T are the command line's until it sets
+/// them. The other letters have no effect: they are off, but for those that
+/// say what p3 always does (I: input/output errors stop the program, J: typed
+/// constants are variables, V: a var string's type is exact, X: a function may
+/// be called as a statement, Z: an enumeration has 4 bytes).
+bool Lexer::evalSwitch(const char *Start, llvm::StringRef Arg) {
+  if (Arg.size() != 2 || !llvm::isAlpha(Arg[0]) ||
+      (Arg[1] != '+' && Arg[1] != '-')) {
+    Diags.error(locOf(Start), "expected a switch after $IFOPT ({$IFOPT R+})");
+    return false;
+  }
+  auto Check = [&](CheckDirectives::Switch S, bool Default) {
+    return Directives ? Directives->isEnabled(S, locOf(Start), Default)
+                      : Default;
+  };
+  bool On = false;
+  switch (llvm::toUpper(Arg[0])) {
+  case 'R': On = Check(CheckDirectives::Range, LangOpts.RangeChecks); break;
+  case 'Q': On = Check(CheckDirectives::Overflow, LangOpts.OverflowChecks); break;
+  case 'C': On = Check(CheckDirectives::Assertions, LangOpts.Assertions); break;
+  case 'T':
+    On = LangOpts.Safe == SafeLevel::Verified ||
+         Check(CheckDirectives::TypedAddress, false);
+    break;
+  case 'H': On = LongStrings; break;
+  case 'A': On = PackRecords != 1; break;
+  case 'D': case 'L': On = LangOpts.DebugInfo; break;
+  case 'O': On = LangOpts.Optimize; break;
+  case 'I': case 'J': case 'V': case 'X': case 'Z': On = true; break;
+  default: break;
+  }
+  return On == (Arg[1] == '+');
+}
+
 bool Lexer::handleConditional(const char *Start, llvm::StringRef Word,
                               llvm::StringRef Arg) {
   enum Kind { If, IfDef, IfNDef, IfOpt, ElseIf, Else, EndIf, Define, Undef };
@@ -1112,7 +1189,7 @@ bool Lexer::handleConditional(const char *Start, llvm::StringRef Word,
       if (K == If)
         C = evalCondition(Start, Arg);
       else if (K == IfOpt)
-        Diags.error(locOf(Start), "$IFOPT is not supported");
+        C = evalSwitch(Start, Arg);
       else if (NeedSymbol())
         C = Defines.contains(Sym.upper()) == (K == IfDef);
     }
