@@ -2,7 +2,7 @@ program main;
 uses state;
 {$ifdef windows}
 type
-  TStart = function(Arg: pointer): longword; stdcall;
+  TStart = function(Arg: pointer): longword; cdecl; { (Win64 has one convention) }
 function CreateThread(Attr: pointer; Stack: PtrUInt; Start: TStart; Arg: pointer;
   Flags: longword; Id: pointer): pointer; stdcall; external 'kernel32' name 'CreateThread';
 function WaitForSingleObject(H: pointer; Ms: longword): longword; stdcall;
@@ -34,7 +34,7 @@ begin
 end;
 
 {$ifdef windows}
-function Run(Arg: pointer): longword; stdcall;
+function Run(Arg: pointer): longword; cdecl;
 begin
   Work;
   Result := 0;
