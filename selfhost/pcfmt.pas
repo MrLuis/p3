@@ -67,10 +67,10 @@ var
 
   stKind: array[0..maxDepth] of TFCtx;
   stSaved: array[0..maxDepth] of longint;
-  stTop: longint;       { the number of entries }
+  stTop: 0..maxDepth;   { the number of entries }
   ifDepth: array[0..maxDepth] of longint; { the open if statements: the depth of the stack }
   ifCont: array[0..maxDepth] of longint;  { and Cont where each began }
-  ifTop: longint;
+  ifTop: 0..maxDepth;
   cont: longint;        { single-statement bodies open (if, else, do) }
   paren: longint;
   inHeader: boolean;    { in the directives after a routine's header }
@@ -396,6 +396,7 @@ begin
 end;
 
 function symIs(i: longint; const s: string): boolean;
+  modifies nothing;
 begin
   symIs := (i >= 0) and (i < toks.count) and (tk(i)^.kind = fkSym) and (tk(i)^.w = s);
 end;
@@ -457,11 +458,16 @@ begin
   stTop := stTop - 1;
   cont := stSaved[stTop];
   while (ifTop > 0) and (ifDepth[ifTop - 1] > stTop) do
+  begin
+    decreases ifTop;
     ifTop := ifTop - 1;
+  end;
 end;
 
 { The next token that is not a comment after i (the number of tokens if none). }
 function nextCode(i: longint): longint;
+  modifies nothing;
+  ensures (i >= -1) implies (result >= 0);
 begin
   i := i + 1;
   while i < toks.count do
@@ -873,6 +879,7 @@ end;
 
 { Does the class at i open a type's body? }
 function classBody(i: longint): boolean;
+  requires i >= 0;
 var
   n, d: longint;
 begin
@@ -889,6 +896,8 @@ begin
     d := 0;
     while n < toks.count do
     begin
+      invariant (n >= 0) and (d >= -n) and (d <= n);
+      decreases toks.count - n;
       if symIs(n, '(') then
         d := d + 1
       else if symIs(n, ')') then

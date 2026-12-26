@@ -223,6 +223,19 @@ switched off only around the code that needs it, with a matching `+`:
 - `{$Q-}`/`{$Q+}` around hashing and other deliberate wrap-around;
 - `{$R-}`/`{$R+}` around open-ended array accesses and hashing.
 
+**Contracts** ([docs/contracts.md](../docs/contracts.md)) may be used:
+`requires`, `ensures`, `modifies`, `invariant`, `decreases`, with `forall` and
+`implies`. They cost nothing unless the compiler is built with `--fcontracts`,
+and [`p3 verify`](../docs/verification.md) proves them (Free Pascal does not
+know them). In an `ensures` the function's value is `result`, which is not
+allowed anywhere else (section 8). Prefer a type to a contract where one says
+the same: `stTop: 0..maxDepth` is checked in every build and known to
+`p3 verify` in every routine.
+
+```sh
+p3 verify --mode=tp -I selfhost -I build/selfhost selfhost/pcfmt.pas
+```
+
 ## 7. Input and output
 
 The compiler does **no Pascal I/O**: no `write`, `writeln`, `read`,
