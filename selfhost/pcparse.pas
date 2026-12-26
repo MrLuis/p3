@@ -3164,15 +3164,13 @@ begin
   parseGenericMethodHeading := r;
 end;
 
-{ specialize Name<T1, ...>, after which a call's arguments may follow. }
-function parseSpecialization(var name: TIdent; var typeArgs: TPtrList): boolean;
+{ typeArgs = "<" typeIdentifier [ "," typeIdentifier ]... ">" . }
+function parseTypeArgs(var typeArgs: TPtrList): boolean;
 var
   t: PTypeSpec;
 begin
-  parseSpecialization := false;
-  consumeToken; { 'specialize' }
-  if not expectIdentifier(name, 'generic name after ''specialize''') or
-     not expect(tkLess, 'after the name of a generic') then
+  parseTypeArgs := false;
+  if not expect(tkLess, 'after the name of a generic') then
     exit;
   repeat
     t := parseTypeIdentifier('type argument');
@@ -3180,7 +3178,16 @@ begin
       exit;
     listAdd(typeArgs, t);
   until not tryConsume(tkComma);
-  parseSpecialization := expect(tkGreater, 'after the type arguments');
+  parseTypeArgs := expect(tkGreater, 'after the type arguments');
+end;
+
+{ specialize Name<T1, ...>, after which a call's arguments may follow. }
+function parseSpecialization(var name: TIdent; var typeArgs: TPtrList): boolean;
+begin
+  parseSpecialization := false;
+  consumeToken; { 'specialize' }
+  if expectIdentifier(name, 'generic name after ''specialize''') then
+    parseSpecialization := parseTypeArgs(typeArgs);
 end;
 
 { specialize TList<integer>, a type (objfpc) }
@@ -5115,6 +5122,18 @@ begin
   start := consumeToken;
   if not qualifyName(name) then
     exit;
+  { TArray<T>, as in Delphi (the other generics need 'specialize') }
+  if (mode = lmObjFPC) and (tok.kind = tkLess) then
+    if nameEquals(name.name, 'tarray') then
+    begin
+      listInit(quals);
+      if not parseTypeArgs(quals) then
+        exit;
+      ts := newTypeSpec(tsSpecialize, start, prevTokEnd);
+      ts^.spName := name;
+      ts^.spArgs := quals;
+      exit(ts);
+    end;
   if (mode = lmISO) or (tok.kind <> tkPeriod) or (peekKind <> tkIdentifier) then
     exit(namedSpec(name));
   { TOuter.TInner (objfpc), or a subrange whose first bound is a qualified

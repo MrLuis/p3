@@ -618,8 +618,13 @@ RoutineDecl *Parser::reparseGeneric(const RoutineDecl *G) {
 bool Parser::parseSpecialization(Identifier &Name,
                                  llvm::SmallVectorImpl<TypeSpec *> &TypeArgs) {
   consumeToken(); // 'specialize'
-  if (!expectIdentifier(Name, "generic name after 'specialize'") ||
-      !expect(tok::less, "after the name of a generic"))
+  return expectIdentifier(Name, "generic name after 'specialize'") &&
+         parseTypeArgs(TypeArgs);
+}
+
+// typeArgs = "<" typeIdentifier { "," typeIdentifier } ">" .
+bool Parser::parseTypeArgs(llvm::SmallVectorImpl<TypeSpec *> &TypeArgs) {
+  if (!expect(tok::less, "after the name of a generic"))
     return false;
   do {
     TypeSpec *T = parseTypeIdentifier("type argument");
@@ -3603,6 +3608,14 @@ TypeSpec *Parser::parseNamedType() {
   SourceLocation Start = consumeToken();
   if (!qualifyName(Name))
     return nullptr;
+  // TArray<T>, as in Delphi (the other generics need 'specialize')
+  if (LangOpts.ObjKeywords && Name.Name == "tarray" && Tok.is(tok::less)) {
+    llvm::SmallVector<TypeSpec *, 1> TypeArgs;
+    if (!parseTypeArgs(TypeArgs))
+      return nullptr;
+    return Ctx.create<SpecializeTypeSpec>(SourceRange(Start, PrevTokEnd), Name,
+                                          Ctx.copyArray<TypeSpec *>(TypeArgs));
+  }
   if (LangOpts.Mode == LangMode::ISO || Tok.isNot(tok::period) ||
       peekToken().isNot(tok::identifier))
     return Ctx.create<NamedTypeSpec>(Name);

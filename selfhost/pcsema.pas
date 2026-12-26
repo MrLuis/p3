@@ -6721,6 +6721,61 @@ begin
   end;
 end;
 
+{ The element type of ts if it is a dynamic array: array of T, or (objfpc) the
+  built-in generic TArray<T>, unless the program or a unit declares a generic
+  of that name; else nil. }
+function dynArrayElement(ts: PTypeSpec): PTypeSpec;
+begin
+  dynArrayElement := nil;
+  if ts = nil then
+    exit;
+  if ts^.kind = tsDynArray then
+    exit(ts^.dynSpec);
+  if (ts^.kind <> tsSpecialize) or (mode <> lmObjFPC) then
+    exit;
+  if (ts^.spName.name <> intern('tarray')) or (ts^.spArgs.count <> 1) then
+    exit;
+  if lookup(genericKey(ts^.spName.name, 1)) = nil then
+    dynArrayElement := PTypeSpec(listGet(ts^.spArgs, 0));
+end;
+
+function buildDynArray(element: PTypeSpec): PType;
+var
+  elem: PType;
+begin
+  buildDynArray := errorType;
+  elem := resolveType(element, nil);
+  if isError(elem) then
+    exit;
+  if containsFile(elem) then
+  begin
+    ms('the elements of a dynamic array cannot be files');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  if containsSpan(elem) then
+  begin
+    ms('the elements of a dynamic array cannot contain a span');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  if containsMoveOnly(elem) then
+  begin
+    ms('the elements of a dynamic array cannot be ''moveonly'' ' +
+       'records');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  if containsOwned(elem) then { (its blocks are copied element by element) }
+  begin
+    ms('the elements of a dynamic array cannot be records with owned ' +
+       'fields');
+    errR(element^.b, specRange(element));
+    exit;
+  end;
+  buildDynArray := dynArrayType(elem);
+end;
+
 function buildType(ts: PTypeSpec): PType;
 var
   tupTypes, tupIds: TPtrList;
@@ -6751,38 +6806,7 @@ begin
     tsArrayOfConst:
       buildType := arrayOfConstT;
     tsDynArray:
-      begin
-        elem := resolveType(ts^.dynSpec, nil);
-        if isError(elem) then
-          exit;
-        if containsFile(elem) then
-        begin
-          ms('the elements of a dynamic array cannot be files');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        if containsSpan(elem) then
-        begin
-          ms('the elements of a dynamic array cannot contain a span');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        if containsMoveOnly(elem) then
-        begin
-          ms('the elements of a dynamic array cannot be ''moveonly'' ' +
-             'records');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        if containsOwned(elem) then { (its blocks are copied element by element) }
-        begin
-          ms('the elements of a dynamic array cannot be records with owned ' +
-             'fields');
-          errR(ts^.dynSpec^.b, specRange(ts^.dynSpec));
-          exit;
-        end;
-        buildType := dynArrayType(elem);
-      end;
+      buildType := buildDynArray(ts^.dynSpec);
     tsOpenArray:
       begin
         elem := resolveType(ts^.openSpec, nil);
@@ -6898,6 +6922,9 @@ begin
       end;
     tsSpecialize:
       begin
+        es := dynArrayElement(ts);
+        if es <> nil then { TArray<T> }
+          exit(buildDynArray(es));
         d := specializeType(ts^.spName, ts^.spArgs);
         if d = nil then
           exit;
@@ -13022,6 +13049,8 @@ var
 begin
   if not isISO and ((name = intern('tspan')) or (name = intern('treadonlyspan'))) then
     exit(true);
+  if (mode = lmObjFPC) and (name = intern('tarray')) then
+    exit(true);
   isGenericName := false;
   for n := 1 to 16 do
     if lookup(genericKey(name, n)) <> nil then
@@ -14477,14 +14506,14 @@ var
         q := typeParamNamed(def, ta);
         if q >= 0 then
           give(q, tof, v)
-        else if ta^.kind = tsSpecialize then
-          inferFromSpecialization(ta, tof, v)
-        else if ta^.kind = tsDynArray then
+        else if dynArrayElement(ta) <> nil then
         begin
-          q := typeParamNamed(def, ta^.dynSpec);
+          q := typeParamNamed(def, dynArrayElement(ta));
           if (q >= 0) and (tof^.kind = tyDynArray) then
             give(q, tof^.dynElement, v);
-        end;
+        end
+        else if ta^.kind = tsSpecialize then
+          inferFromSpecialization(ta, tof, v);
       end;
       exit;
     end;
@@ -14669,8 +14698,8 @@ begin
     elem := nil;
     if (ts <> nil) and (ts^.kind = tsOpenArray) then
       elem := ts^.openSpec
-    else if (ts <> nil) and (ts^.kind = tsDynArray) then
-      elem := ts^.dynSpec;
+    else
+      elem := dynArrayElement(ts);
     k := typeParamNamed(def, elem);
     if k >= 0 then
     begin

@@ -488,6 +488,15 @@ else
 end;
 ```
 
+### `TArray<T>`
+
+`TArray<Integer>` is the type `array of Integer`, in every place a type name may
+stand (Free Pascal's `specialize TArray<Integer>` too): variables, fields,
+parameters and results of it are compatible with any other array of integers,
+and `TArray<TArray<Char>>` nests. A generic of that name that the program or a
+unit it uses declares goes first. It is a type only: `TArray<Integer>.Create(1, 2)`
+is not accepted (write `[1, 2]`), nor are Delphi's `TArray.Sort` and the like.
+
 ### Delphi's operator names
 
 A record's operator may have its Delphi name in place of the symbol: `class

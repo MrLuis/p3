@@ -195,6 +195,7 @@ class Parser {
   /// specialize Name<T1, ...>, after which a call's arguments may follow.
   bool parseSpecialization(Identifier &Name,
                            llvm::SmallVectorImpl<TypeSpec *> &TypeArgs);
+  bool parseTypeArgs(llvm::SmallVectorImpl<TypeSpec *> &TypeArgs);
   bool HasPeek = false;
   SourceLocation PrevTokEnd;  ///< end of the last consumed token
   /// The body of a lambda that copies everything it uses ([=]): the names

@@ -701,6 +701,8 @@ class Checker : public StmtVisitor<Checker>,
   Type *resolveType(TypeSpec *TS, llvm::StringRef DeclName = {});
 
   Type *buildType(TypeSpec *TS);
+  TypeSpec *dynArrayElement(TypeSpec *TS);
+  Type *buildDynArray(TypeSpec *Element);
 
   /// The name of a tuple's N-th element that has none: ItemN.
   Identifier tupleItemName(size_t N, SourceLocation Loc);
@@ -1228,12 +1230,12 @@ class Checker : public StmtVisitor<Checker>,
         Type *Of = Key.second[K];
         if (int P = typeParamNamed(Def, TA); P >= 0)
           Give(P, Of, A);
-        else if (auto *Nested = llvm::dyn_cast<SpecializeTypeSpec>(TA))
-          inferFromSpecialization(Def, Nested, Of, A, Give);
-        else if (auto *DS = llvm::dyn_cast<DynArrayTypeSpec>(TA))
-          if (int Q = typeParamNamed(Def, DS->getElement()); Q >= 0)
+        else if (TypeSpec *Element = dynArrayElement(TA)) {
+          if (int Q = typeParamNamed(Def, Element); Q >= 0)
             if (auto *DT = llvm::dyn_cast<DynArrayType>(Of))
               Give(Q, DT->getElementType(), A);
+        } else if (auto *Nested = llvm::dyn_cast<SpecializeTypeSpec>(TA))
+          inferFromSpecialization(Def, Nested, Of, A, Give);
       }
       return;
     }

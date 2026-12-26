@@ -557,6 +557,8 @@ bool Checker::genericHelperPatternOK(TypeDecl *TD, TypeSpec *TS){
 bool Checker::isGenericName(llvm::StringRef Name){
   if (!isISO() && (Name == "tspan" || Name == "treadonlyspan"))
     return true;
+  if (LangOpts.ObjKeywords && Name == "tarray")
+    return true;
   for (size_t N = 1; N <= 16; ++N)
     if (Cur->lookup(genericKey(Name, N)))
       return true;
@@ -982,8 +984,8 @@ RoutineDecl *Checker::inferFor(const Identifier &Name,
     TypeSpec *Elem = nullptr;
     if (auto *OS = llvm::dyn_cast_or_null<OpenArrayTypeSpec>(TS))
       Elem = OS->getElement();
-    else if (auto *DS = llvm::dyn_cast_or_null<DynArrayTypeSpec>(TS))
-      Elem = DS->getElement();
+    else
+      Elem = dynArrayElement(TS);
     if (int K = typeParamNamed(Def, Elem); K >= 0) {
       if (auto *SC = llvm::dyn_cast<SetCtorExpr>(A)) { // [a, b, c]
         for (const SetElement &El : SC->getElements())

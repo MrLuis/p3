@@ -1026,39 +1026,56 @@ Type *Checker::resolveType(TypeSpec *TS, llvm::StringRef DeclName){
 }
 
 
+/// The element type of TS if it is a dynamic array: array of T, or (objfpc)
+/// the built-in generic TArray<T>, unless the program or a unit declares a
+/// generic of that name; else null.
+TypeSpec *Checker::dynArrayElement(TypeSpec *TS){
+  if (auto *DS = llvm::dyn_cast_or_null<DynArrayTypeSpec>(TS))
+    return DS->getElement();
+  auto *SS = llvm::dyn_cast_or_null<SpecializeTypeSpec>(TS);
+  if (SS && LangOpts.ObjKeywords && SS->getName().Name == "tarray" &&
+      SS->getArgs().size() == 1 && !Cur->lookup(genericKey("tarray", 1)))
+    return SS->getArgs()[0];
+  return nullptr;
+}
+
+
+Type *Checker::buildDynArray(TypeSpec *Element){
+  Type *Elem = resolveType(Element);
+  if (Elem->isError())
+    return errorType();
+  if (containsFile(Elem) || containsSpan(Elem)) {
+    Diags.error(Element->getBeginLoc(),
+                containsSpan(Elem)
+                    ? "the elements of a dynamic array cannot contain a span"
+                    : "the elements of a dynamic array cannot be files",
+                {Element->getRange()});
+    return errorType();
+  }
+  if (containsMoveOnly(Elem)) {
+    Diags.error(Element->getBeginLoc(),
+                "the elements of a dynamic array cannot be 'moveonly' "
+                "records",
+                {Element->getRange()});
+    return errorType();
+  }
+  if (containsOwned(Elem)) { // (its blocks are copied element by element)
+    Diags.error(Element->getBeginLoc(),
+                "the elements of a dynamic array cannot be records with "
+                "owned fields",
+                {Element->getRange()});
+    return errorType();
+  }
+  return Ctx.getDynArrayType(Elem);
+}
+
+
 Type *Checker::buildType(TypeSpec *TS){
   switch (TS->getKind()) {
   case TypeSpec::TS_ArrayOfConst:
     return ArrayOfConstTy;
-  case TypeSpec::TS_DynArray: {
-    auto *DS = llvm::cast<DynArrayTypeSpec>(TS);
-    Type *Elem = resolveType(DS->getElement());
-    if (Elem->isError())
-      return errorType();
-    if (containsFile(Elem) || containsSpan(Elem)) {
-      Diags.error(DS->getElement()->getBeginLoc(),
-                  containsSpan(Elem)
-                      ? "the elements of a dynamic array cannot contain a span"
-                      : "the elements of a dynamic array cannot be files",
-                  {DS->getElement()->getRange()});
-      return errorType();
-    }
-    if (containsMoveOnly(Elem)) {
-      Diags.error(DS->getElement()->getBeginLoc(),
-                  "the elements of a dynamic array cannot be 'moveonly' "
-                  "records",
-                  {DS->getElement()->getRange()});
-      return errorType();
-    }
-    if (containsOwned(Elem)) { // (its blocks are copied element by element)
-      Diags.error(DS->getElement()->getBeginLoc(),
-                  "the elements of a dynamic array cannot be records with "
-                  "owned fields",
-                  {DS->getElement()->getRange()});
-      return errorType();
-    }
-    return Ctx.getDynArrayType(Elem);
-  }
+  case TypeSpec::TS_DynArray:
+    return buildDynArray(llvm::cast<DynArrayTypeSpec>(TS)->getElement());
   case TypeSpec::TS_OpenArray: {
     auto *OS = llvm::cast<OpenArrayTypeSpec>(TS);
     Type *Elem = resolveType(OS->getElement());
@@ -1134,6 +1151,8 @@ Type *Checker::buildType(TypeSpec *TS){
   }
 
   case TypeSpec::TS_Specialize: {
+    if (TypeSpec *Element = dynArrayElement(TS)) // TArray<T>
+      return buildDynArray(Element);
     auto *SS = llvm::cast<SpecializeTypeSpec>(TS);
     TypeDecl *I = specializeType(SS->getName(), SS->getArgs());
     if (!I)

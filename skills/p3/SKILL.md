@@ -133,9 +133,10 @@ keep it as narrow as possible and say why in a comment.
 ## Do not
 
 - Do not write Delphi-only syntax (inline `var` with generics from Delphi's
-  RTL, `System.SysUtils` dotted units, `TArray<T>` helpers, `for ... in` over
-  RTL types you have not checked) without confirming p3 accepts it. Compile
-  and see.
+  RTL, `TArray.Sort` and other `TArray` helpers, `TList<T>` without
+  `specialize`, `for ... in` over RTL types you have not checked) without
+  confirming p3 accepts it. Compile and see. (`TArray<T>` as a type and
+  `System.SysUtils` for a unit p3 has are accepted.)
 - Do not `try ... finally Free; end` where `owned`/`autofree`/`defer` fits.
 - Do not assume a unit from the Delphi/FPC RTL exists: look in `rtl/` or the
   README sections (JSON, XML, TOML, YAML, INI, hashes, TLS, WebSockets,
