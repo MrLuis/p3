@@ -271,6 +271,10 @@ class Layout {
   /// The open if statements: the depth of Stack and Cont where each began
   /// (an else goes back to the Cont of its if).
   std::vector<std::pair<size_t, unsigned>> Ifs;
+  /// How deep Stack and Ifs get (the self-hosted p3's have a fixed size); a
+  /// compiler refuses far less.
+  static constexpr size_t MaxDepth = 8192;
+  bool TooDeep = false;
   bool InHeader = false;          ///< in the directives after a routine's header
   bool InInterface = false;       ///< in the interface part of a unit
   bool ElseCase = false;          ///< the last else is a case's
@@ -313,6 +317,10 @@ class Layout {
   bool topIs(Ctx K) const { return !Stack.empty() && Stack.back().K == K; }
 
   void push(Ctx K) {
+    if (Stack.size() >= MaxDepth) {
+      TooDeep = true;
+      return;
+    }
     Stack.push_back({K, Cont});
     Cont = 0;
   }
@@ -574,9 +582,11 @@ class Layout {
 public:
   Layout(const std::vector<Tok> &T, unsigned Ind) : T(T), Ind(Ind) {}
 
+  bool tooDeep() const { return TooDeep; }
+
   std::string run() {
     prepare();
-    for (size_t I = 0; I < T.size(); ++I) {
+    for (size_t I = 0; I < T.size() && !TooDeep; ++I) {
       const Tok &X = T[I];
       bool Comment = isComment(X);
       bool First = I == 0 || X.Newlines > 0;
@@ -780,8 +790,12 @@ public:
             (routineWord(I) || ((word(I, "class") || word(I, "generic")) &&
                                 routineWord(nextCode(I)))))
           InHeader = true;
-        if (Wd == "if")
-          Ifs.push_back({Stack.size(), Cont});
+        if (Wd == "if") {
+          if (Ifs.size() >= MaxDepth)
+            TooDeep = true;
+          else
+            Ifs.push_back({Stack.size(), Cont});
+        }
         if (Header) {
           push(Ctx::Routine);
         } else if (Wd == "begin") {
@@ -888,7 +902,13 @@ bool p3::formatSource(llvm::StringRef Src, const FormatOptions &Opts,
   std::string S = normalized(Src, CRLF);
   std::vector<Tok> Toks;
   scan(S, Toks);
-  std::string R = Layout(Toks, Opts.Indent ? Opts.Indent : 2).run();
+  Layout L(Toks, Opts.Indent ? Opts.Indent : 2);
+  std::string R = L.run();
+  if (L.tooDeep()) {
+    Err = "cannot format this file: its statements are nested too deeply (more "
+          "than 8192 levels); left as it is";
+    return false;
+  }
   if (signature(S) != signature(R)) {
     Err = "cannot format this file safely (an unterminated comment or string?); "
           "left as it is";

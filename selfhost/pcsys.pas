@@ -12,7 +12,7 @@ unit pcsys;
 interface
 
 type
-  TCharArray = array[0..$7FFFFFF] of char;
+  TCharArray = array[0..$7FFFFFFE] of char;
   PCharArray = ^TCharArray;
   TPCharArray = array[0..$FFFFFFF] of pchar;
   PPCharArray = ^TPCharArray;
