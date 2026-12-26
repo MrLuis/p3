@@ -4,7 +4,8 @@
   * a comment must not contain '{', '}', '(*' or '*)' (they would end it
     early; FPC's objfpc mode would nest them);
   * the identifiers integer, with, goto, label and result, and FPC's
-    objfpc reserved words and modifiers, are not used;
+    objfpc reserved words and modifiers, are not used (but result is the
+    function's value in an ensures clause);
   * a function without parameters does not use its own name in its body
     except as an assignment target ("f := ..."): FPC's objfpc mode reads
     the name as the result variable, p3 as a recursive call.
@@ -27,6 +28,7 @@ def lint(path):
     if parent == "selfhost" and path.endswith(".pas") and "{$H+}" not in text:
         errors.append("%s:1: no {$H+}: its strings would be cut at 255 characters" % path)
     line = 1
+    in_ensures = False                       # from ensures to its semicolon
     i, n = 0, len(text)
     def err(msg):
         errors.append("%s:%d: %s" % (path, line, msg))
@@ -58,10 +60,14 @@ def lint(path):
         elif c.isalpha() or c == "_":
             m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i:])
             word = m.group(0)
-            if word.lower() in BANNED:
+            if word.lower() == "ensures":
+                in_ensures = True
+            if word.lower() in BANNED and not (in_ensures and word.lower() == "result"):
                 err("'%s' is not allowed in the selfhost dialect" % word)
             i += len(word)
         else:
+            if c == ";":
+                in_ensures = False
             i += 1
     return errors
 
