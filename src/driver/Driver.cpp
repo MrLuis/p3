@@ -376,7 +376,7 @@ P3IHeader readInterfaceHeader(llvm::StringRef Path) {
   return H;
 }
 
-/// A unit's source by its name, as visitUnit looks for it.
+/// A unit's source by its name, as loadUnit looks for it.
 bool findUnitSourceNamed(llvm::StringRef Name, llvm::ArrayRef<std::string> Dirs,
                          std::string &Out) {
   return findUnitSource(Name, Dirs, Out) ||
@@ -713,12 +713,37 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
   return A;
 }
 
+/// The source of U, which may have been read from its .p3i.
+std::string unitSourcePath(const UnitDecl *U, SourceManager &SM) {
+  llvm::SmallString<256> Src(SM.getPresumedLoc(U->getLocation()).Filename);
+  if (llvm::sys::path::extension(Src) == ".p3i") {
+    llvm::sys::path::replace_extension(Src, "pas");
+    if (!llvm::sys::fs::exists(Src))
+      llvm::sys::path::replace_extension(Src, "pp");
+  }
+  return std::string(Src);
+}
+
+/// The units that the unit whose source is Src was compiled against (its
+/// .p3i says so), as their names and sources.
+std::vector<std::pair<std::string, std::string>>
+unitDependencies(llvm::StringRef Src, llvm::ArrayRef<std::string> Dirs) {
+  llvm::SmallString<256> P3I(Src);
+  llvm::sys::path::replace_extension(P3I, "p3i");
+  std::vector<std::pair<std::string, std::string>> Out;
+  for (const auto &Dep : readInterfaceHeader(P3I).Deps) {
+    std::string Path;
+    if (findUnitSourceNamed(Dep.first, Dirs, Path))
+      Out.emplace_back(Dep.first, Path);
+  }
+  return Out;
+}
+
 /// -fincremental: compiles the units of a program, and those that their
 /// implementations use, with `p3 -c`, which leaves an object that is up to
-/// date alone. The objects of the latter go to Extra, to be linked too.
+/// date alone.
 bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
-                SourceManager &SM, std::vector<std::string> &Extra,
-                DiagnosticsEngine &Diags) {
+                SourceManager &SM, DiagnosticsEngine &Diags) {
   std::vector<std::string> Dirs{llvm::sys::path::parent_path(Opts.InputFile).str()};
   Dirs.insert(Dirs.end(), Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
   std::string Lib = findUnitLibrary();
@@ -739,25 +764,25 @@ bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
   };
   llvm::StringMap<unsigned> DepthOf; // (Units: dependencies first)
   for (UnitDecl *U : Units) {
-    llvm::SmallString<256> Src(SM.getPresumedLoc(U->getLocation()).Filename);
-    if (llvm::sys::path::extension(Src) == ".p3i") {
-      llvm::sys::path::replace_extension(Src, "pas");
-      if (!llvm::sys::fs::exists(Src))
-        llvm::sys::path::replace_extension(Src, "pp");
-    }
     unsigned Depth = 0;
     for (const Identifier &Dep : U->getInterfaceUses())
       if (auto It = DepthOf.find(Dep.Name); It != DepthOf.end())
         Depth = std::max(Depth, It->second + 1);
     DepthOf[U->getName().Name] = Depth;
-    Add(Src, Depth);
+    Add(unitSourcePath(U, SM), Depth);
   }
-  size_t FromUnits = Queue.size();
   std::string Self = selfExecutable();
   std::vector<std::string> Options = unitCompileOptions(Opts);
   // (generators write the same files for every unit: one at a time)
   size_t Together = Opts.Generators.empty() ? Queue.max_size() : 1;
-  for (int Pass = 0; Pass < 2; ++Pass) {
+  auto Fingerprints = [&] {
+    std::vector<std::string> F;
+    for (const std::string &Path : Queue)
+      F.push_back(unitFingerprint(Path));
+    return F;
+  };
+  for (size_t Pass = 0;; ++Pass) {
+    std::vector<std::string> Before = Fingerprints();
     for (unsigned L = 0; L < Levels; ++L) {
       std::vector<size_t> Units;
       for (size_t I = 0; I < Queue.size(); ++I)
@@ -791,26 +816,22 @@ bool buildUnits(const CompilerOptions &Opts, llvm::ArrayRef<UnitDecl *> Units,
         }
         From += Count;
       }
-      if (Pass > 0)
-        continue;
       // Units that only implementations use, each built after those found
       // before it.
-      for (size_t I : Units) {
-        llvm::SmallString<256> P3I(Queue[I]);
-        llvm::sys::path::replace_extension(P3I, "p3i");
-        for (const auto &Dep : readInterfaceHeader(P3I).Deps) {
-          std::string Path;
-          if (findUnitSourceNamed(Dep.first, Dirs, Path) && Add(Path, Levels)) {
-            llvm::SmallString<256> O(Path);
-            llvm::sys::path::replace_extension(O, "o");
-            Extra.push_back(std::string(O));
-          }
-        }
-      }
+      if (Pass == 0)
+        for (size_t I : Units)
+          for (const auto &Dep : unitDependencies(Queue[I], Dirs))
+            Add(Dep.second, Levels);
     }
-    // Units found in the implementations were compiled after those that use
-    // them: once more, so that what was stamped before them is current.
-    if (Queue.size() == FromUnits)
+    // A unit that an implementation uses may be compiled after the unit that
+    // uses it: again, until what was stamped before them is current.
+    bool Again = false;
+    for (size_t I = 0; I < Queue.size() && !Again; ++I)
+      for (const auto &Dep : unitDependencies(Queue[I], Dirs)) {
+        auto It = std::find(Queue.begin(), Queue.end(), Dep.second);
+        Again |= It != Queue.end() && Level[It - Queue.begin()] >= Level[I];
+      }
+    if (!Again || Fingerprints() == Before || Pass > Queue.size() + 1)
       break;
   }
   return true;
@@ -1031,9 +1052,7 @@ int Driver::runCompilation() {
     CompiletimeRestart = false;
     SafetyMarks.clear();
     UnitsDone.clear();
-    UnitsInProgress.clear();
     FailedUses.clear();
-    UnitsOrdered.clear();
     ExternalLibraries.clear();
     Diags.setSkipRepeatedWarnings(true);
     auto Again = loadSource(Opts.InputFile);
@@ -1471,7 +1490,7 @@ bool Driver::runPipeline(FileID FID) {
   ProgramDecl *Program = P.parseProgram();
   llvm::SmallVector<UnitDecl *, 4> Units;
   if (!Diags.hasErrors() || (Opts.AnalysisOnly && Opts.TolerantAnalysis))
-    loadUnits(Program->getUses(), Ctx, Directives, Units, "",
+    loadUnits(Program->getUses(), Ctx, Directives, Units, nullptr,
               Opts.SeparateUnits);
 
   if (Opts.Act == Action::EmitParseTree) { // the parser alone (S5)
@@ -1587,20 +1606,32 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.SeparateUnits = Opts.SeparateUnits;
 
   // Separately compiled units: their objects, next to their sources.
-  std::vector<std::string> UnitObjects, Extra;
+  std::vector<std::string> UnitObjects;
   if (Opts.Incremental && Opts.SeparateUnits && Opts.Act != Action::Check &&
-      !buildUnits(Opts, Units, SM, Extra, Diags))
+      !buildUnits(Opts, Units, SM, Diags))
     return false;
-  if (Opts.SeparateUnits)
+  if (Opts.SeparateUnits) {
+    // The program's units, and those that only implementations use (their
+    // initialization is called too).
+    std::vector<std::pair<std::string, std::string>> Sources;
+    std::set<std::string> Seen;
     for (UnitDecl *U : Units) {
-      llvm::SmallString<256> Obj(
-          SM.getPresumedLoc(U->getLocation()).Filename);
+      Sources.emplace_back(U->getName().Spelling.str(), unitSourcePath(U, SM));
+      Seen.insert(U->getName().Name.str());
+    }
+    std::vector<std::string> Dirs = unitSearchDirs();
+    for (size_t I = 0; I < Sources.size(); ++I)
+      for (auto &Dep : unitDependencies(Sources[I].second, Dirs))
+        if (Seen.insert(llvm::StringRef(Dep.first).lower()).second)
+          Sources.push_back(Dep);
+    for (const auto &[Name, Source] : Sources) {
+      llvm::SmallString<256> Obj(Source);
       llvm::sys::path::replace_extension(Obj, "o");
       // The library's units are compiled for the host only.
       if (!isHostTriple(Opts.TargetTriple) &&
           llvm::sys::path::parent_path(Obj) == findUnitLibrary()) {
         if (Opts.Act == Action::EmitExe) {
-          Diags.error("unit '" + U->getName().Spelling +
+          Diags.error("unit '" + Name +
                       "' of p3's library is compiled for the host only; build "
                       "for '" + Opts.TargetTriple + "' without -fseparate-units");
           return false;
@@ -1610,15 +1641,14 @@ bool Driver::runPipeline(FileID FID) {
       if (!llvm::sys::fs::exists(Obj)) {
         if (Opts.Act == Action::EmitExe) {
           Diags.error("cannot find '" + Obj + "', the object file of unit '" +
-                      U->getName().Spelling + "'; compile the unit with -c");
+                      Name + "'; compile the unit with -c");
           return false;
         }
         continue; // -c/-S/--emit-llvm: the object is only needed to link
       }
       UnitObjects.push_back(std::string(Obj));
     }
-
-  UnitObjects.insert(UnitObjects.end(), Extra.begin(), Extra.end());
+  }
 
   for (UnitDecl *U : Units) {
     collectExternalLibraries(U->getInterface());
@@ -1709,7 +1739,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   llvm::SmallVector<UnitDecl *, 4> Deps;
   // (an analysis reads the sources, which the editor's unsaved text stands in
   // for)
-  loadUnits(Uses, Ctx, Directives, Deps, Unit->getName().Name,
+  loadUnits(Uses, Ctx, Directives, Deps, Unit,
             !Opts.AnalysisOnly);
   setDataLayout();
   LangOpts.CompiletimeDeferred = Opts.AnalysisOnly;
@@ -1966,8 +1996,11 @@ void Driver::prepareParser(Parser &P, ASTContext &Ctx,
   // interfaces (an enumeration's values too).
   P.enableDeclared([this, &Ctx, &Directives](llvm::ArrayRef<Identifier> Uses,
                                              llvm::StringRef Self) {
-    llvm::SmallVector<UnitDecl *, 4> Loaded;
-    loadUnits(Uses, Ctx, Directives, Loaded, Self, Opts.SeparateUnits);
+    if (!Self.empty()) // (being parsed; a unit it uses may use it)
+      UnitsDone.try_emplace(Self, nullptr);
+    if (unitsAllowed(Uses))
+      for (const Identifier &U : Uses)
+        loadUnit(U, Ctx, Directives, Opts.SeparateUnits);
     std::vector<std::string> Names;
     for (const Identifier &U : Uses) {
       Names.push_back(U.Name.str());
@@ -1986,20 +2019,70 @@ void Driver::prepareParser(Parser &P, ASTContext &Ctx,
   });
 }
 
-/// Finds, parses and orders (dependencies first) the units named in Uses.
+bool Driver::unitsAllowed(llvm::ArrayRef<Identifier> Uses) {
+  if (Uses.empty() || LangOpts.Mode != LangMode::ISO)
+    return true;
+  Diags.error(Uses[0].Loc, "units are a Turbo/Free Pascal extension; use --mode=tp");
+  return false;
+}
+
 void Driver::loadUnits(llvm::ArrayRef<Identifier> Uses, ASTContext &Ctx,
                        CheckDirectives &Directives,
                        llvm::SmallVectorImpl<UnitDecl *> &Ordered,
-                       llvm::StringRef Self, bool InterfacesOnly) {
-  if (!Self.empty())
-    UnitsInProgress.insert(Self);
-  if (!Uses.empty() && LangOpts.Mode == LangMode::ISO) {
-    Diags.error(Uses[0].Loc, "units are a Turbo/Free Pascal extension; use --mode=tp");
+                       UnitDecl *Self, bool InterfacesOnly) {
+  if (!unitsAllowed(Uses))
     return;
+  if (Self)
+    UnitsDone[Self->getName().Name] = Self;
+  auto Circular = [&](const Identifier &U) {
+    Diags.error(U.Loc, "circular unit reference to '" + U.Spelling + "'",
+                {U.getRange()});
+  };
+  // Interfaces: true while the units that one uses are looked at.
+  llvm::DenseMap<UnitDecl *, bool> Interfaces;
+  std::function<void(UnitDecl *)> CheckInterface = [&](UnitDecl *U) {
+    Interfaces[U] = true;
+    for (const Identifier &Dep : U->getInterfaceUses())
+      if (UnitDecl *D = UnitsDone.lookup(Dep.Name)) {
+        if (auto It = Interfaces.find(D); It == Interfaces.end())
+          CheckInterface(D);
+        else if (It->second)
+          Circular(Dep);
+      }
+    Interfaces[U] = false;
+  };
+  llvm::DenseSet<UnitDecl *> Visited;
+  std::function<void(const Identifier &)> Visit;
+  auto VisitUses = [&](UnitDecl *U) {
+    Visited.insert(U);
+    if (!Interfaces.count(U))
+      CheckInterface(U);
+    for (const Identifier &Dep : U->getInterfaceUses())
+      Visit(Dep);
+    if (InterfacesOnly && U != Self)
+      return;
+    for (const Identifier &Dep : U->getImplementationUses())
+      if (Dep.Name == U->getName().Name)
+        Circular(Dep);
+      else
+        Visit(Dep);
+  };
+  Visit = [&](const Identifier &Name) {
+    loadUnit(Name, Ctx, Directives, InterfacesOnly);
+    UnitDecl *U = UnitsDone.lookup(Name.Name);
+    if (!U || Visited.count(U))
+      return;
+    VisitUses(U);
+    Ordered.push_back(U);
+  };
+  if (Self) {
+    for (const Identifier &U : Self->getInterfaceUses())
+      loadUnit(U, Ctx, Directives, InterfacesOnly);
+    VisitUses(Self);
+  } else {
+    for (const Identifier &U : Uses)
+      Visit(U);
   }
-  for (const Identifier &U : Uses)
-    visitUnit(U, Ctx, Directives, InterfacesOnly);
-  Ordered.assign(UnitsOrdered.begin(), UnitsOrdered.end());
 }
 
 std::vector<std::string> Driver::unitSearchDirs() const {
@@ -2009,18 +2092,14 @@ std::vector<std::string> Driver::unitSearchDirs() const {
   return Dirs;
 }
 
-void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
-                       CheckDirectives &Directives, bool InterfacesOnly) {
+void Driver::loadUnit(const Identifier &U, ASTContext &Ctx,
+                      CheckDirectives &Directives, bool InterfacesOnly) {
   // (a use that failed to load is not tried again when the units are
   // loaded once more, after an early load for declared(NAME))
   if (UnitsDone.count(U.Name) || FailedUses.count(U.Loc.getPointer()) ||
       Diags.shouldStop())
     return;
-  if (!UnitsInProgress.insert(U.Name).second) {
-    Diags.error(U.Loc, "circular unit reference to '" + U.Spelling + "'",
-                {U.getRange()});
-    return;
-  }
+  UnitsDone[U.Name] = nullptr;
   // Search the input's directory, -I directories, then the unit library.
   std::vector<std::string> Dirs = unitSearchDirs();
   std::string Found;
@@ -2035,7 +2114,7 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
       }
   }
   if (Found.empty()) {
-    UnitsInProgress.erase(U.Name);
+    UnitsDone.erase(U.Name);
     FailedUses.insert(U.Loc.getPointer());
     // objfpc: Exception and its kin are predeclared, so `uses sysutils`
     // works without the library.
@@ -2056,6 +2135,7 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
   }
   auto FIDOrErr = loadSource(Found);
   if (!FIDOrErr) {
+    UnitsDone.erase(U.Name);
     FailedUses.insert(U.Loc.getPointer());
     Diags.error(U.Loc, "cannot open unit file '" + llvm::Twine(Found) + "'");
     return;
@@ -2069,7 +2149,7 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
     Unit = P.parseUnit();
   }
   if (!Unit) {
-    UnitsInProgress.erase(U.Name);
+    UnitsDone.erase(U.Name);
     FailedUses.insert(U.Loc.getPointer());
     return;
   }
@@ -2080,14 +2160,9 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
                 "file '" + llvm::Twine(Found) + "' declares unit '" +
                     Unit->getName().Spelling + "', expected '" + U.Spelling +
                     "'");
-  for (const Identifier &Dep : Unit->getInterfaceUses())
-    visitUnit(Dep, Ctx, Directives, InterfacesOnly);
-  if (!InterfacesOnly)
-    for (const Identifier &Dep : Unit->getImplementationUses())
-      visitUnit(Dep, Ctx, Directives, InterfacesOnly);
-  UnitsInProgress.erase(U.Name);
   UnitsDone[U.Name] = Unit;
-  UnitsOrdered.push_back(Unit);
+  for (const Identifier &Dep : Unit->getInterfaceUses())
+    loadUnit(Dep, Ctx, Directives, InterfacesOnly);
 }
 
 void Driver::dumpTokens(FileID FID, llvm::raw_ostream &OS) {

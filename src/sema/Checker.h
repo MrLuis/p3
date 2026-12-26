@@ -60,6 +60,18 @@ class Checker : public StmtVisitor<Checker>,
   std::vector<std::unique_ptr<Scope>> UnitScopes;
   llvm::StringMap<Scope *> UnitInterfaces;
   Scope *CurUnitInterface = nullptr; ///< while checking an implementation
+  /// The units there are, by canonical name. The units an implementation uses
+  /// may use this unit in their interfaces: then their interfaces are
+  /// declared first, and their implementations checked later.
+  struct UnitState {
+    UnitDecl *U = nullptr;
+    bool InterfaceOnly = false; ///< compiled separately (see checkUnit)
+    Scope *Impl = nullptr;      ///< null: the interface is not declared yet
+    bool Done = false;          ///< the implementation is checked too
+  };
+  llvm::StringMap<UnitState> UnitStates;
+  /// Generics of an implementation, declared with their unit's interface.
+  llvm::DenseSet<const RoutineDecl *> EarlyGenerics;
   RoutineDecl *CurRoutine = nullptr; ///< null in the program block
   /// The program or unit being checked (classes remember theirs: private
   /// members are visible in the same module).
@@ -126,6 +138,7 @@ class Checker : public StmtVisitor<Checker>,
     /// PendingInstances), -1 if none: an error in it notes that one's use
     /// too, so it leads back to the code outside the generics.
     int Parent = CheckingInstance;
+    const void *Module = nullptr;
   };
   /// The pending instance whose body is being checked, or -1.
   static inline int CheckingInstance = -1;
@@ -1771,7 +1784,11 @@ public:
 
   /// Checks unit U. InterfaceOnly: U was compiled separately (S11), so
   /// only its interface is declared, for the units and program using it.
-  void checkUnit(UnitDecl &U, bool InterfaceOnly = false);
+  void checkUnit(UnitDecl &U);
+  /// Declares U's interface, after those it uses, unless it was declared.
+  /// Early: for another unit, before its implementation is checked.
+  void declareUnitInterface(UnitDecl &U, bool Early);
+  void addUnits(llvm::ArrayRef<UnitDecl *> Units, bool InterfaceOnly);
 
   void checkProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units,
                     bool SeparateUnits);

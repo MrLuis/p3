@@ -1173,16 +1173,13 @@ end;
 { --- Units (Driver::loadUnits) --- }
 
 var
-  units: TPtrList;      { of PDecl, dependencies first }
+  units: TPtrList;      { of PDecl, in the order in which they are initialized }
   unitsDone: TIntMap;   { name id -> PDecl }
-  inProgress: TIntMap;  { name id -> non-nil while being loaded }
+  inProgress: TIntMap;  { name id -> non-nil while being parsed }
   { uses that failed to load, by the location of the name: not tried again
     when the units are loaded once more, after an early load for
     declared(NAME) }
   failedUses: TIntMap;
-
-var
-  selfUnit: PName;      { the unit being compiled, if any: using it is circular }
 
 { optimization3 item 2: on AArch64 Linux, atomics use the library's
   __aarch64_* helpers, which run the LSE instructions where the CPU has
@@ -1714,7 +1711,7 @@ begin
   ifLowerStr := r;
 end;
 
-{ A unit's source by its name, as visitUnit looks for it. }
+{ A unit's source by its name, as loadUnit looks for it. }
 function ifFindUnitSourceNamed(const name: string; const dirs: TPtrList;
                                var found: string): boolean;
 begin
@@ -2171,7 +2168,9 @@ begin
     loadSource := smLoadFile(path, fid);
 end;
 
-procedure visitUnit(const u: TIdent; interfacesOnly: boolean);
+{ Finds and parses unit u and those its interface uses, once each: early for
+  declared(NAME) in $IF, or for loadUnits. }
+procedure loadUnit(const u: TIdent; interfacesOnly: boolean);
 var
   dirs: TPtrList;
   found, path, base, ext, e: string;
@@ -2179,14 +2178,8 @@ var
   unitDecl: PDecl;
 begin
   if mapHas(unitsDone, u.name^.id) or (mapGet(failedUses, u.loc) <> nil) or
-     diagShouldStop then
+     (mapGet(inProgress, u.name^.id) <> nil) or diagShouldStop then
     exit;
-  if (mapGet(inProgress, u.name^.id) <> nil) or (u.name = selfUnit) then
-  begin
-    diagErrorR(u.loc, 'circular unit reference to ''' + nameStr(u.spelling) + '''',
-               identRange(u));
-    exit;
-  end;
   mapPut(inProgress, u.name^.id, u.name);
   { the input's directory, -I directories, then the unit library }
   listInit(dirs);
@@ -2233,6 +2226,7 @@ begin
   end;
   if not loadSource(found, fid) then
   begin
+    mapPut(inProgress, u.name^.id, nil);
     mapPut(failedUses, u.loc, u.name);
     diagError(u.loc, 'cannot open unit file ''' + found + '''');
     exit;
@@ -2250,29 +2244,117 @@ begin
     diagError(unitDecl^.ident.loc, 'file ''' + found + ''' declares unit ''' +
               nameStr(unitDecl^.ident.spelling) + ''', expected ''' +
               nameStr(u.spelling) + '''');
-  for i := 0 to unitDecl^.ifaceUses.count - 1 do
-    visitUnit(PIdent(listGet(unitDecl^.ifaceUses, i))^, interfacesOnly);
-  if not interfacesOnly then
-    for i := 0 to unitDecl^.implUses.count - 1 do
-      visitUnit(PIdent(listGet(unitDecl^.implUses, i))^, interfacesOnly);
   mapPut(inProgress, u.name^.id, nil);
   mapPut(unitsDone, u.name^.id, unitDecl);
-  listAdd(units, unitDecl);
+  for i := 0 to unitDecl^.ifaceUses.count - 1 do
+    loadUnit(PIdent(listGet(unitDecl^.ifaceUses, i))^, interfacesOnly);
 end;
 
-{ Finds, parses and orders (dependencies first) the units in usesList. }
-procedure loadUnits(const usesList: TPtrList; interfacesOnly: boolean);
-var
-  i: longint;
+function unitsAllowed(const usesList: TPtrList): boolean;
 begin
+  unitsAllowed := true;
   if (usesList.count > 0) and (mode = lmISO) then
   begin
     diagError(PIdent(listGet(usesList, 0))^.loc,
               'units are a Turbo/Free Pascal extension; use --mode=tp');
-    exit;
+    unitsAllowed := false;
   end;
-  for i := 0 to usesList.count - 1 do
-    visitUnit(PIdent(listGet(usesList, i))^, interfacesOnly);
+end;
+
+{ The units that usesList names and those they use, in the order in which they
+  are initialized (dependencies first), in units. Interfaces may not use each
+  other in a circle; an implementation may use a unit whose interface uses
+  this one. selfUnit: the unit being compiled, if any (not in units).
+  interfacesOnly: not the units that only implementations use. }
+procedure loadUnits(const usesList: TPtrList; selfUnit: PDecl; interfacesOnly: boolean);
+var
+  seen, open, visited: TIntMap; { name id -> the unit }
+  i: longint;
+
+  procedure circular(u: PIdent);
+  begin
+    diagErrorR(u^.loc, 'circular unit reference to ''' + nameStr(u^.spelling) + '''',
+               identRange(u^));
+  end;
+
+  { open: the units whose interface's uses are being looked at }
+  procedure checkInterface(u: PDecl);
+  var
+    k: longint;
+    dep: PIdent;
+    d: PDecl;
+  begin
+    mapPut(seen, u^.ident.name^.id, u);
+    mapPut(open, u^.ident.name^.id, u);
+    for k := 0 to u^.ifaceUses.count - 1 do
+    begin
+      dep := PIdent(listGet(u^.ifaceUses, k));
+      d := PDecl(mapGet(unitsDone, dep^.name^.id));
+      if d = nil then
+        continue;
+      if mapGet(seen, d^.ident.name^.id) = nil then
+        checkInterface(d)
+      else if mapGet(open, d^.ident.name^.id) <> nil then
+        circular(dep);
+    end;
+    mapPut(open, u^.ident.name^.id, nil);
+  end;
+
+  procedure visitUses(u: PDecl); forward;
+
+  procedure visit(const name: TIdent);
+  var
+    u: PDecl;
+  begin
+    loadUnit(name, interfacesOnly);
+    u := PDecl(mapGet(unitsDone, name.name^.id));
+    if u = nil then
+      exit;
+    if mapGet(visited, u^.ident.name^.id) <> nil then
+      exit;
+    visitUses(u);
+    listAdd(units, u);
+  end;
+
+  procedure visitUses(u: PDecl);
+  var
+    k: longint;
+    dep: PIdent;
+  begin
+    mapPut(visited, u^.ident.name^.id, u);
+    if mapGet(seen, u^.ident.name^.id) = nil then
+      checkInterface(u);
+    for k := 0 to u^.ifaceUses.count - 1 do
+      visit(PIdent(listGet(u^.ifaceUses, k))^);
+    if interfacesOnly and (u <> selfUnit) then
+      exit;
+    for k := 0 to u^.implUses.count - 1 do
+    begin
+      dep := PIdent(listGet(u^.implUses, k));
+      if dep^.name = u^.ident.name then
+        circular(dep)
+      else
+        visit(dep^);
+    end;
+  end;
+
+begin
+  if not unitsAllowed(usesList) then
+    exit;
+  listInit(units);
+  mapInit(seen);
+  mapInit(open);
+  mapInit(visited);
+  if selfUnit <> nil then
+  begin
+    mapPut(unitsDone, selfUnit^.ident.name^.id, selfUnit);
+    for i := 0 to selfUnit^.ifaceUses.count - 1 do
+      loadUnit(PIdent(listGet(selfUnit^.ifaceUses, i))^, interfacesOnly);
+    visitUses(selfUnit);
+  end
+  else
+    for i := 0 to usesList.count - 1 do
+      visit(PIdent(listGet(usesList, i))^);
 end;
 
 { declared(NAME) after a uses clause: the units' names and those of their
@@ -2284,9 +2366,12 @@ var
   u: PIdent;
   unitDecl, d: PDecl;
 begin
-  if selfName <> nil then
-    mapPut(inProgress, selfName^.id, selfName);
-  loadUnits(usesList, separateUnits);
+  if selfName <> nil then { (being parsed; a unit it uses may use it) }
+    if not mapHas(unitsDone, selfName^.id) then
+      mapPut(inProgress, selfName^.id, selfName);
+  if unitsAllowed(usesList) then
+    for i := 0 to usesList.count - 1 do
+      loadUnit(PIdent(listGet(usesList, i))^, separateUnits);
   for i := 0 to usesList.count - 1 do
   begin
     u := PIdent(listGet(usesList, i));
@@ -2496,27 +2581,80 @@ begin
   ifQueued := false;
 end;
 
+{ The source of unit u, which may have been read from its .p3i. }
+function unitSourcePath(u: PDecl): string;
+var
+  src: string;
+  f, line, col: longint;
+begin
+  smPresumed(u^.loc, f, line, col);
+  src := smFileName(f);
+  if copy(src, length(src) - 3, 4) = '.p3i' then
+  begin
+    src := replaceExt(src, '.pas');
+    if not sysFileExists(src) then
+      src := replaceExt(src, '.pp');
+  end;
+  unitSourcePath := src;
+end;
+
+{ The directories of the program's units: its own, -I, the unit library. }
+procedure unitSearchDirs(var dirs: TPtrList);
+var
+  i: longint;
+begin
+  listInit(dirs);
+  listAdd(dirs, intern(pathDirName(inputFile)));
+  for i := 0 to includeDirs.count - 1 do
+    listAdd(dirs, listGet(includeDirs, i));
+  listAdd(dirs, intern(findUnitLibrary));
+end;
+
+{ The units that the unit whose source is src was compiled against (its .p3i
+  says so): a name, a source, a name... }
+procedure unitDependencies(const src: string; const dirs: TPtrList; var out_: TPtrList);
+var
+  h: TIfHeader;
+  j: longint;
+  path: string;
+begin
+  listInit(out_);
+  ifReadHeader(replaceExt(src, '.p3i'), h);
+  j := 0;
+  while j < h.deps.count do
+  begin
+    if ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, j))), dirs, path) then
+    begin
+      listAdd(out_, listGet(h.deps, j));
+      listAdd(out_, intern(path));
+    end;
+    j := j + 2;
+  end;
+  listFree(h.deps);
+  listFree(h.embeds);
+  listFree(h.effs);
+end;
+
 { -fincremental: compiles the units of the program, and those that their
   implementations use, with p3 -c, which leaves an object that is up to date
-  alone. The objects of the latter go to extra, to be linked too (Driver.cpp's
-  buildUnits). }
+  alone (Driver.cpp's buildUnits). }
 { (include/p3/Support/RunJobs.h, in the library p3LatePasses) }
 function p3RunJobs(args: pointer; count: longint): longint; cdecl;
   external name 'p3_run_jobs';
 
-function buildUnits(var extra: TPtrList): boolean;
+function buildUnits: boolean;
 var
-  queue, dirs, args, flat: TPtrList;
+  queue, dirs, args, flat, deps, before: TPtrList;
   { the units to build, and how deep each is: those of one depth do not use
     each other's interfaces, and are built at the same time. levelOf: queue's;
     depthNames, depths: the program's units' }
   levelOf, depthNames, depths, batch: TPtrList;
-  lib, src, obj, depPath: string;
-  i, j, k, d, f, line, col, pass, fromUnits, levels, level, from, count, together,
+  lib, src: string;
+  i, j, k, d, pass, levels, level, from, count, together,
     bad, at: longint;
   u: PDecl;
-  h: TIfHeader;
   argv: PPCharArray;
+  again, same: boolean;
 
   procedure add(const path: string; depth: longint);
   begin
@@ -2541,27 +2679,16 @@ var
 begin
   buildUnits := false;
   listInit(queue);
-  listInit(dirs);
   listInit(levelOf);
   listInit(depthNames);
   listInit(depths);
   levels := 0;
-  listAdd(dirs, intern(pathDirName(inputFile)));
-  for i := 0 to includeDirs.count - 1 do
-    listAdd(dirs, listGet(includeDirs, i));
+  unitSearchDirs(dirs);
   lib := findUnitLibrary;
-  listAdd(dirs, intern(lib));
   for i := 0 to units.count - 1 do { (dependencies first) }
   begin
     u := PDecl(listGet(units, i));
-    smPresumed(u^.loc, f, line, col);
-    src := smFileName(f);
-    if copy(src, length(src) - 3, 4) = '.p3i' then
-    begin
-      src := replaceExt(src, '.pas');
-      if not sysFileExists(src) then
-        src := replaceExt(src, '.pp');
-    end;
+    src := unitSourcePath(u);
     d := 0;
     for j := 0 to u^.ifaceUses.count - 1 do
       for k := 0 to depthNames.count - 1 do
@@ -2573,14 +2700,16 @@ begin
     if (pathDirName(src) <> lib) and not ifQueued(queue, src) then
       add(src, d);
   end;
-  fromUnits := queue.count;
   { (generators write the same files for every unit: one at a time) }
   if generators.count > 0 then
     together := 1
   else
     together := $7FFFFFFF;
-  for pass := 0 to 1 do
-  begin
+  pass := 0;
+  repeat
+    listInit(before);
+    for i := 0 to queue.count - 1 do
+      listAdd(before, intern(ifUnitFingerprint(nameStr(PName(listGet(queue, i))))));
     level := 0;
     while level < levels do
     begin
@@ -2634,52 +2763,101 @@ begin
       if pass = 0 then
         for i := 0 to batch.count - 1 do
         begin
-          obj := replaceExt(nameStr(PName(listGet(batch, i))), '.o');
-          ifReadHeader(replaceExt(obj, '.p3i'), h);
-          j := 0;
-          while j < h.deps.count do
+          unitDependencies(nameStr(PName(listGet(batch, i))), dirs, deps);
+          j := 1;
+          while j < deps.count do
           begin
-            if ifFindUnitSourceNamed(nameStr(PName(listGet(h.deps, j))), dirs, depPath) and
-               (pathDirName(depPath) <> lib) and not ifQueued(queue, depPath) then
-            begin
-              add(depPath, levels);
-              listAdd(extra, intern(replaceExt(depPath, '.o')));
-            end;
+            src := nameStr(PName(listGet(deps, j)));
+            if (pathDirName(src) <> lib) and not ifQueued(queue, src) then
+              add(src, levels);
             j := j + 2;
           end;
-          listFree(h.deps);
-          listFree(h.embeds);
-          listFree(h.effs);
+          listFree(deps);
         end;
       listFree(batch);
       level := level + 1;
     end;
-    { units found in the implementations were compiled after those that use
-      them: once more, so that what was stamped before them is current }
-    if queue.count = fromUnits then
-      break;
-  end;
+    { a unit that an implementation uses may be compiled after the unit that
+      uses it: again, until what was stamped before them is current }
+    again := false;
+    for i := 0 to queue.count - 1 do
+      if not again then
+      begin
+        unitDependencies(nameStr(PName(listGet(queue, i))), dirs, deps);
+        j := 1;
+        while j < deps.count do
+        begin
+          for k := 0 to queue.count - 1 do
+            if (listGet(queue, k) = listGet(deps, j)) and
+               (numberAt(levelOf, k) >= numberAt(levelOf, i)) then
+              again := true;
+          j := j + 2;
+        end;
+        listFree(deps);
+      end;
+    same := before.count = queue.count;
+    if same then
+      for i := 0 to queue.count - 1 do
+        if intern(ifUnitFingerprint(nameStr(PName(listGet(queue, i))))) <>
+           PName(listGet(before, i)) then
+          same := false;
+    listFree(before);
+    pass := pass + 1;
+  until not again or same or (pass > queue.count + 2);
   buildUnits := true;
 end;
 
+{ The program's units, and those that only implementations use (their
+  initialization is called too). }
 function findUnitObjects(var objects: TPtrList; required: boolean): boolean;
 var
-  i, f, line, col: longint;
+  i, j: longint;
   u: PDecl;
-  obj: string;
+  obj, name: string;
+  sources, seen, dirs, deps: TPtrList;
 begin
   findUnitObjects := false;
+  listInit(sources); { a name, a source, a name... }
+  listInit(seen);
   for i := 0 to units.count - 1 do
   begin
     u := PDecl(listGet(units, i));
-    smPresumed(u^.loc, f, line, col);
-    obj := objectPath(smFileName(f));
+    listAdd(sources, u^.ident.spelling);
+    listAdd(sources, intern(unitSourcePath(u)));
+    listAdd(seen, u^.ident.name);
+  end;
+  unitSearchDirs(dirs);
+  i := 0;
+  while i < sources.count do
+  begin
+    unitDependencies(nameStr(PName(listGet(sources, i + 1))), dirs, deps);
+    j := 0;
+    while j < deps.count do
+    begin
+      name := lowerStr(nameStr(PName(listGet(deps, j))));
+      if not ifQueued(seen, name) then
+      begin
+        listAdd(seen, intern(name));
+        listAdd(sources, listGet(deps, j));
+        listAdd(sources, listGet(deps, j + 1));
+      end;
+      j := j + 2;
+    end;
+    listFree(deps);
+    i := i + 2;
+  end;
+  i := 0;
+  while i < sources.count do
+  begin
+    name := nameStr(PName(listGet(sources, i)));
+    obj := objectPath(nameStr(PName(listGet(sources, i + 1))));
+    i := i + 2;
     { the library's units are compiled for the host only }
     if not isHostTriple(targetTriple) and (pathDirName(obj) = findUnitLibrary) then
     begin
       if required then
       begin
-        diagError(noLoc, 'unit ''' + nameStr(u^.ident.spelling) +
+        diagError(noLoc, 'unit ''' + name +
                          ''' of p3''s library is compiled for the host only; build for ''' +
                          targetTriple + ''' without -fseparate-units');
         exit;
@@ -2691,7 +2869,7 @@ begin
       if required then
       begin
         diagError(noLoc, 'cannot find ''' + obj + ''', the object file of unit ''' +
-                         nameStr(u^.ident.spelling) + '''; compile the unit with -c');
+                         name + '''; compile the unit with -c');
         exit;
       end;
       continue;
@@ -2842,9 +3020,8 @@ begin
     listAdd(uses_, listGet(u^.ifaceUses, i));
   for i := 0 to u^.implUses.count - 1 do
     listAdd(uses_, listGet(u^.implUses, i));
-  selfUnit := u^.ident.name;
   { an analysis reads the sources, which the unsaved text stands in for }
-  loadUnits(uses_, not lspAnalyze);
+  loadUnits(uses_, u, not lspAnalyze);
   if not diagHasErrors and not lspAnalyze then
   begin
     if not computeCompiletime(u, fid, true) then
@@ -2855,7 +3032,7 @@ begin
     for i := 0 to u^.implUses.count - 1 do
       listAdd(uses_, listGet(u^.implUses, i));
     if units.count = 0 then
-      loadUnits(uses_, not lspAnalyze);
+      loadUnits(uses_, u, not lspAnalyze);
   end;
   if lspAnalyze then
   begin
@@ -2985,7 +3162,7 @@ var
   kind: TOutputKind;
   modLayout: string;
   isUnit: boolean;
-  unitObjects, extraObjects, extLibs, encoded: TPtrList;
+  unitObjects, extLibs, encoded: TPtrList;
   analysisDirs: TPtrList;
   i: longint;
 
@@ -3132,7 +3309,6 @@ begin
   mapInit(unitsDone);
   mapInit(inProgress);
   mapInit(failedUses);
-  selfUnit := nil;
   initTypes;
   isUnit := false;
   if action <> actTokens then
@@ -3181,7 +3357,7 @@ begin
     actParseTree:
       begin
         if not diagHasErrors then
-          loadUnits(prog^.progUses, separateUnits)
+          loadUnits(prog^.progUses, nil, separateUnits)
         else
           { the parser may have loaded the units already (declared(NAME), or a
             word such as 'iterator'): after errors the dump has none, as the
@@ -3200,7 +3376,7 @@ begin
       { --emit-ast and the code-generating actions: parse, load units and
         check (Sema is skipped after syntax errors) }
       if lspAnalyze or not diagHasErrors then
-        loadUnits(prog^.progUses, separateUnits);
+        loadUnits(prog^.progUses, nil, separateUnits);
       { (not for a dump: --emit-ast leaves them as calls) }
       semaCompiletimeDeferred := (action = actAST) or lspAnalyze;
       if not diagHasErrors and (action <> actAST) and not lspAnalyze then
@@ -3208,7 +3384,7 @@ begin
         if not computeCompiletime(prog, fid, action <> actParseTree) then
           leave(1);
         if (units.count = 0) and not diagHasErrors then
-          loadUnits(prog^.progUses, separateUnits);
+          loadUnits(prog^.progUses, nil, separateUnits);
       end;
       semaOK := false;
       if not diagHasErrors then
@@ -3251,13 +3427,10 @@ begin
         if not moduleLayout(targetTriple, modLayout) then
           leave(1);
         listInit(unitObjects);
-        listInit(extraObjects);
-        if incremental and separateUnits and not buildUnits(extraObjects) then
+        if incremental and separateUnits and not buildUnits then
           leave(1);
         if separateUnits and not findUnitObjects(unitObjects, action = actExe) then
           leave(1);
-        for i := 0 to extraObjects.count - 1 do
-          listAdd(unitObjects, listGet(extraObjects, i));
         listInit(extLibs);
         for i := 0 to units.count - 1 do
         begin

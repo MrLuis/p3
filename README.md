@@ -1536,6 +1536,25 @@ The pointer types of the simple types are declared too: `PByte`, `PWord`,
 `PSizeInt`, `PPtrUInt`, `PDouble`, `PSingle`, `PBoolean`, `PPointer`, `PWideChar`,
 `PPAnsiChar`, `PAnsiString`, `PShortString` and so on.
 
+### Units that use each other
+
+An implementation may use a unit whose interface uses this one, so two units can
+work together (as in Free Pascal and Delphi):
+
+```pascal
+unit shapes;                         unit drawing;
+interface                            interface
+type TShape = class ... end;         uses shapes;
+implementation                       procedure Draw(S: TShape);
+uses drawing;                        ...
+```
+
+Interfaces may not use each other in a circle: `circular unit reference to 'shapes'`.
+Units are initialized in Free Pascal's order: the units that a unit uses go before
+it, except those already begun. The same holds with `-fseparate-units`, where each
+unit initializes those it uses, and the program links the units that only
+implementations use too.
+
 ### Unit-qualified names
 
 A name from a used unit can be written with the unit in front of it,

@@ -857,7 +857,8 @@ type
                     PGenericTokens), parsed again for each specialization;
                     not checked or compiled itself (Sema: the scope it is
                     declared in, and the declaration with its body) }
-                  isGeneric: boolean; typeParams: TPtrList;
+                  { earlyGeneric (Sema): declared with its unit's interface }
+                  isGeneric, earlyGeneric: boolean; typeParams: TPtrList;
                   { its where clauses (of PConstraint) }
                   constraints: TPtrList;
                   genericTokens, genericScope: pointer; genericDef: PDecl;
@@ -988,7 +989,11 @@ type
       dkLabel: (labelOwner: PDecl; labelTarget: PNode; labelSequence: pointer;
                 labelTopLevel, labelNonLocal: boolean; labelIndex: longint);
       dkProgram: (progParams: TPtrList; progUses: TPtrList; progBlock: PBlock);
-      dkUnit: (ifaceUses, implUses: TPtrList; iface, impl: PBlock);
+      { unitImplScope (Sema): nil until the unit's interface is declared;
+        unitInterfaceOnly: it was compiled separately; unitDone: its
+        implementation is checked }
+      dkUnit: (ifaceUses, implUses: TPtrList; iface, impl: PBlock;
+               unitImplScope: pointer; unitInterfaceOnly, unitDone: boolean);
       { property (objfpc): the accessors' names and declarations (Sema) }
       { an array property's index parameters (passed to the accessors
         first), index N (passed next), default V and nodefault (no effect),

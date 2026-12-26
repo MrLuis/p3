@@ -90,6 +90,7 @@ public:
   void setRoutineBoundary() { RoutineBoundary = true; }
   void addImport(const Scope *S) { Imports.push_back(S); }
   void setUnitName(llvm::StringRef N) { UnitName = N; }
+  llvm::StringRef getUnitName() const { return UnitName; }
 
   /// Names declared directly in this scope (not imports).
   Decl *lookupOwn(llvm::StringRef Name) const {

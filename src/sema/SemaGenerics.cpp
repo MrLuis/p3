@@ -499,7 +499,7 @@ RoutineDecl *Checker::instantiateMethod(const Identifier &Name, RoutineDecl *G,
   CurRoutine = SavedRoutine;
   NestPrefix = SavedPrefix;
   Used.insert(I);
-  PendingInstances.push_back({I, InstScope, Name.Loc});
+  PendingInstances.push_back({I, InstScope, Name.Loc, CheckingInstance, CurModule});
   ModuleInstances.push_back(I);
   return I;
 }
@@ -730,7 +730,7 @@ TypeDecl *Checker::specializeTypeFor(const Identifier &Name, TypeDecl *G,
   DeferredBodies = SavedDeferred;
   Used.insert(I);
   for (RoutineDecl *R : Bodies)
-    PendingInstances.push_back({R, InstScope, Name.Loc});
+    PendingInstances.push_back({R, InstScope, Name.Loc, CheckingInstance, CurModule});
   // The type and its methods' implementations are the module's.
   ModuleInstances.push_back(I);
   for (Decl *M : Methods)
@@ -851,7 +851,7 @@ RoutineDecl *Checker::instantiate(const Identifier &Name, RoutineDecl *G,
   CurRoutine = SavedRoutine;
   NestPrefix = SavedPrefix;
   Used.insert(I);
-  PendingInstances.push_back({I, InstScope, Name.Loc});
+  PendingInstances.push_back({I, InstScope, Name.Loc, CheckingInstance, CurModule});
   ModuleInstances.push_back(I);
   return I;
 }
@@ -1068,8 +1068,22 @@ RoutineDecl *Checker::inferFor(const Identifier &Name,
 /// Checks the bodies of the specializations made so far (and those they
 /// make), then adds the module's to its block.
 void Checker::checkInstances(Block &ModuleBlock){
+  std::vector<PendingInstance> Later;
   for (size_t K = 0; K < PendingInstances.size() && !Diags.shouldStop(); ++K) {
     PendingInstance P = PendingInstances[K];
+    // (of a unit whose implementation is checked later: with that)
+    const Scope *Home = P.S;
+    while (Home && Home->getUnitName().empty())
+      Home = Home->getParent();
+    if (Home)
+      if (auto It = UnitStates.find(Home->getUnitName());
+          It != UnitStates.end() && !It->second.Done) {
+        P.Parent = -1;
+        Later.push_back(P);
+        continue;
+      }
+    const void *SavedModule = CurModule;
+    CurModule = P.Module;
     Scope *SavedScope = Cur;
     Cur = P.S;
     unsigned Errors = Diags.getNumErrors();
@@ -1089,8 +1103,9 @@ void Checker::checkInstances(Block &ModuleBlock){
                      "' requested here");
     }
     Cur = SavedScope;
+    CurModule = SavedModule;
   }
-  PendingInstances.clear();
+  PendingInstances = std::move(Later);
   if (ModuleInstances.empty())
     return;
   llvm::SmallVector<Decl *, 16> All(ModuleBlock.getDecls().begin(),
@@ -1102,6 +1117,8 @@ void Checker::checkInstances(Block &ModuleBlock){
 
 
 void Checker::declareRoutine(RoutineDecl *R){
+  if (EarlyGenerics.count(R))
+    return;
   if (R->isLambda()) // completed where it is used (completeLambda)
     return;
   if (R->isSpawnBlock()) // completed where it is spawned (visitSpawnExpr)

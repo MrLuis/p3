@@ -1337,10 +1337,9 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
     if (Param.Name != "input" && Param.Name != "output")
       ParamIndex.try_emplace(Param.Name, ParamIndex.size() + 1);
   if (Separate) {
-    // Separately compiled units initialize themselves, in uses order.
-    for (UnitDecl *U : Units)
-      B.CreateCall(M.getOrInsertFunction(
-          initName(*U), llvm::FunctionType::get(B.getVoidTy(), false)));
+    // Separately compiled units initialize themselves, and first those that
+    // they use.
+    callUnitInits(P.getUses(), Units);
   } else {
     // Units: their files, then their initialization parts, in uses order.
     for (UnitDecl *U : Units) {
@@ -1578,8 +1577,21 @@ void CodeGenModule::emitClassInits(llvm::ArrayRef<Decl *> Decls, llvm::ArrayRef<
 }
 
 
+/// Calls the initialization functions of the separately compiled units that
+/// Uses names (those in Units).
+void CodeGenModule::callUnitInits(llvm::ArrayRef<Identifier> Uses,
+                                  llvm::ArrayRef<UnitDecl *> Units){
+  for (const Identifier &Use : Uses)
+    for (UnitDecl *U : Units)
+      if (U->getName().Name == Use.Name)
+        B.CreateCall(M.getOrInsertFunction(
+            initName(*U), llvm::FunctionType::get(B.getVoidTy(), false)));
+}
+
+
 /// A unit compiled on its own: its variables and routines, and its
-/// initialization part as pas.<unit>$$init (files, then the statements).
+/// initialization part as pas.<unit>$$init: once, the units that it uses,
+/// then its files and its statements.
 void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   llvm::LLVMContext &C = M.getContext();
   llvm::Function *Init = llvm::Function::Create(
@@ -1632,6 +1644,20 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   B.SetCurrentDebugLocation(llvm::DebugLoc());
   B.SetInsertPoint(llvm::BasicBlock::Create(C, "entry", Init));
   setDebugLoc(U.getLocation());
+  // (external: mutable private state would keep the unit from being inlined,
+  // see linkUnitIR)
+  auto *Started = new llvm::GlobalVariable(
+      M, B.getInt8Ty(), false, llvm::GlobalValue::ExternalLinkage,
+      B.getInt8(0), "pas." + U.getName().Name + "$$started");
+  llvm::BasicBlock *First = newBlock("first"), *Again = newBlock("again");
+  B.CreateCondBr(B.CreateIsNull(B.CreateLoad(B.getInt8Ty(), Started)), First,
+                 Again);
+  B.SetInsertPoint(Again);
+  B.CreateRetVoid();
+  B.SetInsertPoint(First);
+  B.CreateStore(B.getInt8(1), Started);
+  callUnitInits(U.getInterfaceUses(), Deps);
+  callUnitInits(U.getImplementationUses(), Deps);
   initFileVars(U.getInterface()->getDecls(), nullptr);
   initFileVars(U.getImplementation()->getDecls(), nullptr);
   registerGlobalsFini(GlobalsFini);

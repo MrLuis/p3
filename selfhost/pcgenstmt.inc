@@ -11526,6 +11526,32 @@ begin
                      irFuncRef(fnOf(PDecl(listGet(dtors, i)))), '');
 end;
 
+{ Calls the initialization functions of the separately compiled units that
+  usesList names (those in units). }
+procedure callUnitInits(const usesList, units: TPtrList);
+var
+  i, k: longint;
+  u: PDecl;
+  initFn: PIRFunc;
+  noParams: TPtrList;
+  ignored: TV;
+begin
+  for i := 0 to usesList.count - 1 do
+    for k := 0 to units.count - 1 do
+    begin
+      u := PDecl(listGet(units, k));
+      if u^.ident.name <> PIdent(listGet(usesList, i))^.name then
+        continue;
+      initFn := irFindFunction(initName(u));
+      if initFn = nil then
+      begin
+        listInit(noParams);
+        initFn := irDeclareFunction(initName(u), irVoidT, noParams, '', '');
+      end;
+      ignored := call0(initFn, '');
+    end;
+end;
+
 { --- The program --- }
 
 procedure emitMainBody(prog: PDecl; const units: TPtrList; mainFn: PIRFunc);
@@ -11536,7 +11562,6 @@ var
   ignored, tp: TV;
   entry: PIRBlock;
   noParams, noDecls: TPtrList;
-  initFn: PIRFunc;
   needsPin: boolean;
   unitFinis: TPtrList;
   programFini: PIRFunc;
@@ -11585,21 +11610,9 @@ begin
     tp := irGlobal('__pas_tp_mode', 'external', irI32, irNull, false, false, true, 0);
     irStore(i32c(1), tp);
   end;
-  if separate then
-  begin
-    { separately compiled units initialize themselves, in uses order }
-    for i := 0 to units.count - 1 do
-    begin
-      u := PDecl(listGet(units, i));
-      initFn := irFindFunction(initName(u));
-      if initFn = nil then
-      begin
-        listInit(noParams);
-        initFn := irDeclareFunction(initName(u), irVoidT, noParams, '', '');
-      end;
-      ignored := call0(initFn, '');
-    end;
-  end
+  if separate then { separately compiled units initialize themselves, and first
+                     those that they use }
+    callUnitInits(prog^.progUses, units)
   else
   begin
     { units: their files, then their initialization parts, in uses order }
@@ -11818,7 +11831,8 @@ var
   d: PDecl;
   noParams: TPtrList;
   initFn, globalsFini: PIRFunc;
-  entry: PIRBlock;
+  entry, first, again: PIRBlock;
+  started: TV;
 begin
   separate := true;
   optZeroInit := zeroInit;
@@ -11870,6 +11884,20 @@ begin
   entry := irNewBlock('entry');
   irSetInsertPoint(entry);
   setDebugLoc(u^.loc);
+  { once; and first the units that it uses (external: mutable private state
+    would keep the unit from being inlined) }
+  started := irGlobal('pas.' + nm(u^.ident.name) + '$$started', '', irI8,
+                      irConstInt(irI8, 0), false, false, false, 0);
+  first := irNewBlock('first');
+  again := irNewBlock('again');
+  irCondBr(irICmp('eq', irLoad(irI8, started, ''), irConstInt(irI8, 0), ''), first, again,
+           false);
+  irSetInsertPoint(again);
+  irRetVoid;
+  irSetInsertPoint(first);
+  irStore(irConstInt(irI8, 1), started);
+  callUnitInits(u^.ifaceUses, deps);
+  callUnitInits(u^.implUses, deps);
   initFileVars(u^.iface^.decls, false);
   initFileVars(u^.impl^.decls, false);
   registerGlobalsFini(globalsFini);
