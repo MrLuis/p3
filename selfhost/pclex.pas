@@ -543,6 +543,7 @@ begin
 end;
 
 function tokenEnd(const t: TToken): TLoc;
+  requires (t.len >= 0) and (t.loc <= 2147483647 - t.len);
 begin
   tokenEnd := t.loc + t.len;
 end;
@@ -1707,9 +1708,12 @@ begin
   v := 0;
   for i := 1 to length(s) do
   begin
+    invariant (v >= 0) and (v <= 32);
     if (s[i] < '0') or (s[i] > '9') then
       exit;
     v := v * 10 + (ord(s[i]) - ord('0'));
+    if v > 32 then { (more digits make it larger still) }
+      exit;
   end;
   if (v = 1) or (v = 2) or (v = 4) or (v = 8) or (v = 16) or (v = 32) then
     packValue := longint(v);
@@ -3068,6 +3072,7 @@ end;
 { --- Main entry point --- }
 
 function hexDigit(v: longint): char;
+  requires (v >= 0) and (v <= 15);
 begin
   if v < 10 then
     hexDigit := chr(ord('0') + v)

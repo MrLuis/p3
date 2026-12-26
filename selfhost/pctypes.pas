@@ -626,12 +626,15 @@ begin
 end;
 
 function bitLength(v: int64): longint;
+  ensures (result >= 0) and (result <= 64);
 var
   n: longint;
 begin
   n := 0;
-  while v <> 0 do
+  while (v <> 0) and (n < 64) do
   begin
+    invariant (n >= 0) and (n <= 64);
+    decreases 64 - n;
     n := n + 1;
     v := v shr 1;
   end;

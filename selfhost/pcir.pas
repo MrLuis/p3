@@ -460,11 +460,11 @@ var
   { data layout }
   dlIntBits: array[0..15] of longint;
   dlIntAbi, dlIntPref: array[0..15] of int64;
-  dlNumInts: longint;
+  dlNumInts: 0..16;
   { the vector widths the layout gives an alignment, in bits }
   dlVecBits: array[0..15] of longint;
   dlVecAbi, dlVecPref: array[0..15] of int64;
-  dlNumVecs: longint;
+  dlNumVecs: 0..16;
   dlPtrSize, dlPtrAbi, dlPtrPref, dlF64Abi, dlF64Pref, dlAggPref: int64;
   modSource, modTriple, modLayout: string;
 
@@ -500,6 +500,7 @@ var
 { ===================================================================== }
 
 procedure setIntAlign(bits: longint; abi, pref: int64);
+  requires dlNumInts <= 15;
 var
   i: longint;
 begin
@@ -514,6 +515,8 @@ begin
   i := dlNumInts;
   while (i > 0) and (dlIntBits[i - 1] > bits) do
   begin
+    invariant (i >= 0) and (i <= dlNumInts);
+    decreases i;
     dlIntBits[i] := dlIntBits[i - 1];
     dlIntAbi[i] := dlIntAbi[i - 1];
     dlIntPref[i] := dlIntPref[i - 1];
@@ -531,7 +534,11 @@ var
 begin
   i := 0;
   while (i < dlNumVecs) and (dlVecBits[i] <> bits) do
+  begin
+    invariant (i >= 0) and (i <= dlNumVecs);
+    decreases dlNumVecs - i;
     i := i + 1;
+  end;
   if i > 15 then
     exit;
   dlVecBits[i] := bits;
@@ -663,6 +670,7 @@ begin
 end;
 
 function intAlign(bits: longint; pref: boolean): int64;
+  requires dlNumInts >= 1;
 var
   i: longint;
 begin
@@ -681,6 +689,8 @@ begin
 end;
 
 function alignTo(n, a: int64): int64;
+  requires (n >= 0) and (a >= 1) and (n <= 9223372036854775807 - a);
+  ensures (result >= n) and (result < n + a);
 begin
   alignTo := (n + a - 1) div a * a;
 end;
@@ -896,7 +906,15 @@ end;
 { Integers of up to 256 bits                                            }
 { ===================================================================== }
 
+{ Is every limb of l one of 32 bits? }
+function limbsOk(const l: TLimbs): boolean;
+begin
+  limbsOk := forall k in 0..7: (l[k] >= 0) and (l[k] <= limbMask);
+end;
+
 procedure limbsOfInt(v: int64; var l: TLimbs);
+  modifies nothing;
+  ensures limbsOk(l);
 var
   i: longint;
   fill: int64;
@@ -907,7 +925,10 @@ begin
   if v < 0 then
     fill := limbMask;
   for i := 2 to 7 do
+  begin
+    invariant forall k in 0..i - 1: (l[k] >= 0) and (l[k] <= limbMask);
     l[i] := fill;
+  end;
 end;
 
 { the low 64 bits as an int64 }
@@ -921,12 +942,35 @@ begin
 end;
 
 function limbBit(const l: TLimbs; i: longint): boolean;
+  modifies nothing;
+  requires (i >= 0) and (i <= 255);
 begin
   limbBit := ((l[i div 32] shr (i mod 32)) and 1) <> 0;
 end;
 
+{ x or y, and x with the bits not in mask set: a limb again (apart, so that
+  p3 verify looks at the bits of one operation at a time) }
+function limbOr(x, y: int64): int64;
+  modifies nothing;
+  requires (x >= 0) and (x <= limbMask) and (y >= 0) and (y <= limbMask);
+  ensures (result >= 0) and (result <= limbMask);
+begin
+  limbOr := x or y;
+end;
+
+function limbFill(x, mask: int64): int64;
+  modifies nothing;
+  requires (x >= 0) and (x <= limbMask) and (mask >= 0) and (mask <= limbMask);
+  ensures (result >= 0) and (result <= limbMask);
+begin
+  limbFill := (x and mask) or (limbMask - mask);
+end;
+
 { sign-extends from bit bits-1 }
 procedure normalize(var l: TLimbs; bits: longint);
+  modifies nothing;
+  requires limbsOk(l) and (bits >= 1);
+  ensures limbsOk(l);
 var
   i, limb, off: longint;
   neg: boolean;
@@ -941,19 +985,25 @@ begin
   begin
     mask := (int64(1) shl off) - 1;
     if neg then
-      l[limb] := (l[limb] and mask) or (limbMask - mask)
+      l[limb] := limbFill(l[limb], mask)
     else
       l[limb] := l[limb] and mask;
     limb := limb + 1;
   end;
   for i := limb to 7 do
+  begin
+    invariant limbsOk(l);
     if neg then
       l[i] := limbMask
     else
       l[i] := 0;
+  end;
 end;
 
 procedure zeroExtend(var l: TLimbs; bits: longint);
+  modifies nothing;
+  requires limbsOk(l) and (bits >= 0);
+  ensures limbsOk(l);
 var
   i, limb, off: longint;
 begin
@@ -967,10 +1017,16 @@ begin
     limb := limb + 1;
   end;
   for i := limb to 7 do
+  begin
+    invariant limbsOk(l);
     l[i] := 0;
+  end;
 end;
 
 procedure limbsAdd(const a, b: TLimbs; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a) and limbsOk(b);
+  ensures limbsOk(r);
 var
   i: longint;
   s, carry: int64;
@@ -978,6 +1034,8 @@ begin
   carry := 0;
   for i := 0 to 7 do
   begin
+    invariant (carry >= 0) and (carry <= 1);
+    invariant forall k in 0..i - 1: (r[k] >= 0) and (r[k] <= limbMask);
     s := a[i] + b[i] + carry;
     r[i] := s and limbMask;
     carry := s shr 32;
@@ -985,14 +1043,23 @@ begin
 end;
 
 procedure limbsNot(const a: TLimbs; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a);
+  ensures limbsOk(r);
 var
   i: longint;
 begin
   for i := 0 to 7 do
+  begin
+    invariant forall k in 0..i - 1: (r[k] >= 0) and (r[k] <= limbMask);
     r[i] := limbMask - a[i];
+  end;
 end;
 
 procedure limbsNeg(const a: TLimbs; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a);
+  ensures limbsOk(r);
 var
   one, t: TLimbs;
 begin
@@ -1002,6 +1069,9 @@ begin
 end;
 
 procedure limbsSub(const a, b: TLimbs; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a) and limbsOk(b);
+  ensures limbsOk(r);
 var
   nb: TLimbs;
 begin
@@ -1010,6 +1080,9 @@ begin
 end;
 
 procedure limbsMul(const a, b: TLimbs; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a) and limbsOk(b);
+  ensures limbsOk(r);
 var
   acc, da, db: array[0..15] of int64; { 16-bit digits }
   i, j: longint;
@@ -1017,48 +1090,73 @@ var
 begin
   for i := 0 to 7 do
   begin
+    invariant forall k in 0..2 * i - 1: (da[k] >= 0) and (da[k] <= 65535) and (db[k] >= 0) and (db[k] <= 65535);
     da[2 * i] := a[i] and 65535;
     da[2 * i + 1] := a[i] shr 16;
     db[2 * i] := b[i] and 65535;
     db[2 * i + 1] := b[i] shr 16;
   end;
   for i := 0 to 15 do
+  begin
+    invariant forall k in 0..i - 1: acc[k] = 0;
     acc[i] := 0;
+  end;
   for i := 0 to 15 do
   begin
+    invariant forall k in 0..15: (acc[k] >= 0) and (acc[k] <= 65535);
     carry := 0;
     for j := 0 to 15 - i do
     begin
+      invariant (carry >= 0) and (carry <= 65535);
+      invariant forall k in 0..15: (acc[k] >= 0) and (acc[k] <= 65535);
       carry := carry + acc[i + j] + da[i] * db[j];
       acc[i + j] := carry and 65535;
       carry := carry shr 16;
     end;
   end;
   for i := 0 to 7 do
+  begin
+    invariant forall k in 0..i - 1: (r[k] >= 0) and (r[k] <= limbMask);
     r[i] := acc[2 * i] or (acc[2 * i + 1] shl 16);
+  end;
 end;
 
 procedure limbsShl1(var t: TLimbs);
+  modifies nothing;
+  requires limbsOk(t);
+  ensures limbsOk(t);
 var
   j: longint;
 begin
   for j := 7 downto 1 do
+  begin
+    invariant limbsOk(t);
     t[j] := ((t[j] shl 1) and limbMask) or (t[j - 1] shr 31);
+  end;
   t[0] := (t[0] shl 1) and limbMask;
 end;
 
 procedure limbsShl(const a: TLimbs; n: longint; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a);
+  ensures limbsOk(r);
 var
   i: longint;
   t: TLimbs;
 begin
   t := a;
   for i := 1 to n do
+  begin
+    invariant limbsOk(t);
     limbsShl1(t);
+  end;
   r := t;
 end;
 
 procedure limbsLshr(const a: TLimbs; n: longint; var r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a);
+  ensures limbsOk(r);
 var
   i, j: longint;
   t: TLimbs;
@@ -1066,8 +1164,12 @@ begin
   t := a;
   for i := 1 to n do
   begin
+    invariant limbsOk(t);
     for j := 0 to 6 do
+    begin
+      invariant limbsOk(t);
       t[j] := (t[j] shr 1) or ((t[j + 1] and 1) shl 31);
+    end;
     t[7] := t[7] shr 1;
   end;
   r := t;
@@ -1084,6 +1186,7 @@ begin
 end;
 
 function limbsUCmp(const a, b: TLimbs): longint;
+  modifies nothing;
 var
   i: longint;
 begin
@@ -1117,20 +1220,26 @@ end;
 
 { unsigned division of 256-bit values; b <> 0 }
 procedure limbsUDivRem(const a, b: TLimbs; var q, r: TLimbs);
+  modifies nothing;
+  requires limbsOk(a) and limbsOk(b);
+  ensures limbsOk(q) and limbsOk(r);
 var
   i: longint;
+  t: TLimbs;
 begin
   limbsOfInt(0, q);
   limbsOfInt(0, r);
   for i := 255 downto 0 do
   begin
+    invariant limbsOk(q) and limbsOk(r);
     limbsShl1(r);
     if limbBit(a, i) then
-      r[0] := r[0] or 1;
+      r[0] := limbOr(r[0], 1);
     if limbsUCmp(r, b) >= 0 then
     begin
-      limbsSub(r, b, r);
-      q[i div 32] := q[i div 32] or (int64(1) shl (i mod 32));
+      limbsSub(r, b, t);
+      r := t;
+      q[i div 32] := limbOr(q[i div 32], int64(1) shl (i mod 32));
     end;
   end;
 end;
@@ -1167,16 +1276,31 @@ end;
 { Doubles as LLVM prints them                                           }
 { ===================================================================== }
 
+{ Is b a number in base 2^32 with room for one more digit? }
+function bigNumOk(const b: TBigNum): boolean;
+begin
+  bigNumOk := (b.n >= 0) and (b.n <= 127) and
+              (forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask));
+end;
+
 procedure bigSet(var b: TBigNum; v: int64);
+  ensures bigNumOk(b) and (b.n <= 2);
 begin
   b.d[0] := v and limbMask;
   b.d[1] := (v shr 32) and limbMask;
   b.n := 2;
   while (b.n > 0) and (b.d[b.n - 1] = 0) do
+  begin
+    invariant bigNumOk(b) and (b.n <= 2);
+    decreases b.n;
     b.n := b.n - 1;
+  end;
 end;
 
 procedure bigMulSmall(var b: TBigNum; m: int64);
+  requires bigNumOk(b) and (m >= 1) and (m <= 65535);
+  ensures (b.n >= 0) and (b.n <= 128);
+  ensures forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
 var
   i: longint;
   carry: int64;
@@ -1184,12 +1308,18 @@ begin
   carry := 0;
   for i := 0 to b.n - 1 do
   begin
+    invariant (carry >= 0) and (carry < m);
+    invariant forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
     carry := carry + b.d[i] * m;
     b.d[i] := carry and limbMask;
     carry := carry shr 32;
   end;
   while carry > 0 do
   begin
+    invariant (carry >= 0) and (carry <= limbMask) and (b.n >= 0) and (b.n <= 128);
+    invariant (carry > 0) implies (b.n <= 127);
+    invariant forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
+    decreases carry;
     b.d[b.n] := carry and limbMask;
     b.n := b.n + 1;
     carry := carry shr 32;
@@ -1197,6 +1327,11 @@ begin
 end;
 
 function bigDivSmall(var b: TBigNum; m: int64): int64;
+  requires (b.n >= 0) and (b.n <= 128) and (m >= 1) and (m <= 65535);
+  requires forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
+  ensures (result >= 0) and (result < m);
+  ensures (b.n >= 0) and (b.n <= 128);
+  ensures forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
 var
   i: longint;
   rem, x: int64;
@@ -1204,16 +1339,25 @@ begin
   rem := 0;
   for i := b.n - 1 downto 0 do
   begin
+    invariant (rem >= 0) and (rem < m);
+    invariant forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
     x := rem * limbBase + b.d[i];
     b.d[i] := x div m;
     rem := x mod m;
   end;
   while (b.n > 0) and (b.d[b.n - 1] = 0) do
+  begin
+    invariant (b.n >= 0) and (b.n <= 128);
+    invariant forall k in 0..b.n - 1: (b.d[k] >= 0) and (b.d[k] <= limbMask);
+    decreases b.n;
     b.n := b.n - 1;
+  end;
   bigDivSmall := rem;
 end;
 
 function bigActiveBits(const b: TBigNum): longint;
+  requires (b.n >= 0) and (b.n <= 128);
+  ensures (result >= 0) and (result <= 4096);
 var
   top: int64;
   bits: longint;
@@ -1222,8 +1366,10 @@ begin
     exit(0);
   top := b.d[b.n - 1];
   bits := 0;
-  while top > 0 do
+  while (top > 0) and (bits < 32) do
   begin
+    invariant (bits >= 0) and (bits <= 32);
+    decreases 32 - bits;
     bits := bits + 1;
     top := top shr 1;
   end;
@@ -1345,6 +1491,7 @@ begin
 end;
 
 function hexDigit(v: longint): char;
+  requires (v >= 0) and (v <= 15);
 begin
   if v < 10 then
     hexDigit := chr(ord('0') + v)

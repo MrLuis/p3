@@ -504,12 +504,17 @@ begin
 end;
 
 function sysLastPathSep(const path: string): longint;
+  ensures (result >= 0) and (result <= length(path));
 var
   i: longint;
 begin
   i := length(path);
   while (i > 0) and not sysIsPathSep(path[i]) do
+  begin
+    invariant (i >= 0) and (i <= length(path));
+    decreases i;
     i := i - 1;
+  end;
   sysLastPathSep := i;
 end;
 
