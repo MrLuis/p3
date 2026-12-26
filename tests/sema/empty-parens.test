@@ -1,0 +1,13 @@
+; Empty parentheses in a declaration are an empty parameter list in objfpc,
+; where a call may have them too; not in the other modes. An array property
+; and an operator still need parameters, and a definition the ones of its
+; heading.
+; RUN: not %p3 --mode=iso --check %S/Inputs/empty-parens-iso.pas 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: empty-parens-iso.pas:2:13: error: expected parameter name
+; RUN: not %p3 --mode=tp --check %S/Inputs/empty-parens-iso.pas 2>&1 | FileCheck --check-prefix=ISO %s
+; RUN: not %p3 --mode=objfpc --check %S/Inputs/empty-parens.pas 2>&1 | FileCheck %s
+; CHECK: empty-parens.pas:6:16: error: expected parameter name
+; RUN: sed -e '6d' %S/Inputs/empty-parens.pas > %t.pas
+; RUN: not %p3 --mode=objfpc --check %t.pas 2>&1 | FileCheck --check-prefix=REST %s
+; REST: :9:20: error: 'operator +' takes one or two parameters
+; REST: :12:11: error: heading of 'F' does not match its forward declaration

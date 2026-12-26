@@ -3559,6 +3559,9 @@ var
 
 begin
   lparen := consumeToken; { '(' or '[' }
+  { procedure P() is procedure P (objfpc, where a call may be P()) }
+  if (close = tkRParen) and (mode = lmObjFPC) and tryConsume(tkRParen) then
+    exit(true);
   repeat
     if tok.kind in [tkKwProcedure, tkKwFunction] then
     begin

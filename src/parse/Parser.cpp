@@ -3050,6 +3050,9 @@ TypeSpec *Parser::parseTypeHelper(SourceLocation Start, bool Record) {
 bool Parser::parseFormalParams(llvm::SmallVectorImpl<VarDecl *> &Params,
                                tok::TokenKind Close) {
   SourceLocation LParen = consumeToken(); // '(' or '['
+  // `procedure P();` is `procedure P;` (objfpc, where a call may be `P()`).
+  if (Close == tok::r_paren && LangOpts.ObjKeywords && tryConsume(tok::r_paren))
+    return true;
   do {
     if (Tok.isOneOf(tok::kw_procedure, tok::kw_function)) {
       // procedure p(params) / function f(params): T
