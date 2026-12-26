@@ -1651,6 +1651,7 @@ public:
                                   llvm::ArrayRef<Decl *> More,
                                   const llvm::Twine &Name);
   void registerGlobalsFini(llvm::Function *F);
+  llvm::Function *emitFinalization(UnitDecl &U);
 
   void emitCleanups();
 

@@ -941,18 +941,31 @@ UnitDecl *Parser::parseUnit() {
   bool InitNullSafe = nullSafe();
   bool InitNilPointers = nilPointers();
   if (Tok.isOneOf(tok::kw_begin, tok::kw_initialization)) {
+    bool Begin = Tok.is(tok::kw_begin);
     InitLoc = consumeToken();
-    parseStatementSequence(Init, tok::kw_end, InitLoc, "begin");
+    parseStatementSequence(Init, tok::kw_end, InitLoc,
+                           Begin ? "begin" : "initialization",
+                           tok::kw_finalization);
+    if (Begin && Tok.is(tok::kw_finalization)) {
+      Diags.error(Tok.getLocation(),
+                  "a unit with a 'finalization' part starts its statements "
+                  "with 'initialization', not 'begin'",
+                  {Tok.getRange()});
+      Diags.note(InitLoc, "'begin' is here");
+    }
   }
-  SourceLocation EndLoc = Tok.getEndLocation();
-  if (!expect(tok::kw_end, "at end of unit") || !expect(tok::period, "after 'end'"))
-    return nullptr;
-
+  SourceLocation InitEnd = Tok.getEndLocation();
   // The types the initialization statements specialized by the way.
   ImplDecls.append(HiddenTypeDecls.begin(), HiddenTypeDecls.end());
   HiddenTypeDecls.clear();
+  // Optional finalization part: a hidden procedure.
+  if (Tok.is(tok::kw_finalization))
+    ImplDecls.push_back(parseFinalization());
+  if (!expect(tok::kw_end, "at end of unit") || !expect(tok::period, "after 'end'"))
+    return nullptr;
+
   auto *Empty = Ctx.create<CompoundStmt>(SourceRange(InitLoc), llvm::ArrayRef<Stmt *>());
-  auto *Body = Ctx.create<CompoundStmt>(SourceRange(InitLoc, EndLoc),
+  auto *Body = Ctx.create<CompoundStmt>(SourceRange(InitLoc, InitEnd),
                                         Ctx.copyArray<Stmt *>(Init));
   auto *ImplBlock = Ctx.create<Block>(Ctx.copyArray<Decl *>(ImplDecls), Body);
   ImplBlock->setNullSafe(InitNullSafe);
@@ -965,6 +978,29 @@ UnitDecl *Parser::parseUnit() {
       Ctx.copyArray<Identifier>(ImplUses), ImplBlock);
   UD->setSplicePoints(ImplementationLoc, DeclsEnd);
   return UD;
+}
+
+/// The finalization part of a unit, up to its 'end'.
+RoutineDecl *Parser::parseFinalization() {
+  SourceLocation Loc = consumeToken();
+  llvm::StringRef N = Ctx.getStrings().intern("finalization");
+  size_t HiddenMark = HiddenTypeDecls.size();
+  bool NullSafe = nullSafe(), NilPointers = nilPointers();
+  llvm::SmallVector<Stmt *, 8> Stmts;
+  parseStatementSequence(Stmts, tok::kw_end, Loc, "finalization");
+  auto *Body = Ctx.create<CompoundStmt>(SourceRange(Loc, Tok.getEndLocation()),
+                                        Ctx.copyArray<Stmt *>(Stmts));
+  llvm::SmallVector<Decl *, 2> Decls(HiddenTypeDecls.begin() + HiddenMark,
+                                     HiddenTypeDecls.end());
+  HiddenTypeDecls.resize(HiddenMark);
+  auto *R = Ctx.create<RoutineDecl>(
+      Loc, Identifier{N, N, Loc}, /*IsFunction=*/false,
+      llvm::ArrayRef<VarDecl *>(), /*HasParamList=*/false, nullptr,
+      Ctx.create<Block>(Ctx.copyArray<Decl *>(Decls), Body), false);
+  R->getBody()->setNullSafe(NullSafe);
+  R->getBody()->setNilPointers(NilPointers);
+  R->setFinalization();
+  return R;
 }
 
 //===----------------------------------------------------------------------===//
@@ -5144,6 +5180,7 @@ Stmt *Parser::parseStatementImpl() {
   case tok::kw_until:
   case tok::kw_except:
   case tok::kw_finally:
+  case tok::kw_finalization:
   case tok::eof:
     return Ctx.create<EmptyStmt>(Tok.getLocation());
 
@@ -5922,7 +5959,8 @@ Stmt *Parser::parseRaiseStmt() {
   SourceLocation RaiseLoc = consumeToken();
   Expr *Object = nullptr, *Address = nullptr, *Frame = nullptr;
   if (!Tok.isOneOf(tok::semi, tok::kw_end, tok::kw_else, tok::kw_until,
-                   tok::kw_except, tok::kw_finally, tok::eof)) {
+                   tok::kw_except, tok::kw_finally,
+                   tok::kw_finalization, tok::eof)) {
     Object = parseExpression();
     if (Object && Tok.is(tok::identifier) && Tok.getIdentifier() == "at") {
       consumeToken();

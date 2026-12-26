@@ -157,10 +157,20 @@ int32_t __pas_tp_mode;
 int __pas_prog_argc;
 char **__pas_prog_argv;
 
+static void run_exit_fns(void);
+
+/* The end after an error, which was written: the units' finalization parts
+ * and the class destructors still run (as in Free Pascal). */
+static void exit_error(void) __attribute__((noreturn));
+static void exit_error(void) {
+  run_exit_fns();
+  exit(2);
+}
+
 void __pas_runtime_error(const char *msg) {
   fflush(stdout);
   fprintf(stderr, "Runtime error: %s\n", msg);
-  exit(2);
+  exit_error();
 }
 
 void __pas_runtime_error_at(const char *msg, const PasLoc *loc) {
@@ -170,7 +180,7 @@ void __pas_runtime_error_at(const char *msg, const PasLoc *loc) {
             loc->line, loc->column);
   else
     fprintf(stderr, "Runtime error: %s\n", msg);
-  exit(2);
+  exit_error();
 }
 
 static void file_error(const PasFile *f, const char *what) {
@@ -213,8 +223,8 @@ void __pas_init(int32_t argc, char **argv) {
                                 .buf = &__pas_std_buf_out};
 }
 
-/* Class destructors to run at exit (__pas_at_exit), last registered
- * first. */
+/* The units' finalization parts and the class destructors to run at exit
+ * (__pas_at_exit), last registered first. */
 struct PasExitFn {
   void (*fn)(void *);
   struct PasExitFn *next;
@@ -231,6 +241,20 @@ void __pas_at_exit(void (*fn)(void *)) {
   __pas_exit_fns = e;
 }
 
+extern _Thread_local PasExcFrame *__pas_exc_top;
+
+/* Each runs once: one that halts or fails goes on with the others. None
+ * raises into a handler of the code that ended the program. */
+static void run_exit_fns(void) {
+  __pas_exc_top = NULL;
+  while (__pas_exit_fns) {
+    struct PasExitFn *e = __pas_exit_fns;
+    __pas_exit_fns = e->next;
+    e->fn(NULL); /* a Pascal routine: its static link */
+    free(e);
+  }
+}
+
 extern int32_t __pas_heap_report_on; /* ({$heapstats report}, below) */
 extern int32_t __pas_heap_debug;
 extern int32_t __pas_hd_sites;
@@ -240,12 +264,7 @@ void __pas_hd_list_leaks(void);
 
 void __pas_fini(void) {
   IO_GUARD();
-  while (__pas_exit_fns) { /* (one may halt: each runs once) */
-    struct PasExitFn *e = __pas_exit_fns;
-    __pas_exit_fns = e->next;
-    e->fn(NULL); /* a Pascal routine: its static link */
-    free(e);
-  }
+  run_exit_fns();
   for (struct PasFile *f = __pas_all_files; f; f = f->next)
     if (f->fp && f->mode == MODE_GENERATE)
       fflush(f->fp);
@@ -2904,7 +2923,7 @@ void __pas_assert_failed(const char *msg, const char *where) {
   assert_text(text, sizeof text, msg, where);
   fflush(stdout);
   fprintf(stderr, "Runtime error: %s\n", text);
-  exit(2);
+  exit_error();
 }
 
 void __pas_raise_assert(const char *msg, const char *where) {

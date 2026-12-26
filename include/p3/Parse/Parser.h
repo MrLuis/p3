@@ -324,6 +324,7 @@ class Parser {
   /// (or Alt, if given: the body of a try statement ends at `except` or
   /// `finally`). OpenLoc/OpenWord name the construct for "to match this
   /// ..." notes.
+  RoutineDecl *parseFinalization();
   void parseStatementSequence(llvm::SmallVectorImpl<Stmt *> &Body,
                               tok::TokenKind Terminator,
                               SourceLocation OpenLoc, llvm::StringRef OpenWord,

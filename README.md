@@ -1555,6 +1555,24 @@ it, except those already begun. The same holds with `-fseparate-units`, where ea
 unit initializes those it uses, and the program links the units that only
 implementations use too.
 
+### `initialization` and `finalization`
+
+```pascal
+initialization
+  Log := TLog.Create('app.log');
+finalization
+  Log.Free;
+end.
+```
+
+The `finalization` part of a unit runs when the program ends, in the reverse
+order of initialization and before the unit's class destructors, also after
+`Halt`, an unhandled exception or a runtime error. A unit whose initialization
+did not reach its end is not finalized. One finalization part that fails does not
+keep the others from running. A unit may have either part alone; `begin` in place
+of `initialization` goes without a `finalization` part (as in Free Pascal), and a
+program has none.
+
 ### Unit-qualified names
 
 A name from a used unit can be written with the unit in front of it,

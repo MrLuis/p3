@@ -2360,6 +2360,7 @@ private:
   bool Closure = false, HeapFrame = false, MethodLambda = false;
   bool CopyFactory = false, Copied = false, CopyAll = false;
   bool SpawnBlock = false;
+  bool Finalization = false;
   bool RaceChecked = false; ///< a spawn block under {$modeswitch racechecks}
   TaskType *Async = nullptr;
   IteratorType *Iter = nullptr;
@@ -2557,6 +2558,9 @@ public:
   llvm::StringRef getMemberKey() const { return MemberKey; }
   void setMemberKey(llvm::StringRef K) { MemberKey = K; }
   bool isGenericMethod() const { return !MemberKey.empty(); }
+  /// The finalization part of a unit: a hidden procedure of that name.
+  bool isFinalization() const { return Finalization; }
+  void setFinalization() { Finalization = true; }
   /// The routine of a lambda (function(x) => e): hidden, nested in the
   /// routine the lambda is written in, with parameter and result types
   /// that Sema may take from where it is used (isLambdaDone once it has).

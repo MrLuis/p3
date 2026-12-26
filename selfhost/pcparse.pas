@@ -586,6 +586,13 @@ procedure rejectAutoFreeField; forward;
 function parseCompoundStmt: PNode; forward;
 procedure parseStatementSequence(var body: TPtrList; terminator: TTokenKind;
                                  openLoc: TLoc; const openWord: string); forward;
+procedure parseStatementSequenceAlt(var body: TPtrList;
+                                    terminator, alt: TTokenKind; openLoc: TLoc;
+                                    const openWord: string); forward;
+function newRoutine(loc: TLoc; const name: TIdent; isFunction: boolean;
+                    const params: TPtrList; hasParamList: boolean;
+                    resultSpec: PTypeSpec; body: PBlock;
+                    isForward: boolean): PDecl; forward;
 function parseExpression: PNode; forward;
 
 { attributes = ( "[" attribute ( "," attribute )* "]" )* .
@@ -922,12 +929,46 @@ begin
   end;
 end;
 
+{ The finalization part of a unit, up to its 'end'. }
+function parseFinalization: PDecl;
+var
+  loc: TLoc;
+  name: TIdent;
+  stmts, decls, none: TPtrList;
+  hiddenMark, i: longint;
+  nullSafe, nilPointers: boolean;
+  body: PNode;
+  r: PDecl;
+begin
+  loc := consumeToken;
+  name.name := intern('finalization');
+  name.spelling := name.name;
+  name.loc := loc;
+  hiddenMark := hiddenTypeDecls.count;
+  nullSafe := lx.nullSafe;
+  nilPointers := lx.nilPointers;
+  listInit(stmts);
+  parseStatementSequence(stmts, tkKwEnd, loc, 'finalization');
+  body := newNode(nkCompound, loc, tokenEnd(tok));
+  body^.stmts := stmts;
+  listInit(decls);
+  for i := hiddenMark to hiddenTypeDecls.count - 1 do
+    listAdd(decls, listGet(hiddenTypeDecls, i));
+  hiddenTypeDecls.count := hiddenMark;
+  listInit(none);
+  r := newRoutine(loc, name, false, none, false, nil, newBlock(decls, body), false);
+  r^.body^.nullSafe := nullSafe;
+  r^.body^.nilPointers := nilPointers;
+  r^.isFinalization := true;
+  parseFinalization := r;
+end;
+
 { unit = "unit" ident ";" "interface" [usesList] decls
          "implementation" [usesList] decls [("begin"|"initialization") stmts]
-         "end" "." . }
+         ["finalization" stmts] "end" "." . }
 function parseUnitHere: PDecl;
 var
-  initNullSafe, initNilPointers: boolean;
+  initNullSafe, initNilPointers, isBegin: boolean;
   unitLoc, initLoc, endLoc, implLoc, declsEndLoc: TLoc;
   name: TIdent;
   ifaceUses, implUses, ifaceDecls, implDecls, init, none: TPtrList;
@@ -983,18 +1024,31 @@ begin
   initNilPointers := lx.nilPointers;
   if tok.kind in [tkKwBegin, tkKwInitialization] then
   begin
+    isBegin := tok.kind = tkKwBegin;
     initLoc := consumeToken;
-    parseStatementSequence(init, tkKwEnd, initLoc, 'begin');
+    if isBegin then
+      parseStatementSequenceAlt(init, tkKwEnd, tkKwFinalization, initLoc, 'begin')
+    else
+      parseStatementSequenceAlt(init, tkKwEnd, tkKwFinalization, initLoc,
+                                'initialization');
+    if isBegin and (tok.kind = tkKwFinalization) then
+    begin
+      diagErrorR(tok.loc, 'a unit with a ''finalization'' part starts its statements ' +
+                 'with ''initialization'', not ''begin''', tokenRange(tok));
+      diagNote(initLoc, '''begin'' is here');
+    end;
   end;
   endLoc := tokenEnd(tok);
-  if not expect(tkKwEnd, 'at end of unit') or
-     not expect(tkPeriod, 'after ''end''') then
-    exit;
-
   { the types the initialization statements specialized by the way }
   for k := 0 to hiddenTypeDecls.count - 1 do
     listAdd(implDecls, listGet(hiddenTypeDecls, k));
   hiddenTypeDecls.count := 0;
+  { optional finalization part: a hidden procedure }
+  if tok.kind = tkKwFinalization then
+    listAdd(implDecls, parseFinalization);
+  if not expect(tkKwEnd, 'at end of unit') or
+     not expect(tkPeriod, 'after ''end''') then
+    exit;
   listInit(none);
   empty := newNode(nkCompound, initLoc, initLoc);
   empty^.stmts := none;
@@ -7104,7 +7158,8 @@ begin
     tkLParen: { not objfpc }
       diagError(tok.loc, 'expected statement');
     { the empty statement: nothing before a separator or terminator }
-    tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept, tkKwFinally, tkEof:
+    tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept, tkKwFinally, tkKwFinalization,
+    tkEof:
       exit(emptyStmt(tok.loc));
     tkKwGoto:
       begin
@@ -8306,7 +8361,7 @@ begin
   addr := nil;
   frame := nil;
   if not (tok.kind in [tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept,
-                       tkKwFinally, tkEof]) then
+                       tkKwFinally, tkKwFinalization, tkEof]) then
   begin
     obj := parseExpression;
     if (obj <> nil) and isIdentifierNamed('at') then

@@ -1297,12 +1297,14 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
   emitCleanups();
   // The global variables with Finalize operators, a function for each
   // unit's and one for the program's.
-  llvm::SmallVector<llvm::Function *, 8> UnitFinis;
+  llvm::SmallVector<llvm::Function *, 8> UnitFinis, Finalizations;
   if (!Separate)
-    for (UnitDecl *U : Units)
+    for (UnitDecl *U : Units) {
       UnitFinis.push_back(emitGlobalsFini(
           U->getInterface()->getDecls(), U->getImplementation()->getDecls(),
           "pas.globals.fini." + U->getName().Name));
+      Finalizations.push_back(emitFinalization(*U));
+    }
   llvm::Function *ProgramFini =
       emitGlobalsFini(Blk.getDecls(), {}, "pas.globals.fini");
 
@@ -1346,11 +1348,20 @@ void CodeGenModule::emitProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units
       initFileVars(U->getInterface()->getDecls(), nullptr);
       initFileVars(U->getImplementation()->getDecls(), nullptr);
     }
-    for (auto [U, Fini] : llvm::zip_equal(Units, UnitFinis)) {
+    for (auto [U, Fini, Finalization] :
+         llvm::zip_equal(Units, UnitFinis, Finalizations)) {
       registerGlobalsFini(Fini);
       emitClassInits(U->getInterface()->getDecls(),
                      U->getImplementation()->getDecls());
+      if (U->getImplementation()->getBody()->getBody().empty()) {
+        registerGlobalsFini(Finalization);
+        continue;
+      }
+      ExitBlock = newBlock("unit.exit"); // (Exit leaves the unit's part)
       visitStmt(U->getImplementation()->getBody());
+      B.CreateBr(ExitBlock);
+      B.SetInsertPoint(ExitBlock);
+      registerGlobalsFini(Finalization);
     }
   }
   initFileVars(Blk.getDecls(), &ParamIndex);
@@ -1629,6 +1640,7 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   llvm::Function *GlobalsFini = emitGlobalsFini(
       U.getInterface()->getDecls(), U.getImplementation()->getDecls(),
       "pas.globals.fini." + U.getName().Name);
+  llvm::Function *Finalization = emitFinalization(U);
 
   CurFn = Init;
 
@@ -1667,6 +1679,7 @@ void CodeGenModule::emitUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
   visitStmt(U.getImplementation()->getBody());
   B.CreateBr(ExitBlock);
   B.SetInsertPoint(ExitBlock);
+  registerGlobalsFini(Finalization);
   B.CreateRetVoid();
   for (size_t I = 0; I < AsyncsToEmit.size(); ++I) // (made by calls in the init)
     emitAsyncParts(AsyncsToEmit[I]);

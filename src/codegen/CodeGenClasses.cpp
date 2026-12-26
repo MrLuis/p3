@@ -549,6 +549,28 @@ llvm::Function *CodeGenModule::emitGlobalsFini(llvm::ArrayRef<Decl *> Decls,
 }
 
 
+/// pas.fini.<unit>: the unit's finalization part, as __pas_at_exit runs it
+/// (null if there is none). Registered after the initialization part, so it
+/// runs before the unit's class destructors, and only if the unit was
+/// initialized.
+llvm::Function *CodeGenModule::emitFinalization(UnitDecl &U){
+  for (Decl *D : U.getImplementation()->getDecls())
+    if (auto *R = llvm::dyn_cast<RoutineDecl>(D);
+        R && R->isFinalization() && Functions.count(R)) {
+      auto *F = llvm::Function::Create(
+          llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy()}, false),
+          llvm::Function::InternalLinkage, "pas.fini." + U.getName().Name, M);
+      F->getArg(0)->setName("link");
+      B.SetCurrentDebugLocation(llvm::DebugLoc());
+      B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", F));
+      B.CreateCall(Functions.lookup(R));
+      B.CreateRetVoid();
+      return F;
+    }
+  return nullptr;
+}
+
+
 void CodeGenModule::registerGlobalsFini(llvm::Function *F){
   if (F)
     B.CreateCall(classRuntime("__pas_at_exit", B.getVoidTy(), {B.getPtrTy()}),

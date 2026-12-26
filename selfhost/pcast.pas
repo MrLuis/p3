@@ -882,6 +882,9 @@ type
                     it uses of the routines around it (valid: it must not
                     outlive them) }
                   isLambda, lambdaDone, lambdaBad: boolean;
+                  { the finalization part of a unit: a hidden procedure of
+                    that name }
+                  isFinalization: boolean;
                   lambdaCapture: TIdent;
                   { isClosure: a lambda made a reference to value; it may
                     outlive the routines around it, whose frames it uses

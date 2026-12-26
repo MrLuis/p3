@@ -1,0 +1,54 @@
+; The finalization part of a unit: run at the end in the reverse order of
+; initialization, before the unit's class destructors; also after Halt, an
+; unhandled exception and a runtime error (as in Free Pascal).
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/finalization/. %t/
+; RUN: %p3 --mode=objfpc %t/main.pas -o %t/main
+; RUN: %t/main normal | FileCheck %s
+; RUN: not %t/main halt | FileCheck %s
+; RUN: not %t/main raise 2>&1 | FileCheck %s --check-prefixes=CHECK,RAISE
+; RUN: not %t/main error 2>&1 | FileCheck %s --check-prefixes=CHECK,ERROR
+; CHECK: ctor
+; CHECK-NEXT: init a
+; CHECK-NEXT: init c
+; CHECK-NEXT: main
+; RAISE-NEXT: Runtime error: unhandled exception Exception{{.*}}: oops
+; ERROR-NEXT: Runtime error: dereference of a nil pointer
+; CHECK-NEXT: fini c
+; CHECK-NEXT: fini b
+; CHECK-NEXT: fini a 6 caught ab
+; CHECK-NEXT: dtor
+; CHECK-NOT: {{.}}
+;
+; One that fails does not keep the others from running, and does not raise
+; into a handler of the program that ended.
+; RUN: not %t/main both 2>&1 | FileCheck %s --check-prefix=BOTH
+; BOTH: main both
+; BOTH-NEXT: fini c
+; BOTH-NEXT: Runtime error: unhandled exception Exception{{.*}}: in finalization
+; BOTH-NEXT: fini b
+; BOTH-NEXT: fini a
+; BOTH-NEXT: dtor
+; BOTH-NOT: {{.}}
+;
+; A unit that was not initialized to its end is not finalized.
+; RUN: %p3 --mode=objfpc %t/stop.pas -o %t/stop
+; RUN: not %t/stop | FileCheck %s --check-prefix=STOP
+; STOP: init a
+; STOP-NEXT: init d
+; STOP-NEXT: fini b
+; STOP-NEXT: fini a
+; STOP-NEXT: dtor
+; STOP-NOT: {{.}}
+;
+; The same with units compiled separately, and optimized.
+; RUN: %p3 --mode=objfpc -O2 -fseparate-units --fincremental %t/main.pas -o %t/smain
+; RUN: %t/smain normal | FileCheck %s
+; RUN: not %t/smain halt | FileCheck %s
+; RUN: not %t/smain error 2>&1 | FileCheck %s --check-prefixes=CHECK,ERROR
+;
+; RUN: not %p3 --mode=objfpc --check %t/bad.pas 2>&1 | FileCheck %s --check-prefix=BAD
+; BAD: bad.pas:6:1: error: a unit with a 'finalization' part starts its statements with 'initialization', not 'begin'
+; BAD: bad.pas:4:1: note: 'begin' is here
+; BAD-NOT: error:
+; RUN: not %p3 --mode=objfpc --check %t/badp.pas 2>&1 | FileCheck %s --check-prefix=BADP
+; BADP: badp.pas:4:1: error: expected ';' or 'end' after statement
