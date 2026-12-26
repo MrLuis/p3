@@ -87,6 +87,7 @@ config.substitutions.append(("%selfhost-flags", selfhost_flags))
 # %cmake: unset in a build directory configured before it was added.
 config.substitutions.append(("%cmake", getattr(config, "cmake", "cmake")))
 config.substitutions.append(("%build-dir", config.p3_obj_root))
+config.substitutions.append(("%version", config.p3_version))
 # The host CPU's x86 vector features: REQUIRES: avx2 (x86-64-v3's AVX2, BMI2,
 # FMA, ...) and REQUIRES: avx512 (x86-64-v4's AVX-512 F, BW, CD, DQ, VL), for
 # the tests that build with -mcpu=x86-64-v3 or -v4 and run the program. Read

@@ -1,3 +1,9 @@
-; RUN: %p3 --version | FileCheck %s
-; CHECK: p3 version {{[0-9]+\.[0-9]+\.[0-9]+}} (LLVM 23.
+; The whole version, a pre-release's suffix included (P3_VERSION_SUFFIX in
+; CMakeLists.txt), from both compilers.
+; RUN: %p3 --version | FileCheck %s -DVERSION=%version
+; CHECK: {{^}}p3 version [[VERSION]] (LLVM 23.
 ; CHECK-NEXT: Default target:
+;
+; ... and it is one: a number, then nothing or -rc.N.
+; RUN: %p3 --version | FileCheck %s --check-prefix=FORM
+; FORM: {{^}}p3 version {{[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?}} (LLVM 23.
