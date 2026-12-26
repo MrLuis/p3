@@ -135,6 +135,9 @@ var
   includeDirs: TPtrList; { of PName }
   { -d symbols, defined in every file }
   commandLineDefines: TPtrList; { of PName }
+  { the letters of the switches ($IFOPT) that the command line or the project
+    turns on, where no directive says otherwise }
+  defaultSwitches: set of char;
 
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
 procedure lexNext(var lx: TLexer; var t: TToken);
@@ -976,6 +979,44 @@ begin
   end;
 end;
 
+{ $IFOPT R+: is the switch as written? What p3 compiles the text here with,
+  so an included file's R, Q, C and T are the command line's until it sets
+  them. The other letters have no effect: they are off, but for those that say
+  what p3 always does (I: input/output errors stop the program, J: typed
+  constants are variables, V: a var string's type is exact, X: a function may
+  be called as a statement, Z: an enumeration has 4 bytes). }
+function evalSwitch(const lx: TLexer; start: int64; const arg: string): boolean;
+var
+  c: char;
+  isOn: boolean;
+begin
+  c := ' ';
+  if length(arg) = 2 then
+    c := upCase(arg[1]);
+  if (c < 'A') or (c > 'Z') then
+    c := ' '
+  else if (arg[2] <> '+') and (arg[2] <> '-') then
+    c := ' ';
+  if c = ' ' then
+  begin
+    diagError(locOf(lx, start), 'expected a switch after $IFOPT ({$IFOPT R+})');
+    exit(false);
+  end;
+  isOn := c in defaultSwitches;
+  case c of
+    'R': isOn := checkEnabled(swRange, locOf(lx, start), isOn);
+    'Q': isOn := checkEnabled(swOverflow, locOf(lx, start), isOn);
+    'C': isOn := checkEnabled(swAssertions, locOf(lx, start), isOn);
+    'T': isOn := isOn or checkEnabled(swTypedAddress, locOf(lx, start), false);
+    'H': isOn := lx.longStrings;
+    'A': isOn := lx.packRecords <> 1;
+    'I', 'J', 'V', 'X', 'Z': isOn := true;
+  else
+    ;
+  end;
+  evalSwitch := isOn = (arg[2] = '+');
+end;
+
 { The value of macro m (see evalCondition). }
 function cpMacroValue(var lx: TLexer; var cp: TCondParser; m: PMacro): TCondValue;
 var
@@ -1500,7 +1541,7 @@ begin
       if name = '$IF' then
         c := evalCondition(lx, start, b, e)
       else if name = '$IFOPT' then
-        diagError(locOf(lx, start), '$IFOPT is not supported')
+        c := evalSwitch(lx, start, copyChars(lx, b, e))
       else if needSymbol then
         c := isDefined(lx, sym) = (name = '$IFDEF');
     end;

@@ -39,6 +39,10 @@ struct LangOptions {
   /// The target's data layout, for `SizeOf` constants; empty: sizes are
   /// not constants.
   std::string DataLayout;
+  /// The switches ({$IFOPT}) that the command line or the project turns on,
+  /// where no directive says otherwise.
+  bool RangeChecks = true, OverflowChecks = true, Assertions = false,
+       DebugInfo = false, Optimize = false;
   /// The -I directories, where `Embed` looks after the file's own.
   std::vector<std::string> IncludeDirs;
 

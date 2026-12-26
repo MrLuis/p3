@@ -1044,6 +1044,41 @@ bool Lexer::expandMacro(const Token &T, const char *Start) {
   return true;
 }
 
+/// {$IFOPT R+}: is the switch as written? What p3 compiles the text here with,
+/// so an included file's R, Q, C and T are the command line's until it sets
+/// them. The other letters have no effect: they are off, but for those that
+/// say what p3 always does (I: input/output errors stop the program, J: typed
+/// constants are variables, V: a var string's type is exact, X: a function may
+/// be called as a statement, Z: an enumeration has 4 bytes).
+bool Lexer::evalSwitch(const char *Start, llvm::StringRef Arg) {
+  if (Arg.size() != 2 || !llvm::isAlpha(Arg[0]) ||
+      (Arg[1] != '+' && Arg[1] != '-')) {
+    Diags.error(locOf(Start), "expected a switch after $IFOPT ({$IFOPT R+})");
+    return false;
+  }
+  auto Check = [&](CheckDirectives::Switch S, bool Default) {
+    return Directives ? Directives->isEnabled(S, locOf(Start), Default)
+                      : Default;
+  };
+  bool On = false;
+  switch (llvm::toUpper(Arg[0])) {
+  case 'R': On = Check(CheckDirectives::Range, LangOpts.RangeChecks); break;
+  case 'Q': On = Check(CheckDirectives::Overflow, LangOpts.OverflowChecks); break;
+  case 'C': On = Check(CheckDirectives::Assertions, LangOpts.Assertions); break;
+  case 'T':
+    On = LangOpts.Safe == SafeLevel::Verified ||
+         Check(CheckDirectives::TypedAddress, false);
+    break;
+  case 'H': On = LongStrings; break;
+  case 'A': On = PackRecords != 1; break;
+  case 'D': case 'L': On = LangOpts.DebugInfo; break;
+  case 'O': On = LangOpts.Optimize; break;
+  case 'I': case 'J': case 'V': case 'X': case 'Z': On = true; break;
+  default: break;
+  }
+  return On == (Arg[1] == '+');
+}
+
 bool Lexer::handleConditional(const char *Start, llvm::StringRef Word,
                               llvm::StringRef Arg) {
   enum Kind { If, IfDef, IfNDef, IfOpt, ElseIf, Else, EndIf, Define, Undef };
@@ -1112,7 +1147,7 @@ bool Lexer::handleConditional(const char *Start, llvm::StringRef Word,
       if (K == If)
         C = evalCondition(Start, Arg);
       else if (K == IfOpt)
-        Diags.error(locOf(Start), "$IFOPT is not supported");
+        C = evalSwitch(Start, Arg);
       else if (NeedSymbol())
         C = Defines.contains(Sym.upper()) == (K == IfDef);
     }

@@ -3053,6 +3053,19 @@ begin
     cgSetCodeView(true);
     setLinkCodeView(true);
   end;
+  defaultSwitches := [];
+  if rangeChecksOn then
+    defaultSwitches := defaultSwitches + ['R'];
+  if overflowChecksOn then
+    defaultSwitches := defaultSwitches + ['Q'];
+  if assertionsOn then
+    defaultSwitches := defaultSwitches + ['C'];
+  if debugInfo then
+    defaultSwitches := defaultSwitches + ['D', 'L'];
+  if optLevel > 0 then
+    defaultSwitches := defaultSwitches + ['O'];
+  if safeLevel = slVerified then
+    defaultSwitches := defaultSwitches + ['T'];
   if not ((warnUnsafeOpt = 1) or
           ((warnUnsafeOpt = 0) and (safeLevel = slChecked))) then
     diagDisableWarning('unsafe');

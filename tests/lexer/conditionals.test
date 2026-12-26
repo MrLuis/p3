@@ -40,7 +40,7 @@
 ; ERR:      errors.pas:5:1: error: invalid $IF expression (expected values, macros, defined(NAME), comparisons, + - * div mod, not, and, or)
 ; ERR:      errors.pas:7:1: error: expected a symbol name after $DEFINE
 ; ERR:      errors.pas:8:1: warning: macro support is off: 'x' is defined without a value (use {$macro on})
-; ERR:      errors.pas:9:1: error: $IFOPT is not supported
+; ERR:      errors.pas:9:1: error: expected a switch after $IFOPT ({$IFOPT R+})
 ; ERR:      errors.pas:12:1: error: $ELSE after $ELSE
 ; ERR:      errors.pas:13:1: error: $ELSEIF after $ELSE
 ; ERR:      errors.pas:16:1: error: $ELSEIF cannot continue $IFNDEF; use $ELSE

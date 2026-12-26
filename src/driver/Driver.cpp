@@ -835,6 +835,11 @@ Driver::Driver(CompilerOptions O, llvm::raw_ostream &DiagOS)
 
 void Driver::configure() {
   LangOpts = LangOptions::forMode(Opts.Mode, Opts.Safe);
+  LangOpts.RangeChecks = Opts.RangeChecks;
+  LangOpts.OverflowChecks = Opts.OverflowChecks;
+  LangOpts.Assertions = Opts.Assertions;
+  LangOpts.DebugInfo = Opts.DebugInfo;
+  LangOpts.Optimize = Opts.OptLevel > 0;
   Diags.setErrorLimit(Opts.ErrorLimit);
   Diags.setWarningsAsErrors(Opts.WarningsAsErrors);
   if (!Opts.WarnUnusedVariables)
@@ -2088,6 +2093,8 @@ void Driver::visitUnit(const Identifier &U, ASTContext &Ctx,
 void Driver::dumpTokens(FileID FID, llvm::raw_ostream &OS) {
   // One token per line:  <line>:<col> <kind> '<spelling>' [value]
   Lexer L(SM, FID, Diags, Strings, LangOpts);
+  CheckDirectives Directives;
+  L.setDirectives(&Directives);
   L.setIncludeSupport(SM, Opts.IncludeDirs);
   L.setDefines(Opts.Defines);
   Token T;
