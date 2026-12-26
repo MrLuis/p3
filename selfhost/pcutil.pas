@@ -301,6 +301,8 @@ begin
 end;
 
 function poolBucket(h: cardinal): longint;
+  requires poolSize >= 1;
+  ensures (result >= 0) and (result < poolSize);
 begin
   poolBucket := longint(h and cardinal(poolSize - 1));
 end;
@@ -417,6 +419,8 @@ begin
 end;
 
 function mapBucket(const m: TIntMap; key: int64): longint;
+  requires m.size >= 1;
+  ensures (result >= 0) and (result < m.size);
 var
   h: cardinal;
 begin
@@ -649,6 +653,7 @@ begin
 end;
 
 function uDiv(a, b: int64): int64;
+  requires b <> 0;
 var
   q, r: int64;
 begin
@@ -672,6 +677,7 @@ begin
 end;
 
 function uMod(a, b: int64): int64;
+  requires b <> 0;
 var
   q: int64;
 begin
@@ -711,7 +717,18 @@ type
   end;
   TDigits = array[0..1199] of char;
 
+{ Is n a number in base 1e9 with room for one more limb? }
+function bigNumOk(const n: TBigNum): boolean;
+begin
+  bigNumOk := (n.count >= 0) and (n.count <= 127) and
+              (forall k in 0..n.count - 1: (n.limb[k] >= 0) and (n.limb[k] <= 999999999));
+end;
+
 procedure bigMul(var n: TBigNum; factor: int64);
+  requires bigNumOk(n);
+  requires (factor >= 1) and (factor <= 1000000000);
+  ensures (n.count >= 0) and (n.count <= 128);
+  ensures forall k in 0..n.count - 1: (n.limb[k] >= 0) and (n.limb[k] <= 999999999);
 var
   i: longint;
   carry, t: int64;
@@ -719,12 +736,18 @@ begin
   carry := 0;
   for i := 0 to n.count - 1 do
   begin
+    invariant (carry >= 0) and (carry < factor);
+    invariant forall k in 0..n.count - 1: (n.limb[k] >= 0) and (n.limb[k] <= 999999999);
     t := n.limb[i] * factor + carry;
     n.limb[i] := t mod 1000000000;
     carry := t div 1000000000;
   end;
   while carry > 0 do
   begin
+    invariant (carry >= 0) and (carry <= 999999999) and (n.count >= 0) and (n.count <= 128);
+    invariant (carry > 0) implies (n.count <= 127);
+    invariant forall k in 0..n.count - 1: (n.limb[k] >= 0) and (n.limb[k] <= 999999999);
+    decreases carry;
     n.limb[n.count] := carry mod 1000000000;
     carry := carry div 1000000000;
     n.count := n.count + 1;
@@ -734,6 +757,9 @@ end;
 { The decimal digits of n into d (most significant first); returns the
   number of digits. }
 function bigDigits(const n: TBigNum; var d: TDigits): longint;
+  requires (n.count >= 0) and (n.count <= 128);
+  requires forall k in 0..n.count - 1: (n.limb[k] >= 0) and (n.limb[k] <= 999999999);
+  ensures (result >= 0) and (result <= n.count * 9);
 var
   i, j, len: longint;
   v: int64;
@@ -742,18 +768,23 @@ begin
   len := 0;
   for i := n.count - 1 downto 0 do
   begin
+    invariant (len >= 0) and (len <= (n.count - 1 - i) * 9);
     v := n.limb[i];
     for j := 8 downto 0 do
     begin
+      invariant (v >= 0) and (v <= 999999999);
       part[j] := chr(ord('0') + longint(v mod 10));
       v := v div 10;
     end;
     for j := 0 to 8 do
+    begin
+      invariant (len >= 0) and (len <= (n.count - 1 - i) * 9 + j);
       if (len > 0) or (part[j] <> '0') or ((i = 0) and (j = 8)) then
       begin
         d[len] := part[j];
         len := len + 1;
       end;
+    end;
   end;
   bigDigits := len;
 end;
@@ -992,6 +1023,8 @@ end;
 
 { The binary exponent e with 2^e <= |x| < 2^(e+1); x <> 0, finite. }
 function realExponent(x: double): longint;
+  modifies nothing;
+  ensures (result >= -1075) and (result <= 1024);
 var
   o: TDoubleBits;
   e: longint;
@@ -1067,6 +1100,7 @@ begin
 end;
 
 function realDiv(x, y: double): double;
+  requires y <> 0;
 var
   e: longint;
   q: double;
