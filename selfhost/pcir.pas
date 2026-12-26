@@ -955,7 +955,7 @@ function limbOr(x, y: int64): int64;
   requires (x >= 0) and (x <= limbMask) and (y >= 0) and (y <= limbMask);
   ensures (result >= 0) and (result <= limbMask);
 begin
-  limbOr := x or y;
+  limbOr := (x or y) and limbMask; { (the mask changes nothing: it is a bound to prove) }
 end;
 
 function limbFill(x, mask: int64): int64;

@@ -1,0 +1,78 @@
+; Routines of the self-hosted compiler that p3 verify proves: they stay proved. No
+; other routine of these units fails a check; what is `unknown` is not listed.
+; The failures listed are not bugs. locOf adds a file's start (behind a pointer) to an
+; offset in it; mapBucket cuts a product to 32 bits under {$R-}, which the
+; verifier does not follow (an older z3 gives up on it); parseNum reads the short numbers of LLVM's data layout.
+; REQUIRES: z3
+; RUN: rm -rf %t
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pcfmt.pas > %t.pcfmt.txt || true
+; RUN: FileCheck %s --check-prefix=PCFMT --implicit-check-not=": failed" < %t.pcfmt.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pcsys.pas > %t.pcsys.txt || true
+; RUN: FileCheck %s --check-prefix=PCSYS --implicit-check-not=": failed" < %t.pcsys.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pctypes.pas > %t.pctypes.txt || true
+; RUN: FileCheck %s --check-prefix=PCTYPES --implicit-check-not=": failed" < %t.pctypes.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pclex.pas > %t.pclex.txt || true
+; RUN: FileCheck %s --check-prefix=PCLEX --implicit-check-not=": failed" < %t.pclex.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pcutil.pas > %t.pcutil.txt || true
+; RUN: FileCheck %s --check-prefix=PCUTIL --implicit-check-not=": failed" < %t.pcutil.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pcir.pas > %t.pcir.txt || true
+; RUN: FileCheck %s --check-prefix=PCIR --implicit-check-not=": failed" < %t.pcir.txt
+;
+; PCFMT: proved   topIs {{.*}}check
+; PCFMT: proved   blockish {{.*}}check
+; PCFMT: proved   push {{.*}}check
+; PCFMT: proved   pop {{.*}}ends
+; PCFMT: proved   classBody {{.*}}ends
+;
+; PCSYS: proved   sysLastPathSep {{.*}}ends
+;
+; PCTYPES: proved   bitLength {{.*}}ends
+;
+; PCLEX: proved   tokenEnd {{.*}}check
+; PCLEX: failed   locOf: overflow in '+'
+; PCLEX: proved   packValue {{.*}}ends
+; PCLEX: proved   hexDigit {{.*}}check
+;
+; PCUTIL: proved   uDiv {{.*}}check
+; PCUTIL: proved   uMod {{.*}}check
+; PCUTIL: proved   realMul {{.*}}check
+; PCUTIL: proved   realDiv {{.*}}check
+; PCUTIL: proved   poolBucket {{.*}}check
+; PCUTIL: {{failed|unknown}} mapBucket: value out of range
+; PCUTIL: proved   bigNumOk {{.*}}check
+; PCUTIL: proved   bigMul {{.*}}ends
+; PCUTIL: proved   bigDigits {{.*}}ends
+;
+; PCIR: proved   limbsOfInt {{.*}}ends
+; PCIR: proved   setIntAlign {{.*}}ends
+; PCIR: proved   setVecAlign {{.*}}ends
+; PCIR: failed   parseNum: overflow in '*'
+; PCIR: failed   parseNum: overflow in '+'
+; PCIR: proved   intAlign {{.*}}ends
+; PCIR: proved   alignTo {{.*}}check
+; PCIR: proved   limbsOk {{.*}}check
+; PCIR: proved   limbsToInt {{.*}}check
+; PCIR: proved   limbBit {{.*}}check
+; PCIR: proved   limbOr {{.*}}check
+; PCIR: proved   limbFill {{.*}}check
+; PCIR: proved   normalize {{.*}}ends
+; PCIR: proved   zeroExtend {{.*}}ends
+; PCIR: proved   limbsAdd {{.*}}ends
+; PCIR: proved   limbsNot {{.*}}ends
+; PCIR: proved   limbsNeg {{.*}}check
+; PCIR: proved   limbsSub {{.*}}check
+; PCIR: proved   limbsMul {{.*}}ends
+; PCIR: proved   limbsShl1 {{.*}}ends
+; PCIR: proved   limbsShl {{.*}}ends
+; PCIR: proved   limbsLshr {{.*}}ends
+; PCIR: proved   limbsIsZero {{.*}}ends
+; PCIR: proved   limbsUCmp {{.*}}ends
+; PCIR: proved   limbsNegative {{.*}}check
+; PCIR: proved   limbsSCmp {{.*}}check
+; PCIR: proved   limbsUDivRem {{.*}}ends
+; PCIR: proved   bigNumOk {{.*}}check
+; PCIR: proved   bigSet {{.*}}ends
+; PCIR: proved   bigMulSmall {{.*}}ends
+; PCIR: proved   bigDivSmall {{.*}}ends
+; PCIR: proved   bigActiveBits {{.*}}ends
+; PCIR: proved   hexDigit {{.*}}check
