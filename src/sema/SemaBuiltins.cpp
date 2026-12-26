@@ -906,6 +906,8 @@ Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
     return T; // an untyped pointer is taken to be an ansistring
   if (T->isShortString() && AT->isStringish())
     return T;
+  if (isPCharLiteral(T, Args[0])) // PAnsiChar('abc'): a C string constant
+    return T;
   // vector[N] of T: lane by lane, between vectors of one length, from
   // ordinal lanes to ordinal or real ones (a mask's booleans become 0 and
   // 1), or between real ones
@@ -951,7 +953,11 @@ Type *Checker::checkTypecast(CallExpr *E, TypeDecl *TD){
   }
   Diags.error(E->getBeginLoc(),
               "invalid typecast from " + quoted(AT) + " to " + quoted(T) +
-                  " (only between ordinal types and between pointer types)",
+                  (isPChar(T) && AT->isShortString()
+                       ? " (a short string has no end marker: use an "
+                         "'AnsiString')"
+                       : " (only between ordinal types and between pointer "
+                         "types)"),
               {E->getRange()});
   return errorType();
 }

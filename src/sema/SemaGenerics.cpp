@@ -2058,6 +2058,10 @@ bool Checker::isPCharLiteral(Type *Target, Expr *Value){
   if (llvm::isa<StringLiteralExpr>(Value))
     return true;
   auto *N = llvm::dyn_cast<NameRefExpr>(Value);
+  if (auto *B = llvm::dyn_cast<BinaryExpr>(Value)) // 'a' + 'b'
+    N = B->getConstRef();
+  if (auto *F = llvm::dyn_cast<FieldExpr>(Value)) // TShape.Name
+    N = F->getConstRef();
   auto *C = N ? llvm::dyn_cast_or_null<ConstDecl>(N->getDecl()) : nullptr;
   return C && (C->getValue().K == ConstValue::String ||
                (C->getType() && C->getType()->getBase()->isChar()));

@@ -7980,6 +7980,9 @@ begin
     exit(emitAnsi(arg));
   if e^.typ^.kind = tyShortString then
     exit(emitPStr(arg));
+  if arg^.typ^.kind <> tyAnsiString then
+    if cStringFor(e^.typ, arg, v) then { PAnsiChar('abc') }
+      exit(v);
   v := visitExpr(arg);
   if e^.typ^.kind = tyVector then { lane by lane }
   begin

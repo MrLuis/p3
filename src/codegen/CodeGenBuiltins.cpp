@@ -1426,6 +1426,9 @@ llvm::Value *CodeGenModule::emitTypecast(CallExpr *E){
     return emitAnsi(Arg);
   if (E->getType()->isShortString())
     return emitPStr(Arg);
+  if (!Arg->getType()->isAnsiString())
+    if (llvm::Constant *C = cStringFor(E->getType(), Arg)) // PAnsiChar('abc')
+      return C;
   llvm::Value *V = visitExpr(Arg);
   if (auto *TV = llvm::dyn_cast<VectorType>(E->getType())) { // lane by lane
     Type *SE = llvm::cast<VectorType>(Arg->getType())->getElementType();

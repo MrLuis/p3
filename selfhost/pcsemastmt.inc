@@ -1981,6 +1981,8 @@ begin
     exit(t);
   if (t^.kind = tyShortString) and isStringish(at) then
     exit(t);
+  if isPCharLiteral(t, argNode(e, 0)) then { PAnsiChar('abc'): a C string constant }
+    exit(t);
   if (t^.kind = tyReal) and isNumeric(at) then { Single(d), Double(s), Single(i) }
     exit(t);
   if (isOrdinal(t) and isOrdinal(at)) or
@@ -2026,7 +2028,10 @@ begin
   maT(at);
   ma(' to ');
   maT(t);
-  ma(' (only between ordinal types and between pointer types)');
+  if isPChar(t) and (at^.kind = tyShortString) then
+    ma(' (a short string has no end marker: use an ''AnsiString'')')
+  else
+    ma(' (only between ordinal types and between pointer types)');
   errR(e^.b, nodeRange(e));
 end;
 

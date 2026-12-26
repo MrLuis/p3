@@ -13578,6 +13578,10 @@ begin
     exit(false);
   if value^.kind = nkStringLit then
     exit(true);
+  if (value^.kind = nkBinary) and (value^.binConstRef <> nil) then { 'a' + 'b' }
+    value := value^.binConstRef;
+  if (value^.kind = nkField) and (value^.constRef <> nil) then { TShape.Name }
+    value := value^.constRef;
   if value^.kind <> nkNameRef then
     exit(false);
   c := value^.refDecl;
