@@ -80,6 +80,9 @@ type
       PTVBox of its i1, set while it holds a value; else nil }
     live: pointer;
     fn: pointer;     { a reference to a function: the PIRFunc, else nil }
+    { vkConstExpr: an inbounds getelementptr of a global itself, which
+      LLVM's constant folder knows is not null }
+    inGlobal: boolean;
     { optimization2 item 1: a conservative integer range, when known }
     rKnown: boolean;
     rLo, rHi: int64;
@@ -1485,6 +1488,7 @@ begin
   r.agg := nil;
   r.live := nil;
   r.fn := nil;
+  r.inGlobal := false;
   r.fp := 0.0;
   r.rKnown := false;
   r.rLo := 0;
@@ -2708,7 +2712,7 @@ begin
     exit(irPoison(irI1));
   if isIntConst(a) and isIntConst(b) then
     exit(irConstBool(icmpHolds(pred, a, b)));
-  { pointers: null against null or a global }
+  { pointers: null against null, a global or an address in one }
   if (a.t^.kind = ikPtr) and irIsConst(a) and irIsConst(b) and
      ((pred = 'eq') or (pred = 'ne')) then
   begin
@@ -2719,8 +2723,8 @@ begin
       known := true;
       eq := true;
     end
-    else if ((a.kind = vkNull) and (b.kind = vkGlobal)) or
-            ((a.kind = vkGlobal) and (b.kind = vkNull)) then
+    else if ((a.kind = vkNull) and ((b.kind = vkGlobal) or b.inGlobal)) or
+            (((a.kind = vkGlobal) or a.inGlobal) and (b.kind = vkNull)) then
       known := true
     else if (a.kind = vkGlobal) and (b.kind = vkGlobal) and (a.v = b.v) then
     begin
@@ -3114,6 +3118,7 @@ begin
     bufAdd(b, ', ' + idxText + ')');
     r := irV(irPtrT, atomText(b));
     r.kind := vkConstExpr;
+    r.inGlobal := inbounds and (p.kind = vkGlobal);
     bufFree(b);
     exit(r);
   end;
