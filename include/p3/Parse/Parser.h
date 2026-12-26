@@ -178,8 +178,9 @@ class Parser {
   bool corbaInterfaces() const;
   bool inlineOn() const;
   bool startsGeneric();
-  /// The word of a section that is not reserved (`threadvar`): it is one
-  /// where a declaration starts and a name follows it.
+  /// The word of a section that is not reserved (`threadvar` or
+  /// `resourcestring`): it is one where a declaration starts and a name
+  /// follows it.
   bool startsWordSection(llvm::StringRef Word);
   bool startsWordSection();
   bool startsSpecialize();
@@ -245,6 +246,7 @@ class Parser {
   bool isVisibilityWord() const;
   /// A type name, qualified by enclosing classes (objfpc): TOuter.TInner.
   TypeSpec *parseNamedType();
+  void parseResourceStrings(llvm::SmallVectorImpl<Decl *> &Decls);
   void parseVarPart(llvm::SmallVectorImpl<Decl *> &Decls);
   RoutineDecl *parseRoutineDecl(bool HeadingOnly = false);
   RoutineDecl *parseRoutineDeclImpl(bool HeadingOnly);

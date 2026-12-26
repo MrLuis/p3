@@ -2335,7 +2335,8 @@ void Checker::checkExternalVar(VarDecl *V){
 
 
 void Checker::declareVar(VarDecl *V){
-  V->setType(resolveType(V->getTypeSpec()));
+  V->setType(V->isResourceString() ? Ctx.getAnsiStringType()
+                                   : resolveType(V->getTypeSpec()));
   V->setOwner(CurRoutine);
   if ((!CurRoutine || V->isTypedConst()) && containsSpan(V->getType()))
     Diags.error(V->getLocation(),
@@ -2482,7 +2483,9 @@ void Checker::declareVarInit(VarDecl *V){
       }
     }
     ConstValue Folded;
-    ConstInitWhat = V->isTypedConst() ? "typed constant value" : "initial value";
+    ConstInitWhat = V->isResourceString() ? "resource string"
+                    : V->isTypedConst()   ? "typed constant value"
+                                          : "initial value";
     Type *Unimaged = containsAlignedRecord(V->getType())
                          ? notByteImage(V->getType())
                          : nullptr;

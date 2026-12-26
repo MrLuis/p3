@@ -134,7 +134,9 @@ bool Parser::startsWordSection(llvm::StringRef Word) {
          peekToken().is(tok::identifier);
 }
 
-bool Parser::startsWordSection() { return startsWordSection("threadvar"); }
+bool Parser::startsWordSection() {
+  return startsWordSection("threadvar") || startsWordSection("resourcestring");
+}
 
 /// `static assert(`: objfpc, where `static` is not otherwise a declaration.
 bool Parser::startsStaticAssert() {
@@ -1082,6 +1084,10 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
       parseVarPart(Decls);
       continue;
     }
+    if (startsWordSection("resourcestring")) {
+      parseResourceStrings(Decls);
+      continue;
+    }
     if (Tok.is(tok::identifier)) { // generic function F<T>...
       if (RoutineDecl *R = parseGenericRoutine(InInterface)) {
         Decls.push_back(R);
@@ -1318,6 +1324,33 @@ void Parser::parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls,
     } else
       skipUntil({tok::semi, tok::kw_begin});
     if (!expect(tok::semi, "after constant declaration")) {
+      skipUntil({tok::semi, tok::kw_begin});
+      tryConsume(tok::semi);
+    }
+  }
+}
+
+// resourceStringPart = "resourcestring" ident "=" expr ";" { ident "=" expr ";" } .
+void Parser::parseResourceStrings(llvm::SmallVectorImpl<Decl *> &Decls) {
+  consumeToken(); // 'resourcestring'
+  while (Tok.is(tok::identifier) && !startsGeneric() && !startsStaticAssert() &&
+         !startsWordSection() && !Diags.shouldStop()) {
+    Identifier Name = makeIdentifier(Tok);
+    declareName(Name);
+    consumeToken();
+    Expr *Init = nullptr;
+    if (expect(tok::equal, "after the name of a resource string"))
+      Init = parseExpression();
+    Hints H = parseHints();
+    if (Init) {
+      auto *V = Ctx.create<VarDecl>(Name, nullptr);
+      V->setInit(Init);
+      V->setResourceString();
+      V->addHints(H.Flags, H.Message);
+      Decls.push_back(V);
+    } else
+      skipUntil({tok::semi, tok::kw_begin});
+    if (!expect(tok::semi, "after resource string")) {
       skipUntil({tok::semi, tok::kw_begin});
       tryConsume(tok::semi);
     }

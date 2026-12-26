@@ -1589,6 +1589,17 @@ keep the others from running. A unit may have either part alone; `begin` in plac
 of `initialization` goes without a `finalization` part (as in Free Pascal), and a
 program has none.
 
+### `resourcestring`
+
+```pascal
+resourcestring
+  SNotFound = 'File %s not found';
+```
+
+declares constants of type `AnsiString`, in a unit, a program or a routine. They
+are strings in every use (also one of a single character) and cannot be assigned.
+There are no translation tables: the text is the one in the source.
+
 ### Unit-qualified names
 
 A name from a used unit can be written with the unit in front of it,

@@ -11675,7 +11675,10 @@ var
   folded: TConstValue;
   unimaged: PType;
 begin
-  v^.varType := resolveType(v^.varSpec, nil);
+  if v^.isResourceString then
+    v^.varType := ansiStringType
+  else
+    v^.varType := resolveType(v^.varSpec, nil);
   v^.owner := curRoutine;
   checkOwnedDecl(v);
   if (not isError(v^.varType)) and containsSpan(v^.varType) and
@@ -11717,6 +11720,8 @@ begin
     folded := constNone;
     if v^.isInitVar then
       constInitWhat := 'initial value'
+    else if v^.isResourceString then
+      constInitWhat := 'resource string'
     else
       constInitWhat := 'typed constant value';
     unimaged := nil;

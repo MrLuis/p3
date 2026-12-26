@@ -1976,6 +1976,7 @@ private:
   bool IsClassVar = false;
   ClassType *VarClass = nullptr;
   bool ThreadVar = false;       ///< Turbo/FPC: in a `threadvar` section
+  bool ResourceString = false;  ///< Turbo/FPC: in a `resourcestring` section
   bool Captured = false;        ///< set by Sema
   bool Owned = false;           ///< objfpc `x: TFoo owned` (or autofree)
   bool AutoFree = false;        ///< objfpc `x: TFoo autofree`: Owned, unchecked
@@ -2027,6 +2028,10 @@ public:
   /// A variable of which each thread has its own, zero when it starts.
   bool isThreadVar() const { return ThreadVar; }
   void setThreadVar() { ThreadVar = true; }
+  /// `resourcestring X = 'text';`: a typed constant of type AnsiString that
+  /// cannot be assigned (isReadOnly), without a type specifier.
+  bool isResourceString() const { return ResourceString; }
+  void setResourceString() { ResourceString = ReadOnly = true; }
   bool isAliased() const { return Aliased; }
   void setAliased() { Aliased = true; }
   RoutineDecl *getOwner() const { return Owner; }

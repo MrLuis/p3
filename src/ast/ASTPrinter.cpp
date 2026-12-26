@@ -137,6 +137,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
         OS << " class";
       if (V->isThreadVar())
         OS << " thread";
+      if (V->isResourceString())
+        OS << " resource";
       if (V->isInitializedVar())
         OS << " initialized";
       if (V->getAbsolute())

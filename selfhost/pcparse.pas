@@ -379,8 +379,8 @@ begin
                                   tkKwTry, tkKwRaise];
 end;
 
-{ The word of a section that is not reserved (threadvar): it is one where a
-  declaration starts and a name follows it. }
+{ The word of a section that is not reserved (threadvar or resourcestring): it
+  is one where a declaration starts and a name follows it. }
 function startsSectionNamed(const word: string): boolean;
 begin
   startsSectionNamed := (mode <> lmISO) and (tok.kind = tkIdentifier) and
@@ -389,7 +389,8 @@ end;
 
 function startsWordSection: boolean;
 begin
-  startsWordSection := startsSectionNamed('threadvar');
+  startsWordSection := startsSectionNamed('threadvar') or
+                       startsSectionNamed('resourcestring');
 end;
 
 function startsDeclarationPart: boolean;
@@ -1318,6 +1319,47 @@ begin
     else
       skipUntil([tkSemi, tkKwBegin]);
     if not expect(tkSemi, 'after constant declaration') then
+    begin
+      skipUntil([tkSemi, tkKwBegin]);
+      tryConsume(tkSemi);
+    end;
+  end;
+end;
+
+{ resourceStringPart = "resourcestring" ident "=" expr ";"
+                       ( ident "=" expr ";" )* . }
+procedure parseResourceStrings(var decls: TPtrList);
+var
+  hf: longint;
+  hm: PName;
+  name: TIdent;
+  init: PNode;
+  v: PDecl;
+begin
+  consumeToken; { 'resourcestring' }
+  while (tok.kind = tkIdentifier) and not startsGeneric and not startsStaticAssert and
+        not startsWordSection and not diagShouldStop do
+  begin
+    name := makeIdentifier(tok);
+    declareName(name);
+    consumeToken;
+    init := nil;
+    if expect(tkEqual, 'after the name of a resource string') then
+      init := parseExpression;
+    parseHints(hf, hm);
+    if init <> nil then
+    begin
+      v := newDecl(dkVar, name, name.loc);
+      v^.varKind := vkVariable;
+      v^.init := init;
+      v^.isResourceString := true;
+      v^.isReadOnly := true;
+      addHints(v, hf, hm);
+      listAdd(decls, v);
+    end
+    else
+      skipUntil([tkSemi, tkKwBegin]);
+    if not expect(tkSemi, 'after resource string') then
     begin
       skipUntil([tkSemi, tkKwBegin]);
       tryConsume(tkSemi);
@@ -3476,6 +3518,11 @@ begin
     if startsSectionNamed('threadvar') then
     begin
       parseVarPart(decls);
+      continue;
+    end;
+    if startsSectionNamed('resourcestring') then
+    begin
+      parseResourceStrings(decls);
       continue;
     end;
     if tok.kind = tkIdentifier then { generic function F<T>... }
