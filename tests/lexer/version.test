@@ -1,0 +1,26 @@
+; Reals in {$IF}, and Delphi's CompilerVersion and RTLVersion (those of 2007).
+; RUN: %p3 --mode=objfpc --emit-tokens %S/Inputs/cond/version.pas | FileCheck %s --implicit-check-not=bad
+; RUN: %p3 --mode=tp --emit-tokens %S/Inputs/cond/version.pas | FileCheck %s --implicit-check-not=bad
+; CHECK: identifier 'a1'
+; CHECK-NEXT: identifier 'a2'
+; CHECK-NEXT: identifier 'a3'
+; CHECK-NEXT: identifier 'a4'
+; CHECK-NEXT: identifier 'a5'
+; CHECK-NEXT: identifier 'a6'
+; CHECK-NEXT: identifier 'a7'
+; CHECK-NEXT: identifier 'b1'
+; CHECK-NEXT: identifier 'b2'
+; CHECK-NEXT: identifier 'b3'
+; CHECK-NEXT: identifier 'b4'
+; CHECK-NEXT: identifier 'c1'
+; CHECK-NEXT: identifier 'c2'
+; CHECK-NEXT: eof
+; RUN: not %p3 --mode=objfpc --emit-tokens %S/Inputs/cond/version-errors.pas 2>&1 | FileCheck --check-prefix=ERR %s
+; ERR: :1:1: error: incompatible types in $IF expression
+; ERR: :2:1: error: incompatible types in $IF expression
+; ERR: :3:1: error: the $IF expression is not boolean
+; ERR: :4:1: error: incompatible types in $IF expression
+; ERR: :5:1: error: invalid $IF expression
+; no Delphi in ISO mode
+; RUN: not %p3 --mode=iso --emit-tokens %S/Inputs/cond/version.pas 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: :2:1: error: 'CompilerVersion' has no value in $IF

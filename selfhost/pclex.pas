@@ -736,11 +736,12 @@ const
 
 { A value in a $IF expression. }
 type
-  TCondKind = (ckBool, ckInt, ckStr);
+  TCondKind = (ckBool, ckInt, ckReal, ckStr);
   TCondValue = record
     kind: TCondKind;
     b: boolean;
     i: int64;
+    d: double;
     s: string;
   end;
 
@@ -760,8 +761,27 @@ begin
   c.kind := ckBool;
   c.b := v;
   c.i := 0;
+  c.d := 0;
   c.s := '';
   condBool := c;
+end;
+
+function condReal(v: double): TCondValue;
+var
+  c: TCondValue;
+begin
+  c := condBool(false);
+  c.kind := ckReal;
+  c.d := v;
+  condReal := c;
+end;
+
+{ Is name one of the versions of a Delphi that $IF sees? They are 2007's, the
+  last whose strings are of one-byte characters, as p3's are. }
+function isDelphiVersionName(const name: string): boolean;
+begin
+  isDelphiVersionName := (lowerStr(name) = 'compilerversion') or
+                         (lowerStr(name) = 'rtlversion');
 end;
 
 function condInt(v: int64): TCondValue;
@@ -809,6 +829,12 @@ begin
   begin
     while (te < cp.e) and isDigit(cpAt(cp, te)) do
       te := te + 1;
+    if (cpAt(cp, te) = '.') and isDigit(cpAt(cp, te + 1)) then { 18.5 }
+    begin
+      te := te + 1;
+      while (te < cp.e) and isDigit(cpAt(cp, te)) do
+        te := te + 1;
+    end;
   end
   else if c = '$' then
   begin
@@ -900,6 +926,16 @@ end;
 function cpOverflow(var cp: TCondParser): TCondValue;
 begin
   cpOverflow := cpFail(cp, 'integer overflow in $IF expression');
+end;
+
+{ An integer beside a real becomes one; are l and r now of one kind? }
+function condUnify(var l, r: TCondValue): boolean;
+begin
+  if (l.kind = ckInt) and (r.kind = ckReal) then
+    l := condReal(l.i);
+  if (r.kind = ckInt) and (l.kind = ckReal) then
+    r := condReal(r.i);
+  condUnify := l.kind = r.kind;
 end;
 
 function cpBothAre(var cp: TCondParser; const l, r: TCondValue; k: TCondKind): boolean;
@@ -1043,7 +1079,7 @@ begin
     c := cpAt(sub, ts);
     if isDigit(c) or (c = '$') or (c = '''') then
     begin
-      v := cpParseFactor(lx, sub); { an integer or string literal }
+      v := cpParseFactor(lx, sub); { a number or string literal }
       if not sub.hasError then
         exit(v);
     end
@@ -1131,6 +1167,13 @@ begin
   if isDigit(t[1]) or (t[1] = '$') then
   begin
     cp.p := te;
+    if pos('.', t) > 0 then
+    begin
+      v := condReal(sysStrToReal(t, ok));
+      if not ok then
+        exit(cpInvalid(cp));
+      exit(v);
+    end;
     parseCondInt(t, n, ok, overflow);
     if not ok then
       exit(cpInvalid(cp));
@@ -1183,6 +1226,8 @@ begin
     cp.p := te;
     if not cpAccept(cp, ')') then
       exit(cpInvalid(cp));
+    if (lx.mode <> lmISO) and isDelphiVersionName(name) then
+      exit(condBool(true));
     exit(condBool(lexIsDeclared(lx, intern(lowerStr(name)))));
   end;
   if (lx.mode <> lmISO) and (findMacro(lx, 'sizeof') = nil) and
@@ -1207,6 +1252,8 @@ begin
     exit(cpInvalid(cp));
   cp.p := te;
   m := findMacro(lx, t);
+  if (m = nil) and (lx.mode <> lmISO) and isDelphiVersionName(t) then
+    exit(condReal(18.5));
   if m = nil then
     exit(cpFail(cp, '''' + t + ''' has no value in $IF (a macro needs ' +
                 '{$macro on} and {$define ' + t + ' := value})'));
@@ -1236,6 +1283,13 @@ begin
         v.b := v.b and r.b;
       continue;
     end;
+    if op = '*' then
+      if condUnify(v, r) then
+        if v.kind = ckReal then
+        begin
+          v.d := v.d * r.d;
+          continue;
+        end;
     if not cpBothAre(cp, v, r, ckInt) then
       break;
     if op = '*' then
@@ -1272,7 +1326,7 @@ end;
 function cpParseSimple(var lx: TLexer; var cp: TCondParser): TCondValue;
 var
   v, r: TCondValue;
-  neg: boolean;
+  neg, same: boolean;
   op: string;
 begin
   neg := false;
@@ -1285,11 +1339,12 @@ begin
     exit(condBool(false));
   if neg then
   begin
-    if v.kind <> ckInt then
+    if (v.kind <> ckInt) and (v.kind <> ckReal) then
       exit(cpIncompatible(cp));
     if v.i = minInt64 then
       exit(cpOverflow(cp));
     v.i := -v.i;
+    v.d := -v.d;
   end;
   while not cp.hasError do
   begin
@@ -1307,8 +1362,19 @@ begin
     end
     else if (op = '+') and (v.kind = ckStr) and (r.kind = ckStr) then
       v.s := v.s + r.s
-    else if cpBothAre(cp, v, r, ckInt) then
+    else
     begin
+      same := condUnify(v, r);
+      if same and (v.kind = ckReal) then
+      begin
+        if op = '+' then
+          v.d := v.d + r.d
+        else
+          v.d := v.d - r.d;
+        continue;
+      end;
+      if not cpBothAre(cp, v, r, ckInt) then
+        break;
       if op = '+' then
       begin
         if ((r.i > 0) and (v.i > maxInt64 - r.i)) or
@@ -1349,12 +1415,20 @@ begin
       exit(1);
     exit(0);
   end;
+  if l.kind = ckReal then
+  begin
+    if l.d < r.d then
+      exit(-1);
+    if l.d > r.d then
+      exit(1);
+    exit(0);
+  end;
   condCompare := ord(l.b) - ord(r.b);
 end;
 
 function cpParseExpr(var lx: TLexer; var cp: TCondParser): TCondValue;
 var
-  l, r, lo, hi: TCondValue;
+  l, r, lo, hi, v, w: TCondValue;
   op: string;
   c: longint;
   inSet, range_, hit: boolean;
@@ -1379,12 +1453,17 @@ begin
           hi := cpParseSimple(lx, cp);
         if cp.hasError then
           exit(condBool(false));
-        if (lo.kind <> l.kind) or (range_ and (hi.kind <> l.kind)) then
+        v := l;
+        w := l;
+        if not condUnify(lo, v) then
           exit(cpIncompatible(cp));
         if range_ then
-          hit := (condCompare(lo, l) <= 0) and (condCompare(l, hi) <= 0)
+          if not condUnify(hi, w) then
+            exit(cpIncompatible(cp));
+        if range_ then
+          hit := (condCompare(lo, v) <= 0) and (condCompare(w, hi) <= 0)
         else
-          hit := condCompare(lo, l) = 0;
+          hit := condCompare(lo, v) = 0;
         if hit then
           inSet := true;
       until not cpAccept(cp, ',');
@@ -1400,7 +1479,7 @@ begin
   r := cpParseSimple(lx, cp);
   if cp.hasError then
     exit(condBool(false));
-  if l.kind <> r.kind then
+  if not condUnify(l, r) then
     exit(cpIncompatible(cp));
   c := condCompare(l, r);
   if op = '=' then
@@ -1419,7 +1498,7 @@ end;
 
 { The expression of $IF / $ELSEIF in [b, e), with Pascal's operator
   precedence: values (integers, 'strings', true, false, defined(NAME),
-  macros), not, * div mod and, + - or, and one comparison = <> < > <= >=
+  macros, CompilerVersion), not, * div mod and, + - or, and one comparison = <> < > <= >=
   or in [values]. A macro's value is an integer if its text is an integer
   literal, a string if it is a string literal, the value of the macro it
   names if it is a macro's name, else its text (a string), as in Free

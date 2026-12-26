@@ -12,6 +12,10 @@ All handled in `selfhost/pclex.pas` (the C++ compiler recognizes the same set).
 - `$IF <expr>` — compile the following block if the compile-time conditional
   expression `<expr>` evaluates to true (supports macros, `defined(...)`,
   `declared(...)`, arithmetic/boolean operators, and `in [values]`)
+  The values are integers, reals (`18.5`), strings and booleans. `CompilerVersion`
+  and `RTLVersion` are 18.5, those of Delphi 2007 (the last Delphi with one-byte
+  strings, as p3's are), so a library written for several Delphis takes its code
+  for that one; they exist only in `$IF` and are declared, not defined
 - `$IFDEF <sym>` — compile the following block if symbol `<sym>` is defined
 - `$IFNDEF <sym>` — compile the following block if symbol `<sym>` is not defined
 - `$IFOPT <letter>+` / `$IFOPT <letter>-` — compile the following block if that
