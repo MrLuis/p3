@@ -2173,8 +2173,9 @@ end;
 procedure loadUnit(const u: TIdent; interfacesOnly: boolean);
 var
   dirs: TPtrList;
-  found, path, base, ext, e: string;
+  found, path, base, ext, e, source: string;
   i, b, x, fid: longint;
+  loaded: boolean;
   unitDecl: PDecl;
 begin
   if mapHas(unitsDone, u.name^.id) or (mapGet(failedUses, u.loc) <> nil) or
@@ -2218,13 +2219,22 @@ begin
                'and in p3''s unit library)', identRange(u));
     exit;
   end;
+  source := found;
   if interfacesOnly then
   begin
     e := replaceExt(found, '.p3i');
     if sysFileExists(e) and ifInterfaceValid(e, found) then
       found := e;
   end;
-  if not loadSource(found, fid) then
+  loaded := loadSource(found, fid);
+  if not loaded and (found <> source) then
+  begin
+    { The unit's own build, running at the same time, is replacing the .p3i
+      (on Windows it cannot be opened meanwhile): the source says the same. }
+    found := source;
+    loaded := loadSource(found, fid);
+  end;
+  if not loaded then
   begin
     mapPut(inProgress, u.name^.id, nil);
     mapPut(failedUses, u.loc, u.name);

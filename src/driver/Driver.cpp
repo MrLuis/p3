@@ -2127,6 +2127,7 @@ void Driver::loadUnit(const Identifier &U, ASTContext &Ctx,
                 {U.getRange()});
     return;
   }
+  const std::string Source = Found;
   if (InterfacesOnly) {
     llvm::SmallString<256> P3I(Found);
     llvm::sys::path::replace_extension(P3I, "p3i");
@@ -2134,6 +2135,12 @@ void Driver::loadUnit(const Identifier &U, ASTContext &Ctx,
       Found = std::string(P3I);
   }
   auto FIDOrErr = loadSource(Found);
+  if (!FIDOrErr && Found != Source) {
+    // The unit's own build, running at the same time, is replacing the .p3i
+    // (on Windows it cannot be opened meanwhile): the source says the same.
+    Found = Source;
+    FIDOrErr = loadSource(Found);
+  }
   if (!FIDOrErr) {
     UnitsDone.erase(U.Name);
     FailedUses.insert(U.Loc.getPointer());
