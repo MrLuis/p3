@@ -488,6 +488,16 @@ else
 end;
 ```
 
+### Delphi's operator names
+
+A record's operator may have its Delphi name in place of the symbol: `class
+operator Add(const A, B: TVec): TVec` is `class operator +`. They are
+`Implicit` (`:=`), `Explicit`, `Add`, `Subtract`, `Multiply`, `Divide` (`/`),
+`IntDivide` (`div`), `Modulus`, `Negative` and `Positive` (one operand),
+`Equal`, `NotEqual`, `LessThan`, `GreaterThan`, `LessThanOrEqual`,
+`GreaterThanOrEqual`, `LogicalNot`, `LogicalAnd` or `BitwiseAnd` (both are
+`and`; likewise `Or` and `Xor`), `LeftShift` and `RightShift`.
+
 ### Management operators: `Finalize`, `AddRef`, `Copy`
 
 A record can say what happens when one of its values dies (objfpc,

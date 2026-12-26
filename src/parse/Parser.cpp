@@ -2298,7 +2298,8 @@ bool Parser::parseInlineDirective(SourceLocation Loc) {
 
 // operatorName = "+" | "-" | "*" | "/" | "=" | "<>" | "<" | ">" | "<=" | ">="
 //              | ":=" | "div" | "mod" | "and" | "or" | "xor" | "shl" | "shr"
-//              | "in" | "not" | "explicit" | "finalize" | "addref" | "copy" .
+//              | "in" | "not" | "explicit" | "finalize" | "addref" | "copy"
+//              | a Delphi name ("Add" is "+", "Implicit" ":=") .
 // The name of the operator's routine: "operator" followed by the symbol
 // (lower case), spelled "operator <symbol>".
 bool Parser::parseOperatorName(Identifier &Name) {
@@ -2315,9 +2316,41 @@ bool Parser::parseOperatorName(Identifier &Name) {
              {tok::kw_or, "or"},        {tok::kw_xor, "xor"},
              {tok::kw_shl, "shl"},      {tok::kw_shr, "shr"},
              {tok::kw_in, "in"},        {tok::kw_not, "not"}};
+  // Delphi's names of the operators.
+  static const struct {
+    const char *Word;
+    const char *Sym;
+  } Delphi[] = {
+      {"implicit", ":="},
+      {"add", "+"},
+      {"subtract", "-"},
+      {"multiply", "*"},
+      {"divide", "/"},
+      {"intdivide", "div"},
+      {"modulus", "mod"},
+      {"negative", "-"},
+      {"positive", "+"},
+      {"equal", "="},
+      {"notequal", "<>"},
+      {"lessthan", "<"},
+      {"greaterthan", ">"},
+      {"lessthanorequal", "<="},
+      {"greaterthanorequal", ">="},
+      {"logicalnot", "not"},
+      {"logicaland", "and"},
+      {"logicalor", "or"},
+      {"logicalxor", "xor"},
+      {"bitwiseand", "and"},
+      {"bitwiseor", "or"},
+      {"bitwisexor", "xor"},
+      {"leftshift", "shl"},
+      {"rightshift", "shr"}};
   std::string Sym;
   for (const auto &O : Ops)
     if (Tok.is(O.K))
+      Sym = O.Sym;
+  for (const auto &O : Delphi)
+    if (Sym.empty() && isIdentifierNamed(O.Word))
       Sym = O.Sym;
   if (Sym.empty() && isIdentifierNamed("explicit"))
     Sym = "explicit";
@@ -2328,7 +2361,8 @@ bool Parser::parseOperatorName(Identifier &Name) {
     Diags.error(Tok.getLocation(),
                 "expected an operator (+, -, *, /, =, <>, <, >, <=, >=, :=, "
                 "div, mod, and, or, xor, shl, shr, in, not, Explicit, "
-                "Finalize, AddRef or Copy)");
+                "Finalize, AddRef or Copy) or its Delphi name (Add, "
+                "Subtract, Implicit, ...)");
     return false;
   }
   StringPool &S = Ctx.getStrings();

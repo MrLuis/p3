@@ -2599,9 +2599,64 @@ begin
   parseMethodHeading := parseMethodHeadingR(false, false);
 end;
 
+{ The operator of one of Delphi's names (in lower case), or ''. }
+function delphiOperator(const word: string): string;
+begin
+  delphiOperator := '';
+  if word = 'implicit' then
+    exit(':=');
+  if word = 'add' then
+    exit('+');
+  if word = 'subtract' then
+    exit('-');
+  if word = 'multiply' then
+    exit('*');
+  if word = 'divide' then
+    exit('/');
+  if word = 'intdivide' then
+    exit('div');
+  if word = 'modulus' then
+    exit('mod');
+  if word = 'negative' then
+    exit('-');
+  if word = 'positive' then
+    exit('+');
+  if word = 'equal' then
+    exit('=');
+  if word = 'notequal' then
+    exit('<>');
+  if word = 'lessthan' then
+    exit('<');
+  if word = 'greaterthan' then
+    exit('>');
+  if word = 'lessthanorequal' then
+    exit('<=');
+  if word = 'greaterthanorequal' then
+    exit('>=');
+  if word = 'logicalnot' then
+    exit('not');
+  if word = 'logicaland' then
+    exit('and');
+  if word = 'logicalor' then
+    exit('or');
+  if word = 'logicalxor' then
+    exit('xor');
+  if word = 'bitwiseand' then
+    exit('and');
+  if word = 'bitwiseor' then
+    exit('or');
+  if word = 'bitwisexor' then
+    exit('xor');
+  if word = 'leftshift' then
+    exit('shl');
+  if word = 'rightshift' then
+    exit('shr');
+end;
+
 { operatorName = "+" | "-" | "*" | "/" | "=" | "<>" | "<" | ">" | "<=" | ">="
                  | ":=" | "div" | "mod" | "and" | "or" | "xor" | "shl" | "shr"
-                 | "in" | "not" | "explicit" | "finalize" | "addref" | "copy" .
+                 | "in" | "not" | "explicit" | "finalize" | "addref" | "copy"
+                 | a Delphi name ("Add" is "+", "Implicit" ":=") .
   The name of the operator's routine: "operator" followed by the symbol
   (lower case), spelled "operator <symbol>". }
 function parseOperatorName(var name: TIdent): boolean;
@@ -2632,6 +2687,8 @@ begin
   else
     sym := '';
   end;
+  if (sym = '') and (tok.kind = tkIdentifier) then
+    sym := delphiOperator(nameStr(tok.name));
   if (sym = '') and isIdentifierNamed('explicit') then
     sym := 'explicit';
   if (sym = '') and isIdentifierNamed('finalize') then
@@ -2644,7 +2701,7 @@ begin
   begin
     diagError(tok.loc, 'expected an operator (+, -, *, /, =, <>, <, >, <=, >=, :=, ' +
               'div, mod, and, or, xor, shl, shr, in, not, Explicit, Finalize, ' +
-              'AddRef or Copy)');
+              'AddRef or Copy) or its Delphi name (Add, Subtract, Implicit, ...)');
     exit(false);
   end;
   name.name := intern('operator' + sym);
