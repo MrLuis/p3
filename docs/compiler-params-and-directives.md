@@ -87,7 +87,8 @@ in comma-separated lists like `{$R-,Q+,T+}`.
 - `$nilpointers on|off` — enable or disable non-nil pointer checking in routines
   declared afterward (`^T?`, `P?`, `??`; `p3`-specific, `tp` and `objfpc` modes)
 - `$asmmode att|gas|default|intel` — the syntax of `asm` blocks after it: AT&T's
-  (default) or Intel's
+  (default) or Intel's. ARM64 has one
+  syntax, whatever the mode.
 - `$push` / `$pop` — save and restore local switch settings (`$H`, `$interfaces`,
   `$inline`, `$scopedenums`, `$nullsafe`, `$nilpointers`, `$packrecords`/`$align`,
   `$R`, `$Q`, `$T`, `$asmmode`, and `$pointermath`; up to 21 nested

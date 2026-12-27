@@ -44,6 +44,9 @@ if sys.platform == "darwin":
 # Programs with x86-64 asm blocks run here (REQUIRES: host-x86_64).
 if platform.machine().lower() in ("x86_64", "amd64"):
     config.available_features.add("host-x86_64")
+# The same for ARM64 (REQUIRES: host-arm64); elsewhere they run under qemu.
+if platform.machine().lower() in ("arm64", "aarch64"):
+    config.available_features.add("host-arm64")
 
 # Windows as the host: programs end their lines with CR LF and the expected
 # files with LF, so diff (the command, not names such as selfhost-diff.py) is

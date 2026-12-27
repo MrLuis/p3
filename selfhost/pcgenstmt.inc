@@ -1757,10 +1757,18 @@ begin
   irSetInsertPoint(doneB);
 end;
 
+{ Is the target x86-64? }
+function isX8664: boolean;
+begin
+  isX8664 := (pos('x86_64', layoutTriple) = 1) or (pos('amd64', layoutTriple) = 1);
+end;
+
 { LLVM's calling convention of a routine marked ms_abi_default or
   sysv_abi_default }
 function asmConvention(abi: TAsmABI): string;
 begin
+  if not isX8664 then
+    exit('');
   case abi of
     aaMicrosoft: asmConvention := 'win64cc';
     aaSystemV: asmConvention := 'x86_64_sysvcc';
@@ -1784,7 +1792,7 @@ begin
     r := arg^.inner^.refDecl;
     f := fnOf(canon(r));
     windows := (pos('windows', layoutTriple) > 0) or (pos('mingw', layoutTriple) > 0);
-    if (r^.asmABI <> aaPlatform) and ((r^.asmABI = aaMicrosoft) <> windows) then
+    if isX8664 and (r^.asmABI <> aaPlatform) and ((r^.asmABI = aaMicrosoft) <> windows) then
       exit(irBox(irFuncRef(irConventionEntry(f, asmConvention(r^.asmABI)))));
     g := irFuncRef(f);
   end
@@ -1897,11 +1905,11 @@ begin
   begin
     arg := PNode(listGet(s^.args, i));
     kind := PAsmOperand(listGet(s^.asmBlock^.operands, i))^;
-    if kind = aoRoutine then
+    if kind in [aoRoutine, aoSymbol] then
     begin
       listAdd(ptrs, asmSymbol(arg));
       listAdd(types, nil);
-      calls := true;
+      calls := calls or (kind = aoRoutine);
       continue;
     end;
     p := emitAddress(arg);

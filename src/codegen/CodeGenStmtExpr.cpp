@@ -2194,8 +2194,9 @@ llvm::Constant *CodeGenModule::asmSymbol(Expr *Arg){
     auto *N = llvm::cast<NameRefExpr>(At->getOperand());
     auto *R = llvm::cast<RoutineDecl>(N->getDecl());
     G = Functions[R];
-    bool Win = llvm::Triple(M.getTargetTriple()).isOSWindows();
-    if (R->getAsmABI() != AsmBlock::PlatformABI &&
+    llvm::Triple T(M.getTargetTriple());
+    bool Win = T.isOSWindows();
+    if (T.isX86_64() && R->getAsmABI() != AsmBlock::PlatformABI &&
         (R->getAsmABI() == AsmBlock::MicrosoftABI) != Win)
       return asmEntry(R);
   } else {
@@ -2268,7 +2269,8 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
       F->addParamAttr(I, Extend[I]);
       Call->addParamAttr(I, Extend[I]);
     }
-  if (A.ABI != AsmBlock::PlatformABI) {
+  if (A.ABI != AsmBlock::PlatformABI &&
+      llvm::Triple(M.getTargetTriple()).isX86_64()) {
     F->setCallingConv(asmConvention(A.ABI));
     Call->setCallingConv(asmConvention(A.ABI));
   }
@@ -2302,7 +2304,7 @@ void CodeGenModule::emitAsm(ProcCallStmt *S){
   std::string Constraints;
   llvm::SmallVector<llvm::Type *, 8> Types;
   for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
-    if (Kind == AsmBlock::Routine) {
+    if (Kind == AsmBlock::Routine || Kind == AsmBlock::Symbol) {
       Ptrs.push_back(asmSymbol(Arg));
       Use.Operands.push_back(nullptr);
       Constraints += "i,";

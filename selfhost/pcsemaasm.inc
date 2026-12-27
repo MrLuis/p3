@@ -14,6 +14,8 @@ type
   PAsmArg = ^TAsmArg;
   TAsmArg = record
     decl: PDecl;
+    part: int64; { a field of it, by its offset, on ARM64, where nothing can
+                   be added to an operand; -1: its symbol }
     index: longint;
   end;
   { where a parameter, a variable or the result of a routine whose whole
@@ -24,10 +26,13 @@ type
     decl: PDecl;
     reg: string;
     offset: int64;
+    caller: boolean; { ARM64: from the end of the frame }
   end;
   { an asm block being translated }
   PAsmText = ^TAsmText;
   TAsmText = record
+    arm: boolean;       { ARM64; else x86-64 }
+    apple: boolean;     { its symbols and its calling convention }
     intel, whole, noFrame: boolean;
     windows: boolean;   { the calling convention is Win64's }
     template: TBuf;     { LLVM's: a dollar is doubled }
@@ -40,6 +45,8 @@ type
     { the whole registers it pushes and pops, those it stores in memory, and
       those an instruction has as its destination: a blank around each }
     pushed, popped, stored, changed: string;
+    hidden: TPtrList;   { of PDecl: variables and constants whose names are
+                          registers', reported }
     { the whole body of a routine: where its parameters, variables and
       result are (of PAsmPlace), and the arguments of the call before those
       that are symbols }
@@ -62,7 +69,26 @@ type
     bytes: longint;   { a scalar's size (a register: of what it holds) }
     element: longint; { the same, or that of an array's elements }
     global_: boolean; { a variable that is not on the stack }
+    caller: boolean;  { an arSlot of ARM64 from the end of the frame }
   end;
+
+{ The whole register that name (lower case) is a part of; see
+  x86WholeRegister. }
+function asmWhole(const a: TAsmText; const name: string): string;
+begin
+  if a.arm then
+    asmWhole := armWholeRegister(name)
+  else
+    asmWhole := x86WholeRegister(name);
+end;
+
+function asmProcessor(const a: TAsmText): string;
+begin
+  if a.arm then
+    asmProcessor := 'ARM64'
+  else
+    asmProcessor := 'x86-64';
+end;
 
 procedure asmUse(var a: TAsmText; const whole: string; p: PAsmPiece);
 var
@@ -94,9 +120,9 @@ begin
   listAdd(a.kinds, k);
 end;
 
-{ The number of variable or routine d among the operands of the block; new:
-  it is not one yet, and the next argument is it. }
-function asmOperandOf(var a: TAsmText; d: PDecl; var new_: boolean): longint;
+{ The number of variable or routine d (or part of it: TAsmArg.part) among the
+  operands of the block; new: it is not one yet, and the next argument is it. }
+function asmOperandOf(var a: TAsmText; d: PDecl; part: int64; var new_: boolean): longint;
 var
   i: longint;
   p: PAsmArg;
@@ -105,12 +131,13 @@ begin
   for i := 0 to a.operands.count - 1 do
   begin
     p := PAsmArg(listGet(a.operands, i));
-    if p^.decl = d then
+    if (p^.decl = d) and (p^.part = part) then
       exit(p^.index);
   end;
   new_ := true;
   p := PAsmArg(arenaAlloc(sizeof(TAsmArg)));
   p^.decl := d;
+  p^.part := part;
   p^.index := a.args.count - a.firstSymbol;
   listAdd(a.operands, p);
   asmOperandOf := p^.index;
@@ -133,6 +160,7 @@ var
 begin
   p := PAsmPlace(arenaAlloc(sizeof(TAsmPlace)));
   p^.decl := d;
+  p^.caller := false;
   listAdd(a.places, p);
   asmNewPlace := p;
 end;
@@ -294,8 +322,9 @@ end;
 
 { Name p of the text (text: without a leading dot), Name or Name.Field: a
   variable (written: the instruction writes it), a routine or a constant,
-  which the offset of a type's field is too: TPoint.Y. }
-procedure asmName(p: PAsmPiece; const text: string; written: boolean;
+  which the offset of a type's field is too: TPoint.Y. symbol: the text wants
+  the address of a global variable. }
+procedure asmName(p: PAsmPiece; const text: string; written, symbol: boolean;
                   var a: TAsmText; var r: TAsmRef);
 var
   id: TIdent;
@@ -308,7 +337,7 @@ var
   t, varT, e: PType;
   c: TConstant;
   i, k: longint;
-  offset, bytes, size, align: int64;
+  offset, bytes, size, align, part: int64;
   own, isResult, loop, scalar, new_: boolean;
   kind: TAsmOperand;
   place: PAsmPlace;
@@ -386,6 +415,7 @@ begin
   r.bytes := 0;
   r.element := 0;
   r.global_ := false;
+  r.caller := false;
   listInit(path);
   rest := text;
   k := pos('.', rest);
@@ -447,7 +477,7 @@ begin
     n^.refDecl := d;
     n^.typ := tyUntypedT;
     listAdd(a.refs, n);
-    r.index := asmOperandOf(a, d, new_);
+    r.index := asmOperandOf(a, d, 0, new_);
     if new_ then
     begin
       at := newNode(nkAddrOf, all.b, all.e);
@@ -487,6 +517,13 @@ begin
   if not own and not r.global_ then
   begin
     cannot('a variable of an enclosing routine');
+    exit;
+  end;
+  if symbol and not r.global_ then
+  begin
+    ms('''' + text + ''' is not a global variable: it has no address of its own ' +
+       'in an asm block');
+    errR(loc, all);
     exit;
   end;
   isResult := a.whole and (curRoutine <> nil) and (d = curRoutine^.resultVar);
@@ -553,7 +590,7 @@ begin
         r.element := longint(size);
   end;
 
-  if a.whole then
+  if a.whole or symbol then
   begin
     place := asmPlaceOf(a, d);
     if (place <> nil) and not isResult then
@@ -580,12 +617,17 @@ begin
       if a.noFrame and (d^.varKind in [vkValueParam, vkVarParam, vkConstParam]) then
       begin
         ms('parameter ''' + text + ''' is on the stack: a ''nostackframe'' ' +
-           'routine must find it from RSP');
+           'routine must find it from ');
+        if a.arm then
+          ma('SP')
+        else
+          ma('RSP');
         errR(loc, all);
         exit;
       end;
       r.kind := arSlot;
       r.value := r.value + place^.offset;
+      r.caller := place^.caller;
       exit;
     end;
     if not r.global_ then
@@ -628,8 +670,16 @@ begin
       if place = nil then
       begin
         place := asmNewPlace(a, d);
-        a.frameSize := (a.frameSize + size + align - 1) div align * align;
-        place^.offset := -a.frameSize;
+        if a.arm then { (above x29 and x30, which are saved) }
+        begin
+          place^.offset := 16 + (a.frameSize + align - 1) div align * align;
+          a.frameSize := place^.offset - 16 + size;
+        end
+        else
+        begin
+          a.frameSize := (a.frameSize + size + align - 1) div align * align;
+          place^.offset := -a.frameSize;
+        end;
       end;
       if isResult then
         a.resultNamed := true;
@@ -675,15 +725,34 @@ begin
   end;
   if (kind = aoVariable) and not checkModifiable(n) then
     exit;
-  if a.whole then
+  if a.whole or symbol then
     kind := aoSymbol;
-  r.index := asmOperandOf(a, d, new_);
+  at := n;
+  part := 0;
+  if kind = aoSymbol then
+    part := -1
+  else if a.arm and (path.count > 1) then { the field, as an operand }
+  begin
+    part := r.value;
+    r.value := 0;
+    for i := 1 to path.count - 1 do
+    begin
+      f := newNode(nkField, all.b, all.e);
+      f^.base := at;
+      f^.fieldName.spelling := PName(listGet(path, i));
+      f^.fieldName.name := intern(lowerStr(nameStr(f^.fieldName.spelling)));
+      f^.fieldName.loc := loc;
+      at := f;
+    end;
+    check(at);
+  end;
+  r.index := asmOperandOf(a, d, part, new_);
   if new_ then
   begin
     markAliasedBase(n);
-    asmAddOperand(a, n, kind);
+    asmAddOperand(a, at, kind);
   end;
-  if a.whole then
+  if a.whole or symbol then
     r.kind := arSymbol
   else
     r.kind := arOperand;
@@ -715,6 +784,12 @@ end;
 function asmIs(const ps: TPtrList; i: longint; const t: string): boolean;
 begin
   asmIs := (i >= 0) and (i < ps.count) and (asmText_(ps, i) = t);
+end;
+
+{ (in any case; t: lower case) }
+function asmIsWord(const ps: TPtrList; i: longint; const t: string): boolean;
+begin
+  asmIsWord := (i >= 0) and (i < ps.count) and (lowerStr(asmText_(ps, i)) = t);
 end;
 
 { sizeof(T) or type T at piece k of ps: the size, and k at its last piece }
@@ -813,14 +888,51 @@ procedure asmRegister(const name: string; p: PAsmPiece; const mnemonic: string;
 var
   whole: string;
 begin
-  whole := x86WholeRegister(name);
+  whole := asmWhole(a, name);
   if (whole = '') or (whole = '-') then
     exit;
+  if a.arm then
+  begin
+    asmUse(a, whole, p);
+    exit;
+  end;
   if copy(mnemonic, 1, 4) = 'push' then
     asmNote(a.pushed, whole)
   else if (copy(mnemonic, 1, 3) = 'pop') and (copy(mnemonic, 1, 6) <> 'popcnt') then
     asmNote(a.popped, whole);
   asmUse(a, whole, p);
+end;
+
+{ Warns, once in a block, that register p hides a variable or constant of the
+  same name, unless it is the parameter that this register has. }
+procedure asmHides(p: PAsmPiece; var a: TAsmText);
+var
+  name: string;
+  w: PWithContext;
+  d: PDecl;
+  place: PAsmPlace;
+begin
+  name := lowerStr(nameStr(p^.text));
+  w := nil;
+  d := scopeLookup(cur, intern(name), w);
+  if d = nil then
+    exit;
+  if not (d^.kind in [dkVar, dkConst]) then
+    exit;
+  place := asmPlaceOf(a, d);
+  if place <> nil then
+    if (place^.reg <> '') and (place^.reg = asmWhole(a, name)) then
+      exit;
+  if containsPtr(a.hidden, d) then
+    exit;
+  listAdd(a.hidden, d);
+  ms('''');
+  maN(p^.text);
+  if d^.kind = dkVar then
+    ma(''' is the register here, not the variable of that name')
+  else
+    ma(''' is the register here, not the constant of that name');
+  diagReportBuf(sevWarning, p^.loc, msg, asmRange(p), noRange);
 end;
 
 { Warns if mnemonic works on size bytes of memory at p, which has fewer. }
@@ -973,7 +1085,8 @@ begin
           next := next + 3;
       whole := start and (parens = 0) and
                ((next = ps.count) or asmIs(ps, next, ',') or asmIs(ps, next, '{'));
-      asmName(p, w, whole and (next = ps.count) and x86WritesLastOperand(mnemonic), a, r);
+      asmName(p, w, whole and (next = ps.count) and x86WritesLastOperand(mnemonic),
+              false, a, r);
       base := intToStr(r.index);
       case r.kind of
         arNone:
@@ -1065,6 +1178,322 @@ begin
   attOperands := true;
 end;
 
+{ Is there a declaration of name (lower case) here? }
+function asmIsDeclared(const name: string): boolean;
+var
+  w: PWithContext;
+begin
+  w := nil;
+  asmIsDeclared := scopeLookup(cur, intern(name), w) <> nil;
+end;
+
+{ The operands ps of an instruction or directive of ARM64 }
+function armOperands(const ps: TPtrList; const mnemonic: string; directive: boolean;
+                     var a: TAsmText; var line: string): boolean;
+var
+  k, j, next, operand, changed, firstBytes, brackets: longint;
+  p, q: PAsmPiece;
+  w, l, n, o: string;
+  offset: int64;
+  word_, afterWord, address, low, page, last, wide, hex: boolean;
+  r: TAsmRef;
+
+  { Register reg (lower case) at p; address: inside brackets }
+  procedure register_(const reg: string; p: PAsmPiece);
+  begin
+    asmRegister(reg, p, mnemonic, a);
+    if address then
+      exit;
+    if operand < changed then
+      asmNote(a.changed, asmWhole(a, reg));
+    if copy(mnemonic, 1, 2) = 'st' then
+      asmNote(a.stored, asmWhole(a, reg));
+    if operand = 0 then
+      firstBytes := armRegisterBytes(reg);
+  end;
+
+  { (v0.4s-v3.4s) has those between first and last too (after v31 comes v0) }
+  procedure between(const first, last: string; p: PAsmPiece);
+  var
+    n, to_: int64;
+  begin
+    if (copy(first, 1, 1) <> 'v') or (copy(last, 1, 1) <> 'v') then
+      exit;
+    if not asmDigits(copy(first, 2, length(first)), 10, n) or
+       not asmDigits(copy(last, 2, length(last)), 10, to_) or (n = to_) then
+      exit;
+    n := (n + 1) mod 32;
+    while n <> to_ do
+    begin
+      register_('v' + intToStr(n), p);
+      n := (n + 1) mod 32;
+    end;
+  end;
+
+  { What follows a name: +8, @PAGE, @PAGEOFF }
+  procedure suffix;
+  var
+    v: int64;
+    more: boolean;
+  begin
+    more := true;
+    while more do
+    begin
+      more := false;
+      if (asmIs(ps, next, '+') or asmIs(ps, next, '-')) and (next + 1 < ps.count) then
+        more := asmAttNumber(asmText_(ps, next + 1), v);
+      if more then
+      begin
+        if asmIs(ps, next, '-') then
+          offset := offset - v
+        else
+          offset := offset + v;
+        next := next + 2;
+      end
+      else if asmIsWord(ps, next, '@page') or asmIsWord(ps, next, '@pageoff') then
+      begin
+        if asmIsWord(ps, next, '@page') then
+          page := true
+        else
+          low := true;
+        next := next + 1;
+        more := true;
+      end;
+    end;
+  end;
+
+  { The address of symbol s, or the part of it that the text asks for }
+  function symbol(const s: string): string;
+  var
+    t: string;
+  begin
+    t := s;
+    if a.apple then
+    begin
+      if low then
+        t := t + '@PAGEOFF'
+      else if page then
+        t := t + '@PAGE';
+    end
+    else if low then
+      t := ':lo12:' + t;
+    if offset <> 0 then
+      t := t + asmSigned(offset);
+    symbol := t;
+  end;
+
+begin
+  armOperands := false;
+  line := '';
+  operand := 0;
+  changed := armChangedRegisters(mnemonic);
+  firstBytes := 0;
+  brackets := 0;
+  afterWord := false;
+  address := false;
+  k := 0;
+  while k < ps.count do
+  begin
+    p := asmPiece(ps, k);
+    w := nameStr(p^.text);
+    l := lowerStr(w);
+    o := '';
+    word_ := true;
+    { :lo12:Name, as ELF has what Mach-O calls Name@PAGEOFF }
+    low := false;
+    if (w = ':') and asmIsWord(ps, k + 1, 'lo12') and asmIs(ps, k + 2, ':') and
+       (k + 3 < ps.count) then
+      low := asmNameStart(asmText_(ps, k + 3)) or asmIsLabelName(asmText_(ps, k + 3));
+    if low then
+      k := k + 3;
+    q := asmPiece(ps, k);
+    n := nameStr(q^.text);
+    page := false;
+    next := k + 1;
+    offset := 0;
+    hex := (w = '$') and (k + 1 < ps.count);
+    if hex then { $1F }
+    begin
+      o := lowerStr(asmText_(ps, k + 1));
+      for j := 1 to length(o) do
+        if not (o[j] in ['0'..'9', 'a'..'f']) then
+          hex := false;
+    end;
+    if hex then
+    begin
+      o := '0x' + o;
+      next := k + 2;
+    end
+    else if w[1] = '''' then { 'c': its code }
+    begin
+      o := asmChar(p);
+      if o = '' then
+        exit;
+    end
+    else if (w[1] = '"') and directive then
+    begin
+      o := '';
+      for j := 1 to length(w) do
+        if w[j] = '$' then
+          o := o + '$$'
+        else
+          o := o + w[j];
+    end
+    else if asmIsLabelName(n) then
+    begin
+      o := asmLabel(q, a);
+      if o = '' then
+        exit;
+      if not directive then
+      begin
+        suffix;
+        if (mnemonic = 'adrp') and not low then
+          page := true;
+      end;
+      o := symbol(o);
+    end
+    else if not low and (asmWhole(a, l) <> '') then
+    begin
+      o := l;
+      asmHides(p, a);
+      if (k > 1) and asmIs(ps, k - 1, '-') then
+        between(asmWhole(a, lowerStr(asmText_(ps, k - 2))), asmWhole(a, l), p);
+      register_(l, p);
+    end
+    else if not low and
+            ((((operand > 1) or (brackets > 0)) and armIsShift(l)) or
+             ((operand > 0) and (k + 1 = ps.count) and armIsCondition(l, mnemonic)) or
+             (armHasOwnWords(mnemonic) and (brackets = 0) and asmNameStart(w)) or
+             (asmIs(ps, k - 1, '/') and ((l = 'z') or (l = 'm')))) then
+      o := l
+    else if asmNameStart(n) then
+    begin
+      if x86WholeRegister(l) <> '' then
+        if not asmIsDeclared(l) then
+        begin
+          asmBad(p, '''', ''' is a register of x86, and this program is built for ARM64');
+          exit;
+        end;
+      if not directive then
+        suffix;
+      if (mnemonic = 'adrp') and not low then
+        page := true;
+      last := (brackets = 0) and asmIs(ps, k - 1, ',') and (next = ps.count);
+      asmName(q, n, last and armWritesMemory(mnemonic), low or page, a, r);
+      if directive and (r.kind <> arNone) and (r.kind <> arConstant) then
+      begin
+        asmBad(q, 'expected a constant in an asm block, not ''', '''');
+        exit;
+      end;
+      case r.kind of
+        arNone:
+          exit;
+        arConstant:
+          begin
+            next := k + 1;
+            o := intToStr(r.value);
+          end;
+        arRegister:
+          begin
+            if next <> k + 1 then
+            begin
+              asmBad(q, 'parameter ''', ''' is a register here');
+              exit;
+            end;
+            wide := (r.bytes = 8) or (address and asmIs(ps, k - 1, '['));
+            if (r.reg[1] = 'v') and wide then
+              o := 'd'
+            else if r.reg[1] = 'v' then
+              o := 's'
+            else if wide then
+              o := 'x'
+            else
+              o := 'w';
+            o := o + copy(r.reg, 2, length(r.reg));
+            register_(o, q);
+          end;
+        arRoutine:
+          begin
+            offset := offset + r.value;
+            o := symbol('${' + intToStr(r.index) + '}');
+          end;
+        arSymbol:
+          begin
+            if not low and not page then
+            begin
+              ms('''' + n + ''' is a global variable: load its address first, with ' +
+                 'adrp and ' + n + '@PAGE and with add and ' + n + '@PAGEOFF');
+              errR(q^.loc, asmRange(q));
+              exit;
+            end;
+            offset := offset + r.value;
+            o := symbol('${' + intToStr(r.index) + '}');
+          end;
+      else
+        if not last or not armHasMemory(mnemonic) then
+        begin
+          asmBad(q, '''', ''' is in memory: only a load or a store can have it, as ' +
+                          'its last operand');
+          exit;
+        end;
+        if (offset <> 0) and (r.kind = arOperand) then
+        begin
+          asmBad(q, 'nothing can be added to ''', ''' in an asm block for ARM64: ' +
+                                                  'load its address from a pointer');
+          exit;
+        end;
+        if offset = 0 then
+          asmCheckSize(q, mnemonic, armMemoryBytes(mnemonic, firstBytes), r);
+        offset := offset + r.value;
+        { (#1: from the end of the frame, which armFrame knows) }
+        if r.kind = arOperand then
+          o := '${' + intToStr(r.index) + '}'
+        else if r.caller then
+          o := '[x29, #' + #1 + intToStr(offset) + #1 + ']'
+        else
+          o := '[x29, #' + intToStr(offset) + ']';
+      end;
+    end
+    else if w[1] in ['0'..'9'] then
+      o := l
+    else if (w[1] = '%') and (length(w) > 1) then
+    begin
+      asmBad(p, '''', ''' is a register of x86, and this program is built for ARM64');
+      exit;
+    end
+    else if (w[1] = '"') or (w = '$') then
+    begin
+      asmBad(p, 'unexpected ''', ''' in an operand of an asm block');
+      exit;
+    end
+    else
+    begin
+      if (w = '[') or (w = '{') then
+        brackets := brackets + 1
+      else if (w = ']') or (w = '}') then
+        brackets := brackets - 1;
+      if w = '[' then
+        address := true
+      else if w = ']' then
+        address := false;
+      o := w;
+      if w = ',' then
+      begin
+        o := ', ';
+        if brackets = 0 then
+          operand := operand + 1;
+      end;
+      word_ := false;
+    end;
+    if (afterWord and (word_ or (w = '#'))) or (line = '') then
+      line := line + ' ';
+    line := line + o;
+    afterWord := word_;
+    k := next;
+  end;
+  armOperands := true;
+end;
+
 { The operands of a data directive (db, dw, ...): numbers, constants,
   characters and, of bytes, text. }
 function intelData(const ps: TPtrList; bytes: boolean; var a: TAsmText;
@@ -1126,7 +1555,7 @@ begin
       line := line + uintToStr(v)
     else if asmNameStart(w) and not hex then
     begin
-      asmName(p, w, false, a, r);
+      asmName(p, w, false, false, a, r);
       if r.kind = arNone then
         exit;
       if r.kind <> arConstant then
@@ -1313,6 +1742,7 @@ begin
       add(l)
     else if x86WholeRegister(l) <> '' then
     begin
+      asmHides(p, a);
       asmRegister(l, p, mnemonic, a);
       if l <> 'rip' then
         hasRegister := true;
@@ -1344,7 +1774,7 @@ begin
     begin
       if w[1] = '.' then { [rax].TPoint.Y }
         w := copy(w, 2, length(w));
-      asmName(p, w, written, a, r);
+      asmName(p, w, written, false, a, r);
       if r.kind = arNone then
         exit;
       if r.kind = arConstant then
@@ -1582,7 +2012,7 @@ begin
   line := '';
   i := first;
   mnemonic := lowerStr(asmText_(all, i));
-  while x86IsPrefix(mnemonic) and (i + 1 < all.count) do
+  while not a.arm and x86IsPrefix(mnemonic) and (i + 1 < all.count) do
   begin
     line := line + mnemonic + ' ';
     i := i + 1;
@@ -1595,9 +2025,12 @@ begin
     a.noFrame := true; { Delphi's nostackframe }
     exit;
   end;
-  data := x86DataDirective(mnemonic);
+  data := '';
+  if not a.arm then
+    data := x86DataDirective(mnemonic);
   directive := mnemonic[1] = '.';
-  if (data = '') and ((directive and not x86IsDirective(mnemonic)) or
+  if (data = '') and ((directive and not x86IsDirective(mnemonic) and
+                       not (a.arm and (mnemonic = '.inst'))) or
                       (not directive and not asmNameStart(mnemonic))) then
   begin
     if directive then
@@ -1607,7 +2040,17 @@ begin
     exit;
   end;
   operands := '';
-  if (data <> '') or (directive and a.intel) then
+  if a.arm then
+  begin
+    hidden := armHiddenRegister(mnemonic);
+    if hidden <> '' then
+    begin
+      asmUse(a, hidden, name);
+      asmNote(a.changed, hidden);
+    end;
+    ok := armOperands(ps, mnemonic, directive, a, operands);
+  end
+  else if (data <> '') or (directive and a.intel) then
   begin
     if data <> '' then
       mnemonic := data;
@@ -1655,7 +2098,7 @@ var
   p: PAsmPiece;
   u: PAsmUsed;
   whole, name: string;
-  named, calls: boolean;
+  named, calls, keep: boolean;
 
   procedure add(const reg: string);
   var
@@ -1687,6 +2130,15 @@ var
   var
     j: longint;
   begin
+    if a.arm then
+    begin
+      for j := 0 to 30 do
+        if (j <> 18) and armCallChanges('x' + intToStr(j)) then
+          add('x' + intToStr(j));
+      for j := 0 to 31 do
+        add('v' + intToStr(j));
+      exit;
+    end;
     for j := 1 to 9 do
       if x86CallChanges(regs[j], a.windows) then
         add(regs[j]);
@@ -1712,7 +2164,7 @@ begin
     for i := 0 to b^.registers.count - 1 do
     begin
       p := PAsmPiece(listGet(b^.registers, i));
-      whole := x86WholeRegister(lowerStr(nameStr(p^.text)));
+      whole := asmWhole(a, lowerStr(nameStr(p^.text)));
       if (whole = '') or (whole = '-') then
       begin
         if whole = '' then
@@ -1721,7 +2173,7 @@ begin
           ms('an asm block must keep register ''');
         maN(p^.text);
         if whole = '' then
-          ma(''' is not a register of x86-64')
+          ma(''' is not a register of ' + asmProcessor(a))
         else
           ma('''');
         err(p^.loc);
@@ -1751,14 +2203,21 @@ begin
     if name[1] = '%' then
       name := copy(name, 2, length(name));
     { (as written; or a name of it that the instruction does not mention) }
-    named := x86WholeRegister(lowerStr(name)) = whole;
+    named := asmWhole(a, lowerStr(name)) = whole;
     if a.whole then
     begin
-      if asmHasWord(a.changed, whole) and not asmHasWord(a.stored, whole) and
-         not x86RoutineMayChange(whole, a.windows) then
+      if a.arm then { (the frame has x30) }
+        keep := not armRoutineMayChange(whole) and ((whole <> 'x30') or a.noFrame)
+      else
+        keep := not x86RoutineMayChange(whole, a.windows);
+      if asmHasWord(a.changed, whole) and not asmHasWord(a.stored, whole) and keep then
       begin
         ms('register ''' + asmUpper(whole) + ''' must have its old value when the ' +
-           'routine ends: push it first and pop it last');
+           'routine ends: ');
+        if a.arm then
+          ma('save it first and load it last')
+        else
+          ma('push it first and pop it last');
         diagReportBuf(sevWarning, u^.piece^.loc, msg, noRange, noRange);
       end;
     end
@@ -1778,7 +2237,10 @@ begin
     else
       list(whole);
   end;
-  bufAdd(clobbers, ',~{memory},~{dirflag},~{fpsr},~{flags}');
+  if a.arm then
+    bufAdd(clobbers, ',~{memory},~{cc}')
+  else
+    bufAdd(clobbers, ',~{memory},~{dirflag},~{fpsr},~{flags}');
 end;
 
 { The whole body of a routine: where its parameters are when it starts, by
@@ -1801,18 +2263,43 @@ var
     real_, inReg: boolean;
     p: PAsmPlace;
     n: PNode;
+    size: int64;
   begin
     real_ := false;
     if kind = aoCopy then
       real_ := v^.varType^.kind = tyReal;
     p := asmNewPlace(a, v);
-    if a.windows then
+    if a.arm and real_ then
+      inReg := reals < 8
+    else if a.arm then
+      inReg := ints < 8
+    else if a.windows then
       inReg := ints < 4
     else if real_ then
       inReg := reals < 8
     else
       inReg := ints < 6;
-    if not inReg then { (after the caller's rbp and the return address) }
+    if a.arm and not inReg then { (macOS: each takes its own size there) }
+    begin
+      size := 8;
+      if a.apple and (kind <> aoAddress) then
+        if not constantSize(v^.varType, size) then
+          size := 8;
+      p^.offset := (stack + size - 1) div size * size;
+      p^.caller := true;
+      stack := longint(p^.offset + size);
+    end
+    else if a.arm and real_ then
+    begin
+      p^.reg := 'v' + intToStr(reals);
+      reals := reals + 1;
+    end
+    else if a.arm then
+    begin
+      p^.reg := 'x' + intToStr(ints);
+      ints := ints + 1;
+    end
+    else if not inReg then { (after the caller's rbp and the return address) }
     begin
       p^.offset := 16 + 8 * stack;
       if a.windows then
@@ -1926,6 +2413,106 @@ begin
   a.firstSymbol := a.args.count;
 end;
 
+{ asmFrame for ARM64: x29 and x30 at the start of the frame, the variables
+  after them. }
+procedure armFrame(first, last: PAsmPiece; var a: TAsmText);
+var
+  size, at, bytes: int64;
+  parts: array[1..2] of string;
+  i, count: longint;
+  old: TBuf;
+  lines: TPtrList;
+  number: string;
+  inside: boolean;
+  c: char;
+  v: PDecl;
+begin
+  if a.noFrame then
+  begin
+    asmLine(a, 'ret', last);
+    exit;
+  end;
+  size := (16 + a.frameSize + 15) div 16 * 16;
+  { (an instruction adds 12 bits, or 12 above those) }
+  count := 0;
+  if size div 4096 > 0 then
+  begin
+    count := 1;
+    parts[1] := '#' + intToStr(size div 4096) + ', lsl #12';
+  end;
+  if size mod 4096 > 0 then
+  begin
+    count := count + 1;
+    parts[count] := '#' + intToStr(size mod 4096);
+  end;
+  old := a.template;
+  lines := a.lines;
+  bufInit(a.template);
+  listInit(a.lines);
+  for i := 1 to count do
+    asmLine(a, 'sub sp, sp, ' + parts[i], first);
+  asmLine(a, 'stp x29, x30, [sp]', first);
+  asmLine(a, 'mov x29, sp', first);
+  if old.len > 0 then
+  begin
+    bufAddChar(a.template, #10);
+    if old.data^[0] <> '$' then { (not a label) }
+      bufAddChar(a.template, #9);
+  end;
+  { the places counted from the frame's end are between two #1 }
+  inside := false;
+  number := '';
+  for i := 0 to longint(old.len) - 1 do
+  begin
+    c := old.data^[i];
+    if c <> #1 then
+    begin
+      if inside then
+        number := number + c
+      else
+        bufAddChar(a.template, c);
+      continue;
+    end;
+    if inside then
+      if asmDigits(number, 10, at) then
+        bufAdd(a.template, intToStr(size + at));
+    inside := not inside;
+    number := '';
+  end;
+  bufFree(old);
+  for i := 0 to lines.count - 1 do
+    listAdd(a.lines, listGet(lines, i));
+  if a.resultNamed then
+  begin
+    v := curRoutine^.resultVar;
+    if not constantSize(v^.varType, bytes) then
+      bytes := 8;
+    if bytes = 1 then
+      number := 'ldrb '
+    else if bytes = 2 then
+      number := 'ldrh '
+    else
+      number := 'ldr ';
+    if v^.varType^.kind = tyReal then
+    begin
+      if bytes = 4 then
+        number := number + 's0'
+      else
+        number := number + 'd0';
+    end
+    else if bytes = 8 then
+      number := number + 'x0'
+    else
+      number := number + 'w0';
+    asmLine(a, number + ', [x29, #' + intToStr(asmPlaceOf(a, v)^.offset) + ']', last);
+  end;
+  asmLine(a, 'mov sp, x29', last);
+  asmLine(a, 'ldp x29, x30, [sp]', last);
+  for i := 1 to count do
+    asmLine(a, 'add sp, sp, ' + parts[i], last);
+  asmLine(a, 'ret', last);
+end;
+
 { The code around the text of a routine's whole body: its frame, the result
   from its place there, and the return. }
 procedure asmFrame(start: TLoc; var a: TAsmText);
@@ -1944,6 +2531,11 @@ begin
   last := first;
   if a.lines.count > 0 then
     last := PAsmPiece(listGet(a.lines, a.lines.count - 1));
+  if a.arm then
+  begin
+    armFrame(first, last, a);
+    exit;
+  end;
   if not a.noFrame then
   begin
     size := intToStr((a.frameSize + 15) div 16 * 16);
@@ -2077,11 +2669,13 @@ begin
   i := pos('-', where);
   if i > 0 then
     where := copy(where, 1, i - 1);
-  if (where <> '') and (where <> 'x86_64') and (where <> 'amd64') and
+  a.arm := (where = 'aarch64') or (where = 'arm64') or (where = 'arm64e');
+  if not a.arm and (where <> '') and (where <> 'x86_64') and (where <> 'amd64') and
      (where <> 'x86_64h') then
   begin
-    ms('asm blocks are for x86-64 only, and this program is built for ' + where +
-       ': put it between {$ifdef CPUX86_64} and {$endif}');
+    ms('asm blocks are for x86-64 and ARM64 only, and this program is built for ' +
+       where + ': put it between {$ifdef CPUX86_64} or {$ifdef CPUAARCH64} and ' +
+       '{$endif}');
     errR(s^.b, identRange(s^.callee));
     if b^.whole and (curRoutine <> nil) then
       curRoutine^.resultAssigned := true;
@@ -2122,6 +2716,9 @@ begin
     else
       listAdd(ps^, p);
   end;
+  a.apple := (pos('darwin', layoutTriple) > 0) or (pos('macos', layoutTriple) > 0);
+  if a.arm then
+    b^.intel := false;
   a.intel := b^.intel;
   a.whole := b^.whole;
   a.noFrame := b^.noFrame;
@@ -2139,6 +2736,7 @@ begin
   listInit(a.operands);
   listInit(a.labels);
   listInit(a.used);
+  listInit(a.hidden);
   listInit(a.places);
   a.pushed := '';
   a.popped := '';
@@ -2160,7 +2758,7 @@ begin
       if not asmIsLabelName(w) or (pos('.', copy(w, 2, length(w))) > 0) or
          ((w[1] = '.') and (length(w) < 3)) then
       begin
-        if a.intel then
+        if a.intel or a.arm then
           ms('a label in an asm block must start with ''@'' or ''.L'', such as ' +
              '''@loop''')
         else
@@ -2239,10 +2837,12 @@ begin
     where := '';
     if curRoutine <> nil then
       where := nameStr(curRoutine^.ident.spelling);
+    where := where + '|' + asmProcessor(a) + '|';
     if b^.intel then
-      where := where + '|x86-64|Intel|' + listed
-    else
-      where := where + '|x86-64|AT&T|' + listed;
+      where := where + 'Intel'
+    else if not a.arm then
+      where := where + 'AT&T';
+    where := where + '|' + listed;
     if b^.whole then
       where := where + '|whole';
     addSafetyMarkText(smkAsmBlock, s^.b, where);

@@ -73,7 +73,7 @@ build/bin/p3 --mode=tp $(cat build/selfhost/flags.txt) -I selfhost selfhost/p3.p
 | `pctypes.pas` | semantic types: constructors, predicates, names |
 | `pcscope.pas` | name scopes (with scopes, unit imports) |
 | `pcsema.pas`, `pcsemastmt.inc` | semantic analysis (Sema.cpp) |
-| `pcsemaasm.inc`, `pcasm.pas` | `asm` blocks (SemaAsm.cpp) and the facts about x86-64 they need (AsmX86.h) |
+| `pcsemaasm.inc`, `pcasm.pas` | `asm` blocks (SemaAsm.cpp) and the facts about x86-64 and ARM64 they need (AsmX86.h, AsmArm64.h) |
 | `builtins.inc` | generated from `include/p3/AST/Builtins.def` |
 | `tokens.inc` | generated from `include/p3/Lexer/TokenKinds.def` by `utils/gen-selfhost-tables.py` |
 | `pcir.pas` | a builder for textual LLVM IR that prints exactly as LLVM 23 prints the C++ p3's module: constant folding, names, block order, alignments, metadata. Checked against LLVM itself (below) |

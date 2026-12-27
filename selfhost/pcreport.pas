@@ -166,12 +166,13 @@ begin
     s := 'the main code'
   else
     s := '''' + s + '''';
+  s := s + ': ' + asmPart(text, 2);
+  if asmPart(text, 3) <> '' then
+    s := s + ', ' + asmPart(text, 3);
   if asmPart(text, 5) = 'whole' then
-    s := 'asm routine ' + s + ': ' + asmPart(text, 2) + ', ' + asmPart(text, 3) +
-         ', uses '
+    s := 'asm routine ' + s + ', uses '
   else
-    s := 'asm block in ' + s + ': ' + asmPart(text, 2) + ', ' + asmPart(text, 3) +
-         ', changes ';
+    s := 'asm block in ' + s + ', changes ';
   if asmRegister(text, 1) = '' then
     exit(s + 'no registers');
   i := 1;

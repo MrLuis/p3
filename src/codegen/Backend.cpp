@@ -258,7 +258,7 @@ bool p3::checkAsm(llvm::ArrayRef<AsmUse> Uses, llvm::TargetMachine &TM,
       } else {
         auto *G = new llvm::GlobalVariable(M, B.getInt8Ty(), false,
                                            llvm::GlobalValue::ExternalLinkage,
-                                           nullptr, "s");
+                                           nullptr, "asm_symbol"); // (no register's name)
         G->setDSOLocal(true);
         Ptrs.push_back(G);
       }

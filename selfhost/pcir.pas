@@ -3780,7 +3780,7 @@ begin
             'target triple = "' + modTriple + '"' + #10);
   for k := 0 to a^.types.count - 1 do
     if listGet(a^.types, k) = nil then
-      bufAdd(b, '@s' + intToStr(k) + ' = external dso_local global i8' + #10);
+      bufAdd(b, '@asm_symbol' + intToStr(k) + ' = external dso_local global i8' + #10);
   bufAdd(b, 'define void @asm()');
   if a^.fn^.extraFeatures <> '' then { [Target('...')] on the routine }
   begin
@@ -3804,7 +3804,7 @@ begin
     if k > 0 then
       bufAdd(b, ', ');
     if listGet(a^.types, k) = nil then
-      bufAdd(b, 'ptr @s' + intToStr(k))
+      bufAdd(b, 'ptr @asm_symbol' + intToStr(k))
     else
       bufAdd(b, 'ptr elementtype(' + typeText(k) + ') %a' +
                 intToStr(k));

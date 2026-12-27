@@ -130,8 +130,9 @@ to make a program compile or run: fix the program. If one really must be off,
 keep it as narrow as possible and say why in a comment.
 `p3 --report-unsafe` lists what a build relied on.
 
-`asm ... end ['EAX', ...]` is x86-64, in AT&T syntax or, after
-`{$asmmode intel}`, Intel's, in `tp` and `objfpc` (README, "Inline assembly").
+`asm ... end ['EAX', ...]` is x86-64's, in AT&T syntax or, after
+`{$asmmode intel}`, Intel's, or ARM64's when that is the target, in `tp` and
+`objfpc` (README, "Inline assembly").
 List every register the block changes, and put it between `{$ifdef CPUX86_64}`
 and `{$endif}` with Pascal in the `{$else}`. In a routine whose body is asm
 (`assembler`, `nostackframe`) parameters are where C's calling convention has

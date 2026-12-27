@@ -1291,10 +1291,11 @@ void Lexer::closeConditionals() {
 
 /// At a `{` in an asm block, which opens a comment unless what follows is what
 /// the assembler writes between braces: an AVX-512 mask, broadcast or rounding
-/// ({%k1}, {k1}, {z}, {1to16}, {rn-sae}).
+/// ({%k1}, {k1}, {z}, {1to16}, {rn-sae}), or ARM64's registers with their
+/// lanes ({v0.16b, v1.16b}, {v0.4s-v3.4s}).
 bool Lexer::atAsmBraces() const {
   const char *E = Cur + 1;
-  while (E < BufEnd && E - Cur < 12 && *E != '}' && *E != '\n')
+  while (E < BufEnd && E - Cur < 80 && *E != '}' && *E != '\n')
     ++E;
   if (E >= BufEnd || *E != '}')
     return false;
@@ -1305,8 +1306,20 @@ bool Lexer::atAsmBraces() const {
     return true;
   if (R.consume_front("1to"))
     return R == "2" || R == "4" || R == "8" || R == "16" || R == "32";
-  R.consume_front("%");
-  return R.size() == 2 && R[0] == 'k' && R[1] >= '0' && R[1] <= '7';
+  llvm::StringRef Mask = R;
+  Mask.consume_front("%");
+  if (Mask.size() == 2 && Mask[0] == 'k' && Mask[1] >= '0' && Mask[1] <= '7')
+    return true;
+  llvm::SmallVector<llvm::StringRef, 4> Registers;
+  llvm::SplitString(R, Registers, ",-");
+  return !Registers.empty() && llvm::all_of(Registers, [](llvm::StringRef V) {
+    auto [Name, Lanes] = V.trim().split('.');
+    llvm::StringRef Number = Name.drop_front(Name.empty() ? 0 : 1);
+    return !Name.empty() && llvm::StringRef("vzp").contains(Name[0]) &&
+           !Number.empty() && llvm::all_of(Number, llvm::isDigit) &&
+           !Lanes.empty() && llvm::StringRef("bhsdq").contains(Lanes.back()) &&
+           llvm::all_of(Lanes.drop_back(), llvm::isDigit);
+  });
 }
 
 void Lexer::skipWhitespaceAndComments(bool Lines) {

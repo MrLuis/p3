@@ -1106,7 +1106,7 @@ struct AsmDetail {
   std::string text() const {
     std::string S = (Whole ? "asm routine " : "asm block in ") +
                     (Routine.empty() ? "the main code" : "'" + Routine + "'") +
-                    ": " + CPU + ", " + Syntax + (Whole ? ", uses " : ", changes ");
+                    ": " + CPU + (Syntax.empty() ? "" : ", " + Syntax) + (Whole ? ", uses " : ", changes ");
     if (Registers.empty())
       return S + "no registers";
     for (size_t I = 0; I < Registers.size(); ++I) {

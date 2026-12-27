@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Checker.h"
+#include "p3/Basic/AsmArm64.h"
 #include "p3/Basic/AsmX86.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -18,25 +19,33 @@ using namespace p3::detail;
 
 /// An asm block being translated.
 struct p3::detail::AsmText {
+  bool Arm = false;     ///< ARM64; else x86-64
+  bool Apple = false;   ///< its symbols and its calling convention
   bool Intel = false, Whole = false, NoFrame = false;
   bool Windows = false; ///< the calling convention is Win64's
   std::string Template; ///< LLVM's: $$ is a dollar, ${N} operand N
   llvm::SmallVector<SourceLocation, 16> Lines;
   llvm::SmallVector<Expr *, 8> Args, Refs;
   llvm::SmallVector<AsmBlock::OperandKind, 8> Kinds;
-  std::map<Decl *, unsigned> Operand; ///< each variable is one operand
+  /// Each variable is one operand; so is a field of one, by its offset, on
+  /// ARM64, where nothing can be added to an operand, and a symbol.
+  std::map<std::pair<Decl *, int64_t>, unsigned> Operand;
+  static constexpr int64_t AsSymbol = INT64_MIN;
   llvm::StringMap<SourceLocation> Labels; ///< .Lname, @name: as defined
   /// The registers the text uses, in the order they are met, and where (a
   /// whole register, its name as written); those it pushes and pops, those
   /// it stores in memory, and those an instruction has as its destination.
   llvm::SmallVector<std::pair<std::string, AsmPiece>, 8> Used;
   std::set<std::string> Pushed, Popped, Stored, Changed;
+  /// Variables and constants whose names are registers', reported.
+  std::set<Decl *> Hidden;
 
   // The whole body of a routine: where its parameters, variables and result
   // are, and the arguments of the call before those that are symbols.
   struct Place {
     std::string Register; ///< empty: at Offset from the frame pointer
     int64_t Offset = 0;
+    bool Caller = false;  ///< ARM64: from the end of the frame
   };
   std::map<Decl *, Place> Places;
   int64_t FrameSize = 0;
@@ -55,6 +64,11 @@ struct p3::detail::AsmText {
     Template += Text.str();
     Lines.push_back(Loc);
   }
+  /// The whole register that Name (lower case) is a part of; see AsmX86.h.
+  std::string whole(llvm::StringRef Name) const {
+    return Arm ? arm64::wholeRegister(Name) : x86::wholeRegister(Name);
+  }
+  llvm::StringRef processor() const { return Arm ? "ARM64" : "x86-64"; }
 };
 
 /// What a name in the text is.
@@ -74,6 +88,7 @@ struct p3::detail::AsmRef {
   unsigned Bytes = 0;  ///< a scalar's size (a register: of what it holds)
   unsigned Element = 0; ///< the same, or that of an array's elements
   bool Global = false; ///< a variable that is not on the stack
+  bool Caller = false; ///< a Slot of ARM64 from the end of the frame
   bool isMemory() const { return K == Operand || K == Slot || K == Symbol; }
 };
 
@@ -115,9 +130,10 @@ static std::string signedText(int64_t V) {
 
 /// Name P of the text, `Name` or `Name.Field` (Text: without a leading dot):
 /// a variable (Written: the instruction writes it), a routine or a constant,
-/// which the offset of a type's field is too: `TPoint.Y`.
+/// which the offset of a type's field is too: `TPoint.Y`. Symbol: the text
+/// wants the address of a global variable.
 AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
-                        AsmText &A) {
+                        AsmText &A, bool Symbol) {
   AsmRef R;
   llvm::SmallVector<llvm::StringRef, 4> Path;
   Text.split(Path, '.');
@@ -183,7 +199,8 @@ AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
     N->setDecl(Fn);
     N->setType(Ctx.getUntypedType());
     A.Refs.push_back(N);
-    auto [It, New] = A.Operand.try_emplace(D, A.Args.size() - A.FirstSymbol);
+    auto [It, New] =
+        A.Operand.try_emplace({D, 0}, A.Args.size() - A.FirstSymbol);
     if (New) {
       auto *At = Ctx.create<AddrOfExpr>(All, N);
       check(At);
@@ -212,6 +229,12 @@ AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
   R.Global = !V->getOwner() || V->isTypedConst();
   if (V->getOwner() && !Own && !V->isTypedConst())
     return Cannot("a variable of an enclosing routine");
+  if (Symbol && !R.Global) {
+    Diags.error(Loc, "'" + Text + "' is not a global variable: it has no "
+                     "address of its own in an asm block",
+                {All});
+    return R;
+  }
   bool Result = A.Whole && CurRoutine && V == CurRoutine->getResultVar();
   bool Loop = llvm::any_of(ActiveFors, [&](const ActiveFor &F) {
     return F.Var == V;
@@ -261,7 +284,7 @@ AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
       R.Element = (unsigned)sizeOfType(E).value_or(0);
   }
 
-  if (A.Whole) {
+  if (A.Whole || Symbol) {
     if (auto It = A.Places.find(V); It != A.Places.end() && !Result) {
       if (!It->second.Register.empty()) {
         if (Path.size() > 1)
@@ -274,11 +297,13 @@ AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
       }
       R.K = AsmRef::Slot;
       R.Value += It->second.Offset;
+      R.Caller = It->second.Caller;
       if (!R.Bytes && Path.size() == 1 && V->isParam())
         R.Bytes = R.Element = 8;
       if (A.NoFrame && V->isParam()) {
         Diags.error(Loc, "parameter '" + Text + "' is on the stack: a "
-                         "'nostackframe' routine must find it from RSP",
+                         "'nostackframe' routine must find it from " +
+                             (A.Arm ? "SP" : "RSP"),
                     {All});
         return AsmRef();
       }
@@ -303,7 +328,10 @@ AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
       int64_t Size = std::max<int64_t>(1, sizeOfType(Var).value_or(8));
       int64_t Align = Size >= 16 ? 16 : Size > 4 ? 8 : Size > 2 ? 4 : Size;
       AsmText::Place &Place = A.Places[V];
-      if (!Place.Offset) {
+      if (!Place.Offset && A.Arm) { // (above x29 and x30, which are saved)
+        Place.Offset = 16 + (int64_t)llvm::alignTo(A.FrameSize, Align);
+        A.FrameSize = Place.Offset - 16 + Size;
+      } else if (!Place.Offset) {
         A.FrameSize = llvm::alignTo(A.FrameSize + Size, Align);
         Place.Offset = -A.FrameSize;
       }
@@ -338,15 +366,26 @@ AsmRef Checker::asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
   }
   if (Kind == AsmBlock::Variable && !checkModifiable(N))
     return AsmRef();
-  if (A.Whole)
+  if (A.Whole || Symbol)
     Kind = AsmBlock::Symbol;
-  auto [It, New] = A.Operand.try_emplace(V, A.Args.size() - A.FirstSymbol);
+  Expr *Arg = N;
+  int64_t Part = Kind == AsmBlock::Symbol ? AsmText::AsSymbol : 0;
+  if (A.Arm && Part == 0 && Path.size() > 1) { // the field, as an operand
+    Part = R.Value;
+    R.Value = 0;
+    for (llvm::StringRef F : llvm::ArrayRef<llvm::StringRef>(Path).drop_front())
+      Arg = Ctx.create<FieldExpr>(
+          All, Arg, Identifier{Ctx.getStrings().intern(F.lower()), F, Loc});
+    check(Arg);
+  }
+  auto [It, New] =
+      A.Operand.try_emplace({V, Part}, A.Args.size() - A.FirstSymbol);
   if (New) {
     markAliasedBase(N);
-    A.Args.push_back(N);
+    A.Args.push_back(Arg);
     A.Kinds.push_back(Kind);
   }
-  R.K = A.Whole ? AsmRef::Symbol : AsmRef::Operand;
+  R.K = A.Whole || Symbol ? AsmRef::Symbol : AsmRef::Operand;
   R.Index = It->second;
   return R;
 }
@@ -425,14 +464,36 @@ std::optional<std::string> Checker::asmLabel(const AsmPiece &P, AsmText &A) {
 /// Register P (Name: lower case, without '%') is used by Mnemonic.
 void Checker::asmRegister(llvm::StringRef Name, const AsmPiece &P,
                           llvm::StringRef Mnemonic, AsmText &A) {
-  std::string Whole = x86::wholeRegister(Name);
+  std::string Whole = A.whole(Name);
   if (Whole.empty() || Whole == "-")
     return;
+  if (A.Arm)
+    return A.use(Whole, P);
   if (Mnemonic.starts_with("push"))
     A.Pushed.insert(Whole);
   else if (Mnemonic.starts_with("pop") && !Mnemonic.starts_with("popcnt"))
     A.Popped.insert(Whole);
   A.use(Whole, P);
+}
+
+/// Warns, once in a block, that register P hides a variable or constant of the
+/// same name, unless it is the parameter that this register has.
+void Checker::asmHides(const AsmPiece &P, AsmText &A) {
+  std::string Name = P.Text.lower();
+  Decl *D = Cur->lookup(Ctx.getStrings().intern(Name));
+  if (!D || (!llvm::isa<VarDecl>(D) && !llvm::isa<ConstDecl>(D)))
+    return;
+  auto It = A.Places.find(D);
+  if (It != A.Places.end() && !It->second.Register.empty() &&
+      It->second.Register == A.whole(Name))
+    return;
+  if (A.Hidden.insert(D).second)
+    Diags.warning(P.Loc,
+                  "'" + P.Text + "' is the register here, not the " +
+                      (llvm::isa<VarDecl>(D) ? "variable" : "constant") +
+                      " of that name",
+                  {SourceRange(P.Loc, P.Loc.getLocWithOffset(
+                                          static_cast<int>(P.Text.size())))});
 }
 
 /// Warns if Mnemonic works on Size bytes of memory at P, which has fewer.
@@ -600,6 +661,198 @@ Checker::attOperands(llvm::ArrayRef<AsmPiece> Ps, llvm::StringRef Mnemonic,
   return Line;
 }
 
+/// The operands Ps of an instruction or directive of ARM64.
+std::optional<std::string>
+Checker::armOperands(llvm::ArrayRef<AsmPiece> Ps, llvm::StringRef Mnemonic,
+                     bool Directive, AsmText &A) {
+  std::string Line;
+  auto Is = [&](size_t K, llvm::StringRef T) {
+    return K < Ps.size() && Ps[K].Text.equals_insensitive(T);
+  };
+  auto Bad = [&](const AsmPiece &P, const llvm::Twine &Text) {
+    Diags.error(P.Loc, Text,
+                {SourceRange(P.Loc, P.Loc.getLocWithOffset(
+                                        (int)P.Text.size()))});
+    return std::nullopt;
+  };
+  unsigned Operand = 0, Changed = arm64::changedRegisters(Mnemonic);
+  unsigned FirstBytes = 0; // of the first register
+  int Brackets = 0;        // inside [ ] or { }
+  bool AfterWord = false;
+  // Register L (lower case; Bytes: its size) at P.
+  auto Register = [&](std::string L, const AsmPiece &P, bool Address) {
+    asmRegister(L, P, Mnemonic, A);
+    std::string Whole = A.whole(L);
+    if (Operand < Changed && !Address)
+      A.Changed.insert(Whole);
+    if (Mnemonic.starts_with("st") && !Address)
+      A.Stored.insert(Whole);
+    if (!Operand && !Address)
+      FirstBytes = arm64::registerBytes(L);
+  };
+  bool Address = false; // inside [ ]
+  for (size_t K = 0; K < Ps.size(); ++K) {
+    const AsmPiece &P = Ps[K];
+    llvm::StringRef W = P.Text;
+    std::string L = W.lower(), Out;
+    bool Word = true;
+    // :lo12:Name, as ELF has what Mach-O calls Name@PAGEOFF
+    bool Low = W == ":" && Is(K + 1, "lo12") && Is(K + 2, ":") &&
+               K + 3 < Ps.size() &&
+               (isNameStart(Ps[K + 3].Text) || isLabelName(Ps[K + 3].Text));
+    if (Low)
+      K += 3;
+    const AsmPiece &Q = Ps[K];
+    llvm::StringRef N = Q.Text;
+    bool Page = false;
+    size_t Next = K + 1;
+    int64_t Offset = 0;
+    // What follows the name: +8, @PAGE, @PAGEOFF.
+    auto Suffix = [&] {
+      for (;;) {
+        uint64_t V;
+        if ((Is(Next, "+") || Is(Next, "-")) && Next + 1 < Ps.size() &&
+            !Ps[Next + 1].Text.getAsInteger(0, V)) {
+          Offset += Is(Next, "-") ? -(int64_t)V : (int64_t)V;
+          Next += 2;
+        } else if (Is(Next, "@page") || Is(Next, "@pageoff")) {
+          (Is(Next, "@page") ? Page : Low) = true;
+          ++Next;
+        } else {
+          return;
+        }
+      }
+    };
+    // The address of symbol S, or the part of it that the text asks for.
+    auto Symbol = [&](const std::string &S) {
+      std::string More = Offset ? signedText(Offset) : "";
+      if (A.Apple)
+        return S + (Low ? "@PAGEOFF" : Page ? "@PAGE" : "") + More;
+      return (Low ? ":lo12:" : "") + S + More;
+    };
+    if (W == "$" && K + 1 < Ps.size() &&
+        llvm::all_of(Ps[K + 1].Text, llvm::isHexDigit)) { // $1F
+      Out = "0x" + Ps[++K].Text.lower();
+    } else if (W[0] == '\'') { // 'c': its code
+      std::optional<std::string> C = asmChar(P);
+      if (!C)
+        return std::nullopt;
+      Out = *C;
+    } else if (W[0] == '"' && Directive) {
+      for (char C : W)
+        Out += C == '$' ? "$$" : std::string(1, C);
+    } else if (isLabelName(N)) {
+      std::optional<std::string> S = asmLabel(Q, A);
+      if (!S)
+        return std::nullopt;
+      if (!Directive) {
+        Suffix();
+        Page |= Mnemonic == "adrp" && !Low;
+        K = Next - 1;
+      }
+      Out = Symbol(*S);
+    } else if (!Low && !A.whole(L).empty()) {
+      Out = L;
+      asmHides(P, A);
+      // {v0.4s-v3.4s} has those between them too (after v31 comes v0)
+      if (std::string Last = A.whole(L), First;
+          K > 1 && Is(K - 1, "-") && Last[0] == 'v' &&
+          (First = A.whole(Ps[K - 2].Text.lower()))[0] == 'v') {
+        unsigned From = 0, To = 0;
+        llvm::StringRef(First).drop_front().getAsInteger(10, From);
+        llvm::StringRef(Last).drop_front().getAsInteger(10, To);
+        for (unsigned N = (From + 1) % 32; From != To && N != To;
+             N = (N + 1) % 32)
+          Register("v" + std::to_string(N), P, Address);
+      }
+      Register(L, P, Address);
+    } else if (!Low && (((Operand > 1 || Brackets) && arm64::isShift(L)) ||
+                        (Operand && K + 1 == Ps.size() &&
+                         arm64::isCondition(L, Mnemonic)) ||
+                        (arm64::hasOwnWords(Mnemonic) && !Brackets &&
+                         isNameStart(W)) ||
+                        (K && Is(K - 1, "/") && (L == "z" || L == "m")))) {
+      Out = L;
+    } else if (isNameStart(N)) {
+      if (!Cur->lookup(Ctx.getStrings().intern(L)) &&
+          !x86::wholeRegister(L).empty())
+        return Bad(P, "'" + W + "' is a register of x86, and this program is "
+                                "built for ARM64");
+      if (!Directive)
+        Suffix();
+      Page |= Mnemonic == "adrp" && !Low;
+      bool Last = !Brackets && K && Is(K - 1, ",") && Next == Ps.size();
+      AsmRef R = asmName(Q, N, Last && arm64::writesMemory(Mnemonic), A,
+                         Low || Page);
+      if (R.K != AsmRef::None && R.K != AsmRef::Constant && Directive)
+        return Bad(Q, "expected a constant in an asm block, not '" + N + "'");
+      switch (R.K) {
+      case AsmRef::None:
+        return std::nullopt;
+      case AsmRef::Constant:
+        Next = K + 1;
+        Out = std::to_string(R.Value);
+        break;
+      case AsmRef::Register: {
+        if (Next != K + 1)
+          return Bad(Q, "parameter '" + N + "' is a register here");
+        bool Whole = R.Bytes == 8 || (Address && Is(K - 1, "["));
+        Out = (R.Reg[0] == 'v' ? Whole ? "d" : "s" : Whole ? "x" : "w") +
+              R.Reg.substr(1);
+        Register(Out, Q, Address);
+        break;
+      }
+      case AsmRef::Routine:
+        Offset += R.Value;
+        Out = Symbol("${" + std::to_string(R.Index) + "}");
+        break;
+      case AsmRef::Symbol:
+        if (!Low && !Page)
+          return Bad(Q, "'" + N + "' is a global variable: load its address "
+                                  "first, with adrp and " +
+                            N + "@PAGE and with add and " + N + "@PAGEOFF");
+        Offset += R.Value;
+        Out = Symbol("${" + std::to_string(R.Index) + "}");
+        break;
+      default:
+        if (!Last || !arm64::hasMemory(Mnemonic))
+          return Bad(Q, "'" + N + "' is in memory: only a load or a store can "
+                                  "have it, as its last operand");
+        if (Offset && R.K == AsmRef::Operand)
+          return Bad(Q, "nothing can be added to '" + N + "' in an asm block "
+                        "for ARM64: load its address from a pointer");
+        if (!Offset)
+          asmCheckSize(Q, Mnemonic, arm64::memoryBytes(Mnemonic, FirstBytes),
+                       R);
+        Offset += R.Value;
+        // (\1: from the end of the frame, which asmFrame knows)
+        Out = R.K == AsmRef::Operand ? "${" + std::to_string(R.Index) + "}"
+              : R.Caller ? "[x29, #\1" + std::to_string(Offset) + "\1]"
+                         : "[x29, #" + std::to_string(Offset) + "]";
+      }
+      K = Next - 1;
+    } else if (llvm::isDigit(W[0])) {
+      Out = L;
+    } else if (W[0] == '%' && W.size() > 1) {
+      return Bad(P, "'" + W + "' is a register of x86, and this program is "
+                              "built for ARM64");
+    } else if (W[0] == '"' || W == "$") {
+      return Bad(P, "unexpected '" + W + "' in an operand of an asm block");
+    } else {
+      Brackets += W == "[" || W == "{" ? 1 : W == "]" || W == "}" ? -1 : 0;
+      Address = W == "[" || (W != "]" && Address);
+      Operand += W == "," && !Brackets;
+      Out = W == "," ? ", " : W.str();
+      Word = false;
+    }
+    if ((AfterWord && (Word || W == "#")) || Line.empty())
+      Line += ' ';
+    Line += Out;
+    AfterWord = Word;
+  }
+  return Line;
+}
+
 /// The operands of a data directive (db, dw, ...): numbers, constants,
 /// characters and, of bytes, text.
 std::optional<std::string>
@@ -753,6 +1006,7 @@ Checker::intelOperand(llvm::ArrayRef<AsmPiece> Ps, bool Written,
                L == "xor" || L == "not" || L == "mod") {
       Add(L);
     } else if (!x86::wholeRegister(L).empty()) {
+      asmHides(P, A);
       asmRegister(L, P, Mnemonic, A);
       HasRegister |= L != "rip";
       Add(L);
@@ -913,7 +1167,7 @@ void Checker::asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A) {
   std::string Line;
   size_t I = 0;
   std::string Mnemonic = Ps[0].Text.lower();
-  while (x86::isPrefix(Mnemonic) && I + 1 < Ps.size()) {
+  while (!A.Arm && x86::isPrefix(Mnemonic) && I + 1 < Ps.size()) {
     Line += Mnemonic + " ";
     Mnemonic = Ps[++I].Text.lower();
   }
@@ -923,10 +1177,12 @@ void Checker::asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A) {
     A.NoFrame = true; // Delphi's `nostackframe`
     return;
   }
-  llvm::StringRef Data = x86::dataDirective(Mnemonic);
+  llvm::StringRef Data = A.Arm ? "" : x86::dataDirective(Mnemonic);
   bool Directive = Mnemonic[0] == '.';
   if (Data.empty() &&
-      (Directive ? !x86::isDirective(Mnemonic) : !isNameStart(Mnemonic))) {
+      (Directive ? !x86::isDirective(Mnemonic) &&
+                       !(A.Arm && Mnemonic == ".inst")
+                 : !isNameStart(Mnemonic))) {
     Diags.error(Name.Loc,
                 Directive ? "directive '" + Name.Text +
                                 "' cannot be used in an asm block"
@@ -937,7 +1193,13 @@ void Checker::asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A) {
     return;
   }
   std::optional<std::string> Operands;
-  if (!Data.empty() || (Directive && A.Intel)) {
+  if (A.Arm) {
+    if (llvm::StringRef R = arm64::hiddenRegister(Mnemonic); !R.empty()) {
+      A.use(R.str(), Name);
+      A.Changed.insert(R.str());
+    }
+    Operands = armOperands(Ps, Mnemonic, Directive, A);
+  } else if (!Data.empty() || (Directive && A.Intel)) {
     Mnemonic = Data.empty() ? Mnemonic : Data.str();
     Operands = Mnemonic.starts_with(".asci")
                    ? attOperands(Ps, Mnemonic, true, A)
@@ -987,10 +1249,11 @@ std::string Checker::asmRegisters(const AsmBlock &B, AsmText &A,
                                     "must keep itself");
   } else if (B.HasRegisters) {
     for (const AsmPiece &R : B.Registers) {
-      std::string Whole = x86::wholeRegister(R.Text.lower());
+      std::string Whole = A.whole(R.Text.lower());
       if (Whole.empty() || Whole == "-") {
         Diags.error(R.Loc, Whole.empty()
-                               ? "'" + R.Text + "' is not a register of x86-64"
+                               ? "'" + R.Text + "' is not a register of " +
+                                     A.processor()
                                : "an asm block must keep register '" +
                                      llvm::Twine(R.Text) + "'");
         continue;
@@ -1003,13 +1266,18 @@ std::string Checker::asmRegisters(const AsmBlock &B, AsmText &A,
   if (!A.Whole && (!B.HasRegisters || llvm::is_contained(A.Kinds,
                                                          AsmBlock::Routine))) {
     List("volatile");
+    for (unsigned I = 0; A.Arm && I < 63; ++I)
+      if (std::string N = I < 31 ? "x" + std::to_string(I)
+                                 : "v" + std::to_string(I - 31);
+          I != 18 && arm64::callChanges(N))
+        Add(N);
     for (const char *R : {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10",
                           "r11"})
-      if (x86::callChanges(R, A.Windows))
+      if (!A.Arm && x86::callChanges(R, A.Windows))
         Add(R);
-    for (unsigned I = 0; I < 32; ++I)
+    for (unsigned I = 0; !A.Arm && I < 32; ++I)
       Add("xmm" + std::to_string(I));
-    for (unsigned I = 0; I < 8; ++I)
+    for (unsigned I = 0; !A.Arm && I < 8; ++I)
       Add("k" + std::to_string(I));
   }
   for (auto &[Whole, P] : A.Used) {
@@ -1018,13 +1286,17 @@ std::string Checker::asmRegisters(const AsmBlock &B, AsmText &A,
     llvm::StringRef Name = P.Text;
     Name.consume_front("%");
     // (as written; or a name of it that the instruction does not mention)
-    bool Named = x86::wholeRegister(Name.lower()) == Whole;
+    bool Named = A.whole(Name.lower()) == Whole;
     if (A.Whole) {
       if (A.Changed.count(Whole) && !A.Stored.count(Whole) &&
-          !x86::routineMayChange(Whole, A.Windows))
+          !(A.Arm ? arm64::routineMayChange(Whole) ||
+                        (Whole == "x30" && !A.NoFrame) // (the frame has it)
+                  : x86::routineMayChange(Whole, A.Windows)))
         Diags.warning(P.Loc, "register '" + llvm::StringRef(Whole).upper() +
                                  "' must have its old value when the routine "
-                                 "ends: push it first and pop it last");
+                                 "ends: " +
+                                 (A.Arm ? "save it first and load it last"
+                                        : "push it first and pop it last"));
     } else if (B.HasRegisters) {
       Diags.warning(P.Loc, (Named ? "register '" + Name.upper() + "' is"
                                   : "'" + Name.str() + "' changes register '" +
@@ -1036,7 +1308,8 @@ std::string Checker::asmRegisters(const AsmBlock &B, AsmText &A,
     Add(Whole);
     List(Named ? Name : llvm::StringRef(Whole));
   }
-  return (A.Whole ? "" : Out) + ",~{memory},~{dirflag},~{fpsr},~{flags}";
+  return (A.Whole ? "" : Out) +
+         (A.Arm ? ",~{memory},~{cc}" : ",~{memory},~{dirflag},~{fpsr},~{flags}");
 }
 
 /// The whole body of a routine: where its parameters are when it starts, by
@@ -1058,7 +1331,16 @@ void Checker::asmParameters(ProcCallStmt *S, AsmText &A) {
     bool Real = Kind == AsmBlock::Copy && V->getType()->isReal();
     unsigned &N = Real ? Reals : Ints;
     AsmText::Place P;
-    if (A.Windows ? Ints < 4 : N < (Real ? 8 : 6)) {
+    if (A.Arm && N < 8) {
+      P.Register = (Real ? "v" : "x") + std::to_string(N++);
+    } else if (A.Arm) { // (macOS: each takes its own size there)
+      int64_t Size = !A.Apple || Kind == AsmBlock::Address
+                         ? 8
+                         : (int64_t)sizeOfType(V->getType()).value_or(8);
+      P.Offset = (int64_t)llvm::alignTo(Stack, Size);
+      P.Caller = true;
+      Stack = P.Offset + Size;
+    } else if (A.Windows ? Ints < 4 : N < (Real ? 8 : 6)) {
       P.Register = Real        ? "xmm" + std::to_string(A.Windows ? Ints : N)
                    : A.Windows ? Win64[Ints]
                                : SysV[N];
@@ -1121,10 +1403,65 @@ void Checker::asmParameters(ProcCallStmt *S, AsmText &A) {
   A.FirstSymbol = A.Args.size();
 }
 
+/// asmFrame for ARM64: x29 and x30 at the start of the frame, the variables
+/// after them.
+void Checker::armFrame(SourceLocation Begin, SourceLocation End, AsmText &A) {
+  if (!A.NoFrame) {
+    int64_t Size = (int64_t)llvm::alignTo(16 + A.FrameSize, 16);
+    // (an instruction adds 12 bits, or 12 above those)
+    llvm::SmallVector<std::string, 2> Parts;
+    if (Size >> 12)
+      Parts.push_back("#" + std::to_string(Size >> 12) + ", lsl #12");
+    if (Size & 4095)
+      Parts.push_back("#" + std::to_string(Size & 4095));
+    std::string Text;
+    for (const std::string &N : Parts)
+      Text += "sub sp, sp, " + N + "\n\t";
+    Text += "stp x29, x30, [sp]\n\tmov x29, sp";
+    llvm::SmallVector<SourceLocation, 16> Lines(Parts.size() + 2, Begin);
+    // The places counted from the frame's end, between two \1.
+    llvm::SmallVector<llvm::StringRef, 8> Pieces;
+    llvm::StringRef(A.Template).split(Pieces, '\1');
+    std::string Body;
+    for (size_t I = 0; I < Pieces.size(); ++I) {
+      int64_t At = 0;
+      if (I % 2 && !Pieces[I].getAsInteger(10, At))
+        Body += std::to_string(Size + At);
+      else
+        Body += Pieces[I];
+    }
+    if (!Body.empty())
+      Text += (Body[0] == '$' ? "\n" : "\n\t") + Body;
+    Lines.append(A.Lines.begin(), A.Lines.end());
+    A.Template = std::move(Text);
+    A.Lines = std::move(Lines);
+    if (A.ResultNamed) {
+      VarDecl *V = CurRoutine->getResultVar();
+      Type *T = V->getType();
+      uint64_t Bytes = sizeOfType(T).value_or(8);
+      A.line(llvm::Twine(Bytes == 1   ? "ldrb "
+                         : Bytes == 2 ? "ldrh "
+                                      : "ldr ") +
+                 (T->isReal() ? Bytes == 4 ? "s0" : "d0"
+                  : Bytes == 8 ? "x0"
+                               : "w0") +
+                 ", [x29, #" + llvm::Twine(A.Places[V].Offset) + "]",
+             End);
+    }
+    A.line("mov sp, x29", End);
+    A.line("ldp x29, x30, [sp]", End);
+    for (const std::string &N : Parts)
+      A.line("add sp, sp, " + N, End);
+  }
+  A.line("ret", End);
+}
+
 /// The code around the text of a routine's whole body: its frame, the result
 /// from its place there, and the return.
 void Checker::asmFrame(SourceLocation Begin, AsmText &A) {
   SourceLocation End = A.Lines.empty() ? Begin : A.Lines.back();
+  if (A.Arm)
+    return armFrame(Begin, End, A);
   if (!A.NoFrame) {
     std::string Size = std::to_string(llvm::alignTo(A.FrameSize, 16));
     std::string Text = A.Intel ? "push rbp\n\tmov rbp, rsp"
@@ -1174,11 +1511,14 @@ void Checker::asmFrame(SourceLocation Begin, AsmText &A) {
 void Checker::checkAsm(ProcCallStmt *S) {
   AsmBlock &B = *S->getAsm();
   llvm::Triple T(LangOpts.Triple);
-  if (!LangOpts.Triple.empty() && T.getArch() != llvm::Triple::x86_64) {
+  if (!LangOpts.Triple.empty() && T.getArch() != llvm::Triple::x86_64 &&
+      T.getArch() != llvm::Triple::aarch64) {
     Diags.error(S->getBeginLoc(),
-                "asm blocks are for x86-64 only, and this program is built for " +
+                "asm blocks are for x86-64 and ARM64 only, and this program is "
+                "built for " +
                     llvm::Twine(T.getArchName()) +
-                    ": put it between {$ifdef CPUX86_64} and {$endif}",
+                    ": put it between {$ifdef CPUX86_64} or {$ifdef "
+                    "CPUAARCH64} and {$endif}",
                 {S->getCallee().getRange()});
     if (B.Whole && CurRoutine)
       ResultAssigned.insert(CurRoutine);
@@ -1206,6 +1546,10 @@ void Checker::checkAsm(ProcCallStmt *S) {
     else
       Instructions.back().push_back(P);
   AsmText A;
+  A.Arm = T.getArch() == llvm::Triple::aarch64;
+  A.Apple = T.isOSDarwin();
+  if (A.Arm)
+    B.Intel = false;
   A.Intel = B.Intel;
   A.Whole = B.Whole;
   A.NoFrame = B.NoFrame;
@@ -1224,7 +1568,7 @@ void Checker::checkAsm(ProcCallStmt *S) {
       if (!isLabelName(L) || L.drop_front(1).contains('.') ||
           (L[0] == '.' && L.size() < 3))
         Diags.error(Ps[0].Loc,
-                    A.Intel ? "a label in an asm block must start with '@' or "
+                    A.Intel || A.Arm ? "a label in an asm block must start with '@' or "
                               "'.L', such as '@loop'"
                             : "a label in an asm block must start with '.L', "
                               "such as '.Lloop'");
@@ -1279,7 +1623,8 @@ void Checker::checkAsm(ProcCallStmt *S) {
     Directives->mark(SafetyMark::AsmBlock, S->getBeginLoc(),
                      ((CurRoutine ? CurRoutine->getName().Spelling
                                   : llvm::StringRef()) +
-                      "|x86-64|" + (B.Intel ? "Intel|" : "AT&T|") + Listed +
+                      "|" + A.processor() + "|" +
+                      (A.Arm ? "|" : B.Intel ? "Intel|" : "AT&T|") + Listed +
                       (B.Whole ? "|whole" : ""))
                          .str());
 }

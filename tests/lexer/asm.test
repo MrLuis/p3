@@ -3,7 +3,7 @@
 ; skipped. After the end the text is Pascal again. In ISO Pascal asm is a name.
 ; {$asmmode intel}, which {$push} and {$pop} save, chooses Intel's syntax. A
 ; label's '@' is a part of it (so @end is not the block's end), and what AVX-512
-; writes between braces is no comment.
+; writes between braces is no comment; nor is ARM64's list of registers.
 ; RUN: %p3 --mode=objfpc --emit-tokens %S/Inputs/asm.pas | FileCheck %s
 ; RUN: %p3 --mode=tp --emit-tokens %S/Inputs/asm.pas | FileCheck %s
 ; RUN: %p3 --mode=objfpc --emit-tokens %S/Inputs/asmmode.pas 2>&1 | FileCheck --check-prefix=MODE %s
@@ -54,7 +54,21 @@
 ; MODE-NEXT: 13:25 asm_text '{'
 ; MODE-NEXT: 13:26 asm_text 'z'
 ; MODE-NEXT: 13:27 asm_text '}'
-; MODE: 15:3 kw_end 'end'
+; MODE: 15:9 asm_text '{'
+; MODE-NEXT: 15:10 asm_text 'v0.4s'
+; MODE-NEXT: 15:15 asm_text '-'
+; MODE-NEXT: 15:16 asm_text 'v3.4s'
+; MODE-NEXT: 15:21 asm_text '}'
+; MODE-NEXT: 15:22 asm_text ','
+; MODE-NEXT: 15:24 asm_text '['
+; MODE-NEXT: 15:25 asm_text 'x0'
+; MODE-NEXT: 15:27 asm_text ']'
+; MODE-NEXT: 15:43 asm_newline '
+; MODE: 16:17 asm_text '{'
+; MODE: 16:34 asm_text '}'
+; MODE: 16:37 asm_text 'v3.16b'
+; MODE-NEXT: 16:55 asm_newline '
+; MODE: 17:3 kw_end 'end'
 ; MODETREE: AsmStmt intel <11:3>
 ; MODETREE-NEXT: AsmLine '@L : mov eax , [ X.Y + 1Fh ]' <12:3>
 ; MODETREE-NEXT: AsmLine '@@end : vaddps zmm0 { k1 } { z } , zmm1 , zmm2' <13:3>

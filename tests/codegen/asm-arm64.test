@@ -1,0 +1,38 @@
+; asm for ARM64: the frame of a whole routine, its parameters on the stack
+; (which macOS packs), its symbols by page as each platform writes them, a
+; field as an operand of its own, and what a block changes.
+; REQUIRES: llvm-target-aarch64
+; RUN: %p3 --mode=objfpc --target=arm64-apple-macosx11.0 -O0 --emit-llvm %S/Inputs/asm-arm64.pas -o %t.mac.ll
+; RUN: FileCheck --check-prefixes=IR,MAC %s < %t.mac.ll
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O0 --emit-llvm %S/Inputs/asm-arm64.pas -o %t.elf.ll
+; RUN: FileCheck --check-prefixes=IR,ELF %s < %t.elf.ll
+; RUN: %p3 --mode=objfpc --target=aarch64-pc-windows-msvc -O0 --emit-llvm %S/Inputs/asm-arm64.pas -o %t.win.ll
+; RUN: FileCheck --check-prefixes=IR,ELF %s < %t.win.ll
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 -S %S/Inputs/asm-arm64.pas -o %t.s
+; RUN: FileCheck --check-prefix=ASM %s < %t.s
+; RUN: %p3 --mode=objfpc --target=arm64-apple-macosx11.0 -O2 -c %S/Inputs/asm-arm64.pas -o %t.mac.o
+; RUN: %p3 --mode=objfpc --target=aarch64-pc-windows-msvc -O2 -c %S/Inputs/asm-arm64.pas -o %t.win.o
+; IR: @pas.arr = internal global [4 x i32] zeroinitializer, align 16
+; IR: call i32 @asm.pas.leaf(i32 %{{[0-9]+}}, double %{{[0-9]+}})
+; IR: call i32 @asm.pas.stack({{.*}}, i8 zeroext %{{[0-9]+}}, i16 zeroext %{{[0-9]+}}, i64 %{{[0-9]+}})
+; IR: call void asm sideeffect "ldr w0, ${0}\0A\09str w0, ${1}", "*m,*m,~{x0},~{memory},~{cc}"(ptr elementtype(i32) %{{.*}}, ptr elementtype(i32) @pas.one)
+; IR: call void asm sideeffect alignstack "bl ${0}", "i,~{x0},{{.*}},~{x17},~{x30},~{v0},{{.*}},~{v31},~{memory},~{cc}"(ptr @pas.calls)
+; IR: call void asm sideeffect "ld1 {v30.4s-v1.4s}, [x9]", "~{v30},~{v31},~{v0},~{v1},~{x9},~{memory},~{cc}"()
+; IR: call void asm sideeffect "mov x8, #64\0A\09svc #0", "~{x8},~{x0},~{memory},~{cc}"()
+; IR: define internal i32 @asm.pas.leaf(i32 %a, double %a1) #[[NAKED:[0-9]+]] {
+; IR: call void asm sideeffect "add w0, w0, #0x10\0A\09ret", "~{memory},~{cc}"()
+; IR: define internal i32 @asm.pas.stack(
+; MAC: "sub sp, sp, #32\0A\09stp x29, x30, [sp]\0A\09mov x29, sp\0A\09ldrb w9, [x29, #32]\0A\09ldrh w10, [x29, #34]\0A\09ldr x11, [x29, #40]\0A\09str w9, [x29, #16]\0A\09str w10, [x29, #20]\0A\09ldr w0, [x29, #20]\0A\09mov sp, x29\0A\09ldp x29, x30, [sp]\0A\09add sp, sp, #32\0A\09ret"
+; ELF: "sub sp, sp, #32\0A\09stp x29, x30, [sp]\0A\09mov x29, sp\0A\09ldrb w9, [x29, #32]\0A\09ldrh w10, [x29, #40]\0A\09ldr x11, [x29, #48]\0A\09str w9, [x29, #16]\0A\09str w10, [x29, #20]\0A\09ldr w0, [x29, #20]\0A\09mov sp, x29\0A\09ldp x29, x30, [sp]\0A\09add sp, sp, #32\0A\09ret"
+; MAC: bl ${0}\0A\09adrp x0, ${1}@PAGE\0A\09ldr w0, [x0, ${1}@PAGEOFF]\0A\09adrp x1, ${2}@PAGE+4\0A\09add x1, x1, ${2}@PAGEOFF+4\0A\09{{.*}}"i,i,i,~{memory},~{cc}"(ptr @pas.leaf, ptr @pas.one, ptr @pas.arr)
+; ELF: bl ${0}\0A\09adrp x0, ${1}\0A\09ldr w0, [x0, :lo12:${1}]\0A\09adrp x1, ${2}+4\0A\09add x1, x1, :lo12:${2}+4\0A\09{{.*}}"i,i,i,~{memory},~{cc}"(ptr @pas.leaf, ptr @pas.one, ptr @pas.arr)
+; IR: attributes #[[NAKED]] = { naked noinline nounwind uwtable
+; ASM-LABEL: asm.pas.leaf:
+; ASM: add w0, w0, #16
+; ASM-NEXT: ret
+; ASM-LABEL: asm.pas.calls:
+; ASM: bl pas.leaf
+; ASM-NEXT: adrp x0, pas.one
+; ASM-NEXT: ldr w0, [x0, :lo12:pas.one]
+; ASM-NEXT: adrp x1, pas.arr+4
+; ASM-NEXT: add x1, x1, :lo12:pas.arr+4

@@ -1580,9 +1580,10 @@ faster (`bench/strings/README.md`).
 ### Inline assembly: `asm`
 
 `asm ... end` puts processor instructions in a routine (`--mode=tp` and
-`objfpc`), or is the whole body of one. They are x86-64 ones. The syntax is
-AT&T's (the source first, `%` before a register, `$` before a constant), or
-Intel's after `{$asmmode intel}`:
+`objfpc`), or is the whole body of one. They are x86-64's or ARM64's, by the
+target. For x86-64 the syntax is AT&T's (the source first, `%` before a
+register, `$` before a constant), or Intel's after `{$asmmode intel}`; what
+ARM64 has of its own is [below](#asm-for-arm64):
 
 ```pascal
 function AddNumbers(A, B: Integer): Integer;
@@ -1638,6 +1639,9 @@ save the choice.
   and no comment. Of the directives there are the data and alignment ones
   (`.byte`, `.p2align`, ...). LLVM's assembler checks the instructions, and its
   errors are given at their lines.
+- **Hidden names.** In Intel's syntax, and on ARM64, a register's name is the
+  register, also where a variable has that name (`CL`, `X1`): there is a
+  warning.
 - **Around it.** The compiler assumes that a block may change every variable it
   names and whatever pointers reach. A routine with a block is not expanded
   where it is called, even when `inline`. A block counts as unsafe: `--Wunsafe`
@@ -1674,8 +1678,54 @@ strings, records or arrays are not available yet in a whole routine: use
 `constref` or `var`. An exception must not pass through one (there is no
 unwind information), so what it calls should not raise.
 
-On another processor asm is an error, so put it between `{$ifdef CPUX86_64}`
-and `{$endif}`, with Pascal in the `{$else}`.
+On another processor (wasm32, RISC-V, 32-bit x86, ...) asm is an error, and one
+processor's text means nothing to another, so put it between
+`{$ifdef CPUX86_64}` or `{$ifdef CPUAARCH64}` and `{$endif}`, with Pascal in the
+`{$else}`.
+
+#### asm for ARM64
+
+ARM64 has one syntax, the assembler's own, and `$asmmode` does not change it. All
+of the above holds, but for this:
+
+```pascal
+{$ifdef CPUAARCH64}
+type TV4 = array[0..3] of Single;
+var Ones: TV4 = (1, 1, 1, 1);
+
+procedure Add1(var V: TV4); assembler; nostackframe;
+asm
+  adrp x9, Ones@PAGE           // a global's address: its page, and the rest
+  add  x9, x9, Ones@PAGEOFF
+  ld1  {v0.4s}, [x9]           // NEON's lists are no comment
+  ld1  {v1.4s}, [V]            // V is x0, the address of the variable
+  fadd v0.4s, v0.4s, v1.4s
+  st1  {v0.4s}, [V]
+end;
+{$endif}
+```
+
+- **Names.** A variable is a place in memory, so only a load or a store can have
+  it, as its last operand: `ldr w0, L`, `str w0, R.X`. In a block nothing can be
+  added to one. A constant is `#K` or `K`; `$1F` is a number, as in Pascal.
+- **Globals** are reached with `adrp` and `@PAGE`, `@PAGEOFF` (or `:lo12:` before
+  the name). Both ways of writing it work on every platform.
+- **Words.** `lsl`, `uxtw` and the like, and the conditions (`eq`, `lo`) are
+  Pascal's names everywhere but where an instruction has them.
+- **Registers.** `{v0.4s-v3.4s}` stands for the four. `x18`, which macOS and
+  Windows reserve, `x29` and `sp` must be kept.
+- **Instructions beyond the base** (`udot`, SVE) need the feature:
+  `[Target('dotprod')]` on the routine, or `-mattr`.
+- **Whole routines.** Integers and pointers come in `x0`...`x7`, reals in
+  `d0`...`d7` (a `Single` in `s0`...`s7`), and the result goes in `x0` or `d0`.
+  What a routine must keep is `x19`...`x28` and the low half of `v8`...`v15`.
+  The name of a parameter is its register at its own size (`w1` for an
+  `Integer`), and all of it as an address: `[P, #8]`. Parameters after these
+  are on the stack, where macOS packs them: by name they are found on every
+  platform. The frame has `x29` and `x30` at its start, so a routine that calls
+  another (`bl Name`) needs one, or must save `x30`. Variables of more than
+  some 4000 bytes put the last ones and the stack's parameters out of a load's
+  reach, which the assembler reports.
 
 ### Reachability pruning
 
