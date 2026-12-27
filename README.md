@@ -1562,7 +1562,8 @@ The unit `cpu` asks the processor once, at the first `CpuHas`: `CpuHas(f)`
 for a `TCpuFeature` (`cfSSE42`, `cfPOPCNT`, `cfAVX`, `cfAVX2`, `cfFMA`,
 `cfBMI2`, `cfAVX512F`, `cfAVX512BW`, `cfAVX512VL` on x86-64; `cfNEON`, `cfAES`,
 `cfCRC32`, `cfLSE`, `cfDOTPROD`, `cfSVE`, `cfSVE2`, `cfSME`, `cfSME2` on AArch64), `CpuFeatureList` (what
-there is, by name), `CpuFeatureName` and `CpuFamily`. The answer is about the
+there is, by name), `CpuFeatureName` and `CpuFamily`
+(`x86_64`, `x86`, `aarch64` or `other`). The answer is about the
 processor, not about how the program was built, and a feature the operating
 system does not support is not reported (AVX needs the system to save the wide
 registers, which is checked). `CpuDisable(f)` makes `CpuHas(f)` False from
@@ -1678,10 +1679,10 @@ strings, records or arrays are not available yet in a whole routine: use
 `constref` or `var`. An exception must not pass through one (there is no
 unwind information), so what it calls should not raise.
 
-On another processor (wasm32, RISC-V, 32-bit x86, ...) asm is an error, and one
-processor's text means nothing to another, so put it between
-`{$ifdef CPUX86_64}` or `{$ifdef CPUAARCH64}` and `{$endif}`, with Pascal in the
-`{$else}`.
+On another processor (wasm32, RISC-V, ...) asm is an error, and one processor's
+text means nothing to another, so put it between `{$ifdef CPUX86_64}`,
+`{$ifdef CPUAARCH64}` or `{$ifdef CPUX86}` (32-bit) and `{$endif}`, with Pascal in
+the `{$else}`.
 
 #### asm for ARM64
 
@@ -1726,6 +1727,28 @@ end;
   another (`bl Name`) needs one, or must save `x30`. Variables of more than
   some 4000 bytes put the last ones and the stack's parameters out of a load's
   reach, which the assembler reports.
+
+#### asm for 32-bit x86
+
+With `--target=i686-w64-mingw32` (32-bit Windows) both syntaxes are those of
+x86-64 without its registers: a block that uses `rax` or `r8` is an error. What
+differs:
+
+- **Registers.** A block without a list may change `eax`, `ecx` and `edx`; `ebx`,
+  `esi`, `edi`, `ebp` and `esp` must be kept. A global is an address by itself and
+  can have an index: `mov eax, [Table + ecx*4]`.
+- **Whole routines** have the convention of their heading, as in Delphi and Free
+  Pascal. Without a directive (`register`) the first three parameters of 32 bits
+  or less, pointers and addresses come in `eax`, `edx` and `ecx`, and the others
+  (every real and `Int64` too) on the stack, the last one on top. `cdecl` and
+  `stdcall` have all of them on the stack, the first one on top. The routine
+  takes its parameters off the stack, but for `cdecl`: a body with a frame does it
+  by itself, and one with `nostackframe` ends in its own `ret N`.
+- **Results** are left in `eax`, an `Int64` in `edx:eax`, and a real in `st(0)`,
+  also a `Single`.
+
+Reals in Pascal code use SSE2, which the processor must have. The Linux target
+(`i686-linux-gnu`) has no runtime, and asm there cannot name a global or a routine.
 
 ### Reachability pruning
 

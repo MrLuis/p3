@@ -18,8 +18,6 @@ var
 procedure layoutSetTarget(const triple, dataLayout: string);
 { The triple given to layoutSetTarget ('' if none was) }
 function layoutTriple: string;
-{ Is it one of 32-bit x86 (i386 to i686)? }
-function isX86Triple(const triple: string): boolean;
 { Forgets the types Sema computed: a new analysis. }
 procedure layoutForget;
 { Starts the code generator's module (irInit) and its types. }
@@ -365,14 +363,6 @@ begin
   targetTriple := triple;
   targetLayout := dataLayout;
   begun := false;
-end;
-
-function isX86Triple(const triple: string): boolean;
-begin
-  isX86Triple := false;
-  if length(triple) > 3 then
-    isX86Triple := (triple[1] = 'i') and (triple[2] in ['3'..'9']) and
-                   (copy(triple, 3, 2) = '86');
 end;
 
 function layoutTriple: string;

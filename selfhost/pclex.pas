@@ -141,6 +141,8 @@ var
   { the letters of the switches ($IFOPT) that the command line or the project
     turns on, where no directive says otherwise }
   defaultSwitches: set of char;
+  { are pointers of 4 bytes on the program's target? }
+  smallPointers: boolean;
 
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
 procedure lexNext(var lx: TLexer; var t: TToken);
@@ -1114,7 +1116,8 @@ end;
 
 { The size in bytes of the predefined type called name in tp and objfpc
   modes, or -1. Must agree with sizeof in the generated code: $IF is
-  evaluated while lexing, before any type is known. }
+  evaluated while lexing, before any type is known. PtrInt and its like have
+  8 bytes on every target. }
 function predefinedSize(const name: string): int64;
 var
   u: string;
@@ -1132,10 +1135,16 @@ begin
   else if (u = 'INTEGER') or (u = 'LONGINT') or (u = 'CARDINAL') or
           (u = 'LONGWORD') or (u = 'DWORD') or (u = 'THANDLE') then
     predefinedSize := 4
+  else if (u = 'POINTER') or (u = 'PCHAR') or (u = 'ANSISTRING') or
+          (u = 'PANSICHAR') or (u = 'PGUID') then
+  begin
+    predefinedSize := 8;
+    if smallPointers then
+      predefinedSize := 4;
+  end
   else if (u = 'INT64') or (u = 'REAL') or (u = 'DOUBLE') or
-          (u = 'POINTER') or (u = 'PCHAR') or (u = 'ANSISTRING') or
           (u = 'SIZEINT') or (u = 'PTRINT') or (u = 'NATIVEINT') or
-          (u = 'PANSICHAR') or (u = 'PGUID') or (u = 'QWORD') or
+          (u = 'QWORD') or
           (u = 'UINT64') or (u = 'NATIVEUINT') or (u = 'PTRUINT') or
           (u = 'SIZEUINT') then
     predefinedSize := 8

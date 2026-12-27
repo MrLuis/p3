@@ -2092,6 +2092,7 @@ public:
   void asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A);
   std::string asmRegisters(const AsmBlock &B, AsmText &A, std::string &Listed);
   void asmParameters(ProcCallStmt *S, AsmText &A);
+  void asmFrame32(SourceLocation Begin, SourceLocation End, AsmText &A);
   void asmFrame(SourceLocation Begin, AsmText &A);
   void checkAsm(ProcCallStmt *S);
   void visitAssignStmtBody(AssignStmt *S);

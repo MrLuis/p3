@@ -152,6 +152,8 @@ procedure p3ShareDSOLocal(m, u: pointer); cdecl;
   external name 'p3_share_dso_local';
 procedure p3KeepFramePointers(m: pointer); cdecl;
   external name 'p3_keep_frame_pointers';
+procedure p3FixAsmFrames(m: pointer); cdecl;
+  external name 'p3_fix_asm_frames';
 procedure p3AddUnwindTables(m: pointer); cdecl;
   external name 'p3_add_unwind_tables';
 procedure p3InstrumentCoverage(m: pointer; path: pchar); cdecl;
@@ -786,6 +788,7 @@ begin
     p3ReportChecks(m);
   end;
   p3AddUnwindTables(m);
+  p3FixAsmFrames(m);
   if heapDebug or llFramePointers then
     p3KeepFramePointers(m);
   llvmParseAndOptimize := m;

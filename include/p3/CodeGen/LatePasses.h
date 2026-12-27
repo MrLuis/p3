@@ -49,6 +49,14 @@ void keepFramePointers(llvm::Module &M);
 /// what the definition says, and LLVM takes no other symbol in asm.
 void shareDSOLocal(llvm::Module &M, llvm::Module &U);
 
+/// x86: a routine with an asm block finds its variables from the frame
+/// pointer, since a push in the block moves the stack pointer. LLVM cannot do
+/// that where it aligns the stack for a variable that needs more than the
+/// stack has (a vector of 32 bytes; anything of 16 on 32-bit Windows): those
+/// are aligned here instead. Run after the optimizer, which can bring in the
+/// variables of other routines.
+void fixAsmFrames(llvm::Module &M);
+
 /// Unwind tables (.eh_frame) for every definition of M, on hosted targets:
 /// what profilers, heap tools and the C library's backtrace (as {$heapstats
 /// debug} uses it) unwind through. Without them only the debug information
@@ -81,6 +89,9 @@ extern "C" void p3_keep_frame_pointers(LLVMModuleRef M);
 
 /// shareDSOLocal for the self-hosted compiler.
 extern "C" void p3_share_dso_local(LLVMModuleRef M, LLVMModuleRef U);
+
+/// fixAsmFrames for the self-hosted compiler.
+extern "C" void p3_fix_asm_frames(LLVMModuleRef M);
 
 /// addUnwindTables for the self-hosted compiler.
 extern "C" void p3_add_unwind_tables(LLVMModuleRef M);

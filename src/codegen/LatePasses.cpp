@@ -1435,6 +1435,46 @@ void p3::keepFramePointers(llvm::Module &M) {
       F.addFnAttr("frame-pointer", "all");
 }
 
+void p3::fixAsmFrames(llvm::Module &M) {
+  if (!llvm::Triple(M.getTargetTriple()).isX86())
+    return;
+  const llvm::DataLayout &DL = M.getDataLayout();
+  llvm::Align Stack = DL.getStackAlignment().valueOrOne();
+  for (llvm::Function &F : M) {
+    // (what irAsm gives a routine with an asm block)
+    if (F.isDeclaration() || !F.hasFnAttribute(llvm::Attribute::NoRedZone))
+      continue;
+    F.addFnAttr("no-realign-stack");
+    llvm::SmallVector<llvm::AllocaInst *, 4> Over;
+    for (llvm::Instruction &I : F.getEntryBlock())
+      if (auto *A = llvm::dyn_cast<llvm::AllocaInst>(&I);
+          A && A->isStaticAlloca() && A->getAlign() > Stack)
+        Over.push_back(A);
+    for (llvm::AllocaInst *A : Over) {
+      // (only an alloca can have these)
+      for (llvm::User *U : llvm::make_early_inc_range(A->users()))
+        if (auto *II = llvm::dyn_cast<llvm::IntrinsicInst>(U);
+            II && II->isLifetimeStartOrEnd())
+          II->eraseFromParent();
+      uint64_t Align = A->getAlign().value();
+      uint64_t Size = A->getAllocationSize(DL)->getFixedValue();
+      llvm::IRBuilder<> B(A);
+      llvm::AllocaInst *Room = B.CreateAlloca(
+          llvm::ArrayType::get(B.getInt8Ty(), Size + Align - Stack.value()));
+      Room->setAlignment(Stack);
+      llvm::Type *Int = DL.getIntPtrType(M.getContext());
+      llvm::Value *At = B.CreatePtrAdd(
+          Room, llvm::ConstantInt::get(Int, Align - Stack.value()));
+      At = B.CreateIntrinsic(llvm::Intrinsic::ptrmask, {At->getType(), Int},
+                             {At, llvm::ConstantInt::getSigned(
+                                      Int, -(int64_t)Align)});
+      At->takeName(A);
+      A->replaceAllUsesWith(At);
+      A->eraseFromParent();
+    }
+  }
+}
+
 void p3::addUnwindTables(llvm::Module &M) {
   // (a bare-metal target: they would only take up flash)
   llvm::Triple T(M.getTargetTriple());
@@ -1559,6 +1599,10 @@ void p3_keep_frame_pointers(LLVMModuleRef M) {
 
 void p3_share_dso_local(LLVMModuleRef M, LLVMModuleRef U) {
   p3::shareDSOLocal(*llvm::unwrap(M), *llvm::unwrap(U));
+}
+
+void p3_fix_asm_frames(LLVMModuleRef M) {
+  p3::fixAsmFrames(*llvm::unwrap(M));
 }
 
 void p3_add_unwind_tables(LLVMModuleRef M) {

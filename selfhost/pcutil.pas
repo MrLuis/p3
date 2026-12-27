@@ -152,6 +152,8 @@ function execCapture(const args: TPtrList; const inputText: string;
 function linkMinGW(const obj: string; const units: TPtrList; const runtime: string;
                    const extra: TPtrList; const output, libs: string): longint;
 function bufContains(const b: TBuf; const needle: string): boolean;
+{ Is it one of 32-bit x86 (i386 to i686)? }
+function isX86Triple(const triple: string): boolean;
 
 implementation
 
@@ -1278,6 +1280,14 @@ begin
   dot := pos('.', low);
   if (dot > 0) and (dot < length(low)) and isUnitScope(copy(low, 1, dot - 1)) then
     withoutUnitScope := copy(low, dot + 1, length(low) - dot);
+end;
+
+function isX86Triple(const triple: string): boolean;
+begin
+  isX86Triple := false;
+  if length(triple) > 3 then
+    isX86Triple := (triple[1] = 'i') and (triple[2] in ['3'..'9']) and
+                   (copy(triple, 3, 2) = '86');
 end;
 
 end.

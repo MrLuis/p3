@@ -257,6 +257,22 @@ if _cc and shutil.which("ar"):
 if os.path.exists(os.path.join(config.p3_obj_root, "lib", "x86_64-w64-mingw32",
                                "msvcrt", "libpascalrt.a")):
     config.available_features.add("windows-runtime")
+# The same for 32-bit x86 (REQUIRES: windows-runtime-i386), and programs that
+# run where Windows is the host or P3_WINE names Wine (REQUIRES: run-i386;
+# %run-i386). In CI utils/windows-bundle.py takes them to the windows job.
+if os.path.exists(os.path.join(config.p3_obj_root, "lib", "i686-w64-mingw32",
+                               "msvcrt", "libpascalrt.a")):
+    config.available_features.add("windows-runtime-i386")
+    if sys.platform == "win32":
+        config.available_features.add("run-i386")
+        config.substitutions.append(("%run-i386", ""))
+    elif os.environ.get("P3_WINE"):
+        config.available_features.add("run-i386")
+        for name in ("WINEPREFIX", "HOME"):
+            if name in os.environ:
+                config.environment[name] = os.environ[name]
+        config.substitutions.append(
+            ("%run-i386", 'env WINEDEBUG=-all "%s"' % os.environ["P3_WINE"]))
 import shutil
 # A clang driver, with which p3 has lld write a .pdb when it links a Windows
 # program from another host (--debug-format=codeview).

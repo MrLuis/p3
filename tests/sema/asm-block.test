@@ -63,8 +63,8 @@
 ; VERIFIED: unsafe.pas:3:3: error: with --safe=verified an asm block must be inside 'unsafe'
 ; VERIFIED: unsafe.pas:5:22: error: with --safe=verified an asm block must be inside 'unsafe'
 ; VERIFIED-NOT: error:
-; WASM: unsafe.pas:3:3: error: asm blocks are for x86-64 and ARM64 only, and this program is built for wasm32: put it between {$ifdef CPUX86_64} or {$ifdef CPUAARCH64} and {$endif}
-; WASM: unsafe.pas:4:10: error: asm blocks are for x86-64 and ARM64 only
+; WASM: unsafe.pas:3:3: error: asm blocks are for x86-64, ARM64 and 32-bit x86 only, and this program is built for wasm32: put it between {$ifdef CPUX86_64} (or CPUAARCH64, CPUX86) and {$endif}
+; WASM: unsafe.pas:4:10: error: asm blocks are for x86-64, ARM64 and 32-bit x86 only
 ; WASM-NOT: error:
 ; BRACES: vaddps %zmm1, %zmm2, %zmm0 {%k1} {z}
 ; BRACES-NEXT: vaddps {{.*}}pas.x(%rip){1to16}, %zmm2, %zmm0

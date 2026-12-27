@@ -5585,7 +5585,7 @@ type
     params: TPtrList;    { of PIRType: the LLVM parameters }
     routine: PDecl;
   end;
-  TCAbi = (cabiSysV, cabiWin64, cabiAArch64, cabiAArch64Apple, cabiNone);
+  TCAbi = (cabiSysV, cabiWin64, cabiX86, cabiX86Windows, cabiAArch64, cabiAArch64Apple, cabiNone);
   { a scalar inside a record: where it is, and what it is }
   TCLeaf = record
     off, size: int64;
@@ -5619,6 +5619,13 @@ begin
       cAbiOf := cabiWin64
     else
       cAbiOf := cabiSysV;
+  end
+  else if isX86Triple(cgTriple) then
+  begin
+    if win then
+      cAbiOf := cabiX86Windows
+    else
+      cAbiOf := cabiX86;
   end
   else if arm and not win then
   begin
@@ -5796,6 +5803,25 @@ begin
       end
       else
         p^.kind := caIndirect;
+    { in memory, on the stack; returned the same way, but on Windows
+      (MinGW-w64) one of 1, 2, 4 or 8 bytes as an integer, or as the one real
+      it has }
+    cabiX86, cabiX86Windows:
+      begin
+        p^.kind := caByVal;
+        if (abi = cabiX86Windows) and isRet and
+           ((size = 1) or (size = 2) or (size = 4) or (size = 8)) then
+        begin
+          p^.kind := caCoerce;
+          base := irInt(longint(size * 8));
+          if (cLeafCount = 1) and (size >= 4) then
+            if (cLeaves[0].kind = clF32) and (size = 4) then
+              base := irFloatT
+            else if (cLeaves[0].kind = clF64) and (size = 8) then
+              base := irDoubleT;
+          listAdd(p^.parts, base);
+        end;
+      end;
     cabiAArch64, cabiAArch64Apple:
       begin
         { a homogeneous floating-point aggregate: 1 to 4 floats, or doubles }
@@ -5950,8 +5976,10 @@ begin
         cArgAttrs := 'alignstack(8)';
     caByVal:
       begin
-        { (System V: at least 8, the stack slot's) }
-        if a^.align < 8 then
+        { (System V: at least 8, the stack slot's; 32-bit x86: always 4) }
+        if isX86Triple(cgTriple) then
+          cArgAttrs := 'byval(' + a^.mem^.text + ') align 4'
+        else if a^.align < 8 then
           cArgAttrs := 'byval(' + a^.mem^.text + ') align 8'
         else
           cArgAttrs := 'byval(' + a^.mem^.text + ') align ' + intToStr(a^.align);

@@ -1439,7 +1439,7 @@ void __pas_heap_stats_debug(void) {
 int32_t __pas_heap_debug = 0; /* {$heapstats debug}, below */
 static int hd_size(const void *p, size_t *out);
 
-size_t __pas_heap_memsize(const void *p) {
+uint64_t __pas_heap_memsize(const void *p) {
   if (!p)
     return 0;
   /* In debug mode every block is in the table; a pointer that is not in it

@@ -107,7 +107,9 @@ On any host, when CMake finds MinGW-w64 (`x86_64-w64-mingw32-gcc`: `brew
 install mingw-w64`, or the distribution's `mingw-w64` package), it also
 builds the runtime for Windows programs, once for each of Windows' C
 libraries: `lib/x86_64-w64-mingw32/msvcrt/` and
-`lib/x86_64-w64-mingw32/ucrt/libpascalrt.a`. `-DP3_CROSS_TARGETS=<triples>`
+`lib/x86_64-w64-mingw32/ucrt/libpascalrt.a`; and, with
+`i686-w64-mingw32-gcc`, the same for 32-bit Windows in
+`lib/i686-w64-mingw32/`. `-DP3_CROSS_TARGETS=<triples>`
 picks the targets to build the runtime for (`OFF`: none). How p3 uses them
 is under **Cross-compiling** in
 [Compiler parameters](compiler-params-and-directives.md#compiler-parameters).

@@ -85,5 +85,5 @@
 ; WIN64-NOT: warning:
 ; WARN: keeps.pas:7:1: warning: asm block outside 'unsafe' [-Wunsafe]
 ; VERIFIED: keeps.pas:7:1: error: with --safe=verified a routine's body cannot be an asm block: put the block inside 'unsafe' in its body
-; WASM: keeps.pas:7:1: error: asm blocks are for x86-64 and ARM64 only, and this program is built for wasm32: put it between {$ifdef CPUX86_64} or {$ifdef CPUAARCH64} and {$endif}
+; WASM: keeps.pas:7:1: error: asm blocks are for x86-64, ARM64 and 32-bit x86 only, and this program is built for wasm32: put it between {$ifdef CPUX86_64} (or CPUAARCH64, CPUX86) and {$endif}
 ; WASM-NOT: {{error|warning}}:

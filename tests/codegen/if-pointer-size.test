@@ -1,0 +1,12 @@
+; SizeOf(Pointer) in $IF is the target's, as it is in the program.
+; REQUIRES: llvm-target-x86
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 -O1 --emit-llvm %S/Inputs/if-pointer-size.pas -o - | FileCheck --check-prefix=FOUR %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O1 --emit-llvm %S/Inputs/if-pointer-size.pas -o - | FileCheck --check-prefix=EIGHT %s
+; FOUR-NOT: eight
+; FOUR: if: four
+; FOUR: others
+; FOUR: sizeof: four
+; EIGHT-NOT: four
+; EIGHT: if: eight
+; EIGHT: others
+; EIGHT: sizeof: eight

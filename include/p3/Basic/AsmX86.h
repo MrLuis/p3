@@ -258,6 +258,18 @@ inline bool isDirective(llvm::StringRef W) {
   return false;
 }
 
+/// Is Name (lower case) a register that 32-bit x86 has too? (Not rax, sil, r8
+/// or xmm8.)
+inline bool isIn32(llvm::StringRef Name) {
+  unsigned N;
+  if ((Name.starts_with("xmm") || Name.starts_with("ymm") ||
+       Name.starts_with("zmm")) &&
+      !Name.drop_front(3).getAsInteger(10, N))
+    return N < 8;
+  return !(Name.starts_with("r") || Name == "sil" || Name == "dil" ||
+           Name == "spl" || Name == "bpl");
+}
+
 } // namespace p3::x86
 
 #endif // P3_BASIC_ASMX86_H

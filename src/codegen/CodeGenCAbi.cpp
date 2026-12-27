@@ -4,7 +4,7 @@
 // An external (C) routine may take and return records by value (a C struct):
 // the C ABI of the target says in which registers, or in which memory, they
 // go, and LLVM leaves that to the front end. The classification here is
-// that of clang's x86-64 System V, Win64 and AArch64 (AAPCS64 and Apple)
+// that of clang's x86-64 System V, Win64, 32-bit x86 and AArch64 (AAPCS64 and Apple)
 // lowering, for the structs of C types a Pascal record can be (Sema's
 // isCRecord): integers, reals, pointers, arrays and nested structs.
 //
@@ -14,6 +14,9 @@
 //                    else, and returned, in memory: byval / sret.
 //   Win64            1, 2, 4 or 8 bytes: an integer of that size; else a
 //                    pointer to a copy the caller makes (sret to return).
+//   32-bit x86       in memory, on the stack: byval; returned the same way
+//                    (sret), but on Windows (MinGW-w64) one of 1, 2, 4 or 8
+//                    bytes as an integer, or as the one real it has.
 //   AArch64          1 to 4 floats or doubles: an array of them; <= 16 bytes
 //                    otherwise: i64 or [2 x i64] (returned as iN or
 //                    [2 x i64]); larger: a pointer to a copy (sret).
@@ -63,11 +66,13 @@ void collectLeaves(const llvm::DataLayout &DL, llvm::Type *Ty, uint64_t Off,
   }
 }
 
-enum class CAbi { SysV, Win64, AArch64, AArch64Apple, Unsupported };
+enum class CAbi { SysV, Win64, X86, X86Windows, AArch64, AArch64Apple, Unsupported };
 
 CAbi abiOf(const llvm::Triple &T) {
   if (T.getArch() == llvm::Triple::x86_64)
     return T.isOSWindows() ? CAbi::Win64 : CAbi::SysV;
+  if (T.getArch() == llvm::Triple::x86)
+    return T.isOSWindows() ? CAbi::X86Windows : CAbi::X86;
   if (T.getArch() == llvm::Triple::aarch64 && !T.isOSWindows())
     return T.isOSDarwin() ? CAbi::AArch64Apple : CAbi::AArch64;
   return CAbi::Unsupported;
@@ -154,6 +159,21 @@ static CArgPlan classifyRecord(CodeGenModule &CG, const llvm::DataLayout &DL,
       P.Parts.push_back(llvm::Type::getIntNTy(Ctx, static_cast<unsigned>(Size * 8)));
     } else {
       P.K = CArgPlan::Indirect;
+    }
+    return P;
+  case CAbi::X86:
+  case CAbi::X86Windows:
+    P.K = CArgPlan::ByVal;
+    if (Abi == CAbi::X86Windows && IsRet &&
+        (Size == 1 || Size == 2 || Size == 4 || Size == 8)) {
+      P.K = CArgPlan::Coerce;
+      bool Real = Leaves.size() == 1 && Leaves[0].Size == Size;
+      if (Real && Leaves[0].K == Leaf::F32)
+        P.Parts.push_back(llvm::Type::getFloatTy(Ctx));
+      else if (Real && Leaves[0].K == Leaf::F64)
+        P.Parts.push_back(llvm::Type::getDoubleTy(Ctx));
+      else
+        P.Parts.push_back(llvm::Type::getIntNTy(Ctx, static_cast<unsigned>(Size * 8)));
     }
     return P;
   case CAbi::AArch64:
@@ -289,9 +309,13 @@ void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *
       break;
     case CArgPlan::ByVal:
       F->addParamAttr(A.First, llvm::Attribute::getWithByValType(Ctx, A.Mem));
-      // (System V: at least 8, the stack slot's)
-      F->addParamAttr(A.First, llvm::Attribute::getWithAlignment(
-                                   Ctx, llvm::Align(std::max(A.Align, 8u))));
+      // (System V: at least 8, the stack slot's; 32-bit x86: always 4)
+      F->addParamAttr(
+          A.First,
+          llvm::Attribute::getWithAlignment(
+              Ctx, llvm::Align(abiOf(llvm::Triple(M.getTargetTriple())) == CAbi::SysV
+                                   ? std::max(A.Align, 8u)
+                                   : 4)));
       break;
     case CArgPlan::Indirect:
       F->addParamAttr(A.First,

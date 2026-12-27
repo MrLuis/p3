@@ -1,0 +1,26 @@
+; asm for 32-bit x86: its registers, the parameters that a routine without a
+; frame finds from ESP, the registers a routine must keep, and the processor
+; that --verbose names.
+; REQUIRES: llvm-target-x86
+; RUN: not %p3 --mode=objfpc --target=i686-w64-mingw32 -ferror-limit=0 -c %S/Inputs/asm-block/x86-32.pas -o %t.o 2>&1 | FileCheck %s
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 --verbose -c %S/../codegen/Inputs/asm-x86.pas -o %t.o 2>&1 | FileCheck --check-prefix=VERBOSE %s
+; CHECK: x86-32.pas:6:7: error: 'rax' is not a register of 32-bit x86
+; CHECK: x86-32.pas:7:7: error: 'r8d' is not a register of 32-bit x86
+; CHECK: x86-32.pas:8:10: error: 'xmm9' is not a register of 32-bit x86
+; CHECK: x86-32.pas:12:12: error: parameter 'W' is on the stack: a 'nostackframe' routine must find it from ESP
+; CHECK: x86-32.pas:13:7: warning: register 'EBX' must have its old value when the routine ends: push it first and pop it last
+; CHECK: x86-32.pas:20:7: warning: register 'ESI' must have its old value when the routine ends: push it first and pop it last
+; CHECK: x86-32.pas:26:10: error: '%rax' is not a register of 32-bit x86
+; CHECK: x86-32.pas:28:10: error: '%sil' is not a register of 32-bit x86
+; CHECK: x86-32.pas:29:15: error: 'r8' is not a register of x86
+; CHECK: x86-32.pas:27:10: warning: register 'EBX' is not in the asm block's list of registers; it is taken as changed
+; CHECK: x86-32.pas:30:31: error: an asm block must keep register 'ebp'
+; CHECK: x86-32.pas:30:12: warning: register 'ECX' is not in the asm block's list of registers; it is taken as changed
+; VERBOSE: asm: 7 blocks
+; VERBOSE: asm-x86.pas:10:1: asm routine 'Reg': x86, Intel, uses ECX, EDX and EAX
+; VERBOSE: asm-x86.pas:18:1: asm routine 'C': x86, Intel, uses no registers
+; VERBOSE: asm-x86.pas:22:1: asm routine 'Std': x86, Intel, uses no registers
+; VERBOSE: asm-x86.pas:27:1: asm routine 'Att': x86, AT&T, uses EAX and ECX
+; VERBOSE: asm-x86.pas:35:1: asm routine 'Calls': x86, AT&T, uses no registers
+; VERBOSE: asm-x86.pas:45:3: asm block in 'Block': x86, Intel, changes the registers a call may change
+; VERBOSE: asm-x86.pas:54:3: asm block in 'Changes': x86, Intel, changes EBX and XMM7

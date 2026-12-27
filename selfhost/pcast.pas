@@ -1114,6 +1114,9 @@ const
 
 procedure addHints(d: PDecl; flags: longint; msg: PName);
 function callConvName(cc: longint): string;
+{ 32-bit x86: does routine d have Delphi's and Free Pascal's calling
+  convention register, which is the one of a routine that says nothing? }
+function usesRegisters(d: PDecl): boolean;
 { Whether routine d is called as 'cdecl' (written, or inherited by an
   override). }
 function isCDecl(d: PDecl): boolean;
@@ -1179,6 +1182,11 @@ begin
   if kind = nkEmpty then
     n^.assertion := nil;
   newNode := n;
+end;
+
+function usesRegisters(d: PDecl): boolean;
+begin
+  usesRegisters := (d^.callConv = ccDefault) and not d^.inheritedCDecl;
 end;
 
 function callConvName(cc: longint): string;

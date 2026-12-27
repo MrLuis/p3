@@ -922,6 +922,10 @@ static void addTargetDefines(const llvm::Triple &T,
 /// not measured.
 static void addDefaultTargetFeatures(const llvm::Triple &T,
                                      std::string &Features) {
+  // 32-bit x86: reals are SSE2's, as elsewhere; the x87 rounds them otherwise.
+  if (T.getArch() == llvm::Triple::x86 &&
+      !llvm::StringRef(Features).contains_insensitive("sse2"))
+    Features = Features.empty() ? "+sse2" : "+sse2," + Features;
   if (T.getArch() != llvm::Triple::aarch64 || !T.isOSLinux())
     return;
   llvm::StringRef F = Features;
@@ -971,6 +975,7 @@ bool Driver::validateTarget() {
     return false;
   }
   Opts.TargetTriple = TripleStr;
+  LangOpts.Triple = TripleStr; // (for {$IF SizeOf(Pointer)}, before Sema)
   addTargetDefines(llvm::Triple(TripleStr), Opts.Defines);
   addDefaultTargetFeatures(llvm::Triple(TripleStr), Opts.TargetFeatures);
   return true;
@@ -2015,6 +2020,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
 
   // After the optimizer: the runtime's routines linked into the module too.
   addUnwindTables(*M);
+  if (Opts.Act != Action::EmitLLVM || Opts.OptLevel > 0)
+    fixAsmFrames(*M);
   // ({$heapstats debug} records where every block was allocated; macOS walks
   // the chain of frame pointers for that)
   if (HeapDebug || Opts.FramePointers)

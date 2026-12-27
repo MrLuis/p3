@@ -262,6 +262,19 @@ Two things differ: `TNetListenOpts.ReusePort` raises `ENetError` (Windows
 has no `SO_REUSEPORT`; `netloop` shares one listener among its loops, as on
 macOS), and `TNetLoop.WatchFd` takes sockets only.
 
+32-bit Windows is `--target=i686-w64-mingw32`, with the toolchain
+`i686-w64-mingw32-gcc` (Homebrew's and the distributions' `mingw-w64` have it; the
+release archives do not have its runtime, so build p3). Its defines are `CPU32`,
+`CPUX86`, `CPU386`, `CPUI386`, `WIN32`, `WINDOWS` and `MSWINDOWS`. The processor must
+have SSE2. What to know there:
+
+- A pointer has 4 bytes, but `SizeInt`, `PtrInt`, `NativeInt` and the like have 8 on
+  every target, so a C `size_t` or `long` is declared as `LongWord` or `LongInt`.
+- An `external` routine declared `stdcall` is called as the Windows API needs it
+  there (elsewhere `stdcall` is C's convention). A callback is always `cdecl`.
+- The network units (`netloop`, `netasync`, `nethttp`, `nettls`, `netws`) and
+  `odbc` are for 64-bit targets.
+
 Without the runtime for a target, p3 says how to build it; the MSVC triple
 (`x86_64-pc-windows-msvc`) and other targets compile but do not link yet.
 

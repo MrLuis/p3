@@ -1210,6 +1210,17 @@ procedure addDefaultTargetFeatures(const triple: string; var features: PName);
 var
   b: TBuf;
 begin
+  { 32-bit x86: reals are SSE2's, as elsewhere; the x87 rounds them otherwise }
+  if isX86Triple(triple) and not nameHasText(features, 'sse2') then
+  begin
+    bufInit(b);
+    bufAdd(b, '+sse2');
+    if features^.len > 0 then
+      bufAddChar(b, ',');
+    bufAddName(b, features);
+    features := internChars(b.data, 0, b.len);
+    bufFree(b);
+  end;
   if (pos('aarch64', triple) <> 1) or (pos('linux', triple) = 0) then
     exit;
   if nameHasText(features, 'lse') or nameHasText(features, 'outline-atomics') then
@@ -3288,7 +3299,10 @@ begin
     (pos('freebsd', targetTriple) > 0);
   addTargetDefines(targetTriple);
   if moduleLayout(targetTriple, targetLayout) then { for SizeOf constants }
+  begin
     layoutSetTarget(targetTriple, targetLayout);
+    smallPointers := pos('-p:32:', targetLayout) > 0;
+  end;
   if outputFile = '' then
     case action of
       actLLVM: outputFile := inputStem + '.ll';

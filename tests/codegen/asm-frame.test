@@ -1,0 +1,14 @@
+; A block that pushes moves the stack pointer, so the routine's variables are
+; found from the frame pointer, also where one of them (a vector of 32 bytes;
+; on 32-bit Windows any of 16) needs more alignment than the stack has: LLVM
+; would align the stack for it and count from the stack pointer.
+; REQUIRES: llvm-target-x86
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -S %S/Inputs/asm-frame.pas -o - | FileCheck --check-prefixes=CHECK,X64 %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/asm-frame.pas -o - | FileCheck --check-prefixes=CHECK,X64 %s
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 -O0 -S %S/Inputs/asm-frame.pas -o - | FileCheck --check-prefixes=CHECK,X32 %s
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 -O2 -S %S/Inputs/asm-frame.pas -o - | FileCheck --check-prefixes=CHECK,X32 %s
+; CHECK: pas.f:
+; CHECK-NOT: and{{[lq]}} ${{.*}}, %{{[er]}}sp
+; CHECK: pushf
+; X64-NEXT: movl $5, -{{[0-9]+}}(%rbp)
+; X32-NEXT: movl $5, -{{[0-9]+}}(%ebp)

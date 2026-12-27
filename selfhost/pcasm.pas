@@ -55,6 +55,9 @@ function x86OperandSize(const m: string): longint;
 { Whether w (lower case) is a directive an asm block may have: data and
   alignment, nothing that leaves the routine's code. }
 function x86IsDirective(const w: string): boolean;
+{ Is name (lower case) a register that 32-bit x86 has too? (Not rax, sil, r8
+  or xmm8.) }
+function x86IsIn32(const name: string): boolean;
 { --- ARM64 --- }
 { The whole register that name (lower case) is, or is a part of: 'x3' for w3,
   'v8' for d8 and v8.16b. '-': one that asm must keep and that is not
@@ -377,6 +380,18 @@ function x86IsDirective(const w: string): boolean;
 begin
   x86IsDirective := asmHasWord(' .byte .word .short .long .int .quad .ascii .asciz ' +
                                '.align .balign .p2align .zero .skip ', w);
+end;
+
+function x86IsIn32(const name: string): boolean;
+var
+  kind: string;
+begin
+  kind := copy(name, 1, 3);
+  if (kind = 'xmm') or (kind = 'ymm') or (kind = 'zmm') then
+    x86IsIn32 := (length(name) = 4) and (name[4] in ['0'..'7'])
+  else
+    x86IsIn32 := (copy(name, 1, 1) <> 'r') and (name <> 'sil') and (name <> 'dil') and
+                 (name <> 'spl') and (name <> 'bpl');
 end;
 
 { Whether name is a letter of kinds and a number from 0 to last }
