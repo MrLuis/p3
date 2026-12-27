@@ -15799,6 +15799,12 @@ begin
     if c^.isModifies then
     begin
       outside := false;
+      { (a method's contract can name fields of its object too) }
+      if (c^.cond^.kind = nkNameRef) and (c^.cond^.refWith <> nil) then
+        if c^.cond^.refWith^.isSelf and (c^.cond^.refWith^.helper = nil) and
+           (r^.ownerClass <> nil) and (c^.cond^.refDecl <> nil) then
+          outside := (r^.ownerClass^.kind = tyClass) and
+                     (c^.cond^.refDecl^.kind = dkField);
       if (c^.cond^.kind = nkNameRef) and (c^.cond^.refWith = nil) then
         if (c^.cond^.refDecl <> nil) and (c^.cond^.refDecl^.kind = dkVar) then
         begin

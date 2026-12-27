@@ -13,6 +13,7 @@
 ; ACC-NEXT: semantics-integers-errors.pas: outside subset
 ; ACC-NEXT: semantics-integers.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-iso.pas: outside subset
+; ACC-NEXT: semantics-methods.pas: outside subset
 ; ACC-NEXT: semantics-operands.pas: outside subset
 ; ACC-NEXT: semantics-order.pas: outside subset
 ; ACC-NEXT: semantics-ordinals.pas: ok, {{[0-9]+}} checks

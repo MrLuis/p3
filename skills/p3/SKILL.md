@@ -108,7 +108,7 @@ end;
   parameters, so `n + 1` fails: write the `requires` callers can meet.
 - A call is not followed: its `requires` must hold and its `ensures` are
   trusted, so contracts are only as good as their own proofs. Add `modifies`
-  to say which globals a routine changes.
+  to say which globals a routine changes, and in a method which fields.
 - Fix a `failed` by fixing the code or stating the true precondition. Do not
   delete the contract, weaken it until it is trivial, or pass `--checks-only`
   to hide a failing `ensures`.

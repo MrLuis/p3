@@ -2284,8 +2284,13 @@ void Checker::checkContracts(RoutineDecl *R, bool Ensures){
       auto *N = llvm::dyn_cast<NameRefExpr>(C.Cond);
       auto *V =
           N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
-      if (!T->isError() && (!V || N->getWith() || V->isParam() ||
-                            V->getOwner() == R || V == R->getResultVar()))
+      // (a method's contract can name fields of its object too)
+      bool Field = N && N->getWith() && N->getWith()->IsSelf &&
+                   !N->getWith()->Helper && R->getClass() &&
+                   llvm::isa_and_nonnull<FieldDecl>(N->getDecl());
+      if (!T->isError() && !Field &&
+          (!V || N->getWith() || V->isParam() || V->getOwner() == R ||
+           V == R->getResultVar()))
         Diags.error(C.Cond->getBeginLoc(),
                     "'modifies' names variables declared outside the routine",
                     {C.Cond->getRange()});

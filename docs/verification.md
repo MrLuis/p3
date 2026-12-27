@@ -38,7 +38,8 @@ A routine without `requires` is checked for every value of its parameters, so
 ## What it understands so far
 
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
-[records and strings](#records-and-strings) of them, and local [objects](#objects); `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
+[records and strings](#records-and-strings) of them, the fields of `Self` in
+a [method](#methods), and local [objects](#objects); `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
 `xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr` and `Sqrt`; not `Single`), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
@@ -68,8 +69,9 @@ procedure Count;
 A routine that changes no global says `modifies nothing`: without it, a caller
 forgets every global at the call.
 
-Not supported yet: methods, procedural values, a global passed as a `var`
-argument, and calls inside contracts.
+Not supported yet: procedural values, a global passed as a `var` argument,
+and, inside contracts, a call of anything but a
+[named predicate](contracts.md#named-predicates).
 
 ## Loops
 
@@ -181,6 +183,56 @@ character or enumeration fields (no `Double`), no constructor, destructor or
 object, as the compiled program does), and `x = nil` / `x <> nil` compare the
 pointer. A field of a nil object is a failed check (`'x' is nil`), of a freed
 one `'x' was freed`, and `Free` twice `'x' is freed twice`.
+
+### Methods
+
+In a method, the fields of `Self` are followed one by one: numbers (`Double`
+too), Booleans, characters, enumerations and static arrays of them, written
+`F`, `Self.F` or as a property that reads or stores the field itself. Fields of
+other types (strings, objects, dynamic arrays) are not, and a method that uses
+one is `unknown`; so is one that uses a field of another object.
+
+```pascal
+type
+  TStack = class
+  private
+    FCount: Integer;
+    FItems: array[1..8] of Integer;
+  public
+    function Valid: Boolean;
+    procedure Push(X: Integer);
+  end;
+
+function TStack.Valid: Boolean;
+begin
+  Valid := (FCount >= 0) and (FCount <= 8);
+end;
+
+procedure TStack.Push(X: Integer);
+  requires Valid and (FCount < 8);
+  ensures Valid and (FCount = old(FCount) + 1) and (FItems[FCount] = X);
+  modifies FCount, FItems;
+begin
+  Inc(FCount);
+  FItems[FCount] := X;
+end;
+```
+
+- **What a call may change.** Another variable can hold the same object, so any
+  call (of a routine or of a method) makes every field any value of its type,
+  unless the callee has a `modifies` clause: then only the fields that it names
+  are. `modifies nothing` keeps them all.
+- **What is always true of the object.** A class has no invariant: a method can
+  be called at any time, from another method too, so nothing is taken to hold
+  when it starts but that each field is of its type. Write a function (`Valid`)
+  and put it in the `requires` and `ensures`, as above.
+- **Which calls.** Methods of `Self` that are not virtual, by their contracts,
+  and `inherited`. A virtual call is `unknown`: what the method of a derived class
+  promises is not known. A constructor may be called on an object that
+  exists, so it does not know that the fields are 0.
+- **What is assumed**: that `Self` is an object, which no call frees and no other
+  thread changes. Nothing checks it when a method is entered, so a method keeps
+  its checks in a [build without the proved ones](#a-build-without-the-proved-checks).
 
 ### Owned fields
 
