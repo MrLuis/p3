@@ -1841,8 +1841,8 @@ bool Checker::checkUnionPatterns(RecordType *RT, llvm::ArrayRef<CaseArm *> Arms,
       for (CaseLabel *L : Arm->getLabels())
         if (auto *C = llvm::dyn_cast<CallExpr>(L->Lo))
           for (Expr *B : C->getArgs())
-            if (!Reported &&
-                llvm::cast<NameRefExpr>(B)->getName().Spelling != "_") {
+            if (auto *N = llvm::dyn_cast<NameRefExpr>(B);
+                N && !Reported && N->getName().Spelling != "_") {
               Diags.error(L->Lo->getBeginLoc(),
                           "a pattern that binds names cannot be one of "
                           "several in an arm",
@@ -1858,6 +1858,17 @@ bool Checker::checkUnionPatterns(RecordType *RT, llvm::ArrayRef<CaseArm *> Arms,
       } else if (auto *C = llvm::dyn_cast<CallExpr>(L->Lo)) {
         Name = C->getCallee();
         Binds = C->getArgs();
+        Expr *NoName = nullptr;
+        for (Expr *B : Binds)
+          if (!NoName && !llvm::isa<NameRefExpr>(B))
+            NoName = B;
+        if (NoName || Binds.empty()) {
+          Diags.error(NoName ? NoName->getBeginLoc() : Name.Loc,
+                      "expected a name for the field of the pattern, or '_'",
+                      {NoName ? NoName->getRange() : L->getRange()});
+          OK = false;
+          continue;
+        }
       } else {
         Diags.error(L->Lo->getBeginLoc(),
                     "expected the name of a variant of " + quoted(RT),
