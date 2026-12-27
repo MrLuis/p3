@@ -28,5 +28,9 @@ wait textDocument/publishDiagnostics 6
 {"jsonrpc": "2.0", "id": 11, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/edge.pas"}, "range": {"start": {"line": 8, "character": 4}, "end": {"line": 8, "character": 4}}, "context": {"diagnostics": []}}}
 # 12 edge.pas: the last body is in a conditional section: after its {$ENDIF}
 {"jsonrpc": "2.0", "id": 12, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/edge.pas"}, "range": {"start": {"line": 12, "character": 4}, "end": {"line": 12, "character": 4}}, "context": {"diagnostics": []}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/inlinec.pas", "languageId": "p3", "version": 1, "text": "program inlinec;\ntype\n  generic TBag<T:class>=class\n    procedure Add(Item: T);\n    procedure Clear;\n  end;\n  generic TDuo<T: class; U: record> = class\n    procedure One(A: T; B: U);\n    procedure Two;\n  end;\n\nprocedure TBag.Add(Item: T);\nbegin\nend;\n\nbegin\nend.\n"}}}
+# 13, 14 inlinec.pas: constraints written with the type parameters
+{"jsonrpc": "2.0", "id": 13, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/inlinec.pas"}, "range": {"start": {"line": 2, "character": 10}, "end": {"line": 2, "character": 10}}, "context": {"diagnostics": []}}}
+{"jsonrpc": "2.0", "id": 14, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/inlinec.pas"}, "range": {"start": {"line": 6, "character": 10}, "end": {"line": 6, "character": 10}}, "context": {"diagnostics": []}}}
 {"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
 {"jsonrpc": "2.0", "method": "exit"}

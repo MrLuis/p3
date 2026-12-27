@@ -54,6 +54,11 @@
 ; CHECK-SAME: "newText": "\n\nfunction TIntHelp.Half: longint;\nbegin\nend;", "range": {"end": {"character": 4, "line": 29}
 ; CHECK: "id": 12
 ; CHECK-SAME: "newText": "\n\nprocedure TWin.Close;\nbegin\nend;", "range": {"end": {"character": 8, "line": 43}
+; Constraints written with the type parameters, one before `>=class`
+; CHECK: "id": 13
+; CHECK-SAME: "newText": "\n\nprocedure TBag.Clear;\nbegin\nend;", "range": {"end": {"character": 4, "line": 13}
+; CHECK: "id": 14
+; CHECK-SAME: "newText": "\n\nprocedure TDuo.One(A: T; B: U);\nbegin\nend;\n\nprocedure TDuo.Two;\nbegin\nend;", "range": {"end": {"character": 4, "line": 13}
 ; CHECK: exit: 0
 ;
 ; The files, as they are

@@ -185,9 +185,15 @@ class Parser {
   bool startsWordSection();
   bool startsSpecialize();
   RoutineDecl *parseGenericRoutine(bool HeadingOnly);
-  /// `<T, U>` after a generic routine's or method's name (into
-  /// GenericTypeParams).
-  void parseTypeParamList();
+  /// The type parameters of a generic and the '>' after them, the '<' being
+  /// consumed: `T, U` or, with constraints, `T: class; U, V: record` (into
+  /// GenericTypeParams and GenericConstraints). False if there is no '>'.
+  bool parseTypeParamList();
+  /// class, record, constructor, IFoo<T>   (into C); false after an error
+  bool parseConstraints(TypeConstraint &C);
+  /// The '>' that ends type parameters or arguments: also the first half of
+  /// a `>=`, whose '=' becomes the current token.
+  bool expectTypeListEnd(llvm::StringRef Context);
   /// `where` starts a constraint clause here (objfpc).
   bool startsWhere();
   /// where T: class, constructor, IFoo<T>   (adds to GenericConstraints)
@@ -210,6 +216,7 @@ class Parser {
 
   // Token helpers
   SourceLocation consumeToken();
+  void noteConsumed(); ///< records the current token as consumed
   const Token &peekToken();
   bool tryConsume(tok::TokenKind K);
   /// If the current token is K, consume it. Otherwise report

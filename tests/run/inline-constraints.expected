@@ -1,0 +1,12 @@
+index 0 -1
+mix 14
+map 5 7
+pick TRUE
+both 7
+destroy 7
+named
+points 2 0
+size
+destroy 7
+destroy 7
+destroy 8

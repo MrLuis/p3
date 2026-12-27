@@ -390,6 +390,42 @@ begin
   end;
 end;
 
+{ Does the > of a `>=` after the tokens read end type parameters or arguments
+  (generic TList<T>=class)? It is then two symbols. }
+function typeListEnds: boolean;
+var
+  i, depth: longint;
+  x: PTok;
+begin
+  typeListEnds := false;
+  depth := 1;
+  i := gToks.count;
+  while (i > 0) and (depth > 0) do
+  begin
+    i := i - 1;
+    x := PTok(listGet(gToks, i));
+    if x^.s = '>' then
+      depth := depth + 1
+    else if x^.s = '<' then
+      depth := depth - 1
+    else if (x^.kind <> tkIdent) and (x^.s <> ',') and (x^.s <> ';') and
+            (x^.s <> ':') and (x^.s <> '.') then
+      exit;
+  end;
+  { the name before the <, and what is before it }
+  i := i - 1;
+  if (i < 1) or (PTok(listGet(gToks, i))^.kind <> tkIdent) then
+    exit;
+  while (i >= 2) and (PTok(listGet(gToks, i - 1))^.s = '.') and
+        (PTok(listGet(gToks, i - 2))^.kind = tkIdent) do
+    i := i - 2;
+  if i < 1 then
+    exit;
+  x := PTok(listGet(gToks, i - 1));
+  typeListEnds := (x^.s = 'generic') or (x^.s = 'function') or
+                  (x^.s = 'procedure') or (x^.s = 'specialize');
+end;
+
 procedure tokenize;
 var
   i, n, b, j, w: longint;
@@ -488,6 +524,8 @@ begin
       continue;
     end;
     two := copy(gT, i + 1, 2);
+    if (two = '>=') and typeListEnds then
+      two := '>';
     if (two = ':=') or (two = '<=') or (two = '>=') or (two = '<>') or (two = '..') or (two = '**') then
     begin
       addTok(tkSym, b, i + 2, two);

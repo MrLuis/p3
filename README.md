@@ -641,6 +641,25 @@ var Y := 2;
 WriteLn(SwapAndFirst(X, Y));  // inferred <Integer>, or: specialize SwapAndFirst<Integer>(X, Y)
 ```
 
+A constraint says what a type argument must be: `class`, `record`,
+`constructor` (a class with a constructor without parameters), a class it is or
+descends from, or an interface it implements. It is checked where the generic is
+specialized. Write it with the type parameters, as in Free Pascal and Delphi, or
+in a `where` clause; `,` adds a constraint and `;` starts the next parameter:
+
+```pascal
+type
+  generic TObjectList<T: class> = class ... end;
+  generic TMap<K; V: class, constructor> = class ... end;   // K can be anything
+  generic TPair<A, B: record> = record ... end;             // both are records
+  generic TBag<T> where T: class = class ... end;           // the same as <T: class>
+
+generic function Largest<T: IComparable>(const a, b: T): T;
+```
+
+`record` accepts records only, not simple types such as `Integer` (as Free
+Pascal does outside its Delphi mode).
+
 ### Assertions
 
 `Assert(Condition)` and `Assert(Condition, Message)`, as in Free Pascal: off by

@@ -36,6 +36,7 @@ type
     binary: boolean;    { + or - with two operands }
     postfix: boolean;   { ^ that follows an operand }
     generic: boolean;   { the < and > (or >>) of type arguments }
+    nest: boolean;      { (and generic) of a list with constraints }
   end;
 
   TFCtx = (cxBlock, cxTry, cxCase, cxRepeat, cxRecord, cxClass, cxDecl, cxAsm,
@@ -225,6 +226,72 @@ begin
   tokenString := s;
 end;
 
+{ Is token i of list the symbol s? }
+function listSym(const list: TPtrList; i: longint; const s: string): boolean;
+var
+  t: PFTok;
+begin
+  t := PFTok(listGet(list, i));
+  listSym := (t^.kind = fkSym) and (t^.w = s);
+end;
+
+{ Is token i of list a word? }
+function listWord(const list: TPtrList; i: longint): boolean;
+begin
+  listWord := PFTok(listGet(list, i))^.kind = fkWord;
+end;
+
+{ Is the < at i the one of a generic's type parameters: `generic TList<`,
+  `function TFoo.Map<`? With args, or of `specialize TList<`. }
+function typeListOpens(const list: TPtrList; i: longint; args: boolean): boolean;
+var
+  j: longint; { the first word of the name }
+  w: string;
+begin
+  typeListOpens := false;
+  j := i - 1;
+  if (j < 1) or not listWord(list, j) then
+    exit;
+  while (j >= 2) and listSym(list, j - 1, '.') and listWord(list, j - 2) do
+    j := j - 2;
+  if (j < 1) or not listWord(list, j - 1) then
+    exit;
+  w := PFTok(listGet(list, j - 1))^.w;
+  typeListOpens := (w = 'generic') or (w = 'function') or (w = 'procedure') or
+                   (args and (w = 'specialize'));
+end;
+
+{ Does the > of a `>=` after the tokens of list end type parameters or
+  arguments (generic TList<T>=class)? It is then two symbols. }
+function typeListEnds(const list: TPtrList): boolean;
+var
+  i, depth: longint;
+  x: PFTok;
+begin
+  typeListEnds := false;
+  depth := 1;
+  for i := list.count - 1 downto 0 do
+  begin
+    x := PFTok(listGet(list, i));
+    if (x^.kind = fkWord) or (x^.kind = fkBlock) or (x^.kind = fkLine) then
+      continue;
+    if x^.kind <> fkSym then
+      exit;
+    if x^.w = '>' then
+      depth := depth + 1
+    else if x^.w = '>>' then
+      depth := depth + 2
+    else if x^.w = '<' then
+    begin
+      depth := depth - 1;
+      if depth = 0 then
+        exit(typeListOpens(list, i, true));
+    end
+    else if (x^.w <> ',') and (x^.w <> ';') and (x^.w <> ':') and (x^.w <> '.') then
+      exit;
+  end;
+end;
+
 { Scans the n characters at p into list (of PFTok). }
 procedure scan(p: PCharArray; n: int64; var list: TPtrList);
 var
@@ -362,7 +429,8 @@ begin
     else
     begin
       i := i + 1;
-      if isTwoCharSym(c, c1) then
+      if isTwoCharSym(c, c1) and
+         not ((c = '>') and (c1 = '=') and typeListEnds(list)) then
         i := b + 2;
     end;
     e2 := i;
@@ -523,6 +591,7 @@ var
   i, j, k, p, depth: longint;
   t, x: PFTok;
   prev, stop: boolean;
+  params, constraints: boolean;
 begin
   p := -1;
   for i := 0 to toks.count - 1 do
@@ -541,13 +610,17 @@ begin
     p := i;
   end;
   { TList<Integer>: a < right after a name, closed by a > with only names,
-    dots and commas between (anything else: a comparison) }
+    dots and commas between (anything else: a comparison). In the type
+    parameters of a generic also constraints (T: class; U: record). }
   for i := 1 to toks.count - 1 do
   begin
     if not symIs(i, '<') then
       continue;
-    if (tk(i)^.b <> tk(i)^.gb) or (tk(i - 1)^.kind <> fkWord) or
-       isKeyword(tk(i - 1)^.w) then
+    if (tk(i - 1)^.kind <> fkWord) or isKeyword(tk(i - 1)^.w) then
+      continue;
+    params := typeListOpens(toks, i, false);
+    constraints := false;
+    if not params and (tk(i)^.b <> tk(i)^.gb) then
       continue;
     depth := 0;
     stop := false;
@@ -572,10 +645,15 @@ begin
             for k := i to j - 1 do
               if symIs(k, '<') or symIs(k, '>') or symIs(k, '>>') then
                 tk(k)^.generic := true;
+            tk(i)^.nest := constraints;
+            tk(j)^.nest := constraints;
           end;
           stop := true;
         end;
       end
+      else if params and (isCommentTok(x) or symIs(j, ':') or symIs(j, ';') or
+                          wordIn(j, '|class|record|constructor|')) then
+        constraints := true
       else if x^.kind = fkWord then
       begin
         if isKeyword(x^.w) then
@@ -652,7 +730,10 @@ begin
   end;
   if (aIs('>') or aIs('>>')) and a^.generic then
   begin
-    gap := keep;
+    if bIs('=') then
+      gap := 1
+    else
+      gap := keep;
     exit;
   end;
   if bIs(')') or bIs(']') or aIs('(') or aIs('[') or bIs(',') or bIs(';') then
@@ -1129,7 +1210,7 @@ begin
         if paren > 0 then
         begin
           p := paren;
-          if symIs(i, ')') or symIs(i, ']') then
+          if symIs(i, ')') or symIs(i, ']') or (t^.nest and not symIs(i, '<')) then
             p := p - 1;
           level := level + p;
           { keep what is written if it is to the right of the line that
@@ -1253,7 +1334,7 @@ begin
     end;
     if t^.kind = fkSym then
     begin
-      if (t^.w = '(') or (t^.w = '[') then
+      if (t^.w = '(') or (t^.w = '[') or (t^.nest and (t^.w = '<')) then
       begin
         if paren = 0 then
         begin
@@ -1262,7 +1343,7 @@ begin
         end;
         paren := paren + 1;
       end
-      else if ((t^.w = ')') or (t^.w = ']')) and (paren > 0) then
+      else if ((t^.w = ')') or (t^.w = ']') or t^.nest) and (paren > 0) then
         paren := paren - 1
       else if (t^.w = ';') and (paren = 0) then
       begin

@@ -96,7 +96,7 @@ bool Parser::inlineOn() const {
   return Replay ? Replay->InlineOn : Lex.inlineOn();
 }
 
-SourceLocation Parser::consumeToken() {
+void Parser::noteConsumed() {
   if (LambdaNames && Tok.is(tok::identifier) && LastKind != tok::period)
     LambdaNames->push_back(makeIdentifier(Tok));
   LastKind = Tok.getKind();
@@ -104,8 +104,12 @@ SourceLocation Parser::consumeToken() {
     Recording->push_back(Tok);
   if (StmtTokens)
     StmtTokens->push_back(Tok);
-  SourceLocation L = Tok.getLocation();
   PrevTokEnd = Tok.getEndLocation();
+}
+
+SourceLocation Parser::consumeToken() {
+  noteConsumed();
+  SourceLocation L = Tok.getLocation();
   if (HasPeek) {
     Tok = PeekTok;
     HasPeek = false;
@@ -428,8 +432,16 @@ void Parser::parseWhereClause() {
   if (!expectIdentifier(C.Param, "type parameter name after 'where'"))
     return;
   C.Loc = C.Param.Loc;
-  if (!expect(tok::colon, "after the type parameter in 'where'"))
+  if (!expect(tok::colon, "after the type parameter in 'where'") ||
+      !parseConstraints(C))
     return;
+  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
+                                           GenericConstraints.end());
+  All.push_back(C);
+  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+}
+
+bool Parser::parseConstraints(TypeConstraint &C) {
   llvm::SmallVector<TypeSpec *, 2> Bases;
   do {
     if (Tok.is(tok::kw_class)) {
@@ -444,34 +456,49 @@ void Parser::parseWhereClause() {
     } else {
       TypeSpec *T = parseTypeIdentifier("constraint");
       if (!T)
-        return;
+        return false;
       Bases.push_back(T);
     }
   } while (tryConsume(tok::comma));
   C.Bases = Ctx.copyArray<TypeSpec *>(Bases);
-  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
-                                           GenericConstraints.end());
-  All.push_back(C);
-  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+  return true;
 }
 
-void Parser::parseTypeParamList() {
-  consumeToken(); // '<'
+// typeParams = typeParam { ( "," | ";" ) typeParam } .
+// typeParam = ident [ ":" constraint { "," constraint } ] .
+// A constraint is for its parameter and those before it that a ',' joins:
+// <T, U: class; V: record>.
+bool Parser::parseTypeParamList() {
   llvm::SmallVector<Identifier, 2> TypeParams;
-  do {
+  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
+                                           GenericConstraints.end());
+  size_t Group = 0; // the first parameter of the group being read
+  while (true) {
     Identifier P;
     if (!expectIdentifier(P, "type parameter name"))
       break;
     TypeParams.push_back(P);
-    if (Tok.is(tok::colon)) {
-      Diags.error(Tok.getLocation(),
-                  "write the constraints of type parameters in a 'where' "
-                  "clause: where " + P.Spelling + ": class");
-      skipUntil({tok::greater, tok::semi});
+    if (tryConsume(tok::colon)) {
+      TypeConstraint C;
+      if (parseConstraints(C)) {
+        for (size_t K = Group; K < TypeParams.size(); ++K) {
+          C.Param = TypeParams[K];
+          C.Loc = C.Param.Loc;
+          All.push_back(C);
+        }
+      } else {
+        skipUntil({tok::greater, tok::greater_equal, tok::semi});
+      }
+    } else if (tryConsume(tok::comma)) {
+      continue;
     }
-  } while (tryConsume(tok::comma) || tryConsume(tok::semi));
-  expect(tok::greater, "after the type parameters");
+    if (!tryConsume(tok::semi))
+      break;
+    Group = TypeParams.size();
+  }
   GenericTypeParams = Ctx.copyArray<Identifier>(TypeParams);
+  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+  return expectTypeListEnd("after the type parameters");
 }
 
 bool Parser::parseHeadingType(Identifier &Name, TypeSpec *&Spec,
@@ -641,7 +668,17 @@ bool Parser::parseTypeArgs(llvm::SmallVectorImpl<TypeSpec *> &TypeArgs) {
       return false;
     TypeArgs.push_back(T);
   } while (tryConsume(tok::comma));
-  return expect(tok::greater, "after the type arguments");
+  return expectTypeListEnd("after the type arguments");
+}
+
+bool Parser::expectTypeListEnd(llvm::StringRef Context) {
+  if (Tok.isNot(tok::greater_equal))
+    return expect(tok::greater, Context);
+  Token Equal = Tok; // TList<T>=class
+  Tok = Equal.splitGreaterEqual();
+  noteConsumed();
+  Tok = Equal;
+  return true;
 }
 
 bool Parser::tryConsume(tok::TokenKind K) {
@@ -1425,7 +1462,7 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
                                    "them");
 }
 
-// typeDecl = ident [ "<" ident { "," ident } ">" ] "=" type hints ";" .
+// typeDecl = ident [ "<" typeParams ">" ] "=" type hints ";" .
 // (the type parameters: of a generic type, Generic; GenericTypeParams
 // receives them). Null after an error; the ";" is consumed either way.
 TypeDecl *Parser::parseTypeDecl(bool InMembers, bool Generic) {
@@ -1437,29 +1474,12 @@ TypeDecl *Parser::parseTypeDecl(bool InMembers, bool Generic) {
     consumeToken();
     bool ParamsOK = true;
     if (Generic) {
-      llvm::SmallVector<Identifier, 2> TypeParams;
-      if (expect(tok::less, "and type parameters after the name of a "
-                            "generic type")) {
-        do {
-          Identifier P;
-          if (!expectIdentifier(P, "type parameter name"))
-            break;
-          TypeParams.push_back(P);
-          if (Tok.is(tok::colon)) {
-            Diags.error(Tok.getLocation(),
-                        "write the constraints of type parameters in a "
-                        "'where' clause: where " + P.Spelling + ": class");
-            skipUntil({tok::greater, tok::semi});
-          }
-        } while (tryConsume(tok::comma));
-        ParamsOK = expect(tok::greater, "after the type parameters") &&
-                   !TypeParams.empty();
-        while (ParamsOK && startsWhere()) // generic TBox<T> where T: class = ...
-          parseWhereClause();
-      } else {
-        ParamsOK = false;
-      }
-      GenericTypeParams = Ctx.copyArray<Identifier>(TypeParams);
+      GenericTypeParams = {};
+      ParamsOK = expect(tok::less, "and type parameters after the name of a "
+                                   "generic type") &&
+                 parseTypeParamList() && !GenericTypeParams.empty();
+      while (ParamsOK && startsWhere()) // generic TBox<T> where T: class = ...
+        parseWhereClause();
     }
     TypeSpec *TS = nullptr;
     bool IsPartial = false;
@@ -1841,7 +1861,7 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   }
   if (Name.isValid() && !ClassName.isValid())
     declareName(Name); // (declared(NAME); a method's is its class's)
-  if (ParsingGeneric && Name.isValid() && Tok.is(tok::less)) // <T, U>
+  if (ParsingGeneric && Name.isValid() && tryConsume(tok::less)) // <T, U>
     parseTypeParamList();
   if (Name.isValid() && MK != MethodKind::None && !ClassName.isValid()) {
     std::string K = (ParsingClassInit ? "class " : "") + std::string(Kind);
@@ -2106,7 +2126,7 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   Identifier Name;
   if (!expectIdentifier(Name, std::string(Kind) + " name"))
     return nullptr;
-  if (ParsingGeneric && Tok.is(tok::less)) // generic function M<T>
+  if (ParsingGeneric && tryConsume(tok::less)) // generic function M<T>
     parseTypeParamList();
   llvm::SmallVector<VarDecl *, 4> Params;
   bool HasParamList = Tok.is(tok::l_paren);
