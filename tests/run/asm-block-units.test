@@ -1,9 +1,9 @@
 ; An inline and a generic routine with an asm block in a unit compiled on its
 ; own: their text is in the unit's interface file.
 ; REQUIRES: host-x86_64
-; RUN: rm -rf %t && split-file %s %t && mkdir %t/out
-; RUN: %p3 --mode=objfpc -O1 -c %t/au.pas -o %t/out/au.o
-; RUN: %p3 --mode=objfpc -O1 -fseparate-units -I %t/out -I %t %t/am.pas -o %t/am.out
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc -O1 -c %t/au.pas -o %t/au.o
+; RUN: %p3 --mode=objfpc -O1 -fseparate-units %t/am.pas -o %t/am.out
 ; RUN: %t/am.out | FileCheck %s
 ; CHECK: {{^}}5 77{{$}}
 
