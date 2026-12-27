@@ -119,7 +119,11 @@ type
     pathCount: longint;
     path: array[0..maxInner] of string;
     isShared: boolean;      { it is, or is in, a dynamic array }
+    { of a string whose characters are written in the program (isKnown): them }
+    isKnown: boolean;
+    chars: TPtrList;        { of PStr }
   end;
+  PArrayTerm = ^TArrayTerm;
   { a forall around what is being encoded }
   PQuant = ^TQuant;
   TQuant = record
@@ -165,6 +169,8 @@ const
   sortIntArray = 3;
   sortBoolArray = 4;
   sortFP64 = 5; { IEEE 754 binary64: a Double }
+  anyLength = 9223372036854775807; { of a string: it is not cut }
+  fewChars = 16;            { told one by one }
 
 var
   isoModulo, overflowOn, rangeOn, noEnsures, strictOn: boolean;
@@ -622,6 +628,26 @@ begin
   bufAdd(script, '(assert ' + term + ')' + #10);
 end;
 
+{ term is true, but hard to reason about (it ranges over characters): the
+  solver is first asked without it. }
+procedure assumeExact(const term: string);
+begin
+  bufAdd(script, '; weaker: (assert true)' + #10 + '(assert ' + term + ')' +
+         #10);
+end;
+
+{ A name for the integer term, which is used more than once. }
+function named(const base, term: string): string;
+var
+  c: string;
+begin
+  if (quantified.count > 0) or (pos(' ', term) = 0) then
+    exit(term);
+  c := declare(base, sortInt);
+  assume(app('=', c, term));
+  named := c;
+end;
+
 { term must be in v's range. }
 function within(const term: string; const v: TValues): string;
 begin
@@ -659,8 +685,9 @@ begin
   isParamDecl := d^.varKind in [vkValueParam, vkVarParam, vkConstParam];
 end;
 
-function invoke(written: PDecl; const args: TPtrList; loc: TLoc): string;
-  forward;
+{ (text: where a string is wanted, what the result is; else nil) }
+function invoke(written: PDecl; const args: TPtrList; loc: TLoc;
+                text: PArrayTerm): string; forward;
 
 function newStr(const s: string): PStr;
 var
@@ -1894,11 +1921,15 @@ begin
   arrayTerm := true;
 end;
 
+function isText(e: PNode): boolean; forward;
+function stringValue(e: PNode; capacity: int64; var t: TArrayTerm): boolean;
+  forward;
+
 function select_(e: PNode): string;
 var
   t: TArrayTerm;
   k, sel: string;
-  isLocal: boolean;
+  isLocal, text: boolean;
 begin
   select_ := '0';
   if e^.idxProp <> nil then
@@ -1906,7 +1937,15 @@ begin
     unsupported('a property', e^.b);
     exit;
   end;
-  if not arrayTerm(e^.base, t) then
+  text := isText(e^.base);
+  if not text and (e^.base^.typ <> nil) then { (nil in a generic routine) }
+    text := e^.base^.typ^.kind = tyStringLit;
+  if text then
+  begin
+    if not stringValue(e^.base, anyLength, t) then
+      exit;
+  end
+  else if not arrayTerm(e^.base, t) then
     exit;
   k := element(t, e^.index, e^.index^.b);
   if failed then
@@ -1917,8 +1956,11 @@ begin
     exit;
   end;
   sel := app('select', t.term, k);
-  { an element holds a value of its type (a local array's may not yet) }
-  isLocal := (t.decl^.owner = cur) and not isParamDecl(t.decl);
+  { an element holds a value of its type (a local array's may not yet; what is
+    in a string is a byte) }
+  isLocal := (t.decl <> nil) and not t.info.isString;
+  if isLocal then
+    isLocal := (t.decl^.owner = cur) and not isParamDecl(t.decl);
   if (t.info.elem.sort = sortInt) and ((t.info.elem.bits <> 0) or not isLocal) and
      (path <> 'false') then
     if quantified.count = 0 then
@@ -2003,46 +2045,392 @@ begin
   assign(t.index, put(current(t.index), t, 0, value));
 end;
 
-{ e as a string of at most capacity characters: a variable, a literal or a
-  character. }
-function stringValue(e: PNode; capacity: int64; var t: TArrayTerm): boolean;
-var
-  inner: PNode;
-  i, n: longint;
-  c: string;
+function opSpelling(op: TBinaryOp): string;
 begin
-  stringValue := false;
-  inner := e;
-  while inner^.kind = nkParen do
-    inner := inner^.inner;
+  case op of
+    boAdd: opSpelling := '+';
+    boSub: opSpelling := '-';
+    boOr: opSpelling := 'or';
+    boXor: opSpelling := 'xor';
+    boMul: opSpelling := '*';
+    boRealDiv: opSpelling := '/';
+    boIntDiv: opSpelling := 'div';
+    boMod: opSpelling := 'mod';
+    boAnd: opSpelling := 'and';
+    boShl: opSpelling := 'shl';
+    boShr: opSpelling := 'shr';
+    boEq: opSpelling := '=';
+    boNe: opSpelling := '<>';
+    boLt: opSpelling := '<';
+    boLe: opSpelling := '<=';
+    boGt: opSpelling := '>';
+    boGe: opSpelling := '>=';
+    boIn: opSpelling := 'in';
+    boAs: opSpelling := 'as';
+    boIs: opSpelling := 'is';
+  end;
+end;
+
+procedure emptyTerm(var t: TArrayTerm);
+begin
   t.info.isString := true;
   t.info.isDyn := false;
   t.info.isStatic := false;
   t.info.elem := characters(255);
+  t.info.capacity := 2147483647;
+  t.info.lo := 0;
+  t.info.hi := -1;
   t.info.innerCount := 0;
+  t.term := '';
+  t.len := '';
+  t.decl := nil;
   t.index := -1;
   t.pathCount := 0;
   t.isShared := false;
-  if (inner^.kind = nkStringLit) and (inner^.strWide = 0) then
+  t.isKnown := false;
+  listInit(t.chars);
+end;
+
+procedure literalText(text: PName; var t: TArrayTerm);
+var
+  i, n: longint;
+  c: string;
+begin
+  n := text^.len;
+  t.info.capacity := n;
+  t.term := declare('literal', sortIntArray);
+  for i := 0 to n - 1 do
   begin
-    n := inner^.strValue^.len;
-    t.info.capacity := n;
-    t.term := declare('literal', sortIntArray);
-    for i := 0 to n - 1 do
-      t.term := '(store ' + t.term + ' ' + intToStr(i + 1) + ' ' +
-                intToStr(ord(inner^.strValue^.chars^[i])) + ')';
-    t.len := intToStr(n);
-  end
-  else if (e^.typ <> nil) and (e^.typ^.kind = tyChar) then
+    c := intToStr(ord(text^.chars^[i]));
+    listAdd(t.chars, newStr(c));
+    t.term := '(store ' + t.term + ' ' + intToStr(i + 1) + ' ' + c + ')';
+  end;
+  t.isKnown := true;
+  t.len := intToStr(n);
+end;
+
+function charAt(const t: TArrayTerm; i: longint): string;
+begin
+  charAt := PStr(listGet(t.chars, i))^.text;
+end;
+
+{ A new string of len characters; false (reported) in a forall, where it
+  depends on what that ranges over. }
+function newText(const len: string; capacity: int64; var t: TArrayTerm;
+                 loc: TLoc): boolean;
+begin
+  newText := false;
+  if quantified.count > 0 then
   begin
-    c := expr(e);
-    if failed then
+    unsupported('a string made in a ''forall''', loc);
+    exit;
+  end;
+  emptyTerm(t);
+  t.info.capacity := capacity;
+  t.term := declare('text', sortIntArray);
+  t.len := named('text.len', len);
+  newText := true;
+end;
+
+{ dest[at..] is count characters of source, from start on (all from 1). }
+procedure copyChars(const dest: TArrayTerm; const at: string;
+                    const source: TArrayTerm; const start, count: string);
+var
+  few, i: int64;
+  place, sel: string;
+begin
+  if constantTerm(count, few) then
+    if few <= fewChars then
+    begin
+      for i := 0 to few - 1 do
+        assume(app('=', app('select', dest.term, folded(app('+', at, num(i)))),
+                   app('select', source.term,
+                       folded(app('+', start, num(i))))));
       exit;
-    t.info.capacity := 1;
-    t.term := '(store ' + declare('literal', sortIntArray) + ' 1 ' + c + ')';
-    t.len := '1';
+    end;
+  if at = start then
+    place := 'pas_i'
+  else
+    place := app('+', app('-', 'pas_i', at), start);
+  sel := app('select', dest.term, 'pas_i');
+  assumeExact('(forall ((pas_i Int)) (! (=> ' +
+              app('and', app('<=', at, 'pas_i'),
+                  app('<', 'pas_i', app('+', at, count))) + ' ' +
+              app('=', sel, app('select', source.term, place)) +
+              ') :pattern (' + sel + ')))');
+end;
+
+{ A string of more characters than a LongInt counts stops the program, as when
+  there is no memory for it (S5). }
+procedure mustFit(const len: string);
+var
+  n: int64;
+begin
+  if not inClause and not constantTerm(len, n) then
+    assume(implies(path, app('<=', len, '2147483647')));
+end;
+
+{ a + b; short: cut to 255 characters. }
+function joined(const a, b: TArrayTerm; short: boolean; var t: TArrayTerm;
+                loc: TLoc): boolean;
+var
+  len, whole: string;
+  most, capacity: int64;
+  i: longint;
+begin
+  joined := false;
+  if a.isKnown and (a.chars.count = 0) then
+  begin
+    t := b;
+    exit(true);
+  end;
+  len := folded(app('+', a.len, b.len));
+  most := 2147483647;
+  if short then
+    most := 255;
+  capacity := a.info.capacity + b.info.capacity;
+  whole := len;
+  if capacity > most then
+  begin
+    capacity := most;
+    if short then
+      whole := '(ite (<= ' + len + ' 255) ' + len + ' 255)';
+  end;
+  if b.isKnown and (b.chars.count <= fewChars) then { (after what a has) }
+  begin
+    t := a;
+    t.decl := nil;
+    t.index := -1;
+    listInit(t.chars);
+    if a.isKnown then
+      for i := 0 to a.chars.count - 1 do
+        listAdd(t.chars, listGet(a.chars, i));
+    for i := 0 to b.chars.count - 1 do
+    begin
+      t.term := '(store ' + t.term + ' ' +
+                folded(app('+', a.len, intToStr(i + 1))) + ' ' +
+                charAt(b, i) + ')';
+      if a.isKnown then
+        listAdd(t.chars, listGet(b.chars, i));
+    end;
+    t.info.capacity := capacity;
+    t.len := named('text.len', whole);
   end
-  else if not arrayTerm(e, t) then
+  else
+  begin
+    if not newText(whole, capacity, t, loc) then
+      exit;
+    copyChars(t, '1', a, '1', a.len);
+    copyChars(t, folded(app('+', a.len, '1')), b, '1', b.len);
+  end;
+  if not short then
+    mustFit(t.len);
+  joined := true;
+end;
+
+{ e, an integer, as the LongInt that a string routine takes (S2). }
+function longInt_(e: PNode): string;
+var
+  from: TValues;
+  v: string;
+begin
+  longInt_ := '0';
+  from := valuesOf(e^.typ);
+  if from.sort <> sortInt then
+  begin
+    unsupported('this argument', e^.b);
+    exit;
+  end;
+  v := expr(e);
+  if failed then
+    exit;
+  if exceeds(from, integerValues(32, true)) then
+    longInt_ := wrap(folded(v), integerValues(32, true))
+  else
+    longInt_ := folded(v);
+end;
+
+{ How many characters there are from index on (from 1) in a string of len, of
+  the count asked for; 0 if index is after the end. }
+function available(const len, index, count: string): string;
+var
+  rest: string;
+begin
+  rest := folded(app('+', app('-', len, index), '1'));
+  available := '(ite (or (<= ' + count + ' 0) (> ' + index + ' ' + len +
+               ')) 0 (ite (<= ' + count + ' ' + rest + ') ' + count + ' ' +
+               rest + '))';
+end;
+
+{ Copy(s, i, n) (S2) }
+function copied(const args: TPtrList; var t: TArrayTerm; loc: TLoc): boolean;
+var
+  s: TArrayTerm;
+  i, n: string;
+  from: int64;
+begin
+  copied := false;
+  if not stringValue(PNode(listGet(args, 0)), anyLength, s) then
+    exit;
+  i := longInt_(PNode(listGet(args, 1)));
+  n := longInt_(PNode(listGet(args, 2)));
+  if failed then
+    exit;
+  if constantTerm(i, from) then
+  begin
+    if from < 1 then
+      i := '1';
+  end
+  else
+    i := named('text.at', '(ite (< ' + i + ' 1) 1 ' + i + ')');
+  n := named('text.count', n);
+  if not newText(available(s.len, i, n), s.info.capacity, t, loc) then
+    exit;
+  if i = '1' then { (the same characters, fewer of them) }
+    t.term := s.term
+  else
+    copyChars(t, '1', s, i, t.len);
+  copied := true;
+end;
+
+{ Is t the type of a string, or e a string? }
+function isTextType(t: PType): boolean;
+var
+  info: TArrayInfo;
+begin
+  isTextType := false;
+  if arrayOf(t, info) then
+    isTextType := info.isString;
+end;
+
+function isText(e: PNode): boolean;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  isText := isTextType(e^.typ);
+end;
+
+function stringTerm(e: PNode; var t: TArrayTerm): boolean;
+var
+  inner, name, node: PNode;
+  text: boolean;
+  c, unused: string;
+  a, b: TArrayTerm;
+  d: PDecl;
+  none: TPtrList;
+  k: longint;
+begin
+  stringTerm := false;
+  inner := e;
+  while inner^.kind = nkParen do
+    inner := inner^.inner;
+  emptyTerm(t);
+  if ((inner^.convOp <> nil) and not inner^.convSuspended) or
+     (inner^.lowCode <> nil) then
+  begin
+    unsupported('a user-defined conversion', e^.b);
+    exit;
+  end;
+  if inner^.kind = nkStringLit then
+    if inner^.strWide = 0 then
+    begin
+      literalText(inner^.strValue, t);
+      exit(true);
+    end;
+  text := isTextType(inner^.typ);
+  name := nil;
+  if inner^.kind = nkBinary then
+    name := inner^.binConstRef
+  else if inner^.kind = nkNameRef then
+    name := inner;
+  d := nil;
+  if name <> nil then
+    d := name^.refDecl;
+  if d <> nil then
+    if d^.kind = dkConst then
+      if (d^.constValue.kind = ckString) and
+         (text or (valuesOf(inner^.typ).sort = 0)) then
+      begin
+        literalText(d^.constValue.strVal, t);
+        exit(true);
+      end;
+  if e^.typ <> nil then
+    if e^.typ^.kind = tyChar then
+    begin
+      c := expr(e);
+      if failed then
+        exit;
+      t.info.capacity := 1;
+      t.term := '(store ' + declare('literal', sortIntArray) + ' 1 ' + c + ')';
+      t.len := '1';
+      t.isKnown := true;
+      listAdd(t.chars, newStr(c));
+      exit(true);
+    end;
+  if text and (inner^.kind = nkBinary) then
+    if (inner^.bop = boAdd) and (inner^.opDecl = nil) and
+       (inner^.binConstRef = nil) then
+    begin
+      if not stringValue(inner^.lhs, anyLength, a) then
+        exit;
+      if not stringValue(inner^.rhs, anyLength, b) then
+        exit;
+      exit(joined(a, b, inner^.typ^.kind <> tyAnsiString, t, inner^.opLoc));
+    end;
+  if inner^.kind = nkCall then
+    d := inner^.callDecl;
+  if text and (d <> nil) and (inner^.kind <> nkBinary) then
+  begin
+    if d^.kind = dkRoutine then
+    begin
+      if inner^.kind = nkCall then
+      begin
+        if inner^.callWith = nil then
+        begin
+          unused := invoke(d, inner^.args, inner^.b, @t);
+          exit(not failed);
+        end;
+      end
+      else if name^.refWith = nil then
+      begin
+        listInit(none);
+        unused := invoke(d, none, inner^.b, @t);
+        exit(not failed);
+      end;
+    end;
+    if (d^.kind = dkBuiltin) and (inner^.kind = nkCall) then
+    begin
+      if d^.builtin = bkCopy then
+        exit(copied(inner^.args, t, inner^.b));
+      if d^.builtin = bkConcat then
+      begin
+        for k := 0 to inner^.args.count - 1 do
+        begin
+          a := t;
+          node := PNode(listGet(inner^.args, k));
+          if not stringValue(node, anyLength, b) then
+            exit;
+          if k = 0 then
+            t := b
+          else if not joined(a, b, inner^.typ^.kind <> tyAnsiString, t,
+                             inner^.b) then
+            exit;
+        end;
+        exit(true);
+      end;
+    end;
+  end;
+  stringTerm := arrayTerm(e, t);
+end;
+
+{ e as a string of at most capacity characters: a variable, a literal, a
+  character, or what an operation or a function makes. }
+function stringValue(e: PNode; capacity: int64; var t: TArrayTerm): boolean;
+begin
+  stringValue := false;
+  if failed then
+    exit;
+  if not stringTerm(e, t) then
     exit;
   if not t.info.isString then
   begin
@@ -2055,6 +2443,359 @@ begin
     exit;
   end;
   stringValue := true;
+end;
+
+{ A comparison of strings (S1). }
+function compareText(e: PNode): string;
+var
+  a, b: TArrayTerm;
+  op: TBinaryOp;
+  same, k, exact, c, n, next, na, nb, endA, endB, x: string;
+  i: longint;
+
+  { b is known: that a is it }
+  procedure sameAs(const other, text: TArrayTerm);
+  begin
+    same := app('=', other.len, intToStr(text.chars.count));
+    if text.chars.count > 0 then
+    begin
+      same := '(and ' + same;
+      for i := 0 to text.chars.count - 1 do
+      begin
+        c := app('select', other.term, intToStr(i + 1));
+        if other.isKnown and (i < other.chars.count) then
+          c := charAt(other, i);
+        same := same + ' ' + app('=', c, charAt(text, i));
+      end;
+      same := same + ')';
+    end;
+  end;
+
+begin
+  compareText := '0';
+  if not stringValue(e^.lhs, anyLength, a) then
+    exit;
+  if not stringValue(e^.rhs, anyLength, b) then
+    exit;
+  op := e^.bop;
+  if op in [boEq, boNe] then
+  begin
+    if a.isKnown then
+      sameAs(b, a)
+    else if b.isKnown then
+      sameAs(a, b)
+    else
+    begin
+      k := nextName('pas_i');
+      exact := app('and', app('=', a.len, b.len),
+                   '(forall ((' + k + ' Int)) (=> ' +
+                   app('and', app('<=', '1', k), app('<=', k, a.len)) + ' ' +
+                   app('=', app('select', a.term, k),
+                       app('select', b.term, k)) + '))');
+      if quantified.count > 0 then
+        same := exact
+      else
+      begin
+        same := declare('same', sortBool);
+        assume(app('=>', same, app('=', a.len, b.len)));
+        assume(app('=>', app('and', app('=', a.len, '0'),
+                             app('=', b.len, '0')), same));
+        assumeExact(app('=', same, exact));
+      end;
+    end;
+    if op = boEq then
+      exit(same);
+    exit(app1('not', same));
+  end;
+  if quantified.count > 0 then
+  begin
+    unsupported('''' + opSpelling(op) + ''' of strings in a ''forall''',
+                e^.opLoc);
+    exit;
+  end;
+  { how many characters they start with alike; the next one decides }
+  n := declare('alike', sortInt);
+  next := app('+', n, '1');
+  na := app('select', a.term, next);
+  nb := app('select', b.term, next);
+  endA := app('=', n, a.len);
+  endB := app('=', n, b.len);
+  assume(app('and', app('<=', '0', n),
+             app('and', app('<=', n, a.len), app('<=', n, b.len))));
+  assume('(or ' + endA + ' ' + endB + ' ' + app1('not', app('=', na, nb)) +
+         ')');
+  assume(app('or', endA, within(na, characters(255))));
+  assume(app('or', endB, within(nb, characters(255))));
+  assumeExact('(forall ((pas_i Int)) (=> ' +
+              app('and', app('<=', '1', 'pas_i'), app('<=', 'pas_i', n)) + ' ' +
+              app('=', app('select', a.term, 'pas_i'),
+                  app('select', b.term, 'pas_i')) + '))');
+  if op in [boGt, boLe] then
+  begin
+    x := endA;
+    endA := endB;
+    endB := x;
+    x := na;
+    na := nb;
+    nb := x;
+  end;
+  { (the first ends and the second does not, or its next character is less) }
+  x := app('and', app1('not', endB), app('or', endA, app('<', na, nb)));
+  if op in [boLt, boGt] then
+    compareText := x
+  else
+    compareText := app1('not', x);
+end;
+
+{ Pos(a, b) (S2) }
+function position(e: PNode): string;
+var
+  sub, s: TArrayTerm;
+  p, last, found: string;
+  few: boolean;
+
+  { that sub is at place in s }
+  function there(const place: string): string;
+  var
+    i: longint;
+    all, at: string;
+  begin
+    if not few then
+      exit('(forall ((pas_j Int)) (=> (and (<= 1 pas_j) (<= pas_j ' + sub.len +
+           ')) ' + app('=', app('select', s.term,
+                                app('-', app('+', place, 'pas_j'), '1')),
+                       app('select', sub.term, 'pas_j')) + '))');
+    all := '';
+    if sub.chars.count > 1 then
+      all := '(and';
+    for i := 0 to sub.chars.count - 1 do
+    begin
+      if sub.chars.count > 1 then
+        all := all + ' ';
+      at := place;
+      if i > 0 then
+        at := app('+', place, intToStr(i));
+      all := all + app('=', app('select', s.term, at), charAt(sub, i));
+    end;
+    if sub.chars.count > 1 then
+      all := all + ')';
+    there := all;
+  end;
+
+begin
+  position := '0';
+  if not stringValue(PNode(listGet(e^.args, 0)), anyLength, sub) then
+    exit;
+  if not stringValue(PNode(listGet(e^.args, 1)), anyLength, s) then
+    exit;
+  if sub.isKnown and (sub.chars.count = 0) then
+    exit;
+  if quantified.count > 0 then
+  begin
+    unsupported('''Pos'' in a ''forall''', e^.b);
+    exit;
+  end;
+  p := declare('pos', sortInt);
+  { the last place where it can be }
+  last := named('pos.last', folded(app('-', app('+', s.len, '1'), sub.len)));
+  assume(app('or', app('=', p, '0'),
+             app('and', app('<=', '1', sub.len),
+                 app('and', app('<=', '1', p), app('<=', p, last)))));
+  few := sub.isKnown and (sub.chars.count <= fewChars);
+  found := app('=>', app1('not', app('=', p, '0')), there(p));
+  if few then
+    assume(found)
+  else
+    assumeExact(found);
+  assumeExact('(forall ((pas_i Int)) (=> (and (<= 1 ' + sub.len +
+              ') (<= 1 pas_i) (<= pas_i ' + last + ') (or (= ' + p +
+              ' 0) (< pas_i ' + p + '))) ' + app1('not', there('pas_i')) +
+              '))');
+  position := p;
+end;
+
+{ x in [a, b..c], of constants: those that are not 0..255 are not in it. }
+function inSet(e: PNode): string;
+var
+  v: TValues;
+  x, any, first, last: string;
+  i, count: longint;
+  lo, hi: int64;
+  el: PSetElement;
+  ok: boolean;
+begin
+  inSet := '0';
+  v := valuesOf(e^.lhs^.typ);
+  if e^.rhs^.kind <> nkSetCtor then
+  begin
+    unsupported('''in'' of a set that is not written there', e^.opLoc);
+    exit;
+  end;
+  if v.sort <> sortInt then
+  begin
+    unsupported('''in'' of this type', e^.opLoc);
+    exit;
+  end;
+  x := expr(e^.lhs);
+  any := '';
+  count := 0;
+  for i := 0 to e^.rhs^.setElems.count - 1 do
+  begin
+    el := PSetElement(listGet(e^.rhs^.setElems, i));
+    first := folded(expr(el^.lo));
+    last := first;
+    if el^.hi <> nil then
+      last := folded(expr(el^.hi));
+    if failed then
+      exit;
+    ok := constantTerm(first, lo);
+    if ok then
+      ok := constantTerm(last, hi);
+    if not ok then
+    begin
+      unsupported('''in'' of a set with an element that is not a constant',
+                  el^.lo^.b);
+      exit;
+    end;
+    if lo < 0 then
+      lo := 0;
+    if hi > 255 then
+      hi := 255;
+    if lo > hi then
+      continue;
+    if lo = hi then
+      any := any + ' ' + app('=', 'pas_x', num(lo))
+    else
+      any := any + ' ' + app('and', app('<=', num(lo), 'pas_x'),
+                             app('<=', 'pas_x', num(hi)));
+    count := count + 1;
+  end;
+  if failed then
+    exit;
+  if count = 0 then
+    exit('false');
+  if count > 1 then
+    any := ' (or' + any + ')';
+  inSet := '(let ((pas_x ' + x + '))' + any + ')';
+end;
+
+{ The string variable dest gets source. }
+procedure setText(const dest, source: TArrayTerm; loc: TLoc);
+begin
+  if (dest.index < 0) or (dest.pathCount > 0) then
+  begin
+    unsupported('assigning to this', loc);
+    exit;
+  end;
+  mayModify(varAt(dest.index)^.decl, loc);
+  assign(dest.index, source.term);
+  assign(varAt(dest.index)^.lengthVar, source.len);
+end;
+
+{ SetLength(s, n), Delete(s, i, n) and Insert(a, s, i) (S2, S5) }
+procedure editText(s: PNode; kind: TBuiltinKind);
+var
+  target_: PNode;
+  at: TLoc;
+  source, old, new_: TArrayTerm;
+  i, n, c, len, kept, same, last: string;
+  capacity, known: int64;
+  fits_: boolean;
+
+  procedure characters_(const count, value: string);
+  var
+    sel: string;
+  begin
+    sel := app('select', new_.term, 'pas_i');
+    assumeExact('(forall ((pas_i Int)) (! (=> (and (<= 1 pas_i) (<= pas_i ' +
+                count + ')) (= ' + sel + ' ' + value + ')) :pattern (' + sel +
+                ')))');
+  end;
+
+begin
+  at := s^.b;
+  if kind = bkInsert then
+    target_ := PNode(listGet(s^.args, 1))
+  else
+    target_ := PNode(listGet(s^.args, 0));
+  if not isText(target_) or ((kind = bkSetLength) and (s^.args.count <> 2)) then
+  begin
+    unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type', at);
+    exit;
+  end;
+  if kind = bkInsert then
+  begin
+    if not stringValue(PNode(listGet(s^.args, 0)), anyLength, source) then
+      exit;
+    i := longInt_(PNode(listGet(s^.args, 2)));
+  end
+  else
+    i := longInt_(PNode(listGet(s^.args, 1)));
+  n := '';
+  if kind = bkDelete then
+    n := longInt_(PNode(listGet(s^.args, 2)));
+  if failed then
+    exit;
+  emptyTerm(old);
+  if not arrayTerm(target_, old) then
+    exit;
+  capacity := old.info.capacity;
+  same := app('select', old.term, 'pas_i');
+  if kind = bkSetLength then
+  begin
+    fits_ := constantTerm(i, known);
+    if fits_ then
+    begin
+      if known < 0 then
+        known := 0;
+      if known > capacity then
+        known := capacity;
+      len := num(known);
+    end
+    else
+    begin
+      len := '(ite (< ' + i + ' 0) 0 ' + i + ')';
+      if capacity < 2147483647 then
+        len := '(ite (> ' + i + ' ' + num(capacity) + ') ' + num(capacity) +
+               ' ' + len + ')';
+    end;
+    if not newText(len, capacity, new_, at) then
+      exit;
+    { (the characters it adds are any) }
+    kept := named('text.kept', '(ite (<= ' + old.len + ' ' + new_.len + ') ' +
+                               old.len + ' ' + new_.len + ')');
+    characters_(kept, same);
+  end
+  else if kind = bkDelete then
+  begin
+    c := named('text.count', '(ite (< ' + i + ' 1) 0 ' +
+                             available(old.len, i, n) + ')');
+    if not newText(app('-', old.len, c), capacity, new_, at) then
+      exit;
+    characters_(new_.len, '(ite (< pas_i ' + i + ') ' + same + ' ' +
+                          app('select', old.term, app('+', 'pas_i', c)) + ')');
+  end
+  else
+  begin
+    if capacity < 2147483647 then
+    begin
+      unsupported('a string that may be cut to fit', at);
+      exit;
+    end;
+    last := folded(app('+', old.len, '1'));
+    i := named('text.at', '(ite (< ' + i + ' 1) 1 (ite (> ' + i + ' ' + last +
+                          ') ' + last + ' ' + i + '))');
+    if not newText(folded(app('+', old.len, source.len)), capacity, new_, at) then
+      exit;
+    mustFit(new_.len);
+    characters_(new_.len,
+                '(ite (< pas_i ' + i + ') ' + same + ' (ite (< pas_i ' +
+                app('+', i, source.len) + ') ' +
+                app('select', source.term,
+                    app('+', app('-', 'pas_i', i), '1')) + ' ' +
+                app('select', old.term, app('-', 'pas_i', source.len)) + '))');
+  end;
+  setText(old, new_, at);
 end;
 
 { The record variable base names, or nil. }
@@ -2625,32 +3366,6 @@ begin
   end;
 end;
 
-function opSpelling(op: TBinaryOp): string;
-begin
-  case op of
-    boAdd: opSpelling := '+';
-    boSub: opSpelling := '-';
-    boOr: opSpelling := 'or';
-    boXor: opSpelling := 'xor';
-    boMul: opSpelling := '*';
-    boRealDiv: opSpelling := '/';
-    boIntDiv: opSpelling := 'div';
-    boMod: opSpelling := 'mod';
-    boAnd: opSpelling := 'and';
-    boShl: opSpelling := 'shl';
-    boShr: opSpelling := 'shr';
-    boEq: opSpelling := '=';
-    boNe: opSpelling := '<>';
-    boLt: opSpelling := '<';
-    boLe: opSpelling := '<=';
-    boGt: opSpelling := '>';
-    boGe: opSpelling := '>=';
-    boIn: opSpelling := 'in';
-    boAs: opSpelling := 'as';
-    boIs: opSpelling := 'is';
-  end;
-end;
-
 function isEmptyText(e: PNode): boolean;
 begin
   isEmptyText := false;
@@ -2729,6 +3444,8 @@ begin
   op := e^.bop;
   if nilTest(e, l) then
     exit(l);
+  if op = boIn then
+    exit(inSet(e));
   { s = '' and s <> '': of the length }
   if op in [boEq, boNe] then
   begin
@@ -2741,7 +3458,7 @@ begin
       if arrayOf(other^.typ, info) then
         if info.isString then
         begin
-          if not arrayTerm(other, whole) then
+          if not stringValue(other, anyLength, whole) then
             exit;
           l := app('=', whole.len, '0');
           if op = boEq then
@@ -2749,6 +3466,9 @@ begin
           exit(app1('not', l));
         end;
   end;
+  if op in [boEq, boNe, boLt, boLe, boGt, boGe] then
+    if isText(e^.lhs) or isText(e^.rhs) then
+      exit(compareText(e));
   lv := valuesOf(e^.lhs^.typ);
   rv := valuesOf(e^.rhs^.typ);
   if (lv.sort = 0) or (rv.sort = 0) then
@@ -3038,7 +3758,7 @@ end;
 { A call in a contract: of a function whose body is one expression, which
   stands there as if it were written out. }
 function expand(f: PDecl; const name: string; const args: TPtrList;
-                loc: TLoc): string;
+                loc: TLoc; text: PArrayTerm): string;
 var
   value, st, a: PNode;
   target_, pv: TValues;
@@ -3046,10 +3766,10 @@ var
   p, d, fd: PDecl;
   terms, lengths, fieldTerms: TPtrList;
   rec: PRecordVars;
-  pa: TArrayInfo;
+  pa, whole: TArrayInfo;
   arg: TArrayTerm;
   v, term: string;
-  ok: boolean;
+  ok, isWhole: boolean;
 
   procedure no;
   begin
@@ -3097,7 +3817,11 @@ begin
   if ok then
     ok := value <> nil;
   target_ := valuesOf(f^.resultType);
-  if not ok or (target_.sort = 0) then
+  isWhole := false;
+  if (target_.sort = 0) and (text <> nil) then
+    if arrayOf(f^.resultType, whole) then
+      isWhole := whole.isString;
+  if not ok or ((target_.sort = 0) and not isWhole) then
   begin
     no;
     exit;
@@ -3196,8 +3920,12 @@ begin
   swap(boundLength, lengths);
   swap(boundField, fieldTerms);
   listAdd(expanding, f);
-  v := expr(value);
-  if not failed then
+  v := '';
+  if isWhole then
+    ok := stringValue(value, whole.capacity, text^)
+  else
+    v := expr(value);
+  if not failed and not isWhole then
     v := convert(v, valuesOf(value^.typ), target_, value^.b);
   expanding.count := expanding.count - 1;
   swap(bound, terms);
@@ -3209,7 +3937,8 @@ end;
 { A call, replaced by the callee's contract: its requires must hold, what it
   may change gets some value, and its ensures hold. Its result, if it is a
   function. }
-function invoke(written: PDecl; const args: TPtrList; loc: TLoc): string;
+function invoke(written: PDecl; const args: TPtrList; loc: TLoc;
+                text: PArrayTerm): string;
 var
   f, p, d, fd: PDecl;
   name, v, goal, result_name: string;
@@ -3220,7 +3949,7 @@ var
     byConst, byVar, indices: TPtrList;
   pa: TArrayInfo;
   arg: TArrayTerm;
-  isArray, ok: boolean;
+  isArray, ok, isWhole: boolean;
   rec: PRecordVars;
   va: PVarArg;
   c: PContract;
@@ -3232,7 +3961,7 @@ begin
     f := written^.canonical;
   name := nameStr(written^.ident.spelling);
   if inClause then
-    exit(expand(f, name, args, loc));
+    exit(expand(f, name, args, loc, text));
   if (f^.ownerClass <> nil) or identValid(f^.methodClassName) or
      (f^.asyncType <> nil) or (f^.iterType <> nil) or f^.isVarArgs or
      (args.count <> f^.params.count) or (args.count > 255) then
@@ -3461,14 +4190,35 @@ begin
   if f^.isFunction then
   begin
     pv := valuesOf(f^.resultType);
+    isWhole := false;
     if pv.sort = 0 then
+      if arrayOf(f^.resultType, pa) then
+        isWhole := pa.isString;
+    if (pv.sort = 0) and not isWhole then
     begin
       unsupported('the result of ''' + name + '''', loc);
       exit;
     end;
-    result_name := declare(nameStr(f^.ident.name), pv.sort);
+    if isWhole then
+      result_name := declare(nameStr(f^.ident.name), arraySort(pa))
+    else
+      result_name := declare(nameStr(f^.ident.name), pv.sort);
     if pv.sort = sortInt then
       assume(within(result_name, pv));
+    if isWhole then
+    begin
+      v := declare(nameStr(f^.ident.name) + '.len', sortInt);
+      assume(app('and', app('<=', '0', v), app('<=', v, num(pa.capacity))));
+      if f^.resultVar <> nil then
+        bind(lengths, f^.resultVar, v);
+      if text <> nil then
+      begin
+        emptyTerm(text^);
+        text^.info := pa;
+        text^.term := result_name;
+        text^.len := v;
+      end;
+    end;
     if f^.resultVar <> nil then
       bind(values, f^.resultVar, result_name);
   end;
@@ -3523,7 +4273,7 @@ begin
   d := e^.callDecl;
   name := nameStr(e^.callee.spelling);
   if (d <> nil) and (d^.kind = dkRoutine) and (e^.callWith = nil) then
-    exit(invoke(d, e^.args, e^.b));
+    exit(invoke(d, e^.args, e^.b, nil));
   if (d <> nil) and (d^.kind = dkBuiltin) then
   begin
     if d^.builtin = bkForAll then
@@ -3545,9 +4295,18 @@ begin
       unsupported('''SizeOf'' of this', e^.b);
       exit;
     end;
+    if d^.builtin = bkPos then
+      exit(position(e));
     if (e^.args.count = 1) and (d^.builtin in [bkLength, bkLow, bkHigh]) then
     begin
       arg := PNode(listGet(e^.args, 0));
+      if (d^.builtin = bkLength) and (arg^.typ <> nil) then
+        if arg^.typ^.kind in [tyChar, tyStringLit] then
+        begin
+          if stringValue(arg, anyLength, whole) then
+            exit(whole.len);
+          exit;
+        end;
       bounded := arrayOf(arg^.typ, info);
       if bounded and info.isString then
         bounded := d^.builtin = bkLength;
@@ -3564,7 +4323,12 @@ begin
         end;
         if d^.builtin = bkLow then
           exit('0');
-        if not arrayTerm(arg, whole) then
+        if info.isString then
+        begin
+          if not stringValue(arg, anyLength, whole) then
+            exit;
+        end
+        else if not arrayTerm(arg, whole) then
           exit;
         if d^.builtin = bkLength then
           exit(whole.len);
@@ -3634,6 +4398,10 @@ begin
         check(within(v, range(0, 255)), '''chr'' argument out of range', at);
         exit(v);
       end;
+    bkUpCase:
+      if (a.sort = sortInt) and (getBase(e^.typ)^.kind = tyChar) then
+        exit('(let ((pas_x ' + v + ')) (ite (and (<= 97 pas_x) (<= pas_x 122)) ' +
+             '(- pas_x 32) pas_x))');
     bkOdd: exit(app('=', app('mod', v, '2'), '1'));
     bkSqrt:
       if (t.sort = sortFP64) and ((a.sort = sortFP64) or (a.sort = sortInt)) then
@@ -3726,7 +4494,7 @@ begin
            (valuesOf(e^.typ).sort <> 0) then
         begin
           listInit(none);
-          exit(invoke(d, none, e^.b));
+          exit(invoke(d, none, e^.b, nil));
         end;
         if (d <> nil) and (d^.kind = dkVar) and (e^.refWith = nil) then
         begin
@@ -4155,6 +4923,7 @@ var
   up: boolean;
   dest: TValues;
   bad: boolean;
+  whole, source: TArrayTerm;
 begin
   if s^.asmBlock <> nil then
   begin
@@ -4165,7 +4934,7 @@ begin
   name := nameStr(s^.callee.spelling);
   if (d <> nil) and (d^.kind = dkRoutine) and (s^.callWith = nil) then
   begin
-    invoke(d, s^.args, s^.b);
+    invoke(d, s^.args, s^.b, nil);
     exit;
   end;
   if (d = nil) or (d^.kind <> dkBuiltin) then
@@ -4202,6 +4971,18 @@ begin
           i := -1;
           if cur^.resultVar <> nil then
             i := variable(cur^.resultVar, at);
+          if i >= 0 then
+            if varAt(i)^.isArray and varAt(i)^.info.isString then
+            begin
+              if not stringValue(arg, varAt(i)^.info.capacity, source) then
+                exit;
+              emptyTerm(whole);
+              whole.index := i;
+              setText(whole, source, at);
+              ensures(at);
+              path := 'false';
+              exit;
+            end;
           bad := i < 0;
           if not bad then
             bad := varAt(i)^.isArray;
@@ -4218,6 +4999,7 @@ begin
         ensures(at);
         path := 'false';
       end;
+    bkSetLength, bkDelete, bkInsert: editText(s, d^.builtin);
     bkHalt: { (the program ends: nothing to ensure) }
       begin
         for k := 0 to s^.args.count - 1 do

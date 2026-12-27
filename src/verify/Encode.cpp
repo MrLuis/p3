@@ -533,6 +533,9 @@ struct ArrayTerm {
   /// Of a row of an array of arrays: where it is in the variable.
   std::vector<std::string> Path;
   bool Shared = false; ///< it is, or is in, a dynamic array
+  /// Of a string whose characters are written in the program (Known): them.
+  bool Known = false;
+  std::vector<std::string> Chars;
 };
 
 /// Array with Value at Path[From..] of it.
@@ -1028,10 +1031,12 @@ private:
   void loop(Stmt *S);
   void forLoop(ForStmt *S);
 
+  /// (Text: where a string is wanted, what the result is.)
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
-                     SourceLocation L);
+                     SourceLocation L, ArrayTerm *Text = nullptr);
   std::string expand(RoutineDecl *F, const std::string &Name,
-                     llvm::ArrayRef<Expr *> Args, SourceLocation L);
+                     llvm::ArrayRef<Expr *> Args, SourceLocation L,
+                     ArrayTerm *Text);
   void calls(const RoutineDecl *F) {
     if (!llvm::is_contained(R.Callees, F))
       R.Callees.push_back(F);
@@ -1079,9 +1084,45 @@ private:
   std::string select(IndexExpr *E);
   std::string forAll(CallExpr *E);
   void assignArray(AssignStmt *A);
-  /// E as a string of at most Capacity characters: a variable, a literal or
-  /// a character.
+  /// E as a string of at most Capacity characters: a variable, a literal, a
+  /// character, or what an operation or a function makes.
   bool stringValue(Expr *E, int64_t Capacity, ArrayTerm &T);
+  bool stringTerm(Expr *E, ArrayTerm &T);
+  void literalText(llvm::StringRef Text, ArrayTerm &T);
+  static constexpr int64_t AnyLength = INT64_MAX;
+  static constexpr size_t FewChars = 16; ///< told one by one
+  /// Term is true, but hard to reason about (it ranges over characters): the
+  /// solver is first asked without it.
+  void assumeExact(const std::string &Term) {
+    R.Commands.push_back({Command::Exact, Term, ""});
+  }
+  /// A name for the Integer Term, which is used more than once.
+  std::string named(const std::string &Base, const std::string &Term) {
+    if (!Quantified.empty() || Term.find(' ') == std::string::npos)
+      return Term;
+    std::string C = declare(Base, "Int");
+    assume(app("=", C, Term));
+    return C;
+  }
+  /// A new string of Length characters; false (reported) in a `forall`, where
+  /// it depends on what that ranges over.
+  bool newText(const std::string &Length, int64_t Capacity, ArrayTerm &T,
+               SourceLocation L);
+  void copyChars(const ArrayTerm &To, const std::string &At,
+                 const ArrayTerm &From, const std::string &Start,
+                 const std::string &Count);
+  void mustFit(const std::string &Length);
+  bool joined(const ArrayTerm &A, const ArrayTerm &B, bool Short, ArrayTerm &T,
+              SourceLocation L);
+  bool copied(llvm::ArrayRef<Expr *> Args, ArrayTerm &T, SourceLocation L);
+  /// E, an integer, as the LongInt that a string routine takes (S2).
+  std::string longInt(Expr *E);
+  bool isText(Expr *E);
+  std::string compareText(BinaryExpr *E);
+  std::string position(CallExpr *E);
+  std::string inSet(BinaryExpr *E);
+  void setText(const ArrayTerm &To, const ArrayTerm &From, SourceLocation L);
+  void editText(ProcCallStmt *S, BuiltinKind Kind);
   /// Whether Base names a record variable, and that variable.
   VarDecl *recordName(Expr *Base);
   VarDecl *objectName(Expr *Base);
@@ -1288,7 +1329,10 @@ std::string Encoder::select(IndexExpr *E) {
     return "0";
   }
   ArrayTerm T;
-  if (!array(E->getBase(), T))
+  Type *Base = E->getBase()->getType(); // (null in a generic routine)
+  if (isText(E->getBase()) || (Base && Base->isStringLiteral())
+          ? !stringValue(E->getBase(), AnyLength, T)
+          : !array(E->getBase(), T))
     return "0";
   std::string K = element(T, E->getIndex(), E->getIndex()->getBeginLoc());
   if (failed())
@@ -1298,8 +1342,10 @@ std::string Encoder::select(IndexExpr *E) {
     return "0";
   }
   std::string Sel = app("select", T.Term, K);
-  // An element holds a value of its type (a local array's may not yet).
-  bool Local = T.D->getOwner() == Cur && !T.D->isParam();
+  // An element holds a value of its type (a local array's may not yet; what is
+  // in a string is a byte).
+  bool Local =
+      T.D && T.D->getOwner() == Cur && !T.D->isParam() && !T.A.String;
   if (T.A.Elem.Sort == "Int" && (T.A.Elem.Bits || !Local) && Path != "false") {
     if (Quantified.empty())
       assume(implies(Path, within(Sel, T.A.Elem)));
@@ -1371,31 +1417,226 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
   assign(I, put(current(I), T.Path, 0, Value));
 }
 
-bool Encoder::stringValue(Expr *E, int64_t Capacity, ArrayTerm &T) {
+void Encoder::literalText(llvm::StringRef Text, ArrayTerm &T) {
+  T.A.Capacity = static_cast<int64_t>(Text.size());
+  T.Term = declare("literal", T.A.sort());
+  for (size_t I = 0; I < Text.size(); ++I) {
+    T.Chars.push_back(unum(static_cast<unsigned char>(Text[I])));
+    T.Term =
+        "(store " + T.Term + " " + unum(I + 1) + " " + T.Chars.back() + ")";
+  }
+  T.Known = true;
+  T.Length = unum(Text.size());
+}
+
+bool Encoder::newText(const std::string &Length, int64_t Capacity,
+                      ArrayTerm &T, SourceLocation L) {
+  if (!Quantified.empty()) {
+    unsupported("a string made in a 'forall'", L);
+    return false;
+  }
+  T = ArrayTerm();
+  T.A.String = true;
+  T.A.Elem = characters(255);
+  T.A.Capacity = Capacity;
+  T.Term = declare("text", T.A.sort());
+  T.Length = named("text.len", Length);
+  return true;
+}
+
+/// To[At..] is Count characters of From, from Start on (all from 1).
+void Encoder::copyChars(const ArrayTerm &To, const std::string &At,
+                        const ArrayTerm &From, const std::string &Start,
+                        const std::string &Count) {
+  if (int64_t Few; constantTerm(Count, Few) &&
+                   Few <= static_cast<int64_t>(FewChars)) {
+    for (int64_t I = 0; I < Few; ++I)
+      assume(app("=", app("select", To.Term, folded(app("+", At, num(I)))),
+                 app("select", From.Term, folded(app("+", Start, num(I))))));
+    return;
+  }
+  std::string Place = At == Start ? "pas_i"
+                                  : app("+", app("-", "pas_i", At), Start);
+  std::string Sel = app("select", To.Term, "pas_i");
+  assumeExact("(forall ((pas_i Int)) (! (=> " +
+              app("and", app("<=", At, "pas_i"),
+                  app("<", "pas_i", app("+", At, Count))) +
+              " " + app("=", Sel, app("select", From.Term, Place)) +
+              ") :pattern (" + Sel + ")))");
+}
+
+/// A string of more characters than a LongInt counts stops the program, as
+/// when there is no memory for it (S5).
+void Encoder::mustFit(const std::string &Length) {
+  if (int64_t N; !InClause && !constantTerm(Length, N))
+    assume(implies(Path, app("<=", Length, "2147483647")));
+}
+
+/// A + B; Short: cut to 255 characters.
+bool Encoder::joined(const ArrayTerm &A, const ArrayTerm &B, bool Short,
+                     ArrayTerm &T, SourceLocation L) {
+  if (A.Known && A.Chars.empty()) {
+    T = B;
+    return true;
+  }
+  std::string Length = folded(app("+", A.Length, B.Length));
+  int64_t Most = Short ? 255 : 2147483647;
+  int64_t Capacity = std::min(Most, A.A.Capacity + B.A.Capacity);
+  bool Cut = Short && A.A.Capacity + B.A.Capacity > Most;
+  if (B.Known && B.Chars.size() <= FewChars) { // (after what A has)
+    T = A;
+    T.D = nullptr;
+    T.Index = -1;
+    T.Known = A.Known;
+    for (size_t I = 0; I < B.Chars.size(); ++I) {
+      T.Term = "(store " + T.Term + " " +
+               folded(app("+", A.Length, unum(I + 1))) + " " + B.Chars[I] + ")";
+      if (A.Known)
+        T.Chars.push_back(B.Chars[I]);
+    }
+    T.A.Capacity = Capacity;
+    T.Length = named("text.len", Cut ? "(ite (<= " + Length + " 255) " +
+                                           Length + " 255)"
+                                     : Length);
+  } else {
+    if (!newText(Cut ? "(ite (<= " + Length + " 255) " + Length + " 255)"
+                     : Length,
+                 Capacity, T, L))
+      return false;
+    copyChars(T, "1", A, "1", A.Length);
+    copyChars(T, folded(app("+", A.Length, "1")), B, "1", B.Length);
+  }
+  if (!Short)
+    mustFit(T.Length);
+  return true;
+}
+
+std::string Encoder::longInt(Expr *E) {
+  Values From = valuesOf(E->getType()), To = integerValues(32, true);
+  if (From.Sort != "Int") {
+    unsupported("this argument", E->getBeginLoc());
+    return "0";
+  }
+  std::string V = expr(E);
+  if (failed())
+    return "0";
+  return From.Min >= To.Min && From.Max <= To.Max ? folded(V)
+                                                  : wrap(folded(V), To);
+}
+
+/// How many characters there are from Index on (from 1) in a string of Length,
+/// of the Count asked for; 0 if Index is after the end.
+static std::string available(const std::string &Length,
+                             const std::string &Index,
+                             const std::string &Count) {
+  std::string Rest = folded(app("+", app("-", Length, Index), "1"));
+  return "(ite (or (<= " + Count + " 0) (> " + Index + " " + Length +
+         ")) 0 (ite (<= " + Count + " " + Rest + ") " + Count + " " + Rest +
+         "))";
+}
+
+/// Copy(s, i, n) (S2)
+bool Encoder::copied(llvm::ArrayRef<Expr *> Args, ArrayTerm &T,
+                     SourceLocation L) {
+  ArrayTerm S;
+  if (!stringValue(Args[0], AnyLength, S))
+    return false;
+  std::string I = longInt(Args[1]);
+  std::string N = longInt(Args[2]);
+  if (failed())
+    return false;
+  if (int64_t From; constantTerm(I, From))
+    I = From < 1 ? "1" : I;
+  else
+    I = named("text.at", "(ite (< " + I + " 1) 1 " + I + ")");
+  N = named("text.count", N);
+  if (!newText(available(S.Length, I, N), S.A.Capacity, T, L))
+    return false;
+  if (I == "1") // (the same characters, fewer of them)
+    T.Term = S.Term;
+  else
+    copyChars(T, "1", S, I, T.Length);
+  return true;
+}
+
+bool Encoder::stringTerm(Expr *E, ArrayTerm &T) {
   Expr *In = E;
   while (auto *P = llvm::dyn_cast<ParenExpr>(In))
     In = P->getInner();
+  T = ArrayTerm();
   T.A.String = true;
   T.A.Elem = characters(255);
-  auto *S = llvm::dyn_cast<StringLiteralExpr>(In);
-  if (S && !S->isWideCharLiteral()) {
-    llvm::StringRef Text = S->getValue();
-    T.A.Capacity = static_cast<int64_t>(Text.size());
-    T.Term = declare("literal", T.A.sort());
-    for (size_t I = 0; I < Text.size(); ++I)
-      T.Term = "(store " + T.Term + " " + unum(I + 1) + " " +
-               unum(static_cast<unsigned char>(Text[I])) + ")";
-    T.Length = unum(Text.size());
-  } else if (E->getType()->isChar()) {
+  if (In->getConversion() || In->getLoweredCode()) {
+    unsupported("a user-defined conversion", E->getBeginLoc());
+    return false;
+  }
+  if (auto *S = llvm::dyn_cast<StringLiteralExpr>(In);
+      S && !S->isWideCharLiteral()) {
+    literalText(S->getValue(), T);
+    return true;
+  }
+  ArrayInfo Info;
+  bool Text = arrayOf(In->getType(), Info) && Info.String;
+  auto *Bin = llvm::dyn_cast<BinaryExpr>(In);
+  NameRefExpr *Name = Bin ? Bin->getConstRef() : llvm::dyn_cast<NameRefExpr>(In);
+  if (auto *C = Name ? llvm::dyn_cast_or_null<ConstDecl>(Name->getDecl())
+                     : nullptr;
+      C && C->getValue().K == ConstValue::String &&
+      (Text || valuesOf(In->getType()).Sort.empty())) {
+    literalText(C->getValue().Str, T);
+    return true;
+  }
+  if (E->getType() && E->getType()->isChar()) {
     std::string C = expr(E);
     if (failed())
       return false;
     T.A.Capacity = 1;
     T.Term = "(store " + declare("literal", T.A.sort()) + " 1 " + C + ")";
     T.Length = "1";
-  } else if (!array(E, T)) {
-    return false;
+    T.Known = true;
+    T.Chars.push_back(C);
+    return true;
   }
+  if (Bin && Text && Bin->getOp() == BinaryOp::Add && !Bin->getOperator() &&
+      !Bin->getConstRef()) {
+    ArrayTerm A, B;
+    return stringValue(Bin->getLHS(), AnyLength, A) &&
+           stringValue(Bin->getRHS(), AnyLength, B) &&
+           joined(A, B, !In->getType()->isAnsiString(), T, Bin->getOpLoc());
+  }
+  auto *Call = llvm::dyn_cast<CallExpr>(In);
+  if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(
+          Call ? Call->getDecl() : Name ? Name->getDecl() : nullptr);
+      F && Text && !(Call ? Call->getWith() : Name->getWith())) {
+    invoke(F, Call ? Call->getArgs() : llvm::ArrayRef<Expr *>(),
+           In->getBeginLoc(), &T);
+    return !failed();
+  }
+  if (auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(Call ? Call->getDecl()
+                                                         : nullptr);
+      B && Text) {
+    if (B->getBuiltinKind() == BuiltinKind::Copy)
+      return copied(Call->getArgs(), T, In->getBeginLoc());
+    if (B->getBuiltinKind() == BuiltinKind::Concat) {
+      for (size_t K = 0; K < Call->getArgs().size(); ++K) {
+        ArrayTerm Next, So = T;
+        if (!stringValue(Call->getArgs()[K], AnyLength, Next))
+          return false;
+        if (K == 0)
+          T = Next;
+        else if (!joined(So, Next, !In->getType()->isAnsiString(), T,
+                         In->getBeginLoc()))
+          return false;
+      }
+      return true;
+    }
+  }
+  return array(E, T);
+}
+
+bool Encoder::stringValue(Expr *E, int64_t Capacity, ArrayTerm &T) {
+  if (failed() || !stringTerm(E, T))
+    return false;
   if (!T.A.String) {
     unsupported("this string", E->getBeginLoc());
     return false;
@@ -1405,6 +1646,265 @@ bool Encoder::stringValue(Expr *E, int64_t Capacity, ArrayTerm &T) {
     return false;
   }
   return true;
+}
+
+/// Is E a string, or what is taken as one beside a string?
+bool Encoder::isText(Expr *E) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  ArrayInfo Info;
+  return arrayOf(E->getType(), Info) && Info.String;
+}
+
+/// A comparison of strings (S1).
+std::string Encoder::compareText(BinaryExpr *E) {
+  ArrayTerm A, B;
+  if (!stringValue(E->getLHS(), AnyLength, A) ||
+      !stringValue(E->getRHS(), AnyLength, B))
+    return "0";
+  BinaryOp Op = E->getOp();
+  if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
+    std::string Same;
+    if (A.Known || B.Known) {
+      const ArrayTerm &Text = A.Known ? A : B, &Other = A.Known ? B : A;
+      Same = app("=", Other.Length, unum(Text.Chars.size()));
+      if (!Text.Chars.empty()) {
+        Same = "(and " + Same;
+        for (size_t I = 0; I < Text.Chars.size(); ++I)
+          Same += " " + app("=",
+                            Other.Known && I < Other.Chars.size()
+                                ? Other.Chars[I]
+                                : app("select", Other.Term, unum(I + 1)),
+                            Text.Chars[I]);
+        Same += ")";
+      }
+    } else {
+      std::string K = "pas_i." + std::to_string(Counters["pas_i"]++);
+      std::string Exact =
+          app("and", app("=", A.Length, B.Length),
+              "(forall ((" + K + " Int)) (=> " +
+                  app("and", app("<=", "1", K), app("<=", K, A.Length)) + " " +
+                  app("=", app("select", A.Term, K),
+                      app("select", B.Term, K)) +
+                  "))");
+      if (!Quantified.empty()) {
+        Same = Exact;
+      } else {
+        Same = declare("same", "Bool");
+        assume(app("=>", Same, app("=", A.Length, B.Length)));
+        assume(app("=>", app("and", app("=", A.Length, "0"),
+                             app("=", B.Length, "0")),
+                   Same));
+        assumeExact(app("=", Same, Exact));
+      }
+    }
+    return Op == BinaryOp::Eq ? Same : app("not", Same);
+  }
+  if (!Quantified.empty()) {
+    unsupported(std::string("'") + getOpSpelling(Op) +
+                    "' of strings in a 'forall'",
+                E->getOpLoc());
+    return "0";
+  }
+  // How many characters they start with alike; the next one decides.
+  std::string N = declare("alike", "Int");
+  std::string Next = app("+", N, "1");
+  std::string NA = app("select", A.Term, Next), NB = app("select", B.Term, Next);
+  std::string EndA = app("=", N, A.Length), EndB = app("=", N, B.Length);
+  assume(app("and", app("<=", "0", N),
+             app("and", app("<=", N, A.Length), app("<=", N, B.Length))));
+  assume("(or " + EndA + " " + EndB + " " + app("not", app("=", NA, NB)) + ")");
+  assume(app("or", EndA, within(NA, characters(255))));
+  assume(app("or", EndB, within(NB, characters(255))));
+  assumeExact("(forall ((pas_i Int)) (=> " +
+              app("and", app("<=", "1", "pas_i"), app("<=", "pas_i", N)) + " " +
+              app("=", app("select", A.Term, "pas_i"),
+                  app("select", B.Term, "pas_i")) +
+              "))");
+  bool Swap = Op == BinaryOp::Gt || Op == BinaryOp::Le;
+  if (Swap) {
+    std::swap(EndA, EndB);
+    std::swap(NA, NB);
+  }
+  // (the first ends and the second does not, or its next character is less)
+  std::string Less = app("and", app("not", EndB),
+                         app("or", EndA, app("<", NA, NB)));
+  return Op == BinaryOp::Lt || Op == BinaryOp::Gt ? Less : app("not", Less);
+}
+
+/// Pos(a, b) (S2)
+std::string Encoder::position(CallExpr *E) {
+  ArrayTerm Sub, S;
+  if (!stringValue(E->getArgs()[0], AnyLength, Sub) ||
+      !stringValue(E->getArgs()[1], AnyLength, S))
+    return "0";
+  if (Sub.Known && Sub.Chars.empty())
+    return "0";
+  if (!Quantified.empty()) {
+    unsupported("'Pos' in a 'forall'", E->getBeginLoc());
+    return "0";
+  }
+  std::string P = declare("pos", "Int");
+  // the last place where it can be
+  std::string Last =
+      named("pos.last", folded(app("-", app("+", S.Length, "1"), Sub.Length)));
+  assume(app("or", app("=", P, "0"),
+             app("and", app("<=", "1", Sub.Length),
+                 app("and", app("<=", "1", P), app("<=", P, Last)))));
+  bool Few = Sub.Known && Sub.Chars.size() <= FewChars;
+  auto At = [&](const std::string &Place) { // it is there
+    if (!Few)
+      return "(forall ((pas_j Int)) (=> (and (<= 1 pas_j) (<= pas_j " +
+             Sub.Length + ")) " +
+             app("=",
+                 app("select", S.Term, app("-", app("+", Place, "pas_j"), "1")),
+                 app("select", Sub.Term, "pas_j")) +
+             "))";
+    std::string All = Sub.Chars.size() > 1 ? "(and" : "";
+    for (size_t I = 0; I < Sub.Chars.size(); ++I)
+      All += (Sub.Chars.size() > 1 ? " " : "") +
+             app("=",
+                 app("select", S.Term, I ? app("+", Place, unum(I)) : Place),
+                 Sub.Chars[I]);
+    return All + (Sub.Chars.size() > 1 ? ")" : "");
+  };
+  std::string Found = app("=>", app("not", app("=", P, "0")), At(P));
+  if (Few)
+    assume(Found);
+  else
+    assumeExact(Found);
+  assumeExact("(forall ((pas_i Int)) (=> (and (<= 1 " + Sub.Length +
+              ") (<= 1 pas_i) (<= pas_i " + Last + ") (or (= " + P +
+              " 0) (< pas_i " + P + "))) " + app("not", At("pas_i")) + "))");
+  return P;
+}
+
+/// x in [a, b..c], of constants: those that are not 0..255 are not in it.
+std::string Encoder::inSet(BinaryExpr *E) {
+  auto *Set = llvm::dyn_cast<SetCtorExpr>(E->getRHS());
+  Values V = valuesOf(E->getLHS()->getType());
+  if (!Set || V.Sort != "Int") {
+    unsupported(Set ? "'in' of this type" : "'in' of a set that is not written "
+                                            "there",
+                E->getOpLoc());
+    return "0";
+  }
+  std::string X = expr(E->getLHS());
+  std::string Any;
+  size_t Count = 0;
+  for (const SetElement &El : Set->getElements()) {
+    int64_t Lo, Hi;
+    std::string First = folded(expr(El.Lo));
+    std::string Last = El.Hi ? folded(expr(El.Hi)) : First;
+    if (failed())
+      return "0";
+    if (!constantTerm(First, Lo) || !constantTerm(Last, Hi)) {
+      unsupported("'in' of a set with an element that is not a constant",
+                  El.Lo->getBeginLoc());
+      return "0";
+    }
+    Lo = std::max<int64_t>(Lo, 0);
+    Hi = std::min<int64_t>(Hi, 255);
+    if (Lo > Hi)
+      continue;
+    Any += " " + (Lo == Hi ? app("=", "pas_x", num(Lo))
+                           : app("and", app("<=", num(Lo), "pas_x"),
+                                 app("<=", "pas_x", num(Hi))));
+    ++Count;
+  }
+  if (failed())
+    return "0";
+  if (!Count)
+    return "false";
+  return "(let ((pas_x " + X + "))" + (Count > 1 ? " (or" + Any + ")" : Any) +
+         ")";
+}
+
+/// The string variable To gets From.
+void Encoder::setText(const ArrayTerm &To, const ArrayTerm &From,
+                      SourceLocation L) {
+  if (To.Index < 0 || !To.Path.empty()) {
+    unsupported("assigning to this", L);
+    return;
+  }
+  unsigned I = static_cast<unsigned>(To.Index);
+  mayModify(Vars[I].D, L);
+  assign(I, From.Term);
+  assign(static_cast<unsigned>(Vars[I].Length), From.Length);
+}
+
+/// SetLength(s, n), Delete(s, i, n) and Insert(a, s, i) (S2, S5)
+void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
+  llvm::ArrayRef<Expr *> Args = S->getArgs();
+  SourceLocation At = S->getBeginLoc();
+  bool Insert = Kind == BuiltinKind::Insert;
+  Expr *Var = Args[Insert ? 1 : 0];
+  if (!isText(Var) || (Kind == BuiltinKind::SetLength && Args.size() != 2)) {
+    unsupported("'" + S->getCallee().Spelling.str() + "' of this type", At);
+    return;
+  }
+  ArrayTerm From, Old, New;
+  if (Insert && !stringValue(Args[0], AnyLength, From))
+    return;
+  std::string I = longInt(Args[Insert ? 2 : 1]);
+  std::string N = Kind == BuiltinKind::Delete ? longInt(Args[2]) : "";
+  if (failed() || !array(Var, Old))
+    return;
+  int64_t Capacity = Old.A.Capacity;
+  std::string Sel;
+  auto Characters = [&](const std::string &Length, const std::string &Value) {
+    Sel = app("select", New.Term, "pas_i");
+    assumeExact("(forall ((pas_i Int)) (! (=> (and (<= 1 pas_i) (<= pas_i " +
+                Length + ")) (= " + Sel + " " + Value + ")) :pattern (" + Sel +
+                ")))");
+  };
+  std::string Same = app("select", Old.Term, "pas_i");
+  if (Kind == BuiltinKind::SetLength) {
+    int64_t Known;
+    bool Fits = constantTerm(I, Known);
+    std::string Length =
+        Fits ? num(std::min(std::max<int64_t>(Known, 0), Capacity))
+             : "(ite (< " + I + " 0) 0 " + I + ")";
+    if (!Fits && Capacity < 2147483647)
+      Length = "(ite (> " + I + " " + num(Capacity) + ") " + num(Capacity) +
+               " " + Length + ")";
+    if (!newText(Length, Capacity, New, At))
+      return;
+    // (the characters it adds are any)
+    std::string Kept = named("text.kept", "(ite (<= " + Old.Length + " " +
+                                              New.Length + ") " + Old.Length +
+                                              " " + New.Length + ")");
+    Characters(Kept, Same);
+  } else if (Kind == BuiltinKind::Delete) {
+    std::string C =
+        named("text.count", "(ite (< " + I + " 1) 0 " +
+                                available(Old.Length, I, N) + ")");
+    if (!newText(app("-", Old.Length, C), Capacity, New, At))
+      return;
+    Characters(New.Length, "(ite (< pas_i " + I + ") " + Same + " " +
+                               app("select", Old.Term, app("+", "pas_i", C)) +
+                               ")");
+  } else {
+    if (Capacity < 2147483647) {
+      unsupported("a string that may be cut to fit", At);
+      return;
+    }
+    std::string End = folded(app("+", Old.Length, "1"));
+    I = named("text.at", "(ite (< " + I + " 1) 1 (ite (> " + I + " " + End +
+                             ") " + End + " " + I + "))");
+    if (!newText(folded(app("+", Old.Length, From.Length)), Capacity, New, At))
+      return;
+    mustFit(New.Length);
+    Characters(New.Length,
+               "(ite (< pas_i " + I + ") " + Same + " (ite (< pas_i " +
+                   app("+", I, From.Length) + ") " +
+                   app("select", From.Term,
+                       app("+", app("-", "pas_i", I), "1")) +
+                   " " +
+                   app("select", Old.Term, app("-", "pas_i", From.Length)) +
+                   "))");
+  }
+  setText(Old, New, At);
 }
 
 VarDecl *Encoder::recordName(Expr *Base) {
@@ -1838,6 +2338,8 @@ std::string Encoder::binary(BinaryExpr *E) {
   BinaryOp Op = E->getOp();
   if (std::string Out; nilTest(E, Out))
     return Out;
+  if (Op == BinaryOp::In)
+    return inSet(E);
   // s = '' and s <> '': of the length
   if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
     auto Empty = [](Expr *X) {
@@ -1850,12 +2352,14 @@ std::string Encoder::binary(BinaryExpr *E) {
     ArrayInfo Info;
     if (Other && arrayOf(Other->getType(), Info) && Info.String) {
       ArrayTerm T;
-      if (!array(Other, T))
+      if (!stringValue(Other, AnyLength, T))
         return "0";
       std::string None = app("=", T.Length, "0");
       return Op == BinaryOp::Eq ? None : app("not", None);
     }
   }
+  if (isRelational(Op) && (isText(E->getLHS()) || isText(E->getRHS())))
+    return compareText(E);
   Values LV = valuesOf(E->getLHS()->getType());
   Values RV = valuesOf(E->getRHS()->getType());
   if (LV.Sort.empty() || RV.Sort.empty()) {
@@ -2036,7 +2540,8 @@ bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
 /// A call in a contract: of a function whose body is one expression, which
 /// stands there as if it were written out.
 std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
-                            llvm::ArrayRef<Expr *> Args, SourceLocation L) {
+                            llvm::ArrayRef<Expr *> Args, SourceLocation L,
+                            ArrayTerm *Text) {
   auto No = [&] {
     unsupported("a call of '" + Name +
                     "' in a contract (not a function that is one expression)",
@@ -2063,7 +2568,10 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
     Value = A->getValue();
   }
   Values To = valuesOf(F->getResultType());
-  if (!Value || To.Sort.empty())
+  ArrayInfo Whole;
+  if (!Value ||
+      (To.Sort.empty() &&
+       !(Text && arrayOf(F->getResultType(), Whole) && Whole.String)))
     return No();
 
   llvm::DenseMap<const VarDecl *, std::string> Terms, Lengths;
@@ -2130,8 +2638,12 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
   BoundLength.swap(Lengths);
   BoundField.swap(Fields);
   Expanding.push_back(F);
-  std::string V = expr(Value);
-  if (!failed())
+  std::string V;
+  if (To.Sort.empty())
+    stringValue(Value, Whole.Capacity, *Text);
+  else
+    V = expr(Value);
+  if (!failed() && !To.Sort.empty())
     V = convert(V, valuesOf(Value->getType()), To, Value->getBeginLoc());
   Expanding.pop_back();
   Bound.swap(Terms);
@@ -2141,12 +2653,13 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
 }
 
 std::string Encoder::invoke(RoutineDecl *Written,
-                            llvm::ArrayRef<Expr *> Args, SourceLocation L) {
+                            llvm::ArrayRef<Expr *> Args, SourceLocation L,
+                            ArrayTerm *Text) {
   RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
   std::string Name = Written->getName().Spelling.str();
   llvm::ArrayRef<VarDecl *> Params = F->getParams();
   if (InClause)
-    return expand(F, Name, Args, L);
+    return expand(F, Name, Args, L, Text);
   if (F->getClass() || F->getClassName().isValid() || F->isAsync() ||
       F->isIterator() || F->isVarArgs() || Args.size() != Params.size()) {
     unsupported("a call of '" + Name + "'", L);
@@ -2394,13 +2907,30 @@ std::string Encoder::invoke(RoutineDecl *Written,
   std::string Result;
   if (F->isFunction()) {
     Values V = valuesOf(F->getResultType());
-    if (V.Sort.empty()) {
+    ArrayInfo Info;
+    bool Whole = V.Sort.empty() && arrayOf(F->getResultType(), Info) &&
+                 Info.String;
+    if (V.Sort.empty() && !Whole) {
       unsupported("the result of '" + Name + "'", L);
       return "0";
     }
-    Result = declare(F->getName().Name.str(), V.Sort);
+    std::string Base = F->getName().Name.str();
+    Result = declare(Base, Whole ? Info.sort() : V.Sort);
     if (V.Sort == "Int")
       assume(within(Result, V));
+    if (Whole) {
+      std::string Length = declare(Base + ".len", "Int");
+      assume(app("and", app("<=", "0", Length),
+                 app("<=", Length, num(Info.Capacity))));
+      if (F->getResultVar())
+        Lengths[F->getResultVar()] = Length;
+      if (Text) {
+        *Text = ArrayTerm();
+        Text->A = Info;
+        Text->Term = Result;
+        Text->Length = Length;
+      }
+    }
     if (F->getResultVar())
       Values_[F->getResultVar()] = Result;
   }
@@ -2449,9 +2979,16 @@ std::string Encoder::call(CallExpr *E) {
     unsupported("'SizeOf' of this", E->getBeginLoc());
     return "0";
   }
+  if (B && B->getBuiltinKind() == BuiltinKind::Pos)
+    return position(E);
   if (B && E->getArgs().size() == 1) {
     BuiltinKind Kind = B->getBuiltinKind();
     ArrayInfo Info;
+    if (Type *T = E->getArgs()[0]->getType();
+        T && Kind == BuiltinKind::Length && (T->isChar() || T->isStringLiteral())) {
+      ArrayTerm Text;
+      return stringValue(E->getArgs()[0], AnyLength, Text) ? Text.Length : "0";
+    }
     if ((Kind == BuiltinKind::Length || Kind == BuiltinKind::Low ||
          Kind == BuiltinKind::High) &&
         arrayOf(E->getArgs()[0]->getType(), Info) &&
@@ -2467,7 +3004,8 @@ std::string Encoder::call(CallExpr *E) {
       if (Kind == BuiltinKind::Low)
         return "0";
       ArrayTerm T;
-      if (!array(E->getArgs()[0], T))
+      if (Info.String ? !stringValue(E->getArgs()[0], AnyLength, T)
+                      : !array(E->getArgs()[0], T))
         return "0";
       return Kind == BuiltinKind::Length ? T.Length : app("-", T.Length, "1");
     }
@@ -2518,6 +3056,11 @@ std::string Encoder::call(CallExpr *E) {
   case BuiltinKind::Chr:
     check(within(V, range(0, 255)), "'chr' argument out of range", At);
     return V;
+  case BuiltinKind::UpCase:
+    if (A.Sort == "Int" && E->getType()->getBase()->isChar())
+      return "(let ((pas_x " + V + ")) (ite (and (<= 97 pas_x) (<= pas_x 122)) "
+             "(- pas_x 32) pas_x))";
+    break;
   case BuiltinKind::Odd:
     return app("=", app("mod", V, "2"), "1");
   case BuiltinKind::Sqrt:
@@ -2892,6 +3435,17 @@ void Encoder::call(ProcCallStmt *S) {
     if (!Args.empty()) {
       VarDecl *Res = Cur->getResultVar();
       int I = Res ? variable(Res, At) : -1;
+      if (I >= 0 && Vars[static_cast<unsigned>(I)].A.String) {
+        ArrayTerm To, From;
+        To.Index = I;
+        if (!stringValue(Args[0], Vars[static_cast<unsigned>(I)].A.Capacity,
+                         From))
+          return;
+        setText(To, From, At);
+        ensures(At);
+        Path = "false";
+        return;
+      }
       if (I < 0 || Vars[static_cast<unsigned>(I)].IsArray) {
         unsupported("this Exit", At);
         return;
@@ -2906,6 +3460,11 @@ void Encoder::call(ProcCallStmt *S) {
     Path = "false";
     return;
   }
+  case BuiltinKind::SetLength:
+  case BuiltinKind::Delete:
+  case BuiltinKind::Insert:
+    editText(S, B->getBuiltinKind());
+    return;
   case BuiltinKind::Halt: // (the program ends: nothing to ensure)
     for (Expr *A : Args)
       expr(A);

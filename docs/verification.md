@@ -209,10 +209,30 @@ or that are themselves records, strings or dynamic arrays; a record with such
 a field cannot be copied or passed. (A static array of numbers can be a field.) A function's record result can be verified where it is
 made, but not used by a caller.
 
-A string is its characters and its length: `s[i]`, `Length`, assigning a
-string variable, a literal or a character, `s = ''`, and passing one to a
-call. Joining, comparing and the string routines are not understood, and
-neither is assigning a string to a shorter `string[n]`.
+A string is its characters and its length. `s[i]`, `Length`, `+`, `Concat`,
+`Copy`, `Pos`, `SetLength`, `Delete`, `Insert`, the comparisons, and the
+string that a function returns (what its `ensures` says of it) are understood:
+
+```pascal
+function Before(const s: string; c: Char): string;
+  ensures Length(Result) <= Length(s);
+var
+  p: Integer;
+begin
+  p := Pos(c, s);
+  if p = 0 then
+    Exit(s);
+  Assert(s[p] = c);
+  Before := Copy(s, 1, p - 1);
+end;
+```
+
+The solver is first asked with what is known of the lengths, and of
+characters that can be told one by one; that is enough for most checks of an
+index. What ranges over all the characters of a string is told after that, for
+the checks that are left. Not understood: assigning a string to a `string[n]`
+that may be too short for it, a string that is a field or an element, and a
+string made inside a `forall`.
 
 As for arrays, a global passed by `const` to a routine that may change it is
 refused.
@@ -271,6 +291,11 @@ if the paths were relative. The audit is for testing: do not ship its output.
 The audit looks at the checks of overflow, division, range and index. What is
 proved about an `Assert` or an `ensures` is not in `proofs.txt`, and is held
 against a second evaluator of the rules instead:
+`utils/p3-verify-strings.py` does it for strings, in both directions: random
+routines whose inputs are few enough to run the compiled program on all of
+them, so an `Assert` that was proved must hold in every run, and one that was
+refuted must fail in some run.
+
 `utils/p3-verify-reference.py` writes random integer routines with a
 `requires`, `Assert`s and an `ensures`, gives them to `p3 verify`, and runs
 them in the reference interpreter (`utils/p3-reference.py`, which shares nothing

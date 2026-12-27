@@ -3,6 +3,8 @@
 ; The failures listed are not bugs. locOf adds a file's start (behind a pointer) to an
 ; offset in it; mapBucket cuts a product to 32 bits under {$R-}, which the
 ; verifier does not follow (an older z3 gives up on it); parseNum reads the short numbers of LLVM's data layout.
+; apfloatString writes a Double's digits: that its numbers fit in the 128 limbs of a TBigNum, and that the last
+; digit it makes is there, follows from how large 5^1074 is, which the contract of one multiplication does not say.
 ; REQUIRES: z3
 ; RUN: rm -rf %t
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pcfmt.pas > %t.pcfmt.txt || true
@@ -31,14 +33,20 @@
 ; PCTYPES: proved   rangeWidth {{.*}}check
 ;
 ; PCLEX: proved   tokenEnd {{.*}}check
+; PCLEX: proved   isDigit {{.*}}check
 ; PCLEX: failed   locOf: overflow in '+'
+; PCLEX: proved   parseCondInt {{.*}}check
 ; PCLEX: proved   packValue {{.*}}ends
+; PCLEX: proved   registers {{.*}}check
+; PCLEX: proved   realOverflows {{.*}}ends
 ; PCLEX: proved   hexDigit {{.*}}check
 ;
 ; PCUTIL: proved   uDiv {{.*}}check
 ; PCUTIL: proved   uMod {{.*}}check
 ; PCUTIL: proved   realMul {{.*}}check
 ; PCUTIL: proved   realDiv {{.*}}check
+; PCUTIL: proved   pathDirName {{.*}}check
+; PCUTIL: proved   pathJoin {{.*}}check
 ; PCUTIL: proved   poolBucket {{.*}}check
 ; PCUTIL: {{failed|unknown}} mapBucket: value out of range
 ; PCUTIL: proved   bigNumOk {{.*}}check
@@ -77,4 +85,21 @@
 ; PCIR: proved   bigMulSmall {{.*}}ends
 ; PCIR: proved   bigDivSmall {{.*}}ends
 ; PCIR: proved   bigActiveBits {{.*}}ends
+; PCIR: proved   adjustDigits {{.*}}ends
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: overflow in '+'
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of bigMulSmall
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: overflow in '-'
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of bigMulSmall
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of bigDivSmall
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of bigDivSmall
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of bigDivSmall
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of bigDivSmall
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: overflow in '+'
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of adjustDigits
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of adjustDigits
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: requires of adjustDigits
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: overflow in '+'
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: overflow in '-'
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: index out of range
+; PCIR: {{failed|unknown}}{{ +}}apfloatString: overflow in '-'
 ; PCIR: proved   hexDigit {{.*}}check

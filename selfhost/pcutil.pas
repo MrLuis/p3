@@ -970,12 +970,12 @@ var
   i: longint;
 begin
   i := sysLastPathSep(path);
-  if i = 0 then
-    pathDirName := ''
+  if i > 1 then
+    pathDirName := copy(path, 1, i - 1)
   else if i = 1 then
     pathDirName := '/'
   else
-    pathDirName := copy(path, 1, i - 1);
+    pathDirName := '';
 end;
 
 function pathJoin(const dir, name: string): string;

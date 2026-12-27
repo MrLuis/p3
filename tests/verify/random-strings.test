@@ -1,0 +1,7 @@
+; Random routines over strings (utils/p3-verify-strings.py), run on all of their few
+; inputs: what was proved holds in every run, what was refuted fails in one, and the
+; compilers write the same scripts. (More: --count 300.)
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: python3 %S/../../utils/p3-verify-strings.py --p3 p3 --self %p3-exe --count 6 --seed 3 --jobs 2 --timeout 5 --out %t.d | FileCheck %s
+; CHECK: 48 routines, 0 findings; claims: {{[1-9][0-9]*}} proved, {{[1-9][0-9]*}} failed
