@@ -185,6 +185,9 @@ var
   script: TBuf;             { the commands }
   unknownWhy: string;       { why the routine is unknown ('': encoded) }
   obligations: longint;
+  { the variables (arrays, strings, fields) that the expression has read and is
+    to use after its next operands: a call there must not change them (O11) }
+  reading: TPtrList;         { of PStr }
   usesNonLocals, hasVarParams, hasRefArrays: boolean;
   boundLength, oldBoundLength: TPtrList; { of PBinding }
   quantified: TPtrList;      { of PQuant }
@@ -1785,10 +1788,23 @@ begin
 end;
 
 { The index of an element of t, checked. }
-function element(const t: TArrayTerm; index: PNode; loc: TLoc): string;
+procedure holdRead(i: longint);
+begin
+  if i >= 0 then
+    listAdd(reading, newStr(intToStr(i)));
+end;
+
+procedure releaseReads(mark: longint);
+begin
+  while reading.count > mark do
+    reading.count := reading.count - 1;
+end;
+
+function element(var t: TArrayTerm; index: PNode; loc: TLoc): string;
 var
   iv, r: TValues;
   k, within_: string;
+  mark, i: longint;
 begin
   element := '0';
   iv := valuesOf(index^.typ);
@@ -1797,9 +1813,23 @@ begin
     unsupported('this index', index^.b);
     exit;
   end;
+  { (a string may be read before the index, and so may where a dynamic array is;
+    the elements of an array are read after it) }
+  mark := reading.count;
+  if t.info.isString then
+    holdRead(t.index)
+  else if t.info.isDyn and (t.index >= 0) then
+    holdRead(varAt(t.index)^.lengthVar);
   k := expr(index);
   if failed then
     exit;
+  releaseReads(mark);
+  if (t.index >= 0) and not t.info.isString then
+  begin
+    t.term := current(t.index);
+    for i := 0 to t.pathCount - 1 do
+      t.term := app('select', t.term, t.path[i]);
+  end;
   if t.info.isString then
     within_ := app('and', app('<=', '1', k), app('<=', k, t.len))
   else if t.info.isStatic then
@@ -2268,14 +2298,18 @@ var
   s: TArrayTerm;
   i, n: string;
   from: int64;
+  mark: longint;
 begin
   copied := false;
   if not stringValue(PNode(listGet(args, 0)), anyLength, s) then
     exit;
+  mark := reading.count;
+  holdRead(s.index);
   i := longInt_(PNode(listGet(args, 1)));
   n := longInt_(PNode(listGet(args, 2)));
   if failed then
     exit;
+  releaseReads(mark);
   if constantTerm(i, from) then
   begin
     if from < 1 then
@@ -2318,7 +2352,7 @@ var
   a, b: TArrayTerm;
   d: PDecl;
   none: TPtrList;
-  k: longint;
+  k, mark: longint;
 begin
   stringTerm := false;
   inner := e;
@@ -2373,8 +2407,11 @@ begin
     begin
       if not stringValue(inner^.lhs, anyLength, a) then
         exit;
+      mark := reading.count;
+      holdRead(a.index);
       if not stringValue(inner^.rhs, anyLength, b) then
         exit;
+      releaseReads(mark);
       exit(joined(a, b, inner^.typ^.kind <> tyAnsiString, t, inner^.opLoc));
     end;
   if inner^.kind = nkCall then
@@ -2404,18 +2441,21 @@ begin
         exit(copied(inner^.args, t, inner^.b));
       if d^.builtin = bkConcat then
       begin
+        mark := reading.count;
         for k := 0 to inner^.args.count - 1 do
         begin
           a := t;
           node := PNode(listGet(inner^.args, k));
           if not stringValue(node, anyLength, b) then
             exit;
+          holdRead(b.index);
           if k = 0 then
             t := b
           else if not joined(a, b, inner^.typ^.kind <> tyAnsiString, t,
                              inner^.b) then
             exit;
         end;
+        releaseReads(mark);
         exit(true);
       end;
     end;
@@ -2451,7 +2491,7 @@ var
   a, b: TArrayTerm;
   op: TBinaryOp;
   same, k, exact, c, n, next, na, nb, endA, endB, x: string;
-  i: longint;
+  i, mark: longint;
 
   { b is known: that a is it }
   procedure sameAs(const other, text: TArrayTerm);
@@ -2475,8 +2515,11 @@ begin
   compareText := '0';
   if not stringValue(e^.lhs, anyLength, a) then
     exit;
+  mark := reading.count;
+  holdRead(a.index);
   if not stringValue(e^.rhs, anyLength, b) then
     exit;
+  releaseReads(mark);
   op := e^.bop;
   if op in [boEq, boNe] then
   begin
@@ -2553,6 +2596,7 @@ var
   sub, s: TArrayTerm;
   p, last, found: string;
   few: boolean;
+  mark: longint;
 
   { that sub is at place in s }
   function there(const place: string): string;
@@ -2586,8 +2630,11 @@ begin
   position := '0';
   if not stringValue(PNode(listGet(e^.args, 0)), anyLength, sub) then
     exit;
+  mark := reading.count;
+  holdRead(sub.index);
   if not stringValue(PNode(listGet(e^.args, 1)), anyLength, s) then
     exit;
+  releaseReads(mark);
   if sub.isKnown and (sub.chars.count = 0) then
     exit;
   if quantified.count > 0 then
@@ -2699,6 +2746,7 @@ var
   at: TLoc;
   source, old, new_: TArrayTerm;
   i, n, c, len, kept, same, last: string;
+  mark: longint;
   capacity, known: int64;
   fits_: boolean;
 
@@ -2723,10 +2771,12 @@ begin
     unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type', at);
     exit;
   end;
+  mark := reading.count;
   if kind = bkInsert then
   begin
     if not stringValue(PNode(listGet(s^.args, 0)), anyLength, source) then
       exit;
+    holdRead(source.index);
     i := longInt_(PNode(listGet(s^.args, 2)));
   end
   else
@@ -2736,6 +2786,7 @@ begin
     n := longInt_(PNode(listGet(s^.args, 2)));
   if failed then
     exit;
+  releaseReads(mark);
   emptyTerm(old);
   if not arrayTerm(target_, old) then
     exit;
@@ -3273,17 +3324,25 @@ end;
 procedure assignArray(s: PNode);
 var
   source, dest: TArrayTerm;
-  k: longint;
+  k, mark: longint;
 begin
-  if not arrayTerm(s^.target, dest) then
-    exit;
-  if dest.info.isString then
+  if isText(s^.target) then { (a variable: nothing to evaluate) }
   begin
+    if not arrayTerm(s^.target, dest) then
+      exit;
     if not stringValue(s^.value, dest.info.capacity, source) then
       exit;
   end
-  else if not arrayTerm(s^.value, source) then
-    exit;
+  else { (the value first) }
+  begin
+    if not arrayTerm(s^.value, source) then
+      exit;
+    mark := reading.count;
+    holdRead(source.index);
+    if not arrayTerm(s^.target, dest) then
+      exit;
+    releaseReads(mark);
+  end;
   if (dest.index < 0) or (source.info.isDyn <> dest.info.isDyn) or
      (dest.isShared and not dest.info.isDyn) or
      not sameInner(source.info, dest.info) or
@@ -3954,8 +4013,26 @@ var
   va: PVarArg;
   c: PContract;
   changes, promises, hasModifies, known: boolean;
+  mark: longint;
+
+  procedure change(i: longint);
+  var
+    j: longint;
+  begin
+    for j := 0 to reading.count - 1 do
+      if PStr(listGet(reading, j))^.text = intToStr(i) then
+      begin
+        unsupported('a call of ''' + name + ''', which may change ''' +
+                    nameStr(varAt(i)^.decl^.ident.spelling) +
+                    ''' while the expression uses it', loc);
+        exit;
+      end;
+    forget(i);
+  end;
+
 begin
   invoke := '0';
+  mark := reading.count;
   f := written;
   if written^.canonical <> nil then
     f := written^.canonical;
@@ -4017,6 +4094,7 @@ begin
         end;
         if p^.varKind = vkConstParam then
           listAdd(byConst, newStr(intToStr(i)));
+        holdRead(i);
         bindField(fieldTerms, p, fd, current(i));
       end;
       continue;
@@ -4077,7 +4155,10 @@ begin
         exit;
     end
     else if isArray then
-      bind(values, p, arg.term)
+    begin
+      holdRead(arg.index);
+      bind(values, p, arg.term);
+    end
     else
     begin
       v := expr(a);
@@ -4086,6 +4167,7 @@ begin
       bind(values, p, convert(v, valuesOf(a^.typ), pv, a^.b));
     end;
   end;
+  releaseReads(mark);
   pass(byVar, values, lengths, fieldTerms);
   for n := 0 to byVar.count - 1 do
   begin
@@ -4148,9 +4230,9 @@ begin
       k := toIndex(PStr(listGet(indices, n))^.text);
       if k < 0 then
         continue;
-      forget(k);
+      change(k);
       if varAt(k)^.lengthVar >= 0 then
-        forget(varAt(k)^.lengthVar);
+        change(varAt(k)^.lengthVar);
     end;
   end;
   if not changes then { anything outside it }
@@ -4161,7 +4243,7 @@ begin
       d := varAt(k)^.decl;
       if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
          ((d^.init <> nil) and not d^.isInitVar) then
-        forget(k);
+        change(k);
     end;
     hasModifies := false;
     for i := 0 to cur^.contracts.count - 1 do
@@ -4174,11 +4256,11 @@ begin
   { a dynamic array is shared: what was called may have written one }
   for k := 0 to vars.count - 1 do
     if varAt(k)^.isArray and varAt(k)^.info.isDyn then
-      forget(k);
+      change(k);
   for n := 0 to byVar.count - 1 do
   begin
     va := PVarArg(listGet(byVar, n));
-    forget(va^.index);
+    change(va^.index);
     k := varAt(va^.index)^.lengthVar;
     if (k >= 0) and not varAt(va^.index)^.info.isStatic then
       if varAt(va^.index)^.info.isString then { (an open array keeps its length) }
@@ -4730,7 +4812,7 @@ var
   t: TArrayTerm;
   d: PDecl;
   rec: PRecordVars;
-  i, k: longint;
+  i, k, mark: longint;
   n, w, z, start, room, count, c: string;
   size, num_: int64;
 begin
@@ -4822,10 +4904,13 @@ begin
 
   if not bytes(x, t, start, room, size) then
     exit;
+  mark := reading.count;
+  holdRead(t.index);
   n := folded(expr(sizeArg));
   w := folded(expr(withArg));
   if failed then
     exit;
+  releaseReads(mark);
   if t.isShared or (t.index < 0) or t.info.isString then
   begin
     unsupported('a FillChar of this', at);
@@ -4871,16 +4956,20 @@ var
   sourceStart, sourceRoom, destStart, destRoom, n, count, c: string;
   sourceSize, destSize: int64;
   at: TLoc;
+  mark: longint;
 begin
   if not bytes(PNode(listGet(s^.args, 1)), dest, destStart, destRoom,
                destSize) then
     exit;
+  mark := reading.count;
+  holdRead(dest.index);
   n := folded(expr(PNode(listGet(s^.args, 2))));
   if failed then
     exit;
   if not bytes(PNode(listGet(s^.args, 0)), source, sourceStart, sourceRoom,
                sourceSize) then
     exit;
+  releaseReads(mark);
   at := s^.b;
   if dest.isShared or (dest.index < 0) or dest.info.isString or
      source.info.isString then
@@ -6005,6 +6094,7 @@ var
     listInit(boundLength);
     listInit(oldBoundLength);
     listInit(quantified);
+    listInit(reading);
     listInit(names);
     listInit(records);
     listInit(objList);

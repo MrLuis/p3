@@ -1080,7 +1080,21 @@ private:
   /// E, the name of a whole array, as terms; false (reported) otherwise.
   bool array(Expr *E, ArrayTerm &T);
   /// The index of an element of T, checked.
-  std::string element(const ArrayTerm &T, Expr *Index, SourceLocation L);
+  std::string element(ArrayTerm &T, Expr *Index, SourceLocation L);
+  /// The variables (arrays, strings, fields) that the expression has read and
+  /// is to use after its next operands: a call there must not change them (O11).
+  std::vector<unsigned> Reading;
+  struct Reads {
+    std::vector<unsigned> &List;
+    size_t Mark;
+    explicit Reads(Encoder &E) : List(E.Reading), Mark(List.size()) {}
+    ~Reads() { release(); }
+    void release() { List.resize(Mark); }
+    void add(int I) {
+      if (I >= 0)
+        List.push_back(static_cast<unsigned>(I));
+    }
+  };
   std::string select(IndexExpr *E);
   std::string forAll(CallExpr *E);
   void assignArray(AssignStmt *A);
@@ -1303,16 +1317,27 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   return true;
 }
 
-std::string Encoder::element(const ArrayTerm &T, Expr *Index,
-                             SourceLocation L) {
+std::string Encoder::element(ArrayTerm &T, Expr *Index, SourceLocation L) {
   Values IV = valuesOf(Index->getType());
   if (IV.Sort != "Int") {
     unsupported("this index", Index->getBeginLoc());
     return "0";
   }
+  // (a string may be read before the index, and so may where a dynamic array
+  // is; the elements of an array are read after it)
+  Reads Held(*this);
+  if (T.A.String)
+    Held.add(T.Index);
+  else if (T.A.Dyn && T.Index >= 0)
+    Held.add(Vars[static_cast<unsigned>(T.Index)].Length);
   std::string K = expr(Index);
   if (failed())
     return "0";
+  if (T.Index >= 0 && !T.A.String) {
+    T.Term = current(static_cast<unsigned>(T.Index));
+    for (const std::string &Row : T.Path)
+      T.Term = app("select", T.Term, Row);
+  }
   std::string In =
       T.A.String ? app("and", app("<=", "1", K), app("<=", K, T.Length))
       : T.A.Static
@@ -1541,6 +1566,8 @@ bool Encoder::copied(llvm::ArrayRef<Expr *> Args, ArrayTerm &T,
   ArrayTerm S;
   if (!stringValue(Args[0], AnyLength, S))
     return false;
+  Reads Held(*this);
+  Held.add(S.Index);
   std::string I = longInt(Args[1]);
   std::string N = longInt(Args[2]);
   if (failed())
@@ -1600,8 +1627,11 @@ bool Encoder::stringTerm(Expr *E, ArrayTerm &T) {
   if (Bin && Text && Bin->getOp() == BinaryOp::Add && !Bin->getOperator() &&
       !Bin->getConstRef()) {
     ArrayTerm A, B;
-    return stringValue(Bin->getLHS(), AnyLength, A) &&
-           stringValue(Bin->getRHS(), AnyLength, B) &&
+    Reads Held(*this);
+    if (!stringValue(Bin->getLHS(), AnyLength, A))
+      return false;
+    Held.add(A.Index);
+    return stringValue(Bin->getRHS(), AnyLength, B) &&
            joined(A, B, !In->getType()->isAnsiString(), T, Bin->getOpLoc());
   }
   auto *Call = llvm::dyn_cast<CallExpr>(In);
@@ -1618,10 +1648,12 @@ bool Encoder::stringTerm(Expr *E, ArrayTerm &T) {
     if (B->getBuiltinKind() == BuiltinKind::Copy)
       return copied(Call->getArgs(), T, In->getBeginLoc());
     if (B->getBuiltinKind() == BuiltinKind::Concat) {
+      Reads Held(*this);
       for (size_t K = 0; K < Call->getArgs().size(); ++K) {
         ArrayTerm Next, So = T;
         if (!stringValue(Call->getArgs()[K], AnyLength, Next))
           return false;
+        Held.add(Next.Index);
         if (K == 0)
           T = Next;
         else if (!joined(So, Next, !In->getType()->isAnsiString(), T,
@@ -1659,8 +1691,11 @@ bool Encoder::isText(Expr *E) {
 /// A comparison of strings (S1).
 std::string Encoder::compareText(BinaryExpr *E) {
   ArrayTerm A, B;
-  if (!stringValue(E->getLHS(), AnyLength, A) ||
-      !stringValue(E->getRHS(), AnyLength, B))
+  Reads Held(*this);
+  if (!stringValue(E->getLHS(), AnyLength, A))
+    return "0";
+  Held.add(A.Index);
+  if (!stringValue(E->getRHS(), AnyLength, B))
     return "0";
   BinaryOp Op = E->getOp();
   if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
@@ -1735,8 +1770,11 @@ std::string Encoder::compareText(BinaryExpr *E) {
 /// Pos(a, b) (S2)
 std::string Encoder::position(CallExpr *E) {
   ArrayTerm Sub, S;
-  if (!stringValue(E->getArgs()[0], AnyLength, Sub) ||
-      !stringValue(E->getArgs()[1], AnyLength, S))
+  Reads Held(*this);
+  if (!stringValue(E->getArgs()[0], AnyLength, Sub))
+    return "0";
+  Held.add(Sub.Index);
+  if (!stringValue(E->getArgs()[1], AnyLength, S))
     return "0";
   if (Sub.Known && Sub.Chars.empty())
     return "0";
@@ -1844,8 +1882,10 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
     return;
   }
   ArrayTerm From, Old, New;
+  Reads Held(*this);
   if (Insert && !stringValue(Args[0], AnyLength, From))
     return;
+  Held.add(From.Index);
   std::string I = longInt(Args[Insert ? 2 : 1]);
   std::string N = Kind == BuiltinKind::Delete ? longInt(Args[2]) : "";
   if (failed() || !array(Var, Old))
@@ -2260,11 +2300,18 @@ void Encoder::assignRecord(AssignStmt *A) {
 /// b := a, both whole arrays or strings.
 void Encoder::assignArray(AssignStmt *A) {
   ArrayTerm From, To;
-  if (!array(A->getTarget(), To))
-    return;
-  if (To.A.String ? !stringValue(A->getValue(), To.A.Capacity, From)
-                  : !array(A->getValue(), From))
-    return;
+  Reads Held(*this);
+  if (isText(A->getTarget())) { // (a variable: nothing to evaluate)
+    if (!array(A->getTarget(), To) ||
+        !stringValue(A->getValue(), To.A.Capacity, From))
+      return;
+  } else { // (the value first)
+    if (!array(A->getValue(), From))
+      return;
+    Held.add(From.Index);
+    if (!array(A->getTarget(), To))
+      return;
+  }
   if (To.Index < 0 || From.A.Dyn != To.A.Dyn || (To.Shared && !To.A.Dyn) ||
       From.A.String != To.A.String || From.A.Static != To.A.Static ||
       From.A.sort() != To.A.sort() || From.A.Inner != To.A.Inner ||
@@ -2674,6 +2721,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
   std::vector<VarArg> ByVar;
   llvm::SmallVector<unsigned, 2> ByConst;
   FieldTerms Fields;
+  Reads Held(*this);
   // A const argument is not copied: what the routine changes under another
   // name must not be it.
   auto ByReference = [&](const VarDecl *D, SourceLocation At) {
@@ -2748,6 +2796,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
         }
         if (P->isConstParam())
           ByConst.push_back(I);
+        Held.add(Indices[J]);
         Fields[{P, Field}] = current(I);
       }
       continue;
@@ -2794,6 +2843,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (!ByName(P, nullptr, static_cast<unsigned>(I), A->getBeginLoc()))
         return "0";
     } else if (IsArray) {
+      Held.add(Arg.Index);
       Values_[P] = Arg.Term;
     } else {
       std::string V = expr(A);
@@ -2802,6 +2852,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       Values_[P] = convert(V, valuesOf(A->getType()), PV, A->getBeginLoc());
     }
   }
+  Held.release();
   // What the var arguments hold now, for the callee's contract to speak of.
   auto Pass = [&] {
     for (const VarArg &V : ByVar) {
@@ -2853,6 +2904,15 @@ std::string Encoder::invoke(RoutineDecl *Written,
   }
 
   // What the routine changes.
+  auto Change = [&](unsigned I) {
+    if (llvm::is_contained(Reading, I))
+      unsupported("a call of '" + Name + "', which may change '" +
+                      Vars[I].D->getName().Spelling.str() +
+                      "' while the expression uses it",
+                  L);
+    else
+      forget(I);
+  };
   State Before = Now;
   llvm::DenseMap<const VarDecl *, std::string> Passed = Values_,
                                                PassedLengths = Lengths;
@@ -2873,9 +2933,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
     for (int I : Indices) {
       if (I < 0)
         continue;
-      forget(static_cast<unsigned>(I));
+      Change(static_cast<unsigned>(I));
       if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
-        forget(static_cast<unsigned>(Length));
+        Change(static_cast<unsigned>(Length));
     }
   }
   if (Changes.empty()) { // anything outside it
@@ -2884,7 +2944,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       const VarDecl *D = Vars[I].D;
       if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
           D->isTypedConst())
-        forget(I);
+        Change(I);
     }
     if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
           return C.Modifies;
@@ -2895,9 +2955,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
   // A dynamic array is shared: what was called may have written one.
   for (unsigned I = 0; I < Vars.size(); ++I)
     if (Vars[I].IsArray && Vars[I].A.Dyn)
-      forget(I);
+      Change(I);
   for (const VarArg &V : ByVar) {
-    forget(V.I);
+    Change(V.I);
     if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
       if (Vars[V.I].A.String) // (an open array keeps its length)
         forget(static_cast<unsigned>(Length));
@@ -3317,6 +3377,8 @@ void Encoder::fillChar(ProcCallStmt *S) {
   int64_t Size = 0;
   if (!bytes(X, T, Start, Room, Size))
     return;
+  Reads Held(*this);
+  Held.add(T.Index);
   std::string N = folded(expr(S->getArgs()[1]));
   std::string With = folded(expr(S->getArgs()[2]));
   if (failed())
@@ -3363,6 +3425,8 @@ void Encoder::moveBytes(ProcCallStmt *S) {
   int64_t FromSize = 0, ToSize = 0;
   if (!bytes(S->getArgs()[1], To, ToStart, ToRoom, ToSize))
     return;
+  Reads Held(*this);
+  Held.add(To.Index);
   std::string N = folded(expr(S->getArgs()[2]));
   if (failed() ||
       !bytes(S->getArgs()[0], From, FromStart, FromRoom, FromSize))
