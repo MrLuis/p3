@@ -961,6 +961,33 @@ void Checker::checkWideToChar(Type *Target, Expr *E){
 }
 
 
+/// The number N of a value of the enumeration E, into Next (unchanged after
+/// an error).
+void Checker::enumValueNumber(Expr *N, EnumType *E, int64_t &Next){
+  auto C = evaluateConstant(N, "the number of an enumeration value");
+  if (!C)
+    return;
+  Type *B = C->Ty->getBase();
+  if (C->Value.K != ConstValue::Ordinal ||
+      !(B->isIntegerLike() || B->isChar() || B == E)) {
+    Diags.error(N->getBeginLoc(),
+                "the number of an enumeration value must be an integer, not " +
+                    quoted(C->Ty),
+                {N->getRange()});
+    return;
+  }
+  int64_t V = C->Value.Int;
+  if ((isQWordValue(C->Ty) && V < 0) || V < INT32_MIN || V > INT32_MAX) {
+    Diags.error(N->getBeginLoc(),
+                "the number " + formatValue(C->Ty, V) +
+                    " of an enumeration value does not fit in 32 bits",
+                {N->getRange()});
+    return;
+  }
+  Next = V;
+}
+
+
 std::string Checker::formatValue(Type *T, int64_t V){
   Type *B = T->getBase();
   if (B->isWideChar() && (V > 127 || !llvm::isPrint(static_cast<char>(V))))
@@ -972,8 +999,8 @@ std::string Checker::formatValue(Type *T, int64_t V){
   if (B->isBoolean())
     return V ? "true" : "false";
   if (auto *E = llvm::dyn_cast<EnumType>(B))
-    if (V >= 0 && static_cast<size_t>(V) < E->getValues().size())
-      return E->getValues()[V]->getName().Spelling.str();
+    if (ConstDecl *C = E->valueOf(V))
+      return C->getName().Spelling.str();
   if (isQWord(B))
     return std::to_string(static_cast<uint64_t>(V));
   return std::to_string(V);
@@ -1213,9 +1240,24 @@ Type *Checker::buildType(TypeSpec *TS){
     }
     auto *E = Ctx.create<EnumType>();
     llvm::SmallVector<ConstDecl *, 8> Values;
-    for (const Identifier &Id : ES->getNames()) {
-      auto *C = Ctx.create<ConstDecl>(
-          Id.Loc, Id, E, ConstValue::ordinal(static_cast<int64_t>(Values.size())));
+    int64_t Next = 0;
+    for (size_t I = 0; I < ES->getNames().size(); ++I) {
+      const Identifier &Id = ES->getNames()[I];
+      if (I < ES->getNumbers().size() && ES->getNumbers()[I]) {
+        // (the number can use the values before: B = Ord(A) + 1, C = B)
+        if (!llvm::isa<IntegerLiteralExpr>(ES->getNumbers()[I]))
+          E->setValues(Ctx.copyArray<ConstDecl *>(Values));
+        enumValueNumber(ES->getNumbers()[I], E, Next);
+      }
+      if (Next > INT32_MAX) { // (after 2147483647)
+        Diags.error(Id.Loc,
+                    "the number of enumeration value '" + Id.Spelling +
+                        "' does not fit in 32 bits",
+                    {Id.getRange()});
+        Next = 0;
+      }
+      auto *C = Ctx.create<ConstDecl>(Id.Loc, Id, E, ConstValue::ordinal(Next));
+      ++Next;
       if (!ES->isScoped()) {
         declare(C);
       } else { // reached only as TColor.Red: not in the scope

@@ -65,6 +65,18 @@ public:
   double getRealValue() const { return RealValue; }
 
   bool isKeyword() const { return tok::isKeyword(Kind); }
+
+  /// `>=` that ends type parameters or arguments (`TList<T>=class`): this
+  /// token becomes the '=', and the '>' is returned.
+  Token splitGreaterEqual() {
+    Token G = *this;
+    G.Kind = tok::greater;
+    G.Length = 1;
+    Kind = tok::equal;
+    Loc = Loc.getLocWithOffset(1);
+    Length = 1;
+    return G;
+  }
 };
 
 } // namespace p3

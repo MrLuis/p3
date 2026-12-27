@@ -1555,7 +1555,13 @@ void Checker::visitForInStmt(ForInStmt *S){
   Type *Elem = nullptr;
   if (CT->isError()) {
   } else if (IsType) {
-    if (CT->isOrdinal()) {
+    if (auto *En = llvm::dyn_cast<EnumType>(CT->getBase());
+        En && En->hasGaps(getOrdinalBounds(CT).Lo, getOrdinalBounds(CT).Hi)) {
+      Diags.error(CLoc,
+                  "'for ... in' over type " + quoted(CT) +
+                      ", whose numbers have gaps",
+                  {C->getRange()});
+    } else if (CT->isOrdinal()) {
       Kind = ForInStmt::Ordinals;
       Elem = CT;
     } else {

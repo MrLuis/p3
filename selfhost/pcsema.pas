@@ -6443,6 +6443,37 @@ begin
   evaluateConstant := true;
 end;
 
+{ The number e of a value of the enumeration t, into number (unchanged after
+  an error). }
+procedure enumValueNumber(e: PNode; t: PType; var number: int64);
+var
+  c: TConstant;
+  b: PType;
+  v: int64;
+begin
+  if not evaluateConstant(e, 'the number of an enumeration value', c) then
+    exit;
+  b := getBase(c.ty);
+  if (c.value.kind <> ckOrdinal) or
+     not (isIntegerLike(b) or (b^.kind = tyChar) or (b = t)) then
+  begin
+    ms('the number of an enumeration value must be an integer, not ');
+    maT(c.ty);
+    errR(e^.b, nodeRange(e));
+    exit;
+  end;
+  v := c.value.intVal;
+  if (isQWordValue(c.ty) and (v < 0)) or (v < -pascalMaxInt - 1) or (v > pascalMaxInt) then
+  begin
+    ms('the number ');
+    maV(c.ty, v);
+    ma(' of an enumeration value does not fit in 32 bits');
+    errR(e^.b, nodeRange(e));
+    exit;
+  end;
+  number := v;
+end;
+
 { --- Types --- }
 
 function checkLabel(l: PCaseLabel; selTy: PType; const what: string): boolean; forward;
@@ -6802,6 +6833,7 @@ var
   ovp: PVariantPart;
   ov: PVariant;
   uv: PUnionVariant;
+  number: int64; { an enumeration value's }
 begin
   buildType := errorType;
   case ts^.kind of
@@ -6998,12 +7030,25 @@ begin
             exit(resolveType(ts^.enumTuple, nil));
         end;
         t := newEnumType;
+        number := 0;
         for i := 0 to ts^.enumNames.count - 1 do
         begin
           id := PIdent(listGet(ts^.enumNames, i));
+          if i < ts^.enumNumbers.count then
+            if listGet(ts^.enumNumbers, i) <> nil then
+              enumValueNumber(PNode(listGet(ts^.enumNumbers, i)), t, number);
+          if number > pascalMaxInt then { (after 2147483647) }
+          begin
+            ms('the number of enumeration value ''');
+            maN(id^.spelling);
+            ma(''' does not fit in 32 bits');
+            errR(id^.loc, identRange(id^));
+            number := 0;
+          end;
           cd := newDecl(dkConst, id^, id^.loc);
           cd^.constType := t;
-          cd^.constValue := constOrdinal(t^.enumValues.count);
+          cd^.constValue := constOrdinal(number);
+          number := number + 1;
           if not ts^.enumScoped then
             declare(cd)
           else { reached only as TColor.Red: not in the scope }
@@ -7021,7 +7066,7 @@ begin
                 break;
               end;
             end;
-          listAdd(t^.enumValues, cd);
+          addEnumValue(t, cd);
         end;
         buildType := t;
       end;
@@ -11684,7 +11729,10 @@ begin
   if (not isError(v^.varType)) and containsSpan(v^.varType) and
      ((curRoutine = nil) or ((v^.init <> nil) and not v^.isInitVar)) then
   begin
-    ms('a global variable cannot contain a span');
+    if (v^.init <> nil) and not v^.isInitVar then
+      ms('a typed constant cannot contain a span')
+    else
+      ms('a global variable cannot contain a span');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
   if (not isError(v^.varType)) and containsScalable(v^.varType) and
@@ -13224,7 +13272,8 @@ procedure declareRoutine(r: PDecl); forward;
   bodies checked later. Nil after a diagnostic. }
 function specializeTypeFor(const name: TIdent; g: PDecl; const types: TPtrList): PDecl; forward;
 
-function resolveBuiltinSpan(const name: TIdent; elem: PType): PDecl;
+{ TSpan<elem> or TReadOnlySpan<elem>; spec: elem as written. }
+function resolveBuiltinSpan(const name: TIdent; elem: PType; spec: PTypeSpec): PDecl;
 var
   i: longint;
   entry: PSpanDecl;
@@ -13235,8 +13284,9 @@ begin
   if containsFile(elem) or containsSpan(elem) or
      (elem^.kind in [tyOpenArray, tyArrayOfConst, tyUntyped]) then
   begin
-    ms('span element type cannot contain files or spans');
-    errR(name.loc, identRange(name));
+    ms('a span cannot have elements of type ');
+    maT(elem);
+    errR(spec^.b, makeRange(spec^.b, spec^.e));
     exit;
   end;
   ro := name.name = intern('treadonlyspan');
@@ -13289,22 +13339,6 @@ var
   i: longint;
 begin
   specializeType := nil;
-  if not isISO and (lookup(name.name) = nil) and
-     ((name.name = intern('tspan')) or (name.name = intern('treadonlyspan'))) then
-  begin
-    if args.count <> 1 then
-    begin
-      ms('''');
-      maN(name.spelling);
-      ma(''' expects 1 type parameter');
-      errR(name.loc, identRange(name));
-      exit;
-    end;
-    t := resolveType(PTypeSpec(listGet(args, 0)), nil);
-    if isError(t) then
-      exit;
-    exit(resolveBuiltinSpan(name, t));
-  end;
   if not typeInstancesInit then
   begin
     listInit(typeInstances);
@@ -13317,6 +13351,21 @@ begin
     if isError(t) then
       exit;
     listAdd(types, t);
+  end;
+  { (these names are always the built-in spans, whatever else has them) }
+  if not isISO and
+     ((name.name = intern('tspan')) or (name.name = intern('treadonlyspan'))) then
+  begin
+    if args.count <> 1 then
+    begin
+      ms('''');
+      maN(name.spelling);
+      ma(''' expects 1 type parameter');
+      errR(name.loc, identRange(name));
+      exit;
+    end;
+    exit(resolveBuiltinSpan(name, PType(listGet(types, 0)),
+                            PTypeSpec(listGet(args, 0))));
   end;
   g := lookup(genericKey(name.name, args.count));
   if g <> nil then

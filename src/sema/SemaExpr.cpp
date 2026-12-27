@@ -1421,7 +1421,8 @@ Type *Checker::checkCaseExpr(CaseExpr *E, Type *Want){
         Lo = Sub->getLo();
         Hi = Sub->getHi();
       } else if (auto *En = llvm::dyn_cast<EnumType>(SelTy)) {
-        Hi = int64_t(En->getValues().size()) - 1;
+        Lo = En->getLo();
+        Hi = En->getHi();
       } else if (SelTy->isBoolean()) {
         Hi = 1;
       } else {
@@ -1433,8 +1434,11 @@ Type *Checker::checkCaseExpr(CaseExpr *E, Type *Want){
           for (CaseLabel *L : A->getLabels())
             Spans.push_back({L->LoValue, L->HiValue});
         llvm::sort(Spans);
+        auto *Values = llvm::dyn_cast<EnumType>(SelTy->getBase());
         int64_t Next = Lo; // the first value not yet covered
         for (auto &[A, B] : Spans) {
+          if (Values) // (not the numbers that are no value's)
+            Next = Values->numberFrom(Next);
           if (A > Next)
             break;
           if (B >= Next)

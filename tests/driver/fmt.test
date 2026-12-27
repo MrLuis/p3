@@ -11,6 +11,11 @@
 ; RUN: %p3-project fmt --stdout %S/Inputs/fmt/messy.formatted.pas | diff %S/Inputs/fmt/messy.formatted.pas -
 ; RUN: %p3-project fmt --check %S/Inputs/fmt/messy.formatted.pas
 ;
+; --- The constraints of type parameters: their class and record open no
+; body, and the > of a >= that ends them is not a comparison's
+; RUN: %p3-project fmt --stdout %S/Inputs/fmt/constraints.pas | diff %S/Inputs/fmt/constraints.formatted.pas -
+; RUN: %p3-project fmt --check %S/Inputs/fmt/constraints.formatted.pas
+;
 ; --- --check lists the files that would change and exits 1; nothing is written
 ; RUN: cp %S/Inputs/fmt/messy.pas %t/a.pas
 ; RUN: not %p3-project fmt --check %t/a.pas | FileCheck --check-prefix=CHECK %s

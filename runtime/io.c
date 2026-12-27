@@ -919,6 +919,13 @@ void __pas_write_uint(PasFile *f, uint64_t v, int32_t width) {
   writeDone(locked);
 }
 
+int64_t __pas_enum_index(const int32_t *numbers, int64_t n, int64_t v) {
+  for (int64_t i = 0; i < n; ++i)
+    if (numbers[i] == v)
+      return i;
+  return -1;
+}
+
 void __pas_write_enum(PasFile *f, const unsigned char *const *names, int64_t v,
                       int32_t width) {
   int locked = writeStart(f);

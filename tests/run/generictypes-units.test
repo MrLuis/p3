@@ -19,3 +19,19 @@
 ; RUN: not %p3 --mode=objfpc -I %t.p/lib -fseparate-units %t.p/main.pas -o %t.p/separate 2>&1 | FileCheck --check-prefix=SEP %s
 ; SEP: gpriv.pas:14:3: error: use of undeclared identifier 'count'
 ; SEP: main.pas:4:17: note: in the specialization 'TCell<integer>.Put' requested here
+
+; Constraints written with the type parameters, checked by the program that
+; uses the unit, compiled whole and separately.
+; RUN: rm -rf %t.i && mkdir -p %t.i && cp -r %S/Inputs/generictypes-inline/. %t.i/
+; RUN: %p3 --mode=objfpc -I %t.i/lib %t.i/main.pas -o %t.i/whole
+; RUN: %t.i/whole | FileCheck --check-prefix=INLINE %s
+; INLINE: 1 3 42
+; RUN: not %p3 --mode=objfpc -I %t.i/lib -c %t.i/bad.pas -o %t.i/bad.o 2>&1 | FileCheck --check-prefix=BAD %s
+; BAD: bad.pas:8:17: error: type 'TR' cannot be used for 'T' of 'TList': it is not a class
+; BAD: ginline.pas:10:17: note: the constraint 'T: class' is declared here
+; BAD: bad.pas:9:17: error: type 'integer' cannot be used for 'V' of 'TCell': it is not a record
+; BAD: ginline.pas:16:30: note: the constraint 'V: record' is declared here
+; RUN: %p3 --mode=objfpc -c %t.i/lib/ginline.pas -o %t.i/lib/ginline.o
+; RUN: %p3 --mode=objfpc -I %t.i/lib -fseparate-units %t.i/main.pas -o %t.i/separate
+; RUN: %t.i/separate | FileCheck --check-prefix=INLINE %s
+; RUN: not %p3 --mode=objfpc -I %t.i/lib -fseparate-units -c %t.i/bad.pas -o %t.i/bad.o 2>&1 | FileCheck --check-prefix=BAD %s

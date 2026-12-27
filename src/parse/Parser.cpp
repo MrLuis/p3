@@ -96,7 +96,7 @@ bool Parser::inlineOn() const {
   return Replay ? Replay->InlineOn : Lex.inlineOn();
 }
 
-SourceLocation Parser::consumeToken() {
+void Parser::noteConsumed() {
   if (LambdaNames && Tok.is(tok::identifier) && LastKind != tok::period)
     LambdaNames->push_back(makeIdentifier(Tok));
   LastKind = Tok.getKind();
@@ -104,8 +104,12 @@ SourceLocation Parser::consumeToken() {
     Recording->push_back(Tok);
   if (StmtTokens)
     StmtTokens->push_back(Tok);
-  SourceLocation L = Tok.getLocation();
   PrevTokEnd = Tok.getEndLocation();
+}
+
+SourceLocation Parser::consumeToken() {
+  noteConsumed();
+  SourceLocation L = Tok.getLocation();
   if (HasPeek) {
     Tok = PeekTok;
     HasPeek = false;
@@ -428,8 +432,16 @@ void Parser::parseWhereClause() {
   if (!expectIdentifier(C.Param, "type parameter name after 'where'"))
     return;
   C.Loc = C.Param.Loc;
-  if (!expect(tok::colon, "after the type parameter in 'where'"))
+  if (!expect(tok::colon, "after the type parameter in 'where'") ||
+      !parseConstraints(C))
     return;
+  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
+                                           GenericConstraints.end());
+  All.push_back(C);
+  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+}
+
+bool Parser::parseConstraints(TypeConstraint &C) {
   llvm::SmallVector<TypeSpec *, 2> Bases;
   do {
     if (Tok.is(tok::kw_class)) {
@@ -444,34 +456,49 @@ void Parser::parseWhereClause() {
     } else {
       TypeSpec *T = parseTypeIdentifier("constraint");
       if (!T)
-        return;
+        return false;
       Bases.push_back(T);
     }
   } while (tryConsume(tok::comma));
   C.Bases = Ctx.copyArray<TypeSpec *>(Bases);
-  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
-                                           GenericConstraints.end());
-  All.push_back(C);
-  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+  return true;
 }
 
-void Parser::parseTypeParamList() {
-  consumeToken(); // '<'
+// typeParams = typeParam { ( "," | ";" ) typeParam } .
+// typeParam = ident [ ":" constraint { "," constraint } ] .
+// A constraint is for its parameter and those before it that a ',' joins:
+// <T, U: class; V: record>.
+bool Parser::parseTypeParamList() {
   llvm::SmallVector<Identifier, 2> TypeParams;
-  do {
+  llvm::SmallVector<TypeConstraint, 4> All(GenericConstraints.begin(),
+                                           GenericConstraints.end());
+  size_t Group = 0; // the first parameter of the group being read
+  while (true) {
     Identifier P;
     if (!expectIdentifier(P, "type parameter name"))
       break;
     TypeParams.push_back(P);
-    if (Tok.is(tok::colon)) {
-      Diags.error(Tok.getLocation(),
-                  "write the constraints of type parameters in a 'where' "
-                  "clause: where " + P.Spelling + ": class");
-      skipUntil({tok::greater, tok::semi});
+    if (tryConsume(tok::colon)) {
+      TypeConstraint C;
+      if (parseConstraints(C)) {
+        for (size_t K = Group; K < TypeParams.size(); ++K) {
+          C.Param = TypeParams[K];
+          C.Loc = C.Param.Loc;
+          All.push_back(C);
+        }
+      } else {
+        skipUntil({tok::greater, tok::greater_equal, tok::semi});
+      }
+    } else if (tryConsume(tok::comma)) {
+      continue;
     }
-  } while (tryConsume(tok::comma) || tryConsume(tok::semi));
-  expect(tok::greater, "after the type parameters");
+    if (!tryConsume(tok::semi))
+      break;
+    Group = TypeParams.size();
+  }
   GenericTypeParams = Ctx.copyArray<Identifier>(TypeParams);
+  GenericConstraints = Ctx.copyArray<TypeConstraint>(All);
+  return expectTypeListEnd("after the type parameters");
 }
 
 bool Parser::parseHeadingType(Identifier &Name, TypeSpec *&Spec,
@@ -641,7 +668,17 @@ bool Parser::parseTypeArgs(llvm::SmallVectorImpl<TypeSpec *> &TypeArgs) {
       return false;
     TypeArgs.push_back(T);
   } while (tryConsume(tok::comma));
-  return expect(tok::greater, "after the type arguments");
+  return expectTypeListEnd("after the type arguments");
+}
+
+bool Parser::expectTypeListEnd(llvm::StringRef Context) {
+  if (Tok.isNot(tok::greater_equal))
+    return expect(tok::greater, Context);
+  Token Equal = Tok; // TList<T>=class
+  Tok = Equal.splitGreaterEqual();
+  noteConsumed();
+  Tok = Equal;
+  return true;
 }
 
 bool Parser::tryConsume(tok::TokenKind K) {
@@ -1235,7 +1272,18 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
 // typedConstValue = expression | aggregate .
 // aggregate = "(" typedConstValue { "," typedConstValue } ")"
 //           | "(" ident ":" typedConstValue { ";" ident ":" typedConstValue } ")" .
-// A parenthesized scalar `(1 + 2)` parses as a one-element aggregate.
+// A parenthesized scalar `(1 + 2)` parses as a one-element aggregate, but one
+// that an operator or a selector follows starts an expression: `(1 + 2) * 3`.
+static Expr *aggregateAsParen(ASTContext &Ctx, Expr *V) {
+  auto *A = llvm::dyn_cast<AggregateExpr>(V);
+  if (!A)
+    return V;
+  if (A->isRecordForm() || A->getElements().size() != 1)
+    return nullptr;
+  Expr *Inner = aggregateAsParen(Ctx, A->getElements()[0]->Value);
+  return Inner ? Ctx.create<ParenExpr>(A->getRange(), Inner) : nullptr;
+}
+
 Expr *Parser::parseTypedConstValue() {
   if (Tok.isNot(tok::l_paren))
     return parseExpression();
@@ -1258,8 +1306,19 @@ Expr *Parser::parseTypedConstValue() {
     Diags.note(LParen, "to match this '('");
     return nullptr;
   }
-  return Ctx.create<AggregateExpr>(SourceRange(LParen, PrevTokEnd),
-                                   Ctx.copyArray<AggregateElement *>(Elems));
+  Expr *Agg = Ctx.create<AggregateExpr>(SourceRange(LParen, PrevTokEnd),
+                                        Ctx.copyArray<AggregateElement *>(Elems));
+  if (Tok.isOneOf(tok::comma, tok::semi, tok::r_paren))
+    return Agg;
+  if (Expr *Paren = aggregateAsParen(Ctx, Agg)) {
+    Expr *First = Paren;
+    if (Tok.isOneOf(tok::period, tok::caret, tok::l_square))
+      First = parseSelectors(Paren);
+    Expr *E = First ? parseExpression(First) : nullptr;
+    if (E != Paren)
+      return E;
+  }
+  return Agg;
 }
 
 // constPart = "const" ident "=" constExpr ";" { ident "=" constExpr ";" } .
@@ -1425,7 +1484,7 @@ void Parser::parseTypePart(llvm::SmallVectorImpl<Decl *> &Decls,
                                    "them");
 }
 
-// typeDecl = ident [ "<" ident { "," ident } ">" ] "=" type hints ";" .
+// typeDecl = ident [ "<" typeParams ">" ] "=" type hints ";" .
 // (the type parameters: of a generic type, Generic; GenericTypeParams
 // receives them). Null after an error; the ";" is consumed either way.
 TypeDecl *Parser::parseTypeDecl(bool InMembers, bool Generic) {
@@ -1437,29 +1496,12 @@ TypeDecl *Parser::parseTypeDecl(bool InMembers, bool Generic) {
     consumeToken();
     bool ParamsOK = true;
     if (Generic) {
-      llvm::SmallVector<Identifier, 2> TypeParams;
-      if (expect(tok::less, "and type parameters after the name of a "
-                            "generic type")) {
-        do {
-          Identifier P;
-          if (!expectIdentifier(P, "type parameter name"))
-            break;
-          TypeParams.push_back(P);
-          if (Tok.is(tok::colon)) {
-            Diags.error(Tok.getLocation(),
-                        "write the constraints of type parameters in a "
-                        "'where' clause: where " + P.Spelling + ": class");
-            skipUntil({tok::greater, tok::semi});
-          }
-        } while (tryConsume(tok::comma));
-        ParamsOK = expect(tok::greater, "after the type parameters") &&
-                   !TypeParams.empty();
-        while (ParamsOK && startsWhere()) // generic TBox<T> where T: class = ...
-          parseWhereClause();
-      } else {
-        ParamsOK = false;
-      }
-      GenericTypeParams = Ctx.copyArray<Identifier>(TypeParams);
+      GenericTypeParams = {};
+      ParamsOK = expect(tok::less, "and type parameters after the name of a "
+                                   "generic type") &&
+                 parseTypeParamList() && !GenericTypeParams.empty();
+      while (ParamsOK && startsWhere()) // generic TBox<T> where T: class = ...
+        parseWhereClause();
     }
     TypeSpec *TS = nullptr;
     bool IsPartial = false;
@@ -1841,7 +1883,7 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   }
   if (Name.isValid() && !ClassName.isValid())
     declareName(Name); // (declared(NAME); a method's is its class's)
-  if (ParsingGeneric && Name.isValid() && Tok.is(tok::less)) // <T, U>
+  if (ParsingGeneric && Name.isValid() && tryConsume(tok::less)) // <T, U>
     parseTypeParamList();
   if (Name.isValid() && MK != MethodKind::None && !ClassName.isValid()) {
     std::string K = (ParsingClassInit ? "class " : "") + std::string(Kind);
@@ -2106,7 +2148,7 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   Identifier Name;
   if (!expectIdentifier(Name, std::string(Kind) + " name"))
     return nullptr;
-  if (ParsingGeneric && Tok.is(tok::less)) // generic function M<T>
+  if (ParsingGeneric && tryConsume(tok::less)) // generic function M<T>
     parseTypeParamList();
   llvm::SmallVector<VarDecl *, 4> Params;
   bool HasParamList = Tok.is(tok::l_paren);
@@ -3738,7 +3780,46 @@ static bool continuesConstExpr(tok::TokenKind K) {
   }
 }
 
-// simpleType = typeIdent | "(" identList ")" | constExpr ".." constExpr .
+// enumType = "(" enumValue { "," enumValue } ")" .
+// enumValue = ident [ ( "=" | ":=" ) constExpr ] .  (the number: tp, objfpc)
+TypeSpec *Parser::parseEnumValues(SourceLocation Start, bool Scoped,
+                                  llvm::SmallVectorImpl<Identifier> &Names) {
+  llvm::SmallVector<Expr *, 8> Numbers(Names.size(), nullptr);
+  bool Listed = false, Numbered = false;
+  do {
+    Identifier N;
+    Listed = expectIdentifier(N, "enumeration value name");
+    if (!Listed)
+      break;
+    Names.push_back(N);
+    Expr *Number = nullptr;
+    if (Tok.isOneOf(tok::equal, tok::colon_equal)) {
+      if (LangOpts.Mode == LangMode::ISO)
+        Diags.error(Tok.getLocation(),
+                    "the number of an enumeration value is a Turbo/Free Pascal "
+                    "extension; use --mode=tp",
+                    {Tok.getRange()});
+      consumeToken();
+      Number = parseExpression();
+      Listed = Number != nullptr;
+      Numbered = true;
+    }
+    Numbers.push_back(Number);
+  } while (Listed && tryConsume(tok::comma));
+  if (!Scoped)
+    for (const Identifier &N : Names)
+      declareName(N);
+  if (!Listed || !expect(tok::r_paren, "after enumeration values"))
+    return nullptr;
+  auto *ES =
+      Ctx.create<EnumTypeSpec>(SourceRange(Start, PrevTokEnd),
+                               Ctx.copyArray<Identifier>(Names), Scoped);
+  if (Numbered)
+    ES->setNumbers(Ctx.copyArray<Expr *>(Numbers));
+  return ES;
+}
+
+// simpleType = typeIdent | enumType | constExpr ".." constExpr .
 TypeSpec *Parser::parseSimpleType() {
   SourceLocation Start = Tok.getLocation();
 
@@ -3749,16 +3830,7 @@ TypeSpec *Parser::parseSimpleType() {
     bool Scoped = scopedEnums(); // {$scopedenums on}: TColor.Red only
     consumeToken();
     llvm::SmallVector<Identifier, 8> Names;
-    bool Listed = parseIdentList(Names, "enumeration value name");
-    if (!Scoped)
-      for (const Identifier &N : Names)
-        declareName(N);
-    if (!Listed)
-      return nullptr;
-    if (!expect(tok::r_paren, "after enumeration values"))
-      return nullptr;
-    return Ctx.create<EnumTypeSpec>(SourceRange(Start, PrevTokEnd),
-                                    Ctx.copyArray<Identifier>(Names), Scoped);
+    return parseEnumValues(Start, Scoped, Names);
   }
 
   if (Tok.is(tok::identifier) && !continuesConstExpr(peekToken().getKind()))
@@ -3795,6 +3867,9 @@ TypeSpec *Parser::parseTupleType(bool Always) {
   bool Bare = true;
   do {
     TupleElementSpec El;
+    if (Bare && !Always && Tok.is(tok::identifier) &&
+        peekToken().isOneOf(tok::equal, tok::colon_equal))
+      return parseEnumValues(Start, Scoped, Names); // (a, b = 5)
     if (Tok.is(tok::identifier) && peekToken().is(tok::colon)) {
       El.Name = makeIdentifier(Tok);
       consumeToken();
@@ -6099,10 +6174,10 @@ static Expr *makeBinary(ASTContext &Ctx, BinaryOp Op, SourceLocation OpLoc,
   return Ctx.create<BinaryExpr>(Range, Op, OpLoc, L, R);
 }
 
-Expr *Parser::parseExpression() {
+Expr *Parser::parseExpression(Expr *First) {
   if (!enterNesting())
     return nullptr;
-  Expr *E = parseExpressionImpl();
+  Expr *E = parseExpressionImpl(First);
   // a ?? b (objfpc): below the comparisons, grouping to the right
   if (E && Tok.is(tok::question_question)) {
     SourceLocation OpLoc = consumeToken();
@@ -6126,8 +6201,8 @@ Expr *Parser::parseExpression() {
 }
 
 // expression = simpleExpr [ relOp simpleExpr ] .
-Expr *Parser::parseExpressionImpl() {
-  Expr *LHS = parseSimpleExpression();
+Expr *Parser::parseExpressionImpl(Expr *First) {
+  Expr *LHS = parseSimpleExpression(First);
   if (!LHS)
     return nullptr;
 

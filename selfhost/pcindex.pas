@@ -972,6 +972,10 @@ begin
           listAdd(b.pending, @ts^.tname);
       end;
     tsTuple: typeSpecs(ts^.tupSpecs);
+    tsEnum:
+      for i := 0 to ts^.enumNumbers.count - 1 do
+        if listGet(ts^.enumNumbers, i) <> nil then
+          expr(PNode(listGet(ts^.enumNumbers, i)));
     tsSubrange:
       begin
         expr(ts^.lo);

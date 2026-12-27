@@ -270,6 +270,7 @@ var
   errMsgs, fileStrs, locRecs: TIntMap;
   stringConsts: TIntMap;     { name id of the bytes -> PTVBox of the global }
   enumNameTables: TIntMap;   { type id -> PTVBox: an enumeration's names }
+  enumNumberTables: TIntMap; { type id -> PTVBox: its values' numbers }
   routinesToEmit: TPtrList;  { of PDecl }
   sliceSpecs: TPtrList;      { of PSliceSpec }
   thunksToEmit: TPtrList;    { of PDecl: cdecl routines with a cthunk }
@@ -362,7 +363,10 @@ end;
 
 function isSignedOrdinal(t: PType): boolean;
 begin
-  isSignedOrdinal := isSignedIntegerLike(t);
+  if getBase(t)^.kind = tyEnum then
+    isSignedOrdinal := getBase(t)^.enumLo < 0 { (A = -1, B) }
+  else
+    isSignedOrdinal := isSignedIntegerLike(t);
 end;
 
 { The values a register of ordinal type t can hold whatever the program did:
@@ -377,8 +381,13 @@ begin
   b := getBase(t);
   if b^.kind = tyEnum then
   begin
-    r.lo := 0;
-    r.hi := 4294967295; { held in 32 bits }
+    r.lo := 0; { held in 32 bits }
+    r.hi := 4294967295;
+    if isSignedOrdinal(b) then
+    begin
+      r.lo := -2147483648;
+      r.hi := 2147483647;
+    end;
     storageBounds := r;
   end
   else if b^.kind = tyBoolean then
@@ -403,7 +412,10 @@ end;
 
 function intBits(t: PType): longint;
 begin
-  intBits := getBase(t)^.bits;
+  if getBase(t)^.kind = tyEnum then
+    intBits := 32 { (one with negative values is a signed ordinal) }
+  else
+    intBits := getBase(t)^.bits;
 end;
 
 { Methods have the hidden parameter Self, except a record's class methods

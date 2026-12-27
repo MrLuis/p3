@@ -9,7 +9,7 @@ type
   end;
 
 const
-  numRuntimeFuncs = 81;
+  numRuntimeFuncs = 82;
   runtimeFuncs: array[1..numRuntimeFuncs] of TRuntimeFuncAttr = (
     (name: '__pas_str_compare'; pureQuery: true; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 3; writeMask: 0; slotMask: 0),
     (name: '__pas_str_pos'; pureQuery: true; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 3; writeMask: 0; slotMask: 0),
@@ -82,6 +82,7 @@ const
     (name: '__pas_write_int'; pureQuery: false; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 0; writeMask: 0; slotMask: 0),
     (name: '__pas_write_bool'; pureQuery: false; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 0; writeMask: 0; slotMask: 0),
     (name: '__pas_write_real'; pureQuery: false; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 0; writeMask: 0; slotMask: 0),
+    (name: '__pas_enum_index'; pureQuery: true; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 1; writeMask: 0; slotMask: 0),
     (name: '__pas_write_enum'; pureQuery: false; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 2; writeMask: 0; slotMask: 0),
     (name: '__pas_write_elem'; pureQuery: false; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 0; writeMask: 0; slotMask: 0),
     (name: '__pas_read_elem'; pureQuery: false; returnsFresh: false; returnsBool: false; neverFree: true; readMask: 0; writeMask: 2; slotMask: 0),

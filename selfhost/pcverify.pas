@@ -371,7 +371,7 @@ begin
       end;
     tyChar: valuesOf := characters(255);
     tyWideChar: valuesOf := characters(65535);
-    tyEnum: valuesOf := range(0, t^.enumValues.count - 1);
+    tyEnum: valuesOf := range(t^.enumLo, t^.enumHi);
     tyReal:
       if t^.realBits = 64 then { (a Single has its own arithmetic: not encoded) }
       begin

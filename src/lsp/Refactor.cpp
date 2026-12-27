@@ -50,6 +50,31 @@ struct Tokens : std::vector<Tok> {
   }
 };
 
+/// Does the > of a `>=` after the tokens R end type parameters or arguments
+/// (generic TList<T>=class)? It is then two symbols.
+bool typeListEnds(const Tokens &R) {
+  int Depth = 1;
+  size_t I = R.size();
+  while (I > 0 && Depth > 0) {
+    const Tok &X = R[--I];
+    if (X.S == ">")
+      ++Depth;
+    else if (X.S == "<")
+      --Depth;
+    else if (X.K != Tok::Ident && X.S != "," && X.S != ";" && X.S != ":" &&
+             X.S != ".")
+      return false;
+  }
+  // the name before the <, and what is before it
+  do {
+    if (I == 0 || R[I - 1].K != Tok::Ident)
+      return false;
+    --I;
+  } while (I > 0 && R[I - 1].S == "." && I-- > 0);
+  return I > 0 && (R[I - 1].S == "generic" || R[I - 1].S == "function" ||
+                   R[I - 1].S == "procedure" || R[I - 1].S == "specialize");
+}
+
 Tokens tokenize(llvm::StringRef T, bool All) {
   Tokens R;
   size_t I = 0, N = T.size();
@@ -135,6 +160,8 @@ Tokens tokenize(llvm::StringRef T, bool All) {
     for (const char *P : Two)
       if (T.substr(I).starts_with(P))
         L = 2;
+    if (L == 2 && C == '>' && typeListEnds(R))
+      L = 1;
     R.add({Tok::Sym, B, I + L, T.substr(I, L).str()});
     I += L;
   }

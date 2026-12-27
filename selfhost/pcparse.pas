@@ -208,7 +208,8 @@ end;
 
 function makeIdentifier(const t: TToken): TIdent; forward;
 
-function consumeToken: TLoc;
+{ Records the current token as consumed. }
+procedure noteConsumed;
 var
   p: PToken;
   id: PIdent;
@@ -232,8 +233,13 @@ begin
     p^ := tok;
     listAdd(stmtTokens^, p);
   end;
-  consumeToken := tok.loc;
   prevTokEnd := tokenEnd(tok);
+end;
+
+function consumeToken: TLoc;
+begin
+  noteConsumed;
+  consumeToken := tok.loc;
   if hasPeek then
   begin
     tok := peekTok;
@@ -300,6 +306,20 @@ begin
     msg := msg + ' ' + context;
   diagError(where, msg);
   expect := false;
+end;
+
+{ The '>' that ends type parameters or arguments: also the first half of a
+  `>=` (TList<T>=class), whose '=' becomes the current token. }
+function expectTypeListEnd(const context: string): boolean;
+begin
+  if tok.kind <> tkGreaterEqual then
+    exit(expect(tkGreater, context));
+  tok.kind := tkGreater;
+  tok.len := 1;
+  noteConsumed;
+  tok.kind := tkEqual;
+  tok.loc := tok.loc + 1;
+  expectTypeListEnd := true;
 end;
 
 procedure skipUntil(stop: TTokenSet);
@@ -608,6 +628,8 @@ function newRoutine(loc: TLoc; const name: TIdent; isFunction: boolean;
                     resultSpec: PTypeSpec; body: PBlock;
                     isForward: boolean): PDecl; forward;
 function parseExpression: PNode; forward;
+{ first: the first operand, already parsed (or nil) }
+function parseExpressionFrom(first: PNode): PNode; forward;
 
 { attributes = ( "[" attribute ( "," attribute )* "]" )* .
   attribute  = ident [ "(" [ expr ( "," expr )* ] ")" ] .   (Turbo/FPC)
@@ -684,6 +706,7 @@ function parseSimpleExpressionFrom(first: PNode): PNode; forward;
 function nameRef(const id: TIdent): PNode; forward;
 function parseSelectors(base: PNode): PNode; forward;
 function startsWhere: boolean; forward;
+function parseTypeParamList: boolean; forward;
 procedure parseWhereClause; forward;
 function parseFormalParams(var params: TPtrList): boolean; forward;
 function parseFormalParamsClose(var params: TPtrList; close: TTokenKind): boolean; forward;
@@ -1435,12 +1458,11 @@ var
   hf: longint;
   hm: PName;
   typeLoc: TLoc;
-  name, tp: TIdent;
+  name: TIdent;
   ts: PTypeSpec;
   d: PDecl;
   isPartial: boolean;
   paramsOK: boolean;
-  typeParams: TPtrList;
 begin
   d := nil;
   begin
@@ -1451,29 +1473,12 @@ begin
     paramsOK := true;
     if generic then
     begin
-      listInit(typeParams);
+      listInit(genericTypeParams);
+      paramsOK := false;
       if expect(tkLess, 'and type parameters after the name of a generic type') then
-      begin
-        repeat
-          if not expectIdentifier(tp, 'type parameter name') then
-            break;
-          listAdd(typeParams, newIdent(tp));
-          if tok.kind = tkColon then
-          begin
-            diagError(tok.loc, 'write the constraints of type parameters in a ' +
-                      '''where'' clause: where ' + nameStr(tp.spelling) + ': class');
-            skipUntil([tkGreater, tkSemi]);
-          end;
-        until not tryConsume(tkComma);
-        paramsOK := expect(tkGreater, 'after the type parameters');
-        if typeParams.count = 0 then
-          paramsOK := false;
-        while paramsOK and startsWhere do { generic TBox<T> where T: class = ... }
-          parseWhereClause;
-      end
-      else
-        paramsOK := false;
-      genericTypeParams := typeParams;
+        paramsOK := parseTypeParamList and (genericTypeParams.count > 0);
+      while paramsOK and startsWhere do { generic TBox<T> where T: class = ... }
+        parseWhereClause;
     end;
     ts := nil;
     isPartial := false;
@@ -1971,58 +1976,17 @@ begin
   parseInlineDirective := false;
 end;
 
-{ <T, U> after a generic routine's or method's name (into
-  genericTypeParams). }
-procedure parseTypeParamList;
+{ class, record, constructor or a type, with commas between: into c; false
+  after an error. }
+function parseConstraints(c: PConstraint): boolean;
 var
-  typeParams: TPtrList;
-  typeParam: TIdent;
-begin
-  consumeToken; { '<' }
-  listInit(typeParams);
-  repeat
-    if not expectIdentifier(typeParam, 'type parameter name') then
-      break;
-    listAdd(typeParams, newIdent(typeParam));
-    if tok.kind = tkColon then
-    begin
-      diagError(tok.loc, 'write the constraints of type parameters in a ' +
-                '''where'' clause: where ' + nameStr(typeParam.spelling) + ': class');
-      skipUntil([tkGreater, tkSemi]);
-    end;
-  until not (tryConsume(tkComma) or tryConsume(tkSemi));
-  expect(tkGreater, 'after the type parameters');
-  genericTypeParams := typeParams;
-end;
-
-{ `where` starts a constraint clause here (objfpc). }
-function startsWhere: boolean;
-begin
-  startsWhere := (mode = lmObjFPC) and isIdentifierNamed('where') and
-                 (peekKind = tkIdentifier);
-end;
-
-{ where = "where" ident ":" constraint, constraint... ; a constraint is
-  "class", "record", "constructor" or a type. (Adds to genericConstraints.) }
-procedure parseWhereClause;
-var
-  c: PConstraint;
-  bases, all: TPtrList;
   t: PTypeSpec;
-  i: longint;
 begin
-  consumeToken; { 'where' }
-  c := PConstraint(arenaAlloc(sizeof(TConstraint)));
+  parseConstraints := false;
   c^.isClass := false;
   c^.isRecord := false;
   c^.isConstructor := false;
   listInit(c^.bases);
-  if not expectIdentifier(c^.param, 'type parameter name after ''where''') then
-    exit;
-  c^.loc := c^.param.loc;
-  if not expect(tkColon, 'after the type parameter in ''where''') then
-    exit;
-  listInit(bases);
   repeat
     if tok.kind = tkKwClass then
     begin
@@ -2044,15 +2008,92 @@ begin
       t := parseTypeIdentifier('constraint');
       if t = nil then
         exit;
-      listAdd(bases, t);
+      listAdd(c^.bases, t);
     end;
   until not tryConsume(tkComma);
-  c^.bases := bases;
-  { (a new list: the generic declaration keeps the one it was given, which a
-    later parse of its tokens must not change) }
+  parseConstraints := true;
+end;
+
+{ A copy of genericConstraints, in all: the generic declaration keeps the list
+  it was given, which a later parse of its tokens must not change. }
+procedure copyConstraints(var all: TPtrList);
+var
+  i: longint;
+begin
   listInit(all);
   for i := 0 to genericConstraints.count - 1 do
     listAdd(all, listGet(genericConstraints, i));
+end;
+
+{ The type parameters of a generic and the '>' after them, the '<' being
+  consumed: `T, U` or, with constraints, `T, U: class; V: record`, where a
+  constraint is for its parameter and those before it that a ',' joins (into
+  genericTypeParams and genericConstraints). False if there is no '>'. }
+function parseTypeParamList: boolean;
+var
+  typeParams, all: TPtrList;
+  typeParam: TIdent;
+  c, one: PConstraint;
+  group, k: longint; { group: the first parameter of the group being read }
+begin
+  listInit(typeParams);
+  copyConstraints(all);
+  group := 0;
+  while true do
+  begin
+    if not expectIdentifier(typeParam, 'type parameter name') then
+      break;
+    listAdd(typeParams, newIdent(typeParam));
+    if tryConsume(tkColon) then
+    begin
+      c := PConstraint(arenaAlloc(sizeof(TConstraint)));
+      if parseConstraints(c) then
+        for k := group to typeParams.count - 1 do
+        begin
+          one := PConstraint(arenaAlloc(sizeof(TConstraint)));
+          one^ := c^;
+          one^.param := PIdent(listGet(typeParams, k))^;
+          one^.loc := one^.param.loc;
+          listAdd(all, one);
+        end
+      else
+        skipUntil([tkGreater, tkGreaterEqual, tkSemi]);
+    end
+    else if tryConsume(tkComma) then
+      continue;
+    if not tryConsume(tkSemi) then
+      break;
+    group := typeParams.count;
+  end;
+  genericTypeParams := typeParams;
+  genericConstraints := all;
+  parseTypeParamList := expectTypeListEnd('after the type parameters');
+end;
+
+{ `where` starts a constraint clause here (objfpc). }
+function startsWhere: boolean;
+begin
+  startsWhere := (mode = lmObjFPC) and isIdentifierNamed('where') and
+                 (peekKind = tkIdentifier);
+end;
+
+{ where = "where" ident ":" constraint, constraint... ; a constraint is
+  "class", "record", "constructor" or a type. (Adds to genericConstraints.) }
+procedure parseWhereClause;
+var
+  c: PConstraint;
+  all: TPtrList;
+begin
+  consumeToken; { 'where' }
+  c := PConstraint(arenaAlloc(sizeof(TConstraint)));
+  if not expectIdentifier(c^.param, 'type parameter name after ''where''') then
+    exit;
+  c^.loc := c^.param.loc;
+  if not expect(tkColon, 'after the type parameter in ''where''') then
+    exit;
+  if not parseConstraints(c) then
+    exit;
+  copyConstraints(all);
   listAdd(all, c);
   genericConstraints := all;
 end;
@@ -2219,7 +2260,7 @@ begin
   end;
   if identValid(name) and not identValid(clsName) then
     declareName(name); { (declared(NAME); a method's is its class's) }
-  if parsingGeneric and identValid(name) and (tok.kind = tkLess) then { <T, U> }
+  if parsingGeneric and identValid(name) and tryConsume(tkLess) then { <T, U> }
     parseTypeParamList;
   if identValid(name) and (mk <> mtNone) and not identValid(clsName) then
   begin
@@ -2565,7 +2606,7 @@ begin
 
   if not expectIdentifier(name, kind + ' name') then
     exit;
-  if parsingGeneric and (tok.kind = tkLess) then { generic function M<T> }
+  if parsingGeneric and tryConsume(tkLess) then { generic function M<T> }
     parseTypeParamList;
   listInit(params);
   hasParamList := tok.kind = tkLParen;
@@ -3291,7 +3332,7 @@ begin
       exit;
     listAdd(typeArgs, t);
   until not tryConsume(tkComma);
-  parseTypeArgs := expect(tkGreater, 'after the type arguments');
+  parseTypeArgs := expectTypeListEnd('after the type arguments');
 end;
 
 { specialize Name<T1, ...>, after which a call's arguments may follow. }
@@ -3688,14 +3729,36 @@ end;
 // typedConstValue = expression | aggregate .
 // aggregate = "(" typedConstValue { "," typedConstValue } ")"
 // | "(" ident ":" typedConstValue { ";" ident ":" typedConstValue } ")" .
-// A parenthesized scalar (1 + 2) parses as a one-element aggregate.
+// A parenthesized scalar (1 + 2) parses as a one-element aggregate, but one
+// that an operator or a selector follows starts an expression: (1 + 2) * 3.
+function aggregateAsParen(v: PNode): PNode;
+var
+  el: PAggElement;
+  inner, n: PNode;
+begin
+  if v^.kind <> nkAggregate then
+    exit(v);
+  aggregateAsParen := nil;
+  if v^.aggElems.count <> 1 then
+    exit;
+  el := PAggElement(listGet(v^.aggElems, 0));
+  if el^.field.name <> nil then
+    exit;
+  inner := aggregateAsParen(el^.value);
+  if inner = nil then
+    exit;
+  n := newNode(nkParen, v^.b, v^.e);
+  n^.inner := inner;
+  aggregateAsParen := n;
+end;
+
 function parseTypedConstValue: PNode;
 var
   lparen: TLoc;
   elems: TPtrList;
   recordForm: boolean;
   field: TIdent;
-  v, a: PNode;
+  v, a, paren: PNode;
   el: PAggElement;
   sep: TTokenKind;
 begin
@@ -3731,6 +3794,20 @@ begin
   end;
   a := newNode(nkAggregate, lparen, prevTokEnd);
   a^.aggElems := elems;
+  if tok.kind in [tkComma, tkSemi, tkRParen] then
+    exit(a);
+  paren := aggregateAsParen(a);
+  if paren <> nil then
+  begin
+    v := paren;
+    if tok.kind in [tkPeriod, tkCaret, tkLSquare] then
+      v := parseSelectors(paren);
+    if v = nil then
+      exit;
+    v := parseExpressionFrom(v);
+    if v <> paren then
+      exit(v);
+  end;
   parseTypedConstValue := a;
 end;
 
@@ -5299,6 +5376,59 @@ begin
                               tkKwMod];
 end;
 
+{ enumType = "(" enumValue [ "," enumValue ]... ")" .
+  enumValue = ident [ ( "=" | ":=" ) constExpr ] .  (the number: tp, objfpc)
+  From the current token to the ")", after the values in names (which have no
+  numbers). }
+function parseEnumValues(start: TLoc; scoped: boolean; var names: TPtrList): PTypeSpec;
+var
+  numbers: TPtrList;
+  listed, numbered: boolean;
+  name: TIdent;
+  number: PNode;
+  es: PTypeSpec;
+  i: longint;
+begin
+  parseEnumValues := nil;
+  listInit(numbers);
+  for i := 1 to names.count do
+    listAdd(numbers, nil);
+  numbered := false;
+  repeat
+    listed := expectIdentifier(name, 'enumeration value name');
+    if not listed then
+      break;
+    listAdd(names, newIdent(name));
+    number := nil;
+    if tok.kind in [tkEqual, tkColonEqual] then
+    begin
+      if mode = lmISO then
+        diagErrorR(tok.loc, 'the number of an enumeration value is a Turbo/Free Pascal ' +
+                   'extension; use --mode=tp', tokenRange(tok));
+      consumeToken;
+      number := parseExpression;
+      listed := number <> nil;
+      numbered := true;
+    end;
+    listAdd(numbers, number);
+  until not listed or not tryConsume(tkComma);
+  if not scoped then
+    for i := 0 to names.count - 1 do
+      declareName(PIdent(listGet(names, i))^);
+  if not listed then
+    exit;
+  if not expect(tkRParen, 'after enumeration values') then
+    exit;
+  es := newTypeSpec(tsEnum, start, prevTokEnd);
+  es^.enumNames := names;
+  es^.enumScoped := scoped;
+  listInit(es^.enumNumbers);
+  if numbered then
+    es^.enumNumbers := numbers;
+  es^.enumTuple := nil;
+  parseEnumValues := es;
+end;
+
 { tupleType = "(" element ( "," element )* ")" .  (objfpc)
   element = [ ident ":" ] type .
   A list of names only is an enumeration, unless always (where a type must
@@ -5322,6 +5452,9 @@ begin
   listInit(elSpecs);
   bare := true;
   repeat
+    if bare and not always and (tok.kind = tkIdentifier) and
+       (peekKind in [tkEqual, tkColonEqual]) then { (a, b = 5) }
+      exit(parseEnumValues(start, scoped, names));
     name := noIdent;
     if (tok.kind = tkIdentifier) and (peekKind = tkColon) then
     begin
@@ -5386,19 +5519,19 @@ begin
   es := newTypeSpec(tsEnum, start, prevTokEnd);
   es^.enumNames := names;
   es^.enumScoped := scoped;
+  listInit(es^.enumNumbers);
   es^.enumTuple := tt;
   parseTupleType := es;
 end;
 
-{ simpleType = typeIdent | "(" identList ")" | constExpr ".." constExpr . }
+{ simpleType = typeIdent | enumType | constExpr ".." constExpr . }
 function parseSimpleType: PTypeSpec;
 var
   start: TLoc;
   names: TPtrList;
   ts: PTypeSpec;
   lo, hi: PNode;
-  listed, scoped: boolean;
-  i: longint;
+  scoped: boolean;
 begin
   parseSimpleType := nil;
   start := tok.loc;
@@ -5409,19 +5542,7 @@ begin
     scoped := lx.scopedEnums; { $scopedenums on: TColor.Red only }
     consumeToken;
     listInit(names);
-    listed := parseIdentList(names, 'enumeration value name');
-    if not scoped then
-      for i := 0 to names.count - 1 do
-        declareName(PIdent(listGet(names, i))^);
-    if not listed then
-      exit;
-    if not expect(tkRParen, 'after enumeration values') then
-      exit;
-    ts := newTypeSpec(tsEnum, start, prevTokEnd);
-    ts^.enumNames := names;
-    ts^.enumScoped := scoped;
-    ts^.enumTuple := nil;
-    exit(ts);
+    exit(parseEnumValues(start, scoped, names));
   end;
   if (tok.kind = tkIdentifier) and not continuesConstExpr(peekKind) then
     exit(parseNamedType);
@@ -8599,14 +8720,17 @@ begin
   parseForAll := n;
 end;
 
-function parseExpressionImpl: PNode;
+function parseExpressionImpl(first: PNode): PNode;
 var
   lhs, rhs, res: PNode;
   op, op2: TBinaryOp;
   opLoc: TLoc;
 begin
   parseExpressionImpl := nil;
-  lhs := parseSimpleExpression;
+  if first <> nil then
+    lhs := parseSimpleExpressionFrom(first)
+  else
+    lhs := parseSimpleExpression;
   if lhs = nil then
     exit;
   if not peekRelOp(op) then
@@ -8638,13 +8762,18 @@ begin
 end;
 
 function parseExpression: PNode;
+begin
+  parseExpression := parseExpressionFrom(nil);
+end;
+
+function parseExpressionFrom(first: PNode): PNode;
 var
   e, r, n: PNode;
   opLoc: TLoc;
 begin
   if not enterNesting then
     exit(nil);
-  e := parseExpressionImpl;
+  e := parseExpressionImpl(first);
   { a ?? b (objfpc): below the comparisons, grouping to the right }
   if (e <> nil) and (tok.kind = tkQuestionQuestion) then
   begin
@@ -8676,7 +8805,7 @@ begin
       e := makeBinary(boOr, opLoc, n, r);
     end;
   end;
-  parseExpression := e;
+  parseExpressionFrom := e;
   nesting := nesting - 1;
 end;
 

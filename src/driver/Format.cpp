@@ -108,6 +108,46 @@ size_t templateEnd(llvm::StringRef S, size_t I, bool Raw) {
   return I;
 }
 
+/// Is the < at I the one of a generic's type parameters: `generic TList<`,
+/// `function TFoo.Map<`? With Args, or of `specialize TList<`.
+bool typeListOpens(const std::vector<Tok> &T, size_t I, bool Args) {
+  size_t J = I; // the first word of the name
+  do {
+    if (J == 0 || T[J - 1].K != TK::Word)
+      return false;
+    --J;
+  } while (J > 0 && T[J - 1].Text == "." && J-- > 0);
+  if (J == 0 || T[J - 1].K != TK::Word)
+    return false;
+  llvm::StringRef W = T[J - 1].Text;
+  return W.equals_insensitive("generic") || W.equals_insensitive("function") ||
+         W.equals_insensitive("procedure") ||
+         (Args && W.equals_insensitive("specialize"));
+}
+
+/// Does the > of a `>=` after the tokens T end type parameters or arguments
+/// (generic TList<T>=class)? It is then two symbols.
+bool typeListEnds(const std::vector<Tok> &T) {
+  int Depth = 1;
+  for (size_t I = T.size(); I-- > 0;) {
+    const Tok &X = T[I];
+    if (X.K == TK::Word || isComment(X))
+      continue;
+    if (X.K != TK::Sym)
+      return false;
+    if (X.Text == ">")
+      ++Depth;
+    else if (X.Text == ">>")
+      Depth += 2;
+    else if (X.Text == "<") {
+      if (--Depth == 0)
+        return typeListOpens(T, I, true);
+    } else if (X.Text != "," && X.Text != ";" && X.Text != ":" && X.Text != ".")
+      return false;
+  }
+  return false;
+}
+
 void scan(llvm::StringRef S, std::vector<Tok> &Out) {
   size_t I = 0, N = S.size();
   while (true) {
@@ -203,6 +243,8 @@ void scan(llvm::StringRef S, std::vector<Tok> &Out) {
           I = B + 2;
           break;
         }
+      if (I == B + 2 && C == '>' && C1 == '=' && typeListEnds(Out))
+        I = B + 1;
     }
     llvm::StringRef Text = S.slice(B, I);
     if (K == TK::Line)
@@ -264,7 +306,7 @@ class Layout {
   std::vector<std::string> W;     ///< lower-case words ("" for the rest)
   std::vector<char> Binary;       ///< + and - that are binary
   std::vector<char> Postfix;      ///< ^ that follows an operand
-  std::vector<char> Generic;      ///< the < and > (or >>) of type arguments
+  std::vector<char> Generic;      ///< the < and > (or >>) of type arguments; 2: of a list with constraints
   std::vector<Entry> Stack;
   unsigned Cont = 0;              ///< single-statement bodies open (if/else/do)
   int Paren = 0;
@@ -370,10 +412,13 @@ class Layout {
       P = static_cast<int>(I);
     }
     // TList<Integer>: a < right after a name, closed by a > with only
-    // names, dots and commas between (anything else: a comparison).
+    // names, dots and commas between (anything else: a comparison). In the
+    // type parameters of a generic also constraints (T: class; U: record).
     for (size_t I = 1; I < T.size(); ++I) {
-      if (!sym(I, "<") || T[I].Gap.size() || T[I - 1].K != TK::Word ||
-          keyword(W[I - 1]))
+      if (!sym(I, "<") || T[I - 1].K != TK::Word || keyword(W[I - 1]))
+        continue;
+      bool Params = typeListOpens(T, I, false), Constraints = false;
+      if (!Params && T[I].Gap.size())
         continue;
       int Depth = 0;
       for (size_t J = I; J < T.size(); ++J) {
@@ -388,9 +433,14 @@ class Layout {
               for (size_t K = I; K < J; ++K)
                 if (sym(K, "<") || sym(K, ">") || sym(K, ">>"))
                   Generic[K] = 1;
+              if (Constraints)
+                Generic[I] = Generic[J] = 2;
             }
             break;
           }
+        } else if (Params && (isComment(X) || sym(J, ":") || sym(J, ";") ||
+                              oneOf(W[J], {"class", "record", "constructor"}))) {
+          Constraints = true;
         } else if (X.K == TK::Word ? keyword(W[J])
                                    : !(X.K == TK::Sym && (X.Text == "," || X.Text == "." || X.Text == "(" ||
                                          X.Text == ")"))) {
@@ -425,7 +475,7 @@ class Layout {
         ((b(">") || b(">>")) && Generic[I]))
       return 0;
     if ((a(">") || a(">>")) && Generic[I - 1])
-      return Keep;
+      return b("=") ? 1 : Keep;
     if (b(")") || b("]") || a("(") || a("[") || b(",") || b(";"))
       return 0;
     if (a(",") || a(";"))
@@ -733,7 +783,7 @@ public:
           bool Continued = Paren > 0;
           if (Paren > 0) {
             int P = Paren;
-            if (sym(I, ")") || sym(I, "]"))
+            if (sym(I, ")") || sym(I, "]") || (Generic[I] == 2 && !sym(I, "<")))
               --P;
             Level += P;
             // keep what is written if it is to the right of the line that
@@ -832,13 +882,13 @@ public:
         }
       }
       if (X.K == TK::Sym) {
-        if (X.Text == "(" || X.Text == "[") {
+        if (X.Text == "(" || X.Text == "[" || (Generic[I] == 2 && X.Text == "<")) {
           if (Paren++ == 0) {
             AnchorOld = LineOld;
             AnchorNew = LineNew;
           }
         }
-        else if ((X.Text == ")" || X.Text == "]") && Paren > 0)
+        else if ((X.Text == ")" || X.Text == "]" || Generic[I] == 2) && Paren > 0)
           --Paren;
         else if (X.Text == ";" && Paren == 0) {
           Cont = 0;

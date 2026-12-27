@@ -30,6 +30,11 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/inlinevar.pas %S/../codegen/Inputs/inlinevar.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/inlinevar.pas %S/../run/owned.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/inlinevar.pas %S/../run/owned.pas | FileCheck %s
+; Enumeration values with a number (--mode=objfpc).
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas %S/../sema/Inputs/enum-values | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
 ; Template strings (tp and objfpc): tokens, trees, diagnostics and code.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/template.pas %S/../run/template-classes.pas %S/../codegen/Inputs/template.pas %S/../sema/Inputs/template | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/template.pas %S/../run/template-classes.pas %S/../codegen/Inputs/template.pas | FileCheck %s
@@ -212,10 +217,10 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run %S/../codegen/Inputs %S/../../rtl %S/../../bench | FileCheck %s
 ; Both read the library's precompiled interfaces (.p3i) for a unit's uses.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--no-project -o -" --modes=tp --ref p3 --new %t.p3 %S/Inputs/interface | FileCheck %s
-; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../sema/Inputs/where | FileCheck %s
-; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas | FileCheck %s
-; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../sema/Inputs/where | FileCheck %s
-; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../sema/Inputs/where | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../run/inline-constraints.pas %S/../sema/Inputs/where | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../run/inline-constraints.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../run/inline-constraints.pas %S/../sema/Inputs/where | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/where.pas %S/../run/inline-constraints.pas %S/../sema/Inputs/where | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/scope.pas %S/../sema/Inputs/scope | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/scope.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/scope.pas %S/../sema/Inputs/scope | FileCheck %s
@@ -247,4 +252,7 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-smt --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run %S/../verify %S/../../rtl | FileCheck %s
 ; (and what must be proved to remove checks)
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-smt --extra="--fverify-strict -o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run %S/../verify %S/../../rtl | FileCheck %s
+; Typed constants whose values start with a parenthesis (--mode=objfpc).
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/typedconst-paren.pas %S/../sema/Inputs/typedconst-paren | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/typedconst-paren.pas | FileCheck %s
 ; CHECK: runs, 0 differ

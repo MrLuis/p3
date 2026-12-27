@@ -487,6 +487,13 @@ begin
           id := PIdent(listGet(ts^.enumNames, i));
           lineName('EnumValue ''', id^.name);
           loc(id^.loc);
+          if i < ts^.enumNumbers.count then
+            if listGet(ts^.enumNumbers, i) <> nil then
+            begin
+              indent := indent + 2;
+              visitExpr(PNode(listGet(ts^.enumNumbers, i)));
+              indent := indent - 2;
+            end;
         end;
         indent := indent - 2;
       end;

@@ -1,0 +1,14 @@
+; A typed constant's value, or an element of one, that starts with a
+; parenthesis and goes on after it, (V) + 1: the usual errors. Only a value in
+; parentheses can go on, not a list or a record's fields.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/typedconst-paren/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:7:32: error: a parenthesized list cannot initialize 'integer'
+; CHECK: errors.pas:8:32: error: typed constant value must be a constant
+; CHECK: errors.pas:9:29: error: value 300 is out of range for 'byte'
+; CHECK: errors.pas:10:31: error: initializer for 'array [0..1] of integer' must list 2 elements, separated by ','
+; CHECK-NOT: error:
+; RUN: not %p3 --mode=objfpc -c %S/Inputs/typedconst-paren/list.pas -o %t.o 2>&1 | FileCheck --check-prefix=LIST %s
+; LIST: list.pas:3:38: error: expected ')' after typed constant value
+; LIST: list.pas:3:31: note: to match this '('
+; RUN: not %p3 --mode=objfpc -c %S/Inputs/typedconst-paren/record.pas -o %t.o 2>&1 | FileCheck --check-prefix=RECORD %s
+; RECORD: record.pas:5:17: error: expected ';' after typed constant

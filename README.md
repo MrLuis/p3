@@ -108,6 +108,30 @@ const
   Avogadro = 6.022_140e23;
 ```
 
+### Enumeration values with a number
+
+`(A = 5, B, C = $10)`, as in Free Pascal and Delphi (`--mode=tp` and
+`objfpc`; `:=` works too):
+
+```pascal
+type
+  TStatus = (stNone = -1, stReady = 10, stBusy, stDone = 100);
+```
+
+A value without a number has the next one (`stBusy` is 11). A number is any
+integer constant that fits in 32 bits, and can use the values before it
+(`B = Ord(A) * 2`). Numbers can be in any order and repeat; `Write` then
+writes the first name with that number. `Low` and `High` are the values with
+the least and the greatest number.
+
+Numbers can leave gaps. An array over such a type has an element for each
+number from `Low` to `High`, and `for S := Low(TStatus) to High(TStatus)`
+goes through the gaps too, so `Succ`, `Pred` and `for S in TStatus` are
+errors when there are any. Writing a variable whose number is no value's is a
+runtime error. A set needs numbers in 0..255. The JSON, XML, TOML and YAML
+generators do not take an enumeration where two values share a number (a
+duplicate `case` label in the generated code).
+
 ### Type inference
 
 `var x := e`, `const x := e`, generic calls, array literals and lambda
@@ -640,6 +664,25 @@ var X := 1;
 var Y := 2;
 WriteLn(SwapAndFirst(X, Y));  // inferred <Integer>, or: specialize SwapAndFirst<Integer>(X, Y)
 ```
+
+A constraint says what a type argument must be: `class`, `record`,
+`constructor` (a class with a constructor without parameters), a class it is or
+descends from, or an interface it implements. It is checked where the generic is
+specialized. Write it with the type parameters, as in Free Pascal and Delphi, or
+in a `where` clause; `,` adds a constraint and `;` starts the next parameter:
+
+```pascal
+type
+  generic TObjectList<T: class> = class ... end;
+  generic TMap<K; V: class, constructor> = class ... end;   // K can be anything
+  generic TPair<A, B: record> = record ... end;             // both are records
+  generic TBag<T> where T: class = class ... end;           // the same as <T: class>
+
+generic function Largest<T: IComparable>(const a, b: T): T;
+```
+
+`record` accepts records only, not simple types such as `Integer` (as Free
+Pascal does outside its Delphi mode).
 
 ### Assertions
 

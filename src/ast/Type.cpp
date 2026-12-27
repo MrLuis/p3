@@ -2,6 +2,7 @@
 #include "p3/AST/Type.h"
 #include "p3/AST/AST.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -59,6 +60,61 @@ static unsigned bitLength(uint64_t V) {
   return N;
 }
 
+void EnumType::setValues(llvm::ArrayRef<ConstDecl *> V) {
+  Values = V;
+  Lo = 0;
+  Hi = static_cast<int64_t>(V.size()) - 1;
+  Plain = true;
+  for (size_t I = 0; I < V.size(); ++I)
+    Plain &= V[I]->getValue().Int == static_cast<int64_t>(I);
+  if (Plain)
+    return;
+  Lo = INT64_MAX;
+  Hi = INT64_MIN;
+  for (ConstDecl *C : V) {
+    Lo = std::min(Lo, C->getValue().Int);
+    Hi = std::max(Hi, C->getValue().Int);
+  }
+}
+
+bool EnumType::hasGaps(int64_t First, int64_t Last) const {
+  if (Plain)
+    return false;
+  llvm::DenseSet<int64_t> N;
+  for (ConstDecl *C : Values)
+    if (C->getValue().Int >= First && C->getValue().Int <= Last)
+      N.insert(C->getValue().Int);
+  return static_cast<int64_t>(N.size()) < Last - First + 1;
+}
+
+int64_t EnumType::numberFrom(int64_t V) const {
+  if (Plain)
+    return std::min(std::max(V, Lo), Hi + 1);
+  int64_t Least = Hi + 1;
+  for (ConstDecl *C : Values)
+    if (C->getValue().Int >= V)
+      Least = std::min(Least, C->getValue().Int);
+  return Least;
+}
+
+ConstDecl *EnumType::valueOf(int64_t V) const {
+  if (Plain)
+    return V >= 0 && V <= Hi ? Values[V] : nullptr;
+  for (ConstDecl *C : Values)
+    if (C->getValue().Int == V)
+      return C;
+  return nullptr;
+}
+
+/// The bits that hold the numbers Lo..Hi.
+static unsigned rangeWidth(int64_t Lo, int64_t Hi) {
+  if (Lo >= 0)
+    return std::max(1u, bitLength(static_cast<uint64_t>(std::max(Hi, int64_t(0)))));
+  unsigned Neg = bitLength(static_cast<uint64_t>(-(Lo + 1)));
+  unsigned Pos = Hi > 0 ? bitLength(static_cast<uint64_t>(Hi)) : 0;
+  return std::min(64u, std::max(Neg, Pos) + 1);
+}
+
 unsigned p3::bitPackedWidth(Type *T) {
   switch (T->getKind()) {
   case Type::TK_Integer:
@@ -70,17 +126,12 @@ unsigned p3::bitPackedWidth(Type *T) {
   case Type::TK_WideChar:
     return 16;
   case Type::TK_Enum: {
-    size_t N = llvm::cast<EnumType>(T)->getValues().size();
-    return std::max(1u, bitLength(N ? N - 1 : 0));
+    auto *E = llvm::cast<EnumType>(T);
+    return rangeWidth(E->getLo(), E->getHi());
   }
   case Type::TK_Subrange: {
     auto *S = llvm::cast<SubrangeType>(T);
-    int64_t Lo = S->getLo(), Hi = S->getHi();
-    if (Lo >= 0)
-      return std::max(1u, bitLength(static_cast<uint64_t>(Hi)));
-    unsigned Neg = bitLength(static_cast<uint64_t>(-(Lo + 1)));
-    unsigned Pos = Hi > 0 ? bitLength(static_cast<uint64_t>(Hi)) : 0;
-    return std::min(64u, std::max(Neg, Pos) + 1);
+    return rangeWidth(S->getLo(), S->getHi());
   }
   default:
     return 0;
@@ -92,6 +143,8 @@ bool p3::bitPackedSigned(Type *T) {
     return I->isSigned();
   if (auto *S = llvm::dyn_cast<SubrangeType>(T))
     return S->getLo() < 0;
+  if (auto *E = llvm::dyn_cast<EnumType>(T))
+    return E->getLo() < 0;
   return false;
 }
 
@@ -361,8 +414,10 @@ OrdinalBounds p3::getOrdinalBounds(Type *T) {
   case Type::TK_Char:    return {0, 255};
   case Type::TK_WideChar: return {0, 65535};
   case Type::TK_Boolean: return {0, 1};
-  case Type::TK_Enum:
-    return {0, static_cast<int64_t>(llvm::cast<EnumType>(T)->getValues().size()) - 1};
+  case Type::TK_Enum: {
+    auto *E = llvm::cast<EnumType>(T);
+    return {E->getLo(), E->getHi()};
+  }
   case Type::TK_Subrange: {
     auto *S = llvm::cast<SubrangeType>(T);
     return {S->getLo(), S->getHi()};
@@ -383,8 +438,8 @@ static std::string formatOrdinal(Type *T, int64_t V) {
   if (B->isBoolean())
     return V ? "true" : "false";
   if (auto *E = llvm::dyn_cast<EnumType>(B))
-    if (V >= 0 && static_cast<size_t>(V) < E->getValues().size())
-      return E->getValues()[V]->getName().Spelling.str();
+    if (ConstDecl *C = E->valueOf(V))
+      return C->getName().Spelling.str();
   if (isQWord(B))
     return std::to_string(static_cast<uint64_t>(V));
   return std::to_string(V);
