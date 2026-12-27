@@ -36,6 +36,8 @@ NOT_32 = {
     "ansistrings", "constref", "dynarrays", "external-empty-name", "externals",
     "generictypes", "json-float", "methodconstants", "methodpointers",
     "offsetof", "push-pop", "sizeof-directive", "tmethod",
+    # Declares a C routine stdcall, which is C's convention on 64-bit targets only.
+    "callconv",
     # The units over a C library of the system are for 64-bit targets: there,
     # Windows' libraries have the C convention, not stdcall.
     "rtl-odbc",
