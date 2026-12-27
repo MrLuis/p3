@@ -2353,6 +2353,8 @@ void Checker::declareMethodBody(RoutineDecl *R){
   mergeAttributes(M, R);
   if (R->isInline())
     M->setInline();
+  if (R->getAsmABI() != AsmBlock::PlatformABI)
+    M->setAsmABI(R->getAsmABI());
   checkRoutineBody(M);
 }
 

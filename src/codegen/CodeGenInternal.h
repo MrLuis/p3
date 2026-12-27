@@ -2017,6 +2017,13 @@ public:
 
   void visitProcCallStmt(ProcCallStmt *S);
   void emitAsm(ProcCallStmt *S);
+  void emitAsmRoutine(ProcCallStmt *S);
+  llvm::Constant *asmSymbol(Expr *Arg);
+  llvm::Function *asmEntry(RoutineDecl *R);
+  void alignForAsm(llvm::Value *P);
+  llvm::DenseMap<RoutineDecl *, llvm::Function *> AsmEntries;
+  /// The functions that have the text of a routine's asm, for its [Target].
+  llvm::SmallVector<std::pair<RoutineDecl *, llvm::Function *>, 0> AsmRoutines;
 
   void visitIndirectCallStmt(IndirectCallStmt *S);
 

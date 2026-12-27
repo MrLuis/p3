@@ -2143,17 +2143,171 @@ void CodeGenModule::storeExpr(llvm::Value *Addr, Type *T, Expr *Value){
 }
 
 
+/// The x86-64 calling convention of a routine marked ms_abi_default or
+/// sysv_abi_default.
+static llvm::CallingConv::ID asmConvention(AsmBlock::ABIKind K) {
+  return K == AsmBlock::MicrosoftABI ? llvm::CallingConv::Win64
+                                     : llvm::CallingConv::X86_64_SysV;
+}
+
+
+/// What an asm block calls for a routine with another platform's calling
+/// convention: a function that has it, and calls the routine as p3 does.
+llvm::Function *CodeGenModule::asmEntry(RoutineDecl *R){
+  llvm::Function *&F = AsmEntries[R];
+  if (F)
+    return F;
+  llvm::Function *Of = Functions[R];
+  F = llvm::Function::Create(Of->getFunctionType(),
+                             llvm::Function::InternalLinkage,
+                             "abi." + Of->getName(), M);
+  F->setCallingConv(asmConvention(R->getAsmABI()));
+  llvm::IRBuilder<> FB(llvm::BasicBlock::Create(M.getContext(), "entry", F));
+  llvm::SmallVector<llvm::Value *, 8> Args;
+  for (llvm::Argument &A : F->args()) {
+    A.setName("a");
+    Args.push_back(&A);
+  }
+  llvm::CallInst *Call = FB.CreateCall(Of, Args);
+  if (F->getReturnType()->isVoidTy())
+    FB.CreateRetVoid();
+  else
+    FB.CreateRet(Call);
+  return F;
+}
+
+
+/// A global variable of 16 bytes or more that asm names is aligned for the
+/// instructions that need it (movaps); p3's own do not.
+void CodeGenModule::alignForAsm(llvm::Value *P){
+  auto *G = llvm::dyn_cast<llvm::GlobalVariable>(P);
+  if (G && G->hasInitializer() && !G->getAlign() &&
+      M.getDataLayout().getTypeAllocSize(G->getValueType()) >= 16)
+    G->setAlignment(llvm::Align(16));
+}
+
+
+/// A routine or a global variable that an asm block names by its symbol.
+llvm::Constant *CodeGenModule::asmSymbol(Expr *Arg){
+  llvm::GlobalValue *G;
+  if (auto *At = llvm::dyn_cast<AddrOfExpr>(Arg)) {
+    auto *N = llvm::cast<NameRefExpr>(At->getOperand());
+    auto *R = llvm::cast<RoutineDecl>(N->getDecl());
+    G = Functions[R];
+    bool Win = llvm::Triple(M.getTargetTriple()).isOSWindows();
+    if (R->getAsmABI() != AsmBlock::PlatformABI &&
+        (R->getAsmABI() == AsmBlock::MicrosoftABI) != Win)
+      return asmEntry(R);
+  } else {
+    G = llvm::cast<llvm::GlobalValue>(emitAddress(Arg));
+    alignForAsm(G);
+  }
+  // (one of another unit: it is linked into the same file)
+  G->setDSOLocal(true);
+  return G;
+}
+
+
+/// function F(...): T; assembler; asm ... end: F calls a function of LLVM
+/// that has the text and nothing else (`naked`), by the platform's calling
+/// convention, which is what the text is written for: Self, the parameters
+/// and the result go as C has them, with nothing of p3's own.
+void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
+  const AsmBlock &A = *S->getAsm();
+  llvm::LLVMContext &C = M.getContext();
+  AsmUse Use{};
+  llvm::SmallVector<llvm::Value *, 8> Args, Symbols;
+  llvm::SmallVector<llvm::Type *, 8> Params;
+  llvm::Value *Result = nullptr;
+  llvm::Type *RetTy = B.getVoidTy();
+  // A part of a register: the text may use 32 bits of it. (LLVM does not
+  // extend one that is marked signext or zeroext for Win64.)
+  auto Widen = [&](Type *T, llvm::Value *V) -> llvm::Value * {
+    llvm::Type *Ty = V->getType();
+    if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() >= 32)
+      return V;
+    auto *I = llvm::dyn_cast<IntegerType>(T->getBase());
+    return B.CreateIntCast(V, B.getInt32Ty(), I && I->isSigned());
+  };
+  std::string Constraints;
+  for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
+    Type *T = Arg->getType();
+    switch (Kind) {
+    case AsmBlock::Address:
+      Args.push_back(emitAddress(Arg));
+      break;
+    case AsmBlock::Result:
+      RetTy = memType(T);
+      Result = emitAddress(Arg);
+      continue;
+    case AsmBlock::Symbol:
+    case AsmBlock::Routine:
+      Symbols.push_back(asmSymbol(Arg));
+      Use.Operands.push_back(nullptr);
+      Constraints += "i,";
+      continue;
+    default:
+      Args.push_back(Widen(T, B.CreateLoad(memType(T), emitAddress(Arg))));
+    }
+    Params.push_back(Args.back()->getType());
+  }
+  Constraints += A.Clobbers.drop_front();
+
+  auto *F = llvm::Function::Create(
+      llvm::FunctionType::get(RetTy, Params, false),
+      llvm::Function::InternalLinkage, "asm." + CurFn->getName(), M);
+  AsmRoutines.push_back({CurRoutine, F});
+  for (llvm::Argument &X : F->args())
+    X.setName("a");
+  F->addFnAttr(llvm::Attribute::Naked);
+  F->addFnAttr(llvm::Attribute::NoInline);
+  llvm::CallInst *Call = B.CreateCall(F, Args);
+  if (A.ABI != AsmBlock::PlatformABI) {
+    F->setCallingConv(asmConvention(A.ABI));
+    Call->setCallingConv(asmConvention(A.ABI));
+  }
+  if (Result)
+    B.CreateStore(Call, Result);
+
+  llvm::IRBuilder<> FB(llvm::BasicBlock::Create(C, "entry", F));
+  llvm::SmallVector<llvm::Type *, 8> Types(Symbols.size(), B.getPtrTy());
+  Use.Text = llvm::InlineAsm::get(
+      llvm::FunctionType::get(B.getVoidTy(), Types, false), A.Template,
+      Constraints, /*hasSideEffects=*/true, /*isAlignStack=*/false,
+      A.Intel ? llvm::InlineAsm::AD_Intel : llvm::InlineAsm::AD_ATT);
+  FB.CreateCall(Use.Text, Symbols);
+  FB.CreateUnreachable();
+  if (CGOpts.AsmUses) {
+    Use.Fn = F;
+    Use.Loc = S->getBeginLoc();
+    Use.Lines = A.Lines;
+    CGOpts.AsmUses->push_back(std::move(Use));
+  }
+}
+
+
 /// asm ... end: LLVM inline assembly, whose operands are places in memory.
 void CodeGenModule::emitAsm(ProcCallStmt *S){
   const AsmBlock &A = *S->getAsm();
+  if (A.Whole)
+    return emitAsmRoutine(S);
   AsmUse Use{};
   llvm::SmallVector<llvm::Value *, 8> Ptrs;
   std::string Constraints;
+  llvm::SmallVector<llvm::Type *, 8> Types;
   for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
+    if (Kind == AsmBlock::Routine) {
+      Ptrs.push_back(asmSymbol(Arg));
+      Use.Operands.push_back(nullptr);
+      Constraints += "i,";
+      continue;
+    }
     llvm::Value *P = emitAddress(Arg);
+    alignForAsm(P);
     llvm::Type *T = Kind == AsmBlock::Address ? B.getPtrTy()
                                               : memType(Arg->getType());
-    if (Kind != AsmBlock::Variable) { // its address, or a copy of its value
+    if (Kind == AsmBlock::Address || Kind == AsmBlock::Copy) {
+      // its address, or a copy of its value
       llvm::Value *Temp = createTemp(T, "asm");
       B.CreateStore(Kind == AsmBlock::Address ? P : B.CreateLoad(T, P), Temp);
       P = Temp;
@@ -2163,15 +2317,18 @@ void CodeGenModule::emitAsm(ProcCallStmt *S){
     Constraints += "*m,";
   }
   Constraints += A.Clobbers.drop_front(); // (they start with a comma)
-  llvm::SmallVector<llvm::Type *, 8> Types(Ptrs.size(), B.getPtrTy());
+  Types.assign(Ptrs.size(), B.getPtrTy());
   Use.Text = llvm::InlineAsm::get(
       llvm::FunctionType::get(B.getVoidTy(), Types, false), A.Template,
-      Constraints, /*hasSideEffects=*/true);
+      Constraints, /*hasSideEffects=*/true,
+      /*isAlignStack=*/llvm::is_contained(A.Operands, AsmBlock::Routine),
+      A.Intel ? llvm::InlineAsm::AD_Intel : llvm::InlineAsm::AD_ATT);
   llvm::CallInst *Call = B.CreateCall(Use.Text, Ptrs);
   for (size_t I = 0; I < Ptrs.size(); ++I)
-    Call->addParamAttr(I, llvm::Attribute::get(M.getContext(),
-                                               llvm::Attribute::ElementType,
-                                               Use.Operands[I]));
+    if (Use.Operands[I])
+      Call->addParamAttr(I, llvm::Attribute::get(M.getContext(),
+                                                 llvm::Attribute::ElementType,
+                                                 Use.Operands[I]));
   // The operands are found from the frame pointer, not the stack pointer,
   // which a push in the block moves; and a push must not write over the
   // variables of a routine that has them below the stack pointer. LLVM

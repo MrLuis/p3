@@ -1757,6 +1757,116 @@ begin
   irSetInsertPoint(doneB);
 end;
 
+{ LLVM's calling convention of a routine marked ms_abi_default or
+  sysv_abi_default }
+function asmConvention(abi: TAsmABI): string;
+begin
+  case abi of
+    aaMicrosoft: asmConvention := 'win64cc';
+    aaSystemV: asmConvention := 'x86_64_sysvcc';
+  else
+    asmConvention := '';
+  end;
+end;
+
+{ A routine or a global variable that an asm block names by its symbol. For
+  a routine with another platform's calling convention: a function that has
+  it, and calls the routine as p3 does. }
+function asmSymbol(arg: PNode): PTVBox;
+var
+  r: PDecl;
+  f: PIRFunc;
+  g: TV;
+  windows: boolean;
+begin
+  if arg^.kind = nkAddrOf then
+  begin
+    r := arg^.inner^.refDecl;
+    f := fnOf(canon(r));
+    windows := (pos('windows', layoutTriple) > 0) or (pos('mingw', layoutTriple) > 0);
+    if (r^.asmABI <> aaPlatform) and ((r^.asmABI = aaMicrosoft) <> windows) then
+      exit(irBox(irFuncRef(irConventionEntry(f, asmConvention(r^.asmABI)))));
+    g := irFuncRef(f);
+  end
+  else
+  begin
+    g := emitAddress(arg);
+    irAlignGlobal(g);
+  end;
+  irSetDSOLocal(g); { (one of another unit: it is linked into the same file) }
+  asmSymbol := irBox(g);
+end;
+
+{ function F(...): T; assembler; asm ... end: F calls a function of LLVM that
+  has the text and nothing else (naked), by the platform's calling
+  convention, which is what the text is written for: Self, the parameters
+  and the result go as C has them, with nothing of p3's own. }
+procedure emitAsmRoutine(s: PNode);
+var
+  a: PAsmBlock;
+  args, params, symbols: TPtrList; { of PTVBox, PIRType and PTVBox }
+  i: longint;
+  arg: PNode;
+  t, retTy: PIRType;
+  res: TV;
+  resultAt: PTVBox;
+  buf: TBuf;
+  block: PIRAsm;
+
+  { A part of a register: the text may use 32 bits of it. (LLVM does not
+    extend one that is marked signext or zeroext for Win64.) }
+  function widen(typ: PType; const v: TV; t: PIRType): TV;
+  begin
+    if (t <> irI1) and (t <> irI8) and (t <> irI16) then
+      widen := v
+    else if isSignedIntegerLike(typ) then
+      widen := irCast('sext', v, irI32, '')
+    else
+      widen := irCast('zext', v, irI32, '');
+  end;
+
+begin
+  a := s^.asmBlock;
+  listInit(args);
+  listInit(params);
+  listInit(symbols);
+  retTy := irVoidT;
+  resultAt := nil;
+  for i := 0 to s^.args.count - 1 do
+  begin
+    arg := PNode(listGet(s^.args, i));
+    case PAsmOperand(listGet(a^.operands, i))^ of
+      aoAddress:
+        begin
+          listAdd(args, irBox(emitAddress(arg)));
+          listAdd(params, irPtrT);
+        end;
+      aoResult:
+        begin
+          retTy := memType(arg^.typ);
+          resultAt := irBox(emitAddress(arg));
+        end;
+      aoSymbol, aoRoutine:
+        listAdd(symbols, asmSymbol(arg));
+    else
+      t := memType(arg^.typ);
+      res := widen(arg^.typ, irLoad(t, emitAddress(arg), ''), t);
+      listAdd(args, irBox(res));
+      listAdd(params, res.t);
+    end;
+  end;
+  block := irAsmFunction(retTy, params, a^.template, a^.clobbers, symbols, a^.intel,
+                         asmConvention(a^.abi));
+  block^.source := s;
+  bufInit(buf);
+  for i := 0 to args.count - 1 do
+    irArgsAdd(buf, PTVBox(listGet(args, i))^);
+  res := irCall(block^.fn, buf, '');
+  bufFree(buf);
+  if resultAt <> nil then
+    irStore(res, resultAt^);
+end;
+
 { asm ... end: LLVM inline assembly, whose operands are places in memory. }
 procedure emitAsm(s: PNode);
 var
@@ -1765,21 +1875,35 @@ var
   arg: PNode;
   p, temp: TV;
   t: PIRType;
-  box: PTVBox;
   kind: TAsmOperand;
+  calls: boolean;
 begin
+  if s^.asmBlock^.whole then
+  begin
+    emitAsmRoutine(s);
+    exit;
+  end;
   listInit(ptrs);
   listInit(types);
+  calls := false;
   for i := 0 to s^.args.count - 1 do
   begin
     arg := PNode(listGet(s^.args, i));
     kind := PAsmOperand(listGet(s^.asmBlock^.operands, i))^;
+    if kind = aoRoutine then
+    begin
+      listAdd(ptrs, asmSymbol(arg));
+      listAdd(types, nil);
+      calls := true;
+      continue;
+    end;
     p := emitAddress(arg);
+    irAlignGlobal(p);
     if kind = aoAddress then
       t := irPtrT
     else
       t := memType(arg^.typ);
-    if kind <> aoVariable then { its address, or a copy of its value }
+    if (kind = aoAddress) or (kind = aoCopy) then { its address, or a copy of its value }
     begin
       temp := irCreateTemp(t, 'asm');
       if kind = aoCopy then
@@ -1787,12 +1911,11 @@ begin
       irStore(p, temp);
       p := temp;
     end;
-    box := PTVBox(arenaAlloc(sizeof(TV)));
-    box^ := p;
-    listAdd(ptrs, box);
+    listAdd(ptrs, irBox(p));
     listAdd(types, t);
   end;
-  irAsm(s^.asmBlock^.template, s^.asmBlock^.clobbers, ptrs, types)^.source := s;
+  irAsm(s^.asmBlock^.template, s^.asmBlock^.clobbers, ptrs, types,
+        s^.asmBlock^.intel, calls)^.source := s;
 end;
 
 procedure visitProcCall(s: PNode);

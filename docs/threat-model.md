@@ -92,7 +92,7 @@ error, each place the build relied on something this page lists as trusted:
 | `range-off`, `overflow-off` | `{$R-}` and `{$Q-}` |
 | `pointermath-unchecked` | `{$pointermath unchecked}` |
 | `memtracking-off` | `{$memtracking off}` |
-| `asm` | an `asm` block, in `unsafe` or not: its routine, processor and the registers it says it changes. Nothing checks that what it does to memory and registers is what it says |
+| `asm` | an `asm` block, in `unsafe` or not: its routine, processor and the registers it says it changes. Nothing checks that what it does to memory and registers is what it says. Also each routine whose body is asm, with the registers it uses: nothing checks that it keeps those it must, beyond a warning |
 | `checks-proved` | a routine whose checks `-felide-proved-checks` left out (only when it is given) |
 
 It also states the settings that decide the rest: the `--safe` level, whether

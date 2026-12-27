@@ -108,8 +108,8 @@ begin
                  (kind = smkCheckedBlock) or (kind = smkAsmBlock);
 end;
 
-{ An asm block's mark, "routine|processor|syntax|registers": part n of it
-  (from 1). }
+{ An asm block's mark, "routine|processor|syntax|registers", and "|whole" if
+  it is the routine's body: part n of it (from 1), or ''. }
 function asmPart(const text: string; n: longint): string;
 var
   i, k: longint;
@@ -117,11 +117,26 @@ var
 begin
   rest := text;
   for i := 2 to n do
-    rest := copy(rest, pos('|', rest) + 1, length(rest));
+    if pos('|', rest) = 0 then
+      rest := ''
+    else
+      rest := copy(rest, pos('|', rest) + 1, length(rest));
   k := pos('|', rest);
   if k > 0 then
     rest := copy(rest, 1, k - 1);
   asmPart := rest;
+end;
+
+{ The JSON reports' "form" of a mark }
+function markForm(kind: longint; const detail: string): string;
+begin
+  if kind = smkAsmBlock then
+    if asmPart(detail, 5) = 'whole' then
+      exit('routine');
+  if markIsBlock(kind) then
+    markForm := 'block'
+  else
+    markForm := 'expression';
 end;
 
 { Register n (from 1) of an asm block's mark; '' after the last. The first
@@ -151,8 +166,12 @@ begin
     s := 'the main code'
   else
     s := '''' + s + '''';
-  s := 'asm block in ' + s + ': ' + asmPart(text, 2) + ', ' + asmPart(text, 3) +
-       ', changes ';
+  if asmPart(text, 5) = 'whole' then
+    s := 'asm routine ' + s + ': ' + asmPart(text, 2) + ', ' + asmPart(text, 3) +
+         ', uses '
+  else
+    s := 'asm block in ' + s + ': ' + asmPart(text, 2) + ', ' + asmPart(text, 3) +
+         ', changes ';
   if asmRegister(text, 1) = '' then
     exit(s + 'no registers');
   i := 1;
@@ -390,11 +409,7 @@ begin
       txt := nameStr(m^.detail);
       if m^.kind = smkAsmBlock then
         o := o + ',"cpu":' + jsonString(asmPart(txt, 2));
-      o := o + ',"file":' + jsonString(m^.path) + ',"form":';
-      if markIsBlock(m^.kind) then
-        o := o + '"block"'
-      else
-        o := o + '"expression"';
+      o := o + ',"file":' + jsonString(m^.path) + ',"form":"' + markForm(m^.kind, txt) + '"';
       o := o + ',"kind":' + jsonString(markGroup(m^.kind)) + ',"line":' +
            intToStr(m^.line);
       if m^.kind = smkAsmBlock then
@@ -644,7 +659,9 @@ begin
       if txt <> '' then
         o := o + ',"detail":' + jsonString(txt);
       o := o + ',"file":' + jsonString(m^.path);
-      if markIsBlock(m^.kind) then
+      if copy(txt, 1, 12) = 'asm routine ' then
+        o := o + ',"form":"routine"'
+      else if markIsBlock(m^.kind) then
         o := o + ',"form":"block"'
       else if (m^.kind = smkUnsafeExpr) or (m^.kind = smkUncheckedExpr) then
         o := o + ',"form":"expression"';

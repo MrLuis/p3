@@ -908,6 +908,8 @@ begin
         for k := 1 to length(digits) do
           if (digits[k] >= '0') and (digits[k] <= '9') and (no < 1000000) then
             no := no * 10 + ord(digits[k]) - ord('0');
+        if a^.intel then
+          no := no - 1; { (LLVM's .intel_syntax) }
         if (no >= 1) and (no <= s^.asmBlock^.lines.count) then
           loc := PAsmPiece(listGet(s^.asmBlock^.lines, no - 1))^.loc;
         e := copy(e, pos(': ', e) + 2, length(e));

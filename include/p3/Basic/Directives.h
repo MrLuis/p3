@@ -38,7 +38,8 @@ namespace p3 {
 /// an `external` declaration, {$R-} / {$Q-}, {$pointermath unchecked} and
 /// {$memtracking off}. An asm block is for both; Detail is
 /// "routine|processor|syntax|registers", the last ones between commas
-/// ("VOLATILE": those a call may change).
+/// ("VOLATILE": those a call may change); then "|whole" if it is the body of
+/// the routine.
 struct SafetyMark {
   enum Kind {
     UnsafeBlock, UnsafeExpr, UncheckedBlock, UncheckedExpr, CheckedBlock,

@@ -1,0 +1,8 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/asm.pas", "languageId": "p3", "version": 1, "text": "program p;\n{$asmmode intel}\nprocedure Q(Count: integer);\nbegin\n  asm\n    mov eax, Count\n  @end:\n    jmp @end\n  end;\n  Q(Count);\nend;\nfunction F(Count: integer): integer; assembler;\nasm\n  mov eax, Count // Count\n@end:\nend;\nbegin\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/foldingRange", "params": {"textDocument": {"uri": "@URI@/asm.pas"}}}
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/asm.pas"}, "position": {"line": 2, "character": 12}, "newName": "Total"}}
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/asm.pas"}, "position": {"line": 11, "character": 11}, "newName": "Many"}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

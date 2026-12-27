@@ -1064,7 +1064,7 @@ static int sectionRank(tok::TokenKind K) {
   }
 }
 
-Block *Parser::parseBlock() {
+Block *Parser::parseBlock(bool InRoutine) {
   llvm::SmallVector<Decl *, 16> Decls;
   size_t HiddenMark = HiddenTypeDecls.size();
   size_t AssertMark = PendingAsserts.size();
@@ -1074,8 +1074,14 @@ Block *Parser::parseBlock() {
   CompoundStmt *Body = nullptr;
   bool NullSafe = nullSafe(); // (where its statements start)
   bool NilPointers = nilPointers();
+  bool IsAsm = InRoutine && Tok.is(tok::kw_asm);
   if (Tok.is(tok::kw_begin)) {
     Body = parseCompoundStmt();
+  } else if (IsAsm) { // the whole body
+    SourceLocation Start = Tok.getLocation();
+    Stmt *S = parseAsmStmt(/*Whole=*/true);
+    Body = Ctx.create<CompoundStmt>(SourceRange(Start, PrevTokEnd),
+                                    Ctx.copyArray<Stmt *>(S));
   } else {
     Diags.error(Tok.getLocation(), "expected 'begin'");
     skipUntil({tok::kw_begin});
@@ -1092,6 +1098,7 @@ Block *Parser::parseBlock() {
   B->setNullSafe(NullSafe);
   B->setNilPointers(NilPointers);
   B->setStaticAsserts(Asserts);
+  AsmBody = IsAsm;
   return B;
 }
 
@@ -1931,6 +1938,7 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   llvm::SmallVector<Identifier, 2> Views, Invalidates;
   bool HasViews = false, HasInvalidates = false;
   llvm::SmallVector<RoutineDecl::Contract, 2> Contracts;
+  AsmDirectives AsmDirs;
   while (LangOpts.Mode != LangMode::ISO) {
     if (atContract()) {
       if (!parseContract(Contracts)) {
@@ -1962,6 +1970,8 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
       expect(tok::semi, std::string("after '") + callConvName(C) + "'");
       continue;
     }
+    if (parseAsmDirective(AsmDirs, CC))
+      continue;
     if (isIdentifierNamed("rtlproc")) { // Free Pascal's RTL marker: no effect
       consumeToken();
       expect(tok::semi, "after 'rtlproc'");
@@ -2036,6 +2046,19 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   };
   if (IsExternal || HeadingOnly || isIdentifierNamed("forward"))
     NoContracts();
+  auto NoAsmDirectives = [&](const char *Why) {
+    if (AsmDirs.Assembler.isValid())
+      Diags.error(AsmDirs.Assembler, llvm::Twine("'assembler' ") + Why);
+    if (AsmDirs.NoFrame.isValid())
+      Diags.error(AsmDirs.NoFrame, llvm::Twine("'nostackframe' ") + Why);
+  };
+  if (IsExternal || HeadingOnly || isIdentifierNamed("forward"))
+    NoAsmDirectives("is only allowed where the routine has its body");
+  if (IsExternal && AsmDirs.ABI != AsmBlock::PlatformABI)
+    Diags.error(Name.Loc,
+                "an external routine cannot have another platform's calling "
+                "convention",
+                {Name.getRange()});
   if (Compiletime && !IsFunction)
     Diags.error(CompiletimeLoc, "only a function can be 'compiletime'");
   if (Compiletime && ClassName.isValid())
@@ -2082,6 +2105,7 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
       R->setCompiletime();
     if (R) {
       R->setCallConv(CC);
+      R->setAsmABI(AsmDirs.ABI);
       R->addHints(H.Flags, H.Message);
       R->setStaticDirectiveLoc(StaticLoc);
       R->setResultName(ResultName);
@@ -2115,8 +2139,15 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   Lex.pushNameScope();
   for (VarDecl *P : Params)
     declareName(P->getName());
-  Block *Body = parseBlock();
+  Block *Body = parseBlock(/*InRoutine=*/true);
   Lex.popNameScope();
+  if (AsmBlock *A = Body->getAsm()) {
+    A->NoFrame = AsmDirs.NoFrame.isValid();
+    if (AsmDirs.ABI != AsmBlock::PlatformABI)
+      A->ABI = AsmDirs.ABI;
+  } else if (!AsmBody) { // (or it has an error, which is reported)
+    NoAsmDirectives("needs an asm block as the routine's body");
+  }
   if (!expect(tok::semi, std::string("after ") + Kind + " body")) {
     skipUntil({tok::semi, tok::kw_begin, tok::kw_procedure, tok::kw_function});
     tryConsume(tok::semi);
@@ -2173,6 +2204,7 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   bool Virtual = false, Override = false, Abstract = false, Overload = false;
   bool Static = false, Inline = false;
   CallConv CC = CallConv::Default;
+  AsmDirectives AsmDirs;
   SourceLocation InlineLoc;
   Hints H;
   llvm::SmallVector<Identifier, 2> Views, Invalidates;
@@ -2202,6 +2234,14 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
       takeCallConv(CC);
       if (!expect(tok::semi, std::string("after '") + callConvName(C) + "'"))
         return nullptr;
+      continue;
+    }
+    if (parseAsmDirective(AsmDirs, CC)) {
+      for (SourceLocation L : {AsmDirs.Assembler, AsmDirs.NoFrame})
+        if (L.isValid())
+          Diags.error(L, "this directive is only allowed where the routine has "
+                         "its body");
+      AsmDirs.Assembler = AsmDirs.NoFrame = SourceLocation();
       continue;
     }
     if (ParsingGeneric && startsWhere()) { // generic M<T>(...); where T: IFoo;
@@ -2275,6 +2315,7 @@ RoutineDecl *Parser::parseMethodHeading(bool InRecord, bool RecordClassMethod) {
   if (Inline && !Virtual && !Override && !Abstract)
     R->setInline();
   R->setCallConv(CC);
+  R->setAsmABI(AsmDirs.ABI);
   R->addHints(H.Flags, H.Message);
   if (HasViews)
     R->setViews(Ctx.copyArray<Identifier>(Views));
@@ -2310,6 +2351,27 @@ CallConv Parser::callConvOf(const Token &T) const {
   return W == "cdecl"     ? CallConv::CDecl
          : W == "stdcall" ? CallConv::StdCall
                           : CallConv::Default;
+}
+
+bool Parser::parseAsmDirective(AsmDirectives &D, CallConv &CC) {
+  if (Tok.isNot(tok::identifier) || peekToken().isNot(tok::semi))
+    return false;
+  llvm::StringRef W = Tok.getIdentifier();
+  if (W == "assembler")
+    D.Assembler = Tok.getLocation();
+  else if (W == "nostackframe")
+    D.NoFrame = Tok.getLocation();
+  else if (W == "ms_abi_default" || W == "ms_abi_cdecl")
+    D.ABI = AsmBlock::MicrosoftABI;
+  else if (W == "sysv_abi_default" || W == "sysv_abi_cdecl")
+    D.ABI = AsmBlock::SystemVABI;
+  else if (W != "register")
+    return false;
+  if (W.ends_with("_cdecl"))
+    CC = CallConv::CDecl;
+  consumeToken();
+  consumeToken(); // ';'
+  return true;
 }
 
 void Parser::takeCallConv(CallConv &CC) {
@@ -2624,7 +2686,7 @@ RoutineDecl *Parser::parseOperatorDecl(bool HeadingOnly) {
   Lex.pushNameScope();
   for (VarDecl *P : Params)
     declareName(P->getName());
-  Block *Body = parseBlock();
+  Block *Body = parseBlock(/*InRoutine=*/true);
   Lex.popNameScope();
   if (!expect(tok::semi, "after operator body")) {
     skipUntil({tok::semi, tok::kw_begin, tok::kw_procedure, tok::kw_function});
@@ -5694,12 +5756,15 @@ Stmt *Parser::parseWhileStmt() {
 
 // repeat = "repeat" stmtSeq "until" expression .
 // asm text end [registers]: the registers are strings.
-Stmt *Parser::parseAsmStmt() {
+Stmt *Parser::parseAsmStmt(bool Whole) {
   Identifier Name = makeIdentifier(Tok);
+  bool Intel = Tok.getStringValue() == "intel";
   Name.Name = "asm";
   Name.Spelling = Tok.getRawText();
   SourceLocation AsmLoc = consumeToken();
   auto *A = Ctx.create<AsmBlock>();
+  A->Intel = Intel;
+  A->Whole = Whole;
   llvm::SmallVector<AsmPiece, 32> Pieces, Registers;
   while (Tok.isOneOf(tok::asm_text, tok::asm_newline)) {
     Pieces.push_back({Tok.is(tok::asm_text) ? Tok.getStringValue()
@@ -5714,6 +5779,7 @@ Stmt *Parser::parseAsmStmt() {
   consumeToken();
   if (Tok.is(tok::l_square)) {
     A->HasRegisters = true;
+    A->RegistersLoc = Tok.getLocation();
     consumeToken();
     while (Tok.is(tok::string_literal)) {
       Registers.push_back({Tok.getStringValue(), Tok.getLocation()});

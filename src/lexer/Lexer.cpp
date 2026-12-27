@@ -300,7 +300,8 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
                     CheckDirectives::Default, CheckDirectives::Default,
                     CheckDirectives::Default, CheckDirectives::Default,
                     CheckDirectives::Default, CheckDirectives::Default,
-                    CheckDirectives::Default, CheckDirectives::Default};
+                    CheckDirectives::Default, CheckDirectives::Default,
+                    AsmIntel};
     if (Directives) {
       S.Assertions =
           Directives->stateAt(CheckDirectives::Assertions, locOf(Start));
@@ -332,6 +333,7 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     NullSafe = S.NullSafe;
     NilPointers = S.NilPointers;
     PackRecords = S.PackRecords;
+    AsmIntel = S.AsmIntel;
     if (Directives) {
       Directives->addState(locOf(Start), BufBegin, BufEnd,
                            CheckDirectives::Assertions, S.Assertions);
@@ -567,12 +569,14 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     return;
   }
 
-  // {$asmmode att} (FPC): the syntax asm blocks have here. (Another one gets
-  // the warning below.)
+  // {$asmmode att|intel} (FPC): the syntax asm blocks have from here on.
+  // (Another one gets the warning below.)
   if (Word.equals_insensitive("asmmode") &&
       (Arg.equals_insensitive("att") || Arg.equals_insensitive("gas") ||
-       Arg.equals_insensitive("default")))
+       Arg.equals_insensitive("default") || Arg.equals_insensitive("intel"))) {
+    AsmIntel = Arg.equals_insensitive("intel");
     return;
+  }
 
   // Switch list: letter followed by + or -, comma separated: $R-,Q+
   llvm::SmallVector<llvm::StringRef, 4> Parts;
@@ -1285,22 +1289,24 @@ void Lexer::closeConditionals() {
   }
 }
 
-/// At a `{` in an asm block. The assembler writes an AVX-512 mask, broadcast
-/// or rounding between braces, which here are a comment's: {%k1}, {z},
-/// {1to16}, {rn-sae}. Ignoring one would change what the program computes.
-void Lexer::checkAsmComment() {
+/// At a `{` in an asm block, which opens a comment unless what follows is what
+/// the assembler writes between braces: an AVX-512 mask, broadcast or rounding
+/// ({%k1}, {k1}, {z}, {1to16}, {rn-sae}).
+bool Lexer::atAsmBraces() const {
   const char *E = Cur + 1;
   while (E < BufEnd && E - Cur < 12 && *E != '}' && *E != '\n')
     ++E;
   if (E >= BufEnd || *E != '}')
-    return;
-  std::string W = llvm::StringRef(Cur + 1, E - Cur - 1).lower();
+    return false;
+  std::string W = llvm::StringRef(Cur + 1, E - Cur - 1).trim().lower();
   llvm::StringRef R = W;
-  if (R == "z" || R.starts_with("%k") || R.starts_with("1to") ||
-      R == "sae" || R.ends_with("-sae"))
-    Diags.error(locOf(Cur), "'{" + llvm::StringRef(Cur + 1, E - Cur - 1) +
-                                "}' cannot be used in an asm block yet: braces "
-                                "are a comment");
+  if (R == "z" || R == "sae" || R == "rn-sae" || R == "rd-sae" ||
+      R == "ru-sae" || R == "rz-sae")
+    return true;
+  if (R.consume_front("1to"))
+    return R == "2" || R == "4" || R == "8" || R == "16" || R == "32";
+  R.consume_front("%");
+  return R.size() == 2 && R[0] == 'k' && R[1] >= '0' && R[1] <= '7';
 }
 
 void Lexer::skipWhitespaceAndComments(bool Lines) {
@@ -1314,8 +1320,8 @@ void Lexer::skipWhitespaceAndComments(bool Lines) {
       ++Cur;
       continue;
     case '{':
-      if (InAsm)
-        checkAsmComment();
+      if (InAsm && atAsmBraces())
+        return;
       skipBlockComment(1, "}");
       if (!isActive())
         skipInactive();
@@ -1360,10 +1366,12 @@ void Lexer::lexIdentifier(Token &T) {
   if (K == tok::identifier)
     T.Data = Strings.intern(Lower);
   InAsm = K == tok::kw_asm;
+  if (InAsm) // the syntax of its text, for the parser
+    T.Data = Strings.intern(AsmIntel ? "intel" : "att");
 }
 
 /// The next token of an asm block's text (after `asm`): a word, with the '%'
-/// of a register; a string; a line's end; any other character; and `end`,
+/// of a register or the '@' of a label; a string; a line's end; any other character; and `end`,
 /// after which the text is Pascal again.
 void Lexer::lexAsm(Token &T) {
   const char *Start = Cur;
@@ -1372,8 +1380,11 @@ void Lexer::lexAsm(Token &T) {
     ++Cur;
     return formToken(T, tok::asm_newline, Start);
   }
-  if (InWord(*Cur) || (*Cur == '%' && InWord(Cur[1]))) {
+  if (InWord(*Cur) || (*Cur == '%' && InWord(Cur[1])) ||
+      (*Cur == '@' && (Cur[1] == '@' || InWord(Cur[1])))) {
     ++Cur;
+    if (Cur[-1] == '@' && *Cur == '@') // @@name
+      ++Cur;
     while (Cur < BufEnd && InWord(*Cur))
       ++Cur;
     if (llvm::StringRef(Start, Cur - Start).equals_insensitive("end")) {

@@ -75,6 +75,15 @@ bool typeListEnds(const Tokens &R) {
                    R[I - 1].S == "procedure" || R[I - 1].S == "specialize");
 }
 
+/// A word that opens or closes something in the scanner below.
+bool isBlockWord(llvm::StringRef W) {
+  for (const char *B : {"begin", "end", "case", "try", "asm", "record", "object",
+                        "class", "interface", "repeat", "until"})
+    if (W == B)
+      return true;
+  return false;
+}
+
 Tokens tokenize(llvm::StringRef T, bool All) {
   Tokens R;
   size_t I = 0, N = T.size();
@@ -143,6 +152,9 @@ Tokens tokenize(llvm::StringRef T, bool All) {
       while (I < N && identChar(T[I]))
         ++I;
       std::string W = T.substr(C == '&' ? B + 1 : B, I - (C == '&' ? B + 1 : B)).lower();
+      // `@end` in an asm block is a label
+      if (B > 0 && T[B - 1] == '@' && isBlockWord(W))
+        W.insert(0, "@");
       R.add({Tok::Ident, B, I, std::move(W)});
       continue;
     }
@@ -217,7 +229,7 @@ const char *const Directives[] = {
     "final", "message", "cdecl", "stdcall", "register", "pascal", "safecall", "cppdecl", "winapi",
     "deprecated", "platform", "experimental", "unimplemented", "external", "forward", "assembler",
     "nostackframe", "noreturn", "varargs", "export", "iocheck", "vectorcall", "mwpascal",
-    "compiletime", "rtlproc"};
+    "compiletime", "rtlproc", "ms_abi_default", "sysv_abi_default"};
 
 bool isDirective(llvm::StringRef S) {
   for (const char *D : Directives)

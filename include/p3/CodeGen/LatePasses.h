@@ -44,6 +44,11 @@ bool lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM);
 /// Run after the optimizer, so that the runtime's routines linked in do too.
 void keepFramePointers(llvm::Module &M);
 
+/// Before U, a unit's IR, is linked into M: a symbol that one of them has
+/// as dso_local, because asm names it, gets it in both. The linker keeps
+/// what the definition says, and LLVM takes no other symbol in asm.
+void shareDSOLocal(llvm::Module &M, llvm::Module &U);
+
 /// Unwind tables (.eh_frame) for every definition of M, on hosted targets:
 /// what profilers, heap tools and the C library's backtrace (as {$heapstats
 /// debug} uses it) unwind through. Without them only the debug information
@@ -73,6 +78,9 @@ extern "C" void p3_instrument_coverage(LLVMModuleRef M, const char *File);
 
 /// keepFramePointers for the self-hosted compiler.
 extern "C" void p3_keep_frame_pointers(LLVMModuleRef M);
+
+/// shareDSOLocal for the self-hosted compiler.
+extern "C" void p3_share_dso_local(LLVMModuleRef M, LLVMModuleRef U);
 
 /// addUnwindTables for the self-hosted compiler.
 extern "C" void p3_add_unwind_tables(LLVMModuleRef M);

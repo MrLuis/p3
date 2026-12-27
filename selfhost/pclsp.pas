@@ -4532,6 +4532,8 @@ begin
       while (i < n) and isWordCh(ch(t, i)) do
         i := i + 1;
       w := lowerStr(copy(t, b + 1, i - b));
+      if (b > 0) and (ch(t, b - 1) = '@') then { (@end in an asm block is a label) }
+        w := '@' + w;
       if (w = 'begin') or (w = 'try') or (w = 'asm') then
         push(line, 0)
       else if w = 'repeat' then

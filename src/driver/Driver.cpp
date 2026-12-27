@@ -1083,9 +1083,11 @@ struct MarkReport {
   std::string Detail;
 };
 
-/// An asm block's mark: "routine|processor|syntax|registers".
+/// An asm block's mark: "routine|processor|syntax|registers", and "|whole"
+/// if it is the routine's body.
 struct AsmDetail {
   std::string Routine, CPU, Syntax;
+  bool Whole;
   std::vector<std::string> Registers; ///< first "VOLATILE": those a call may
                                       ///< change
   explicit AsmDetail(llvm::StringRef Text) {
@@ -1096,14 +1098,15 @@ struct AsmDetail {
     Syntax = Parts[2];
     llvm::SmallVector<llvm::StringRef, 8> Regs;
     Parts[3].split(Regs, ',', -1, false);
+    Whole = Parts.size() > 4;
     for (llvm::StringRef R : Regs)
       Registers.push_back(R.str());
   }
   /// asm block in 'F': x86-64, AT&T, changes EAX and EBX
   std::string text() const {
-    std::string S = "asm block in " + (Routine.empty() ? "the main code"
-                                                       : "'" + Routine + "'") +
-                    ": " + CPU + ", " + Syntax + ", changes ";
+    std::string S = (Whole ? "asm routine " : "asm block in ") +
+                    (Routine.empty() ? "the main code" : "'" + Routine + "'") +
+                    ": " + CPU + ", " + Syntax + (Whole ? ", uses " : ", changes ");
     if (Registers.empty())
       return S + "no registers";
     for (size_t I = 0; I < Registers.size(); ++I) {
@@ -1182,6 +1185,12 @@ bool markIsBlock(SafetyMark::Kind K) {
   return K == SafetyMark::UnsafeBlock || K == SafetyMark::UncheckedBlock ||
          K == SafetyMark::CheckedBlock || K == SafetyMark::AsmBlock;
 }
+/// The JSON reports' "form" of a mark.
+const char *markForm(SafetyMark::Kind K, llvm::StringRef Detail) {
+  if (K == SafetyMark::AsmBlock && AsmDetail(Detail).Whole)
+    return "routine";
+  return markIsBlock(K) ? "block" : "expression";
+}
 } // namespace
 
 void Driver::printVerbose(int Status, double Seconds) {
@@ -1233,7 +1242,7 @@ void Driver::printVerbose(int Status, double Seconds) {
       FileArr.push_back(llvm::json::Object{{"path", F.Path}, {"lines", F.Lines}});
     for (const MarkReport &M : Marks) {
       llvm::json::Object O{{"kind", markGroup(M.K)},
-                           {"form", markIsBlock(M.K) ? "block" : "expression"},
+                           {"form", markForm(M.K, M.Detail)},
                            {"file", M.Path},
                            {"line", M.Line},
                            {"column", M.Column}};
@@ -1472,11 +1481,7 @@ void Driver::printUnsafeReport() {
                            {"line", E.Line},
                            {"column", E.Column}};
       if (isVerboseKind(E.K))
-        O["form"] = (E.K == SafetyMark::UnsafeBlock ||
-                     E.K == SafetyMark::UncheckedBlock ||
-                     E.K == SafetyMark::AsmBlock)
-                        ? "block"
-                        : "expression";
+        O["form"] = markForm(E.K, E.Detail);
       if (E.K == SafetyMark::AsmBlock)
         O["detail"] = AsmDetail(E.Detail).text();
       else if (!E.Detail.empty())

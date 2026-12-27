@@ -218,6 +218,8 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
         OS << " compiletime";
       if (R->getCallConv() != CallConv::Default)
         OS << ' ' << callConvName(R->getCallConv());
+      if (R->getAsmABI() != AsmBlock::PlatformABI)
+        OS << (R->getAsmABI() == AsmBlock::MicrosoftABI ? " ms_abi" : " sysv_abi");
       overloadNumber(R);
       if (R->isForward())
         OS << " forward";
@@ -800,6 +802,12 @@ public:
   void visitProcCallStmt(ProcCallStmt *S) {
     if (AsmBlock *A = S->getAsm()) {
       line("AsmStmt");
+      if (A->Intel)
+        OS << " intel";
+      if (A->NoFrame)
+        OS << " nostackframe";
+      if (A->ABI != AsmBlock::PlatformABI)
+        OS << (A->ABI == AsmBlock::MicrosoftABI ? " ms_abi" : " sysv_abi");
       if (A->HasRegisters) {
         OS << " [";
         for (const AsmPiece &R : A->Registers)

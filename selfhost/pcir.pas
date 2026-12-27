@@ -156,6 +156,10 @@ type
 
   TIRFunc = record
     name: string;        { as printed, with @ }
+    symbol: string;      { its name itself }
+    callConv: string;    { LLVM's calling convention if not C's: win64cc }
+    dsoLocal: boolean;
+    entry: PIRFunc;      { irConventionEntry's }
     ret: PIRType;
     retAttrs: string;    { return attributes, printed before the type }
     params: TPtrList;    { of PIRType }
@@ -190,12 +194,14 @@ var
 
 type
   { An asm block in the module: its text and constraints, what each operand
-    points to (its LLVM type), and the function it is in }
+    points to (its LLVM type; nil: it is a symbol), the function it is in;
+    in Intel's syntax; it needs an aligned stack (it calls a routine) }
   PIRAsm = ^TIRAsm;
   TIRAsm = record
     template, constraints: PName;
     types: TPtrList;     { of PIRType }
     fn: PIRFunc;
+    intel, alignStack: boolean;
     source: pointer;     { the creator's }
   end;
 
@@ -391,7 +397,21 @@ function irCallPtr(ret: PIRType; const callee: TV; const args: TBuf; const name:
 { Inline assembly, with one operand in memory for each of ptrs (of PTVBox), of
   the type in types (of PIRType); clobbers starts with a comma. Its function
   is not expanded in others and keeps its frame pointer. }
-function irAsm(template, clobbers: PName; const ptrs, types: TPtrList): PIRAsm;
+function irAsm(template, clobbers: PName; const ptrs, types: TPtrList;
+               intel, alignStack: boolean): PIRAsm;
+{ A function that has the text of asm block template (see irAsm) and nothing
+  else (naked), for the current one to call: asm.NAME, with the parameters
+  params (of PIRType), result ret and the calling convention callConv ('':
+  C's). symbols: its operands (of PTVBox), functions and globals. }
+function irAsmFunction(ret: PIRType; const params: TPtrList;
+                       template, clobbers: PName; const symbols: TPtrList;
+                       intel: boolean; const callConv: string): PIRAsm;
+{ A function with calling convention callConv that calls f, made once }
+function irConventionEntry(f: PIRFunc; const callConv: string): PIRFunc;
+{ The function or global g is in the file that the module is linked into. }
+procedure irSetDSOLocal(const g: TV);
+{ A global of 16 bytes or more, defined here without an alignment, gets 16. }
+procedure irAlignGlobal(const g: TV);
 { A module, as text, with asm block a alone }
 procedure irAsmModule(a: PIRAsm; var b: TBuf);
 procedure irBr(b: PIRBlock);
@@ -446,6 +466,14 @@ function irV(t: PIRType; const v: string): TV; forward;
 function irPoison(t: PIRType): TV; forward;
 
 type
+  { the current function while another is made (beginInner) }
+  TInner = record
+    fn: PIRFunc;
+    block: PIRBlock;
+    loc: PMeta;
+    noRaise: boolean;
+  end;
+
   PGlobal = ^TGlobal;
   TGlobal = record
     name: string;        { '' for an unnamed global }
@@ -455,6 +483,11 @@ type
     { irRemoveUnreachable: internal or private linkage; without an
       initializer; reachable }
     isLocal, isDecl, live: boolean;
+    { irSetDSOLocal; the length of the linkage in text; its type; irGlobal
+      or irAlignGlobal gave it an alignment }
+    dsoLocal, aligned: boolean;
+    linkageLen: longint;
+    typ: PIRType;
   end;
   PBufBox = ^TBuf;
   PIntBox = ^longint;
@@ -2236,6 +2269,10 @@ begin
   bufInit(g^.text);
   if linkage <> '' then
     bufAdd(g^.text, linkage + ' ');
+  g^.linkageLen := longint(g^.text.len);
+  g^.dsoLocal := false;
+  g^.aligned := align > 0;
+  g^.typ := t;
   if irThreadLocal then
     bufAdd(g^.text, 'thread_local ');
   irThreadLocal := false;
@@ -2288,6 +2325,55 @@ begin
   end;
 end;
 
+{ The global that g is, or nil }
+function globalOf(const g: TV): PGlobal;
+var
+  i: longint;
+begin
+  if (g.kind = vkGlobal) and (g.fn = nil) then
+    for i := 0 to globals.count - 1 do
+      if globalValue(PGlobal(listGet(globals, i))).v = g.v then
+        exit(PGlobal(listGet(globals, i)));
+  globalOf := nil;
+end;
+
+procedure irSetDSOLocal(const g: TV);
+var
+  p: PGlobal;
+  old: TBuf;
+begin
+  if g.fn <> nil then
+  begin
+    PIRFunc(g.fn)^.dsoLocal := true;
+    exit;
+  end;
+  p := globalOf(g);
+  if p = nil then
+    exit;
+  if p^.isLocal or p^.dsoLocal then { (LLVM does not print it for a local one) }
+    exit;
+  p^.dsoLocal := true;
+  old := p^.text;
+  bufInit(p^.text);
+  bufAddChars(p^.text, old.data, 0, p^.linkageLen);
+  bufAdd(p^.text, 'dso_local ');
+  bufAddChars(p^.text, old.data, p^.linkageLen, old.len - p^.linkageLen);
+  bufFree(old);
+end;
+
+procedure irAlignGlobal(const g: TV);
+var
+  p: PGlobal;
+begin
+  p := globalOf(g);
+  if p = nil then
+    exit;
+  if p^.isDecl or p^.aligned or (p^.typ^.size < 16) then
+    exit;
+  p^.aligned := true;
+  bufAdd(p^.text, ', align 16');
+end;
+
 function newFunc(const name: string; ret: PIRType; const params: TPtrList): PIRFunc;
 var
   f: PIRFunc;
@@ -2297,6 +2383,10 @@ begin
   f := PIRFunc(arenaAlloc(sizeof(TIRFunc)));
   n := uniqueGlobalName(name);
   f^.name := '@' + quotedName(n);
+  f^.symbol := n;
+  f^.callConv := '';
+  f^.dsoLocal := false;
+  f^.entry := nil;
   f^.ret := ret;
   f^.retAttrs := '';
   listInit(f^.params);
@@ -3487,7 +3577,11 @@ var
 begin
   noteCall(callee);
   i := newInst(res, name, ret^.kind <> ikVoid);
-  bufAdd(i^.text, 'call ' + ret^.text + ' ' + callee.v + '(');
+  bufAdd(i^.text, 'call ');
+  if callee.fn <> nil then
+    if PIRFunc(callee.fn)^.callConv <> '' then
+      bufAdd(i^.text, PIRFunc(callee.fn)^.callConv + ' ');
+  bufAdd(i^.text, ret^.text + ' ' + callee.v + '(');
   bufAddChars(i^.text, args.data, 0, args.len);
   bufAddChar(i^.text, ')');
   append(i);
@@ -3511,14 +3605,21 @@ procedure addAsmCall(a: PIRAsm; var b: TBuf);
   end;
 
 begin
-  bufAdd(b, 'call void asm sideeffect "');
+  bufAdd(b, 'call void asm sideeffect ');
+  if a^.alignStack then
+    bufAdd(b, 'alignstack ');
+  if a^.intel then
+    bufAdd(b, 'inteldialect ');
+  bufAddChar(b, '"');
   escapedName(b, a^.template);
   bufAdd(b, '", "');
   escapedName(b, a^.constraints);
   bufAdd(b, '"(');
 end;
 
-function irAsm(template, clobbers: PName; const ptrs, types: TPtrList): PIRAsm;
+{ A new asm block in the current function, and its call there }
+function addAsm(template, clobbers: PName; const ptrs, types: TPtrList;
+                intel, alignStack: boolean): PIRAsm;
 var
   a: PIRAsm;
   i: PIRInst;
@@ -3528,14 +3629,19 @@ var
 begin
   a := PIRAsm(arenaAlloc(sizeof(TIRAsm)));
   bufInit(c);
-  for k := 1 to ptrs.count do
-    bufAdd(c, '*m,');
+  for k := 0 to types.count - 1 do
+    if listGet(types, k) = nil then
+      bufAdd(c, 'i,')
+    else
+      bufAdd(c, '*m,');
   bufAddChars(c, clobbers^.chars, 1, clobbers^.len - 1);
   a^.template := template;
   a^.constraints := internChars(c.data, 0, c.len);
   bufFree(c);
   a^.types := types;
   a^.fn := cur;
+  a^.intel := intel;
+  a^.alignStack := alignStack;
   a^.source := nil;
   listAdd(irAsmBlocks, a);
   i := newInst(res, '', false);
@@ -3544,11 +3650,20 @@ begin
   begin
     if k > 0 then
       bufAdd(i^.text, ', ');
-    bufAdd(i^.text, 'ptr elementtype(' + PIRType(listGet(types, k))^.text + ') ' +
-                    PTVBox(listGet(ptrs, k))^.v);
+    bufAdd(i^.text, 'ptr ');
+    if listGet(types, k) <> nil then
+      bufAdd(i^.text, 'elementtype(' + PIRType(listGet(types, k))^.text + ') ');
+    bufAdd(i^.text, PTVBox(listGet(ptrs, k))^.v);
   end;
   bufAddChar(i^.text, ')');
   append(i);
+  addAsm := a;
+end;
+
+function irAsm(template, clobbers: PName; const ptrs, types: TPtrList;
+               intel, alignStack: boolean): PIRAsm;
+begin
+  irAsm := addAsm(template, clobbers, ptrs, types, intel, alignStack);
   { The operands are found from the frame pointer, not the stack pointer,
     which a push in the block moves; and a push must not write over the
     variables of a routine that has them below the stack pointer. LLVM
@@ -3566,15 +3681,107 @@ begin
       cur^.targetAttrs := cur^.targetAttrs + '"frame-pointer"="all"';
     end;
   end;
-  irAsm := a;
+end;
+
+{ A new function f of this module, for the current one to call: its entry
+  block is where instructions go until endInner. }
+procedure beginInner(f: PIRFunc; var outer: TInner);
+var
+  i: longint;
+begin
+  outer.fn := cur;
+  outer.block := curBlock;
+  outer.loc := curLoc;
+  outer.noRaise := nextCallNoRaise;
+  for i := 0 to f^.params.count - 1 do
+    irSetArgName(f, i, 'a');
+  irBeginBody(f);
+  curLoc := nil;
+  irSetInsertPoint(irNewBlock('entry'));
+end;
+
+procedure endInner(const outer: TInner);
+begin
+  cur := outer.fn;
+  curBlock := outer.block;
+  curLoc := outer.loc;
+  nextCallNoRaise := outer.noRaise;
+end;
+
+function irAsmFunction(ret: PIRType; const params: TPtrList;
+                       template, clobbers: PName; const symbols: TPtrList;
+                       intel: boolean; const callConv: string): PIRAsm;
+var
+  f: PIRFunc;
+  outer: TInner;
+  types: TPtrList;
+  i: longint;
+begin
+  f := irCreateFunction('asm.' + cur^.symbol, 'internal', ret, params);
+  f^.attrs := 'naked noinline nounwind';
+  f^.callConv := callConv;
+  f^.extraFeatures := cur^.extraFeatures;
+  beginInner(f, outer);
+  listInit(types);
+  for i := 1 to symbols.count do
+    listAdd(types, nil);
+  irAsmFunction := addAsm(template, clobbers, symbols, types, intel, false);
+  irUnreachable;
+  endInner(outer);
+end;
+
+function irConventionEntry(f: PIRFunc; const callConv: string): PIRFunc;
+var
+  t: PIRFunc;
+  outer: TInner;
+  args: TBuf;
+  i: longint;
+  res: TV;
+begin
+  if f^.entry = nil then
+  begin
+    t := irCreateFunction('abi.' + f^.symbol, 'internal', f^.ret, f^.params);
+    f^.entry := t;
+    t^.callConv := callConv;
+    beginInner(t, outer);
+    bufInit(args);
+    for i := 0 to t^.params.count - 1 do
+      irArgsAdd(args, irArg(t, i));
+    res := irCall(f, args, '');
+    bufFree(args);
+    if f^.ret^.kind = ikVoid then
+      irRetVoid
+    else
+      irRet(res);
+    endInner(outer);
+  end;
+  irConventionEntry := f^.entry;
 end;
 
 procedure irAsmModule(a: PIRAsm; var b: TBuf);
 var
   k: longint;
+
+  { The type of operand k; the module does not define the named ones, and to
+    the assembler they are bytes. }
+  function typeText(k: longint): string;
+  var
+    t: PIRType;
+  begin
+    t := PIRType(listGet(a^.types, k));
+    if t^.kind in [ikStruct, ikArray] then
+      typeText := '[' + intToStr(t^.size) + ' x i8]'
+    else
+      typeText := t^.text;
+  end;
+
 begin
   bufAdd(b, 'target datalayout = "' + modLayout + '"' + #10 +
-            'target triple = "' + modTriple + '"' + #10 + 'define void @asm()');
+            'target triple = "' + modTriple + '"' + #10);
+  for k := 0 to a^.types.count - 1 do
+    if listGet(a^.types, k) = nil then
+      bufAdd(b, '@s' + intToStr(k) + ' = external dso_local global i8' + #10);
+  bufAdd(b, 'define void @asm()');
   if a^.fn^.extraFeatures <> '' then { [Target('...')] on the routine }
   begin
     bufAdd(b, ' "target-features"="');
@@ -3587,16 +3794,20 @@ begin
   end;
   bufAdd(b, ' {' + #10);
   for k := 0 to a^.types.count - 1 do
-    bufAdd(b, '  %a' + intToStr(k) + ' = alloca ' +
-              PIRType(listGet(a^.types, k))^.text + #10);
+    if listGet(a^.types, k) <> nil then
+      bufAdd(b, '  %a' + intToStr(k) + ' = alloca ' +
+                typeText(k) + #10);
   bufAdd(b, '  ');
   addAsmCall(a, b);
   for k := 0 to a^.types.count - 1 do
   begin
     if k > 0 then
       bufAdd(b, ', ');
-    bufAdd(b, 'ptr elementtype(' + PIRType(listGet(a^.types, k))^.text + ') %a' +
-              intToStr(k));
+    if listGet(a^.types, k) = nil then
+      bufAdd(b, 'ptr @s' + intToStr(k))
+    else
+      bufAdd(b, 'ptr elementtype(' + typeText(k) + ') %a' +
+                intToStr(k));
   end;
   bufAdd(b, ')' + #10 + '  ret void' + #10 + '}' + #10);
 end;
@@ -4132,6 +4343,8 @@ begin
   if f^.isDecl then
   begin
     emitStr(ob, 'declare ');
+    if f^.dsoLocal then
+      emitStr(ob, 'dso_local ');
     if f^.retAttrs <> '' then
       emitStr(ob, f^.retAttrs + ' ');
     emitStr(ob, f^.ret^.text + ' ' + f^.name + '(');
@@ -4146,6 +4359,10 @@ begin
   emitStr(ob, 'define ');
   if f^.linkage <> '' then
     emitStr(ob, f^.linkage + ' ');
+  if f^.dsoLocal and (f^.linkage <> 'internal') and (f^.linkage <> 'private') then
+    emitStr(ob, 'dso_local ');
+  if f^.callConv <> '' then
+    emitStr(ob, f^.callConv + ' ');
   if f^.retAttrs <> '' then
     emitStr(ob, f^.retAttrs + ' ');
   emitStr(ob, f^.ret^.text + ' ' + f^.name + '(');

@@ -86,9 +86,11 @@ in comma-separated lists like `{$R-,Q+,T+}`.
   routines declared afterward (`T?`, `?.`, `??`; `p3`-specific, `objfpc` mode)
 - `$nilpointers on|off` — enable or disable non-nil pointer checking in routines
   declared afterward (`^T?`, `P?`, `??`; `p3`-specific, `tp` and `objfpc` modes)
+- `$asmmode att|gas|default|intel` — the syntax of `asm` blocks after it: AT&T's
+  (default) or Intel's
 - `$push` / `$pop` — save and restore local switch settings (`$H`, `$interfaces`,
   `$inline`, `$scopedenums`, `$nullsafe`, `$nilpointers`, `$packrecords`/`$align`,
-  `$R`, `$Q`, `$T`, and `$pointermath`; up to 21 nested
+  `$R`, `$Q`, `$T`, `$asmmode`, and `$pointermath`; up to 21 nested
   levels; mode switches and `$macro` are not local)
 
 **Mode switches** — `$modeswitch NAME[+|-| on|off]`

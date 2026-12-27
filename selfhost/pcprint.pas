@@ -238,6 +238,15 @@ end;
 
 { " private" etc. after a class member }
 { " #N": which routine of an overloaded name (objfpc) is meant }
+{ The calling convention of a routine in asm }
+procedure asmABIText(abi: TAsmABI);
+begin
+  if abi = aaMicrosoft then
+    bufAdd(outBuf, ' ms_abi')
+  else if abi = aaSystemV then
+    bufAdd(outBuf, ' sysv_abi');
+end;
+
 procedure overloadNumber(d: PDecl);
 begin
   if (d <> nil) and (d^.kind = dkRoutine) and (d^.overloadIndex <> 0) then
@@ -936,6 +945,7 @@ begin
           bufAdd(outBuf, ' compiletime');
         if d^.callConv <> ccDefault then
           bufAdd(outBuf, ' ' + callConvName(d^.callConv));
+        asmABIText(d^.asmABI);
         overloadNumber(d);
         if d^.isForward then
           bufAdd(outBuf, ' forward');
@@ -1295,6 +1305,11 @@ var
 
 begin
   line('AsmStmt');
+  if s^.asmBlock^.intel then
+    bufAdd(outBuf, ' intel');
+  if s^.asmBlock^.noFrame then
+    bufAdd(outBuf, ' nostackframe');
+  asmABIText(s^.asmBlock^.abi);
   if s^.asmBlock^.hasRegisters then
   begin
     bufAdd(outBuf, ' [');

@@ -1220,6 +1220,8 @@ void Checker::declareRoutine(RoutineDecl *R){
       Fwd->setInline();
     if (R->isCompiletime())
       Fwd->setCompiletime();
+    if (R->getAsmABI() != AsmBlock::PlatformABI)
+      Fwd->setAsmABI(R->getAsmABI());
     checkRoutineBody(Fwd);
     return;
   }

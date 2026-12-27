@@ -643,7 +643,9 @@ public:
       const std::string &Wd = W[I];
 
       // Inside an asm block the text is left as written.
-      if (topIs(Ctx::Asm) && Wd != "end") {
+      // (`@end` is a label)
+      if (topIs(Ctx::Asm) &&
+          (Wd != "end" || (X.Gap.empty() && T[I - 1].Text.ends_with("@")))) {
         if (I)
           rawGap(X.Gap);
         emitComment(Out, X.Text, 0);
@@ -665,7 +667,8 @@ public:
                                "safecall", "overload", "inline", "forward", "varargs",
                                "virtual", "override", "abstract", "reintroduce",
                                "static", "export", "assembler", "dynamic", "message",
-                               "final", "nostackframe", "compiletime", "noreturn",
+                               "final", "nostackframe", "ms_abi_default",
+                               "sysv_abi_default", "compiletime", "noreturn",
                                "requires", "ensures", "modifies"});
         if (!HeaderDirective)
           InHeader = false;

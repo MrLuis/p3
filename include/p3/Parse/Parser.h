@@ -240,7 +240,8 @@ class Parser {
   Expr *parseTypedConstValue();
 
   // Declarations
-  Block *parseBlock();
+  Block *parseBlock(bool InRoutine = false);
+  bool AsmBody = false; ///< the block parsed last is asm ... end
   /// Declaration parts; InInterface: routine headings without bodies.
   void parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls, bool InInterface);
   bool parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses);
@@ -407,7 +408,16 @@ class Parser {
   Stmt *parseIfStmt();
   Stmt *parseWhileStmt();
   Stmt *parseRepeatStmt();
-  Stmt *parseAsmStmt();
+  /// Whole: it is the body of a routine.
+  Stmt *parseAsmStmt(bool Whole = false);
+  /// A directive of a routine whose body is an asm block (`assembler`,
+  /// `nostackframe`, `ms_abi_default`, ...) at Tok, or `register`, which
+  /// changes nothing.
+  struct AsmDirectives {
+    SourceLocation Assembler, NoFrame;
+    AsmBlock::ABIKind ABI = AsmBlock::PlatformABI;
+  };
+  bool parseAsmDirective(AsmDirectives &D, CallConv &CC);
   Stmt *parseForStmt();
   Stmt *parseCaseStmt();
   Stmt *parseWithStmt();

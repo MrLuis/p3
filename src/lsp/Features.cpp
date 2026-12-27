@@ -134,6 +134,8 @@ Value Server::foldingRanges(const Object &P) {
       while (I < N && identChar(T[I]))
         ++I;
       std::string W = lower(T.substr(B, I - B));
+      if (B > 0 && T[B - 1] == '@') // (`@end` in an asm block is a label)
+        W.insert(0, "@");
       if (W == "begin" || W == "try" || W == "asm")
         Stack.push_back({Line, 0});
       else if (W == "repeat")

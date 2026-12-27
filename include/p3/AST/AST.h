@@ -881,21 +881,38 @@ struct AsmPiece {
 /// `asm ... end ['EAX', ...]` (tp, objfpc). The statement is a ProcCallStmt
 /// with this: to every analysis it is a call to an external routine with the
 /// variables the text names as its var arguments, which is what it may do.
+///
+/// It is also a routine's whole body (Whole): `function F(A: Integer):
+/// Integer; assembler; asm ... end;`. Then the text follows the platform's
+/// calling convention, not p3's: F calls a function of LLVM with the text
+/// and nothing else in it, and the statement's arguments are what that call
+/// needs: Self, the parameters, the result, and what the text names besides.
 struct AsmBlock {
   /// How the text sees a variable it names: the variable; its address (a
   /// var, out or constref parameter's name is its address, as in Free
-  /// Pascal); or a copy of its value (it must not be changed).
-  enum OperandKind { Variable, Address, Copy };
+  /// Pascal); a copy of its value (it must not be changed); or the variable
+  /// itself, which must not be changed. In a routine's whole body also: what
+  /// it returns; a global variable or a routine, by its symbol.
+  enum OperandKind { Variable, Address, Copy, Fixed, Result, Symbol, Routine };
+  /// The calling convention of a routine's whole body, if not the
+  /// platform's: ms_abi_default, sysv_abi_default (x86-64).
+  enum ABIKind : unsigned char { PlatformABI, MicrosoftABI, SystemVABI };
 
   llvm::ArrayRef<AsmPiece> Pieces;
   bool HasRegisters = false; ///< the [...] is there, if empty
   llvm::ArrayRef<AsmPiece> Registers; ///< its strings, without quotes
+  SourceLocation RegistersLoc;
+  bool Intel = false;   ///< x86: Intel's syntax, not AT&T's
+  bool Whole = false;   ///< the body of a routine
+  bool NoFrame = false; ///< Whole: `nostackframe`
+  ABIKind ABI = PlatformABI; ///< Whole (Sema: also from the heading's)
 
   // Set by Sema.
   llvm::StringRef Template; ///< LLVM's inline assembly text
   llvm::StringRef Clobbers; ///< its constraints after the operands'
   llvm::ArrayRef<OperandKind> Operands; ///< of the statement's arguments
   llvm::ArrayRef<SourceLocation> Lines; ///< of Template's lines
+  llvm::ArrayRef<Expr *> Refs; ///< each use of a name in the text
 };
 
 /// writeln('hi', x:5), p(1, y), readln
@@ -2388,6 +2405,7 @@ private:
   bool Compiletime = false;
   CallConv CC = CallConv::Default; ///< the directive written
   bool InheritedCDecl = false;     ///< an override of a cdecl method
+  AsmBlock::ABIKind AsmABI = AsmBlock::PlatformABI; ///< see getAsmABI
   RoutineDecl *Canonical = nullptr; ///< set on a definition of a forward decl
   /// objfpc: `generic function F<T, U>...`, a template: its type parameters
   /// and its tokens (the parser's GenericTokens), parsed again for each
@@ -2570,6 +2588,11 @@ public:
   /// Whether it is called as 'cdecl' (written, or inherited by an override).
   bool isCDecl() const { return CC == CallConv::CDecl || InheritedCDecl; }
   void setInheritedCDecl() { InheritedCDecl = true; }
+  /// `ms_abi_default` or `sysv_abi_default`: the calling convention of a
+  /// routine whose body is an asm block. (On another it changes nothing that
+  /// a program can see.)
+  AsmBlock::ABIKind getAsmABI() const { return AsmABI; }
+  void setAsmABI(AsmBlock::ABIKind K) { AsmABI = K; }
   bool isMethod() const { return MK != MethodKind::None; }
   bool isConstructor() const { return MK == MethodKind::Constructor; }
   bool isDestructor() const { return MK == MethodKind::Destructor; }
@@ -2830,6 +2853,14 @@ public:
   /// Sema adds the specializations of generic routines a module uses.
   void setDecls(llvm::ArrayRef<Decl *> D) { Decls = D; }
   CompoundStmt *getBody() const { return Body; }
+  /// A routine's body that is an asm block (`asm ... end` in place of
+  /// `begin ... end`), or null.
+  AsmBlock *getAsm() const {
+    auto *S = Body->getBody().size() == 1
+                  ? llvm::dyn_cast<ProcCallStmt>(Body->getBody()[0])
+                  : nullptr;
+    return S && S->getAsm() && S->getAsm()->Whole ? S->getAsm() : nullptr;
+  }
 };
 
 /// program Name(input, output); [uses U1, U2;] <block> .

@@ -1,12 +1,24 @@
 ; --verbose lists every asm block: where it is, its routine, the processor, the
 ; syntax and the registers it changes; --report-unsafe has them too, in an
-; unsafe block or not. A block that is not compiled is not listed.
+; unsafe block or not. A block that is not compiled is not listed. A routine
+; whose body is asm is one.
 ; REQUIRES: llvm-target-x86
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --verbose --check %t/a.pas 2>&1 | FileCheck --check-prefix=TEXT %s
 ; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --verbose=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=JSON %s
 ; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=UNSAFE %s
 ; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --report-unsafe=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=UJSON %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --verbose --check %t/r.pas 2>&1 | FileCheck --check-prefix=RTEXT %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --verbose=json --check %t/r.pas 2>&1 | FileCheck --check-prefix=RJSON %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --report-unsafe=json --check %t/r.pas 2>&1 | FileCheck --check-prefix=RUJSON %s
+; RTEXT: p3: asm: 3 blocks
+; RTEXT-NEXT: p3:   {{.*}}r.pas:4:1: asm routine 'Add': x86-64, Intel, uses EAX, EDI and ESI
+; RTEXT-NEXT: p3:   {{.*}}r.pas:9:1: asm routine 'Nothing': x86-64, Intel, uses no registers
+; RTEXT-NEXT: p3:   {{.*}}r.pas:11:3: asm block in the main code: x86-64, Intel, changes no registers
+; RJSON: "form":"routine","kind":"asm","line":4,"registers":["EAX","EDI","ESI"],"routine":"Add","syntax":"Intel"}
+; RJSON-SAME: "form":"block","kind":"asm","line":11,
+; RUJSON: "detail":"asm routine 'Add': x86-64, Intel, uses EAX, EDI and ESI","file":"{{[^"]*}}r.pas","form":"routine","kind":"asm","line":4}
+; RUJSON-SAME: "form":"block","kind":"asm","line":11}
 ; TEXT: p3: checked: 0 blocks, 0 expressions
 ; TEXT-NEXT: p3: asm: 4 blocks
 ; TEXT-NEXT: p3:   {{.*}}a.pas:4:3: asm block in 'AddNumbers': x86-64, AT&T, changes EAX
@@ -43,4 +55,18 @@ begin
     asm cpuid end ['RAX', 'RBX', 'RCX', 'RDX'];
   end;
   {$ifdef CPUAARCH64} asm nop end; {$endif}
+end.
+
+;--- r.pas
+program r;
+{$asmmode intel}
+function Add(A, B: Integer): Integer; assembler; nostackframe;
+asm
+  mov eax, edi
+  add eax, esi
+end;
+procedure Nothing; assembler;
+asm end;
+begin
+  asm nop end [];
 end.
