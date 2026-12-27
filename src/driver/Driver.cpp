@@ -891,7 +891,7 @@ bool Driver::validateOptions() {
 }
 
 /// The symbols Free Pascal predefines for the targets p3's library supports
-/// (Linux, macOS and Windows; x86-64 and AArch64).
+/// (Linux, macOS and Windows; x86-64, AArch64 and 32-bit x86).
 static void addTargetDefines(const llvm::Triple &T,
                              std::vector<std::string> &Defines) {
   if (T.isOSLinux())
@@ -902,11 +902,15 @@ static void addTargetDefines(const llvm::Triple &T,
     Defines.insert(Defines.end(), {"WINDOWS", "MSWINDOWS"});
     if (T.isArch64Bit())
       Defines.push_back("WIN64");
+    else if (T.getArch() == llvm::Triple::x86)
+      Defines.push_back("WIN32");
   }
   if (T.getArch() == llvm::Triple::x86_64)
     Defines.insert(Defines.end(), {"CPUX86_64", "CPUAMD64", "CPU64"});
   else if (T.getArch() == llvm::Triple::aarch64)
     Defines.insert(Defines.end(), {"CPUAARCH64", "CPU64"});
+  else if (T.getArch() == llvm::Triple::x86)
+    Defines.insert(Defines.end(), {"CPU386", "CPUI386", "CPUX86", "CPU32"});
 }
 
 /// optimization3 item 2: on AArch64 Linux, atomics use the library's

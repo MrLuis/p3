@@ -139,7 +139,7 @@ endif()
 # <build>/lib/<triple>/libpascalrt.a, built with the target's own C
 # toolchain (<triple>-gcc and <triple>-ar: MinGW-w64's for Windows). By
 # default every target whose compiler is installed.
-set(P3_CROSS_TARGET_CANDIDATES x86_64-w64-mingw32)
+set(P3_CROSS_TARGET_CANDIDATES x86_64-w64-mingw32 i686-w64-mingw32)
 set(P3_CROSS_TARGETS "" CACHE STRING
     "other targets to build the runtime for (default: those whose <triple>-gcc is found; OFF for none)")
 set(P3_CROSS_LIST "")
