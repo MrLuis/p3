@@ -76,6 +76,28 @@ begin
   enumNameTable := g^;
 end;
 
+{ The numbers of enumeration e's values: a private constant [N x i32]. }
+function enumNumberTable(e: PType): TV;
+var
+  g: PTVBox;
+  numbers: TPtrList;
+  i: longint;
+begin
+  g := PTVBox(mapGet(enumNumberTables, e^.id));
+  if g = nil then
+  begin
+    listInit(numbers);
+    for i := 0 to e^.enumValues.count - 1 do
+      listAdd(numbers, irBox(i32c(enumNumber(e, i))));
+    g := irBox(irGlobal('.enumnumbers', 'private', irArray(numbers.count, irI32),
+                        irConstArray(irArray(numbers.count, irI32), numbers),
+                        true, true, false, 0));
+    listFree(numbers);
+    mapPut(enumNumberTables, e^.id, g);
+  end;
+  enumNumberTable := g^;
+end;
+
 { write(e) of an enumeration's value (Turbo/FPC): its name, as declared,
   padded on the right to the field width. A value outside the type is a
   runtime error (always, as in Free Pascal). }
@@ -84,6 +106,9 @@ var
   x, bad, table, ignored: TV;
 begin
   x := toI64(v, t);
+  if not e^.enumPlain then { the place of its number among those of the values }
+    x := call3(classRuntime('__pas_enum_index', 'i64', 'ptr,i64,i64'),
+               enumNumberTable(e), i64c(e^.enumValues.count), x, '');
   bad := irICmp('uge', x, i64c(e^.enumValues.count), '');
   emitRuntimeCheck(bad, 'invalid enumeration value', loc);
   table := enumNameTable(e);
@@ -11723,6 +11748,7 @@ begin
   listInit(dynOpFns);
   mapInit(stringConsts);
   mapInit(enumNameTables);
+  mapInit(enumNumberTables);
   mapInit(addrAligns);
   addrAlignGen := 0;
   mapInit(ansiConsts);

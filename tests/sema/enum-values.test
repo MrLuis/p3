@@ -1,0 +1,32 @@
+; The number of an enumeration value, (A = 1, B := 5): an integer constant (a
+; character is one; an earlier value only of the same enumeration) that fits
+; in 32 bits. When the numbers have gaps there is no Succ, no Pred and no
+; for ... in over the type; a case expression needs an arm for the values, not
+; for the gaps; a set needs numbers in 0..255.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/enum-values/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:6:15: error: the number 2147483648 of an enumeration value does not fit in 32 bits
+; CHECK: errors.pas:7:28: error: the number of enumeration value 'G' does not fit in 32 bits
+; CHECK: errors.pas:8:16: error: the number of an enumeration value must be an integer, not 'real'
+; CHECK: errors.pas:9:16: error: the number of an enumeration value must be an integer, not 'string of length 2'
+; CHECK: errors.pas:11:16: error: the number of an enumeration value must be an integer, not 'boolean'
+; CHECK: errors.pas:12:17: error: the number of an enumeration value must be an integer, not 'TGap'
+; CHECK: errors.pas:13:38: error: use of undeclared identifier 'Q1'; did you mean 'I1'?
+; CHECK: errors.pas:15:20: error: set element type 'TNeg' has values outside 0..255; use a subrange
+; CHECK: errors.pas:16:20: error: set element type '(T1)' has values outside 0..255; use a subrange
+; CHECK: errors.pas:19:18: error: redefinition of 'V'
+; CHECK: errors.pas:19:11: note: previous definition is here
+; CHECK: errors.pas:26:17: error: 'Succ' of a value of type 'TGap', whose numbers have gaps
+; CHECK: errors.pas:26:32: error: 'Pred' of a value of type 'TGap', whose numbers have gaps
+; CHECK: errors.pas:27:12: error: 'for ... in' over type 'TGap', whose numbers have gaps
+; CHECK: errors.pas:28:13: error: 'for ... in' over type 'TSb', whose numbers have gaps
+; CHECK: errors.pas:29:23: error: duplicate case label value B
+; CHECK: errors.pas:29:18: note: previous case label is here
+; CHECK: errors.pas:30:8: error: a 'case' expression needs an 'else' part unless its labels cover every value of the selector
+; CHECK: errors.pas:31:5: error: assigning to 'TGap' from incompatible type 'integer'
+; CHECK: errors.pas:32:5: error: assigning to 'TGap' from incompatible type 'TBig'
+; CHECK-NOT: error:
+;
+; Not in ISO Pascal.
+; RUN: not %p3 --mode=iso -c %S/Inputs/enum-values/iso.pas -o %t.o 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: iso.pas:3:10: error: the number of an enumeration value is a Turbo/Free Pascal extension; use --mode=tp
+; RUN: %p3 --mode=tp -c %S/Inputs/enum-values/iso.pas -o %t.o

@@ -139,7 +139,7 @@ Values valuesOf(Type *T) {
   if (T->isWideChar())
     return characters(65535);
   if (auto *E = llvm::dyn_cast<EnumType>(T))
-    return range(0, static_cast<int64_t>(E->getValues().size()) - 1);
+    return range(E->getLo(), E->getHi());
   return {};
 }
 

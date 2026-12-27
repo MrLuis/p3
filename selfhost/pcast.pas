@@ -117,7 +117,11 @@ type
     case TTypeKind of
       tyInteger: (bits: longint; isSigned: boolean; intName: PName);
       tyReal: (realBits: longint; realName: PName);
-      tyEnum: (enumValues: TPtrList); { of PDecl (dkConst) }
+      { enumValues: of PDecl (dkConst), as declared; enumLo, enumHi: the least
+        and the greatest number (0, -1: no value yet); enumPlain: the numbers
+        are 0, 1, 2, ... in order (with explicit ones, (A = 5, B = 2), they
+        can be in any order, repeat, and be negative) }
+      tyEnum: (enumValues: TPtrList; enumLo, enumHi: int64; enumPlain: boolean);
       tySubrange: (host: PType; lo, hi: int64);
       tyStringLit: (strLength: int64);
       { isBitPacked...: bitpacked (Free Pascal): ordinal fields and
@@ -537,7 +541,10 @@ type
         TColor.Red) }
       { enumTuple (objfpc, two names or more): the tuple type this is if
         every name is the name of a type (Sema decides); not printed }
+      { enumNumbers: of PNode, (A = 5, B, C = 2): each name's number, nil where
+        it is the one after the value before; empty if there is none }
       tsEnum: (enumNames: TPtrList; enumScoped: boolean; { of PIdent }
+               enumNumbers: TPtrList;
                enumTuple: PTypeSpec);
       { a tuple type (objfpc): (integer, string), (Min: integer, Max:
         integer). tupNames: of PIdent (name = nil: none, the element is

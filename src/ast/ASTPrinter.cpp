@@ -531,9 +531,15 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       loc(TS->getBeginLoc());
       {
         IndentScope I(Indent);
-        for (const Identifier &N : llvm::cast<EnumTypeSpec>(TS)->getNames()) {
+        auto *ES = llvm::cast<EnumTypeSpec>(TS);
+        for (size_t K = 0; K < ES->getNames().size(); ++K) {
+          const Identifier &N = ES->getNames()[K];
           line("EnumValue '") << N.Name << '\'';
           loc(N.Loc);
+          if (K < ES->getNumbers().size() && ES->getNumbers()[K]) {
+            IndentScope J(Indent);
+            visitExpr(ES->getNumbers()[K]);
+          }
         }
       }
       return;

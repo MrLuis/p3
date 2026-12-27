@@ -1,0 +1,19 @@
+; The numbers of an enumeration's values, (A = First, B = Ord(A) + 1), are uses
+; of the names in them.
+; REQUIRES: lsp
+; RUN: rm -rf %t && split-file %s %t
+; RUN: cd %t && %lsp-server --dump-index app.pas | FileCheck %s
+; CHECK: def enummember A app.pas:6:8 in T | (enum member) A: T
+; CHECK: def enummember B app.pas:6:19 in T | (enum member) B: T
+; CHECK: ref app.pas:6:12 First -> app.pas:4:3
+; CHECK: ref app.pas:6:27 A -> app.pas:6:8
+;--- app.pas
+program app;
+{$mode objfpc}
+const
+  First = 5;
+type
+  T = (A = First, B = Ord(A) + 1);
+begin
+  writeln(Ord(B));
+end.

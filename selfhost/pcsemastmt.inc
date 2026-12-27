@@ -1896,8 +1896,22 @@ begin
       if expect(isIntegerLike(t), 'an integer') then
         checkBuiltinFunction := tyCharT;
     bkSucc, bkPred:
-      if expect(isOrdinal(t), 'an ordinal') then
+      begin
+        if not expect(isOrdinal(t), 'an ordinal') then
+          exit;
+        if getBase(t)^.kind = tyEnum then
+          if enumHasGaps(getBase(t)) then
+          begin
+            ms('');
+            maCallee(e^.callee);
+            ma(' of a value of type ');
+            maT(t);
+            ma(', whose numbers have gaps');
+            errR(arg^.b, nodeRange(arg));
+            exit;
+          end;
         checkBuiltinFunction := getBase(t);
+      end;
     bkSin, bkCos, bkExp, bkLn, bkSqrt, bkArctan:
       if expect(isNumeric(t), 'a numeric') then
       begin
@@ -5653,7 +5667,10 @@ begin
         hi := selTy^.hi;
       end
       else if selTy^.kind = tyEnum then
-        hi := selTy^.enumValues.count - 1
+      begin
+        lo := selTy^.enumLo;
+        hi := selTy^.enumHi;
+      end
       else if selTy^.kind = tyBoolean then
         hi := 1
       else
@@ -5663,6 +5680,8 @@ begin
         next := lo; { the first value not yet covered }
         repeat
           changed := false;
+          if getBase(selTy)^.kind = tyEnum then { (not the numbers that are no value's) }
+            next := enumNumberFrom(getBase(selTy), next);
           for i := 0 to e^.cxArms.count - 1 do
           begin
             arm := PCaseArm(listGet(e^.cxArms, i));
@@ -6666,7 +6685,7 @@ procedure visitForIn(s: PNode);
 var
   varRef, c: PNode;
   varTy, ct, elem: PType;
-  usable, isType: boolean;
+  usable, isType, gaps: boolean;
   d, elemV: PDecl;
   cLoc: TLoc;
   kind: longint;
@@ -6837,7 +6856,17 @@ begin
   if isError(ct) then
   else if isType then
   begin
-    if isOrdinal(ct) then
+    gaps := false;
+    if getBase(ct)^.kind = tyEnum then
+      gaps := enumHasGaps(ct);
+    if gaps then
+    begin
+      ms('''for ... in'' over type ');
+      maT(ct);
+      ma(', whose numbers have gaps');
+      errR(cLoc, nodeRange(c));
+    end
+    else if isOrdinal(ct) then
     begin
       kind := fikOrdinals;
       elem := ct;

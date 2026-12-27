@@ -829,7 +829,17 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
                                                     : errorType();
   case BuiltinKind::Succ:
   case BuiltinKind::Pred:
-    return Expect(T->isOrdinal(), "an ordinal") ? T->getBase() : errorType();
+    if (!Expect(T->isOrdinal(), "an ordinal"))
+      return errorType();
+    if (auto *En = llvm::dyn_cast<EnumType>(T->getBase()); En && En->hasGaps()) {
+      Diags.error(Arg->getBeginLoc(),
+                  "'" + Callee.Spelling +
+                      "' of a value of type " + quoted(T) +
+                      ", whose numbers have gaps",
+                  {Arg->getRange()});
+      return errorType();
+    }
+    return T->getBase();
   case BuiltinKind::Sin: case BuiltinKind::Cos: case BuiltinKind::Exp:
   case BuiltinKind::Ln: case BuiltinKind::Sqrt: case BuiltinKind::Arctan:
     // (a single's is a single, computed in double)

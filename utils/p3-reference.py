@@ -75,6 +75,17 @@ class OrdTy(Ty):
         self.names = names  # the enumeration's constants, None for Char
 
 
+class NumEnumTy(OrdTy):
+    """An enumeration whose values have numbers of their own, (a = -3, b = 5, c): held in 32
+    bits; Low and High are the least and the greatest number (O7)."""
+
+    def __init__(self, name, numbers):
+        OrdTy.__init__(self, name, 0, list(numbers))
+        self.bits, self.signed = 32, True
+        self.lo, self.hi = min(numbers.values()), max(numbers.values())
+        self.gaps = len(set(numbers.values())) < self.hi - self.lo + 1
+
+
 class ArrTy:
     """array[lo..hi] of elem (several dimensions are arrays of arrays)."""
 
@@ -274,14 +285,23 @@ class Parser:
                 name = self.take()[1]
                 self.take("=")
                 if self.accept("("):
-                    names = [self.take()[1]]
-                    while self.accept(","):
-                        names.append(self.take()[1])
+                    numbers = {}  # (a value without a number has the next)
+                    while True:
+                        n = self.take()[1]
+                        i = last + 1 if numbers else 0
+                        if self.accept("="):
+                            i = self.bound()
+                        numbers[n] = last = i
+                        if not self.accept(","):
+                            break
                     self.take(")")
                     self.take(";")
-                    ty = OrdTy(name, len(names), names)
+                    if list(numbers.values()) == list(range(len(numbers))):
+                        ty = OrdTy(name, len(numbers), list(numbers))
+                    else:
+                        ty = NumEnumTy(name, numbers)
                     self.types[name] = ty
-                    for i, n in enumerate(names):
+                    for n, i in numbers.items():
                         self.consts[n] = (i, ty)
                     continue
                 self.types[name] = self.type_def(name)
@@ -574,6 +594,11 @@ class Parser:
             return ("cast", self.types[v], e, line)
         if v in ("low", "high"):
             self.take("(")
+            t = self.types.get(self.peek()[1])
+            if isinstance(t, OrdTy):  # of an enumeration (or Char)
+                self.take()
+                self.take(")")
+                return ("enum", t.lo if v == "low" else t.hi, line, t)
             target = self.lvalue()
             self.take(")")
             return ("bound", v, target, line)
@@ -676,6 +701,8 @@ class Machine:
             v, t, c = self.ev(e[1])
             if not isinstance(t, OrdTy):
                 raise Outside("%s of a number (line %d)" % (k, e[2]))
+            if isinstance(t, NumEnumTy) and t.gaps:  # (does not compile)
+                raise Outside("%s in an enumeration with gaps (line %d)" % (k, e[2]))
             self.use("O7")
             w = v + (1 if k == "succ" else -1)
             if not t.fits(w):
@@ -1024,8 +1051,8 @@ class Machine:
             # of a QWord and an Int64 is a QWord sum where q + j is an Int64 one)
             # (and the amount is first taken as an Int64, so a QWord 2^64-1 is -1)
             n, nt, nc = INT64.wrap(n), INT64, False
-            host = t.host if isinstance(t, Sub) else t
-            op = host if t.bits == 64 else operation_type(t, box[key], False, nt, n, nc)
+            host = t.host if isinstance(t, Sub) else LONGINT if isinstance(t, NumEnumTy) else t
+            op = host if t.bits == 64 else operation_type(host if isinstance(t, NumEnumTy) else t, box[key], False, nt, n, nc)
             a, b = op.wrap(box[key]), op.wrap(n)
             v = self.result(a + b if k == "inc" else a - b, op, s[3], "A6")
             if not t.fits(v) and isinstance(t, Sub) and t.bits == 64:

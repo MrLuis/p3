@@ -705,6 +705,7 @@ class Checker : public StmtVisitor<Checker>,
   /// warning, as Free Pascal gives ('?' in its place).
   void checkWideToChar(Type *Target, Expr *E);
 
+  void enumValueNumber(Expr *N, EnumType *E, int64_t &Next);
   static std::string formatValue(Type *T, int64_t V);
 
   //===--------------------------------------------------------------------===//

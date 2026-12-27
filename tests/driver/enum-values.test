@@ -1,0 +1,22 @@
+; Enumeration values with a number, (A = 5, B): from a unit, compiled with the
+; program and alone (a .p3i file), and in a generic class's replay.
+; RUN: rm -rf %t && mkdir -p %t/sep && cp %S/Inputs/enum-values/*.pas %t/sep
+; RUN: %p3 --mode=objfpc %S/Inputs/enum-values/main.pas -o %t/whole
+; RUN: %t/whole | FileCheck --check-prefix=UNIT %s
+; RUN: cd %t/sep && %p3 --mode=objfpc -fseparate-units -c kinds.pas -o kinds.o
+; RUN: cd %t/sep && %p3 --mode=objfpc -fseparate-units main.pas -o %t/alone
+; RUN: %t/alone | FileCheck --check-prefix=UNIT %s
+; UNIT: kNone none ab 41 100 14
+; UNIT-NEXT: stOn 6
+; UNIT-NEXT: FALSE TRUE
+;
+; A compiletime function's result.
+; RUN: %p3 --mode=objfpc --generated-dir=%t/gen %S/Inputs/enum-values/ct.pas -o %t/ct
+; RUN: %t/ct | FileCheck --check-prefix=CT %s
+; CT: kC kB 7 Four 3
+; CT-NEXT: kA kC 3
+;
+; p3 fmt spaces them as constants.
+; RUN: printf 'program f;\ntype\n  T=( a=1,b , c:=$10 ,d );\nbegin\nend.\n' > %t/f.pas
+; RUN: %p3-project fmt --stdout %t/f.pas | FileCheck --check-prefix=FMT %s
+; FMT: T = (a = 1, b, c := $10, d);

@@ -137,6 +137,9 @@ void __pas_write_str(PasFile *f, const char *s, int64_t len, int32_t width);
 void __pas_write_char(PasFile *f, char c, int32_t width);
 void __pas_write_int(PasFile *f, int64_t v, int32_t width); /* any integer type */
 void __pas_write_uint(PasFile *f, uint64_t v, int32_t width); /* qword */
+/* The place of the number v among the n numbers of an enumeration's values
+ * (A = 5, B = 2), the first if two have it, or -1. */
+int64_t __pas_enum_index(const int32_t *numbers, int64_t n, int64_t v);
 /* An enumeration's value v (checked by the caller): names[v], a
  * length-prefixed string, padded on the right (as Free Pascal). */
 void __pas_write_enum(PasFile *f, const unsigned char *const *names, int64_t v,

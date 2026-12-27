@@ -994,13 +994,20 @@ void CodeGenModule::emitPointerDiffCheck(llvm::Value *LHS, llvm::Value *RHS,
 
 /// Ordinal values compare as signed if their host is a signed integer
 /// type, unsigned otherwise (byte, word, cardinal, char, boolean, enum).
-bool CodeGenModule::isSignedOrdinal(Type *T){ return T->isSignedIntegerLike(); }
+bool CodeGenModule::isSignedOrdinal(Type *T){
+  if (auto *E = llvm::dyn_cast<EnumType>(T->getBase()))
+    return E->getLo() < 0; // (A = -1, B)
+  return T->isSignedIntegerLike();
+}
 
 
 OrdinalBounds CodeGenModule::storageBounds(Type *T){
   Type *B = T->getBase(); // (a subrange: its host)
-  if (B->isEnum())
-    return {0, int64_t(UINT32_MAX)}; // held in 32 bits
+  if (B->isEnum()) { // held in 32 bits
+    if (isSignedOrdinal(B))
+      return {INT32_MIN, INT32_MAX};
+    return {0, int64_t(UINT32_MAX)};
+  }
   if (B->isBoolean())
     return {0, 255}; // held in a byte
   return getOrdinalBounds(B);
@@ -1059,6 +1066,8 @@ llvm::GEPNoWrapFlags CodeGenModule::indexFlags(Expr *Idx, int64_t LoNeeded){
 
 
 unsigned CodeGenModule::intBits(Type *T){
+  if (T->getBase()->isEnum())
+    return 32; // (one with negative values is a signed ordinal)
   return llvm::cast<IntegerType>(T->getBase())->getBits();
 }
 

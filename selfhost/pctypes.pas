@@ -35,6 +35,17 @@ function newIntegerType(bits: longint; signed: boolean; const name: string): PTy
 function newRealType(bits: longint; const name: string): PType;
 function isSingle(t: PType): boolean;
 function newEnumType: PType;
+{ Adds the constant c to the enumeration t's values. }
+procedure addEnumValue(t: PType; c: PDecl);
+{ The number of the enumeration t's i-th value. }
+function enumNumber(t: PType; i: longint): int64;
+{ The (first) value of the enumeration t whose number is v, or nil. }
+function enumValueOf(t: PType; v: int64): PDecl;
+{ The least number of a value of the enumeration t from v up; enumHi + 1 if
+  there is none. }
+function enumNumberFrom(t: PType; v: int64): int64;
+{ Is some number of t, an enumeration or a subrange of one, no value's? }
+function enumHasGaps(t: PType): boolean;
 function newSubrangeType(host: PType; lo, hi: int64): PType;
 function newArrayType(index, element: PType; packed_: boolean): PType;
 function newRecordType(fl: PFieldList; const all: TPtrList; packed_: boolean): PType;
@@ -222,7 +233,82 @@ var
 begin
   t := newType(tyEnum);
   listInit(t^.enumValues);
+  t^.enumLo := 0;
+  t^.enumHi := -1;
+  t^.enumPlain := true;
   newEnumType := t;
+end;
+
+procedure addEnumValue(t: PType; c: PDecl);
+var
+  v: int64;
+begin
+  v := c^.constValue.intVal;
+  if v <> t^.enumValues.count then
+    t^.enumPlain := false;
+  if (t^.enumValues.count = 0) or (v < t^.enumLo) then
+    t^.enumLo := v;
+  if (t^.enumValues.count = 0) or (v > t^.enumHi) then
+    t^.enumHi := v;
+  listAdd(t^.enumValues, c);
+end;
+
+function enumNumber(t: PType; i: longint): int64;
+begin
+  enumNumber := PDecl(listGet(t^.enumValues, i))^.constValue.intVal;
+end;
+
+function enumValueOf(t: PType; v: int64): PDecl;
+var
+  i: longint;
+begin
+  enumValueOf := nil;
+  if t^.enumPlain then
+  begin
+    if (v >= 0) and (v <= t^.enumHi) then
+      enumValueOf := PDecl(listGet(t^.enumValues, longint(v)));
+    exit;
+  end;
+  for i := 0 to t^.enumValues.count - 1 do
+    if enumNumber(t, i) = v then
+      exit(PDecl(listGet(t^.enumValues, i)));
+end;
+
+function enumNumberFrom(t: PType; v: int64): int64;
+var
+  i: longint;
+  least, n: int64;
+begin
+  if t^.enumPlain and (v >= 0) and (v <= t^.enumHi) then
+    exit(v);
+  least := t^.enumHi + 1;
+  for i := 0 to t^.enumValues.count - 1 do
+  begin
+    n := enumNumber(t, i);
+    if (n >= v) and (n < least) then
+      least := n;
+  end;
+  enumNumberFrom := least;
+end;
+
+function enumHasGaps(t: PType): boolean;
+var
+  b: PType;
+  bd: TOrdinalBounds;
+  v: int64;
+begin
+  enumHasGaps := false;
+  b := getBase(t);
+  if b^.enumPlain then
+    exit;
+  bd := getOrdinalBounds(t);
+  v := bd.lo;
+  while v <= bd.hi do
+  begin
+    if enumNumberFrom(b, v) > v then
+      exit(true);
+    v := v + 1;
+  end;
 end;
 
 function newSubrangeType(host: PType; lo, hi: int64): PType;
@@ -642,6 +728,7 @@ begin
 end;
 
 function maxOf(a, b: longint): longint;
+  ensures (result >= a) and (result >= b) and ((result = a) or (result = b));
 begin
   if a > b then
     maxOf := a
@@ -649,38 +736,37 @@ begin
     maxOf := b;
 end;
 
-function bitPackedWidth(t: PType): longint;
+{ The bits that hold the numbers lo..hi. }
+function rangeWidth(lo, hi: int64): longint;
+  ensures (result >= 1) and (result <= 64);
 var
-  n, neg, pos: longint;
+  neg, pos: longint;
+begin
+  if lo >= 0 then
+  begin
+    if hi < 0 then { (an enumeration without values) }
+      hi := 0;
+    exit(maxOf(1, bitLength(hi)));
+  end;
+  neg := bitLength(-(lo + 1));
+  pos := 0;
+  if hi > 0 then
+    pos := bitLength(hi);
+  pos := maxOf(neg, pos) + 1;
+  if pos > 64 then
+    pos := 64;
+  rangeWidth := pos;
+end;
+
+function bitPackedWidth(t: PType): longint;
 begin
   case t^.kind of
     tyInteger: bitPackedWidth := t^.bits;
     tyBoolean: bitPackedWidth := 1;
     tyChar: bitPackedWidth := 8;
     tyWideChar: bitPackedWidth := 16;
-    tyEnum:
-      begin
-        n := t^.enumValues.count;
-        if n > 0 then
-          n := n - 1;
-        bitPackedWidth := maxOf(1, bitLength(n));
-      end;
-    tySubrange:
-      if t^.lo >= 0 then
-        bitPackedWidth := maxOf(1, bitLength(t^.hi))
-      else
-      begin
-        neg := bitLength(-(t^.lo + 1));
-        pos := 0;
-        if t^.hi > 0 then
-          pos := bitLength(t^.hi);
-        begin
-          pos := maxOf(neg, pos) + 1;
-          if pos > 64 then
-            pos := 64;
-          bitPackedWidth := pos;
-        end;
-      end;
+    tyEnum: bitPackedWidth := rangeWidth(t^.enumLo, t^.enumHi);
+    tySubrange: bitPackedWidth := rangeWidth(t^.lo, t^.hi);
   else
     bitPackedWidth := 0;
   end;
@@ -692,6 +778,8 @@ begin
     bitPackedSigned := t^.isSigned
   else if t^.kind = tySubrange then
     bitPackedSigned := t^.lo < 0
+  else if t^.kind = tyEnum then
+    bitPackedSigned := t^.enumLo < 0
   else
     bitPackedSigned := false;
 end;
@@ -1244,8 +1332,8 @@ begin
       end;
     tyEnum:
       begin
-        b.lo := 0;
-        b.hi := t^.enumValues.count - 1;
+        b.lo := t^.enumLo;
+        b.hi := t^.enumHi;
       end;
     tySubrange:
       begin
@@ -1315,11 +1403,12 @@ begin
       bufAdd(b, 'false');
     exit;
   end;
-  if (base^.kind = tyEnum) and (v >= 0) and (v < base^.enumValues.count) then
-  begin
-    bufAddName(b, PDecl(listGet(base^.enumValues, longint(v)))^.ident.spelling);
-    exit;
-  end;
+  if base^.kind = tyEnum then
+    if enumValueOf(base, v) <> nil then
+    begin
+      bufAddName(b, enumValueOf(base, v)^.ident.spelling);
+      exit;
+    end;
   if isQWord(base) then
     bufAdd(b, uintToStr(v))
   else

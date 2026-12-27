@@ -1,0 +1,20 @@
+0 1 other Other
+2 16 17 High2
+-2 -1 0 5
+-2 5 Two Five
+101 202 101 7 1048576
+-2147483648 2147483647 Least Greatest
+4 2 4
+Five E0 TRUE
+-2 -2 TRUE FALSE Minus     |
+TRUE TRUE Minus
+20 50 8 Minus
+1538
+MinusOne 2 4
+MinusOne Zero 
+low high1 high2 none
+Bit3 Bit7 TRUE FALSE
+TRUE FALSE
+MinusOne High2 Bit7 -1
+kSecond 11 -1
+6 Blue

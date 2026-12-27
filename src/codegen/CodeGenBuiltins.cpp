@@ -1322,6 +1322,22 @@ void CodeGenModule::emitWriteEnum(llvm::Value *File, llvm::Value *V, Type *T, En
                    llvm::Value *Width, SourceLocation L){
   llvm::Value *X = toI64(V, T);
   uint64_t N = E->getValues().size();
+  if (!E->isPlain()) { // the place of its number among those of the values
+    llvm::SmallVector<llvm::Constant *, 16> Numbers;
+    for (ConstDecl *C : E->getValues())
+      Numbers.push_back(B.getInt32(static_cast<uint32_t>(C->getValue().Int)));
+    llvm::GlobalVariable *&G = EnumNumberTables[E];
+    if (!G) {
+      auto *Ty = llvm::ArrayType::get(B.getInt32Ty(), Numbers.size());
+      G = new llvm::GlobalVariable(M, Ty, true, llvm::GlobalValue::PrivateLinkage,
+                                   llvm::ConstantArray::get(Ty, Numbers),
+                                   ".enumnumbers");
+      G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    }
+    X = B.CreateCall(classRuntime("__pas_enum_index", B.getInt64Ty(),
+                                  {B.getPtrTy(), B.getInt64Ty(), B.getInt64Ty()}),
+                     {G, B.getInt64(N), X});
+  }
   emitRuntimeCheck(B.CreateICmpUGE(X, B.getInt64(N)),
                    "invalid enumeration value", L);
   llvm::GlobalVariable *Table = enumNameTable(E);
