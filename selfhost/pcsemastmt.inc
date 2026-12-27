@@ -6958,7 +6958,10 @@ begin
   saved := cur;
   inScope := newScope(saved);
   if kind = fikEnumerator then
-    checkEnumerator
+  begin
+    if not checkEnumerator then
+      kind := fikInvalid;
+  end
   else if kind <> fikInvalid then
   begin
     elemV := nil;
