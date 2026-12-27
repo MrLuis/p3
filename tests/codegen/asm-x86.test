@@ -1,0 +1,33 @@
+; asm for 32-bit x86. A whole routine has Delphi's and Free Pascal's calling
+; convention, register: eax, edx and ecx, then the stack, where the caller
+; pushes from left to right and the routine takes the parameters off. For LLVM
+; that is stdcall with three inreg parameters and the others in reverse. The
+; other routines have C's, so asm calls them through a function with register.
+; REQUIRES: llvm-target-x86
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 -O0 --emit-llvm %S/Inputs/asm-x86.pas -o - | FileCheck %s
+; The assembler takes it, optimized too.
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 -O2 -c %S/Inputs/asm-x86.pas -o %t.o
+; CHECK: call x86_stdcallcc i32 @asm.pas.reg(i32 inreg %{{[0-9]+}}, ptr inreg %{{.*}}, i32 inreg %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 %{{[0-9]+}}, i64 %{{[0-9]+}})
+; CHECK: call double @asm.pas.c(i32 %{{[0-9]+}}, double %{{[0-9]+}})
+; CHECK: call x86_stdcallcc i64 @asm.pas.std(i32 %{{[0-9]+}}, i32 %{{[0-9]+}})
+; CHECK: call x86_stdcallcc float @asm.pas.att(i32 inreg %{{[0-9]+}}, i32 inreg %{{[0-9]+}}, i32 inreg %{{[0-9]+}}, i32 %{{[0-9]+}})
+; A block: an array is not used by the element with a vector register, and a
+; global can be indexed. A call can change eax, ecx, edx and the others that
+; 32-bit x86 has.
+; CHECK: call void asm sideeffect inteldialect "movups xmm0, ${0}\0A\09cvtsi2ss xmm1, dword ptr ${0}\0A\09mov eax, 1\0A\09movups [0 + ecx]${1}, xmm0", "*m,*m,~{eax},~{ecx},~{edx},~{xmm0},{{.*}},~{xmm7},~{k0},{{.*}},~{k7},~{memory},~{dirflag},~{fpsr},~{flags}"
+; CHECK: call void asm sideeffect inteldialect "nop", "~{ebx},~{xmm7},~{memory},
+; CHECK: define internal x86_stdcallcc i32 @asm.pas.reg(i32 inreg %a, ptr inreg %a1, i32 inreg %a2, i32 %a3, i32 %a4, i64 %a5)
+; CHECK: "push ebp\0A\09mov ebp, esp\0A\09sub esp, 16\0A\09mov ecx, [edx]\0A\09mov [ebp - 4], ecx\0A\09add eax, [ebp + 12]\0A\09add eax, [${0:c}]\0A\09mov dword ptr [ebp + 16], eax\0A\09mov esp, ebp\0A\09pop ebp\0A\09ret 16"
+; CHECK: define internal double @asm.pas.c(i32 %a, double %a1)
+; CHECK: fld qword ptr [ebp + 12]\0A\09mov esp, ebp\0A\09pop ebp\0A\09ret"
+; CHECK: define internal x86_stdcallcc i64 @asm.pas.std(i32 %a, i32 %a1)
+; CHECK: mov eax, dword ptr [ebp - 8]\0A\09mov edx, dword ptr [ebp - 4]\0A\09mov esp, ebp\0A\09pop ebp\0A\09ret 8"
+; CHECK: define internal x86_stdcallcc float @asm.pas.att(
+; CHECK: "pushl %ebp\0A\09movl %esp, %ebp\0A\09subl $$16, %esp\0A\09addl 8(%ebp), %eax\0A\09movl %eax, ${0:c}\0A\09movl %ecx, ${1:c}+4\0A\09flds ${1:c}\0A\09fstps -4(%ebp)\0A\09flds -4(%ebp)\0A\09movl %ebp, %esp\0A\09popl %ebp\0A\09retl $$4"
+; CHECK: define internal x86_stdcallcc i32 @abi.pas.reg(i8 inreg %a, ptr inreg %a1, i16 inreg %a2, i32 %a3, i32 %a4, i64 %a5)
+; CHECK: call i32 @pas.reg(i8 %a, i64 %a5, ptr %a1, i16 %a2, i32 %a4, i32 %a3)
+; CHECK: define internal x86_stdcallcc i64 @abi.pas.std(i16 %a, i32 %a1)
+; CHECK: call i64 @pas.std(i16 %a, i32 %a1)
+; CHECK: call ${0:c}\0A\09call ${1:c}\0A\09call ${2:c}\0A\09retl", {{.*}}(ptr @abi.pas.reg, ptr @pas.c, ptr @abi.pas.std)
+; Reals are SSE2's on every x86.
+; CHECK: attributes #{{[0-9]+}} = {{.*}}"target-features"="+sse2"

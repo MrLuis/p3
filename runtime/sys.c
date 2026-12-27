@@ -107,6 +107,48 @@ __asm__(".text\n"
         "  fldcw 244(%rcx)\n"
         "  movq 64(%rcx), %rsp\n"
         "  jmpq *72(%rcx)\n");
+#elif defined(_WIN32) && defined(__i386__)
+/* The same for 32-bit Windows: the C convention's registers, the head of the
+ * thread's list of exception handlers (those of the frames that are left must
+ * go) and the x87 control word, with an empty x87 stack. C's names have an
+ * underscore more here. */
+__asm__(".text\n"
+        ".globl ___pas_setjmp\n"
+        ".def ___pas_setjmp; .scl 2; .type 32; .endef\n"
+        "___pas_setjmp:\n"
+        "  movl 4(%esp), %ecx\n"
+        "  movl %ebx, 0(%ecx)\n"
+        "  movl %ebp, 4(%ecx)\n"
+        "  movl %edi, 8(%ecx)\n"
+        "  movl %esi, 12(%ecx)\n"
+        "  leal 4(%esp), %edx\n"
+        "  movl %edx, 16(%ecx)\n"
+        "  movl (%esp), %edx\n"
+        "  movl %edx, 20(%ecx)\n"
+        "  movl %fs:0, %edx\n"
+        "  movl %edx, 24(%ecx)\n"
+        "  fnstcw 28(%ecx)\n"
+        "  xorl %eax, %eax\n"
+        "  ret\n"
+        ".globl ___pas_longjmp\n"
+        ".def ___pas_longjmp; .scl 2; .type 32; .endef\n"
+        "___pas_longjmp:\n"
+        "  movl 4(%esp), %ecx\n"
+        "  movl 8(%esp), %eax\n"
+        "  testl %eax, %eax\n"
+        "  jnz 1f\n"
+        "  movl $1, %eax\n"
+        "1:\n"
+        "  movl 0(%ecx), %ebx\n"
+        "  movl 4(%ecx), %ebp\n"
+        "  movl 8(%ecx), %edi\n"
+        "  movl 12(%ecx), %esi\n"
+        "  movl 24(%ecx), %edx\n"
+        "  movl %edx, %fs:0\n"
+        "  fninit\n"
+        "  fldcw 28(%ecx)\n"
+        "  movl 16(%ecx), %esp\n"
+        "  jmpl *20(%ecx)\n");
 #endif
 
 #if defined(_WIN32) || defined(__APPLE__)

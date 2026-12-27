@@ -85,8 +85,11 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
   auto *Call = B.CreateCall(Callee, Values);
   if (ByPointer)
     addResultCallAttrs(Call, ResultArgNo, ResultTy);
-  if (CPlan)
+  if (CPlan) {
     addCPlanAttrs(Call, *CPlan, CPlan->Routine, /*Decl=*/false);
+    if (auto *F = llvm::dyn_cast<llvm::Function>(Callee.getCallee()))
+      Call->setCallingConv(F->getCallingConv()); // (stdcall, 32-bit x86)
+  }
   llvm::Value *Result = Call;
   if (CPlan && CPlan->RK == CRoutinePlan::RCoerce) {
     // a record in registers: stored to a temporary, which holds its bytes
@@ -2151,22 +2154,66 @@ static llvm::CallingConv::ID asmConvention(AsmBlock::ABIKind K) {
 }
 
 
-/// What an asm block calls for a routine with another platform's calling
-/// convention: a function that has it, and calls the routine as p3 does.
+/// 32-bit x86: does R have Delphi's and Free Pascal's calling convention
+/// `register`, which is the one of a routine that says nothing?
+static bool usesRegisters(const RoutineDecl *R) {
+  return !R->isCDecl() && R->getCallConv() == CallConv::Default;
+}
+
+
+/// 32-bit x86: the order in which LLVM gets the parameters of a function with
+/// the convention `register`: first the InRegs ones that are in eax, edx and ecx, then those that the caller pushes from left
+/// to right, which is C's order the other way round.
+static llvm::SmallVector<unsigned, 8>
+registerOrder(llvm::ArrayRef<llvm::Type *> Params, unsigned &InRegs) {
+  llvm::SmallVector<unsigned, 8> Order, Stack;
+  for (unsigned I = 0; I < Params.size(); ++I) {
+    llvm::Type *T = Params[I];
+    if (Order.size() < 3 && (T->isPointerTy() || (T->isIntegerTy() &&
+                                                  T->getIntegerBitWidth() <= 32)))
+      Order.push_back(I);
+    else
+      Stack.push_back(I);
+  }
+  InRegs = Order.size();
+  Order.append(Stack.rbegin(), Stack.rend());
+  return Order;
+}
+
+
+/// What an asm block calls for a routine whose calling convention is not the
+/// one p3 calls it by: a function that has it, and calls the routine as p3
+/// does.
 llvm::Function *CodeGenModule::asmEntry(RoutineDecl *R){
   llvm::Function *&F = AsmEntries[R];
   if (F)
     return F;
   llvm::Function *Of = Functions[R];
-  F = llvm::Function::Create(Of->getFunctionType(),
-                             llvm::Function::InternalLinkage,
+  llvm::FunctionType *Ty = Of->getFunctionType();
+  bool X32 = llvm::Triple(M.getTargetTriple()).getArch() == llvm::Triple::x86;
+  llvm::SmallVector<unsigned, 8> Order;
+  unsigned InRegs = 0;
+  if (X32 && usesRegisters(R)) {
+    Order = registerOrder(Ty->params(), InRegs);
+    llvm::SmallVector<llvm::Type *, 8> Params;
+    for (unsigned I : Order)
+      Params.push_back(Ty->getParamType(I));
+    Ty = llvm::FunctionType::get(Ty->getReturnType(), Params, false);
+  } else {
+    for (unsigned I = 0; I < Ty->getNumParams(); ++I)
+      Order.push_back(I);
+  }
+  F = llvm::Function::Create(Ty, llvm::Function::InternalLinkage,
                              "abi." + Of->getName(), M);
-  F->setCallingConv(asmConvention(R->getAsmABI()));
+  F->setCallingConv(X32 ? llvm::CallingConv::X86_StdCall
+                        : asmConvention(R->getAsmABI()));
   llvm::IRBuilder<> FB(llvm::BasicBlock::Create(M.getContext(), "entry", F));
-  llvm::SmallVector<llvm::Value *, 8> Args;
+  llvm::SmallVector<llvm::Value *, 8> Args(Order.size());
   for (llvm::Argument &A : F->args()) {
     A.setName("a");
-    Args.push_back(&A);
+    Args[Order[A.getArgNo()]] = &A;
+    if (A.getArgNo() < InRegs)
+      A.addAttr(llvm::Attribute::InReg);
   }
   llvm::CallInst *Call = FB.CreateCall(Of, Args);
   if (F->getReturnType()->isVoidTy())
@@ -2194,9 +2241,12 @@ llvm::Constant *CodeGenModule::asmSymbol(Expr *Arg){
     auto *N = llvm::cast<NameRefExpr>(At->getOperand());
     auto *R = llvm::cast<RoutineDecl>(N->getDecl());
     G = Functions[R];
-    bool Win = llvm::Triple(M.getTargetTriple()).isOSWindows();
-    if (R->getAsmABI() != AsmBlock::PlatformABI &&
+    llvm::Triple T(M.getTargetTriple());
+    bool Win = T.isOSWindows();
+    if (T.isX86_64() && R->getAsmABI() != AsmBlock::PlatformABI &&
         (R->getAsmABI() == AsmBlock::MicrosoftABI) != Win)
+      return asmEntry(R);
+    if (T.getArch() == llvm::Triple::x86 && !R->isCDecl())
       return asmEntry(R);
   } else {
     G = llvm::cast<llvm::GlobalValue>(emitAddress(Arg));
@@ -2218,16 +2268,26 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
   AsmUse Use{};
   llvm::SmallVector<llvm::Value *, 8> Args, Symbols;
   llvm::SmallVector<llvm::Type *, 8> Params;
+  llvm::SmallVector<llvm::Attribute::AttrKind, 8> Extend;
   llvm::Value *Result = nullptr;
   llvm::Type *RetTy = B.getVoidTy();
+  llvm::Triple Triple(M.getTargetTriple());
+  bool X32 = Triple.getArch() == llvm::Triple::x86;
   // A part of a register: the text may use 32 bits of it. (LLVM does not
-  // extend one that is marked signext or zeroext for Win64.)
+  // extend one that is marked signext or zeroext for Win64. It does for
+  // ARM64, where it must not be made larger: macOS packs those on the stack.)
   auto Widen = [&](Type *T, llvm::Value *V) -> llvm::Value * {
+    Extend.push_back(llvm::Attribute::None);
     llvm::Type *Ty = V->getType();
     if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() >= 32)
       return V;
     auto *I = llvm::dyn_cast<IntegerType>(T->getBase());
-    return B.CreateIntCast(V, B.getInt32Ty(), I && I->isSigned());
+    bool Signed = I && I->isSigned();
+    if (!Triple.isX86()) {
+      Extend.back() = Signed ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+      return V;
+    }
+    return B.CreateIntCast(V, B.getInt32Ty(), Signed);
   };
   std::string Constraints;
   for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
@@ -2235,6 +2295,7 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
     switch (Kind) {
     case AsmBlock::Address:
       Args.push_back(emitAddress(Arg));
+      Extend.push_back(llvm::Attribute::None);
       break;
     case AsmBlock::Result:
       RetTy = memType(T);
@@ -2252,6 +2313,14 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
     Params.push_back(Args.back()->getType());
   }
   Constraints += A.Clobbers.drop_front();
+  unsigned InRegs = 0;
+  if (X32 && usesRegisters(CurRoutine)) {
+    llvm::SmallVector<llvm::Value *, 8> Ordered;
+    for (unsigned I : registerOrder(Params, InRegs))
+      Ordered.push_back(Args[I]);
+    for (unsigned I = 0; I < Args.size(); ++I)
+      Params[I] = (Args[I] = Ordered[I])->getType();
+  }
 
   auto *F = llvm::Function::Create(
       llvm::FunctionType::get(RetTy, Params, false),
@@ -2262,9 +2331,18 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
   F->addFnAttr(llvm::Attribute::Naked);
   F->addFnAttr(llvm::Attribute::NoInline);
   llvm::CallInst *Call = B.CreateCall(F, Args);
-  if (A.ABI != AsmBlock::PlatformABI) {
-    F->setCallingConv(asmConvention(A.ABI));
-    Call->setCallingConv(asmConvention(A.ABI));
+  for (unsigned I = 0; I < Args.size(); ++I)
+    if (llvm::Attribute::AttrKind K =
+            I < InRegs ? llvm::Attribute::InReg : Extend[I];
+        K != llvm::Attribute::None) {
+      F->addParamAttr(I, K);
+      Call->addParamAttr(I, K);
+    }
+  if (X32 ? !CurRoutine->isCDecl()
+          : Triple.isX86_64() && A.ABI != AsmBlock::PlatformABI) {
+    F->setCallingConv(X32 ? llvm::CallingConv::X86_StdCall
+                          : asmConvention(A.ABI));
+    Call->setCallingConv(F->getCallingConv());
   }
   if (Result)
     B.CreateStore(Call, Result);
@@ -2296,7 +2374,7 @@ void CodeGenModule::emitAsm(ProcCallStmt *S){
   std::string Constraints;
   llvm::SmallVector<llvm::Type *, 8> Types;
   for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
-    if (Kind == AsmBlock::Routine) {
+    if (Kind == AsmBlock::Routine || Kind == AsmBlock::Symbol) {
       Ptrs.push_back(asmSymbol(Arg));
       Use.Operands.push_back(nullptr);
       Constraints += "i,";

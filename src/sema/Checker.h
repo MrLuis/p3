@@ -2065,10 +2065,15 @@ public:
   void visitProcCallStmtBody(ProcCallStmt *S);
   // asm blocks (SemaAsm.cpp)
   AsmRef asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
-                 AsmText &A);
+                 AsmText &A, bool Symbol = false);
+  std::optional<std::string> armOperands(llvm::ArrayRef<AsmPiece> Ps,
+                                         llvm::StringRef Mnemonic,
+                                         bool Directive, AsmText &A);
+  void armFrame(SourceLocation Begin, SourceLocation End, AsmText &A);
   std::optional<int64_t> asmSizeOf(llvm::ArrayRef<AsmPiece> Ps, size_t &K);
   std::optional<std::string> asmChar(const AsmPiece &P);
   std::optional<std::string> asmLabel(const AsmPiece &P, AsmText &A);
+  void asmHides(const AsmPiece &P, AsmText &A);
   void asmRegister(llvm::StringRef Name, const AsmPiece &P,
                    llvm::StringRef Mnemonic, AsmText &A);
   void asmCheckSize(const AsmPiece &P, llvm::StringRef Mnemonic, unsigned Size,
@@ -2087,6 +2092,7 @@ public:
   void asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A);
   std::string asmRegisters(const AsmBlock &B, AsmText &A, std::string &Listed);
   void asmParameters(ProcCallStmt *S, AsmText &A);
+  void asmFrame32(SourceLocation Begin, SourceLocation End, AsmText &A);
   void asmFrame(SourceLocation Begin, AsmText &A);
   void checkAsm(ProcCallStmt *S);
   void visitAssignStmtBody(AssignStmt *S);

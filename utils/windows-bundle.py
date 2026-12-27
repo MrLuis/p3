@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Windows programs to run on Windows itself, built anywhere p3 cross-compiles.
 
-    utils/windows-bundle.py <p3 command> <tests/run> <bundle dir>
+    utils/windows-bundle.py [--i386] <p3 command> <tests/run> <bundle dir>
 
 Compiles each test of tests/run whose RUN lines only build the program,
 run it, and compare its output with an .expected file:
@@ -15,6 +15,9 @@ to <bundle dir>/NAME.exe, with the output it must print as NAME.expected
 (NAME.windows.expected when the test has one). Programs with other RUN
 lines run on Windows only natively (windows-compiler.yml). The bundle is run
 with utils/windows-run-bundle.sh. Only the first build of a program is taken.
+A test whose RUN lines name a target, or that REQUIRES a host-CPU, is built for
+that one only. --i386: for
+32-bit Windows, without the programs of NOT_32 and the network units'.
 """
 import os
 import re
@@ -24,6 +27,22 @@ import subprocess
 import sys
 
 TRIPLE = "x86_64-w64-mingw32"
+TRIPLE_32 = "i686-w64-mingw32"
+
+# Not for 32-bit Windows, and why.
+# These print the size of a pointer or of what has one, or declare a C routine
+# with a size_t or a long of 8 bytes.
+NOT_32 = {
+    "ansistrings", "constref", "dynarrays", "external-empty-name", "externals",
+    "generictypes", "json-float", "methodconstants", "methodpointers",
+    "offsetof", "push-pop", "sizeof-directive", "tmethod",
+    # Declares a C routine stdcall, which is C's convention on 64-bit targets only.
+    "callconv",
+    # The units over a C library of the system are for 64-bit targets: there,
+    # Windows' libraries have the C convention, not stdcall.
+    "rtl-odbc",
+}
+NETWORK = "net" # (netloop, nethttp, ...: the same)
 
 
 def plan(src):
@@ -35,6 +54,10 @@ def plan(src):
         if re.fullmatch(r"rm -rf %t\.dir( && mkdir -p %t\.dir)?|mkdir -p %t\.dir", line):
             continue
         toks = shlex.split(line)
+        if "%run-i386" in toks: # %run-i386 %t | tr -d '\r' | diff - ...
+            toks.remove("%run-i386")
+            if toks[1:5] == ["|", "tr", "-d", "\\r"]:
+                del toks[1:5]
         if toks[:1] == ["%p3"]:
             if toks[-3:] == ["%s", "-o", "%t"] or toks[-2:] == ["-o", "%t"]:
                 if options is None:
@@ -74,10 +97,22 @@ def plan(src):
     return options, expected
 
 
+def host(src):
+    """The processor a test is for (REQUIRES: host-x86_64), or None."""
+    with open(src, encoding="utf-8", errors="replace") as f:
+        m = re.search(r"REQUIRES:.*\bhost-(\w+)", f.read())
+    return m and m.group(1)
+
+
 def main():
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    triple = TRIPLE
+    if args[:1] == ["--i386"]:
+        triple = TRIPLE_32
+        args = args[1:]
+    if len(args) != 3:
         sys.exit(__doc__)
-    p3, run_dir, out = shlex.split(sys.argv[1]), sys.argv[2], sys.argv[3]
+    p3, run_dir, out = shlex.split(args[0]), args[1], args[2]
     os.makedirs(out, exist_ok=True)
     built, failed = 0, []
     for name in sorted(os.listdir(run_dir)):
@@ -89,12 +124,19 @@ def main():
             continue
         options, expected = p
         stem = name[:-4]
+        if host(src) not in (None, "x86_64" if triple == TRIPLE else "i386"):
+            continue # (asm for another processor)
+        targets = [o for o in options if o.startswith("--target=")]
+        if targets not in ([], ["--target=" + triple]):
+            continue
+        if triple == TRIPLE_32 and (stem in NOT_32 or stem.startswith(NETWORK)):
+            continue
         exp = os.path.join(run_dir, expected)
         win = exp[:-len(".expected")] + ".windows.expected"
         if os.path.exists(win):
             exp = win
         options = [o.replace("%S", run_dir) for o in options]
-        cmd = p3 + options + [src, "--target=" + TRIPLE, "-o",
+        cmd = p3 + options + [src, "--target=" + triple, "-o",
                               os.path.join(out, stem + ".exe")]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:

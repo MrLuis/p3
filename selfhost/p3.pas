@@ -1210,6 +1210,17 @@ procedure addDefaultTargetFeatures(const triple: string; var features: PName);
 var
   b: TBuf;
 begin
+  { 32-bit x86: reals are SSE2's, as elsewhere; the x87 rounds them otherwise }
+  if isX86Triple(triple) and not nameHasText(features, 'sse2') then
+  begin
+    bufInit(b);
+    bufAdd(b, '+sse2');
+    if features^.len > 0 then
+      bufAddChar(b, ',');
+    bufAddName(b, features);
+    features := internChars(b.data, 0, b.len);
+    bufFree(b);
+  end;
   if (pos('aarch64', triple) <> 1) or (pos('linux', triple) = 0) then
     exit;
   if nameHasText(features, 'lse') or nameHasText(features, 'outline-atomics') then
@@ -1224,10 +1235,10 @@ begin
 end;
 
 { The symbols Free Pascal predefines for the targets p3's library supports
-  (Linux, macOS and Windows; x86-64 and AArch64). }
+  (Linux, macOS and Windows; x86-64, AArch64 and 32-bit x86). }
 procedure addTargetDefines(const triple: string);
 var
-  x86, arm: boolean;
+  x86, arm, x32: boolean;
 
   procedure def(const name: string);
   begin
@@ -1237,6 +1248,7 @@ var
 begin
   x86 := (pos('x86_64', triple) = 1) or (pos('amd64', triple) = 1);
   arm := (pos('aarch64', triple) = 1) or (pos('arm64', triple) = 1);
+  x32 := isX86Triple(triple);
   if pos('linux', triple) > 0 then
   begin
     def('LINUX');
@@ -1254,7 +1266,9 @@ begin
     def('WINDOWS');
     def('MSWINDOWS');
     if x86 or arm then
-      def('WIN64');
+      def('WIN64')
+    else if x32 then
+      def('WIN32');
   end;
   if x86 then
   begin
@@ -1266,6 +1280,13 @@ begin
   begin
     def('CPUAARCH64');
     def('CPU64');
+  end
+  else if x32 then
+  begin
+    def('CPU386');
+    def('CPUI386');
+    def('CPUX86');
+    def('CPU32');
   end;
 end;
 
@@ -3278,7 +3299,10 @@ begin
     (pos('freebsd', targetTriple) > 0);
   addTargetDefines(targetTriple);
   if moduleLayout(targetTriple, targetLayout) then { for SizeOf constants }
+  begin
     layoutSetTarget(targetTriple, targetLayout);
+    smallPointers := pos('-p:32:', targetLayout) > 0;
+  end;
   if outputFile = '' then
     case action of
       actLLVM: outputFile := inputStem + '.ll';

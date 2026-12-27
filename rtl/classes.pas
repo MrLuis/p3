@@ -388,11 +388,13 @@ const
 type
   TByteArray = array[0..high(longint) - 1] of char;
   PByteArray = ^TByteArray;
+  { C's size_t and ssize_t }
+  TCSize = {$IFDEF CPU32} longint {$ELSE} int64 {$ENDIF};
 
 function c_fopen(name, mode: pchar): pointer; cdecl; external name 'fopen';
 function c_fclose(f: pointer): longint; cdecl; external name 'fclose';
-function c_fread(p: pointer; size, n: int64; f: pointer): int64; cdecl; external name 'fread';
-function c_fwrite(p: pointer; size, n: int64; f: pointer): int64; cdecl; external name 'fwrite';
+function c_fread(p: pointer; size, n: TCSize; f: pointer): TCSize; cdecl; external name 'fread';
+function c_fwrite(p: pointer; size, n: TCSize; f: pointer): TCSize; cdecl; external name 'fwrite';
 function sys_strerror: pchar; cdecl; external name '__pas_sys_strerror';
 
 { TFileStream works on the descriptor of a FILE it never reads or writes
@@ -407,8 +409,8 @@ function c_truncate(fd: longint; size: int64): longint; cdecl; external name '_c
 function c_fsopen(name, mode: pchar; share: longint): pointer; cdecl; external name '_fsopen';
 {$ELSE}
 function c_fileno(f: pointer): longint; cdecl; external name 'fileno';
-function c_read(fd: longint; p: pointer; n: int64): int64; cdecl; external name 'read';
-function c_write(fd: longint; p: pointer; n: int64): int64; cdecl; external name 'write';
+function c_read(fd: longint; p: pointer; n: TCSize): TCSize; cdecl; external name 'read';
+function c_write(fd: longint; p: pointer; n: TCSize): TCSize; cdecl; external name 'write';
 function c_lseek(fd: longint; offset: int64; whence: longint): int64; cdecl; external name 'lseek';
 function c_truncate(fd: longint; size: int64): longint; cdecl; external name 'ftruncate';
 function c_flock(fd, operation: longint): longint; cdecl; external name 'flock';

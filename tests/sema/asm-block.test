@@ -1,7 +1,7 @@
 ; What an asm block may name and do. Errors of LLVM's assembler are given at
 ; the instruction, each one, once.
 ; REQUIRES: llvm-target-x86
-; REQUIRES: llvm-target-aarch64
+; REQUIRES: llvm-target-webassembly
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/names.pas -o %t.o 2>&1 | FileCheck --check-prefix=NAMES %s
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/text.pas -o %t.o 2>&1 | FileCheck --check-prefix=TEXT %s
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/assembler.pas -o %t.o 2>&1 | FileCheck --check-prefix=ASM %s
@@ -17,7 +17,7 @@
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu --safe=verified -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=VERIFIED %s
 ;
 ; Another processor: the block in $ifdef is not compiled.
-; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=ARM %s
+; RUN: not %p3 --mode=objfpc --target=wasm32-unknown-unknown -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=WASM %s
 ; NAMES: names.pas:10:12: error: a variable of an enclosing routine cannot be used in an asm block yet: 'L'
 ; NAMES: names.pas:15:10: error: use of undeclared identifier 'foo'
 ; NAMES: names.pas:18:10: error: a constant needs '$' in an asm block: '$K'
@@ -63,9 +63,9 @@
 ; VERIFIED: unsafe.pas:3:3: error: with --safe=verified an asm block must be inside 'unsafe'
 ; VERIFIED: unsafe.pas:5:22: error: with --safe=verified an asm block must be inside 'unsafe'
 ; VERIFIED-NOT: error:
-; ARM: unsafe.pas:3:3: error: asm blocks are for x86-64 only, and this program is built for aarch64: put it between {$ifdef CPUX86_64} and {$endif}
-; ARM: unsafe.pas:4:10: error: asm blocks are for x86-64 only
-; ARM-NOT: error:
+; WASM: unsafe.pas:3:3: error: asm blocks are for x86-64, ARM64 and 32-bit x86 only, and this program is built for wasm32: put it between {$ifdef CPUX86_64} (or CPUAARCH64, CPUX86) and {$endif}
+; WASM: unsafe.pas:4:10: error: asm blocks are for x86-64, ARM64 and 32-bit x86 only
+; WASM-NOT: error:
 ; BRACES: vaddps %zmm1, %zmm2, %zmm0 {%k1} {z}
 ; BRACES-NEXT: vaddps {{.*}}pas.x(%rip){1to16}, %zmm2, %zmm0
 ; BRACES-NEXT: vaddps {rn-sae}, %zmm1, %zmm2, %zmm0

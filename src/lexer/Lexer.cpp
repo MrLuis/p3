@@ -5,6 +5,7 @@
 #include "p3/Basic/SourceManager.h"
 #include "p3/Basic/StringPool.h"
 
+#include "llvm/TargetParser/Triple.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -18,6 +19,10 @@ using namespace p3;
 
 static bool isIdentStart(char C) { return llvm::isAlpha(C) || C == '_'; }
 static bool isIdentBody(char C) { return llvm::isAlnum(C) || C == '_'; }
+
+int64_t Lexer::pointerBytes() const {
+  return llvm::Triple(LangOpts.Triple).isArch32Bit() ? 4 : 8;
+}
 
 Lexer::Lexer(const SourceManager &SM, FileID FID, DiagnosticsEngine &Diags,
              StringPool &Strings, const LangOptions &LangOpts)
@@ -656,16 +661,18 @@ static bool isDelphiVersionName(llvm::StringRef Name) {
 
 /// The size in bytes of the predefined type named Upper (upper case) in
 /// tp and objfpc modes, or -1. Must agree with sizeof in the generated code:
-/// $IF is evaluated while lexing, before any type is known.
-static int64_t predefinedSize(llvm::StringRef Upper) {
+/// $IF is evaluated while lexing, before any type is known. PointerBytes: the
+/// target's; PtrInt and its like have 8 bytes on every target.
+static int64_t predefinedSize(llvm::StringRef Upper, int64_t PointerBytes) {
   return llvm::StringSwitch<int64_t>(Upper)
       .Cases({"CHAR", "ANSICHAR", "BOOLEAN", "BYTE", "SHORTINT"}, 1)
       .Cases({"WORD", "SMALLINT"}, 2)
       .Cases({"INTEGER", "LONGINT", "CARDINAL", "LONGWORD", "DWORD"}, 4)
       .Case("THANDLE", 4)
-      .Cases({"INT64", "REAL", "DOUBLE", "POINTER"}, 8)
-      .Cases({"PCHAR", "ANSISTRING", "SIZEINT", "PTRINT"}, 8)
-      .Cases({"NATIVEINT", "PANSICHAR", "PGUID"}, 8)
+      .Cases({"POINTER", "PCHAR", "ANSISTRING", "PANSICHAR", "PGUID"},
+             PointerBytes)
+      .Cases({"INT64", "REAL", "DOUBLE"}, 8)
+      .Cases({"SIZEINT", "PTRINT", "NATIVEINT"}, 8)
       .Cases({"QWORD", "UINT64", "NATIVEUINT", "PTRUINT", "SIZEUINT"}, 8)
       .Case("TGUID", 16)
       .Case("SHORTSTRING", 256)
@@ -978,7 +985,7 @@ class ConditionParser {
       P += Name.size();
       if (!accept(")"))
         return invalid();
-      int64_t Size = predefinedSize(Name.upper());
+      int64_t Size = predefinedSize(Name.upper(), Lex ? Lex->pointerBytes() : 8);
       if (Size < 0)
         return fail("'sizeof' in $IF needs a predefined type, not '" +
                     Name.str() + "'");
@@ -1291,10 +1298,11 @@ void Lexer::closeConditionals() {
 
 /// At a `{` in an asm block, which opens a comment unless what follows is what
 /// the assembler writes between braces: an AVX-512 mask, broadcast or rounding
-/// ({%k1}, {k1}, {z}, {1to16}, {rn-sae}).
+/// ({%k1}, {k1}, {z}, {1to16}, {rn-sae}), or ARM64's registers with their
+/// lanes ({v0.16b, v1.16b}, {v0.4s-v3.4s}).
 bool Lexer::atAsmBraces() const {
   const char *E = Cur + 1;
-  while (E < BufEnd && E - Cur < 12 && *E != '}' && *E != '\n')
+  while (E < BufEnd && E - Cur < 80 && *E != '}' && *E != '\n')
     ++E;
   if (E >= BufEnd || *E != '}')
     return false;
@@ -1305,8 +1313,20 @@ bool Lexer::atAsmBraces() const {
     return true;
   if (R.consume_front("1to"))
     return R == "2" || R == "4" || R == "8" || R == "16" || R == "32";
-  R.consume_front("%");
-  return R.size() == 2 && R[0] == 'k' && R[1] >= '0' && R[1] <= '7';
+  llvm::StringRef Mask = R;
+  Mask.consume_front("%");
+  if (Mask.size() == 2 && Mask[0] == 'k' && Mask[1] >= '0' && Mask[1] <= '7')
+    return true;
+  llvm::SmallVector<llvm::StringRef, 4> Registers;
+  llvm::SplitString(R, Registers, ",-");
+  return !Registers.empty() && llvm::all_of(Registers, [](llvm::StringRef V) {
+    auto [Name, Lanes] = V.trim().split('.');
+    llvm::StringRef Number = Name.drop_front(Name.empty() ? 0 : 1);
+    return !Name.empty() && llvm::StringRef("vzp").contains(Name[0]) &&
+           !Number.empty() && llvm::all_of(Number, llvm::isDigit) &&
+           !Lanes.empty() && llvm::StringRef("bhsdq").contains(Lanes.back()) &&
+           llvm::all_of(Lanes.drop_back(), llvm::isDigit);
+  });
 }
 
 void Lexer::skipWhitespaceAndComments(bool Lines) {

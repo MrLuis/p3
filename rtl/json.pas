@@ -1774,11 +1774,15 @@ end;
 
 { --- writing --- }
 
+type
+  { C's size_t (SizeInt has 8 bytes on every target) }
+  TCSize = {$IFDEF CPU32} longword {$ELSE} SizeInt {$ENDIF};
+
 {$IFDEF WINDOWS}
-function c_snprintf(buf: PChar; n: SizeInt; fmt: PChar): Integer; cdecl;
+function c_snprintf(buf: PChar; n: TCSize; fmt: PChar): Integer; cdecl;
   varargs; external 'c' name '__mingw_snprintf';
 {$ELSE}
-function c_snprintf(buf: PChar; n: SizeInt; fmt: PChar): Integer; cdecl;
+function c_snprintf(buf: PChar; n: TCSize; fmt: PChar): Integer; cdecl;
   varargs; external 'c' name 'snprintf';
 {$ENDIF}
 

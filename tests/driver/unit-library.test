@@ -59,6 +59,14 @@
 ; WIN: win64
 ; WIN: x8664
 ; WIN: cpu64
+; RUN: %p3 --target=i686-w64-mingw32 --mode=tp --emit-llvm %S/Inputs/unit-library/target.pas -o - | FileCheck --check-prefix=WIN32 --implicit-check-not=x8664 '--implicit-check-not=c"cpu64' --implicit-check-not=win64 %s
+; WIN32: windows
+; WIN32: mswindows
+; WIN32: win32
+; WIN32: x86
+; WIN32: 386
+; WIN32: i386
+; WIN32: cpu32
 ; TARGET: windows
 ; TARGET: mswindows
 ; TARGET: win64

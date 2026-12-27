@@ -1,0 +1,63 @@
+; asm blocks and whole routines for ARM64: what they may name and do. The
+; processor is the target's, and x86's registers and AT&T's signs are errors.
+; REQUIRES: llvm-target-aarch64, llvm-target-x86
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/arm64.pas -o %t.o 2>&1 | FileCheck %s
+; RUN: not %p3 --mode=objfpc --target=arm64-apple-macosx11.0 -ferror-limit=0 -c %S/Inputs/asm-block/arm64.pas -o %t.o 2>&1 | FileCheck %s
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/arm64-assembler.pas -o %t.o 2>&1 | FileCheck --check-prefix=ASM %s
+;
+; A register's name wins over a variable's or a constant's, with a warning.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -c %S/Inputs/asm-block/hides.pas -o %t.o 2>&1 | FileCheck --check-prefix=HIDES %s
+;
+; The verifier and --safe=verified as for x86-64.
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu --safe=verified -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=VERIFIED %s
+; CHECK: arm64.pas:46:1: error: label '.Lx' is defined twice in this asm block
+; CHECK: arm64.pas:48:1: error: a label in an asm block must start with '@' or '.L', such as '@loop'
+; CHECK: arm64.pas:49:1: error: a label in an asm block must start with '@' or '.L', such as '@loop'
+; CHECK: arm64.pas:21:13: error: 'V' is a variable's address here: load it into a register and write through that
+; CHECK: arm64.pas:23:13: warning: 'ldr' uses 8 bytes of memory, but 'L' has 4
+; CHECK: arm64.pas:24:13: warning: 'ldr' uses 4 bytes of memory, but 'W' has 2
+; CHECK: arm64.pas:26:13: error: nothing can be added to 'L' in an asm block for ARM64: load its address from a pointer
+; CHECK: arm64.pas:27:17: error: 'L' is in memory: only a load or a store can have it, as its last operand
+; CHECK: arm64.pas:28:9: error: 'eax' is a register of x86, and this program is built for ARM64
+; CHECK: arm64.pas:29:9: error: '%eax' is a register of x86, and this program is built for ARM64
+; CHECK: arm64.pas:33:14: error: expected one character between the quotes in an asm block (text goes between double quotes)
+; CHECK: arm64.pas:34:13: warning: 'ldr' uses 16 bytes of memory, but 'D' has 8
+; CHECK: arm64.pas:37:14: error: 'L' is not a global variable: it has no address of its own in an asm block
+; CHECK: arm64.pas:40:13: error: a variable of type 'string' cannot be used in an asm block yet: 'S'
+; CHECK: arm64.pas:41:13: error: use of undeclared identifier 'Nothing'
+; CHECK: arm64.pas:42:13: error: no field named 'Z' in 'TPt'
+; CHECK: arm64.pas:44:7: error: label '.Ly' is not defined in this asm block
+; CHECK: arm64.pas:50:5: error: directive '.section' cannot be used in an asm block
+; CHECK: arm64.pas:52:5: error: expected an instruction, found '"x"'
+; CHECK: arm64.pas:62:14: error: an asm block must keep register 'x18'
+; CHECK: arm64.pas:62:21: error: 'eax' is not a register of ARM64
+; CHECK: arm64.pas:22:9: warning: register 'X1' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:53:16: warning: 'v3.4s' changes register 'V1', which is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:53:16: warning: 'v3.4s' changes register 'V2', which is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:53:16: warning: register 'V3.4S' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:54:10: warning: register 'V8.16B' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:54:18: warning: register 'V9.16B' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:57:18: warning: register 'X2' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:58:9: warning: register 'X3' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:61:9: warning: register 'X19' is not in the asm block's list of registers; it is taken as changed
+; CHECK: arm64.pas:75:15: error: parameter 'V' is a register here
+; CHECK: arm64.pas:79:11: error: 'G' is a global variable: load its address first, with adrp and G@PAGE and with add and G@PAGEOFF
+; CHECK: arm64.pas:70:7: warning: register 'X19' must have its old value when the routine ends: save it first and load it last
+; CHECK: arm64.pas:71:8: warning: register 'V8' must have its old value when the routine ends: save it first and load it last
+; CHECK: arm64.pas:87:12: error: parameter 'lo' is on the stack: a 'nostackframe' routine must find it from SP
+; CHECK: arm64.pas:88:11: error: a 'nostackframe' routine leaves its result in a register: 'Result'
+; CHECK: arm64.pas:89:11: error: a 'nostackframe' routine has no variables of its own: 'L'
+; CHECK: arm64.pas:90:3: warning: register 'X30' must have its old value when the routine ends: save it first and load it last
+; CHECK: arm64.pas:98:15: warning: 'X1' is the register here, not the variable of that name
+; CHECK: arm64.pas:100:12: warning: register 'V9' must have its old value when the routine ends: save it first and load it last
+; CHECK: arm64.pas:6:3: warning: variable 'GP' is declared but never used [-Wunused-variable]
+; CHECK-NOT: error:
+; ASM: arm64-assembler.pas:5:5: error: in the asm block: unrecognized instruction mnemonic, did you mean: bl?
+; ASM: arm64-assembler.pas:6:5: error: in the asm block: too few operands for instruction
+; ASM: arm64-assembler.pas:7:5: error: in the asm block: instruction requires: dotprod
+; ASM: arm64-assembler.pas:8:5: error: in the asm block: index must be an integer in range [-256, 255].
+; ASM-NOT: error:
+; HIDES: hides.pas:7:7: warning: 'al' is the register here, not the variable of that name
+; HIDES: hides.pas:9:7: warning: 'cl' is the register here, not the constant of that name
+; HIDES-NOT: warning:
+; VERIFIED: unsafe.pas:3:3: error: with --safe=verified an asm block must be inside 'unsafe'

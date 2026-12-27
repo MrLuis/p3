@@ -1,0 +1,7 @@
+; asm-arm64.pas built for Linux, which has another way to write a symbol's page
+; and to pass parameters on the stack, run under qemu-user.
+; REQUIRES: qemu-sve, llvm-target-aarch64
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O0 %S/asm-arm64.pas -o %t
+; RUN: qemu-aarch64 %t | diff - %S/asm-arm64.expected
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu -O2 %S/asm-arm64.pas -o %t.fast
+; RUN: qemu-aarch64 %t.fast | diff - %S/asm-arm64.expected

@@ -11,6 +11,10 @@
 ; RUN: FileCheck --check-prefix=SYSV %s < %t.SYSV.ll
 ; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/cabi.pas -o %t.WIN64.ll
 ; RUN: FileCheck --check-prefix=WIN64 %s < %t.WIN64.ll
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 --emit-llvm %S/Inputs/cabi.pas -o %t.WIN32.ll
+; RUN: FileCheck --check-prefix=WIN32 %s < %t.WIN32.ll
+; RUN: %p3 --mode=objfpc --target=i686-linux-gnu --emit-llvm %S/Inputs/cabi.pas -o %t.LINUX32.ll
+; RUN: FileCheck --check-prefix=LINUX32 %s < %t.LINUX32.ll
 
 ; AArch64 (AAPCS64): floats in arrays (alignstack(8) on the arguments), other records of up to 16 bytes in i64 or [2 x i64], larger ones by pointer to a copy / sret
 ; LINUXARM-DAG: declare [2 x float] @v2_ret([2 x float] alignstack(8))
@@ -71,3 +75,33 @@
 ; WIN64-DAG: declare void @many(ptr align 4, ptr align 4, ptr align 4, ptr align 4, i64, ptr align 4)
 ; WIN64-DAG: declare void @byref(ptr, ptr)
 ; WIN64-DAG: declare zeroext i1 @is_ok(i1 zeroext)
+
+; 32-bit x86, Windows: records on the stack; 1, 2, 4 or 8 bytes returned in registers (a lone real in st(0)), others by sret
+; WIN32-DAG: declare i64 @v2_ret(ptr byval(%record.TV2) align 4)
+; WIN32-DAG: declare void @v3_arg(ptr byval(%record.TV3) align 4, i32)
+; WIN32-DAG: declare i32 @col_ret(ptr byval(%record.TCol) align 4)
+; WIN32-DAG: declare void @rect_arg(ptr byval(%record.TRect) align 4)
+; WIN32-DAG: declare void @mat_ret(ptr noalias sret(%record.TMat) align 4, ptr byval(%record.TMat) align 4)
+; WIN32-DAG: declare void @tex_arg(ptr byval(%record.TTex) align 4, ptr byval(%record.TTex) align 4)
+; WIN32-DAG: declare i64 @iff_ret(ptr byval(%record.TIF) align 4)
+; WIN32-DAG: declare void @d2_ret(ptr noalias sret(%record.TD2) align 8, ptr byval(%record.TD2) align 4)
+; WIN32-DAG: declare void @l2_ret(ptr noalias sret(%record.TL2) align 8, ptr byval(%record.TL2) align 4)
+; WIN32-DAG: declare void @spill(float, ptr byval(%record.TL2) align 4, double, ptr byval(%record.TL2) align 4, i32, ptr byval(%record.TL2) align 4)
+; WIN32-DAG: declare void @many(ptr byval(%record.TRect) align 4, ptr byval(%record.TRect) align 4, ptr byval(%record.TRect) align 4, ptr byval(%record.TRect) align 4, ptr byval(%record.TV2) align 4, ptr byval(%record.TRect) align 4)
+; WIN32-DAG: declare void @byref(ptr, ptr)
+; WIN32-DAG: declare zeroext i1 @is_ok(i1 zeroext)
+
+; 32-bit x86, Linux: the same, and every record returned by sret
+; LINUX32-DAG: declare void @v2_ret(ptr noalias sret(%record.TV2) align 4, ptr byval(%record.TV2) align 4)
+; LINUX32-DAG: declare void @v3_arg(ptr byval(%record.TV3) align 4, i32)
+; LINUX32-DAG: declare void @col_ret(ptr noalias sret(%record.TCol) align 1, ptr byval(%record.TCol) align 4)
+; LINUX32-DAG: declare void @rect_arg(ptr byval(%record.TRect) align 4)
+; LINUX32-DAG: declare void @mat_ret(ptr noalias sret(%record.TMat) align 4, ptr byval(%record.TMat) align 4)
+; LINUX32-DAG: declare void @tex_arg(ptr byval(%record.TTex) align 4, ptr byval(%record.TTex) align 4)
+; LINUX32-DAG: declare void @iff_ret(ptr noalias sret(%record.TIF) align 4, ptr byval(%record.TIF) align 4)
+; LINUX32-DAG: declare void @d2_ret(ptr noalias sret(%record.TD2) align 4, ptr byval(%record.TD2) align 4)
+; LINUX32-DAG: declare void @l2_ret(ptr noalias sret(%record.TL2) align 4, ptr byval(%record.TL2) align 4)
+; LINUX32-DAG: declare void @spill(float, ptr byval(%record.TL2) align 4, double, ptr byval(%record.TL2) align 4, i32, ptr byval(%record.TL2) align 4)
+; LINUX32-DAG: declare void @many(ptr byval(%record.TRect) align 4, ptr byval(%record.TRect) align 4, ptr byval(%record.TRect) align 4, ptr byval(%record.TRect) align 4, ptr byval(%record.TV2) align 4, ptr byval(%record.TRect) align 4)
+; LINUX32-DAG: declare void @byref(ptr, ptr)
+; LINUX32-DAG: declare zeroext i1 @is_ok(i1 zeroext)

@@ -406,8 +406,14 @@ function irAsm(template, clobbers: PName; const ptrs, types: TPtrList;
 function irAsmFunction(ret: PIRType; const params: TPtrList;
                        template, clobbers: PName; const symbols: TPtrList;
                        intel: boolean; const callConv: string): PIRAsm;
-{ A function with calling convention callConv that calls f, made once }
-function irConventionEntry(f: PIRFunc; const callConv: string): PIRFunc;
+{ 32-bit x86: which of the parameters of types (of PIRType) is number k for
+  LLVM in a function with Delphi's and Free Pascal's convention register:
+  first the inRegs ones that are in eax, edx and ecx, then those that the
+  caller pushes from left to right, which is C's order the other way round }
+function irRegisterParam(const types: TPtrList; k: longint; var inRegs: longint): longint;
+{ A function with calling convention callConv that calls f, made once;
+  registers: with the parameters as irRegisterParam has them }
+function irConventionEntry(f: PIRFunc; const callConv: string; registers: boolean): PIRFunc;
 { The function or global g is in the file that the module is linked into. }
 procedure irSetDSOLocal(const g: TV);
 { A global of 16 bytes or more, defined here without an alignment, gets 16. }
@@ -2471,7 +2477,8 @@ begin
   family := targetFeatureFamily(feature);
   if pos(',+' + feature + ',', ',' + f^.extraFeatures + ',') > 0 then
     exit; { (each once) }
-  x86 := (pos('x86_64', modTriple) = 1) or (pos('amd64', modTriple) = 1);
+  x86 := (pos('x86_64', modTriple) = 1) or (pos('amd64', modTriple) = 1) or
+         isX86Triple(modTriple);
   arm := (pos('aarch64', modTriple) = 1) or (pos('arm64', modTriple) = 1);
   if ((family = 1) and x86) or ((family = 2) and arm) then
   begin
@@ -3730,23 +3737,93 @@ begin
   endInner(outer);
 end;
 
-function irConventionEntry(f: PIRFunc; const callConv: string): PIRFunc;
+{ Can parameter i of types be in a register of 32-bit x86? }
+function fitsRegister(const types: TPtrList; i: longint): boolean;
+var
+  t: PIRType;
+begin
+  t := PIRType(listGet(types, i));
+  fitsRegister := (t = irPtrT) or (t = irI1) or (t = irI8) or (t = irI16) or
+                  (t = irI32);
+end;
+
+function irRegisterParam(const types: TPtrList; k: longint; var inRegs: longint): longint;
+  requires (k >= 0) and (k < types.count);
+var
+  i, n, used, left, found: longint;
+begin
+  n := types.count;
+  found := k;
+  used := 0;
+  for i := 0 to n - 1 do
+  begin
+    invariant (used >= 0) and (used <= 3);
+    if (used < 3) and fitsRegister(types, i) then
+    begin
+      if used = k then
+        found := i;
+      used := used + 1;
+    end;
+  end;
+  if k >= used then
+  begin
+    { the last on the stack is the first }
+    left := n - 1 - k;
+    used := 0;
+    for i := 0 to n - 1 do
+    begin
+      invariant (used >= 0) and (used <= 3) and (left >= -i);
+      if (used < 3) and fitsRegister(types, i) then
+        used := used + 1
+      else
+      begin
+        if left = 0 then
+          found := i;
+        left := left - 1;
+      end;
+    end;
+  end;
+  inRegs := used;
+  irRegisterParam := found;
+end;
+
+function irConventionEntry(f: PIRFunc; const callConv: string; registers: boolean): PIRFunc;
 var
   t: PIRFunc;
   outer: TInner;
   args: TBuf;
-  i: longint;
+  params: TPtrList;
+  i, k, inRegs: longint;
   res: TV;
 begin
   if f^.entry = nil then
   begin
-    t := irCreateFunction('abi.' + f^.symbol, 'internal', f^.ret, f^.params);
+    params := f^.params;
+    if registers then
+    begin
+      listInit(params);
+      for i := 0 to f^.params.count - 1 do
+        listAdd(params, listGet(f^.params, irRegisterParam(f^.params, i, inRegs)));
+    end;
+    t := irCreateFunction('abi.' + f^.symbol, 'internal', f^.ret, params);
+    if registers and (params.count > 0) then
+      for i := 0 to inRegs - 1 do
+        irSetArgAttrs(t, i, 'inreg');
     f^.entry := t;
     t^.callConv := callConv;
     beginInner(t, outer);
     bufInit(args);
     for i := 0 to t^.params.count - 1 do
-      irArgsAdd(args, irArg(t, i));
+    begin
+      k := i;
+      if registers then
+      begin
+        k := 0;
+        while irRegisterParam(f^.params, k, inRegs) <> i do
+          k := k + 1;
+      end;
+      irArgsAdd(args, irArg(t, k));
+    end;
     res := irCall(f, args, '');
     bufFree(args);
     if f^.ret^.kind = ikVoid then
@@ -3780,7 +3857,7 @@ begin
             'target triple = "' + modTriple + '"' + #10);
   for k := 0 to a^.types.count - 1 do
     if listGet(a^.types, k) = nil then
-      bufAdd(b, '@s' + intToStr(k) + ' = external dso_local global i8' + #10);
+      bufAdd(b, '@asm_symbol' + intToStr(k) + ' = external dso_local global i8' + #10);
   bufAdd(b, 'define void @asm()');
   if a^.fn^.extraFeatures <> '' then { [Target('...')] on the routine }
   begin
@@ -3804,7 +3881,7 @@ begin
     if k > 0 then
       bufAdd(b, ', ');
     if listGet(a^.types, k) = nil then
-      bufAdd(b, 'ptr @s' + intToStr(k))
+      bufAdd(b, 'ptr @asm_symbol' + intToStr(k))
     else
       bufAdd(b, 'ptr elementtype(' + typeText(k) + ') %a' +
                 intToStr(k));
@@ -4345,6 +4422,8 @@ begin
     emitStr(ob, 'declare ');
     if f^.dsoLocal then
       emitStr(ob, 'dso_local ');
+    if f^.callConv <> '' then
+      emitStr(ob, f^.callConv + ' ');
     if f^.retAttrs <> '' then
       emitStr(ob, f^.retAttrs + ' ');
     emitStr(ob, f^.ret^.text + ' ' + f^.name + '(');

@@ -195,7 +195,7 @@ jobs:
           llvm-version: ${{ env.LLVM_VERSION }}
 
       - name: Install MinGW-w64
-        run: sudo apt-get install -y gcc-mingw-w64-x86-64
+        run: sudo apt-get install -y gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
 
       - name: Configure
         run: |
@@ -204,7 +204,7 @@ jobs:
             -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
             -DCMAKE_C_COMPILER="$HOST_CC" \
             -DCMAKE_CXX_COMPILER="$HOST_CXX" \
-            -DP3_CROSS_TARGETS=x86_64-w64-mingw32
+            "-DP3_CROSS_TARGETS=x86_64-w64-mingw32;i686-w64-mingw32"
 
       - name: Build
         run: |
@@ -218,6 +218,8 @@ jobs:
         run: |
           utils/windows-bundle.py "build/bin/p3 -fdiagnostics-color=never --no-project" tests/run bundle/p3
           utils/windows-bundle.py "build/bin/p3-self -fdiagnostics-color=never --no-project" tests/run bundle/p3-self
+          utils/windows-bundle.py --i386 "build/bin/p3 -fdiagnostics-color=never --no-project" tests/run bundle/p3-i386
+          utils/windows-bundle.py --i386 "build/bin/p3-self -fdiagnostics-color=never --no-project" tests/run bundle/p3-self-i386
           x86_64-w64-mingw32-objdump -p bundle/p3/hello.exe | grep -qi 'DLL Name: msvcrt.dll'
 
       - name: Upload them
@@ -234,9 +236,12 @@ jobs:
         run: |
           test -f build/lib/x86_64-w64-mingw32/msvcrt/libpascalrt.a
           test -f build/lib/x86_64-w64-mingw32/ucrt/libpascalrt.a
-          lit -v build/tests/driver/windows-link.test build/tests/driver/windows-crt.test | tee windows.log
+          test -f build/lib/i686-w64-mingw32/msvcrt/libpascalrt.a
+          lit -v build/tests/driver/windows-link.test build/tests/driver/windows-crt.test \
+            build/tests/driver/windows-i386.test | tee windows.log
           grep -qE 'PASS: p3 :: driver/windows-link' windows.log
           grep -qE 'PASS: p3 :: driver/windows-crt' windows.log
+          grep -qE 'PASS: p3 :: driver/windows-i386' windows.log
         shell: bash
 
   # The bundled programs on Windows itself.
@@ -329,6 +334,14 @@ jobs:
       - name: Run them (C++ p3, linked for UCRT by Debian's MinGW-w64)
         if: ${{ !cancelled() }}
         run: utils/windows-run-bundle.sh bundle/p3-ucrt
+
+      - name: Run the 32-bit ones (C++ p3)
+        if: ${{ !cancelled() }}
+        run: utils/windows-run-bundle.sh bundle/p3-i386
+
+      - name: Run the 32-bit ones (self-hosted p3)
+        if: ${{ !cancelled() }}
+        run: utils/windows-run-bundle.sh bundle/p3-self-i386
 
   release:
     needs: plan

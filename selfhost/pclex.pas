@@ -141,6 +141,8 @@ var
   { the letters of the switches ($IFOPT) that the command line or the project
     turns on, where no directive says otherwise }
   defaultSwitches: set of char;
+  { are pointers of 4 bytes on the program's target? }
+  smallPointers: boolean;
 
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
 procedure lexNext(var lx: TLexer; var t: TToken);
@@ -1114,7 +1116,8 @@ end;
 
 { The size in bytes of the predefined type called name in tp and objfpc
   modes, or -1. Must agree with sizeof in the generated code: $IF is
-  evaluated while lexing, before any type is known. }
+  evaluated while lexing, before any type is known. PtrInt and its like have
+  8 bytes on every target. }
 function predefinedSize(const name: string): int64;
 var
   u: string;
@@ -1132,10 +1135,16 @@ begin
   else if (u = 'INTEGER') or (u = 'LONGINT') or (u = 'CARDINAL') or
           (u = 'LONGWORD') or (u = 'DWORD') or (u = 'THANDLE') then
     predefinedSize := 4
+  else if (u = 'POINTER') or (u = 'PCHAR') or (u = 'ANSISTRING') or
+          (u = 'PANSICHAR') or (u = 'PGUID') then
+  begin
+    predefinedSize := 8;
+    if smallPointers then
+      predefinedSize := 4;
+  end
   else if (u = 'INT64') or (u = 'REAL') or (u = 'DOUBLE') or
-          (u = 'POINTER') or (u = 'PCHAR') or (u = 'ANSISTRING') or
           (u = 'SIZEINT') or (u = 'PTRINT') or (u = 'NATIVEINT') or
-          (u = 'PANSICHAR') or (u = 'PGUID') or (u = 'QWORD') or
+          (u = 'QWORD') or
           (u = 'UINT64') or (u = 'NATIVEUINT') or (u = 'PTRUINT') or
           (u = 'SIZEUINT') then
     predefinedSize := 8
@@ -2434,15 +2443,51 @@ end;
 
 { At an opening brace in an asm block, which opens a comment unless what
   follows is what the assembler writes between braces: an AVX-512 mask,
-  broadcast or rounding (%k1 or k1, z, 1to16, rn-sae). }
+  broadcast or rounding (%k1 or k1, z, 1to16, rn-sae), or ARM64's registers
+  with their lanes (v0.16b, v1.16b or v0.4s-v3.4s). }
 function atAsmBraces(const lx: TLexer): boolean;
 var
   b, e: int64;
   w: string;
+
+  { Is w a list of registers? }
+  function registers: boolean;
+  var
+    i, dot: longint;
+    one: string;
+  begin
+    registers := false;
+    one := '';
+    for i := 1 to length(w) + 1 do
+    begin
+      if i <= length(w) then
+        if not (w[i] in [',', '-']) then
+        begin
+          one := one + w[i];
+          continue;
+        end;
+      while (one <> '') and (one[1] in [' ', #9]) do
+        one := copy(one, 2, length(one));
+      while (one <> '') and (one[length(one)] in [' ', #9]) do
+        one := copy(one, 1, length(one) - 1);
+      dot := pos('.', one);
+      if (dot < 3) or (dot = length(one)) then
+        exit;
+      if not (one[1] in ['v', 'z', 'p']) or
+         not (one[length(one)] in ['b', 'h', 's', 'd', 'q']) then
+        exit;
+      for dot := 2 to length(one) - 1 do
+        if not (one[dot] in ['0'..'9']) and (dot <> pos('.', one)) then
+          exit;
+      one := '';
+    end;
+    registers := true;
+  end;
+
 begin
   atAsmBraces := false;
   e := lx.cur + 1;
-  while (e < lx.len) and (e - lx.cur < 12) and (at(lx, e) <> '}') and (at(lx, e) <> #10) do
+  while (e < lx.len) and (e - lx.cur < 80) and (at(lx, e) <> '}') and (at(lx, e) <> #10) do
     e := e + 1;
   if (e >= lx.len) or (at(lx, e) <> '}') then
     exit;
@@ -2460,6 +2505,8 @@ begin
     w := copy(w, 4, length(w));
     exit((w = '2') or (w = '4') or (w = '8') or (w = '16') or (w = '32'));
   end;
+  if registers then
+    exit(true);
   if (w <> '') and (w[1] = '%') then
     w := copy(w, 2, length(w));
   if length(w) = 2 then

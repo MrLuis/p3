@@ -125,8 +125,9 @@ static long cpu_count(void) {
  * no syscall. swapcontext also saves and restores the signal mask, one
  * sigprocmask syscall per switch (two per park and wake); the runtime never
  * changes masks per task, so the fast switch leaves the mask alone.
- * aarch64 and x86_64 have it; other targets keep ucontext. */
-#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(PAS_UCONTEXT)
+ * aarch64, x86_64 and i386 have it; other targets keep ucontext. */
+#if (defined(__aarch64__) || defined(__x86_64__) || defined(__i386__)) && \
+    !defined(PAS_UCONTEXT)
 #define PAS_FAST_CTX 1
 typedef struct PasCtx {
   void *sp;   /* the saved stack pointer, its registers just above */
@@ -138,7 +139,7 @@ void __pas_ctx_switch(void **save_sp, void *load_sp);
 /* First code of a new context: calls the function made in its frame. */
 void __pas_ctx_start(void);
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || (defined(_WIN32) && defined(__i386__))
 #define PAS_ASM_SYM(x) "_" #x
 #else
 #define PAS_ASM_SYM(x) #x
@@ -184,6 +185,91 @@ __asm__(".text\n"
         "  blr x19\n"
         "  brk #0\n");
 #define PAS_CTX_FRAME 176
+#elif defined(__i386__) && defined(_WIN32)
+/* 32-bit Windows: frame (44 bytes): mxcsr, x87 control word, the thread's
+ * exception handlers and stack bounds in its TIB (as below), then esi, edi,
+ * ebx, ebp and the return address. Arguments on the stack. */
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl " PAS_ASM_SYM(__pas_ctx_switch) "\n"
+        PAS_ASM_SYM(__pas_ctx_switch) ":\n"
+        "  movl 4(%esp), %ecx\n"
+        "  movl 8(%esp), %edx\n"
+        "  pushl %ebp\n"
+        "  pushl %ebx\n"
+        "  pushl %edi\n"
+        "  pushl %esi\n"
+        "  subl $24, %esp\n"
+        "  stmxcsr (%esp)\n"
+        "  fnstcw 4(%esp)\n"
+        "  movl %fs:0x0, %eax\n"
+        "  movl %eax, 8(%esp)\n"
+        "  movl %fs:0x4, %eax\n"
+        "  movl %eax, 12(%esp)\n"
+        "  movl %fs:0x8, %eax\n"
+        "  movl %eax, 16(%esp)\n"
+        "  movl %fs:0xe0c, %eax\n"
+        "  movl %eax, 20(%esp)\n"
+        "  movl %esp, (%ecx)\n"
+        "  movl %edx, %esp\n"
+        "  movl 8(%esp), %eax\n"
+        "  movl %eax, %fs:0x0\n"
+        "  movl 12(%esp), %eax\n"
+        "  movl %eax, %fs:0x4\n"
+        "  movl 16(%esp), %eax\n"
+        "  movl %eax, %fs:0x8\n"
+        "  movl 20(%esp), %eax\n"
+        "  movl %eax, %fs:0xe0c\n"
+        "  ldmxcsr (%esp)\n"
+        "  fldcw 4(%esp)\n"
+        "  addl $24, %esp\n"
+        "  popl %esi\n"
+        "  popl %edi\n"
+        "  popl %ebx\n"
+        "  popl %ebp\n"
+        "  ret\n"
+        ".p2align 4\n"
+        ".globl " PAS_ASM_SYM(__pas_ctx_start) "\n"
+        PAS_ASM_SYM(__pas_ctx_start) ":\n"
+        "  andl $-16, %esp\n"
+        "  xorl %ebp, %ebp\n"
+        "  calll *%ebx\n"
+        "  ud2\n");
+#define PAS_CTX_FRAME 44
+#elif defined(__i386__)
+/* frame (28 bytes): mxcsr, x87 control word, esi, edi, ebx, ebp, then the
+ * return address */
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl " PAS_ASM_SYM(__pas_ctx_switch) "\n"
+        PAS_ASM_SYM(__pas_ctx_switch) ":\n"
+        "  movl 4(%esp), %ecx\n"
+        "  movl 8(%esp), %edx\n"
+        "  pushl %ebp\n"
+        "  pushl %ebx\n"
+        "  pushl %edi\n"
+        "  pushl %esi\n"
+        "  subl $8, %esp\n"
+        "  stmxcsr (%esp)\n"
+        "  fnstcw 4(%esp)\n"
+        "  movl %esp, (%ecx)\n"
+        "  movl %edx, %esp\n"
+        "  ldmxcsr (%esp)\n"
+        "  fldcw 4(%esp)\n"
+        "  addl $8, %esp\n"
+        "  popl %esi\n"
+        "  popl %edi\n"
+        "  popl %ebx\n"
+        "  popl %ebp\n"
+        "  ret\n"
+        ".p2align 4\n"
+        ".globl " PAS_ASM_SYM(__pas_ctx_start) "\n"
+        PAS_ASM_SYM(__pas_ctx_start) ":\n"
+        "  andl $-16, %esp\n"
+        "  xorl %ebp, %ebp\n"
+        "  calll *%ebx\n"
+        "  ud2\n");
+#define PAS_CTX_FRAME 28
 #elif defined(_WIN32)
 /* Windows x64: frame (272 bytes): xmm6..xmm15, mxcsr + x87 control word,
  * the thread's stack bounds in its TIB (StackBase, StackLimit,
@@ -310,6 +396,20 @@ static void ctx_make(PasCtx *c, void *stack, size_t size, void (*fn)(void)) {
 #if defined(__aarch64__)
   f[0] = (uintptr_t)fn;                  /* x19 */
   f[11] = (uintptr_t)__pas_ctx_start;    /* x30: where the first ret goes */
+#elif defined(__i386__)
+  f[0] = 0x1F80;                         /* mxcsr: the default */
+  f[1] = 0x037F;                         /* x87 control word: the default */
+#ifdef _WIN32
+  f[2] = (uintptr_t)-1;                  /* no exception handlers */
+  f[3] = top;                            /* StackBase */
+  f[4] = (uintptr_t)stack;               /* StackLimit */
+  f[5] = (uintptr_t)stack - stack_floor_gap(); /* DeallocationStack */
+  f[8] = (uintptr_t)fn;                  /* ebx */
+  f[10] = (uintptr_t)__pas_ctx_start;    /* return address */
+#else
+  f[4] = (uintptr_t)fn;                  /* ebx */
+  f[6] = (uintptr_t)__pas_ctx_start;     /* return address */
+#endif
 #elif defined(_WIN32)
   ((uint32_t *)f)[40] = 0x1F80;          /* mxcsr: the default */
   ((uint32_t *)f)[41] = 0x037F;          /* x87 control word: the default */
@@ -365,7 +465,7 @@ pthread_mutex_t __pas_async_mutex = PTHREAD_MUTEX_INITIALIZER;
 static inline void cpu_relax(void) {
 #if defined(__aarch64__)
   __asm__ __volatile__("yield");
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) || defined(__i386__)
   __asm__ __volatile__("pause");
 #endif
 }

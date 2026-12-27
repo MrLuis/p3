@@ -1,7 +1,7 @@
 ; A routine whose body is an asm block, and Intel's syntax: what they may name
 ; and do.
 ; REQUIRES: llvm-target-x86
-; REQUIRES: llvm-target-aarch64
+; REQUIRES: llvm-target-webassembly
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/routines.pas -o %t.o 2>&1 | FileCheck --check-prefix=ROUTINES %s
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/intel.pas -o %t.o 2>&1 | FileCheck --check-prefix=INTEL %s
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/intel-assembler.pas -o %t.o 2>&1 | FileCheck --check-prefix=ASM %s
@@ -15,7 +15,7 @@
 ; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu --safe=verified -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=VERIFIED %s
 ;
 ; Another processor: one error, and not that the result is never assigned.
-; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=ARM %s
+; RUN: not %p3 --mode=objfpc --target=wasm32-unknown-unknown -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=WASM %s
 ; ROUTINES: routines.pas:8:17: error: only an ordinary routine or method can have an asm block as its body
 ; ROUTINES: routines.pas:21:19: error: a field cannot be used in an asm block yet: 'F'
 ; ROUTINES: routines.pas:22:12: error: a field cannot be used in an asm block yet: 'F'
@@ -85,5 +85,5 @@
 ; WIN64-NOT: warning:
 ; WARN: keeps.pas:7:1: warning: asm block outside 'unsafe' [-Wunsafe]
 ; VERIFIED: keeps.pas:7:1: error: with --safe=verified a routine's body cannot be an asm block: put the block inside 'unsafe' in its body
-; ARM: keeps.pas:7:1: error: asm blocks are for x86-64 only, and this program is built for aarch64: put it between {$ifdef CPUX86_64} and {$endif}
-; ARM-NOT: {{error|warning}}:
+; WASM: keeps.pas:7:1: error: asm blocks are for x86-64, ARM64 and 32-bit x86 only, and this program is built for wasm32: put it between {$ifdef CPUX86_64} (or CPUAARCH64, CPUX86) and {$endif}
+; WASM-NOT: {{error|warning}}:

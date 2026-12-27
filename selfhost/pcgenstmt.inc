@@ -1757,10 +1757,20 @@ begin
   irSetInsertPoint(doneB);
 end;
 
-{ LLVM's calling convention of a routine marked ms_abi_default or
-  sysv_abi_default }
-function asmConvention(abi: TAsmABI): string;
+{ Is the target x86-64? }
+function isX8664: boolean;
 begin
+  isX8664 := (pos('x86_64', layoutTriple) = 1) or (pos('amd64', layoutTriple) = 1);
+end;
+
+{ LLVM's calling convention of routine r, whose asm is for abi, if it is not
+  C's: marked ms_abi_default or sysv_abi_default, or 32-bit x86 }
+function asmConvention(r: PDecl; abi: TAsmABI): string;
+begin
+  if isX86Triple(layoutTriple) and not isCDecl(r) then
+    exit('x86_stdcallcc');
+  if not isX8664 then
+    exit('');
   case abi of
     aaMicrosoft: asmConvention := 'win64cc';
     aaSystemV: asmConvention := 'x86_64_sysvcc';
@@ -1770,8 +1780,8 @@ begin
 end;
 
 { A routine or a global variable that an asm block names by its symbol. For
-  a routine with another platform's calling convention: a function that has
-  it, and calls the routine as p3 does. }
+  a routine whose calling convention is not the one p3 calls it by: a
+  function that has it, and calls the routine as p3 does. }
 function asmSymbol(arg: PNode): PTVBox;
 var
   r: PDecl;
@@ -1784,8 +1794,11 @@ begin
     r := arg^.inner^.refDecl;
     f := fnOf(canon(r));
     windows := (pos('windows', layoutTriple) > 0) or (pos('mingw', layoutTriple) > 0);
-    if (r^.asmABI <> aaPlatform) and ((r^.asmABI = aaMicrosoft) <> windows) then
-      exit(irBox(irFuncRef(irConventionEntry(f, asmConvention(r^.asmABI)))));
+    if (isX8664 and (r^.asmABI <> aaPlatform) and
+        ((r^.asmABI = aaMicrosoft) <> windows)) or
+       (isX86Triple(layoutTriple) and not isCDecl(r)) then
+      exit(irBox(irFuncRef(irConventionEntry(f, asmConvention(r, r^.asmABI),
+             isX86Triple(layoutTriple) and usesRegisters(r)))));
     g := irFuncRef(f);
   end
   else
@@ -1804,8 +1817,11 @@ end;
 procedure emitAsmRoutine(s: PNode);
 var
   a: PAsmBlock;
-  args, params, symbols: TPtrList; { of PTVBox, PIRType and PTVBox }
-  i: longint;
+  args, params, symbols, attrs: TPtrList; { of PTVBox, PIRType, PTVBox and PName }
+  ordered: TPtrList; { of PIRType }
+  i, k, inRegs: longint;
+  registers: boolean;
+  attr: string;
   arg: PNode;
   t, retTy: PIRType;
   res: TV;
@@ -1814,15 +1830,29 @@ var
   block: PIRAsm;
 
   { A part of a register: the text may use 32 bits of it. (LLVM does not
-    extend one that is marked signext or zeroext for Win64.) }
+    extend one that is marked signext or zeroext for Win64. It does for
+    ARM64, where it must not be made larger: macOS packs those on the
+    stack.) }
   function widen(typ: PType; const v: TV; t: PIRType): TV;
+  var
+    attr: string;
   begin
+    attr := '';
     if (t <> irI1) and (t <> irI8) and (t <> irI16) then
       widen := v
+    else if not isX8664 and not isX86Triple(layoutTriple) then
+    begin
+      widen := v;
+      if isSignedIntegerLike(typ) then
+        attr := 'signext'
+      else
+        attr := 'zeroext';
+    end
     else if isSignedIntegerLike(typ) then
       widen := irCast('sext', v, irI32, '')
     else
       widen := irCast('zext', v, irI32, '');
+    listAdd(attrs, intern(attr));
   end;
 
 begin
@@ -1830,6 +1860,7 @@ begin
   listInit(args);
   listInit(params);
   listInit(symbols);
+  listInit(attrs);
   retTy := irVoidT;
   resultAt := nil;
   for i := 0 to s^.args.count - 1 do
@@ -1840,6 +1871,7 @@ begin
         begin
           listAdd(args, irBox(emitAddress(arg)));
           listAdd(params, irPtrT);
+          listAdd(attrs, intern(''));
         end;
       aoResult:
         begin
@@ -1855,12 +1887,34 @@ begin
       listAdd(params, res.t);
     end;
   end;
-  block := irAsmFunction(retTy, params, a^.template, a^.clobbers, symbols, a^.intel,
-                         asmConvention(a^.abi));
+  registers := isX86Triple(layoutTriple) and usesRegisters(curRoutine);
+  inRegs := 0;
+  ordered := params;
+  if registers then
+  begin
+    listInit(ordered);
+    for i := 0 to params.count - 1 do
+      listAdd(ordered, listGet(params, irRegisterParam(params, i, inRegs)));
+  end;
+  block := irAsmFunction(retTy, ordered, a^.template, a^.clobbers, symbols, a^.intel,
+                         asmConvention(curRoutine, a^.abi));
   block^.source := s;
   bufInit(buf);
   for i := 0 to args.count - 1 do
-    irArgsAdd(buf, PTVBox(listGet(args, i))^);
+  begin
+    k := i;
+    if registers then
+      k := irRegisterParam(params, i, inRegs);
+    if i < inRegs then
+      attr := 'inreg'
+    else
+      attr := nameStr(PName(listGet(attrs, k)));
+    irSetArgAttrs(block^.fn, i, attr);
+    if attr = '' then
+      irArgsAdd(buf, PTVBox(listGet(args, k))^)
+    else
+      irArgsAddAttr(buf, PTVBox(listGet(args, k))^, attr);
+  end;
   res := irCall(block^.fn, buf, '');
   bufFree(buf);
   if resultAt <> nil then
@@ -1890,11 +1944,11 @@ begin
   begin
     arg := PNode(listGet(s^.args, i));
     kind := PAsmOperand(listGet(s^.asmBlock^.operands, i))^;
-    if kind = aoRoutine then
+    if kind in [aoRoutine, aoSymbol] then
     begin
       listAdd(ptrs, asmSymbol(arg));
       listAdd(types, nil);
-      calls := true;
+      calls := calls or (kind = aoRoutine);
       continue;
     end;
     p := emitAddress(arg);
@@ -5042,6 +5096,10 @@ begin
                              irVarArgParams(plan^.params))
     else
       f := irDeclareFunction(sym, plan^.retTy, plan^.params, '', '');
+    { the Windows API of 32-bit x86: the callee pops its parameters, and the
+      linker's name has their size (_Beep@8); elsewhere stdcall is C's }
+    if (r^.callConv = ccStdCall) and not r^.isVarArgs and isX86Triple(cgTriple) then
+      f^.callConv := 'x86_stdcallcc';
     if plan^.retKind = crSret then
       irSetArgAttrs(f, 0, cSretAttrs(plan));
     { a C bool is returned zero-extended }

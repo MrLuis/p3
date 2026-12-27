@@ -5,7 +5,7 @@ unit pcasm;
   inline assembly: the registers, those a call may change, and the few
   instructions that change a register they do not name. LLVM's assembler
   knows the rest. A port of include/p3/Basic/AsmX86.h: the two have the same
-  tables. }
+  tables. And the same of ARM64 (AsmArm64.h). }
 
 interface
 
@@ -55,6 +55,43 @@ function x86OperandSize(const m: string): longint;
 { Whether w (lower case) is a directive an asm block may have: data and
   alignment, nothing that leaves the routine's code. }
 function x86IsDirective(const w: string): boolean;
+{ Is name (lower case) a register that 32-bit x86 has too? (Not rax, sil, r8
+  or xmm8.) }
+function x86IsIn32(const name: string): boolean;
+{ --- ARM64 --- }
+{ The whole register that name (lower case) is, or is a part of: 'x3' for w3,
+  'v8' for d8 and v8.16b. '-': one that asm must keep and that is not
+  tracked (sp, the frame pointer, x18, which macOS and Windows reserve), or
+  the zero register. '': not a register. }
+function armWholeRegister(const name: string): string;
+{ Whether a call may change register reg (whole) }
+function armCallChanges(const reg: string): boolean;
+{ Whether a routine may leave register reg (whole) changed; of v8 to v15 the
+  low half is the caller's }
+function armRoutineMayChange(const reg: string): boolean;
+{ The bytes of register name (lower case); 0: of no one size, or none }
+function armRegisterBytes(const name: string): longint;
+{ Whether w (lower case) is a shift or an extension, as the third operand or
+  an address may have it. There it wins over Pascal's names. }
+function armIsShift(const w: string): boolean;
+{ Whether w (lower case) is a condition, and m an instruction that has one as
+  an operand (csel, cset, ccmp) }
+function armIsCondition(const w, m: string): boolean;
+{ Whether instruction m has operands with names of its own (of system
+  registers, of barriers, of ways to prefetch) }
+function armHasOwnWords(const m: string): boolean;
+{ Whether instruction m writes memory, its last operand }
+function armWritesMemory(const m: string): boolean;
+{ Whether the last operand of instruction m can be a place in memory }
+function armHasMemory(const m: string): boolean;
+{ The bytes of memory that a load or store m with one register of bytes
+  bytes works on; 0: another instruction, or not known }
+function armMemoryBytes(const m: string; bytes: longint): longint;
+{ How many of its first registers instruction m changes }
+function armChangedRegisters(const m: string): longint;
+{ The register that instruction m changes without naming it, or '' }
+function armHiddenRegister(const m: string): string;
+
 { Whether list, of words with a blank before and after each, has w. }
 function asmHasWord(const list, w: string): boolean;
 { s with its letters a to z in upper case }
@@ -343,6 +380,200 @@ function x86IsDirective(const w: string): boolean;
 begin
   x86IsDirective := asmHasWord(' .byte .word .short .long .int .quad .ascii .asciz ' +
                                '.align .balign .p2align .zero .skip ', w);
+end;
+
+function x86IsIn32(const name: string): boolean;
+var
+  kind: string;
+begin
+  kind := copy(name, 1, 3);
+  if (kind = 'xmm') or (kind = 'ymm') or (kind = 'zmm') then
+    x86IsIn32 := (length(name) = 4) and (name[4] in ['0'..'7'])
+  else
+    x86IsIn32 := (copy(name, 1, 1) <> 'r') and (name <> 'sil') and (name <> 'dil') and
+                 (name <> 'spl') and (name <> 'bpl');
+end;
+
+{ Whether name is a letter of kinds and a number from 0 to last }
+function armNumbered(const name, kinds: string; last: longint): boolean;
+var
+  k, n: longint;
+begin
+  if (length(name) < 2) or (length(name) > 3) or (pos(copy(name, 1, 1), kinds) = 0) or
+     ((length(name) = 3) and (name[2] = '0')) then
+    exit(false);
+  n := 0;
+  for k := 2 to length(name) do
+  begin
+    if (name[k] < '0') or (name[k] > '9') then
+      exit(false);
+    n := n * 10 + ord(name[k]) - ord('0');
+  end;
+  armNumbered := n <= last;
+end;
+
+function armWholeRegister(const name: string): string;
+var
+  v: string;
+begin
+  if name = 'lr' then
+    exit('x30');
+  if name = 'ip0' then
+    exit('x16');
+  if name = 'ip1' then
+    exit('x17');
+  if asmHasWord(' sp wsp xzr wzr fp x29 w29 x18 w18 ', name) then
+    exit('-');
+  if armNumbered(name, 'xw', 30) then
+    exit('x' + copy(name, 2, length(name)));
+  v := name;
+  if pos('.', name) > 0 then { v0.16b, z3.s }
+  begin
+    v := copy(name, 1, pos('.', name) - 1);
+    if armNumbered(v, 'vz', 31) then
+      exit('v' + copy(v, 2, length(v)));
+  end
+  else if armNumbered(v, 'vqdshbz', 31) then
+    exit('v' + copy(v, 2, length(v)));
+  if armNumbered(v, 'p', 15) then
+    exit(v);
+  armWholeRegister := '';
+end;
+
+{ The number of register reg (whole) }
+function armNumber(const reg: string): longint;
+var
+  k, n: longint;
+begin
+  n := 0;
+  for k := 2 to length(reg) do
+    n := n * 10 + ord(reg[k]) - ord('0');
+  armNumber := n;
+end;
+
+function armCallChanges(const reg: string): boolean;
+begin
+  armCallChanges := (reg[1] <> 'x') or (armNumber(reg) < 18) or (armNumber(reg) = 30);
+end;
+
+function armRoutineMayChange(const reg: string): boolean;
+var
+  n: longint;
+begin
+  n := armNumber(reg);
+  if reg[1] = 'x' then
+    armRoutineMayChange := n < 18
+  else
+    armRoutineMayChange := (reg[1] = 'p') or (n < 8) or (n > 15);
+end;
+
+function armRegisterBytes(const name: string): longint;
+begin
+  armRegisterBytes := 0;
+  if (name = 'wzr') or armNumbered(name, 'ws', 31) then
+    armRegisterBytes := 4
+  else if (name = 'xzr') or (name = 'lr') or (name = 'fp') or
+          armNumbered(name, 'xd', 31) then
+    armRegisterBytes := 8
+  else if armNumbered(name, 'q', 31) then
+    armRegisterBytes := 16
+  else if armNumbered(name, 'h', 31) then
+    armRegisterBytes := 2
+  else if armNumbered(name, 'b', 31) then
+    armRegisterBytes := 1;
+end;
+
+function armIsShift(const w: string): boolean;
+begin
+  armIsShift := asmHasWord(' lsl lsr asr ror msl uxtb uxth uxtw uxtx sxtb sxth sxtw ' +
+                           'sxtx mul vl ', w);
+end;
+
+function armIsCondition(const w, m: string): boolean;
+begin
+  armIsCondition := asmHasWord(' eq ne cs hs cc lo mi pl vs vc hi ls ge lt gt le al nv ',
+                               w) and
+                    (startsWith(m, 'cs') or startsWith(m, 'cc') or
+                     startsWith(m, 'cin') or startsWith(m, 'cne') or
+                     startsWith(m, 'fcs') or startsWith(m, 'fcc'));
+end;
+
+function armHasOwnWords(const m: string): boolean;
+begin
+  armHasOwnWords := asmHasWord(' mrs msr dmb dsb isb tsb psb csdb hint bti prfm prfum ' +
+                               'dc ic at tlbi sys sysl smstart smstop ptrue ptrues ', m);
+end;
+
+{ An atomic instruction that reads and writes memory (ldadd, swp, cas)? }
+function armIsAtomic(const m: string): boolean;
+begin
+  armIsAtomic := startsWith(m, 'cas') or startsWith(m, 'swp') or
+                 startsWith(m, 'ldadd') or startsWith(m, 'ldclr') or
+                 startsWith(m, 'ldeor') or startsWith(m, 'ldset') or
+                 startsWith(m, 'ldsmax') or startsWith(m, 'ldsmin') or
+                 startsWith(m, 'ldumax') or startsWith(m, 'ldumin');
+end;
+
+function armWritesMemory(const m: string): boolean;
+begin
+  armWritesMemory := startsWith(m, 'st') or armIsAtomic(m);
+end;
+
+function armHasMemory(const m: string): boolean;
+begin
+  armHasMemory := startsWith(m, 'ld') or startsWith(m, 'prf') or armWritesMemory(m);
+end;
+
+function armMemoryBytes(const m: string; bytes: longint): longint;
+const
+  prefixes: array[1..8] of string[7] = ('ldapur', 'stlur', 'ldar', 'ldur', 'stur',
+                                        'stlr', 'ldr', 'str');
+var
+  i: longint;
+  rest: string;
+begin
+  armMemoryBytes := 0;
+  for i := 1 to 8 do
+    if startsWith(m, prefixes[i]) then
+    begin
+      rest := copy(m, length(prefixes[i]) + 1, length(m));
+      if rest = '' then
+        exit(bytes);
+      if (rest = 'b') or (rest = 'sb') then
+        exit(1);
+      if (rest = 'h') or (rest = 'sh') then
+        exit(2);
+      if rest = 'sw' then
+        exit(4);
+      exit;
+    end;
+end;
+
+function armChangedRegisters(const m: string): longint;
+begin
+  if asmHasWord(' tbl tbx ', m) or armIsAtomic(m) then
+    armChangedRegisters := 1
+  else if startsWith(m, 'st') or startsWith(m, 'b.') or startsWith(m, 'cmp') or
+     startsWith(m, 'cmn') or startsWith(m, 'ccm') or startsWith(m, 'fcmp') or
+     startsWith(m, 'fccmp') or startsWith(m, 'cb') or startsWith(m, 'tb') or
+     startsWith(m, 'ret') or startsWith(m, 'prf') or
+     asmHasWord(' b bl br blr tst msr dc ic ', m) then
+    armChangedRegisters := 0
+  else if startsWith(m, 'ldp') or startsWith(m, 'ldnp') or startsWith(m, 'ldxp') or
+          startsWith(m, 'ldaxp') then
+    armChangedRegisters := 2
+  else
+    armChangedRegisters := 1;
+end;
+
+function armHiddenRegister(const m: string): string;
+begin
+  if (m = 'bl') or startsWith(m, 'blr') then
+    armHiddenRegister := 'x30'
+  else if m = 'svc' then { (a system call's result) }
+    armHiddenRegister := 'x0'
+  else
+    armHiddenRegister := '';
 end;
 
 end.

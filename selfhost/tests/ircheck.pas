@@ -2667,7 +2667,7 @@ var
         refs[j] := LLVMBuildAlloca(bld, elems[j], cs(c, 'a' + intToStr(j)))
       else
       begin
-        refs[j] := LLVMAddGlobal(m, tInt(8).l, cs(c, 's' + intToStr(j)));
+        refs[j] := LLVMAddGlobal(m, tInt(8).l, cs(c, 'asm_symbol' + intToStr(j)));
         llvmDSOLocal(refs[j]);
       end;
     llvmCall(bld, k, n);
@@ -2908,10 +2908,10 @@ begin
   LLVMPositionBuilderAtEnd(bld, block);
   for k := 0 to 1 do
   begin
-    entryP := irConventionEntry(a^.fn, 'win64cc');
-    if entryP <> irConventionEntry(a^.fn, 'win64cc') then
+    entryP := irConventionEntry(a^.fn, 'win64cc', false);
+    if entryP <> irConventionEntry(a^.fn, 'win64cc', false) then
       die('irConventionEntry');
-    entryP := irConventionEntry(voidP, 'win64cc');
+    entryP := irConventionEntry(voidP, 'win64cc', false);
   end;
   if irAsmBlocks.count <> 1 then
     die('irAsmBlocks');
@@ -2919,6 +2919,72 @@ begin
   bufFree(args);
   listFree(list);
   listFree(symbols);
+  endModule;
+end;
+
+{ The convention register of 32-bit x86: the three parameters that fit in eax,
+  edx and ecx, then the others from the last to the first. }
+procedure checkRegisterConvention;
+const
+  ccX86StdCall = 64; { llvm::CallingConv::X86_StdCall }
+  order: array[0..4] of longint = (0, 2, 3, 4, 1);
+var
+  i32, ptr: TT;
+  params, ordered: TTList;
+  list: TPtrList;
+  refs: TRefs;
+  fL, entryL, block, call: pointer;
+  fP, entryP: PIRFunc;
+  b: string;
+  k, inRegs, kind: longint;
+begin
+  startModule('register convention');
+  i32 := tInt(32);
+  ptr := tPtr;
+  params.n := 5;
+  ordered.n := 5;
+  for k := 0 to 4 do
+    params.t[k] := i32;
+  params.t[1] := tInt(64);
+  params.t[2] := ptr;
+  for k := 0 to 4 do
+    ordered.t[k] := params.t[order[k]];
+  fieldRefs(params, refs, list);
+  for k := 0 to 4 do
+    if irRegisterParam(list, k, inRegs) <> order[k] then
+      die('irRegisterParam');
+  if inRegs <> 3 then
+    die('irRegisterParam: inRegs');
+  fL := LLVMAddFunction(lm, cs(b, 'args'), fnType(i32, params, false));
+  addFnAttr(fL, 'nounwind');
+  fP := irDeclareFunction('args', i32.p, list, 'nounwind', '');
+  listFree(list);
+  params.n := 0;
+  beginFunction('f', false, tVoid, params);
+  params.n := 5;
+  block := lblock;
+  entryL := LLVMAddFunction(lm, cs(b, 'abi.args'), fnType(i32, ordered, false));
+  LLVMSetFunctionCallConv(entryL, ccX86StdCall);
+  LLVMSetLinkage(entryL, llvmInternal);
+  addFnAttr(entryL, 'nounwind');
+  b := 'inreg';
+  kind := LLVMGetEnumAttributeKindForName(@b[1], length(b));
+  for k := 0 to 4 do
+  begin
+    if k < 3 then
+      LLVMAddAttributeAtIndex(entryL, k + 1, LLVMCreateEnumAttribute(ctx, kind, 0));
+    LLVMSetValueName2(LLVMGetParam(entryL, k), cs(b, 'a'), 1);
+    refs[order[k]] := LLVMGetParam(entryL, k);
+  end;
+  LLVMPositionBuilderAtEnd(bld, LLVMAppendBasicBlockInContext(ctx, entryL,
+                                                              cs(b, 'entry')));
+  call := LLVMBuildCall2(bld, fnType(i32, params, false), fL, refs[0], 5, cn);
+  call := LLVMBuildRet(bld, call);
+  LLVMPositionBuilderAtEnd(bld, block);
+  entryP := irConventionEntry(fP, 'x86_stdcallcc', true);
+  if entryP <> irConventionEntry(fP, 'x86_stdcallcc', true) then
+    die('irConventionEntry: registers');
+  endFunction;
   endModule;
 end;
 
@@ -3312,6 +3378,7 @@ begin
   checkCalls;
   checkAsmBlocks;
   checkAsmRoutines;
+  checkRegisterConvention;
   checkModuleParts;
   checkVectors;
 end;

@@ -891,7 +891,7 @@ bool Driver::validateOptions() {
 }
 
 /// The symbols Free Pascal predefines for the targets p3's library supports
-/// (Linux, macOS and Windows; x86-64 and AArch64).
+/// (Linux, macOS and Windows; x86-64, AArch64 and 32-bit x86).
 static void addTargetDefines(const llvm::Triple &T,
                              std::vector<std::string> &Defines) {
   if (T.isOSLinux())
@@ -902,11 +902,15 @@ static void addTargetDefines(const llvm::Triple &T,
     Defines.insert(Defines.end(), {"WINDOWS", "MSWINDOWS"});
     if (T.isArch64Bit())
       Defines.push_back("WIN64");
+    else if (T.getArch() == llvm::Triple::x86)
+      Defines.push_back("WIN32");
   }
   if (T.getArch() == llvm::Triple::x86_64)
     Defines.insert(Defines.end(), {"CPUX86_64", "CPUAMD64", "CPU64"});
   else if (T.getArch() == llvm::Triple::aarch64)
     Defines.insert(Defines.end(), {"CPUAARCH64", "CPU64"});
+  else if (T.getArch() == llvm::Triple::x86)
+    Defines.insert(Defines.end(), {"CPU386", "CPUI386", "CPUX86", "CPU32"});
 }
 
 /// optimization3 item 2: on AArch64 Linux, atomics use the library's
@@ -918,6 +922,10 @@ static void addTargetDefines(const llvm::Triple &T,
 /// not measured.
 static void addDefaultTargetFeatures(const llvm::Triple &T,
                                      std::string &Features) {
+  // 32-bit x86: reals are SSE2's, as elsewhere; the x87 rounds them otherwise.
+  if (T.getArch() == llvm::Triple::x86 &&
+      !llvm::StringRef(Features).contains_insensitive("sse2"))
+    Features = Features.empty() ? "+sse2" : "+sse2," + Features;
   if (T.getArch() != llvm::Triple::aarch64 || !T.isOSLinux())
     return;
   llvm::StringRef F = Features;
@@ -967,6 +975,7 @@ bool Driver::validateTarget() {
     return false;
   }
   Opts.TargetTriple = TripleStr;
+  LangOpts.Triple = TripleStr; // (for {$IF SizeOf(Pointer)}, before Sema)
   addTargetDefines(llvm::Triple(TripleStr), Opts.Defines);
   addDefaultTargetFeatures(llvm::Triple(TripleStr), Opts.TargetFeatures);
   return true;
@@ -1106,7 +1115,7 @@ struct AsmDetail {
   std::string text() const {
     std::string S = (Whole ? "asm routine " : "asm block in ") +
                     (Routine.empty() ? "the main code" : "'" + Routine + "'") +
-                    ": " + CPU + ", " + Syntax + (Whole ? ", uses " : ", changes ");
+                    ": " + CPU + (Syntax.empty() ? "" : ", " + Syntax) + (Whole ? ", uses " : ", changes ");
     if (Registers.empty())
       return S + "no registers";
     for (size_t I = 0; I < Registers.size(); ++I) {
@@ -2011,6 +2020,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
 
   // After the optimizer: the runtime's routines linked into the module too.
   addUnwindTables(*M);
+  if (Opts.Act != Action::EmitLLVM || Opts.OptLevel > 0)
+    fixAsmFrames(*M);
   // ({$heapstats debug} records where every block was allocated; macOS walks
   // the chain of frame pointers for that)
   if (HeapDebug || Opts.FramePointers)

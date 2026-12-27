@@ -1,0 +1,16 @@
+; Programs for 32-bit Windows, with the runtime built for i686-w64-mingw32:
+; strings, exceptions, tasks, JSON's reals and asm link, and need no DLL of
+; MinGW's. (They run in CI's windows job: utils/windows-bundle.py --i386.)
+; REQUIRES: windows-runtime-i386
+; RUN: rm -rf %t.dir && mkdir -p %t.dir
+; RUN: %p3 --target=i686-w64-mingw32 %S/Inputs/hello.pas -o %t.dir/hello.exe
+; RUN: llvm-readobj --file-headers %t.dir/hello.exe | FileCheck --check-prefix=PE %s
+; PE: Format: COFF-i386
+; PE: IMAGE_FILE_EXECUTABLE_IMAGE
+; RUN: %p3 --mode=objfpc -O2 --target=i686-w64-mingw32 %S/../run/async.pas -o %t.dir/async.exe
+; RUN: llvm-readobj --coff-imports %t.dir/async.exe | FileCheck --check-prefix=DLLS %s
+; DLLS: Name: KERNEL32.dll
+; DLLS-NOT: winpthread
+; DLLS-NOT: libgcc
+; RUN: %p3 --mode=objfpc -O2 --target=i686-w64-mingw32 %S/../run/json-dom.pas -o %t.dir/json.exe
+; RUN: %p3 --mode=objfpc -O2 --target=i686-w64-mingw32 %S/../run/asm-x86.pas -o %t.dir/asm.exe

@@ -139,7 +139,7 @@ endif()
 # <build>/lib/<triple>/libpascalrt.a, built with the target's own C
 # toolchain (<triple>-gcc and <triple>-ar: MinGW-w64's for Windows). By
 # default every target whose compiler is installed.
-set(P3_CROSS_TARGET_CANDIDATES x86_64-w64-mingw32)
+set(P3_CROSS_TARGET_CANDIDATES x86_64-w64-mingw32 i686-w64-mingw32)
 set(P3_CROSS_TARGETS "" CACHE STRING
     "other targets to build the runtime for (default: those whose <triple>-gcc is found; OFF for none)")
 set(P3_CROSS_LIST "")
@@ -179,6 +179,10 @@ foreach(triple ${P3_CROSS_LIST})
       set(crtflags -D__MSVCRT_VERSION__=0xE00 -D__USE_MINGW_ANSI_STDIO=1)
     else()
       set(crtflags "")
+    endif()
+    if(triple MATCHES "^i[3-9]86")
+      # As p3's own code: reals are SSE2's (the x87 rounds them otherwise).
+      list(APPEND crtflags -msse2 -mfpmath=sse)
     endif()
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${triple}/${crt})
     set(libdir ${PROJECT_BINARY_DIR}/lib/${triple})

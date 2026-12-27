@@ -52,7 +52,7 @@ function CpuFeatureName(f: TCpuFeature): string;
   'sse4.2 popcnt avx avx2 fma bmi2'. }
 function CpuFeatureList: string;
 
-{ 'x86_64', 'aarch64' or 'other': the processor family the program was
+{ 'x86_64', 'x86' (32-bit), 'aarch64' or 'other': the processor family the program was
   built for. }
 function CpuFamily: string;
 
@@ -147,7 +147,7 @@ begin
   {$IFDEF CPUAARCH64}
   CpuFamily := 'aarch64';
   {$ELSE}
-  CpuFamily := 'other';
+  CpuFamily := {$IFDEF CPUX86} 'x86' {$ELSE} 'other' {$ENDIF};
   {$ENDIF}
   {$ENDIF}
 end;

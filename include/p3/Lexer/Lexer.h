@@ -177,6 +177,8 @@ public:
   void lex(Token &T);
 
   const LangOptions &getLangOpts() const { return LangOpts; }
+  /// The size of a pointer of the program's target.
+  int64_t pointerBytes() const;
 
   /// Removes what a template string's layout adds to its text. Chunks: the
   /// text between its interpolations, in order (line ends are '\n'). A line

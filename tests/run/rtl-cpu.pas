@@ -19,15 +19,15 @@ var
   list: string;
 begin
   writeln('family known: ',
-    (CpuFamily = 'x86_64') or (CpuFamily = 'aarch64') or (CpuFamily = 'other'));
+    (CpuFamily = 'x86_64') or (CpuFamily = 'x86') or (CpuFamily = 'aarch64') or (CpuFamily = 'other'));
 
   { the other family is False }
   bad := 0;
   for f := cfSSE42 to cfBMI2 do
-    if (CpuFamily <> 'x86_64') and CpuHas(f) then
+    if (CpuFamily <> 'x86_64') and (CpuFamily <> 'x86') and CpuHas(f) then
       bad := bad + 1;
   for f := cfAVX512F to cfAVX512VL do
-    if (CpuFamily <> 'x86_64') and CpuHas(f) then
+    if (CpuFamily <> 'x86_64') and (CpuFamily <> 'x86') and CpuHas(f) then
       bad := bad + 1;
   for f := cfNEON to cfSME2 do
     if (CpuFamily <> 'aarch64') and CpuHas(f) then

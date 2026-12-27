@@ -526,9 +526,16 @@ void CodeGenModule::declareExternal(RoutineDecl *R){
   CRoutinePlan Plan = planExternal(R);
   llvm::StringRef Sym = R->getExternalName().empty() ? R->getName().Spelling
                                                      : R->getExternalName();
+  bool New = !M.getNamedValue(Sym);
   ExternalFns[R] = M.getOrInsertFunction(Sym, Plan.FnTy);
-  if (auto *F = llvm::dyn_cast<llvm::Function>(ExternalFns[R].getCallee()))
+  if (auto *F = llvm::dyn_cast<llvm::Function>(ExternalFns[R].getCallee())) {
     addCPlanAttrs(F, Plan, R, /*Decl=*/true);
+    // The Windows API of 32-bit x86: the callee pops its parameters, and the
+    // linker's name has their size (_Beep@8). Elsewhere stdcall is C's.
+    if (New && R->getCallConv() == CallConv::StdCall && !R->isVarArgs() &&
+        llvm::Triple(M.getTargetTriple()).getArch() == llvm::Triple::x86)
+      F->setCallingConv(llvm::CallingConv::X86_StdCall);
+  }
   ExternalPlans[R] = std::move(Plan);
 }
 
