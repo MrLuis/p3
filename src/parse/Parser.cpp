@@ -1272,7 +1272,18 @@ void Parser::parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls,
 // typedConstValue = expression | aggregate .
 // aggregate = "(" typedConstValue { "," typedConstValue } ")"
 //           | "(" ident ":" typedConstValue { ";" ident ":" typedConstValue } ")" .
-// A parenthesized scalar `(1 + 2)` parses as a one-element aggregate.
+// A parenthesized scalar `(1 + 2)` parses as a one-element aggregate, but one
+// that an operator or a selector follows starts an expression: `(1 + 2) * 3`.
+static Expr *aggregateAsParen(ASTContext &Ctx, Expr *V) {
+  auto *A = llvm::dyn_cast<AggregateExpr>(V);
+  if (!A)
+    return V;
+  if (A->isRecordForm() || A->getElements().size() != 1)
+    return nullptr;
+  Expr *Inner = aggregateAsParen(Ctx, A->getElements()[0]->Value);
+  return Inner ? Ctx.create<ParenExpr>(A->getRange(), Inner) : nullptr;
+}
+
 Expr *Parser::parseTypedConstValue() {
   if (Tok.isNot(tok::l_paren))
     return parseExpression();
@@ -1295,8 +1306,19 @@ Expr *Parser::parseTypedConstValue() {
     Diags.note(LParen, "to match this '('");
     return nullptr;
   }
-  return Ctx.create<AggregateExpr>(SourceRange(LParen, PrevTokEnd),
-                                   Ctx.copyArray<AggregateElement *>(Elems));
+  Expr *Agg = Ctx.create<AggregateExpr>(SourceRange(LParen, PrevTokEnd),
+                                        Ctx.copyArray<AggregateElement *>(Elems));
+  if (Tok.isOneOf(tok::comma, tok::semi, tok::r_paren))
+    return Agg;
+  if (Expr *Paren = aggregateAsParen(Ctx, Agg)) {
+    Expr *First = Paren;
+    if (Tok.isOneOf(tok::period, tok::caret, tok::l_square))
+      First = parseSelectors(Paren);
+    Expr *E = First ? parseExpression(First) : nullptr;
+    if (E != Paren)
+      return E;
+  }
+  return Agg;
 }
 
 // constPart = "const" ident "=" constExpr ";" { ident "=" constExpr ";" } .
@@ -6152,10 +6174,10 @@ static Expr *makeBinary(ASTContext &Ctx, BinaryOp Op, SourceLocation OpLoc,
   return Ctx.create<BinaryExpr>(Range, Op, OpLoc, L, R);
 }
 
-Expr *Parser::parseExpression() {
+Expr *Parser::parseExpression(Expr *First) {
   if (!enterNesting())
     return nullptr;
-  Expr *E = parseExpressionImpl();
+  Expr *E = parseExpressionImpl(First);
   // a ?? b (objfpc): below the comparisons, grouping to the right
   if (E && Tok.is(tok::question_question)) {
     SourceLocation OpLoc = consumeToken();
@@ -6179,8 +6201,8 @@ Expr *Parser::parseExpression() {
 }
 
 // expression = simpleExpr [ relOp simpleExpr ] .
-Expr *Parser::parseExpressionImpl() {
-  Expr *LHS = parseSimpleExpression();
+Expr *Parser::parseExpressionImpl(Expr *First) {
+  Expr *LHS = parseSimpleExpression(First);
   if (!LHS)
     return nullptr;
 

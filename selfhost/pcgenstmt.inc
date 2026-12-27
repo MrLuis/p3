@@ -4621,6 +4621,8 @@ var
   elems: TPtrList;
 begin
   r := nil;
+  while init^.kind = nkAggregate do { (@F) }
+    init := PAggElement(listGet(init^.aggElems, 0))^.value;
   if init^.kind = nkAddrOf then
   begin
     if init^.addrLambda <> nil then

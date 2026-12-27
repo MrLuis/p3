@@ -396,6 +396,8 @@ void CodeGenModule::finishStaticInits(){
 /// no object), as {function, nil}.
 llvm::Constant *CodeGenModule::routineConstant(Expr *Init, llvm::Type *Ty){
   RoutineDecl *R = nullptr;
+  while (auto *Agg = llvm::dyn_cast<AggregateExpr>(Init)) // (@F)
+    Init = Agg->getElements()[0]->Value;
   if (auto *A = llvm::dyn_cast<AddrOfExpr>(Init))
     R = A->getLambda() ? A->getLambda()
         : A->getCode() ? A->getCode()
