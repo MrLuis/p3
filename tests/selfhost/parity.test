@@ -247,4 +247,7 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-smt --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run %S/../verify %S/../../rtl | FileCheck %s
 ; (and what must be proved to remove checks)
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-smt --extra="--fverify-strict -o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run %S/../verify %S/../../rtl | FileCheck %s
+; Typed constants whose values start with a parenthesis (--mode=objfpc).
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/typedconst-paren.pas %S/../sema/Inputs/typedconst-paren | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/typedconst-paren.pas | FileCheck %s
 ; CHECK: runs, 0 differ

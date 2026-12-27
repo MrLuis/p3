@@ -410,8 +410,9 @@ class Parser {
   bool parseActualParams(llvm::SmallVectorImpl<Expr *> &Args, bool AllowFormat);
 
   // Expressions
-  Expr *parseExpression();
-  Expr *parseExpressionImpl();
+  /// First: the first operand, already parsed (or null).
+  Expr *parseExpression(Expr *First = nullptr);
+  Expr *parseExpressionImpl(Expr *First);
   /// First: the expression's first factor, already parsed (no sign).
   Expr *parseSimpleExpression(Expr *First = nullptr);
   Expr *parseTerm(Expr *First = nullptr);

@@ -608,6 +608,8 @@ function newRoutine(loc: TLoc; const name: TIdent; isFunction: boolean;
                     resultSpec: PTypeSpec; body: PBlock;
                     isForward: boolean): PDecl; forward;
 function parseExpression: PNode; forward;
+{ first: the first operand, already parsed (or nil) }
+function parseExpressionFrom(first: PNode): PNode; forward;
 
 { attributes = ( "[" attribute ( "," attribute )* "]" )* .
   attribute  = ident [ "(" [ expr ( "," expr )* ] ")" ] .   (Turbo/FPC)
@@ -3688,14 +3690,36 @@ end;
 // typedConstValue = expression | aggregate .
 // aggregate = "(" typedConstValue { "," typedConstValue } ")"
 // | "(" ident ":" typedConstValue { ";" ident ":" typedConstValue } ")" .
-// A parenthesized scalar (1 + 2) parses as a one-element aggregate.
+// A parenthesized scalar (1 + 2) parses as a one-element aggregate, but one
+// that an operator or a selector follows starts an expression: (1 + 2) * 3.
+function aggregateAsParen(v: PNode): PNode;
+var
+  el: PAggElement;
+  inner, n: PNode;
+begin
+  if v^.kind <> nkAggregate then
+    exit(v);
+  aggregateAsParen := nil;
+  if v^.aggElems.count <> 1 then
+    exit;
+  el := PAggElement(listGet(v^.aggElems, 0));
+  if el^.field.name <> nil then
+    exit;
+  inner := aggregateAsParen(el^.value);
+  if inner = nil then
+    exit;
+  n := newNode(nkParen, v^.b, v^.e);
+  n^.inner := inner;
+  aggregateAsParen := n;
+end;
+
 function parseTypedConstValue: PNode;
 var
   lparen: TLoc;
   elems: TPtrList;
   recordForm: boolean;
   field: TIdent;
-  v, a: PNode;
+  v, a, paren: PNode;
   el: PAggElement;
   sep: TTokenKind;
 begin
@@ -3731,6 +3755,20 @@ begin
   end;
   a := newNode(nkAggregate, lparen, prevTokEnd);
   a^.aggElems := elems;
+  if tok.kind in [tkComma, tkSemi, tkRParen] then
+    exit(a);
+  paren := aggregateAsParen(a);
+  if paren <> nil then
+  begin
+    v := paren;
+    if tok.kind in [tkPeriod, tkCaret, tkLSquare] then
+      v := parseSelectors(paren);
+    if v = nil then
+      exit;
+    v := parseExpressionFrom(v);
+    if v <> paren then
+      exit(v);
+  end;
   parseTypedConstValue := a;
 end;
 
@@ -8599,14 +8637,17 @@ begin
   parseForAll := n;
 end;
 
-function parseExpressionImpl: PNode;
+function parseExpressionImpl(first: PNode): PNode;
 var
   lhs, rhs, res: PNode;
   op, op2: TBinaryOp;
   opLoc: TLoc;
 begin
   parseExpressionImpl := nil;
-  lhs := parseSimpleExpression;
+  if first <> nil then
+    lhs := parseSimpleExpressionFrom(first)
+  else
+    lhs := parseSimpleExpression;
   if lhs = nil then
     exit;
   if not peekRelOp(op) then
@@ -8638,13 +8679,18 @@ begin
 end;
 
 function parseExpression: PNode;
+begin
+  parseExpression := parseExpressionFrom(nil);
+end;
+
+function parseExpressionFrom(first: PNode): PNode;
 var
   e, r, n: PNode;
   opLoc: TLoc;
 begin
   if not enterNesting then
     exit(nil);
-  e := parseExpressionImpl;
+  e := parseExpressionImpl(first);
   { a ?? b (objfpc): below the comparisons, grouping to the right }
   if (e <> nil) and (tok.kind = tkQuestionQuestion) then
   begin
@@ -8676,7 +8722,7 @@ begin
       e := makeBinary(boOr, opLoc, n, r);
     end;
   end;
-  parseExpression := e;
+  parseExpressionFrom := e;
   nesting := nesting - 1;
 end;
 
