@@ -1418,6 +1418,17 @@ bool p3::lowerTargetBuiltins(llvm::Module &M, llvm::TargetMachine &TM) {
   return true;
 }
 
+void p3::shareDSOLocal(llvm::Module &M, llvm::Module &U) {
+  for (llvm::GlobalValue &G : U.global_values()) {
+    llvm::GlobalValue *Other = M.getNamedValue(G.getName());
+    if (!Other || G.hasLocalLinkage() || Other->hasLocalLinkage() ||
+        G.isDSOLocal() == Other->isDSOLocal())
+      continue;
+    G.setDSOLocal(true);
+    Other->setDSOLocal(true);
+  }
+}
+
 void p3::keepFramePointers(llvm::Module &M) {
   for (llvm::Function &F : M)
     if (!F.isDeclaration())
@@ -1544,6 +1555,10 @@ void p3_instrument_coverage(LLVMModuleRef M, const char *File) {
 
 void p3_keep_frame_pointers(LLVMModuleRef M) {
   p3::keepFramePointers(*llvm::unwrap(M));
+}
+
+void p3_share_dso_local(LLVMModuleRef M, LLVMModuleRef U) {
+  p3::shareDSOLocal(*llvm::unwrap(M), *llvm::unwrap(U));
 }
 
 void p3_add_unwind_tables(LLVMModuleRef M) {

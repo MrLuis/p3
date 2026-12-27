@@ -1580,8 +1580,9 @@ faster (`bench/strings/README.md`).
 ### Inline assembly: `asm`
 
 `asm ... end` puts processor instructions in a routine (`--mode=tp` and
-`objfpc`). They are x86-64 ones, in AT&T syntax (the source first, `%` before
-a register, `$` before a constant):
+`objfpc`), or is the whole body of one. They are x86-64 ones. The syntax is
+AT&T's (the source first, `%` before a register, `$` before a constant), or
+Intel's after `{$asmmode intel}`:
 
 ```pascal
 function AddNumbers(A, B: Integer): Integer;
@@ -1592,27 +1593,49 @@ begin
     movl %eax, Result
   end ['EAX'];      // the registers the block changes
 end;
+
+{$asmmode intel}
+function AddNumbers2(A, B: Integer): Integer; assembler; nostackframe;
+asm
+  mov eax, A        // A and B are the registers they come in
+  add eax, B        // a result is returned in eax/rax, or xmm0
+end;
 ```
 
-- **Names.** A variable, a parameter, `Result` and a global are used by name,
-  as a whole operand: numbers, characters, Booleans, enumerations, reals and
-  pointers. The name of a `var`, `out` or `constref` parameter is its address,
-  as in Free Pascal: `movq A, %rcx`, then `movl (%rcx), %eax`. `const`
-  parameters and the variable of a `for` loop can be read, not changed. A
-  constant is written `$K`. Fields, `A+4`, strings, dynamic arrays and the
-  variables of an enclosing routine are not available yet: load a pointer.
+`{$asmmode att}` (also `gas` and `default`) goes back; `{$push}` and `{$pop}`
+save the choice.
+
+- **Names.** A variable, a parameter, `Result` and a global are used by name:
+  numbers, characters, Booleans, enumerations, reals, pointers and classes,
+  and a record or a static array as the memory it is. The name of a `var`,
+  `out` or `constref` parameter is its address, as in Free Pascal:
+  `movq A, %rcx`, then `movl (%rcx), %eax`. `const` parameters and the variable
+  of a `for` loop can be read, not changed. A constant is written `$K` (in
+  Intel's syntax `K`). `R.X` is a field of a record variable, `TRec.X` the
+  offset of one: `mov eax, [rcx + TRec.X]`; `L+8` is 8 bytes further. Strings
+  and dynamic arrays, fields of a class by their name alone, `threadvar`s and
+  the variables of an enclosing routine are not available yet: load a pointer.
+- **Intel's syntax.** Sizes are `byte`, `word`, `dword`, `qword`, `xmmword`...
+  `ptr`; a variable gives its own when nothing else does. There are `sizeof(T)`
+  and `type T`, sums and products of constants, `$FF`, `0FFh` and `0xFF`, and
+  the data `db`, `dw`, `dd` and `dq`. A global is reached from RIP, which is
+  added when it is left out; to index one, load its address with `lea` first.
+- **Labels** belong to their block and start with `.L`, or in Intel's syntax
+  also with `@` (`@loop:`; upper and lower case are the same there).
+- **Calls.** `call Name` calls a routine of the program, by the platform's
+  calling convention: set its parameters, and keep RSP a multiple of 16 there
+  (and 32 bytes below it free for a Win64 routine). A block in a `begin ... end`
+  body has its stack aligned.
 - **Registers.** The list after `end` has the registers the block changes, by
   any of their names (`'EAX'` stands for all of `RAX`). Without a list, all that
   a call may change count as changed. A register the text uses that is not
   counted is added, unless the block pushes and pops it; with a list there is a
   warning too. The flags and memory always count as changed. `RSP` and `RBP`
   must be kept.
-- **Text.** AT&T syntax only (`{$asmmode att}`, for Free Pascal, is accepted;
-  `intel` is not supported yet). One instruction on a line, or several with `;`
-  between. Comments are
-  Pascal's (`//`, `{ }`, `(* *)`), not `#`; so an AVX-512 mask such as `{%k1}`
-  cannot be written yet. A label starts with `.L` and belongs
-  to its block. Of the directives there are the data and alignment ones
+- **Text.** One instruction on a line, or several with `;` between. Comments are
+  Pascal's (`//`, `{ }`, `(* *)`), not `#`. Between braces, `{k1}`, `{%k1}`,
+  `{z}`, `{sae}`, `{rn-sae}` (and `rd`, `ru`, `rz`) and `{1to16}` are AVX-512's
+  and no comment. Of the directives there are the data and alignment ones
   (`.byte`, `.p2align`, ...). LLVM's assembler checks the instructions, and its
   errors are given at their lines.
 - **Around it.** The compiler assumes that a block may change every variable it
@@ -1622,7 +1645,36 @@ end;
   answers `unknown` for its routine, and `--verbose` and `--report-unsafe` list
   every block.
 
-On another processor a block is an error, so put it between `{$ifdef CPUX86_64}`
+**A routine whose body is `asm ... end`** (with or without the directive
+`assembler`) gets its parameters by C's calling convention on the platform, also
+where p3 passes them otherwise in Pascal:
+
+| | System V (Linux, macOS) | Win64 |
+|---|---|---|
+| integers, pointers | `rdi rsi rdx rcx r8 r9` | `rcx rdx r8 r9` |
+| reals | `xmm0`...`xmm7` | `xmm0`...`xmm3`, by position |
+| to keep | `rbx rbp r12`...`r15` | also `rsi rdi`, `xmm6`...`xmm15` |
+
+The name of a parameter is just its register, or its place on the stack: when
+the text puts something else in the register (a `call` may too), the name has
+that. Copy it to a variable first. `Self` comes first. A Boolean, a
+character or a small integer has its value in the low bits. The body has
+a frame with its variables in it, reached from RBP; `Result` is one of them
+when the text names it, and is loaded into the result's register at the end.
+Otherwise the text leaves the result there itself. `nostackframe` leaves the
+frame out: there are no variables, and the text finds parameters on the stack
+from RSP. There is a warning for a register that must be kept and is changed
+without being pushed first.
+
+`ms_abi_default` and `sysv_abi_default` (and `..._cdecl`) choose a convention
+whatever the platform, so that one text serves both; it is part of the
+routine's heading, and a routine in Pascal may have it too, for asm that calls
+it. Records of 16 bytes or less by value, open arrays, and results that are
+strings, records or arrays are not available yet in a whole routine: use
+`constref` or `var`. An exception must not pass through one (there is no
+unwind information), so what it calls should not raise.
+
+On another processor asm is an error, so put it between `{$ifdef CPUX86_64}`
 and `{$endif}`, with Pascal in the `{$else}`.
 
 ### Reachability pruning
@@ -2906,8 +2958,8 @@ the standard error, after the compilation, how many source files and lines
 it read, the warnings and errors, and where the program turns safety checks
 off or on: each `unsafe` block and `unsafe(...)` expression, each `unchecked`
 and `checked` one, with file, line and column. It also lists every
-[`asm` block](#inline-assembly-asm), with its routine and the registers it
-changes. `--verbose=json` (or
+[`asm` block](#inline-assembly-asm), with its routine, its syntax and the
+registers it changes, and each routine whose body is one, with those it uses. `--verbose=json` (or
 `"verbose": "json"`) prints the same as a JSON object on one line, for tools.
 The report is given also when the compilation fails.
 

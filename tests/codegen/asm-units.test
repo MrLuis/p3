@@ -1,0 +1,57 @@
+; asm that names a variable and routines of a unit compiled on its own. When
+; the optimizer has the unit's IR to inline from, or the whole program's, its
+; definitions replace the program's declarations, and must stay symbols that
+; asm can name ("invalid operand for inline asm constraint 'i'" otherwise).
+; REQUIRES: llvm-target-x86
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O1 -c %t/uu.pas -o %t/uu.o
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O1 -fseparate-units -S %t/um.pas -o %t/um.s
+; RUN: FileCheck %s < %t/um.s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 -fseparate-units -S %t/um.pas -o %t/um0.s
+; RUN: FileCheck %s < %t/um0.s
+; CHECK-LABEL: asm.pas.use:
+; CHECK: callq {{"?}}pas.uu$plain
+; CHECK-NEXT: addq {{"?}}pas.uu$shared{{"?}}(%rip), %rax
+; CHECK-NEXT: callq {{"?}}abi.pas.uu$ms
+; CHECK-NEXT: retq
+
+;--- uu.pas
+unit uu;
+interface
+var Shared: Int64 = 40;
+function Plain(A: Int64): Int64;
+function Ms(A: Int64): Int64; ms_abi_default;
+{ its asm names the variable too: in the program that inlines it }
+function Get: Int64; inline;
+implementation
+function Plain(A: Int64): Int64;
+begin
+  Plain := A + 1
+end;
+function Ms(A: Int64): Int64;
+begin
+  Ms := A * 10
+end;
+function Get: Int64;
+begin
+  asm
+    movq Shared(%rip), %rax
+    movq %rax, Result
+  end ['RAX'];
+end;
+begin
+end.
+
+;--- um.pas
+program um;
+uses uu;
+{$asmmode intel}
+function Use(A: Int64): Int64; assembler; nostackframe;
+asm
+  call Plain
+  add rax, Shared
+  call Ms
+end;
+begin
+  writeln(Use(1), Get);
+end.

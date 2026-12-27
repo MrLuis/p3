@@ -148,6 +148,8 @@ function LLVMCopyStringRepOfTargetData(td: pointer): pchar; cdecl;
   (src/codegen/LatePasses.cpp, the library p3LatePasses) }
 procedure p3LowerTargetBuiltins(m, tm: pointer); cdecl;
   external name 'p3_lower_target_builtins';
+procedure p3ShareDSOLocal(m, u: pointer); cdecl;
+  external name 'p3_share_dso_local';
 procedure p3KeepFramePointers(m: pointer); cdecl;
   external name 'p3_keep_frame_pointers';
 procedure p3AddUnwindTables(m: pointer); cdecl;
@@ -483,6 +485,7 @@ begin
     if hasMutableInternalGlobal(u) then
       continue;
     markAvailableExternally(u);
+    p3ShareDSOLocal(m, u);
     if LLVMLinkModules2(m, u) <> 0 then
       linkUnitIRs := 'a unit cannot be linked';
   end;
@@ -525,6 +528,7 @@ begin
     end;
     LLVMSetTarget(u, LLVMGetTarget(m));
     LLVMSetDataLayout(u, LLVMGetDataLayoutStr(m));
+    p3ShareDSOLocal(m, u);
     if LLVMLinkModules2(m, u) <> 0 then
       exit('cannot link the unit''s LLVM IR ''' + path + '''');
   end;

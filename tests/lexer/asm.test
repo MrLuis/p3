@@ -1,9 +1,13 @@
 ; An asm block's text (tp, objfpc) up to its end: words (a register with its
 ; percent sign), strings, single characters and line ends; Pascal's comments are
 ; skipped. After the end the text is Pascal again. In ISO Pascal asm is a name.
+; {$asmmode intel}, which {$push} and {$pop} save, chooses Intel's syntax. A
+; label's '@' is a part of it (so @end is not the block's end), and what AVX-512
+; writes between braces is no comment.
 ; RUN: %p3 --mode=objfpc --emit-tokens %S/Inputs/asm.pas | FileCheck %s
 ; RUN: %p3 --mode=tp --emit-tokens %S/Inputs/asm.pas | FileCheck %s
-; RUN: %p3 --mode=objfpc --check %S/Inputs/asmmode.pas 2>&1 | FileCheck --check-prefix=MODE %s
+; RUN: %p3 --mode=objfpc --emit-tokens %S/Inputs/asmmode.pas 2>&1 | FileCheck --check-prefix=MODE %s
+; RUN: %p3 --mode=objfpc --emit-parse-tree %S/Inputs/asmmode.pas 2>&1 | FileCheck --check-prefix=MODETREE %s
 ; RUN: not %p3 --mode=iso --emit-tokens %S/Inputs/asm.pas 2>&1 | FileCheck --check-prefix=ISO %s
 ; CHECK: 2:3 kw_asm 'asm'
 ; CHECK-NEXT: 2:17 asm_newline '
@@ -35,5 +39,22 @@
 ; ISO: 2:3 identifier 'asm' name=asm
 ; ISO: 3:5 identifier 'movl'
 ; MODE-NOT: warning:
-; MODE: asmmode.pas:5:1: warning: compiler directive '$asmmode intel' is not supported; ignored
+; MODE: asmmode.pas:9:1: warning: compiler directive '$asmmode standard' is not supported; ignored
 ; MODE-NOT: warning:
+; MODE: 12:3 asm_text '@L'
+; MODE: 12:17 asm_text 'X.Y'
+; MODE: 12:23 asm_text '1Fh'
+; MODE: 12:26 asm_text ']'
+; MODE-NEXT: 12:41 asm_newline '
+; MODE: 13:3 asm_text '@@end'
+; MODE-NEXT: 13:8 asm_text ':'
+; MODE: 13:21 asm_text '{'
+; MODE-NEXT: 13:22 asm_text 'k1'
+; MODE-NEXT: 13:24 asm_text '}'
+; MODE-NEXT: 13:25 asm_text '{'
+; MODE-NEXT: 13:26 asm_text 'z'
+; MODE-NEXT: 13:27 asm_text '}'
+; MODE: 15:3 kw_end 'end'
+; MODETREE: AsmStmt intel <11:3>
+; MODETREE-NEXT: AsmLine '@L : mov eax , [ X.Y + 1Fh ]' <12:3>
+; MODETREE-NEXT: AsmLine '@@end : vaddps zmm0 { k1 } { z } , zmm1 , zmm2' <13:3>

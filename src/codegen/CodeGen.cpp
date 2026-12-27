@@ -1427,6 +1427,9 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
   for (auto &[R, F] : Codes)
     if (F && !F->isDeclaration() && R->hasAttribute("target"))
       addRoutineTargetFeatures(R, F);
+  for (auto &[R, F] : AsmRoutines)
+    if (R && R->hasAttribute("target"))
+      addRoutineTargetFeatures(R, F);
   // [Streaming], [StreamingCompatible], [LocallyStreaming], [NewZA],
   // [SharesZA]: the matrix extension's modes (AArch64 only)
   if (llvm::Triple(M.getTargetTriple()).isAArch64())

@@ -426,8 +426,17 @@ begin
                   (x^.s = 'procedure') or (x^.s = 'specialize');
 end;
 
+{ A word that opens or closes something in the scanner below }
+function isBlockWord(const w: string): boolean;
+begin
+  isBlockWord := (w = 'begin') or (w = 'end') or (w = 'case') or (w = 'try') or
+    (w = 'asm') or (w = 'record') or (w = 'object') or (w = 'class') or
+    (w = 'interface') or (w = 'repeat') or (w = 'until');
+end;
+
 procedure tokenize;
 var
+  s: string;
   i, n, b, j, w: longint;
   c: char;
   two: string;
@@ -510,7 +519,11 @@ begin
       w := b;
       if c = '&' then
         w := b + 1;
-      addTok(tkIdent, b, i, lowerStr(copy(gT, w + 1, i - w)));
+      s := lowerStr(copy(gT, w + 1, i - w));
+      { @end in an asm block is a label }
+      if (b > 0) and (chAt(b - 1) = '@') and isBlockWord(s) then
+        s := '@' + s;
+      addTok(tkIdent, b, i, s);
       continue;
     end;
     if isDigit(c) or (c = '$') or (c = '%') or (c = '&') then
@@ -571,7 +584,8 @@ begin
     (s = 'deprecated') or (s = 'platform') or (s = 'experimental') or (s = 'unimplemented') or
     (s = 'external') or (s = 'forward') or (s = 'assembler') or (s = 'nostackframe') or
     (s = 'noreturn') or (s = 'varargs') or (s = 'export') or (s = 'iocheck') or
-    (s = 'vectorcall') or (s = 'mwpascal') or (s = 'compiletime') or (s = 'rtlproc');
+    (s = 'vectorcall') or (s = 'mwpascal') or (s = 'compiletime') or (s = 'rtlproc') or
+    (s = 'ms_abi_default') or (s = 'sysv_abi_default');
 end;
 
 function isRoutineWord(const s: string): boolean;

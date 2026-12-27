@@ -1287,8 +1287,8 @@ begin
     nkCompound: stmts(s^.stmts);
     nkProcCall:
       if s^.asmBlock <> nil then { the names in it, not a call of "asm" }
-        for i := 0 to s^.args.count - 1 do
-          expr(PNode(listGet(s^.args, i)))
+        for i := 0 to s^.asmBlock^.refs.count - 1 do
+          expr(PNode(listGet(s^.asmBlock^.refs, i)))
       else
       begin
         refWith(s^.callee, s^.callDecl, s^.callWith);

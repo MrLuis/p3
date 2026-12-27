@@ -1,0 +1,20 @@
+; p3-lsp and asm: a block and a routine whose body is one fold up to their
+; `end` (@end is a label), and a parameter is renamed inside the text too, but
+; not in its comments.
+; REQUIRES: lsp
+; REQUIRES: llvm-target-x86
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/fold/asm.pas %t
+; RUN: echo '{"target": "x86_64-linux-gnu"}' > %t/p3.json
+; RUN: %lsp-session %t %S/Inputs/asm.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "diagnostics": [], "uri": "@URI@/asm.pas"
+; CHECK: "id": 2, "jsonrpc": "2.0", "result": [{"endLine": 9, "startLine": 3}, {"endLine": 7, "startLine": 4}, {"endLine": 14, "startLine": 12}]
+; CHECK: "id": 3, "jsonrpc": "2.0"
+; CHECK-SAME: "start": {"character": 12, "line": 2}
+; CHECK-SAME: "start": {"character": 13, "line": 5}
+; CHECK-SAME: "start": {"character": 4, "line": 9}
+; CHECK: "id": 4, "jsonrpc": "2.0"
+; CHECK-SAME: "start": {"character": 11, "line": 11}
+; CHECK-SAME: "start": {"character": 11, "line": 13}
+; CHECK-NOT: "newText"
+; CHECK: exit: 0

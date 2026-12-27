@@ -38,6 +38,7 @@ inline bool isFutureBuiltin(llvm::StringRef Name) {
 }
 
 struct AsmText; // (SemaAsm.cpp)
+struct AsmRef;
 
 /// A folded constant.
 struct Constant {
@@ -2063,10 +2064,30 @@ public:
   void checkStaleSpanUse(VarDecl *V, const Identifier &Id);
   void visitProcCallStmtBody(ProcCallStmt *S);
   // asm blocks (SemaAsm.cpp)
-  std::string asmName(const AsmPiece &P, bool WantConst, bool Memory,
-                      bool Written, llvm::StringRef Mnemonic, AsmText &A);
+  AsmRef asmName(const AsmPiece &P, llvm::StringRef Text, bool Written,
+                 AsmText &A);
+  std::optional<int64_t> asmSizeOf(llvm::ArrayRef<AsmPiece> Ps, size_t &K);
+  std::optional<std::string> asmChar(const AsmPiece &P);
+  std::optional<std::string> asmLabel(const AsmPiece &P, AsmText &A);
+  void asmRegister(llvm::StringRef Name, const AsmPiece &P,
+                   llvm::StringRef Mnemonic, AsmText &A);
+  void asmCheckSize(const AsmPiece &P, llvm::StringRef Mnemonic, unsigned Size,
+                    const AsmRef &R);
+  std::optional<std::string> attOperands(llvm::ArrayRef<AsmPiece> Ps,
+                                         llvm::StringRef Mnemonic,
+                                         bool Directive, AsmText &A);
+  std::optional<std::string> intelData(llvm::ArrayRef<AsmPiece> Ps, bool Bytes,
+                                       AsmText &A);
+  std::optional<std::string> intelOperand(llvm::ArrayRef<AsmPiece> Ps,
+                                          bool Written, unsigned RegBytes,
+                                          llvm::StringRef Mnemonic, AsmText &A);
+  std::optional<std::string> intelOperands(llvm::ArrayRef<AsmPiece> Ps,
+                                           llvm::StringRef Mnemonic,
+                                           AsmText &A);
   void asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A);
   std::string asmRegisters(const AsmBlock &B, AsmText &A, std::string &Listed);
+  void asmParameters(ProcCallStmt *S, AsmText &A);
+  void asmFrame(SourceLocation Begin, AsmText &A);
   void checkAsm(ProcCallStmt *S);
   void visitAssignStmtBody(AssignStmt *S);
 

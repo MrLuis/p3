@@ -118,6 +118,12 @@ function LLVMAddGlobal(m, t: pointer; name: pchar): pointer; cdecl;
   external name 'LLVMAddGlobal';
 procedure LLVMSetInitializer(g, v: pointer); cdecl; external name 'LLVMSetInitializer';
 procedure LLVMSetLinkage(g: pointer; linkage: longint); cdecl; external name 'LLVMSetLinkage';
+procedure LLVMSetVisibility(g: pointer; visibility: longint); cdecl;
+  external name 'LLVMSetVisibility';
+procedure LLVMSetFunctionCallConv(f: pointer; cc: longint); cdecl;
+  external name 'LLVMSetFunctionCallConv';
+procedure LLVMSetInstructionCallConv(call: pointer; cc: longint); cdecl;
+  external name 'LLVMSetInstructionCallConv';
 procedure LLVMSetUnnamedAddress(g: pointer; kind: longint); cdecl;
   external name 'LLVMSetUnnamedAddress';
 procedure LLVMSetGlobalConstant(g: pointer; isConstant: longint); cdecl;
@@ -2557,15 +2563,32 @@ begin
   endModule;
 end;
 
+{ dso_local: what hidden visibility means, and it stays (the C API has no
+  other way to set it) }
+procedure llvmDSOLocal(g: pointer);
+begin
+  LLVMSetVisibility(g, 1);
+  LLVMSetVisibility(g, 0);
+end;
+
+procedure addFnAttr(f: pointer; const name: string);
+var
+  kind: longint;
+  b: string;
+begin
+  kind := LLVMGetEnumAttributeKindForName(cs(b, name), length(name));
+  LLVMAddAttributeAtIndex(f, -1, LLVMCreateEnumAttribute(ctx, kind, 0));
+end;
+
 { asm blocks: the call, what it does to its function, and the module with one
   block that the driver gives to LLVM's assembler. }
 procedure checkAsmBlocks;
 const
-  numTexts = 3;
+  numTexts = 4;
 var
   i32, dbl: TT;
   params: TTList;
-  x, slot: TVal;
+  x, slot, sym: TVal;
   a: PIRAsm;
   blocks: array[0..numTexts - 1] of PIRAsm;
   box: PTVBox;
@@ -2574,7 +2597,8 @@ var
   i: longint;
   b, b2, feature: string;
 
-  { text k: every kind of character, no operand, and a second time }
+  { text k: every kind of character, no operand (and in Intel's syntax), a
+    second time (with an aligned stack), and with a symbol for x }
   function text(k: longint): string;
   begin
     if k = 1 then
@@ -2595,16 +2619,21 @@ var
     for j := 0 to n - 1 do
     begin
       tys[j] := tPtr.l;
-      c := c + '*m,';
+      if elems[j] = nil then
+        c := c + 'i,'
+      else
+        c := c + '*m,';
     end;
     c := c + '~{rax},~{st(1)}';
     ft := LLVMFunctionType(LLVMVoidTypeInContext(ctx), tys[0], n, 0);
     t := text(k);
-    fn := LLVMGetInlineAsm(ft, @t[1], length(t), @c[1], length(c), 1, 0, 0, 0);
+    fn := LLVMGetInlineAsm(ft, @t[1], length(t), @c[1], length(c), 1, ord(k = 2),
+                            ord(k = 1), 0);
     call := LLVMBuildCall2(builder, ft, fn, refs[0], n, cn);
     kind := LLVMGetEnumAttributeKindForName(cs(b, 'elementtype'), 11);
     for j := 0 to n - 1 do
-      LLVMAddCallSiteAttribute(call, j + 1, LLVMCreateTypeAttribute(ctx, kind, elems[j]));
+      if elems[j] <> nil then
+        LLVMAddCallSiteAttribute(call, j + 1, LLVMCreateTypeAttribute(ctx, kind, elems[j]));
   end;
 
   procedure addAttr(const name: string);
@@ -2634,7 +2663,13 @@ var
     bb := LLVMAppendBasicBlockInContext(ctx, fn, cn);
     LLVMPositionBuilderAtEnd(bld, bb);
     for j := 0 to n - 1 do
-      refs[j] := LLVMBuildAlloca(bld, elems[j], cs(c, 'a' + intToStr(j)));
+      if elems[j] <> nil then
+        refs[j] := LLVMBuildAlloca(bld, elems[j], cs(c, 'a' + intToStr(j)))
+      else
+      begin
+        refs[j] := LLVMAddGlobal(m, tInt(8).l, cs(c, 's' + intToStr(j)));
+        llvmDSOLocal(refs[j]);
+      end;
     llvmCall(bld, k, n);
     LLVMBuildRetVoid(bld);
     p1 := LLVMPrintModuleToString(m);
@@ -2669,6 +2704,10 @@ begin
   dbl := tDouble;
   elems[0] := i32.l;
   elems[1] := dbl.l;
+  sym.l := LLVMAddGlobal(lm, i32.l, cs(b, 'sym'));
+  llvmDSOLocal(sym.l);
+  sym.p := irGlobal('sym', 'external', i32.p, vInt(i32, 0).p, false, false, true, 0);
+  irSetDSOLocal(sym.p);
   two(params, tPtr, dbl);
   beginFunction('f', false, tVoid, params);
   x := arg(0);
@@ -2684,18 +2723,31 @@ begin
     if i <> 1 then
     begin
       box := PTVBox(arenaAlloc(sizeof(TV)));
-      box^ := x.p;
+      if i = 3 then
+        box^ := sym.p
+      else
+        box^ := x.p;
       listAdd(ptrs, box);
       box := PTVBox(arenaAlloc(sizeof(TV)));
       box^ := slot.p;
       listAdd(ptrs, box);
-      listAdd(types, i32.p);
+      if i = 3 then
+        listAdd(types, nil)
+      else
+        listAdd(types, i32.p);
       listAdd(types, dbl.p);
     end;
     refs[0] := x.l;
+    elems[0] := i32.l;
+    if i = 3 then
+    begin
+      refs[0] := sym.l;
+      elems[0] := nil;
+    end;
     refs[1] := slot.l;
     llvmCall(bld, i, ptrs.count);
-    a := irAsm(intern(text(i)), intern(',~{rax},~{st(1)}'), ptrs, types);
+    a := irAsm(intern(text(i)), intern(',~{rax},~{st(1)}'), ptrs, types,
+               i = 1, i = 2);
     if listGet(irAsmBlocks, i) <> pointer(a) then
       die('irAsmBlocks');
     blocks[i] := a;
@@ -2706,7 +2758,167 @@ begin
   LLVMAddTargetDependentFunctionAttr(lfn, cs(b, 'frame-pointer'), cs(b2, 'all'));
   endFunction;
   for i := 0 to numTexts - 1 do
+  begin
+    elems[0] := i32.l;
+    if i = 3 then
+      elems[0] := nil;
     checkModule(i, blocks[i]^.types.count);
+  end;
+  endModule;
+end;
+
+{ What a routine in asm is made of: a function that has the text alone, by a
+  calling convention; one that calls another by a different convention; and
+  the symbols that asm names. }
+procedure checkAsmRoutines;
+const
+  ccWin64 = 79; { llvm::CallingConv::Win64 }
+var
+  i32, i64, big: TT;
+  params: TTList;
+  x, y, r_, g, small: TVal;
+  a: PIRAsm;
+  box: PTVBox;
+  list, symbols: TPtrList;
+  refs, sym: TRefs;
+  args: TBuf;
+  asmL, entryL, voidL, voidEntryL, block, call: pointer;
+  entryP, voidP: PIRFunc;
+  b: string;
+  k: longint;
+
+  procedure enter(f: pointer);
+  begin
+    LLVMPositionBuilderAtEnd(bld, LLVMAppendBasicBlockInContext(ctx, f, cs(b, 'entry')));
+  end;
+
+  { asm.f, which has the text with the symbols of sym }
+  procedure llvmText(intel: boolean);
+  var
+    ft: pointer;
+    t, c: string;
+    tys: TRefs;
+  begin
+    enter(asmL);
+    tys[0] := tPtr.l;
+    tys[1] := tPtr.l;
+    t := 'lea ${0:c}, ${1:c}';
+    c := 'i,i,~{memory}';
+    ft := LLVMFunctionType(LLVMVoidTypeInContext(ctx), tys[0], 2, 0);
+    call := LLVMBuildCall2(bld, ft, LLVMGetInlineAsm(ft, @t[1], length(t), @c[1], length(c), 1,
+                           0, ord(intel), 0), sym[0], 2, cn);
+    call := LLVMBuildUnreachable(bld);
+  end;
+
+begin
+  startModule('asm routines');
+  i32 := tInt(32);
+  i64 := tInt(64);
+  big := tArray(4, i32);
+  { one of 16 bytes gets an alignment, once; a smaller one and one that is
+    not defined here do not }
+  g.l := LLVMAddGlobal(lm, big.l, cs(b, 'g'));
+  LLVMSetInitializer(g.l, LLVMConstNull(big.l));
+  LLVMSetAlignment(g.l, 16);
+  llvmDSOLocal(g.l);
+  r_.p := vInt(i32, 0).p;
+  r_.p.v := 'zeroinitializer';
+  g.p := irGlobal('g', '', big.p, r_.p, false, false, false, 0);
+  small.l := LLVMAddGlobal(lm, i32.l, cs(b, 'small'));
+  LLVMSetInitializer(small.l, vInt(i32, 1).l);
+  LLVMSetLinkage(small.l, llvmInternal);
+  small.p := irGlobal('small', 'internal', i32.p, vInt(i32, 1).p, false, false, false, 0);
+  for k := 0 to 1 do
+  begin
+    irAlignGlobal(g.p);
+    irAlignGlobal(small.p);
+    irSetDSOLocal(g.p);
+    irSetDSOLocal(small.p);
+  end;
+  two(params, i32, i64);
+  fieldRefs(params, refs, list);
+  { a function that is dso_local, declared }
+  voidL := LLVMAddFunction(lm, cs(b, 'other'), fnType(tVoid, params, false));
+  addFnAttr(voidL, 'nounwind');
+  llvmDSOLocal(voidL);
+  voidP := irDeclareFunction('other', irVoidT, list, 'nounwind', '');
+  beginFunction('f', false, tVoid, params);
+  x := arg(0);
+  y := arg(1);
+  block := lblock;
+  { asm.f and the call of it }
+  asmL := LLVMAddFunction(lm, cs(b, 'asm.f'), fnType(i64, params, false));
+  LLVMSetLinkage(asmL, llvmInternal);
+  LLVMSetFunctionCallConv(asmL, ccWin64);
+  addFnAttr(asmL, 'naked');
+  addFnAttr(asmL, 'noinline');
+  addFnAttr(asmL, 'nounwind');
+  for k := 0 to 1 do
+    LLVMSetValueName2(LLVMGetParam(asmL, k), cs(b, 'a'), 1);
+  sym[0] := g.l;
+  sym[1] := voidL;
+  llvmText(true);
+  LLVMPositionBuilderAtEnd(bld, block);
+  listInit(symbols);
+  box := PTVBox(arenaAlloc(sizeof(TV)));
+  box^ := g.p;
+  listAdd(symbols, box);
+  box := PTVBox(arenaAlloc(sizeof(TV)));
+  box^ := irFuncRef(voidP);
+  irSetDSOLocal(box^);
+  listAdd(symbols, box);
+  a := irAsmFunction(i64.p, list, intern('lea ${0:c}, ${1:c}'), intern(',~{memory}'), symbols,
+                     true, 'win64cc');
+  refs[0] := x.l;
+  refs[1] := y.l;
+  call := LLVMBuildCall2(bld, fnType(i64, params, false), asmL, refs[0], 2, cn);
+  LLVMSetInstructionCallConv(call, ccWin64);
+  bufInit(args);
+  irArgsAdd(args, x.p);
+  irArgsAdd(args, y.p);
+  r_.p := irCall(a^.fn, args, '');
+  { functions by another convention that call asm.f and other; made once }
+  entryL := LLVMAddFunction(lm, cs(b, 'abi.asm.f'), fnType(i64, params, false));
+  voidEntryL := LLVMAddFunction(lm, cs(b, 'abi.other'), fnType(tVoid, params, false));
+  LLVMSetFunctionCallConv(entryL, ccWin64);
+  LLVMSetFunctionCallConv(voidEntryL, ccWin64);
+  for k := 0 to 1 do
+  begin
+    if k = 1 then
+      entryL := voidEntryL;
+    LLVMSetLinkage(entryL, llvmInternal);
+    addFnAttr(entryL, 'nounwind');
+    LLVMSetValueName2(LLVMGetParam(entryL, 0), cs(b, 'a'), 1);
+    LLVMSetValueName2(LLVMGetParam(entryL, 1), cs(b, 'a'), 1);
+    enter(entryL);
+    refs[0] := LLVMGetParam(entryL, 0);
+    refs[1] := LLVMGetParam(entryL, 1);
+    if k = 0 then
+    begin
+      call := LLVMBuildCall2(bld, fnType(i64, params, false), asmL, refs[0], 2, cn);
+      LLVMSetInstructionCallConv(call, ccWin64);
+      call := LLVMBuildRet(bld, call);
+    end
+    else
+    begin
+      call := LLVMBuildCall2(bld, fnType(tVoid, params, false), voidL, refs[0], 2, cn);
+      call := LLVMBuildRetVoid(bld);
+    end;
+  end;
+  LLVMPositionBuilderAtEnd(bld, block);
+  for k := 0 to 1 do
+  begin
+    entryP := irConventionEntry(a^.fn, 'win64cc');
+    if entryP <> irConventionEntry(a^.fn, 'win64cc') then
+      die('irConventionEntry');
+    entryP := irConventionEntry(voidP, 'win64cc');
+  end;
+  if irAsmBlocks.count <> 1 then
+    die('irAsmBlocks');
+  endFunction;
+  bufFree(args);
+  listFree(list);
+  listFree(symbols);
   endModule;
 end;
 
@@ -3099,6 +3311,7 @@ begin
   checkControlFlow;
   checkCalls;
   checkAsmBlocks;
+  checkAsmRoutines;
   checkModuleParts;
   checkVectors;
 end;

@@ -47,23 +47,41 @@ type
   end;
   { How an asm block's text sees a variable it names: the variable; its
     address (a var, out or constref parameter's name is its address, as in
-    Free Pascal); or a copy of its value (it must not be changed). }
-  TAsmOperand = (aoVariable, aoAddress, aoCopy);
+    Free Pascal); a copy of its value (it must not be changed); or the
+    variable itself, which must not be changed. In a routine's whole body
+    also: what it returns; a global variable or a routine, by its symbol. }
+  TAsmOperand = (aoVariable, aoAddress, aoCopy, aoFixed, aoResult, aoSymbol,
+                 aoRoutine);
+  { The calling convention of a routine whose body is an asm block, if not
+    the platform's: ms_abi_default, sysv_abi_default (x86-64) }
+  TAsmABI = (aaPlatform, aaMicrosoft, aaSystemV);
   PAsmOperand = ^TAsmOperand;
   { asm ... end ['EAX', ...] (tp, objfpc). The statement is an nkProcCall
     with this: to every analysis it is a call to an external routine with
     the variables the text names as its var arguments, which is what it may
-    do. }
+    do.
+    It is also a routine's whole body (whole): function F(A: Integer):
+    Integer; assembler; asm ... end; Then the text follows the platform's
+    calling convention, not p3's: F calls a function of LLVM with the text
+    and nothing else in it, and the statement's arguments are what that call
+    needs: Self, the parameters, the result, and what the text names
+    besides. }
   PAsmBlock = ^TAsmBlock;
   TAsmBlock = record
     pieces: TPtrList;      { of PAsmPiece }
     hasRegisters: boolean; { the [...] is there, if empty }
     registers: TPtrList;   { its strings (of PAsmPiece), without quotes }
+    registersLoc: TLoc;
+    intel: boolean;        { x86: Intel's syntax, not AT&T's }
+    whole: boolean;        { the body of a routine }
+    noFrame: boolean;      { whole: nostackframe }
+    abi: TAsmABI;          { whole (Sema: also from the heading's) }
     { Sema: LLVM's inline assembly text and its constraints after the
       operands'; how each of the statement's arguments is seen (of
-      PAsmOperand); where the lines of the text come from (of PAsmPiece) }
+      PAsmOperand); where the lines of the text come from (of PAsmPiece);
+      each use of a name in the text (of PNode) }
     template, clobbers: PName;
-    operands, lines: TPtrList;
+    operands, lines, refs: TPtrList;
   end;
 
   { an attribute written before a declaration: [name] or [name(args)];
@@ -1012,6 +1030,10 @@ type
                     ccStdCall); inheritedCDecl: an override of a cdecl
                     method (Sema). See isCDecl. }
                   callConv: longint; inheritedCDecl: boolean;
+                  { ms_abi_default or sysv_abi_default: the calling
+                    convention of a routine whose body is an asm block. (On
+                    another it changes nothing that a program can see.) }
+                  asmABI: TAsmABI;
                   { external [library] [name symbol]: the library to link
                     with (nil: none), resolved by Sema when written as a
                     constant expression (libraryExpr, nameExpr: as
@@ -1095,6 +1117,9 @@ function callConvName(cc: longint): string;
 { Whether routine d is called as 'cdecl' (written, or inherited by an
   override). }
 function isCDecl(d: PDecl): boolean;
+{ A routine's body b that is an asm block (asm ... end in place of
+  begin ... end), or nil. }
+function blockAsm(b: PBlock): PAsmBlock;
 
 function newNode(kind: TNodeKind; b, e: TLoc): PNode;
 function newDecl(kind: TDeclKind; const id: TIdent; loc: TLoc): PDecl;
@@ -1164,6 +1189,19 @@ begin
     callConvName := 'stdcall'
   else
     callConvName := '';
+end;
+
+function blockAsm(b: PBlock): PAsmBlock;
+var
+  s: PNode;
+begin
+  blockAsm := nil;
+  if (b = nil) or (b^.body = nil) or (b^.body^.stmts.count <> 1) then
+    exit;
+  s := PNode(listGet(b^.body^.stmts, 0));
+  if (s <> nil) and (s^.kind = nkProcCall) and (s^.asmBlock <> nil) and
+     s^.asmBlock^.whole then
+    blockAsm := s^.asmBlock;
 end;
 
 function isCDecl(d: PDecl): boolean;

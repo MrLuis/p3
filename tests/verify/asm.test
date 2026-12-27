@@ -5,6 +5,8 @@
 ; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --emit-smt %t/a.pas | FileCheck %s
 ; CHECK: ; routine F (line 2)
 ; CHECK-NEXT: ; unknown: an asm block (line 5)
+; CHECK: ; routine G (line 7)
+; CHECK-NEXT: ; unknown: an asm block (line 9)
 ; CHECK-NOT: (check-sat)
 
 ;--- a.pas
@@ -14,5 +16,8 @@ ensures Result = A;
 begin
   asm movl A, %eax; movl %eax, Result end;
 end;
+function G(A: Integer): Integer; assembler;
+ensures Result = A;
+asm movl A, %eax end;
 begin
 end.

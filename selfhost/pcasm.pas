@@ -19,15 +19,36 @@ function x86WholeRegister(const name: string): string;
   Every vector register counts: under Win64 a call keeps the low half of
   xmm6 to xmm15 only. }
 function x86CallChanges(const reg: string; windows: boolean): boolean;
-{ The registers instruction m (lower case) changes without naming them, of
-  those a routine must keep or that are easily forgotten; one blank between
-  two. }
-function x86HiddenRegisters(const m: string): string;
+{ Whether a routine may end with another value in the whole register reg than
+  it had: not in those it has to keep for its caller. }
+function x86RoutineMayChange(const reg: string; windows: boolean): boolean;
+{ The bytes of register name (lower case): 4 for eax, 0 if it is not a
+  general register. }
+function x86RegisterBytes(const name: string): longint;
+{ The part of general register whole that has bytes bytes: edi for rdi and
+  4. }
+function x86PartOf(const whole: string; bytes: longint): string;
+{ The registers instruction m (lower case) with operands operands changes
+  without naming them, of those a routine must keep or that are easily
+  forgotten; one blank between two. }
+function x86HiddenRegisters(const m: string; operands: longint): string;
 { Whether w is a prefix, written before an instruction's name. }
 function x86IsPrefix(const w: string): boolean;
 { Whether instruction m (AT&T) writes its last operand. Only the common
   ones: false is "not known to". }
 function x86WritesLastOperand(const m: string): boolean;
+{ Whether instruction m may change its destination, if that is a register:
+  true for all but those that only compare, push or jump. }
+function x86ChangesRegister(const m: string): boolean;
+{ Whether instruction m (Intel) works on as many bytes of memory as its
+  register operand has. }
+function x86SizeOfRegister(const m: string): boolean;
+{ What LLVM calls the size w (lower case) that stands before `ptr` (Intel),
+  or ''. }
+function x86SizeName(const w: string): string;
+{ The directive of LLVM's for Free Pascal's (Intel) data directive w, or
+  ''. }
+function x86DataDirective(const w: string): string;
 { The bytes of memory instruction m (AT&T) works on, by its last letter
   (movl: 4), or 0 if that is not known. }
 function x86OperandSize(const m: string): longint;
@@ -137,7 +158,78 @@ begin
                     startsWith(reg, 'xmm') or startsWith(reg, 'k');
 end;
 
-function x86HiddenRegisters(const m: string): string;
+function x86RoutineMayChange(const reg: string; windows: boolean): boolean;
+begin
+  if windows and startsWith(reg, 'xmm') then
+    exit(not asmHasWord(' xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15 ',
+                        reg));
+  x86RoutineMayChange := x86CallChanges(reg, windows) or (reg = 'st') or
+                         startsWith(reg, 'mm');
+end;
+
+function x86RegisterBytes(const name: string): longint;
+var
+  whole: string;
+  last: char;
+begin
+  if (name = 'rsp') or (name = 'rbp') then
+    exit(8);
+  if (name = 'esp') or (name = 'ebp') then
+    exit(4);
+  whole := x86WholeRegister(name);
+  if (whole = '') or (whole[1] <> 'r') then
+    exit(0);
+  if name = whole then
+    exit(8);
+  last := name[length(name)];
+  if whole[2] in ['0'..'9'] then { r8 to r15 }
+  begin
+    if last = 'd' then
+      exit(4);
+    if last = 'w' then
+      exit(2);
+    exit(1);
+  end;
+  if name[1] = 'e' then
+    exit(4);
+  if (last = 'l') or (last = 'h') then
+    exit(1);
+  x86RegisterBytes := 2;
+end;
+
+function x86PartOf(const whole: string; bytes: longint): string;
+var
+  r: string;
+begin
+  if (bytes = 8) or startsWith(whole, 'xmm') then
+    exit(whole);
+  if whole[2] in ['0'..'9'] then { r8 to r15 }
+  begin
+    if bytes = 4 then
+      exit(whole + 'd');
+    if bytes = 2 then
+      exit(whole + 'w');
+    exit(whole + 'b');
+  end;
+  r := copy(whole, 2, length(whole));
+  if bytes = 4 then
+    exit('e' + r);
+  if bytes = 2 then
+    exit(r);
+  if r[length(r)] = 'x' then
+    exit(copy(r, 1, 1) + 'l');
+  x86PartOf := r + 'l';
+end;
+
+{ Is m the instruction base, or that with a size's letter (AT&T)? }
+function sized(const m, base: string): boolean;
+begin
+  sized := (m = base) or
+           (startsWith(m, base) and (length(m) = length(base) + 1) and
+            (m[length(m)] in ['b', 'w', 'l', 'q']));
+end;
+
+function x86HiddenRegisters(const m: string; operands: longint): string;
 var
   base: string;
 begin
@@ -147,6 +239,13 @@ begin
     exit('rax rdx');
   if m = 'syscall' then
     exit('rax rcx r11');
+  if asmHasWord(' cwd cdq cqo cwtd cltd cqto ', m) then
+    exit('rdx');
+  if operands = 1 then
+    if sized(m, 'mul') or sized(m, 'imul') or sized(m, 'div') or sized(m, 'idiv') then
+      exit('rax rdx');
+  if (operands = 0) and (length(m) = 5) and (m[5] = 'd') then { (Intel's) }
+    exit(x86HiddenRegisters(copy(m, 1, 4) + 'l', 0));
   if (length(m) = 5) and (m[5] in ['b', 'w', 'l', 'q']) then
   begin
     base := copy(m, 1, 4);
@@ -178,6 +277,52 @@ begin
     if startsWith(m, starts[i]) then
       exit(true);
   x86WritesLastOperand := false;
+end;
+
+function x86ChangesRegister(const m: string): boolean;
+begin
+  x86ChangesRegister := not (
+    sized(m, 'cmp') or sized(m, 'test') or sized(m, 'push') or sized(m, 'bt') or
+    startsWith(m, 'ucomis') or startsWith(m, 'comis') or startsWith(m, 'vucomis') or
+    startsWith(m, 'vcomis') or startsWith(m, 'ptest') or startsWith(m, 'vptest') or
+    startsWith(m, 'vtest') or startsWith(m, 'kortest') or startsWith(m, 'ktest') or
+    startsWith(m, 'prefetch') or startsWith(m, 'nop') or startsWith(m, 'call') or
+    startsWith(m, 'j'));
+end;
+
+function x86SizeOfRegister(const m: string): boolean;
+begin
+  x86SizeOfRegister :=
+    asmHasWord(' mov add adc sub sbb and or xor cmp test xchg xadd cmpxchg imul ' +
+               'bsf bsr popcnt tzcnt lzcnt ', m) or startsWith(m, 'cmov');
+end;
+
+function x86SizeName(const w: string): string;
+begin
+  if (w = 'dqword') or (w = 'oword') then
+    exit('xmmword');
+  if w = 'yword' then
+    exit('ymmword');
+  if w = 'zword' then
+    exit('zmmword');
+  if w = 'tword' then
+    exit('tbyte');
+  if asmHasWord(' byte word dword fword qword tbyte xmmword ymmword zmmword ', w) then
+    exit(w);
+  x86SizeName := '';
+end;
+
+function x86DataDirective(const w: string): string;
+begin
+  x86DataDirective := '';
+  if w = 'db' then
+    x86DataDirective := '.byte'
+  else if w = 'dw' then
+    x86DataDirective := '.short'
+  else if w = 'dd' then
+    x86DataDirective := '.long'
+  else if w = 'dq' then
+    x86DataDirective := '.quad';
 end;
 
 function x86OperandSize(const m: string): longint;

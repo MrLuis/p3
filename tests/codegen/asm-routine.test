@@ -1,0 +1,42 @@
+; A routine whose body is an asm block calls a function that has the text and
+; nothing else (naked), by C's calling convention or the one it is marked with.
+; Global variables and routines are symbols; one of 16 bytes gets the alignment
+; that movaps needs. A routine marked with another platform's convention is
+; called through a function that has it.
+; REQUIRES: llvm-target-x86
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 --emit-llvm %S/Inputs/asm-routine.pas -o %t.ll
+; RUN: FileCheck --check-prefixes=IR,SYSV %s < %t.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-pc-windows-msvc -O0 --emit-llvm %S/Inputs/asm-routine.pas -o %t.win.ll
+; RUN: FileCheck --check-prefixes=IR,WIN %s < %t.win.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/asm-routine.pas -o %t.s
+; RUN: FileCheck --check-prefix=ASM %s < %t.s
+; IR: @pas.arr = internal global [4 x i32] zeroinitializer, align 16
+; IR: @pas.one = internal global i32 0{{$}}
+; IR: call i32 @asm.pas.sum(i32 %{{[0-9]+}}, i8 signext %{{[0-9]+}}, i8 zeroext %{{[0-9]+}}, double %{{[0-9]+}}, ptr %{{.*}})
+; SYSV: call win64cc i64 @asm.pas.ms(i64
+; WIN: call win64cc i64 @asm.pas.ms(i64
+; IR: call void @asm.pas.calls()
+; SYSV: call void asm sideeffect alignstack "call ${0:c}", "i,~{rax},~{rcx},{{.*}},~{k7},~{memory},{{.*}}"(ptr @pas.pas)
+; WIN: call void asm sideeffect alignstack "call ${0:c}", "i,~{rax},~{rcx},{{.*}},~{k7},~{memory},{{.*}}"(ptr @abi.pas.pas)
+; IR: ; Function Attrs: naked noinline nounwind uwtable
+; IR-NEXT: define internal i32 @asm.pas.sum(i32 %a, i8 signext %a1, i8 zeroext %a2, double %a3, ptr %a4) #[[NAKED:[0-9]+]] {
+; IR-NEXT: entry:
+; IR-NEXT: call void asm sideeffect inteldialect "push rbp\0A\09mov rbp, rsp\0A\09sub rsp, 16\0A\09mov qword ptr [rbp - 8], 1\0A\09add dword ptr [rip + ${0:c}], 2\0A\09movups xmm1, xmmword ptr [rip + ${1:c}]\0A\09mov [rbp - 12], eax\0A\09mov eax, dword ptr [rbp - 12]\0A\09mov rsp, rbp\0A\09pop rbp\0A\09ret", "i,i,~{memory},~{dirflag},~{fpsr},~{flags}"(ptr @pas.one, ptr @pas.arr)
+; IR-NEXT: unreachable
+; IR: define internal win64cc i64 @asm.pas.ms(i64 %a) #[[NAKED]] {
+; IR: asm sideeffect "movq %rcx, %rax\0A\09retq", "~{memory},~{dirflag},~{fpsr},~{flags}"()
+; SYSV: define internal win64cc i64 @abi.pas.pasms(i64 %a)
+; SYSV: call i64 @pas.pasms(i64 %a)
+; SYSV: define internal void @asm.pas.calls() #[[CALLS:[0-9]+]] {
+; SYSV: call ${0:c}\0A\09call ${1:c}\0A\09call ${1:c}\0A{{.*}}, "i,i,{{.*}}"(ptr @pas.pas, ptr @abi.pas.pasms)
+; WIN: define internal x86_64_sysvcc i64 @abi.pas.pas(i64 %a)
+; WIN: call i64 @pas.pas(i64 %a)
+; WIN: define internal void @asm.pas.calls() #[[CALLS:[0-9]+]] {
+; WIN: call ${0:c}\0A\09call ${1:c}\0A\09call ${1:c}\0A{{.*}}, "i,i,{{.*}}"(ptr @abi.pas.pas, ptr @pas.pasms)
+; IR: attributes #[[NAKED]] = { naked noinline nounwind uwtable }
+; [Target] is for the text
+; IR: attributes #[[CALLS]] = { naked noinline nounwind uwtable "target-features"="+avx2" }
+; ASM-LABEL: asm.pas.ms:
+; ASM: #APP
+; ASM-NEXT: movq %rcx, %rax
+; ASM-NEXT: retq

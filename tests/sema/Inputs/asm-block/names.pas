@@ -1,8 +1,8 @@
 program names;
-type R = record X, Y: Integer; end;
+type R = record X, Y: Integer; end; RS = record S: AnsiString; end;
 const S = 'text'; F = 1.5; K = 3;
 var Glob: Integer;
-procedure Outer(var V: Integer; const C: Integer; Str: AnsiString; Rec: R);
+procedure Outer(var V: Integer; const C: Integer; Str: AnsiString; Rec: R; Man: RS);
 var L, I: Integer; B: Byte; D: array of Integer; Q: Int64;
   procedure Inner;
   begin
@@ -20,9 +20,9 @@ begin
     movl $F, %eax
     movl Str, %eax
     movl D, %eax
-    movl Rec, %eax
-    movl Rec.X, %eax
-    movl L+4, %eax
+    movl Man, %eax
+    movl Rec.Z, %eax
+    movl (L), %eax
     movl L(%rax), %eax
     movl %eax, V
     movl %eax, C

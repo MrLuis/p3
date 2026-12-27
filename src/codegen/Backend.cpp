@@ -158,6 +158,7 @@ void p3::linkUnitIR(llvm::Module &M, llvm::ArrayRef<std::string> ObjectPaths,
     if (MutableInternal)
       continue;
     markAvailableExternally(*U);
+    shareDSOLocal(M, *U);
     if (llvm::Linker::linkModules(M, std::move(U)))
       Diags.warning("cannot link the unit's LLVM IR '" + Path +
                     "'; its routines are not inlined");
@@ -179,6 +180,7 @@ bool p3::linkUnitIRWhole(llvm::Module &M, llvm::ArrayRef<std::string> IRPaths,
     U->setDataLayout(M.getDataLayout());
     // Full definitions: the objects leave the link, so each unit's state
     // has one copy, the program's (no mutable-state exception here).
+    shareDSOLocal(M, *U);
     if (llvm::Linker::linkModules(M, std::move(U))) {
       Diags.error("cannot link the unit's LLVM IR '" + Path + "'");
       return false;
@@ -251,12 +253,21 @@ bool p3::checkAsm(llvm::ArrayRef<AsmUse> Uses, llvm::TargetMachine &TM,
     B.SetInsertPoint(llvm::BasicBlock::Create(Ctx, "entry", F));
     llvm::SmallVector<llvm::Value *, 8> Ptrs;
     for (llvm::Type *T : U.Operands)
-      Ptrs.push_back(B.CreateAlloca(T));
+      if (T) {
+        Ptrs.push_back(B.CreateAlloca(T));
+      } else {
+        auto *G = new llvm::GlobalVariable(M, B.getInt8Ty(), false,
+                                           llvm::GlobalValue::ExternalLinkage,
+                                           nullptr, "s");
+        G->setDSOLocal(true);
+        Ptrs.push_back(G);
+      }
     llvm::CallInst *Call = B.CreateCall(U.Text, Ptrs);
     for (size_t I = 0; I < Ptrs.size(); ++I)
-      Call->addParamAttr(I, llvm::Attribute::get(
-                                Ctx, llvm::Attribute::ElementType,
-                                U.Operands[I]));
+      if (U.Operands[I])
+        Call->addParamAttr(I, llvm::Attribute::get(
+                                  Ctx, llvm::Attribute::ElementType,
+                                  U.Operands[I]));
     B.CreateRetVoid();
 
     auto H = std::make_unique<Handler>();
@@ -275,8 +286,10 @@ bool p3::checkAsm(llvm::ArrayRef<AsmUse> Uses, llvm::TargetMachine &TM,
       E = E.split('\n').first;
       if (E.consume_front("<inline asm>:")) {
         unsigned Line = 0;
-        if (!E.split(':').first.getAsInteger(10, Line) && Line &&
-            Line <= U.Lines.size())
+        E.split(':').first.getAsInteger(10, Line);
+        if (Line && U.Text->getDialect() == llvm::InlineAsm::AD_Intel)
+          --Line; // (LLVM's .intel_syntax)
+        if (Line && Line <= U.Lines.size())
           At = U.Lines[Line - 1];
         E = E.split(':').second.split(": ").second;
       }

@@ -66,6 +66,7 @@ class Lexer {
     CheckDirectives::State Range, Overflow, TypedAddress, PointerMath, Unsafe,
         MemTracking, Assertions,
         Contracts;
+    bool AsmIntel;
   };
   llvm::SmallVector<SavedSwitches, 4> SwitchStack;
   bool LongStrings = false;     ///< {$H+}: `string` is an ansistring
@@ -146,9 +147,10 @@ class Lexer {
 
   /// Lines: a line end is not skipped (in an asm block it is a token).
   void skipWhitespaceAndComments(bool Lines = false);
-  void checkAsmComment();
+  bool atAsmBraces() const;
   /// After `asm`, up to its `end`: lexAsm forms the tokens.
   bool InAsm = false;
+  bool AsmIntel = false; ///< {$asmmode intel}
   void lexAsm(Token &T);
   void skipBlockComment(unsigned OpenLen, llvm::StringRef Close);
 

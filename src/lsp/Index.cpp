@@ -734,8 +734,8 @@ struct Builder {
     case Stmt::SK_ProcCall: {
       auto *C = llvm::cast<ProcCallStmt>(S);
       if (C->getAsm()) {
-        for (Expr *A : C->getArgs())
-          expr(A);
+        for (Expr *R : C->getAsm()->Refs)
+          expr(R);
         break;
       }
       ref(C->getCallee(), C->getDecl(), C->getWith());

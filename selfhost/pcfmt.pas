@@ -1023,8 +1023,9 @@ begin
     if t^.kind <> fkWord then
       wd := '';
 
-    { inside an asm block the text is left as written }
-    if topIs(cxAsm) and (wd <> 'end') then
+    { inside an asm block the text is left as written (@end is a label) }
+    if topIs(cxAsm) and ((wd <> 'end') or ((i > 0) and (t^.gb = t^.b) and
+                           (prevSig = i - 1) and prevSym('@'))) then
     begin
       if i > 0 then
         rawGap(t^.gb, t^.b);
@@ -1047,7 +1048,8 @@ begin
       headerDirective := inHeader and prevSym(';') and not staticAssert(i) and
         inList(wd, '|external|cdecl|stdcall|register|pascal|safecall|overload|inline|' +
                'forward|varargs|virtual|override|abstract|reintroduce|static|export|' +
-               'assembler|dynamic|message|final|nostackframe|compiletime|noreturn|' +
+               'assembler|dynamic|message|final|nostackframe|ms_abi_default|' +
+               'sysv_abi_default|compiletime|noreturn|' +
                'requires|ensures|modifies|');
       if not headerDirective then
         inHeader := false;

@@ -71,7 +71,15 @@ type
     attrs: TPtrList;
   end;
 
+  { the directives met of a routine whose body is an asm block: where (or
+    noLoc) assembler and nostackframe are, and its calling convention }
+  TAsmDirectives = record
+    assembler_, noFrame: TLoc;
+    abi: TAsmABI;
+  end;
+
 var
+  asmBody: boolean; { the block parsed last is asm ... end }
   lx: TLexer;
   mode: TLangMode;
   { expressions, statements and types being parsed; deeper than maxNesting
@@ -506,6 +514,43 @@ begin
     callConvOfTok := ccStdCall;
 end;
 
+{ A directive of a routine whose body is an asm block (assembler,
+  nostackframe, ms_abi_default, ...) at tok, or register, which changes
+  nothing. }
+function parseAsmDirective(var d: TAsmDirectives; var cc: longint): boolean;
+var
+  w: string;
+begin
+  parseAsmDirective := false;
+  if (tok.kind <> tkIdentifier) or (peekKind <> tkSemi) then
+    exit;
+  w := nameStr(tok.name);
+  if w = 'assembler' then
+    d.assembler_ := tok.loc
+  else if w = 'nostackframe' then
+    d.noFrame := tok.loc
+  else if (w = 'ms_abi_default') or (w = 'ms_abi_cdecl') then
+    d.abi := aaMicrosoft
+  else if (w = 'sysv_abi_default') or (w = 'sysv_abi_cdecl') then
+    d.abi := aaSystemV
+  else if w <> 'register' then
+    exit;
+  if (w = 'ms_abi_cdecl') or (w = 'sysv_abi_cdecl') then
+    cc := ccCDecl;
+  consumeToken;
+  consumeToken; { ';' }
+  parseAsmDirective := true;
+end;
+
+{ Reports the directives of d that only an asm block's routine has. }
+procedure noAsmDirectives(const d: TAsmDirectives; const why: string);
+begin
+  if d.assembler_ <> noLoc then
+    diagError(d.assembler_, '''assembler'' ' + why);
+  if d.noFrame <> noLoc then
+    diagError(d.noFrame, '''nostackframe'' ' + why);
+end;
+
 { Consumes the calling convention word at tok into cc (warning if one was
   already given). }
 procedure takeCallConv(var cc: longint);
@@ -609,7 +654,8 @@ function nestedFactor: PNode; forward;
 { A factor that is the operand of a sign or 'not'. }
 function nestedOperand: PNode; forward;
 
-function parseBlock: PBlock; forward;
+function parseBlock(inRoutine: boolean): PBlock; forward;
+function parseAsmStmt(whole: boolean): PNode; forward;
 procedure parseDeclarations(var decls: TPtrList; inInterface: boolean); forward;
 function parseType: PTypeSpec; forward;
 function parseSimpleType: PTypeSpec; forward;
@@ -852,7 +898,7 @@ begin
     tryConsume(tkSemi);
   end;
 
-  b := parseBlock;
+  b := parseBlock(false);
 
   if not diagShouldStop then
   begin
@@ -1217,7 +1263,7 @@ begin
   emptyCompound := n;
 end;
 
-function parseBlock: PBlock;
+function parseBlock(inRoutine: boolean): PBlock;
 var
   decls: TPtrList;
   body: PNode;
@@ -1225,6 +1271,9 @@ var
   nullSafe, nilPointers: boolean;
   blk: PBlock;
   asserts: TPtrList;
+  asmLoc: TLoc;
+  s: PNode;
+  isAsm: boolean;
 begin
   listInit(decls);
   hiddenMark := hiddenTypeDecls.count;
@@ -1237,8 +1286,17 @@ begin
   body := nil;
   nullSafe := lx.nullSafe; { (where its statements start) }
   nilPointers := lx.nilPointers;
+  isAsm := inRoutine and (tok.kind = tkKwAsm);
   if tok.kind = tkKwBegin then
     body := parseCompoundStmt
+  else if isAsm then { the whole body }
+  begin
+    asmLoc := tok.loc;
+    s := parseAsmStmt(true);
+    body := newNode(nkCompound, asmLoc, prevTokEnd);
+    listInit(body^.stmts);
+    listAdd(body^.stmts, s);
+  end
   else
   begin
     diagError(tok.loc, 'expected ''begin''');
@@ -1256,6 +1314,7 @@ begin
   blk^.asserts := asserts;
   blk^.nullSafe := nullSafe;
   blk^.nilPointers := nilPointers;
+  asmBody := isAsm;
   parseBlock := blk;
 end;
 
@@ -2200,6 +2259,8 @@ end;
 function parseRoutineDeclBody(headingOnly: boolean): PDecl;
 var
   contracts: TPtrList;
+  asmDirs: TAsmDirectives;
+  a: PAsmBlock;
   views, invalidates: TPtrList;
   hasViews, hasInvalidates: boolean;
   hf: longint;
@@ -2226,6 +2287,9 @@ var
 begin
   parseRoutineDeclBody := nil;
   listInit(contracts);
+  asmDirs.assembler_ := noLoc;
+  asmDirs.noFrame := noLoc;
+  asmDirs.abi := aaPlatform;
   isFunction := tok.kind = tkKwFunction;
   resultName := lx.resultSwitch; { $modeswitch result here }
   mk := methodKindOf(tok.kind);
@@ -2351,6 +2415,8 @@ begin
       expect(tkSemi, 'after ''' + ccw + '''');
       continue;
     end;
+    if parseAsmDirective(asmDirs, cc) then
+      continue;
     if atContract then
     begin
       if not parseContract(contracts) then
@@ -2437,7 +2503,11 @@ begin
     for i := 0 to contracts.count - 1 do
       contractError(PContract(listGet(contracts, i)));
     listInit(contracts);
+    noAsmDirectives(asmDirs, 'is only allowed where the routine has its body');
   end;
+  if isExternal and (asmDirs.abi <> aaPlatform) then
+    diagErrorR(name.loc, 'an external routine cannot have another platform''s ' +
+                         'calling convention', identRange(name));
   if compiletimeDir and not isFunction then
     diagError(compiletimeLoc, 'only a function can be ''compiletime''');
   if compiletimeDir and identValid(clsName) then
@@ -2486,6 +2556,7 @@ begin
       r^.isInline := inlineDir;
       r^.isCompiletime := compiletimeDir;
       r^.callConv := cc;
+      r^.asmABI := asmDirs.abi;
       r^.staticDirLoc := staticLoc;
       r^.resultName := resultName;
       r^.hasViews := hasViews;
@@ -2512,6 +2583,7 @@ begin
       r^.isInline := inlineDir;
       r^.isCompiletime := compiletimeDir;
       r^.callConv := cc;
+      r^.asmABI := asmDirs.abi;
       r^.staticDirLoc := staticLoc;
       r^.resultName := resultName;
       r^.hasViews := hasViews;
@@ -2528,8 +2600,17 @@ begin
   lexPushNames(lx);
   for i := 0 to params.count - 1 do
     declareName(PDecl(listGet(params, i))^.ident);
-  body := parseBlock;
+  body := parseBlock(true);
   lexPopNames(lx);
+  a := blockAsm(body);
+  if a <> nil then
+  begin
+    a^.noFrame := asmDirs.noFrame <> noLoc;
+    if asmDirs.abi <> aaPlatform then
+      a^.abi := asmDirs.abi;
+  end
+  else if not asmBody then { (or it has an error, which is reported) }
+    noAsmDirectives(asmDirs, 'needs an asm block as the routine''s body');
   if not expect(tkSemi, 'after ' + kind + ' body') then
   begin
     skipUntil([tkSemi, tkKwBegin, tkKwProcedure, tkKwFunction]);
@@ -2547,6 +2628,7 @@ begin
     r^.isInline := inlineDir;
     r^.isCompiletime := compiletimeDir;
     r^.callConv := cc;
+    r^.asmABI := asmDirs.abi;
     r^.staticDirLoc := staticLoc;
     r^.resultName := resultName;
     r^.hasViews := hasViews;
@@ -2587,6 +2669,7 @@ var
   isFunction, hasParamList, isVirtual, isOverride, isAbstract, overloadDir: boolean;
   isStatic, inlineDir, asyncProc: boolean;
   inlineLoc: TLoc;
+  asmDirs: TAsmDirectives;
   mk: TMethodKind;
   kind, wd: string;
   cc: longint;
@@ -2637,6 +2720,9 @@ begin
   isStatic := false;
   inlineDir := false;
   inlineLoc := noLoc;
+  asmDirs.assembler_ := noLoc;
+  asmDirs.noFrame := noLoc;
+  asmDirs.abi := aaPlatform;
   cc := ccDefault;
   hf := 0;
   hm := nil;
@@ -2675,6 +2761,18 @@ begin
       takeCallConv(cc);
       if not expect(tkSemi, 'after ''' + wd + '''') then
         exit;
+      continue;
+    end;
+    if parseAsmDirective(asmDirs, cc) then
+    begin
+      if asmDirs.assembler_ <> noLoc then
+        diagError(asmDirs.assembler_,
+                  'this directive is only allowed where the routine has its body');
+      if asmDirs.noFrame <> noLoc then
+        diagError(asmDirs.noFrame,
+                  'this directive is only allowed where the routine has its body');
+      asmDirs.assembler_ := noLoc;
+      asmDirs.noFrame := noLoc;
       continue;
     end;
     if parsingGeneric and startsWhere then { generic M<T>(...); where T: IFoo; }
@@ -2745,6 +2843,7 @@ begin
   r^.hasOverloadDirective := overloadDir;
   r^.isInline := inlineDir and not isVirtual and not isOverride and not isAbstract;
   r^.callConv := cc;
+  r^.asmABI := asmDirs.abi;
   r^.hasViews := hasViews;
   r^.viewsNames := views;
   r^.hasInvalidates := hasInvalidates;
@@ -3028,7 +3127,7 @@ begin
   lexPushNames(lx);
   for i := 0 to params.count - 1 do
     declareName(PDecl(listGet(params, i))^.ident);
-  body := parseBlock;
+  body := parseBlock(true);
   lexPopNames(lx);
   if not expect(tkSemi, 'after operator body') then
   begin
@@ -6467,7 +6566,6 @@ function parseTemplateArgs(var args: TPtrList): boolean; forward;
 function parseIfStmt: PNode; forward;
 function parseWhileStmt: PNode; forward;
 function parseRepeatStmt: PNode; forward;
-function parseAsmStmt: PNode; forward;
 function parseForStmt: PNode; forward;
 function parseCaseStmt: PNode; forward;
 function parseWithStmt: PNode; forward;
@@ -7353,7 +7451,7 @@ begin
     tkEof:
       exit(emptyStmt(tok.loc));
     tkKwAsm:
-      exit(parseAsmStmt);
+      exit(parseAsmStmt(false));
     tkKwGoto:
       begin
         if mode = lmObjFPC then
@@ -7875,12 +7973,13 @@ begin
 end;
 
 { asm text end [registers]: the registers are strings. }
-function parseAsmStmt: PNode;
+function parseAsmStmt(whole: boolean): PNode;
 var
   n: PNode;
   asmLoc: TLoc;
   a: PAsmBlock;
   id: TIdent;
+  intel: boolean;
 
   procedure addPiece(var l: TPtrList; text: PName);
   var
@@ -7895,13 +7994,17 @@ var
 
 begin
   id := makeIdentifier(tok);
+  intel := nameEquals(tok.name, 'intel');
   id.name := intern('asm');
   asmLoc := consumeToken;
   a := PAsmBlock(arenaAlloc(sizeof(TAsmBlock)));
+  a^.intel := intel;
+  a^.whole := whole;
   listInit(a^.pieces);
   listInit(a^.registers);
   listInit(a^.operands);
   listInit(a^.lines);
+  listInit(a^.refs);
   while tok.kind in [tkAsmText, tkAsmNewline] do
     if tok.kind = tkAsmText then
       addPiece(a^.pieces, tok.strValue)
@@ -7916,6 +8019,7 @@ begin
   if tok.kind = tkLSquare then
   begin
     a^.hasRegisters := true;
+    a^.registersLoc := tok.loc;
     consumeToken;
     while tok.kind = tkStringLiteral do
     begin

@@ -1,18 +1,51 @@
 ; An inline and a generic routine with an asm block in a unit compiled on its
-; own: their text is in the unit's interface file.
+; own: their text is in the unit's interface file. Routines whose body is asm,
+; too, which use the unit's variables and routines by their symbols, some of
+; them with Win64's calling convention.
 ; REQUIRES: host-x86_64
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %p3 --mode=objfpc -O1 -c %t/au.pas -o %t/au.o
 ; RUN: %p3 --mode=objfpc -O1 -fseparate-units %t/am.pas -o %t/am.out
 ; RUN: %t/am.out | FileCheck %s
 ; CHECK: {{^}}5 77{{$}}
+; CHECK-NEXT: {{^}}99 4 12 5 52 4{{$}}
 
 ;--- au.pas
 unit au;
 interface
 function Add(A, B: Integer): Integer; inline;
 generic function Id<T>(A: T): T;
+type
+  generic TG<T> = class
+    class function M(A: Int64): Int64; static;
+  end;
+var
+  Shared: Int64 = 40;
+function Plain(A: Int64): Int64;
+function Ms(A, B: Int64): Int64; ms_abi_default;
+function MsAsm(A: Int64): Int64; ms_abi_default;
 implementation
+function Plain(A: Int64): Int64;
+begin
+  Plain := A + 1
+end;
+function Ms(A, B: Int64): Int64;
+begin
+  Ms := A * 10 + B
+end;
+{$push}
+{$asmmode intel}
+{ the calling convention of its heading }
+function MsAsm(A: Int64): Int64; assembler; nostackframe;
+asm
+  lea rax, [rcx + 2]
+end;
+class function TG.M(A: Int64): Int64; assembler; nostackframe;
+asm
+  mov rax, Shared
+  add rax, A
+end;
+{$pop}
 function Add(A, B: Integer): Integer;
 begin
   asm
@@ -35,6 +68,32 @@ end.
 ;--- am.pas
 program am;
 uses au;
+type
+  TGI = specialize TG<Integer>;
+{$asmmode intel}
+{ calls of the unit's routines, as each has its parameters }
+function Mix(A: Int64): Int64; assembler;
+var T: Int64;
+asm
+  sub rsp, 32
+  mov rcx, 9
+  mov rdx, 8
+  call Ms
+  mov T, rax
+  mov rcx, 0
+{$ifndef WINDOWS}
+  mov rdi, 0
+{$endif}
+  call Plain
+  add T, rax
+  mov rcx, -2
+  call MsAsm
+  add T, rax
+  mov rax, Shared
+  add rax, T
+  sub rax, 40
+end;
 begin
   writeln(Add(2, 3), ' ', specialize Id<Int64>(77));
+  writeln(Mix(0), ' ', Plain(3), ' ', MsAsm(10), ' ', Ms(0, 5), ' ', TGI.M(12), ' ', MsAsm(2));
 end.

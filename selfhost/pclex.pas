@@ -123,6 +123,7 @@ type
     templateDepth: longint;
     { after `asm`, up to its `end`: lexAsm forms the tokens }
     inAsm: boolean;
+    asmIntel: boolean; { $asmmode intel }
   end;
 
   PIntMap = ^TIntMap;
@@ -246,6 +247,7 @@ type
     packRecords: longint;
     range, assertions, contracts, overflow, typedAddress, pointerMath, unsafeState,
       memTracking: longint; { as TDirective.state }
+    asmIntel: boolean;
   end;
 
 var
@@ -484,6 +486,7 @@ begin
   lx.cOperators := mode <> lmISO;
   lx.templateDepth := 0;
   lx.inAsm := false;
+  lx.asmIntel := false;
   lx.resultSwitch := mode = lmObjFPC;
   lx.outSwitch := mode = lmObjFPC;
   lx.defaultParamsSwitch := mode = lmObjFPC;
@@ -1956,6 +1959,7 @@ begin
     saved^.nullSafe := lx.nullSafe;
     saved^.nilPointers := lx.nilPointers;
     saved^.packRecords := lx.packRecords;
+    saved^.asmIntel := lx.asmIntel;
     saved^.range := directiveStateAt(swRange, locOf(lx, start));
     saved^.assertions := directiveStateAt(swAssertions, locOf(lx, start));
     saved^.contracts := directiveStateAt(swContracts, locOf(lx, start));
@@ -1982,6 +1986,7 @@ begin
     lx.nullSafe := saved^.nullSafe;
     lx.nilPointers := saved^.nilPointers;
     lx.packRecords := saved^.packRecords;
+    lx.asmIntel := saved^.asmIntel;
     addDirectiveState(lx, locOf(lx, start), swRange, saved^.range);
     addDirectiveState(lx, locOf(lx, start), swAssertions, saved^.assertions);
     addDirectiveState(lx, locOf(lx, start), swContracts, saved^.contracts);
@@ -2185,13 +2190,16 @@ begin
     handleModeSwitch(lx, start, b, e);
     exit;
   end;
-  { $asmmode att (FPC): the syntax asm blocks have here. (Another one gets the
-    warning below.) }
+  { $asmmode att|intel (FPC): the syntax asm blocks have from here on.
+    (Another one gets the warning below.) }
   if word = 'asmmode' then
   begin
     arg := lowerStr(copyChars(lx, b, e));
-    if (arg = 'att') or (arg = 'gas') or (arg = 'default') then
+    if (arg = 'att') or (arg = 'gas') or (arg = 'default') or (arg = 'intel') then
+    begin
+      lx.asmIntel := arg = 'intel';
       exit;
+    end;
   end;
   { a switch list: R-,Q+ }
   p := textStart;
@@ -2424,25 +2432,38 @@ begin
   end;
 end;
 
-{ At an opening brace in an asm block. The assembler writes an AVX-512 mask,
-  broadcast or rounding between braces, which here are a comment's: %k1, z,
-  1to16, rn-sae. Ignoring one would change what the program computes. }
-procedure checkAsmComment(var lx: TLexer);
+{ At an opening brace in an asm block, which opens a comment unless what
+  follows is what the assembler writes between braces: an AVX-512 mask,
+  broadcast or rounding (%k1 or k1, z, 1to16, rn-sae). }
+function atAsmBraces(const lx: TLexer): boolean;
 var
-  e: int64;
-  w, t: string;
+  b, e: int64;
+  w: string;
 begin
+  atAsmBraces := false;
   e := lx.cur + 1;
   while (e < lx.len) and (e - lx.cur < 12) and (at(lx, e) <> '}') and (at(lx, e) <> #10) do
     e := e + 1;
   if (e >= lx.len) or (at(lx, e) <> '}') then
     exit;
-  t := copyChars(lx, lx.cur + 1, e);
-  w := lowerStr(t);
-  if (w = 'z') or (copy(w, 1, 2) = '%k') or (copy(w, 1, 3) = '1to') or (w = 'sae') or
-     ((length(w) >= 4) and (copy(w, length(w) - 3, 4) = '-sae')) then
-    diagError(locOf(lx, lx.cur), '''{' + t + '}'' cannot be used in an asm block yet: ' +
-                                 'braces are a comment');
+  b := lx.cur + 1;
+  while (b < e) and (at(lx, b) in [' ', #9, #13, #12, #11]) do
+    b := b + 1;
+  while (e > b) and (at(lx, e - 1) in [' ', #9, #13, #12, #11]) do
+    e := e - 1;
+  w := lowerStr(copyChars(lx, b, e));
+  if (w = 'z') or (w = 'sae') or (w = 'rn-sae') or (w = 'rd-sae') or (w = 'ru-sae') or
+     (w = 'rz-sae') then
+    exit(true);
+  if copy(w, 1, 3) = '1to' then
+  begin
+    w := copy(w, 4, length(w));
+    exit((w = '2') or (w = '4') or (w = '8') or (w = '16') or (w = '32'));
+  end;
+  if (w <> '') and (w[1] = '%') then
+    w := copy(w, 2, length(w));
+  if length(w) = 2 then
+    atAsmBraces := (w[1] = 'k') and (w[2] in ['0'..'7']);
 end;
 
 { In an asm block a line's end is a token: it is not skipped. }
@@ -2460,8 +2481,8 @@ begin
         lx.cur := lx.cur + 1;
       '{':
         begin
-          if lx.inAsm then
-            checkAsmComment(lx);
+          if lx.inAsm and atAsmBraces(lx) then
+            exit;
           skipBlockComment(lx, 1, '}');
           if not isActive(lx) then
             skipInactive(lx);
@@ -2523,10 +2544,15 @@ begin
   if kind = tkIdentifier then
     t.name := name;
   lx.inAsm := kind = tkKwAsm;
+  if lx.inAsm then { the syntax of its text, for the parser }
+    if lx.asmIntel then
+      t.name := intern('intel')
+    else
+      t.name := intern('att');
 end;
 
 { The next token of an asm block's text (after `asm`): a word, with the '%'
-  of a register; a string; a line's end; any other character; and `end`,
+  of a register or the '@' of a label; a string; a line's end; any other character; and `end`,
   after which the text is Pascal again. }
 procedure lexAsm(var lx: TLexer; var t: TToken);
 var
@@ -2547,8 +2573,11 @@ begin
     formToken(lx, t, tkAsmNewline, start);
     exit;
   end;
-  if inWord(c) or ((c = '%') and inWord(at(lx, lx.cur))) then
+  if inWord(c) or ((c = '%') and inWord(at(lx, lx.cur))) or
+     ((c = '@') and ((at(lx, lx.cur) = '@') or inWord(at(lx, lx.cur)))) then
   begin
+    if (c = '@') and (at(lx, lx.cur) = '@') then { @@name }
+      lx.cur := lx.cur + 1;
     while (lx.cur < lx.len) and inWord(at(lx, lx.cur)) do
       lx.cur := lx.cur + 1;
     if (lx.cur - start = 3) and (lowerChar(c) = 'e') and

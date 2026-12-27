@@ -38,7 +38,8 @@ struct LangOptions;
 /// An asm block in the module.
 struct AsmUse {
   llvm::InlineAsm *Text;
-  llvm::SmallVector<llvm::Type *, 4> Operands; ///< what each points to
+  /// What each operand points to; null: it is a symbol.
+  llvm::SmallVector<llvm::Type *, 4> Operands;
   llvm::Function *Fn; ///< it is in (only until its attributes are set)
   std::string CPU, Features; ///< of the routine it is in
   SourceLocation Loc;

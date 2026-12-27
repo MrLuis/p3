@@ -10859,6 +10859,8 @@ begin
   mergeAttributes(m, r);
   if r^.isInline then
     m^.isInline := true;
+  if r^.asmABI <> aaPlatform then
+    m^.asmABI := r^.asmABI;
   checkRoutineBody(m);
 end;
 
@@ -13734,6 +13736,8 @@ begin
       fwd^.isInline := true;
     if r^.isCompiletime then
       fwd^.isCompiletime := true;
+    if r^.asmABI <> aaPlatform then
+      fwd^.asmABI := r^.asmABI;
     checkRoutineBody(fwd);
     exit;
   end;

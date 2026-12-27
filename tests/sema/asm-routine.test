@@ -1,0 +1,89 @@
+; A routine whose body is an asm block, and Intel's syntax: what they may name
+; and do.
+; REQUIRES: llvm-target-x86
+; REQUIRES: llvm-target-aarch64
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/routines.pas -o %t.o 2>&1 | FileCheck --check-prefix=ROUTINES %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/intel.pas -o %t.o 2>&1 | FileCheck --check-prefix=INTEL %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/intel-assembler.pas -o %t.o 2>&1 | FileCheck --check-prefix=ASM %s
+;
+; Under Win64's convention RSI and RDI are the caller's too.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=SYSV %s
+; RUN: %p3 --mode=objfpc --target=x86_64-pc-windows-msvc -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=WIN64 %s
+;
+; It is unsafe, and --safe=verified has no place in it for `unsafe`.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -Wunsafe -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=WARN %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu --safe=verified -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=VERIFIED %s
+;
+; Another processor: one error, and not that the result is never assigned.
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -c %S/Inputs/asm-block/keeps.pas -o %t.o 2>&1 | FileCheck --check-prefix=ARM %s
+; ROUTINES: routines.pas:8:17: error: only an ordinary routine or method can have an asm block as its body
+; ROUTINES: routines.pas:21:19: error: a field cannot be used in an asm block yet: 'F'
+; ROUTINES: routines.pas:22:12: error: a field cannot be used in an asm block yet: 'F'
+; ROUTINES: routines.pas:27:12: error: a 'nostackframe' routine has no variables of its own: 'L'
+; ROUTINES: routines.pas:28:7: error: a 'nostackframe' routine leaves its result in a register: 'Result'
+; ROUTINES: routines.pas:32:12: error: parameter 'G' is on the stack: a 'nostackframe' routine must find it from RSP
+; ROUTINES: routines.pas:34:18: error: a routine with an asm block as its body cannot have parameter 'P' of type 'TP' yet: make it a 'constref' or 'var' parameter
+; ROUTINES: routines.pas:35:27: error: a routine with an asm block as its body cannot have parameter 'P' of type 'TP' yet: make it a 'constref' or 'var' parameter
+; ROUTINES: routines.pas:36:21: error: a routine with an asm block as its body cannot have an open array parameter yet: 'A'
+; ROUTINES: routines.pas:37:10: error: a function with an asm block as its body cannot return 'ansistring' yet
+; ROUTINES: routines.pas:41:14: error: a variable of an enclosing routine cannot be used in an asm block yet: 'A'
+; ROUTINES: routines.pas:49:12: error: this variable cannot be used in an asm block yet: 'TV'
+; ROUTINES: routines.pas:51:12: error: a field of type 'integer' cannot be used in an asm block yet: 'A.X'
+; ROUTINES: routines.pas:52:12: error: a field of a class cannot be used in an asm block yet: 'P.F'
+; ROUTINES: routines.pas:53:8: error: an external routine cannot be used in an asm block yet: 'CProc'
+; ROUTINES: routines.pas:54:8: error: use of undeclared identifier 'Inner'; did you mean 'insert'?
+; ROUTINES: routines.pas:55:8: error: a built-in routine cannot be used in an asm block yet: 'WriteLn'
+; ROUTINES: routines.pas:56:12: error: a routine can only be called in an asm block: 'Open'
+; ROUTINES: routines.pas:68:5: warning: the list of registers means nothing here: a routine in asm keeps the registers it must keep itself
+; ROUTINES: routines.pas:60:7: warning: register 'RBX' must have its old value when the routine ends: push it first and pop it last
+; ROUTINES-NOT: error:
+; INTEL: intel.pas:15:11: error: cannot assign to 'I' inside a 'for' loop that it controls
+; INTEL: intel.pas:13:3: note: 'for' loop is here
+; INTEL: intel.pas:32:3: error: a label in an asm block must start with '@' or '.L', such as '@loop'
+; INTEL: intel.pas:35:3: error: label '@l' is defined twice in this asm block
+; INTEL: intel.pas:18:15: error: a global variable cannot be indexed in an asm block: load the address of 'GA' into a register with 'lea'
+; INTEL: intel.pas:19:20: error: an operand can use one variable in an asm block, not 'GI' and 'R'
+; INTEL: intel.pas:20:15: error: no field named 'Z' in 'TP'
+; INTEL: intel.pas:21:15: error: a global variable cannot be indexed in an asm block: load the address of 'GI' into a register with 'lea'
+; INTEL: intel.pas:22:19: error: 'GI' can only be added to in an asm block
+; INTEL: intel.pas:23:15: error: 'GI' can only be added to in an asm block
+; INTEL: intel.pas:24:9: error: this operand needs a size in an asm block, such as 'dword ptr'
+; INTEL: intel.pas:25:21: error: use of undeclared identifier 'Foo'
+; INTEL: intel.pas:26:14: error: expected the name of a type or variable after 'sizeof' in an asm block
+; INTEL: intel.pas:27:14: error: '0fghh' is not a number in an asm block
+; INTEL: intel.pas:28:14: error: use of undeclared identifier 'NoSuch'
+; INTEL: intel.pas:29:14: error: a constant that is not an ordinal cannot be used in an asm block yet: 'D'
+; INTEL: intel.pas:30:14: error: this name cannot be used in an asm block yet: 'TP'
+; INTEL: intel.pas:31:9: error: label '@Nowhere' is not defined in this asm block
+; INTEL: intel.pas:33:9: error: use of undeclared identifier 'Loop'; did you mean 'low'?
+; INTEL: intel.pas:36:14: error: expected one character between the quotes in an asm block (text goes between double quotes)
+; INTEL: intel.pas:37:13: error: expected an operand in the asm block
+; INTEL: intel.pas:38:16: error: '#' does not start a comment in an asm block: use '//' or '{ }'
+; INTEL: intel.pas:39:14: error: unexpected '"5"' in an operand of an asm block
+; INTEL: intel.pas:41:9: error: 'V' is a variable's address here: load it into a register and write through that
+; INTEL: intel.pas:42:14: error: 'V' is a variable's address here: load it into a register and use the field from there
+; INTEL: intel.pas:43:14: error: a routine can only be called in an asm block: 'P'
+; INTEL: intel.pas:45:14: warning: 'mov' uses 8 bytes of memory, but 'R.X' has 4
+; INTEL: intel.pas:46:9: warning: 'mov' uses 4 bytes of memory, but 'C' has 1
+; INTEL: intel.pas:47:8: error: expected a constant in an asm block, not 'GI'
+; INTEL: intel.pas:48:8: error: expected one character between the quotes in an asm block (text goes between double quotes)
+; INTEL: intel.pas:49:5: error: directive '.globl' cannot be used in an asm block
+; INTEL-NOT: error:
+; ASM: intel-assembler.pas:7:3: error: in the asm block: invalid instruction mnemonic 'foo'
+; ASM: intel-assembler.pas:8:3: error: in the asm block: invalid operand for instruction
+; ASM: intel-assembler.pas:9:5: error: in the asm block: invalid operand for instruction
+; ASM: intel-assembler.pas:14:15: error: in the asm block: invalid instruction mnemonic 'bar'
+; ASM: intel-assembler.pas:15:17: error: in the asm block: invalid operand for instruction
+; ASM: intel-assembler.pas:20:5: error: in the asm block: invalid operand for instruction
+; ASM-NOT: error:
+; SYSV-NOT: warning:
+; SYSV: keeps.pas:10:7: warning: register 'RBX' must have its old value when the routine ends: push it first and pop it last
+; SYSV-NOT: warning:
+; WIN64: keeps.pas:9:7: warning: register 'RSI' must have its old value when the routine ends: push it first and pop it last
+; WIN64: keeps.pas:10:7: warning: register 'RBX' must have its old value
+; WIN64: keeps.pas:11:10: warning: register 'XMM6' must have its old value
+; WIN64-NOT: warning:
+; WARN: keeps.pas:7:1: warning: asm block outside 'unsafe' [-Wunsafe]
+; VERIFIED: keeps.pas:7:1: error: with --safe=verified a routine's body cannot be an asm block: put the block inside 'unsafe' in its body
+; ARM: keeps.pas:7:1: error: asm blocks are for x86-64 only, and this program is built for aarch64: put it between {$ifdef CPUX86_64} and {$endif}
+; ARM-NOT: {{error|warning}}:
