@@ -287,8 +287,10 @@ static std::string mingwRuntimeLibrary(llvm::StringRef Flat, llvm::StringRef CC,
 /// the places that Windows must correct when it loads the program somewhere
 /// else than its preferred address (always, with ASLR), though it is an
 /// offset in the thread's own block: the program then uses other memory.
-/// These entries are the 32-bit ones, which nothing in a 64-bit program can
-/// need: they become the kind that Windows skips.
+/// In a 64-bit program these are the 32-bit entries, which nothing there can
+/// need. In a 32-bit one all are; there it is those of a value that is inside
+/// the block (.tls) as an offset, which as an address is far below the program.
+/// They become the kind that Windows skips.
 static bool dropWrongRelocations(llvm::StringRef Path) {
   auto File = llvm::MemoryBuffer::getFile(Path, /*IsText=*/false,
                                           /*RequiresNullTerminator=*/false,
@@ -305,15 +307,24 @@ static bool dropWrongRelocations(llvm::StringRef Path) {
     return At + 4 <= Data.size() ? endian::read32le(Data.data() + At) : 0;
   };
   uint64_t PE = Read32(0x3c), Opt = PE + 24;
-  if (Read16(0) != 0x5a4d || Read32(PE) != 0x4550 || Read16(Opt) != 0x20b ||
-      Read32(Opt + 108) < 6) // PE32+, with a table of relocations
-    return true;
-  uint64_t Table = Read32(Opt + 152), Left = Read32(Opt + 156);
-  uint64_t Section = Opt + Read16(PE + 20), At = 0;
-  for (unsigned I = Read16(PE + 6); I && !At; --I, Section += 40)
-    if (Table >= Read32(Section + 12) &&
-        Table < Read32(Section + 12) + Read32(Section + 16))
-      At = Table - Read32(Section + 12) + Read32(Section + 20);
+  bool Is32 = Read16(Opt) == 0x10b; // PE32, or PE32+
+  uint64_t Tables = Opt + (Is32 ? 96 : 112);
+  if (Read16(0) != 0x5a4d || Read32(PE) != 0x4550 ||
+      (!Is32 && Read16(Opt) != 0x20b) || Read32(Tables - 4) < 6)
+    return true; // (no table of relocations)
+  uint64_t Sections = Opt + Read16(PE + 20), Count = Read16(PE + 6);
+  // where the file has what is at Address in memory (from the base), or 0
+  auto FileOffset = [&](uint64_t Address) -> uint64_t {
+    for (uint64_t S = Sections; S < Sections + 40 * Count; S += 40)
+      if (Address >= Read32(S + 12) && Address < Read32(S + 12) + Read32(S + 16))
+        return Address - Read32(S + 12) + Read32(S + 20);
+    return 0;
+  };
+  uint64_t Left = Read32(Tables + 44), At = FileOffset(Read32(Tables + 40));
+  uint64_t Block = 0; // the size of .tls
+  for (uint64_t S = Sections; S < Sections + 40 * Count; S += 40)
+    if (Read32(S) == 0x736c742e && Read32(S + 4) == 0)
+      Block = Read32(S + 8);
   if (!At || At + Left > Data.size())
     return true;
   bool Changed = false;
@@ -323,6 +334,11 @@ static bool dropWrongRelocations(llvm::StringRef Path) {
       break;
     for (uint64_t E = At + 8; E + 2 <= At + Size; E += 2)
       if (Read16(E) >> 12 == 3) { // IMAGE_REL_BASED_HIGHLOW: _ABSOLUTE
+        if (Is32) {
+          uint64_t Use = FileOffset(Read32(At) + (Read16(E) & 0xfff));
+          if (!Use || Read32(Use) >= Block)
+            continue; // an address
+        }
         endian::write16le(Data.data() + E, 0);
         Changed = true;
       }
@@ -509,7 +525,7 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
     Diags.error("linker command failed with exit code " + llvm::Twine(RC));
     return false;
   }
-  if (T.isWindowsGNUEnvironment() && T.isArch64Bit() &&
+  if (T.isWindowsGNUEnvironment() &&
       !dropWrongRelocations(OutputFile)) {
     Diags.error("cannot write '" + llvm::Twine(OutputFile) + "'");
     return false;

@@ -531,14 +531,16 @@ end;
   the places that Windows must correct when it loads the program somewhere
   else than its preferred address (always, with ASLR), though it is an
   offset in the thread's own block: the program then uses other memory.
-  These entries are the 32-bit ones, which nothing in a 64-bit program can
-  need: they become the kind that Windows skips. }
+  In a 64-bit program these are the 32-bit entries, which nothing there can
+  need. In a 32-bit one all are; there it is those of a value that is inside
+  the block (.tls) as an offset, which as an address is far below the program.
+  They become the kind that Windows skips. }
 function dropWrongRelocations(const path: string): boolean;
 var
   data: PCharArray;
-  len, pe, opt, table, left, section, at, size, e: int64;
+  len, pe, opt, tables, left, sections, count, at, size, e, s, use, block: int64;
   i: longint;
-  changed: boolean;
+  is32, wrong, changed: boolean;
 
   function read16(p: int64): int64;
   begin
@@ -554,27 +556,45 @@ var
     read32 := read16(p) + read16(p + 2) * 65536;
   end;
 
+  { where the file has what is at address in memory (from the base), or 0 }
+  function fileOffset(address: int64): int64;
+  var
+    k, s: int64;
+  begin
+    for k := 0 to count - 1 do
+    begin
+      s := sections + 40 * k;
+      if (address >= read32(s + 12)) and
+         (address < read32(s + 12) + read32(s + 16)) then
+        exit(address - read32(s + 12) + read32(s + 20));
+    end;
+    fileOffset := 0;
+  end;
+
 begin
   dropWrongRelocations := true;
   if not sysReadFile(path, data, len) then
     exit; { (/dev/null, or a linker that wrote nothing) }
   pe := read32($3c);
   opt := pe + 24;
-  if (read16(0) <> $5a4d) or (read32(pe) <> $4550) or (read16(opt) <> $20b) or
-     (read32(opt + 108) < 6) then { PE32+, with a table of relocations }
-    exit;
-  table := read32(opt + 152);
-  left := read32(opt + 156);
-  section := opt + read16(pe + 20);
-  at := 0;
-  i := longint(read16(pe + 6));
-  while (i > 0) and (at = 0) do
+  is32 := read16(opt) = $10b; { PE32, or PE32+ }
+  if is32 then
+    tables := opt + 96
+  else
+    tables := opt + 112;
+  if (read16(0) <> $5a4d) or (read32(pe) <> $4550) or
+     (not is32 and (read16(opt) <> $20b)) or (read32(tables - 4) < 6) then
+    exit; { (no table of relocations) }
+  sections := opt + read16(pe + 20);
+  count := read16(pe + 6);
+  left := read32(tables + 44);
+  at := fileOffset(read32(tables + 40));
+  block := 0; { the size of .tls }
+  for i := 0 to longint(count) - 1 do
   begin
-    if (table >= read32(section + 12)) and
-       (table < read32(section + 12) + read32(section + 16)) then
-      at := table - read32(section + 12) + read32(section + 20);
-    i := i - 1;
-    section := section + 40;
+    s := sections + 40 * i;
+    if (read32(s) = $736c742e) and (read32(s + 4) = 0) then
+      block := read32(s + 8);
   end;
   if (at = 0) or (at + left > len) then
     exit;
@@ -589,9 +609,18 @@ begin
     begin
       if read16(e) div 4096 = 3 then { IMAGE_REL_BASED_HIGHLOW: _ABSOLUTE }
       begin
-        data^[e] := chr(0);
-        data^[e + 1] := chr(0);
-        changed := true;
+        wrong := not is32;
+        if is32 then
+        begin
+          use := fileOffset(read32(at) + read16(e) mod 4096);
+          wrong := (use <> 0) and (read32(use) < block);
+        end;
+        if wrong then
+        begin
+          data^[e] := chr(0);
+          data^[e + 1] := chr(0);
+          changed := true;
+        end;
       end;
       e := e + 2;
     end;
@@ -782,8 +811,7 @@ begin
     diagError(noLoc, 'linker command failed with exit code ' + intToStr(status));
     exit;
   end;
-  if isMinGWTriple(triple) and (copy(triple, 1, 4) <> 'i686') and
-     not dropWrongRelocations(path) then
+  if isMinGWTriple(triple) and not dropWrongRelocations(path) then
   begin
     diagError(noLoc, 'cannot write ''' + path + '''');
     exit;

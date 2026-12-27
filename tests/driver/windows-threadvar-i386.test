@@ -1,0 +1,16 @@
+; As windows-threadvar.test, for 32-bit Windows, where every relocation is a 32-bit
+; one: p3 removes those of an offset in .tls, and keeps those of an address.
+; REQUIRES: windows-runtime-i386
+; RUN: rm -rf %t.dir && mkdir -p %t.dir
+; RUN: cp %S/Inputs/old-binutils-cc.py %t.dir/cc32 && chmod +x %t.dir/cc32
+
+; The real linker, whichever version it is.
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 %S/../run/threadvar-simple.pas -o %t.dir/a.exe
+; RUN: python3 %S/Inputs/tls-relocations.py %t.dir/a.exe | FileCheck %s
+
+; One that does it.
+; RUN: env P3_CROSS_CC=%t.dir/cc32 %p3 --mode=objfpc --target=i686-w64-mingw32 %S/../run/threadvar-simple.pas -o %t.dir/b.exe
+; RUN: python3 %S/Inputs/tls-relocations.py %t.dir/b.exe | FileCheck %s
+; CHECK: addresses: some
+; CHECK-NEXT: offsets in .tls: 0
+; CHECK-NEXT: other: 0
