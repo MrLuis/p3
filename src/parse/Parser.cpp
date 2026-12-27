@@ -5993,31 +5993,14 @@ Stmt *Parser::parseCaseStmt() {
 }
 
 // caseLabel = constant [ ".." constant ] .
+// In tp and objfpc a constant is any constant expression, Ord('x') + 1; the
+// labels of a case on a union (objfpc) are patterns, Circle(r, _): a variant's
+// name called with the names its fields are bound to.
 CaseLabel *Parser::parseCaseLabel(bool AllowRange) {
-  // Circle(r, _): a pattern of a union's variant (objfpc), the variant's
-  // name called with the names its fields are bound to.
-  if (AllowRange && LangOpts.ObjKeywords && Tok.is(tok::identifier) &&
-      peekToken().is(tok::l_paren)) {
-    Identifier Name = makeIdentifier(Tok);
-    consumeToken();
-    consumeToken();
-    llvm::SmallVector<Expr *, 4> Binds;
-    do {
-      if (Tok.isNot(tok::identifier)) {
-        Diags.error(Tok.getLocation(),
-                    "expected a name for the field of the pattern, or '_'");
-        return nullptr;
-      }
-      Binds.push_back(Ctx.create<NameRefExpr>(makeIdentifier(Tok)));
-      consumeToken();
-    } while (tryConsume(tok::comma));
-    if (!expect(tok::r_paren, "after the names of the pattern"))
-      return nullptr;
-    auto *Pattern = Ctx.create<CallExpr>(SourceRange(Name.Loc, PrevTokEnd),
-                                         Name, Ctx.copyArray<Expr *>(Binds));
-    return Ctx.create<CaseLabel>(Pattern, nullptr);
-  }
-  Expr *Lo = parseConstant();
+  auto Constant = [&] {
+    return LangOpts.Mode == LangMode::ISO ? parseConstant() : parseExpression();
+  };
+  Expr *Lo = Constant();
   if (!Lo)
     return nullptr;
   Expr *Hi = nullptr;
@@ -6031,7 +6014,7 @@ CaseLabel *Parser::parseCaseLabel(bool AllowRange) {
                   "--mode=tp",
                   {Tok.getRange()});
     consumeToken();
-    Hi = parseConstant();
+    Hi = Constant();
     if (!Hi)
       return nullptr;
   }

@@ -7394,14 +7394,15 @@ begin
           for k := 0 to pn^.args.count - 1 do
           begin
             bn := PNode(listGet(pn^.args, k));
-            if not reported and not nameEquals(bn^.ref.spelling, '_') then
-            begin
-              ms('a pattern that binds names cannot be one of several in an ' +
-                 'arm');
-              errR(pn^.b, caseLabelRange(PCaseLabel(listGet(arm^.labels, j))));
-              reported := true;
-              ok := false;
-            end;
+            if (bn^.kind = nkNameRef) and not reported then
+              if not nameEquals(bn^.ref.spelling, '_') then
+              begin
+                ms('a pattern that binds names cannot be one of several in an ' +
+                   'arm');
+                errR(pn^.b, caseLabelRange(PCaseLabel(listGet(arm^.labels, j))));
+                reported := true;
+                ok := false;
+              end;
           end;
       end;
     for j := 0 to arm^.labels.count - 1 do
@@ -7414,6 +7415,20 @@ begin
       begin
         id := l^.lo^.callee;
         binds := l^.lo^.args;
+        bn := nil;
+        for k := 0 to binds.count - 1 do
+          if (bn = nil) and (PNode(listGet(binds, k))^.kind <> nkNameRef) then
+            bn := PNode(listGet(binds, k));
+        if (bn <> nil) or (binds.count = 0) then
+        begin
+          ms('expected a name for the field of the pattern, or ''_''');
+          if bn <> nil then
+            errR(bn^.b, nodeRange(bn))
+          else
+            errR(id.loc, caseLabelRange(l));
+          ok := false;
+          continue;
+        end;
       end
       else
       begin

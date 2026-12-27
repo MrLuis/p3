@@ -1,0 +1,21 @@
+; A case label is a constant expression (tp, objfpc); in a case on a union it is
+; a pattern, whose parentheses have names only. Not in ISO Pascal.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/case-labels/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:15:5: error: case label must be a constant
+; CHECK: errors.pas:16:5: error: case label must be a constant
+; CHECK: errors.pas:17:5: error: duplicate case label value 120
+; CHECK: errors.pas:14:5: note: previous case label is here
+; CHECK: errors.pas:18:5: error: case label of type 'char' does not match selector type 'integer'
+; CHECK: errors.pas:19:5: error: case label must be a constant
+; CHECK: errors.pas:20:5: error: case label range is empty
+; CHECK: errors.pas:23:5: error: case label of type 'integer' does not match selector type 'char'
+; CHECK: errors.pas:25:5: error: duplicate case label value 'B'
+; CHECK: errors.pas:24:5: note: previous case label is here
+; CHECK: errors.pas:28:12: error: expected a name for the field of the pattern, or '_'
+; CHECK: errors.pas:29:5: error: expected a name for the field of the pattern, or '_'
+; CHECK: errors.pas:30:9: error: expected a name for the field of the pattern, or '_'
+; CHECK: errors.pas:31:5: error: expected the name of a variant of 'TShape'
+; CHECK-NOT: error:
+; RUN: not %p3 --mode=iso -c %S/Inputs/case-labels/iso.pas -o %t.o 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: iso.pas:6:6: error: expected ':' after case label
+; RUN: %p3 --mode=tp -c %S/Inputs/case-labels/iso.pas -o %t.o

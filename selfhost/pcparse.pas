@@ -8270,46 +8270,20 @@ function parseConstant: PNode; forward;
 { caseLabel = constant [ ".." constant ] . }
 function parseCaseLabel(allowRange: boolean): PCaseLabel;
 var
-  lo, hi, pattern: PNode;
+  lo, hi: PNode;
   l: PCaseLabel;
-  pname: TIdent;
-  binds: TPtrList;
+
+  function parseLabelConstant: PNode;
+  begin
+    if mode = lmISO then
+      parseLabelConstant := parseConstant
+    else
+      parseLabelConstant := parseExpression;
+  end;
+
 begin
   parseCaseLabel := nil;
-  { Circle(r, _): a pattern of a union's variant (objfpc), the variant's
-    name called with the names its fields are bound to }
-  if allowRange and (mode = lmObjFPC) and (tok.kind = tkIdentifier) and
-     (peekKind = tkLParen) then
-  begin
-    pname := makeIdentifier(tok);
-    consumeToken;
-    consumeToken;
-    listInit(binds);
-    repeat
-      if tok.kind <> tkIdentifier then
-      begin
-        diagError(tok.loc, 'expected a name for the field of the pattern, ' +
-                  'or ''_''');
-        exit;
-      end;
-      lo := newNode(nkNameRef, tok.loc, tokenEnd(tok));
-      lo^.ref := makeIdentifier(tok);
-      lo^.refDecl := nil;
-      lo^.refWith := nil;
-      listAdd(binds, lo);
-      consumeToken;
-    until not tryConsume(tkComma);
-    if not expect(tkRParen, 'after the names of the pattern') then
-      exit;
-    pattern := newNode(nkCall, pname.loc, prevTokEnd);
-    pattern^.callee := pname;
-    pattern^.args := binds;
-    l := PCaseLabel(arenaAlloc(sizeof(TCaseLabel)));
-    l^.lo := pattern;
-    l^.hi := nil;
-    exit(l);
-  end;
-  lo := parseConstant;
+  lo := parseLabelConstant;
   if lo = nil then
     exit;
   hi := nil;
@@ -8322,7 +8296,7 @@ begin
       diagErrorR(tok.loc, 'case label ranges are a Turbo/Free Pascal ' +
                  'extension; use --mode=tp', tokenRange(tok));
     consumeToken;
-    hi := parseConstant;
+    hi := parseLabelConstant;
     if hi = nil then
       exit;
   end;
