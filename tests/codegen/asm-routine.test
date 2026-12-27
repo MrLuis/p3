@@ -10,16 +10,24 @@
 ; RUN: FileCheck --check-prefixes=IR,WIN %s < %t.win.ll
 ; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/asm-routine.pas -o %t.s
 ; RUN: FileCheck --check-prefix=ASM %s < %t.s
+; The parameters that are smaller than 32 bits are passed as 32 (LLVM extends
+; none for Win64).
+; RUN: %p3 --mode=objfpc --target=x86_64-pc-windows-msvc -O2 -S %S/Inputs/asm-routine-small.pas -o %t.small.s
+; RUN: FileCheck --check-prefix=SMALL %s < %t.small.s
+; SMALL-DAG: movl $-3, %ecx
+; SMALL-DAG: movl $65535, %edx
+; SMALL-DAG: movl $1, %r8d
+; SMALL: callq asm.pas.small
 ; IR: @pas.arr = internal global [4 x i32] zeroinitializer, align 16
 ; IR: @pas.one = internal global i32 0{{$}}
-; IR: call i32 @asm.pas.sum(i32 %{{[0-9]+}}, i8 signext %{{[0-9]+}}, i8 zeroext %{{[0-9]+}}, double %{{[0-9]+}}, ptr %{{.*}})
+; IR: call i32 @asm.pas.sum(i32 %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 %{{[0-9]+}}, double %{{[0-9]+}}, ptr %{{.*}})
 ; SYSV: call win64cc i64 @asm.pas.ms(i64
 ; WIN: call win64cc i64 @asm.pas.ms(i64
 ; IR: call void @asm.pas.calls()
 ; SYSV: call void asm sideeffect alignstack "call ${0:c}", "i,~{rax},~{rcx},{{.*}},~{k7},~{memory},{{.*}}"(ptr @pas.pas)
 ; WIN: call void asm sideeffect alignstack "call ${0:c}", "i,~{rax},~{rcx},{{.*}},~{k7},~{memory},{{.*}}"(ptr @abi.pas.pas)
 ; IR: ; Function Attrs: naked noinline nounwind uwtable
-; IR-NEXT: define internal i32 @asm.pas.sum(i32 %a, i8 signext %a1, i8 zeroext %a2, double %a3, ptr %a4) #[[NAKED:[0-9]+]] {
+; IR-NEXT: define internal i32 @asm.pas.sum(i32 %a, i32 %a1, i32 %a2, double %a3, ptr %a4) #[[NAKED:[0-9]+]] {
 ; IR-NEXT: entry:
 ; IR-NEXT: call void asm sideeffect inteldialect "push rbp\0A\09mov rbp, rsp\0A\09sub rsp, 16\0A\09mov qword ptr [rbp - 8], 1\0A\09add dword ptr [rip + ${0:c}], 2\0A\09movups xmm1, xmmword ptr [rip + ${1:c}]\0A\09mov [rbp - 12], eax\0A\09mov eax, dword ptr [rbp - 12]\0A\09mov rsp, rbp\0A\09pop rbp\0A\09ret", "i,i,~{memory},~{dirflag},~{fpsr},~{flags}"(ptr @pas.one, ptr @pas.arr)
 ; IR-NEXT: unreachable

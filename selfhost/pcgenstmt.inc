@@ -1804,7 +1804,7 @@ end;
 procedure emitAsmRoutine(s: PNode);
 var
   a: PAsmBlock;
-  args, params, symbols, attrs: TPtrList; { of PTVBox, PIRType, PTVBox and PName }
+  args, params, symbols: TPtrList; { of PTVBox, PIRType and PTVBox }
   i: longint;
   arg: PNode;
   t, retTy: PIRType;
@@ -1813,15 +1813,16 @@ var
   buf: TBuf;
   block: PIRAsm;
 
-  { (a part of a register: C's callers fill 32 bits of it) }
-  function extendOf(typ: PType; t: PIRType): string;
+  { A part of a register: the text may use 32 bits of it. (LLVM does not
+    extend one that is marked signext or zeroext for Win64.) }
+  function widen(typ: PType; const v: TV; t: PIRType): TV;
   begin
     if (t <> irI1) and (t <> irI8) and (t <> irI16) then
-      extendOf := ''
+      widen := v
     else if isSignedIntegerLike(typ) then
-      extendOf := 'signext'
+      widen := irCast('sext', v, irI32, '')
     else
-      extendOf := 'zeroext';
+      widen := irCast('zext', v, irI32, '');
   end;
 
 begin
@@ -1829,7 +1830,6 @@ begin
   listInit(args);
   listInit(params);
   listInit(symbols);
-  listInit(attrs);
   retTy := irVoidT;
   resultAt := nil;
   for i := 0 to s^.args.count - 1 do
@@ -1840,7 +1840,6 @@ begin
         begin
           listAdd(args, irBox(emitAddress(arg)));
           listAdd(params, irPtrT);
-          listAdd(attrs, intern(''));
         end;
       aoResult:
         begin
@@ -1851,9 +1850,9 @@ begin
         listAdd(symbols, asmSymbol(arg));
     else
       t := memType(arg^.typ);
-      listAdd(args, irBox(irLoad(t, emitAddress(arg), '')));
-      listAdd(params, t);
-      listAdd(attrs, intern(extendOf(arg^.typ, t)));
+      res := widen(arg^.typ, irLoad(t, emitAddress(arg), ''), t);
+      listAdd(args, irBox(res));
+      listAdd(params, res.t);
     end;
   end;
   block := irAsmFunction(retTy, params, a^.template, a^.clobbers, symbols, a^.intel,
@@ -1861,13 +1860,7 @@ begin
   block^.source := s;
   bufInit(buf);
   for i := 0 to args.count - 1 do
-  begin
-    irSetArgAttrs(block^.fn, i, nameStr(PName(listGet(attrs, i))));
-    if PName(listGet(attrs, i))^.len = 0 then
-      irArgsAdd(buf, PTVBox(listGet(args, i))^)
-    else
-      irArgsAddAttr(buf, PTVBox(listGet(args, i))^, nameStr(PName(listGet(attrs, i))));
-  end;
+    irArgsAdd(buf, PTVBox(listGet(args, i))^);
   res := irCall(block^.fn, buf, '');
   bufFree(buf);
   if resultAt <> nil then

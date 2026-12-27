@@ -2218,15 +2218,16 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
   AsmUse Use{};
   llvm::SmallVector<llvm::Value *, 8> Args, Symbols;
   llvm::SmallVector<llvm::Type *, 8> Params;
-  llvm::SmallVector<llvm::Attribute::AttrKind, 8> Extend;
   llvm::Value *Result = nullptr;
   llvm::Type *RetTy = B.getVoidTy();
-  // (a part of a register: C's callers fill 32 bits of it)
-  auto ExtendOf = [&](Type *T, llvm::Type *Ty) {
+  // A part of a register: the text may use 32 bits of it. (LLVM does not
+  // extend one that is marked signext or zeroext for Win64.)
+  auto Widen = [&](Type *T, llvm::Value *V) -> llvm::Value * {
+    llvm::Type *Ty = V->getType();
     if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() >= 32)
-      return llvm::Attribute::None;
+      return V;
     auto *I = llvm::dyn_cast<IntegerType>(T->getBase());
-    return I && I->isSigned() ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+    return B.CreateIntCast(V, B.getInt32Ty(), I && I->isSigned());
   };
   std::string Constraints;
   for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
@@ -2234,7 +2235,6 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
     switch (Kind) {
     case AsmBlock::Address:
       Args.push_back(emitAddress(Arg));
-      Extend.push_back(llvm::Attribute::None);
       break;
     case AsmBlock::Result:
       RetTy = memType(T);
@@ -2247,8 +2247,7 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
       Constraints += "i,";
       continue;
     default:
-      Args.push_back(B.CreateLoad(memType(T), emitAddress(Arg)));
-      Extend.push_back(ExtendOf(T, memType(T)));
+      Args.push_back(Widen(T, B.CreateLoad(memType(T), emitAddress(Arg))));
     }
     Params.push_back(Args.back()->getType());
   }
@@ -2263,11 +2262,6 @@ void CodeGenModule::emitAsmRoutine(ProcCallStmt *S){
   F->addFnAttr(llvm::Attribute::Naked);
   F->addFnAttr(llvm::Attribute::NoInline);
   llvm::CallInst *Call = B.CreateCall(F, Args);
-  for (unsigned I = 0; I < Args.size(); ++I)
-    if (Extend[I] != llvm::Attribute::None) {
-      F->addParamAttr(I, Extend[I]);
-      Call->addParamAttr(I, Extend[I]);
-    }
   if (A.ABI != AsmBlock::PlatformABI) {
     F->setCallingConv(asmConvention(A.ABI));
     Call->setCallingConv(asmConvention(A.ABI));
