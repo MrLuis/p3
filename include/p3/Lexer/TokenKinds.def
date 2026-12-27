@@ -44,6 +44,11 @@ TOK(directive)        // {$R+}  -- reserved, emitted from M11
 TOK(template_head)
 TOK(template_middle)
 TOK(template_tail)
+// The text of an `asm` block (tp, objfpc), from after `asm` to its `end`: a
+// word (movl, %eax, .Lloop, 4), a string or one other character; and the end
+// of a line, which ends an instruction.
+TOK(asm_text)
+TOK(asm_newline)
 
 //===--- Operators and punctuation (PLAN §4.4) ----------------------------===//
 PUNCT(plus,          "+")

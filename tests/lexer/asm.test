@@ -1,0 +1,39 @@
+; An asm block's text (tp, objfpc) up to its end: words (a register with its
+; percent sign), strings, single characters and line ends; Pascal's comments are
+; skipped. After the end the text is Pascal again. In ISO Pascal asm is a name.
+; RUN: %p3 --mode=objfpc --emit-tokens %S/Inputs/asm.pas | FileCheck %s
+; RUN: %p3 --mode=tp --emit-tokens %S/Inputs/asm.pas | FileCheck %s
+; RUN: %p3 --mode=objfpc --check %S/Inputs/asmmode.pas 2>&1 | FileCheck --check-prefix=MODE %s
+; RUN: not %p3 --mode=iso --emit-tokens %S/Inputs/asm.pas 2>&1 | FileCheck --check-prefix=ISO %s
+; CHECK: 2:3 kw_asm 'asm'
+; CHECK-NEXT: 2:17 asm_newline '
+; CHECK-NEXT: '
+; CHECK-NEXT: 3:5 asm_text 'movl'
+; CHECK-NEXT: 3:10 asm_text '$'
+; CHECK-NEXT: 3:11 asm_text ''a''
+; CHECK-NEXT: 3:14 asm_text ','
+; CHECK-NEXT: 3:16 asm_text '%EAX'
+; CHECK-NEXT: 3:34 asm_text ';'
+; CHECK-NEXT: 3:36 asm_text 'jmp'
+; CHECK-NEXT: 3:40 asm_text '.Lx'
+; CHECK-NEXT: 3:43 asm_newline '
+; CHECK-NEXT: '
+; CHECK-NEXT: 4:1 asm_text '.Lx'
+; CHECK-NEXT: 4:4 asm_text ':'
+; CHECK-NEXT: 4:6 asm_text '.ascii'
+; CHECK-NEXT: 4:13 asm_text '"it's; %d"'
+; CHECK-NEXT: 4:23 asm_newline '
+; CHECK-NEXT: '
+; CHECK-NEXT: 5:3 kw_end 'END'
+; CHECK-NEXT: 5:7 l_square '['
+; CHECK-NEXT: 5:8 string_literal ''eax'' value="eax"
+; CHECK-NEXT: 5:13 r_square ']'
+; CHECK-NEXT: 5:14 semi ';'
+; CHECK-NEXT: 6:3 kw_asm 'asm'
+; CHECK-NEXT: 6:11 kw_end 'end'
+; CHECK-NEXT: 7:1 kw_end 'end'
+; ISO: 2:3 identifier 'asm' name=asm
+; ISO: 3:5 identifier 'movl'
+; MODE-NOT: warning:
+; MODE: asmmode.pas:5:1: warning: compiler directive '$asmmode intel' is not supported; ignored
+; MODE-NOT: warning:

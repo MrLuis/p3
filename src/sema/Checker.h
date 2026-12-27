@@ -37,6 +37,8 @@ inline bool isFutureBuiltin(llvm::StringRef Name) {
   return false;
 }
 
+struct AsmText; // (SemaAsm.cpp)
+
 /// A folded constant.
 struct Constant {
   Type *Ty;
@@ -2060,6 +2062,12 @@ public:
   void noteOwnerWriteStmt(Stmt *S, const void *Seq);
   void checkStaleSpanUse(VarDecl *V, const Identifier &Id);
   void visitProcCallStmtBody(ProcCallStmt *S);
+  // asm blocks (SemaAsm.cpp)
+  std::string asmName(const AsmPiece &P, bool WantConst, bool Memory,
+                      bool Written, llvm::StringRef Mnemonic, AsmText &A);
+  void asmInstruction(llvm::ArrayRef<AsmPiece> Ps, AsmText &A);
+  std::string asmRegisters(const AsmBlock &B, AsmText &A, std::string &Listed);
+  void checkAsm(ProcCallStmt *S);
   void visitAssignStmtBody(AssignStmt *S);
 
   /// on [E:] TFoo do Body: E is a variable of type TFoo visible in Body.

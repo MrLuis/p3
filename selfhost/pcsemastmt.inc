@@ -4671,6 +4671,11 @@ var
   w: PWithContext;
   inferred: boolean;
 begin
+  if s^.asmBlock <> nil then
+  begin
+    checkAsm(s);
+    exit;
+  end;
   w := nil;
   if s^.typeArgs.count = 0 then
     d := scopeLookup(cur, s^.callee.name, w)

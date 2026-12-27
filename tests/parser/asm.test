@@ -1,0 +1,28 @@
+; asm text end [registers]: the lines of the text and, checked, the variables
+; they name.
+; REQUIRES: llvm-target-x86
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --emit-ast %S/Inputs/asm.pas | FileCheck --strict-whitespace --check-prefix=AST %s
+; RUN: %p3 --mode=objfpc --emit-parse-tree %S/Inputs/asm.pas | FileCheck --strict-whitespace --check-prefix=TREE %s
+; RUN: not %p3 --mode=objfpc --emit-parse-tree %S/Inputs/asm-errors.pas 2>&1 | FileCheck --check-prefix=ERR %s
+; RUN: not %p3 --mode=objfpc --emit-parse-tree %S/Inputs/asm-no-end.pas 2>&1 | FileCheck --check-prefix=NOEND %s
+; AST:   CompoundStmt <3:1>
+; AST-NEXT:     AsmStmt ['EAX', 'rbx'] <4:3>
+; AST-NEXT:       AsmLine 'movl X , %eax ; incl %eax' <5:5>
+; AST-NEXT:       AsmLine 'movl %eax , X' <7:5>
+; AST-NEXT:       NameRefExpr 'x' variable : integer <5:10>
+; AST-NEXT:     AsmStmt <9:3>
+; AST-NEXT:       AsmLine 'nop' <9:7>
+; AST-NEXT:     AsmStmt [] <10:3>
+; TREE:   CompoundStmt <3:1>
+; TREE-NEXT:     AsmStmt ['EAX', 'rbx'] <4:3>
+; TREE-NEXT:       AsmLine 'movl X , %eax ; incl %eax' <5:5>
+; TREE-NEXT:       AsmLine 'movl %eax , X' <7:5>
+; TREE-NEXT:     AsmStmt <9:3>
+; TREE-NEXT:       AsmLine 'nop' <9:7>
+; TREE-NEXT:     AsmStmt [] <10:3>
+; ERR: asm-errors.pas:3:16: error: expected the name of a register, such as 'EAX', or ']'
+; ERR: asm-errors.pas:4:23: error: expected the name of a register, such as 'EAX', or ']'
+; ERR: asm-errors.pas:5:22: error: expected the name of a register, such as 'EAX', or ']'
+; ERR: asm-errors.pas:7:12: error: unterminated string in an asm block
+; ERR-NOT: error:
+; NOEND: asm-no-end.pas:5:1: error: expected 'end' to close the asm block

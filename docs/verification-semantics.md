@@ -76,6 +76,8 @@ rule it relies on is written here and shown by a test in `tests/run/`
 - It encodes `div` and `mod` with its own definitions (A1–A3).
 - It does not rely on an order (O1, O2) where an operand can change what
   another reads: an expression with a call that can write is `unknown`.
+- It says nothing of what an `asm` block does: a routine with one is `unknown`,
+  and a caller knows only its contract, which is then assumed, not proved.
 - A routine with `var` parameters that could be aliased (O6) is verified
   assuming they are different, and the report says so.
 - The checks inside `p` of a `forall` that runs (M3) must hold for every `i` of

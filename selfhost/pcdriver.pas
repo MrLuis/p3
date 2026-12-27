@@ -12,7 +12,7 @@ unit pcdriver;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pcllvm;
+uses pcsys, pcutil, pcdiag, pcast, pcir, pcllvm;
 
 type
   TOutputKind = (okLLVM, okAsm, okObj, okExe);
@@ -781,6 +781,67 @@ begin
   objectIRPath := r + '.ll';
 end;
 
+{ Has LLVM's assembler read each asm block of the module on its own, for
+  tm's target, and reports its errors at the instructions' places in the
+  source. (In the program itself LLVM ends the compilation at the first one,
+  without a place.) False if there was one. }
+function checkAsmBlocks(tm: pointer): boolean;
+var
+  i, j, k, no: longint;
+  a: PIRAsm;
+  s: PNode;
+  text: TBuf;
+  errors, seen: TPtrList; { of PName }
+  e, digits: string;
+  loc: TLoc;
+  key: PName;
+  dup: boolean;
+begin
+  checkAsmBlocks := true;
+  listInit(seen);
+  for i := 0 to irAsmBlocks.count - 1 do
+  begin
+    a := PIRAsm(listGet(irAsmBlocks, i));
+    s := PNode(a^.source);
+    bufInit(text);
+    irAsmModule(a, text);
+    llvmCheckAsm(text, tm, errors);
+    bufFree(text);
+    { <inline asm>:LINE:COLUMN: MESSAGE, then the line and a caret }
+    for j := 0 to errors.count - 1 do
+    begin
+      checkAsmBlocks := false;
+      e := nameStr(PName(listGet(errors, j)));
+      k := pos(#10, e);
+      if k > 0 then
+        e := copy(e, 1, k - 1);
+      loc := s^.b;
+      if copy(e, 1, 13) = '<inline asm>:' then
+      begin
+        e := copy(e, 14, length(e));
+        digits := copy(e, 1, pos(':', e) - 1);
+        no := 0;
+        for k := 1 to length(digits) do
+          if (digits[k] >= '0') and (digits[k] <= '9') and (no < 1000000) then
+            no := no * 10 + ord(digits[k]) - ord('0');
+        if (no >= 1) and (no <= s^.asmBlock^.lines.count) then
+          loc := PAsmPiece(listGet(s^.asmBlock^.lines, no - 1))^.loc;
+        e := copy(e, pos(': ', e) + 2, length(e));
+      end;
+      key := intern(intToStr(loc) + ':' + e); { (a generic's copies) }
+      dup := false;
+      for k := 0 to seen.count - 1 do
+        if listGet(seen, k) = pointer(key) then
+          dup := true;
+      if dup then
+        continue;
+      listAdd(seen, key);
+      diagError(loc, 'in the asm block: ' + e);
+    end;
+  end;
+  listFree(seen);
+end;
+
 function emitOutput(const ir: TBuf; const name: string; kind: TOutputKind; opt: longint;
                     sizeLevel: longint;
                     const triple, cpu: string; features: PName;
@@ -798,7 +859,7 @@ var
 begin
   emitOutput := false;
   { at -O0 the IR is printed as generated, like the C++ p3 does }
-  if (kind = okLLVM) and (opt = 0) then
+  if (kind = okLLVM) and (opt = 0) and (irAsmBlocks.count = 0) then
     exit(writeText(ir, path));
   { linking for another target needs the runtime built for it }
   if (kind = okExe) and not isHostTriple(triple) and
@@ -819,6 +880,10 @@ begin
     diagError(noLoc, 'could not create target machine for ''' + triple + '''');
     exit;
   end;
+  if not checkAsmBlocks(tm) then
+    exit;
+  if (kind = okLLVM) and (opt = 0) then
+    exit(writeText(ir, path));
   bufInit(err);
   { the units' IR, for cross-unit inlining at -O1+ (item 17) }
   listInit(unitIRs);

@@ -798,6 +798,41 @@ public:
       visitStmt(Child);
   }
   void visitProcCallStmt(ProcCallStmt *S) {
+    if (AsmBlock *A = S->getAsm()) {
+      line("AsmStmt");
+      if (A->HasRegisters) {
+        OS << " [";
+        for (const AsmPiece &R : A->Registers)
+          OS << (&R == A->Registers.begin() ? "'" : ", '") << R.Text << '\'';
+        OS << ']';
+      }
+      loc(S->getBeginLoc());
+      IndentScope I(Indent);
+      std::string Text;
+      SourceLocation At;
+      auto Flush = [&] {
+        if (!Text.empty()) {
+          line("AsmLine '") << Text << '\'';
+          loc(At);
+        }
+        Text.clear();
+      };
+      for (const AsmPiece &P : A->Pieces) {
+        if (P.Text.empty()) {
+          Flush();
+          continue;
+        }
+        if (Text.empty())
+          At = P.Loc;
+        else
+          Text += ' ';
+        Text += P.Text;
+      }
+      Flush();
+      for (Expr *Arg : S->getArgs())
+        visitExpr(Arg);
+      return;
+    }
     line("ProcCallStmt '") << S->getCallee().Name << '\'';
     if (ParseTree && S->hasParens())
       OS << " ()";

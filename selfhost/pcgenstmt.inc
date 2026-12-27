@@ -1757,6 +1757,44 @@ begin
   irSetInsertPoint(doneB);
 end;
 
+{ asm ... end: LLVM inline assembly, whose operands are places in memory. }
+procedure emitAsm(s: PNode);
+var
+  ptrs, types: TPtrList; { of PTVBox and of PIRType }
+  i: longint;
+  arg: PNode;
+  p, temp: TV;
+  t: PIRType;
+  box: PTVBox;
+  kind: TAsmOperand;
+begin
+  listInit(ptrs);
+  listInit(types);
+  for i := 0 to s^.args.count - 1 do
+  begin
+    arg := PNode(listGet(s^.args, i));
+    kind := PAsmOperand(listGet(s^.asmBlock^.operands, i))^;
+    p := emitAddress(arg);
+    if kind = aoAddress then
+      t := irPtrT
+    else
+      t := memType(arg^.typ);
+    if kind <> aoVariable then { its address, or a copy of its value }
+    begin
+      temp := irCreateTemp(t, 'asm');
+      if kind = aoCopy then
+        p := irLoad(t, p, '');
+      irStore(p, temp);
+      p := temp;
+    end;
+    box := PTVBox(arenaAlloc(sizeof(TV)));
+    box^ := p;
+    listAdd(ptrs, box);
+    listAdd(types, t);
+  end;
+  irAsm(s^.asmBlock^.template, s^.asmBlock^.clobbers, ptrs, types)^.source := s;
+end;
+
 procedure visitProcCall(s: PNode);
 var
   d: PDecl;
@@ -1772,6 +1810,11 @@ var
   gr: PDynGrowRule;
   i: longint;
 begin
+  if s^.asmBlock <> nil then
+  begin
+    emitAsm(s);
+    exit;
+  end;
   if s^.callValue <> nil then { a procedural field or property }
   begin
     ignored := emitCallThrough(visitExpr(s^.callValue), s^.callValue^.typ, s^.args, s^.b);

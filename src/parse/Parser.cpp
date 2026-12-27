@@ -763,7 +763,7 @@ void Parser::unsupported(llvm::StringRef What) {
 bool Parser::startsStatement() const {
   return Tok.isOneOf(tok::identifier, tok::kw_begin, tok::kw_if,
                      tok::kw_while, tok::kw_repeat, tok::kw_for, tok::kw_case,
-                     tok::kw_with, tok::kw_goto, tok::integer_literal,
+                     tok::kw_with, tok::kw_goto, tok::kw_asm, tok::integer_literal,
                      tok::kw_inherited, tok::kw_try, tok::kw_raise);
 }
 
@@ -5050,7 +5050,8 @@ bool Parser::startsCheckedBlock() {
                              tok::kw_while, tok::kw_repeat, tok::kw_for,
                              tok::kw_case, tok::kw_with, tok::kw_try,
                              tok::kw_raise, tok::kw_var, tok::kw_const,
-                             tok::kw_goto, tok::kw_inherited, tok::kw_end);
+                             tok::kw_goto, tok::kw_asm, tok::kw_inherited,
+                             tok::kw_end);
 }
 
 /// The switches of a checked (or unchecked) block or expression from L on;
@@ -5125,7 +5126,8 @@ bool Parser::startsUnsafeBlock() {
                              tok::kw_while, tok::kw_repeat, tok::kw_for,
                              tok::kw_case, tok::kw_with, tok::kw_try,
                              tok::kw_raise, tok::kw_var, tok::kw_const,
-                             tok::kw_goto, tok::kw_inherited, tok::kw_end);
+                             tok::kw_goto, tok::kw_asm, tok::kw_inherited,
+                             tok::kw_end);
 }
 
 void Parser::setUnsafeSwitches(SourceLocation L,
@@ -5306,6 +5308,9 @@ Stmt *Parser::parseStatementImpl() {
   case tok::kw_finalization:
   case tok::eof:
     return Ctx.create<EmptyStmt>(Tok.getLocation());
+
+  case tok::kw_asm:
+    return parseAsmStmt();
 
   case tok::kw_goto: {
     if (LangOpts.ObjKeywords)
@@ -5688,6 +5693,50 @@ Stmt *Parser::parseWhileStmt() {
 }
 
 // repeat = "repeat" stmtSeq "until" expression .
+// asm text end [registers]: the registers are strings.
+Stmt *Parser::parseAsmStmt() {
+  Identifier Name = makeIdentifier(Tok);
+  Name.Name = "asm";
+  Name.Spelling = Tok.getRawText();
+  SourceLocation AsmLoc = consumeToken();
+  auto *A = Ctx.create<AsmBlock>();
+  llvm::SmallVector<AsmPiece, 32> Pieces, Registers;
+  while (Tok.isOneOf(tok::asm_text, tok::asm_newline)) {
+    Pieces.push_back({Tok.is(tok::asm_text) ? Tok.getStringValue()
+                                            : llvm::StringRef(),
+                      Tok.getLocation()});
+    consumeToken();
+  }
+  if (Tok.isNot(tok::kw_end)) {
+    Diags.error(Tok.getLocation(), "expected 'end' to close the asm block");
+    return Ctx.create<EmptyStmt>(AsmLoc);
+  }
+  consumeToken();
+  if (Tok.is(tok::l_square)) {
+    A->HasRegisters = true;
+    consumeToken();
+    while (Tok.is(tok::string_literal)) {
+      Registers.push_back({Tok.getStringValue(), Tok.getLocation()});
+      consumeToken();
+      if (!tryConsume(tok::comma))
+        break;
+    }
+    if (Tok.isNot(tok::r_square) || LastKind == tok::comma) {
+      Diags.error(Tok.getLocation(),
+                  "expected the name of a register, such as 'EAX', or ']'");
+      skipUntil({tok::semi, tok::kw_end});
+      return Ctx.create<EmptyStmt>(AsmLoc);
+    }
+    consumeToken();
+  }
+  A->Pieces = Ctx.copyArray<AsmPiece>(Pieces);
+  A->Registers = Ctx.copyArray<AsmPiece>(Registers);
+  auto *S = Ctx.create<ProcCallStmt>(SourceRange(AsmLoc, PrevTokEnd), Name,
+                                     llvm::ArrayRef<Expr *>(), false);
+  S->setAsm(A);
+  return S;
+}
+
 Stmt *Parser::parseRepeatStmt() {
   SourceLocation RepeatLoc = consumeToken();
   llvm::SmallVector<Stmt *, 8> Body;

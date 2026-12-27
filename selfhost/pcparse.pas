@@ -395,7 +395,7 @@ function startsStatement: boolean;
 begin
   startsStatement := tok.kind in [tkIdentifier, tkKwBegin, tkKwIf, tkKwWhile,
                                   tkKwRepeat, tkKwFor, tkKwCase, tkKwWith,
-                                  tkKwGoto, tkIntegerLiteral, tkKwInherited,
+                                  tkKwGoto, tkKwAsm, tkIntegerLiteral, tkKwInherited,
                                   tkKwTry, tkKwRaise];
 end;
 
@@ -6467,6 +6467,7 @@ function parseTemplateArgs(var args: TPtrList): boolean; forward;
 function parseIfStmt: PNode; forward;
 function parseWhileStmt: PNode; forward;
 function parseRepeatStmt: PNode; forward;
+function parseAsmStmt: PNode; forward;
 function parseForStmt: PNode; forward;
 function parseCaseStmt: PNode; forward;
 function parseWithStmt: PNode; forward;
@@ -7039,7 +7040,7 @@ begin
   startsCheckedBlock := peekKind in [tkIdentifier, tkKwBegin, tkKwIf, tkKwWhile,
                                      tkKwRepeat, tkKwFor, tkKwCase, tkKwWith,
                                      tkKwTry, tkKwRaise, tkKwVar, tkKwConst,
-                                     tkKwGoto, tkKwInherited, tkKwEnd];
+                                     tkKwGoto, tkKwAsm, tkKwInherited, tkKwEnd];
 end;
 
 { checked(expression) / unchecked(expression) (objfpc): the expression's
@@ -7139,7 +7140,7 @@ begin
   startsUnsafeBlock := peekKind in [tkIdentifier, tkKwBegin, tkKwIf, tkKwWhile,
                                     tkKwRepeat, tkKwFor, tkKwCase, tkKwWith,
                                     tkKwTry, tkKwRaise, tkKwVar, tkKwConst,
-                                    tkKwGoto, tkKwInherited, tkKwEnd];
+                                    tkKwGoto, tkKwAsm, tkKwInherited, tkKwEnd];
 end;
 
 function startsUnsafeExpr: boolean;
@@ -7351,6 +7352,8 @@ begin
     tkSemi, tkKwEnd, tkKwElse, tkKwUntil, tkKwExcept, tkKwFinally, tkKwFinalization,
     tkEof:
       exit(emptyStmt(tok.loc));
+    tkKwAsm:
+      exit(parseAsmStmt);
     tkKwGoto:
       begin
         if mode = lmObjFPC then
@@ -7869,6 +7872,71 @@ begin
   n^.stmts := body;
   n^.untilCond := cond;
   parseRepeatStmt := n;
+end;
+
+{ asm text end [registers]: the registers are strings. }
+function parseAsmStmt: PNode;
+var
+  n: PNode;
+  asmLoc: TLoc;
+  a: PAsmBlock;
+  id: TIdent;
+
+  procedure addPiece(var l: TPtrList; text: PName);
+  var
+    p: PAsmPiece;
+  begin
+    p := PAsmPiece(arenaAlloc(sizeof(TAsmPiece)));
+    p^.text := text;
+    p^.loc := tok.loc;
+    listAdd(l, p);
+    consumeToken;
+  end;
+
+begin
+  id := makeIdentifier(tok);
+  id.name := intern('asm');
+  asmLoc := consumeToken;
+  a := PAsmBlock(arenaAlloc(sizeof(TAsmBlock)));
+  listInit(a^.pieces);
+  listInit(a^.registers);
+  listInit(a^.operands);
+  listInit(a^.lines);
+  while tok.kind in [tkAsmText, tkAsmNewline] do
+    if tok.kind = tkAsmText then
+      addPiece(a^.pieces, tok.strValue)
+    else
+      addPiece(a^.pieces, nil);
+  if tok.kind <> tkKwEnd then
+  begin
+    diagError(tok.loc, 'expected ''end'' to close the asm block');
+    exit(emptyStmt(asmLoc));
+  end;
+  consumeToken;
+  if tok.kind = tkLSquare then
+  begin
+    a^.hasRegisters := true;
+    consumeToken;
+    while tok.kind = tkStringLiteral do
+    begin
+      addPiece(a^.registers, tok.strValue);
+      if not tryConsume(tkComma) then
+        break;
+    end;
+    if (tok.kind <> tkRSquare) or (lastKind = tkComma) then
+    begin
+      diagError(tok.loc, 'expected the name of a register, such as ''EAX'', or '']''');
+      skipUntil([tkSemi, tkKwEnd]);
+      exit(emptyStmt(asmLoc));
+    end;
+    consumeToken;
+  end;
+  n := newNode(nkProcCall, asmLoc, prevTokEnd);
+  n^.callee := id;
+  n^.asmBlock := a;
+  listInit(n^.args);
+  listInit(n^.typeArgs);
+  parseAsmStmt := n;
 end;
 
 { for = "for" ident ":=" expression ("to"|"downto") expression "do" statement . }

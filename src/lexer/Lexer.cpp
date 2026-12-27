@@ -567,6 +567,13 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
     return;
   }
 
+  // {$asmmode att} (FPC): the syntax asm blocks have here. (Another one gets
+  // the warning below.)
+  if (Word.equals_insensitive("asmmode") &&
+      (Arg.equals_insensitive("att") || Arg.equals_insensitive("gas") ||
+       Arg.equals_insensitive("default")))
+    return;
+
   // Switch list: letter followed by + or -, comma separated: $R-,Q+
   llvm::SmallVector<llvm::StringRef, 4> Parts;
   Text.split(Parts, ',');
@@ -1278,13 +1285,37 @@ void Lexer::closeConditionals() {
   }
 }
 
-void Lexer::skipWhitespaceAndComments() {
+/// At a `{` in an asm block. The assembler writes an AVX-512 mask, broadcast
+/// or rounding between braces, which here are a comment's: {%k1}, {z},
+/// {1to16}, {rn-sae}. Ignoring one would change what the program computes.
+void Lexer::checkAsmComment() {
+  const char *E = Cur + 1;
+  while (E < BufEnd && E - Cur < 12 && *E != '}' && *E != '\n')
+    ++E;
+  if (E >= BufEnd || *E != '}')
+    return;
+  std::string W = llvm::StringRef(Cur + 1, E - Cur - 1).lower();
+  llvm::StringRef R = W;
+  if (R == "z" || R.starts_with("%k") || R.starts_with("1to") ||
+      R == "sae" || R.ends_with("-sae"))
+    Diags.error(locOf(Cur), "'{" + llvm::StringRef(Cur + 1, E - Cur - 1) +
+                                "}' cannot be used in an asm block yet: braces "
+                                "are a comment");
+}
+
+void Lexer::skipWhitespaceAndComments(bool Lines) {
   while (Cur < BufEnd) {
     switch (*Cur) {
-    case ' ': case '\t': case '\r': case '\n': case '\f': case '\v':
+    case '\n':
+      if (Lines)
+        return;
+      [[fallthrough]];
+    case ' ': case '\t': case '\r': case '\f': case '\v':
       ++Cur;
       continue;
     case '{':
+      if (InAsm)
+        checkAsmComment();
       skipBlockComment(1, "}");
       if (!isActive())
         skipInactive();
@@ -1328,6 +1359,40 @@ void Lexer::lexIdentifier(Token &T) {
   formToken(T, K, Start);
   if (K == tok::identifier)
     T.Data = Strings.intern(Lower);
+  InAsm = K == tok::kw_asm;
+}
+
+/// The next token of an asm block's text (after `asm`): a word, with the '%'
+/// of a register; a string; a line's end; any other character; and `end`,
+/// after which the text is Pascal again.
+void Lexer::lexAsm(Token &T) {
+  const char *Start = Cur;
+  auto InWord = [](char C) { return isIdentBody(C) || C == '.'; };
+  if (*Cur == '\n') {
+    ++Cur;
+    return formToken(T, tok::asm_newline, Start);
+  }
+  if (InWord(*Cur) || (*Cur == '%' && InWord(Cur[1]))) {
+    ++Cur;
+    while (Cur < BufEnd && InWord(*Cur))
+      ++Cur;
+    if (llvm::StringRef(Start, Cur - Start).equals_insensitive("end")) {
+      InAsm = false;
+      return formToken(T, tok::kw_end, Start);
+    }
+  } else if (*Cur == '\'' || *Cur == '"') {
+    char Quote = *Cur++;
+    while (Cur < BufEnd && *Cur != Quote && *Cur != '\n')
+      ++Cur;
+    if (Cur < BufEnd && *Cur == Quote)
+      ++Cur;
+    else
+      Diags.error(locOf(Start), "unterminated string in an asm block");
+  } else {
+    ++Cur;
+  }
+  formToken(T, tok::asm_text, Start);
+  T.Data = Strings.intern(llvm::StringRef(Start, Cur - Start));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1670,7 +1735,7 @@ void Lexer::lexTemplate(Token &T, const char *Start, bool Raw, bool Opening) {
 
 void Lexer::lex(Token &T) {
   while (true) {
-    skipWhitespaceAndComments();
+    skipWhitespaceAndComments(InAsm);
     const char *Start = Cur;
 
     if (Cur >= BufEnd) {
@@ -1691,6 +1756,8 @@ void Lexer::lex(Token &T) {
       formToken(T, tok::eof, Start);
       return;
     }
+    if (InAsm)
+      return lexAsm(T);
 
     char C = *Cur;
     bool TP = LangOpts.Mode != LangMode::ISO;

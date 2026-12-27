@@ -871,6 +871,33 @@ public:
   static bool classof(const Stmt *S) { return S->getKind() == SK_Compound; }
 };
 
+/// A word, string or character of an asm block's text, as written; empty:
+/// the end of a line.
+struct AsmPiece {
+  llvm::StringRef Text;
+  SourceLocation Loc;
+};
+
+/// `asm ... end ['EAX', ...]` (tp, objfpc). The statement is a ProcCallStmt
+/// with this: to every analysis it is a call to an external routine with the
+/// variables the text names as its var arguments, which is what it may do.
+struct AsmBlock {
+  /// How the text sees a variable it names: the variable; its address (a
+  /// var, out or constref parameter's name is its address, as in Free
+  /// Pascal); or a copy of its value (it must not be changed).
+  enum OperandKind { Variable, Address, Copy };
+
+  llvm::ArrayRef<AsmPiece> Pieces;
+  bool HasRegisters = false; ///< the [...] is there, if empty
+  llvm::ArrayRef<AsmPiece> Registers; ///< its strings, without quotes
+
+  // Set by Sema.
+  llvm::StringRef Template; ///< LLVM's inline assembly text
+  llvm::StringRef Clobbers; ///< its constraints after the operands'
+  llvm::ArrayRef<OperandKind> Operands; ///< of the statement's arguments
+  llvm::ArrayRef<SourceLocation> Lines; ///< of Template's lines
+};
+
 /// writeln('hi', x:5), p(1, y), readln
 class ProcCallStmt final : public Stmt {
   Identifier Callee;
@@ -880,12 +907,15 @@ class ProcCallStmt final : public Stmt {
   WithContext *With = nullptr; ///< set by Sema for methods (see CallExpr)
   Expr *CalleeValue = nullptr; ///< set by Sema: a procedural field or property
   llvm::ArrayRef<TypeSpec *> TypeArgs; ///< specialize P<T>(args) (objfpc)
+  AsmBlock *Asm = nullptr; ///< an asm block, not a call
 
 public:
   Expr *getCalleeValue() const { return CalleeValue; }
   void setCalleeValue(Expr *E) { CalleeValue = E; }
   llvm::ArrayRef<TypeSpec *> getTypeArgs() const { return TypeArgs; }
   void setTypeArgs(llvm::ArrayRef<TypeSpec *> T) { TypeArgs = T; }
+  AsmBlock *getAsm() const { return Asm; }
+  void setAsm(AsmBlock *A) { Asm = A; }
   ProcCallStmt(SourceRange R, Identifier Callee, llvm::ArrayRef<Expr *> Args,
                bool HasParens)
       : Stmt(SK_ProcCall, R), Callee(Callee), Args(Args), HasParens(HasParens) {}

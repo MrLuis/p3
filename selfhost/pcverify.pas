@@ -4156,6 +4156,11 @@ var
   dest: TValues;
   bad: boolean;
 begin
+  if s^.asmBlock <> nil then
+  begin
+    unsupported('an asm block', s^.b);
+    exit;
+  end;
   d := s^.callDecl;
   name := nameStr(s^.callee.spelling);
   if (d <> nil) and (d^.kind = dkRoutine) and (s^.callWith = nil) then

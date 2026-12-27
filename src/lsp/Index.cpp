@@ -733,6 +733,11 @@ struct Builder {
     case Stmt::SK_Compound: stmts(llvm::cast<CompoundStmt>(S)->getBody()); break;
     case Stmt::SK_ProcCall: {
       auto *C = llvm::cast<ProcCallStmt>(S);
+      if (C->getAsm()) {
+        for (Expr *A : C->getArgs())
+          expr(A);
+        break;
+      }
       ref(C->getCallee(), C->getDecl(), C->getWith());
       expr(C->getCalleeValue());
       for (TypeSpec *T : C->getTypeArgs()) type(T);

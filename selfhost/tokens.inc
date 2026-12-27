@@ -13,6 +13,8 @@ type
     tkTemplateHead,
     tkTemplateMiddle,
     tkTemplateTail,
+    tkAsmText,
+    tkAsmNewline,
     tkPlus,
     tkMinus,
     tkStar,
@@ -121,6 +123,8 @@ const
     'template_head',
     'template_middle',
     'template_tail',
+    'asm_text',
+    'asm_newline',
     'plus',
     'minus',
     'star',
@@ -212,6 +216,8 @@ const
     'kw_raise');
   { spellings of punctuation and keywords ('' for the others) }
   tokenSpellings: array[TTokenKind] of string[15] = (
+    '',
+    '',
     '',
     '',
     '',

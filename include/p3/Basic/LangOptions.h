@@ -39,6 +39,8 @@ struct LangOptions {
   /// The target's data layout, for `SizeOf` constants; empty: sizes are
   /// not constants.
   std::string DataLayout;
+  /// The target, for asm blocks; empty: not known.
+  std::string Triple;
   /// The switches ({$IFOPT}) that the command line or the project turns on,
   /// where no directive says otherwise.
   bool RangeChecks = true, OverflowChecks = true, Assertions = false,

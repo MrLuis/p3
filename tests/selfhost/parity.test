@@ -35,6 +35,12 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
+; asm blocks (tp and objfpc), for x86-64 whatever this machine is.
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=x86_64-unknown-linux-gnu -o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/asm-block.pas %S/../run/asm-block-contexts.pas %S/../codegen/Inputs/asm-block.pas %S/../sema/Inputs/asm-block %S/../parser/Inputs/asm.pas %S/../parser/Inputs/asm-errors.pas %S/../parser/Inputs/asm-no-end.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="--target=x86_64-pc-windows-msvc -g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/asm-block.pas %S/../run/asm-block-contexts.pas %S/../codegen/Inputs/asm-block.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="--target=x86_64-unknown-linux-gnu -o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/asm-block.pas %S/../run/asm-block-contexts.pas %S/../parser/Inputs/asm.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/asm-block.pas %S/../run/asm-block-contexts.pas %S/../parser/Inputs/asm.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-tokens --modes=iso,tp,objfpc --ref p3 --new %t.p3 %S/../lexer/Inputs/asm.pas %S/../run/asm-block.pas | FileCheck %s
 ; Template strings (tp and objfpc): tokens, trees, diagnostics and code.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/template.pas %S/../run/template-classes.pas %S/../codegen/Inputs/template.pas %S/../sema/Inputs/template | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/template.pas %S/../run/template-classes.pas %S/../codegen/Inputs/template.pas | FileCheck %s

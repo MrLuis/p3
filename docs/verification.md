@@ -45,7 +45,7 @@ Numbers, Booleans, characters and enumerations, [arrays](#arrays),
 `ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
 `repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is
 skipped silently. That includes an operator mixing a `QWord` with a signed
-number, which compiled code does as unsigned.
+number, which compiled code does as unsigned, and an `asm` block.
 
 ## Calls
 

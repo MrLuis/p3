@@ -188,6 +188,20 @@ var
     which the module gets later; this is for the IR printed at -O0) }
   irHostedTarget: boolean;
 
+type
+  { An asm block in the module: its text and constraints, what each operand
+    points to (its LLVM type), and the function it is in }
+  PIRAsm = ^TIRAsm;
+  TIRAsm = record
+    template, constraints: PName;
+    types: TPtrList;     { of PIRType }
+    fn: PIRFunc;
+    source: pointer;     { the creator's }
+  end;
+
+var
+  irAsmBlocks: TPtrList; { of PIRAsm: those of the module }
+
 { Starts a module for a target (data layout string as LLVM prints it). }
 procedure irInit(const sourceName, triple, dataLayout: string);
 
@@ -374,6 +388,12 @@ procedure irArgsAdd(var args: TBuf; const v: TV);
 procedure irArgsAddAttr(var args: TBuf; const v: TV; const attr: string);
 function irCall(f: PIRFunc; const args: TBuf; const name: string): TV;
 function irCallPtr(ret: PIRType; const callee: TV; const args: TBuf; const name: string): TV;
+{ Inline assembly, with one operand in memory for each of ptrs (of PTVBox), of
+  the type in types (of PIRType); clobbers starts with a comma. Its function
+  is not expanded in others and keeps its frame pointer. }
+function irAsm(template, clobbers: PName; const ptrs, types: TPtrList): PIRAsm;
+{ A module, as text, with asm block a alone }
+procedure irAsmModule(a: PIRAsm; var b: TBuf);
 procedure irBr(b: PIRBlock);
 { unlikely: with !prof branch weights 1 : 1048575 }
 procedure irCondBr(const c: TV; t, f: PIRBlock; unlikely: boolean);
@@ -2141,6 +2161,7 @@ begin
   mapInit(globalByName);
   mapInit(funcByName);
   mapInit(moduleNames);
+  listInit(irAsmBlocks);
   listInit(globals);
   listInit(funcs);
   listInit(atoms);
@@ -3476,6 +3497,108 @@ end;
 function irCall(f: PIRFunc; const args: TBuf; const name: string): TV;
 begin
   irCall := irCallPtr(f^.ret, irFuncRef(f), args, name);
+end;
+
+procedure escaped(var ob: TBuf; const s: string); forward;
+
+{ call void asm sideeffect "...", "..."(ptr elementtype(T) %x, ...) }
+procedure addAsmCall(a: PIRAsm; var b: TBuf);
+
+  { (escaped, for a text of any length) }
+  procedure escapedName(var ob: TBuf; n: PName);
+  begin
+    escaped(ob, nameStr(n));
+  end;
+
+begin
+  bufAdd(b, 'call void asm sideeffect "');
+  escapedName(b, a^.template);
+  bufAdd(b, '", "');
+  escapedName(b, a^.constraints);
+  bufAdd(b, '"(');
+end;
+
+function irAsm(template, clobbers: PName; const ptrs, types: TPtrList): PIRAsm;
+var
+  a: PIRAsm;
+  i: PIRInst;
+  res: string;
+  k: longint;
+  c: TBuf;
+begin
+  a := PIRAsm(arenaAlloc(sizeof(TIRAsm)));
+  bufInit(c);
+  for k := 1 to ptrs.count do
+    bufAdd(c, '*m,');
+  bufAddChars(c, clobbers^.chars, 1, clobbers^.len - 1);
+  a^.template := template;
+  a^.constraints := internChars(c.data, 0, c.len);
+  bufFree(c);
+  a^.types := types;
+  a^.fn := cur;
+  a^.source := nil;
+  listAdd(irAsmBlocks, a);
+  i := newInst(res, '', false);
+  addAsmCall(a, i^.text);
+  for k := 0 to ptrs.count - 1 do
+  begin
+    if k > 0 then
+      bufAdd(i^.text, ', ');
+    bufAdd(i^.text, 'ptr elementtype(' + PIRType(listGet(types, k))^.text + ') ' +
+                    PTVBox(listGet(ptrs, k))^.v);
+  end;
+  bufAddChar(i^.text, ')');
+  append(i);
+  { The operands are found from the frame pointer, not the stack pointer,
+    which a push in the block moves; and a push must not write over the
+    variables of a routine that has them below the stack pointer. LLVM
+    would not carry this over to a caller it expands the routine in. }
+  if pos('noredzone', cur^.attrs) = 0 then
+  begin
+    if pos('inlinehint', cur^.attrs) > 0 then
+      cur^.attrs := 'inlinehint noinline noredzone nounwind'
+    else
+      cur^.attrs := 'noinline noredzone nounwind';
+    if pos('"frame-pointer"', cur^.targetAttrs) = 0 then
+    begin
+      if cur^.targetAttrs <> '' then
+        cur^.targetAttrs := cur^.targetAttrs + ' ';
+      cur^.targetAttrs := cur^.targetAttrs + '"frame-pointer"="all"';
+    end;
+  end;
+  irAsm := a;
+end;
+
+procedure irAsmModule(a: PIRAsm; var b: TBuf);
+var
+  k: longint;
+begin
+  bufAdd(b, 'target datalayout = "' + modLayout + '"' + #10 +
+            'target triple = "' + modTriple + '"' + #10 + 'define void @asm()');
+  if a^.fn^.extraFeatures <> '' then { [Target('...')] on the routine }
+  begin
+    bufAdd(b, ' "target-features"="');
+    if targetFeatures^.len > 0 then
+    begin
+      bufAddName(b, targetFeatures);
+      bufAddChar(b, ',');
+    end;
+    bufAdd(b, a^.fn^.extraFeatures + '"');
+  end;
+  bufAdd(b, ' {' + #10);
+  for k := 0 to a^.types.count - 1 do
+    bufAdd(b, '  %a' + intToStr(k) + ' = alloca ' +
+              PIRType(listGet(a^.types, k))^.text + #10);
+  bufAdd(b, '  ');
+  addAsmCall(a, b);
+  for k := 0 to a^.types.count - 1 do
+  begin
+    if k > 0 then
+      bufAdd(b, ', ');
+    bufAdd(b, 'ptr elementtype(' + PIRType(listGet(a^.types, k))^.text + ') %a' +
+              intToStr(k));
+  end;
+  bufAdd(b, ')' + #10 + '  ret void' + #10 + '}' + #10);
 end;
 
 procedure addPred(target: PIRBlock);

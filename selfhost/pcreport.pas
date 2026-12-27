@@ -44,6 +44,7 @@ type
     kind: longint; { smk... }
     path: string;
     line, col: longint;
+    detail: PName;   { its text }
   end;
 
 function endsWith(const s, suffix: string): boolean;
@@ -83,17 +84,19 @@ begin
     smkUncheckedBlock: markName := 'unchecked block';
     smkUncheckedExpr: markName := 'unchecked expression';
     smkCheckedBlock: markName := 'checked block';
+    smkAsmBlock: markName := 'asm block';
   else
     markName := 'checked expression';
   end;
 end;
 
-{ The group of a kind: unsafe, unchecked or checked. }
+{ The group of a kind: unsafe, unchecked, checked or asm. }
 function markGroup(kind: longint): string;
 begin
   case kind of
     smkUnsafeBlock, smkUnsafeExpr: markGroup := 'unsafe';
     smkUncheckedBlock, smkUncheckedExpr: markGroup := 'unchecked';
+    smkAsmBlock: markGroup := 'asm';
   else
     markGroup := 'checked';
   end;
@@ -102,7 +105,73 @@ end;
 function markIsBlock(kind: longint): boolean;
 begin
   markIsBlock := (kind = smkUnsafeBlock) or (kind = smkUncheckedBlock) or
-                 (kind = smkCheckedBlock);
+                 (kind = smkCheckedBlock) or (kind = smkAsmBlock);
+end;
+
+{ An asm block's mark, "routine|processor|syntax|registers": part n of it
+  (from 1). }
+function asmPart(const text: string; n: longint): string;
+var
+  i, k: longint;
+  rest: string;
+begin
+  rest := text;
+  for i := 2 to n do
+    rest := copy(rest, pos('|', rest) + 1, length(rest));
+  k := pos('|', rest);
+  if k > 0 then
+    rest := copy(rest, 1, k - 1);
+  asmPart := rest;
+end;
+
+{ Register n (from 1) of an asm block's mark; '' after the last. The first
+  may be VOLATILE: those a call may change. }
+function asmRegister(const text: string; n: longint): string;
+var
+  i, k: longint;
+  rest: string;
+begin
+  rest := asmPart(text, 4) + ',';
+  for i := 2 to n do
+    rest := copy(rest, pos(',', rest) + 1, length(rest));
+  k := pos(',', rest);
+  if k = 0 then
+    exit('');
+  asmRegister := copy(rest, 1, k - 1);
+end;
+
+{ asm block in 'F': x86-64, AT&T, changes EAX and EBX }
+function asmDetail(const text: string): string;
+var
+  s, r: string;
+  i: longint;
+begin
+  s := asmPart(text, 1);
+  if s = '' then
+    s := 'the main code'
+  else
+    s := '''' + s + '''';
+  s := 'asm block in ' + s + ': ' + asmPart(text, 2) + ', ' + asmPart(text, 3) +
+       ', changes ';
+  if asmRegister(text, 1) = '' then
+    exit(s + 'no registers');
+  i := 1;
+  r := asmRegister(text, i);
+  while r <> '' do
+  begin
+    if i > 1 then
+      if asmRegister(text, i + 1) = '' then
+        s := s + ' and '
+      else
+        s := s + ', ';
+    if r = 'VOLATILE' then
+      s := s + 'the registers a call may change'
+    else
+      s := s + r;
+    i := i + 1;
+    r := asmRegister(text, i);
+  end;
+  asmDetail := s;
 end;
 
 { Is mark a before mark b: by file, line, column and kind? }
@@ -174,7 +243,7 @@ end;
 
 { The group of a --report-unsafe entry: 1 unsafe, 2 unchecked, 3 escape,
   4 external, 5 range-off, 6 overflow-off, 7 pointermath-unchecked,
-  8 memtracking-off, 9 checks-proved; 0 for a mark that is not one. }
+  8 memtracking-off, 9 asm, 10 checks-proved; 0 for a mark that is not one. }
 function reliedGroup(kind: longint): longint;
 begin
   case kind of
@@ -186,7 +255,8 @@ begin
     smkOverflowOff: reliedGroup := 6;
     smkPointerMathUnchecked: reliedGroup := 7;
     smkMemTrackingOff: reliedGroup := 8;
-    smkChecksProved: reliedGroup := 9;
+    smkAsmBlock: reliedGroup := 9;
+    smkChecksProved: reliedGroup := 10;
   else
     reliedGroup := 0;
   end;
@@ -202,7 +272,8 @@ begin
     5: reliedGroupName := 'range-off';
     6: reliedGroupName := 'overflow-off';
     7: reliedGroupName := 'pointermath-unchecked';
-    9: reliedGroupName := 'checks-proved';
+    9: reliedGroupName := 'asm';
+    10: reliedGroupName := 'checks-proved';
   else
     reliedGroupName := 'memtracking-off';
   end;
@@ -214,11 +285,11 @@ var
   marks: TPtrList;     { of PReportMark }
   fid, i, j, k, kind, line, col, totalLines, blocks, exprs: longint;
   loc: TLoc;
-  name: string;
+  name, txt: string;
   dup: boolean;
   m, t: PReportMark;
-  groups: array[1..3] of string;
-  counts: array[1..3] of longint;
+  groups: array[1..4] of string;
+  counts: array[1..4] of longint;
   lineCounts: array[1..100000] of longint;
   o: string;
 
@@ -258,6 +329,8 @@ begin
   for i := 0 to safetyMarkCount - 1 do
   begin
     safetyMark(i, kind, loc);
+    if (kind > smkCheckedExpr) and (kind <> smkAsmBlock) then
+      continue; { (for --report-unsafe only) }
     smPresumed(loc, fid, line, col);
     if line = 0 then
       continue;
@@ -266,6 +339,7 @@ begin
     m^.path := smFileName(fid);
     m^.line := line;
     m^.col := col;
+    m^.detail := intern(safetyMarkText(i));
     { the same place and kind again (a unit parsed twice) }
     dup := false;
     for j := 0 to marks.count - 1 do
@@ -292,7 +366,8 @@ begin
   groups[1] := 'unsafe';
   groups[2] := 'unchecked';
   groups[3] := 'checked';
-  for k := 1 to 3 do
+  groups[4] := 'asm';
+  for k := 1 to 4 do
     counts[k] := groupCount(groups[k], true) + groupCount(groups[k], false);
 
   if mode = verboseJson then
@@ -311,17 +386,38 @@ begin
       m := PReportMark(listGet(marks, i));
       if i > 0 then
         o := o + ',';
-      o := o + '{"column":' + intToStr(m^.col) + ',"file":' + jsonString(m^.path) +
-           ',"form":';
+      o := o + '{"column":' + intToStr(m^.col);
+      txt := nameStr(m^.detail);
+      if m^.kind = smkAsmBlock then
+        o := o + ',"cpu":' + jsonString(asmPart(txt, 2));
+      o := o + ',"file":' + jsonString(m^.path) + ',"form":';
       if markIsBlock(m^.kind) then
         o := o + '"block"'
       else
         o := o + '"expression"';
       o := o + ',"kind":' + jsonString(markGroup(m^.kind)) + ',"line":' +
-           intToStr(m^.line) + '}';
+           intToStr(m^.line);
+      if m^.kind = smkAsmBlock then
+      begin
+        o := o + ',"registers":[';
+        j := 1;
+        while asmRegister(txt, j) <> '' do
+        begin
+          if j > 1 then
+            o := o + ',';
+          if asmRegister(txt, j) = 'VOLATILE' then
+            o := o + '"volatile"'
+          else
+            o := o + jsonString(asmRegister(txt, j));
+          j := j + 1;
+        end;
+        o := o + '],"routine":' + jsonString(asmPart(txt, 1)) + ',"syntax":' +
+             jsonString(asmPart(txt, 3));
+      end;
+      o := o + '}';
     end;
     o := o + '],"seconds":' + secondsText(millis) + ',"status":' + intToStr(status) +
-         ',"totals":{"checked":' + intToStr(counts[3]) + ',"errors":' +
+         ',"totals":{"asm":' + intToStr(counts[4]) + ',"checked":' + intToStr(counts[3]) + ',"errors":' +
          intToStr(diagNumErrors) + ',"files":' + intToStr(names.count) +
          ',"lines":' + intToStr(totalLines) + ',"unchecked":' + intToStr(counts[2]) +
          ',"unsafe":' + intToStr(counts[1]) + ',"warnings":' +
@@ -355,6 +451,14 @@ begin
         sysWrite(sysErr, 'p3:   ' + m^.path + ':' + intToStr(m^.line) + ':' +
                  intToStr(m^.col) + ': ' + markName(m^.kind) + #10);
     end;
+  end;
+  sysWrite(sysErr, 'p3: asm: ' + plural(counts[4], 'block', 'blocks') + #10);
+  for i := 0 to marks.count - 1 do
+  begin
+    m := PReportMark(listGet(marks, i));
+    if m^.kind = smkAsmBlock then
+      sysWrite(sysErr, 'p3:   ' + m^.path + ':' + intToStr(m^.line) + ':' +
+               intToStr(m^.col) + ': ' + asmDetail(nameStr(m^.detail)) + #10);
   end;
   sysWrite(sysErr, 'p3: time: ' + secondsText(millis) + ' s' + #10);
   sysFlush;
@@ -432,7 +536,7 @@ var
   m, t: PReportMark;
   dup: boolean;
   txt, o, safeName: string;
-  counts: array[1..9] of longint;
+  counts: array[1..10] of longint;
   groups: longint;
   trackName: string;
 
@@ -484,6 +588,8 @@ begin
     end;
     if dup then
       continue;
+    if kind = smkAsmBlock then
+      txt := asmDetail(txt);
     listAdd(ents, m);
     listAdd(details, intern(txt));
   end;
@@ -502,10 +608,10 @@ begin
     listSet(ents, j + 1, m);
     listSet(details, j + 1, dn);
   end;
-  groups := 8;
+  groups := 9;
   if reportElided then
-    groups := 9;
-  for k := 1 to 9 do
+    groups := 10;
+  for k := 1 to 10 do
     counts[k] := 0;
   for i := 0 to ents.count - 1 do
   begin
@@ -548,9 +654,10 @@ begin
     o := o + '],"options":{"memtracking":"' + trackName + '","overflowChecks":' +
          boolText(overflowChecks) +
          ',"rangeChecks":' + boolText(rangeChecks) + ',"safe":"' + safeName +
-         '"},"p3UnsafeReport":1,"totals":{"all":' + intToStr(ents.count);
+         '"},"p3UnsafeReport":1,"totals":{"all":' + intToStr(ents.count) +
+         ',"asm":' + intToStr(counts[9]);
     if reportElided then
-      o := o + ',"checks-proved":' + intToStr(counts[9]);
+      o := o + ',"checks-proved":' + intToStr(counts[10]);
     o := o + ',"escape":' + intToStr(counts[3]) + ',"external":' + intToStr(counts[4]) +
          ',"memtracking-off":' + intToStr(counts[8]) +
          ',"overflow-off":' + intToStr(counts[6]) + ',"pointermath-unchecked":' +
@@ -573,7 +680,7 @@ begin
   for i := 0 to ents.count - 1 do
   begin
     m := PReportMark(listGet(ents, i));
-    if m^.kind = smkEscape then
+    if (m^.kind = smkEscape) or (m^.kind = smkAsmBlock) then
       txt := nameStr(PName(listGet(details, i)))
     else
       txt := reliedName(m^.kind);

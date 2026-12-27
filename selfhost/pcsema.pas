@@ -10,7 +10,7 @@ unit pcsema;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcscope, pcparse, pclayout;
+uses pcsys, pcutil, pcdiag, pclex, pcast, pctypes, pcscope, pcparse, pclayout, pcasm;
 
 var
   { const X = F(args) (F compiletime) at the level of a program or unit was
@@ -17378,6 +17378,7 @@ begin
       checkIsolatedCopy(PNode(listGet(args, i)), 'passed to a task');
 end;
 
+{$I pcsemaasm.inc}
 {$I pcsemastmt.inc}
 
 { --- Programs and units --- }

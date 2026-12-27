@@ -47,6 +47,7 @@ add_library(p3Sema STATIC
   sema/SemaGenerics.cpp
   sema/SemaBuiltins.cpp
   sema/SemaStmt.cpp
+  sema/SemaAsm.cpp
   sema/SemaExpr.cpp
 )
 target_link_libraries(p3Sema PUBLIC p3AST)

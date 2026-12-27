@@ -36,12 +36,14 @@ namespace p3 {
 /// The kinds from Escape on are only for --report-unsafe (what a build relied
 /// on): an escape-hatch construct used outside `unsafe` (Detail says which),
 /// an `external` declaration, {$R-} / {$Q-}, {$pointermath unchecked} and
-/// {$memtracking off}.
+/// {$memtracking off}. An asm block is for both; Detail is
+/// "routine|processor|syntax|registers", the last ones between commas
+/// ("VOLATILE": those a call may change).
 struct SafetyMark {
   enum Kind {
     UnsafeBlock, UnsafeExpr, UncheckedBlock, UncheckedExpr, CheckedBlock,
     CheckedExpr, Escape, External, RangeOff, OverflowOff, PointerMathUnchecked,
-    MemTrackingOff, ChecksProved
+    MemTrackingOff, ChecksProved, AsmBlock
   };
   Kind K;
   SourceLocation Loc;
