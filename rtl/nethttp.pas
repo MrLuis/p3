@@ -640,7 +640,24 @@ begin
   else Result := 'application/octet-stream';
 end;
 
+{ does C separate folders? }
+function IsPathSep(C: Char): Boolean;
+begin
+  IsPathSep := (C = '/') or (C = '\');
+end;
+
+{ is there a '..' at S[I], as a whole part of the path? }
+function IsParentAt(const S: string; I: Integer): Boolean;
+begin
+  IsParentAt := (I >= 1) and (I < Length(S)) and (S[I] = '.') and (S[I + 1] = '.') and
+    ((I = 1) or IsPathSep(S[I - 1])) and
+    ((I + 1 = Length(S)) or IsPathSep(S[I + 2]));
+end;
+
 function HttpSafePath(const P: string): Boolean;
+  requires Length(P) < MaxInt - 1;
+  ensures Result implies (forall k in 1..Length(P) - 1: not IsParentAt(P, k));
+  modifies nothing;
 var
   i, start, n: Integer;
 begin
@@ -650,12 +667,19 @@ begin
   start := 1;
   n := Length(P);
   for i := 1 to n + 1 do
+  begin
+    { P[start..i - 1] is the part that is read; before it no part is '..' }
+    invariant (start >= 1) and (start <= i);
+    invariant (start = 1) or IsPathSep(P[start - 1]);
+    invariant forall k in start..i - 1: not IsPathSep(P[k]);
+    invariant forall k in 1..start - 2: not IsParentAt(P, k);
     if (i > n) or (P[i] = '/') or (P[i] = '\') then
     begin
       if (i - start = 2) and (P[start] = '.') and (P[start + 1] = '.') then
         exit;
       start := i + 1;
     end;
+  end;
   Result := true;
 end;
 
@@ -2494,15 +2518,18 @@ var
   i, start: Integer;
 begin
   v := LowerCase(Value) + ',';
-  start := 1;
+  start := 0; { the last ',' }
   for i := 1 to Length(v) do
+  begin
+    invariant (start >= 0) and (start < i);
     if v[i] = ',' then
     begin
-      t := Trim(Copy(v, start, i - start));
+      t := Trim(Copy(v, start + 1, i - start - 1));
       if t = Token then
         exit(true);
-      start := i + 1;
+      start := i;
     end;
+  end;
   Result := false;
 end;
 

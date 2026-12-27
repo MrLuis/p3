@@ -77,6 +77,8 @@ each shown by a `tests/run/semantics-*.pas` test.
 - `tests/verify/` needs z3 (`REQUIRES: z3`) and some tests cvc5; they are
   unsupported without them, not passing. Install the solvers before relying
   on a green run.
+- `tests/verify/rtl.test` and `selfhost.test` list the routines of `rtl/` and
+  `selfhost/` that must stay `proved`: a unit that gets contracts goes there.
 - Answers are cached under a key with the solver's path and version: a
   test of the cache must change the key's inputs, not only the program.
 - Never make a proof pass by adding an `assume`-like escape, weakening a

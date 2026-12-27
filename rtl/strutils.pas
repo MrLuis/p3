@@ -88,6 +88,11 @@ end;
 {$pop}
 
 function LeftStr(const s: string; count: longint): string;
+  ensures (count <= 0) implies (Result = '');
+  ensures (count >= Length(s)) implies (Length(Result) = Length(s));
+  ensures ((count >= 0) and (count <= Length(s))) implies (Length(Result) = count);
+  ensures forall i in 1..Length(Result): Result[i] = s[i];
+  modifies nothing;
 begin
   if count <= 0 then
     LeftStr := ''
@@ -96,6 +101,11 @@ begin
 end;
 
 function RightStr(const s: string; count: longint): string;
+  ensures (count <= 0) implies (Result = '');
+  ensures (count >= Length(s)) implies (Length(Result) = Length(s));
+  ensures ((count >= 0) and (count <= Length(s))) implies (Length(Result) = count);
+  ensures forall i in 1..Length(Result): Result[i] = s[Length(s) - Length(Result) + i];
+  modifies nothing;
 begin
   if count <= 0 then
     RightStr := ''
@@ -106,15 +116,19 @@ begin
 end;
 
 function MidStr(const s: string; start, count: longint): string;
+  ensures (Length(Result) <= Length(s)) and ((count >= 0) implies (Length(Result) <= count));
+  ensures ((start >= 1) and (start <= Length(s)) and (count >= 0) and
+    (count <= Length(s) - start + 1)) implies (Length(Result) = count);
+  ensures (start >= 1) implies
+    (forall i in 1..Length(Result): Result[i] = s[start + i - 1]);
+  modifies nothing;
 begin
   if (count <= 0) or (start > length(s)) then
     MidStr := ''
+  else if start < 1 then
+    MidStr := copy(s, 1, count)
   else
-  begin
-    if start < 1 then
-      start := 1;
     MidStr := copy(s, start, count);
-  end;
 end;
 
 { Makes the result once at its full length, moves s into the start, then

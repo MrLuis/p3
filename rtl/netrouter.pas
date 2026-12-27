@@ -526,11 +526,18 @@ begin
 end;
 
 function ReadInt(const S: string; var P: Integer; out V: Integer): Boolean;
+  requires (P >= 1) and (Length(S) < MaxInt);
+  ensures P >= old(P);
+  ensures Result implies ((P > old(P)) and (V >= 0) and (V <= 100000));
+  modifies nothing;
 begin
   V := 0;
   Result := false;
   while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
   begin
+    invariant (P >= old(P)) and (V >= 0) and (V <= 100000);
+    invariant Result = (P > old(P));
+    decreases Length(S) - P;
     V := V * 10 + (Ord(S[P]) - Ord('0'));
     if V > 100000 then
       exit(false);
