@@ -6,6 +6,8 @@
 extern "C" {
 /// See src/support/RunJobs.cpp.
 int p3_run_jobs(const char *const *Args, int Count);
+int p3_run_to_files(const char *const *Args, int Count, int Jobs,
+                    int *Status);
 int p3_process_id();
 int p3_replace_file(const char *From, const char *To);
 }

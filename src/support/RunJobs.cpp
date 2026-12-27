@@ -92,6 +92,49 @@ extern "C" int p3_run_jobs(const char *const *Args, int Count) {
   return First;
 }
 
+/// For p3 verify: runs Count commands, up to Jobs at once (0: as many as there
+/// are processors, up to 16), each writing to a file of its own. Args is as for
+/// p3_run_jobs, with the file's path before each program's. Whatever they
+/// return (in Status), all are run. Returns the index of the first that could
+/// not be started, or -1.
+extern "C" int p3_run_to_files(const char *const *Args, int Count, int Jobs,
+                               int *Status) {
+  std::vector<std::vector<llvm::StringRef>> Commands(Count);
+  for (int I = 0; I < Count; ++I) {
+    for (; *Args; ++Args)
+      Commands[I].push_back(*Args);
+    ++Args;
+  }
+  unsigned Most =
+      Jobs > 0 ? static_cast<unsigned>(Jobs)
+               : std::min(16u, std::max(1u, std::thread::hardware_concurrency()));
+  unsigned Workers = std::min(Most, static_cast<unsigned>(Count));
+  std::vector<char> NotRun(Count, 0); // (not vector<bool>: threads write it)
+  std::atomic<int> Next{0};
+  auto Work = [&] {
+    for (int I; (I = Next++) < Count;) {
+      llvm::ArrayRef<llvm::StringRef> Argv(Commands[I]);
+      std::optional<llvm::StringRef> Redirects[] = {std::nullopt, Argv[0],
+                                                    Argv[0]};
+      bool Failed = false;
+      Status[I] = llvm::sys::ExecuteAndWait(Argv[1], Argv.drop_front(),
+                                            std::nullopt, Redirects, 0, 0,
+                                            nullptr, &Failed);
+      NotRun[I] = Failed;
+    }
+  };
+  std::vector<std::thread> Threads;
+  for (unsigned I = 1; I < Workers; ++I)
+    Threads.emplace_back(Work);
+  Work();
+  for (std::thread &T : Threads)
+    T.join();
+  for (int I = 0; I < Count; ++I)
+    if (NotRun[I])
+      return I;
+  return -1;
+}
+
 /// This process's number, for the name of a temporary file.
 extern "C" int p3_process_id() {
   return static_cast<int>(llvm::sys::Process::getProcessId());

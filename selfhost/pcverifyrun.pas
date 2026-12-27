@@ -29,12 +29,24 @@ type
     message: string;
     values: string;   { ' Name=constant' for each unknown it is about }
   end;
+  { How each solver exited. }
+  PStatuses = ^TStatuses;
+  TStatuses = array[0..16777215] of longint;
   PRoutine = ^TRoutine;
   TRoutine = record
     name, line, unknown, ends, keeps: string;
     lines: TPtrList;       { of PStr: its part of the script }
     obligations: TPtrList; { of PObligation }
     assumptions: TPtrList; { of PStr }
+    { What is known of its checks: of each, a PStr }
+    answers, replies, cached, keys: TPtrList;
+    missing: longint;
+  end;
+  { A check that failed, whose values are asked for. }
+  PFailed = ^TFailed;
+  TFailed = record
+    r: PRoutine;
+    index: longint;
   end;
 
 var
@@ -49,6 +61,7 @@ var
   seconds: longint;
   optSolver: string;
   optSeconds: longint;
+  optJobs: longint;          { solvers at once; 0: the processors, up to 16 }
   optChecksOnly, optJson, optNoCache: boolean;
   cacheDir: string;          { '': no cache }
   jsonRoutines: string;
@@ -56,6 +69,7 @@ var
   includes: TPtrList; { of PName }
   assumed: TPtrList;  { of PStr, sorted }
   proved, bad, unknown: longint;
+  notAsked: longint;  { checks that an earlier run gave up on }
 
 procedure verifyUsage(f: pointer);
 begin
@@ -69,6 +83,7 @@ begin
     '  --json             write the result as JSON' + #10 +
     '  --solver=PATH      z3 or cvc5 (the one found on the PATH)' + #10 +
     '  --timeout=SECONDS  for each check (5)' + #10 +
+    '  --jobs=N           solvers at once (the processors, up to 16)' + #10 +
     '  --no-cache         ask the solver again, keeping no answers' + #10 +
     '  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs' + #10 +
     '  --write-elision=FILE  prove more strictly, and write the routines' + #10 +
@@ -234,47 +249,93 @@ begin
       word := word + values[k];
 end;
 
-{ The lines the solver wrote for script; false if it could not run. }
-function runSolver(const script: string; var lines: TPtrList): boolean;
+const
+  { What z3 may use (in megabytes), and how it exits when it needs more: what
+    it was not asked by then has no answer. }
+  solverMemory = '-memory:4096';
+  outOfMemory = 101;
+
+{ (include/p3/Support/RunJobs.h, in the library p3LatePasses) }
+function p3RunToFiles(args: pointer; count, jobs: longint;
+                      status: PStatuses): longint; cdecl;
+  external name 'p3_run_to_files';
+
+{ What the solver wrote for each of scripts (of PStr, as replies), and whether
+  it ran out of memory (ranOut: 'yes' or ''); false if it could not run. }
+function runSolvers(const scripts: TPtrList;
+                    var replies, ranOut: TPtrList): boolean;
 var
-  args: TPtrList;
-  inPath, outPath: string;
-  status: longint;
-  timedOut: boolean;
+  flat, ins, outs: TPtrList;
+  argv: PPCharArray;
+  status: PStatuses;
+  i: longint;
   b: TBuf;
-  written: boolean;
+  ok: boolean;
 begin
-  listInit(lines);
-  runSolver := false;
+  listInit(replies);
+  listInit(ranOut);
+  runSolvers := false;
   if not sysIsExecutable(solver) then
     exit;
-  inPath := sysTempFile('.smt2');
-  outPath := sysTempFile('.out');
-  bufInit(b);
-  bufAdd(b, script);
-  written := sysWriteFile(inPath, b.data, b.len);
-  bufFree(b);
-  if not written then
-    exit;
-  listInit(args);
-  argAdd(args, solver);
-  if cvc5 then
+  listInit(flat);
+  listInit(ins);
+  listInit(outs);
+  ok := true;
+  for i := 0 to scripts.count - 1 do
   begin
-    argAdd(args, '--incremental');
-    argAdd(args, '--lang=smt2');
-    argAdd(args, '--tlimit-per=' + intToStr(seconds * 1000));
-  end
-  else
-  begin
-    argAdd(args, '-smt2');
-    argAdd(args, '-t:' + intToStr(seconds * 1000));
+    listAdd(ins, newStr(sysTempFile('.smt2')));
+    listAdd(outs, newStr(sysTempFile('.out')));
+    bufInit(b);
+    bufAdd(b, strAt(scripts, i));
+    if not sysWriteFile(strAt(ins, i), b.data, b.len) then
+      ok := false;
+    bufFree(b);
+    argAdd(flat, strAt(outs, i));
+    argAdd(flat, solver);
+    if cvc5 then
+    begin
+      argAdd(flat, '--incremental');
+      argAdd(flat, '--lang=smt2');
+      argAdd(flat, '--tlimit-per=' + intToStr(seconds * 1000));
+    end
+    else
+    begin
+      argAdd(flat, '-smt2');
+      argAdd(flat, solverMemory);
+      argAdd(flat, '-t:' + intToStr(seconds * 1000));
+    end;
+    argAdd(flat, strAt(ins, i));
+    listAdd(flat, nil);
   end;
-  argAdd(args, inPath);
-  status := execArgs(args, '', outPath, outPath, 0, timedOut);
-  splitLines(readText(outPath), lines);
-  sysRemoveFile(inPath);
-  sysRemoveFile(outPath);
-  runSolver := true;
+  if ok then
+  begin
+    getmem(argv, int64(flat.count) * sizeof(pointer));
+    {$R-}
+    for i := 0 to flat.count - 1 do
+      if listGet(flat, i) = nil then
+        argv^[i] := nil
+      else
+        argv^[i] := pchar(PName(listGet(flat, i))^.chars);
+    {$R+}
+    getmem(status, int64(scripts.count) * sizeof(longint));
+    ok := p3RunToFiles(argv, scripts.count, optJobs, status) < 0;
+    freemem(argv);
+    for i := 0 to scripts.count - 1 do
+      if not cvc5 and (status^[i] = outOfMemory) then
+        listAdd(ranOut, newStr('yes'))
+      else
+        listAdd(ranOut, newStr(''));
+    freemem(status);
+  end;
+  for i := 0 to scripts.count - 1 do
+  begin
+    if ok then
+      listAdd(replies, newStr(readText(strAt(outs, i))));
+    sysRemoveFile(strAt(ins, i));
+    sysRemoveFile(strAt(outs, i));
+  end;
+  listFree(flat);
+  runSolvers := ok;
 end;
 
 function isAnswer(const l: string): boolean;
@@ -484,27 +545,26 @@ begin
   jsonValues := '{' + s + '}';
 end;
 
-{ What the solver said the values are, asked about obligation index alone;
-  false if it could not run. }
-function modelReply(r: PRoutine; index: longint; var reply: string): boolean;
+{ What the solver said the values are, in what it wrote about one check: ''
+  if it gave up this time, and has none. }
+function modelReply(const text: string): string;
 var
   lines: TPtrList;
   i: longint;
+  reply: string;
   seen: boolean;
 begin
   reply := '';
-  modelReply := false;
-  if not runSolver(modelScript(r, index), lines) then
-    exit;
+  splitLines(text, lines);
   seen := false;
   for i := 0 to lines.count - 1 do
   begin
     if seen then
       reply := reply + strAt(lines, i) + ' ';
-    if isAnswer(strAt(lines, i)) then
+    if strAt(lines, i) = 'sat' then
       seen := true;
   end;
-  modelReply := true;
+  modelReply := reply;
 end;
 
 { The unknowns of a counterexample, from the reply: as 'a = 1, b = 2', and in
@@ -539,10 +599,29 @@ begin
     json := jsonValues(names, vals);
 end;
 
+{ The number that s is, if it is one and at most max. }
+function numberIn(const s: string; max: longint; var n: longint): boolean;
+var
+  i: longint;
+begin
+  n := 0;
+  numberIn := false;
+  for i := 1 to length(s) do
+  begin
+    if (s[i] < '0') or (s[i] > '9') then
+      exit;
+    n := n * 10 + ord(s[i]) - ord('0');
+    if n > max then
+      exit;
+  end;
+  numberIn := s <> '';
+end;
+
 { The answers of earlier runs, one file for each check, named after a hash of
   all the solver is told up to it: an 'unsat' or a 'sat' (with the values it
-  gave) holds for the same text whatever the source around it says now.
-  ('unknown' depends on the time given, so it is asked again.) }
+  gave) holds for the same text whatever the source around it says now. An
+  'unknown' is kept with the seconds that were given: it answers a run that
+  gives no more. }
 function cacheDirectory: string;
 var
   v: string;
@@ -561,7 +640,7 @@ end;
 function cacheLoad(const key: string; var answer, reply: string): boolean;
 var
   text: string;
-  p, q, n: longint;
+  p, q, n, given: longint;
 begin
   cacheLoad := false;
   if (cacheDir = '') or not sysIsRegularFile(cacheDir + '/' + key) then
@@ -577,8 +656,13 @@ begin
   q := n - 2;
   answer := copy(text, 1, p - 1);
   reply := copy(text, p + 1, q - p - 1);
-  if (pos(#10, reply) > 0) or ((answer <> 'sat') and (answer <> 'unsat')) then
+  if (pos(#10, reply) > 0) or not isAnswer(answer) then
     exit;
+  if answer = 'unknown' then
+  begin
+    if not numberIn(reply, 3600, given) or (given < seconds) then
+      exit;
+  end;
   cacheLoad := true;
 end;
 
@@ -765,6 +849,175 @@ begin
   bufAdd(proofsText, line + #10);
 end;
 
+{ What earlier runs know of r's checks. }
+procedure recall(r: PRoutine);
+var
+  i: longint;
+  answer, reply: string;
+begin
+  listInit(r^.answers);
+  listInit(r^.replies);
+  listInit(r^.cached);
+  listInit(r^.keys);
+  r^.missing := 0;
+  if (r^.unknown <> '') or (r^.obligations.count = 0) then
+    exit;
+  cacheKeys(r, r^.keys);
+  for i := 0 to r^.obligations.count - 1 do
+  begin
+    answer := '';
+    reply := '';
+    if cacheLoad(strAt(r^.keys, i), answer, reply) then
+      listAdd(r^.cached, newStr('yes'))
+    else
+    begin
+      answer := '';
+      reply := '';
+      listAdd(r^.cached, newStr(''));
+      r^.missing := r^.missing + 1;
+    end;
+    listAdd(r^.answers, newStr(answer));
+    listAdd(r^.replies, newStr(reply));
+  end;
+end;
+
+{ Takes what the solver wrote about r's missing checks; if it ran out of
+  memory (short), it gave up on the rest. False (reported) if it is not an
+  answer to each. }
+function take(r: PRoutine; const text: string; weak, short: boolean): boolean;
+var
+  lines, said: TPtrList;
+  i, k, answered: longint;
+  l, answer: string;
+begin
+  take := false;
+  splitLines(text, lines);
+  listInit(said);
+  for i := 0 to lines.count - 1 do
+  begin
+    l := strAt(lines, i);
+    { z3's time can end in another command than a check, even in the (push)
+      before one: what it says after that is about something else. }
+    if not cvc5 and startsWith(l, '(error') and
+       (copy(l, length(l) - 11, 12) = ': canceled")') then
+    begin
+      short := true;
+      break;
+    end;
+    if startsWith(l, '(error') then
+    begin
+      verifyError('the solver rejected what p3 wrote for ' + r^.name + ': ' +
+                  l);
+      exit;
+    end;
+    if isAnswer(l) then
+      listAdd(said, newStr(l));
+  end;
+  answered := said.count;
+  if short then
+    while said.count < r^.missing do
+      listAdd(said, newStr('unknown'));
+  if said.count <> r^.missing then
+  begin
+    l := '';
+    if lines.count > 0 then
+      l := ': ' + strAt(lines, 0);
+    verifyError('the solver answered ' + intToStr(said.count) + ' of ' +
+                intToStr(r^.missing) + ' checks of ' + r^.name + l);
+    exit;
+  end;
+  k := 0;
+  for i := 0 to r^.answers.count - 1 do
+    if strAt(r^.answers, i) = '' then
+    begin
+      answer := strAt(said, k);
+      k := k + 1;
+      if weak and (answer <> 'unsat') then
+        continue;
+      PStr(listGet(r^.answers, i))^.text := answer;
+      r^.missing := r^.missing - 1;
+      if answer = 'unsat' then
+        cacheStore(strAt(r^.keys, i), answer, '')
+      else if (answer = 'unknown') and (k <= answered) then
+        cacheStore(strAt(r^.keys, i), answer, intToStr(seconds));
+    end;
+  take := true;
+end;
+
+{ Asks the solver for the answers that are missing, of all the routines at
+  once. False (reported) if it could not be used. }
+function ask(const routines: TPtrList): boolean;
+var
+  asked, scripts, replies, ranOut: TPtrList;
+  n, i: longint;
+  r: PRoutine;
+  f: PFailed;
+  weak: boolean;
+begin
+  ask := false;
+  { First without the exact meaning of operations on bits, which can keep a
+    solver from what does not need it. Only "unsat" counts then: it knows
+    less than is true, so it proves nothing false, but a "sat" may be. }
+  for weak := true downto false do
+  begin
+    listInit(asked);
+    listInit(scripts);
+    for n := 0 to routines.count - 1 do
+    begin
+      r := PRoutine(listGet(routines, n));
+      if (r^.missing > 0) and (not weak or hasWeaker(r)) then
+      begin
+        listAdd(asked, r);
+        listAdd(scripts, newStr(scriptWithout(r, r^.answers, weak)));
+      end;
+    end;
+    if asked.count = 0 then
+      continue;
+    if not runSolvers(scripts, replies, ranOut) then
+    begin
+      verifyError('cannot run ''' + solver + '''');
+      exit;
+    end;
+    for n := 0 to asked.count - 1 do
+      if not take(PRoutine(listGet(asked, n)), strAt(replies, n), weak,
+                  strAt(ranOut, n) <> '') then
+        exit;
+  end;
+  { The values of each check that fails. }
+  listInit(asked);
+  listInit(scripts);
+  for n := 0 to routines.count - 1 do
+  begin
+    r := PRoutine(listGet(routines, n));
+    for i := 0 to r^.answers.count - 1 do
+      if (strAt(r^.answers, i) = 'sat') and (strAt(r^.cached, i) = '') then
+      begin
+        if PObligation(listGet(r^.obligations, i))^.values = '' then
+        begin
+          cacheStore(strAt(r^.keys, i), 'sat', '');
+          continue;
+        end;
+        new(f);
+        f^.r := r;
+        f^.index := i;
+        listAdd(asked, f);
+        listAdd(scripts, newStr(modelScript(r, i)));
+      end;
+  end;
+  ask := true;
+  if (asked.count = 0) or not runSolvers(scripts, replies, ranOut) then
+    exit; { (without the values) }
+  for n := 0 to asked.count - 1 do
+  begin
+    f := PFailed(listGet(asked, n));
+    PStr(listGet(f^.r^.replies, f^.index))^.text :=
+      modelReply(strAt(replies, n));
+    if strAt(f^.r^.replies, f^.index) <> '' then
+      cacheStore(strAt(f^.r^.keys, f^.index), 'sat',
+                 strAt(f^.r^.replies, f^.index));
+  end;
+end;
+
 { Proves the routines of one file and reports them. False if the solver could
   not be used. }
 function report(const routines: TPtrList; const fileName: string): boolean;
@@ -772,13 +1025,13 @@ var
   n, i, wrong, open_, count, colon: longint;
   r: PRoutine;
   o: PObligation;
-  lines, answers, replies, keys, cached, said: TPtrList;
-  k, missing: longint;
-  have, weak: boolean;
-  answer, reply: string;
-  l, where, at, when_, checks, failures, entry, values, status: string;
+  where, at, when_, checks, failures, entry, values, status: string;
 begin
   report := false;
+  for n := 0 to routines.count - 1 do
+    recall(PRoutine(listGet(routines, n)));
+  if not ask(routines) then
+    exit;
   for n := 0 to routines.count - 1 do
   begin
     r := PRoutine(listGet(routines, n));
@@ -791,85 +1044,13 @@ begin
       continue;
     end;
     count := r^.obligations.count;
-    listInit(answers);
-    listInit(replies);
-    listInit(lines);
-    listInit(keys);
-    listInit(cached);
-    missing := 0;
-    if count > 0 then
-      cacheKeys(r, keys);
-    for i := 0 to count - 1 do
-    begin
-      answer := '';
-      reply := '';
-      if cacheLoad(strAt(keys, i), answer, reply) then
-        listAdd(cached, newStr('yes'))
-      else
-      begin
-        answer := '';
-        reply := '';
-        listAdd(cached, newStr(''));
-        missing := missing + 1;
-      end;
-      listAdd(answers, newStr(answer));
-      listAdd(replies, newStr(reply));
-    end;
-    { First without the exact meaning of operations on bits, which can keep a
-      solver from what does not need it. Only "unsat" counts then: it knows
-      less than is true, so it proves nothing false, but a "sat" may be. }
-    for weak := true downto false do
-    begin
-      if (missing = 0) or (weak and not hasWeaker(r)) then
-        continue;
-      if not runSolver(scriptWithout(r, answers, weak), lines) then
-      begin
-        verifyError('cannot run ''' + solver + '''');
-        exit;
-      end;
-      listInit(said);
-      for i := 0 to lines.count - 1 do
-      begin
-        l := strAt(lines, i);
-        if startsWith(l, '(error') then
-        begin
-          verifyError('the solver rejected what p3 wrote for ' + r^.name +
-                      ': ' + l);
-          exit;
-        end;
-        if isAnswer(l) then
-          listAdd(said, newStr(l));
-      end;
-      if said.count <> missing then
-      begin
-        l := '';
-        if lines.count > 0 then
-          l := ': ' + strAt(lines, 0);
-        verifyError('the solver answered ' + intToStr(said.count) + ' of ' +
-                    intToStr(missing) + ' checks of ' + r^.name + l);
-        exit;
-      end;
-      k := 0;
-      for i := 0 to count - 1 do
-        if strAt(answers, i) = '' then
-        begin
-          answer := strAt(said, k);
-          k := k + 1;
-          if weak and (answer <> 'unsat') then
-            continue;
-          PStr(listGet(answers, i))^.text := answer;
-          missing := missing - 1;
-          if answer = 'unsat' then
-            cacheStore(strAt(keys, i), 'unsat', '');
-        end;
-    end;
     wrong := 0;
     open_ := 0;
     failures := '';
     for i := 0 to count - 1 do
     begin
       o := PObligation(listGet(r^.obligations, i));
-      if strAt(answers, i) = 'unsat' then
+      if strAt(r^.answers, i) = 'unsat' then
       begin
         noteProof(fileName, o);
         continue;
@@ -880,11 +1061,13 @@ begin
                ',"line":' + copy(o^.at, 1, colon - 1) +
                ',"message":' + jsonString(o^.message);
       values := '';
-      if strAt(answers, i) = 'unknown' then
+      if strAt(r^.answers, i) = 'unknown' then
       begin
         open_ := open_ + 1;
         say(at + 'unknown  ' + r^.name + ': ' + o^.message +
             ' (the solver gave up)');
+        if strAt(r^.cached, i) <> '' then
+          notAsked := notAsked + 1;
         status := 'unknown';
       end
       else
@@ -892,15 +1075,9 @@ begin
         wrong := wrong + 1;
         say(at + 'failed   ' + r^.name + ': ' + o^.message);
         status := 'failed';
-        reply := strAt(replies, i);
-        have := strAt(cached, i) <> '';
-        if not have and (o^.values <> '') then
-          have := modelReply(r, i, reply);
-        if (strAt(cached, i) = '') and (have or (o^.values = '')) then
-          cacheStore(strAt(keys, i), 'sat', reply);
-        if (o^.values <> '') and have then
+        if strAt(r^.replies, i) <> '' then
         begin
-          when_ := counterexample(o, reply, values);
+          when_ := counterexample(o, strAt(r^.replies, i), values);
           if when_ <> '' then
             say('    when ' + when_);
         end;
@@ -1036,6 +1213,7 @@ var
 begin
   optSolver := '';
   optSeconds := 0;
+  optJobs := 0;
   optChecksOnly := false;
   optJson := false;
   optNoCache := false;
@@ -1052,6 +1230,7 @@ begin
   proved := 0;
   bad := 0;
   unknown := 0;
+  notAsked := 0;
   i := first;
   while i <= paramcount do
   begin
@@ -1068,6 +1247,14 @@ begin
       elisionPath := after(a, '--write-elision=')
     else if startsWith(a, '--solver=') then
       optSolver := after(a, '--solver=')
+    else if startsWith(a, '--jobs=') then
+    begin
+      if not numberIn(after(a, '--jobs='), 256, optJobs) or (optJobs < 1) then
+      begin
+        verifyError('--jobs takes a number from 1 to 256');
+        stop(1);
+      end;
+    end
     else if startsWith(a, '--timeout=') then
     begin
       v := after(a, '--timeout=');
@@ -1124,6 +1311,9 @@ begin
                 '--checks-only');
     stop(1);
   end;
+  if (optJobs = 0) and sysGetEnv('P3_VERIFY_JOBS', v) then
+    if not numberIn(v, 256, optJobs) then
+      optJobs := 0;
   cacheDir := '';
   if not optNoCache then
     cacheDir := cacheDirectory;
@@ -1189,6 +1379,15 @@ begin
       say('assumed: ' + strAt(assumed, i));
     say('p3 verify: ' + intToStr(proved) + ' proved, ' + intToStr(bad) +
         ' failed, ' + intToStr(unknown) + ' unknown');
+  end;
+  if notAsked > 0 then { (not in the report: it is the same as the first time) }
+  begin
+    a := ' checks that the solver gave up on earlier were';
+    if notAsked = 1 then
+      a := ' check that the solver gave up on earlier was';
+    sysFlush;
+    sysWrite(sysErr, 'p3: note: ' + intToStr(notAsked) + a +
+             ' not asked again (--no-cache or a longer --timeout does)' + #10);
   end;
   if proofsPath <> '' then
     if not sysWriteFile(proofsPath, proofsText.data, proofsText.len) then
