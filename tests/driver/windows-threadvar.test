@@ -1,0 +1,18 @@
+; Thread variables in a Windows program linked with an older binutils (its ld,
+; 2.42 for one, takes each use of one for an address, which Windows then
+; corrects as it loads the program: the variable was somewhere else). p3
+; removes these relocations, the 32-bit ones, and keeps the others.
+; REQUIRES: windows-runtime
+; RUN: rm -rf %t.dir && mkdir -p %t.dir
+; RUN: cp %S/Inputs/old-binutils-cc.py %t.dir/cc && chmod +x %t.dir/cc
+
+; The real linker, whichever version it is.
+; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 %S/../run/threadvar-simple.pas -o %t.dir/a.exe
+; RUN: llvm-readobj --coff-basereloc %t.dir/a.exe | FileCheck %s
+
+; One that does it.
+; RUN: env P3_CROSS_CC=%t.dir/cc %p3 --mode=objfpc --target=x86_64-w64-mingw32 %S/../run/threadvar-simple.pas -o %t.dir/b.exe
+; RUN: llvm-readobj --coff-basereloc %t.dir/b.exe | FileCheck %s
+; CHECK-NOT: Type: HIGHLOW
+; CHECK: Type: DIR64
+; CHECK-NOT: Type: HIGHLOW

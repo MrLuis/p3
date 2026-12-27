@@ -6,6 +6,7 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -13,6 +14,7 @@
 #include "llvm/Support/Program.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace p3;
 
@@ -281,6 +283,66 @@ static std::string mingwRuntimeLibrary(llvm::StringRef Flat, llvm::StringRef CC,
   return Variant(CRT);
 }
 
+/// Binutils' ld before 2.43 or so lists each use of a thread variable among
+/// the places that Windows must correct when it loads the program somewhere
+/// else than its preferred address (always, with ASLR), though it is an
+/// offset in the thread's own block: the program then uses other memory.
+/// These entries are the 32-bit ones, which nothing in a 64-bit program can
+/// need: they become the kind that Windows skips.
+static bool dropWrongRelocations(llvm::StringRef Path) {
+  auto File = llvm::MemoryBuffer::getFile(Path, /*IsText=*/false,
+                                          /*RequiresNullTerminator=*/false,
+                                          /*IsVolatile=*/true);
+  if (!File)
+    return true; // (/dev/null, or a linker that wrote nothing)
+  std::string Data = (*File)->getBuffer().str();
+  File->reset();
+  using namespace llvm::support;
+  auto Read16 = [&](uint64_t At) -> uint32_t {
+    return At + 2 <= Data.size() ? endian::read16le(Data.data() + At) : 0;
+  };
+  auto Read32 = [&](uint64_t At) -> uint64_t {
+    return At + 4 <= Data.size() ? endian::read32le(Data.data() + At) : 0;
+  };
+  uint64_t PE = Read32(0x3c), Opt = PE + 24;
+  if (Read16(0) != 0x5a4d || Read32(PE) != 0x4550 || Read16(Opt) != 0x20b ||
+      Read32(Opt + 108) < 6) // PE32+, with a table of relocations
+    return true;
+  uint64_t Table = Read32(Opt + 152), Left = Read32(Opt + 156);
+  uint64_t Section = Opt + Read16(PE + 20), At = 0;
+  for (unsigned I = Read16(PE + 6); I && !At; --I, Section += 40)
+    if (Table >= Read32(Section + 12) &&
+        Table < Read32(Section + 12) + Read32(Section + 16))
+      At = Table - Read32(Section + 12) + Read32(Section + 20);
+  if (!At || At + Left > Data.size())
+    return true;
+  bool Changed = false;
+  while (Left >= 8) { // blocks: a page, the block's size, its entries
+    uint64_t Size = Read32(At + 4);
+    if (Size < 8 || Size > Left)
+      break;
+    for (uint64_t E = At + 8; E + 2 <= At + Size; E += 2)
+      if (Read16(E) >> 12 == 3) { // IMAGE_REL_BASED_HIGHLOW: _ABSOLUTE
+        endian::write16le(Data.data() + E, 0);
+        Changed = true;
+      }
+    At += Size;
+    Left -= Size;
+  }
+  if (!Changed)
+    return true;
+  endian::write32le(Data.data() + Opt + 64, 0); // no checksum
+  std::error_code EC;
+  llvm::raw_fd_ostream Out(Path, EC, llvm::sys::fs::OF_None);
+  if (EC)
+    return false;
+  Out << Data;
+  Out.close();
+  bool Written = !Out.has_error();
+  Out.clear_error();
+  return Written;
+}
+
 bool p3::linkExecutable(llvm::StringRef ObjectFile,
                          llvm::ArrayRef<std::string> UnitObjects,
                          llvm::StringRef OutputFile,
@@ -445,6 +507,11 @@ bool p3::linkExecutable(llvm::StringRef ObjectFile,
   }
   if (RC != 0) {
     Diags.error("linker command failed with exit code " + llvm::Twine(RC));
+    return false;
+  }
+  if (T.isWindowsGNUEnvironment() && T.isArch64Bit() &&
+      !dropWrongRelocations(OutputFile)) {
+    Diags.error("cannot write '" + llvm::Twine(OutputFile) + "'");
     return false;
   }
   // Mach-O leaves DWARF in the .o files (which EmitExe deletes right after
