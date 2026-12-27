@@ -1,0 +1,73 @@
+; What an asm block may name and do. Errors of LLVM's assembler are given at
+; the instruction, each one, once.
+; REQUIRES: llvm-target-x86
+; REQUIRES: llvm-target-aarch64
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/names.pas -o %t.o 2>&1 | FileCheck --check-prefix=NAMES %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/text.pas -o %t.o 2>&1 | FileCheck --check-prefix=TEXT %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/assembler.pas -o %t.o 2>&1 | FileCheck --check-prefix=ASM %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -O0 --emit-llvm %S/Inputs/asm-block/assembler.pas -o %t.ll 2>&1 | FileCheck --check-prefix=ASM %s
+;
+; Braces are a comment: an AVX-512 mask must not vanish silently.
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -c %S/Inputs/asm-block/braces.pas -o %t.o 2>&1 | FileCheck --check-prefix=BRACES %s
+;
+; A block is unsafe: a warning if asked for, an error with --safe=verified.
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -Wunsafe -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=WARN %s
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu --safe=verified -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=VERIFIED %s
+;
+; Another processor: the block in $ifdef is not compiled.
+; RUN: not %p3 --mode=objfpc --target=aarch64-linux-gnu -c %S/Inputs/asm-block/unsafe.pas -o %t.o 2>&1 | FileCheck --check-prefix=ARM %s
+; NAMES: names.pas:10:12: error: a variable of an enclosing routine cannot be used in an asm block yet: 'L'
+; NAMES: names.pas:15:10: error: use of undeclared identifier 'foo'
+; NAMES: names.pas:18:10: error: a constant needs '$' in an asm block: '$K'
+; NAMES: names.pas:19:11: error: 'L' is a variable: only a constant can follow '$' in an asm block
+; NAMES: names.pas:20:11: error: a constant that is not an ordinal cannot be used in an asm block yet: 'F'
+; NAMES: names.pas:21:10: error: a variable of type 'ansistring' cannot be used in an asm block yet: 'Str'
+; NAMES: names.pas:22:10: error: a variable of type 'array of integer' cannot be used in an asm block yet: 'D'
+; NAMES: names.pas:23:10: error: a variable of type 'R' cannot be used in an asm block yet: 'Rec'
+; NAMES: names.pas:24:10: error: a field or a unit's name cannot be used in an asm block yet: 'Rec.X'
+; NAMES: names.pas:25:10: error: variable 'L' must be a whole operand in an asm block
+; NAMES: names.pas:26:10: error: variable 'L' must be a whole operand in an asm block
+; NAMES: names.pas:27:16: error: 'V' is a variable's address here: load it into a register and write through that
+; NAMES: names.pas:28:16: error: cannot modify constant parameter 'C'
+; NAMES: names.pas:5:39: note: 'C' declared here
+; NAMES: names.pas:29:10: warning: 'movl' uses 4 bytes of memory, but 'B' has 1
+; NAMES: names.pas:30:9: error: label '.Lnone' is not defined in this asm block
+; NAMES-NOT: error:
+; TEXT: text.pas:7:5: error: a label in an asm block must start with '.L', such as '.Lloop'
+; TEXT: text.pas:8:5: error: a label in an asm block must start with '.L', such as '.Lloop'
+; TEXT: text.pas:10:3: error: label '.La' is defined twice in this asm block
+; TEXT: text.pas:6:5: error: directive '.globl' cannot be used in an asm block
+; TEXT: text.pas:11:10: error: a routine cannot be used in an asm block yet: 'Outer'
+; TEXT: text.pas:13:9: error: '#' does not start a comment in an asm block: use '//' or '{ }'
+; TEXT: text.pas:14:11: error: expected one character between the quotes in an asm block (text goes between double quotes)
+; TEXT: text.pas:15:5: error: expected an instruction, found '"text"'
+; TEXT: text.pas:20:18: error: cannot assign to 'I' inside a 'for' loop that it controls
+; TEXT: text.pas:18:3: note: 'for' loop is here
+; TEXT: text.pas:21:12: warning: register 'EBX' is not in the asm block's list of registers; it is taken as changed
+; TEXT: text.pas:25:15: error: 'FOO' is not a register of x86-64
+; TEXT: text.pas:25:22: error: an asm block must keep register 'RSP'
+; TEXT: text.pas:24:5: warning: 'cpuid' changes register 'RBX', which is not in the asm block's list of registers; it is taken as changed
+; TEXT: text.pas:24:5: warning: 'cpuid' changes register 'RCX', which is not in the asm block's list of registers; it is taken as changed
+; TEXT: text.pas:24:5: warning: 'cpuid' changes register 'RDX', which is not in the asm block's list of registers; it is taken as changed
+; TEXT-NOT: error:
+; ASM: assembler.pas:6:5: error: in the asm block: invalid instruction mnemonic 'blah'
+; ASM: assembler.pas:7:5: error: in the asm block: invalid register name
+; ASM: assembler.pas:8:5: error: in the asm block: too few operands for instruction
+; ASM: assembler.pas:10:5: error: in the asm block: invalid operand for instruction
+; ASM-NOT: error:
+; NONE-NOT: {{error|warning}}:
+; WARN: unsafe.pas:3:3: warning: asm block outside 'unsafe' [-Wunsafe]
+; WARN: unsafe.pas:5:22: warning: asm block outside 'unsafe' [-Wunsafe]
+; WARN-NOT: warning:
+; VERIFIED: unsafe.pas:3:3: error: with --safe=verified an asm block must be inside 'unsafe'
+; VERIFIED: unsafe.pas:5:22: error: with --safe=verified an asm block must be inside 'unsafe'
+; VERIFIED-NOT: error:
+; ARM: unsafe.pas:3:3: error: asm blocks are for x86-64 only, and this program is built for aarch64: put it between {$ifdef CPUX86_64} and {$endif}
+; ARM: unsafe.pas:4:10: error: asm blocks are for x86-64 only
+; ARM-NOT: error:
+; BRACES: braces.pas:5:31: error: '{%k1}' cannot be used in an asm block yet: braces are a comment
+; BRACES: braces.pas:5:36: error: '{z}' cannot be used in an asm block yet: braces are a comment
+; BRACES: braces.pas:6:13: error: '{1to16}' cannot be used in an asm block yet: braces are a comment
+; BRACES: braces.pas:7:12: error: '{rn-sae}' cannot be used in an asm block yet: braces are a comment
+; BRACES-NOT: error:

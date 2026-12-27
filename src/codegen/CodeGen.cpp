@@ -907,6 +907,9 @@ llvm::FunctionCallee CodeGenModule::frameRuntime(llvm::StringRef Name){
 /// [NoInline]: LLVM does not expand calls to the routine; [AlwaysInline]: it does
 /// wherever it can.
 static void addInliningAttrs(const RoutineDecl *R, llvm::Function *F) {
+  // (a routine with an asm block is never expanded: see emitAsm)
+  if (F->hasFnAttribute(llvm::Attribute::NoInline))
+    return;
   if (R->hasAttribute("noinline"))
     F->addFnAttr(llvm::Attribute::NoInline);
   if (R->hasAttribute("alwaysinline"))
@@ -1450,6 +1453,12 @@ void CodeGenModule::markDefinedFunctionsNounwind(){
   for (auto &[R, F] : Codes)
     if (F && !F->isDeclaration())
       addInliningAttrs(R, F);
+  if (CGOpts.AsmUses)
+    for (AsmUse &U : *CGOpts.AsmUses) {
+      U.CPU = U.Fn->getFnAttribute("target-cpu").getValueAsString();
+      U.Features = U.Fn->getFnAttribute("target-features").getValueAsString();
+      U.Fn = nullptr;
+    }
 }
 
 

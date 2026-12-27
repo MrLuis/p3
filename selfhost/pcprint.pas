@@ -1273,6 +1273,66 @@ begin
   indent := indent - 2;
 end;
 
+{ asm ... end: its lines, and the variables they name }
+procedure asmStmt(s: PNode);
+var
+  i: longint;
+  p: PAsmPiece;
+  text: TBuf;
+  at: TLoc;
+
+  procedure flush;
+  begin
+    if text.len > 0 then
+    begin
+      line('AsmLine ''');
+      bufAddChars(outBuf, text.data, 0, text.len);
+      bufAddChar(outBuf, '''');
+      loc(at);
+    end;
+    bufClear(text);
+  end;
+
+begin
+  line('AsmStmt');
+  if s^.asmBlock^.hasRegisters then
+  begin
+    bufAdd(outBuf, ' [');
+    for i := 0 to s^.asmBlock^.registers.count - 1 do
+    begin
+      if i > 0 then
+        bufAdd(outBuf, ', ');
+      bufAddChar(outBuf, '''');
+      bufAddName(outBuf, PAsmPiece(listGet(s^.asmBlock^.registers, i))^.text);
+      bufAddChar(outBuf, '''');
+    end;
+    bufAddChar(outBuf, ']');
+  end;
+  loc(s^.b);
+  indent := indent + 2;
+  bufInit(text);
+  at := s^.b;
+  for i := 0 to s^.asmBlock^.pieces.count - 1 do
+  begin
+    p := PAsmPiece(listGet(s^.asmBlock^.pieces, i));
+    if p^.text = nil then
+      flush
+    else
+    begin
+      if text.len = 0 then
+        at := p^.loc
+      else
+        bufAddChar(text, ' ');
+      bufAddName(text, p^.text);
+    end;
+  end;
+  flush;
+  bufFree(text);
+  for i := 0 to s^.args.count - 1 do
+    visitExpr(PNode(listGet(s^.args, i)));
+  indent := indent - 2;
+end;
+
 procedure visitStmt(s: PNode);
 var
   i: longint;
@@ -1292,6 +1352,9 @@ begin
         indent := indent - 2;
       end;
     nkProcCall:
+      if s^.asmBlock <> nil then
+        asmStmt(s)
+      else
       begin
         lineName('ProcCallStmt ''', s^.callee.name);
         if parseTree and s^.hasParens then

@@ -1,0 +1,18 @@
+; What an asm block does is not known to the verifier: its routine is unknown,
+; never proved.
+; REQUIRES: llvm-target-x86
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --emit-smt %t/a.pas | FileCheck %s
+; CHECK: ; routine F (line 2)
+; CHECK-NEXT: ; unknown: an asm block (line 5)
+; CHECK-NOT: (check-sat)
+
+;--- a.pas
+program a;
+function F(A: Integer): Integer;
+ensures Result = A;
+begin
+  asm movl A, %eax; movl %eax, Result end;
+end;
+begin
+end.

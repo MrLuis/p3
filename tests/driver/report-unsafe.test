@@ -18,7 +18,7 @@
 ; TEXT-NEXT: p3:   {{.*}}a.pas:19:8: unchecked: unchecked expression
 ; TEXT-NEXT: p3:   {{.*}}a.pas:20:3: escape: 'GetMem' used outside 'unsafe'
 ; TEXT-NEXT: p3:   {{.*}}a.pas:21:3: escape: 'FreeMem' used outside 'unsafe'
-; TEXT-NEXT: p3: totals: unsafe 1, unchecked 2, escape 4, external 1, range-off 1, overflow-off 1, pointermath-unchecked 0, memtracking-off 0
+; TEXT-NEXT: p3: totals: unsafe 1, unchecked 2, escape 4, external 1, range-off 1, overflow-off 1, pointermath-unchecked 0, memtracking-off 0, asm 0
 ;
 ; --- Not given: no report
 ; RUN: %p3 --mode=objfpc --check %t/a.pas 2>&1 | FileCheck --check-prefix=NONE --allow-empty %s
@@ -32,9 +32,9 @@
 ; RUN: %p3 --mode=objfpc --report-unsafe=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=JSON %s
 ; JSON: {"entries":[{"column":5,"detail":"'absolute' variable overlay outside 'unsafe'","file":"{{[^"]*}}a.pas","kind":"escape","line":4},
 ; JSON-SAME: {"column":3,"file":"{{[^"]*}}a.pas","form":"block","kind":"unsafe","line":12}
-; JSON-SAME: "options":{"memtracking":"auto","overflowChecks":true,"rangeChecks":true,"safe":"standard"},"p3UnsafeReport":1,"totals":{"all":10,"escape":4,"external":1,"memtracking-off":0,"overflow-off":1,"pointermath-unchecked":0,"range-off":1,"unchecked":2,"unsafe":1}}
+; JSON-SAME: "options":{"memtracking":"auto","overflowChecks":true,"rangeChecks":true,"safe":"standard"},"p3UnsafeReport":1,"totals":{"all":10,"asm":0,"escape":4,"external":1,"memtracking-off":0,"overflow-off":1,"pointermath-unchecked":0,"range-off":1,"unchecked":2,"unsafe":1}}
 ;
-; --- --verbose keeps to its own three groups
+; --- --verbose keeps to its own groups
 ; RUN: %p3 --mode=objfpc --verbose --check %t/a.pas 2>&1 | FileCheck --check-prefix=VERB %s
 ; VERB: p3: unsafe: 1 block, 0 expressions
 ; VERB-NOT: escape

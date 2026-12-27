@@ -407,6 +407,7 @@ class Parser {
   Stmt *parseIfStmt();
   Stmt *parseWhileStmt();
   Stmt *parseRepeatStmt();
+  Stmt *parseAsmStmt();
   Stmt *parseForStmt();
   Stmt *parseCaseStmt();
   Stmt *parseWithStmt();

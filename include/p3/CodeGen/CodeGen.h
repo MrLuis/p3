@@ -3,7 +3,9 @@
 #ifndef P3_CODEGEN_CODEGEN_H
 #define P3_CODEGEN_CODEGEN_H
 
+#include "p3/Basic/SourceLocation.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <memory>
@@ -12,10 +14,14 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace llvm {
+class Function;
+class InlineAsm;
 class LLVMContext;
 class Module;
+class Type;
 class TargetMachine;
 } // namespace llvm
 
@@ -23,9 +29,21 @@ namespace p3 {
 
 class CheckDirectives;
 class ProgramDecl;
+class RoutineDecl;
+class VarDecl;
 class UnitDecl;
 class SourceManager;
 struct LangOptions;
+
+/// An asm block in the module.
+struct AsmUse {
+  llvm::InlineAsm *Text;
+  llvm::SmallVector<llvm::Type *, 4> Operands; ///< what each points to
+  llvm::Function *Fn; ///< it is in (only until its attributes are set)
+  std::string CPU, Features; ///< of the routine it is in
+  SourceLocation Loc;
+  llvm::ArrayRef<SourceLocation> Lines; ///< of Text's lines
+};
 
 /// Runtime checks. ISO 7185 calls these conditions "errors", so they are on
 /// by default; -fno-range-checks / -fno-overflow-checks turn them off.
@@ -95,6 +113,8 @@ struct CodeGenOptions {
   std::string ProfileInstrGenerate;
   /// -fprofile-instr-use=<file>: optimize with the profile.
   std::string ProfileInstrUse;
+  /// The asm blocks emitted are noted here, for checkAsm (Backend.h).
+  std::vector<AsmUse> *AsmUses = nullptr;
 };
 
 /// Does a routine of M use scalable vectors (vector[*] of T) without a target

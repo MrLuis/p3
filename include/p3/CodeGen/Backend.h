@@ -11,12 +11,14 @@
 #include <string>
 
 namespace llvm {
+class LLVMContext;
 class Module;
 class TargetMachine;
 } // namespace llvm
 
 namespace p3 {
 
+struct AsmUse; // (CodeGen.h)
 class DiagnosticsEngine;
 
 /// Registers every LLVM target compiled into libLLVM (call once).
@@ -69,6 +71,13 @@ bool writeModuleIR(llvm::Module &M, llvm::StringRef Path,
 bool verifyModule(llvm::Module &M, DiagnosticsEngine &Diags);
 
 enum class OutputKind { LLVMIR, Assembly, Object };
+
+/// Has LLVM's assembler read each asm block of Uses on its own, for TM's
+/// target, and reports its errors at the instructions' places in the source.
+/// (In the program itself LLVM ends the compilation at the first one,
+/// without a place.) False if there was one.
+bool checkAsm(llvm::ArrayRef<AsmUse> Uses, llvm::TargetMachine &TM,
+              llvm::LLVMContext &Ctx, DiagnosticsEngine &Diags);
 
 /// Writes M to Path ("-" = stdout). Returns false on error (reported).
 bool emitOutput(llvm::Module &M, llvm::TargetMachine &TM, OutputKind Kind,

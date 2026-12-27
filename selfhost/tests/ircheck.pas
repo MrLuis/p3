@@ -205,6 +205,15 @@ function LLVMBuildCall2(b, t, f: pointer; var args: pointer; n: longint; name: p
   cdecl; external name 'LLVMBuildCall2';
 procedure LLVMAddCallSiteAttribute(call: pointer; index: longint; attr: pointer); cdecl;
   external name 'LLVMAddCallSiteAttribute';
+function LLVMGetInlineAsm(ty: pointer; text: pchar; textLen: int64; constraints: pchar;
+  constraintsLen: int64; hasSideEffects, isAlignStack, dialect, canThrow: longint): pointer;
+  cdecl; external name 'LLVMGetInlineAsm';
+function LLVMCreateTypeAttribute(c: pointer; kind: longint; t: pointer): pointer; cdecl;
+  external name 'LLVMCreateTypeAttribute';
+procedure LLVMAddTargetDependentFunctionAttr(f: pointer; name, value: pchar); cdecl;
+  external name 'LLVMAddTargetDependentFunctionAttr';
+function LLVMCreateMemoryBufferWithMemoryRangeCopy(data: pointer; len: int64;
+  name: pchar): pointer; cdecl; external name 'LLVMCreateMemoryBufferWithMemoryRangeCopy';
 procedure LLVMSetFastMathFlags(v: pointer; flags: longint); cdecl;
   external name 'LLVMSetFastMathFlags';
 
@@ -2548,6 +2557,159 @@ begin
   endModule;
 end;
 
+{ asm blocks: the call, what it does to its function, and the module with one
+  block that the driver gives to LLVM's assembler. }
+procedure checkAsmBlocks;
+const
+  numTexts = 3;
+var
+  i32, dbl: TT;
+  params: TTList;
+  x, slot: TVal;
+  a: PIRAsm;
+  blocks: array[0..numTexts - 1] of PIRAsm;
+  box: PTVBox;
+  ptrs, types: TPtrList;
+  refs, elems: TRefs;
+  i: longint;
+  b, b2, feature: string;
+
+  { text k: every kind of character, no operand, and a second time }
+  function text(k: longint): string;
+  begin
+    if k = 1 then
+      exit('nop');
+    text := 'movl ${0}, %eax' + #10#9 + '.ascii "a\n$$~\""' + #10 + '${:private}L_${:uid}:' +
+            #10#9 + 'movsd ${1}, %xmm0' + #1;
+  end;
+
+  { a call of text k, with the operands of refs and elems, on LLVM's side }
+  procedure llvmCall(builder: pointer; k, n: longint);
+  var
+    ft, fn, call: pointer;
+    t, c: string;
+    tys: TRefs;
+    j, kind: longint;
+  begin
+    c := '';
+    for j := 0 to n - 1 do
+    begin
+      tys[j] := tPtr.l;
+      c := c + '*m,';
+    end;
+    c := c + '~{rax},~{st(1)}';
+    ft := LLVMFunctionType(LLVMVoidTypeInContext(ctx), tys[0], n, 0);
+    t := text(k);
+    fn := LLVMGetInlineAsm(ft, @t[1], length(t), @c[1], length(c), 1, 0, 0, 0);
+    call := LLVMBuildCall2(builder, ft, fn, refs[0], n, cn);
+    kind := LLVMGetEnumAttributeKindForName(cs(b, 'elementtype'), 11);
+    for j := 0 to n - 1 do
+      LLVMAddCallSiteAttribute(call, j + 1, LLVMCreateTypeAttribute(ctx, kind, elems[j]));
+  end;
+
+  procedure addAttr(const name: string);
+  var
+    kind: longint;
+  begin
+    kind := LLVMGetEnumAttributeKindForName(cs(b, name), length(name));
+    LLVMAddAttributeAtIndex(lfn, -1, LLVMCreateEnumAttribute(ctx, kind, 0));
+  end;
+
+  { the module of block k, against LLVM's of the same }
+  procedure checkModule(k, n: longint);
+  var
+    m, fn, bb, buf, read: pointer;
+    ir: TBuf;
+    msg, p1, p2: pchar;
+    c, d: string;
+    none: TRefs;
+    j: longint;
+  begin
+    m := LLVMModuleCreateWithNameInContext(cs(c, 'asm'), ctx);
+    LLVMSetDataLayout(m, cs(c, layoutText));
+    LLVMSetTarget(m, cs(c, tripleText));
+    fn := LLVMAddFunction(m, cs(c, 'asm'),
+                          LLVMFunctionType(LLVMVoidTypeInContext(ctx), none[0], 0, 0));
+    LLVMAddTargetDependentFunctionAttr(fn, cs(c, 'target-features'), cs(d, '+' + feature));
+    bb := LLVMAppendBasicBlockInContext(ctx, fn, cn);
+    LLVMPositionBuilderAtEnd(bld, bb);
+    for j := 0 to n - 1 do
+      refs[j] := LLVMBuildAlloca(bld, elems[j], cs(c, 'a' + intToStr(j)));
+    llvmCall(bld, k, n);
+    LLVMBuildRetVoid(bld);
+    p1 := LLVMPrintModuleToString(m);
+    bufInit(ir);
+    irAsmModule(blocks[k], ir);
+    buf := LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.data, ir.len, cs(c, 'asm'));
+    read := nil;
+    msg := nil;
+    if LLVMParseIRInContext(ctx, buf, read, msg) <> 0 then
+    begin
+      failures := failures + 1;
+      say('DIFF in the module of asm block ' + intToStr(k) + ': LLVM cannot read it: ' +
+          cstring(msg));
+      exit;
+    end;
+    p2 := LLVMPrintModuleToString(read);
+    compareTexts('asm module ' + intToStr(k), cstring(p1), cstring(p2));
+    sections := sections + 1;
+    LLVMDisposeMessage(p1);
+    LLVMDisposeMessage(p2);
+    LLVMDisposeModule(m);
+    LLVMDisposeModule(read);
+    bufFree(ir);
+  end;
+
+begin
+  startModule('asm blocks');
+  feature := 'sve'; { ([Target] of the host's family is kept) }
+  if pos('x86_64', tripleText) = 1 then
+    feature := 'avx2';
+  i32 := tInt(32);
+  dbl := tDouble;
+  elems[0] := i32.l;
+  elems[1] := dbl.l;
+  two(params, tPtr, dbl);
+  beginFunction('f', false, tVoid, params);
+  x := arg(0);
+  slot.l := LLVMBuildAlloca(bld, dbl.l, cs(b, 'slot'));
+  slot.p := irAlloca(dbl.p, 'slot');
+  keep(arg(1), slot);
+  irAddFuncFeature(pfn, feature);
+  LLVMAddTargetDependentFunctionAttr(lfn, cs(b, 'target-features'), cs(b2, '+' + feature));
+  for i := 0 to numTexts - 1 do
+  begin
+    listInit(ptrs);
+    listInit(types);
+    if i <> 1 then
+    begin
+      box := PTVBox(arenaAlloc(sizeof(TV)));
+      box^ := x.p;
+      listAdd(ptrs, box);
+      box := PTVBox(arenaAlloc(sizeof(TV)));
+      box^ := slot.p;
+      listAdd(ptrs, box);
+      listAdd(types, i32.p);
+      listAdd(types, dbl.p);
+    end;
+    refs[0] := x.l;
+    refs[1] := slot.l;
+    llvmCall(bld, i, ptrs.count);
+    a := irAsm(intern(text(i)), intern(',~{rax},~{st(1)}'), ptrs, types);
+    if listGet(irAsmBlocks, i) <> pointer(a) then
+      die('irAsmBlocks');
+    blocks[i] := a;
+  end;
+  { (each once, however many blocks there are) }
+  addAttr('noinline');
+  addAttr('noredzone');
+  LLVMAddTargetDependentFunctionAttr(lfn, cs(b, 'frame-pointer'), cs(b2, 'all'));
+  endFunction;
+  for i := 0 to numTexts - 1 do
+    checkModule(i, blocks[i]^.types.count);
+  endModule;
+end;
+
 { Globals that are referred to before they have a value, and the removal
   of what nothing uses (done by CodeGen.cpp, not by LLVM: here LLVM's side
   never makes what pcir removes). }
@@ -2936,6 +3098,7 @@ begin
   checkAddresses;
   checkControlFlow;
   checkCalls;
+  checkAsmBlocks;
   checkModuleParts;
   checkVectors;
 end;

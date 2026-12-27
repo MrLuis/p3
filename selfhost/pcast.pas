@@ -38,6 +38,34 @@ type
   end;
   PIdent = ^TIdent;
 
+  { a word, string or character of an asm block's text, as written; text nil:
+    the end of a line }
+  PAsmPiece = ^TAsmPiece;
+  TAsmPiece = record
+    text: PName;
+    loc: TLoc;
+  end;
+  { How an asm block's text sees a variable it names: the variable; its
+    address (a var, out or constref parameter's name is its address, as in
+    Free Pascal); or a copy of its value (it must not be changed). }
+  TAsmOperand = (aoVariable, aoAddress, aoCopy);
+  PAsmOperand = ^TAsmOperand;
+  { asm ... end ['EAX', ...] (tp, objfpc). The statement is an nkProcCall
+    with this: to every analysis it is a call to an external routine with
+    the variables the text names as its var arguments, which is what it may
+    do. }
+  PAsmBlock = ^TAsmBlock;
+  TAsmBlock = record
+    pieces: TPtrList;      { of PAsmPiece }
+    hasRegisters: boolean; { the [...] is there, if empty }
+    registers: TPtrList;   { its strings (of PAsmPiece), without quotes }
+    { Sema: LLVM's inline assembly text and its constraints after the
+      operands'; how each of the statement's arguments is seen (of
+      PAsmOperand); where the lines of the text come from (of PAsmPiece) }
+    template, clobbers: PName;
+    operands, lines: TPtrList;
+  end;
+
   { an attribute written before a declaration: [name] or [name(args)];
     args: PNode, constants (Sema checks them); it names a source generator,
     the compiler gives none a meaning, except Target (a routine's instruction
@@ -281,7 +309,9 @@ type
          methodCast: longint;
          { the call of a lambda's copy factory, $copyN(k, s): that lambda
            (see isCopyFactory) }
-         copyLambda: PDecl);
+         copyLambda: PDecl;
+         { proccall: an asm block, not a call }
+         asmBlock: PAsmBlock);
       nkFormatted: (fmtValue, fmtWidth, fmtPrecision: PNode);
       { a template string with interpolations (tp, objfpc), an ansistring
         made of its text and of its values, each as write writes it:

@@ -17,6 +17,7 @@
 ; TEXT-NEXT: p3:   {{.*}}a.pas:12:8: unchecked expression
 ; TEXT-NEXT: p3: checked: 1 block, 0 expressions
 ; TEXT-NEXT: p3:   {{.*}}a.pas:14:3: checked block
+; TEXT-NEXT: p3: asm: 0 blocks
 ; TEXT-NEXT: p3: time: {{[0-9.]+}} s
 ; RUN: %t/a.out | FileCheck --check-prefix=OUT %s
 ; OUT: {{^[0-9]+$}}
@@ -30,7 +31,7 @@
 ; JSON: {"files":[{"lines":18,"path":"{{[^"]*}}a.pas"}],"p3Report":1,"safety":[
 ; JSON-SAME: {"column":3,"file":"{{[^"]*}}a.pas","form":"block","kind":"unsafe","line":5}
 ; JSON-SAME: "status":0
-; JSON-SAME: "totals":{"checked":1,"errors":0,"files":1,"lines":18,"unchecked":2,"unsafe":2,"warnings":0}
+; JSON-SAME: "totals":{"asm":0,"checked":1,"errors":0,"files":1,"lines":18,"unchecked":2,"unsafe":2,"warnings":0}
 ;
 ; --- A failed compilation is reported too
 ; RUN: printf 'program b;\nbegin\n  x := 1\nend.\n' > %t/b.pas

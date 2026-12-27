@@ -1,0 +1,38 @@
+; An asm block is LLVM inline assembly. Each variable is an operand in memory:
+; a const parameter as a copy, a var parameter as its address. The routine
+; keeps its frame pointer and has no red zone, so the block may push, and is
+; never expanded in another (inline is only a hint). Without a list the
+; registers that a call may change count as changed (rsi and rdi not on
+; Windows), and any other one the text uses unless it is pushed and popped.
+; REQUIRES: llvm-target-x86
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O0 --emit-llvm %S/Inputs/asm-block.pas -o %t.ll
+; RUN: FileCheck --check-prefix=IR %s < %t.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-pc-windows-msvc -O0 --emit-llvm %S/Inputs/asm-block.pas -o %t.win.ll
+; RUN: FileCheck --check-prefix=WIN %s < %t.win.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -O2 -S %S/Inputs/asm-block.pas -o %t.s
+; RUN: FileCheck --check-prefix=ASM %s < %t.s
+; IR: define internal i32 @pas.add({{.*}}) #[[ADD:[0-9]+]]
+; IR: store i32 %{{.*}}, ptr %asm,
+; IR: store ptr %c.ref, ptr %asm1,
+; IR: call void asm sideeffect "movl ${0}, %eax\0A\09addl ${1}, %eax\0A\09movq ${2}, %rdx\0A${:private}asm_again_${:uid}:\0A\09addl (%rdx), %eax\0A\09addl $$-1, ${3}\0A\09jnz ${:private}asm_again_${:uid}\0A\09movl %eax, ${4}", "*m,*m,*m,*m,*m,~{rax},~{rdx},~{memory},~{dirflag},~{fpsr},~{flags}"(ptr elementtype(i32) %a.addr, ptr elementtype(i32) %asm, ptr elementtype(ptr) %asm1, ptr elementtype(i32) @pas.g, ptr elementtype(i32) %add)
+; IR: define internal i32 @pas.any({{.*}}) #[[ANY:[0-9]+]]
+; IR: call void asm sideeffect "{{.*}}", "*m,*m,~{rax},~{rcx},~{rdx},~{rsi},~{rdi},~{r8},~{r9},~{r10},~{r11},~{xmm0},
+; IR-SAME: ,~{xmm31},~{k0},
+; IR-SAME: ,~{k7},~{rbx},~{memory},
+; IR-DAG: attributes #[[ADD]] = { noinline noredzone nounwind uwtable "frame-pointer"="all" }
+; IR-DAG: attributes #[[ANY]] = { inlinehint noinline noredzone nounwind uwtable "frame-pointer"="all" "target-features"="+avx2" }
+; WIN-LABEL: define internal i32 @pas.any(
+; WIN: ~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{xmm0},
+; ASM-LABEL: pas.add:
+; ASM: #APP
+; ASM-NEXT: movl -{{[0-9]+}}(%rbp), %eax
+; ASM-NEXT: addl -{{[0-9]+}}(%rbp), %eax
+; ASM-NEXT: movq -{{[0-9]+}}(%rbp), %rdx
+; ASM-NEXT: .Lasm_again_{{[0-9]+}}:
+; ASM-NEXT: addl (%rdx), %eax
+; ASM-NEXT: addl $-1, pas.g(%rip)
+; ASM-NEXT: jne .Lasm_again_
+; ASM-LABEL: pas.any:
+; ASM: pushq %rbx
+; ASM: #APP
+; ASM: popq %rbx

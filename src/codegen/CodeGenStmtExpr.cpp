@@ -2143,7 +2143,54 @@ void CodeGenModule::storeExpr(llvm::Value *Addr, Type *T, Expr *Value){
 }
 
 
+/// asm ... end: LLVM inline assembly, whose operands are places in memory.
+void CodeGenModule::emitAsm(ProcCallStmt *S){
+  const AsmBlock &A = *S->getAsm();
+  AsmUse Use{};
+  llvm::SmallVector<llvm::Value *, 8> Ptrs;
+  std::string Constraints;
+  for (auto [Arg, Kind] : llvm::zip_equal(S->getArgs(), A.Operands)) {
+    llvm::Value *P = emitAddress(Arg);
+    llvm::Type *T = Kind == AsmBlock::Address ? B.getPtrTy()
+                                              : memType(Arg->getType());
+    if (Kind != AsmBlock::Variable) { // its address, or a copy of its value
+      llvm::Value *Temp = createTemp(T, "asm");
+      B.CreateStore(Kind == AsmBlock::Address ? P : B.CreateLoad(T, P), Temp);
+      P = Temp;
+    }
+    Ptrs.push_back(P);
+    Use.Operands.push_back(T);
+    Constraints += "*m,";
+  }
+  Constraints += A.Clobbers.drop_front(); // (they start with a comma)
+  llvm::SmallVector<llvm::Type *, 8> Types(Ptrs.size(), B.getPtrTy());
+  Use.Text = llvm::InlineAsm::get(
+      llvm::FunctionType::get(B.getVoidTy(), Types, false), A.Template,
+      Constraints, /*hasSideEffects=*/true);
+  llvm::CallInst *Call = B.CreateCall(Use.Text, Ptrs);
+  for (size_t I = 0; I < Ptrs.size(); ++I)
+    Call->addParamAttr(I, llvm::Attribute::get(M.getContext(),
+                                               llvm::Attribute::ElementType,
+                                               Use.Operands[I]));
+  // The operands are found from the frame pointer, not the stack pointer,
+  // which a push in the block moves; and a push must not write over the
+  // variables of a routine that has them below the stack pointer. LLVM
+  // would not carry this over to a caller it expands the routine in.
+  CurFn->addFnAttr("frame-pointer", "all");
+  CurFn->addFnAttr(llvm::Attribute::NoRedZone);
+  CurFn->addFnAttr(llvm::Attribute::NoInline);
+  if (CGOpts.AsmUses) {
+    Use.Fn = CurFn;
+    Use.Loc = S->getBeginLoc();
+    Use.Lines = A.Lines;
+    CGOpts.AsmUses->push_back(std::move(Use));
+  }
+}
+
+
 void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
+  if (S->getAsm())
+    return emitAsm(S);
   if (Expr *V = S->getCalleeValue()) { // a procedural field or property
     emitCallThrough(visitExpr(V), llvm::cast<RoutineType>(V->getType()),
                     S->getArgs(), S->getBeginLoc());

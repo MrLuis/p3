@@ -92,6 +92,7 @@ error, each place the build relied on something this page lists as trusted:
 | `range-off`, `overflow-off` | `{$R-}` and `{$Q-}` |
 | `pointermath-unchecked` | `{$pointermath unchecked}` |
 | `memtracking-off` | `{$memtracking off}` |
+| `asm` | an `asm` block, in `unsafe` or not: its routine, processor and the registers it says it changes. Nothing checks that what it does to memory and registers is what it says |
 | `checks-proved` | a routine whose checks `-felide-proved-checks` left out (only when it is given) |
 
 It also states the settings that decide the rest: the `--safe` level, whether
@@ -106,8 +107,8 @@ in `p3.json` (`"reportUnsafe": true` or `"json"`, also in a task). The JSON has
 p3 --report-unsafe=json app.pas 2>&1 >/dev/null | jq -e '.totals.all <= 12'
 ```
 
-`--verbose` lists the `unsafe`, `unchecked` and `checked` regions and is
-unchanged. `--report-checks` lists the run-time checks that remain (and,
+`--verbose` lists the `unsafe`, `unchecked` and `checked` regions and the
+`asm` blocks. `--report-checks` lists the run-time checks that remain (and,
 with `-felide-proved-checks`, those left out as proved). Not listed
 as entries: a `--memtracking=off` on the command line (it is in the settings),
 and `{$R-}`-like settings given in a `p3.json` or a task (`rangeChecks`,

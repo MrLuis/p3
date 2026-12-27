@@ -265,6 +265,7 @@ if(P3_SELFHOST_NO_CHECKS)
 endif()
 file(GLOB P3_SELFHOST_SOURCES CONFIGURE_DEPENDS
      ${PROJECT_SOURCE_DIR}/selfhost/*.pas ${PROJECT_SOURCE_DIR}/selfhost/*.inc)
+list(APPEND P3_SELFHOST_SOURCES ${P3_SELFHOST_DIR}/llvmtargets.inc) # (configured)
 if(P3_SELFHOST_BY_CMAKE)
   find_package(Threads REQUIRED)
   # The self-hosted compiler as <target>: `compiler` (a target) compiles

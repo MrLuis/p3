@@ -1577,6 +1577,54 @@ NEON). A program built with no options gets this on any x86-64 machine that
 has it. On a Ryzen 7 7840HS, inputs of 1 KB and more went 1.2x to 2.0x
 faster (`bench/strings/README.md`).
 
+### Inline assembly: `asm`
+
+`asm ... end` puts processor instructions in a routine (`--mode=tp` and
+`objfpc`). They are x86-64 ones, in AT&T syntax (the source first, `%` before
+a register, `$` before a constant):
+
+```pascal
+function AddNumbers(A, B: Integer): Integer;
+begin
+  asm
+    movl A, %eax
+    addl B, %eax
+    movl %eax, Result
+  end ['EAX'];      // the registers the block changes
+end;
+```
+
+- **Names.** A variable, a parameter, `Result` and a global are used by name,
+  as a whole operand: numbers, characters, Booleans, enumerations, reals and
+  pointers. The name of a `var`, `out` or `constref` parameter is its address,
+  as in Free Pascal: `movq A, %rcx`, then `movl (%rcx), %eax`. `const`
+  parameters and the variable of a `for` loop can be read, not changed. A
+  constant is written `$K`. Fields, `A+4`, strings, dynamic arrays and the
+  variables of an enclosing routine are not available yet: load a pointer.
+- **Registers.** The list after `end` has the registers the block changes, by
+  any of their names (`'EAX'` stands for all of `RAX`). Without a list, all that
+  a call may change count as changed. A register the text uses that is not
+  counted is added, unless the block pushes and pops it; with a list there is a
+  warning too. The flags and memory always count as changed. `RSP` and `RBP`
+  must be kept.
+- **Text.** AT&T syntax only (`{$asmmode att}`, for Free Pascal, is accepted;
+  `intel` is not supported yet). One instruction on a line, or several with `;`
+  between. Comments are
+  Pascal's (`//`, `{ }`, `(* *)`), not `#`; so an AVX-512 mask such as `{%k1}`
+  cannot be written yet. A label starts with `.L` and belongs
+  to its block. Of the directives there are the data and alignment ones
+  (`.byte`, `.p2align`, ...). LLVM's assembler checks the instructions, and its
+  errors are given at their lines.
+- **Around it.** The compiler assumes that a block may change every variable it
+  names and whatever pointers reach. A routine with a block is not expanded
+  where it is called, even when `inline`. A block counts as unsafe: `--Wunsafe`
+  warns of one outside `unsafe`, `--safe=verified` refuses it, `p3 verify`
+  answers `unknown` for its routine, and `--verbose` and `--report-unsafe` list
+  every block.
+
+On another processor a block is an error, so put it between `{$ifdef CPUX86_64}`
+and `{$endif}`, with Pascal in the `{$else}`.
+
 ### Reachability pruning
 
 Code nothing refers to is left out of the executable, also at `-O0`.
@@ -2857,7 +2905,9 @@ timings of shared CI runners vary too much for this.
 the standard error, after the compilation, how many source files and lines
 it read, the warnings and errors, and where the program turns safety checks
 off or on: each `unsafe` block and `unsafe(...)` expression, each `unchecked`
-and `checked` one, with file, line and column. `--verbose=json` (or
+and `checked` one, with file, line and column. It also lists every
+[`asm` block](#inline-assembly-asm), with its routine and the registers it
+changes. `--verbose=json` (or
 `"verbose": "json"`) prints the same as a JSON object on one line, for tools.
 The report is given also when the compilation fails.
 
@@ -2869,6 +2919,9 @@ p3: unsafe: 1 block, 1 expression
 p3:   app.pas:5:3: unsafe block
 p3:   app.pas:13:8: unsafe expression
 ...
+p3: asm: 1 block
+p3:   app.pas:21:3: asm block in 'AddNumbers': x86-64, AT&T, changes EAX
+...
 ```
 
 ### What a build relied on: `--report-unsafe`
@@ -2877,7 +2930,7 @@ p3:   app.pas:13:8: unsafe expression
 every place the program leaves the language's safety net: `unsafe` and
 `unchecked` regions, escape-hatch constructs used outside `unsafe` (pointer
 arithmetic, an untyped `@`, `absolute`, `GetMem`, ...), `external`
-declarations, and `{$R-}` / `{$Q-}`, with the `--safe` level and whether the
+declarations, `asm` blocks, and `{$R-}` / `{$Q-}`, with the `--safe` level and whether the
 range and overflow checks are on. The JSON has totals by kind, so CI can fail
 when one grows. `--report-unsafe-exclude=rtl/` leaves out files by path, and
 `"reportUnsafe": true` in `p3.json` turns the report on. See
@@ -2889,7 +2942,7 @@ p3: unsafe report: 3 entries (safe=standard, range checks on, overflow checks on
 p3:   app.pas:7:3: range-off: range checks off ({$R-})
 p3:   app.pas:12:3: unsafe: unsafe block
 p3:   app.pas:15:10: escape: unchecked pointer arithmetic outside 'unsafe'
-p3: totals: unsafe 1, unchecked 0, escape 1, external 0, range-off 1, overflow-off 0, pointermath-unchecked 0, memtracking-off 0
+p3: totals: unsafe 1, unchecked 0, escape 1, external 0, range-off 1, overflow-off 0, pointermath-unchecked 0, memtracking-off 0, asm 0
 ```
 
 ### Tasks

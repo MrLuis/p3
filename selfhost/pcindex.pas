@@ -1286,6 +1286,10 @@ begin
         staticAssert(s^.assertion);
     nkCompound: stmts(s^.stmts);
     nkProcCall:
+      if s^.asmBlock <> nil then { the names in it, not a call of "asm" }
+        for i := 0 to s^.args.count - 1 do
+          expr(PNode(listGet(s^.args, i)))
+      else
       begin
         refWith(s^.callee, s^.callDecl, s^.callWith);
         expr(s^.callValue);

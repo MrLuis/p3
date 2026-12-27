@@ -12,7 +12,7 @@ unit pcdriver;
 
 interface
 
-uses pcsys, pcutil, pcdiag, pcllvm;
+uses pcsys, pcutil, pcdiag, pcast, pcir, pcllvm;
 
 type
   TOutputKind = (okLLVM, okAsm, okObj, okExe);
@@ -527,6 +527,84 @@ begin
   end;
 end;
 
+{ Binutils' ld before 2.43 or so lists each use of a thread variable among
+  the places that Windows must correct when it loads the program somewhere
+  else than its preferred address (always, with ASLR), though it is an
+  offset in the thread's own block: the program then uses other memory.
+  These entries are the 32-bit ones, which nothing in a 64-bit program can
+  need: they become the kind that Windows skips. }
+function dropWrongRelocations(const path: string): boolean;
+var
+  data: PCharArray;
+  len, pe, opt, table, left, section, at, size, e: int64;
+  i: longint;
+  changed: boolean;
+
+  function read16(p: int64): int64;
+  begin
+    if p + 2 > len then
+      exit(0);
+    read16 := ord(data^[p]) + ord(data^[p + 1]) * 256;
+  end;
+
+  function read32(p: int64): int64;
+  begin
+    if p + 4 > len then
+      exit(0);
+    read32 := read16(p) + read16(p + 2) * 65536;
+  end;
+
+begin
+  dropWrongRelocations := true;
+  if not sysReadFile(path, data, len) then
+    exit; { (/dev/null, or a linker that wrote nothing) }
+  pe := read32($3c);
+  opt := pe + 24;
+  if (read16(0) <> $5a4d) or (read32(pe) <> $4550) or (read16(opt) <> $20b) or
+     (read32(opt + 108) < 6) then { PE32+, with a table of relocations }
+    exit;
+  table := read32(opt + 152);
+  left := read32(opt + 156);
+  section := opt + read16(pe + 20);
+  at := 0;
+  i := longint(read16(pe + 6));
+  while (i > 0) and (at = 0) do
+  begin
+    if (table >= read32(section + 12)) and
+       (table < read32(section + 12) + read32(section + 16)) then
+      at := table - read32(section + 12) + read32(section + 20);
+    i := i - 1;
+    section := section + 40;
+  end;
+  if (at = 0) or (at + left > len) then
+    exit;
+  changed := false;
+  while left >= 8 do { blocks: a page, the block's size, its entries }
+  begin
+    size := read32(at + 4);
+    if (size < 8) or (size > left) then
+      break;
+    e := at + 8;
+    while e + 2 <= at + size do
+    begin
+      if read16(e) div 4096 = 3 then { IMAGE_REL_BASED_HIGHLOW: _ABSOLUTE }
+      begin
+        data^[e] := chr(0);
+        data^[e + 1] := chr(0);
+        changed := true;
+      end;
+      e := e + 2;
+    end;
+    at := at + size;
+    left := left - size;
+  end;
+  if not changed then
+    exit;
+  for i := 0 to 3 do { no checksum }
+    data^[opt + 64 + i] := chr(0);
+  dropWrongRelocations := sysWriteFile(path, data, len);
+end;
+
 function linkExecutable(const obj: string; const unitObjects: TPtrList;
                         const path, triple: string;
                         debugInfo: boolean): boolean;
@@ -704,6 +782,12 @@ begin
     diagError(noLoc, 'linker command failed with exit code ' + intToStr(status));
     exit;
   end;
+  if isMinGWTriple(triple) and (copy(triple, 1, 4) <> 'i686') and
+     not dropWrongRelocations(path) then
+  begin
+    diagError(noLoc, 'cannot write ''' + path + '''');
+    exit;
+  end;
   { Mach-O leaves DWARF in the .o files (deleted right after linking);
     dsymutil collects it into path.dSYM so debuggers find source lines }
   if debugInfo and isMachOTriple(triple) and (path <> '/dev/null') then
@@ -781,6 +865,67 @@ begin
   objectIRPath := r + '.ll';
 end;
 
+{ Has LLVM's assembler read each asm block of the module on its own, for
+  tm's target, and reports its errors at the instructions' places in the
+  source. (In the program itself LLVM ends the compilation at the first one,
+  without a place.) False if there was one. }
+function checkAsmBlocks(tm: pointer): boolean;
+var
+  i, j, k, no: longint;
+  a: PIRAsm;
+  s: PNode;
+  text: TBuf;
+  errors, seen: TPtrList; { of PName }
+  e, digits: string;
+  loc: TLoc;
+  key: PName;
+  dup: boolean;
+begin
+  checkAsmBlocks := true;
+  listInit(seen);
+  for i := 0 to irAsmBlocks.count - 1 do
+  begin
+    a := PIRAsm(listGet(irAsmBlocks, i));
+    s := PNode(a^.source);
+    bufInit(text);
+    irAsmModule(a, text);
+    llvmCheckAsm(text, tm, errors);
+    bufFree(text);
+    { <inline asm>:LINE:COLUMN: MESSAGE, then the line and a caret }
+    for j := 0 to errors.count - 1 do
+    begin
+      checkAsmBlocks := false;
+      e := nameStr(PName(listGet(errors, j)));
+      k := pos(#10, e);
+      if k > 0 then
+        e := copy(e, 1, k - 1);
+      loc := s^.b;
+      if copy(e, 1, 13) = '<inline asm>:' then
+      begin
+        e := copy(e, 14, length(e));
+        digits := copy(e, 1, pos(':', e) - 1);
+        no := 0;
+        for k := 1 to length(digits) do
+          if (digits[k] >= '0') and (digits[k] <= '9') and (no < 1000000) then
+            no := no * 10 + ord(digits[k]) - ord('0');
+        if (no >= 1) and (no <= s^.asmBlock^.lines.count) then
+          loc := PAsmPiece(listGet(s^.asmBlock^.lines, no - 1))^.loc;
+        e := copy(e, pos(': ', e) + 2, length(e));
+      end;
+      key := intern(intToStr(loc) + ':' + e); { (a generic's copies) }
+      dup := false;
+      for k := 0 to seen.count - 1 do
+        if listGet(seen, k) = pointer(key) then
+          dup := true;
+      if dup then
+        continue;
+      listAdd(seen, key);
+      diagError(loc, 'in the asm block: ' + e);
+    end;
+  end;
+  listFree(seen);
+end;
+
 function emitOutput(const ir: TBuf; const name: string; kind: TOutputKind; opt: longint;
                     sizeLevel: longint;
                     const triple, cpu: string; features: PName;
@@ -798,7 +943,7 @@ var
 begin
   emitOutput := false;
   { at -O0 the IR is printed as generated, like the C++ p3 does }
-  if (kind = okLLVM) and (opt = 0) then
+  if (kind = okLLVM) and (opt = 0) and (irAsmBlocks.count = 0) then
     exit(writeText(ir, path));
   { linking for another target needs the runtime built for it }
   if (kind = okExe) and not isHostTriple(triple) and
@@ -819,6 +964,10 @@ begin
     diagError(noLoc, 'could not create target machine for ''' + triple + '''');
     exit;
   end;
+  if not checkAsmBlocks(tm) then
+    exit;
+  if (kind = okLLVM) and (opt = 0) then
+    exit(writeText(ir, path));
   bufInit(err);
   { the units' IR, for cross-unit inlining at -O1+ (item 17) }
   listInit(unitIRs);

@@ -16,6 +16,8 @@ var
 
 { The target Sema computes sizes for ('' layout: sizes are not constants). }
 procedure layoutSetTarget(const triple, dataLayout: string);
+{ The triple given to layoutSetTarget ('' if none was) }
+function layoutTriple: string;
 { Forgets the types Sema computed: a new analysis. }
 procedure layoutForget;
 { Starts the code generator's module (irInit) and its types. }
@@ -361,6 +363,11 @@ begin
   targetTriple := triple;
   targetLayout := dataLayout;
   begun := false;
+end;
+
+function layoutTriple: string;
+begin
+  layoutTriple := targetTriple;
 end;
 
 procedure layoutForget;

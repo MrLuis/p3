@@ -572,6 +572,8 @@ void Checker::visitProcCallStmt(ProcCallStmt *S){
 
 
 void Checker::visitProcCallStmtBody(ProcCallStmt *S){
+  if (S->getAsm())
+    return checkAsm(S);
   const Identifier &Callee = S->getCallee();
   WithContext *W = nullptr;
   Decl *D = S->getTypeArgs().empty() ? Cur->lookup(Callee.Name, &W)

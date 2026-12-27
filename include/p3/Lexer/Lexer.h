@@ -144,7 +144,12 @@ class Lexer {
   /// At the end of a buffer: reports the conditionals it left open.
   void closeConditionals();
 
-  void skipWhitespaceAndComments();
+  /// Lines: a line end is not skipped (in an asm block it is a token).
+  void skipWhitespaceAndComments(bool Lines = false);
+  void checkAsmComment();
+  /// After `asm`, up to its `end`: lexAsm forms the tokens.
+  bool InAsm = false;
+  void lexAsm(Token &T);
   void skipBlockComment(unsigned OpenLen, llvm::StringRef Close);
 
   void lexIdentifier(Token &T);

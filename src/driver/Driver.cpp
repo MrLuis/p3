@@ -947,6 +947,7 @@ void Driver::setDataLayout() {
   if (auto TM = createTargetMachine(Opts.TargetTriple, Opts.OptLevel,
                                     Opts.TargetCPU, Opts.TargetFeatures, Diags))
     LangOpts.DataLayout = TM->createDataLayout().getStringRepresentation();
+  LangOpts.Triple = Opts.TargetTriple;
 }
 
 bool Driver::validateTarget() {
@@ -1079,6 +1080,46 @@ struct MarkReport {
   SafetyMark::Kind K;
   std::string Path;
   unsigned Line, Column;
+  std::string Detail;
+};
+
+/// An asm block's mark: "routine|processor|syntax|registers".
+struct AsmDetail {
+  std::string Routine, CPU, Syntax;
+  std::vector<std::string> Registers; ///< first "VOLATILE": those a call may
+                                      ///< change
+  explicit AsmDetail(llvm::StringRef Text) {
+    llvm::SmallVector<llvm::StringRef, 4> Parts;
+    Text.split(Parts, '|');
+    Routine = Parts[0];
+    CPU = Parts[1];
+    Syntax = Parts[2];
+    llvm::SmallVector<llvm::StringRef, 8> Regs;
+    Parts[3].split(Regs, ',', -1, false);
+    for (llvm::StringRef R : Regs)
+      Registers.push_back(R.str());
+  }
+  /// asm block in 'F': x86-64, AT&T, changes EAX and EBX
+  std::string text() const {
+    std::string S = "asm block in " + (Routine.empty() ? "the main code"
+                                                       : "'" + Routine + "'") +
+                    ": " + CPU + ", " + Syntax + ", changes ";
+    if (Registers.empty())
+      return S + "no registers";
+    for (size_t I = 0; I < Registers.size(); ++I) {
+      if (I)
+        S += I + 1 == Registers.size() ? " and " : ", ";
+      S += Registers[I] == "VOLATILE" ? "the registers a call may change"
+                                      : Registers[I];
+    }
+    return S;
+  }
+  llvm::json::Array registers() const {
+    llvm::json::Array A;
+    for (const std::string &R : Registers)
+      A.push_back(R == "VOLATILE" ? "volatile" : R);
+    return A;
+  }
 };
 
 unsigned countLines(llvm::StringRef Text) {
@@ -1103,11 +1144,14 @@ const char *markName(SafetyMark::Kind K) {
   case SafetyMark::PointerMathUnchecked: return "unchecked pointer arithmetic ({$pointermath unchecked})";
   case SafetyMark::MemTrackingOff: return "allocation tracking off ({$memtracking off})";
   case SafetyMark::ChecksProved: return "checks removed: proved";
+  case SafetyMark::AsmBlock: return "asm block";
   }
   return "";
 }
 /// The kinds of the --verbose report (the others are for --report-unsafe).
-bool isVerboseKind(SafetyMark::Kind K) { return K <= SafetyMark::CheckedExpr; }
+bool isVerboseKind(SafetyMark::Kind K) {
+  return K <= SafetyMark::CheckedExpr || K == SafetyMark::AsmBlock;
+}
 /// The group of a --report-unsafe entry (a checked region turns checks on,
 /// so it is not one).
 const char *reliedGroup(SafetyMark::Kind K) {
@@ -1121,20 +1165,22 @@ const char *reliedGroup(SafetyMark::Kind K) {
   case SafetyMark::PointerMathUnchecked: return "pointermath-unchecked";
   case SafetyMark::MemTrackingOff: return "memtracking-off";
   case SafetyMark::ChecksProved: return "checks-proved";
+  case SafetyMark::AsmBlock: return "asm";
   default: return nullptr;
   }
 }
-/// The JSON name of a kind's group: "unsafe", "unchecked" or "checked".
+/// The JSON name of a kind's group: "unsafe", "unchecked", "checked", "asm".
 const char *markGroup(SafetyMark::Kind K) {
   switch (K) {
   case SafetyMark::UnsafeBlock: case SafetyMark::UnsafeExpr: return "unsafe";
   case SafetyMark::UncheckedBlock: case SafetyMark::UncheckedExpr: return "unchecked";
+  case SafetyMark::AsmBlock: return "asm";
   default: return "checked";
   }
 }
 bool markIsBlock(SafetyMark::Kind K) {
   return K == SafetyMark::UnsafeBlock || K == SafetyMark::UncheckedBlock ||
-         K == SafetyMark::CheckedBlock;
+         K == SafetyMark::CheckedBlock || K == SafetyMark::AsmBlock;
 }
 } // namespace
 
@@ -1164,7 +1210,7 @@ void Driver::printVerbose(int Status, double Seconds) {
         continue;
       PresumedLoc P = SM.getPresumedLoc(M.Loc);
       if (P.isValid())
-        Marks.push_back({M.K, P.Filename.str(), P.Line, P.Column});
+        Marks.push_back({M.K, P.Filename.str(), P.Line, P.Column, M.Detail});
     }
     std::sort(Marks.begin(), Marks.end(),
               [](const MarkReport &A, const MarkReport &B) {
@@ -1185,19 +1231,29 @@ void Driver::printVerbose(int Status, double Seconds) {
     llvm::json::Array FileArr, MarkArr;
     for (const FileReport &F : Files)
       FileArr.push_back(llvm::json::Object{{"path", F.Path}, {"lines", F.Lines}});
-    for (const MarkReport &M : Marks)
-      MarkArr.push_back(llvm::json::Object{{"kind", markGroup(M.K)},
-                                           {"form", markIsBlock(M.K) ? "block" : "expression"},
-                                           {"file", M.Path},
-                                           {"line", M.Line},
-                                           {"column", M.Column}});
+    for (const MarkReport &M : Marks) {
+      llvm::json::Object O{{"kind", markGroup(M.K)},
+                           {"form", markIsBlock(M.K) ? "block" : "expression"},
+                           {"file", M.Path},
+                           {"line", M.Line},
+                           {"column", M.Column}};
+      if (M.K == SafetyMark::AsmBlock) {
+        AsmDetail D(M.Detail);
+        O["routine"] = D.Routine;
+        O["cpu"] = D.CPU;
+        O["syntax"] = D.Syntax;
+        O["registers"] = D.registers();
+      }
+      MarkArr.push_back(std::move(O));
+    }
     llvm::json::Object Totals{{"files", Files.size()},
                               {"lines", TotalLines},
                               {"warnings", Diags.getNumWarnings()},
                               {"errors", Diags.getNumErrors()},
                               {"unsafe", Count("unsafe", true) + Count("unsafe", false)},
                               {"unchecked", Count("unchecked", true) + Count("unchecked", false)},
-                              {"checked", Count("checked", true) + Count("checked", false)}};
+                              {"checked", Count("checked", true) + Count("checked", false)},
+                              {"asm", Count("asm", true)}};
     llvm::json::Object Root{{"p3Report", 1},
                             {"status", Status},
                             {"seconds", std::round(Seconds * 1000) / 1000},
@@ -1227,6 +1283,11 @@ void Driver::printVerbose(int Status, double Seconds) {
         OS << "p3:   " << M.Path << ":" << M.Line << ":" << M.Column << ": "
            << markName(M.K) << "\n";
   }
+  OS << "p3: asm: " << Plural(Count("asm", true), "block", "blocks") << "\n";
+  for (const MarkReport &M : Marks)
+    if (M.K == SafetyMark::AsmBlock)
+      OS << "p3:   " << M.Path << ":" << M.Line << ":" << M.Column << ": "
+         << AsmDetail(M.Detail).text() << "\n";
   char Buf[32];
   std::snprintf(Buf, sizeof Buf, "%.3f", Seconds);
   OS << "p3: time: " << Buf << " s\n";
@@ -1384,7 +1445,7 @@ void Driver::printUnsafeReport() {
   std::vector<const char *> Groups = {
       "unsafe",       "unchecked",             "escape",         "external",
       "range-off",    "overflow-off",          "pointermath-unchecked",
-      "memtracking-off"};
+      "memtracking-off", "asm"};
   if (!Opts.ElideProved.empty())
     Groups.push_back("checks-proved");
   auto Count = [&](const char *G) {
@@ -1412,10 +1473,13 @@ void Driver::printUnsafeReport() {
                            {"column", E.Column}};
       if (isVerboseKind(E.K))
         O["form"] = (E.K == SafetyMark::UnsafeBlock ||
-                     E.K == SafetyMark::UncheckedBlock)
+                     E.K == SafetyMark::UncheckedBlock ||
+                     E.K == SafetyMark::AsmBlock)
                         ? "block"
                         : "expression";
-      if (!E.Detail.empty())
+      if (E.K == SafetyMark::AsmBlock)
+        O["detail"] = AsmDetail(E.Detail).text();
+      else if (!E.Detail.empty())
         O["detail"] = E.Detail;
       Arr.push_back(std::move(O));
     }
@@ -1442,7 +1506,9 @@ void Driver::printUnsafeReport() {
   for (const Entry &E : Es) {
     OS << "p3:   " << E.Path << ":" << E.Line << ":" << E.Column << ": "
        << reliedGroup(E.K) << ": "
-       << (E.K == SafetyMark::Escape ? E.Detail : std::string(markName(E.K)));
+       << (E.K == SafetyMark::Escape     ? E.Detail
+           : E.K == SafetyMark::AsmBlock ? AsmDetail(E.Detail).text()
+                                         : std::string(markName(E.K)));
     if (E.K == SafetyMark::ChecksProved)
       OS << " (" << E.Detail << ")";
     OS << "\n";
@@ -1601,6 +1667,8 @@ bool Driver::runPipeline(FileID FID) {
   CGOpts.ZeroInit = Opts.ZeroInit.value_or(Opts.OptLevel == 0);
   CGOpts.KeepUnused = Opts.KeepUnused;
   CGOpts.NoCheckElision = Opts.NoCheckElision;
+  AsmUses.clear();
+  CGOpts.AsmUses = &AsmUses;
   loadProvedChecks(CGOpts);
   loadElision(CGOpts, Program, nullptr, Units, Directives);
   CGOpts.SeparateUnits = Opts.SeparateUnits;
@@ -1829,6 +1897,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   CGOpts.ZeroInit = Opts.ZeroInit.value_or(Opts.OptLevel == 0);
   CGOpts.KeepUnused = Opts.KeepUnused;
   CGOpts.NoCheckElision = Opts.NoCheckElision;
+  AsmUses.clear();
+  CGOpts.AsmUses = &AsmUses;
   loadProvedChecks(CGOpts);
   loadElision(CGOpts, nullptr, Unit, {}, Directives);
   CGOpts.SeparateUnits = true;
@@ -1877,7 +1947,8 @@ bool Driver::finishModule(llvm::Module &Mod, llvm::TargetMachine &TMRef,
                           llvm::ArrayRef<std::string> UnitObjects) {
   llvm::Module *M = &Mod;
   llvm::TargetMachine *TM = &TMRef;
-  if (!verifyModule(*M, Diags))
+  if (!verifyModule(*M, Diags) ||
+      !checkAsm(AsmUses, *TM, M->getContext(), Diags))
     return false;
   // (the IR of such code is fine to print: only generating code stops)
   if (std::string Fn = Opts.Act == Action::EmitLLVM

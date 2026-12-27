@@ -1,0 +1,40 @@
+; An inline and a generic routine with an asm block in a unit compiled on its
+; own: their text is in the unit's interface file.
+; REQUIRES: host-x86_64
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc -O1 -c %t/au.pas -o %t/au.o
+; RUN: %p3 --mode=objfpc -O1 -fseparate-units %t/am.pas -o %t/am.out
+; RUN: %t/am.out | FileCheck %s
+; CHECK: {{^}}5 77{{$}}
+
+;--- au.pas
+unit au;
+interface
+function Add(A, B: Integer): Integer; inline;
+generic function Id<T>(A: T): T;
+implementation
+function Add(A, B: Integer): Integer;
+begin
+  asm
+    movl A, %eax   // first
+    addl B, %eax; movl %eax, Result
+  end ['EAX'];
+end;
+generic function Id<T>(A: T): T;
+begin
+  unsafe
+  asm
+  .Lx:
+    movq A, %rax
+    movq %rax, Result
+  end ['RAX'];
+  end;
+end;
+end.
+
+;--- am.pas
+program am;
+uses au;
+begin
+  writeln(Add(2, 3), ' ', specialize Id<Int64>(77));
+end.

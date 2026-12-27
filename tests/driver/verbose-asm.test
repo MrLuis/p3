@@ -1,0 +1,46 @@
+; --verbose lists every asm block: where it is, its routine, the processor, the
+; syntax and the registers it changes; --report-unsafe has them too, in an
+; unsafe block or not. A block that is not compiled is not listed.
+; REQUIRES: llvm-target-x86
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --verbose --check %t/a.pas 2>&1 | FileCheck --check-prefix=TEXT %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --verbose=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=JSON %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --report-unsafe --check %t/a.pas 2>&1 | FileCheck --check-prefix=UNSAFE %s
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --report-unsafe=json --check %t/a.pas 2>&1 | FileCheck --check-prefix=UJSON %s
+; TEXT: p3: checked: 0 blocks, 0 expressions
+; TEXT-NEXT: p3: asm: 4 blocks
+; TEXT-NEXT: p3:   {{.*}}a.pas:4:3: asm block in 'AddNumbers': x86-64, AT&T, changes EAX
+; TEXT-NEXT: p3:   {{.*}}a.pas:12:3: asm block in the main code: x86-64, AT&T, changes the registers a call may change and EBX
+; TEXT-NEXT: p3:   {{.*}}a.pas:13:3: asm block in the main code: x86-64, AT&T, changes no registers
+; TEXT-NEXT: p3:   {{.*}}a.pas:15:5: asm block in the main code: x86-64, AT&T, changes RAX, RBX, RCX and RDX
+; TEXT-NEXT: p3: time:
+; JSON: "safety":[{"column":3,"cpu":"x86-64","file":"{{[^"]*}}a.pas","form":"block","kind":"asm","line":4,"registers":["EAX"],"routine":"AddNumbers","syntax":"AT&T"}
+; JSON-SAME: "line":12,"registers":["volatile","EBX"],"routine":"","syntax":"AT&T"}
+; JSON-SAME: "line":13,"registers":[],
+; JSON-SAME: "totals":{"asm":4,"checked":0,
+; UNSAFE: p3: unsafe report: 8 entries
+; UNSAFE: p3:   {{.*}}a.pas:4:3: asm: asm block in 'AddNumbers': x86-64, AT&T, changes EAX
+; UNSAFE: p3:   {{.*}}a.pas:15:5: asm: asm block in the main code: x86-64, AT&T, changes RAX, RBX, RCX and RDX
+; UNSAFE: p3: totals: {{.*}}, asm 4
+; UJSON: {"column":3,"detail":"asm block in 'AddNumbers': x86-64, AT&T, changes EAX","file":"{{[^"]*}}a.pas","form":"block","kind":"asm","line":4}
+; UJSON-SAME: "totals":{"all":8,"asm":4,
+
+;--- a.pas
+program a;
+function AddNumbers(A, B: Integer): Integer;
+begin
+  asm
+    movl A, %eax
+    addl B, %eax
+    movl %eax, Result
+  end ['EAX'];
+end;
+begin
+  writeln(AddNumbers(1, 2));
+  asm movl $0, %ebx end;
+  asm nop end [];
+  unsafe
+    asm cpuid end ['RAX', 'RBX', 'RCX', 'RDX'];
+  end;
+  {$ifdef CPUAARCH64} asm nop end; {$endif}
+end.

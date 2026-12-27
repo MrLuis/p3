@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/CodeGen/Backend.h"
 #include "p3/Basic/Diagnostics.h"
+#include "p3/CodeGen/CodeGen.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/DiagnosticHandler.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DiagnosticPrinter.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -213,6 +219,74 @@ bool p3::verifyModule(llvm::Module &M, DiagnosticsEngine &Diags) {
   Diags.fatal("internal compiler error: generated invalid LLVM IR:\n" +
               llvm::Twine(Msg));
   return false;
+}
+
+bool p3::checkAsm(llvm::ArrayRef<AsmUse> Uses, llvm::TargetMachine &TM,
+                  llvm::LLVMContext &Ctx, DiagnosticsEngine &Diags) {
+  struct Handler final : llvm::DiagnosticHandler {
+    std::vector<std::string> Errors;
+    bool handleDiagnostics(const llvm::DiagnosticInfo &DI) override {
+      if (DI.getSeverity() == llvm::DS_Error) {
+        std::string Text;
+        llvm::raw_string_ostream OS(Text);
+        llvm::DiagnosticPrinterRawOStream DP(OS);
+        DI.print(DP);
+        Errors.push_back(std::move(Text));
+      }
+      return true;
+    }
+  };
+  bool Ok = true;
+  std::set<std::pair<const char *, std::string>> Seen; // (a generic's copies)
+  for (const AsmUse &U : Uses) {
+    llvm::Module M("asm", Ctx);
+    M.setTargetTriple(TM.getTargetTriple());
+    M.setDataLayout(TM.createDataLayout());
+    llvm::IRBuilder<> B(Ctx);
+    auto *F = llvm::Function::Create(
+        llvm::FunctionType::get(B.getVoidTy(), false),
+        llvm::Function::ExternalLinkage, "asm", M);
+    F->addFnAttr("target-cpu", U.CPU);
+    F->addFnAttr("target-features", U.Features);
+    B.SetInsertPoint(llvm::BasicBlock::Create(Ctx, "entry", F));
+    llvm::SmallVector<llvm::Value *, 8> Ptrs;
+    for (llvm::Type *T : U.Operands)
+      Ptrs.push_back(B.CreateAlloca(T));
+    llvm::CallInst *Call = B.CreateCall(U.Text, Ptrs);
+    for (size_t I = 0; I < Ptrs.size(); ++I)
+      Call->addParamAttr(I, llvm::Attribute::get(
+                                Ctx, llvm::Attribute::ElementType,
+                                U.Operands[I]));
+    B.CreateRetVoid();
+
+    auto H = std::make_unique<Handler>();
+    Handler *Errors = H.get();
+    auto Old = Ctx.getDiagnosticHandler();
+    Ctx.setDiagnosticHandler(std::move(H));
+    llvm::SmallString<0> Out;
+    llvm::raw_svector_ostream OS(Out);
+    llvm::legacy::PassManager PM;
+    if (!TM.addPassesToEmitFile(PM, OS, nullptr,
+                                llvm::CodeGenFileType::ObjectFile))
+      PM.run(M);
+    // <inline asm>:LINE:COLUMN: MESSAGE, then the line and a caret
+    for (llvm::StringRef E : Errors->Errors) {
+      SourceLocation At = U.Loc;
+      E = E.split('\n').first;
+      if (E.consume_front("<inline asm>:")) {
+        unsigned Line = 0;
+        if (!E.split(':').first.getAsInteger(10, Line) && Line &&
+            Line <= U.Lines.size())
+          At = U.Lines[Line - 1];
+        E = E.split(':').second.split(": ").second;
+      }
+      Ok = false;
+      if (Seen.insert({At.getPointer(), E.str()}).second)
+        Diags.error(At, "in the asm block: " + E);
+    }
+    Ctx.setDiagnosticHandler(std::move(Old));
+  }
+  return Ok;
 }
 
 bool p3::emitOutput(llvm::Module &M, llvm::TargetMachine &TM, OutputKind Kind,

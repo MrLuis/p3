@@ -8,6 +8,7 @@
 #include "p3/Basic/LangOptions.h"
 #include "p3/Basic/SourceManager.h"
 #include "p3/Basic/StringPool.h"
+#include "p3/CodeGen/CodeGen.h" // AsmUse
 #include "p3/Driver/CompilerOptions.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -158,6 +159,8 @@ class Driver {
   /// The pipeline of run() without the report; --verbose.
   int runCompilation();
   std::vector<SafetyMark> SafetyMarks;
+  /// The asm blocks of the module being compiled.
+  std::vector<AsmUse> AsmUses;
   void printVerbose(int Status, double Seconds);
   void printUnsafeReport();
   void writeDeps();

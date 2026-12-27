@@ -24,6 +24,7 @@
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/MDBuilder.h"
@@ -2015,6 +2016,7 @@ public:
   void storeExpr(llvm::Value *Addr, Type *T, Expr *Value);
 
   void visitProcCallStmt(ProcCallStmt *S);
+  void emitAsm(ProcCallStmt *S);
 
   void visitIndirectCallStmt(IndirectCallStmt *S);
 

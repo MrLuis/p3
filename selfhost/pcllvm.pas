@@ -65,6 +65,9 @@ function llvmParseAndOptimize(const ir: TBuf; const name: string; tm: pointer; o
                               internalize, wholeUnits: boolean;
                               var rtProblem, unitProblem: string;
                               var err: TBuf): pointer;
+{ Has LLVM's assembler read a module with one asm block (irAsmModule) and
+  appends its errors to errors (of PName), one for each. }
+procedure llvmCheckAsm(const ir: TBuf; tm: pointer; var errors: TPtrList);
 { Writes the module as IR text, assembly or an object file. }
 function llvmPrintModule(m: pointer; const path: string; var err: TBuf): boolean;
 { Appends the assembly or object code for the module to ob. }
@@ -75,6 +78,17 @@ implementation
 {$I llvmtargets.inc}
 
 function LLVMContextCreate: pointer; cdecl; external name 'LLVMContextCreate';
+procedure LLVMContextDispose(ctx: pointer); cdecl; external name 'LLVMContextDispose';
+procedure LLVMDisposeModule(m: pointer); cdecl; external name 'LLVMDisposeModule';
+type
+  TDiagHandler = procedure(info, data: pointer); cdecl;
+procedure LLVMContextSetDiagnosticHandler(ctx: pointer; handler: TDiagHandler;
+  data: pointer); cdecl;
+  external name 'LLVMContextSetDiagnosticHandler';
+function LLVMGetDiagInfoDescription(info: pointer): pchar; cdecl;
+  external name 'LLVMGetDiagInfoDescription';
+function LLVMGetDiagInfoSeverity(info: pointer): longint; cdecl;
+  external name 'LLVMGetDiagInfoSeverity';
 function LLVMCreateMemoryBufferWithMemoryRangeCopy(data: pointer; len: int64;
   name: pchar): pointer; cdecl; external name 'LLVMCreateMemoryBufferWithMemoryRangeCopy';
 function LLVMParseIRInContext(ctx, buf: pointer; var m: pointer; var msg: pchar): longint;
@@ -803,6 +817,56 @@ begin
   bufAddChars(ob, PCharArray(LLVMGetBufferStart(buf)), 0, LLVMGetBufferSize(buf));
   LLVMDisposeMemoryBuffer(buf);
   llvmEmit := true;
+end;
+
+var
+  asmErrors: TPtrList; { of PName: llvmCheckAsm's }
+
+{ LLVM's diagnostic handler while llvmCheckAsm runs }
+procedure noteAsmError(info, data: pointer); cdecl;
+var
+  b: TBuf;
+begin
+  if LLVMGetDiagInfoSeverity(info) <> 0 then { (0: an error) }
+    exit;
+  bufInit(b);
+  takeMessage(b, LLVMGetDiagInfoDescription(info));
+  listAdd(asmErrors, internChars(b.data, 0, b.len));
+  bufFree(b);
+end;
+
+procedure llvmCheckAsm(const ir: TBuf; tm: pointer; var errors: TPtrList);
+var
+  ctx, buf, m: pointer;
+  msg: pchar;
+  nb: string;
+  code, err: TBuf;
+  ok: boolean;
+begin
+  listInit(asmErrors);
+  bufInit(code);
+  bufInit(err);
+  ctx := LLVMContextCreate;
+  LLVMContextSetDiagnosticHandler(ctx, @noteAsmError, nil);
+  buf := LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.data, ir.len, cstr('asm', nb));
+  m := nil;
+  msg := nil;
+  if LLVMParseIRInContext(ctx, buf, m, msg) <> 0 then
+  begin
+    takeMessage(err, msg);
+    listAdd(asmErrors, internChars(err.data, 0, err.len));
+  end
+  else
+  begin
+    ok := llvmEmit(tm, m, true, code, err);
+    if not ok and (asmErrors.count = 0) then
+      listAdd(asmErrors, internChars(err.data, 0, err.len));
+    LLVMDisposeModule(m);
+  end;
+  LLVMContextDispose(ctx);
+  bufFree(code);
+  bufFree(err);
+  errors := asmErrors;
 end;
 
 begin

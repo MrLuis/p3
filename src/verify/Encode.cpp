@@ -2850,6 +2850,10 @@ void Encoder::moveBytes(ProcCallStmt *S) {
 }
 
 void Encoder::call(ProcCallStmt *S) {
+  if (S->getAsm()) {
+    unsupported("an asm block", S->getBeginLoc());
+    return;
+  }
   if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(S->getDecl());
       F && !S->getWith()) {
     invoke(F, S->getArgs(), S->getBeginLoc());

@@ -121,6 +121,8 @@ type
     { template strings whose interpolation is being lexed: a closing brace
       continues the innermost one }
     templateDepth: longint;
+    { after `asm`, up to its `end`: lexAsm forms the tokens }
+    inAsm: boolean;
   end;
 
   PIntMap = ^TIntMap;
@@ -197,6 +199,10 @@ const
   smkPointerMathUnchecked = 10;
   smkMemTrackingOff = 11;
   smkChecksProved = 12; { -felide-proved-checks: its text is the routine }
+  { an asm block (for --verbose too): its text is
+    "routine|processor|syntax|registers", the last ones between commas
+    ("VOLATILE": those a call may change) }
+  smkAsmBlock = 13;
 
 procedure addSafetyMark(kind: longint; loc: TLoc);
 procedure addSafetyMarkText(kind: longint; loc: TLoc; const text: string);
@@ -477,6 +483,7 @@ begin
   lx.inlineOn := mode = lmObjFPC;
   lx.cOperators := mode <> lmISO;
   lx.templateDepth := 0;
+  lx.inAsm := false;
   lx.resultSwitch := mode = lmObjFPC;
   lx.outSwitch := mode = lmObjFPC;
   lx.defaultParamsSwitch := mode = lmObjFPC;
@@ -2178,6 +2185,14 @@ begin
     handleModeSwitch(lx, start, b, e);
     exit;
   end;
+  { $asmmode att (FPC): the syntax asm blocks have here. (Another one gets the
+    warning below.) }
+  if word = 'asmmode' then
+  begin
+    arg := lowerStr(copyChars(lx, b, e));
+    if (arg = 'att') or (arg = 'gas') or (arg = 'default') then
+      exit;
+  end;
   { a switch list: R-,Q+ }
   p := textStart;
   while true do
@@ -2409,6 +2424,28 @@ begin
   end;
 end;
 
+{ At an opening brace in an asm block. The assembler writes an AVX-512 mask,
+  broadcast or rounding between braces, which here are a comment's: %k1, z,
+  1to16, rn-sae. Ignoring one would change what the program computes. }
+procedure checkAsmComment(var lx: TLexer);
+var
+  e: int64;
+  w, t: string;
+begin
+  e := lx.cur + 1;
+  while (e < lx.len) and (e - lx.cur < 12) and (at(lx, e) <> '}') and (at(lx, e) <> #10) do
+    e := e + 1;
+  if (e >= lx.len) or (at(lx, e) <> '}') then
+    exit;
+  t := copyChars(lx, lx.cur + 1, e);
+  w := lowerStr(t);
+  if (w = 'z') or (copy(w, 1, 2) = '%k') or (copy(w, 1, 3) = '1to') or (w = 'sae') or
+     ((length(w) >= 4) and (copy(w, length(w) - 3, 4) = '-sae')) then
+    diagError(locOf(lx, lx.cur), '''{' + t + '}'' cannot be used in an asm block yet: ' +
+                                 'braces are a comment');
+end;
+
+{ In an asm block a line's end is a token: it is not skipped. }
 procedure skipWhitespaceAndComments(var lx: TLexer);
 var
   c: char;
@@ -2416,11 +2453,15 @@ begin
   while lx.cur < lx.len do
   begin
     c := at(lx, lx.cur);
+    if lx.inAsm and (c = #10) then
+      exit;
     case c of
       ' ', #9, #13, #10, #12, #11:
         lx.cur := lx.cur + 1;
       '{':
         begin
+          if lx.inAsm then
+            checkAsmComment(lx);
           skipBlockComment(lx, 1, '}');
           if not isActive(lx) then
             skipInactive(lx);
@@ -2481,6 +2522,54 @@ begin
   formToken(lx, t, kind, start);
   if kind = tkIdentifier then
     t.name := name;
+  lx.inAsm := kind = tkKwAsm;
+end;
+
+{ The next token of an asm block's text (after `asm`): a word, with the '%'
+  of a register; a string; a line's end; any other character; and `end`,
+  after which the text is Pascal again. }
+procedure lexAsm(var lx: TLexer; var t: TToken);
+var
+  start: int64;
+  c: char;
+
+  function inWord(ch: char): boolean;
+  begin
+    inWord := isIdentBody(ch) or (ch = '.');
+  end;
+
+begin
+  start := lx.cur;
+  c := at(lx, lx.cur);
+  lx.cur := lx.cur + 1;
+  if c = #10 then
+  begin
+    formToken(lx, t, tkAsmNewline, start);
+    exit;
+  end;
+  if inWord(c) or ((c = '%') and inWord(at(lx, lx.cur))) then
+  begin
+    while (lx.cur < lx.len) and inWord(at(lx, lx.cur)) do
+      lx.cur := lx.cur + 1;
+    if (lx.cur - start = 3) and (lowerChar(c) = 'e') and
+       (lowerChar(at(lx, start + 1)) = 'n') and (lowerChar(at(lx, start + 2)) = 'd') then
+    begin
+      lx.inAsm := false;
+      formToken(lx, t, tkKwEnd, start);
+      exit;
+    end;
+  end
+  else if (c = '''') or (c = '"') then
+  begin
+    while (lx.cur < lx.len) and (at(lx, lx.cur) <> c) and (at(lx, lx.cur) <> #10) do
+      lx.cur := lx.cur + 1;
+    if (lx.cur < lx.len) and (at(lx, lx.cur) = c) then
+      lx.cur := lx.cur + 1
+    else
+      diagError(locOf(lx, start), 'unterminated string in an asm block');
+  end;
+  formToken(lx, t, tkAsmText, start);
+  t.strValue := internChars(lx.data, start, lx.cur - start);
 end;
 
 { --- Numbers --- }
@@ -3160,6 +3249,11 @@ begin
         continue;
       end;
       formToken(lx, t, tkEof, start);
+      exit;
+    end;
+    if lx.inAsm then
+    begin
+      lexAsm(lx, t);
       exit;
     end;
 
