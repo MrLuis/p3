@@ -11729,7 +11729,10 @@ begin
   if (not isError(v^.varType)) and containsSpan(v^.varType) and
      ((curRoutine = nil) or ((v^.init <> nil) and not v^.isInitVar)) then
   begin
-    ms('a global variable cannot contain a span');
+    if (v^.init <> nil) and not v^.isInitVar then
+      ms('a typed constant cannot contain a span')
+    else
+      ms('a global variable cannot contain a span');
     errR(v^.ident.loc, identRange(v^.ident));
   end;
   if (not isError(v^.varType)) and containsScalable(v^.varType) and
@@ -13269,7 +13272,8 @@ procedure declareRoutine(r: PDecl); forward;
   bodies checked later. Nil after a diagnostic. }
 function specializeTypeFor(const name: TIdent; g: PDecl; const types: TPtrList): PDecl; forward;
 
-function resolveBuiltinSpan(const name: TIdent; elem: PType): PDecl;
+{ TSpan<elem> or TReadOnlySpan<elem>; spec: elem as written. }
+function resolveBuiltinSpan(const name: TIdent; elem: PType; spec: PTypeSpec): PDecl;
 var
   i: longint;
   entry: PSpanDecl;
@@ -13280,8 +13284,9 @@ begin
   if containsFile(elem) or containsSpan(elem) or
      (elem^.kind in [tyOpenArray, tyArrayOfConst, tyUntyped]) then
   begin
-    ms('span element type cannot contain files or spans');
-    errR(name.loc, identRange(name));
+    ms('a span cannot have elements of type ');
+    maT(elem);
+    errR(spec^.b, makeRange(spec^.b, spec^.e));
     exit;
   end;
   ro := name.name = intern('treadonlyspan');
@@ -13334,22 +13339,6 @@ var
   i: longint;
 begin
   specializeType := nil;
-  if not isISO and (lookup(name.name) = nil) and
-     ((name.name = intern('tspan')) or (name.name = intern('treadonlyspan'))) then
-  begin
-    if args.count <> 1 then
-    begin
-      ms('''');
-      maN(name.spelling);
-      ma(''' expects 1 type parameter');
-      errR(name.loc, identRange(name));
-      exit;
-    end;
-    t := resolveType(PTypeSpec(listGet(args, 0)), nil);
-    if isError(t) then
-      exit;
-    exit(resolveBuiltinSpan(name, t));
-  end;
   if not typeInstancesInit then
   begin
     listInit(typeInstances);
@@ -13362,6 +13351,21 @@ begin
     if isError(t) then
       exit;
     listAdd(types, t);
+  end;
+  { (these names are always the built-in spans, whatever else has them) }
+  if not isISO and
+     ((name.name = intern('tspan')) or (name.name = intern('treadonlyspan'))) then
+  begin
+    if args.count <> 1 then
+    begin
+      ms('''');
+      maN(name.spelling);
+      ma(''' expects 1 type parameter');
+      errR(name.loc, identRange(name));
+      exit;
+    end;
+    exit(resolveBuiltinSpan(name, PType(listGet(types, 0)),
+                            PTypeSpec(listGet(args, 0))));
   end;
   g := lookup(genericKey(name.name, args.count));
   if g <> nil then

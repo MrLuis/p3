@@ -1,0 +1,12 @@
+; TSpan<T> and TReadOnlySpan<T> are always the built-in spans, also where the
+; program has something else of that name (a type, a routine); and the errors
+; about their elements and about variables and typed constants of them.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/span-names.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: span-names.pas:4:30: error: a span cannot have elements of type 'TSpan<char>'
+; CHECK: span-names.pas:5:37: error: a span cannot have elements of type 'text'
+; CHECK: span-names.pas:6:21: error: 'TSpan' expects 1 type parameter
+; CHECK: span-names.pas:9:3: error: a global variable cannot contain a span
+; CHECK: span-names.pas:11:3: error: a typed constant cannot contain a span
+; CHECK: span-names.pas:23:3: error: a typed constant cannot contain a span
+; CHECK: span-names.pas:28:8: error: use of undeclared identifier 'Missing'
+; CHECK-NOT: error:
