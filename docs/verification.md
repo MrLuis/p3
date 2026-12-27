@@ -228,6 +228,7 @@ functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 | `--json` | the result as JSON |
 | `--solver=PATH` | `z3` or `cvc5` (the one found on the `PATH`) |
 | `--timeout=SECONDS` | for each check (5) |
+| `--jobs=N` | how many solvers run at once (as many as there are processors, up to 16; or `P3_VERIFY_JOBS`) |
 | `--no-cache` | ask the solver again, keeping no answers |
 | `--write-proofs=FILE` | write the checks that were proved, for [auditing](#auditing-the-proofs) |
 | `--write-elision=FILE` | write the routines that were proved, to build them [without their checks](#a-build-without-the-proved-checks); not with `--checks-only` |
@@ -353,9 +354,13 @@ with values that keep and that break the assumptions, with and without the check
 
 Each answer is kept under a hash of everything the solver was told up to that
 check, so a routine that has not changed (nor what it assumes: the contracts
-it calls) does not start the solver again, even if its lines have moved. Only
-`proved` and `failed` answers are kept; a check the solver gave up on is asked
-again. They are in `verify/` under `P3_CACHE_DIR`, else `$XDG_CACHE_HOME/p3`,
+it calls) does not start the solver again, even if its lines have moved. A
+check the solver gave up on is kept too, with the time it was given: it is
+asked again only with a longer `--timeout`, or with `--no-cache`, and a
+note says how many were not. The time is that of the clock, so
+a solver can give up because the machine was busy: ask again before you change
+the program. z3 may use 4 GB for a routine; it gives up on the checks that are
+left when it needs more (or when its time ends between two checks), and those are asked again the next time. The answers are in `verify/` under `P3_CACHE_DIR`, else `$XDG_CACHE_HOME/p3`,
 else `~/.cache/p3`, one small file each; deleting the folder is safe.
 
 `p3 --emit-smt file.pas` prints what is asked, as SMT-LIB.

@@ -1,0 +1,122 @@
+; p3 verify runs the solvers of a file's routines at the same time (--jobs=N),
+; and reports in the order of the source. A check that the solver gave up on is
+; kept with the time it was given: only a longer one, or --no-cache, asks again.
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t && chmod +x %t/together %t/gives-up
+; (each waits for the other: they only prove it when they run together)
+; RUN: env DIR=%t/two P3_VERIFY_JOBS= %p3-project verify --no-cache --jobs=2 --solver=%t/together %t/a.pas | FileCheck %s --check-prefix=TWO
+; RUN: env DIR=%t/one %p3-project verify --no-cache --jobs=1 --solver=%t/together %t/a.pas | FileCheck %s --check-prefix=ONE
+; RUN: env DIR=%t/env P3_VERIFY_JOBS=2 %p3-project verify --no-cache --solver=%t/together %t/a.pas | FileCheck %s --check-prefix=TWO
+; RUN: not %p3-project verify --jobs=0 %t/a.pas 2>&1 | FileCheck %s --check-prefix=BAD
+; RUN: not %p3-project verify --jobs=two %t/a.pas 2>&1 | FileCheck %s --check-prefix=BAD
+; RUN: not %p3-project verify --jobs=257 %t/a.pas 2>&1 | FileCheck %s --check-prefix=BAD
+
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --timeout=3 --solver=%t/gives-up %t/a.pas | FileCheck %s --check-prefix=FIRST
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=RUNS2
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --timeout=3 --solver=%t/gives-up %t/a.pas 2>&1 | FileCheck %s --check-prefix=AGAIN
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --timeout=2 --solver=%t/gives-up %t/a.pas 2>&1 | FileCheck %s --check-prefix=AGAIN
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=RUNS2
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --timeout=4 --solver=%t/gives-up %t/a.pas | FileCheck %s --check-prefix=FIRST
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=RUNS4
+; RUN: env P3_CACHE_DIR=%t/cache LOG=%t/log %p3-project verify --no-cache --timeout=1 --solver=%t/gives-up %t/a.pas | FileCheck %s --check-prefix=FIRST
+; RUN: grep -c run %t/log | FileCheck %s --check-prefix=RUNS6
+
+; (a solver that fails a check, and then has no values for it: none are shown,
+; and it is asked again the next time)
+; RUN: chmod +x %t/no-values
+; RUN: env P3_CACHE_DIR=%t/cache3 LOG=%t/log3 not %p3-project verify --solver=%t/no-values %t/a.pas | FileCheck %s --check-prefix=NOVALUES
+; RUN: env P3_CACHE_DIR=%t/cache3 LOG=%t/log3 not %p3-project verify --solver=%t/no-values %t/a.pas | FileCheck %s --check-prefix=NOVALUES
+; RUN: grep -c run %t/log3 | FileCheck %s --check-prefix=RUNS8
+
+; (z3 is given a limit of memory, and stops when it needs more: it gives up on
+; the checks that are left, which are not kept)
+; RUN: chmod +x %t/short
+; RUN: env P3_CACHE_DIR=%t/cache4 %p3-project verify --solver=%t/short %t/b.pas 2>&1 | FileCheck %s --check-prefix=SHORT
+; RUN: env P3_CACHE_DIR=%t/cache4 %p3-project verify --solver=%t/short %t/b.pas 2>&1 | FileCheck %s --check-prefix=SHORT
+; RUN: env P3_CACHE_DIR=%t/cache5 CODE=1 not %p3-project verify --solver=%t/short %t/b.pas 2>&1 | FileCheck %s --check-prefix=DIED
+
+; (its time can end between two checks: what it says after that is not used)
+; RUN: chmod +x %t/canceled
+; RUN: env P3_CACHE_DIR=%t/cache6 %p3-project verify --solver=%t/canceled %t/b.pas 2>&1 | FileCheck %s --check-prefix=SHORT
+
+; SHORT: b.pas:5:13: unknown  Both: overflow in '+' (the solver gave up)
+; SHORT-NOT: note
+; DIED: p3: error: the solver answered 1 of 2 checks of Both: unsat
+; TWO: a.pas:2: proved   First (1 check)
+; TWO-NEXT: a.pas:6: proved   Second (1 check)
+; TWO: p3 verify: 2 proved, 0 failed, 0 unknown
+; ONE: a.pas:4:14: unknown  First: overflow in '+' (the solver gave up)
+; ONE-NEXT: a.pas:8:15: unknown  Second: overflow in '+' (the solver gave up)
+; ONE: p3 verify: 0 proved, 0 failed, 2 unknown
+; BAD: p3: error: --jobs takes a number from 1 to 256
+; FIRST: unknown  First: overflow in '+' (the solver gave up){{$}}
+; FIRST-NEXT: unknown  Second: overflow in '+' (the solver gave up){{$}}
+; AGAIN: unknown  First: overflow in '+' (the solver gave up){{$}}
+; AGAIN-NEXT: unknown  Second: overflow in '+' (the solver gave up){{$}}
+; AGAIN: p3: note: 2 checks that the solver gave up on earlier were not asked again (--no-cache or a longer --timeout does)
+; NOVALUES: failed   First: overflow in '+'
+; NOVALUES-NEXT: failed   Second: overflow in '+'
+; RUNS2: {{^}}2{{$}}
+; RUNS4: {{^}}4{{$}}
+; RUNS6: {{^}}6{{$}}
+; RUNS8: {{^}}8{{$}}
+
+;--- a.pas
+program a;
+function First(n: Integer): Integer;
+begin
+  First := n + 1;
+end;
+function Second(n: Integer): Integer;
+begin
+  Second := n + 2;
+end;
+begin
+end.
+;--- b.pas
+program b;
+function Both(n: Integer): Integer;
+begin
+  Both := n + 1;
+  Both := n + 2;
+end;
+begin
+end.
+;--- short
+#!/bin/sh
+[ "$1" = "--version" ] && echo short && exit 0
+[ "$2" = -memory:4096 ] || exit 3
+for a; do :; done
+grep -q "4:13 " "$a" && echo unsat
+exit ${CODE:-101}
+;--- canceled
+#!/bin/sh
+[ "$1" = "--version" ] && echo canceled && exit 0
+echo unsat
+echo '(error "line 20 column 7: canceled")'
+echo unsat
+;--- together
+#!/bin/sh
+[ "$1" = "--version" ] && echo together && exit 0
+mkdir -p "$DIR"
+: > "$DIR/$$"
+n=0
+while [ "$(ls "$DIR" | wc -l)" -lt 2 ]; do
+  n=$((n + 1))
+  # (alone: half a second; one that will have company waits longer)
+  if [ "${P3_VERIFY_JOBS:-}" = 1 ] && [ $n -gt 5 ]; then rm "$DIR/$$"; echo unknown; exit 0; fi
+  [ $n -gt 300 ] && echo unknown && exit 0
+  sleep 0.1
+done
+echo unsat
+;--- gives-up
+#!/bin/sh
+[ "$1" = "--version" ] && echo gives-up && exit 0
+echo run >> "$LOG"
+echo unknown
+;--- no-values
+#!/bin/sh
+[ "$1" = "--version" ] && echo no-values && exit 0
+echo run >> "$LOG"
+for a; do :; done
+if grep -q get-value "$a"; then echo unknown; echo '(error "model is not available")'; else echo sat; fi

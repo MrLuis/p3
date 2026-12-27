@@ -240,6 +240,10 @@ for var in ("P3_RUNTIME_LIB", "P3_RUNTIME_IR", "P3_CC", "P3_UNIT_DIR", "P3_LSP_C
 # p3 verify keeps its answers: the tests' own, none from an earlier run.
 config.environment["P3_CACHE_DIR"] = os.path.join(config.test_exec_root, "p3-cache")
 shutil.rmtree(config.environment["P3_CACHE_DIR"], ignore_errors=True)
+# lit runs as many tests at once as there are processors: p3 verify's solvers
+# one after another in each, or they run out of time (tests/verify/jobs.test
+# asks for more).
+config.environment["P3_VERIFY_JOBS"] = "1"
 # This build's unit library, whichever compiler is under test (a self-hosted
 # one built by a test does not sit next to it).
 config.environment.setdefault("P3_UNIT_DIR", os.path.join(config.p3_obj_root, "lib", "pascal"))

@@ -2,8 +2,9 @@
 //===- Verify.cpp - p3 verify ---------------------------------------------===//
 //
 // See Verify.h. The solver (z3 or cvc5) is a child process, given a script in
-// a file. A failed check is run again for the values: a solver only has them
-// after "sat". The report is the same from the self-hosted compiler.
+// a file, and those of a file's routines run at the same time. A failed check
+// is run again for the values: a solver only has them after "sat". The report
+// is the same from the self-hosted compiler.
 //
 //===----------------------------------------------------------------------===//
 
@@ -13,6 +14,7 @@
 #include "p3/Basic/Diagnostics.h"
 #include "p3/Basic/SourceManager.h"
 #include "p3/Driver/Driver.h"
+#include "p3/Support/RunJobs.h"
 #include "p3/Verify/Verify.h"
 
 #include "llvm/ADT/StringExtras.h"
@@ -34,6 +36,7 @@ namespace {
 struct Options {
   std::string Solver;
   unsigned Seconds = 0; ///< per check (0: the project's, else 5)
+  int Jobs = 0;         ///< solvers at once (0: the processors, up to 16)
   bool ChecksOnly = false, Json = false, NoCache = false;
   std::string WriteProofs; ///< --write-proofs=FILE
   std::string WriteElision; ///< --write-elision=FILE
@@ -52,6 +55,7 @@ void usage(llvm::raw_ostream &OS) {
         "  --json             write the result as JSON\n"
         "  --solver=PATH      z3 or cvc5 (the one found on the PATH)\n"
         "  --timeout=SECONDS  for each check (5)\n"
+        "  --jobs=N           solvers at once (the processors, up to 16)\n"
         "  --no-cache         ask the solver again, keeping no answers\n"
         "  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs\n"
         "  --write-elision=FILE  prove more strictly, and write the routines\n"
@@ -70,46 +74,69 @@ struct Solver {
   /// read: no answer is kept or trusted then.
   std::string Id;
 
-  /// The lines the solver wrote for Script; false if it could not run.
-  bool run(const std::string &Script, std::vector<std::string> &Lines) const {
-    llvm::SmallString<128> In, Out;
-    int FD;
-    if (llvm::sys::fs::createTemporaryFile("p3verify", "smt2", FD, In))
-      return false;
-    {
+  int Jobs = 0;
+
+  /// What z3 may use (in megabytes), and how it exits when it needs more: what
+  /// it was not asked by then has no answer.
+  static constexpr const char *Memory = "-memory:4096";
+  static constexpr int OutOfMemory = 101;
+
+  /// The lines the solver wrote for each of Scripts, and how it exited; false
+  /// if it could not run.
+  bool run(const std::vector<std::string> &Scripts,
+           std::vector<std::vector<std::string>> &Lines,
+           std::vector<int> &Status) const {
+    Status.assign(Scripts.size(), 0);
+    std::vector<std::string> Ins, Outs;
+    bool OK = true;
+    for (const std::string &Script : Scripts) {
+      llvm::SmallString<128> In, Out;
+      int FD;
+      if (llvm::sys::fs::createTemporaryFile("p3verify", "smt2", FD, In)) {
+        OK = false;
+        break;
+      }
+      Ins.push_back(std::string(In));
       llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
       OS << Script;
+      if (llvm::sys::fs::createTemporaryFile("p3verify", "out", Out)) {
+        OK = false;
+        break;
+      }
+      Outs.push_back(std::string(Out));
     }
-    if (llvm::sys::fs::createTemporaryFile("p3verify", "out", Out)) {
+    std::string Limit =
+        (Cvc5 ? "--tlimit-per=" : "-t:") + std::to_string(Seconds * 1000);
+    std::vector<const char *> Args;
+    for (size_t I = 0; OK && I < Scripts.size(); ++I) {
+      Args.push_back(Outs[I].c_str());
+      Args.push_back(Path.c_str());
+      if (Cvc5) {
+        Args.push_back("--incremental");
+        Args.push_back("--lang=smt2");
+      } else {
+        Args.push_back("-smt2");
+        Args.push_back(Memory);
+      }
+      Args.push_back(Limit.c_str());
+      Args.push_back(Ins[I].c_str());
+      Args.push_back(nullptr);
+    }
+    OK = OK && p3_run_to_files(Args.data(), static_cast<int>(Scripts.size()),
+                               Jobs, Status.data()) < 0;
+    Lines.assign(Scripts.size(), {});
+    for (size_t I = 0; I < Outs.size(); ++I) {
+      if (auto Buf = llvm::MemoryBuffer::getFile(Outs[I])) {
+        llvm::SmallVector<llvm::StringRef, 0> Split;
+        (*Buf)->getBuffer().split(Split, '\n', -1, /*KeepEmpty=*/false);
+        for (llvm::StringRef L : Split)
+          Lines[I].push_back(L.rtrim('\r').str());
+      }
+      llvm::sys::fs::remove(Outs[I]);
+    }
+    for (const std::string &In : Ins)
       llvm::sys::fs::remove(In);
-      return false;
-    }
-    std::vector<std::string> Args{Path};
-    if (Cvc5) {
-      Args.push_back("--incremental");
-      Args.push_back("--lang=smt2");
-      Args.push_back("--tlimit-per=" + std::to_string(Seconds * 1000));
-    } else {
-      Args.push_back("-smt2");
-      Args.push_back("-t:" + std::to_string(Seconds * 1000));
-    }
-    Args.push_back(std::string(In));
-    std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
-    std::optional<llvm::StringRef> Redirects[] = {
-        std::nullopt, llvm::StringRef(Out), llvm::StringRef(Out)};
-    std::string Error;
-    bool Failed = false;
-    llvm::sys::ExecuteAndWait(Path, Refs, std::nullopt, Redirects, 0, 0,
-                              &Error, &Failed);
-    if (auto Buf = llvm::MemoryBuffer::getFile(Out)) {
-      llvm::SmallVector<llvm::StringRef, 0> Split;
-      (*Buf)->getBuffer().split(Split, '\n', -1, /*KeepEmpty=*/false);
-      for (llvm::StringRef L : Split)
-        Lines.push_back(L.rtrim('\r').str());
-    }
-    llvm::sys::fs::remove(In);
-    llvm::sys::fs::remove(Out);
-    return !Failed;
+    return OK;
   }
 };
 
@@ -230,11 +257,12 @@ std::string modelScript(const verify::Routine &R, unsigned Index) {
 /// The answers of earlier runs, one file for each check, named after a hash
 /// of all the solver is told up to it: an "unsat" or a "sat" (with the values
 /// it gave) holds for the same text whatever the source around it says now.
-/// ("unknown" depends on the time given, so it is asked again.)
+/// An "unknown" is kept with the seconds that were given: it answers a run
+/// that gives no more.
 struct Cache {
   std::string Dir; ///< empty: none
 
-  bool load(const std::string &Key, std::string &Answer,
+  bool load(const std::string &Key, unsigned Seconds, std::string &Answer,
             std::string &Reply) const {
     if (Dir.empty())
       return false;
@@ -245,7 +273,10 @@ struct Cache {
     (*Buf)->getBuffer().split(Lines, '\n', -1, /*KeepEmpty=*/true);
     // (a file that is not whole ends without the dot)
     if (Lines.size() != 4 || Lines[2] != "." || !Lines[3].empty() ||
-        (Lines[0] != "sat" && Lines[0] != "unsat"))
+        !isAnswer(Lines[0]))
+      return false;
+    if (unsigned Given; Lines[0] == "unknown" &&
+                        (Lines[1].getAsInteger(10, Given) || Given < Seconds))
       return false;
     Answer = Lines[0].str();
     Reply = Lines[1].str();
@@ -359,6 +390,7 @@ struct Script {
 
 struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
+  unsigned NotAsked = 0; ///< checks that an earlier run gave up on
   bool Json = false;
   llvm::json::Array Routines; ///< (--json)
   /// The checks proved, "path:line:col kind" (--write-proofs).
@@ -369,12 +401,140 @@ struct Totals {
   llvm::raw_ostream &text() { return Json ? llvm::nulls() : llvm::outs(); }
 };
 
+/// What is known of a routine's checks.
+struct Work {
+  const verify::Routine &R;
+  std::optional<Script> Sc;
+  std::vector<std::string> Answers, Replies;
+  std::vector<bool> Cached;
+  size_t Missing = 0;
+  explicit Work(const verify::Routine &R) : R(R) {}
+};
+
+/// Asks the solver for the answers that are missing, of all the routines at
+/// once. False (reported) if it could not be used.
+bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
+  // First without the exact meaning of operations on bits, which can keep a
+  // solver from what does not need it. Only "unsat" counts then: it knows
+  // less than is true, so it proves nothing false, but a "sat" may be.
+  for (bool Weak : {true, false}) {
+    std::vector<Work *> Asked;
+    std::vector<std::string> Scripts;
+    for (Work &W : Works)
+      if (W.Missing && (!Weak || W.Sc->HasWeaker)) {
+        Asked.push_back(&W);
+        Scripts.push_back(W.Sc->without(W.Answers, Weak));
+      }
+    std::vector<std::vector<std::string>> Replies;
+    std::vector<int> Status;
+    if (!Asked.empty() && !S.run(Scripts, Replies, Status)) {
+      llvm::errs() << "p3: error: cannot run '" << S.Path << "'\n";
+      return false;
+    }
+    for (size_t K = 0; K < Asked.size(); ++K) {
+      Work &W = *Asked[K];
+      const std::vector<std::string> &Lines = Replies[K];
+      std::vector<std::string> Said;
+      // z3's time can end in another command than a check, even in the (push)
+      // before one: what it says after that is about something else.
+      bool Short = !S.Cvc5 && Status[K] == Solver::OutOfMemory;
+      for (const std::string &L : Lines) {
+        if (!S.Cvc5 && llvm::StringRef(L).starts_with("(error") &&
+            llvm::StringRef(L).ends_with(": canceled\")")) {
+          Short = true;
+          break;
+        }
+        if (llvm::StringRef(L).starts_with("(error")) {
+          llvm::errs() << "p3: error: the solver rejected what p3 wrote for "
+                       << W.R.Name << ": " << L << '\n';
+          return false;
+        }
+        if (isAnswer(L))
+          Said.push_back(L);
+      }
+      size_t Answered = Said.size();
+      if (Short && Answered < W.Missing) // (it gave up on the rest)
+        Said.resize(W.Missing, "unknown");
+      if (Said.size() != W.Missing) {
+        llvm::errs() << "p3: error: the solver answered " << Said.size()
+                     << " of " << W.Missing << " checks of " << W.R.Name
+                     << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
+        return false;
+      }
+      size_t Next = 0;
+      for (size_t I = 0; I < W.Answers.size(); ++I) {
+        if (!W.Answers[I].empty())
+          continue;
+        bool Given = Next < Answered;
+        const std::string &Answer = Said[Next++];
+        if (Weak && Answer != "unsat")
+          continue;
+        W.Answers[I] = Answer;
+        --W.Missing;
+        if (Answer == "unsat")
+          C.store(W.Sc->Checks[I].Key, Answer, "");
+        else if (Answer == "unknown" && Given)
+          C.store(W.Sc->Checks[I].Key, Answer, std::to_string(S.Seconds));
+      }
+    }
+  }
+  // The values of each check that fails.
+  std::vector<std::pair<Work *, size_t>> Failed;
+  std::vector<std::string> Scripts;
+  for (Work &W : Works)
+    for (size_t I = 0; I < W.Answers.size(); ++I)
+      if (W.Answers[I] == "sat" && !W.Cached[I]) {
+        if (W.R.Obligations[I].Inputs.empty()) {
+          C.store(W.Sc->Checks[I].Key, "sat", "");
+          continue;
+        }
+        Failed.push_back({&W, I});
+        Scripts.push_back(modelScript(W.R, static_cast<unsigned>(I)));
+      }
+  std::vector<std::vector<std::string>> Models;
+  std::vector<int> Status;
+  if (Failed.empty() || !S.run(Scripts, Models, Status))
+    return true; // (without the values)
+  for (size_t K = 0; K < Failed.size(); ++K) {
+    auto [W, I] = Failed[K];
+    bool After = false;
+    for (const std::string &L : Models[K]) {
+      if (After)
+        W->Replies[I] += L + " ";
+      After |= L == "sat"; // (this time it may give up, and have no values)
+    }
+    if (After)
+      C.store(W->Sc->Checks[I].Key, "sat", W->Replies[I]);
+  }
+  return true;
+}
+
 /// Proves the routines of one file and reports them. False if the solver
 /// could not be used.
 bool report(const std::vector<verify::Routine> &Routines,
             const std::string &File, const Solver &S, const Cache &C,
             Totals &T, std::set<std::string> &Assumed) {
+  std::vector<Work> Works;
   for (const verify::Routine &R : Routines) {
+    Work &W = Works.emplace_back(R);
+    size_t Count = R.Unsupported.empty() ? R.Obligations.size() : 0;
+    if (!Count)
+      continue;
+    W.Sc.emplace(R, S.Id);
+    W.Answers.resize(Count);
+    W.Replies.resize(Count);
+    W.Cached.resize(Count);
+    for (size_t I = 0; I < Count && I < W.Sc->Checks.size(); ++I) {
+      W.Cached[I] =
+          C.load(W.Sc->Checks[I].Key, S.Seconds, W.Answers[I], W.Replies[I]);
+      W.Missing += !W.Cached[I];
+    }
+  }
+  if (!ask(Works, S, C))
+    return false;
+  for (const Work &W : Works) {
+    const verify::Routine &R = W.R;
+    const std::vector<std::string> &Answers = W.Answers;
     std::string Where = File + ":" + std::to_string(R.Line) + ": ";
     llvm::json::Object Entry{{"name", R.Name},
                              {"file", File},
@@ -387,57 +547,6 @@ bool report(const std::vector<verify::Routine> &Routines,
       Entry["reason"] = R.Unsupported;
       T.Routines.push_back(std::move(Entry));
       continue;
-    }
-    size_t Count = R.Obligations.size();
-    std::vector<std::string> Answers(Count), Replies(Count);
-    std::vector<bool> Cached(Count, false);
-    std::optional<Script> Sc;
-    size_t Missing = 0;
-    if (Count) {
-      Sc.emplace(R, S.Id);
-      for (size_t I = 0; I < Count && I < Sc->Checks.size(); ++I) {
-        Cached[I] = C.load(Sc->Checks[I].Key, Answers[I], Replies[I]);
-        Missing += !Cached[I];
-      }
-    }
-    // First without the exact meaning of operations on bits, which can keep a
-    // solver from what does not need it. Only "unsat" counts then: it knows
-    // less than is true, so it proves nothing false, but a "sat" may be.
-    for (bool Weak : {true, false}) {
-      if (!Missing || (Weak && !Sc->HasWeaker))
-        continue;
-      std::vector<std::string> Lines, Said;
-      if (!S.run(Sc->without(Answers, Weak), Lines)) {
-        llvm::errs() << "p3: error: cannot run '" << S.Path << "'\n";
-        return false;
-      }
-      for (const std::string &L : Lines) {
-        if (llvm::StringRef(L).starts_with("(error")) {
-          llvm::errs() << "p3: error: the solver rejected what p3 wrote for "
-                       << R.Name << ": " << L << '\n';
-          return false;
-        }
-        if (isAnswer(L))
-          Said.push_back(L);
-      }
-      if (Said.size() != Missing) {
-        llvm::errs() << "p3: error: the solver answered " << Said.size()
-                     << " of " << Missing << " checks of " << R.Name
-                     << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
-        return false;
-      }
-      size_t Next = 0;
-      for (size_t I = 0; I < Count; ++I) {
-        if (!Answers[I].empty())
-          continue;
-        const std::string &Answer = Said[Next++];
-        if (Weak && Answer != "unsat")
-          continue;
-        Answers[I] = Answer;
-        --Missing;
-        if (Answer == "unsat")
-          C.store(Sc->Checks[I].Key, Answer, "");
-      }
     }
     unsigned Bad = 0, Open = 0;
     llvm::json::Array Failures;
@@ -462,6 +571,7 @@ bool report(const std::vector<verify::Routine> &Routines,
         ++Open;
         T.text() << At << "unknown  " << R.Name << ": " << O.Message
                  << " (the solver gave up)\n";
+        T.NotAsked += W.Cached[I];
         Failure["status"] = "unknown";
         Failures.push_back(std::move(Failure));
         continue;
@@ -469,22 +579,8 @@ bool report(const std::vector<verify::Routine> &Routines,
       ++Bad;
       T.text() << At << "failed   " << R.Name << ": " << O.Message << '\n';
       Failure["status"] = "failed";
-      std::string Text = Replies[I];
-      bool Have = Cached[I];
-      if (!Have && !O.Inputs.empty()) {
-        std::vector<std::string> Model;
-        Have = S.run(modelScript(R, static_cast<unsigned>(I)), Model);
-        bool After = false;
-        for (const std::string &L : Model) {
-          if (After)
-            Text += L + " ";
-          After |= isAnswer(L);
-        }
-      }
-      if (!Cached[I] && (Have || O.Inputs.empty()))
-        C.store(Sc->Checks[I].Key, Answers[I], Text);
-      if (!O.Inputs.empty() && Have) {
-        std::map<std::string, std::string> V = values(Text);
+      if (!W.Replies[I].empty()) {
+        std::map<std::string, std::string> V = values(W.Replies[I]);
         std::string When;
         llvm::json::Object Values;
         for (const auto &[Name, Constant] : O.Inputs)
@@ -604,7 +700,12 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       O.WriteElision = A.str();
     else if (A.consume_front("--solver="))
       O.Solver = A.str();
-    else if (A.consume_front("--timeout=")) {
+    else if (A.consume_front("--jobs=")) {
+      if (A.getAsInteger(10, O.Jobs) || O.Jobs < 1 || O.Jobs > 256) {
+        llvm::errs() << "p3: error: --jobs takes a number from 1 to 256\n";
+        return 1;
+      }
+    } else if (A.consume_front("--timeout=")) {
       if (A.getAsInteger(10, O.Seconds) || O.Seconds == 0 ||
           O.Seconds > 3600) {
         llvm::errs() << "p3: error: --timeout takes seconds, from 1 to 3600\n";
@@ -643,6 +744,10 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
                     "be used with --checks-only\n";
     return 1;
   }
+  if (const char *V = std::getenv("P3_VERIFY_JOBS"); V && !O.Jobs)
+    if (llvm::StringRef(V).getAsInteger(10, O.Jobs) || O.Jobs < 0 ||
+        O.Jobs > 256)
+      O.Jobs = 0;
   std::vector<std::string> Files;
   bool OK = runner::expandInputs(O.Inputs, Files);
   Totals T;
@@ -670,6 +775,7 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       Solver S; // (as the command line and the project file say)
       Cache Use = C;
       Usable = findSolver(D.getOptions(), S);
+      S.Jobs = O.Jobs;
       if (S.Id.empty())
         Use.Dir.clear(); // (the solver's version is not known)
       Usable = Usable && report(Routines, File, S, Use, T, Assumed);
@@ -695,6 +801,15 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       llvm::outs() << "assumed: " << A << '\n';
     llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
                  << " failed, " << T.Unknown << " unknown\n";
+  }
+  if (T.NotAsked) { // (not in the report: it is the same as the first time)
+    llvm::outs().flush();
+    llvm::errs() << "p3: note: " << T.NotAsked
+                 << (T.NotAsked == 1 ? " check that the solver gave up on earlier"
+                                       " was"
+                                     : " checks that the solver gave up on "
+                                       "earlier were")
+                 << " not asked again (--no-cache or a longer --timeout does)\n";
   }
   auto Write = [](const std::string &Path, const std::string &Header,
                   const std::set<std::string> &Lines) {
