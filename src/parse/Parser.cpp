@@ -3758,7 +3758,46 @@ static bool continuesConstExpr(tok::TokenKind K) {
   }
 }
 
-// simpleType = typeIdent | "(" identList ")" | constExpr ".." constExpr .
+// enumType = "(" enumValue { "," enumValue } ")" .
+// enumValue = ident [ ( "=" | ":=" ) constExpr ] .  (the number: tp, objfpc)
+TypeSpec *Parser::parseEnumValues(SourceLocation Start, bool Scoped,
+                                  llvm::SmallVectorImpl<Identifier> &Names) {
+  llvm::SmallVector<Expr *, 8> Numbers(Names.size(), nullptr);
+  bool Listed = false, Numbered = false;
+  do {
+    Identifier N;
+    Listed = expectIdentifier(N, "enumeration value name");
+    if (!Listed)
+      break;
+    Names.push_back(N);
+    Expr *Number = nullptr;
+    if (Tok.isOneOf(tok::equal, tok::colon_equal)) {
+      if (LangOpts.Mode == LangMode::ISO)
+        Diags.error(Tok.getLocation(),
+                    "the number of an enumeration value is a Turbo/Free Pascal "
+                    "extension; use --mode=tp",
+                    {Tok.getRange()});
+      consumeToken();
+      Number = parseExpression();
+      Listed = Number != nullptr;
+      Numbered = true;
+    }
+    Numbers.push_back(Number);
+  } while (Listed && tryConsume(tok::comma));
+  if (!Scoped)
+    for (const Identifier &N : Names)
+      declareName(N);
+  if (!Listed || !expect(tok::r_paren, "after enumeration values"))
+    return nullptr;
+  auto *ES =
+      Ctx.create<EnumTypeSpec>(SourceRange(Start, PrevTokEnd),
+                               Ctx.copyArray<Identifier>(Names), Scoped);
+  if (Numbered)
+    ES->setNumbers(Ctx.copyArray<Expr *>(Numbers));
+  return ES;
+}
+
+// simpleType = typeIdent | enumType | constExpr ".." constExpr .
 TypeSpec *Parser::parseSimpleType() {
   SourceLocation Start = Tok.getLocation();
 
@@ -3769,16 +3808,7 @@ TypeSpec *Parser::parseSimpleType() {
     bool Scoped = scopedEnums(); // {$scopedenums on}: TColor.Red only
     consumeToken();
     llvm::SmallVector<Identifier, 8> Names;
-    bool Listed = parseIdentList(Names, "enumeration value name");
-    if (!Scoped)
-      for (const Identifier &N : Names)
-        declareName(N);
-    if (!Listed)
-      return nullptr;
-    if (!expect(tok::r_paren, "after enumeration values"))
-      return nullptr;
-    return Ctx.create<EnumTypeSpec>(SourceRange(Start, PrevTokEnd),
-                                    Ctx.copyArray<Identifier>(Names), Scoped);
+    return parseEnumValues(Start, Scoped, Names);
   }
 
   if (Tok.is(tok::identifier) && !continuesConstExpr(peekToken().getKind()))
@@ -3815,6 +3845,9 @@ TypeSpec *Parser::parseTupleType(bool Always) {
   bool Bare = true;
   do {
     TupleElementSpec El;
+    if (Bare && !Always && Tok.is(tok::identifier) &&
+        peekToken().isOneOf(tok::equal, tok::colon_equal))
+      return parseEnumValues(Start, Scoped, Names); // (a, b = 5)
     if (Tok.is(tok::identifier) && peekToken().is(tok::colon)) {
       El.Name = makeIdentifier(Tok);
       consumeToken();

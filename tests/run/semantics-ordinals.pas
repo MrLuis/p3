@@ -7,8 +7,10 @@
 program semanticsordinals;
 type
   Color = (red, green, blue, cyan);
+  Level = (low3 = -3, five = 5, six, again = 5); // (numbers of its own)
 var
   e: Color;
+  v: Level;
   ch: Char;
   i, j: Integer;
 begin
@@ -46,6 +48,15 @@ begin
   end;
   WriteLn('O5c ', j);
   // CHECK: O5c 21
+  // O7: the numbers of an enumeration's values: a value without one has the next, two can
+  // share one; a number between them is no value's, but a variable can hold it.
+  v := low3;
+  WriteLn('O7e ', Ord(v), ' ', Ord(six), ' ', again = five, ' ', v < five, ' ',
+          Ord(Low(Level)), ' ', Ord(High(Level)));
+  // CHECK: O7e -3 6 TRUE TRUE -3 6
+  Inc(v);
+  WriteLn('O7g ', Ord(v), ' ', Ord(Level(0)));
+  // CHECK: O7g -2 0
 {$R-}
   // O7: with {$R-} Chr and Succ wrap in the byte.
   ch := Chr(300);

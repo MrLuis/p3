@@ -231,6 +231,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::MDNode *TBAA_Ptr = nullptr;
   /// The names of an enumeration's values (for write), by type.
   llvm::DenseMap<EnumType *, llvm::GlobalVariable *> EnumNameTables;
+  llvm::DenseMap<EnumType *, llvm::GlobalVariable *> EnumNumberTables;
   llvm::StringMap<llvm::GlobalVariable *> AnsiConstants;
   std::vector<RoutineDecl *> RoutinesToEmit;
   llvm::DenseMap<LabelDecl *, llvm::BasicBlock *> LabelBlocks;

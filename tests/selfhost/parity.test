@@ -30,6 +30,11 @@
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/inlinevar.pas %S/../codegen/Inputs/inlinevar.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/inlinevar.pas %S/../run/owned.pas | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/inlinevar.pas %S/../run/owned.pas | FileCheck %s
+; Enumeration values with a number (--mode=objfpc).
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas %S/../sema/Inputs/enum-values | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-ast --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
+; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-parse-tree --extra="-o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/enum-values.pas | FileCheck %s
 ; Template strings (tp and objfpc): tokens, trees, diagnostics and code.
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-o -" --modes=tp,objfpc --ref p3 --new %t.p3 %S/../run/template.pas %S/../run/template-classes.pas %S/../codegen/Inputs/template.pas %S/../sema/Inputs/template | FileCheck %s
 ; RUN: python3 %S/../../utils/selfhost-diff.py --action=--emit-llvm --extra="-g -o -" --modes=objfpc --ref p3 --new %t.p3 %S/../run/template.pas %S/../run/template-classes.pas %S/../codegen/Inputs/template.pas | FileCheck %s

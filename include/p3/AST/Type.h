@@ -224,12 +224,26 @@ public:
 
 /// (red, green, blue) -- values 0..N-1.
 class EnumType final : public Type {
-  llvm::ArrayRef<ConstDecl *> Values;
+  llvm::ArrayRef<ConstDecl *> Values; ///< as declared
+  int64_t Lo = 0, Hi = -1; ///< the least and the greatest value
+  bool Plain = true;       ///< the values are 0, 1, 2, ... in order
 
 public:
   EnumType() : Type(TK_Enum) {}
   llvm::ArrayRef<ConstDecl *> getValues() const { return Values; }
-  void setValues(llvm::ArrayRef<ConstDecl *> V) { Values = V; }
+  /// The values, and what follows from their numbers (which with explicit
+  /// ones, (A = 5, B = 2), can be in any order, repeat, and be negative).
+  void setValues(llvm::ArrayRef<ConstDecl *> V);
+  int64_t getLo() const { return Lo; }
+  int64_t getHi() const { return Hi; }
+  bool isPlain() const { return Plain; }
+  /// Is some number from First to Last no value's?
+  bool hasGaps(int64_t First, int64_t Last) const;
+  bool hasGaps() const { return hasGaps(Lo, Hi); }
+  /// The least number of a value from V up; Hi + 1 if there is none.
+  int64_t numberFrom(int64_t V) const;
+  /// The (first) value whose number is V, or null.
+  ConstDecl *valueOf(int64_t V) const;
   static bool classof(const Type *T) { return T->getKind() == TK_Enum; }
 };
 

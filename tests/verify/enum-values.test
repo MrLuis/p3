@@ -1,0 +1,47 @@
+; p3 verify: an enumeration whose values have numbers of their own (rule O7 of
+; docs/verification-semantics.md). A value is known to be from Low to High, and
+; a number in a gap is possible: Gap's counterexample is one. The program
+; checks the proved facts when it runs, and shows that a gap is possible.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc %t/levels.pas | FileCheck %s
+; RUN: %p3-project --mode=objfpc %t/levels.pas -o %t/levels
+; RUN: %t/levels | FileCheck %s --check-prefix=RUNNING
+; CHECK: proved   Bounds
+; CHECK: failed   Gap: ensures
+; CHECK-NEXT: when L = {{(\(- )?[0-9]}}
+; CHECK: proved   Number
+; CHECK: proved   SameNumber
+; RUNNING: -3 6 6 TRUE 0
+;--- levels.pas
+program levels;
+type
+  TLevel = (Least = -3, Five = 5, Six, Again = 5);
+
+function Bounds(L: TLevel): longint;
+  ensures (Result >= -3) and (Result <= 6);
+begin
+  Result := Ord(L);
+end;
+
+function Gap(L: TLevel): longint;
+  ensures (Result = -3) or (Result = 5) or (Result = 6);
+begin
+  Result := Ord(L);
+end;
+
+function Number: longint;
+  ensures Result = 6;
+begin
+  Result := Ord(Six);
+end;
+
+function SameNumber: Boolean;
+  ensures Result;
+begin
+  Result := (Again = Five) and (Least < Five);
+end;
+
+begin
+  writeln(Bounds(Least), ' ', Bounds(Six), ' ', Number, ' ', SameNumber, ' ', Bounds(TLevel(0)));
+end.

@@ -453,7 +453,11 @@ struct Builder {
       for (const TupleElementSpec &E : llvm::cast<TupleTypeSpec>(TS)->getElements())
         type(E.Type);
       break;
-    case TypeSpec::TS_Enum: break;
+    case TypeSpec::TS_Enum:
+      for (Expr *N : llvm::cast<EnumTypeSpec>(TS)->getNumbers())
+        if (N)
+          expr(N);
+      break;
     case TypeSpec::TS_Subrange: {
       auto *S = llvm::cast<SubrangeTypeSpec>(TS);
       expr(S->getLo());

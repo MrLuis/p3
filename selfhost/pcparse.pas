@@ -5338,6 +5338,59 @@ begin
                               tkKwMod];
 end;
 
+{ enumType = "(" enumValue [ "," enumValue ]... ")" .
+  enumValue = ident [ ( "=" | ":=" ) constExpr ] .  (the number: tp, objfpc)
+  From the current token to the ")", after the values in names (which have no
+  numbers). }
+function parseEnumValues(start: TLoc; scoped: boolean; var names: TPtrList): PTypeSpec;
+var
+  numbers: TPtrList;
+  listed, numbered: boolean;
+  name: TIdent;
+  number: PNode;
+  es: PTypeSpec;
+  i: longint;
+begin
+  parseEnumValues := nil;
+  listInit(numbers);
+  for i := 1 to names.count do
+    listAdd(numbers, nil);
+  numbered := false;
+  repeat
+    listed := expectIdentifier(name, 'enumeration value name');
+    if not listed then
+      break;
+    listAdd(names, newIdent(name));
+    number := nil;
+    if tok.kind in [tkEqual, tkColonEqual] then
+    begin
+      if mode = lmISO then
+        diagErrorR(tok.loc, 'the number of an enumeration value is a Turbo/Free Pascal ' +
+                   'extension; use --mode=tp', tokenRange(tok));
+      consumeToken;
+      number := parseExpression;
+      listed := number <> nil;
+      numbered := true;
+    end;
+    listAdd(numbers, number);
+  until not listed or not tryConsume(tkComma);
+  if not scoped then
+    for i := 0 to names.count - 1 do
+      declareName(PIdent(listGet(names, i))^);
+  if not listed then
+    exit;
+  if not expect(tkRParen, 'after enumeration values') then
+    exit;
+  es := newTypeSpec(tsEnum, start, prevTokEnd);
+  es^.enumNames := names;
+  es^.enumScoped := scoped;
+  listInit(es^.enumNumbers);
+  if numbered then
+    es^.enumNumbers := numbers;
+  es^.enumTuple := nil;
+  parseEnumValues := es;
+end;
+
 { tupleType = "(" element ( "," element )* ")" .  (objfpc)
   element = [ ident ":" ] type .
   A list of names only is an enumeration, unless always (where a type must
@@ -5361,6 +5414,9 @@ begin
   listInit(elSpecs);
   bare := true;
   repeat
+    if bare and not always and (tok.kind = tkIdentifier) and
+       (peekKind in [tkEqual, tkColonEqual]) then { (a, b = 5) }
+      exit(parseEnumValues(start, scoped, names));
     name := noIdent;
     if (tok.kind = tkIdentifier) and (peekKind = tkColon) then
     begin
@@ -5425,19 +5481,19 @@ begin
   es := newTypeSpec(tsEnum, start, prevTokEnd);
   es^.enumNames := names;
   es^.enumScoped := scoped;
+  listInit(es^.enumNumbers);
   es^.enumTuple := tt;
   parseTupleType := es;
 end;
 
-{ simpleType = typeIdent | "(" identList ")" | constExpr ".." constExpr . }
+{ simpleType = typeIdent | enumType | constExpr ".." constExpr . }
 function parseSimpleType: PTypeSpec;
 var
   start: TLoc;
   names: TPtrList;
   ts: PTypeSpec;
   lo, hi: PNode;
-  listed, scoped: boolean;
-  i: longint;
+  scoped: boolean;
 begin
   parseSimpleType := nil;
   start := tok.loc;
@@ -5448,19 +5504,7 @@ begin
     scoped := lx.scopedEnums; { $scopedenums on: TColor.Red only }
     consumeToken;
     listInit(names);
-    listed := parseIdentList(names, 'enumeration value name');
-    if not scoped then
-      for i := 0 to names.count - 1 do
-        declareName(PIdent(listGet(names, i))^);
-    if not listed then
-      exit;
-    if not expect(tkRParen, 'after enumeration values') then
-      exit;
-    ts := newTypeSpec(tsEnum, start, prevTokEnd);
-    ts^.enumNames := names;
-    ts^.enumScoped := scoped;
-    ts^.enumTuple := nil;
-    exit(ts);
+    exit(parseEnumValues(start, scoped, names));
   end;
   if (tok.kind = tkIdentifier) and not continuesConstExpr(peekKind) then
     exit(parseNamedType);

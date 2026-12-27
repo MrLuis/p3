@@ -108,6 +108,30 @@ const
   Avogadro = 6.022_140e23;
 ```
 
+### Enumeration values with a number
+
+`(A = 5, B, C = $10)`, as in Free Pascal and Delphi (`--mode=tp` and
+`objfpc`; `:=` works too):
+
+```pascal
+type
+  TStatus = (stNone = -1, stReady = 10, stBusy, stDone = 100);
+```
+
+A value without a number has the next one (`stBusy` is 11). A number is any
+integer constant that fits in 32 bits, and can use the values before it
+(`B = Ord(A) * 2`). Numbers can be in any order and repeat; `Write` then
+writes the first name with that number. `Low` and `High` are the values with
+the least and the greatest number.
+
+Numbers can leave gaps. An array over such a type has an element for each
+number from `Low` to `High`, and `for S := Low(TStatus) to High(TStatus)`
+goes through the gaps too, so `Succ`, `Pred` and `for S in TStatus` are
+errors when there are any. Writing a variable whose number is no value's is a
+runtime error. A set needs numbers in 0..255. The JSON, XML, TOML and YAML
+generators do not take an enumeration where two values share a number (a
+duplicate `case` label in the generated code).
+
 ### Type inference
 
 `var x := e`, `const x := e`, generic calls, array literals and lambda

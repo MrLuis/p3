@@ -474,6 +474,15 @@ bool Evaluator::printer(TypeSpec *TS, const std::string &E, FileInfo *Home,
       return false;
     }
     std::string Prefix = En->isScoped() ? EnumName.str() + "." : "";
+    if (!En->getNumbers().empty()) { // (A = 5, B = A): the first with its number
+      for (const Identifier &V : En->getNames()) {
+        std::string Name = Prefix + V.Spelling.str();
+        Code += "if " + E + " = " + Name + " then write('" + Name + "') else ";
+      }
+      // (a number that is no value's: TK(3))
+      Code += "write('" + EnumName.str() + "(', ord(" + E + "), ')');";
+      return true;
+    }
     Code += "case ord(" + E + ") of ";
     unsigned I = 0;
     for (const Identifier &V : En->getNames())

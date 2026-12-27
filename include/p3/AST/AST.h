@@ -1480,6 +1480,9 @@ public:
 class EnumTypeSpec final : public TypeSpec {
   llvm::ArrayRef<Identifier> Names;
   bool Scoped; ///< {$scopedenums on}: the values only as TColor.Red
+  /// (A = 5, B, C = 2): each name's number, null where it is the one after
+  /// the value before; empty if there is none.
+  llvm::ArrayRef<Expr *> Numbers;
   /// objfpc, two names or more: the tuple type this is if every name is
   /// the name of a type (Sema decides); not printed.
   TupleTypeSpec *Tuple = nullptr;
@@ -1489,6 +1492,8 @@ public:
                bool Scoped = false)
       : TypeSpec(TS_Enum, R), Names(Names), Scoped(Scoped) {}
   llvm::ArrayRef<Identifier> getNames() const { return Names; }
+  llvm::ArrayRef<Expr *> getNumbers() const { return Numbers; }
+  void setNumbers(llvm::ArrayRef<Expr *> N) { Numbers = N; }
   bool isScoped() const { return Scoped; }
   TupleTypeSpec *getTuple() const { return Tuple; }
   void setTuple(TupleTypeSpec *T) { Tuple = T; }

@@ -27,6 +27,8 @@
 ; PCSYS: proved   sysLastPathSep {{.*}}ends
 ;
 ; PCTYPES: proved   bitLength {{.*}}ends
+; PCTYPES: proved   maxOf {{.*}}check
+; PCTYPES: proved   rangeWidth {{.*}}check
 ;
 ; PCLEX: proved   tokenEnd {{.*}}check
 ; PCLEX: failed   locOf: overflow in '+'

@@ -107,6 +107,7 @@ RUNTIME_FUNC("__pas_write_char",      0, 0, 0, 1, PNONE,        PNONE, PNONE)
 RUNTIME_FUNC("__pas_write_int",       0, 0, 0, 1, PNONE,        PNONE, PNONE)
 RUNTIME_FUNC("__pas_write_bool",      0, 0, 0, 1, PNONE,        PNONE, PNONE)
 RUNTIME_FUNC("__pas_write_real",      0, 0, 0, 1, PNONE,        PNONE, PNONE)
+RUNTIME_FUNC("__pas_enum_index",      1, 0, 0, 1, P0,           PNONE, PNONE)
 RUNTIME_FUNC("__pas_write_enum",      0, 0, 0, 1, P1,           PNONE, PNONE)
 RUNTIME_FUNC("__pas_write_elem",      0, 0, 0, 1, PNONE,        PNONE, PNONE)
 

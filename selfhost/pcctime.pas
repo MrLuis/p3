@@ -661,6 +661,20 @@ begin
         prefix := '';
         if ts^.enumScoped then
           prefix := enumName + '.';
+        if ts^.enumNumbers.count > 0 then { (A = 5, B = A): the first with its number }
+        begin
+          for i := 0 to ts^.enumNames.count - 1 do
+          begin
+            bufAdd(code, 'if ' + e + ' = ' + prefix);
+            bufAddName(code, PIdent(listGet(ts^.enumNames, i))^.spelling);
+            bufAdd(code, ' then write(''' + prefix);
+            bufAddName(code, PIdent(listGet(ts^.enumNames, i))^.spelling);
+            bufAdd(code, ''') else ');
+          end;
+          { (a number that is no value's: TK(3)) }
+          bufAdd(code, 'write(''' + enumName + '('', ord(' + e + '), '')'');');
+          exit(true);
+        end;
         bufAdd(code, 'case ord(' + e + ') of ');
         for i := 0 to ts^.enumNames.count - 1 do
         begin

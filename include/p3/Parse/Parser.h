@@ -400,6 +400,10 @@ class Parser {
   Stmt *parseDestructure(SourceLocation Start, llvm::ArrayRef<Expr *> Targets,
                          llvm::ArrayRef<VarDecl *> Vars);
   TypeSpec *parseTupleType(bool Always);
+  /// The values of an enumeration from the current token to its ')', after
+  /// the ones in Names (which have no numbers).
+  TypeSpec *parseEnumValues(SourceLocation Start, bool Scoped,
+                            llvm::SmallVectorImpl<Identifier> &Names);
   Stmt *parseIfStmt();
   Stmt *parseWhileStmt();
   Stmt *parseRepeatStmt();
