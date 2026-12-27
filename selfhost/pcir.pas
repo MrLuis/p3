@@ -3737,42 +3737,54 @@ begin
   endInner(outer);
 end;
 
-function irRegisterParam(const types: TPtrList; k: longint; var inRegs: longint): longint;
+{ Can parameter i of types be in a register of 32-bit x86? }
+function fitsRegister(const types: TPtrList; i: longint): boolean;
 var
-  i, left: longint;
   t: PIRType;
-
-  { is parameter i in a register, after used others? }
-  function fits(i, used: longint): boolean;
-  begin
-    t := PIRType(listGet(types, i));
-    fits := (used < 3) and ((t = irPtrT) or (t = irI1) or (t = irI8) or
-                            (t = irI16) or (t = irI32));
-  end;
-
 begin
-  inRegs := 0;
-  for i := 0 to types.count - 1 do
-    if fits(i, inRegs) then
+  t := PIRType(listGet(types, i));
+  fitsRegister := (t = irPtrT) or (t = irI1) or (t = irI8) or (t = irI16) or
+                  (t = irI32);
+end;
+
+function irRegisterParam(const types: TPtrList; k: longint; var inRegs: longint): longint;
+  requires (k >= 0) and (k < types.count);
+var
+  i, n, used, left, found: longint;
+begin
+  n := types.count;
+  found := k;
+  used := 0;
+  for i := 0 to n - 1 do
+  begin
+    invariant (used >= 0) and (used <= 3);
+    if (used < 3) and fitsRegister(types, i) then
     begin
-      if inRegs = k then
-        irRegisterParam := i;
-      inRegs := inRegs + 1;
+      if used = k then
+        found := i;
+      used := used + 1;
     end;
-  if k < inRegs then
-    exit;
-  { the last on the stack is the first }
-  left := types.count - 1 - k;
-  inRegs := 0;
-  for i := 0 to types.count - 1 do
-    if fits(i, inRegs) then
-      inRegs := inRegs + 1
-    else
+  end;
+  if k >= used then
+  begin
+    { the last on the stack is the first }
+    left := n - 1 - k;
+    used := 0;
+    for i := 0 to n - 1 do
     begin
-      if left = 0 then
-        irRegisterParam := i;
-      left := left - 1;
+      invariant (used >= 0) and (used <= 3) and (left >= -i);
+      if (used < 3) and fitsRegister(types, i) then
+        used := used + 1
+      else
+      begin
+        if left = 0 then
+          found := i;
+        left := left - 1;
+      end;
     end;
+  end;
+  inRegs := used;
+  irRegisterParam := found;
 end;
 
 function irConventionEntry(f: PIRFunc; const callConv: string; registers: boolean): PIRFunc;
