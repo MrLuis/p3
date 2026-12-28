@@ -292,6 +292,8 @@ begin
 end;
 
 function isDigit(c: char): boolean;
+  ensures result = ((c >= '0') and (c <= '9'));
+  modifies nothing;
 begin
   isDigit := (c >= '0') and (c <= '9');
 end;
@@ -975,10 +977,12 @@ function cpParseFactor(var lx: TLexer; var cp: TCondParser): TCondValue; forward
   an invalid literal (more than 64 bits, or no digits), overflow true for
   one beyond int64 (getAsInteger into 64 unsigned bits). }
 procedure parseCondInt(const t: string; var v: int64; var ok, overflow: boolean);
+  requires length(t) >= 1;
 var
   digits: string;
   i, d, radix, maxLen: longint;
-  maxU, maxS: string;
+  n: int64;
+  maxU: string;
 begin
   ok := false;
   overflow := false;
@@ -999,33 +1003,32 @@ begin
     digits := copy(digits, 2, length(digits));
   digits := lowerStr(digits);
   if radix = 10 then
-  begin
-    maxU := '18446744073709551615';
-    maxS := '9223372036854775807';
-  end
+    maxU := '18446744073709551615'
   else
-  begin
     maxU := 'ffffffffffffffff';
-    maxS := '7fffffffffffffff';
-  end;
   maxLen := length(maxU);
   if (length(digits) > maxLen) or ((length(digits) = maxLen) and (digits > maxU)) then
     exit; { beyond 64 bits }
-  ok := true;
-  if (length(digits) > length(maxS)) or
-     ((length(digits) = length(maxS)) and (digits > maxS)) then
-  begin
-    overflow := true;
-    exit;
-  end;
+  n := 0;
   for i := 1 to length(digits) do
   begin
+    invariant n >= 0;
     if isDigit(digits[i]) then
       d := ord(digits[i]) - ord('0')
     else
       d := ord(digits[i]) - ord('a') + 10;
-    v := v * radix + d;
+    if (d < 0) or (d >= radix) then
+      exit;
+    if n > (9223372036854775807 - d) div radix then
+    begin
+      ok := true;
+      overflow := true;
+      exit;
+    end;
+    n := n * radix + d;
   end;
+  v := n;
+  ok := true;
 end;
 
 { $IFOPT R+: is the switch as written? What p3 compiles the text here with,
@@ -2452,6 +2455,7 @@ var
 
   { Is w a list of registers? }
   function registers: boolean;
+    requires length(w) <= 80;
   var
     i, dot: longint;
     one: string;
@@ -2460,6 +2464,7 @@ var
     one := '';
     for i := 1 to length(w) + 1 do
     begin
+      invariant length(one) < i;
       if i <= length(w) then
         if not (w[i] in [',', '-']) then
         begin
@@ -2742,6 +2747,7 @@ end;
   boundary is 2^1024 - 2^970, halfway between the largest double and 2^1024
   (the first 60 of its 309 digits are compared). }
 function realOverflows(const text: string): boolean;
+  requires length(text) <= 2000000000;
 const
   limit = '179769313486231580793728971405303415079934132710037826936173';
 var
@@ -2755,6 +2761,9 @@ begin
   i := 1;
   while (i <= length(text)) and (text[i] <> 'e') and (text[i] <> 'E') do
   begin
+    invariant (i >= 1) and (i <= length(text) + 1) and (length(digits) <= 80);
+    invariant (intDigits < i) and (intDigits > -i);
+    decreases length(text) - i;
     if text[i] = '.' then
       seenPoint := true
     else if (digits <> '') or (text[i] <> '0') then
@@ -2782,7 +2791,10 @@ begin
     end;
     while i <= length(text) do
     begin
-      if expo < 100000 then
+      invariant (i >= 1) and (i <= length(text) + 1);
+      invariant (expo >= 0) and (expo <= 1000000);
+      decreases length(text) - i;
+      if (expo < 100000) and isDigit(text[i]) then
         expo := expo * 10 + ord(text[i]) - ord('0');
       i := i + 1;
     end;
@@ -2794,7 +2806,10 @@ begin
   if e <> 309 then
     exit(e > 309);
   while length(digits) < length(limit) do
+  begin
+    decreases length(limit) - length(digits);
     digits := digits + '0';
+  end;
   realOverflows := copy(digits, 1, length(limit)) >= limit;
 end;
 

@@ -46,6 +46,9 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
       OS << "(define-fun " << C.Text << " () " << C.Sort << ' ' << C.Term
          << ")\n";
       break;
+    case Command::Exact:
+      OS << "; weaker: (assert true)\n";
+      [[fallthrough]];
     case Command::Assume:
       OS << "(assert " << C.Text << ")\n";
       break;

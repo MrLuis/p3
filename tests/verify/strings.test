@@ -1,0 +1,261 @@
+; Strings as values (S1-S7 of docs/verification-semantics.md): their lengths, and
+; their characters. The routines whose names start with Bad have an assertion that
+; does not hold; the values shown are a case of it.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --timeout=20 %t/s.pas | FileCheck %s
+; RUN: not %p3-project verify --timeout=20 %t/short.pas | FileCheck %s --check-prefix=SHORT
+; RUN: %p3-project verify %t/u.pas | FileCheck %s --check-prefix=UNKNOWN
+
+; CHECK-NOT: gave up
+; CHECK: proved   Joined (
+; CHECK-NEXT: proved   Quote (
+; CHECK: s.pas:21:3: failed   BadQuoted: assertion
+; CHECK-NEXT: when Length(s) = 0
+; CHECK-NEXT: proved   Digit (
+; CHECK-NEXT: proved   Before (
+; CHECK-NEXT: proved   Trimmed (
+; CHECK-NEXT: proved   Edits (
+; CHECK-NEXT: proved   Constants (
+; CHECK-NEXT: proved   Order (
+; CHECK-NEXT: proved   Keep (
+; CHECK-NEXT: proved   Twice (
+; CHECK-NEXT: proved   Cut (
+; CHECK: failed   BadCopy: assertion
+; CHECK: failed   BadLength: assertion
+; CHECK-NEXT: n = -{{[0-9]+}}
+; CHECK: failed   BadPos: assertion
+; CHECK: failed   BadGrown: assertion
+; CHECK: failed   BadOrder: assertion
+; CHECK: failed   BadIndex: index out of range
+; CHECK: failed   BadSet: assertion
+; CHECK-NEXT: when c = 91
+; CHECK: 11 proved, 8 failed, 0 unknown
+
+; SHORT: proved   Joined (
+; SHORT-NEXT: proved   Fits (
+; SHORT: failed   BadJoined: assertion
+; SHORT: unknown  Stored: a string that may be cut to fit
+; SHORT: unknown  Inserted: a string that may be cut to fit
+
+; UNKNOWN: unknown  InForAll: a string made in a 'forall'
+; UNKNOWN: unknown  Variable: 'in' of a set that is not written there
+; UNKNOWN: unknown  Element: 'in' of a set with an element that is not a constant
+; UNKNOWN: unknown  Last: 
+; UNKNOWN: unknown  First: 
+; UNKNOWN: unknown  Size: 
+; UNKNOWN: unknown  Mark: 
+
+;--- s.pas
+program s;
+{$H+}
+const
+  Hello = 'Hello';
+function Joined(const a, b: string): string;
+  ensures Length(Result) = Length(a) + Length(b);
+  ensures Result = a + b;
+begin
+  Joined := a + b;
+end;
+function Quote(const s: string): string;
+  ensures Length(Result) = Length(s) + 2;
+  ensures Result[1] = '"';
+begin
+  Exit('"' + s + '"');
+end;
+procedure BadQuoted(const s: string); { the contract does not say how it ends }
+begin
+  Assert(Quote(s) <> '');
+  Assert(Quote(s)[1] = '"');
+  Assert(Copy(Quote(s), Length(s) + 2, 1) = '"');
+end;
+function Digit(c: Char): Boolean;
+  ensures Result = ((c >= '0') and (c <= '9'));
+begin
+  Digit := c in ['0'..'9'];
+end;
+function Before(const s: string; c: Char): string;
+  ensures Length(Result) <= Length(s);
+var
+  p: Integer;
+begin
+  p := Pos(c, s);
+  if p = 0 then
+    Exit(s);
+  Assert(s[p] = c);
+  Before := Copy(s, 1, p - 1);
+end;
+function Trimmed(const s: string): string;
+  ensures Length(Result) <= Length(s);
+var
+  n: Integer;
+begin
+  n := Length(s);
+  while (n > 0) and (s[n] in [' ', #9]) do
+  begin
+    invariant (n >= 0) and (n <= Length(s));
+    decreases n;
+    Dec(n);
+  end;
+  Trimmed := Copy(s, 1, n);
+end;
+procedure Edits(s: string);
+var
+  t: string;
+  n: Integer;
+begin
+  n := Length(s);
+  t := s;
+  SetLength(t, 3);
+  t[3] := 'x';
+  Assert(Length(t) = 3);
+  if n > 5 then
+  begin
+    Assert(t[2] = s[2]);
+    Delete(s, 2, 3);
+    Assert(Length(s) = n - 3);
+    Insert('abc', s, 2);
+    Assert((Length(s) = n) and (s[3] = 'b'));
+  end;
+end;
+procedure Constants;
+var
+  t: string;
+begin
+  t := Hello + ' ' + 'World';
+  Assert((Length(t) = 11) and (t[7] = 'W') and (t = 'Hello World'));
+  Assert(Copy(t, 7, 100) = 'World');
+  Assert((Pos('World', t) = 7) and (Pos('world', t) = 0) and (Pos('', t) = 0));
+  Assert((Length(Hello) = 5) and (UpCase(t[2]) = 'E') and (UpCase('?') = '?'));
+end;
+procedure Order(const a, b: string);
+begin
+  Assert((a < b) or (a = b) or (a > b));
+  Assert(not ((a < b) and (b <= a)));
+  Assert(('B' + a) < ('a' + b));
+  if Length(a) < Length(b) then
+    Assert(a <> b);
+end;
+procedure Keep(var s: string);
+  ensures Length(s) = old(Length(s)) + 1;
+  ensures s[Length(s)] = '.';
+begin
+  s := s + '.';
+end;
+function Twice(const s: string): string;
+  ensures Result = s + s;
+begin
+  Twice := Concat(s, s);
+end;
+procedure Cut(const s: string; i: Int64);
+begin
+  if i = 4294967297 then
+    Assert(Copy(s, i, 1) = Copy(s, 1, 1));
+end;
+procedure BadCopy(const s: string);
+begin
+  if Copy(s, 1, 2) = 'ab' then
+    Assert(Length(s) = 2);
+end;
+procedure BadLength(s: string; n: Integer);
+begin
+  SetLength(s, n);
+  Assert(Length(s) = n);
+end;
+procedure BadPos(const s: string);
+begin
+  Assert(Pos('ab', s) <> 1);
+end;
+procedure BadGrown; { what SetLength adds is any character, not what was there }
+var
+  s: string;
+begin
+  s := 'bab';
+  SetLength(s, 1);
+  SetLength(s, 3);
+  Assert(s[1] = 'b');
+  Assert(s[2] = 'a');
+end;
+procedure BadOrder(const a, b: string);
+begin
+  if Length(a) < Length(b) then
+    Assert(a < b);
+end;
+function BadIndex(const a, b: string): Char;
+begin
+  BadIndex := Copy(a + b, 2, 1)[1];
+end;
+procedure BadSet(c: Char);
+begin
+  if c in ['A'..'['] then
+    Assert(c in ['A'..'Z', 'a'..'z']);
+end;
+begin
+end.
+;--- short.pas
+program short;
+{$H-}
+type
+  T4 = string[4];
+  T9 = string[9];
+function Joined(const a, b: string): string;
+  ensures Length(Result) <= 255;
+begin
+  Joined := a + b;
+end;
+procedure Fits(const a: T4; b: T9);
+begin
+  Assert(Length(a + b) = Length(a) + Length(b));
+  SetLength(b, 20);
+  Assert(Length(b) = 9);
+end;
+procedure BadJoined(const a, b: string);
+begin
+  Assert(Length(a + b) = Length(a) + Length(b));
+end;
+procedure Stored(const a: string; var b: T9);
+begin
+  b := a;
+end;
+procedure Inserted(var b: T9);
+begin
+  Insert('a', b, 1);
+end;
+begin
+end.
+;--- u.pas
+program u;
+{$H+}
+type
+  TSet = set of Char;
+procedure InForAll(const s: string);
+  requires forall i in 1..Length(s): Copy(s, i, 1) = 'a';
+begin
+end;
+procedure Variable(c: Char; s: TSet);
+begin
+  Assert(not (c in s));
+end;
+procedure Element(c, d: Char);
+begin
+  Assert(c in [d]);
+end;
+{ (the expressions of a generic routine have no types) }
+generic function Last<T>(const a: T): T;
+begin
+  Last := a[1];
+end;
+generic function First<T>(const a: array of T): T;
+begin
+  First := a[0];
+end;
+generic function Size<T>(const a: T): Integer;
+begin
+  Size := Length(a);
+end;
+generic function Mark<T>(const a: T): T;
+begin
+  Mark := a + 'x';
+end;
+begin
+end.

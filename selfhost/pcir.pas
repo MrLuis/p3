@@ -1437,6 +1437,9 @@ end;
 
 { APFloat's AdjustToPrecision on the digits (least significant first) }
 procedure adjustDigits(var buf: string; var exp: longint; prec: longint);
+  requires (prec >= 1) and (length(buf) <= 100000);
+  requires (exp >= -100000) and (exp <= 100000);
+  requires forall k in 1..length(buf): (buf[k] >= '0') and (buf[k] <= '9');
 var
   n, first, i: longint;
 begin
@@ -1447,7 +1450,11 @@ begin
   if buf[first - 1] < '5' then
   begin
     while (first <= n) and (buf[first] = '0') do
+    begin
+      invariant (first >= 1) and (first <= n + 1);
+      decreases n - first;
       first := first + 1;
+    end;
     exp := exp + first - 1;
     buf := copy(buf, first, length(buf));
     exit;
@@ -1455,6 +1462,9 @@ begin
   i := first;
   while i <= n do
   begin
+    invariant (i = first) and (i >= 1) and (i <= n + 1) and (length(buf) = n);
+    invariant forall k in 1..n: (buf[k] >= '0') and (buf[k] <= '9');
+    decreases n - i;
     if buf[i] = '9' then
       first := first + 1
     else

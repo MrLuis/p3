@@ -1,0 +1,206 @@
+; A call that changes an array, a record or a string which the expression has read
+; and still uses (O11 of docs/verification-semantics.md): which value is used is not
+; defined, so nothing is claimed. An element is read after its index: IndexA was
+; once proved, with the array of before the call.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify %t/o.pas | FileCheck %s
+; RUN: %p3 --mode=objfpc %t/o.pas -o %t/o && %t/o | FileCheck %s --check-prefix=COMPILED
+; RUN: %p3-project verify %t/fine.pas | FileCheck %s --check-prefix=FINE
+
+; COMPILED: a[N] is 9
+
+; CHECK: failed   IndexA: assertion
+; CHECK: unknown  IndexS: a call of 'N', which may change 's' while the expression uses it
+; CHECK: unknown  Join: a call of 'N', which may change 's' while the expression uses it
+; CHECK: unknown  Compare: a call of 'F', which may change 's' while the expression uses it
+; CHECK: unknown  Find: a call of 'F', which may change 's' while the expression uses it
+; CHECK: unknown  Part: a call of 'N', which may change 's' while the expression uses it
+; CHECK: unknown  Put: a call of 'N', which may change 's' while the expression uses it
+; CHECK: unknown  ValueS: a call of 'N', which may change 's' while the expression uses it
+; CHECK: unknown  ValueA: a call of 'N', which may change 'a' while the expression uses it
+; CHECK: unknown  ConstA: a call of 'N', which may change 'a' while the expression uses it
+; CHECK: unknown  ValueR: a call of 'N', which may change 'r' while the expression uses it
+; CHECK: unknown  ByVar: a call of 'Change', which may change 't' while the expression uses it
+
+; FINE: proved   Numbers (
+; FINE: proved   Elements (
+; FINE: proved   Made (
+; FINE: proved   Locals (
+; FINE: proved   Pure (
+; FINE: 0 failed
+
+;--- o.pas
+program o;
+{$H+}
+type
+  TA = array[1..3] of Integer;
+  TR = record
+    f, g: Integer;
+  end;
+var
+  s: string;
+  a: TA;
+  r: TR;
+function N: Integer;
+  ensures Result = 1;
+  modifies s, a, r;
+begin
+  s[1] := 'Y'; a[1] := 9; r.f := 9; N := 1;
+end;
+function F: string;
+  ensures Result = '!';
+  modifies s;
+begin
+  s[1] := 'Y'; F := '!';
+end;
+function Change(var t: string): Integer;
+  ensures Result = 1;
+  modifies nothing;
+begin
+  t := 'z'; Change := 1;
+end;
+function FirstS(t: string; k: Integer): Integer;
+  modifies nothing;
+begin
+  FirstS := Length(t);
+end;
+function FirstA(t: TA; k: Integer): Integer;
+  ensures Result = t[1];
+  modifies nothing;
+begin
+  FirstA := t[1];
+end;
+function FirstC(const t: TA; k: Integer): Integer;
+  ensures Result = t[1];
+  modifies nothing;
+begin
+  FirstC := t[1];
+end;
+function FirstR(t: TR; k: Integer): Integer;
+  ensures Result = t.f;
+  modifies nothing;
+begin
+  FirstR := t.f;
+end;
+procedure IndexA;
+begin
+  a[1] := 1;
+  Assert(a[N] = 1);
+end;
+procedure IndexS;
+begin
+  s := 'abc';
+  Assert(s[N] = 'a');
+end;
+procedure Join;
+begin
+  s := 'abc';
+  Assert(s + Copy('x', N, 1) = 'abcx');
+end;
+procedure Compare;
+begin
+  s := 'abc';
+  Assert(s <> F);
+end;
+procedure Find;
+begin
+  s := 'abc';
+  Assert(Pos(s, F) = 0);
+end;
+procedure Part;
+begin
+  s := 'abc';
+  Assert(Copy(s, N, 1) = 'a');
+end;
+procedure Put;
+var
+  t: string;
+begin
+  s := 'abc';
+  t := '';
+  Insert(s, t, N);
+  Assert(t = 'abc');
+end;
+procedure ValueS;
+begin
+  s := 'abc';
+  Assert(FirstS(s, N) = FirstS(s, 1));
+end;
+procedure ValueA;
+begin
+  a[1] := 1;
+  Assert(FirstA(a, N) = 1);
+end;
+procedure ConstA;
+begin
+  a[1] := 1;
+  Assert(FirstC(a, N) = 1);
+end;
+procedure ValueR;
+begin
+  r.f := 1;
+  Assert(FirstR(r, N) = 1);
+end;
+procedure ByVar;
+var
+  t: string;
+begin
+  t := 'abc';
+  Assert(Copy(t, Change(t), 1) = 'a');
+end;
+begin
+  a[1] := 1;
+  s := 'abc';
+  WriteLn('a[N] is ', a[N]);
+end.
+;--- fine.pas
+program fine;
+{$H+}
+var
+  i: Integer;
+  a: array[1..3] of Integer;
+  s: string;
+function N: Integer;
+  ensures (Result = 1) and (a[1] = 9) and (i = 9);
+  modifies i, a, s;
+begin
+  i := 9; a[1] := 9; s := ''; N := 1;
+end;
+function Zero(const t: string): Integer;
+  ensures Result = 0;
+  modifies nothing;
+begin
+  Zero := 0;
+end;
+procedure Numbers; { (read when they are evaluated) }
+begin
+  i := 1; a[1] := 1;
+  Assert(i + N = 2);
+  a[1] := 1;
+  Assert(a[1] + N = 2);
+end;
+procedure Elements;
+begin
+  a[1] := 1;
+  Assert(a[N] = 9);
+  a[N + 1] := 5;
+  Assert((a[1] = 9) and (a[2] = 5));
+end;
+procedure Made;
+begin
+  s := 'abc';
+  Assert(Copy((s + 'd'), N, 4) = 'abcd');
+end;
+procedure Locals(const t: string); { (a call cannot change them) }
+begin
+  if Length(t) > 1 then
+    Assert(Copy(t, N, 1) = t[1]);
+end;
+procedure Pure;
+begin
+  s := 'abc';
+  Assert(Copy(s, Zero(s) + 1, 1) = 'a');
+end;
+begin
+end.
