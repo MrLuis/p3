@@ -82,8 +82,11 @@
 ; JSON: proved   HexValue {{.*}}check
 ; JSON: proved   Hex4 {{.*}}check
 ; JSON: proved   IsHex4 {{.*}}ends
+; JSON: proved   TJsonReader.ReadLiteral {{.*}}ends
+; JSON: proved   TJsonReader.ReadValue {{.*}}check
 ;
 ; XML: proved   XmlLineColumn {{.*}}ends
 ; XML: proved   XmlHasNonSpace {{.*}}ends
 ; XML: proved   DecodeUtf8Scalar {{.*}}check
+; XML: proved   TXmlReader.ScanName {{.*}}ends
 ; XML: proved   SplitNameBracket {{.*}}check

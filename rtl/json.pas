@@ -872,6 +872,8 @@ begin
 end;
 
 procedure TJsonReader.Fail(const Reason: string; At: Integer);
+  ensures False;   { (it always raises) }
+  modifies nothing;
 var
   E: EJsonError;
   L, C: Integer;
@@ -937,6 +939,7 @@ end;
 end;
 
 procedure TJsonReader.Push(IsObject: Boolean);
+  ensures FPos = old(FPos);
 begin
   if FDepth >= FMaxDepth then
     Fail('recursion limit exceeded (more than ' + IntToStr(FMaxDepth) +
@@ -948,12 +951,14 @@ begin
 end;
 
 procedure TJsonReader.ReadLiteral(const Word: string; T: TJsonToken);
+  requires (FPos >= 0) and (FLen <= Length(FText));
 var
   I: Integer;
 begin
   FStart := FPos;
   for I := 1 to Length(Word) do
   begin
+    invariant (FPos >= 0) and (FLen <= Length(FText));
     if FPos >= FLen then
       Fail('EOF while parsing a value', FPos);
     if FText[1 + FPos] <> Word[I] then
@@ -1151,6 +1156,7 @@ begin
 end;
 
 procedure TJsonReader.ReadValue;
+  requires (FPos >= 0) and (FLen <= Length(FText));
 begin
   if FPos >= FLen then
     Fail('EOF while parsing a value', FPos);

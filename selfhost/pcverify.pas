@@ -1275,6 +1275,15 @@ begin
       fieldArray := a.isStatic;
 end;
 
+{ The same for a field of Self, which can also be a string. }
+function selfArray(t: PType; var a: TArrayInfo): boolean;
+begin
+  selfArray := false;
+  if valuesOf(t).sort = 0 then
+    if arrayOf(t, a) then
+      selfArray := a.isStatic or a.isString;
+end;
+
 function sameValues(const x, y: TValues): boolean;
 begin
   sameValues := (x.sort = sortInt) and (y.sort = sortInt) and
@@ -1780,9 +1789,9 @@ var
   f: PDecl;
   t: PType;
   v, start, bv: TValues;
-  c: string;
+  c, len: string;
   w: PVerVar;
-  isLocal, self_: boolean;
+  isLocal, self_, isString: boolean;
   info: TArrayInfo;
 begin
   for i := 0 to records.count - 1 do
@@ -1854,6 +1863,32 @@ begin
       w^.info := info;
       w^.field := f;
       w^.part := 2 + i;
+      listAdd(vars, w);
+      continue;
+    end;
+    isString := false;
+    if self_ then
+      isString := selfArray(f^.fieldType, info);
+    if isString then
+    begin
+      v.sort := arraySort(info);
+      c := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name), v.sort);
+      len := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name) +
+                     '.len', sortInt);
+      start := range(0, info.capacity);
+      assume(within(len, start));
+      listAdd(r^.indices, newStr(intToStr(vars.count)));
+      w := newVar(d, v, c);
+      w^.isArray := true;
+      w^.info := info;
+      w^.field := f;
+      w^.part := 2 + i;
+      w^.lengthVar := vars.count + 1;
+      listAdd(vars, w);
+      w := newVar(d, start, len);
+      w^.isLength := true;
+      w^.field := f;
+      w^.part := 2 + i + typeFieldCount(t);
       listAdd(vars, w);
       continue;
     end;
@@ -2559,7 +2594,7 @@ begin
   if f <> nil then { (of Self) }
   begin
     if ((e^.convOp <> nil) and not e^.convSuspended) or
-       not fieldArray(f^.fieldType, t.info) then
+       not selfArray(f^.fieldType, t.info) then
     begin
       unsupported('this array: ' + exprText(e), e^.b);
       exit;
@@ -5023,6 +5058,8 @@ begin
         exit;
       mayModify(varAt(k)^.decl, d, loc);
       change(k);
+      if varAt(k)^.lengthVar >= 0 then
+        change(varAt(k)^.lengthVar);
       continue;
     end;
     listInit(indices);
@@ -5500,7 +5537,7 @@ var
 begin
   f := namedField(e, true);
   if f <> nil then
-    if not fieldArray(f^.fieldType, info) then
+    if not selfArray(f^.fieldType, info) then
       exit(selfField(f, e^.b));
   if e^.kind = nkField then
     exit(field(e));

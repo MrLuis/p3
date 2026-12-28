@@ -587,6 +587,7 @@ begin
 end;
 
 function IsXmlNameStartScalar(CP: Integer): Boolean;
+  modifies nothing;
 begin
   Result := ((CP >= $C0) and (CP <= $D6)) or
             ((CP >= $D8) and (CP <= $F6)) or
@@ -603,6 +604,7 @@ begin
 end;
 
 function IsXmlNameCharScalar(CP: Integer): Boolean;
+  modifies nothing;
 begin
   Result := IsXmlNameStartScalar(CP) or (CP = $B7) or
             ((CP >= $0300) and (CP <= $036F)) or
@@ -1159,6 +1161,8 @@ begin
 end;
 
 procedure TXmlReader.Fail(const Reason: string; At: Integer);
+  ensures False;   { (it always raises) }
+  modifies nothing;
 begin
   raise RaiseXmlErrorAt(FText, Reason, At);
 end;
@@ -1203,6 +1207,10 @@ begin
 end;
 
 function TXmlReader.ScanName(out Start, Len, Colon: Integer): Boolean;
+  requires (FPos >= 0) and (FLen <= Length(FText));
+  ensures Result implies ((Start = old(FPos)) and (Len >= 1) and (FPos = Start + Len));
+  ensures Result implies ((FPos <= FLen) and (Colon < Len));
+  modifies FPos;
 var
   I, CP, Step: Integer;
   B: Byte;
@@ -1232,6 +1240,8 @@ begin
 
   while I < FLen do
   begin
+    invariant (I > Start) and (I <= FLen) and (Colon < I - Start);
+    decreases FLen - I;
     B := Ord(FText[1 + I]);
     if B < $80 then
     begin
