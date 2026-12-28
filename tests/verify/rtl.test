@@ -1,0 +1,64 @@
+; Routines of the unit library (rtl/) that p3 verify proves: they stay proved, and no
+; other routine of these units fails a check. What is `unknown` is not listed. CI runs
+; this where z3 is installed (ubuntu-24.04). A unit is added here when it gets contracts.
+; The two failures listed are true, and what the functions are to do: Cotan(0) is a
+; division by zero, and a sum that does not fit in a LongInt is an overflow.
+; REQUIRES: z3
+; RUN: rm -rf %t
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/math.pas > %t.math.txt || true
+; RUN: FileCheck %s --check-prefix=MATH --implicit-check-not=": failed" < %t.math.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/strutils.pas > %t.strutils.txt
+; RUN: FileCheck %s --check-prefix=STRUTILS --implicit-check-not=": failed" < %t.strutils.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/netrouter.pas > %t.netrouter.txt
+; RUN: FileCheck %s --check-prefix=ROUTER --implicit-check-not=": failed" < %t.netrouter.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/nethttp.pas > %t.nethttp.txt
+; RUN: FileCheck %s --check-prefix=HTTP --implicit-check-not=": failed" < %t.nethttp.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/testing.pas > %t.testing.txt
+; RUN: FileCheck %s --check-prefix=TESTING --implicit-check-not=": failed" < %t.testing.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/cpu.pas > %t.cpu.txt
+; RUN: FileCheck %s --check-prefix=CPU --implicit-check-not=": failed" < %t.cpu.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/netasync.pas > %t.netasync.txt
+; RUN: FileCheck %s --check-prefix=NETASYNC --implicit-check-not=": failed" < %t.netasync.txt
+;
+; (the order is that of the reports: by the line of the body or of the check)
+; MATH: failed   Cotan: division by zero
+; MATH: proved   DegToRad {{.*}}check
+; MATH: proved   RadToDeg {{.*}}check
+; MATH: failed   SumInt: overflow in '+'
+; MATH: proved   MinIntValue {{.*}}ends
+; MATH: proved   MaxIntValue {{.*}}ends
+; MATH: proved   Min {{.*}}check
+; MATH: proved   Max {{.*}}check
+; MATH: proved   Sign {{.*}}check
+; MATH: proved   InRange {{.*}}check
+; MATH: proved   EnsureRange {{.*}}check
+; MATH: proved   MinValue {{.*}}check
+; MATH: proved   MaxValue {{.*}}check
+; MATH: proved   Sign {{.*}}check
+;
+; STRUTILS: proved   LeftStr {{.*}}check
+; STRUTILS: proved   RightStr {{.*}}check
+; STRUTILS: proved   MidStr {{.*}}check
+; STRUTILS: proved   EndsStr {{.*}}check
+; STRUTILS: proved   StartsText {{.*}}check
+; STRUTILS: proved   EndsText {{.*}}check
+; STRUTILS: proved   ContainsText {{.*}}ends
+; STRUTILS: proved   Copy2Symb {{.*}}check
+; STRUTILS: proved   Hex2Dec {{.*}}ends
+; STRUTILS: proved   textAt {{.*}}ends
+;
+; ROUTER: proved   ReadInt {{.*}}ends
+; ROUTER: proved   IsParamName {{.*}}ends
+;
+; HTTP: proved   HttpSafePath {{.*}}ends
+; HTTP: proved   HexDigit {{.*}}check
+; HTTP: proved   IsParentAt {{.*}}check
+; HTTP: proved   THttpContext.Create {{.*}}check
+; HTTP: proved   ResolveRedirectUrl {{.*}}check
+; HTTP: proved   ClientHasToken {{.*}}ends
+;
+; TESTING: proved   oneLine {{.*}}ends
+;
+; CPU: proved   CpuReset {{.*}}check
+;
+; NETASYNC: proved   HostToNet16 {{.*}}check
