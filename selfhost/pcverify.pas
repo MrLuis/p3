@@ -103,6 +103,7 @@ type
     part: longint;          { 0: all of it, 1: its length, 2 + k: its field k }
   end;
   { the variables of a record's fields (-1: of a type not encoded) }
+  PPtrList = ^TPtrList;
   PRecordVars = ^TRecordVars;
   TRecordVars = record
     decl: PDecl;
@@ -199,6 +200,7 @@ var
   quantified: TPtrList;      { of PQuant }
   names: TPtrList;           { of PBinding: their variables, seen under old }
   records: TPtrList;         { of PRecordVars }
+  recordResult: PPtrList;    { where the next call puts the fields it gives }
   objList: TPtrList;         { of PDecl: the object variables met (number = place + 1) }
   creates, ownable, reassigned: TPtrList; { of PDecl: Create seen (one entry each); given to an owned field; assigned twice or in a loop }
   { what a callee's record parameter's fields stand for }
@@ -1044,8 +1046,73 @@ begin
       fieldArray := a.isStatic;
 end;
 
+function sameValues(const x, y: TValues): boolean;
+begin
+  sameValues := (x.sort = sortInt) and (y.sort = sortInt) and
+    ((x.bits <> 0) or x.isCharacter) and (x.bits = y.bits) and
+    (x.isCharacter = y.isCharacter) and (x.minValue = y.minValue) and
+    (x.maxValue = y.maxValue) and (x.maxUnsigned = y.maxUnsigned);
+end;
+
+{ Do a and b hold the same integers (or characters), or static arrays of them,
+  and each a value whatever its bits are? }
+function sameBits(a, b: PType): boolean;
+var
+  x, y: TValues;
+  p, q: TArrayInfo;
+begin
+  sameBits := false;
+  x := valuesOf(a);
+  y := valuesOf(b);
+  if (x.sort <> 0) or (y.sort <> 0) then
+    exit(sameValues(x, y));
+  if not fieldArray(a, p) then
+    exit;
+  if not fieldArray(b, q) then
+    exit;
+  sameBits := sameValues(p.elem, q.elem) and (p.lo = q.lo) and
+              (p.hi = q.hi) and sameInner(p, q);
+end;
+
+function variantFixed(p: PVariantPart; i: longint): TPtrList;
+begin
+  variantFixed := PVariant(listGet(p^.variants, i))^.fields^.fixed;
+end;
+
+{ How many fields of a record with variants are followed: its fixed ones and
+  those of the first variant, which the others are laid over (O14). 0: it is not
+  followed (a tag field, variants in the first one, or a field there that does
+  not hold a value whatever its bits are). }
+function variantFields(t: PType): longint;
+var
+  p: PVariantPart;
+  first: TPtrList;
+  i, n: longint;
+  f: PDecl;
+begin
+  variantFields := 0;
+  p := t^.fieldList^.variant;
+  if (p^.tag <> nil) or (p^.variants.count = 0) then
+    exit;
+  if PVariant(listGet(p^.variants, 0))^.fields^.variant <> nil then
+    exit;
+  first := variantFixed(p, 0);
+  n := t^.fieldList^.fixed.count;
+  if (first.count = 0) or (t^.allFields.count < n + first.count) then
+    exit;
+  for i := 0 to first.count - 1 do
+  begin
+    f := PDecl(listGet(first, i));
+    if not sameBits(f^.fieldType, f^.fieldType) then
+      exit;
+    if PDecl(listGet(t^.allFields, n + i)) <> f then
+      exit;
+  end;
+  variantFields := n + first.count;
+end;
+
 { A record whose fields can be taken one by one: not a union, not one with
-  variants, methods or operators. }
+  methods or operators. }
 function isRecordOf(t: PType): boolean;
 begin
   isRecordOf := false;
@@ -1055,8 +1122,43 @@ begin
     exit;
   if t^.fieldList <> nil then
     if t^.fieldList^.variant <> nil then
-      exit;
+      if variantFields(t) = 0 then
+        exit;
   isRecordOf := true;
+end;
+
+{ The field of a t that f is a name of: a field of a later variant is the one of
+  the first at its place if the fields up to it are the same (O14). Another one
+  is not followed: f. }
+function followed(t: PType; f: PDecl): PDecl;
+var
+  p: PVariantPart;
+  first, other: TPtrList;
+  i, k: longint;
+begin
+  followed := f;
+  if (f = nil) or not isRecordOf(t) then
+    exit;
+  if t^.fieldList = nil then
+    exit;
+  p := t^.fieldList^.variant;
+  if p = nil then
+    exit;
+  first := variantFixed(p, 0);
+  for i := 1 to p^.variants.count - 1 do
+  begin
+    other := variantFixed(p, i);
+    k := 0;
+    while (k < first.count) and (k < other.count) do
+    begin
+      if not sameBits(PDecl(listGet(first, k))^.fieldType,
+                      PDecl(listGet(other, k))^.fieldType) then
+        break;
+      if PDecl(listGet(other, k)) = f then
+        exit(PDecl(listGet(first, k)));
+      k := k + 1;
+    end;
+  end;
 end;
 
 { The fields of a record or class type, in order. }
@@ -1065,7 +1167,12 @@ begin
   if t^.kind = tyClass then
     typeFieldCount := t^.classAllFields.count
   else
+  begin
     typeFieldCount := t^.allFields.count;
+    if t^.fieldList <> nil then
+      if t^.fieldList^.variant <> nil then
+        typeFieldCount := variantFields(t);
+  end;
 end;
 
 function typeFieldAt(t: PType; i: longint): PDecl;
@@ -1186,9 +1293,9 @@ var
   a: TArrayInfo;
 begin
   plain := true;
-  for i := 0 to t^.allFields.count - 1 do
+  for i := 0 to typeFieldCount(t) - 1 do
   begin
-    f := PDecl(listGet(t^.allFields, i))^.fieldType;
+    f := typeFieldAt(t, i)^.fieldType;
     if valuesOf(f).sort = 0 then
       if not fieldArray(f, a) then
         plain := false;
@@ -2166,7 +2273,7 @@ begin
       exit;
     end;
     t.decl := d;
-    if boundFieldTerm(d, e^.fieldDecl, term) then
+    if boundFieldTerm(d, followed(d^.varType, e^.fieldDecl), term) then
     begin
       t.term := term;
       exit(true);
@@ -3183,7 +3290,7 @@ begin
             '''' + nameStr(d^.ident.spelling) + ''' was freed', e^.b);
     end;
     for k := 0 to r^.indices.count - 1 do
-      if (typeFieldAt(d^.varType, k) = e^.fieldDecl) and
+      if (typeFieldAt(d^.varType, k) = followed(d^.varType, e^.fieldDecl)) and
          (fieldIndex(r, k) >= 0) then
         exit(fieldIndex(r, k));
   end;
@@ -3217,7 +3324,7 @@ begin
   fieldValue := '0';
   d := recordName(e^.base);
   if (d <> nil) and (e^.fieldDecl <> nil) then
-    if boundFieldTerm(d, e^.fieldDecl, term) then
+    if boundFieldTerm(d, followed(d^.varType, e^.fieldDecl), term) then
       exit(term);
   i := field(e);
   if i < 0 then
@@ -3561,34 +3668,97 @@ begin
   nilTest := true;
 end;
 
-{ b := a, both whole records. }
-procedure assignRecord(s: PNode);
+{ The fields of the record of type t that e, a call of a function, gives; false:
+  e is not one (or it is not followed, reported). }
+function madeRecord(e: PNode; t: PType; var terms: TPtrList): boolean;
 var
-  source, dest: PDecl;
+  f: PDecl;
+  args: TPtrList;
+  on_: longint;
+  unused: string;
+begin
+  madeRecord := false;
+  listInit(terms);
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if inClause or ((e^.convOp <> nil) and not e^.convSuspended) or
+     (e^.lowCode <> nil) or (e^.typ <> t) or not isRecordOf(t) then
+    exit;
+  if not plain(t) then
+    exit;
+  listInit(args);
+  on_ := onNone;
+  f := methodOf(e, args, on_);
+  if f = nil then
+  begin
+    on_ := onNone;
+    listInit(args);
+    if (e^.kind = nkCall) and (e^.callWith = nil) then
+    begin
+      f := e^.callDecl;
+      args := e^.args;
+    end
+    else if (e^.kind = nkNameRef) and (e^.refWith = nil) then
+      f := e^.refDecl;
+    if f <> nil then
+      if f^.kind <> dkRoutine then
+        f := nil;
+  end;
+  if f = nil then
+    exit;
+  recordResult := @terms;
+  unused := invoke(f, args, e^.b, nil, on_);
+  madeRecord := not failed;
+end;
+
+{ The record variable dest (nil: not one) gets value. }
+procedure setRecord(dest: PDecl; at: TLoc; value: PNode);
+var
+  source: PDecl;
   a, b: PRecordVars;
   k: longint;
+  made: TPtrList;
+  ok: boolean;
 begin
-  source := recordName(s^.value);
-  dest := recordName(s^.target);
-  if (source = nil) or (dest = nil) then
-  begin
-    unsupported('assigning to this record', s^.target^.b);
-    exit;
-  end;
-  if (source^.varType <> dest^.varType) or not plain(dest^.varType) then
-  begin
-    unsupported('assigning to this record', s^.target^.b);
-    exit;
-  end;
-  a := fields(source, s^.value^.b);
-  b := fields(dest, s^.target^.b);
+  source := recordName(value);
+  if (dest <> nil) and (source = nil) then
+    if madeRecord(value, dest^.varType, made) then
+    begin
+      b := fields(dest, at);
+      if failed then
+        exit;
+      mayModify(dest, nil, at);
+      for k := 0 to b^.indices.count - 1 do
+        assign(fieldIndex(b, k), PStr(listGet(made, k))^.text);
+      exit;
+    end;
   if failed then
     exit;
-  mayModify(dest, nil, s^.target^.b);
+  ok := (source <> nil) and (dest <> nil);
+  if ok then
+    ok := (source^.varType = dest^.varType) and isRecordOf(dest^.varType);
+  if ok then
+    ok := plain(dest^.varType);
+  if not ok then
+  begin
+    unsupported('assigning to this record', at);
+    exit;
+  end;
+  a := fields(source, value^.b);
+  b := fields(dest, at);
+  if failed then
+    exit;
+  mayModify(dest, nil, at);
   for k := 0 to a^.indices.count - 1 do
-    handOver(fieldIndex(a, k), s^.value^.b);
+    handOver(fieldIndex(a, k), value^.b);
   for k := 0 to b^.indices.count - 1 do
     assign(fieldIndex(b, k), current(fieldIndex(a, k)));
+end;
+
+{ b := a, both whole records. }
+procedure assignRecord(s: PNode);
+begin
+  setRecord(recordName(s^.target), s^.target^.b, s^.value);
 end;
 
 { b := a, both whole arrays or strings. }
@@ -4193,9 +4363,9 @@ begin
         unsupported('this record argument', a^.b);
         exit;
       end;
-      for j := 0 to p^.varType^.allFields.count - 1 do
+      for j := 0 to typeFieldCount(p^.varType) - 1 do
       begin
-        fd := PDecl(listGet(p^.varType^.allFields, j));
+        fd := typeFieldAt(p^.varType, j);
         if boundFieldTerm(d, fd, term) then
         begin
           bindField(fieldTerms, p, fd, term);
@@ -4294,6 +4464,9 @@ var
   va: PVarArg;
   c: PContract;
   changes, promises, hasModifies, known: boolean;
+  made: TPtrList;
+  madeInto: PPtrList;
+  fv: TValues;
   mark: longint;
 
   procedure change(i: longint);
@@ -4313,6 +4486,8 @@ var
 
 begin
   invoke := '0';
+  madeInto := recordResult; { (for this call, not for those of its arguments) }
+  recordResult := nil;
   mark := reading.count;
   f := written;
   if written^.canonical <> nil then
@@ -4352,6 +4527,16 @@ begin
     if ok then
     begin
       d := recordName(a);
+      if (d = nil) and (p^.varKind <> vkVarParam) then
+        if madeRecord(a, p^.varType, made) then { (no variable: no alias) }
+        begin
+          for n := 0 to made.count - 1 do
+            bindField(fieldTerms, p, typeFieldAt(p^.varType, n),
+                      PStr(listGet(made, n))^.text);
+          continue;
+        end;
+      if failed then
+        exit;
       ok := d <> nil;
       if ok then
         ok := d^.varType = p^.varType;
@@ -4369,7 +4554,7 @@ begin
       for n := 0 to rec^.indices.count - 1 do
       begin
         i := fieldIndex(rec, n);
-        fd := PDecl(listGet(p^.varType^.allFields, n));
+        fd := typeFieldAt(p^.varType, n);
         handOver(i, a^.b);
         if p^.varKind = vkVarParam then
         begin
@@ -4573,12 +4758,31 @@ begin
     if pv.sort = 0 then
       if arrayOf(f^.resultType, pa) then
         isWhole := pa.isString;
-    if (pv.sort = 0) and not isWhole then
+    ok := false;
+    if (pv.sort = 0) and not isWhole and isRecordOf(f^.resultType) then
+      ok := plain(f^.resultType);
+    if ok then { (its fields one by one) }
+      for n := 0 to typeFieldCount(f^.resultType) - 1 do
+      begin
+        fd := typeFieldAt(f^.resultType, n);
+        fv := valuesOf(fd^.fieldType);
+        if fieldArray(fd^.fieldType, pa) then
+          fv.sort := arraySort(pa);
+        v := declare(nameStr(f^.ident.name) + '.' + nameStr(fd^.ident.name),
+                     fv.sort);
+        if fv.sort = sortInt then
+          assume(within(v, fv));
+        if f^.resultVar <> nil then
+          bindField(fieldTerms, f^.resultVar, fd, v);
+        if madeInto <> nil then
+          listAdd(madeInto^, newStr(v));
+      end
+    else if (pv.sort = 0) and not isWhole then
     begin
       unsupported('the result of ''' + name + '''', loc);
       exit;
-    end;
-    if isWhole then
+    end
+    else if isWhole then
       result_name := declare(nameStr(f^.ident.name), arraySort(pa))
     else
       result_name := declare(nameStr(f^.ident.name), pv.sort);
@@ -4598,7 +4802,7 @@ begin
         text^.len := v;
       end;
     end;
-    if f^.resultVar <> nil then
+    if (f^.resultVar <> nil) and not ok then
       bind(values, f^.resultVar, result_name);
   end;
   for i := 0 to f^.contracts.count - 1 do
@@ -4957,6 +5161,7 @@ end;
 
 procedure ensures(loc: TLoc);
 var
+  rec: PRecordVars;
   i, k, n: longint;
   c: PContract;
   goal: string;
@@ -4967,7 +5172,14 @@ begin
       i := variable(cur^.resultVar, loc);
       if i >= 0 then
         handOver(i, loc);
-    end;
+    end
+    else if isRecordOf(cur^.resultType) then
+      if plain(cur^.resultType) then
+      begin
+        rec := fields(cur^.resultVar, loc);
+        for i := 0 to rec^.indices.count - 1 do
+          handOver(fieldIndex(rec, i), loc);
+      end;
   if noEnsures then
     exit;
   listInit(paramsRead);
@@ -5414,6 +5626,16 @@ begin
         if arg <> nil then
         begin
           i := -1;
+          if cur^.resultVar <> nil then
+            if isRecordOf(cur^.resultVar^.varType) then
+            begin
+              setRecord(cur^.resultVar, at, arg);
+              if failed then
+                exit;
+              ensures(at);
+              path := 'false';
+              exit;
+            end;
           if cur^.resultVar <> nil then
             i := variable(cur^.resultVar, at);
           if i >= 0 then
@@ -6455,6 +6677,7 @@ var
     listInit(reading);
     listInit(names);
     listInit(records);
+    recordResult := nil;
     listInit(objList);
     listInit(creates);
     listInit(ownable);
