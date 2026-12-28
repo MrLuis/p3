@@ -518,6 +518,7 @@ struct Script {
   std::vector<std::string> Lines;
   std::vector<Check> Checks;
   bool HasWeaker = false; ///< it has a weaker form (Command::Define)
+  bool HasBits = false;   ///< it is worth asking in bit vectors
 
   /// A key is two FNV-1a of different seeds, of what is said so far.
   static constexpr uint64_t Seed1 = 14695981039346656037ull,
@@ -541,9 +542,14 @@ struct Script {
     for (llvm::StringRef L : Split)
       Lines.push_back(L.str());
 
+    HasBits = verify::hasBits(Lines);
     uint64_t H1 = Seed1, H2 = Seed2;
     feed(H1, Solver);
     feed(H2, Solver);
+    if (HasBits) { // (an "unknown" of a p3 that did not ask in bit vectors)
+      feed(H1, "bits");
+      feed(H2, "bits");
+    }
     std::string Values;
     for (size_t I = 0; I < Lines.size(); ++I) {
       llvm::StringRef L = Lines[I];
@@ -645,6 +651,7 @@ struct Work {
   std::optional<Script> Sc;
   std::vector<std::string> Answers, Replies;
   std::vector<bool> Cached;
+  std::vector<bool> InBits; ///< the answer is that of a script in bit vectors
   size_t Missing = 0;
   explicit Work(const verify::Routine &R) : R(R) {}
 };
@@ -654,15 +661,37 @@ struct Work {
 bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   // First without the exact meaning of operations on bits, which can keep a
   // solver from what does not need it. Only "unsat" counts then: it knows
-  // less than is true, so it proves nothing false, but a "sat" may be.
-  for (bool Weak : {true, false}) {
+  // less than is true, so it proves nothing false, but a "sat" may be. Then
+  // those of a routine with such operations in bit vectors only, which solvers
+  // are good at, and last as they are.
+  enum Form { Weak, Bits, Whole };
+  for (Form As : {Weak, Bits, Whole}) {
     std::vector<Work *> Asked;
     std::vector<std::string> Scripts;
-    for (Work &W : Works)
-      if (W.Missing && (!Weak || W.Sc->HasWeaker)) {
-        Asked.push_back(&W);
-        Scripts.push_back(W.Sc->without(W.Answers, Weak));
+    std::vector<std::vector<size_t>> Checks; // what each script asks
+    std::vector<std::vector<bool>> Counts;   // a "sat" does
+    for (Work &W : Works) {
+      if (!W.Missing || (As == Weak && !W.Sc->HasWeaker) ||
+          (As == Bits && !W.Sc->HasBits))
+        continue;
+      if (As == Bits) {
+        verify::BitScript B = verify::bitVectors(
+            W.Sc->Lines, [&](size_t I) { return W.Answers[I].empty(); }, {});
+        if (B.Checks.empty())
+          continue;
+        Scripts.push_back(std::move(B.Text));
+        Checks.push_back(std::move(B.Checks));
+        Counts.push_back(std::move(B.Exact));
+      } else {
+        Scripts.push_back(W.Sc->without(W.Answers, As == Weak));
+        Checks.emplace_back();
+        for (size_t I = 0; I < W.Answers.size(); ++I)
+          if (W.Answers[I].empty())
+            Checks.back().push_back(I);
+        Counts.emplace_back(Checks.back().size(), As == Whole);
       }
+      Asked.push_back(&W);
+    }
     std::vector<std::vector<std::string>> Replies;
     std::vector<int> Status;
     if (!Asked.empty() && !S.run(Scripts, Replies, Status)) {
@@ -691,23 +720,24 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
           Said.push_back(L);
       }
       size_t Answered = Said.size();
-      if (Short && Answered < W.Missing) // (it gave up on the rest)
-        Said.resize(W.Missing, "unknown");
-      if (Said.size() != W.Missing) {
+      size_t Want = Checks[K].size();
+      if (Short && Answered < Want) // (it gave up on the rest)
+        Said.resize(Want, "unknown");
+      if (Said.size() != Want) {
         llvm::errs() << "p3: error: the solver answered " << Said.size()
-                     << " of " << W.Missing << " checks of " << W.R.Name
+                     << " of " << Want << " checks of " << W.R.Name
                      << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
         return false;
       }
-      size_t Next = 0;
-      for (size_t I = 0; I < W.Answers.size(); ++I) {
-        if (!W.Answers[I].empty())
-          continue;
+      for (size_t Next = 0; Next < Want; ++Next) {
+        size_t I = Checks[K][Next];
         bool Given = Next < Answered;
-        const std::string &Answer = Said[Next++];
-        if (Weak && Answer != "unsat")
+        const std::string &Answer = Said[Next];
+        if (As != Whole && Answer != "unsat" &&
+            (Answer != "sat" || !Counts[K][Next]))
           continue;
         W.Answers[I] = Answer;
+        W.InBits[I] = As == Bits;
         --W.Missing;
         if (Answer == "unsat")
           C.store(W.Sc->Checks[I].Key, Answer, "");
@@ -719,6 +749,7 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   // The values of each check that fails.
   std::vector<std::pair<Work *, size_t>> Failed;
   std::vector<std::string> Scripts;
+  std::vector<std::vector<std::string>> Named; // (in bit vectors: the terms)
   for (Work &W : Works)
     for (size_t I = 0; I < W.Answers.size(); ++I)
       if (W.Answers[I] == "sat" && !W.Cached[I]) {
@@ -729,6 +760,18 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
           continue;
         }
         Failed.push_back({&W, I});
+        Named.emplace_back();
+        if (W.InBits[I]) {
+          std::vector<std::string> All;
+          for (const auto &[Name, Constant] : W.R.Obligations[I].Inputs)
+            All.push_back(Constant);
+          All.insert(All.end(), Asks.begin(), Asks.end());
+          verify::BitScript B = verify::bitVectors(
+              W.Sc->Lines, [&, I = I](size_t N) { return N == I; }, All);
+          Scripts.push_back(std::move(B.Text));
+          Named.back() = std::move(B.Asked);
+          continue;
+        }
         Scripts.push_back(modelScript(W.R, static_cast<unsigned>(I), Asks));
       }
   std::vector<std::vector<std::string>> Models;
@@ -738,9 +781,16 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   for (size_t K = 0; K < Failed.size(); ++K) {
     auto [W, I] = Failed[K];
     bool After = false;
+    size_t Next = 0;
     for (const std::string &L : Models[K]) {
-      if (After)
+      if (After && !W->InBits[I]) {
         W->Replies[I] += L + " ";
+      } else if (After && Next < Named[K].size()) {
+        // (as if it had been asked for numbers)
+        if (std::string V = verify::bitValue(L); !V.empty())
+          W->Replies[I] += "(" + Named[K][Next] + " " + V + ") ";
+        ++Next;
+      }
       After |= L == "sat"; // (this time it may give up, and have no values)
     }
     if (After)
@@ -878,6 +928,7 @@ bool report(const std::vector<verify::Routine> &Routines,
     W.Answers.resize(Count);
     W.Replies.resize(Count);
     W.Cached.resize(Count);
+    W.InBits.resize(Count);
     for (size_t I = 0; I < Count && I < W.Sc->Checks.size(); ++I) {
       W.Cached[I] =
           C.load(W.Sc->Checks[I].Key, S.Seconds, W.Answers[I], W.Replies[I]);

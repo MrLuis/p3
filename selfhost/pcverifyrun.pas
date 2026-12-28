@@ -10,7 +10,7 @@ unit pcverifyrun;
 interface
 
 uses pcsys, pcutil, pcproject, pcreport, pcdriver, pcrunner,
-     pcverify;
+     pcverify, pcverifybits;
 
 { Runs p3 verify with the arguments from the first-th on (the ones after the
   word "verify"), and exits: 0, or 1 if a check failed, or after an error. }
@@ -47,7 +47,9 @@ type
     but: string;           { what keeps it from being what that asks }
     { What is known of its checks: of each, a PStr }
     answers, replies, cached, keys: TPtrList;
+    inBits: TPtrList;  { not nil: the answer is that of a script in bit vectors }
     missing: longint;
+    hasBits: boolean;  { it is worth asking in bit vectors }
   end;
   { A reach comment of pcverify: what is asked there, and the answer. }
   PReached = ^TReached;
@@ -76,6 +78,16 @@ type
   TFailed = record
     r: PRoutine;
     index: longint;
+    asked: TPtrList; { (in bit vectors: the terms) }
+  end;
+  { What a solver is asked of a routine. }
+  TForm = (foWeak, foBits, foWhole);
+  PAsked = ^TAsked;
+  TAsked = record
+    r: PRoutine;
+    { its checks that are asked, and those of them whose 'sat' counts: not nil }
+    checks, counts: TPtrList;
+    want: longint;     { how many are asked }
   end;
 
 var
@@ -985,6 +997,12 @@ begin
   { two hashes of different seeds, of what is said so far }
   h1 := feed(firstSeed, solverId);
   h2 := feed(secondSeed, solverId);
+  if r^.hasBits then
+  begin
+    { (an 'unknown' of a p3 that did not ask in bit vectors) }
+    h1 := feed(h1, 'bits');
+    h2 := feed(h2, 'bits');
+  end;
   values := '';
   i := 0;
   while i < r^.lines.count do
@@ -1323,9 +1341,12 @@ begin
   listInit(r^.replies);
   listInit(r^.cached);
   listInit(r^.keys);
+  listInit(r^.inBits);
   r^.missing := 0;
+  r^.hasBits := false;
   if (r^.unknown <> '') or (r^.obligations.count = 0) then
     exit;
+  r^.hasBits := hasBits(r^.lines);
   cacheKeys(r, r^.keys);
   for i := 0 to r^.obligations.count - 1 do
   begin
@@ -1342,19 +1363,23 @@ begin
     end;
     listAdd(r^.answers, newStr(answer));
     listAdd(r^.replies, newStr(reply));
+    listAdd(r^.inBits, nil);
   end;
 end;
 
-{ Takes what the solver wrote about r's missing checks; if it ran out of
+{ Takes what the solver wrote about the checks asked in a; if it ran out of
   memory (short), it gave up on the rest. False (reported) if it is not an
   answer to each. }
-function take(r: PRoutine; const text: string; weak, short: boolean): boolean;
+function take(a: PAsked; const text: string; form: TForm;
+              short: boolean): boolean;
 var
+  r: PRoutine;
   lines, said: TPtrList;
   i, k, answered: longint;
   l, answer: string;
 begin
   take := false;
+  r := a^.r;
   splitLines(text, lines);
   listInit(said);
   for i := 0 to lines.count - 1 do
@@ -1379,26 +1404,29 @@ begin
   end;
   answered := said.count;
   if short then
-    while said.count < r^.missing do
+    while said.count < a^.want do
       listAdd(said, newStr('unknown'));
-  if said.count <> r^.missing then
+  if said.count <> a^.want then
   begin
     l := '';
     if lines.count > 0 then
       l := ': ' + strAt(lines, 0);
     verifyError('the solver answered ' + intToStr(said.count) + ' of ' +
-                intToStr(r^.missing) + ' checks of ' + r^.name + l);
+                intToStr(a^.want) + ' checks of ' + r^.name + l);
     exit;
   end;
   k := 0;
   for i := 0 to r^.answers.count - 1 do
-    if strAt(r^.answers, i) = '' then
+    if listGet(a^.checks, i) <> nil then
     begin
       answer := strAt(said, k);
       k := k + 1;
-      if weak and (answer <> 'unsat') then
+      if (form <> foWhole) and (answer <> 'unsat') and
+         ((answer <> 'sat') or (listGet(a^.counts, i) = nil)) then
         continue;
       PStr(listGet(r^.answers, i))^.text := answer;
+      if form = foBits then
+        listSet(r^.inBits, i, r);
       r^.missing := r^.missing - 1;
       if answer = 'unsat' then
         cacheStore(strAt(r^.keys, i), answer, '')
@@ -1406,6 +1434,107 @@ begin
         cacheStore(strAt(r^.keys, i), answer, intToStr(seconds));
     end;
   take := true;
+end;
+
+{ The checks of r that have no answer yet, for the form: which, and the
+  script. False: there are none. }
+function asking(r: PRoutine; form: TForm; var a: PAsked;
+                var script: string): boolean;
+var
+  i: longint;
+  none: TPtrList;
+  b: TBitScript;
+begin
+  asking := false;
+  if (r^.missing = 0) or ((form = foWeak) and not hasWeaker(r)) or
+     ((form = foBits) and not r^.hasBits) then
+    exit;
+  new(a);
+  a^.r := r;
+  a^.want := 0;
+  listInit(a^.checks);
+  listInit(a^.counts);
+  for i := 0 to r^.answers.count - 1 do
+  begin
+    if strAt(r^.answers, i) = '' then
+      listAdd(a^.checks, r)
+    else
+      listAdd(a^.checks, nil);
+    if form = foWhole then
+      listAdd(a^.counts, r)
+    else
+      listAdd(a^.counts, nil);
+  end;
+  if form = foBits then
+  begin
+    listInit(none);
+    bitVectors(r^.lines, a^.checks, none, b);
+    a^.checks := b.checks;
+    a^.counts := b.exact;
+    script := b.text;
+  end
+  else
+    script := scriptWithout(r, r^.answers, form = foWeak);
+  for i := 0 to a^.checks.count - 1 do
+    if listGet(a^.checks, i) <> nil then
+      a^.want := a^.want + 1;
+  asking := a^.want > 0;
+end;
+
+{ modelScript in bit vectors only; asked: the terms whose values it asks for. }
+function bitModel(r: PRoutine; index: longint; const asks: string;
+                  var asked: TPtrList): string;
+var
+  i: longint;
+  wanted, terms: TPtrList;
+  name, constant, all: string;
+  b: TBitScript;
+begin
+  listInit(wanted);
+  for i := 0 to r^.obligations.count - 1 do
+    if i = index then
+      listAdd(wanted, r)
+    else
+      listAdd(wanted, nil);
+  all := '';
+  i := 0;
+  while valueAt(PObligation(listGet(r^.obligations, index))^.values, i, name,
+                constant) do
+  begin
+    all := all + ' ' + constant;
+    i := i + 1;
+  end;
+  splitTerms(all + asks, terms);
+  bitVectors(r^.lines, wanted, terms, b);
+  asked := b.asked;
+  bitModel := b.text;
+end;
+
+{ The reply to a bitModel, as if it had been asked for numbers. }
+function bitReply(const text: string; const asked: TPtrList): string;
+var
+  lines: TPtrList;
+  i, next: longint;
+  s, value: string;
+  seen: boolean;
+begin
+  s := '';
+  splitLines(text, lines);
+  seen := false;
+  next := 0;
+  for i := 0 to lines.count - 1 do
+  begin
+    if seen and (next < asked.count) then
+    begin
+      value := bitValue(strAt(lines, i));
+      if value <> '' then
+        s := s + '(' + strAt(asked, next) + ' ' + value + ') ';
+      next := next + 1;
+    end;
+    if strAt(lines, i) = 'sat' then
+      seen := true;
+  end;
+  bitReply := s;
 end;
 
 { Asks the solver for the answers that are missing, of all the routines at
@@ -1416,24 +1545,27 @@ var
   n, i: longint;
   r: PRoutine;
   f: PFailed;
-  weak: boolean;
-  asks: string;
+  form: TForm;
+  a: PAsked;
+  asks, script, reply: string;
 begin
   ask := false;
   { First without the exact meaning of operations on bits, which can keep a
     solver from what does not need it. Only "unsat" counts then: it knows
-    less than is true, so it proves nothing false, but a "sat" may be. }
-  for weak := true downto false do
+    less than is true, so it proves nothing false, but a "sat" may be. Then
+    those of a routine with such operations in bit vectors only, which solvers
+    are good at, and last as they are. }
+  for form := foWeak to foWhole do
   begin
     listInit(asked);
     listInit(scripts);
     for n := 0 to routines.count - 1 do
     begin
       r := PRoutine(listGet(routines, n));
-      if (r^.missing > 0) and (not weak or hasWeaker(r)) then
+      if asking(r, form, a, script) then
       begin
-        listAdd(asked, r);
-        listAdd(scripts, newStr(scriptWithout(r, r^.answers, weak)));
+        listAdd(asked, a);
+        listAdd(scripts, newStr(script));
       end;
     end;
     if asked.count = 0 then
@@ -1444,7 +1576,7 @@ begin
       exit;
     end;
     for n := 0 to asked.count - 1 do
-      if not take(PRoutine(listGet(asked, n)), strAt(replies, n), weak,
+      if not take(PAsked(listGet(asked, n)), strAt(replies, n), form,
                   strAt(ranOut, n) <> '') then
         exit;
   end;
@@ -1469,7 +1601,11 @@ begin
         f^.r := r;
         f^.index := i;
         listAdd(asked, f);
-        listAdd(scripts, newStr(modelScript(r, i, asks)));
+        if listGet(r^.inBits, i) <> nil then
+          script := bitModel(r, i, asks, f^.asked)
+        else
+          script := modelScript(r, i, asks);
+        listAdd(scripts, newStr(script));
       end;
   end;
   ask := true;
@@ -1478,9 +1614,12 @@ begin
   for n := 0 to asked.count - 1 do
   begin
     f := PFailed(listGet(asked, n));
-    PStr(listGet(f^.r^.replies, f^.index))^.text :=
-      modelReply(strAt(replies, n));
-    if strAt(f^.r^.replies, f^.index) <> '' then
+    if listGet(f^.r^.inBits, f^.index) <> nil then
+      reply := bitReply(strAt(replies, n), f^.asked)
+    else
+      reply := modelReply(strAt(replies, n));
+    PStr(listGet(f^.r^.replies, f^.index))^.text := reply;
+    if reply <> '' then
       cacheStore(strAt(f^.r^.keys, f^.index), 'sat',
                  strAt(f^.r^.replies, f^.index));
   end;
