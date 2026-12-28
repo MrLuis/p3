@@ -241,6 +241,8 @@ var
   known_, writes: TPtrList;  { of PWrite }
   haveKnown, hasLoops: boolean;
   recording: TPtrList;       { of the loops (PNode) being encoded }
+  kept: TPtrList;            { of PDecl: see keep }
+  keptBefore: TPtrList;      { the writes of the run before, for enter }
   loops: TPtrList;           { of PLoop }
   noEnd: string;             { why the routine may not end }
   expanding: TPtrList;       { of PDecl: the functions being expanded }
@@ -2250,6 +2252,105 @@ begin
     toFp := term
   else
     toFp := '((_ to_fp 11 53) RNE (to_real ' + term + '))';
+end;
+
+{ Can a t hold the address of a variable? (What is not followed can.) }
+function holdsAddress(t: PType): boolean;
+var
+  a: TArrayInfo;
+begin
+  holdsAddress := false;
+  if valuesOf(t).sort <> 0 then
+    exit;
+  if arrayOf(t, a) then
+    exit;
+  holdsAddress := true;
+  if isRecordOf(t) then
+    holdsAddress := not plain(t);
+end;
+
+{ Can f keep the address of what it gets by reference? It has to leave it
+  somewhere: in what it changes, in what a parameter leads to, or in its
+  result. }
+function mayKeep(f: PDecl): boolean;
+var
+  i: longint;
+  c: PContract;
+  d: PDecl;
+  lists: boolean;
+begin
+  mayKeep := true;
+  lists := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies then
+      continue;
+    lists := true;
+    d := c^.cond^.refDecl;
+    if d = nil then
+      continue;
+    if d^.kind = dkVar then
+    begin
+      if holdsAddress(d^.varType) then
+        exit;
+    end
+    else if d^.kind = dkField then
+      if holdsAddress(d^.fieldType) then
+        exit;
+  end;
+  if not lists then
+    exit;
+  for i := 0 to f^.params.count - 1 do
+  begin
+    d := PDecl(listGet(f^.params, i));
+    if holdsAddress(d^.varType) then
+      exit;
+  end;
+  if f^.isFunction then
+    if holdsAddress(f^.resultType) then
+      exit;
+  mayKeep := false;
+end;
+
+{ d was passed by reference: whoever got it may have kept its address (O15), so
+  from here on, and anywhere in a loop around this, a call that may change
+  anything may change d. In writes: part -1, which is not one of d. }
+procedure keep(d: PDecl);
+var
+  k: longint;
+  w: PWrite;
+  loop: PNode;
+begin
+  if countIn(kept, d) = 0 then
+    listAdd(kept, d);
+  for k := 0 to recording.count - 1 do
+  begin
+    loop := PNode(listGet(recording, k));
+    if not writes_(writes, loop, d, -1) then
+    begin
+      new(w);
+      w^.loop := loop;
+      w^.decl := d;
+      w^.part := -1;
+      listAdd(writes, w);
+    end;
+  end;
+end;
+
+{ The loop s starts: see written and keep. }
+procedure enter(s: PNode);
+var
+  i: longint;
+  w: PWrite;
+begin
+  listAdd(recording, s);
+  for i := 0 to keptBefore.count - 1 do
+  begin
+    w := PWrite(listGet(keptBefore, i));
+    if (w^.loop = s) and (w^.part = -1) then
+      keep(w^.decl);
+  end;
 end;
 
 function convert(const term: string; const from, target: TValues;
@@ -5090,7 +5191,8 @@ begin
     begin
       d := varAt(k)^.decl;
       if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
-         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) then
+         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) or
+         (countIn(kept, d) > 0) then
         change(k);
     end;
     hasModifies := false;
@@ -5100,6 +5202,18 @@ begin
     if hasModifies then
       checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
                 loc, false);
+  end;
+  if mayKeep(f) then
+  begin
+    for k := 0 to byVar.count - 1 do
+      keep(varAt(PVarArg(listGet(byVar, k))^.index)^.decl);
+    { (a const record or array too is the variable itself; a string is not) }
+    for k := 0 to byConst.count - 1 do
+    begin
+      i := toIndex(PStr(listGet(byConst, k))^.text);
+      if not (varAt(i)^.isArray and varAt(i)^.info.isString) then
+        keep(varAt(i)^.decl);
+    end;
   end;
   { a dynamic array is shared: what was called may have written one }
   for k := 0 to vars.count - 1 do
@@ -6478,7 +6592,7 @@ begin
   end;
 
   checkInvariants(cs, 'the invariant may not hold on entry');
-  listAdd(recording, s);
+  enter(s);
   copyState(state, before);
   forgetWritten(s, -1);
   start := script.len;
@@ -6654,7 +6768,7 @@ begin
   clauses(body, cs);
 
   forInvariants(cs, d, a, 'true', 'the invariant may not hold on entry');
-  listAdd(recording, s);
+  enter(s);
   copyState(state, before);
   forgetWritten(s, i);
   k := declare(nameStr(d^.ident.name), sortInt);
@@ -7405,6 +7519,7 @@ var
     listInit(writes);
     hasLoops := false;
     listInit(recording);
+    listInit(kept);
     listInit(loops);
     noEnd := '';
     listInit(seenStatements);
@@ -7418,6 +7533,7 @@ var
     listInit(preload);
     for k := 0 to vars.count - 1 do
       listAdd(preload, varAt(k)^.decl);
+    copyState(writes, keptBefore); { (a copy of the list) }
     bufFree(script);
     encode;
   end;
@@ -7435,6 +7551,7 @@ var
     listInit(reasons);
     collecting := true;
     listInit(preload);
+    listInit(keptBefore);
     haveKnown := false;
     bufFree(script);
     encode;
@@ -7464,6 +7581,7 @@ begin
   name := hereAs(f)^.name;
   cur := f;
   listInit(preload);
+  listInit(keptBefore);
   haveKnown := false;
   encode;
   { a call that changes anything, and a loop, need what is met later: encode
