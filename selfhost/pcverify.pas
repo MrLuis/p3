@@ -145,6 +145,7 @@ type
   TFlow = record
     at: string;
     now: TPtrList; { of PStr }
+    loc: TLoc;     { of an Exit }
   end;
   PHere = ^THere;
   THere = record
@@ -156,10 +157,13 @@ type
     line: longint;
     text: string;
   end;
-  { the Breaks and Continues of the loop being encoded }
+  { where Break, Continue and Exit go: a loop, or a try with a finally part,
+    which runs before they go on }
   PLoop = ^TLoop;
   TLoop = record
     breaks, continues: TPtrList; { of PFlow }
+    isFinally: boolean;
+    exits: TPtrList;             { of PFlow, with a finally part }
   end;
   { a variable a loop writes }
   PWrite = ^TWrite;
@@ -250,6 +254,9 @@ var
   kept: TPtrList;            { of PDecl: see keep }
   keptBefore: TPtrList;      { the writes of the run before, for enter }
   loops: TPtrList;           { of PLoop }
+  raises: longint;           { how often mayRaise split the path }
+  tries: TPtrList;           { of PPtrList, of PFlow: of each try part around,
+                               where an exception leaves it }
   noEnd: string;             { why the routine may not end }
   expanding: TPtrList;       { of PDecl: the functions being expanded }
 
@@ -257,6 +264,9 @@ function expr(e: PNode): string; forward;
 procedure stmt(s: PNode); forward;
 function target(e: PNode): longint; forward;
 function flow: PFlow; forward;
+function namedPath(const term: string): string; forward;
+procedure leave(loc: TLoc); forward;
+procedure writeStatement(s: PNode); forward;
 function boundTerm(const list: TPtrList; d: PDecl;
                    var term: string): boolean; forward;
 function boundFieldTerm(d, f: PDecl; var term: string): boolean; forward;
@@ -4461,6 +4471,7 @@ var
   other: PNode;
   info: TArrayInfo;
   whole: TArrayTerm;
+  had: longint;
   count: int64;
   wrong: PType;
 begin
@@ -4527,8 +4538,14 @@ begin
       path := both(path, l)
     else
       path := both(path, app1('not', l));
+    had := raises;
     right_ := expr(e^.rhs);
-    path := saved;
+    if raises = had then
+      path := saved
+    else if op = boAnd then { (an exception may have left it: see mayRaise) }
+      path := namedPath(app('or', both(saved, app1('not', l)), path))
+    else
+      path := namedPath(app('or', both(saved, l), path));
     if op = boAnd then
       exit(app('and', l, right_));
     exit(app('or', l, right_));
@@ -4997,6 +5014,132 @@ end;
 { A call, replaced by the callee's contract: its requires must hold, what it
   may change gets some value, and its ensures hold. Its result, if it is a
   function. }
+{ The variable i is one that a call of name may change. }
+procedure changeBy(i: longint; const name: string; loc: TLoc);
+var
+  j: longint;
+begin
+  for j := 0 to reading.count - 1 do
+    if PStr(listGet(reading, j))^.text = intToStr(i) then
+    begin
+      unsupported('a call of ''' + name + ''', which may change ''' +
+                  nameStr(varAt(i)^.decl^.ident.spelling) +
+                  ''' while the expression uses it', loc);
+      exit;
+    end;
+  forget(i);
+end;
+
+{ Forgets what f may change by name; false if that is not understood. isNew: f
+  makes an object, and the fields it names are that one's. }
+function mayChange(f: PDecl; const name: string; on_: longint; isNew: boolean;
+                   loc: TLoc): boolean;
+var
+  i, k, n: longint;
+  c: PContract;
+  d: PDecl;
+  indices: TPtrList;
+  rec: PRecordVars;
+  lists, hasModifies: boolean;
+begin
+  mayChange := false;
+  lists := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies then
+      continue;
+    lists := true;
+    d := c^.cond^.refDecl;
+    if d = nil then { modifies nothing }
+      continue;
+    if d^.kind = dkField then
+    begin
+      if isNew then
+        continue;
+      if on_ = onNone then
+        unsupported('a call of ''' + name + ''', which changes a field', loc)
+      else
+        k := selfField(d, loc);
+      if failed then
+        exit;
+      mayModify(varAt(k)^.decl, d, loc);
+      changeBy(k, name, loc);
+      if varAt(k)^.lengthVar >= 0 then
+        changeBy(varAt(k)^.lengthVar, name, loc);
+      continue;
+    end;
+    listInit(indices);
+    if isRecordOf(d^.varType) then
+    begin
+      rec := fields(d, loc);
+      copyState(rec^.indices, indices);
+    end
+    else
+      listAdd(indices, newStr(intToStr(variable(d, loc))));
+    if failed then
+      exit;
+    mayModify(d, nil, loc);
+    for n := 0 to indices.count - 1 do
+    begin
+      k := toIndex(PStr(listGet(indices, n))^.text);
+      if k < 0 then
+        continue;
+      changeBy(k, name, loc);
+      if varAt(k)^.lengthVar >= 0 then
+        changeBy(varAt(k)^.lengthVar, name, loc);
+    end;
+  end;
+  if not lists then { anything outside it }
+  begin
+    changesAll := true;
+    for k := 0 to vars.count - 1 do
+    begin
+      d := varAt(k)^.decl;
+      if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
+         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) or
+         (countIn(kept, d) > 0) then
+        changeBy(k, name, loc);
+    end;
+    hasModifies := false;
+    for i := 0 to cur^.contracts.count - 1 do
+      if PContract(listGet(cur^.contracts, i))^.isModifies then
+        hasModifies := true;
+    if hasModifies then
+      checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
+                loc, false);
+  end;
+  mayChange := not failed;
+end;
+
+{ An exception leaves the try part here, if there is one around. }
+procedure leavesTry(f: PFlow);
+begin
+  if tries.count > 0 then
+    listAdd(PPtrList(listGet(tries, tries.count - 1))^, f);
+end;
+
+{ An exception may leave a call of name, which has done anything it may do and
+  nothing that it ensures. (Outside a try the routine then ends: nothing more is
+  asked of it. Another run-time error ends the program, or is a check.) }
+procedure mayRaise(const name: string; loc: TLoc);
+var
+  raised, before: string;
+  fid, line, col: longint;
+begin
+  if (tries.count = 0) or (path = 'false') then
+    exit;
+  raises := raises + 1;
+  raised := declare('raised', sortBool);
+  before := path;
+  path := both(path, raised);
+  leavesTry(flow);
+  smPresumed(loc, fid, line, col);
+  bufAdd(script, '; chosen ' + intToStr(line) + ' raise ' + name + ': raised=' +
+                 raised + '; free:; when: ' + path + #10);
+  path := namedPath(both(before, app1('not', raised)));
+end;
+
 function invoke(written: PDecl; const args: TPtrList; loc: TLoc;
                 text: PArrayTerm; on_: longint): string;
 var
@@ -5022,18 +5165,8 @@ var
   start: int64;
 
   procedure change(i: longint);
-  var
-    j: longint;
   begin
-    for j := 0 to reading.count - 1 do
-      if PStr(listGet(reading, j))^.text = intToStr(i) then
-      begin
-        unsupported('a call of ''' + name + ''', which may change ''' +
-                    nameStr(varAt(i)^.decl^.ident.spelling) +
-                    ''' while the expression uses it', loc);
-        exit;
-      end;
-    forget(i);
+    changeBy(i, name, loc);
   end;
 
 begin
@@ -5235,68 +5368,8 @@ begin
   copyState(values, passed);
   copyState(lengths, passedLengths);
   copyState(fieldTerms, passedFields);
-  for i := 0 to f^.contracts.count - 1 do
-  begin
-    c := PContract(listGet(f^.contracts, i));
-    if not c^.isModifies then
-      continue;
-    d := c^.cond^.refDecl;
-    if d = nil then { modifies nothing }
-      continue;
-    if d^.kind = dkField then
-    begin
-      if on_ = onNone then
-        unsupported('a call of ''' + name + ''', which changes a field', loc)
-      else
-        k := selfField(d, loc);
-      if failed then
-        exit;
-      mayModify(varAt(k)^.decl, d, loc);
-      change(k);
-      if varAt(k)^.lengthVar >= 0 then
-        change(varAt(k)^.lengthVar);
-      continue;
-    end;
-    listInit(indices);
-    if isRecordOf(d^.varType) then
-    begin
-      rec := fields(d, loc);
-      copyState(rec^.indices, indices);
-    end
-    else
-      listAdd(indices, newStr(intToStr(variable(d, loc))));
-    if failed then
-      exit;
-    mayModify(d, nil, loc);
-    for n := 0 to indices.count - 1 do
-    begin
-      k := toIndex(PStr(listGet(indices, n))^.text);
-      if k < 0 then
-        continue;
-      change(k);
-      if varAt(k)^.lengthVar >= 0 then
-        change(varAt(k)^.lengthVar);
-    end;
-  end;
-  if not changes then { anything outside it }
-  begin
-    changesAll := true;
-    for k := 0 to vars.count - 1 do
-    begin
-      d := varAt(k)^.decl;
-      if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
-         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) or
-         (countIn(kept, d) > 0) then
-        change(k);
-    end;
-    hasModifies := false;
-    for i := 0 to cur^.contracts.count - 1 do
-      if PContract(listGet(cur^.contracts, i))^.isModifies then
-        hasModifies := true;
-    if hasModifies then
-      checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
-                loc, false);
-  end;
+  if not mayChange(f, name, on_, false, loc) then
+    exit;
   if mayKeep(f) then
   begin
     for k := 0 to byVar.count - 1 do
@@ -5323,6 +5396,7 @@ begin
         forget(k);
   end;
   pass(byVar, values, lengths, fieldTerms);
+  mayRaise(name, loc);
 
   result_name := '0';
   if f^.isFunction then
@@ -6246,8 +6320,7 @@ begin
               setRecord(cur^.resultVar, at, arg);
               if failed then
                 exit;
-              ensures(at);
-              path := 'false';
+              leave(at);
               exit;
             end;
           if cur^.resultVar <> nil then
@@ -6260,8 +6333,7 @@ begin
               emptyTerm(whole);
               whole.index := i;
               setText(whole, source, at);
-              ensures(at);
-              path := 'false';
+              leave(at);
               exit;
             end;
           bad := i < 0;
@@ -6277,10 +6349,10 @@ begin
             exit;
           store(i, v, valuesOf(arg^.typ), arg^.b);
         end;
-        ensures(at);
-        path := 'false';
+        leave(at);
       end;
     bkSetLength, bkDelete, bkInsert: editText(s, d^.builtin);
+    bkWrite, bkWriteln: writeStatement(s);
     bkHalt: { (the program ends: nothing to ensure) }
       begin
         for k := 0 to s^.args.count - 1 do
@@ -6504,6 +6576,15 @@ begin
   flow := f;
 end;
 
+function namedPath(const term: string): string;
+var
+  p: string;
+begin
+  p := declare('path', sortBool);
+  assume(app('=', p, term));
+  namedPath := p;
+end;
+
 { Control is where it came from any of flows (no two at once). }
 procedure join(const flows: TPtrList);
 var
@@ -6639,6 +6720,8 @@ begin
   new(l);
   listInit(l^.breaks);
   listInit(l^.continues);
+  l^.isFinally := false;
+  listInit(l^.exits);
   listAdd(loops, l);
 end;
 
@@ -7117,7 +7200,7 @@ procedure encodeStatement(s: PNode); forward;
 
 procedure stmt(s: PNode);
 var
-  i, outer, around: longint;
+  i, outer, around, inTries: longint;
   before: PFlow;
 begin
   if not collecting then
@@ -7133,6 +7216,7 @@ begin
   listAdd(seenStatements, s);
   outer := recording.count;
   around := loops.count;
+  inTries := tries.count;
   before := flow;
   encodeStatement(s);
   if not failed then
@@ -7140,11 +7224,401 @@ begin
   note;
   recording.count := outer;
   loops.count := around;
+  tries.count := inTries;
   path := before^.at;
   copyState(before^.now, state);
   statementParts(s);
   path := before^.at;
   copyState(before^.now, state);
+end;
+
+procedure trust(const what: string);
+var
+  i: longint;
+begin
+  for i := 0 to trusted.count - 1 do
+    if PStr(listGet(trusted, i))^.text = what then
+      exit;
+  listAdd(trusted, newStr(what));
+end;
+
+{ Evaluates e, whose value does not matter: what can fail in it is checked, and
+  what it changes is forgotten. dest: the type of the parameter it is for, or nil
+  for a value that is written as text. }
+function evaluate(e: PNode; dest: PType): boolean;
+var
+  inner: PNode;
+  from, v: TValues;
+  term: string;
+  i: longint;
+  item: PSetElement;
+  a: TArrayInfo;
+  t: TArrayTerm;
+  bad: boolean;
+begin
+  evaluate := false;
+  inner := e;
+  while inner^.kind = nkParen do
+    inner := inner^.inner;
+  if inner^.kind = nkFormatted then
+  begin
+    if evaluate(inner^.fmtValue, nil) then
+      if evaluate(inner^.fmtWidth, nil) then
+        if inner^.fmtPrecision = nil then
+          evaluate := true
+        else
+          evaluate := evaluate(inner^.fmtPrecision, nil);
+    exit;
+  end;
+  from := valuesOf(inner^.typ);
+  v := from;
+  if dest <> nil then
+    v := valuesOf(dest);
+  if (v.sort <> 0) and ((dest <> nil) or (v.sort <> sortPtr)) then
+  begin
+    term := expr(e);
+    if not failed then
+      term := convert(term, from, v, e^.b);
+    exit(not failed);
+  end;
+  if (inner^.kind = nkSetCtor) and (dest <> nil) then
+    if not isRecordOf(dest) then { (an array of const) }
+    begin
+      for i := 0 to inner^.setElems.count - 1 do
+      begin
+        item := PSetElement(listGet(inner^.setElems, i));
+        if item^.hi <> nil then
+        begin
+          unsupported('this argument', e^.b);
+          exit;
+        end;
+        if not evaluate(item^.lo, nil) then
+          exit;
+      end;
+      exit(true);
+    end;
+  bad := v.sort = sortPtr;
+  if dest <> nil then
+    if not arrayOf(dest, a) then
+      bad := true
+    else if not a.isString then
+      bad := true;
+  if bad then
+  begin
+    if dest <> nil then
+      unsupported('an argument of this type: ' + typeText(dest), e^.b)
+    else
+      unsupported('the text that a pointer points to', e^.b);
+    exit;
+  end;
+  evaluate := stringValue(e, anyLength, t); { (cut to fit or not) }
+end;
+
+{ Write and WriteLn: the values are evaluated, and nothing that is followed
+  changes. (An input or output error is another way to end.) }
+procedure writeStatement(s: PNode);
+var
+  first, i: longint;
+  inner: PNode;
+  d: PDecl;
+  t: PType;
+begin
+  first := 0;
+  t := nil;
+  if s^.args.count > 0 then
+  begin
+    inner := PNode(listGet(s^.args, 0));
+    t := inner^.typ;
+  end;
+  if t <> nil then
+    if t^.kind = tyFile then
+    begin
+      while inner^.kind = nkParen do
+        inner := inner^.inner;
+      d := nil;
+      if inner^.kind = nkNameRef then
+        if (inner^.refWith = nil) and (inner^.refDecl <> nil) then
+          if inner^.refDecl^.kind = dkVar then
+            d := inner^.refDecl;
+      if not t^.isText then
+      begin
+        unsupported('writing to a file that is not a text file', s^.b);
+        exit;
+      end;
+      if d = nil then { (a field cannot be a file) }
+      begin
+        unsupported('writing to this file: ' + exprText(inner), s^.b);
+        exit;
+      end;
+      { (Output and the like have no place in a modifies clause) }
+      if d^.ident.loc <> noLoc then
+        mayModify(d, nil, s^.b);
+      first := 1;
+    end;
+  for i := first to s^.args.count - 1 do
+    if not evaluate(PNode(listGet(s^.args, i)), nil) then
+      exit;
+  trust('Write and WriteLn have no output error');
+end;
+
+{ TFoo.Create(...), of which only that it is an object is needed. False if e is
+  something else. }
+function newObject(e: PNode): boolean;
+var
+  loc: TLoc;
+  args: TPtrList;
+  written, f, p: PDecl;
+  c: PContract;
+  name: string;
+  i: longint;
+  lists: boolean;
+begin
+  newObject := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  loc := e^.b;
+  listInit(args);
+  if e^.kind = nkIndirectCall then
+  begin
+    args := e^.args;
+    e := e^.calleeExpr;
+  end;
+  if e^.kind <> nkField then
+    exit;
+  if e^.base^.kind <> nkNameRef then
+    exit;
+  if e^.base^.refDecl = nil then
+    exit;
+  written := e^.fieldDecl;
+  if (e^.base^.refDecl^.kind <> dkType) or (written = nil) then
+    exit;
+  if written^.kind <> dkRoutine then
+    exit;
+  if written^.methodKind <> mtConstructor then
+    exit;
+  newObject := true;
+  f := written;
+  if written^.canonical <> nil then
+    f := written^.canonical;
+  name := nameStr(written^.ident.spelling);
+  lists := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies and not c^.isEnsures then
+    begin
+      unsupported('a constructor with a requires: ''' + name + '''', loc);
+      exit;
+    end;
+    lists := lists or c^.isModifies;
+  end;
+  if args.count <> f^.params.count then
+  begin
+    unsupported('a call of ''' + name + '''', loc);
+    exit;
+  end;
+  for i := 0 to args.count - 1 do
+  begin
+    p := PDecl(listGet(f^.params, i));
+    if (p^.varKind = vkVarParam) or p^.isConstRef or p^.isOwned then
+    begin
+      unsupported('a var parameter of a constructor',
+                  PNode(listGet(args, i))^.b);
+      exit;
+    end;
+    if not evaluate(PNode(listGet(args, i)), p^.varType) then
+      exit;
+  end;
+  if f^.objMethod <> obNone then
+    exit; { (TObject's and Exception's own: they change nothing else) }
+  calls(f);
+  if not mayChange(f, name, onNone, true, loc) or not lists then
+    exit;
+  if countIn(relied, f) = 0 then
+    listAdd(relied, f);
+  trust('the contract of ' + name + ' holds, and it returns');
+end;
+
+{ The way ends here, or goes on in the other part of the try around it. }
+procedure raiseStatement(s: PNode);
+var
+  v: string;
+begin
+  if s^.raiseAddr <> nil then
+  begin
+    unsupported('a ''raise'' at an address', s^.b);
+    exit;
+  end;
+  if s^.raiseObj <> nil then
+    if not newObject(s^.raiseObj) then
+    begin
+      if valuesOf(s^.raiseObj^.typ).sort <> sortPtr then
+      begin
+        unsupported('raising this: ' + exprText(s^.raiseObj), s^.raiseObj^.b);
+        exit;
+      end;
+      v := expr(s^.raiseObj);
+      if failed then
+        exit;
+      check(app1('not', app('=', v, '0')), '''raise'' of a nil object', s^.b);
+    end;
+  if failed then
+    exit;
+  leavesTry(flow);
+  path := 'false';
+end;
+
+{ The routine ends here, after the finally parts around it. }
+procedure leave(loc: TLoc);
+var
+  k: longint;
+  f: PFlow;
+begin
+  for k := loops.count - 1 downto 0 do
+    if PLoop(listGet(loops, k))^.isFinally then
+    begin
+      f := flow;
+      f^.loc := loc;
+      listAdd(PLoop(listGet(loops, k))^.exits, f);
+      path := 'false';
+      exit;
+    end;
+  ensures(loc);
+  path := 'false';
+end;
+
+procedure resume(f: PFlow);
+begin
+  path := f^.at;
+  copyState(f^.now, state);
+end;
+
+{ f goes on where a finally part ended (last). }
+function after_(f, last: PFlow): PFlow;
+var
+  g: PFlow;
+begin
+  new(g);
+  g^.loc := f^.loc;
+  if f^.at = last^.at then
+    g^.at := f^.at
+  else
+    g^.at := both(last^.at, f^.at);
+  copyState(last^.now, g^.now);
+  after_ := g;
+end;
+
+{ try: the other part starts where an exception left the try part (see
+  mayRaise), and a finally part also where the try part ends or is left. }
+procedure tryStatement(s: PNode);
+var
+  raised: PPtrList;
+  left: PLoop;
+  done, thrown, last, caught, f: PFlow;
+  all: TPtrList;
+  i, k: longint;
+  h: PExceptHandler;
+  on_: string;
+begin
+  for i := 0 to s^.handlers.count - 1 do
+  begin
+    h := PExceptHandler(listGet(s^.handlers, i));
+    if h^.hVar <> nil then
+      if isObjectOf(h^.hVar^.varType) then
+      begin
+        unsupported('an exception of a class without a constructor', h^.onLoc);
+        exit;
+      end;
+  end;
+  new(raised);
+  listInit(raised^);
+  listAdd(tries, raised);
+  left := nil;
+  if s^.isFinally then
+  begin
+    startLoop(s);
+    left := PLoop(listGet(loops, loops.count - 1));
+    left^.isFinally := true;
+  end;
+  stmtAll(s^.tryBody);
+  if s^.isFinally then
+    loops.count := loops.count - 1;
+  tries.count := tries.count - 1;
+  if failed then
+    exit;
+  done := flow;
+  join(raised^);
+
+  listInit(all);
+  if s^.isFinally then
+  begin
+    thrown := flow;
+    listAdd(all, thrown);
+    listAdd(all, done);
+    for i := 0 to left^.exits.count - 1 do
+      listAdd(all, listGet(left^.exits, i));
+    for i := 0 to left^.breaks.count - 1 do
+      listAdd(all, listGet(left^.breaks, i));
+    for i := 0 to left^.continues.count - 1 do
+      listAdd(all, listGet(left^.continues, i));
+    join(all);
+    stmtAll(s^.partBody);
+    if failed then
+      exit;
+    { each goes on where it was going }
+    last := flow;
+    leavesTry(after_(thrown, last));
+    for i := 0 to left^.exits.count - 1 do
+    begin
+      f := after_(PFlow(listGet(left^.exits, i)), last);
+      resume(f);
+      if path <> 'false' then
+        leave(f^.loc);
+    end;
+    for i := 0 to left^.breaks.count - 1 do
+      listAdd(PLoop(listGet(loops, loops.count - 1))^.breaks,
+              after_(PFlow(listGet(left^.breaks, i)), last));
+    for i := 0 to left^.continues.count - 1 do
+      listAdd(PLoop(listGet(loops, loops.count - 1))^.continues,
+              after_(PFlow(listGet(left^.continues, i)), last));
+    resume(after_(done, last));
+    exit;
+  end;
+
+  { which handler it is, is not followed: any, or none of them }
+  caught := flow;
+  listAdd(all, done);
+  for i := 0 to s^.handlers.count - 1 do
+  begin
+    h := PExceptHandler(listGet(s^.handlers, i));
+    on_ := declare('on', sortBool);
+    resume(caught);
+    path := both(caught^.at, on_);
+    caught^.at := both(caught^.at, app1('not', on_));
+    if h^.hVar <> nil then
+    begin
+      k := variable(h^.hVar, h^.onLoc);
+      if k < 0 then
+        exit;
+      forget(k);
+      assume(implies(path, app1('not', app('=', current(k), '0'))));
+    end;
+    stmt(h^.hBody);
+    if failed then
+      exit;
+    listAdd(all, flow);
+  end;
+  if (s^.handlers.count = 0) or (s^.tryElseLoc <> noLoc) then
+  begin
+    resume(caught);
+    stmtAll(s^.partBody);
+    if failed then
+      exit;
+    listAdd(all, flow);
+  end
+  else
+    leavesTry(caught);
+  join(all);
 end;
 
 procedure encodeStatement(s: PNode);
@@ -7186,6 +7660,8 @@ begin
     nkProcCall: callProcedure(s);
     nkWhile, nkRepeat: conditionalLoop(s);
     nkFor: forLoop(s);
+    nkRaise: raiseStatement(s);
+    nkTry: tryStatement(s);
     nkIndirectCallStmt:
       if not freeObject(s) then
         if not callMethod(s) then
@@ -7194,7 +7670,6 @@ begin
     begin
       case s^.kind of
         nkWith: what := 'a ''with'' statement';
-        nkTry: what := 'a ''try'' statement';
       else
         what := 'this statement: ' + stmtText(s);
       end;
@@ -7634,6 +8109,8 @@ var
     listInit(recording);
     listInit(kept);
     listInit(loops);
+    listInit(tries);
+    raises := 0;
     noEnd := '';
     listInit(seenStatements);
     encodeRoutine;

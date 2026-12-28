@@ -361,6 +361,15 @@ Told tellChoices(std::vector<Choice> Choices, const std::string &Reply,
     if (C.Vars.empty())
       continue;
     llvm::StringRef Name = C.What;
+    if (Name.consume_front("raise ")) { // (an exception that a try saw)
+      int64_t Line = 0;
+      llvm::StringRef(C.Line).getAsInteger(10, Line);
+      T.When += (T.When.empty() ? "" : ", and ") +
+                ("an exception from " + Name.str() + " at line " + C.Line);
+      T.Json.push_back(llvm::json::Object{
+          {"at", "raise"}, {"line", Line}, {"name", Name.str()}});
+      continue;
+    }
     bool Call = Name.consume_front("call ");
     std::string List, Free;
     bool Real = true; // (every value of a for's counter occurs)

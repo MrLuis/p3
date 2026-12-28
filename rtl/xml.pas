@@ -497,6 +497,8 @@ begin
 end;
 
 function RaiseXmlErrorAt(const Text, Reason: string; At: Integer): EXmlError;
+  ensures Result <> nil;
+  modifies nothing;
 var
   L, C: Integer;
 begin
@@ -579,6 +581,7 @@ begin
 end;
 
 function IsValidXmlChar(CP: Integer): Boolean; inline;
+  modifies nothing;
 begin
   Result := (CP = $9) or (CP = $A) or (CP = $D) or
             ((CP >= $20) and (CP <= $D7FF)) or
@@ -880,6 +883,9 @@ end;
   CodePoint (>= 0) and advancing NextIdx past ';'. Raises EXmlError if invalid. }
 function ParseEntityRef(const Text: string; AmpIdx, StopIdx: Integer;
                         out CodePoint, NextIdx: Integer): Boolean;
+  requires (AmpIdx >= 0) and (AmpIdx < StopIdx) and (StopIdx <= Length(Text));
+  requires Length(Text) < MaxInt;
+  modifies nothing;
 var
   Semi, I, Len, D: Integer;
   V: Int64;
@@ -889,7 +895,11 @@ begin
   CodePoint := 0;
   Semi := AmpIdx + 1;
   while (Semi < StopIdx) and (Semi - AmpIdx <= 14) and (Text[1 + Semi] <> ';') do
+  begin
+    invariant (Semi > AmpIdx) and (Semi <= StopIdx);
+    decreases StopIdx - Semi;
     Inc(Semi);
+  end;
   if (Semi >= StopIdx) or (Text[1 + Semi] <> ';') or (Semi = AmpIdx + 1) then
     raise RaiseXmlErrorAt(Text, 'unterminated or empty entity reference', AmpIdx);
   NextIdx := Semi + 1;
@@ -906,6 +916,7 @@ begin
         raise RaiseXmlErrorAt(Text, 'empty hex character reference', AmpIdx);
       for I := AmpIdx + 3 to Semi - 1 do
       begin
+        invariant (V >= 0) and (V <= $10FFFF);
         C := Text[1 + I];
         if (C >= '0') and (C <= '9') then D := Ord(C) - Ord('0')
         else if (C >= 'a') and (C <= 'f') then D := Ord(C) - Ord('a') + 10
@@ -920,6 +931,7 @@ begin
     begin
       for I := AmpIdx + 2 to Semi - 1 do
       begin
+        invariant (V >= 0) and (V <= $10FFFF);
         C := Text[1 + I];
         if (C < '0') or (C > '9') then
           raise RaiseXmlErrorAt(Text, 'invalid decimal digit in character reference', I);
@@ -1079,7 +1091,7 @@ begin
   if I > Length(T) then
     raise RaiseXmlErrorAt(Text, 'expected an unsigned 64-bit integer, found ''' + S + '''', At);
   V := 0;
-  while I <= Length(T) do
+  for I := I to Length(T) do
   begin
     if (T[I] < '0') or (T[I] > '9') then
       raise RaiseXmlErrorAt(Text, 'expected an unsigned 64-bit integer, found ''' + S + '''', At);
@@ -1089,7 +1101,6 @@ begin
       raise RaiseXmlErrorAt(Text, 'unsigned integer overflow in ''' + S + '''', At);
     Next := V * 10 + D;
     V := Next;
-    Inc(I);
   end;
   Result := V;
 end;
@@ -1199,6 +1210,9 @@ begin
 end;
 
 procedure TXmlReader.ValidateEntityAt(var PosIdx: Integer; StopIdx: Integer);
+  requires (PosIdx >= 0) and (PosIdx < StopIdx) and (StopIdx <= Length(FText));
+  requires Length(FText) < MaxInt;
+  modifies nothing;
 var
   CP, NextIdx: Integer;
 begin

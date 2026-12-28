@@ -17,7 +17,7 @@
 ; CHECK: :23: proved   UseBad2 (1 check), if Bad is right (it failed){{$}}
 ; Through calls only UseBad2, which is proved.
 ; CHECK: :24: proved   Through (5 checks), if Bad is right (it failed); ends
-; CHECK: :40: unknown  Dark: a call of 'WriteLn'
+; CHECK: :40: unknown  Dark: a call of 'Flush'
 ; CHECK: :47: proved   Both (3 checks), if Bad is right (it failed), if Dark is right (it is unknown){{$}}
 ; CHECK: :57: proved   OnlyGood (1 check){{$}}
 ; Two that call each other, both proved.
@@ -88,7 +88,7 @@ end;
 function Dark(N: Integer): Integer;
   ensures Result > N;
 begin
-  WriteLn(N);
+  Flush(Output);
   Result := N + 1;
 end;
 

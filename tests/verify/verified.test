@@ -12,7 +12,7 @@
 ; RUN: %p3-project --mode=objfpc %t/some.pas -o %t/some && %t/some | FileCheck %s --check-prefix=OUT
 
 ; CHECK: :5: proved   Good (1 check){{$}}
-; CHECK-NEXT: :10: unknown  Dark: a call of 'WriteLn' (line 13)
+; CHECK-NEXT: :10: unknown  Dark: a call of 'Flush' (line 13)
 ; CHECK-NEXT: :10: required Dark: it is [Verified], but it is unknown
 ; CHECK-NEXT: :19: proved   Rests (1 check), if Dark is right (it is unknown)
 ; CHECK-NEXT: :19: required Rests: it is [Verified], but it relies on Dark, which is unknown
@@ -20,12 +20,12 @@
 ; CHECK-NEXT: :29:3: warning  Never: no value satisfies the requires of Never
 ; CHECK-NEXT: :28: required Never: it is [Verified], but no value satisfies the requires of Never
 ; The attribute may be on the declaration in the class.
-; CHECK-NEXT: :34: unknown  TBox.Show: a call of 'WriteLn' (line 36)
+; CHECK-NEXT: :34: unknown  TBox.Show: a call of 'Flush' (line 36)
 ; CHECK-NEXT: :34: required TBox.Show: it is [Verified], but it is unknown
 ; CHECK: p3 verify: 3 proved, 0 failed, 3 unknown; 4 [Verified] not proved
 
 ; JSON: "name":"Good","status":"proved","verified":true}
-; JSON-SAME: "name":"Dark","reason":"a call of 'WriteLn' (line 13)","reasons":["a call of 'WriteLn' (line 13)"],"status":"unknown","verified":false}
+; JSON-SAME: "name":"Dark","reason":"a call of 'Flush' (line 13)","reasons":["a call of 'Flush' (line 13)"],"status":"unknown","verified":false}
 ; JSON-SAME: "name":"Rests","restsOn":[{"name":"Dark","status":"unknown"}],"status":"proved","verified":false}
 ; JSON-SAME: "name":"Never","status":"proved","verified":false,"warnings":
 
@@ -54,7 +54,7 @@ begin Result := 0; end;
 function Dark(N: Integer): Integer;
   ensures Result >= N;
 begin
-  WriteLn(N);
+  WriteLn(N); Flush(Output);
   Result := N;
 end;
 
@@ -77,7 +77,7 @@ end;
 
 procedure TBox.Show;
 begin
-  WriteLn('box');
+  WriteLn('box'); Flush(Output);
 end;
 
 var B: TBox;

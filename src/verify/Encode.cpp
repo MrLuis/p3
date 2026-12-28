@@ -909,10 +909,17 @@ private:
     std::string Path;
     State Now;
   };
+  /// Where Break, Continue and Exit go: a loop, or a try with a finally part,
+  /// which runs before they go on.
   struct LoopFlows {
     std::vector<Flow> Breaks, Continues;
+    bool Finally = false;
+    std::vector<std::pair<Flow, SourceLocation>> Exits; ///< (of a finally)
   };
   std::vector<LoopFlows> Loops;
+  /// Of each try part around: where an exception leaves it.
+  std::vector<std::vector<Flow>> Tries;
+  unsigned Raises = 0; ///< how often mayRaise split the path
   std::string NoEnd; ///< why the routine may not end
 
   void written(unsigned I) {
@@ -1542,6 +1549,11 @@ private:
   }
 
   Flow flow() const { return {Path, Now}; }
+  std::string namedPath(const std::string &Term) {
+    std::string P = declare("path", "Bool");
+    assume(app("=", P, Term));
+    return P;
+  }
   void resume(const Flow &F) {
     Path = F.Path;
     Now = F.Now;
@@ -1552,6 +1564,16 @@ private:
   void forLoop(ForStmt *S);
 
   /// (Text: where a string is wanted, what the result is.)
+  void change(unsigned I, const std::string &Name, SourceLocation L);
+  bool mayChange(const RoutineDecl *F, const std::string &Name, Receiver On,
+                 bool New, SourceLocation L);
+  bool evaluate(Expr *E, Type *To);
+  bool newObject(Expr *E);
+  void raise(RaiseStmt *S);
+  void mayRaise(const std::string &Name, SourceLocation L);
+  void write(ProcCallStmt *S);
+  void tryStmt(TryStmt *S);
+  void leave(SourceLocation L);
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
                      SourceLocation L, ArrayTerm *Text = nullptr,
                      Receiver On = Receiver::None,
@@ -3034,8 +3056,13 @@ std::string Encoder::binary(BinaryExpr *E) {
     // (the right operand: evaluated only where the left one does not decide)
     std::string Saved = Path;
     Path = both(Path, Op == BinaryOp::And ? L : app("not", L));
+    unsigned Had = Raises;
     std::string Right = expr(E->getRHS());
-    Path = Saved;
+    if (Raises == Had)
+      Path = Saved;
+    else // (an exception may have left it: see mayRaise)
+      Path = namedPath(app(
+          "or", both(Saved, Op == BinaryOp::And ? app("not", L) : L), Path));
     return app(Op == BinaryOp::And ? "and" : "or", L, Right);
   }
   std::string Rt = expr(E->getRHS());
@@ -3322,6 +3349,77 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
   return V;
 }
 
+/// The variable is one that a call of Name may change.
+void Encoder::change(unsigned I, const std::string &Name, SourceLocation L) {
+  if (llvm::is_contained(Reading, I))
+    unsupported("a call of '" + Name + "', which may change '" +
+                    Vars[I].D->getName().Spelling.str() +
+                    "' while the expression uses it",
+                L);
+  else
+    forget(I);
+}
+
+/// Forgets what F may change by name; false if that is not understood. New: F
+/// makes an object, and the fields it names are that one's.
+bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
+                        Receiver On, bool New, SourceLocation L) {
+  bool Lists = false;
+  for (const RoutineDecl::Contract &C : F->getContracts()) {
+    if (!C.Modifies)
+      continue;
+    Lists = true;
+    auto *Named = llvm::cast<NameRefExpr>(C.Cond);
+    if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(Named->getDecl())) {
+      if (New)
+        continue;
+      int I = On == Receiver::None ? -1 : selfField(Field, Named->getName(), L);
+      if (On == Receiver::None)
+        unsupported("a call of '" + Name + "', which changes a field", L);
+      if (failed())
+        return false;
+      mayModify(Vars[static_cast<unsigned>(I)].D, L, Field);
+      change(static_cast<unsigned>(I), Name, L);
+      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
+        change(static_cast<unsigned>(Length), Name, L);
+      continue;
+    }
+    auto *D = llvm::cast_or_null<VarDecl>(Named->getDecl());
+    if (!D) // `modifies nothing`
+      continue;
+    llvm::SmallVector<int, 4> Indices;
+    if (recordOf(D->getType()))
+      Indices.assign(fields(D, L).begin(), fields(D, L).end());
+    else
+      Indices.push_back(variable(D, L));
+    if (failed())
+      return false;
+    mayModify(D, L);
+    for (int I : Indices) {
+      if (I < 0)
+        continue;
+      change(static_cast<unsigned>(I), Name, L);
+      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
+        change(static_cast<unsigned>(Length), Name, L);
+    }
+  }
+  if (!Lists) { // anything outside it
+    ChangesAll = true;
+    for (unsigned I = 0; I < Vars.size(); ++I) {
+      const VarDecl *D = Vars[I].D;
+      if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
+          D->isTypedConst() || isSelf(D) || Kept.contains(D))
+        change(I, Name, L);
+    }
+    if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
+          return C.Modifies;
+        }))
+      check("false",
+            "calls '" + Name + "', which has no modifies clause", L, false);
+  }
+  return !failed();
+}
+
 std::string Encoder::invoke(RoutineDecl *Written,
                             llvm::ArrayRef<Expr *> Args, SourceLocation L,
                             ArrayTerm *Text, Receiver On,
@@ -3557,66 +3655,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
   }
 
   // What the routine changes.
-  auto Change = [&](unsigned I) {
-    if (llvm::is_contained(Reading, I))
-      unsupported("a call of '" + Name + "', which may change '" +
-                      Vars[I].D->getName().Spelling.str() +
-                      "' while the expression uses it",
-                  L);
-    else
-      forget(I);
-  };
+  auto Change = [&](unsigned I) { change(I, Name, L); };
   State Before = Now;
   llvm::DenseMap<const VarDecl *, std::string> Passed = Values_,
                                                PassedLengths = Lengths;
   FieldTerms PassedFields = Fields;
-  for (const RoutineDecl::Contract *C : Changes) {
-    auto *Named = llvm::cast<NameRefExpr>(C->Cond);
-    if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(Named->getDecl())) {
-      int I = On == Receiver::None ? -1 : selfField(Field, Named->getName(), L);
-      if (On == Receiver::None)
-        unsupported("a call of '" + Name + "', which changes a field", L);
-      if (failed())
-        return "0";
-      mayModify(Vars[static_cast<unsigned>(I)].D, L, Field);
-      Change(static_cast<unsigned>(I));
-      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
-        Change(static_cast<unsigned>(Length));
-      continue;
-    }
-    auto *D = llvm::cast_or_null<VarDecl>(Named->getDecl());
-    if (!D) // `modifies nothing`
-      continue;
-    llvm::SmallVector<int, 4> Indices;
-    if (recordOf(D->getType()))
-      Indices.assign(fields(D, L).begin(), fields(D, L).end());
-    else
-      Indices.push_back(variable(D, L));
-    if (failed())
-      return "0";
-    mayModify(D, L);
-    for (int I : Indices) {
-      if (I < 0)
-        continue;
-      Change(static_cast<unsigned>(I));
-      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
-        Change(static_cast<unsigned>(Length));
-    }
-  }
-  if (Changes.empty()) { // anything outside it
-    ChangesAll = true;
-    for (unsigned I = 0; I < Vars.size(); ++I) {
-      const VarDecl *D = Vars[I].D;
-      if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
-          D->isTypedConst() || isSelf(D) || Kept.contains(D))
-        Change(I);
-    }
-    if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
-          return C.Modifies;
-        }))
-      check("false",
-            "calls '" + Name + "', which has no modifies clause", L, false);
-  }
+  if (!mayChange(F, Name, On, false, L))
+    return "0";
   if (mayKeep(F)) {
     for (const VarArg &V : ByVar)
       keep(Vars[V.I].D);
@@ -3636,6 +3681,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
         forget(static_cast<unsigned>(Length));
   }
   Pass();
+  mayRaise(Name, L);
 
   std::string Result;
   std::vector<std::pair<std::string, std::string>> Made; // (for a report)
@@ -4285,8 +4331,7 @@ void Encoder::call(ProcCallStmt *S) {
         setRecord(Res, At, Args[0]);
         if (failed())
           return;
-        ensures(At);
-        Path = "false";
+        leave(At);
         return;
       }
       int I = Res ? variable(Res, At) : -1;
@@ -4297,8 +4342,7 @@ void Encoder::call(ProcCallStmt *S) {
                          From))
           return;
         setText(To, From, At);
-        ensures(At);
-        Path = "false";
+        leave(At);
         return;
       }
       if (I < 0 || Vars[static_cast<unsigned>(I)].IsArray) {
@@ -4311,14 +4355,17 @@ void Encoder::call(ProcCallStmt *S) {
       store(static_cast<unsigned>(I), V, valuesOf(Args[0]->getType()),
             Args[0]->getBeginLoc());
     }
-    ensures(At);
-    Path = "false";
+    leave(At);
     return;
   }
   case BuiltinKind::SetLength:
   case BuiltinKind::Delete:
   case BuiltinKind::Insert:
     editText(S, B->getBuiltinKind());
+    return;
+  case BuiltinKind::Write:
+  case BuiltinKind::Writeln:
+    write(S);
     return;
   case BuiltinKind::Halt: // (the program ends: nothing to ensure)
     for (Expr *A : Args)
@@ -4638,7 +4685,7 @@ void Encoder::stmt(Stmt *S) {
   }
   if (!S || !Seen.insert(S).second)
     return;
-  size_t Outer = Recording.size(), Around = Loops.size();
+  size_t Outer = Recording.size(), Around = Loops.size(), In = Tries.size();
   Flow Before = flow();
   encode(S);
   if (!failed())
@@ -4646,6 +4693,7 @@ void Encoder::stmt(Stmt *S) {
   note();
   Recording.resize(Outer);
   Loops.resize(Around);
+  Tries.resize(In);
   resume(Before);
   parts(S);
   resume(Before);
@@ -4724,9 +4772,16 @@ void Encoder::encode(Stmt *S) {
     forLoop(F);
     return;
   }
-  std::string What = llvm::isa<WithStmt>(S)  ? "a 'with' statement"
-                     : llvm::isa<TryStmt>(S) ? "a 'try' statement"
-                                             : "this statement: " + stmtText(S);
+  if (auto *Rs = llvm::dyn_cast<RaiseStmt>(S)) {
+    raise(Rs);
+    return;
+  }
+  if (auto *T = llvm::dyn_cast<TryStmt>(S)) {
+    tryStmt(T);
+    return;
+  }
+  std::string What = llvm::isa<WithStmt>(S) ? "a 'with' statement"
+                                            : "this statement: " + stmtText(S);
   unsupported(What, S->getBeginLoc());
 }
 
@@ -4767,6 +4822,279 @@ void Encoder::join(llvm::ArrayRef<Flow> Flows) {
   std::string P = declare("path", "Bool");
   assume(app("=", P, Any));
   Path = P;
+}
+
+/// Evaluates E, whose value does not matter: what can fail in it is checked,
+/// and what it changes is forgotten. To: the type of the parameter it is for, or
+/// null for a value that is written as text.
+bool Encoder::evaluate(Expr *E, Type *To) {
+  Expr *In = E;
+  while (auto *P = llvm::dyn_cast<ParenExpr>(In))
+    In = P->getInner();
+  if (auto *F = llvm::dyn_cast<FormattedExpr>(In))
+    return evaluate(F->getValue(), nullptr) && evaluate(F->getWidth(), nullptr) &&
+           (!F->getPrecision() || evaluate(F->getPrecision(), nullptr));
+  Values From = valuesOf(In->getType()), V = To ? valuesOf(To) : From;
+  if (!V.Sort.empty() && (To || V.Sort != Ptr)) {
+    std::string Term = expr(E);
+    if (!failed())
+      convert(Term, From, V, E->getBeginLoc());
+    return !failed();
+  }
+  auto *List = llvm::dyn_cast<SetCtorExpr>(In);
+  if (List && To && !recordOf(To)) { // (an array of const)
+    for (const SetElement &Item : List->getElements()) {
+      if (Item.Hi) {
+        unsupported("this argument", E->getBeginLoc());
+        return false;
+      }
+      if (!evaluate(Item.Lo, nullptr))
+        return false;
+    }
+    return true;
+  }
+  ArrayInfo A;
+  if (V.Sort == Ptr || (To && !(arrayOf(To, A) && A.String))) {
+    unsupported(To ? "an argument of this type: " + typeText(To)
+                   : "the text that a pointer points to",
+                E->getBeginLoc());
+    return false;
+  }
+  ArrayTerm T;
+  return stringValue(E, AnyLength, T); // (cut to fit or not)
+}
+
+/// Write and WriteLn: the values are evaluated, and nothing that is followed
+/// changes. (An input or output error is another way to end.)
+void Encoder::write(ProcCallStmt *S) {
+  llvm::ArrayRef<Expr *> Args = S->getArgs();
+  SourceLocation At = S->getBeginLoc();
+  if (auto *F = Args.empty() || !Args[0]->getType()
+                    ? nullptr
+                    : llvm::dyn_cast<FileType>(Args[0]->getType())) {
+    Expr *In = Args[0];
+    while (auto *P = llvm::dyn_cast<ParenExpr>(In))
+      In = P->getInner();
+    auto *N = llvm::dyn_cast<NameRefExpr>(In);
+    auto *D = N && !N->getWith() ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                                 : nullptr;
+    if (!F->isText() || !D) { // (a field cannot be a file)
+      unsupported(F->isText() ? "writing to this file: " + exprText(In)
+                              : "writing to a file that is not a text file",
+                  At);
+      return;
+    }
+    // (Output and the like have no place in a modifies clause)
+    if (D->getLocation().isValid())
+      mayModify(D, At);
+    Args = Args.drop_front();
+  }
+  for (Expr *A : Args)
+    if (!evaluate(A, nullptr))
+      return;
+  std::string Trust = "Write and WriteLn have no output error";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+}
+
+/// TFoo.Create(...), of which only that it is an object is needed. False if E is
+/// something else.
+bool Encoder::newObject(Expr *E) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  SourceLocation L = E->getBeginLoc();
+  llvm::ArrayRef<Expr *> Args;
+  if (auto *C = llvm::dyn_cast<IndirectCallExpr>(E)) {
+    Args = C->getArgs();
+    E = C->getCallee();
+  }
+  auto *Call = llvm::dyn_cast<FieldExpr>(E);
+  auto *Class = Call ? llvm::dyn_cast<NameRefExpr>(Call->getBase()) : nullptr;
+  auto *Written = Class && llvm::isa_and_nonnull<TypeDecl>(Class->getDecl())
+                      ? llvm::dyn_cast_or_null<RoutineDecl>(Call->getMember())
+                      : nullptr;
+  if (!Written || !Written->isConstructor())
+    return false;
+  RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
+  std::string Name = Written->getName().Spelling.str();
+  bool Lists = false;
+  for (const RoutineDecl::Contract &C : F->getContracts()) {
+    if (!C.Modifies && !C.Ensures) {
+      unsupported("a constructor with a requires: '" + Name + "'", L);
+      return true;
+    }
+    Lists |= C.Modifies;
+  }
+  if (Args.size() != F->getParams().size()) {
+    unsupported("a call of '" + Name + "'", L);
+    return true;
+  }
+  for (size_t K = 0; K < Args.size(); ++K) {
+    const VarDecl *P = F->getParams()[K];
+    if (P->isVarParam() || P->isConstRefParam() || P->isOwned()) {
+      unsupported("a var parameter of a constructor", Args[K]->getBeginLoc());
+      return true;
+    }
+    if (!evaluate(Args[K], P->getType()))
+      return true;
+  }
+  if (F->getBuiltin() != TObjectMethod::None)
+    return true; // (TObject's and Exception's own: they change nothing else)
+  calls(F);
+  if (!mayChange(F, Name, Receiver::None, /*New=*/true, L) || !Lists)
+    return true;
+  if (!llvm::is_contained(R.Relied, F))
+    R.Relied.push_back(F);
+  std::string Trust = "the contract of " + Name + " holds, and it returns";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+  return true;
+}
+
+/// The way ends here, or goes on in the other part of the try around it.
+void Encoder::raise(RaiseStmt *S) {
+  if (S->getAddress()) {
+    unsupported("a 'raise' at an address", S->getBeginLoc());
+    return;
+  }
+  if (Expr *E = S->getObject(); E && !newObject(E)) {
+    if (valuesOf(E->getType()).Sort != Ptr) {
+      unsupported("raising this: " + exprText(E), E->getBeginLoc());
+      return;
+    }
+    std::string V = expr(E);
+    if (failed())
+      return;
+    check(app("not", app("=", V, "0")), "'raise' of a nil object",
+          S->getBeginLoc());
+  }
+  if (failed())
+    return;
+  if (!Tries.empty())
+    Tries.back().push_back(flow());
+  Path = "false";
+}
+
+/// An exception may leave a call of Name, which has done anything it may do and
+/// nothing that it ensures. (Outside a try the routine then ends: nothing more
+/// is asked of it. Another run-time error ends the program, or is a check.)
+void Encoder::mayRaise(const std::string &Name, SourceLocation L) {
+  if (Tries.empty() || Path == "false")
+    return;
+  ++Raises;
+  std::string Raised = declare("raised", "Bool");
+  std::string Before = Path;
+  Path = both(Path, Raised);
+  Tries.back().push_back(flow());
+  Command C{Command::Chosen,
+            "raise " + Name + ": raised=" + Raised + "; free:; when: " + Path, ""};
+  C.Line = SM.getPresumedLoc(L).Line;
+  R.Commands.push_back(C);
+  Path = namedPath(both(Before, app("not", Raised)));
+}
+
+/// The routine ends here, after the finally parts around it.
+void Encoder::leave(SourceLocation L) {
+  for (size_t K = Loops.size(); K-- > 0;)
+    if (Loops[K].Finally) {
+      Loops[K].Exits.push_back({flow(), L});
+      Path = "false";
+      return;
+    }
+  ensures(L);
+  Path = "false";
+}
+
+/// try: the other part starts where an exception left the try part (see
+/// mayRaise), and a finally part also where the try part ends or is left.
+void Encoder::tryStmt(TryStmt *S) {
+  for (const ExceptHandler *H : S->getHandlers())
+    if (H->getVar() && objectOf(H->getVar()->getType())) {
+      unsupported("an exception of a class without a constructor", H->getOnLoc());
+      return;
+    }
+  Tries.push_back({});
+  if (S->isFinally()) {
+    Loops.push_back({});
+    Loops.back().Finally = true;
+  }
+  for (Stmt *Sub : S->getBody())
+    stmt(Sub);
+  LoopFlows Left;
+  if (S->isFinally()) {
+    Left = std::move(Loops.back());
+    Loops.pop_back();
+  }
+  std::vector<Flow> Raised = std::move(Tries.back());
+  Tries.pop_back();
+  if (failed())
+    return;
+  Flow Done = flow();
+  join(Raised);
+
+  if (S->isFinally()) {
+    Flow Thrown = flow();
+    std::vector<Flow> All{Thrown, Done};
+    for (const auto &[F, L] : Left.Exits)
+      All.push_back(F);
+    All.insert(All.end(), Left.Breaks.begin(), Left.Breaks.end());
+    All.insert(All.end(), Left.Continues.begin(), Left.Continues.end());
+    join(All);
+    for (Stmt *Sub : S->getFinallyBody())
+      stmt(Sub);
+    if (failed())
+      return;
+    // Each goes on where it was going.
+    Flow End = flow();
+    auto After = [&](const Flow &F) {
+      return Flow{F.Path == End.Path ? F.Path : both(End.Path, F.Path), End.Now};
+    };
+    if (!Tries.empty())
+      Tries.back().push_back(After(Thrown));
+    for (const auto &[F, L] : Left.Exits) {
+      resume(After(F));
+      if (Path != "false")
+        leave(L);
+    }
+    for (const Flow &F : Left.Breaks)
+      Loops.back().Breaks.push_back(After(F));
+    for (const Flow &F : Left.Continues)
+      Loops.back().Continues.push_back(After(F));
+    resume(After(Done));
+    return;
+  }
+
+  // Which handler it is, is not followed: any, or none of them.
+  Flow Caught = flow();
+  std::vector<Flow> Ends{Done};
+  for (const ExceptHandler *H : S->getHandlers()) {
+    std::string On = declare("on", "Bool");
+    resume({both(Caught.Path, On), Caught.Now});
+    Caught.Path = both(Caught.Path, app("not", On));
+    if (VarDecl *E = H->getVar()) {
+      int I = variable(E, H->getOnLoc());
+      if (I < 0)
+        return;
+      forget(static_cast<unsigned>(I));
+      assume(implies(Path,
+                     app("not", app("=", current(static_cast<unsigned>(I)), "0"))));
+    }
+    stmt(H->getBody());
+    if (failed())
+      return;
+    Ends.push_back(flow());
+  }
+  if (S->getHandlers().empty() || S->hasElse()) {
+    resume(Caught);
+    for (Stmt *Sub : S->getExceptBody())
+      stmt(Sub);
+    if (failed())
+      return;
+    Ends.push_back(flow());
+  } else if (!Tries.empty()) {
+    Tries.back().push_back(Caught);
+  }
+  join(Ends);
 }
 
 /// while and repeat. The invariant is checked on entry and where the loop
