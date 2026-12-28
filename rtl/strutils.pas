@@ -687,6 +687,7 @@ begin
   ok := true;
   for i := 1 to length(s) do
   begin
+    invariant v <= 0; { (minus the number: lowest has no positive) }
     c := s[i];
     if (c >= '0') and (c <= '9') then
       d := ord(c) - ord('0')

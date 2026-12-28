@@ -44,6 +44,7 @@
 ; STRUTILS: proved   EndsText {{.*}}check
 ; STRUTILS: proved   ContainsText {{.*}}ends
 ; STRUTILS: proved   Copy2Symb {{.*}}check
+; STRUTILS: proved   Hex2Dec {{.*}}ends
 ; STRUTILS: proved   textAt {{.*}}ends
 ;
 ; ROUTER: proved   ReadInt {{.*}}ends
