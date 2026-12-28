@@ -1100,6 +1100,13 @@ private:
     if (It != VarIndex.end())
       return static_cast<int>(It->second);
     std::string Name = D->getName().Name.str();
+    if (!Expanding.empty() && D == Expanding.back()->getResultVar()) {
+      unsupported("the result of '" +
+                      Expanding.back()->getName().Spelling.str() +
+                      "' before it is set",
+                  L);
+      return -1;
+    }
     if (D->isOwned()) { // (storing in it, or leaving it, frees what it holds)
       unsupported("an owned variable: '" + D->getName().Spelling.str() + "'",
                   L);
@@ -1630,6 +1637,12 @@ private:
   std::string expand(RoutineDecl *F, const std::string &Name,
                      llvm::ArrayRef<Expr *> Args, SourceLocation L,
                      ArrayTerm *Text, Receiver On);
+  bool looksInto(const RoutineDecl *F) const;
+  bool lookInto(const RoutineDecl *F, const std::string &Name,
+                SourceLocation L, ArrayTerm *Text, std::string &Result);
+  /// The routines whose body cannot be encoded as the result of a call.
+  std::vector<const RoutineDecl *> NotInto;
+  bool Into = false; ///< in lookInto
   void calls(const RoutineDecl *F) {
     if (!llvm::is_contained(R.Callees, F))
       R.Callees.push_back(F);
@@ -3374,6 +3387,99 @@ bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
                      (P->isVarParam() && !Arg.Shared)));
 }
 
+/// The expression that F is: its body is one assignment to the result, with
+/// no locals, and F changes nothing. Null if it is not such a function.
+static Expr *expressionOf(const RoutineDecl *F) {
+  if (!F->isFunction() || F->isAsync() || F->isIterator() || F->isVarArgs() ||
+      F->isExternal() || !F->getBody() || !F->getBody()->getDecls().empty())
+    return nullptr;
+  Expr *Value = nullptr;
+  for (Stmt *S : F->getBody()->getBody()->getBody()) {
+    if (llvm::isa<EmptyStmt>(S))
+      continue;
+    auto *A = llvm::dyn_cast<AssignStmt>(S);
+    auto *N = A ? llvm::dyn_cast<NameRefExpr>(A->getTarget()) : nullptr;
+    if (Value || !N || N->getDecl() != F->getResultVar())
+      return nullptr;
+    Value = A->getValue();
+  }
+  return Value;
+}
+
+/// Is a call of F in a statement encoded as the expression that F is? Only of
+/// a routine that is encoded here too (another unit can change without this
+/// one), and that has no contract: that says what a caller may know.
+bool Encoder::looksInto(const RoutineDecl *F) const {
+  if (F == Cur || !Here.contains(F) || !F->getContracts().empty() ||
+      llvm::is_contained(NotInto, F) || !expressionOf(F))
+    return false;
+  for (const VarDecl *P : F->getParams())
+    if (P->isVarParam() || P->isConstRefParam() || P->isOwned())
+      return false;
+  ArrayInfo A;
+  return !valuesOf(F->getResultType()).Sort.empty() ||
+         (arrayOf(F->getResultType(), A) && A.String);
+}
+
+/// The result of F, which looksInto, with the parameters bound: a constant
+/// that is the expression where that is of the result's type (else F does not
+/// return), or in Text a string. False if it is not encoded: then the call is
+/// one of a routine of which nothing is known.
+bool Encoder::lookInto(const RoutineDecl *F, const std::string &Name,
+                       SourceLocation L, ArrayTerm *Text,
+                       std::string &Result) {
+  auto WasReading = Reading;
+  auto WasNames = Names;
+  auto WasQuantified = Quantified;
+  Expr *Value = expressionOf(F);
+  Values To = valuesOf(F->getResultType());
+  ArrayInfo Whole;
+  ArrayTerm String;
+  std::string V;
+  Quiet = InClause = Into = true;
+  Expanding.push_back(F);
+  if (!To.Sort.empty()) {
+    V = expr(Value);
+    if (!failed())
+      V = convert(V, valuesOf(Value->getType()), To, Value->getBeginLoc());
+  } else if (arrayOf(F->getResultType(), Whole)) {
+    stringValue(Value, Whole.Capacity, String);
+  }
+  Expanding.clear();
+  Quiet = InClause = Into = false;
+  Bound.clear();
+  BoundLength.clear();
+  BoundField.clear();
+  Reading = WasReading;
+  Names = WasNames;
+  Quantified = WasQuantified;
+  if (failed()) {
+    R.Unsupported.clear();
+    NotInto.push_back(F);
+    return false;
+  }
+  std::string Trust = Name + " returns (looked into)";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+  if (To.Sort.empty()) {
+    if (Text) {
+      *Text = String;
+      Text->D = nullptr; // (a value, also when it is that of a variable)
+      Text->Index = -1;
+    }
+    return true;
+  }
+  Result = declare(F->getName().Name.str(), To.Sort);
+  if (To.Sort == "Int")
+    assume(within(Result, To));
+  size_t Mark = R.Commands.size();
+  std::string Is = app("=", Result, V);
+  assume(To.Sort == "Int" ? app("=>", within(V, To), Is) : Is);
+  // (":": exact, so not what is to be said more of)
+  chosen("call " + Name, L, Now, {{Name + ":", Result}}, Mark);
+  return true;
+}
+
 /// A call in a contract: of a function whose body is one expression, which
 /// stands there as if it were written out.
 std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
@@ -3385,32 +3491,21 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
                 L);
     return std::string("0");
   };
-  if (!F->isFunction() ||
+  Expr *Value = expressionOf(F);
+  if (!Value ||
       (On == Receiver::None &&
        (F->getClass() || F->getClassName().isValid())) ||
-      F->isAsync() || F->isIterator() || F->isVarArgs() || F->isExternal() ||
-      !F->getBody() || !F->getBody()->getDecls().empty() ||
+      (Into && (!F->getContracts().empty() || !Here.contains(F))) ||
       Args.size() != F->getParams().size() ||
       llvm::is_contained(Expanding, F) ||
       llvm::any_of(F->getContracts(), [](const RoutineDecl::Contract &C) {
         return !C.Ensures && !C.Modifies; // (a requires: it could fail)
       }))
     return No();
-  Expr *Value = nullptr;
-  for (Stmt *S : F->getBody()->getBody()->getBody()) {
-    if (llvm::isa<EmptyStmt>(S))
-      continue;
-    auto *A = llvm::dyn_cast<AssignStmt>(S);
-    auto *N = A ? llvm::dyn_cast<NameRefExpr>(A->getTarget()) : nullptr;
-    if (Value || !N || N->getDecl() != F->getResultVar())
-      return No();
-    Value = A->getValue();
-  }
   Values To = valuesOf(F->getResultType());
   ArrayInfo Whole;
-  if (!Value ||
-      (To.Sort.empty() &&
-       !(Text && arrayOf(F->getResultType(), Whole) && Whole.String)))
+  if (To.Sort.empty() &&
+      !(Text && arrayOf(F->getResultType(), Whole) && Whole.String))
     return No();
 
   llvm::DenseMap<const VarDecl *, std::string> Terms, Lengths;
@@ -3610,6 +3705,11 @@ std::string Encoder::invoke(RoutineDecl *Written,
   // A const argument is not copied: what the routine changes under another
   // name must not be it.
   // (Field: of Self, which is what a modifies clause names)
+  // (one that changes nothing: what is wrong only if it cannot be looked into)
+  const bool Looks = looksInto(F);
+  std::string Late;
+  SourceLocation LateAt;
+  std::vector<ArrayTerm> Shared;
   auto ByReference = [&](const VarDecl *D, const FieldDecl *Field,
                          SourceLocation At) {
     const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
@@ -3622,10 +3722,17 @@ std::string Encoder::invoke(RoutineDecl *Written,
       }
     if ((Outside && (Changes || !Lists)) ||
         (D->getOwner() == Cur && D->isCaptured() && F->getParent())) {
-      unsupported("passing '" + D->getName().Spelling.str() +
-                      "' by reference to '" + Name +
-                      "', which may also change it",
-                  At);
+      std::string What = "passing '" + D->getName().Spelling.str() +
+                         "' by reference to '" + Name +
+                         "', which may also change it";
+      if (Looks) {
+        if (Late.empty()) {
+          Late = What;
+          LateAt = At;
+        }
+        return true;
+      }
+      unsupported(What, At);
       return false;
     }
     return true;
@@ -3738,7 +3845,10 @@ std::string Encoder::invoke(RoutineDecl *Written,
         Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
                                   : Arg.Length;
       if (PA.Dyn) { // (the parameter is the same array)
-        share(Arg);
+        if (Looks)
+          Shared.push_back(Arg);
+        else
+          share(Arg);
         if (!P->isVarParam() && Arg.Index >= 0)
           ByDyn.push_back({P, nullptr, static_cast<unsigned>(Arg.Index)});
       }
@@ -3805,6 +3915,22 @@ std::string Encoder::invoke(RoutineDecl *Written,
     return Goal;
   };
   calls(F);
+  if (Looks) {
+    Bound = Values_;
+    BoundLength = Lengths;
+    BoundField = Fields;
+    std::string Result;
+    if (lookInto(F, Name, L, Text, Result)) {
+      mayRaise(Name, L);
+      return Result;
+    }
+    if (!Late.empty()) {
+      unsupported(Late, LateAt);
+      return "0";
+    }
+    for (const ArrayTerm &Arg : Shared)
+      share(Arg);
+  }
   std::vector<const RoutineDecl::Contract *> Changes;
   bool Promises = false;
   for (const RoutineDecl::Contract &C : F->getContracts()) {

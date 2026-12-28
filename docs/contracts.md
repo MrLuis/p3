@@ -92,7 +92,7 @@ function Decode(const T: TTable; I: Integer): Integer;
 
 `p3 verify` reads the call as the expression in the function. For that, the
 body must be one assignment to the result, with no locals, no `requires`, no
-`var` parameters and no call of itself (it can be a method of `Self` that is not
+`var` parameters, no call of itself and no use of the result before it is set (it can be a method of `Self` that is not
 virtual); any other function in a clause makes the routine `unknown`. At run time it is an ordinary call: with contracts on,
 `Valid` above **is** run, and costs a pass over the table each time.
 

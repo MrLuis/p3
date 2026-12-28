@@ -335,8 +335,9 @@ begin
   X := 1;
 end;
 function Sum(const B: TBuf): Integer;
-begin
+begin { (two statements: a call of it is not looked into) }
   Sum := 0;
+  Sum := B[1];
 end;
 function Add(B: TBuf; N: Integer): Integer;
   modifies nothing;
