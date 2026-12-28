@@ -1,0 +1,14 @@
+{
+  "name": "p3",
+  "description": "Skills for p3, a Pascal compiler built on LLVM",
+  "owner": { "name": "MrLuis" },
+  "plugins": [
+    {
+      "name": "p3",
+      "description": "Write, build and test programs in p3 (Pascal)",
+      "source": "./skills/p3",
+      "homepage": "https://p3-compiler.org",
+      "license": "Apache-2.0 WITH LLVM-exception"
+    }
+  ]
+}
