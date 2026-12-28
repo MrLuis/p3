@@ -177,6 +177,34 @@ type
     decl: PDecl;
     part: longint;
   end;
+  { what may be an invariant: op of left (or the variable leftVar) and right (or
+    the variable rightVar, or term) + offset. exact: text can stand in the
+    source (else it says it in words). }
+  PCandidate = ^TCandidate;
+  TCandidate = record
+    text, op, term: string;
+    exact: boolean;
+    left, right: PNode;
+    leftVar, rightVar: longint;
+    offset: int64;
+  end;
+  PGuess = ^TGuess;
+  TGuess = record
+    text: string;
+    line: longint;           { of the loop }
+    exact: boolean;
+  end;
+  { a number that a loop changes: its variable, and its value before it }
+  PChanged = ^TChanged;
+  TChanged = record
+    index: longint;
+    start: string;
+  end;
+  { those of one loop, and the number of the first in guesses }
+  TGuesses = record
+    list: TPtrList;          { of PCandidate }
+    first: longint;
+  end;
   PBinding = ^TBinding;
   TBinding = record
     decl, field: PDecl;
@@ -212,6 +240,7 @@ var
   state: TPtrList;          { of PStr: where not the initial constant }
   counters: TPtrList;       { of PCounter: the names declared }
   script: TBuf;             { the commands }
+  guesses: TPtrList;        { of PGuess }
   unknownWhy: string;       { why the routine is unknown ('': encoded) }
   unknownLine: longint;     { the line of that }
   { collect all that is unsupported, instead of stopping at the first: what is
@@ -7199,6 +7228,494 @@ begin
       forget(i);
 end;
 
+{ e as it could be written, where it is made only of numbers, variables, fields
+  of Self and of records, Length, High, + and -; else empty. }
+function plainText(e: PNode): string;
+var
+  d: PDecl;
+  l, r: string;
+begin
+  plainText := '';
+  if ((e^.convOp <> nil) and not e^.convSuspended) or (e^.lowCode <> nil) then
+    exit;
+  case e^.kind of
+    nkParen: plainText := plainText(e^.inner);
+    nkIntegerLit: plainText := uintToStr(e^.intValue);
+    nkNameRef:
+      begin
+        d := e^.refDecl;
+        if d <> nil then
+          if ((d^.kind in [dkVar, dkConst]) and (e^.refWith = nil)) or
+             (namedField(e, false) <> nil) then
+            plainText := nameStr(e^.ref.spelling);
+      end;
+    nkField:
+      if (e^.base^.kind = nkNameRef) and (e^.fieldDecl <> nil) then
+        if (e^.base^.refDecl <> nil) and (e^.base^.refWith = nil) and
+           (e^.fieldDecl^.kind = dkField) then
+          if e^.base^.refDecl^.kind = dkVar then
+            plainText := nameStr(e^.base^.ref.spelling) + '.' +
+                         nameStr(e^.fieldName.spelling);
+    nkCall:
+      begin
+        d := e^.callDecl;
+        if (d = nil) or (e^.args.count <> 1) then
+          exit;
+        if d^.kind <> dkBuiltin then
+          exit;
+        if not (d^.builtin in [bkLength, bkHigh]) or
+           (PNode(listGet(e^.args, 0))^.kind = nkIntegerLit) then
+          exit;
+        l := plainText(PNode(listGet(e^.args, 0)));
+        if l = '' then
+          exit;
+        if d^.builtin = bkLength then
+          plainText := 'Length(' + l + ')'
+        else
+          plainText := 'High(' + l + ')';
+      end;
+    nkBinary:
+      begin
+        if (e^.opDecl <> nil) or not (e^.bop in [boAdd, boSub]) then
+          exit;
+        if valuesOf(e^.typ).sort <> sortInt then
+          exit;
+        l := plainText(e^.lhs);
+        r := plainText(e^.rhs);
+        if (l = '') or (r = '') then
+          exit;
+        if pos(' ', r) > 0 then
+          r := '(' + r + ')';
+        if e^.bop = boAdd then
+          plainText := l + ' + ' + r
+        else
+          plainText := l + ' - ' + r;
+      end;
+  end;
+end;
+
+function isIntegerType(t: PType): boolean;
+begin
+  isIntegerType := false;
+  if t <> nil then
+    isIntegerType := getBase(t)^.kind = tyInteger;
+end;
+
+{ Is variable i a number that the search looks at? }
+function counts(i: longint): boolean;
+var
+  v: PVerVar;
+begin
+  counts := false;
+  v := varAt(i);
+  if v^.isArray or v^.isLive or v^.isFreed or v^.isOwner or v^.isSole or
+     (v^.values.sort <> sortInt) or v^.values.isCharacter then
+    exit;
+  if v^.isLength then
+    counts := true
+  else if v^.field <> nil then
+    counts := isIntegerType(v^.field^.fieldType)
+  else
+    counts := isIntegerType(v^.decl^.varType);
+end;
+
+{ Does loop write variable i? }
+function changes(loop: PNode; i: longint): boolean;
+begin
+  changes := writes_(known_, loop, varAt(i)^.decl, varAt(i)^.part);
+end;
+
+{ What is written after a term to add offset. }
+function offsetText(offset: int64): string;
+begin
+  if offset = 0 then
+    offsetText := ''
+  else if offset < 0 then
+    offsetText := ' - ' + intToStr(-offset)
+  else
+    offsetText := ' + ' + intToStr(offset);
+end;
+
+{ The Pascal that has the value of term all through loop, or empty. }
+function termText(const term: string; loop: PNode): string;
+var
+  n: int64;
+  i: longint;
+  op: char;
+  a, b, text: string;
+begin
+  termText := '';
+  if constantTerm(term, n) then
+    exit(intToStr(n));
+  for i := 0 to vars.count - 1 do
+    if counts(i) then
+      if (current(i) = term) and not changes(loop, i) then
+        exit(shown(varAt(i)));
+  if not operands(term, op, a, b) then
+    exit;
+  if ((op <> '+') and (op <> '-')) or (b = '') then
+    exit;
+  if not constantTerm(b, n) then
+    exit;
+  if n < 0 then
+    exit;
+  text := termText(a, loop);
+  if text <> '' then
+    termText := text + ' ' + op + ' ' + intToStr(n);
+end;
+
+{ c as it is now; empty if it cannot be said (or would add to the script). }
+function claimOf(c: PCandidate): string;
+var
+  before: int64;
+  met: longint;
+  l, r: string;
+  no: boolean;
+begin
+  claimOf := '';
+  before := script.len;
+  met := vars.count;
+  quiet := true;
+  inClause := true;
+  if c^.left <> nil then
+    l := expr(c^.left)
+  else
+    l := current(c^.leftVar);
+  if failed then
+    r := ''
+  else if c^.right <> nil then
+    r := expr(c^.right)
+  else if c^.rightVar >= 0 then
+    r := current(c^.rightVar)
+  else
+    r := c^.term;
+  quiet := false;
+  inClause := false;
+  no := failed;
+  unknownWhy := '';
+  if vars.count <> met then
+    exit;
+  if script.len <> before then
+  begin
+    script.len := before;
+    exit;
+  end;
+  if no then
+    exit;
+  if c^.offset < 0 then
+    r := app('-', r, intToStr(-c^.offset))
+  else if c^.offset > 0 then
+    r := app('+', r, intToStr(c^.offset));
+  claimOf := app(c^.op, l, r);
+end;
+
+function newCandidate(const op: string; offset: int64): PCandidate;
+var
+  c: PCandidate;
+begin
+  new(c);
+  c^.text := '';
+  c^.op := op;
+  c^.exact := true;
+  c^.left := nil;
+  c^.right := nil;
+  c^.leftVar := -1;
+  c^.rightVar := -1;
+  c^.term := '';
+  c^.offset := offset;
+  newCandidate := c;
+end;
+
+{ The comparisons of numbers in e, a condition: those that are true when it is
+  (negate: when it is not). weaken: as they are one step later. }
+procedure compare(e: PNode; negate, weaken: boolean; var found: TPtrList);
+var
+  l, r: string;
+  number: int64;
+  fits, less, strict: boolean;
+  joins: TBinaryOp;
+
+  procedure add(const op: string; offset: int64);
+  var
+    c: PCandidate;
+  begin
+    c := newCandidate(op, offset);
+    c^.left := e^.lhs;
+    c^.right := e^.rhs;
+    if fits then
+      c^.text := l + ' ' + op + ' ' + intToStr(number + offset)
+    else
+      c^.text := l + ' ' + op + ' ' + r + offsetText(offset);
+    listAdd(found, c);
+  end;
+
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if e^.kind <> nkBinary then
+    exit;
+  if e^.opDecl <> nil then
+    exit;
+  joins := boAnd;
+  if negate then
+    joins := boOr;
+  if e^.bop = joins then
+  begin
+    compare(e^.lhs, negate, weaken, found);
+    compare(e^.rhs, negate, weaken, found);
+    exit;
+  end;
+  if not isIntegerType(e^.lhs^.typ) or not isIntegerType(e^.rhs^.typ) then
+    exit;
+  if (valuesOf(e^.lhs^.typ).sort <> sortInt) or
+     (valuesOf(e^.rhs^.typ).sort <> sortInt) then
+    exit;
+  l := plainText(e^.lhs);
+  r := plainText(e^.rhs);
+  if (l = '') or (r = '') then
+    exit;
+  fits := constantTerm(r, number);
+  if e^.bop in [boEq, boNe] then
+  begin
+    if (e^.bop = boEq) <> negate then
+    begin
+      if not weaken then
+        add('=', 0);
+      exit;
+    end;
+    add('<=', 0);
+    add('>=', 0);
+    exit;
+  end;
+  if not (e^.bop in [boLt, boLe, boGt, boGe]) then
+    exit;
+  less := e^.bop in [boLt, boLe];
+  strict := e^.bop in [boLt, boGt];
+  if negate then
+  begin
+    less := not less;
+    strict := not strict;
+  end;
+  if strict and not weaken then
+  begin
+    if less then
+      add('<', 0)
+    else
+      add('>', 0);
+  end
+  else if less then
+    add('<=', ord(not strict and weaken))
+  else
+    add('>=', -ord(not strict and weaken));
+end;
+
+{ What constant was made equal to, or itself. }
+function firstOf(const constant: string): string;
+var
+  is_: string;
+  i, last: int64;
+  k: longint;
+begin
+  firstOf := constant;
+  is_ := #10 + '(assert (= ' + constant + ' ';
+  i := script.len - length(is_);
+  while i >= 0 do
+  begin
+    k := 0;
+    while k < length(is_) do
+    begin
+      if script.data^[i + k] <> is_[k + 1] then
+        break;
+      k := k + 1;
+    end;
+    if k = length(is_) then
+    begin
+      i := i + k;
+      last := i;
+      while script.data^[last] <> #10 do
+        last := last + 1;
+      SetLength(is_, last - i - 2); { (not the two parentheses) }
+      for k := 1 to length(is_) do
+        is_[k] := script.data^[i + k - 1];
+      exit(is_);
+    end;
+    i := i - 1;
+  end;
+end;
+
+{ What may be an invariant of loop, which starts now: a number that it changes
+  only grows, or only gets smaller; its condition, as it is a step later
+  (until_: not cond); what the routine requires and ensures; two numbers change
+  alike. counter: the variable of a for, which starts at from. }
+procedure guess(loop, cond: PNode; until_: boolean; counter: longint;
+                const from: string; down: boolean; var g: TGuesses);
+var
+  all, changed, saved, seen: TPtrList;
+  i, k, n, line, col, fid: longint;
+  text, here_, there: string;
+  exact, known: boolean;
+  c: PCandidate;
+  ch, other: PChanged;
+  said: PGuess;
+
+  procedure pair(i: longint; const op: string; j: longint; const term: string;
+                 offset: int64; const text: string; exact: boolean);
+  var
+    c: PCandidate;
+  begin
+    c := newCandidate(op, offset);
+    c^.leftVar := i;
+    c^.rightVar := j;
+    c^.term := term;
+    c^.text := shown(varAt(i)) + ' ' + op + ' ' + text;
+    c^.exact := exact;
+    listAdd(all, c);
+  end;
+
+  { (each pair twice: which of them is ahead is not known) }
+  procedure alike(i: longint; const a: string; j: longint; const b: string);
+  var
+    x, y: int64;
+    text: string;
+  begin
+    if not constantTerm(a, x) then
+      exit;
+    if not constantTerm(b, y) then
+      exit;
+    text := shown(varAt(j)) + offsetText(x - y);
+    pair(i, '<=', j, '', x - y, text, true);
+    pair(i, '>=', j, '', x - y, text, true);
+  end;
+
+begin
+  listInit(g.list);
+  g.first := guesses.count;
+  if not haveKnown or quiet or failed or (path = 'false') or
+     (quantified.count > 0) then
+    exit;
+  listInit(all);
+  listInit(changed);
+  for i := 0 to vars.count - 1 do
+    if i <> counter then
+      if counts(i) then
+        if changes(loop, i) then
+        begin
+          new(ch);
+          ch^.index := i;
+          ch^.start := firstOf(current(i));
+          listAdd(changed, ch);
+        end;
+  for k := 0 to changed.count - 1 do
+  begin
+    ch := PChanged(listGet(changed, k));
+    i := ch^.index;
+    text := termText(ch^.start, loop);
+    exact := text <> '';
+    if not exact and (current(i) = varAt(i)^.initial) and
+       not varAt(i)^.isLength and
+       (isParamDecl(varAt(i)^.decl) or (varAt(i)^.decl^.owner <> cur)) then
+    begin
+      text := 'old(' + shown(varAt(i)) + ')';
+      exact := true;
+    end;
+    if (text <> '0') and (varAt(i)^.values.minValue <> 0) and
+       not varAt(i)^.isLength then
+      pair(i, '>=', -1, '0', 0, '0', true);
+    if not exact then
+      text := 'its value before the loop';
+    if (text <> '0') or (varAt(i)^.values.minValue <> 0) then
+      pair(i, '>=', -1, current(i), 0, text, exact);
+    pair(i, '<=', -1, current(i), 0, text, exact);
+  end;
+  if cond <> nil then
+    compare(cond, until_, not until_, all);
+  for i := 0 to cur^.contracts.count - 1 do
+    if not PContract(listGet(cur^.contracts, i))^.isModifies then
+      compare(PContract(listGet(cur^.contracts, i))^.cond, false, false, all);
+  if changed.count <= 5 then
+    for k := 0 to changed.count - 1 do
+    begin
+      ch := PChanged(listGet(changed, k));
+      if (counter >= 0) and not down then
+        alike(ch^.index, ch^.start, counter, firstOf(from));
+      for n := k + 1 to changed.count - 1 do
+      begin
+        other := PChanged(listGet(changed, n));
+        alike(ch^.index, ch^.start, other^.index, other^.start);
+      end;
+    end;
+  { those that can be said, and are about something that the loop changes }
+  copyState(state, saved);
+  listInit(seen);
+  smPresumed(loop^.b, fid, line, col);
+  for k := 0 to all.count - 1 do
+  begin
+    c := PCandidate(listGet(all, k));
+    here_ := claimOf(c);
+    for i := 0 to vars.count - 1 do
+      if i = counter then
+        setCurrent(i, '?')
+      else if changes(loop, i) then
+        setCurrent(i, '?');
+    there := '';
+    if here_ <> '' then
+      there := claimOf(c);
+    copyState(saved, state);
+    if (here_ = '') or (there = '') or (here_ = there) then
+      continue;
+    known := false;
+    for i := 0 to seen.count - 1 do
+      if PStr(listGet(seen, i))^.text = there then
+        known := true;
+    if known then
+      continue;
+    listAdd(seen, newStr(there));
+    new(said);
+    said^.text := c^.text;
+    said^.line := line;
+    said^.exact := c^.exact;
+    listAdd(guesses, said);
+    listAdd(g.list, c);
+  end;
+end;
+
+{ Says the guesses as they are now, as comments. where: 'asked' where each has
+  to be proved, 'given' where an iteration can rely on it (see findInvariants
+  in the runner). given: when they have to hold. }
+procedure guessed(const g: TGuesses; const where, given: string);
+var
+  k: longint;
+  claim: string;
+begin
+  if failed or (path = 'false') then
+    exit;
+  for k := 0 to g.list.count - 1 do
+  begin
+    claim := claimOf(PCandidate(listGet(g.list, k)));
+    { (never so: what could be said at the start can be here. It is not kept
+      then, and nothing is known from it.) }
+    if claim = '' then
+      if where = 'asked' then
+        claim := 'false'
+      else
+        claim := 'true';
+    bufAdd(script, '; guess ' + intToStr(g.first + k) + ' ' + where + ': ' +
+                   implies(path, implies(given, claim)) + #10);
+  end;
+end;
+
+{ The same in a for loop, with its counter i at counter. }
+procedure guessedAt(const g: TGuesses; i: longint;
+                    const counter, where, given: string);
+var
+  saved: string;
+begin
+  saved := current(i);
+  setCurrent(i, counter);
+  guessed(g, where, given);
+  setCurrent(i, saved);
+end;
+
 { while and repeat. The invariant is checked on entry and where the loop goes
   round again; between, everything the loop writes is anything the invariant
   allows. }
@@ -7212,6 +7729,7 @@ var
   out_: PFlow;
   loop: PLoop;
   start: int64;
+  maybe_: TGuesses;
 begin
   isWhile := s^.kind = nkWhile;
   if isWhile then
@@ -7239,6 +7757,8 @@ begin
   end;
 
   checkInvariants(cs, 'the invariant may not hold on entry');
+  guess(s, cond, not isWhile, -1, '', false, maybe_);
+  guessed(maybe_, 'asked', 'true');
   enter(s);
   copyState(state, before);
   forgetWritten(s, -1);
@@ -7254,6 +7774,7 @@ begin
   end;
   listInit(none);
   chosen('loop', s^.b, before, none, start, -1);
+  guessed(maybe_, 'given', 'true');
 
   out_ := flow;
   out_^.at := 'false';
@@ -7315,6 +7836,7 @@ begin
 
   { round again }
   checkInvariants(cs, 'the invariant may not be kept by the loop');
+  guessed(maybe_, 'asked', 'true');
   for i := 0 to measures.count - 1 do
   begin
     c := PNode(listGet(measureClauses, i));
@@ -7369,6 +7891,7 @@ var
   loop: PLoop;
   c: PNode;
   always: boolean;
+  maybe_: TGuesses;
 begin
   hasLoops := true;
   from := expr(s^.forInit);
@@ -7415,6 +7938,8 @@ begin
   clauses(body, cs);
 
   forInvariants(cs, d, a, 'true', 'the invariant may not hold on entry');
+  guess(s, nil, false, i, a, s^.isDownto, maybe_);
+  guessedAt(maybe_, i, a, 'asked', 'true');
   enter(s);
   copyState(state, before);
   forgetWritten(s, i);
@@ -7426,6 +7951,7 @@ begin
   forInvariants(cs, d, k, 'true', '');
   listInit(none);
   chosen('loop', s^.b, before, none, start, i);
+  guessedAt(maybe_, i, k, 'given', 'true');
   for n := 0 to cs.count - 1 do { (run as an iteration starts) }
   begin
     c := PNode(listGet(cs, n));
@@ -7456,6 +7982,7 @@ begin
     next := app('+', k, '1');
   forInvariants(cs, d, next, app1('not', app('=', k, b)),
                 'the invariant may not be kept by the loop');
+  guessedAt(maybe_, i, next, 'asked', app1('not', app('=', k, b)));
   done := flow;
   done^.at := both(path, app('=', k, b));
   listAdd(loop^.breaks, done);
@@ -8516,10 +9043,11 @@ end;
 procedure addRoutine(var outText: TBuf; written, f: PDecl;
                      var encoded: TPtrList);
 var
-  name: string;
+  name, kind: string;
   i: longint;
   start: int64;
   r: PEncoded;
+  g: PGuess;
 
   procedure encode;
   begin
@@ -8528,6 +9056,7 @@ var
     listInit(state);
     listInit(counters);
     bufInit(script);
+    listInit(guesses);
     unknownWhy := '';
     obligations := 0;
     usesSelf := false;
@@ -8700,6 +9229,16 @@ begin
                       hereAs(PDecl(listGet(relied, i)))^.name + #10);
   if strictOn and (notElidable <> '') then
     bufAdd(outText, '; keeps its checks: ' + notElidable + #10);
+  for i := 0 to guesses.count - 1 do
+  begin
+    g := PGuess(listGet(guesses, i));
+    if g^.exact then
+      kind := ' is '
+    else
+      kind := ' says ';
+    bufAdd(outText, '; guess ' + intToStr(i) + kind + intToStr(g^.line) + ': ' +
+                    g^.text + #10);
+  end;
   bufAdd(outText, '(reset)' + #10 +
     '(set-option :produce-models true)' + #10 +
     '(set-logic ALL)' + #10 +

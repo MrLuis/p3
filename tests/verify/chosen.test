@@ -86,12 +86,12 @@ begin
   I := 0;
   if N > 5 then
     I := 1;
-  { (S stays 0) }
+  { (S is never 3, and S <= 2 is not what is looked for: see found.test) }
   while I < 4 do
   begin
     invariant (S >= 0) and (S <= 3);
     invariant (I >= 0) and (I <= 4);
-    I := I + 1; S := S * 1;
+    I := I + 1; if S < 3 then S := (S + 1) mod 3;
   end;
   Assert(S <> 3);
 end;

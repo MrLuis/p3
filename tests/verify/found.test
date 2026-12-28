@@ -1,0 +1,315 @@
+; p3 verify: a routine that is not proved is asked again with simple invariants that all
+; its loops keep. The report says which it needed; written there, they give the same
+; proof. What is not true is not found, and the checks that need such a proof stay. The
+; answer is kept in the cache.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: env P3_CACHE_DIR=%t/cache %p3-project verify --timeout=60 --mode=objfpc %t/good.pas > %t/first.txt
+; RUN: FileCheck %s --check-prefix=GOOD < %t/first.txt
+; RUN: env P3_CACHE_DIR=%t/cache %p3-project verify --timeout=60 --mode=objfpc %t/good.pas > %t/second.txt
+; RUN: diff %t/first.txt %t/second.txt
+; RUN: %p3-project verify --timeout=60 --mode=objfpc --json %t/good.pas | FileCheck %s --check-prefix=JSON
+; RUN: %p3-project --mode=objfpc --fassertions --fcontracts %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/written.pas | FileCheck %s --check-prefix=WRITTEN
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: %p3-project verify --timeout=60 --mode=objfpc --write-elision=%t/e.txt %t/good.pas | FileCheck %s --check-prefix=KEEPS
+; RUN: FileCheck %s --check-prefix=ELISION < %t/e.txt
+; RUN: %p3-project --mode=objfpc --emit-smt %t/good.pas -o - | FileCheck %s --check-prefix=SMT
+
+; GOOD: proved   Find (
+; GOOD-NEXT: found: invariant I >= 0 (line 12)
+; GOOD-NEXT: proved   Filter (
+; GOOD-NEXT: found: invariant N >= 0 (line 26)
+; GOOD-NEXT: found: invariant N <= I (line 26)
+; GOOD-NEXT: proved   Dot (
+; GOOD-NEXT: found: invariant I <= Length(S) (line 39)
+; GOOD-NEXT: proved   Repeats (
+; GOOD-NEXT: found: invariant I < N (line 53)
+; GOOD: proved   TScan.Skip (
+; GOOD-NEXT: found: invariant Self.FPos >= old(Self.FPos) (line 73)
+; (there is no Pascal for where it started)
+; GOOD: proved   Half (
+; GOOD-NEXT: found: invariant I >= 0 (line 85)
+; GOOD-NEXT: found: I <= its value before the loop (line 85)
+; (nothing was needed)
+; GOOD: proved   Plain (
+; GOOD-NOT: found:
+; GOOD: 0 failed, 1 unknown
+; JSON: "file":"{{[^"]*}}good.pas","found":[{"exact":true,"line":12,"text":"I >= 0"}],"line":8,"name":"Find"
+; RUNNING: RUN-OK
+; WRITTEN: proved   Filter (
+; WRITTEN-NOT: found:
+; WRITTEN: proved   TScan.Skip (
+; WRITTEN-NOT: found:
+; WRITTEN: p3 verify: 2 proved, 0 failed, 0 unknown
+
+; WRONG: failed   Grows: assertion
+; WRONG-NEXT: when
+; WRONG-NEXT: this may never occur
+; WRONG-NEXT: found: invariant X <= I - 1 (line 10)
+; WRONG: failed   Late: index out of range
+; WRONG: failed   Jumps: assertion
+; WRONG: failed   Nested: assertion
+; WRONG: failed   Changed: assertion
+; (one is proved with it, the other is not true)
+; WRONG: failed   Part: assertion
+; WRONG: found: invariant X >= 0
+; WRONG: proved   Quiet (
+
+; The compiler does not know of what was found: it keeps the checks.
+; KEEPS: proved   Find ({{.*}}; keeps its checks: its proof needs an invariant that is not written
+; KEEPS: proved   Plain ({{.*}}; its checks can be removed
+; ELISION-NOT: Find
+; ELISION: Plain
+
+; SMT: ; guess 0 is 12: I >= 0
+; SMT: ; guess 0 asked: (>= i.1 i.1)
+; SMT: ; guess 0 given: (>= i.2 i.1)
+; SMT: ; guess 0 asked: (=> {{.*}} (>= i.3 i.1))
+
+;--- good.pas
+program good;
+type
+  TScan = class
+    FText: string;
+    FPos: Integer;
+    procedure Skip;
+  end;
+function Find(const A: array of Integer; X: Integer): Integer;
+var I: Integer;
+begin
+  I := 0;
+  while I <= High(A) do
+  begin
+    if A[I] = X then
+      Exit(I);
+    I := I + 1;
+  end;
+  Result := -1;
+end;
+
+procedure Filter(const A: array of Integer; var B: array of Integer);
+  requires Length(B) >= Length(A);
+var I, N: Integer;
+begin
+  N := 0;
+  for I := 0 to High(A) do
+    if A[I] > 0 then
+    begin
+      B[N] := A[I];
+      N := N + 1;
+    end;
+end;
+
+function Dot(const S: string): Integer;
+var I: Integer;
+begin
+  I := Length(S);
+  { (the condition says that I > 0) }
+  while (I > 0) and
+        (S[I] <> '.') do
+    I := I - 1;
+  Result := I;
+end;
+
+function Repeats(N: Integer): Integer;
+  requires (N >= 1) and (N < 1000);
+  ensures Result = N;
+var I: Integer;
+begin
+  I := 0;
+  { (what until does not say yet) }
+
+  repeat
+    I := I + 1;
+  until I >= N;
+  Result := I;
+end;
+
+{ }
+
+
+
+
+{ (what it requires tells where to look, and the loop keeps it) }
+
+
+
+
+procedure TScan.Skip;
+  requires FPos >= 1;
+begin
+
+  while (FPos <= Length(FText)) and (FText[FPos] = ' ') do
+    FPos := FPos + 1;
+  Assert(FPos >= 1);
+end;
+
+function Half(N: Integer): Integer;
+  requires (N >= 0) and (N < 1000);
+  ensures Result <= N div 2;
+var I: Integer;
+begin
+  I := N div 2;
+
+  while I mod 7 <> 0 do
+    I := I - 1;
+  Result := I;
+end;
+
+function Plain(N: Integer): Integer;
+  requires (N >= 0) and (N < 1000);
+var I: Integer;
+begin
+  Result := 0;
+  for I := 1 to N do
+    Result := I;
+end;
+
+var
+  T: TScan;
+  B: array[0..3] of Integer;
+begin
+  Assert(Find([4, 5, 6], 6) = 2);
+  Assert(Find([4, 5, 6], 7) = -1);
+  Filter([1, -2, 3, 0], B);
+  Assert((B[0] = 1) and (B[1] = 3));
+  Assert((Dot('a.bc') = 2) and (Dot('abc') = 0) and (Dot('') = 0));
+  Assert((Repeats(1) = 1) and (Repeats(9) = 9));
+  T := TScan.Create; T.FText := '  a'; T.FPos := 1; T.Skip;
+  Assert(T.FPos = 3);
+  Assert((Half(29) = 14) and (Half(9) = 0) and (Plain(4) = 4));
+  WriteLn('RUN-OK');
+end.
+;--- written.pas
+program written;
+procedure Filter(const A: array of Integer; var B: array of Integer);
+  requires Length(B) >= Length(A);
+var I, N: Integer;
+begin
+  N := 0;
+  for I := 0 to High(A) do
+  begin
+    invariant N >= 0;
+    invariant N <= I;
+    if A[I] > 0 then
+    begin
+      B[N] := A[I];
+      N := N + 1;
+    end;
+  end;
+end;
+
+type
+  TScan = class
+    FText: string;
+    FPos: Integer;
+    procedure Skip;
+  end;
+
+procedure TScan.Skip;
+  requires FPos >= 1;
+begin
+  while (FPos <= Length(FText)) and (FText[FPos] = ' ') do
+  begin
+    invariant Self.FPos >= old(Self.FPos);
+    FPos := FPos + 1;
+  end;
+  Assert(FPos >= 1);
+end;
+
+begin
+end.
+;--- wrong.pas
+program wrong;
+var G: Integer;
+
+{ (X grows) }
+procedure Grows(N: Integer);
+  requires (N >= 0) and (N < 100);
+var I, X: Integer;
+begin
+  X := 0;
+  for I := 1 to N do
+    X := X + 1;
+  Assert(X <= 0);
+end;
+
+{ (one step too far) }
+procedure Late(const A: array of Integer);
+var I, S: Integer;
+begin
+  I := 0;
+  S := 0;
+  while I <= Length(A) do
+  begin
+    if A[I] > 0 then
+      S := 1;
+    I := I + 1;
+  end;
+end;
+
+{ (kept by the last round only: Continue goes round as well) }
+procedure Jumps(N: Integer);
+  requires (N >= 0) and (N < 100);
+var I, X: Integer;
+begin
+  X := 0;
+  for I := 1 to N do
+  begin
+    if I = 7 then
+    begin
+      X := -1;
+      Continue;
+    end;
+    X := 0;
+  end;
+  Assert(X >= 0);
+end;
+
+{ (the inner loop breaks what the outer one keeps) }
+procedure Nested(N: Integer);
+  requires (N >= 0) and (N < 10);
+var I, J, X: Integer;
+begin
+  X := 5;
+  for I := 1 to N do
+    for J := 1 to 3 do
+      if X > 0 then
+        X := X - 1;
+  Assert(X >= 5);
+end;
+
+procedure Touch;
+begin
+  G := -5;
+end;
+
+{ (a call in the loop writes it) }
+procedure Changed(N: Integer);
+var I: Integer;
+begin
+  G := 0;
+  for I := 1 to N do
+    Touch;
+  Assert(G >= 0);
+end;
+
+procedure Part(N: Integer);
+  requires (N >= 0) and (N < 100);
+var I, X: Integer;
+begin
+  X := 0;
+  for I := 1 to N do
+    X := X + 2;
+  Assert(X >= 0);
+  Assert(X <= 100);
+end;
+
+procedure Quiet;
+begin
+end;
+
+begin
+end.

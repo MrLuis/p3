@@ -50,10 +50,13 @@ struct Command {
   /// its constant, those of which nothing is known, and where that was run:
   /// "loop: S=s.2 I:=i.2 A[]=a.1; free: S A; when: cond.0" (I: the counter of
   /// a for, A: an array).
-  enum Kind { Declare, Assume, Check, Define, Exact, Reach, Chosen } K;
+  /// Guess: a comment. Text would hold there if Routine::Guesses[Index] were an
+  /// invariant of its loop: Sort is "asked" where that has to be proved, and
+  /// "given" where an iteration can rely on it (see the runner's findInvariants).
+  enum Kind { Declare, Assume, Check, Define, Exact, Reach, Chosen, Guess } K;
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
-  unsigned Index = 0; ///< Check: of Routine::Obligations
+  unsigned Index = 0; ///< Check: of Routine::Obligations; Guess: of Guesses
   unsigned Line = 0, Column = 0;       ///< Reach, Chosen
   std::string Term = {};               ///< Define
   std::vector<std::string> Facts = {}; ///< Define
@@ -68,6 +71,14 @@ struct Obligation {
   std::vector<std::pair<std::string, std::string>> Inputs;
 };
 
+/// What may be an invariant of the loop at Line, as Pascal. Exact: it can stand in
+/// the source as it is (else it is said in words).
+struct Guess {
+  std::string Text;
+  unsigned Line = 0;
+  bool Exact = true;
+};
+
 struct Routine {
   std::string Name;        ///< as written, Class.Method for methods
   std::string Unsupported; ///< why it is unknown; empty if encoded
@@ -76,6 +87,7 @@ struct Routine {
   unsigned Line = 0, Column = 0;
   std::vector<Command> Commands;
   std::vector<Obligation> Obligations;
+  std::vector<Guess> Guesses;
   std::vector<std::string> Assumptions; ///< what the proofs rest on
   /// The routines whose ensures or modifies its proofs rest on, and those of
   /// them that are verified here too, as "Name (line N)".

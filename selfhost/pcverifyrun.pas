@@ -50,6 +50,29 @@ type
     inBits: TPtrList;  { not nil: the answer is that of a script in bit vectors }
     missing: longint;
     hasBits: boolean;  { it is worth asking in bit vectors }
+    guesses: TPtrList; { of PGuess }
+    found: TPtrList;   { of them, those (not nil) that lines has as invariants }
+  end;
+  { A guess comment of pcverify: what may be an invariant of the loop at line. }
+  PGuess = ^TGuess;
+  TGuess = record
+    text, line: string;
+    exact: boolean;    { it can stand in the source as it is }
+  end;
+  PNumber = ^TNumber;
+  TNumber = record
+    value: longint;
+  end;
+  PPtrList = ^TPtrList;
+  { The search for the invariants of the loops of one routine. }
+  PSearch = ^TSearch;
+  TSearch = record
+    r, tried: PRoutine;  { tried: with what is left of the guesses }
+    key: string;         { of what was found, in the cache }
+    set_: TPtrList;      { the guesses that are left: not nil }
+    must: TPtrList;      { the checks that they have to prove: not nil }
+    order: TPtrList;     { of PNumber: which to try without, the next one last }
+    isCached, settled: boolean;
   end;
   { A reach comment of pcverify: what is asked there, and the answer. }
   PReached = ^TReached;
@@ -167,6 +190,15 @@ begin
   newStr := p;
 end;
 
+function newNumber(value: longint): PNumber;
+var
+  n: PNumber;
+begin
+  new(n);
+  n^.value := value;
+  newNumber := n;
+end;
+
 function strAt(const l: TPtrList; i: longint): string;
 begin
   strAt := PStr(listGet(l, i))^.text;
@@ -201,6 +233,26 @@ begin
       line := line + text[i];
   if line <> '' then
     listAdd(lines, newStr(line));
+end;
+
+{ l is "; guess N is LINE: TEXT" or "; guess N says LINE: TEXT": adds it. }
+procedure parseGuess(const l: string; var guesses: TPtrList);
+var
+  g: PGuess;
+  rest: string;
+  p: longint;
+begin
+  rest := after(l, '; guess ');
+  rest := copy(rest, pos(' ', rest) + 1, length(rest));
+  if not startsWith(rest, 'is ') and not startsWith(rest, 'says ') then
+    exit;
+  new(g);
+  g^.exact := startsWith(rest, 'is ');
+  rest := copy(rest, pos(' ', rest) + 1, length(rest));
+  p := pos(': ', rest);
+  g^.line := copy(rest, 1, p - 1);
+  g^.text := copy(rest, p + 2, length(rest));
+  listAdd(guesses, g);
 end;
 
 { The routines of what --emit-smt wrote. }
@@ -238,6 +290,8 @@ begin
       listInit(r^.reasons);
       listInit(r^.restsOn);
       listInit(r^.reached);
+      listInit(r^.guesses);
+      listInit(r^.found);
       r^.rests := '';
       r^.warned := '';
       r^.must := false;
@@ -263,6 +317,8 @@ begin
         r^.keeps := after(l, '; keeps its checks: ')
       else if startsWith(l, '; assumes: ') then
         listAdd(r^.assumptions, newStr(after(l, '; assumes: ')))
+      else if startsWith(l, '; guess ') then
+        parseGuess(l, r^.guesses)
       else if startsWith(l, '; values:') then
         values := after(l, '; values:')
       else if startsWith(l, '(echo "') then
@@ -1126,8 +1182,9 @@ end;
 procedure addEntry(r: PRoutine; const fileName, status, failures: string;
                    checks: longint);
 var
-  s: string;
+  s, sep: string;
   i: longint;
+  g: PGuess;
 begin
   s := '{';
   if checks >= 0 then
@@ -1139,6 +1196,21 @@ begin
   if failures <> '' then
     s := s + '"failures":[' + failures + '],';
   s := s + '"file":' + jsonString(fileName);
+  sep := ',"found":[';
+  for i := 0 to r^.found.count - 1 do
+    if listGet(r^.found, i) <> nil then
+    begin
+      g := PGuess(listGet(r^.guesses, i));
+      s := s + sep;
+      if g^.exact then
+        s := s + '{"exact":true,"line":'
+      else
+        s := s + '{"exact":false,"line":';
+      s := s + g^.line + ',"text":' + jsonString(g^.text) + '}';
+      sep := ',';
+    end;
+  if sep = ',' then
+    s := s + ']';
   if (elisionPath <> '') and (status = 'proved') and (r^.keeps <> '') then
     s := s + ',"keepsChecks":' + jsonString(r^.keeps);
   s := s + ',"line":' + r^.line +
@@ -1625,6 +1697,439 @@ begin
   end;
 end;
 
+{ Is l a line "; guess N asked: T" or "; guess N given: T" of a script? }
+function readGuess(const l: string; var index: longint; var asked: boolean;
+                   var claim: string): boolean;
+var
+  p: longint;
+  rest: string;
+begin
+  readGuess := false;
+  if not startsWith(l, '; guess ') then
+    exit;
+  rest := after(l, '; guess ');
+  p := pos(' ', rest);
+  if p < 2 then
+    exit;
+  if not numberIn(copy(rest, 1, p - 1), 1000000, index) then
+    exit;
+  rest := copy(rest, p + 1, length(rest));
+  asked := startsWith(rest, 'asked: ');
+  if not asked and not startsWith(rest, 'given: ') then
+    exit;
+  claim := copy(rest, 8, length(rest));
+  readGuess := true;
+end;
+
+const
+  maxSearch = 1; { seconds for each question of a search: there are many, most easy }
+
+{ How many of flags (not nil) there are. }
+function countIn(const flags: TPtrList): longint;
+var
+  i, n: longint;
+begin
+  n := 0;
+  for i := 0 to flags.count - 1 do
+    if listGet(flags, i) <> nil then
+      n := n + 1;
+  countIn := n;
+end;
+
+function provedOf(r: PRoutine): longint;
+var
+  i, n: longint;
+begin
+  n := 0;
+  for i := 0 to r^.answers.count - 1 do
+    if strAt(r^.answers, i) = 'unsat' then
+      n := n + 1;
+  provedOf := n;
+end;
+
+{ r with the guesses in found as invariants (what was asked of them was
+  proved), and the answers that are known: what was proved without them is. }
+function withFound(r: PRoutine; const found: TPtrList): PRoutine;
+var
+  t: PRoutine;
+  i, index: longint;
+  asked, is_: boolean;
+  claim: string;
+begin
+  new(t);
+  t^ := r^;
+  listInit(t^.lines);
+  for i := 0 to r^.lines.count - 1 do
+  begin
+    is_ := readGuess(strAt(r^.lines, i), index, asked, claim);
+    if is_ then
+      is_ := listGet(found, index) <> nil;
+    if is_ then
+      listAdd(t^.lines, newStr('(assert ' + claim + ')'))
+    else
+      listAdd(t^.lines, listGet(r^.lines, i));
+  end;
+  listInit(t^.found);
+  for i := 0 to found.count - 1 do
+    listAdd(t^.found, listGet(found, i));
+  recall(t);
+  for i := 0 to t^.answers.count - 1 do
+    if (strAt(r^.answers, i) = 'unsat') and (strAt(t^.answers, i) <> 'unsat') then
+    begin
+      if strAt(t^.answers, i) = '' then
+        t^.missing := t^.missing - 1;
+      PStr(listGet(t^.answers, i))^.text := 'unsat';
+      cacheStore(strAt(t^.keys, i), 'unsat', '');
+    end;
+  withFound := t;
+end;
+
+{ What asks whether each guess of f but without (-1: none) holds where it has
+  to, if all of them do elsewhere, and the checks that they have to prove.
+  about: the guess that each question is about (of PNumber, -1: a check). }
+function searchScript(f: PSearch; without: longint;
+                      var about: TPtrList): string;
+var
+  r: PRoutine;
+  i, k, n, index: longint;
+  asked: boolean;
+  s, l, claim: string;
+begin
+  listInit(about);
+  r := f^.r;
+  s := '';
+  n := 0;
+  i := 0;
+  while i < r^.lines.count do
+  begin
+    l := strAt(r^.lines, i);
+    if l = '(push 1)' then
+    begin
+      if n < f^.must.count then
+        if listGet(f^.must, n) <> nil then
+        begin
+          for k := i to i + 4 do
+            s := s + strAt(r^.lines, k) + #10;
+          listAdd(about, newNumber(-1));
+        end;
+      n := n + 1;
+      i := i + 4;
+    end
+    else if readGuess(l, index, asked, claim) then
+    begin
+      if (listGet(f^.set_, index) <> nil) and (index <> without) then
+      begin
+        if asked then
+        begin
+          s := s + '(push 1)' + #10 + '(assert (not ' + claim + '))' + #10 +
+               '(check-sat)' + #10 + '(pop 1)' + #10;
+          listAdd(about, newNumber(index));
+        end;
+        s := s + '(assert ' + claim + ')' + #10;
+      end;
+    end
+    else if startsWith(l, '; weaker: ') then
+    begin
+      s := s + after(l, '; weaker: ') + #10;
+      if not startsWith(strAt(r^.lines, i + 1), '; weaker: ') then
+        i := i + 1; { (as in scriptWithout) }
+    end
+    else if not startsWith(l, ';') then
+      s := s + l + #10;
+    i := i + 1;
+  end;
+  searchScript := s;
+end;
+
+{ The answers in what a solver wrote, count of them (what has none is
+  'unknown'). }
+procedure answersIn(const text: string; count: longint; var said: TPtrList);
+var
+  lines: TPtrList;
+  i: longint;
+begin
+  listInit(said);
+  splitLines(text, lines);
+  for i := 0 to lines.count - 1 do
+  begin
+    if startsWith(strAt(lines, i), '(error') then { (see take) }
+      break;
+    if isAnswer(strAt(lines, i)) and (said.count < count) then
+      listAdd(said, listGet(lines, i));
+  end;
+  while said.count < count do
+    listAdd(said, newStr('unknown'));
+end;
+
+{ Asks a question about each routine of all that is not done (settling: which
+  guesses are kept; else which are not needed). False: there is none. }
+function searchStep(const all: TPtrList; settling: boolean): boolean;
+var
+  who, scripts, abouts, replies, ranOut, said, about: TPtrList;
+  i, k, without, given: longint;
+  f: PSearch;
+  ok, wanted: boolean;
+  p: PPtrList;
+begin
+  listInit(who);
+  listInit(scripts);
+  listInit(abouts);
+  for i := 0 to all.count - 1 do
+  begin
+    f := PSearch(listGet(all, i));
+    if f^.isCached or (countIn(f^.set_) = 0) then
+      continue;
+    without := -1;
+    if settling then
+      wanted := not f^.settled
+    else
+    begin
+      wanted := f^.order.count > 0;
+      if wanted then
+        without := PNumber(listGet(f^.order, f^.order.count - 1))^.value;
+    end;
+    if not wanted then
+      continue;
+    listAdd(who, f);
+    listAdd(scripts, newStr(searchScript(f, without, about)));
+    new(p);
+    p^ := about;
+    listAdd(abouts, p);
+  end;
+  searchStep := who.count > 0;
+  if who.count = 0 then
+    exit;
+  given := seconds;
+  if seconds > maxSearch then
+    seconds := maxSearch;
+  ok := runSolvers(scripts, replies, ranOut);
+  seconds := given;
+  for i := 0 to who.count - 1 do
+  begin
+    f := PSearch(listGet(who, i));
+    about := PPtrList(listGet(abouts, i))^;
+    if ok then
+      answersIn(strAt(replies, i), about.count, said)
+    else
+      answersIn('', about.count, said);
+    if settling then
+    begin
+      f^.settled := true;
+      for k := 0 to about.count - 1 do
+        if strAt(said, k) <> 'unsat' then
+        begin
+          listSet(f^.set_, PNumber(listGet(about, k))^.value, nil);
+          f^.settled := false;
+        end;
+    end
+    else
+    begin
+      wanted := false;
+      for k := 0 to about.count - 1 do
+        if strAt(said, k) <> 'unsat' then
+          wanted := true;
+      if not wanted then
+        listSet(f^.set_, PNumber(listGet(f^.order,
+                                         f^.order.count - 1))^.value, nil);
+      f^.order.count := f^.order.count - 1;
+    end;
+  end;
+end;
+
+{ Proves the routines again, with what is left of their guesses (known: with
+  those that an earlier run found, whose answers it kept too). False: the solver
+  could not be used. }
+function searchAgain(const all: TPtrList; known: boolean): boolean;
+var
+  tried: TPtrList;
+  i, given: longint;
+  f: PSearch;
+begin
+  listInit(tried);
+  for i := 0 to all.count - 1 do
+  begin
+    f := PSearch(listGet(all, i));
+    if (countIn(f^.set_) = 0) or (f^.isCached <> known) then
+      continue;
+    f^.tried := withFound(f^.r, f^.set_);
+    listAdd(tried, f^.tried);
+  end;
+  given := seconds;
+  if not known and (seconds > maxSearch) then
+    seconds := maxSearch;
+  searchAgain := ask(tried);
+  seconds := given;
+end;
+
+{ The search for the invariants of r: what an earlier run found, or all its
+  guesses. }
+function newSearch(r: PRoutine): PSearch;
+var
+  f: PSearch;
+  i, index, n: longint;
+  h1, h2: int64;
+  asked: boolean;
+  l, claim, answer, reply, word: string;
+begin
+  new(f);
+  f^.r := r;
+  listInit(f^.set_);
+  listInit(f^.must);
+  listInit(f^.order);
+  f^.tried := nil;
+  f^.settled := false;
+  h1 := feed(feed(firstSeed, solverId), 'guesses');
+  h2 := feed(feed(secondSeed, solverId), 'guesses');
+  for i := 0 to r^.lines.count - 1 do
+  begin
+    l := strAt(r^.lines, i);
+    { (not the lines, which may move) }
+    if startsWith(l, ';') then
+      asked := readGuess(l, index, asked, claim)
+    else
+      asked := not startsWith(l, '(echo ');
+    if asked then
+    begin
+      h1 := feed(h1, l);
+      h2 := feed(h2, l);
+    end;
+  end;
+  f^.key := hex16(h1) + hex16(h2);
+  answer := '';
+  reply := '';
+  f^.isCached := cacheLoad(f^.key, answer, reply);
+  for i := 0 to r^.guesses.count - 1 do
+    if f^.isCached then
+      listAdd(f^.set_, nil)
+    else
+      listAdd(f^.set_, r);
+  if f^.isCached and (answer = 'sat') then
+  begin
+    word := '';
+    for i := 1 to length(reply) + 1 do
+      if i > length(reply) then
+      begin
+        if numberIn(word, r^.guesses.count - 1, n) then
+          listSet(f^.set_, n, r);
+      end
+      else if reply[i] = ' ' then
+      begin
+        if numberIn(word, r^.guesses.count - 1, n) then
+          listSet(f^.set_, n, r);
+        word := '';
+      end
+      else
+        word := word + reply[i];
+  end;
+  newSearch := f;
+end;
+
+{ Routines that are not proved may lack an invariant: looks for some among the
+  guesses of the encoder. First those that every loop keeps, if they are all
+  taken to hold when an iteration starts: without those that are not kept the
+  others are asked again, until all are. So a routine with them is as good as
+  one where they are written. Then, if more is proved with them, which of them
+  are not needed. False: the solver could not be used. }
+function findInvariants(const routines: TPtrList): boolean;
+var
+  all: TPtrList;
+  i, k, pass: longint;
+  r, t: PRoutine;
+  f: PSearch;
+  numbers: string;
+begin
+  findInvariants := false;
+  listInit(all);
+  for i := 0 to routines.count - 1 do
+  begin
+    r := PRoutine(listGet(routines, i));
+    if (r^.answers.count > 0) and (r^.guesses.count > 0) and
+       (provedOf(r) < r^.answers.count) then
+      listAdd(all, newSearch(r));
+  end;
+  while searchStep(all, true) do
+    ;
+  if not searchAgain(all, true) then
+    exit;
+  if not searchAgain(all, false) then
+    exit;
+  for i := 0 to all.count - 1 do
+  begin
+    f := PSearch(listGet(all, i));
+    if f^.isCached or (countIn(f^.set_) = 0) then
+      continue;
+    r := f^.r;
+    for k := 0 to r^.answers.count - 1 do
+      if (strAt(r^.answers, k) <> 'unsat') and
+         (strAt(f^.tried^.answers, k) = 'unsat') then
+        listAdd(f^.must, r)
+      else
+        listAdd(f^.must, nil);
+    if countIn(f^.must) = 0 then
+    begin
+      for k := 0 to f^.set_.count - 1 do
+        listSet(f^.set_, k, nil);
+      continue;
+    end;
+    { (those in words go before the others, and the later first) }
+    for pass := 0 to 1 do
+      for k := 0 to f^.set_.count - 1 do
+        if listGet(f^.set_, k) <> nil then
+          if PGuess(listGet(r^.guesses, k))^.exact = (pass = 0) then
+            listAdd(f^.order, newNumber(k));
+  end;
+  while searchStep(all, false) do
+    ;
+  for i := 0 to all.count - 1 do
+  begin
+    f := PSearch(listGet(all, i));
+    r := f^.r;
+    if not f^.isCached then
+    begin
+      numbers := '';
+      for k := 0 to f^.set_.count - 1 do
+        if listGet(f^.set_, k) <> nil then
+        begin
+          if numbers <> '' then
+            numbers := numbers + ' ';
+          numbers := numbers + intToStr(k);
+        end;
+      { (nothing: the solver may have given up, and may not with more time) }
+      if numbers = '' then
+        cacheStore(f^.key, 'unknown', intToStr(seconds))
+      else
+        cacheStore(f^.key, 'sat', numbers);
+      { Without those that were not needed the answers are the same: the values
+        that make a check fail do so when less is known. (One that the solver
+        gave up on had all its time without them.) }
+      if numbers <> '' then
+      begin
+        t := withFound(r, f^.set_);
+        t^.answers := f^.tried^.answers;
+        t^.replies := f^.tried^.replies;
+        t^.inBits := f^.tried^.inBits;
+        for k := 0 to t^.answers.count - 1 do
+        begin
+          PStr(listGet(t^.cached, k))^.text := '';
+          numbers := '';
+          if strAt(t^.answers, k) = 'sat' then
+            numbers := strAt(t^.replies, k)
+          else if strAt(t^.answers, k) = 'unknown' then
+            numbers := intToStr(seconds);
+          cacheStore(strAt(t^.keys, k), strAt(t^.answers, k), numbers);
+        end;
+        f^.tried := t;
+      end;
+    end;
+    if countIn(f^.set_) = 0 then
+      continue;
+    t := f^.tried;
+    if provedOf(t) > provedOf(r) then
+      r^ := t^;
+  end;
+  findInvariants := true;
+end;
+
 { What the solver chose, from its reply, in words (chose, why) and for --json. }
 procedure tellChoices(const choices: TPtrList; const reply: string;
                       var chose, why, json: string);
@@ -1962,6 +2467,14 @@ begin
   say(where + 'required ' + r^.name + ': it is [Verified], but ' + r^.but);
 end;
 
+procedure sayFound(g: PGuess);
+begin
+  if g^.exact then
+    say('    found: invariant ' + g^.text + ' (line ' + g^.line + ')')
+  else
+    say('    found: ' + g^.text + ' (line ' + g^.line + ')');
+end;
+
 { Proves the routines of one file and reports them. False if the solver could
   not be used. }
 function report(const routines: TPtrList; const fileName: string): boolean;
@@ -1977,6 +2490,8 @@ begin
   for n := 0 to routines.count - 1 do
     recall(PRoutine(listGet(routines, n)));
   if not ask(routines) then
+    exit;
+  if not findInvariants(routines) then
     exit;
   for n := 0 to routines.count - 1 do
   begin
@@ -2091,7 +2606,13 @@ begin
       else if r^.ends <> '' then
         checks := checks + '; may not end: ' + r^.ends;
       if elisionPath <> '' then
-        if r^.keeps = '' then
+        if countIn(r^.found) > 0 then
+        begin
+          { (the compiler does not know of them) }
+          r^.keeps := 'its proof needs an invariant that is not written';
+          checks := checks + '; keeps its checks: ' + r^.keeps;
+        end
+        else if r^.keeps = '' then
         begin
           checks := checks + '; its checks can be removed';
           noteIn(elidable, routineHash(r) + ' ' + r^.name);
@@ -2102,6 +2623,9 @@ begin
       sayReached(r, fileName);
     end;
     sayUnmet(r, where);
+    for i := 0 to r^.found.count - 1 do
+      if listGet(r^.found, i) <> nil then
+        sayFound(PGuess(listGet(r^.guesses, i)));
     addEntry(r, fileName, status, failures, count);
     for i := 0 to r^.assumptions.count - 1 do
       note(strAt(r^.assumptions, i));

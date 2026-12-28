@@ -33,6 +33,9 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
     OS << "; rests on: " << A << '\n';
   if (!R.NotElidable.empty()) // (Options::Strict)
     OS << "; keeps its checks: " << R.NotElidable << '\n';
+  for (size_t I = 0; I < R.Guesses.size(); ++I)
+    OS << "; guess " << I << (R.Guesses[I].Exact ? " is " : " says ")
+       << R.Guesses[I].Line << ": " << R.Guesses[I].Text << '\n';
   OS << "(reset)\n"
         "(set-option :produce-models true)\n"
         "(set-logic ALL)\n"
@@ -64,6 +67,9 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
       break;
     case Command::Chosen:
       OS << "; chosen " << C.Line << ' ' << C.Text << '\n';
+      break;
+    case Command::Guess: // (and the runner chooses from these)
+      OS << "; guess " << C.Index << ' ' << C.Sort << ": " << C.Text << '\n';
       break;
     case Command::Exact:
       OS << "; weaker: (assert true)\n";

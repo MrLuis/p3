@@ -39,7 +39,8 @@ end;
 ```
 
 They come first in the body of a `while`, `repeat` or `for` loop, and are
-checked each time an iteration starts. `invariant` is a Boolean. `decreases`
+checked each time an iteration starts (`p3 verify` finds
+[the simplest ones](verification.md#invariants-that-are-found) itself). `invariant` is a Boolean. `decreases`
 is an integer that must not be negative and must be smaller than the time
 before, so a loop that stops getting closer to its end is reported instead of
 running forever:
