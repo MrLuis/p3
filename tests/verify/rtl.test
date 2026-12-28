@@ -1,8 +1,10 @@
 ; Routines of the unit library (rtl/) that p3 verify proves: they stay proved, and no
 ; other routine of these units fails a check. What is `unknown` is not listed. CI runs
 ; this where z3 is installed (ubuntu-24.04). A unit is added here when it gets contracts.
-; The two failures listed are true, and what the functions are to do: Cotan(0) is a
-; division by zero, and a sum that does not fit in a LongInt is an overflow.
+; The failures listed are true, and what the functions are to do: Cotan(0) is a division by
+; zero, a sum that does not fit in a LongInt is an overflow, and so is a Floor or a Ceil that
+; does not fit. LogN divides by Ln(n), which is 0 only for the n = 1 that it does not take,
+; but a proof knows nothing of what Ln gives.
 ; REQUIRES: z3
 ; RUN: rm -rf %t
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/math.pas > %t.math.txt || true
@@ -21,10 +23,21 @@
 ; RUN: FileCheck %s --check-prefix=NETASYNC --implicit-check-not=": failed" < %t.netasync.txt
 ;
 ; (the order is that of the reports: by the line of the body or of the check)
+; MATH: failed   Floor: 'trunc' result does not fit in int64
+; MATH: failed   Floor: value out of range
+; MATH: failed   Ceil: 'trunc' result does not fit in int64
+; MATH: failed   Ceil: value out of range
+; MATH: failed   Floor64: 'trunc' result does not fit in int64
+; MATH: failed   Ceil64: 'trunc' result does not fit in int64
+; MATH: failed   LogN: division by zero
 ; MATH: failed   Cotan: division by zero
 ; MATH: proved   DegToRad {{.*}}check
 ; MATH: proved   RadToDeg {{.*}}check
+; MATH: proved   Sum {{.*}}ends
 ; MATH: failed   SumInt: overflow in '+'
+; MATH: proved   Mean {{.*}}check
+; MATH: proved   MinValue {{.*}}ends
+; MATH: proved   MaxValue {{.*}}ends
 ; MATH: proved   MinIntValue {{.*}}ends
 ; MATH: proved   MaxIntValue {{.*}}ends
 ; MATH: proved   Min {{.*}}check

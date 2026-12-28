@@ -132,6 +132,7 @@ end;
 end;
 
 function LogN(n, x: double): double;
+  requires (x > 0.0) and (n > 0.0) and (n <> 1.0);
 begin
   LogN := ln(x) / ln(n);
 end;
@@ -238,6 +239,7 @@ begin
   Sum := r;
 end;
 
+{ (a sum past maxint stops with an overflow: `p3 verify` cannot prove that away) }
 function SumInt(const data: array of longint): longint;
 var
   i, r: longint;
@@ -249,31 +251,42 @@ begin
 end;
 
 function Mean(const data: array of double): double;
+  requires Length(data) > 0;
 begin
   Mean := Sum(data) / length(data);
 end;
 
 function MinValue(const data: array of double): double;
+  requires Length(data) > 0;
+  ensures forall i in 0..High(data): not (data[i] < Result); { (a NaN is neither) }
 var
   i: longint;
   r: double;
 begin
   r := data[0];
   for i := 1 to high(data) do
+  begin
+    invariant forall j in 0..i - 1: not (data[j] < r);
     if data[i] < r then
       r := data[i];
+  end;
   MinValue := r;
 end;
 
 function MaxValue(const data: array of double): double;
+  requires Length(data) > 0;
+  ensures forall i in 0..High(data): not (data[i] > Result); { (a NaN is neither) }
 var
   i: longint;
   r: double;
 begin
   r := data[0];
   for i := 1 to high(data) do
+  begin
+    invariant forall j in 0..i - 1: not (data[j] > r);
     if data[i] > r then
       r := data[i];
+  end;
   MaxValue := r;
 end;
 

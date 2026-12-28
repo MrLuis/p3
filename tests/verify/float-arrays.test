@@ -1,0 +1,159 @@
+; p3 verify: arrays of Double, Trunc and Round, and Ln, Exp, Sin, Cos and ArcTan (rule F6 of
+; docs/verification-semantics.md). Every fact of good.pas is proved, and the program checks
+; the same facts when it runs. What wrong.pas claims is refuted, or `unknown` where it is
+; not encoded; stops.pas shows that the program stops where the proof asks for a fact.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: %p3-project --mode=objfpc %t/stops.pas -o %t/stops
+; RUN: not %t/stops 1 2>&1 | FileCheck %s --check-prefix=STOP1
+; RUN: not %t/stops 2 2>&1 | FileCheck %s --check-prefix=STOP2
+; RUN: not %t/stops 3 2>&1 | FileCheck %s --check-prefix=STOP3
+; (a half is rounded away from zero in ISO Pascal, to even in the other modes)
+; RUN: %p3-project verify --timeout=60 --mode=iso %t/half.pas | FileCheck %s --check-prefix=ISO
+; RUN: %p3-project --mode=iso %t/half.pas -o %t/half
+; RUN: %t/half | FileCheck %s --check-prefix=ISOPRINTS
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/half.pas | FileCheck %s --check-prefix=EVEN
+; RUN: %p3-project --mode=objfpc %t/half.pas -o %t/half
+; RUN: not %t/half 2>&1 | FileCheck %s --check-prefix=EVENSTOPS
+; ISO: proved   half
+; ISOPRINTS: 1
+; EVEN: failed   half: division by zero
+; EVENSTOPS: EDivByZero
+; GOOD: unknown  (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   MinV: index out of range
+; WRONG-NEXT: when Length(d) = 0
+; WRONG: failed   Cut: 'trunc' result does not fit in int64
+; WRONG: failed   Near: 'round' result does not fit in int64
+; WRONG: failed   Logs: 'ln' of zero or a negative number
+; WRONG: failed   Paths: assertion
+; WRONG: failed   Same: ensures
+; WRONG: unknown  Every: 'Ln'
+; WRONG: unknown  OfSingle: 'Trunc' of this type
+; WRONG: p3 verify: 0 proved, 6 failed, 2 unknown
+; STOP1: 'trunc' result does not fit in int64
+; STOP2: 'ln' of zero or a negative number
+; STOP3: 'round' result does not fit in int64
+;--- good.pas
+program good;
+const Low = -2.5;
+type
+  TV = array[1..3] of Double;
+  TR = record k: Integer; v: TV; end;
+function MinV(const d: array of Double): Double;
+  requires Length(d) > 0;
+  ensures forall i in 0..High(d): not (d[i] < Result);
+  modifies nothing;
+var i: Integer; r: Double;
+begin
+  r := d[0];
+  for i := 1 to High(d) do
+  begin
+    invariant forall j in 0..i - 1: not (d[j] < r);
+    if d[i] < r then r := d[i];
+  end;
+  MinV := r;
+end;
+function Total(const d: array of Double): Double;
+var i: Integer; r: Double;
+begin
+  r := 0.0;
+  for i := 0 to High(d) do r := r + d[i];
+  Total := r;
+end;
+function Mean(const d: array of Double): Double;
+  requires Length(d) > 0;
+begin Mean := Total(d) / Length(d); end;
+procedure Stores(n: Integer);
+  requires n = 1;
+var a: TV; b: array[0..1, 0..2] of Double; r: TR;
+begin
+  a[1] := 0.5; a[2] := n; a[n + 2] := 2.5;
+  Assert(a[3] = 2.5); Assert(a[2] = 1.0);
+  b[n, 2] := a[3]; Assert(b[1, 2] > 2.0);
+  r.v := a; Assert(r.v[3] = 2.5);
+  FillChar(b, SizeOf(b), 0); Assert(b[0, 1] = 0.0);
+end;
+procedure Values(a, b, c: Double);
+  requires (a = 2.7) and (b = -2.7) and (c = 2.5);
+begin
+  Assert(Trunc(a) = 2); Assert(Trunc(b) = -2);   { towards zero }
+  Assert(Round(a) = 3); Assert(Round(b) = -3);
+  Assert(Round(c) = 2); Assert(Round(c + 1.0) = 4); { a half to even }
+  Assert(Round(-c) = -2); Assert(a > Low);
+end;
+function Cut(x: Double): Integer;
+  requires (x >= 0.0) and (x < 100.0);
+  ensures (Result >= 0) and (Result < 100);
+begin Cut := Trunc(x); end;
+function Guarded(x: Double): Integer;
+begin
+  Guarded := 0;
+  if (x > -5.0) and (x < 5.0) then Guarded := Round(x);
+end;
+function Whole(const d: TV): Boolean;
+  requires forall i in 1..3: (d[i] > 0.0) and (d[i] < 10.0);
+begin Whole := True; Assert(forall i in 1..3: Trunc(d[i]) < 10); end;
+function Logs(x: Double): Double;
+  requires x > 0.0;
+begin Logs := Ln(x) + Exp(-x) * Sin(x) - Cos(x) + ArcTan(x); end;
+var v: TV; ok: Boolean;
+begin
+  v[1] := 3.5; v[2] := 0.25; v[3] := 7.75;
+  Assert(MinV(v) = 0.25); Assert(Total(v) = 11.5); Assert(Mean(v) > 3.8);
+  Stores(1); Values(2.7, -2.7, 2.5); ok := Whole(v); Assert(ok);
+  Assert(Cut(99.9) = 99); Assert(Guarded(-4.5) = -4); Assert(Guarded(1.0e300) = 0);
+  Assert(Logs(1.0) < 1.0);
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+type TV = array[1..3] of Double;
+function MinV(const d: array of Double): Double;
+begin MinV := d[0]; end;
+function Cut(x: Double): Int64;
+begin Cut := Trunc(x); end;
+function Near(x: Double): Int64;
+begin Near := Round(x); end;
+function Logs(x: Double): Double;
+begin Logs := Ln(x); end;
+{ where the number does not fit, nothing is known of the result: the other path is not lost }
+procedure Paths(x: Double);
+var y: Integer;
+begin
+  y := 0;
+  if (x > 0.0) and (x < 3.0) then y := Trunc(x);
+  if x > 1.0e12 then Assert(y = 1);
+end;
+procedure Same(var d: TV);
+  ensures d[1] = old(d[1]); { (not of a NaN) }
+begin d[2] := 0.0; end;
+procedure Every(const d: TV);
+begin Assert(forall i in 1..3: Ln(d[i]) > 0.0); end;
+function OfSingle(x: Single): Integer;
+begin OfSingle := Trunc(x); end;
+begin end.
+;--- stops.pas
+program stops;
+uses sysutils;
+var x: Double; k: Integer; n: Int64;
+begin
+  k := StrToInt(ParamStr(1));
+  x := 1.0e19;
+  if k = 2 then x := 0.0 / StrToFloat('1') - 1.0;
+  if k = 3 then begin x := 1.0e308; x := x * 10.0; x := x - x; end;
+  if k = 1 then begin n := Trunc(x); WriteLn(n); end;
+  if k = 2 then WriteLn(Ln(x));
+  if k = 3 then begin n := Round(x); WriteLn(n); end;
+end.
+;--- half.pas
+program p(output);
+function half: integer;
+var c: real;
+begin c := 2.5; half := 1 div (round(c) - 2) end;
+begin writeln(half:1) end.
