@@ -96,9 +96,13 @@ type
     values: TValues;        { of an array, only its sort }
     initial: string;        { its constant at the start }
     isArray, isLength: boolean;
+    { of a dynamic array: 'true' while no other variable is the same array
+      (O18), else 'false'. It is not in the script. }
+    isSole: boolean;
     isLive, isFreed, isOwner: boolean; { of an object variable: not nil; its object freed; the number of its owner }
     info: TArrayInfo;
     lengthVar: longint;     { the variable holding an array's length, or -1 }
+    soleVar: longint;       { the variable that isSole, of a dynamic array, or -1 }
     field: PDecl;           { of a record variable }
     part: longint;          { 0: all of it, 1: its length, 2 + k: its field k }
   end;
@@ -119,7 +123,8 @@ type
     { of a row of an array of arrays: where it is in the variable }
     pathCount: longint;
     path: array[0..maxInner] of string;
-    isShared: boolean;      { it is, or is in, a dynamic array }
+    isShared: boolean;      { it is, or is in, a dynamic array that may be
+                              another's }
     { of a string whose characters are written in the program (isKnown): them }
     isKnown: boolean;
     chars: TPtrList;        { of PStr }
@@ -1010,7 +1015,7 @@ begin
   begin
     v := varAt(i);
     if (isParamDecl(v^.decl) or (v^.decl^.owner <> cur)) and
-       not v^.isArray then
+       not v^.isArray and not v^.isSole then
       inputs := inputs + ' ' + shown(v) + '=' + v^.initial;
   end;
   if inputs <> '' then { (what a counterexample gives values to) }
@@ -1314,7 +1319,7 @@ begin
   selfArray := false;
   if valuesOf(t).sort = 0 then
     if arrayOf(t, a) then
-      selfArray := a.isStatic or a.isString;
+      selfArray := a.isStatic or a.isString or a.isDyn;
 end;
 
 function sameValues(const x, y: TValues): boolean;
@@ -1588,13 +1593,34 @@ begin
   w^.isLive := false;
   w^.isFreed := false;
   w^.isOwner := false;
+  w^.isSole := false;
   w^.lengthVar := -1;
+  w^.soleVar := -1;
   w^.field := nil;
   w^.part := 0;
   newVar := w;
 end;
 
 function isSelf(d: PDecl): boolean; forward;
+
+{ The variable that says if the dynamic array i is another variable's too. }
+procedure addSole(i: longint; yes: boolean; part: longint);
+var
+  v: TValues;
+  w: PVerVar;
+begin
+  v := noValues;
+  v.sort := sortBool;
+  if yes then
+    w := newVar(varAt(i)^.decl, v, 'true')
+  else
+    w := newVar(varAt(i)^.decl, v, 'false');
+  w^.isSole := true;
+  w^.field := varAt(i)^.field;
+  w^.part := part;
+  varAt(i)^.soleVar := vars.count;
+  listAdd(vars, w);
+end;
 
 { Is d a variable whose object is followed (see isObjectRec)? What it holds is
   its flags and owner, not a pointer. }
@@ -1693,6 +1719,8 @@ begin
     l^.isLength := true;
     l^.part := 1;
     listAdd(vars, l);
+    if info.isDyn then
+      addSole(vars.count - 2, isLocal and not d^.captured, 2);
   end;
 end;
 
@@ -1968,6 +1996,8 @@ begin
       w^.field := f;
       w^.part := 2 + i + typeFieldCount(t);
       listAdd(vars, w);
+      if info.isDyn then
+        addSole(vars.count - 2, false, 2 + i + 2 * typeFieldCount(t));
       continue;
     end;
     if v.sort = 0 then
@@ -2118,7 +2148,8 @@ begin
   free_ := '';
   for i := 0 to vars.count - 1 do
   begin
-    if varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner then
+    if varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner or
+       varAt(i)^.isSole then
       continue;
     if current(i) = stateAt(before, i) then
       continue;
@@ -2183,6 +2214,37 @@ begin
       listAdd(writes, w);
     end;
   end;
+end;
+
+{ Is no other variable the same dynamic array as i? }
+function sole(i: longint): boolean;
+begin
+  sole := false;
+  if i >= 0 then
+    if varAt(i)^.soleVar >= 0 then
+      sole := current(varAt(i)^.soleVar) = 'true';
+end;
+
+{ (In a loop, only what makes it shared counts as written: where it goes round
+  again it is the array it was, or a new one.) }
+procedure setSole(i: longint; yes: boolean);
+begin
+  if (varAt(i)^.soleVar < 0) or (path = 'false') then
+    exit;
+  if yes then
+    setCurrent(varAt(i)^.soleVar, 'true')
+  else
+  begin
+    written(varAt(i)^.soleVar);
+    setCurrent(varAt(i)^.soleVar, 'false');
+  end;
+end;
+
+{ The whole array is given to another variable. }
+procedure share(const t: TArrayTerm);
+begin
+  if (t.index >= 0) and not inClause then
+    setSole(t.index, false);
 end;
 
 procedure mayNotEnd(const why: string);
@@ -2513,6 +2575,11 @@ begin
   maybe := (v.sort = sortInt) and (v.bits = 0) and not varAt(i)^.isLength and
            (d^.owner = cur) and (not isParamDecl(d) or isSelf(d));
   written(i);
+  if varAt(i)^.isSole then
+  begin
+    setCurrent(i, 'false');
+    exit;
+  end;
   was := current(i);
   c := declare(baseName(i), varAt(i)^.values.sort);
   if v.sort = sortInt then
@@ -2824,9 +2891,9 @@ begin
       exit;
     end;
     t.decl := d;
-    t.isShared := t.info.isDyn;
     if boundTerm(bound, d, term) then
     begin
+      t.isShared := t.info.isDyn;
       t.term := term;
       if boundTerm(boundLength, d, term) then
         t.len := term;
@@ -2837,6 +2904,7 @@ begin
   if i < 0 then
     exit;
   t.index := i;
+  t.isShared := t.info.isDyn and not sole(i);
   t.term := current(i);
   k := varAt(i)^.lengthVar;
   if k >= 0 then
@@ -2969,6 +3037,11 @@ begin
   if t.index < 0 then
   begin
     unsupported('assigning to this: ' + exprText(x), x^.b);
+    exit;
+  end;
+  if varAt(t.index)^.info.isDyn and not sole(t.index) then
+  begin { (a call in the index) }
+    unsupported('writing an element of a dynamic array', x^.b);
     exit;
   end;
   mayModify(varAt(t.index)^.decl, varAt(t.index)^.field, x^.b);
@@ -3649,6 +3722,117 @@ begin
 end;
 
 { SetLength(s, n), Delete(s, i, n) and Insert(a, s, i) (S2, S5) }
+{ SetLength(a, n) of a dynamic array: a is a new array, with the elements that
+  it had as far as they fit, and others that are 0 (O18). }
+procedure dynLength(s: PNode);
+var
+  target_: PNode;
+  old: TArrayTerm;
+  n, zero_, new_, len, sel: string;
+  bad: boolean;
+  a: TArrayInfo;
+begin
+  target_ := PNode(listGet(s^.args, 0));
+  n := longInt_(PNode(listGet(s^.args, 1)));
+  if not failed then
+  begin
+    bad := not arrayOf(target_^.typ, a);
+    if not bad then
+      bad := a.innerCount > 0;
+    if bad then
+      unsupported(''''' + nameStr(s^.callee.spelling) + '''' of this type: ' +
+                  typeText(target_^.typ), s^.b);
+  end;
+  if failed then
+    exit;
+  emptyTerm(old);
+  if not arrayTerm(target_, old) then
+    exit;
+  if (old.index < 0) or (old.pathCount > 0) then
+  begin
+    unsupported('assigning to this: ' + exprText(target_), target_^.b);
+    exit;
+  end;
+  check(app('<=', '0', n), 'invalid length of a dynamic array', s^.b);
+  if old.info.elem.sort = sortBool then
+    zero_ := 'false'
+  else if old.info.elem.sort = sortFP64 then
+    zero_ := '(_ +zero 11 53)'
+  else
+    zero_ := '0';
+  new_ := declare('array', arraySort(old.info));
+  len := named('array.len', n);
+  sel := app('select', new_, 'pas_i');
+  assumeExact('(forall ((pas_i Int)) (! (=> (and (<= 0 pas_i) (< pas_i ' +
+              len + ')) (= ' + sel + ' (ite (< pas_i ' + old.len + ') ' +
+              app('select', old.term, 'pas_i') + ' ' + zero_ +
+              '))) :pattern (' + sel + ')))');
+  mayModify(varAt(old.index)^.decl, varAt(old.index)^.field, target_^.b);
+  assign(old.index, new_);
+  assign(varAt(old.index)^.lengthVar, len);
+  setSole(old.index, true);
+end;
+
+{ The value of e for the dynamic array dest: nil, a variable, or what a function
+  gives. }
+function dynValue(e: PNode; const dest: TArrayTerm; var t: TArrayTerm): boolean;
+var
+  none: TPtrList;
+  a: TArrayInfo;
+  on_: longint;
+  f, d: PDecl;
+  with_, conv: boolean;
+  unused: string;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  conv := (e^.convOp <> nil) and not e^.convSuspended;
+  if (e^.kind = nkNil) and not conv then
+  begin
+    t := dest;
+    t.decl := nil;
+    t.index := -1;
+    t.len := '0';
+    exit(true);
+  end;
+  emptyTerm(t);
+  if conv or not arrayOf(e^.typ, a) then
+    exit(arrayTerm(e, t));
+  if not a.isDyn then
+    exit(arrayTerm(e, t));
+  f := methodOf(e, none, on_);
+  if f <> nil then
+  begin
+    unused := invoke(f, none, e^.b, @t, on_);
+    exit(not failed);
+  end;
+  d := nil;
+  with_ := false;
+  if e^.kind = nkCall then
+  begin
+    d := e^.callDecl;
+    with_ := e^.callWith <> nil;
+  end
+  else if e^.kind = nkNameRef then
+  begin
+    d := e^.refDecl;
+    with_ := e^.refWith <> nil;
+  end;
+  if (d <> nil) and not with_ then
+    if d^.kind = dkRoutine then
+    begin
+      if e^.kind = nkCall then
+        unused := invoke(d, e^.args, e^.b, @t, onNone)
+      else
+      begin
+        listInit(none);
+        unused := invoke(d, none, e^.b, @t, onNone);
+      end;
+      exit(not failed);
+    end;
+  dynValue := arrayTerm(e, t);
+end;
+
 procedure editText(s: PNode; kind: TBuiltinKind);
 var
   target_: PNode;
@@ -3675,6 +3859,12 @@ begin
     target_ := PNode(listGet(s^.args, 1))
   else
     target_ := PNode(listGet(s^.args, 0));
+  if (kind = bkSetLength) and (s^.args.count = 2) and (target_^.typ <> nil) then
+    if target_^.typ^.kind = tyDynArray then
+    begin
+      dynLength(s);
+      exit;
+    end;
   if not isText(target_) or ((kind = bkSetLength) and (s^.args.count <> 2)) then
   begin
     unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type: ' +
@@ -4303,12 +4493,26 @@ procedure assignArray(s: PNode);
 var
   source, dest: TArrayTerm;
   k, mark: longint;
+  before: TArrayTerm; { (what nil has besides its length) }
+  isDyn: boolean;
 begin
+  isDyn := false;
+  if s^.target^.typ <> nil then
+    isDyn := s^.target^.typ^.kind = tyDynArray;
   if isText(s^.target) then { (a variable: nothing to evaluate) }
   begin
     if not arrayTerm(s^.target, dest) then
       exit;
     if not stringValue(s^.value, dest.info.capacity, source) then
+      exit;
+  end
+  else if isDyn then
+  begin
+    if not arrayTerm(s^.target, before) then
+      exit;
+    if not dynValue(s^.value, before, source) then
+      exit;
+    if not arrayTerm(s^.target, dest) then
       exit;
   end
   else { (the value first) }
@@ -4322,7 +4526,6 @@ begin
     releaseReads(mark);
   end;
   if (dest.index < 0) or (source.info.isDyn <> dest.info.isDyn) or
-     (dest.isShared and not dest.info.isDyn) or
      not sameInner(source.info, dest.info) or
      (source.info.isString <> dest.info.isString) or
      (source.info.isStatic <> dest.info.isStatic) or
@@ -4340,6 +4543,11 @@ begin
   k := varAt(dest.index)^.lengthVar;
   if k >= 0 then
     assign(k, source.len);
+  if dest.info.isDyn then { (both are the same array now) }
+  begin
+    share(source);
+    setSole(dest.index, (source.index < 0) and (source.len = '0'));
+  end; { (nil is no array) }
 end;
 
 function unary(e: PNode): string;
@@ -4785,7 +4993,7 @@ begin
 end;
 
 { What the var arguments hold now, for the callee's contract to speak of. }
-procedure pass(const byVar: TPtrList; var values, lengths,
+procedure pass(const byVar, byDyn: TPtrList; var values, lengths,
                fieldTerms: TPtrList);
 var
   n, k: longint;
@@ -4804,6 +5012,11 @@ begin
     if k >= 0 then
       bind(lengths, a^.param, current(k));
   end;
+  for n := 0 to byDyn.count - 1 do { (the elements that the call left there) }
+  begin
+    a := PVarArg(listGet(byDyn, n));
+    bind(values, a^.param, current(a^.index));
+  end;
 end;
 
 { Can the array arg be given to parameter p (of type pa)? An open array takes
@@ -4819,12 +5032,15 @@ begin
     exit;
   if pa.isString then
     fits := (p^.varKind <> vkVarParam) or (pa.capacity = arg.info.capacity)
+  else if pa.isDyn then
+    fits := arg.info.isDyn and (arg.index >= 0)
   else if pa.isStatic then
     fits := arg.info.isStatic and (arg.info.lo = pa.lo) and
             (arg.info.hi = pa.hi)
   else
     fits := (not arg.info.isStatic or (arg.info.lo = 0)) and
-            (not arg.info.isDyn or (p^.varKind = vkConstParam));
+            (not arg.info.isDyn or (p^.varKind = vkConstParam) or
+             ((p^.varKind = vkVarParam) and not arg.isShared));
 end;
 
 { A call in a contract: of a function whose body is one expression, which
@@ -5109,10 +5325,22 @@ begin
       checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
                 loc, false);
   end;
-  { a dynamic array is shared: what was called may have written one }
+  { A dynamic array may be shared: what was called may have written one, unless
+    it is only that of a variable that nothing else can reach. (A routine with
+    a modifies clause writes none that is shared, but may share one.) }
   for k := 0 to vars.count - 1 do
-    if varAt(k)^.isArray and varAt(k)^.info.isDyn then
+  begin
+    if not varAt(k)^.isArray or not varAt(k)^.info.isDyn then
+      continue;
+    d := varAt(k)^.decl;
+    if sole(k) and (d^.owner = cur) and not d^.captured and
+       (d^.varKind <> vkVarParam) and
+       ((d^.init = nil) or d^.isInitVar) and not isSelf(d) then
+      continue;
+    if not lists then
       changeBy(k, name, loc);
+    setSole(k, false);
+  end;
   mayChange := not failed;
 end;
 
@@ -5153,7 +5381,7 @@ var
   pv: TValues;
   a: PNode;
   values, passed, before, lengths, passedLengths, fieldTerms, passedFields,
-    byConst, byVar, indices: TPtrList;
+    byConst, byVar, byDyn, indices: TPtrList;
   pa: TArrayInfo;
   arg: TArrayTerm;
   isArray, ok, isWhole: boolean;
@@ -5200,6 +5428,7 @@ begin
   listInit(fieldTerms);
   listInit(byConst);
   listInit(byVar);
+  listInit(byDyn);
   for k := 0 to args.count - 1 do
   begin
     p := PDecl(listGet(f^.params, k));
@@ -5267,12 +5496,10 @@ begin
     isArray := false;
     if pv.sort = 0 then
       isArray := arrayOf(p^.varType, pa);
-    if ((pv.sort = 0) and not isArray) or (isArray and pa.isDyn) then
+    if ((pv.sort = 0) and not isArray) or
+       (isArray and pa.isDyn and p^.isOut) then
     begin
-      if isArray then
-        unsupported('a dynamic array argument', a^.b)
-      else
-        unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
+      unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
       exit;
     end;
     if isArray then
@@ -5295,6 +5522,18 @@ begin
           bind(lengths, p, num(arg.info.hi + 1))
         else
           bind(lengths, p, arg.len);
+      if pa.isDyn then { (the parameter is the same array) }
+      begin
+        share(arg);
+        if p^.varKind <> vkVarParam then
+        begin
+          new(va);
+          va^.param := p;
+          va^.field := nil;
+          va^.index := arg.index;
+          listAdd(byDyn, va);
+        end;
+      end;
     end;
     if isArray and (p^.varKind = vkConstParam) and (arg.index >= 0) then
     begin
@@ -5333,7 +5572,7 @@ begin
     end;
   end;
   releaseReads(mark);
-  pass(byVar, values, lengths, fieldTerms);
+  pass(byVar, byDyn, values, lengths, fieldTerms);
   for n := 0 to byVar.count - 1 do
   begin
     va := PVarArg(listGet(byVar, n));
@@ -5392,10 +5631,10 @@ begin
     change(va^.index);
     k := varAt(va^.index)^.lengthVar;
     if (k >= 0) and not varAt(va^.index)^.info.isStatic then
-      if varAt(va^.index)^.info.isString then { (an open array keeps its length) }
-        forget(k);
+      if va^.param^.varType^.kind <> tyOpenArray then
+        forget(k); { (an open one keeps it) }
   end;
-  pass(byVar, values, lengths, fieldTerms);
+  pass(byVar, byDyn, values, lengths, fieldTerms);
   mayRaise(name, loc);
 
   result_name := '0';
@@ -5405,7 +5644,7 @@ begin
     isWhole := false;
     if pv.sort = 0 then
       if arrayOf(f^.resultType, pa) then
-        isWhole := pa.isString;
+        isWhole := pa.isString or (pa.isDyn and (text <> nil));
     ok := false;
     if (pv.sort = 0) and not isWhole and isRecordOf(f^.resultType) then
       ok := plain(f^.resultType);
@@ -6336,6 +6575,29 @@ begin
               leave(at);
               exit;
             end;
+          if i >= 0 then
+            if varAt(i)^.isArray and varAt(i)^.info.isDyn then
+            begin
+              emptyTerm(whole);
+              whole.info := varAt(i)^.info;
+              whole.term := current(i);
+              if not dynValue(arg, whole, source) then
+                exit;
+              if (arraySort(source.info) <> arraySort(whole.info)) or
+                 not sameInner(source.info, whole.info) or
+                 not source.info.isDyn then
+              begin
+                unsupported('this Exit', at);
+                exit;
+              end;
+              handOverArray(source, arg^.b);
+              assign(i, source.term);
+              assign(varAt(i)^.lengthVar, source.len);
+              share(source);
+              setSole(i, false);
+              leave(at);
+              exit;
+            end;
           bad := i < 0;
           if not bad then
             bad := varAt(i)^.isArray;
@@ -6621,6 +6883,11 @@ begin
     if same then
     begin
       setCurrent(i, term);
+      continue;
+    end;
+    if varAt(i)^.isSole then
+    begin
+      setCurrent(i, 'false');
       continue;
     end;
     for k := live.count - 2 downto 0 do

@@ -578,9 +578,10 @@ bool fieldArray(Type *T, ArrayInfo &A) {
   return valuesOf(T).Sort.empty() && arrayOf(T, A) && A.Static;
 }
 
-/// The same for a field of Self, which can also be a string.
+/// The same for a field of Self, which can also be a string or a dynamic array.
 bool selfArray(Type *T, ArrayInfo &A) {
-  return valuesOf(T).Sort.empty() && arrayOf(T, A) && (A.Static || A.String);
+  return valuesOf(T).Sort.empty() && arrayOf(T, A) &&
+         (A.Static || A.String || A.Dyn);
 }
 
 /// Do A and B hold the same integers (or characters), or static arrays of
@@ -756,7 +757,7 @@ struct ArrayTerm {
   int Index = -1; ///< its variable, or -1: a callee's parameter
   /// Of a row of an array of arrays: where it is in the variable.
   std::vector<std::string> Path;
-  bool Shared = false; ///< it is, or is in, a dynamic array
+  bool Shared = false; ///< it is, or is in, a dynamic array that may be another's
   /// Of a string whose characters are written in the program (Known): them.
   bool Known = false;
   std::vector<std::string> Chars;
@@ -790,8 +791,12 @@ class Encoder {
     bool IsLive = false; ///< of an object variable: it is not nil
     bool IsFreed = false; ///< of an object variable: its object was freed
     bool IsOwner = false; ///< of an object variable: the number of its owner, or 0
+    /// Of a dynamic array: "true" while no other variable is the same array
+    /// (O18), else "false". It is not in the script.
+    bool IsSole = false;
     ArrayInfo A;
     int Length = -1; ///< the variable holding an array's length
+    int Sole = -1;   ///< the variable that is IsSole, of a dynamic array
     const FieldDecl *Field = nullptr; ///< of a record variable
     unsigned Part = 0; ///< 0: all of it, 1: its length, 2 + k: its field k
   };
@@ -994,7 +999,7 @@ private:
       const Var &V = Vars[I];
       std::string Old =
           I < Before.size() && !Before[I].empty() ? Before[I] : V.Initial;
-      if (V.IsLive || V.IsFreed || V.IsOwner || current(I) == Old)
+      if (V.IsLive || V.IsFreed || V.IsOwner || V.IsSole || current(I) == Old)
         continue;
       All.push_back({shown(V) + (V.IsArray                        ? "[]"
                                  : static_cast<int>(I) == Counter ? ":"
@@ -1047,7 +1052,8 @@ private:
     O.Column = P.Column;
     O.Message = Message;
     for (const Var &V : Vars)
-      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray)
+      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray &&
+          !V.IsSole)
         O.Inputs.push_back({shown(V), V.Initial});
     std::string Claim = implies(Path, Goal);
     for (size_t K = Quantified.size(); K-- > 0;)
@@ -1157,8 +1163,42 @@ private:
       Vars.push_back({D, Range, Length, "Int"});
       Vars.back().IsLength = true;
       Vars.back().Part = 1;
+      if (A.Dyn)
+        addSole(I, Local && !D->isCaptured(), 2);
     }
     return static_cast<int>(I);
+  }
+
+  /// The variable that says if the dynamic array I is another variable's too.
+  void addSole(unsigned I, bool Yes, unsigned Part) {
+    Vars[I].Sole = static_cast<int>(Vars.size());
+    const FieldDecl *Field = Vars[I].Field;
+    Vars.push_back({Vars[I].D, Values{"Bool"}, Yes ? "true" : "false", "Bool"});
+    Vars.back().IsSole = true;
+    Vars.back().Field = Field;
+    Vars.back().Part = Part;
+  }
+
+  /// Is no other variable the same dynamic array as I?
+  bool sole(int I) const {
+    return I >= 0 && Vars[static_cast<unsigned>(I)].Sole >= 0 &&
+           current(static_cast<unsigned>(Vars[static_cast<unsigned>(I)].Sole)) ==
+               "true";
+  }
+  /// (In a loop, only what makes it shared counts as written: where it goes
+  /// round again it is the array it was, or a new one.)
+  void setSole(unsigned I, bool Yes) {
+    if (Vars[I].Sole < 0 || Path == "false")
+      return;
+    unsigned S = static_cast<unsigned>(Vars[I].Sole);
+    if (!Yes)
+      written(S);
+    setCurrent(S, Yes ? "true" : "false");
+  }
+  /// The whole array is given to another variable.
+  void share(const ArrayTerm &T) {
+    if (T.Index >= 0 && !InClause)
+      setSole(static_cast<unsigned>(T.Index), false);
   }
 
   /// The variables of a record's fields, declared when first met.
@@ -1218,7 +1258,7 @@ private:
         Vars.back().Part = Part++;
         continue;
       }
-      if (ArrayInfo A; Self && selfArray(F->getType(), A)) { // (a string)
+      if (ArrayInfo A; Self && selfArray(F->getType(), A)) { // (not static)
         std::string Name =
             D->getName().Name.str() + "." + F->getName().Name.str();
         std::string C = declare(Name, A.sort());
@@ -1235,7 +1275,11 @@ private:
         Vars.push_back({D, Range, Length, "Int"});
         Vars.back().IsLength = true;
         Vars.back().Field = F;
-        Vars.back().Part = static_cast<unsigned>(AllFields.size()) + Part++;
+        Vars.back().Part = static_cast<unsigned>(AllFields.size()) + Part;
+        if (A.Dyn)
+          addSole(static_cast<unsigned>(Indices.back()), false,
+                  2 * static_cast<unsigned>(AllFields.size()) + Part);
+        ++Part;
         continue;
       }
       if (V.Sort.empty()) {
@@ -1528,6 +1572,10 @@ private:
     if (Path == "false")
       return;
     written(I);
+    if (Vars[I].IsSole) {
+      setCurrent(I, "false");
+      return;
+    }
     // A local may hold any bits yet: it is of its type after if it was
     // before (stores are checked).
     Values V = Vars[I].V;
@@ -1623,6 +1671,8 @@ private:
   std::string expr(Expr *E);
   /// E, the name of a whole array, as terms; false (reported) otherwise.
   bool array(Expr *E, ArrayTerm &T);
+  bool dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T);
+  void setLength(ProcCallStmt *S);
   /// The index of an element of T, checked.
   std::string element(ArrayTerm &T, Expr *Index, SourceLocation L);
   /// The variables (arrays, strings, fields) that the expression has read and
@@ -1862,8 +1912,8 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
       return false;
     }
     T.D = V;
-    T.Shared = T.A.Dyn;
     if (auto It = Bound.find(V); It != Bound.end()) {
+      T.Shared = T.A.Dyn;
       T.Term = It->second;
       T.Length = BoundLength.lookup(V);
       return true;
@@ -1873,6 +1923,7 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   if (I < 0)
     return false;
   T.Index = I;
+  T.Shared = T.A.Dyn && !sole(I);
   T.Term = current(static_cast<unsigned>(I));
   if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
     T.Length = current(static_cast<unsigned>(Length));
@@ -2006,6 +2057,11 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
     return;
   }
   unsigned I = static_cast<unsigned>(T.Index);
+  if (Vars[I].A.Dyn && !sole(T.Index)) { // (a call in the index)
+    unsupported("writing an element of a dynamic array",
+                Target->getBeginLoc());
+    return;
+  }
   mayModify(Vars[I].D, Target->getBeginLoc(), Vars[I].Field);
   std::string Value = convert(V, valuesOf(A->getValue()->getType()), T.A.Elem,
                               A->getValue()->getBeginLoc());
@@ -2454,6 +2510,11 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
   SourceLocation At = S->getBeginLoc();
   bool Insert = Kind == BuiltinKind::Insert;
   Expr *Var = Args[Insert ? 1 : 0];
+  if (Kind == BuiltinKind::SetLength && Args.size() == 2 &&
+      llvm::isa_and_nonnull<DynArrayType>(Var->getType())) {
+    setLength(S);
+    return;
+  }
   if (!isText(Var) || (Kind == BuiltinKind::SetLength && Args.size() != 2)) {
     unsupported("'" + S->getCallee().Spelling.str() +
                     "' of this type: " + typeText(Var->getType()),
@@ -2524,6 +2585,75 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
                    "))");
   }
   setText(Old, New, At);
+}
+
+/// SetLength(a, n) of a dynamic array: a is a new array, with the elements that
+/// it had as far as they fit, and others that are 0 (O18).
+void Encoder::setLength(ProcCallStmt *S) {
+  Expr *Var = S->getArgs()[0];
+  ArrayTerm Old;
+  std::string N = longInt(S->getArgs()[1]);
+  if (ArrayInfo A; !failed() && (!arrayOf(Var->getType(), A) || !A.Inner.empty()))
+    unsupported("'" + S->getCallee().Spelling.str() +
+                    "' of this type: " + typeText(Var->getType()),
+                S->getBeginLoc());
+  if (failed() || !array(Var, Old))
+    return;
+  if (Old.Index < 0 || !Old.Path.empty()) {
+    unsupported("assigning to this: " + exprText(Var), Var->getBeginLoc());
+    return;
+  }
+  check(app("<=", "0", N), "invalid length of a dynamic array",
+        S->getBeginLoc());
+  const std::string &Sort = Old.A.Elem.Sort;
+  std::string Zero = Sort == "Bool"  ? "false"
+                     : Sort == FP64 ? "(_ +zero 11 53)"
+                                    : "0";
+  std::string New = declare("array", Old.A.sort());
+  std::string Length = named("array.len", N);
+  std::string Sel = app("select", New, "pas_i");
+  assumeExact("(forall ((pas_i Int)) (! (=> (and (<= 0 pas_i) (< pas_i " +
+              Length + ")) (= " + Sel + " (ite (< pas_i " + Old.Length + ") " +
+              app("select", Old.Term, "pas_i") + " " + Zero +
+              "))) :pattern (" + Sel + ")))");
+  unsigned I = static_cast<unsigned>(Old.Index);
+  mayModify(Vars[I].D, Var->getBeginLoc(), Vars[I].Field);
+  assign(I, New);
+  assign(static_cast<unsigned>(Vars[I].Length), Length);
+  setSole(I, true);
+}
+
+/// The value of E for the dynamic array To: nil, a variable, or what a
+/// function gives.
+bool Encoder::dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (llvm::isa<NilExpr>(E) && !E->getConversion()) {
+    T = To;
+    T.D = nullptr;
+    T.Index = -1;
+    T.Length = "0";
+    return true;
+  }
+  llvm::ArrayRef<Expr *> Args;
+  Receiver On;
+  ArrayInfo A;
+  if (E->getConversion() || !arrayOf(E->getType(), A) || !A.Dyn)
+    return array(E, T);
+  if (RoutineDecl *M = methodOf(E, Args, On)) {
+    invoke(M, Args, E->getBeginLoc(), &T, On);
+    return !failed();
+  }
+  auto *Call = llvm::dyn_cast<CallExpr>(E);
+  auto *Name = llvm::dyn_cast<NameRefExpr>(E);
+  if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(
+          Call ? Call->getDecl() : Name ? Name->getDecl() : nullptr);
+      F && !(Call ? Call->getWith() : Name->getWith())) {
+    invoke(F, Call ? Call->getArgs() : llvm::ArrayRef<Expr *>(),
+           E->getBeginLoc(), &T);
+    return !failed();
+  }
+  return array(E, T);
 }
 
 VarDecl *Encoder::recordName(Expr *Base) {
@@ -2933,6 +3063,11 @@ void Encoder::assignArray(AssignStmt *A) {
     if (!array(A->getTarget(), To) ||
         !stringValue(A->getValue(), To.A.Capacity, From))
       return;
+  } else if (llvm::isa_and_nonnull<DynArrayType>(A->getTarget()->getType())) {
+    ArrayTerm Before; // (what nil has besides its length)
+    if (!array(A->getTarget(), Before) ||
+        !dynValue(A->getValue(), Before, From) || !array(A->getTarget(), To))
+      return;
   } else { // (the value first)
     if (!array(A->getValue(), From))
       return;
@@ -2940,7 +3075,7 @@ void Encoder::assignArray(AssignStmt *A) {
     if (!array(A->getTarget(), To))
       return;
   }
-  if (To.Index < 0 || From.A.Dyn != To.A.Dyn || (To.Shared && !To.A.Dyn) ||
+  if (To.Index < 0 || From.A.Dyn != To.A.Dyn ||
       From.A.String != To.A.String || From.A.Static != To.A.Static ||
       From.A.sort() != To.A.sort() || From.A.Inner != To.A.Inner ||
       (To.A.Static && (From.A.Lo != To.A.Lo || From.A.Hi != To.A.Hi))) {
@@ -2954,6 +3089,10 @@ void Encoder::assignArray(AssignStmt *A) {
   assign(I, put(current(I), To.Path, 0, From.Term));
   if (Vars[I].Length >= 0)
     assign(static_cast<unsigned>(Vars[I].Length), From.Length);
+  if (To.A.Dyn) { // (both are the same array now)
+    share(From);
+    setSole(I, From.Index < 0 && From.Length == "0"); // (nil is no array)
+  }
 }
 
 std::string Encoder::unary(UnaryExpr *E) {
@@ -3224,10 +3363,12 @@ bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
   return PA.sort() == Arg.A.sort() && PA.String == Arg.A.String &&
          PA.Inner == Arg.A.Inner &&
          (PA.String ? !P->isVarParam() || PA.Capacity == Arg.A.Capacity
+          : PA.Dyn ? Arg.A.Dyn && Arg.Index >= 0
           : PA.Static
               ? Arg.A.Static && Arg.A.Lo == PA.Lo && Arg.A.Hi == PA.Hi
               : (!Arg.A.Static || Arg.A.Lo == 0) &&
-                    (!Arg.A.Dyn || P->isConstParam()));
+                    (!Arg.A.Dyn || P->isConstParam() ||
+                     (P->isVarParam() && !Arg.Shared)));
 }
 
 /// A call in a contract: of a function whose body is one expression, which
@@ -3417,10 +3558,21 @@ bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
       check("false",
             "calls '" + Name + "', which has no modifies clause", L, false);
   }
-  // A dynamic array is shared: what was called may have written one.
-  for (unsigned I = 0; I < Vars.size(); ++I)
-    if (Vars[I].IsArray && Vars[I].A.Dyn)
+  // A dynamic array may be shared: what was called may have written one, unless
+  // it is only that of a variable that nothing else can reach. (A routine with a
+  // modifies clause writes none that is shared, but may share one.)
+  for (unsigned I = 0; I < Vars.size(); ++I) {
+    if (!Vars[I].IsArray || !Vars[I].A.Dyn)
+      continue;
+    const VarDecl *D = Vars[I].D;
+    if (sole(static_cast<int>(I)) && D->getOwner() == Cur &&
+        !D->isCaptured() && !D->isVarParam() && !D->isTypedConst() &&
+        !isSelf(D))
+      continue;
+    if (!Lists)
       change(I, Name, L);
+    setSole(I, false);
+  }
   return !failed();
 }
 
@@ -3448,7 +3600,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     const FieldDecl *Field;
     unsigned I;
   };
-  std::vector<VarArg> ByVar;
+  std::vector<VarArg> ByVar, ByDyn;
   llvm::SmallVector<unsigned, 2> ByConst;
   FieldTerms Fields;
   Reads Held(*this);
@@ -3556,10 +3708,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
     }
     ArrayInfo PA;
     bool IsArray = PV.Sort.empty() && arrayOf(P->getType(), PA);
-    if ((PV.Sort.empty() && !IsArray) || (IsArray && PA.Dyn)) {
-      unsupported(IsArray ? std::string("a dynamic array argument")
-                          : "an argument of this type: " +
-                                typeText(P->getType()),
+    if ((PV.Sort.empty() && !IsArray) ||
+        (IsArray && PA.Dyn && P->isOutParam())) {
+      unsupported("an argument of this type: " + typeText(P->getType()),
                   A->getBeginLoc());
       return "0";
     }
@@ -3579,6 +3730,11 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (!PA.Static)
         Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
                                   : Arg.Length;
+      if (PA.Dyn) { // (the parameter is the same array)
+        share(Arg);
+        if (!P->isVarParam())
+          ByDyn.push_back({P, nullptr, static_cast<unsigned>(Arg.Index)});
+      }
     }
     if (IsArray && P->isConstParam() && Arg.Index >= 0) {
       if (!ByReference(Arg.D, Vars[static_cast<unsigned>(Arg.Index)].Field,
@@ -3619,6 +3775,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (int Length = Vars[V.I].Length; Length >= 0)
         Lengths[V.P] = current(static_cast<unsigned>(Length));
     }
+    for (const VarArg &V : ByDyn) // (the elements that the call left there)
+      Values_[V.P] = current(V.I);
   };
   Pass();
   for (const VarArg &V : ByVar)
@@ -3677,8 +3835,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
   for (const VarArg &V : ByVar) {
     Change(V.I);
     if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
-      if (Vars[V.I].A.String) // (an open array keeps its length)
-        forget(static_cast<unsigned>(Length));
+      if (!V.P->getType() || !llvm::isa<OpenArrayType>(V.P->getType()))
+        forget(static_cast<unsigned>(Length)); // (an open one keeps it)
   }
   Pass();
   mayRaise(Name, L);
@@ -3689,7 +3847,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     Values V = valuesOf(F->getResultType());
     ArrayInfo Info;
     bool Whole = V.Sort.empty() && arrayOf(F->getResultType(), Info) &&
-                 Info.String;
+                 (Info.String || (Info.Dyn && Text));
     std::string Base = F->getName().Name.str();
     RecordType *Rec =
         V.Sort.empty() && !Whole ? recordOf(F->getResultType()) : nullptr;
@@ -4345,6 +4503,26 @@ void Encoder::call(ProcCallStmt *S) {
         leave(At);
         return;
       }
+      if (I >= 0 && Vars[static_cast<unsigned>(I)].A.Dyn) {
+        unsigned R = static_cast<unsigned>(I);
+        ArrayTerm To, From;
+        To.A = Vars[R].A;
+        To.Term = current(R);
+        if (!dynValue(Args[0], To, From))
+          return;
+        if (From.A.sort() != To.A.sort() || From.A.Inner != To.A.Inner ||
+            !From.A.Dyn) {
+          unsupported("this Exit", At);
+          return;
+        }
+        handOver(From, Args[0]->getBeginLoc());
+        assign(R, From.Term);
+        assign(static_cast<unsigned>(Vars[R].Length), From.Length);
+        share(From);
+        setSole(R, false);
+        leave(At);
+        return;
+      }
       if (I < 0 || Vars[static_cast<unsigned>(I)].IsArray) {
         unsupported("this Exit", At);
         return;
@@ -4805,8 +4983,8 @@ void Encoder::join(llvm::ArrayRef<Flow> Flows) {
     bool Same = true;
     for (const Flow *F : Live)
       Same &= At(F->Now, I) == Term;
-    if (Same) {
-      setCurrent(I, Term);
+    if (Same || Vars[I].IsSole) {
+      setCurrent(I, Same ? Term : "false");
       continue;
     }
     for (size_t K = Live.size() - 1; K-- > 0;)
