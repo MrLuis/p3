@@ -1,0 +1,91 @@
+; The crypto unit, compiled without range and overflow checks, stays inside its arrays and
+; strings (see rtl.test): the block ciphers for a text of any length, the big numbers for
+; up to MaxLimbs limbs, the DER of a signature for any bytes. Only that is proved, not
+; that a cipher computes the right thing: tests/run/crypto*.pas have the vectors.
+; REQUIRES: z3
+; RUN: rm -rf %t
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/crypto.pas > %t.txt
+; RUN: FileCheck %s --implicit-check-not=": failed" < %t.txt
+;
+; CHECK: proved   ChaCha20Xor {{.*}}ends
+; CHECK: proved   Poly1305Mac {{.*}}ends
+; CHECK: proved   w {{.*}}check
+; CHECK: proved   ChaCha20Poly1305Seal {{.*}}check
+; CHECK: proved   ChaCha20Poly1305Open {{.*}}check
+; CHECK: proved   AesGcmSeal {{.*}}check
+; CHECK: proved   AesGcmOpen {{.*}}check
+; CHECK: proved   X25519PublicKey {{.*}}ends
+; CHECK: proved   X25519Shared {{.*}}ends
+; CHECK: proved   P256PublicKey {{.*}}check
+; CHECK: proved   P256Shared {{.*}}check
+; CHECK: proved   EcdsaRawToDer {{.*}}check
+; CHECK: proved   EcdsaDerToRaw {{.*}}check
+; CHECK: proved   EcdsaP256Sign {{.*}}check
+; CHECK: proved   EcdsaP256Verify {{.*}}check
+; CHECK: proved   P384PublicKey {{.*}}check
+; CHECK: proved   EcdsaP384Verify {{.*}}check
+; CHECK: proved   RsaVerifyPkcs1 {{.*}}ends
+; CHECK: proved   RsaVerifyPss {{.*}}ends
+; CHECK: proved   RsaSignPss {{.*}}check
+; CHECK: proved   le32s {{.*}}check
+; CHECK: proved   putLe32 {{.*}}check
+; CHECK: proved   quarter {{.*}}check
+; CHECK: proved   chachaBlock {{.*}}ends
+; CHECK: proved   zeros {{.*}}ends
+; CHECK: proved   pad16 {{.*}}check
+; CHECK: proved   le64str {{.*}}ends
+; CHECK: proved   be64str {{.*}}ends
+; CHECK: proved   chachaTag {{.*}}check
+; CHECK: proved   subWord {{.*}}check
+; CHECK: proved   aesExpand {{.*}}ends
+; CHECK: proved   xtime {{.*}}check
+; CHECK: proved   addRoundKey {{.*}}ends
+; CHECK: proved   aesEncrypt {{.*}}ends
+; CHECK: proved   blockToGf {{.*}}ends
+; CHECK: proved   gfMul {{.*}}ends
+; CHECK: proved   gcmTag {{.*}}ends
+; CHECK: proved   gcmCtr {{.*}}ends
+; CHECK: proved   gcmSizesOk {{.*}}check
+; CHECK: proved   feCarry {{.*}}ends
+; CHECK: proved   feSwap {{.*}}ends
+; CHECK: proved   feAdd {{.*}}ends
+; CHECK: proved   feSub {{.*}}ends
+; CHECK: proved   feMul {{.*}}ends
+; CHECK: proved   feUnpack25519 {{.*}}ends
+; CHECK: proved   fePack25519 {{.*}}ends
+; CHECK: proved   edPack {{.*}}check
+; CHECK: proved   bigZero {{.*}}ends
+; CHECK: proved   bigIsZero {{.*}}ends
+; CHECK: proved   bigCmp {{.*}}ends
+; CHECK: proved   bigAdd {{.*}}ends
+; CHECK: proved   bigSub {{.*}}ends
+; CHECK: proved   bigCondMove {{.*}}ends
+; CHECK: proved   bigModAdd {{.*}}check
+; CHECK: proved   bigModSub {{.*}}check
+; CHECK: proved   bigFromBytesBE {{.*}}ends
+; CHECK: proved   bigToBytesBE {{.*}}ends
+; CHECK: proved   bigFromBytesLE {{.*}}ends
+; CHECK: proved   bigToBytesLE {{.*}}ends
+; CHECK: proved   bigModBits {{.*}}ends
+; CHECK: proved   montN0Inv {{.*}}ends
+; CHECK: proved   montMul {{.*}}ends
+; CHECK: proved   montTo {{.*}}check
+; CHECK: proved   montFrom {{.*}}check
+; CHECK: proved   primeModInv {{.*}}check
+; CHECK: proved   edLoadL {{.*}}ends
+; CHECK: proved   edReduce64LE {{.*}}check
+; CHECK: proved   initP256 {{.*}}ends
+; CHECK: proved   initP384 {{.*}}ends
+; CHECK: proved   jacSetInf {{.*}}check
+; CHECK: proved   jacCondMove {{.*}}check
+; CHECK: proved   ecToAffine {{.*}}check
+; CHECK: proved   ecBasePoint {{.*}}check
+; CHECK: proved   ecPublicKey {{.*}}check
+; CHECK: proved   derEncodeInt {{.*}}ends
+; CHECK: proved   derReadLen {{.*}}ends
+; CHECK: proved   derReadPositiveInt {{.*}}ends
+; CHECK: proved   ecdsaVerifyCurve {{.*}}check
+; CHECK: proved   stripLeadingZeros {{.*}}ends
+; CHECK: proved   rsaBitLen {{.*}}ends
+; CHECK: proved   rsaRawPublic {{.*}}check
+; CHECK: proved   mgf1 {{.*}}check
