@@ -553,6 +553,9 @@ end;
 
 procedure JsonLineColumn(const Text: string; Offset: Integer;
                          out Line, Column: Integer);
+  requires Length(Text) < MaxInt;
+  ensures (Line >= 1) and (Column >= 1);
+  modifies nothing;
 var
   I: Integer;
 begin
@@ -561,6 +564,8 @@ begin
   if Offset > Length(Text) then
     Offset := Length(Text);
   for I := 1 to Offset do
+  begin
+    invariant (Line >= 1) and (Line <= I) and (Column >= 1) and (Column <= I);
     if Text[I] = #10 then
     begin
       Inc(Line);
@@ -568,10 +573,14 @@ begin
     end
     else
       Inc(Column);
+  end;
 end;
 
 { The length of the UTF-8 sequence at S[1 + I] (of Len bytes), 0 if invalid. }
 function Utf8SequenceLength(const S: string; I, Len: Integer): Integer;
+  requires (I >= 0) and (I < Len) and (Len <= Length(S));
+  ensures (Result >= 0) and (Result <= 4) and (Result <= Len - I);
+  modifies nothing;
 var
   B, B1: Byte;
   N, K: Integer;
@@ -789,6 +798,9 @@ end;
 { --- the reader --- }
 
 function HexValue(C: Char): Integer; inline;
+  requires C in ['0'..'9', 'a'..'f', 'A'..'F'];
+  ensures (Result >= 0) and (Result <= 15);
+  modifies nothing;
 begin
   case C of
     '0'..'9': Result := Ord(C) - Ord('0');
@@ -800,20 +812,33 @@ end;
 
 { The code point of the 4 hex digits at S[1 + I] (checked before). }
 function Hex4(const S: string; I: Integer): Integer; inline;
+  requires (I >= 0) and (I <= Length(S) - 4);
+  requires (S[1 + I] in ['0'..'9', 'a'..'f', 'A'..'F']) and (S[2 + I] in ['0'..'9', 'a'..'f', 'A'..'F']);
+  requires (S[3 + I] in ['0'..'9', 'a'..'f', 'A'..'F']) and (S[4 + I] in ['0'..'9', 'a'..'f', 'A'..'F']);
+  ensures (Result >= 0) and (Result <= $FFFF);
+  modifies nothing;
 begin
   Result := (HexValue(S[1 + I]) shl 12) or (HexValue(S[2 + I]) shl 8) or
             (HexValue(S[3 + I]) shl 4) or HexValue(S[4 + I]);
 end;
 
 function IsHex4(const S: string; I, Len: Integer): Boolean;
+  requires (I >= 0) and (Len >= 0) and (Len <= Length(S));
+  ensures Result implies (I <= Len - 4);
+  ensures Result implies ((S[1 + I] in ['0'..'9', 'a'..'f', 'A'..'F']) and (S[2 + I] in ['0'..'9', 'a'..'f', 'A'..'F']));
+  ensures Result implies ((S[3 + I] in ['0'..'9', 'a'..'f', 'A'..'F']) and (S[4 + I] in ['0'..'9', 'a'..'f', 'A'..'F']));
+  modifies nothing;
 var
   K: Integer;
 begin
   Result := I <= Len - 4;
   if Result then
     for K := I to I + 3 do
+    begin
+      invariant Result implies (forall J in I..K - 1: S[1 + J] in ['0'..'9', 'a'..'f', 'A'..'F']);
       if not (S[1 + K] in ['0'..'9', 'a'..'f', 'A'..'F']) then
         Result := False;
+    end;
 end;
 
 

@@ -208,30 +208,35 @@ end;
 
 function WsValidUtf8(const S: string): Boolean;
 var
-  i, n, need: Integer;
+  i, n, need, first: Integer;
   c: Byte;
   cp, lo: Cardinal;
 begin
   Result := false;
   n := Length(S);
-  i := 1;
-  while i <= n do
+  i := 0; { how many bytes were read }
+  while i < n do
   begin
+    invariant (i >= 0) and (i <= n);
+    decreases n - i;
+    i := i + 1;
+    first := i;
     c := Ord(S[i]);
     if c < $80 then
-    begin
-      i := i + 1;
       continue;
-    end;
     if (c >= $C2) and (c <= $DF) then begin need := 1; cp := c and $1F; lo := $80; end
     else if (c >= $E0) and (c <= $EF) then begin need := 2; cp := c and $0F; lo := $800; end
     else if (c >= $F0) and (c <= $F4) then begin need := 3; cp := c and $07; lo := $10000; end
     else
       exit;
-    if i + need > n then
+    if need > n - i then
       exit;
     while need > 0 do
     begin
+      invariant (need >= 0) and (need <= 3) and (i >= first) and (need <= n - i);
+      invariant ((need = 3) implies (cp < 8)) and ((need = 2) implies (cp < $200)) and
+        ((need = 1) implies (cp < $8000));
+      decreases need;
       i := i + 1;
       c := Ord(S[i]);
       if (c and $C0) <> $80 then
@@ -241,7 +246,6 @@ begin
     end;
     if (cp < lo) or (cp > $10FFFF) or ((cp >= $D800) and (cp <= $DFFF)) then
       exit;
-    i := i + 1;
   end;
   Result := true;
 end;
@@ -856,15 +860,18 @@ var
   i, start: Integer;
 begin
   v := LowerCase(Value) + ',';
-  start := 1;
+  start := 0; { the last ',' }
   for i := 1 to Length(v) do
+  begin
+    invariant (start >= 0) and (start < i);
     if v[i] = ',' then
     begin
-      t := Trim(Copy(v, start, i - start));
+      t := Trim(Copy(v, start + 1, i - start - 1));
       if t = Token then
         exit(true);
-      start := i + 1;
+      start := i;
     end;
+  end;
   Result := false;
 end;
 
@@ -876,30 +883,40 @@ end;
 { checks the request and sets the 101 (or the error answer) }
 { the I-th (0-based) comma-separated item of S, trimmed; '' past the end }
 function Item(const S: string; I: Integer): string;
+  requires Length(S) < MaxInt;
 var
   k, start, n: Integer;
 begin
   n := 0;
-  start := 1;
+  start := 0; { the last ',' }
   for k := 1 to Length(S) + 1 do
+  begin
+    invariant (start >= 0) and (start < k) and (n >= 0) and (n < k);
     if (k > Length(S)) or (S[k] = ',') then
     begin
       if n = I then
-        exit(Trim(Copy(S, start, k - start)));
+        exit(Trim(Copy(S, start + 1, k - start - 1)));
       n := n + 1;
-      start := k + 1;
+      start := k;
     end;
+  end;
   Result := '';
 end;
 
 function ItemCount(const S: string): Integer;
+  requires Length(S) < MaxInt;
+  ensures (Result >= 1) and (Result <= Length(S) + 1);
+  modifies nothing;
 var
   k: Integer;
 begin
   Result := 1;
   for k := 1 to Length(S) do
+  begin
+    invariant (Result >= 1) and (Result <= k);
     if S[k] = ',' then
       Result := Result + 1;
+  end;
 end;
 
 function Handshake(C: THttpContext; const Protocols: string; out Chosen: string): Boolean;
@@ -1088,7 +1105,7 @@ begin
   e := Pos(#13#10, rest);
   if e = 0 then
     exit;
-  rest := Copy(rest, e + 2, MaxInt);       { (past the status line) }
+  Delete(rest, 1, e + 1);                  { (past the status line) }
   while rest <> '' do
   begin
     e := Pos(#13#10, rest);
@@ -1100,11 +1117,14 @@ begin
     else
     begin
       line := Copy(rest, 1, e - 1);
-      rest := Copy(rest, e + 2, MaxInt);
+      Delete(rest, 1, e + 1);
     end;
     c := Pos(':', line);
     if (c > 0) and SameText(Trim(Copy(line, 1, c - 1)), Name) then
-      exit(Trim(Copy(line, c + 1, MaxInt)));
+    begin
+      Delete(line, 1, c);
+      exit(Trim(line));
+    end;
   end;
 end;
 

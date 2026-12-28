@@ -473,6 +473,9 @@ const
 
 procedure XmlLineColumn(const Text: string; Offset: Integer;
                         out Line, Column: Integer);
+  requires Length(Text) < MaxInt;
+  ensures (Line >= 1) and (Column >= 1);
+  modifies nothing;
 var
   I: Integer;
 begin
@@ -481,6 +484,8 @@ begin
   if Offset > Length(Text) then
     Offset := Length(Text);
   for I := 1 to Offset do
+  begin
+    invariant (Line >= 1) and (Line <= I) and (Column >= 1) and (Column <= I);
     if Text[I] = #10 then
     begin
       Inc(Line);
@@ -488,6 +493,7 @@ begin
     end
     else
       Inc(Column);
+  end;
 end;
 
 function RaiseXmlErrorAt(const Text, Reason: string; At: Integer): EXmlError;
@@ -507,6 +513,11 @@ end;
 
 function DecodeUtf8Scalar(const S: string; I, Len: Integer;
                           out CodePoint, ByteLen: Integer): Boolean;
+  requires (I >= 0) and (Len <= Length(S));
+  ensures Result implies ((ByteLen >= 1) and (ByteLen <= 4) and (ByteLen <= Len - I));
+  ensures Result implies ((CodePoint >= 0) and (CodePoint <= $10FFFF) and
+    ((CodePoint < $D800) or (CodePoint > $DFFF)));
+  modifies nothing;
 var
   B0, B1, B2, B3: Byte;
 begin

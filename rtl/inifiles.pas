@@ -309,6 +309,12 @@ end;
 
 { up to MaxLen digits at S[P] as a number; False if there is none }
 function Digits(const S: string; var P: Integer; MaxLen: Integer; out N: Integer): Boolean;
+  requires (P >= 1) and (MaxLen >= 1) and (MaxLen <= 4) and (Length(S) < MaxInt);
+  ensures (P >= old(P)) and (P - old(P) <= MaxLen) and (Result = (P > old(P)));
+  ensures (N >= 0) and ((P = old(P)) implies (N = 0));
+  ensures ((P - old(P) = 1) implies (N <= 9)) and ((P - old(P) = 2) implies (N <= 99));
+  ensures ((P - old(P) = 3) implies (N <= 999)) and (N <= 9999);
+  modifies nothing;
 var
   Start: Integer;
 begin
@@ -316,6 +322,10 @@ begin
   Start := P;
   while (P <= Length(S)) and (P - Start < MaxLen) and (S[P] in ['0'..'9']) do
   begin
+    invariant (Start = old(P)) and (P >= Start) and (P - Start <= MaxLen) and (N >= 0);
+    invariant ((P = Start) implies (N = 0)) and ((P - Start = 1) implies (N <= 9)) and
+      ((P - Start = 2) implies (N <= 99)) and ((P - Start = 3) implies (N <= 999)) and (N <= 9999);
+    decreases MaxLen - (P - Start);
     N := N * 10 + Ord(S[P]) - Ord('0');
     Inc(P);
   end;
@@ -323,6 +333,9 @@ begin
 end;
 
 function Skip(const S: string; var P: Integer; C: Char): Boolean;
+  requires (P >= 1) and (Length(S) < MaxInt);
+  ensures (Result implies (P = old(P) + 1)) and (not Result implies (P = old(P)));
+  modifies nothing;
 begin
   Result := (P <= Length(S)) and (S[P] = C);
   if Result then
@@ -331,47 +344,60 @@ end;
 
 { yyyy-mm-dd at S[P] }
 function ScanDate(const S: string; var P: Integer; out Value: TDateTime): Boolean;
+  requires (P >= 1) and (Length(S) < MaxInt);
+  ensures P >= old(P);
 const
   Days: array[1..12] of Integer = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
 var
-  Y, M, D: Integer;
+  Y, M, D, At: Integer;
 begin
   Value := 0;
-  Result := Digits(S, P, 4, Y) and Skip(S, P, '-') and Digits(S, P, 2, M) and
-            Skip(S, P, '-') and Digits(S, P, 2, D);
+  At := P;
+  Result := Digits(S, At, 4, Y) and Skip(S, At, '-') and Digits(S, At, 2, M) and
+            Skip(S, At, '-') and Digits(S, At, 2, D);
   Result := Result and (Y >= 1) and (M >= 1) and (M <= 12) and (D >= 1);
   if Result then
     Result := (D <= Days[M]) and ((M <> 2) or (D <= 28) or IsLeapYear(Y));
   if Result then
     Value := EncodeDate(Y, M, D);
+  P := At;
 end;
 
 { hh:nn[:ss[.zzz]] at S[P] }
 function ScanTime(const S: string; var P: Integer; out Value: TDateTime): Boolean;
+  requires (P >= 1) and (Length(S) < MaxInt);
+  ensures P >= old(P);
 var
-  H, N, Sec, Ms, Start: Integer;
+  H, N, Sec, Ms, At, Count: Integer;
 begin
   Value := 0;
   Sec := 0;
   Ms := 0;
-  Result := Digits(S, P, 2, H) and Skip(S, P, ':') and Digits(S, P, 2, N);
-  if Result and Skip(S, P, ':') then
+  At := P;
+  Result := Digits(S, At, 2, H) and Skip(S, At, ':') and Digits(S, At, 2, N);
+  if Result and Skip(S, At, ':') then
   begin
-    Result := Digits(S, P, 2, Sec);
-    if Result and Skip(S, P, '.') then
+    Result := Digits(S, At, 2, Sec);
+    if Result and Skip(S, At, '.') then
     begin
-      Start := P;
-      Result := Digits(S, P, 3, Ms);
-      while P - Start < 3 do
+      Count := At;
+      Result := Digits(S, At, 3, Ms);
+      Count := At - Count; { '.5' is 500 milliseconds }
+      while Count < 3 do
       begin
+        invariant (Count >= 0) and (Count <= 3) and (Ms >= 0) and (Ms <= 999);
+        invariant ((Count = 2) implies (Ms <= 99)) and ((Count = 1) implies (Ms <= 9)) and
+          ((Count = 0) implies (Ms = 0));
+        decreases 3 - Count;
         Ms := Ms * 10;
-        Inc(Start);
+        Inc(Count);
       end;
     end;
   end;
   Result := Result and (H < 24) and (N < 60) and (Sec < 60);
   if Result then
     Value := EncodeTime(H, N, Sec, Ms);
+  P := At;
 end;
 
 function TCustomIniFile.ReadDate(const Section, Ident: string; Default: TDateTime): TDateTime;
@@ -492,6 +518,8 @@ const
 
 { the same for names that differ only in case, so one index serves both }
 function NameHash(const S: string): Integer;
+  ensures Result >= 0;
+  modifies nothing;
 var
   I: Integer;
   C: Char;
@@ -510,20 +538,32 @@ end;
 
 { a table at least four times as large as what goes in it }
 function SlotCount(N: Integer): Integer;
+  requires (N >= 0) and (N <= 268435456); { (more would need a table past maxint) }
+  ensures (Result >= 64) and (Result >= N * 4);
+  modifies nothing;
 begin
   Result := 64;
   while Result < N * 4 do
+  begin
+    invariant Result >= 64;
+    decreases N * 4 - Result;
     Result := Result * 2;
+  end;
 end;
 
 { Slots has a free place: of equal names the first added is the first found }
 procedure AddSlot(var Slots: array of Integer; const Name: string; Value: Integer);
+  requires Length(Slots) > 0;
+  modifies nothing;
 var
   P: Integer;
 begin
   P := NameHash(Name) and (Length(Slots) - 1);
   while Slots[P] <> 0 do
+  begin
+    invariant (P >= 0) and (P < Length(Slots));
     P := (P + 1) and (Length(Slots) - 1);
+  end;
   Slots[P] := Value;
 end;
 
