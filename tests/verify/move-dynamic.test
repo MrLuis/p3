@@ -1,0 +1,35 @@
+; p3 verify: the bytes of a dynamic array variable are a pointer to its elements, so Move from
+; the whole variable copies no element (rule M2 of docs/verification-semantics.md). It was
+; encoded as if it did, and First was "proved" though it fails when it runs.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/move.pas | FileCheck %s
+; RUN: %p3-project --mode=objfpc %t/move.pas -o %t/run
+; RUN: %t/run | FileCheck %s --check-prefix=PRINTS
+; CHECK: unknown  First: the bytes of a dynamic array variable (line 8)
+; CHECK: proved   Elements (
+; PRINTS: 1 differs
+; PRINTS-NEXT: 1 same
+;--- move.pas
+program move1;
+type TInts = array of Integer;
+var X: TInts;
+procedure First(const A: TInts);
+  requires Length(A) = 2;
+var B: array[0..1] of Integer;
+begin
+  Move(A, B, 8);
+  if B[0] = A[0] then WriteLn(A[0], ' same') else WriteLn(A[0], ' differs');
+end;
+procedure Elements(const A: TInts);
+  requires Length(A) = 2;
+var B: array[0..1] of Integer;
+begin
+  Move(A[0], B, 8);
+  Assert((B[0] = A[0]) and (B[1] = A[1]));
+  if B[0] = A[0] then WriteLn(A[0], ' same') else WriteLn(A[0], ' differs');
+end;
+begin
+  SetLength(X, 2); X[0] := 1;
+  First(X); Elements(X);
+end.
