@@ -497,6 +497,8 @@ begin
 end;
 
 function RaiseXmlErrorAt(const Text, Reason: string; At: Integer): EXmlError;
+  ensures Result <> nil;
+  modifies nothing;
 var
   L, C: Integer;
 begin
@@ -579,6 +581,7 @@ begin
 end;
 
 function IsValidXmlChar(CP: Integer): Boolean; inline;
+  modifies nothing;
 begin
   Result := (CP = $9) or (CP = $A) or (CP = $D) or
             ((CP >= $20) and (CP <= $D7FF)) or
@@ -587,6 +590,7 @@ begin
 end;
 
 function IsXmlNameStartScalar(CP: Integer): Boolean;
+  modifies nothing;
 begin
   Result := ((CP >= $C0) and (CP <= $D6)) or
             ((CP >= $D8) and (CP <= $F6)) or
@@ -603,6 +607,7 @@ begin
 end;
 
 function IsXmlNameCharScalar(CP: Integer): Boolean;
+  modifies nothing;
 begin
   Result := IsXmlNameStartScalar(CP) or (CP = $B7) or
             ((CP >= $0300) and (CP <= $036F)) or
@@ -682,6 +687,9 @@ end;
   after it would be outside the buffer. Bytes past maxint: EIntOverflow. }
 [NoInline]
 procedure GrowBuf(var Buf: TXmlCharBuf; Len, N: Integer);
+  requires (Len >= 0) and (N >= 0);
+  ensures Length(Buf) - Len >= N;
+  modifies nothing;
 var
   Need, Cap: Integer;
 begin
@@ -716,6 +724,9 @@ begin
 end;
 
 procedure AddChar(var Buf: TXmlCharBuf; var Len: Integer; C: Char); inline;
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= 1) and (Len - 1 = old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 begin
   if Len >= Length(Buf) then
     GrowBuf(Buf, Len, 1);
@@ -730,6 +741,10 @@ begin
 end;
 
 procedure AppendUtf8Scalar(var Buf: TXmlCharBuf; var Len: Integer; CP: Integer); inline;
+  requires (CP >= 0) and (CP <= $10FFFF);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len > old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 begin
   if CP < $80 then
     AddChar(Buf, Len, Chr(CP))
@@ -783,18 +798,43 @@ begin
 end;
 
 procedure AppendUInt64ToBuf(var Buf: TXmlCharBuf; var Len: Integer; U: QWord);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   Digits: array[0..23] of Char;
   N: Integer;
 begin
   N := 0;
   repeat
+    { (a digit less each time: no more than 20) }
+    invariant (N >= 0) and (N <= 19) and ((N = 0) or (U > 0));
+    invariant (N >= 1) implies (U <= 1844674407370955161);
+    invariant (N >= 2) implies (U <= 184467440737095516);
+    invariant (N >= 3) implies (U <= 18446744073709551);
+    invariant (N >= 4) implies (U <= 1844674407370955);
+    invariant (N >= 5) implies (U <= 184467440737095);
+    invariant (N >= 6) implies (U <= 18446744073709);
+    invariant (N >= 7) implies (U <= 1844674407370);
+    invariant (N >= 8) implies (U <= 184467440737);
+    invariant (N >= 9) implies (U <= 18446744073);
+    invariant (N >= 10) implies (U <= 1844674407);
+    invariant (N >= 11) implies (U <= 184467440);
+    invariant (N >= 12) implies (U <= 18446744);
+    invariant (N >= 13) implies (U <= 1844674);
+    invariant (N >= 14) implies (U <= 184467);
+    invariant (N >= 15) implies (U <= 18446);
+    invariant (N >= 16) implies (U <= 1844);
+    invariant (N >= 17) implies (U <= 184);
+    invariant (N >= 18) implies (U <= 18);
+    invariant (N >= 19) implies (U <= 1);
     Digits[N] := Chr(Ord('0') + Integer(U mod 10));
     U := U div 10;
     Inc(N);
   until U = 0;
   while N > 0 do
   begin
+    invariant (N <= 20) and (Len >= old(Len)) and (Len >= 0) and (Len <= Length(Buf));
     Dec(N);
     AddChar(Buf, Len, Digits[N]);
   end;
@@ -878,6 +918,9 @@ end;
   CodePoint (>= 0) and advancing NextIdx past ';'. Raises EXmlError if invalid. }
 function ParseEntityRef(const Text: string; AmpIdx, StopIdx: Integer;
                         out CodePoint, NextIdx: Integer): Boolean;
+  requires (AmpIdx >= 0) and (AmpIdx < StopIdx) and (StopIdx <= Length(Text));
+  requires Length(Text) < MaxInt;
+  modifies nothing;
 var
   Semi, I, Len, D: Integer;
   V: Int64;
@@ -887,7 +930,11 @@ begin
   CodePoint := 0;
   Semi := AmpIdx + 1;
   while (Semi < StopIdx) and (Semi - AmpIdx <= 14) and (Text[1 + Semi] <> ';') do
+  begin
+    invariant (Semi > AmpIdx) and (Semi <= StopIdx);
+    decreases StopIdx - Semi;
     Inc(Semi);
+  end;
   if (Semi >= StopIdx) or (Text[1 + Semi] <> ';') or (Semi = AmpIdx + 1) then
     raise RaiseXmlErrorAt(Text, 'unterminated or empty entity reference', AmpIdx);
   NextIdx := Semi + 1;
@@ -904,6 +951,7 @@ begin
         raise RaiseXmlErrorAt(Text, 'empty hex character reference', AmpIdx);
       for I := AmpIdx + 3 to Semi - 1 do
       begin
+        invariant (V >= 0) and (V <= $10FFFF);
         C := Text[1 + I];
         if (C >= '0') and (C <= '9') then D := Ord(C) - Ord('0')
         else if (C >= 'a') and (C <= 'f') then D := Ord(C) - Ord('a') + 10
@@ -918,6 +966,7 @@ begin
     begin
       for I := AmpIdx + 2 to Semi - 1 do
       begin
+        invariant (V >= 0) and (V <= $10FFFF);
         C := Text[1 + I];
         if (C < '0') or (C > '9') then
           raise RaiseXmlErrorAt(Text, 'invalid decimal digit in character reference', I);
@@ -1077,7 +1126,7 @@ begin
   if I > Length(T) then
     raise RaiseXmlErrorAt(Text, 'expected an unsigned 64-bit integer, found ''' + S + '''', At);
   V := 0;
-  while I <= Length(T) do
+  for I := I to Length(T) do
   begin
     if (T[I] < '0') or (T[I] > '9') then
       raise RaiseXmlErrorAt(Text, 'expected an unsigned 64-bit integer, found ''' + S + '''', At);
@@ -1087,7 +1136,6 @@ begin
       raise RaiseXmlErrorAt(Text, 'unsigned integer overflow in ''' + S + '''', At);
     Next := V * 10 + D;
     V := Next;
-    Inc(I);
   end;
   Result := V;
 end;
@@ -1159,6 +1207,8 @@ begin
 end;
 
 procedure TXmlReader.Fail(const Reason: string; At: Integer);
+  ensures False;   { (it always raises) }
+  modifies nothing;
 begin
   raise RaiseXmlErrorAt(FText, Reason, At);
 end;
@@ -1195,6 +1245,9 @@ begin
 end;
 
 procedure TXmlReader.ValidateEntityAt(var PosIdx: Integer; StopIdx: Integer);
+  requires (PosIdx >= 0) and (PosIdx < StopIdx) and (StopIdx <= Length(FText));
+  requires Length(FText) < MaxInt;
+  modifies nothing;
 var
   CP, NextIdx: Integer;
 begin
@@ -1203,6 +1256,10 @@ begin
 end;
 
 function TXmlReader.ScanName(out Start, Len, Colon: Integer): Boolean;
+  requires (FPos >= 0) and (FLen <= Length(FText));
+  ensures Result implies ((Start = old(FPos)) and (Len >= 1) and (FPos = Start + Len));
+  ensures Result implies ((FPos <= FLen) and (Colon < Len));
+  modifies FPos;
 var
   I, CP, Step: Integer;
   B: Byte;
@@ -1232,6 +1289,8 @@ begin
 
   while I < FLen do
   begin
+    invariant (I > Start) and (I <= FLen) and (Colon < I - Start);
+    decreases FLen - I;
     B := Ord(FText[1 + I]);
     if B < $80 then
     begin

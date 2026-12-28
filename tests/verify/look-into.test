@@ -1,0 +1,327 @@
+; p3 verify: a call of a small function without a contract, whose body is one expression, is
+; that expression. Not one that changes something, has a contract, loops, is virtual, or
+; reads its result before it is set: of those a caller knows what they ensure. The program
+; checks the facts of good.pas when it runs; the claims of wrong.pas that are false when it
+; runs, or that nobody promised, are not proved.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project verify --timeout=60 --mode=objfpc --json %t/good.pas | FileCheck %s --check-prefix=JSON
+; RUN: %p3-project --mode=objfpc --fassertions --fcontracts %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: cd %t && not %p3-project verify --timeout=60 --mode=objfpc unit.pas | FileCheck %s --check-prefix=UNIT
+
+; GOOD: proved   Facts (
+; GOOD: proved   NothingForgotten (
+; GOOD: proved   InATry (
+; GOOD: proved   TStack.Pop (
+; GOOD: proved   TStack.Rename (
+; GOOD: proved   TStack.Pass (
+; GOOD: assumed: At returns{{$}}
+; GOOD: assumed: LastDigit returns (looked into)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; JSON: "LastDigit returns (looked into)"
+; RUNNING: RUN-OK
+
+; WRONG: failed   NoChange: assertion
+; WRONG: failed   NoNested: assertion
+; WRONG: failed   NoContract: assertion
+; WRONG-NEXT: when after Promised at line
+; WRONG-NEXT: this may never occur: of Promised only what it ensures is known
+; WRONG: failed   NoUnset: assertion
+; WRONG: failed   NoOverflow: assertion
+; (what is shown of a function that was looked into is so: nothing more is to be said of it)
+; WRONG: failed   NoSign: assertion
+; WRONG-NEXT: when N = {{-[0-9]+}}, and after LastDigit at line {{[0-9]+}} LastDigit = {{-[0-9]+$}}
+; WRONG-NEXT: failed   NoLoop: assertion
+; WRONG: unknown  TBox.NoVirtual: a call of a virtual method: 'V'
+; WRONG: unknown  NoResult: the result of 'Junk' before it is set
+
+; (another unit can change without this one)
+; UNIT: failed   Other: assertion
+; UNIT: assumed: PlusOne returns{{$}}
+
+;--- good.pas
+program good;
+type
+  TInts = array of Integer;
+  TStack = class
+    FItems: TInts;
+    FCount: Integer;
+    FName: string;
+    function Count: Integer;
+    function IsEmpty: Boolean;
+    function Name: string;
+    procedure Pop;
+    procedure Rename;
+    procedure Pass;
+  end;
+var
+  G: Integer;
+
+function LastDigit(N: Integer): Integer;
+begin
+  Result := N mod 10;
+end;
+
+function Tens(N: Integer): Integer;
+begin
+  Tens := LastDigit(N div 10);
+end;
+
+function GetG: Integer;
+begin
+  Result := G;
+end;
+
+function IsUpper(C: Char): Boolean;
+begin
+  Result := (C >= 'A') and (C <= 'Z');
+end;
+
+function At(const A: array of Integer; I: Integer): Integer;
+  { (two assignments: not looked into) }
+begin
+  if (I < 0) or (I > High(A)) then
+    Result := 0
+  else
+    Result := A[I];
+end;
+
+function HalfLength(const A: array of Integer): Integer;
+begin
+  Result := Length(A) div 2;
+end;
+
+function Greeting(const S: string): string;
+begin
+  Result := 'hi ' + S;
+end;
+
+function Half(X: Double): Double;
+begin
+  Result := X / 2;
+end;
+
+procedure Facts;
+var A: array[0..2] of Integer; I: Integer;
+begin
+  Assert(LastDigit(13) = 3);
+  Assert(Tens(427) = 2);
+  Assert(IsUpper('B') and not IsUpper('b'));
+  if IsUpper('B') then I := 1 else I := 2;
+  Assert(I = 1);
+  A[0] := 0; A[1] := 0; A[2] := 0;
+  Assert(HalfLength(A) = 1);
+  Assert(Greeting('you') = 'hi you');
+  Assert(Half(3.0) = 1.5);
+  I := At(A, 1);
+end;
+
+{ (a call of a routine without modifies may change any global: not these) }
+procedure NothingForgotten;
+begin
+  G := 5;
+  Assert(LastDigit(4) + GetG = 9);
+  Assert(G = 5);
+  G := GetG + 1;
+  Assert(GetG = 6);
+end;
+
+procedure InATry;
+begin
+  G := 1;
+  try
+    G := LastDigit(13);
+    G := 9;
+  except
+    Assert((G = 1) or (G = 3));
+  end;
+end;
+
+function TStack.Count: Integer;
+begin
+  Result := FCount;
+end;
+
+function TStack.IsEmpty: Boolean;
+begin
+  Result := Count <= 0;
+end;
+
+function TStack.Name: string;
+begin
+  Result := FName;
+end;
+
+procedure TStack.Pop;
+  requires FCount <= Length(FItems);
+begin
+  if IsEmpty then
+    Exit;
+  FCount := Count - 1;
+  Assert((FCount >= 0) and (FCount < Length(FItems)));
+end;
+
+{ (what a string function gave is not the variable) }
+procedure TStack.Rename;
+var S: string;
+begin
+  FName := 'a';
+  S := Name + 'b';
+  FName := 'c';
+  Assert(S = 'ab');
+end;
+
+{ (a routine that gets a field by reference could change it: this one does not) }
+procedure TStack.Pass;
+begin
+  FCount := 3;
+  if HalfLength(FItems) >= 0 then
+    Assert(FCount = 3);
+end;
+
+var S: TStack;
+begin
+  Facts; NothingForgotten; InATry;
+  S := TStack.Create;
+  SetLength(S.FItems, 2); S.FCount := 1;
+  S.Pop; S.Pop; S.Rename; S.Pass;
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+type
+  TBox = class
+    function V: Integer; virtual;
+    procedure NoVirtual;
+  end;
+var
+  G: Integer;
+
+function Next: Integer;
+begin
+  G := (G + 1) mod 100;
+  Result := G;
+end;
+
+function Later: Integer;
+begin
+  Result := Next div 2;
+end;
+
+function Promised(N: Integer): Integer;
+  requires N < 100;
+  ensures Result > N;
+begin
+  Result := N + 1;
+end;
+
+function Junk: Integer;
+begin
+  Result := Result div 2;
+end;
+
+function Twice(N: Integer): Integer;
+begin
+  Result := N * 2;
+end;
+
+function LastDigit(N: Integer): Integer;
+begin
+  Result := N mod 10;
+end;
+
+function Round_(N: Integer): Integer;
+begin
+  Result := Round_(N) div 2;
+end;
+
+procedure NoChange;
+begin
+  G := 1;
+  if Next >= 0 then
+    Assert(G = 1);
+end;
+
+procedure NoNested;
+begin
+  G := 1;
+  if Later >= 0 then
+    Assert(G = 1);
+end;
+
+{ (its contract is what it promises: the body may change) }
+procedure NoContract;
+begin
+  Assert(Promised(3) = 4);
+end;
+
+procedure NoUnset;
+begin
+  if Junk = 1 then
+    Assert(Junk = 1);
+end;
+
+{ (Twice does not return: but nothing is proved from that) }
+procedure NoOverflow;
+var I: Integer;
+begin
+  I := Twice(MaxInt);
+  Assert(I = 0);
+end;
+
+procedure NoSign(N: Integer);
+begin
+  Assert(LastDigit(N) >= 0);
+end;
+
+procedure NoLoop(N: Integer);
+begin
+  Assert(Round_(N) = 1);
+end;
+
+function TBox.V: Integer;
+begin
+  Result := 1;
+end;
+
+procedure TBox.NoVirtual;
+begin
+  Assert(V = 1);
+end;
+
+{ (a contract that calls it: two calls need not give the same) }
+procedure NeedsJunk;
+  requires Junk = 1;
+begin
+end;
+
+procedure NoResult;
+  requires Junk = 1;
+begin
+  NeedsJunk;
+end;
+
+begin
+end.
+;--- other.pas
+unit other;
+interface
+function PlusOne(N: Integer): Integer;
+implementation
+function PlusOne(N: Integer): Integer;
+begin
+  Result := N + 1;
+end;
+end.
+;--- unit.pas
+program units;
+uses other;
+procedure Other;
+begin
+  Assert(PlusOne(1) = 2);
+end;
+begin
+end.

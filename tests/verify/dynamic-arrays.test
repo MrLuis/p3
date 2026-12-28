@@ -1,0 +1,426 @@
+; p3 verify: dynamic arrays (rule O18 of docs/verification-semantics.md): SetLength, a whole
+; array assigned, given to a routine or returned, and the elements of an array that no other
+; variable shares. Every fact of good.pas is proved, and the program checks them when it runs.
+; Every claim of wrong.pas is false: none is proved, and each stops the program that runs it.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc --fcontracts --fassertions %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; (what -felide-proved-checks asks for: both compilers crashed on these two assignments)
+; RUN: %p3-project verify --write-elision=%t/e.txt --timeout=60 --mode=objfpc %t/small.pas | FileCheck %s --check-prefix=STRICT
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; RUN: %p3-project --mode=objfpc --fassertions %t/wrong.pas -o %t/wrong
+; RUN: %t/wrong | FileCheck %s --check-prefix=STOPS --implicit-check-not=true
+
+; GOOD: proved   Squares {{.*}}ends
+; GOOD: proved   NewElements (
+; GOOD: proved   OwnCopy (
+; GOOD: proved   OwnAfterNil (
+; GOOD: proved   Append (
+; GOOD: proved   Same (
+; GOOD: proved   Pick (
+; GOOD: proved   Total {{.*}}ends
+; GOOD: proved   Calls (
+; GOOD: proved   Grown {{.*}}ends
+; GOOD: proved   KeptByCall (
+; GOOD: proved   TStack.Push (
+; GOOD: proved   TStack.Top (
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; RUNNING: RUN-OK 12
+
+; STRICT: proved   Made (
+; STRICT: proved   Cleared (
+
+; WRONG: unknown  Shared: writing an element of a dynamic array
+; WRONG: failed   Kept: assertion
+; WRONG: failed   Raised: assertion
+; WRONG: unknown  MaybeShared: writing an element of a dynamic array
+; WRONG: failed   AGlobal: assertion
+; WRONG: failed   Returned: assertion
+; WRONG: unknown  InALoop: writing an element of a dynamic array
+; WRONG: unknown  ByNested: writing an element of a dynamic array
+; WRONG: failed   GoneElement: assertion
+; WRONG: failed   ZeroIsNotOfTheType: assertion
+; WRONG: failed   ByVar: assertion
+; WRONG: unknown  Bytes: the bytes of a dynamic array variable
+; WRONG: failed   Negative: invalid length of a dynamic array
+; WRONG: p3 verify: 4 proved, {{[0-9]+}} failed, {{[0-9]+}} unknown
+
+; STOPS: Shared EAssertionFailed
+; STOPS: Kept EAssertionFailed
+; STOPS: Raised EAssertionFailed
+; STOPS: MaybeShared EAssertionFailed
+; STOPS: AGlobal EAssertionFailed
+; STOPS: Returned EAssertionFailed
+; STOPS: InALoop EAssertionFailed
+; STOPS: ByNested EAssertionFailed
+; STOPS: GoneElement EAssertionFailed
+; STOPS: ZeroIsNotOfTheType EAssertionFailed
+; STOPS: ByVar EAssertionFailed
+; STOPS: Bytes EAssertionFailed
+
+;--- good.pas
+program good;
+type
+  TInts = array of Integer;
+  TReals = array of Double;
+  TFlags = array of Boolean;
+  TStack = class
+    FItems: TInts;
+    FCount: Integer;
+    procedure Push(X: Integer);
+    function Top: Integer;
+  end;
+function Squares(N: Integer): TInts;
+  requires (N >= 0) and (N <= 1000);
+  ensures Length(Result) = N;
+  ensures forall k in 0..N - 1: Result[k] = k * k;
+  modifies nothing;
+var I: Integer;
+begin
+  SetLength(Result, N);
+  for I := 0 to N - 1 do
+  begin
+    invariant Length(Result) = N;
+    invariant forall k in 0..I - 1: Result[k] = k * k;
+    Result[I] := I * I;
+  end;
+end;
+
+procedure NewElements;
+var A: TInts; D: TReals; F: TFlags;
+begin
+  Assert((Length(A) = 0) and (High(A) = -1));
+  SetLength(A, 3); SetLength(D, 2); SetLength(F, 2);
+  Assert((A[2] = 0) and (D[1] = 0.0) and not F[0]);
+  A[1] := 7;
+  SetLength(A, 2);
+  SetLength(A, 4);
+  Assert((A[1] = 7) and (A[2] = 0) and (Length(A) = 4));
+end;
+
+procedure OwnCopy;
+var A, B: TInts;
+begin
+  SetLength(A, 2);
+  A[0] := 1;
+  B := A;
+  Assert((B[0] = 1) and (Length(B) = 2));
+  SetLength(B, 2);
+  B[0] := 2;
+  Assert((A[0] = 1) and (B[0] = 2));
+end;
+
+procedure OwnAfterNil;
+var A, B: TInts;
+begin
+  SetLength(A, 2);
+  B := A;
+  A := nil;
+  Assert((Length(A) = 0) and (Length(B) = 2));
+end;
+
+procedure Append(var A: TInts; X: Integer);
+  requires Length(A) < MaxInt;
+  ensures (Length(A) = old(Length(A)) + 1) and (A[High(A)] = X);
+  ensures forall i in 0..High(A) - 1: A[i] = old(A[i]);
+  modifies nothing;
+begin
+  SetLength(A, Length(A) + 1);
+  A[High(A)] := X;
+end;
+
+function Same(A: TInts): TInts;
+  ensures Length(Result) = Length(A);
+  ensures forall i in 0..High(A): Result[i] = A[i];
+  modifies nothing;
+begin
+  Exit(A);
+end;
+
+function Pick(First: Boolean; A, B: TInts): TInts;
+  ensures First implies (Length(Result) = Length(A));
+  ensures First or (Length(Result) = Length(B));
+  modifies nothing;
+begin
+  if First then
+    Result := A
+  else
+    Result := Same(B);
+end;
+
+function Total(const A: TInts): Int64;
+  requires forall i in 0..High(A): (A[i] >= 0) and (A[i] <= 100);
+  ensures Result >= 0;
+  modifies nothing;
+var I: Integer;
+begin
+  Result := 0;
+  for I := 0 to High(A) do
+  begin
+    invariant (Result >= 0) and (Result <= Int64(100) * I);
+    Result := Result + A[I];
+  end;
+end;
+
+procedure Calls;
+var A: TInts;
+begin
+  Append(A, 4);
+  Append(A, 5);
+  Assert((Length(A) = 2) and (A[0] = 4) and (A[1] = 5));
+  Assert(Total(A) >= 0);
+  A := Squares(5);
+  Assert((Length(A) = 5) and (A[3] = 9));
+  A := Same(A);
+  Assert(A[3] = 9);
+  A := Pick(True, Squares(3), nil);
+  Assert(Length(A) = 3);
+end;
+
+procedure Grown(N: Integer);
+var A: TInts; I: Integer;
+begin
+  for I := 1 to N do
+  begin
+    invariant Length(A) = I - 1;
+    SetLength(A, I);
+    A[I - 1] := I;
+  end;
+  if N > 0 then
+  begin
+    A[0] := 3;
+    Assert(A[0] = 3);
+  end;
+end;
+
+{ (NewElements may write any array that is shared, and this one is not) }
+procedure KeptByCall;
+var A: TInts;
+begin
+  SetLength(A, 1);
+  A[0] := 6;
+  NewElements;
+  Assert(A[0] = 6);
+end;
+
+procedure TStack.Push(X: Integer);
+  requires (FCount >= 0) and (FCount < MaxInt);
+  ensures (FCount = old(FCount) + 1) and (Length(FItems) = FCount);
+  ensures FItems[FCount - 1] = X;
+begin
+  SetLength(FItems, FCount + 1);
+  FItems[FCount] := X;
+  FCount := FCount + 1;
+end;
+
+function TStack.Top: Integer;
+  requires (FCount >= 1) and (FCount <= Length(FItems));
+  ensures Result = FItems[FCount - 1];
+begin
+  Result := FItems[FCount - 1];
+end;
+
+var S: TStack;
+begin
+  NewElements; OwnCopy; OwnAfterNil; Calls; Grown(3); KeptByCall;
+  S := TStack.Create;
+  S.Push(11); S.Push(12);
+  WriteLn('RUN-OK ', S.Top);
+end.
+;--- small.pas
+program small;
+type
+  TSmall = array of 5..9;
+
+function Made: TSmall;
+begin
+  SetLength(Result, 1);
+end;
+
+procedure Cleared;
+var A: TSmall;
+begin
+  A := nil;
+  A := Made;
+  SetLength(A, 2);
+end;
+
+begin
+  Cleared;
+end.
+;--- wrong.pas
+program wrong;
+uses SysUtils;
+type
+  TProc = procedure;
+  TInts = array of Integer;
+  TSmall = array of 5..9;
+var
+  G: TInts;
+
+procedure Keep(A: TInts);
+begin
+  G := A;
+end;
+
+procedure Poke;
+begin
+  if Length(G) > 0 then
+    G[0] := 77;
+end;
+
+procedure Shared;
+var A, B: TInts;
+begin
+  SetLength(A, 1);
+  B := A;
+  B[0] := 1;
+  Assert(A[0] = 0);
+end;
+
+{ (Keep makes G the same array: Poke writes it) }
+procedure Kept;
+var A: TInts;
+begin
+  SetLength(A, 1);
+  Keep(A);
+  Poke;
+  Assert(A[0] = 0);
+end;
+
+procedure Raised;
+var A: TInts;
+begin
+  SetLength(A, 1);
+  Keep(A);
+  try
+    raise Exception.Create('x');
+  except
+    Poke;
+  end;
+  Assert(A[0] = 0);
+end;
+
+procedure MaybeShared(C: Boolean);
+var A, B: TInts;
+begin
+  SetLength(A, 1);
+  SetLength(B, 1);
+  if C then
+    B := A;
+  B[0] := 6;
+  Assert(A[0] = 0);
+end;
+
+{ (SetLength made it G's own, and Poke changes G) }
+procedure AGlobal;
+begin
+  SetLength(G, 1);
+  Poke;
+  Assert(G[0] = 0);
+end;
+
+function Returned: TInts;
+begin
+  SetLength(Result, 1);
+  G := Result;
+  Poke;
+  Assert(Result[0] = 0);
+end;
+
+{ (the second time round A is shared) }
+procedure InALoop;
+var A, B: TInts; I: Integer;
+begin
+  SetLength(A, 1);
+  for I := 1 to 2 do
+  begin
+    A[0] := I;
+    if I = 1 then
+      B := A;
+  end;
+  Assert(B[0] = 1);
+end;
+
+procedure ByNested;
+var A, B: TInts;
+
+  procedure Alias;
+  begin
+    B := A;
+  end;
+
+begin
+  SetLength(A, 1);
+  Alias;
+  B[0] := 5;
+  Assert(A[0] = 0);
+end;
+
+procedure GoneElement;
+var A: TInts;
+begin
+  SetLength(A, 3);
+  A[2] := 5;
+  SetLength(A, 1);
+  SetLength(A, 3);
+  Assert(A[2] = 5);
+end;
+
+procedure ZeroIsNotOfTheType;
+var A: TSmall; V: Integer;
+begin
+  SetLength(A, 1);
+  V := A[0];
+  Assert(V >= 5);
+end;
+
+procedure ByVar(var A: TInts);
+begin
+  SetLength(A, 1);
+  Keep(A);
+  Poke;
+  if Length(A) = 1 then
+    Assert(A[0] = 0);
+end;
+
+procedure Bytes;
+var A: TInts; B: array[0..1] of Integer;
+begin
+  SetLength(A, 2);
+  A[0] := 1;
+  Move(A, B, 8);
+  Assert(B[0] = 1);
+end;
+
+procedure Negative(N: Integer);
+var A: TInts;
+begin
+  SetLength(A, N);
+end;
+
+procedure RunMaybe; begin MaybeShared(True); end;
+procedure RunReturned; begin Returned; end;
+procedure RunByVar; var A: TInts; begin ByVar(A); end;
+
+procedure Run(const Name: string; P: TProc);
+begin
+  G := nil;
+  try
+    P();
+    WriteLn(Name, ' true');
+  except
+    on E: Exception do
+      WriteLn(Name, ' ', E.ClassName);
+  end;
+end;
+
+begin
+  Run('Shared', Shared); Run('Kept', Kept); Run('Raised', Raised);
+  Run('MaybeShared', RunMaybe); Run('AGlobal', AGlobal); Run('Returned', RunReturned);
+  Run('InALoop', InALoop); Run('ByNested', ByNested); Run('GoneElement', GoneElement);
+  Run('ZeroIsNotOfTheType', ZeroIsNotOfTheType); Run('ByVar', RunByVar); Run('Bytes', Bytes);
+  Negative(0);
+end.

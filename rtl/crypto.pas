@@ -97,6 +97,8 @@ implementation
 procedure rt_error(msg: pchar); cdecl; external name '__pas_runtime_error';
 
 procedure fail(const msg: string);
+  ensures false;   { (it always raises, or ends the program) }
+  modifies nothing;
 {$IFDEF P3_OBJFPC}
 begin
   raise Exception.Create(msg);
@@ -465,6 +467,7 @@ type
   TAesBlock = array[0..15] of byte;
 
 function subWord(x: cardinal): cardinal;
+  modifies nothing;
 begin
   subWord := (cardinal(Sbox[x shr 24]) shl 24) or
              (cardinal(Sbox[(x shr 16) and 255]) shl 16) or
@@ -474,6 +477,7 @@ end;
 procedure aesExpand(const key: string; var k: TAesKey);
   requires (length(key) = 16) or (length(key) = 24) or (length(key) = 32);
   ensures (k.rounds >= 10) and (k.rounds <= 14);
+  modifies nothing;
 var
   nk, i: longint;
   t, rcon: cardinal;
@@ -639,6 +643,7 @@ end;
 function gcmTag(const k: TAesKey; const h: TGf; const nonce, aad, ct: string): string;
   requires (k.rounds >= 1) and (k.rounds <= 14) and (length(nonce) = 12);
   ensures length(Result) = 16;
+  modifies nothing;
 var
   y: TGf;
   b: TAesBlock;
@@ -671,6 +676,7 @@ end;
 function gcmCtr(const k: TAesKey; const nonce, data: string): string;
   requires (k.rounds >= 1) and (k.rounds <= 14) and (length(nonce) = 12);
   ensures length(Result) = length(data);
+  modifies nothing;
 var
   r: string;
   b: TAesBlock;
@@ -708,6 +714,7 @@ end;
 function gcmSizesOk(const key, nonce: string): boolean;
   ensures Result implies (length(nonce) = 12);
   ensures Result implies ((length(key) = 16) or (length(key) = 24) or (length(key) = 32));
+  modifies nothing;
 begin
   gcmSizesOk := false;
   if length(nonce) <> 12 then
@@ -721,6 +728,7 @@ end;
 procedure gcmSetup(const key: string; var k: TAesKey; var h: TGf);
   requires (length(key) = 16) or (length(key) = 24) or (length(key) = 32);
   ensures (k.rounds >= 10) and (k.rounds <= 14);
+  modifies nothing;
 var
   b: TAesBlock;
   i: longint;
@@ -1735,6 +1743,7 @@ const
 
 procedure initP256(var c: TEcCurve);
   ensures (c.k = 8) and (c.byteLen = 32);
+  modifies nothing;
 var
   i: longint;
   one: TBigLimbs;
@@ -1762,6 +1771,7 @@ end;
 
 procedure initP384(var c: TEcCurve);
   ensures (c.k = 12) and (c.byteLen = 48);
+  modifies nothing;
 var
   i: longint;
   one: TBigLimbs;
@@ -1807,6 +1817,7 @@ end;
 
 procedure jacDouble(const c: TEcCurve; const p: TJacPoint; var outP: TJacPoint);
   requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
+  modifies nothing;
 var
   delta, gamma, beta, t1, t2, alpha, x3, y3, z3, fourBeta, eightBeta, g2: TBigLimbs;
   r: TJacPoint;
@@ -1854,6 +1865,7 @@ end;
 
 procedure jacAdd(const c: TEcCurve; const p, q: TJacPoint; var outP: TJacPoint);
   requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
+  modifies nothing;
 var
   z1z1, z2z2, u1, u2, s1, s2, h, i, j, r, v, x3, y3, z3, t1, t2: TBigLimbs;
   res: TJacPoint;
@@ -1919,6 +1931,7 @@ end;
 procedure ecScalarMul(const c: TEcCurve; const baseP: TJacPoint;
   const scalar: TBigLimbs; var outP: TJacPoint);
   requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
+  modifies nothing;
 var
   q, sum: TJacPoint;
   i: longint;
@@ -1938,6 +1951,7 @@ end;
 function ecToAffine(const c: TEcCurve; const p: TJacPoint;
   var ax, ay: TBigLimbs): boolean;
   requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
+  modifies nothing;
 var
   zNorm, zInv, zInvMont, z2, z3, xm, ym: TBigLimbs;
 begin
@@ -1959,6 +1973,7 @@ end;
 
 procedure ecBasePoint(const c: TEcCurve; var g: TJacPoint);
   requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
+  modifies nothing;
 begin
   montTo(g.x, c.gx, c.pR2, c.p, c.pInv, c.k);
   montTo(g.y, c.gy, c.pR2, c.p, c.pInv, c.k);
@@ -1967,6 +1982,7 @@ end;
 
 function ecDecodePublic(const c: TEcCurve; const pub: string; var outP: TJacPoint): boolean;
   requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
+  modifies nothing;
 var
   ax, ay, xm, ym, bMont, lhs, rhs, x2, x3, threeX: TBigLimbs;
 begin
@@ -2149,6 +2165,7 @@ function derReadPositiveInt(const s: string; var pos: longint; coordLen: longint
   requires (pos >= 1) and (length(s) < maxint);
   ensures pos >= old(pos);
   ensures Result implies ((coordLen >= 1) and (length(outFixed) = coordLen));
+  modifies nothing;
 var
   len, i, pad: longint;
   raw: string;
@@ -2187,6 +2204,7 @@ begin
 end;
 
 function EcdsaDerToRaw(const derSig: string; coordLen: longint; var rawSig: string): boolean;
+  modifies nothing;
 var
   pos, seqLen: longint;
   rStr, sStr: string;
@@ -2386,6 +2404,7 @@ function rsaRawPublic(const modulus, exponent, sig: string;
   var em: string; var modBits: longint): boolean;
   ensures Result implies ((length(em) >= 64) and (length(em) <= 4 * MaxLimbs));
   ensures Result implies ((modBits > 8 * (length(em) - 1)) and (modBits <= 8 * length(em)));
+  modifies nothing;
 var
   modClean, expClean: string;
   modLen, k, expBits: longint;

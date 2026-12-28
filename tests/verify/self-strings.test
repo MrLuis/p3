@@ -1,0 +1,247 @@
+; The string fields of Self (O12 of docs/verification-semantics.md): a variable that holds
+; a string, and its length. The routines whose names start with Bad have a claim that does
+; not hold.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/s.pas | FileCheck %s
+
+; CHECK-NOT: gave up
+; CHECK: proved   TLine.Peek (
+; CHECK-NEXT: proved   TLine.Skip ({{.*}}ends
+; CHECK-NEXT: proved   TLine.Load (
+; CHECK-NEXT: proved   TLine.Add (
+; CHECK-NEXT: proved   TLine.Quote (
+; CHECK-NEXT: proved   TLine.Clear (
+; CHECK-NEXT: proved   TLine.Fit (
+; CHECK-NEXT: unknown  TLine.Move: a string that may be cut to fit
+; CHECK-NEXT: proved   TLine.Same (
+; CHECK-NEXT: proved   TLine.Upper (
+; CHECK-NEXT: proved   TLine.Name (
+; CHECK-NEXT: failed   TLine.BadLen: assertion
+; CHECK-NEXT: when Length(Self.FText) = {{[0-9]+}}, Length(Self.FShort) =
+; CHECK-NEXT: failed   TLine.BadCall: assertion
+; CHECK-NEXT: after Later at line {{[0-9]+}} Length(Self.FText) =
+; CHECK-NEXT: this may never occur: Later ensures nothing about Self.FText, Length(Self.FText)
+; CHECK-NEXT: failed   TLine.BadIndex: index out of range
+; CHECK: unknown  TLine.BadConst: passing 'Self' by reference to 'Load', which may also change it
+; CHECK-NEXT: failed   TLine.BadModifies: changes 'FText', which the modifies clause does not name
+; CHECK: proved   TLine.Prop (
+; CHECK: proved   TLine.Grow (
+; CHECK-NEXT: unknown  TLine.Join: a call of 'Grow', which may change 'Self' while the expression uses it
+; CHECK-NEXT: unknown  TLine.Index: a call of 'Grow', which may change 'Self' while the expression uses it
+; CHECK-NEXT: proved   TLine.Store (
+; CHECK-NEXT: proved   TLine.ByVar (
+; CHECK-NEXT: unknown  TLine.CallVar: passing the field 'FText' of Self as a var parameter
+; CHECK: assumed: Self is an object that no call frees and no other thread changes
+
+;--- s.pas
+program selfstrings;
+{$H+}
+type
+  TLine = class
+  private
+    FText: string;
+    FShort: string[10];
+    FPos: Integer;
+    FWidth: Integer;
+    function Peek: Char;
+    procedure Skip;
+    procedure Load(const S: string);
+    procedure Add(C: Char);
+    function Quote: string;
+    procedure Clear;
+    procedure Fit;
+    procedure Move;
+    procedure Same;
+    procedure Upper;
+    procedure Name(const S: string);
+    procedure BadLen;
+    procedure BadCall;
+    procedure BadIndex;
+    procedure BadConst;
+    procedure BadModifies;
+    property Text: string read FText write FText;
+    procedure Prop;
+    procedure Later;
+    function Grow: string;
+    procedure Join;
+    procedure Index;
+    procedure Store;
+    procedure ByVar(var S: string);
+    procedure CallVar;
+  end;
+
+function TLine.Peek: Char;
+  requires (FPos >= 1) and (FPos <= Length(FText));
+  ensures Result = FText[FPos];
+  modifies nothing;
+begin
+  Result := FText[FPos];
+end;
+
+procedure TLine.Skip;
+  requires (FPos >= 1) and (Length(FText) < 1000);
+  ensures (FPos >= old(FPos)) and ((FPos > Length(FText)) or (FText[FPos] <> ' '));
+  modifies FPos;
+begin
+  while (FPos <= Length(FText)) and (FText[FPos] = ' ') do
+  begin
+    invariant (FPos >= 1) and (FPos >= old(FPos));
+    decreases Length(FText) - FPos;
+    Inc(FPos);
+  end;
+end;
+
+procedure TLine.Load(const S: string);
+  requires Length(S) < 1000;
+  ensures (FText = S) and (FPos = 1);
+  modifies FText, FPos;
+begin
+  FText := S;
+  FPos := 1;
+end;
+
+procedure TLine.Add(C: Char);
+  requires Length(FText) < 1000;
+  ensures (Length(FText) = old(Length(FText)) + 1) and (FText[Length(FText)] = C);
+  modifies FText;
+begin
+  FText := FText + C;
+end;
+
+function TLine.Quote: string;
+  requires Length(FText) < 1000;
+  ensures Length(Result) = Length(FText) + 2;
+begin
+  Result := '"' + FText + '"';
+end;
+
+procedure TLine.Clear;
+  ensures FText = '';
+  modifies FText;
+begin
+  FText := '';
+end;
+
+{ (what the clause of Add does not name is kept) }
+procedure TLine.Fit;
+begin
+  FText := 'abc';
+  FShort := 'xy';
+  Add('d');
+  Assert(FShort = 'xy');
+  Assert(FText[4] = 'd');
+end;
+
+procedure TLine.Move;
+begin
+  FShort := FText;
+  Assert(Length(FShort) <= 10);
+  if Length(FText) = 3 then
+    Assert(FShort = FText);
+end;
+
+procedure TLine.Same;
+  requires Length(FText) < 1000;
+begin
+  FText := 'abc';
+  Add('d');
+  Assert(Length(FText) = 4);
+  Load('xyz');
+  Assert(FText[2] = 'y');
+  Assert(Peek = 'x');
+  Clear;
+  Assert(Length(FText) = 0);
+end;
+
+procedure TLine.Upper;
+var I: Integer;
+begin
+  for I := 1 to Length(FText) do
+    if FText[I] = 'a' then
+      FText[I] := 'A';
+end;
+
+procedure TLine.Name(const S: string);
+begin
+  FText := 'n=' + S;
+  SetLength(FText, 2);
+  Assert(FText = 'n=');
+  Insert('>', FText, 1);
+  Assert(FText[1] = '>');
+  Delete(FText, 1, 1);
+  Assert(FText[1] = 'n');
+  Assert(Pos('n', FText) = 1);
+end;
+
+procedure TLine.BadLen;
+begin
+  Assert(Length(FText) < 100);
+end;
+procedure TLine.BadCall;
+begin
+  FText := 'a';
+  Later;
+  Assert(FText = 'a');
+end;
+procedure TLine.BadIndex;
+begin
+  if FText[1] = 'a' then FPos := 1;
+end;
+procedure TLine.BadConst;
+begin
+  FText := 'q';
+  Load(FText);
+end;
+procedure TLine.BadModifies;
+  modifies FPos;
+begin
+  FText := 'q';
+end;
+procedure TLine.Prop;
+begin
+  Text := 'ab';
+  Assert(Length(FText) = 2);
+  Assert(Self.Text = Self.FText);
+end;
+procedure TLine.Later;
+begin
+  FWidth := 3;
+end;
+
+{ (a call that changes the field while the expression uses it: O11) }
+function TLine.Grow: string;
+  ensures (FText = 'long') and (Result = 'r');
+  modifies FText;
+begin
+  FText := 'long';
+  Result := 'r';
+end;
+procedure TLine.Join;
+var
+  T: string;
+begin
+  FText := 'a';
+  T := FText + Grow;
+  Assert(T = 'ar');
+end;
+procedure TLine.Index;
+begin
+  FText := 'abc';
+  Assert(FText[Length(Grow)] = 'l');
+end;
+procedure TLine.Store;
+begin
+  FText := Grow;
+  Assert(FText = 'r');
+end;
+procedure TLine.ByVar(var S: string);
+begin
+  FText := 'q';
+end;
+procedure TLine.CallVar;
+begin
+  ByVar(FText);
+end;
+begin
+end.

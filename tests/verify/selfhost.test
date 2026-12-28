@@ -1,7 +1,7 @@
 ; Routines of the self-hosted compiler that p3 verify proves: they stay proved. No
 ; other routine of these units fails a check; what is `unknown` is not listed.
 ; The failures listed are not bugs. locOf adds a file's start (behind a pointer) to an
-; offset in it; mapBucket cuts a product to 32 bits under {$R-}, which the
+; offset in it, and bufAddTokenText takes it from one; mapBucket cuts a product to 32 bits under {$R-}, which the
 ; verifier does not follow (an older z3 gives up on it); parseNum reads the short numbers of LLVM's data layout.
 ; apfloatString writes a Double's digits: that its numbers fit in the 128 limbs of a TBigNum, and that the last
 ; digit it makes is there, follows from how large 5^1074 is, which the contract of one multiplication does not say.
@@ -20,10 +20,14 @@
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --mode=tp --timeout=20 %S/../../selfhost/pcir.pas > %t.pcir.txt || true
 ; RUN: FileCheck %s --check-prefix=PCIR --implicit-check-not=": failed" < %t.pcir.txt
 ;
+; PCFMT: proved   prevSym {{.*}}check
+; PCFMT: proved   atDeclStart {{.*}}check
 ; PCFMT: proved   topIs {{.*}}check
 ; PCFMT: proved   blockish {{.*}}check
 ; PCFMT: proved   push {{.*}}check
 ; PCFMT: proved   pop {{.*}}ends
+; PCFMT: proved   nextCode {{.*}}ends
+; PCFMT: proved   staticAssert {{.*}}check
 ; PCFMT: proved   classBody {{.*}}ends
 ;
 ; PCSYS: proved   sysLastPathSep {{.*}}ends
@@ -32,6 +36,7 @@
 ; PCTYPES: proved   maxOf {{.*}}check
 ; PCTYPES: proved   rangeWidth {{.*}}check
 ;
+; PCLEX: failed   bufAddTokenText: overflow in '-'
 ; PCLEX: proved   tokenEnd {{.*}}check
 ; PCLEX: proved   tokenRange {{.*}}check
 ; PCLEX: proved   isDigit {{.*}}check

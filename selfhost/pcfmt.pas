@@ -455,11 +455,13 @@ end;
 { Tokens }
 
 function tk(i: longint): PFTok;
+  modifies nothing;
 begin
   tk := PFTok(listGet(toks, i));
 end;
 
 function isCommentTok(t: PFTok): boolean;
+  modifies nothing;
 begin
   isCommentTok := (t^.kind = fkBlock) or (t^.kind = fkLine);
 end;
@@ -471,28 +473,35 @@ begin
 end;
 
 function wordIs(i: longint; const s: string): boolean;
+  modifies nothing;
+  ensures result implies ((i >= 0) and (i < toks.count));
 begin
   wordIs := (i >= 0) and (i < toks.count) and (tk(i)^.kind = fkWord) and (tk(i)^.w = s);
 end;
 
 function wordIn(i: longint; const list: string): boolean;
+  modifies nothing;
+  ensures result implies ((i >= 0) and (i < toks.count));
 begin
   wordIn := (i >= 0) and (i < toks.count) and (tk(i)^.kind = fkWord) and
             inList(tk(i)^.w, list);
 end;
 
 function prevSym(const s: string): boolean;
+  modifies nothing;
 begin
   prevSym := (prevSig >= 0) and symIs(prevSig, s);
 end;
 
 function prevWord(const s: string): boolean;
+  modifies nothing;
 begin
   prevWord := (prevSig >= 0) and wordIs(prevSig, s);
 end;
 
 { Where a declaration section or routine may start. }
 function atDeclStart: boolean;
+  modifies nothing;
 begin
   atDeclStart := (prevSig < 0) or prevSym(';') or prevWord('interface') or
                  prevWord('implementation');
@@ -538,23 +547,29 @@ end;
 
 { The next token that is not a comment after i (the number of tokens if none). }
 function nextCode(i: longint): longint;
+  requires (i >= -1) and (i < 2147483647);
   modifies nothing;
-  ensures (i >= -1) implies (result >= 0);
+  ensures (i < toks.count) implies ((result > i) and (result <= toks.count));
+var
+  k: longint;
 begin
-  i := i + 1;
-  while i < toks.count do
+  k := i + 1;
+  while k < toks.count do
   begin
-    if not isCommentTok(tk(i)) then
+    invariant k > i;
+    decreases toks.count - k;
+    if not isCommentTok(tk(k)) then
     begin
-      nextCode := i;
+      nextCode := k;
       exit;
     end;
-    i := i + 1;
+    k := k + 1;
   end;
   nextCode := toks.count;
 end;
 
 function routineWord(i: longint): boolean;
+  modifies nothing;
 begin
   routineWord := wordIn(i, '|procedure|function|constructor|destructor|operator|');
 end;
@@ -964,7 +979,7 @@ end;
 
 { Does the class at i open a type's body? }
 function classBody(i: longint): boolean;
-  requires i >= 0;
+  requires (i >= 0) and (i < toks.count) and (toks.count < 2147483647);
 var
   n, d: longint;
 begin
@@ -981,7 +996,7 @@ begin
     d := 0;
     while n < toks.count do
     begin
-      invariant (n >= 0) and (d >= -n) and (d <= n);
+      invariant (n >= 0) and (n <= toks.count) and (d >= -n) and (d <= n);
       decreases toks.count - n;
       if symIs(n, '(') then
         d := d + 1

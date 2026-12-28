@@ -2367,6 +2367,7 @@ begin
 end;
 
 function TTlsRootStore.GetCert(Idx: Integer): TX509Cert;
+  requires (Idx >= 0) and (Idx < Length(FCerts));
 begin
   Result := FCerts[Idx];
 end;
@@ -2601,6 +2602,7 @@ begin
 end;
 
 function TTlsServerConfig.GetCert(Idx: Integer): TX509Cert;
+  requires (Idx >= 0) and (Idx < Length(FCerts));
 begin
   Result := FCerts[Idx];
 end;

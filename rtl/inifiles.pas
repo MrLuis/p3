@@ -661,6 +661,7 @@ end;
 
 { the first section of this name, or -1 }
 function TIniFile.FindSection(const Name: string): Integer;
+  ensures (Result >= -1) and (Result < Length(FSections));
 var
   I, P: Integer;
 begin

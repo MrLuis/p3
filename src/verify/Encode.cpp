@@ -40,6 +40,9 @@ std::string unum(uint64_t V) { return std::to_string(V); }
 
 /// The sort of a Double (and a Real): IEEE 754 binary64.
 const std::string FP64 = "(_ FloatingPoint 11 53)";
+/// A pointer or an object (O16): a number that is 0 for nil and of which
+/// nothing else is known. A sort of its own here, an Int for the solver.
+const std::string Ptr = "Ptr";
 
 /// A Double as a term: its bits, as the compiled program has them.
 std::string fpLiteral(double D) {
@@ -252,6 +255,12 @@ Values valuesOf(Type *T) {
     return characters(255);
   if (T->isWideChar())
     return characters(65535);
+  if (T->getKind() == Type::TK_Pointer || T->getKind() == Type::TK_Nil ||
+      T->getKind() == Type::TK_Class) {
+    Values V;
+    V.Sort = Ptr;
+    return V;
+  }
   if (auto *E = llvm::dyn_cast<EnumType>(T))
     return range(E->getLo(), E->getHi());
   return {};
@@ -569,6 +578,12 @@ bool fieldArray(Type *T, ArrayInfo &A) {
   return valuesOf(T).Sort.empty() && arrayOf(T, A) && A.Static;
 }
 
+/// The same for a field of Self, which can also be a string or a dynamic array.
+bool selfArray(Type *T, ArrayInfo &A) {
+  return valuesOf(T).Sort.empty() && arrayOf(T, A) &&
+         (A.Static || A.String || A.Dyn);
+}
+
 /// Do A and B hold the same integers (or characters), or static arrays of
 /// them, and each a value whatever its bits are?
 bool sameBits(Type *A, Type *B) {
@@ -663,8 +678,8 @@ static ClassType *objectOf(Type *T, llvm::SmallPtrSetImpl<Type *> &Seen) {
           return nullptr;
         continue;
       }
-      if (valuesOf(F->getType()).Sort.empty() ||
-          valuesOf(F->getType()).Sort == FP64)
+      if (Values V = valuesOf(F->getType());
+          V.Sort.empty() || V.Sort == FP64 || V.Sort == Ptr)
         return nullptr;
     }
   }
@@ -691,10 +706,47 @@ llvm::ArrayRef<FieldDecl *> allFieldsOf(Type *T) {
 /// copied as they are?
 bool plain(RecordType *R) {
   for (FieldDecl *F : allFieldsOf(R))
-    if (ArrayInfo A; valuesOf(F->getType()).Sort.empty() &&
-                     !fieldArray(F->getType(), A))
+    if (ArrayInfo A; F->isOwned() || (valuesOf(F->getType()).Sort.empty() &&
+                                      !fieldArray(F->getType(), A)))
       return false;
   return true;
+}
+
+/// Can a T hold the address of a variable? (What is not followed can.)
+bool holdsAddress(Type *T) {
+  if (Values V = valuesOf(T); !V.Sort.empty())
+    return V.Sort == Ptr;
+  if (ArrayInfo A; arrayOf(T, A))
+    return A.Elem.Sort == Ptr;
+  RecordType *R = recordOf(T);
+  if (!R)
+    return true;
+  for (FieldDecl *F : allFieldsOf(R))
+    if (holdsAddress(F->getType()))
+      return true;
+  return false;
+}
+
+/// Can F keep the address of what it gets by reference? It has to leave it
+/// somewhere: in what it changes, in what a parameter leads to, or in its
+/// result.
+bool mayKeep(const RoutineDecl *F) {
+  bool Lists = false;
+  for (const RoutineDecl::Contract &C : F->getContracts())
+    if (C.Modifies) {
+      Lists = true;
+      Decl *D = llvm::cast<NameRefExpr>(C.Cond)->getDecl();
+      if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
+          V && holdsAddress(V->getType()))
+        return true;
+      if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(D);
+          Field && holdsAddress(Field->getType()))
+        return true;
+    }
+  for (const VarDecl *P : F->getParams())
+    if (holdsAddress(P->getType()))
+      return true;
+  return !Lists || (F->isFunction() && holdsAddress(F->getResultType()));
 }
 
 /// An array as terms.
@@ -705,7 +757,7 @@ struct ArrayTerm {
   int Index = -1; ///< its variable, or -1: a callee's parameter
   /// Of a row of an array of arrays: where it is in the variable.
   std::vector<std::string> Path;
-  bool Shared = false; ///< it is, or is in, a dynamic array
+  bool Shared = false; ///< it is, or is in, a dynamic array that may be another's
   /// Of a string whose characters are written in the program (Known): them.
   bool Known = false;
   std::vector<std::string> Chars;
@@ -739,8 +791,12 @@ class Encoder {
     bool IsLive = false; ///< of an object variable: it is not nil
     bool IsFreed = false; ///< of an object variable: its object was freed
     bool IsOwner = false; ///< of an object variable: the number of its owner, or 0
+    /// Of a dynamic array: "true" while no other variable is the same array
+    /// (O18), else "false". It is not in the script.
+    bool IsSole = false;
     ArrayInfo A;
     int Length = -1; ///< the variable holding an array's length
+    int Sole = -1;   ///< the variable that is IsSole, of a dynamic array
     const FieldDecl *Field = nullptr; ///< of a record variable
     unsigned Part = 0; ///< 0: all of it, 1: its length, 2 + k: its field k
   };
@@ -750,6 +806,7 @@ class Encoder {
   llvm::DenseMap<const VarDecl *, int> Lives, Gones, Owners;
   /// The object variables met, in order: the number of one is its place + 1.
   std::vector<VarDecl *> ObjList;
+  std::string SelfRef; ///< Self as a value (see selfValue)
   llvm::DenseMap<const VarDecl *, unsigned> Creates;  ///< `x := T.Create` seen
   llvm::DenseSet<const VarDecl *> Ownable;            ///< given to an owned field
   llvm::DenseSet<const VarDecl *> Reassigned;         ///< made twice, or in a loop
@@ -781,6 +838,8 @@ class Encoder {
   bool InEnsures = false, InOld = false;
   std::set<unsigned> ParamsRead; ///< value parameters the ensures name
   std::vector<std::string> Trusted; ///< routines whose contracts are used
+  /// The routines that are verified in this run.
+  const llvm::DenseSet<const RoutineDecl *> &Here;
 
 public:
   /// The variables each loop writes: what an earlier run found (Known), and
@@ -788,7 +847,9 @@ public:
   using LoopWrites = llvm::DenseMap<
       const Stmt *, llvm::DenseSet<std::pair<const VarDecl *, unsigned>>>;
   const LoopWrites *Known = nullptr;
+  const LoopWrites *Keeps = nullptr; ///< Writes of the run before, for enter
   LoopWrites Writes;
+  llvm::DenseSet<const VarDecl *> Kept;
   bool HasLoops = false;
 
   /// A call may have changed any variable: those of the routine must all be
@@ -805,10 +866,11 @@ public:
     return Ds;
   }
   Encoder(const SourceManager &SM, const CheckDirectives &Directives,
-          const LangOptions &LangOpts, const Options &Opts, Routine &R,
+          const LangOptions &LangOpts, const Options &Opts,
+          const llvm::DenseSet<const RoutineDecl *> &Here, Routine &R,
           RoutineDecl *Cur)
       : SM(SM), Directives(Directives), LangOpts(LangOpts), Opts(Opts), R(R),
-        Cur(Cur) {}
+        Cur(Cur), Here(Here) {}
 
   void run();
 
@@ -839,7 +901,9 @@ private:
   void parts(Stmt *S);
   llvm::DenseSet<const Stmt *> Seen; ///< by stmt, while collecting
 
-  std::string declare(const std::string &Base, const std::string &Sort) {
+  std::string declare(std::string Base, const std::string &Sort) {
+    if (Sort == Ptr) // (a report says nil or not nil: see the runner)
+      Base += "^";
     std::string Name = Base + "." + std::to_string(Counters[Base]++);
     R.Commands.push_back({Command::Declare, Name, Sort});
     return Name;
@@ -850,10 +914,17 @@ private:
     std::string Path;
     State Now;
   };
+  /// Where Break, Continue and Exit go: a loop, or a try with a finally part,
+  /// which runs before they go on.
   struct LoopFlows {
     std::vector<Flow> Breaks, Continues;
+    bool Finally = false;
+    std::vector<std::pair<Flow, SourceLocation>> Exits; ///< (of a finally)
   };
   std::vector<LoopFlows> Loops;
+  /// Of each try part around: where an exception leaves it.
+  std::vector<std::vector<Flow>> Tries;
+  unsigned Raises = 0; ///< how often mayRaise split the path
   std::string NoEnd; ///< why the routine may not end
 
   void written(unsigned I) {
@@ -861,9 +932,41 @@ private:
       Writes[L].insert({Vars[I].D, Vars[I].Part});
   }
 
+  /// D was passed by reference: whoever got it may have kept its address
+  /// (O15), so from here on, and anywhere in a loop around this, a call that
+  /// may change anything may change D.
+  static constexpr unsigned KeptPart = ~0u; ///< among Writes: not a part of D
+  void keep(const VarDecl *D) {
+    Kept.insert(D);
+    for (const Stmt *L : Recording)
+      Writes[L].insert({D, KeptPart});
+  }
+
+  /// The loop S starts: see written and keep.
+  void enter(const Stmt *S) {
+    Recording.push_back(S);
+    if (!Keeps)
+      return;
+    if (auto It = Keeps->find(S); It != Keeps->end())
+      for (const auto &[D, Part] : It->second)
+        if (Part == KeptPart)
+          keep(D);
+  }
+
   void mayNotEnd(const std::string &Why) {
     if (NoEnd.empty())
       NoEnd = Why;
+  }
+
+  /// See Command::Reach.
+  void reach(const std::string &What, SourceLocation L) {
+    if (Path == "false")
+      return;
+    PresumedLoc P = SM.getPresumedLoc(L);
+    Command C{Command::Reach, Path, What};
+    C.Line = P.Line;
+    C.Column = P.Column;
+    R.Commands.push_back(C);
   }
 
   void assume(const std::string &Term) {
@@ -874,6 +977,94 @@ private:
   static std::string within(const std::string &Term, const Values &V) {
     return app("and", app("<=", V.Lo, Term), app("<=", Term, V.Hi));
   }
+
+  /// A variable in a report.
+  static std::string shown(const Var &V) {
+    std::string Name = V.D->getName().Spelling.str();
+    if (V.Field)
+      Name += "." + V.Field->getName().Spelling.str();
+    return V.IsLength ? "Length(" + Name + ")" : Name;
+  }
+
+  /// A loop or a call (What) gave some variables any value: those that are not
+  /// as they were in Before, and Made. What is known of them was assumed since
+  /// Mark. Counter: the variable of a for. (See Command::Chosen.)
+  void chosen(const std::string &What, SourceLocation L, const State &Before,
+              std::vector<std::pair<std::string, std::string>> Made,
+              size_t Mark, int Counter = -1) {
+    if (Path == "false")
+      return;
+    std::vector<std::pair<std::string, std::string>> All;
+    for (unsigned I = 0; I < Vars.size(); ++I) {
+      const Var &V = Vars[I];
+      std::string Old =
+          I < Before.size() && !Before[I].empty() ? Before[I] : V.Initial;
+      if (V.IsLive || V.IsFreed || V.IsOwner || V.IsSole || current(I) == Old)
+        continue;
+      All.push_back({shown(V) + (V.IsArray                        ? "[]"
+                                 : static_cast<int>(I) == Counter ? ":"
+                                                                  : ""),
+                     current(I)});
+    }
+    All.insert(All.end(), Made.begin(), Made.end());
+    if (All.empty())
+      return;
+    auto Known = [&](const std::string &Constant) {
+      auto In = [&](llvm::StringRef Term) {
+        for (size_t At = Term.find(Constant); At != llvm::StringRef::npos;
+             At = Term.find(Constant, At + 1)) {
+          size_t End = At + Constant.size();
+          if ((At == 0 || Term[At - 1] == ' ' || Term[At - 1] == '(') &&
+              (End == Term.size() || Term[End] == ' ' || Term[End] == ')'))
+            return true;
+        }
+        return false;
+      };
+      for (size_t K = Mark; K < R.Commands.size(); ++K)
+        if (R.Commands[K].K != Command::Reach &&
+            (In(R.Commands[K].Text) || In(R.Commands[K].Term) ||
+             llvm::any_of(R.Commands[K].Facts, In)))
+          return true;
+      return false;
+    };
+    std::string Text = What + ":", Free;
+    for (const auto &[Name, Constant] : All) {
+      Text += " " + Name + "=" + Constant;
+      llvm::StringRef Plain = Name;
+      if (!Plain.ends_with(":") && !Known(Constant)) {
+        Plain.consume_back("[]");
+        Free += " " + Plain.str();
+      }
+    }
+    Command C{Command::Chosen, Text + "; free:" + Free + "; when: " + Path, ""};
+    C.Line = SM.getPresumedLoc(L).Line;
+    R.Commands.push_back(C);
+  }
+
+  /// What may be an invariant: Op of Left (or the variable LeftVar) and Right
+  /// (or the variable RightVar, or the term Term) + Offset.
+  struct Candidate {
+    std::string Text, Op;
+    bool Exact = true;
+    Expr *Left = nullptr, *Right = nullptr;
+    int LeftVar = -1, RightVar = -1;
+    std::string Term;
+    int64_t Offset = 0;
+  };
+  /// The guesses of one loop, and the number of the first in R.Guesses.
+  struct Guesses {
+    std::vector<Candidate> List;
+    unsigned First = 0;
+  };
+  std::string plainText(Expr *E);
+  std::string termText(const std::string &Term, const Stmt *Loop);
+  bool counts(unsigned I) const;
+  bool changes(const Stmt *Loop, unsigned I) const;
+  std::string claimOf(const Candidate &C);
+  void compare(Expr *E, bool Negate, bool Weaken, std::vector<Candidate> &Out);
+  Guesses guess(const Stmt *Loop, Expr *Cond, bool Until, int Counter,
+                const std::string &From, bool Down);
+  void guessed(const Guesses &G, const char *Where, const std::string &Given);
 
   void check(const std::string &Goal, const std::string &Message,
              SourceLocation L, bool AssumeIt = true) {
@@ -886,13 +1077,9 @@ private:
     O.Column = P.Column;
     O.Message = Message;
     for (const Var &V : Vars)
-      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray) {
-        std::string Name = V.D->getName().Spelling.str();
-        if (V.Field)
-          Name += "." + V.Field->getName().Spelling.str();
-        O.Inputs.push_back(
-            {V.IsLength ? "Length(" + Name + ")" : Name, V.Initial});
-      }
+      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray &&
+          !V.IsSole)
+        O.Inputs.push_back({shown(V), V.Initial});
     std::string Claim = implies(Path, Goal);
     for (size_t K = Quantified.size(); K-- > 0;)
       Claim = "(forall ((" + Quantified[K].first + " Int)) (=> " +
@@ -914,13 +1101,49 @@ private:
     return Directives.isEnabled(CheckDirectives::Wrap, L, false);
   }
 
+  /// Is D a variable whose object is followed (see objectOf)? What it holds
+  /// is Lives and Owners, not a pointer.
+  bool tracked(const VarDecl *D) const {
+    return !isSelf(D) && objectOf(D->getType()) && D->getOwner() == Cur &&
+           !D->isParam() && !D->isTypedConst() && !D->isCaptured() &&
+           !D->getAbsolute() && !D->isExternal() && !D->isOwned();
+  }
+
+  /// Self as a value: an object, so not nil.
+  std::string selfValue() {
+    if (SelfRef.empty()) {
+      SelfRef = declare("self", Ptr);
+      assume(app("not", app("=", SelfRef, "0")));
+      UsesSelf = true;
+    }
+    return SelfRef;
+  }
+
   /// The variable's index, declaring its initial value when first met.
   int variable(VarDecl *D, SourceLocation L) {
     auto It = VarIndex.find(D);
     if (It != VarIndex.end())
       return static_cast<int>(It->second);
     std::string Name = D->getName().Name.str();
+    if (!Expanding.empty() && D == Expanding.back()->getResultVar()) {
+      unsupported("the result of '" +
+                      Expanding.back()->getName().Spelling.str() +
+                      "' before it is set",
+                  L);
+      return -1;
+    }
+    if (D->isOwned()) { // (storing in it, or leaving it, frees what it holds)
+      unsupported("an owned variable: '" + D->getName().Spelling.str() + "'",
+                  L);
+      return -1;
+    }
     Values V = valuesOf(D->getType());
+    if (V.Sort == Ptr && (tracked(D) || isSelf(D))) {
+      unsupported("the object '" + D->getName().Spelling.str() +
+                      "' as a value",
+                  L);
+      return -1;
+    }
     ArrayInfo A;
     bool IsArray = V.Sort.empty() && arrayOf(D->getType(), A);
     if (V.Sort.empty() && !IsArray) {
@@ -972,8 +1195,42 @@ private:
       Vars.push_back({D, Range, Length, "Int"});
       Vars.back().IsLength = true;
       Vars.back().Part = 1;
+      if (A.Dyn)
+        addSole(I, Local && !D->isCaptured(), 2);
     }
     return static_cast<int>(I);
+  }
+
+  /// The variable that says if the dynamic array I is another variable's too.
+  void addSole(unsigned I, bool Yes, unsigned Part) {
+    Vars[I].Sole = static_cast<int>(Vars.size());
+    const FieldDecl *Field = Vars[I].Field;
+    Vars.push_back({Vars[I].D, Values{"Bool"}, Yes ? "true" : "false", "Bool"});
+    Vars.back().IsSole = true;
+    Vars.back().Field = Field;
+    Vars.back().Part = Part;
+  }
+
+  /// Is no other variable the same dynamic array as I?
+  bool sole(int I) const {
+    return I >= 0 && Vars[static_cast<unsigned>(I)].Sole >= 0 &&
+           current(static_cast<unsigned>(Vars[static_cast<unsigned>(I)].Sole)) ==
+               "true";
+  }
+  /// (In a loop, only what makes it shared counts as written: where it goes
+  /// round again it is the array it was, or a new one.)
+  void setSole(unsigned I, bool Yes) {
+    if (Vars[I].Sole < 0 || Path == "false")
+      return;
+    unsigned S = static_cast<unsigned>(Vars[I].Sole);
+    if (!Yes)
+      written(S);
+    setCurrent(S, Yes ? "true" : "false");
+  }
+  /// The whole array is given to another variable.
+  void share(const ArrayTerm &T) {
+    if (T.Index >= 0 && !InClause)
+      setSole(static_cast<unsigned>(T.Index), false);
   }
 
   /// The variables of a record's fields, declared when first met.
@@ -1015,8 +1272,12 @@ private:
       ObjList.push_back(D);
     }
     for (FieldDecl *F : AllFields) {
+      if (F->isOwned() && (Self || !ownedSlot(F))) {
+        Indices.push_back(-1);
+        ++Part;
+        continue;
+      }
       Values V = !ownedSlot(F) ? valuesOf(F->getType())
-                 : Self        ? Values()
                                : range(0, 1 << 20);
       if (ArrayInfo A; fieldArray(F->getType(), A)) {
         std::string C = declare(
@@ -1027,6 +1288,30 @@ private:
         Vars.back().A = A;
         Vars.back().Field = F;
         Vars.back().Part = Part++;
+        continue;
+      }
+      if (ArrayInfo A; Self && selfArray(F->getType(), A)) { // (not static)
+        std::string Name =
+            D->getName().Name.str() + "." + F->getName().Name.str();
+        std::string C = declare(Name, A.sort());
+        std::string Length = declare(Name + ".len", "Int");
+        Values Range = range(0, A.Capacity);
+        assume(within(Length, Range));
+        Indices.push_back(static_cast<int>(Vars.size()));
+        Vars.push_back({D, V, C, A.sort()});
+        Vars.back().IsArray = true;
+        Vars.back().A = A;
+        Vars.back().Field = F;
+        Vars.back().Part = Part;
+        Vars.back().Length = static_cast<int>(Vars.size());
+        Vars.push_back({D, Range, Length, "Int"});
+        Vars.back().IsLength = true;
+        Vars.back().Field = F;
+        Vars.back().Part = static_cast<unsigned>(AllFields.size()) + Part;
+        if (A.Dyn)
+          addSole(static_cast<unsigned>(Indices.back()), false,
+                  2 * static_cast<unsigned>(AllFields.size()) + Part);
+        ++Part;
         continue;
       }
       if (V.Sort.empty()) {
@@ -1211,6 +1496,10 @@ private:
   /// Term, a value of type From, as one of type To: checked, or wrapped.
   std::string convert(const std::string &Term, const Values &From,
                       const Values &To, SourceLocation L) {
+    if ((From.Sort == Ptr) != (To.Sort == Ptr)) {
+      unsupported("a value converted to or from a pointer", L);
+      return "0";
+    }
     if (To.Sort == FP64)
       return toFp(Term, From);
     if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max ||
@@ -1248,7 +1537,8 @@ private:
   /// The array T goes where its elements are taken to be in range: to a
   /// routine, or into another variable (Strict).
   void handOver(const ArrayTerm &T, SourceLocation L) {
-    if (Opts.Strict && partial(T.A.Elem) && mayBeUnset(T.D))
+    if (Opts.Strict && partial(T.A.Elem) && T.D &&
+        mayBeUnset(T.D)) // (nil and the result of a function are no variable)
       check(elementsWithin(T.A, T.Term, T.Length),
             "an element may be outside its type", L);
   }
@@ -1315,6 +1605,10 @@ private:
     if (Path == "false")
       return;
     written(I);
+    if (Vars[I].IsSole) {
+      setCurrent(I, "false");
+      return;
+    }
     // A local may hold any bits yet: it is of its type after if it was
     // before (stores are checked).
     Values V = Vars[I].V;
@@ -1336,6 +1630,11 @@ private:
   }
 
   Flow flow() const { return {Path, Now}; }
+  std::string namedPath(const std::string &Term) {
+    std::string P = declare("path", "Bool");
+    assume(app("=", P, Term));
+    return P;
+  }
   void resume(const Flow &F) {
     Path = F.Path;
     Now = F.Now;
@@ -1346,6 +1645,16 @@ private:
   void forLoop(ForStmt *S);
 
   /// (Text: where a string is wanted, what the result is.)
+  void change(unsigned I, const std::string &Name, SourceLocation L);
+  bool mayChange(const RoutineDecl *F, const std::string &Name, Receiver On,
+                 bool New, SourceLocation L);
+  bool evaluate(Expr *E, Type *To);
+  bool newObject(Expr *E);
+  void raise(RaiseStmt *S);
+  void mayRaise(const std::string &Name, SourceLocation L);
+  void write(ProcCallStmt *S);
+  void tryStmt(TryStmt *S);
+  void leave(SourceLocation L);
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
                      SourceLocation L, ArrayTerm *Text = nullptr,
                      Receiver On = Receiver::None,
@@ -1353,6 +1662,12 @@ private:
   std::string expand(RoutineDecl *F, const std::string &Name,
                      llvm::ArrayRef<Expr *> Args, SourceLocation L,
                      ArrayTerm *Text, Receiver On);
+  bool looksInto(const RoutineDecl *F) const;
+  bool lookInto(const RoutineDecl *F, const std::string &Name,
+                SourceLocation L, ArrayTerm *Text, std::string &Result);
+  /// The routines whose body cannot be encoded as the result of a call.
+  std::vector<const RoutineDecl *> NotInto;
+  bool Into = false; ///< in lookInto
   void calls(const RoutineDecl *F) {
     if (!llvm::is_contained(R.Callees, F))
       R.Callees.push_back(F);
@@ -1385,7 +1700,7 @@ private:
     if (!Quantified.empty())
       return Term;
     std::string C = "bits." + std::to_string(Counters["bits"]++);
-    Command D{Command::Define, C, "Int", 0, Term, {within(C, V)}};
+    Command D{Command::Define, C, "Int", 0, 0, 0, Term, {within(C, V)}};
     if (std::string F = Facts(C); !F.empty())
       D.Facts.push_back(F);
     R.Commands.push_back(D);
@@ -1395,6 +1710,8 @@ private:
   std::string expr(Expr *E);
   /// E, the name of a whole array, as terms; false (reported) otherwise.
   bool array(Expr *E, ArrayTerm &T);
+  bool dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T);
+  void setLength(ProcCallStmt *S);
   /// The index of an element of T, checked.
   std::string element(ArrayTerm &T, Expr *Index, SourceLocation L);
   /// The variables (arrays, strings, fields) that the expression has read and
@@ -1509,6 +1826,8 @@ std::string Encoder::expr(Expr *E) {
     return expr(P->getInner());
   if (auto *I = llvm::dyn_cast<IntegerLiteralExpr>(E))
     return unum(I->getValue());
+  if (llvm::isa<NilExpr>(E))
+    return "0";
   if (auto *R = llvm::dyn_cast<RealLiteralExpr>(E)) {
     if (valuesOf(E->getType()).Sort == FP64)
       return fpLiteral(R->getValue());
@@ -1549,6 +1868,8 @@ std::string Encoder::expr(Expr *E) {
         return It->second;
       if (auto It = Bound.find(V); It != Bound.end())
         return It->second;
+      if (selfOf(V))
+        return selfValue();
       int I = variable(V, E->getBeginLoc());
       if (I < 0)
         return "0";
@@ -1601,7 +1922,7 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   int I = -1;
   if (FieldDecl *F = namedField(E, /*Write=*/true);
       F && F == namedField(E, /*Write=*/false)) { // (of Self)
-    if (E->getConversion() || !fieldArray(F->getType(), T.A)) {
+    if (E->getConversion() || !selfArray(F->getType(), T.A)) {
       unsupported("this array: " + exprText(E), E->getBeginLoc());
       return false;
     }
@@ -1630,8 +1951,8 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
       return false;
     }
     T.D = V;
-    T.Shared = T.A.Dyn;
     if (auto It = Bound.find(V); It != Bound.end()) {
+      T.Shared = T.A.Dyn;
       T.Term = It->second;
       T.Length = BoundLength.lookup(V);
       return true;
@@ -1641,6 +1962,7 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   if (I < 0)
     return false;
   T.Index = I;
+  T.Shared = T.A.Dyn && !sole(I);
   T.Term = current(static_cast<unsigned>(I));
   if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
     T.Length = current(static_cast<unsigned>(Length));
@@ -1774,6 +2096,11 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
     return;
   }
   unsigned I = static_cast<unsigned>(T.Index);
+  if (Vars[I].A.Dyn && !sole(T.Index)) { // (a call in the index)
+    unsupported("writing an element of a dynamic array",
+                Target->getBeginLoc());
+    return;
+  }
   mayModify(Vars[I].D, Target->getBeginLoc(), Vars[I].Field);
   std::string Value = convert(V, valuesOf(A->getValue()->getType()), T.A.Elem,
                               A->getValue()->getBeginLoc());
@@ -2222,6 +2549,11 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
   SourceLocation At = S->getBeginLoc();
   bool Insert = Kind == BuiltinKind::Insert;
   Expr *Var = Args[Insert ? 1 : 0];
+  if (Kind == BuiltinKind::SetLength && Args.size() == 2 &&
+      llvm::isa_and_nonnull<DynArrayType>(Var->getType())) {
+    setLength(S);
+    return;
+  }
   if (!isText(Var) || (Kind == BuiltinKind::SetLength && Args.size() != 2)) {
     unsupported("'" + S->getCallee().Spelling.str() +
                     "' of this type: " + typeText(Var->getType()),
@@ -2294,6 +2626,77 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
   setText(Old, New, At);
 }
 
+/// SetLength(a, n) of a dynamic array: a is a new array, with the elements that
+/// it had as far as they fit, and others that are 0 (O18).
+void Encoder::setLength(ProcCallStmt *S) {
+  Expr *Var = S->getArgs()[0];
+  ArrayTerm Old;
+  std::string N = longInt(S->getArgs()[1]);
+  if (ArrayInfo A; !failed() && (!arrayOf(Var->getType(), A) || !A.Inner.empty()))
+    unsupported("'" + S->getCallee().Spelling.str() +
+                    "' of this type: " + typeText(Var->getType()),
+                S->getBeginLoc());
+  if (failed() || !array(Var, Old))
+    return;
+  if (Old.Index < 0 || !Old.Path.empty()) {
+    unsupported("assigning to this: " + exprText(Var), Var->getBeginLoc());
+    return;
+  }
+  check(app("<=", "0", N), "invalid length of a dynamic array",
+        S->getBeginLoc());
+  const std::string &Sort = Old.A.Elem.Sort;
+  std::string Zero = Sort == "Bool"  ? "false"
+                     : Sort == FP64 ? "(_ +zero 11 53)"
+                                    : "0";
+  std::string New = declare("array", Old.A.sort());
+  std::string Length = named("array.len", N);
+  std::string Sel = app("select", New, "pas_i");
+  assumeExact("(forall ((pas_i Int)) (! (=> (and (<= 0 pas_i) (< pas_i " +
+              Length + ")) (= " + Sel + " (ite (< pas_i " + Old.Length + ") " +
+              app("select", Old.Term, "pas_i") + " " + Zero +
+              "))) :pattern (" + Sel + ")))");
+  unsigned I = static_cast<unsigned>(Old.Index);
+  mayModify(Vars[I].D, Var->getBeginLoc(), Vars[I].Field);
+  assign(I, New);
+  assign(static_cast<unsigned>(Vars[I].Length), Length);
+  setSole(I, true);
+}
+
+/// The value of E for the dynamic array To (its term can be empty): nil, a
+/// variable, or what a function gives.
+bool Encoder::dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  if (llvm::isa<NilExpr>(E) && !E->getConversion()) {
+    T = To;
+    T.D = nullptr;
+    T.Index = -1;
+    T.Length = "0";
+    if (T.Term.empty())
+      T.Term = declare("nil", T.A.sort());
+    return true;
+  }
+  llvm::ArrayRef<Expr *> Args;
+  Receiver On;
+  ArrayInfo A;
+  if (E->getConversion() || !arrayOf(E->getType(), A) || !A.Dyn)
+    return array(E, T);
+  if (RoutineDecl *M = methodOf(E, Args, On)) {
+    invoke(M, Args, E->getBeginLoc(), &T, On);
+    return !failed();
+  }
+  auto *Call = llvm::dyn_cast<CallExpr>(E);
+  auto *Name = llvm::dyn_cast<NameRefExpr>(E);
+  if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(
+          Call ? Call->getDecl() : Name ? Name->getDecl() : nullptr);
+      F && !(Call ? Call->getWith() : Name->getWith())) {
+    invoke(F, Call ? Call->getArgs() : llvm::ArrayRef<Expr *>(),
+           E->getBeginLoc(), &T);
+    return !failed();
+  }
+  return array(E, T);
+}
+
 VarDecl *Encoder::recordName(Expr *Base) {
   while (auto *P = llvm::dyn_cast<ParenExpr>(Base))
     Base = P->getInner();
@@ -2314,9 +2717,7 @@ VarDecl *Encoder::objectName(Expr *Base) {
     Base = P->getInner();
   auto *N = llvm::dyn_cast<NameRefExpr>(Base);
   auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
-  if (!V || N->getWith() || Base->getConversion() || isSelf(V) ||
-      !objectOf(V->getType()) || V->getOwner() != Cur || V->isParam() || V->isTypedConst() ||
-      V->isCaptured() || V->getAbsolute() || V->isExternal() || V->isOwned())
+  if (!V || N->getWith() || Base->getConversion() || !tracked(V))
     return nullptr;
   return V;
 }
@@ -2343,6 +2744,10 @@ int Encoder::field(FieldExpr *E) {
 }
 
 std::string Encoder::fieldValue(FieldExpr *E) {
+  if (E->getFieldDecl() && E->getFieldDecl()->isOwned()) {
+    unsupported("an owned field as a value", E->getBeginLoc());
+    return "0";
+  }
   VarDecl *V = recordName(E->getBase());
   if (V && E->getFieldDecl()) {
     if (auto It = BoundField.find({V, followed(V->getType(), E->getFieldDecl())});
@@ -2699,6 +3104,11 @@ void Encoder::assignArray(AssignStmt *A) {
     if (!array(A->getTarget(), To) ||
         !stringValue(A->getValue(), To.A.Capacity, From))
       return;
+  } else if (llvm::isa_and_nonnull<DynArrayType>(A->getTarget()->getType())) {
+    ArrayTerm Before; // (what nil has besides its length)
+    if (!array(A->getTarget(), Before) ||
+        !dynValue(A->getValue(), Before, From) || !array(A->getTarget(), To))
+      return;
   } else { // (the value first)
     if (!array(A->getValue(), From))
       return;
@@ -2706,7 +3116,7 @@ void Encoder::assignArray(AssignStmt *A) {
     if (!array(A->getTarget(), To))
       return;
   }
-  if (To.Index < 0 || From.A.Dyn != To.A.Dyn || (To.Shared && !To.A.Dyn) ||
+  if (To.Index < 0 || From.A.Dyn != To.A.Dyn ||
       From.A.String != To.A.String || From.A.Static != To.A.Static ||
       From.A.sort() != To.A.sort() || From.A.Inner != To.A.Inner ||
       (To.A.Static && (From.A.Lo != To.A.Lo || From.A.Hi != To.A.Hi))) {
@@ -2720,6 +3130,10 @@ void Encoder::assignArray(AssignStmt *A) {
   assign(I, put(current(I), To.Path, 0, From.Term));
   if (Vars[I].Length >= 0)
     assign(static_cast<unsigned>(Vars[I].Length), From.Length);
+  if (To.A.Dyn) { // (both are the same array now)
+    share(From);
+    setSole(I, From.Index < 0 && From.Length == "0"); // (nil is no array)
+  }
 }
 
 std::string Encoder::unary(UnaryExpr *E) {
@@ -2811,13 +3225,24 @@ std::string Encoder::binary(BinaryExpr *E) {
                 E->getOpLoc());
     return "0";
   }
+  if ((LV.Sort == Ptr || RV.Sort == Ptr) &&
+      (LV.Sort != RV.Sort || (Op != BinaryOp::Eq && Op != BinaryOp::Ne))) {
+    unsupported(std::string("'") + getOpSpelling(Op) + "' of a pointer",
+                E->getOpLoc());
+    return "0";
+  }
   std::string L = expr(E->getLHS());
   if ((Op == BinaryOp::And || Op == BinaryOp::Or) && LV.Sort == "Bool") {
     // (the right operand: evaluated only where the left one does not decide)
     std::string Saved = Path;
     Path = both(Path, Op == BinaryOp::And ? L : app("not", L));
+    unsigned Had = Raises;
     std::string Right = expr(E->getRHS());
-    Path = Saved;
+    if (Raises == Had)
+      Path = Saved;
+    else // (an exception may have left it: see mayRaise)
+      Path = namedPath(app(
+          "or", both(Saved, Op == BinaryOp::And ? app("not", L) : L), Path));
     return app(Op == BinaryOp::And ? "and" : "or", L, Right);
   }
   std::string Rt = expr(E->getRHS());
@@ -2979,10 +3404,105 @@ bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
   return PA.sort() == Arg.A.sort() && PA.String == Arg.A.String &&
          PA.Inner == Arg.A.Inner &&
          (PA.String ? !P->isVarParam() || PA.Capacity == Arg.A.Capacity
+          : PA.Dyn ? Arg.A.Dyn && (Arg.Index >= 0 || !P->isVarParam())
           : PA.Static
               ? Arg.A.Static && Arg.A.Lo == PA.Lo && Arg.A.Hi == PA.Hi
               : (!Arg.A.Static || Arg.A.Lo == 0) &&
-                    (!Arg.A.Dyn || P->isConstParam()));
+                    (!Arg.A.Dyn || P->isConstParam() ||
+                     (P->isVarParam() && !Arg.Shared)));
+}
+
+/// The expression that F is: its body is one assignment to the result, with
+/// no locals, and F changes nothing. Null if it is not such a function.
+static Expr *expressionOf(const RoutineDecl *F) {
+  if (!F->isFunction() || F->isAsync() || F->isIterator() || F->isVarArgs() ||
+      F->isExternal() || !F->getBody() || !F->getBody()->getDecls().empty())
+    return nullptr;
+  Expr *Value = nullptr;
+  for (Stmt *S : F->getBody()->getBody()->getBody()) {
+    if (llvm::isa<EmptyStmt>(S))
+      continue;
+    auto *A = llvm::dyn_cast<AssignStmt>(S);
+    auto *N = A ? llvm::dyn_cast<NameRefExpr>(A->getTarget()) : nullptr;
+    if (Value || !N || N->getDecl() != F->getResultVar())
+      return nullptr;
+    Value = A->getValue();
+  }
+  return Value;
+}
+
+/// Is a call of F in a statement encoded as the expression that F is? Only of
+/// a routine that is encoded here too (another unit can change without this
+/// one), and that has no contract: that says what a caller may know.
+bool Encoder::looksInto(const RoutineDecl *F) const {
+  if (F == Cur || !Here.contains(F) || !F->getContracts().empty() ||
+      llvm::is_contained(NotInto, F) || !expressionOf(F))
+    return false;
+  for (const VarDecl *P : F->getParams())
+    if (P->isVarParam() || P->isConstRefParam() || P->isOwned())
+      return false;
+  ArrayInfo A;
+  return !valuesOf(F->getResultType()).Sort.empty() ||
+         (arrayOf(F->getResultType(), A) && A.String);
+}
+
+/// The result of F, which looksInto, with the parameters bound: a constant
+/// that is the expression where that is of the result's type (else F does not
+/// return), or in Text a string. False if it is not encoded: then the call is
+/// one of a routine of which nothing is known.
+bool Encoder::lookInto(const RoutineDecl *F, const std::string &Name,
+                       SourceLocation L, ArrayTerm *Text,
+                       std::string &Result) {
+  auto WasReading = Reading;
+  auto WasNames = Names;
+  auto WasQuantified = Quantified;
+  Expr *Value = expressionOf(F);
+  Values To = valuesOf(F->getResultType());
+  ArrayInfo Whole;
+  ArrayTerm String;
+  std::string V;
+  Quiet = InClause = Into = true;
+  Expanding.push_back(F);
+  if (!To.Sort.empty()) {
+    V = expr(Value);
+    if (!failed())
+      V = convert(V, valuesOf(Value->getType()), To, Value->getBeginLoc());
+  } else if (arrayOf(F->getResultType(), Whole)) {
+    stringValue(Value, Whole.Capacity, String);
+  }
+  Expanding.clear();
+  Quiet = InClause = Into = false;
+  Bound.clear();
+  BoundLength.clear();
+  BoundField.clear();
+  Reading = WasReading;
+  Names = WasNames;
+  Quantified = WasQuantified;
+  if (failed()) {
+    R.Unsupported.clear();
+    NotInto.push_back(F);
+    return false;
+  }
+  std::string Trust = Name + " returns (looked into)";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+  if (To.Sort.empty()) {
+    if (Text) {
+      *Text = String;
+      Text->D = nullptr; // (a value, also when it is that of a variable)
+      Text->Index = -1;
+    }
+    return true;
+  }
+  Result = declare(F->getName().Name.str(), To.Sort);
+  if (To.Sort == "Int")
+    assume(within(Result, To));
+  size_t Mark = R.Commands.size();
+  std::string Is = app("=", Result, V);
+  assume(To.Sort == "Int" ? app("=>", within(V, To), Is) : Is);
+  // (":": exact, so not what is to be said more of)
+  chosen("call " + Name, L, Now, {{Name + ":", Result}}, Mark);
+  return true;
 }
 
 /// A call in a contract: of a function whose body is one expression, which
@@ -2996,32 +3516,21 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
                 L);
     return std::string("0");
   };
-  if (!F->isFunction() ||
+  Expr *Value = expressionOf(F);
+  if (!Value ||
       (On == Receiver::None &&
        (F->getClass() || F->getClassName().isValid())) ||
-      F->isAsync() || F->isIterator() || F->isVarArgs() || F->isExternal() ||
-      !F->getBody() || !F->getBody()->getDecls().empty() ||
+      (Into && (!F->getContracts().empty() || !Here.contains(F))) ||
       Args.size() != F->getParams().size() ||
       llvm::is_contained(Expanding, F) ||
       llvm::any_of(F->getContracts(), [](const RoutineDecl::Contract &C) {
         return !C.Ensures && !C.Modifies; // (a requires: it could fail)
       }))
     return No();
-  Expr *Value = nullptr;
-  for (Stmt *S : F->getBody()->getBody()->getBody()) {
-    if (llvm::isa<EmptyStmt>(S))
-      continue;
-    auto *A = llvm::dyn_cast<AssignStmt>(S);
-    auto *N = A ? llvm::dyn_cast<NameRefExpr>(A->getTarget()) : nullptr;
-    if (Value || !N || N->getDecl() != F->getResultVar())
-      return No();
-    Value = A->getValue();
-  }
   Values To = valuesOf(F->getResultType());
   ArrayInfo Whole;
-  if (!Value ||
-      (To.Sort.empty() &&
-       !(Text && arrayOf(F->getResultType(), Whole) && Whole.String)))
+  if (To.Sort.empty() &&
+      !(Text && arrayOf(F->getResultType(), Whole) && Whole.String))
     return No();
 
   llvm::DenseMap<const VarDecl *, std::string> Terms, Lengths;
@@ -3073,8 +3582,9 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
                                   : Arg.Length;
       continue;
     }
-    if (PV.Sort.empty()) {
-      unsupported("an argument of this type: " + typeText(P->getType()),
+    if (PV.Sort.empty() || P->isOwned()) {
+      unsupported("an argument of this type: " + typeText(P->getType()) +
+                      (P->isOwned() ? " (owned)" : ""),
                   Args[K]->getBeginLoc());
       return "0";
     }
@@ -3103,6 +3613,92 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
   return V;
 }
 
+/// The variable is one that a call of Name may change.
+void Encoder::change(unsigned I, const std::string &Name, SourceLocation L) {
+  if (llvm::is_contained(Reading, I))
+    unsupported("a call of '" + Name + "', which may change '" +
+                    Vars[I].D->getName().Spelling.str() +
+                    "' while the expression uses it",
+                L);
+  else
+    forget(I);
+}
+
+/// Forgets what F may change by name; false if that is not understood. New: F
+/// makes an object, and the fields it names are that one's.
+bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
+                        Receiver On, bool New, SourceLocation L) {
+  bool Lists = false;
+  for (const RoutineDecl::Contract &C : F->getContracts()) {
+    if (!C.Modifies)
+      continue;
+    Lists = true;
+    auto *Named = llvm::cast<NameRefExpr>(C.Cond);
+    if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(Named->getDecl())) {
+      if (New)
+        continue;
+      int I = On == Receiver::None ? -1 : selfField(Field, Named->getName(), L);
+      if (On == Receiver::None)
+        unsupported("a call of '" + Name + "', which changes a field", L);
+      if (failed())
+        return false;
+      mayModify(Vars[static_cast<unsigned>(I)].D, L, Field);
+      change(static_cast<unsigned>(I), Name, L);
+      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
+        change(static_cast<unsigned>(Length), Name, L);
+      continue;
+    }
+    auto *D = llvm::cast_or_null<VarDecl>(Named->getDecl());
+    if (!D) // `modifies nothing`
+      continue;
+    llvm::SmallVector<int, 4> Indices;
+    if (recordOf(D->getType()))
+      Indices.assign(fields(D, L).begin(), fields(D, L).end());
+    else
+      Indices.push_back(variable(D, L));
+    if (failed())
+      return false;
+    mayModify(D, L);
+    for (int I : Indices) {
+      if (I < 0)
+        continue;
+      change(static_cast<unsigned>(I), Name, L);
+      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
+        change(static_cast<unsigned>(Length), Name, L);
+    }
+  }
+  if (!Lists) { // anything outside it
+    ChangesAll = true;
+    for (unsigned I = 0; I < Vars.size(); ++I) {
+      const VarDecl *D = Vars[I].D;
+      if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
+          D->isTypedConst() || isSelf(D) || Kept.contains(D))
+        change(I, Name, L);
+    }
+    if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
+          return C.Modifies;
+        }))
+      check("false",
+            "calls '" + Name + "', which has no modifies clause", L, false);
+  }
+  // A dynamic array may be shared: what was called may have written one, unless
+  // it is only that of a variable that nothing else can reach. (A routine with a
+  // modifies clause writes none that is shared, but may share one.)
+  for (unsigned I = 0; I < Vars.size(); ++I) {
+    if (!Vars[I].IsArray || !Vars[I].A.Dyn)
+      continue;
+    const VarDecl *D = Vars[I].D;
+    if (sole(static_cast<int>(I)) && D->getOwner() == Cur &&
+        !D->isCaptured() && !D->isVarParam() && !D->isTypedConst() &&
+        !isSelf(D))
+      continue;
+    if (!Lists)
+      change(I, Name, L);
+    setSole(I, false);
+  }
+  return !failed();
+}
+
 std::string Encoder::invoke(RoutineDecl *Written,
                             llvm::ArrayRef<Expr *> Args, SourceLocation L,
                             ArrayTerm *Text, Receiver On,
@@ -3127,26 +3723,41 @@ std::string Encoder::invoke(RoutineDecl *Written,
     const FieldDecl *Field;
     unsigned I;
   };
-  std::vector<VarArg> ByVar;
+  std::vector<VarArg> ByVar, ByDyn;
   llvm::SmallVector<unsigned, 2> ByConst;
   FieldTerms Fields;
   Reads Held(*this);
   // A const argument is not copied: what the routine changes under another
   // name must not be it.
-  auto ByReference = [&](const VarDecl *D, SourceLocation At) {
+  // (Field: of Self, which is what a modifies clause names)
+  // (one that changes nothing: what is wrong only if it cannot be looked into)
+  const bool Looks = looksInto(F);
+  std::string Late;
+  SourceLocation LateAt;
+  std::vector<ArrayTerm> Shared;
+  auto ByReference = [&](const VarDecl *D, const FieldDecl *Field,
+                         SourceLocation At) {
+    const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
     bool Outside = D->getOwner() != Cur || D->isTypedConst() || isSelf(D);
     bool Changes = false, Lists = false;
     for (const RoutineDecl::Contract &C : F->getContracts())
       if (C.Modifies) {
         Lists = true;
-        Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == D;
+        Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == Named;
       }
     if ((Outside && (Changes || !Lists)) ||
         (D->getOwner() == Cur && D->isCaptured() && F->getParent())) {
-      unsupported("passing '" + D->getName().Spelling.str() +
-                      "' by reference to '" + Name +
-                      "', which may also change it",
-                  At);
+      std::string What = "passing '" + D->getName().Spelling.str() +
+                         "' by reference to '" + Name +
+                         "', which may also change it";
+      if (Looks) {
+        if (Late.empty()) {
+          Late = What;
+          LateAt = At;
+        }
+        return true;
+      }
+      unsupported(What, At);
       return false;
     }
     return true;
@@ -3189,6 +3800,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
       unsupported("a constref parameter", A->getBeginLoc());
       return "0";
     }
+    if (P->isOwned()) { // (the callee frees it)
+      unsupported("an argument of this type: " + typeText(P->getType()) +
+                      " (owned)",
+                  A->getBeginLoc());
+      return "0";
+    }
     if (RecordType *R = recordOf(P->getType()); R && plain(R)) {
       VarDecl *V = recordName(A);
       if (std::vector<std::string> Made;
@@ -3206,7 +3823,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       llvm::SmallVector<int, 4> Indices(fields(V, A->getBeginLoc()));
       if (failed())
         return "0";
-      if (P->isConstParam() && !ByReference(V, A->getBeginLoc()))
+      if (P->isConstParam() && !ByReference(V, nullptr, A->getBeginLoc()))
         return "0";
       for (size_t J = 0; J < Indices.size(); ++J) {
         unsigned I = static_cast<unsigned>(Indices[J]);
@@ -3226,21 +3843,24 @@ std::string Encoder::invoke(RoutineDecl *Written,
     }
     ArrayInfo PA;
     bool IsArray = PV.Sort.empty() && arrayOf(P->getType(), PA);
-    if ((PV.Sort.empty() && !IsArray) || (IsArray && PA.Dyn)) {
-      unsupported(IsArray ? std::string("a dynamic array argument")
-                          : "an argument of this type: " +
-                                typeText(P->getType()),
+    if ((PV.Sort.empty() && !IsArray) ||
+        (IsArray && PA.Dyn && P->isOutParam())) {
+      unsupported("an argument of this type: " + typeText(P->getType()),
                   A->getBeginLoc());
       return "0";
     }
     ArrayTerm Arg;
     if (IsArray) {
       bool Text = PA.String && !P->isVarParam();
-      if (Text ? !stringValue(A, PA.Capacity, Arg) : !array(A, Arg))
+      ArrayTerm Like;
+      Like.A = PA;
+      if (Text ? !stringValue(A, PA.Capacity, Arg)
+          : PA.Dyn && !P->isVarParam() ? !dynValue(A, Like, Arg)
+                                       : !array(A, Arg))
         return "0";
       // An open array takes another array as 0..length-1; a static one the
-      // same type; a var string one of its capacity. (A dynamic array can
-      // only be read through an open one.)
+      // same type; a var string one of its capacity. (A dynamic array that
+      // another variable may be can only be read through an open one.)
       if (!fits(PA, Arg, P)) {
         unsupported("passing this array", A->getBeginLoc());
         return "0";
@@ -3249,9 +3869,18 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (!PA.Static)
         Lengths[P] = Arg.A.Static ? unum(static_cast<uint64_t>(Arg.A.Hi + 1))
                                   : Arg.Length;
+      if (PA.Dyn) { // (the parameter is the same array)
+        if (Looks)
+          Shared.push_back(Arg);
+        else
+          share(Arg);
+        if (!P->isVarParam() && Arg.Index >= 0)
+          ByDyn.push_back({P, nullptr, static_cast<unsigned>(Arg.Index)});
+      }
     }
     if (IsArray && P->isConstParam() && Arg.Index >= 0) {
-      if (!ByReference(Arg.D, A->getBeginLoc()))
+      if (!ByReference(Arg.D, Vars[static_cast<unsigned>(Arg.Index)].Field,
+                       A->getBeginLoc()))
         return "0";
       ByConst.push_back(static_cast<unsigned>(Arg.Index));
     }
@@ -3288,6 +3917,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (int Length = Vars[V.I].Length; Length >= 0)
         Lengths[V.P] = current(static_cast<unsigned>(Length));
     }
+    for (const VarArg &V : ByDyn) // (the elements that the call left there)
+      Values_[V.P] = current(V.I);
   };
   Pass();
   for (const VarArg &V : ByVar)
@@ -3309,6 +3940,22 @@ std::string Encoder::invoke(RoutineDecl *Written,
     return Goal;
   };
   calls(F);
+  if (Looks) {
+    Bound = Values_;
+    BoundLength = Lengths;
+    BoundField = Fields;
+    std::string Result;
+    if (lookInto(F, Name, L, Text, Result)) {
+      mayRaise(Name, L);
+      return Result;
+    }
+    if (!Late.empty()) {
+      unsupported(Late, LateAt);
+      return "0";
+    }
+    for (const ArrayTerm &Arg : Shared)
+      share(Arg);
+  }
   std::vector<const RoutineDecl::Contract *> Changes;
   bool Promises = false;
   for (const RoutineDecl::Contract &C : F->getContracts()) {
@@ -3328,82 +3975,37 @@ std::string Encoder::invoke(RoutineDecl *Written,
   }
 
   // What the routine changes.
-  auto Change = [&](unsigned I) {
-    if (llvm::is_contained(Reading, I))
-      unsupported("a call of '" + Name + "', which may change '" +
-                      Vars[I].D->getName().Spelling.str() +
-                      "' while the expression uses it",
-                  L);
-    else
-      forget(I);
-  };
+  auto Change = [&](unsigned I) { change(I, Name, L); };
   State Before = Now;
   llvm::DenseMap<const VarDecl *, std::string> Passed = Values_,
                                                PassedLengths = Lengths;
   FieldTerms PassedFields = Fields;
-  for (const RoutineDecl::Contract *C : Changes) {
-    auto *Named = llvm::cast<NameRefExpr>(C->Cond);
-    if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(Named->getDecl())) {
-      int I = On == Receiver::None ? -1 : selfField(Field, Named->getName(), L);
-      if (On == Receiver::None)
-        unsupported("a call of '" + Name + "', which changes a field", L);
-      if (failed())
-        return "0";
-      mayModify(Vars[static_cast<unsigned>(I)].D, L, Field);
-      Change(static_cast<unsigned>(I));
-      continue;
-    }
-    auto *D = llvm::cast_or_null<VarDecl>(Named->getDecl());
-    if (!D) // `modifies nothing`
-      continue;
-    llvm::SmallVector<int, 4> Indices;
-    if (recordOf(D->getType()))
-      Indices.assign(fields(D, L).begin(), fields(D, L).end());
-    else
-      Indices.push_back(variable(D, L));
-    if (failed())
-      return "0";
-    mayModify(D, L);
-    for (int I : Indices) {
-      if (I < 0)
-        continue;
-      Change(static_cast<unsigned>(I));
-      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
-        Change(static_cast<unsigned>(Length));
-    }
+  if (!mayChange(F, Name, On, false, L))
+    return "0";
+  if (mayKeep(F)) {
+    for (const VarArg &V : ByVar)
+      keep(Vars[V.I].D);
+    // (a const record or array too is the variable itself; a string is not)
+    for (unsigned I : ByConst)
+      if (!Vars[I].A.String)
+        keep(Vars[I].D);
   }
-  if (Changes.empty()) { // anything outside it
-    ChangesAll = true;
-    for (unsigned I = 0; I < Vars.size(); ++I) {
-      const VarDecl *D = Vars[I].D;
-      if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
-          D->isTypedConst() || isSelf(D))
-        Change(I);
-    }
-    if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
-          return C.Modifies;
-        }))
-      check("false",
-            "calls '" + Name + "', which has no modifies clause", L, false);
-  }
-  // A dynamic array is shared: what was called may have written one.
-  for (unsigned I = 0; I < Vars.size(); ++I)
-    if (Vars[I].IsArray && Vars[I].A.Dyn)
-      Change(I);
   for (const VarArg &V : ByVar) {
     Change(V.I);
     if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
-      if (Vars[V.I].A.String) // (an open array keeps its length)
-        forget(static_cast<unsigned>(Length));
+      if (!V.P->getType() || !llvm::isa<OpenArrayType>(V.P->getType()))
+        forget(static_cast<unsigned>(Length)); // (an open one keeps it)
   }
   Pass();
+  mayRaise(Name, L);
 
   std::string Result;
+  std::vector<std::pair<std::string, std::string>> Made; // (for a report)
   if (F->isFunction()) {
     Values V = valuesOf(F->getResultType());
     ArrayInfo Info;
     bool Whole = V.Sort.empty() && arrayOf(F->getResultType(), Info) &&
-                 Info.String;
+                 (Info.String || (Info.Dyn && Text));
     std::string Base = F->getName().Name.str();
     RecordType *Rec =
         V.Sort.empty() && !Whole ? recordOf(F->getResultType()) : nullptr;
@@ -3420,6 +4022,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
           Fields[{F->getResultVar(), Field}] = C;
         if (Record)
           Record->push_back(C);
+        Made.push_back({Name + "." + Field->getName().Spelling.str() +
+                            (IsArray ? "[]" : ""),
+                        C});
       }
     } else if (V.Sort.empty() && !Whole) {
       unsupported("the result of '" + Name + "': " +
@@ -3428,10 +4033,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
       return "0";
     } else {
     Result = declare(Base, Whole ? Info.sort() : V.Sort);
+    Made.push_back({Name + (Whole ? "[]" : ""), Result});
     if (V.Sort == "Int")
       assume(within(Result, V));
     if (Whole) {
       std::string Length = declare(Base + ".len", "Int");
+      Made.push_back({"Length(" + Name + ")", Length});
       assume(app("and", app("<=", "0", Length),
                  app("<=", Length, num(Info.Capacity))));
       if (F->getResultVar())
@@ -3447,6 +4054,11 @@ std::string Encoder::invoke(RoutineDecl *Written,
       Values_[F->getResultVar()] = Result;
     }
   }
+  // (what is verified here is not proved if nothing can satisfy it)
+  bool Given = Promises && !Here.contains(F);
+  if (Given)
+    reach("before " + Name, L);
+  size_t Mark = R.Commands.size();
   for (const RoutineDecl::Contract &C : F->getContracts()) {
     if (!C.Ensures || Path == "false")
       continue;
@@ -3463,8 +4075,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
       return "0";
     assume(implies(Path, Goal));
   }
+  if (Given)
+    reach("after " + Name, L);
+  chosen("call " + Name, L, Before, Made, Mark);
   if (F == Cur)
     mayNotEnd("a recursive call");
+  else if ((Promises || !Changes.empty()) && !llvm::is_contained(R.Relied, F))
+    R.Relied.push_back(F);
   std::string Trust = Promises || !Changes.empty()
                           ? "the contract of " + Name + " holds, and it returns"
                           : Name + " returns";
@@ -3533,6 +4150,9 @@ std::string Encoder::call(CallExpr *E) {
         return "0";
       return From.Min >= To.Min && From.Max <= To.Max ? V : wrap(V, To);
     }
+    // (a pointer as another: the same address, not checked)
+    if (From.Sort == Ptr && E->getType()->getKind() == Type::TK_Pointer)
+      return expr(E->getArgs()[0]);
     // an integer as a subrange or an enumeration: not checked, and cut to the
     // host type (T7): a LongInt or an Int64, a LongInt for an enumeration
     Values Host;
@@ -3566,6 +4186,10 @@ std::string Encoder::call(CallExpr *E) {
   Values T = valuesOf(E->getType());
   SourceLocation At = E->getBeginLoc();
   switch (B->getBuiltinKind()) {
+  case BuiltinKind::Assigned:
+    if (A.Sort == Ptr)
+      return app("not", app("=", V, "0"));
+    break;
   case BuiltinKind::Ord:
     return A.Sort == "Bool" ? "(ite " + V + " 1 0)" : V;
   case BuiltinKind::Chr:
@@ -3674,7 +4298,7 @@ std::string Encoder::truncated(const std::string &X, const Values &T,
 
 int Encoder::target(Expr *E) {
   if (FieldDecl *F = namedField(E, /*Write=*/true))
-    if (ArrayInfo A; !fieldArray(F->getType(), A))
+    if (ArrayInfo A; !selfArray(F->getType(), A))
       return selfField(F, F->getName(), E->getBeginLoc());
   if (auto *F = llvm::dyn_cast<FieldExpr>(E))
     return field(F);
@@ -3740,6 +4364,10 @@ bool Encoder::bytes(Expr *E, ArrayTerm &T, std::string &Start,
     E = P->getInner();
   Type *Array = E->getType();
   if (ArrayInfo A; arrayOf(E->getType(), A)) {
+    if (A.Dyn) { // (its bytes are the pointer to the elements)
+      unsupported("the bytes of a dynamic array variable", E->getBeginLoc());
+      return false;
+    }
     if (!array(E, T))
       return false;
     Start = T.A.Static ? range(T.A.Lo, T.A.Hi).Lo : "0";
@@ -4023,8 +4651,7 @@ void Encoder::call(ProcCallStmt *S) {
         setRecord(Res, At, Args[0]);
         if (failed())
           return;
-        ensures(At);
-        Path = "false";
+        leave(At);
         return;
       }
       int I = Res ? variable(Res, At) : -1;
@@ -4035,8 +4662,27 @@ void Encoder::call(ProcCallStmt *S) {
                          From))
           return;
         setText(To, From, At);
-        ensures(At);
-        Path = "false";
+        leave(At);
+        return;
+      }
+      if (I >= 0 && Vars[static_cast<unsigned>(I)].A.Dyn) {
+        unsigned R = static_cast<unsigned>(I);
+        ArrayTerm To, From;
+        To.A = Vars[R].A;
+        To.Term = current(R);
+        if (!dynValue(Args[0], To, From))
+          return;
+        if (From.A.sort() != To.A.sort() || From.A.Inner != To.A.Inner ||
+            !From.A.Dyn) {
+          unsupported("this Exit", At);
+          return;
+        }
+        handOver(From, Args[0]->getBeginLoc());
+        assign(R, From.Term);
+        assign(static_cast<unsigned>(Vars[R].Length), From.Length);
+        share(From);
+        setSole(R, false);
+        leave(At);
         return;
       }
       if (I < 0 || Vars[static_cast<unsigned>(I)].IsArray) {
@@ -4049,14 +4695,17 @@ void Encoder::call(ProcCallStmt *S) {
       store(static_cast<unsigned>(I), V, valuesOf(Args[0]->getType()),
             Args[0]->getBeginLoc());
     }
-    ensures(At);
-    Path = "false";
+    leave(At);
     return;
   }
   case BuiltinKind::SetLength:
   case BuiltinKind::Delete:
   case BuiltinKind::Insert:
     editText(S, B->getBuiltinKind());
+    return;
+  case BuiltinKind::Write:
+  case BuiltinKind::Writeln:
+    write(S);
     return;
   case BuiltinKind::Halt: // (the program ends: nothing to ensure)
     for (Expr *A : Args)
@@ -4236,6 +4885,9 @@ void Encoder::note() {
 void Encoder::probe(Expr *E) {
   if (!E)
     return;
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E);
+      N && llvm::isa_and_nonnull<TypeDecl>(N->getDecl()))
+    return; // (the class in TFoo.Create)
   bool Value = E->getType() && !valuesOf(E->getType()).Sort.empty();
   if (Value || (E->getType() && isText(E))) {
     ArrayTerm T;
@@ -4373,7 +5025,7 @@ void Encoder::stmt(Stmt *S) {
   }
   if (!S || !Seen.insert(S).second)
     return;
-  size_t Outer = Recording.size(), Around = Loops.size();
+  size_t Outer = Recording.size(), Around = Loops.size(), In = Tries.size();
   Flow Before = flow();
   encode(S);
   if (!failed())
@@ -4381,6 +5033,7 @@ void Encoder::stmt(Stmt *S) {
   note();
   Recording.resize(Outer);
   Loops.resize(Around);
+  Tries.resize(In);
   resume(Before);
   parts(S);
   resume(Before);
@@ -4459,9 +5112,16 @@ void Encoder::encode(Stmt *S) {
     forLoop(F);
     return;
   }
-  std::string What = llvm::isa<WithStmt>(S)  ? "a 'with' statement"
-                     : llvm::isa<TryStmt>(S) ? "a 'try' statement"
-                                             : "this statement: " + stmtText(S);
+  if (auto *Rs = llvm::dyn_cast<RaiseStmt>(S)) {
+    raise(Rs);
+    return;
+  }
+  if (auto *T = llvm::dyn_cast<TryStmt>(S)) {
+    tryStmt(T);
+    return;
+  }
+  std::string What = llvm::isa<WithStmt>(S) ? "a 'with' statement"
+                                            : "this statement: " + stmtText(S);
   unsupported(What, S->getBeginLoc());
 }
 
@@ -4485,8 +5145,8 @@ void Encoder::join(llvm::ArrayRef<Flow> Flows) {
     bool Same = true;
     for (const Flow *F : Live)
       Same &= At(F->Now, I) == Term;
-    if (Same) {
-      setCurrent(I, Term);
+    if (Same || Vars[I].IsSole) {
+      setCurrent(I, Same ? Term : "false");
       continue;
     }
     for (size_t K = Live.size() - 1; K-- > 0;)
@@ -4502,6 +5162,571 @@ void Encoder::join(llvm::ArrayRef<Flow> Flows) {
   std::string P = declare("path", "Bool");
   assume(app("=", P, Any));
   Path = P;
+}
+
+/// Evaluates E, whose value does not matter: what can fail in it is checked,
+/// and what it changes is forgotten. To: the type of the parameter it is for, or
+/// null for a value that is written as text.
+bool Encoder::evaluate(Expr *E, Type *To) {
+  Expr *In = E;
+  while (auto *P = llvm::dyn_cast<ParenExpr>(In))
+    In = P->getInner();
+  if (auto *F = llvm::dyn_cast<FormattedExpr>(In))
+    return evaluate(F->getValue(), nullptr) && evaluate(F->getWidth(), nullptr) &&
+           (!F->getPrecision() || evaluate(F->getPrecision(), nullptr));
+  Values From = valuesOf(In->getType()), V = To ? valuesOf(To) : From;
+  if (!V.Sort.empty() && (To || V.Sort != Ptr)) {
+    std::string Term = expr(E);
+    if (!failed())
+      convert(Term, From, V, E->getBeginLoc());
+    return !failed();
+  }
+  auto *List = llvm::dyn_cast<SetCtorExpr>(In);
+  if (List && To && !recordOf(To)) { // (an array of const)
+    for (const SetElement &Item : List->getElements()) {
+      if (Item.Hi) {
+        unsupported("this argument", E->getBeginLoc());
+        return false;
+      }
+      if (!evaluate(Item.Lo, nullptr))
+        return false;
+    }
+    return true;
+  }
+  ArrayInfo A;
+  if (V.Sort == Ptr || (To && !(arrayOf(To, A) && A.String))) {
+    unsupported(To ? "an argument of this type: " + typeText(To)
+                   : "the text that a pointer points to",
+                E->getBeginLoc());
+    return false;
+  }
+  ArrayTerm T;
+  return stringValue(E, AnyLength, T); // (cut to fit or not)
+}
+
+/// Write and WriteLn: the values are evaluated, and nothing that is followed
+/// changes. (An input or output error is another way to end.)
+void Encoder::write(ProcCallStmt *S) {
+  llvm::ArrayRef<Expr *> Args = S->getArgs();
+  SourceLocation At = S->getBeginLoc();
+  if (auto *F = Args.empty() || !Args[0]->getType()
+                    ? nullptr
+                    : llvm::dyn_cast<FileType>(Args[0]->getType())) {
+    Expr *In = Args[0];
+    while (auto *P = llvm::dyn_cast<ParenExpr>(In))
+      In = P->getInner();
+    auto *N = llvm::dyn_cast<NameRefExpr>(In);
+    auto *D = N && !N->getWith() ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl())
+                                 : nullptr;
+    if (!F->isText() || !D) { // (a field cannot be a file)
+      unsupported(F->isText() ? "writing to this file: " + exprText(In)
+                              : "writing to a file that is not a text file",
+                  At);
+      return;
+    }
+    // (Output and the like have no place in a modifies clause)
+    if (D->getLocation().isValid())
+      mayModify(D, At);
+    Args = Args.drop_front();
+  }
+  for (Expr *A : Args)
+    if (!evaluate(A, nullptr))
+      return;
+  std::string Trust = "Write and WriteLn have no output error";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+}
+
+/// TFoo.Create(...), of which only that it is an object is needed. False if E is
+/// something else.
+bool Encoder::newObject(Expr *E) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  SourceLocation L = E->getBeginLoc();
+  llvm::ArrayRef<Expr *> Args;
+  if (auto *C = llvm::dyn_cast<IndirectCallExpr>(E)) {
+    Args = C->getArgs();
+    E = C->getCallee();
+  }
+  auto *Call = llvm::dyn_cast<FieldExpr>(E);
+  auto *Class = Call ? llvm::dyn_cast<NameRefExpr>(Call->getBase()) : nullptr;
+  auto *Written = Class && llvm::isa_and_nonnull<TypeDecl>(Class->getDecl())
+                      ? llvm::dyn_cast_or_null<RoutineDecl>(Call->getMember())
+                      : nullptr;
+  if (!Written || !Written->isConstructor())
+    return false;
+  RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
+  std::string Name = Written->getName().Spelling.str();
+  bool Lists = false;
+  for (const RoutineDecl::Contract &C : F->getContracts()) {
+    if (!C.Modifies && !C.Ensures) {
+      unsupported("a constructor with a requires: '" + Name + "'", L);
+      return true;
+    }
+    Lists |= C.Modifies;
+  }
+  if (Args.size() != F->getParams().size()) {
+    unsupported("a call of '" + Name + "'", L);
+    return true;
+  }
+  for (size_t K = 0; K < Args.size(); ++K) {
+    const VarDecl *P = F->getParams()[K];
+    if (P->isVarParam() || P->isConstRefParam() || P->isOwned()) {
+      unsupported("a var parameter of a constructor", Args[K]->getBeginLoc());
+      return true;
+    }
+    if (!evaluate(Args[K], P->getType()))
+      return true;
+  }
+  if (F->getBuiltin() != TObjectMethod::None)
+    return true; // (TObject's and Exception's own: they change nothing else)
+  calls(F);
+  if (!mayChange(F, Name, Receiver::None, /*New=*/true, L) || !Lists)
+    return true;
+  if (!llvm::is_contained(R.Relied, F))
+    R.Relied.push_back(F);
+  std::string Trust = "the contract of " + Name + " holds, and it returns";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+  return true;
+}
+
+/// The way ends here, or goes on in the other part of the try around it.
+void Encoder::raise(RaiseStmt *S) {
+  if (S->getAddress()) {
+    unsupported("a 'raise' at an address", S->getBeginLoc());
+    return;
+  }
+  if (Expr *E = S->getObject(); E && !newObject(E)) {
+    if (valuesOf(E->getType()).Sort != Ptr) {
+      unsupported("raising this: " + exprText(E), E->getBeginLoc());
+      return;
+    }
+    std::string V = expr(E);
+    if (failed())
+      return;
+    check(app("not", app("=", V, "0")), "'raise' of a nil object",
+          S->getBeginLoc());
+  }
+  if (failed())
+    return;
+  if (!Tries.empty())
+    Tries.back().push_back(flow());
+  Path = "false";
+}
+
+/// An exception may leave a call of Name, which has done anything it may do and
+/// nothing that it ensures. (Outside a try the routine then ends: nothing more
+/// is asked of it. Another run-time error ends the program, or is a check.)
+void Encoder::mayRaise(const std::string &Name, SourceLocation L) {
+  if (Tries.empty() || Path == "false")
+    return;
+  ++Raises;
+  std::string Raised = declare("raised", "Bool");
+  std::string Before = Path;
+  Path = both(Path, Raised);
+  Tries.back().push_back(flow());
+  Command C{Command::Chosen,
+            "raise " + Name + ": raised=" + Raised + "; free:; when: " + Path, ""};
+  C.Line = SM.getPresumedLoc(L).Line;
+  R.Commands.push_back(C);
+  Path = namedPath(both(Before, app("not", Raised)));
+}
+
+/// The routine ends here, after the finally parts around it.
+void Encoder::leave(SourceLocation L) {
+  for (size_t K = Loops.size(); K-- > 0;)
+    if (Loops[K].Finally) {
+      Loops[K].Exits.push_back({flow(), L});
+      Path = "false";
+      return;
+    }
+  ensures(L);
+  Path = "false";
+}
+
+/// try: the other part starts where an exception left the try part (see
+/// mayRaise), and a finally part also where the try part ends or is left.
+void Encoder::tryStmt(TryStmt *S) {
+  for (const ExceptHandler *H : S->getHandlers())
+    if (H->getVar() && objectOf(H->getVar()->getType())) {
+      unsupported("an exception of a class without a constructor", H->getOnLoc());
+      return;
+    }
+  Tries.push_back({});
+  if (S->isFinally()) {
+    Loops.push_back({});
+    Loops.back().Finally = true;
+  }
+  for (Stmt *Sub : S->getBody())
+    stmt(Sub);
+  LoopFlows Left;
+  if (S->isFinally()) {
+    Left = std::move(Loops.back());
+    Loops.pop_back();
+  }
+  std::vector<Flow> Raised = std::move(Tries.back());
+  Tries.pop_back();
+  if (failed())
+    return;
+  Flow Done = flow();
+  join(Raised);
+
+  if (S->isFinally()) {
+    Flow Thrown = flow();
+    std::vector<Flow> All{Thrown, Done};
+    for (const auto &[F, L] : Left.Exits)
+      All.push_back(F);
+    All.insert(All.end(), Left.Breaks.begin(), Left.Breaks.end());
+    All.insert(All.end(), Left.Continues.begin(), Left.Continues.end());
+    join(All);
+    for (Stmt *Sub : S->getFinallyBody())
+      stmt(Sub);
+    if (failed())
+      return;
+    // Each goes on where it was going.
+    Flow End = flow();
+    auto After = [&](const Flow &F) {
+      return Flow{F.Path == End.Path ? F.Path : both(End.Path, F.Path), End.Now};
+    };
+    if (!Tries.empty())
+      Tries.back().push_back(After(Thrown));
+    for (const auto &[F, L] : Left.Exits) {
+      resume(After(F));
+      if (Path != "false")
+        leave(L);
+    }
+    for (const Flow &F : Left.Breaks)
+      Loops.back().Breaks.push_back(After(F));
+    for (const Flow &F : Left.Continues)
+      Loops.back().Continues.push_back(After(F));
+    resume(After(Done));
+    return;
+  }
+
+  // Which handler it is, is not followed: any, or none of them.
+  Flow Caught = flow();
+  std::vector<Flow> Ends{Done};
+  for (const ExceptHandler *H : S->getHandlers()) {
+    std::string On = declare("on", "Bool");
+    resume({both(Caught.Path, On), Caught.Now});
+    Caught.Path = both(Caught.Path, app("not", On));
+    if (VarDecl *E = H->getVar()) {
+      int I = variable(E, H->getOnLoc());
+      if (I < 0)
+        return;
+      forget(static_cast<unsigned>(I));
+      assume(implies(Path,
+                     app("not", app("=", current(static_cast<unsigned>(I)), "0"))));
+    }
+    stmt(H->getBody());
+    if (failed())
+      return;
+    Ends.push_back(flow());
+  }
+  if (S->getHandlers().empty() || S->hasElse()) {
+    resume(Caught);
+    for (Stmt *Sub : S->getExceptBody())
+      stmt(Sub);
+    if (failed())
+      return;
+    Ends.push_back(flow());
+  } else if (!Tries.empty()) {
+    Tries.back().push_back(Caught);
+  }
+  join(Ends);
+}
+
+/// E as it could be written, where it is made only of numbers, variables, fields
+/// of Self and of records, Length, High, `+` and `-`; else empty.
+std::string Encoder::plainText(Expr *E) {
+  if (E->getConversion() || E->getLoweredCode())
+    return "";
+  if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    return plainText(P->getInner());
+  if (auto *I = llvm::dyn_cast<IntegerLiteralExpr>(E))
+    return std::to_string(I->getValue());
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+    return (llvm::isa_and_nonnull<VarDecl, ConstDecl>(N->getDecl()) &&
+            !N->getWith()) ||
+                   namedField(E, /*Write=*/false)
+               ? N->getName().Spelling.str()
+               : "";
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+    auto *B = llvm::dyn_cast<NameRefExpr>(F->getBase());
+    return B && llvm::isa_and_nonnull<VarDecl>(B->getDecl()) &&
+                   !B->getWith() && llvm::isa_and_nonnull<FieldDecl>(F->getMember())
+               ? B->getName().Spelling.str() + "." + F->getField().Spelling.str()
+               : "";
+  }
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+    auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(C->getDecl());
+    if (!B || C->getArgs().size() != 1 ||
+        (B->getBuiltinKind() != BuiltinKind::Length &&
+         B->getBuiltinKind() != BuiltinKind::High) ||
+        llvm::isa<IntegerLiteralExpr>(C->getArgs()[0]))
+      return "";
+    std::string Of = plainText(C->getArgs()[0]);
+    return Of.empty() ? ""
+                      : (B->getBuiltinKind() == BuiltinKind::Length ? "Length("
+                                                                    : "High(") +
+                            Of + ")";
+  }
+  auto *B = llvm::dyn_cast<BinaryExpr>(E);
+  if (!B || B->getOperator() ||
+      (B->getOp() != BinaryOp::Add && B->getOp() != BinaryOp::Sub) ||
+      valuesOf(E->getType()).Sort != "Int")
+    return "";
+  std::string L = plainText(B->getLHS()), R = plainText(B->getRHS());
+  if (L.empty() || R.empty())
+    return "";
+  if (R.find(' ') != std::string::npos)
+    R = "(" + R + ")";
+  return L + (B->getOp() == BinaryOp::Add ? " + " : " - ") + R;
+}
+
+/// Is variable I a number that the search looks at?
+bool Encoder::counts(unsigned I) const {
+  const Var &V = Vars[I];
+  if (V.IsArray || V.IsLive || V.IsFreed || V.IsOwner || V.IsSole ||
+      V.V.Sort != "Int" || V.V.Character)
+    return false;
+  if (V.IsLength)
+    return true;
+  Type *T = V.Field ? V.Field->getType() : V.D->getType();
+  return T && T->getBase()->isInteger();
+}
+
+/// Does Loop write variable I?
+bool Encoder::changes(const Stmt *Loop, unsigned I) const {
+  auto It = Known->find(Loop);
+  return It != Known->end() && It->second.count({Vars[I].D, Vars[I].Part});
+}
+
+/// The Pascal that has the value of Term all through Loop, or empty.
+std::string Encoder::termText(const std::string &Term, const Stmt *Loop) {
+  if (int64_t N; constantTerm(Term, N))
+    return std::to_string(N);
+  for (unsigned I = 0; I < Vars.size(); ++I)
+    if (counts(I) && current(I) == Term && !changes(Loop, I))
+      return shown(Vars[I]);
+  char Op;
+  std::string A, B;
+  if (operands(Term, Op, A, B) && (Op == '+' || Op == '-') && !B.empty())
+    if (int64_t N; constantTerm(B, N) && N >= 0)
+      if (std::string Text = termText(A, Loop); !Text.empty())
+        return Text + " " + Op + " " + std::to_string(N);
+  return "";
+}
+
+/// C as it is now; empty if it cannot be said (or would add to the script).
+std::string Encoder::claimOf(const Candidate &C) {
+  size_t Before = R.Commands.size(), Met = Vars.size();
+  Quiet = InClause = true;
+  std::string L = C.Left ? expr(C.Left) : current(static_cast<unsigned>(C.LeftVar));
+  std::string Right = failed()          ? ""
+                      : C.Right         ? expr(C.Right)
+                      : C.RightVar >= 0 ? current(static_cast<unsigned>(C.RightVar))
+                                        : C.Term;
+  Quiet = InClause = false;
+  bool No = failed();
+  if (No)
+    R.Unsupported.clear();
+  if (Vars.size() != Met)
+    return "";
+  if (R.Commands.size() != Before) {
+    R.Commands.resize(Before);
+    return "";
+  }
+  if (No)
+    return "";
+  if (C.Offset)
+    Right = app(C.Offset < 0 ? "-" : "+", Right, std::to_string(std::abs(C.Offset)));
+  return app(C.Op.c_str(), L, Right);
+}
+
+/// What is written after a term to add Offset.
+static std::string offsetText(int64_t Offset) {
+  return !Offset ? ""
+                 : (Offset < 0 ? " - " : " + ") +
+                       std::to_string(std::abs(Offset));
+}
+
+/// The comparisons of numbers in E, a condition: those that are true when it
+/// is (Negate: when it is not). Weaken: as they are one step later.
+void Encoder::compare(Expr *E, bool Negate, bool Weaken,
+                      std::vector<Candidate> &Out) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  auto *B = llvm::dyn_cast<BinaryExpr>(E);
+  if (!B || B->getOperator())
+    return;
+  if (B->getOp() == (Negate ? BinaryOp::Or : BinaryOp::And)) {
+    compare(B->getLHS(), Negate, Weaken, Out);
+    compare(B->getRHS(), Negate, Weaken, Out);
+    return;
+  }
+  auto IsNumber = [&](Expr *X) {
+    Type *T = X->getType();
+    return T && T->getBase()->isInteger() && valuesOf(T).Sort == "Int";
+  };
+  if (!IsNumber(B->getLHS()) || !IsNumber(B->getRHS()))
+    return;
+  std::string L = plainText(B->getLHS()), R = plainText(B->getRHS());
+  if (L.empty() || R.empty())
+    return;
+  int64_t Number;
+  bool Fits = constantTerm(R, Number);
+  auto Add = [&](const char *Op, int64_t Offset) {
+    Candidate C;
+    C.Left = B->getLHS();
+    C.Right = B->getRHS();
+    C.Op = Op;
+    C.Offset = Offset;
+    C.Text = L + " " + Op + " " +
+             (Fits ? std::to_string(Number + Offset) : R + offsetText(Offset));
+    Out.push_back(std::move(C));
+  };
+  BinaryOp Op = B->getOp();
+  if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
+    if ((Op == BinaryOp::Eq) != Negate) {
+      if (!Weaken)
+        Add("=", 0);
+      return;
+    }
+    Add("<=", 0);
+    Add(">=", 0);
+    return;
+  }
+  bool Less = Op == BinaryOp::Lt || Op == BinaryOp::Le;
+  bool Strict = Op == BinaryOp::Lt || Op == BinaryOp::Gt;
+  if (!Less && Op != BinaryOp::Gt && Op != BinaryOp::Ge)
+    return;
+  if (Negate) {
+    Less = !Less;
+    Strict = !Strict;
+  }
+  if (Strict && !Weaken)
+    Add(Less ? "<" : ">", 0);
+  else
+    Add(Less ? "<=" : ">=", Strict || !Weaken ? 0 : Less ? 1 : -1);
+}
+
+/// What may be an invariant of Loop, which starts now: a number that it changes
+/// only grows, or only gets smaller; its condition, as it is a step later (Until:
+/// not Cond); what the routine requires and ensures; two numbers change alike.
+/// Counter: the variable of a for, which starts at From.
+Encoder::Guesses Encoder::guess(const Stmt *Loop, Expr *Cond, bool Until,
+                                int Counter, const std::string &From,
+                                bool Down) {
+  Guesses G;
+  G.First = static_cast<unsigned>(R.Guesses.size());
+  if (!Known || Quiet || failed() || Path == "false" || !Quantified.empty())
+    return G;
+  std::vector<Candidate> All;
+  std::vector<unsigned> Written;
+  std::vector<std::string> Start; // its first value, as it is written
+  auto First = [&](const std::string &Constant) {
+    std::string Is = "(= " + Constant + " ";
+    for (size_t K = R.Commands.size(); K-- > 0;)
+      if ((R.Commands[K].K == Command::Assume ||
+           R.Commands[K].K == Command::Exact) &&
+          llvm::StringRef(R.Commands[K].Text).starts_with(Is))
+        return R.Commands[K].Text.substr(Is.size(),
+                                         R.Commands[K].Text.size() - Is.size() - 1);
+    return Constant;
+  };
+  auto Pair = [&](unsigned I, const char *Op, int J, const std::string &Term,
+                  int64_t Offset, const std::string &Text, bool Exact) {
+    Candidate C;
+    C.LeftVar = static_cast<int>(I);
+    C.Op = Op;
+    C.RightVar = J;
+    C.Term = Term;
+    C.Offset = Offset;
+    C.Text = shown(Vars[I]) + " " + Op + " " + Text;
+    C.Exact = Exact;
+    All.push_back(std::move(C));
+  };
+  for (unsigned I = 0; I < Vars.size(); ++I)
+    if (static_cast<int>(I) != Counter && counts(I) && changes(Loop, I))
+      Written.push_back(I);
+  for (unsigned I : Written) {
+    Start.push_back(First(current(I)));
+    std::string Text = termText(Start.back(), Loop);
+    bool Exact = !Text.empty();
+    if (!Exact && current(I) == Vars[I].Initial && !Vars[I].IsLength &&
+        (Vars[I].D->isParam() || Vars[I].D->getOwner() != Cur)) {
+      Text = "old(" + shown(Vars[I]) + ")";
+      Exact = true;
+    }
+    if (Text != "0" && Vars[I].V.Lo != "0" && !Vars[I].IsLength)
+      Pair(I, ">=", -1, "0", 0, "0", true);
+    if (!Exact)
+      Text = "its value before the loop";
+    if (Text != "0" || Vars[I].V.Lo != "0")
+      Pair(I, ">=", -1, current(I), 0, Text, Exact);
+    Pair(I, "<=", -1, current(I), 0, Text, Exact);
+  }
+  if (Cond)
+    compare(Cond, Until, !Until, All);
+  for (const RoutineDecl::Contract &C : Cur->getContracts())
+    if (!C.Modifies)
+      compare(C.Cond, /*Negate=*/false, /*Weaken=*/false, All);
+  // (each pair twice: which of them is ahead is not known)
+  auto Alike = [&](unsigned I, unsigned J, const std::string &A,
+                   const std::string &B) {
+    int64_t X, Y;
+    if (!constantTerm(A, X) || !constantTerm(B, Y))
+      return;
+    int64_t Offset = X - Y;
+    std::string Text = shown(Vars[J]) + offsetText(Offset);
+    Pair(I, "<=", static_cast<int>(J), "", Offset, Text, true);
+    Pair(I, ">=", static_cast<int>(J), "", Offset, Text, true);
+  };
+  if (Written.size() <= 5)
+    for (size_t K = 0; K < Written.size(); ++K) {
+      if (Counter >= 0 && !Down)
+        Alike(Written[K], static_cast<unsigned>(Counter), Start[K], First(From));
+      for (size_t N = K + 1; N < Written.size(); ++N)
+        Alike(Written[K], Written[N], Start[K], Start[N]);
+    }
+  // Those that can be said, and are about something that the loop changes.
+  State Saved = Now;
+  std::set<std::string> Seen;
+  for (Candidate &C : All) {
+    std::string Here = claimOf(C);
+    for (unsigned I = 0; I < Vars.size(); ++I)
+      if (static_cast<int>(I) == Counter || changes(Loop, I))
+        setCurrent(I, "?");
+    std::string There = Here.empty() ? "" : claimOf(C);
+    Now = Saved;
+    if (Here.empty() || There.empty() || Here == There ||
+        !Seen.insert(There).second)
+      continue;
+    R.Guesses.push_back(
+        {C.Text, SM.getPresumedLoc(Loop->getBeginLoc()).Line, C.Exact});
+    G.List.push_back(std::move(C));
+  }
+  return G;
+}
+
+/// Says the guesses as they are now. Where: see Command::Guess. Given: when
+/// they have to hold.
+void Encoder::guessed(const Guesses &G, const char *Where,
+                      const std::string &Given) {
+  if (failed() || Path == "false")
+    return;
+  for (size_t K = 0; K < G.List.size(); ++K) {
+    std::string Claim = claimOf(G.List[K]);
+    // (never so: what could be said at the start can be here. It is not kept
+    // then, and nothing is known from it.)
+    if (Claim.empty())
+      Claim = Where == llvm::StringRef("asked") ? "false" : "true";
+    Command C{Command::Guess, implies(Path, implies(Given, Claim)), Where};
+    C.Index = G.First + static_cast<unsigned>(K);
+    R.Commands.push_back(std::move(C));
+  }
 }
 
 /// while and repeat. The invariant is checked on entry and where the loop
@@ -4540,7 +5765,10 @@ void Encoder::loop(Stmt *S) {
   };
 
   Invariants("the invariant may not hold on entry");
-  Recording.push_back(S);
+  Guesses Maybe = guess(S, Cond, Repeat != nullptr, -1, "", false);
+  guessed(Maybe, "asked", "true");
+  enter(S);
+  State Before = Now;
   // Some iteration: what the loop writes is anything.
   if (Known) {
     auto It = Known->find(S);
@@ -4556,7 +5784,10 @@ void Encoder::loop(Stmt *S) {
         assume(implies(Path, V));
       }
   };
+  size_t Mark = R.Commands.size();
   Assumed();
+  chosen("loop", S->getBeginLoc(), Before, {}, Mark);
+  guessed(Maybe, "given", "true");
 
   Flow Out{"false", {}};
   if (While) {
@@ -4609,6 +5840,7 @@ void Encoder::loop(Stmt *S) {
 
   // Round again.
   Invariants("the invariant may not be kept by the loop");
+  guessed(Maybe, "asked", "true");
   for (auto &[C, Before] : Measures) {
     std::string V = Value(C);
     check(app("<", V, Before),
@@ -4682,7 +5914,17 @@ void Encoder::forLoop(ForStmt *S) {
   };
 
   Invariants(A, "true", "the invariant may not hold on entry");
-  Recording.push_back(S);
+  Guesses Maybe = guess(S, nullptr, false, Var, A, S->isDownto());
+  auto Guessed = [&](const std::string &Counter, const char *Where,
+                     const std::string &Given) {
+    State Saved = Now;
+    setCurrent(I, Counter);
+    guessed(Maybe, Where, Given);
+    Now = Saved;
+  };
+  Guessed(A, "asked", "true");
+  enter(S);
+  State Before = Now;
   if (Known) {
     auto It = Known->find(S);
     if (It != Known->end())
@@ -4694,7 +5936,10 @@ void Encoder::forLoop(ForStmt *S) {
   // (only where it runs: between bounds the wrong way round is nothing)
   assume(implies(Path, app("and", app(Le, A, K), app(Le, K, B))));
   setCurrent(I, K);
+  size_t Mark = R.Commands.size();
   Invariants(K, "true", nullptr);
+  chosen("loop", At, Before, {}, Mark, static_cast<int>(I));
+  Guessed(K, "given", "true");
   for (ProcCallStmt *C : Cs) { // (run as an iteration starts)
     InClause = true;
     expr(C->getArgs()[0]);
@@ -4720,6 +5965,7 @@ void Encoder::forLoop(ForStmt *S) {
   std::string Next = app(S->isDownto() ? "-" : "+", K, "1");
   Invariants(Next, app("not", app("=", K, B)),
              "the invariant may not be kept by the loop");
+  Guessed(Next, "asked", app("not", app("=", K, B)));
   Flow Done{both(Path, app("=", K, B)), Now};
   Flows.Breaks.push_back(Done);
   Flows.Breaks.push_back(Skipped);
@@ -4750,6 +5996,8 @@ void Encoder::run() {
                                            recordOf(P->getType())))
       HasRefArrays = true;
     // (those of other types are reported where they are used)
+    if (P->isOwned())
+      continue;
     ArrayInfo Info;
     if (!valuesOf(P->getType()).Sort.empty() || arrayOf(P->getType(), Info) ||
         recordOf(P->getType()))
@@ -4780,6 +6028,7 @@ void Encoder::run() {
                  ? (C.Int ? "true" : "false")
                  : num(C.Int));
     }
+  SourceLocation Required; // (the last one)
   for (const RoutineDecl::Contract &C : Cur->getContracts())
     if (!C.Ensures) {
       if (C.Modifies)
@@ -4790,7 +6039,10 @@ void Encoder::run() {
       if (stops())
         return;
       assume(implies(Path, Cond));
+      Required = C.Loc;
     }
+  if (Required.isValid())
+    reach("requires", Required);
   stmt(Body->getBody());
   if (Path != "false" || Reasons) {
     SourceLocation End = Body->getBody()->getRange().getEnd();
@@ -4833,8 +6085,10 @@ void Encoder::elidability() {
     std::string Name = "parameter '" + P->getName().Spelling.str() + "'";
     ArrayInfo A;
     RecordType *Rec = recordOf(P->getType());
-    if (!valuesOf(P->getType()).Sort.empty()) {
-      if (P->isOutParam() && partial(valuesOf(P->getType())))
+    if (Values V = valuesOf(P->getType()); V.Sort == Ptr) {
+      notElidable(Name + " is of a type that cannot be checked");
+    } else if (!V.Sort.empty()) {
+      if (P->isOutParam() && partial(V))
         notElidable(Name + " is 'out' and of a type with a range");
     } else if (Rec && plain(Rec)) {
       if (P->isOutParam())
@@ -4876,7 +6130,7 @@ struct Walker {
   const LangOptions &LangOpts;
   const Options &Opts;
   std::vector<Routine> Out;
-  llvm::DenseSet<const RoutineDecl *> Seen;
+  llvm::DenseSet<const RoutineDecl *> Here, Seen;
 
   Routine &add(const std::string &Name, SourceLocation L) {
     Routine R;
@@ -4888,49 +6142,78 @@ struct Walker {
     return Out.back();
   }
 
+  /// The routine that D is, if it has a body.
+  static RoutineDecl *withBody(Decl *D) {
+    auto *F = llvm::dyn_cast<RoutineDecl>(D);
+    if (F && F->getCanonical())
+      F = F->getCanonical();
+    return F && !F->isExternal() && F->getBody() ? F : nullptr;
+  }
+
+  /// Notes in Here the routines that decls will encode.
+  void find(llvm::ArrayRef<Decl *> Ds) {
+    for (Decl *D : Ds)
+      if (RoutineDecl *F = withBody(D); F && Here.insert(F).second)
+        find(F->getBody()->getDecls());
+  }
+
+  /// Names what each routine rests on, once all are encoded.
+  void link() {
+    llvm::DenseMap<const RoutineDecl *, std::string> Names;
+    for (const Routine &R : Out)
+      if (R.Decl)
+        Names[R.Decl] = R.Name + " (line " + std::to_string(R.Line) + ")";
+    for (Routine &R : Out)
+      for (const RoutineDecl *F : R.Relied)
+        if (auto It = Names.find(F); It != Names.end())
+          R.RestsOn.push_back(It->second);
+  }
+
   void decls(llvm::ArrayRef<Decl *> Ds) {
     for (Decl *D : Ds) {
-      auto *Written = llvm::dyn_cast<RoutineDecl>(D);
-      if (!Written)
+      RoutineDecl *F = withBody(D);
+      if (!F || !Seen.insert(F).second)
         continue;
-      RoutineDecl *F = Written->getCanonical() ? Written->getCanonical()
-                                               : Written;
-      if (F->isExternal() || !F->getBody() || !Seen.insert(F).second)
-        continue;
+      auto *Written = llvm::cast<RoutineDecl>(D);
       std::string Name = Written->getName().Spelling.str();
       if (Written->getClassName().isValid())
         Name = Written->getClassName().Spelling.str() + "." + Name;
       Routine &R = add(Name, Written->getLocation());
       R.Decl = F;
-      Encoder First(SM, Directives, LangOpts, Opts, R, F);
+      R.Verified = F->hasAttribute("verified");
+      Encoder First(SM, Directives, LangOpts, Opts, Here, R, F);
       First.run();
       // A call that changes anything, and a loop, need what is met later:
       // encode again, knowing it.
       auto Clear = [&] {
         R.Commands.clear();
         R.Obligations.clear();
+        R.Guesses.clear();
         R.Assumptions.clear();
         R.Ends.clear();
         R.NotElidable.clear();
         R.Callees.clear();
+        R.Relied.clear();
         R.Constants.clear();
       };
       if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
         Clear();
-        Encoder Again(SM, Directives, LangOpts, Opts, R, F);
+        Encoder Again(SM, Directives, LangOpts, Opts, Here, R, F);
         Again.Preload = First.met();
+        Again.Keeps = &First.Writes;
         Again.run();
         if (Again.HasLoops && R.Unsupported.empty()) {
           Clear();
-          Encoder Last(SM, Directives, LangOpts, Opts, R, F);
+          Encoder Last(SM, Directives, LangOpts, Opts, Here, R, F);
           Last.Preload = Again.met();
-          Last.Known = &Again.Writes;
+          Last.Known = Last.Keeps = &Again.Writes;
           Last.run();
         }
       }
       if (!R.Unsupported.empty()) {
         R.Commands.clear();
         R.Obligations.clear();
+        R.Guesses.clear();
         collect(R, F);
       }
       decls(F->getBody()->getDecls());
@@ -4945,10 +6228,11 @@ struct Walker {
     Encoder::LoopWrites Known;
     for (int Time = 0; Time < 3; ++Time) { // (as in decls)
       Routine Scratch;
-      Encoder E(SM, Directives, LangOpts, Opts, Scratch, F);
+      Encoder E(SM, Directives, LangOpts, Opts, Here, Scratch, F);
       E.Reasons = &Reasons;
       E.Preload = Met;
       E.Known = Time == 2 ? &Known : nullptr;
+      E.Keeps = Time ? &Known : nullptr;
       E.run();
       if (!E.HasLoops && (Time == 1 || !E.ChangesAll))
         break;
@@ -4980,7 +6264,13 @@ std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
                                     const CheckDirectives &Directives,
                                     const LangOptions &LangOpts,
                                     const Options &Opts) {
-  Walker W{SM, Directives, LangOpts, Opts, {}, {}};
+  Walker W{SM, Directives, LangOpts, Opts, {}, {}, {}};
+  if (Program)
+    W.find(Program->getBlock()->getDecls());
+  if (Unit && Unit->getInterface())
+    W.find(Unit->getInterface()->getDecls());
+  if (Unit && Unit->getImplementation())
+    W.find(Unit->getImplementation()->getDecls());
   if (Program) {
     W.decls(Program->getBlock()->getDecls());
     W.block("(main program)", Program->getBlock()->getBody());
@@ -4993,5 +6283,6 @@ std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
       W.block("(unit initialization)", Unit->getImplementation()->getBody());
     }
   }
+  W.link();
   return std::move(W.Out);
 }

@@ -1,0 +1,129 @@
+; A routine can keep the address of what it gets by reference (O15 of
+; docs/verification-semantics.md), and another one can store there. Each failed assertion is
+; false when the program runs: see tests/run/semantics-kept-address.pas.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/k.pas | FileCheck %s
+
+; CHECK: proved   Quiet (
+; CHECK: failed   Use: assertion
+; CHECK-NEXT: when after Poke at line {{[0-9]+}} X =
+; CHECK-NEXT: this may never occur: Poke ensures nothing about X
+; (by a routine that names the pointer, one that returns it, and one that puts it in a record)
+; CHECK-NEXT: failed   UseNamed: assertion
+; CHECK-NEXT: when {{.*}}after Poke at line
+; CHECK-NEXT: this may never occur: Poke ensures nothing about X
+; CHECK-NEXT: failed   UseWhere: assertion
+; CHECK-NEXT: when {{.*}}after Put at line
+; CHECK-NEXT: this may never occur: Put ensures nothing about X
+; CHECK-NEXT: failed   UseBox: assertion
+; CHECK-NEXT: when {{.*}}after PutBox at line
+; CHECK-NEXT: this may never occur: PutBox ensures nothing about X
+; CHECK-NEXT: failed   UseArray: assertion
+; CHECK-NEXT: this may never occur: PokeA ensures nothing about A
+; CHECK-NEXT: failed   UseRecord: assertion
+; CHECK-NEXT: when after PokeR at line
+; CHECK-NEXT: this may never occur: PokeR ensures nothing about R.A
+; (Keep is after Poke, in the same loop)
+; CHECK-NEXT: failed   InLoop: assertion
+; CHECK-NEXT: when after Poke at line {{[0-9]+}} X =
+; CHECK-NEXT: this may never occur: Poke ensures nothing about X
+; CHECK-NEXT: failed   Head: assertion
+; CHECK-NEXT: this may never occur
+; CHECK-NEXT: failed   Head: the invariant may not be kept by the loop
+; CHECK: failed   Param: assertion
+; (before it is passed, with a modifies clause, another variable, a string)
+; CHECK: proved   Fine (
+; CHECK: 9 failed
+
+;--- k.pas
+program kept;
+{$H+}
+type
+  PInt = ^Integer;
+  TA = array[0..3] of Integer; PA = ^TA;
+  TR = record A, B: Integer; end; PR = ^TR;
+  TBox = record N: Integer; P: PInt; end;
+var
+  GP: PInt; GA: PA; GR: PR;
+procedure Keep(var X: Integer); begin GP := @X; end;
+procedure KeepNamed(var X: Integer); modifies GP; begin GP := @X; end;
+procedure KeepA(const X: TA); begin GA := @X; end;
+procedure KeepR(const X: TR); begin GR := @X; end;
+procedure Poke; begin if GP <> nil then GP^ := 5; end;
+procedure PokeA; begin GA^[0] := 5; end;
+procedure PokeR; begin GR^.A := 5; end;
+procedure Quiet; modifies nothing; begin end;
+procedure Str1(const S: string); begin end;
+function Where(var X: Integer): PInt; modifies nothing; begin Where := @X; end;
+procedure Put(P: PInt); begin P^ := 5; end;
+procedure KeepBox(var X: Integer; var B: TBox); modifies nothing; begin B.P := @X; end;
+procedure PutBox(const B: TBox); begin B.P^ := 5; end;
+procedure Use;
+var X: Integer;
+begin
+  X := 0; Keep(X); X := 1; Poke; Assert(X = 1);
+end;
+procedure UseNamed;
+var X: Integer;
+begin
+  X := 0; KeepNamed(X); X := 1; Poke; Assert(X = 1);
+end;
+procedure UseWhere;
+var X: Integer; P: PInt;
+begin
+  X := 0; P := Where(X); X := 1; Put(P); Assert(X = 1);
+end;
+procedure UseBox;
+var X: Integer; B: TBox;
+begin
+  X := 0; B.P := nil; KeepBox(X, B); X := 1; PutBox(B); Assert(X = 1);
+end;
+procedure UseArray;
+var A: TA;
+begin
+  A[0] := 1; KeepA(A); Assert(A[0] = 1); PokeA; Assert(A[0] = 1);
+end;
+procedure UseRecord;
+var R: TR;
+begin
+  R.A := 1; KeepR(R); PokeR; Assert(R.A = 1);
+end;
+procedure InLoop;
+var X, I: Integer;
+begin
+  X := 0;
+  for I := 1 to 2 do
+  begin
+    X := 1; Poke; Assert(X = 1); Keep(X);
+  end;
+end;
+procedure Head;
+var A: TA; I, J: Integer;
+begin
+  A[0] := 1;
+  for I := 1 to 3 do
+  begin
+    Assert(A[0] = 1);
+    J := 0;
+    while J < 1 do
+    begin
+      invariant A[0] = 1;
+      PokeA;
+      J := J + 1;
+    end;
+    KeepA(A);
+  end;
+end;
+procedure Param(X: Integer);
+begin
+  Keep(X); X := 1; Poke; Assert(X = 1);
+end;
+procedure Fine;
+var X, Y: Integer; S: string;
+begin
+  Y := 2; X := 0; Poke; Assert(X = 0); Keep(X); X := 1; Quiet; Assert(X = 1); Poke; Assert(Y = 2);
+  S := 'a'; Str1(S); Poke; Assert(S = 'a');
+end;
+begin
+end.

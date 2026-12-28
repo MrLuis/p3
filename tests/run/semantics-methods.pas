@@ -22,6 +22,7 @@ type
     procedure Step(N: Integer);
     procedure Keep(var N: Integer);
     procedure Quiet;
+    procedure Wipe(const A: array of Integer);
     function Bump: Integer;
     procedure Calls;
     procedure Nested;
@@ -53,6 +54,7 @@ end;
 procedure TItem.Bare(N: Integer); begin Step(N); Self.Step(N); WriteLn(FCount, ' ', Count, ' ', Self.Count); end;
 procedure TItem.Keep(var N: Integer); begin FCount := 1; N := 2; WriteLn(FCount); end;
 procedure TItem.Quiet; begin end;
+procedure TItem.Wipe(const A: array of Integer); begin FBuf[1] := 0; WriteLn(A[0]); end;
 function TItem.Bump: Integer; begin FCount := 9; FBuf[1] := 9; Bump := 1; end;
 procedure TItem.Calls;
 begin
@@ -98,5 +100,9 @@ begin
   // A var parameter can be a field (assumed not to be, as with globals: O6).
   Write('O12a '); Item.Keep(Item.FCount);
   // CHECK-NEXT: O12a 2
+  // A const parameter that is an array is not a copy: a field given to a method
+  // that changes the field changes too (refused, by what the method modifies).
+  Item.FBuf[1] := 5; Write('O12b '); Item.Wipe(Item.FBuf);
+  // CHECK-NEXT: O12b 0
   Item.Free;
 end.

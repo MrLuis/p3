@@ -9,15 +9,20 @@
 ; RUN: python3 %S/../../utils/p3-reference.py --acceptance %S/../run | FileCheck %s --check-prefix=ACC
 ; ACC: semantics-arrays.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-bytes.pas: outside subset
+; ACC-NEXT: semantics-dynamic-arrays.pas: outside subset
 ; ACC-NEXT: semantics-errors.pas: outside subset
+; ACC-NEXT: semantics-exceptions.pas: outside subset
 ; ACC-NEXT: semantics-integers-errors.pas: outside subset
 ; ACC-NEXT: semantics-integers.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-iso.pas: outside subset
+; ACC-NEXT: semantics-kept-address.pas: outside subset
 ; ACC-NEXT: semantics-methods.pas: outside subset
 ; ACC-NEXT: semantics-operands.pas: outside subset
 ; ACC-NEXT: semantics-order.pas: outside subset
 ; ACC-NEXT: semantics-ordinals.pas: ok, {{[0-9]+}} checks
+; ACC-NEXT: semantics-pointers.pas: outside subset
 ; ACC-NEXT: semantics-records.pas: outside subset
+; ACC-NEXT: semantics-self-strings.pas: outside subset
 ; ACC-NEXT: semantics-string-edits.pas: outside subset
 ; ACC-NEXT: semantics-strings.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-subranges.pas: ok, {{[0-9]+}} checks

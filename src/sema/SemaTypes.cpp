@@ -2074,7 +2074,8 @@ void Checker::checkInlineConflict(llvm::ArrayRef<Attribute> As){
 /// a source generator; nothing here gives one a meaning, with one exception:
 /// Target, which names the instruction set extensions a routine may use,
 /// NoInline, which keeps a routine out of its callers, AlwaysInline, which
-/// expands it in them, and NoOwnerEffects, which
+/// expands it in them, Verified, which p3 verify must prove, and
+/// NoOwnerEffects, which
 /// says an external routine changes no counted owner: see OwnerEffects.)
 void Checker::checkAttributes(Decl *D){
   if (D->getAttributes().empty() || !AttributesChecked.insert(D).second)
@@ -2114,6 +2115,17 @@ void Checker::checkAttributes(Decl *D){
                                 "external routine");
       else
         checkInlineConflict(D->getAttributes());
+      continue;
+    }
+    if (A.Name.Name == "verified") {
+      auto *R = llvm::dyn_cast<RoutineDecl>(D);
+      if (!R)
+        Diags.error(A.Name.Loc, "attribute 'Verified' applies to routines only");
+      else if (!A.Args.empty())
+        Diags.error(A.Name.Loc, "attribute 'Verified' takes no arguments");
+      else if (R->isExternal() || R->isAbstract())
+        Diags.error(A.Name.Loc, "attribute 'Verified' does not apply to a "
+                                "routine without a body");
       continue;
     }
     if (A.Name.Name == "noownereffects") {

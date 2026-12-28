@@ -83,9 +83,9 @@ procedure NoInvariant(n: Integer);
   requires (n >= 0) and (n < 100);
 var i, x: Integer;
 begin
-  x := 1;
+  x := 1; { (x = 2 * i - 1: not what is looked for, see found.test) }
   for i := 1 to n do
-    Inc(x);
+    Inc(x, 2);
 end;
 
 function SumTo(n: Integer): Integer;

@@ -1,0 +1,186 @@
+; A proof that rests on a contract that is not proved says so, also through other routines,
+; and what nothing can satisfy gives a warning: a requires, or what a routine of another unit
+; ensures (one of this file would not be proved). The exit status is not changed by either.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc %t/rest.pas | FileCheck %s
+; RUN: not %p3-project verify --mode=objfpc --json %t/rest.pas | FileCheck %s --check-prefix=JSON
+; RUN: %p3-project verify --mode=objfpc -I %t %t/warn.pas | FileCheck %s --check-prefix=WARN --implicit-check-not=warning
+; RUN: %p3-project verify --mode=objfpc -I %t --json %t/warn.pas | FileCheck %s --check-prefix=WJSON
+; the same from the cache
+; RUN: %p3-project verify --mode=objfpc -I %t %t/warn.pas | FileCheck %s --check-prefix=WARN --implicit-check-not=warning
+; RUN: %p3-project --mode=objfpc -I %t --emit-smt %t/warn.pas -o - | FileCheck %s --check-prefix=SMT
+
+; CHECK: :4: proved   Good (1 check){{$}}
+; CHECK: failed   Bad: ensures (line 9)
+; CHECK: :14: proved   UseBad (3 checks), if Bad is right (it failed){{$}}
+; CHECK: :23: proved   UseBad2 (1 check), if Bad is right (it failed){{$}}
+; Through calls only UseBad2, which is proved.
+; CHECK: :24: proved   Through (5 checks), if Bad is right (it failed); ends
+; CHECK: :40: unknown  Dark: a call of 'Flush'
+; CHECK: :47: proved   Both (3 checks), if Bad is right (it failed), if Dark is right (it is unknown){{$}}
+; CHECK: :57: proved   OnlyGood (1 check){{$}}
+; Two that call each other, both proved.
+; CHECK: :62: proved   Odd (4 checks){{$}}
+; CHECK: :63: proved   Even (4 checks){{$}}
+; CHECK: p3 verify: 8 proved, 1 failed, 1 unknown
+
+; JSON: "name":"Both","restsOn":[{"name":"Bad","status":"failed"},{"name":"Dark","status":"unknown"}],"status":"proved"}
+; JSON-NOT: "restsOn"
+
+; WARN: :5: proved   Never (1 check)
+; WARN-NEXT: :6:3: warning  Never: no value satisfies the requires of Never
+; WARN-NEXT: :11: proved   Two (2 checks)
+; WARN-NEXT: :13:3: warning  Two: no value satisfies the requires of Two
+; WARN-NEXT: :18: proved   Fits (1 check)
+; WARN-NEXT: :24: proved   P (3 checks)
+; WARN-NEXT: :31:12: warning  P: nothing satisfies what Impossible ensures here
+; WARN: p3 verify: 4 proved, 0 failed, 1 unknown
+
+; WJSON: "name":"Never","status":"proved","warnings":[{"column":3,"line":6,"message":"no value satisfies the requires of Never"}]}
+
+; SMT: ; reach 6:3 requires: true
+; (a branch that is dead already, N < 3, is not the fault of the contract)
+; SMT: ; reach 30:14 before Fine: (and cond.0 cond.1)
+; SMT-NEXT: (assert
+; SMT-NEXT: ; reach 30:14 after Fine: (and cond.0 cond.1)
+
+;--- rest.pas
+program rest;
+{ }
+
+function Good(N: Integer): Integer;
+  ensures Result >= 0;
+begin Result := 0; end;
+
+function Bad(N: Integer): Integer;
+  ensures (Result > N) and (Result < N);
+begin
+  Result := N;
+end;
+
+procedure UseBad;
+var X: Integer;
+begin
+  X := Bad(1);
+  Assert(X = 99);
+  X := X div 0;
+end;
+
+{ (a heading before the body: the report names its line) }
+function UseBad2: Integer; forward;
+procedure Through;
+var I: Integer;
+begin
+  I := UseBad2;
+  while I > 3 do begin
+    invariant I <= 7;
+    decreases I;
+    I := I - 1;
+  end;
+end;
+function UseBad2: Integer;
+  ensures Result = 7;
+begin
+  Result := Bad(2);
+end;
+
+function Dark(N: Integer): Integer;
+  ensures Result > N;
+begin
+  Flush(Output);
+  Result := N + 1;
+end;
+
+procedure Both;
+var X: Integer;
+begin
+  X := Good(1);
+  Assert(X >= 0);
+  X := Bad(X);
+  Assert(X = 5);
+  Assert(Dark(X) > X);
+end;
+
+procedure OnlyGood;
+begin
+  Assert(Good(1) >= 0);
+end;
+
+function Odd(N: Integer): Boolean; forward;
+function Even(N: Integer): Boolean;
+  requires N >= 0;
+  ensures Result = (N mod 2 = 0);
+begin
+  if N = 0 then
+    Result := True
+  else
+    Result := Odd(N - 1);
+end;
+function Odd(N: Integer): Boolean;
+  requires N >= 0;
+  ensures Result = (N mod 2 = 1);
+begin
+  if N = 0 then
+    Result := False
+  else
+    Result := Even(N - 1);
+end;
+
+begin
+end.
+;--- warn.pas
+program warn;
+uses other;
+
+{ (each half can be true) }
+procedure Never(N: Integer);
+  requires (N > 10) and (N < 5);
+begin
+  Assert(False);
+end;
+
+procedure Two(N: Integer; const A: array of Integer);
+  requires Length(A) > 3;
+  requires Length(A) = 2;
+begin
+  Assert(A[N] = 1);
+end;
+
+procedure Fits(N: Integer);
+  requires (N > 1000) and (N < 1002);
+begin
+  Assert(N = 1001);
+end;
+
+procedure P(N: Integer);
+begin
+  Assert(Fine(N) >= 0);
+  if N > 5 then
+  begin
+    if N < 3 then
+      Assert(Fine(N) = 77);
+    Assert(Impossible(N) = 99);
+  end;
+end;
+
+begin
+  P(1);
+end.
+;--- other.pas
+unit other;
+interface
+function Impossible(N: Integer): Integer;
+function Fine(N: Integer): Integer;
+implementation
+function Impossible(N: Integer): Integer;
+  ensures (Result > N) and (Result < N);
+begin
+  Result := N;
+end;
+function Fine(N: Integer): Integer;
+  ensures Result >= 0;
+begin
+  Result := 0;
+end;
+end.

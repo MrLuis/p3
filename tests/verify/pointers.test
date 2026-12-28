@@ -1,0 +1,178 @@
+; Pointers and objects as values (O16 of docs/verification-semantics.md): nil or not, and
+; whether two of them are the same one. What they point to is not known.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/p.pas | FileCheck %s
+; RUN: %p3 --mode=objfpc --emit-smt %t/p.pas | FileCheck %s --check-prefix=SMT
+
+; CHECK: proved   TNode.Create (
+; CHECK-NEXT: proved   TNode.HasNext (
+; CHECK-NEXT: proved   TNode.Link (
+; CHECK-NEXT: proved   TNode.Unlink (
+; CHECK-NEXT: proved   TNode.Me (
+; CHECK-NEXT: proved   TNode.Self1 (
+; CHECK-NEXT: failed   TNode.Tell: assertion
+; CHECK-NEXT: when Self.Val = {{[-0-9]+}}, Self.Next = nil, Self.Data =
+; CHECK-NEXT: proved   TNode.Loop ({{.*}}ends
+; CHECK-NEXT: proved   Pick (
+; CHECK-NEXT: proved   Other (
+; CHECK-NEXT: proved   Keeps (
+; (a global that a call may change)
+; CHECK-NEXT: failed   UseG: assertion
+; CHECK-NEXT: and after Other at line {{[0-9]+}} G = nil
+; CHECK-NEXT: this may never occur
+; (two addresses)
+; CHECK-NEXT: failed   Raw: assertion
+; CHECK-NEXT: when
+; (what a pointer points to, and the address of a variable, are not followed)
+; CHECK-NEXT: unknown  Writes: assigning to this: what a pointer points to
+; CHECK-NEXT: unknown  Reads: this expression: what a pointer points to
+; CHECK-NEXT: unknown  Addr: this expression: an address
+; (an object that is followed is not a value too)
+; CHECK-NEXT: unknown  Track: assigning this to an object variable
+; CHECK-NEXT: unknown  Track2: the object 'X' as a value
+; CHECK-NEXT: unknown  TrackPass: the object 'X' as a value
+; (storing in an owned variable frees an object)
+; CHECK-NEXT: unknown  OwnedLocal: an owned variable: 'X'
+; CHECK-NEXT: unknown  OwnField:
+; CHECK-NEXT: unknown  Chars2: a call of 'PChar': a conversion
+; CHECK-NEXT: unknown  IncP: 'Inc' of this type: a pointer
+; CHECK-NEXT: proved   Elems (
+; CHECK-NEXT: proved   Recs (
+; CHECK-NEXT: proved   ByV (
+; CHECK-NEXT: proved   CallByV (
+; CHECK-NEXT: failed   Uninit: assertion
+; CHECK-NEXT: failed   Nested: assertion
+; CHECK-NEXT: when P = not nil, and after In1 at line {{[0-9]+}} L =
+; CHECK-NEXT: this may never occur
+; CHECK-NEXT: proved   In1 (
+; CHECK-NEXT: unknown  Cast: a call of 'TNode': a conversion
+; CHECK-NEXT: unknown  IsAs: 'is' of a pointer
+; CHECK-NEXT: unknown  FieldOf: the field 'Val'
+; CHECK-NEXT: proved   Opn (
+; CHECK: {{[0-9]+}} proved, 5 failed
+
+; SMT: ; routine Pick
+; SMT: (define-sort Ptr () Int)
+; SMT-NEXT: (declare-const a^.0 Ptr)
+
+;--- p.pas
+program pointers;
+{$H+}
+type
+  PInt = ^Integer;
+  TNode = class
+    Val: Integer;
+    Next: TNode;
+    Data: Pointer;
+    constructor Create;
+    function HasNext: Boolean;
+    procedure Link(N: TNode);
+    procedure Unlink;
+    function Me: TNode;
+    procedure Self1;
+    procedure Tell;
+    procedure Loop;
+  end;
+  TPlain = class A: Integer; end;
+  TOwn = class Kid: TPlain owned; Ref: TPlain; end;
+  TRec = record P: Pointer; N: Integer; end;
+var
+  G: TNode; GP: Pointer; Arr: array[1..4] of TNode;
+constructor TNode.Create;
+begin Val := 1; end;
+function TNode.HasNext: Boolean;
+  ensures Result = (Next <> nil);
+  modifies nothing;
+begin Result := Next <> nil; end;
+procedure TNode.Link(N: TNode);
+  requires N <> nil;
+  ensures (Next = N) and HasNext;
+  modifies Next;
+begin Next := N; end;
+procedure TNode.Unlink;
+  ensures (Next = nil) and (Val = old(Val));
+  modifies Next;
+begin Next := nil; end;
+function TNode.Me: TNode;
+  ensures (Result = Self) and (Result <> nil);
+begin Result := Self; end;
+procedure TNode.Self1;
+begin
+  Assert(Self <> nil);
+  Next := Self; Assert(Next = Self); Assert(Assigned(Next));
+end;
+procedure TNode.Tell;
+var K: TNode;
+begin
+  K := Next; Unlink; Assert(Next = nil); Next := K; Assert(Next = K);
+  Assert(Next <> nil);
+end;
+procedure TNode.Loop;
+var I: Integer;
+begin
+  for I := 1 to 3 do Next := nil;
+  Assert(Next = nil);
+end;
+{ (either of them) }
+function Pick(A, B: TNode): TNode;
+  ensures (Result = A) or (Result = B);
+  ensures (A <> nil) implies (Result <> nil);
+begin
+  if A <> nil then Result := A else Result := B;
+end;
+procedure Other; begin G := nil; end;
+procedure Keeps; modifies nothing; begin end;
+procedure UseG;
+begin
+  G := Pick(G, G);
+  if G <> nil then begin Keeps; Assert(G <> nil); Other; Assert(G <> nil); end;
+end;
+procedure Raw(P: PInt; Q: Pointer);
+var R: Pointer;
+begin
+  R := P; Assert(R = Pointer(P)); R := Q; GP := R; Assert(GP = Q);
+  Assert(P = Q);
+end;
+procedure Writes(P: PInt); begin P^ := 1; end;
+procedure Reads(P: PInt); var I: Integer; begin I := P^; end;
+procedure Addr; var I: Integer; P: PInt; begin I := 1; P := @I; Writes(P); Assert(I = 1); end;
+procedure Track;
+var X, Y: TPlain; B: Boolean;
+begin
+  X := TPlain.Create; Y := X; B := X = Y; Assert(B); X.Free;
+end;
+procedure Track2(P: TPlain);
+var X: TPlain;
+begin
+  X := TPlain.Create; Assert(X <> P); X.Free;
+end;
+procedure TrackPass;
+var X: TPlain;
+begin X := TPlain.Create; G := Pick(nil, nil); Track2(X); X.A := 1; X.Free; end;
+procedure OwnedLocal(P: TPlain);
+var X: TPlain owned;
+begin X := P; Assert(X = P); end;
+procedure OwnField(P: TPlain);
+var O: TOwn; Q: TPlain;
+begin O := TOwn.Create; Q := TPlain.Create; O.Kid := Q; GP := O.Kid; O.Free; end;
+procedure Chars2(const S: string); var P: PChar; begin P := PChar(S); Assert(P <> nil); end;
+procedure IncP(P: PInt); begin Inc(P); end;
+procedure Elems;
+begin Arr[1] := G; Assert(Arr[1] = G); Arr[2] := nil; Assert(Arr[1] = G); Assert(Arr[2] = nil); end;
+procedure Recs;
+var A, B: TRec;
+begin A.P := G; A.N := 1; B := A; Assert(B.P = Pointer(G)); end;
+procedure ByV(var P: TNode); ensures P = nil; begin P := nil; end;
+procedure CallByV; var P: TNode; begin P := G; ByV(P); Assert(P = nil); end;
+procedure Uninit; var P: TNode; begin Assert(P = nil); end;
+procedure Nested(P: TNode);
+var L: TNode;
+  procedure In1; begin L := nil; end;
+begin L := P; In1; Assert(L = P); end;
+procedure Cast(P: TNode); var Q: TNode; begin Q := TNode(TObject(P)); Assert(Q = P); end;
+procedure IsAs(P: TObject); begin if P is TNode then G := P as TNode; end;
+procedure FieldOf(P: TNode); begin if P <> nil then Assert(P.Val = P.Val); end;
+procedure Opn(const A: array of TNode); begin if Length(A) > 0 then G := A[0]; end;
+begin
+end.

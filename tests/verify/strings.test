@@ -11,7 +11,8 @@
 ; CHECK: proved   Joined (
 ; CHECK-NEXT: proved   Quote (
 ; CHECK: s.pas:21:3: failed   BadQuoted: assertion
-; CHECK-NEXT: when Length(s) = 0
+; CHECK-NEXT: when Length(s) = 0, and after Quote at line 21 Length(Quote) = 2{{$}}
+; CHECK-NEXT: this may never occur: of Quote only what it ensures is known{{$}}
 ; CHECK-NEXT: proved   Digit (
 ; CHECK-NEXT: proved   Before (
 ; CHECK-NEXT: proved   Trimmed (

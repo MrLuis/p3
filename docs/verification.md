@@ -29,6 +29,7 @@ Integer overflow, division and `mod` by zero, values out of a type's range,
 | Result | Meaning |
 |---|---|
 | `proved` | no input makes a check fail, given what is listed under `assumed` |
+| `proved ..., if F is right (it failed)` | the same, but the contract of `F`, which it relies on, is [not proved](#calls) |
 | `failed` | the solver found values that do; they are shown |
 | `unknown` | nothing was proved: a construct that is not supported yet (named), or the solver gave up |
 
@@ -39,7 +40,8 @@ A routine without `requires` is checked for every value of its parameters, so
 
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
 [records and strings](#records-and-strings) of them, the fields of `Self` in
-a [method](#methods), and local [objects](#objects); `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
+a [method](#methods), local [objects](#objects), and [pointers and other objects](#pointers-and-other-objects)
+as values; `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
 `xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr`, `Sqrt`, `Trunc` and `Round`; `Ln`, `Exp`, `Sin`, `Cos` and `ArcTan` as any `Double`; not `Single`), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
@@ -55,6 +57,44 @@ then what it may change is forgotten and its `ensures` are taken to be true.
 So a routine is only as well known as its contract, and each contract relied
 on is listed under `assumed` (it is proved where its own routine is).
 
+If that routine is in the same file and is not proved, the line of the caller
+says so, also when there are proved routines in between:
+
+```
+bad.pas:9: failed   Bad: ensures (line 7)
+bad.pas:14: proved   UseBad (3 checks), if Bad is right (it failed)
+bad.pas:20: proved   UseUseBad (1 check), if Bad is right (it failed)
+```
+
+Read such a line as "nothing wrong here, and nothing known until `Bad` is
+repaired". In `--json` it is the list `restsOn`. It does not change the exit
+status. (With `--checks-only` no `ensures` is asked, so nothing is known of
+one that is wrong: it is only listed under `assumed`.)
+
+A contract that nothing can satisfy proves whatever follows it. That gets a
+warning (`warnings` in `--json`), for a routine that is proved:
+
+- `no value satisfies the requires of F`: a `requires` such as
+  `(n > 10) and (n < 5)`, or two that exclude each other. No call can be right.
+- `nothing satisfies what F ensures here`: at a call of a routine of another
+  unit, whose own proof this run does not make.
+
+The solver is asked for this apart from the checks. If it gives up, nothing is
+said.
+
+A routine that always raises can say `ensures False`: it never returns, so
+nothing after a call of it has to be proved.
+
+```pascal
+procedure TReader.Fail(const Reason: string);
+  ensures False;
+  modifies nothing;
+begin
+  raise EReader.Create(Reason);
+end;
+```
+
+
 A routine without a `modifies` clause may change any global. With one, it
 changes only those named (and its `var` parameters), which `verify` also
 checks:
@@ -69,9 +109,99 @@ procedure Count;
 A routine that changes no global says `modifies nothing`: without it, a caller
 forgets every global at the call.
 
+A small function needs no contract. When its body is one assignment to the
+result, a call is read as the expression in it, and forgets nothing:
+
+```pascal
+function LastDigit(N: Integer): Integer;
+begin
+  Result := N mod 10;
+end;
+
+Assert(LastDigit(13) = 3);     // proved
+```
+
+The report then says `assumed: LastDigit returns (looked into)`: a change of
+that body can change what is proved of its callers. This is done for a function
+of the same program or unit, also a method of `Self` that is not virtual, with a
+result that is a number, Boolean, character, enumeration, pointer or string,
+and no locals, no `var` parameters and no recursion. What it calls must be such
+a function too, so nothing changes in it. A function **with a contract** is never
+looked into: a caller knows what the contract says, and the body is free to
+change. A check that can fail in the body, such as an overflow, is reported
+there, not at the call; where the expression does not fit the result, nothing
+is known of the call.
+
+The same goes for a variable whose address may have been kept. A routine that
+gets it by `var`, or a record or an array by `const`, can store `@X` somewhere,
+and a later call can write there. So after such a call, a call without a
+`modifies` clause makes the caller forget that variable too:
+
+```pascal
+Keep(X);         // procedure Keep(var X: Integer); without modifies
+X := 1;
+Poke;            // no modifies: it may change X
+Assert(X = 1);   // failed
+```
+
+A `modifies` clause on either of the two is enough. On the first, it has to
+leave no place for an address: no pointer or object among what it names, its
+parameters and its result.
+
 Not supported yet: procedural values, a global passed as a `var` argument,
 and, inside contracts, a call of anything but a
 [named predicate](contracts.md#named-predicates).
+
+## Exceptions and output
+
+A `raise` ends the routine there, and an `ensures` is not asked of a routine
+that an exception leaves. So a check with a `raise` works like a `requires` for
+what comes after it, except that the program makes the check:
+
+```pascal
+function Share(Total, Count: Integer): Integer;
+  ensures Result = Total div Count;
+begin
+  if (Count = 0) or (Total < 0) then
+    raise EArgument.Create('nothing to share');
+  Result := Total div Count;     // proved: Count is not 0 here
+end;
+```
+
+What is raised may be a new object or an object that is not `nil` (which is
+checked). The arguments of its constructor are checked too. A constructor of
+your own without a `modifies` clause may change any global, like any routine;
+the fields that its clause names are those of the new object.
+
+In a `try`, an exception can come from each call of a routine and from each
+`raise`. The other part starts with what the variables hold then:
+
+```pascal
+X := 1;
+try
+  X := 2;
+  Work;
+  X := 3;
+finally
+  Assert(X = 3);   // failed: when an exception from Work at line 4
+end;
+Assert(X = 3);     // proved: after an exception this is not reached
+```
+
+- A `finally` part also runs before an `Exit`, a `Break` or a `Continue` goes on,
+  and the `ensures` is asked after it.
+- A call that raises has done anything its `modifies` clause and `var`
+  parameters allow, and nothing of what it `ensures`.
+- Which handler takes an exception is not followed: each `on` may, and without
+  an `else` perhaps none. In it, `E` is an object that is not `nil`.
+- A check that fails is reported, also where a handler would take the exception
+  (`EDivByZero`). Other run-time errors, such as an index out of range, end the
+  program and are not taken by a `try`.
+
+`Write` and `WriteLn` to the output or a text file change nothing that is
+followed. The values and the field widths written are checked. The report lists
+`Write and WriteLn have no output error` among what is `assumed`. Text behind a
+`PChar`, and files that are not text files, are not understood.
 
 ## Loops
 
@@ -99,6 +229,40 @@ end;
 In a `for` loop the invariant speaks of the counter's next value: before the
 body, `s <= 100 * (i - 1)`; it need not hold past the last value.
 
+### Invariants that are found
+
+Most invariants are dull, and `verify` looks for those itself. When a routine is
+not proved, it is asked again with the simple ones that all its loops keep, and
+the report says which were needed:
+
+```
+find.pas:3: proved   Find (3 checks); may not end: a loop without decreases (line 7)
+    found: invariant I >= 0 (line 7)
+```
+
+What it tries, for each loop:
+
+- a number that the loop changes never gets below, or above, its first value;
+- the condition of a `while` as it is a step later (`I <= High(A) + 1`), or what
+  `until` does not say yet;
+- the comparisons in the routine's `requires` and `ensures`;
+- two numbers that change alike, with the counter of a `for` too (`N <= I`).
+
+They are guesses until the solver has proved each of them, where the loop starts
+and where it goes round, as it does for one that is written. So a guess cannot
+make a proof wrong. It costs time where a routine is not proved: a second at most
+for each question. What is found is kept with the other answers.
+
+Nothing has to be done about them. Copied into the loop they give the same proof,
+sooner, and a reader sees why it is right. Without that the compiler does not know
+of them: a routine that needs one
+[keeps its checks](#a-build-without-the-proved-checks). One that is said in words
+(`I >= its value before the loop`) has no Pascal: give that value a name first.
+
+Nothing is found about the contents of an array, a product, or a number that
+grows by more than another does. In `--json` it is the list `found`, with `line`,
+`text` and `exact` (`false`: in words).
+
 Whether a routine ends is reported apart from whether a check can fail:
 
 | | |
@@ -114,10 +278,38 @@ A routine that calls others ends only if they do, which is listed under
 `and`, `or`, `xor` and shifts by a variable are hard for a solver that also
 reasons about numbers. It is first told only their bounds (`0 <= A and B <= A`
 for numbers that are not negative, the range of the type for `shl`), which is
-enough for an index such as `Look[Buf and 1023]`. What that does not prove is
-asked again with their exact meaning, and only that answer can be `failed`.
-`--emit-smt` shows the exact script, with the bounds in comments
-(`; weaker: ...`).
+enough for an index such as `Look[Buf and 1023]`.
+
+What that does not prove is asked again with every number as a bit vector,
+which solvers are good at. Each gets as many bits as its value can need, so
+that nothing wraps that does not wrap in the program. These are proved in less
+than a second:
+
+```pascal
+function Up(N: Integer): Integer;
+  requires (N >= 0) and (N <= 1000000);
+  ensures Result mod 16 = 0;
+  ensures (Result >= N) and (Result < N + 16);
+begin
+  Result := (N + 15) and not 15;
+end;
+
+procedure Swap(var A, B: Integer);
+  ensures (A = old(B)) and (B = old(A));
+begin
+  A := A xor B;
+  B := A xor B;
+  A := A xor B;
+end;
+```
+
+A quantifier, what is stored in an array, a real number and a `div` or `mod`
+by a variable cannot be written so. They are left out, and then this can prove
+a check but not say that it is `failed`. What is still open is asked a last
+time with the numbers and the exact meaning of the operations.
+
+`--emit-smt` shows this last script, with the bounds in comments
+(`; weaker: ...`). The one in bit vectors is made from it when it is needed.
 
 ## Arrays
 
@@ -161,15 +353,45 @@ whole elements of an array (write the size as `n * SizeOf(A[0])`), and
 (rules M1 and M2 of [verification-semantics.md](verification-semantics.md)).
 These make a routine `unknown`:
 
-- writing an element of a dynamic array, or `SetLength`: another variable may
-  be the same array;
+- writing an element of a dynamic array when another variable may be the same
+  array (see below);
+- a dynamic array whose elements are strings, records or dynamic arrays, or that
+  is a field of a record;
 - passing a global array by `var`, or by `const` to a routine that may change
   it (one with no `modifies` clause, or one that names it). Copy it into a
   local first;
 - passing a static array as an open array when it does not start at 0;
 - passing a row of an array of arrays by `var`.
 
-A call forgets the contents of every dynamic array, and a loop those of the
+Two dynamic array variables can be the same array, and then an element written
+through one changes the other. So an element can be written when the variable is
+known to be the only one: a local variable or `Result` that has not been given
+away yet, and any variable, a field of `Self` too, after `SetLength`:
+
+```pascal
+function Squares(N: Integer): TInts;
+  requires (N >= 0) and (N <= 1000);
+  ensures Length(Result) = N;
+  ensures forall k in 0..N - 1: Result[k] = k * k;
+  modifies nothing;
+var I: Integer;
+begin
+  SetLength(Result, N);         // N >= 0 is checked; new elements are 0
+  for I := 0 to N - 1 do
+  begin
+    invariant Length(Result) = N;
+    invariant forall k in 0..I - 1: Result[k] = k * k;
+    Result[I] := I * I;
+  end;
+end;
+```
+
+After `B := A`, or after a call that got `A` as a dynamic array, `A[0] := 1` is
+`unknown`; `SetLength(A, Length(A))` gives `A` a copy of its own, in the compiled
+program too, and it is followed again (rule O18).
+
+A call forgets the contents of every dynamic array that something else may be,
+unless the callee has a `modifies` clause, and a loop those of the
 arrays it writes: say what is kept in the contract or the `invariant`. A
 solver can give up on a `forall`; that is `failed` or `unknown`, never
 `proved`.
@@ -187,10 +409,12 @@ one `'x' was freed`, and `Free` twice `'x' is freed twice`.
 ### Methods
 
 In a method, the fields of `Self` are followed one by one: numbers (`Double`
-too), Booleans, characters, enumerations and static arrays of them, written
-`F`, `Self.F` or as a property that reads or stores the field itself. Fields of
-other types (strings, objects, dynamic arrays) are not, and a method that uses
-one is `unknown`; so is one that uses a field of another object.
+too), Booleans, characters, enumerations, static arrays of them and
+[strings](#records-and-strings), pointers and objects
+([as values](#pointers-and-other-objects)), written `F`, `Self.F` or as a
+property that reads or stores the field itself. Fields of other types (dynamic
+arrays, records) are not, and a method that uses one is `unknown`; so is one
+that uses a field of another object.
 
 ```pascal
 type
@@ -252,6 +476,35 @@ field, capturing it or assigning it to another variable makes the routine
 the heap (rule O9 of [verification-semantics.md](verification-semantics.md)); owned
 fields and cycles are not followed yet.
 
+### Pointers and other objects
+
+A pointer, and an object that is not a followed local (a parameter, a global, a
+field, one of a class with a constructor), is a value: it can be stored, passed,
+returned, and compared with `nil` or another one.
+
+```pascal
+function TList.Pick(A, B: TNode): TNode;
+  ensures (A <> nil) implies (Result = A);
+  ensures (B <> nil) implies (Result <> nil);
+begin
+  if A <> nil then
+    Result := A
+  else
+    Result := B;
+end;
+```
+
+Nothing is known of what it points to. A routine that reads or stores there
+(`P^`, `Node.Next`), takes an address (`@X`), calls a method of such an object or
+does arithmetic on a pointer is `unknown`. In a report such a value is `nil` or
+`not nil`.
+
+A `modifies` clause can name globals and the fields of the routine's own `Self`,
+not those of another object. So a routine that stores in an object it got must
+not say `modifies nothing`: a caller may have passed its `Self`. `verify` does not
+find that mistake. The routine is `unknown`, and the line of its caller ends in
+`if ... is right (it is unknown)`.
+
 ## Records and strings
 
 The fields of a record are followed one by one: reading and assigning a field,
@@ -297,8 +550,8 @@ The solver is first asked with what is known of the lengths, and of
 characters that can be told one by one; that is enough for most checks of an
 index. What ranges over all the characters of a string is told after that, for
 the checks that are left. Not understood: assigning a string to a `string[n]`
-that may be too short for it, a string that is a field or an element, and a
-string made inside a `forall`.
+that may be too short for it, a string that is an element or a field (but of
+`Self`, see [Methods](#methods)), and a string made inside a `forall`.
 
 As for arrays, a global passed by `const` to a routine that may change it is
 refused.
@@ -321,12 +574,49 @@ functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 | `--write-elision=FILE` | write the routines that were proved, to build them [without their checks](#a-build-without-the-proved-checks); not with `--checks-only` |
 | `--mode=MODE`, `-I dir` | as for compiling |
 
-The exit status is 1 when a check failed or a file did not compile; `unknown`
-alone is not a failure. In p3.json:
+The exit status is 1 when a check failed, when a file did not compile, or when
+a routine marked [`[Verified]`](#a-routine-that-must-be-proved) is not proved;
+`unknown` alone is not a failure. In p3.json:
 
 ```json
 {"verify": {"solver": "z3", "timeout": 10, "checksOnly": false}}
 ```
+
+## Why a check failed
+
+The values after `when` are those that the solver chose. Where they come from
+matters: a parameter can really have the value, but what a loop or a call
+changed has only a value that its invariants or `ensures` allow, which the
+program may never reach. The report shows both, and names what is missing:
+
+```
+sum.pas:12:12: failed   SumTo: overflow in '+'
+    when N = 1, and in the loop at line 10 S = 2147483647, I = 0
+    this may never occur: the loop at line 10 has no invariant about S, I
+```
+
+`SumTo(1)` runs fine. Nothing says that `S` is small in the loop, so the solver
+took a value that is not: add an invariant about `S` and `I`. For a call:
+
+```
+use.pas:19:3: failed   Use: assertion
+    when X = 5, Y = 0, and after Largest at line 18 Largest = 5
+    this may never occur: of Largest only what it ensures is known
+```
+
+| | what to do |
+|---|---|
+| no such line | the values shown before `and` are enough to make the check fail: run the routine with them |
+| `the loop ... has no invariant about S` | say in an invariant what `S` is ([none that is simple](#invariants-that-are-found) was enough) |
+| `the loop ... allows it by its invariants` | they are too weak for this check |
+| `F ensures nothing about G` | `F` may change `G`, or returns it, and no `ensures` names it (a routine without `modifies` may change any global) |
+| `of F only what it ensures is known` | its `ensures` are too weak for this check |
+
+It says "may": the values can also be real ones. Only what the check depends on
+is listed, and of a loop or a call met twice the last. An array or a string is
+named but its elements are not shown. In `--json` it is the list `chosen` of a
+failure, each with `at` (`loop` or `call`), `line`, `name` of a call,
+`values`, and `unknown`, those that nothing is said about.
 
 ## Why a routine is unknown
 
@@ -338,12 +628,12 @@ how often each occurs in what was verified:
 ```
 sum.pas:18: unknown  Three: 'SetLength' of this type: a dynamic array (line 21)
     and: writing an element of a dynamic array (line 24)
-    and: a call of 'WriteLn' (line 25)
+    and: a call of 'Flush' (line 25)
 ...
 why unknown: the routines that have only this reason, and all that have it
-     1      2  this statement: a 'raise'
+     1      2  a call of 'page'
      0      2  'setlength' of this type: a dynamic array
-     0      2  a call of 'writeln'
+     0      2  a call of 'flush'
 ```
 
 The first number is how many routines have this reason and no other: that many
@@ -356,6 +646,41 @@ proofs comes from it. It is not complete: what is inside a `with` statement is
 not looked at, a generic routine has one reason (nothing in it has a type), and
 a check that the solver gives up on has a line of its own in the report, not
 one here.
+
+## A routine that must be proved
+
+`unknown` does not fail a build, so a change that turns `proved` into `unknown`
+would go unnoticed. Write `[Verified]` before a routine that must stay proved:
+
+```pascal
+[Verified]
+function Clamp(N, Low, High: Integer): Integer;
+  requires Low <= High;
+  ensures (Result >= Low) and (Result <= High);
+begin
+  ...
+end;
+```
+
+Then the exit status of `p3 verify` is 1 unless the routine is proved, and so
+is each routine of the same file that its proof rests on (see
+[Calls](#calls)). A `requires` that nothing satisfies does not count as a
+proof. The report says what is missing, and `--json` has `"verified": false`:
+
+```
+prog.pas:10: unknown  Dark: a call of 'Flush' (line 13)
+prog.pas:10: required Dark: it is [Verified], but it is unknown
+prog.pas:19: proved   Rests (1 check), if Dark is right (it is unknown)
+prog.pas:19: required Rests: it is [Verified], but it relies on Dark, which is unknown
+p3 verify: 1 proved, 0 failed, 1 unknown; 2 [Verified] not proved
+```
+
+The attribute may also be on the heading in the interface or in the class. It
+takes no arguments and needs a routine with a body. Compiling ignores it: it
+asks nothing of `p3 build`, and it is not a claim that a proof was made. What a
+routine of another unit promises is still only `assumed`: verify that unit too.
+With `--checks-only` it asks only for what is checked then, which leaves the
+`ensures` out.
 
 ## Auditing the proofs
 

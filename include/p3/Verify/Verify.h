@@ -19,6 +19,8 @@
 #include "p3/Basic/Directives.h"
 #include "p3/Basic/LangOptions.h"
 #include "p3/Basic/SourceManager.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
 #include <string>
@@ -40,10 +42,22 @@ struct Command {
   /// nothing false, but a check that holds can fail.
   /// Exact: assumed, as Assume is, but hard to reason about (it ranges over the
   /// characters of a string): the solver is first asked without it.
-  enum Kind { Declare, Assume, Check, Define, Exact } K;
+  /// Reach: a comment. Can Text be true with all that is assumed up to there? If
+  /// not, what is proved after it says nothing. Sort: "requires", or "before F"
+  /// and "after F", around the assumption of what F ensures.
+  /// Chosen: a comment, for a report. A loop or a call (at Line) gave variables
+  /// any value that is known of it. Text: "loop" or "call F", each variable and
+  /// its constant, those of which nothing is known, and where that was run:
+  /// "loop: S=s.2 I:=i.2 A[]=a.1; free: S A; when: cond.0" (I: the counter of
+  /// a for, A: an array).
+  /// Guess: a comment. Text would hold there if Routine::Guesses[Index] were an
+  /// invariant of its loop: Sort is "asked" where that has to be proved, and
+  /// "given" where an iteration can rely on it (see the runner's findInvariants).
+  enum Kind { Declare, Assume, Check, Define, Exact, Reach, Chosen, Guess } K;
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
-  unsigned Index = 0; ///< Check: of Routine::Obligations
+  unsigned Index = 0; ///< Check: of Routine::Obligations; Guess: of Guesses
+  unsigned Line = 0, Column = 0;       ///< Reach, Chosen
   std::string Term = {};               ///< Define
   std::vector<std::string> Facts = {}; ///< Define
 };
@@ -57,6 +71,14 @@ struct Obligation {
   std::vector<std::pair<std::string, std::string>> Inputs;
 };
 
+/// What may be an invariant of the loop at Line, as Pascal. Exact: it can stand in
+/// the source as it is (else it is said in words).
+struct Guess {
+  std::string Text;
+  unsigned Line = 0;
+  bool Exact = true;
+};
+
 struct Routine {
   std::string Name;        ///< as written, Class.Method for methods
   std::string Unsupported; ///< why it is unknown; empty if encoded
@@ -65,7 +87,13 @@ struct Routine {
   unsigned Line = 0, Column = 0;
   std::vector<Command> Commands;
   std::vector<Obligation> Obligations;
+  std::vector<Guess> Guesses;
   std::vector<std::string> Assumptions; ///< what the proofs rest on
+  /// The routines whose ensures or modifies its proofs rest on, and those of
+  /// them that are verified here too, as "Name (line N)".
+  std::vector<const RoutineDecl *> Relied;
+  std::vector<std::string> RestsOn;
+  bool Verified = false; ///< it has [Verified]: it must be proved
   /// Of a routine with a loop or a recursive call: "yes" if the obligations
   /// show it ends, else why that is not shown. Empty: nothing to show.
   std::string Ends;
@@ -101,6 +129,29 @@ void printSmtLib(const Routine &R, llvm::raw_ostream &OS);
 /// A name for all that the solver is told and asked about R (32 hex digits):
 /// two 64-bit hashes of its script without the comments and the messages.
 std::string scriptHash(const Routine &R);
+
+/// Checks of a script, written in bit vectors only (see BitVectors.cpp).
+struct BitScript {
+  std::string Text;
+  std::vector<size_t> Checks; ///< those it asks, by their place in the script
+  /// Of each of them: all that is known was written, so that "sat" counts. An
+  /// "unsat" always does.
+  std::vector<bool> Exact;
+  std::vector<std::string> Asked; ///< the terms whose values it asks for
+};
+
+/// The lines of a script (printSmtLib) have operations on bits.
+bool hasBits(llvm::ArrayRef<std::string> Lines);
+
+/// Those of the Wanted checks that can be written so; after each, the values
+/// of Asks.
+BitScript bitVectors(llvm::ArrayRef<std::string> Lines,
+                     llvm::function_ref<bool(size_t)> Wanted,
+                     llvm::ArrayRef<std::string> Asks);
+
+/// The value in the solver's reply for one of Asked, as the first script would
+/// have it: a number, "(- 5)", "true" or "false". Empty: none was understood.
+std::string bitValue(llvm::StringRef Reply);
 
 /// The first line of the file of `p3 verify --write-elision`: it is of use to
 /// the same version of the compiler only.

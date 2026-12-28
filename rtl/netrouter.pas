@@ -355,6 +355,7 @@ begin
 end;
 
 function TRouteContext.LastParamStart: Integer;
+  requires (FCount >= 0) and (FCount <= Length(FStarts));
 begin
   if FCount = 0 then
     exit(-1);
@@ -393,6 +394,7 @@ begin
 end;
 
 function TRouteContext.ParamValue(I: Integer): string;
+  requires (I >= 0) and (I < Length(FStarts)) and (I < Length(FLens));
 begin
   Result := Copy(FPath, FStarts[I], FLens[I]);
 end;
@@ -432,6 +434,8 @@ type
   end;
 
 procedure TRegex.Fail(const Msg: string);
+  ensures False;   { (it always raises) }
+  modifies nothing;
 begin
   raise ERouterError.Create('netrouter: bad expression "' + FSrc + '": ' + Msg);
 end;
@@ -687,6 +691,8 @@ end;
 
 { alternatives a|b|c: a group node }
 function TRegex.ParseAlts: Integer;
+  requires FPos >= 1;
+  ensures FPos >= 1;
 var
   alts: array of Integer;
   i, first: Integer;
@@ -1328,6 +1334,7 @@ end;
 
 function TRouteTree.Find(const Path: string; From: Integer; Ctx: TRouteContext;
                          const Method: string; out NotAllowedAt: TRouteNode): Integer;
+  requires (From >= 1) and (Length(Path) < MaxInt);
 begin
   NotAllowedAt := nil;
   if From > Length(Path) then

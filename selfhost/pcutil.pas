@@ -229,6 +229,7 @@ begin
 end;
 
 function listGet(const l: TPtrList; i: longint): pointer;
+  modifies nothing;
 begin
   if (i < 0) or (i >= l.count) then
   begin
@@ -253,6 +254,7 @@ begin
 end;
 
 function listPop(var l: TPtrList): pointer;
+  requires l.count >= 1;
 begin
   listPop := listGet(l, l.count - 1);
   l.count := l.count - 1;

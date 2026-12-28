@@ -35,6 +35,7 @@ target_link_libraries(p3Parse PUBLIC p3Lexer p3AST)
 
 add_library(p3Verify STATIC
   verify/Encode.cpp
+  verify/BitVectors.cpp
   verify/SmtLib.cpp
 )
 target_link_libraries(p3Verify PUBLIC p3AST)

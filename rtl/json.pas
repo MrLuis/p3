@@ -648,6 +648,9 @@ const
   after it would be outside the buffer. Bytes past maxint: EIntOverflow. }
 [NoInline]
 procedure GrowBuf(var Buf: TJsonCharBuf; Len, N: Integer);
+  requires (Len >= 0) and (N >= 0);
+  ensures Length(Buf) - Len >= N;
+  modifies nothing;
 var
   Need, Cap: Integer;
 begin
@@ -682,6 +685,9 @@ begin
 end;
 
 procedure AddChar(var Buf: TJsonCharBuf; var Len: Integer; C: Char); inline;
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= 1) and (Len - 1 = old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 begin
   if Len >= Length(Buf) then
     GrowBuf(Buf, Len, 1);
@@ -690,6 +696,9 @@ begin
 end;
 
 procedure JsonEscapeTo(var Buf: TJsonCharBuf; var Len: Integer; const S: string);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   I, Run, N: Integer;
   M: QWord;
@@ -746,6 +755,9 @@ end;
 
 [NoInline]
 procedure GrowBuf(var Buf: string; Len, N: Integer);
+  requires (Len >= 0) and (N >= 0);
+  ensures Length(Buf) - Len >= N;
+  modifies nothing;
 var
   Need, Cap: Integer;
 begin
@@ -766,6 +778,9 @@ begin
 end;
 
 procedure JsonEscapeTo(var Buf: string; var Len: Integer; const S: string);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   Tmp: TJsonCharBuf;
   TmpLen, I: Integer;
@@ -872,6 +887,8 @@ begin
 end;
 
 procedure TJsonReader.Fail(const Reason: string; At: Integer);
+  ensures False;   { (it always raises) }
+  modifies nothing;
 var
   E: EJsonError;
   L, C: Integer;
@@ -913,6 +930,8 @@ begin
 end;
 
 procedure TJsonReader.SkipWhitespace;
+  ensures FPos >= old(FPos);
+  modifies FPos;
 var
   C: Char;
 begin
@@ -937,6 +956,7 @@ end;
 end;
 
 procedure TJsonReader.Push(IsObject: Boolean);
+  ensures FPos = old(FPos);
 begin
   if FDepth >= FMaxDepth then
     Fail('recursion limit exceeded (more than ' + IntToStr(FMaxDepth) +
@@ -948,12 +968,14 @@ begin
 end;
 
 procedure TJsonReader.ReadLiteral(const Word: string; T: TJsonToken);
+  requires (FPos >= 0) and (FLen <= Length(FText));
 var
   I: Integer;
 begin
   FStart := FPos;
   for I := 1 to Length(Word) do
   begin
+    invariant (FPos >= 0) and (FLen <= Length(FText));
     if FPos >= FLen then
       Fail('EOF while parsing a value', FPos);
     if FText[1 + FPos] <> Word[I] then
@@ -1151,6 +1173,7 @@ begin
 end;
 
 procedure TJsonReader.ReadValue;
+  requires (FPos >= 0) and (FLen <= Length(FText));
 begin
   if FPos >= FLen then
     Fail('EOF while parsing a value', FPos);
@@ -1192,6 +1215,9 @@ begin
 end;
 
 function TJsonReader.Read: Boolean;
+  requires (FPos >= 0) and (FLen <= Length(FText));
+  requires (FDepth >= 0) and (FDepth <= Length(FStack));
+  requires (FState = rsAfterValue) implies (FDepth >= 1);
 var
   C: Char;
 begin
@@ -1397,6 +1423,9 @@ begin
 end;
 
 procedure TJsonReader.Skip;
+  requires (FPos >= 0) and (FLen <= Length(FText));
+  requires (FDepth >= 0) and (FDepth <= Length(FStack));
+  requires (FState = rsAfterValue) implies (FDepth >= 1);
 begin
   case FToken of
     jtBeginObject, jtBeginArray: SkipContainer;

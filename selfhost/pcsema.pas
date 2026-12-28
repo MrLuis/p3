@@ -7991,6 +7991,25 @@ begin
         checkInlineConflict(d^.attrs);
       continue;
     end;
+    if nameStr(a^.name.name) = 'verified' then
+    begin
+      if d^.kind <> dkRoutine then
+      begin
+        ms('attribute ''Verified'' applies to routines only');
+        err(a^.name.loc);
+      end
+      else if a^.args.count > 0 then
+      begin
+        ms('attribute ''Verified'' takes no arguments');
+        err(a^.name.loc);
+      end
+      else if d^.isExternal or d^.isAbstract then
+      begin
+        ms('attribute ''Verified'' does not apply to a routine without a body');
+        err(a^.name.loc);
+      end;
+      continue;
+    end;
     if nameStr(a^.name.name) = 'noownereffects' then
     begin
       if (d^.kind <> dkRoutine) or not d^.isExternal then

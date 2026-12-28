@@ -17,6 +17,8 @@ using namespace p3;
 // (The self-hosted compiler writes the same text, byte for byte.)
 void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
   OS << "; routine " << R.Name << " (line " << R.Line << ")\n";
+  if (R.Verified)
+    OS << "; must be proved\n";
   if (!R.Unsupported.empty()) {
     OS << "; unknown: " << R.Unsupported << '\n';
     for (size_t I = 1; I < R.Reasons.size(); ++I)
@@ -27,14 +29,25 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
     OS << "; ends: " << R.Ends << '\n';
   for (const std::string &A : R.Assumptions)
     OS << "; assumes: " << A << '\n';
+  for (const std::string &A : R.RestsOn)
+    OS << "; rests on: " << A << '\n';
   if (!R.NotElidable.empty()) // (Options::Strict)
     OS << "; keeps its checks: " << R.NotElidable << '\n';
+  for (size_t I = 0; I < R.Guesses.size(); ++I)
+    OS << "; guess " << I << (R.Guesses[I].Exact ? " is " : " says ")
+       << R.Guesses[I].Line << ": " << R.Guesses[I].Text << '\n';
   OS << "(reset)\n"
         "(set-option :produce-models true)\n"
         "(set-logic ALL)\n"
         "(define-fun pas_div ((a Int) (b Int)) Int\n"
         "  (ite (>= a 0) (div a b) (- (div (- a) b))))\n"
         "(define-fun pas_mod ((a Int) (b Int)) Int (- a (* b (pas_div a b))))\n";
+  // (a pointer or an object: see Encode.cpp)
+  if (llvm::any_of(R.Commands, [](const Command &C) {
+        return (C.K == Command::Declare || C.K == Command::Define) &&
+               llvm::StringRef(C.Sort).contains("Ptr");
+      }))
+    OS << "(define-sort Ptr () Int)\n";
   for (const Command &C : R.Commands) {
     switch (C.K) {
     case Command::Declare:
@@ -47,6 +60,16 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
         OS << "; weaker: (assert " << F << ")\n";
       OS << "(define-fun " << C.Text << " () " << C.Sort << ' ' << C.Term
          << ")\n";
+      break;
+    case Command::Reach: // (the runner asks it in a script of its own)
+      OS << "; reach " << C.Line << ':' << C.Column << ' ' << C.Sort << ": "
+         << C.Text << '\n';
+      break;
+    case Command::Chosen:
+      OS << "; chosen " << C.Line << ' ' << C.Text << '\n';
+      break;
+    case Command::Guess: // (and the runner chooses from these)
+      OS << "; guess " << C.Index << ' ' << C.Sort << ": " << C.Text << '\n';
       break;
     case Command::Exact:
       OS << "; weaker: (assert true)\n";

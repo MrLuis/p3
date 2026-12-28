@@ -96,9 +96,13 @@ type
     values: TValues;        { of an array, only its sort }
     initial: string;        { its constant at the start }
     isArray, isLength: boolean;
+    { of a dynamic array: 'true' while no other variable is the same array
+      (O18), else 'false'. It is not in the script. }
+    isSole: boolean;
     isLive, isFreed, isOwner: boolean; { of an object variable: not nil; its object freed; the number of its owner }
     info: TArrayInfo;
     lengthVar: longint;     { the variable holding an array's length, or -1 }
+    soleVar: longint;       { the variable that isSole, of a dynamic array, or -1 }
     field: PDecl;           { of a record variable }
     part: longint;          { 0: all of it, 1: its length, 2 + k: its field k }
   end;
@@ -119,7 +123,8 @@ type
     { of a row of an array of arrays: where it is in the variable }
     pathCount: longint;
     path: array[0..maxInner] of string;
-    isShared: boolean;      { it is, or is in, a dynamic array }
+    isShared: boolean;      { it is, or is in, a dynamic array that may be
+                              another's }
     { of a string whose characters are written in the program (isKnown): them }
     isKnown: boolean;
     chars: TPtrList;        { of PStr }
@@ -145,16 +150,25 @@ type
   TFlow = record
     at: string;
     now: TPtrList; { of PStr }
+    loc: TLoc;     { of an Exit }
+  end;
+  PHere = ^THere;
+  THere = record
+    decl: PDecl;
+    name: string;            { as in the comment that starts its script }
   end;
   PReason = ^TReason;
   TReason = record
     line: longint;
     text: string;
   end;
-  { the Breaks and Continues of the loop being encoded }
+  { where Break, Continue and Exit go: a loop, or a try with a finally part,
+    which runs before they go on }
   PLoop = ^TLoop;
   TLoop = record
     breaks, continues: TPtrList; { of PFlow }
+    isFinally: boolean;
+    exits: TPtrList;             { of PFlow, with a finally part }
   end;
   { a variable a loop writes }
   PWrite = ^TWrite;
@@ -162,6 +176,34 @@ type
     loop: PNode;
     decl: PDecl;
     part: longint;
+  end;
+  { what may be an invariant: op of left (or the variable leftVar) and right (or
+    the variable rightVar, or term) + offset. exact: text can stand in the
+    source (else it says it in words). }
+  PCandidate = ^TCandidate;
+  TCandidate = record
+    text, op, term: string;
+    exact: boolean;
+    left, right: PNode;
+    leftVar, rightVar: longint;
+    offset: int64;
+  end;
+  PGuess = ^TGuess;
+  TGuess = record
+    text: string;
+    line: longint;           { of the loop }
+    exact: boolean;
+  end;
+  { a number that a loop changes: its variable, and its value before it }
+  PChanged = ^TChanged;
+  TChanged = record
+    index: longint;
+    start: string;
+  end;
+  { those of one loop, and the number of the first in guesses }
+  TGuesses = record
+    list: TPtrList;          { of PCandidate }
+    first: longint;
   end;
   PBinding = ^TBinding;
   TBinding = record
@@ -176,6 +218,10 @@ const
   sortBoolArray = 4;
   sortFP64 = 5; { IEEE 754 binary64: a Double }
   sortFPArray = 6;
+  { a pointer or an object (O16): a number that is 0 for nil and of which
+    nothing else is known. A sort of its own here, an Int for the solver. }
+  sortPtr = 7;
+  sortPtrArray = 8;
   anyLength = 9223372036854775807; { of a string: it is not cut }
   fewChars = 16;            { told one by one }
   { what a method is called on: Self, or Self as its parent class }
@@ -194,6 +240,7 @@ var
   state: TPtrList;          { of PStr: where not the initial constant }
   counters: TPtrList;       { of PCounter: the names declared }
   script: TBuf;             { the commands }
+  guesses: TPtrList;        { of PGuess }
   unknownWhy: string;       { why the routine is unknown ('': encoded) }
   unknownLine: longint;     { the line of that }
   { collect all that is unsupported, instead of stopping at the first: what is
@@ -213,6 +260,8 @@ var
   records: TPtrList;         { of PRecordVars }
   recordResult: PPtrList;    { where the next call puts the fields it gives }
   objList: TPtrList;         { of PDecl: the object variables met (number = place + 1) }
+  selfRef: string;           { Self as a value (see selfValue) }
+  usesPtr: boolean;          { a constant is a pointer, or an array of them }
   creates, ownable, reassigned: TPtrList; { of PDecl: Create seen (one entry each); given to an owned field; assigned twice or in a loop }
   { what a callee's record parameter's fields stand for }
   boundField, oldBoundField: TPtrList; { of PBinding }
@@ -225,6 +274,8 @@ var
   inEnsuresClause, inOld: boolean;
   paramsRead: TPtrList;      { of PStr: indices of value parameters read }
   trusted: TPtrList;         { of PStr: routines whose contracts are used }
+  here: TPtrList;            { of PHere: the routines verified in this run }
+  relied: TPtrList;          { of PDecl: whose ensures or modifies are used }
   { a call may have changed any variable: those of the routine must all be
     known before it (encoded again, with preload) }
   changesAll: boolean;
@@ -234,14 +285,25 @@ var
   known_, writes: TPtrList;  { of PWrite }
   haveKnown, hasLoops: boolean;
   recording: TPtrList;       { of the loops (PNode) being encoded }
+  kept: TPtrList;            { of PDecl: see keep }
+  keptBefore: TPtrList;      { the writes of the run before, for enter }
   loops: TPtrList;           { of PLoop }
+  raises: longint;           { how often mayRaise split the path }
+  tries: TPtrList;           { of PPtrList, of PFlow: of each try part around,
+                               where an exception leaves it }
   noEnd: string;             { why the routine may not end }
   expanding: TPtrList;       { of PDecl: the functions being expanded }
+  { those whose body cannot be encoded as the result of a call }
+  notInto: TPtrList;         { of PDecl }
+  into: boolean;             { in lookInto }
 
 function expr(e: PNode): string; forward;
 procedure stmt(s: PNode); forward;
 function target(e: PNode): longint; forward;
 function flow: PFlow; forward;
+function namedPath(const term: string): string; forward;
+procedure leave(loc: TLoc); forward;
+procedure writeStatement(s: PNode); forward;
 function boundTerm(const list: TPtrList; d: PDecl;
                    var term: string): boolean; forward;
 function boundFieldTerm(d, f: PDecl; var term: string): boolean; forward;
@@ -586,6 +648,12 @@ begin
         v.sort := sortFP64;
         valuesOf := v;
       end;
+    tyPointer, tyNil, tyClass:
+      begin
+        v := noValues;
+        v.sort := sortPtr;
+        valuesOf := v;
+      end;
   else
   end;
 end;
@@ -790,6 +858,8 @@ begin
     sortIntArray: sortName := '(Array Int Int)';
     sortFP64: sortName := '(_ FloatingPoint 11 53)';
     sortFPArray: sortName := '(Array Int (_ FloatingPoint 11 53))';
+    sortPtr: sortName := 'Ptr';
+    sortPtrArray: sortName := '(Array Int Ptr)';
   else
     sortName := '(Array Int Bool)';
   end;
@@ -820,7 +890,12 @@ function declare(const base: string; sort: longint): string;
 var
   name: string;
 begin
-  name := nextName(base);
+  if (sort >= sortPtr) and (sort mod 10 in [sortPtr, sortPtrArray]) then
+    usesPtr := true;
+  if sort = sortPtr then { (a report says nil or not nil: see the runner) }
+    name := nextName(base + '^')
+  else
+    name := nextName(base);
   bufAdd(script, '(declare-const ' + name + ' ' + sortName(sort) + ')' + #10);
   declare := name;
 end;
@@ -832,6 +907,32 @@ end;
 
 { term is true, but hard to reason about (it ranges over characters): the
   solver is first asked without it. }
+{ A comment: can the path be taken with all that is assumed up to there? If not,
+  what is proved after it says nothing. what: 'requires', or 'before F' and
+  'after F', around the assumption of what F ensures. (The runner asks it in a
+  script of its own.) }
+procedure reach(const what: string; loc: TLoc);
+var
+  fid, line, col: longint;
+begin
+  if path = 'false' then
+    exit;
+  smPresumed(loc, fid, line, col);
+  bufAdd(script, '; reach ' + intToStr(line) + ':' + intToStr(col) + ' ' +
+                 what + ': ' + path + #10);
+end;
+
+{ The routine d among those verified in this run, or nil. }
+function hereAs(d: PDecl): PHere;
+var
+  i: longint;
+begin
+  hereAs := nil;
+  for i := 0 to here.count - 1 do
+    if PHere(listGet(here, i))^.decl = d then
+      exit(PHere(listGet(here, i)));
+end;
+
 procedure assumeExact(const term: string);
 begin
   bufAdd(script, '; weaker: (assert true)' + #10 + '(assert ' + term + ')' +
@@ -915,10 +1016,23 @@ begin
     checkKind := '';
 end;
 
+{ A variable in a report. }
+function shown(v: PVerVar): string;
+var
+  who: string;
+begin
+  who := nameStr(v^.decl^.ident.spelling);
+  if v^.field <> nil then
+    who := who + '.' + nameStr(v^.field^.ident.spelling);
+  if v^.isLength then
+    who := 'Length(' + who + ')';
+  shown := who;
+end;
+
 procedure checkThen(const goal, message: string; loc: TLoc; assumeIt: boolean);
 var
   fid, line, col, i: longint;
-  term, inputs, who: string;
+  term, inputs: string;
   v: PVerVar;
 begin
   if failed or (path = 'false') or quiet then
@@ -933,15 +1047,8 @@ begin
   begin
     v := varAt(i);
     if (isParamDecl(v^.decl) or (v^.decl^.owner <> cur)) and
-       not v^.isArray then
-    begin
-      who := nameStr(v^.decl^.ident.spelling);
-      if v^.field <> nil then
-        who := who + '.' + nameStr(v^.field^.ident.spelling);
-      if v^.isLength then
-        who := 'Length(' + who + ')';
-      inputs := inputs + ' ' + who + '=' + v^.initial;
-    end;
+       not v^.isArray and not v^.isSole then
+      inputs := inputs + ' ' + shown(v) + '=' + v^.initial;
   end;
   if inputs <> '' then { (what a counterexample gives values to) }
     bufAdd(script, '; values:' + inputs + #10);
@@ -1195,6 +1302,8 @@ begin
     arraySort := sortIntArray + 10 * a.innerCount
   else if a.elem.sort = sortFP64 then
     arraySort := sortFPArray + 10 * a.innerCount
+  else if a.elem.sort = sortPtr then
+    arraySort := sortPtrArray + 10 * a.innerCount
   else
     arraySort := sortBoolArray + 10 * a.innerCount;
 end;
@@ -1234,6 +1343,15 @@ begin
   if valuesOf(t).sort = 0 then
     if arrayOf(t, a) then
       fieldArray := a.isStatic;
+end;
+
+{ The same for a field of Self, which can also be a string. }
+function selfArray(t: PType; var a: TArrayInfo): boolean;
+begin
+  selfArray := false;
+  if valuesOf(t).sort = 0 then
+    if arrayOf(t, a) then
+      selfArray := a.isStatic or a.isString or a.isDyn;
 end;
 
 function sameValues(const x, y: TValues): boolean;
@@ -1456,7 +1574,7 @@ begin
       continue;
     end;
     v := valuesOf(f^.fieldType);
-    if (v.sort = 0) or (v.sort = sortFP64) then
+    if (v.sort = 0) or (v.sort = sortFP64) or (v.sort = sortPtr) then
       exit;
   end;
   isObjectRec := true;
@@ -1486,6 +1604,8 @@ begin
   for i := 0 to typeFieldCount(t) - 1 do
   begin
     f := typeFieldAt(t, i)^.fieldType;
+    if typeFieldAt(t, i)^.isOwned then
+      plain := false;
     if valuesOf(f).sort = 0 then
       if not fieldArray(f, a) then
         plain := false;
@@ -1505,10 +1625,46 @@ begin
   w^.isLive := false;
   w^.isFreed := false;
   w^.isOwner := false;
+  w^.isSole := false;
   w^.lengthVar := -1;
+  w^.soleVar := -1;
   w^.field := nil;
   w^.part := 0;
   newVar := w;
+end;
+
+function isSelf(d: PDecl): boolean; forward;
+
+{ The variable that says if the dynamic array i is another variable's too. }
+procedure addSole(i: longint; yes: boolean; part: longint);
+var
+  v: TValues;
+  w: PVerVar;
+begin
+  v := noValues;
+  v.sort := sortBool;
+  if yes then
+    w := newVar(varAt(i)^.decl, v, 'true')
+  else
+    w := newVar(varAt(i)^.decl, v, 'false');
+  w^.isSole := true;
+  w^.field := varAt(i)^.field;
+  w^.part := part;
+  varAt(i)^.soleVar := vars.count;
+  listAdd(vars, w);
+end;
+
+{ Is d a variable whose object is followed (see isObjectRec)? What it holds is
+  its flags and owner, not a pointer. }
+function tracked(d: PDecl): boolean;
+begin
+  tracked := false;
+  if isSelf(d) or not isObjectOf(d^.varType) then
+    exit;
+  if (d^.owner <> cur) or isParamDecl(d) or (d^.init <> nil) and not d^.isInitVar then
+    exit;
+  tracked := not (d^.captured or (d^.absTarget <> nil) or d^.varExternal or
+                  d^.isOwned);
 end;
 
 function variable(d: PDecl; loc: TLoc): longint;
@@ -1526,7 +1682,29 @@ begin
        not (varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner) then
       exit(i);
   variable := -1;
+  if expanding.count > 0 then
+    if PDecl(listGet(expanding, expanding.count - 1))^.resultVar = d then
+    begin
+      unsupported('the result of ''' +
+                  nameStr(PDecl(listGet(expanding,
+                                        expanding.count - 1))^.ident.spelling) +
+                  ''' before it is set', loc);
+      exit;
+    end;
+  if d^.isOwned then { (storing in it, or leaving it, frees what it holds) }
+  begin
+    unsupported('an owned variable: ''' + nameStr(d^.ident.spelling) + '''',
+                loc);
+    exit;
+  end;
   v := valuesOf(d^.varType);
+  if v.sort = sortPtr then
+    if tracked(d) or isSelf(d) then
+    begin
+      unsupported('the object ''' + nameStr(d^.ident.spelling) +
+                  ''' as a value', loc);
+      exit;
+    end;
   isArray := false;
   if v.sort = 0 then
     isArray := arrayOf(d^.varType, info);
@@ -1582,6 +1760,8 @@ begin
     l^.isLength := true;
     l^.part := 1;
     listAdd(vars, l);
+    if info.isDyn then
+      addSole(vars.count - 2, isLocal and not d^.captured, 2);
   end;
 end;
 
@@ -1608,6 +1788,18 @@ begin
       if (d^.owner^.ownerClass <> nil) and (d = d^.owner^.selfVar) and
          isSelf(cur^.selfVar) then
         selfOfVar := cur^.selfVar;
+end;
+
+{ Self as a value: an object, so not nil. }
+function selfValue: string;
+begin
+  if selfRef = '' then
+  begin
+    selfRef := declare('self', sortPtr);
+    assume(app1('not', app('=', selfRef, '0')));
+    usesSelf := true;
+  end;
+  selfValue := selfRef;
 end;
 
 function selfOfWith(w: PWithContext): PDecl;
@@ -1741,9 +1933,9 @@ var
   f: PDecl;
   t: PType;
   v, start, bv: TValues;
-  c: string;
+  c, len: string;
   w: PVerVar;
-  isLocal, self_: boolean;
+  isLocal, self_, isString: boolean;
   info: TArrayInfo;
 begin
   for i := 0 to records.count - 1 do
@@ -1799,10 +1991,13 @@ begin
   for i := 0 to typeFieldCount(t) - 1 do
   begin
     f := typeFieldAt(t, i);
+    if f^.isOwned and (self_ or not ownedSlot(f)) then
+    begin
+      listAdd(r^.indices, newStr('-1'));
+      continue;
+    end;
     if not ownedSlot(f) then
       v := valuesOf(f^.fieldType)
-    else if self_ then
-      v := noValues
     else
       v := range(0, 1048576);
     if fieldArray(f^.fieldType, info) then
@@ -1816,6 +2011,34 @@ begin
       w^.field := f;
       w^.part := 2 + i;
       listAdd(vars, w);
+      continue;
+    end;
+    isString := false;
+    if self_ then
+      isString := selfArray(f^.fieldType, info);
+    if isString then
+    begin
+      v.sort := arraySort(info);
+      c := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name), v.sort);
+      len := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name) +
+                     '.len', sortInt);
+      start := range(0, info.capacity);
+      assume(within(len, start));
+      listAdd(r^.indices, newStr(intToStr(vars.count)));
+      w := newVar(d, v, c);
+      w^.isArray := true;
+      w^.info := info;
+      w^.field := f;
+      w^.part := 2 + i;
+      w^.lengthVar := vars.count + 1;
+      listAdd(vars, w);
+      w := newVar(d, start, len);
+      w^.isLength := true;
+      w^.field := f;
+      w^.part := 2 + i + typeFieldCount(t);
+      listAdd(vars, w);
+      if info.isDyn then
+        addSole(vars.count - 2, false, 2 + i + 2 * typeFieldCount(t));
       continue;
     end;
     if v.sort = 0 then
@@ -1914,6 +2137,84 @@ begin
   state.items^[i] := p;
 end;
 
+{ Is the constant c in what the script says from mark on? }
+function saidOf(const c: string; mark: int64): boolean;
+var
+  i, last: int64;
+  k: longint;
+begin
+  saidOf := false;
+  last := script.len - length(c);
+  i := mark;
+  while i <= last do
+  begin
+    k := 0;
+    while (k < length(c)) and (script.data^[i + k] = c[k + 1]) do
+      k := k + 1;
+    if k = length(c) then
+      if (i > 0) and (i + k < script.len) then
+        if (script.data^[i - 1] in [' ', '(']) and
+           (script.data^[i + k] in [' ', ')']) then
+          exit(true);
+    i := i + 1;
+  end;
+end;
+
+{ A comment, for a report: a loop or a call (what) gave some variables any
+  value: those that are not as they were in before, and made (of PStr, a name
+  and its constant in turn). What is known of them the script says from mark
+  on. counter: the variable of a for, or -1. The line has "loop" or "call F",
+  each variable and its constant, those of which nothing is known, and where
+  that was run:
+  "loop: S=s.2 I:=i.2 A[]=a.1; free: S A; when: cond.0"
+  (I: the counter of a for, A: an array). }
+procedure chosen(const what: string; loc: TLoc; const before, made: TPtrList;
+                 mark: int64; counter: longint);
+var
+  i, fid, line, col: longint;
+  text, free_: string;
+
+  procedure one(const name, suffix, constant: string);
+  begin
+    text := text + ' ' + name + suffix + '=' + constant;
+    if suffix <> ':' then
+      if not saidOf(constant, mark) then
+        free_ := free_ + ' ' + name;
+  end;
+
+begin
+  if path = 'false' then
+    exit;
+  text := '';
+  free_ := '';
+  for i := 0 to vars.count - 1 do
+  begin
+    if varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner or
+       varAt(i)^.isSole then
+      continue;
+    if current(i) = stateAt(before, i) then
+      continue;
+    if varAt(i)^.isArray then
+      one(shown(varAt(i)), '[]', current(i))
+    else if i = counter then
+      one(shown(varAt(i)), ':', current(i))
+    else
+      one(shown(varAt(i)), '', current(i));
+  end;
+  i := 0;
+  while i < made.count do
+  begin
+    one(PStr(listGet(made, i))^.text, PStr(listGet(made, i + 1))^.text,
+        PStr(listGet(made, i + 2))^.text);
+    i := i + 3;
+  end;
+  if text = '' then
+    exit;
+  smPresumed(loc, fid, line, col);
+  bufAdd(script, '; chosen ' + intToStr(line) + ' ' + what + ':' + text +
+                 '; free:' + free_ + '; when: ' + path + #10);
+end;
+
 procedure copyState(const src: TPtrList; var dst: TPtrList);
 var
   i: longint;
@@ -1954,6 +2255,37 @@ begin
       listAdd(writes, w);
     end;
   end;
+end;
+
+{ Is no other variable the same dynamic array as i? }
+function sole(i: longint): boolean;
+begin
+  sole := false;
+  if i >= 0 then
+    if varAt(i)^.soleVar >= 0 then
+      sole := current(varAt(i)^.soleVar) = 'true';
+end;
+
+{ (In a loop, only what makes it shared counts as written: where it goes round
+  again it is the array it was, or a new one.) }
+procedure setSole(i: longint; yes: boolean);
+begin
+  if (varAt(i)^.soleVar < 0) or (path = 'false') then
+    exit;
+  if yes then
+    setCurrent(varAt(i)^.soleVar, 'true')
+  else
+  begin
+    written(varAt(i)^.soleVar);
+    setCurrent(varAt(i)^.soleVar, 'false');
+  end;
+end;
+
+{ The whole array is given to another variable. }
+procedure share(const t: TArrayTerm);
+begin
+  if (t.index >= 0) and not inClause then
+    setSole(t.index, false);
 end;
 
 procedure mayNotEnd(const why: string);
@@ -2010,7 +2342,8 @@ end;
   into another variable (strict). }
 procedure handOverArray(const t: TArrayTerm; loc: TLoc);
 begin
-  if strictOn and partial(t.info.elem) then
+  { (nil and the result of a function are no variable) }
+  if strictOn and partial(t.info.elem) and (t.decl <> nil) then
     if mayBeUnset(t.decl) then
       check(elementsWithin(t.info, t.term, t.len),
             'an element may be outside its type', loc);
@@ -2101,10 +2434,120 @@ begin
     toFp := '((_ to_fp 11 53) RNE (to_real ' + term + '))';
 end;
 
+{ Can a t hold the address of a variable? (What is not followed can.) }
+function holdsAddress(t: PType): boolean;
+var
+  a: TArrayInfo;
+  v: TValues;
+  i: longint;
+begin
+  v := valuesOf(t);
+  if v.sort <> 0 then
+    exit(v.sort = sortPtr);
+  if arrayOf(t, a) then
+    exit(a.elem.sort = sortPtr);
+  holdsAddress := true;
+  if not isRecordOf(t) then
+    exit;
+  for i := 0 to typeFieldCount(t) - 1 do
+    if holdsAddress(typeFieldAt(t, i)^.fieldType) then
+      exit;
+  holdsAddress := false;
+end;
+
+{ Can f keep the address of what it gets by reference? It has to leave it
+  somewhere: in what it changes, in what a parameter leads to, or in its
+  result. }
+function mayKeep(f: PDecl): boolean;
+var
+  i: longint;
+  c: PContract;
+  d: PDecl;
+  lists: boolean;
+begin
+  mayKeep := true;
+  lists := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies then
+      continue;
+    lists := true;
+    d := c^.cond^.refDecl;
+    if d = nil then
+      continue;
+    if d^.kind = dkVar then
+    begin
+      if holdsAddress(d^.varType) then
+        exit;
+    end
+    else if d^.kind = dkField then
+      if holdsAddress(d^.fieldType) then
+        exit;
+  end;
+  if not lists then
+    exit;
+  for i := 0 to f^.params.count - 1 do
+  begin
+    d := PDecl(listGet(f^.params, i));
+    if holdsAddress(d^.varType) then
+      exit;
+  end;
+  if f^.isFunction then
+    if holdsAddress(f^.resultType) then
+      exit;
+  mayKeep := false;
+end;
+
+{ d was passed by reference: whoever got it may have kept its address (O15), so
+  from here on, and anywhere in a loop around this, a call that may change
+  anything may change d. In writes: part -1, which is not one of d. }
+procedure keep(d: PDecl);
+var
+  k: longint;
+  w: PWrite;
+  loop: PNode;
+begin
+  if countIn(kept, d) = 0 then
+    listAdd(kept, d);
+  for k := 0 to recording.count - 1 do
+  begin
+    loop := PNode(listGet(recording, k));
+    if not writes_(writes, loop, d, -1) then
+    begin
+      new(w);
+      w^.loop := loop;
+      w^.decl := d;
+      w^.part := -1;
+      listAdd(writes, w);
+    end;
+  end;
+end;
+
+{ The loop s starts: see written and keep. }
+procedure enter(s: PNode);
+var
+  i: longint;
+  w: PWrite;
+begin
+  listAdd(recording, s);
+  for i := 0 to keptBefore.count - 1 do
+  begin
+    w := PWrite(listGet(keptBefore, i));
+    if (w^.loop = s) and (w^.part = -1) then
+      keep(w^.decl);
+  end;
+end;
+
 function convert(const term: string; const from, target: TValues;
                  loc: TLoc): string;
 begin
   convert := term;
+  if (from.sort = sortPtr) <> (target.sort = sortPtr) then
+  begin
+    unsupported('a value converted to or from a pointer', loc);
+    exit('0');
+  end;
   if target.sort = sortFP64 then
     exit(toFp(term, from));
   if (target.sort = sortInt) and
@@ -2174,6 +2617,11 @@ begin
   maybe := (v.sort = sortInt) and (v.bits = 0) and not varAt(i)^.isLength and
            (d^.owner = cur) and (not isParamDecl(d) or isSelf(d));
   written(i);
+  if varAt(i)^.isSole then
+  begin
+    setCurrent(i, 'false');
+    exit;
+  end;
   was := current(i);
   c := declare(baseName(i), varAt(i)^.values.sort);
   if v.sort = sortInt then
@@ -2443,7 +2891,7 @@ begin
   if f <> nil then { (of Self) }
   begin
     if ((e^.convOp <> nil) and not e^.convSuspended) or
-       not fieldArray(f^.fieldType, t.info) then
+       not selfArray(f^.fieldType, t.info) then
     begin
       unsupported('this array: ' + exprText(e), e^.b);
       exit;
@@ -2485,9 +2933,9 @@ begin
       exit;
     end;
     t.decl := d;
-    t.isShared := t.info.isDyn;
     if boundTerm(bound, d, term) then
     begin
+      t.isShared := t.info.isDyn;
       t.term := term;
       if boundTerm(boundLength, d, term) then
         t.len := term;
@@ -2498,6 +2946,7 @@ begin
   if i < 0 then
     exit;
   t.index := i;
+  t.isShared := t.info.isDyn and not sole(i);
   t.term := current(i);
   k := varAt(i)^.lengthVar;
   if k >= 0 then
@@ -2630,6 +3079,11 @@ begin
   if t.index < 0 then
   begin
     unsupported('assigning to this: ' + exprText(x), x^.b);
+    exit;
+  end;
+  if varAt(t.index)^.info.isDyn and not sole(t.index) then
+  begin { (a call in the index) }
+    unsupported('writing an element of a dynamic array', x^.b);
     exit;
   end;
   mayModify(varAt(t.index)^.decl, varAt(t.index)^.field, x^.b);
@@ -3310,6 +3764,119 @@ begin
 end;
 
 { SetLength(s, n), Delete(s, i, n) and Insert(a, s, i) (S2, S5) }
+{ SetLength(a, n) of a dynamic array: a is a new array, with the elements that
+  it had as far as they fit, and others that are 0 (O18). }
+procedure dynLength(s: PNode);
+var
+  target_: PNode;
+  old: TArrayTerm;
+  n, zero_, new_, len, sel: string;
+  bad: boolean;
+  a: TArrayInfo;
+begin
+  target_ := PNode(listGet(s^.args, 0));
+  n := longInt_(PNode(listGet(s^.args, 1)));
+  if not failed then
+  begin
+    bad := not arrayOf(target_^.typ, a);
+    if not bad then
+      bad := a.innerCount > 0;
+    if bad then
+      unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type: ' +
+                  typeText(target_^.typ), s^.b);
+  end;
+  if failed then
+    exit;
+  emptyTerm(old);
+  if not arrayTerm(target_, old) then
+    exit;
+  if (old.index < 0) or (old.pathCount > 0) then
+  begin
+    unsupported('assigning to this: ' + exprText(target_), target_^.b);
+    exit;
+  end;
+  check(app('<=', '0', n), 'invalid length of a dynamic array', s^.b);
+  if old.info.elem.sort = sortBool then
+    zero_ := 'false'
+  else if old.info.elem.sort = sortFP64 then
+    zero_ := '(_ +zero 11 53)'
+  else
+    zero_ := '0';
+  new_ := declare('array', arraySort(old.info));
+  len := named('array.len', n);
+  sel := app('select', new_, 'pas_i');
+  assumeExact('(forall ((pas_i Int)) (! (=> (and (<= 0 pas_i) (< pas_i ' +
+              len + ')) (= ' + sel + ' (ite (< pas_i ' + old.len + ') ' +
+              app('select', old.term, 'pas_i') + ' ' + zero_ +
+              '))) :pattern (' + sel + ')))');
+  mayModify(varAt(old.index)^.decl, varAt(old.index)^.field, target_^.b);
+  assign(old.index, new_);
+  assign(varAt(old.index)^.lengthVar, len);
+  setSole(old.index, true);
+end;
+
+{ The value of e for the dynamic array dest (its term can be empty): nil, a
+  variable, or what a function gives. }
+function dynValue(e: PNode; const dest: TArrayTerm; var t: TArrayTerm): boolean;
+var
+  none: TPtrList;
+  a: TArrayInfo;
+  on_: longint;
+  f, d: PDecl;
+  with_, conv: boolean;
+  unused: string;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  conv := (e^.convOp <> nil) and not e^.convSuspended;
+  if (e^.kind = nkNil) and not conv then
+  begin
+    t := dest;
+    t.decl := nil;
+    t.index := -1;
+    t.len := '0';
+    if t.term = '' then
+      t.term := declare('nil', arraySort(t.info));
+    exit(true);
+  end;
+  emptyTerm(t);
+  if conv or not arrayOf(e^.typ, a) then
+    exit(arrayTerm(e, t));
+  if not a.isDyn then
+    exit(arrayTerm(e, t));
+  f := methodOf(e, none, on_);
+  if f <> nil then
+  begin
+    unused := invoke(f, none, e^.b, @t, on_);
+    exit(not failed);
+  end;
+  d := nil;
+  with_ := false;
+  if e^.kind = nkCall then
+  begin
+    d := e^.callDecl;
+    with_ := e^.callWith <> nil;
+  end
+  else if e^.kind = nkNameRef then
+  begin
+    d := e^.refDecl;
+    with_ := e^.refWith <> nil;
+  end;
+  if (d <> nil) and not with_ then
+    if d^.kind = dkRoutine then
+    begin
+      if e^.kind = nkCall then
+        unused := invoke(d, e^.args, e^.b, @t, onNone)
+      else
+      begin
+        listInit(none);
+        unused := invoke(d, none, e^.b, @t, onNone);
+      end;
+      exit(not failed);
+    end;
+  dynValue := arrayTerm(e, t);
+end;
+
 procedure editText(s: PNode; kind: TBuiltinKind);
 var
   target_: PNode;
@@ -3336,6 +3903,12 @@ begin
     target_ := PNode(listGet(s^.args, 1))
   else
     target_ := PNode(listGet(s^.args, 0));
+  if (kind = bkSetLength) and (s^.args.count = 2) and (target_^.typ <> nil) then
+    if target_^.typ^.kind = tyDynArray then
+    begin
+      dynLength(s);
+      exit;
+    end;
   if not isText(target_) or ((kind = bkSetLength) and (s^.args.count <> 2)) then
   begin
     unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type: ' +
@@ -3436,14 +4009,10 @@ begin
   d := base^.refDecl;
   if (d = nil) or (d^.kind <> dkVar) or (base^.refWith <> nil) then
     exit;
-  if ((base^.convOp <> nil) and not base^.convSuspended) or
-     isSelf(d) or not isObjectOf(d^.varType) then
+  if (base^.convOp <> nil) and not base^.convSuspended then
     exit;
-  if (d^.owner <> cur) or isParamDecl(d) or (d^.init <> nil) and not d^.isInitVar then
-    exit;
-  if d^.captured or (d^.absTarget <> nil) or d^.varExternal or d^.isOwned then
-    exit;
-  objectName := d;
+  if tracked(d) then
+    objectName := d;
 end;
 
 function recordName(base: PNode): PDecl;
@@ -3515,6 +4084,12 @@ var
   term: string;
 begin
   fieldValue := '0';
+  if e^.fieldDecl <> nil then
+    if (e^.fieldDecl^.kind = dkField) and e^.fieldDecl^.isOwned then
+    begin
+      unsupported('an owned field as a value', e^.b);
+      exit;
+    end;
   d := recordName(e^.base);
   if (d <> nil) and (e^.fieldDecl <> nil) then
     if boundFieldTerm(d, followed(d^.varType, e^.fieldDecl), term) then
@@ -3962,12 +4537,26 @@ procedure assignArray(s: PNode);
 var
   source, dest: TArrayTerm;
   k, mark: longint;
+  before: TArrayTerm; { (what nil has besides its length) }
+  isDyn: boolean;
 begin
+  isDyn := false;
+  if s^.target^.typ <> nil then
+    isDyn := s^.target^.typ^.kind = tyDynArray;
   if isText(s^.target) then { (a variable: nothing to evaluate) }
   begin
     if not arrayTerm(s^.target, dest) then
       exit;
     if not stringValue(s^.value, dest.info.capacity, source) then
+      exit;
+  end
+  else if isDyn then
+  begin
+    if not arrayTerm(s^.target, before) then
+      exit;
+    if not dynValue(s^.value, before, source) then
+      exit;
+    if not arrayTerm(s^.target, dest) then
       exit;
   end
   else { (the value first) }
@@ -3981,7 +4570,6 @@ begin
     releaseReads(mark);
   end;
   if (dest.index < 0) or (source.info.isDyn <> dest.info.isDyn) or
-     (dest.isShared and not dest.info.isDyn) or
      not sameInner(source.info, dest.info) or
      (source.info.isString <> dest.info.isString) or
      (source.info.isStatic <> dest.info.isStatic) or
@@ -3999,6 +4587,11 @@ begin
   k := varAt(dest.index)^.lengthVar;
   if k >= 0 then
     assign(k, source.len);
+  if dest.info.isDyn then { (both are the same array now) }
+  begin
+    share(source);
+    setSole(dest.index, (source.index < 0) and (source.len = '0'));
+  end; { (nil is no array) }
 end;
 
 function unary(e: PNode): string;
@@ -4130,6 +4723,7 @@ var
   other: PNode;
   info: TArrayInfo;
   whole: TArrayTerm;
+  had: longint;
   count: int64;
   wrong: PType;
 begin
@@ -4181,6 +4775,12 @@ begin
                 e^.opLoc);
     exit;
   end;
+  if (lv.sort = sortPtr) or (rv.sort = sortPtr) then
+    if (lv.sort <> rv.sort) or not (op in [boEq, boNe]) then
+    begin
+      unsupported('''' + opSpelling(op) + ''' of a pointer', e^.opLoc);
+      exit;
+    end;
   l := expr(e^.lhs);
   if (op in [boAnd, boOr]) and (lv.sort = sortBool) then
   begin
@@ -4190,8 +4790,14 @@ begin
       path := both(path, l)
     else
       path := both(path, app1('not', l));
+    had := raises;
     right_ := expr(e^.rhs);
-    path := saved;
+    if raises = had then
+      path := saved
+    else if op = boAnd then { (an exception may have left it: see mayRaise) }
+      path := namedPath(app('or', both(saved, app1('not', l)), path))
+    else
+      path := namedPath(app('or', both(saved, l), path));
     if op = boAnd then
       exit(app('and', l, right_));
     exit(app('or', l, right_));
@@ -4349,14 +4955,22 @@ type
   end;
 
 { A const argument is not copied: what the routine f changes under another
-  name must not be it. }
-function byReference(f, d: PDecl; const name: string; at: TLoc): boolean;
+  name must not be it. (field: of Self, which is what a modifies clause names)
+  looks: f changes nothing if it can be looked into; else late is what is wrong. }
+function byReference(f, d, field: PDecl; const name: string; at: TLoc;
+                     looks: boolean; var late: string;
+                     var lateAt: TLoc): boolean;
 var
+  named: PDecl;
   n: longint;
   c: PContract;
   outside, lists, listed: boolean;
+  what: string;
 begin
   byReference := true;
+  named := d;
+  if isSelf(d) then
+    named := field;
   outside := (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) or
              isSelf(d);
   lists := false;
@@ -4367,16 +4981,26 @@ begin
     if c^.isModifies then
     begin
       lists := true;
-      if c^.cond^.refDecl = d then
+      if c^.cond^.refDecl = named then
         listed := true;
     end;
   end;
   if (outside and (listed or not lists)) or
      ((d^.owner = cur) and d^.captured and (f^.parent <> nil)) then
   begin
-    unsupported('passing ''' + nameStr(d^.ident.spelling) +
-                ''' by reference to ''' + name +
-                ''', which may also change it', at);
+    what := 'passing ''' + nameStr(d^.ident.spelling) +
+            ''' by reference to ''' + name +
+            ''', which may also change it';
+    if looks then
+    begin
+      if late = '' then
+      begin
+        late := what;
+        lateAt := at;
+      end;
+      exit;
+    end;
+    unsupported(what, at);
     byReference := false;
   end;
 end;
@@ -4426,7 +5050,7 @@ begin
 end;
 
 { What the var arguments hold now, for the callee's contract to speak of. }
-procedure pass(const byVar: TPtrList; var values, lengths,
+procedure pass(const byVar, byDyn: TPtrList; var values, lengths,
                fieldTerms: TPtrList);
 var
   n, k: longint;
@@ -4445,11 +5069,17 @@ begin
     if k >= 0 then
       bind(lengths, a^.param, current(k));
   end;
+  for n := 0 to byDyn.count - 1 do { (the elements that the call left there) }
+  begin
+    a := PVarArg(listGet(byDyn, n));
+    bind(values, a^.param, current(a^.index));
+  end;
 end;
 
 { Can the array arg be given to parameter p (of type pa)? An open array takes
   another array as 0..length-1; a static one the same type; a var string one of
-  its capacity. (A dynamic array can only be read through an open one.) }
+  its capacity. (A dynamic array that another variable may be can only be
+  read through an open one.) }
 function fits(const pa: TArrayInfo; const arg: TArrayTerm; p: PDecl): boolean;
 begin
   fits := false;
@@ -4460,12 +5090,158 @@ begin
     exit;
   if pa.isString then
     fits := (p^.varKind <> vkVarParam) or (pa.capacity = arg.info.capacity)
+  else if pa.isDyn then
+    fits := arg.info.isDyn and ((arg.index >= 0) or (p^.varKind <> vkVarParam))
   else if pa.isStatic then
     fits := arg.info.isStatic and (arg.info.lo = pa.lo) and
             (arg.info.hi = pa.hi)
   else
     fits := (not arg.info.isStatic or (arg.info.lo = 0)) and
-            (not arg.info.isDyn or (p^.varKind = vkConstParam));
+            (not arg.info.isDyn or (p^.varKind = vkConstParam) or
+             ((p^.varKind = vkVarParam) and not arg.isShared));
+end;
+
+{ The expression that f is: its body is one assignment to the result, with no
+  locals, and f changes nothing. Nil if it is not such a function. }
+function expressionOf(f: PDecl): PNode;
+var
+  value, st: PNode;
+  i: longint;
+begin
+  expressionOf := nil;
+  if not f^.isFunction or (f^.asyncType <> nil) or (f^.iterType <> nil) or
+     f^.isVarArgs or f^.isExternal or (f^.body = nil) then
+    exit;
+  if f^.body^.decls.count > 0 then
+    exit;
+  value := nil;
+  for i := 0 to f^.body^.body^.stmts.count - 1 do
+  begin
+    st := PNode(listGet(f^.body^.body^.stmts, i));
+    if st^.kind = nkEmpty then
+      continue;
+    if (value <> nil) or (st^.kind <> nkAssign) then
+      exit;
+    if (st^.target^.kind <> nkNameRef) or
+       (st^.target^.refDecl <> f^.resultVar) then
+      exit;
+    value := st^.value;
+  end;
+  expressionOf := value;
+end;
+
+{ Is a call of f in a statement encoded as the expression that f is? Only of a
+  routine that is encoded here too (another unit can change without this one),
+  and that has no contract: that says what a caller may know. }
+function looksInto(f: PDecl): boolean;
+var
+  i: longint;
+  p: PDecl;
+  a: TArrayInfo;
+begin
+  looksInto := false;
+  if (f = cur) or (hereAs(f) = nil) or (f^.contracts.count > 0) or
+     (countIn(notInto, f) > 0) or (expressionOf(f) = nil) then
+    exit;
+  for i := 0 to f^.params.count - 1 do
+  begin
+    p := PDecl(listGet(f^.params, i));
+    if (p^.varKind = vkVarParam) or p^.isConstRef or p^.isOwned then
+      exit;
+  end;
+  if valuesOf(f^.resultType).sort <> 0 then
+    looksInto := true
+  else if arrayOf(f^.resultType, a) then
+    looksInto := a.isString;
+end;
+
+{ The result of f, which looksInto, with the parameters bound: a constant that
+  is the expression where that is of the result's type (else f does not
+  return), or in text a string. False if it is not encoded: then the call is
+  one of a routine of which nothing is known. }
+function lookInto(f: PDecl; const name: string; loc: TLoc; text: PArrayTerm;
+                  var result_name: string): boolean;
+var
+  wasReading, wasNames, wasQuantified, made: TPtrList;
+  value: PNode;
+  target_: TValues;
+  whole: TArrayInfo;
+  str: TArrayTerm;
+  v, is_, trust: string;
+  start: int64;
+  i: longint;
+  known: boolean;
+begin
+  lookInto := false;
+  copyState(reading, wasReading);
+  copyState(names, wasNames);
+  copyState(quantified, wasQuantified);
+  value := expressionOf(f);
+  target_ := valuesOf(f^.resultType);
+  emptyTerm(str);
+  v := '';
+  quiet := true;
+  inClause := true;
+  into := true;
+  listAdd(expanding, f);
+  if target_.sort <> 0 then
+  begin
+    v := expr(value);
+    if not failed then
+      v := convert(v, valuesOf(value^.typ), target_, value^.b);
+  end
+  else if arrayOf(f^.resultType, whole) then
+    if stringValue(value, whole.capacity, str) then
+      v := '';
+  listInit(expanding);
+  quiet := false;
+  inClause := false;
+  into := false;
+  listInit(bound);
+  listInit(boundLength);
+  listInit(boundField);
+  reading := wasReading;
+  names := wasNames;
+  quantified := wasQuantified;
+  if failed then
+  begin
+    unknownWhy := '';
+    listAdd(notInto, f);
+    exit;
+  end;
+  lookInto := true;
+  trust := name + ' returns (looked into)';
+  known := false;
+  for i := 0 to trusted.count - 1 do
+    if PStr(listGet(trusted, i))^.text = trust then
+      known := true;
+  if not known then
+    listAdd(trusted, newStr(trust));
+  if target_.sort = 0 then
+  begin
+    result_name := '0';
+    if text <> nil then
+    begin
+      text^ := str;
+      text^.decl := nil; { (a value, also when it is that of a variable) }
+      text^.index := -1;
+    end;
+    exit;
+  end;
+  result_name := declare(nameStr(f^.ident.name), target_.sort);
+  if target_.sort = sortInt then
+    assume(within(result_name, target_));
+  start := script.len;
+  is_ := app('=', result_name, v);
+  if target_.sort = sortInt then
+    is_ := app('=>', within(v, target_), is_);
+  assume(is_);
+  { (':': exact, so not what is to be said more of) }
+  listInit(made);
+  listAdd(made, newStr(name));
+  listAdd(made, newStr(':'));
+  listAdd(made, newStr(result_name));
+  chosen('call ' + name, loc, state, made, start, -1);
 end;
 
 { A call in a contract: of a function whose body is one expression, which
@@ -4473,7 +5249,7 @@ end;
 function expand(f: PDecl; const name: string; const args: TPtrList;
                 loc: TLoc; text: PArrayTerm; on_: longint): string;
 var
-  value, st, a: PNode;
+  value, a: PNode;
   target_, pv: TValues;
   i, j, n: longint;
   p, d, fd: PDecl;
@@ -4501,36 +5277,16 @@ var
 
 begin
   expand := '0';
-  ok := f^.isFunction and
+  value := expressionOf(f);
+  ok := (value <> nil) and
         ((on_ <> onNone) or
          ((f^.ownerClass = nil) and not identValid(f^.methodClassName))) and
-        (f^.asyncType = nil) and
-        (f^.iterType = nil) and not f^.isVarArgs and not f^.isExternal and
-        (f^.body <> nil) and (args.count = f^.params.count) and
-        (countIn(expanding, f) = 0);
-  if ok then
-    ok := f^.body^.decls.count = 0;
+        (not into or ((f^.contracts.count = 0) and (hereAs(f) <> nil))) and
+        (args.count = f^.params.count) and (countIn(expanding, f) = 0);
   for i := 0 to f^.contracts.count - 1 do { (a requires: it could fail) }
     if not PContract(listGet(f^.contracts, i))^.isEnsures and
        not PContract(listGet(f^.contracts, i))^.isModifies then
       ok := false;
-  value := nil;
-  if ok then
-    for i := 0 to f^.body^.body^.stmts.count - 1 do
-    begin
-      st := PNode(listGet(f^.body^.body^.stmts, i));
-      if st^.kind = nkEmpty then
-        continue;
-      if (value <> nil) or (st^.kind <> nkAssign) then
-        ok := false
-      else if (st^.target^.kind <> nkNameRef) or
-              (st^.target^.refDecl <> f^.resultVar) then
-        ok := false
-      else
-        value := st^.value;
-    end;
-  if ok then
-    ok := value <> nil;
   target_ := valuesOf(f^.resultType);
   isWhole := false;
   if (target_.sort = 0) and (text <> nil) then
@@ -4620,9 +5376,12 @@ begin
           bind(lengths, p, arg.len);
       continue;
     end;
-    if pv.sort = 0 then
+    if (pv.sort = 0) or p^.isOwned then
     begin
-      unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
+      v := 'an argument of this type: ' + typeText(p^.varType);
+      if p^.isOwned then
+        v := v + ' (owned)';
+      unsupported(v, a^.b);
       exit;
     end;
     v := expr(a);
@@ -4652,6 +5411,148 @@ end;
 { A call, replaced by the callee's contract: its requires must hold, what it
   may change gets some value, and its ensures hold. Its result, if it is a
   function. }
+{ The variable i is one that a call of name may change. }
+procedure changeBy(i: longint; const name: string; loc: TLoc);
+var
+  j: longint;
+begin
+  for j := 0 to reading.count - 1 do
+    if PStr(listGet(reading, j))^.text = intToStr(i) then
+    begin
+      unsupported('a call of ''' + name + ''', which may change ''' +
+                  nameStr(varAt(i)^.decl^.ident.spelling) +
+                  ''' while the expression uses it', loc);
+      exit;
+    end;
+  forget(i);
+end;
+
+{ Forgets what f may change by name; false if that is not understood. isNew: f
+  makes an object, and the fields it names are that one's. }
+function mayChange(f: PDecl; const name: string; on_: longint; isNew: boolean;
+                   loc: TLoc): boolean;
+var
+  i, k, n: longint;
+  c: PContract;
+  d: PDecl;
+  indices: TPtrList;
+  rec: PRecordVars;
+  lists, hasModifies: boolean;
+begin
+  mayChange := false;
+  lists := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies then
+      continue;
+    lists := true;
+    d := c^.cond^.refDecl;
+    if d = nil then { modifies nothing }
+      continue;
+    if d^.kind = dkField then
+    begin
+      if isNew then
+        continue;
+      if on_ = onNone then
+        unsupported('a call of ''' + name + ''', which changes a field', loc)
+      else
+        k := selfField(d, loc);
+      if failed then
+        exit;
+      mayModify(varAt(k)^.decl, d, loc);
+      changeBy(k, name, loc);
+      if varAt(k)^.lengthVar >= 0 then
+        changeBy(varAt(k)^.lengthVar, name, loc);
+      continue;
+    end;
+    listInit(indices);
+    if isRecordOf(d^.varType) then
+    begin
+      rec := fields(d, loc);
+      copyState(rec^.indices, indices);
+    end
+    else
+      listAdd(indices, newStr(intToStr(variable(d, loc))));
+    if failed then
+      exit;
+    mayModify(d, nil, loc);
+    for n := 0 to indices.count - 1 do
+    begin
+      k := toIndex(PStr(listGet(indices, n))^.text);
+      if k < 0 then
+        continue;
+      changeBy(k, name, loc);
+      if varAt(k)^.lengthVar >= 0 then
+        changeBy(varAt(k)^.lengthVar, name, loc);
+    end;
+  end;
+  if not lists then { anything outside it }
+  begin
+    changesAll := true;
+    for k := 0 to vars.count - 1 do
+    begin
+      d := varAt(k)^.decl;
+      if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
+         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) or
+         (countIn(kept, d) > 0) then
+        changeBy(k, name, loc);
+    end;
+    hasModifies := false;
+    for i := 0 to cur^.contracts.count - 1 do
+      if PContract(listGet(cur^.contracts, i))^.isModifies then
+        hasModifies := true;
+    if hasModifies then
+      checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
+                loc, false);
+  end;
+  { A dynamic array may be shared: what was called may have written one, unless
+    it is only that of a variable that nothing else can reach. (A routine with
+    a modifies clause writes none that is shared, but may share one.) }
+  for k := 0 to vars.count - 1 do
+  begin
+    if not varAt(k)^.isArray or not varAt(k)^.info.isDyn then
+      continue;
+    d := varAt(k)^.decl;
+    if sole(k) and (d^.owner = cur) and not d^.captured and
+       (d^.varKind <> vkVarParam) and
+       ((d^.init = nil) or d^.isInitVar) and not isSelf(d) then
+      continue;
+    if not lists then
+      changeBy(k, name, loc);
+    setSole(k, false);
+  end;
+  mayChange := not failed;
+end;
+
+{ An exception leaves the try part here, if there is one around. }
+procedure leavesTry(f: PFlow);
+begin
+  if tries.count > 0 then
+    listAdd(PPtrList(listGet(tries, tries.count - 1))^, f);
+end;
+
+{ An exception may leave a call of name, which has done anything it may do and
+  nothing that it ensures. (Outside a try the routine then ends: nothing more is
+  asked of it. Another run-time error ends the program, or is a check.) }
+procedure mayRaise(const name: string; loc: TLoc);
+var
+  raised, before: string;
+  fid, line, col: longint;
+begin
+  if (tries.count = 0) or (path = 'false') then
+    exit;
+  raises := raises + 1;
+  raised := declare('raised', sortBool);
+  before := path;
+  path := both(path, raised);
+  leavesTry(flow);
+  smPresumed(loc, fid, line, col);
+  bufAdd(script, '; chosen ' + intToStr(line) + ' raise ' + name + ': raised=' +
+                 raised + '; free:; when: ' + path + #10);
+  path := namedPath(both(before, app1('not', raised)));
+end;
+
 function invoke(written: PDecl; const args: TPtrList; loc: TLoc;
                 text: PArrayTerm; on_: longint): string;
 var
@@ -4661,32 +5562,27 @@ var
   pv: TValues;
   a: PNode;
   values, passed, before, lengths, passedLengths, fieldTerms, passedFields,
-    byConst, byVar, indices: TPtrList;
+    byConst, byVar, byDyn, indices: TPtrList;
   pa: TArrayInfo;
-  arg: TArrayTerm;
-  isArray, ok, isWhole: boolean;
+  arg, like: TArrayTerm;
+  isArray, ok, isWhole, looks: boolean;
+  late: string;
+  lateAt: TLoc;
+  sharedArgs: TPtrList; { of PStr: the indices of the dynamic arrays given }
   rec: PRecordVars;
   va: PVarArg;
   c: PContract;
-  changes, promises, hasModifies, known: boolean;
+  changes, promises, hasModifies, known, given: boolean;
   made: TPtrList;
   madeInto: PPtrList;
   fv: TValues;
   mark: longint;
+  chosenHere: TPtrList; { what the call makes, for a report }
+  start: int64;
 
   procedure change(i: longint);
-  var
-    j: longint;
   begin
-    for j := 0 to reading.count - 1 do
-      if PStr(listGet(reading, j))^.text = intToStr(i) then
-      begin
-        unsupported('a call of ''' + name + ''', which may change ''' +
-                    nameStr(varAt(i)^.decl^.ident.spelling) +
-                    ''' while the expression uses it', loc);
-        exit;
-      end;
-    forget(i);
+    changeBy(i, name, loc);
   end;
 
 begin
@@ -4716,6 +5612,12 @@ begin
   listInit(fieldTerms);
   listInit(byConst);
   listInit(byVar);
+  listInit(byDyn);
+  listInit(sharedArgs);
+  { (one that changes nothing: what is wrong only if it cannot be looked into) }
+  looks := looksInto(f);
+  late := '';
+  lateAt := loc;
   for k := 0 to args.count - 1 do
   begin
     p := PDecl(listGet(f^.params, k));
@@ -4724,6 +5626,12 @@ begin
     if p^.isConstRef then { (another name for a variable) }
     begin
       unsupported('a constref parameter', a^.b);
+      exit;
+    end;
+    if p^.isOwned then { (the callee frees it) }
+    begin
+      unsupported('an argument of this type: ' + typeText(p^.varType) +
+                  ' (owned)', a^.b);
       exit;
     end;
     ok := false;
@@ -4754,7 +5662,7 @@ begin
       if failed then
         exit;
       if p^.varKind = vkConstParam then
-        if not byReference(f, d, name, a^.b) then
+        if not byReference(f, d, nil, name, a^.b, looks, late, lateAt) then
           exit;
       for n := 0 to rec^.indices.count - 1 do
       begin
@@ -4777,12 +5685,10 @@ begin
     isArray := false;
     if pv.sort = 0 then
       isArray := arrayOf(p^.varType, pa);
-    if ((pv.sort = 0) and not isArray) or (isArray and pa.isDyn) then
+    if ((pv.sort = 0) and not isArray) or
+       (isArray and pa.isDyn and p^.isOut) then
     begin
-      if isArray then
-        unsupported('a dynamic array argument', a^.b)
-      else
-        unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
+      unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
       exit;
     end;
     if isArray then
@@ -4790,6 +5696,13 @@ begin
       if pa.isString and (p^.varKind <> vkVarParam) then
       begin
         if not stringValue(a, pa.capacity, arg) then
+          exit;
+      end
+      else if pa.isDyn and (p^.varKind <> vkVarParam) then
+      begin
+        emptyTerm(like);
+        like.info := pa;
+        if not dynValue(a, like, arg) then
           exit;
       end
       else if not arrayTerm(a, arg) then
@@ -4805,10 +5718,26 @@ begin
           bind(lengths, p, num(arg.info.hi + 1))
         else
           bind(lengths, p, arg.len);
+      if pa.isDyn then { (the parameter is the same array) }
+      begin
+        if not looks then
+          share(arg)
+        else if arg.index >= 0 then
+          listAdd(sharedArgs, newStr(intToStr(arg.index)));
+        if (p^.varKind <> vkVarParam) and (arg.index >= 0) then
+        begin
+          new(va);
+          va^.param := p;
+          va^.field := nil;
+          va^.index := arg.index;
+          listAdd(byDyn, va);
+        end;
+      end;
     end;
     if isArray and (p^.varKind = vkConstParam) and (arg.index >= 0) then
     begin
-      if not byReference(f, arg.decl, name, a^.b) then
+      if not byReference(f, arg.decl, varAt(arg.index)^.field, name, a^.b,
+                         looks, late, lateAt) then
         exit;
       listAdd(byConst, newStr(intToStr(arg.index)));
     end;
@@ -4843,7 +5772,7 @@ begin
     end;
   end;
   releaseReads(mark);
-  pass(byVar, values, lengths, fieldTerms);
+  pass(byVar, byDyn, values, lengths, fieldTerms);
   for n := 0 to byVar.count - 1 do
   begin
     va := PVarArg(listGet(byVar, n));
@@ -4856,6 +5785,24 @@ begin
   end;
 
   calls(f);
+  if looks then
+  begin
+    copyState(values, bound);
+    copyState(lengths, boundLength);
+    copyState(fieldTerms, boundField);
+    if lookInto(f, name, loc, text, result_name) then
+    begin
+      mayRaise(name, loc);
+      exit(result_name);
+    end;
+    if late <> '' then
+    begin
+      unsupported(late, lateAt);
+      exit;
+    end;
+    for n := 0 to sharedArgs.count - 1 do
+      setSole(toIndex(PStr(listGet(sharedArgs, n))^.text), false);
+  end;
   changes := false;
   promises := false;
   for i := 0 to f^.contracts.count - 1 do
@@ -4877,83 +5824,36 @@ begin
   end;
 
   { what the routine changes }
+  listInit(chosenHere);
   copyState(state, before);
   copyState(values, passed);
   copyState(lengths, passedLengths);
   copyState(fieldTerms, passedFields);
-  for i := 0 to f^.contracts.count - 1 do
+  if not mayChange(f, name, on_, false, loc) then
+    exit;
+  if mayKeep(f) then
   begin
-    c := PContract(listGet(f^.contracts, i));
-    if not c^.isModifies then
-      continue;
-    d := c^.cond^.refDecl;
-    if d = nil then { modifies nothing }
-      continue;
-    if d^.kind = dkField then
+    for k := 0 to byVar.count - 1 do
+      keep(varAt(PVarArg(listGet(byVar, k))^.index)^.decl);
+    { (a const record or array too is the variable itself; a string is not) }
+    for k := 0 to byConst.count - 1 do
     begin
-      if on_ = onNone then
-        unsupported('a call of ''' + name + ''', which changes a field', loc)
-      else
-        k := selfField(d, loc);
-      if failed then
-        exit;
-      mayModify(varAt(k)^.decl, d, loc);
-      change(k);
-      continue;
-    end;
-    listInit(indices);
-    if isRecordOf(d^.varType) then
-    begin
-      rec := fields(d, loc);
-      copyState(rec^.indices, indices);
-    end
-    else
-      listAdd(indices, newStr(intToStr(variable(d, loc))));
-    if failed then
-      exit;
-    mayModify(d, nil, loc);
-    for n := 0 to indices.count - 1 do
-    begin
-      k := toIndex(PStr(listGet(indices, n))^.text);
-      if k < 0 then
-        continue;
-      change(k);
-      if varAt(k)^.lengthVar >= 0 then
-        change(varAt(k)^.lengthVar);
+      i := toIndex(PStr(listGet(byConst, k))^.text);
+      if not (varAt(i)^.isArray and varAt(i)^.info.isString) then
+        keep(varAt(i)^.decl);
     end;
   end;
-  if not changes then { anything outside it }
-  begin
-    changesAll := true;
-    for k := 0 to vars.count - 1 do
-    begin
-      d := varAt(k)^.decl;
-      if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
-         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) then
-        change(k);
-    end;
-    hasModifies := false;
-    for i := 0 to cur^.contracts.count - 1 do
-      if PContract(listGet(cur^.contracts, i))^.isModifies then
-        hasModifies := true;
-    if hasModifies then
-      checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
-                loc, false);
-  end;
-  { a dynamic array is shared: what was called may have written one }
-  for k := 0 to vars.count - 1 do
-    if varAt(k)^.isArray and varAt(k)^.info.isDyn then
-      change(k);
   for n := 0 to byVar.count - 1 do
   begin
     va := PVarArg(listGet(byVar, n));
     change(va^.index);
     k := varAt(va^.index)^.lengthVar;
     if (k >= 0) and not varAt(va^.index)^.info.isStatic then
-      if varAt(va^.index)^.info.isString then { (an open array keeps its length) }
-        forget(k);
+      if va^.param^.varType^.kind <> tyOpenArray then
+        forget(k); { (an open one keeps it) }
   end;
-  pass(byVar, values, lengths, fieldTerms);
+  pass(byVar, byDyn, values, lengths, fieldTerms);
+  mayRaise(name, loc);
 
   result_name := '0';
   if f^.isFunction then
@@ -4962,7 +5862,7 @@ begin
     isWhole := false;
     if pv.sort = 0 then
       if arrayOf(f^.resultType, pa) then
-        isWhole := pa.isString;
+        isWhole := pa.isString or (pa.isDyn and (text <> nil));
     ok := false;
     if (pv.sort = 0) and not isWhole and isRecordOf(f^.resultType) then
       ok := plain(f^.resultType);
@@ -4977,6 +5877,12 @@ begin
                      fv.sort);
         if fv.sort = sortInt then
           assume(within(v, fv));
+        listAdd(chosenHere, newStr(name + '.' + nameStr(fd^.ident.spelling)));
+        if fieldArray(fd^.fieldType, pa) then
+          listAdd(chosenHere, newStr('[]'))
+        else
+          listAdd(chosenHere, newStr(''));
+        listAdd(chosenHere, newStr(v));
         if f^.resultVar <> nil then
           bindField(fieldTerms, f^.resultVar, fd, v);
         if madeInto <> nil then
@@ -4992,11 +5898,23 @@ begin
       result_name := declare(nameStr(f^.ident.name), arraySort(pa))
     else
       result_name := declare(nameStr(f^.ident.name), pv.sort);
+    if not ok then
+    begin
+      listAdd(chosenHere, newStr(name));
+      if isWhole then
+        listAdd(chosenHere, newStr('[]'))
+      else
+        listAdd(chosenHere, newStr(''));
+      listAdd(chosenHere, newStr(result_name));
+    end;
     if pv.sort = sortInt then
       assume(within(result_name, pv));
     if isWhole then
     begin
       v := declare(nameStr(f^.ident.name) + '.len', sortInt);
+      listAdd(chosenHere, newStr('Length(' + name + ')'));
+      listAdd(chosenHere, newStr(''));
+      listAdd(chosenHere, newStr(v));
       assume(app('and', app('<=', '0', v), app('<=', v, num(pa.capacity))));
       if f^.resultVar <> nil then
         bind(lengths, f^.resultVar, v);
@@ -5011,6 +5929,11 @@ begin
     if (f^.resultVar <> nil) and not ok then
       bind(values, f^.resultVar, result_name);
   end;
+  { (what is verified here is not proved if nothing can satisfy it) }
+  given := promises and (hereAs(f) = nil);
+  if given then
+    reach('before ' + name, loc);
+  start := script.len;
   for i := 0 to f^.contracts.count - 1 do
   begin
     c := PContract(listGet(f^.contracts, i));
@@ -5029,8 +5952,13 @@ begin
       exit;
     assume(implies(path, goal));
   end;
+  if given then
+    reach('after ' + name, loc);
+  chosen('call ' + name, loc, before, chosenHere, start, -1);
   if f = cur then
-    mayNotEnd('a recursive call');
+    mayNotEnd('a recursive call')
+  else if (promises or changes) and (countIn(relied, f) = 0) then
+    listAdd(relied, f);
   if promises or changes then
     v := 'the contract of ' + name + ' holds, and it returns'
   else
@@ -5140,6 +6068,9 @@ begin
         exit(wrap(v, t));
       exit(v);
     end;
+    { (a pointer as another: the same address, not checked) }
+    if (a.sort = sortPtr) and (e^.typ^.kind = tyPointer) then
+      exit(expr(arg));
     { an integer as a subrange or an enumeration: not checked, and cut to the
       host type (T7): a LongInt or an Int64, a LongInt for an enumeration }
     host := noValues;
@@ -5177,6 +6108,9 @@ begin
   t := valuesOf(e^.typ);
   at := e^.b;
   case d^.builtin of
+    bkAssigned:
+      if a.sort = sortPtr then
+        exit(app1('not', app('=', v, '0')));
     bkOrd:
       if a.sort = sortBool then
         exit('(ite ' + v + ' 1 0)')
@@ -5279,6 +6213,7 @@ begin
   case e^.kind of
     nkParen: expr := expr(e^.inner);
     nkIntegerLit: expr := uintToStr(e^.intValue);
+    nkNil: expr := '0';
     nkRealLit:
       if valuesOf(e^.typ).sort = sortFP64 then
         expr := fpLiteral(e^.realValue)
@@ -5319,6 +6254,8 @@ begin
             exit(term);
           if boundTerm(bound, d, term) then
             exit(term);
+          if selfOfVar(d) <> nil then
+            exit(selfValue);
           i := variable(d, e^.b);
           if i < 0 then
             exit;
@@ -5348,7 +6285,7 @@ var
 begin
   f := namedField(e, true);
   if f <> nil then
-    if not fieldArray(f^.fieldType, info) then
+    if not selfArray(f^.fieldType, info) then
       exit(selfField(f, e^.b));
   if e^.kind = nkField then
     exit(field(e));
@@ -5434,6 +6371,11 @@ begin
   array_ := e^.typ;
   if arrayOf(e^.typ, info) then
   begin
+    if info.isDyn then { (its bytes are the pointer to the elements) }
+    begin
+      unsupported('the bytes of a dynamic array variable', e^.b);
+      exit;
+    end;
     if not arrayTerm(e, t) then
       exit;
     if t.info.isStatic then
@@ -5840,8 +6782,7 @@ begin
               setRecord(cur^.resultVar, at, arg);
               if failed then
                 exit;
-              ensures(at);
-              path := 'false';
+              leave(at);
               exit;
             end;
           if cur^.resultVar <> nil then
@@ -5854,8 +6795,30 @@ begin
               emptyTerm(whole);
               whole.index := i;
               setText(whole, source, at);
-              ensures(at);
-              path := 'false';
+              leave(at);
+              exit;
+            end;
+          if i >= 0 then
+            if varAt(i)^.isArray and varAt(i)^.info.isDyn then
+            begin
+              emptyTerm(whole);
+              whole.info := varAt(i)^.info;
+              whole.term := current(i);
+              if not dynValue(arg, whole, source) then
+                exit;
+              if (arraySort(source.info) <> arraySort(whole.info)) or
+                 not sameInner(source.info, whole.info) or
+                 not source.info.isDyn then
+              begin
+                unsupported('this Exit', at);
+                exit;
+              end;
+              handOverArray(source, arg^.b);
+              assign(i, source.term);
+              assign(varAt(i)^.lengthVar, source.len);
+              share(source);
+              setSole(i, false);
+              leave(at);
               exit;
             end;
           bad := i < 0;
@@ -5871,10 +6834,10 @@ begin
             exit;
           store(i, v, valuesOf(arg^.typ), arg^.b);
         end;
-        ensures(at);
-        path := 'false';
+        leave(at);
       end;
     bkSetLength, bkDelete, bkInsert: editText(s, d^.builtin);
+    bkWrite, bkWriteln: writeStatement(s);
     bkHalt: { (the program ends: nothing to ensure) }
       begin
         for k := 0 to s^.args.count - 1 do
@@ -6098,6 +7061,15 @@ begin
   flow := f;
 end;
 
+function namedPath(const term: string): string;
+var
+  p: string;
+begin
+  p := declare('path', sortBool);
+  assume(app('=', p, term));
+  namedPath := p;
+end;
+
 { Control is where it came from any of flows (no two at once). }
 procedure join(const flows: TPtrList);
 var
@@ -6134,6 +7106,11 @@ begin
     if same then
     begin
       setCurrent(i, term);
+      continue;
+    end;
+    if varAt(i)^.isSole then
+    begin
+      setCurrent(i, 'false');
       continue;
     end;
     for k := live.count - 2 downto 0 do
@@ -6233,6 +7210,8 @@ begin
   new(l);
   listInit(l^.breaks);
   listInit(l^.continues);
+  l^.isFinally := false;
+  listInit(l^.exits);
   listAdd(loops, l);
 end;
 
@@ -6249,6 +7228,494 @@ begin
       forget(i);
 end;
 
+{ e as it could be written, where it is made only of numbers, variables, fields
+  of Self and of records, Length, High, + and -; else empty. }
+function plainText(e: PNode): string;
+var
+  d: PDecl;
+  l, r: string;
+begin
+  plainText := '';
+  if ((e^.convOp <> nil) and not e^.convSuspended) or (e^.lowCode <> nil) then
+    exit;
+  case e^.kind of
+    nkParen: plainText := plainText(e^.inner);
+    nkIntegerLit: plainText := uintToStr(e^.intValue);
+    nkNameRef:
+      begin
+        d := e^.refDecl;
+        if d <> nil then
+          if ((d^.kind in [dkVar, dkConst]) and (e^.refWith = nil)) or
+             (namedField(e, false) <> nil) then
+            plainText := nameStr(e^.ref.spelling);
+      end;
+    nkField:
+      if (e^.base^.kind = nkNameRef) and (e^.fieldDecl <> nil) then
+        if (e^.base^.refDecl <> nil) and (e^.base^.refWith = nil) and
+           (e^.fieldDecl^.kind = dkField) then
+          if e^.base^.refDecl^.kind = dkVar then
+            plainText := nameStr(e^.base^.ref.spelling) + '.' +
+                         nameStr(e^.fieldName.spelling);
+    nkCall:
+      begin
+        d := e^.callDecl;
+        if (d = nil) or (e^.args.count <> 1) then
+          exit;
+        if d^.kind <> dkBuiltin then
+          exit;
+        if not (d^.builtin in [bkLength, bkHigh]) or
+           (PNode(listGet(e^.args, 0))^.kind = nkIntegerLit) then
+          exit;
+        l := plainText(PNode(listGet(e^.args, 0)));
+        if l = '' then
+          exit;
+        if d^.builtin = bkLength then
+          plainText := 'Length(' + l + ')'
+        else
+          plainText := 'High(' + l + ')';
+      end;
+    nkBinary:
+      begin
+        if (e^.opDecl <> nil) or not (e^.bop in [boAdd, boSub]) then
+          exit;
+        if valuesOf(e^.typ).sort <> sortInt then
+          exit;
+        l := plainText(e^.lhs);
+        r := plainText(e^.rhs);
+        if (l = '') or (r = '') then
+          exit;
+        if pos(' ', r) > 0 then
+          r := '(' + r + ')';
+        if e^.bop = boAdd then
+          plainText := l + ' + ' + r
+        else
+          plainText := l + ' - ' + r;
+      end;
+  end;
+end;
+
+function isIntegerType(t: PType): boolean;
+begin
+  isIntegerType := false;
+  if t <> nil then
+    isIntegerType := getBase(t)^.kind = tyInteger;
+end;
+
+{ Is variable i a number that the search looks at? }
+function counts(i: longint): boolean;
+var
+  v: PVerVar;
+begin
+  counts := false;
+  v := varAt(i);
+  if v^.isArray or v^.isLive or v^.isFreed or v^.isOwner or v^.isSole or
+     (v^.values.sort <> sortInt) or v^.values.isCharacter then
+    exit;
+  if v^.isLength then
+    counts := true
+  else if v^.field <> nil then
+    counts := isIntegerType(v^.field^.fieldType)
+  else
+    counts := isIntegerType(v^.decl^.varType);
+end;
+
+{ Does loop write variable i? }
+function changes(loop: PNode; i: longint): boolean;
+begin
+  changes := writes_(known_, loop, varAt(i)^.decl, varAt(i)^.part);
+end;
+
+{ What is written after a term to add offset. }
+function offsetText(offset: int64): string;
+begin
+  if offset = 0 then
+    offsetText := ''
+  else if offset < 0 then
+    offsetText := ' - ' + intToStr(-offset)
+  else
+    offsetText := ' + ' + intToStr(offset);
+end;
+
+{ The Pascal that has the value of term all through loop, or empty. }
+function termText(const term: string; loop: PNode): string;
+var
+  n: int64;
+  i: longint;
+  op: char;
+  a, b, text: string;
+begin
+  termText := '';
+  if constantTerm(term, n) then
+    exit(intToStr(n));
+  for i := 0 to vars.count - 1 do
+    if counts(i) then
+      if (current(i) = term) and not changes(loop, i) then
+        exit(shown(varAt(i)));
+  if not operands(term, op, a, b) then
+    exit;
+  if ((op <> '+') and (op <> '-')) or (b = '') then
+    exit;
+  if not constantTerm(b, n) then
+    exit;
+  if n < 0 then
+    exit;
+  text := termText(a, loop);
+  if text <> '' then
+    termText := text + ' ' + op + ' ' + intToStr(n);
+end;
+
+{ c as it is now; empty if it cannot be said (or would add to the script). }
+function claimOf(c: PCandidate): string;
+var
+  before: int64;
+  met: longint;
+  l, r: string;
+  no: boolean;
+begin
+  claimOf := '';
+  before := script.len;
+  met := vars.count;
+  quiet := true;
+  inClause := true;
+  if c^.left <> nil then
+    l := expr(c^.left)
+  else
+    l := current(c^.leftVar);
+  if failed then
+    r := ''
+  else if c^.right <> nil then
+    r := expr(c^.right)
+  else if c^.rightVar >= 0 then
+    r := current(c^.rightVar)
+  else
+    r := c^.term;
+  quiet := false;
+  inClause := false;
+  no := failed;
+  unknownWhy := '';
+  if vars.count <> met then
+    exit;
+  if script.len <> before then
+  begin
+    script.len := before;
+    exit;
+  end;
+  if no then
+    exit;
+  if c^.offset < 0 then
+    r := app('-', r, intToStr(-c^.offset))
+  else if c^.offset > 0 then
+    r := app('+', r, intToStr(c^.offset));
+  claimOf := app(c^.op, l, r);
+end;
+
+function newCandidate(const op: string; offset: int64): PCandidate;
+var
+  c: PCandidate;
+begin
+  new(c);
+  c^.text := '';
+  c^.op := op;
+  c^.exact := true;
+  c^.left := nil;
+  c^.right := nil;
+  c^.leftVar := -1;
+  c^.rightVar := -1;
+  c^.term := '';
+  c^.offset := offset;
+  newCandidate := c;
+end;
+
+{ The comparisons of numbers in e, a condition: those that are true when it is
+  (negate: when it is not). weaken: as they are one step later. }
+procedure compare(e: PNode; negate, weaken: boolean; var found: TPtrList);
+var
+  l, r: string;
+  number: int64;
+  fits, less, strict: boolean;
+  joins: TBinaryOp;
+
+  procedure add(const op: string; offset: int64);
+  var
+    c: PCandidate;
+  begin
+    c := newCandidate(op, offset);
+    c^.left := e^.lhs;
+    c^.right := e^.rhs;
+    if fits then
+      c^.text := l + ' ' + op + ' ' + intToStr(number + offset)
+    else
+      c^.text := l + ' ' + op + ' ' + r + offsetText(offset);
+    listAdd(found, c);
+  end;
+
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if e^.kind <> nkBinary then
+    exit;
+  if e^.opDecl <> nil then
+    exit;
+  joins := boAnd;
+  if negate then
+    joins := boOr;
+  if e^.bop = joins then
+  begin
+    compare(e^.lhs, negate, weaken, found);
+    compare(e^.rhs, negate, weaken, found);
+    exit;
+  end;
+  if not isIntegerType(e^.lhs^.typ) or not isIntegerType(e^.rhs^.typ) then
+    exit;
+  if (valuesOf(e^.lhs^.typ).sort <> sortInt) or
+     (valuesOf(e^.rhs^.typ).sort <> sortInt) then
+    exit;
+  l := plainText(e^.lhs);
+  r := plainText(e^.rhs);
+  if (l = '') or (r = '') then
+    exit;
+  fits := constantTerm(r, number);
+  if e^.bop in [boEq, boNe] then
+  begin
+    if (e^.bop = boEq) <> negate then
+    begin
+      if not weaken then
+        add('=', 0);
+      exit;
+    end;
+    add('<=', 0);
+    add('>=', 0);
+    exit;
+  end;
+  if not (e^.bop in [boLt, boLe, boGt, boGe]) then
+    exit;
+  less := e^.bop in [boLt, boLe];
+  strict := e^.bop in [boLt, boGt];
+  if negate then
+  begin
+    less := not less;
+    strict := not strict;
+  end;
+  if strict and not weaken then
+  begin
+    if less then
+      add('<', 0)
+    else
+      add('>', 0);
+  end
+  else if less then
+    add('<=', ord(not strict and weaken))
+  else
+    add('>=', -ord(not strict and weaken));
+end;
+
+{ What constant was made equal to, or itself. }
+function firstOf(const constant: string): string;
+var
+  is_: string;
+  i, last: int64;
+  k: longint;
+begin
+  firstOf := constant;
+  is_ := #10 + '(assert (= ' + constant + ' ';
+  i := script.len - length(is_);
+  while i >= 0 do
+  begin
+    k := 0;
+    while k < length(is_) do
+    begin
+      if script.data^[i + k] <> is_[k + 1] then
+        break;
+      k := k + 1;
+    end;
+    if k = length(is_) then
+    begin
+      i := i + k;
+      last := i;
+      while script.data^[last] <> #10 do
+        last := last + 1;
+      SetLength(is_, last - i - 2); { (not the two parentheses) }
+      for k := 1 to length(is_) do
+        is_[k] := script.data^[i + k - 1];
+      exit(is_);
+    end;
+    i := i - 1;
+  end;
+end;
+
+{ What may be an invariant of loop, which starts now: a number that it changes
+  only grows, or only gets smaller; its condition, as it is a step later
+  (until_: not cond); what the routine requires and ensures; two numbers change
+  alike. counter: the variable of a for, which starts at from. }
+procedure guess(loop, cond: PNode; until_: boolean; counter: longint;
+                const from: string; down: boolean; var g: TGuesses);
+var
+  all, changed, saved, seen: TPtrList;
+  i, k, n, line, col, fid: longint;
+  text, here_, there: string;
+  exact, known: boolean;
+  c: PCandidate;
+  ch, other: PChanged;
+  said: PGuess;
+
+  procedure pair(i: longint; const op: string; j: longint; const term: string;
+                 offset: int64; const text: string; exact: boolean);
+  var
+    c: PCandidate;
+  begin
+    c := newCandidate(op, offset);
+    c^.leftVar := i;
+    c^.rightVar := j;
+    c^.term := term;
+    c^.text := shown(varAt(i)) + ' ' + op + ' ' + text;
+    c^.exact := exact;
+    listAdd(all, c);
+  end;
+
+  { (each pair twice: which of them is ahead is not known) }
+  procedure alike(i: longint; const a: string; j: longint; const b: string);
+  var
+    x, y: int64;
+    text: string;
+  begin
+    if not constantTerm(a, x) then
+      exit;
+    if not constantTerm(b, y) then
+      exit;
+    text := shown(varAt(j)) + offsetText(x - y);
+    pair(i, '<=', j, '', x - y, text, true);
+    pair(i, '>=', j, '', x - y, text, true);
+  end;
+
+begin
+  listInit(g.list);
+  g.first := guesses.count;
+  if not haveKnown or quiet or failed or (path = 'false') or
+     (quantified.count > 0) then
+    exit;
+  listInit(all);
+  listInit(changed);
+  for i := 0 to vars.count - 1 do
+    if i <> counter then
+      if counts(i) then
+        if changes(loop, i) then
+        begin
+          new(ch);
+          ch^.index := i;
+          ch^.start := firstOf(current(i));
+          listAdd(changed, ch);
+        end;
+  for k := 0 to changed.count - 1 do
+  begin
+    ch := PChanged(listGet(changed, k));
+    i := ch^.index;
+    text := termText(ch^.start, loop);
+    exact := text <> '';
+    if not exact and (current(i) = varAt(i)^.initial) and
+       not varAt(i)^.isLength and
+       (isParamDecl(varAt(i)^.decl) or (varAt(i)^.decl^.owner <> cur)) then
+    begin
+      text := 'old(' + shown(varAt(i)) + ')';
+      exact := true;
+    end;
+    if (text <> '0') and (varAt(i)^.values.minValue <> 0) and
+       not varAt(i)^.isLength then
+      pair(i, '>=', -1, '0', 0, '0', true);
+    if not exact then
+      text := 'its value before the loop';
+    if (text <> '0') or (varAt(i)^.values.minValue <> 0) then
+      pair(i, '>=', -1, current(i), 0, text, exact);
+    pair(i, '<=', -1, current(i), 0, text, exact);
+  end;
+  if cond <> nil then
+    compare(cond, until_, not until_, all);
+  for i := 0 to cur^.contracts.count - 1 do
+    if not PContract(listGet(cur^.contracts, i))^.isModifies then
+      compare(PContract(listGet(cur^.contracts, i))^.cond, false, false, all);
+  if changed.count <= 5 then
+    for k := 0 to changed.count - 1 do
+    begin
+      ch := PChanged(listGet(changed, k));
+      if (counter >= 0) and not down then
+        alike(ch^.index, ch^.start, counter, firstOf(from));
+      for n := k + 1 to changed.count - 1 do
+      begin
+        other := PChanged(listGet(changed, n));
+        alike(ch^.index, ch^.start, other^.index, other^.start);
+      end;
+    end;
+  { those that can be said, and are about something that the loop changes }
+  copyState(state, saved);
+  listInit(seen);
+  smPresumed(loop^.b, fid, line, col);
+  for k := 0 to all.count - 1 do
+  begin
+    c := PCandidate(listGet(all, k));
+    here_ := claimOf(c);
+    for i := 0 to vars.count - 1 do
+      if i = counter then
+        setCurrent(i, '?')
+      else if changes(loop, i) then
+        setCurrent(i, '?');
+    there := '';
+    if here_ <> '' then
+      there := claimOf(c);
+    copyState(saved, state);
+    if (here_ = '') or (there = '') or (here_ = there) then
+      continue;
+    known := false;
+    for i := 0 to seen.count - 1 do
+      if PStr(listGet(seen, i))^.text = there then
+        known := true;
+    if known then
+      continue;
+    listAdd(seen, newStr(there));
+    new(said);
+    said^.text := c^.text;
+    said^.line := line;
+    said^.exact := c^.exact;
+    listAdd(guesses, said);
+    listAdd(g.list, c);
+  end;
+end;
+
+{ Says the guesses as they are now, as comments. where: 'asked' where each has
+  to be proved, 'given' where an iteration can rely on it (see findInvariants
+  in the runner). given: when they have to hold. }
+procedure guessed(const g: TGuesses; const where, given: string);
+var
+  k: longint;
+  claim: string;
+begin
+  if failed or (path = 'false') then
+    exit;
+  for k := 0 to g.list.count - 1 do
+  begin
+    claim := claimOf(PCandidate(listGet(g.list, k)));
+    { (never so: what could be said at the start can be here. It is not kept
+      then, and nothing is known from it.) }
+    if claim = '' then
+      if where = 'asked' then
+        claim := 'false'
+      else
+        claim := 'true';
+    bufAdd(script, '; guess ' + intToStr(g.first + k) + ' ' + where + ': ' +
+                   implies(path, implies(given, claim)) + #10);
+  end;
+end;
+
+{ The same in a for loop, with its counter i at counter. }
+procedure guessedAt(const g: TGuesses; i: longint;
+                    const counter, where, given: string);
+var
+  saved: string;
+begin
+  saved := current(i);
+  setCurrent(i, counter);
+  guessed(g, where, given);
+  setCurrent(i, saved);
+end;
+
 { while and repeat. The invariant is checked on entry and where the loop goes
   round again; between, everything the loop writes is anything the invariant
   allows. }
@@ -6256,11 +7723,13 @@ procedure conditionalLoop(s: PNode);
 var
   isWhile, anyMeasure: boolean;
   cond, c: PNode;
-  body, cs, measures, measureClauses: TPtrList;
+  body, cs, measures, measureClauses, before, none: TPtrList;
   i, fid, line, col: longint;
   v, m, cv: string;
   out_: PFlow;
   loop: PLoop;
+  start: int64;
+  maybe_: TGuesses;
 begin
   isWhile := s^.kind = nkWhile;
   if isWhile then
@@ -6288,8 +7757,12 @@ begin
   end;
 
   checkInvariants(cs, 'the invariant may not hold on entry');
-  listAdd(recording, s);
+  guess(s, cond, not isWhile, -1, '', false, maybe_);
+  guessed(maybe_, 'asked', 'true');
+  enter(s);
+  copyState(state, before);
   forgetWritten(s, -1);
+  start := script.len;
   for i := 0 to cs.count - 1 do
   begin
     c := PNode(listGet(cs, i));
@@ -6299,6 +7772,9 @@ begin
       assume(implies(path, v));
     end;
   end;
+  listInit(none);
+  chosen('loop', s^.b, before, none, start, -1);
+  guessed(maybe_, 'given', 'true');
 
   out_ := flow;
   out_^.at := 'false';
@@ -6360,6 +7836,7 @@ begin
 
   { round again }
   checkInvariants(cs, 'the invariant may not be kept by the loop');
+  guessed(maybe_, 'asked', 'true');
   for i := 0 to measures.count - 1 do
   begin
     c := PNode(listGet(measureClauses, i));
@@ -6408,11 +7885,13 @@ var
   i, n: longint;
   d: PDecl;
   v, fromV, toV: TValues;
-  body, cs: TPtrList;
+  body, cs, before, none: TPtrList;
+  start: int64;
   skipped, done: PFlow;
   loop: PLoop;
   c: PNode;
   always: boolean;
+  maybe_: TGuesses;
 begin
   hasLoops := true;
   from := expr(s^.forInit);
@@ -6459,13 +7938,20 @@ begin
   clauses(body, cs);
 
   forInvariants(cs, d, a, 'true', 'the invariant may not hold on entry');
-  listAdd(recording, s);
+  guess(s, nil, false, i, a, s^.isDownto, maybe_);
+  guessedAt(maybe_, i, a, 'asked', 'true');
+  enter(s);
+  copyState(state, before);
   forgetWritten(s, i);
   k := declare(nameStr(d^.ident.name), sortInt);
   { (only where it runs: between bounds the wrong way round is nothing) }
   assume(implies(path, app('and', app(le, a, k), app(le, k, b))));
   setCurrent(i, k);
+  start := script.len;
   forInvariants(cs, d, k, 'true', '');
+  listInit(none);
+  chosen('loop', s^.b, before, none, start, i);
+  guessedAt(maybe_, i, k, 'given', 'true');
   for n := 0 to cs.count - 1 do { (run as an iteration starts) }
   begin
     c := PNode(listGet(cs, n));
@@ -6496,6 +7982,7 @@ begin
     next := app('+', k, '1');
   forInvariants(cs, d, next, app1('not', app('=', k, b)),
                 'the invariant may not be kept by the loop');
+  guessedAt(maybe_, i, next, 'asked', app1('not', app('=', k, b)));
   done := flow;
   done^.at := both(path, app('=', k, b));
   listAdd(loop^.breaks, done);
@@ -6517,6 +8004,10 @@ var
 begin
   if e = nil then
     exit;
+  if e^.kind = nkNameRef then
+    if e^.refDecl <> nil then
+      if e^.refDecl^.kind = dkType then
+        exit; { (the class in TFoo.Create) }
   if e^.typ <> nil then
     if valuesOf(e^.typ).sort <> 0 then
     begin
@@ -6697,7 +8188,7 @@ procedure encodeStatement(s: PNode); forward;
 
 procedure stmt(s: PNode);
 var
-  i, outer, around: longint;
+  i, outer, around, inTries: longint;
   before: PFlow;
 begin
   if not collecting then
@@ -6713,6 +8204,7 @@ begin
   listAdd(seenStatements, s);
   outer := recording.count;
   around := loops.count;
+  inTries := tries.count;
   before := flow;
   encodeStatement(s);
   if not failed then
@@ -6720,11 +8212,401 @@ begin
   note;
   recording.count := outer;
   loops.count := around;
+  tries.count := inTries;
   path := before^.at;
   copyState(before^.now, state);
   statementParts(s);
   path := before^.at;
   copyState(before^.now, state);
+end;
+
+procedure trust(const what: string);
+var
+  i: longint;
+begin
+  for i := 0 to trusted.count - 1 do
+    if PStr(listGet(trusted, i))^.text = what then
+      exit;
+  listAdd(trusted, newStr(what));
+end;
+
+{ Evaluates e, whose value does not matter: what can fail in it is checked, and
+  what it changes is forgotten. dest: the type of the parameter it is for, or nil
+  for a value that is written as text. }
+function evaluate(e: PNode; dest: PType): boolean;
+var
+  inner: PNode;
+  from, v: TValues;
+  term: string;
+  i: longint;
+  item: PSetElement;
+  a: TArrayInfo;
+  t: TArrayTerm;
+  bad: boolean;
+begin
+  evaluate := false;
+  inner := e;
+  while inner^.kind = nkParen do
+    inner := inner^.inner;
+  if inner^.kind = nkFormatted then
+  begin
+    if evaluate(inner^.fmtValue, nil) then
+      if evaluate(inner^.fmtWidth, nil) then
+        if inner^.fmtPrecision = nil then
+          evaluate := true
+        else
+          evaluate := evaluate(inner^.fmtPrecision, nil);
+    exit;
+  end;
+  from := valuesOf(inner^.typ);
+  v := from;
+  if dest <> nil then
+    v := valuesOf(dest);
+  if (v.sort <> 0) and ((dest <> nil) or (v.sort <> sortPtr)) then
+  begin
+    term := expr(e);
+    if not failed then
+      term := convert(term, from, v, e^.b);
+    exit(not failed);
+  end;
+  if (inner^.kind = nkSetCtor) and (dest <> nil) then
+    if not isRecordOf(dest) then { (an array of const) }
+    begin
+      for i := 0 to inner^.setElems.count - 1 do
+      begin
+        item := PSetElement(listGet(inner^.setElems, i));
+        if item^.hi <> nil then
+        begin
+          unsupported('this argument', e^.b);
+          exit;
+        end;
+        if not evaluate(item^.lo, nil) then
+          exit;
+      end;
+      exit(true);
+    end;
+  bad := v.sort = sortPtr;
+  if dest <> nil then
+    if not arrayOf(dest, a) then
+      bad := true
+    else if not a.isString then
+      bad := true;
+  if bad then
+  begin
+    if dest <> nil then
+      unsupported('an argument of this type: ' + typeText(dest), e^.b)
+    else
+      unsupported('the text that a pointer points to', e^.b);
+    exit;
+  end;
+  evaluate := stringValue(e, anyLength, t); { (cut to fit or not) }
+end;
+
+{ Write and WriteLn: the values are evaluated, and nothing that is followed
+  changes. (An input or output error is another way to end.) }
+procedure writeStatement(s: PNode);
+var
+  first, i: longint;
+  inner: PNode;
+  d: PDecl;
+  t: PType;
+begin
+  first := 0;
+  t := nil;
+  if s^.args.count > 0 then
+  begin
+    inner := PNode(listGet(s^.args, 0));
+    t := inner^.typ;
+  end;
+  if t <> nil then
+    if t^.kind = tyFile then
+    begin
+      while inner^.kind = nkParen do
+        inner := inner^.inner;
+      d := nil;
+      if inner^.kind = nkNameRef then
+        if (inner^.refWith = nil) and (inner^.refDecl <> nil) then
+          if inner^.refDecl^.kind = dkVar then
+            d := inner^.refDecl;
+      if not t^.isText then
+      begin
+        unsupported('writing to a file that is not a text file', s^.b);
+        exit;
+      end;
+      if d = nil then { (a field cannot be a file) }
+      begin
+        unsupported('writing to this file: ' + exprText(inner), s^.b);
+        exit;
+      end;
+      { (Output and the like have no place in a modifies clause) }
+      if d^.ident.loc <> noLoc then
+        mayModify(d, nil, s^.b);
+      first := 1;
+    end;
+  for i := first to s^.args.count - 1 do
+    if not evaluate(PNode(listGet(s^.args, i)), nil) then
+      exit;
+  trust('Write and WriteLn have no output error');
+end;
+
+{ TFoo.Create(...), of which only that it is an object is needed. False if e is
+  something else. }
+function newObject(e: PNode): boolean;
+var
+  loc: TLoc;
+  args: TPtrList;
+  written, f, p: PDecl;
+  c: PContract;
+  name: string;
+  i: longint;
+  lists: boolean;
+begin
+  newObject := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  loc := e^.b;
+  listInit(args);
+  if e^.kind = nkIndirectCall then
+  begin
+    args := e^.args;
+    e := e^.calleeExpr;
+  end;
+  if e^.kind <> nkField then
+    exit;
+  if e^.base^.kind <> nkNameRef then
+    exit;
+  if e^.base^.refDecl = nil then
+    exit;
+  written := e^.fieldDecl;
+  if (e^.base^.refDecl^.kind <> dkType) or (written = nil) then
+    exit;
+  if written^.kind <> dkRoutine then
+    exit;
+  if written^.methodKind <> mtConstructor then
+    exit;
+  newObject := true;
+  f := written;
+  if written^.canonical <> nil then
+    f := written^.canonical;
+  name := nameStr(written^.ident.spelling);
+  lists := false;
+  for i := 0 to f^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(f^.contracts, i));
+    if not c^.isModifies and not c^.isEnsures then
+    begin
+      unsupported('a constructor with a requires: ''' + name + '''', loc);
+      exit;
+    end;
+    lists := lists or c^.isModifies;
+  end;
+  if args.count <> f^.params.count then
+  begin
+    unsupported('a call of ''' + name + '''', loc);
+    exit;
+  end;
+  for i := 0 to args.count - 1 do
+  begin
+    p := PDecl(listGet(f^.params, i));
+    if (p^.varKind = vkVarParam) or p^.isConstRef or p^.isOwned then
+    begin
+      unsupported('a var parameter of a constructor',
+                  PNode(listGet(args, i))^.b);
+      exit;
+    end;
+    if not evaluate(PNode(listGet(args, i)), p^.varType) then
+      exit;
+  end;
+  if f^.objMethod <> obNone then
+    exit; { (TObject's and Exception's own: they change nothing else) }
+  calls(f);
+  if not mayChange(f, name, onNone, true, loc) or not lists then
+    exit;
+  if countIn(relied, f) = 0 then
+    listAdd(relied, f);
+  trust('the contract of ' + name + ' holds, and it returns');
+end;
+
+{ The way ends here, or goes on in the other part of the try around it. }
+procedure raiseStatement(s: PNode);
+var
+  v: string;
+begin
+  if s^.raiseAddr <> nil then
+  begin
+    unsupported('a ''raise'' at an address', s^.b);
+    exit;
+  end;
+  if s^.raiseObj <> nil then
+    if not newObject(s^.raiseObj) then
+    begin
+      if valuesOf(s^.raiseObj^.typ).sort <> sortPtr then
+      begin
+        unsupported('raising this: ' + exprText(s^.raiseObj), s^.raiseObj^.b);
+        exit;
+      end;
+      v := expr(s^.raiseObj);
+      if failed then
+        exit;
+      check(app1('not', app('=', v, '0')), '''raise'' of a nil object', s^.b);
+    end;
+  if failed then
+    exit;
+  leavesTry(flow);
+  path := 'false';
+end;
+
+{ The routine ends here, after the finally parts around it. }
+procedure leave(loc: TLoc);
+var
+  k: longint;
+  f: PFlow;
+begin
+  for k := loops.count - 1 downto 0 do
+    if PLoop(listGet(loops, k))^.isFinally then
+    begin
+      f := flow;
+      f^.loc := loc;
+      listAdd(PLoop(listGet(loops, k))^.exits, f);
+      path := 'false';
+      exit;
+    end;
+  ensures(loc);
+  path := 'false';
+end;
+
+procedure resume(f: PFlow);
+begin
+  path := f^.at;
+  copyState(f^.now, state);
+end;
+
+{ f goes on where a finally part ended (last). }
+function after_(f, last: PFlow): PFlow;
+var
+  g: PFlow;
+begin
+  new(g);
+  g^.loc := f^.loc;
+  if f^.at = last^.at then
+    g^.at := f^.at
+  else
+    g^.at := both(last^.at, f^.at);
+  copyState(last^.now, g^.now);
+  after_ := g;
+end;
+
+{ try: the other part starts where an exception left the try part (see
+  mayRaise), and a finally part also where the try part ends or is left. }
+procedure tryStatement(s: PNode);
+var
+  raised: PPtrList;
+  left: PLoop;
+  done, thrown, last, caught, f: PFlow;
+  all: TPtrList;
+  i, k: longint;
+  h: PExceptHandler;
+  on_: string;
+begin
+  for i := 0 to s^.handlers.count - 1 do
+  begin
+    h := PExceptHandler(listGet(s^.handlers, i));
+    if h^.hVar <> nil then
+      if isObjectOf(h^.hVar^.varType) then
+      begin
+        unsupported('an exception of a class without a constructor', h^.onLoc);
+        exit;
+      end;
+  end;
+  new(raised);
+  listInit(raised^);
+  listAdd(tries, raised);
+  left := nil;
+  if s^.isFinally then
+  begin
+    startLoop(s);
+    left := PLoop(listGet(loops, loops.count - 1));
+    left^.isFinally := true;
+  end;
+  stmtAll(s^.tryBody);
+  if s^.isFinally then
+    loops.count := loops.count - 1;
+  tries.count := tries.count - 1;
+  if failed then
+    exit;
+  done := flow;
+  join(raised^);
+
+  listInit(all);
+  if s^.isFinally then
+  begin
+    thrown := flow;
+    listAdd(all, thrown);
+    listAdd(all, done);
+    for i := 0 to left^.exits.count - 1 do
+      listAdd(all, listGet(left^.exits, i));
+    for i := 0 to left^.breaks.count - 1 do
+      listAdd(all, listGet(left^.breaks, i));
+    for i := 0 to left^.continues.count - 1 do
+      listAdd(all, listGet(left^.continues, i));
+    join(all);
+    stmtAll(s^.partBody);
+    if failed then
+      exit;
+    { each goes on where it was going }
+    last := flow;
+    leavesTry(after_(thrown, last));
+    for i := 0 to left^.exits.count - 1 do
+    begin
+      f := after_(PFlow(listGet(left^.exits, i)), last);
+      resume(f);
+      if path <> 'false' then
+        leave(f^.loc);
+    end;
+    for i := 0 to left^.breaks.count - 1 do
+      listAdd(PLoop(listGet(loops, loops.count - 1))^.breaks,
+              after_(PFlow(listGet(left^.breaks, i)), last));
+    for i := 0 to left^.continues.count - 1 do
+      listAdd(PLoop(listGet(loops, loops.count - 1))^.continues,
+              after_(PFlow(listGet(left^.continues, i)), last));
+    resume(after_(done, last));
+    exit;
+  end;
+
+  { which handler it is, is not followed: any, or none of them }
+  caught := flow;
+  listAdd(all, done);
+  for i := 0 to s^.handlers.count - 1 do
+  begin
+    h := PExceptHandler(listGet(s^.handlers, i));
+    on_ := declare('on', sortBool);
+    resume(caught);
+    path := both(caught^.at, on_);
+    caught^.at := both(caught^.at, app1('not', on_));
+    if h^.hVar <> nil then
+    begin
+      k := variable(h^.hVar, h^.onLoc);
+      if k < 0 then
+        exit;
+      forget(k);
+      assume(implies(path, app1('not', app('=', current(k), '0'))));
+    end;
+    stmt(h^.hBody);
+    if failed then
+      exit;
+    listAdd(all, flow);
+  end;
+  if (s^.handlers.count = 0) or (s^.tryElseLoc <> noLoc) then
+  begin
+    resume(caught);
+    stmtAll(s^.partBody);
+    if failed then
+      exit;
+    listAdd(all, flow);
+  end
+  else
+    leavesTry(caught);
+  join(all);
 end;
 
 procedure encodeStatement(s: PNode);
@@ -6766,6 +8648,8 @@ begin
     nkProcCall: callProcedure(s);
     nkWhile, nkRepeat: conditionalLoop(s);
     nkFor: forLoop(s);
+    nkRaise: raiseStatement(s);
+    nkTry: tryStatement(s);
     nkIndirectCallStmt:
       if not freeObject(s) then
         if not callMethod(s) then
@@ -6774,7 +8658,6 @@ begin
     begin
       case s^.kind of
         nkWith: what := 'a ''with'' statement';
-        nkTry: what := 'a ''try'' statement';
       else
         what := 'this statement: ' + stmtText(s);
       end;
@@ -6811,7 +8694,9 @@ begin
     isRec := false;
     if isRecordOf(p^.varType) then
       isRec := plain(p^.varType);
-    if v.sort <> 0 then
+    if v.sort = sortPtr then
+      keepChecks(name + ' is of a type that cannot be checked')
+    else if v.sort <> 0 then
     begin
       if p^.isOut and partial(v) then
         keepChecks(name + ' is ''out'' and of a type with a range');
@@ -6871,7 +8756,9 @@ var
   cond: string;
   info: TArrayInfo;
   isArray: boolean;
+  required: PContract; { (the last one) }
 begin
+  required := nil;
   body := cur^.body;
   d := cur;
   while d <> nil do
@@ -6901,6 +8788,8 @@ begin
     if (isArray or isRecordOf(d^.varType)) and (d^.varKind = vkConstParam) then
       hasRefArrays := true;
     { (those of other types are reported where they are used) }
+    if d^.isOwned then
+      continue;
     if (valuesOf(d^.varType).sort <> 0) or isArray or isRecordOf(d^.varType) then
       meet(d, cur^.loc);
   end;
@@ -6946,7 +8835,10 @@ begin
     if stops then
       exit;
     assume(implies(path, cond));
+    required := c;
   end;
+  if required <> nil then
+    reach('requires', required^.loc);
   stmt(body^.body);
   if (path <> 'false') or collecting then
     ensures(body^.body^.e - 3);
@@ -7103,13 +8995,59 @@ begin
   listFree(loses);
 end;
 
+{ The name of a routine, Class.Method for methods. }
+function routineName(written: PDecl): string;
+begin
+  routineName := nameStr(written^.ident.spelling);
+  if identValid(written^.methodClassName) then
+    routineName := nameStr(written^.methodClassName.spelling) + '.' +
+                   nameStr(written^.ident.spelling);
+end;
+
+{ The routine that d is, if it has a body, or nil. }
+function withBody(d: PDecl): PDecl;
+begin
+  withBody := nil;
+  if d^.kind <> dkRoutine then
+    exit;
+  if d^.canonical <> nil then
+    d := d^.canonical;
+  if not d^.isExternal and (d^.body <> nil) then
+    withBody := d;
+end;
+
+{ Notes in here the routines that `routines` will encode. }
+procedure findRoutines(const decls: TPtrList);
+var
+  i: longint;
+  written, f: PDecl;
+  h: PHere;
+begin
+  for i := 0 to decls.count - 1 do
+  begin
+    written := PDecl(listGet(decls, i));
+    f := withBody(written);
+    if f = nil then
+      continue;
+    if hereAs(f) <> nil then
+      continue;
+    new(h);
+    h^.decl := f;
+    h^.name := routineName(written) + ' (line ' +
+               intToStr(locLine(written^.loc)) + ')';
+    listAdd(here, h);
+    findRoutines(f^.body^.decls);
+  end;
+end;
+
 procedure addRoutine(var outText: TBuf; written, f: PDecl;
                      var encoded: TPtrList);
 var
-  name: string;
+  name, kind: string;
   i: longint;
   start: int64;
   r: PEncoded;
+  g: PGuess;
 
   procedure encode;
   begin
@@ -7118,6 +9056,7 @@ var
     listInit(state);
     listInit(counters);
     bufInit(script);
+    listInit(guesses);
     unknownWhy := '';
     obligations := 0;
     usesSelf := false;
@@ -7132,6 +9071,8 @@ var
     listInit(records);
     recordResult := nil;
     listInit(objList);
+    selfRef := '';
+    usesPtr := false;
     listInit(creates);
     listInit(ownable);
     listInit(reassigned);
@@ -7141,7 +9082,10 @@ var
     listInit(oldBound);
     listInit(oldState);
     listInit(trusted);
+    listInit(relied);
     listInit(expanding);
+    listInit(notInto);
+    into := false;
     listInit(paramsRead);
     notElidable := '';
     listInit(callees);
@@ -7155,7 +9099,10 @@ var
     listInit(writes);
     hasLoops := false;
     listInit(recording);
+    listInit(kept);
     listInit(loops);
+    listInit(tries);
+    raises := 0;
     noEnd := '';
     listInit(seenStatements);
     encodeRoutine;
@@ -7168,6 +9115,7 @@ var
     listInit(preload);
     for k := 0 to vars.count - 1 do
       listAdd(preload, varAt(k)^.decl);
+    copyState(writes, keptBefore); { (a copy of the list) }
     bufFree(script);
     encode;
   end;
@@ -7185,6 +9133,7 @@ var
     listInit(reasons);
     collecting := true;
     listInit(preload);
+    listInit(keptBefore);
     haveKnown := false;
     bufFree(script);
     encode;
@@ -7211,11 +9160,10 @@ var
   end;
 
 begin
-  name := nameStr(written^.ident.spelling);
-  if identValid(written^.methodClassName) then
-    name := nameStr(written^.methodClassName.spelling) + '.' + name;
+  name := hereAs(f)^.name;
   cur := f;
   listInit(preload);
+  listInit(keptBefore);
   haveKnown := false;
   encode;
   { a call that changes anything, and a loop, need what is met later: encode
@@ -7231,13 +9179,18 @@ begin
     end;
   end;
   start := outText.len;
-  bufAdd(outText, '; routine ' + name + ' (line ' +
-         intToStr(locLine(written^.loc)) + ')' + #10);
+  bufAdd(outText, '; routine ' + name + #10);
+  for i := 0 to f^.attrs.count - 1 do
+    if nameStr(PAttribute(listGet(f^.attrs, i))^.name.name) = 'verified' then
+    begin
+      bufAdd(outText, '; must be proved' + #10);
+      break;
+    end;
   new(r);
   if strictOn then
   begin
     r^.decl := f;
-    r^.name := name;
+    r^.name := routineName(written);
     r^.hash := '';
     r^.keeps := notElidable;
     r^.callees := callees;
@@ -7270,8 +9223,22 @@ begin
                     'other thread changes' + #10);
   for i := 0 to trusted.count - 1 do
     bufAdd(outText, '; assumes: ' + PStr(listGet(trusted, i))^.text + #10);
+  for i := 0 to relied.count - 1 do
+    if hereAs(PDecl(listGet(relied, i))) <> nil then
+      bufAdd(outText, '; rests on: ' +
+                      hereAs(PDecl(listGet(relied, i)))^.name + #10);
   if strictOn and (notElidable <> '') then
     bufAdd(outText, '; keeps its checks: ' + notElidable + #10);
+  for i := 0 to guesses.count - 1 do
+  begin
+    g := PGuess(listGet(guesses, i));
+    if g^.exact then
+      kind := ' is '
+    else
+      kind := ' says ';
+    bufAdd(outText, '; guess ' + intToStr(i) + kind + intToStr(g^.line) + ': ' +
+                    g^.text + #10);
+  end;
   bufAdd(outText, '(reset)' + #10 +
     '(set-option :produce-models true)' + #10 +
     '(set-logic ALL)' + #10 +
@@ -7279,6 +9246,8 @@ begin
     '  (ite (>= a 0) (div a b) (- (div (- a) b))))' + #10 +
     '(define-fun pas_mod ((a Int) (b Int)) Int (- a (* b (pas_div a b))))' +
     #10);
+  if usesPtr then { (a pointer or an object: see sortPtr) }
+    bufAdd(outText, '(define-sort Ptr () Int)' + #10);
   bufAddChars(outText, script.data, 0, script.len);
   bufFree(script);
   if strictOn then
@@ -7295,12 +9264,8 @@ begin
   for i := 0 to decls.count - 1 do
   begin
     written := PDecl(listGet(decls, i));
-    if written^.kind <> dkRoutine then
-      continue;
-    f := written;
-    if written^.canonical <> nil then
-      f := written^.canonical;
-    if f^.isExternal or (f^.body = nil) then
+    f := withBody(written);
+    if f = nil then
       continue;
     done := false;
     for k := 0 to seen.count - 1 do
@@ -7345,13 +9310,19 @@ begin
   strictOn := strict;
   noEnsures := checksOnly;
   listInit(seen);
+  listInit(here);
   if root^.kind = dkProgram then
   begin
+    findRoutines(root^.progBlock^.decls);
     routines(outText, root^.progBlock^.decls, seen, encoded);
     statements(outText, '(main program)', root^.progBlock^.body);
   end
   else
   begin
+    if root^.iface <> nil then
+      findRoutines(root^.iface^.decls);
+    if root^.impl <> nil then
+      findRoutines(root^.impl^.decls);
     if root^.iface <> nil then
       routines(outText, root^.iface^.decls, seen, encoded);
     if root^.impl <> nil then

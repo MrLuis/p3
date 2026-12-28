@@ -1,0 +1,120 @@
+; [Verified]: the exit status is 1 unless the routine is proved, and so is all in this file
+; that its proof rests on. Without the attribute the same program passes.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc %t/some.pas | FileCheck %s
+; RUN: not %p3-project verify --mode=objfpc --json %t/some.pas | FileCheck %s --check-prefix=JSON
+; RUN: sed 's/.Verified.//' %t/some.pas > %t/plain.pas
+; RUN: %p3-project verify --mode=objfpc %t/plain.pas | FileCheck %s --check-prefix=PLAIN --implicit-check-not=required
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD --implicit-check-not=required
+; RUN: not %p3-project verify --mode=objfpc %t/bad.pas | FileCheck %s --check-prefix=BAD
+; It means nothing to a build.
+; RUN: %p3-project --mode=objfpc %t/some.pas -o %t/some && %t/some | FileCheck %s --check-prefix=OUT
+
+; CHECK: :5: proved   Good (1 check){{$}}
+; CHECK-NEXT: :10: unknown  Dark: a call of 'Flush' (line 13)
+; CHECK-NEXT: :10: required Dark: it is [Verified], but it is unknown
+; CHECK-NEXT: :19: proved   Rests (1 check), if Dark is right (it is unknown)
+; CHECK-NEXT: :19: required Rests: it is [Verified], but it relies on Dark, which is unknown
+; CHECK-NEXT: :28: proved   Never (1 check)
+; CHECK-NEXT: :29:3: warning  Never: no value satisfies the requires of Never
+; CHECK-NEXT: :28: required Never: it is [Verified], but no value satisfies the requires of Never
+; The attribute may be on the declaration in the class.
+; CHECK-NEXT: :34: unknown  TBox.Show: a call of 'Flush' (line 36)
+; CHECK-NEXT: :34: required TBox.Show: it is [Verified], but it is unknown
+; CHECK: p3 verify: 3 proved, 0 failed, 3 unknown; 4 [Verified] not proved
+
+; JSON: "name":"Good","status":"proved","verified":true}
+; JSON-SAME: "name":"Dark","reason":"a call of 'Flush' (line 13)","reasons":["a call of 'Flush' (line 13)"],"status":"unknown","verified":false}
+; JSON-SAME: "name":"Rests","restsOn":[{"name":"Dark","status":"unknown"}],"status":"proved","verified":false}
+; JSON-SAME: "name":"Never","status":"proved","verified":false,"warnings":
+
+; PLAIN: p3 verify: 3 proved, 0 failed, 3 unknown{{$}}
+
+; GOOD: proved   Twice
+; GOOD: p3 verify: 2 proved, 0 failed, 0 unknown{{$}}
+
+; BAD: failed   Off: ensures
+; BAD: :3: required Off: it is [Verified], but it failed
+; BAD: p3 verify: 0 proved, 1 failed, 0 unknown; 1 [Verified] not proved
+
+; OUT: 0
+; OUT: box
+
+;--- some.pas
+program some;
+type TBox = class [Verified] procedure Show; end;
+
+[Verified]
+function Good(N: Integer): Integer;
+  ensures Result >= 0;
+begin Result := 0; end;
+
+[Verified]
+function Dark(N: Integer): Integer;
+  ensures Result >= N;
+begin
+  WriteLn(N); Flush(Output);
+  Result := N;
+end;
+
+{ (proved, if Dark is right) }
+[Verified]
+procedure Rests;
+var X: Integer;
+begin
+  X := Dark(Good(1));
+  Assert(X >= 0);
+end;
+
+{ (no call can be right) }
+[Verified]
+procedure Never(N: Integer);
+  requires (N > 10) and (N < 5);
+begin
+  Assert(False);
+end;
+
+procedure TBox.Show;
+begin
+  WriteLn('box'); Flush(Output);
+end;
+
+var B: TBox;
+begin
+  Rests;
+  B := TBox.Create;
+  B.Show;
+  B.Free;
+end.
+;--- good.pas
+unit good;
+interface
+{ (or on the heading in the interface) }
+[Verified]
+function Twice(N: Integer): Integer;
+function Once(N: Integer): Integer;
+implementation
+function Once(N: Integer): Integer;
+  ensures Result = N;
+begin
+  Result := N;
+end;
+function Twice(N: Integer): Integer;
+  requires (N > -1000) and (N < 1000);
+  ensures Result = 2 * N;
+begin
+  Result := Once(N) + Once(N);
+end;
+end.
+;--- bad.pas
+unit bad;
+interface
+[Verified] function Off(N: Integer): Integer;
+implementation
+function Off(N: Integer): Integer;
+  ensures Result > N;
+begin
+  Result := N;
+end;
+end.

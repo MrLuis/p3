@@ -27,6 +27,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -192,7 +193,7 @@ std::string doubleText(const std::string &Sign, const std::string &Exp,
 }
 
 /// The values in the reply to (get-value ...): "((a 1) (b (- 2)))".
-std::map<std::string, std::string> values(llvm::StringRef Text) {
+std::vector<std::string> tokensOf(llvm::StringRef Text) {
   std::vector<std::string> Tokens;
   for (size_t I = 0; I < Text.size();) {
     char C = Text[I];
@@ -210,14 +211,25 @@ std::map<std::string, std::string> values(llvm::StringRef Text) {
       I = J;
     }
   }
+  return Tokens;
+}
+
+std::map<std::string, std::string> values(llvm::StringRef Text) {
+  std::vector<std::string> Tokens = tokensOf(Text);
   std::map<std::string, std::string> Out;
+  // (the name of a pointer's constant has a '^': only nil is a known one)
+  auto Pointer = [](const std::string &Name) {
+    return Name.find('^') != std::string::npos;
+  };
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I] != "(" || Tokens[I + 1] == "(" || Tokens[I + 1] == "-")
       continue;
     const std::string &Name = Tokens[I + 1];
     if (I + 2 >= Tokens.size())
       break;
-    if (Tokens[I + 2] != "(")
+    if (Pointer(Name))
+      Out[Name] = Tokens[I + 2] == "0" ? "nil" : "not nil";
+    else if (Tokens[I + 2] != "(")
       Out[Name] = Tokens[I + 2];
     else if (I + 4 < Tokens.size() && Tokens[I + 3] == "-")
       Out[Name] = "-" + Tokens[I + 4];
@@ -233,8 +245,221 @@ std::map<std::string, std::string> values(llvm::StringRef Text) {
   return Out;
 }
 
-/// R's script with only the check of Obligation Index, asking for its values.
-std::string modelScript(const verify::Routine &R, unsigned Index) {
+/// What a loop or a call before a check gave any value that is known of it
+/// (see verify::Command::Chosen), as far as the check depends on it.
+struct Choice {
+  std::string Line, What, When;
+  std::vector<std::pair<std::string, std::string>> Vars;
+  std::set<std::string> Free;
+};
+
+/// Those of the check whose "(push 1)" is Lines[First].
+std::vector<Choice> choicesOf(const std::vector<std::string> &Lines,
+                              size_t First) {
+  constexpr llvm::StringLiteral Mark = "; chosen ";
+  auto Words = [](llvm::StringRef L) {
+    llvm::SmallVector<llvm::StringRef, 32> Out;
+    llvm::SplitString(L, Out, " ()");
+    return Out;
+  };
+  // The constant that an assertion says the value of: "(assert (= C ...))", or
+  // "(assert (=> path (= C ...)))".
+  auto Defined = [](llvm::StringRef L) -> llvm::StringRef {
+    if (L.consume_front("(=> ")) {
+      size_t Depth = 0, I = 0;
+      for (; I < L.size() && (Depth || L[I] != ' '); ++I)
+        Depth += L[I] == '(' ? 1 : L[I] == ')' ? -1 : 0;
+      L = L.drop_front(std::min(I + 1, L.size()));
+    }
+    if (!L.consume_front("(= "))
+      return "";
+    return L.take_until([](char C) { return C == ' ' || C == ')'; });
+  };
+  // The constants the check depends on: those in it, and in what is said of
+  // the value of one of them.
+  std::set<std::string> Need;
+  auto Add = [&](llvm::ArrayRef<llvm::StringRef> Ws) {
+    for (llvm::StringRef W : Ws)
+      if (W.contains('.'))
+        Need.insert(W.str());
+  };
+  Add(Words(Lines[First + 2]));
+  std::vector<Choice> Out;
+  for (size_t I = First; I-- > 0;) {
+    llvm::StringRef L = Lines[I];
+    if (L == "(pop 1)") { // (another check)
+      I -= 4;
+    } else if (L.consume_front(Mark)) {
+      Choice C;
+      auto [Head, When] = L.split("; when: ");
+      auto [Chosen, Free] = Head.split("; free:");
+      auto [What, Vars] = Chosen.split(':');
+      C.Line = What.split(' ').first.str();
+      C.What = What.split(' ').second.str();
+      C.When = When.str();
+      for (llvm::StringRef W : llvm::split(Free, ' '))
+        C.Free.insert(W.str());
+      for (llvm::StringRef W : llvm::split(Vars, ' '))
+        if (!W.empty())
+          C.Vars.push_back({W.split('=').first.str(), W.split('=').second.str()});
+      Out.push_back(std::move(C));
+    } else if (L.consume_front("(assert ")) {
+      if (Need.count(Defined(L).str()))
+        Add(Words(L));
+    }
+  }
+  std::reverse(Out.begin(), Out.end());
+  for (Choice &C : Out)
+    llvm::erase_if(C.Vars, [&](const auto &V) { return !Need.count(V.second); });
+  llvm::erase_if(Out, [](const Choice &C) { return C.Vars.empty(); });
+  return Out;
+}
+
+/// The terms whose values tell what the choices were.
+std::vector<std::string> asksOf(const std::vector<Choice> &Choices) {
+  std::vector<std::string> Out;
+  for (const Choice &C : Choices) {
+    for (const auto &[Name, Constant] : C.Vars)
+      if (!llvm::StringRef(Name).ends_with("[]"))
+        Out.push_back(Constant);
+    if (C.When != "true")
+      Out.push_back(C.When);
+  }
+  return Out;
+}
+
+/// What the solver chose, in words and for --json. Values: those in Reply.
+struct Told {
+  std::string When, Why;
+  llvm::json::Array Json;
+};
+Told tellChoices(std::vector<Choice> Choices, const std::string &Reply,
+                 std::map<std::string, std::string> &Values) {
+  auto Spaced = [](llvm::StringRef Text) {
+    std::string S;
+    for (const std::string &T : tokensOf(Text))
+      S += T + " ";
+    return S;
+  };
+  std::string All = Spaced(Reply);
+  // (one on a way that was not taken says nothing)
+  llvm::erase_if(Choices, [&](const Choice &C) {
+    return C.When != "true" &&
+           All.find("( " + Spaced(C.When) + "true )") == std::string::npos;
+  });
+  // Of the same loop or call met twice, the last counts.
+  std::set<std::string> Seen;
+  for (size_t K = Choices.size(); K-- > 0;)
+    llvm::erase_if(Choices[K].Vars, [&](const auto &V) {
+      return !Seen.insert(Choices[K].Line + " " + Choices[K].What + " " +
+                          V.first)
+                  .second;
+    });
+  Told T;
+  std::vector<std::string> Whys;
+  for (const Choice &C : Choices) {
+    if (C.Vars.empty())
+      continue;
+    llvm::StringRef Name = C.What;
+    if (Name.consume_front("raise ")) { // (an exception that a try saw)
+      int64_t Line = 0;
+      llvm::StringRef(C.Line).getAsInteger(10, Line);
+      T.When += (T.When.empty() ? "" : ", and ") +
+                ("an exception from " + Name.str() + " at line " + C.Line);
+      T.Json.push_back(llvm::json::Object{
+          {"at", "raise"}, {"line", Line}, {"name", Name.str()}});
+      continue;
+    }
+    bool Call = Name.consume_front("call ");
+    std::string List, Free;
+    bool Real = true; // (a for's counter, or a result that was looked into)
+    llvm::json::Object Json{{"at", Call ? "call" : "loop"}};
+    int64_t Line = 0;
+    llvm::StringRef(C.Line).getAsInteger(10, Line);
+    Json["line"] = Line;
+    if (Call)
+      Json["name"] = Name.str(); // (a StringRef would not be copied)
+    llvm::json::Object Chosen;
+    llvm::json::Array Unknown;
+    for (const auto &[Written, Constant] : C.Vars) {
+      llvm::StringRef Var = Written;
+      bool Counter = Var.consume_back(":"), Array = Var.consume_back("[]");
+      Real &= Counter;
+      if (C.Free.count(Var.str())) {
+        Free += (Free.empty() ? "" : ", ") +
+                (!Call || Var != Name ? Var.str()
+                 : Array              ? "the text of its result"
+                                      : "its result");
+        Unknown.push_back(Var.str());
+      }
+      if (Array || !Values.count(Constant))
+        continue;
+      List += (List.empty() ? "" : ", ") + Var.str() + " = " + Values[Constant];
+      Chosen[Var.str()] = Values[Constant];
+    }
+    if (!List.empty())
+      T.When += (T.When.empty() ? "" : ", and ") +
+                (Call ? "after " + Name.str() + " at line " : "in the loop at line ") +
+                C.Line + " " + List;
+    if (!Unknown.empty())
+      Json["unknown"] = std::move(Unknown);
+    Json["values"] = std::move(Chosen);
+    T.Json.push_back(std::move(Json));
+    if (Real)
+      continue;
+    std::string Why;
+    if (Call)
+      Why = Free.empty() ? "of " + Name.str() + " only what it ensures is known"
+                         : Name.str() + " ensures nothing about " + Free;
+    else
+      Why = "the loop at line " + C.Line +
+            (Free.empty() ? " allows it by its invariants"
+                          : " has no invariant about " + Free);
+    if (!llvm::is_contained(Whys, Why))
+      Whys.push_back(Why);
+  }
+  T.Why = llvm::join(Whys, "; ");
+  return T;
+}
+
+/// A line "; guess N asked: T" or "; guess N given: T" of a script.
+struct GuessLine {
+  size_t Index = 0;
+  bool Asked = false;
+  llvm::StringRef Claim;
+
+  static std::optional<GuessLine> read(llvm::StringRef L) {
+    GuessLine G;
+    if (!L.consume_front("; guess ") || L.consumeInteger(10, G.Index))
+      return std::nullopt;
+    G.Asked = L.consume_front(" asked: ");
+    if (!G.Asked && !L.consume_front(" given: "))
+      return std::nullopt;
+    G.Claim = L;
+    return G;
+  }
+};
+
+/// A script where the guesses in Found are invariants that hold: what was
+/// asked of them was proved.
+std::string withGuesses(llvm::StringRef Text, const std::set<size_t> &Found) {
+  std::string Out;
+  while (!Text.empty()) {
+    auto [L, Rest] = Text.split('\n');
+    Text = Rest;
+    if (auto G = GuessLine::read(L); G && Found.count(G->Index))
+      Out += ("(assert " + G->Claim + ")\n").str();
+    else
+      Out += (L + "\n").str();
+  }
+  return Out;
+}
+
+/// R's script with only the check of Obligation Index, asking for its values
+/// and those of Asks.
+std::string modelScript(const verify::Routine &R, unsigned Index,
+                        const std::vector<std::string> &Asks,
+                        const std::set<size_t> &Found) {
   verify::Routine One = R;
   One.Commands.clear();
   for (const verify::Command &C : R.Commands) {
@@ -248,11 +473,15 @@ std::string modelScript(const verify::Routine &R, unsigned Index) {
   std::string Script;
   llvm::raw_string_ostream OS(Script);
   verify::printSmtLib(One, OS);
+  if (!Found.empty())
+    Script = withGuesses(Script, Found);
   // the values, asked before the (pop) that ends the check
   size_t Pop = Script.rfind("(pop 1)");
   std::string Ask = "(get-value (";
   for (size_t I = 0; I < R.Obligations[Index].Inputs.size(); ++I)
     Ask += (I ? " " : "") + R.Obligations[Index].Inputs[I].second;
+  for (const std::string &A : Asks)
+    Ask += (Ask.back() == '(' ? "" : " ") + A;
   Ask += "))\n";
   if (Pop != std::string::npos)
     Script.insert(Pop, Ask);
@@ -325,25 +554,46 @@ struct Script {
   std::vector<std::string> Lines;
   std::vector<Check> Checks;
   bool HasWeaker = false; ///< it has a weaker form (Command::Define)
+  bool HasBits = false;   ///< it is worth asking in bit vectors
 
-  Script(const verify::Routine &R, const std::string &Solver) {
+  /// A key is two FNV-1a of different seeds, of what is said so far.
+  static constexpr uint64_t Seed1 = 14695981039346656037ull,
+                            Seed2 = 7809847782465536322ull;
+  static void feed(uint64_t &H, llvm::StringRef S) {
+    for (unsigned char C : S)
+      H = (H ^ C) * 1099511628211ull;
+    H = (H ^ '\n') * 1099511628211ull;
+  }
+  static std::string keyOf(uint64_t K1, uint64_t K2) {
+    return llvm::utohexstr(K1, /*LowerCase=*/true, 16) +
+           llvm::utohexstr(K2, /*LowerCase=*/true, 16);
+  }
+
+  static std::vector<std::string> linesOf(const verify::Routine &R) {
     std::string Text;
     llvm::raw_string_ostream OS(Text);
     verify::printSmtLib(R, OS);
     llvm::SmallVector<llvm::StringRef, 0> Split;
     llvm::StringRef(Text).split(Split, '\n', -1, /*KeepEmpty=*/false);
+    std::vector<std::string> Out;
     for (llvm::StringRef L : Split)
-      Lines.push_back(L.str());
+      Out.push_back(L.str());
+    return Out;
+  }
 
-    // Two FNV-1a of different seeds, of what is said so far.
-    uint64_t H1 = 14695981039346656037ull, H2 = 7809847782465536322ull;
-    auto Feed = [](uint64_t &H, llvm::StringRef S) {
-      for (unsigned char C : S)
-        H = (H ^ C) * 1099511628211ull;
-      H = (H ^ '\n') * 1099511628211ull;
-    };
-    Feed(H1, Solver);
-    Feed(H2, Solver);
+  Script(const verify::Routine &R, const std::string &Solver)
+      : Script(linesOf(R), Solver) {}
+
+  Script(std::vector<std::string> Text, const std::string &Solver)
+      : Lines(std::move(Text)) {
+    HasBits = verify::hasBits(Lines);
+    uint64_t H1 = Seed1, H2 = Seed2;
+    feed(H1, Solver);
+    feed(H2, Solver);
+    if (HasBits) { // (an "unknown" of a p3 that did not ask in bit vectors)
+      feed(H1, "bits");
+      feed(H2, "bits");
+    }
     std::string Values;
     for (size_t I = 0; I < Lines.size(); ++I) {
       llvm::StringRef L = Lines[I];
@@ -353,18 +603,21 @@ struct Script {
         // (not the echo: the line numbers may move)
         uint64_t K1 = H1, K2 = H2;
         for (const std::string *S : {&Values, &Lines[I + 2]}) {
-          Feed(K1, *S);
-          Feed(K2, *S);
+          feed(K1, *S);
+          feed(K2, *S);
         }
-        Checks.push_back({I, llvm::utohexstr(K1, /*LowerCase=*/true, 16) +
-                                 llvm::utohexstr(K2, true, 16)});
+        Checks.push_back({I, keyOf(K1, K2)});
         Values.clear();
         I += 4;
       } else if (L.starts_with(Weaker)) {
         HasWeaker = true;
+      } else if (L.consume_front("; chosen ")) {
+        // (the answer to a check that fails has the values; not the line)
+        feed(H1, L.split(' ').second);
+        feed(H2, L.split(' ').second);
       } else if (!L.starts_with(";")) {
-        Feed(H1, L);
-        Feed(H2, L);
+        feed(H1, L);
+        feed(H2, L);
       }
     }
   }
@@ -421,6 +674,7 @@ std::string kindOfReason(llvm::StringRef Why) {
 struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
   unsigned NotAsked = 0; ///< checks that an earlier run gave up on
+  unsigned Unmet = 0;    ///< routines with [Verified] that are not proved
   bool Json = false;
   llvm::json::Array Routines; ///< (--json)
   /// Of each kind of reason, the routines that have it, and those that have no
@@ -441,8 +695,37 @@ struct Work {
   std::optional<Script> Sc;
   std::vector<std::string> Answers, Replies;
   std::vector<bool> Cached;
+  std::vector<bool> InBits; ///< the answer is that of a script in bit vectors
   size_t Missing = 0;
+  std::set<size_t> Found; ///< the guesses that Sc has as invariants
   explicit Work(const verify::Routine &R) : R(R) {}
+
+  /// Sc is known: looks for the answers of earlier runs.
+  void prepare(const Solver &S, const Cache &C) {
+    size_t Count = R.Obligations.size();
+    Answers.resize(Count);
+    Replies.resize(Count);
+    Cached.resize(Count);
+    InBits.resize(Count);
+    for (size_t I = 0; I < Count && I < Sc->Checks.size(); ++I) {
+      Cached[I] = C.load(Sc->Checks[I].Key, S.Seconds, Answers[I], Replies[I]);
+      Missing += !Cached[I];
+    }
+  }
+
+  size_t proved() const {
+    return static_cast<size_t>(llvm::count(Answers, "unsat"));
+  }
+
+  /// All but the routine is that of W, the same one.
+  void take(Work &&W) {
+    Sc = std::move(W.Sc);
+    Answers = std::move(W.Answers);
+    Replies = std::move(W.Replies);
+    Cached = std::move(W.Cached);
+    InBits = std::move(W.InBits);
+    Found = std::move(W.Found);
+  }
 };
 
 /// Asks the solver for the answers that are missing, of all the routines at
@@ -450,15 +733,37 @@ struct Work {
 bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   // First without the exact meaning of operations on bits, which can keep a
   // solver from what does not need it. Only "unsat" counts then: it knows
-  // less than is true, so it proves nothing false, but a "sat" may be.
-  for (bool Weak : {true, false}) {
+  // less than is true, so it proves nothing false, but a "sat" may be. Then
+  // those of a routine with such operations in bit vectors only, which solvers
+  // are good at, and last as they are.
+  enum Form { Weak, Bits, Whole };
+  for (Form As : {Weak, Bits, Whole}) {
     std::vector<Work *> Asked;
     std::vector<std::string> Scripts;
-    for (Work &W : Works)
-      if (W.Missing && (!Weak || W.Sc->HasWeaker)) {
-        Asked.push_back(&W);
-        Scripts.push_back(W.Sc->without(W.Answers, Weak));
+    std::vector<std::vector<size_t>> Checks; // what each script asks
+    std::vector<std::vector<bool>> Counts;   // a "sat" does
+    for (Work &W : Works) {
+      if (!W.Missing || (As == Weak && !W.Sc->HasWeaker) ||
+          (As == Bits && !W.Sc->HasBits))
+        continue;
+      if (As == Bits) {
+        verify::BitScript B = verify::bitVectors(
+            W.Sc->Lines, [&](size_t I) { return W.Answers[I].empty(); }, {});
+        if (B.Checks.empty())
+          continue;
+        Scripts.push_back(std::move(B.Text));
+        Checks.push_back(std::move(B.Checks));
+        Counts.push_back(std::move(B.Exact));
+      } else {
+        Scripts.push_back(W.Sc->without(W.Answers, As == Weak));
+        Checks.emplace_back();
+        for (size_t I = 0; I < W.Answers.size(); ++I)
+          if (W.Answers[I].empty())
+            Checks.back().push_back(I);
+        Counts.emplace_back(Checks.back().size(), As == Whole);
       }
+      Asked.push_back(&W);
+    }
     std::vector<std::vector<std::string>> Replies;
     std::vector<int> Status;
     if (!Asked.empty() && !S.run(Scripts, Replies, Status)) {
@@ -487,23 +792,24 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
           Said.push_back(L);
       }
       size_t Answered = Said.size();
-      if (Short && Answered < W.Missing) // (it gave up on the rest)
-        Said.resize(W.Missing, "unknown");
-      if (Said.size() != W.Missing) {
+      size_t Want = Checks[K].size();
+      if (Short && Answered < Want) // (it gave up on the rest)
+        Said.resize(Want, "unknown");
+      if (Said.size() != Want) {
         llvm::errs() << "p3: error: the solver answered " << Said.size()
-                     << " of " << W.Missing << " checks of " << W.R.Name
+                     << " of " << Want << " checks of " << W.R.Name
                      << (Lines.empty() ? "" : ": " + Lines.front()) << '\n';
         return false;
       }
-      size_t Next = 0;
-      for (size_t I = 0; I < W.Answers.size(); ++I) {
-        if (!W.Answers[I].empty())
-          continue;
+      for (size_t Next = 0; Next < Want; ++Next) {
+        size_t I = Checks[K][Next];
         bool Given = Next < Answered;
-        const std::string &Answer = Said[Next++];
-        if (Weak && Answer != "unsat")
+        const std::string &Answer = Said[Next];
+        if (As != Whole && Answer != "unsat" &&
+            (Answer != "sat" || !Counts[K][Next]))
           continue;
         W.Answers[I] = Answer;
+        W.InBits[I] = As == Bits;
         --W.Missing;
         if (Answer == "unsat")
           C.store(W.Sc->Checks[I].Key, Answer, "");
@@ -515,15 +821,30 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   // The values of each check that fails.
   std::vector<std::pair<Work *, size_t>> Failed;
   std::vector<std::string> Scripts;
+  std::vector<std::vector<std::string>> Named; // (in bit vectors: the terms)
   for (Work &W : Works)
     for (size_t I = 0; I < W.Answers.size(); ++I)
       if (W.Answers[I] == "sat" && !W.Cached[I]) {
-        if (W.R.Obligations[I].Inputs.empty()) {
+        std::vector<std::string> Asks =
+            asksOf(choicesOf(W.Sc->Lines, W.Sc->Checks[I].First));
+        if (W.R.Obligations[I].Inputs.empty() && Asks.empty()) {
           C.store(W.Sc->Checks[I].Key, "sat", "");
           continue;
         }
         Failed.push_back({&W, I});
-        Scripts.push_back(modelScript(W.R, static_cast<unsigned>(I)));
+        Named.emplace_back();
+        if (W.InBits[I]) {
+          std::vector<std::string> All;
+          for (const auto &[Name, Constant] : W.R.Obligations[I].Inputs)
+            All.push_back(Constant);
+          All.insert(All.end(), Asks.begin(), Asks.end());
+          verify::BitScript B = verify::bitVectors(
+              W.Sc->Lines, [&, I = I](size_t N) { return N == I; }, All);
+          Scripts.push_back(std::move(B.Text));
+          Named.back() = std::move(B.Asked);
+          continue;
+        }
+        Scripts.push_back(modelScript(W.R, static_cast<unsigned>(I), Asks, W.Found));
       }
   std::vector<std::vector<std::string>> Models;
   std::vector<int> Status;
@@ -532,15 +853,385 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   for (size_t K = 0; K < Failed.size(); ++K) {
     auto [W, I] = Failed[K];
     bool After = false;
+    size_t Next = 0;
     for (const std::string &L : Models[K]) {
-      if (After)
+      if (After && !W->InBits[I]) {
         W->Replies[I] += L + " ";
+      } else if (After && Next < Named[K].size()) {
+        // (as if it had been asked for numbers)
+        if (std::string V = verify::bitValue(L); !V.empty())
+          W->Replies[I] += "(" + Named[K][Next] + " " + V + ") ";
+        ++Next;
+      }
       After |= L == "sat"; // (this time it may give up, and have no values)
     }
     if (After)
       C.store(W->Sc->Checks[I].Key, "sat", W->Replies[I]);
   }
   return true;
+}
+
+/// W with the guesses in Found as invariants, and the answers that are known:
+/// what was proved without them is.
+Work withFound(const Work &W, const std::set<size_t> &Found, const Solver &S,
+               const Cache &C) {
+  Work New(W.R);
+  New.Found = Found;
+  std::vector<std::string> Lines;
+  for (const std::string &L : W.Sc->Lines) {
+    auto G = GuessLine::read(L);
+    Lines.push_back(G && Found.count(G->Index)
+                        ? ("(assert " + G->Claim + ")").str()
+                        : L);
+  }
+  New.Sc.emplace(std::move(Lines), S.Id);
+  New.prepare(S, C);
+  for (size_t I = 0; I < New.Answers.size(); ++I)
+    if (W.Answers[I] == "unsat" && New.Answers[I] != "unsat") {
+      New.Missing -= New.Answers[I].empty();
+      New.Answers[I] = "unsat";
+      C.store(New.Sc->Checks[I].Key, "unsat", "");
+    }
+  return New;
+}
+
+/// The search for the invariants of the loops of one routine.
+struct Search {
+  Work *Of;
+  std::string Key;           ///< of what was found, in the cache
+  std::set<size_t> Set;      ///< the guesses that are left
+  std::optional<Work> Tried; ///< the routine with them
+  std::set<size_t> Must;     ///< the checks that they have to prove
+  std::vector<size_t> Order; ///< which to try without, the next one last
+  bool Cached = false, Settled = false;
+
+  /// What asks whether each guess in Set but Without holds where it has to, if
+  /// all of them do elsewhere, and the checks in Must. Asked: the guess that
+  /// each question is about.
+  std::string script(std::optional<size_t> Without,
+                     std::vector<std::optional<size_t>> &Asked) const {
+    const Script &Sc = *Of->Sc;
+    std::string Out;
+    size_t Next = 0;
+    for (size_t I = 0; I < Sc.Lines.size(); ++I) {
+      llvm::StringRef L = Sc.Lines[I];
+      if (Next < Sc.Checks.size() && I == Sc.Checks[Next].First) {
+        if (Must.count(Next++)) {
+          for (size_t K = I; K < I + 5; ++K)
+            Out += Sc.Lines[K] + "\n";
+          Asked.push_back(std::nullopt);
+        }
+        I += 4;
+      } else if (auto G = GuessLine::read(L)) {
+        if (!Set.count(G->Index) || G->Index == Without)
+          continue;
+        if (G->Asked) {
+          Out += ("(push 1)\n(assert (not " + G->Claim +
+                  "))\n(check-sat)\n(pop 1)\n")
+                     .str();
+          Asked.push_back(G->Index);
+        }
+        Out += ("(assert " + G->Claim + ")\n").str();
+      } else if (L.starts_with(Script::Weaker)) {
+        Out += L.substr(Script::Weaker.size()).str() + "\n";
+        if (!llvm::StringRef(Sc.Lines[I + 1]).starts_with(Script::Weaker))
+          ++I; // (as in Script::without)
+      } else if (!L.starts_with(";")) {
+        Out += Sc.Lines[I] + "\n";
+      }
+    }
+    return Out;
+  }
+};
+
+/// The answers to Scripts, Count[K] to each (what has no answer is "unknown").
+std::vector<std::vector<std::string>>
+answersTo(const std::vector<std::string> &Scripts,
+          const std::vector<size_t> &Count, const Solver &S) {
+  std::vector<std::vector<std::string>> Replies, Out(Scripts.size());
+  std::vector<int> Status;
+  if (!Scripts.empty() && !S.run(Scripts, Replies, Status))
+    Replies.assign(Scripts.size(), {});
+  for (size_t K = 0; K < Scripts.size(); ++K) {
+    for (const std::string &L : Replies[K]) {
+      if (llvm::StringRef(L).starts_with("(error")) // (see ask)
+        break;
+      if (isAnswer(L))
+        Out[K].push_back(L);
+    }
+    Out[K].resize(Count[K], "unknown");
+  }
+  return Out;
+}
+
+/// Routines that are not proved may lack an invariant: looks for some among
+/// the guesses of the encoder. First those that every loop keeps, if they are
+/// all taken to hold when an iteration starts: without those that are not kept
+/// the others are asked again, until all are. So a routine with them is as good
+/// as one where they are written. Then, if more is proved with them, which of
+/// them are not needed.
+bool findInvariants(std::vector<Work> &Works, const Solver &Given,
+                    const Cache &C) {
+  Solver S = Given;
+  S.Seconds = std::min(S.Seconds, 1u); // (there are many questions, most easy)
+  std::vector<Search> All;
+  for (Work &W : Works) {
+    if (!W.Sc || W.R.Guesses.empty() || W.proved() == W.Answers.size())
+      continue;
+    Search &F = All.emplace_back();
+    F.Of = &W;
+    uint64_t H1 = Script::Seed1, H2 = Script::Seed2;
+    auto Feed = [&](llvm::StringRef L) {
+      Script::feed(H1, L);
+      Script::feed(H2, L);
+    };
+    Feed(S.Id);
+    Feed("guesses");
+    for (const std::string &L : W.Sc->Lines)
+      if (llvm::StringRef(L).starts_with(";") ? GuessLine::read(L).has_value()
+                                              : !llvm::StringRef(L).starts_with("(echo "))
+        Feed(L); // (not the lines, which may move)
+    F.Key = Script::keyOf(H1, H2);
+    std::string Answer, Reply;
+    F.Cached = C.load(F.Key, Given.Seconds, Answer, Reply);
+    for (size_t I = 0; !F.Cached && I < W.R.Guesses.size(); ++I)
+      F.Set.insert(I);
+    llvm::SmallVector<llvm::StringRef, 0> Numbers;
+    if (F.Cached && Answer == "sat")
+      llvm::StringRef(Reply).split(Numbers, ' ', -1, /*KeepEmpty=*/false);
+    for (llvm::StringRef N : Numbers)
+      if (size_t I; !N.getAsInteger(10, I) && I < W.R.Guesses.size())
+        F.Set.insert(I);
+  }
+  // Asks a question about each of those Wanted; Take gets the answers.
+  auto Ask = [&](llvm::function_ref<bool(const Search &)> Wanted,
+                 llvm::function_ref<
+                     void(Search &, const std::vector<std::optional<size_t>> &,
+                          const std::vector<std::string> &)>
+                     Take) {
+    std::vector<Search *> Who;
+    std::vector<std::string> Scripts;
+    std::vector<std::vector<std::optional<size_t>>> Asked;
+    std::vector<size_t> Count;
+    for (Search &F : All)
+      if (!F.Cached && !F.Set.empty() && Wanted(F)) {
+        Who.push_back(&F);
+        Asked.emplace_back();
+        Scripts.push_back(F.script(F.Order.empty()
+                                       ? std::nullopt
+                                       : std::optional<size_t>(F.Order.back()),
+                                   Asked.back()));
+        Count.push_back(Asked.back().size());
+      }
+    auto Answers = answersTo(Scripts, Count, S);
+    for (size_t K = 0; K < Who.size(); ++K)
+      Take(*Who[K], Asked[K], Answers[K]);
+    return !Who.empty();
+  };
+  // Proves the routines again, with what is left of their guesses (Cached: with
+  // those that an earlier run found, whose answers it kept too).
+  auto Again = [&](bool Cached) {
+    std::vector<Search *> Who;
+    std::vector<Work> Tried;
+    for (Search &F : All)
+      if (!F.Set.empty() && F.Cached == Cached) {
+        Who.push_back(&F);
+        Tried.push_back(withFound(*F.Of, F.Set, Given, C));
+      }
+    if (!ask(Tried, Cached ? Given : S, C))
+      return false;
+    for (size_t K = 0; K < Who.size(); ++K)
+      Who[K]->Tried.emplace(std::move(Tried[K]));
+    return true;
+  };
+
+  while (Ask([](const Search &F) { return !F.Settled; },
+             [](Search &F, const std::vector<std::optional<size_t>> &Asked,
+                const std::vector<std::string> &Answers) {
+               F.Settled = true;
+               for (size_t K = 0; K < Asked.size(); ++K)
+                 if (Answers[K] != "unsat") {
+                   F.Set.erase(*Asked[K]);
+                   F.Settled = false;
+                 }
+             }))
+    ;
+  if (!Again(true) || !Again(false))
+    return false;
+  for (Search &F : All) {
+    if (F.Cached || F.Set.empty())
+      continue;
+    const std::vector<std::string> &Old = F.Of->Answers, &New = F.Tried->Answers;
+    for (size_t I = 0; I < New.size(); ++I)
+      if (Old[I] != "unsat" && New[I] == "unsat")
+        F.Must.insert(I);
+    if (F.Must.empty()) {
+      F.Set.clear();
+      continue;
+    }
+    // (those in words go before the others, and the later first)
+    for (bool Exact : {true, false})
+      for (size_t I : F.Set)
+        if (F.Of->R.Guesses[I].Exact == Exact)
+          F.Order.push_back(I);
+  }
+  while (Ask([](const Search &F) { return !F.Order.empty(); },
+             [](Search &F, const std::vector<std::optional<size_t>> &,
+                const std::vector<std::string> &Answers) {
+               if (llvm::all_of(Answers, [](const std::string &A) {
+                     return A == "unsat";
+                   }))
+                 F.Set.erase(F.Order.back());
+               F.Order.pop_back();
+             }))
+    ;
+  for (Search &F : All) {
+    if (!F.Cached) {
+      std::string Numbers;
+      for (size_t I : F.Set)
+        Numbers += (Numbers.empty() ? "" : " ") + std::to_string(I);
+      // (nothing: the solver may have given up, and may not with more time)
+      if (F.Set.empty())
+        C.store(F.Key, "unknown", std::to_string(Given.Seconds));
+      else
+        C.store(F.Key, "sat", Numbers);
+      // Without those that were not needed the answers are the same: the values
+      // that make a check fail do so when less is known. (One that the solver
+      // gave up on had all its time without them.)
+      if (!F.Set.empty()) {
+        Work New = withFound(*F.Of, F.Set, Given, C);
+        New.Answers = F.Tried->Answers;
+        New.Replies = F.Tried->Replies;
+        New.InBits = F.Tried->InBits;
+        for (size_t I = 0; I < New.Answers.size(); ++I) {
+          const std::string &A = New.Answers[I];
+          New.Cached[I] = false;
+          C.store(New.Sc->Checks[I].Key, A,
+                  A == "sat"       ? New.Replies[I]
+                  : A == "unknown" ? std::to_string(Given.Seconds)
+                                   : "");
+        }
+        F.Tried.emplace(std::move(New));
+      }
+    }
+    if (!F.Set.empty() && F.Tried->proved() > F.Of->proved())
+      F.Of->take(std::move(*F.Tried));
+  }
+  return true;
+}
+
+/// A Reach of a routine: what is asked there, and the answer.
+struct Reached {
+  std::string At;   ///< line:column
+  std::string What; ///< "requires", "before F" or "after F"
+  std::string Script, Key, Answer;
+};
+
+std::vector<Reached> reaches(const Script &Sc, const std::string &Solver) {
+  constexpr llvm::StringLiteral Mark = "; reach ";
+  std::vector<Reached> Out;
+  std::string Text;
+  uint64_t H1 = Script::Seed1, H2 = Script::Seed2;
+  Script::feed(H1, Solver);
+  Script::feed(H2, Solver);
+  for (size_t I = 0; I < Sc.Lines.size(); ++I) {
+    llvm::StringRef L = Sc.Lines[I];
+    if (L == "(push 1)") { // (a check: what it shows is said again after it)
+      I += 4;
+    } else if (L.consume_front(Mark)) {
+      auto [At, Rest] = L.split(' ');
+      auto [What, Term] = Rest.split(": ");
+      std::string Ask = ("(assert " + Term + ")\n(check-sat)").str();
+      uint64_t K1 = H1, K2 = H2;
+      Script::feed(K1, Ask);
+      Script::feed(K2, Ask);
+      Out.push_back({At.str(), What.str(), Text + Ask + "\n",
+                     Script::keyOf(K1, K2), ""});
+    } else if (!L.starts_with(";")) {
+      Text += Sc.Lines[I] + "\n";
+      Script::feed(H1, L);
+      Script::feed(H2, L);
+    }
+  }
+  return Out;
+}
+
+/// What is proved is of little use where nothing satisfies the requires, or
+/// what a routine that is not verified here promises: asks for it, of the
+/// routines that are Proved, and gives the warnings of each: where, and what.
+std::vector<std::vector<std::pair<std::string, std::string>>>
+unreachable(const std::vector<Work> &Works, const std::vector<bool> &Proved,
+            const Solver &S, const Cache &C) {
+  std::vector<std::vector<Reached>> All(Works.size());
+  std::vector<Reached *> Asked;
+  std::vector<std::string> Scripts;
+  for (size_t N = 0; N < Works.size(); ++N) {
+    if (!Proved[N] || !Works[N].Sc)
+      continue;
+    All[N] = reaches(*Works[N].Sc, S.Id);
+    for (Reached &Q : All[N]) {
+      std::string Reply;
+      if (C.load(Q.Key, S.Seconds, Q.Answer, Reply))
+        continue;
+      Asked.push_back(&Q);
+      Scripts.push_back(Q.Script);
+    }
+  }
+  std::vector<std::vector<std::string>> Replies;
+  std::vector<int> Status;
+  if (!Asked.empty() && S.run(Scripts, Replies, Status))
+    for (size_t K = 0; K < Asked.size(); ++K)
+      if (Replies[K].size() == 1 && isAnswer(Replies[K][0])) {
+        Asked[K]->Answer = Replies[K][0];
+        C.store(Asked[K]->Key, Asked[K]->Answer,
+                Asked[K]->Answer == "unknown" ? std::to_string(S.Seconds) : "");
+      }
+  std::vector<std::vector<std::pair<std::string, std::string>>> Out(
+      Works.size());
+  for (size_t N = 0; N < Works.size(); ++N) {
+    std::string Before;
+    for (const Reached &Q : All[N]) {
+      llvm::StringRef What = Q.What;
+      if (What.starts_with("before "))
+        Before = Q.Answer;
+      else if (Q.Answer != "unsat")
+        continue;
+      else if (What == "requires")
+        Out[N].push_back({Q.At, "no value satisfies the requires of " +
+                                    Works[N].R.Name});
+      else if (What.consume_front("after ") && Before == "sat")
+        Out[N].push_back(
+            {Q.At, ("nothing satisfies what " + What + " ensures here").str()});
+    }
+  }
+  return Out;
+}
+
+/// The routines that are not proved among those that the proofs of Works[N]
+/// rest on: which, and what became of them. One that is proved may rest on
+/// others in turn.
+std::vector<std::pair<std::string, std::string>>
+restsOn(const std::vector<Work> &Works, const std::vector<std::string> &Status,
+        size_t N) {
+  std::vector<std::pair<std::string, std::string>> Out;
+  std::set<size_t> Seen{N};
+  std::function<void(size_t)> Visit = [&](size_t From) {
+    for (const std::string &Name : Works[From].R.RestsOn)
+      for (size_t K = 0; K < Works.size(); ++K) {
+        const verify::Routine &R = Works[K].R;
+        if (R.Name + " (line " + std::to_string(R.Line) + ")" != Name)
+          continue;
+        if (!Seen.insert(K).second)
+          break;
+        if (Status[K] == "proved")
+          Visit(K);
+        else
+          Out.push_back({R.Name, Status[K]});
+        break;
+      }
+  };
+  Visit(N);
+  return Out;
 }
 
 /// Proves the routines of one file and reports them. False if the solver
@@ -555,24 +1246,40 @@ bool report(const std::vector<verify::Routine> &Routines,
     if (!Count)
       continue;
     W.Sc.emplace(R, S.Id);
-    W.Answers.resize(Count);
-    W.Replies.resize(Count);
-    W.Cached.resize(Count);
-    for (size_t I = 0; I < Count && I < W.Sc->Checks.size(); ++I) {
-      W.Cached[I] =
-          C.load(W.Sc->Checks[I].Key, S.Seconds, W.Answers[I], W.Replies[I]);
-      W.Missing += !W.Cached[I];
-    }
+    W.prepare(S, C);
   }
-  if (!ask(Works, S, C))
+  if (!ask(Works, S, C) || !findInvariants(Works, S, C))
     return false;
+  std::vector<std::string> All; // (what became of each)
+  std::vector<bool> Proved;
   for (const Work &W : Works) {
+    All.push_back(llvm::is_contained(W.Answers, "sat") ? "failed"
+                  : !W.R.Unsupported.empty() ||
+                          llvm::is_contained(W.Answers, "unknown")
+                      ? "unknown"
+                      : "proved");
+    Proved.push_back(All.back() == "proved");
+  }
+  auto Warnings = unreachable(Works, Proved, S, C);
+  for (size_t N = 0; N < Works.size(); ++N) {
+    const Work &W = Works[N];
     const verify::Routine &R = W.R;
     const std::vector<std::string> &Answers = W.Answers;
     std::string Where = File + ":" + std::to_string(R.Line) + ": ";
     llvm::json::Object Entry{{"name", R.Name},
                              {"file", File},
                              {"line", static_cast<int64_t>(R.Line)}};
+    // What keeps a routine with [Verified] from being what it asks ("": nothing).
+    auto Verified = [&](const std::string &But) {
+      if (!R.Verified)
+        return;
+      Entry["verified"] = But.empty();
+      if (But.empty())
+        return;
+      ++T.Unmet;
+      T.text() << Where << "required " << R.Name << ": it is [Verified], but "
+               << But << '\n';
+    };
     if (!R.Unsupported.empty()) {
       T.text() << Where << "unknown  " << R.Name << ": " << R.Unsupported
                << '\n';
@@ -592,6 +1299,7 @@ bool report(const std::vector<verify::Routine> &Routines,
         ++T.Why[Kind].first;
         T.Why[Kind].second += Kinds.size() == 1;
       }
+      Verified("it is unknown");
       T.Routines.push_back(std::move(Entry));
       continue;
     }
@@ -626,34 +1334,55 @@ bool report(const std::vector<verify::Routine> &Routines,
       ++Bad;
       T.text() << At << "failed   " << R.Name << ": " << O.Message << '\n';
       Failure["status"] = "failed";
-      if (!W.Replies[I].empty()) {
-        std::map<std::string, std::string> V = values(W.Replies[I]);
-        std::string When;
-        llvm::json::Object Values;
-        for (const auto &[Name, Constant] : O.Inputs)
-          if (V.count(Constant)) {
-            When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
-            Values[Name] = V[Constant];
-          }
-        if (!When.empty()) {
-          T.text() << "    when " << When << '\n';
-          Failure["values"] = std::move(Values);
+      std::map<std::string, std::string> V = values(W.Replies[I]);
+      std::string When;
+      llvm::json::Object Values;
+      for (const auto &[Name, Constant] : O.Inputs)
+        if (V.count(Constant)) {
+          When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
+          Values[Name] = V[Constant];
         }
-      }
+      if (!When.empty())
+        Failure["values"] = std::move(Values);
+      // (also without values: a string has none to show)
+      Told Chosen = tellChoices(
+          choicesOf(W.Sc->Lines, W.Sc->Checks[I].First), W.Replies[I], V);
+      if (!Chosen.When.empty())
+        When += (When.empty() ? "" : ", and ") + Chosen.When;
+      if (!When.empty())
+        T.text() << "    when " << When << '\n';
+      if (!Chosen.Why.empty())
+        T.text() << "    this may never occur: " << Chosen.Why << '\n';
+      if (!Chosen.Json.empty())
+        Failure["chosen"] = std::move(Chosen.Json);
       Failures.push_back(std::move(Failure));
     }
     const char *Status = "proved";
     if (Bad) {
       ++T.Failed;
       Status = "failed";
+      Verified("it failed");
     } else if (Open) {
       ++T.Unknown;
       Status = "unknown";
+      Verified("it is unknown");
     } else {
       ++T.Proved;
       T.text() << Where << "proved   " << R.Name << " ("
                << R.Obligations.size()
                << (R.Obligations.size() == 1 ? " check" : " checks") << ")";
+      std::string But;
+      llvm::json::Array Rests;
+      for (const auto &[Name, State] : restsOn(Works, All, N)) {
+        T.text() << ", if " << Name << " is right (it "
+                 << (State == "failed" ? "failed" : "is unknown") << ")";
+        Rests.push_back(llvm::json::Object{{"name", Name}, {"status", State}});
+        if (But.empty())
+          But = "it relies on " + Name + ", which " +
+                (State == "failed" ? "failed" : "is unknown");
+      }
+      if (!Rests.empty())
+        Entry["restsOn"] = std::move(Rests);
       // Whether it ends is another matter than whether a check can fail.
       if (R.Ends == "yes") {
         T.text() << "; ends";
@@ -664,7 +1393,12 @@ bool report(const std::vector<verify::Routine> &Routines,
         Entry["endsReason"] = R.Ends;
       }
       if (T.Strict) {
-        if (R.NotElidable.empty()) {
+        if (!W.Found.empty()) {
+          // (the compiler does not know of them)
+          const char *Why = "its proof needs an invariant that is not written";
+          T.text() << "; keeps its checks: " << Why;
+          Entry["keepsChecks"] = Why;
+        } else if (R.NotElidable.empty()) {
           T.text() << "; its checks can be removed";
           T.Elidable.insert(verify::scriptHash(R) + " " + R.Name);
         } else {
@@ -673,6 +1407,34 @@ bool report(const std::vector<verify::Routine> &Routines,
         }
       }
       T.text() << '\n';
+      llvm::json::Array Warned;
+      for (const auto &[At, What] : Warnings[N]) {
+        T.text() << File << ":" << At << ": warning  " << R.Name << ": " << What
+                 << '\n';
+        auto [L, Column] = llvm::StringRef(At).split(':');
+        int64_t LineNo = 0, ColumnNo = 0;
+        L.getAsInteger(10, LineNo);
+        Column.getAsInteger(10, ColumnNo);
+        Warned.push_back(llvm::json::Object{
+            {"line", LineNo}, {"column", ColumnNo}, {"message", What}});
+        if (But.empty())
+          But = What;
+      }
+      Verified(But);
+      if (!Warned.empty())
+        Entry["warnings"] = std::move(Warned);
+    }
+    if (!W.Found.empty()) {
+      llvm::json::Array Found;
+      for (size_t I : W.Found) {
+        const verify::Guess &G = R.Guesses[I];
+        T.text() << "    found: " << (G.Exact ? "invariant " : "") << G.Text
+                 << " (line " << G.Line << ")\n";
+        Found.push_back(llvm::json::Object{{"line", static_cast<int64_t>(G.Line)},
+                                           {"text", G.Text},
+                                           {"exact", G.Exact}});
+      }
+      Entry["found"] = std::move(Found);
     }
     Entry["status"] = Status;
     Entry["checks"] = static_cast<int64_t>(R.Obligations.size());
@@ -866,7 +1628,10 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     for (const std::string &A : Assumed)
       llvm::outs() << "assumed: " << A << '\n';
     llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
-                 << " failed, " << T.Unknown << " unknown\n";
+                 << " failed, " << T.Unknown << " unknown";
+    if (T.Unmet)
+      llvm::outs() << "; " << T.Unmet << " [Verified] not proved";
+    llvm::outs() << '\n';
   }
   if (T.NotAsked) { // (not in the report: it is the same as the first time)
     llvm::outs().flush();
@@ -896,5 +1661,5 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
   if (!O.WriteElision.empty() &&
       !Write(O.WriteElision, verify::elisionHeader() + "\n", T.Elidable))
     return 1;
-  return OK && !T.Failed ? 0 : 1;
+  return OK && !T.Failed && !T.Unmet ? 0 : 1;
 }
