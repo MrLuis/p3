@@ -19,6 +19,8 @@
 #include "p3/Basic/Directives.h"
 #include "p3/Basic/LangOptions.h"
 #include "p3/Basic/SourceManager.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
 #include <string>
@@ -115,6 +117,29 @@ void printSmtLib(const Routine &R, llvm::raw_ostream &OS);
 /// A name for all that the solver is told and asked about R (32 hex digits):
 /// two 64-bit hashes of its script without the comments and the messages.
 std::string scriptHash(const Routine &R);
+
+/// Checks of a script, written in bit vectors only (see BitVectors.cpp).
+struct BitScript {
+  std::string Text;
+  std::vector<size_t> Checks; ///< those it asks, by their place in the script
+  /// Of each of them: all that is known was written, so that "sat" counts. An
+  /// "unsat" always does.
+  std::vector<bool> Exact;
+  std::vector<std::string> Asked; ///< the terms whose values it asks for
+};
+
+/// The lines of a script (printSmtLib) have operations on bits.
+bool hasBits(llvm::ArrayRef<std::string> Lines);
+
+/// Those of the Wanted checks that can be written so; after each, the values
+/// of Asks.
+BitScript bitVectors(llvm::ArrayRef<std::string> Lines,
+                     llvm::function_ref<bool(size_t)> Wanted,
+                     llvm::ArrayRef<std::string> Asks);
+
+/// The value in the solver's reply for one of Asked, as the first script would
+/// have it: a number, "(- 5)", "true" or "false". Empty: none was understood.
+std::string bitValue(llvm::StringRef Reply);
 
 /// The first line of the file of `p3 verify --write-elision`: it is of use to
 /// the same version of the compiler only.

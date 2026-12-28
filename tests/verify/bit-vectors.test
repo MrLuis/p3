@@ -1,0 +1,117 @@
+; Operations on bits, asked in bit vectors only when nothing else answers (docs/verification.md,
+; "Operations on bits"). The routines whose names start with Bad have a claim that does not
+; hold, and what makes it fail is given. The program is also run: its numbers agree.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/b.pas | FileCheck %s
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 --json %t/b.pas | FileCheck %s --check-prefix=JSON
+; RUN: %p3-project verify --mode=objfpc --timeout=2 %t/s.pas | FileCheck %s --check-prefix=STORED
+; RUN: %p3 --mode=objfpc %t/b.pas -o %t/b && %t/b | FileCheck %s --check-prefix=OUT
+
+; CHECK: proved   Up (5 checks)
+; CHECK-NEXT: proved   Swap (1 check)
+; CHECK-NEXT: proved   Rotated (3 checks)
+; CHECK-NEXT: proved   Both (4 checks)
+; CHECK-NEXT: proved   Pairs (13 checks)
+; CHECK-NEXT: proved   Join (8 checks)
+; CHECK-NEXT: failed   BadUp: ensures (line 55)
+; CHECK-NEXT: when N = {{[0-9]+$}}
+; CHECK-NEXT: failed   BadMask: ensures (line 62)
+; CHECK-NEXT: when N = -{{[0-9]+}}, Q = 184467440737095516{{0[1-9]|1[0-5]}}{{$}}
+
+; JSON: "failures":[{{.*}}"values":{"N":"{{[0-9]+}}"}{{.*}}"name":"BadUp"
+
+; STORED: Stored
+; STORED: 0 failed
+
+; OUT: 32 32 -9 3 24 -8 170 1992 16
+
+;--- b.pas
+program bitvectors;
+
+{ The next number that 16 divides. }
+function Up(N: Integer): Integer;
+  requires (N >= 0) and (N <= 1000000);
+  ensures Result mod 16 = 0;
+  ensures (Result >= N) and (Result < N + 16);
+begin
+  Result := (N + 15) and not 15;
+end;
+
+procedure Swap(var A, B: Integer);
+  ensures (A = old(B)) and (B = old(A));
+begin
+  A := A xor B;
+  B := A xor B;
+  A := A xor B;
+end;
+
+function Rotated(X: Cardinal; K: Byte): Cardinal;
+  requires (K > 0) and (K < 32);
+  ensures ((Result shr K) or (Result shl (32 - K))) = X;
+begin
+  Rotated := (X shl K) or (X shr (32 - K));
+end;
+
+{ (signs, in 64 bits, and a number that is not a power of two) }
+function Both(A, B: Int64): Int64;
+  ensures (Result < 0) = ((A < 0) and (B < 0));
+  ensures (A >= 0) implies (Result <= A);
+  ensures Result mod 10 < 10;
+begin
+  Both := A and B;
+end;
+
+{ Of each pair of bits, how many are set. }
+function Pairs(B: Byte): Byte;
+  ensures Result = (B and 1) + ((B shr 1) and 1) + 4 * (((B shr 2) and 1) + ((B shr 3) and 1)) +
+    16 * (((B shr 4) and 1) + ((B shr 5) and 1)) + 64 * (((B shr 6) and 1) + (B shr 7));
+begin
+  Pairs := B - ((B shr 1) and $55);
+end;
+
+{ An element is any number of its type. }
+function Join(const A: array of Byte; I: Integer): Integer;
+  requires (I >= 0) and (I < High(A));
+  ensures (Result and $FF) = A[I];
+  ensures (Result shr 8) = A[I + 1];
+begin
+  Join := A[I] or (A[I + 1] shl 8);
+end;
+
+function BadUp(N: Integer): Integer;
+  requires (N >= 0) and (N <= 1000000);
+  ensures Result > N;
+begin
+  Result := (N + 15) and not 15;
+end;
+
+function BadMask(N: Int64; Q: QWord): Int64;
+  requires (N < -5) and (Q > $FFFFFFFFFFFFFFF0);
+  ensures (Result xor 1) >= 0;
+begin
+  BadMask := (N or Int64(Q and 1)) xor 3;
+end;
+
+var X, Y: Integer; Z: array[0..1] of Byte;
+begin
+  X := 3; Y := -9;
+  Swap(X, Y);
+  Z[0] := 200; Z[1] := 7;
+  WriteLn(Up(17), ' ', Up(32), ' ', X, ' ', Y, ' ', Rotated($80000001, 4), ' ',
+    Both(-4, -7), ' ', Pairs(255), ' ', Join(Z, 0), ' ', BadUp(16));
+end.
+;--- s.pas
+program stored;
+{ (true, but what is stored in an array is not in the bit vectors: no solver
+  says that it fails) }
+procedure Stored(X: Integer);
+var A: array[0..3] of Integer;
+begin
+  A[0] := X xor 5;
+  A[1] := A[0] xor 5;
+  Assert(A[1] = X);
+end;
+
+begin
+end.

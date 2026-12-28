@@ -221,10 +221,38 @@ A routine that calls others ends only if they do, which is listed under
 `and`, `or`, `xor` and shifts by a variable are hard for a solver that also
 reasons about numbers. It is first told only their bounds (`0 <= A and B <= A`
 for numbers that are not negative, the range of the type for `shl`), which is
-enough for an index such as `Look[Buf and 1023]`. What that does not prove is
-asked again with their exact meaning, and only that answer can be `failed`.
-`--emit-smt` shows the exact script, with the bounds in comments
-(`; weaker: ...`).
+enough for an index such as `Look[Buf and 1023]`.
+
+What that does not prove is asked again with every number as a bit vector,
+which solvers are good at. Each gets as many bits as its value can need, so
+that nothing wraps that does not wrap in the program. These are proved in less
+than a second:
+
+```pascal
+function Up(N: Integer): Integer;
+  requires (N >= 0) and (N <= 1000000);
+  ensures Result mod 16 = 0;
+  ensures (Result >= N) and (Result < N + 16);
+begin
+  Result := (N + 15) and not 15;
+end;
+
+procedure Swap(var A, B: Integer);
+  ensures (A = old(B)) and (B = old(A));
+begin
+  A := A xor B;
+  B := A xor B;
+  A := A xor B;
+end;
+```
+
+A quantifier, what is stored in an array, a real number and a `div` or `mod`
+by a variable cannot be written so. They are left out, and then this can prove
+a check but not say that it is `failed`. What is still open is asked a last
+time with the numbers and the exact meaning of the operations.
+
+`--emit-smt` shows this last script, with the bounds in comments
+(`; weaker: ...`). The one in bit vectors is made from it when it is needed.
 
 ## Arrays
 
