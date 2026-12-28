@@ -39,9 +39,20 @@ type
     obligations: TPtrList; { of PObligation }
     assumptions: TPtrList; { of PStr }
     reasons: TPtrList;     { of PStr: unknown, and the others }
+    restsOn: TPtrList;     { of PStr: 'Name (line N)' }
+    status: string;        { what became of it }
+    reached: TPtrList;     { of PReached }
+    rests, warned: string; { for --json }
     { What is known of its checks: of each, a PStr }
     answers, replies, cached, keys: TPtrList;
     missing: longint;
+  end;
+  { A reach comment of pcverify: what is asked there, and the answer. }
+  PReached = ^TReached;
+  TReached = record
+    at: string;       { line:column }
+    what: string;     { 'requires', 'before F' or 'after F' }
+    script, key, answer: string;
   end;
   { A kind of reason (--why-unknown): how many routines have it, and how many
     have no other. }
@@ -202,6 +213,10 @@ begin
       listInit(r^.obligations);
       listInit(r^.assumptions);
       listInit(r^.reasons);
+      listInit(r^.restsOn);
+      listInit(r^.reached);
+      r^.rests := '';
+      r^.warned := '';
       listAdd(routines, r);
     end
     else if r <> nil then
@@ -213,6 +228,8 @@ begin
       end
       else if startsWith(l, '; also: ') then
         listAdd(r^.reasons, newStr(after(l, '; also: ')))
+      else if startsWith(l, '; rests on: ') then
+        listAdd(r^.restsOn, newStr(after(l, '; rests on: ')))
       else if startsWith(l, '; ends: ') then
         r^.ends := after(l, '; ends: ')
       else if startsWith(l, '; keeps its checks: ') then
@@ -851,7 +868,12 @@ begin
     end;
     s := s + ']';
   end;
-  s := s + ',"status":"' + status + '"}';
+  if r^.rests <> '' then
+    s := s + ',"restsOn":[' + r^.rests + ']';
+  s := s + ',"status":"' + status + '"';
+  if r^.warned <> '' then
+    s := s + ',"warnings":[' + r^.warned + ']';
+  s := s + '}';
   if jsonRoutines <> '' then
     jsonRoutines := jsonRoutines + ',';
   jsonRoutines := jsonRoutines + s;
@@ -986,6 +1008,16 @@ begin
     k := PKind(listGet(whyKinds, i));
     say(column(k^.only) + ' ' + column(k^.all) + '  ' + k^.text);
   end;
+end;
+
+function hasRoutine(const list: TPtrList; r: PRoutine): boolean;
+var
+  i: longint;
+begin
+  hasRoutine := false;
+  for i := 0 to list.count - 1 do
+    if listGet(list, i) = pointer(r) then
+      exit(true);
 end;
 
 { --write-proofs: o of the file fname was proved. }
@@ -1177,6 +1209,183 @@ begin
   end;
 end;
 
+{ The reach comments of r. }
+procedure findReached(r: PRoutine);
+var
+  i, p: longint;
+  h1, h2: int64;
+  text, l, asks: string;
+  q: PReached;
+begin
+  text := '';
+  h1 := feed(firstSeed, solverId);
+  h2 := feed(secondSeed, solverId);
+  i := 0;
+  while i < r^.lines.count do
+  begin
+    l := strAt(r^.lines, i);
+    if l = '(push 1)' then
+      { (a check: what it shows is said again after it) }
+      i := i + 4
+    else if startsWith(l, '; reach ') then
+    begin
+      l := after(l, '; reach ');
+      p := pos(' ', l);
+      new(q);
+      q^.at := copy(l, 1, p - 1);
+      l := copy(l, p + 1, length(l));
+      p := pos(': ', l);
+      q^.what := copy(l, 1, p - 1);
+      asks := '(assert ' + copy(l, p + 2, length(l)) + ')' + #10 + '(check-sat)';
+      q^.script := text + asks + #10;
+      q^.key := hex16(feed(h1, asks)) + hex16(feed(h2, asks));
+      q^.answer := '';
+      listAdd(r^.reached, q);
+    end
+    else if not startsWith(l, ';') then
+    begin
+      text := text + l + #10;
+      h1 := feed(h1, l);
+      h2 := feed(h2, l);
+    end;
+    i := i + 1;
+  end;
+end;
+
+{ What is proved is of little use where nothing satisfies the requires, or what
+  a routine that is not verified here promises: asks for it, of the routines
+  that are proved. }
+procedure askReached(const routines: TPtrList);
+var
+  n, i: longint;
+  r: PRoutine;
+  q: PReached;
+  asked, scripts, replies, ranOut, lines: TPtrList;
+  reply: string;
+begin
+  listInit(asked);
+  listInit(scripts);
+  for n := 0 to routines.count - 1 do
+  begin
+    r := PRoutine(listGet(routines, n));
+    if (r^.status <> 'proved') or (r^.obligations.count = 0) then
+      continue;
+    findReached(r);
+    for i := 0 to r^.reached.count - 1 do
+    begin
+      q := PReached(listGet(r^.reached, i));
+      if cacheLoad(q^.key, q^.answer, reply) then
+        continue;
+      q^.answer := '';
+      listAdd(asked, q);
+      listAdd(scripts, newStr(q^.script));
+    end;
+  end;
+  if asked.count = 0 then
+    exit;
+  if not runSolvers(scripts, replies, ranOut) then
+    exit;
+  for n := 0 to asked.count - 1 do
+  begin
+    splitLines(strAt(replies, n), lines);
+    if lines.count <> 1 then
+      continue;
+    if not isAnswer(strAt(lines, 0)) then
+      continue;
+    q := PReached(listGet(asked, n));
+    q^.answer := strAt(lines, 0);
+    if q^.answer = 'unknown' then
+      cacheStore(q^.key, q^.answer, intToStr(seconds))
+    else
+      cacheStore(q^.key, q^.answer, '');
+  end;
+end;
+
+{ Says what the answers warn of. }
+procedure sayReached(r: PRoutine; const fileName: string);
+var
+  i, colon: longint;
+  q: PReached;
+  before, what: string;
+begin
+  before := '';
+  for i := 0 to r^.reached.count - 1 do
+  begin
+    q := PReached(listGet(r^.reached, i));
+    if startsWith(q^.what, 'before ') then
+    begin
+      before := q^.answer;
+      continue;
+    end;
+    if q^.answer <> 'unsat' then
+      continue;
+    if q^.what = 'requires' then
+      what := 'no value satisfies the requires of ' + r^.name
+    else if before = 'sat' then
+      what := 'nothing satisfies what ' + after(q^.what, 'after ') +
+              ' ensures here'
+    else
+      continue;
+    say(fileName + ':' + q^.at + ': warning  ' + r^.name + ': ' + what);
+    if r^.warned <> '' then
+      r^.warned := r^.warned + ',';
+    colon := pos(':', q^.at);
+    r^.warned := r^.warned + '{"column":' +
+                 copy(q^.at, colon + 1, length(q^.at)) + ',"line":' +
+                 copy(q^.at, 1, colon - 1) + ',"message":' + jsonString(what) +
+                 '}';
+  end;
+end;
+
+{ The routines that are not proved among those that r's proofs rest on, for the
+  report: which, and what became of them. One that is proved may rest on others
+  in turn. }
+function restsOnText(const routines: TPtrList; r: PRoutine): string;
+var
+  seen: TPtrList;
+  text: string;
+
+  procedure visit(from: PRoutine);
+  var
+    i, k: longint;
+    other: PRoutine;
+  begin
+    for i := 0 to from^.restsOn.count - 1 do
+      for k := 0 to routines.count - 1 do
+      begin
+        other := PRoutine(listGet(routines, k));
+        if other^.name + ' (line ' + other^.line + ')' <>
+           strAt(from^.restsOn, i) then
+          continue;
+        if not hasRoutine(seen, other) then
+        begin
+          listAdd(seen, other);
+          if other^.status = 'proved' then
+            visit(other)
+          else
+          begin
+            if other^.status = 'failed' then
+              text := text + ', if ' + other^.name + ' is right (it failed)'
+            else
+              text := text + ', if ' + other^.name + ' is right (it is unknown)';
+            if r^.rests <> '' then
+              r^.rests := r^.rests + ',';
+            r^.rests := r^.rests + '{"name":' + jsonString(other^.name) +
+                        ',"status":"' + other^.status + '"}';
+          end;
+        end;
+        break;
+      end;
+  end;
+
+begin
+  text := '';
+  listInit(seen);
+  listAdd(seen, r);
+  visit(r);
+  restsOnText := text;
+end;
+
 { Proves the routines of one file and reports them. False if the solver could
   not be used. }
 function report(const routines: TPtrList; const fileName: string): boolean;
@@ -1191,6 +1400,19 @@ begin
     recall(PRoutine(listGet(routines, n)));
   if not ask(routines) then
     exit;
+  for n := 0 to routines.count - 1 do
+  begin
+    r := PRoutine(listGet(routines, n));
+    r^.status := 'proved';
+    if r^.unknown <> '' then
+      r^.status := 'unknown';
+    for i := 0 to r^.answers.count - 1 do
+      if strAt(r^.answers, i) = 'sat' then
+        r^.status := 'failed'
+      else if (strAt(r^.answers, i) = 'unknown') and (r^.status = 'proved') then
+        r^.status := 'unknown';
+  end;
+  askReached(routines);
   for n := 0 to routines.count - 1 do
   begin
     r := PRoutine(listGet(routines, n));
@@ -1269,7 +1491,7 @@ begin
       checks := ' checks';
       if count = 1 then
         checks := ' check';
-      checks := ' (' + intToStr(count) + checks + ')';
+      checks := ' (' + intToStr(count) + checks + ')' + restsOnText(routines, r);
       { (whether it ends is another matter than whether a check can fail) }
       if r^.ends = 'yes' then
         checks := checks + '; ends'
@@ -1284,6 +1506,7 @@ begin
         else
           checks := checks + '; keeps its checks: ' + r^.keeps;
       say(where + 'proved   ' + r^.name + checks);
+      sayReached(r, fileName);
     end;
     addEntry(r, fileName, status, failures, count);
     for i := 0 to r^.assumptions.count - 1 do

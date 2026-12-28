@@ -40,10 +40,14 @@ struct Command {
   /// nothing false, but a check that holds can fail.
   /// Exact: assumed, as Assume is, but hard to reason about (it ranges over the
   /// characters of a string): the solver is first asked without it.
-  enum Kind { Declare, Assume, Check, Define, Exact } K;
+  /// Reach: a comment. Can Text be true with all that is assumed up to there? If
+  /// not, what is proved after it says nothing. Sort: "requires", or "before F"
+  /// and "after F", around the assumption of what F ensures.
+  enum Kind { Declare, Assume, Check, Define, Exact, Reach } K;
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
   unsigned Index = 0; ///< Check: of Routine::Obligations
+  unsigned Line = 0, Column = 0;       ///< Reach
   std::string Term = {};               ///< Define
   std::vector<std::string> Facts = {}; ///< Define
 };
@@ -66,6 +70,10 @@ struct Routine {
   std::vector<Command> Commands;
   std::vector<Obligation> Obligations;
   std::vector<std::string> Assumptions; ///< what the proofs rest on
+  /// The routines whose ensures or modifies its proofs rest on, and those of
+  /// them that are verified here too, as "Name (line N)".
+  std::vector<const RoutineDecl *> Relied;
+  std::vector<std::string> RestsOn;
   /// Of a routine with a loop or a recursive call: "yes" if the obligations
   /// show it ends, else why that is not shown. Empty: nothing to show.
   std::string Ends;

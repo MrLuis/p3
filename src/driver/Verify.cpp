@@ -27,6 +27,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -326,6 +327,19 @@ struct Script {
   std::vector<Check> Checks;
   bool HasWeaker = false; ///< it has a weaker form (Command::Define)
 
+  /// A key is two FNV-1a of different seeds, of what is said so far.
+  static constexpr uint64_t Seed1 = 14695981039346656037ull,
+                            Seed2 = 7809847782465536322ull;
+  static void feed(uint64_t &H, llvm::StringRef S) {
+    for (unsigned char C : S)
+      H = (H ^ C) * 1099511628211ull;
+    H = (H ^ '\n') * 1099511628211ull;
+  }
+  static std::string keyOf(uint64_t K1, uint64_t K2) {
+    return llvm::utohexstr(K1, /*LowerCase=*/true, 16) +
+           llvm::utohexstr(K2, /*LowerCase=*/true, 16);
+  }
+
   Script(const verify::Routine &R, const std::string &Solver) {
     std::string Text;
     llvm::raw_string_ostream OS(Text);
@@ -335,15 +349,9 @@ struct Script {
     for (llvm::StringRef L : Split)
       Lines.push_back(L.str());
 
-    // Two FNV-1a of different seeds, of what is said so far.
-    uint64_t H1 = 14695981039346656037ull, H2 = 7809847782465536322ull;
-    auto Feed = [](uint64_t &H, llvm::StringRef S) {
-      for (unsigned char C : S)
-        H = (H ^ C) * 1099511628211ull;
-      H = (H ^ '\n') * 1099511628211ull;
-    };
-    Feed(H1, Solver);
-    Feed(H2, Solver);
+    uint64_t H1 = Seed1, H2 = Seed2;
+    feed(H1, Solver);
+    feed(H2, Solver);
     std::string Values;
     for (size_t I = 0; I < Lines.size(); ++I) {
       llvm::StringRef L = Lines[I];
@@ -353,18 +361,17 @@ struct Script {
         // (not the echo: the line numbers may move)
         uint64_t K1 = H1, K2 = H2;
         for (const std::string *S : {&Values, &Lines[I + 2]}) {
-          Feed(K1, *S);
-          Feed(K2, *S);
+          feed(K1, *S);
+          feed(K2, *S);
         }
-        Checks.push_back({I, llvm::utohexstr(K1, /*LowerCase=*/true, 16) +
-                                 llvm::utohexstr(K2, true, 16)});
+        Checks.push_back({I, keyOf(K1, K2)});
         Values.clear();
         I += 4;
       } else if (L.starts_with(Weaker)) {
         HasWeaker = true;
       } else if (!L.starts_with(";")) {
-        Feed(H1, L);
-        Feed(H2, L);
+        feed(H1, L);
+        feed(H2, L);
       }
     }
   }
@@ -543,6 +550,120 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   return true;
 }
 
+/// A Reach of a routine: what is asked there, and the answer.
+struct Reached {
+  std::string At;   ///< line:column
+  std::string What; ///< "requires", "before F" or "after F"
+  std::string Script, Key, Answer;
+};
+
+std::vector<Reached> reaches(const Script &Sc, const std::string &Solver) {
+  constexpr llvm::StringLiteral Mark = "; reach ";
+  std::vector<Reached> Out;
+  std::string Text;
+  uint64_t H1 = Script::Seed1, H2 = Script::Seed2;
+  Script::feed(H1, Solver);
+  Script::feed(H2, Solver);
+  for (size_t I = 0; I < Sc.Lines.size(); ++I) {
+    llvm::StringRef L = Sc.Lines[I];
+    if (L == "(push 1)") { // (a check: what it shows is said again after it)
+      I += 4;
+    } else if (L.consume_front(Mark)) {
+      auto [At, Rest] = L.split(' ');
+      auto [What, Term] = Rest.split(": ");
+      std::string Ask = ("(assert " + Term + ")\n(check-sat)").str();
+      uint64_t K1 = H1, K2 = H2;
+      Script::feed(K1, Ask);
+      Script::feed(K2, Ask);
+      Out.push_back({At.str(), What.str(), Text + Ask + "\n",
+                     Script::keyOf(K1, K2), ""});
+    } else if (!L.starts_with(";")) {
+      Text += Sc.Lines[I] + "\n";
+      Script::feed(H1, L);
+      Script::feed(H2, L);
+    }
+  }
+  return Out;
+}
+
+/// What is proved is of little use where nothing satisfies the requires, or
+/// what a routine that is not verified here promises: asks for it, of the
+/// routines that are Proved, and gives the warnings of each: where, and what.
+std::vector<std::vector<std::pair<std::string, std::string>>>
+unreachable(const std::vector<Work> &Works, const std::vector<bool> &Proved,
+            const Solver &S, const Cache &C) {
+  std::vector<std::vector<Reached>> All(Works.size());
+  std::vector<Reached *> Asked;
+  std::vector<std::string> Scripts;
+  for (size_t N = 0; N < Works.size(); ++N) {
+    if (!Proved[N] || !Works[N].Sc)
+      continue;
+    All[N] = reaches(*Works[N].Sc, S.Id);
+    for (Reached &Q : All[N]) {
+      std::string Reply;
+      if (C.load(Q.Key, S.Seconds, Q.Answer, Reply))
+        continue;
+      Asked.push_back(&Q);
+      Scripts.push_back(Q.Script);
+    }
+  }
+  std::vector<std::vector<std::string>> Replies;
+  std::vector<int> Status;
+  if (!Asked.empty() && S.run(Scripts, Replies, Status))
+    for (size_t K = 0; K < Asked.size(); ++K)
+      if (Replies[K].size() == 1 && isAnswer(Replies[K][0])) {
+        Asked[K]->Answer = Replies[K][0];
+        C.store(Asked[K]->Key, Asked[K]->Answer,
+                Asked[K]->Answer == "unknown" ? std::to_string(S.Seconds) : "");
+      }
+  std::vector<std::vector<std::pair<std::string, std::string>>> Out(
+      Works.size());
+  for (size_t N = 0; N < Works.size(); ++N) {
+    std::string Before;
+    for (const Reached &Q : All[N]) {
+      llvm::StringRef What = Q.What;
+      if (What.starts_with("before "))
+        Before = Q.Answer;
+      else if (Q.Answer != "unsat")
+        continue;
+      else if (What == "requires")
+        Out[N].push_back({Q.At, "no value satisfies the requires of " +
+                                    Works[N].R.Name});
+      else if (What.consume_front("after ") && Before == "sat")
+        Out[N].push_back(
+            {Q.At, ("nothing satisfies what " + What + " ensures here").str()});
+    }
+  }
+  return Out;
+}
+
+/// The routines that are not proved among those that the proofs of Works[N]
+/// rest on: which, and what became of them. One that is proved may rest on
+/// others in turn.
+std::vector<std::pair<std::string, std::string>>
+restsOn(const std::vector<Work> &Works, const std::vector<std::string> &Status,
+        size_t N) {
+  std::vector<std::pair<std::string, std::string>> Out;
+  std::set<size_t> Seen{N};
+  std::function<void(size_t)> Visit = [&](size_t From) {
+    for (const std::string &Name : Works[From].R.RestsOn)
+      for (size_t K = 0; K < Works.size(); ++K) {
+        const verify::Routine &R = Works[K].R;
+        if (R.Name + " (line " + std::to_string(R.Line) + ")" != Name)
+          continue;
+        if (!Seen.insert(K).second)
+          break;
+        if (Status[K] == "proved")
+          Visit(K);
+        else
+          Out.push_back({R.Name, Status[K]});
+        break;
+      }
+  };
+  Visit(N);
+  return Out;
+}
+
 /// Proves the routines of one file and reports them. False if the solver
 /// could not be used.
 bool report(const std::vector<verify::Routine> &Routines,
@@ -566,7 +687,19 @@ bool report(const std::vector<verify::Routine> &Routines,
   }
   if (!ask(Works, S, C))
     return false;
+  std::vector<std::string> All; // (what became of each)
+  std::vector<bool> Proved;
   for (const Work &W : Works) {
+    All.push_back(llvm::is_contained(W.Answers, "sat") ? "failed"
+                  : !W.R.Unsupported.empty() ||
+                          llvm::is_contained(W.Answers, "unknown")
+                      ? "unknown"
+                      : "proved");
+    Proved.push_back(All.back() == "proved");
+  }
+  auto Warnings = unreachable(Works, Proved, S, C);
+  for (size_t N = 0; N < Works.size(); ++N) {
+    const Work &W = Works[N];
     const verify::Routine &R = W.R;
     const std::vector<std::string> &Answers = W.Answers;
     std::string Where = File + ":" + std::to_string(R.Line) + ": ";
@@ -654,6 +787,14 @@ bool report(const std::vector<verify::Routine> &Routines,
       T.text() << Where << "proved   " << R.Name << " ("
                << R.Obligations.size()
                << (R.Obligations.size() == 1 ? " check" : " checks") << ")";
+      llvm::json::Array Rests;
+      for (const auto &[Name, State] : restsOn(Works, All, N)) {
+        T.text() << ", if " << Name << " is right (it "
+                 << (State == "failed" ? "failed" : "is unknown") << ")";
+        Rests.push_back(llvm::json::Object{{"name", Name}, {"status", State}});
+      }
+      if (!Rests.empty())
+        Entry["restsOn"] = std::move(Rests);
       // Whether it ends is another matter than whether a check can fail.
       if (R.Ends == "yes") {
         T.text() << "; ends";
@@ -673,6 +814,19 @@ bool report(const std::vector<verify::Routine> &Routines,
         }
       }
       T.text() << '\n';
+      llvm::json::Array Warned;
+      for (const auto &[At, What] : Warnings[N]) {
+        T.text() << File << ":" << At << ": warning  " << R.Name << ": " << What
+                 << '\n';
+        auto [L, Column] = llvm::StringRef(At).split(':');
+        int64_t LineNo = 0, ColumnNo = 0;
+        L.getAsInteger(10, LineNo);
+        Column.getAsInteger(10, ColumnNo);
+        Warned.push_back(llvm::json::Object{
+            {"line", LineNo}, {"column", ColumnNo}, {"message", What}});
+      }
+      if (!Warned.empty())
+        Entry["warnings"] = std::move(Warned);
     }
     Entry["status"] = Status;
     Entry["checks"] = static_cast<int64_t>(R.Obligations.size());
