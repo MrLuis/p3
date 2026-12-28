@@ -4411,13 +4411,19 @@ end;
 
 { the number of characters on the last line of out }
 function column(const ob: TBuf): longint;
+  requires ob.len >= 0;
 var
-  i: int64;
+  i, n: int64;
 begin
-  i := ob.len;
+  n := ob.len;
+  i := n;
   while (i > 0) and (bufCharAt(ob, i - 1) <> #10) do
+  begin
+    invariant (i >= 0) and (i <= n);
+    decreases i;
     i := i - 1;
-  column := longint(ob.len - i);
+  end;
+  column := longint(n - i);
 end;
 
 procedure emitFunction(var ob: TBuf; f: PIRFunc; attrNum: longint);

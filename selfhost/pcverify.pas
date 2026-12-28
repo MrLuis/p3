@@ -181,6 +181,10 @@ const
   sortBoolArray = 4;
   sortFP64 = 5; { IEEE 754 binary64: a Double }
   sortFPArray = 6;
+  { a pointer or an object (O16): a number that is 0 for nil and of which
+    nothing else is known. A sort of its own here, an Int for the solver. }
+  sortPtr = 7;
+  sortPtrArray = 8;
   anyLength = 9223372036854775807; { of a string: it is not cut }
   fewChars = 16;            { told one by one }
   { what a method is called on: Self, or Self as its parent class }
@@ -218,6 +222,8 @@ var
   records: TPtrList;         { of PRecordVars }
   recordResult: PPtrList;    { where the next call puts the fields it gives }
   objList: TPtrList;         { of PDecl: the object variables met (number = place + 1) }
+  selfRef: string;           { Self as a value (see selfValue) }
+  usesPtr: boolean;          { a constant is a pointer, or an array of them }
   creates, ownable, reassigned: TPtrList; { of PDecl: Create seen (one entry each); given to an owned field; assigned twice or in a loop }
   { what a callee's record parameter's fields stand for }
   boundField, oldBoundField: TPtrList; { of PBinding }
@@ -595,6 +601,12 @@ begin
         v.sort := sortFP64;
         valuesOf := v;
       end;
+    tyPointer, tyNil, tyClass:
+      begin
+        v := noValues;
+        v.sort := sortPtr;
+        valuesOf := v;
+      end;
   else
   end;
 end;
@@ -799,6 +811,8 @@ begin
     sortIntArray: sortName := '(Array Int Int)';
     sortFP64: sortName := '(_ FloatingPoint 11 53)';
     sortFPArray: sortName := '(Array Int (_ FloatingPoint 11 53))';
+    sortPtr: sortName := 'Ptr';
+    sortPtrArray: sortName := '(Array Int Ptr)';
   else
     sortName := '(Array Int Bool)';
   end;
@@ -829,7 +843,12 @@ function declare(const base: string; sort: longint): string;
 var
   name: string;
 begin
-  name := nextName(base);
+  if (sort >= sortPtr) and (sort mod 10 in [sortPtr, sortPtrArray]) then
+    usesPtr := true;
+  if sort = sortPtr then { (a report says nil or not nil: see the runner) }
+    name := nextName(base + '^')
+  else
+    name := nextName(base);
   bufAdd(script, '(declare-const ' + name + ' ' + sortName(sort) + ')' + #10);
   declare := name;
 end;
@@ -1236,6 +1255,8 @@ begin
     arraySort := sortIntArray + 10 * a.innerCount
   else if a.elem.sort = sortFP64 then
     arraySort := sortFPArray + 10 * a.innerCount
+  else if a.elem.sort = sortPtr then
+    arraySort := sortPtrArray + 10 * a.innerCount
   else
     arraySort := sortBoolArray + 10 * a.innerCount;
 end;
@@ -1506,7 +1527,7 @@ begin
       continue;
     end;
     v := valuesOf(f^.fieldType);
-    if (v.sort = 0) or (v.sort = sortFP64) then
+    if (v.sort = 0) or (v.sort = sortFP64) or (v.sort = sortPtr) then
       exit;
   end;
   isObjectRec := true;
@@ -1536,6 +1557,8 @@ begin
   for i := 0 to typeFieldCount(t) - 1 do
   begin
     f := typeFieldAt(t, i)^.fieldType;
+    if typeFieldAt(t, i)^.isOwned then
+      plain := false;
     if valuesOf(f).sort = 0 then
       if not fieldArray(f, a) then
         plain := false;
@@ -1561,6 +1584,21 @@ begin
   newVar := w;
 end;
 
+function isSelf(d: PDecl): boolean; forward;
+
+{ Is d a variable whose object is followed (see isObjectRec)? What it holds is
+  its flags and owner, not a pointer. }
+function tracked(d: PDecl): boolean;
+begin
+  tracked := false;
+  if isSelf(d) or not isObjectOf(d^.varType) then
+    exit;
+  if (d^.owner <> cur) or isParamDecl(d) or (d^.init <> nil) and not d^.isInitVar then
+    exit;
+  tracked := not (d^.captured or (d^.absTarget <> nil) or d^.varExternal or
+                  d^.isOwned);
+end;
+
 function variable(d: PDecl; loc: TLoc): longint;
 var
   i: longint;
@@ -1576,7 +1614,20 @@ begin
        not (varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner) then
       exit(i);
   variable := -1;
+  if d^.isOwned then { (storing in it, or leaving it, frees what it holds) }
+  begin
+    unsupported('an owned variable: ''' + nameStr(d^.ident.spelling) + '''',
+                loc);
+    exit;
+  end;
   v := valuesOf(d^.varType);
+  if v.sort = sortPtr then
+    if tracked(d) or isSelf(d) then
+    begin
+      unsupported('the object ''' + nameStr(d^.ident.spelling) +
+                  ''' as a value', loc);
+      exit;
+    end;
   isArray := false;
   if v.sort = 0 then
     isArray := arrayOf(d^.varType, info);
@@ -1658,6 +1709,18 @@ begin
       if (d^.owner^.ownerClass <> nil) and (d = d^.owner^.selfVar) and
          isSelf(cur^.selfVar) then
         selfOfVar := cur^.selfVar;
+end;
+
+{ Self as a value: an object, so not nil. }
+function selfValue: string;
+begin
+  if selfRef = '' then
+  begin
+    selfRef := declare('self', sortPtr);
+    assume(app1('not', app('=', selfRef, '0')));
+    usesSelf := true;
+  end;
+  selfValue := selfRef;
 end;
 
 function selfOfWith(w: PWithContext): PDecl;
@@ -1849,10 +1912,13 @@ begin
   for i := 0 to typeFieldCount(t) - 1 do
   begin
     f := typeFieldAt(t, i);
+    if f^.isOwned and (self_ or not ownedSlot(f)) then
+    begin
+      listAdd(r^.indices, newStr('-1'));
+      continue;
+    end;
     if not ownedSlot(f) then
       v := valuesOf(f^.fieldType)
-    else if self_ then
-      v := noValues
     else
       v := range(0, 1048576);
     if fieldArray(f^.fieldType, info) then
@@ -2258,15 +2324,21 @@ end;
 function holdsAddress(t: PType): boolean;
 var
   a: TArrayInfo;
+  v: TValues;
+  i: longint;
 begin
-  holdsAddress := false;
-  if valuesOf(t).sort <> 0 then
-    exit;
+  v := valuesOf(t);
+  if v.sort <> 0 then
+    exit(v.sort = sortPtr);
   if arrayOf(t, a) then
-    exit;
+    exit(a.elem.sort = sortPtr);
   holdsAddress := true;
-  if isRecordOf(t) then
-    holdsAddress := not plain(t);
+  if not isRecordOf(t) then
+    exit;
+  for i := 0 to typeFieldCount(t) - 1 do
+    if holdsAddress(typeFieldAt(t, i)^.fieldType) then
+      exit;
+  holdsAddress := false;
 end;
 
 { Can f keep the address of what it gets by reference? It has to leave it
@@ -2357,6 +2429,11 @@ function convert(const term: string; const from, target: TValues;
                  loc: TLoc): string;
 begin
   convert := term;
+  if (from.sort = sortPtr) <> (target.sort = sortPtr) then
+  begin
+    unsupported('a value converted to or from a pointer', loc);
+    exit('0');
+  end;
   if target.sort = sortFP64 then
     exit(toFp(term, from));
   if (target.sort = sortInt) and
@@ -3688,14 +3765,10 @@ begin
   d := base^.refDecl;
   if (d = nil) or (d^.kind <> dkVar) or (base^.refWith <> nil) then
     exit;
-  if ((base^.convOp <> nil) and not base^.convSuspended) or
-     isSelf(d) or not isObjectOf(d^.varType) then
+  if (base^.convOp <> nil) and not base^.convSuspended then
     exit;
-  if (d^.owner <> cur) or isParamDecl(d) or (d^.init <> nil) and not d^.isInitVar then
-    exit;
-  if d^.captured or (d^.absTarget <> nil) or d^.varExternal or d^.isOwned then
-    exit;
-  objectName := d;
+  if tracked(d) then
+    objectName := d;
 end;
 
 function recordName(base: PNode): PDecl;
@@ -3767,6 +3840,12 @@ var
   term: string;
 begin
   fieldValue := '0';
+  if e^.fieldDecl <> nil then
+    if (e^.fieldDecl^.kind = dkField) and e^.fieldDecl^.isOwned then
+    begin
+      unsupported('an owned field as a value', e^.b);
+      exit;
+    end;
   d := recordName(e^.base);
   if (d <> nil) and (e^.fieldDecl <> nil) then
     if boundFieldTerm(d, followed(d^.varType, e^.fieldDecl), term) then
@@ -4433,6 +4512,12 @@ begin
                 e^.opLoc);
     exit;
   end;
+  if (lv.sort = sortPtr) or (rv.sort = sortPtr) then
+    if (lv.sort <> rv.sort) or not (op in [boEq, boNe]) then
+    begin
+      unsupported('''' + opSpelling(op) + ''' of a pointer', e^.opLoc);
+      exit;
+    end;
   l := expr(e^.lhs);
   if (op in [boAnd, boOr]) and (lv.sort = sortBool) then
   begin
@@ -4877,9 +4962,12 @@ begin
           bind(lengths, p, arg.len);
       continue;
     end;
-    if pv.sort = 0 then
+    if (pv.sort = 0) or p^.isOwned then
     begin
-      unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
+      v := 'an argument of this type: ' + typeText(p^.varType);
+      if p^.isOwned then
+        v := v + ' (owned)';
+      unsupported(v, a^.b);
       exit;
     end;
     v := expr(a);
@@ -4983,6 +5071,12 @@ begin
     if p^.isConstRef then { (another name for a variable) }
     begin
       unsupported('a constref parameter', a^.b);
+      exit;
+    end;
+    if p^.isOwned then { (the callee frees it) }
+    begin
+      unsupported('an argument of this type: ' + typeText(p^.varType) +
+                  ' (owned)', a^.b);
       exit;
     end;
     ok := false;
@@ -5443,6 +5537,9 @@ begin
         exit(wrap(v, t));
       exit(v);
     end;
+    { (a pointer as another: the same address, not checked) }
+    if (a.sort = sortPtr) and (e^.typ^.kind = tyPointer) then
+      exit(expr(arg));
     { an integer as a subrange or an enumeration: not checked, and cut to the
       host type (T7): a LongInt or an Int64, a LongInt for an enumeration }
     host := noValues;
@@ -5480,6 +5577,9 @@ begin
   t := valuesOf(e^.typ);
   at := e^.b;
   case d^.builtin of
+    bkAssigned:
+      if a.sort = sortPtr then
+        exit(app1('not', app('=', v, '0')));
     bkOrd:
       if a.sort = sortBool then
         exit('(ite ' + v + ' 1 0)')
@@ -5582,6 +5682,7 @@ begin
   case e^.kind of
     nkParen: expr := expr(e^.inner);
     nkIntegerLit: expr := uintToStr(e^.intValue);
+    nkNil: expr := '0';
     nkRealLit:
       if valuesOf(e^.typ).sort = sortFP64 then
         expr := fpLiteral(e^.realValue)
@@ -5622,6 +5723,8 @@ begin
             exit(term);
           if boundTerm(bound, d, term) then
             exit(term);
+          if selfOfVar(d) <> nil then
+            exit(selfValue);
           i := variable(d, e^.b);
           if i < 0 then
             exit;
@@ -6830,6 +6933,10 @@ var
 begin
   if e = nil then
     exit;
+  if e^.kind = nkNameRef then
+    if e^.refDecl <> nil then
+      if e^.refDecl^.kind = dkType then
+        exit; { (the class in TFoo.Create) }
   if e^.typ <> nil then
     if valuesOf(e^.typ).sort <> 0 then
     begin
@@ -7124,7 +7231,9 @@ begin
     isRec := false;
     if isRecordOf(p^.varType) then
       isRec := plain(p^.varType);
-    if v.sort <> 0 then
+    if v.sort = sortPtr then
+      keepChecks(name + ' is of a type that cannot be checked')
+    else if v.sort <> 0 then
     begin
       if p^.isOut and partial(v) then
         keepChecks(name + ' is ''out'' and of a type with a range');
@@ -7216,6 +7325,8 @@ begin
     if (isArray or isRecordOf(d^.varType)) and (d^.varKind = vkConstParam) then
       hasRefArrays := true;
     { (those of other types are reported where they are used) }
+    if d^.isOwned then
+      continue;
     if (valuesOf(d^.varType).sort <> 0) or isArray or isRecordOf(d^.varType) then
       meet(d, cur^.loc);
   end;
@@ -7495,6 +7606,8 @@ var
     listInit(records);
     recordResult := nil;
     listInit(objList);
+    selfRef := '';
+    usesPtr := false;
     listInit(creates);
     listInit(ownable);
     listInit(reassigned);
@@ -7654,6 +7767,8 @@ begin
     '  (ite (>= a 0) (div a b) (- (div (- a) b))))' + #10 +
     '(define-fun pas_mod ((a Int) (b Int)) Int (- a (* b (pas_div a b))))' +
     #10);
+  if usesPtr then { (a pointer or an object: see sortPtr) }
+    bufAdd(outText, '(define-sort Ptr () Int)' + #10);
   bufAddChars(outText, script.data, 0, script.len);
   bufFree(script);
   if strictOn then

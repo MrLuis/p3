@@ -40,7 +40,8 @@ A routine without `requires` is checked for every value of its parameters, so
 
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
 [records and strings](#records-and-strings) of them, the fields of `Self` in
-a [method](#methods), and local [objects](#objects); `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
+a [method](#methods), local [objects](#objects), and [pointers and other objects](#pointers-and-other-objects)
+as values; `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
 `xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr`, `Sqrt`, `Trunc` and `Round`; `Ln`, `Exp`, `Sin`, `Cos` and `ArcTan` as any `Double`; not `Single`), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
@@ -245,8 +246,9 @@ one `'x' was freed`, and `Free` twice `'x' is freed twice`.
 
 In a method, the fields of `Self` are followed one by one: numbers (`Double`
 too), Booleans, characters, enumerations, static arrays of them and
-[strings](#records-and-strings), written `F`, `Self.F` or as a property that
-reads or stores the field itself. Fields of other types (objects, dynamic
+[strings](#records-and-strings), pointers and objects
+([as values](#pointers-and-other-objects)), written `F`, `Self.F` or as a
+property that reads or stores the field itself. Fields of other types (dynamic
 arrays, records) are not, and a method that uses one is `unknown`; so is one
 that uses a field of another object.
 
@@ -309,6 +311,35 @@ field, capturing it or assigning it to another variable makes the routine
 `unknown` ("assigning this to an object variable", ...). That is what makes it sound without a model of
 the heap (rule O9 of [verification-semantics.md](verification-semantics.md)); owned
 fields and cycles are not followed yet.
+
+### Pointers and other objects
+
+A pointer, and an object that is not a followed local (a parameter, a global, a
+field, one of a class with a constructor), is a value: it can be stored, passed,
+returned, and compared with `nil` or another one.
+
+```pascal
+function TList.Pick(A, B: TNode): TNode;
+  ensures (A <> nil) implies (Result = A);
+  ensures (B <> nil) implies (Result <> nil);
+begin
+  if A <> nil then
+    Result := A
+  else
+    Result := B;
+end;
+```
+
+Nothing is known of what it points to. A routine that reads or stores there
+(`P^`, `Node.Next`), takes an address (`@X`), calls a method of such an object or
+does arithmetic on a pointer is `unknown`. In a report such a value is `nil` or
+`not nil`.
+
+A `modifies` clause can name globals and the fields of the routine's own `Self`,
+not those of another object. So a routine that stores in an object it got must
+not say `modifies nothing`: a caller may have passed its `Self`. `verify` does not
+find that mistake. The routine is `unknown`, and the line of its caller ends in
+`if ... is right (it is unknown)`.
 
 ## Records and strings
 

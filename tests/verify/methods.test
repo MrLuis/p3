@@ -58,7 +58,8 @@
 ; UNKNOWN: proved   TA.ByConstOther (
 ; UNKNOWN: unknown  TA.InUse: a call of 'Grow', which may change 'Self' while the expression uses it
 ; UNKNOWN: unknown  TA.Getter: 'G'
-; UNKNOWN: unknown  TA.Hold: '=' on these types
+; (a field that is a pointer or an object, compared: see pointers.test)
+; UNKNOWN: proved   TA.Hold (
 
 ; ERR: e.pas:12:12: error: 'modifies' names variables declared outside the routine
 ; ERR: e.pas:16:15: error: 'modifies' names variables declared outside the routine

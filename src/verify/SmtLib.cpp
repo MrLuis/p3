@@ -39,6 +39,12 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
         "(define-fun pas_div ((a Int) (b Int)) Int\n"
         "  (ite (>= a 0) (div a b) (- (div (- a) b))))\n"
         "(define-fun pas_mod ((a Int) (b Int)) Int (- a (* b (pas_div a b))))\n";
+  // (a pointer or an object: see Encode.cpp)
+  if (llvm::any_of(R.Commands, [](const Command &C) {
+        return (C.K == Command::Declare || C.K == Command::Define) &&
+               llvm::StringRef(C.Sort).contains("Ptr");
+      }))
+    OS << "(define-sort Ptr () Int)\n";
   for (const Command &C : R.Commands) {
     switch (C.K) {
     case Command::Declare:
