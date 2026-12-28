@@ -1532,6 +1532,18 @@ begin
   for i := keep.count - 1 downto 0 do
   begin
     c := PChoice(listGet(keep, i));
+    if startsWith(c^.what, 'raise ') then { (an exception that a try saw) }
+    begin
+      routine := after(c^.what, 'raise ');
+      if chose <> '' then
+        chose := chose + ', and ';
+      chose := chose + 'an exception from ' + routine + ' at line ' + c^.line;
+      if json <> '' then
+        json := json + ',';
+      json := json + '{"at":"raise","line":' + c^.line + ',"name":' +
+              jsonString(routine) + '}';
+      continue;
+    end;
     isCall := startsWith(c^.what, 'call ');
     routine := after(c^.what, 'call ');
     vars_ := '';

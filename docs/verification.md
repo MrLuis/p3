@@ -94,8 +94,6 @@ begin
 end;
 ```
 
-The line of a caller then ends in `if TReader.Fail is right (it is unknown)`,
-as a `raise` is not understood yet.
 
 A routine without a `modifies` clause may change any global. With one, it
 changes only those named (and its `var` parameters), which `verify` also
@@ -130,6 +128,57 @@ parameters and its result.
 Not supported yet: procedural values, a global passed as a `var` argument,
 and, inside contracts, a call of anything but a
 [named predicate](contracts.md#named-predicates).
+
+## Exceptions and output
+
+A `raise` ends the routine there, and an `ensures` is not asked of a routine
+that an exception leaves. So a check with a `raise` works like a `requires` for
+what comes after it, except that the program makes the check:
+
+```pascal
+function Share(Total, Count: Integer): Integer;
+  ensures Result = Total div Count;
+begin
+  if (Count = 0) or (Total < 0) then
+    raise EArgument.Create('nothing to share');
+  Result := Total div Count;     // proved: Count is not 0 here
+end;
+```
+
+What is raised may be a new object or an object that is not `nil` (which is
+checked). The arguments of its constructor are checked too. A constructor of
+your own without a `modifies` clause may change any global, like any routine;
+the fields that its clause names are those of the new object.
+
+In a `try`, an exception can come from each call of a routine and from each
+`raise`. The other part starts with what the variables hold then:
+
+```pascal
+X := 1;
+try
+  X := 2;
+  Work;
+  X := 3;
+finally
+  Assert(X = 3);   // failed: when an exception from Work at line 4
+end;
+Assert(X = 3);     // proved: after an exception this is not reached
+```
+
+- A `finally` part also runs before an `Exit`, a `Break` or a `Continue` goes on,
+  and the `ensures` is asked after it.
+- A call that raises has done anything its `modifies` clause and `var`
+  parameters allow, and nothing of what it `ensures`.
+- Which handler takes an exception is not followed: each `on` may, and without
+  an `else` perhaps none. In it, `E` is an object that is not `nil`.
+- A check that fails is reported, also where a handler would take the exception
+  (`EDivByZero`). Other run-time errors, such as an index out of range, end the
+  program and are not taken by a `try`.
+
+`Write` and `WriteLn` to the output or a text file change nothing that is
+followed. The values and the field widths written are checked. The report lists
+`Write and WriteLn have no output error` among what is `assumed`. Text behind a
+`PChar`, and files that are not text files, are not understood.
 
 ## Loops
 
@@ -464,12 +513,12 @@ how often each occurs in what was verified:
 ```
 sum.pas:18: unknown  Three: 'SetLength' of this type: a dynamic array (line 21)
     and: writing an element of a dynamic array (line 24)
-    and: a call of 'WriteLn' (line 25)
+    and: a call of 'Flush' (line 25)
 ...
 why unknown: the routines that have only this reason, and all that have it
-     1      2  this statement: a 'raise'
+     1      2  a call of 'page'
      0      2  'setlength' of this type: a dynamic array
-     0      2  a call of 'writeln'
+     0      2  a call of 'flush'
 ```
 
 The first number is how many routines have this reason and no other: that many
@@ -504,7 +553,7 @@ is each routine of the same file that its proof rests on (see
 proof. The report says what is missing, and `--json` has `"verified": false`:
 
 ```
-prog.pas:10: unknown  Dark: a call of 'WriteLn' (line 13)
+prog.pas:10: unknown  Dark: a call of 'Flush' (line 13)
 prog.pas:10: required Dark: it is [Verified], but it is unknown
 prog.pas:19: proved   Rests (1 check), if Dark is right (it is unknown)
 prog.pas:19: required Rests: it is [Verified], but it relies on Dark, which is unknown

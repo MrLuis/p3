@@ -7,6 +7,7 @@
 ; but a proof knows nothing of what Ln gives.
 ; UuidV3 and UuidV5 take 16 bytes of a digest: a unit does not see the contract of another
 ; unit's routine, so how long the result of HashBytes is is not known.
+; NetReadIntoDirect takes what the system's recv gives, of which nothing is known here.
 ; REQUIRES: z3
 ; RUN: rm -rf %t
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/math.pas > %t.math.txt || true
@@ -21,7 +22,7 @@
 ; RUN: FileCheck %s --check-prefix=TESTING --implicit-check-not=": failed" < %t.testing.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/cpu.pas > %t.cpu.txt
 ; RUN: FileCheck %s --check-prefix=CPU --implicit-check-not=": failed" < %t.cpu.txt
-; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/netasync.pas > %t.netasync.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/netasync.pas > %t.netasync.txt || true
 ; RUN: FileCheck %s --check-prefix=NETASYNC --implicit-check-not=": failed" < %t.netasync.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/uuid.pas > %t.uuid.txt || true
 ; RUN: FileCheck %s --check-prefix=UUID --implicit-check-not=": failed" < %t.uuid.txt
@@ -64,6 +65,7 @@
 ; STRUTILS: proved   Hex2Dec {{.*}}ends
 ; STRUTILS: proved   textAt {{.*}}ends
 ;
+; ROUTER: proved   TRegex.Fail {{.*}}check
 ; ROUTER: proved   ReadInt {{.*}}ends
 ; ROUTER: proved   TRegex.Create {{.*}}check
 ; ROUTER: proved   IsParamName {{.*}}ends
@@ -72,13 +74,19 @@
 ; HTTP: proved   HexDigit {{.*}}check
 ; HTTP: proved   IsParentAt {{.*}}check
 ; HTTP: proved   THttpContext.Create {{.*}}check
+; HTTP: proved   ParseHttpUrl {{.*}}check
 ; HTTP: proved   ResolveRedirectUrl {{.*}}check
 ; HTTP: proved   ClientHasToken {{.*}}ends
+; HTTP: proved   ParseHexChunkSize {{.*}}ends
 ;
+; TESTING: proved   Fail {{.*}}check
+; TESTING: proved   Finish {{.*}}check
 ; TESTING: proved   oneLine {{.*}}ends
 ;
 ; CPU: proved   CpuReset {{.*}}check
 ;
+; NETASYNC: failed   NetReadIntoDirect: overflow in '-'
+; NETASYNC: failed   NetReadIntoDirect: value out of range
 ; NETASYNC: proved   HostToNet16 {{.*}}check
 ;
 ; UUID: proved   UuidV4 {{.*}}check
@@ -95,6 +103,7 @@
 ; UUID: proved   UuidTimeMs {{.*}}check
 ; UUID: proved   UuidToStr {{.*}}check
 ; UUID: proved   TryStrToUuid {{.*}}check
+; UUID: proved   StrToUuid {{.*}}check
 ; UUID: proved   UuidCompare {{.*}}ends
 ; UUID: proved   UuidIsNil {{.*}}check
 ; UUID: proved   guidBytes {{.*}}ends

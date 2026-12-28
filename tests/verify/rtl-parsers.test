@@ -31,6 +31,7 @@
 ; TLS: proved   DerReadSmallInt {{.*}}ends
 ; TLS: proved   DerWrap {{.*}}check
 ; TLS: proved   DerIntBytes {{.*}}ends
+; TLS: proved   DerSmallInt {{.*}}check
 ; TLS: proved   DerOid {{.*}}check
 ; TLS: proved   DerBitString {{.*}}check
 ; TLS: proved   DerOctetString {{.*}}check
@@ -54,9 +55,11 @@
 ; TLS: failed   GenerateRandomP256Scalar: index out of range
 ; TLS: proved   BuildDistinguishedName {{.*}}check
 ; TLS: proved   HashNameDer {{.*}}ends
+; TLS: proved   TTlsServerConfig.LoadFiles {{.*}}check
 ; TLS: proved   MakeRecordNonce {{.*}}ends
 ; TLS: proved   TTlsEngine.QueueDummyCcs {{.*}}check
 ; TLS: proved   TTlsEngine.StartClient {{.*}}check
+; TLS: proved   TTlsEngine.WritePlaintextStr {{.*}}check
 ; TLS: proved   TTlsEngine.SendCloseNotify {{.*}}check
 ;
 ; WS: proved   WsValidUtf8 {{.*}}ends
@@ -64,6 +67,7 @@
 ; WS: proved   HasToken {{.*}}ends
 ; WS: proved   Item {{.*}}ends
 ; WS: proved   ItemCount {{.*}}ends
+; WS: proved   ParseUrl {{.*}}check
 ; WS: proved   HeaderOf {{.*}}check
 ;
 ; INI: proved   IntText {{.*}}check
@@ -88,5 +92,10 @@
 ; XML: proved   XmlLineColumn {{.*}}ends
 ; XML: proved   XmlHasNonSpace {{.*}}ends
 ; XML: proved   DecodeUtf8Scalar {{.*}}check
+; XML: proved   ParseEntityRef {{.*}}ends
+; XML: proved   ParseXmlInt64 {{.*}}check
+; XML: proved   ParseXmlUInt64 {{.*}}ends
+; XML: proved   TXmlReader.Fail {{.*}}check
+; XML: proved   TXmlReader.ValidateEntityAt {{.*}}check
 ; XML: proved   TXmlReader.ScanName {{.*}}ends
 ; XML: proved   SplitNameBracket {{.*}}check

@@ -1,0 +1,440 @@
+; raise, try, Write and WriteLn (O17 of docs/verification-semantics.md; what compiled programs
+; do: tests/run/semantics-exceptions.pas). Each check that fails here is false for some call.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/a.pas | FileCheck %s --check-prefix=FIRST
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/b.pas | FileCheck %s --check-prefix=SECOND
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 --json %t/b.pas | FileCheck %s --check-prefix=JSON
+
+; FIRST: proved   EMine.CreateCode (
+; FIRST: proved   EQuiet.Make (
+; FIRST: proved   Need (
+; FIRST: proved   Fail (
+; FIRST: proved   Pos1 (
+; FIRST: failed   Args: overflow in '+'
+; FIRST: failed   Nil1: 'raise' of a nil object
+; FIRST: proved   Nil2 (
+; FIRST: failed   Mod1: calls 'CreateCode', which has no modifies clause
+; FIRST: proved   Mod2 (
+; FIRST: failed   Mod3: division by zero
+; FIRST: proved   Out1 (
+; FIRST: failed   Out2: overflow in '+'
+; FIRST: failed   Out3: changes 'T', which the modifies clause does not name
+; FIRST: proved   Out4 (
+; FIRST: unknown  Out5: the text that a pointer points to
+; FIRST: proved   Fin (
+; FIRST: failed   FinBad: ensures
+; FIRST: proved   Work (
+; FIRST: failed   InFin: assertion
+; FIRST-NEXT: when an exception from Work at line {{[0-9]+}}
+; FIRST: proved   InFin2 (
+; FIRST: failed   Exc: assertion
+; FIRST-NEXT: when an exception from Work at line {{[0-9]+}}
+; FIRST: failed   Exc2: assertion
+; FIRST: proved   Exc3 (
+; FIRST: proved   Exc4 (
+; FIRST: failed   Exc5: assertion
+; FIRST-NEXT: when an exception from Work at line {{[0-9]+}}
+; FIRST: proved   Loop1 (
+; FIRST: failed   Loop2: assertion
+; FIRST: proved   Nest (
+; FIRST: proved   NestExit (
+; FIRST: proved   Swallow (
+; FIRST: p3 verify: 18 proved, 12 failed, 1 unknown
+; SECOND: proved   TQ.Put (
+; SECOND: proved   TQ.Put2 (
+; SECOND: failed   TQ.Reset: assertion
+; SECOND-NEXT: {{when .*}}an exception from Put at line {{[0-9]+}}
+; SECOND: proved   R (
+; SECOND: proved   Stop (
+; SECOND: failed   AndOr: assertion
+; SECOND-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
+; SECOND: failed   OrOr: assertion
+; SECOND-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
+; SECOND: proved   Always (
+; SECOND: proved   InHandler (
+; SECOND: failed   Unmatched: assertion
+; SECOND-NEXT: when an exception from Stop at line {{[0-9]+}}
+; SECOND: failed   WhileIn: the invariant may not be kept by the loop
+; SECOND: failed   WhileIn: assertion
+; SECOND: failed   WhileIn: assertion
+; SECOND-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
+; SECOND: proved   InFinally (
+; SECOND: proved   LoopExit (
+; SECOND: proved   Lists (
+; SECOND: proved   Real1 (
+; SECOND: proved   Rec1 (
+; SECOND: p3 verify: 11 proved, 5 failed, 0 unknown
+; The constructor may write an array that this one shares, and does when it runs.
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/c.pas | FileCheck %s --check-prefix=SHARED
+; RUN: %p3 --mode=objfpc %t/c.pas -o %t/c && %t/c | FileCheck %s --check-prefix=SHOWN
+; SHARED: failed   Shared: assertion
+; SHOWN: 9 0
+
+; JSON: {"at":"raise","line":{{[0-9]+}},"name":"Put"}
+
+;--- a.pas
+program ve9;
+{$H+}
+uses SysUtils;
+type
+  EMine = class(Exception)
+    Code: Integer;
+    constructor CreateCode(C: Integer);
+  end;
+  EQuiet = class(Exception)
+    Code: Integer;
+    constructor Make(C: Integer);
+  end;
+var
+  G, H: Integer;
+  T: Text;
+constructor EMine.CreateCode(C: Integer);
+begin
+  Code := C; G := 9;
+end;
+constructor EQuiet.Make(C: Integer);
+  modifies Code;
+begin
+  Code := C;
+end;
+function Need(X: Integer): Integer;
+  ensures Result = 10 div X;
+  modifies nothing;
+begin
+  if X = 0 then raise Exception.Create('zero');
+  Result := 10 div X;
+end;
+procedure Fail(const S: string);
+  ensures False; modifies nothing;
+begin
+  raise Exception.Create('no: ' + S);
+end;
+function Pos1(X: Integer): Integer;
+  ensures Result > 0;
+begin
+  if X <= 0 then Fail('x');
+  Result := X;
+end;
+procedure Args(X: Integer);
+begin
+  raise Exception.CreateFmt('%d %s', [X + 1, 'a']);
+end;
+procedure Nil1(E: Exception);
+begin
+  raise E;
+end;
+procedure Nil2(E: Exception);
+  requires E <> nil;
+begin
+  raise E;
+end;
+procedure Mod1; modifies nothing; begin raise EMine.CreateCode(1); end;
+procedure Mod2; modifies nothing; begin raise EQuiet.Make(1); end;
+procedure Mod3; modifies nothing; begin raise EQuiet.Make(1 div H); end;
+procedure Out1(X: Integer; const S: string; D: Double; B: Boolean);
+  modifies nothing;
+begin
+  WriteLn('x=', X:5, S, D:0:2, ' ', B); WriteLn; Write(Output, 1); Assert(G = G);
+end;
+procedure Out2(X: Integer); begin WriteLn(X + 1); end;
+procedure Out3; modifies nothing; begin WriteLn(T, 1); end;
+procedure Out4; modifies T; begin WriteLn(T, 1); end;
+procedure Out5(P: PChar); begin WriteLn(P); end;
+{ --- try }
+function Fin(X: Integer): Integer;
+  ensures (X > 0) implies (Result = 105);
+  ensures (X <= 0) implies (Result = 1102);
+begin
+  Result := 1;
+  try
+    if X > 0 then Exit(5);
+    Result := 2;
+  finally
+    Result := Result + 100;
+  end;
+  Result := Result + 1000;
+end;
+function FinBad(X: Integer): Integer;
+  ensures (X > 0) implies (Result = 5);
+begin
+  Result := 1;
+  try
+    if X > 0 then Exit(5);
+  finally
+    Result := 7;
+  end;
+end;
+procedure Work; begin H := H + 0; if G = 77 then raise Exception.Create('w'); end;
+procedure InFin;
+var X: Integer;
+begin
+  X := 1;
+  try X := 2; Work; X := 3; finally Assert(X <> 2); end;
+end;
+procedure InFin2;
+var X, Y: Integer;
+begin
+  X := 1; Y := 4;
+  try X := 2; Work; X := 3; finally Assert(Y = 4); end;
+  Assert(X = 3);
+end;
+procedure Exc;
+var X, Y: Integer;
+begin
+  X := 1; Y := 4;
+  try X := 2; Work; X := 3; except Assert(Y = 4); Y := 5; end;
+  Assert((Y = 5) or (X = 3));
+  Assert(X = 3);
+end;
+procedure Exc2;
+begin
+  G := 1;
+  try raise EMine.CreateCode(3); except on E: Exception do Assert(G = 1); end;
+end;
+procedure Exc3;
+begin
+  G := 1;
+  try raise EQuiet.Make(3); except on E: Exception do begin Assert(G = 1); Assert(E <> nil); end; end;
+end;
+procedure Exc4;
+var X: Integer;
+begin
+  X := 0;
+  try Work; X := 1; except on E: EMine do X := 1; on EQuiet do raise; else Exit; end;
+  Assert(X = 1);
+end;
+procedure Exc5;
+var X: Integer;
+begin
+  X := 0;
+  try Work; X := 1; except on E: EMine do X := 1; on EQuiet do; end;
+  Assert(X = 1);
+end;
+function Loop1: Integer;
+  ensures (Result >= 0) and (Result <= 55);
+var I: Integer;
+begin
+  Result := 0;
+  for I := 1 to 5 do
+  begin
+    invariant (Result >= 0) and (Result <= 11 * (I - 1));
+    try
+      if I = 2 then Continue;
+      if I = 4 then Break;
+      Result := Result + 1;
+    finally
+      Result := Result + 10;
+    end;
+  end;
+end;
+procedure Loop2;
+var I, X: Integer;
+begin
+  X := 0;
+  for I := 1 to 5 do
+  begin
+    try
+      if G = 3 then Break;
+      Work;
+    except
+      X := 5; Break;
+    end;
+  end;
+  Assert(X = 0);
+end;
+procedure Nest;
+var X, Y: Integer;
+begin
+  X := 0; Y := 0;
+  try
+    try
+      X := 1; Work;
+    finally
+      Y := 1;
+    end;
+    X := 2;
+  except
+    Assert(Y = 1);
+  end;
+end;
+function NestExit: Integer;
+  ensures Result = 111;
+begin
+  Result := 0;
+  try
+    try Exit(1); finally Result := Result + 10; end;
+  finally
+    Result := Result + 100;
+  end;
+end;
+procedure Swallow(X: Integer);
+var Y: Integer;
+begin
+  Y := 0;
+  try
+    if X < 0 then raise Exception.Create('neg');
+    Y := X;
+  except
+    Y := 1;
+  end;
+  Assert(Y >= 0);
+end;
+begin
+end.
+;--- b.pas
+program v9b;
+{$H+}
+uses SysUtils;
+type
+  TQ = class
+    N: Integer;
+    procedure Put;
+    procedure Put2;
+    procedure Reset;
+  end;
+  EPlain = class(Exception) end;
+var G: Integer;
+procedure TQ.Put; modifies N; begin WriteLn(N); end;
+procedure TQ.Put2; modifies nothing; begin WriteLn(N, ' ', 'a':3, 'bcd':N); end;
+procedure TQ.Reset; modifies N;
+begin
+  N := 1;
+  try Put; N := 2; finally Assert(N = 2); end;
+end;
+function R(var X: Integer): Boolean; modifies nothing;
+begin X := 8; if G = 1 then raise EPlain.Create('r'); X := 9; Result := True; end;
+procedure Stop; modifies nothing; ensures False; begin raise EPlain.Create('s'); end;
+{ a call that may not run, in a try }
+procedure AndOr(A: Boolean);
+var X: Integer; B: Boolean;
+begin
+  X := 1; B := False;
+  try
+    if A and R(X) then B := True;
+    Assert(A or (X = 1));
+  except
+    Assert(A);
+    Assert(X = 1);
+  end;
+end;
+procedure OrOr(A: Boolean);
+var X, Y: Integer;
+begin
+  X := 1; Y := 0;
+  try
+    if A or R(X) then Y := 1;
+    Y := 2;
+  except
+    Assert(not A);
+    Y := 3;
+  end;
+  Assert((Y = 2) or (Y = 3));
+  Assert(A implies (Y = 2));
+  Assert(Y = 2);
+end;
+procedure Always;
+var X: Integer;
+begin
+  X := 0;
+  try X := 1; Stop; X := 2; except Assert(X = 1); X := 5; end;
+  Assert(X = 5);
+end;
+procedure InHandler;
+var X: Integer;
+begin
+  X := 0;
+  try
+    try Stop; except X := 1; raise; end;
+  except
+    Assert(X = 1);
+    X := 2;
+  end;
+  Assert(X = 2);
+end;
+procedure Unmatched;
+var X: Integer;
+begin
+  X := 0;
+  try
+    try Stop; except on EPlain do X := 1; end;
+    Assert(X = 1);
+  except
+    Assert(X = 0); X := 3;
+  end;
+  Assert((X = 1) or (X = 3));
+  Assert(X = 1);
+end;
+procedure WhileIn;
+var X, I: Integer;
+begin
+  I := 0; X := 0;
+  try
+    while (I < 10) and R(X) do
+    begin
+      invariant (I >= 0) and (I <= 10) and (X >= 0);
+      I := I + 1;
+    end;
+    Assert(I = 10);
+  except
+    Assert(I < 10);
+    Assert(I = 0);
+  end;
+end;
+function InFinally: Integer;
+  ensures Result = 3;
+begin
+  try
+    Exit(1);
+  finally
+    try Stop; except Result := 3; end;
+  end;
+end;
+function LoopExit(N: Integer): Integer;
+  requires N > 0;
+  ensures Result = 7;
+begin
+  repeat
+    invariant True;
+    try
+      N := N div 2;
+      if N = 0 then Exit(4);
+    finally
+      if N = 0 then Result := 7;
+    end;
+  until False;
+end;
+procedure Lists(X: Integer); begin WriteLn(X:X); end;
+procedure Real1(X: Double); begin WriteLn(X:4:2, X); end;
+procedure Rec1; var A: array[1..2] of Integer; begin A[1] := 2; Write(A[1]); Write(A[3 - 1]); end;
+begin
+end.
+;--- c.pas
+program ctor;
+uses SysUtils;
+type
+  TI = array of Integer;
+  EPoke = class(Exception)
+    constructor Poke;
+  end;
+var G: TI;
+constructor EPoke.Poke;
+begin
+  G[0] := 9;
+end;
+procedure Shared;
+var A: TI; Was: Integer;
+begin
+  A := G;
+  if Length(A) = 0 then Exit;
+  Was := A[0];
+  try
+    raise EPoke.Poke;
+  except
+    WriteLn(A[0], ' ', Was); Assert(A[0] = Was);
+  end;
+end;
+begin
+  SetLength(G, 1);
+  Shared;
+end.
