@@ -51,6 +51,11 @@
 ; UNKNOWN: unknown  TA.CallOther: this statement
 ; UNKNOWN: unknown  TA.ByVar: passing the field 'F' of Self as a var parameter
 ; UNKNOWN: unknown  TA.ByConst: passing 'Self' by reference to 'Sum', which may also change it
+; (a method that says it changes the very field it is given, and one that changes another)
+; UNKNOWN: proved   TA.Wipe (
+; UNKNOWN: proved   TA.Count (
+; UNKNOWN: unknown  TA.ByConstNamed: passing 'Self' by reference to 'Wipe', which may also change it
+; UNKNOWN: proved   TA.ByConstOther (
 ; UNKNOWN: unknown  TA.InUse: a call of 'Grow', which may change 'Self' while the expression uses it
 ; UNKNOWN: unknown  TA.Getter: 'G'
 ; UNKNOWN: unknown  TA.Hold: '=' on these types
@@ -314,6 +319,10 @@ type
     procedure CallOther(X: TA);
     procedure ByVar;
     procedure ByConst;
+    procedure Wipe(const B: TBuf);
+    procedure Count(const B: TBuf);
+    procedure ByConstNamed;
+    procedure ByConstOther;
     function Grow: Integer;
     procedure InUse;
     procedure Getter;
@@ -377,6 +386,31 @@ end;
 procedure TA.ByConst;
 begin
   F := Sum(FBuf);
+end;
+procedure TA.Wipe(const B: TBuf);
+  requires B[1] = 5;
+  modifies FBuf;
+begin
+  FBuf[1] := 0;
+  Assert(B[1] = 5);
+end;
+procedure TA.Count(const B: TBuf);
+  requires B[1] = 5;
+  modifies F;
+begin
+  F := 0;
+  Assert(B[1] = 5);
+end;
+procedure TA.ByConstNamed;
+begin
+  FBuf[1] := 5;
+  Wipe(FBuf);
+end;
+procedure TA.ByConstOther;
+begin
+  FBuf[1] := 5;
+  Count(FBuf);
+  Assert(FBuf[1] = 5);
 end;
 function TA.Grow: Integer;
 begin

@@ -3205,13 +3205,16 @@ std::string Encoder::invoke(RoutineDecl *Written,
   Reads Held(*this);
   // A const argument is not copied: what the routine changes under another
   // name must not be it.
-  auto ByReference = [&](const VarDecl *D, SourceLocation At) {
+  // (Field: of Self, which is what a modifies clause names)
+  auto ByReference = [&](const VarDecl *D, const FieldDecl *Field,
+                         SourceLocation At) {
+    const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
     bool Outside = D->getOwner() != Cur || D->isTypedConst() || isSelf(D);
     bool Changes = false, Lists = false;
     for (const RoutineDecl::Contract &C : F->getContracts())
       if (C.Modifies) {
         Lists = true;
-        Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == D;
+        Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == Named;
       }
     if ((Outside && (Changes || !Lists)) ||
         (D->getOwner() == Cur && D->isCaptured() && F->getParent())) {
@@ -3278,7 +3281,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       llvm::SmallVector<int, 4> Indices(fields(V, A->getBeginLoc()));
       if (failed())
         return "0";
-      if (P->isConstParam() && !ByReference(V, A->getBeginLoc()))
+      if (P->isConstParam() && !ByReference(V, nullptr, A->getBeginLoc()))
         return "0";
       for (size_t J = 0; J < Indices.size(); ++J) {
         unsigned I = static_cast<unsigned>(Indices[J]);
@@ -3323,7 +3326,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
                                   : Arg.Length;
     }
     if (IsArray && P->isConstParam() && Arg.Index >= 0) {
-      if (!ByReference(Arg.D, A->getBeginLoc()))
+      if (!ByReference(Arg.D, Vars[static_cast<unsigned>(Arg.Index)].Field,
+                       A->getBeginLoc()))
         return "0";
       ByConst.push_back(static_cast<unsigned>(Arg.Index));
     }
