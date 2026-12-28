@@ -591,6 +591,7 @@ class Encoder {
   using State = std::vector<std::string>;
   State Now;
   llvm::StringMap<unsigned> Counters; ///< names declared
+  bool UsesSelf = false; ///< the fields of the method's object
   bool UsesNonLocals = false, HasVarParams = false, HasRefArrays = false;
 
   /// While a clause of a callee's contract is encoded: what its parameters
@@ -797,7 +798,12 @@ private:
     bool Local =
         D->getOwner() == Cur && !D->isParam() && !D->isTypedConst();
     unsigned Part = 2;
-    if (objectOf(D->getType())) { // (a local starts without an object)
+    bool Self = isSelf(D);
+    if (Self) {
+      UsesSelf = true;
+      Local = Cur->isConstructor(); // (all 0, which may be outside a range)
+    }
+    if (!Self && objectOf(D->getType())) { // (a local starts without an object)
       std::string C = declare(D->getName().Name.str() + ".live", "Bool");
       assume(app("not", C));
       Lives[D] = static_cast<int>(Vars.size());
@@ -816,7 +822,9 @@ private:
       ObjList.push_back(D);
     }
     for (FieldDecl *F : AllFields) {
-      Values V = ownedSlot(F) ? range(0, 1 << 20) : valuesOf(F->getType());
+      Values V = !ownedSlot(F) ? valuesOf(F->getType())
+                 : Self        ? Values()
+                               : range(0, 1 << 20);
       if (ArrayInfo A; fieldArray(F->getType(), A)) {
         std::string C = declare(
             D->getName().Name.str() + "." + F->getName().Name.str(), A.sort());
@@ -853,7 +861,7 @@ private:
 
   /// Declares a variable's constants, if it has any.
   void meet(VarDecl *D, SourceLocation L) {
-    if (recordOf(D->getType()))
+    if (recordOf(D->getType()) || isSelf(D))
       fields(D, L);
     else
       variable(D, L);
@@ -880,6 +888,114 @@ private:
     if (Vars[I].IsOwner)
       return Name + ".owner";
     return Vars[I].IsLength ? Name + ".len" : Name;
+  }
+
+  /// What a method is called on: Self, or Self as its parent class.
+  enum class Receiver { None, Self, Inherited };
+  /// Is D the Self of the method that is encoded, an object of a class? Its
+  /// fields are followed one by one (O12): what another object variable or a
+  /// call could do to them is `unknown`, or makes them any value.
+  bool isSelf(const VarDecl *D) const {
+    return D && Cur->getClass() && D == Cur->getSelfVar() &&
+           llvm::isa_and_nonnull<ClassType>(D->getType());
+  }
+  /// That Self, for one written V: also in the contract of a method that is
+  /// called on Self, whose object is the same. Null: another object.
+  VarDecl *selfOf(const VarDecl *V) const {
+    if (isSelf(V))
+      return Cur->getSelfVar();
+    if (InClause && V && V->getOwner() && V->getOwner()->getClass() &&
+        V == V->getOwner()->getSelfVar() && isSelf(Cur->getSelfVar()))
+      return Cur->getSelfVar();
+    return nullptr;
+  }
+  VarDecl *selfOf(const WithContext *W) const {
+    if (!W || !W->IsSelf || W->Helper)
+      return nullptr;
+    auto *N = llvm::dyn_cast<NameRefExpr>(W->Record);
+    return N ? selfOf(llvm::dyn_cast_or_null<VarDecl>(N->getDecl())) : nullptr;
+  }
+  /// The field that a member of an object is: itself, or what a property
+  /// reads (Write: stores in) with no method between.
+  static FieldDecl *fieldOf(Decl *Member, bool Write) {
+    if (auto *P = llvm::dyn_cast_or_null<PropertyDecl>(Member))
+      Member = P->getParams().empty() && !P->getIndexSpec()
+                   ? (Write ? P->getWrite() : P->getRead())
+                   : nullptr;
+    return llvm::dyn_cast_or_null<FieldDecl>(Member);
+  }
+  /// The variable that field F of Self is; -1: not a type that is followed.
+  int selfField(FieldDecl *F, const Identifier &Name, SourceLocation L) {
+    VarDecl *V = Cur->getSelfVar();
+    llvm::ArrayRef<FieldDecl *> All = allFieldsOf(V->getType());
+    llvm::ArrayRef<int> Indices = fields(V, L);
+    for (size_t K = 0; K < Indices.size(); ++K)
+      if (All[K] == F && Indices[K] >= 0)
+        return Indices[K];
+    unsupported("the field '" + Name.Spelling.str() + "'", L);
+    return -1;
+  }
+  /// The field of Self that E names (F, Self.F, or a property that is one),
+  /// or null.
+  FieldDecl *namedField(Expr *E, bool Write) const {
+    while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+      E = P->getInner();
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+      return selfOf(N->getWith()) ? fieldOf(N->getDecl(), Write) : nullptr;
+    auto *F = llvm::dyn_cast<FieldExpr>(E);
+    auto *B = F ? llvm::dyn_cast<NameRefExpr>(F->getBase()) : nullptr;
+    if (!B || B->getWith() || B->getConversion() ||
+        !selfOf(llvm::dyn_cast_or_null<VarDecl>(B->getDecl())))
+      return nullptr;
+    return fieldOf(F->getMember(), Write);
+  }
+  /// The method that E calls when it is one of Self's (M, Self.M, inherited M,
+  /// each with or without arguments), or null.
+  RoutineDecl *methodOf(Expr *E, llvm::ArrayRef<Expr *> &Args,
+                        Receiver &On) const {
+    On = Receiver::Self;
+    if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+      Args = C->getArgs();
+      return selfOf(C->getWith())
+                 ? llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl())
+                 : nullptr;
+    }
+    if (auto *C = llvm::dyn_cast<IndirectCallExpr>(E)) {
+      Args = C->getArgs();
+      E = C->getCallee();
+    }
+    if (auto *I = llvm::dyn_cast<InheritedExpr>(E)) {
+      On = Receiver::Inherited;
+      if (I->isBare())
+        Args = I->getImplicitArgs();
+      return isSelf(Cur->getSelfVar()) ? I->getMethod() : nullptr;
+    }
+    if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+      return selfOf(N->getWith())
+                 ? llvm::dyn_cast_or_null<RoutineDecl>(N->getDecl())
+                 : nullptr;
+    auto *F = llvm::dyn_cast<FieldExpr>(E);
+    auto *B = F ? llvm::dyn_cast<NameRefExpr>(F->getBase()) : nullptr;
+    if (!B || B->getWith() || B->getConversion() ||
+        !selfOf(llvm::dyn_cast_or_null<VarDecl>(B->getDecl())))
+      return nullptr;
+    return llvm::dyn_cast_or_null<RoutineDecl>(F->getMember());
+  }
+  /// Can a call of F on Self be followed? (Reported if not.) Which routine a
+  /// virtual call runs is not known here, nor what that one promises.
+  bool callable(RoutineDecl *F, bool Inherited, SourceLocation L) {
+    const char *What = F->isAbstract() ? "an abstract method"
+                       : !Inherited && (F->isVirtual() || F->isOverride())
+                           ? "a virtual method"
+                       : !Inherited && (F->isConstructor() || F->isDestructor() ||
+                                        F->getName().Name == "free")
+                           ? "a constructor or destructor"
+                           : nullptr;
+    if (What)
+      unsupported(std::string("a call of ") + What + ": '" +
+                      F->getName().Spelling.str() + "'",
+                  L);
+    return !What;
   }
 
   /// A new constant for the variable, equal to Term.
@@ -969,22 +1085,27 @@ private:
 
   /// A routine with a modifies clause changes nothing outside it that the
   /// clause does not name.
-  void mayModify(const VarDecl *D, SourceLocation L) {
+  /// (Field: of Self, which is outside the routine too)
+  void mayModify(const VarDecl *D, SourceLocation L,
+                 const FieldDecl *Field = nullptr) {
+    const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
+    llvm::StringRef Name =
+        isSelf(D) ? Field->getName().Spelling : D->getName().Spelling;
     if (D->isTypedConst()) // (what is passed as const may be the same one)
       notElidable("it changes the typed constant '" +
                   D->getName().Spelling.str() + "'");
-    if (D->getOwner() == Cur)
+    if (D->getOwner() == Cur && !isSelf(D))
       return;
     bool Any = false;
     for (const RoutineDecl::Contract &C : Cur->getContracts())
       if (C.Modifies) {
         Any = true;
-        if (llvm::cast<NameRefExpr>(C.Cond)->getDecl() == D)
+        if (llvm::cast<NameRefExpr>(C.Cond)->getDecl() == Named)
           return;
       }
     if (Any)
       check("false",
-            "changes '" + D->getName().Spelling.str() +
+            "changes '" + Name.str() +
                 "', which the modifies clause does not name",
             L, false);
   }
@@ -992,7 +1113,7 @@ private:
   /// Stores Term, a value of type From, in the variable.
   void store(unsigned I, const std::string &Term, const Values &From,
              SourceLocation L) {
-    mayModify(Vars[I].D, L);
+    mayModify(Vars[I].D, L, Vars[I].Field);
     assign(I, convert(Term, From, Vars[I].V, L));
   }
 
@@ -1006,7 +1127,7 @@ private:
     Values V = Vars[I].V;
     const VarDecl *D = Vars[I].D;
     bool Maybe = V.Sort == "Int" && V.Bits == 0 && !Vars[I].IsLength &&
-                 D->getOwner() == Cur && !D->isParam();
+                 D->getOwner() == Cur && (!D->isParam() || isSelf(D));
     std::string Old = current(I);
     std::string C = declare(baseName(I), Vars[I].Sort);
     if (V.Sort == "Int")
@@ -1033,10 +1154,11 @@ private:
 
   /// (Text: where a string is wanted, what the result is.)
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
-                     SourceLocation L, ArrayTerm *Text = nullptr);
+                     SourceLocation L, ArrayTerm *Text = nullptr,
+                     Receiver On = Receiver::None);
   std::string expand(RoutineDecl *F, const std::string &Name,
                      llvm::ArrayRef<Expr *> Args, SourceLocation L,
-                     ArrayTerm *Text);
+                     ArrayTerm *Text, Receiver On);
   void calls(const RoutineDecl *F) {
     if (!llvm::is_contained(R.Callees, F))
       R.Callees.push_back(F);
@@ -1201,6 +1323,14 @@ std::string Encoder::expr(Expr *E) {
     unsupported("a string", E->getBeginLoc());
     return "0";
   }
+  llvm::ArrayRef<Expr *> Args;
+  Receiver On;
+  if (RoutineDecl *M = methodOf(E, Args, On))
+    return invoke(M, Args, E->getBeginLoc(), nullptr, On);
+  if (FieldDecl *F = namedField(E, /*Write=*/false)) {
+    int I = selfField(F, F->getName(), E->getBeginLoc());
+    return I < 0 ? "0" : current(static_cast<unsigned>(I));
+  }
   if (auto *N = llvm::dyn_cast<NameRefExpr>(E)) {
     Decl *D = N->getDecl();
     if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(D);
@@ -1270,7 +1400,15 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   }
   VarDecl *V = nullptr;
   int I = -1;
-  if (auto *F = llvm::dyn_cast<FieldExpr>(E)) { // r.f
+  if (FieldDecl *F = namedField(E, /*Write=*/true);
+      F && F == namedField(E, /*Write=*/false)) { // (of Self)
+    if (E->getConversion() || !fieldArray(F->getType(), T.A)) {
+      unsupported("this array", E->getBeginLoc());
+      return false;
+    }
+    T.D = V = Cur->getSelfVar();
+    I = selfField(F, F->getName(), E->getBeginLoc());
+  } else if (auto *F = llvm::dyn_cast<FieldExpr>(E)) { // r.f
     V = recordName(F->getBase());
     if (!V || !F->getFieldDecl() || E->getConversion() ||
         !fieldArray(F->getFieldDecl()->getType(), T.A)) {
@@ -1307,7 +1445,7 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   T.Term = current(static_cast<unsigned>(I));
   if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
     T.Length = current(static_cast<unsigned>(Length));
-  if (InEnsures && !InOld && V->getOwner() == Cur &&
+  if (InEnsures && !InOld && V->getOwner() == Cur && !isSelf(V) &&
       V->getVarKind() == VarDecl::ValueParam) {
     ParamsRead.insert(static_cast<unsigned>(I));
     if (Vars[static_cast<unsigned>(I)].Length >= 0)
@@ -1370,7 +1508,9 @@ std::string Encoder::select(IndexExpr *E) {
   // An element holds a value of its type (a local array's may not yet; what is
   // in a string is a byte).
   bool Local =
-      T.D && T.D->getOwner() == Cur && !T.D->isParam() && !T.A.String;
+      T.D && !T.A.String &&
+      (isSelf(T.D) ? Cur->isConstructor()
+                   : T.D->getOwner() == Cur && !T.D->isParam());
   if (T.A.Elem.Sort == "Int" && (T.A.Elem.Bits || !Local) && Path != "false") {
     if (Quantified.empty())
       assume(implies(Path, within(Sel, T.A.Elem)));
@@ -1435,7 +1575,7 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
     return;
   }
   unsigned I = static_cast<unsigned>(T.Index);
-  mayModify(Vars[I].D, Target->getBeginLoc());
+  mayModify(Vars[I].D, Target->getBeginLoc(), Vars[I].Field);
   std::string Value = convert(V, valuesOf(A->getValue()->getType()), T.A.Elem,
                               A->getValue()->getBeginLoc());
   T.Path.push_back(K);
@@ -1633,6 +1773,12 @@ bool Encoder::stringTerm(Expr *E, ArrayTerm &T) {
     Held.add(A.Index);
     return stringValue(Bin->getRHS(), AnyLength, B) &&
            joined(A, B, !In->getType()->isAnsiString(), T, Bin->getOpLoc());
+  }
+  llvm::ArrayRef<Expr *> Args;
+  Receiver On;
+  if (RoutineDecl *M = Text ? methodOf(In, Args, On) : nullptr) {
+    invoke(M, Args, In->getBeginLoc(), &T, On);
+    return !failed();
   }
   auto *Call = llvm::dyn_cast<CallExpr>(In);
   if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(
@@ -1866,7 +2012,7 @@ void Encoder::setText(const ArrayTerm &To, const ArrayTerm &From,
     return;
   }
   unsigned I = static_cast<unsigned>(To.Index);
-  mayModify(Vars[I].D, L);
+  mayModify(Vars[I].D, L, Vars[I].Field);
   assign(I, From.Term);
   assign(static_cast<unsigned>(Vars[I].Length), From.Length);
 }
@@ -1967,8 +2113,8 @@ VarDecl *Encoder::objectName(Expr *Base) {
     Base = P->getInner();
   auto *N = llvm::dyn_cast<NameRefExpr>(Base);
   auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
-  if (!V || N->getWith() || Base->getConversion() || !objectOf(V->getType()) ||
-      V->getOwner() != Cur || V->isParam() || V->isTypedConst() ||
+  if (!V || N->getWith() || Base->getConversion() || isSelf(V) ||
+      !objectOf(V->getType()) || V->getOwner() != Cur || V->isParam() || V->isTypedConst() ||
       V->isCaptured() || V->getAbsolute() || V->isExternal() || V->isOwned())
     return nullptr;
   return V;
@@ -2320,7 +2466,7 @@ void Encoder::assignArray(AssignStmt *A) {
     return;
   }
   unsigned I = static_cast<unsigned>(To.Index);
-  mayModify(Vars[I].D, A->getTarget()->getBeginLoc());
+  mayModify(Vars[I].D, A->getTarget()->getBeginLoc(), Vars[I].Field);
   handOver(From, A->getValue()->getBeginLoc());
   assign(I, put(current(I), To.Path, 0, From.Term));
   if (Vars[I].Length >= 0)
@@ -2588,14 +2734,16 @@ bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
 /// stands there as if it were written out.
 std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
                             llvm::ArrayRef<Expr *> Args, SourceLocation L,
-                            ArrayTerm *Text) {
+                            ArrayTerm *Text, Receiver On) {
   auto No = [&] {
     unsupported("a call of '" + Name +
                     "' in a contract (not a function that is one expression)",
                 L);
     return std::string("0");
   };
-  if (!F->isFunction() || F->getClass() || F->getClassName().isValid() ||
+  if (!F->isFunction() ||
+      (On == Receiver::None &&
+       (F->getClass() || F->getClassName().isValid())) ||
       F->isAsync() || F->isIterator() || F->isVarArgs() || F->isExternal() ||
       !F->getBody() || !F->getBody()->getDecls().empty() ||
       Args.size() != F->getParams().size() ||
@@ -2701,13 +2849,17 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
 
 std::string Encoder::invoke(RoutineDecl *Written,
                             llvm::ArrayRef<Expr *> Args, SourceLocation L,
-                            ArrayTerm *Text) {
+                            ArrayTerm *Text, Receiver On) {
   RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
   std::string Name = Written->getName().Spelling.str();
   llvm::ArrayRef<VarDecl *> Params = F->getParams();
+  if (On != Receiver::None && !callable(F, On == Receiver::Inherited, L))
+    return "0";
   if (InClause)
-    return expand(F, Name, Args, L, Text);
-  if (F->getClass() || F->getClassName().isValid() || F->isAsync() ||
+    return expand(F, Name, Args, L, Text, On);
+  if ((On == Receiver::None &&
+       (F->getClass() || F->getClassName().isValid())) ||
+      F->isAsync() ||
       F->isIterator() || F->isVarArgs() || Args.size() != Params.size()) {
     unsupported("a call of '" + Name + "'", L);
     return "0";
@@ -2725,7 +2877,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
   // A const argument is not copied: what the routine changes under another
   // name must not be it.
   auto ByReference = [&](const VarDecl *D, SourceLocation At) {
-    bool Outside = D->getOwner() != Cur || D->isTypedConst();
+    bool Outside = D->getOwner() != Cur || D->isTypedConst() || isSelf(D);
     bool Changes = false, Lists = false;
     for (const RoutineDecl::Contract &C : F->getContracts())
       if (C.Modifies) {
@@ -2745,6 +2897,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
   auto ByName = [&](const VarDecl *P, const FieldDecl *Field, unsigned I,
                     SourceLocation At) {
     const VarDecl *D = Vars[I].D;
+    if (isSelf(D)) {
+      unsupported("passing the field '" + Vars[I].Field->getName().Spelling.str() +
+                      "' of Self as a var parameter",
+                  At);
+      return false;
+    }
     if (D->getOwner() != Cur || D->isTypedConst()) {
       unsupported("passing the global '" + D->getName().Spelling.str() +
                       "' as a var parameter",
@@ -2918,8 +3076,18 @@ std::string Encoder::invoke(RoutineDecl *Written,
                                                PassedLengths = Lengths;
   FieldTerms PassedFields = Fields;
   for (const RoutineDecl::Contract *C : Changes) {
-    auto *D = llvm::cast_or_null<VarDecl>(
-        llvm::cast<NameRefExpr>(C->Cond)->getDecl());
+    auto *Named = llvm::cast<NameRefExpr>(C->Cond);
+    if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(Named->getDecl())) {
+      int I = On == Receiver::None ? -1 : selfField(Field, Named->getName(), L);
+      if (On == Receiver::None)
+        unsupported("a call of '" + Name + "', which changes a field", L);
+      if (failed())
+        return "0";
+      mayModify(Vars[static_cast<unsigned>(I)].D, L, Field);
+      Change(static_cast<unsigned>(I));
+      continue;
+    }
+    auto *D = llvm::cast_or_null<VarDecl>(Named->getDecl());
     if (!D) // `modifies nothing`
       continue;
     llvm::SmallVector<int, 4> Indices;
@@ -2943,7 +3111,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     for (unsigned I = 0; I < Vars.size(); ++I) {
       const VarDecl *D = Vars[I].D;
       if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
-          D->isTypedConst())
+          D->isTypedConst() || isSelf(D))
         Change(I);
     }
     if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
@@ -3165,6 +3333,9 @@ std::string Encoder::call(CallExpr *E) {
 }
 
 int Encoder::target(Expr *E) {
+  if (FieldDecl *F = namedField(E, /*Write=*/true))
+    if (ArrayInfo A; !fieldArray(F->getType(), A))
+      return selfField(F, F->getName(), E->getBeginLoc());
   if (auto *F = llvm::dyn_cast<FieldExpr>(E))
     return field(F);
   if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
@@ -3356,7 +3527,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
       std::string Z = Nested ? Zeros(A) : Zero(Vars[K].V);
       if (failed())
         return;
-      mayModify(Vars[K].D, At);
+      mayModify(Vars[K].D, At, Vars[K].Field);
       assign(K, Nested ? put(current(K), T.Path, 0, Z) : Z);
       return;
     }
@@ -3408,7 +3579,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
   std::string Count = quotient(N, Size);
   check(app("<=", Count, Room), "FillChar writes past the end",
         S->getBeginLoc());
-  mayModify(Vars[I].D, At);
+  mayModify(Vars[I].D, At, Vars[I].Field);
   // (all of a static array: a constant one, which needs no quantifier)
   std::string C =
       T.A.Static && Count == Room && Start == range(T.A.Lo, T.A.Hi).Lo
@@ -3450,7 +3621,7 @@ void Encoder::moveBytes(ProcCallStmt *S) {
   check(app("<=", Count, FromRoom), "Move reads past the end", At);
   check(app("<=", Count, ToRoom), "Move writes past the end", At);
   unsigned I = static_cast<unsigned>(To.Index);
-  mayModify(Vars[I].D, At);
+  mayModify(Vars[I].D, At, Vars[I].Field);
   handOver(From, At);
   std::string C = overwrite(To, ToStart, Count, "", From.Term, FromStart);
   assign(I, put(current(I), To.Path, 0, C));
@@ -3462,8 +3633,9 @@ void Encoder::call(ProcCallStmt *S) {
     return;
   }
   if (auto *F = llvm::dyn_cast_or_null<RoutineDecl>(S->getDecl());
-      F && !S->getWith()) {
-    invoke(F, S->getArgs(), S->getBeginLoc());
+      F && (!S->getWith() || selfOf(S->getWith()))) {
+    invoke(F, S->getArgs(), S->getBeginLoc(), nullptr,
+           S->getWith() ? Receiver::Self : Receiver::None);
     return;
   }
   auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(S->getDecl());
@@ -3568,7 +3740,8 @@ void Encoder::call(ProcCallStmt *S) {
     else
       check(within(N, To), std::string("overflow in ") + (Up ? "Inc" : "Dec"),
             At);
-    mayModify(Vars[static_cast<unsigned>(I)].D, At);
+    mayModify(Vars[static_cast<unsigned>(I)].D, At,
+              Vars[static_cast<unsigned>(I)].Field);
     assign(static_cast<unsigned>(I), N);
     return;
   }
@@ -3733,9 +3906,19 @@ void Encoder::stmt(Stmt *S) {
     call(C);
     return;
   }
-  if (auto *C = llvm::dyn_cast<IndirectCallStmt>(S))
+  if (auto *C = llvm::dyn_cast<IndirectCallStmt>(S)) {
     if (freeObject(C))
       return;
+    llvm::ArrayRef<Expr *> Args;
+    Receiver On;
+    if (RoutineDecl *M = methodOf(C->getCall(), Args, On)) {
+      invoke(M, Args, C->getBeginLoc(), nullptr, On);
+      return;
+    }
+    auto *I = llvm::dyn_cast<InheritedExpr>(C->getCall()->getCallee());
+    if (I && !I->getMethod() && isSelf(Cur->getSelfVar()))
+      return; // (nothing to call: it does nothing)
+  }
   if (llvm::isa<WhileStmt>(S) || llvm::isa<RepeatStmt>(S)) {
     loop(S);
     return;
@@ -4077,6 +4260,9 @@ void Encoder::run() {
                             "while the routine runs");
   if (UsesNonLocals)
     R.Assumptions.push_back("no other thread changes globals");
+  if (UsesSelf)
+    R.Assumptions.push_back("Self is an object that no call frees and no other "
+                            "thread changes");
   for (const std::string &A : Trusted)
     R.Assumptions.push_back(A);
   if (!NoEnd.empty())

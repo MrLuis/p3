@@ -92,8 +92,8 @@ function Decode(const T: TTable; I: Integer): Integer;
 
 `p3 verify` reads the call as the expression in the function. For that, the
 body must be one assignment to the result, with no locals, no `requires`, no
-`var` parameters and no call of itself; any other function in a clause makes
-the routine `unknown`. At run time it is an ordinary call: with contracts on,
+`var` parameters and no call of itself (it can be a method of `Self` that is not
+virtual); any other function in a clause makes the routine `unknown`. At run time it is an ordinary call: with contracts on,
 `Valid` above **is** run, and costs a pass over the table each time.
 
 ## Rules
@@ -105,8 +105,8 @@ the routine `unknown`. At run time it is an ordinary call: with contracts on,
 | `ensures` | checked on every normal exit, including `Exit`; not when an exception leaves |
 | `Result` | the function's result, in `ensures` |
 | `old(x)` | the value `x` had at the start of the routine, in `ensures` and in a loop's `invariant` (of parameters and globals, not of locals): a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
-| `modifies a, b` | the variables outside the routine that it changes: not checked at run time; [`p3 verify`](verification.md) checks and uses it |
-| `modifies nothing` | it changes no variable outside the routine (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
+| `modifies a, b` | the variables outside the routine that it changes, and in a method the fields of its object: not checked at run time; [`p3 verify`](verification.md) checks and uses it |
+| `modifies nothing` | it changes no variable outside the routine and no field (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
 | Locals | not visible: a contract is about what a caller can see |
 | Failure | `EAssertionFailed` in `objfpc`, a runtime error in `tp` |
 

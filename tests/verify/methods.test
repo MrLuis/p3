@@ -1,0 +1,421 @@
+; Methods: the fields of Self, calls on Self and inherited (O12 of
+; docs/verification-semantics.md). A call may change every field, but for those that
+; the routine's modifies clause leaves out. The routines whose names start with Bad
+; have a claim that does not hold.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --timeout=20 %t/m.pas | FileCheck %s
+; RUN: %p3-project verify %t/u.pas | FileCheck %s --check-prefix=UNKNOWN
+; RUN: not %p3 --mode=objfpc -c %t/e.pas -o %t/e.o 2>&1 | FileCheck %s --check-prefix=ERR
+; RUN: not %p3-project verify --timeout=20 --write-elision=%t/elide.txt %t/m.pas | FileCheck %s --check-prefix=ELIDE
+
+; (what Self is, nothing checks when a method is entered: its checks stay)
+; ELIDE: proved   TStack.Push ({{.*}}; keeps its checks: it is not a plain routine
+
+; CHECK-NOT: gave up
+; CHECK: proved   Outside (
+; CHECK: proved   TBase.Tag (
+; CHECK: proved   TStack.Create (
+; CHECK-NEXT: proved   TStack.Valid (
+; CHECK-NEXT: proved   TStack.Count (
+; CHECK-NEXT: proved   TStack.Push (
+; CHECK-NEXT: proved   TStack.Pop (
+; CHECK-NEXT: proved   TStack.Clear (
+; CHECK-NEXT: proved   TStack.Swap (
+; CHECK-NEXT: proved   TStack.Fill ({{.*}}ends
+; CHECK-NEXT: proved   TStack.Props (
+; CHECK-NEXT: proved   TStack.Name (
+; CHECK-NEXT: proved   TStack.UseName (
+; CHECK-NEXT: proved   TStack.Mark (
+; CHECK: failed   TStack.BadCall: assertion
+; CHECK: failed   TStack.BadMethod: assertion
+; CHECK: failed   TStack.BadNested: assertion
+; CHECK: failed   TStack.BadLoop: assertion
+; CHECK: failed   TStack.BadInherited: assertion
+; CHECK: failed   TStack.BadModifies: changes 'FCount', which the modifies clause does not name
+; CHECK: failed   TStack.BadCallee: changes 'FCount', which the modifies clause does not name
+; CHECK: failed   TStack.BadNothing: calls 'Outside', which has no modifies clause
+; CHECK: failed   TStack.BadRequires: requires of Push (line {{[0-9]+}})
+; CHECK: failed   TStack.BadOld: ensures (line {{[0-9]+}})
+; CHECK-NEXT: when Self.FTag =
+; CHECK: failed   TStack.BadZero: assertion
+; CHECK: failed   TStack.BadIndex: assertion
+; CHECK: assumed: Self is an object that no call frees and no other thread changes
+
+; UNKNOWN: unknown  TA.CallVirtual: a call of a virtual method: 'V'
+; UNKNOWN: unknown  TA.CallAbstract: a call of an abstract method: 'W'
+; UNKNOWN: unknown  TA.CallFree: a call of a constructor or destructor: 'Free'
+; UNKNOWN: unknown  TA.CallDestroy: a call of a virtual method: 'Destroy'
+; UNKNOWN: unknown  TA.Other: the field 'F'
+; UNKNOWN: unknown  TA.Write: the field 'F'
+; UNKNOWN: unknown  TA.CallOther: this statement
+; UNKNOWN: unknown  TA.ByVar: passing the field 'F' of Self as a var parameter
+; UNKNOWN: unknown  TA.ByConst: passing 'Self' by reference to 'Sum', which may also change it
+; UNKNOWN: unknown  TA.InUse: a call of 'Grow', which may change 'Self' while the expression uses it
+; UNKNOWN: unknown  TA.Getter: 'G'
+; UNKNOWN: unknown  TA.Hold: '=' on these types
+
+; ERR: e.pas:12:12: error: 'modifies' names variables declared outside the routine
+; ERR: e.pas:16:15: error: 'modifies' names variables declared outside the routine
+; ERR-NOT: error:
+
+;--- m.pas
+program m;
+{$H+}
+type
+  TBase = class
+    FTag: Integer;
+    procedure Tag(N: Integer);
+    procedure Mark; virtual;
+  end;
+  TStack = class(TBase)
+  private
+    FCount: Integer;
+    FFull: Boolean;
+    FRate: Double;
+    FItems: array[1..8] of Integer;
+  public
+    property Size: Integer read FCount write FCount;
+    constructor Create;
+    function Valid: Boolean;
+    function Count: Integer;
+    procedure Push(X: Integer);
+    function Pop: Integer;
+    procedure Clear;
+    procedure Swap;
+    procedure Fill(X: Integer);
+    procedure Props;
+    function Name: string;
+    procedure UseName;
+    procedure Mark; override;
+    procedure BadCall;
+    procedure BadMethod;
+    procedure BadNested;
+    procedure BadLoop;
+    procedure BadInherited;
+    procedure BadModifies;
+    procedure BadCallee;
+    procedure BadNothing;
+    procedure BadRequires;
+    procedure BadOld;
+    procedure BadZero;
+    procedure BadIndex;
+  end;
+var
+  Calls: Integer;
+procedure Outside; { it could reach the object by another name }
+begin
+  Calls := 1;
+end;
+procedure Quiet;
+  modifies Calls;
+begin
+  Calls := 2;
+end;
+procedure TBase.Tag(N: Integer);
+  ensures FTag = N;
+  modifies FTag;
+begin
+  FTag := N;
+end;
+procedure TBase.Mark;
+begin
+  FTag := 1;
+end;
+constructor TStack.Create;
+  ensures Valid and (FCount = 0) and (FTag = 7);
+begin
+  inherited Create;
+  FCount := 0;
+  FFull := False;
+  Tag(7);
+end;
+function TStack.Valid: Boolean;
+begin
+  Valid := (FCount >= 0) and (FCount <= 8) and (FFull = (FCount = 8));
+end;
+function TStack.Count: Integer;
+  ensures Result = FCount;
+  modifies nothing;
+begin
+  Count := FCount;
+end;
+procedure TStack.Push(X: Integer);
+  requires Valid and not FFull;
+  ensures Valid and (FCount = old(FCount) + 1) and (FItems[FCount] = X);
+  modifies FCount, FFull, FItems;
+begin
+  Inc(FCount);
+  FItems[FCount] := X;
+  FFull := FCount = 8;
+end;
+function TStack.Pop: Integer;
+  requires Valid and (FCount > 0);
+  ensures Valid and (FCount = old(FCount) - 1) and (Result = old(FItems[FCount]));
+  modifies FCount, FFull;
+begin
+  Pop := FItems[Self.FCount];
+  Dec(Self.FCount);
+  Self.FFull := False;
+end;
+procedure TStack.Clear;
+  ensures Valid and (FCount = 0);
+begin
+  FCount := 0;
+  FFull := False;
+end;
+procedure TStack.Swap;
+  requires Valid and (FCount = 2);
+  ensures Valid and (FItems[2] = old(FItems[1]));
+var
+  a, b: Integer;
+begin
+  FTag := 3;
+  b := Pop;
+  a := Self.Pop;
+  Push(b);
+  Self.Push(a);
+  Quiet;
+  Assert((Count = 2) and (FTag = 3));
+end;
+procedure TStack.Fill(X: Integer);
+  ensures Valid and FFull;
+var
+  i: Integer;
+begin
+  Clear;
+  for i := 1 to 8 do
+  begin
+    invariant Valid and (FCount = i - 1);
+    Push(X);
+  end;
+end;
+procedure TStack.Props;
+begin
+  Size := 3;
+  Assert(FCount = 3);
+  Self.Size := Size + 1;
+  Assert((Self.FCount = 4) and (Self.Size = 4));
+  FRate := 1.5;
+  Quiet;
+  Assert(FRate * 2 = 3.0);
+end;
+function TStack.Name: string;
+  ensures Length(Result) = 5;
+  modifies nothing;
+begin
+  Name := 'stack';
+end;
+procedure TStack.UseName;
+begin
+  Assert(Length(Name + Self.Name) = 10);
+end;
+procedure TStack.Mark;
+begin
+  inherited Mark;
+  FTag := 2;
+  inherited Tag(5);
+  Assert(FTag = 5);
+end;
+procedure TStack.BadCall;
+begin
+  FCount := 1;
+  Outside;
+  Assert(FCount = 1);
+end;
+procedure TStack.BadMethod;
+begin
+  FTag := 1;
+  Clear;
+  Assert(FTag = 1);
+end;
+procedure TStack.BadNested;
+  procedure Inner;
+  begin
+    FCount := 2;
+  end;
+begin
+  FCount := 1;
+  Inner;
+  Assert(FCount = 1);
+end;
+procedure TStack.BadLoop;
+var
+  i: Integer;
+begin
+  FCount := 1;
+  for i := 1 to 3 do
+    Clear;
+  Assert(FCount = 1);
+end;
+procedure TStack.BadInherited;
+begin
+  FCount := 1;
+  inherited Mark;
+  Assert(FCount = 1);
+end;
+procedure TStack.BadModifies;
+  modifies FFull;
+begin
+  FFull := True;
+  FCount := 1;
+end;
+procedure TStack.BadCallee;
+  requires Valid and not FFull;
+  modifies FItems, FFull;
+begin
+  Push(1);
+end;
+procedure TStack.BadNothing;
+  modifies nothing;
+begin
+  Outside;
+end;
+procedure TStack.BadRequires;
+begin
+  Push(1);
+end;
+procedure TStack.BadOld;
+  ensures FCount <> old(FCount);
+begin
+  FCount := FCount;
+end;
+procedure TStack.BadZero; { a method can be called when the object is not new }
+begin
+  Assert(FCount = 0);
+end;
+procedure TStack.BadIndex;
+begin
+  FItems[2] := 1;
+  FItems[1] := 5;
+  Clear;
+  Assert(FItems[2] = 1);
+end;
+begin
+end.
+;--- u.pas
+program u;
+type
+  TBuf = array[1..2] of Integer;
+  TA = class
+    F: Integer;
+    FBuf: TBuf;
+    FNext: TA;
+    function GetG: Integer;
+    property G: Integer read GetG;
+    procedure V; virtual;
+    procedure W; virtual; abstract;
+    procedure CallVirtual;
+    procedure CallAbstract;
+    procedure CallFree;
+    procedure CallDestroy;
+    procedure Other(X: TA);
+    procedure Write(X: TA);
+    procedure CallOther(X: TA);
+    procedure ByVar;
+    procedure ByConst;
+    function Grow: Integer;
+    procedure InUse;
+    procedure Getter;
+    procedure Hold;
+  end;
+procedure SetTo(var X: Integer);
+  modifies nothing;
+begin
+  X := 1;
+end;
+function Sum(const B: TBuf): Integer;
+begin
+  Sum := 0;
+end;
+function Add(B: TBuf; N: Integer): Integer;
+  modifies nothing;
+begin
+  Add := N;
+end;
+function TA.GetG: Integer;
+begin
+  GetG := 1;
+end;
+procedure TA.V;
+begin
+end;
+procedure TA.CallVirtual;
+begin
+  V;
+end;
+procedure TA.CallAbstract;
+begin
+  W;
+end;
+procedure TA.CallFree;
+begin
+  Free;
+end;
+procedure TA.CallDestroy;
+begin
+  Destroy;
+end;
+procedure TA.Other(X: TA);
+begin
+  Assert(X.F = X.F);
+end;
+procedure TA.Write(X: TA);
+begin
+  F := 1;
+  X.F := 2;
+  Assert(F = 1);
+end;
+procedure TA.CallOther(X: TA);
+begin
+  X.ByVar;
+end;
+procedure TA.ByVar;
+begin
+  SetTo(F);
+end;
+procedure TA.ByConst;
+begin
+  F := Sum(FBuf);
+end;
+function TA.Grow: Integer;
+begin
+  FBuf[1] := 3;
+  Grow := 1;
+end;
+procedure TA.InUse;
+begin
+  F := Add(FBuf, Grow);
+end;
+procedure TA.Getter;
+begin
+  F := G;
+end;
+procedure TA.Hold;
+begin
+  if FNext = nil then
+    F := 1;
+end;
+begin
+end.
+;--- e.pas
+unit e;
+interface
+type
+  TB = class
+    F: Integer;
+    property G: Integer read F;
+    procedure P;
+  end;
+procedure Q(X: TB);
+implementation
+procedure Q(X: TB);
+  modifies X;
+begin
+end;
+procedure TB.P;
+  modifies F, G;
+begin
+  F := 1;
+end;
+end.

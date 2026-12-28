@@ -171,6 +171,10 @@ const
   sortFP64 = 5; { IEEE 754 binary64: a Double }
   anyLength = 9223372036854775807; { of a string: it is not cut }
   fewChars = 16;            { told one by one }
+  { what a method is called on: Self, or Self as its parent class }
+  onNone = 0;
+  onSelf = 1;
+  onInherited = 2;
 
 var
   isoModulo, overflowOn, rangeOn, noEnsures, strictOn: boolean;
@@ -188,6 +192,7 @@ var
   { the variables (arrays, strings, fields) that the expression has read and is
     to use after its next operands: a call there must not change them (O11) }
   reading: TPtrList;         { of PStr }
+  usesSelf: boolean;         { the fields of the method's object }
   usesNonLocals, hasVarParams, hasRefArrays: boolean;
   boundLength, oldBoundLength: TPtrList; { of PBinding }
   quantified: TPtrList;      { of PQuant }
@@ -689,8 +694,9 @@ begin
 end;
 
 { (text: where a string is wanted, what the result is; else nil) }
+{ on: what a method is called on (onNone, onSelf, onInherited) }
 function invoke(written: PDecl; const args: TPtrList; loc: TLoc;
-                text: PArrayTerm): string; forward;
+                text: PArrayTerm; on_: longint): string; forward;
 
 function newStr(const s: string): PStr;
 var
@@ -1276,6 +1282,154 @@ begin
   end;
 end;
 
+{ Is d the Self of the method that is encoded, an object of a class? Its fields
+  are followed one by one (O12): what another object variable or a call could do
+  to them is unknown, or makes them any value. }
+function isSelf(d: PDecl): boolean;
+begin
+  isSelf := false;
+  if (d <> nil) and (cur^.ownerClass <> nil) and (d = cur^.selfVar) then
+    if d^.varType <> nil then
+      isSelf := d^.varType^.kind = tyClass;
+end;
+
+{ That Self, for one written d: also in the contract of a method that is called
+  on Self, whose object is the same. nil: another object. }
+function selfOfVar(d: PDecl): PDecl;
+begin
+  selfOfVar := nil;
+  if isSelf(d) then
+    exit(d);
+  if inClause and (d <> nil) then
+    if (d^.kind = dkVar) and (d^.owner <> nil) then
+      if (d^.owner^.ownerClass <> nil) and (d = d^.owner^.selfVar) and
+         isSelf(cur^.selfVar) then
+        selfOfVar := cur^.selfVar;
+end;
+
+function selfOfWith(w: PWithContext): PDecl;
+begin
+  selfOfWith := nil;
+  if w <> nil then
+    if w^.isSelf and (w^.helper = nil) then
+      if w^.rec^.kind = nkNameRef then
+        selfOfWith := selfOfVar(w^.rec^.refDecl);
+end;
+
+{ Is e the name of that Self? }
+function isSelfName(e: PNode): boolean;
+begin
+  isSelfName := false;
+  if e^.kind = nkNameRef then
+    if (e^.refWith = nil) and ((e^.convOp = nil) or e^.convSuspended) then
+      isSelfName := selfOfVar(e^.refDecl) <> nil;
+end;
+
+{ The field that a member of an object is: itself, or what a property reads
+  (write_: stores in) with no method between. }
+function fieldMember(m: PDecl; write_: boolean): PDecl;
+begin
+  fieldMember := nil;
+  if m = nil then
+    exit;
+  if m^.kind = dkProperty then
+  begin
+    if (m^.propParams.count > 0) or (m^.propIndex <> nil) then
+      exit;
+    if write_ then
+      m := m^.writeDecl
+    else
+      m := m^.readDecl;
+    if m = nil then
+      exit;
+  end;
+  if m^.kind = dkField then
+    fieldMember := m;
+end;
+
+{ The field of Self that e names (F, Self.F, or a property that is one), or
+  nil. }
+function namedField(e: PNode; write_: boolean): PDecl;
+begin
+  namedField := nil;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if e^.kind = nkNameRef then
+  begin
+    if selfOfWith(e^.refWith) <> nil then
+      namedField := fieldMember(e^.refDecl, write_);
+  end
+  else if e^.kind = nkField then
+    if isSelfName(e^.base) then
+      namedField := fieldMember(e^.fieldDecl, write_);
+end;
+
+{ The method that e calls when it is one of Self's (M, Self.M, inherited M,
+  each with or without arguments), or nil. }
+function methodOf(e: PNode; var args: TPtrList; var on_: longint): PDecl;
+var
+  m: PDecl;
+begin
+  methodOf := nil;
+  on_ := onSelf;
+  listInit(args);
+  m := nil;
+  if (e^.kind = nkCall) or (e^.kind = nkProcCall) then
+  begin
+    args := e^.args;
+    if selfOfWith(e^.callWith) <> nil then
+      m := e^.callDecl;
+  end
+  else
+  begin
+    if e^.kind = nkIndirectCall then
+    begin
+      args := e^.args;
+      e := e^.calleeExpr;
+    end;
+    if e^.kind = nkInherited then
+    begin
+      on_ := onInherited;
+      if not identValid(e^.inhName) then
+        args := e^.inhArgs;
+      if isSelf(cur^.selfVar) then
+        m := e^.inhMethod;
+    end
+    else if e^.kind = nkNameRef then
+    begin
+      if selfOfWith(e^.refWith) <> nil then
+        m := e^.refDecl;
+    end
+    else if e^.kind = nkField then
+      if isSelfName(e^.base) then
+        m := e^.fieldDecl;
+  end;
+  if m <> nil then
+    if m^.kind = dkRoutine then
+      methodOf := m;
+end;
+
+{ Can a call of f on Self be followed? (Reported if not.) Which routine a
+  virtual call runs is not known here, nor what that one promises. }
+function callable(f: PDecl; isInherited: boolean; loc: TLoc): boolean;
+var
+  what: string;
+begin
+  what := '';
+  if f^.isAbstract then
+    what := 'an abstract method'
+  else if not isInherited then
+    if f^.isVirtual or f^.isOverride then
+      what := 'a virtual method'
+    else if (f^.methodKind in [mtConstructor, mtDestructor]) or
+            (nameStr(f^.ident.name) = 'free') then
+      what := 'a constructor or destructor';
+  if what <> '' then
+    unsupported('a call of ' + what + ': ''' + nameStr(f^.ident.spelling) +
+                '''', loc);
+  callable := what = '';
+end;
+
 { The variables of a record's fields, declared when first met. }
 function fields(d: PDecl; loc: TLoc): PRecordVars;
 var
@@ -1286,7 +1440,7 @@ var
   v, start, bv: TValues;
   c: string;
   w: PVerVar;
-  isLocal: boolean;
+  isLocal, self_: boolean;
   info: TArrayInfo;
 begin
   for i := 0 to records.count - 1 do
@@ -1308,7 +1462,14 @@ begin
   end;
   isLocal := (d^.owner = cur) and not isParamDecl(d) and
              ((d^.init = nil) or d^.isInitVar);
-  if isObjectOf(t) then { (a local starts without an object) }
+  self_ := isSelf(d);
+  if self_ then
+  begin
+    usesSelf := true;
+    { (all 0, which may be outside a range) }
+    isLocal := cur^.methodKind = mtConstructor;
+  end;
+  if not self_ and isObjectOf(t) then { (a local starts without an object) }
   begin
     c := declare(nameStr(d^.ident.name) + '.live', sortBool);
     assume(app1('not', c));
@@ -1335,10 +1496,12 @@ begin
   for i := 0 to typeFieldCount(t) - 1 do
   begin
     f := typeFieldAt(t, i);
-    if ownedSlot(f) then
-      v := range(0, 1048576)
+    if not ownedSlot(f) then
+      v := valuesOf(f^.fieldType)
+    else if self_ then
+      v := noValues
     else
-      v := valuesOf(f^.fieldType);
+      v := range(0, 1048576);
     if fieldArray(f^.fieldType, info) then
     begin
       v.sort := arraySort(info);
@@ -1399,10 +1562,24 @@ var
   k: longint;
   r: PRecordVars;
 begin
-  if isRecordOf(d^.varType) then
+  if isRecordOf(d^.varType) or isSelf(d) then
     r := fields(d, loc)
   else
     k := variable(d, loc);
+end;
+
+{ The variable that field f of Self is; -1: not a type that is followed. }
+function selfField(f: PDecl; loc: TLoc): longint;
+var
+  i: longint;
+  r: PRecordVars;
+begin
+  r := fields(cur^.selfVar, loc);
+  for i := 0 to r^.indices.count - 1 do
+    if (typeFieldAt(cur^.selfVar^.varType, i) = f) and (fieldIndex(r, i) >= 0) then
+      exit(fieldIndex(r, i));
+  unsupported('the field ''' + nameStr(f^.ident.spelling) + '''', loc);
+  selfField := -1;
 end;
 
 function stateAt(const s: TPtrList; i: longint): string;
@@ -1639,7 +1816,8 @@ end;
 
 { A routine with a modifies clause changes nothing outside it that the
   clause does not name. }
-procedure mayModify(d: PDecl; loc: TLoc);
+{ (field_: of Self, which is outside the routine too) }
+procedure mayModify(d, field_: PDecl; loc: TLoc);
 var
   i: longint;
   c: PContract;
@@ -1648,7 +1826,9 @@ begin
   if isTypedConst(d) then { (what is passed as const may be the same one) }
     keepChecks('it changes the typed constant ''' +
                nameStr(d^.ident.spelling) + '''');
-  if d^.owner = cur then
+  if isSelf(d) then
+    d := field_
+  else if d^.owner = cur then
     exit;
   any := false;
   for i := 0 to cur^.contracts.count - 1 do
@@ -1670,7 +1850,7 @@ end;
 procedure store(i: longint; const term: string; const from: TValues;
                 loc: TLoc);
 begin
-  mayModify(varAt(i)^.decl, loc);
+  mayModify(varAt(i)^.decl, varAt(i)^.field, loc);
   assign(i, convert(term, from, varAt(i)^.values, loc));
 end;
 
@@ -1689,7 +1869,7 @@ begin
   v := varAt(i)^.values;
   d := varAt(i)^.decl;
   maybe := (v.sort = sortInt) and (v.bits = 0) and not varAt(i)^.isLength and
-           (d^.owner = cur) and not isParamDecl(d);
+           (d^.owner = cur) and (not isParamDecl(d) or isSelf(d));
   written(i);
   was := current(i);
   c := declare(baseName(i), varAt(i)^.values.sort);
@@ -1858,7 +2038,7 @@ end;
   arrays), as terms; false (reported) otherwise. }
 function arrayTerm(e: PNode; var t: TArrayTerm): boolean;
 var
-  d: PDecl;
+  d, f: PDecl;
   i, k: longint;
   term: string;
   ok: boolean;
@@ -1891,7 +2071,23 @@ begin
   t.len := '';
   t.pathCount := 0;
   t.isShared := false;
-  if e^.kind = nkField then { r.f }
+  f := namedField(e, true);
+  if f <> nil then
+    if f <> namedField(e, false) then
+      f := nil;
+  if f <> nil then { (of Self) }
+  begin
+    if ((e^.convOp <> nil) and not e^.convSuspended) or
+       not fieldArray(f^.fieldType, t.info) then
+    begin
+      unsupported('this array', e^.b);
+      exit;
+    end;
+    d := cur^.selfVar;
+    t.decl := d;
+    i := selfField(f, e^.b);
+  end
+  else if e^.kind = nkField then { r.f }
   begin
     d := recordName(e^.base);
     ok := (d <> nil) and (e^.fieldDecl <> nil) and
@@ -1941,7 +2137,7 @@ begin
   k := varAt(i)^.lengthVar;
   if k >= 0 then
     t.len := current(k);
-  if inEnsuresClause and not inOld and (d^.owner = cur) and
+  if inEnsuresClause and not inOld and (d^.owner = cur) and not isSelf(d) and
      (d^.varKind = vkValueParam) then
   begin
     readParam(i);
@@ -1990,7 +2186,10 @@ begin
     in a string is a byte) }
   isLocal := (t.decl <> nil) and not t.info.isString;
   if isLocal then
-    isLocal := (t.decl^.owner = cur) and not isParamDecl(t.decl);
+    if isSelf(t.decl) then
+      isLocal := cur^.methodKind = mtConstructor
+    else
+      isLocal := (t.decl^.owner = cur) and not isParamDecl(t.decl);
   if (t.info.elem.sort = sortInt) and ((t.info.elem.bits <> 0) or not isLocal) and
      (path <> 'false') then
     if quantified.count = 0 then
@@ -2068,7 +2267,7 @@ begin
     unsupported('assigning to this', x^.b);
     exit;
   end;
-  mayModify(varAt(t.index)^.decl, x^.b);
+  mayModify(varAt(t.index)^.decl, varAt(t.index)^.field, x^.b);
   value := convert(v, valuesOf(s^.value^.typ), t.info.elem, s^.value^.b);
   t.path[t.pathCount] := k;
   t.pathCount := t.pathCount + 1;
@@ -2352,7 +2551,7 @@ var
   a, b: TArrayTerm;
   d: PDecl;
   none: TPtrList;
-  k, mark: longint;
+  k, mark, on_: longint;
 begin
   stringTerm := false;
   inner := e;
@@ -2414,6 +2613,12 @@ begin
       releaseReads(mark);
       exit(joined(a, b, inner^.typ^.kind <> tyAnsiString, t, inner^.opLoc));
     end;
+  if text then
+    if methodOf(inner, none, on_) <> nil then
+    begin
+      unused := invoke(methodOf(inner, none, on_), none, inner^.b, @t, on_);
+      exit(not failed);
+    end;
   if inner^.kind = nkCall then
     d := inner^.callDecl;
   if text and (d <> nil) and (inner^.kind <> nkBinary) then
@@ -2424,14 +2629,14 @@ begin
       begin
         if inner^.callWith = nil then
         begin
-          unused := invoke(d, inner^.args, inner^.b, @t);
+          unused := invoke(d, inner^.args, inner^.b, @t, onNone);
           exit(not failed);
         end;
       end
       else if name^.refWith = nil then
       begin
         listInit(none);
-        unused := invoke(d, none, inner^.b, @t);
+        unused := invoke(d, none, inner^.b, @t, onNone);
         exit(not failed);
       end;
     end;
@@ -2734,7 +2939,7 @@ begin
     unsupported('assigning to this', loc);
     exit;
   end;
-  mayModify(varAt(dest.index)^.decl, loc);
+  mayModify(varAt(dest.index)^.decl, varAt(dest.index)^.field, loc);
   assign(dest.index, source.term);
   assign(varAt(dest.index)^.lengthVar, source.len);
 end;
@@ -2866,7 +3071,7 @@ begin
   if (d = nil) or (d^.kind <> dkVar) or (base^.refWith <> nil) then
     exit;
   if ((base^.convOp <> nil) and not base^.convSuspended) or
-     not isObjectOf(d^.varType) then
+     isSelf(d) or not isObjectOf(d^.varType) then
     exit;
   if (d^.owner <> cur) or isParamDecl(d) or (d^.init <> nil) and not d^.isInitVar then
     exit;
@@ -3313,7 +3518,7 @@ begin
   b := fields(dest, s^.target^.b);
   if failed then
     exit;
-  mayModify(dest, s^.target^.b);
+  mayModify(dest, nil, s^.target^.b);
   for k := 0 to a^.indices.count - 1 do
     handOver(fieldIndex(a, k), s^.value^.b);
   for k := 0 to b^.indices.count - 1 do
@@ -3355,7 +3560,7 @@ begin
     unsupported('assigning to this array', s^.target^.b);
     exit;
   end;
-  mayModify(varAt(dest.index)^.decl, s^.target^.b);
+  mayModify(varAt(dest.index)^.decl, varAt(dest.index)^.field, s^.target^.b);
   handOverArray(source, s^.value^.b);
   assign(dest.index, put(current(dest.index), dest, 0, source.term));
   k := varAt(dest.index)^.lengthVar;
@@ -3711,7 +3916,8 @@ var
   outside, lists, listed: boolean;
 begin
   byReference := true;
-  outside := (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar);
+  outside := (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) or
+             isSelf(d);
   lists := false;
   listed := false;
   for n := 0 to f^.contracts.count - 1 do
@@ -3744,6 +3950,13 @@ var
 begin
   byName := false;
   d := varAt(i)^.decl;
+  if isSelf(d) then
+  begin
+    unsupported('passing the field ''' +
+                nameStr(varAt(i)^.field^.ident.spelling) +
+                ''' of Self as a var parameter', at);
+    exit;
+  end;
   if (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) then
   begin
     unsupported('passing the global ''' + nameStr(d^.ident.spelling) +
@@ -3817,7 +4030,7 @@ end;
 { A call in a contract: of a function whose body is one expression, which
   stands there as if it were written out. }
 function expand(f: PDecl; const name: string; const args: TPtrList;
-                loc: TLoc; text: PArrayTerm): string;
+                loc: TLoc; text: PArrayTerm; on_: longint): string;
 var
   value, st, a: PNode;
   target_, pv: TValues;
@@ -3847,8 +4060,10 @@ var
 
 begin
   expand := '0';
-  ok := f^.isFunction and (f^.ownerClass = nil) and
-        not identValid(f^.methodClassName) and (f^.asyncType = nil) and
+  ok := f^.isFunction and
+        ((on_ <> onNone) or
+         ((f^.ownerClass = nil) and not identValid(f^.methodClassName))) and
+        (f^.asyncType = nil) and
         (f^.iterType = nil) and not f^.isVarArgs and not f^.isExternal and
         (f^.body <> nil) and (args.count = f^.params.count) and
         (countIn(expanding, f) = 0);
@@ -3997,7 +4212,7 @@ end;
   may change gets some value, and its ensures hold. Its result, if it is a
   function. }
 function invoke(written: PDecl; const args: TPtrList; loc: TLoc;
-                text: PArrayTerm): string;
+                text: PArrayTerm; on_: longint): string;
 var
   f, p, d, fd: PDecl;
   name, v, goal, result_name: string;
@@ -4037,9 +4252,13 @@ begin
   if written^.canonical <> nil then
     f := written^.canonical;
   name := nameStr(written^.ident.spelling);
+  if on_ <> onNone then
+    if not callable(f, on_ = onInherited, loc) then
+      exit;
   if inClause then
-    exit(expand(f, name, args, loc, text));
-  if (f^.ownerClass <> nil) or identValid(f^.methodClassName) or
+    exit(expand(f, name, args, loc, text, on_));
+  if ((on_ = onNone) and
+      ((f^.ownerClass <> nil) or identValid(f^.methodClassName))) or
      (f^.asyncType <> nil) or (f^.iterType <> nil) or f^.isVarArgs or
      (args.count <> f^.params.count) or (args.count > 255) then
   begin
@@ -4214,6 +4433,18 @@ begin
     d := c^.cond^.refDecl;
     if d = nil then { modifies nothing }
       continue;
+    if d^.kind = dkField then
+    begin
+      if on_ = onNone then
+        unsupported('a call of ''' + name + ''', which changes a field', loc)
+      else
+        k := selfField(d, loc);
+      if failed then
+        exit;
+      mayModify(varAt(k)^.decl, d, loc);
+      change(k);
+      continue;
+    end;
     listInit(indices);
     if isRecordOf(d^.varType) then
     begin
@@ -4224,7 +4455,7 @@ begin
       listAdd(indices, newStr(intToStr(variable(d, loc))));
     if failed then
       exit;
-    mayModify(d, loc);
+    mayModify(d, nil, loc);
     for n := 0 to indices.count - 1 do
     begin
       k := toIndex(PStr(listGet(indices, n))^.text);
@@ -4242,7 +4473,7 @@ begin
     begin
       d := varAt(k)^.decl;
       if (d^.owner <> cur) or d^.captured or (d^.varKind = vkVarParam) or
-         ((d^.init <> nil) and not d^.isInitVar) then
+         ((d^.init <> nil) and not d^.isInitVar) or isSelf(d) then
         change(k);
     end;
     hasModifies := false;
@@ -4355,7 +4586,7 @@ begin
   d := e^.callDecl;
   name := nameStr(e^.callee.spelling);
   if (d <> nil) and (d^.kind = dkRoutine) and (e^.callWith = nil) then
-    exit(invoke(d, e^.args, e^.b, nil));
+    exit(invoke(d, e^.args, e^.b, nil, onNone));
   if (d <> nil) and (d^.kind = dkBuiltin) then
   begin
     if d^.builtin = bkForAll then
@@ -4528,7 +4759,7 @@ end;
 function expr(e: PNode): string;
 var
   d: PDecl;
-  i: longint;
+  i, on_: longint;
   t: PType;
   term: string;
   none: TPtrList;
@@ -4540,6 +4771,20 @@ begin
   begin
     unsupported('a user-defined conversion', e^.b);
     exit;
+  end;
+  if e^.kind <> nkParen then
+  begin
+    d := methodOf(e, none, on_);
+    if d <> nil then
+      exit(invoke(d, none, e^.b, nil, on_));
+    d := namedField(e, false);
+    if d <> nil then
+    begin
+      i := selfField(d, e^.b);
+      if i >= 0 then
+        expr := current(i);
+      exit;
+    end;
   end;
   case e^.kind of
     nkParen: expr := expr(e^.inner);
@@ -4576,7 +4821,7 @@ begin
            (valuesOf(e^.typ).sort <> 0) then
         begin
           listInit(none);
-          exit(invoke(d, none, e^.b, nil));
+          exit(invoke(d, none, e^.b, nil, onNone));
         end;
         if (d <> nil) and (d^.kind = dkVar) and (e^.refWith = nil) then
         begin
@@ -4608,7 +4853,13 @@ end;
 function target(e: PNode): longint;
 var
   i: longint;
+  f: PDecl;
+  info: TArrayInfo;
 begin
+  f := namedField(e, true);
+  if f <> nil then
+    if not fieldArray(f^.fieldType, info) then
+      exit(selfField(f, e^.b));
   if e^.kind = nkField then
     exit(field(e));
   if (e^.kind = nkNameRef) and (e^.refDecl <> nil) and
@@ -4881,13 +5132,13 @@ begin
         z := zero(varAt(i)^.values, at);
       if failed then
         exit;
-      mayModify(varAt(i)^.decl, at);
+      mayModify(varAt(i)^.decl, varAt(i)^.field, at);
       if nested then
         z := put(current(i), t, 0, z);
       assign(i, z);
       exit;
     end;
-    mayModify(d, at);
+    mayModify(d, nil, at);
     for k := 0 to rec^.indices.count - 1 do
     begin
       i := fieldIndex(rec, k);
@@ -4938,7 +5189,7 @@ begin
     exit;
   count := quotient(n, size);
   check(app('<=', count, room), 'FillChar writes past the end', s^.b);
-  mayModify(varAt(t.index)^.decl, at);
+  mayModify(varAt(t.index)^.decl, varAt(t.index)^.field, at);
   { (all of a static array: a constant one, which needs no quantifier) }
   if t.info.isStatic and (count = room) and
      (start = loText(range(t.info.lo, t.info.hi))) then
@@ -4995,10 +5246,28 @@ begin
   count := quotient(n, destSize);
   check(app('<=', count, sourceRoom), 'Move reads past the end', at);
   check(app('<=', count, destRoom), 'Move writes past the end', at);
-  mayModify(varAt(dest.index)^.decl, at);
+  mayModify(varAt(dest.index)^.decl, varAt(dest.index)^.field, at);
   handOverArray(source, at);
   c := overwrite(dest, destStart, count, '', source.term, sourceStart);
   assign(dest.index, put(current(dest.index), dest, 0, c));
+end;
+
+{ Self.M(...), inherited M(...) and inherited, as a statement. }
+function callMethod(s: PNode): boolean;
+var
+  call: PNode;
+  m: PDecl;
+  args: TPtrList;
+  on_: longint;
+begin
+  callMethod := true;
+  call := s^.calleeExpr;
+  m := methodOf(call, args, on_);
+  if m <> nil then
+    invoke(m, args, s^.b, nil, on_)
+  else { (inherited where there is nothing to call does nothing) }
+    callMethod := (call^.calleeExpr^.kind = nkInherited) and
+                  (on_ = onInherited) and isSelf(cur^.selfVar);
 end;
 
 procedure callProcedure(s: PNode);
@@ -5013,6 +5282,8 @@ var
   dest: TValues;
   bad: boolean;
   whole, source: TArrayTerm;
+  none: TPtrList;
+  on_: longint;
 begin
   if s^.asmBlock <> nil then
   begin
@@ -5021,9 +5292,14 @@ begin
   end;
   d := s^.callDecl;
   name := nameStr(s^.callee.spelling);
+  if methodOf(s, none, on_) <> nil then
+  begin
+    invoke(d, none, s^.b, nil, on_);
+    exit;
+  end;
   if (d <> nil) and (d^.kind = dkRoutine) and (s^.callWith = nil) then
   begin
-    invoke(d, s^.args, s^.b, nil);
+    invoke(d, s^.args, s^.b, nil, onNone);
     exit;
   end;
   if (d = nil) or (d^.kind <> dkBuiltin) then
@@ -5137,7 +5413,7 @@ begin
           check(within(n, dest), 'overflow in Inc', at)
         else
           check(within(n, dest), 'overflow in Dec', at);
-        mayModify(varAt(i)^.decl, at);
+        mayModify(varAt(i)^.decl, varAt(i)^.field, at);
         assign(i, n);
       end;
   else
@@ -5647,7 +5923,7 @@ begin
     unsupported('a ''for'' loop over these values', s^.b);
     exit;
   end;
-  mayModify(d, s^.b);
+  mayModify(d, nil, s^.b);
   a := declare('from', sortInt);
   b := declare('to', sortInt);
   assume(app('=', a, from));
@@ -5759,7 +6035,8 @@ begin
     nkFor: forLoop(s);
     nkIndirectCallStmt:
       if not freeObject(s) then
-        unsupported('this statement', s^.b);
+        if not callMethod(s) then
+          unsupported('this statement', s^.b);
   else
     begin
       case s^.kind of
@@ -6088,6 +6365,7 @@ var
     bufInit(script);
     unknownWhy := '';
     obligations := 0;
+    usesSelf := false;
     usesNonLocals := false;
     hasVarParams := false;
     hasRefArrays := false;
@@ -6192,6 +6470,9 @@ begin
                     'while the routine runs' + #10);
   if usesNonLocals then
     bufAdd(outText, '; assumes: no other thread changes globals' + #10);
+  if usesSelf then
+    bufAdd(outText, '; assumes: Self is an object that no call frees and no ' +
+                    'other thread changes' + #10);
   for i := 0 to trusted.count - 1 do
     bufAdd(outText, '; assumes: ' + PStr(listGet(trusted, i))^.text + #10);
   if strictOn and (notElidable <> '') then
