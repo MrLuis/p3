@@ -21,7 +21,7 @@
 ; WHY-NEXT:     and: 'SetLength' of this type: a dynamic array (line 36)
 ; WHY-NEXT:     and: this statement: a 'raise' (line 39)
 ; The other arguments of a call, and the parts of an expression.
-; WHY-NEXT: :43: unknown  Parts: an argument of this type: a pointer (line 45)
+; WHY-NEXT: :43: unknown  Parts: an argument of this type: a set (line 45)
 ; WHY-NEXT:     and: 'in' of a set with an element that is not a constant (line 45)
 ; WHY-NEXT: :48: unknown  OneKind: this statement: a 'raise' (line 50)
 ; WHY-NEXT:     and: this statement: a 'raise' (line 51)
@@ -39,7 +39,7 @@
 ; WHY-NEXT: {{^}}     0      2  'setlength' of this type: a dynamic array
 ; WHY-NEXT: {{^}}     0      2  a call of 'writeln'
 ; WHY-NEXT: {{^}}     0      1  a 'try' statement
-; WHY-NEXT: {{^}}     0      1  an argument of this type: a pointer
+; WHY-NEXT: {{^}}     0      1  an argument of this type: a set
 ; WHY-NEXT: {{^}}     0      1  this expression: what a pointer points to
 ; WHY-NEXT: {{^}}     0      1  writing an element of a dynamic array
 ; WHY-NEXT: assumed:
@@ -56,7 +56,7 @@
 
 ; (the self-hosted compiler took what it knows of the object for its value, and named the
 ; array instead)
-; OBJECT: unknown  Keep: a variable of this type: 'T' (an object) (line 9)
+; OBJECT: unknown  Keep: the object 'T' as a value (line 9)
 
 ;--- a.pas
 program a;
@@ -64,9 +64,9 @@ program a;
 uses sysutils;
 type
   TInts = array of Integer;
-  PInt = ^Integer;
+  PInt = ^Integer; TBytes = set of Byte;
 
-procedure Take(P: PInt; B: Boolean);
+procedure Take(P: TBytes; B: Boolean);
 begin
 end;
 
@@ -101,7 +101,7 @@ begin
   end;
 end;
 
-procedure Parts(P: PInt; N: Integer);
+procedure Parts(P: TBytes; N: Integer);
 begin
   Take(P, N in [N]);
 end;

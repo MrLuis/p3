@@ -776,7 +776,14 @@ begin
   for i := 0 to tokens.count - 3 do
     if (strAt(tokens, i) = '(') and (strAt(tokens, i + 1) = constant) then
     begin
-      if strAt(tokens, i + 2) <> '(' then
+      if pos('^', constant) > 0 then { (a pointer: only nil is a known one) }
+      begin
+        if strAt(tokens, i + 2) = '0' then
+          valueIn := 'nil'
+        else
+          valueIn := 'not nil';
+      end
+      else if strAt(tokens, i + 2) <> '(' then
         valueIn := strAt(tokens, i + 2)
       else if (i + 4 < tokens.count) and (strAt(tokens, i + 3) = '-') then
         valueIn := '-' + strAt(tokens, i + 4)

@@ -548,6 +548,7 @@ begin
 end;
 
 procedure bufAddTokenText(var b: TBuf; const t: TToken);
+  requires t.loc >= 0;
 var
   fid: longint;
 begin

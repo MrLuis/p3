@@ -1332,6 +1332,7 @@ end;
 
 function TRouteTree.Find(const Path: string; From: Integer; Ctx: TRouteContext;
                          const Method: string; out NotAllowedAt: TRouteNode): Integer;
+  requires (From >= 1) and (Length(Path) < MaxInt);
 begin
   NotAllowedAt := nil;
   if From > Length(Path) then

@@ -217,13 +217,19 @@ std::vector<std::string> tokensOf(llvm::StringRef Text) {
 std::map<std::string, std::string> values(llvm::StringRef Text) {
   std::vector<std::string> Tokens = tokensOf(Text);
   std::map<std::string, std::string> Out;
+  // (the name of a pointer's constant has a '^': only nil is a known one)
+  auto Pointer = [](const std::string &Name) {
+    return Name.find('^') != std::string::npos;
+  };
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I] != "(" || Tokens[I + 1] == "(" || Tokens[I + 1] == "-")
       continue;
     const std::string &Name = Tokens[I + 1];
     if (I + 2 >= Tokens.size())
       break;
-    if (Tokens[I + 2] != "(")
+    if (Pointer(Name))
+      Out[Name] = Tokens[I + 2] == "0" ? "nil" : "not nil";
+    else if (Tokens[I + 2] != "(")
       Out[Name] = Tokens[I + 2];
     else if (I + 4 < Tokens.size() && Tokens[I + 3] == "-")
       Out[Name] = "-" + Tokens[I + 4];

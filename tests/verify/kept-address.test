@@ -9,7 +9,16 @@
 ; CHECK: failed   Use: assertion
 ; CHECK-NEXT: when after Poke at line {{[0-9]+}} X =
 ; CHECK-NEXT: this may never occur: Poke ensures nothing about X
-; CHECK-NEXT: unknown  UseNamed:
+; (by a routine that names the pointer, one that returns it, and one that puts it in a record)
+; CHECK-NEXT: failed   UseNamed: assertion
+; CHECK-NEXT: when {{.*}}after Poke at line
+; CHECK-NEXT: this may never occur: Poke ensures nothing about X
+; CHECK-NEXT: failed   UseWhere: assertion
+; CHECK-NEXT: when {{.*}}after Put at line
+; CHECK-NEXT: this may never occur: Put ensures nothing about X
+; CHECK-NEXT: failed   UseBox: assertion
+; CHECK-NEXT: when {{.*}}after PutBox at line
+; CHECK-NEXT: this may never occur: PutBox ensures nothing about X
 ; CHECK-NEXT: failed   UseArray: assertion
 ; CHECK-NEXT: this may never occur: PokeA ensures nothing about A
 ; CHECK-NEXT: failed   UseRecord: assertion
@@ -25,7 +34,7 @@
 ; CHECK: failed   Param: assertion
 ; (before it is passed, with a modifies clause, another variable, a string)
 ; CHECK: proved   Fine (
-; CHECK: 6 failed
+; CHECK: 9 failed
 
 ;--- k.pas
 program kept;
@@ -34,6 +43,7 @@ type
   PInt = ^Integer;
   TA = array[0..3] of Integer; PA = ^TA;
   TR = record A, B: Integer; end; PR = ^TR;
+  TBox = record N: Integer; P: PInt; end;
 var
   GP: PInt; GA: PA; GR: PR;
 procedure Keep(var X: Integer); begin GP := @X; end;
@@ -46,6 +56,9 @@ procedure PokeR; begin GR^.A := 5; end;
 procedure Quiet; modifies nothing; begin end;
 procedure Str1(const S: string); begin end;
 function Where(var X: Integer): PInt; modifies nothing; begin Where := @X; end;
+procedure Put(P: PInt); begin P^ := 5; end;
+procedure KeepBox(var X: Integer; var B: TBox); modifies nothing; begin B.P := @X; end;
+procedure PutBox(const B: TBox); begin B.P^ := 5; end;
 procedure Use;
 var X: Integer;
 begin
@@ -55,6 +68,16 @@ procedure UseNamed;
 var X: Integer;
 begin
   X := 0; KeepNamed(X); X := 1; Poke; Assert(X = 1);
+end;
+procedure UseWhere;
+var X: Integer; P: PInt;
+begin
+  X := 0; P := Where(X); X := 1; Put(P); Assert(X = 1);
+end;
+procedure UseBox;
+var X: Integer; B: TBox;
+begin
+  X := 0; B.P := nil; KeepBox(X, B); X := 1; PutBox(B); Assert(X = 1);
 end;
 procedure UseArray;
 var A: TA;

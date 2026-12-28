@@ -40,6 +40,9 @@ std::string unum(uint64_t V) { return std::to_string(V); }
 
 /// The sort of a Double (and a Real): IEEE 754 binary64.
 const std::string FP64 = "(_ FloatingPoint 11 53)";
+/// A pointer or an object (O16): a number that is 0 for nil and of which
+/// nothing else is known. A sort of its own here, an Int for the solver.
+const std::string Ptr = "Ptr";
 
 /// A Double as a term: its bits, as the compiled program has them.
 std::string fpLiteral(double D) {
@@ -252,6 +255,12 @@ Values valuesOf(Type *T) {
     return characters(255);
   if (T->isWideChar())
     return characters(65535);
+  if (T->getKind() == Type::TK_Pointer || T->getKind() == Type::TK_Nil ||
+      T->getKind() == Type::TK_Class) {
+    Values V;
+    V.Sort = Ptr;
+    return V;
+  }
   if (auto *E = llvm::dyn_cast<EnumType>(T))
     return range(E->getLo(), E->getHi());
   return {};
@@ -668,8 +677,8 @@ static ClassType *objectOf(Type *T, llvm::SmallPtrSetImpl<Type *> &Seen) {
           return nullptr;
         continue;
       }
-      if (valuesOf(F->getType()).Sort.empty() ||
-          valuesOf(F->getType()).Sort == FP64)
+      if (Values V = valuesOf(F->getType());
+          V.Sort.empty() || V.Sort == FP64 || V.Sort == Ptr)
         return nullptr;
     }
   }
@@ -696,20 +705,25 @@ llvm::ArrayRef<FieldDecl *> allFieldsOf(Type *T) {
 /// copied as they are?
 bool plain(RecordType *R) {
   for (FieldDecl *F : allFieldsOf(R))
-    if (ArrayInfo A; valuesOf(F->getType()).Sort.empty() &&
-                     !fieldArray(F->getType(), A))
+    if (ArrayInfo A; F->isOwned() || (valuesOf(F->getType()).Sort.empty() &&
+                                      !fieldArray(F->getType(), A)))
       return false;
   return true;
 }
 
 /// Can a T hold the address of a variable? (What is not followed can.)
 bool holdsAddress(Type *T) {
-  if (!valuesOf(T).Sort.empty())
-    return false;
+  if (Values V = valuesOf(T); !V.Sort.empty())
+    return V.Sort == Ptr;
   if (ArrayInfo A; arrayOf(T, A))
-    return false;
+    return A.Elem.Sort == Ptr;
   RecordType *R = recordOf(T);
-  return !R || !plain(R);
+  if (!R)
+    return true;
+  for (FieldDecl *F : allFieldsOf(R))
+    if (holdsAddress(F->getType()))
+      return true;
+  return false;
 }
 
 /// Can F keep the address of what it gets by reference? It has to leave it
@@ -787,6 +801,7 @@ class Encoder {
   llvm::DenseMap<const VarDecl *, int> Lives, Gones, Owners;
   /// The object variables met, in order: the number of one is its place + 1.
   std::vector<VarDecl *> ObjList;
+  std::string SelfRef; ///< Self as a value (see selfValue)
   llvm::DenseMap<const VarDecl *, unsigned> Creates;  ///< `x := T.Create` seen
   llvm::DenseSet<const VarDecl *> Ownable;            ///< given to an owned field
   llvm::DenseSet<const VarDecl *> Reassigned;         ///< made twice, or in a loop
@@ -881,7 +896,9 @@ private:
   void parts(Stmt *S);
   llvm::DenseSet<const Stmt *> Seen; ///< by stmt, while collecting
 
-  std::string declare(const std::string &Base, const std::string &Sort) {
+  std::string declare(std::string Base, const std::string &Sort) {
+    if (Sort == Ptr) // (a report says nil or not nil: see the runner)
+      Base += "^";
     std::string Name = Base + "." + std::to_string(Counters[Base]++);
     R.Commands.push_back({Command::Declare, Name, Sort});
     return Name;
@@ -1046,13 +1063,42 @@ private:
     return Directives.isEnabled(CheckDirectives::Wrap, L, false);
   }
 
+  /// Is D a variable whose object is followed (see objectOf)? What it holds
+  /// is Lives and Owners, not a pointer.
+  bool tracked(const VarDecl *D) const {
+    return !isSelf(D) && objectOf(D->getType()) && D->getOwner() == Cur &&
+           !D->isParam() && !D->isTypedConst() && !D->isCaptured() &&
+           !D->getAbsolute() && !D->isExternal() && !D->isOwned();
+  }
+
+  /// Self as a value: an object, so not nil.
+  std::string selfValue() {
+    if (SelfRef.empty()) {
+      SelfRef = declare("self", Ptr);
+      assume(app("not", app("=", SelfRef, "0")));
+      UsesSelf = true;
+    }
+    return SelfRef;
+  }
+
   /// The variable's index, declaring its initial value when first met.
   int variable(VarDecl *D, SourceLocation L) {
     auto It = VarIndex.find(D);
     if (It != VarIndex.end())
       return static_cast<int>(It->second);
     std::string Name = D->getName().Name.str();
+    if (D->isOwned()) { // (storing in it, or leaving it, frees what it holds)
+      unsupported("an owned variable: '" + D->getName().Spelling.str() + "'",
+                  L);
+      return -1;
+    }
     Values V = valuesOf(D->getType());
+    if (V.Sort == Ptr && (tracked(D) || isSelf(D))) {
+      unsupported("the object '" + D->getName().Spelling.str() +
+                      "' as a value",
+                  L);
+      return -1;
+    }
     ArrayInfo A;
     bool IsArray = V.Sort.empty() && arrayOf(D->getType(), A);
     if (V.Sort.empty() && !IsArray) {
@@ -1147,8 +1193,12 @@ private:
       ObjList.push_back(D);
     }
     for (FieldDecl *F : AllFields) {
+      if (F->isOwned() && (Self || !ownedSlot(F))) {
+        Indices.push_back(-1);
+        ++Part;
+        continue;
+      }
       Values V = !ownedSlot(F) ? valuesOf(F->getType())
-                 : Self        ? Values()
                                : range(0, 1 << 20);
       if (ArrayInfo A; fieldArray(F->getType(), A)) {
         std::string C = declare(
@@ -1363,6 +1413,10 @@ private:
   /// Term, a value of type From, as one of type To: checked, or wrapped.
   std::string convert(const std::string &Term, const Values &From,
                       const Values &To, SourceLocation L) {
+    if ((From.Sort == Ptr) != (To.Sort == Ptr)) {
+      unsupported("a value converted to or from a pointer", L);
+      return "0";
+    }
     if (To.Sort == FP64)
       return toFp(Term, From);
     if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max ||
@@ -1661,6 +1715,8 @@ std::string Encoder::expr(Expr *E) {
     return expr(P->getInner());
   if (auto *I = llvm::dyn_cast<IntegerLiteralExpr>(E))
     return unum(I->getValue());
+  if (llvm::isa<NilExpr>(E))
+    return "0";
   if (auto *R = llvm::dyn_cast<RealLiteralExpr>(E)) {
     if (valuesOf(E->getType()).Sort == FP64)
       return fpLiteral(R->getValue());
@@ -1701,6 +1757,8 @@ std::string Encoder::expr(Expr *E) {
         return It->second;
       if (auto It = Bound.find(V); It != Bound.end())
         return It->second;
+      if (selfOf(V))
+        return selfValue();
       int I = variable(V, E->getBeginLoc());
       if (I < 0)
         return "0";
@@ -2466,9 +2524,7 @@ VarDecl *Encoder::objectName(Expr *Base) {
     Base = P->getInner();
   auto *N = llvm::dyn_cast<NameRefExpr>(Base);
   auto *V = N ? llvm::dyn_cast_or_null<VarDecl>(N->getDecl()) : nullptr;
-  if (!V || N->getWith() || Base->getConversion() || isSelf(V) ||
-      !objectOf(V->getType()) || V->getOwner() != Cur || V->isParam() || V->isTypedConst() ||
-      V->isCaptured() || V->getAbsolute() || V->isExternal() || V->isOwned())
+  if (!V || N->getWith() || Base->getConversion() || !tracked(V))
     return nullptr;
   return V;
 }
@@ -2495,6 +2551,10 @@ int Encoder::field(FieldExpr *E) {
 }
 
 std::string Encoder::fieldValue(FieldExpr *E) {
+  if (E->getFieldDecl() && E->getFieldDecl()->isOwned()) {
+    unsupported("an owned field as a value", E->getBeginLoc());
+    return "0";
+  }
   VarDecl *V = recordName(E->getBase());
   if (V && E->getFieldDecl()) {
     if (auto It = BoundField.find({V, followed(V->getType(), E->getFieldDecl())});
@@ -2963,6 +3023,12 @@ std::string Encoder::binary(BinaryExpr *E) {
                 E->getOpLoc());
     return "0";
   }
+  if ((LV.Sort == Ptr || RV.Sort == Ptr) &&
+      (LV.Sort != RV.Sort || (Op != BinaryOp::Eq && Op != BinaryOp::Ne))) {
+    unsupported(std::string("'") + getOpSpelling(Op) + "' of a pointer",
+                E->getOpLoc());
+    return "0";
+  }
   std::string L = expr(E->getLHS());
   if ((Op == BinaryOp::And || Op == BinaryOp::Or) && LV.Sort == "Bool") {
     // (the right operand: evaluated only where the left one does not decide)
@@ -3225,8 +3291,9 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
                                   : Arg.Length;
       continue;
     }
-    if (PV.Sort.empty()) {
-      unsupported("an argument of this type: " + typeText(P->getType()),
+    if (PV.Sort.empty() || P->isOwned()) {
+      unsupported("an argument of this type: " + typeText(P->getType()) +
+                      (P->isOwned() ? " (owned)" : ""),
                   Args[K]->getBeginLoc());
       return "0";
     }
@@ -3342,6 +3409,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
     Expr *A = Args[K];
     if (P->isConstRefParam()) { // (another name for a variable)
       unsupported("a constref parameter", A->getBeginLoc());
+      return "0";
+    }
+    if (P->isOwned()) { // (the callee frees it)
+      unsupported("an argument of this type: " + typeText(P->getType()) +
+                      " (owned)",
+                  A->getBeginLoc());
       return "0";
     }
     if (RecordType *R = recordOf(P->getType()); R && plain(R)) {
@@ -3715,6 +3788,9 @@ std::string Encoder::call(CallExpr *E) {
         return "0";
       return From.Min >= To.Min && From.Max <= To.Max ? V : wrap(V, To);
     }
+    // (a pointer as another: the same address, not checked)
+    if (From.Sort == Ptr && E->getType()->getKind() == Type::TK_Pointer)
+      return expr(E->getArgs()[0]);
     // an integer as a subrange or an enumeration: not checked, and cut to the
     // host type (T7): a LongInt or an Int64, a LongInt for an enumeration
     Values Host;
@@ -3748,6 +3824,10 @@ std::string Encoder::call(CallExpr *E) {
   Values T = valuesOf(E->getType());
   SourceLocation At = E->getBeginLoc();
   switch (B->getBuiltinKind()) {
+  case BuiltinKind::Assigned:
+    if (A.Sort == Ptr)
+      return app("not", app("=", V, "0"));
+    break;
   case BuiltinKind::Ord:
     return A.Sort == "Bool" ? "(ite " + V + " 1 0)" : V;
   case BuiltinKind::Chr:
@@ -4418,6 +4498,9 @@ void Encoder::note() {
 void Encoder::probe(Expr *E) {
   if (!E)
     return;
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E);
+      N && llvm::isa_and_nonnull<TypeDecl>(N->getDecl()))
+    return; // (the class in TFoo.Create)
   bool Value = E->getType() && !valuesOf(E->getType()).Sort.empty();
   if (Value || (E->getType() && isText(E))) {
     ArrayTerm T;
@@ -4938,6 +5021,8 @@ void Encoder::run() {
                                            recordOf(P->getType())))
       HasRefArrays = true;
     // (those of other types are reported where they are used)
+    if (P->isOwned())
+      continue;
     ArrayInfo Info;
     if (!valuesOf(P->getType()).Sort.empty() || arrayOf(P->getType(), Info) ||
         recordOf(P->getType()))
@@ -5025,8 +5110,10 @@ void Encoder::elidability() {
     std::string Name = "parameter '" + P->getName().Spelling.str() + "'";
     ArrayInfo A;
     RecordType *Rec = recordOf(P->getType());
-    if (!valuesOf(P->getType()).Sort.empty()) {
-      if (P->isOutParam() && partial(valuesOf(P->getType())))
+    if (Values V = valuesOf(P->getType()); V.Sort == Ptr) {
+      notElidable(Name + " is of a type that cannot be checked");
+    } else if (!V.Sort.empty()) {
+      if (P->isOutParam() && partial(V))
         notElidable(Name + " is 'out' and of a type with a range");
     } else if (Rec && plain(Rec)) {
       if (P->isOutParam())
