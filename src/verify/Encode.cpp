@@ -781,6 +781,8 @@ class Encoder {
   bool InEnsures = false, InOld = false;
   std::set<unsigned> ParamsRead; ///< value parameters the ensures name
   std::vector<std::string> Trusted; ///< routines whose contracts are used
+  /// The routines that are verified in this run.
+  const llvm::DenseSet<const RoutineDecl *> &Here;
 
 public:
   /// The variables each loop writes: what an earlier run found (Known), and
@@ -805,10 +807,11 @@ public:
     return Ds;
   }
   Encoder(const SourceManager &SM, const CheckDirectives &Directives,
-          const LangOptions &LangOpts, const Options &Opts, Routine &R,
+          const LangOptions &LangOpts, const Options &Opts,
+          const llvm::DenseSet<const RoutineDecl *> &Here, Routine &R,
           RoutineDecl *Cur)
       : SM(SM), Directives(Directives), LangOpts(LangOpts), Opts(Opts), R(R),
-        Cur(Cur) {}
+        Cur(Cur), Here(Here) {}
 
   void run();
 
@@ -864,6 +867,17 @@ private:
   void mayNotEnd(const std::string &Why) {
     if (NoEnd.empty())
       NoEnd = Why;
+  }
+
+  /// See Command::Reach.
+  void reach(const std::string &What, SourceLocation L) {
+    if (Path == "false")
+      return;
+    PresumedLoc P = SM.getPresumedLoc(L);
+    Command C{Command::Reach, Path, What};
+    C.Line = P.Line;
+    C.Column = P.Column;
+    R.Commands.push_back(C);
   }
 
   void assume(const std::string &Term) {
@@ -1385,7 +1399,7 @@ private:
     if (!Quantified.empty())
       return Term;
     std::string C = "bits." + std::to_string(Counters["bits"]++);
-    Command D{Command::Define, C, "Int", 0, Term, {within(C, V)}};
+    Command D{Command::Define, C, "Int", 0, 0, 0, Term, {within(C, V)}};
     if (std::string F = Facts(C); !F.empty())
       D.Facts.push_back(F);
     R.Commands.push_back(D);
@@ -3447,6 +3461,10 @@ std::string Encoder::invoke(RoutineDecl *Written,
       Values_[F->getResultVar()] = Result;
     }
   }
+  // (what is verified here is not proved if nothing can satisfy it)
+  bool Given = Promises && !Here.contains(F);
+  if (Given)
+    reach("before " + Name, L);
   for (const RoutineDecl::Contract &C : F->getContracts()) {
     if (!C.Ensures || Path == "false")
       continue;
@@ -3463,8 +3481,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
       return "0";
     assume(implies(Path, Goal));
   }
+  if (Given)
+    reach("after " + Name, L);
   if (F == Cur)
     mayNotEnd("a recursive call");
+  else if ((Promises || !Changes.empty()) && !llvm::is_contained(R.Relied, F))
+    R.Relied.push_back(F);
   std::string Trust = Promises || !Changes.empty()
                           ? "the contract of " + Name + " holds, and it returns"
                           : Name + " returns";
@@ -4780,6 +4802,7 @@ void Encoder::run() {
                  ? (C.Int ? "true" : "false")
                  : num(C.Int));
     }
+  SourceLocation Required; // (the last one)
   for (const RoutineDecl::Contract &C : Cur->getContracts())
     if (!C.Ensures) {
       if (C.Modifies)
@@ -4790,7 +4813,10 @@ void Encoder::run() {
       if (stops())
         return;
       assume(implies(Path, Cond));
+      Required = C.Loc;
     }
+  if (Required.isValid())
+    reach("requires", Required);
   stmt(Body->getBody());
   if (Path != "false" || Reasons) {
     SourceLocation End = Body->getBody()->getRange().getEnd();
@@ -4876,7 +4902,7 @@ struct Walker {
   const LangOptions &LangOpts;
   const Options &Opts;
   std::vector<Routine> Out;
-  llvm::DenseSet<const RoutineDecl *> Seen;
+  llvm::DenseSet<const RoutineDecl *> Here, Seen;
 
   Routine &add(const std::string &Name, SourceLocation L) {
     Routine R;
@@ -4888,21 +4914,45 @@ struct Walker {
     return Out.back();
   }
 
+  /// The routine that D is, if it has a body.
+  static RoutineDecl *withBody(Decl *D) {
+    auto *F = llvm::dyn_cast<RoutineDecl>(D);
+    if (F && F->getCanonical())
+      F = F->getCanonical();
+    return F && !F->isExternal() && F->getBody() ? F : nullptr;
+  }
+
+  /// Notes in Here the routines that decls will encode.
+  void find(llvm::ArrayRef<Decl *> Ds) {
+    for (Decl *D : Ds)
+      if (RoutineDecl *F = withBody(D); F && Here.insert(F).second)
+        find(F->getBody()->getDecls());
+  }
+
+  /// Names what each routine rests on, once all are encoded.
+  void link() {
+    llvm::DenseMap<const RoutineDecl *, std::string> Names;
+    for (const Routine &R : Out)
+      if (R.Decl)
+        Names[R.Decl] = R.Name + " (line " + std::to_string(R.Line) + ")";
+    for (Routine &R : Out)
+      for (const RoutineDecl *F : R.Relied)
+        if (auto It = Names.find(F); It != Names.end())
+          R.RestsOn.push_back(It->second);
+  }
+
   void decls(llvm::ArrayRef<Decl *> Ds) {
     for (Decl *D : Ds) {
-      auto *Written = llvm::dyn_cast<RoutineDecl>(D);
-      if (!Written)
+      RoutineDecl *F = withBody(D);
+      if (!F || !Seen.insert(F).second)
         continue;
-      RoutineDecl *F = Written->getCanonical() ? Written->getCanonical()
-                                               : Written;
-      if (F->isExternal() || !F->getBody() || !Seen.insert(F).second)
-        continue;
+      auto *Written = llvm::cast<RoutineDecl>(D);
       std::string Name = Written->getName().Spelling.str();
       if (Written->getClassName().isValid())
         Name = Written->getClassName().Spelling.str() + "." + Name;
       Routine &R = add(Name, Written->getLocation());
       R.Decl = F;
-      Encoder First(SM, Directives, LangOpts, Opts, R, F);
+      Encoder First(SM, Directives, LangOpts, Opts, Here, R, F);
       First.run();
       // A call that changes anything, and a loop, need what is met later:
       // encode again, knowing it.
@@ -4913,16 +4963,17 @@ struct Walker {
         R.Ends.clear();
         R.NotElidable.clear();
         R.Callees.clear();
+        R.Relied.clear();
         R.Constants.clear();
       };
       if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
         Clear();
-        Encoder Again(SM, Directives, LangOpts, Opts, R, F);
+        Encoder Again(SM, Directives, LangOpts, Opts, Here, R, F);
         Again.Preload = First.met();
         Again.run();
         if (Again.HasLoops && R.Unsupported.empty()) {
           Clear();
-          Encoder Last(SM, Directives, LangOpts, Opts, R, F);
+          Encoder Last(SM, Directives, LangOpts, Opts, Here, R, F);
           Last.Preload = Again.met();
           Last.Known = &Again.Writes;
           Last.run();
@@ -4945,7 +4996,7 @@ struct Walker {
     Encoder::LoopWrites Known;
     for (int Time = 0; Time < 3; ++Time) { // (as in decls)
       Routine Scratch;
-      Encoder E(SM, Directives, LangOpts, Opts, Scratch, F);
+      Encoder E(SM, Directives, LangOpts, Opts, Here, Scratch, F);
       E.Reasons = &Reasons;
       E.Preload = Met;
       E.Known = Time == 2 ? &Known : nullptr;
@@ -4980,7 +5031,13 @@ std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
                                     const CheckDirectives &Directives,
                                     const LangOptions &LangOpts,
                                     const Options &Opts) {
-  Walker W{SM, Directives, LangOpts, Opts, {}, {}};
+  Walker W{SM, Directives, LangOpts, Opts, {}, {}, {}};
+  if (Program)
+    W.find(Program->getBlock()->getDecls());
+  if (Unit && Unit->getInterface())
+    W.find(Unit->getInterface()->getDecls());
+  if (Unit && Unit->getImplementation())
+    W.find(Unit->getImplementation()->getDecls());
   if (Program) {
     W.decls(Program->getBlock()->getDecls());
     W.block("(main program)", Program->getBlock()->getBody());
@@ -4993,5 +5050,6 @@ std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
       W.block("(unit initialization)", Unit->getImplementation()->getBody());
     }
   }
+  W.link();
   return std::move(W.Out);
 }

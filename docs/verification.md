@@ -29,6 +29,7 @@ Integer overflow, division and `mod` by zero, values out of a type's range,
 | Result | Meaning |
 |---|---|
 | `proved` | no input makes a check fail, given what is listed under `assumed` |
+| `proved ..., if F is right (it failed)` | the same, but the contract of `F`, which it relies on, is [not proved](#calls) |
 | `failed` | the solver found values that do; they are shown |
 | `unknown` | nothing was proved: a construct that is not supported yet (named), or the solver gave up |
 
@@ -54,6 +55,31 @@ A call is not followed into the routine. Its `requires` must hold at the call;
 then what it may change is forgotten and its `ensures` are taken to be true.
 So a routine is only as well known as its contract, and each contract relied
 on is listed under `assumed` (it is proved where its own routine is).
+
+If that routine is in the same file and is not proved, the line of the caller
+says so, also when there are proved routines in between:
+
+```
+bad.pas:9: failed   Bad: ensures (line 7)
+bad.pas:14: proved   UseBad (3 checks), if Bad is right (it failed)
+bad.pas:20: proved   UseUseBad (1 check), if Bad is right (it failed)
+```
+
+Read such a line as "nothing wrong here, and nothing known until `Bad` is
+repaired". In `--json` it is the list `restsOn`. It does not change the exit
+status. (With `--checks-only` no `ensures` is asked, so nothing is known of
+one that is wrong: it is only listed under `assumed`.)
+
+A contract that nothing can satisfy proves whatever follows it. That gets a
+warning (`warnings` in `--json`), for a routine that is proved:
+
+- `no value satisfies the requires of F`: a `requires` such as
+  `(n > 10) and (n < 5)`, or two that exclude each other. No call can be right.
+- `nothing satisfies what F ensures here`: at a call of a routine of another
+  unit, whose own proof this run does not make.
+
+The solver is asked for this apart from the checks. If it gives up, nothing is
+said.
 
 A routine without a `modifies` clause may change any global. With one, it
 changes only those named (and its `var` parameters), which `verify` also

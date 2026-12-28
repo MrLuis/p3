@@ -146,6 +146,11 @@ type
     at: string;
     now: TPtrList; { of PStr }
   end;
+  PHere = ^THere;
+  THere = record
+    decl: PDecl;
+    name: string;            { as in the comment that starts its script }
+  end;
   PReason = ^TReason;
   TReason = record
     line: longint;
@@ -225,6 +230,8 @@ var
   inEnsuresClause, inOld: boolean;
   paramsRead: TPtrList;      { of PStr: indices of value parameters read }
   trusted: TPtrList;         { of PStr: routines whose contracts are used }
+  here: TPtrList;            { of PHere: the routines verified in this run }
+  relied: TPtrList;          { of PDecl: whose ensures or modifies are used }
   { a call may have changed any variable: those of the routine must all be
     known before it (encoded again, with preload) }
   changesAll: boolean;
@@ -832,6 +839,32 @@ end;
 
 { term is true, but hard to reason about (it ranges over characters): the
   solver is first asked without it. }
+{ A comment: can the path be taken with all that is assumed up to there? If not,
+  what is proved after it says nothing. what: 'requires', or 'before F' and
+  'after F', around the assumption of what F ensures. (The runner asks it in a
+  script of its own.) }
+procedure reach(const what: string; loc: TLoc);
+var
+  fid, line, col: longint;
+begin
+  if path = 'false' then
+    exit;
+  smPresumed(loc, fid, line, col);
+  bufAdd(script, '; reach ' + intToStr(line) + ':' + intToStr(col) + ' ' +
+                 what + ': ' + path + #10);
+end;
+
+{ The routine d among those verified in this run, or nil. }
+function hereAs(d: PDecl): PHere;
+var
+  i: longint;
+begin
+  hereAs := nil;
+  for i := 0 to here.count - 1 do
+    if PHere(listGet(here, i))^.decl = d then
+      exit(PHere(listGet(here, i)));
+end;
+
 procedure assumeExact(const term: string);
 begin
   bufAdd(script, '; weaker: (assert true)' + #10 + '(assert ' + term + ')' +
@@ -4668,7 +4701,7 @@ var
   rec: PRecordVars;
   va: PVarArg;
   c: PContract;
-  changes, promises, hasModifies, known: boolean;
+  changes, promises, hasModifies, known, given: boolean;
   made: TPtrList;
   madeInto: PPtrList;
   fv: TValues;
@@ -5011,6 +5044,10 @@ begin
     if (f^.resultVar <> nil) and not ok then
       bind(values, f^.resultVar, result_name);
   end;
+  { (what is verified here is not proved if nothing can satisfy it) }
+  given := promises and (hereAs(f) = nil);
+  if given then
+    reach('before ' + name, loc);
   for i := 0 to f^.contracts.count - 1 do
   begin
     c := PContract(listGet(f^.contracts, i));
@@ -5029,8 +5066,12 @@ begin
       exit;
     assume(implies(path, goal));
   end;
+  if given then
+    reach('after ' + name, loc);
   if f = cur then
-    mayNotEnd('a recursive call');
+    mayNotEnd('a recursive call')
+  else if (promises or changes) and (countIn(relied, f) = 0) then
+    listAdd(relied, f);
   if promises or changes then
     v := 'the contract of ' + name + ' holds, and it returns'
   else
@@ -6871,7 +6912,9 @@ var
   cond: string;
   info: TArrayInfo;
   isArray: boolean;
+  required: PContract; { (the last one) }
 begin
+  required := nil;
   body := cur^.body;
   d := cur;
   while d <> nil do
@@ -6946,7 +6989,10 @@ begin
     if stops then
       exit;
     assume(implies(path, cond));
+    required := c;
   end;
+  if required <> nil then
+    reach('requires', required^.loc);
   stmt(body^.body);
   if (path <> 'false') or collecting then
     ensures(body^.body^.e - 3);
@@ -7103,6 +7149,51 @@ begin
   listFree(loses);
 end;
 
+{ The name of a routine, Class.Method for methods. }
+function routineName(written: PDecl): string;
+begin
+  routineName := nameStr(written^.ident.spelling);
+  if identValid(written^.methodClassName) then
+    routineName := nameStr(written^.methodClassName.spelling) + '.' +
+                   nameStr(written^.ident.spelling);
+end;
+
+{ The routine that d is, if it has a body, or nil. }
+function withBody(d: PDecl): PDecl;
+begin
+  withBody := nil;
+  if d^.kind <> dkRoutine then
+    exit;
+  if d^.canonical <> nil then
+    d := d^.canonical;
+  if not d^.isExternal and (d^.body <> nil) then
+    withBody := d;
+end;
+
+{ Notes in here the routines that `routines` will encode. }
+procedure findRoutines(const decls: TPtrList);
+var
+  i: longint;
+  written, f: PDecl;
+  h: PHere;
+begin
+  for i := 0 to decls.count - 1 do
+  begin
+    written := PDecl(listGet(decls, i));
+    f := withBody(written);
+    if f = nil then
+      continue;
+    if hereAs(f) <> nil then
+      continue;
+    new(h);
+    h^.decl := f;
+    h^.name := routineName(written) + ' (line ' +
+               intToStr(locLine(written^.loc)) + ')';
+    listAdd(here, h);
+    findRoutines(f^.body^.decls);
+  end;
+end;
+
 procedure addRoutine(var outText: TBuf; written, f: PDecl;
                      var encoded: TPtrList);
 var
@@ -7141,6 +7232,7 @@ var
     listInit(oldBound);
     listInit(oldState);
     listInit(trusted);
+    listInit(relied);
     listInit(expanding);
     listInit(paramsRead);
     notElidable := '';
@@ -7211,9 +7303,7 @@ var
   end;
 
 begin
-  name := nameStr(written^.ident.spelling);
-  if identValid(written^.methodClassName) then
-    name := nameStr(written^.methodClassName.spelling) + '.' + name;
+  name := hereAs(f)^.name;
   cur := f;
   listInit(preload);
   haveKnown := false;
@@ -7231,13 +7321,12 @@ begin
     end;
   end;
   start := outText.len;
-  bufAdd(outText, '; routine ' + name + ' (line ' +
-         intToStr(locLine(written^.loc)) + ')' + #10);
+  bufAdd(outText, '; routine ' + name + #10);
   new(r);
   if strictOn then
   begin
     r^.decl := f;
-    r^.name := name;
+    r^.name := routineName(written);
     r^.hash := '';
     r^.keeps := notElidable;
     r^.callees := callees;
@@ -7270,6 +7359,10 @@ begin
                     'other thread changes' + #10);
   for i := 0 to trusted.count - 1 do
     bufAdd(outText, '; assumes: ' + PStr(listGet(trusted, i))^.text + #10);
+  for i := 0 to relied.count - 1 do
+    if hereAs(PDecl(listGet(relied, i))) <> nil then
+      bufAdd(outText, '; rests on: ' +
+                      hereAs(PDecl(listGet(relied, i)))^.name + #10);
   if strictOn and (notElidable <> '') then
     bufAdd(outText, '; keeps its checks: ' + notElidable + #10);
   bufAdd(outText, '(reset)' + #10 +
@@ -7295,12 +7388,8 @@ begin
   for i := 0 to decls.count - 1 do
   begin
     written := PDecl(listGet(decls, i));
-    if written^.kind <> dkRoutine then
-      continue;
-    f := written;
-    if written^.canonical <> nil then
-      f := written^.canonical;
-    if f^.isExternal or (f^.body = nil) then
+    f := withBody(written);
+    if f = nil then
       continue;
     done := false;
     for k := 0 to seen.count - 1 do
@@ -7345,13 +7434,19 @@ begin
   strictOn := strict;
   noEnsures := checksOnly;
   listInit(seen);
+  listInit(here);
   if root^.kind = dkProgram then
   begin
+    findRoutines(root^.progBlock^.decls);
     routines(outText, root^.progBlock^.decls, seen, encoded);
     statements(outText, '(main program)', root^.progBlock^.body);
   end
   else
   begin
+    if root^.iface <> nil then
+      findRoutines(root^.iface^.decls);
+    if root^.impl <> nil then
+      findRoutines(root^.impl^.decls);
     if root^.iface <> nil then
       routines(outText, root^.iface^.decls, seen, encoded);
     if root^.impl <> nil then

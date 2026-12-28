@@ -27,6 +27,8 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
     OS << "; ends: " << R.Ends << '\n';
   for (const std::string &A : R.Assumptions)
     OS << "; assumes: " << A << '\n';
+  for (const std::string &A : R.RestsOn)
+    OS << "; rests on: " << A << '\n';
   if (!R.NotElidable.empty()) // (Options::Strict)
     OS << "; keeps its checks: " << R.NotElidable << '\n';
   OS << "(reset)\n"
@@ -47,6 +49,10 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
         OS << "; weaker: (assert " << F << ")\n";
       OS << "(define-fun " << C.Text << " () " << C.Sort << ' ' << C.Term
          << ")\n";
+      break;
+    case Command::Reach: // (the runner asks it in a script of its own)
+      OS << "; reach " << C.Line << ':' << C.Column << ' ' << C.Sort << ": "
+         << C.Text << '\n';
       break;
     case Command::Exact:
       OS << "; weaker: (assert true)\n";
