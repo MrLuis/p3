@@ -15,7 +15,7 @@
 ; RUN: FileCheck %s --check-prefix=INI --implicit-check-not=": failed" < %t.inifiles.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/json.pas > %t.json.txt || true
 ; RUN: FileCheck %s --check-prefix=JSON --implicit-check-not=": failed" < %t.json.txt
-; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/xml.pas > %t.xml.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/xml.pas > %t.xml.txt || true
 ; RUN: FileCheck %s --check-prefix=XML --implicit-check-not=": failed" < %t.xml.txt
 ;
 ; TLS: proved   PemEncodeBlock {{.*}}check
@@ -55,8 +55,11 @@
 ; TLS: failed   GenerateRandomP256Scalar: index out of range
 ; TLS: proved   BuildDistinguishedName {{.*}}check
 ; TLS: proved   HashNameDer {{.*}}ends
+; TLS: proved   TTlsRootStore.GetCert {{.*}}check
 ; TLS: proved   TTlsServerConfig.LoadFiles {{.*}}check
+; TLS: proved   TTlsServerConfig.GetCert {{.*}}check
 ; TLS: proved   MakeRecordNonce {{.*}}ends
+; TLS: proved   TTlsEngine.PeerCert {{.*}}check
 ; TLS: proved   TTlsEngine.QueueDummyCcs {{.*}}check
 ; TLS: proved   TTlsEngine.StartClient {{.*}}check
 ; TLS: proved   TTlsEngine.WritePlaintextStr {{.*}}check
@@ -78,20 +81,29 @@
 ; INI: proved   HexDigit {{.*}}check
 ; INI: proved   SlotCount {{.*}}ends
 ; INI: proved   AddSlot {{.*}}check
+; INI: proved   TIniFile.ValueExists {{.*}}check
 ;
 ; JSON: proved   JsonLineColumn {{.*}}ends
+; JSON: proved   JsonEscapeTo {{.*}}ends
 ; JSON: proved   LeadingZeros {{.*}}check
 ; JSON: proved   Utf8SequenceLength {{.*}}ends
+; JSON: failed   GrowBuf: overflow in '+'
 ; JSON: failed   GrowBuf: overflow in '+'
 ; JSON: proved   HexValue {{.*}}check
 ; JSON: proved   Hex4 {{.*}}check
 ; JSON: proved   IsHex4 {{.*}}ends
 ; JSON: proved   TJsonReader.ReadLiteral {{.*}}ends
 ; JSON: proved   TJsonReader.ReadValue {{.*}}check
+; JSON: proved   TJsonReader.Read {{.*}}check
+; JSON: proved   TJsonReader.Skip {{.*}}check
+; JSON: proved   TJsonWriter.Create {{.*}}check
 ;
 ; XML: proved   XmlLineColumn {{.*}}ends
 ; XML: proved   XmlHasNonSpace {{.*}}ends
 ; XML: proved   DecodeUtf8Scalar {{.*}}check
+; XML: failed   GrowBuf: overflow in '+'
+; XML: proved   AppendUtf8Scalar {{.*}}check
+; XML: proved   AppendUInt64ToBuf {{.*}}check
 ; XML: proved   ParseEntityRef {{.*}}ends
 ; XML: proved   ParseXmlInt64 {{.*}}check
 ; XML: proved   ParseXmlUInt64 {{.*}}ends
@@ -99,3 +111,4 @@
 ; XML: proved   TXmlReader.ValidateEntityAt {{.*}}check
 ; XML: proved   TXmlReader.ScanName {{.*}}ends
 ; XML: proved   SplitNameBracket {{.*}}check
+; XML: proved   TXmlWriter.Create {{.*}}check

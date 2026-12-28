@@ -63,7 +63,7 @@ program a;
 { (a comment) }
 uses sysutils;
 type
-  TInts = array of Integer;
+  TInts = array of array[0..1] of Integer;
   PInt = ^Integer; TBytes = set of Byte;
 
 procedure Take(P: TBytes; B: Boolean);
@@ -77,12 +77,12 @@ begin
 end;
 
 procedure Three(N: Integer);
-var A: TInts;
+var A, B: TInts;
 begin
   SetLength(A, 3);
   if N > 0 then
-    Dec(N);
-  A[0] := N;
+    B := A;
+  A[0][1] := N;
   Flush(Output);
 end;
 
