@@ -1041,6 +1041,31 @@ private:
     R.Commands.push_back(C);
   }
 
+  /// What may be an invariant: Op of Left (or the variable LeftVar) and Right
+  /// (or the variable RightVar, or the term Term) + Offset.
+  struct Candidate {
+    std::string Text, Op;
+    bool Exact = true;
+    Expr *Left = nullptr, *Right = nullptr;
+    int LeftVar = -1, RightVar = -1;
+    std::string Term;
+    int64_t Offset = 0;
+  };
+  /// The guesses of one loop, and the number of the first in R.Guesses.
+  struct Guesses {
+    std::vector<Candidate> List;
+    unsigned First = 0;
+  };
+  std::string plainText(Expr *E);
+  std::string termText(const std::string &Term, const Stmt *Loop);
+  bool counts(unsigned I) const;
+  bool changes(const Stmt *Loop, unsigned I) const;
+  std::string claimOf(const Candidate &C);
+  void compare(Expr *E, bool Negate, bool Weaken, std::vector<Candidate> &Out);
+  Guesses guess(const Stmt *Loop, Expr *Cond, bool Until, int Counter,
+                const std::string &From, bool Down);
+  void guessed(const Guesses &G, const char *Where, const std::string &Given);
+
   void check(const std::string &Goal, const std::string &Message,
              SourceLocation L, bool AssumeIt = true) {
     if (failed() || Path == "false" || Quiet)
@@ -5412,6 +5437,298 @@ void Encoder::tryStmt(TryStmt *S) {
   join(Ends);
 }
 
+/// E as it could be written, where it is made only of numbers, variables, fields
+/// of Self and of records, Length, High, `+` and `-`; else empty.
+std::string Encoder::plainText(Expr *E) {
+  if (E->getConversion() || E->getLoweredCode())
+    return "";
+  if (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    return plainText(P->getInner());
+  if (auto *I = llvm::dyn_cast<IntegerLiteralExpr>(E))
+    return std::to_string(I->getValue());
+  if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
+    return (llvm::isa_and_nonnull<VarDecl, ConstDecl>(N->getDecl()) &&
+            !N->getWith()) ||
+                   namedField(E, /*Write=*/false)
+               ? N->getName().Spelling.str()
+               : "";
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+    auto *B = llvm::dyn_cast<NameRefExpr>(F->getBase());
+    return B && llvm::isa_and_nonnull<VarDecl>(B->getDecl()) &&
+                   !B->getWith() && llvm::isa_and_nonnull<FieldDecl>(F->getMember())
+               ? B->getName().Spelling.str() + "." + F->getField().Spelling.str()
+               : "";
+  }
+  if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
+    auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(C->getDecl());
+    if (!B || C->getArgs().size() != 1 ||
+        (B->getBuiltinKind() != BuiltinKind::Length &&
+         B->getBuiltinKind() != BuiltinKind::High) ||
+        llvm::isa<IntegerLiteralExpr>(C->getArgs()[0]))
+      return "";
+    std::string Of = plainText(C->getArgs()[0]);
+    return Of.empty() ? ""
+                      : (B->getBuiltinKind() == BuiltinKind::Length ? "Length("
+                                                                    : "High(") +
+                            Of + ")";
+  }
+  auto *B = llvm::dyn_cast<BinaryExpr>(E);
+  if (!B || B->getOperator() ||
+      (B->getOp() != BinaryOp::Add && B->getOp() != BinaryOp::Sub) ||
+      valuesOf(E->getType()).Sort != "Int")
+    return "";
+  std::string L = plainText(B->getLHS()), R = plainText(B->getRHS());
+  if (L.empty() || R.empty())
+    return "";
+  if (R.find(' ') != std::string::npos)
+    R = "(" + R + ")";
+  return L + (B->getOp() == BinaryOp::Add ? " + " : " - ") + R;
+}
+
+/// Is variable I a number that the search looks at?
+bool Encoder::counts(unsigned I) const {
+  const Var &V = Vars[I];
+  if (V.IsArray || V.IsLive || V.IsFreed || V.IsOwner || V.IsSole ||
+      V.V.Sort != "Int" || V.V.Character)
+    return false;
+  if (V.IsLength)
+    return true;
+  Type *T = V.Field ? V.Field->getType() : V.D->getType();
+  return T && T->getBase()->isInteger();
+}
+
+/// Does Loop write variable I?
+bool Encoder::changes(const Stmt *Loop, unsigned I) const {
+  auto It = Known->find(Loop);
+  return It != Known->end() && It->second.count({Vars[I].D, Vars[I].Part});
+}
+
+/// The Pascal that has the value of Term all through Loop, or empty.
+std::string Encoder::termText(const std::string &Term, const Stmt *Loop) {
+  if (int64_t N; constantTerm(Term, N))
+    return std::to_string(N);
+  for (unsigned I = 0; I < Vars.size(); ++I)
+    if (counts(I) && current(I) == Term && !changes(Loop, I))
+      return shown(Vars[I]);
+  char Op;
+  std::string A, B;
+  if (operands(Term, Op, A, B) && (Op == '+' || Op == '-') && !B.empty())
+    if (int64_t N; constantTerm(B, N) && N >= 0)
+      if (std::string Text = termText(A, Loop); !Text.empty())
+        return Text + " " + Op + " " + std::to_string(N);
+  return "";
+}
+
+/// C as it is now; empty if it cannot be said (or would add to the script).
+std::string Encoder::claimOf(const Candidate &C) {
+  size_t Before = R.Commands.size(), Met = Vars.size();
+  Quiet = InClause = true;
+  std::string L = C.Left ? expr(C.Left) : current(static_cast<unsigned>(C.LeftVar));
+  std::string Right = failed()          ? ""
+                      : C.Right         ? expr(C.Right)
+                      : C.RightVar >= 0 ? current(static_cast<unsigned>(C.RightVar))
+                                        : C.Term;
+  Quiet = InClause = false;
+  bool No = failed();
+  if (No)
+    R.Unsupported.clear();
+  if (Vars.size() != Met)
+    return "";
+  if (R.Commands.size() != Before) {
+    R.Commands.resize(Before);
+    return "";
+  }
+  if (No)
+    return "";
+  if (C.Offset)
+    Right = app(C.Offset < 0 ? "-" : "+", Right, std::to_string(std::abs(C.Offset)));
+  return app(C.Op.c_str(), L, Right);
+}
+
+/// What is written after a term to add Offset.
+static std::string offsetText(int64_t Offset) {
+  return !Offset ? ""
+                 : (Offset < 0 ? " - " : " + ") +
+                       std::to_string(std::abs(Offset));
+}
+
+/// The comparisons of numbers in E, a condition: those that are true when it
+/// is (Negate: when it is not). Weaken: as they are one step later.
+void Encoder::compare(Expr *E, bool Negate, bool Weaken,
+                      std::vector<Candidate> &Out) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  auto *B = llvm::dyn_cast<BinaryExpr>(E);
+  if (!B || B->getOperator())
+    return;
+  if (B->getOp() == (Negate ? BinaryOp::Or : BinaryOp::And)) {
+    compare(B->getLHS(), Negate, Weaken, Out);
+    compare(B->getRHS(), Negate, Weaken, Out);
+    return;
+  }
+  auto IsNumber = [&](Expr *X) {
+    Type *T = X->getType();
+    return T && T->getBase()->isInteger() && valuesOf(T).Sort == "Int";
+  };
+  if (!IsNumber(B->getLHS()) || !IsNumber(B->getRHS()))
+    return;
+  std::string L = plainText(B->getLHS()), R = plainText(B->getRHS());
+  if (L.empty() || R.empty())
+    return;
+  int64_t Number;
+  bool Fits = constantTerm(R, Number);
+  auto Add = [&](const char *Op, int64_t Offset) {
+    Candidate C;
+    C.Left = B->getLHS();
+    C.Right = B->getRHS();
+    C.Op = Op;
+    C.Offset = Offset;
+    C.Text = L + " " + Op + " " +
+             (Fits ? std::to_string(Number + Offset) : R + offsetText(Offset));
+    Out.push_back(std::move(C));
+  };
+  BinaryOp Op = B->getOp();
+  if (Op == BinaryOp::Eq || Op == BinaryOp::Ne) {
+    if ((Op == BinaryOp::Eq) != Negate) {
+      if (!Weaken)
+        Add("=", 0);
+      return;
+    }
+    Add("<=", 0);
+    Add(">=", 0);
+    return;
+  }
+  bool Less = Op == BinaryOp::Lt || Op == BinaryOp::Le;
+  bool Strict = Op == BinaryOp::Lt || Op == BinaryOp::Gt;
+  if (!Less && Op != BinaryOp::Gt && Op != BinaryOp::Ge)
+    return;
+  if (Negate) {
+    Less = !Less;
+    Strict = !Strict;
+  }
+  if (Strict && !Weaken)
+    Add(Less ? "<" : ">", 0);
+  else
+    Add(Less ? "<=" : ">=", Strict || !Weaken ? 0 : Less ? 1 : -1);
+}
+
+/// What may be an invariant of Loop, which starts now: a number that it changes
+/// only grows, or only gets smaller; its condition, as it is a step later (Until:
+/// not Cond); what the routine requires and ensures; two numbers change alike.
+/// Counter: the variable of a for, which starts at From.
+Encoder::Guesses Encoder::guess(const Stmt *Loop, Expr *Cond, bool Until,
+                                int Counter, const std::string &From,
+                                bool Down) {
+  Guesses G;
+  G.First = static_cast<unsigned>(R.Guesses.size());
+  if (!Known || Quiet || failed() || Path == "false" || !Quantified.empty())
+    return G;
+  std::vector<Candidate> All;
+  std::vector<unsigned> Written;
+  std::vector<std::string> Start; // its first value, as it is written
+  auto First = [&](const std::string &Constant) {
+    std::string Is = "(= " + Constant + " ";
+    for (size_t K = R.Commands.size(); K-- > 0;)
+      if ((R.Commands[K].K == Command::Assume ||
+           R.Commands[K].K == Command::Exact) &&
+          llvm::StringRef(R.Commands[K].Text).starts_with(Is))
+        return R.Commands[K].Text.substr(Is.size(),
+                                         R.Commands[K].Text.size() - Is.size() - 1);
+    return Constant;
+  };
+  auto Pair = [&](unsigned I, const char *Op, int J, const std::string &Term,
+                  int64_t Offset, const std::string &Text, bool Exact) {
+    Candidate C;
+    C.LeftVar = static_cast<int>(I);
+    C.Op = Op;
+    C.RightVar = J;
+    C.Term = Term;
+    C.Offset = Offset;
+    C.Text = shown(Vars[I]) + " " + Op + " " + Text;
+    C.Exact = Exact;
+    All.push_back(std::move(C));
+  };
+  for (unsigned I = 0; I < Vars.size(); ++I)
+    if (static_cast<int>(I) != Counter && counts(I) && changes(Loop, I))
+      Written.push_back(I);
+  for (unsigned I : Written) {
+    Start.push_back(First(current(I)));
+    std::string Text = termText(Start.back(), Loop);
+    bool Exact = !Text.empty();
+    if (!Exact && current(I) == Vars[I].Initial && !Vars[I].IsLength &&
+        (Vars[I].D->isParam() || Vars[I].D->getOwner() != Cur)) {
+      Text = "old(" + shown(Vars[I]) + ")";
+      Exact = true;
+    }
+    if (Text != "0" && Vars[I].V.Lo != "0" && !Vars[I].IsLength)
+      Pair(I, ">=", -1, "0", 0, "0", true);
+    if (!Exact)
+      Text = "its value before the loop";
+    if (Text != "0" || Vars[I].V.Lo != "0")
+      Pair(I, ">=", -1, current(I), 0, Text, Exact);
+    Pair(I, "<=", -1, current(I), 0, Text, Exact);
+  }
+  if (Cond)
+    compare(Cond, Until, !Until, All);
+  for (const RoutineDecl::Contract &C : Cur->getContracts())
+    if (!C.Modifies)
+      compare(C.Cond, /*Negate=*/false, /*Weaken=*/false, All);
+  // (each pair twice: which of them is ahead is not known)
+  auto Alike = [&](unsigned I, unsigned J, const std::string &A,
+                   const std::string &B) {
+    int64_t X, Y;
+    if (!constantTerm(A, X) || !constantTerm(B, Y))
+      return;
+    int64_t Offset = X - Y;
+    std::string Text = shown(Vars[J]) + offsetText(Offset);
+    Pair(I, "<=", static_cast<int>(J), "", Offset, Text, true);
+    Pair(I, ">=", static_cast<int>(J), "", Offset, Text, true);
+  };
+  if (Written.size() <= 5)
+    for (size_t K = 0; K < Written.size(); ++K) {
+      if (Counter >= 0 && !Down)
+        Alike(Written[K], static_cast<unsigned>(Counter), Start[K], First(From));
+      for (size_t N = K + 1; N < Written.size(); ++N)
+        Alike(Written[K], Written[N], Start[K], Start[N]);
+    }
+  // Those that can be said, and are about something that the loop changes.
+  State Saved = Now;
+  std::set<std::string> Seen;
+  for (Candidate &C : All) {
+    std::string Here = claimOf(C);
+    for (unsigned I = 0; I < Vars.size(); ++I)
+      if (static_cast<int>(I) == Counter || changes(Loop, I))
+        setCurrent(I, "?");
+    std::string There = Here.empty() ? "" : claimOf(C);
+    Now = Saved;
+    if (Here.empty() || There.empty() || Here == There ||
+        !Seen.insert(There).second)
+      continue;
+    R.Guesses.push_back(
+        {C.Text, SM.getPresumedLoc(Loop->getBeginLoc()).Line, C.Exact});
+    G.List.push_back(std::move(C));
+  }
+  return G;
+}
+
+/// Says the guesses as they are now. Where: see Command::Guess. Given: when
+/// they have to hold.
+void Encoder::guessed(const Guesses &G, const char *Where,
+                      const std::string &Given) {
+  if (failed() || Path == "false")
+    return;
+  for (size_t K = 0; K < G.List.size(); ++K) {
+    std::string Claim = claimOf(G.List[K]);
+    // (never so: what could be said at the start can be here. It is not kept
+    // then, and nothing is known from it.)
+    if (Claim.empty())
+      Claim = Where == llvm::StringRef("asked") ? "false" : "true";
+    Command C{Command::Guess, implies(Path, implies(Given, Claim)), Where};
+    C.Index = G.First + static_cast<unsigned>(K);
+    R.Commands.push_back(std::move(C));
+  }
+}
+
 /// while and repeat. The invariant is checked on entry and where the loop
 /// goes round again; between, everything the loop writes is anything the
 /// invariant allows.
@@ -5448,6 +5765,8 @@ void Encoder::loop(Stmt *S) {
   };
 
   Invariants("the invariant may not hold on entry");
+  Guesses Maybe = guess(S, Cond, Repeat != nullptr, -1, "", false);
+  guessed(Maybe, "asked", "true");
   enter(S);
   State Before = Now;
   // Some iteration: what the loop writes is anything.
@@ -5468,6 +5787,7 @@ void Encoder::loop(Stmt *S) {
   size_t Mark = R.Commands.size();
   Assumed();
   chosen("loop", S->getBeginLoc(), Before, {}, Mark);
+  guessed(Maybe, "given", "true");
 
   Flow Out{"false", {}};
   if (While) {
@@ -5520,6 +5840,7 @@ void Encoder::loop(Stmt *S) {
 
   // Round again.
   Invariants("the invariant may not be kept by the loop");
+  guessed(Maybe, "asked", "true");
   for (auto &[C, Before] : Measures) {
     std::string V = Value(C);
     check(app("<", V, Before),
@@ -5593,6 +5914,15 @@ void Encoder::forLoop(ForStmt *S) {
   };
 
   Invariants(A, "true", "the invariant may not hold on entry");
+  Guesses Maybe = guess(S, nullptr, false, Var, A, S->isDownto());
+  auto Guessed = [&](const std::string &Counter, const char *Where,
+                     const std::string &Given) {
+    State Saved = Now;
+    setCurrent(I, Counter);
+    guessed(Maybe, Where, Given);
+    Now = Saved;
+  };
+  Guessed(A, "asked", "true");
   enter(S);
   State Before = Now;
   if (Known) {
@@ -5609,6 +5939,7 @@ void Encoder::forLoop(ForStmt *S) {
   size_t Mark = R.Commands.size();
   Invariants(K, "true", nullptr);
   chosen("loop", At, Before, {}, Mark, static_cast<int>(I));
+  Guessed(K, "given", "true");
   for (ProcCallStmt *C : Cs) { // (run as an iteration starts)
     InClause = true;
     expr(C->getArgs()[0]);
@@ -5634,6 +5965,7 @@ void Encoder::forLoop(ForStmt *S) {
   std::string Next = app(S->isDownto() ? "-" : "+", K, "1");
   Invariants(Next, app("not", app("=", K, B)),
              "the invariant may not be kept by the loop");
+  Guessed(Next, "asked", app("not", app("=", K, B)));
   Flow Done{both(Path, app("=", K, B)), Now};
   Flows.Breaks.push_back(Done);
   Flows.Breaks.push_back(Skipped);
@@ -5856,6 +6188,7 @@ struct Walker {
       auto Clear = [&] {
         R.Commands.clear();
         R.Obligations.clear();
+        R.Guesses.clear();
         R.Assumptions.clear();
         R.Ends.clear();
         R.NotElidable.clear();
@@ -5880,6 +6213,7 @@ struct Walker {
       if (!R.Unsupported.empty()) {
         R.Commands.clear();
         R.Obligations.clear();
+        R.Guesses.clear();
         collect(R, F);
       }
       decls(F->getBody()->getDecls());

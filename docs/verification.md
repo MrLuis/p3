@@ -229,6 +229,40 @@ end;
 In a `for` loop the invariant speaks of the counter's next value: before the
 body, `s <= 100 * (i - 1)`; it need not hold past the last value.
 
+### Invariants that are found
+
+Most invariants are dull, and `verify` looks for those itself. When a routine is
+not proved, it is asked again with the simple ones that all its loops keep, and
+the report says which were needed:
+
+```
+find.pas:3: proved   Find (3 checks); may not end: a loop without decreases (line 7)
+    found: invariant I >= 0 (line 7)
+```
+
+What it tries, for each loop:
+
+- a number that the loop changes never gets below, or above, its first value;
+- the condition of a `while` as it is a step later (`I <= High(A) + 1`), or what
+  `until` does not say yet;
+- the comparisons in the routine's `requires` and `ensures`;
+- two numbers that change alike, with the counter of a `for` too (`N <= I`).
+
+They are guesses until the solver has proved each of them, where the loop starts
+and where it goes round, as it does for one that is written. So a guess cannot
+make a proof wrong. It costs time where a routine is not proved: a second at most
+for each question. What is found is kept with the other answers.
+
+Nothing has to be done about them. Copied into the loop they give the same proof,
+sooner, and a reader sees why it is right. Without that the compiler does not know
+of them: a routine that needs one
+[keeps its checks](#a-build-without-the-proved-checks). One that is said in words
+(`I >= its value before the loop`) has no Pascal: give that value a name first.
+
+Nothing is found about the contents of an array, a product, or a number that
+grows by more than another does. In `--json` it is the list `found`, with `line`,
+`text` and `exact` (`false`: in words).
+
 Whether a routine ends is reported apart from whether a check can fail:
 
 | | |
@@ -573,7 +607,7 @@ use.pas:19:3: failed   Use: assertion
 | | what to do |
 |---|---|
 | no such line | the values shown before `and` are enough to make the check fail: run the routine with them |
-| `the loop ... has no invariant about S` | say in an invariant what `S` is |
+| `the loop ... has no invariant about S` | say in an invariant what `S` is ([none that is simple](#invariants-that-are-found) was enough) |
 | `the loop ... allows it by its invariants` | they are too weak for this check |
 | `F ensures nothing about G` | `F` may change `G`, or returns it, and no `ensures` names it (a routine without `modifies` may change any global) |
 | `of F only what it ensures is known` | its `ensures` are too weak for this check |
