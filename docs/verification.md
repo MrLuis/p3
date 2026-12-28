@@ -109,6 +109,29 @@ procedure Count;
 A routine that changes no global says `modifies nothing`: without it, a caller
 forgets every global at the call.
 
+A small function needs no contract. When its body is one assignment to the
+result, a call is read as the expression in it, and forgets nothing:
+
+```pascal
+function LastDigit(N: Integer): Integer;
+begin
+  Result := N mod 10;
+end;
+
+Assert(LastDigit(13) = 3);     // proved
+```
+
+The report then says `assumed: LastDigit returns (looked into)`: a change of
+that body can change what is proved of its callers. This is done for a function
+of the same program or unit, also a method of `Self` that is not virtual, with a
+result that is a number, Boolean, character, enumeration, pointer or string,
+and no locals, no `var` parameters and no recursion. What it calls must be such
+a function too, so nothing changes in it. A function **with a contract** is never
+looked into: a caller knows what the contract says, and the body is free to
+change. A check that can fail in the body, such as an overflow, is reported
+there, not at the call; where the expression does not fit the result, nothing
+is known of the call.
+
 The same goes for a variable whose address may have been kept. A routine that
 gets it by `var`, or a record or an array by `const`, can store `@X` somewhere,
 and a later call can write there. So after such a call, a call without a

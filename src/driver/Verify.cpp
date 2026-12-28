@@ -372,7 +372,7 @@ Told tellChoices(std::vector<Choice> Choices, const std::string &Reply,
     }
     bool Call = Name.consume_front("call ");
     std::string List, Free;
-    bool Real = true; // (every value of a for's counter occurs)
+    bool Real = true; // (a for's counter, or a result that was looked into)
     llvm::json::Object Json{{"at", Call ? "call" : "loop"}};
     int64_t Line = 0;
     llvm::StringRef(C.Line).getAsInteger(10, Line);

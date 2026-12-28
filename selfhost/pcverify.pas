@@ -264,6 +264,9 @@ var
                                where an exception leaves it }
   noEnd: string;             { why the routine may not end }
   expanding: TPtrList;       { of PDecl: the functions being expanded }
+  { those whose body cannot be encoded as the result of a call }
+  notInto: TPtrList;         { of PDecl }
+  into: boolean;             { in lookInto }
 
 function expr(e: PNode): string; forward;
 procedure stmt(s: PNode); forward;
@@ -1650,6 +1653,15 @@ begin
        not (varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner) then
       exit(i);
   variable := -1;
+  if expanding.count > 0 then
+    if PDecl(listGet(expanding, expanding.count - 1))^.resultVar = d then
+    begin
+      unsupported('the result of ''' +
+                  nameStr(PDecl(listGet(expanding,
+                                        expanding.count - 1))^.ident.spelling) +
+                  ''' before it is set', loc);
+      exit;
+    end;
   if d^.isOwned then { (storing in it, or leaving it, frees what it holds) }
   begin
     unsupported('an owned variable: ''' + nameStr(d^.ident.spelling) + '''',
@@ -4914,14 +4926,17 @@ type
   end;
 
 { A const argument is not copied: what the routine f changes under another
-  name must not be it. (field: of Self, which is what a modifies clause names) }
-function byReference(f, d, field: PDecl; const name: string;
-                     at: TLoc): boolean;
+  name must not be it. (field: of Self, which is what a modifies clause names)
+  looks: f changes nothing if it can be looked into; else late is what is wrong. }
+function byReference(f, d, field: PDecl; const name: string; at: TLoc;
+                     looks: boolean; var late: string;
+                     var lateAt: TLoc): boolean;
 var
   named: PDecl;
   n: longint;
   c: PContract;
   outside, lists, listed: boolean;
+  what: string;
 begin
   byReference := true;
   named := d;
@@ -4944,9 +4959,19 @@ begin
   if (outside and (listed or not lists)) or
      ((d^.owner = cur) and d^.captured and (f^.parent <> nil)) then
   begin
-    unsupported('passing ''' + nameStr(d^.ident.spelling) +
-                ''' by reference to ''' + name +
-                ''', which may also change it', at);
+    what := 'passing ''' + nameStr(d^.ident.spelling) +
+            ''' by reference to ''' + name +
+            ''', which may also change it';
+    if looks then
+    begin
+      if late = '' then
+      begin
+        late := what;
+        lateAt := at;
+      end;
+      exit;
+    end;
+    unsupported(what, at);
     byReference := false;
   end;
 end;
@@ -5047,12 +5072,155 @@ begin
              ((p^.varKind = vkVarParam) and not arg.isShared));
 end;
 
+{ The expression that f is: its body is one assignment to the result, with no
+  locals, and f changes nothing. Nil if it is not such a function. }
+function expressionOf(f: PDecl): PNode;
+var
+  value, st: PNode;
+  i: longint;
+begin
+  expressionOf := nil;
+  if not f^.isFunction or (f^.asyncType <> nil) or (f^.iterType <> nil) or
+     f^.isVarArgs or f^.isExternal or (f^.body = nil) then
+    exit;
+  if f^.body^.decls.count > 0 then
+    exit;
+  value := nil;
+  for i := 0 to f^.body^.body^.stmts.count - 1 do
+  begin
+    st := PNode(listGet(f^.body^.body^.stmts, i));
+    if st^.kind = nkEmpty then
+      continue;
+    if (value <> nil) or (st^.kind <> nkAssign) then
+      exit;
+    if (st^.target^.kind <> nkNameRef) or
+       (st^.target^.refDecl <> f^.resultVar) then
+      exit;
+    value := st^.value;
+  end;
+  expressionOf := value;
+end;
+
+{ Is a call of f in a statement encoded as the expression that f is? Only of a
+  routine that is encoded here too (another unit can change without this one),
+  and that has no contract: that says what a caller may know. }
+function looksInto(f: PDecl): boolean;
+var
+  i: longint;
+  p: PDecl;
+  a: TArrayInfo;
+begin
+  looksInto := false;
+  if (f = cur) or (hereAs(f) = nil) or (f^.contracts.count > 0) or
+     (countIn(notInto, f) > 0) or (expressionOf(f) = nil) then
+    exit;
+  for i := 0 to f^.params.count - 1 do
+  begin
+    p := PDecl(listGet(f^.params, i));
+    if (p^.varKind = vkVarParam) or p^.isConstRef or p^.isOwned then
+      exit;
+  end;
+  if valuesOf(f^.resultType).sort <> 0 then
+    looksInto := true
+  else if arrayOf(f^.resultType, a) then
+    looksInto := a.isString;
+end;
+
+{ The result of f, which looksInto, with the parameters bound: a constant that
+  is the expression where that is of the result's type (else f does not
+  return), or in text a string. False if it is not encoded: then the call is
+  one of a routine of which nothing is known. }
+function lookInto(f: PDecl; const name: string; loc: TLoc; text: PArrayTerm;
+                  var result_name: string): boolean;
+var
+  wasReading, wasNames, wasQuantified, made: TPtrList;
+  value: PNode;
+  target_: TValues;
+  whole: TArrayInfo;
+  str: TArrayTerm;
+  v, is_, trust: string;
+  start: int64;
+  i: longint;
+  known: boolean;
+begin
+  lookInto := false;
+  copyState(reading, wasReading);
+  copyState(names, wasNames);
+  copyState(quantified, wasQuantified);
+  value := expressionOf(f);
+  target_ := valuesOf(f^.resultType);
+  emptyTerm(str);
+  v := '';
+  quiet := true;
+  inClause := true;
+  into := true;
+  listAdd(expanding, f);
+  if target_.sort <> 0 then
+  begin
+    v := expr(value);
+    if not failed then
+      v := convert(v, valuesOf(value^.typ), target_, value^.b);
+  end
+  else if arrayOf(f^.resultType, whole) then
+    if stringValue(value, whole.capacity, str) then
+      v := '';
+  listInit(expanding);
+  quiet := false;
+  inClause := false;
+  into := false;
+  listInit(bound);
+  listInit(boundLength);
+  listInit(boundField);
+  reading := wasReading;
+  names := wasNames;
+  quantified := wasQuantified;
+  if failed then
+  begin
+    unknownWhy := '';
+    listAdd(notInto, f);
+    exit;
+  end;
+  lookInto := true;
+  trust := name + ' returns (looked into)';
+  known := false;
+  for i := 0 to trusted.count - 1 do
+    if PStr(listGet(trusted, i))^.text = trust then
+      known := true;
+  if not known then
+    listAdd(trusted, newStr(trust));
+  if target_.sort = 0 then
+  begin
+    result_name := '0';
+    if text <> nil then
+    begin
+      text^ := str;
+      text^.decl := nil; { (a value, also when it is that of a variable) }
+      text^.index := -1;
+    end;
+    exit;
+  end;
+  result_name := declare(nameStr(f^.ident.name), target_.sort);
+  if target_.sort = sortInt then
+    assume(within(result_name, target_));
+  start := script.len;
+  is_ := app('=', result_name, v);
+  if target_.sort = sortInt then
+    is_ := app('=>', within(v, target_), is_);
+  assume(is_);
+  { (':': exact, so not what is to be said more of) }
+  listInit(made);
+  listAdd(made, newStr(name));
+  listAdd(made, newStr(':'));
+  listAdd(made, newStr(result_name));
+  chosen('call ' + name, loc, state, made, start, -1);
+end;
+
 { A call in a contract: of a function whose body is one expression, which
   stands there as if it were written out. }
 function expand(f: PDecl; const name: string; const args: TPtrList;
                 loc: TLoc; text: PArrayTerm; on_: longint): string;
 var
-  value, st, a: PNode;
+  value, a: PNode;
   target_, pv: TValues;
   i, j, n: longint;
   p, d, fd: PDecl;
@@ -5080,36 +5248,16 @@ var
 
 begin
   expand := '0';
-  ok := f^.isFunction and
+  value := expressionOf(f);
+  ok := (value <> nil) and
         ((on_ <> onNone) or
          ((f^.ownerClass = nil) and not identValid(f^.methodClassName))) and
-        (f^.asyncType = nil) and
-        (f^.iterType = nil) and not f^.isVarArgs and not f^.isExternal and
-        (f^.body <> nil) and (args.count = f^.params.count) and
-        (countIn(expanding, f) = 0);
-  if ok then
-    ok := f^.body^.decls.count = 0;
+        (not into or ((f^.contracts.count = 0) and (hereAs(f) <> nil))) and
+        (args.count = f^.params.count) and (countIn(expanding, f) = 0);
   for i := 0 to f^.contracts.count - 1 do { (a requires: it could fail) }
     if not PContract(listGet(f^.contracts, i))^.isEnsures and
        not PContract(listGet(f^.contracts, i))^.isModifies then
       ok := false;
-  value := nil;
-  if ok then
-    for i := 0 to f^.body^.body^.stmts.count - 1 do
-    begin
-      st := PNode(listGet(f^.body^.body^.stmts, i));
-      if st^.kind = nkEmpty then
-        continue;
-      if (value <> nil) or (st^.kind <> nkAssign) then
-        ok := false
-      else if (st^.target^.kind <> nkNameRef) or
-              (st^.target^.refDecl <> f^.resultVar) then
-        ok := false
-      else
-        value := st^.value;
-    end;
-  if ok then
-    ok := value <> nil;
   target_ := valuesOf(f^.resultType);
   isWhole := false;
   if (target_.sort = 0) and (text <> nil) then
@@ -5388,7 +5536,10 @@ var
     byConst, byVar, byDyn, indices: TPtrList;
   pa: TArrayInfo;
   arg, like: TArrayTerm;
-  isArray, ok, isWhole: boolean;
+  isArray, ok, isWhole, looks: boolean;
+  late: string;
+  lateAt: TLoc;
+  sharedArgs: TPtrList; { of PStr: the indices of the dynamic arrays given }
   rec: PRecordVars;
   va: PVarArg;
   c: PContract;
@@ -5433,6 +5584,11 @@ begin
   listInit(byConst);
   listInit(byVar);
   listInit(byDyn);
+  listInit(sharedArgs);
+  { (one that changes nothing: what is wrong only if it cannot be looked into) }
+  looks := looksInto(f);
+  late := '';
+  lateAt := loc;
   for k := 0 to args.count - 1 do
   begin
     p := PDecl(listGet(f^.params, k));
@@ -5477,7 +5633,7 @@ begin
       if failed then
         exit;
       if p^.varKind = vkConstParam then
-        if not byReference(f, d, nil, name, a^.b) then
+        if not byReference(f, d, nil, name, a^.b, looks, late, lateAt) then
           exit;
       for n := 0 to rec^.indices.count - 1 do
       begin
@@ -5535,7 +5691,10 @@ begin
           bind(lengths, p, arg.len);
       if pa.isDyn then { (the parameter is the same array) }
       begin
-        share(arg);
+        if not looks then
+          share(arg)
+        else if arg.index >= 0 then
+          listAdd(sharedArgs, newStr(intToStr(arg.index)));
         if (p^.varKind <> vkVarParam) and (arg.index >= 0) then
         begin
           new(va);
@@ -5548,7 +5707,8 @@ begin
     end;
     if isArray and (p^.varKind = vkConstParam) and (arg.index >= 0) then
     begin
-      if not byReference(f, arg.decl, varAt(arg.index)^.field, name, a^.b) then
+      if not byReference(f, arg.decl, varAt(arg.index)^.field, name, a^.b,
+                         looks, late, lateAt) then
         exit;
       listAdd(byConst, newStr(intToStr(arg.index)));
     end;
@@ -5596,6 +5756,24 @@ begin
   end;
 
   calls(f);
+  if looks then
+  begin
+    copyState(values, bound);
+    copyState(lengths, boundLength);
+    copyState(fieldTerms, boundField);
+    if lookInto(f, name, loc, text, result_name) then
+    begin
+      mayRaise(name, loc);
+      exit(result_name);
+    end;
+    if late <> '' then
+    begin
+      unsupported(late, lateAt);
+      exit;
+    end;
+    for n := 0 to sharedArgs.count - 1 do
+      setSole(toIndex(PStr(listGet(sharedArgs, n))^.text), false);
+  end;
   changes := false;
   promises := false;
   for i := 0 to f^.contracts.count - 1 do
@@ -8377,6 +8555,8 @@ var
     listInit(trusted);
     listInit(relied);
     listInit(expanding);
+    listInit(notInto);
+    into := false;
     listInit(paramsRead);
     notElidable := '';
     listInit(callees);
