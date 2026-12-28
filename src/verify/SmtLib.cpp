@@ -19,6 +19,8 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
   OS << "; routine " << R.Name << " (line " << R.Line << ")\n";
   if (!R.Unsupported.empty()) {
     OS << "; unknown: " << R.Unsupported << '\n';
+    for (size_t I = 1; I < R.Reasons.size(); ++I)
+      OS << "; also: " << R.Reasons[I] << '\n';
     return;
   }
   if (!R.Ends.empty())

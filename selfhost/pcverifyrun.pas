@@ -38,9 +38,17 @@ type
     lines: TPtrList;       { of PStr: its part of the script }
     obligations: TPtrList; { of PObligation }
     assumptions: TPtrList; { of PStr }
+    reasons: TPtrList;     { of PStr: unknown, and the others }
     { What is known of its checks: of each, a PStr }
     answers, replies, cached, keys: TPtrList;
     missing: longint;
+  end;
+  { A kind of reason (--why-unknown): how many routines have it, and how many
+    have no other. }
+  PKind = ^TKind;
+  TKind = record
+    text: string;
+    all, only: longint;
   end;
   { A check that failed, whose values are asked for. }
   PFailed = ^TFailed;
@@ -62,7 +70,8 @@ var
   optSolver: string;
   optSeconds: longint;
   optJobs: longint;          { solvers at once; 0: the processors, up to 16 }
-  optChecksOnly, optJson, optNoCache: boolean;
+  optChecksOnly, optJson, optNoCache, optWhyUnknown: boolean;
+  whyKinds: TPtrList; { of PKind, sorted by text }
   cacheDir: string;          { '': no cache }
   jsonRoutines: string;
   optMode: string;
@@ -75,12 +84,15 @@ procedure verifyUsage(f: pointer);
 begin
   sysWrite(f, 'usage: p3 verify [--checks-only] [--json] [--solver=PATH] ' +
     '[--timeout=SECONDS]' + #10 +
-    '                 [--mode=MODE] [-I dir]... <file|directory>...' + #10 +
+    '                 [--why-unknown] [--mode=MODE] [-I dir]... ' +
+    '<file|directory>...' + #10 +
     '  Proves, with an SMT solver, that the routines cannot fail a check' + #10 +
     '  (overflow, division by zero, ranges, Assert) and that their ensures' + #10 +
     '  hold where their requires do.' + #10 +
     '  --checks-only      what can fail, without the ensures' + #10 +
     '  --json             write the result as JSON' + #10 +
+    '  --why-unknown      all that is not understood in each routine, and how' + #10 +
+    '                     many routines each kind of it keeps unknown' + #10 +
     '  --solver=PATH      z3 or cvc5 (the one found on the PATH)' + #10 +
     '  --timeout=SECONDS  for each check (5)' + #10 +
     '  --jobs=N           solvers at once (the processors, up to 16)' + #10 +
@@ -189,12 +201,18 @@ begin
       listInit(r^.lines);
       listInit(r^.obligations);
       listInit(r^.assumptions);
+      listInit(r^.reasons);
       listAdd(routines, r);
     end
     else if r <> nil then
     begin
       if startsWith(l, '; unknown: ') then
-        r^.unknown := after(l, '; unknown: ')
+      begin
+        r^.unknown := after(l, '; unknown: ');
+        listAdd(r^.reasons, newStr(r^.unknown));
+      end
+      else if startsWith(l, '; also: ') then
+        listAdd(r^.reasons, newStr(after(l, '; also: ')))
       else if startsWith(l, '; ends: ') then
         r^.ends := after(l, '; ends: ')
       else if startsWith(l, '; keeps its checks: ') then
@@ -806,6 +824,7 @@ procedure addEntry(r: PRoutine; const fileName, status, failures: string;
                    checks: longint);
 var
   s: string;
+  i: longint;
 begin
   s := '{';
   if checks >= 0 then
@@ -822,11 +841,151 @@ begin
   s := s + ',"line":' + r^.line +
        ',"name":' + jsonString(r^.name);
   if r^.unknown <> '' then
-    s := s + ',"reason":' + jsonString(r^.unknown);
+  begin
+    s := s + ',"reason":' + jsonString(r^.unknown) + ',"reasons":[';
+    for i := 0 to r^.reasons.count - 1 do
+    begin
+      if i > 0 then
+        s := s + ',';
+      s := s + jsonString(strAt(r^.reasons, i));
+    end;
+    s := s + ']';
+  end;
   s := s + ',"status":"' + status + '"}';
   if jsonRoutines <> '' then
     jsonRoutines := jsonRoutines + ',';
   jsonRoutines := jsonRoutines + s;
+end;
+
+{ A reason why a routine is unknown, without what is only true of that routine:
+  the line and the names of its variables, fields and routines (those of what
+  the language has, as in "a call of 'spancopy'", stay). }
+function kindOfReason(const why: string): string;
+var
+  i, last: longint;
+  s, kind: string;
+  quoted: boolean;
+  lowered: string;
+begin
+  last := 0;
+  for i := 1 to length(why) - 6 do
+    if copy(why, i, 7) = ' (line ' then
+      last := i;
+  s := why;
+  if last > 0 then
+    s := copy(why, 1, last - 1);
+  if (pos(''', which', s) = 0) and (pos(''': ', s) = 0) and
+     (pos(': ''', s) = 0) and (pos(''' in a contract', s) = 0) and
+     (pos('type: ''', s) = 0) and not startsWith(s, 'the field ''') and
+     not startsWith(s, 'passing ') then
+  begin
+    lowered := ''; { (SetLength and setlength are one) }
+    for i := 1 to length(s) do
+      if (s[i] >= 'A') and (s[i] <= 'Z') then
+        lowered := lowered + chr(ord(s[i]) + 32)
+      else
+        lowered := lowered + s[i];
+    exit(lowered);
+  end;
+  kind := '';
+  quoted := false;
+  for i := 1 to length(s) do
+    if s[i] = '''' then
+    begin
+      quoted := not quoted;
+      if quoted then
+        kind := kind + '''...''';
+    end
+    else if not quoted then
+      kind := kind + s[i];
+  kindOfReason := kind;
+end;
+
+{ Counts the reasons of r. }
+procedure countReasons(r: PRoutine);
+var
+  i, at, n: longint;
+  kinds: TPtrList; { of PStr, sorted }
+  k: PKind;
+  text: string;
+begin
+  listInit(kinds);
+  for i := 0 to r^.reasons.count - 1 do
+    noteIn(kinds, kindOfReason(strAt(r^.reasons, i)));
+  for i := 0 to kinds.count - 1 do
+  begin
+    text := strAt(kinds, i);
+    at := 0;
+    while at < whyKinds.count do
+    begin
+      if PKind(listGet(whyKinds, at))^.text >= text then
+        break;
+      at := at + 1;
+    end;
+    k := nil;
+    if at < whyKinds.count then
+      k := PKind(listGet(whyKinds, at));
+    if k <> nil then
+      if k^.text <> text then
+        k := nil;
+    if k = nil then
+    begin
+      new(k);
+      k^.text := text;
+      k^.all := 0;
+      k^.only := 0;
+      listAdd(whyKinds, k);
+      for n := whyKinds.count - 1 downto at + 1 do
+        whyKinds.items^[n] := whyKinds.items^[n - 1];
+      whyKinds.items^[at] := k;
+    end;
+    k^.all := k^.all + 1;
+    if kinds.count = 1 then
+      k^.only := k^.only + 1;
+  end;
+end;
+
+{ The table of --why-unknown: the kinds that a change would win first, then
+  those that most routines have, then by text. }
+procedure sayKinds;
+var
+  i, n: longint;
+  k, other: PKind;
+
+  function column(v: longint): string;
+  var
+    s: string;
+  begin
+    s := intToStr(v);
+    while length(s) < 6 do
+      s := ' ' + s;
+    column := s;
+  end;
+
+begin
+  { (an insertion sort, which keeps the order of equal ones) }
+  for i := 1 to whyKinds.count - 1 do
+  begin
+    k := PKind(listGet(whyKinds, i));
+    n := i;
+    while n > 0 do
+    begin
+      other := PKind(listGet(whyKinds, n - 1));
+      if (other^.only > k^.only) or
+         ((other^.only = k^.only) and (other^.all >= k^.all)) then
+        break;
+      whyKinds.items^[n] := other;
+      n := n - 1;
+    end;
+    whyKinds.items^[n] := k;
+  end;
+  say('why unknown: the routines that have only this reason, and all that ' +
+      'have it');
+  for i := 0 to whyKinds.count - 1 do
+  begin
+    k := PKind(listGet(whyKinds, i));
+    say(column(k^.only) + ' ' + column(k^.all) + '  ' + k^.text);
+  end;
 end;
 
 { --write-proofs: o of the file fname was proved. }
@@ -1039,6 +1198,10 @@ begin
     if r^.unknown <> '' then
     begin
       say(where + 'unknown  ' + r^.name + ': ' + r^.unknown);
+      if optWhyUnknown then
+        for i := 1 to r^.reasons.count - 1 do
+          say('    and: ' + strAt(r^.reasons, i));
+      countReasons(r);
       unknown := unknown + 1;
       addEntry(r, fileName, 'unknown', '', -1);
       continue;
@@ -1217,6 +1380,8 @@ begin
   optChecksOnly := false;
   optJson := false;
   optNoCache := false;
+  optWhyUnknown := false;
+  listInit(whyKinds);
   proofsPath := '';
   mapInit(proofsSeen);
   bufInit(proofsText);
@@ -1241,6 +1406,8 @@ begin
       optJson := true
     else if a = '--no-cache' then
       optNoCache := true
+    else if a = '--why-unknown' then
+      optWhyUnknown := true
     else if startsWith(a, '--write-proofs=') then
       proofsPath := after(a, '--write-proofs=')
     else if startsWith(a, '--write-elision=') then
@@ -1375,6 +1542,8 @@ begin
   end
   else
   begin
+    if optWhyUnknown and (whyKinds.count > 0) then
+      sayKinds;
     for i := 0 to assumed.count - 1 do
       say('assumed: ' + strAt(assumed, i));
     say('p3 verify: ' + intToStr(proved) + ' proved, ' + intToStr(bad) +

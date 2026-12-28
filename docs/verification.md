@@ -312,6 +312,7 @@ functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 |---|---|
 | `--checks-only` | look only for what can fail at run time: leave the `ensures` out |
 | `--json` | the result as JSON |
+| `--why-unknown` | of each `unknown` routine all that is not understood, and [a table of it](#why-a-routine-is-unknown) |
 | `--solver=PATH` | `z3` or `cvc5` (the one found on the `PATH`) |
 | `--timeout=SECONDS` | for each check (5) |
 | `--jobs=N` | how many solvers run at once (as many as there are processors, up to 16; or `P3_VERIFY_JOBS`) |
@@ -326,6 +327,35 @@ alone is not a failure. In p3.json:
 ```json
 {"verify": {"solver": "z3", "timeout": 10, "checksOnly": false}}
 ```
+
+## Why a routine is unknown
+
+The report gives the first thing in a routine that is not understood. Behind it
+there may be more, so that rewriting it, or a new version of p3 that follows
+it, may only bring up the next. `--why-unknown` lists them all, and ends with
+how often each occurs in what was verified:
+
+```
+sum.pas:18: unknown  Three: 'SetLength' of this type: a dynamic array (line 21)
+    and: writing an element of a dynamic array (line 24)
+    and: a call of 'WriteLn' (line 25)
+...
+why unknown: the routines that have only this reason, and all that have it
+     1      2  this statement: a 'raise'
+     0      2  'setlength' of this type: a dynamic array
+     0      2  a call of 'writeln'
+```
+
+The first number is how many routines have this reason and no other: that many
+could be proved, or fail, if it were understood. `'...'` in the table stands
+for a name of the program. In `--json`, `reasons` is always the whole list, and
+`reason` its first.
+
+The list is made by going on past what is not understood, and nothing in the
+proofs comes from it. It is not complete: what is inside a `with` statement is
+not looked at, a generic routine has one reason (nothing in it has a type), and
+a check that the solver gives up on has a line of its own in the report, not
+one here.
 
 ## Auditing the proofs
 

@@ -60,6 +60,8 @@ struct Obligation {
 struct Routine {
   std::string Name;        ///< as written, Class.Method for methods
   std::string Unsupported; ///< why it is unknown; empty if encoded
+  /// All that is unsupported in it: Unsupported, then the others by line.
+  std::vector<std::string> Reasons;
   unsigned Line = 0, Column = 0;
   std::vector<Command> Commands;
   std::vector<Obligation> Obligations;
