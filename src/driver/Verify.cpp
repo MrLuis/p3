@@ -428,6 +428,7 @@ std::string kindOfReason(llvm::StringRef Why) {
 struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
   unsigned NotAsked = 0; ///< checks that an earlier run gave up on
+  unsigned Unmet = 0;    ///< routines with [Verified] that are not proved
   bool Json = false;
   llvm::json::Array Routines; ///< (--json)
   /// Of each kind of reason, the routines that have it, and those that have no
@@ -706,6 +707,17 @@ bool report(const std::vector<verify::Routine> &Routines,
     llvm::json::Object Entry{{"name", R.Name},
                              {"file", File},
                              {"line", static_cast<int64_t>(R.Line)}};
+    // What keeps a routine with [Verified] from being what it asks ("": nothing).
+    auto Verified = [&](const std::string &But) {
+      if (!R.Verified)
+        return;
+      Entry["verified"] = But.empty();
+      if (But.empty())
+        return;
+      ++T.Unmet;
+      T.text() << Where << "required " << R.Name << ": it is [Verified], but "
+               << But << '\n';
+    };
     if (!R.Unsupported.empty()) {
       T.text() << Where << "unknown  " << R.Name << ": " << R.Unsupported
                << '\n';
@@ -725,6 +737,7 @@ bool report(const std::vector<verify::Routine> &Routines,
         ++T.Why[Kind].first;
         T.Why[Kind].second += Kinds.size() == 1;
       }
+      Verified("it is unknown");
       T.Routines.push_back(std::move(Entry));
       continue;
     }
@@ -779,19 +792,25 @@ bool report(const std::vector<verify::Routine> &Routines,
     if (Bad) {
       ++T.Failed;
       Status = "failed";
+      Verified("it failed");
     } else if (Open) {
       ++T.Unknown;
       Status = "unknown";
+      Verified("it is unknown");
     } else {
       ++T.Proved;
       T.text() << Where << "proved   " << R.Name << " ("
                << R.Obligations.size()
                << (R.Obligations.size() == 1 ? " check" : " checks") << ")";
+      std::string But;
       llvm::json::Array Rests;
       for (const auto &[Name, State] : restsOn(Works, All, N)) {
         T.text() << ", if " << Name << " is right (it "
                  << (State == "failed" ? "failed" : "is unknown") << ")";
         Rests.push_back(llvm::json::Object{{"name", Name}, {"status", State}});
+        if (But.empty())
+          But = "it relies on " + Name + ", which " +
+                (State == "failed" ? "failed" : "is unknown");
       }
       if (!Rests.empty())
         Entry["restsOn"] = std::move(Rests);
@@ -824,7 +843,10 @@ bool report(const std::vector<verify::Routine> &Routines,
         Column.getAsInteger(10, ColumnNo);
         Warned.push_back(llvm::json::Object{
             {"line", LineNo}, {"column", ColumnNo}, {"message", What}});
+        if (But.empty())
+          But = What;
       }
+      Verified(But);
       if (!Warned.empty())
         Entry["warnings"] = std::move(Warned);
     }
@@ -1020,7 +1042,10 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
     for (const std::string &A : Assumed)
       llvm::outs() << "assumed: " << A << '\n';
     llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
-                 << " failed, " << T.Unknown << " unknown\n";
+                 << " failed, " << T.Unknown << " unknown";
+    if (T.Unmet)
+      llvm::outs() << "; " << T.Unmet << " [Verified] not proved";
+    llvm::outs() << '\n';
   }
   if (T.NotAsked) { // (not in the report: it is the same as the first time)
     llvm::outs().flush();
@@ -1050,5 +1075,5 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
   if (!O.WriteElision.empty() &&
       !Write(O.WriteElision, verify::elisionHeader() + "\n", T.Elidable))
     return 1;
-  return OK && !T.Failed ? 0 : 1;
+  return OK && !T.Failed && !T.Unmet ? 0 : 1;
 }

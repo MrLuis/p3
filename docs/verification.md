@@ -347,8 +347,9 @@ functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
 | `--write-elision=FILE` | write the routines that were proved, to build them [without their checks](#a-build-without-the-proved-checks); not with `--checks-only` |
 | `--mode=MODE`, `-I dir` | as for compiling |
 
-The exit status is 1 when a check failed or a file did not compile; `unknown`
-alone is not a failure. In p3.json:
+The exit status is 1 when a check failed, when a file did not compile, or when
+a routine marked [`[Verified]`](#a-routine-that-must-be-proved) is not proved;
+`unknown` alone is not a failure. In p3.json:
 
 ```json
 {"verify": {"solver": "z3", "timeout": 10, "checksOnly": false}}
@@ -382,6 +383,41 @@ proofs comes from it. It is not complete: what is inside a `with` statement is
 not looked at, a generic routine has one reason (nothing in it has a type), and
 a check that the solver gives up on has a line of its own in the report, not
 one here.
+
+## A routine that must be proved
+
+`unknown` does not fail a build, so a change that turns `proved` into `unknown`
+would go unnoticed. Write `[Verified]` before a routine that must stay proved:
+
+```pascal
+[Verified]
+function Clamp(N, Low, High: Integer): Integer;
+  requires Low <= High;
+  ensures (Result >= Low) and (Result <= High);
+begin
+  ...
+end;
+```
+
+Then the exit status of `p3 verify` is 1 unless the routine is proved, and so
+is each routine of the same file that its proof rests on (see
+[Calls](#calls)). A `requires` that nothing satisfies does not count as a
+proof. The report says what is missing, and `--json` has `"verified": false`:
+
+```
+prog.pas:10: unknown  Dark: a call of 'WriteLn' (line 13)
+prog.pas:10: required Dark: it is [Verified], but it is unknown
+prog.pas:19: proved   Rests (1 check), if Dark is right (it is unknown)
+prog.pas:19: required Rests: it is [Verified], but it relies on Dark, which is unknown
+p3 verify: 1 proved, 0 failed, 1 unknown; 2 [Verified] not proved
+```
+
+The attribute may also be on the heading in the interface or in the class. It
+takes no arguments and needs a routine with a body. Compiling ignores it: it
+asks nothing of `p3 build`, and it is not a claim that a proof was made. What a
+routine of another unit promises is still only `assumed`: verify that unit too.
+With `--checks-only` it asks only for what is checked then, which leaves the
+`ensures` out.
 
 ## Auditing the proofs
 

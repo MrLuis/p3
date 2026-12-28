@@ -1585,6 +1585,10 @@ separately (`-fseparate-units`) and the calls a recursive routine makes to
 itself stay calls. It cannot go with `[NoInline]`, `[Target]` or the SME
 attributes, nor on an `external` routine.
 
+`[Verified]` on a routine makes `p3 verify` fail unless it proves the routine
+(see [docs/verification.md](docs/verification.md#a-routine-that-must-be-proved));
+compiling ignores it.
+
 `[NoOwnerEffects]` on an `external` routine says it never frees or sets a
 string or a dynamic array (nor anything that holds one). A call such as
 `Compare(List[I].Name, S)` keeps the string it reads alive for the call

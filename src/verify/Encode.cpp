@@ -4952,6 +4952,7 @@ struct Walker {
         Name = Written->getClassName().Spelling.str() + "." + Name;
       Routine &R = add(Name, Written->getLocation());
       R.Decl = F;
+      R.Verified = F->hasAttribute("verified");
       Encoder First(SM, Directives, LangOpts, Opts, Here, R, F);
       First.run();
       // A call that changes anything, and a loop, need what is met later:

@@ -74,6 +74,7 @@ struct Routine {
   /// them that are verified here too, as "Name (line N)".
   std::vector<const RoutineDecl *> Relied;
   std::vector<std::string> RestsOn;
+  bool Verified = false; ///< it has [Verified]: it must be proved
   /// Of a routine with a loop or a recursive call: "yes" if the obligations
   /// show it ends, else why that is not shown. Empty: nothing to show.
   std::string Ends;

@@ -43,6 +43,8 @@ type
     status: string;        { what became of it }
     reached: TPtrList;     { of PReached }
     rests, warned: string; { for --json }
+    must: boolean;         { it has [Verified] }
+    but: string;           { what keeps it from being what that asks }
     { What is known of its checks: of each, a PStr }
     answers, replies, cached, keys: TPtrList;
     missing: longint;
@@ -90,6 +92,7 @@ var
   assumed: TPtrList;  { of PStr, sorted }
   proved, bad, unknown: longint;
   notAsked: longint;  { checks that an earlier run gave up on }
+  unmet: longint;     { routines with [Verified] that are not proved }
 
 procedure verifyUsage(f: pointer);
 begin
@@ -217,6 +220,8 @@ begin
       listInit(r^.reached);
       r^.rests := '';
       r^.warned := '';
+      r^.must := false;
+      r^.but := '';
       listAdd(routines, r);
     end
     else if r <> nil then
@@ -228,6 +233,8 @@ begin
       end
       else if startsWith(l, '; also: ') then
         listAdd(r^.reasons, newStr(after(l, '; also: ')))
+      else if l = '; must be proved' then
+        r^.must := true
       else if startsWith(l, '; rests on: ') then
         listAdd(r^.restsOn, newStr(after(l, '; rests on: ')))
       else if startsWith(l, '; ends: ') then
@@ -871,6 +878,11 @@ begin
   if r^.rests <> '' then
     s := s + ',"restsOn":[' + r^.rests + ']';
   s := s + ',"status":"' + status + '"';
+  if r^.must then
+    if r^.but = '' then
+      s := s + ',"verified":true'
+    else
+      s := s + ',"verified":false';
   if r^.warned <> '' then
     s := s + ',"warnings":[' + r^.warned + ']';
   s := s + '}';
@@ -1327,6 +1339,8 @@ begin
     else
       continue;
     say(fileName + ':' + q^.at + ': warning  ' + r^.name + ': ' + what);
+    if r^.but = '' then
+      r^.but := what;
     if r^.warned <> '' then
       r^.warned := r^.warned + ',';
     colon := pos(':', q^.at);
@@ -1343,7 +1357,7 @@ end;
 function restsOnText(const routines: TPtrList; r: PRoutine): string;
 var
   seen: TPtrList;
-  text: string;
+  text, what: string;
 
   procedure visit(from: PRoutine);
   var
@@ -1365,9 +1379,12 @@ var
           else
           begin
             if other^.status = 'failed' then
-              text := text + ', if ' + other^.name + ' is right (it failed)'
+              what := 'failed'
             else
-              text := text + ', if ' + other^.name + ' is right (it is unknown)';
+              what := 'is unknown';
+            text := text + ', if ' + other^.name + ' is right (it ' + what + ')';
+            if r^.but = '' then
+              r^.but := 'it relies on ' + other^.name + ', which ' + what;
             if r^.rests <> '' then
               r^.rests := r^.rests + ',';
             r^.rests := r^.rests + '{"name":' + jsonString(other^.name) +
@@ -1384,6 +1401,15 @@ begin
   listAdd(seen, r);
   visit(r);
   restsOnText := text;
+end;
+
+{ Says what keeps r from being what its [Verified] asks, if anything does. }
+procedure sayUnmet(r: PRoutine; const where: string);
+begin
+  if not r^.must or (r^.but = '') then
+    exit;
+  unmet := unmet + 1;
+  say(where + 'required ' + r^.name + ': it is [Verified], but ' + r^.but);
 end;
 
 { Proves the routines of one file and reports them. False if the solver could
@@ -1425,6 +1451,8 @@ begin
           say('    and: ' + strAt(r^.reasons, i));
       countReasons(r);
       unknown := unknown + 1;
+      r^.but := 'it is unknown';
+      sayUnmet(r, where);
       addEntry(r, fileName, 'unknown', '', -1);
       continue;
     end;
@@ -1478,11 +1506,13 @@ begin
     begin
       bad := bad + 1;
       status := 'failed';
+      r^.but := 'it failed';
     end
     else if open_ > 0 then
     begin
       unknown := unknown + 1;
       status := 'unknown';
+      r^.but := 'it is unknown';
     end
     else
     begin
@@ -1508,6 +1538,7 @@ begin
       say(where + 'proved   ' + r^.name + checks);
       sayReached(r, fileName);
     end;
+    sayUnmet(r, where);
     addEntry(r, fileName, status, failures, count);
     for i := 0 to r^.assumptions.count - 1 do
       note(strAt(r^.assumptions, i));
@@ -1619,6 +1650,7 @@ begin
   bad := 0;
   unknown := 0;
   notAsked := 0;
+  unmet := 0;
   i := first;
   while i <= paramcount do
   begin
@@ -1769,8 +1801,11 @@ begin
       sayKinds;
     for i := 0 to assumed.count - 1 do
       say('assumed: ' + strAt(assumed, i));
+    a := '';
+    if unmet > 0 then
+      a := '; ' + intToStr(unmet) + ' [Verified] not proved';
     say('p3 verify: ' + intToStr(proved) + ' proved, ' + intToStr(bad) +
-        ' failed, ' + intToStr(unknown) + ' unknown');
+        ' failed, ' + intToStr(unknown) + ' unknown' + a);
   end;
   if notAsked > 0 then { (not in the report: it is the same as the first time) }
   begin
@@ -1799,7 +1834,7 @@ begin
       stop(1);
     end;
   end;
-  if ok and (bad = 0) then
+  if ok and (bad = 0) and (unmet = 0) then
     stop(0);
   stop(1);
 end;
