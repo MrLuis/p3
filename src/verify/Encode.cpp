@@ -702,6 +702,38 @@ bool plain(RecordType *R) {
   return true;
 }
 
+/// Can a T hold the address of a variable? (What is not followed can.)
+bool holdsAddress(Type *T) {
+  if (!valuesOf(T).Sort.empty())
+    return false;
+  if (ArrayInfo A; arrayOf(T, A))
+    return false;
+  RecordType *R = recordOf(T);
+  return !R || !plain(R);
+}
+
+/// Can F keep the address of what it gets by reference? It has to leave it
+/// somewhere: in what it changes, in what a parameter leads to, or in its
+/// result.
+bool mayKeep(const RoutineDecl *F) {
+  bool Lists = false;
+  for (const RoutineDecl::Contract &C : F->getContracts())
+    if (C.Modifies) {
+      Lists = true;
+      Decl *D = llvm::cast<NameRefExpr>(C.Cond)->getDecl();
+      if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
+          V && holdsAddress(V->getType()))
+        return true;
+      if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(D);
+          Field && holdsAddress(Field->getType()))
+        return true;
+    }
+  for (const VarDecl *P : F->getParams())
+    if (holdsAddress(P->getType()))
+      return true;
+  return !Lists || (F->isFunction() && holdsAddress(F->getResultType()));
+}
+
 /// An array as terms.
 struct ArrayTerm {
   ArrayInfo A;
@@ -795,7 +827,9 @@ public:
   using LoopWrites = llvm::DenseMap<
       const Stmt *, llvm::DenseSet<std::pair<const VarDecl *, unsigned>>>;
   const LoopWrites *Known = nullptr;
+  const LoopWrites *Keeps = nullptr; ///< Writes of the run before, for enter
   LoopWrites Writes;
+  llvm::DenseSet<const VarDecl *> Kept;
   bool HasLoops = false;
 
   /// A call may have changed any variable: those of the routine must all be
@@ -867,6 +901,27 @@ private:
   void written(unsigned I) {
     for (const Stmt *L : Recording)
       Writes[L].insert({Vars[I].D, Vars[I].Part});
+  }
+
+  /// D was passed by reference: whoever got it may have kept its address
+  /// (O15), so from here on, and anywhere in a loop around this, a call that
+  /// may change anything may change D.
+  static constexpr unsigned KeptPart = ~0u; ///< among Writes: not a part of D
+  void keep(const VarDecl *D) {
+    Kept.insert(D);
+    for (const Stmt *L : Recording)
+      Writes[L].insert({D, KeptPart});
+  }
+
+  /// The loop S starts: see written and keep.
+  void enter(const Stmt *S) {
+    Recording.push_back(S);
+    if (!Keeps)
+      return;
+    if (auto It = Keeps->find(S); It != Keeps->end())
+      for (const auto &[D, Part] : It->second)
+        if (Part == KeptPart)
+          keep(D);
   }
 
   void mayNotEnd(const std::string &Why) {
@@ -3480,7 +3535,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     for (unsigned I = 0; I < Vars.size(); ++I) {
       const VarDecl *D = Vars[I].D;
       if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
-          D->isTypedConst() || isSelf(D))
+          D->isTypedConst() || isSelf(D) || Kept.contains(D))
         Change(I);
     }
     if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
@@ -3488,6 +3543,14 @@ std::string Encoder::invoke(RoutineDecl *Written,
         }))
       check("false",
             "calls '" + Name + "', which has no modifies clause", L, false);
+  }
+  if (mayKeep(F)) {
+    for (const VarArg &V : ByVar)
+      keep(Vars[V.I].D);
+    // (a const record or array too is the variable itself; a string is not)
+    for (unsigned I : ByConst)
+      if (!Vars[I].A.String)
+        keep(Vars[I].D);
   }
   // A dynamic array is shared: what was called may have written one.
   for (unsigned I = 0; I < Vars.size(); ++I)
@@ -4659,7 +4722,7 @@ void Encoder::loop(Stmt *S) {
   };
 
   Invariants("the invariant may not hold on entry");
-  Recording.push_back(S);
+  enter(S);
   State Before = Now;
   // Some iteration: what the loop writes is anything.
   if (Known) {
@@ -4804,7 +4867,7 @@ void Encoder::forLoop(ForStmt *S) {
   };
 
   Invariants(A, "true", "the invariant may not hold on entry");
-  Recording.push_back(S);
+  enter(S);
   State Before = Now;
   if (Known) {
     auto It = Known->find(S);
@@ -5074,12 +5137,13 @@ struct Walker {
         Clear();
         Encoder Again(SM, Directives, LangOpts, Opts, Here, R, F);
         Again.Preload = First.met();
+        Again.Keeps = &First.Writes;
         Again.run();
         if (Again.HasLoops && R.Unsupported.empty()) {
           Clear();
           Encoder Last(SM, Directives, LangOpts, Opts, Here, R, F);
           Last.Preload = Again.met();
-          Last.Known = &Again.Writes;
+          Last.Known = Last.Keeps = &Again.Writes;
           Last.run();
         }
       }
@@ -5104,6 +5168,7 @@ struct Walker {
       E.Reasons = &Reasons;
       E.Preload = Met;
       E.Known = Time == 2 ? &Known : nullptr;
+      E.Keeps = Time ? &Known : nullptr;
       E.run();
       if (!E.HasLoops && (Time == 1 || !E.ChangesAll))
         break;

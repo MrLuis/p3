@@ -110,6 +110,22 @@ procedure Count;
 A routine that changes no global says `modifies nothing`: without it, a caller
 forgets every global at the call.
 
+The same goes for a variable whose address may have been kept. A routine that
+gets it by `var`, or a record or an array by `const`, can store `@X` somewhere,
+and a later call can write there. So after such a call, a call without a
+`modifies` clause makes the caller forget that variable too:
+
+```pascal
+Keep(X);         // procedure Keep(var X: Integer); without modifies
+X := 1;
+Poke;            // no modifies: it may change X
+Assert(X = 1);   // failed
+```
+
+A `modifies` clause on either of the two is enough. On the first, it has to
+leave no place for an address: no pointer or object among what it names, its
+parameters and its result.
+
 Not supported yet: procedural values, a global passed as a `var` argument,
 and, inside contracts, a call of anything but a
 [named predicate](contracts.md#named-predicates).
