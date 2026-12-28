@@ -355,6 +355,42 @@ a routine marked [`[Verified]`](#a-routine-that-must-be-proved) is not proved;
 {"verify": {"solver": "z3", "timeout": 10, "checksOnly": false}}
 ```
 
+## Why a check failed
+
+The values after `when` are those that the solver chose. Where they come from
+matters: a parameter can really have the value, but what a loop or a call
+changed has only a value that its invariants or `ensures` allow, which the
+program may never reach. The report shows both, and names what is missing:
+
+```
+sum.pas:12:12: failed   SumTo: overflow in '+'
+    when N = 1, and in the loop at line 10 S = 2147483647, I = 0
+    this may never occur: the loop at line 10 has no invariant about S, I
+```
+
+`SumTo(1)` runs fine. Nothing says that `S` is small in the loop, so the solver
+took a value that is not: add an invariant about `S` and `I`. For a call:
+
+```
+use.pas:19:3: failed   Use: assertion
+    when X = 5, Y = 0, and after Largest at line 18 Largest = 5
+    this may never occur: of Largest only what it ensures is known
+```
+
+| | what to do |
+|---|---|
+| no such line | the values shown before `and` are enough to make the check fail: run the routine with them |
+| `the loop ... has no invariant about S` | say in an invariant what `S` is |
+| `the loop ... allows it by its invariants` | they are too weak for this check |
+| `F ensures nothing about G` | `F` may change `G`, or returns it, and no `ensures` names it (a routine without `modifies` may change any global) |
+| `of F only what it ensures is known` | its `ensures` are too weak for this check |
+
+It says "may": the values can also be real ones. Only what the check depends on
+is listed, and of a loop or a call met twice the last. An array or a string is
+named but its elements are not shown. In `--json` it is the list `chosen` of a
+failure, each with `at` (`loop` or `call`), `line`, `name` of a call,
+`values`, and `unknown`, those that nothing is said about.
+
 ## Why a routine is unknown
 
 The report gives the first thing in a routine that is not understood. Behind it

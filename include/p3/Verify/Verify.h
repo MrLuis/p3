@@ -43,11 +43,16 @@ struct Command {
   /// Reach: a comment. Can Text be true with all that is assumed up to there? If
   /// not, what is proved after it says nothing. Sort: "requires", or "before F"
   /// and "after F", around the assumption of what F ensures.
-  enum Kind { Declare, Assume, Check, Define, Exact, Reach } K;
+  /// Chosen: a comment, for a report. A loop or a call (at Line) gave variables
+  /// any value that is known of it. Text: "loop" or "call F", each variable and
+  /// its constant, those of which nothing is known, and where that was run:
+  /// "loop: S=s.2 I:=i.2 A[]=a.1; free: S A; when: cond.0" (I: the counter of
+  /// a for, A: an array).
+  enum Kind { Declare, Assume, Check, Define, Exact, Reach, Chosen } K;
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
   unsigned Index = 0; ///< Check: of Routine::Obligations
-  unsigned Line = 0, Column = 0;       ///< Reach
+  unsigned Line = 0, Column = 0;       ///< Reach, Chosen
   std::string Term = {};               ///< Define
   std::vector<std::string> Facts = {}; ///< Define
 };

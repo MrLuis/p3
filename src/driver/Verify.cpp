@@ -193,7 +193,7 @@ std::string doubleText(const std::string &Sign, const std::string &Exp,
 }
 
 /// The values in the reply to (get-value ...): "((a 1) (b (- 2)))".
-std::map<std::string, std::string> values(llvm::StringRef Text) {
+std::vector<std::string> tokensOf(llvm::StringRef Text) {
   std::vector<std::string> Tokens;
   for (size_t I = 0; I < Text.size();) {
     char C = Text[I];
@@ -211,6 +211,11 @@ std::map<std::string, std::string> values(llvm::StringRef Text) {
       I = J;
     }
   }
+  return Tokens;
+}
+
+std::map<std::string, std::string> values(llvm::StringRef Text) {
+  std::vector<std::string> Tokens = tokensOf(Text);
   std::map<std::string, std::string> Out;
   for (size_t I = 0; I + 1 < Tokens.size(); ++I) {
     if (Tokens[I] != "(" || Tokens[I + 1] == "(" || Tokens[I + 1] == "-")
@@ -234,8 +239,178 @@ std::map<std::string, std::string> values(llvm::StringRef Text) {
   return Out;
 }
 
-/// R's script with only the check of Obligation Index, asking for its values.
-std::string modelScript(const verify::Routine &R, unsigned Index) {
+/// What a loop or a call before a check gave any value that is known of it
+/// (see verify::Command::Chosen), as far as the check depends on it.
+struct Choice {
+  std::string Line, What, When;
+  std::vector<std::pair<std::string, std::string>> Vars;
+  std::set<std::string> Free;
+};
+
+/// Those of the check whose "(push 1)" is Lines[First].
+std::vector<Choice> choicesOf(const std::vector<std::string> &Lines,
+                              size_t First) {
+  constexpr llvm::StringLiteral Mark = "; chosen ";
+  auto Words = [](llvm::StringRef L) {
+    llvm::SmallVector<llvm::StringRef, 32> Out;
+    llvm::SplitString(L, Out, " ()");
+    return Out;
+  };
+  // The constant that an assertion says the value of: "(assert (= C ...))", or
+  // "(assert (=> path (= C ...)))".
+  auto Defined = [](llvm::StringRef L) -> llvm::StringRef {
+    if (L.consume_front("(=> ")) {
+      size_t Depth = 0, I = 0;
+      for (; I < L.size() && (Depth || L[I] != ' '); ++I)
+        Depth += L[I] == '(' ? 1 : L[I] == ')' ? -1 : 0;
+      L = L.drop_front(std::min(I + 1, L.size()));
+    }
+    if (!L.consume_front("(= "))
+      return "";
+    return L.take_until([](char C) { return C == ' ' || C == ')'; });
+  };
+  // The constants the check depends on: those in it, and in what is said of
+  // the value of one of them.
+  std::set<std::string> Need;
+  auto Add = [&](llvm::ArrayRef<llvm::StringRef> Ws) {
+    for (llvm::StringRef W : Ws)
+      if (W.contains('.'))
+        Need.insert(W.str());
+  };
+  Add(Words(Lines[First + 2]));
+  std::vector<Choice> Out;
+  for (size_t I = First; I-- > 0;) {
+    llvm::StringRef L = Lines[I];
+    if (L == "(pop 1)") { // (another check)
+      I -= 4;
+    } else if (L.consume_front(Mark)) {
+      Choice C;
+      auto [Head, When] = L.split("; when: ");
+      auto [Chosen, Free] = Head.split("; free:");
+      auto [What, Vars] = Chosen.split(':');
+      C.Line = What.split(' ').first.str();
+      C.What = What.split(' ').second.str();
+      C.When = When.str();
+      for (llvm::StringRef W : llvm::split(Free, ' '))
+        C.Free.insert(W.str());
+      for (llvm::StringRef W : llvm::split(Vars, ' '))
+        if (!W.empty())
+          C.Vars.push_back({W.split('=').first.str(), W.split('=').second.str()});
+      Out.push_back(std::move(C));
+    } else if (L.consume_front("(assert ")) {
+      if (Need.count(Defined(L).str()))
+        Add(Words(L));
+    }
+  }
+  std::reverse(Out.begin(), Out.end());
+  for (Choice &C : Out)
+    llvm::erase_if(C.Vars, [&](const auto &V) { return !Need.count(V.second); });
+  llvm::erase_if(Out, [](const Choice &C) { return C.Vars.empty(); });
+  return Out;
+}
+
+/// The terms whose values tell what the choices were.
+std::vector<std::string> asksOf(const std::vector<Choice> &Choices) {
+  std::vector<std::string> Out;
+  for (const Choice &C : Choices) {
+    for (const auto &[Name, Constant] : C.Vars)
+      if (!llvm::StringRef(Name).ends_with("[]"))
+        Out.push_back(Constant);
+    if (C.When != "true")
+      Out.push_back(C.When);
+  }
+  return Out;
+}
+
+/// What the solver chose, in words and for --json. Values: those in Reply.
+struct Told {
+  std::string When, Why;
+  llvm::json::Array Json;
+};
+Told tellChoices(std::vector<Choice> Choices, const std::string &Reply,
+                 std::map<std::string, std::string> &Values) {
+  auto Spaced = [](llvm::StringRef Text) {
+    std::string S;
+    for (const std::string &T : tokensOf(Text))
+      S += T + " ";
+    return S;
+  };
+  std::string All = Spaced(Reply);
+  // (one on a way that was not taken says nothing)
+  llvm::erase_if(Choices, [&](const Choice &C) {
+    return C.When != "true" &&
+           All.find("( " + Spaced(C.When) + "true )") == std::string::npos;
+  });
+  // Of the same loop or call met twice, the last counts.
+  std::set<std::string> Seen;
+  for (size_t K = Choices.size(); K-- > 0;)
+    llvm::erase_if(Choices[K].Vars, [&](const auto &V) {
+      return !Seen.insert(Choices[K].Line + " " + Choices[K].What + " " +
+                          V.first)
+                  .second;
+    });
+  Told T;
+  std::vector<std::string> Whys;
+  for (const Choice &C : Choices) {
+    if (C.Vars.empty())
+      continue;
+    llvm::StringRef Name = C.What;
+    bool Call = Name.consume_front("call ");
+    std::string List, Free;
+    bool Real = true; // (every value of a for's counter occurs)
+    llvm::json::Object Json{{"at", Call ? "call" : "loop"}};
+    int64_t Line = 0;
+    llvm::StringRef(C.Line).getAsInteger(10, Line);
+    Json["line"] = Line;
+    if (Call)
+      Json["name"] = Name.str(); // (a StringRef would not be copied)
+    llvm::json::Object Chosen;
+    llvm::json::Array Unknown;
+    for (const auto &[Written, Constant] : C.Vars) {
+      llvm::StringRef Var = Written;
+      bool Counter = Var.consume_back(":"), Array = Var.consume_back("[]");
+      Real &= Counter;
+      if (C.Free.count(Var.str())) {
+        Free += (Free.empty() ? "" : ", ") +
+                (!Call || Var != Name ? Var.str()
+                 : Array              ? "the text of its result"
+                                      : "its result");
+        Unknown.push_back(Var.str());
+      }
+      if (Array || !Values.count(Constant))
+        continue;
+      List += (List.empty() ? "" : ", ") + Var.str() + " = " + Values[Constant];
+      Chosen[Var.str()] = Values[Constant];
+    }
+    if (!List.empty())
+      T.When += (T.When.empty() ? "" : ", and ") +
+                (Call ? "after " + Name.str() + " at line " : "in the loop at line ") +
+                C.Line + " " + List;
+    if (!Unknown.empty())
+      Json["unknown"] = std::move(Unknown);
+    Json["values"] = std::move(Chosen);
+    T.Json.push_back(std::move(Json));
+    if (Real)
+      continue;
+    std::string Why;
+    if (Call)
+      Why = Free.empty() ? "of " + Name.str() + " only what it ensures is known"
+                         : Name.str() + " ensures nothing about " + Free;
+    else
+      Why = "the loop at line " + C.Line +
+            (Free.empty() ? " allows it by its invariants"
+                          : " has no invariant about " + Free);
+    if (!llvm::is_contained(Whys, Why))
+      Whys.push_back(Why);
+  }
+  T.Why = llvm::join(Whys, "; ");
+  return T;
+}
+
+/// R's script with only the check of Obligation Index, asking for its values
+/// and those of Asks.
+std::string modelScript(const verify::Routine &R, unsigned Index,
+                        const std::vector<std::string> &Asks) {
   verify::Routine One = R;
   One.Commands.clear();
   for (const verify::Command &C : R.Commands) {
@@ -254,6 +429,8 @@ std::string modelScript(const verify::Routine &R, unsigned Index) {
   std::string Ask = "(get-value (";
   for (size_t I = 0; I < R.Obligations[Index].Inputs.size(); ++I)
     Ask += (I ? " " : "") + R.Obligations[Index].Inputs[I].second;
+  for (const std::string &A : Asks)
+    Ask += (Ask.back() == '(' ? "" : " ") + A;
   Ask += "))\n";
   if (Pop != std::string::npos)
     Script.insert(Pop, Ask);
@@ -369,6 +546,10 @@ struct Script {
         I += 4;
       } else if (L.starts_with(Weaker)) {
         HasWeaker = true;
+      } else if (L.consume_front("; chosen ")) {
+        // (the answer to a check that fails has the values; not the line)
+        feed(H1, L.split(' ').second);
+        feed(H2, L.split(' ').second);
       } else if (!L.starts_with(";")) {
         feed(H1, L);
         feed(H2, L);
@@ -526,12 +707,14 @@ bool ask(std::vector<Work> &Works, const Solver &S, const Cache &C) {
   for (Work &W : Works)
     for (size_t I = 0; I < W.Answers.size(); ++I)
       if (W.Answers[I] == "sat" && !W.Cached[I]) {
-        if (W.R.Obligations[I].Inputs.empty()) {
+        std::vector<std::string> Asks =
+            asksOf(choicesOf(W.Sc->Lines, W.Sc->Checks[I].First));
+        if (W.R.Obligations[I].Inputs.empty() && Asks.empty()) {
           C.store(W.Sc->Checks[I].Key, "sat", "");
           continue;
         }
         Failed.push_back({&W, I});
-        Scripts.push_back(modelScript(W.R, static_cast<unsigned>(I)));
+        Scripts.push_back(modelScript(W.R, static_cast<unsigned>(I), Asks));
       }
   std::vector<std::vector<std::string>> Models;
   std::vector<int> Status;
@@ -772,20 +955,27 @@ bool report(const std::vector<verify::Routine> &Routines,
       ++Bad;
       T.text() << At << "failed   " << R.Name << ": " << O.Message << '\n';
       Failure["status"] = "failed";
-      if (!W.Replies[I].empty()) {
-        std::map<std::string, std::string> V = values(W.Replies[I]);
-        std::string When;
-        llvm::json::Object Values;
-        for (const auto &[Name, Constant] : O.Inputs)
-          if (V.count(Constant)) {
-            When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
-            Values[Name] = V[Constant];
-          }
-        if (!When.empty()) {
-          T.text() << "    when " << When << '\n';
-          Failure["values"] = std::move(Values);
+      std::map<std::string, std::string> V = values(W.Replies[I]);
+      std::string When;
+      llvm::json::Object Values;
+      for (const auto &[Name, Constant] : O.Inputs)
+        if (V.count(Constant)) {
+          When += (When.empty() ? "" : ", ") + Name + " = " + V[Constant];
+          Values[Name] = V[Constant];
         }
-      }
+      if (!When.empty())
+        Failure["values"] = std::move(Values);
+      // (also without values: a string has none to show)
+      Told Chosen = tellChoices(
+          choicesOf(W.Sc->Lines, W.Sc->Checks[I].First), W.Replies[I], V);
+      if (!Chosen.When.empty())
+        When += (When.empty() ? "" : ", and ") + Chosen.When;
+      if (!When.empty())
+        T.text() << "    when " << When << '\n';
+      if (!Chosen.Why.empty())
+        T.text() << "    this may never occur: " << Chosen.Why << '\n';
+      if (!Chosen.Json.empty())
+        Failure["chosen"] = std::move(Chosen.Json);
       Failures.push_back(std::move(Failure));
     }
     const char *Status = "proved";

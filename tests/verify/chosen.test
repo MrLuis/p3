@@ -1,0 +1,160 @@
+; A check that fails with values that a loop or a call was given: which they are, and what is
+; not said about them. Only what the check depends on, and only on the way that was taken.
+; (The solver may choose other values where a pattern is used.)
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not env P3_CACHE_DIR=%t/cache %p3-project verify --mode=objfpc %t/chosen.pas > %t/first.txt
+; RUN: FileCheck %s < %t/first.txt
+; RUN: not env P3_CACHE_DIR=%t/cache %p3-project verify --mode=objfpc --json %t/chosen.pas | FileCheck %s --check-prefix=JSON
+; from the cache; and with every line moved, which asks the solver nothing new
+; RUN: not env P3_CACHE_DIR=%t/cache %p3-project verify --mode=objfpc %t/chosen.pas > %t/second.txt
+; RUN: diff %t/first.txt %t/second.txt
+; RUN: ls %t/cache/verify > %t/before.txt
+; RUN: echo > %t/moved.pas && cat %t/chosen.pas >> %t/moved.pas
+; RUN: not env P3_CACHE_DIR=%t/cache %p3-project verify --mode=objfpc %t/moved.pas | FileCheck %s --check-prefix=MOVED
+; RUN: ls %t/cache/verify > %t/after.txt
+; RUN: diff %t/before.txt %t/after.txt
+; MOVED: in the loop at line 20 S = {{[0-9]+}}, I =
+; MOVED-NEXT: the loop at line 20 has no invariant about S, I
+; RUN: %p3-project --mode=objfpc --emit-smt %t/chosen.pas -o - | FileCheck %s --check-prefix=SMT
+
+; CHECK: failed   SumTo: overflow in '+'
+; CHECK-NEXT: when N = {{[0-9]+}}, and in the loop at line 19 S = {{[0-9]+}}, I = {{-?[0-9]+}}{{$}}
+; CHECK-NEXT: this may never occur: the loop at line 19 has no invariant about S, I{{$}}
+; The invariant says something of S: not enough.
+; CHECK: failed   Weak: assertion
+; CHECK-NEXT: when N = {{.*}}, and in the loop at line 35 S = 3, I = 4{{$}}
+; CHECK-NEXT: this may never occur: the loop at line 35 allows it by its invariants{{$}}
+; Two calls, one on each way: only the one that was made.
+; CHECK: failed   Use: assertion
+; CHECK-NEXT: when X = 7, Y = {{.*}}, and after Largest at line 47 Largest = {{[0-9]+}}{{$}}
+; CHECK-NEXT: this may never occur: of Largest only what it ensures is known{{$}}
+; CHECK: failed   Global: assertion
+; CHECK-NEXT: when G = {{.*}}, and after Any at line 59 G = 0{{$}}
+; CHECK-NEXT: this may never occur: Any ensures nothing about G{{$}}
+; CHECK: failed   Text: assertion
+; CHECK-NEXT: this may never occur: Three ensures nothing about the text of its result{{$}}
+; The array has no value to show.
+; CHECK: failed   Fill: assertion
+; CHECK-NEXT: when Length(A) = {{.*}}, and in the loop at line 79 I = {{[0-9]+}}{{$}}
+; CHECK-NEXT: this may never occur: the loop at line 79 has no invariant about A{{$}}
+; Every value of the counter occurs, and what the check does not depend on is not shown.
+; CHECK: failed   Count: assertion
+; CHECK-NEXT: when in the loop at line 89 I = 5{{$}}
+; CHECK: failed   Plain: assertion
+; CHECK-NEXT: when N = 1{{$}}
+; CHECK-NEXT: assumed
+
+; JSON: {"chosen":[{"at":"loop","line":19,"unknown":["S","I"],"values":{"I":"{{-?[0-9]+}}","S":"{{[0-9]+}}"}}],"column":{{[0-9]+}},"line":22,"message":"overflow in '+'","status":"failed"
+; JSON: {"chosen":[{"at":"call","line":47,"name":"Largest","values":{"Largest":"{{[0-9]+}}"}}],
+; JSON: {"chosen":[{"at":"call","line":70,"name":"Three","unknown":["Three"],"values":{}}],
+
+; SMT: ; chosen 19 loop: S=s.2 I=i.2; free: S I; when: true
+; SMT: ; chosen 79 loop: A[]=a.1 I:=i.1; free: A; when: runs.0
+
+;--- chosen.pas
+program chosen;
+var G: Integer;
+
+function Largest(A, B: Integer): Integer;
+  ensures Result >= A;
+begin
+  if A > B then
+    Result := A
+  else
+    Result := B;
+end;
+
+function SumTo(N: Integer): Integer;
+  requires (N >= 0) and (N < 1000);
+var I, S: Integer;
+begin
+  S := 0;
+  I := 0;
+  while I < N do
+  begin
+    I := I + 1;
+    S := S + I;
+  end;
+  Result := S;
+end;
+
+procedure Weak(N: Integer);
+var I, S: Integer;
+begin
+  S := 0;
+  I := 0;
+  if N > 5 then
+    I := 1;
+  { (S stays 0) }
+  while I < 4 do
+  begin
+    invariant (S >= 0) and (S <= 3);
+    invariant (I >= 0) and (I <= 4);
+    I := I + 1; S := S * 1;
+  end;
+  Assert(S <> 3);
+end;
+
+procedure Use(X: Integer; var Y: Integer);
+begin
+  if X = 7 then
+    Y := Largest(X, 5)
+  else
+    Y := Largest(2, 3) - Largest(2, 3) + 1;
+  Assert((X <> 7) or (Y < 7));
+end;
+
+procedure Any;
+begin
+end;
+procedure Global;
+begin
+  G := 1;
+  Any;
+  Assert(G <> 0);
+end;
+
+function Three: string;
+  ensures Length(Result) = 3;
+begin Result := 'abc'; end;
+
+procedure Text;
+var U: string;
+begin
+  U := Three;
+  Assert(Length(U) = 3);
+  Assert(U[1] = 'a');
+end;
+
+procedure Fill(var A: array of Integer; V: Integer);
+var I: Integer;
+begin
+  { (A[0] is V after it, but nothing says so) }
+  for I := 0 to High(A) do
+    A[I] := V;
+  if Length(A) > 0 then
+    Assert(A[0] = V);
+end;
+
+procedure Count;
+var I, Other: Integer;
+begin
+  Other := 0;
+  for I := 1 to 10 do begin
+    Other := I;
+    Assert(I <> 5);
+  end;
+end;
+
+{ (what Largest gave does not matter) }
+procedure Plain(N: Integer);
+var L: Integer;
+begin
+  L := Largest(N, 3);
+  if N > 0 then
+    Assert(N > 1);
+end;
+
+begin
+end.
