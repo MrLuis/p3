@@ -687,6 +687,9 @@ end;
   after it would be outside the buffer. Bytes past maxint: EIntOverflow. }
 [NoInline]
 procedure GrowBuf(var Buf: TXmlCharBuf; Len, N: Integer);
+  requires (Len >= 0) and (N >= 0);
+  ensures Length(Buf) - Len >= N;
+  modifies nothing;
 var
   Need, Cap: Integer;
 begin
@@ -721,6 +724,9 @@ begin
 end;
 
 procedure AddChar(var Buf: TXmlCharBuf; var Len: Integer; C: Char); inline;
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= 1) and (Len - 1 = old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 begin
   if Len >= Length(Buf) then
     GrowBuf(Buf, Len, 1);
@@ -735,6 +741,10 @@ begin
 end;
 
 procedure AppendUtf8Scalar(var Buf: TXmlCharBuf; var Len: Integer; CP: Integer); inline;
+  requires (CP >= 0) and (CP <= $10FFFF);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len > old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 begin
   if CP < $80 then
     AddChar(Buf, Len, Chr(CP))
@@ -788,18 +798,43 @@ begin
 end;
 
 procedure AppendUInt64ToBuf(var Buf: TXmlCharBuf; var Len: Integer; U: QWord);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   Digits: array[0..23] of Char;
   N: Integer;
 begin
   N := 0;
   repeat
+    { (a digit less each time: no more than 20) }
+    invariant (N >= 0) and (N <= 19) and ((N = 0) or (U > 0));
+    invariant (N >= 1) implies (U <= 1844674407370955161);
+    invariant (N >= 2) implies (U <= 184467440737095516);
+    invariant (N >= 3) implies (U <= 18446744073709551);
+    invariant (N >= 4) implies (U <= 1844674407370955);
+    invariant (N >= 5) implies (U <= 184467440737095);
+    invariant (N >= 6) implies (U <= 18446744073709);
+    invariant (N >= 7) implies (U <= 1844674407370);
+    invariant (N >= 8) implies (U <= 184467440737);
+    invariant (N >= 9) implies (U <= 18446744073);
+    invariant (N >= 10) implies (U <= 1844674407);
+    invariant (N >= 11) implies (U <= 184467440);
+    invariant (N >= 12) implies (U <= 18446744);
+    invariant (N >= 13) implies (U <= 1844674);
+    invariant (N >= 14) implies (U <= 184467);
+    invariant (N >= 15) implies (U <= 18446);
+    invariant (N >= 16) implies (U <= 1844);
+    invariant (N >= 17) implies (U <= 184);
+    invariant (N >= 18) implies (U <= 18);
+    invariant (N >= 19) implies (U <= 1);
     Digits[N] := Chr(Ord('0') + Integer(U mod 10));
     U := U div 10;
     Inc(N);
   until U = 0;
   while N > 0 do
   begin
+    invariant (N <= 20) and (Len >= old(Len)) and (Len >= 0) and (Len <= Length(Buf));
     Dec(N);
     AddChar(Buf, Len, Digits[N]);
   end;

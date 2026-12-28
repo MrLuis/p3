@@ -1505,7 +1505,8 @@ private:
   /// The array T goes where its elements are taken to be in range: to a
   /// routine, or into another variable (Strict).
   void handOver(const ArrayTerm &T, SourceLocation L) {
-    if (Opts.Strict && partial(T.A.Elem) && mayBeUnset(T.D))
+    if (Opts.Strict && partial(T.A.Elem) && T.D &&
+        mayBeUnset(T.D)) // (nil and the result of a function are no variable)
       check(elementsWithin(T.A, T.Term, T.Length),
             "an element may be outside its type", L);
   }
@@ -2623,8 +2624,8 @@ void Encoder::setLength(ProcCallStmt *S) {
   setSole(I, true);
 }
 
-/// The value of E for the dynamic array To: nil, a variable, or what a
-/// function gives.
+/// The value of E for the dynamic array To (its term can be empty): nil, a
+/// variable, or what a function gives.
 bool Encoder::dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T) {
   while (auto *P = llvm::dyn_cast<ParenExpr>(E))
     E = P->getInner();
@@ -2633,6 +2634,8 @@ bool Encoder::dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T) {
     T.D = nullptr;
     T.Index = -1;
     T.Length = "0";
+    if (T.Term.empty())
+      T.Term = declare("nil", T.A.sort());
     return true;
   }
   llvm::ArrayRef<Expr *> Args;
@@ -3363,7 +3366,7 @@ bool Encoder::fits(const ArrayInfo &PA, const ArrayTerm &Arg,
   return PA.sort() == Arg.A.sort() && PA.String == Arg.A.String &&
          PA.Inner == Arg.A.Inner &&
          (PA.String ? !P->isVarParam() || PA.Capacity == Arg.A.Capacity
-          : PA.Dyn ? Arg.A.Dyn && Arg.Index >= 0
+          : PA.Dyn ? Arg.A.Dyn && (Arg.Index >= 0 || !P->isVarParam())
           : PA.Static
               ? Arg.A.Static && Arg.A.Lo == PA.Lo && Arg.A.Hi == PA.Hi
               : (!Arg.A.Static || Arg.A.Lo == 0) &&
@@ -3717,11 +3720,15 @@ std::string Encoder::invoke(RoutineDecl *Written,
     ArrayTerm Arg;
     if (IsArray) {
       bool Text = PA.String && !P->isVarParam();
-      if (Text ? !stringValue(A, PA.Capacity, Arg) : !array(A, Arg))
+      ArrayTerm Like;
+      Like.A = PA;
+      if (Text ? !stringValue(A, PA.Capacity, Arg)
+          : PA.Dyn && !P->isVarParam() ? !dynValue(A, Like, Arg)
+                                       : !array(A, Arg))
         return "0";
       // An open array takes another array as 0..length-1; a static one the
-      // same type; a var string one of its capacity. (A dynamic array can
-      // only be read through an open one.)
+      // same type; a var string one of its capacity. (A dynamic array that
+      // another variable may be can only be read through an open one.)
       if (!fits(PA, Arg, P)) {
         unsupported("passing this array", A->getBeginLoc());
         return "0";
@@ -3732,7 +3739,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
                                   : Arg.Length;
       if (PA.Dyn) { // (the parameter is the same array)
         share(Arg);
-        if (!P->isVarParam())
+        if (!P->isVarParam() && Arg.Index >= 0)
           ByDyn.push_back({P, nullptr, static_cast<unsigned>(Arg.Index)});
       }
     }

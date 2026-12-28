@@ -65,6 +65,8 @@
 ; STRUTILS: proved   Hex2Dec {{.*}}ends
 ; STRUTILS: proved   textAt {{.*}}ends
 ;
+; ROUTER: proved   TRouteContext.LastParamStart {{.*}}check
+; ROUTER: proved   TRouteContext.ParamValue {{.*}}check
 ; ROUTER: proved   TRegex.Fail {{.*}}check
 ; ROUTER: proved   ReadInt {{.*}}ends
 ; ROUTER: proved   TRegex.Create {{.*}}check

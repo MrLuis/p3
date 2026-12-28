@@ -2301,7 +2301,8 @@ end;
   into another variable (strict). }
 procedure handOverArray(const t: TArrayTerm; loc: TLoc);
 begin
-  if strictOn and partial(t.info.elem) then
+  { (nil and the result of a function are no variable) }
+  if strictOn and partial(t.info.elem) and (t.decl <> nil) then
     if mayBeUnset(t.decl) then
       check(elementsWithin(t.info, t.term, t.len),
             'an element may be outside its type', loc);
@@ -3740,7 +3741,7 @@ begin
     if not bad then
       bad := a.innerCount > 0;
     if bad then
-      unsupported(''''' + nameStr(s^.callee.spelling) + '''' of this type: ' +
+      unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type: ' +
                   typeText(target_^.typ), s^.b);
   end;
   if failed then
@@ -3773,8 +3774,8 @@ begin
   setSole(old.index, true);
 end;
 
-{ The value of e for the dynamic array dest: nil, a variable, or what a function
-  gives. }
+{ The value of e for the dynamic array dest (its term can be empty): nil, a
+  variable, or what a function gives. }
 function dynValue(e: PNode; const dest: TArrayTerm; var t: TArrayTerm): boolean;
 var
   none: TPtrList;
@@ -3793,6 +3794,8 @@ begin
     t.decl := nil;
     t.index := -1;
     t.len := '0';
+    if t.term = '' then
+      t.term := declare('nil', arraySort(t.info));
     exit(true);
   end;
   emptyTerm(t);
@@ -5021,7 +5024,8 @@ end;
 
 { Can the array arg be given to parameter p (of type pa)? An open array takes
   another array as 0..length-1; a static one the same type; a var string one of
-  its capacity. (A dynamic array can only be read through an open one.) }
+  its capacity. (A dynamic array that another variable may be can only be
+  read through an open one.) }
 function fits(const pa: TArrayInfo; const arg: TArrayTerm; p: PDecl): boolean;
 begin
   fits := false;
@@ -5033,7 +5037,7 @@ begin
   if pa.isString then
     fits := (p^.varKind <> vkVarParam) or (pa.capacity = arg.info.capacity)
   else if pa.isDyn then
-    fits := arg.info.isDyn and (arg.index >= 0)
+    fits := arg.info.isDyn and ((arg.index >= 0) or (p^.varKind <> vkVarParam))
   else if pa.isStatic then
     fits := arg.info.isStatic and (arg.info.lo = pa.lo) and
             (arg.info.hi = pa.hi)
@@ -5383,7 +5387,7 @@ var
   values, passed, before, lengths, passedLengths, fieldTerms, passedFields,
     byConst, byVar, byDyn, indices: TPtrList;
   pa: TArrayInfo;
-  arg: TArrayTerm;
+  arg, like: TArrayTerm;
   isArray, ok, isWhole: boolean;
   rec: PRecordVars;
   va: PVarArg;
@@ -5509,6 +5513,13 @@ begin
         if not stringValue(a, pa.capacity, arg) then
           exit;
       end
+      else if pa.isDyn and (p^.varKind <> vkVarParam) then
+      begin
+        emptyTerm(like);
+        like.info := pa;
+        if not dynValue(a, like, arg) then
+          exit;
+      end
       else if not arrayTerm(a, arg) then
         exit;
       if not fits(pa, arg, p) then
@@ -5525,7 +5536,7 @@ begin
       if pa.isDyn then { (the parameter is the same array) }
       begin
         share(arg);
-        if p^.varKind <> vkVarParam then
+        if (p^.varKind <> vkVarParam) and (arg.index >= 0) then
         begin
           new(va);
           va^.param := p;

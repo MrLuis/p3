@@ -296,15 +296,45 @@ whole elements of an array (write the size as `n * SizeOf(A[0])`), and
 (rules M1 and M2 of [verification-semantics.md](verification-semantics.md)).
 These make a routine `unknown`:
 
-- writing an element of a dynamic array, or `SetLength`: another variable may
-  be the same array;
+- writing an element of a dynamic array when another variable may be the same
+  array (see below);
+- a dynamic array whose elements are strings, records or dynamic arrays, or that
+  is a field of a record;
 - passing a global array by `var`, or by `const` to a routine that may change
   it (one with no `modifies` clause, or one that names it). Copy it into a
   local first;
 - passing a static array as an open array when it does not start at 0;
 - passing a row of an array of arrays by `var`.
 
-A call forgets the contents of every dynamic array, and a loop those of the
+Two dynamic array variables can be the same array, and then an element written
+through one changes the other. So an element can be written when the variable is
+known to be the only one: a local variable or `Result` that has not been given
+away yet, and any variable, a field of `Self` too, after `SetLength`:
+
+```pascal
+function Squares(N: Integer): TInts;
+  requires (N >= 0) and (N <= 1000);
+  ensures Length(Result) = N;
+  ensures forall k in 0..N - 1: Result[k] = k * k;
+  modifies nothing;
+var I: Integer;
+begin
+  SetLength(Result, N);         // N >= 0 is checked; new elements are 0
+  for I := 0 to N - 1 do
+  begin
+    invariant Length(Result) = N;
+    invariant forall k in 0..I - 1: Result[k] = k * k;
+    Result[I] := I * I;
+  end;
+end;
+```
+
+After `B := A`, or after a call that got `A` as a dynamic array, `A[0] := 1` is
+`unknown`; `SetLength(A, Length(A))` gives `A` a copy of its own, in the compiled
+program too, and it is followed again (rule O18).
+
+A call forgets the contents of every dynamic array that something else may be,
+unless the callee has a `modifies` clause, and a loop those of the
 arrays it writes: say what is kept in the contract or the `invariant`. A
 solver can give up on a `forall`; that is `failed` or `unknown`, never
 `proved`.

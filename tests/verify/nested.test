@@ -368,8 +368,10 @@ begin
 end;
 
 procedure Shared(A: array of Byte; D: TDyn);
-var B: array of Byte;
+var B, C: array of Byte;
 begin
+  SetLength(B, 1);
+  C := B;
   FillChar(B[0], 1, 0);
 end;
 

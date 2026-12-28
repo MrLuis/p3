@@ -355,6 +355,7 @@ begin
 end;
 
 function TRouteContext.LastParamStart: Integer;
+  requires (FCount >= 0) and (FCount <= Length(FStarts));
 begin
   if FCount = 0 then
     exit(-1);
@@ -393,6 +394,7 @@ begin
 end;
 
 function TRouteContext.ParamValue(I: Integer): string;
+  requires (I >= 0) and (I < Length(FStarts)) and (I < Length(FLens));
 begin
   Result := Copy(FPath, FStarts[I], FLens[I]);
 end;
