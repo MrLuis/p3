@@ -170,6 +170,7 @@ begin
   Insert('>', FText, 1);
   Assert(FText[1] = '>');
   Delete(FText, 1, 1);
+  Assert(FText[1] = 'n');
   Assert(Pos('n', FText) = 1);
 end;
 
