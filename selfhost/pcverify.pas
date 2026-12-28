@@ -7322,6 +7322,12 @@ begin
   end;
   start := outText.len;
   bufAdd(outText, '; routine ' + name + #10);
+  for i := 0 to f^.attrs.count - 1 do
+    if nameStr(PAttribute(listGet(f^.attrs, i))^.name.name) = 'verified' then
+    begin
+      bufAdd(outText, '; must be proved' + #10);
+      break;
+    end;
   new(r);
   if strictOn then
   begin

@@ -229,7 +229,8 @@ compiler).
   with the attribute `[Target('avx2')]` (README, "One executable for old and
   new CPUs"); no option is needed for that. `[NoInline]` on a routine keeps LLVM
   from expanding calls to it, and `[AlwaysInline]` makes it expand them all
-  (`inline` is only a hint).
+  (`inline` is only a hint). `[Verified]` is for `p3 verify`: its exit status
+  is 1 unless the routine is proved.
 
 **Cross-compiling**
 

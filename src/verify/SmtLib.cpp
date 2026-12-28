@@ -17,6 +17,8 @@ using namespace p3;
 // (The self-hosted compiler writes the same text, byte for byte.)
 void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
   OS << "; routine " << R.Name << " (line " << R.Line << ")\n";
+  if (R.Verified)
+    OS << "; must be proved\n";
   if (!R.Unsupported.empty()) {
     OS << "; unknown: " << R.Unsupported << '\n';
     for (size_t I = 1; I < R.Reasons.size(); ++I)
