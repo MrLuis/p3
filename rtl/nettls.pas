@@ -519,12 +519,18 @@ begin
   Result[3] := Chr(V and $FF);
 end;
 
+{ (the caller has compared the message's length with where it reads) }
 function GetU16(const S: string; Idx: Integer): Word;
+  requires (Idx >= 1) and (Idx <= Length(S) - 1);
+  modifies nothing;
 begin
   Result := (Word(Ord(S[Idx])) shl 8) or Word(Ord(S[Idx + 1]));
 end;
 
 function GetU24(const S: string; Idx: Integer): Integer;
+  requires (Idx >= 1) and (Idx <= Length(S) - 2);
+  ensures (Result >= 0) and (Result <= $FFFFFF);
+  modifies nothing;
 begin
   Result := (Integer(Ord(S[Idx])) shl 16) or
             (Integer(Ord(S[Idx + 1])) shl 8) or
@@ -623,7 +629,10 @@ begin
   n := Length(b64);
   while i <= n do
   begin
+    invariant i >= 1;
     Result := Result + Copy(b64, i, 64) + #10;
+    if i > n - 64 then
+      break;
     i := i + 64;
   end;
   Result := Result + '-----END ' + LabelName + '-----' + #10;
@@ -656,8 +665,16 @@ const
   OID_EXT_ANY_EKU           = #$55#$1D#$25#$00;
   OID_KP_SERVER_AUTH        = #$2B#$06#$01#$05#$05#$07#$03#$01;
 
+{ The element of Buf[PosIdx..EndIdx] at PosIdx. When it is one, its value is
+  Buf[ValStart..ValStart + ValLen - 1], inside EndIdx, and PosIdx is after it. }
 function DerReadTLV(const Buf: string; var PosIdx: Integer; EndIdx: Integer;
                     out Tag: Byte; out ValStart, ValLen, RawStart, RawLen: Integer): Boolean;
+  requires EndIdx <= Length(Buf);
+  requires EndIdx < MaxInt;
+  ensures Result implies ((ValStart >= 3) and (ValLen >= 0) and (ValLen <= EndIdx - ValStart + 1));
+  ensures Result implies ((PosIdx = ValStart + ValLen) and (PosIdx > old(PosIdx)));
+  ensures Result implies ((RawStart = old(PosIdx)) and (RawStart >= 1) and (RawLen = PosIdx - RawStart));
+  modifies nothing;
 var
   lenByte, numOctets, i: Integer;
   v: Int64;
@@ -668,7 +685,7 @@ begin
   ValLen := 0;
   RawStart := PosIdx;
   RawLen := 0;
-  if (PosIdx < 1) or (PosIdx + 1 > EndIdx) then
+  if (PosIdx < 1) or (PosIdx >= EndIdx) then
     exit;
   Tag := Ord(Buf[PosIdx]);
   Inc(PosIdx);
@@ -679,7 +696,7 @@ begin
   else
   begin
     numOctets := lenByte and $7F;
-    if (numOctets < 1) or (numOctets > 4) or (PosIdx + numOctets - 1 > EndIdx) then
+    if (numOctets < 1) or (numOctets > 4) or (numOctets > EndIdx - PosIdx + 1) then
       exit;
     { Reject non-minimal DER lengths }
     if Ord(Buf[PosIdx]) = 0 then
@@ -687,14 +704,17 @@ begin
     v := 0;
     for i := 1 to numOctets do
     begin
-      v := (v shl 8) or Ord(Buf[PosIdx]);
+      invariant PosIdx = old(PosIdx) + 1 + i;
+      invariant (v >= 0) and ((i = 1) implies (v = 0)) and ((i = 2) implies (v < $100)) and
+        ((i = 3) implies (v < $10000)) and ((i = 4) implies (v < $1000000));
+      v := v * 256 + Ord(Buf[PosIdx]);
       Inc(PosIdx);
     end;
     if (v < 128) or (v > MaxInt div 2) then
       exit;
     ValLen := Integer(v);
   end;
-  if PosIdx + ValLen - 1 > EndIdx then
+  if ValLen > EndIdx - PosIdx + 1 then
     exit;
   ValStart := PosIdx;
   PosIdx := PosIdx + ValLen;
@@ -704,6 +724,10 @@ end;
 
 function DerReadUnsignedInt(const Buf: string; var PosIdx: Integer; EndIdx: Integer;
                             out Val: string): Boolean;
+  requires EndIdx <= Length(Buf);
+  requires EndIdx < MaxInt;
+  ensures Result implies ((Length(Val) >= 1) and (PosIdx > old(PosIdx)));
+  modifies nothing;
 var
   tag: Byte;
   vs, vl, rs, rl: Integer;
@@ -731,6 +755,11 @@ end;
 
 function DerReadSmallInt(const Buf: string; var PosIdx: Integer; EndIdx: Integer;
                          out N: Integer): Boolean;
+  requires EndIdx <= Length(Buf);
+  requires EndIdx < MaxInt;
+  ensures N >= 0;
+  ensures Result implies (PosIdx > old(PosIdx));
+  modifies nothing;
 var
   s: string;
   i: Integer;
@@ -744,7 +773,11 @@ begin
     exit;
   v := 0;
   for i := 1 to Length(s) do
-    v := (v shl 8) or Ord(s[i]);
+  begin
+    invariant (v >= 0) and ((i = 1) implies (v = 0)) and ((i = 2) implies (v < $100)) and
+      ((i = 3) implies (v < $10000)) and ((i = 4) implies (v < $1000000));
+    v := v * 256 + Ord(s[i]);
+  end;
   if v > MaxInt then
     exit;
   N := Integer(v);
@@ -798,7 +831,11 @@ begin
   n := Length(UnsignedBE);
   idx := 1;
   while (idx < n) and (UnsignedBE[idx] = #0) do
+  begin
+    invariant (idx >= 1) and ((n > 0) implies (idx <= n));
+    decreases n - idx;
     Inc(idx);
+  end;
   if n = 0 then
     body := #0
   else
@@ -863,6 +900,9 @@ end;
 { ---- Civil UTC Date <-> Unix Epoch Seconds (Howard Hinnant algorithm) ---- }
 
 function DaysFromCivil(Y, M, D: Integer): Int64;
+  requires (Y >= 0) and (Y <= 9999) and (M >= 1) and (M <= 12) and (D >= 1) and (D <= 31);
+  ensures (Result >= -719560) and (Result <= 2932928);
+  modifies nothing;
 var
   yr, era, yoe, doy, doe: Int64;
   mo: Integer;
@@ -884,17 +924,40 @@ begin
   Result := era * 146097 + doe - 719468;
 end;
 
+{ the 400 years that day Zz (0: 1 March of the year 0) is in }
+function EraOfDay(Zz: Int64): Int64;
+  requires (Zz >= -60) and (Zz <= 3652364);
+  ensures (Result >= -1) and (Result <= 24) and ((Zz >= 0) implies (Result >= 0));
+  ensures (Zz - Result * 146097 >= 0) and (Zz - Result * 146097 <= 146096);
+  modifies nothing;
+begin
+  if Zz >= 0 then
+    Result := Zz div 146097
+  else
+    Result := (Zz - 146096) div 146097;
+end;
+
+{ the year of an era that its day Doe is in }
+function YearOfEra(Doe: Int64): Int64;
+  requires (Doe >= 0) and (Doe <= 146096);
+  ensures (Result >= 0) and (Result <= 399) and ((Doe >= 146037) implies (Result = 399));
+  modifies nothing;
+begin
+  Result := (Doe - (Doe div 1460) + (Doe div 36524) - (Doe div 146096)) div 365;
+end;
+
+{ (the days of the years 0 to 9999, which is what a certificate can hold) }
 procedure CivilFromDays(Z: Int64; out Y, M, D: Integer);
+  requires (Z >= -719528) and (Z <= 2932896);
+  ensures (Y >= -1) and (Y <= 10000);
+  modifies nothing;
 var
   zz, era, doe, yoe, doy, mp: Int64;
 begin
   zz := Z + 719468;
-  if zz >= 0 then
-    era := zz div 146097
-  else
-    era := (zz - 146096) div 146097;
+  era := EraOfDay(zz);
   doe := zz - era * 146097;
-  yoe := (doe - (doe div 1460) + (doe div 36524) - (doe div 146096)) div 365;
+  yoe := YearOfEra(doe);
   Y := Integer(yoe + era * 400);
   doy := doe - (365 * yoe + (yoe div 4) - (yoe div 100));
   mp := (5 * doy + 2) div 153;
@@ -908,6 +971,9 @@ begin
 end;
 
 function Parse2Digits(const S: string; Idx: Integer; out V: Integer): Boolean;
+  requires (Idx >= 1) and (Idx <= Length(S) - 1);
+  ensures (V >= 0) and (V <= 99);
+  modifies nothing;
 var
   c1, c2: AnsiChar;
 begin
@@ -923,6 +989,7 @@ begin
 end;
 
 function ParseAsn1Time(Tag: Byte; const S: string; out UnixSec: Int64): Boolean;
+  modifies nothing;
 var
   yr, hi, lo, mo, dy, hh, mm, ss, base: Integer;
 begin
@@ -974,6 +1041,7 @@ begin
 end;
 
 function DerEncodeTime(UnixSec: Int64): string;
+  requires (UnixSec >= -62167219200) and (UnixSec <= 253402300799);
 var
   days, rem: Int64;
   y, m, d, hh, mm, ss: Integer;
@@ -1010,6 +1078,8 @@ end;
 
 function ParseRsaPssParams(const Buf: string; StartIdx, EndIdx: Integer;
                            out Alg: TTlsCertSigAlg): Boolean;
+  requires (EndIdx <= Length(Buf)) and (EndIdx < MaxInt);
+  modifies nothing;
 var
   p, seqEnd, ctxPos, ctxEnd, algPos, algEnd, saltLen: Integer;
   tag, innerTag: Byte;
@@ -1031,6 +1101,8 @@ begin
   saltLen := -1;
   while p <= seqEnd do
   begin
+    invariant (p >= 1) and (seqEnd <= EndIdx);
+    decreases seqEnd - p + 1;
     if not DerReadTLV(Buf, p, seqEnd, tag, vs, vl, rs, rl) then
       exit;
     ctxPos := vs;
@@ -1086,6 +1158,8 @@ end;
 
 function ParseSigAlgId(const Buf: string; SeqStart, SeqEnd: Integer;
                        out Alg: TTlsCertSigAlg): Boolean;
+  requires (SeqEnd <= Length(Buf)) and (SeqEnd < MaxInt);
+  modifies nothing;
 var
   p, vs, vl, rs, rl: Integer;
   tag: Byte;
@@ -1118,6 +1192,8 @@ begin
 end;
 
 function ExtractCommonName(const NameDer: string): string;
+  requires Length(NameDer) < MaxInt;
+  modifies nothing;
 var
   p, endIdx, setPos, setEnd, atvPos, atvEnd: Integer;
   tag: Byte;
@@ -1133,12 +1209,16 @@ begin
   endIdx := vs + vl - 1;
   while p <= endIdx do
   begin
+    invariant (p >= 1) and (endIdx <= Length(NameDer));
+    decreases endIdx - p + 1;
     if not DerReadTLV(NameDer, p, endIdx, tag, vs, vl, rs, rl) or (tag <> $31) then
       exit;
     setPos := vs;
     setEnd := vs + vl - 1;
     while setPos <= setEnd do
     begin
+      invariant (setPos >= 1) and (setEnd <= endIdx);
+      decreases setEnd - setPos + 1;
       if not DerReadTLV(NameDer, setPos, setEnd, tag, vs, vl, rs, rl) or (tag <> $30) then
         exit;
       atvPos := vs;
@@ -1244,6 +1324,7 @@ begin
 end;
 
 function FormatIpv4(const Raw4: string): string;
+  requires Length(Raw4) = 4;
 begin
   Result := IntToStr(Ord(Raw4[1])) + '.' + IntToStr(Ord(Raw4[2])) + '.' +
             IntToStr(Ord(Raw4[3])) + '.' + IntToStr(Ord(Raw4[4]));
@@ -1665,6 +1746,8 @@ begin
   partDigits := 0;
   for i := 1 to n do
   begin
+    invariant (dots >= 0) and (dots <= 3);
+    invariant (partVal >= 0) and (partVal <= 255) and (partDigits >= 0) and (partDigits < i);
     ch := Host[i];
     if ch = '.' then
     begin
@@ -1710,7 +1793,7 @@ begin
     p := Pos('.', norm);
     part := Copy(norm, 1, p - 1);
     octs[i] := Byte(StrToInt(part));
-    norm := Copy(norm, p + 1, MaxInt);
+    Delete(norm, 1, p);
   end;
   octs[3] := Byte(StrToInt(norm));
   SetLength(Raw4, 4);
@@ -2566,6 +2649,7 @@ const
 
 function TlsHkdfExpandLabel(Alg: THashAlg; const Secret, LabelStr, Context: string;
                             Len: Integer): string;
+  requires (Length(LabelStr) <= 249) and (Length(Context) <= 255);
 var
   fullLabel, info: string;
 begin
@@ -2577,11 +2661,15 @@ begin
 end;
 
 function TlsDeriveSecret(Alg: THashAlg; const Secret, LabelStr, TranscriptHash: string): string;
+  requires (Length(LabelStr) <= 249) and (Length(TranscriptHash) <= 255);
 begin
   Result := TlsHkdfExpandLabel(Alg, Secret, LabelStr, TranscriptHash, HashSize(Alg));
 end;
 
 function MakeRecordNonce(const Iv12: string; Seq: QWord): string;
+  requires Length(Iv12) = 12;
+  ensures Length(Result) = 12;
+  modifies nothing;
 var
   i: Integer;
   b: Byte;
@@ -2589,8 +2677,9 @@ begin
   Result := Iv12;
   for i := 0 to 7 do
   begin
+    invariant Length(Result) = 12;
     b := Byte((Seq shr ((7 - i) * 8)) and $FF);
-    Result[5 + i] := Chr(Ord(Result[5 + i]) xor b);
+    Result[5 + i] := Chr((Ord(Result[5 + i]) xor b) and $FF);
   end;
 end;
 

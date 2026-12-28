@@ -1,0 +1,89 @@
+; The small readers of untrusted input in the unit library, proved (see rtl.test):
+; whatever bytes come in, they do not read outside the string or overflow, and what they
+; say about where a value is lies inside the buffer. DerReadTLV is what reads every
+; certificate, Digits every date of an ini file.
+; The failures listed are not bugs. GenerateRandomP256Scalar takes 32 bytes from
+; RandomBytes, whose length another unit promises (not known here), and GrowBuf raises an
+; overflow on purpose when a text would pass 2147483647 bytes.
+; REQUIRES: z3
+; RUN: rm -rf %t
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/nettls.pas > %t.nettls.txt || true
+; RUN: FileCheck %s --check-prefix=TLS --implicit-check-not=": failed" < %t.nettls.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/netws.pas > %t.netws.txt
+; RUN: FileCheck %s --check-prefix=WS --implicit-check-not=": failed" < %t.netws.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/inifiles.pas > %t.inifiles.txt
+; RUN: FileCheck %s --check-prefix=INI --implicit-check-not=": failed" < %t.inifiles.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/json.pas > %t.json.txt || true
+; RUN: FileCheck %s --check-prefix=JSON --implicit-check-not=": failed" < %t.json.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/xml.pas > %t.xml.txt
+; RUN: FileCheck %s --check-prefix=XML --implicit-check-not=": failed" < %t.xml.txt
+;
+; TLS: proved   PemEncodeBlock {{.*}}check
+; TLS: proved   TlsHkdfExpandLabel {{.*}}check
+; TLS: proved   TlsDeriveSecret {{.*}}check
+; TLS: proved   PutU16 {{.*}}check
+; TLS: proved   PutU24 {{.*}}check
+; TLS: proved   GetU16 {{.*}}check
+; TLS: proved   GetU24 {{.*}}check
+; TLS: proved   RepeatChar {{.*}}ends
+; TLS: proved   DerReadTLV {{.*}}ends
+; TLS: proved   DerReadUnsignedInt {{.*}}check
+; TLS: proved   DerReadSmallInt {{.*}}ends
+; TLS: proved   DerWrap {{.*}}check
+; TLS: proved   DerIntBytes {{.*}}ends
+; TLS: proved   DerOid {{.*}}check
+; TLS: proved   DerBitString {{.*}}check
+; TLS: proved   DerOctetString {{.*}}check
+; TLS: proved   DerUtf8String {{.*}}check
+; TLS: proved   DaysFromCivil {{.*}}check
+; TLS: proved   EraOfDay {{.*}}check
+; TLS: proved   YearOfEra {{.*}}check
+; TLS: proved   CivilFromDays {{.*}}check
+; TLS: proved   Parse2Digits {{.*}}check
+; TLS: proved   ParseAsn1Time {{.*}}check
+; TLS: proved   TwoDig {{.*}}check
+; TLS: proved   DerEncodeTime {{.*}}check
+; TLS: proved   ParseRsaPssParams {{.*}}ends
+; TLS: proved   ParseSigAlgId {{.*}}check
+; TLS: proved   ExtractCommonName {{.*}}ends
+; TLS: proved   FormatIpv4 {{.*}}check
+; TLS: proved   IsIpv4Literal {{.*}}ends
+; TLS: proved   ParseIpv4Bytes {{.*}}ends
+; TLS: proved   MatchDnsPattern {{.*}}check
+; TLS: failed   GenerateRandomP256Scalar: index out of range
+; TLS: failed   GenerateRandomP256Scalar: index out of range
+; TLS: proved   BuildDistinguishedName {{.*}}check
+; TLS: proved   HashNameDer {{.*}}ends
+; TLS: proved   MakeRecordNonce {{.*}}ends
+; TLS: proved   TTlsEngine.QueueDummyCcs {{.*}}check
+; TLS: proved   TTlsEngine.StartClient {{.*}}check
+; TLS: proved   TTlsEngine.SendCloseNotify {{.*}}check
+;
+; WS: proved   WsValidUtf8 {{.*}}ends
+; WS: proved   TWebSocket.Close {{.*}}check
+; WS: proved   HasToken {{.*}}ends
+; WS: proved   Item {{.*}}ends
+; WS: proved   ItemCount {{.*}}ends
+; WS: proved   HeaderOf {{.*}}check
+;
+; INI: proved   IntText {{.*}}check
+; INI: proved   Digits {{.*}}ends
+; INI: proved   Skip {{.*}}check
+; INI: proved   ScanDate {{.*}}check
+; INI: proved   ScanTime {{.*}}ends
+; INI: proved   HexDigit {{.*}}check
+; INI: proved   SlotCount {{.*}}ends
+; INI: proved   AddSlot {{.*}}check
+;
+; JSON: proved   JsonLineColumn {{.*}}ends
+; JSON: proved   LeadingZeros {{.*}}check
+; JSON: proved   Utf8SequenceLength {{.*}}ends
+; JSON: failed   GrowBuf: overflow in '+'
+; JSON: proved   HexValue {{.*}}check
+; JSON: proved   Hex4 {{.*}}check
+; JSON: proved   IsHex4 {{.*}}ends
+;
+; XML: proved   XmlLineColumn {{.*}}ends
+; XML: proved   XmlHasNonSpace {{.*}}ends
+; XML: proved   DecodeUtf8Scalar {{.*}}check
+; XML: proved   SplitNameBracket {{.*}}check
