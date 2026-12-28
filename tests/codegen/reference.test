@@ -18,6 +18,7 @@
 ; ACC-NEXT: semantics-order.pas: outside subset
 ; ACC-NEXT: semantics-ordinals.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-records.pas: outside subset
+; ACC-NEXT: semantics-self-strings.pas: outside subset
 ; ACC-NEXT: semantics-string-edits.pas: outside subset
 ; ACC-NEXT: semantics-strings.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-subranges.pas: ok, {{[0-9]+}} checks

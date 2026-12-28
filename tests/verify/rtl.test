@@ -65,6 +65,7 @@
 ; STRUTILS: proved   textAt {{.*}}ends
 ;
 ; ROUTER: proved   ReadInt {{.*}}ends
+; ROUTER: proved   TRegex.Create {{.*}}check
 ; ROUTER: proved   IsParamName {{.*}}ends
 ;
 ; HTTP: proved   HttpSafePath {{.*}}ends

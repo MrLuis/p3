@@ -432,6 +432,8 @@ type
   end;
 
 procedure TRegex.Fail(const Msg: string);
+  ensures False;   { (it always raises) }
+  modifies nothing;
 begin
   raise ERouterError.Create('netrouter: bad expression "' + FSrc + '": ' + Msg);
 end;
@@ -687,6 +689,8 @@ end;
 
 { alternatives a|b|c: a group node }
 function TRegex.ParseAlts: Integer;
+  requires FPos >= 1;
+  ensures FPos >= 1;
 var
   alts: array of Integer;
   i, first: Integer;

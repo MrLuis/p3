@@ -81,6 +81,21 @@ warning (`warnings` in `--json`), for a routine that is proved:
 The solver is asked for this apart from the checks. If it gives up, nothing is
 said.
 
+A routine that always raises can say `ensures False`: it never returns, so
+nothing after a call of it has to be proved.
+
+```pascal
+procedure TReader.Fail(const Reason: string);
+  ensures False;
+  modifies nothing;
+begin
+  raise EReader.Create(Reason);
+end;
+```
+
+The line of a caller then ends in `if TReader.Fail is right (it is unknown)`,
+as a `raise` is not understood yet.
+
 A routine without a `modifies` clause may change any global. With one, it
 changes only those named (and its `var` parameters), which `verify` also
 checks:
@@ -213,10 +228,11 @@ one `'x' was freed`, and `Free` twice `'x' is freed twice`.
 ### Methods
 
 In a method, the fields of `Self` are followed one by one: numbers (`Double`
-too), Booleans, characters, enumerations and static arrays of them, written
-`F`, `Self.F` or as a property that reads or stores the field itself. Fields of
-other types (strings, objects, dynamic arrays) are not, and a method that uses
-one is `unknown`; so is one that uses a field of another object.
+too), Booleans, characters, enumerations, static arrays of them and
+[strings](#records-and-strings), written `F`, `Self.F` or as a property that
+reads or stores the field itself. Fields of other types (objects, dynamic
+arrays, records) are not, and a method that uses one is `unknown`; so is one
+that uses a field of another object.
 
 ```pascal
 type
@@ -323,8 +339,8 @@ The solver is first asked with what is known of the lengths, and of
 characters that can be told one by one; that is enough for most checks of an
 index. What ranges over all the characters of a string is told after that, for
 the checks that are left. Not understood: assigning a string to a `string[n]`
-that may be too short for it, a string that is a field or an element, and a
-string made inside a `forall`.
+that may be too short for it, a string that is an element or a field (but of
+`Self`, see [Methods](#methods)), and a string made inside a `forall`.
 
 As for arrays, a global passed by `const` to a routine that may change it is
 refused.

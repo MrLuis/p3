@@ -569,6 +569,11 @@ bool fieldArray(Type *T, ArrayInfo &A) {
   return valuesOf(T).Sort.empty() && arrayOf(T, A) && A.Static;
 }
 
+/// The same for a field of Self, which can also be a string.
+bool selfArray(Type *T, ArrayInfo &A) {
+  return valuesOf(T).Sort.empty() && arrayOf(T, A) && (A.Static || A.String);
+}
+
 /// Do A and B hold the same integers (or characters), or static arrays of
 /// them, and each a value whatever its bits are?
 bool sameBits(Type *A, Type *B) {
@@ -1099,6 +1104,26 @@ private:
         Vars.back().A = A;
         Vars.back().Field = F;
         Vars.back().Part = Part++;
+        continue;
+      }
+      if (ArrayInfo A; Self && selfArray(F->getType(), A)) { // (a string)
+        std::string Name =
+            D->getName().Name.str() + "." + F->getName().Name.str();
+        std::string C = declare(Name, A.sort());
+        std::string Length = declare(Name + ".len", "Int");
+        Values Range = range(0, A.Capacity);
+        assume(within(Length, Range));
+        Indices.push_back(static_cast<int>(Vars.size()));
+        Vars.push_back({D, V, C, A.sort()});
+        Vars.back().IsArray = true;
+        Vars.back().A = A;
+        Vars.back().Field = F;
+        Vars.back().Part = Part;
+        Vars.back().Length = static_cast<int>(Vars.size());
+        Vars.push_back({D, Range, Length, "Int"});
+        Vars.back().IsLength = true;
+        Vars.back().Field = F;
+        Vars.back().Part = static_cast<unsigned>(AllFields.size()) + Part++;
         continue;
       }
       if (V.Sort.empty()) {
@@ -1673,7 +1698,7 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
   int I = -1;
   if (FieldDecl *F = namedField(E, /*Write=*/true);
       F && F == namedField(E, /*Write=*/false)) { // (of Self)
-    if (E->getConversion() || !fieldArray(F->getType(), T.A)) {
+    if (E->getConversion() || !selfArray(F->getType(), T.A)) {
       unsupported("this array: " + exprText(E), E->getBeginLoc());
       return false;
     }
@@ -3427,6 +3452,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
         return "0";
       mayModify(Vars[static_cast<unsigned>(I)].D, L, Field);
       Change(static_cast<unsigned>(I));
+      if (int Length = Vars[static_cast<unsigned>(I)].Length; Length >= 0)
+        Change(static_cast<unsigned>(Length));
       continue;
     }
     auto *D = llvm::cast_or_null<VarDecl>(Named->getDecl());
@@ -3766,7 +3793,7 @@ std::string Encoder::truncated(const std::string &X, const Values &T,
 
 int Encoder::target(Expr *E) {
   if (FieldDecl *F = namedField(E, /*Write=*/true))
-    if (ArrayInfo A; !fieldArray(F->getType(), A))
+    if (ArrayInfo A; !selfArray(F->getType(), A))
       return selfField(F, F->getName(), E->getBeginLoc());
   if (auto *F = llvm::dyn_cast<FieldExpr>(E))
     return field(F);
