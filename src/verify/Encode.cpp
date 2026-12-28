@@ -4048,6 +4048,10 @@ bool Encoder::bytes(Expr *E, ArrayTerm &T, std::string &Start,
     E = P->getInner();
   Type *Array = E->getType();
   if (ArrayInfo A; arrayOf(E->getType(), A)) {
+    if (A.Dyn) { // (its bytes are the pointer to the elements)
+      unsupported("the bytes of a dynamic array variable", E->getBeginLoc());
+      return false;
+    }
     if (!array(E, T))
       return false;
     Start = T.A.Static ? range(T.A.Lo, T.A.Hi).Lo : "0";
