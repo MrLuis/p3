@@ -36,6 +36,8 @@
 ; TLS: proved   DerOctetString {{.*}}check
 ; TLS: proved   DerUtf8String {{.*}}check
 ; TLS: proved   DaysFromCivil {{.*}}check
+; TLS: proved   EraOfDay {{.*}}check
+; TLS: proved   YearOfEra {{.*}}check
 ; TLS: proved   CivilFromDays {{.*}}check
 ; TLS: proved   Parse2Digits {{.*}}check
 ; TLS: proved   ParseAsn1Time {{.*}}check

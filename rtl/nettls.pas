@@ -924,6 +924,28 @@ begin
   Result := era * 146097 + doe - 719468;
 end;
 
+{ the 400 years that day Zz (0: 1 March of the year 0) is in }
+function EraOfDay(Zz: Int64): Int64;
+  requires (Zz >= -60) and (Zz <= 3652364);
+  ensures (Result >= -1) and (Result <= 24) and ((Zz >= 0) implies (Result >= 0));
+  ensures (Zz - Result * 146097 >= 0) and (Zz - Result * 146097 <= 146096);
+  modifies nothing;
+begin
+  if Zz >= 0 then
+    Result := Zz div 146097
+  else
+    Result := (Zz - 146096) div 146097;
+end;
+
+{ the year of an era that its day Doe is in }
+function YearOfEra(Doe: Int64): Int64;
+  requires (Doe >= 0) and (Doe <= 146096);
+  ensures (Result >= 0) and (Result <= 399) and ((Doe >= 146037) implies (Result = 399));
+  modifies nothing;
+begin
+  Result := (Doe - (Doe div 1460) + (Doe div 36524) - (Doe div 146096)) div 365;
+end;
+
 { (the days of the years 0 to 9999, which is what a certificate can hold) }
 procedure CivilFromDays(Z: Int64; out Y, M, D: Integer);
   requires (Z >= -719528) and (Z <= 2932896);
@@ -933,12 +955,9 @@ var
   zz, era, doe, yoe, doy, mp: Int64;
 begin
   zz := Z + 719468;
-  if zz >= 0 then
-    era := zz div 146097
-  else
-    era := (zz - 146096) div 146097;
+  era := EraOfDay(zz);
   doe := zz - era * 146097;
-  yoe := (doe - (doe div 1460) + (doe div 36524) - (doe div 146096)) div 365;
+  yoe := YearOfEra(doe);
   Y := Integer(yoe + era * 400);
   doy := doe - (365 * yoe + (yoe div 4) - (yoe div 100));
   mp := (5 * doy + 2) div 153;
