@@ -2,69 +2,69 @@
 ; do: tests/run/semantics-exceptions.pas). Each check that fails here is false for some call.
 ; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/a.pas | FileCheck %s --check-prefix=A
-; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/b.pas | FileCheck %s --check-prefix=B
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/a.pas | FileCheck %s --check-prefix=FIRST
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/b.pas | FileCheck %s --check-prefix=SECOND
 ; RUN: not %p3-project verify --mode=objfpc --timeout=20 --json %t/b.pas | FileCheck %s --check-prefix=JSON
 
-; A: proved   EMine.CreateCode (
-; A: proved   EQuiet.Make (
-; A: proved   Need (
-; A: proved   Fail (
-; A: proved   Pos1 (
-; A: failed   Args: overflow in '+'
-; A: failed   Nil1: 'raise' of a nil object
-; A: proved   Nil2 (
-; A: failed   Mod1: calls 'CreateCode', which has no modifies clause
-; A: proved   Mod2 (
-; A: failed   Mod3: division by zero
-; A: proved   Out1 (
-; A: failed   Out2: overflow in '+'
-; A: failed   Out3: changes 'T', which the modifies clause does not name
-; A: proved   Out4 (
-; A: unknown  Out5: the text that a pointer points to
-; A: proved   Fin (
-; A: failed   FinBad: ensures
-; A: proved   Work (
-; A: failed   InFin: assertion
-; A-NEXT: when an exception from Work at line {{[0-9]+}}
-; A: proved   InFin2 (
-; A: failed   Exc: assertion
-; A-NEXT: when an exception from Work at line {{[0-9]+}}
-; A: failed   Exc2: assertion
-; A: proved   Exc3 (
-; A: proved   Exc4 (
-; A: failed   Exc5: assertion
-; A-NEXT: when an exception from Work at line {{[0-9]+}}
-; A: proved   Loop1 (
-; A: failed   Loop2: assertion
-; A: proved   Nest (
-; A: proved   NestExit (
-; A: proved   Swallow (
-; A: p3 verify: 18 proved, 12 failed, 1 unknown
-; B: proved   TQ.Put (
-; B: proved   TQ.Put2 (
-; B: failed   TQ.Reset: assertion
-; B-NEXT: {{when .*}}an exception from Put at line {{[0-9]+}}
-; B: proved   R (
-; B: proved   Stop (
-; B: failed   AndOr: assertion
-; B-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
-; B: failed   OrOr: assertion
-; B-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
-; B: proved   Always (
-; B: proved   InHandler (
-; B: failed   Unmatched: assertion
-; B-NEXT: when an exception from Stop at line {{[0-9]+}}
-; B: failed   WhileIn: the invariant may not be kept by the loop
-; B: failed   WhileIn: assertion
-; B: failed   WhileIn: assertion
-; B-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
-; B: proved   InFinally (
-; B: proved   LoopExit (
-; B: proved   Lists (
-; B: proved   Real1 (
-; B: proved   Rec1 (
-; B: p3 verify: 11 proved, 5 failed, 0 unknown
+; FIRST: proved   EMine.CreateCode (
+; FIRST: proved   EQuiet.Make (
+; FIRST: proved   Need (
+; FIRST: proved   Fail (
+; FIRST: proved   Pos1 (
+; FIRST: failed   Args: overflow in '+'
+; FIRST: failed   Nil1: 'raise' of a nil object
+; FIRST: proved   Nil2 (
+; FIRST: failed   Mod1: calls 'CreateCode', which has no modifies clause
+; FIRST: proved   Mod2 (
+; FIRST: failed   Mod3: division by zero
+; FIRST: proved   Out1 (
+; FIRST: failed   Out2: overflow in '+'
+; FIRST: failed   Out3: changes 'T', which the modifies clause does not name
+; FIRST: proved   Out4 (
+; FIRST: unknown  Out5: the text that a pointer points to
+; FIRST: proved   Fin (
+; FIRST: failed   FinBad: ensures
+; FIRST: proved   Work (
+; FIRST: failed   InFin: assertion
+; FIRST-NEXT: when an exception from Work at line {{[0-9]+}}
+; FIRST: proved   InFin2 (
+; FIRST: failed   Exc: assertion
+; FIRST-NEXT: when an exception from Work at line {{[0-9]+}}
+; FIRST: failed   Exc2: assertion
+; FIRST: proved   Exc3 (
+; FIRST: proved   Exc4 (
+; FIRST: failed   Exc5: assertion
+; FIRST-NEXT: when an exception from Work at line {{[0-9]+}}
+; FIRST: proved   Loop1 (
+; FIRST: failed   Loop2: assertion
+; FIRST: proved   Nest (
+; FIRST: proved   NestExit (
+; FIRST: proved   Swallow (
+; FIRST: p3 verify: 18 proved, 12 failed, 1 unknown
+; SECOND: proved   TQ.Put (
+; SECOND: proved   TQ.Put2 (
+; SECOND: failed   TQ.Reset: assertion
+; SECOND-NEXT: {{when .*}}an exception from Put at line {{[0-9]+}}
+; SECOND: proved   R (
+; SECOND: proved   Stop (
+; SECOND: failed   AndOr: assertion
+; SECOND-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
+; SECOND: failed   OrOr: assertion
+; SECOND-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
+; SECOND: proved   Always (
+; SECOND: proved   InHandler (
+; SECOND: failed   Unmatched: assertion
+; SECOND-NEXT: when an exception from Stop at line {{[0-9]+}}
+; SECOND: failed   WhileIn: the invariant may not be kept by the loop
+; SECOND: failed   WhileIn: assertion
+; SECOND: failed   WhileIn: assertion
+; SECOND-NEXT: {{when .*}}an exception from R at line {{[0-9]+}}
+; SECOND: proved   InFinally (
+; SECOND: proved   LoopExit (
+; SECOND: proved   Lists (
+; SECOND: proved   Real1 (
+; SECOND: proved   Rec1 (
+; SECOND: p3 verify: 11 proved, 5 failed, 0 unknown
 ; JSON: {"at":"raise","line":{{[0-9]+}},"name":"Put"}
 
 ;--- a.pas
