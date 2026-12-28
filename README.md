@@ -62,6 +62,42 @@ For quality control (and a bit of self insecurity), there are two compilers, kep
 Homebrew's p3 and the Linux and macOS archives need a C compiler on the
 machine to link programs.
 
+### p3 in Claude
+
+[skills/p3](skills/p3/SKILL.md) is a skill that teaches Claude to write p3
+instead of Delphi or Free Pascal from habit. You do not need a checkout of this
+repository to use it.
+
+- **Claude Code**, as a plugin. In a session:
+
+  ```
+  /plugin marketplace add MrLuis/p3
+  /plugin install p3@p3
+  ```
+
+  Then restart Claude Code, or run `/reload-plugins`. To get later versions, turn
+  on auto-update for `p3` under **Marketplaces** in `/plugin`, or run both of
+  these in a shell and restart:
+
+  ```sh
+  claude plugin marketplace update p3     # what is there
+  claude plugin update p3@p3              # and take it
+  ```
+
+- **Claude Code**, by hand: the skill is one file. This installs it for all your
+  projects, and updates it when run again:
+
+  ```sh
+  mkdir -p ~/.claude/skills/p3
+  curl -fsSL https://raw.githubusercontent.com/MrLuis/p3/main/skills/p3/SKILL.md -o ~/.claude/skills/p3/SKILL.md
+  ```
+
+  With `.claude/skills/p3` in place of `~/.claude/skills/p3` it is for one
+  project; commit it, and everyone who works there has it.
+
+- **The Claude app and claude.ai**: put `SKILL.md` in a folder named `p3`, zip the
+  folder, and upload it in the Skills section of the settings.
+
 ## Usage
 
 ```sh

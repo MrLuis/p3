@@ -6,9 +6,17 @@ description: Write and fix programs in p3, a modern Pascal (ISO 7185, Turbo/Free
 # Writing p3 programs
 
 p3 compiles Pascal. Models default to Delphi/Free Pascal idioms; p3 has its
-own, often safer, ones. Prefer them, and check the README (or
-`docs/compiler-params-and-directives.md`) before assuming a feature exists
-or does not.
+own, often safer, ones. Prefer them, and check the
+[README](https://github.com/MrLuis/p3#readme) or
+[the options and directives](https://github.com/MrLuis/p3/blob/main/docs/compiler-params-and-directives.md)
+before assuming a feature exists or does not.
+
+The links here go to p3's repository; in a checkout of it, read the files
+there instead. They describe `main`, which can be ahead of the p3 that is
+installed: see `p3 --version`, and compile a small program that uses a
+feature before relying on it. The source of the unit library comes with the
+compiler, in `../lib/pascal` from the directory of the `p3` executable (follow
+the link if it is one).
 
 ## Compile
 
@@ -34,7 +42,7 @@ for var i := 1 to 10 do Total += i;      // loop variable declared in the loop
 var Name := 'Ada';
 WriteLn(`Hello ${Name}, total ${Total}`);  // template string (also multi-line); `${X:0:2}` formats a real
 
-var (q, r) := DivMod(17, 5);             // tuples: function DivMod(...): (Quot, Rem: Integer)
+var (q, r) := DivMod(17, 5);             // tuples: function DivMod(...): (Quot: Integer, Rem: Integer)
 
 var L := if Total > 0 then 'pos' else 'neg';   // conditional expression
 var Code := case Method of 'GET': 200; else 405; end;  // case expression; string case works
@@ -113,8 +121,33 @@ end;
   delete the contract, weaken it until it is trivial, or pass `--checks-only`
   to hide a failing `ensures`.
 - `--timeout=SECONDS`, `--json`, `--no-cache`; answers are cached, so a rerun
-  of an unchanged routine is fast. The details are in `docs/verification.md`,
-  and the Pascal rules it relies on in `docs/verification-semantics.md`.
+  of an unchanged routine is fast. The details are in
+  [verification.md](https://github.com/MrLuis/p3/blob/main/docs/verification.md),
+  and the Pascal rules it relies on in
+  [verification-semantics.md](https://github.com/MrLuis/p3/blob/main/docs/verification-semantics.md).
+
+## Units
+
+These are all of them (and `p3gen`, for writing source generators). A unit's
+source starts with what it does and how to use it: read it for the routines.
+
+| For | `uses` |
+|---|---|
+| Free Pascal's names | `sysutils`, `strutils`, `math`, `classes`, `contnrs`, `inifiles` |
+| data formats | `json`, `xml`, `toml`, `yaml` |
+| collections, results, text | `sequences` (lazy), `slotmap`, `results` (`TResult`, `TOption`), `runes` (UTF-8), `uuid`, `arena` |
+| hashes, base64, encryption | `hashes`, `crypto` |
+| network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop` |
+| databases | `sqlite3`, `libpq` (PostgreSQL), `odbc` |
+| async, tests, timing | `threading`, `testing`, `benchmarking` |
+| other | `cpu` (CPU features), `raylib` (graphics) |
+
+```pascal
+uses json;
+var Doc: TJsonDocument owned := JsonParse('[{"name": "Ada", "age": 36}]');
+for var P in JsonItems(Doc.Root) do
+  WriteLn(P['name'].AsString, ' ', P['age'].AsInt64);
+```
 
 ## `--safe` levels
 
@@ -133,7 +166,7 @@ keep it as narrow as possible and say why in a comment.
 `asm ... end ['EAX', ...]` is x86-64's, in AT&T syntax or, after
 `{$asmmode intel}`, Intel's (32-bit x86's with `--target=i686-w64-mingw32`), or ARM64's when that is
 the target, in `tp` and
-`objfpc` (README, "Inline assembly").
+`objfpc` ([README, "Inline assembly"](https://github.com/MrLuis/p3#inline-assembly-asm)).
 List every register the block changes, and put it between `{$ifdef CPUX86_64}`
 and `{$endif}` with Pascal in the `{$else}`. In a routine whose body is asm
 (`assembler`, `nostackframe`) parameters are where C's calling convention has
@@ -147,9 +180,11 @@ them, which differs on Windows: use their names, not registers.
   confirming p3 accepts it. Compile and see. (`TArray<T>` as a type and
   `System.SysUtils` for a unit p3 has are accepted.)
 - Do not `try ... finally Free; end` where `owned`/`autofree`/`defer` fits.
-- Do not assume a unit from the Delphi/FPC RTL exists: look in `rtl/` or the
-  README sections (JSON, XML, TOML, YAML, INI, hashes, TLS, WebSockets,
-  raylib, ODBC are there).
+- Do not use a unit of the Delphi/FPC RTL that is not in the list above:
+  `fpjson`, `jsonparser`, `DOM`, `XMLRead`, `fphttpclient`, `DateUtils`,
+  `RegExpr`, `Variants` and `Generics.Collections` do not exist here.
+- Do not write to `StdErr` or `ErrOutput`: p3 does not have them yet. Print the
+  error with `WriteLn` and end with `Halt(1)`.
 - Do not get a program to pass by weakening a test, deleting an assert or
   contract, or loosening a check.
 
@@ -157,5 +192,6 @@ them, which differs on Windows: use their names, not registers.
 
 1. Write the code, compile it with the mode above, run it.
 2. If the compiler rejects something, read the message and fix the cause.
-3. Add a test (`p3 test`, `unit` / `[Test]` per README "Unit tests") for
+3. Add a test (`p3 test`, `unit` / `[Test]` per
+   [README, "Unit tests"](https://github.com/MrLuis/p3#unit-tests-p3-test)) for
    what you wrote and run it.
