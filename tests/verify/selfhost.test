@@ -33,6 +33,7 @@
 ; PCTYPES: proved   rangeWidth {{.*}}check
 ;
 ; PCLEX: proved   tokenEnd {{.*}}check
+; PCLEX: proved   tokenRange {{.*}}check
 ; PCLEX: proved   isDigit {{.*}}check
 ; PCLEX: failed   locOf: overflow in '+'
 ; PCLEX: proved   parseCondInt {{.*}}check

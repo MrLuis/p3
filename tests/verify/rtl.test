@@ -5,6 +5,8 @@
 ; zero, a sum that does not fit in a LongInt is an overflow, and so is a Floor or a Ceil that
 ; does not fit. LogN divides by Ln(n), which is 0 only for the n = 1 that it does not take,
 ; but a proof knows nothing of what Ln gives.
+; UuidV3 and UuidV5 take 16 bytes of a digest: a unit does not see the contract of another
+; unit's routine, so how long the result of HashBytes is is not known.
 ; REQUIRES: z3
 ; RUN: rm -rf %t
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/math.pas > %t.math.txt || true
@@ -21,6 +23,8 @@
 ; RUN: FileCheck %s --check-prefix=CPU --implicit-check-not=": failed" < %t.cpu.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/netasync.pas > %t.netasync.txt
 ; RUN: FileCheck %s --check-prefix=NETASYNC --implicit-check-not=": failed" < %t.netasync.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/uuid.pas > %t.uuid.txt || true
+; RUN: FileCheck %s --check-prefix=UUID --implicit-check-not=": failed" < %t.uuid.txt
 ;
 ; (the order is that of the reports: by the line of the body or of the check)
 ; MATH: failed   Floor: 'trunc' result does not fit in int64
@@ -75,3 +79,22 @@
 ; CPU: proved   CpuReset {{.*}}check
 ;
 ; NETASYNC: proved   HostToNet16 {{.*}}check
+;
+; UUID: proved   UuidV4 {{.*}}check
+; UUID: proved   UuidV7 {{.*}}check
+; UUID: failed   UuidV3: requires of nameGuid
+; UUID: failed   UuidV5: requires of nameGuid
+; UUID: proved   UuidNsDns {{.*}}check
+; UUID: proved   UuidNsUrl {{.*}}check
+; UUID: proved   UuidNsOid {{.*}}check
+; UUID: proved   UuidNsX500 {{.*}}check
+; UUID: proved   NilUuid {{.*}}check
+; UUID: proved   UuidVersion {{.*}}check
+; UUID: proved   UuidVariant {{.*}}check
+; UUID: proved   UuidTimeMs {{.*}}check
+; UUID: proved   UuidToStr {{.*}}check
+; UUID: proved   TryStrToUuid {{.*}}check
+; UUID: proved   UuidCompare {{.*}}ends
+; UUID: proved   UuidIsNil {{.*}}check
+; UUID: proved   guidBytes {{.*}}ends
+; UUID: proved   nameGuid {{.*}}ends

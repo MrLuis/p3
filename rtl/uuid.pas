@@ -91,6 +91,8 @@ end;
 
 { the 16 bytes of the UUID, in the order the text reads them }
 function guidBytes(const u: TGUID): string;
+  ensures length(result) = 16;
+  modifies nothing;
 var
   s: string;
   i: longint;
@@ -109,6 +111,10 @@ end;
 
 { the first 16 bytes of a digest, with the version and the variant 2 set }
 function nameGuid(const digest: string; version: longint): TGUID;
+  requires (length(digest) >= 16) and (version >= 0) and (version <= 15);
+  ensures result.D3 div 4096 = version;
+  ensures (result.D4[0] >= $80) and (result.D4[0] <= $BF);
+  modifies nothing;
 var
   g: TGUID;
   i: longint;
@@ -117,7 +123,7 @@ begin
           (longword(ord(digest[3])) shl 8) or longword(ord(digest[4]));
   g.D2 := word((ord(digest[5]) shl 8) or ord(digest[6]));
   g.D3 := word((ord(digest[7]) shl 8) or ord(digest[8]));
-  g.D3 := (g.D3 and $0FFF) or word(version shl 12);
+  g.D3 := (g.D3 and $0FFF) + version * $1000; { (no bit in both) }
   for i := 0 to 7 do
     g.D4[i] := ord(digest[9 + i]);
   g.D4[0] := (g.D4[0] and $3F) or $80;
@@ -168,6 +174,9 @@ begin
 end;
 
 function NilUuid: TGUID;
+  ensures (result.D1 = 0) and (result.D2 = 0) and (result.D3 = 0);
+  ensures forall i in 0..7: result.D4[i] = 0;
+  modifies nothing;
 var
   g: TGUID;
 begin
@@ -184,11 +193,16 @@ begin
 end;
 
 function UuidVersion(const u: TGUID): longint;
+  ensures (result = u.D3 div 4096) and (result >= 0) and (result <= 15);
+  modifies nothing;
 begin
   UuidVersion := u.D3 shr 12;
 end;
 
 function UuidVariant(const u: TGUID): longint;
+  ensures (result = 0) or (result = 2) or (result = 6) or (result = 7);
+  ensures (result = 2) = ((u.D4[0] >= $80) and (u.D4[0] <= $BF));
+  modifies nothing;
 var
   top: longint;
 begin
@@ -204,6 +218,9 @@ begin
 end;
 
 function UuidTimeMs(const u: TGUID): int64;
+  ensures (result >= 0) and (result <= $FFFFFFFFFFFF);
+  ensures (u.D3 div 4096 <> 7) implies (result = 0);
+  modifies nothing;
 begin
   if UuidVersion(u) = 7 then
     UuidTimeMs := (int64(u.D1) shl 16) or u.D2
@@ -239,6 +256,10 @@ begin
 end;
 
 function UuidCompare(const a, b: TGUID): longint;
+  ensures (result >= -1) and (result <= 1);
+  ensures (result = 0) = ((a.D1 = b.D1) and (a.D2 = b.D2) and (a.D3 = b.D3) and
+                          (forall i in 0..7: a.D4[i] = b.D4[i]));
+  modifies nothing;
 var
   i: longint;
 begin
@@ -268,6 +289,9 @@ begin
     exit;
   end;
   for i := 0 to 7 do
+  begin
+    invariant result = 0;
+    invariant forall k in 0..i - 1: a.D4[k] = b.D4[k];
     if a.D4[i] <> b.D4[i] then
     begin
       if a.D4[i] < b.D4[i] then
@@ -276,9 +300,13 @@ begin
         UuidCompare := 1;
       exit;
     end;
+  end;
 end;
 
 function UuidIsNil(const u: TGUID): boolean;
+  ensures result = ((u.D1 = 0) and (u.D2 = 0) and (u.D3 = 0) and
+                    (forall i in 0..7: u.D4[i] = 0));
+  modifies nothing;
 begin
   UuidIsNil := UuidCompare(u, NilUuid) = 0;
 end;

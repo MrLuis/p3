@@ -563,6 +563,7 @@ begin
 end;
 
 function tokenRange(const t: TToken): TRange;
+  requires (t.len >= 0) and (t.loc <= 2147483647 - t.len);
 begin
   tokenRange := makeRange(t.loc, t.loc + t.len);
 end;

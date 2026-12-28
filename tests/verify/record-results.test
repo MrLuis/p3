@@ -1,0 +1,169 @@
+; p3 verify: a function that gives a record (rule O13 of docs/verification-semantics.md: its
+; fields one by one) and a record with variants (O14: the first variant, and the fields of
+; the others that are laid over the same ones; a TGUID is one). Every fact of good.pas is
+; proved, and the program checks the same facts when it runs.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=PRINTS
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; GOOD: unknown  (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; PRINTS: all true
+; WRONG: failed   NoPromise: assertion
+; WRONG: failed   BadResult: ensures
+; WRONG: failed   Late: assertion
+; WRONG: failed   Overlaid: assertion
+; WRONG: unknown  OtherLayout: the field 'Lo'
+; WRONG: unknown  Tagged: the field 'A'
+; WRONG: unknown  Holds: the field 'F'
+; WRONG: failed   LoopName: assertion
+; WRONG: failed   LoopCall: assertion
+; WRONG: failed   LoopVar: assertion
+; WRONG: unknown  OtherArray: the field 'C'
+; WRONG: unknown  BothNames: the same variable for two var parameters
+; WRONG: p3 verify: 2 proved, 7 failed, 5 unknown
+;--- good.pas
+program good;
+type
+  TPoint = record X, Y: Integer; On: Boolean; end;
+  TRow = record N: Integer; A: array[0..3] of Integer; end;
+  TBits = record
+    Kind: Integer;
+    case Integer of
+      0: (Whole: Cardinal; Rest: Word);
+      1: (Same: Cardinal; Also: Word; More: Byte);
+  end;
+var Calls: Integer; Home: TPoint;
+function Point(X, Y: Integer): TPoint;
+  ensures (Result.X = X) and (Result.Y = Y) and Result.On;
+  modifies nothing;
+begin Result.X := X; Result.Y := Y; Result.On := True; end;
+function Flip(const P: TPoint): TPoint;
+  ensures (Result.X = P.Y) and (Result.Y = P.X) and (Result.On = P.On);
+  modifies nothing;
+var R: TPoint;
+begin R := P; R.X := P.Y; R.Y := P.X; Flip := R; end;
+{ (writes its result while it still reads P, or the global: the caller's variable must
+  not be the result yet) }
+function Swap(const P: TPoint): TPoint;
+  ensures (Result.X = P.Y) and (Result.Y = P.X);
+  modifies nothing;
+begin Result.X := P.Y; Result.Y := P.X; Result.On := False; end;
+function FromGlobal: TPoint;
+  ensures (Result.X = 9) and (Result.Y = Home.X);
+  modifies nothing;
+begin Result.X := 9; Result.Y := Home.X; Result.On := False; end;
+function Pick(B: Boolean): TPoint;
+  ensures Result.X = 7;
+  modifies nothing;
+begin
+  if B then exit(Point(7, 1));
+  Result := Flip(Point(2, 7));
+end;
+function Row(N: Integer): TRow;
+  requires (N >= 0) and (N <= 3);
+  ensures (Result.N = N) and (Result.A[N] = 5);
+  modifies nothing;
+begin FillChar(Result, SizeOf(Result), 0); Result.N := N; Result.A[N] := 5; end;
+function Origin: TPoint;
+  ensures (Result.X = 0) and (Result.Y = 0);
+  modifies nothing;
+begin Origin := Point(0, 0); end;
+function Sum(const P: TPoint; Q: TPoint): Int64;
+  ensures Result = Int64(P.X) + P.Y + Q.X + Q.Y;
+  modifies nothing;
+begin Sum := Int64(P.X) + P.Y + Q.X + Q.Y; end;
+function Counted: TPoint;
+  requires Calls < 100;
+  ensures (Calls = old(Calls) + 1) and (Result.X = Calls);
+  modifies Calls;
+begin Calls := Calls + 1; Counted := Point(Calls, 0); end;
+procedure Use;
+var P, Q: TPoint; R: TRow;
+begin
+  P := Point(3, 4); Assert((P.X = 3) and (P.Y = 4) and P.On);
+  P := Flip(P); Assert((P.X = 4) and (P.Y = 3));
+  P := Swap(P); Assert((P.X = 3) and (P.Y = 4));
+  Home := Point(6, 6); Home := FromGlobal; Assert((Home.X = 9) and (Home.Y = 6));
+  Q := Pick(P.X = 3); Assert(Q.X = 7);
+  R := Row(2); Assert(R.A[2] = 5); Assert(R.A[R.N] = 5);
+  Assert(Sum(Point(1, 2), Origin) = 3);
+  Calls := 4; P := Counted; Assert((P.X = 5) and (Calls = 5));
+end;
+procedure Variants;
+var B, C: TBits;
+begin
+  B.Kind := 1; B.Whole := 70000; B.Rest := 9;
+  Assert(B.Same = 70000); Assert(B.Also = 9);
+  B.Same := 5; Assert((B.Whole = 5) and (B.Rest = 9) and (B.Kind = 1));
+  C := B; Assert(C.Also = 9);
+end;
+function Guid(N: Cardinal): TGUID;
+  ensures (Result.D1 = N) and (Result.Data1 = N) and (Result.D4[7] = 1);
+  modifies nothing;
+var G: TGUID;
+begin
+  FillChar(G, SizeOf(G), 0); G.D1 := N; G.D4[7] := 1; Assert(G.Data4[7] = 1); Assert(G.Data4[0] = 0);
+  Guid := G;
+end;
+begin
+  Use; Variants; Assert(Guid(77).D1 = 77);
+  WriteLn('all true');
+end.
+;--- wrong.pas
+program wrong;
+type
+  TPoint = record X, Y: Integer; end;
+  TOver = record case Integer of 0: (W: Cardinal); 1: (Lo, Hi: Word); 2: (V: Cardinal); end;
+  TTag = record case K: Integer of 0: (A: Integer); 1: (B: Integer); end;
+  TBool = record case Integer of 0: (F: Boolean); 1: (C: Byte); end;
+function Any(X: Integer): TPoint;
+begin Result.X := X; Result.Y := 0; end;
+procedure NoPromise;
+var P: TPoint;
+begin P := Any(3); Assert(P.X = 3); end;
+function BadResult: TPoint;
+  ensures Result.Y = 1;
+begin Result.X := 1; Result.Y := 2; end;
+{ what was in the variable before is gone }
+procedure Late;
+var P: TPoint;
+begin P.X := 1; P := Any(P.X); Assert(P.X = 1); end;
+procedure Overlaid(var T: TOver);
+begin T.W := 1; T.V := 2; Assert(T.W = 1); end;
+{ half of W: a store there would change it }
+procedure OtherLayout(var T: TOver);
+begin T.W := 1; T.Lo := 2; Assert(T.W = 1); end;
+procedure Tagged(var T: TTag);
+begin T.A := 1; T.B := 2; Assert(T.A = 1); end;
+{ a Boolean over a Byte may have any bits }
+procedure Holds(const T: TBool);
+begin Assert(T.F or not T.F); end;
+{ what a loop stores under one name is forgotten under the other }
+type
+  TB = record
+    case Integer of
+      0: (Whole: Cardinal; A: array[0..3] of Byte);
+      1: (Same: Cardinal; B: array[0..3] of Byte);
+      2: (C: array[0..7] of Byte);
+  end;
+procedure Bump(var N: Cardinal; var M: Cardinal);
+begin N := 9; M := 9; end;
+procedure LoopName;
+var T: TB; I: Integer;
+begin T.Whole := 1; for I := 1 to 3 do T.Same := 5; Assert(T.Whole = 1); end;
+procedure LoopCall;
+var P: TPoint; I: Integer;
+begin P.X := 1; for I := 1 to 3 do P := Any(I); Assert(P.X = 1); end;
+procedure LoopVar;
+var T: TB; N: Cardinal; I: Integer;
+begin T.Whole := 1; for I := 1 to 3 do Bump(T.Same, N); Assert(T.Whole = 1); end;
+procedure OtherArray;
+var T: TB;
+begin T.Whole := 1; T.C[0] := 5; Assert(T.Whole = 1); end;
+procedure BothNames;
+var T: TB;
+begin Bump(T.Whole, T.Same); end;
+begin end.

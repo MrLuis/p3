@@ -455,14 +455,71 @@ bool fieldArray(Type *T, ArrayInfo &A) {
   return valuesOf(T).Sort.empty() && arrayOf(T, A) && A.Static;
 }
 
+/// Do A and B hold the same integers (or characters), or static arrays of
+/// them, and each a value whatever its bits are?
+bool sameBits(Type *A, Type *B) {
+  auto Same = [](const Values &X, const Values &Y) {
+    return X.Sort == "Int" && Y.Sort == "Int" && (X.Bits || X.Character) &&
+           X.Bits == Y.Bits && X.Character == Y.Character && X.Min == Y.Min &&
+           X.Max == Y.Max;
+  };
+  Values X = valuesOf(A), Y = valuesOf(B);
+  if (!X.Sort.empty() || !Y.Sort.empty())
+    return Same(X, Y);
+  ArrayInfo P, Q;
+  return fieldArray(A, P) && fieldArray(B, Q) && Same(P.Elem, Q.Elem) &&
+         P.Lo == Q.Lo && P.Hi == Q.Hi && P.Inner == Q.Inner;
+}
+
+/// How many fields of a record with variants are followed: its fixed ones and
+/// those of the first variant, which the others are laid over (O14). 0: it is
+/// not followed (a tag field, variants in the first one, or a field there that
+/// does not hold a value whatever its bits are).
+size_t variantFields(RecordType *R) {
+  VariantPart *Part = R->getFieldList()->Variant;
+  if (Part->Tag || Part->Variants.empty() ||
+      Part->Variants.front()->Fields->Variant)
+    return 0;
+  llvm::ArrayRef<FieldDecl *> First = Part->Variants.front()->Fields->Fixed;
+  for (FieldDecl *F : First)
+    if (!sameBits(F->getType(), F->getType()))
+      return 0;
+  llvm::ArrayRef<FieldDecl *> Fixed = R->getFieldList()->Fixed;
+  size_t N = Fixed.size() + First.size();
+  if (First.empty() || R->getAllFields().size() < N ||
+      R->getAllFields().take_front(N).drop_front(Fixed.size()) != First)
+    return 0;
+  return N;
+}
+
 /// A record whose fields can be taken one by one: not a union, not one with
-/// variants, methods or operators.
+/// methods or operators.
 RecordType *recordOf(Type *T) {
   auto *R = llvm::dyn_cast_or_null<RecordType>(T);
   if (!R || R->getMemberTable() || R->isUnion() ||
-      (R->getFieldList() && R->getFieldList()->Variant))
+      (R->getFieldList() && R->getFieldList()->Variant && !variantFields(R)))
     return nullptr;
   return R;
+}
+
+/// The field of a T that F is a name of: a field of a later variant is the one
+/// of the first at its place if the fields up to it are the same (O14). Another
+/// one is not followed: F.
+FieldDecl *followed(Type *T, FieldDecl *F) {
+  RecordType *R = recordOf(T);
+  if (!R || !F || !R->getFieldList() || !R->getFieldList()->Variant)
+    return F;
+  llvm::ArrayRef<Variant *> All = R->getFieldList()->Variant->Variants;
+  llvm::ArrayRef<FieldDecl *> First = All.front()->Fields->Fixed;
+  for (Variant *V : All.drop_front())
+    for (size_t K = 0; K < First.size() && K < V->Fields->Fixed.size(); ++K) {
+      FieldDecl *G = V->Fields->Fixed[K];
+      if (!sameBits(First[K]->getType(), G->getType()))
+        break;
+      if (G == F)
+        return First[K];
+    }
+  return F;
 }
 
 /// A class whose objects are followed (H8-G1): every field a number, a
@@ -508,7 +565,9 @@ ClassType *objectOf(Type *T) {
 /// The fields of a record or of an object, in order.
 llvm::ArrayRef<FieldDecl *> allFieldsOf(Type *T) {
   if (auto *R = llvm::dyn_cast_or_null<RecordType>(T))
-    return R->getAllFields();
+    return R->getFieldList() && R->getFieldList()->Variant
+               ? R->getAllFields().take_front(variantFields(R))
+               : R->getAllFields();
   if (auto *C = llvm::dyn_cast_or_null<ClassType>(T))
     return C->getAllFields();
   return {};
@@ -517,7 +576,7 @@ llvm::ArrayRef<FieldDecl *> allFieldsOf(Type *T) {
 /// Are all its fields numbers, Booleans... or static arrays of them: may it be
 /// copied as they are?
 bool plain(RecordType *R) {
-  for (FieldDecl *F : R->getAllFields())
+  for (FieldDecl *F : allFieldsOf(R))
     if (ArrayInfo A; valuesOf(F->getType()).Sort.empty() &&
                      !fieldArray(F->getType(), A))
       return false;
@@ -1155,7 +1214,8 @@ private:
   /// (Text: where a string is wanted, what the result is.)
   std::string invoke(RoutineDecl *Written, llvm::ArrayRef<Expr *> Args,
                      SourceLocation L, ArrayTerm *Text = nullptr,
-                     Receiver On = Receiver::None);
+                     Receiver On = Receiver::None,
+                     std::vector<std::string> *Record = nullptr);
   std::string expand(RoutineDecl *F, const std::string &Name,
                      llvm::ArrayRef<Expr *> Args, SourceLocation L,
                      ArrayTerm *Text, Receiver On);
@@ -1277,6 +1337,8 @@ private:
   int field(FieldExpr *E);
   std::string fieldValue(FieldExpr *E);
   void assignRecord(AssignStmt *A);
+  void setRecord(VarDecl *To, SourceLocation At, Expr *Value);
+  bool madeRecord(Expr *E, Type *T, std::vector<std::string> &Terms);
   void assignElement(AssignStmt *A, IndexExpr *Target);
   std::string binary(BinaryExpr *E);
   std::string realBinary(BinaryExpr *E, const std::string &L, const Values &LV,
@@ -1418,7 +1480,7 @@ bool Encoder::array(Expr *E, ArrayTerm &T) {
       return false;
     }
     T.D = V;
-    if (auto It = BoundField.find({V, F->getFieldDecl()});
+    if (auto It = BoundField.find({V, followed(V->getType(), F->getFieldDecl())});
         It != BoundField.end()) {
       T.Term = It->second;
       return true;
@@ -2124,7 +2186,7 @@ VarDecl *Encoder::objectName(Expr *Base) {
 
 int Encoder::field(FieldExpr *E) {
   VarDecl *V = recordName(E->getBase());
-  FieldDecl *F = E->getFieldDecl();
+  FieldDecl *F = V ? followed(V->getType(), E->getFieldDecl()) : nullptr;
   if (V && F) {
     llvm::ArrayRef<FieldDecl *> All = allFieldsOf(V->getType());
     llvm::ArrayRef<int> Indices = fields(V, E->getBeginLoc());
@@ -2146,7 +2208,7 @@ int Encoder::field(FieldExpr *E) {
 std::string Encoder::fieldValue(FieldExpr *E) {
   VarDecl *V = recordName(E->getBase());
   if (V && E->getFieldDecl()) {
-    if (auto It = BoundField.find({V, E->getFieldDecl()});
+    if (auto It = BoundField.find({V, followed(V->getType(), E->getFieldDecl())});
         It != BoundField.end())
       return It->second;
   }
@@ -2424,22 +2486,66 @@ bool Encoder::nilTest(BinaryExpr *E, std::string &Out) {
   return true;
 }
 
+/// The fields of the record of type T that E, a call of a function, gives;
+/// false: E is not one (or it is not followed, reported).
+bool Encoder::madeRecord(Expr *E, Type *T, std::vector<std::string> &Terms) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  RecordType *R = recordOf(T);
+  if (InClause || E->getConversion() || E->getType() != T || !R || !plain(R))
+    return false;
+  llvm::ArrayRef<Expr *> Args;
+  Receiver On = Receiver::None;
+  RoutineDecl *F = methodOf(E, Args, On);
+  if (!F) {
+    On = Receiver::None;
+    if (auto *C = llvm::dyn_cast<CallExpr>(E); C && !C->getWith()) {
+      F = llvm::dyn_cast_or_null<RoutineDecl>(C->getDecl());
+      Args = C->getArgs();
+    } else if (auto *N = llvm::dyn_cast<NameRefExpr>(E); N && !N->getWith()) {
+      F = llvm::dyn_cast_or_null<RoutineDecl>(N->getDecl());
+      Args = {};
+    }
+  }
+  if (!F)
+    return false;
+  invoke(F, Args, E->getBeginLoc(), nullptr, On, &Terms);
+  return !failed();
+}
+
 /// b := a, both whole records.
 void Encoder::assignRecord(AssignStmt *A) {
-  VarDecl *From = recordName(A->getValue());
-  VarDecl *To = recordName(A->getTarget());
-  if (!From || !To || From->getType() != To->getType() ||
-      !plain(recordOf(To->getType()))) {
-    unsupported("assigning to this record", A->getTarget()->getBeginLoc());
+  setRecord(recordName(A->getTarget()), A->getTarget()->getBeginLoc(),
+            A->getValue());
+}
+
+/// The record variable To (null: not one) gets Value.
+void Encoder::setRecord(VarDecl *To, SourceLocation At, Expr *Value) {
+  VarDecl *From = recordName(Value);
+  if (std::vector<std::string> Made;
+      To && !From && madeRecord(Value, To->getType(), Made)) {
+    llvm::SmallVector<int, 4> Dest(fields(To, At));
+    if (failed())
+      return;
+    mayModify(To, At);
+    for (size_t K = 0; K < Dest.size(); ++K)
+      assign(static_cast<unsigned>(Dest[K]), Made[K]);
     return;
   }
-  llvm::SmallVector<int, 4> Source(fields(From, A->getValue()->getBeginLoc()));
-  llvm::SmallVector<int, 4> Dest(fields(To, A->getTarget()->getBeginLoc()));
   if (failed())
     return;
-  mayModify(To, A->getTarget()->getBeginLoc());
+  if (!From || !To || From->getType() != To->getType() ||
+      !recordOf(To->getType()) || !plain(recordOf(To->getType()))) {
+    unsupported("assigning to this record", At);
+    return;
+  }
+  llvm::SmallVector<int, 4> Source(fields(From, Value->getBeginLoc()));
+  llvm::SmallVector<int, 4> Dest(fields(To, At));
+  if (failed())
+    return;
+  mayModify(To, At);
   for (int K : Source)
-    handOver(static_cast<unsigned>(K), A->getValue()->getBeginLoc());
+    handOver(static_cast<unsigned>(K), Value->getBeginLoc());
   for (size_t K = 0; K < Dest.size(); ++K)
     assign(static_cast<unsigned>(Dest[K]),
            current(static_cast<unsigned>(Source[K])));
@@ -2783,8 +2889,8 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
         unsupported("this record argument", Args[K]->getBeginLoc());
         return "0";
       }
-      for (size_t J = 0; J < R->getAllFields().size(); ++J) {
-        const FieldDecl *Field = R->getAllFields()[J];
+      for (size_t J = 0; J < allFieldsOf(R).size(); ++J) {
+        const FieldDecl *Field = allFieldsOf(R)[J];
         if (auto It = BoundField.find({V, Field}); It != BoundField.end()) {
           Fields[{P, Field}] = It->second;
           continue;
@@ -2851,7 +2957,8 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
 
 std::string Encoder::invoke(RoutineDecl *Written,
                             llvm::ArrayRef<Expr *> Args, SourceLocation L,
-                            ArrayTerm *Text, Receiver On) {
+                            ArrayTerm *Text, Receiver On,
+                            std::vector<std::string> *Record) {
   RoutineDecl *F = Written->getCanonical() ? Written->getCanonical() : Written;
   std::string Name = Written->getName().Spelling.str();
   llvm::ArrayRef<VarDecl *> Params = F->getParams();
@@ -2936,6 +3043,14 @@ std::string Encoder::invoke(RoutineDecl *Written,
     }
     if (RecordType *R = recordOf(P->getType()); R && plain(R)) {
       VarDecl *V = recordName(A);
+      if (std::vector<std::string> Made;
+          !V && !P->isVarParam() && madeRecord(A, P->getType(), Made)) {
+        for (size_t J = 0; J < Made.size(); ++J) // (no variable: no alias)
+          Fields[{P, allFieldsOf(R)[J]}] = Made[J];
+        continue;
+      }
+      if (failed())
+        return "0";
       if (!V || V->getType() != P->getType()) {
         unsupported("this record argument", A->getBeginLoc());
         return "0";
@@ -2947,7 +3062,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
         return "0";
       for (size_t J = 0; J < Indices.size(); ++J) {
         unsigned I = static_cast<unsigned>(Indices[J]);
-        const FieldDecl *Field = R->getAllFields()[J];
+        const FieldDecl *Field = allFieldsOf(R)[J];
         handOver(I, A->getBeginLoc());
         if (P->isVarParam()) {
           if (!ByName(P, Field, I, A->getBeginLoc()))
@@ -3140,11 +3255,27 @@ std::string Encoder::invoke(RoutineDecl *Written,
     ArrayInfo Info;
     bool Whole = V.Sort.empty() && arrayOf(F->getResultType(), Info) &&
                  Info.String;
-    if (V.Sort.empty() && !Whole) {
+    std::string Base = F->getName().Name.str();
+    RecordType *Rec =
+        V.Sort.empty() && !Whole ? recordOf(F->getResultType()) : nullptr;
+    if (Rec && plain(Rec)) { // (its fields one by one)
+      for (const FieldDecl *Field : allFieldsOf(Rec)) {
+        Values FV = valuesOf(Field->getType());
+        ArrayInfo FA;
+        bool IsArray = fieldArray(Field->getType(), FA);
+        std::string C = declare(Base + "." + Field->getName().Name.str(),
+                                IsArray ? FA.sort() : FV.Sort);
+        if (FV.Sort == "Int")
+          assume(within(C, FV));
+        if (F->getResultVar())
+          Fields[{F->getResultVar(), Field}] = C;
+        if (Record)
+          Record->push_back(C);
+      }
+    } else if (V.Sort.empty() && !Whole) {
       unsupported("the result of '" + Name + "'", L);
       return "0";
-    }
-    std::string Base = F->getName().Name.str();
+    } else {
     Result = declare(Base, Whole ? Info.sort() : V.Sort);
     if (V.Sort == "Int")
       assume(within(Result, V));
@@ -3163,6 +3294,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     }
     if (F->getResultVar())
       Values_[F->getResultVar()] = Result;
+    }
   }
   for (const RoutineDecl::Contract &C : F->getContracts()) {
     if (!C.Ensures || Path == "false")
@@ -3409,6 +3541,12 @@ void Encoder::ensures(SourceLocation L) {
       partial(valuesOf(Cur->getResultType())))
     if (int I = variable(Cur->getResultVar(), L); I >= 0)
       handOver(static_cast<unsigned>(I), L);
+  if (RecordType *R = recordOf(Cur->getResultType());
+      Opts.Strict && Cur->isFunction() && Cur->getResultVar() && R && plain(R)) {
+    llvm::SmallVector<int, 4> Indices(fields(Cur->getResultVar(), L));
+    for (int I : Indices)
+      handOver(static_cast<unsigned>(I), L);
+  }
   if (Opts.ChecksOnly)
     return;
   ParamsRead.clear();
@@ -3725,6 +3863,14 @@ void Encoder::call(ProcCallStmt *S) {
   case BuiltinKind::Exit: {
     if (!Args.empty()) {
       VarDecl *Res = Cur->getResultVar();
+      if (Res && recordOf(Res->getType())) {
+        setRecord(Res, At, Args[0]);
+        if (failed())
+          return;
+        ensures(At);
+        Path = "false";
+        return;
+      }
       int I = Res ? variable(Res, At) : -1;
       if (I >= 0 && Vars[static_cast<unsigned>(I)].A.String) {
         ArrayTerm To, From;

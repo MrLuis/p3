@@ -255,11 +255,25 @@ fields and cycles are not followed yet.
 ## Records and strings
 
 The fields of a record are followed one by one: reading and assigning a field,
-assigning a whole record, and passing a record to a call. Not the fields of a
-record with variants, of an advanced record (one with methods or operators),
-or that are themselves records, strings or dynamic arrays; a record with such
-a field cannot be copied or passed. (A static array of numbers can be a field.) A function's record result can be verified where it is
-made, but not used by a caller.
+assigning a whole record, passing a record to a call, and the record that a
+function returns, of which a caller knows what the `ensures` says:
+
+```pascal
+function Flip(const P: TPoint): TPoint;
+  ensures (Result.X = P.Y) and (Result.Y = P.X);
+```
+
+Not the fields of an advanced record (one with methods or operators), or those
+that are themselves records, strings or dynamic arrays; a record with such a
+field cannot be copied, passed or returned. (A static array of numbers can be a
+field.)
+
+Of a record with variants, the fixed fields and those of the first variant are
+followed, if the `case` has no tag field and the first variant holds only whole
+integers, characters and static arrays of them. A field of another variant is
+followed when it is the same field under another name: it and all those before
+it have the types of the first variant's (`TGUID.D1` is `TGUID.Data1`). Any
+other one is `unknown`.
 
 A string is its characters and its length. `s[i]`, `Length`, `+`, `Concat`,
 `Copy`, `Pos`, `SetLength`, `Delete`, `Insert`, the comparisons, and the

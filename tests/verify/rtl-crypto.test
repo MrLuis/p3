@@ -43,9 +43,11 @@
 ; CHECK: proved   aesEncrypt {{.*}}ends
 ; CHECK: proved   blockToGf {{.*}}ends
 ; CHECK: proved   gfMul {{.*}}ends
+; CHECK: proved   ghashData {{.*}}ends
 ; CHECK: proved   gcmTag {{.*}}ends
 ; CHECK: proved   gcmCtr {{.*}}ends
 ; CHECK: proved   gcmSizesOk {{.*}}check
+; CHECK: proved   gcmSetup {{.*}}ends
 ; CHECK: proved   feCarry {{.*}}ends
 ; CHECK: proved   feSwap {{.*}}ends
 ; CHECK: proved   feAdd {{.*}}ends
