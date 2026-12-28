@@ -1,0 +1,15 @@
+; The UTF-8 decoder of the unit library, proved (see rtl.test): DecodeRune gives a
+; Unicode scalar value, never from an overlong form, and never reads or steps past the
+; string, whatever bytes it has.
+; The iterators are `unknown`: a method of a record is not followed yet.
+; REQUIRES: z3
+; RUN: rm -rf %t
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=30 %S/../../rtl/runes.pas > %t.txt
+; RUN: FileCheck %s --implicit-check-not=": failed" < %t.txt
+;
+; CHECK: proved   DecodeRune {{.*}}check
+; CHECK: proved   RuneToString {{.*}}check
+; CHECK: proved   IsScalar {{.*}}check
+; CHECK: proved   TUtf8StringHelper.RuneCount {{.*}}ends
+; CHECK: proved   TUtf8StringHelper.IsValidUtf8 {{.*}}ends
+; CHECK: proved   TUtf8StringHelper.SliceRunes {{.*}}ends

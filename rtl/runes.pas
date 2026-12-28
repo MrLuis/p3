@@ -41,7 +41,7 @@ type
   TRuneIterator = record
   private
     FText: string;
-    FPos: longint;
+    FRead: longint; { how many bytes were read }
     FCur: TRuneInfo;
   public
     function MoveNext: boolean;
@@ -57,7 +57,7 @@ type
   TCodePointIterator = record
   private
     FText: string;
-    FPos: longint;
+    FRead: longint; { how many bytes were read }
     FCur: TRune;
   public
     function MoveNext: boolean;
@@ -99,7 +99,25 @@ implementation
 
 {$IFDEF P3_OBJFPC}
 
+{ Is R a Unicode scalar value: up to U+10FFFF, and not half of a surrogate pair? }
+function IsScalar(R: TRune): boolean;
+  ensures Result = ((R >= 0) and (R <= $10FFFF) and ((R < $D800) or (R > $DFFF)));
+  modifies nothing;
+begin
+  IsScalar := (R >= 0) and (R <= $10FFFF) and ((R < $D800) or (R > $DFFF));
+end;
+
 function DecodeRune(const S: string; Pos: longint; out Len: longint): TRune;
+  requires (Pos >= 1) and (Pos <= Length(S));
+  ensures (Len >= 1) and (Len <= 4) and (Len <= Length(S) - Pos + 1);
+  ensures IsScalar(Result);
+  ensures (S[Pos] < #$80) implies ((Len = 1) and (Result = Ord(S[Pos])));
+  ensures ((S[Pos] >= #$80) and (Len = 1)) implies (Result = $FFFD);
+  { no overlong form: the shortest sequence that holds the rune }
+  ensures (Len = 2) implies (Result >= $80);
+  ensures (Len = 3) implies (Result >= $800);
+  ensures (Len = 4) implies (Result >= $10000);
+  modifies nothing;
 var
   n: longint;
   b0, b1, b2, b3: longint;
@@ -116,7 +134,7 @@ begin
   end;
   if (b0 < $C2) or (b0 > $F4) then
     exit;
-  if Pos + 1 > n then
+  if Pos > n - 1 then
     exit;
   b1 := Ord(S[Pos + 1]);
   // the allowed range of the second byte (no overlongs, no surrogates,
@@ -137,7 +155,7 @@ begin
     Result := ((b0 and $1F) shl 6) or (b1 and $3F);
     exit;
   end;
-  if Pos + 2 > n then
+  if Pos > n - 2 then
     exit;
   b2 := Ord(S[Pos + 2]);
   if (b2 < $80) or (b2 > $BF) then
@@ -148,7 +166,7 @@ begin
     Result := ((b0 and $0F) shl 12) or ((b1 and $3F) shl 6) or (b2 and $3F);
     exit;
   end;
-  if Pos + 3 > n then
+  if Pos > n - 3 then
     exit;
   b3 := Ord(S[Pos + 3]);
   if (b3 < $80) or (b3 > $BF) then
@@ -159,8 +177,10 @@ begin
 end;
 
 function RuneToString(R: TRune): string;
+  ensures (Length(Result) >= 1) and (Length(Result) <= 4);
+  modifies nothing;
 begin
-  if (R < 0) or (R > $10FFFF) or ((R >= $D800) and (R <= $DFFF)) then
+  if not IsScalar(R) then
     R := $FFFD;
   if R < $80 then
     Result := Chr(R)
@@ -178,19 +198,19 @@ function TRuneIterator.MoveNext: boolean;
 var
   len: longint;
 begin
-  Result := FPos <= Length(FText);
+  Result := FRead < Length(FText);
   if not Result then
     exit;
-  FCur.CodePoint := DecodeRune(FText, FPos, len);
-  FCur.Offset := FPos;
+  FCur.CodePoint := DecodeRune(FText, FRead + 1, len);
+  FCur.Offset := FRead + 1;
   FCur.ByteLen := len;
-  FPos := FPos + len;
+  FRead := FRead + len;
 end;
 
 function TRunes.GetEnumerator: TRuneIterator;
 begin
   Result.FText := Text;
-  Result.FPos := 1;
+  Result.FRead := 0;
   Result.FCur.Offset := 0;
   Result.FCur.ByteLen := 0;
   Result.FCur.CodePoint := 0;
@@ -200,17 +220,17 @@ function TCodePointIterator.MoveNext: boolean;
 var
   len: longint;
 begin
-  Result := FPos <= Length(FText);
+  Result := FRead < Length(FText);
   if not Result then
     exit;
-  FCur := DecodeRune(FText, FPos, len);
-  FPos := FPos + len;
+  FCur := DecodeRune(FText, FRead + 1, len);
+  FRead := FRead + len;
 end;
 
 function TCodePoints.GetEnumerator: TCodePointIterator;
 begin
   Result.FText := Text;
-  Result.FPos := 1;
+  Result.FRead := 0;
   Result.FCur := 0;
 end;
 
@@ -225,35 +245,44 @@ begin
 end;
 
 function TUtf8StringHelper.RuneCount: longint;
+  ensures (Result >= 0) and (Result <= Length(Self));
+  ensures (Length(Self) > 0) implies (Result > 0);
+  modifies nothing;
 var
-  i, len: longint;
+  i, len: longint; { i: the bytes that were read (the next one may be past maxint) }
 begin
   Result := 0;
-  i := 1;
-  while i <= Length(Self) do
+  i := 0;
+  while i < Length(Self) do
   begin
-    if Ord(Self[i]) < $80 then
+    invariant (i >= 0) and (i <= Length(Self));
+    invariant (Result >= 0) and (Result <= i) and ((i > 0) implies (Result > 0));
+    decreases Length(Self) - i;
+    if Ord(Self[i + 1]) < $80 then
       len := 1
     else
-      DecodeRune(Self, i, len);
+      DecodeRune(Self, i + 1, len);
     i := i + len;
     Result := Result + 1;
   end;
 end;
 
 function TUtf8StringHelper.IsValidUtf8: boolean;
+  modifies nothing;
 var
   i, len: longint;
 begin
   Result := true;
-  i := 1;
-  while i <= Length(Self) do
+  i := 0;
+  while i < Length(Self) do
   begin
-    if Ord(Self[i]) < $80 then
+    invariant (i >= 0) and (i <= Length(Self));
+    decreases Length(Self) - i;
+    if Ord(Self[i + 1]) < $80 then
       len := 1
     else
     begin
-      if DecodeRune(Self, i, len) = $FFFD then
+      if DecodeRune(Self, i + 1, len) = $FFFD then
         if (len = 1) then
           exit(false);
     end;
@@ -262,6 +291,9 @@ begin
 end;
 
 function TUtf8StringHelper.SliceRunes(Start: longint; Count: longint): string;
+  ensures Length(Result) <= Length(Self);
+  ensures (Count <= 0) implies (Result = '');
+  modifies nothing;
 var
   i, len, skipped, taken, first: longint;
 begin
@@ -270,31 +302,37 @@ begin
     exit;
   if Start < 0 then // (as Copy does with an index before the first)
     Start := 0;
-  i := 1;
+  i := 0;
   skipped := 0;
-  while (skipped < Start) and (i <= Length(Self)) do
+  while (skipped < Start) and (i < Length(Self)) do
   begin
-    if Ord(Self[i]) < $80 then
+    invariant (i >= 0) and (i <= Length(Self));
+    invariant (skipped >= 0) and (skipped <= i);
+    decreases Length(Self) - i;
+    if Ord(Self[i + 1]) < $80 then
       len := 1
     else
-      DecodeRune(Self, i, len);
+      DecodeRune(Self, i + 1, len);
     i := i + len;
     skipped := skipped + 1;
   end;
-  if i > Length(Self) then
+  if i >= Length(Self) then
     exit;
   first := i;
   taken := 0;
-  while (taken < Count) and (i <= Length(Self)) do
+  while (taken < Count) and (i < Length(Self)) do
   begin
-    if Ord(Self[i]) < $80 then
+    invariant (first >= 0) and (first <= i) and (i <= Length(Self));
+    invariant (taken >= 0) and (taken <= i);
+    decreases Length(Self) - i;
+    if Ord(Self[i + 1]) < $80 then
       len := 1
     else
-      DecodeRune(Self, i, len);
+      DecodeRune(Self, i + 1, len);
     i := i + len;
     taken := taken + 1;
   end;
-  Result := Copy(Self, first, i - first);
+  Result := Copy(Self, first + 1, i - first);
 end;
 
 {$ENDIF}
