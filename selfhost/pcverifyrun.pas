@@ -56,6 +56,14 @@ type
     what: string;     { 'requires', 'before F' or 'after F' }
     script, key, answer: string;
   end;
+  { A chosen comment of pcverify: what a loop or a call before a check gave any
+    value that is known of it, as far as the check depends on it. }
+  PChoice = ^TChoice;
+  TChoice = record
+    line, what, when_: string;
+    free_: string;           { ' A B ': nothing is known of these }
+    names, constants: TPtrList; { of PStr }
+  end;
   { A kind of reason (--why-unknown): how many routines have it, and how many
     have no other. }
   PKind = ^TKind;
@@ -385,8 +393,243 @@ begin
   isAnswer := (l = 'sat') or (l = 'unsat') or (l = 'unknown');
 end;
 
-{ r's script with only the check of obligation index, asking for its values. }
-function modelScript(r: PRoutine; index: longint): string;
+{ The words of l, between spaces and parentheses. }
+procedure wordsOf(const l: string; var words: TPtrList);
+var
+  i, j, n: longint;
+begin
+  listInit(words);
+  n := length(l);
+  i := 1;
+  while i <= n do
+    if (l[i] = ' ') or (l[i] = '(') or (l[i] = ')') then
+      i := i + 1
+    else
+    begin
+      j := i;
+      while (j <= n) and (l[j] <> ' ') and (l[j] <> '(') and (l[j] <> ')') do
+        j := j + 1;
+      listAdd(words, newStr(copy(l, i, j - i)));
+      i := j;
+    end;
+end;
+
+function hasText(const l: TPtrList; const s: string): boolean;
+var
+  i: longint;
+begin
+  hasText := false;
+  for i := 0 to l.count - 1 do
+    if PStr(listGet(l, i))^.text = s then
+      exit(true);
+end;
+
+function readChoice(const l: string): PChoice;
+var
+  c: PChoice;
+  p, q, r, eq, i: longint;
+  words: TPtrList;
+  head, w: string;
+begin
+  new(c);
+  p := pos('; when: ', l);
+  c^.when_ := copy(l, p + 8, length(l));
+  head := copy(l, 1, p - 1);
+  q := pos('; free:', head);
+  c^.free_ := copy(head, q + 7, length(head)) + ' ';
+  head := copy(head, 1, q - 1);
+  r := pos(':', head);
+  p := pos(' ', head);
+  c^.line := copy(head, 1, p - 1);
+  c^.what := copy(head, p + 1, r - p - 1);
+  listInit(c^.names);
+  listInit(c^.constants);
+  head := copy(head, r + 1, length(head)) + ' ';
+  listInit(words);
+  p := 1;
+  for i := 1 to length(head) do
+    if head[i] = ' ' then
+    begin
+      if i > p then
+        listAdd(words, newStr(copy(head, p, i - p)));
+      p := i + 1;
+    end;
+  for i := 0 to words.count - 1 do
+  begin
+    w := strAt(words, i);
+    eq := pos('=', w);
+    listAdd(c^.names, newStr(copy(w, 1, eq - 1)));
+    listAdd(c^.constants, newStr(copy(w, eq + 1, length(w))));
+  end;
+  readChoice := c;
+end;
+
+{ The constant that an assertion says the value of: '(= C ...)', or
+  '(=> path (= C ...))'. }
+function definedBy(const l: string): string;
+var
+  i, j, depth: longint;
+begin
+  definedBy := '';
+  i := 1;
+  if startsWith(l, '(=> ') then
+  begin
+    i := 5;
+    depth := 0;
+    while (i <= length(l)) and ((depth > 0) or (l[i] <> ' ')) do
+    begin
+      if l[i] = '(' then
+        depth := depth + 1
+      else if l[i] = ')' then
+        depth := depth - 1;
+      i := i + 1;
+    end;
+    i := i + 1;
+  end;
+  if copy(l, i, 3) <> '(= ' then
+    exit;
+  i := i + 3;
+  j := i;
+  while (j <= length(l)) and (l[j] <> ' ') and (l[j] <> ')') do
+    j := j + 1;
+  definedBy := copy(l, i, j - i);
+end;
+
+{ The choices the check of the obligation index depends on. }
+procedure choicesOf(r: PRoutine; index: longint; var choices: TPtrList);
+var
+  i, k, n, first: longint;
+  need, words, all, names, constants: TPtrList;
+  l: string;
+  c: PChoice;
+
+  procedure addWords;
+  var
+    j: longint;
+  begin
+    for j := 0 to words.count - 1 do
+      if pos('.', strAt(words, j)) > 0 then
+        if not hasText(need, strAt(words, j)) then
+          listAdd(need, listGet(words, j));
+  end;
+
+begin
+  listInit(choices);
+  first := 0;
+  n := -1;
+  i := 0;
+  while i < r^.lines.count do
+  begin
+    if strAt(r^.lines, i) = '(push 1)' then
+    begin
+      n := n + 1;
+      if n = index then
+      begin
+        first := i;
+        break;
+      end;
+      i := i + 4;
+    end;
+    i := i + 1;
+  end;
+  if n <> index then
+    exit;
+  { the constants the check depends on: those in it, and in what is said of the
+    value of one of them }
+  listInit(need);
+  wordsOf(strAt(r^.lines, first + 2), words);
+  addWords;
+  listInit(all);
+  i := first - 1;
+  while i >= 0 do
+  begin
+    l := strAt(r^.lines, i);
+    if l = '(pop 1)' then { (another check) }
+      i := i - 4
+    else if startsWith(l, '; chosen ') then
+      listAdd(all, readChoice(after(l, '; chosen ')))
+    else if startsWith(l, '(assert ') then
+      if hasText(need, definedBy(after(l, '(assert '))) then
+      begin
+        wordsOf(l, words);
+        addWords;
+      end;
+    i := i - 1;
+  end;
+  for i := all.count - 1 downto 0 do
+  begin
+    c := PChoice(listGet(all, i));
+    listInit(names);
+    listInit(constants);
+    for k := 0 to c^.names.count - 1 do
+      if hasText(need, strAt(c^.constants, k)) then
+      begin
+        listAdd(names, listGet(c^.names, k));
+        listAdd(constants, listGet(c^.constants, k));
+      end;
+    c^.names := names;
+    c^.constants := constants;
+    if names.count > 0 then
+      listAdd(choices, c);
+  end;
+end;
+
+{ The terms whose values tell what the choices were, each after a space. }
+function asksOf(const choices: TPtrList): string;
+var
+  i, k: longint;
+  c: PChoice;
+  s: string;
+begin
+  s := '';
+  for i := 0 to choices.count - 1 do
+  begin
+    c := PChoice(listGet(choices, i));
+    for k := 0 to c^.names.count - 1 do
+      if pos('[]', strAt(c^.names, k)) = 0 then
+        s := s + ' ' + strAt(c^.constants, k);
+    if c^.when_ <> 'true' then
+      s := s + ' ' + c^.when_;
+  end;
+  asksOf := s;
+end;
+
+{ text with one space after each parenthesis and word. }
+function spaced(const text: string): string;
+var
+  i: longint;
+  s: string;
+  open_: boolean; { in a word }
+begin
+  s := '';
+  open_ := false;
+  for i := 1 to length(text) do
+    if (text[i] = '(') or (text[i] = ')') then
+    begin
+      if open_ then
+        s := s + ' ';
+      open_ := false;
+      s := s + text[i] + ' ';
+    end
+    else if text[i] = ' ' then
+    begin
+      if open_ then
+        s := s + ' ';
+      open_ := false;
+    end
+    else
+    begin
+      open_ := true;
+      s := s + text[i];
+    end;
+  if open_ then
+    s := s + ' ';
+  spaced := s;
+end;
+
+{ r's script with only the check of the obligation index, asking for its values
+  and those of asks. }
+function modelScript(r: PRoutine; index: longint; const asks: string): string;
 var
   i, k, n: longint;
   s, l, ask, name, constant: string;
@@ -402,7 +645,10 @@ begin
     ask := ask + constant;
     k := k + 1;
   end;
-  ask := ask + '))';
+  if k = 0 then
+    ask := ask + copy(asks, 2, length(asks)) + '))'
+  else
+    ask := ask + asks + '))';
   s := '';
   n := 0;
   i := 0;
@@ -747,6 +993,14 @@ begin
                            hex16(feed(feed(h2, values), l))));
       values := '';
       i := i + 4;
+    end
+    else if startsWith(l, '; chosen ') then
+    begin
+      { (the answer to a check that fails has the values; not the line) }
+      l := after(l, '; chosen ');
+      l := copy(l, pos(' ', l) + 1, length(l));
+      h1 := feed(h1, l);
+      h2 := feed(h2, l);
     end
     else if not startsWith(l, ';') then
     begin
@@ -1151,11 +1405,12 @@ end;
   once. False (reported) if it could not be used. }
 function ask(const routines: TPtrList): boolean;
 var
-  asked, scripts, replies, ranOut: TPtrList;
+  asked, scripts, replies, ranOut, choices: TPtrList;
   n, i: longint;
   r: PRoutine;
   f: PFailed;
   weak: boolean;
+  asks: string;
 begin
   ask := false;
   { First without the exact meaning of operations on bits, which can keep a
@@ -1195,7 +1450,10 @@ begin
     for i := 0 to r^.answers.count - 1 do
       if (strAt(r^.answers, i) = 'sat') and (strAt(r^.cached, i) = '') then
       begin
-        if PObligation(listGet(r^.obligations, i))^.values = '' then
+        choicesOf(r, i, choices);
+        asks := asksOf(choices);
+        if (PObligation(listGet(r^.obligations, i))^.values = '') and
+           (asks = '') then
         begin
           cacheStore(strAt(r^.keys, i), 'sat', '');
           continue;
@@ -1204,7 +1462,7 @@ begin
         f^.r := r;
         f^.index := i;
         listAdd(asked, f);
-        listAdd(scripts, newStr(modelScript(r, i)));
+        listAdd(scripts, newStr(modelScript(r, i, asks)));
       end;
   end;
   ask := true;
@@ -1218,6 +1476,140 @@ begin
     if strAt(f^.r^.replies, f^.index) <> '' then
       cacheStore(strAt(f^.r^.keys, f^.index), 'sat',
                  strAt(f^.r^.replies, f^.index));
+  end;
+end;
+
+{ What the solver chose, from its reply, in words (chose, why) and for --json. }
+procedure tellChoices(const choices: TPtrList; const reply: string;
+                      var chose, why, json: string);
+var
+  i, k: longint;
+  c: PChoice;
+  all, name, w, v, vars_, unknown_, free_, one, routine: string;
+  isCall, isReal, isCounter, isArray: boolean;
+  keep, seen, names, vals, whys: TPtrList;
+  kept: TPtrList; { of PStr: the names of each choice that count, ' 0 2 ' }
+begin
+  chose := '';
+  why := '';
+  json := '';
+  all := spaced(reply);
+  { one on a way that was not taken says nothing, and of the same loop or call
+    met twice, the last counts }
+  listInit(seen);
+  listInit(keep);
+  listInit(kept);
+  for i := choices.count - 1 downto 0 do
+  begin
+    c := PChoice(listGet(choices, i));
+    if c^.when_ <> 'true' then
+      if pos('( ' + spaced(c^.when_) + 'true )', all) = 0 then
+        continue;
+    w := ' ';
+    for k := 0 to c^.names.count - 1 do
+    begin
+      v := c^.line + ' ' + c^.what + ' ' + strAt(c^.names, k);
+      if not hasText(seen, v) then
+      begin
+        listAdd(seen, newStr(v));
+        w := w + intToStr(k) + ' ';
+      end;
+    end;
+    if w <> ' ' then
+    begin
+      listAdd(keep, c);
+      listAdd(kept, newStr(w));
+    end;
+  end;
+  listInit(whys);
+  for i := keep.count - 1 downto 0 do
+  begin
+    c := PChoice(listGet(keep, i));
+    isCall := startsWith(c^.what, 'call ');
+    routine := after(c^.what, 'call ');
+    vars_ := '';
+    free_ := '';
+    unknown_ := '';
+    isReal := true; { (every value of a for's counter occurs) }
+    listInit(names);
+    listInit(vals);
+    for k := 0 to c^.names.count - 1 do
+    begin
+      if pos(' ' + intToStr(k) + ' ', strAt(kept, i)) = 0 then
+        continue;
+      name := strAt(c^.names, k);
+      isCounter := name[length(name)] = ':';
+      isArray := name[length(name)] = ']';
+      if isCounter then
+        name := copy(name, 1, length(name) - 1)
+      else if isArray then
+        name := copy(name, 1, length(name) - 2);
+      isReal := isReal and isCounter;
+      if pos(' ' + name + ' ', c^.free_) > 0 then
+      begin
+        if free_ <> '' then
+        begin
+          free_ := free_ + ', ';
+          unknown_ := unknown_ + ',';
+        end;
+        if not isCall or (name <> routine) then
+          free_ := free_ + name
+        else if isArray then
+          free_ := free_ + 'the text of its result'
+        else
+          free_ := free_ + 'its result';
+        unknown_ := unknown_ + jsonString(name);
+      end;
+      if isArray then
+        continue;
+      v := valueIn(reply, strAt(c^.constants, k));
+      if v = '' then
+        continue;
+      if vars_ <> '' then
+        vars_ := vars_ + ', ';
+      vars_ := vars_ + name + ' = ' + v;
+      listAdd(names, newStr(name));
+      listAdd(vals, newStr(v));
+    end;
+    if isCall then
+      one := '{"at":"call","line":' + c^.line + ',"name":' + jsonString(routine)
+    else
+      one := '{"at":"loop","line":' + c^.line;
+    if vars_ <> '' then
+    begin
+      if chose <> '' then
+        chose := chose + ', and ';
+      if isCall then
+        chose := chose + 'after ' + routine + ' at line '
+      else
+        chose := chose + 'in the loop at line ';
+      chose := chose + c^.line + ' ' + vars_;
+    end;
+    if unknown_ <> '' then
+      one := one + ',"unknown":[' + unknown_ + ']';
+    one := one + ',"values":' + jsonValues(names, vals) + '}';
+    if json <> '' then
+      json := json + ',';
+    json := json + one;
+    if isReal then
+      continue;
+    if isCall then
+      if free_ = '' then
+        w := 'of ' + routine + ' only what it ensures is known'
+      else
+        w := routine + ' ensures nothing about ' + free_
+    else if free_ = '' then
+      w := 'the loop at line ' + c^.line + ' allows it by its invariants'
+    else
+      w := 'the loop at line ' + c^.line + ' has no invariant about ' + free_;
+    if not hasText(whys, w) then
+      listAdd(whys, newStr(w));
+  end;
+  for i := 0 to whys.count - 1 do
+  begin
+    if i > 0 then
+      why := why + '; ';
+    why := why + strAt(whys, i);
   end;
 end;
 
@@ -1420,6 +1812,8 @@ var
   r: PRoutine;
   o: PObligation;
   where, at, when_, checks, failures, entry, values, status: string;
+  chose, why, chosen: string;
+  choices: TPtrList;
 begin
   report := false;
   for n := 0 to routines.count - 1 do
@@ -1488,12 +1882,23 @@ begin
         wrong := wrong + 1;
         say(at + 'failed   ' + r^.name + ': ' + o^.message);
         status := 'failed';
-        if strAt(r^.replies, i) <> '' then
+        when_ := counterexample(o, strAt(r^.replies, i), values);
+        { (also without values: a string has none to show) }
+        choicesOf(r, i, choices);
+        tellChoices(choices, strAt(r^.replies, i), chose, why, chosen);
+        if chose <> '' then
         begin
-          when_ := counterexample(o, strAt(r^.replies, i), values);
           if when_ <> '' then
-            say('    when ' + when_);
+            when_ := when_ + ', and ';
+          when_ := when_ + chose;
         end;
+        if when_ <> '' then
+          say('    when ' + when_);
+        if why <> '' then
+          say('    this may never occur: ' + why);
+        if chosen <> '' then
+          entry := '{"chosen":[' + chosen + '],' +
+                   copy(entry, 2, length(entry));
       end;
       entry := entry + ',"status":"' + status + '"';
       if values <> '' then

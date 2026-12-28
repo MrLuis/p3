@@ -56,6 +56,9 @@ void verify::printSmtLib(const Routine &R, llvm::raw_ostream &OS) {
       OS << "; reach " << C.Line << ':' << C.Column << ' ' << C.Sort << ": "
          << C.Text << '\n';
       break;
+    case Command::Chosen:
+      OS << "; chosen " << C.Line << ' ' << C.Text << '\n';
+      break;
     case Command::Exact:
       OS << "; weaker: (assert true)\n";
       [[fallthrough]];

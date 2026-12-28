@@ -948,10 +948,23 @@ begin
     checkKind := '';
 end;
 
+{ A variable in a report. }
+function shown(v: PVerVar): string;
+var
+  who: string;
+begin
+  who := nameStr(v^.decl^.ident.spelling);
+  if v^.field <> nil then
+    who := who + '.' + nameStr(v^.field^.ident.spelling);
+  if v^.isLength then
+    who := 'Length(' + who + ')';
+  shown := who;
+end;
+
 procedure checkThen(const goal, message: string; loc: TLoc; assumeIt: boolean);
 var
   fid, line, col, i: longint;
-  term, inputs, who: string;
+  term, inputs: string;
   v: PVerVar;
 begin
   if failed or (path = 'false') or quiet then
@@ -967,14 +980,7 @@ begin
     v := varAt(i);
     if (isParamDecl(v^.decl) or (v^.decl^.owner <> cur)) and
        not v^.isArray then
-    begin
-      who := nameStr(v^.decl^.ident.spelling);
-      if v^.field <> nil then
-        who := who + '.' + nameStr(v^.field^.ident.spelling);
-      if v^.isLength then
-        who := 'Length(' + who + ')';
-      inputs := inputs + ' ' + who + '=' + v^.initial;
-    end;
+      inputs := inputs + ' ' + shown(v) + '=' + v^.initial;
   end;
   if inputs <> '' then { (what a counterexample gives values to) }
     bufAdd(script, '; values:' + inputs + #10);
@@ -1945,6 +1951,83 @@ begin
   new(p);
   p^.text := c;
   state.items^[i] := p;
+end;
+
+{ Is the constant c in what the script says from mark on? }
+function saidOf(const c: string; mark: int64): boolean;
+var
+  i, last: int64;
+  k: longint;
+begin
+  saidOf := false;
+  last := script.len - length(c);
+  i := mark;
+  while i <= last do
+  begin
+    k := 0;
+    while (k < length(c)) and (script.data^[i + k] = c[k + 1]) do
+      k := k + 1;
+    if k = length(c) then
+      if (i > 0) and (i + k < script.len) then
+        if (script.data^[i - 1] in [' ', '(']) and
+           (script.data^[i + k] in [' ', ')']) then
+          exit(true);
+    i := i + 1;
+  end;
+end;
+
+{ A comment, for a report: a loop or a call (what) gave some variables any
+  value: those that are not as they were in before, and made (of PStr, a name
+  and its constant in turn). What is known of them the script says from mark
+  on. counter: the variable of a for, or -1. The line has "loop" or "call F",
+  each variable and its constant, those of which nothing is known, and where
+  that was run:
+  "loop: S=s.2 I:=i.2 A[]=a.1; free: S A; when: cond.0"
+  (I: the counter of a for, A: an array). }
+procedure chosen(const what: string; loc: TLoc; const before, made: TPtrList;
+                 mark: int64; counter: longint);
+var
+  i, fid, line, col: longint;
+  text, free_: string;
+
+  procedure one(const name, suffix, constant: string);
+  begin
+    text := text + ' ' + name + suffix + '=' + constant;
+    if suffix <> ':' then
+      if not saidOf(constant, mark) then
+        free_ := free_ + ' ' + name;
+  end;
+
+begin
+  if path = 'false' then
+    exit;
+  text := '';
+  free_ := '';
+  for i := 0 to vars.count - 1 do
+  begin
+    if varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner then
+      continue;
+    if current(i) = stateAt(before, i) then
+      continue;
+    if varAt(i)^.isArray then
+      one(shown(varAt(i)), '[]', current(i))
+    else if i = counter then
+      one(shown(varAt(i)), ':', current(i))
+    else
+      one(shown(varAt(i)), '', current(i));
+  end;
+  i := 0;
+  while i < made.count do
+  begin
+    one(PStr(listGet(made, i))^.text, PStr(listGet(made, i + 1))^.text,
+        PStr(listGet(made, i + 2))^.text);
+    i := i + 3;
+  end;
+  if text = '' then
+    exit;
+  smPresumed(loc, fid, line, col);
+  bufAdd(script, '; chosen ' + intToStr(line) + ' ' + what + ':' + text +
+                 '; free:' + free_ + '; when: ' + path + #10);
 end;
 
 procedure copyState(const src: TPtrList; var dst: TPtrList);
@@ -4706,6 +4789,8 @@ var
   madeInto: PPtrList;
   fv: TValues;
   mark: longint;
+  chosenHere: TPtrList; { what the call makes, for a report }
+  start: int64;
 
   procedure change(i: longint);
   var
@@ -4910,6 +4995,7 @@ begin
   end;
 
   { what the routine changes }
+  listInit(chosenHere);
   copyState(state, before);
   copyState(values, passed);
   copyState(lengths, passedLengths);
@@ -5010,6 +5096,12 @@ begin
                      fv.sort);
         if fv.sort = sortInt then
           assume(within(v, fv));
+        listAdd(chosenHere, newStr(name + '.' + nameStr(fd^.ident.spelling)));
+        if fieldArray(fd^.fieldType, pa) then
+          listAdd(chosenHere, newStr('[]'))
+        else
+          listAdd(chosenHere, newStr(''));
+        listAdd(chosenHere, newStr(v));
         if f^.resultVar <> nil then
           bindField(fieldTerms, f^.resultVar, fd, v);
         if madeInto <> nil then
@@ -5025,11 +5117,23 @@ begin
       result_name := declare(nameStr(f^.ident.name), arraySort(pa))
     else
       result_name := declare(nameStr(f^.ident.name), pv.sort);
+    if not ok then
+    begin
+      listAdd(chosenHere, newStr(name));
+      if isWhole then
+        listAdd(chosenHere, newStr('[]'))
+      else
+        listAdd(chosenHere, newStr(''));
+      listAdd(chosenHere, newStr(result_name));
+    end;
     if pv.sort = sortInt then
       assume(within(result_name, pv));
     if isWhole then
     begin
       v := declare(nameStr(f^.ident.name) + '.len', sortInt);
+      listAdd(chosenHere, newStr('Length(' + name + ')'));
+      listAdd(chosenHere, newStr(''));
+      listAdd(chosenHere, newStr(v));
       assume(app('and', app('<=', '0', v), app('<=', v, num(pa.capacity))));
       if f^.resultVar <> nil then
         bind(lengths, f^.resultVar, v);
@@ -5048,6 +5152,7 @@ begin
   given := promises and (hereAs(f) = nil);
   if given then
     reach('before ' + name, loc);
+  start := script.len;
   for i := 0 to f^.contracts.count - 1 do
   begin
     c := PContract(listGet(f^.contracts, i));
@@ -5068,6 +5173,7 @@ begin
   end;
   if given then
     reach('after ' + name, loc);
+  chosen('call ' + name, loc, before, chosenHere, start, -1);
   if f = cur then
     mayNotEnd('a recursive call')
   else if (promises or changes) and (countIn(relied, f) = 0) then
@@ -6297,11 +6403,12 @@ procedure conditionalLoop(s: PNode);
 var
   isWhile, anyMeasure: boolean;
   cond, c: PNode;
-  body, cs, measures, measureClauses: TPtrList;
+  body, cs, measures, measureClauses, before, none: TPtrList;
   i, fid, line, col: longint;
   v, m, cv: string;
   out_: PFlow;
   loop: PLoop;
+  start: int64;
 begin
   isWhile := s^.kind = nkWhile;
   if isWhile then
@@ -6330,7 +6437,9 @@ begin
 
   checkInvariants(cs, 'the invariant may not hold on entry');
   listAdd(recording, s);
+  copyState(state, before);
   forgetWritten(s, -1);
+  start := script.len;
   for i := 0 to cs.count - 1 do
   begin
     c := PNode(listGet(cs, i));
@@ -6340,6 +6449,8 @@ begin
       assume(implies(path, v));
     end;
   end;
+  listInit(none);
+  chosen('loop', s^.b, before, none, start, -1);
 
   out_ := flow;
   out_^.at := 'false';
@@ -6449,7 +6560,8 @@ var
   i, n: longint;
   d: PDecl;
   v, fromV, toV: TValues;
-  body, cs: TPtrList;
+  body, cs, before, none: TPtrList;
+  start: int64;
   skipped, done: PFlow;
   loop: PLoop;
   c: PNode;
@@ -6501,12 +6613,16 @@ begin
 
   forInvariants(cs, d, a, 'true', 'the invariant may not hold on entry');
   listAdd(recording, s);
+  copyState(state, before);
   forgetWritten(s, i);
   k := declare(nameStr(d^.ident.name), sortInt);
   { (only where it runs: between bounds the wrong way round is nothing) }
   assume(implies(path, app('and', app(le, a, k), app(le, k, b))));
   setCurrent(i, k);
+  start := script.len;
   forInvariants(cs, d, k, 'true', '');
+  listInit(none);
+  chosen('loop', s^.b, before, none, start, i);
   for n := 0 to cs.count - 1 do { (run as an iteration starts) }
   begin
     c := PNode(listGet(cs, n));

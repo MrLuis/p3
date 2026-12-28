@@ -889,6 +889,69 @@ private:
     return app("and", app("<=", V.Lo, Term), app("<=", Term, V.Hi));
   }
 
+  /// A variable in a report.
+  static std::string shown(const Var &V) {
+    std::string Name = V.D->getName().Spelling.str();
+    if (V.Field)
+      Name += "." + V.Field->getName().Spelling.str();
+    return V.IsLength ? "Length(" + Name + ")" : Name;
+  }
+
+  /// A loop or a call (What) gave some variables any value: those that are not
+  /// as they were in Before, and Made. What is known of them was assumed since
+  /// Mark. Counter: the variable of a for. (See Command::Chosen.)
+  void chosen(const std::string &What, SourceLocation L, const State &Before,
+              std::vector<std::pair<std::string, std::string>> Made,
+              size_t Mark, int Counter = -1) {
+    if (Path == "false")
+      return;
+    std::vector<std::pair<std::string, std::string>> All;
+    for (unsigned I = 0; I < Vars.size(); ++I) {
+      const Var &V = Vars[I];
+      std::string Old =
+          I < Before.size() && !Before[I].empty() ? Before[I] : V.Initial;
+      if (V.IsLive || V.IsFreed || V.IsOwner || current(I) == Old)
+        continue;
+      All.push_back({shown(V) + (V.IsArray                        ? "[]"
+                                 : static_cast<int>(I) == Counter ? ":"
+                                                                  : ""),
+                     current(I)});
+    }
+    All.insert(All.end(), Made.begin(), Made.end());
+    if (All.empty())
+      return;
+    auto Known = [&](const std::string &Constant) {
+      auto In = [&](llvm::StringRef Term) {
+        for (size_t At = Term.find(Constant); At != llvm::StringRef::npos;
+             At = Term.find(Constant, At + 1)) {
+          size_t End = At + Constant.size();
+          if ((At == 0 || Term[At - 1] == ' ' || Term[At - 1] == '(') &&
+              (End == Term.size() || Term[End] == ' ' || Term[End] == ')'))
+            return true;
+        }
+        return false;
+      };
+      for (size_t K = Mark; K < R.Commands.size(); ++K)
+        if (R.Commands[K].K != Command::Reach &&
+            (In(R.Commands[K].Text) || In(R.Commands[K].Term) ||
+             llvm::any_of(R.Commands[K].Facts, In)))
+          return true;
+      return false;
+    };
+    std::string Text = What + ":", Free;
+    for (const auto &[Name, Constant] : All) {
+      Text += " " + Name + "=" + Constant;
+      llvm::StringRef Plain = Name;
+      if (!Plain.ends_with(":") && !Known(Constant)) {
+        Plain.consume_back("[]");
+        Free += " " + Plain.str();
+      }
+    }
+    Command C{Command::Chosen, Text + "; free:" + Free + "; when: " + Path, ""};
+    C.Line = SM.getPresumedLoc(L).Line;
+    R.Commands.push_back(C);
+  }
+
   void check(const std::string &Goal, const std::string &Message,
              SourceLocation L, bool AssumeIt = true) {
     if (failed() || Path == "false" || Quiet)
@@ -900,13 +963,8 @@ private:
     O.Column = P.Column;
     O.Message = Message;
     for (const Var &V : Vars)
-      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray) {
-        std::string Name = V.D->getName().Spelling.str();
-        if (V.Field)
-          Name += "." + V.Field->getName().Spelling.str();
-        O.Inputs.push_back(
-            {V.IsLength ? "Length(" + Name + ")" : Name, V.Initial});
-      }
+      if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray)
+        O.Inputs.push_back({shown(V), V.Initial});
     std::string Claim = implies(Path, Goal);
     for (size_t K = Quantified.size(); K-- > 0;)
       Claim = "(forall ((" + Quantified[K].first + " Int)) (=> " +
@@ -3413,6 +3471,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
   Pass();
 
   std::string Result;
+  std::vector<std::pair<std::string, std::string>> Made; // (for a report)
   if (F->isFunction()) {
     Values V = valuesOf(F->getResultType());
     ArrayInfo Info;
@@ -3434,6 +3493,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
           Fields[{F->getResultVar(), Field}] = C;
         if (Record)
           Record->push_back(C);
+        Made.push_back({Name + "." + Field->getName().Spelling.str() +
+                            (IsArray ? "[]" : ""),
+                        C});
       }
     } else if (V.Sort.empty() && !Whole) {
       unsupported("the result of '" + Name + "': " +
@@ -3442,10 +3504,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
       return "0";
     } else {
     Result = declare(Base, Whole ? Info.sort() : V.Sort);
+    Made.push_back({Name + (Whole ? "[]" : ""), Result});
     if (V.Sort == "Int")
       assume(within(Result, V));
     if (Whole) {
       std::string Length = declare(Base + ".len", "Int");
+      Made.push_back({"Length(" + Name + ")", Length});
       assume(app("and", app("<=", "0", Length),
                  app("<=", Length, num(Info.Capacity))));
       if (F->getResultVar())
@@ -3465,6 +3529,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
   bool Given = Promises && !Here.contains(F);
   if (Given)
     reach("before " + Name, L);
+  size_t Mark = R.Commands.size();
   for (const RoutineDecl::Contract &C : F->getContracts()) {
     if (!C.Ensures || Path == "false")
       continue;
@@ -3483,6 +3548,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
   }
   if (Given)
     reach("after " + Name, L);
+  chosen("call " + Name, L, Before, Made, Mark);
   if (F == Cur)
     mayNotEnd("a recursive call");
   else if ((Promises || !Changes.empty()) && !llvm::is_contained(R.Relied, F))
@@ -4563,6 +4629,7 @@ void Encoder::loop(Stmt *S) {
 
   Invariants("the invariant may not hold on entry");
   Recording.push_back(S);
+  State Before = Now;
   // Some iteration: what the loop writes is anything.
   if (Known) {
     auto It = Known->find(S);
@@ -4578,7 +4645,9 @@ void Encoder::loop(Stmt *S) {
         assume(implies(Path, V));
       }
   };
+  size_t Mark = R.Commands.size();
   Assumed();
+  chosen("loop", S->getBeginLoc(), Before, {}, Mark);
 
   Flow Out{"false", {}};
   if (While) {
@@ -4705,6 +4774,7 @@ void Encoder::forLoop(ForStmt *S) {
 
   Invariants(A, "true", "the invariant may not hold on entry");
   Recording.push_back(S);
+  State Before = Now;
   if (Known) {
     auto It = Known->find(S);
     if (It != Known->end())
@@ -4716,7 +4786,9 @@ void Encoder::forLoop(ForStmt *S) {
   // (only where it runs: between bounds the wrong way round is nothing)
   assume(implies(Path, app("and", app(Le, A, K), app(Le, K, B))));
   setCurrent(I, K);
+  size_t Mark = R.Commands.size();
   Invariants(K, "true", nullptr);
+  chosen("loop", At, Before, {}, Mark, static_cast<int>(I));
   for (ProcCallStmt *C : Cs) { // (run as an iteration starts)
     InClause = true;
     expr(C->getArgs()[0]);
