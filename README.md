@@ -75,9 +75,14 @@ repository to use it.
   /plugin install p3@p3
   ```
 
-  Then restart Claude Code, or run `/reload-plugins`. To get later versions, run
-  `claude plugin update p3@p3` in a shell and restart, or turn on auto-update for
-  `p3` under **Marketplaces** in `/plugin`.
+  Then restart Claude Code, or run `/reload-plugins`. To get later versions, turn
+  on auto-update for `p3` under **Marketplaces** in `/plugin`, or run both of
+  these in a shell and restart:
+
+  ```sh
+  claude plugin marketplace update p3     # what is there
+  claude plugin update p3@p3              # and take it
+  ```
 
 - **Claude Code**, by hand: the skill is one file. This installs it for all your
   projects, and updates it when run again:
