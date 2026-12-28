@@ -5914,6 +5914,11 @@ begin
   array_ := e^.typ;
   if arrayOf(e^.typ, info) then
   begin
+    if info.isDyn then { (its bytes are the pointer to the elements) }
+    begin
+      unsupported('the bytes of a dynamic array variable', e^.b);
+      exit;
+    end;
     if not arrayTerm(e, t) then
       exit;
     if t.info.isStatic then

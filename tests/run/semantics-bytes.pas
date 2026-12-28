@@ -13,6 +13,8 @@ var
   a: array[1..5] of Byte;
   r: TR;
   i: Integer;
+  d: array of Integer;
+  p: Int64;
 begin
   // A row of an array of arrays is an array: copied, both ways.
   n[1, 2] := 65535;
@@ -37,4 +39,9 @@ begin
   Move(w[1], w[0], 3 * SizeOf(w[0]));
   WriteLn('M2b ', w[0], w[1], w[2], w[3]);
   // CHECK: M2b 1233
+  // The bytes of a dynamic array variable are a pointer, not its elements (here all 0).
+  SetLength(d, 2); p := 0;
+  Move(d, p, SizeOf(d));
+  WriteLn('M2d ', p <> 0, ' ', d[0], d[1]);
+  // CHECK: M2d TRUE 00
 end.
