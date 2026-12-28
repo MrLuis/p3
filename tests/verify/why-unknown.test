@@ -1,0 +1,145 @@
+; p3 verify --why-unknown: all that keeps a routine unknown, not only the first reason, and
+; at the end how many routines each kind of reason keeps unknown. The first reason is the one
+; that is reported without the option, and nothing that is only looked at for this changes
+; what is proved. --json always has the list.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc --why-unknown %t/a.pas | FileCheck %s --check-prefix=WHY --strict-whitespace
+; RUN: %p3-project verify --mode=objfpc %t/a.pas | FileCheck %s --check-prefix=PLAIN --implicit-check-not="and: " --implicit-check-not="why unknown"
+; RUN: %p3-project verify --mode=objfpc --json %t/a.pas | FileCheck %s --check-prefix=JSON
+; RUN: %p3-project --mode=objfpc --emit-smt %t/a.pas -o - | FileCheck %s --check-prefix=SMT
+; RUN: %p3-project verify --mode=objfpc %t/object.pas | FileCheck %s --check-prefix=OBJECT
+
+; WHY: :13: proved   Fine (2 checks)
+; WHY-NEXT: :18: unknown  Three: 'SetLength' of this type: a dynamic array (line 21)
+; WHY-NEXT:     and: writing an element of a dynamic array (line 24)
+; WHY-NEXT:     and: a call of 'WriteLn' (line 25)
+; What is inside a statement that is not understood is looked at too, and a loop there is one:
+; Break is in it, and its clauses are clauses.
+; WHY-NEXT: :28: unknown  Inside: a 'try' statement (line 31)
+; WHY-NEXT:     and: 'in' of a set with an element that is not a constant (line 34)
+; WHY-NEXT:     and: 'SetLength' of this type: a dynamic array (line 36)
+; WHY-NEXT:     and: this statement: a 'raise' (line 39)
+; The other arguments of a call, and the parts of an expression.
+; WHY-NEXT: :43: unknown  Parts: an argument of this type: a pointer (line 45)
+; WHY-NEXT:     and: 'in' of a set with an element that is not a constant (line 45)
+; WHY-NEXT: :48: unknown  OneKind: this statement: a 'raise' (line 50)
+; WHY-NEXT:     and: this statement: a 'raise' (line 51)
+; WHY-NEXT: :54: unknown  Contract: this expression: what a pointer points to (line 55)
+; WHY-NEXT:     and: this expression: what a pointer points to (line 56)
+; WHY-NEXT:     and: a call of 'WriteLn' (line 58)
+; What a generic routine names has no types: that is the one reason.
+; WHY-NEXT: :61: unknown  Pick: a generic routine, which has types only where it is used (line 61)
+; WHY-NEXT: :69: unknown  (main program): the statements of a program or unit are not verified yet
+; WHY-NEXT: why unknown: the routines that have only this reason, and all that have it
+; WHY-NEXT: {{^}}     1      2  this statement: a 'raise'
+; WHY-NEXT: {{^}}     1      1  a generic routine, which has types only where it is used
+; WHY-NEXT: {{^}}     1      1  the statements of a program or unit are not verified yet
+; WHY-NEXT: {{^}}     0      2  'in' of a set with an element that is not a constant
+; WHY-NEXT: {{^}}     0      2  'setlength' of this type: a dynamic array
+; WHY-NEXT: {{^}}     0      2  a call of 'writeln'
+; WHY-NEXT: {{^}}     0      1  a 'try' statement
+; WHY-NEXT: {{^}}     0      1  an argument of this type: a pointer
+; WHY-NEXT: {{^}}     0      1  this expression: what a pointer points to
+; WHY-NEXT: {{^}}     0      1  writing an element of a dynamic array
+; WHY-NEXT: assumed:
+
+; PLAIN: unknown  Three: 'SetLength' of this type: a dynamic array (line 21)
+; PLAIN-NEXT: unknown  Inside: a 'try' statement (line 31)
+
+; JSON: "name":"Three","reason":"'SetLength' of this type: a dynamic array (line 21)","reasons":["'SetLength' of this type: a dynamic array (line 21)","writing an element of a dynamic array (line 24)","a call of 'WriteLn' (line 25)"],"status":"unknown"}
+; JSON-SAME: "name":"(main program)","reason":"[[MAIN:[^"]*]]","reasons":["[[MAIN]]"],"status":"unknown"}
+
+; SMT: ; routine Three (line 18)
+; SMT-NEXT: ; unknown: 'SetLength' of this type: a dynamic array (line 21)
+; SMT-NEXT: ; also: writing an element of a dynamic array (line 24)
+
+; (the self-hosted compiler took what it knows of the object for its value, and named the
+; array instead)
+; OBJECT: unknown  Keep: a variable of this type: 'T' (an object) (line 9)
+
+;--- a.pas
+program a;
+{ (a comment) }
+uses sysutils;
+type
+  TInts = array of Integer;
+  PInt = ^Integer;
+
+procedure Take(P: PInt; B: Boolean);
+begin
+end;
+
+{ (what is proved stays so) }
+function Fine(N: Integer): Integer;
+begin
+  Result := N div 2;
+end;
+
+procedure Three(N: Integer);
+var A: TInts;
+begin
+  SetLength(A, 3);
+  if N > 0 then
+    Dec(N);
+  A[0] := N;
+  WriteLn(N);
+end;
+
+procedure Inside(N, M: Integer);
+var I: Integer; A: TInts;
+begin
+  try
+    for I := 1 to 3 do begin
+      invariant I > 0;
+      if I in [M] then
+        Break;
+      SetLength(A, I);
+    end;
+  except
+    raise;
+  end;
+end;
+
+procedure Parts(P: PInt; N: Integer);
+begin
+  Take(P, N in [N]);
+end;
+
+procedure OneKind;
+begin
+  raise Exception.Create('one');
+  raise Exception.Create('two');
+end;
+
+procedure Contract(P: PInt);
+  requires P^ > 0;
+  ensures P^ > 0;
+begin
+  WriteLn;
+end;
+
+generic function Pick<T>(A, B: T): T;
+begin
+  if A > B then
+    Pick := A
+  else
+    Pick := B;
+end;
+
+begin
+  Three(Fine(1));
+end.
+;--- object.pas
+program objects;
+type
+  TThing = class F: Integer; end;
+procedure Keep;
+var T: TThing; A: array[0..1] of TThing;
+begin
+  T := TThing.Create;
+  T.F := 1;
+  A[0] := T;
+end;
+begin
+end.

@@ -146,6 +146,11 @@ type
     at: string;
     now: TPtrList; { of PStr }
   end;
+  PReason = ^TReason;
+  TReason = record
+    line: longint;
+    text: string;
+  end;
   { the Breaks and Continues of the loop being encoded }
   PLoop = ^TLoop;
   TLoop = record
@@ -190,6 +195,12 @@ var
   counters: TPtrList;       { of PCounter: the names declared }
   script: TBuf;             { the commands }
   unknownWhy: string;       { why the routine is unknown ('': encoded) }
+  unknownLine: longint;     { the line of that }
+  { collect all that is unsupported, instead of stopping at the first: what is
+    encoded then is of no use }
+  collecting: boolean;
+  reasons: TPtrList;        { of PReason, by line and text }
+  seenStatements: TPtrList; { by stmt, while collecting }
   obligations: longint;
   { the variables (arrays, strings, fields) that the expression has read and is
     to use after its next operands: a call there must not change them (O11) }
@@ -255,7 +266,186 @@ procedure unsupported(const what: string; loc: TLoc);
 begin
   if failed then
     exit;
-  unknownWhy := what + ' (line ' + intToStr(locLine(loc)) + ')';
+  unknownLine := locLine(loc);
+  unknownWhy := what + ' (line ' + intToStr(unknownLine) + ')';
+end;
+
+{ Notes the reason, and goes on as if there were none. }
+procedure note;
+var
+  r: PReason;
+  i, k: longint;
+begin
+  i := 0;
+  while i < reasons.count do
+  begin
+    r := PReason(listGet(reasons, i));
+    if (r^.line > unknownLine) or
+       ((r^.line = unknownLine) and (r^.text >= unknownWhy)) then
+      break;
+    i := i + 1;
+  end;
+  r := nil;
+  if i < reasons.count then
+    r := PReason(listGet(reasons, i));
+  if (r = nil) or (r^.text <> unknownWhy) then
+  begin
+    new(r);
+    r^.line := unknownLine;
+    r^.text := unknownWhy;
+    listAdd(reasons, r);
+    for k := reasons.count - 1 downto i + 1 do
+      reasons.items^[k] := reasons.items^[k - 1];
+    reasons.items^[i] := r;
+  end;
+  unknownWhy := '';
+  { (what a clause or a call was in the middle of) }
+  quiet := false;
+  inClause := false;
+  inEnsuresClause := false;
+  inOld := false;
+  recordResult := nil;
+  listInit(quantified);
+  listInit(bound);
+  listInit(oldBound);
+  listInit(boundLength);
+  listInit(oldBoundLength);
+  listInit(boundField);
+  listInit(oldBoundField);
+  listInit(names);
+  listInit(expanding);
+  listInit(reading);
+end;
+
+{ Ends the encoding where a statement or a clause failed; false when all the
+  reasons are collected: this one is noted, and what follows is looked at. }
+function stops: boolean;
+begin
+  if failed and collecting then
+    note;
+  stops := failed;
+end;
+
+{ What a reason calls a value of type t. }
+function typeText(t: PType): string;
+begin
+  if t = nil then
+    exit('a value of no known type');
+  case t^.kind of
+    tyClass: typeText := 'an object';
+    tyClassRef: typeText := 'a class';
+    tyInterface: typeText := 'an interface';
+    tyPointer, tyNil: typeText := 'a pointer';
+    tyRecord: typeText := 'a record';
+    tySet: typeText := 'a set';
+    tyFile: typeText := 'a file';
+    tyRoutine: typeText := 'a routine';
+    tyStringLit, tyShortString, tyAnsiString: typeText := 'a string';
+    tyDynArray: typeText := 'a dynamic array';
+    tyArray, tyOpenArray, tyArrayOfConst: typeText := 'an array';
+    tySpan: typeText := 'a span';
+    tyVector: typeText := 'a vector';
+    tyReal: typeText := 'a real number';
+    tyBoolean: typeText := 'a Boolean';
+    tyUntyped: typeText := 'an untyped parameter';
+    tyTask, tyToken, tyIterator: typeText := 'a task or iterator';
+  else
+    typeText := 'a number';
+  end;
+end;
+
+{ What a reason calls the expression e. }
+function exprText(e: PNode): string;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  case e^.kind of
+    nkNameRef:
+      begin
+        if e^.refDecl <> nil then
+          if e^.refDecl^.kind = dkProperty then
+            exit('a property');
+        if e^.refWith = nil then
+          exprText := typeText(e^.typ)
+        else if e^.refWith^.isSelf then
+          exprText := 'a field of Self (' + typeText(e^.typ) + ')'
+        else
+          exprText := 'a name from a with statement';
+      end;
+    nkIndex:
+      if e^.idxProp <> nil then
+        exprText := 'a property'
+      else
+        exprText := 'an element';
+    nkField:
+      begin
+        if e^.fieldDecl <> nil then
+          if e^.fieldDecl^.kind = dkProperty then
+            exit('a property');
+        exprText := 'a field (' + typeText(e^.typ) + ')';
+      end;
+    nkDeref: exprText := 'what a pointer points to';
+    nkCall, nkIndirectCall, nkInherited: exprText := 'a call';
+    nkSlice: exprText := 'a slice';
+    nkNil: exprText := 'nil';
+    nkAddrOf: exprText := 'an address';
+    nkSetCtor: exprText := 'a set';
+    nkTemplate: exprText := 'a template string';
+    nkCondExpr: exprText := 'an ''if'' expression';
+    nkCaseExpr: exprText := 'a ''case'' expression';
+    nkTuple: exprText := 'a tuple';
+    nkAwait: exprText := 'an ''await''';
+    nkSpawn: exprText := 'a ''spawn''';
+    nkPropagate: exprText := 'a ''?''';
+    nkSafeNav: exprText := 'a ''?.''';
+    nkCoalesce: exprText := 'a ''??''';
+    nkMove: exprText := 'a ''move''';
+    nkWithCopy: exprText := 'a changed copy of a record';
+    nkAggregate: exprText := 'a list of values';
+  else
+    exprText := typeText(e^.typ);
+  end;
+end;
+
+{ What a reason calls the statement s. }
+function stmtText(s: PNode): string;
+begin
+  case s^.kind of
+    nkRaise: stmtText := 'a ''raise''';
+    nkForIn: stmtText := 'a ''for in'' loop';
+    nkVarDecl: stmtText := 'a variable declared here';
+    nkDestructure: stmtText := 'a tuple taken apart';
+    nkLabeled: stmtText := 'a label';
+    nkGoto: stmtText := 'a ''goto''';
+    nkIndirectCallStmt: stmtText := 'a call of a member or a variable';
+    nkExprStmt: stmtText := 'an ''await'' or a ''spawn''';
+    nkScope: stmtText := 'a ''scope''';
+    nkDetached: stmtText := 'a ''detached'' call';
+    nkYield: stmtText := 'a ''yield''';
+  else
+    stmtText := 'a statement of another kind';
+  end;
+end;
+
+{ Why a call of d, which the encoder does not follow, is not. }
+function callText(d: PDecl): string;
+begin
+  callText := '';
+  if d = nil then
+    exit;
+  if d^.kind = dkType then
+    callText := ': a conversion'
+  else if d^.kind = dkRoutine then
+    if (d^.asyncType <> nil) or (d^.iterType <> nil) then
+      callText := ': an async routine or iterator'
+    else if d^.isVarArgs then
+      callText := ': a varargs routine'
+    else if (d^.ownerClass <> nil) or identValid(d^.methodClassName) then
+      callText := ': a method'
+    else
+      callText := ': with these arguments'
+  else if d^.kind <> dkBuiltin then
+    callText := ': a routine in a variable';
 end;
 
 { An integer as a term. }
@@ -1330,8 +1520,10 @@ var
   info: TArrayInfo;
   isArray, isLocal: boolean;
 begin
+  { (not what is known of an object variable: it has no value here) }
   for i := 0 to vars.count - 1 do
-    if (varAt(i)^.decl = d) and (varAt(i)^.field = nil) then
+    if (varAt(i)^.decl = d) and (varAt(i)^.field = nil) and
+       not (varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner) then
       exit(i);
   variable := -1;
   v := valuesOf(d^.varType);
@@ -1341,7 +1533,7 @@ begin
   if (v.sort = 0) and not isArray then
   begin
     unsupported('a variable of this type: ''' + nameStr(d^.ident.spelling) +
-                '''', loc);
+                ''' (' + typeText(d^.varType) + ')', loc);
     exit;
   end;
   if (d^.absTarget <> nil) or d^.varExternal then
@@ -2227,7 +2419,7 @@ begin
       exit;
     if t.info.innerCount = 0 then
     begin
-      unsupported('this array', e^.b);
+      unsupported('this array: ' + exprText(e), e^.b);
       exit;
     end;
     term := element(t, e^.index, e^.index^.b);
@@ -2253,7 +2445,7 @@ begin
     if ((e^.convOp <> nil) and not e^.convSuspended) or
        not fieldArray(f^.fieldType, t.info) then
     begin
-      unsupported('this array', e^.b);
+      unsupported('this array: ' + exprText(e), e^.b);
       exit;
     end;
     d := cur^.selfVar;
@@ -2269,7 +2461,7 @@ begin
       ok := fieldArray(e^.fieldDecl^.fieldType, t.info);
     if not ok then
     begin
-      unsupported('this array', e^.b);
+      unsupported('this array: ' + exprText(e), e^.b);
       exit;
     end;
     t.decl := d;
@@ -2289,7 +2481,7 @@ begin
        not arrayOf(d^.varType, t.info) or
        ((e^.convOp <> nil) and not e^.convSuspended) then
     begin
-      unsupported('this array', e^.b);
+      unsupported('this array: ' + exprText(e), e^.b);
       exit;
     end;
     t.decl := d;
@@ -2351,7 +2543,7 @@ begin
     exit;
   if t.info.innerCount > 0 then { (a row, where a number is wanted) }
   begin
-    unsupported('this array', e^.b);
+    unsupported('this array: ' + exprText(e), e^.b);
     exit;
   end;
   sel := app('select', t.term, k);
@@ -2422,7 +2614,7 @@ begin
     exit;
   if x^.idxProp <> nil then
   begin
-    unsupported('assigning to this', x^.b);
+    unsupported('assigning to this: ' + exprText(x), x^.b);
     exit;
   end;
   if not arrayTerm(x^.base, t) then
@@ -2437,7 +2629,7 @@ begin
     exit;
   if t.index < 0 then
   begin
-    unsupported('assigning to this', x^.b);
+    unsupported('assigning to this: ' + exprText(x), x^.b);
     exit;
   end;
   mayModify(varAt(t.index)^.decl, varAt(t.index)^.field, x^.b);
@@ -3109,7 +3301,7 @@ procedure setText(const dest, source: TArrayTerm; loc: TLoc);
 begin
   if (dest.index < 0) or (dest.pathCount > 0) then
   begin
-    unsupported('assigning to this', loc);
+    unsupported('assigning to this: a string', loc);
     exit;
   end;
   mayModify(varAt(dest.index)^.decl, varAt(dest.index)^.field, loc);
@@ -3146,7 +3338,8 @@ begin
     target_ := PNode(listGet(s^.args, 0));
   if not isText(target_) or ((kind = bkSetLength) and (s^.args.count <> 2)) then
   begin
-    unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type', at);
+    unsupported('''' + nameStr(s^.callee.spelling) + ''' of this type: ' +
+                typeText(target_^.typ), at);
     exit;
   end;
   mark := reading.count;
@@ -3741,7 +3934,10 @@ begin
     ok := plain(dest^.varType);
   if not ok then
   begin
-    unsupported('assigning to this record', at);
+    if dest <> nil then
+      unsupported('assigning to this record: from ' + exprText(value), at)
+    else
+      unsupported('assigning to this record: not a variable', at);
     exit;
   end;
   a := fields(source, value^.b);
@@ -3793,7 +3989,8 @@ begin
      (dest.info.isStatic and ((source.info.lo <> dest.info.lo) or
                               (source.info.hi <> dest.info.hi))) then
   begin
-    unsupported('assigning to this array', s^.target^.b);
+    unsupported('assigning to this array: ' + typeText(s^.target^.typ),
+                s^.target^.b);
     exit;
   end;
   mayModify(varAt(dest.index)^.decl, varAt(dest.index)^.field, s^.target^.b);
@@ -3888,7 +4085,8 @@ begin
   at := e^.opLoc;
   if not ((lv.sort in [sortFP64, sortInt]) and (rv.sort in [sortFP64, sortInt])) then
   begin
-    unsupported('''' + opSpelling(op) + ''' on these types', at);
+    unsupported('''' + opSpelling(op) + ''' on these types: a real number',
+                at);
     exit;
   end;
   a := toFp(l, lv);
@@ -3904,7 +4102,8 @@ begin
   end;
   if valuesOf(e^.typ).sort <> sortFP64 then
   begin
-    unsupported('''' + opSpelling(op) + ''' on these types', at);
+    unsupported('''' + opSpelling(op) + ''' on these types: a real number',
+                at);
     exit;
   end;
   case op of
@@ -3932,6 +4131,7 @@ var
   info: TArrayInfo;
   whole: TArrayTerm;
   count: int64;
+  wrong: PType;
 begin
   binary := '0';
   if e^.binConstRef <> nil then
@@ -3973,7 +4173,12 @@ begin
   rv := valuesOf(e^.rhs^.typ);
   if (lv.sort = 0) or (rv.sort = 0) then
   begin
-    unsupported('''' + opSpelling(op) + ''' on these types', e^.opLoc);
+    if lv.sort = 0 then
+      wrong := e^.lhs^.typ
+    else
+      wrong := e^.rhs^.typ;
+    unsupported('''' + opSpelling(op) + ''' on these types: ' + typeText(wrong),
+                e^.opLoc);
     exit;
   end;
   l := expr(e^.lhs);
@@ -4417,7 +4622,7 @@ begin
     end;
     if pv.sort = 0 then
     begin
-      unsupported('an argument of this type', a^.b);
+      unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
       exit;
     end;
     v := expr(a);
@@ -4503,7 +4708,7 @@ begin
      (f^.asyncType <> nil) or (f^.iterType <> nil) or f^.isVarArgs or
      (args.count <> f^.params.count) or (args.count > 255) then
   begin
-    unsupported('a call of ''' + name + '''', loc);
+    unsupported('a call of ''' + name + '''' + callText(f), loc);
     exit;
   end;
   listInit(values);
@@ -4577,7 +4782,7 @@ begin
       if isArray then
         unsupported('a dynamic array argument', a^.b)
       else
-        unsupported('an argument of this type', a^.b);
+        unsupported('an argument of this type: ' + typeText(p^.varType), a^.b);
       exit;
     end;
     if isArray then
@@ -4616,7 +4821,7 @@ begin
       if i < 0 then
       begin
         if not failed then
-          unsupported('assigning to this', a^.b);
+          unsupported('assigning to this: ' + exprText(a), a^.b);
         exit;
       end;
       if not isArray then
@@ -4779,7 +4984,8 @@ begin
       end
     else if (pv.sort = 0) and not isWhole then
     begin
-      unsupported('the result of ''' + name + '''', loc);
+      unsupported('the result of ''' + name + ''': ' +
+                  typeText(f^.resultType), loc);
       exit;
     end
     else if isWhole then
@@ -4955,14 +5161,14 @@ begin
   end;
   if (d = nil) or (d^.kind <> dkBuiltin) or (e^.args.count <> 1) then
   begin
-    unsupported('a call of ''' + name + '''', e^.b);
+    unsupported('a call of ''' + name + '''' + callText(d), e^.b);
     exit;
   end;
   arg := PNode(listGet(e^.args, 0));
   a := valuesOf(arg^.typ);
   if a.sort = 0 then
   begin
-    unsupported('''' + name + ''' of this type', e^.b);
+    unsupported('''' + name + ''' of this type: ' + typeText(arg^.typ), e^.b);
     exit;
   end;
   v := expr(arg);
@@ -5121,7 +5327,7 @@ begin
             readParam(i);
           exit(current(i));
         end;
-        unsupported('''' + nameStr(e^.ref.spelling) + '''', e^.b);
+        unsupported('''' + nameStr(e^.ref.spelling) + ''': ' + exprText(e), e^.b);
       end;
     nkIndex: expr := select_(e);
     nkField: expr := fieldValue(e);
@@ -5129,7 +5335,7 @@ begin
     nkUnary: expr := unary(e);
     nkCall: expr := callFunction(e);
   else
-    unsupported('this expression', e^.b);
+    unsupported('this expression: ' + exprText(e), e^.b);
   end;
 end;
 
@@ -5155,7 +5361,7 @@ begin
     if not varAt(i)^.isArray then
       exit(i);
   end;
-  unsupported('assigning to this', e^.b);
+  unsupported('assigning to this: ' + exprText(e), e^.b);
   target := -1;
 end;
 
@@ -5193,6 +5399,8 @@ begin
     goal := expr(c^.cond);
     inEnsuresClause := false;
     inClause := false;
+    if collecting and failed then
+      note;
     check(goal, 'ensures (line ' + intToStr(locLine(c^.loc)) + ')', loc);
   end;
   { a caller puts its argument where an ensures names a value parameter (in
@@ -5596,7 +5804,7 @@ begin
   end;
   if (d = nil) or (d^.kind <> dkBuiltin) then
   begin
-    unsupported('a call of ''' + name + '''', s^.b);
+    unsupported('a call of ''' + name + '''' + callText(d), s^.b);
     exit;
   end;
   at := s^.b;
@@ -5694,7 +5902,8 @@ begin
         dest := varAt(i)^.values;
         if dest.sort <> sortInt then
         begin
-          unsupported('''' + name + ''' of this type', at);
+          unsupported('''' + name + ''' of this type: ' +
+                      typeText(PNode(listGet(s^.args, 0))^.typ), at);
           exit;
         end;
         if s^.args.count > 1 then
@@ -6296,7 +6505,229 @@ begin
   forget(i);
 end;
 
+{ Something in e, or around it, is unsupported: notes what else is in it. A
+  part without a value of its own here (an array, an object) is looked at
+  through its parts. }
+procedure partsOf(e: PNode); forward;
+
+procedure probe(e: PNode);
+var
+  v: string;
+  t: TArrayTerm;
+begin
+  if e = nil then
+    exit;
+  if e^.typ <> nil then
+    if valuesOf(e^.typ).sort <> 0 then
+    begin
+      v := expr(e);
+      if not failed then
+        exit;
+      note;
+    end
+    else if isText(e) then
+    begin
+      if stringTerm(e, t) then
+        { (nothing in it is) };
+      if not failed then
+        exit;
+      note;
+    end;
+  partsOf(e);
+end;
+
+procedure probeAll(const list: TPtrList);
+var
+  i: longint;
+begin
+  for i := 0 to list.count - 1 do
+    probe(PNode(listGet(list, i)));
+end;
+
+procedure partsOf(e: PNode);
+begin
+  case e^.kind of
+    nkParen, nkDeref: probe(e^.inner);
+    nkUnary: probe(e^.operand);
+    nkBinary:
+      if e^.binConstRef = nil then
+      begin
+        probe(e^.lhs);
+        probe(e^.rhs);
+      end;
+    nkCall: probeAll(e^.args);
+    nkIndirectCall:
+      begin
+        partsOf(e^.calleeExpr); { (what is called has no value here) }
+        probeAll(e^.args);
+      end;
+    nkFormatted:
+      begin
+        probe(e^.fmtValue);
+        probe(e^.fmtWidth);
+        probe(e^.fmtPrecision);
+      end;
+    nkTemplate: probeAll(e^.tmplParts);
+    nkIndex:
+      begin
+        probe(e^.base);
+        probe(e^.index);
+      end;
+    nkSlice:
+      begin
+        probe(e^.sliceBase);
+        probe(e^.sliceLo);
+        probe(e^.sliceHi);
+      end;
+    nkField: probe(e^.base);
+    nkCondExpr:
+      begin
+        probe(e^.ceCond);
+        probe(e^.ceThen);
+        probe(e^.ceElse);
+      end;
+  else
+  end;
+end;
+
+procedure stmtAll(const list: TPtrList);
+var
+  i: longint;
+begin
+  for i := 0 to list.count - 1 do
+    stmt(PNode(listGet(list, i)));
+end;
+
+{ The statements of a loop, and its clauses. }
+procedure loopParts(const list: TPtrList);
+var
+  i: longint;
+  subs, cs: TPtrList;
+  v: string;
+begin
+  subs := list;
+  if list.count = 1 then
+    bodyStatements(PNode(listGet(list, 0)), subs);
+  clauses(subs, cs);
+  for i := 0 to cs.count - 1 do
+  begin
+    v := clauseValue(PNode(listGet(cs, i)));
+    if failed then
+      note;
+  end;
+  startLoop(nil);
+  stmtAll(subs);
+  loops.count := loops.count - 1;
+end;
+
+{ The same for the statement s, where something is unsupported. }
+procedure statementParts(s: PNode);
+var
+  i: longint;
+  body: TPtrList;
+begin
+  listInit(body);
+  case s^.kind of
+    nkAssign:
+      begin
+        probe(s^.value);
+        partsOf(s^.target); { (which is written, not read) }
+      end;
+    nkIf:
+      begin
+        probe(s^.cond);
+        stmt(s^.thenStmt);
+        stmt(s^.elseStmt);
+      end;
+    nkCase:
+      begin
+        probe(s^.selector);
+        for i := 0 to s^.arms.count - 1 do
+          stmt(PCaseArm(listGet(s^.arms, i))^.body);
+        stmtAll(s^.elseBody);
+      end;
+    nkProcCall:
+      if s^.asmBlock = nil then
+        probeAll(s^.args);
+    nkIndirectCallStmt: partsOf(s^.calleeExpr);
+    nkWhile:
+      begin
+        probe(s^.cond);
+        listAdd(body, s^.thenStmt);
+        loopParts(body);
+      end;
+    nkRepeat:
+      begin
+        probe(s^.untilCond);
+        loopParts(s^.stmts);
+      end;
+    nkFor:
+      begin
+        probe(s^.forInit);
+        probe(s^.forFinal);
+        listAdd(body, s^.forBody);
+        loopParts(body);
+      end;
+    nkForIn:
+      begin
+        probe(s^.inColl);
+        listAdd(body, s^.inBody);
+        loopParts(body);
+      end;
+    nkLabeled: stmt(s^.lblBody);
+    nkTry:
+      begin
+        stmtAll(s^.tryBody);
+        for i := 0 to s^.handlers.count - 1 do
+          stmt(PExceptHandler(listGet(s^.handlers, i))^.hBody);
+        stmtAll(s^.partBody);
+      end;
+    nkRaise:
+      if s^.raiseObj <> nil then
+        partsOf(s^.raiseObj); { (the exception's arguments) }
+    nkVarDecl: probe(s^.vdInit);
+    nkDestructure: probe(s^.dsValue);
+    nkScope: stmtAll(s^.scopeBody);
+  else
+    { (not with: what its names are is not known without it) }
+  end;
+end;
+
+procedure encodeStatement(s: PNode); forward;
+
 procedure stmt(s: PNode);
+var
+  i, outer, around: longint;
+  before: PFlow;
+begin
+  if not collecting then
+  begin
+    encodeStatement(s);
+    exit;
+  end;
+  if s = nil then
+    exit;
+  for i := seenStatements.count - 1 downto 0 do
+    if listGet(seenStatements, i) = pointer(s) then
+      exit;
+  listAdd(seenStatements, s);
+  outer := recording.count;
+  around := loops.count;
+  before := flow;
+  encodeStatement(s);
+  if not failed then
+    exit;
+  note;
+  recording.count := outer;
+  loops.count := around;
+  path := before^.at;
+  copyState(before^.now, state);
+  statementParts(s);
+  path := before^.at;
+  copyState(before^.now, state);
+end;
+
+procedure encodeStatement(s: PNode);
 var
   i: longint;
   v, what: string;
@@ -6338,14 +6769,14 @@ begin
     nkIndirectCallStmt:
       if not freeObject(s) then
         if not callMethod(s) then
-          unsupported('this statement', s^.b);
+          unsupported('this statement: ' + stmtText(s), s^.b);
   else
     begin
       case s^.kind of
         nkWith: what := 'a ''with'' statement';
         nkTry: what := 'a ''try'' statement';
       else
-        what := 'this statement';
+        what := 'this statement: ' + stmtText(s);
       end;
       unsupported(what, s^.b);
     end;
@@ -6442,10 +6873,24 @@ var
   isArray: boolean;
 begin
   body := cur^.body;
+  d := cur;
+  while d <> nil do
+  begin
+    if d^.isGeneric or d^.isTemplateMember or
+       (d^.isLambda and not d^.lambdaDone) then
+    begin
+      { (Sema has not looked at it: nothing in it has a type) }
+      unsupported('a generic routine, which has types only where it is used',
+                  cur^.loc);
+      exit;
+    end;
+    d := d^.parent;
+  end;
   if (cur^.asyncType <> nil) or (cur^.iterType <> nil) then
   begin
     unsupported('an async routine or iterator', cur^.loc);
-    exit;
+    if stops then
+      exit;
   end;
   for i := 0 to cur^.params.count - 1 do
   begin
@@ -6461,6 +6906,8 @@ begin
   end;
   for i := 0 to preload.count - 1 do
     meet(PDecl(listGet(preload, i)), cur^.loc);
+  if collecting and failed then
+    note;
   { locals with an initial value }
   for i := 0 to body^.decls.count - 1 do
   begin
@@ -6469,11 +6916,17 @@ begin
       continue;
     k := variable(d, d^.loc);
     if k < 0 then
-      exit;
+    begin
+      if stops then
+        exit;
+      continue;
+    end;
     if d^.initValue.kind <> ckOrdinal then
     begin
       unsupported('this initial value', d^.loc);
-      exit;
+      if stops then
+        exit;
+      continue;
     end;
     if varAt(k)^.values.sort <> sortBool then
       assign(k, num(d^.initValue.intVal))
@@ -6490,12 +6943,12 @@ begin
     inClause := true;
     cond := expr(c^.cond);
     inClause := false;
-    if failed then
+    if stops then
       exit;
     assume(implies(path, cond));
   end;
   stmt(body^.body);
-  if path <> 'false' then
+  if (path <> 'false') or collecting then
     ensures(body^.body^.e - 3);
   if strictOn then
     elidability;
@@ -6704,6 +7157,7 @@ var
     listInit(recording);
     listInit(loops);
     noEnd := '';
+    listInit(seenStatements);
     encodeRoutine;
   end;
 
@@ -6716,6 +7170,44 @@ var
       listAdd(preload, varAt(k)^.decl);
     bufFree(script);
     encode;
+  end;
+
+  { The routine is unknown: finds all the reasons, by encoding it again as far
+    as what is unsupported lets it. Only the reasons are kept. }
+  procedure collect;
+  var
+    first: string;
+    time, k: longint;
+    keeps: string;
+  begin
+    first := unknownWhy;
+    keeps := notElidable;
+    listInit(reasons);
+    collecting := true;
+    listInit(preload);
+    haveKnown := false;
+    bufFree(script);
+    encode;
+    time := 1;
+    while hasLoops or ((time = 1) and changesAll) do
+    begin
+      if time = 3 then
+        break;
+      if time = 2 then
+      begin
+        copyState(writes, known_);
+        haveKnown := true;
+      end;
+      again;
+      time := time + 1;
+    end;
+    collecting := false;
+    unknownWhy := first;
+    notElidable := keeps;
+    bufAdd(outText, '; unknown: ' + first + #10);
+    for k := 0 to reasons.count - 1 do
+      if PReason(listGet(reasons, k))^.text <> first then
+        bufAdd(outText, '; also: ' + PReason(listGet(reasons, k))^.text + #10);
   end;
 
 begin
@@ -6756,7 +7248,7 @@ begin
   if failed then
   begin
     r^.keeps := unknownWhy;
-    bufAdd(outText, '; unknown: ' + unknownWhy + #10);
+    collect;
     bufFree(script);
     exit;
   end;

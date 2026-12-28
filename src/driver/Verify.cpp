@@ -19,12 +19,14 @@
 
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <set>
@@ -37,7 +39,7 @@ struct Options {
   std::string Solver;
   unsigned Seconds = 0; ///< per check (0: the project's, else 5)
   int Jobs = 0;         ///< solvers at once (0: the processors, up to 16)
-  bool ChecksOnly = false, Json = false, NoCache = false;
+  bool ChecksOnly = false, Json = false, NoCache = false, WhyUnknown = false;
   std::string WriteProofs; ///< --write-proofs=FILE
   std::string WriteElision; ///< --write-elision=FILE
   std::vector<std::string> IncludeDirs, Inputs;
@@ -47,12 +49,15 @@ struct Options {
 void usage(llvm::raw_ostream &OS) {
   OS << "usage: p3 verify [--checks-only] [--json] [--solver=PATH] "
         "[--timeout=SECONDS]\n"
-        "                 [--mode=MODE] [-I dir]... <file|directory>...\n"
+        "                 [--why-unknown] [--mode=MODE] [-I dir]... "
+        "<file|directory>...\n"
         "  Proves, with an SMT solver, that the routines cannot fail a check\n"
         "  (overflow, division by zero, ranges, Assert) and that their ensures\n"
         "  hold where their requires do.\n"
         "  --checks-only      what can fail, without the ensures\n"
         "  --json             write the result as JSON\n"
+        "  --why-unknown      all that is not understood in each routine, and how\n"
+        "                     many routines each kind of it keeps unknown\n"
         "  --solver=PATH      z3 or cvc5 (the one found on the PATH)\n"
         "  --timeout=SECONDS  for each check (5)\n"
         "  --jobs=N           solvers at once (the processors, up to 16)\n"
@@ -388,11 +393,40 @@ struct Script {
   }
 };
 
+/// A reason why a routine is unknown, without what is only true of that
+/// routine: the line and the names of its variables, fields and routines (those
+/// of what the language has, as in "a call of 'spancopy'", stay).
+std::string kindOfReason(llvm::StringRef Why) {
+  if (size_t P = Why.rfind(" (line "); P != llvm::StringRef::npos)
+    Why = Why.take_front(P);
+  if (!Why.contains("', which") && !Why.contains("': ") &&
+      !Why.contains(": '") && !Why.contains("' in a contract") &&
+      !Why.contains("type: '") && !Why.starts_with("the field '") &&
+      !Why.starts_with("passing "))
+    return Why.lower(); // (SetLength and setlength are one)
+  std::string Kind;
+  bool Quoted = false;
+  for (char C : Why) {
+    if (C == '\'') {
+      Quoted = !Quoted;
+      if (Quoted)
+        Kind += "'...'";
+    } else if (!Quoted) {
+      Kind += C;
+    }
+  }
+  return Kind;
+}
+
 struct Totals {
   unsigned Proved = 0, Failed = 0, Unknown = 0;
   unsigned NotAsked = 0; ///< checks that an earlier run gave up on
   bool Json = false;
   llvm::json::Array Routines; ///< (--json)
+  /// Of each kind of reason, the routines that have it, and those that have no
+  /// other (--why-unknown).
+  bool WhyUnknown = false;
+  std::map<std::string, std::pair<unsigned, unsigned>> Why;
   /// The checks proved, "path:line:col kind" (--write-proofs).
   std::set<std::string> Proofs;
   bool Strict = false;            ///< --write-elision
@@ -545,6 +579,19 @@ bool report(const std::vector<verify::Routine> &Routines,
       ++T.Unknown;
       Entry["status"] = "unknown";
       Entry["reason"] = R.Unsupported;
+      llvm::json::Array Reasons;
+      std::set<std::string> Kinds;
+      for (const std::string &Why : R.Reasons) {
+        if (T.WhyUnknown && Why != R.Unsupported)
+          T.text() << "    and: " << Why << '\n';
+        Reasons.push_back(Why);
+        Kinds.insert(kindOfReason(Why));
+      }
+      Entry["reasons"] = std::move(Reasons);
+      for (const std::string &Kind : Kinds) {
+        ++T.Why[Kind].first;
+        T.Why[Kind].second += Kinds.size() == 1;
+      }
       T.Routines.push_back(std::move(Entry));
       continue;
     }
@@ -694,6 +741,8 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
       O.Json = true;
     else if (A == "--no-cache")
       O.NoCache = true;
+    else if (A == "--why-unknown")
+      O.WhyUnknown = true;
     else if (A.consume_front("--write-proofs="))
       O.WriteProofs = A.str();
     else if (A.consume_front("--write-elision="))
@@ -752,6 +801,7 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
   bool OK = runner::expandInputs(O.Inputs, Files);
   Totals T;
   T.Json = O.Json;
+  T.WhyUnknown = O.WhyUnknown;
   T.Strict = !O.WriteElision.empty();
   Cache C;
   if (!O.NoCache)
@@ -797,6 +847,22 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
                             {"unknown", static_cast<int64_t>(T.Unknown)}};
     llvm::outs() << llvm::json::Value(std::move(Root)) << "\n";
   } else {
+    if (O.WhyUnknown && !T.Why.empty()) {
+      // (those that a change would win first)
+      std::vector<std::pair<std::string, std::pair<unsigned, unsigned>>> Kinds(
+          T.Why.begin(), T.Why.end());
+      std::stable_sort(Kinds.begin(), Kinds.end(),
+                       [](const auto &A, const auto &B) {
+                         return A.second.second != B.second.second
+                                    ? A.second.second > B.second.second
+                                    : A.second.first > B.second.first;
+                       });
+      llvm::outs() << "why unknown: the routines that have only this reason, "
+                      "and all that have it\n";
+      for (const auto &[Kind, Count] : Kinds)
+        llvm::outs() << llvm::format("%6u %6u  ", Count.second, Count.first)
+                     << Kind << '\n';
+    }
     for (const std::string &A : Assumed)
       llvm::outs() << "assumed: " << A << '\n';
     llvm::outs() << "p3 verify: " << T.Proved << " proved, " << T.Failed
