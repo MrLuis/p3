@@ -565,6 +565,7 @@ type
   end;
 
 function blockToGf(const b: TAesBlock): TGf;
+  modifies nothing;
 var
   i: longint;
   g: TGf;
@@ -581,6 +582,7 @@ end;
 
 { x * h in GF(2^128) with GCM's bit order, the same steps whatever the bits }
 function gfMul(const x, h: TGf): TGf;
+  modifies nothing;
 var
   z, v: TGf;
   i: longint;
@@ -608,6 +610,7 @@ end;
 
 { y := (y xor the 16 bytes at s[pos]) * h, the last block padded with zeros }
 procedure ghashData(var y: TGf; const h: TGf; const s: string);
+  modifies nothing;
 var
   b: TAesBlock;
   pos, i, k: longint;
@@ -1457,10 +1460,10 @@ begin
 
     m := (qword(t[0]) * qword(n0inv)) and $FFFFFFFF;
     c := (qword(t[0]) + m * qword(modN[0])) shr 32;
-    for j := 1 to k - 1 do
+    for j := 0 to k - 2 do
     begin
-      c := c + qword(t[j]) + m * qword(modN[j]);
-      t[j - 1] := cardinal(c and $FFFFFFFF);
+      c := c + qword(t[j + 1]) + m * qword(modN[j + 1]);
+      t[j] := cardinal(c and $FFFFFFFF);
       c := c shr 32;
     end;
     c := c + qword(t[k]);
