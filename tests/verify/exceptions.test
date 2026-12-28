@@ -65,6 +65,12 @@
 ; SECOND: proved   Real1 (
 ; SECOND: proved   Rec1 (
 ; SECOND: p3 verify: 11 proved, 5 failed, 0 unknown
+; The constructor may write an array that this one shares, and does when it runs.
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/c.pas | FileCheck %s --check-prefix=SHARED
+; RUN: %p3 --mode=objfpc %t/c.pas -o %t/c && %t/c | FileCheck %s --check-prefix=SHOWN
+; SHARED: failed   Shared: assertion
+; SHOWN: 9 0
+
 ; JSON: {"at":"raise","line":{{[0-9]+}},"name":"Put"}
 
 ;--- a.pas
@@ -402,4 +408,33 @@ procedure Lists(X: Integer); begin WriteLn(X:X); end;
 procedure Real1(X: Double); begin WriteLn(X:4:2, X); end;
 procedure Rec1; var A: array[1..2] of Integer; begin A[1] := 2; Write(A[1]); Write(A[3 - 1]); end;
 begin
+end.
+;--- c.pas
+program ctor;
+uses SysUtils;
+type
+  TI = array of Integer;
+  EPoke = class(Exception)
+    constructor Poke;
+  end;
+var G: TI;
+constructor EPoke.Poke;
+begin
+  G[0] := 9;
+end;
+procedure Shared;
+var A: TI; Was: Integer;
+begin
+  A := G;
+  if Length(A) = 0 then Exit;
+  Was := A[0];
+  try
+    raise EPoke.Poke;
+  except
+    WriteLn(A[0], ' ', Was); Assert(A[0] = Was);
+  end;
+end;
+begin
+  SetLength(G, 1);
+  Shared;
 end.

@@ -3417,6 +3417,10 @@ bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
       check("false",
             "calls '" + Name + "', which has no modifies clause", L, false);
   }
+  // A dynamic array is shared: what was called may have written one.
+  for (unsigned I = 0; I < Vars.size(); ++I)
+    if (Vars[I].IsArray && Vars[I].A.Dyn)
+      change(I, Name, L);
   return !failed();
 }
 
@@ -3670,10 +3674,6 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (!Vars[I].A.String)
         keep(Vars[I].D);
   }
-  // A dynamic array is shared: what was called may have written one.
-  for (unsigned I = 0; I < Vars.size(); ++I)
-    if (Vars[I].IsArray && Vars[I].A.Dyn)
-      Change(I);
   for (const VarArg &V : ByVar) {
     Change(V.I);
     if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
