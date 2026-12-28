@@ -169,6 +169,7 @@ const
   sortIntArray = 3;
   sortBoolArray = 4;
   sortFP64 = 5; { IEEE 754 binary64: a Double }
+  sortFPArray = 6;
   anyLength = 9223372036854775807; { of a string: it is not cut }
   fewChars = 16;            { told one by one }
   { what a method is called on: Self, or Self as its parent class }
@@ -596,6 +597,7 @@ begin
     sortBool: sortName := 'Bool';
     sortIntArray: sortName := '(Array Int Int)';
     sortFP64: sortName := '(_ FloatingPoint 11 53)';
+    sortFPArray: sortName := '(Array Int (_ FloatingPoint 11 53))';
   else
     sortName := '(Array Int Bool)';
   end;
@@ -992,13 +994,15 @@ begin
           a.innerHi[i + 1] := row.innerHi[i];
         end;
       end;
-  arrayOf := (a.elem.sort <> 0) and (a.elem.sort <> sortFP64);
+  arrayOf := a.elem.sort <> 0;
 end;
 
 function arraySort(const a: TArrayInfo): longint;
 begin
   if a.elem.sort = sortInt then
     arraySort := sortIntArray + 10 * a.innerCount
+  else if a.elem.sort = sortFP64 then
+    arraySort := sortFPArray + 10 * a.innerCount
   else
     arraySort := sortBoolArray + 10 * a.innerCount;
 end;
@@ -1778,7 +1782,7 @@ function fpLiteral(d: double): string;
 const
   digits = '0123456789abcdef';
 var
-  bits: int64;
+  bits: qword;
   i: longint;
   s: string;
 begin
@@ -1951,6 +1955,68 @@ begin
     bufAdd(script, '; weaker: (assert ' + facts + ')' + #10);
   bufAdd(script, '(define-fun ' + c + ' () Int ' + term + ')' + #10);
   opaque := c;
+end;
+
+function typeNameText(t: PType): string;
+var
+  buf: TBuf;
+  i: longint;
+  text: string;
+begin
+  bufInit(buf);
+  bufAddTypeName(buf, t);
+  text := '';
+  for i := 0 to longint(buf.len) - 1 do
+    text := text + buf.data^[i];
+  bufFree(buf);
+  typeNameText := text;
+end;
+
+{ Trunc or Round of the Double x, as a t (F6). name: of the type. }
+function truncated(const x: string; const t: TValues; isRound: boolean;
+                   const name: string; at: TLoc): string;
+const
+  zero = '(_ +zero 11 53)';
+var
+  mode, whole, fits, message, term, c: string;
+begin
+  whole := x;
+  if not isRound then
+    mode := 'RTZ'
+  else
+  begin
+    if isoModulo then
+      mode := 'RNA'
+    else
+      mode := 'RNE';
+    whole := '(fp.roundToIntegral ' + mode + ' ' + x + ')';
+  end;
+  { (the bounds are exact; a NaN is not between them) }
+  if t.bits = 64 then
+    fits := app('and', app('fp.leq', fpLiteral(-9223372036854775808.0), whole),
+                app('fp.lt', whole, fpLiteral(9223372036854775808.0)))
+  else
+    fits := app('and', app('fp.lt', fpLiteral(-2147483649.0), whole),
+                app('fp.lt', whole, fpLiteral(2147483648.0)));
+  if isRound then
+    message := '''round'''
+  else
+    message := '''trunc''';
+  check(fits, message + ' result does not fit in ' + name, at);
+  term := wrap('(bv2nat ((_ fp.to_sbv ' + intToStr(t.bits) + ') ' + mode + ' ' +
+               x + '))', t);
+  if quantified.count > 0 then
+    exit(term);
+  { The facts hold on every path, so also where x does not fit (and the bits
+    are any): the number is one of t there, but has no sign. }
+  c := nextName('bits');
+  bufAdd(script, '; weaker: (declare-const ' + c + ' Int)' + #10);
+  bufAdd(script, '; weaker: (assert ' + within(c, t) + ')' + #10);
+  bufAdd(script, '; weaker: (assert ' + app('=>', fits, app('and',
+         app('=>', app('fp.leq', zero, x), app('<=', '0', c)),
+         app('=>', app('fp.leq', x, zero), app('<=', c, '0')))) + ')' + #10);
+  bufAdd(script, '(define-fun ' + c + ' () Int ' + term + ')' + #10);
+  truncated := c;
 end;
 
 { Notes that an ensures names the value parameter. }
@@ -4723,6 +4789,20 @@ begin
         check(app1('not', app('fp.lt', v, '(_ +zero 11 53)')),
               '''sqrt'' of a negative number', at);
         exit('(fp.sqrt RNE ' + v + ')');
+      end;
+    bkTrunc, bkRound:
+      if (t.sort = sortInt) and (t.bits <> 0) and (a.sort = sortFP64) then
+        exit(truncated(v, t, d^.builtin = bkRound, typeNameText(e^.typ), at));
+    bkLn, bkExp, bkSin, bkCos, bkArctan:
+      { any Double (F6): the last bits are the library's, or the compiler's
+        where it computes a constant. In a forall it would be one for all. }
+      if (t.sort = sortFP64) and ((a.sort = sortFP64) or (a.sort = sortInt)) and
+         (quantified.count = 0) then
+      begin
+        if d^.builtin = bkLn then
+          check(app('fp.gt', toFp(v, a), '(_ +zero 11 53)'),
+                '''ln'' of zero or a negative number', at);
+        exit(declare('real', sortFP64));
       end;
     bkAbs:
       if (t.sort = sortFP64) and (a.sort = sortFP64) then

@@ -388,7 +388,7 @@ bool isMeasure(const ProcCallStmt *S) {
          BuiltinKind::LoopDecreases;
 }
 
-/// An array of numbers, Booleans, characters or enumerations: static (Lo..Hi),
+/// An array of numbers (a Double too), Booleans, characters or enumerations: static (Lo..Hi),
 /// open or dynamic (0..length-1), or a string (characters 1..length).
 struct ArrayInfo {
   Values Elem;
@@ -447,7 +447,7 @@ bool arrayOf(Type *T, ArrayInfo &A) {
     A.Inner = Row.Inner;
     A.Inner.insert(A.Inner.begin(), {Row.Lo, Row.Hi});
   }
-  return !A.Elem.Sort.empty() && A.Elem.Sort != FP64;
+  return !A.Elem.Sort.empty();
 }
 
 /// A static array, as a record's field can be one.
@@ -1257,6 +1257,8 @@ private:
   std::string compareText(BinaryExpr *E);
   std::string position(CallExpr *E);
   std::string inSet(BinaryExpr *E);
+  std::string truncated(const std::string &X, const Values &T, bool Round,
+                        llvm::StringRef Name, SourceLocation At);
   void setText(const ArrayTerm &To, const ArrayTerm &From, SourceLocation L);
   void editText(ProcCallStmt *S, BuiltinKind Kind);
   /// Whether Base names a record variable, and that variable.
@@ -3299,6 +3301,27 @@ std::string Encoder::call(CallExpr *E) {
       return "(fp.sqrt RNE " + X + ")";
     }
     break;
+  case BuiltinKind::Trunc:
+  case BuiltinKind::Round:
+    if (T.Sort == "Int" && T.Bits && A.Sort == FP64)
+      return truncated(V, T, B->getBuiltinKind() == BuiltinKind::Round,
+                       E->getType()->getName(), At);
+    break;
+  case BuiltinKind::Ln:
+  case BuiltinKind::Exp:
+  case BuiltinKind::Sin:
+  case BuiltinKind::Cos:
+  case BuiltinKind::Arctan:
+    // Any Double (F6): the last bits are the library's, or the compiler's
+    // where it computes a constant. In a `forall` it would be one for all.
+    if (T.Sort == FP64 && (A.Sort == FP64 || A.Sort == "Int") &&
+        Quantified.empty()) {
+      if (B->getBuiltinKind() == BuiltinKind::Ln)
+        check(app("fp.gt", toFp(V, A), "(_ +zero 11 53)"),
+              "'ln' of zero or a negative number", At);
+      return declare("real", FP64);
+    }
+    break;
   case BuiltinKind::Abs:
     if (T.Sort == FP64 && A.Sort == FP64)
       return app("fp.abs", V);
@@ -3330,6 +3353,38 @@ std::string Encoder::call(CallExpr *E) {
   }
   unsupported("'" + E->getCallee().Spelling.str() + "'", At);
   return "0";
+}
+
+/// Trunc or Round of the Double X, as a T (F6).
+std::string Encoder::truncated(const std::string &X, const Values &T,
+                               bool Round, llvm::StringRef Name,
+                               SourceLocation At) {
+  std::string Mode =
+      !Round ? "RTZ" : LangOpts.Mode == LangMode::ISO ? "RNA" : "RNE";
+  std::string Whole = Round ? "(fp.roundToIntegral " + Mode + " " + X + ")" : X;
+  // (the bounds are exact; a NaN is not between them)
+  std::string Fits =
+      T.Bits == 64
+          ? app("and", app("fp.leq", fpLiteral(-9223372036854775808.0), Whole),
+                app("fp.lt", Whole, fpLiteral(9223372036854775808.0)))
+          : app("and", app("fp.lt", fpLiteral(-2147483649.0), Whole),
+                app("fp.lt", Whole, fpLiteral(2147483648.0)));
+  check(Fits,
+        std::string(Round ? "'round'" : "'trunc'") +
+            " result does not fit in " + Name.str(),
+        At);
+  // The facts hold on every path, so also where X does not fit (and the bits
+  // are any): the number is one of T there, but has no sign.
+  std::string Term = wrap("(bv2nat ((_ fp.to_sbv " + std::to_string(T.Bits) +
+                              ") " + Mode + " " + X + "))",
+                          T);
+  return opaque(Term, T, [&](const std::string &C) {
+    const std::string Zero = "(_ +zero 11 53)";
+    return app("=>", Fits,
+               app("and",
+                   app("=>", app("fp.leq", Zero, X), app("<=", "0", C)),
+                   app("=>", app("fp.leq", X, Zero), app("<=", C, "0"))));
+  });
 }
 
 int Encoder::target(Expr *E) {
