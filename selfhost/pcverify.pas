@@ -5109,6 +5109,10 @@ begin
       checkThen('false', 'calls ''' + name + ''', which has no modifies clause',
                 loc, false);
   end;
+  { a dynamic array is shared: what was called may have written one }
+  for k := 0 to vars.count - 1 do
+    if varAt(k)^.isArray and varAt(k)^.info.isDyn then
+      changeBy(k, name, loc);
   mayChange := not failed;
 end;
 
@@ -5382,10 +5386,6 @@ begin
         keep(varAt(i)^.decl);
     end;
   end;
-  { a dynamic array is shared: what was called may have written one }
-  for k := 0 to vars.count - 1 do
-    if varAt(k)^.isArray and varAt(k)^.info.isDyn then
-      change(k);
   for n := 0 to byVar.count - 1 do
   begin
     va := PVarArg(listGet(byVar, n));
