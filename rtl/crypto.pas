@@ -108,17 +108,23 @@ end;
 {$ENDIF}
 
 function rol(x: cardinal; n: longint): cardinal;
+  modifies nothing;
 begin
   rol := (x shl n) or (x shr (32 - n));
 end;
 
 function le32s(const s: string; i: longint): cardinal;
+  requires (i >= 1) and (i <= length(s) - 3);
+  modifies nothing;
 begin
   le32s := cardinal(ord(s[i])) or (cardinal(ord(s[i + 1])) shl 8) or
            (cardinal(ord(s[i + 2])) shl 16) or (cardinal(ord(s[i + 3])) shl 24);
 end;
 
 procedure putLe32(var s: string; i: longint; v: cardinal);
+  requires (i >= 1) and (i <= length(s) - 3);
+  ensures length(s) = old(length(s));
+  modifies nothing;
 begin
   s[i] := chr(v and 255);
   s[i + 1] := chr((v shr 8) and 255);
@@ -132,6 +138,8 @@ type
   TWords16 = array[0..15] of cardinal;
 
 procedure quarter(var x: TWords16; a, b, c, d: longint);
+  requires (a in [0..15]) and (b in [0..15]) and (c in [0..15]) and (d in [0..15]);
+  modifies nothing;
 begin
   x[a] := x[a] + x[b]; x[d] := rol(x[d] xor x[a], 16);
   x[c] := x[c] + x[d]; x[b] := rol(x[b] xor x[c], 12);
@@ -141,6 +149,9 @@ end;
 
 { the 64 byte block for a counter }
 procedure chachaBlock(const key, nonce: string; counter: cardinal; var out: string);
+  requires (length(key) = 32) and (length(nonce) = 12);
+  ensures length(out) = 64;
+  modifies nothing;
 var
   st, x: TWords16;
   i: longint;
@@ -161,34 +172,47 @@ begin
   end;
   SetLength(out, 64);
   for i := 0 to 15 do
+  begin
+    invariant length(out) = 64;
     putLe32(out, 1 + 4 * i, x[i] + st[i]);
+  end;
 end;
 
 function ChaCha20Xor(const key, nonce: string; counter: cardinal;
   const data: string): string;
+  ensures ((length(key) = 32) and (length(nonce) = 12)) implies (length(Result) = length(data));
 var
   r, blk: string;
   i, n, k, m: longint;
 begin
   if length(key) <> 32 then
+  begin
     fail('ChaCha20: the key is 32 bytes');
+    exit('');
+  end;
   if length(nonce) <> 12 then
+  begin
     fail('ChaCha20: the nonce is 12 bytes');
+    exit('');
+  end;
   n := length(data);
   SetLength(r, n);
-  i := 1;
-  while i <= n do
+  i := 0; { how many bytes are done }
+  while i < n do
   begin
+    invariant (i >= 0) and (i <= n) and (length(r) = n);
+    decreases n - i;
     chachaBlock(key, nonce, counter, blk);
     counter := counter + 1;
-    k := n - i + 1;
+    k := n - i;
     if k > 64 then
       k := 64;
     for m := 1 to k do
     begin
-      r[i] := chr(ord(data[i]) xor ord(blk[m]));
-      i := i + 1;
+      invariant length(r) = n;
+      r[i + m] := chr((ord(data[i + m]) xor ord(blk[m])) and 255);
     end;
+    i := i + k;
   end;
   ChaCha20Xor := r;
 end;
@@ -196,6 +220,7 @@ end;
 { ---- Poly1305: 26 bit limbs, products in 64 bits ---- }
 
 function Poly1305Mac(const key, msg: string): string;
+  ensures (length(key) = 32) implies (length(Result) = 16);
 var
   r0, r1, r2, r3, r4, s1, s2, s3, s4: qword;
   h0, h1, h2, h3, h4: qword;
@@ -209,6 +234,8 @@ var
   r: string;
 
   function w(o: longint): qword;
+    requires (o >= 0) and (o <= 12);
+    modifies nothing;
   begin
     w := qword(b[o]) or (qword(b[o + 1]) shl 8) or (qword(b[o + 2]) shl 16) or
          (qword(b[o + 3]) shl 24);
@@ -216,7 +243,10 @@ var
 
 begin
   if length(key) <> 32 then
+  begin
     fail('Poly1305: the key is 32 bytes');
+    exit('');
+  end;
   for i := 0 to 15 do
     b[i] := ord(key[i + 1]);
   r0 := w(0) and $3FFFFFF;
@@ -227,16 +257,18 @@ begin
   s1 := r1 * 5; s2 := r2 * 5; s3 := r3 * 5; s4 := r4 * 5;
   h0 := 0; h1 := 0; h2 := 0; h3 := 0; h4 := 0;
   n := length(msg);
-  pos := 1;
-  while pos <= n do
+  pos := 0; { how many bytes are done }
+  while pos < n do
   begin
-    k := n - pos + 1;
+    invariant (pos >= 0) and (pos <= n);
+    decreases n - pos;
+    k := n - pos;
     if k >= 16 then
     begin
       k := 16;
       hibit := qword(1) shl 24;
       for i := 0 to 15 do
-        b[i] := ord(msg[pos + i]);
+        b[i] := ord(msg[pos + 1 + i]);
     end
     else
     begin
@@ -244,10 +276,10 @@ begin
       for i := 0 to 15 do
         b[i] := 0;
       for i := 0 to k - 1 do
-        b[i] := ord(msg[pos + i]);
+        b[i] := ord(msg[pos + 1 + i]);
       b[k] := 1;
     end;
-    pos := pos + 16;
+    pos := pos + k;
     h0 := h0 + (w(0) and $3FFFFFF);
     h1 := h1 + ((w(3) shr 2) and $3FFFFFF);
     h2 := h2 + ((w(6) shr 4) and $3FFFFFF);
@@ -316,12 +348,19 @@ const
   TagLen = 16;
 
 function zeros(n: longint): string;
+  requires (n >= 0) and (n <= 32);
+  ensures length(Result) = n;
+  modifies nothing;
 var
   s: string;
+  i: longint;
 begin
   SetLength(s, n);
-  if n > 0 then
-    FillChar(s[1], n, 0);
+  for i := 1 to n do
+  begin
+    invariant length(s) = n;
+    s[i] := #0;
+  end;
   zeros := s;
 end;
 
@@ -332,24 +371,34 @@ begin
 end;
 
 function le64str(n: int64): string;
+  ensures length(Result) = 8;
+  modifies nothing;
 var
   s: string;
   i: longint;
 begin
   SetLength(s, 8);
   for i := 0 to 7 do
+  begin
+    invariant length(s) = 8;
     s[i + 1] := chr((n shr (8 * i)) and 255);
+  end;
   le64str := s;
 end;
 
 function be64str(n: int64): string;
+  ensures length(Result) = 8;
+  modifies nothing;
 var
   s: string;
   i: longint;
 begin
   SetLength(s, 8);
   for i := 0 to 7 do
+  begin
+    invariant length(s) = 8;
     s[8 - i] := chr((n shr (8 * i)) and 255);
+  end;
   be64str := s;
 end;
 
@@ -423,19 +472,20 @@ begin
 end;
 
 procedure aesExpand(const key: string; var k: TAesKey);
+  requires (length(key) = 16) or (length(key) = 24) or (length(key) = 32);
+  ensures (k.rounds >= 10) and (k.rounds <= 14);
 var
   nk, i: longint;
   t, rcon: cardinal;
 begin
   nk := length(key) div 4;
-  if (length(key) <> 16) and (length(key) <> 24) and (length(key) <> 32) then
-    fail('AES: the key is 16, 24 or 32 bytes');
-  k.rounds := nk + 6;
   for i := 0 to nk - 1 do
+  begin
     k.w[i] := (cardinal(ord(key[4 * i + 1])) shl 24) or (cardinal(ord(key[4 * i + 2])) shl 16) or
               (cardinal(ord(key[4 * i + 3])) shl 8) or cardinal(ord(key[4 * i + 4]));
+  end;
   rcon := 1;
-  for i := nk to 4 * (k.rounds + 1) - 1 do
+  for i := nk to 4 * (nk + 7) - 1 do
   begin
     t := k.w[i - 1];
     if i mod nk = 0 then
@@ -449,15 +499,20 @@ begin
       t := subWord(t);
     k.w[i] := k.w[i - nk] xor t;
   end;
+  k.rounds := nk + 6;
 end;
 
 function xtime(a: longint): longint;
+  ensures (Result >= 0) and (Result <= 255);
+  modifies nothing;
 begin
   a := a shl 1;
   xtime := (a xor ((a shr 8) * $11B)) and 255;
 end;
 
 procedure addRoundKey(var s: TAesBlock; const k: TAesKey; round: longint);
+  requires (round >= 0) and (round <= 14);
+  modifies nothing;
 var
   c: longint;
   w: cardinal;
@@ -465,14 +520,16 @@ begin
   for c := 0 to 3 do
   begin
     w := k.w[4 * round + c];
-    s[4 * c] := s[4 * c] xor byte(w shr 24);
-    s[4 * c + 1] := s[4 * c + 1] xor byte(w shr 16);
-    s[4 * c + 2] := s[4 * c + 2] xor byte(w shr 8);
-    s[4 * c + 3] := s[4 * c + 3] xor byte(w);
+    s[4 * c] := (s[4 * c] xor byte(w shr 24)) and 255;
+    s[4 * c + 1] := (s[4 * c + 1] xor byte(w shr 16)) and 255;
+    s[4 * c + 2] := (s[4 * c + 2] xor byte(w shr 8)) and 255;
+    s[4 * c + 3] := (s[4 * c + 3] xor byte(w)) and 255;
   end;
 end;
 
 procedure aesEncrypt(const k: TAesKey; var s: TAesBlock);
+  requires (k.rounds >= 1) and (k.rounds <= 14);
+  modifies nothing;
 var
   t: TAesBlock;
   r, i, c: longint;
@@ -489,10 +546,10 @@ begin
       for c := 0 to 3 do
       begin
         a0 := t[4 * c]; a1 := t[4 * c + 1]; a2 := t[4 * c + 2]; a3 := t[4 * c + 3];
-        s[4 * c] := xtime(a0) xor (xtime(a1) xor a1) xor a2 xor a3;
-        s[4 * c + 1] := a0 xor xtime(a1) xor (xtime(a2) xor a2) xor a3;
-        s[4 * c + 2] := a0 xor a1 xor xtime(a2) xor (xtime(a3) xor a3);
-        s[4 * c + 3] := (xtime(a0) xor a0) xor a1 xor a2 xor xtime(a3);
+        s[4 * c] := (xtime(a0) xor (xtime(a1) xor a1) xor a2 xor a3) and 255;
+        s[4 * c + 1] := (a0 xor xtime(a1) xor (xtime(a2) xor a2) xor a3) and 255;
+        s[4 * c + 2] := (a0 xor a1 xor xtime(a2) xor (xtime(a3) xor a3)) and 255;
+        s[4 * c + 3] := ((xtime(a0) xor a0) xor a1 xor a2 xor xtime(a3)) and 255;
       end
     else
       s := t;
@@ -508,6 +565,7 @@ type
   end;
 
 function blockToGf(const b: TAesBlock): TGf;
+  modifies nothing;
 var
   i: longint;
   g: TGf;
@@ -524,6 +582,7 @@ end;
 
 { x * h in GF(2^128) with GCM's bit order, the same steps whatever the bits }
 function gfMul(const x, h: TGf): TGf;
+  modifies nothing;
 var
   z, v: TGf;
   i: longint;
@@ -551,30 +610,35 @@ end;
 
 { y := (y xor the 16 bytes at s[pos]) * h, the last block padded with zeros }
 procedure ghashData(var y: TGf; const h: TGf; const s: string);
+  modifies nothing;
 var
   b: TAesBlock;
   pos, i, k: longint;
   g: TGf;
 begin
-  pos := 1;
-  while pos <= length(s) do
+  pos := 0; { how many bytes are done }
+  while pos < length(s) do
   begin
-    k := length(s) - pos + 1;
+    invariant (pos >= 0) and (pos <= length(s));
+    decreases length(s) - pos;
+    k := length(s) - pos;
     if k > 16 then
       k := 16;
     for i := 0 to 15 do
       b[i] := 0;
     for i := 0 to k - 1 do
-      b[i] := ord(s[pos + i]);
+      b[i] := ord(s[pos + 1 + i]);
     g := blockToGf(b);
     y.hi := y.hi xor g.hi;
     y.lo := y.lo xor g.lo;
     y := gfMul(y, h);
-    pos := pos + 16;
+    pos := pos + k;
   end;
 end;
 
 function gcmTag(const k: TAesKey; const h: TGf; const nonce, aad, ct: string): string;
+  requires (k.rounds >= 1) and (k.rounds <= 14) and (length(nonce) = 12);
+  ensures length(Result) = 16;
 var
   y: TGf;
   b: TAesBlock;
@@ -596,45 +660,71 @@ begin
   SetLength(t, 16);
   s := be64str(int64(y.hi)) + be64str(int64(y.lo));
   for i := 1 to 16 do
+  begin
+    invariant length(t) = 16;
     t[i] := chr(ord(s[i]) xor b[i - 1]);
+  end;
   gcmTag := t;
 end;
 
 { CTR from counter 2 (counter 1 is the tag's) }
 function gcmCtr(const k: TAesKey; const nonce, data: string): string;
+  requires (k.rounds >= 1) and (k.rounds <= 14) and (length(nonce) = 12);
+  ensures length(Result) = length(data);
 var
   r: string;
   b: TAesBlock;
   ctr: cardinal;
-  i, pos, n: longint;
+  i, pos, n, m: longint;
 begin
   n := length(data);
   SetLength(r, n);
   ctr := 2;
-  pos := 1;
-  while pos <= n do
+  pos := 0; { how many bytes are done }
+  while pos < n do
   begin
+    invariant (pos >= 0) and (pos <= n) and (length(r) = n);
+    decreases n - pos;
     for i := 0 to 11 do
       b[i] := ord(nonce[i + 1]);
     b[12] := byte(ctr shr 24); b[13] := byte(ctr shr 16);
     b[14] := byte(ctr shr 8); b[15] := byte(ctr);
     aesEncrypt(k, b);
     ctr := ctr + 1;
-    for i := 0 to 15 do
-      if pos + i <= n then
-        r[pos + i] := chr(ord(data[pos + i]) xor b[i]);
-    pos := pos + 16;
+    m := n - pos;
+    if m > 16 then
+      m := 16;
+    for i := 1 to m do
+    begin
+      invariant length(r) = n;
+      r[pos + i] := chr(ord(data[pos + i]) xor b[i - 1]);
+    end;
+    pos := pos + m;
   end;
   gcmCtr := r;
 end;
 
-procedure gcmSetup(const key, nonce: string; var k: TAesKey; var h: TGf);
+{ fails unless the sizes of the key and the nonce are right }
+function gcmSizesOk(const key, nonce: string): boolean;
+  ensures Result implies (length(nonce) = 12);
+  ensures Result implies ((length(key) = 16) or (length(key) = 24) or (length(key) = 32));
+begin
+  gcmSizesOk := false;
+  if length(nonce) <> 12 then
+    fail('AES-GCM: the nonce is 12 bytes')
+  else if (length(key) <> 16) and (length(key) <> 24) and (length(key) <> 32) then
+    fail('AES: the key is 16, 24 or 32 bytes')
+  else
+    gcmSizesOk := true;
+end;
+
+procedure gcmSetup(const key: string; var k: TAesKey; var h: TGf);
+  requires (length(key) = 16) or (length(key) = 24) or (length(key) = 32);
+  ensures (k.rounds >= 10) and (k.rounds <= 14);
 var
   b: TAesBlock;
   i: longint;
 begin
-  if length(nonce) <> 12 then
-    fail('AES-GCM: the nonce is 12 bytes');
   aesExpand(key, k);
   for i := 0 to 15 do
     b[i] := 0;
@@ -648,7 +738,9 @@ var
   h: TGf;
   ct: string;
 begin
-  gcmSetup(key, nonce, k, h);
+  if not gcmSizesOk(key, nonce) then
+    exit('');
+  gcmSetup(key, k, h);
   ct := gcmCtr(k, nonce, plain);
   AesGcmSeal := ct + gcmTag(k, h, nonce, aad, ct);
 end;
@@ -662,7 +754,9 @@ var
 begin
   AesGcmOpen := false;
   plain := '';
-  gcmSetup(key, nonce, k, h);
+  if not gcmSizesOk(key, nonce) then
+    exit;
+  gcmSetup(key, k, h);
   if length(sealed) < TagLen then
     exit;
   ct := Copy(sealed, 1, length(sealed) - TagLen);
@@ -822,6 +916,8 @@ begin
 end;
 
 procedure feUnpack25519(var o: TFe25519; const s: string; maskTop: boolean);
+  requires length(s) >= 32;
+  modifies nothing;
 var
   i: longint;
 begin
@@ -832,6 +928,7 @@ begin
 end;
 
 function fePack25519(const n: TFe25519): string;
+  ensures length(Result) = 32;
 var
   t, m: TFe25519;
   i, j: longint;
@@ -1015,7 +1112,7 @@ begin
   feMul(ty, p.y, zi);
   xb := fePack25519(tx);
   yb := fePack25519(ty);
-  yb[32] := chr(ord(yb[32]) or ((ord(xb[1]) and 1) shl 7));
+  yb[32] := chr((ord(yb[32]) or ((ord(xb[1]) and 1) shl 7)) and 255);
   edPack := yb;
 end;
 
@@ -1084,6 +1181,8 @@ type
   TBigLimbs = array[0..MaxLimbs - 1] of cardinal;
 
 procedure bigZero(var a: TBigLimbs; k: longint);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
 begin
@@ -1092,6 +1191,8 @@ begin
 end;
 
 function bigIsZero(const a: TBigLimbs; k: longint): boolean;
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
   acc: cardinal;
@@ -1104,6 +1205,8 @@ end;
 
 { -1 if a < b, 0 if a = b, 1 if a > b }
 function bigCmp(const a, b: TBigLimbs; k: longint): longint;
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
 begin
@@ -1119,6 +1222,8 @@ begin
 end;
 
 function bigAdd(var outA: TBigLimbs; const a, b: TBigLimbs; k: longint): cardinal;
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
   c: qword;
@@ -1134,6 +1239,8 @@ begin
 end;
 
 function bigSub(var outA: TBigLimbs; const a, b: TBigLimbs; k: longint): cardinal;
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
   borrow, ai, bi: qword;
@@ -1153,6 +1260,8 @@ begin
 end;
 
 procedure bigCondMove(var dst: TBigLimbs; const src: TBigLimbs; k: longint; moveIt: cardinal);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
   mask: cardinal;
@@ -1163,6 +1272,8 @@ begin
 end;
 
 procedure bigModAdd(var outA: TBigLimbs; const a, b, modN: TBigLimbs; k: longint);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   sum, diff: TBigLimbs;
   carry, borrow: cardinal;
@@ -1175,6 +1286,8 @@ begin
 end;
 
 procedure bigModSub(var outA: TBigLimbs; const a, b, modN: TBigLimbs; k: longint);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   diff, fixed: TBigLimbs;
   borrow: cardinal;
@@ -1186,6 +1299,8 @@ begin
 end;
 
 procedure bigFromBytesBE(const s: string; var outA: TBigLimbs; k: longint);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i, idx, shift, limbIdx, n: longint;
 begin
@@ -1202,6 +1317,9 @@ begin
 end;
 
 function bigToBytesBE(const a: TBigLimbs; byteLen: longint): string;
+  requires byteLen >= 0;
+  ensures length(Result) = byteLen;
+  modifies nothing;
 var
   r: string;
   i, limbIdx, shift: longint;
@@ -1210,6 +1328,7 @@ begin
   SetLength(r, byteLen);
   for i := 0 to byteLen - 1 do
   begin
+    invariant length(r) = byteLen;
     limbIdx := i shr 2;
     shift := (i and 3) shl 3;
     if limbIdx < MaxLimbs then
@@ -1222,6 +1341,8 @@ begin
 end;
 
 procedure bigFromBytesLE(const s: string; var outA: TBigLimbs; k: longint);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i, limbIdx, shift, n: longint;
 begin
@@ -1237,6 +1358,9 @@ begin
 end;
 
 function bigToBytesLE(const a: TBigLimbs; byteLen: longint): string;
+  requires (byteLen >= 0) and (byteLen <= 4 * MaxLimbs);
+  ensures length(Result) = byteLen;
+  modifies nothing;
 var
   r: string;
   i, limbIdx, shift: longint;
@@ -1244,6 +1368,7 @@ begin
   SetLength(r, byteLen);
   for i := 0 to byteLen - 1 do
   begin
+    invariant length(r) = byteLen;
     limbIdx := i shr 2;
     shift := (i and 3) shl 3;
     r[i + 1] := chr((a[limbIdx] shr shift) and 255);
@@ -1254,6 +1379,9 @@ end;
 { Bitwise reduction of an nBits-bit unsigned integer x modulo modN (k limbs) }
 procedure bigModBits(const x: TBigLimbs; nBits: longint; const modN: TBigLimbs;
   k: longint; var rem: TBigLimbs);
+  requires (k >= 0) and (k <= MaxLimbs);
+  requires (nBits >= 0) and (nBits <= 32 * MaxLimbs);
+  modifies nothing;
 var
   i, j: longint;
   bit, carry, borrow: cardinal;
@@ -1279,6 +1407,7 @@ end;
 
 { -modN[0]^(-1) mod 2^32, for odd modN }
 function montN0Inv(n0: cardinal): cardinal;
+  modifies nothing;
 var
   inv: cardinal;
   i: longint;
@@ -1291,6 +1420,8 @@ end;
 
 { R^2 mod modN, where R = 2^(32*k) }
 procedure montR2(const modN: TBigLimbs; k: longint; var r2: TBigLimbs);
+  requires (k >= 1) and (k <= MaxLimbs);
+  modifies nothing;
 var
   i: longint;
 begin
@@ -1303,6 +1434,8 @@ end;
 
 procedure montMul(var outA: TBigLimbs; const a, b, modN: TBigLimbs;
   n0inv: cardinal; k: longint);
+  requires (k >= 1) and (k <= MaxLimbs);
+  modifies nothing;
 var
   t: array[0..MaxLimbs + 1] of cardinal;
   i, j: longint;
@@ -1327,10 +1460,10 @@ begin
 
     m := (qword(t[0]) * qword(n0inv)) and $FFFFFFFF;
     c := (qword(t[0]) + m * qword(modN[0])) shr 32;
-    for j := 1 to k - 1 do
+    for j := 0 to k - 2 do
     begin
-      c := c + qword(t[j]) + m * qword(modN[j]);
-      t[j - 1] := cardinal(c and $FFFFFFFF);
+      c := c + qword(t[j + 1]) + m * qword(modN[j + 1]);
+      t[j] := cardinal(c and $FFFFFFFF);
       c := c shr 32;
     end;
     c := c + qword(t[k]);
@@ -1348,12 +1481,16 @@ end;
 
 procedure montTo(var outA: TBigLimbs; const a, r2, modN: TBigLimbs;
   n0inv: cardinal; k: longint);
+  requires (k >= 1) and (k <= MaxLimbs);
+  modifies nothing;
 begin
   montMul(outA, a, r2, modN, n0inv, k);
 end;
 
 procedure montFrom(var outA: TBigLimbs; const a, modN: TBigLimbs;
   n0inv: cardinal; k: longint);
+  requires (k >= 1) and (k <= MaxLimbs);
+  modifies nothing;
 var
   one: TBigLimbs;
 begin
@@ -1365,6 +1502,9 @@ end;
 { base^exp mod modN (modN odd, base < modN), exp has expBits bits }
 procedure montModExp(var outA: TBigLimbs; const base, exp: TBigLimbs;
   expBits: longint; const modN, r2: TBigLimbs; n0inv: cardinal; k: longint);
+  requires (k >= 1) and (k <= MaxLimbs);
+  requires (expBits >= 0) and (expBits <= 32 * MaxLimbs);
+  modifies nothing;
 var
   acc, bMont, prod, one: TBigLimbs;
   i: longint;
@@ -1387,6 +1527,8 @@ end;
 { a^(p-2) mod p for prime p }
 procedure primeModInv(var outA: TBigLimbs; const a, p, r2: TBigLimbs;
   n0inv: cardinal; k: longint);
+  requires (k >= 1) and (k <= MaxLimbs);
+  modifies nothing;
 var
   two, pm2: TBigLimbs;
 begin
@@ -1592,12 +1734,11 @@ const
     $9292DC29, $5D9E98BF, $96262C6F, $3617DE4A);
 
 procedure initP256(var c: TEcCurve);
+  ensures (c.k = 8) and (c.byteLen = 32);
 var
   i: longint;
   one: TBigLimbs;
 begin
-  c.k := 8;
-  c.byteLen := 32;
   bigZero(c.p, 8); bigZero(c.n, 8); bigZero(c.b, 8);
   bigZero(c.gx, 8); bigZero(c.gy, 8);
   for i := 0 to 7 do
@@ -1615,15 +1756,16 @@ begin
   bigZero(one, 8);
   one[0] := 1;
   montTo(c.oneMont, one, c.pR2, c.p, c.pInv, 8);
+  c.k := 8;
+  c.byteLen := 32;
 end;
 
 procedure initP384(var c: TEcCurve);
+  ensures (c.k = 12) and (c.byteLen = 48);
 var
   i: longint;
   one: TBigLimbs;
 begin
-  c.k := 12;
-  c.byteLen := 48;
   bigZero(c.p, 12); bigZero(c.n, 12); bigZero(c.b, 12);
   bigZero(c.gx, 12); bigZero(c.gy, 12);
   for i := 0 to 11 do
@@ -1641,9 +1783,13 @@ begin
   bigZero(one, 12);
   one[0] := 1;
   montTo(c.oneMont, one, c.pR2, c.p, c.pInv, 12);
+  c.k := 12;
+  c.byteLen := 48;
 end;
 
 procedure jacSetInf(var p: TJacPoint; k: longint);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 begin
   bigZero(p.x, k);
   bigZero(p.y, k);
@@ -1651,6 +1797,8 @@ begin
 end;
 
 procedure jacCondMove(var dst: TJacPoint; const src: TJacPoint; k: longint; moveIt: cardinal);
+  requires (k >= 0) and (k <= MaxLimbs);
+  modifies nothing;
 begin
   bigCondMove(dst.x, src.x, k, moveIt);
   bigCondMove(dst.y, src.y, k, moveIt);
@@ -1658,6 +1806,7 @@ begin
 end;
 
 procedure jacDouble(const c: TEcCurve; const p: TJacPoint; var outP: TJacPoint);
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   delta, gamma, beta, t1, t2, alpha, x3, y3, z3, fourBeta, eightBeta, g2: TBigLimbs;
   r: TJacPoint;
@@ -1704,6 +1853,7 @@ begin
 end;
 
 procedure jacAdd(const c: TEcCurve; const p, q: TJacPoint; var outP: TJacPoint);
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   z1z1, z2z2, u1, u2, s1, s2, h, i, j, r, v, x3, y3, z3, t1, t2: TBigLimbs;
   res: TJacPoint;
@@ -1768,6 +1918,7 @@ end;
 
 procedure ecScalarMul(const c: TEcCurve; const baseP: TJacPoint;
   const scalar: TBigLimbs; var outP: TJacPoint);
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   q, sum: TJacPoint;
   i: longint;
@@ -1786,6 +1937,7 @@ end;
 
 function ecToAffine(const c: TEcCurve; const p: TJacPoint;
   var ax, ay: TBigLimbs): boolean;
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   zNorm, zInv, zInvMont, z2, z3, xm, ym: TBigLimbs;
 begin
@@ -1806,6 +1958,7 @@ begin
 end;
 
 procedure ecBasePoint(const c: TEcCurve; var g: TJacPoint);
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 begin
   montTo(g.x, c.gx, c.pR2, c.p, c.pInv, c.k);
   montTo(g.y, c.gy, c.pR2, c.p, c.pInv, c.k);
@@ -1813,6 +1966,7 @@ begin
 end;
 
 function ecDecodePublic(const c: TEcCurve; const pub: string; var outP: TJacPoint): boolean;
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   ax, ay, xm, ym, bMont, lhs, rhs, x2, x3, threeX: TBigLimbs;
 begin
@@ -1844,12 +1998,16 @@ begin
 end;
 
 function ecPublicKey(const c: TEcCurve; const privKey: string): string;
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   d, ax, ay: TBigLimbs;
   g, q: TJacPoint;
 begin
   if length(privKey) <> c.byteLen then
+  begin
     fail('EC: wrong private key length');
+    exit('');
+  end;
   bigFromBytesBE(privKey, d, c.k);
   if bigIsZero(d, c.k) or (bigCmp(d, c.n, c.k) >= 0) then
     fail('EC: private key out of range 1..n-1');
@@ -1900,6 +2058,10 @@ begin
 end;
 
 function derEncodeInt(const beBytes: string): string;
+  requires (length(beBytes) >= 1) and (length(beBytes) <= 252);
+  ensures (length(Result) >= 3) and (length(Result) <= length(beBytes) + 4);
+  ensures (length(beBytes) <= 126) implies (length(Result) <= length(beBytes) + 3);
+  modifies nothing;
 var
   i, n: longint;
   body: string;
@@ -1907,7 +2069,11 @@ begin
   n := length(beBytes);
   i := 1;
   while (i < n) and (ord(beBytes[i]) = 0) do
+  begin
+    invariant (i >= 1) and (i <= n);
+    decreases n - i;
     i := i + 1;
+  end;
   body := Copy(beBytes, i, n - i + 1);
   if (ord(body[1]) and $80) <> 0 then
     body := #0 + body;
@@ -1923,7 +2089,15 @@ var
   inner: string;
 begin
   if (length(rawSig) < 2) or ((length(rawSig) and 1) <> 0) then
+  begin
     fail('ECDSA: raw signature length must be even');
+    exit('');
+  end;
+  if length(rawSig) > 248 then { (P-521 has 132) more needs a length of two bytes }
+  begin
+    fail('ECDSA: the raw signature is too long');
+    exit('');
+  end;
   half := length(rawSig) shr 1;
   inner := derEncodeInt(Copy(rawSig, 1, half)) +
            derEncodeInt(Copy(rawSig, half + 1, half));
@@ -1934,6 +2108,10 @@ begin
 end;
 
 function derReadLen(const s: string; var pos: longint; var len: longint): boolean;
+  requires (pos >= 1) and (length(s) < maxint);
+  ensures pos >= old(pos);
+  ensures Result implies ((len >= 0) and (len <= 65535) and (pos <= length(s) + 1));
+  modifies nothing;
 var
   b, numBytes, i, v: longint;
 begin
@@ -1948,14 +2126,16 @@ begin
     exit(true);
   end;
   numBytes := b and $7F;
-  if (numBytes = 0) or (numBytes > 2) or (pos + numBytes - 1 > length(s)) then
+  if (numBytes = 0) or (numBytes > 2) or (numBytes > length(s) - pos + 1) then
     exit;
   if ord(s[pos]) = 0 then
     exit; { non-minimal length }
   v := 0;
   for i := 1 to numBytes do
   begin
-    v := (v shl 8) or ord(s[pos]);
+    invariant (pos >= old(pos) + i) and (pos <= length(s) - (numBytes - i));
+    invariant (v >= 0) and ((i = 1) implies (v = 0)) and ((i = 2) implies (v <= 255));
+    v := v * 256 + ord(s[pos]);
     pos := pos + 1;
   end;
   if v < 128 then
@@ -1966,6 +2146,9 @@ end;
 
 function derReadPositiveInt(const s: string; var pos: longint; coordLen: longint;
   var outFixed: string): boolean;
+  requires (pos >= 1) and (length(s) < maxint);
+  ensures pos >= old(pos);
+  ensures Result implies ((coordLen >= 1) and (length(outFixed) = coordLen));
 var
   len, i, pad: longint;
   raw: string;
@@ -1976,7 +2159,7 @@ begin
   pos := pos + 1;
   if not derReadLen(s, pos, len) then
     exit;
-  if (len <= 0) or (pos + len - 1 > length(s)) then
+  if (len <= 0) or (len > length(s) - pos + 1) then
     exit;
   if (ord(s[pos]) and $80) <> 0 then
     exit; { negative integer }
@@ -1991,9 +2174,15 @@ begin
   pad := coordLen - length(raw);
   SetLength(outFixed, coordLen);
   for i := 1 to pad do
+  begin
+    invariant length(outFixed) = coordLen;
     outFixed[i] := #0;
+  end;
   for i := 1 to length(raw) do
+  begin
+    invariant length(outFixed) = coordLen;
     outFixed[pad + i] := raw[i];
+  end;
   derReadPositiveInt := true;
 end;
 
@@ -2005,7 +2194,8 @@ begin
   EcdsaDerToRaw := false;
   rawSig := '';
   pos := 1;
-  if (length(derSig) < 8) or (ord(derSig[pos]) <> $30) then
+  { (derReadLen takes lengths of up to two bytes) }
+  if (length(derSig) < 8) or (length(derSig) > 4 + 65535) or (ord(derSig[pos]) <> $30) then
     exit;
   pos := pos + 1;
   if not derReadLen(derSig, pos, seqLen) then
@@ -2023,6 +2213,7 @@ begin
 end;
 
 function ecdsaVerifyCurve(const c: TEcCurve; const pubKey, digest, derSig: string): boolean;
+  requires (c.k >= 1) and (c.k <= MaxLimbs) and (c.byteLen >= 0) and (c.byteLen <= 4 * MaxLimbs);
 var
   rawSig: string;
   r, s, z, zRaw, sInv, sInvM, zM, rM, u1M, u2M, u1, u2, rx, ry, rxModN: TBigLimbs;
@@ -2150,17 +2341,28 @@ end;
   ============================================================================ }
 
 function stripLeadingZeros(const s: string): string;
+  ensures (length(Result) <= length(s)) and ((length(s) > 0) implies (length(Result) > 0));
+  ensures (length(Result) > 1) implies (Result[1] <> #0);
+  modifies nothing;
 var
   i, n: longint;
 begin
   n := length(s);
   i := 1;
   while (i < n) and (ord(s[i]) = 0) do
+  begin
+    invariant (i >= 1) and ((n > 0) implies (i <= n)) and ((n = 0) implies (i = 1));
+    decreases n - i;
     i := i + 1;
+  end;
   stripLeadingZeros := Copy(s, i, n - i + 1);
 end;
 
 function rsaBitLen(const modBytes: string): longint;
+  requires length(modBytes) <= 4 * MaxLimbs;
+  ensures (Result >= 0) and (Result <= 8 * length(modBytes));
+  ensures ((length(modBytes) > 0) and (modBytes[1] <> #0)) implies (Result > 8 * (length(modBytes) - 1));
+  modifies nothing;
 var
   b, bits: longint;
 begin
@@ -2169,17 +2371,21 @@ begin
   b := ord(modBytes[1]);
   if b = 0 then
     exit(0);
-  bits := (length(modBytes) - 1) * 8;
-  while b > 0 do
+  bits := 8; { of the first byte }
+  while (bits > 1) and (b < 128) do
   begin
-    bits := bits + 1;
-    b := b shr 1;
+    invariant (bits >= 1) and (bits <= 8);
+    decreases bits;
+    bits := bits - 1;
+    b := b * 2;
   end;
-  rsaBitLen := bits;
+  rsaBitLen := (length(modBytes) - 1) * 8 + bits;
 end;
 
 function rsaRawPublic(const modulus, exponent, sig: string;
   var em: string; var modBits: longint): boolean;
+  ensures Result implies ((length(em) >= 64) and (length(em) <= 4 * MaxLimbs));
+  ensures Result implies ((modBits > 8 * (length(em) - 1)) and (modBits <= 8 * length(em)));
 var
   modClean, expClean: string;
   modLen, k, expBits: longint;
@@ -2191,10 +2397,11 @@ begin
   modClean := stripLeadingZeros(modulus);
   expClean := stripLeadingZeros(exponent);
   modLen := length(modClean);
-  modBits := rsaBitLen(modClean);
+  modBits := 0;
   if (modLen < 64) or (modLen > (MaxLimbs - 2) * 4) or
      (length(sig) <> modLen) or (expClean = '') or (length(expClean) > modLen) then
     exit;
+  modBits := rsaBitLen(modClean);
   if (ord(modClean[modLen]) and 1) = 0 then
     exit; { RSA modulus must be odd }
   k := (modLen + 3) shr 2;
@@ -2230,6 +2437,8 @@ begin
     exit;
   mHash := HashBytes(alg, msg);
   hLen := length(mHash);
+  if hLen > 64 then
+    exit; { (no hash is longer) }
   t := #$30 + chr(17 + hLen) + #$30#$0D#$06#$09#$60#$86#$48#$01#$65#$03#$04#$02 +
        chr(oidByte) + #$05#$00#$04 + chr(hLen) + mHash;
   emLen := length(em);
@@ -2240,13 +2449,18 @@ begin
   expected[1] := #$00;
   expected[2] := #$01;
   for i := 1 to psLen do
+  begin
+    invariant length(expected) = 3 + psLen;
     expected[2 + i] := #$FF;
+  end;
   expected[3 + psLen] := #$00;
   expected := expected + t;
   RsaVerifyPkcs1 := ConstantTimeEquals(em, expected);
 end;
 
 function mgf1(alg: THashAlg; const seed: string; maskLen: longint): string;
+  requires (maskLen >= 0) and (maskLen <= 4 * MaxLimbs);
+  ensures length(Result) = maskLen;
 var
   outStr, ctr: string;
   c: cardinal;
@@ -2256,6 +2470,7 @@ begin
   c := 0;
   while length(outStr) < maskLen do
   begin
+    invariant length(ctr) = 4;
     ctr[1] := chr((c shr 24) and 255);
     ctr[2] := chr((c shr 16) and 255);
     ctr[3] := chr((c shr 8) and 255);
@@ -2292,7 +2507,7 @@ begin
     sLen := hLen
   else
     sLen := saltLen;
-  if (sLen < 0) or (emLen < hLen + sLen + 2) then
+  if (hLen < 0) or (hLen > 64) or (sLen < 0) or (sLen > emLen - hLen - 2) then
     exit;
   if ord(em[emLen]) <> $BC then
     exit;
@@ -2305,7 +2520,10 @@ begin
   dbMask := mgf1(alg, h, dbLen);
   SetLength(db, dbLen);
   for i := 1 to dbLen do
-    db[i] := chr(ord(em[i]) xor ord(dbMask[i]));
+  begin
+    invariant length(db) = dbLen;
+    db[i] := chr((ord(em[i]) xor ord(dbMask[i])) and 255);
+  end;
   if topUnused > 0 then
     db[1] := chr(ord(db[1]) and ($FF shr topUnused));
   for i := 1 to dbLen - sLen - 1 do
@@ -2328,35 +2546,60 @@ var
   nInv: cardinal;
 begin
   if not (alg in [haSha256, haSha384, haSha512]) then
+  begin
     fail('RSA-PSS: unsupported hash algorithm');
+    exit('');
+  end;
   modClean := stripLeadingZeros(modulus);
   dClean := stripLeadingZeros(privExponent);
   modLen := length(modClean);
-  modBits := rsaBitLen(modClean);
+  k := (modLen + 3) shr 2;
+  { (a private exponent is smaller than the modulus) }
   if (modLen < 64) or (modLen > (MaxLimbs - 2) * 4) or (dClean = '') or
-     ((ord(modClean[modLen]) and 1) = 0) then
+     (length(dClean) > 4 * k) or ((ord(modClean[modLen]) and 1) = 0) then
+  begin
     fail('RSA-PSS: invalid modulus or private exponent');
+    exit('');
+  end;
+  modBits := rsaBitLen(modClean);
   emBits := modBits - 1;
   emLen := (emBits + 7) shr 3;
   hLen := HashSize(alg);
   sLen := hLen;
-  if emLen < hLen + sLen + 2 then
+  if (hLen < 0) or (hLen > 64) or (emLen < hLen + sLen + 2) then
+  begin
     fail('RSA-PSS: modulus too short for hash and salt');
+    exit('');
+  end;
   mHash := HashBytes(alg, msg);
   salt := RandomBytes(sLen);
+  if length(salt) <> sLen then
+  begin
+    fail('RSA-PSS: no random salt');
+    exit('');
+  end;
   zeros8 := #0#0#0#0#0#0#0#0;
   h := HashBytes(alg, zeros8 + mHash + salt);
   dbLen := emLen - hLen - 1;
   SetLength(db, dbLen);
   for i := 1 to dbLen - sLen - 1 do
+  begin
+    invariant length(db) = dbLen;
     db[i] := #0;
+  end;
   db[dbLen - sLen] := #$01;
   for i := 1 to sLen do
+  begin
+    invariant length(db) = dbLen;
     db[dbLen - sLen + i] := salt[i];
+  end;
   dbMask := mgf1(alg, h, dbLen);
   SetLength(maskedDb, dbLen);
   for i := 1 to dbLen do
-    maskedDb[i] := chr(ord(db[i]) xor ord(dbMask[i]));
+  begin
+    invariant length(maskedDb) = dbLen;
+    maskedDb[i] := chr((ord(db[i]) xor ord(dbMask[i])) and 255);
+  end;
   topUnused := 8 * emLen - emBits;
   if topUnused > 0 then
     maskedDb[1] := chr(ord(maskedDb[1]) and ($FF shr topUnused));
@@ -2364,7 +2607,6 @@ begin
   while length(em) < modLen do
     em := #0 + em;
 
-  k := (modLen + 3) shr 2;
   bigFromBytesBE(modClean, nLimb, k);
   bigFromBytesBE(dClean, dLimb, k);
   bigFromBytesBE(em, mLimb, k);
