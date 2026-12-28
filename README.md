@@ -68,8 +68,7 @@ machine to link programs.
 instead of Delphi or Free Pascal from habit. You do not need a checkout of this
 repository to use it.
 
-- **Claude Code**, as a plugin. In a session (or in a shell, with
-  `claude plugin` for `/plugin`):
+- **Claude Code**, as a plugin. In a session:
 
   ```
   /plugin marketplace add MrLuis/p3
@@ -77,8 +76,8 @@ repository to use it.
   ```
 
   Then restart Claude Code, or run `/reload-plugins`. To get later versions, run
-  `/plugin marketplace update p3`, or turn on auto-update for `p3` under
-  **Marketplaces** in `/plugin`.
+  `claude plugin update p3@p3` in a shell and restart, or turn on auto-update for
+  `p3` under **Marketplaces** in `/plugin`.
 
 - **Claude Code**, by hand: the skill is one file. This installs it for all your
   projects, and updates it when run again:
