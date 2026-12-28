@@ -4465,14 +4465,19 @@ type
   end;
 
 { A const argument is not copied: what the routine f changes under another
-  name must not be it. }
-function byReference(f, d: PDecl; const name: string; at: TLoc): boolean;
+  name must not be it. (field: of Self, which is what a modifies clause names) }
+function byReference(f, d, field: PDecl; const name: string;
+                     at: TLoc): boolean;
 var
+  named: PDecl;
   n: longint;
   c: PContract;
   outside, lists, listed: boolean;
 begin
   byReference := true;
+  named := d;
+  if isSelf(d) then
+    named := field;
   outside := (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) or
              isSelf(d);
   lists := false;
@@ -4483,7 +4488,7 @@ begin
     if c^.isModifies then
     begin
       lists := true;
-      if c^.cond^.refDecl = d then
+      if c^.cond^.refDecl = named then
         listed := true;
     end;
   end;
@@ -4872,7 +4877,7 @@ begin
       if failed then
         exit;
       if p^.varKind = vkConstParam then
-        if not byReference(f, d, name, a^.b) then
+        if not byReference(f, d, nil, name, a^.b) then
           exit;
       for n := 0 to rec^.indices.count - 1 do
       begin
@@ -4926,7 +4931,7 @@ begin
     end;
     if isArray and (p^.varKind = vkConstParam) and (arg.index >= 0) then
     begin
-      if not byReference(f, arg.decl, name, a^.b) then
+      if not byReference(f, arg.decl, varAt(arg.index)^.field, name, a^.b) then
         exit;
       listAdd(byConst, newStr(intToStr(arg.index)));
     end;
