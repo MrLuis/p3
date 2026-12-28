@@ -123,7 +123,7 @@ begin
           (longword(ord(digest[3])) shl 8) or longword(ord(digest[4]));
   g.D2 := word((ord(digest[5]) shl 8) or ord(digest[6]));
   g.D3 := word((ord(digest[7]) shl 8) or ord(digest[8]));
-  g.D3 := (g.D3 and $0FFF) or word(version shl 12);
+  g.D3 := (g.D3 and $0FFF) + version * $1000; { (no bit in both) }
   for i := 0 to 7 do
     g.D4[i] := ord(digest[9 + i]);
   g.D4[0] := (g.D4[0] and $3F) or $80;
