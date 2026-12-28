@@ -18,7 +18,12 @@
 ; WRONG: unknown  OtherLayout: the field 'Lo'
 ; WRONG: unknown  Tagged: the field 'A'
 ; WRONG: unknown  Holds: the field 'F'
-; WRONG: p3 verify: 1 proved, 4 failed, 3 unknown
+; WRONG: failed   LoopName: assertion
+; WRONG: failed   LoopCall: assertion
+; WRONG: failed   LoopVar: assertion
+; WRONG: unknown  OtherArray: the field 'C'
+; WRONG: unknown  BothNames: the same variable for two var parameters
+; WRONG: p3 verify: 2 proved, 7 failed, 5 unknown
 ;--- good.pas
 program good;
 type
@@ -136,4 +141,29 @@ begin T.A := 1; T.B := 2; Assert(T.A = 1); end;
 { a Boolean over a Byte may have any bits }
 procedure Holds(const T: TBool);
 begin Assert(T.F or not T.F); end;
+{ what a loop stores under one name is forgotten under the other }
+type
+  TB = record
+    case Integer of
+      0: (Whole: Cardinal; A: array[0..3] of Byte);
+      1: (Same: Cardinal; B: array[0..3] of Byte);
+      2: (C: array[0..7] of Byte);
+  end;
+procedure Bump(var N: Cardinal; var M: Cardinal);
+begin N := 9; M := 9; end;
+procedure LoopName;
+var T: TB; I: Integer;
+begin T.Whole := 1; for I := 1 to 3 do T.Same := 5; Assert(T.Whole = 1); end;
+procedure LoopCall;
+var P: TPoint; I: Integer;
+begin P.X := 1; for I := 1 to 3 do P := Any(I); Assert(P.X = 1); end;
+procedure LoopVar;
+var T: TB; N: Cardinal; I: Integer;
+begin T.Whole := 1; for I := 1 to 3 do Bump(T.Same, N); Assert(T.Whole = 1); end;
+procedure OtherArray;
+var T: TB;
+begin T.Whole := 1; T.C[0] := 5; Assert(T.Whole = 1); end;
+procedure BothNames;
+var T: TB;
+begin Bump(T.Whole, T.Same); end;
 begin end.
