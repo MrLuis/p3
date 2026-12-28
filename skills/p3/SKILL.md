@@ -126,6 +126,29 @@ end;
   and the Pascal rules it relies on in
   [verification-semantics.md](https://github.com/MrLuis/p3/blob/main/docs/verification-semantics.md).
 
+## Units
+
+These are all of them (and `p3gen`, for writing source generators). A unit's
+source starts with what it does and how to use it: read it for the routines.
+
+| For | `uses` |
+|---|---|
+| Free Pascal's names | `sysutils`, `strutils`, `math`, `classes`, `contnrs`, `inifiles` |
+| data formats | `json`, `xml`, `toml`, `yaml` |
+| collections, results, text | `sequences` (lazy), `slotmap`, `results` (`TResult`, `TOption`), `runes` (UTF-8), `uuid`, `arena` |
+| hashes, base64, encryption | `hashes`, `crypto` |
+| network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop` |
+| databases | `sqlite3`, `libpq` (PostgreSQL), `odbc` |
+| async, tests, timing | `threading`, `testing`, `benchmarking` |
+| other | `cpu` (CPU features), `raylib` (graphics) |
+
+```pascal
+uses json;
+var Doc: TJsonDocument owned := JsonParse('[{"name": "Ada", "age": 36}]');
+for var P in JsonItems(Doc.Root) do
+  WriteLn(P['name'].AsString, ' ', P['age'].AsInt64);
+```
+
 ## `--safe` levels
 
 | Flag | Meaning |
@@ -157,9 +180,11 @@ them, which differs on Windows: use their names, not registers.
   confirming p3 accepts it. Compile and see. (`TArray<T>` as a type and
   `System.SysUtils` for a unit p3 has are accepted.)
 - Do not `try ... finally Free; end` where `owned`/`autofree`/`defer` fits.
-- Do not assume a unit from the Delphi/FPC RTL exists: look in the
-  unit library (above) or the README's sections (JSON, XML, TOML, YAML, INI,
-  hashes, TLS, WebSockets, raylib, ODBC are there).
+- Do not use a unit of the Delphi/FPC RTL that is not in the list above:
+  `fpjson`, `jsonparser`, `DOM`, `XMLRead`, `fphttpclient`, `DateUtils`,
+  `RegExpr`, `Variants` and `Generics.Collections` do not exist here.
+- Do not write to `StdErr` or `ErrOutput`: p3 does not have them yet. Print the
+  error with `WriteLn` and end with `Halt(1)`.
 - Do not get a program to pass by weakening a test, deleting an assert or
   contract, or loosening a check.
 
