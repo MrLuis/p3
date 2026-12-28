@@ -3564,12 +3564,28 @@ begin
       { server_name }
       if extLen >= 5 then
       begin
+        { the list is the whole extension: a length past it read outside Body }
         subLen := GetU16(Body, p);
-        subPos := p + 2;
-        while subPos + 2 <= p + 1 + subLen do
+        if 2 + subLen <> extLen then
         begin
+          Fail(TLS_ALERT_DECODE_ERROR, 'nettls: ClientHello server_name length mismatch');
+          exit;
+        end;
+        subPos := p + 2;
+        while subPos <= extEnd do
+        begin
+          if subPos + 2 > extEnd then
+          begin
+            Fail(TLS_ALERT_DECODE_ERROR, 'nettls: truncated server_name entry');
+            exit;
+          end;
           keyLen := GetU16(Body, subPos + 1);
-          if (Ord(Body[subPos]) = 0) and (subPos + 3 + Integer(keyLen) - 1 <= extEnd) then
+          if subPos + 3 + Integer(keyLen) - 1 > extEnd then
+          begin
+            Fail(TLS_ALERT_DECODE_ERROR, 'nettls: server_name entry overflows');
+            exit;
+          end;
+          if Ord(Body[subPos]) = 0 then
             sniName := Copy(Body, subPos + 3, keyLen);
           subPos := subPos + 3 + Integer(keyLen);
         end;
