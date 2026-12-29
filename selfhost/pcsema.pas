@@ -2272,6 +2272,8 @@ begin
       else if isObject(e^.base) then
         isVariableReference := (e^.fieldDecl <> nil) and
                                (e^.fieldDecl^.kind = dkField)
+      else if (e^.fieldDecl <> nil) and (e^.fieldDecl^.kind <> dkField) then
+        isVariableReference := false { a record's method or property }
       else
         isVariableReference := isVariableReference(e^.base);
     nkIndex:
