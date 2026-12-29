@@ -1624,6 +1624,15 @@ begin
   intelData := true;
 end;
 
+{ Is the - at piece k of an operand a sign, and not a subtraction? }
+function asmIsSign(const ps: TPtrList; k: longint): boolean;
+begin
+  if k = 0 then
+    exit(true);
+  asmIsSign := asmHasWord(' ( [ + - * / shl shr and or xor not mod ',
+                          lowerStr(asmText_(ps, k - 1)));
+end;
+
 { One operand of an instruction in Intel's syntax, as LLVM has it (written:
   the instruction writes it; regBytes: the size of another operand that is a
   register, 16 for any vector register, or 0); false: reported.
@@ -1786,7 +1795,19 @@ begin
       add(intToStr(num));
     end
     else if asmHasWord(' shl shr and or xor not mod ', l) then
-      add(l)
+    begin
+      { LLVM's parser takes 3 + not not 5 as -10 and aborts at `not not 5` and
+        at `- not 5`; it reads all of them well with parentheses }
+      if (l = 'not') and (k > 0) then
+        if (lowerStr(asmText_(ps, k - 1)) = 'not') or
+           (asmIs(ps, k - 1, '-') and asmIsSign(ps, k - 1)) then
+        begin
+          asmBad(p, '''', ''' after ''' + asmText_(ps, k - 1) +
+                 ''' needs parentheses in an asm block');
+          exit;
+        end;
+      add(l);
+    end
     else if asmWhole(a, l) <> '' then
     begin
       asmHides(p, a);
