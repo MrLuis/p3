@@ -625,6 +625,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// An integer expression as i32 (field widths, string positions).
   llvm::Value *emitI32(Expr *E);
 
+  /// The new length E of a string of at most Max characters (SetLength), as
+  /// i32: what does not fit one is not cut to its low bits.
+  llvm::Value *emitStringCount(Expr *E, int64_t Max);
+
   /// The no-wrap flags for an element index: `nuw` when the index is a
   /// plain variable whose range the analysis knows at or above LoNeeded
   /// and small enough that the scaled offset stays inside 64 bits

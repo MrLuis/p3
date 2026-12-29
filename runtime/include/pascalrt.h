@@ -224,6 +224,10 @@ int32_t __pas_astr_pos(const char *sub, const char *s);
 char *__pas_astr_copy(char *s, int32_t index, int32_t count);
 char *__pas_astr_unique(char **p);
 int32_t __pas_astr_bad_index(const char *s, int64_t index);
+/* The length that SetLength gives a string of at most maxlen characters, from
+ * one of 64 bits (is_unsigned: of a qword): 0 below 1, and maxlen above it
+ * for a short string; an ansistring (maxlen INT32_MAX) stops the program. */
+int32_t __pas_string_count(int64_t len, int32_t is_unsigned, int32_t maxlen);
 void __pas_astr_setlength(char **p, int32_t len);
 void __pas_astr_delete(char **p, int32_t index, int32_t count);
 void __pas_astr_insert(char *src, char **p, int32_t index);

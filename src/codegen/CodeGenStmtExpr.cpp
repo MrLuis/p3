@@ -2607,14 +2607,13 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
       }
       return;
     }
-    llvm::Value *N = emitI32(A[1]);
-    if (A[0]->getType()->isAnsiString())
+    auto *Short = llvm::dyn_cast<ShortStringType>(A[0]->getType());
+    llvm::Value *N = emitStringCount(A[1], Short ? Short->getMaxLength() : INT32_MAX);
+    if (!Short)
       astrCall("__pas_astr_setlength", B.getVoidTy(), {Addr, N});
     else
       astrCall("__pas_str_setlength", B.getVoidTy(),
-               {Addr,
-                B.getInt32(llvm::cast<ShortStringType>(A[0]->getType())->getMaxLength()),
-                N});
+               {Addr, B.getInt32(Short->getMaxLength()), N});
     return;
   }
   case BuiltinKind::Delete: {

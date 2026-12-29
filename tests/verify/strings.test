@@ -22,6 +22,7 @@
 ; CHECK-NEXT: proved   Keep (
 ; CHECK-NEXT: proved   Twice (
 ; CHECK-NEXT: proved   Cut (
+; CHECK-NEXT: proved   Long (
 ; CHECK: failed   BadCopy: assertion
 ; CHECK: failed   BadLength: assertion
 ; CHECK-NEXT: n = -{{[0-9]+}}
@@ -31,7 +32,7 @@
 ; CHECK: failed   BadIndex: index out of range
 ; CHECK: failed   BadSet: assertion
 ; CHECK-NEXT: when c = 91
-; CHECK: 11 proved, 8 failed, 0 unknown
+; CHECK: 12 proved, 8 failed, 0 unknown
 
 ; SHORT: proved   Joined (
 ; SHORT-NEXT: proved   Fits (
@@ -153,6 +154,14 @@ begin
   if i = 4294967297 then
     Assert(Copy(s, i, 1) = Copy(s, 1, 1));
 end;
+procedure Long(s: string; n: Int64); { an n that is too long stops the program (S5) }
+begin
+  SetLength(s, n);
+  if n > 0 then
+    Assert(Length(s) = n)
+  else
+    Assert(s = '');
+end;
 procedure BadCopy(const s: string);
 begin
   if Copy(s, 1, 2) = 'ab' then
@@ -208,6 +217,8 @@ procedure Fits(const a: T4; b: T9);
 begin
   Assert(Length(a + b) = Length(a) + Length(b));
   SetLength(b, 20);
+  Assert(Length(b) = 9);
+  SetLength(b, 4294967297);
   Assert(Length(b) = 9);
 end;
 procedure BadJoined(const a, b: string);
