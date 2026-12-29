@@ -40,17 +40,45 @@ type
     function NewChild: TCancelToken;
   end;
 
+  { What a channel or a completion shares with the calls of it that are under
+    way: its lock and its wait queues. A cancelled `await C.Receive` raises at
+    once, while the task that waited in Receive still has to leave: the
+    program may free C before it did, so the last one out frees the state,
+    and a method uses nothing of its object after Enter. }
+  TWaitState = class(TSharedObject)
+  private
+    FRefs: Integer; { the object, and the calls under way }
+    FMutex, FReady, FRoom: Pointer;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Enter;   { takes a reference, and the lock }
+    procedure Leave;   { gives both back }
+    procedure Release; { gives a reference back }
+    { with the lock, which waiting gives up meanwhile: until there is a value,
+      or room for one; and one, or everyone, that waits goes on }
+    procedure WaitReady;
+    procedure WaitRoom;
+    procedure WakeReady;
+    procedure WakeRoom;
+    procedure WakeAll;
+  end;
+
   { A typed queue between tasks: Send waits while a bounded channel is
     full (back-pressure), Receive while it is empty; Close tells receivers
     that no more values come (for await reads until then). }
-  generic TChannel<T> = class(TSharedObject)
+  generic TChannelState<T> = class(TWaitState)
   private
-    FMutex, FNotEmpty, FNotFull: Pointer;
     FItems: array of T;
     FHead, FCount, FCapacity: Integer;
     FClosed: Boolean;
     procedure Grow;
     function TakeLocked: T;
+  end;
+
+  generic TChannel<T> = class(TSharedObject)
+  private
+    FState: specialize TChannelState<T>;
   public
     { Capacity 0: unbounded }
     constructor Create(Capacity: Integer = 0);
@@ -70,12 +98,16 @@ type
     EOperationCancelled. It wraps an API that calls back into an awaitable
     one: start the operation, with a callback that completes C, and await
     C.Task. The waiting task is cancelled with its scope, as for a channel. }
-  generic TCompletion<T> = class(TSharedObject)
+  generic TCompletionState<T> = class(TWaitState)
   private
-    FMutex, FDone: Pointer;
-    FState: Integer; { 0 pending, 1 value, 2 error, 3 cancelled }
+    FOutcome: Integer; { 0 pending, 1 value, 2 error, 3 cancelled }
     FValue: T;
     FMessage: string;
+  end;
+
+  generic TCompletion<T> = class(TSharedObject)
+  private
+    FState: specialize TCompletionState<T>;
     function Finish(State: Integer; const Value: T; const Msg: string): Boolean;
   public
     constructor Create;
@@ -175,6 +207,8 @@ procedure pas_waitq_free(q: Pointer); cdecl; external name '__pas_waitq_free';
 procedure pas_waitq_wait(q, m: Pointer); cdecl; external name '__pas_waitq_wait';
 procedure pas_waitq_signal(q: Pointer); cdecl; external name '__pas_waitq_signal';
 procedure pas_waitq_broadcast(q: Pointer); cdecl; external name '__pas_waitq_broadcast';
+function pas_atomic_add(p: Pointer; d: LongInt): LongInt; cdecl;
+  external name '__pas_atomic_add32';
 procedure pas_token_make(parent: TCancelToken; ms: longint; var dst: TCancelToken);
   cdecl; external name '__pas_token_make';
 procedure pas_token_cancel(k: TCancelToken); cdecl; external name '__pas_token_cancel';
@@ -259,30 +293,75 @@ begin
   end;
 end;
 
-constructor TChannel.Create(Capacity: Integer);
+constructor TWaitState.Create;
 begin
+  FRefs := 1;
   FMutex := pas_mutex_new;
-  FNotEmpty := pas_waitq_new;
-  FNotFull := pas_waitq_new;
-  if Capacity < 0 then
-    Capacity := 0;
-  FCapacity := Capacity;
-  if Capacity > 0 then
-    SetLength(FItems, Capacity)
-  else
-    SetLength(FItems, 16);
+  FReady := pas_waitq_new;
+  FRoom := pas_waitq_new;
 end;
 
-destructor TChannel.Destroy;
+destructor TWaitState.Destroy;
 begin
-  pas_waitq_free(FNotEmpty);
-  pas_waitq_free(FNotFull);
+  pas_waitq_free(FReady);
+  pas_waitq_free(FRoom);
   pas_mutex_free(FMutex);
   inherited;
 end;
 
+procedure TWaitState.Enter;
+begin
+  unsafe
+    pas_atomic_add(@FRefs, 1);
+  end;
+  pas_mutex_lock(FMutex);
+end;
+
+procedure TWaitState.Leave;
+begin
+  pas_mutex_unlock(FMutex);
+  Release;
+end;
+
+procedure TWaitState.Release;
+var
+  Left: LongInt;
+begin
+  unsafe
+    Left := pas_atomic_add(@FRefs, -1);
+  end;
+  if Left = 0 then
+    Free;
+end;
+
+procedure TWaitState.WaitReady;
+begin
+  pas_waitq_wait(FReady, FMutex);
+end;
+
+procedure TWaitState.WaitRoom;
+begin
+  pas_waitq_wait(FRoom, FMutex);
+end;
+
+procedure TWaitState.WakeReady;
+begin
+  pas_waitq_signal(FReady);
+end;
+
+procedure TWaitState.WakeRoom;
+begin
+  pas_waitq_signal(FRoom);
+end;
+
+procedure TWaitState.WakeAll;
+begin
+  pas_waitq_broadcast(FReady);
+  pas_waitq_broadcast(FRoom);
+end;
+
 { (unbounded, full: twice the room, the values in order from 0) }
-procedure TChannel.Grow;
+procedure TChannelState.Grow;
 var
   Items: array of T;
   I: Integer;
@@ -294,7 +373,7 @@ begin
   FHead := 0;
 end;
 
-function TChannel.TakeLocked: T;
+function TChannelState.TakeLocked: T;
 var
   Empty: T;
 begin
@@ -302,92 +381,122 @@ begin
   FItems[FHead] := Empty; { (no reference left behind) }
   FHead := (FHead + 1) mod Length(FItems);
   Dec(FCount);
-  pas_waitq_signal(FNotFull);
+  WakeRoom;
+end;
+
+constructor TChannel.Create(Capacity: Integer);
+begin
+  FState := specialize TChannelState<T>.Create;
+  if Capacity < 0 then
+    Capacity := 0;
+  FState.FCapacity := Capacity;
+  if Capacity > 0 then
+    SetLength(FState.FItems, Capacity)
+  else
+    SetLength(FState.FItems, 16);
+end;
+
+destructor TChannel.Destroy;
+begin
+  if FState <> nil then { (Create may have failed) }
+    FState.Release;
+  inherited;
 end;
 
 function TChannel.Send(const Value: T): async;
+var
+  S: specialize TChannelState<T>;
 begin
-  pas_mutex_lock(FMutex);
+  S := FState;
+  S.Enter;
   try
-    while (FCapacity > 0) and (FCount = FCapacity) and not FClosed do
-      pas_waitq_wait(FNotFull, FMutex);
-    if FClosed then
+    while (S.FCapacity > 0) and (S.FCount = S.FCapacity) and not S.FClosed do
+      S.WaitRoom;
+    if S.FClosed then
       raise EChannelClosed.Create('send on a closed channel');
-    if FCount = Length(FItems) then
-      Grow;
-    FItems[(FHead + FCount) mod Length(FItems)] := Value;
-    Inc(FCount);
-    pas_waitq_signal(FNotEmpty);
+    if S.FCount = Length(S.FItems) then
+      S.Grow;
+    S.FItems[(S.FHead + S.FCount) mod Length(S.FItems)] := Value;
+    Inc(S.FCount);
+    S.WakeReady;
   finally
-    pas_mutex_unlock(FMutex);
+    S.Leave;
   end;
 end;
 
 function TChannel.Receive: async T;
+var
+  S: specialize TChannelState<T>;
 begin
-  pas_mutex_lock(FMutex);
+  S := FState;
+  S.Enter;
   try
-    while (FCount = 0) and not FClosed do
-      pas_waitq_wait(FNotEmpty, FMutex);
-    if FCount = 0 then
+    while (S.FCount = 0) and not S.FClosed do
+      S.WaitReady;
+    if S.FCount = 0 then
       raise EChannelClosed.Create('receive from a closed channel');
-    Result := TakeLocked;
+    Result := S.TakeLocked;
   finally
-    pas_mutex_unlock(FMutex);
+    S.Leave;
   end;
 end;
 
 function TChannel.TryReceive: async (T, Boolean);
 var
+  S: specialize TChannelState<T>;
   Value: T;
   Got: Boolean;
 begin
   Got := False;
-  pas_mutex_lock(FMutex);
+  S := FState;
+  S.Enter;
   try
-    while (FCount = 0) and not FClosed do
-      pas_waitq_wait(FNotEmpty, FMutex);
-    if FCount > 0 then
+    while (S.FCount = 0) and not S.FClosed do
+      S.WaitReady;
+    if S.FCount > 0 then
     begin
-      Value := TakeLocked;
+      Value := S.TakeLocked;
       Got := True;
     end;
   finally
-    pas_mutex_unlock(FMutex);
+    S.Leave;
   end;
   Result := (Value, Got);
 end;
 
 constructor TCompletion.Create;
 begin
-  FMutex := pas_mutex_new;
-  FDone := pas_waitq_new;
+  FState := specialize TCompletionState<T>.Create;
 end;
 
 destructor TCompletion.Destroy;
 begin
-  pas_waitq_free(FDone);
-  pas_mutex_free(FMutex);
+  if FState <> nil then { (Create may have failed) }
+    FState.Release;
   inherited;
 end;
 
+{ (a task that this wakes may free the object before Finish has left) }
 function TCompletion.Finish(State: Integer; const Value: T;
   const Msg: string): Boolean;
+var
+  S: specialize TCompletionState<T>;
 begin
-  pas_mutex_lock(FMutex);
+  S := FState;
+  S.Enter;
   try
-    Result := FState = 0;
+    Result := S.FOutcome = 0;
     if Result then
     begin
-      FState := State;
+      S.FOutcome := State;
       if State = 1 then
-        FValue := Value
+        S.FValue := Value
       else
-        FMessage := Msg;
-      pas_waitq_broadcast(FDone);
+        S.FMessage := Msg;
+      S.WakeAll;
     end;
   finally
-    pas_mutex_unlock(FMutex);
+    S.Leave;
   end;
 end;
 
@@ -423,25 +532,31 @@ begin
 end;
 
 function TCompletion.IsCompleted: Boolean;
+var
+  S: specialize TCompletionState<T>;
 begin
-  pas_mutex_lock(FMutex);
-  Result := FState <> 0;
-  pas_mutex_unlock(FMutex);
+  S := FState;
+  S.Enter;
+  Result := S.FOutcome <> 0;
+  S.Leave;
 end;
 
 function TCompletion.Task: async T;
+var
+  S: specialize TCompletionState<T>;
 begin
-  pas_mutex_lock(FMutex);
+  S := FState;
+  S.Enter;
   try
-    while FState = 0 do
-      pas_waitq_wait(FDone, FMutex);
-    if FState = 2 then
-      raise ECompletionError.Create(FMessage);
-    if FState = 3 then
+    while S.FOutcome = 0 do
+      S.WaitReady;
+    if S.FOutcome = 2 then
+      raise ECompletionError.Create(S.FMessage);
+    if S.FOutcome = 3 then
       raise EOperationCancelled.Create('Operation cancelled');
-    Result := FValue;
+    Result := S.FValue;
   finally
-    pas_mutex_unlock(FMutex);
+    S.Leave;
   end;
 end;
 
@@ -706,19 +821,24 @@ begin
 end;
 
 procedure TChannel.Close;
+var
+  S: specialize TChannelState<T>;
 begin
-  pas_mutex_lock(FMutex);
-  FClosed := True;
-  pas_waitq_broadcast(FNotEmpty);
-  pas_waitq_broadcast(FNotFull);
-  pas_mutex_unlock(FMutex);
+  S := FState;
+  S.Enter;
+  S.FClosed := True;
+  S.WakeAll;
+  S.Leave;
 end;
 
 function TChannel.Count: Integer;
+var
+  S: specialize TChannelState<T>;
 begin
-  pas_mutex_lock(FMutex);
-  Result := FCount;
-  pas_mutex_unlock(FMutex);
+  S := FState;
+  S.Enter;
+  Result := S.FCount;
+  S.Leave;
 end;
 
 {$ENDIF}
