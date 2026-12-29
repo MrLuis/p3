@@ -339,7 +339,8 @@ function HttpGet(const Url: string;
 function HttpPost(const Url, ContentType, Body: string;
                   TlsConfig: TTlsClientConfig = nil): async THttpClientResponse;
 
-{ the file Name: content type by extension; a directory's index.html; 404 }
+{ the file Name: content type by extension; a directory's index.html; 404;
+  500 for one that cannot be read or is too large to send (2 GB less 16 MB) }
 procedure ServeFile(C: THttpContext; const Name: string);
 { a handler for a catch-all route: serves Root + '/' + the route's '*'
   (or the request path when the route has none); '..' is a 403 }
@@ -1285,7 +1286,7 @@ begin
       n := Cap;
       if n < 256 then n := 256;
       while n < Len + Length(S) do
-        n := n * 2;
+        if n > MaxInt div 2 then n := MaxInt else n := n * 2;
       ReallocMem(P, n);
       Cap := n;
     end;
@@ -1629,11 +1630,18 @@ begin
   end;
 end;
 
+const
+  { the largest file ServeFile sends: an answer is one string and, on the
+    loop engine, one output buffer, with room left for its head and what TLS
+    adds to it }
+  MAX_FILE_BYTES = MaxInt - 16 * 1024 * 1024;
+
 { the whole file: made once at its size and read straight into the result
   (the bytes it has when opened: a file that shrinks gives what is there,
   one that grows is cut at the size seen); a file that cannot say its size
-  (a pipe) is read in pieces }
-function ReadWholeFile(const Name: string; out Content: string): Boolean;
+  (a pipe) is read in pieces. False with TooLarge: over MAX_FILE_BYTES }
+function ReadWholeFile(const Name: string; out Content: string;
+                       out TooLarge: Boolean): Boolean;
 var
   f: Pointer;
   buf: array[0..65535] of AnsiChar;
@@ -1641,6 +1649,7 @@ var
   r: string;
 begin
   Result := false;
+  TooLarge := false;
   Content := '';
   unsafe
     f := c_fopen(PChar(Name), 'rb');
@@ -1649,7 +1658,9 @@ begin
     r := '';
     used := 0;
     size := OpenFileSize(f);
-    if size >= 0 then
+    if size > MAX_FILE_BYTES then
+      TooLarge := true
+    else if size >= 0 then
     begin
       if size > 0 then
       begin
@@ -1662,6 +1673,11 @@ begin
     else
       repeat
         n := c_fread(@buf[0], 1, sizeof(buf), f);
+        if used + n > MAX_FILE_BYTES then
+        begin
+          TooLarge := true;
+          break;
+        end;
         if n > 0 then
         begin
           SetLength(r, used + n);
@@ -1671,6 +1687,8 @@ begin
       until n < sizeof(buf);
     c_fclose(f);
   end;
+  if TooLarge then
+    exit;
   Content := r;
   Result := true;
 end;
@@ -1693,6 +1711,7 @@ procedure ServeFile(C: THttpContext; const Name: string);
 var
   fn, content: string;
   size: Int64;
+  tooLarge: Boolean;
 begin
   fn := Name;
   if DirectoryExists(fn) then
@@ -1715,13 +1734,21 @@ begin
       C.Text(500, 'the file could not be read' + #10);
       exit;
     end;
+    if size > MAX_FILE_BYTES then
+    begin
+      C.Text(500, 'the file is too large to send' + #10);  { as GET answers }
+      exit;
+    end;
     C.Send(200, HttpContentType(fn), '');
     C.FHeadLength := size;
     exit;
   end;
-  if not ReadWholeFile(fn, content) then
+  if not ReadWholeFile(fn, content, tooLarge) then
   begin
-    C.Text(500, 'the file could not be read' + #10);
+    if tooLarge then
+      C.Text(500, 'the file is too large to send' + #10)
+    else
+      C.Text(500, 'the file could not be read' + #10);
     exit;
   end;
   C.Send(200, HttpContentType(fn), content);

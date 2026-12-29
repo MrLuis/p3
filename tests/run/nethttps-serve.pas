@@ -68,6 +68,9 @@ begin
   end;
 end;
 
+const
+  BIG = 3 * 1024 * 1024 + 777;       { several of the blocks nettls encrypts at a time }
+
 function MakeRouter(ForLoop: Boolean; const LoopEvents: TWsEvents): THttpRouter;
 var
   r: THttpRouter;
@@ -84,6 +87,8 @@ begin
     C.SetHeader('X-Echo-Type', C.Header('Content-Type'));
     C.Text(200, C.Body);
   end);
+  r.Get('/big', procedure(C: THttpContext; R: TRouteContext) =>
+    C.Text(200, Pattern(BIG)));
   r.Get('/old', procedure(C: THttpContext; R: TRouteContext) =>
     C.Redirect(302, '/hello/redirected'));
   if ForLoop then
@@ -145,6 +150,9 @@ begin
   Writeln(LabelName, ' post 80k: ', res.Status,
           ' type=', res.Header('X-Echo-Type'),
           ' match=', res.Body = bigBody);
+
+  res := Wait(HttpGet(baseUrl + '/big', CliCfg));
+  Writeln(LabelName, ' get 3 MB: ', res.Status, ' match=', res.Body = Pattern(BIG));
 
   { 3. HTTPS 302 redirect }
   res := Wait(HttpGet(baseUrl + '/old', CliCfg));
