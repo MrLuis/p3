@@ -6,8 +6,9 @@
 ; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/move.pas | FileCheck %s
 ; RUN: %p3-project --mode=objfpc %t/move.pas -o %t/run
 ; RUN: %t/run | FileCheck %s --check-prefix=PRINTS
-; CHECK: unknown  First: the bytes of a dynamic array variable (line 8)
+; CHECK: unknown  First: the bytes of a dynamic array variable (line 9)
 ; CHECK: proved   Elements (
+; CHECK: proved   (main program) (
 ; PRINTS: 1 differs
 ; PRINTS-NEXT: 1 same
 ;--- move.pas
@@ -16,6 +17,7 @@ type TInts = array of Integer;
 var X: TInts;
 procedure First(const A: TInts);
   requires Length(A) = 2;
+  modifies nothing;
 var B: array[0..1] of Integer;
 begin
   Move(A, B, 8);
@@ -23,6 +25,7 @@ begin
 end;
 procedure Elements(const A: TInts);
   requires Length(A) = 2;
+  modifies nothing;
 var B: array[0..1] of Integer;
 begin
   Move(A[0], B, 8);

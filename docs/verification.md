@@ -154,9 +154,29 @@ A `modifies` clause on either of the two is enough. On the first, it has to
 leave no place for an address: no pointer or object among what it names, its
 parameters and its result.
 
-Not supported yet: procedural values, a global passed as a `var` argument,
-and, inside contracts, a call of anything but a
-[named predicate](contracts.md#named-predicates).
+A global, or a field of `Self`, can be given to a `var` parameter when the
+routine does not use it by its own name as well:
+
+```pascal
+var
+  Total: Integer;
+
+procedure Add(var Sum: Integer; N: Integer);   // names no global
+procedure Count(var Sum: Integer);             // has: Total := 0
+
+Add(Total, 5);    // understood
+Count(Total);     // unknown: Count sees Total under two names
+```
+
+That is looked for in the routine, in its contracts and in the routines it
+passes the parameter to; of one that is not understood, the report says what is
+assumed (`Add, not all of which is understood, does not use 'Total' by its own
+name`). One of another unit is not looked into: it can be given
+a variable of your program or of your `implementation` part, which it cannot
+name, but not a variable of an `interface` part.
+
+Not supported yet: procedural values, and, inside contracts, a call of anything
+but a [named predicate](contracts.md#named-predicates).
 
 ## Exceptions and output
 
@@ -363,9 +383,9 @@ These make a routine `unknown`:
   array (see below);
 - a dynamic array whose elements are strings, records or dynamic arrays, or that
   is a field of a record;
-- passing a global array by `var`, or by `const` to a routine that may change
-  it (one with no `modifies` clause, or one that names it). Copy it into a
-  local first;
+- passing a global array by `var` to a routine that also names it, or by `const`
+  to one that may change it (it does, or is in another unit and has no
+  `modifies` clause). Copy it into a local first;
 - passing a static array as an open array when it does not start at 0;
 - passing a row of an array of arrays by `var`.
 

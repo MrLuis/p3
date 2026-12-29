@@ -331,6 +331,7 @@ type
     FCount: array of Integer; { per open container: its members so far }
     FDepth: Integer;
     FAfterKey: Boolean;
+    function Sound: Boolean;
     procedure BeforeValue;
     procedure Open(C: Char);
     procedure Close(C: Char);
@@ -672,6 +673,9 @@ end;
 
 procedure AddChars(var Buf: TJsonCharBuf; var Len: Integer;
                    const S: specialize TReadOnlySpan<Char>);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   N: Integer;
 begin
@@ -2056,7 +2060,15 @@ begin
   Result := SpanToString(Out[0..O - 1]);
 end;
 
+{ what every method keeps (for the contracts) }
+function TJsonWriter.Sound: Boolean;
+begin
+  Sound := (FLen >= 0) and (FLen <= Length(FBuf)) and
+           (FDepth >= 0) and (FDepth <= Length(FCount));
+end;
+
 constructor TJsonWriter.Create(Pretty: Boolean);
+  ensures Sound;
 begin
   FPretty := Pretty;
   SetLength(FBuf, 256);
@@ -2065,6 +2077,7 @@ begin
 end;
 
 procedure TJsonWriter.Clear;
+  ensures Sound;
 begin
   FLen := 0;
   FDepth := 0;
@@ -2079,6 +2092,8 @@ begin
 end;
 
 procedure TJsonWriter.RawChars(P: PChar; N: Integer);
+  requires Sound;
+  ensures Sound;
 begin
   if N <= 0 then
     Exit;
@@ -2091,11 +2106,15 @@ begin
 end;
 
 procedure TJsonWriter.RawChars(const S: specialize TReadOnlySpan<Char>);
+  requires Sound;
+  ensures Sound;
 begin
   AddChars(FBuf, FLen, S);
 end;
 
 procedure TJsonWriter.NewLine;
+  requires Sound;
+  ensures Sound;
 var
   I, N: Integer;
 begin
@@ -2110,6 +2129,8 @@ end;
 
 { the comma and line break before a value (not after a key) }
 procedure TJsonWriter.BeforeValue;
+  requires Sound;
+  ensures Sound;
 begin
   if FAfterKey then
   begin
@@ -2127,6 +2148,8 @@ begin
 end;
 
 procedure TJsonWriter.Open(C: Char);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   AddChar(FBuf, FLen, C);
@@ -2137,6 +2160,8 @@ begin
 end;
 
 procedure TJsonWriter.Close(C: Char);
+  requires Sound;
+  ensures Sound;
 var
   Had: Boolean;
 begin
@@ -2150,26 +2175,36 @@ begin
 end;
 
 procedure TJsonWriter.BeginObject;
+  requires Sound;
+  ensures Sound;
 begin
   Open('{');
 end;
 
 procedure TJsonWriter.EndObject;
+  requires Sound;
+  ensures Sound;
 begin
   Close('}');
 end;
 
 procedure TJsonWriter.BeginArray;
+  requires Sound;
+  ensures Sound;
 begin
   Open('[');
 end;
 
 procedure TJsonWriter.EndArray;
+  requires Sound;
+  ensures Sound;
 begin
   Close(']');
 end;
 
 procedure TJsonWriter.Key(const K: string);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   AddChar(FBuf, FLen, '"');
@@ -2182,6 +2217,8 @@ begin
 end;
 
 procedure TJsonWriter.Value(const S: string);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   AddChar(FBuf, FLen, '"');
@@ -2191,6 +2228,9 @@ end;
 
 { the digits of Q, written backwards into a stack buffer (no string made) }
 procedure AddDigits(var Buf: TJsonCharBuf; var Len: Integer; Q: QWord; Negative: Boolean);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   Tmp: array[0..24] of AnsiChar;
   I: Integer;
@@ -2210,6 +2250,8 @@ begin
 end;
 
 procedure TJsonWriter.Value(I: Int64);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   if I < 0 then
@@ -2219,12 +2261,16 @@ begin
 end;
 
 procedure TJsonWriter.ValueUInt64(Q: QWord);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   AddDigits(FBuf, FLen, Q, False);
 end;
 
 procedure TJsonWriter.Value(D: Double);
+  requires Sound;
+  ensures Sound;
 var
   S: string;
 begin
@@ -2234,6 +2280,8 @@ begin
 end;
 
 procedure TJsonWriter.Value(B: Boolean);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   if B then
@@ -2243,12 +2291,16 @@ begin
 end;
 
 procedure TJsonWriter.Null;
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   AddChars(FBuf, FLen, 'null');
 end;
 
 procedure TJsonWriter.Raw(const JsonText: string);
+  requires Sound;
+  ensures Sound;
 begin
   BeforeValue;
   AddChars(FBuf, FLen, JsonText);

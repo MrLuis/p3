@@ -1,0 +1,581 @@
+; A global, or a field of Self, that a routine gets by reference (O6 of
+; docs/verification-semantics.md). What was proved of the routine took its
+; parameter for a variable of its own: it holds of one that nothing in the
+; routine speaks of by its own name, also not what it passes the parameter to.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc -fcontracts %t/good.pas -o %t/good && %t/good | FileCheck %s --check-prefix=OUT
+; RUN: not %p3-project verify %t/bad.pas | FileCheck %s --check-prefix=BAD
+; RUN: %p3-project verify %t/alias.pas | FileCheck %s --check-prefix=ALIAS
+; RUN: %p3-project verify --checks-only %t/alias.pas | FileCheck %s --check-prefix=ONLY
+; RUN: %p3-project verify %t/taken.pas | FileCheck %s --check-prefix=TAKEN
+; (what the refused ones claim is false when they run)
+; RUN: %p3-project --mode=objfpc %t/alias.pas -o %t/alias && %t/alias | FileCheck %s --check-prefix=RAN
+
+; GOOD-NOT: failed
+; GOOD-NOT: unknown
+; GOOD: assumed: var parameters are different variables
+; GOOD: p3 verify: 19 proved, 0 failed, 0 unknown
+; OUT: ok
+
+; BAD: failed   CallerForgets: assertion
+; BAD: failed   NotNamed: changes 'G', which the modifies clause does not name
+; BAD: failed   TBox.NotNamed: changes 'F', which the modifies clause does not name
+; BAD: failed   Later: assertion
+; BAD: 2 proved, 4 failed, 0 unknown
+
+; ALIAS: unknown  ByRead: passing the global 'G' as a var parameter
+; ALIAS: unknown  ByWrite: passing the global 'G' as a var parameter
+; ALIAS: unknown  ByClause: passing the global 'G' as a var parameter
+; ALIAS: unknown  ByCallee: passing the global 'G' as a var parameter
+; ALIAS: unknown  ByNested: passing the global 'G' as a var parameter
+; ALIAS: unknown  ByRecursion: passing the global 'G' as a var parameter
+; ALIAS: unknown  ByConst: passing 'A' by reference to 'Late', which may also change it
+; ALIAS: unknown  ByConstCallee: passing the global 'A' as a var parameter
+; ALIAS: unknown  TBox.ByField: passing the field 'F' of Self as a var parameter
+; ALIAS: unknown  TBox.ByMethod: passing the field 'F' of Self as a var parameter
+; ALIAS: unknown  OfUnit: passing the global 'Shared' as a var parameter
+; (and Run, which calls them all)
+; ALIAS: 13 proved, 0 failed, 12 unknown
+
+; ONLY-COUNT-12: unknown
+; ONLY: 13 proved, 0 failed, 12 unknown
+
+; (a routine that is not understood: what it is seen to name is refused, and that it
+; names nothing else is said to be assumed)
+; TAKEN: proved   Passed (1 check), if Odd is right (it is unknown)
+; TAKEN: proved   PassedOn (1 check), if Odd is right (it is unknown)
+; TAKEN: proved   ByConst (2 checks), if OddRead is right (it is unknown)
+; TAKEN: proved   Deep (2 checks)
+; TAKEN: unknown  Named: passing the global 'G' as a var parameter
+; TAKEN: unknown  DeepNamed: passing 'A' by reference to 'First', which may also change it
+; TAKEN: unknown  Outside: passing 'A' by reference to 'Second', which may also change it
+; TAKEN: assumed: Odd, not all of which is understood, does not use 'G' by its own name
+; TAKEN: assumed: OddRead, not all of which is understood, does not change 'A' by its own name
+; TAKEN: assumed: Through, not all of which is understood, does not use 'G' by its own name
+
+; RAN: ByRead FALSE
+; RAN-NEXT: ByWrite FALSE
+; RAN-NEXT: ByClause FALSE
+; RAN-NEXT: ByCallee FALSE
+; RAN-NEXT: ByNested FALSE
+; RAN-NEXT: ByRecursion FALSE
+; RAN-NEXT: ByConst FALSE
+; RAN-NEXT: ByConstCallee FALSE
+; RAN-NEXT: ByField FALSE
+; RAN-NEXT: ByMethod FALSE
+; RAN-NEXT: OfUnit FALSE
+
+;--- shares.pas
+unit shares;
+interface
+var
+  Shared: Integer;
+procedure Give(var V: Integer);
+procedure Quiet;
+implementation
+procedure Give(var V: Integer);
+  modifies Shared;
+  ensures V = 1;
+begin
+  V := 1;
+  Shared := 2;
+end;
+procedure Quiet; { (says nothing of what it changes) }
+begin
+end;
+end.
+;--- good.pas
+program good;
+uses shares;
+type
+  TRow = array[0..3] of Integer;
+  TPoint = record
+    X, Y: Integer;
+  end;
+  TBox = class
+    F, Other: Integer;
+    Row: TRow;
+    procedure Bump(var V: Integer);
+    procedure Field;
+    procedure Method;
+    procedure ByConst;
+    procedure FromUnit;
+  end;
+var
+  G, H: Integer;
+  A: TRow;
+  P: TPoint;
+
+procedure SetTo(var V: Integer; N: Integer);
+  modifies nothing;
+  ensures V = N;
+begin
+  V := N;
+end;
+
+{ (names H, and G only in what it does not pass V to) }
+procedure Through(var V: Integer);
+  modifies H;
+  ensures (V = 5) and (H = 6);
+begin
+  SetTo(V, 5);
+  H := 6;
+end;
+
+procedure Swap(var Q: TPoint);
+  modifies nothing;
+  ensures (Q.X = old(Q.Y)) and (Q.Y = old(Q.X));
+var
+  T: Integer;
+begin
+  T := Q.X;
+  Q.X := Q.Y;
+  Q.Y := T;
+end;
+
+procedure Fill(var R: TRow);
+  modifies nothing;
+  ensures forall i in 0..3: R[i] = i;
+var
+  I: Integer;
+begin
+  for I := 0 to 3 do
+  begin
+    invariant forall k in 0..I - 1: R[k] = k;
+    R[I] := I;
+  end;
+end;
+
+{ (no modifies clause: that it leaves R alone is seen in it) }
+function First(const R: TRow): Integer;
+  ensures Result = R[0];
+begin
+  First := 0;
+  First := R[0];
+end;
+
+procedure Numbers;
+  modifies G, H;
+  ensures (G = 5) and (H = 6);
+begin
+  SetTo(G, 4);
+  Assert(G = 4);
+  Through(G);
+end;
+
+procedure Records;
+begin
+  P.X := 1;
+  P.Y := 2;
+  Swap(P);
+  Assert((P.X = 2) and (P.Y = 1));
+end;
+
+procedure Arrays;
+begin
+  Fill(A);
+  Assert(A[3] = 3);
+  Assert(First(A) = 0);
+end;
+
+procedure Captured;
+var
+  L: Integer;
+  procedure Touch;
+  begin
+    L := L;
+  end;
+  procedure Sets(var V: Integer);
+    modifies nothing;
+    ensures V = 8;
+  begin
+    V := 8;
+  end;
+begin
+  L := 0;
+  Touch;
+  Sets(L);
+  Assert(L = 8);
+end;
+
+{ (another unit cannot name a variable of this program) }
+procedure OwnToUnit;
+begin
+  Give(G);
+  Assert(G = 1);
+end;
+
+procedure TBox.Bump(var V: Integer);
+  modifies Other;
+  ensures (V = 1) and (Other = 2);
+begin
+  V := 1;
+  Other := 2;
+end;
+procedure TBox.Field;
+  modifies F;
+begin
+  SetTo(F, 3);
+  Assert(F = 3);
+end;
+procedure TBox.Method;
+begin
+  Bump(F);
+  Assert((F = 1) and (Other = 2));
+end;
+procedure TBox.ByConst;
+begin
+  Row[0] := 7;
+  Assert(First(Row) = 7);
+end;
+procedure TBox.FromUnit;
+begin
+  Give(F);
+  Assert(F = 1);
+end;
+
+procedure Statements;
+begin
+  Numbers;
+  Records;
+  Arrays;
+  Captured;
+  OwnToUnit;
+end;
+
+begin
+  Statements;
+  WriteLn('ok');
+end.
+;--- bad.pas
+program bad;
+type
+  TBox = class
+    F: Integer;
+    procedure NotNamed;
+  end;
+var
+  G, H: Integer;
+procedure SetTo(var V: Integer; N: Integer);
+  modifies nothing;
+  ensures V = N;
+begin
+  V := N;
+end;
+procedure Keep(var V: Integer);
+begin
+  V := 1;
+end;
+procedure CallerForgets;
+begin
+  G := 2;
+  Keep(G);
+  Assert(G = 2);
+end;
+procedure NotNamed;
+  modifies H;
+begin
+  SetTo(G, 1);
+end;
+procedure TBox.NotNamed;
+  modifies nothing;
+begin
+  SetTo(F, 1);
+end;
+{ (Keep has no modifies clause: the address of G can be kept, O15) }
+procedure Later;
+begin
+  H := 1;
+  Keep(G);
+  Assert(H = 1);
+end;
+begin
+end.
+;--- taken.pas
+program taken;
+uses shares;
+type
+  TRow = array[0..1] of Integer;
+var
+  G, H: Integer;
+  A: TRow;
+
+procedure Odd(var V: Integer);
+  modifies nothing;
+  ensures V = 1;
+begin
+  var X := 1; { (not understood) }
+  V := X;
+end;
+procedure Through(var V: Integer);
+  modifies nothing;
+  ensures V = 1;
+begin
+  Odd(V);
+end;
+function OddRead(const R: TRow): Integer;
+  ensures Result = R[0];
+begin
+  var X := R[0];
+  OddRead := X;
+end;
+procedure OddNames(var V: Integer);
+  ensures V = 1;
+begin
+  var X := 1;
+  V := X;
+  G := 2;
+end;
+
+procedure ChangesH;
+begin
+  H := 2;
+end;
+procedure ChangesA;
+begin
+  A[0] := 2;
+end;
+{ (what it calls has no modifies clause, but is in this file) }
+function Calls(const R: TRow): Integer;
+  ensures Result = R[0];
+begin
+  ChangesH;
+  Calls := R[0];
+end;
+function First(const R: TRow): Integer;
+  ensures Result = R[0];
+begin
+  ChangesA;
+  First := R[0];
+end;
+function Second(const R: TRow): Integer;
+  ensures Result = R[0];
+begin
+  Quiet;
+  Second := R[0];
+end;
+
+procedure Passed;
+begin
+  Odd(G);
+  Assert(G = 1);
+end;
+procedure PassedOn;
+begin
+  Through(G);
+  Assert(G = 1);
+end;
+procedure ByConst;
+begin
+  A[0] := 3;
+  G := OddRead(A);
+  Assert(G = 3);
+end;
+procedure Deep;
+begin
+  A[0] := 3;
+  G := Calls(A);
+  Assert(G = 3);
+end;
+procedure Named;
+begin
+  OddNames(G);
+end;
+procedure DeepNamed;
+begin
+  G := First(A);
+end;
+procedure Outside;
+begin
+  G := Second(A);
+end;
+begin
+end.
+;--- alias.pas
+program alias;
+uses shares;
+type
+  TRow = array[0..1] of Integer;
+  TBox = class
+    F: Integer;
+    procedure Sets(var V: Integer);
+    procedure Over(var V: Integer);
+    procedure ByField;
+    procedure ByMethod;
+  end;
+var
+  G: Integer;
+  A: TRow;
+  Box: TBox;
+
+procedure Say(const Name: string; B: Boolean);
+begin
+  WriteLn(Name, ' ', B);
+end;
+
+procedure Reads(var V: Integer);
+  requires G < 100;
+  modifies nothing;
+  ensures V = old(G) + 1;
+begin
+  V := 0;
+  V := G + 1;
+end;
+procedure ByRead;
+begin
+  G := 3;
+  Reads(G);
+  Assert(G = 4);
+end;
+
+procedure Writes(var V: Integer);
+  modifies G;
+  ensures V = 1;
+begin
+  V := 1;
+  G := 2;
+end;
+procedure ByWrite;
+begin
+  Writes(G);
+  Assert(G = 1);
+end;
+
+{ (names G only in its contract) }
+procedure Clause(var V: Integer);
+  modifies nothing;
+  ensures V = G + 1;
+  requires G < 100;
+begin
+  Reads(V);
+end;
+procedure ByClause;
+begin
+  G := 3;
+  Clause(G);
+  Assert(G = 4);
+end;
+
+{ (does not name G, but passes V to one that does) }
+procedure Passes(var V: Integer);
+  ensures V = 1;
+begin
+  Writes(V);
+end;
+procedure ByCallee;
+begin
+  Passes(G);
+  Assert(G = 1);
+end;
+
+procedure Outer(var V: Integer);
+  ensures V = 1;
+  procedure Inner;
+    ensures V = 1;
+  begin
+    V := 1;
+    G := 2;
+  end;
+begin
+  Inner;
+end;
+procedure ByNested;
+begin
+  Outer(G);
+  Assert(G = 1);
+end;
+
+procedure Again(var V: Integer; N: Integer);
+  modifies G;
+  ensures V = 1;
+begin
+  V := 1;
+  if N > 0 then
+    Again(V, N - 1)
+  else
+    G := 2;
+end;
+procedure ByRecursion;
+begin
+  Again(G, 1);
+  Assert(G = 1);
+end;
+
+function Late(const R: TRow): Integer;
+  ensures Result = old(R[0]);
+begin
+  A[0] := 9;
+  Late := R[0];
+end;
+procedure ByConst;
+begin
+  A[0] := 3;
+  Assert(Late(A) = 3);
+end;
+procedure PassesConst(var R: TRow; var X: Integer);
+  ensures X = old(R[0]);
+begin
+  X := Late(R);
+end;
+procedure ByConstCallee;
+var
+  X: Integer;
+begin
+  A[0] := 3;
+  PassesConst(A, X);
+  Assert(X = 3);
+end;
+
+procedure TBox.Sets(var V: Integer);
+  modifies F;
+  ensures V = 1;
+begin
+  V := 1;
+  F := 2;
+end;
+procedure TBox.Over(var V: Integer);
+  ensures V = 1;
+begin
+  Sets(V);
+end;
+procedure TBox.ByField;
+begin
+  Sets(F);
+  Assert(F = 1);
+end;
+procedure TBox.ByMethod;
+begin
+  Over(F);
+  Assert(F = 1);
+end;
+
+{ (the unit can name what it declares) }
+procedure OfUnit;
+begin
+  Give(Shared);
+  Assert(Shared = 1);
+end;
+
+procedure Run;
+var
+  X: Integer;
+begin
+  G := 3; Reads(G); Say('ByRead', G = 4);
+  Writes(G); Say('ByWrite', G = 1);
+  G := 3; Clause(G); Say('ByClause', G = 4);
+  Passes(G); Say('ByCallee', G = 1);
+  Outer(G); Say('ByNested', G = 1);
+  Again(G, 1); Say('ByRecursion', G = 1);
+  A[0] := 3; X := Late(A); Say('ByConst', X = 3);
+  A[0] := 3; PassesConst(A, X); Say('ByConstCallee', X = 3);
+  Box := TBox.Create;
+  Box.Sets(Box.F); Say('ByField', Box.F = 1);
+  Box.Over(Box.F); Say('ByMethod', Box.F = 1);
+  Give(Shared); Say('OfUnit', Shared = 1);
+  Box.Free;
+end;
+begin
+  Run;
+end.

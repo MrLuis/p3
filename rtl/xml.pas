@@ -657,6 +657,7 @@ begin
 end;
 
 function SliceEqualsStr(const Src: string; Start, Len: Integer; const S: string): Boolean; inline;
+  modifies nothing;
 begin
   if Len <> Length(S) then
     Exit(False);
@@ -711,6 +712,9 @@ end;
 
 procedure AddChars(var Buf: TXmlCharBuf; var Len: Integer;
                    const S: specialize TReadOnlySpan<Char>);
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 var
   N: Integer;
 begin
@@ -735,6 +739,9 @@ begin
 end;
 
 procedure AddStr(var Buf: TXmlCharBuf; var Len: Integer; const S: string); inline;
+  requires (Len >= 0) and (Len <= Length(Buf));
+  ensures (Len >= old(Len)) and (Len <= Length(Buf));
+  modifies nothing;
 begin
   if S <> '' then
     AddChars(Buf, Len, S[1..Length(S)]);
@@ -1258,7 +1265,7 @@ end;
 function TXmlReader.ScanName(out Start, Len, Colon: Integer): Boolean;
   requires (FPos >= 0) and (FLen <= Length(FText));
   ensures Result implies ((Start = old(FPos)) and (Len >= 1) and (FPos = Start + Len));
-  ensures Result implies ((FPos <= FLen) and (Colon < Len));
+  ensures Result implies ((FPos > Start) and (FPos <= FLen) and (Colon < Len));
   modifies FPos;
 var
   I, CP, Step: Integer;
@@ -1615,6 +1622,11 @@ begin
 end;
 
 procedure TXmlReader.ReadComment(TagAt: Integer);
+  requires (FPos >= 0) and (FLen >= 4) and (FPos <= FLen - 4);
+  requires FLen <= Length(FText);
+  ensures (FPos >= 0) and (FPos <= FLen);
+  modifies FPos, FAttrCount, FNameStart, FNameLen, FNameColon, FStart, FStop,
+           FEscaped, FToken;
 var
   CStart: Integer;
   V: TBytes16;
@@ -1720,6 +1732,8 @@ begin
 end;
 
 procedure TXmlReader.ReadDoctype(TagAt: Integer);
+  requires (FPos >= 0) and (FLen >= 9) and (FPos <= FLen - 9);
+  requires FLen <= Length(FText);
 var
   NStart, NLen, NColon, SubDepth: Integer;
   Quote, C: Char;
@@ -1730,7 +1744,11 @@ begin
   if (FPos >= FLen) or not IsXmlSpace(FText[1 + FPos]) then
     Fail('whitespace required after <!DOCTYPE', FPos);
   while (FPos < FLen) and IsXmlSpace(FText[1 + FPos]) do
+  begin
+    invariant (FPos >= 0) and (FPos <= FLen);
+    decreases FLen - FPos;
     Inc(FPos);
+  end;
   if not ScanName(NStart, NLen, NColon) then
     Fail('expected root name in <!DOCTYPE>', FPos);
 
@@ -1738,6 +1756,7 @@ begin
   Quote := #0;
   while FPos < FLen do
   begin
+    invariant (FPos >= 0) and (FPos <= FLen);
     C := FText[1 + FPos];
     if Quote <> #0 then
     begin
@@ -3750,18 +3769,24 @@ begin
 end;
 
 procedure TXmlWriter.Indent(Level: Integer);
+  requires (FLen >= 0) and (FLen <= Length(FBuf));
+  ensures (FLen >= 0) and (FLen <= Length(FBuf));
+  modifies FBuf, FLen;
 var
   I: Integer;
 begin
   AddChar(FBuf, FLen, #10);
   for I := 1 to Level do
   begin
+    invariant (FLen >= 0) and (FLen <= Length(FBuf));
     AddChar(FBuf, FLen, ' ');
     AddChar(FBuf, FLen, ' ');
   end;
 end;
 
 procedure TXmlWriter.CloseOpenTag;
+  requires (FLen >= 0) and (FLen <= Length(FBuf));
+  ensures (FLen >= 0) and (FLen <= Length(FBuf));
 begin
   if (FDepth > 0) and FStack[FDepth - 1].TagOpen then
   begin
@@ -3771,6 +3796,8 @@ begin
 end;
 
 procedure TXmlWriter.Declaration(const Version, Encoding, Standalone: string);
+  requires (FLen >= 0) and (FLen <= Length(FBuf));
+  ensures (FLen >= 0) and (FLen <= Length(FBuf));
 begin
   if (FLen > 0) or (FDepth > 0) then
     raise EXmlError.Create('XML declaration must come at the start of TXmlWriter');
@@ -4017,6 +4044,8 @@ begin
 end;
 
 procedure TXmlWriter.Raw(const XmlText: string);
+  requires (FLen >= 0) and (FLen <= Length(FBuf));
+  ensures (FLen >= 0) and (FLen <= Length(FBuf));
 begin
   if FDepth > 0 then
     CloseOpenTag;

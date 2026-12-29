@@ -96,7 +96,13 @@
 ; JSON: proved   TJsonReader.ReadValue {{.*}}check
 ; JSON: proved   TJsonReader.Read {{.*}}check
 ; JSON: proved   TJsonReader.Skip {{.*}}check
+; JSON: proved   TJsonReader.AsString {{.*}}check
 ; JSON: proved   TJsonWriter.Create {{.*}}check
+; JSON: proved   TJsonWriter.Close {{.*}}check
+; JSON: proved   TJsonWriter.Key {{.*}}check
+; JSON: proved   TJsonWriter.Value {{.*}}check
+; JSON: proved   TJsonWriter.Value {{.*}}check
+; JSON: proved   TJsonWriter.ValueUInt64 {{.*}}check
 ;
 ; XML: proved   XmlLineColumn {{.*}}ends
 ; XML: proved   XmlHasNonSpace {{.*}}ends
@@ -110,5 +116,10 @@
 ; XML: proved   TXmlReader.Fail {{.*}}check
 ; XML: proved   TXmlReader.ValidateEntityAt {{.*}}check
 ; XML: proved   TXmlReader.ScanName {{.*}}ends
+; XML: proved   TXmlReader.ReadDoctype {{.*}}check
+; XML: proved   TXmlReader.NameEquals {{.*}}check
 ; XML: proved   SplitNameBracket {{.*}}check
 ; XML: proved   TXmlWriter.Create {{.*}}check
+; XML: proved   TXmlWriter.Indent {{.*}}ends
+; XML: proved   TXmlWriter.Declaration {{.*}}check
+; XML: proved   TXmlWriter.Raw {{.*}}check
