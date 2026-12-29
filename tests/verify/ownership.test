@@ -27,8 +27,8 @@
 ; GOOD: proved   MoveBack
 ; GOOD: unknown Twice: an object variable that is assigned more than once
 ; GOOD: unknown Moved: giving an owned field this object
-; GOOD: unknown (main program)
-; GOOD: p3 verify: 6 proved, 0 failed, 3 unknown
+; GOOD: proved   (main program)
+; GOOD: p3 verify: 7 proved, 0 failed, 2 unknown
 ; RUNNING: RUN-OK
 ; WRONG: failed   TwoOwners: 'c' already has an owner
 ; WRONG: failed   Cycle: 'a' would own itself

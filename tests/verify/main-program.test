@@ -1,0 +1,215 @@
+; The statements of a program are verified as a routine without parameters whose variables
+; start as 0 or as their initial value (rule O19 of docs/verification-semantics.md; the
+; compiled program: tests/run/semantics-program.pas), and those of a unit's initialization,
+; whose variables may hold anything. A `requires` that a program breaks is a failed check.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --mode=objfpc %t/callee.pas | FileCheck %s --check-prefix=CALLEE
+; RUN: not %p3-project verify --mode=objfpc %t/outside.pas | FileCheck %s --check-prefix=OUTSIDE
+; RUN: not %p3-project verify --mode=objfpc %t/element.pas | FileCheck %s --check-prefix=ELEMENT
+; RUN: not %p3-project verify --mode=objfpc %t/changed.pas | FileCheck %s --check-prefix=CHANGED
+; RUN: not %p3-project verify --mode=objfpc %t/kept.pas | FileCheck %s --check-prefix=KEPT
+; RUN: not %p3-project verify --mode=objfpc %t/early.pas | FileCheck %s --check-prefix=EARLY
+; RUN: not %p3-project verify --mode=objfpc %t/text.pas | FileCheck %s --check-prefix=TEXT
+; RUN: not %p3-project verify --mode=objfpc %t/init.pas | FileCheck %s --check-prefix=INIT
+; RUN: %p3-project verify --mode=objfpc %t/empty.pas | FileCheck %s --check-prefix=EMPTY
+; An elision file has no program: it is entered by nobody that could check it.
+; RUN: %p3-project verify --mode=objfpc --write-elision=%t/e %t/good.pas > %t/log
+; RUN: FileCheck %s --check-prefix=ELIDE --input-file=%t/e
+
+; GOOD: :{{[0-9]+}}: proved   (main program) ({{[0-9]+}} checks); ends
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 0 unknown
+; RUNNING: RUN-OK 6
+
+; CALLEE: callee.pas:9:11: failed   (main program): requires of Half (line 4)
+; CALLEE-NOT: when
+
+; A type without 0: the variable starts outside it, and a call may leave it so.
+; OUTSIDE: outside.pas:10:3: failed   (main program): assertion
+; ELEMENT: element.pas:6:3: failed   (main program): assertion
+
+; CHANGED: changed.pas:10:3: failed   (main program): assertion
+; CHANGED-NEXT: when after SetG at line 9 G = {{.*}}
+; What its address was given to can change it later.
+; KEPT: kept.pas:17:3: failed   (main program): assertion
+
+; EARLY: early.pas:12:3: failed   (main program): assertion
+; (its length is not known)
+; TEXT: text.pas:5:3: failed   (main program): assertion
+
+; INIT: init.pas:15:3: failed   (unit initialization): assertion
+; INIT-NEXT: when {{.*}}Count = {{.*}}
+; INIT: p3 verify: 0 proved, 1 failed, 0 unknown
+
+; EMPTY: p3 verify: 0 proved, 0 failed, 0 unknown
+
+; ELIDE: Half
+; ELIDE-NOT: main program
+
+;--- good.pas
+{$C+}
+program good;
+type
+  TDigit = 1..9;
+  TFrom5 = (eFive = 5, eSix);
+  TInts = array of Integer;
+  TPoint = record X: Integer; Ok: Boolean; D: array[1..2] of TDigit; end;
+  TThing = class N: Integer; end;
+var
+  I, G: Integer;
+  B: Boolean;
+  R: Double;
+  C: Char;
+  S: string;
+  P: ^Integer;
+  A, A2: TInts;
+  T: TThing;
+  Pt: TPoint;
+  D: TDigit;
+  E: TFrom5;
+  M: array[0..1, 0..1] of Integer;
+  V: array[0..3] of Integer;
+  Seven: Integer = 7;
+  Yes: Boolean = True;
+  Half1: Double = 1.5;
+const
+  Three: Integer = 3;
+
+function Half(N: Integer): Integer;
+  requires N >= 0;
+  ensures Result = N div 2;
+begin
+  Half := N div 2;
+end;
+
+procedure Still;
+  modifies nothing;
+begin
+end;
+
+begin
+  Assert((I = 0) and not B and (R = 0) and (C = #0) and (Length(S) = 0));
+  Assert((P = nil) and (Length(A) = 0) and (T = nil) and (M[1, 1] = 0));
+  Assert((Pt.X = 0) and not Pt.Ok and (Pt.D[2] = 0) and (D = 0) and (Ord(E) = 0));
+  Assert((Seven = 7) and Yes and (Half1 = 1.5) and (Three = 3));
+  Still;
+  Assert((Seven = 7) and (V[2] = 0));
+  { (no other variable is the same array yet) }
+  SetLength(A, 2);
+  A2 := A;
+  Assert(A2[1] = 0);
+  for I := 0 to 3 do
+  begin
+    invariant forall K in 0..I - 1: V[K] = K;
+    V[I] := I;
+  end;
+  G := Half(V[3] + 9);
+  WriteLn('RUN-OK ', G);
+end.
+;--- callee.pas
+program callee;
+
+function Half(N: Integer): Integer;
+  requires N >= 0;
+begin
+  Half := N div 2;
+end;
+begin
+  WriteLn(Half(-1));
+end.
+;--- outside.pas
+program outside;
+type
+  TDigit = 1..9;
+var
+  D: TDigit;
+procedure Any;
+begin end;
+begin
+  Any;
+  Assert(D >= 1);
+end.
+;--- element.pas
+program element;
+var
+  I: Integer;
+  D: array[0..3] of 1..9;
+begin
+  Assert(D[I] >= 1);
+end.
+;--- changed.pas
+program changed;
+var
+  G: Integer;
+procedure SetG;
+begin
+  G := 1;
+end;
+begin
+  SetG;
+  Assert(G = 0);
+end.
+;--- kept.pas
+program kept;
+var
+  Saved: ^Integer;
+  X: Integer;
+procedure Keep;
+begin
+  Saved := @X;
+end;
+procedure Poke;
+begin
+  Saved^ := 5;
+end;
+begin
+  Keep;
+  X := 1;
+  Poke;
+  Assert(X = 1);
+end.
+;--- early.pas
+program early;
+type
+  TEarly = class
+    class constructor Create;
+  end;
+var
+  G: Integer;
+class constructor TEarly.Create;
+begin G := 9; end;
+begin
+
+  Assert(G = 0);
+end.
+;--- text.pas
+program atext;
+var
+  S: string = 'abc';
+begin
+  Assert(Length(S) = 0);
+end.
+;--- init.pas
+unit init;
+interface
+var
+  Count: Integer;
+  Digit: 1..9;
+implementation
+var
+  Own: Integer;
+begin
+  Own := 3;
+  Digit := 2;
+  Assert(Own = 3);
+  Assert(Digit = 2);
+  { (a unit that this one uses, and that uses it, can have stored in it) }
+  Assert(Count = 0);
+end.
+;--- empty.pas
+program empty;
+begin
+end.

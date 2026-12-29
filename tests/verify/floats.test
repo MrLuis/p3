@@ -11,8 +11,8 @@
 ; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
 ; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
 ; RUN: not %p3-project verify --timeout=120 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
-; GOOD: unknown  (main program)
-; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; GOOD: proved   (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 0 unknown
 ; RUNNING: RUN-OK
 ; WRONG: failed   Sum
 ; WRONG-NEXT: when a = 0x3FB999999999999A, b = 0x3FC999999999999A
@@ -50,11 +50,11 @@ begin Assert(x <= y); Assert(not (x >= y)); Assert(y > x); Assert(x <> y); end;
 procedure Pos(x: Double); requires (x > 0.0) and (x < 1.0e300);
 begin Assert(x + x > x); Assert(Abs(x) = x); end;
 function Twice(x: Double): Double;
-  ensures (Result = x + x) or (Result <> Result);
+  ensures (Result = x + x) or (x <> x);
 begin Twice := x + x; end;
 function Magnitude(x: Double): Double;
   requires (x > -1.0e10) and (x < 1.0e10);
-  ensures Result >= 0.0;
+  ensures (Result >= 0.0) and (Result = Abs(x));
 begin Magnitude := Abs(x); end;
 procedure Store(x: Double); requires x = 0.75;
 begin g := x * 2.0; Assert(g = 1.5); g := g - 1; Assert(g = 0.5); end;

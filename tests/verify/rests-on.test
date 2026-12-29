@@ -35,7 +35,8 @@
 ; WARN-NEXT: :18: proved   Fits (1 check)
 ; WARN-NEXT: :24: proved   P (3 checks)
 ; WARN-NEXT: :31:12: warning  P: nothing satisfies what Impossible ensures here
-; WARN: p3 verify: 4 proved, 0 failed, 1 unknown
+; WARN: :35: proved   (main program) (0 checks)
+; WARN: p3 verify: 5 proved, 0 failed, 0 unknown
 
 ; WJSON: "name":"Never","status":"proved","warnings":[{"column":3,"line":6,"message":"no value satisfies the requires of Never"}]}
 

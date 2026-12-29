@@ -11,8 +11,8 @@
 ; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
 ; RUN: not %p3-project verify --mode=iso %t/iso.pas | FileCheck %s --check-prefix=ISO
 ; RUN: %p3-project verify --mode=objfpc %t/union.pas | FileCheck %s --check-prefix=UNION
-; GOOD: unknown  (main program)
-; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; GOOD: proved   (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 0 unknown
 ; RUNNING: RUN-OK
 ; WRONG: failed   WrongArm
 ; WRONG: failed   WrongRange
@@ -95,6 +95,7 @@ begin
 end;
 function Sign(x: Integer): Integer;
   ensures (Result >= -1) and (Result <= 1);
+  ensures ((x < 0) = (Result = -1)) and ((x = 0) = (Result = 0));
 begin
   Sign := 0;
   case x of

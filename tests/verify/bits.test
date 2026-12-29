@@ -11,9 +11,8 @@
 ; RUN: %p3-project --mode=objfpc %t/control.pas -o %t/control
 ; RUN: not %t/control 2>&1 | FileCheck %s --check-prefix=CONTROL
 ; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
-; (The main program is the one routine not verified.)
-; GOOD: unknown  (main program)
-; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; GOOD: proved   (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 0 unknown
 ; CONTROL: Assertion failed
 ; RUNNING: RUN-OK
 ; WRONG: failed   WrongCast
