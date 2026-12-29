@@ -22,6 +22,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include <map>
 #include <set>
 
 using namespace p3;
@@ -876,6 +877,27 @@ public:
   /// before that could store in them, so they are 0 or their initial value.
   const llvm::DenseSet<const VarDecl *> *Own = nullptr;
   bool FromZero = false;
+  /// What a routine names and changes, found by encoding it once more, past
+  /// what is not understood in it.
+  struct Reach {
+    bool Done = false; ///< (it is still being found)
+    /// Variables and fields of Self that it names. Also what a routine names
+    /// that gets one of its var parameters by reference, or that is nested in
+    /// it: that sees the caller's variable under both names too.
+    llvm::DenseSet<const Decl *> Named;
+    bool Partly = false; ///< not all of that is understood
+    bool Round = false;  ///< such a routine comes back to it: not known
+    bool Others = false; ///< such a routine is in another unit
+    /// Those that it changes, or a routine that it calls.
+    llvm::DenseSet<const Decl *> Modified;
+    bool PartlyModified = false;
+    bool All = false; ///< it calls something that may change anything
+  };
+  std::map<const RoutineDecl *, Reach> *Reaches = nullptr;
+  /// The variables that only this file can name.
+  const llvm::DenseSet<const VarDecl *> *Hidden = nullptr;
+  Reach Mine;
+  bool Scouting = false; ///< (encoding to find Mine)
 
   void run();
 
@@ -1166,6 +1188,7 @@ private:
 
   /// The variable's index, declaring its initial value when first met.
   int variable(VarDecl *D, SourceLocation L) {
+    Mine.Named.insert(D);
     auto It = VarIndex.find(D);
     if (It != VarIndex.end())
       return static_cast<int>(It->second);
@@ -1287,6 +1310,7 @@ private:
 
   /// The variables of a record's fields, declared when first met.
   llvm::ArrayRef<int> fields(VarDecl *D, SourceLocation L) {
+    Mine.Named.insert(D);
     if (auto It = Records.find(D); It != Records.end())
       return It->second;
     llvm::SmallVector<int, 4> Indices;
@@ -1461,6 +1485,7 @@ private:
   /// The variable that field F of Self is; -1: not a type that is followed.
   int selfField(FieldDecl *F, const Identifier &Name, SourceLocation L) {
     VarDecl *V = Cur->getSelfVar();
+    Mine.Named.insert(F);
     llvm::ArrayRef<FieldDecl *> All = allFieldsOf(V->getType());
     llvm::ArrayRef<int> Indices = fields(V, L);
     for (size_t K = 0; K < Indices.size(); ++K)
@@ -1622,6 +1647,7 @@ private:
   void mayModify(const VarDecl *D, SourceLocation L,
                  const FieldDecl *Field = nullptr) {
     const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
+    Mine.Modified.insert(Named);
     llvm::StringRef Name =
         isSelf(D) ? Field->getName().Spelling : D->getName().Spelling;
     if (D->isTypedConst()) // (what is passed as const may be the same one)
@@ -1694,6 +1720,15 @@ private:
   void loop(Stmt *S);
   void forLoop(ForStmt *S);
 
+  const Reach &reachOf(RoutineDecl *F);
+  void taken(const std::string &Name, const char *Does, const VarDecl *D,
+             const FieldDecl *Field);
+  bool apart(RoutineDecl *F, const std::string &Name, const VarDecl *D,
+             const FieldDecl *Field, Receiver On);
+  void passOn(RoutineDecl *F, Receiver On, bool Changing);
+  void mayReach(const RoutineDecl *F);
+  bool leaves(RoutineDecl *F, const std::string &Name, const VarDecl *D,
+              const FieldDecl *Field);
   /// (Text: where a string is wanted, what the result is.)
   void change(unsigned I, const std::string &Name, SourceLocation L);
   bool mayChange(const RoutineDecl *F, const std::string &Name, Receiver On,
@@ -3689,6 +3724,117 @@ void Encoder::change(unsigned I, const std::string &Name, SourceLocation L) {
     forget(I);
 }
 
+/// What F names and changes (F has its body here). For a routine that calls
+/// itself, while that is being found, nothing is known.
+const Encoder::Reach &Encoder::reachOf(RoutineDecl *F) {
+  auto [It, New] = Reaches->try_emplace(F);
+  if (!New)
+    return It->second;
+  Routine Scratch;
+  Options All = Opts; // (its ensures name variables too)
+  All.ChecksOnly = All.Strict = false;
+  std::set<std::pair<unsigned, std::string>> Unknown;
+  Encoder E(SM, Directives, LangOpts, All, Here, Scratch, F);
+  E.Reaches = Reaches;
+  E.Hidden = Hidden;
+  E.Reasons = &Unknown;
+  E.Scouting = true;
+  E.run();
+  It->second = std::move(E.Mine);
+  It->second.Done = true;
+  if (!Unknown.empty() || !Scratch.Unsupported.empty())
+    It->second.Partly = It->second.PartlyModified = true;
+  return It->second;
+}
+
+/// Notes what is taken for granted of the routine Name, which is not
+/// understood, and D or its field.
+void Encoder::taken(const std::string &Name, const char *Does,
+                    const VarDecl *D, const FieldDecl *Field) {
+  std::string Trust =
+      Name + ", not all of which is understood, does not " + Does + " '" +
+      (Field ? Field->getName() : D->getName()).Spelling.str() +
+      "' by its own name";
+  if (!llvm::is_contained(Trusted, Trust))
+    Trusted.push_back(Trust);
+}
+
+/// Can F get the variable D, or its field (of Self), by reference: does nothing
+/// in it speak of that by its own name? What was proved of F took the parameter
+/// for a variable of its own (O6), so it does not hold of one that is not.
+bool Encoder::apart(RoutineDecl *F, const std::string &Name, const VarDecl *D,
+                    const FieldDecl *Field, Receiver On) {
+  if (Scouting) // (what F names is asked for by the parameters, in passOn)
+    return true;
+  bool Own = Field || D->getOwner() || Hidden->contains(D);
+  if (!Here.contains(F)) // (a routine of another unit)
+    return Field ? On == Receiver::None : Own;
+  const Reach &R = reachOf(F);
+  if (!R.Done || R.Round || (R.Others && !Own) ||
+      R.Named.contains(Field ? static_cast<const Decl *>(Field) : D))
+    return false;
+  if (R.Partly)
+    taken(Name, "use", D, Field);
+  return true;
+}
+
+/// F gets a var parameter of this routine by reference (Changing: as a var
+/// argument), or is nested in a routine that has some: see Reach.
+void Encoder::passOn(RoutineDecl *F, Receiver On, bool Changing) {
+  if (!Scouting || F == Cur)
+    return;
+  bool Lists = false;
+  if (!Changing)
+    for (const RoutineDecl::Contract &C : F->getContracts())
+      if (C.Modifies) {
+        Lists = true;
+        if (const Decl *D = llvm::cast<NameRefExpr>(C.Cond)->getDecl())
+          Mine.Named.insert(D);
+      }
+  if (Lists)
+    return;
+  if (!Here.contains(F)) {
+    (On == Receiver::None ? Mine.Others : Mine.Partly) = true;
+    return;
+  }
+  const Reach &R = reachOf(F);
+  Mine.Round |= !R.Done || (Changing ? R.Round : R.All);
+  Mine.Partly |= Changing ? R.Partly : R.PartlyModified;
+  Mine.Others |= R.Others;
+  for (const Decl *D : Changing ? R.Named : R.Modified)
+    Mine.Named.insert(D);
+}
+
+/// This routine calls F, which has no modifies clause.
+void Encoder::mayReach(const RoutineDecl *F) {
+  if (!Scouting || F == Cur)
+    return;
+  if (!Here.contains(F)) {
+    Mine.All = true;
+    return;
+  }
+  const Reach &R = reachOf(const_cast<RoutineDecl *>(F));
+  Mine.All |= !R.Done || R.All;
+  Mine.PartlyModified |= R.PartlyModified;
+  Mine.Modified.insert(R.Modified.begin(), R.Modified.end());
+}
+
+/// Does F leave the variable D, or its field, as it is while it runs?
+bool Encoder::leaves(RoutineDecl *F, const std::string &Name, const VarDecl *D,
+                     const FieldDecl *Field) {
+  if (Scouting)
+    return true;
+  if (!Here.contains(F))
+    return false;
+  const Reach &R = reachOf(F);
+  if (!R.Done || R.All ||
+      R.Modified.contains(Field ? static_cast<const Decl *>(Field) : D))
+    return false;
+  if (R.PartlyModified)
+    taken(Name, "change", D, Field);
+  return true;
+}
+
 /// Forgets what F may change by name; false if that is not understood. New: F
 /// makes an object, and the fields it names are that one's.
 bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
@@ -3734,6 +3880,7 @@ bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
   }
   if (!Lists) { // anything outside it
     ChangesAll = true;
+    mayReach(F);
     for (unsigned I = 0; I < Vars.size(); ++I) {
       const VarDecl *D = Vars[I].D;
       if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
@@ -3800,8 +3947,12 @@ std::string Encoder::invoke(RoutineDecl *Written,
   std::string Late;
   SourceLocation LateAt;
   std::vector<ArrayTerm> Shared;
+  if (F->getParent())
+    passOn(F, On, true);
   auto ByReference = [&](const VarDecl *D, const FieldDecl *Field,
                          SourceLocation At) {
+    if (D->isVarParam())
+      passOn(F, On, false);
     const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
     bool Outside = D->getOwner() != Cur || D->isTypedConst() || isSelf(D);
     bool Changes = false, Lists = false;
@@ -3810,8 +3961,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
         Lists = true;
         Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == Named;
       }
-    if ((Outside && (Changes || !Lists)) ||
-        (D->getOwner() == Cur && D->isCaptured() && F->getParent())) {
+    if (((Outside && (Changes || !Lists)) ||
+         (D->getOwner() == Cur && D->isCaptured() && F->getParent())) &&
+        !leaves(F, Name, D, isSelf(D) ? Field : nullptr)) {
       std::string What = "passing '" + D->getName().Spelling.str() +
                          "' by reference to '" + Name +
                          "', which may also change it";
@@ -3830,20 +3982,24 @@ std::string Encoder::invoke(RoutineDecl *Written,
   auto ByName = [&](const VarDecl *P, const FieldDecl *Field, unsigned I,
                     SourceLocation At) {
     const VarDecl *D = Vars[I].D;
-    if (isSelf(D)) {
+    if (D->isVarParam())
+      passOn(F, On, true);
+    const FieldDecl *Of = isSelf(D) ? Vars[I].Field : nullptr;
+    if (isSelf(D) && !apart(F, Name, D, Of, On)) {
       unsupported("passing the field '" + Vars[I].Field->getName().Spelling.str() +
                       "' of Self as a var parameter",
                   At);
       return false;
     }
-    if (D->getOwner() != Cur || D->isTypedConst()) {
+    if (!isSelf(D) && (D->getOwner() != Cur || D->isTypedConst()) &&
+        !apart(F, Name, D, nullptr, On)) {
       unsupported("passing the global '" + D->getName().Spelling.str() +
                       "' as a var parameter",
                   At);
       return false;
     }
     // (a nested routine reaches it by its own name too)
-    if (D->isCaptured() && F->getParent()) {
+    if (D->isCaptured() && F->getParent() && !apart(F, Name, D, nullptr, On)) {
       unsupported("passing '" + D->getName().Spelling.str() +
                       "', which the routine also sees, as a var parameter",
                   At);
@@ -4056,6 +4212,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
         keep(Vars[I].D);
   }
   for (const VarArg &V : ByVar) {
+    mayModify(Vars[V.I].D, L, Vars[V.I].Field);
     Change(V.I);
     if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
       if (!V.P->getType() || !llvm::isa<OpenArrayType>(V.P->getType()))
@@ -6200,6 +6357,15 @@ struct Walker {
   /// While the statements of a program or a unit are encoded: see Encoder.
   const llvm::DenseSet<const VarDecl *> *Own = nullptr;
   bool FromZero = false;
+  std::map<const RoutineDecl *, Encoder::Reach> Reaches;
+  llvm::DenseSet<const VarDecl *> Hidden;
+
+  /// Notes the variables that Ds declares, where no other file sees them.
+  void hide(llvm::ArrayRef<Decl *> Ds) {
+    for (Decl *D : Ds)
+      if (auto *V = llvm::dyn_cast<VarDecl>(D))
+        Hidden.insert(V);
+  }
 
   Routine &add(const std::string &Name, SourceLocation L) {
     Routine R;
@@ -6297,9 +6463,11 @@ struct Walker {
     }
   }
 
-  void setStart(Encoder &E) const {
+  void setStart(Encoder &E) {
     E.Own = Own;
     E.FromZero = FromZero;
+    E.Reaches = &Reaches;
+    E.Hidden = &Hidden;
   }
 
   /// R is unknown: finds all the reasons, by encoding F again as far as what
@@ -6368,6 +6536,10 @@ std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
                                     const LangOptions &LangOpts,
                                     const Options &Opts) {
   Walker W{SM, Directives, LangOpts, Opts, {}, {}, {}};
+  if (Program)
+    W.hide(Program->getBlock()->getDecls());
+  if (Unit && Unit->getImplementation())
+    W.hide(Unit->getImplementation()->getDecls());
   if (Program)
     W.find(Program->getBlock()->getDecls());
   if (Unit && Unit->getInterface())

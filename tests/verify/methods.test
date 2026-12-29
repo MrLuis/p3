@@ -49,8 +49,9 @@
 ; UNKNOWN: unknown  TA.Other: the field 'F'
 ; UNKNOWN: unknown  TA.Write: the field 'F'
 ; UNKNOWN: unknown  TA.CallOther: this statement
-; UNKNOWN: unknown  TA.ByVar: passing the field 'F' of Self as a var parameter
-; UNKNOWN: unknown  TA.ByConst: passing 'Self' by reference to 'Sum', which may also change it
+; (fields given to routines that cannot name them; see aliases.test)
+; UNKNOWN: proved   TA.ByVar (1 check)
+; UNKNOWN: proved   TA.ByConst (
 ; (a method that says it changes the very field it is given, and one that changes another)
 ; UNKNOWN: proved   TA.Wipe (
 ; UNKNOWN: proved   TA.Count (
@@ -331,10 +332,12 @@ type
   end;
 procedure SetTo(var X: Integer);
   modifies nothing;
+  ensures X = 1;
 begin
   X := 1;
 end;
 function Sum(const B: TBuf): Integer;
+  ensures Result = B[1];
 begin { (two statements: a call of it is not looked into) }
   Sum := 0;
   Sum := B[1];
@@ -384,10 +387,13 @@ end;
 procedure TA.ByVar;
 begin
   SetTo(F);
+  Assert(F = 1);
 end;
 procedure TA.ByConst;
 begin
+  FBuf[1] := 4;
   F := Sum(FBuf);
+  Assert(F = 4);
 end;
 procedure TA.Wipe(const B: TBuf);
   requires B[1] = 5;

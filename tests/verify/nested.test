@@ -11,10 +11,10 @@
 
 ; GOOD-NOT: failed
 ; GOOD-NOT: unknown
-; GOOD: unknown  (main program)
+; GOOD: proved   (main program)
 ; GOOD-NOT: failed
 ; GOOD-NOT: unknown
-; GOOD: p3 verify: 17 proved, 0 failed, 1 unknown
+; GOOD: p3 verify: 18 proved, 0 failed, 0 unknown
 ; OUT: ok
 
 ; BAD-DAG: failed   Inner: index out of range

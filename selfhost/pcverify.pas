@@ -302,7 +302,200 @@ var
   notInto: TPtrList;         { of PDecl }
   into: boolean;             { in lookInto }
 
+{ What a routine names and changes, found by encoding it once more, past what
+  is not understood in it. }
+type
+  PReach = ^TReach;
+  TReach = record
+    decl: PDecl;
+    done: boolean;    { (it is still being found) }
+    { variables and fields of Self that it names. Also what a routine names that
+      gets one of its var parameters by reference, or that is nested in it: that
+      sees the caller's variable under both names too }
+    named: TPtrList;  { of PDecl }
+    partly: boolean;  { not all of that is understood }
+    round_: boolean;  { such a routine comes back to it: not known }
+    others: boolean;  { such a routine is in another unit }
+    { those that it changes, or a routine that it calls }
+    modified: TPtrList; { of PDecl }
+    partlyModified: boolean;
+    all_: boolean;    { it calls something that may change anything }
+  end;
+
+var
+  mine: TReach;
+  scouting: boolean;         { (encoding to find mine) }
+  reaches: TPtrList;         { of PReach }
+  hidden: TPtrList;          { of PDecl: the variables that only this file can
+                               name }
+
+{ All of that belongs to the encoding of one routine, but for the switches and
+  what is the same for them all: put away while another one is encoded. }
+type
+  PSavedState = ^TSavedState;
+  TSavedState = record
+    noEnsures, strictOn, isBlock, collecting, usesSelf, usesNonLocals,
+    hasVarParams, hasRefArrays, usesPtr, quiet, inClause, inEnsuresClause,
+    inOld, changesAll, haveKnown, hasLoops, into: boolean;
+    notElidable, path, unknownWhy, selfRef, noEnd: string;
+    callees, constants, checkKeys, vars, state, counters, guesses, reasons,
+    seenStatements, reading, boundLength, oldBoundLength, quantified, names,
+    records, objList, creates, ownable, reassigned, boundField, oldBoundField,
+    bound, oldBound, oldState, paramsRead, trusted, relied, preload, known_,
+    writes, recording, kept, keptBefore, loops, tries, expanding,
+    notInto: TPtrList;
+    cur: PDecl;
+    script: TBuf;
+    unknownLine, obligations, raises: longint;
+    recordResult: PPtrList;
+    mine: TReach;
+    scouting: boolean;
+  end;
+
+procedure saveState(var s: TSavedState);
+begin
+  s.noEnsures := noEnsures;
+  s.strictOn := strictOn;
+  s.notElidable := notElidable;
+  s.callees := callees;
+  s.constants := constants;
+  s.checkKeys := checkKeys;
+  s.cur := cur;
+  s.isBlock := isBlock;
+  s.path := path;
+  s.vars := vars;
+  s.state := state;
+  s.counters := counters;
+  s.script := script;
+  s.guesses := guesses;
+  s.unknownWhy := unknownWhy;
+  s.unknownLine := unknownLine;
+  s.collecting := collecting;
+  s.reasons := reasons;
+  s.seenStatements := seenStatements;
+  s.obligations := obligations;
+  s.reading := reading;
+  s.usesSelf := usesSelf;
+  s.usesNonLocals := usesNonLocals;
+  s.hasVarParams := hasVarParams;
+  s.hasRefArrays := hasRefArrays;
+  s.boundLength := boundLength;
+  s.oldBoundLength := oldBoundLength;
+  s.quantified := quantified;
+  s.names := names;
+  s.records := records;
+  s.recordResult := recordResult;
+  s.objList := objList;
+  s.selfRef := selfRef;
+  s.usesPtr := usesPtr;
+  s.creates := creates;
+  s.ownable := ownable;
+  s.reassigned := reassigned;
+  s.boundField := boundField;
+  s.oldBoundField := oldBoundField;
+  s.bound := bound;
+  s.oldBound := oldBound;
+  s.oldState := oldState;
+  s.quiet := quiet;
+  s.inClause := inClause;
+  s.inEnsuresClause := inEnsuresClause;
+  s.inOld := inOld;
+  s.paramsRead := paramsRead;
+  s.trusted := trusted;
+  s.relied := relied;
+  s.changesAll := changesAll;
+  s.preload := preload;
+  s.known_ := known_;
+  s.writes := writes;
+  s.haveKnown := haveKnown;
+  s.hasLoops := hasLoops;
+  s.recording := recording;
+  s.kept := kept;
+  s.keptBefore := keptBefore;
+  s.loops := loops;
+  s.raises := raises;
+  s.tries := tries;
+  s.noEnd := noEnd;
+  s.expanding := expanding;
+  s.notInto := notInto;
+  s.into := into;
+  s.mine := mine;
+  s.scouting := scouting;
+end;
+
+procedure restoreState(const s: TSavedState);
+begin
+  noEnsures := s.noEnsures;
+  strictOn := s.strictOn;
+  notElidable := s.notElidable;
+  callees := s.callees;
+  constants := s.constants;
+  checkKeys := s.checkKeys;
+  cur := s.cur;
+  isBlock := s.isBlock;
+  path := s.path;
+  vars := s.vars;
+  state := s.state;
+  counters := s.counters;
+  script := s.script;
+  guesses := s.guesses;
+  unknownWhy := s.unknownWhy;
+  unknownLine := s.unknownLine;
+  collecting := s.collecting;
+  reasons := s.reasons;
+  seenStatements := s.seenStatements;
+  obligations := s.obligations;
+  reading := s.reading;
+  usesSelf := s.usesSelf;
+  usesNonLocals := s.usesNonLocals;
+  hasVarParams := s.hasVarParams;
+  hasRefArrays := s.hasRefArrays;
+  boundLength := s.boundLength;
+  oldBoundLength := s.oldBoundLength;
+  quantified := s.quantified;
+  names := s.names;
+  records := s.records;
+  recordResult := s.recordResult;
+  objList := s.objList;
+  selfRef := s.selfRef;
+  usesPtr := s.usesPtr;
+  creates := s.creates;
+  ownable := s.ownable;
+  reassigned := s.reassigned;
+  boundField := s.boundField;
+  oldBoundField := s.oldBoundField;
+  bound := s.bound;
+  oldBound := s.oldBound;
+  oldState := s.oldState;
+  quiet := s.quiet;
+  inClause := s.inClause;
+  inEnsuresClause := s.inEnsuresClause;
+  inOld := s.inOld;
+  paramsRead := s.paramsRead;
+  trusted := s.trusted;
+  relied := s.relied;
+  changesAll := s.changesAll;
+  preload := s.preload;
+  known_ := s.known_;
+  writes := s.writes;
+  haveKnown := s.haveKnown;
+  hasLoops := s.hasLoops;
+  recording := s.recording;
+  kept := s.kept;
+  keptBefore := s.keptBefore;
+  loops := s.loops;
+  raises := s.raises;
+  tries := s.tries;
+  noEnd := s.noEnd;
+  expanding := s.expanding;
+  notInto := s.notInto;
+  into := s.into;
+  mine := s.mine;
+  scouting := s.scouting;
+end;
+
 function expr(e: PNode): string; forward;
+procedure encodeRoutine; forward;
 function fpLiteral(d: double): string; forward;
 procedure stmt(s: PNode); forward;
 function target(e: PNode): longint; forward;
@@ -1035,16 +1228,26 @@ begin
   shown := who;
 end;
 
-{ While a program's statements are encoded: does it declare d? }
-function ownsVar(d: PDecl): boolean;
+function inDecls(const list: TPtrList; d: PDecl): boolean;
 var
   i: longint;
 begin
-  ownsVar := false;
-  if isBlock then
-    for i := 0 to owned.count - 1 do
-      if listGet(owned, i) = pointer(d) then
-        exit(true);
+  inDecls := false;
+  for i := 0 to list.count - 1 do
+    if listGet(list, i) = pointer(d) then
+      exit(true);
+end;
+
+procedure addDecl(var list: TPtrList; d: PDecl);
+begin
+  if not inDecls(list, d) then
+    listAdd(list, d);
+end;
+
+{ While a program's statements are encoded: does it declare d? }
+function ownsVar(d: PDecl): boolean;
+begin
+  ownsVar := isBlock and inDecls(owned, d);
 end;
 
 { What a value of type v in d, or in a part of it, is when the program starts;
@@ -1758,6 +1961,8 @@ var
   info: TArrayInfo;
   isArray, isLocal, known, empty: boolean;
 begin
+  if scouting then
+    addDecl(mine.named, d);
   { (not what is known of an object variable: it has no value here) }
   for i := 0 to vars.count - 1 do
     if (varAt(i)^.decl = d) and (varAt(i)^.field = nil) and
@@ -2028,6 +2233,8 @@ var
   isLocal, self_, isString, known: boolean;
   info: TArrayInfo;
 begin
+  if scouting then
+    addDecl(mine.named, d);
   for i := 0 to records.count - 1 do
     if PRecordVars(listGet(records, i))^.decl = d then
       exit(PRecordVars(listGet(records, i)));
@@ -2196,6 +2403,8 @@ var
   i: longint;
   r: PRecordVars;
 begin
+  if scouting then
+    addDecl(mine.named, f);
   r := fields(cur^.selfVar, loc);
   for i := 0 to r^.indices.count - 1 do
     if (typeFieldAt(cur^.selfVar^.varType, i) = f) and (fieldIndex(r, i) >= 0) then
@@ -2661,6 +2870,11 @@ begin
   if isTypedConst(d) then { (what is passed as const may be the same one) }
     keepChecks('it changes the typed constant ''' +
                nameStr(d^.ident.spelling) + '''');
+  if scouting then
+    if isSelf(d) then
+      addDecl(mine.modified, field_)
+    else
+      addDecl(mine.modified, d);
   if isSelf(d) then
     d := field_
   else if d^.owner = cur then
@@ -5065,10 +5279,264 @@ type
     index: longint;
   end;
 
+procedure freshState;
+begin
+  path := 'true';
+  listInit(vars);
+  listInit(state);
+  listInit(counters);
+  bufInit(script);
+  listInit(guesses);
+  unknownWhy := '';
+  obligations := 0;
+  usesSelf := false;
+  usesNonLocals := false;
+  hasVarParams := false;
+  hasRefArrays := false;
+  listInit(boundLength);
+  listInit(oldBoundLength);
+  listInit(quantified);
+  listInit(reading);
+  listInit(names);
+  listInit(records);
+  recordResult := nil;
+  listInit(objList);
+  selfRef := '';
+  usesPtr := false;
+  listInit(creates);
+  listInit(ownable);
+  listInit(reassigned);
+  listInit(boundField);
+  listInit(oldBoundField);
+  listInit(bound);
+  listInit(oldBound);
+  listInit(oldState);
+  listInit(trusted);
+  listInit(relied);
+  listInit(expanding);
+  listInit(notInto);
+  into := false;
+  listInit(paramsRead);
+  notElidable := '';
+  listInit(callees);
+  listInit(constants);
+  listInit(checkKeys);
+  quiet := false;
+  inClause := false;
+  inEnsuresClause := false;
+  inOld := false;
+  changesAll := false;
+  listInit(writes);
+  hasLoops := false;
+  listInit(recording);
+  listInit(kept);
+  listInit(loops);
+  listInit(tries);
+  raises := 0;
+  noEnd := '';
+  listInit(seenStatements);
+end;
+
+{ What f names and changes (f has its body here). For a routine that calls
+  itself, while that is being found, nothing is known. }
+function reachOf(f: PDecl): PReach;
+var
+  i: longint;
+  r: PReach;
+  saved: PSavedState;
+begin
+  for i := 0 to reaches.count - 1 do
+    if PReach(listGet(reaches, i))^.decl = f then
+      exit(PReach(listGet(reaches, i)));
+  new(r);
+  r^.decl := f;
+  r^.done := false;
+  r^.partly := false;
+  r^.round_ := false;
+  r^.others := false;
+  r^.partlyModified := false;
+  r^.all_ := false;
+  listInit(r^.named);
+  listInit(r^.modified);
+  listAdd(reaches, r);
+  new(saved);
+  saveState(saved^);
+  noEnsures := false; { (its ensures name variables too) }
+  strictOn := false;
+  isBlock := false;
+  collecting := true;
+  listInit(reasons);
+  cur := f;
+  listInit(preload);
+  listInit(keptBefore);
+  haveKnown := false;
+  mine := r^;
+  scouting := true;
+  freshState;
+  encodeRoutine;
+  bufFree(script);
+  mine.done := true;
+  if failed or (reasons.count > 0) then
+  begin
+    mine.partly := true;
+    mine.partlyModified := true;
+  end;
+  r^ := mine;
+  restoreState(saved^);
+  dispose(saved);
+  reachOf := r;
+end;
+
+{ Notes what is taken for granted of the routine name, which is not understood,
+  and d or its field. }
+procedure taken(const name, does: string; d, field: PDecl);
+var
+  i: longint;
+  what: string;
+begin
+  if field <> nil then
+    d := field;
+  what := name + ', not all of which is understood, does not ' + does + ' ''' +
+          nameStr(d^.ident.spelling) + ''' by its own name';
+  for i := 0 to trusted.count - 1 do
+    if PStr(listGet(trusted, i))^.text = what then
+      exit;
+  listAdd(trusted, newStr(what));
+end;
+
+{ Can f get the variable d, or its field (of Self), by reference: does nothing
+  in it speak of that by its own name? What was proved of f took the parameter
+  for a variable of its own (O6), so it does not hold of one that is not. }
+function apart(f: PDecl; const name: string; d, field: PDecl;
+               on_: longint): boolean;
+var
+  r: PReach;
+  own: boolean;
+begin
+  if scouting then { (what f names is asked for by the parameters, in passOn) }
+    exit(true);
+  apart := false;
+  own := (field <> nil) or (d^.owner <> nil) or inDecls(hidden, d);
+  if hereAs(f) = nil then { (a routine of another unit) }
+  begin
+    if field <> nil then
+      own := on_ = onNone;
+    exit(own);
+  end;
+  r := reachOf(f);
+  if not r^.done or r^.round_ or (r^.others and not own) then
+    exit;
+  if field <> nil then
+  begin
+    if inDecls(r^.named, field) then
+      exit;
+  end
+  else if inDecls(r^.named, d) then
+    exit;
+  if r^.partly then
+    taken(name, 'use', d, field);
+  apart := true;
+end;
+
+{ f gets a var parameter of this routine by reference (changing: as a var
+  argument), or is nested in a routine that has some: see TReach. }
+procedure passOn(f: PDecl; on_: longint; changing: boolean);
+var
+  i: longint;
+  c: PContract;
+  lists: boolean;
+  r: PReach;
+begin
+  if not scouting or (f = cur) then
+    exit;
+  lists := false;
+  if not changing then
+    for i := 0 to f^.contracts.count - 1 do
+    begin
+      c := PContract(listGet(f^.contracts, i));
+      if c^.isModifies then
+      begin
+        lists := true;
+        if c^.cond^.refDecl <> nil then
+          addDecl(mine.named, c^.cond^.refDecl);
+      end;
+    end;
+  if lists then
+    exit;
+  if hereAs(f) = nil then
+  begin
+    if on_ = onNone then
+      mine.others := true
+    else
+      mine.partly := true;
+    exit;
+  end;
+  r := reachOf(f);
+  if not r^.done or (changing and r^.round_) or (not changing and r^.all_) then
+    mine.round_ := true;
+  if (changing and r^.partly) or (not changing and r^.partlyModified) then
+    mine.partly := true;
+  if r^.others then
+    mine.others := true;
+  if changing then
+    for i := 0 to r^.named.count - 1 do
+      addDecl(mine.named, PDecl(listGet(r^.named, i)))
+  else
+    for i := 0 to r^.modified.count - 1 do
+      addDecl(mine.named, PDecl(listGet(r^.modified, i)));
+end;
+
+{ This routine calls f, which has no modifies clause. }
+procedure mayReach(f: PDecl);
+var
+  i: longint;
+  r: PReach;
+begin
+  if not scouting or (f = cur) then
+    exit;
+  if hereAs(f) = nil then
+  begin
+    mine.all_ := true;
+    exit;
+  end;
+  r := reachOf(f);
+  if not r^.done or r^.all_ then
+    mine.all_ := true;
+  if r^.partlyModified then
+    mine.partlyModified := true;
+  for i := 0 to r^.modified.count - 1 do
+    addDecl(mine.modified, PDecl(listGet(r^.modified, i)));
+end;
+
+{ Does f leave the variable d, or its field, as it is while it runs? }
+function leaves(f: PDecl; const name: string; d, field: PDecl): boolean;
+var
+  r: PReach;
+begin
+  if scouting then
+    exit(true);
+  leaves := false;
+  if hereAs(f) = nil then
+    exit;
+  r := reachOf(f);
+  if not r^.done or r^.all_ then
+    exit;
+  if field <> nil then
+  begin
+    if inDecls(r^.modified, field) then
+      exit;
+  end
+  else if inDecls(r^.modified, d) then
+    exit;
+  if r^.partlyModified then
+    taken(name, 'change', d, field);
+  leaves := true;
+end;
+
 { A const argument is not copied: what the routine f changes under another
   name must not be it. (field: of Self, which is what a modifies clause names)
   looks: f changes nothing if it can be looked into; else late is what is wrong. }
-function byReference(f, d, field: PDecl; const name: string; at: TLoc;
+function byReference(f, d, field: PDecl; on_: longint; const name: string; at: TLoc;
                      looks: boolean; var late: string;
                      var lateAt: TLoc): boolean;
 var
@@ -5079,6 +5547,8 @@ var
   what: string;
 begin
   byReference := true;
+  if d^.varKind = vkVarParam then
+    passOn(f, on_, false);
   named := d;
   if isSelf(d) then
     named := field;
@@ -5099,6 +5569,13 @@ begin
   if (outside and (listed or not lists)) or
      ((d^.owner = cur) and d^.captured and (f^.parent <> nil)) then
   begin
+    if isSelf(d) then
+    begin
+      if leaves(f, name, d, field) then
+        exit;
+    end
+    else if leaves(f, name, d, nil) then
+      exit;
     what := 'passing ''' + nameStr(d^.ident.spelling) +
             ''' by reference to ''' + name +
             ''', which may also change it';
@@ -5117,7 +5594,8 @@ begin
 end;
 
 { Records that variable i is passed to the var parameter p (its field). }
-function byName(f, p, field_: PDecl; i: longint; var byVar: TPtrList;
+function byName(f, p, field_: PDecl; const name: string; i, on_: longint;
+                var byVar: TPtrList;
                 at: TLoc): boolean;
 var
   d: PDecl;
@@ -5126,14 +5604,20 @@ var
 begin
   byName := false;
   d := varAt(i)^.decl;
+  if d^.varKind = vkVarParam then
+    passOn(f, on_, true);
   if isSelf(d) then
   begin
-    unsupported('passing the field ''' +
-                nameStr(varAt(i)^.field^.ident.spelling) +
-                ''' of Self as a var parameter', at);
-    exit;
-  end;
-  if (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) then
+    if not apart(f, name, d, varAt(i)^.field, on_) then
+    begin
+      unsupported('passing the field ''' +
+                  nameStr(varAt(i)^.field^.ident.spelling) +
+                  ''' of Self as a var parameter', at);
+      exit;
+    end;
+  end
+  else if (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) then
+  if not apart(f, name, d, nil, on_) then
   begin
     unsupported('passing the global ''' + nameStr(d^.ident.spelling) +
                 ''' as a var parameter', at);
@@ -5141,6 +5625,7 @@ begin
   end;
   { (a nested routine reaches it by its own name too) }
   if d^.captured and (f^.parent <> nil) then
+  if not apart(f, name, d, nil, on_) then
   begin
     unsupported('passing ''' + nameStr(d^.ident.spelling) +
                 ''', which the routine also sees, as a var parameter', at);
@@ -5601,6 +6086,7 @@ begin
   if not lists then { anything outside it }
   begin
     changesAll := true;
+    mayReach(f);
     for k := 0 to vars.count - 1 do
     begin
       d := varAt(k)^.decl;
@@ -5727,6 +6213,8 @@ begin
   listInit(sharedArgs);
   { (one that changes nothing: what is wrong only if it cannot be looked into) }
   looks := looksInto(f);
+  if f^.parent <> nil then
+    passOn(f, on_, true);
   late := '';
   lateAt := loc;
   for k := 0 to args.count - 1 do
@@ -5773,7 +6261,7 @@ begin
       if failed then
         exit;
       if p^.varKind = vkConstParam then
-        if not byReference(f, d, nil, name, a^.b, looks, late, lateAt) then
+        if not byReference(f, d, nil, on_, name, a^.b, looks, late, lateAt) then
           exit;
       for n := 0 to rec^.indices.count - 1 do
       begin
@@ -5782,7 +6270,7 @@ begin
         handOver(i, a^.b);
         if p^.varKind = vkVarParam then
         begin
-          if not byName(f, p, fd, i, byVar, a^.b) then
+          if not byName(f, p, fd, name, i, on_, byVar, a^.b) then
             exit;
           continue;
         end;
@@ -5847,7 +6335,7 @@ begin
     end;
     if isArray and (p^.varKind = vkConstParam) and (arg.index >= 0) then
     begin
-      if not byReference(f, arg.decl, varAt(arg.index)^.field, name, a^.b,
+      if not byReference(f, arg.decl, varAt(arg.index)^.field, on_, name, a^.b,
                          looks, late, lateAt) then
         exit;
       listAdd(byConst, newStr(intToStr(arg.index)));
@@ -5866,7 +6354,7 @@ begin
       end;
       if not isArray then
         handOver(i, a^.b);
-      if not byName(f, p, nil, i, byVar, a^.b) then
+      if not byName(f, p, nil, name, i, on_, byVar, a^.b) then
         exit;
     end
     else if isArray then
@@ -5957,6 +6445,7 @@ begin
   for n := 0 to byVar.count - 1 do
   begin
     va := PVarArg(listGet(byVar, n));
+    mayModify(varAt(va^.index)^.decl, varAt(va^.index)^.field, loc);
     change(va^.index);
     k := varAt(va^.index)^.lengthVar;
     if (k >= 0) and not varAt(va^.index)^.info.isStatic then
@@ -9158,60 +9647,7 @@ var
 
   procedure encode;
   begin
-    path := 'true';
-    listInit(vars);
-    listInit(state);
-    listInit(counters);
-    bufInit(script);
-    listInit(guesses);
-    unknownWhy := '';
-    obligations := 0;
-    usesSelf := false;
-    usesNonLocals := false;
-    hasVarParams := false;
-    hasRefArrays := false;
-    listInit(boundLength);
-    listInit(oldBoundLength);
-    listInit(quantified);
-    listInit(reading);
-    listInit(names);
-    listInit(records);
-    recordResult := nil;
-    listInit(objList);
-    selfRef := '';
-    usesPtr := false;
-    listInit(creates);
-    listInit(ownable);
-    listInit(reassigned);
-    listInit(boundField);
-    listInit(oldBoundField);
-    listInit(bound);
-    listInit(oldBound);
-    listInit(oldState);
-    listInit(trusted);
-    listInit(relied);
-    listInit(expanding);
-    listInit(notInto);
-    into := false;
-    listInit(paramsRead);
-    notElidable := '';
-    listInit(callees);
-    listInit(constants);
-    listInit(checkKeys);
-    quiet := false;
-    inClause := false;
-    inEnsuresClause := false;
-    inOld := false;
-    changesAll := false;
-    listInit(writes);
-    hasLoops := false;
-    listInit(recording);
-    listInit(kept);
-    listInit(loops);
-    listInit(tries);
-    raises := 0;
-    noEnd := '';
-    listInit(seenStatements);
+    freshState;
     encodeRoutine;
   end;
 
@@ -9451,6 +9887,7 @@ procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
                      var encoded: TPtrList);
 var
   seen: TPtrList;
+  i: longint;
 begin
   isoModulo := isoMode;
   overflowOn := overflowDefault;
@@ -9460,11 +9897,15 @@ begin
   listInit(seen);
   listInit(here);
   listInit(owned);
+  listInit(reaches);
+  listInit(hidden);
+  scouting := false;
   isBlock := false;
   fromZero := root^.kind = dkProgram;
   if root^.kind = dkProgram then
   begin
     ownDecls(root^.progBlock^.decls);
+    copyState(owned, hidden);
     findRoutines(root^.progBlock^.decls);
     routines(outText, root^.progBlock^.decls, seen, encoded);
     statements(outText, '(main program)', root^.progBlock^.body, encoded);
@@ -9479,6 +9920,9 @@ begin
     if root^.impl <> nil then
     begin
       ownDecls(root^.impl^.decls);
+      for i := 0 to root^.impl^.decls.count - 1 do
+        if PDecl(listGet(root^.impl^.decls, i))^.kind = dkVar then
+          listAdd(hidden, listGet(root^.impl^.decls, i));
       findRoutines(root^.impl^.decls);
     end;
     if root^.iface <> nil then
