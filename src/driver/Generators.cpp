@@ -25,12 +25,14 @@
 #include "p3/Lexer/Lexer.h"
 #include "p3/Parse/Parser.h"
 #include "p3/Sema/Sema.h"
+#include "p3/Support/RunJobs.h"
 
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -440,6 +442,7 @@ std::vector<std::string> fields(llvm::StringRef Line) {
 
 struct GeneratorInfo {
   std::string Path, Name, Attr, Exe;
+  uint64_t ExeHash = 0; ///< of the program's bytes
 };
 
 /// FNV-1a over Data, from Seed (as the interface files' hash).
@@ -492,19 +495,10 @@ bool depsHash(llvm::StringRef DepsPath, uint64_t Seed, uint64_t &Out) {
   return true;
 }
 
-/// Is the stamp file Path just Value? (a cache is valid)
+/// Is the stamp file Path just Value? (the program it is for is current)
 bool stampIs(llvm::StringRef Path, llvm::StringRef Value) {
   std::string Text;
   return readFileText(Path, Text) && Text == Value;
-}
-
-bool writeText(llvm::StringRef Path, llvm::StringRef Text) {
-  std::error_code EC;
-  llvm::raw_fd_ostream OS(Path, EC, llvm::sys::fs::OF_Text);
-  if (EC)
-    return false;
-  OS << Text;
-  return true;
 }
 
 /// Writes Text unless the file already has it (a build system sees an
@@ -513,7 +507,24 @@ bool writeIfChanged(llvm::StringRef Path, llvm::StringRef Text) {
   std::string Old;
   if (readFileText(Path, Old) && Old == Text)
     return true;
-  return writeText(Path, Text);
+  return writeWhole(Path, Text);
+}
+
+/// A cached output and the key of what it was made from, in one file (its
+/// first line is the key), so that they always belong together.
+bool readCached(llvm::StringRef Path, llvm::StringRef Key, std::string &Output) {
+  std::string Text;
+  if (!readFileText(Path, Text))
+    return false;
+  llvm::StringRef T(Text);
+  if (!T.consume_front(Key) || !T.consume_front("\n"))
+    return false;
+  Output = T.str();
+  return true;
+}
+
+bool writeCached(llvm::StringRef Path, llvm::StringRef Key, llvm::StringRef Output) {
+  return writeWhole(Path, (Key + "\n" + Output).str());
 }
 
 /// A declaration without the white space and case that do not matter.
@@ -536,6 +547,41 @@ struct TypeOutput {
 std::string p3::generatedFileBase(llvm::StringRef P) {
   std::string Abs = absolutePath(P);
   return (llvm::sys::path::stem(P) + "-" + hex16(fnv(Abs)).substr(0, 8)).str();
+}
+
+bool p3::writeWhole(llvm::StringRef Path, llvm::StringRef Bytes) {
+  std::string Temp =
+      (Path + ".tmp" + llvm::Twine(llvm::sys::Process::getProcessId())).str();
+  std::error_code EC;
+  {
+    llvm::raw_fd_ostream OS(Temp, EC);
+    if (EC)
+      return false;
+    OS << Bytes;
+    OS.flush();
+    EC = OS.error();
+    OS.clear_error();
+  }
+  if (!EC)
+    return p3_replace_file(Temp.c_str(), Path.str().c_str());
+  llvm::sys::fs::remove(Temp);
+  return false;
+}
+
+PrivateDir::PrivateDir(llvm::StringRef Dir) {
+  llvm::SmallString<256> P(Dir);
+  llvm::sys::path::append(P, "tmp" + llvm::Twine(llvm::sys::Process::getProcessId()));
+  Path = std::string(P);
+  p3_remove_tree(Path.c_str()); // (of a process that was stopped)
+  llvm::sys::fs::create_directories(Path);
+}
+
+PrivateDir::~PrivateDir() { p3_remove_tree(Path.c_str()); }
+
+std::string PrivateDir::file(llvm::StringRef Name) const {
+  llvm::SmallString<256> P(Path);
+  llvm::sys::path::append(P, Name);
+  return std::string(P);
 }
 
 llvm::ErrorOr<FileID> Driver::loadSource(llvm::StringRef Path) {
@@ -698,18 +744,27 @@ bool Driver::runGenerators(bool ReadOnly) {
     }
     std::string BuildStamp = G.Exe + ".stamp", DepsPath = G.Exe + ".deps";
     uint64_t Current = 0;
-    if (BuildHash && depsHash(DepsPath, BuildHash, Current) && fs::exists(G.Exe) &&
-        stampIs(BuildStamp, hex16(Current)))
+    // (the stamp has the hash of the program too: two builds of it at once
+    // may each put theirs in place)
+    std::string ExeBytes;
+    if (BuildHash && depsHash(DepsPath, BuildHash, Current) &&
+        readFileText(G.Exe, ExeBytes) &&
+        stampIs(BuildStamp, hex16(Current) + ":" + hex16(fnv(ExeBytes)))) {
+      G.ExeHash = fnv(ExeBytes);
       continue;
+    }
+    PrivateDir Tmp(BinDir);
+    std::string NewExe = Tmp.file(llvm::sys::path::filename(G.Exe)),
+                NewDeps = NewExe + ".deps";
     std::vector<std::string> Args{Self, "--no-project", "--mode=objfpc",
-                                  "--write-deps=" + DepsPath};
+                                  "--write-deps=" + NewDeps};
     for (const std::string &D : Opts.IncludeDirs)
       Args.push_back("-I" + D);
     llvm::StringRef GenDirOfSource = llvm::sys::path::parent_path(Path);
     Args.push_back("-I" + (GenDirOfSource.empty() ? std::string(".")
                                                   : GenDirOfSource.str()));
     Args.push_back("-o");
-    Args.push_back(G.Exe);
+    Args.push_back(NewExe);
     Args.push_back(Path);
     std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
     std::string Err;
@@ -717,8 +772,15 @@ bool Driver::runGenerators(bool ReadOnly) {
     if (RC != 0)
       return Fail("generator '" + Path + "' failed to build" +
                   (Err.empty() ? "" : ": " + Err));
-    if (BuildHash && depsHash(DepsPath, BuildHash, Current))
-      writeText(BuildStamp, hex16(Current));
+    bool Known = BuildHash && depsHash(NewDeps, BuildHash, Current);
+    readFileText(NewExe, ExeBytes);
+    G.ExeHash = fnv(ExeBytes);
+    fs::remove(BuildStamp);
+    p3_replace_file(NewDeps.c_str(), DepsPath.c_str());
+    if (!p3_replace_file(NewExe.c_str(), G.Exe.c_str()))
+      return Fail("cannot write '" + G.Exe + "'");
+    if (Known)
+      writeWhole(BuildStamp, hex16(Current) + ":" + hex16(G.ExeHash));
   }
 
   // --- the project's sources: the input and the units it uses -------------
@@ -806,20 +868,15 @@ bool Driver::runGenerators(bool ReadOnly) {
         return Fail("cannot write '" + ModelPath + "'");
       // The output is kept while the model and the generator are the
       // same: the same input gives the same output.
-      std::string ExeBytes;
-      readFileText(G.Exe, ExeBytes);
-      // ("2:": outputs cached before they were written from empty are not
-      // trusted)
-      std::string RunStamp = "2:" + hex16(fnv(Model, fnv(ExeBytes)));
-      std::string StampPath = std::string(OutPath) + ".stamp";
-      if (!(fs::exists(OutPath) && stampIs(StampPath, RunStamp))) {
+      std::string Key = "3:" + hex16(fnv(Model, G.ExeHash)), Output;
+      if (!readCached(OutPath, Key, Output)) {
+        // (its input and output are this process's: another p3 may be
+        // writing a model of the same file, compiled with other options)
+        PrivateDir Tmp(GenDir);
+        std::string TmpModel = Tmp.file("model"), TmpOut = Tmp.file("out");
+        writeWhole(TmpModel, Model);
         std::vector<std::optional<llvm::StringRef>> Redirects = {
-            llvm::StringRef(ModelPath), llvm::StringRef(OutPath), std::nullopt};
-        // A redirect writes over a file without truncating it: start from
-        // none. The stamp goes first, as a failed run leaves part of an
-        // output.
-        fs::remove(StampPath);
-        fs::remove(OutPath);
+            llvm::StringRef(TmpModel), llvm::StringRef(TmpOut), std::nullopt};
         std::string Err;
         int RC = llvm::sys::ExecuteAndWait(
             G.Exe, {G.Exe}, std::nullopt, Redirects, Opts.GeneratorTimeout,
@@ -837,16 +894,15 @@ bool Driver::runGenerators(bool ReadOnly) {
           OK = false;
           continue;
         }
-        writeText(StampPath, RunStamp);
-      }
-      auto OutBuf = llvm::MemoryBuffer::getFile(OutPath);
-      if (!OutBuf) {
-        Diags.error("cannot read '" + OutPath + "'");
-        OK = false;
-        continue;
+        if (!readFileText(TmpOut, Output)) {
+          Diags.error("cannot read '" + TmpOut + "'");
+          OK = false;
+          continue;
+        }
+        writeCached(OutPath, Key, Output);
       }
       TypeOutput *Cur = nullptr;
-      for (const std::string &Ln : splitLines((*OutBuf)->getBuffer())) {
+      for (const std::string &Ln : splitLines(Output)) {
         if (Ln.empty())
           continue;
         std::vector<std::string> Fs = fields(Ln);
@@ -930,6 +986,10 @@ bool Driver::runGenerators(bool ReadOnly) {
     }
     if (!ReadOnly && (!writeIfChanged(IntfPath, Intf) || !writeIfChanged(ImplPath, Impl)))
       return Fail("cannot write '" + IntfPath + "'");
+    if (!ReadOnly) {
+      SM.setWritten(IntfPath, Intf);
+      SM.setWritten(ImplPath, Impl);
+    }
 
     // The source with the two includes, on the lines of the points they
     // go before (so no line of it moves).

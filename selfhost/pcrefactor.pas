@@ -223,8 +223,8 @@ type
     s: string; { an identifier in lower case; a symbol }
   end;
 
-  { a routine's heading, from its first word to the ';' after its last
-    directive }
+  { a routine's heading, from its first word (generic, class or its keyword)
+    to the ';' after its last directive }
   PHeading = ^THeading;
   THeading = record
     valid: boolean;
@@ -235,6 +235,7 @@ type
     owner: string;           { the parts before the last, lower case, '.' between }
     last: string;            { the last part, lower case }
     lastText: string;        { the last part as written }
+    lastB: longint;          { where it starts (its generic parameters go up to nameE) }
     nextTok: longint;        { the token after it }
     isAbstract, isExternal, isForward: boolean;
     isVirtual, isOverride: boolean; { virtual or dynamic; override }
@@ -711,6 +712,8 @@ begin
   listInit(h^.defaults);
   heading := h;
   h^.b := tok(i)^.b;
+  if (i > 0) and tokIs(i - 1, 'generic') then
+    h^.b := tok(i - 1)^.b;
   if tokIs(i, 'class') then
     i := i + 1;
   if i < gN then
@@ -730,6 +733,7 @@ begin
     h^.nParts := h^.nParts + 1;
     h^.last := p^.s;
     h^.lastText := tokText(i);
+    h^.lastB := p^.b;
     h^.nameE := p^.e;
     i := i + 1;
     if (p^.kind = tkIdent) and tokIs(i, '<') then { generic arguments }
@@ -1832,7 +1836,7 @@ var
   k: longint;
 begin
   listInit(edits);
-  listAdd(edits, newEdit(h^.nameB, h^.nameE, d^.name + '.' + h^.lastText));
+  listAdd(edits, newEdit(h^.nameB, h^.lastB, d^.name + '.'));
   for k := 0 to h^.defaults.count - 1 do
     listAdd(edits, listGet(h^.defaults, k));
   bodyHeadingIn := rewriteIn(t, h^.b, h^.sigEnd, edits) + ';';
@@ -2008,7 +2012,7 @@ begin
     begin
       bd := PBody(listGet(noDecl, q));
       listInit(edits);
-      listAdd(edits, newEdit(bd^.h^.nameB, bd^.h^.nameE, bd^.h^.lastText));
+      listAdd(edits, newEdit(bd^.h^.nameB, bd^.h^.lastB, ''));
       text := text + indent + rewrite(bd^.h^.b, bd^.h^.sigEnd, edits) + ';'#10;
       listFree(edits);
     end;

@@ -1243,7 +1243,7 @@ llvm::Value *CodeGenModule::emitCompare(BinaryExpr *E){
   }
   if (isMethodPointerType(LT) || isMethodPointerType(RTy)) {
     auto Part = [&](Expr *X) -> llvm::Value * {
-      return llvm::isa<NilExpr>(X)
+      return llvm::isa<NilExpr>(skipParens(X))
                  ? llvm::Constant::getNullValue(
                        llvm::StructType::get(B.getPtrTy(), B.getPtrTy()))
                  : visitExpr(X);

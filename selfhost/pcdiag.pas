@@ -55,6 +55,9 @@ type
   TOverlayFn = function(const path: string; var data: PCharArray;
                         var len: int64): boolean;
 procedure smSetOverlay(fn: TOverlayFn);
+{ data is what this compilation wrote to path: smLoadFile gives it, whatever
+  another compilation has written there since }
+procedure smSetWritten(const path: string; data: PCharArray; len: int64);
 { whether the overlay has text for path (a file perhaps not on disk) }
 function smHasOverlay(const path: string): boolean;
 function smNumFiles: longint;
@@ -156,6 +159,7 @@ var
   warningsSeen: TIntMap; { name ids of file:line:col:message }
   skipRepeatedWarnings: boolean;
   overlayFn: TOverlayFn;
+  written: TPtrList; { of PSourceFile: what smSetWritten was given }
   sinkFn: TDiagSink;
   muted: boolean;
 
@@ -172,6 +176,38 @@ var
   len: int64;
 begin
   smHasOverlay := assigned(overlayFn) and overlayFn(path, data, len);
+end;
+
+procedure smSetWritten(const path: string; data: PCharArray; len: int64);
+var
+  f: PSourceFile;
+begin
+  if written.cap = 0 then
+    listInit(written);
+  f := PSourceFile(arenaAlloc(sizeof(TSourceFile)));
+  f^.name := path;
+  f^.data := data;
+  f^.len := len;
+  listAdd(written, f);
+end;
+
+{ the text smSetWritten was last given for path }
+function writtenText(const path: string; var data: PCharArray; var len: int64): boolean;
+var
+  i: longint;
+  f: PSourceFile;
+begin
+  for i := written.count - 1 downto 0 do
+  begin
+    f := PSourceFile(listGet(written, i));
+    if f^.name = path then
+    begin
+      data := f^.data;
+      len := f^.len;
+      exit(true);
+    end;
+  end;
+  writtenText := false;
 end;
 
 function getFile(fid: longint): PSourceFile;
@@ -206,7 +242,7 @@ var
 begin
   fid := 0;
   if not assigned(overlayFn) or (path = '-') or not overlayFn(path, data, len) then
-    if not sysReadFile(path, data, len) then
+    if not writtenText(path, data, len) and not sysReadFile(path, data, len) then
       exit(false);
   fid := smAddBuffer(path, data, len);
   smLoadFile := true;

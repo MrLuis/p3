@@ -1,0 +1,8 @@
+loop GET big.bin: 500 length 30 [the file is too large to send]
+loop HEAD big.bin: 500 length 30 []
+loop GET small.txt: 200 length 5 [small]
+loop HEAD small.txt: 200 length 5 []
+async GET big.bin: 500 length 30 [the file is too large to send]
+async HEAD big.bin: 500 length 30 []
+async GET small.txt: 200 length 5 [small]
+async HEAD small.txt: 200 length 5 []

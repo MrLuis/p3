@@ -892,10 +892,11 @@ var
   callB, callE, outLen, m, eol: int64;
   o, locals, code, helpers, errText, outText: TBuf;
   args: TPtrList;
+  dropped: pointer;
   timedOut: boolean;
   curLine, curCol: longint;
-  kw, err, genDir, ctDir, base, srcPath, exe, outPath, errPath, stampPath,
-    self, fileDir, inputDir, stamp, a: string;
+  kw, err, genDir, ctDir, base, srcPath, exe, outPath, errPath, stampPath, tmp,
+    tmpSrc, tmpExe, self, fileDir, inputDir, stamp, a: string;
   embeds: boolean;
   key: int64;
   exeData: PCharArray;
@@ -921,6 +922,30 @@ var
     bufAddChars(msg, what.data, 0, what.len);
     diagReportBuf(sevError, c^.ident.loc, msg, identRange(c^.ident), noRange);
     bufFree(msg);
+  end;
+
+  function outputFile(const k: string): string;
+  begin
+    outputFile := pathJoin(ctDir, generatedFileBase(f^.path) + '.' + k + '.' +
+                           nameStr(c^.ident.spelling) + '.out');
+  end;
+
+  { the output of the key in the stamp, if that is another key }
+  procedure removeLastOutput;
+  var
+    data: PCharArray;
+    len: int64;
+    q: longint;
+    last: string;
+  begin
+    if not readWhole(stampPath, data, len) or (len <> 16) then
+      exit;
+    last := '';
+    for q := 0 to 15 do
+      if data^[q] in ['0'..'9', 'a'..'f'] then
+        last := last + data^[q];
+    if (length(last) = 16) and (last <> stamp) then
+      sysRemoveFile(outputFile(last));
   end;
 
   procedure append(p: PCharArray; b, e: int64);
@@ -1126,8 +1151,6 @@ begin
   base := generatedFileBase(f^.path) + '.' + nameStr(c^.ident.spelling);
   srcPath := pathJoin(ctDir, base + '.pas');
   exe := pathJoin(ctDir, base);
-  outPath := exe + '.out';
-  errPath := exe + '.err';
   stampPath := exe + '.stamp';
   self := sysExecutablePath;
   fileDir := absPath(pathDirName(f^.path));
@@ -1170,6 +1193,10 @@ begin
   if readWhole(self, exeData, exeLen) then
     key := fnvBytes(exeData, exeLen, key);
   stamp := hex16(key);
+  { the output's name has the key, so that one is never taken for another's
+    (two compilations with other options may write theirs at the same time);
+    the stamp says which was the last: that one goes when there is another }
+  outPath := outputFile(stamp);
   bufInit(outText);
   { (the key does not see the files Embed reads: a compilation that embeds
     computes its values every time) }
@@ -1179,17 +1206,26 @@ begin
     if mentionsEmbed(smFileData(j), smFileLen(j)) then
       embeds := true;
   end;
-  if embeds or
-     not (stampIs(stampPath, stamp) and readWhole(outPath, dataP, outLen)) then
+  if embeds or not readWhole(outPath, dataP, outLen) then
   begin
-    { a failed run leaves part of an output: the stamp goes first }
-    sysRemoveFile(stampPath);
-    if not writeBuf(srcPath, o) then
+    { the source is kept to look at; what is built and run is a copy in a
+      directory of this process (another p3 may be computing the same
+      constant, with other options) }
+    if not writeWhole(srcPath, o) then
     begin
       listFree(args);
       fail('cannot write ''' + srcPath + '''');
       exit;
     end;
+    tmp := privateDir(ctDir);
+    tmpSrc := pathJoin(tmp, base + '.pas');
+    tmpExe := sysHostExecutable(pathJoin(tmp, base));
+    errPath := pathJoin(tmp, 'err');
+    writeWhole(tmpSrc, o);
+    dropped := listPop(args);
+    dropped := listPop(args);
+    argAdd(args, tmpExe);
+    argAdd(args, tmpSrc);
     timedOut := false;
     rc := execArgs(args, '', errPath, errPath, 0, timedOut);
     listFree(args);
@@ -1200,7 +1236,8 @@ begin
       bufInit(errText);
       if readWhole(errPath, dataP, outLen) then
         bufAddChars(errText, dataP, 0, outLen);
-      replaceAll(errText, srcPath + ':', f^.path + ':');
+      removePrivateDir(tmp);
+      replaceAll(errText, tmpSrc + ':', f^.path + ':');
       bufWrite(errText, sysErr);
       bufFree(errText);
       bufInit(errText);
@@ -1212,12 +1249,14 @@ begin
       exit;
     end;
     listInit(args);
-    argAdd(args, sysHostExecutable(exe));
+    argAdd(args, tmpExe);
     timedOut := false;
-    rc := execArgs(args, '/dev/null', outPath, errPath, optTimeout, timedOut);
+    rc := execArgs(args, '/dev/null', pathJoin(tmp, 'out'), errPath, optTimeout,
+                   timedOut);
     listFree(args);
     if timedOut then
     begin
+      removePrivateDir(tmp);
       fail('''' + nameStr(fn^.ident.spelling) + ''' ran longer than ' +
            intToStr(optTimeout) + ' seconds');
       exit;
@@ -1227,7 +1266,8 @@ begin
       bufInit(errText);
       if readWhole(errPath, dataP, outLen) then
         bufAddChars(errText, dataP, 0, outLen);
-      replaceAll(errText, srcPath, f^.path);
+      removePrivateDir(tmp);
+      replaceAll(errText, tmpSrc, f^.path);
       while (errText.len > 0) and (errText.data^[errText.len - 1] in [#10, #13]) do
         errText.len := errText.len - 1;
       bufInit(msg);
@@ -1244,12 +1284,19 @@ begin
       failBuf(errText);
       exit;
     end;
-    if not readWhole(outPath, dataP, outLen) then
+    failed := not readWhole(pathJoin(tmp, 'out'), dataP, outLen);
+    removePrivateDir(tmp);
+    if failed then
     begin
-      fail('cannot read ''' + outPath + '''');
+      fail('cannot read ''' + pathJoin(tmp, 'out') + '''');
       exit;
     end;
-    writeStamp(stampPath, stamp);
+    removeLastOutput;
+    bufInit(outText);
+    bufAddChars(outText, dataP, 0, outLen);
+    if writeWhole(outPath, outText) then
+      writeStamp(stampPath, stamp);
+    bufFree(outText);
   end
   else
     listFree(args);

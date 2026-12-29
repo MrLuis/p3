@@ -1228,6 +1228,14 @@ begin
   end;
 end;
 
+{ nil, or nil in parentheses }
+function isNilNode(e: PNode): boolean;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  isNilNode := e^.kind = nkNil;
+end;
+
 function isAliasedExpr(e: PNode; directDeref: boolean): boolean;
 var
   inner: PNode;
@@ -7912,15 +7920,15 @@ begin
   if isMethodPointer(lt) or isMethodPointer(rt) then
   begin
     { the code only, as in Free Pascal }
-    if e^.lhs^.kind <> nkNil then
+    if not isNilNode(e^.lhs) then
       l := visitExpr(e^.lhs);
-    if e^.rhs^.kind <> nkNil then
+    if not isNilNode(e^.rhs) then
       r := visitExpr(e^.rhs);
-    if e^.lhs^.kind = nkNil then
+    if isNilNode(e^.lhs) then
       l := irNull
     else
       l := irExtract(l, 0, irPtrT, '');
-    if e^.rhs^.kind = nkNil then
+    if isNilNode(e^.rhs) then
       r := irNull
     else
       r := irExtract(r, 0, irPtrT, '');

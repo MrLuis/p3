@@ -59,6 +59,12 @@
 ; CHECK-SAME: "newText": "\n\nprocedure TBag.Clear;\nbegin\nend;", "range": {"end": {"character": 4, "line": 13}
 ; CHECK: "id": 14
 ; CHECK-SAME: "newText": "\n\nprocedure TDuo.One(A: T; B: U);\nbegin\nend;\n\nprocedure TDuo.Two;\nbegin\nend;", "range": {"end": {"character": 4, "line": 13}
+; Generic methods: `generic`, the type parameters and their constraints stay
+; CHECK: "id": 15
+; CHECK-SAME: "newText": "\n\ngeneric function TDuo.Two<V>(A: V; N: integer): V;\nbegin\nend;\n\ngeneric procedure TDuo.Both<V: IShown; W: record>(const A: V; var B: W);\nbegin\nend;\n\ngeneric class function TDuo.Make<V>(A: V): V;\nbegin\nend;"
+; and a generic method's body without a declaration
+; CHECK: "id": 16
+; CHECK-SAME: "newText": "    generic function Pick<T: class>(A, B: T): T;\n"
 ; CHECK: exit: 0
 ;
 ; The files, as they are
@@ -67,6 +73,7 @@
 ; RUN: not %p3 --mode=objfpc --check %t/uempty.pas
 ; RUN: not %p3 --mode=objfpc --check %t/crlf.pas
 ; RUN: not %p3 --mode=objfpc --check %t/edge.pas
+; RUN: not %p3 --mode=objfpc --check %t/generics.pas
 ; and completed (an edit below another in the same file goes first)
 ; RUN: %lsp-apply %t %t.out 2
 ; RUN: %lsp-apply %t %t.out 3
@@ -77,6 +84,8 @@
 ; RUN: %lsp-apply %t %t.out 12
 ; RUN: %lsp-apply %t %t.out 11
 ; RUN: %lsp-apply %t %t.out 10
+; RUN: %lsp-apply %t %t.out 15
+; RUN: %lsp-apply %t %t.out 16
 ; RUN: %p3 --mode=objfpc --check %t/prog.pas 2>&1 | FileCheck %s --check-prefix=CLEAN --allow-empty
 ; RUN: %p3 --mode=objfpc --check %t/vec.pas 2>&1 | FileCheck %s --check-prefix=CLEAN --allow-empty
 ; CLEAN-NOT: error
@@ -84,6 +93,7 @@
 ; RUN: %p3 --mode=objfpc --check %t/uempty.pas
 ; RUN: %p3 --mode=objfpc --check %t/crlf.pas
 ; RUN: %p3 --mode=objfpc --check %t/edge.pas
+; RUN: %p3 --mode=objfpc --check %t/generics.pas
 ; RUN: FileCheck %s --check-prefix=PROG < %t/prog.pas
 ; PROG:      property X: integer read FX;
 ; PROG-NEXT: procedure Extra(var Q: integer);

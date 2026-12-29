@@ -9,6 +9,8 @@ llvm::ErrorOr<FileID> SourceManager::loadFile(llvm::StringRef Path) {
   if (Overlay && Path != "-")
     if (std::optional<std::string> Text = Overlay(Path))
       return addBuffer(*Text, Path);
+  if (auto It = Written.find(Path.str()); It != Written.end())
+    return addBuffer(It->second, Path);
   auto BufOrErr = llvm::MemoryBuffer::getFileOrSTDIN(Path, /*IsText=*/true);
   if (!BufOrErr)
     return BufOrErr.getError();

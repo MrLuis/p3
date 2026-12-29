@@ -1,0 +1,19 @@
+; p3-lsp: make a generic routine public, or move it to another unit
+; (moveroutine.test): `generic` goes with its heading.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/genericroutine/. %t
+; RUN: %lsp-session %t %S/Inputs/genericroutine.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+; CHECK: "id": 2
+; CHECK-SAME: "newText": "generic function Larger<T>(A, B: T): T;\n\n", "range": {"end": {"character": 0, "line": 8}
+; CHECK: "id": 3
+; CHECK-SAME: "@URI@/basics.pas": [{"newText": "generic function Larger<T>(A, B: T): T;\n\n"
+; CHECK-SAME: {"newText": "{ the larger one }\ngeneric function Larger<T>(A, B: T): T;\nbegin
+; CHECK-SAME: "@URI@/picks.pas": [{"newText": "", "range": {"end": {"character": 0, "line": 16}, "start": {"character": 0, "line": 10}}}]
+; CHECK: exit: 0
+;
+; Applied, the files compile
+; RUN: rm -rf %t.2 && cp -r %t %t.2 && %lsp-apply %t.2 %t.out 2
+; RUN: rm -rf %t.3 && cp -r %t %t.3 && %lsp-apply %t.3 %t.out 3
+; RUN: cd %t.2 && %p3 --mode=objfpc --check prog.pas
+; RUN: cd %t.3 && %p3 --mode=objfpc --check prog.pas

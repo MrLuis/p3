@@ -302,6 +302,8 @@ bool Checker::isVariableReference(Expr *E){
     // obj.f is a variable like p^.f, whatever obj is (objfpc).
     if (isObject(F->getBase()))
       return llvm::isa_and_nonnull<FieldDecl>(F->getMember());
+    if (F->getMember() && !llvm::isa<FieldDecl>(F->getMember()))
+      return false; // a record's method or property
     return isVariableReference(F->getBase());
   }
   // T(x) of an untyped parameter x (Turbo/FPC)

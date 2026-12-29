@@ -68,6 +68,24 @@ std::string absolutePath(llvm::StringRef P);
 /// collisions across directories in a shared generated directory.
 std::string generatedFileBase(llvm::StringRef P);
 
+/// Writes Bytes to Path, whole or not at all: another p3 that shares the
+/// generated directory may be reading or writing it.
+bool writeWhole(llvm::StringRef Path, llvm::StringRef Bytes);
+
+/// A directory of this process in Dir, for what must not be seen half made
+/// (a program being built, an output being written); it goes with the object.
+class PrivateDir {
+  std::string Path;
+
+public:
+  explicit PrivateDir(llvm::StringRef Dir);
+  ~PrivateDir();
+  PrivateDir(const PrivateDir &) = delete;
+  PrivateDir &operator=(const PrivateDir &) = delete;
+  /// The path of Name in it.
+  std::string file(llvm::StringRef Name) const;
+};
+
 /// Escapes \, tab and newline in a model or output field.
 std::string escapeField(llvm::StringRef S);
 std::string unescapeField(llvm::StringRef S);

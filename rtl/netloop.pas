@@ -111,6 +111,7 @@ type
     FInOff: Integer;            { the first byte not consumed yet }
     FOutLen, FOutCap, FOutSent: Integer;
     FPeerClosed, FClosing, FClosed: Boolean;
+    FDropped: Boolean;          { more was written than the output can hold }
     FWriteOn, FReadOff: Boolean;
     FLastIO: Int64;
     FPrev, FNext: TLoopConn;    { its loop's connections }
@@ -134,7 +135,8 @@ type
     function InText: string;
     { drops the first N of them }
     procedure Consume(N: Integer);
-    { queues bytes to send (the loop sends them after the callback) }
+    { queues bytes to send (the loop sends them after the callback); a
+      connection with more than MaxInt bytes queued is aborted }
     procedure Write(const S: string);
     procedure WriteBuf(P: Pointer; N: Integer);
     { for a TLoopCodec: appends decoded plaintext / queues raw wire bytes }
@@ -456,7 +458,7 @@ begin
   n := Cap;
   if n < 4096 then n := 4096;
   while n < Need do
-    n := n * 2;
+    if n > MaxInt div 2 then n := MaxInt else n := n * 2;
   unsafe
     ReallocMem(Buf, n);
   end;
@@ -531,8 +533,16 @@ end;
 
 procedure TLoopConn.WriteRaw(P: Pointer; N: Integer);
 begin
-  if (N <= 0) or FClosed then
+  if (N <= 0) or FClosed or FDropped then
     exit;
+  if N > MaxInt - FOutLen then
+  begin
+    { more than the output buffer can hold: this connection ends, not the
+      program (nothing after the gap may be sent) }
+    FDropped := true;
+    Abort;
+    exit;
+  end;
   Grow(FOut, FOutCap, FOutLen + N);
   unsafe
     Move(PAnsiChar(P)^, (FOut + FOutLen)^, N);

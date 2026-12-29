@@ -4608,14 +4608,29 @@ begin
   SetLength(Result, n);
 end;
 
+const
+  { what is encrypted before it is sent: a whole number of records }
+  TLS_WRITE_BLOCK = 64 * 16384;
+
 procedure TTlsStream.WritePtr(Buf: Pointer; Len: Integer);
+var
+  off, k: Integer;
 begin
   if Len <= 0 then
     exit;
   if not FEngine.HandshakeDone then
     Handshake;
-  FEngine.WritePlaintext(Buf, Len);
-  FlushOutbound;
+  off := 0;
+  while off < Len do
+  begin
+    k := Len - off;
+    if k > TLS_WRITE_BLOCK then k := TLS_WRITE_BLOCK;
+    unsafe
+      FEngine.WritePlaintext(PAnsiChar(Buf) + off, k);
+    end;
+    FlushOutbound;
+    off := off + k;
+  end;
 end;
 
 procedure TTlsStream.WriteAll(const S: string);
@@ -4790,6 +4805,8 @@ begin
 end;
 
 procedure TTlsLoopCodec.OnSend(C: TLoopConn; P: Pointer; N: Integer);
+var
+  off, k: Integer;
 begin
   if (N <= 0) or FEngine.Failed then
     exit;
@@ -4798,8 +4815,18 @@ begin
     C.Abort;
     exit;
   end;
-  FEngine.WritePlaintext(P, N);
-  FlushToConn(C);
+  { in blocks: the records of a big answer do not fit in one string }
+  off := 0;
+  while (off < N) and not C.Closing do
+  begin
+    k := N - off;
+    if k > TLS_WRITE_BLOCK then k := TLS_WRITE_BLOCK;
+    unsafe
+      FEngine.WritePlaintext(PAnsiChar(P) + off, k);
+    end;
+    FlushToConn(C);
+    off := off + k;
+  end;
 end;
 
 procedure TTlsLoopCodec.OnClosing(C: TLoopConn);

@@ -14,6 +14,7 @@
 #include "llvm/Support/SourceMgr.h"
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -30,6 +31,7 @@ struct PresumedLoc {
 class SourceManager {
   llvm::SourceMgr SM;
   std::function<std::optional<std::string>(llvm::StringRef)> Overlay;
+  std::map<std::string, std::string> Written;
 
 public:
   /// A source of text that stands in for files: loadFile asks it first and
@@ -39,6 +41,10 @@ public:
   void setOverlay(OverlayFn F) { Overlay = std::move(F); }
   /// Whether the overlay has text for Path (a file perhaps not on disk).
   bool hasOverlay(llvm::StringRef Path) const { return Overlay && Overlay(Path).has_value(); }
+
+  /// Text is what this compilation wrote to Path: loadFile gives it, whatever
+  /// another compilation has written there since.
+  void setWritten(llvm::StringRef Path, std::string Text) { Written[Path.str()] = std::move(Text); }
 
   /// Load a file from disk ("-" reads stdin).
   llvm::ErrorOr<FileID> loadFile(llvm::StringRef Path);
