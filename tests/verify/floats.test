@@ -3,10 +3,11 @@
 ; itself, and only `/` by zero and `Sqrt` of a negative number stop. Every fact of good.pas
 ; is proved, and the program checks the same facts when it runs (so the proof and the
 ; compiled code agree). A claim that is false is refuted, with the numbers as bits.
-; (A generous timeout: the solver bit-blasts the arithmetic, and the suite runs many tests at once.)
+; (A generous timeout: the solver bit-blasts the arithmetic, and the suite runs many tests at once.
+; It takes 14 s on a fast machine that does nothing else; on a slow one 120 s for a check were too few.)
 ; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
-; RUN: %p3-project verify --timeout=120 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project verify --timeout=600 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
 ; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
 ; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
 ; RUN: not %p3-project verify --timeout=120 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
