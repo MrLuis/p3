@@ -387,7 +387,9 @@ These make a routine `unknown`:
   to one that may change it (it does, or is in another unit and has no
   `modifies` clause). Copy it into a local first;
 - passing a static array as an open array when it does not start at 0;
-- passing a row of an array of arrays by `var`.
+- passing a row of an array of arrays by `var`;
+- an element of what a function returns (`F(x)[0]`), or a dynamic array that a
+  function returns as an open array. Put it into a variable first.
 
 Two dynamic array variables can be the same array, and then an element written
 through one changes the other. So an element can be written when the variable is
@@ -552,6 +554,9 @@ integers, characters and static arrays of them. A field of another variant is
 followed when it is the same field under another name: it and all those before
 it have the types of the first variant's (`TGUID.D1` is `TGUID.Data1`). Any
 other one is `unknown`.
+
+A static array that a function returns is a new array, of which its `ensures` is
+known: assign it (`d := Md5(s)`) or pass it on.
 
 A string is its characters and its length. `s[i]`, `Length`, `+`, `Concat`,
 `Copy`, `Pos`, `SetLength`, `Delete`, `Insert`, the comparisons, and the

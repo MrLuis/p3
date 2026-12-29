@@ -1803,6 +1803,8 @@ private:
   /// E, the name of a whole array, as terms; false (reported) otherwise.
   bool array(Expr *E, ArrayTerm &T);
   bool dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T);
+  /// An array: a variable's, or a dynamic or static one that a function returns.
+  bool arrayValue(Expr *E, ArrayTerm &T);
   void setLength(ProcCallStmt *S);
   /// The index of an element of T, checked.
   std::string element(ArrayTerm &T, Expr *Index, SourceLocation L);
@@ -2783,10 +2785,19 @@ bool Encoder::dynValue(Expr *E, const ArrayTerm &To, ArrayTerm &T) {
       T.Term = declare("nil", T.A.sort());
     return true;
   }
+  ArrayInfo A;
+  if (E->getConversion() || !arrayOf(E->getType(), A) || !A.Dyn)
+    return array(E, T);
+  return arrayValue(E, T);
+}
+
+bool Encoder::arrayValue(Expr *E, ArrayTerm &T) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
   llvm::ArrayRef<Expr *> Args;
   Receiver On;
   ArrayInfo A;
-  if (E->getConversion() || !arrayOf(E->getType(), A) || !A.Dyn)
+  if (E->getConversion() || !arrayOf(E->getType(), A) || !(A.Dyn || A.Static))
     return array(E, T);
   if (RoutineDecl *M = methodOf(E, Args, On)) {
     invoke(M, Args, E->getBeginLoc(), &T, On);
@@ -3217,7 +3228,7 @@ void Encoder::assignArray(AssignStmt *A) {
         !dynValue(A->getValue(), Before, From) || !array(A->getTarget(), To))
       return;
   } else { // (the value first)
-    if (!array(A->getValue(), From))
+    if (!arrayValue(A->getValue(), From))
       return;
     Held.add(From.Index);
     if (!array(A->getTarget(), To))
@@ -4098,8 +4109,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
       bool Text = PA.String && !P->isVarParam();
       ArrayTerm Like;
       Like.A = PA;
+      // (a static array that a function returns is a copy, that nothing else is;
+      // a dynamic one may be another variable's too)
+      ArrayInfo AI;
+      bool Copied = !P->isVarParam() && arrayOf(A->getType(), AI) && AI.Static;
       if (Text ? !stringValue(A, PA.Capacity, Arg)
           : PA.Dyn && !P->isVarParam() ? !dynValue(A, Like, Arg)
+          : Copied                     ? !arrayValue(A, Arg)
                                        : !array(A, Arg))
         return "0";
       // An open array takes another array as 0..length-1; a static one the
@@ -4268,7 +4284,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     Values V = valuesOf(F->getResultType());
     ArrayInfo Info;
     bool Whole = V.Sort.empty() && arrayOf(F->getResultType(), Info) &&
-                 (Info.String || (Info.Dyn && Text));
+                 (Info.String || ((Info.Dyn || Info.Static) && Text));
     std::string Base = F->getName().Name.str();
     RecordType *Rec =
         V.Sort.empty() && !Whole ? recordOf(F->getResultType()) : nullptr;
@@ -4299,7 +4315,11 @@ std::string Encoder::invoke(RoutineDecl *Written,
     Made.push_back({Name + (Whole ? "[]" : ""), Result});
     if (V.Sort == "Int")
       assume(within(Result, V));
-    if (Whole) {
+    if (Whole && Info.Static) {
+      *Text = ArrayTerm();
+      Text->A = Info;
+      Text->Term = Result;
+    } else if (Whole) {
       std::string Length = declare(Base + ".len", "Int");
       Made.push_back({"Length(" + Name + ")", Length});
       assume(app("and", app("<=", "0", Length),

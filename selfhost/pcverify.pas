@@ -4144,16 +4144,15 @@ begin
   setSole(old.index, true);
 end;
 
+{ An array: a variable's, or a dynamic or static one that a function returns. }
+function arrayValue(e: PNode; var t: TArrayTerm): boolean; forward;
+
 { The value of e for the dynamic array dest (its term can be empty): nil, a
   variable, or what a function gives. }
 function dynValue(e: PNode; const dest: TArrayTerm; var t: TArrayTerm): boolean;
 var
-  none: TPtrList;
   a: TArrayInfo;
-  on_: longint;
-  f, d: PDecl;
-  with_, conv: boolean;
-  unused: string;
+  conv: boolean;
 begin
   while e^.kind = nkParen do
     e := e^.inner;
@@ -4172,6 +4171,25 @@ begin
   if conv or not arrayOf(e^.typ, a) then
     exit(arrayTerm(e, t));
   if not a.isDyn then
+    exit(arrayTerm(e, t));
+  dynValue := arrayValue(e, t);
+end;
+
+function arrayValue(e: PNode; var t: TArrayTerm): boolean;
+var
+  none: TPtrList;
+  a: TArrayInfo;
+  on_: longint;
+  f, d: PDecl;
+  with_: boolean;
+  unused: string;
+begin
+  while e^.kind = nkParen do
+    e := e^.inner;
+  emptyTerm(t);
+  if (e^.convOp <> nil) and not e^.convSuspended or not arrayOf(e^.typ, a) then
+    exit(arrayTerm(e, t));
+  if not (a.isDyn or a.isStatic) then
     exit(arrayTerm(e, t));
   f := methodOf(e, none, on_);
   if f <> nil then
@@ -4203,7 +4221,7 @@ begin
       end;
       exit(not failed);
     end;
-  dynValue := arrayTerm(e, t);
+  arrayValue := arrayTerm(e, t);
 end;
 
 procedure editText(s: PNode; kind: TBuiltinKind);
@@ -4896,7 +4914,7 @@ begin
   end
   else { (the value first) }
   begin
-    if not arrayTerm(s^.value, source) then
+    if not arrayValue(s^.value, source) then
       exit;
     mark := reading.count;
     holdRead(source.index);
@@ -6200,9 +6218,9 @@ var
   a: PNode;
   values, passed, before, lengths, passedLengths, fieldTerms, passedFields,
     byConst, byVar, byDyn, indices: TPtrList;
-  pa: TArrayInfo;
+  pa, ai: TArrayInfo;
   arg, like: TArrayTerm;
-  isArray, ok, isWhole, looks, back: boolean;
+  isArray, ok, isWhole, looks, back, copied: boolean;
   late: string;
   lateAt: TLoc;
   sharedArgs: TPtrList; { of PStr: the indices of the dynamic arrays given }
@@ -6344,8 +6362,21 @@ begin
         if not dynValue(a, like, arg) then
           exit;
       end
-      else if not arrayTerm(a, arg) then
-        exit;
+      else
+      begin
+        { (a static array that a function returns is a copy, that nothing else
+          is; a dynamic one may be another variable's too) }
+        copied := false;
+        if (p^.varKind <> vkVarParam) and arrayOf(a^.typ, ai) then
+          copied := ai.isStatic;
+        if copied then
+        begin
+          if not arrayValue(a, arg) then
+            exit;
+        end
+        else if not arrayTerm(a, arg) then
+          exit;
+      end;
       if not fits(pa, arg, p) then
       begin
         unsupported('passing this array', a^.b);
@@ -6526,7 +6557,7 @@ begin
     isWhole := false;
     if pv.sort = 0 then
       if arrayOf(f^.resultType, pa) then
-        isWhole := pa.isString or (pa.isDyn and (text <> nil));
+        isWhole := pa.isString or ((pa.isDyn or pa.isStatic) and (text <> nil));
     ok := false;
     if (pv.sort = 0) and not isWhole and isRecordOf(f^.resultType) then
       ok := plain(f^.resultType);
@@ -6573,7 +6604,13 @@ begin
     end;
     if pv.sort = sortInt then
       assume(within(result_name, pv));
-    if isWhole then
+    if isWhole and pa.isStatic then
+    begin
+      emptyTerm(text^);
+      text^.info := pa;
+      text^.term := result_name;
+    end
+    else if isWhole then
     begin
       v := declare(nameStr(f^.ident.name) + '.len', sortInt);
       listAdd(chosenHere, newStr('Length(' + name + ')'));
