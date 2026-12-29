@@ -41,6 +41,11 @@ std::string unum(uint64_t V) { return std::to_string(V); }
 
 /// The sort of a Double (and a Real): IEEE 754 binary64.
 const std::string FP64 = "(_ FloatingPoint 11 53)";
+const std::string FP32 = "(_ FloatingPoint 8 24)"; ///< a Single
+bool isFloat(const std::string &Sort) { return Sort == FP64 || Sort == FP32; }
+std::string floatZero(const std::string &Sort) {
+  return Sort == FP32 ? "(_ +zero 8 24)" : "(_ +zero 11 53)";
+}
 /// A pointer or an object (O16): a number that is 0 for nil and of which
 /// nothing else is known. A sort of its own here, an Int for the solver.
 const std::string Ptr = "Ptr";
@@ -54,6 +59,12 @@ std::string fpLiteral(double D) {
   for (int I = 15; I >= 0; --I, Bits >>= 4)
     S[I] = Digits[Bits & 15];
   return "((_ to_fp 11 53) #x" + S + ")";
+}
+
+/// The constant D as a value of Sort: a Single gets the nearest one.
+std::string fpLiteral(double D, const std::string &Sort) {
+  return Sort == FP32 ? "((_ to_fp 8 24) RNE " + fpLiteral(D) + ")"
+                      : fpLiteral(D);
 }
 
 std::string app(const char *Op, const std::string &A) {
@@ -247,9 +258,8 @@ Values valuesOf(Type *T) {
     return V;
   }
   if (auto *R = llvm::dyn_cast<RealType>(T)) {
-    Values V; // (a Single has its own arithmetic: not encoded)
-    if (R->getBits() == 64)
-      V.Sort = FP64;
+    Values V;
+    V.Sort = R->getBits() == 64 ? FP64 : R->getBits() == 32 ? FP32 : "";
     return V;
   }
   if (T->isChar())
@@ -680,7 +690,7 @@ static ClassType *objectOf(Type *T, llvm::SmallPtrSetImpl<Type *> &Seen) {
         continue;
       }
       if (Values V = valuesOf(F->getType());
-          V.Sort.empty() || V.Sort == FP64 || V.Sort == Ptr)
+          V.Sort.empty() || isFloat(V.Sort) || V.Sort == Ptr)
         return nullptr;
     }
   }
@@ -1163,13 +1173,15 @@ private:
       return "";
     if (D->getInit()) {
       const ConstValue &C = D->getInitValue();
-      if (C.K == ConstValue::Ordinal && V.Sort != FP64)
+      if (C.K == ConstValue::Ordinal && !isFloat(V.Sort))
         return V.Sort == "Bool" ? (C.Int ? "true" : "false") : num(C.Int);
-      if (C.K == ConstValue::Real && V.Sort == FP64)
-        return fpLiteral(C.RealVal);
+      if (C.K == ConstValue::Real && isFloat(V.Sort))
+        return fpLiteral(C.RealVal, V.Sort);
       return "";
     }
-    return V.Sort == "Bool" ? "false" : V.Sort == FP64 ? fpLiteral(0) : "0";
+    return V.Sort == "Bool" ? "false"
+           : isFloat(V.Sort) ? fpLiteral(0, V.Sort)
+                             : "0";
   }
 
   /// The array A of D's that Term is: all zeros when the program starts.
@@ -1571,11 +1583,15 @@ private:
     setCurrent(I, C);
   }
 
-  /// Term, a number of type From, as a Double (an integer is rounded to nearest).
-  static std::string toFp(const std::string &Term, const Values &From) {
-    if (From.Sort == FP64)
+  /// Term, a number of type From, as a Double or a Single: rounded to nearest,
+  /// once (an integer does not become a Double on the way to a Single).
+  static std::string toFp(const std::string &Term, const Values &From,
+                          const std::string &To = FP64) {
+    if (From.Sort == To)
       return Term;
-    return "((_ to_fp 11 53) RNE (to_real " + Term + "))";
+    return std::string(To == FP32 ? "((_ to_fp 8 24) RNE "
+                                  : "((_ to_fp 11 53) RNE ") +
+           (isFloat(From.Sort) ? Term : "(to_real " + Term + ")") + ")";
   }
 
   /// Term, a value of type From, as one of type To: checked, or wrapped.
@@ -1585,8 +1601,8 @@ private:
       unsupported("a value converted to or from a pointer", L);
       return "0";
     }
-    if (To.Sort == FP64)
-      return toFp(Term, From);
+    if (isFloat(To.Sort))
+      return toFp(Term, From, To.Sort);
     if (To.Sort == "Int" && (From.Min < To.Min || From.Max > To.Max ||
                              (Opts.Strict && partial(To)))) {
       if (wraps(L) && To.Bits)
@@ -1839,6 +1855,7 @@ private:
     return A.Elem.Sort == "Int"    ? "count.Int"
            : A.Elem.Sort == "Bool" ? "count.Bool"
            : A.Elem.Sort == FP64   ? "count.Double"
+           : A.Elem.Sort == FP32   ? "count.Single"
                                    : "";
   }
   std::string count(const ArrayInfo &A, const std::string &Array,
@@ -1947,8 +1964,8 @@ std::string Encoder::expr(Expr *E) {
   if (llvm::isa<NilExpr>(E))
     return "0";
   if (auto *R = llvm::dyn_cast<RealLiteralExpr>(E)) {
-    if (valuesOf(E->getType()).Sort == FP64)
-      return fpLiteral(R->getValue());
+    if (std::string Sort = valuesOf(E->getType()).Sort; isFloat(Sort))
+      return fpLiteral(R->getValue(), Sort);
     unsupported("a real number of this type", E->getBeginLoc());
     return "0";
   }
@@ -1978,8 +1995,9 @@ std::string Encoder::expr(Expr *E) {
           return V.Int ? "true" : "false";
         return num(V.Int);
       }
-      if (V.K == ConstValue::Real && valuesOf(E->getType()).Sort == FP64)
-        return fpLiteral(V.RealVal);
+      if (std::string Sort = valuesOf(E->getType()).Sort;
+          V.K == ConstValue::Real && isFloat(Sort))
+        return fpLiteral(V.RealVal, Sort);
     }
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D); V && !N->getWith()) {
       if (auto It = Names.find(V); It != Names.end())
@@ -2867,7 +2885,7 @@ void Encoder::setLength(ProcCallStmt *S) {
         S->getBeginLoc());
   const std::string &Sort = Old.A.Elem.Sort;
   std::string Zero = Sort == "Bool"  ? "false"
-                     : Sort == FP64 ? "(_ +zero 11 53)"
+                     : isFloat(Sort) ? floatZero(Sort)
                                     : "0";
   std::string New = declare("array", Old.A.sort());
   std::string Length = named("array.len", N);
@@ -3395,8 +3413,9 @@ std::string Encoder::unary(UnaryExpr *E) {
   case UnaryOp::Plus:
     return V;
   case UnaryOp::Minus:
-    if (T.Sort == FP64)
-      return app("fp.neg", toFp(V, valuesOf(E->getOperand()->getType())));
+    if (isFloat(T.Sort))
+      return app("fp.neg",
+                 toFp(V, valuesOf(E->getOperand()->getType()), T.Sort));
     if (T.Sort != "Int" || T.Bits == 0) {
       unsupported("this negation", E->getBeginLoc());
       return "0";
@@ -3478,7 +3497,7 @@ std::string Encoder::binary(BinaryExpr *E) {
   std::string Rt = expr(E->getRHS());
   if (failed())
     return "0";
-  if (LV.Sort == FP64 || RV.Sort == FP64 || Op == BinaryOp::RealDiv)
+  if (isFloat(LV.Sort) || isFloat(RV.Sort) || Op == BinaryOp::RealDiv)
     return realBinary(E, L, LV, Rt, RV);
   if (Op == BinaryOp::And || Op == BinaryOp::Or || Op == BinaryOp::Xor ||
       Op == BinaryOp::Shl || Op == BinaryOp::Shr ||
@@ -3588,14 +3607,17 @@ std::string Encoder::realBinary(BinaryExpr *E, const std::string &L,
                                 const Values &RV) {
   BinaryOp Op = E->getOp();
   SourceLocation At = E->getOpLoc();
-  auto Number = [](const Values &V) { return V.Sort == FP64 || V.Sort == "Int"; };
-  if (!Number(LV) || !Number(RV)) {
+  auto Number = [](const Values &V) { return isFloat(V.Sort) || V.Sort == "Int"; };
+  // (the format it works in: that of the wider operand, except that a constant
+  // takes the other one's)
+  std::string Sort = E->getOperandType() ? valuesOf(E->getOperandType()).Sort : "";
+  if (!Number(LV) || !Number(RV) || !isFloat(Sort)) {
     unsupported(std::string("'") + getOpSpelling(Op) +
                     "' on these types: a real number",
                 At);
     return "0";
   }
-  std::string A = toFp(L, LV), B = toFp(Rt, RV);
+  std::string A = toFp(L, LV, Sort), B = toFp(Rt, RV, Sort);
   switch (Op) {
   case BinaryOp::Eq: return app("fp.eq", A, B);
   case BinaryOp::Ne: return app("not", app("fp.eq", A, B));
@@ -3606,7 +3628,7 @@ std::string Encoder::realBinary(BinaryExpr *E, const std::string &L,
   default:
     break;
   }
-  if (valuesOf(E->getType()).Sort != FP64) {
+  if (valuesOf(E->getType()).Sort != Sort) {
     unsupported(std::string("'") + getOpSpelling(Op) +
                     "' on these types: a real number",
                 At);
@@ -4547,6 +4569,10 @@ std::string Encoder::call(CallExpr *E) {
         return "0";
       return From.Min >= To.Min && From.Max <= To.Max ? V : wrap(V, To);
     }
+    if (isFloat(To.Sort) && (isFloat(From.Sort) || From.Sort == "Int")) {
+      std::string V = expr(E->getArgs()[0]); // (Single(d): rounded)
+      return failed() ? "0" : toFp(V, From, To.Sort);
+    }
     // (a pointer as another: the same address, not checked)
     if (From.Sort == Ptr && E->getType()->getKind() == Type::TK_Pointer)
       return expr(E->getArgs()[0]);
@@ -4600,17 +4626,19 @@ std::string Encoder::call(CallExpr *E) {
   case BuiltinKind::Odd:
     return app("=", app("mod", V, "2"), "1");
   case BuiltinKind::Sqrt:
-    if (T.Sort == FP64 && (A.Sort == FP64 || A.Sort == "Int")) {
-      std::string X = toFp(V, A);
+    if (isFloat(T.Sort) && (isFloat(A.Sort) || A.Sort == "Int")) {
+      std::string X = toFp(V, A); // (that of a Single is taken as a Double)
       check(app("not", app("fp.lt", X, "(_ +zero 11 53)")),
             "'sqrt' of a negative number", At);
-      return "(fp.sqrt RNE " + X + ")";
+      Values Double;
+      Double.Sort = FP64;
+      return toFp("(fp.sqrt RNE " + X + ")", Double, T.Sort);
     }
     break;
   case BuiltinKind::Trunc:
   case BuiltinKind::Round:
-    if (T.Sort == "Int" && T.Bits && A.Sort == FP64)
-      return truncated(V, T, B->getBuiltinKind() == BuiltinKind::Round,
+    if (T.Sort == "Int" && T.Bits && isFloat(A.Sort))
+      return truncated(toFp(V, A), T, B->getBuiltinKind() == BuiltinKind::Round,
                        E->getType()->getName(), At);
     break;
   case BuiltinKind::Ln:
@@ -4618,25 +4646,25 @@ std::string Encoder::call(CallExpr *E) {
   case BuiltinKind::Sin:
   case BuiltinKind::Cos:
   case BuiltinKind::Arctan:
-    // Any Double (F6): the last bits are the library's, or the compiler's
+    // Any Double or Single (F6): the last bits are the library's, or the compiler's
     // where it computes a constant. In a `forall` it would be one for all.
-    if (T.Sort == FP64 && (A.Sort == FP64 || A.Sort == "Int") &&
+    if (isFloat(T.Sort) && (isFloat(A.Sort) || A.Sort == "Int") &&
         Quantified.empty()) {
       if (B->getBuiltinKind() == BuiltinKind::Ln)
         check(app("fp.gt", toFp(V, A), "(_ +zero 11 53)"),
               "'ln' of zero or a negative number", At);
-      return declare("real", FP64);
+      return declare("real", T.Sort);
     }
     break;
   case BuiltinKind::Abs:
-    if (T.Sort == FP64 && A.Sort == FP64)
+    if (isFloat(T.Sort) && A.Sort == T.Sort)
       return app("fp.abs", V);
     if (T.Sort == "Int" && T.Bits)
       return result("(ite (>= " + V + " 0) " + V + " (- " + V + "))", T,
                     "overflow in Abs", At);
     break;
   case BuiltinKind::Sqr:
-    if (T.Sort == FP64 && A.Sort == FP64)
+    if (isFloat(T.Sort) && A.Sort == T.Sort)
       return "(fp.mul RNE " + V + " " + V + ")";
     if (T.Sort == "Int" && T.Bits)
       return result(app("*", V, V), T, "overflow in Sqr", At);
@@ -4843,8 +4871,8 @@ void Encoder::fillChar(ProcCallStmt *S) {
     return;
   }
   auto Zero = [&](const Values &V) -> std::string {
-    if (V.Sort == FP64)
-      return fpLiteral(0);
+    if (isFloat(V.Sort))
+      return fpLiteral(0, V.Sort);
     if (V.Sort == "Bool")
       return "false";
     if (V.Min > 0 || V.Max < 0)

@@ -129,7 +129,7 @@ type
     isKnown: boolean;
     chars: TPtrList;        { of PStr }
   end;
-  TCounting = array[1..3] of boolean;
+  TCounting = array[1..4] of boolean;
   { A write of the element k of before, which gives after. }
   PElementWrite = ^TElementWrite;
   TElementWrite = record
@@ -229,6 +229,8 @@ const
     nothing else is known. A sort of its own here, an Int for the solver. }
   sortPtr = 7;
   sortPtrArray = 8;
+  sortFP32 = 9; { IEEE 754 binary32: a Single }
+  sortSingleArray = 10; { (the last: arraySort adds 10 for each dimension) }
   anyLength = 9223372036854775807; { of a string: it is not cut }
   fewChars = 16;            { told one by one }
   { what a method is called on: Self, or Self as its parent class }
@@ -518,7 +520,8 @@ end;
 
 function expr(e: PNode): string; forward;
 procedure encodeRoutine; forward;
-function fpLiteral(d: double): string; forward;
+function isFloat(sort: longint): boolean; forward;
+function floatLiteral(d: double; sort: longint): string; forward;
 procedure stmt(s: PNode); forward;
 function target(e: PNode): longint; forward;
 function flow: PFlow; forward;
@@ -863,10 +866,12 @@ begin
     tyWideChar: valuesOf := characters(65535);
     tyEnum: valuesOf := range(t^.enumLo, t^.enumHi);
     tyReal:
-      if t^.realBits = 64 then { (a Single has its own arithmetic: not encoded) }
       begin
         v := noValues;
-        v.sort := sortFP64;
+        if t^.realBits = 64 then
+          v.sort := sortFP64
+        else if t^.realBits = 32 then
+          v.sort := sortFP32;
         valuesOf := v;
       end;
     tyPointer, tyNil, tyClass:
@@ -1079,6 +1084,8 @@ begin
     sortIntArray: sortName := '(Array Int Int)';
     sortFP64: sortName := '(_ FloatingPoint 11 53)';
     sortFPArray: sortName := '(Array Int (_ FloatingPoint 11 53))';
+    sortFP32: sortName := '(_ FloatingPoint 8 24)';
+    sortSingleArray: sortName := '(Array Int (_ FloatingPoint 8 24))';
     sortPtr: sortName := 'Ptr';
     sortPtrArray: sortName := '(Array Int Ptr)';
   else
@@ -1281,20 +1288,20 @@ begin
     exit;
   if d^.init <> nil then
   begin
-    if (d^.initValue.kind = ckOrdinal) and (v.sort <> sortFP64) then
+    if (d^.initValue.kind = ckOrdinal) and not isFloat(v.sort) then
       if v.sort <> sortBool then
         startOf := num(d^.initValue.intVal)
       else if d^.initValue.intVal <> 0 then
         startOf := 'true'
       else
         startOf := 'false'
-    else if (d^.initValue.kind = ckReal) and (v.sort = sortFP64) then
-      startOf := fpLiteral(d^.initValue.realVal);
+    else if (d^.initValue.kind = ckReal) and isFloat(v.sort) then
+      startOf := floatLiteral(d^.initValue.realVal, v.sort);
   end
   else if v.sort = sortBool then
     startOf := 'false'
-  else if v.sort = sortFP64 then
-    startOf := fpLiteral(0)
+  else if isFloat(v.sort) then
+    startOf := floatLiteral(0, v.sort)
   else
     startOf := '0';
 end;
@@ -1573,6 +1580,8 @@ begin
     arraySort := sortIntArray + 10 * a.innerCount
   else if a.elem.sort = sortFP64 then
     arraySort := sortFPArray + 10 * a.innerCount
+  else if a.elem.sort = sortFP32 then
+    arraySort := sortSingleArray + 10 * a.innerCount
   else if a.elem.sort = sortPtr then
     arraySort := sortPtrArray + 10 * a.innerCount
   else
@@ -1845,7 +1854,7 @@ begin
       continue;
     end;
     v := valuesOf(f^.fieldType);
-    if (v.sort = 0) or (v.sort = sortFP64) or (v.sort = sortPtr) then
+    if (v.sort = 0) or isFloat(v.sort) or (v.sort = sortPtr) then
       exit;
   end;
   isObjectRec := true;
@@ -2747,13 +2756,35 @@ begin
   fpLiteral := '((_ to_fp 11 53) #x' + s + ')';
 end;
 
-{ term, a number of type from, as a Double (an integer is rounded to nearest). }
-function toFp(const term: string; const from: TValues): string;
+function isFloat(sort: longint): boolean;
 begin
-  if from.sort = sortFP64 then
-    toFp := term
+  isFloat := (sort = sortFP64) or (sort = sortFP32);
+end;
+
+{ The constant d as a value of sort: a Single gets the nearest one. }
+function floatLiteral(d: double; sort: longint): string;
+begin
+  if sort = sortFP32 then
+    floatLiteral := '((_ to_fp 8 24) RNE ' + fpLiteral(d) + ')'
   else
-    toFp := '((_ to_fp 11 53) RNE (to_real ' + term + '))';
+    floatLiteral := fpLiteral(d);
+end;
+
+{ term, a number of type from, as one of sort, a Double or a Single: rounded to
+  nearest, once (an integer does not become a Double on the way to a Single). }
+function toFloat(const term: string; const from: TValues; sort: longint): string;
+var
+  number: string;
+begin
+  if from.sort = sort then
+    exit(term);
+  number := term;
+  if not isFloat(from.sort) then
+    number := '(to_real ' + term + ')';
+  if sort = sortFP32 then
+    toFloat := '((_ to_fp 8 24) RNE ' + number + ')'
+  else
+    toFloat := '((_ to_fp 11 53) RNE ' + number + ')';
 end;
 
 { Can a t hold the address of a variable? (What is not followed can.) }
@@ -2870,8 +2901,8 @@ begin
     unsupported('a value converted to or from a pointer', loc);
     exit('0');
   end;
-  if target.sort = sortFP64 then
-    exit(toFp(term, from));
+  if isFloat(target.sort) then
+    exit(toFloat(term, from, target.sort));
   if (target.sort = sortInt) and
      (exceeds(from, target) or (strictOn and partial(target))) then
   begin
@@ -3389,6 +3420,7 @@ begin
     sortInt: countOf := 1;
     sortBool: countOf := 2;
     sortFP64: countOf := 3;
+    sortFP32: countOf := 4;
   else
     countOf := 0;
   end;
@@ -3399,6 +3431,7 @@ begin
   case k of
     1: countName := 'count.Int';
     2: countName := 'count.Bool';
+    4: countName := 'count.Single';
   else
     countName := 'count.Double';
   end;
@@ -4303,6 +4336,8 @@ begin
     zero_ := 'false'
   else if old.info.elem.sort = sortFP64 then
     zero_ := '(_ +zero 11 53)'
+  else if old.info.elem.sort = sortFP32 then
+    zero_ := '(_ +zero 8 24)'
   else
     zero_ := '0';
   new_ := declare('array', arraySort(old.info));
@@ -5161,8 +5196,8 @@ begin
   case e^.uop of
     uoPlus: unary := v;
     uoMinus:
-      if t.sort = sortFP64 then
-        unary := app1('fp.neg', toFp(v, valuesOf(e^.operand^.typ)))
+      if isFloat(t.sort) then
+        unary := app1('fp.neg', toFloat(v, valuesOf(e^.operand^.typ), t.sort))
       else if (t.sort <> sortInt) or (t.bits = 0) then
         unsupported('this negation', e^.b)
       else
@@ -5199,18 +5234,26 @@ var
   a, b: string;
   op: TBinaryOp;
   at: TLoc;
+  sort: longint;
 begin
   realBinary := '0';
   op := e^.bop;
   at := e^.opLoc;
-  if not ((lv.sort in [sortFP64, sortInt]) and (rv.sort in [sortFP64, sortInt])) then
+  { (the format it works in: that of the wider operand, except that a constant
+    takes the other one's) }
+  sort := 0;
+  if e^.operandType <> nil then
+    sort := valuesOf(e^.operandType).sort;
+  if not isFloat(sort) or
+     not ((isFloat(lv.sort) or (lv.sort = sortInt)) and
+          (isFloat(rv.sort) or (rv.sort = sortInt))) then
   begin
     unsupported('''' + opSpelling(op) + ''' on these types: a real number',
                 at);
     exit;
   end;
-  a := toFp(l, lv);
-  b := toFp(r, rv);
+  a := toFloat(l, lv, sort);
+  b := toFloat(r, rv, sort);
   case op of
     boEq: exit(app('fp.eq', a, b));
     boNe: exit(app1('not', app('fp.eq', a, b)));
@@ -5220,7 +5263,7 @@ begin
     boGe: exit(app('fp.geq', a, b));
   else
   end;
-  if valuesOf(e^.typ).sort <> sortFP64 then
+  if valuesOf(e^.typ).sort <> sort then
   begin
     unsupported('''' + opSpelling(op) + ''' on these types: a real number',
                 at);
@@ -5332,7 +5375,7 @@ begin
   r := expr(e^.rhs);
   if failed then
     exit;
-  if (lv.sort = sortFP64) or (rv.sort = sortFP64) or (op = boRealDiv) then
+  if isFloat(lv.sort) or isFloat(rv.sort) or (op = boRealDiv) then
     exit(realBinary(e, l, lv, r, rv));
   if (op in [boAnd, boOr, boXor, boShl, boShr]) or
      unsignedWithSigned(lv, l, rv, r) then { (a mask such as Size - 1) }
@@ -5542,6 +5585,7 @@ begin
   counting[1] := false;
   counting[2] := false;
   counting[3] := false;
+  counting[4] := false;
   listInit(seenStatements);
 end;
 
@@ -6949,6 +6993,13 @@ begin
         exit(wrap(v, t));
       exit(v);
     end;
+    if isFloat(t.sort) and (isFloat(a.sort) or (a.sort = sortInt)) then
+    begin
+      v := expr(arg); { (Single(d): rounded) }
+      if failed then
+        exit;
+      exit(toFloat(v, a, t.sort));
+    end;
     { (a pointer as another: the same address, not checked) }
     if (a.sort = sortPtr) and (e^.typ^.kind = tyPointer) then
       exit(expr(arg));
@@ -7008,35 +7059,38 @@ begin
              '(- pas_x 32) pas_x))');
     bkOdd: exit(app('=', app('mod', v, '2'), '1'));
     bkSqrt:
-      if (t.sort = sortFP64) and ((a.sort = sortFP64) or (a.sort = sortInt)) then
+      if isFloat(t.sort) and (isFloat(a.sort) or (a.sort = sortInt)) then
       begin
-        v := toFp(v, a);
+        v := toFloat(v, a, sortFP64); { (that of a Single is taken as a Double) }
         check(app1('not', app('fp.lt', v, '(_ +zero 11 53)')),
               '''sqrt'' of a negative number', at);
-        exit('(fp.sqrt RNE ' + v + ')');
+        a := noValues;
+        a.sort := sortFP64;
+        exit(toFloat('(fp.sqrt RNE ' + v + ')', a, t.sort));
       end;
     bkTrunc, bkRound:
-      if (t.sort = sortInt) and (t.bits <> 0) and (a.sort = sortFP64) then
-        exit(truncated(v, t, d^.builtin = bkRound, typeNameText(e^.typ), at));
+      if (t.sort = sortInt) and (t.bits <> 0) and isFloat(a.sort) then
+        exit(truncated(toFloat(v, a, sortFP64), t, d^.builtin = bkRound,
+                       typeNameText(e^.typ), at));
     bkLn, bkExp, bkSin, bkCos, bkArctan:
-      { any Double (F6): the last bits are the library's, or the compiler's
+      { any Double or Single (F6): the last bits are the library's, or the compiler's
         where it computes a constant. In a forall it would be one for all. }
-      if (t.sort = sortFP64) and ((a.sort = sortFP64) or (a.sort = sortInt)) and
+      if isFloat(t.sort) and (isFloat(a.sort) or (a.sort = sortInt)) and
          (quantified.count = 0) then
       begin
         if d^.builtin = bkLn then
-          check(app('fp.gt', toFp(v, a), '(_ +zero 11 53)'),
+          check(app('fp.gt', toFloat(v, a, sortFP64), '(_ +zero 11 53)'),
                 '''ln'' of zero or a negative number', at);
-        exit(declare('real', sortFP64));
+        exit(declare('real', t.sort));
       end;
     bkAbs:
-      if (t.sort = sortFP64) and (a.sort = sortFP64) then
+      if isFloat(t.sort) and (a.sort = t.sort) then
         exit(app1('fp.abs', v))
       else if (t.sort = sortInt) and (t.bits <> 0) then
         exit(result_('(ite (>= ' + v + ' 0) ' + v + ' (- ' + v + '))', t,
                      'overflow in Abs', at));
     bkSqr:
-      if (t.sort = sortFP64) and (a.sort = sortFP64) then
+      if isFloat(t.sort) and (a.sort = t.sort) then
         exit('(fp.mul RNE ' + v + ' ' + v + ')')
       else if (t.sort = sortInt) and (t.bits <> 0) then
         exit(result_(app('*', v, v), t, 'overflow in Sqr', at));
@@ -7096,8 +7150,8 @@ begin
     nkIntegerLit: expr := uintToStr(e^.intValue);
     nkNil: expr := '0';
     nkRealLit:
-      if valuesOf(e^.typ).sort = sortFP64 then
-        expr := fpLiteral(e^.realValue)
+      if isFloat(valuesOf(e^.typ).sort) then
+        expr := floatLiteral(e^.realValue, valuesOf(e^.typ).sort)
       else
         unsupported('a real number of this type', e^.b);
     nkStringLit:
@@ -7121,8 +7175,8 @@ begin
             exit('false');
           end;
         if (d <> nil) and (d^.kind = dkConst) and
-           (d^.constValue.kind = ckReal) and (valuesOf(e^.typ).sort = sortFP64) then
-          exit(fpLiteral(d^.constValue.realVal));
+           (d^.constValue.kind = ckReal) and isFloat(valuesOf(e^.typ).sort) then
+          exit(floatLiteral(d^.constValue.realVal, valuesOf(e^.typ).sort));
         if (d <> nil) and (d^.kind = dkRoutine) and (e^.refWith = nil) and
            (valuesOf(e^.typ).sort <> 0) then
         begin
@@ -7353,8 +7407,8 @@ end;
 function zero(const v: TValues; at: TLoc): string;
 begin
   zero := '0';
-  if v.sort = sortFP64 then
-    zero := fpLiteral(0)
+  if isFloat(v.sort) then
+    zero := floatLiteral(0, v.sort)
   else if v.sort = sortBool then
     zero := 'false'
   else if (v.minValue > 0) or (not v.maxUnsigned and (v.maxValue < 0)) then
@@ -9714,7 +9768,7 @@ begin
     assume(implies(path, cond));
     required := c;
   end;
-  if counting[1] or counting[2] or counting[3] then { (the entry cannot check it) }
+  if counting[1] or counting[2] or counting[3] or counting[4] then { (the entry cannot check it) }
     keepChecks('a ''requires'' has a ''permutation''');
   if required <> nil then
     reach('requires', required^.loc);
