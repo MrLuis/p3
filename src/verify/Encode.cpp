@@ -2868,9 +2868,7 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
 void Encoder::setLength(ProcCallStmt *S) {
   Expr *Var = S->getArgs()[0];
   ArrayTerm Old;
-  std::string Whole = wholeInt(S->getArgs()[1]);
-  // (Length is a LongInt)
-  std::string N = asLongInt(S->getArgs()[1], Whole);
+  std::string N = wholeInt(S->getArgs()[1]);
   if (ArrayInfo A; !failed() && (!arrayOf(Var->getType(), A) || !A.Inner.empty()))
     unsupported("'" + S->getCallee().Spelling.str() +
                     "' of this type: " + typeText(Var->getType()),
@@ -2881,8 +2879,13 @@ void Encoder::setLength(ProcCallStmt *S) {
     unsupported("assigning to this: " + exprText(Var), Var->getBeginLoc());
     return;
   }
-  check(app("<=", "0", Whole), "invalid length of a dynamic array",
+  check(app("<=", "0", N), "invalid length of a dynamic array",
         S->getBeginLoc());
+  // Length stops the program for a longer one, not SetLength. Reported here,
+  // so that every array of proved code has a Length.
+  if (!isLongInt(S->getArgs()[1]))
+    check(app("<=", N, "2147483647"),
+          "the length of an array does not fit a longint", S->getBeginLoc());
   const std::string &Sort = Old.A.Elem.Sort;
   std::string Zero = Sort == "Bool"  ? "false"
                      : isFloat(Sort) ? floatZero(Sort)

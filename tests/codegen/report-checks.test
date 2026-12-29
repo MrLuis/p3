@@ -2,12 +2,14 @@
 ; checks after optimization, one line for each place (with the number of
 ; copies if LLVM made several), sorted, to standard error. Here: the loop of
 ; Blur (its three indices are checked once, before the loop: at the bounds,
-; line 11), the sums and the bound's subtraction (an overflow can still
-; happen), and the index of Pick that is not the loop's variable (line 23,
+; line 11), its Length (which stops for an array of more than MaxInt
+; elements), the sums (an overflow can still happen), and the index of Pick that is not the loop's variable (line 23,
 ; checked in each iteration). Nothing is listed for the library's routines.
 ; RUN: %p3 --mode=objfpc -O2 --report-checks %S/Inputs/report-checks.pas -o %t 2>&1 | FileCheck %s
 ; CHECK: report-checks.pas:11:{{[0-9]+}}: check remains: array index out of bounds
-; CHECK: report-checks.pas:11:{{[0-9]+}}: check remains: integer overflow
+; CHECK-NEXT: report-checks.pas:11:{{[0-9]+}}: check remains: the length of an array does not fit a longint
+; (not the overflow of Length(S) - 2: a Length is 0 to MaxInt)
+; CHECK-NOT: report-checks.pas:11:
 ; CHECK: report-checks.pas:12:{{[0-9]+}}: check remains: integer overflow
 ; CHECK: report-checks.pas:23:28: check remains: array index out of bounds
 ; CHECK-NOT: lib/pascal

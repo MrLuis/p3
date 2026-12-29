@@ -362,7 +362,7 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
       return B.getInt32(static_cast<uint32_t>(Bd.Hi - Bd.Lo + 1));
     }
     if (T->isOpenArray())
-      return B.CreateTrunc(openCount(openDescriptor(Args[0])), B.getInt32Ty());
+      return lengthOf(openCount(openDescriptor(Args[0])), E);
     if (T->isDynArray()) {
       VarDecl *Base = nullptr, *BaseIdx = nullptr;
       if (!CGOpts.NoCheckElision && matchDynKey(Args[0], Base, BaseIdx) &&
@@ -372,14 +372,14 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
             It->second <= INT32_MAX)
           return B.getInt32(It->second);
       }
-      return B.CreateTrunc(dynLength(visitExpr(Args[0])), B.getInt32Ty());
+      return lengthOf(dynLength(visitExpr(Args[0])), E);
     }
     if (T->isArrayOfConst())
       return B.CreateTrunc(B.CreateLoad(B.getInt64Ty(), visitExpr(Args[0])),
                            B.getInt32Ty());
     if (T->isSpan()) {
       llvm::Value *Sp = visitExpr(Args[0]);
-      llvm::Value *Len = B.CreateTrunc(B.CreateExtractValue(Sp, 1), B.getInt32Ty());
+      llvm::Value *Len = lengthOf(B.CreateExtractValue(Sp, 1), E);
       noteRange(Len, {true, 0, INT32_MAX});
       return Len;
     }
@@ -1804,7 +1804,7 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
       if (!IsHigh)
         return B.getInt32(0);
       llvm::Value *N = openCount(openDescriptor(E->getArgs()[0]));
-      return B.CreateSub(B.CreateTrunc(N, B.getInt32Ty()), B.getInt32(1));
+      return B.CreateSub(lengthOf(N, E), B.getInt32(1));
     }
     if (AT->isDynArray()) {
       if (!IsHigh)
@@ -1818,7 +1818,7 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
           return B.getInt32(It->second - 1);
       }
       llvm::Value *N = dynLength(visitExpr(E->getArgs()[0]));
-      return B.CreateSub(B.CreateTrunc(N, B.getInt32Ty()), B.getInt32(1));
+      return B.CreateSub(lengthOf(N, E), B.getInt32(1));
     }
     if (AT->isArrayOfConst()) {
       if (!IsHigh)
@@ -1831,7 +1831,7 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
         return B.getInt32(0);
       llvm::Value *Sp = visitExpr(E->getArgs()[0]);
       llvm::Value *N = B.CreateExtractValue(Sp, 1);
-      return B.CreateSub(B.CreateTrunc(N, B.getInt32Ty()), B.getInt32(1));
+      return B.CreateSub(lengthOf(N, E), B.getInt32(1));
     }
     int64_t V;
     if (auto *SS = llvm::dyn_cast<ShortStringType>(AT)) {

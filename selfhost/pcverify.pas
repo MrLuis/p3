@@ -4305,13 +4305,12 @@ procedure dynLength(s: PNode);
 var
   target_: PNode;
   old: TArrayTerm;
-  n, whole, zero_, new_, len, sel: string;
+  n, zero_, new_, len, sel: string;
   bad: boolean;
   a: TArrayInfo;
 begin
   target_ := PNode(listGet(s^.args, 0));
-  whole := wholeInt_(PNode(listGet(s^.args, 1)));
-  n := asLongInt_(PNode(listGet(s^.args, 1)), whole); { (Length is a LongInt) }
+  n := wholeInt_(PNode(listGet(s^.args, 1)));
   if not failed then
   begin
     bad := not arrayOf(target_^.typ, a);
@@ -4331,7 +4330,12 @@ begin
     unsupported('assigning to this: ' + exprText(target_), target_^.b);
     exit;
   end;
-  check(app('<=', '0', whole), 'invalid length of a dynamic array', s^.b);
+  check(app('<=', '0', n), 'invalid length of a dynamic array', s^.b);
+  { length stops the program for a longer one, not SetLength. Reported here, so
+    that every array of proved code has a length. }
+  if not isLongInt_(PNode(listGet(s^.args, 1))) then
+    check(app('<=', n, '2147483647'),
+          'the length of an array does not fit a longint', s^.b);
   if old.info.elem.sort = sortBool then
     zero_ := 'false'
   else if old.info.elem.sort = sortFP64 then
