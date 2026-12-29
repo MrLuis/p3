@@ -53,7 +53,9 @@ struct Command {
   /// Guess: a comment. Text would hold there if Routine::Guesses[Index] were an
   /// invariant of its loop: Sort is "asked" where that has to be proved, and
   /// "given" where an iteration can rely on it (see the runner's findInvariants).
-  enum Kind { Declare, Assume, Check, Define, Exact, Reach, Chosen, Guess } K;
+  /// Function: Text is a function that the solver knows nothing of; Sort: its
+  /// parameters and its result.
+  enum Kind { Declare, Function, Assume, Check, Define, Exact, Reach, Chosen, Guess } K;
   std::string Text; ///< Declare: the name; else a term
   std::string Sort; ///< Declare: "Int" or "Bool"
   unsigned Index = 0; ///< Check: of Routine::Obligations; Guess: of Guesses

@@ -281,8 +281,11 @@ Type *Checker::visitUnaryExpr(UnaryExpr *E){
   if (T->isError())
     return errorType();
   if (E->getOp() == UnaryOp::Old) { // the value it had: of the same type
-    // (a copy made at entry: of a value that needs no lifetime)
-    if (!T->isOrdinal() && !T->isReal() && !T->isPointer()) {
+    // (a copy made at entry: of a value that needs no lifetime; a clause with a
+    // permutation is not run, so nothing is copied for it)
+    bool Whole = E == OldArray &&
+                 (T->isArray() || T->isOpenArray() || T->isDynArray());
+    if (!Whole && !T->isOrdinal() && !T->isReal() && !T->isPointer()) {
       Diags.error(E->getBeginLoc(),
                   "'old' of a value of type " + quoted(T) +
                       " is not supported: apply it to a part, as in "
@@ -299,7 +302,7 @@ Type *Checker::visitUnaryExpr(UnaryExpr *E){
       return errorType();
     }
     E->setClauseLoc(ClauseLoc);
-    if (!InForAll) // (the clause is not run: nothing to copy at the start)
+    if (!InForAll && !Whole) // (the clause is not run: nothing to copy at the start)
       OldValues.push_back(E);
     return T;
   }
@@ -764,6 +767,10 @@ Type *Checker::visitCallExpr(CallExpr *E){
   if (!D && E->getTypeArgs().empty())
     D = inferSpecialization(Callee, E->getArgs(),
                             WantedCall == E ? WantedType : nullptr, Generic, &W);
+  // (a word only in a clause, and where nothing else has the name)
+  if (!D && !Generic && InContract && E->getTypeArgs().empty() &&
+      Callee.Name == "permutation")
+    D = Cur->lookup("contract.permutation");
   if (!D) {
     if (E->getTypeArgs().empty() && !Generic)
       diagUndeclared(Callee);
@@ -851,6 +858,9 @@ Type *Checker::visitCallExpr(CallExpr *E){
   if (auto *BD = llvm::dyn_cast<BuiltinDecl>(D);
       BD && BD->getBuiltinKind() == BuiltinKind::ForAll)
     return checkForAll(E);
+  if (auto *BD = llvm::dyn_cast<BuiltinDecl>(D);
+      BD && BD->getBuiltinKind() == BuiltinKind::Permutation)
+    return checkPermutation(E);
 
   llvm::SmallVector<Type *, 4> ArgTypes;
   for (Expr *Arg : E->getArgs())

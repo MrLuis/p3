@@ -1801,6 +1801,59 @@ begin
   checkForAll := tyBooleanT;
 end;
 
+{ permutation(A, B): two arrays of the same element type. }
+function checkPermutation(e: PNode): PType;
+var
+  i: longint;
+  inner, saved: PNode;
+  t: PType;
+  elem: array[0..1] of PType;
+begin
+  checkPermutation := errorType;
+  if e^.args.count <> 2 then
+  begin
+    for i := 0 to e^.args.count - 1 do
+      check(argNode(e, i));
+    ms('''permutation'' expects two arrays');
+    errR(e^.b, nodeRange(e));
+    exit;
+  end;
+  for i := 0 to 1 do
+  begin
+    inner := argNode(e, i);
+    while inner^.kind = nkParen do
+      inner := inner^.inner;
+    saved := oldArray;
+    oldArray := inner;
+    t := check(argNode(e, i));
+    oldArray := saved;
+    if isError(t) then
+      exit;
+    case t^.kind of
+      tyArray: elem[i] := t^.elementType;
+      tyOpenArray: elem[i] := t^.openElement;
+      tyDynArray: elem[i] := t^.dynElement;
+    else
+      begin
+        ms('''permutation'' expects an array, not ');
+        maT(t);
+        errR(argNode(e, i)^.b, nodeRange(argNode(e, i)));
+        exit;
+      end;
+    end;
+  end;
+  if elem[0] <> elem[1] then
+  begin
+    ms('''permutation'' expects arrays of the same element type, not ');
+    maT(elem[0]);
+    ma(' and ');
+    maT(elem[1]);
+    errR(e^.b, nodeRange(e));
+    exit;
+  end;
+  checkPermutation := tyBooleanT;
+end;
+
 function checkBuiltinFunction(e: PNode; bk: TBuiltinKind): PType;
 var
   t: PType;
@@ -8656,7 +8709,7 @@ end;
 function visitUnary(e: PNode): PType;
 var
   bad: boolean;
-  savedOld: boolean;
+  savedOld, whole: boolean;
   t, p: PType;
 begin
   visitUnary := errorType;
@@ -8668,8 +8721,10 @@ begin
     exit;
   if e^.uop = uoOld then { the value it had: of the same type }
   begin
-    { (a copy made at entry: of a value that needs no lifetime) }
-    if not isOrdinal(t) and (t^.kind <> tyReal) and (t^.kind <> tyPointer) then
+    { (a copy made at entry: of a value that needs no lifetime; a clause with
+      a permutation is not run, so nothing is copied for it) }
+    whole := (e = oldArray) and (t^.kind in [tyArray, tyOpenArray, tyDynArray]);
+    if not whole and not isOrdinal(t) and (t^.kind <> tyReal) and (t^.kind <> tyPointer) then
     begin
       ms('''old'' of a value of type ');
       maT(t);
@@ -8688,7 +8743,7 @@ begin
       exit;
     end;
     e^.uopClause := clauseLoc;
-    if not inForAll then { (the clause is not run: nothing to copy) }
+    if not inForAll and not whole then { (the clause is not run: nothing to copy) }
       listAdd(oldValues, e);
     exit(t);
   end;
@@ -9179,6 +9234,10 @@ begin
       d := inferSpecializationW(e^.callee, e^.args, wantedType, inferred, w)
     else
       d := inferSpecializationW(e^.callee, e^.args, nil, inferred, w);
+    { (a word only in a clause, and where nothing else has the name) }
+    if (d = nil) and not inferred and inContract and
+       nameEquals(e^.callee.name, 'permutation') then
+      d := scopeLookup(cur, intern('contract.permutation'), w);
   end;
   if d = nil then
   begin
@@ -9275,6 +9334,8 @@ begin
       exit(res);
   if (d^.kind = dkBuiltin) and (d^.builtin = bkForAll) then
     exit(checkForAll(e));
+  if (d^.kind = dkBuiltin) and (d^.builtin = bkPermutation) then
+    exit(checkPermutation(e));
   for i := 0 to e^.args.count - 1 do
     check(argNode(e, i));
   if d^.kind = dkBuiltin then

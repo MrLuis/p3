@@ -44,6 +44,8 @@ BUILTIN_PROC(LoopInvariant, "contract.invariant")
 BUILTIN_PROC(LoopDecreases, "contract.decreases")
 // `forall i in Lo..Hi: P` in a contract: forall(i, Lo, Hi, P).
 BUILTIN_FUNC(ForAll, "contract.forall")
+// permutation(A, B) in a contract: the same elements, each as often.
+BUILTIN_FUNC(Permutation, "contract.permutation")
 BUILTIN_PROC(Break,    "break")
 BUILTIN_PROC(Continue, "continue")
 BUILTIN_PROC(Exit,     "exit")

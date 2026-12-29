@@ -1824,6 +1824,26 @@ private:
   };
   std::string select(IndexExpr *E);
   std::string forAll(CallExpr *E);
+  /// permutation(A, B): each value is in both arrays as often. The solver gets a
+  /// function `count` of an array and its bounds, which gives how often each
+  /// value is in it, and is told what each write of an element does to that:
+  /// one less of the old value, one more of the new.
+  std::string permutation(CallExpr *E);
+  struct ElementWrite { ///< of the element K of Before, which gives After
+    ArrayInfo A;
+    std::string Before, After, Length, K, Value;
+  };
+  std::vector<ElementWrite> ElementWrites; ///< (told where a count is asked)
+  llvm::SmallVector<std::string, 2> Counting; ///< the functions declared
+  static std::string countOf(const ArrayInfo &A) {
+    return A.Elem.Sort == "Int"    ? "count.Int"
+           : A.Elem.Sort == "Bool" ? "count.Bool"
+           : A.Elem.Sort == FP64   ? "count.Double"
+                                   : "";
+  }
+  std::string count(const ArrayInfo &A, const std::string &Array,
+                    const std::string &Length);
+  void counted(const ElementWrite &W);
   void assignArray(AssignStmt *A);
   /// E as a string of at most Capacity characters: a variable, a literal, a
   /// character, or what an operation or a function makes.
@@ -2202,8 +2222,100 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
   mayModify(Vars[I].D, Target->getBeginLoc(), Vars[I].Field);
   std::string Value = convert(V, valuesOf(A->getValue()->getType()), T.A.Elem,
                               A->getValue()->getBeginLoc());
+  ElementWrite W{T.A, T.Term, "", T.Length, K, Value};
+  std::vector<std::string> Row = T.Path;
   T.Path.push_back(K);
+  if (Path == "false")
+    return;
   assign(I, put(current(I), T.Path, 0, Value));
+  if (T.A.String || !T.A.Inner.empty() || countOf(T.A).empty())
+    return;
+  W.After = current(I);
+  for (const std::string &Index : Row)
+    W.After = app("select", W.After, Index);
+  if (llvm::is_contained(Counting, countOf(T.A)))
+    counted(W);
+  else
+    ElementWrites.push_back(std::move(W));
+}
+
+std::string Encoder::count(const ArrayInfo &A, const std::string &Array,
+                           const std::string &Length) {
+  if (A.Static)
+    return "(" + countOf(A) + " " + Array + " " + range(A.Lo, A.Hi).Lo + " " +
+           range(A.Lo, A.Hi).Hi + ")";
+  return "(" + countOf(A) + " " + Array + " 0 (- " + Length + " 1))";
+}
+
+void Encoder::counted(const ElementWrite &W) {
+  std::string Counts = "(Array " + W.A.Elem.Sort + " Int)";
+  std::string Old = app("select", W.Before, W.K);
+  std::string Was = count(W.A, W.Before, W.Length);
+  std::string Less = declare("counts", Counts);
+  assume(app("=", Less,
+             "(store " + Was + " " + Old + " (- " + app("select", Was, Old) +
+                 " 1))"));
+  std::string In =
+      W.A.Static ? app("and", app("<=", range(W.A.Lo, W.A.Hi).Lo, W.K),
+                       app("<=", W.K, range(W.A.Lo, W.A.Hi).Hi))
+                 : app("and", app("<=", "0", W.K), app("<", W.K, W.Length));
+  assume(implies(In, app("=", count(W.A, W.After, W.Length),
+                         "(store " + Less + " " + W.Value + " (+ " +
+                             app("select", Less, W.Value) + " 1))")));
+}
+
+std::string Encoder::permutation(CallExpr *E) {
+  ArrayTerm T[2];
+  for (int I = 0; I < 2; ++I) {
+    Expr *A = E->getArgs()[I];
+    while (auto *P = llvm::dyn_cast<ParenExpr>(A))
+      A = P->getInner();
+    bool OK;
+    if (auto *U = llvm::dyn_cast<UnaryExpr>(A); U && U->getOp() == UnaryOp::Old) {
+      State Saved = Now;
+      Now = OldState;
+      Bound.swap(OldBound);
+      BoundLength.swap(OldBoundLength);
+      BoundField.swap(OldBoundField);
+      bool Was = InOld;
+      InOld = true;
+      OK = array(U->getOperand(), T[I]);
+      InOld = Was;
+      Bound.swap(OldBound);
+      BoundLength.swap(OldBoundLength);
+      BoundField.swap(OldBoundField);
+      Now = Saved;
+    } else {
+      OK = array(A, T[I]);
+    }
+    if (!OK)
+      return "true";
+  }
+  if (!Quantified.empty()) {
+    unsupported("a 'permutation' in a 'forall'", E->getBeginLoc());
+    return "true";
+  }
+  std::string Fn = countOf(T[0].A);
+  if (Fn.empty() || !T[0].A.Inner.empty() || !T[1].A.Inner.empty()) {
+    unsupported("a 'permutation' of these elements", E->getBeginLoc());
+    return "true";
+  }
+  if (!llvm::is_contained(Counting, Fn)) {
+    const std::string &Elem = T[0].A.Elem.Sort;
+    R.Commands.push_back({Command::Function, Fn,
+                          "((Array Int " + Elem + ") Int Int) (Array " + Elem +
+                              " Int)"});
+    Counting.push_back(Fn);
+    for (const ElementWrite &W : ElementWrites)
+      if (countOf(W.A) == Fn)
+        counted(W);
+  }
+  auto Size = [](const ArrayTerm &A) {
+    return A.A.Static ? num(A.A.Hi - A.A.Lo + 1) : A.Length;
+  };
+  return app("and", app("=", Size(T[0]), Size(T[1])),
+             app("=", count(T[0].A, T[0].Term, T[0].Length),
+                 count(T[1].A, T[1].Term, T[1].Length)));
 }
 
 void Encoder::literalText(llvm::StringRef Text, ArrayTerm &T) {
@@ -4380,6 +4492,8 @@ std::string Encoder::call(CallExpr *E) {
   auto *B = llvm::dyn_cast_or_null<BuiltinDecl>(E->getDecl());
   if (B && B->getBuiltinKind() == BuiltinKind::ForAll)
     return forAll(E);
+  if (B && B->getBuiltinKind() == BuiltinKind::Permutation)
+    return permutation(E);
   if (B && B->getBuiltinKind() == BuiltinKind::SizeOf) { // (not evaluated)
     Type *T = E->getArgs()[0]->getType();
     if (std::optional<int64_t> N = sizeOf(T))
@@ -6323,6 +6437,8 @@ void Encoder::run() {
       assume(implies(Path, Cond));
       Required = C.Loc;
     }
+  if (!Counting.empty()) // (the entry cannot check it)
+    notElidable("a 'requires' has a 'permutation'");
   if (Required.isValid())
     reach("requires", Required);
   for (const RoutineDecl::Contract &C : Cur->getContracts())
