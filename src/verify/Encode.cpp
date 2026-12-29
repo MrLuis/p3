@@ -1762,8 +1762,12 @@ private:
   bool joined(const ArrayTerm &A, const ArrayTerm &B, bool Short, ArrayTerm &T,
               SourceLocation L);
   bool copied(llvm::ArrayRef<Expr *> Args, ArrayTerm &T, SourceLocation L);
-  /// E, an integer, as the LongInt that a string routine takes (S2).
-  std::string longInt(Expr *E);
+  /// E, an integer.
+  std::string wholeInt(Expr *E);
+  /// Its value I as the LongInt that a string routine takes (S2).
+  std::string asLongInt(Expr *E, const std::string &I);
+  std::string longInt(Expr *E) { return asLongInt(E, wholeInt(E)); }
+  static bool isLongInt(Expr *E);
   bool isText(Expr *E);
   std::string compareText(BinaryExpr *E);
   std::string position(CallExpr *E);
@@ -2202,17 +2206,22 @@ bool Encoder::joined(const ArrayTerm &A, const ArrayTerm &B, bool Short,
   return true;
 }
 
-std::string Encoder::longInt(Expr *E) {
-  Values From = valuesOf(E->getType()), To = integerValues(32, true);
-  if (From.Sort != "Int") {
+std::string Encoder::wholeInt(Expr *E) {
+  if (valuesOf(E->getType()).Sort != "Int") {
     unsupported("this argument", E->getBeginLoc());
     return "0";
   }
   std::string V = expr(E);
-  if (failed())
-    return "0";
-  return From.Min >= To.Min && From.Max <= To.Max ? folded(V)
-                                                  : wrap(folded(V), To);
+  return failed() ? "0" : folded(V);
+}
+
+bool Encoder::isLongInt(Expr *E) {
+  Values From = valuesOf(E->getType()), To = integerValues(32, true);
+  return From.Min >= To.Min && From.Max <= To.Max;
+}
+
+std::string Encoder::asLongInt(Expr *E, const std::string &I) {
+  return failed() || isLongInt(E) ? I : wrap(I, integerValues(32, true));
 }
 
 /// How many characters there are from Index on (from 1) in a string of Length,
@@ -2565,7 +2574,8 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
   if (Insert && !stringValue(Args[0], AnyLength, From))
     return;
   Held.add(From.Index);
-  std::string I = longInt(Args[Insert ? 2 : 1]);
+  std::string I = Kind == BuiltinKind::SetLength ? wholeInt(Args[1])
+                                                 : longInt(Args[Insert ? 2 : 1]);
   std::string N = Kind == BuiltinKind::Delete ? longInt(Args[2]) : "";
   if (failed() || !array(Var, Old))
     return;
@@ -2580,7 +2590,8 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
   std::string Same = app("select", Old.Term, "pas_i");
   if (Kind == BuiltinKind::SetLength) {
     int64_t Known;
-    bool Fits = constantTerm(I, Known);
+    bool Fits = constantTerm(I, Known) &&
+                (Known <= 2147483647 || Capacity < 2147483647);
     std::string Length =
         Fits ? num(std::min(std::max<int64_t>(Known, 0), Capacity))
              : "(ite (< " + I + " 0) 0 " + I + ")";
@@ -2589,6 +2600,8 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
                " " + Length + ")";
     if (!newText(Length, Capacity, New, At))
       return;
+    if (Capacity == 2147483647 && !isLongInt(Args[1]))
+      mustFit(New.Length);
     // (the characters it adds are any)
     std::string Kept = named("text.kept", "(ite (<= " + Old.Length + " " +
                                               New.Length + ") " + Old.Length +
@@ -2631,7 +2644,9 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
 void Encoder::setLength(ProcCallStmt *S) {
   Expr *Var = S->getArgs()[0];
   ArrayTerm Old;
-  std::string N = longInt(S->getArgs()[1]);
+  std::string Whole = wholeInt(S->getArgs()[1]);
+  // (Length is a LongInt)
+  std::string N = asLongInt(S->getArgs()[1], Whole);
   if (ArrayInfo A; !failed() && (!arrayOf(Var->getType(), A) || !A.Inner.empty()))
     unsupported("'" + S->getCallee().Spelling.str() +
                     "' of this type: " + typeText(Var->getType()),
@@ -2642,7 +2657,7 @@ void Encoder::setLength(ProcCallStmt *S) {
     unsupported("assigning to this: " + exprText(Var), Var->getBeginLoc());
     return;
   }
-  check(app("<=", "0", N), "invalid length of a dynamic array",
+  check(app("<=", "0", Whole), "invalid length of a dynamic array",
         S->getBeginLoc());
   const std::string &Sort = Old.A.Elem.Sort;
   std::string Zero = Sort == "Bool"  ? "false"

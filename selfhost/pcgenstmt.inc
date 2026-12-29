@@ -1454,6 +1454,34 @@ begin
   storeScalarEx(addr, irCast('trunc', wide, regType(t), ''), t, allowTBAA);
 end;
 
+{ The new length e of a string of at most max characters (SetLength), as
+  i32: what does not fit one is not cut to its low bits. }
+function emitStringCount(e: PNode; max: int64): TV;
+var
+  of_: TOrdinalBounds;
+  c: int64;
+  n, unsigned: TV;
+  plain: boolean;
+begin
+  of_ := storageBounds(e^.typ);
+  plain := (of_.lo >= -2147483648) and (of_.hi <= 2147483647);
+  if not plain then
+    if constIntOf(e, c) then
+      plain := (c >= 0) and (c <= 2147483647);
+  if plain then
+  begin
+    emitStringCount := emitI32(e);
+    exit;
+  end;
+  n := toI64(visitExpr(e), e^.typ);
+  if isSignedOrdinal(e^.typ) then
+    unsigned := i32c(0)
+  else
+    unsigned := i32c(1);
+  emitStringCount := call3(classRuntime('__pas_string_count', 'i32', 'i64,i32,i32'),
+                           n, unsigned, i32c(max), '');
+end;
+
 { setlength of the array variable at addr, of type t: ns[idx] elements,
   each of them (arrays) set to the next lengths. }
 procedure emitDynSetLength(const addr: TV; t: PType; const ns: TPtrList; idx: longint);
@@ -2158,7 +2186,10 @@ begin
           end;
           exit;
         end;
-        a1 := emitI32(PNode(listGet(s^.args, 1)));
+        if arg^.typ^.kind = tyAnsiString then
+          a1 := emitStringCount(PNode(listGet(s^.args, 1)), 2147483647)
+        else
+          a1 := emitStringCount(PNode(listGet(s^.args, 1)), arg^.typ^.maxLength);
         if arg^.typ^.kind = tyAnsiString then
           astrV2('__pas_astr_setlength', 'ptr,i32', a0, a1)
         else

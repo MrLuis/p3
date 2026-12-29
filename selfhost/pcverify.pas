@@ -3276,13 +3276,13 @@ begin
   joined := true;
 end;
 
-{ e, an integer, as the LongInt that a string routine takes (S2). }
-function longInt_(e: PNode): string;
+{ e, an integer. }
+function wholeInt_(e: PNode): string;
 var
   from: TValues;
   v: string;
 begin
-  longInt_ := '0';
+  wholeInt_ := '0';
   from := valuesOf(e^.typ);
   if from.sort <> sortInt then
   begin
@@ -3290,12 +3290,27 @@ begin
     exit;
   end;
   v := expr(e);
-  if failed then
-    exit;
-  if exceeds(from, integerValues(32, true)) then
-    longInt_ := wrap(folded(v), integerValues(32, true))
+  if not failed then
+    wholeInt_ := folded(v);
+end;
+
+function isLongInt_(e: PNode): boolean;
+begin
+  isLongInt_ := not exceeds(valuesOf(e^.typ), integerValues(32, true));
+end;
+
+{ i, the value of e, as the LongInt that a string routine takes (S2). }
+function asLongInt_(e: PNode; const i: string): string;
+begin
+  if failed or isLongInt_(e) then
+    asLongInt_ := i
   else
-    longInt_ := folded(v);
+    asLongInt_ := wrap(i, integerValues(32, true));
+end;
+
+function longInt_(e: PNode): string;
+begin
+  longInt_ := asLongInt_(e, wholeInt_(e));
 end;
 
 { How many characters there are from index on (from 1) in a string of len, of
@@ -3770,12 +3785,13 @@ procedure dynLength(s: PNode);
 var
   target_: PNode;
   old: TArrayTerm;
-  n, zero_, new_, len, sel: string;
+  n, whole, zero_, new_, len, sel: string;
   bad: boolean;
   a: TArrayInfo;
 begin
   target_ := PNode(listGet(s^.args, 0));
-  n := longInt_(PNode(listGet(s^.args, 1)));
+  whole := wholeInt_(PNode(listGet(s^.args, 1)));
+  n := asLongInt_(PNode(listGet(s^.args, 1)), whole); { (Length is a LongInt) }
   if not failed then
   begin
     bad := not arrayOf(target_^.typ, a);
@@ -3795,7 +3811,7 @@ begin
     unsupported('assigning to this: ' + exprText(target_), target_^.b);
     exit;
   end;
-  check(app('<=', '0', n), 'invalid length of a dynamic array', s^.b);
+  check(app('<=', '0', whole), 'invalid length of a dynamic array', s^.b);
   if old.info.elem.sort = sortBool then
     zero_ := 'false'
   else if old.info.elem.sort = sortFP64 then
@@ -3923,6 +3939,8 @@ begin
     holdRead(source.index);
     i := longInt_(PNode(listGet(s^.args, 2)));
   end
+  else if kind = bkSetLength then
+    i := wholeInt_(PNode(listGet(s^.args, 1)))
   else
     i := longInt_(PNode(listGet(s^.args, 1)));
   n := '';
@@ -3940,6 +3958,8 @@ begin
   begin
     fits_ := constantTerm(i, known);
     if fits_ then
+      fits_ := (known <= 2147483647) or (capacity < 2147483647);
+    if fits_ then
     begin
       if known < 0 then
         known := 0;
@@ -3956,6 +3976,8 @@ begin
     end;
     if not newText(len, capacity, new_, at) then
       exit;
+    if (capacity = 2147483647) and not isLongInt_(PNode(listGet(s^.args, 1))) then
+      mustFit(new_.len);
     { (the characters it adds are any) }
     kept := named('text.kept', '(ite (<= ' + old.len + ' ' + new_.len + ') ' +
                                old.len + ' ' + new_.len + ')');

@@ -344,6 +344,17 @@ static void astr_setlength(char **p, int32_t len, int zero_fill) {
   *p = n;
 }
 
+int32_t __pas_string_count(int64_t len, int32_t is_unsigned, int32_t maxlen) {
+  if (len < 0 && !is_unsigned)
+    return 0;
+  if (len < 0 || len > maxlen) {
+    if (maxlen == INT32_MAX)
+      __pas_runtime_error("out of memory in a string");
+    return maxlen;
+  }
+  return (int32_t)len;
+}
+
 void __pas_astr_setlength(char **p, int32_t len) {
   astr_setlength(p, len, 1);
 }

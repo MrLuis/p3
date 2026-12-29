@@ -1043,6 +1043,21 @@ llvm::Value *CodeGenModule::emitI32(Expr *E){
 }
 
 
+/// The new length E of a string of at most Max characters (SetLength), as
+/// i32: what does not fit one is not cut to its low bits.
+llvm::Value *CodeGenModule::emitStringCount(Expr *E, int64_t Max){
+  OrdinalBounds Of = storageBounds(E->getType());
+  int64_t C;
+  if ((Of.Lo >= INT32_MIN && Of.Hi <= INT32_MAX) ||
+      (constInt(E, C) && C >= 0 && C <= INT32_MAX))
+    return emitI32(E);
+  llvm::Value *N = toI64(visitExpr(E), E->getType());
+  return astrCall("__pas_string_count", B.getInt32Ty(),
+                  {N, B.getInt32(!isSignedOrdinal(E->getType())),
+                   B.getInt32(static_cast<uint32_t>(Max))});
+}
+
+
 /// The no-wrap flags for an element index: `nuw` when the index is a
 /// plain variable whose range the analysis knows at or above LoNeeded
 /// and small enough that the scaled offset stays inside 64 bits

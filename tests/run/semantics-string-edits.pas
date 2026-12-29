@@ -28,15 +28,20 @@ begin
   // CHECK: S5s abcd4 6abcd 0||
   s := 'xy'; WriteLn('S5c ', Concat(s, '-', s, 'z'), ' ', Concat(s), ' ', Untouched = '', ' ', Length(Untouched));
   // CHECK: S5c xy-xyz xy TRUE 0
-  // The integers are cut to a LongInt: 2^32 + 1 is 1, and 2^31 is below 1.
+  // The integers of Copy, Delete and Insert are cut to a LongInt: 2^32 + 1 is 1, and 2^31 is below 1.
   big := 4294967297; s := 'hello';
   Write('S5i ', Copy(s, big, big + 1), ' ', Copy(s, 2147483648 + (big - big), 2), ' ');
-  Delete(s, big, big); Insert('J', s, big); Write(s, ' '); SetLength(s, big); WriteLn(s);
-  // CHECK: S5i he he Jello J
+  Delete(s, big, big); Insert('J', s, big); WriteLn(s);
+  // CHECK: S5i he he Jello
+  // That of SetLength is not: -(2^32) + 1 is below 1. (Above MaxInt: setlength-toolong.pas.)
+  big := 3; SetLength(s, big); Write('S5l ', s, ' '); big := -4294967295; SetLength(s, big); WriteLn(Length(s));
+  // CHECK: S5l Jel 0
   // A ShortString: at most 255 characters, or as many as it says.
   short := ''; for i := 1 to 200 do short := short + 'q';
   WriteLn('S6 ', Length(short + short), ' ', Length(short + 'r'), ' ', short < short + 'r', ' ', Pos('r', short + 'r'));
   // CHECK: S6 255 201 TRUE 201
+  five := 'abc'; big := 4294967297; SetLength(five, big); WriteLn('S6l ', Length(five), Copy(five, 1, 3));
+  // CHECK: S6l 5abc
   five := 'abcdefgh'; Write('S6 ', five, ' '); SetLength(five, 9); Write(Length(five), ' ');
   Delete(five, 2, 3); WriteLn(five, ' ', Copy(five, 0, 1), ' ', five = 'ae');
   // CHECK: S6 abcde 5 ae a TRUE
