@@ -31,6 +31,7 @@
 #include "p3/Driver/Linker.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
@@ -189,15 +190,6 @@ bool readText(llvm::StringRef Path, std::string &Out) {
   if (!B)
     return false;
   Out = (*B)->getBuffer().str();
-  return true;
-}
-
-bool writeText(llvm::StringRef Path, llvm::StringRef Text) {
-  std::error_code EC;
-  llvm::raw_fd_ostream OS(Path, EC, llvm::sys::fs::OF_Text);
-  if (EC)
-    return false;
-  OS << Text;
   return true;
 }
 
@@ -735,10 +727,7 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
   llvm::SmallString<256> SrcPath(Dir), Exe(Dir);
   llvm::sys::path::append(SrcPath, Base + ".pas");
   llvm::sys::path::append(Exe, Base);
-  // (the program is Base.exe on Windows; its output and stamp are named
-  // after Base, the same on every host)
-  std::string ExeS = hostExecutable(Exe), OutPath = std::string(Exe) + ".out",
-              ErrPath = std::string(Exe) + ".err", StampPath = std::string(Exe) + ".stamp";
+  std::string ExeS = hostExecutable(Exe), StampPath = std::string(Exe) + ".stamp";
 
   std::string Self = selfExecutable();
   // (without warnings about the variables copied only for diagnostics)
@@ -787,16 +776,30 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
               Lower.find("embed (") != std::string::npos;
   }
   Key = fnv(compilerHash(), Key); // (the compiler's bytes, not its size and time)
-  std::string Stamp = hex16(Key), Old, Output;
-  if (Embeds ||
-      !(readText(StampPath, Old) && Old == Stamp && readText(OutPath, Output))) {
-    if (!writeText(SrcPath, Out))
+  // The output's name has the key, so that one is never taken for another's
+  // (two compilations with other options may write theirs at the same time).
+  // The stamp says which was the last: that one goes when there is another.
+  std::string Stamp = hex16(Key), Output;
+  auto OutputFile = [&](llvm::StringRef K) {
+    llvm::SmallString<256> P(Dir);
+    llvm::sys::path::append(P, generatedFileBase(F.Path) + "." + K + "." +
+                                   C->getName().Spelling + ".out");
+    return std::string(P);
+  };
+  std::string OutPath = OutputFile(Stamp);
+  if (Embeds || !readText(OutPath, Output)) {
+    // The source is kept to look at; what is built and run is a copy in a
+    // directory of this process (another p3 may be computing the same
+    // constant, with other options).
+    if (!writeWhole(SrcPath, Out))
       return Fail("cannot write '" + SrcPath + "'");
-    // A redirect writes over a file without truncating it: start from none.
-    // The stamp goes too, as a failed run leaves part of an output.
-    fs::remove(StampPath);
-    fs::remove(OutPath);
-    fs::remove(ErrPath);
+    PrivateDir Tmp(Dir);
+    std::string TmpSrc = Tmp.file(Base + ".pas"),
+                TmpExe = Tmp.file(llvm::sys::path::filename(ExeS)),
+                TmpOut = Tmp.file("out"), ErrPath = Tmp.file("err");
+    writeWhole(TmpSrc, Out);
+    Args[Args.size() - 2] = TmpExe;
+    Args[Args.size() - 1] = TmpSrc;
     std::vector<llvm::StringRef> Refs(Args.begin(), Args.end());
     std::vector<std::optional<llvm::StringRef>> Redirects = {
         std::nullopt, llvm::StringRef(ErrPath), llvm::StringRef(ErrPath)};
@@ -808,7 +811,7 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
       // same).
       std::string Text;
       readText(ErrPath, Text);
-      std::string From = std::string(SrcPath) + ":";
+      std::string From = TmpSrc + ":";
       std::string Shown = F.Path + ":";
       for (size_t P = 0; (P = Text.find(From, P)) != std::string::npos;
            P += Shown.size())
@@ -817,9 +820,9 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
       return Fail("the program that computes it (" + SrcPath +
                   ") did not compile");
     }
-    llvm::StringRef ExeRef(ExeS);
+    llvm::StringRef ExeRef(TmpExe);
     fs::remove(ErrPath); // (of the compile's warnings)
-    Redirects = {llvm::StringRef(""), llvm::StringRef(OutPath),
+    Redirects = {llvm::StringRef(""), llvm::StringRef(TmpOut),
                  llvm::StringRef(ErrPath)};
     RC = llvm::sys::ExecuteAndWait(ExeRef, {ExeRef}, std::nullopt, Redirects,
                                    Opts.GeneratorTimeout, /*MemoryLimit=*/2048,
@@ -830,17 +833,22 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
     if (RC != 0) {
       std::string Text;
       readText(ErrPath, Text);
-      for (size_t P = 0; (P = Text.find(SrcPath.str().str(), P)) != std::string::npos;
+      for (size_t P = 0; (P = Text.find(TmpSrc, P)) != std::string::npos;
            P += F.Path.size())
-        Text.replace(P, SrcPath.size(), F.Path);
+        Text.replace(P, TmpSrc.size(), F.Path);
       while (!Text.empty() && (Text.back() == '\n' || Text.back() == '\r'))
         Text.pop_back();
       return Fail("'" + Fn->getName().Spelling + "' failed (exit status " +
                   std::to_string(RC) + ")" + (Text.empty() ? "" : ": " + Text));
     }
-    if (!readText(OutPath, Output))
-      return Fail("cannot read '" + OutPath + "'");
-    writeText(StampPath, Stamp);
+    if (!readText(TmpOut, Output))
+      return Fail("cannot read '" + TmpOut + "'");
+    std::string Last;
+    if (readText(StampPath, Last) && Last != Stamp && Last.size() == 16 &&
+        llvm::all_of(Last, llvm::isHexDigit))
+      fs::remove(OutputFile(Last));
+    if (writeWhole(OutPath, Output))
+      writeWhole(StampPath, Stamp);
   }
   size_t M = Output.rfind("@p3ct@");
   if (M == std::string::npos)

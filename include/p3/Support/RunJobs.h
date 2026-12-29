@@ -10,6 +10,8 @@ int p3_run_to_files(const char *const *Args, int Count, int Jobs,
                     int *Status);
 int p3_process_id();
 int p3_replace_file(const char *From, const char *To);
+/// Removes directory Path (if there is one) and what is in it.
+void p3_remove_tree(const char *Path);
 }
 
 #endif // P3_SUPPORT_RUNJOBS_H

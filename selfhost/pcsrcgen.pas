@@ -71,11 +71,17 @@ const
   fnvSeed = -3750763034362895579; { 0xcbf29ce484222325 }
 function absPath(const path: string): string;
 function readWhole(const path: string; var data: PCharArray; var len: int64): boolean;
-function writeBuf(const path: string; const b: TBuf): boolean;
+{ Writes b to path, whole or not at all: another p3 that shares the generated
+  directory may be reading or writing it. }
+function writeWhole(const path: string; const b: TBuf): boolean;
+{ An empty directory of this process in dir, for what must not be seen half
+  made (a program being built, an output being written); removePrivateDir
+  ends it. }
+function privateDir(const dir: string): string;
+procedure removePrivateDir(const path: string);
 function fnvBytes(p: PCharArray; len: int64; seed: int64): int64;
 function fnvString(const s: string; seed: int64): int64;
 function hex16(h: int64): string;
-function stampIs(const path, value: string): boolean;
 procedure writeStamp(const path, value: string);
 function stem(const path: string): string;
 { The hash of every file that the list in depsPath names (path and bytes),
@@ -624,9 +630,78 @@ begin
   readWhole := sysReadFile(path, data, len);
 end;
 
-function writeBuf(const path: string; const b: TBuf): boolean;
+function p3ProcessId: longint; cdecl; external name 'p3_process_id';
+function p3ReplaceFile(from_, to_: pchar): longint; cdecl; external name 'p3_replace_file';
+procedure p3RemoveTree(path: pchar); cdecl; external name 'p3_remove_tree';
+
+{ Renames from_ to to_, replacing it. }
+function replaceFile(const from_, to_: string): boolean;
+var
+  cFrom, cTo: string;
 begin
-  writeBuf := sysWriteFile(path, b.data, b.len);
+  cFrom := from_ + #0;
+  cTo := to_ + #0;
+  replaceFile := p3ReplaceFile(@cFrom[1], @cTo[1]) <> 0;
+end;
+
+function writeWhole(const path: string; const b: TBuf): boolean;
+var
+  temp: string;
+begin
+  temp := path + '.tmp' + intToStr(p3ProcessId);
+  if sysWriteFile(temp, b.data, b.len) then
+    exit(replaceFile(temp, path));
+  sysRemoveFile(temp);
+  writeWhole := false;
+end;
+
+procedure removePrivateDir(const path: string);
+var
+  cPath: string;
+begin
+  cPath := path + #0;
+  p3RemoveTree(@cPath[1]);
+end;
+
+function privateDir(const dir: string): string;
+var
+  path: string;
+begin
+  path := pathJoin(dir, 'tmp' + intToStr(p3ProcessId));
+  removePrivateDir(path); { (of a process that was stopped) }
+  sysMakeDirs(path);
+  privateDir := path;
+end;
+
+{ A cached output and the key of what it was made from, in one file (its
+  first line is the key), so that they always belong together. }
+function readCached(const path, key: string; var data: PCharArray;
+                    var len: int64): boolean;
+var
+  i: longint;
+begin
+  readCached := false;
+  if not sysReadFile(path, data, len) or (len <= length(key)) then
+    exit;
+  for i := 1 to length(key) do
+    if data^[i - 1] <> key[i] then
+      exit;
+  if data^[length(key)] <> #10 then
+    exit;
+  data := PCharArray(@data^[length(key) + 1]);
+  len := len - length(key) - 1;
+  readCached := true;
+end;
+
+procedure writeCached(const path, key: string; data: PCharArray; len: int64);
+var
+  b: TBuf;
+begin
+  bufInit(b);
+  bufAdd(b, key + #10);
+  bufAddChars(b, data, 0, len);
+  writeWhole(path, b);
+  bufFree(b);
 end;
 
 { Writes b unless the file already has it (a build system sees an unchanged
@@ -649,7 +724,7 @@ begin
     if same then
       exit(true);
   end;
-  writeIfChanged := writeBuf(path, b);
+  writeIfChanged := writeWhole(path, b);
 end;
 
 { --- Caches: the hash is FNV-1a over the bytes, as the interface files' --- }
@@ -699,7 +774,7 @@ begin
   hex16 := s;
 end;
 
-{ Is the stamp file path just value? (a cache is valid) }
+{ Is the stamp file path just value? (the program it is for is current) }
 function stampIs(const path, value: string): boolean;
 var
   data: PCharArray;
@@ -722,7 +797,7 @@ var
 begin
   bufInit(b);
   bufAdd(b, value);
-  writeBuf(path, b);
+  writeWhole(path, b);
   bufFree(b);
 end;
 
@@ -785,7 +860,7 @@ begin
     listAdd(names, intern(n));
     bufAdd(b, n + #10);
   end;
-  writeBuf(path, b);
+  writeWhole(path, b);
   bufFree(b);
 end;
 
@@ -1048,6 +1123,7 @@ type
   TGenInfo = record
     path, name, exe: string;
     attr: string;
+    exeHash: int64; { of the program's bytes }
   end;
 
 function stem(const path: string): string;
@@ -1116,7 +1192,8 @@ var
   haveHash: boolean;
   exeData: PCharArray;
   exeLen: int64;
-  buildStamp, runStamp, stampPath: string;
+  buildStamp, tmp, newExe, newDeps, key3: string;
+  cached: boolean;
   incI, incM: string;
   same: boolean;
 
@@ -1219,14 +1296,23 @@ begin
     end;
     buildStamp := gi^.exe + '.stamp';
     depsPath := gi^.exe + '.deps';
+    { (the stamp has the hash of the program too: two builds of it at once
+      may each put theirs in place) }
     if haveHash and depsHash(depsPath, buildHash, curHash) and
-       sysFileExists(gi^.exe) and stampIs(buildStamp, hex16(curHash)) then
-      continue;
+       readWhole(gi^.exe, exeData, exeLen) then
+    begin
+      gi^.exeHash := fnvBytes(exeData, exeLen, fnvSeed);
+      if stampIs(buildStamp, hex16(curHash) + ':' + hex16(gi^.exeHash)) then
+        continue;
+    end;
+    tmp := privateDir(binDir);
+    newExe := pathJoin(tmp, copy(gi^.exe, sysLastPathSep(gi^.exe) + 1, length(gi^.exe)));
+    newDeps := newExe + '.deps';
     listInit(args);
     argAdd(args, self);
     argAdd(args, '--no-project');
     argAdd(args, '--mode=objfpc');
-    argAdd(args, '--write-deps=' + depsPath);
+    argAdd(args, '--write-deps=' + newDeps);
     for j := 0 to includeDirs.count - 1 do
       argAdd(args, '-I' + nameStr(PName(listGet(includeDirs, j))));
     if pathDirName(p) = '' then
@@ -1234,18 +1320,33 @@ begin
     else
       argAdd(args, '-I' + pathDirName(p));
     argAdd(args, '-o');
-    argAdd(args, gi^.exe);
+    argAdd(args, newExe);
     argAdd(args, p);
     timedOut := false;
     rc := execArgs(args, '', '', '', 0, timedOut);
     listFree(args);
     if rc <> 0 then
     begin
+      removePrivateDir(tmp);
       diagError(noLoc, 'generator ''' + p + ''' failed to build');
       exit;
     end;
-    if haveHash and depsHash(depsPath, buildHash, curHash) then
-      writeStamp(buildStamp, hex16(curHash));
+    haveHash := haveHash and depsHash(newDeps, buildHash, curHash);
+    exeLen := 0;
+    gi^.exeHash := fnvSeed;
+    if readWhole(newExe, exeData, exeLen) then
+      gi^.exeHash := fnvBytes(exeData, exeLen, fnvSeed);
+    sysRemoveFile(buildStamp);
+    replaceFile(newDeps, depsPath);
+    found := replaceFile(newExe, gi^.exe);
+    removePrivateDir(tmp);
+    if not found then
+    begin
+      diagError(noLoc, 'cannot write ''' + gi^.exe + '''');
+      exit;
+    end;
+    if haveHash then
+      writeStamp(buildStamp, hex16(curHash) + ':' + hex16(gi^.exeHash));
   end;
 
   { --- the project's sources: the input and the units it uses --- }
@@ -1354,25 +1455,27 @@ begin
       end;
       { the output is kept while the model and the generator are the same:
         the same input gives the same output }
-      exeLen := 0;
-      runHash := fnvSeed;
-      if readWhole(gi^.exe, exeData, exeLen) then
-        runHash := fnvBytes(exeData, exeLen, fnvSeed);
-      runHash := fnvBytes(model.data, model.len, runHash);
-      { ('2:' as Generators.cpp: outputs cached before they were written
-        from empty are not trusted) }
-      runStamp := '2:' + hex16(runHash);
-      stampPath := outPath + '.stamp';
-      bufFree(model);
-      if not (sysFileExists(outPath) and stampIs(stampPath, runStamp)) then
+      runHash := fnvBytes(model.data, model.len, gi^.exeHash);
+      key3 := '3:' + hex16(runHash);
+      cached := readCached(outPath, key3, outData, outLen);
+      if not cached then
       begin
-        { a failed run leaves part of an output: the stamp goes first }
-        sysRemoveFile(stampPath);
+        { (its input and output are this process's: another p3 may be
+          writing a model of the same file, compiled with other options) }
+        tmp := privateDir(genDir);
+        writeWhole(pathJoin(tmp, 'model'), model);
         listInit(args);
         argAdd(args, gi^.exe);
         timedOut := false;
-        rc := execArgs(args, modelPath, outPath, '', timeoutSecs, timedOut);
+        rc := execArgs(args, pathJoin(tmp, 'model'), pathJoin(tmp, 'out'), '',
+                       timeoutSecs, timedOut);
         listFree(args);
+        found := readWhole(pathJoin(tmp, 'out'), outData, outLen);
+        removePrivateDir(tmp);
+      end;
+      bufFree(model);
+      if not cached then
+      begin
         if timedOut then
         begin
           fail('generator ''' + gi^.name + ''' ran longer than ' +
@@ -1385,12 +1488,12 @@ begin
                intToStr(rc) + ')');
           continue;
         end;
-        writeStamp(stampPath, runStamp);
-      end;
-      if not readWhole(outPath, outData, outLen) then
-      begin
-        fail('cannot read ''' + outPath + '''');
-        continue;
+        if not found then
+        begin
+          fail('cannot read ''' + pathJoin(tmp, 'out') + '''');
+          continue;
+        end;
+        writeCached(outPath, key3, outData, outLen);
       end;
       pos := 0;
       while pos < outLen do
@@ -1519,8 +1622,19 @@ begin
       diagError(noLoc, 'cannot write ''' + intfPath + '''');
       exit;
     end;
-    bufFree(intf);
-    bufFree(impl);
+    if readOnly then
+    begin
+      bufFree(intf);
+      bufFree(impl);
+    end
+    else
+    begin
+      { (kept: the compilation reads these, not the files) }
+      bufAddChar(intf, #0);
+      bufAddChar(impl, #0);
+      smSetWritten(intfPath, intf.data, intf.len - 1);
+      smSetWritten(implPath, impl.data, impl.len - 1);
+    end;
 
     { the source with the two includes, on the lines of the points they go
       before (so no line of it moves) }

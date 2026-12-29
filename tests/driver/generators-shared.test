@@ -1,0 +1,9 @@
+; Several compiles at once that share a generated directory (gen/), with the
+; same options and with others (-dBIG gives the record more fields and the
+; constant another value). Each gets the code its own options ask for. They
+; used to overwrite each other's files: compiles failed, or built the wrong
+; program, and a wrong value could stay cached for the next one.
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/generators-shared/*.pas %t
+; RUN: python3 %S/Inputs/generators-shared/race.py %t 2 %p3 | FileCheck %s
+; CHECK-NOT: round
+; CHECK: failures: 0

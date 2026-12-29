@@ -147,3 +147,6 @@ extern "C" int p3_replace_file(const char *From, const char *To) {
   llvm::sys::fs::remove(From);
   return 0;
 }
+
+/// Removes directory Path (if there is one) and what is in it.
+extern "C" void p3_remove_tree(const char *Path) { llvm::sys::fs::remove_directories(Path); }
