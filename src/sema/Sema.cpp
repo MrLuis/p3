@@ -869,9 +869,10 @@ void Checker::checkProgram(ProgramDecl &P, llvm::ArrayRef<UnitDecl *> Units,
 
 
 /// A unit compiled on its own: the units it uses were compiled separately.
-void Checker::checkSeparateUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps){
+void Checker::checkSeparateUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps,
+                                bool Whole){
   addUnits(&U, /*InterfaceOnly=*/false);
-  addUnits(Deps, /*InterfaceOnly=*/true);
+  addUnits(Deps, /*InterfaceOnly=*/!Whole);
   for (UnitDecl *D : Deps)
     checkUnit(*D);
   checkUnit(U);
@@ -895,9 +896,9 @@ std::vector<Decl *> Sema::standardDecls() {
   return Checker(Ctx, Diags, LangOpts).standardDecls();
 }
 
-bool Sema::checkUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps) {
+bool Sema::checkUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps, bool Whole) {
   unsigned ErrorsBefore = Diags.getNumErrors();
   Checker C(Ctx, Diags, LangOpts, Reparse, ReparseType, Directives);
-  C.checkSeparateUnit(U, Deps);
+  C.checkSeparateUnit(U, Deps, Whole);
   return Diags.getNumErrors() == ErrorsBefore;
 }

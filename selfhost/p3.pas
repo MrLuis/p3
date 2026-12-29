@@ -3023,7 +3023,7 @@ var
   noObjects, dirs: TPtrList;
   p3i, srcP3i, flags, objectStamp: string;
   encoded: TPtrList;
-  semaOK, stampable: boolean;
+  semaOK, stampable, whole: boolean;
   ok: boolean;
 begin
   compileUnit := false;
@@ -3051,8 +3051,10 @@ begin
     listAdd(uses_, listGet(u^.ifaceUses, i));
   for i := 0 to u^.implUses.count - 1 do
     listAdd(uses_, listGet(u^.implUses, i));
-  { an analysis reads the sources, which the unsaved text stands in for }
-  loadUnits(uses_, u, not lspAnalyze);
+  { an analysis reads the sources, which the unsaved text stands in for; a
+    proof needs the contracts, which are written in the implementations }
+  whole := action = actSMT;
+  loadUnits(uses_, u, not lspAnalyze and not whole);
   if not diagHasErrors and not lspAnalyze then
   begin
     if not computeCompiletime(u, fid, true) then
@@ -3063,7 +3065,7 @@ begin
     for i := 0 to u^.implUses.count - 1 do
       listAdd(uses_, listGet(u^.implUses, i));
     if units.count = 0 then
-      loadUnits(uses_, u, not lspAnalyze);
+      loadUnits(uses_, u, not lspAnalyze and not whole);
   end;
   if lspAnalyze then
   begin
@@ -3071,17 +3073,17 @@ begin
     if diagHasErrors then
     begin
       diagSetMuted(true);
-      semaOK := semaCheckUnit(u, units, mode, safeLevel);
+      semaOK := semaCheckUnit(u, units, mode, safeLevel, whole);
       diagSetMuted(false);
     end
     else
-      semaOK := semaCheckUnit(u, units, mode, safeLevel);
+      semaOK := semaCheckUnit(u, units, mode, safeLevel, whole);
     analysisIndex(u, units, dirs);
     if generators.count = 0 then { (what they wrote is not among the files) }
       analysisInputs(inputFile, dirs);
     exit(semaOK);
   end;
-  if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel) then
+  if diagHasErrors or not semaCheckUnit(u, units, mode, safeLevel, whole) then
     exit;
   if listTestsFlag or listBenchesFlag then
     printUnitTests(u);

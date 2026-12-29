@@ -69,7 +69,9 @@ public:
              bool SeparateUnits = false);
   /// Checks unit U, compiled on its own; Deps (dependency order) are the
   /// units it uses, directly or not, of which only the interfaces matter.
-  bool checkUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps);
+  /// Whole: their implementations are checked too (the contracts are there).
+  bool checkUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps,
+                 bool Whole = false);
 
   /// The predeclared names (lower case) of the language mode, which
   /// declared(NAME) in $IF sees.

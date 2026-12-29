@@ -1820,9 +1820,9 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
               Unit->getImplementationUses().end());
   llvm::SmallVector<UnitDecl *, 4> Deps;
   // (an analysis reads the sources, which the editor's unsaved text stands in
-  // for)
-  loadUnits(Uses, Ctx, Directives, Deps, Unit,
-            !Opts.AnalysisOnly);
+  // for; a proof needs the contracts, which are written in the implementations)
+  bool Whole = Opts.Act == Action::EmitSMT;
+  loadUnits(Uses, Ctx, Directives, Deps, Unit, !Opts.AnalysisOnly && !Whole);
   setDataLayout();
   LangOpts.CompiletimeDeferred = Opts.AnalysisOnly;
   if (!Diags.hasErrors() && !Opts.AnalysisOnly) {
@@ -1844,7 +1844,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   bool SyntaxOK = !Diags.hasErrors();
   bool UnitOK = SyntaxOK &&
                 Sema(Ctx, Diags, LangOpts, Reparse, ReparseType, &Directives)
-                    .checkUnit(*Unit, Deps);
+                    .checkUnit(*Unit, Deps, Whole);
   bool TolerantUnit = Opts.AnalysisOnly && Opts.TolerantAnalysis && !SyntaxOK;
   if (TolerantUnit) {
     Diags.setMuted(true);

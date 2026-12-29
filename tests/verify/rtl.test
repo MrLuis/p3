@@ -5,8 +5,7 @@
 ; zero, a sum that does not fit in a LongInt is an overflow, and so is a Floor or a Ceil that
 ; does not fit. LogN divides by Ln(n), which is 0 only for the n = 1 that it does not take,
 ; but a proof knows nothing of what Ln gives.
-; UuidV3 and UuidV5 take 16 bytes of a digest: a unit does not see the contract of another
-; unit's routine, so how long the result of HashBytes is is not known.
+; UuidV3 and UuidV5 take 16 bytes of a digest: HashBytes does not say how long its result is.
 ; NetReadIntoDirect takes what the system's recv gives, of which nothing is known here.
 ; REQUIRES: z3
 ; RUN: rm -rf %t

@@ -22,9 +22,10 @@ var
 function semaCheck(prog: PDecl; const units: TPtrList; m: TLangMode;
                    safe: TSafeLevel; separateUnits: boolean): boolean;
 { Checks unit u, compiled on its own; deps (dependency order) are the
-  units it uses, directly or not, of which only the interfaces matter. }
+  units it uses, directly or not, of which only the interfaces matter.
+  whole: their implementations are checked too (the contracts are there). }
 function semaCheckUnit(u: PDecl; const deps: TPtrList; m: TLangMode;
-                       safe: TSafeLevel): boolean;
+                       safe: TSafeLevel; whole: boolean): boolean;
 { The predeclared names (of PName, lower case) of mode m, which
   declared(NAME) in $IF sees. }
 function standardNames(m: TLangMode): TPtrList;
@@ -17668,14 +17669,14 @@ begin
 end;
 
 function semaCheckUnit(u: PDecl; const deps: TPtrList; m: TLangMode;
-                       safe: TSafeLevel): boolean;
+                       safe: TSafeLevel; whole: boolean): boolean;
 var
   errorsBefore, i: longint;
 begin
   errorsBefore := diagNumErrors;
   semaInit(m, safe);
   for i := 0 to deps.count - 1 do
-    addUnit(PDecl(listGet(deps, i)), true);
+    addUnit(PDecl(listGet(deps, i)), not whole);
   addUnit(u, false);
   for i := 0 to deps.count - 1 do
     checkUnit(PDecl(listGet(deps, i)));
