@@ -1,4 +1,4 @@
-; p3 verify: `case` on an integer (rule O5 of docs/verification-semantics.md): the
+; p3 verify: `case` on an integer, a Char or an enumeration (rule O5 of docs/verification-semantics.md): the
 ; first arm with a matching label, ranges and lists included, and nothing when none
 ; matches and there is no `else`; in ISO mode a selector that no label matches is an
 ; error. Every fact of good.pas is proved, and the program checks the same facts when
@@ -18,16 +18,20 @@
 ; WRONG: failed   WrongRange
 ; WRONG: failed   WrongNoElse
 ; WRONG: failed   WrongOverflow
-; WRONG: p3 verify: 0 proved, 4 failed, 0 unknown
+; WRONG: failed   WrongChar
+; WRONG: failed   WrongEnum
+; WRONG: p3 verify: 0 proved, 6 failed, 0 unknown
 ; ISO: failed   NoElse: no 'case' label matches the selector value
 ; ISO-NEXT: when x = {{-?[0-9]+}}
 ; ISO: failed   OneOf: no 'case' label matches the selector value
 ; ISO: failed   Elsewhere: no 'case' label matches the selector value
 ; ISO: p3 verify: 1 proved, 3 failed, 0 unknown
 ; UNION: unknown  Area: a 'case' on this type
+; UNION: unknown  OfBool: a 'case' on this type
 ;--- good.pas
 {$C+}
 program good;
+type TE = (eA, eB, eC, eD);
 var g: Integer;
 procedure InRange(x: Integer); requires x = 3;
 var r: Integer;
@@ -164,11 +168,35 @@ begin
   end;
   Assert(r = 1);
 end;
+function OfChar(c: Char): Integer;
+  ensures (c = 'q') implies (Result = 2);
+  ensures ((c >= '0') and (c <= '9')) implies (Result = 1);
+  ensures (c = '-') implies (Result = 3);
+begin
+  case c of
+    '0'..'9': OfChar := 1;
+    'a'..'z', '_': OfChar := 2;
+  else
+    OfChar := 3;
+  end;
+end;
+function OfEnum(e: TE): Integer;
+  ensures (e = eC) implies (Result = 1);
+  ensures (e = eD) implies (Result = 0);
+begin
+  OfEnum := 0;
+  case e of
+    eA: OfEnum := 5;
+    eB..eC: OfEnum := 1;
+  end;
+end;
 begin
   InRange(3); Lists(11); None(7); ElseArm(-4); Negative(-3); Covers(5);
   Assert(Sign(-9) = -1); Assert(Sign(0) = 0); Assert(Sign(9) = 1);
   ByteSel(200); QuadSel(18446744073709551615); Nested(2, 5); InLoop(5);
   Global(2); Selector(1);
+  Assert(OfChar('q') = 2); Assert(OfChar('7') = 1); Assert(OfChar('-') = 3);
+  Assert(OfEnum(eC) = 1); Assert(OfEnum(eD) = 0);
   WriteLn('RUN-OK');
 end.
 ;--- wrong.pas
@@ -200,6 +228,21 @@ begin
   r := 0;
   case x of 1: r := x + 2147483647; end;
   Assert(r >= 0);
+end;
+procedure WrongChar(c: Char); requires (c >= 'a') and (c <= 'f');
+var r: Integer;
+begin
+  r := 0;
+  case c of 'a'..'e': r := 1; end;
+  Assert(r = 1);
+end;
+type TE = (eA, eB, eC);
+procedure WrongEnum(e: TE); requires e <> eA;
+var r: Integer;
+begin
+  r := 0;
+  case e of eA..eB: r := 1; end;
+  Assert(r = 1);
 end;
 begin end.
 ;--- iso.pas
@@ -237,6 +280,13 @@ begin
   case sh of
     Circle(r): Area := r * r;
     Square(s): Area := s * s;
+  end;
+end;
+function OfBool(b: Boolean): Integer;
+begin
+  case b of
+    True: OfBool := 1;
+    False: OfBool := 2;
   end;
 end;
 begin end.
