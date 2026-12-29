@@ -20,9 +20,9 @@
 ; CHECK: :40: unknown  Dark: a call of 'Flush'
 ; CHECK: :47: proved   Both (3 checks), if Bad is right (it failed), if Dark is right (it is unknown){{$}}
 ; CHECK: :57: proved   OnlyGood (1 check){{$}}
-; Two that call each other, both proved.
-; CHECK: :62: proved   Odd (4 checks){{$}}
-; CHECK: :63: proved   Even (4 checks){{$}}
+; Two that call each other, both proved: neither rests on the other, nor says why it ends.
+; CHECK: :62: proved   Odd (4 checks); may not end: a recursive call through 'Even'{{$}}
+; CHECK: :63: proved   Even (4 checks); may not end: a recursive call through 'Odd'{{$}}
 ; CHECK: p3 verify: 8 proved, 1 failed, 1 unknown
 
 ; JSON: "name":"Both","restsOn":[{"name":"Bad","status":"failed"},{"name":"Dark","status":"unknown"}],"status":"proved"}

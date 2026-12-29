@@ -2198,12 +2198,13 @@ begin
   parseInvalidatesClause := expect(tkSemi, 'after the ''invalidates'' clause');
 end;
 
-{ At requires E or ensures E (Turbo/FPC modes; not reserved words). }
+{ At requires E, ensures E, modifies A or decreases E (Turbo/FPC modes; not
+  reserved words). }
 function atContract: boolean;
 begin
   atContract := (mode <> lmISO) and
                 (isIdentifierNamed('requires') or isIdentifierNamed('ensures') or
-                 isIdentifierNamed('modifies')) and
+                 isIdentifierNamed('modifies') or isIdentifierNamed('decreases')) and
                 not (peekKind in [tkColon, tkComma, tkEqual]);
 end;
 
@@ -2221,6 +2222,7 @@ begin
       new(c);
       c^.isEnsures := false;
       c^.isModifies := true;
+      c^.isDecreases := false;
       c^.loc := wordLoc;
       c^.cond := parseExpression;
       if c^.cond = nil then
@@ -2232,6 +2234,7 @@ begin
   end;
   new(c);
   c^.isModifies := false;
+  c^.isDecreases := isIdentifierNamed('decreases');
   c^.isEnsures := isIdentifierNamed('ensures');
   c^.loc := consumeToken;
   inEnsures := c^.isEnsures;
@@ -2242,7 +2245,9 @@ begin
   listAdd(contracts, c);
   word := 'requires';
   if c^.isEnsures then
-    word := 'ensures';
+    word := 'ensures'
+  else if c^.isDecreases then
+    word := 'decreases';
   parseContract := expect(tkSemi, 'after the ''' + word + ''' clause');
 end;
 
@@ -2250,6 +2255,8 @@ procedure contractError(c: PContract);
 begin
   if c^.isModifies then
     diagError(c^.loc, '''modifies'' is only allowed where the routine has its body')
+  else if c^.isDecreases then
+    diagError(c^.loc, '''decreases'' is only allowed where the routine has its body')
   else if c^.isEnsures then
     diagError(c^.loc, '''ensures'' is only allowed where the routine has its body')
   else

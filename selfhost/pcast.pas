@@ -128,6 +128,7 @@ type
   PContract = ^TContract;
   TContract = record
     isEnsures, isModifies: boolean; { modifies: one for each name (cond) }
+    isDecreases: boolean; { the measure of a recursion (an integer) }
     loc: TLoc; { of the word }
     cond: PNode;
   end;

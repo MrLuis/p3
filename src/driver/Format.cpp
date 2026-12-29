@@ -669,7 +669,7 @@ public:
                                "static", "export", "assembler", "dynamic", "message",
                                "final", "nostackframe", "ms_abi_default",
                                "sysv_abi_default", "compiletime", "noreturn",
-                               "requires", "ensures", "modifies"});
+                               "requires", "ensures", "modifies", "decreases"});
         if (!HeaderDirective)
           InHeader = false;
       }

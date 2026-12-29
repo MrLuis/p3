@@ -1014,6 +1014,8 @@ begin
             break;
           if PContract(listGet(d^.contracts, i))^.isModifies then
             line('Modifies')
+          else if PContract(listGet(d^.contracts, i))^.isDecreases then
+            line('Decreases')
           else if PContract(listGet(d^.contracts, i))^.isEnsures then
             line('Ensures')
           else

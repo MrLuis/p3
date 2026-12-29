@@ -16,6 +16,10 @@
 ; RUN: %p3-project fmt --stdout %S/Inputs/fmt/constraints.pas | diff %S/Inputs/fmt/constraints.formatted.pas -
 ; RUN: %p3-project fmt --check %S/Inputs/fmt/constraints.formatted.pas
 ;
+; --- The clauses after a heading, and those of a loop
+; RUN: %p3-project fmt --stdout %S/Inputs/fmt/clauses.pas | diff %S/Inputs/fmt/clauses.formatted.pas -
+; RUN: %p3-project fmt --check %S/Inputs/fmt/clauses.formatted.pas
+;
 ; --- In an asm block @end is a label, and does not close it
 ; RUN: %p3-project fmt --stdout %S/Inputs/fmt/asm.pas | diff %S/Inputs/fmt/asm.formatted.pas -
 ; RUN: %p3-project fmt --check %S/Inputs/fmt/asm.formatted.pas

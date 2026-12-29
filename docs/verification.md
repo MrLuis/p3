@@ -293,8 +293,8 @@ Whether a routine ends is reported apart from whether a check can fail:
 
 | | |
 |---|---|
-| `proved (7 checks); ends` | every `while` and `repeat` has a `decreases` that goes down |
-| `proved (4 checks); may not end: ...` | no check fails, but a loop has no `decreases`, or the routine calls itself |
+| `proved (7 checks); ends` | every `while` and `repeat`, and every recursive call, has a `decreases` that goes down |
+| `proved (4 checks); may not end: ...` | no check fails, but a loop has no `decreases`, or the routine calls itself (or another that calls it back) without [one](contracts.md#recursion) |
 
 A routine that calls others ends only if they do, which is listed under
 `assumed`.

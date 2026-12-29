@@ -1,0 +1,242 @@
+; decreases after a heading: a routine that calls itself, or that others call back,
+; ends, as its measure is smaller at each such call and never negative.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc -fcontracts %t/good.pas -o %t/good && %t/good | FileCheck %s --check-prefix=OUT
+; RUN: not %p3-project verify %t/bad.pas | FileCheck %s --check-prefix=BAD
+; RUN: not %p3-project verify --checks-only %t/bad.pas | FileCheck %s --check-prefix=BAD
+
+; GOOD: proved   Gcd ({{[0-9]+}} checks); ends
+; GOOD: proved   Search ({{[0-9]+}} checks); ends
+; GOOD: proved   IsOdd ({{[0-9]+}} checks); ends
+; GOOD: proved   IsEven ({{[0-9]+}} checks); ends
+; GOOD: proved   Outer ({{[0-9]+}} checks); ends
+; GOOD: proved   Inner ({{[0-9]+}} checks); ends
+; GOOD: proved   TWalk.Step ({{[0-9]+}} checks); ends
+; GOOD: proved   Drain ({{[0-9]+}} checks); ends
+; (a call of another recursive routine that does not come back needs no smaller measure)
+; GOOD: proved   Calls ({{[0-9]+}} checks); ends
+; GOOD: proved   Once ({{[0-9]+}} check{{s?}}){{$}}
+; GOOD: proved   Plain ({{[0-9]+}} check{{s?}}); may not end: a recursive call{{$}}
+; GOOD: proved   Pong ({{[0-9]+}} check{{s?}}); may not end: a recursive call through 'Ping'
+; GOOD: proved   Ping ({{[0-9]+}} check{{s?}}); may not end: a recursive call through 'Pong'
+; GOOD: 0 failed
+; OUT: 6 2 TRUE FALSE 10 0 0 15
+
+; BAD: failed   Same: decreases may not get smaller: the recursion may not end
+; BAD: failed   Below: decreases may be negative: the recursion may not end
+; BAD: failed   Second: decreases may not get smaller: the recursion may not end
+; BAD: proved   Down ({{[0-9]+}} checks), if Up is right (it failed); ends
+; BAD: failed   Up: decreases may not get smaller: the recursion may not end
+; BAD: failed   Global: decreases may not get smaller: the recursion may not end
+; BAD: 1 proved, 5 failed, 0 unknown
+
+;--- good.pas
+program good;
+type
+  TRow = array[0..7] of Integer;
+  TWalk = class
+    Left: Integer;
+    procedure Step;
+  end;
+var
+  Pending: Integer;
+  Row: TRow;
+  W: TWalk;
+
+function Gcd(A, B: Integer): Integer;
+  requires (A >= 0) and (B >= 0);
+  ensures Result >= 0;
+  modifies nothing;
+  decreases B;
+begin
+  if B = 0 then
+    Result := A
+  else
+    Result := Gcd(B, A mod B);
+end;
+
+function Search(const R: TRow; Lo, Hi, V: Integer): Integer;
+  requires (Lo >= 0) and (Hi <= 8) and (Lo <= Hi);
+  ensures (Result = -1) or ((Result >= Lo) and (Result < Hi) and (R[Result] = V));
+  modifies nothing;
+  decreases Hi - Lo;
+var
+  Mid: Integer;
+begin
+  if Lo >= Hi then
+    Exit(-1);
+  Mid := (Lo + Hi) div 2;
+  if R[Mid] = V then
+    Result := Mid
+  else if R[Mid] < V then
+    Result := Search(R, Mid + 1, Hi, V)
+  else
+    Result := Search(R, Lo, Mid, V);
+end;
+
+function IsOdd(N: Integer): Boolean; forward;
+function IsEven(N: Integer): Boolean;
+  requires N >= 0;
+  modifies nothing;
+  decreases N;
+begin
+  if N = 0 then
+    Result := True
+  else
+    Result := IsOdd(N - 1);
+end;
+function IsOdd(N: Integer): Boolean;
+  requires N >= 0;
+  modifies nothing;
+  decreases N;
+begin
+  if N = 0 then
+    Result := False
+  else
+    Result := IsEven(N - 1);
+end;
+
+{ (through a routine nested in it) }
+function Outer(N: Integer): Integer;
+  requires N >= 0;
+  ensures (Result >= 0) and (Result <= N);
+  modifies nothing;
+  decreases 2 * Int64(N);
+  function Inner(M: Integer): Integer;
+    requires (M >= 0) and (M < N);
+    ensures (Result >= 0) and (Result <= N);
+    modifies nothing;
+    decreases 2 * Int64(M) + 1;
+  begin
+    Result := Outer(M) + 1;
+  end;
+begin
+  if N = 0 then
+    Result := 0
+  else
+    Result := Inner(N - 1);
+end;
+
+{ (a field, and a global: what they hold at the call) }
+procedure TWalk.Step;
+  decreases Left;
+begin
+  if Left > 0 then
+  begin
+    Left := Left - 1;
+    Step;
+  end;
+end;
+procedure Drain;
+  modifies Pending;
+  decreases Pending;
+begin
+  if Pending > 0 then
+  begin
+    Dec(Pending);
+    Drain;
+  end;
+end;
+
+function Calls(N: Integer): Integer;
+  requires N >= 0;
+  modifies nothing;
+  decreases N;
+begin
+  Result := Gcd(N, MaxInt);
+  if N > 0 then
+    Result := Calls(N - 1);
+end;
+procedure Once(N: Integer);
+begin
+  if N > 0 then
+    Pending := Gcd(N, N);
+end;
+procedure Plain(N: Integer);
+begin
+  if N > 0 then
+    Plain(N - 1);
+end;
+procedure Pong(N: Integer); forward;
+procedure Ping(N: Integer);
+  decreases N;
+begin
+  if N > 0 then
+    Pong(N - 1);
+end;
+procedure Pong(N: Integer); { (no measure) }
+begin
+  Ping(N);
+end;
+
+begin
+  Row[2] := 5; Row[3] := 9; Row[4] := 10; Row[5] := 11; Row[6] := 12; Row[7] := 13;
+  Write(Gcd(12, 18), ' ', Search(Row, 0, 8, 5), ' ', IsEven(10), ' ', IsOdd(10), ' ');
+  Write(Outer(10), ' ');
+  W := TWalk.Create;
+  W.Left := 5;
+  W.Step;
+  Write(W.Left, ' ');
+  Pending := 7;
+  Drain;
+  Write(Pending, ' ');
+  Once(15);
+  Plain(3);
+  Ping(3);
+  Pending := Pending + Calls(3) * 0;
+  WriteLn(Pending);
+end.
+;--- bad.pas
+program bad;
+var
+  G: Integer;
+procedure Same(N: Integer);
+  decreases N;
+begin
+  if N > 0 then
+    Same(N);
+end;
+procedure Below(N: Integer);
+  decreases N;
+begin
+  if N <> -5 then
+    if N > -100 then
+      Below(N - 1);
+end;
+{ (each call is looked at) }
+procedure Second(N: Integer);
+  decreases N;
+begin
+  if N > 0 then
+  begin
+    Second(N - 1);
+    Second(N div 1);
+  end;
+end;
+{ (the measure goes up in the other one) }
+procedure Down(N: Integer); forward;
+procedure Up(N: Integer);
+  requires (N >= 0) and (N <= 100);
+  decreases N;
+begin
+  if N < 100 then
+    Down(N + 1);
+end;
+procedure Down(N: Integer);
+  requires (N >= 0) and (N <= 101);
+  decreases N;
+begin
+  if N > 0 then
+    Up(N - 1);
+end;
+procedure Global;
+  modifies G;
+  decreases G;
+begin
+  if G > 0 then
+    Global;
+end;
+begin
+end.
