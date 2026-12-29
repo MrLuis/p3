@@ -180,8 +180,8 @@ Tokens tokenize(llvm::StringRef T, bool All) {
   return R;
 }
 
-/// A routine's heading, from `class` or its keyword to the ';' after its
-/// last directive.
+/// A routine's heading, from `generic`, `class` or its keyword to the ';'
+/// after its last directive.
 struct Heading {
   bool Valid = false;
   size_t Begin = 0, End = 0;
@@ -189,6 +189,7 @@ struct Heading {
   size_t NameBegin = 0, NameEnd = 0; ///< the name, qualified, with generic arguments
   std::vector<std::string> Parts; ///< the name's parts (lower case), without generic arguments
   std::string LastPart; ///< the last part as written
+  size_t LastBegin = 0; ///< where it starts (its generic parameters go up to NameEnd)
   size_t NextTok = 0; ///< the token after it
   bool Abstract = false, External = false, Forward = false;
   bool Virtual = false, Override = false; ///< virtual or dynamic; override
@@ -321,7 +322,7 @@ class Scanner {
 
   Heading heading(size_t I) const {
     Heading H;
-    H.Begin = Toks[I].B;
+    H.Begin = I > 0 && is(I - 1, "generic") ? Toks[I - 1].B : Toks[I].B;
     if (is(I, "class"))
       ++I;
     if (I < N)
@@ -334,6 +335,7 @@ class Scanner {
         break;
       H.Parts.push_back(P.S);
       H.LastPart = T.substr(P.B, P.E - P.B).str();
+      H.LastBegin = P.B;
       H.NameEnd = P.E;
       ++I;
       if (P.K == Tok::Ident && is(I, "<")) { // generic arguments
@@ -1712,7 +1714,7 @@ std::string rewrite(llvm::StringRef T, size_t B, size_t E, std::vector<TextEdit>
 
 /// The heading of a body for M, a method of C.
 std::string bodyHeading(llvm::StringRef T, const ClassDecl &C, const Heading &H) {
-  std::vector<TextEdit> Edits{{H.NameBegin, H.NameEnd, C.Name + "." + H.LastPart}};
+  std::vector<TextEdit> Edits{{H.NameBegin, H.LastBegin, C.Name + "."}};
   for (auto [B, E] : H.Defaults)
     Edits.push_back({B, E, ""});
   return rewrite(T, H.Begin, H.SigEnd, Edits) + ";";
@@ -1812,7 +1814,7 @@ std::optional<ClassCompletion> complete(llvm::StringRef T, const Scanner &Sc, co
     }
     std::string Text = OwnLine ? "" : "\n";
     for (const Body *B : NoDecl) {
-      std::vector<TextEdit> Edits{{B->H.NameBegin, B->H.NameEnd, B->H.LastPart}};
+      std::vector<TextEdit> Edits{{B->H.NameBegin, B->H.LastBegin, ""}};
       Text += Indent + rewrite(T, B->H.Begin, B->H.SigEnd, Edits) + ";\n";
     }
     if (!OwnLine)

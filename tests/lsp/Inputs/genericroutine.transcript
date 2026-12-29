@@ -1,0 +1,11 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/basics.pas", "languageId": "p3", "version": 1, "text": "unit basics;\n\ninterface\n\nfunction Zero: longint;\n\nimplementation\n\nfunction Zero: longint;\nbegin\n  Zero := 0;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/picks.pas", "languageId": "p3", "version": 1, "text": "unit picks;\n\ninterface\n\nuses basics;\n\nfunction One: longint;\n\nimplementation\n\n{ the larger one }\ngeneric function Larger<T>(A, B: T): T;\nbegin\n  if A > B then Larger := A else Larger := B;\nend;\n\nfunction One: longint;\nbegin\n  One := 1;\nend;\n\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 make the generic function public
+{"jsonrpc": "2.0", "id": 2, "method": "codeAction/resolve", "params": {"title": "Make 'Larger' public", "kind": "refactor.rewrite", "data": {"uri": "@URI@/picks.pas", "offset": 114, "end": 114, "op": "public"}}}
+# 3 move it, with its comment
+{"jsonrpc": "2.0", "id": 3, "method": "codeAction/resolve", "params": {"title": "Move 'Larger' to unit 'basics'", "kind": "refactor.rewrite", "data": {"uri": "@URI@/picks.pas", "offset": 114, "end": 114, "op": "move", "unit": "basics"}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}
