@@ -2884,9 +2884,9 @@ begin
   else
   begin
     { fdiv }
-    if (by and 9223372036854775807) = 0 then
+    if y = 0 then { (or -0.0; neither is a NaN here) }
     begin
-      if (bx and 9223372036854775807) = 0 then
+      if x = 0 then
         exit(fpOfBits(9221120237041090560)); { 0/0: NaN }
       negZero := (bx < 0) <> (by < 0);
       exit(realInfinity(negZero));

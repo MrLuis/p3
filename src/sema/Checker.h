@@ -1799,7 +1799,8 @@ public:
                     bool SeparateUnits);
 
   /// A unit compiled on its own: the units it uses were compiled separately.
-  void checkSeparateUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps);
+  void checkSeparateUnit(UnitDecl &U, llvm::ArrayRef<UnitDecl *> Deps,
+                         bool Whole);
 
   //===--------------------------------------------------------------------===//
   // Statements

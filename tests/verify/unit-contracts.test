@@ -1,0 +1,134 @@
+; A unit verified alone sees the contracts of the units it uses, as a program does: they
+; are written in the implementations, which are read too (also where a .p3i is there).
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t && cd %t
+; RUN: not %p3-project verify --mode=objfpc mid.pas | FileCheck %s
+; RUN: %p3 --mode=objfpc -c far.pas -o far.o
+; RUN: %p3 --mode=objfpc -c other.pas -o other.o
+; RUN: ls other.p3i
+; RUN: not %p3-project verify --mode=objfpc mid.pas | FileCheck %s
+; the same as with the program
+; RUN: %p3-project --mode=objfpc --emit-smt mid.pas -o mid.smt
+; RUN: FileCheck %s --check-prefix=SMT < mid.smt
+;
+; CHECK: mid.pas:4: proved   Uses1 (2 checks)
+; CHECK: mid.pas:18:3: failed   Broken: requires of Half
+; CHECK: mid.pas:24:3: failed   More: assertion
+; (`far` is used only by `other`, which also uses `mid` back)
+; CHECK: mid.pas:7: proved   Through (1 check)
+; CHECK: assumed: the contract of Half holds, and it returns
+; CHECK: 2 proved, 2 failed, 0 unknown
+; SMT: ; routine Uses1
+;
+; What a proof takes from another unit is not in the .p3i that a unit compiled alone
+; reads, and that unit may change without this one being compiled again: the check stays.
+; In a program compiled as a whole it goes.
+; RUN: %p3-project verify --mode=objfpc --write-elision=e.txt keep.pas other.pas far.pas
+; RUN: %p3 --mode=objfpc -c -felide-proved-checks=e.txt --report-unsafe keep.pas -o keep.o 2>&1 | FileCheck %s --check-prefix=ALONE
+; ALONE-NOT: proved (Pick)
+; ALONE: proved (Own)
+; RUN: rm keep.o keep.p3i
+; RUN: %p3 --mode=objfpc -felide-proved-checks=e.txt --report-unsafe main.pas -o main 2>&1 | FileCheck %s --check-prefix=WHOLE
+; WHOLE: proved (Pick)
+; WHOLE: proved (Own)
+; RUN: ./main | FileCheck %s --check-prefix=RUNS
+; RUNS: 3 1
+
+;--- mid.pas
+unit mid;
+interface
+uses other;
+procedure Uses1(N: Integer);
+procedure Broken(N: Integer);
+procedure More;
+procedure Through;
+implementation
+const
+  Two = 2;
+procedure Uses1(N: Integer);
+  requires (N >= 0) and (N <= 100);
+begin
+  Assert(Half(N) <= 50);
+end;
+procedure Broken(N: Integer);
+begin
+  Half(N);
+end;
+{ (no more than it says) }
+procedure More;
+begin
+  Limit := 4;
+  Assert(Half(9) = 3);
+end;
+procedure Through;
+begin
+  Assert(Twice(Two) >= 0);
+end;
+end.
+;--- other.pas
+unit other;
+interface
+var
+  Limit: Integer;
+function Half(N: Integer): Integer;
+function Twice(N: Integer): Integer;
+implementation
+uses far, mid;
+function Half(N: Integer): Integer;
+  requires N >= 0;
+  ensures (Result >= 0) and (Result = N div 2);
+  modifies nothing;
+begin
+  Result := N div 2;
+end;
+function Twice(N: Integer): Integer;
+  ensures Result >= 0;
+begin
+  Result := NotBelow0(N);
+end;
+end.
+;--- far.pas
+unit far;
+interface
+function NotBelow0(N: Integer): Integer;
+implementation
+function NotBelow0(N: Integer): Integer;
+  ensures Result >= 0;
+begin
+  if N < 0 then
+    Result := 0
+  else
+    Result := N;
+end;
+end.
+;--- keep.pas
+unit keep;
+interface
+type
+  TRow = array[0..3] of Integer;
+function Pick(const A: TRow; N: Integer): Integer;
+function Own(const A: TRow; N: Integer): Integer;
+implementation
+uses other;
+function Pick(const A: TRow; N: Integer): Integer;
+  requires (N >= 0) and (N <= 7);
+begin
+  Result := A[Half(N)];
+end;
+function Own(const A: TRow; N: Integer): Integer;
+  requires (N >= 0) and (N <= 3);
+begin
+  Result := A[N];
+end;
+end.
+;--- main.pas
+program main;
+uses keep;
+var
+  R: TRow;
+  I: Integer;
+begin
+  for I := 0 to 3 do
+    R[I] := I;
+  WriteLn(Pick(R, 7), ' ', Own(R, 1));
+end.

@@ -705,6 +705,8 @@ The attribute may also be on the heading in the interface or in the class. It
 takes no arguments and needs a routine with a body. Compiling ignores it: it
 asks nothing of `p3 build`, and it is not a claim that a proof was made. What a
 routine of another unit promises is still only `assumed`: verify that unit too.
+Its clauses are read from its source, as they are in the implementation, whether a
+program or a unit is verified.
 With `--checks-only` it asks only for what is checked then, which leaves the
 `ensures` out.
 
@@ -808,6 +810,11 @@ without an error. So does every routine when the file is of another version of
 `p3` (a warning says so). The file is trusted: whoever can write it can remove
 checks, as whoever can write `{$R-}` in the source can. A unit's object is made
 again when what the file says changes.
+
+**A unit compiled alone** (`-c`, `-fseparate-units`) reads only the interfaces of the
+units it uses, and is not compiled again when just their implementations change. The
+contracts are there, so a routine whose proof needs one of another unit keeps its
+checks. A program compiled as a whole removes them.
 
 To see what a build did: `--report-checks` lists each check that was removed
 (`check removed: proved: integer overflow`) before those that remain, and
