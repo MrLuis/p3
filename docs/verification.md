@@ -41,7 +41,7 @@ A routine without `requires` is checked for every value of its parameters, so
 Numbers, Booleans, characters and enumerations, [arrays](#arrays),
 [records and strings](#records-and-strings) of them, the fields of `Self` in
 a [method](#methods), local [objects](#objects), and [pointers and other objects](#pointers-and-other-objects)
-as values; `:=`, `if`, `case` (on an integer), `Exit`, `Inc`,
+as values; `:=`, `if`, `case` (on an integer, a character or an enumeration), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
 `xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr`, `Sqrt`, `Trunc` and `Round`; `Ln`, `Exp`, `Sin`, `Cos` and `ArcTan` as any `Double`; not `Single`), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
@@ -473,8 +473,7 @@ anything but a variable, `nil` or `move b.G`.
 The variable must be local and have no other name: passing it to a call, returning it, storing it in a
 field, capturing it or assigning it to another variable makes the routine
 `unknown` ("assigning this to an object variable", ...). That is what makes it sound without a model of
-the heap (rule O9 of [verification-semantics.md](verification-semantics.md)); owned
-fields and cycles are not followed yet.
+the heap (rule O9 of [verification-semantics.md](verification-semantics.md)).
 
 ### Pointers and other objects
 
@@ -556,8 +555,9 @@ that may be too short for it, a string that is an element or a field (but of
 As for arrays, a global passed by `const` to a routine that may change it is
 refused.
 
-Some of the run-time library has contracts and is verified: the integer
-functions of `math` (`p3 verify rtl/math.pas`), and `textAt` in `strutils`.
+Some of the run-time library has contracts and is verified: parts of `crypto`,
+`inifiles`, `json`, `math`, `nethttp`, `netrouter`, `nettls`, `netws`, `runes`,
+`strutils`, `uuid` and `xml` (`p3 verify rtl/math.pas`).
 
 ## Options
 
