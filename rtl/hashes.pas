@@ -517,13 +517,18 @@ begin
 end;
 
 function BytesToStr(const b: array of byte): string;
+  ensures length(result) = length(b);
+  modifies nothing;
 var
   r: string;
   i: longint;
 begin
   SetLength(r, length(b));
   for i := 0 to high(b) do
+  begin
+    invariant length(r) = length(b);
     r[i + 1] := chr(b[i]);
+  end;
   BytesToStr := r;
 end;
 
@@ -1048,14 +1053,38 @@ begin
 end;
 
 function HashBytes(alg: THashAlg; const s: string): string;
+  ensures length(result) >= 16;
+var
+  d16: TMd5Digest;
+  d20: TSha1Digest;
+  d32: TSha256Digest;
+  d48: TSha384Digest;
+  d64: TSha512Digest;
 begin
   case alg of
-    haMd5: HashBytes := BytesToStr(Md5(s));
-    haSha1: HashBytes := BytesToStr(Sha1(s));
-    haSha256: HashBytes := BytesToStr(Sha256(s));
-    haSha384: HashBytes := BytesToStr(Sha384(s));
+    haMd5:
+      begin
+        d16 := Md5(s);
+        HashBytes := BytesToStr(d16);
+      end;
+    haSha1:
+      begin
+        d20 := Sha1(s);
+        HashBytes := BytesToStr(d20);
+      end;
+    haSha256:
+      begin
+        d32 := Sha256(s);
+        HashBytes := BytesToStr(d32);
+      end;
+    haSha384:
+      begin
+        d48 := Sha384(s);
+        HashBytes := BytesToStr(d48);
+      end;
   else
-    HashBytes := BytesToStr(Sha512(s));
+    d64 := Sha512(s);
+    HashBytes := BytesToStr(d64);
   end;
 end;
 

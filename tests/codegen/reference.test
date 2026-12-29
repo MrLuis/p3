@@ -7,7 +7,8 @@
 ; is reported as such and nothing is guessed. A new semantics-*.pas has to be added
 ; below, run or listed as outside: this test names every one.
 ; RUN: python3 %S/../../utils/p3-reference.py --acceptance %S/../run | FileCheck %s --check-prefix=ACC
-; ACC: semantics-arrays.pas: ok, {{[0-9]+}} checks
+; ACC: semantics-array-results.pas: outside subset
+; ACC-NEXT: semantics-arrays.pas: ok, {{[0-9]+}} checks
 ; ACC-NEXT: semantics-bytes.pas: outside subset
 ; ACC-NEXT: semantics-dynamic-arrays.pas: outside subset
 ; ACC-NEXT: semantics-errors.pas: outside subset

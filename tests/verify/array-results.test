@@ -1,0 +1,182 @@
+; What a function that returns a static array gives: a new array of which its ensures is
+; known, for a variable or for a parameter that is not a var one.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc -fcontracts %t/good.pas -o %t/good && %t/good | FileCheck %s --check-prefix=OUT
+; RUN: not %p3-project verify --mode=objfpc %t/bad.pas | FileCheck %s --check-prefix=BAD
+
+; GOOD: proved   Make (
+; GOOD: proved   Sum (
+; GOOD: proved   First (
+; GOOD: proved   Taken (
+; GOOD: proved   Turn (
+; GOOD: proved   Turned (
+; GOOD: proved   Uses1 (
+; GOOD: proved   Uses2 (
+; GOOD: proved   Rows (
+; GOOD: proved   Uses3 (
+; GOOD: proved   TBox.Copy4 (
+; GOOD: 0 failed, 0 unknown
+; OUT: 1 0 8
+
+; BAD: proved   Zero (
+; BAD: failed   Wrong: ensures
+; BAD: failed   Second: assertion
+; BAD-NEXT: this may never occur: of Zero only what it ensures is known
+; BAD: unknown  Shared: this array: a dynamic array
+
+;--- good.pas
+program arrays;
+type
+  TDigest = array[0..3] of Byte;
+  TSmall = array[1..3] of 1..9;
+  TGrid = array[0..1] of TDigest;
+  TBox = class
+    Last: TDigest;
+    function Copy4: TDigest;
+  end;
+var
+  G: TDigest;
+function Make(B: Byte): TDigest;
+  ensures forall I in 0..3: Result[I] = B;
+  modifies nothing;
+var
+  I: Integer;
+begin
+  for I := 0 to 3 do
+  begin
+    invariant forall J in 0..I - 1: Result[J] = B;
+    Result[I] := B;
+  end;
+end;
+function Sum(const A: array of Byte): Integer;
+  requires Length(A) = 4;
+  ensures Result = A[0] + A[1] + A[2] + A[3];
+  modifies nothing;
+begin
+  Result := A[0] + A[1] + A[2] + A[3];
+end;
+function First(D: TDigest): Integer;
+  ensures Result = D[0];
+  modifies nothing;
+begin
+  Result := D[0];
+end;
+{ (what it gives is a copy: the variable can change) }
+function Taken: TDigest;
+  ensures Result[1] = old(G[1]);
+  ensures G[1] = 0;
+  modifies G;
+begin
+  Result := G;
+  G[1] := 0;
+end;
+{ (the variable that gets the result is read while the result is filled) }
+function Turn(const A: TDigest): TDigest;
+  ensures forall I in 0..3: Result[I] = A[3 - I];
+  modifies nothing;
+var
+  I: Integer;
+begin
+  for I := 0 to 3 do
+  begin
+    invariant forall J in 0..I - 1: Result[J] = A[3 - J];
+    Result[I] := A[3 - I];
+  end;
+end;
+procedure Turned;
+  modifies G;
+  ensures (G[0] = old(G[3])) and (G[3] = old(G[0]));
+begin
+  G := Turn(G);
+end;
+procedure Uses1;
+var
+  D: TDigest;
+begin
+  D := Make(7);
+  Assert(D[2] = 7);
+  Assert(Sum(Make(3)) = 12);
+  Assert(First(Make(5)) = 5);
+end;
+procedure Uses2;
+  modifies G;
+var
+  D: TDigest;
+begin
+  G[1] := 9;
+  D := Taken;
+  Assert((D[1] = 9) and (G[1] = 0));
+  G := Make(1);
+  Assert(G[3] = 1);
+end;
+function Rows: TGrid;
+  ensures Result[1][2] = 8;
+  modifies nothing;
+begin
+  Result[0] := Make(1);
+  Result[1] := Make(8);
+end;
+procedure Uses3;
+var
+  R: TGrid;
+begin
+  R := Rows;
+  Assert(R[1][2] = 8);
+end;
+function TBox.Copy4: TDigest;
+  ensures Result[0] = Self.Last[0];
+  modifies nothing;
+begin
+  Result := Last;
+end;
+begin
+  Uses1; Uses2; Uses3; Turned; Turned;
+  WriteLn(First(Taken), ' ', G[1], ' ', Sum(Make(2)));
+end.
+;--- bad.pas
+program bad;
+type
+  TDigest = array[0..3] of Byte;
+  TRow = array of Integer;
+var
+  G: TDigest;
+  D: TRow;
+function Zero: TDigest;
+  ensures Result[0] = 0;
+  modifies nothing;
+begin
+  Result[0] := 0; Result[1] := 1; Result[2] := 2; Result[3] := 3;
+end;
+function Wrong(B: Byte): TDigest;
+  ensures Result[1] = B;
+begin
+  Result := Zero;
+end;
+function Sum2(const A: array of Integer): Integer;
+  requires Length(A) > 1;
+begin
+  D[0] := 5;
+  Result := A[0];
+end;
+function Whole: TRow;
+begin
+  Result := D;
+end;
+{ (no more than what it says) }
+procedure Second;
+var
+  X: TDigest;
+begin
+  X := Zero;
+  Assert(X[0] = 0);
+  Assert(X[1] = 1);
+end;
+{ (a dynamic array can be another variable's too, which the callee changes) }
+procedure Shared;
+begin
+  Sum2(Whole);
+end;
+begin
+end.

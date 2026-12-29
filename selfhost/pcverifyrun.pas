@@ -88,6 +88,7 @@ type
     line, what, when_: string;
     free_: string;           { ' A B ': nothing is known of these }
     names, constants: TPtrList; { of PStr }
+    hasLength: boolean; { a call's result has one (a static array has none) }
   end;
   { A kind of reason (--why-unknown): how many routines have it, and how many
     have no other. }
@@ -510,6 +511,7 @@ begin
   p := pos(' ', head);
   c^.line := copy(head, 1, p - 1);
   c^.what := copy(head, p + 1, r - p - 1);
+  c^.hasLength := false;
   listInit(c^.names);
   listInit(c^.constants);
   head := copy(head, r + 1, length(head)) + ' ';
@@ -527,6 +529,8 @@ begin
     w := strAt(words, i);
     eq := pos('=', w);
     listAdd(c^.names, newStr(copy(w, 1, eq - 1)));
+    if copy(w, 1, eq - 1) = 'Length(' + after(c^.what, 'call ') + ')' then
+      c^.hasLength := true;
     listAdd(c^.constants, newStr(copy(w, eq + 1, length(w))));
   end;
   readChoice := c;
@@ -2217,8 +2221,10 @@ begin
         end;
         if not isCall or (name <> routine) then
           free_ := free_ + name
-        else if isArray then
+        else if isArray and c^.hasLength then
           free_ := free_ + 'the text of its result'
+        else if isArray then
+          free_ := free_ + 'the elements of its result'
         else
           free_ := free_ + 'its result';
         unknown_ := unknown_ + jsonString(name);

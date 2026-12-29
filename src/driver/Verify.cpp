@@ -251,6 +251,7 @@ struct Choice {
   std::string Line, What, When;
   std::vector<std::pair<std::string, std::string>> Vars;
   std::set<std::string> Free;
+  bool Text = false; ///< a call's result has a length (a static array has none)
 };
 
 /// Those of the check whose "(push 1)" is Lines[First].
@@ -302,6 +303,9 @@ std::vector<Choice> choicesOf(const std::vector<std::string> &Lines,
       for (llvm::StringRef W : llvm::split(Vars, ' '))
         if (!W.empty())
           C.Vars.push_back({W.split('=').first.str(), W.split('=').second.str()});
+      for (const auto &V : C.Vars)
+        C.Text |= llvm::StringRef(C.What).starts_with("call ") &&
+                  V.first == "Length(" + C.What.substr(5) + ")";
       Out.push_back(std::move(C));
     } else if (L.consume_front("(assert ")) {
       if (Need.count(Defined(L).str()))
@@ -388,7 +392,8 @@ Told tellChoices(std::vector<Choice> Choices, const std::string &Reply,
       if (C.Free.count(Var.str())) {
         Free += (Free.empty() ? "" : ", ") +
                 (!Call || Var != Name ? Var.str()
-                 : Array              ? "the text of its result"
+                 : Array && C.Text    ? "the text of its result"
+                 : Array              ? "the elements of its result"
                                       : "its result");
         Unknown.push_back(Var.str());
       }
