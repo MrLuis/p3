@@ -1613,8 +1613,14 @@ end;
 function c_fopen(name, mode: PChar): Pointer; cdecl; external 'c' name 'fopen';
 function c_fread(buf: Pointer; size, count: Int64; f: Pointer): Int64; cdecl; external 'c' name 'fread';
 function c_fclose(f: Pointer): LongInt; cdecl; external 'c' name 'fclose';
+{$IFDEF MSWINDOWS}
+{ (its fseeko and ftello have offsets of 32 bits) }
+function c_fseek(f: Pointer; off: Int64; whence: LongInt): LongInt; cdecl; external 'c' name '_fseeki64';
+function c_ftell(f: Pointer): Int64; cdecl; external 'c' name '_ftelli64';
+{$ELSE}
 function c_fseek(f: Pointer; off: Int64; whence: LongInt): LongInt; cdecl; external 'c' name 'fseeko';
 function c_ftell(f: Pointer): Int64; cdecl; external 'c' name 'ftello';
+{$ENDIF}
 
 { the size of an open file by seeking to its end and back; -1 when it cannot
   seek (a pipe) }

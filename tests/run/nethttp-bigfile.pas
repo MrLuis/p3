@@ -1,8 +1,8 @@
 { A file too large for one answer (ServeFile's answers are strings): 500 for
   GET and HEAD on both engines, and the server goes on. It used to stop the
-  whole program, and HEAD gave a negative Content-Length. The file is sparse,
-  so it takes no room; not on Windows, where it would.
-  UNSUPPORTED: system-windows
+  whole program, and HEAD gave a negative Content-Length. The file is given
+  its size and never written, so it is made at once; its low 32 bits are a
+  size that could be sent, which is what Windows' ftello gives.
   RUN: rm -rf %t.dir && mkdir -p %t.dir
   RUN: %p3 --mode=objfpc %s -o %t
   RUN: cd %t.dir && %t | diff - %S/nethttp-bigfile.expected
@@ -64,15 +64,43 @@ begin
   Srv.Run;
 end;
 
+{$IFDEF MSWINDOWS}
+function CreateFileA(name: PChar; access, share: Cardinal; security: Pointer;
+                     how, flags: Cardinal; template: Pointer): Pointer; stdcall;
+  external 'kernel32' name 'CreateFileA';
+function SetFilePointerEx(h: Pointer; distance: Int64; newPos: Pointer;
+                          method: Cardinal): LongInt; stdcall;
+  external 'kernel32' name 'SetFilePointerEx';
+function SetEndOfFile(h: Pointer): LongInt; stdcall; external 'kernel32' name 'SetEndOfFile';
+function CloseHandle(h: Pointer): LongInt; stdcall; external 'kernel32' name 'CloseHandle';
+
+function MakeBig(const Name: string; Size: Int64): Boolean;
+var
+  h: Pointer;
+begin
+  h := CreateFileA(PChar(Name), $40000000 { write }, 0, nil, 2 { a new one }, 128, nil);
+  Result := (SetFilePointerEx(h, Size, nil, 0) <> 0) and (SetEndOfFile(h) <> 0);
+  CloseHandle(h);
+end;
+{$ELSE}
+function c_truncate(name: PChar; size: Int64): LongInt; cdecl; external 'c' name 'truncate';
+
+function MakeBig(const Name: string; Size: Int64): Boolean;
+var
+  t: text;
+begin
+  Assign(t, Name); Rewrite(t); Close(t);
+  Result := c_truncate(PChar(Name), Size) = 0;
+end;
+{$ENDIF}
+
 procedure MakeFiles;
 var
-  f: file of byte;
   t: text;
-  b: byte;
 begin
-  Assign(t, 'small.txt'); Rewrite(t); Writeln(t, 'small'); Close(t);
-  b := 1;
-  Assign(f, 'big.bin'); Rewrite(f); Seek(f, Int64(2200) * 1024 * 1024); Write(f, b); Close(f);
+  Assign(t, 'small.txt'); Rewrite(t); Write(t, 'small'); Close(t);
+  if not MakeBig('big.bin', Int64(4400) * 1024 * 1024) then
+    Writeln('big.bin could not be made');
 end;
 
 var
@@ -100,4 +128,5 @@ begin
   lst := NetListenTo('127.0.0.1', 0, 128, opt);
   detached HttpServeAsync(lst, RouterHandler(Router));
   Check('async', NetBoundPort(lst));
+  DeleteFile('big.bin');
 end.
