@@ -1,0 +1,57 @@
+; In Intel's syntax a `not` right after another one, or after a sign, needs
+; parentheses: LLVM's assembler took `3 + not not 5` as -10, and aborted at
+; `not not 5` and `- not 5`. With parentheses the values are right.
+; REQUIRES: llvm-target-x86
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3 --mode=objfpc --target=x86_64-linux-gnu -ferror-limit=0 -S %t/bad.pas -o %t/bad.s 2>&1 | FileCheck %s --check-prefix=BAD
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu -S %t/good.pas -o %t/good.s
+; RUN: FileCheck %s --check-prefix=GOOD < %t/good.s
+; BAD: bad.pas:5:18: error: 'not' after 'not' needs parentheses in an asm block
+; BAD: bad.pas:6:22: error: 'not' after 'not' needs parentheses in an asm block
+; BAD: bad.pas:7:16: error: 'not' after '-' needs parentheses in an asm block
+; BAD: bad.pas:8:15: error: 'not' after '-' needs parentheses in an asm block
+; BAD: bad.pas:9:21: error: 'not' after '-' needs parentheses in an asm block
+; BAD: bad.pas:10:22: error: 'NOT' after '-' needs parentheses in an asm block
+; BAD: bad.pas:11:35: error: 'not' after 'Not' needs parentheses in an asm block
+; BAD-NOT: error:
+; GOOD: movl $-6, %eax
+; GOOD: movl $5, %ebx
+; GOOD: movl $8, %ecx
+; GOOD: movl $6, %edx
+; GOOD: movl $9, %esi
+; GOOD: movl $9, %edi
+; GOOD: movl $4, %r8d
+; GOOD: movl $2, %r9d
+; GOOD: movl $2, %r10d
+; GOOD: movl 1(%rbx), %r11d
+;--- bad.pas
+program bad;
+{$asmmode intel}
+begin
+  asm
+    mov eax, not not 5
+    mov eax, 3 + not not 5
+    mov eax, - not 5
+    mov eax, -not 5
+    mov eax, 3 and -not 5
+    mov eax, (3 xor -NOT 5)
+    mov eax, dword ptr [rbx + Not not 1]
+  end;
+end.
+;--- good.pas
+program good;
+{$asmmode intel}
+begin
+  asm
+    mov eax, not 5
+    mov ebx, not (not 5)
+    mov ecx, 3 + not (not 5)
+    mov edx, -(not 5)
+    mov esi, 3 - not 5
+    mov edi, (3 - not 5)
+    mov r8d, not -5
+    mov r9d, 3 and not 5
+    mov r10d, 3 and (-(not 5))
+    mov r11d, dword ptr [rbx + (not (not 1))]
+  end;
+end.

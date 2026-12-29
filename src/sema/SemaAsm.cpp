@@ -932,6 +932,16 @@ Checker::intelData(llvm::ArrayRef<AsmPiece> Ps, bool Bytes, AsmText &A) {
   return Line;
 }
 
+/// Is the `-` at K of an operand a sign, and not a subtraction?
+static bool isAsmSign(llvm::ArrayRef<AsmPiece> Ps, size_t K) {
+  if (K == 0)
+    return true;
+  std::string Before = Ps[K - 1].Text.lower();
+  return llvm::is_contained({"(", "[", "+", "-", "*", "/", "shl", "shr", "and",
+                             "or", "xor", "not", "mod"},
+                            llvm::StringRef(Before));
+}
+
 /// One operand Ps in Intel's syntax, as LLVM has it (Written: the
 /// instruction writes it; RegBytes: the size of another operand that is a
 /// register, 16 for any vector register, or 0); nullopt: reported.
@@ -1034,6 +1044,12 @@ Checker::intelOperand(llvm::ArrayRef<AsmPiece> Ps, bool Written,
       Add(std::to_string(*N));
     } else if (L == "shl" || L == "shr" || L == "and" || L == "or" ||
                L == "xor" || L == "not" || L == "mod") {
+      // LLVM's parser takes `3 + not not 5` as -10 and aborts at `not not 5`
+      // and `- not 5`; it reads all of them well with parentheses
+      if (L == "not" && K && (Ps[K - 1].Text.equals_insensitive("not") ||
+                              (Ps[K - 1].Text == "-" && isAsmSign(Ps, K - 1))))
+        return Bad(P, "'" + W + "' after '" + Ps[K - 1].Text +
+                          "' needs parentheses in an asm block");
       Add(L);
     } else if (!A.whole(L).empty()) {
       asmHides(P, A);
