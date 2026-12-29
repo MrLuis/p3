@@ -779,8 +779,8 @@ begin
   end;
 end;
 
-{ (fp sign exponent mantissa) of a Double, as its bits: "0x3FF8000000000000"
-  (a decimal text could differ between the two compilers; the zeros, the
+{ (fp sign exponent mantissa) of a Double, as its bits: "0x3FF8000000000000",
+  or of a Single, "0x3FC00000" (a decimal text could differ between the two compilers; the zeros, the
   infinities and NaNs are named). }
 function doubleText(const sign, exp, mant: string): string;
 const
@@ -791,9 +791,9 @@ var
   text: string;
 begin
   if not (bitsOf(sign, sv, sw) and bitsOf(exp, ev, ew) and bitsOf(mant, mv, mw)) or
-     (ew <> 11) or (mw <> 52) then
+     not (((ew = 11) and (mw = 52)) or ((ew = 8) and (mw = 23))) then
     exit('?');
-  if ev = 2047 then
+  if ((ew = 11) and (ev = 2047)) or ((ew = 8) and (ev = 255)) then
   begin
     if mv <> 0 then
       exit('NaN');
@@ -801,15 +801,16 @@ begin
       exit('-Infinity');
     exit('Infinity');
   end;
-  bits := (sv shl 63) or (ev shl 52) or mv;
-  if (bits shl 1) = 0 then
+  bits := (ev shl mw) or mv;
+  if bits = 0 then
   begin
     if sv <> 0 then
       exit('-0.0');
     exit('0.0');
   end;
+  bits := bits or (sv shl (ew + mw));
   text := '0x';
-  for i := 15 downto 0 do
+  for i := (ew + mw + 1) div 4 - 1 downto 0 do
     text := text + digits[((bits shr (4 * i)) and 15) + 1];
   doubleText := text;
 end;

@@ -170,7 +170,8 @@ bool bitsOf(const std::string &Lit, uint64_t &V, unsigned &Width) {
   return false;
 }
 
-/// (fp sign exponent mantissa) of a Double, as its bits: "0x3FF8000000000000"
+/// (fp sign exponent mantissa) of a Double, as its bits: "0x3FF8000000000000", or
+/// of a Single ("0x3FC00000")
 /// (a decimal text could differ between the two compilers; the zeros, the
 /// infinities and NaNs are named).
 std::string doubleText(const std::string &Sign, const std::string &Exp,
@@ -178,16 +179,17 @@ std::string doubleText(const std::string &Sign, const std::string &Exp,
   uint64_t S, E, M;
   unsigned WS, WE, WM;
   if (!bitsOf(Sign, S, WS) || !bitsOf(Exp, E, WE) || !bitsOf(Mant, M, WM) ||
-      WE != 11 || WM != 52)
+      !((WE == 11 && WM == 52) || (WE == 8 && WM == 23)))
     return "?";
-  if (E == 2047)
+  if (E == (WE == 11 ? 2047 : 255))
     return M ? "NaN" : (S ? "-Infinity" : "Infinity");
-  uint64_t Bits = (S << 63) | (E << 52) | M;
-  if (!(Bits << 1))
+  uint64_t Bits = (E << WM) | M;
+  if (!Bits)
     return S ? "-0.0" : "0.0";
+  Bits |= S << (WE + WM);
   static const char Digits[] = "0123456789ABCDEF";
   std::string Text = "0x";
-  for (int I = 15; I >= 0; --I)
+  for (int I = WE == 11 ? 15 : 7; I >= 0; --I)
     Text += Digits[(Bits >> (4 * I)) & 15];
   return Text;
 }

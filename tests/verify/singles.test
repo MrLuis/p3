@@ -1,0 +1,230 @@
+; p3 verify: Single (rule F7 of docs/verification-semantics.md). Every fact of good.pas is
+; proved, and the program checks the same facts when it runs; what wrong.pas claims is refuted.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=60 --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; RUN: %p3-project --mode=objfpc -fcontracts -O0 %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
+; RUN: %p3-project --mode=objfpc -fcontracts -O2 %t/good.pas -o %t/good2
+; RUN: %t/good2 | FileCheck %s --check-prefix=RUNNING
+; RUN: not %p3-project verify --timeout=60 --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
+; Need has a `permutation` of Singles in a `requires`, which its entry cannot test: it keeps its
+; checks, and Swap does not.
+; RUN: %p3-project verify --timeout=60 --mode=objfpc --write-elision=%t/e.txt %t/good.pas | FileCheck %s --check-prefix=ELISION
+; ELISION: proved   Swap (5 checks); its checks can be removed
+; ELISION: proved   Need (2 checks); keeps its checks: a 'requires' has a 'permutation'
+; GOOD: proved   Tenth (4 checks)
+; GOOD: proved   Widened (1 check)
+; GOOD: proved   Large (5 checks)
+; GOOD: proved   Steps (2 checks)
+; GOOD: proved   Third (4 checks)
+; GOOD: proved   Clamp (1 check)
+; GOOD: proved   Parts (14 checks)
+; GOOD: proved   Overflows (1 check)
+; GOOD: proved   Fill (7 checks); ends
+; GOOD: proved   Swap (5 checks)
+; GOOD: proved   Need (2 checks)
+; GOOD: proved   (main program) (6 checks)
+; GOOD: p3 verify: 12 proved, 0 failed, 0 unknown
+; RUNNING: RUN-OK
+; WRONG: failed   Sum: assertion
+; WRONG: failed   Ratio: division by zero
+; WRONG: failed   Root: 'sqrt' of a negative number
+; WRONG: failed   Log: 'ln' of zero or a negative number
+; WRONG: failed   Shown: assertion
+; WRONG-NEXT: when S = 0x3FC00000
+; WRONG: failed   Big: 'round' result does not fit in int64
+; WRONG: failed   Big: value out of range
+; WRONG: failed   Lose: ensures (line 36)
+; WRONG-NEXT: when Length(A) = 2
+; WRONG: p3 verify: 0 proved, 7 failed, 0 unknown
+;--- good.pas
+program good;
+type
+  TRow = array[0..3] of Single;
+  TPoint = record X, Y: Single; end;
+var
+  G: Single;
+  Row: TRow;
+
+{ each operation rounds to a Single: 0.1 is another number than the Double }
+procedure Tenth;
+var
+  S: Single;
+  D: Double;
+begin
+  S := 0.1;
+  D := 0.1;
+  Assert(S <> D);
+  Assert(S = 0.1); { (the constant is taken as a Single) }
+  Assert(Single(D) = S);
+  Assert(Double(S) > D);
+end;
+{ single * integer is a Single; with a Double it is one }
+function Widened(S: Single; N: Integer; D: Double): Boolean;
+  ensures Result;
+  modifies nothing;
+begin
+  Result := ((S * N) = Single(S * N)) or (S * N <> S * N);
+  Result := Result and ((S + D = Double(S) + D) or (S + D <> S + D));
+end;
+{ 2^24 + 1 has no Single }
+procedure Large;
+var
+  N: Integer;
+  I: Int64;
+  S: Single;
+begin
+  N := 16777217;
+  S := N;
+  Assert(S = 16777216);
+  Assert(Trunc(S) = 16777216);
+  { (rounded once: through a Double it would be 9007199791611904) }
+  I := 9007199791611905;
+  S := I;
+  Assert(Trunc(S) = 9007200328482816);
+end;
+{ two Singles are added as Singles, a Double and a Single as Doubles }
+procedure Steps;
+var
+  S, T: Single;
+begin
+  S := 16777216;
+  T := 1;
+  Assert((S + T) - S = 0);
+  Assert((Double(S) + T) - S = 1);
+end;
+procedure Third;
+var
+  N: Integer;
+  S: Single;
+  D: Double;
+begin
+  N := 1;
+  S := N / 3;
+  D := N / 3;
+  Assert(Double(S) <> D);
+  Assert(S = Single(D));
+end;
+function Clamp(S: Single): Single;
+  ensures (Result >= 0) and (Result <= 1);
+  modifies nothing;
+begin
+  if S >= 1 then
+    Result := 1
+  else if S > 0 then
+    Result := S
+  else
+    Result := 0;
+end;
+procedure Parts;
+var
+  P: TPoint;
+  R: TRow;
+begin
+  P.X := 1.5;
+  P.Y := -P.X;
+  Assert(Abs(P.Y) = 1.5);
+  Assert(Sqr(P.X) = 2.25);
+  Assert(Sqrt(Sqr(P.X)) = 1.5);
+  Assert(Round(P.X) = 2);
+  R[1] := P.X;
+  R[2] := 7;
+  Assert(R[1] + R[2] = 8.5);
+  FillChar(R, SizeOf(R), 0);
+  Assert(R[2] = 0);
+end;
+procedure Overflows;
+  modifies nothing;
+var
+  S: Single;
+begin
+  S := 3e38;
+  S := S * 10;
+  Assert(Double(S) > 1e300);
+end;
+procedure Fill(var A: array of Single);
+  ensures forall K in 0..High(A): A[K] = 1.5;
+var
+  I: Integer;
+begin
+  for I := 0 to High(A) do
+  begin
+    invariant forall K in 0..I - 1: A[K] = 1.5;
+    A[I] := 1.5;
+  end;
+end;
+procedure Swap(var A: TRow; I, J: Integer);
+  requires (I in [0..3]) and (J in [0..3]);
+  ensures permutation(A, old(A));
+var
+  T: Single;
+begin
+  T := A[I];
+  A[I] := A[J];
+  A[J] := T;
+end;
+{ (its checks stay when proved ones are left out: the entry cannot test this) }
+procedure Need(const A, B: TRow; I: Integer);
+  requires permutation(A, B);
+  requires (I >= 0) and (I <= 3);
+begin
+  Row[I] := A[I];
+end;
+begin
+  Assert(G = 0);
+  Assert(Row[2] = 0);
+  Tenth;
+  Large;
+  Steps;
+  Third;
+  Parts;
+  Overflows;
+  Fill(Row);
+  Swap(Row, 0, 1);
+  Assert(Widened(0.1, 3, 0.1));
+  Assert(Clamp(7) <= 1);
+  WriteLn('RUN-OK');
+end.
+;--- wrong.pas
+program wrong;
+{ (true of Doubles) }
+procedure Sum;
+var
+  A: Single;
+  D: Double;
+begin
+  A := 0.1;
+  D := 0.1;
+  Assert(A = D);
+end;
+function Ratio(A, B: Single): Single;
+begin
+  Result := A / B;
+end;
+function Root(A: Single): Single;
+begin
+  Result := Sqrt(A);
+end;
+function Log(A: Single): Single;
+begin
+  Result := Ln(A);
+end;
+procedure Shown(S: Single);
+begin
+  Assert(S <> 1.5);
+end;
+procedure Big(S: Single);
+var
+  N: Integer;
+begin
+  N := Round(S);
+end;
+procedure Lose(var A: array of Single);
+  requires Length(A) = 2;
+  ensures permutation(A, old(A));
+begin
+  A[0] := A[1];
+end;
+begin
+end.

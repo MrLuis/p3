@@ -43,7 +43,7 @@ Numbers, Booleans, characters and enumerations, [arrays](#arrays),
 a [method](#methods), local [objects](#objects), and [pointers and other objects](#pointers-and-other-objects)
 as values; `:=`, `if`, `case` (on an integer, a character or an enumeration), `Exit`, `Inc`,
 `Dec`, `Abs`, `Sqr`, `Odd`, `Ord`, `Chr`, `Succ`, `Pred`, `Assert`; `and`, `or`,
-`xor`, `not`, `shl` and `shr` of integers, `Double` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr`, `Sqrt`, `Trunc` and `Round`; `Ln`, `Exp`, `Sin`, `Cos` and `ArcTan` as any `Double`; not `Single`), and typecasts between integer types
+`xor`, `not`, `shl` and `shr` of integers, `Double` and `Single` arithmetic and comparisons (IEEE 754, with `Abs`, `Sqr`, `Sqrt`, `Trunc` and `Round`; `Ln`, `Exp`, `Sin`, `Cos` and `ArcTan` as any number), and typecasts between integer types
 (which wrap) and to subranges and enumerations (not checked, cut to the host type); `requires`,
 `ensures`, `old`, `modifies`; calls of procedures and functions; `while`,
 `repeat` and `for`, `Break` and `Continue`. Anything else makes its routine `unknown`; nothing is

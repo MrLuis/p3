@@ -34,8 +34,8 @@
 ; WRONG: failed   Paths: assertion
 ; WRONG: failed   Same: ensures
 ; WRONG: unknown  Every: 'Ln'
-; WRONG: unknown  OfSingle: 'Trunc' of this type
-; WRONG: p3 verify: 0 proved, 6 failed, 2 unknown
+; WRONG: failed   OfSingle: 'trunc' result does not fit in int64
+; WRONG: p3 verify: 0 proved, 7 failed, 1 unknown
 ; STOP1: 'trunc' result does not fit in int64
 ; STOP2: 'ln' of zero or a negative number
 ; STOP3: 'round' result does not fit in int64
