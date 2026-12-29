@@ -4802,8 +4802,12 @@ void Encoder::call(ProcCallStmt *S) {
       return;
     }
     std::string N = app(Up ? "+" : "-", Old, By);
-    // ({$Q-} alone leaves the range check of a narrower type)
-    if (!overflowChecks(At) && To.Bits == 64)
+    // ({$Q-} alone leaves the range check of a narrower type: A13. A subrange
+    // that goes out of its range holds a value that is not followed)
+    if (!overflowChecks(At) &&
+        (To.Bits == 64 ||
+         (To.Bits && !Directives.isEnabled(CheckDirectives::Range, At,
+                                           Opts.RangeChecks))))
       N = wrap(N, To);
     else
       check(within(N, To), std::string("overflow in ") + (Up ? "Inc" : "Dec"),

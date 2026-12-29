@@ -6981,8 +6981,11 @@ begin
           n := app('+', was, by)
         else
           n := app('-', was, by);
-        { (Q- alone leaves the range check of a narrower type) }
-        if not overflowChecks(at) and (dest.bits = 64) then
+        { (Q- alone leaves the range check of a narrower type: A13. A subrange
+          that goes out of its range holds a value that is not followed) }
+        if not overflowChecks(at) and
+           ((dest.bits = 64) or
+            ((dest.bits <> 0) and not checkEnabled(swRange, at, rangeOn))) then
           n := wrap(n, dest)
         else if up then
           check(within(n, dest), 'overflow in Inc', at)
