@@ -95,7 +95,8 @@ type
   { A stream over bytes held in memory }
   TCustomMemoryStream = class(TStream)
   private
-    FData: array of byte;   { its length is the capacity }
+    FData: array of byte;
+    FCapacity: int64;       { the length of FData: Length is only a longint }
     FSize, FPosition: int64;
     function GetMemory: pointer;
     procedure Reserve(NewCapacity: int64);
@@ -621,7 +622,7 @@ end;
 
 function TCustomMemoryStream.GetMemory: pointer;
 begin
-  if length(FData) = 0 then
+  if FCapacity = 0 then
     Result := nil
   else
     Result := @FData[0];
@@ -636,7 +637,7 @@ procedure TCustomMemoryStream.Reserve(NewCapacity: int64);
 var
   cap: int64;
 begin
-  cap := length(FData);
+  cap := FCapacity;
   if NewCapacity <= cap then
     exit;
   if cap < 256 then
@@ -644,6 +645,7 @@ begin
   while cap < NewCapacity do
     cap := cap * 2;
   SetLength(FData, cap);
+  FCapacity := cap;
 end;
 
 function TCustomMemoryStream.Read(var Buffer; Count: longint): longint;
@@ -683,13 +685,19 @@ begin
 end;
 
 procedure TCustomMemoryStream.Resize(NewSize: int64);
+var
+  used: int64;
 begin
   if NewSize < 0 then
     raise EStreamError.Create('Invalid stream size ' + IntToStr(NewSize));
+  { the room that Reserve adds is zeros already }
+  used := FCapacity;
+  if used > NewSize then
+    used := NewSize;
   Reserve(NewSize);
   unsafe
-    if NewSize > FSize then
-      fillchar(FData[FSize], NewSize - FSize, 0);
+    if used > FSize then
+      fillchar(FData[FSize], used - FSize, 0);
   end;
   FSize := NewSize;
   if FPosition > FSize then
@@ -750,6 +758,7 @@ end;
 procedure TMemoryStream.Clear;
 begin
   FData := nil;
+  FCapacity := 0;
   FSize := 0;
   FPosition := 0;
 end;
@@ -810,6 +819,8 @@ end;
 function TStringStream.GetDataString: string;
 begin
   Result := '';
+  if FSize > maxint then
+    raise EStreamError.Create('A stream of ' + IntToStr(FSize) + ' bytes does not fit in a string');
   if FSize > 0 then
   begin
     SetLength(Result, FSize);
