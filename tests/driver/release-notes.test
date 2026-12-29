@@ -1,0 +1,35 @@
+; utils/release-notes.sh: a release's summary must be there and finished
+; (release.yml runs it first), and --new starts one from what was merged.
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t.dir && mkdir -p %t.dir/utils %t.dir/docs/releases
+; RUN: cp %S/../../utils/version.sh %S/../../utils/release-notes.sh %t.dir/utils/
+; RUN: printf 'project(p3 VERSION 1.2.3 LANGUAGES C)\nset(P3_VERSION_SUFFIX "-rc.4")\n' > %t.dir/CMakeLists.txt
+
+; RUN: not %t.dir/utils/release-notes.sh 2>&1 | FileCheck %s --check-prefix=NONE
+; NONE: no docs/releases/1.2.3-rc.4.md
+; RUN: printf ' \n\n' > %t.dir/docs/releases/1.2.3-rc.4.md
+; RUN: not %t.dir/utils/release-notes.sh 2>&1 | FileCheck %s --check-prefix=EMPTY
+; EMPTY: docs/releases/1.2.3-rc.4.md is empty
+; RUN: printf 'Good.\n- TODO: more\n' > %t.dir/docs/releases/1.2.3-rc.4.md
+; RUN: not %t.dir/utils/release-notes.sh 2>&1 | FileCheck %s --check-prefix=TODO
+; TODO: 2:- TODO: more
+; TODO: docs/releases/1.2.3-rc.4.md is not finished
+; RUN: not %t.dir/utils/release-notes.sh --new 2>&1 | FileCheck %s --check-prefix=THERE
+; THERE: docs/releases/1.2.3-rc.4.md is there already
+; RUN: printf 'Good.\n- more\n' > %t.dir/docs/releases/1.2.3-rc.4.md
+; RUN: %t.dir/utils/release-notes.sh | diff - %t.dir/docs/releases/1.2.3-rc.4.md
+
+; A release after v1.2.3-rc.3, with one pull request merged since.
+; RUN: rm %t.dir/docs/releases/1.2.3-rc.4.md
+; RUN: cd %t.dir && git init -q && git config user.name t && git config user.email t@localhost && git config commit.gpgsign false
+; RUN: cd %t.dir && git commit -q --allow-empty -m "Merge pull request #7 from a/b" -m "an old one" && git tag v1.2.3-rc.3
+; RUN: cd %t.dir && git checkout -q -b side && git commit -q --allow-empty -m "work" && git checkout -q -
+; RUN: cd %t.dir && git merge -q --no-ff side -m "Merge pull request #8 from a/side" -m "a new feature"
+; RUN: %t.dir/utils/release-notes.sh --new
+; RUN: FileCheck %s --check-prefix=NEW --input-file=%t.dir/docs/releases/1.2.3-rc.4.md
+; NEW: ## Reasons to upgrade
+; NEW: Merged since v1.2.3-rc.3
+; NEW-NOT: #7
+; NEW: #8 a new feature
+; RUN: not %t.dir/utils/release-notes.sh 2>&1 | FileCheck %s --check-prefix=SKELETON
+; SKELETON: is not finished

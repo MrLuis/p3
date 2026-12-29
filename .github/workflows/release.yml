@@ -3,7 +3,9 @@
 # Windows), and publishes the archives
 # only once all of them have passed. The tag must be CMakeLists.txt's version,
 # P3_VERSION_SUFFIX included, which is what p3 --version says; one with a
-# suffix (v0.2.0-rc.1) is a pre-release.
+# suffix (v0.2.0-rc.1) is a pre-release. Its summary, docs/releases/<version>.md,
+# must be there and finished, and goes above GitHub's list of pull requests
+# (docs/releasing.md).
 #
 # Run by hand (workflow_dispatch), it does the same from the chosen branch,
 # without publishing: a rehearsal. (seed-v* tags are ci.yml's.)
@@ -48,6 +50,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "version $version, pre-release: $prerelease"
+
+      - name: The release's summary
+        run: |
+          utils/release-notes.sh > notes.md || { echo "::error::no finished docs/releases/<version>.md (utils/release-notes.sh)"; exit 1; }
+          cat notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
   package:
     needs: version
@@ -95,6 +103,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4   # docs/releases
+
       - name: Download the archives
         uses: actions/download-artifact@v4
         with:
@@ -125,7 +135,7 @@ jobs:
           flags=
           if [ "$PRERELEASE" = true ]; then flags=--prerelease; fi
           gh release create "$TAG" dist/* --verify-tag $flags \
-            --title "p3 $VERSION" --generate-notes
+            --title "p3 $VERSION" --notes-file "docs/releases/$VERSION.md" --generate-notes
 
       - name: Rehearsal only
         if: github.ref_type != 'tag'

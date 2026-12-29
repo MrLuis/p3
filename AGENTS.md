@@ -96,6 +96,8 @@ each shown by a `tests/run/semantics-*.pas` test.
   may hold someone else's uncommitted edits.
 - Do not push, open or merge a PR without being asked. The remote is public.
 - One change per branch and PR.
+- A release or its rehearsal goes by [docs/releasing.md](docs/releasing.md): the
+  summary for users, `docs/releases/<version>.md`, is written before the rehearsal.
 
 ## Where things are
 
