@@ -123,6 +123,90 @@ own. They need `--mode=objfpc` unless noted; each works in both compilers
 (most come from the "Modernizing Pascal" proposals). The details and
 examples are in the reference.
 
+### Formal verification: `p3 verify`
+
+`p3 verify` (experimental) proves that a routine cannot fail a check, for
+**every** input, without running it. You say what callers must pass
+(`requires`) and what they get back (`ensures`); it checks that, and also
+integer overflow, division by zero, ranges and `Assert`:
+
+```pascal
+unit middle;
+interface
+function Mid(Lo, Hi: Integer): Integer;
+implementation
+
+function Mid(Lo, Hi: Integer): Integer;
+  requires (0 <= Lo) and (Lo <= Hi);
+  ensures (Lo <= Result) and (Result <= Hi);
+begin
+  Result := (Lo + Hi) div 2;
+end;
+end.
+```
+
+```
+$ p3 verify middle.pas
+middle.pas:10:17: failed   Mid: overflow in '+'
+    when Lo = 1073741824, Hi = 1073741824
+assumed: parameters and globals start with values of their types
+p3 verify: 0 proved, 1 failed, 0 unknown
+```
+
+With `Result := Lo + (Hi - Lo) div 2` it is proved:
+
+```
+$ p3 verify middle.pas
+middle.pas:3: proved   Mid (5 checks)
+assumed: parameters and globals start with values of their types
+p3 verify: 1 proved, 0 failed, 0 unknown
+```
+
+A routine that uses something it does not support yet is reported as
+`unknown`, never skipped silently. It needs an SMT solver, z3 or cvc5, which
+you install yourself. See [docs/verification.md](docs/verification.md), and
+[Contracts](#contracts) for checking the same clauses while the program runs.
+
+### Testing: `p3 test`
+
+`p3 test` runs unit tests, with nothing to install or set up. A test is a
+procedure marked `[Test]` in the interface of a unit, and the `testing` unit
+has the checks. These are for the first `Mid` above:
+
+```pascal
+unit middletests;
+interface
+uses testing, middle;
+procedure FindsTheMiddle;
+procedure StaysInRange;
+implementation
+
+[Test]
+procedure FindsTheMiddle;
+begin
+  CheckEquals(15, Mid(10, 20));
+end;
+
+[Test]
+procedure StaysInRange;
+begin
+  CheckEquals(MaxInt - 1, Mid(MaxInt - 2, MaxInt));
+end;
+end.
+```
+
+```
+$ p3 test middletests.pas
+ok    middletests.FindsTheMiddle
+FAIL  middletests.StaysInRange: Arithmetic overflow
+p3 test: 1 passed, 1 failed
+```
+
+`--coverage` shows the lines no test ran, `--leaks` fails a test that leaves
+memory allocated, and `--filter`, `--list` and `--json` are there for picking
+tests and for tools. All of it is in
+[Unit tests: `p3 test`](#unit-tests-p3-test).
+
 ### Variables among the statements
 
 `var x := e;` anywhere in a block, and `for var i := 1 to n do`:
