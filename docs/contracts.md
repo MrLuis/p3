@@ -100,6 +100,24 @@ turn and stops at the first for which `p` is false.
 The two are words only where nothing else can be meant (`forall` before a
 name, `implies` after an expression), and not in ISO mode.
 
+## `permutation`
+
+A sort that says only that its result is sorted could fill the array with
+zeros. `permutation(A, B)` says that two arrays have the same elements, each as
+often:
+
+```pascal
+procedure Sort(var A: array of Integer);
+  ensures forall i in 0..High(A) - 1: A[i] <= A[i + 1];
+  ensures permutation(A, old(A));
+```
+
+It takes two arrays of the same element type (static, open or dynamic), and is
+false for arrays of different lengths. Only here can `old` take a whole array.
+Like a clause with a `forall`, **a clause with a `permutation` is not checked at
+run time**: it is for [`p3 verify`](verification.md). It is a word only in a
+clause, and only where nothing else is called `permutation`.
+
 ## Named predicates
 
 A clause can call a function, so what several contracts say can be given a

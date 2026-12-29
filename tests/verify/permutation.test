@@ -1,0 +1,236 @@
+; permutation(A, B) in a contract: the two arrays have the same elements, each as often. A
+; sort that says only that its result is sorted could fill the array with zeros.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc %t/good.pas | FileCheck %s --check-prefix=GOOD
+; It is not checked at run time, also with contracts on.
+; RUN: %p3-project --mode=objfpc -fcontracts %t/good.pas -o %t/good && %t/good | FileCheck %s --check-prefix=OUT
+; RUN: not %p3-project verify --mode=objfpc %t/bad.pas | FileCheck %s --check-prefix=BAD
+; RUN: %p3-project --mode=objfpc --emit-smt -fverify-strict %t/bad.pas -o - | FileCheck %s --check-prefix=STRICT
+
+; GOOD: proved   SelectionSort ({{[0-9]+}} checks); ends
+; GOOD: proved   Exchange (
+; GOOD: proved   Rotate (
+; GOOD: proved   Reals (
+; GOOD: proved   Flags (
+; GOOD: proved   Global (
+; GOOD: proved   Copied (
+; GOOD: proved   Dynamic (
+; GOOD: proved   Twice (
+; GOOD: 0 failed, 0 unknown
+; OUT: 0 1 2 3 4 231
+
+; BAD: failed   Zeros: ensures (line 6)
+; BAD: failed   Lost: ensures
+; BAD: failed   OneMore: ensures
+; BAD: failed   Other: ensures
+; BAD: failed   Longer: assertion
+; BAD: failed   Asks: assertion
+; BAD: failed   Gives: requires of Asks
+; BAD: unknown  Grid: a 'permutation' of these elements
+; BAD: unknown  Names: {{.*}}
+; BAD: proved   Row (
+
+; STRICT: ; routine Asks
+; STRICT: ; keeps its checks: a 'requires' has a 'permutation'
+
+;--- good.pas
+program sorts;
+type
+  TRow = array[1..6] of Integer;
+  TReal = array[0..3] of Double;
+  TFlags = array[0..3] of Boolean;
+  TInts = array of Integer;
+  TGrid = array[0..1] of TRow;
+var
+  R: TRow;
+  G: array[0..3] of Char;
+
+{ the smallest of what is left, again and again }
+procedure SelectionSort(var A: array of Integer);
+  ensures forall I in 0..High(A) - 1: A[I] <= A[I + 1];
+  ensures permutation(A, old(A));
+var
+  I, J, Least, T: Integer;
+begin
+  I := 0;
+  while I < Length(A) - 1 do
+  begin
+    invariant (I >= 0) and ((I < Length(A)) or (Length(A) = 0));
+    invariant forall K in 0..I - 1: A[K] <= A[K + 1];
+    invariant forall K in I..High(A): (I = 0) or (A[I - 1] <= A[K]);
+    invariant permutation(A, old(A));
+    decreases Length(A) - I;
+    Least := I;
+    for J := I + 1 to High(A) do
+    begin
+      invariant (Least >= I) and (Least < J) and (Least <= High(A));
+      invariant forall K in I..J - 1: A[Least] <= A[K];
+      if A[J] < A[Least] then
+        Least := J;
+    end;
+    T := A[I];
+    A[I] := A[Least];
+    A[Least] := T;
+    I := I + 1;
+  end;
+end;
+
+procedure Exchange(var A: TRow; I, J: Integer);
+  requires (I >= 1) and (I <= 6) and (J >= 1) and (J <= 6);
+  ensures permutation(A, old(A));
+  ensures (A[I] = old(A[J])) and (A[J] = old(A[I]));
+var
+  T: Integer;
+begin
+  T := A[I];
+  A[I] := A[J];
+  A[J] := T;
+end;
+
+procedure Rotate(var A: TRow);
+  ensures permutation(A, old(A));
+begin
+  Exchange(A, 1, 2);
+  Exchange(A, 2, 3);
+end;
+
+procedure Reals(var A: TReal);
+  ensures permutation(old(A), A);
+var
+  T: Double;
+begin
+  T := A[0]; A[0] := A[3]; A[3] := T;
+end;
+
+procedure Flags(var A: TFlags);
+  ensures permutation(A, old(A));
+var
+  T: Boolean;
+begin
+  T := A[0]; A[0] := A[1]; A[1] := A[2]; A[2] := T;
+end;
+
+procedure Global;
+  modifies G;
+  ensures permutation(G, old(G));
+var
+  C: Char;
+begin
+  C := G[1]; G[1] := G[2]; G[2] := C;
+end;
+
+procedure Copied(var A: TRow; const B: TRow);
+  ensures permutation(A, B);
+begin
+  A := B;
+  Exchange(A, 1, 6);
+end;
+
+{ (an array that no other variable is) }
+procedure Dynamic;
+var
+  A: TInts;
+begin
+  SetLength(A, 5);
+  A[0] := 3;
+  A[4] := 8;
+  SelectionSort(A);
+  Assert(Length(A) = 5);
+end;
+
+{ (what it is told of the first call goes on through the second) }
+procedure Twice(var A: array of Integer);
+  ensures permutation(A, old(A));
+begin
+  SelectionSort(A);
+  SelectionSort(A);
+end;
+
+var
+  I: Integer;
+  Q: array[0..4] of Integer;
+begin
+  for I := 0 to 4 do
+    Q[I] := (I * 3) mod 5;
+  Twice(Q);
+  for I := 0 to 4 do
+    Write(Q[I], ' ');
+  for I := 1 to 6 do
+    R[I] := I;
+  Rotate(R);
+  Dynamic;
+  WriteLn(R[1], R[2], R[3]);
+end.
+;--- bad.pas
+program bad;
+type
+  TRow = array[1..6] of Integer;
+procedure Zeros(var A: array of Integer);
+  ensures forall I in 0..High(A) - 1: A[I] <= A[I + 1];
+  ensures permutation(A, old(A));
+var
+  I: Integer;
+begin
+  for I := 0 to High(A) do
+  begin
+    invariant forall K in 0..I - 1: A[K] = 0;
+    A[I] := 0;
+  end;
+end;
+procedure Lost(var A: TRow; I, J: Integer);
+  requires (I >= 1) and (I <= 6) and (J >= 1) and (J <= 6);
+  ensures permutation(A, old(A));
+begin
+  A[I] := A[J];
+  A[J] := A[I];
+end;
+procedure OneMore(var A: TRow);
+  ensures permutation(A, old(A));
+begin
+  A[1] := A[1] div 2;
+end;
+procedure Other(var A: TRow; const B: TRow);
+  ensures permutation(A, B);
+begin
+  A[1] := B[1];
+end;
+{ (sorted twice over is not enough either) }
+procedure Longer(const A: TRow; const B: array of Integer);
+begin
+  Assert(Length(B) = 6);
+end;
+procedure Asks(var A: TRow; const B: TRow);
+  requires permutation(A, B);
+begin
+  Assert(A[1] = B[1]);
+end;
+procedure Gives(var A: TRow);
+var
+  B: TRow;
+begin
+  B := A;
+  A[2] := 7;
+  Asks(A, B);
+end;
+{ (rows, and strings, are not counted) }
+type
+  TGrid = array[0..1] of TRow;
+  TNames = array[0..3] of string;
+procedure Grid(var G: TGrid);
+  ensures permutation(G, old(G));
+begin
+end;
+procedure Names(var N: TNames);
+  ensures permutation(N, old(N));
+begin
+end;
+procedure Row(var G: TGrid);
+  ensures permutation(G[1], old(G[1]));
+var
+  T: Integer;
+begin
+  T := G[1][2]; G[1][2] := G[1][3]; G[1][3] := T;
+end;
+begin
+end.

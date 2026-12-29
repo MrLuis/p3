@@ -3512,7 +3512,7 @@ llvm::Value *CodeGenModule::emitForAll(CallExpr *E){
   return Phi;
 }
 
-/// Whether E has a `forall`: its clause is for a verifier, not checked at
+/// Whether E has a `forall` or a `permutation`: its clause is for a verifier, not checked at
 /// run time (to take it for true would be wrong under `not`).
 static bool quantified(Expr *E) {
   if (auto *P = llvm::dyn_cast<ParenExpr>(E))
@@ -3523,7 +3523,8 @@ static bool quantified(Expr *E) {
     return quantified(B->getLHS()) || quantified(B->getRHS());
   if (auto *C = llvm::dyn_cast<CallExpr>(E)) {
     auto *BD = llvm::dyn_cast_or_null<BuiltinDecl>(C->getDecl());
-    if (BD && BD->getBuiltinKind() == BuiltinKind::ForAll)
+    if (BD && (BD->getBuiltinKind() == BuiltinKind::ForAll ||
+               BD->getBuiltinKind() == BuiltinKind::Permutation))
       return true;
     return llvm::any_of(C->getArgs(), quantified);
   }

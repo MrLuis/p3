@@ -129,6 +129,13 @@ type
     isKnown: boolean;
     chars: TPtrList;        { of PStr }
   end;
+  TCounting = array[1..3] of boolean;
+  { A write of the element k of before, which gives after. }
+  PElementWrite = ^TElementWrite;
+  TElementWrite = record
+    info: TArrayInfo;
+    before, after, len, k, value: string;
+  end;
   PArrayTerm = ^TArrayTerm;
   { a forall around what is being encoded }
   PQuant = ^TQuant;
@@ -300,6 +307,8 @@ var
   measure: string;           { what its decreases clause was at the start }
   { the routines that call this one again, each time with a smaller measure }
   measured: TPtrList;        { of PDecl }
+  elementWrites: TPtrList;   { of PElementWrite: told where a count is asked }
+  counting: TCounting; { the functions declared (see countOf) }
   expanding: TPtrList;       { of PDecl: the functions being expanded }
   { those whose body cannot be encoded as the result of a call }
   notInto: TPtrList;         { of PDecl }
@@ -347,7 +356,8 @@ type
     records, objList, creates, ownable, reassigned, boundField, oldBoundField,
     bound, oldBound, oldState, paramsRead, trusted, relied, preload, known_,
     writes, recording, kept, keptBefore, loops, tries, expanding, notInto,
-    measured: TPtrList;
+    measured, elementWrites: TPtrList;
+    counting: TCounting;
     cur: PDecl;
     script: TBuf;
     unknownLine, obligations, raises: longint;
@@ -422,6 +432,8 @@ begin
   s.noEnd := noEnd;
   s.measure := measure;
   s.measured := measured;
+  s.elementWrites := elementWrites;
+  s.counting := counting;
   s.expanding := expanding;
   s.notInto := notInto;
   s.into := into;
@@ -495,6 +507,8 @@ begin
   noEnd := s.noEnd;
   measure := s.measure;
   measured := s.measured;
+  elementWrites := s.elementWrites;
+  counting := s.counting;
   expanding := s.expanding;
   notInto := s.notInto;
   into := s.into;
@@ -3363,11 +3377,153 @@ begin
   forAll_ := '(forall ((' + name + ' Int)) (=> ' + range_ + ' ' + body + '))';
 end;
 
+{ permutation(A, B): each value is in both arrays as often. The solver gets a
+  function count of an array and its bounds, which gives how often each value is
+  in it, and is told what each write of an element does to that: one less of the
+  old value, one more of the new. }
+
+{ Which function counts the elements of a: 0 if none does. }
+function countOf(const a: TArrayInfo): longint;
+begin
+  case a.elem.sort of
+    sortInt: countOf := 1;
+    sortBool: countOf := 2;
+    sortFP64: countOf := 3;
+  else
+    countOf := 0;
+  end;
+end;
+
+function countName(k: longint): string;
+begin
+  case k of
+    1: countName := 'count.Int';
+    2: countName := 'count.Bool';
+  else
+    countName := 'count.Double';
+  end;
+end;
+
+function countTerm(const a: TArrayInfo; const array_, len: string): string;
+var
+  r: TValues;
+begin
+  if a.isStatic then
+  begin
+    r := range(a.lo, a.hi);
+    countTerm := '(' + countName(countOf(a)) + ' ' + array_ + ' ' + loText(r) +
+                 ' ' + hiText(r) + ')';
+  end
+  else
+    countTerm := '(' + countName(countOf(a)) + ' ' + array_ + ' 0 (- ' + len +
+                 ' 1))';
+end;
+
+procedure counted(w: PElementWrite);
+var
+  old, was, less, in_: string;
+  r: TValues;
+begin
+  old := app('select', w^.before, w^.k);
+  was := countTerm(w^.info, w^.before, w^.len);
+  less := nextName('counts');
+  bufAdd(script, '(declare-const ' + less + ' (Array ' +
+         sortName(w^.info.elem.sort) + ' Int))' + #10);
+  assume(app('=', less, '(store ' + was + ' ' + old + ' (- ' +
+             app('select', was, old) + ' 1))'));
+  if w^.info.isStatic then
+  begin
+    r := range(w^.info.lo, w^.info.hi);
+    in_ := app('and', app('<=', loText(r), w^.k), app('<=', w^.k, hiText(r)));
+  end
+  else
+    in_ := app('and', app('<=', '0', w^.k), app('<', w^.k, w^.len));
+  assume(implies(in_, app('=', countTerm(w^.info, w^.after, w^.len),
+                          '(store ' + less + ' ' + w^.value + ' (+ ' +
+                          app('select', less, w^.value) + ' 1))')));
+end;
+
+function permutation(e: PNode): string;
+var
+  t: array[0..1] of TArrayTerm;
+  size: array[0..1] of string;
+  a: PNode;
+  i, k: longint;
+  ok, was: boolean;
+  elem: string;
+  saved, savedBound, savedLength, savedField: TPtrList;
+begin
+  permutation := 'true';
+  for i := 0 to 1 do
+  begin
+    a := PNode(listGet(e^.args, i));
+    while a^.kind = nkParen do
+      a := a^.inner;
+    ok := false;
+    if a^.kind = nkUnary then
+      ok := a^.uop = uoOld;
+    if ok then
+    begin
+      copyState(state, saved);
+      copyState(oldState, state);
+      copyState(bound, savedBound);
+      copyState(oldBound, bound);
+      copyState(boundLength, savedLength);
+      copyState(oldBoundLength, boundLength);
+      copyState(boundField, savedField);
+      copyState(oldBoundField, boundField);
+      was := inOld;
+      inOld := true;
+      ok := arrayTerm(a^.operand, t[i]);
+      inOld := was;
+      copyState(savedBound, bound);
+      copyState(savedLength, boundLength);
+      copyState(savedField, boundField);
+      copyState(saved, state);
+    end
+    else
+      ok := arrayTerm(a, t[i]);
+    if not ok then
+      exit;
+  end;
+  if quantified.count > 0 then
+  begin
+    unsupported('a ''permutation'' in a ''forall''', e^.b);
+    exit;
+  end;
+  k := countOf(t[0].info);
+  if (k = 0) or (t[0].info.innerCount > 0) or (t[1].info.innerCount > 0) then
+  begin
+    unsupported('a ''permutation'' of these elements', e^.b);
+    exit;
+  end;
+  if not counting[k] then
+  begin
+    elem := sortName(t[0].info.elem.sort);
+    bufAdd(script, '(declare-fun ' + countName(k) + ' ((Array Int ' + elem +
+           ') Int Int) (Array ' + elem + ' Int))' + #10);
+    counting[k] := true;
+    for i := 0 to elementWrites.count - 1 do
+      if countOf(PElementWrite(listGet(elementWrites, i))^.info) = k then
+        counted(PElementWrite(listGet(elementWrites, i)));
+  end;
+  for i := 0 to 1 do
+    if t[i].info.isStatic then
+      size[i] := num(t[i].info.hi - t[i].info.lo + 1)
+    else
+      size[i] := t[i].len;
+  permutation := app('and', app('=', size[0], size[1]),
+                     app('=', countTerm(t[0].info, t[0].term, t[0].len),
+                         countTerm(t[1].info, t[1].term, t[1].len)));
+end;
+
 procedure assignElement(s: PNode);
 var
   v, k, value: string;
   x: PNode;
   t: TArrayTerm;
+  w: PElementWrite;
+  i, row: longint;
 begin
   x := s^.target;
   { (the value first, as the compiled program does) }
@@ -3401,9 +3557,27 @@ begin
   end;
   mayModify(varAt(t.index)^.decl, varAt(t.index)^.field, x^.b);
   value := convert(v, valuesOf(s^.value^.typ), t.info.elem, s^.value^.b);
+  row := t.pathCount;
   t.path[t.pathCount] := k;
   t.pathCount := t.pathCount + 1;
+  if path = 'false' then
+    exit;
   assign(t.index, put(current(t.index), t, 0, value));
+  if t.info.isString or (t.info.innerCount > 0) or (countOf(t.info) = 0) then
+    exit;
+  new(w);
+  w^.info := t.info;
+  w^.before := t.term;
+  w^.len := t.len;
+  w^.k := k;
+  w^.value := value;
+  w^.after := current(t.index);
+  for i := 0 to row - 1 do
+    w^.after := app('select', w^.after, t.path[i]);
+  if counting[countOf(t.info)] then
+    counted(w)
+  else
+    listAdd(elementWrites, w);
 end;
 
 function opSpelling(op: TBinaryOp): string;
@@ -5364,6 +5538,10 @@ begin
   noEnd := '';
   measure := '';
   listInit(measured);
+  listInit(elementWrites);
+  counting[1] := false;
+  counting[2] := false;
+  counting[3] := false;
   listInit(seenStatements);
 end;
 
@@ -6696,6 +6874,8 @@ begin
   begin
     if d^.builtin = bkForAll then
       exit(forAll_(e));
+    if d^.builtin = bkPermutation then
+      exit(permutation(e));
     if (d^.builtin = bkSizeOf) and (e^.args.count = 1) then { (not evaluated) }
     begin
       arg := PNode(listGet(e^.args, 0));
@@ -9534,6 +9714,8 @@ begin
     assume(implies(path, cond));
     required := c;
   end;
+  if counting[1] or counting[2] or counting[3] then { (the entry cannot check it) }
+    keepChecks('a ''requires'' has a ''permutation''');
   if required <> nil then
     reach('requires', required^.loc);
   for i := 0 to cur^.contracts.count - 1 do

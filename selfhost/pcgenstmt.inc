@@ -2348,8 +2348,8 @@ end;
 
 { The requires (or ensures) of r: where switched on, EAssertionFailed
   (objfpc) or a runtime error when false, naming the routine and the line. }
-{ Whether e has a forall: its clause is for a verifier, not checked at run
-  time (to take it for true would be wrong under not). }
+{ Whether e has a forall or a permutation: its clause is for a verifier, not
+  checked at run time (to take it for true would be wrong under not). }
 function quantified(e: PNode): boolean;
 var
   i: longint;
@@ -2362,7 +2362,7 @@ begin
     nkCall:
       begin
         if (e^.callDecl <> nil) and (e^.callDecl^.kind = dkBuiltin) then
-          if e^.callDecl^.builtin = bkForAll then
+          if e^.callDecl^.builtin in [bkForAll, bkPermutation] then
             exit(true);
         for i := 0 to e^.args.count - 1 do
           if quantified(PNode(listGet(e^.args, i))) then

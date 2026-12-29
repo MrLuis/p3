@@ -751,6 +751,50 @@ Type *Checker::checkForAll(CallExpr *E) {
   return Ctx.getBooleanType();
 }
 
+/// permutation(A, B): two arrays of the same element type.
+Type *Checker::checkPermutation(CallExpr *E) {
+  llvm::ArrayRef<Expr *> Args = E->getArgs();
+  if (Args.size() != 2) {
+    for (Expr *Arg : Args)
+      check(Arg);
+    Diags.error(E->getBeginLoc(), "'permutation' expects two arrays",
+                {E->getRange()});
+    return errorType();
+  }
+  Type *Elem[2] = {};
+  for (int I = 0; I < 2; ++I) {
+    Expr *Inner = Args[I];
+    while (auto *P = llvm::dyn_cast<ParenExpr>(Inner))
+      Inner = P->getInner();
+    const Expr *Saved = OldArray;
+    OldArray = Inner;
+    Type *T = check(Args[I]);
+    OldArray = Saved;
+    if (T->isError())
+      return errorType();
+    if (auto *A = llvm::dyn_cast<ArrayType>(T))
+      Elem[I] = A->getElementType();
+    else if (auto *O = llvm::dyn_cast<OpenArrayType>(T))
+      Elem[I] = O->getElementType();
+    else if (auto *D = llvm::dyn_cast<DynArrayType>(T))
+      Elem[I] = D->getElementType();
+    else {
+      Diags.error(Args[I]->getBeginLoc(),
+                  "'permutation' expects an array, not " + quoted(T),
+                  {Args[I]->getRange()});
+      return errorType();
+    }
+  }
+  if (Elem[0] != Elem[1]) {
+    Diags.error(E->getBeginLoc(),
+                "'permutation' expects arrays of the same element type, not " +
+                    quoted(Elem[0]) + " and " + quoted(Elem[1]),
+                {E->getRange()});
+    return errorType();
+  }
+  return Ctx.getBooleanType();
+}
+
 Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
                            llvm::ArrayRef<Type *> ArgTypes){
   if (BD->getBuiltinKind() == BuiltinKind::Slice)

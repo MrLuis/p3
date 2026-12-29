@@ -1535,6 +1535,7 @@ var
   clauseLoc: TLoc; { the clause being checked }
   forAllVars: TPtrList; { of PDecl: the variables of the foralls being checked }
   inForAll: boolean; { checking a forall }
+  oldArray: PNode; { the operand of an old that can be a whole array: permutation's }
   oldValues: TPtrList;
   { the call checked for a value of type wantedType (checkValueFor) }
   wantedCall: PNode;
@@ -17604,6 +17605,7 @@ begin
   nullSafeHere := false;
   nilPointersHere := false;
   checkingInterfaceOnly := false;
+  oldArray := nil;
   listInit(pendingInterfaces);
   mapInit(classRefs);
   addrOfTarget := nil;

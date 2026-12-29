@@ -272,6 +272,9 @@ class Checker : public StmtVisitor<Checker>,
   /// The variables of the `forall`s being checked.
   llvm::SmallVector<const VarDecl *, 2> ForAllVars;
   Type *checkForAll(CallExpr *E);
+  /// The operand of an `old` that can be a whole array: permutation's.
+  const Expr *OldArray = nullptr;
+  Type *checkPermutation(CallExpr *E);
   llvm::SmallVector<Expr *, 4> OldValues;
   void checkContracts(RoutineDecl *R, bool Ensures);
   bool isNothing(Expr *E) const;

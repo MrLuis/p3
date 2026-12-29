@@ -424,6 +424,27 @@ arrays it writes: say what is kept in the contract or the `invariant`. A
 solver can give up on a `forall`; that is `failed` or `unknown`, never
 `proved`.
 
+### Sorts
+
+`permutation(A, old(A))` says that a sort loses nothing and adds nothing (see
+[contracts.md](contracts.md#permutation)). An exchange keeps it, so in a loop it
+is one more `invariant`:
+
+```pascal
+while I < Length(A) - 1 do
+begin
+  invariant permutation(A, old(A));
+  ...
+  T := A[I];
+  A[I] := A[Least];
+  A[Least] := T;
+```
+
+Followed are writes of an element (`A[i] := v`), whole arrays that are assigned,
+and what a called routine's `ensures` says. Nothing is known of the elements
+after a `FillChar` or a `Move`. The elements are numbers, Booleans, characters
+or enumerations; for others, and for strings, the routine is `unknown`.
+
 ## Objects
 
 A local variable of a class is followed when the class has only number, Boolean,
@@ -804,8 +825,8 @@ gets no entry.
 **What keeps a routine's checks**, though it is proved: a variable of others that
 it uses, an object, a nested routine or one inside another, an `out` or
 `constref` parameter, a parameter used by a nested routine, a typed constant of
-its own or one that it changes, a `requires` where checks are off, and a call to
-a routine that keeps its own.
+its own or one that it changes, a `requires` where checks are off or that has a
+`permutation`, and a call to a routine that keeps its own.
 
 **The file is a claim about exact code.** Each line is a hash of all that the
 solver was told and asked about a routine. The build encodes the routines again
