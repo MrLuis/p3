@@ -1,0 +1,112 @@
+; Inc and Dec where checks are off (A13 of docs/verification-semantics.md): with
+; {$Q-} and {$R-} they wrap in the width of the variable. With only one of them off, a
+; variable narrower than 64 bits is still checked. What is proved holds when it runs.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify %t/wraps.pas | FileCheck %s --check-prefix=WRAPS
+; RUN: %p3-project --mode=objfpc -fassertions %t/wraps.pas -o %t/wraps && %t/wraps | FileCheck %s --check-prefix=OUT
+; RUN: not %p3-project verify %t/checked.pas | FileCheck %s --check-prefix=CHECKED
+
+; WRAPS: proved   Wrapped (
+; WRAPS: proved   Any (
+; WRAPS: proved   TBox.Step (
+; WRAPS: 3 proved, 0 failed, 1 unknown
+; OUT: ok
+
+; CHECKED: failed   NoOverflow: overflow in Inc
+; CHECKED: failed   NoRange: overflow in Dec
+; CHECKED: failed   Sub: overflow in Inc
+; CHECKED: failed   Wrong: assertion
+; CHECKED: 0 proved, 4 failed, 0 unknown
+
+;--- wraps.pas
+program wraps;
+{$C+}{$Q-}{$R-}
+type
+  TBox = class
+    F: Integer;
+    procedure Step;
+  end;
+var
+  Box: TBox;
+
+procedure Wrapped;
+var
+  L: Integer;
+  B: Byte;
+  S: SmallInt;
+  C: Cardinal;
+begin
+  L := MaxInt - 3;
+  Inc(L, 9);
+  Assert(L = -2147483643);
+  Dec(L, 9);
+  Assert(L = MaxInt - 3);
+  B := 250;
+  Inc(B, 9);
+  Assert(B = 3);
+  Inc(B, 512);
+  Assert(B = 3);
+  Dec(B, 4);
+  Assert(B = 255);
+  S := 32767;
+  Inc(S);
+  Assert(S = -32768);
+  C := 0;
+  Dec(C);
+  Assert(C = 4294967295);
+end;
+
+procedure Any(I: Integer);
+begin
+  if I > 0 then
+  begin
+    Inc(I, MaxInt);
+    Assert(I < 0);
+  end;
+end;
+
+procedure TBox.Step;
+begin
+  F := MaxInt;
+  Inc(F);
+  Assert(F = -MaxInt - 1);
+end;
+
+begin
+  Wrapped;
+  Any(7);
+  Box := TBox.Create;
+  Box.Step;
+  WriteLn('ok');
+end.
+;--- checked.pas
+program checked;
+type
+  TSmall = 0..9;
+{$R+}{$Q-}
+procedure NoOverflow(I: Integer);
+begin
+  Inc(I);
+end;
+{$R-}{$Q+}
+procedure NoRange(B: Byte);
+begin
+  Dec(B);
+end;
+{$R-}{$Q-}
+{ (what a subrange holds outside its range is not followed) }
+procedure Sub(S: TSmall);
+begin
+  Inc(S);
+end;
+procedure Wrong(I: Integer);
+var
+  Old: Integer;
+begin
+  Old := I;
+  Inc(I);
+  Assert(I > Old);
+end;
+begin
+end.
