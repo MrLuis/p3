@@ -207,6 +207,64 @@ memory allocated, and `--filter`, `--list` and `--json` are there for picking
 tests and for tools. All of it is in
 [Unit tests: `p3 test`](#unit-tests-p3-test).
 
+### Benchmarks: `p3 bench`, and profiling: `p3 profile`
+
+`p3 bench` times the procedures marked `[Bench]`, and counts what they
+allocate. It decides how often to call them, and `Keep` stops the optimizer
+from removing work whose result nobody uses:
+
+```pascal
+unit joinbench;
+{$H+}
+interface
+uses benchmarking;
+procedure Append;
+procedure Fill;
+implementation
+
+[Bench]
+procedure Append;
+begin
+  var S := '';
+  for var I := 1 to 1000 do
+    S := S + 'x';
+  Keep(S);
+end;
+
+[Bench]
+procedure Fill;
+begin
+  var S: string;
+  SetLength(S, 1000);
+  for var I := 1 to 1000 do
+    S[I] := 'x';
+  Keep(S);
+end;
+end.
+```
+
+```
+$ p3 bench joinbench.pas
+bench               time/op     spread  allocs/op       B/op
+joinbench.Append    2.39 us    +/-1.8%          8       4025
+joinbench.Fill      1.04 us    +/-2.1%          1       1025
+```
+
+To see whether a change helped, run it with `--save=before.json`, make the
+change, and run it with `--compare=before.json`: it tells a real difference
+from noise. See [Benchmarks: `p3 bench`](#benchmarks-p3-bench).
+
+`p3 profile` shows where the time goes. It builds the program for profiling
+and runs it under [samply](https://github.com/mstange/samply), or `perf` on
+Linux, which you install yourself:
+
+```sh
+p3 profile app.pas -- 8080                  # after "--", the program's arguments
+p3 profile --bench=Append joinbench.pas     # one benchmark
+```
+
+See [docs/profiling.md](docs/profiling.md).
+
 ### Variables among the statements
 
 `var x := e;` anywhere in a block, and `for var i := 1 to n do`:
