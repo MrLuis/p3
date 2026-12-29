@@ -50,6 +50,12 @@ as values; `:=`, `if`, `case` (on an integer, a character or an enumeration), `E
 skipped silently. That includes an operator mixing a `QWord` with a signed
 number, which compiled code does as unsigned, and an `asm` block.
 
+The statements of the program are verified too, as `(main program)`: its
+variables start as 0 or as their initial value, so a `requires` that the program
+breaks is reported. So are those of a unit's initialization, where the variables
+may hold anything of their type, or 0 (rule O19 of
+[verification-semantics.md](verification-semantics.md)).
+
 ## Calls
 
 A call is not followed into the routine. Its `requires` must hold at the call;

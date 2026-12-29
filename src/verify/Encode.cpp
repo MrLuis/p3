@@ -871,6 +871,11 @@ public:
           RoutineDecl *Cur)
       : SM(SM), Directives(Directives), LangOpts(LangOpts), Opts(Opts), R(R),
         Cur(Cur), Here(Here) {}
+  /// Cur stands for the statements of a program or of a unit's initialization:
+  /// the variables declared there, by VarDecl, are Own. FromZero: nothing ran
+  /// before that could store in them, so they are 0 or their initial value.
+  const llvm::DenseSet<const VarDecl *> *Own = nullptr;
+  bool FromZero = false;
 
   void run();
 
@@ -1078,7 +1083,7 @@ private:
     O.Message = Message;
     for (const Var &V : Vars)
       if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray &&
-          !V.IsSole)
+          !V.IsSole && startOf(V.D, V.V).empty())
         O.Inputs.push_back({shown(V), V.Initial});
     std::string Claim = implies(Path, Goal);
     for (size_t K = Quantified.size(); K-- > 0;)
@@ -1117,6 +1122,46 @@ private:
       UsesSelf = true;
     }
     return SelfRef;
+  }
+
+  /// May D hold what its type cannot, as nothing was stored in it yet? (A
+  /// variable of the routine; of a program, one of type 1..9 starts as 0.)
+  bool unsetAtStart(const VarDecl *D) const {
+    return Own ? Own->contains(D) : D->getOwner() == Cur && !D->isParam();
+  }
+
+  /// What a value of type V in D, or in a part of it, is when the program
+  /// starts; "" when that is not known.
+  std::string startOf(const VarDecl *D, const Values &V) const {
+    if (!Own || !FromZero || !Own->contains(D))
+      return "";
+    if (D->getInit()) {
+      const ConstValue &C = D->getInitValue();
+      if (C.K == ConstValue::Ordinal && V.Sort != FP64)
+        return V.Sort == "Bool" ? (C.Int ? "true" : "false") : num(C.Int);
+      if (C.K == ConstValue::Real && V.Sort == FP64)
+        return fpLiteral(C.RealVal);
+      return "";
+    }
+    return V.Sort == "Bool" ? "false" : V.Sort == FP64 ? fpLiteral(0) : "0";
+  }
+
+  /// The array A of D's that Term is: all zeros when the program starts.
+  void startArray(const VarDecl *D, const ArrayInfo &A, const std::string &Term) {
+    std::string Z = D->getInit() ? "" : startOf(D, A.Elem);
+    if (Z.empty() || !A.Static)
+      return;
+    assume(app("=", Term, constArray(A, Z)));
+  }
+
+  /// The array of A's sort with Z in every place.
+  static std::string constArray(const ArrayInfo &A, std::string Z) {
+    std::string Of = "(Array Int " + A.Elem.Sort + ")";
+    for (size_t I = 0; I <= A.Inner.size(); ++I) {
+      Z = "((as const " + Of + ") " + Z + ")";
+      Of = "(Array Int " + Of + ")";
+    }
+    return Z;
   }
 
   /// The variable's index, declaring its initial value when first met.
@@ -1162,15 +1207,20 @@ private:
     bool Local =
         D->getOwner() == Cur && !D->isParam() && !D->isTypedConst();
     std::string Sort = IsArray ? A.sort() : V.Sort;
-    std::string C = declare(Name, Sort);
-    if (V.Sort == "Int") {
+    std::string C = IsArray ? "" : startOf(D, V);
+    const bool Known = !C.empty();
+    if (!Known)
+      C = declare(Name, Sort);
+    if (V.Sort == "Int" && !Known) {
       // A parameter or a global holds a value of its type; a local starts
       // with whatever bits it has.
       Values Start = V;
-      if ((Local || D->isOutParam()) && V.Bits == 0)
+      if ((Local || unsetAtStart(D) || D->isOutParam()) && V.Bits == 0)
         Start = integerValues(64, true);
       assume(within(C, Start));
     }
+    if (IsArray)
+      startArray(D, A, C);
     if (D->getOwner() != Cur)
       UsesNonLocals = true;
     unsigned I = static_cast<unsigned>(Vars.size());
@@ -1189,14 +1239,16 @@ private:
       }
       assume(within(Length, Range));
       // (a dynamic array and an ansistring start empty)
-      if (Local && (A.Dyn || (A.String && D->getType()->isAnsiString())))
+      const bool Empty = !D->getInit() && !startOf(D, Range).empty();
+      if (Empty ||
+          (Local && (A.Dyn || (A.String && D->getType()->isAnsiString()))))
         assume(app("=", Length, "0"));
       Vars[I].Length = static_cast<int>(Vars.size());
       Vars.push_back({D, Range, Length, "Int"});
       Vars.back().IsLength = true;
       Vars.back().Part = 1;
       if (A.Dyn)
-        addSole(I, Local && !D->isCaptured(), 2);
+        addSole(I, Empty || (Local && !D->isCaptured()), 2);
     }
     return static_cast<int>(I);
   }
@@ -1282,6 +1334,7 @@ private:
       if (ArrayInfo A; fieldArray(F->getType(), A)) {
         std::string C = declare(
             D->getName().Name.str() + "." + F->getName().Name.str(), A.sort());
+        startArray(D, A, C);
         Indices.push_back(static_cast<int>(Vars.size()));
         Vars.push_back({D, V, C, A.sort()});
         Vars.back().IsArray = true;
@@ -1319,11 +1372,14 @@ private:
         ++Part;
         continue;
       }
-      std::string C = declare(
-          D->getName().Name.str() + "." + F->getName().Name.str(), V.Sort);
-      if (V.Sort == "Int") {
+      std::string C = D->getInit() ? "" : startOf(D, V);
+      const bool Known = !C.empty();
+      if (!Known)
+        C = declare(D->getName().Name.str() + "." + F->getName().Name.str(),
+                    V.Sort);
+      if (V.Sort == "Int" && !Known) {
         Values Start = V;
-        if ((Local || D->isOutParam()) && V.Bits == 0)
+        if ((Local || unsetAtStart(D) || D->isOutParam()) && V.Bits == 0)
           Start = integerValues(64, true);
         assume(within(C, Start));
       }
@@ -1511,12 +1567,6 @@ private:
     return Term;
   }
 
-  /// Could D (a variable of this routine) hold what its type cannot, because
-  /// nothing was stored in it yet?
-  bool mayBeUnset(const VarDecl *D) const {
-    return D->getOwner() == Cur && !D->isParam();
-  }
-
   /// All elements of Array, a term of A's sort, are in the range of their type.
   static std::string elementsWithin(const ArrayInfo &A, const std::string &Array,
                                     const std::string &Length) {
@@ -1538,7 +1588,7 @@ private:
   /// routine, or into another variable (Strict).
   void handOver(const ArrayTerm &T, SourceLocation L) {
     if (Opts.Strict && partial(T.A.Elem) && T.D &&
-        mayBeUnset(T.D)) // (nil and the result of a function are no variable)
+        unsetAtStart(T.D)) // (nil and the result of a function are no variable)
       check(elementsWithin(T.A, T.Term, T.Length),
             "an element may be outside its type", L);
   }
@@ -1555,7 +1605,7 @@ private:
       if (Vars[I].Length >= 0)
         T.Length = current(static_cast<unsigned>(Vars[I].Length));
       handOver(T, L);
-    } else if (partial(Vars[I].V) && mayBeUnset(Vars[I].D)) {
+    } else if (partial(Vars[I].V) && unsetAtStart(Vars[I].D)) {
       check(within(current(I), Vars[I].V), "value out of range", L);
     }
   }
@@ -1614,7 +1664,7 @@ private:
     Values V = Vars[I].V;
     const VarDecl *D = Vars[I].D;
     bool Maybe = V.Sort == "Int" && V.Bits == 0 && !Vars[I].IsLength &&
-                 D->getOwner() == Cur && (!D->isParam() || isSelf(D));
+                 (unsetAtStart(D) || isSelf(D));
     std::string Old = current(I);
     std::string C = declare(baseName(I), Vars[I].Sort);
     if (V.Sort == "Int")
@@ -1622,7 +1672,7 @@ private:
     if (Maybe)
       assume(app("=>", within(Old, V), within(C, V)));
     if (const ArrayInfo &A = Vars[I].A; Opts.Strict && Vars[I].IsArray &&
-        A.Static && partial(A.Elem) && mayBeUnset(D))
+        A.Static && partial(A.Elem) && unsetAtStart(D))
       assume(app("=>", elementsWithin(A, Old, ""), elementsWithin(A, C, "")));
     if (Path != "true") // (as it was where the call is not made)
       assume(app("=>", app("not", Path), app("=", C, Old)));
@@ -2035,7 +2085,7 @@ std::string Encoder::select(IndexExpr *E) {
   bool Local =
       T.D && !T.A.String &&
       (isSelf(T.D) ? Cur->isConstructor()
-                   : T.D->getOwner() == Cur && !T.D->isParam());
+                   : unsetAtStart(T.D));
   if (T.A.Elem.Sort == "Int" && (T.A.Elem.Bits || !Local) && Path != "false") {
     if (Quantified.empty())
       assume(implies(Path, within(Sel, T.A.Elem)));
@@ -4470,12 +4520,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
     return "0";
   };
   auto Zeros = [&](const ArrayInfo &A) {
-    std::string Z = Zero(A.Elem), Of = "(Array Int " + A.Elem.Sort + ")";
-    for (size_t I = 0; I <= A.Inner.size(); ++I) {
-      Z = "((as const " + Of + ") " + Z + ")";
-      Of = "(Array Int " + Of + ")";
-    }
-    return Z;
+    return constArray(A, Zero(A.Elem));
   };
 
   RecordType *Rec = recordOf(X->getType());
@@ -5670,7 +5715,7 @@ Encoder::Guesses Encoder::guess(const Stmt *Loop, Expr *Cond, bool Until,
     Start.push_back(First(current(I)));
     std::string Text = termText(Start.back(), Loop);
     bool Exact = !Text.empty();
-    if (!Exact && current(I) == Vars[I].Initial && !Vars[I].IsLength &&
+    if (!Exact && !Own && current(I) == Vars[I].Initial && !Vars[I].IsLength &&
         (Vars[I].D->isParam() || Vars[I].D->getOwner() != Cur)) {
       Text = "old(" + shown(Vars[I]) + ")";
       Exact = true;
@@ -6022,8 +6067,8 @@ void Encoder::run() {
     meet(D, Cur->getLocation());
   if (Reasons)
     stops();
-  // Locals with an initial value.
-  for (Decl *D : Body->getDecls())
+  // Locals with an initial value. (Of a program: see startOf.)
+  for (Decl *D : Own ? llvm::ArrayRef<Decl *>() : Body->getDecls())
     if (auto *V = llvm::dyn_cast<VarDecl>(D); V && V->isInitializedVar()) {
       int I = variable(V, V->getLocation());
       if (I < 0) {
@@ -6089,6 +6134,8 @@ void Encoder::run() {
 /// be checked where code that is not proved calls it: see the entry check in
 /// the code generator (emitProofEntry), which knows these kinds of parameters.
 void Encoder::elidability() {
+  if (Own)
+    notElidable("it is not a routine");
   if (Cur->getClass() || Cur->getClassName().isValid() || Cur->isAsync() ||
       Cur->isIterator() || Cur->isVarArgs())
     notElidable("it is not a plain routine");
@@ -6146,6 +6193,9 @@ struct Walker {
   const Options &Opts;
   std::vector<Routine> Out;
   llvm::DenseSet<const RoutineDecl *> Here, Seen;
+  /// While the statements of a program or a unit are encoded: see Encoder.
+  const llvm::DenseSet<const VarDecl *> *Own = nullptr;
+  bool FromZero = false;
 
   Routine &add(const std::string &Name, SourceLocation L) {
     Routine R;
@@ -6196,43 +6246,56 @@ struct Walker {
       Routine &R = add(Name, Written->getLocation());
       R.Decl = F;
       R.Verified = F->hasAttribute("verified");
-      Encoder First(SM, Directives, LangOpts, Opts, Here, R, F);
-      First.run();
-      // A call that changes anything, and a loop, need what is met later:
-      // encode again, knowing it.
-      auto Clear = [&] {
-        R.Commands.clear();
-        R.Obligations.clear();
-        R.Guesses.clear();
-        R.Assumptions.clear();
-        R.Ends.clear();
-        R.NotElidable.clear();
-        R.Callees.clear();
-        R.Relied.clear();
-        R.Constants.clear();
-      };
-      if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
-        Clear();
-        Encoder Again(SM, Directives, LangOpts, Opts, Here, R, F);
-        Again.Preload = First.met();
-        Again.Keeps = &First.Writes;
-        Again.run();
-        if (Again.HasLoops && R.Unsupported.empty()) {
-          Clear();
-          Encoder Last(SM, Directives, LangOpts, Opts, Here, R, F);
-          Last.Preload = Again.met();
-          Last.Known = Last.Keeps = &Again.Writes;
-          Last.run();
-        }
-      }
-      if (!R.Unsupported.empty()) {
-        R.Commands.clear();
-        R.Obligations.clear();
-        R.Guesses.clear();
-        collect(R, F);
-      }
+      encodeAll(R, F);
       decls(F->getBody()->getDecls());
     }
+  }
+
+  /// Encodes the body of F as R.
+  void encodeAll(Routine &R, RoutineDecl *F) {
+    Encoder First(SM, Directives, LangOpts, Opts, Here, R, F);
+    setStart(First);
+    First.run();
+    // A call that changes anything, and a loop, need what is met later:
+    // encode again, knowing it.
+    auto Clear = [&] {
+      R.Commands.clear();
+      R.Obligations.clear();
+      R.Guesses.clear();
+      R.Assumptions.clear();
+      R.Ends.clear();
+      R.NotElidable.clear();
+      R.Callees.clear();
+      R.Relied.clear();
+      R.Constants.clear();
+    };
+    if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
+      Clear();
+      Encoder Again(SM, Directives, LangOpts, Opts, Here, R, F);
+      setStart(Again);
+      Again.Preload = First.met();
+      Again.Keeps = &First.Writes;
+      Again.run();
+      if (Again.HasLoops && R.Unsupported.empty()) {
+        Clear();
+        Encoder Last(SM, Directives, LangOpts, Opts, Here, R, F);
+        setStart(Last);
+        Last.Preload = Again.met();
+        Last.Known = Last.Keeps = &Again.Writes;
+        Last.run();
+      }
+    }
+    if (!R.Unsupported.empty()) {
+      R.Commands.clear();
+      R.Obligations.clear();
+      R.Guesses.clear();
+      collect(R, F);
+    }
+  }
+
+  void setStart(Encoder &E) const {
+    E.Own = Own;
+    E.FromZero = FromZero;
   }
 
   /// R is unknown: finds all the reasons, by encoding F again as far as what
@@ -6244,6 +6307,7 @@ struct Walker {
     for (int Time = 0; Time < 3; ++Time) { // (as in decls)
       Routine Scratch;
       Encoder E(SM, Directives, LangOpts, Opts, Here, Scratch, F);
+      setStart(E);
       E.Reasons = &Reasons;
       E.Preload = Met;
       E.Known = Time == 2 ? &Known : nullptr;
@@ -6260,15 +6324,35 @@ struct Walker {
         R.Reasons.push_back(Why);
   }
 
-  /// The statements of the program or of a unit's initialization.
-  void block(const std::string &Name, CompoundStmt *Body) {
+  /// The statements of the program (Main) or of a unit's initialization, with
+  /// the declarations of Ds: encoded as a routine without parameters. A unit
+  /// that uses this one can have called it before its initialization runs, and
+  /// a class constructor runs before the program: then nothing is known of what
+  /// the variables hold.
+  void block(const std::string &Name, CompoundStmt *Body, bool Main,
+             std::initializer_list<llvm::ArrayRef<Decl *>> Ds) {
     if (!Body || llvm::all_of(Body->getBody(), [](const Stmt *S) {
           return llvm::isa<EmptyStmt>(S);
         }))
       return;
-    Routine &R = add(Name, Body->getBeginLoc());
-    R.Unsupported = "the statements of a program or unit are not verified yet";
-    R.Reasons.push_back(R.Unsupported);
+    llvm::DenseSet<const VarDecl *> Declared;
+    FromZero = Main;
+    for (llvm::ArrayRef<Decl *> Some : Ds)
+      for (Decl *D : Some) {
+        if (auto *V = llvm::dyn_cast<VarDecl>(D))
+          Declared.insert(V);
+        auto *F = llvm::dyn_cast<RoutineDecl>(D);
+        if (F && (F->isClassInit() ||
+                  (F->getCanonical() && F->getCanonical()->isClassInit())))
+          FromZero = false;
+      }
+    Own = &Declared;
+    Block Statements({}, Body);
+    RoutineDecl F(Body->getBeginLoc(), Identifier(), /*IsFunction=*/false, {},
+                  /*HasParamList=*/false, nullptr, &Statements,
+                  /*IsForward=*/false);
+    encodeAll(add(Name, Body->getBeginLoc()), &F);
+    Own = nullptr;
   }
 };
 
@@ -6288,14 +6372,19 @@ std::vector<Routine> verify::encode(ProgramDecl *Program, UnitDecl *Unit,
     W.find(Unit->getImplementation()->getDecls());
   if (Program) {
     W.decls(Program->getBlock()->getDecls());
-    W.block("(main program)", Program->getBlock()->getBody());
+    W.block("(main program)", Program->getBlock()->getBody(), true,
+            {Program->getBlock()->getDecls()});
   }
   if (Unit) {
     if (Unit->getInterface())
       W.decls(Unit->getInterface()->getDecls());
     if (Unit->getImplementation()) {
       W.decls(Unit->getImplementation()->getDecls());
-      W.block("(unit initialization)", Unit->getImplementation()->getBody());
+      W.block("(unit initialization)", Unit->getImplementation()->getBody(),
+              false,
+              {Unit->getInterface() ? Unit->getInterface()->getDecls()
+                                    : llvm::ArrayRef<Decl *>(),
+               Unit->getImplementation()->getDecls()});
     }
   }
   W.link();

@@ -8,8 +8,8 @@
 ; RUN: %p3-project --mode=objfpc %t/good.pas -o %t/good
 ; RUN: %t/good | FileCheck %s --check-prefix=RUNNING
 ; RUN: not %p3-project verify --mode=objfpc %t/wrong.pas | FileCheck %s --check-prefix=WRONG
-; GOOD: unknown  (main program)
-; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 1 unknown
+; GOOD: proved   (main program)
+; GOOD: p3 verify: {{[0-9]+}} proved, 0 failed, 0 unknown
 ; RUNNING: RUN-OK
 ; WRONG: failed   WrongKeeps
 ; WRONG: failed   WrongWide

@@ -235,6 +235,11 @@ var
   callees, constants: TPtrList; { of PDecl }
   checkKeys: TPtrList;      { of PName }
   cur: PDecl;               { the routine being encoded }
+  { cur stands for the statements of a program or of a unit's initialization:
+    the variables declared there are owned. fromZero: nothing ran before that
+    could store in them, so they are 0 or their initial value. }
+  isBlock, fromZero: boolean;
+  owned: TPtrList;          { of PDecl }
   path: string;
   vars: TPtrList;           { of PVerVar, in the order first met }
   state: TPtrList;          { of PStr: where not the initial constant }
@@ -298,6 +303,7 @@ var
   into: boolean;             { in lookInto }
 
 function expr(e: PNode): string; forward;
+function fpLiteral(d: double): string; forward;
 procedure stmt(s: PNode); forward;
 function target(e: PNode): longint; forward;
 function flow: PFlow; forward;
@@ -1029,6 +1035,45 @@ begin
   shown := who;
 end;
 
+{ While a program's statements are encoded: does it declare d? }
+function ownsVar(d: PDecl): boolean;
+var
+  i: longint;
+begin
+  ownsVar := false;
+  if isBlock then
+    for i := 0 to owned.count - 1 do
+      if listGet(owned, i) = pointer(d) then
+        exit(true);
+end;
+
+{ What a value of type v in d, or in a part of it, is when the program starts;
+  '' when that is not known. }
+function startOf(d: PDecl; const v: TValues): string;
+begin
+  startOf := '';
+  if not fromZero or not ownsVar(d) then
+    exit;
+  if d^.init <> nil then
+  begin
+    if (d^.initValue.kind = ckOrdinal) and (v.sort <> sortFP64) then
+      if v.sort <> sortBool then
+        startOf := num(d^.initValue.intVal)
+      else if d^.initValue.intVal <> 0 then
+        startOf := 'true'
+      else
+        startOf := 'false'
+    else if (d^.initValue.kind = ckReal) and (v.sort = sortFP64) then
+      startOf := fpLiteral(d^.initValue.realVal);
+  end
+  else if v.sort = sortBool then
+    startOf := 'false'
+  else if v.sort = sortFP64 then
+    startOf := fpLiteral(0)
+  else
+    startOf := '0';
+end;
+
 procedure checkThen(const goal, message: string; loc: TLoc; assumeIt: boolean);
 var
   fid, line, col, i: longint;
@@ -1047,7 +1092,8 @@ begin
   begin
     v := varAt(i);
     if (isParamDecl(v^.decl) or (v^.decl^.owner <> cur)) and
-       not v^.isArray and not v^.isSole then
+       not v^.isArray and not v^.isSole and
+       (startOf(v^.decl, v^.values) = '') then
       inputs := inputs + ' ' + shown(v) + '=' + v^.initial;
   end;
   if inputs <> '' then { (what a counterexample gives values to) }
@@ -1654,6 +1700,42 @@ begin
   listAdd(vars, w);
 end;
 
+{ May d hold what its type cannot, as nothing was stored in it yet? (A variable
+  of the routine; of a program, one of type 1..9 starts as 0.) }
+function unsetAtStart(d: PDecl): boolean;
+begin
+  if isBlock then
+    unsetAtStart := ownsVar(d)
+  else
+    unsetAtStart := (d^.owner = cur) and not isParamDecl(d);
+end;
+
+{ The array of a's sort with z in every place. }
+function constArray(const a: TArrayInfo; z: string): string;
+var
+  i, sort: longint;
+begin
+  sort := arraySort(a) - 10 * a.innerCount;
+  for i := 0 to a.innerCount do
+  begin
+    z := '((as const ' + sortName(sort) + ') ' + z + ')';
+    sort := sort + 10;
+  end;
+  constArray := z;
+end;
+
+{ The array a of d's that term is: all zeros when the program starts. }
+procedure startArray(d: PDecl; const a: TArrayInfo; const term: string);
+var
+  z: string;
+begin
+  if (d^.init <> nil) or not a.isStatic then
+    exit;
+  z := startOf(d, a.elem);
+  if z <> '' then
+    assume(app('=', term, constArray(a, z)));
+end;
+
 { Is d a variable whose object is followed (see isObjectRec)? What it holds is
   its flags and owner, not a pointer. }
 function tracked(d: PDecl): boolean;
@@ -1674,7 +1756,7 @@ var
   c, len: string;
   w, l: PVerVar;
   info: TArrayInfo;
-  isArray, isLocal: boolean;
+  isArray, isLocal, known, empty: boolean;
 begin
   { (not what is known of an object variable: it has no value here) }
   for i := 0 to vars.count - 1 do
@@ -1725,16 +1807,23 @@ begin
              ((d^.init = nil) or d^.isInitVar);
   if isArray then
     v.sort := arraySort(info);
-  c := declare(nameStr(d^.ident.name), v.sort);
-  if v.sort = sortInt then
+  c := '';
+  if not isArray then
+    c := startOf(d, v);
+  known := c <> '';
+  if not known then
+    c := declare(nameStr(d^.ident.name), v.sort);
+  if (v.sort = sortInt) and not known then
   begin
     { a parameter or a global holds a value of its type; a local starts with
       whatever bits it has }
     start := v;
-    if (isLocal or d^.isOut) and (v.bits = 0) then
+    if (isLocal or unsetAtStart(d) or d^.isOut) and (v.bits = 0) then
       start := integerValues(64, true);
     assume(within(c, start));
   end;
+  if isArray then
+    startArray(d, info, c);
   if d^.owner <> cur then
     usesNonLocals := true;
   w := newVar(d, v, c);
@@ -1752,7 +1841,8 @@ begin
       lengths.maxValue := info.capacity;
     assume(within(len, lengths));
     { (a dynamic array and an ansistring start empty) }
-    if isLocal and
+    empty := (d^.init = nil) and (startOf(d, lengths) <> '');
+    if empty or isLocal and
        (info.isDyn or (info.isString and (d^.varType^.kind = tyAnsiString))) then
       assume(app('=', len, '0'));
     w^.lengthVar := vars.count;
@@ -1761,7 +1851,7 @@ begin
     l^.part := 1;
     listAdd(vars, l);
     if info.isDyn then
-      addSole(vars.count - 2, isLocal and not d^.captured, 2);
+      addSole(vars.count - 2, empty or isLocal and not d^.captured, 2);
   end;
 end;
 
@@ -1935,7 +2025,7 @@ var
   v, start, bv: TValues;
   c, len: string;
   w: PVerVar;
-  isLocal, self_, isString: boolean;
+  isLocal, self_, isString, known: boolean;
   info: TArrayInfo;
 begin
   for i := 0 to records.count - 1 do
@@ -2004,6 +2094,7 @@ begin
     begin
       v.sort := arraySort(info);
       c := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name), v.sort);
+      startArray(d, info, c);
       listAdd(r^.indices, newStr(intToStr(vars.count)));
       w := newVar(d, v, c);
       w^.isArray := true;
@@ -2046,11 +2137,16 @@ begin
       listAdd(r^.indices, newStr('-1'));
       continue;
     end;
-    c := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name), v.sort);
-    if v.sort = sortInt then
+    c := '';
+    if d^.init = nil then
+      c := startOf(d, v);
+    known := c <> '';
+    if not known then
+      c := declare(nameStr(d^.ident.name) + '.' + nameStr(f^.ident.name), v.sort);
+    if (v.sort = sortInt) and not known then
     begin
       start := v;
-      if (isLocal or d^.isOut) and (v.bits = 0) then
+      if (isLocal or unsetAtStart(d) or d^.isOut) and (v.bits = 0) then
         start := integerValues(64, true);
       assume(within(c, start));
     end;
@@ -2306,13 +2402,6 @@ begin
   isTypedConst := (d^.init <> nil) and not d^.isInitVar;
 end;
 
-{ Could d (a variable of this routine) hold what its type cannot, because
-  nothing was stored in it yet? }
-function mayBeUnset(d: PDecl): boolean;
-begin
-  mayBeUnset := (d^.owner = cur) and not isParamDecl(d);
-end;
-
 { All elements of array_, a term of a's sort, are in the range of their type. }
 function elementsWithin(const a: TArrayInfo; const array_, len: string): string;
 var
@@ -2344,7 +2433,7 @@ procedure handOverArray(const t: TArrayTerm; loc: TLoc);
 begin
   { (nil and the result of a function are no variable) }
   if strictOn and partial(t.info.elem) and (t.decl <> nil) then
-    if mayBeUnset(t.decl) then
+    if unsetAtStart(t.decl) then
       check(elementsWithin(t.info, t.term, t.len),
             'an element may be outside its type', loc);
 end;
@@ -2368,7 +2457,7 @@ begin
       t.len := current(v^.lengthVar);
     handOverArray(t, loc);
   end
-  else if partial(v^.values) and mayBeUnset(v^.decl) then
+  else if partial(v^.values) and unsetAtStart(v^.decl) then
     check(within(current(i), v^.values), 'value out of range', loc);
 end;
 
@@ -2615,7 +2704,7 @@ begin
   v := varAt(i)^.values;
   d := varAt(i)^.decl;
   maybe := (v.sort = sortInt) and (v.bits = 0) and not varAt(i)^.isLength and
-           (d^.owner = cur) and (not isParamDecl(d) or isSelf(d));
+           (unsetAtStart(d) or isSelf(d));
   written(i);
   if varAt(i)^.isSole then
   begin
@@ -2633,7 +2722,7 @@ begin
     assume(app('=>', within(was, v), within(c, v)));
   if strictOn and varAt(i)^.isArray then
     if varAt(i)^.info.isStatic and partial(varAt(i)^.info.elem) and
-       mayBeUnset(d) then
+       unsetAtStart(d) then
       assume(app('=>', elementsWithin(varAt(i)^.info, was, ''),
                  elementsWithin(varAt(i)^.info, c, '')));
   if path <> 'true' then { (as it was where the call is not made) }
@@ -3003,7 +3092,7 @@ begin
     if isSelf(t.decl) then
       isLocal := cur^.methodKind = mtConstructor
     else
-      isLocal := (t.decl^.owner = cur) and not isParamDecl(t.decl);
+      isLocal := unsetAtStart(t.decl);
   if (t.info.elem.sort = sortInt) and ((t.info.elem.bits <> 0) or not isLocal) and
      (path <> 'false') then
     if quantified.count = 0 then
@@ -6503,18 +6592,8 @@ begin
 end;
 
 function zeros(const a: TArrayInfo; at: TLoc): string;
-var
-  z: string;
-  i, sort: longint;
 begin
-  z := zero(a.elem, at);
-  sort := arraySort(a) - 10 * a.innerCount;
-  for i := 0 to a.innerCount do
-  begin
-    z := '((as const ' + sortName(sort) + ') ' + z + ')';
-    sort := sort + 10;
-  end;
-  zeros := z;
+  zeros := constArray(a, zero(a.elem, at));
 end;
 
 { FillChar(x, n, v). A whole variable of zeros, or n bytes of an array. }
@@ -7633,7 +7712,7 @@ begin
     i := ch^.index;
     text := termText(ch^.start, loop);
     exact := text <> '';
-    if not exact and (current(i) = varAt(i)^.initial) and
+    if not exact and not isBlock and (current(i) = varAt(i)^.initial) and
        not varAt(i)^.isLength and
        (isParamDecl(varAt(i)^.decl) or (varAt(i)^.decl^.owner <> cur)) then
     begin
@@ -8701,6 +8780,8 @@ var
   isRec, isArray: boolean;
   c: PContract;
 begin
+  if isBlock then
+    keepChecks('it is not a routine');
   if (cur^.ownerClass <> nil) or identValid(cur^.methodClassName) or
      (cur^.asyncType <> nil) or (cur^.iterType <> nil) or cur^.isVarArgs then
     keepChecks('it is not a plain routine');
@@ -8819,7 +8900,8 @@ begin
     meet(PDecl(listGet(preload, i)), cur^.loc);
   if collecting and failed then
     note;
-  { locals with an initial value }
+  { locals with an initial value (of a program: see startOf) }
+  if not isBlock then
   for i := 0 to body^.decls.count - 1 do
   begin
     d := PDecl(listGet(body^.decls, i));
@@ -9209,7 +9291,7 @@ begin
       break;
     end;
   new(r);
-  if strictOn then
+  if strictOn and not isBlock then
   begin
     r^.decl := f;
     r^.name := routineName(written);
@@ -9301,11 +9383,42 @@ begin
   end;
 end;
 
-{ The statements of the program or of a unit's initialization. }
-procedure statements(var outText: TBuf; const name: string; body: PNode);
+{ Notes the variables that decls declares as those of the program's statements,
+  or the unit's. }
+procedure ownDecls(const decls: TPtrList);
+var
+  i: longint;
+  d: PDecl;
+begin
+  for i := 0 to decls.count - 1 do
+  begin
+    d := PDecl(listGet(decls, i));
+    if d^.kind = dkVar then
+      listAdd(owned, d)
+    else if d^.kind = dkRoutine then
+    begin
+      if d^.classInit <> ciNone then
+        fromZero := false;
+      if d^.canonical <> nil then
+        if d^.canonical^.classInit <> ciNone then
+          fromZero := false;
+    end;
+  end;
+end;
+
+{ The statements of the program or of a unit's initialization, with the
+  variables in owned: encoded as a routine without parameters. A unit that uses
+  this one can have called it before its initialization runs, and a class
+  constructor runs before the program: then fromZero is false, as nothing is
+  known of what the variables hold. }
+procedure statements(var outText: TBuf; const name: string; body: PNode;
+                     var encoded: TPtrList);
 var
   i: longint;
   any: boolean;
+  id: TIdent;
+  f: PDecl;
+  h: PHere;
 begin
   if body = nil then
     exit;
@@ -9313,11 +9426,21 @@ begin
   for i := 0 to body^.stmts.count - 1 do
     if PNode(listGet(body^.stmts, i))^.kind <> nkEmpty then
       any := true;
-  if any then
-    bufAdd(outText, '; routine ' + name + ' (line ' +
-           intToStr(locLine(body^.b)) + ')' + #10 +
-           '; unknown: the statements of a program or unit are not verified ' +
-           'yet' + #10);
+  if not any then
+    exit;
+  id.name := intern(name);
+  id.spelling := id.name;
+  id.loc := body^.b;
+  f := newDecl(dkRoutine, id, body^.b);
+  f^.body := PBlock(arenaAlloc(sizeof(TBlock)));
+  f^.body^.body := body;
+  new(h);
+  h^.decl := f;
+  h^.name := name + ' (line ' + intToStr(locLine(body^.b)) + ')';
+  listAdd(here, h);
+  isBlock := true;
+  addRoutine(outText, f, f, encoded);
+  isBlock := false;
 end;
 
 procedure emitSmtLib(var outText: TBuf; root: PDecl; isoMode,
@@ -9333,24 +9456,34 @@ begin
   noEnsures := checksOnly;
   listInit(seen);
   listInit(here);
+  listInit(owned);
+  isBlock := false;
+  fromZero := root^.kind = dkProgram;
   if root^.kind = dkProgram then
   begin
+    ownDecls(root^.progBlock^.decls);
     findRoutines(root^.progBlock^.decls);
     routines(outText, root^.progBlock^.decls, seen, encoded);
-    statements(outText, '(main program)', root^.progBlock^.body);
+    statements(outText, '(main program)', root^.progBlock^.body, encoded);
   end
   else
   begin
     if root^.iface <> nil then
+    begin
+      ownDecls(root^.iface^.decls);
       findRoutines(root^.iface^.decls);
+    end;
     if root^.impl <> nil then
+    begin
+      ownDecls(root^.impl^.decls);
       findRoutines(root^.impl^.decls);
+    end;
     if root^.iface <> nil then
       routines(outText, root^.iface^.decls, seen, encoded);
     if root^.impl <> nil then
     begin
       routines(outText, root^.impl^.decls, seen, encoded);
-      statements(outText, '(unit initialization)', root^.impl^.body);
+      statements(outText, '(unit initialization)', root^.impl^.body, encoded);
     end;
   end;
 end;

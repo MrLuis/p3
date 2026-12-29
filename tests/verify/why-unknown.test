@@ -30,11 +30,10 @@
 ; WHY-NEXT:     and: a call of 'Flush' (line 58)
 ; What a generic routine names has no types: that is the one reason.
 ; WHY-NEXT: :61: unknown  Pick: a generic routine, which has types only where it is used (line 61)
-; WHY-NEXT: :69: unknown  (main program): the statements of a program or unit are not verified yet
+; WHY-NEXT: :69: proved   (main program) (0 checks)
 ; WHY-NEXT: why unknown: the routines that have only this reason, and all that have it
 ; WHY-NEXT: {{^}}     1      2  a call of 'page'
 ; WHY-NEXT: {{^}}     1      1  a generic routine, which has types only where it is used
-; WHY-NEXT: {{^}}     1      1  the statements of a program or unit are not verified yet
 ; WHY-NEXT: {{^}}     0      2  'in' of a set with an element that is not a constant
 ; WHY-NEXT: {{^}}     0      2  'setlength' of this type: a dynamic array
 ; WHY-NEXT: {{^}}     0      2  a call of 'flush'
@@ -48,7 +47,7 @@
 ; PLAIN-NEXT: unknown  Inside: this statement: a 'for in' loop (line 31)
 
 ; JSON: "name":"Three","reason":"'SetLength' of this type: a dynamic array (line 21)","reasons":["'SetLength' of this type: a dynamic array (line 21)","writing an element of a dynamic array (line 24)","a call of 'Flush' (line 25)"],"status":"unknown"}
-; JSON-SAME: "name":"(main program)","reason":"[[MAIN:[^"]*]]","reasons":["[[MAIN]]"],"status":"unknown"}
+; JSON-SAME: "name":"Pick","reason":"[[ONE:[^"]*]]","reasons":["[[ONE]]"],"status":"unknown"}
 
 ; SMT: ; routine Three (line 18)
 ; SMT-NEXT: ; unknown: 'SetLength' of this type: a dynamic array (line 21)
