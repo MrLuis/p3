@@ -31,13 +31,22 @@ if is32:  # the first entry becomes one for a value of 4 in the same page
     struct.pack_into("<H", data, raw_of(table) + 8, 0x3000 | use)
     open(path, "wb").write(data)
     sys.exit(0)
+# the first DIR64 entry of any block (an ld that is itself an old one, 2.38 for
+# one, wrote HIGHLOW ones before it)
+left = struct.unpack_from("<I", data, pe + 24 + 156)[0]
 for i in range(sections):
     va, size, raw = struct.unpack_from("<III", data, pe + 24 + opt_size + 40 * i + 12)
     if va <= table < va + size:
-        at = table - va + raw + 8  # the first block's first entry
-        entry = struct.unpack_from("<H", data, at)[0]
-        assert entry >> 12 == 10, "a DIR64 entry"
-        struct.pack_into("<H", data, at, 0x3000 | entry & 0xFFF)
-        open(path, "wb").write(data)
-        sys.exit(0)
+        block = table - va + raw
+        while left >= 8:  # a page, the block's size, its entries
+            size = struct.unpack_from("<I", data, block + 4)[0]
+            for at in range(block + 8, block + size, 2):
+                entry = struct.unpack_from("<H", data, at)[0]
+                if entry >> 12 == 10:
+                    struct.pack_into("<H", data, at, 0x3000 | entry & 0xFFF)
+                    open(path, "wb").write(data)
+                    sys.exit(0)
+            block += size
+            left -= size
+        sys.exit("no DIR64 relocation in " + path)
 sys.exit("no relocations in " + path)
