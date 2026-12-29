@@ -1817,11 +1817,12 @@ bool Parser::parseInvalidatesClause(llvm::SmallVectorImpl<Identifier> &Names) {
   return expect(tok::semi, "after the 'invalidates' clause");
 }
 
-/// At `requires E;` or `ensures E;` (Turbo/FPC modes; not reserved words).
+/// At `requires E;`, `ensures E;`, `modifies A;` or `decreases E;` (Turbo/FPC
+/// modes; not reserved words).
 bool Parser::atContract() {
   return LangOpts.Mode != LangMode::ISO &&
          (isIdentifierNamed("requires") || isIdentifierNamed("ensures") ||
-          isIdentifierNamed("modifies")) &&
+          isIdentifierNamed("modifies") || isIdentifierNamed("decreases")) &&
          !peekToken().isOneOf(tok::colon, tok::comma, tok::equal);
 }
 
@@ -1829,6 +1830,7 @@ bool Parser::parseContract(
     llvm::SmallVectorImpl<RoutineDecl::Contract> &Contracts) {
   bool Ensures = isIdentifierNamed("ensures");
   bool Modifies = isIdentifierNamed("modifies");
+  bool Decreases = isIdentifierNamed("decreases");
   SourceLocation L = consumeToken();
   if (Modifies) {
     do {
@@ -1844,9 +1846,12 @@ bool Parser::parseContract(
   InEnsures = false;
   if (!Cond)
     return false;
-  Contracts.push_back({Ensures, L, Cond});
+  Contracts.push_back({Ensures, L, Cond, false, Decreases});
   return expect(tok::semi, std::string("after the '") +
-                               (Ensures ? "ensures" : "requires") + "' clause");
+                               (Ensures     ? "ensures"
+                                : Decreases ? "decreases"
+                                            : "requires") +
+                               "' clause");
 }
 
 RoutineDecl *Parser::parseRoutineDecl(bool HeadingOnly) {
@@ -2038,9 +2043,10 @@ RoutineDecl *Parser::parseRoutineDeclImpl(bool HeadingOnly) {
   auto NoContracts = [&] {
     for (const RoutineDecl::Contract &C : Contracts)
       Diags.error(C.Loc, std::string("'") +
-                             (C.Modifies  ? "modifies"
-                              : C.Ensures ? "ensures"
-                                          : "requires") +
+                             (C.Modifies    ? "modifies"
+                              : C.Decreases ? "decreases"
+                              : C.Ensures   ? "ensures"
+                                            : "requires") +
                              "' is only allowed where the routine has its body");
     Contracts.clear();
   };

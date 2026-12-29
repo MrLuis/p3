@@ -3558,7 +3558,7 @@ void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
 /// Always: all of them, switched on or not (the entry of a proved routine).
 void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures, bool Always){
   for (const RoutineDecl::Contract &C : R->getContracts()) {
-    if (C.Ensures != Ensures || C.Modifies ||
+    if (C.Ensures != Ensures || C.Modifies || C.Decreases ||
         (!Always && (!contractsOn(C.Loc) || quantified(C.Cond))))
       continue;
     setDebugLoc(C.Loc);

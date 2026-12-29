@@ -892,6 +892,7 @@ public:
     llvm::DenseSet<const Decl *> Modified;
     bool PartlyModified = false;
     bool All = false; ///< it calls something that may change anything
+    std::vector<RoutineDecl *> Calls;
   };
   std::map<const RoutineDecl *, Reach> *Reaches = nullptr;
   /// The variables that only this file can name.
@@ -953,6 +954,9 @@ private:
   std::vector<std::vector<Flow>> Tries;
   unsigned Raises = 0; ///< how often mayRaise split the path
   std::string NoEnd; ///< why the routine may not end
+  std::string Measure; ///< what its decreases clause was at the start
+  /// The routines that call this one again, each time with a smaller measure.
+  llvm::SmallPtrSet<const RoutineDecl *, 4> Measured;
 
   void written(unsigned I) {
     for (const Stmt *L : Recording)
@@ -1727,6 +1731,7 @@ private:
              const FieldDecl *Field, Receiver On);
   void passOn(RoutineDecl *F, Receiver On, bool Changing);
   void mayReach(const RoutineDecl *F);
+  bool comesBack(RoutineDecl *F);
   bool leaves(RoutineDecl *F, const std::string &Name, const VarDecl *D,
               const FieldDecl *Field);
   /// (Text: where a string is wanted, what the result is.)
@@ -1753,9 +1758,11 @@ private:
   /// The routines whose body cannot be encoded as the result of a call.
   std::vector<const RoutineDecl *> NotInto;
   bool Into = false; ///< in lookInto
-  void calls(const RoutineDecl *F) {
+  void calls(RoutineDecl *F) {
     if (!llvm::is_contained(R.Callees, F))
       R.Callees.push_back(F);
+    if (Scouting && !llvm::is_contained(Mine.Calls, F))
+      Mine.Calls.push_back(F);
   }
   std::vector<const RoutineDecl *> Expanding; ///< the functions being expanded
   /// Is what is being encoded computed when the program runs? Not in the
@@ -3819,6 +3826,22 @@ void Encoder::mayReach(const RoutineDecl *F) {
   Mine.Modified.insert(R.Modified.begin(), R.Modified.end());
 }
 
+/// Does F call this routine, or one that does?
+bool Encoder::comesBack(RoutineDecl *F) {
+  if (Scouting) // (only what is named and changed is asked for)
+    return false;
+  std::vector<RoutineDecl *> Met{F};
+  for (size_t I = 0; I < Met.size(); ++I) {
+    if (Met[I] == Cur)
+      return true;
+    if (Here.contains(Met[I]))
+      for (RoutineDecl *G : reachOf(Met[I]).Calls)
+        if (!llvm::is_contained(Met, G))
+          Met.push_back(G);
+  }
+  return false;
+}
+
 /// Does F leave the variable D, or its field, as it is while it runs?
 bool Encoder::leaves(RoutineDecl *F, const std::string &Name, const VarDecl *D,
                      const FieldDecl *Field) {
@@ -4178,10 +4201,13 @@ std::string Encoder::invoke(RoutineDecl *Written,
       share(Arg);
   }
   std::vector<const RoutineDecl::Contract *> Changes;
+  const RoutineDecl::Contract *Smaller = nullptr;
   bool Promises = false;
   for (const RoutineDecl::Contract &C : F->getContracts()) {
     if (C.Modifies) {
       Changes.push_back(&C);
+    } else if (C.Decreases) {
+      Smaller = &C;
     } else if (C.Ensures) {
       Promises = true;
     } else {
@@ -4193,6 +4219,21 @@ std::string Encoder::invoke(RoutineDecl *Written,
                 std::to_string(SM.getPresumedLoc(C.Loc).Line) + ")",
             L);
     }
+  }
+  // A call that comes back to this routine: the measure is smaller there, and
+  // is never negative, so there is a last one.
+  bool Back = Smaller && !Measure.empty() && (F == Cur || comesBack(F));
+  if (Back) {
+    std::string Then = Clause(*Smaller);
+    if (failed())
+      return "0";
+    check(app(">=", Then, "0"),
+          "decreases may be negative: the recursion may not end", L);
+    check(app("<", Then, Measure),
+          "decreases may not get smaller: the recursion may not end", L);
+    Measured.insert(F);
+  } else if (F == Cur) {
+    mayNotEnd("a recursive call");
   }
 
   // What the routine changes.
@@ -4300,9 +4341,9 @@ std::string Encoder::invoke(RoutineDecl *Written,
   if (Given)
     reach("after " + Name, L);
   chosen("call " + Name, L, Before, Made, Mark);
-  if (F == Cur)
-    mayNotEnd("a recursive call");
-  else if ((Promises || !Changes.empty()) && !llvm::is_contained(R.Relied, F))
+  // (that this one ends rests on the others that it calls ending)
+  if (F != Cur && (Promises || !Changes.empty() || Back) &&
+      !llvm::is_contained(R.Relied, F))
     R.Relied.push_back(F);
   std::string Trust = Promises || !Changes.empty()
                           ? "the contract of " + Name + " holds, and it returns"
@@ -5480,7 +5521,7 @@ bool Encoder::newObject(Expr *E) {
   std::string Name = Written->getName().Spelling.str();
   bool Lists = false;
   for (const RoutineDecl::Contract &C : F->getContracts()) {
-    if (!C.Modifies && !C.Ensures) {
+    if (!C.Modifies && !C.Ensures && !C.Decreases) {
       unsupported("a constructor with a requires: '" + Name + "'", L);
       return true;
     }
@@ -6252,7 +6293,7 @@ void Encoder::run() {
   SourceLocation Required; // (the last one)
   for (const RoutineDecl::Contract &C : Cur->getContracts())
     if (!C.Ensures) {
-      if (C.Modifies)
+      if (C.Modifies || C.Decreases)
         continue;
       InClause = true;
       std::string Cond = expr(C.Cond);
@@ -6264,6 +6305,16 @@ void Encoder::run() {
     }
   if (Required.isValid())
     reach("requires", Required);
+  for (const RoutineDecl::Contract &C : Cur->getContracts())
+    if (C.Decreases) {
+      InClause = true;
+      std::string V = expr(C.Cond);
+      InClause = false;
+      if (stops())
+        return;
+      Measure = declare("measure", "Int");
+      assume(app("=", Measure, V));
+    }
   stmt(Body->getBody());
   if (Path != "false" || Reasons) {
     SourceLocation End = Body->getBody()->getRange().getEnd();
@@ -6285,9 +6336,17 @@ void Encoder::run() {
                             "thread changes");
   for (const std::string &A : Trusted)
     R.Assumptions.push_back(A);
+  if (NoEnd.empty() && !failed() && !Reasons)
+    for (const RoutineDecl *F : R.Callees)
+      if (F != Cur && !Measured.contains(F) &&
+          comesBack(const_cast<RoutineDecl *>(F))) {
+        mayNotEnd("a recursive call through '" + F->getName().Spelling.str() +
+                  "'");
+        break;
+      }
   if (!NoEnd.empty())
     R.Ends = NoEnd;
-  else if (HasLoops)
+  else if (HasLoops || !Measured.empty())
     R.Ends = "yes";
 }
 
@@ -6340,7 +6399,7 @@ void Encoder::elidability() {
       R.Constants.push_back(V.D);
   }
   for (const RoutineDecl::Contract &C : Cur->getContracts())
-    if (!C.Ensures && !C.Modifies &&
+    if (!C.Ensures && !C.Modifies && !C.Decreases &&
         (!overflowChecks(C.Loc) || wraps(C.Loc) ||
          !Directives.isEnabled(CheckDirectives::Range, C.Loc,
                                Opts.RangeChecks)))

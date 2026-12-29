@@ -32,6 +32,18 @@ begin
   Result := local;
 end;
 
+procedure R(n: Integer; b: Boolean);
+  // CHECK: :[[#@LINE+1]]:13: error: 'decreases' expects an integer, not 'boolean'
+  decreases b;
+  // CHECK: :[[#@LINE+1]]:3: error: a routine has one 'decreases' clause
+  decreases n;
+  // CHECK: :[[#@LINE+2]]:13: error: use of undeclared identifier 'old'
+  // CHECK: :[[#@LINE+1]]:3: error: a routine has one 'decreases' clause
+  decreases old(n);
 begin
+end;
+
+begin
+  R(1, True);
   WriteLn(F(1));
 end.

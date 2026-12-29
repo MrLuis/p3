@@ -2386,6 +2386,7 @@ public:
     SourceLocation Loc; ///< of the word
     Expr *Cond;
     bool Modifies = false;
+    bool Decreases = false; ///< the measure of a recursion (an integer)
   };
 
 private:

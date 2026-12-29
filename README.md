@@ -746,7 +746,8 @@ procedure Withdraw(Amount: Integer);
   ensures Balance = old(Balance) - Amount;
 ```
 
-Loops take `invariant` and `decreases` clauses at the start of their body.
+Loops take `invariant` and `decreases` clauses at the start of their body, and a
+recursive routine a `decreases` after its heading.
 
 `p3 verify` (experimental) proves with an SMT solver that routines cannot fail
 a check and that their `ensures` hold, and a build can leave the proved checks

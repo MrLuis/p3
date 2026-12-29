@@ -53,6 +53,31 @@ A `for` loop always ends, so it takes only `invariant`. The invariant of a
 `while` loop is not checked after its last iteration. A variable or procedure
 of your own called `invariant` or `decreases` keeps its meaning.
 
+## Recursion
+
+A routine that calls itself can say why it ends, with a `decreases` among the
+clauses after its heading:
+
+```pascal
+function Gcd(A, B: Integer): Integer;
+  requires (A >= 0) and (B >= 0);
+  decreases B;
+begin
+  if B = 0 then
+    Result := A
+  else
+    Result := Gcd(B, A mod B);
+end;
+```
+
+It is an integer that sees parameters and globals, one for each routine. At
+each call that comes back to the routine it must be smaller than it was at the
+start of the caller, and not negative. Routines that call each other each need
+one, and the same rule holds from one to the next.
+
+[`p3 verify`](verification.md) checks this. It is **not** checked at run time,
+also with `--fcontracts`: that would need the caller's value.
+
 ## `forall` and `implies`
 
 ```pascal
@@ -107,6 +132,7 @@ virtual); any other function in a clause makes the routine `unknown`. At run tim
 | `Result` | the function's result, in `ensures` |
 | `old(x)` | the value `x` had at the start of the routine, in `ensures` and in a loop's `invariant` (of parameters and globals, not of locals): a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
 | `modifies a, b` | the variables outside the routine that it changes, and in a method the fields of its object: not checked at run time; [`p3 verify`](verification.md) checks and uses it |
+| `decreases n` | after a heading, why a recursion ends: not checked at run time; [`p3 verify`](verification.md) checks it |
 | `modifies nothing` | it changes no variable outside the routine and no field (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
 | Locals | not visible: a contract is about what a caller can see |
 | Failure | `EAssertionFailed` in `objfpc`, a runtime error in `tp` |

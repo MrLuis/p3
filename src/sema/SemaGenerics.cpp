@@ -2296,6 +2296,21 @@ void Checker::checkContracts(RoutineDecl *R, bool Ensures){
                     {C.Cond->getRange()});
       continue;
     }
+    if (C.Decreases) {
+      if (!T->isError() && !T->isIntegerLike())
+        Diags.error(C.Cond->getBeginLoc(),
+                    "'decreases' expects an integer, not " + quoted(T),
+                    {C.Cond->getRange()});
+      for (const RoutineDecl::Contract &Other : R->getContracts()) {
+        if (Other.Cond == C.Cond)
+          break;
+        if (Other.Decreases) {
+          Diags.error(C.Loc, "a routine has one 'decreases' clause");
+          break;
+        }
+      }
+      continue;
+    }
     if (!T->isError() && !T->isBoolean())
       Diags.error(C.Cond->getBeginLoc(),
                   std::string("'") + (Ensures ? "ensures" : "requires") +

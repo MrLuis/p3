@@ -297,6 +297,9 @@ var
   tries: TPtrList;           { of PPtrList, of PFlow: of each try part around,
                                where an exception leaves it }
   noEnd: string;             { why the routine may not end }
+  measure: string;           { what its decreases clause was at the start }
+  { the routines that call this one again, each time with a smaller measure }
+  measured: TPtrList;        { of PDecl }
   expanding: TPtrList;       { of PDecl: the functions being expanded }
   { those whose body cannot be encoded as the result of a call }
   notInto: TPtrList;         { of PDecl }
@@ -320,6 +323,7 @@ type
     modified: TPtrList; { of PDecl }
     partlyModified: boolean;
     all_: boolean;    { it calls something that may change anything }
+    calls: TPtrList;  { of PDecl }
   end;
 
 var
@@ -337,13 +341,13 @@ type
     noEnsures, strictOn, isBlock, collecting, usesSelf, usesNonLocals,
     hasVarParams, hasRefArrays, usesPtr, quiet, inClause, inEnsuresClause,
     inOld, changesAll, haveKnown, hasLoops, into: boolean;
-    notElidable, path, unknownWhy, selfRef, noEnd: string;
+    notElidable, path, unknownWhy, selfRef, noEnd, measure: string;
     callees, constants, checkKeys, vars, state, counters, guesses, reasons,
     seenStatements, reading, boundLength, oldBoundLength, quantified, names,
     records, objList, creates, ownable, reassigned, boundField, oldBoundField,
     bound, oldBound, oldState, paramsRead, trusted, relied, preload, known_,
-    writes, recording, kept, keptBefore, loops, tries, expanding,
-    notInto: TPtrList;
+    writes, recording, kept, keptBefore, loops, tries, expanding, notInto,
+    measured: TPtrList;
     cur: PDecl;
     script: TBuf;
     unknownLine, obligations, raises: longint;
@@ -416,6 +420,8 @@ begin
   s.raises := raises;
   s.tries := tries;
   s.noEnd := noEnd;
+  s.measure := measure;
+  s.measured := measured;
   s.expanding := expanding;
   s.notInto := notInto;
   s.into := into;
@@ -487,6 +493,8 @@ begin
   raises := s.raises;
   tries := s.tries;
   noEnd := s.noEnd;
+  measure := s.measure;
+  measured := s.measured;
   expanding := s.expanding;
   notInto := s.notInto;
   into := s.into;
@@ -2680,6 +2688,8 @@ procedure calls(f: PDecl);
 begin
   if countIn(callees, f) = 0 then
     listAdd(callees, f);
+  if scouting then
+    addDecl(mine.calls, f);
 end;
 
 { A new constant for the variable, equal to term. }
@@ -5334,6 +5344,8 @@ begin
   listInit(tries);
   raises := 0;
   noEnd := '';
+  measure := '';
+  listInit(measured);
   listInit(seenStatements);
 end;
 
@@ -5356,6 +5368,7 @@ begin
   r^.others := false;
   r^.partlyModified := false;
   r^.all_ := false;
+  listInit(r^.calls);
   listInit(r^.named);
   listInit(r^.modified);
   listAdd(reaches, r);
@@ -5506,6 +5519,33 @@ begin
     mine.partlyModified := true;
   for i := 0 to r^.modified.count - 1 do
     addDecl(mine.modified, PDecl(listGet(r^.modified, i)));
+end;
+
+{ Does f call this routine, or one that does? }
+function comesBack(f: PDecl): boolean;
+var
+  i, k: longint;
+  met: TPtrList;
+  r: PReach;
+begin
+  comesBack := false;
+  if scouting then { (only what is named and changed is asked for) }
+    exit;
+  listInit(met);
+  listAdd(met, f);
+  i := 0;
+  while i < met.count do
+  begin
+    if PDecl(listGet(met, i)) = cur then
+      exit(true);
+    if hereAs(PDecl(listGet(met, i))) <> nil then
+    begin
+      r := reachOf(PDecl(listGet(met, i)));
+      for k := 0 to r^.calls.count - 1 do
+        addDecl(met, PDecl(listGet(r^.calls, k)));
+    end;
+    i := i + 1;
+  end;
 end;
 
 { Does f leave the variable d, or its field, as it is while it runs? }
@@ -6162,13 +6202,13 @@ var
     byConst, byVar, byDyn, indices: TPtrList;
   pa: TArrayInfo;
   arg, like: TArrayTerm;
-  isArray, ok, isWhole, looks: boolean;
+  isArray, ok, isWhole, looks, back: boolean;
   late: string;
   lateAt: TLoc;
   sharedArgs: TPtrList; { of PStr: the indices of the dynamic arrays given }
   rec: PRecordVars;
   va: PVarArg;
-  c: PContract;
+  c, smaller: PContract;
   changes, promises, hasModifies, known, given: boolean;
   made: TPtrList;
   madeInto: PPtrList;
@@ -6404,11 +6444,14 @@ begin
   end;
   changes := false;
   promises := false;
+  smaller := nil;
   for i := 0 to f^.contracts.count - 1 do
   begin
     c := PContract(listGet(f^.contracts, i));
     if c^.isModifies then
       changes := true
+    else if c^.isDecreases then
+      smaller := c
     else if c^.isEnsures then
       promises := true
     else
@@ -6421,6 +6464,27 @@ begin
             loc);
     end;
   end;
+  { a call that comes back to this routine: the measure is smaller there, and
+    is never negative, so there is a last one }
+  back := false;
+  if (smaller <> nil) and (measure <> '') then
+    if f = cur then
+      back := true
+    else
+      back := comesBack(f);
+  if back then
+  begin
+    goal := calleeClause(smaller, values, lengths, fieldTerms);
+    if failed then
+      exit;
+    check(app('>=', goal, '0'),
+          'decreases may be negative: the recursion may not end', loc);
+    check(app('<', goal, measure),
+          'decreases may not get smaller: the recursion may not end', loc);
+    addDecl(measured, f);
+  end
+  else if f = cur then
+    mayNotEnd('a recursive call');
 
   { what the routine changes }
   listInit(chosenHere);
@@ -6555,9 +6619,9 @@ begin
   if given then
     reach('after ' + name, loc);
   chosen('call ' + name, loc, before, chosenHere, start, -1);
-  if f = cur then
-    mayNotEnd('a recursive call')
-  else if (promises or changes) and (countIn(relied, f) = 0) then
+  { (that this one ends rests on the others that it calls ending) }
+  if (f <> cur) and (promises or changes or back) and
+     (countIn(relied, f) = 0) then
     listAdd(relied, f);
   if promises or changes then
     v := 'the contract of ' + name + ' holds, and it returns'
@@ -8986,7 +9050,7 @@ begin
   for i := 0 to f^.contracts.count - 1 do
   begin
     c := PContract(listGet(f^.contracts, i));
-    if not c^.isModifies and not c^.isEnsures then
+    if not c^.isModifies and not c^.isEnsures and not c^.isDecreases then
     begin
       unsupported('a constructor with a requires: ''' + name + '''', loc);
       exit;
@@ -9335,7 +9399,7 @@ begin
   for i := 0 to cur^.contracts.count - 1 do
   begin
     c := PContract(listGet(cur^.contracts, i));
-    if not c^.isEnsures and not c^.isModifies then
+    if not c^.isEnsures and not c^.isModifies and not c^.isDecreases then
       if not overflowChecks(c^.loc) or wraps(c^.loc) or
          not checkEnabled(swRange, c^.loc, rangeOn) then
         keepChecks('a ''requires'' is where checks are off');
@@ -9423,7 +9487,7 @@ begin
   for i := 0 to cur^.contracts.count - 1 do
   begin
     c := PContract(listGet(cur^.contracts, i));
-    if c^.isEnsures or c^.isModifies then
+    if c^.isEnsures or c^.isModifies or c^.isDecreases then
       continue;
     inClause := true;
     cond := expr(c^.cond);
@@ -9435,11 +9499,37 @@ begin
   end;
   if required <> nil then
     reach('requires', required^.loc);
+  for i := 0 to cur^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(cur^.contracts, i));
+    if not c^.isDecreases then
+      continue;
+    inClause := true;
+    cond := expr(c^.cond);
+    inClause := false;
+    if stops then
+      exit;
+    measure := declare('measure', sortInt);
+    assume(app('=', measure, cond));
+  end;
   stmt(body^.body);
   if (path <> 'false') or collecting then
     ensures(body^.body^.e - 3);
   if strictOn then
     elidability;
+  if failed or collecting then
+    exit;
+  if noEnd = '' then
+    for i := 0 to callees.count - 1 do
+    begin
+      d := PDecl(listGet(callees, i));
+      if (d <> cur) and not inDecls(measured, d) and comesBack(d) then
+      begin
+        mayNotEnd('a recursive call through ''' + nameStr(d^.ident.spelling) +
+                  '''');
+        break;
+      end;
+    end;
 end;
 
 function feed(h: int64; const s: string): int64;
@@ -9750,7 +9840,7 @@ begin
   end;
   if noEnd <> '' then
     bufAdd(outText, '; ends: ' + noEnd + #10)
-  else if hasLoops then
+  else if hasLoops or (measured.count > 0) then
     bufAdd(outText, '; ends: yes' + #10);
   bufAdd(outText, '; assumes: parameters and globals start with values of ' +
                   'their types' + #10);

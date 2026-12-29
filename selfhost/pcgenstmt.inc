@@ -2382,7 +2382,7 @@ begin
   for i := 0 to r^.contracts.count - 1 do
   begin
     c := PContract(listGet(r^.contracts, i));
-    if (c^.isEnsures <> isEnsures) or c^.isModifies then
+    if (c^.isEnsures <> isEnsures) or c^.isModifies or c^.isDecreases then
       continue;
     if not always then
       if not checkEnabled(swContracts, c^.loc, genContracts) or

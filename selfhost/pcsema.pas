@@ -15838,6 +15838,22 @@ begin
       end;
       continue;
     end;
+    if c^.isDecreases then
+    begin
+      if not isError(t) and not isIntegerLike(t) then
+      begin
+        ms('''decreases'' expects an integer, not ');
+        maT(t);
+        errR(c^.cond^.b, nodeRange(c^.cond));
+      end;
+      for j := 0 to i - 1 do
+        if PContract(listGet(r^.contracts, j))^.isDecreases then
+        begin
+          diagError(c^.loc, 'a routine has one ''decreases'' clause');
+          break;
+        end;
+      continue;
+    end;
     if not isError(t) and (getBase(t)^.kind <> tyBoolean) then
     begin
       if isEnsures then
