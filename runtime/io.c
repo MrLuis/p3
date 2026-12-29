@@ -514,13 +514,31 @@ static void turbo_switch(PasFile *f, int io) {
   f->last_io = io;
 }
 
+/* A file's positions are of 64 bits: a long has 32 on Windows, where fseek
+ * and ftell are wrong past 2 GB. */
+static int file_seek(FILE *f, int64_t to, int whence) {
+#ifdef _WIN32
+  return _fseeki64(f, to, whence);
+#else
+  return fseeko(f, (off_t)to, whence);
+#endif
+}
+
+static int64_t file_tell(FILE *f) {
+#ifdef _WIN32
+  return _ftelli64(f);
+#else
+  return (int64_t)ftello(f);
+#endif
+}
+
 static int64_t turbo_size(PasFile *f) { /* in bytes */
   if (f->std_stream)
     return 0;
-  long cur = ftell(f->fp);
-  fseek(f->fp, 0, SEEK_END);
-  long end = ftell(f->fp);
-  fseek(f->fp, cur, SEEK_SET);
+  int64_t cur = file_tell(f->fp);
+  file_seek(f->fp, 0, SEEK_END);
+  int64_t end = file_tell(f->fp);
+  file_seek(f->fp, cur, SEEK_SET);
   f->last_io = 0;
   return end;
 }
@@ -556,7 +574,8 @@ void __pas_seek(PasFile *f, int64_t n) {
   need_open(f, "seek");
   if (!f->turbo)
     file_error(f, "'seek' of a file not named with 'assign'");
-  if (n < 0 || fseek(f->fp, (long)(n * f->elem_size), SEEK_SET) != 0)
+  if (n < 0 || (f->elem_size > 0 && n > INT64_MAX / f->elem_size) ||
+      file_seek(f->fp, n * f->elem_size, SEEK_SET) != 0)
     file_error(f, "'seek' to a position outside the file");
   f->last_io = 0;
 }
@@ -568,7 +587,7 @@ int64_t __pas_filepos(PasFile *f) {
     file_error(f, "'filepos' of a file not named with 'assign'");
   if (f->std_stream)
     return 0;
-  return (int64_t)ftell(f->fp) / f->elem_size;
+  return file_tell(f->fp) / f->elem_size;
 }
 
 int64_t __pas_filesize(PasFile *f) {
@@ -652,7 +671,7 @@ int32_t __pas_eof(PasFile *f) {
     need_open(f, "eof");
     if (f->std_stream)
       return feof(f->fp) != 0;
-    return ftell(f->fp) >= turbo_size(f);
+    return file_tell(f->fp) >= turbo_size(f);
   }
   if (f->mode == MODE_GENERATE)
     return 1;
