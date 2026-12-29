@@ -1,4 +1,10 @@
+<p align="center">
+  <a href="https://p3-compiler.org"><img src="docs/images/coqui.webp" alt="El Coquí, the p3 mascot" width="220" height="220"></a>
+</p>
+
 # p3 — a modern implementation of a Pascal compiler
+
+**Website: [p3-compiler.org](https://p3-compiler.org)**
 
 Why another pascal compiler? Well it I had some extra tokens to spare... actually the 
 story is a bit larger than that, but boring neverthe less. Antway, I'm not thinking about
