@@ -39,7 +39,8 @@
    reading from it. A connection whose unconsumed input exceeds MaxInput
    is aborted. Close sends what is pending, then closes; Abort closes now.
    After the peer closed its side (PeerClosed), the connection closes once
-   its output is sent.
+   its output is sent. A long output need not be queued at once: write some,
+   and C.WhenSent(proc) calls proc when that went out.
 
    Timeouts. With IdleTimeoutMs > 0 a connection without a byte in or out
    for that long is closed (checked each second).
@@ -93,6 +94,7 @@ type
     procedure OnClosing(C: TLoopConn); virtual; abstract;
   end;
 
+  TLoopProc = reference to procedure(C: TLoopConn);
   TLoopCodecMaker = reference to function(C: TLoopConn): TLoopCodec;
 
   { what an event names: a connection or a watched descriptor }
@@ -118,6 +120,8 @@ type
     FDeadNext: TLoopConn;       { its loop's graveyard }
     FDirty: Boolean;            { written outside its own callbacks }
     FDirtyNext: TLoopConn;
+    FWantSent: Boolean;         { FWhenSent is to be called }
+    FWhenSent: TLoopProc;
     procedure Grow(var Buf: PAnsiChar; var Cap: Integer; Need: Integer);
     procedure Touched;
   public
@@ -147,6 +151,10 @@ type
     procedure Close;
     procedure Abort;
     function OutPending: Integer;
+    { calls Proc once, in a later turn of the loop, when all the queued
+      output has been sent: to write a long output in pieces. (A second call
+      before that replaces the first.) }
+    procedure WhenSent(const Proc: TLoopProc);
     function LoopIndex: Integer;
     property Loop: TNetLoop read FLoop;
     property Socket: TSocket read FSock;
@@ -154,7 +162,6 @@ type
     property Closing: Boolean read FClosing;
   end;
 
-  TLoopProc = reference to procedure(C: TLoopConn);
   TNetLoopProc = reference to procedure(L: TNetLoop);
 
   TLoopWatch = class;
@@ -207,6 +214,7 @@ type
     procedure ReadSome(C: TLoopConn);
     procedure Flush(C: TLoopConn);
     procedure Finish(C: TLoopConn);
+    procedure Writable(C: TLoopConn);
     procedure Bury(C: TLoopConn);
     procedure Sweep(Now: Int64);
     procedure FinishDirty;
@@ -595,6 +603,13 @@ begin
   Result := FOutLen - FOutSent;
 end;
 
+procedure TLoopConn.WhenSent(const Proc: TLoopProc);
+begin
+  FWhenSent := Proc;
+  FWantSent := true;
+  Touched;
+end;
+
 function TLoopConn.LoopIndex: Integer;
 begin
   Result := FLoop.FIndex;
@@ -670,7 +685,7 @@ var
 {$ENDIF}
 begin
   unsafe
-  wantWrite := C.OutPending > 0;
+  wantWrite := (C.OutPending > 0) or (C.FWantSent and not C.FClosing);
   readOff := C.FPeerClosed or C.FClosing or (C.OutPending > FServer.MaxOutput);
   if (wantWrite = C.FWriteOn) and (readOff = C.FReadOff) then
     exit;
@@ -795,6 +810,25 @@ begin
     Bury(C)
   else
     Interest(C);
+end;
+
+{ C's socket takes bytes again }
+procedure TNetLoop.Writable(C: TLoopConn);
+var
+  proc: TLoopProc;
+begin
+  if C.OutPending > 0 then
+    Flush(C);
+  if C.FWantSent and (C.OutPending = 0) and not C.FClosed and not C.FClosing then
+  begin
+    C.FWantSent := false;
+    proc := C.FWhenSent;        { (it may call WhenSent again) }
+    C.FWhenSent := nil;
+    FCurrent := C;
+    proc(C);
+    FCurrent := nil;
+  end;
+  Finish(C);
 end;
 
 procedure TNetLoop.Flush(C: TLoopConn);
@@ -1148,7 +1182,7 @@ begin
         continue;               { closed earlier this turn }
 {$IFDEF NETLOOP_EPOLL}
       if (bits and EPOLLOUT) <> 0 then
-        Finish(c);
+        Writable(c);
       if not c.FClosed and ((bits and (EPOLLIN or EPOLLERR or EPOLLHUP)) <> 0) then
         if not c.FReadOff then
           ReadSome(c)
@@ -1164,7 +1198,7 @@ begin
       if (evs[i].flags and EV_ERROR) <> 0 then
         continue;
       if evs[i].filter = EVFILT_WRITE then
-        Finish(c)
+        Writable(c)
       else if not c.FReadOff then
         ReadSome(c);
       FinishDirty;

@@ -49,12 +49,14 @@
    writes it: C.Status holds the code) and close; After (optional) runs
    after each answer (counting, logging).
 
-   HTTP/2. HttpServeAsync and HttpsServeAsync speak it on the same port, with
-   the same handlers and routers: over TLS when TlsConfig.AlpnProtocols has
+   HTTP/2. Both engines speak it on the same port, with the same handlers and
+   routers: over TLS when TlsConfig.AlpnProtocols has
    'h2' (put it before 'http/1.1') and the client chooses it, and without
    TLS when the client starts with it ("prior knowledge"; HttpLimits.Http2
-   false: no). Each request is a task with a context of its own, so C.Data
-   is per request there, and a handler that waits holds up nobody. C.Version
+   false: no). Each request has a context of its own, so C.Data is per
+   request there. On the async engine it is a task, and a handler that waits
+   holds up nobody; on the loop engine a handler that calls C.Defer holds up
+   nobody, and C.Conn is all the requests' (write to it only by C). C.Version
    is 'HTTP/2'; several Cookie headers are joined into one; C.Socket is -1;
    C.Close makes the connection end after the requests under way. There is
    nothing to upgrade (WebSockets need HTTP/1.1): C.Upgrade raises an
@@ -103,7 +105,7 @@ type
     MaxBodyBytes: Integer;    { (413) }
     IdleTimeoutMs: Integer;   { HttpServeAsync: a quiet keep-alive connection closes }
     RequestTimeoutMs: Integer;{ HttpServeAsync: to receive one request / send one answer }
-    Http2: Boolean;           { HttpServeAsync: HTTP/2 without TLS, for a client that starts with it }
+    Http2: Boolean;           { HTTP/2 without TLS too, for a client that starts with it }
   end;
 
   THttpParse = (hpIncomplete, hpOk, hpBad, hpHeadTooLarge, hpBodyTooLarge, hpBadVersion);
@@ -169,6 +171,7 @@ type
     FSocket: TSocket;          { the async engine's (-1 otherwise) }
     FTls: TTlsStream;          { HttpsServeAsync's stream (nil otherwise) }
     FStream: THttp2Stream;     { an HTTP/2 request's (nil otherwise) }
+    FLoopStream: THttp2LoopStream;   { (the loop engine's) }
     FOwn: string;              { and the buffer it was written to }
     { the loop engine }
     FConn: TLoopConn;
@@ -176,7 +179,7 @@ type
     FDeferred, FOrphan, FInPump: Boolean;
     function Span(const S: THttpSpan): string;
     procedure ResetAnswer;
-    function FromStream(S: THttp2Stream; const Content: string): THttpParse;
+    function FromStream(const H: THttp2Headers; const Content: string): THttpParse;
     procedure Answer2;
     procedure SetStatus(Code: Integer);
     procedure SetContentType(const Value: string);
@@ -1457,7 +1460,7 @@ end;
 
 procedure THttpContext.Upgrade(const Next: THttpHandler);
 begin
-  if FStream <> nil then
+  if (FStream <> nil) or (FLoopStream <> nil) then
     raise Exception.Create('nethttp: an HTTP/2 connection cannot be upgraded (WebSockets need HTTP/1.1)');
   FUpgraded := Next;
 end;
@@ -1895,6 +1898,8 @@ begin
   end;
 end;
 
+procedure Complete2(Ctx: THttpContext); forward;
+
 procedure THttpContext.Complete;
 var
   c: TLoopConn;
@@ -1907,6 +1912,11 @@ begin
   if FOrphan then
   begin
     Free;                      { the connection is gone }
+    exit;
+  end;
+  if FLoopStream <> nil then
+  begin
+    Complete2(Self);
     exit;
   end;
   c := FConn;
@@ -1926,10 +1936,18 @@ type
     Handler, After: THttpHandler;
   end;
 
+var
+  { the Obj of a connection of which nothing came yet: it may still turn out
+    to be HTTP/2 (only its first bytes can say so: later ones may be what a
+    proxy passed on) }
+  LoopFresh: TObject;
+
 procedure LoopOpen(C: TLoopConn);
 begin
-  C.Obj := nil;                { (a context comes with the first bytes) }
+  C.Obj := LoopFresh;          { (a context comes with the first bytes) }
 end;
+
+function LoopIsHttp2(C: TLoopConn; B: THttpLoopBinding; out Wait: Boolean): Boolean; forward;
 
 procedure LoopClose(C: TLoopConn);
 var
@@ -1944,6 +1962,8 @@ begin
     t.Free;
     exit;
   end;
+  if C.Obj = LoopFresh then
+    C.Obj := nil;
   ctx := THttpContext(C.Obj);
   C.Obj := nil;
   if ctx = nil then
@@ -1960,11 +1980,18 @@ end;
 procedure LoopData(C: TLoopConn; B: THttpLoopBinding);
 var
   ctx: THttpContext;
+  wait: Boolean;
 begin
   if C.Obj is THttpTakeover then
   begin
     THttpTakeover(C.Obj).Data(C);
     exit;
+  end;
+  if C.Obj = LoopFresh then
+  begin
+    if LoopIsHttp2(C, B, wait) or wait then
+      exit;
+    C.Obj := nil;
   end;
   ctx := THttpContext(C.Obj);
   if ctx = nil then
@@ -2056,11 +2083,10 @@ begin
   Result := true;
 end;
 
-{ The request of S as HttpParseRequest would leave it: spans of a buffer,
+{ The request with these headers as HttpParseRequest would leave it: spans of a buffer,
   which is made here: method, target, version, the headers, the body. }
-function THttpContext.FromStream(S: THttp2Stream; const Content: string): THttpParse;
+function THttpContext.FromStream(const H: THttp2Headers; const Content: string): THttpParse;
 var
-  h: THttp2Headers;
   b: THttp2Buffer;
   i, cookie: Integer;
   target, host: string;
@@ -2085,7 +2111,6 @@ var
   end;
 
 begin
-  h := S.Headers;
   b.Clear;
   FNHeaders := 0;
   FChunked := false;
@@ -2138,7 +2163,7 @@ begin
   Result := hpOk;
 end;
 
-{ the answer, on FStream }
+{ the answer, on its stream }
 procedure THttpContext.Answer2;
 var
   h: THttp2Headers;
@@ -2181,7 +2206,13 @@ begin
       end;
     end;
   SetLength(h, n);
-  if SendsBody then
+  if FLoopStream <> nil then
+  begin
+    FLoopStream.SendHeaders(FStatus, h, not SendsBody);
+    if SendsBody then
+      FLoopStream.Write(GetResponseBody, true);
+  end
+  else if SendsBody then
   begin
     FStream.SendHeaders(FStatus, h);
     FStream.Write(GetResponseBody, true);
@@ -2224,7 +2255,7 @@ begin
         late := true;
     end;
     if res = hpOk then
-      res := ctx.FromStream(S, body.Take);
+      res := ctx.FromStream(S.Headers, body.Take);
     if late then
       ctx.Text(408, HttpStatusText(408) + #10)
     else if res = hpOk then
@@ -2256,23 +2287,228 @@ begin
   ServeStream(S, Handler, After);
 end;
 
+{ what a nethttp server says to nethttp2 of its limits }
+function Settings2: THttp2Settings;
+begin
+  Result := Http2DefaultSettings;
+  Result.MaxHeaderListSize := HttpLimits.MaxHeadBytes;
+  Result.IdleTimeoutMs := HttpLimits.IdleTimeoutMs;
+  Result.StallTimeoutMs := HttpLimits.RequestTimeoutMs;
+end;
+
 { the rest of a connection that turned out to be HTTP/2 }
 function ServeHttp2(Sock: TSocket; Tls: TTlsStream; Handler, After: THttpHandler;
                     const Start: string): async;
 var
   b: THttpStreamBinding;
-  settings: THttp2Settings;
 begin
-  settings := Http2DefaultSettings;
-  settings.MaxHeaderListSize := HttpLimits.MaxHeadBytes;
-  settings.IdleTimeoutMs := HttpLimits.IdleTimeoutMs;
-  settings.StallTimeoutMs := HttpLimits.RequestTimeoutMs;
   b := THttpStreamBinding.Create;
   b.Handler := Handler;
   b.After := After;
   { (the connection frees b, after the last handler) }
-  await Http2ServeConn(Sock, Tls, procedure(S: THttp2Stream) => b.Serve(S), settings,
+  await Http2ServeConn(Sock, Tls, procedure(S: THttp2Stream) => b.Serve(S), Settings2,
                        Start, b);
+end;
+
+{ ---- HTTP/2 on the loop engine ---- }
+
+type
+  { one request while it comes and while it is answered (its stream's Obj) }
+  THttpLoopRequest = class
+    Ctx: THttpContext;
+    Body: THttp2Buffer;
+    Answered: Boolean;           { (before its end: the rest is not kept) }
+    destructor Destroy; override;
+  end;
+
+  THttp2Takeover = class(THttpTakeover)
+    Http2: THttp2LoopConn;
+    Binding: THttpLoopBinding;
+    constructor Create(C: TLoopConn; B: THttpLoopBinding);
+    destructor Destroy; override;
+    procedure Data(C: TLoopConn); override;
+    procedure Closed(C: TLoopConn); override;
+    procedure OnHeaders(S: THttp2LoopStream);
+    procedure OnData(S: THttp2LoopStream; const Part: string);
+    procedure OnEnd(S: THttp2LoopStream);
+    procedure OnSent(S: THttp2LoopStream);
+    procedure OnClose(S: THttp2LoopStream);
+  end;
+
+destructor THttpLoopRequest.Destroy;
+begin
+  if Ctx <> nil then
+    if Ctx.FInPump then
+      { (the answer under way ended the stream: Answer frees it) }
+      Ctx.FOrphan := true
+    else if Ctx.FDeferred then
+    begin
+      Ctx.FOrphan := true;       { Complete frees it }
+      Ctx.FConn := nil;
+      Ctx.FLoopStream := nil;
+    end
+    else
+      Ctx.Free;
+  inherited Destroy;
+end;
+
+{ sends Ctx's answer. Ctx may be over when this returns. }
+procedure Answer2Loop(Ctx: THttpContext; Shut: Boolean);
+var
+  h: THttp2LoopConn;
+begin
+  h := Ctx.FLoopStream.Connection;
+  if Ctx.FStatus < 200 then
+    raise Exception.Create('nethttp: an answer with the status ' + IntToStr(Ctx.FStatus) +
+                           ' over HTTP/2');
+  THttpLoopRequest(Ctx.FLoopStream.Obj).Answered := true;
+  Ctx.FInPump := true;
+  Ctx.Answer2;
+  if Assigned(Ctx.FAfter) then Ctx.FAfter(Ctx);
+  Shut := Shut and Ctx.FClose;
+  Ctx.FInPump := false;
+  if Ctx.FOrphan then
+    Ctx.Free;
+  if Shut then
+    h.Shutdown;
+end;
+
+procedure Complete2(Ctx: THttpContext);
+begin
+  Answer2Loop(Ctx, true);
+end;
+
+constructor THttp2Takeover.Create(C: TLoopConn; B: THttpLoopBinding);
+var
+  e: THttp2LoopEvents;
+begin
+  inherited Create;
+  Binding := B;
+  e.OnHeaders := procedure(S: THttp2LoopStream) => OnHeaders(S);
+  e.OnData := procedure(S: THttp2LoopStream; const Part: string) => OnData(S, Part);
+  e.OnEnd := procedure(S: THttp2LoopStream) => OnEnd(S);
+  e.OnSent := procedure(S: THttp2LoopStream) => OnSent(S);
+  e.OnClose := procedure(S: THttp2LoopStream) => OnClose(S);
+  Http2 := THttp2LoopConn.Create(C, e, Settings2);
+end;
+
+destructor THttp2Takeover.Destroy;
+begin
+  Http2.Free;
+  inherited Destroy;
+end;
+
+procedure THttp2Takeover.Data(C: TLoopConn);
+begin
+  Http2.Data;
+end;
+
+procedure THttp2Takeover.Closed(C: TLoopConn);
+begin
+  Http2.Closed;
+end;
+
+procedure THttp2Takeover.OnHeaders(S: THttp2LoopStream);
+var
+  r: THttpLoopRequest;
+begin
+  r := THttpLoopRequest.Create;
+  r.Body.Clear;
+  S.Obj := r;
+end;
+
+{ the context of S's request, as far as its headers and body go }
+procedure MakeContext(T: THttp2Takeover; S: THttp2LoopStream; R: THttpLoopRequest;
+                      out Res: THttpParse);
+begin
+  R.Ctx := THttpContext.Create;
+  R.Ctx.FLoopStream := S;
+  R.Ctx.FConn := T.Http2.Conn;
+  R.Ctx.FHandler := T.Binding.Handler;
+  R.Ctx.FAfter := T.Binding.After;
+  Res := R.Ctx.FromStream(S.Headers, R.Body.Take);
+end;
+
+procedure THttp2Takeover.OnData(S: THttp2LoopStream; const Part: string);
+var
+  r: THttpLoopRequest;
+  res: THttpParse;
+begin
+  r := THttpLoopRequest(S.Obj);
+  if r.Answered then
+    exit;
+  if Length(Part) <= HttpLimits.MaxBodyBytes - r.Body.Count then
+  begin
+    r.Body.Add(Part);
+    exit;
+  end;
+  r.Body.Clear;
+  MakeContext(Self, S, r, res);
+  BadRequest(r.Ctx, hpBodyTooLarge);
+  Answer2Loop(r.Ctx, false);
+end;
+
+procedure THttp2Takeover.OnEnd(S: THttp2LoopStream);
+var
+  r: THttpLoopRequest;
+  res: THttpParse;
+begin
+  r := THttpLoopRequest(S.Obj);
+  if r.Answered then
+    exit;
+  MakeContext(Self, S, r, res);
+  if res <> hpOk then
+    BadRequest(r.Ctx, res)
+  else
+  begin
+    r.Ctx.FInPump := true;
+    Binding.Handler(r.Ctx);
+    r.Ctx.FInPump := false;
+    if r.Ctx.FDeferred then
+      exit;
+  end;
+  Answer2Loop(r.Ctx, res = hpOk);
+end;
+
+{ answered before the request's end: the peer need not send the rest }
+procedure THttp2Takeover.OnSent(S: THttp2LoopStream);
+begin
+  S.Cancel(H2NoError);
+end;
+
+procedure THttp2Takeover.OnClose(S: THttp2LoopStream);
+begin
+  S.Obj.Free;
+  S.Obj := nil;
+end;
+
+{ C, of which only the first bytes came, is HTTP/2 (and is served as that
+  now). Wait: it may be, when more came. }
+function LoopIsHttp2(C: TLoopConn; B: THttpLoopBinding; out Wait: Boolean): Boolean;
+var
+  whole: Boolean;
+  t: THttp2Takeover;
+begin
+  Wait := false;
+  if C.InCount = 0 then
+    exit(false);
+  if C.Codec is TTlsLoopCodec then
+    Result := TTlsLoopCodec(C.Codec).Engine.NegotiatedAlpn = 'h2'
+  else
+  begin
+    Result := HttpLimits.Http2 and StartsHttp2(C.InPtr, C.InCount, whole);
+    if Result and not whole then
+    begin
+      Wait := true;
+      exit(false);
+    end;
+  end;
+  if Result then
+  begin
+    t := THttp2Takeover.Create(C, B);
+    C.Obj := t;
+    t.Data(C);
+  end;
 end;
 
 { ---- serving on netasync ---- }
@@ -3218,6 +3454,7 @@ initialization
   HttpLimits.IdleTimeoutMs := 75000;
   HttpLimits.RequestTimeoutMs := 30000;
   HttpLimits.Http2 := true;
+  LoopFresh := TObject.Create;
 
 {$ENDIF}
 

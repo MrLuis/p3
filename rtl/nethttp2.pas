@@ -19,6 +19,17 @@
    A body can be read and written in pieces, both at once, and end with
    trailers (THttp2Stream); a sender waits while the receiver does not read.
 
+   On netloop there are callbacks instead of tasks (servers only):
+
+     E.OnEnd := procedure(S: THttp2LoopStream) => begin   { all of it came }
+       S.SendHeaders(200, []);
+       S.Write('hello', true);
+     end;
+     Srv := TNetLoopServer.Create;
+     Srv.Listen('', 8080);
+     Http2ServeLoop(Srv, E);
+     Srv.Run;
+
    The engine. One THttp2Engine is one end of a connection, without the
    connection: the bytes that came go in, what they mean comes out as events,
    and what is to be sent is taken from it.
@@ -67,7 +78,7 @@ interface
 uses nethttp2_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, threading, netasync, nettls;
+uses sysutils, threading, netasync, netloop, nettls;
 
 const
   { the size of a header table before any SETTINGS says otherwise }
@@ -359,6 +370,8 @@ type
     { Data: 8 bytes }
     procedure Ping(const Data: string);
     function IsOpen(Id: Integer): Boolean;
+    { this end has not sent its last on it }
+    function Sending(Id: Integer): Boolean;
     { the bytes that could be sent on it now }
     function Room(Id: Integer): Int64;
     { the bytes that could be sent on all of them }
@@ -605,6 +618,103 @@ function Http2ServeConn(Sock: TSocket; Tls: TTlsStream; Handler: THttp2Handler;
 function Http2Connect(const Host: string; Port: Integer): async THttp2Client;
 function Http2ConnectTls(const Host: string; Port: Integer;
                          Config: TTlsClientConfig = nil): async THttp2Client;
+
+{ ---- on netloop ---- }
+
+type
+  THttp2LoopConn = class;
+
+  { One request and its answer on a netloop server. Its methods are for the
+    callbacks of its connection's loop only, and never wait. Once it is over
+    (cancelled, or the connection is lost) they do nothing. }
+  THttp2LoopStream = class
+  private
+    FConn: THttp2LoopConn;
+    FId: Integer;
+    FHeaders, FTrailers, FLast: THttp2Headers;
+    FSentHeaders, FEnding, FTrailing, FGotEnd: Boolean;
+    FQueue: array of string;        { written, from FHead on; of the first, from FOff on }
+    FHead, FCount, FOff: Integer;
+    FQueued: Int64;
+    FTell: Boolean;                 { OnSent is due once the queue is empty }
+    FOver: Boolean;
+    FErrorCode: Cardinal;
+    FByPeer: Boolean;
+    function Push(Max: Integer): Boolean;
+    procedure Queue(const Data: string);
+    procedure Break_(Code: Cardinal; ByPeer: Boolean);
+  public
+    { the program's: anything to keep with the request (it frees it) }
+    Obj: TObject;
+    function Header(const Name: string): string;
+    procedure SendHeaders(Status: Integer; const Headers: array of THttp2Header;
+                          EndStream: Boolean = false);
+    { all of Data goes out as the peer makes room; Queued: the bytes that
+      wait for that }
+    procedure Write(const Data: string; EndStream: Boolean = false);
+    procedure SendTrailers(const Headers: array of THttp2Header);
+    { gives it up, and what was not sent yet }
+    procedure Cancel(Code: Cardinal = H2Cancel);
+    property Id: Integer read FId;
+    property Headers: THttp2Headers read FHeaders;
+    { what came after the body (from OnEnd on) }
+    property Trailers: THttp2Headers read FTrailers;
+    property Queued: Int64 read FQueued;
+    property Connection: THttp2LoopConn read FConn;
+    { it was cancelled, by the peer or here, or its connection ended }
+    property Failed: Boolean read FOver;
+    property ErrorCode: Cardinal read FErrorCode;
+    property ByPeer: Boolean read FByPeer;
+  end;
+
+  THttp2LoopProc = reference to procedure(S: THttp2LoopStream);
+  THttp2LoopData = reference to procedure(S: THttp2LoopStream; const Data: string);
+
+  { any of them may be nil }
+  THttp2LoopEvents = record
+    OnHeaders: THttp2LoopProc;      { a new request }
+    OnData: THttp2LoopData;         { some of its body: used when this returns }
+    OnEnd: THttp2LoopProc;          { all of it came }
+    OnSent: THttp2LoopProc;         { all that was written went out: room for more }
+    OnClose: THttp2LoopProc;        { it is over; S is freed after this }
+  end;
+
+  { HTTP/2 on one connection of a netloop server: give it what OnData and
+    OnClose are called with, then free it (Http2ServeLoop does this). }
+  THttp2LoopConn = class
+  private
+    FConn: TLoopConn;
+    FEngine: THttp2Engine;
+    FEvents: THttp2LoopEvents;
+    FStreams: array of THttp2LoopStream;
+    FCount, FTurn: Integer;
+    FDead: array of THttp2LoopStream;   { over, freed when no caller can hold them }
+    FBusy: Boolean;
+    function Find(Id: Integer): THttp2LoopStream;
+    procedure Handle(const E: THttp2Event);
+    procedure Push;
+    function Tell: Boolean;
+    function Reap: Boolean;
+    procedure Bury;
+    procedure Settle;
+  public
+    constructor Create(C: TLoopConn; const Events: THttp2LoopEvents;
+                       const Settings: THttp2Settings);
+    destructor Destroy; override;
+    procedure Data;
+    procedure Closed;
+    { takes no new requests; closes after those under way }
+    procedure Shutdown;
+    property Conn: TLoopConn read FConn;
+    property Active: Integer read FCount;
+  end;
+
+{ Serve on a netloop server (installs its OnOpen, OnData and OnClose; then
+  Run it), without TLS or with it ('h2' in TlsConfig.AlpnProtocols), with
+  Http2Settings; the timeouts are the server's (IdleTimeoutMs). }
+procedure Http2ServeLoop(Server: TNetLoopServer; const Events: THttp2LoopEvents);
+procedure Http2ServeTlsLoop(Server: TNetLoopServer; TlsConfig: TTlsServerConfig;
+                            const Events: THttp2LoopEvents);
 
 {$ENDIF}
 
@@ -2851,6 +2961,14 @@ begin
   Result := true;
 end;
 
+function THttp2Engine.Sending(Id: Integer): Boolean;
+var
+  s: THttp2EngineStream;
+begin
+  s := Find(Id);
+  Result := (s <> nil) and not s.FLocalDone;
+end;
+
 function THttp2Engine.Room(Id: Integer): Int64;
 var
   s: THttp2EngineStream;
@@ -3781,20 +3899,22 @@ begin
   await ServeAll(Listener, nil, Handler, OnPool);
 end;
 
-function Http2ServeTlsAsync(Listener: TSocket; TlsConfig: TTlsServerConfig;
-                            Handler: THttp2Handler; OnPool: Boolean): async;
+procedure NeedsH2(const What: string; TlsConfig: TTlsServerConfig);
 var
   i: Integer;
-  h2: Boolean;
 begin
   if TlsConfig = nil then
-    raise EHttp2Error.Create('nethttp2: Http2ServeTlsAsync needs a TTlsServerConfig');
-  h2 := false;
+    raise EHttp2Error.Create('nethttp2: ' + What + ' needs a TTlsServerConfig');
   for i := 0 to High(TlsConfig.AlpnProtocols) do
     if TlsConfig.AlpnProtocols[i] = 'h2' then
-      h2 := true;
-  if not h2 then
-    raise EHttp2Error.Create('nethttp2: the TTlsServerConfig''s AlpnProtocols has no ''h2''');
+      exit;
+  raise EHttp2Error.Create('nethttp2: the TTlsServerConfig''s AlpnProtocols has no ''h2''');
+end;
+
+function Http2ServeTlsAsync(Listener: TSocket; TlsConfig: TTlsServerConfig;
+                            Handler: THttp2Handler; OnPool: Boolean): async;
+begin
+  NeedsH2('Http2ServeTlsAsync', TlsConfig);
   await ServeAll(Listener, TlsConfig, Handler, OnPool);
 end;
 
@@ -3970,6 +4090,465 @@ begin
     authority := authority + ':' + IntToStr(Port);
   Result := THttp2Client.Create(tls.Socket, tls, authority, Http2Settings);
   Result.FConn.FTlsConfig := own;
+end;
+
+{ ---- on netloop ---- }
+
+const
+  LoopQuantum = 16384;              { of one stream before the next has its turn }
+  LoopHighWater = 256 * 1024;       { no more in the connection's output than this }
+
+function THttp2LoopStream.Header(const Name: string): string;
+begin
+  Result := Http2Value(FHeaders, Name);
+end;
+
+procedure THttp2LoopStream.SendHeaders(Status: Integer; const Headers: array of THttp2Header;
+                                       EndStream: Boolean);
+var
+  all: THttp2Headers;
+  i: Integer;
+begin
+  if FSentHeaders then
+    raise EHttp2Error.Create('nethttp2: the answer''s headers were sent already');
+  if (Status < 200) or (Status > 999) then
+    raise EHttp2Error.Create('nethttp2: the status ' + IntToStr(Status));
+  if FOver then
+    exit;
+  SetLength(all, Length(Headers) + 1);
+  all[0] := Http2Header(':status', IntToStr(Status));
+  for i := 0 to High(Headers) do
+    all[i + 1] := Headers[i];
+  FConn.FEngine.SendHeaders(FId, all, EndStream);
+  FSentHeaders := true;
+  FEnding := EndStream;
+  FTell := EndStream;
+  FConn.Settle;
+end;
+
+procedure THttp2LoopStream.Queue(const Data: string);
+begin
+  if Data = '' then
+    exit;
+  if (FHead > 0) and (FHead = FCount) then
+  begin
+    FHead := 0;
+    FCount := 0;
+  end;
+  if FCount = Length(FQueue) then
+    if FHead >= 32 then
+    begin
+      { (what was sent is most of it, or it grows) }
+      if FHead * 2 < FCount then
+        SetLength(FQueue, FCount * 2)
+      else
+      begin
+        FCount := FCount - FHead;
+        for var i := 0 to FCount - 1 do
+        begin
+          FQueue[i] := FQueue[FHead + i];
+          FQueue[FHead + i] := '';
+        end;
+        FHead := 0;
+      end;
+    end
+    else
+      SetLength(FQueue, FCount * 2 + 4);
+  FQueue[FCount] := Data;
+  FCount := FCount + 1;
+  FQueued := FQueued + Length(Data);
+end;
+
+procedure THttp2LoopStream.Write(const Data: string; EndStream: Boolean);
+begin
+  if not FSentHeaders and not FOver then
+    raise EHttp2Error.Create('nethttp2: data before the answer''s headers');
+  if FEnding and not FOver then
+    raise EHttp2Error.Create('nethttp2: data after the end of the stream');
+  if FOver then
+    exit;
+  Queue(Data);
+  FEnding := EndStream;
+  FTell := true;
+  FConn.Settle;
+end;
+
+procedure THttp2LoopStream.SendTrailers(const Headers: array of THttp2Header);
+var
+  i: Integer;
+  bad: string;
+begin
+  if not FSentHeaders and not FOver then
+    raise EHttp2Error.Create('nethttp2: trailers before the answer''s headers');
+  if FEnding and not FOver then
+    raise EHttp2Error.Create('nethttp2: trailers after the end of the stream');
+  if FOver then
+    exit;
+  SetLength(FLast, Length(Headers));
+  for i := 0 to High(Headers) do
+    FLast[i] := Headers[i];
+  { (a list that cannot be sent is said here, not when its turn comes) }
+  bad := Http2CheckHeaders(FLast, hmTrailers);
+  if bad <> '' then
+    raise EHttp2Error.Create('nethttp2: trailers that are not valid: ' + bad);
+  FEnding := true;
+  FTrailing := true;
+  FConn.Settle;
+end;
+
+procedure THttp2LoopStream.Break_(Code: Cardinal; ByPeer: Boolean);
+begin
+  if FOver then
+    exit;
+  FOver := true;
+  FErrorCode := Code;
+  FByPeer := ByPeer;
+  FQueue := nil;
+  FHead := 0;
+  FCount := 0;
+  FQueued := 0;
+  FTell := false;
+end;
+
+procedure THttp2LoopStream.Cancel(Code: Cardinal);
+begin
+  if FOver then
+    exit;
+  FConn.FEngine.Reset(FId, Code);
+  Break_(Code, false);
+  FConn.Settle;
+end;
+
+{ sends what the peer has room for, of its first piece: False if nothing }
+function THttp2LoopStream.Push(Max: Integer): Boolean;
+var
+  n: Integer;
+begin
+  Result := false;
+  if FOver or not FConn.FEngine.IsOpen(FId) then
+    exit;
+  if FHead = FCount then
+  begin
+    { the end by itself }
+    if not FEnding or not FConn.FEngine.Sending(FId) then
+      exit;
+    if FTrailing then
+      FConn.FEngine.SendHeaders(FId, FLast, true)
+    else
+      FConn.FEngine.SendData(FId, '', 1, true);
+    exit(true);
+  end;
+  n := FConn.FEngine.SendData(FId, FQueue[FHead], FOff + 1,
+                              FEnding and not FTrailing and (FHead = FCount - 1), Max);
+  if n <= 0 then
+    exit;
+  FOff := FOff + n;
+  FQueued := FQueued - n;
+  if FOff = Length(FQueue[FHead]) then
+  begin
+    FQueue[FHead] := '';
+    FHead := FHead + 1;
+    FOff := 0;
+  end;
+  Result := true;
+end;
+
+constructor THttp2LoopConn.Create(C: TLoopConn; const Events: THttp2LoopEvents;
+                                  const Settings: THttp2Settings);
+begin
+  inherited Create;
+  FConn := C;
+  FEvents := Events;
+  FEngine := THttp2Engine.Create(true, Settings);
+  Settle;                           { (its SETTINGS) }
+end;
+
+destructor THttp2LoopConn.Destroy;
+begin
+  Closed;
+  Bury;
+  FEngine.Free;
+  inherited Destroy;
+end;
+
+procedure THttp2LoopConn.Bury;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FDead) do
+    FDead[i].Free;
+  FDead := nil;
+end;
+
+function THttp2LoopConn.Find(Id: Integer): THttp2LoopStream;
+var
+  i: Integer;
+begin
+  for i := 0 to FCount - 1 do
+    if FStreams[i].FId = Id then
+      exit(FStreams[i]);
+  Result := nil;
+end;
+
+procedure THttp2LoopConn.Handle(const E: THttp2Event);
+var
+  s: THttp2LoopStream;
+  i: Integer;
+begin
+  s := Find(E.StreamId);
+  case E.Kind of
+    heHeaders:
+      begin
+        if s = nil then
+        begin
+          s := THttp2LoopStream.Create;
+          s.FConn := Self;
+          s.FId := E.StreamId;
+          s.FHeaders := E.Headers;
+          if FCount = Length(FStreams) then
+            SetLength(FStreams, FCount * 2 + 4);
+          FStreams[FCount] := s;
+          FCount := FCount + 1;
+          if Assigned(FEvents.OnHeaders) then
+            FEvents.OnHeaders(s);
+        end
+        else
+          s.FTrailers := E.Headers;
+        s.FGotEnd := E.EndStream;
+        if E.EndStream and not s.FOver and Assigned(FEvents.OnEnd) then
+          FEvents.OnEnd(s);
+      end;
+    heData:
+      if (s <> nil) and not s.FOver then
+      begin
+        if (E.Data <> '') and Assigned(FEvents.OnData) then
+          FEvents.OnData(s, E.Data);
+        FEngine.Consumed(E.StreamId, Length(E.Data));
+        s.FGotEnd := E.EndStream;
+        if E.EndStream and not s.FOver and Assigned(FEvents.OnEnd) then
+          FEvents.OnEnd(s);
+      end;
+    heReset:
+      if s <> nil then
+        s.Break_(E.ErrorCode, E.ByPeer);
+    heFailed:
+      for i := 0 to FCount - 1 do
+        FStreams[i].Break_(E.ErrorCode, false);
+  end;
+end;
+
+{ the streams' queues into the connection's output, in turns }
+procedure THttp2LoopConn.Push;
+var
+  idle: Integer;
+  bytes: string;
+begin
+  idle := 0;
+  while (idle < FCount) and not FEngine.Failed do
+  begin
+    if FConn.OutPending + FEngine.OutputSize >= LoopHighWater then
+    begin
+      { the rest when this went out }
+      FConn.WhenSent(procedure(C: TLoopConn) => Settle);
+      break;
+    end;
+    FTurn := (FTurn + 1) mod FCount;
+    if FStreams[FTurn].Push(LoopQuantum) then
+      idle := 0
+    else
+      idle := idle + 1;
+  end;
+  bytes := FEngine.TakeOutput;
+  if bytes <> '' then
+    FConn.Write(bytes);
+end;
+
+{ says OnSent where it is due: True if it was }
+function THttp2LoopConn.Tell: Boolean;
+var
+  i: Integer;
+  s: THttp2LoopStream;
+begin
+  Result := false;
+  if FConn.OutPending >= LoopHighWater then
+    exit;                           { (WhenSent goes on) }
+  i := 0;
+  while i < FCount do
+  begin
+    s := FStreams[i];
+    if s.FTell and (s.FHead = s.FCount) and not s.FOver then
+    begin
+      s.FTell := false;
+      if Assigned(FEvents.OnSent) then
+      begin
+        FEvents.OnSent(s);
+        Result := true;
+      end;
+    end;
+    i := i + 1;
+  end;
+end;
+
+{ takes the streams that are over out: True if there were any }
+function THttp2LoopConn.Reap: Boolean;
+var
+  i: Integer;
+  s: THttp2LoopStream;
+begin
+  Result := false;
+  i := 0;
+  while i < FCount do
+  begin
+    s := FStreams[i];
+    if FEngine.IsOpen(s.FId) and not s.FOver then
+    begin
+      i := i + 1;
+      continue;
+    end;
+    FCount := FCount - 1;
+    FStreams[i] := FStreams[FCount];
+    FStreams[FCount] := nil;
+    if FTurn >= FCount then
+      FTurn := 0;
+    SetLength(FDead, Length(FDead) + 1);
+    FDead[High(FDead)] := s;
+    Result := true;
+    if Assigned(FEvents.OnClose) then
+      FEvents.OnClose(s);
+  end;
+end;
+
+{ after anything happened: hears what the engine has to say, sends what can
+  be sent. Not inside itself: a callback's calls wait for it to go on. }
+procedure THttp2LoopConn.Settle;
+var
+  e: THttp2Event;
+  again: Boolean;
+begin
+  if FBusy or (FConn = nil) then
+    exit;
+  FBusy := true;
+  repeat
+    while FEngine.NextEvent(e) do
+      Handle(e);
+    Push;
+    again := Reap;
+    if Tell then
+      again := true;
+  until not again;
+  if FEngine.Failed or
+     ((FCount = 0) and (FEngine.GoAwaySent or FEngine.GoAwayReceived)) then
+    FConn.Close;                    { (after what is queued) }
+  FBusy := false;
+end;
+
+procedure THttp2LoopConn.Data;
+var
+  bytes: string;
+begin
+  if FConn = nil then
+    exit;
+  Bury;
+  bytes := FConn.InText;
+  FConn.Consume(Length(bytes));
+  if FConn.Closing then
+    exit;
+  if bytes <> '' then
+    FEngine.Receive(bytes);
+  Settle;
+end;
+
+procedure THttp2LoopConn.Closed;
+var
+  i: Integer;
+begin
+  if FConn = nil then
+    exit;
+  FBusy := true;
+  for i := 0 to FCount - 1 do
+    FStreams[i].Break_(H2InternalError, false);
+  Reap;
+  FBusy := false;
+  FConn := nil;
+end;
+
+procedure THttp2LoopConn.Shutdown;
+begin
+  if FConn = nil then
+    exit;
+  FEngine.GoAway(H2NoError);
+  Settle;
+end;
+
+type
+  { what a server's connections are served with (see nethttp's
+    THttpLoopBinding) }
+  THttp2LoopBinding = class
+    Events: THttp2LoopEvents;
+    Tls: Boolean;
+    procedure Open(C: TLoopConn);
+    procedure Data(C: TLoopConn);
+    procedure Close(C: TLoopConn);
+  end;
+
+procedure THttp2LoopBinding.Open(C: TLoopConn);
+begin
+  C.Obj := nil;
+end;
+
+procedure THttp2LoopBinding.Data(C: TLoopConn);
+begin
+  if C.Obj = nil then
+  begin
+    if C.InCount = 0 then
+      exit;
+    if Tls and ((not (C.Codec is TTlsLoopCodec)) or
+                (TTlsLoopCodec(C.Codec).Engine.NegotiatedAlpn <> 'h2')) then
+    begin
+      C.Abort;                      { it did not choose HTTP/2 }
+      exit;
+    end;
+    C.Obj := THttp2LoopConn.Create(C, Events, Http2Settings);
+  end;
+  THttp2LoopConn(C.Obj).Data;
+end;
+
+procedure THttp2LoopBinding.Close(C: TLoopConn);
+var
+  h: THttp2LoopConn;
+begin
+  h := THttp2LoopConn(C.Obj);
+  C.Obj := nil;
+  if h <> nil then
+  begin
+    h.Closed;
+    h.Free;
+  end;
+end;
+
+procedure InstallLoop(Server: TNetLoopServer; const Events: THttp2LoopEvents; Tls: Boolean);
+var
+  b: THttp2LoopBinding;
+begin
+  b := THttp2LoopBinding.Create;    { (lives as long as the server's callbacks) }
+  b.Events := Events;
+  b.Tls := Tls;
+  Server.OnOpen := procedure(C: TLoopConn) => b.Open(C);
+  Server.OnData := procedure(C: TLoopConn) => b.Data(C);
+  Server.OnClose := procedure(C: TLoopConn) => b.Close(C);
+end;
+
+procedure Http2ServeLoop(Server: TNetLoopServer; const Events: THttp2LoopEvents);
+begin
+  InstallLoop(Server, Events, false);
+end;
+
+procedure Http2ServeTlsLoop(Server: TNetLoopServer; TlsConfig: TTlsServerConfig;
+                            const Events: THttp2LoopEvents);
+begin
+  NeedsH2('Http2ServeTlsLoop', TlsConfig);
+  TlsEnableLoop(Server, TlsConfig);
+  InstallLoop(Server, Events, true);
 end;
 
 initialization
