@@ -1,0 +1,31 @@
+; utils/selfhost-fuzz.py gives both compilers the same mutated programs, each
+; starting from a clean directory. A program that uses a unit with a
+; compiletime constant leaves a directory there (gen/), not only files: the
+; script stopped with an exception at the first one. Both compilers are the
+; same one here, so nothing may differ.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: python3 %S/../../utils/selfhost-fuzz.py --ref %p3-exe --new %p3-exe --count 40 --seed 1 --jobs 2 --out %t/out %t/main.pas | FileCheck %s
+; CHECK: 40 inputs run, 0 failures, 0 distinct
+
+;--- main.pas
+{$mode objfpc}
+program main;
+uses consts;
+begin
+  WriteLn(Answer);
+end.
+
+;--- consts.pas
+{$mode objfpc}
+unit consts;
+interface
+function Fact(N: Integer): Integer; compiletime;
+const
+  Answer = Fact(5);
+implementation
+function Fact(N: Integer): Integer;
+begin
+  Result := 1;
+  while N > 1 do begin Result := Result * N; Dec(N); end;
+end;
+end.
