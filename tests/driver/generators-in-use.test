@@ -1,0 +1,18 @@
+; A generator that cannot be put in gen/.bin: on Windows another p3 that is
+; running the one there keeps it from being replaced, and the compile stopped
+; with "cannot write '...JsonGenerator.exe'". It runs the one it built, and
+; leaves nothing behind. (Here a directory with a file is in its place, which
+; no system replaces.)
+; RUN: rm -rf %t && mkdir -p %t/gen/.bin/JsonGenerator %t/gen/.bin/JsonGenerator.exe
+; RUN: cp %S/Inputs/generators-shared/*.pas %t
+; RUN: echo here > %t/gen/.bin/JsonGenerator/here && echo here > %t/gen/.bin/JsonGenerator.exe/here
+; RUN: cd %t && %p3 --mode=objfpc --generator=json main.pas -o main.exe
+; RUN: cd %t && ./main.exe | FileCheck %s
+; RUN: cd %t && %p3 --mode=objfpc --generator=json -dBIG main.pas -o big.exe
+; RUN: cd %t && ./big.exe | FileCheck %s --check-prefix=BIG
+; CHECK: {"X":0} 720
+; BIG: {"X":0,"Y":0,"Z":0,"Name":""} 1440
+; RUN: cd %t && ls gen gen/.bin | FileCheck %s --check-prefix=LEFT
+; LEFT-NOT: tmp
+; LEFT: JsonGenerator
+; LEFT-NOT: tmp

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -140,12 +141,21 @@ extern "C" int p3_process_id() {
   return static_cast<int>(llvm::sys::Process::getProcessId());
 }
 
-/// Renames From to To, replacing it; 0 if it could not.
+/// Renames From to To, replacing it; 0 if it could not (From is still there).
+/// Windows does not replace a file that another program has open or runs: it
+/// is tried for two seconds there, as another p3 is soon done with it.
 extern "C" int p3_replace_file(const char *From, const char *To) {
-  if (!llvm::sys::fs::rename(From, To))
-    return 1;
-  llvm::sys::fs::remove(From);
-  return 0;
+#ifdef _WIN32
+  const auto Start = std::chrono::steady_clock::now();
+  while (llvm::sys::fs::rename(From, To)) {
+    if (std::chrono::steady_clock::now() - Start > std::chrono::seconds(2))
+      return 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return 1;
+#else
+  return !llvm::sys::fs::rename(From, To);
+#endif
 }
 
 /// Removes directory Path (if there is one) and what is in it.
