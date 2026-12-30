@@ -2,6 +2,23 @@
 (* nethttp2 - HTTP/2 (RFC 9113) and its header compression, HPACK (RFC 7541).
    Needs --mode=objfpc.
 
+   Connections. A server answers each request, a THttp2Stream, in a task of
+   its own; a client has many requests at once on one connection:
+
+     procedure Answer(S: THttp2Stream);
+     begin
+       S.SendHeaders(200, [Http2Header('content-type', 'text/plain')]);
+       S.Write('hello ' + S.Header(':path'), true);
+     end;
+
+     Wait(Http2ServeAsync(NetListen(8080, 128, true), @Answer));
+
+     C := await Http2Connect('127.0.0.1', 8080);
+     A := C.Request('GET', '/x', []);      { A.Status, A.Headers, A.Body }
+
+   A body can be read and written in pieces, both at once, and end with
+   trailers (THttp2Stream); a sender waits while the receiver does not read.
+
    The engine. One THttp2Engine is one end of a connection, without the
    connection: the bytes that came go in, what they mean comes out as events,
    and what is to be sent is taken from it.
@@ -50,7 +67,7 @@ interface
 uses nethttp2_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils;
+uses sysutils, threading, netasync, nettls;
 
 const
   { the size of a header table before any SETTINGS says otherwise }
@@ -189,6 +206,11 @@ type
       DATA, PING, SETTINGS, PRIORITY). More ends the connection. }
     MaxResets: Integer;
     MaxIdleFrames: Integer;
+    { (connections, not the engine) after IdleTimeoutMs without a byte, a
+      server's connection without requests ends, and one with requests is
+      asked whether it is alive; StallTimeoutMs: how long it may take to
+      answer that, to start, or to read what is sent (0: no limit) }
+    IdleTimeoutMs, StallTimeoutMs: Integer;
   end;
 
   THttp2EventKind = (
@@ -313,6 +335,8 @@ type
       (CanOpen). Headers: :method, :scheme, :authority and :path first }
     function Open(const Headers: array of THttp2Header; EndStream: Boolean): Integer;
     function CanOpen: Boolean;
+    { (client) there will be room again, if there is none now }
+    function Usable: Boolean;
     { an answer's headers (:status first), or trailers (EndStream, after the
       headers). False if the stream is over. }
     function SendHeaders(Id: Integer; const Headers: array of THttp2Header;
@@ -338,6 +362,7 @@ type
     { the bytes that could be sent on it now }
     function Room(Id: Integer): Int64;
     property Active: Integer read FActive;
+    property Ready: Boolean read FGotSettings;  { the peer's first frame came }
     property Failed: Boolean read FFailed;
     property ErrorCode: Cardinal read FErrorCode;
     property ErrorText: string read FErrorText;
@@ -356,6 +381,220 @@ function Http2Value(const Headers: THttp2Headers; const Name: string): string;
 type
   THttp2Message = (hmRequest, hmResponse, hmTrailers);
 function Http2CheckHeaders(const Headers: array of THttp2Header; Kind: THttp2Message): string;
+
+{ ---- connections (netasync, nettls) ---- }
+
+type
+  { A stream that ended before its time: the peer or this end cancelled it, or
+    the connection ended. ErrorCode H2RefusedStream: the other end did
+    nothing of the request, it can be sent again. }
+  EHttp2StreamError = class(EHttp2Error)
+    ErrorCode: Cardinal;
+    ByPeer: Boolean;
+  end;
+
+  { A wait that took longer than the stream's TimeoutMs. }
+  EHttp2Timeout = class(EHttp2Error);
+
+  THttp2Connection = class;
+  THttp2Stream = class;
+  THttp2Streams = array of THttp2Stream;
+
+  { One request and its answer. What waits here (Headers, Read, Write) parks
+    the calling task; one task may read a stream while another writes it, on
+    any threads. Each raises EHttp2StreamError once the stream was cancelled
+    or the connection ended (Read: after the bytes that did come), and
+    EOperationCancelled when the task's own token is cancelled, which leaves
+    the stream as it is. }
+  THttp2Stream = class
+  private
+    FConn: THttp2Connection;
+    FId: Integer;
+    FHeaders, FTrailers: THttp2Headers;
+    FGotHeaders: Boolean;
+    FEnd: Boolean;                  { the peer sent its last }
+    FSentHeaders, FSentEnd: Boolean;
+    FArrived: THttp2Buffer;         { bytes not read yet: FReading from FRead on, then these }
+    FReading: string;
+    FRead: Integer;
+    FBroken: Boolean;
+    FErrorCode: Cardinal;
+    FByPeer: Boolean;
+    FReason: string;
+    FToken: TCancelToken;
+    FWake: Pointer;                 { those who wait for something of this stream }
+    FNext: THttp2Stream;            { in its bucket }
+    function Unread: Integer;
+    procedure Break_(Code: Cardinal; ByPeer: Boolean; const Reason: string);
+    procedure Check;
+    procedure WaitFor(Queue: Pointer);
+    procedure Finish(Code: Cardinal);
+    procedure Send(const Headers: array of THttp2Header; EndStream: Boolean);
+  public
+    { (a client's) cancels it if it is not over }
+    destructor Destroy; override;
+    { ---- receiving ---- }
+    { the request's headers, or the answer's (waits for them) }
+    function Headers: THttp2Headers;
+    { one of them ('' if absent) }
+    function Header(const Name: string): string;
+    { the answer's status }
+    function Status: Integer;
+    { the next bytes of the body, at most Max: '' at its end. What is not
+      read holds the sender back. }
+    function Read(Max: Integer = MaxInt): string;
+    { the rest of the body; EHttp2Error if it is over Max bytes }
+    function ReadAll(Max: Integer = 64 * 1024 * 1024): string;
+    { what came after the body (once Read gave '') }
+    property Trailers: THttp2Headers read FTrailers;
+    { ---- sending ---- }
+    { (a server's) the answer's status, then its headers. EndStream: it has
+      no body }
+    procedure SendHeaders(Status: Integer; const Headers: array of THttp2Header;
+                          EndStream: Boolean = false);
+    { all of Data; waits while the peer has no room for it. EndStream: the
+      last (this end is done; the other may still send) }
+    procedure Write(const Data: string; EndStream: Boolean = false);
+    { ends it with these headers after the body }
+    procedure SendTrailers(const Headers: array of THttp2Header);
+    { gives it up; the other end gets the code }
+    procedure Cancel(Code: Cardinal = H2Cancel);
+    { how long Headers, Read and Write may wait without anything happening,
+      in ms (0, as it is at first: any time); then they raise EHttp2Timeout,
+      and the stream is as it was }
+    TimeoutMs: Integer;
+    property Id: Integer read FId;
+    property Connection: THttp2Connection read FConn;
+    { cancelled when the stream is, or its connection ends. A server's handler
+      runs in a scope of it. }
+    property Token: TCancelToken read FToken;
+  end;
+
+  { Answers one request. When it returns, an answer that was begun ends (one
+    that was not, or an exception, cancels the stream with H2InternalError),
+    and the stream is freed. }
+  THttp2Handler = reference to procedure(Stream: THttp2Stream);
+
+  { One connection, a server's or a client's. Any thread may use it. It frees
+    itself. }
+  THttp2Connection = class
+  private
+    FLock: Pointer;                 { all below; never held while it waits }
+    FEngine: THttp2Engine;
+    FClient: Boolean;
+    FSettings: THttp2Settings;
+    FHandler: THttp2Handler;
+    FSock: TSocket;
+    FTls: TTlsStream;
+    FTlsConfig: TTlsClientConfig;   { (one made here) }
+    FKeep: TObject;
+    FRefs: Integer;                 { its tasks, its streams, the client }
+    FOneLeft: Boolean;              { the reader or the writer is done with the socket }
+    FWork: Pointer;                 { the writer waits here for something to do }
+    FDrained: Pointer;              { and here the streams, for it to be sent }
+    FRoom: Pointer;                 { a client's requests, for the peer's limit }
+    FStreams: array[0..63] of THttp2Stream;
+    FHandlers: Integer;             { running }
+    FReaderGone, FClosing: Boolean;
+    FReason: string;                { why it is over }
+    FSendingSince, FHeard: Int64;   { ms }
+    FPinged: Boolean;
+    FStop, FStopWriter: TCancelToken;
+    procedure Lock;
+    procedure Unlock;
+    procedure Release;
+    procedure ReleaseSocket;
+    procedure Settle;
+    function Finishing: Boolean;
+    function Find(Id: Integer): THttp2Stream;
+    function AddStream(Id: Integer): THttp2Stream;
+    procedure Remove(Stream: THttp2Stream);
+    procedure WakeStreams;
+    procedure BreakStreams(Code: Cardinal; ByPeer: Boolean);
+    procedure Events(var Fresh: THttp2Streams);
+    procedure Received(const Bytes: string);
+    function StillAlive: Boolean;
+    procedure ReadLoop;
+    procedure SendOut(const Bytes: string);
+    procedure WriteLoop;
+    function Writer: async;
+    function Run(const Start: string): async;
+    function Handle(Stream: THttp2Stream): async;
+    constructor Create(Sock: TSocket; Tls: TTlsStream; IsClient: Boolean;
+                       const Settings: THttp2Settings);
+  public
+    destructor Destroy; override;
+    { takes no more requests; it ends when those under way have }
+    procedure Shutdown;
+    property Tls: TTlsStream read FTls;     { nil: without }
+    property Socket: TSocket read FSock;
+  end;
+
+  THttp2Answer = record
+    Status: Integer;
+    Headers, Trailers: THttp2Headers;
+    Body: string;
+  end;
+
+  { A client's connection: many requests at once, from any thread. Free ends
+    it, and cancels the requests that are not over. }
+  THttp2Client = class
+  private
+    FConn: THttp2Connection;
+    FAuthority: string;
+  public
+    { over a connection there is already (Tls nil: without), which it owns }
+    constructor Create(Sock: TSocket; Tls: TTlsStream; const Authority: string;
+                       const Settings: THttp2Settings);
+    destructor Destroy; override;
+    { a request; Write its body to the stream (EndStream: it has none), then
+      see Headers and Read. Waits while the server allows no more streams;
+      EHttp2Error if the connection is over or takes no more (Usable). Free
+      the stream. }
+    function Open(const Method, Path: string; const Headers: array of THttp2Header;
+                  EndStream: Boolean = true): THttp2Stream;
+    { a request with its whole body, and the whole answer }
+    function Request(const Method, Path: string; const Headers: array of THttp2Header;
+                     const Body: string = ''): THttp2Answer;
+    { new requests can go on it }
+    function Usable: Boolean;
+    { takes no more; those under way go on }
+    procedure Shutdown;
+    property Connection: THttp2Connection read FConn;
+  end;
+
+var
+  { of the connections that Http2ServeAsync, Http2ServeTlsAsync, Http2Connect
+    and Http2ConnectTls make from now on (Http2DefaultSettings) }
+  Http2Settings: THttp2Settings;
+
+{ Serve the connections of Listener, each as a task (on the pool), and each
+  request as a task on its connection's thread: a handler that computes for
+  long holds up the others of its connection (Wait(Pool.Run(...)) moves the
+  work elsewhere), and handlers of one connection never run at the same
+  time. Does not return (run it with Wait, or spawn it). OnPool false: all of
+  it stays on the thread that runs this.
+  The client has to speak HTTP/2 from the start ("prior knowledge"); with
+  TLS, TlsConfig.AlpnProtocols has to have 'h2', and a client that did not
+  choose it is refused. }
+function Http2ServeAsync(Listener: TSocket; Handler: THttp2Handler;
+                         OnPool: Boolean = true): async;
+function Http2ServeTlsAsync(Listener: TSocket; TlsConfig: TTlsServerConfig;
+                            Handler: THttp2Handler; OnPool: Boolean = true): async;
+{ Serves one connection, already accepted (Tls nil: without), which it owns;
+  returns when it is over, but handlers that were cancelled may still be
+  ending then. Start: bytes read from it already; Keep: an object that is
+  freed after the last handler (one whose method Handler is). }
+function Http2ServeConn(Sock: TSocket; Tls: TTlsStream; Handler: THttp2Handler;
+                        Settings: THttp2Settings; Start: string = '';
+                        Keep: TObject = nil): async;
+
+{ A connection to a server. With TLS (Config nil: one that verifies the
+  server with the system's roots), or without, when the server is known to
+  speak HTTP/2. }
+function Http2Connect(const Host: string; Port: Integer): async THttp2Client;
+function Http2ConnectTls(const Host: string; Port: Integer;
+                         Config: TTlsClientConfig = nil): async THttp2Client;
 
 {$ENDIF}
 
@@ -1281,6 +1520,8 @@ begin
   Result.MaxHeaderListSize := 65536;
   Result.MaxResets := 200;
   Result.MaxIdleFrames := 10000;
+  Result.IdleTimeoutMs := 60000;
+  Result.StallTimeoutMs := 30000;
 end;
 
 function Http2ErrorName(Code: Cardinal): string;
@@ -2532,8 +2773,13 @@ end;
 
 function THttp2Engine.CanOpen: Boolean;
 begin
+  Result := Usable and (FActive < FPeerStreams);
+end;
+
+function THttp2Engine.Usable: Boolean;
+begin
   Result := not FServer and not FFailed and not FGoAwayGot and not FGoAwaySent and
-            (FActive < FPeerStreams) and (FNextId <= MaxWindow - 2);
+            (FNextId <= MaxWindow - 2);
 end;
 
 function THttp2Engine.Open(const Headers: array of THttp2Header; EndStream: Boolean): Integer;
@@ -2692,5 +2938,1001 @@ begin
   Result := Find(Id) <> nil;
 end;
 
+{ ---- connections ---- }
+
+function pas_mutex_new: Pointer; cdecl; external name '__pas_mutex_new';
+procedure pas_mutex_free(m: Pointer); cdecl; external name '__pas_mutex_free';
+procedure pas_mutex_lock(m: Pointer); cdecl; external name '__pas_mutex_lock';
+procedure pas_mutex_unlock(m: Pointer); cdecl; external name '__pas_mutex_unlock';
+function pas_waitq_new: Pointer; cdecl; external name '__pas_waitq_new';
+procedure pas_waitq_free(q: Pointer); cdecl; external name '__pas_waitq_free';
+procedure pas_waitq_wait(q, m: Pointer); cdecl; external name '__pas_waitq_wait';
+{ at most ms milliseconds (0: any time): 0 if they passed }
+function pas_waitq_wait_for(q, m: Pointer; ms: LongInt): LongInt; cdecl; external name '__pas_waitq_wait_for';
+procedure pas_waitq_broadcast(q: Pointer); cdecl; external name '__pas_waitq_broadcast';
+{ between the two, this task starts others that do not observe its token }
+function pas_token_hide: Pointer; cdecl; external name '__pas_token_hide';
+procedure pas_token_unhide(k: Pointer); cdecl; external name '__pas_token_unhide';
+
+const
+  { output not sent yet over which Write waits, and how much of one stream
+    goes in before the others have their turn }
+  MaxQueued = 256 * 1024;
+  WriteSlice = 64 * 1024;
+  ReadSize = 16384 + 9;
+  { how long this end, done, waits for the peer to close }
+  LingerMs = 2000;
+
+procedure Http2Dropped(E: Exception);
+begin
+  { a connection that broke: its streams know }
+end;
+
+{ ---- a stream ---- }
+
+{ (the connection's lock is held in these five) }
+
+function THttp2Stream.Unread: Integer;
+begin
+  Result := Length(FReading) - FRead + FArrived.Count;
+end;
+
+{ it is over, too early }
+procedure THttp2Stream.Break_(Code: Cardinal; ByPeer: Boolean; const Reason: string);
+begin
+  if FBroken then
+    exit;
+  FBroken := true;
+  FErrorCode := Code;
+  FByPeer := ByPeer;
+  FReason := Reason;
+  pas_waitq_broadcast(FWake);
+  pas_waitq_broadcast(FConn.FDrained);   { (its Write may wait there) }
+  FToken.Cancel;
+end;
+
+procedure THttp2Stream.Check;
+var
+  e: EHttp2StreamError;
+begin
+  if not FBroken then
+    exit;
+  e := EHttp2StreamError.Create('nethttp2: ' + FReason);
+  e.ErrorCode := FErrorCode;
+  e.ByPeer := FByPeer;
+  raise e;
+end;
+
+{ (the lock is given up meanwhile) }
+procedure THttp2Stream.WaitFor(Queue: Pointer);
+begin
+  try
+    if pas_waitq_wait_for(Queue, FConn.FLock, TimeoutMs) <> 0 then
+      exit;
+  except
+    { a handler's token is cancelled with its stream: say that }
+    on E: EOperationCancelled do
+    begin
+      Check;
+      raise;
+    end;
+  end;
+  raise EHttp2Timeout.Create('nethttp2: nothing happened for ' + IntToStr(TimeoutMs) + ' ms');
+end;
+
+{ out of its connection, and cancelled with Code if it is not over }
+procedure THttp2Stream.Finish(Code: Cardinal);
+begin
+  FArrived.Clear;
+  FReading := '';
+  FRead := 0;
+  FConn.FEngine.Reset(FId, Code);        { (nothing if it is over) }
+  FConn.Remove(Self);
+  FConn.Settle;
+end;
+
+destructor THttp2Stream.Destroy;
+begin
+  if FConn <> nil then
+  begin
+    FConn.Lock;
+    Finish(H2Cancel);
+    FConn.Unlock;
+    FConn.Release;
+  end;
+  if FWake <> nil then
+    pas_waitq_free(FWake);
+  inherited Destroy;
+end;
+
+function THttp2Stream.Headers: THttp2Headers;
+begin
+  FConn.Lock;
+  try
+    while not FGotHeaders do
+    begin
+      Check;
+      WaitFor(FWake);
+    end;
+    Result := FHeaders;
+  finally
+    FConn.Unlock;
+  end;
+end;
+
+function THttp2Stream.Header(const Name: string): string;
+begin
+  Result := Http2Value(Headers, Name);
+end;
+
+function THttp2Stream.Status: Integer;
+begin
+  Result := ParseStatus(Http2Value(Headers, ':status'));
+end;
+
+function THttp2Stream.Read(Max: Integer): string;
+var
+  n: Integer;
+begin
+  Result := '';
+  if Max <= 0 then
+    exit;
+  FConn.Lock;
+  try
+    while Unread = 0 do
+    begin
+      if FEnd then
+        exit;
+      Check;
+      WaitFor(FWake);
+    end;
+    if FReading = '' then
+      FReading := FArrived.Take;
+    n := Length(FReading) - FRead;
+    if n > Max then
+      n := Max;
+    if n = Length(FReading) then
+      Result := FReading
+    else
+      Result := Copy(FReading, FRead + 1, n);
+    FRead := FRead + n;
+    if FRead = Length(FReading) then
+    begin
+      FReading := '';
+      FRead := 0;
+    end;
+    FConn.FEngine.Consumed(FId, n);
+    FConn.Settle;
+  finally
+    FConn.Unlock;
+  end;
+end;
+
+function THttp2Stream.ReadAll(Max: Integer): string;
+var
+  all: THttp2Buffer;
+  s: string;
+begin
+  all.Clear;
+  s := Read;
+  while s <> '' do
+  begin
+    if Length(s) > Max - all.Count then
+      raise EHttp2Error.Create('nethttp2: a body over ' + IntToStr(Max) + ' bytes');
+    all.Add(s);
+    s := Read;
+  end;
+  Result := all.Take;
+end;
+
+procedure THttp2Stream.Send(const Headers: array of THttp2Header; EndStream: Boolean);
+begin
+  FConn.Lock;
+  try
+    Check;
+    if FConn.FEngine.SendHeaders(FId, Headers, EndStream) then
+    begin
+      FSentHeaders := true;
+      if EndStream then
+        FSentEnd := true;
+    end;
+    FConn.Settle;
+  finally
+    FConn.Unlock;
+  end;
+end;
+
+procedure THttp2Stream.SendHeaders(Status: Integer; const Headers: array of THttp2Header;
+                                   EndStream: Boolean);
+var
+  all: THttp2Headers;
+  i: Integer;
+begin
+  if FSentHeaders then
+    raise EHttp2Error.Create('nethttp2: the answer''s headers were sent already');
+  if (Status < 200) or (Status > 999) then
+    raise EHttp2Error.Create('nethttp2: the status ' + IntToStr(Status));
+  SetLength(all, Length(Headers) + 1);
+  all[0] := Http2Header(':status', IntToStr(Status));
+  for i := 0 to High(Headers) do
+    all[i + 1] := Headers[i];
+  Send(all, EndStream);
+end;
+
+procedure THttp2Stream.SendTrailers(const Headers: array of THttp2Header);
+begin
+  if not FSentHeaders then
+    raise EHttp2Error.Create('nethttp2: trailers before the headers');
+  Send(Headers, true);
+end;
+
+procedure THttp2Stream.Write(const Data: string; EndStream: Boolean);
+var
+  p, n: Integer;
+begin
+  p := 1;
+  FConn.Lock;
+  try
+    while true do
+    begin
+      Check;
+      if FConn.FEngine.OutputSize >= MaxQueued then
+      begin
+        WaitFor(FConn.FDrained);
+        continue;
+      end;
+      n := FConn.FEngine.SendData(FId, Data, p, EndStream, WriteSlice);
+      if n < 0 then
+        raise EHttp2Error.Create('nethttp2: writing to a stream that is over');
+      p := p + n;
+      FConn.Settle;
+      if p > Length(Data) then
+        break;
+      if n = 0 then
+        WaitFor(FWake);        { no room }
+    end;
+    if EndStream then
+      FSentEnd := true;
+  finally
+    FConn.Unlock;
+  end;
+end;
+
+procedure THttp2Stream.Cancel(Code: Cardinal);
+begin
+  FConn.Lock;
+  FConn.FEngine.Reset(FId, Code);
+  if not (FEnd and FSentEnd) then
+    Break_(Code, false, 'cancelled here: ' + Http2ErrorName(Code));
+  FConn.Settle;
+  FConn.Unlock;
+end;
+
+{ ---- a connection ---- }
+
+constructor THttp2Connection.Create(Sock: TSocket; Tls: TTlsStream; IsClient: Boolean;
+                                    const Settings: THttp2Settings);
+begin
+  inherited Create;
+  FSock := Sock;
+  FTls := Tls;
+  FClient := IsClient;
+  FSettings := Settings;
+  FEngine := THttp2Engine.Create(not IsClient, Settings);
+  FLock := pas_mutex_new;
+  FWork := pas_waitq_new;
+  FDrained := pas_waitq_new;
+  FRoom := pas_waitq_new;
+  FStop := TCancelToken.Create;
+  FStopWriter := TCancelToken.Create;
+  FHeard := GetTickCount64;
+  FRefs := 2;                  { Run and Writer }
+  { (this unit closes the socket, when both are done with it) }
+  if Tls <> nil then
+    Tls.OwnsSocket := false;
+end;
+
+destructor THttp2Connection.Destroy;
+begin
+  FTls.Free;
+  FTlsConfig.Free;
+  FKeep.Free;
+  FEngine.Free;
+  pas_waitq_free(FWork);
+  pas_waitq_free(FDrained);
+  pas_waitq_free(FRoom);
+  pas_mutex_free(FLock);
+  inherited Destroy;
+end;
+
+procedure THttp2Connection.Lock;
+begin
+  pas_mutex_lock(FLock);
+end;
+
+procedure THttp2Connection.Unlock;
+begin
+  pas_mutex_unlock(FLock);
+end;
+
+{ gives one reference back (without the lock) }
+procedure THttp2Connection.Release;
+var
+  last: Boolean;
+begin
+  Lock;
+  FRefs := FRefs - 1;
+  last := FRefs = 0;
+  Unlock;
+  if last then
+    Free;
+end;
+
+{ the reader, or the writer (each once), needs the socket no more: the
+  second of them closes it }
+procedure THttp2Connection.ReleaseSocket;
+var
+  last: Boolean;
+begin
+  Lock;
+  last := FOneLeft;
+  FOneLeft := true;
+  Unlock;
+  if last then
+    NetClose(FSock);
+end;
+
+{ (the lock is held in the next five) }
+
+{ what is under way may end now, and nothing new comes }
+function THttp2Connection.Finishing: Boolean;
+begin
+  Result := FReaderGone or FClosing or FEngine.Failed or
+            (FEngine.GoAwaySent and (FEngine.Active = 0));
+end;
+
+{ after the engine was used: wakes whom it concerns }
+procedure THttp2Connection.Settle;
+begin
+  if (FEngine.OutputSize > 0) or Finishing then
+    pas_waitq_broadcast(FWork);
+  if FClient and FEngine.CanOpen then
+    pas_waitq_broadcast(FRoom);
+end;
+
+function THttp2Connection.Find(Id: Integer): THttp2Stream;
+begin
+  Result := FStreams[(Id shr 1) and High(FStreams)];
+  while (Result <> nil) and (Result.FId <> Id) do
+    Result := Result.FNext;
+end;
+
+function THttp2Connection.AddStream(Id: Integer): THttp2Stream;
+var
+  b: Integer;
+begin
+  b := (Id shr 1) and High(FStreams);
+  Result := THttp2Stream.Create;
+  Result.FConn := Self;
+  Result.FId := Id;
+  Result.FWake := pas_waitq_new;
+  Result.FToken := TCancelToken.Create;
+  Result.FNext := FStreams[b];
+  FStreams[b] := Result;
+  FRefs := FRefs + 1;
+end;
+
+procedure THttp2Connection.Remove(Stream: THttp2Stream);
+var
+  b: Integer;
+  s: THttp2Stream;
+begin
+  b := (Stream.FId shr 1) and High(FStreams);
+  if FStreams[b] = Stream then
+    FStreams[b] := Stream.FNext
+  else
+  begin
+    s := FStreams[b];
+    while s.FNext <> Stream do
+      s := s.FNext;
+    s.FNext := Stream.FNext;
+  end;
+end;
+
+procedure THttp2Connection.WakeStreams;
+var
+  i: Integer;
+  s: THttp2Stream;
+begin
+  for i := 0 to High(FStreams) do
+  begin
+    s := FStreams[i];
+    while s <> nil do
+    begin
+      pas_waitq_broadcast(s.FWake);
+      s := s.FNext;
+    end;
+  end;
+end;
+
+{ those that are not over }
+procedure THttp2Connection.BreakStreams(Code: Cardinal; ByPeer: Boolean);
+var
+  i: Integer;
+  s: THttp2Stream;
+begin
+  for i := 0 to High(FStreams) do
+  begin
+    s := FStreams[i];
+    while s <> nil do
+    begin
+      if not (s.FEnd and s.FSentEnd) then
+        s.Break_(Code, ByPeer, FReason);
+      s := s.FNext;
+    end;
+  end;
+end;
+
+{ what the engine has to say; Fresh: the requests to be handled }
+procedure THttp2Connection.Events(var Fresh: THttp2Streams);
+var
+  e: THttp2Event;
+  s: THttp2Stream;
+begin
+  while FEngine.NextEvent(e) do
+  begin
+    s := Find(e.StreamId);
+    case e.Kind of
+      heHeaders:
+        begin
+          if (s = nil) and not FClient then
+          begin
+            { streams the client gave up count until their handlers return }
+            if FHandlers >= FSettings.MaxConcurrentStreams * 2 + 16 then
+            begin
+              FEngine.Reset(e.StreamId, H2RefusedStream);
+              continue;
+            end;
+            s := AddStream(e.StreamId);
+            FHandlers := FHandlers + 1;
+            SetLength(Fresh, Length(Fresh) + 1);
+            Fresh[High(Fresh)] := s;
+          end;
+          if s = nil then
+            continue;
+          if e.Trailers then
+            s.FTrailers := e.Headers
+          else if FClient and (ParseStatus(Http2Value(e.Headers, ':status')) < 200) then
+            continue                   { interim: the answer is still to come }
+          else
+          begin
+            s.FHeaders := e.Headers;
+            s.FGotHeaders := true;
+          end;
+          s.FEnd := e.EndStream;
+          pas_waitq_broadcast(s.FWake);
+        end;
+      heData:
+        if s <> nil then
+        begin
+          s.FArrived.Add(e.Data);
+          s.FEnd := e.EndStream;
+          pas_waitq_broadcast(s.FWake);
+        end;
+      heReset:
+        if s <> nil then
+          if e.ByPeer then
+            s.Break_(e.ErrorCode, true, 'the peer cancelled the stream: ' +
+                     Http2ErrorName(e.ErrorCode))
+          else
+            s.Break_(e.ErrorCode, false, 'the peer broke the protocol on the stream: ' +
+                     Http2ErrorName(e.ErrorCode));
+      heWindow:
+        if s <> nil then
+          pas_waitq_broadcast(s.FWake)
+        else if e.StreamId = 0 then
+          WakeStreams;
+      heGoAway:
+        begin
+          FReason := 'the peer takes no more requests (' + Http2ErrorName(e.ErrorCode) + ')';
+          pas_waitq_broadcast(FRoom);
+        end;
+      hePong: ;                        { (that it came is all) }
+      heFailed:
+        begin
+          FReason := 'the connection failed: ' + e.Data;
+          BreakStreams(e.ErrorCode, false);
+          pas_waitq_broadcast(FRoom);
+        end;
+    end;
+  end;
+end;
+
+procedure THttp2Connection.Received(const Bytes: string);
+var
+  fresh: THttp2Streams;
+  i: Integer;
+begin
+  fresh := nil;
+  Lock;
+  try
+    FHeard := GetTickCount64;
+    FPinged := false;
+    FEngine.Receive(Bytes);
+    Events(fresh);
+    Settle;
+  finally
+    Unlock;
+  end;
+  { each runs here until it first waits }
+  for i := 0 to High(fresh) do
+    detached(Http2Dropped) Handle(fresh[i]);
+end;
+
+{ nothing came for a while: whether to go on waiting }
+function THttp2Connection.StillAlive: Boolean;
+var
+  now: Int64;
+begin
+  now := GetTickCount64;
+  Lock;
+  Result := true;
+  if (FSettings.StallTimeoutMs > 0) and (FSendingSince <> 0) and
+     (now - FSendingSince >= FSettings.StallTimeoutMs) then
+  begin
+    FReason := 'the peer does not read';
+    Result := false;
+  end
+  else if not FEngine.Ready or FPinged then
+  begin
+    FReason := 'the peer does not answer';
+    Result := false;
+  end
+  else if FEngine.Active > 0 then
+  begin
+    FPinged := true;
+    FEngine.Ping('p3-alive');
+    Settle;
+  end
+  else if not FClient then
+  begin
+    FEngine.GoAway(H2NoError, 'idle');
+    Settle;
+  end;
+  Unlock;
+end;
+
+{ until the peer closes (or the reader's token is cancelled) }
+procedure THttp2Connection.ReadLoop;
+var
+  buf: string;
+  n, patience: Integer;
+begin
+  while true do
+  begin
+    if (FTls = nil) or (FTls.Engine.PeekPlaintextCount = 0) then
+    begin
+      Lock;
+      if not FEngine.Ready or FPinged or (FSendingSince <> 0) then
+        patience := FSettings.StallTimeoutMs
+      else
+        patience := FSettings.IdleTimeoutMs;
+      Unlock;
+      if (NetWaitFdUntil(FSock, true, false, patience) and NW_TIMEOUT) <> 0 then
+      begin
+        if not StillAlive then
+          exit;
+        continue;
+      end;
+    end;
+    SetLength(buf, ReadSize);
+    unsafe
+      if FTls <> nil then
+        n := FTls.ReadInto(@buf[1], ReadSize)
+      else
+        n := NetReadIntoDirect(FSock, @buf[1], ReadSize);
+    end;
+    if n <= 0 then
+      exit;
+    SetLength(buf, n);
+    Received(buf);
+    buf := '';
+  end;
+end;
+
+procedure THttp2Connection.SendOut(const Bytes: string);
+begin
+  if FTls <> nil then
+    FTls.WriteAll(Bytes)
+  else
+    unsafe
+      NetSendPtrDirect(FSock, @Bytes[1], Length(Bytes));
+    end;
+end;
+
+{ sends what the engine has, until there will be no more }
+procedure THttp2Connection.WriteLoop;
+var
+  s: string;
+  over: Boolean;
+  since: Int64;
+begin
+  Lock;
+  try
+    while true do
+    begin
+      while (FEngine.OutputSize = 0) and not Finishing do
+        pas_waitq_wait(FWork, FLock);
+      if FEngine.OutputSize = 0 then
+        break;
+      s := FEngine.TakeOutput;
+      FSendingSince := GetTickCount64;
+      Unlock;
+      try
+        SendOut(s);
+      finally
+        Lock;
+        FSendingSince := 0;
+      end;
+      s := '';
+      pas_waitq_broadcast(FDrained);
+    end;
+    over := FReaderGone;
+  finally
+    Unlock;
+  end;
+  if FTls <> nil then
+    FTls.CloseNotify;
+  NetShutdownWrite(FSock);
+  if over then
+    exit;
+  { closing with bytes of the peer's unread would lose what was just sent:
+    the reader goes on to the end of them }
+  Lock;
+  try
+    if not FReaderGone then
+    begin
+      since := GetTickCount64;
+      while not FReaderGone and (GetTickCount64 - since < LingerMs) do
+        pas_waitq_wait_for(FWork, FLock, LingerMs);
+    end;
+  finally
+    Unlock;
+  end;
+end;
+
+function THttp2Connection.Writer: async;
+begin
+  try
+    scope FStopWriter
+      WriteLoop;
+    end;
+  except
+    { the connection is broken, or was cancelled: the reader ends too }
+  end;
+  FStop.Cancel;
+  ReleaseSocket;
+  Release;
+end;
+
+{ the connection's life: its reader }
+function THttp2Connection.Run(const Start: string): async;
+var
+  why: string;
+begin
+  detached(Http2Dropped) Writer;
+  why := '';
+  try
+    scope FStop
+      if Start <> '' then
+        Received(Start);
+      ReadLoop;
+    end;
+  except
+    on E: Exception do
+      why := E.Message;
+  end;
+  Lock;
+  if FReason = '' then
+    if why <> '' then
+      FReason := 'the connection ended: ' + why
+    else
+      FReason := 'the connection ended';
+  FReaderGone := true;
+  BreakStreams(H2Cancel, true);
+  pas_waitq_broadcast(FWork);
+  pas_waitq_broadcast(FRoom);
+  Unlock;
+  ReleaseSocket;
+  Release;
+end;
+
+{ one request }
+function THttp2Connection.Handle(Stream: THttp2Stream): async;
+var
+  code: Cardinal;
+begin
+  code := H2InternalError;
+  try
+    scope Stream.FToken
+      FHandler(Stream);
+    end;
+    if Stream.FSentHeaders then
+    begin
+      if not Stream.FSentEnd then
+        Stream.Write('', true);
+      { all was said; the rest of the request is not wanted (RFC 9113, 8.1) }
+      code := H2NoError;
+    end;
+  except
+    { (the stream is cancelled, if it is not over) }
+  end;
+  Lock;
+  Stream.Finish(code);
+  FHandlers := FHandlers - 1;
+  Stream.FConn := nil;
+  Unlock;
+  Stream.Free;
+  Release;
+end;
+
+procedure THttp2Connection.Shutdown;
+begin
+  Lock;
+  FEngine.GoAway(H2NoError);
+  Settle;
+  Unlock;
+end;
+
+{ ---- serving ---- }
+
+function Http2ServeConn(Sock: TSocket; Tls: TTlsStream; Handler: THttp2Handler;
+                        Settings: THttp2Settings; Start: string; Keep: TObject): async;
+var
+  c: THttp2Connection;
+begin
+  NetSetNoDelay(Sock);
+  c := THttp2Connection.Create(Sock, Tls, false, Settings);
+  c.FHandler := Handler;
+  c.FKeep := Keep;
+  await c.Run(Start);
+end;
+
+function ServeAccepted(Sock: TSocket; TlsConfig: TTlsServerConfig;
+                       Handler: THttp2Handler): async;
+var
+  tls: TTlsStream;
+begin
+  tls := nil;
+  if TlsConfig <> nil then
+  begin
+    tls := TlsAcceptDirect(Sock, TlsConfig, true);
+    if tls.Alpn <> 'h2' then
+    begin
+      try
+        tls.CloseNotify;
+      finally
+        tls.Free;
+      end;
+      exit;
+    end;
+  end;
+  await Http2ServeConn(Sock, tls, Handler, Http2Settings);
+end;
+
+function LaunchAccepted(Sock: TSocket; TlsConfig: TTlsServerConfig;
+                        Handler: THttp2Handler): async;
+begin
+  await Pool.Run(ServeAccepted(Sock, TlsConfig, Handler));
+end;
+
+function ServeAll(Listener: TSocket; TlsConfig: TTlsServerConfig; Handler: THttp2Handler;
+                  OnPool: Boolean): async;
+begin
+  while true do
+    if OnPool then
+      detached(Http2Dropped) LaunchAccepted(NetAcceptDirect(Listener), TlsConfig, Handler)
+    else
+      detached(Http2Dropped) ServeAccepted(NetAcceptDirect(Listener), TlsConfig, Handler);
+end;
+
+function Http2ServeAsync(Listener: TSocket; Handler: THttp2Handler; OnPool: Boolean): async;
+begin
+  await ServeAll(Listener, nil, Handler, OnPool);
+end;
+
+function Http2ServeTlsAsync(Listener: TSocket; TlsConfig: TTlsServerConfig;
+                            Handler: THttp2Handler; OnPool: Boolean): async;
+var
+  i: Integer;
+  h2: Boolean;
+begin
+  if TlsConfig = nil then
+    raise EHttp2Error.Create('nethttp2: Http2ServeTlsAsync needs a TTlsServerConfig');
+  h2 := false;
+  for i := 0 to High(TlsConfig.AlpnProtocols) do
+    if TlsConfig.AlpnProtocols[i] = 'h2' then
+      h2 := true;
+  if not h2 then
+    raise EHttp2Error.Create('nethttp2: the TTlsServerConfig''s AlpnProtocols has no ''h2''');
+  await ServeAll(Listener, TlsConfig, Handler, OnPool);
+end;
+
+{ ---- a client ---- }
+
+constructor THttp2Client.Create(Sock: TSocket; Tls: TTlsStream; const Authority: string;
+                                const Settings: THttp2Settings);
+var
+  k: Pointer;
+  t: async;
+begin
+  inherited Create;
+  NetSetNoDelay(Sock);
+  FAuthority := Authority;
+  FConn := THttp2Connection.Create(Sock, Tls, true, Settings);
+  FConn.FRefs := FConn.FRefs + 1;
+  { the connection is its own: not cancelled with the task that made it }
+  k := pas_token_hide;
+  t := Pool.Run(FConn.Run(''));
+  pas_token_unhide(k);
+end;
+
+destructor THttp2Client.Destroy;
+begin
+  if FConn <> nil then
+  begin
+    FConn.Lock;
+    if FConn.FReason = '' then
+      FConn.FReason := 'the client was freed';
+    FConn.BreakStreams(H2Cancel, false);
+    FConn.FEngine.GoAway(H2NoError);
+    FConn.FClosing := true;
+    FConn.Settle;
+    FConn.Unlock;
+    FConn.Release;
+  end;
+  inherited Destroy;
+end;
+
+function THttp2Client.Open(const Method, Path: string; const Headers: array of THttp2Header;
+                           EndStream: Boolean): THttp2Stream;
+var
+  all: THttp2Headers;
+  i, id: Integer;
+  scheme: string;
+begin
+  if FConn.FTls <> nil then scheme := 'https' else scheme := 'http';
+  SetLength(all, Length(Headers) + 4);
+  all[0] := Http2Header(':method', Method);
+  all[1] := Http2Header(':scheme', scheme);
+  all[2] := Http2Header(':authority', FAuthority);
+  all[3] := Http2Header(':path', Path);
+  for i := 0 to High(Headers) do
+    all[i + 4] := Headers[i];
+  FConn.Lock;
+  try
+    id := 0;
+    while id = 0 do
+    begin
+      if FConn.FReaderGone or not FConn.FEngine.Usable then
+        raise EHttp2Error.Create('nethttp2: ' + FConn.FReason);
+      id := FConn.FEngine.Open(all, EndStream);
+      if id = 0 then
+        pas_waitq_wait(FConn.FRoom, FConn.FLock);
+    end;
+    Result := FConn.AddStream(id);
+    Result.FSentHeaders := true;
+    Result.FSentEnd := EndStream;
+    FConn.Settle;
+  finally
+    FConn.Unlock;
+  end;
+end;
+
+procedure SendBody(S: THttp2Stream; const Body: string);
+begin
+  try
+    S.Write(Body, true);
+  except
+    { (the answer may be whole although the server did not read all of the
+      request; if it is not, reading it says why) }
+    on E: EHttp2StreamError do ;
+  end;
+end;
+
+function SendBodyTask(S: THttp2Stream; const Body: string): async;
+begin
+  SendBody(S, Body);
+end;
+
+function THttp2Client.Request(const Method, Path: string;
+                              const Headers: array of THttp2Header;
+                              const Body: string): THttp2Answer;
+var
+  s: THttp2Stream;
+
+  procedure Answer;
+  begin
+    Result.Headers := s.Headers;
+    Result.Status := s.Status;
+    Result.Body := s.ReadAll;
+    Result.Trailers := s.Trailers;
+  end;
+
+begin
+  s := Open(Method, Path, Headers, Body = '');
+  try
+    if Length(Body) <= DefaultWindow then
+    begin
+      if Body <> '' then
+        SendBody(s, Body);
+      Answer;
+    end
+    else
+      { a server may wait for its answer to be read before it reads on }
+      scope
+        spawn SendBodyTask(s, Body);
+        Answer;
+      end;
+  finally
+    s.Free;
+  end;
+end;
+
+function THttp2Client.Usable: Boolean;
+begin
+  FConn.Lock;
+  Result := not FConn.FReaderGone and FConn.FEngine.Usable;
+  FConn.Unlock;
+end;
+
+procedure THttp2Client.Shutdown;
+begin
+  FConn.Shutdown;
+end;
+
+function Http2Connect(const Host: string; Port: Integer): async THttp2Client;
+var
+  sock: TSocket;
+begin
+  sock := await NetConnect(Host, Port);
+  Result := THttp2Client.Create(sock, nil, Host + ':' + IntToStr(Port), Http2Settings);
+end;
+
+function Http2ConnectTls(const Host: string; Port: Integer;
+                         Config: TTlsClientConfig): async THttp2Client;
+var
+  tls: TTlsStream;
+  own: TTlsClientConfig;
+  authority: string;
+begin
+  own := nil;
+  if Config = nil then
+  begin
+    own := TTlsClientConfig.Create;
+    own.AlpnProtocols := ['h2'];
+    Config := own;
+  end;
+  try
+    tls := await TlsConnect(Host, Port, Config);
+  except
+    own.Free;
+    raise;
+  end;
+  if tls.Alpn <> 'h2' then
+  begin
+    tls.Free;
+    own.Free;
+    raise EHttp2Error.Create('nethttp2: ' + Host + ' did not choose HTTP/2');
+  end;
+  authority := Host;
+  if Port <> 443 then
+    authority := authority + ':' + IntToStr(Port);
+  Result := THttp2Client.Create(tls.Socket, tls, authority, Http2Settings);
+  Result.FConn.FTlsConfig := own;
+end;
+
+initialization
+  Http2Settings := Http2DefaultSettings;
 {$ENDIF}
 end.

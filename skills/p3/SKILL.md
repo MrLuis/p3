@@ -137,7 +137,7 @@ source starts with what it does and how to use it: read it for the routines.
 | data formats | `json`, `xml`, `toml`, `yaml` |
 | collections, results, text | `sequences` (lazy), `slotmap`, `results` (`TResult`, `TOption`), `runes` (UTF-8), `uuid`, `arena` |
 | hashes, base64, encryption | `hashes`, `crypto` |
-| network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop`; `nethttp2` (HTTP/2's protocol engine, without sockets) |
+| network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop`; `nethttp2` (HTTP/2 server and client, trailers, streaming both ways) |
 | databases | `sqlite3`, `libpq` (PostgreSQL), `odbc` |
 | async, tests, timing | `threading`, `testing`, `benchmarking` |
 | other | `cpu` (CPU features), `raylib` (graphics) |

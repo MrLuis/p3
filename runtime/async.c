@@ -1504,6 +1504,22 @@ static PasToken *current_token(void) {
   return t ? t->token : NULL;
 }
 
+/* From here to __pas_token_unhide, what the current task starts does not
+ * observe its token: a task that is to outlive it (a client's connection). */
+PasToken *__pas_token_hide(void) {
+  PasTask *t = context()->current;
+  PasToken *k = t ? t->token : NULL;
+  if (t)
+    t->token = NULL;
+  return k;
+}
+
+void __pas_token_unhide(PasToken *k) {
+  PasTask *t = context()->current;
+  if (t)
+    t->token = k;
+}
+
 static PasScope **current_scopes(void) {
   PasContext *c = context();
   return c->current ? &c->current->scopes : &c->scopes;
@@ -3372,10 +3388,22 @@ static void waitq_signal_locked(PasWaitQueue *q) {
     }
 }
 
+/* A wait that a timer may end too. */
+typedef struct {
+  PasWaiter *w;
+  PasTimer t;
+} TimedWait;
+
+static int woken_or_late(void *arg) {
+  TimedWait *tw = arg;
+  return woken(tw->w) || timer_fired(&tw->t);
+}
+
 /* Like a condition variable: releases mutex m, waits on q until woken, then
  * takes m again. A task waits (cancellable: then EOperationCancelled, with
- * m taken); a thread outside any task runs its tasks meanwhile. */
-void __pas_waitq_wait(void *qp, void *m) {
+ * m taken); a thread outside any task runs its tasks meanwhile. ms > 0: waits
+ * no longer than that; 0 when that much passed without a wake, else 1. */
+int32_t __pas_waitq_wait_for(void *qp, void *m, int32_t ms) {
   PasWaitQueue *q = qp;
   PasContext *c = context();
   PasTask *me = c->current;
@@ -3389,7 +3417,25 @@ void __pas_waitq_wait(void *qp, void *m) {
   int cancelled = 0;
   if (!me) {
     pthread_mutex_unlock(m);
-    loop_until(c, woken, &w, 0);
+    loop_until(c, woken, &w, ms > 0 ? now_ms() + ms : 0);
+  } else if (ms > 0) {
+    TimedWait tw;
+    memset(&tw, 0, sizeof tw);
+    tw.w = &w;
+    tw.t.at = now_ms() + ms;
+    tw.t.task = me;
+    LOCK();
+    add_timer(&tw.t);
+    UNLOCK();
+    Observation o;
+    observe(me, &o);
+    pthread_mutex_unlock(m);
+    cancelled = park(me, woken_or_late, &tw, 1);
+    unobserve(&o);
+    LOCK();
+    if (!tw.t.fired)
+      remove_timer(&tw.t);
+    UNLOCK();
   } else {
     Observation o;
     observe(me, &o);
@@ -3406,7 +3452,10 @@ void __pas_waitq_wait(void *qp, void *m) {
   pthread_mutex_lock(m);
   if (cancelled)
     raise_cancelled();
+  return w.signaled != 0;
 }
+
+void __pas_waitq_wait(void *q, void *m) { __pas_waitq_wait_for(q, m, 0); }
 
 /* Callers hold the mutex that the waiters released in __pas_waitq_wait, and a
  * waiter counts itself in before it releases it: nwait = 0 here means nobody

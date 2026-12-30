@@ -2659,6 +2659,45 @@ Srv.Run;
   `http://` and `https://`, `Content-Length` and `Transfer-Encoding: chunked`
   responses, and redirects (`THttpClientOptions`).
 
+## HTTP/2
+
+Unit `nethttp2` is HTTP/2 (RFC 9113) with its header compression (RFC 7541),
+in Pascal, over `netasync` and `nettls`. A server answers each request in a
+task of its own; a client has many requests at once on one connection:
+
+```pascal
+uses sysutils, threading, netasync, nettls, nethttp2;
+
+procedure Answer(S: THttp2Stream);
+begin
+  S.SendHeaders(200, [Http2Header('content-type', 'text/plain')]);
+  S.Write('hello ' + S.Header(':path'), true);     { true: that is all }
+end;
+
+{ Http2ServeTlsAsync for https }
+Wait(Http2ServeAsync(NetListen(8080, 128, true), @Answer));
+
+{ a client (Http2ConnectTls for https), in a task }
+C := await Http2Connect('127.0.0.1', 8080);
+A := C.Request('GET', '/x', []);         { A.Status, A.Headers, A.Body }
+C.Free;
+```
+
+- **Streams:** `Open` starts a request whose body is written, and whose answer
+  is read, in pieces and at the same time (`Write`, `Read`, `SendTrailers`,
+  `Trailers`). `Write` waits while the peer does not read, and one slow
+  request does not hold up the others.
+- **Ends:** `Cancel`, a deadline or a lost connection ends a request on both
+  sides: the handler's task is cancelled, and a use of the stream raises
+  `EHttp2StreamError` with the reason. `Shutdown` lets the open requests
+  finish first.
+- **Limits** are in `Http2Settings`: requests at once, window and header
+  sizes, idle and stall times, and how many resets or empty frames a peer
+  may send before the connection is closed.
+- **The engine alone:** `THttp2Engine` is the protocol without sockets: bytes
+  in, events and bytes out.
+- Not supported: server push, priorities and `Upgrade: h2c`.
+
 ## WebSockets
 
 Unit `netws` adds WebSockets (RFC 6455) to `nethttp`'s two engines, and
