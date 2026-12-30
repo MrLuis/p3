@@ -529,6 +529,8 @@ void PinAnalysis::addUsed(Expr *E, VarSet &Out){
     return;
   }
   if (auto *U = llvm::dyn_cast<UnaryExpr>(E)) {
+    if (U->getOp() == UnaryOp::Old) // the value kept at entry, not x
+      return;
     addUsed(U->getOperand(), Out);
     return;
   }
@@ -890,8 +892,8 @@ VarSet PinAnalysis::otherWrites(Stmt *S){
 }
 
 
-VarSet PinAnalysis::run(){
-  VarSet After;
+VarSet PinAnalysis::run(const VarSet &AtReturn){
+  VarSet After = AtReturn;
   if (R->isFunction())
     After.insert(R->getResultVar());
   // Owned variables are freed by an implicit try-finally around the body;
@@ -3554,13 +3556,20 @@ void CodeGenModule::emitLoopClause(ProcCallStmt *S, bool Decreases){
 }
 
 
+bool CodeGenModule::checkedAtRunTime(const RoutineDecl::Contract &C,
+                                     bool Ensures) const{
+  return C.Ensures == Ensures && !C.Modifies && !C.Decreases &&
+         contractsOn(C.Loc) && !quantified(C.Cond);
+}
+
+
 /// The requires (or ensures) of R: where switched on, EAssertionFailed
 /// (objfpc) or a runtime error when false, naming the routine and the line.
 /// Always: all of them, switched on or not (the entry of a proved routine).
 void CodeGenModule::emitContracts(RoutineDecl *R, bool Ensures, bool Always){
   for (const RoutineDecl::Contract &C : R->getContracts()) {
-    if (C.Ensures != Ensures || C.Modifies || C.Decreases ||
-        (!Always && (!contractsOn(C.Loc) || quantified(C.Cond))))
+    if (Always ? C.Ensures != Ensures || C.Modifies || C.Decreases
+               : !checkedAtRunTime(C, Ensures))
       continue;
     setDebugLoc(C.Loc);
     llvm::Value *Cond = visitExpr(C.Cond);

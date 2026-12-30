@@ -2346,8 +2346,6 @@ begin
   irSetInsertPoint(okB);
 end;
 
-{ The requires (or ensures) of r: where switched on, EAssertionFailed
-  (objfpc) or a runtime error when false, naming the routine and the line. }
 { Whether e has a forall or a permutation: its clause is for a verifier, not
   checked at run time (to take it for true would be wrong under not). }
 function quantified(e: PNode): boolean;
@@ -2372,7 +2370,18 @@ begin
   end;
 end;
 
-{ always: all of them, switched on or not (the entry of a proved routine). }
+{ Whether c, a requires or (isEnsures) an ensures, is checked at run time. }
+function checkedAtRunTime(c: PContract; isEnsures: boolean): boolean;
+begin
+  checkedAtRunTime := (c^.isEnsures = isEnsures) and not c^.isModifies and
+                      not c^.isDecreases and
+                      checkEnabled(swContracts, c^.loc, genContracts) and
+                      not quantified(c^.cond);
+end;
+
+{ The requires (or ensures) of r: where switched on, EAssertionFailed
+  (objfpc) or a runtime error when false, naming the routine and the line.
+  always: all of them, switched on or not (the entry of a proved routine). }
 procedure emitContracts(r: PDecl; isEnsures, always: boolean);
 var
   i: longint;
@@ -2384,10 +2393,8 @@ begin
     c := PContract(listGet(r^.contracts, i));
     if (c^.isEnsures <> isEnsures) or c^.isModifies or c^.isDecreases then
       continue;
-    if not always then
-      if not checkEnabled(swContracts, c^.loc, genContracts) or
-         quantified(c^.cond) then
-        continue;
+    if not always and not checkedAtRunTime(c, isEnsures) then
+      continue;
     setDebugLoc(c^.loc);
     text := nameStr(r^.ident.spelling);
     if identValid(r^.methodClassName) then
@@ -5615,7 +5622,11 @@ begin
     nkParen, nkDeref, nkMove:
       paExpr(e^.inner, used, written, collectUsed, collectWritten);
     nkUnary:
-      paExpr(e^.operand, used, written, collectUsed, collectWritten);
+      begin
+        { (old(x) reads the value kept at entry, not x) }
+        paExpr(e^.operand, used, written, collectUsed and (e^.uop <> uoOld),
+               collectWritten);
+      end;
     nkBinary:
       begin
         paExpr(e^.lhs, used, written, collectUsed, collectWritten);
@@ -8672,6 +8683,7 @@ var
   after, writtenAll: TPtrList;
   i: longint;
   v: PDecl;
+  c: PContract;
   owned: boolean;
 begin
   listInit(pins);
@@ -8681,6 +8693,13 @@ begin
   begin
     paCurResult := r^.resultVar;
     listAddUnique(after, r^.resultVar);
+  end;
+  { the checked ensures clauses are read as the routine returns }
+  for i := 0 to r^.contracts.count - 1 do
+  begin
+    c := PContract(listGet(r^.contracts, i));
+    if checkedAtRunTime(c, true) then
+      paExpr(c^.cond, after, paDummy, true, false);
   end;
   { owned variables are freed by an implicit try-finally around the body;
     its landing reads them, and any write to one happens inside it }
