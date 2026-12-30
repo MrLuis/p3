@@ -1689,6 +1689,64 @@ void p3::reportChecks(llvm::Module &M, llvm::raw_ostream &OS) {
     P.Col = std::strtoul(W.c_str() + C2 + 1, nullptr, 10);
     return true;
   };
+  // A PasLoc { file, line, column } as a place.
+  auto FromLoc = [&](llvm::Value *V, Place &P) {
+    auto *G = llvm::dyn_cast<llvm::GlobalVariable>(V->stripPointerCasts());
+    auto *Rec = G && G->hasInitializer()
+                    ? llvm::dyn_cast<llvm::ConstantStruct>(G->getInitializer())
+                    : nullptr;
+    if (!Rec || Rec->getNumOperands() != 3)
+      return false;
+    auto File = Text(Rec->getOperand(0));
+    auto *Ln = llvm::dyn_cast<llvm::ConstantInt>(Rec->getOperand(1));
+    auto *Co = llvm::dyn_cast<llvm::ConstantInt>(Rec->getOperand(2));
+    if (!File || !Ln || !Co)
+      return false;
+    P.File = *File;
+    P.Line = Ln->getZExtValue();
+    P.Col = Co->getZExtValue();
+    return true;
+  };
+  // The optimizer drops a parameter that is the same in every call of a
+  // routine: what it was is then in the routine. Reads what a call (of the
+  // checks, or in their routine) says into Msg and P; whether P was found.
+  auto Read = [&](llvm::CallBase &CB, std::optional<std::string> &Msg, Place &P) {
+    bool Found = false;
+    for (unsigned A = 0, N = CB.arg_size(); A < N; ++A) {
+      auto *G = llvm::dyn_cast<llvm::GlobalVariable>(
+          CB.getArgOperand(A)->stripPointerCasts());
+      if (!G)
+        continue;
+      if (G->getName().starts_with(".rterr")) {
+        if (!Msg)
+          Msg = Text(G);
+      } else if (Found) {
+        continue;
+      } else if (G->getName().starts_with(".where")) {
+        auto W = Text(G);
+        Found = W && FromWhere(*W, P);
+      } else if (G->getName().starts_with(".file") && A + 2 < N) {
+        // (the fields of the PasLoc, as the routine prints them)
+        auto File = Text(G);
+        auto *Ln = llvm::dyn_cast<llvm::ConstantInt>(CB.getArgOperand(A + 1));
+        auto *Co = llvm::dyn_cast<llvm::ConstantInt>(CB.getArgOperand(A + 2));
+        if (File && Ln && Co) {
+          P.File = *File;
+          P.Line = Ln->getZExtValue();
+          P.Col = Co->getZExtValue();
+          Found = true;
+        }
+      } else {
+        Found = FromLoc(G, P);
+      }
+    }
+    return Found;
+  };
+  // (a copy of the routine for some calls is named with a suffix)
+  auto Is = [](llvm::StringRef Name, llvm::StringRef Routine) {
+    return Name.consume_front(Routine) && (Name.empty() || Name[0] == '.');
+  };
+  std::map<std::string, unsigned> Unplaced; // by message
   for (llvm::Function &F : M)
     for (llvm::BasicBlock &BB : F)
       for (llvm::Instruction &I : BB) {
@@ -1697,50 +1755,37 @@ void p3::reportChecks(llvm::Module &M, llvm::raw_ostream &OS) {
         if (!Callee)
           continue;
         llvm::StringRef Name = Callee->getName();
+        std::optional<std::string> Msg;
+        if (Is(Name, "__pas_raise_overflow"))
+          Msg = "integer overflow";
+        else if (Is(Name, "__pas_raise_divzero"))
+          Msg = "division by zero";
+        else if (!Is(Name, "__pas_runtime_error_at"))
+          continue;
         Place P;
-        if (Name == "__pas_runtime_error_at" && CB->arg_size() >= 1) {
-          // (the optimizer drops the message parameter when every call of
-          // a routine gives the same: then it is in the routine)
-          std::optional<std::string> Msg;
-          if (CB->arg_size() == 2)
-            Msg = Text(CB->getArgOperand(0));
-          else
-            for (llvm::BasicBlock &CBB : *Callee)
-              for (llvm::Instruction &CI : CBB)
-                for (llvm::Value *Op : CI.operands())
-                  if (auto *MG = llvm::dyn_cast<llvm::GlobalVariable>(Op);
-                      MG && !Msg && MG->getName().starts_with(".rterr"))
-                    Msg = Text(MG);
-          auto *G = llvm::dyn_cast<llvm::GlobalVariable>(
-              CB->getArgOperand(CB->arg_size() - 1)->stripPointerCasts());
-          if (!Msg || !G || !G->hasInitializer())
-            continue;
-          auto *Rec = llvm::dyn_cast<llvm::ConstantStruct>(G->getInitializer());
-          if (!Rec || Rec->getNumOperands() != 3)
-            continue;
-          auto File = Text(Rec->getOperand(0));
-          auto *Ln = llvm::dyn_cast<llvm::ConstantInt>(Rec->getOperand(1));
-          auto *Co = llvm::dyn_cast<llvm::ConstantInt>(Rec->getOperand(2));
-          if (!File || !Ln || !Co)
-            continue;
-          P.File = *File;
-          P.Line = Ln->getZExtValue();
-          P.Col = Co->getZExtValue();
-          P.Msg = *Msg;
-        } else if ((Name == "__pas_raise_overflow" ||
-                    Name == "__pas_raise_divzero") &&
-                   CB->arg_size() == 1) {
-          auto W = Text(CB->getArgOperand(0));
-          if (!W || !FromWhere(*W, P))
-            continue;
-          P.Msg = Name == "__pas_raise_overflow" ? "integer overflow"
-                                                  : "division by zero";
-        } else {
-          continue;
-        }
-        if (isLibraryPath(P.File))
-          continue;
-        ++Found[P];
+        bool Placed = Read(*CB, Msg, P);
+        // Then the calls in its routine, and in those that it calls (the raise
+        // routines pass the place on, and that parameter can be gone too).
+        llvm::SmallVector<llvm::Function *, 8> Bodies{Callee};
+        for (size_t B = 0; B < Bodies.size() && (!Placed || !Msg); ++B)
+          for (llvm::BasicBlock &CBB : *Bodies[B])
+            for (llvm::Instruction &CI : CBB)
+              if (auto *Inner = llvm::dyn_cast<llvm::CallBase>(&CI)) {
+                Place Q;
+                if (Read(*Inner, Msg, Q) && !Placed) {
+                  P = Q;
+                  Placed = true;
+                }
+                llvm::Function *Next = Inner->getCalledFunction();
+                if (Next && !Next->isDeclaration() && !llvm::is_contained(Bodies, Next))
+                  Bodies.push_back(Next);
+              }
+        P.Msg = Msg.value_or("run-time error");
+        // (never left out: the count would say that there are fewer)
+        if (!Placed)
+          ++Unplaced[P.Msg];
+        else if (!isLibraryPath(P.File))
+          ++Found[P];
       }
   for (auto &[P, N] : Found) {
     OS << P.File << ':' << P.Line << ':' << P.Col << ": check remains: "
@@ -1749,8 +1794,15 @@ void p3::reportChecks(llvm::Module &M, llvm::raw_ostream &OS) {
       OS << " (" << N << " copies)";
     OS << '\n';
   }
-  OS << "p3: " << Found.size() << (Found.size() == 1 ? " check remains\n"
-                                                      : " checks remain\n");
+  size_t Total = Found.size();
+  for (auto &[Msg, N] : Unplaced) {
+    OS << "p3: check remains, its place is not known: " << Msg;
+    if (N > 1)
+      OS << " (" << N << " times)";
+    OS << '\n';
+    Total += N;
+  }
+  OS << "p3: " << Total << (Total == 1 ? " check remains\n" : " checks remain\n");
 }
 
 void p3_report_checks(LLVMModuleRef M) {

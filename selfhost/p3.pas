@@ -3069,7 +3069,8 @@ begin
   { An object that is what this compile would write is left as it is: the
     unit, the flags and the interfaces it was built against are the same, so
     what links it need not be redone either (Driver.cpp's compileUnit).
-    (--report-kept-locals needs the compile, for what it lists.) }
+    (--report-checks and --report-kept-locals need the compile, for what they
+    list.) }
   stampable := (action = actObj) and (outputFile <> '-') and not lspAnalyze and
                (generators.count = 0) and not hasSplices and
                ifStampable(smFileData(fid), smFileLen(fid));
@@ -3080,7 +3081,8 @@ begin
   for i := 0 to includeDirs.count - 1 do
     listAdd(dirs, listGet(includeDirs, i));
   listAdd(dirs, intern(findUnitLibrary));
-  if stampable and not irReportKept and sysFileExists(outputFile) and
+  if stampable and not llReportChecks and not irReportKept and
+     sysFileExists(outputFile) and
      ifObjectCurrent(replaceExt(outputFile, '.p3i'), smFileData(fid), smFileLen(fid),
                      flags, dirs) then
     exit(true);
