@@ -331,6 +331,46 @@ begin
   Part;
 end;
 
+{ three streams share the connection's window: together they send no more
+  than it, however much room each has; the rest when it came back }
+procedure SharedWindow;
+var
+  ss: THttp2Settings;
+  data: string;
+  id: array[0..2] of Integer;
+  sent: array[0..2] of Integer;
+  i, turns, n: Integer;
+begin
+  ss := Http2DefaultSettings;
+  ss.StreamWindow := 200000;
+  ss.ConnectionWindow := 100000;
+  Join(Http2DefaultSettings, ss);
+  Both;                              { (the SETTINGS came) }
+  data := Fill(60000, 'w');
+  Write('one window for three streams:');
+  for i := 0 to 2 do
+  begin
+    id[i] := Cli.Open(Request('POST', '/w'), false);
+    sent[i] := Cli.SendData(id[i], data, 1, true);
+    Write(' ', sent[i]);
+  end;
+  turns := 0;
+  while (sent[0] + sent[1] + sent[2] < 180000) and (turns < 10) do
+  begin
+    Carry;
+    for i := 0 to 2 do
+      if sent[i] < 60000 then
+      begin
+        n := Cli.SendData(id[i], data, sent[i] + 1, true);
+        sent[i] := sent[i] + n;
+      end;
+    turns := turns + 1;
+  end;
+  Carry;
+  Writeln('; then the rest: ', sent[0] + sent[1] + sent[2], '; failed ', Cli.Failed or Srv.Failed);
+  Part;
+end;
+
 procedure LargeHeaders;
 var
   id: Integer;
@@ -726,6 +766,7 @@ begin
   Streams;
   CrossedGoAway;
   CancelledBodies;
+  SharedWindow;
   LargeHeaders;
   Misuse;
   Scripts;
