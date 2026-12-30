@@ -289,6 +289,11 @@ Without the runtime for a target, p3 says how to build it; the MSVC triple
   `p3 verify --write-elision=<file>` proved and that have not changed since; what
   the proofs assume is checked where other code calls them (see
   [verification.md](verification.md#a-build-without-the-proved-checks))
+- `--report-kept-locals` — list the local variables that a `try` keeps in memory
+  instead of in registers, by the place of the `try`: those written in it and
+  read after an exception, in its `except` or `finally` part or further on.
+  They cost a store for each write, which can matter in a hot loop inside a
+  `try`; a local copy for the loop avoids it
 - `--emit-smt` — print what a verifier must prove of each routine, as SMT-LIB
   (experimental)
 - `--fno-overflow-checks` — disable runtime integer overflow checks (on by default)

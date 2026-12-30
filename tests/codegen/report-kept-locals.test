@@ -1,0 +1,105 @@
+; --report-kept-locals lists the locals that a try keeps in memory (written in
+; it, and read after an exception), at the try, with where they are read;
+; sorted, to standard error. Ro is only read in the try and Lost is not read
+; after it: neither is listed. An ensures that is checked reads N as Checked
+; returns. Self is one for each method. Nothing is listed for the library's routines.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc -O2 -fcontracts --report-kept-locals %t/p.pas -o %t/p 2>&1 | FileCheck %s --implicit-check-not="is kept"
+; CHECK: p.pas:9:3: 'A' is kept in memory: written in this try, read in its except part
+; CHECK-NEXT: p.pas:9:3: 'B' is kept in memory: written in this try, read after it
+; CHECK-NEXT: p.pas:9:3: the result of 'Sum' is kept in memory: written in this try, read after it
+; CHECK-NEXT: p.pas:19:3: 'B' is kept in memory: written in this try, read in its finally part
+; CHECK-NEXT: p.pas:28:3: 'N' is kept in memory: written in this try, read after it
+; CHECK-NEXT: p.pas:36:3: 'O' is kept in memory: the routine frees its owned variables when an exception leaves it
+; CHECK-NEXT: p.pas:49:3: 'Self' is kept in memory: written in this try, read in its finally part
+; CHECK-NEXT: p.pas:57:3: 'Self' is kept in memory: written in this try, read in its finally part
+; CHECK-NEXT: p3: 7 locals kept in memory by a try
+; A unit's build says it too, and without the option nothing does.
+; RUN: %p3 --mode=objfpc -c --report-kept-locals %t/u.pas -o %t/u.o 2>&1 | FileCheck %s --check-prefix=UNIT
+; UNIT: u.pas:8:3: 'I' is kept in memory: written in this try, read in its except part
+; UNIT-NEXT: p3: 1 local kept in memory by a try
+; RUN: %p3 --mode=objfpc -O2 %t/p.pas -o %t/p 2>&1 | FileCheck %s --check-prefix=QUIET --allow-empty
+; QUIET-NOT: kept in memory
+
+;--- p.pas
+program p;
+uses sysutils, json;
+procedure Boom; begin raise Exception.Create('x'); end;
+function Sum(N: Integer): Integer;
+var
+  A, B, Ro, Lost: Integer;
+begin
+  A := 0; B := 0; Ro := N; Result := 0;
+  try
+    A := Ro; B := Ro + 1; Lost := A;
+    WriteLn(Lost);
+    Result := A + B;
+    Boom;
+  except
+    A := A + 1;
+    WriteLn(A);
+  end;
+  WriteLn(B);
+  try
+    B := B + 1;
+  finally
+    WriteLn(B);
+  end;
+end;
+procedure Checked(N: Integer);
+  ensures N = 11;
+begin
+  try
+    N := N + 10;
+    Boom;
+  except
+  end;
+end;
+procedure Owns;
+var
+  O: TObject owned;
+begin
+  O := TObject.Create;
+  WriteLn(O <> nil);
+end;
+type
+  TBox = class
+    V: Integer;
+    procedure One;
+    procedure Two;
+  end;
+procedure TBox.One;
+begin
+  try
+    V := 1;
+  finally
+    WriteLn(V);
+  end;
+end;
+procedure TBox.Two;
+begin
+  try
+    V := 2;
+  finally
+    WriteLn(V);
+  end;
+end;
+begin
+  WriteLn(Sum(1)); Checked(1); Owns; TBox.Create.One; TBox.Create.Two;
+end.
+
+;--- u.pas
+unit u;
+interface
+procedure Q;
+implementation
+procedure Q;
+var I: Integer;
+begin
+  try
+    I := 1;
+  except
+    WriteLn(I);
+  end;
+end;
+end.

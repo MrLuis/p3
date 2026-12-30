@@ -68,6 +68,8 @@ using VarSet = llvm::DenseSet<VarDecl *>;
 class PinAnalysis {
   RoutineDecl *R;
   VarSet Pins;
+  const SourceManager *SM = nullptr;
+  CodeGenOptions::KeptLocals *Kept = nullptr;
   /// Leave out the targets of plain `x := e` (otherWrites).
   bool SkipPlainAssigns = false;
   /// Leave out indexed writes `a[i] := e` when checking whether array
@@ -106,12 +108,20 @@ private:
 
   static void addUsedStmt(Stmt *S, VarSet &Out);
 
+  /// Notes that V is pinned (--report-kept-locals): by T, whose handlers or
+  /// finally part read it (InPart) or something after T does; without T, by
+  /// the owned variables of the routine.
+  void notePin(VarDecl *V, TryStmt *T, bool InPart);
+
   void pinList(llvm::ArrayRef<Stmt *> Body, VarSet After);
 
   void pinStmt(Stmt *S, const VarSet &After);
 
 public:
   explicit PinAnalysis(RoutineDecl *R) : R(R) {}
+  PinAnalysis(RoutineDecl *R, const SourceManager &SM,
+              CodeGenOptions::KeptLocals *Kept)
+      : R(R), SM(&SM), Kept(Kept) {}
 
   /// Adds the variables that E reads or names (optimization3 item 1).
   static void usedBy(Expr *E, VarSet &Out) { addUsed(E, Out); }

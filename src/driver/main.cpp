@@ -283,6 +283,12 @@ static cl::opt<bool> ReportChecks(
              "check the code still has, by file, line and column"),
     cl::cat(P3Category));
 
+static cl::opt<bool> ReportKeptLocals(
+    "report-kept-locals",
+    cl::desc("List the local variables that a try statement keeps in memory, "
+             "not in registers, and what reads them after an exception"),
+    cl::cat(P3Category));
+
 static cl::opt<std::string> WriteDeps(
     "write-deps", cl::Hidden,
     cl::desc("After a successful compilation, write the files it read to <file>"),
@@ -589,6 +595,7 @@ int main(int argc, char **argv) {
   Opts.AuditProofs = AuditProofs;
   Opts.ElideProved = ElideProved;
   Opts.ReportChecks = ReportChecks;
+  Opts.ReportKeptLocals = ReportKeptLocals;
   Opts.CoverageFile = CoverageFile;
   Opts.ProfileBuild = ProfileBuild;
   if (ZeroInitOn || ZeroInitOff) // the last one given wins

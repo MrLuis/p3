@@ -8516,10 +8516,55 @@ begin
   listFree(a);
 end;
 
+{ Notes that v, of r, is pinned (--report-kept-locals): by t, whose handlers
+  or finally part read it (inPart) or something after t does; without t, by
+  the owned variables of the routine. }
+procedure paNotePin(r, v: PDecl; t: PNode; inPart: boolean);
+var
+  fid, line, col, vfid, vline, vcol: longint;
+  name, why: string;
+  isResult: boolean;
+begin
+  if not irReportKept then
+    exit;
+  isResult := r^.isFunction and (v = r^.resultVar);
+  if isResult or (v^.loc = noLoc) then { (Self has no place of its own) }
+    smPresumed(r^.loc, vfid, vline, vcol)
+  else
+    smPresumed(v^.loc, vfid, vline, vcol);
+  if t <> nil then
+    smPresumed(t^.b, fid, line, col)
+  else
+  begin
+    fid := vfid;
+    line := vline;
+    col := vcol;
+  end;
+  if (pos('/lib/pascal/', smFileName(fid)) > 0) or
+     (pos('\lib\pascal\', smFileName(fid)) > 0) then
+    exit;
+  name := '''' + nameStr(v^.ident.spelling) + '''';
+  if isResult then
+    name := 'the result of ' + name;
+  if t = nil then
+    why := 'the routine frees its owned variables when an exception leaves it'
+  else if not inPart then
+    why := 'written in this try, read after it'
+  else if t^.isFinally then
+    why := 'written in this try, read in its finally part'
+  else
+    why := 'written in this try, read in its except part';
+  addNoted(irKeptLocals, smFileName(fid), line, col,
+           name + ' is kept in memory: ' + why);
+  listAddUnique(irKeptVars,
+                pointer(intern(smFileName(vfid) + ':' + intToStr(vline) + ':' +
+                               intToStr(vcol) + ':' + name)));
+end;
+
 procedure paPinStmt(s: PNode; const after: TPtrList; var pins: TPtrList);
 var
   i: longint;
-  landing, written, loopAfter, dummy: TPtrList;
+  landing, written, loopAfter, dummy, inPart: TPtrList;
   arm: PCaseArm;
   h: PExceptHandler;
   v: PDecl;
@@ -8535,18 +8580,23 @@ begin
         listAppendUnique(landing, after);
         listInit(dummy);
         listInit(written);
+        listInit(inPart);
         for i := 0 to s^.handlers.count - 1 do
         begin
           h := PExceptHandler(listGet(s^.handlers, i));
-          paStmt(h^.hBody, landing, dummy, true, false);
+          paStmt(h^.hBody, inPart, dummy, true, false);
         end;
-        paList(s^.partBody, landing, dummy, true, false);
+        paList(s^.partBody, inPart, dummy, true, false);
+        listAppendUnique(landing, inPart);
         paList(s^.tryBody, dummy, written, false, true);
         for i := 0 to written.count - 1 do
         begin
           v := PDecl(listGet(written, i));
           if listHasPtr(landing, v) then
+          begin
             listAddUnique(pins, v);
+            paNotePin(paPinRoutine, v, s, listHasPtr(inPart, v));
+          end;
         end;
         paPinList(s^.tryBody, landing, pins);
         for i := 0 to s^.handlers.count - 1 do
@@ -8557,6 +8607,7 @@ begin
         paPinList(s^.partBody, after, pins);
         listFree(landing);
         listFree(written);
+        listFree(inPart);
       end;
     nkIf:
       begin
@@ -8727,10 +8778,14 @@ begin
     begin
       v := PDecl(listGet(writtenAll, i));
       if listHasPtr(after, v) then
+      begin
         listAddUnique(pins, v);
+        paNotePin(r, v, nil, false);
+      end;
     end;
     listFree(writtenAll);
   end;
+  paPinRoutine := r;
   paPinStmt(r^.body^.body, after, pins);
   listFree(after);
 end;

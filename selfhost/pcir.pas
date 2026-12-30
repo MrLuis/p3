@@ -265,6 +265,10 @@ var
     or nil; the places of the checks left out, "file:line:col: ...: message" }
   irEliding: pointer;
   irRemovedChecks: TPtrList; { of PRemoved }
+  { --report-kept-locals: the locals that a try keeps in memory (of PRemoved,
+    sorted, each once), and the places of the locals (of PName) }
+  irReportKept: boolean;
+  irKeptLocals, irKeptVars: TPtrList;
 
 type
   PRemoved = ^TRemoved;

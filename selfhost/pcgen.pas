@@ -192,6 +192,7 @@ var
   { optimization2 item 3: the pin analysis's result variable and a scratch
     set it passes where no writes are collected }
   paCurResult: PDecl;
+  paPinRoutine: PDecl; { the routine that paPinStmt works on }
   paDummy: TPtrList;
   { optimization3 item 4: the current routine's local variables whose
     range is followed from store to store (cgRangeLocal), and the pin
@@ -1538,15 +1539,47 @@ begin
     intern(fname + ':' + intToStr(line) + ':' + intToStr(col) + ':' + kind)^.id);
 end;
 
+{ Adds a place and its message to a sorted list of PRemoved, if new. }
+procedure addNoted(var l: TPtrList; const path: string; line, col: longint;
+                   const msg: string);
+var
+  i, k: longint;
+  r, q: PRemoved;
+begin
+  i := 0;
+  while i < l.count do
+  begin
+    q := PRemoved(listGet(l, i));
+    if (q^.path = path) and (q^.line = line) and (q^.col = col) and
+       (q^.message = msg) then
+      exit;
+    if (q^.path > path) or
+       ((q^.path = path) and
+        ((q^.line > line) or
+         ((q^.line = line) and
+          ((q^.col > col) or ((q^.col = col) and (q^.message > msg)))))) then
+      break;
+    i := i + 1;
+  end;
+  new(r);
+  r^.path := path;
+  r^.message := msg;
+  r^.line := line;
+  r^.col := col;
+  listAdd(l, nil);
+  for k := l.count - 1 downto i + 1 do
+    listSet(l, k, listGet(l, k - 1));
+  listSet(l, i, r);
+end;
+
 { -felide-proved-checks: is the check that msg says at loc left out here? It is
   noted then, in order. }
 function elidedHere(const msg: string; loc: TLoc): boolean;
 var
-  fid, line, col, i, k: longint;
+  fid, line, col, i: longint;
   key: PName;
   found: boolean;
   e: PEncoded;
-  r, q: PRemoved;
 begin
   elidedHere := false;
   if (irEliding = nil) or (loc = noLoc) then
@@ -1564,30 +1597,7 @@ begin
   if not found then
     exit;
   elidedHere := true;
-  new(r);
-  r^.path := smFileName(fid);
-  r^.message := msg;
-  r^.line := line;
-  r^.col := col;
-  i := 0;
-  while i < irRemovedChecks.count do
-  begin
-    q := PRemoved(listGet(irRemovedChecks, i));
-    if (q^.path = r^.path) and (q^.line = line) and (q^.col = col) and
-       (q^.message = msg) then
-      exit;
-    if (q^.path > r^.path) or
-       ((q^.path = r^.path) and
-        ((q^.line > line) or
-         ((q^.line = line) and
-          ((q^.col > col) or ((q^.col = col) and (q^.message > msg)))))) then
-      break;
-    i := i + 1;
-  end;
-  listAdd(irRemovedChecks, nil);
-  for k := irRemovedChecks.count - 1 downto i + 1 do
-    listSet(irRemovedChecks, k, listGet(irRemovedChecks, k - 1));
-  listSet(irRemovedChecks, i, r);
+  addNoted(irRemovedChecks, smFileName(fid), line, col, msg);
 end;
 
 { if cond then __pas_runtime_error(...) }

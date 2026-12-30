@@ -239,6 +239,7 @@ begin
   helpLine('  --audit-proofs=<file>        - Keep every check, and stop with "proof violated" when one that ''p3 verify --write-proofs=<file>'' proved fails at run time (implies --fcontracts and -fno-check-elision; for testing the verifier)');
   helpLine('  --felide-proved-checks=<file> - Leave out the checks of the routines that <file>, written by ''p3 verify --write-elision=<file>'', says are proved and that have not changed since; what the proofs take for granted is checked where other code calls them');
   helpLine('  --report-checks              - After optimization, list each range, overflow and division check the code still has, by file, line and column');
+  helpLine('  --report-kept-locals         - List the local variables that a try statement keeps in memory, not in registers, and what reads them after an exception');
   helpLine('  --report-unsafe-exclude=<path> - Leave out of --report-unsafe the files whose path starts with <path>, or has it after a slash (repeatable)');
   helpLine('  --report-unsafe[=<text|json>] - Report what the build relied on: unsafe and unchecked regions, escape-hatch constructs outside unsafe, external declarations, {$R-} and {$Q-}');
   helpLine('  --safe=<value>               - Memory safety level:');
@@ -251,7 +252,7 @@ begin
 end;
 
 const
-  numFlags = 45;
+  numFlags = 46;
   flagNames: array[1..numFlags] of string = (
     'help', 'help-list', 'version', 'emit-tokens', 'emit-ast', 'emit-parse-tree',
     'check', 'fsyntax-only',
@@ -260,7 +261,7 @@ const
     'fno-range-checks', 'fseparate-units', 'g', 'no-project', 'fzero-init',
     'fno-zero-init', 'fno-inline-runtime', 'fkeep-unused', 'ffast-math', 'Os', 'Oz',
     'fno-internalize-runtime', 'fwhole-program', 'verbose', 'report-unsafe', 'list-tests', 'list-benches', 'lsp-analyze',
-    'fincremental', 'fno-check-elision', 'report-checks',
+    'fincremental', 'fno-check-elision', 'report-checks', 'report-kept-locals',
     'fno-omit-frame-pointer');
   numValueOpts = 28;
   valueOptNames: array[1..numValueOpts] of string = (
@@ -442,6 +443,8 @@ begin
   reportElided := elideProvedPath <> '';
   irEliding := nil;
   listInit(irRemovedChecks);
+  listInit(irKeptLocals);
+  listInit(irKeptVars);
   bufInit(llRemovedReport);
   if not reportElided then
     exit;
@@ -508,6 +511,33 @@ begin
     if r^.checks.count > 0 then
       addSafetyMarkText(smkChecksProved, r^.decl^.loc, r^.name);
   end;
+end;
+
+{ --report-kept-locals: what the code generator noted, on standard error. }
+procedure reportKeptLocals;
+var
+  b: TBuf;
+  i: longint;
+  r: PRemoved;
+begin
+  if not irReportKept then
+    exit;
+  bufInit(b);
+  for i := 0 to irKeptLocals.count - 1 do
+  begin
+    r := PRemoved(listGet(irKeptLocals, i));
+    bufAdd(b, r^.path + ':' + intToStr(r^.line) + ':' + intToStr(r^.col) +
+              ': ' + r^.message + #10);
+  end;
+  bufAdd(b, 'p3: ' + intToStr(irKeptVars.count));
+  if irKeptVars.count = 1 then
+    bufAdd(b, ' local')
+  else
+    bufAdd(b, ' locals');
+  bufAdd(b, ' kept in memory by a try' + #10);
+  bufWrite(b, sysErr);
+  sysFlush;
+  bufFree(b);
 end;
 
 { --report-checks: the checks left out as proved, for llRemovedReport. }
@@ -974,6 +1004,8 @@ begin
     end
     else if name = 'report-checks' then
       llReportChecks := true
+    else if name = 'report-kept-locals' then
+      irReportKept := true
     else if name = 'fzero-init' then
       zeroInitOpt := 1
     else if name = 'fno-zero-init' then
@@ -2578,6 +2610,8 @@ begin
     listAdd(args, intern('-fno-internalize-runtime'));
   if llReportChecks then
     listAdd(args, intern('--report-checks'));
+  if irReportKept then
+    listAdd(args, intern('--report-kept-locals'));
   if werror then
     listAdd(args, intern('--Werror'));
   if noUnusedVariable then
@@ -3124,6 +3158,7 @@ begin
   generateUnitModule(u, units, mode, rangeChecksOn, overflowChecksOn, smFileName(fid),
                      targetTriple, layout, debugInfo, optLevel > 0, zeroInit, keepUnused,
                      outBuf);
+  reportKeptLocals;
   reportRemoved;
   case action of
     actLLVM: kind := okLLVM;
@@ -3485,6 +3520,7 @@ begin
         generateModule(prog, units, mode, rangeChecksOn, overflowChecksOn,
                        smFileName(fid), targetTriple, modLayout, debugInfo, optLevel > 0,
                        separateUnits, zeroInit, keepUnused, outBuf);
+        reportKeptLocals;
         reportRemoved;
         case action of
           actLLVM: kind := okLLVM;
