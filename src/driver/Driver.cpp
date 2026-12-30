@@ -616,6 +616,7 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
       OS << Text;
   }
   if (EC || !p3_replace_file(Temp.c_str(), Path.str().c_str())) {
+    llvm::sys::fs::remove(Temp);
     Diags.warning("cannot write interface file '" + Path + "'");
     return false;
   }

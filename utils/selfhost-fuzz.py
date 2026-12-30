@@ -24,7 +24,8 @@ Each kind of failure is reported once per message, with its input saved in
 Compiling can run code: compiletime routines and source generators. Seeds
 that use either are left out, so that no mutated code is ever run.
 """
-import argparse, concurrent.futures, os, random, re, subprocess, sys, tempfile
+import argparse, concurrent.futures, os, random, re, shutil, subprocess, sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODES = ("iso", "tp", "objfpc")
@@ -210,10 +211,15 @@ class Fuzzer:
                 results.append(self.compile(c, path, mode, src, how, tmp))
                 # (a unit compiled with -c leaves its object and its .p3i:
                 # the second compiler would take them as up to date and
-                # skip the unit, and with it its warnings)
-                for name in os.listdir(tmp):
-                    if os.path.join(tmp, name) != path:
-                        os.remove(os.path.join(tmp, name))
+                # skip the unit, and with it its warnings; a unit with a
+                # compiletime constant leaves a directory, gen)
+                for entry in list(os.scandir(tmp)):
+                    if entry.path == path:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        shutil.rmtree(entry.path)
+                    else:
+                        os.remove(entry.path)
             with open(path, "rb") as f:
                 data = f.read()
         found = []
