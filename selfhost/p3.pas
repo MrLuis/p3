@@ -2169,7 +2169,10 @@ begin
     written := p3ReplaceFile(@cTemp[1], @cPath[1]) <> 0;
   end;
   if not written then
+  begin
+    sysRemoveFile(temp);
     diagWarning(noLoc, 'cannot write interface file ''' + path + '''');
+  end;
   bufFree(text);
 end;
 
