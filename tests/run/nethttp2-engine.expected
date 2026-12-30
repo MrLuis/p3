@@ -63,6 +63,7 @@ a request that crosses GOAWAY
   failed FALSE FALSE active 0 0
 cancelled bodies: room after 200: TRUE, failed FALSE
 one window for three streams: 60000 40000 0; then the rest: 180000; failed FALSE
+used more than came: room 100000 of 100000; failed FALSE
 large headers
   got TRUE end TRUE
   got TRUE trailers FALSE

@@ -7,6 +7,10 @@
    an engine takes or refuses but survives.
    RUN: %p3 --mode=objfpc %s -o %t
    RUN: %t | diff - %S/nethttp2-engine.expected
+   With the contracts checked: what the flow control's functions require of
+   the engine (WindowSpend: no more than the window has) is not proved.
+   RUN: %p3 --mode=objfpc --fcontracts %s -o %t.contracts
+   RUN: %t.contracts | diff - %S/nethttp2-engine.expected
 *)
 {$H+}
 program nethttp2_engine;
@@ -446,6 +450,29 @@ begin
   Part;
 end;
 
+{ a program that says it used more than came: the peer still gets no more
+  room than the window has }
+procedure UsedTooMuch;
+var
+  ss: THttp2Settings;
+  id: Integer;
+begin
+  ss := Http2DefaultSettings;
+  ss.StreamWindow := 100000;
+  ss.ConnectionWindow := 1000000;
+  Join(Http2DefaultSettings, ss);
+  Both;
+  id := Cli.Open(Request('POST', '/w'), false);
+  Cli.SendData(id, Fill(60000, 'w'), 1, false);
+  Carry;
+  Srv.Consumed(id, 90000);
+  Srv.Consumed(id, 90000);
+  Carry;
+  Writeln('used more than came: room ', Cli.Room(id), ' of 100000; failed ',
+    Cli.Failed or Srv.Failed);
+  Part;
+end;
+
 { ---- one engine against frames written by hand ---- }
 
 function U32(V: Int64): string;
@@ -767,6 +794,7 @@ begin
   CrossedGoAway;
   CancelledBodies;
   SharedWindow;
+  UsedTooMuch;
   LargeHeaders;
   Misuse;
   Scripts;
