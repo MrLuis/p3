@@ -1814,8 +1814,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   // An object that is what this compile would write is left as it is: the
   // unit, the flags and the interfaces it was built against are the same,
-  // so what links it need not be redone either. (--report-kept-locals needs
-  // the compile, for what it lists.)
+  // so what links it need not be redone either. (--report-checks and
+  // --report-kept-locals need the compile, for what they list.)
   llvm::StringRef UnitSource = SM.getBufferData(FID);
   bool Stampable = Opts.Act == Action::EmitObj && Opts.OutputFile != "-" &&
                    !Opts.AnalysisOnly && Opts.Generators.empty() &&
@@ -1827,7 +1827,7 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
       llvm::sys::path::parent_path(Opts.InputFile).str()};
   StampDirs.append(Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
   StampDirs.push_back(findUnitLibrary());
-  if (Stampable && !Opts.ReportKeptLocals &&
+  if (Stampable && !Opts.ReportChecks && !Opts.ReportKeptLocals &&
       llvm::sys::fs::exists(Opts.OutputFile)) {
     llvm::SmallString<256> OutP3I(Opts.OutputFile);
     llvm::sys::path::replace_extension(OutP3I, "p3i");

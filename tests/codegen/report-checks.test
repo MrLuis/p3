@@ -17,3 +17,19 @@
 ; Without the option, nothing is listed.
 ; RUN: %p3 --mode=objfpc -O2 %S/Inputs/report-checks.pas -o %t 2>&1 | FileCheck %s --check-prefix=QUIET --allow-empty
 ; QUIET-NOT: check
+; A check that is the only one of its kind is listed too: LLVM drops what its
+; call says, the same in every call, and leaves it in the runtime's routine, or
+; (-alone.pas: no other exception is raised) in the one that this calls.
+; RUN: rm -rf %t.d && mkdir %t.d && cp %S/Inputs/report-checks-*.pas %t.d
+; RUN: %p3 --mode=objfpc -O2 -c --report-checks %t.d/report-checks-one.pas -o %t.d/one.o 2>&1 | FileCheck %s --check-prefix=ONE
+; RUN: %p3 --mode=objfpc -O0 -c --report-checks %t.d/report-checks-one.pas -o %t.d/zero.o 2>&1 | FileCheck %s --check-prefix=ONE
+; ONE: report-checks-one.pas:13:15: check remains: array index out of bounds
+; ONE-NEXT: report-checks-one.pas:18:15: check remains: integer overflow
+; ONE-NEXT: report-checks-one.pas:23:15: check remains: division by zero
+; ONE-NEXT: report-checks-one.pas:23:15: check remains: integer overflow
+; ONE-NEXT: p3: 4 checks remain
+; RUN: %p3 --mode=objfpc -O2 -c --report-checks %t.d/report-checks-alone.pas -o %t.d/alone.o 2>&1 | FileCheck %s --check-prefix=ALONE
+; ALONE: report-checks-alone.pas:7:15: check remains: integer overflow
+; ALONE-NEXT: p3: 1 check remains
+; A unit that is up to date is compiled for the report.
+; RUN: %p3 --mode=objfpc -O2 -c --report-checks %t.d/report-checks-alone.pas -o %t.d/alone.o 2>&1 | FileCheck %s --check-prefix=ALONE
