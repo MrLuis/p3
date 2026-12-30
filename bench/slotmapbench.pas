@@ -33,6 +33,11 @@ begin
   Result.B := b;
 end;
 
+{ In a routine, so that the loops run on local variables, as those of the Rust
+  port's main do. In the program's block they would be globals: Map[Key] can
+  raise, so a global loop variable is stored on each way out, which keeps LLVM
+  from simplifying the loop. }
+procedure Run;
 var
   Map: TItems;
   Keys, Dead: array of TSlotKey;
@@ -82,4 +87,8 @@ begin
       Sum := Sum + V.A;
   WriteLn('iterate sum ', Sum);
   Map.Free;
+end;
+
+begin
+  Run;
 end.
