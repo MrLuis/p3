@@ -14,10 +14,19 @@
 ; CHECK-NEXT: p.pas:49:3: 'Self' is kept in memory: written in this try, read in its finally part
 ; CHECK-NEXT: p.pas:57:3: 'Self' is kept in memory: written in this try, read in its finally part
 ; CHECK-NEXT: p3: 7 locals kept in memory by a try
+; The library is known by its place also where that is written with both kinds
+; of slash, as on Windows (elsewhere: a directory with backslashes in its name).
+; RUN: mkdir -p '%t/x\lib\pascal' && cp %t/u.pas '%t/x\lib\pascal/u.pas'
+; RUN: %p3 --mode=objfpc -c --report-kept-locals '%t/x\lib\pascal/u.pas' -o %t/l.o 2>&1 | FileCheck %s --check-prefix=LIBRARY --implicit-check-not="is kept"
+; LIBRARY: p3: 0 locals kept in memory by a try
 ; A unit's build says it too, and without the option nothing does.
 ; RUN: %p3 --mode=objfpc -c --report-kept-locals %t/u.pas -o %t/u.o 2>&1 | FileCheck %s --check-prefix=UNIT
 ; UNIT: u.pas:8:3: 'I' is kept in memory: written in this try, read in its except part
 ; UNIT-NEXT: p3: 1 local kept in memory by a try
+; A unit that is up to date is compiled for it, alone and for a program.
+; RUN: %p3 --mode=objfpc -c --report-kept-locals %t/u.pas -o %t/u.o 2>&1 | FileCheck %s --check-prefix=UNIT
+; RUN: %p3 --mode=objfpc -fseparate-units -fincremental %t/q.pas -o %t/q 2>&1 | FileCheck %s --check-prefix=QUIET --allow-empty
+; RUN: %p3 --mode=objfpc -fseparate-units -fincremental --report-kept-locals %t/q.pas -o %t/q 2>&1 | FileCheck %s --check-prefix=UNIT
 ; RUN: %p3 --mode=objfpc -O2 %t/p.pas -o %t/p 2>&1 | FileCheck %s --check-prefix=QUIET --allow-empty
 ; QUIET-NOT: kept in memory
 
@@ -86,6 +95,13 @@ begin
 end;
 begin
   WriteLn(Sum(1)); Checked(1); Owns; TBox.Create.One; TBox.Create.Two;
+end.
+
+;--- q.pas
+program useu;
+uses u;
+begin
+  Q;
 end.
 
 ;--- u.pas

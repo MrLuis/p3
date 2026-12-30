@@ -8521,8 +8521,8 @@ end;
   the owned variables of the routine. }
 procedure paNotePin(r, v: PDecl; t: PNode; inPart: boolean);
 var
-  fid, line, col, vfid, vline, vcol: longint;
-  name, why: string;
+  fid, line, col, vfid, vline, vcol, i: longint;
+  name, why, path: string;
   isResult: boolean;
 begin
   if not irReportKept then
@@ -8540,8 +8540,12 @@ begin
     line := vline;
     col := vcol;
   end;
-  if (pos('/lib/pascal/', smFileName(fid)) > 0) or
-     (pos('\lib\pascal\', smFileName(fid)) > 0) then
+  { not the library's (on Windows its path has both kinds of slash) }
+  path := smFileName(fid);
+  for i := 1 to length(path) do
+    if path[i] = '\' then
+      path[i] := '/';
+  if pos('/lib/pascal/', path) > 0 then
     exit;
   name := '''' + nameStr(v^.ident.spelling) + '''';
   if isResult then
