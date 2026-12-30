@@ -1,0 +1,139 @@
+int 10 in 5 bits: 0a TRUE
+int 1337 in 5 bits: 1f9a0a TRUE
+int 42 in 8 bits: 2a TRUE
+int 30 in 5 bits: 1e TRUE
+int 31 in 5 bits: 1f00 TRUE
+int 127 in 7 bits: 7f00 TRUE
+int 254 in 7 bits: 7f7f TRUE
+int 255 in 7 bits: 7f8001 TRUE
+int 268435455 in 4 bits: 0ff0ffff7f TRUE
+int : FALSE
+int 1f: FALSE
+int 1f80: FALSE
+int 1f808080: FALSE
+int 1f80808000: TRUE
+int 1fffffffff0f: FALSE
+huffman: 0 wrong; all bytes take 583
+huffman: www.example.com f1e3c2e5f23a6ba0ab90f4ff
+huffman: empty TRUE
+huffman: zeros FALSE
+huffman: ones TRUE a
+huffman: 8 more ones FALSE
+huffman: EOS FALSE
+huffman: EOS, then a FALSE
+huffman: cut code FALSE
+C.2.1: table 55 in 1
+  custom-key: custom-header
+C.2.2: table 0 in 0
+  :path: /sample/path
+C.2.3: table 0 in 0
+  password: secret (sensitive)
+C.2.4: table 0 in 0
+  :method: GET
+C.3.1: table 57 in 1
+  :method: GET
+  :scheme: http
+  :path: /
+  :authority: www.example.com
+C.3.2: table 110 in 2
+  :method: GET
+  :scheme: http
+  :path: /
+  :authority: www.example.com
+  cache-control: no-cache
+C.3.3: table 164 in 3
+  :method: GET
+  :scheme: https
+  :path: /index.html
+  :authority: www.example.com
+  custom-key: custom-value
+C.4.1: table 57 in 1
+  :method: GET
+  :scheme: http
+  :path: /
+  :authority: www.example.com
+C.4.2: table 110 in 2
+  :method: GET
+  :scheme: http
+  :path: /
+  :authority: www.example.com
+  cache-control: no-cache
+C.4.3: table 164 in 3
+  :method: GET
+  :scheme: https
+  :path: /index.html
+  :authority: www.example.com
+  custom-key: custom-value
+C.5.1: table 222 in 4
+  :status: 302
+  cache-control: private
+  date: Mon, 21 Oct 2013 20:13:21 GMT
+  location: https://www.example.com
+C.5.2: table 222 in 4
+  :status: 307
+  cache-control: private
+  date: Mon, 21 Oct 2013 20:13:21 GMT
+  location: https://www.example.com
+C.5.3: table 215 in 3
+  :status: 200
+  cache-control: private
+  date: Mon, 21 Oct 2013 20:13:22 GMT
+  location: https://www.example.com
+  content-encoding: gzip
+  set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1
+C.6.1: table 222 in 4
+  :status: 302
+  cache-control: private
+  date: Mon, 21 Oct 2013 20:13:21 GMT
+  location: https://www.example.com
+C.6.2: table 222 in 4
+  :status: 307
+  cache-control: private
+  date: Mon, 21 Oct 2013 20:13:21 GMT
+  location: https://www.example.com
+C.6.3: table 215 in 3
+  :status: 200
+  cache-control: private
+  date: Mon, 21 Oct 2013 20:13:22 GMT
+  location: https://www.example.com
+  content-encoding: gzip
+  set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1
+C.4.1 TRUE
+C.4.2 TRUE
+C.4.3 TRUE
+C.4 table 164
+secrets: table 0 in 0
+  authorization: Bearer abc (sensitive)
+  x-token: abc (sensitive)
+  cookie: id=1 (sensitive)
+  content-length: 10
+secrets: table still 164
+sizes 100, 1000: 3f453fc90782 table 54
+then: 82
+size 2^30: 3fe11f82 (4096)
+size 0: 200001780179 0001780179 table 0
+index 0: bad: index 0
+index 62 of nothing: bad: an index past the end of the table
+integer cut: bad: an integer that does not end
+integer too long: bad: an integer that does not end
+name cut: bad: a name that is not a valid string
+no value: bad: a name that is not a valid string
+value cut: bad: a value that is not a valid string
+huffman padding: bad: a value that is not a valid string
+late size update: bad: a table size update after a header
+size over the limit: bad: a table size over the limit
+size at the limit: table 0 in 0
+  :method: GET
+empty block: table 0 in 0
+an entry: table 55 in 1
+  custom-key: custom-header
+smaller, not said: bad: no table size update after a smaller limit
+smaller, said: table 0 in 0
+  :method: GET
+the entry is gone: bad: an index past the end of the table
+more than allowed: bad: a table size over the limit
+bomb: first TRUE 1
+bomb: TRUE kept 0
+bomb: goes on TRUE 1
+random lists: 0 wrong of 4000
+random blocks: done, some taken: TRUE, some refused: TRUE

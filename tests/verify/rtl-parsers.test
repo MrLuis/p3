@@ -4,13 +4,15 @@
 ; certificate, Digits every date of an ini file.
 ; The failures listed are not bugs. GenerateRandomP256Scalar takes 32 bytes from
 ; RandomBytes, whose length another unit promises (not known here), and GrowBuf raises an
-; overflow on purpose when a text would pass 2147483647 bytes.
+; overflow on purpose when a text would pass 2147483647 bytes, as GrowTo does.
 ; REQUIRES: z3
 ; RUN: rm -rf %t
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/nettls.pas > %t.nettls.txt || true
 ; RUN: FileCheck %s --check-prefix=TLS --implicit-check-not=": failed" < %t.nettls.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/netws.pas > %t.netws.txt
 ; RUN: FileCheck %s --check-prefix=WS --implicit-check-not=": failed" < %t.netws.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/nethttp2.pas > %t.nethttp2.txt || true
+; RUN: FileCheck %s --check-prefix=H2 --implicit-check-not=": failed" < %t.nethttp2.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/inifiles.pas > %t.inifiles.txt
 ; RUN: FileCheck %s --check-prefix=INI --implicit-check-not=": failed" < %t.inifiles.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/json.pas > %t.json.txt || true
@@ -72,6 +74,13 @@
 ; WS: proved   ItemCount {{.*}}ends
 ; WS: proved   ParseUrl {{.*}}check
 ; WS: proved   HeaderOf {{.*}}check
+;
+; H2: proved   HpackReadInt {{.*}}ends
+; H2: failed   GrowTo: overflow in '+'
+; H2: proved   THpackTable.SetMaxSize {{.*}}check
+; H2: proved   HuffmanSize {{.*}}ends
+; H2: proved   THpackEncoder.SetPeerTableSize {{.*}}check
+; H2: proved   ReadString {{.*}}check
 ;
 ; INI: proved   IntText {{.*}}check
 ; INI: proved   Digits {{.*}}ends
