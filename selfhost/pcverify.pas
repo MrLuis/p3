@@ -99,6 +99,9 @@ type
     { of a dynamic array: 'true' while no other variable is the same array
       (O18), else 'false'. It is not in the script. }
     isSole: boolean;
+    { the field of every object (O21), an array indexed by the object; its
+      lengthVar is another one, of the lengths }
+    isHeap: boolean;
     isLive, isFreed, isOwner: boolean; { of an object variable: not nil; its object freed; the number of its owner }
     info: TArrayInfo;
     lengthVar: longint;     { the variable holding an array's length, or -1 }
@@ -120,6 +123,9 @@ type
     term, len: string;      { len: of an open or dynamic one }
     decl: PDecl;
     index: longint;         { its variable, or -1: a callee's parameter }
+    { of a field of another object: the variable for that field, and that of
+      Self's, if the object can be Self; else -1 }
+    heap, own: longint;
     { of a row of an array of arrays: where it is in the variable }
     pathCount: longint;
     path: array[0..maxInner] of string;
@@ -212,6 +218,18 @@ type
     list: TPtrList;          { of PCandidate }
     first: longint;
   end;
+  { what stands for the field of every object (O21): a variable with the name of
+    its class }
+  PObjectField = ^TObjectField;
+  TObjectField = record
+    field, decl: PDecl;
+  end;
+  { a field read of an object: its term, and the constant that is it; or as
+    written, and that constant }
+  PFieldRead = ^TFieldRead;
+  TFieldRead = record
+    term, name: string;
+  end;
   PBinding = ^TBinding;
   TBinding = record
     decl, field: PDecl;
@@ -276,6 +294,10 @@ var
   objList: TPtrList;         { of PDecl: the object variables met (number = place + 1) }
   selfRef: string;           { Self as a value (see selfValue) }
   usesPtr: boolean;          { a constant is a pointer, or an array of them }
+  usesObjects: boolean;      { the fields of other objects }
+  fieldReads: TPtrList;      { of PFieldRead }
+  shownReads: TPtrList;      { of PFieldRead: what a counterexample can show }
+  readLen: int64;            { how much of the script only says what those are }
   creates, ownable, reassigned: TPtrList; { of PDecl: Create seen (one entry each); given to an owned field; assigned twice or in a loop }
   { what a callee's record parameter's fields stand for }
   boundField, oldBoundField: TPtrList; { of PBinding }
@@ -343,6 +365,7 @@ var
   reaches: TPtrList;         { of PReach }
   hidden: TPtrList;          { of PDecl: the variables that only this file can
                                name }
+  objectFields: TPtrList;    { of PObjectField }
 
 { All of that belongs to the encoding of one routine, but for the switches and
   what is the same for them all: put away while another one is encoded. }
@@ -351,14 +374,15 @@ type
   TSavedState = record
     noEnsures, strictOn, isBlock, collecting, usesSelf, usesNonLocals,
     hasVarParams, hasRefArrays, usesPtr, quiet, inClause, inEnsuresClause,
-    inOld, changesAll, haveKnown, hasLoops, into: boolean;
+    inOld, changesAll, haveKnown, hasLoops, into, usesObjects: boolean;
     notElidable, path, unknownWhy, selfRef, noEnd, measure: string;
     callees, constants, checkKeys, vars, state, counters, guesses, reasons,
     seenStatements, reading, boundLength, oldBoundLength, quantified, names,
     records, objList, creates, ownable, reassigned, boundField, oldBoundField,
     bound, oldBound, oldState, paramsRead, trusted, relied, preload, known_,
     writes, recording, kept, keptBefore, loops, tries, expanding, notInto,
-    measured, elementWrites: TPtrList;
+    measured, elementWrites, fieldReads, shownReads: TPtrList;
+    readLen: int64;
     counting: TCounting;
     cur: PDecl;
     script: TBuf;
@@ -404,6 +428,10 @@ begin
   s.objList := objList;
   s.selfRef := selfRef;
   s.usesPtr := usesPtr;
+  s.usesObjects := usesObjects;
+  s.fieldReads := fieldReads;
+  s.shownReads := shownReads;
+  s.readLen := readLen;
   s.creates := creates;
   s.ownable := ownable;
   s.reassigned := reassigned;
@@ -479,6 +507,10 @@ begin
   objList := s.objList;
   selfRef := s.selfRef;
   usesPtr := s.usesPtr;
+  usesObjects := s.usesObjects;
+  fieldReads := s.fieldReads;
+  shownReads := s.shownReads;
+  readLen := s.readLen;
   creates := s.creates;
   ownable := s.ownable;
   reassigned := s.reassigned;
@@ -531,7 +563,8 @@ procedure writeStatement(s: PNode); forward;
 function boundTerm(const list: TPtrList; d: PDecl;
                    var term: string): boolean; forward;
 function boundFieldTerm(d, f: PDecl; var term: string): boolean; forward;
-function field(e: PNode): longint; forward;
+function field(e: PNode; write_: boolean): longint; forward;
+function typeNameText(t: PType): string; forward;
 function recordName(base: PNode): PDecl; forward;
 procedure bind(var list: TPtrList; d: PDecl; const term: string); forward;
 
@@ -1328,6 +1361,9 @@ begin
        (startOf(v^.decl, v^.values) = '') then
       inputs := inputs + ' ' + shown(v) + '=' + v^.initial;
   end;
+  for i := 0 to shownReads.count - 1 do
+    inputs := inputs + ' ' + PFieldRead(listGet(shownReads, i))^.term + '=' +
+              PFieldRead(listGet(shownReads, i))^.name;
   if inputs <> '' then { (what a counterexample gives values to) }
     bufAdd(script, '; values:' + inputs + #10);
   bufAdd(script, '(push 1)' + #10 + '(echo "' + intToStr(line) + ':' +
@@ -1906,6 +1942,7 @@ begin
   w^.isFreed := false;
   w^.isOwner := false;
   w^.isSole := false;
+  w^.isHeap := false;
   w^.lengthVar := -1;
   w^.soleVar := -1;
   w^.field := nil;
@@ -2416,13 +2453,139 @@ begin
   fieldIndex := toIndex(PStr(listGet(r^.indices, k))^.text);
 end;
 
+{ The variable for the field f of every object; c: a class that has f. }
+function objectVar(f: PDecl; c: PType): PDecl;
+var
+  i: longint;
+  o: PObjectField;
+  id: TIdent;
+  name: string;
+
+  function has(t: PType): boolean;
+  var
+    k: longint;
+  begin
+    has := false;
+    if t <> nil then
+      for k := 0 to typeFieldCount(t) - 1 do
+        if typeFieldAt(t, k) = f then
+          has := true;
+  end;
+
+begin
+  for i := 0 to objectFields.count - 1 do
+    if PObjectField(listGet(objectFields, i))^.field = f then
+      exit(PObjectField(listGet(objectFields, i))^.decl);
+  while has(c^.classParent) do
+    c := c^.classParent;
+  name := typeNameText(c);
+  i := 0;
+  while i < length(name) do
+    if name[i + 1] in ['a'..'z', 'A'..'Z', '0'..'9', '_'] then
+      i := i + 1
+    else
+      break;
+  name := copy(name, 1, i);
+  if name = '' then
+    name := 'object';
+  id.spelling := intern(name);
+  for i := 1 to length(name) do
+    if name[i] in ['A'..'Z'] then
+      name[i] := chr(ord(name[i]) + 32);
+  id.name := intern(name);
+  id.loc := f^.loc;
+  new(o);
+  o^.field := f;
+  o^.decl := newDecl(dkVar, id, f^.loc);
+  o^.decl^.varKind := vkVariable;
+  listAdd(objectFields, o);
+  objectVar := o^.decl;
+end;
+
+{ The field that d, such a variable, is for; else nil. }
+function objectVarField(d: PDecl): PDecl;
+var
+  i: longint;
+begin
+  objectVarField := nil;
+  for i := 0 to objectFields.count - 1 do
+    if PObjectField(listGet(objectFields, i))^.decl = d then
+      objectVarField := PObjectField(listGet(objectFields, i))^.field;
+end;
+
+{ The variable d for the field f of every object: declared when first met. }
+function heapVar(f, d: PDecl): longint;
+var
+  i: longint;
+  v: TValues;
+  a: TArrayInfo;
+  isArray: boolean;
+  w: PVerVar;
+
+  function add(sort: longint; const suffix: string; part: longint): PVerVar;
+  var
+    n: TValues;
+    x: PVerVar;
+  begin
+    n := noValues;
+    n.sort := sort;
+    x := newVar(d, n, declare(nameStr(d^.ident.name) + '.' +
+                              nameStr(f^.ident.name) + suffix, sort));
+    x^.isArray := true;
+    x^.isHeap := true;
+    x^.field := f;
+    x^.part := part;
+    listAdd(vars, x);
+    add := x;
+  end;
+
+  { arrays of values of sort }
+  function arrayOfSort(sort: longint): longint;
+  begin
+    case sort of
+      sortInt: arrayOfSort := sortIntArray;
+      sortBool: arrayOfSort := sortBoolArray;
+      sortFP64: arrayOfSort := sortFPArray;
+      sortFP32: arrayOfSort := sortSingleArray;
+      sortPtr: arrayOfSort := sortPtrArray;
+    else
+      arrayOfSort := sort + 10;
+    end;
+  end;
+
+begin
+  for i := 0 to vars.count - 1 do
+    if varAt(i)^.decl = d then
+      exit(i);
+  usesObjects := true;
+  v := valuesOf(f^.fieldType);
+  isArray := false;
+  if v.sort = 0 then
+    isArray := selfArray(f^.fieldType, a);
+  i := vars.count;
+  if isArray then
+    w := add(arrayOfSort(arraySort(a)), '', 0)
+  else
+    w := add(arrayOfSort(v.sort), '', 0);
+  if isArray then
+    if not a.isStatic then
+    begin
+      w^.lengthVar := vars.count;
+      w := add(sortIntArray, '.len', 1);
+      w^.isLength := true;
+    end;
+  heapVar := i;
+end;
+
 { Declares a variable's constants, if it has any. }
 procedure meet(d: PDecl; loc: TLoc);
 var
   k: longint;
   r: PRecordVars;
 begin
-  if isRecordOf(d^.varType) or isSelf(d) then
+  if objectVarField(d) <> nil then
+    k := heapVar(objectVarField(d), d)
+  else if isRecordOf(d^.varType) or isSelf(d) then
     r := fields(d, loc)
   else
     k := variable(d, loc);
@@ -3145,6 +3308,16 @@ begin
     listAdd(reading, newStr(intToStr(i)));
 end;
 
+{ (the variable that t is, or the two that it may be) }
+procedure holdArray(const t: TArrayTerm);
+begin
+  if t.index >= 0 then
+    holdRead(t.index)
+  else
+    holdRead(t.heap);
+  holdRead(t.own);
+end;
+
 procedure releaseReads(mark: longint);
 begin
   while reading.count > mark do
@@ -3168,9 +3341,14 @@ begin
     the elements of an array are read after it) }
   mark := reading.count;
   if t.info.isString then
-    holdRead(t.index)
+    holdArray(t)
   else if t.info.isDyn and (t.index >= 0) then
-    holdRead(varAt(t.index)^.lengthVar);
+    holdRead(varAt(t.index)^.lengthVar)
+  else { (what was read of an object is not read again) }
+  begin
+    holdRead(t.heap);
+    holdRead(t.own);
+  end;
   k := expr(index);
   if failed then
     exit;
@@ -3203,6 +3381,292 @@ begin
   else
     put := '(store ' + array_ + ' ' + t.path[from] + ' ' +
            put(app('select', array_, t.path[from]), t, from + 1, value) + ')';
+end;
+
+{ The field of another object that e reads (o.f, or a property that is one), if
+  fields of its type are followed; else nil. }
+function objectField(e: PNode): PDecl;
+var
+  f: PDecl;
+  a: TArrayInfo;
+begin
+  objectField := nil;
+  if e^.base^.typ = nil then
+    exit;
+  if e^.base^.typ^.kind <> tyClass then
+    exit;
+  f := fieldMember(e^.fieldDecl, false);
+  if f = nil then
+    exit;
+  if f^.isOwned or (f^.race = rqShared) then
+    exit;
+  if valuesOf(f^.fieldType).sort = 0 then
+    if not selfArray(f^.fieldType, a) then
+      exit;
+  objectField := f;
+end;
+
+{ e as it is written, if it is a variable or a field of one, and so on. }
+function pathText(e: PNode): string;
+var
+  of_: string;
+begin
+  pathText := '';
+  while e^.kind = nkParen do
+    e := e^.inner;
+  if e^.kind = nkNameRef then
+    exit(nameStr(e^.ref.spelling));
+  if e^.kind <> nkField then
+    exit;
+  of_ := pathText(e^.base);
+  if of_ <> '' then
+    pathText := of_ + '.' + nameStr(e^.fieldName.spelling);
+end;
+
+{ Is e, a variable or a field, what it was when the routine started? }
+function atStart(e: PNode): boolean;
+var
+  f, d: PDecl;
+  i: longint;
+begin
+  atStart := false;
+  while e^.kind = nkParen do
+    e := e^.inner;
+  f := namedField(e, false);
+  if f <> nil then
+  begin
+    for i := 0 to vars.count - 1 do
+      if isSelf(varAt(i)^.decl) and (varAt(i)^.field = f) then
+        exit(current(i) = varAt(i)^.initial);
+    exit;
+  end;
+  if e^.kind = nkNameRef then
+  begin
+    d := e^.refDecl;
+    if (d = nil) or (e^.refWith <> nil) then
+      exit;
+    if d^.kind <> dkVar then
+      exit;
+    if not isParamDecl(d) and (d^.owner = cur) then
+      exit;
+  end
+  else if e^.kind = nkField then
+  begin
+    f := objectField(e);
+    if f = nil then
+      exit;
+    if not atStart(e^.base) then
+      exit;
+    d := objectVar(f, e^.base^.typ);
+  end
+  else
+    exit;
+  for i := 0 to vars.count - 1 do
+    if (varAt(i)^.decl = d) and ((varAt(i)^.field = nil) or varAt(i)^.isHeap) and
+       not (varAt(i)^.isLive or varAt(i)^.isFreed or varAt(i)^.isOwner) then
+      exit(current(i) = varAt(i)^.initial);
+end;
+
+{ The object whose field e is, which must not be nil: a name, so that it can be
+  said more than once. }
+function object_(e: PNode): string;
+var
+  o, text: string;
+begin
+  object_ := '0';
+  o := expr(e^.base);
+  if failed then
+    exit;
+  if o <> selfRef then
+  begin
+    text := pathText(e^.base);
+    if text = '' then
+      text := 'the object that has ''' + nameStr(e^.fieldName.spelling) +
+              ''' is nil'
+    else
+      text := '''' + text + ''' is nil';
+    check(app1('not', app('=', o, '0')), text, e^.b);
+  end;
+  object_ := o;
+end;
+
+function storing(const t: TArrayTerm): string;
+begin
+  storing := 'storing in the field ''' +
+             nameStr(varAt(t.heap)^.field^.ident.spelling) +
+             ''' of another object';
+end;
+
+{ What a reason calls the field that e reads, or (write_) stores in. }
+function fieldText(e: PNode; write_: boolean): string;
+var
+  name: string;
+  x: PNode;
+  f: PDecl;
+  ofObject: boolean;
+begin
+  name := '''' + nameStr(e^.fieldName.spelling) + '''';
+  x := e^.base;
+  while x^.kind = nkParen do
+    x := x^.inner;
+  f := fieldMember(e^.fieldDecl, write_);
+  ofObject := false;
+  if x^.typ <> nil then
+    ofObject := x^.typ^.kind = tyClass;
+  if ofObject and (x^.kind = nkNameRef) then
+    if x^.refDecl <> nil then
+      ofObject := x^.refDecl^.kind <> dkType;
+  if e^.fieldDecl <> nil then
+  begin
+    if e^.fieldDecl^.kind = dkRoutine then
+    begin
+      fieldText := 'a call of ' + name + ': a method';
+      if ofObject then
+        fieldText := 'a call of ' + name + ': a method of another object';
+      exit;
+    end;
+    if (e^.fieldDecl^.kind = dkProperty) and (f = nil) then
+      exit('the property ' + name + ', which has a method');
+  end;
+  if x^.kind = nkDeref then
+    fieldText := 'the field ' + name + ' of what a pointer points to'
+  else if not ofObject or (f = nil) then
+    fieldText := 'the field ' + name
+  else if write_ then
+    fieldText := 'storing in the field ' + name + ' of another object'
+  else if f^.isOwned then
+    fieldText := 'the field ' + name + ' of another object: owned'
+  else
+    fieldText := 'the field ' + name + ' of another object: ' +
+                 typeText(f^.fieldType);
+end;
+
+{ The name of term, which a field of sort is (heap: the variable that it is read
+  of); ranged: it is in v. }
+function readName(const term: string; heap, sort: longint; ranged: boolean;
+                  const v: TValues): string;
+var
+  i: longint;
+  before: int64;
+  x: PFieldRead;
+begin
+  { (?: what a loop changes, in a guess) }
+  if (quantified.count > 0) or (pos('?', term) > 0) then
+    exit(term);
+  for i := 0 to fieldReads.count - 1 do
+    if PFieldRead(listGet(fieldReads, i))^.term = term then
+      exit(PFieldRead(listGet(fieldReads, i))^.name);
+  before := script.len;
+  new(x);
+  x^.term := term;
+  x^.name := declare('read.' + baseName(heap), sort);
+  listAdd(fieldReads, x);
+  assume(app('=', x^.name, term));
+  if ranged and (v.sort = sortInt) then
+    assume(within(x^.name, v));
+  readLen := readLen + script.len - before;
+  readName := x^.name;
+end;
+
+{ The field f, which e reads, of the object o (isLength: its length). Where that
+  can be Self it is the variable of that field, in which this routine stores:
+  own (else -1; of the length: the array's). }
+function readField(e: PNode; f: PDecl; const o: string; isLength: boolean;
+                   var own: longint): string;
+var
+  i, k, sort, mineVar: longint;
+  v: TValues;
+  a: TArrayInfo;
+  r: PRecordVars;
+  read_, self_, text: string;
+  before: int64;
+  x: PFieldRead;
+begin
+  readField := '0';
+  own := -1;
+  if scouting then
+    addDecl(mine.named, f);
+  i := heapVar(f, objectVar(f, e^.base^.typ));
+  v := valuesOf(f^.fieldType);
+  sort := v.sort;
+  if sort = 0 then
+    if selfArray(f^.fieldType, a) then
+      sort := arraySort(a);
+  if isLength then
+  begin
+    i := varAt(i)^.lengthVar;
+    v := range(0, a.capacity);
+    sort := sortInt;
+  end;
+  mineVar := -1;
+  if isSelf(cur^.selfVar) then
+    for k := 0 to typeFieldCount(cur^.selfVar^.varType) - 1 do
+      if typeFieldAt(cur^.selfVar^.varType, k) = f then
+      begin
+        r := fields(cur^.selfVar, e^.b);
+        own := fieldIndex(r, k);
+        if own < 0 then
+        begin
+          unsupported(fieldText(e, false), e^.b);
+          exit;
+        end;
+        mineVar := own;
+        if isLength then
+          mineVar := varAt(own)^.lengthVar;
+        break;
+      end;
+  read_ := app('select', current(i), o);
+  if (quantified.count > 0) and (v.sort = sortInt) and runs and
+     (path <> 'false') then
+    path := both(path, within(read_, v)); { (for the checks that follow) }
+  read_ := readName(read_, i, sort, true, v);
+  if mineVar >= 0 then
+  begin
+    before := script.len;
+    self_ := selfValue;
+    readLen := readLen + script.len - before;
+    if o = self_ then
+      read_ := current(mineVar)
+    else
+      read_ := readName('(ite (= ' + o + ' ' + self_ + ') ' + current(mineVar) +
+                        ' ' + read_ + ')', i, sort, false, v);
+  end;
+  if (quantified.count = 0) and (bound.count = 0) and (expanding.count = 0) and
+     not inOld and not isLength and (v.sort <> 0) and not scouting then
+    if atStart(e) then
+    begin
+      text := pathText(e);
+      for k := 0 to shownReads.count - 1 do
+        if PFieldRead(listGet(shownReads, k))^.term = text then
+          text := '';
+      if text <> '' then
+      begin
+        new(x);
+        x^.term := text;
+        x^.name := read_;
+        listAdd(shownReads, x);
+      end;
+    end;
+  readField := read_;
+end;
+
+{ The string or the array that is the field f of another object, which e reads. }
+function objectArray(e: PNode; f: PDecl; var t: TArrayTerm): boolean;
+var
+  o: string;
+  k: longint;
+begin
+  objectArray := false;
+  o := object_(e);
+  if failed then
+    exit;
+  t.term := readField(e, f, o, false, k);
+  t.own := k;
+  t.heap := heapVar(f, objectVar(f, e^.base^.typ));
+  if not t.info.isStatic then
+    t.len := readField(e, f, o, true, k);
+  t.isShared := t.info.isDyn;
+  objectArray := not failed;
 end;
 
 { e, a whole array (a variable, a record's field, a row of an array of
@@ -3239,6 +3703,8 @@ begin
     exit(true);
   end;
   t.index := -1;
+  t.heap := -1;
+  t.own := -1;
   t.len := '';
   t.pathCount := 0;
   t.isShared := false;
@@ -3261,6 +3727,16 @@ begin
   else if e^.kind = nkField then { r.f }
   begin
     d := recordName(e^.base);
+    if (d = nil) and ((e^.convOp = nil) or e^.convSuspended) then
+    begin
+      f := objectField(e);
+      if f <> nil then
+        if selfArray(f^.fieldType, t.info) then
+        begin
+          t.decl := nil;
+          exit(objectArray(e, f, t));
+        end;
+    end;
     ok := (d <> nil) and (e^.fieldDecl <> nil) and
           ((e^.convOp = nil) or e^.convSuspended);
     if ok then
@@ -3276,7 +3752,7 @@ begin
       t.term := term;
       exit(true);
     end;
-    i := field(e);
+    i := field(e, false);
   end
   else
   begin
@@ -3356,9 +3832,11 @@ begin
   sel := app('select', t.term, k);
   { an element holds a value of its type (a local array's may not yet; what is
     in a string is a byte) }
-  isLocal := (t.decl <> nil) and not t.info.isString;
+  isLocal := ((t.decl <> nil) or (t.own >= 0)) and not t.info.isString;
   if isLocal then
-    if isSelf(t.decl) then
+    if t.decl = nil then
+      isLocal := cur^.methodKind = mtConstructor
+    else if isSelf(t.decl) then
       isLocal := cur^.methodKind = mtConstructor
     else
       isLocal := unsetAtStart(t.decl);
@@ -3570,6 +4048,11 @@ begin
   end;
   if not arrayTerm(x^.base, t) then
     exit;
+  if t.heap >= 0 then
+  begin
+    unsupported(storing(t), x^.b);
+    exit;
+  end;
   if t.isShared then { (another variable may be the same array) }
   begin
     unsupported('writing an element of a dynamic array', x^.b);
@@ -3653,6 +4136,8 @@ begin
   t.len := '';
   t.decl := nil;
   t.index := -1;
+  t.heap := -1;
+  t.own := -1;
   t.pathCount := 0;
   t.isShared := false;
   t.isKnown := false;
@@ -3769,6 +4254,8 @@ begin
     t := a;
     t.decl := nil;
     t.index := -1;
+    t.heap := -1;
+    t.own := -1;
     listInit(t.chars);
     if a.isKnown then
       for i := 0 to a.chars.count - 1 do
@@ -3857,7 +4344,7 @@ begin
   if not stringValue(PNode(listGet(args, 0)), anyLength, s) then
     exit;
   mark := reading.count;
-  holdRead(s.index);
+  holdArray(s);
   i := longInt_(PNode(listGet(args, 1)));
   n := longInt_(PNode(listGet(args, 2)));
   if failed then
@@ -3961,7 +4448,7 @@ begin
       if not stringValue(inner^.lhs, anyLength, a) then
         exit;
       mark := reading.count;
-      holdRead(a.index);
+      holdArray(a);
       if not stringValue(inner^.rhs, anyLength, b) then
         exit;
       releaseReads(mark);
@@ -4007,7 +4494,7 @@ begin
           node := PNode(listGet(inner^.args, k));
           if not stringValue(node, anyLength, b) then
             exit;
-          holdRead(b.index);
+          holdArray(b);
           if k = 0 then
             t := b
           else if not joined(a, b, inner^.typ^.kind <> tyAnsiString, t,
@@ -4075,7 +4562,7 @@ begin
   if not stringValue(e^.lhs, anyLength, a) then
     exit;
   mark := reading.count;
-  holdRead(a.index);
+  holdArray(a);
   if not stringValue(e^.rhs, anyLength, b) then
     exit;
   releaseReads(mark);
@@ -4190,7 +4677,7 @@ begin
   if not stringValue(PNode(listGet(e^.args, 0)), anyLength, sub) then
     exit;
   mark := reading.count;
-  holdRead(sub.index);
+  holdArray(sub);
   if not stringValue(PNode(listGet(e^.args, 1)), anyLength, s) then
     exit;
   releaseReads(mark);
@@ -4375,6 +4862,8 @@ begin
     t := dest;
     t.decl := nil;
     t.index := -1;
+    t.heap := -1;
+    t.own := -1;
     t.len := '0';
     if t.term = '' then
       t.term := declare('nil', arraySort(t.info));
@@ -4480,7 +4969,7 @@ begin
   begin
     if not stringValue(PNode(listGet(s^.args, 0)), anyLength, source) then
       exit;
-    holdRead(source.index);
+    holdArray(source);
     i := longInt_(PNode(listGet(s^.args, 2)));
   end
   else if kind = bkSetLength then
@@ -4601,7 +5090,7 @@ begin
 end;
 
 { The variable e (base.f) is, or -1. }
-function field(e: PNode): longint;
+function field(e: PNode; write_: boolean): longint;
 var
   d: PDecl;
   r: PRecordVars;
@@ -4622,7 +5111,7 @@ begin
          (fieldIndex(r, k) >= 0) then
         exit(fieldIndex(r, k));
   end;
-  unsupported('the field ''' + nameStr(e^.fieldName.spelling) + '''', e^.b);
+  unsupported(fieldText(e, write_), e^.b);
   field := -1;
 end;
 
@@ -4645,7 +5134,7 @@ end;
 
 function fieldValue(e: PNode): string;
 var
-  d: PDecl;
+  d, f: PDecl;
   i: longint;
   term: string;
 begin
@@ -4660,7 +5149,18 @@ begin
   if (d <> nil) and (e^.fieldDecl <> nil) then
     if boundFieldTerm(d, followed(d^.varType, e^.fieldDecl), term) then
       exit(term);
-  i := field(e);
+  f := nil;
+  if d = nil then
+    f := objectField(e);
+  if f <> nil then
+    if valuesOf(f^.fieldType).sort <> 0 then
+    begin
+      term := object_(e);
+      if failed then
+        exit;
+      exit(readField(e, f, term, false, i));
+    end;
+  i := field(e, false);
   if i < 0 then
     exit;
   if inEnsuresClause and not inOld and (d^.owner = cur) and
@@ -5130,10 +5630,15 @@ begin
     if not arrayValue(s^.value, source) then
       exit;
     mark := reading.count;
-    holdRead(source.index);
+    holdArray(source);
     if not arrayTerm(s^.target, dest) then
       exit;
     releaseReads(mark);
+  end;
+  if dest.heap >= 0 then
+  begin
+    unsupported(storing(dest), s^.target^.b);
+    exit;
   end;
   if (dest.index < 0) or (source.info.isDyn <> dest.info.isDyn) or
      not sameInner(source.info, dest.info) or
@@ -5552,6 +6057,10 @@ begin
   listInit(objList);
   selfRef := '';
   usesPtr := false;
+  usesObjects := false;
+  listInit(fieldReads);
+  listInit(shownReads);
+  readLen := 0;
   listInit(creates);
   listInit(ownable);
   listInit(reassigned);
@@ -5644,21 +6153,25 @@ begin
   reachOf := r;
 end;
 
-{ Notes what is taken for granted of the routine name, which is not understood,
-  and d or its field. }
-procedure taken(const name, does: string; d, field: PDecl);
+{ Notes, once, what is taken for granted. }
+procedure trust(const what: string);
 var
   i: longint;
-  what: string;
 begin
-  if field <> nil then
-    d := field;
-  what := name + ', not all of which is understood, does not ' + does + ' ''' +
-          nameStr(d^.ident.spelling) + ''' by its own name';
   for i := 0 to trusted.count - 1 do
     if PStr(listGet(trusted, i))^.text = what then
       exit;
   listAdd(trusted, newStr(what));
+end;
+
+{ Notes what is taken for granted of the routine name, which is not understood,
+  and d or its field. }
+procedure taken(const name, does: string; d, field: PDecl);
+begin
+  if field <> nil then
+    d := field;
+  trust(name + ', not all of which is understood, does not ' + does + ' ''' +
+        nameStr(d^.ident.spelling) + ''' by its own name');
 end;
 
 { Can f get the variable d, or its field (of Self), by reference: does nothing
@@ -5676,9 +6189,11 @@ begin
   own := (field <> nil) or (d^.owner <> nil) or inDecls(hidden, d);
   if hereAs(f) = nil then { (a routine of another unit) }
   begin
-    if field <> nil then
-      own := on_ = onNone;
-    exit(own);
+    if (field = nil) or (on_ <> onNone) then
+      exit((field = nil) and own);
+    trust(name + ' does not use the field ''' + nameStr(field^.ident.spelling) +
+          ''' of an object that it can reach');
+    exit(true);
   end;
   r := reachOf(f);
   if not r^.done or r^.round_ or (r^.others and not own) then
@@ -5827,14 +6342,15 @@ var
   named: PDecl;
   n: longint;
   c: PContract;
-  outside, lists, listed: boolean;
+  outside, lists, listed, ofObject: boolean;
   what: string;
 begin
   byReference := true;
+  ofObject := objectVarField(d) <> nil;
   if d^.varKind = vkVarParam then
     passOn(f, on_, false);
   named := d;
-  if isSelf(d) then
+  if isSelf(d) or ofObject then
     named := field;
   outside := (d^.owner <> cur) or ((d^.init <> nil) and not d^.isInitVar) or
              isSelf(d);
@@ -5853,15 +6369,17 @@ begin
   if (outside and (listed or not lists)) or
      ((d^.owner = cur) and d^.captured and (f^.parent <> nil)) then
   begin
-    if isSelf(d) then
+    if isSelf(d) or ofObject then
     begin
       if leaves(f, name, d, field) then
         exit;
     end
     else if leaves(f, name, d, nil) then
       exit;
-    what := 'passing ''' + nameStr(d^.ident.spelling) +
-            ''' by reference to ''' + name +
+    what := 'passing ''' + nameStr(d^.ident.spelling);
+    if ofObject then
+      what := what + '.' + nameStr(field^.ident.spelling);
+    what := what + ''' by reference to ''' + name +
             ''', which may also change it';
     if looks then
     begin
@@ -6105,6 +6623,8 @@ begin
       text^ := str;
       text^.decl := nil; { (a value, also when it is that of a variable) }
       text^.index := -1;
+      text^.heap := -1;
+      text^.own := -1;
     end;
     exit;
   end;
@@ -6295,12 +6815,15 @@ end;
 procedure changeBy(i: longint; const name: string; loc: TLoc);
 var
   j: longint;
+  who: string;
 begin
   for j := 0 to reading.count - 1 do
     if PStr(listGet(reading, j))^.text = intToStr(i) then
     begin
-      unsupported('a call of ''' + name + ''', which may change ''' +
-                  nameStr(varAt(i)^.decl^.ident.spelling) +
+      who := nameStr(varAt(i)^.decl^.ident.spelling);
+      if varAt(i)^.isHeap then
+        who := shown(varAt(i));
+      unsupported('a call of ''' + name + ''', which may change ''' + who +
                   ''' while the expression uses it', loc);
       exit;
     end;
@@ -6603,7 +7126,7 @@ begin
         else if not arrayTerm(a, arg) then
           exit;
       end;
-      if not fits(pa, arg, p) then
+      if not fits(pa, arg, p) or (pa.isDyn and (arg.heap >= 0)) then
       begin
         unsupported('passing this array', a^.b);
         exit;
@@ -6637,6 +7160,10 @@ begin
         exit;
       listAdd(byConst, newStr(intToStr(arg.index)));
     end;
+    if isArray and (p^.varKind = vkConstParam) and (arg.heap >= 0) then
+      if not byReference(f, varAt(arg.heap)^.decl, varAt(arg.heap)^.field, on_,
+                         name, a^.b, looks, late, lateAt) then
+        exit;
     if p^.varKind = vkVarParam then
     begin
       if isArray then
@@ -6656,7 +7183,7 @@ begin
     end
     else if isArray then
     begin
-      holdRead(arg.index);
+      holdArray(arg);
       bind(values, p, arg.term);
     end
     else
@@ -7227,7 +7754,7 @@ begin
     if not selfArray(f^.fieldType, info) then
       exit(selfField(f, e^.b));
   if e^.kind = nkField then
-    exit(field(e));
+    exit(field(e, true));
   if (e^.kind = nkNameRef) and (e^.refDecl <> nil) and
      (e^.refDecl^.kind = dkVar) and (e^.refWith = nil) then
   begin
@@ -7460,6 +7987,8 @@ begin
     d := nil;
     rec := nil;
     t.isShared := false;
+    t.heap := -1;
+    t.own := -1;
     if isRec then
     begin
       d := recordName(x);
@@ -7527,7 +8056,7 @@ begin
   if not bytes(x, t, start, room, size) then
     exit;
   mark := reading.count;
-  holdRead(t.index);
+  holdArray(t);
   n := folded(expr(sizeArg));
   w := folded(expr(withArg));
   if failed then
@@ -7584,7 +8113,7 @@ begin
                destSize) then
     exit;
   mark := reading.count;
-  holdRead(dest.index);
+  holdArray(dest);
   n := folded(expr(PNode(listGet(s^.args, 2))));
   if failed then
     exit;
@@ -8299,13 +8828,15 @@ end;
 { c as it is now; empty if it cannot be said (or would add to the script). }
 function claimOf(c: PCandidate): string;
 var
-  before: int64;
+  before, reads: int64;
   met: longint;
-  l, r: string;
+  l, r, selfWas: string;
   no: boolean;
 begin
   claimOf := '';
   before := script.len;
+  reads := readLen;
+  selfWas := selfRef;
   met := vars.count;
   quiet := true;
   inClause := true;
@@ -8327,9 +8858,13 @@ begin
   unknownWhy := '';
   if vars.count <> met then
     exit;
-  if script.len <> before then
+  { (what a field of an object is may be said, though) }
+  if script.len <> before + (readLen - reads) then
   begin
     script.len := before;
+    selfRef := selfWas;
+    listInit(fieldReads);
+    listInit(shownReads);
     exit;
   end;
   if no then
@@ -9152,16 +9687,6 @@ begin
   copyState(before^.now, state);
 end;
 
-procedure trust(const what: string);
-var
-  i: longint;
-begin
-  for i := 0 to trusted.count - 1 do
-    if PStr(listGet(trusted, i))^.text = what then
-      exit;
-  listAdd(trusted, newStr(what));
-end;
-
 { Evaluates e, whose value does not matter: what can fail in it is checked, and
   what it changes is forgotten. dest: the type of the parameter it is for, or nil
   for a value that is written as text. }
@@ -9656,6 +10181,12 @@ begin
   for i := 0 to vars.count - 1 do
   begin
     d := varAt(i)^.decl;
+    if varAt(i)^.isHeap then
+    begin
+      keepChecks('it uses the field ''' +
+                 nameStr(varAt(i)^.field^.ident.spelling) + ''' of an object');
+      continue;
+    end;
     if (d^.owner = cur) and not isTypedConst(d) then
     begin
       if d^.captured then
@@ -10131,6 +10662,15 @@ begin
   if usesSelf then
     bufAdd(outText, '; assumes: Self is an object that no call frees and no ' +
                     'other thread changes' + #10);
+  if usesObjects then
+  begin
+    bufAdd(outText, '; assumes: an object that is not nil is not a freed one, ' +
+                    'its fields hold values of their types, and no other ' +
+                    'thread changes them' + #10);
+    if hasVarParams then
+      bufAdd(outText, '; assumes: var parameters are not fields of the objects ' +
+                      'that are used' + #10);
+  end;
   for i := 0 to trusted.count - 1 do
     bufAdd(outText, '; assumes: ' + PStr(listGet(trusted, i))^.text + #10);
   for i := 0 to relied.count - 1 do
@@ -10266,6 +10806,7 @@ begin
   listInit(owned);
   listInit(reaches);
   listInit(hidden);
+  listInit(objectFields);
   scouting := false;
   isBlock := false;
   fromZero := root^.kind = dkProgram;

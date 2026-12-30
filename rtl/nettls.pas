@@ -4768,21 +4768,25 @@ begin
 end;
 
 function TTlsStream.ServerName: string;
+  requires FEngine <> nil;
 begin
   Result := FEngine.ServerName;
 end;
 
 function TTlsStream.Alpn: string;
+  requires FEngine <> nil;
 begin
   Result := FEngine.NegotiatedAlpn;
 end;
 
 function TTlsStream.CipherSuite: Word;
+  requires FEngine <> nil;
 begin
   Result := FEngine.CipherSuite;
 end;
 
 function TTlsStream.NegotiatedGroup: Word;
+  requires FEngine <> nil;
 begin
   Result := FEngine.NegotiatedGroup;
 end;

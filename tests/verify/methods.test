@@ -5,7 +5,7 @@
 ; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: not %p3-project verify --timeout=20 %t/m.pas | FileCheck %s
-; RUN: %p3-project verify %t/u.pas | FileCheck %s --check-prefix=UNKNOWN
+; RUN: not %p3-project verify %t/u.pas | FileCheck %s --check-prefix=UNKNOWN
 ; RUN: not %p3 --mode=objfpc -c %t/e.pas -o %t/e.o 2>&1 | FileCheck %s --check-prefix=ERR
 ; RUN: not %p3-project verify --timeout=20 --write-elision=%t/elide.txt %t/m.pas | FileCheck %s --check-prefix=ELIDE
 
@@ -46,8 +46,9 @@
 ; UNKNOWN: unknown  TA.CallAbstract: a call of an abstract method: 'W'
 ; UNKNOWN: unknown  TA.CallFree: a call of a constructor or destructor: 'Free'
 ; UNKNOWN: unknown  TA.CallDestroy: a call of a virtual method: 'Destroy'
-; UNKNOWN: unknown  TA.Other: the field 'F'
-; UNKNOWN: unknown  TA.Write: the field 'F'
+; (another object's field is read: see object-fields.test)
+; UNKNOWN: failed   TA.Other: 'X' is nil
+; UNKNOWN: unknown  TA.Write: storing in the field 'F' of another object
 ; UNKNOWN: unknown  TA.CallOther: this statement
 ; (fields given to routines that cannot name them; see aliases.test)
 ; UNKNOWN: proved   TA.ByVar (1 check)

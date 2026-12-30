@@ -1373,7 +1373,10 @@ function TRouter.Root: TRouter;
 begin
   Result := Self;
   while Result.FOwner <> nil do
+  begin
+    invariant Result <> nil;
     Result := Result.FOwner;
+  end;
 end;
 
 function TRouter.Wrap(const H: THandler): THandler;
