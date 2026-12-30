@@ -62,6 +62,9 @@ procedure smSetWritten(const path: string; data: PCharArray; len: int64);
 function smHasOverlay(const path: string): boolean;
 function smNumFiles: longint;
 function smFileName(fid: longint): string;
+{ Whether path is a file of the unit library (lib/pascal), whose code is not
+  the user's: no warnings or reports about it (p3/Basic/LibraryPath.h). }
+function isLibraryPath(const path: string): boolean;
 function smFileData(fid: longint): PCharArray;
 function smFileLen(fid: longint): int64;
 function smFileStart(fid: longint): TLoc;
@@ -256,6 +259,19 @@ end;
 function smFileName(fid: longint): string;
 begin
   smFileName := getFile(fid)^.name;
+end;
+
+{ (on Windows its path has both kinds of slash) }
+function isLibraryPath(const path: string): boolean;
+var
+  i: longint;
+  p: string;
+begin
+  p := path;
+  for i := 1 to length(p) do
+    if p[i] = '\' then
+      p[i] := '/';
+  isLibraryPath := pos('/lib/pascal/', p) > 0;
 end;
 
 function smFileData(fid: longint): PCharArray;

@@ -2,6 +2,7 @@
 //===- CodeGenAnalysis.cpp - AST -> LLVM IR ---------------------------------------===//
 
 #include "CodeGenInternal.h"
+#include "p3/Basic/LibraryPath.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -802,12 +803,7 @@ void PinAnalysis::notePin(VarDecl *V, TryStmt *T, bool InPart){
       IsResult || !V->getLocation().isValid() ? R->getLocation()
                                               : V->getLocation());
   PresumedLoc At = T ? SM->getPresumedLoc(T->getBeginLoc()) : Var;
-  if (!At.isValid())
-    return;
-  // Not the library's (on Windows its path has both kinds of slash)
-  std::string Path = At.Filename.str();
-  std::replace(Path.begin(), Path.end(), '\\', '/');
-  if (Path.find("/lib/pascal/") != std::string::npos)
+  if (!At.isValid() || isLibraryPath(At.Filename))
     return;
   std::string Name = "'" + V->getName().Spelling.str() + "'";
   if (IsResult)

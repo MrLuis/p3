@@ -1,0 +1,33 @@
+; The library's code is not the user's to fix: --Wunsafe does not warn about it
+; and --report-checks does not list its checks. It is known by its place
+; (lib/pascal), also where that is written with both kinds of slash, as on
+; Windows (elsewhere: a directory with backslashes in its name).
+; RUN: rm -rf %t && split-file %s %t
+; RUN: mkdir -p '%t/x\lib\pascal' %t/lib/pascal
+; RUN: cp %t/u.pas '%t/x\lib\pascal/u.pas' && cp %t/u.pas %t/lib/pascal/u.pas
+; RUN: %p3 --mode=objfpc -O2 -c --Wunsafe --report-checks %t/u.pas -o %t/a.o 2>&1 | FileCheck %s --check-prefix=USER
+; USER: u.pas:10:{{[0-9]+}}: warning: unchecked pointer indexing
+; USER: u.pas:10:{{[0-9]+}}: check remains: array index out of bounds
+; USER: u.pas:14:{{[0-9]+}}: check remains: array index out of bounds
+; USER: checks remain
+; RUN: %p3 --mode=objfpc -O2 -c --Wunsafe --report-checks %t/lib/pascal/u.pas -o %t/b.o 2>&1 | FileCheck %s --check-prefix=LIBRARY --implicit-check-not=u.pas
+; RUN: %p3 --mode=objfpc -O2 -c --Wunsafe --report-checks '%t/x\lib\pascal/u.pas' -o %t/c.o 2>&1 | FileCheck %s --check-prefix=LIBRARY --implicit-check-not=u.pas
+; LIBRARY: p3: 0 checks remain
+
+;--- u.pas
+unit u;
+interface
+type PInt = ^Integer;
+var A, B: array[0..3] of Integer;
+function F(P: PInt; N: Integer): Integer;
+function G(N: Integer): Integer;
+implementation
+function F(P: PInt; N: Integer): Integer;
+begin
+  Result := P[N] xor A[N];
+end;
+function G(N: Integer): Integer;
+begin
+  Result := B[N];
+end;
+end.

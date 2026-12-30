@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "p3/CodeGen/LatePasses.h"
+#include "p3/Basic/LibraryPath.h"
 
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -1799,8 +1800,7 @@ void p3::reportChecks(llvm::Module &M, llvm::raw_ostream &OS) {
         } else {
           continue;
         }
-        if (P.File.find("/lib/pascal/") != std::string::npos ||
-            P.File.find("\\lib\\pascal\\") != std::string::npos)
+        if (isLibraryPath(P.File))
           continue;
         ++Found[P];
       }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/Basic/Diagnostics.h"
+#include "p3/Basic/LibraryPath.h"
 #include "p3/Basic/SourceManager.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -16,10 +17,7 @@ bool DiagnosticsEngine::isLibraryLocation(SourceLocation L) const {
   if (!L.isValid())
     return false;
   PresumedLoc P = SM.getPresumedLoc(L);
-  if (!P.isValid())
-    return false;
-  return P.Filename.contains("/lib/pascal/") ||
-         P.Filename.contains("\\lib\\pascal\\");
+  return P.isValid() && isLibraryPath(P.Filename);
 }
 
 void DiagnosticsEngine::report(Severity S, SourceLocation Loc,
