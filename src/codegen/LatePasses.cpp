@@ -42,26 +42,88 @@
 #include <string>
 #include <vector>
 
+/// Is CB a call of _setjmp, or of another function that returns twice?
+static bool isSetJmpCall(const llvm::CallBase &CB) {
+  if (CB.hasFnAttr(llvm::Attribute::ReturnsTwice))
+    return true;
+  const llvm::Function *Callee = CB.getCalledFunction();
+  if (!Callee)
+    return false;
+  llvm::StringRef Name = Callee->getName();
+  return Name == "_setjmp" || Name == "setjmp" || Name == "__pas_setjmp" ||
+         Name == "sigsetjmp";
+}
+
+namespace {
+/// The code of a function that may run after an exception has landed in it:
+/// what the second return of a _setjmp reaches, up to the end of the
+/// function. After the _setjmp of a try that is its handler and all that
+/// follows; after that of a constructor call it is only the call that frees
+/// the object and raises again.
+class LandingCode {
+  llvm::SmallPtrSet<const llvm::BasicBlock *, 32> Blocks;
+  /// The first such call of each block: the rest of the block runs again.
+  llvm::DenseMap<const llvm::BasicBlock *, const llvm::CallBase *> Calls;
+
+  /// The block that Call's second return goes on to, where its result is not
+  /// 0, or null if its block does not end in just that test.
+  static const llvm::BasicBlock *landingOf(const llvm::CallBase &Call) {
+    auto *Br =
+        llvm::dyn_cast<llvm::CondBrInst>(Call.getParent()->getTerminator());
+    if (!Br)
+      return nullptr;
+    auto *Cmp = llvm::dyn_cast<llvm::ICmpInst>(Br->getCondition());
+    if (!Cmp || !Cmp->isEquality() || Cmp->getOperand(0) != &Call)
+      return nullptr;
+    auto *Zero = llvm::dyn_cast<llvm::ConstantInt>(Cmp->getOperand(1));
+    if (!Zero || !Zero->isZero())
+      return nullptr;
+    return Br->getSuccessor(
+        Cmp->getPredicate() == llvm::CmpInst::ICMP_NE ? 0 : 1);
+  }
+
+public:
+  explicit LandingCode(const llvm::Function &F) {
+    llvm::SmallVector<const llvm::BasicBlock *, 32> Work;
+    for (const llvm::BasicBlock &BB : F)
+      for (const llvm::Instruction &I : BB)
+        if (auto *CB = llvm::dyn_cast<llvm::CallBase>(&I))
+          if (isSetJmpCall(*CB)) {
+            Calls.try_emplace(&BB, CB);
+            if (const llvm::BasicBlock *Landing = landingOf(*CB))
+              Work.push_back(Landing);
+            else // not understood: wherever the block goes
+              Work.append(llvm::succ_begin(&BB), llvm::succ_end(&BB));
+          }
+    while (!Work.empty()) {
+      const llvm::BasicBlock *BB = Work.pop_back_val();
+      if (Blocks.insert(BB).second)
+        Work.append(llvm::succ_begin(BB), llvm::succ_end(BB));
+    }
+  }
+
+  bool contains(const llvm::Instruction &I) const {
+    if (Blocks.contains(I.getParent()))
+      return true;
+    const llvm::CallBase *Call = Calls.lookup(I.getParent());
+    return Call && Call->comesBefore(&I);
+  }
+};
+} // namespace
+
+/// Makes the program's variables that only main uses into locals of main,
+/// which can be in registers.
+///
+/// Not those used where main goes on after an exception: _longjmp puts the
+/// registers back to what they were at the _setjmp, so what was stored since
+/// has to be in memory. (LLVM does not know that control goes there from the
+/// code in between; see pinInMemory in the code generator.)
 static bool promoteMainGlobals(llvm::Module &M) {
   llvm::Function *Main = M.getFunction("main");
   if (!Main || Main->isDeclaration())
     return false;
 
-  // Promoting a global into a stack alloca allows SROA/mem2reg to keep it in
-  // SSA registers across returns_twice calls (_setjmp), breaking exception
-  // landing state after longjmp.
-  for (llvm::BasicBlock &BB : *Main)
-    for (llvm::Instruction &I : BB)
-      if (auto *CB = llvm::dyn_cast<llvm::CallBase>(&I)) {
-        if (CB->hasFnAttr(llvm::Attribute::ReturnsTwice))
-          return false;
-        if (llvm::Function *Callee = CB->getCalledFunction()) {
-          llvm::StringRef Name = Callee->getName();
-          if (Name == "_setjmp" || Name == "setjmp" ||
-              Name == "__pas_setjmp" || Name == "sigsetjmp")
-            return false;
-        }
-      }
+  const LandingCode Landings(*Main);
 
   const llvm::DataLayout &DL = M.getDataLayout();
   struct Candidate {
@@ -116,7 +178,7 @@ static bool promoteMainGlobals(llvm::Module &M) {
         continue;
       }
       auto *I = llvm::dyn_cast<llvm::Instruction>(U);
-      if (!I || I->getFunction() != Main) {
+      if (!I || I->getFunction() != Main || Landings.contains(*I)) {
         Safe = false;
         break;
       }
