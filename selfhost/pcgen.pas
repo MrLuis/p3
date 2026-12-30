@@ -9513,7 +9513,7 @@ begin
   if callee^.typ^.routineOfObject or callee^.typ^.routineReference then
     pair := visitExpr(callee) { (a closure: also a call's result) }
   else
-    pair := irLoad(memType(callee^.typ), emitAddress(callee), '');
+    pair := emitRoutinePair(callee, callee^.typ); { (also a lambda, @f) }
   visitIndirectCall := emitCallThrough(pair, callee^.typ, e^.args, callee^.b);
 end;
 
