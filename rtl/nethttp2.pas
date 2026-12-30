@@ -1173,7 +1173,8 @@ const
 
 { The code that starts these 32 bits, one of more than 8 bits: its length, and
   the place of its symbol in HuffSym (Eos: of EOS). As ranges, not tables,
-  whose contents p3 verify does not know. }
+  whose contents p3 verify does not know; and each leaves at once, so that the
+  solver has one at a time to look at (z3 4.8.12 gave up on all together). }
 function LongCode(Window: Cardinal; out Place: Integer): Integer;
   requires Window >= LongCodes;
   ensures (Result >= 10) and (Result <= 30);
@@ -1181,26 +1182,25 @@ function LongCode(Window: Cardinal; out Place: Integer): Integer;
   modifies nothing;
 begin
   case Window of
-    $FE000000..$FF3FFFFF: begin Result := 10; Place := 74 + Integer((Window - $FE000000) shr 22); end;
-    $FF400000..$FF9FFFFF: begin Result := 11; Place := 79 + Integer((Window - $FF400000) shr 21); end;
-    $FFA00000..$FFBFFFFF: begin Result := 12; Place := 82 + Integer((Window - $FFA00000) shr 20); end;
-    $FFC00000..$FFEFFFFF: begin Result := 13; Place := 84 + Integer((Window - $FFC00000) shr 19); end;
-    $FFF00000..$FFF7FFFF: begin Result := 14; Place := 90 + Integer((Window - $FFF00000) shr 18); end;
-    $FFF80000..$FFFDFFFF: begin Result := 15; Place := 92 + Integer((Window - $FFF80000) shr 17); end;
-    $FFFE0000..$FFFE5FFF: begin Result := 19; Place := 95 + Integer((Window - $FFFE0000) shr 13); end;
-    $FFFE6000..$FFFEDFFF: begin Result := 20; Place := 98 + Integer((Window - $FFFE6000) shr 12); end;
-    $FFFEE000..$FFFF47FF: begin Result := 21; Place := 106 + Integer((Window - $FFFEE000) shr 11); end;
-    $FFFF4800..$FFFFAFFF: begin Result := 22; Place := 119 + Integer((Window - $FFFF4800) shr 10); end;
-    $FFFFB000..$FFFFE9FF: begin Result := 23; Place := 145 + Integer((Window - $FFFFB000) shr 9); end;
-    $FFFFEA00..$FFFFF5FF: begin Result := 24; Place := 174 + Integer((Window - $FFFFEA00) shr 8); end;
-    $FFFFF600..$FFFFF7FF: begin Result := 25; Place := 186 + Integer((Window - $FFFFF600) shr 7); end;
-    $FFFFF800..$FFFFFBBF: begin Result := 26; Place := 190 + Integer((Window - $FFFFF800) shr 6); end;
-    $FFFFFBC0..$FFFFFE1F: begin Result := 27; Place := 205 + Integer((Window - $FFFFFBC0) shr 5); end;
-    $FFFFFE20..$FFFFFFEF: begin Result := 28; Place := 224 + Integer((Window - $FFFFFE20) shr 4); end;
-  else
-    Result := 30;
-    Place := 253 + Integer((Window and $F) shr 2);
+    $FE000000..$FF3FFFFF: begin Place := 74 + Integer((Window - $FE000000) shr 22); exit(10); end;
+    $FF400000..$FF9FFFFF: begin Place := 79 + Integer((Window - $FF400000) shr 21); exit(11); end;
+    $FFA00000..$FFBFFFFF: begin Place := 82 + Integer((Window - $FFA00000) shr 20); exit(12); end;
+    $FFC00000..$FFEFFFFF: begin Place := 84 + Integer((Window - $FFC00000) shr 19); exit(13); end;
+    $FFF00000..$FFF7FFFF: begin Place := 90 + Integer((Window - $FFF00000) shr 18); exit(14); end;
+    $FFF80000..$FFFDFFFF: begin Place := 92 + Integer((Window - $FFF80000) shr 17); exit(15); end;
+    $FFFE0000..$FFFE5FFF: begin Place := 95 + Integer((Window - $FFFE0000) shr 13); exit(19); end;
+    $FFFE6000..$FFFEDFFF: begin Place := 98 + Integer((Window - $FFFE6000) shr 12); exit(20); end;
+    $FFFEE000..$FFFF47FF: begin Place := 106 + Integer((Window - $FFFEE000) shr 11); exit(21); end;
+    $FFFF4800..$FFFFAFFF: begin Place := 119 + Integer((Window - $FFFF4800) shr 10); exit(22); end;
+    $FFFFB000..$FFFFE9FF: begin Place := 145 + Integer((Window - $FFFFB000) shr 9); exit(23); end;
+    $FFFFEA00..$FFFFF5FF: begin Place := 174 + Integer((Window - $FFFFEA00) shr 8); exit(24); end;
+    $FFFFF600..$FFFFF7FF: begin Place := 186 + Integer((Window - $FFFFF600) shr 7); exit(25); end;
+    $FFFFF800..$FFFFFBBF: begin Place := 190 + Integer((Window - $FFFFF800) shr 6); exit(26); end;
+    $FFFFFBC0..$FFFFFE1F: begin Place := 205 + Integer((Window - $FFFFFBC0) shr 5); exit(27); end;
+    $FFFFFE20..$FFFFFFEF: begin Place := 224 + Integer((Window - $FFFFFE20) shr 4); exit(28); end;
   end;
+  Place := 253 + Integer((Window - $FFFFFFF0) shr 2);
+  Result := 30;
 end;
 
 { how many bytes S takes in the code }
