@@ -76,11 +76,19 @@
 ; WS: proved   HeaderOf {{.*}}check
 ;
 ; H2: proved   HpackReadInt {{.*}}ends
+; H2: proved   HpackHuffmanDecode ({{[0-9]+ checks?}}); ends{{$}}
 ; H2: failed   GrowTo: overflow in '+'
 ; H2: proved   THpackTable.SetMaxSize {{.*}}check
+; H2: proved   LongCode ({{[0-9]+ checks?}}){{$}}
 ; H2: proved   HuffmanSize {{.*}}ends
 ; H2: proved   THpackEncoder.SetPeerTableSize {{.*}}check
-; H2: proved   ReadString {{.*}}check
+; H2: proved   ReadString ({{[0-9]+ checks?}}){{$}}
+; H2: proved   WindowRoom ({{[0-9]+ checks?}}){{$}}
+; H2: proved   WindowPiece ({{[0-9]+ checks?}}){{$}}
+; H2: proved   WindowSpend ({{[0-9]+ checks?}}){{$}}
+; H2: proved   WindowWiden ({{[0-9]+ checks?}}){{$}}
+; H2: proved   WindowRestart ({{[0-9]+ checks?}}){{$}}
+; H2: proved   WindowReturn ({{[0-9]+ checks?}}){{$}}
 ; H2: proved   GetU32 {{.*}}check
 ; H2: proved   GetU31 {{.*}}check
 ; H2: proved   PutSetting {{.*}}check

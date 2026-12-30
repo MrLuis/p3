@@ -1077,7 +1077,6 @@ end;
 
 const
   Eos = 256;
-  MaxCode = 30;
   HuffLen: array[0..Eos] of Byte = (
     13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28,
     28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 28,
@@ -1133,63 +1132,76 @@ const
      $7ffffeb,  $ffffffe,  $7ffffec,  $7ffffed,  $7ffffee,  $7ffffef,  $7fffff0,  $3ffffee,
     $3fffffff
   );
-  { by length: its first code; how many codes; the place of the first one's
-    symbol in HuffSym }
-  FirstCode: array[1..MaxCode] of Cardinal = (
-           $0,        $0,        $0,        $0,        $0,       $14,       $5c,       $f8,
-         $1fc,      $3f8,      $7fa,      $ffa,     $1ff8,     $3ffc,     $7ffc,     $fffe,
-       $1fffc,    $3fff8,    $7fff0,    $fffe6,   $1fffdc,   $3fffd2,   $7fffd8,   $ffffea,
-     $1ffffec,  $3ffffe0,  $7ffffde,  $fffffe2, $1ffffffe, $3ffffffc
+  { the symbols in the order of their codes; EOS would be the next, the last }
+  HuffSym: array[0..Eos - 1] of Byte = (
+     48,  49,  50,  97,  99, 101, 105, 111, 115, 116,  32,  37,  45,  46,  47,  51,  52,  53,
+     54,  55,  56,  57,  61,  65,  95,  98, 100, 102, 103, 104, 108, 109, 110, 112, 114, 117,
+     58,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,  81,  82,
+     83,  84,  85,  86,  87,  89, 106, 107, 113, 118, 119, 120, 121, 122,  38,  42,  44,  59,
+     88,  90,  33,  34,  40,  41,  63,  39,  43, 124,  35,  62,   0,  36,  64,  91,  93, 126,
+     94, 125,  60,  96, 123,  92, 195, 208, 128, 130, 131, 162, 184, 194, 224, 226, 153, 161,
+    167, 172, 176, 177, 179, 209, 216, 217, 227, 229, 230, 129, 132, 133, 134, 136, 146, 154,
+    156, 160, 163, 164, 169, 170, 173, 178, 181, 185, 186, 187, 189, 190, 196, 198, 228, 232,
+    233,   1, 135, 137, 138, 139, 140, 141, 143, 147, 149, 150, 151, 152, 155, 157, 158, 165,
+    166, 168, 174, 175, 180, 182, 183, 188, 191, 197, 231, 239,   9, 142, 144, 145, 148, 159,
+    171, 206, 215, 225, 236, 237, 199, 207, 234, 235, 192, 193, 200, 201, 202, 205, 210, 213,
+    218, 219, 238, 240, 242, 243, 255, 203, 204, 211, 212, 214, 221, 222, 223, 241, 244, 245,
+    246, 247, 248, 250, 251, 252, 253, 254,   2,   3,   4,   5,   6,   7,   8,  11,  12,  14,
+     15,  16,  17,  18,  19,  20,  21,  23,  24,  25,  26,  27,  28,  29,  30,  31, 127, 220,
+    249,  10,  13,  22
   );
-  CodeCount: array[1..MaxCode] of Integer = (
-     0,  0,  0,  0, 10, 26, 32,  6,  0,  5,  3,  2,  6,  2,  3,  0,  0,  0,  3,  8, 13, 26,
-    29, 12,  4, 15, 19, 29,  0,  4
-  );
-  SymStart: array[1..MaxCode] of Integer = (
-      0,   0,   0,   0,   0,  10,  36,  68,  74,  74,  79,  82,  84,  90,  92,  95,  95,
-     95,  95,  98, 106, 119, 145, 174, 186, 190, 205, 224, 253, 253
-  );
-  HuffSym: array[0..Eos] of Word = (
-     48,  49,  50,  97,  99, 101, 105, 111, 115, 116,  32,  37,  45,  46,  47,  51,  52,
-     53,  54,  55,  56,  57,  61,  65,  95,  98, 100, 102, 103, 104, 108, 109, 110, 112,
-    114, 117,  58,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,
-     80,  81,  82,  83,  84,  85,  86,  87,  89, 106, 107, 113, 118, 119, 120, 121, 122,
-     38,  42,  44,  59,  88,  90,  33,  34,  40,  41,  63,  39,  43, 124,  35,  62,   0,
-     36,  64,  91,  93, 126,  94, 125,  60,  96, 123,  92, 195, 208, 128, 130, 131, 162,
-    184, 194, 224, 226, 153, 161, 167, 172, 176, 177, 179, 209, 216, 217, 227, 229, 230,
-    129, 132, 133, 134, 136, 146, 154, 156, 160, 163, 164, 169, 170, 173, 178, 181, 185,
-    186, 187, 189, 190, 196, 198, 228, 232, 233,   1, 135, 137, 138, 139, 140, 141, 143,
-    147, 149, 150, 151, 152, 155, 157, 158, 165, 166, 168, 174, 175, 180, 182, 183, 188,
-    191, 197, 231, 239,   9, 142, 144, 145, 148, 159, 171, 206, 215, 225, 236, 237, 199,
-    207, 234, 235, 192, 193, 200, 201, 202, 205, 210, 213, 218, 219, 238, 240, 242, 243,
-    255, 203, 204, 211, 212, 214, 221, 222, 223, 241, 244, 245, 246, 247, 248, 250, 251,
-    252, 253, 254,   2,   3,   4,   5,   6,   7,   8,  11,  12,  14,  15,  16,  17,  18,
-     19,  20,  21,  23,  24,  25,  26,  27,  28,  29,  30,  31, 127, 220, 249,  10,  13,
-     22, 256
-  );
-  { the code that starts these 8 bits, if it has 8 or fewer: its length *
-    256 + its symbol; 0 for a longer one }
+  { the code that starts these 8 bits, if it has 8 or fewer: its length less 5
+    (two bits) * 256 + its symbol. All below LongCodes do. }
   Quick: array[0..255] of Word = (
-    1328, 1328, 1328, 1328, 1328, 1328, 1328, 1328, 1329, 1329, 1329, 1329, 1329, 1329,
-    1329, 1329, 1330, 1330, 1330, 1330, 1330, 1330, 1330, 1330, 1377, 1377, 1377, 1377,
-    1377, 1377, 1377, 1377, 1379, 1379, 1379, 1379, 1379, 1379, 1379, 1379, 1381, 1381,
-    1381, 1381, 1381, 1381, 1381, 1381, 1385, 1385, 1385, 1385, 1385, 1385, 1385, 1385,
-    1391, 1391, 1391, 1391, 1391, 1391, 1391, 1391, 1395, 1395, 1395, 1395, 1395, 1395,
-    1395, 1395, 1396, 1396, 1396, 1396, 1396, 1396, 1396, 1396, 1568, 1568, 1568, 1568,
-    1573, 1573, 1573, 1573, 1581, 1581, 1581, 1581, 1582, 1582, 1582, 1582, 1583, 1583,
-    1583, 1583, 1587, 1587, 1587, 1587, 1588, 1588, 1588, 1588, 1589, 1589, 1589, 1589,
-    1590, 1590, 1590, 1590, 1591, 1591, 1591, 1591, 1592, 1592, 1592, 1592, 1593, 1593,
-    1593, 1593, 1597, 1597, 1597, 1597, 1601, 1601, 1601, 1601, 1631, 1631, 1631, 1631,
-    1634, 1634, 1634, 1634, 1636, 1636, 1636, 1636, 1638, 1638, 1638, 1638, 1639, 1639,
-    1639, 1639, 1640, 1640, 1640, 1640, 1644, 1644, 1644, 1644, 1645, 1645, 1645, 1645,
-    1646, 1646, 1646, 1646, 1648, 1648, 1648, 1648, 1650, 1650, 1650, 1650, 1653, 1653,
-    1653, 1653, 1850, 1850, 1858, 1858, 1859, 1859, 1860, 1860, 1861, 1861, 1862, 1862,
-    1863, 1863, 1864, 1864, 1865, 1865, 1866, 1866, 1867, 1867, 1868, 1868, 1869, 1869,
-    1870, 1870, 1871, 1871, 1872, 1872, 1873, 1873, 1874, 1874, 1875, 1875, 1876, 1876,
-    1877, 1877, 1878, 1878, 1879, 1879, 1881, 1881, 1898, 1898, 1899, 1899, 1905, 1905,
-    1910, 1910, 1911, 1911, 1912, 1912, 1913, 1913, 1914, 1914, 2086, 2090, 2092, 2107,
-    2136, 2138,    0,    0
+     48,  48,  48,  48,  48,  48,  48,  48,  49,  49,  49,  49,  49,  49,  49,  49,  50,  50,
+     50,  50,  50,  50,  50,  50,  97,  97,  97,  97,  97,  97,  97,  97,  99,  99,  99,  99,
+     99,  99,  99,  99, 101, 101, 101, 101, 101, 101, 101, 101, 105, 105, 105, 105, 105, 105,
+    105, 105, 111, 111, 111, 111, 111, 111, 111, 111, 115, 115, 115, 115, 115, 115, 115, 115,
+    116, 116, 116, 116, 116, 116, 116, 116, 288, 288, 288, 288, 293, 293, 293, 293, 301, 301,
+    301, 301, 302, 302, 302, 302, 303, 303, 303, 303, 307, 307, 307, 307, 308, 308, 308, 308,
+    309, 309, 309, 309, 310, 310, 310, 310, 311, 311, 311, 311, 312, 312, 312, 312, 313, 313,
+    313, 313, 317, 317, 317, 317, 321, 321, 321, 321, 351, 351, 351, 351, 354, 354, 354, 354,
+    356, 356, 356, 356, 358, 358, 358, 358, 359, 359, 359, 359, 360, 360, 360, 360, 364, 364,
+    364, 364, 365, 365, 365, 365, 366, 366, 366, 366, 368, 368, 368, 368, 370, 370, 370, 370,
+    373, 373, 373, 373, 570, 570, 578, 578, 579, 579, 580, 580, 581, 581, 582, 582, 583, 583,
+    584, 584, 585, 585, 586, 586, 587, 587, 588, 588, 589, 589, 590, 590, 591, 591, 592, 592,
+    593, 593, 594, 594, 595, 595, 596, 596, 597, 597, 598, 598, 599, 599, 601, 601, 618, 618,
+    619, 619, 625, 625, 630, 630, 631, 631, 632, 632, 633, 633, 634, 634, 806, 810, 812, 827,
+    856, 858,   0,   0
   );
+  LongCodes = $FE000000;       { from here the 32 bits start a longer code }
+
+{ The code that starts these 32 bits, one of more than 8 bits: its length, and
+  the place of its symbol in HuffSym (Eos: of EOS). As ranges, not tables,
+  whose contents p3 verify does not know; and each leaves at once, so that the
+  solver has one at a time to look at (z3 4.8.12 gave up on all together). }
+function LongCode(Window: Cardinal; out Place: Integer): Integer;
+  requires Window >= LongCodes;
+  ensures (Result >= 10) and (Result <= 30);
+  ensures (Place >= 74) and (Place <= Eos);
+  modifies nothing;
+begin
+  case Window of
+    $FE000000..$FF3FFFFF: begin Place := 74 + Integer((Window - $FE000000) shr 22); exit(10); end;
+    $FF400000..$FF9FFFFF: begin Place := 79 + Integer((Window - $FF400000) shr 21); exit(11); end;
+    $FFA00000..$FFBFFFFF: begin Place := 82 + Integer((Window - $FFA00000) shr 20); exit(12); end;
+    $FFC00000..$FFEFFFFF: begin Place := 84 + Integer((Window - $FFC00000) shr 19); exit(13); end;
+    $FFF00000..$FFF7FFFF: begin Place := 90 + Integer((Window - $FFF00000) shr 18); exit(14); end;
+    $FFF80000..$FFFDFFFF: begin Place := 92 + Integer((Window - $FFF80000) shr 17); exit(15); end;
+    $FFFE0000..$FFFE5FFF: begin Place := 95 + Integer((Window - $FFFE0000) shr 13); exit(19); end;
+    $FFFE6000..$FFFEDFFF: begin Place := 98 + Integer((Window - $FFFE6000) shr 12); exit(20); end;
+    $FFFEE000..$FFFF47FF: begin Place := 106 + Integer((Window - $FFFEE000) shr 11); exit(21); end;
+    $FFFF4800..$FFFFAFFF: begin Place := 119 + Integer((Window - $FFFF4800) shr 10); exit(22); end;
+    $FFFFB000..$FFFFE9FF: begin Place := 145 + Integer((Window - $FFFFB000) shr 9); exit(23); end;
+    $FFFFEA00..$FFFFF5FF: begin Place := 174 + Integer((Window - $FFFFEA00) shr 8); exit(24); end;
+    $FFFFF600..$FFFFF7FF: begin Place := 186 + Integer((Window - $FFFFF600) shr 7); exit(25); end;
+    $FFFFF800..$FFFFFBBF: begin Place := 190 + Integer((Window - $FFFFF800) shr 6); exit(26); end;
+    $FFFFFBC0..$FFFFFE1F: begin Place := 205 + Integer((Window - $FFFFFBC0) shr 5); exit(27); end;
+    $FFFFFE20..$FFFFFFEF: begin Place := 224 + Integer((Window - $FFFFFE20) shr 4); exit(28); end;
+  end;
+  Place := 253 + Integer((Window - $FFFFFFF0) shr 2);
+  Result := 30;
+end;
 
 { how many bytes S takes in the code }
 function HuffmanSize(const S: string): Int64;
@@ -1239,10 +1251,20 @@ begin
   Result := b.Take;
 end;
 
+{ a number of N ones }
+function Ones(N: Integer): QWord;
+  requires (N >= 0) and (N <= 63);
+  modifies nothing;
+begin
+  Result := (QWord(1) shl N) - 1;
+end;
+
 function HpackHuffmanDecode(const S: string; From, Len: Integer; out R: string): Boolean;
+  requires Length(S) < MaxInt;
+  ensures Result implies (Int64(Length(R)) * 5 <= Int64(Len) * 8);
   modifies nothing;
 var
-  p, stop, have, n, q, bits, at: Integer;
+  p, stop, have, n, q, bits, at, place: Integer;
   acc: QWord;                  { its low `have` bits are not decoded yet }
   window: Cardinal;            { the next 32 bits, ones past the end }
 begin
@@ -1263,9 +1285,17 @@ begin
   have := 0;
   while true do
   begin
+    { every symbol took 5 bits or more of those read }
+    invariant (p >= From) and (p <= stop) and (have >= 0) and (have <= 39) and (n >= 0);
+    invariant Int64(n) * 5 + have <= (Int64(p) - From) * 8;
+    invariant Length(R) = Len * 8 div 5;
+    decreases Int64(Len) * 8 - n;
     while (have < 32) and (p < stop) do
     begin
-      acc := (acc shl 8) or Ord(S[p]);
+      invariant (p >= From) and (p <= stop) and (have >= 0) and (have <= 39);
+      invariant Int64(n) * 5 + have <= (Int64(p) - From) * 8;
+      decreases stop - p;
+      acc := (acc shl 8) or QWord(Ord(S[p]));
       have := have + 8;
       p := p + 1;
     end;
@@ -1274,26 +1304,25 @@ begin
     if have >= 32 then
       window := Cardinal((acc shr (have - 32)) and $FFFFFFFF)
     else
-      window := Cardinal(((acc shl (32 - have)) or ((QWord(1) shl (32 - have)) - 1)) and $FFFFFFFF);
-    q := Quick[window shr 24];
-    if q <> 0 then
+      window := Cardinal(((acc shl (32 - have)) or Ones(32 - have)) and $FFFFFFFF);
+    if window < LongCodes then
     begin
-      bits := q shr 8;
+      q := Quick[window shr 24];
+      bits := 5 + ((q shr 8) and 3);
       at := q and 255;
     end
     else
     begin
-      bits := 9;
-      while (bits < MaxCode) and
-            (Int64(window shr (32 - bits)) - FirstCode[bits] >= CodeCount[bits]) do
-        bits := bits + 1;
-      { (the code is complete: at MaxCode, what is left is one of its codes) }
-      at := HuffSym[SymStart[bits] + Integer(Int64(window shr (32 - bits)) - FirstCode[bits])];
+      bits := LongCode(window, place);
+      if place = Eos then
+        at := Eos
+      else
+        at := HuffSym[place];
     end;
     if bits > have then
     begin
       { the end: at most 7 bits of padding, all ones }
-      if (have > 7) or (acc <> (QWord(1) shl have) - 1) then
+      if (have > 7) or (acc <> Ones(have)) then
       begin
         R := '';
         exit;
@@ -1308,7 +1337,7 @@ begin
     n := n + 1;
     R[n] := Chr(at);
     have := have - bits;
-    acc := acc and ((QWord(1) shl have) - 1);
+    acc := acc and Ones(have);
   end;
   SetLength(R, n);
   Result := true;
@@ -1642,6 +1671,116 @@ begin
   Result.MaxIdleFrames := 10000;
   Result.IdleTimeoutMs := 60000;
   Result.StallTimeoutMs := 30000;
+end;
+
+{ ---- the arithmetic of flow control ----
+  What changes a window is here, on plain numbers, so that p3 verify can
+  follow it; that the engine keeps to what is required here is not proved. Two
+  things hold of every window, before and after each of these. One we may send
+  into (Start: what the peer gives a new stream; it can change that, and then
+  a window may be less than nothing):
+    Start - MaxWindow <= Window <= MaxWindow
+  One we receive into (Unreturned: used, and not announced yet):
+    Window >= 0, Unreturned >= 0 and Window + Unreturned <= Size }
+
+{ how much both windows let us send now }
+function WindowRoom(Stream, Connection: Int64): Int64;
+  ensures Result >= 0;
+  ensures (Result > 0) implies ((Result <= Stream) and (Result <= Connection));
+  ensures ((Stream > 0) and (Connection > 0)) implies
+    ((Result = Stream) or (Result = Connection));
+  modifies nothing;
+begin
+  Result := Stream;
+  if Result > Connection then
+    Result := Connection;
+  if Result < 0 then
+    Result := 0;
+end;
+
+{ how much of the Left bytes goes into the next DATA frame }
+function WindowPiece(Left: Integer; Room, MaxFrame: Int64): Integer;
+  requires (Left > 0) and (Room > 0) and (MaxFrame > 0);
+  ensures (Result > 0) and (Result <= Left) and (Result <= Room) and (Result <= MaxFrame);
+  modifies nothing;
+begin
+  Result := Left;
+  if Result > Room then
+    Result := Integer(Room);
+  if Result > MaxFrame then
+    Result := Integer(MaxFrame);
+end;
+
+{ N bytes were sent, or came: never more than the window has }
+procedure WindowSpend(var Window: Int64; N: Integer);
+  requires (N >= 0) and (N <= Window);
+  ensures (Window = old(Window) - N) and (Window >= 0);
+  modifies nothing;
+begin
+  Window := Window - N;
+end;
+
+{ the peer gives N more; False, and nothing changes, if that is over what a
+  window may be }
+function WindowWiden(var Window: Int64; N: Integer): Boolean;
+  requires (N >= 0) and (Window >= -MaxWindow) and (Window <= MaxWindow);
+  ensures Result = (old(Window) + N <= MaxWindow);
+  ensures Result implies (Window = old(Window) + N);
+  ensures not Result implies (Window = old(Window));
+  modifies nothing;
+begin
+  Result := Window + N <= MaxWindow;
+  if Result then
+    Window := Window + N;
+end;
+
+{ the peer gives a new stream NewStart, no more OldStart, which changes the
+  windows of the open ones as much; False, and nothing changes, if that is
+  over what a window may be }
+function WindowRestart(var Window: Int64; OldStart, NewStart: Int64): Boolean;
+  requires (OldStart >= 0) and (OldStart <= MaxWindow);
+  requires (NewStart >= 0) and (NewStart <= MaxWindow);
+  requires (Window >= OldStart - MaxWindow) and (Window <= MaxWindow);
+  ensures Result = (old(Window) + NewStart - OldStart <= MaxWindow);
+  ensures Result implies ((Window = old(Window) + NewStart - OldStart) and
+    (Window >= NewStart - MaxWindow));
+  ensures not Result implies (Window = old(Window));
+  modifies nothing;
+begin
+  Result := Window + (NewStart - OldStart) <= MaxWindow;
+  if Result then
+    Window := Window + (NewStart - OldStart);
+end;
+
+{ N bytes more were used. How many to give back to the peer now, in a
+  WINDOW_UPDATE; 0: not worth a frame yet, they are kept in Unreturned. More
+  than ever came are not counted. When all was used, more than half of the
+  window is open, so a peer cannot wait for ever. }
+function WindowReturn(var Window: Int64; var Unreturned: Integer; N, Size: Integer): Integer;
+  requires (Size >= 2) and (N >= 0) and (Window >= 0) and (Unreturned >= 0);
+  requires (Window <= Size) and (Window + Unreturned <= Size);
+  ensures (Result >= 0) and (Window = old(Window) + Result);
+  ensures (Unreturned >= 0) and (Window + Unreturned <= Size);
+  ensures (old(Window) + old(Unreturned) + N <= Size) implies
+    (Window + Unreturned = old(Window) + old(Unreturned) + N);
+  ensures (old(Window) + old(Unreturned) + N >= Size) implies
+    (Window + Unreturned = Size);
+  ensures (Window + Unreturned = Size) implies (Window > Size div 2);
+  modifies nothing;
+var
+  most: Integer;
+begin
+  most := Integer(Size - Window - Unreturned);
+  if N < most then
+    most := N;
+  Unreturned := Unreturned + most;
+  Result := 0;
+  if Unreturned >= Size div 2 then
+  begin
+    Result := Unreturned;
+    Window := Window + Unreturned;
+    Unreturned := 0;
+  end;
 end;
 
 function Http2ErrorName(Code: Cardinal): string;
@@ -2385,30 +2524,25 @@ end;
   frame. This does not wait until they are used, as a stream's room does: a
   few streams that nobody reads would stop all the others. }
 procedure THttp2Engine.Arrived(N: Integer);
+var
+  back: Integer;
 begin
-  FUnreturned := FUnreturned + N;
-  if FUnreturned >= FLocal.ConnectionWindow div 2 then
-  begin
-    Frame(FrWindowUpdate, 0, 0, PutU32(Cardinal(FUnreturned)));
-    FRecvWindow := FRecvWindow + FUnreturned;
-    FUnreturned := 0;
-  end;
+  back := WindowReturn(FRecvWindow, FUnreturned, N, FLocal.ConnectionWindow);
+  if back > 0 then
+    Frame(FrWindowUpdate, 0, 0, PutU32(Cardinal(back)));
 end;
 
 procedure THttp2Engine.Consumed(Id, N: Integer);
 var
   s: THttp2EngineStream;
+  back: Integer;
 begin
   s := Find(Id);
   if (s = nil) or s.FRemoteDone or FFailed or (N <= 0) then
     exit;
-  s.FUnreturned := s.FUnreturned + N;
-  if s.FUnreturned >= FLocal.StreamWindow div 2 then
-  begin
-    Frame(FrWindowUpdate, 0, Id, PutU32(Cardinal(s.FUnreturned)));
-    s.FRecvWindow := s.FRecvWindow + s.FUnreturned;
-    s.FUnreturned := 0;
-  end;
+  back := WindowReturn(s.FRecvWindow, s.FUnreturned, N, FLocal.StreamWindow);
+  if back > 0 then
+    Frame(FrWindowUpdate, 0, Id, PutU32(Cardinal(back)));
 end;
 
 procedure THttp2Engine.OnData(Flags, Id: Integer; const P: string);
@@ -2436,7 +2570,7 @@ begin
     Fail(H2FlowControlError, 'DATA over the connection''s window');
     exit;
   end;
-  FRecvWindow := FRecvWindow - Length(P);
+  WindowSpend(FRecvWindow, Length(P));
   Arrived(Length(P));
   s := Find(Id);
   if s = nil then
@@ -2469,7 +2603,7 @@ begin
     StreamError(Id, H2FlowControlError);
     exit;
   end;
-  s.FRecvWindow := s.FRecvWindow - Length(P);
+  WindowSpend(s.FRecvWindow, Length(P));
   s.FReceived := s.FReceived + len;
   if ((s.FLength >= 0) and (s.FReceived > s.FLength)) or
      (((Flags and FlEndStream) <> 0) and (s.FLength >= 0) and (s.FReceived <> s.FLength)) or
@@ -2739,8 +2873,7 @@ begin
               s := FStreams[k];
               while s <> nil do
               begin
-                s.FSendWindow := s.FSendWindow + delta;
-                if s.FSendWindow > MaxWindow then
+                if not WindowRestart(s.FSendWindow, v - delta, v) then
                 begin
                   Fail(H2FlowControlError, 'INITIAL_WINDOW_SIZE');
                   exit;
@@ -2796,12 +2929,11 @@ begin
       Fail(H2ProtocolError, 'a WINDOW_UPDATE of nothing');
       exit;
     end;
-    if FSendWindow + n > MaxWindow then
+    if not WindowWiden(FSendWindow, n) then
     begin
       Fail(H2FlowControlError, 'the connection''s window over 2^31-1');
       exit;
     end;
-    FSendWindow := FSendWindow + n;
   end
   else
   begin
@@ -2817,12 +2949,11 @@ begin
       StreamError(Id, H2ProtocolError);
       exit;
     end;
-    if s.FSendWindow + n > MaxWindow then
+    if not WindowWiden(s.FSendWindow, n) then
     begin
       StreamError(Id, H2FlowControlError);
       exit;
     end;
-    s.FSendWindow := s.FSendWindow + n;
   end;
   e := Event(heWindow, Id);
   AddEvent(e);
@@ -2976,11 +3107,7 @@ begin
   s := Find(Id);
   if (s = nil) or FFailed then
     exit(0);
-  Result := s.FSendWindow;
-  if Result > FSendWindow then
-    Result := FSendWindow;
-  if Result < 0 then
-    Result := 0;
+  Result := WindowRoom(s.FSendWindow, FSendWindow);
 end;
 
 function THttp2Engine.SendData(Id: Integer; const Data: string; From: Integer;
@@ -3004,11 +3131,7 @@ begin
     room_ := Max;
   while (left > 0) and (room_ > 0) do
   begin
-    n := left;
-    if n > room_ then
-      n := Integer(room_);
-    if n > FPeerFrame then
-      n := Integer(FPeerFrame);
+    n := WindowPiece(left, room_, FPeerFrame);
     flags := 0;
     if EndStream and (n = left) then
       flags := FlEndStream;
@@ -3020,8 +3143,8 @@ begin
     From := From + n;
     left := left - n;
     room_ := room_ - n;
-    s.FSendWindow := s.FSendWindow - n;
-    FSendWindow := FSendWindow - n;
+    WindowSpend(s.FSendWindow, n);
+    WindowSpend(FSendWindow, n);
     Result := Result + n;
   end;
   if EndStream and (left = 0) then
