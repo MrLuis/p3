@@ -1,0 +1,70 @@
+plain
+  100 at once: 100 right
+  a big body both ways: 200 TRUE, trailers 3000000 yes
+  a slow reader: held back TRUE, another meanwhile 200000
+  then all of it: 3000000
+  before cancelling: begun
+  the handler was cancelled: 1
+  reading it: CANCEL by peer FALSE
+  freed: 2
+  a deadline: cancelled
+  its handler: 3
+  nethttp2: nothing happened for 50 ms
+  and goes on
+  cancelled by the server: REFUSED_STREAM by peer TRUE
+  a handler that fails: INTERNAL_ERROR by peer TRUE
+  one that fails late: INTERNAL_ERROR by peer TRUE
+  one that says nothing: INTERNAL_ERROR by peer TRUE
+  one that does not end: 200 "ended by returning"
+  headers alone: 204 ""
+  unknown: 404 ""
+  answered before the end of the request: 413
+  hello after
+  before: still 
+  another: nethttp2: the peer takes no more requests (NO_ERROR)
+  after: served
+  the connection broke: handlers cancelled 1
+  its stream: failed
+  usable: FALSE
+  after its scope: hello you
+  its client was freed: nethttp2: the client was freed
+  handlers cancelled: 1
+TLS
+  100 at once: 100 right
+  a big body both ways: 200 TRUE, trailers 3000000 yes
+  a slow reader: held back TRUE, another meanwhile 200000
+  then all of it: 3000000
+  before cancelling: begun
+  the handler was cancelled: 1
+  reading it: CANCEL by peer FALSE
+  freed: 2
+  a deadline: cancelled
+  its handler: 3
+  nethttp2: nothing happened for 50 ms
+  and goes on
+  cancelled by the server: REFUSED_STREAM by peer TRUE
+  a handler that fails: INTERNAL_ERROR by peer TRUE
+  one that fails late: INTERNAL_ERROR by peer TRUE
+  one that says nothing: INTERNAL_ERROR by peer TRUE
+  one that does not end: 200 "ended by returning"
+  headers alone: 204 ""
+  unknown: 404 ""
+  answered before the end of the request: 413
+  hello after
+  before: still 
+  another: nethttp2: the peer takes no more requests (NO_ERROR)
+  after: served
+  the connection broke: handlers cancelled 1
+  its stream: failed
+  usable: FALSE
+  after its scope: hello you
+  its client was freed: nethttp2: the client was freed
+  handlers cancelled: 1
+HTTP/1.1: refused TRUE
+no ALPN: nethttp2: 127.0.0.1 did not choose HTTP/2
+says nothing: closed TRUE
+without requests: usable FALSE
+stopped answering: handlers cancelled 1, closed TRUE
+does not read: nethttp2: the peer does not read
+a server that goes away: the write failed
+80 connections left nothing
