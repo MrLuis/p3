@@ -1,0 +1,323 @@
+exchange in pieces of any size
+  server headers 1 | :method=POST | :scheme=http | :authority=x | :path=/echo
+  client headers 1 | :status=100
+  client headers 1 | :status=200 | content-type=text/plain
+  client data 5 1
+  server data 5 1
+  server headers (trailers) 1 end | x-sum=5
+  half closed: TRUE TRUE
+  client data 6 1
+  client headers (trailers) 1 end | grpc-status=0
+  over: TRUE TRUE active 0 0
+  server headers 3 end | :method=GET | :scheme=http | :authority=x | :path=/x
+  client headers 3 end | :status=204
+  active 0 0
+  server headers 5 | :method=POST | :scheme=http | :authority=x | :path=/early
+  client headers 5 end | :status=200
+  sent after the answer's end: 4
+  server data 4 5 end
+  active 0 0
+  client pong 12345678
+exchange in pieces of 1
+  server headers 1 | :method=POST | :scheme=http | :authority=x | :path=/echo
+  client headers 1 | :status=100
+  client headers 1 | :status=200 | content-type=text/plain
+  client data 5 1
+  server data 5 1
+  server headers (trailers) 1 end | x-sum=5
+  half closed: TRUE TRUE
+  client data 6 1
+  client headers (trailers) 1 end | grpc-status=0
+  over: TRUE TRUE active 0 0
+  server headers 3 end | :method=GET | :scheme=http | :authority=x | :path=/x
+  client headers 3 end | :status=204
+  active 0 0
+  server headers 5 | :method=POST | :scheme=http | :authority=x | :path=/early
+  client headers 5 end | :status=200
+  sent after the answer's end: 4
+  server data 4 5 end
+  active 0 0
+  client pong 12345678
+big: 3000000 down, 3000000 up; never more than a window waiting: TRUE; over TRUE; failed FALSE
+streams
+  server headers 1 end | :method=GET | :scheme=http | :authority=x | :path=/0
+  server headers 3 end | :method=GET | :scheme=http | :authority=x | :path=/1
+  server headers 5 end | :method=GET | :scheme=http | :authority=x | :path=/2
+  client reset REFUSED_STREAM by peer 7
+  a fourth now: 0, can open FALSE
+  client headers 1 end | :status=200
+  after one ended: TRUE
+  server headers 9 end | :method=GET | :scheme=http | :authority=x | :path=/again
+  server reset CANCEL by peer 3
+  client reset INTERNAL_ERROR by peer 5
+  sending on a cancelled stream: -1 FALSE
+  client goaway NO_ERROR "bye" last 9
+  can open FALSE
+  client headers 9 end | :status=200
+  active 0 0
+a request that crosses GOAWAY
+  server headers 1 end | :method=GET | :scheme=http | :authority=x | :path=/served
+  client reset REFUSED_STREAM by peer 3
+  client goaway NO_ERROR "" last 1
+  client headers 1 end | :status=200
+  failed FALSE FALSE active 0 0
+cancelled bodies: room after 200: TRUE, failed FALSE
+large headers
+  got TRUE end TRUE
+  got TRUE trailers FALSE
+  got TRUE trailers TRUE
+  client headers 3 end | :status=431
+  client headers 5 end | :status=431
+  client reset NO_ERROR by peer 5
+  the next: TRUE
+  server headers 7 end | :method=GET | :scheme=http | :authority=x | :path=/next
+misuse
+  nethttp2: not a valid request: no :scheme
+  server headers 1 end | :method=GET | :scheme=http | :authority=x | :path=/
+  nethttp2: data before the headers or after the end of the stream
+  no status: nethttp2: headers that are not valid: no :status
+  a line break: nethttp2: headers that are not valid: the value of a
+  upper case: nethttp2: headers that are not valid: a header's name
+  connection: nethttp2: headers that are not valid: the header connection
+  interim, end: nethttp2: an interim answer does not end the stream
+  good: taken
+  second headers: nethttp2: trailers end the stream
+  status in trailers: nethttp2: headers that are not valid: a pseudo-header in trailers
+--- scripts
+HTTP/1.1: not the HTTP/2 preface
+no SETTINGS: the first frame is not SETTINGS
+only an answer: the first frame is not SETTINGS
+PING:
+    -> PING answer abcdefgh
+PING on a stream:
+    FAILED PROTOCOL_ERROR: PING on a stream
+    -> GOAWAY PROTOCOL_ERROR last 0
+PING of 7:
+    FAILED FRAME_SIZE_ERROR: PING
+    -> GOAWAY FRAME_SIZE_ERROR last 0
+an unknown frame:
+    -> PING answer abcdefgh
+a frame too long:
+    FAILED FRAME_SIZE_ERROR: a frame over the size allowed
+    -> GOAWAY FRAME_SIZE_ERROR last 0
+SETTINGS of 5:
+    FAILED FRAME_SIZE_ERROR: SETTINGS
+    -> GOAWAY FRAME_SIZE_ERROR last 0
+SETTINGS on a stream:
+    FAILED PROTOCOL_ERROR: SETTINGS on a stream
+    -> GOAWAY PROTOCOL_ERROR last 0
+SETTINGS answer with bytes:
+    FAILED FRAME_SIZE_ERROR: an acknowledgement with settings
+    -> GOAWAY FRAME_SIZE_ERROR last 0
+ENABLE_PUSH 2:
+    FAILED PROTOCOL_ERROR: ENABLE_PUSH
+    -> GOAWAY PROTOCOL_ERROR last 0
+window of 2^31:
+    FAILED FLOW_CONTROL_ERROR: INITIAL_WINDOW_SIZE
+    -> GOAWAY FLOW_CONTROL_ERROR last 0
+frame size 16383:
+    FAILED PROTOCOL_ERROR: MAX_FRAME_SIZE
+    -> GOAWAY PROTOCOL_ERROR last 0
+an unknown setting:
+    -> SETTINGS answer
+PUSH_PROMISE:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    FAILED PROTOCOL_ERROR: PUSH_PROMISE
+    -> GOAWAY PROTOCOL_ERROR last 1
+GOAWAY of 7:
+    FAILED FRAME_SIZE_ERROR: GOAWAY
+    -> GOAWAY FRAME_SIZE_ERROR last 0
+GOAWAY:
+    goaway NO_ERROR "done" last
+a request:
+    headers 1 end | :method=GET | :scheme=http | :path=/
+padding and priority:
+    headers 1 end | :method=GET | :scheme=http | :path=/
+padding over the frame:
+    FAILED PROTOCOL_ERROR: padding over the frame
+    -> GOAWAY PROTOCOL_ERROR last 0
+stream 0:
+    FAILED PROTOCOL_ERROR: HEADERS on stream 0
+    -> GOAWAY PROTOCOL_ERROR last 0
+an even stream:
+    FAILED PROTOCOL_ERROR: HEADERS on stream 2
+    -> GOAWAY PROTOCOL_ERROR last 0
+a number that goes back:
+    headers 5 end | :method=GET | :scheme=http | :path=/
+    FAILED PROTOCOL_ERROR: a stream number that went back
+    -> GOAWAY PROTOCOL_ERROR last 5
+DATA on an idle stream:
+    FAILED PROTOCOL_ERROR: DATA on an idle stream
+    -> GOAWAY PROTOCOL_ERROR last 0
+RST_STREAM on an idle stream:
+    FAILED PROTOCOL_ERROR: RST_STREAM on an idle stream
+    -> GOAWAY PROTOCOL_ERROR last 0
+WINDOW_UPDATE on an idle stream:
+    FAILED PROTOCOL_ERROR: WINDOW_UPDATE on an idle stream
+    -> GOAWAY PROTOCOL_ERROR last 0
+PRIORITY on an idle stream:
+PRIORITY of 4:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset FRAME_SIZE_ERROR by us 1
+    -> RST_STREAM 1 FRAME_SIZE_ERROR
+a stream that depends on itself:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset PROTOCOL_ERROR by us 1
+    -> RST_STREAM 1 PROTOCOL_ERROR
+DATA after the end:
+    headers 1 end | :method=GET | :scheme=http | :path=/
+    reset STREAM_CLOSED by us 1
+    -> RST_STREAM 1 STREAM_CLOSED
+HEADERS after the end:
+    headers 1 end | :method=GET | :scheme=http | :path=/
+    reset STREAM_CLOSED by us 1
+    -> RST_STREAM 1 STREAM_CLOSED
+WINDOW_UPDATE after the end:
+    headers 1 end | :method=GET | :scheme=http | :path=/
+DATA after RST_STREAM:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset CANCEL by peer 1
+    -> RST_STREAM 1 STREAM_CLOSED
+HEADERS after RST_STREAM:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset CANCEL by peer 1
+    FAILED STREAM_CLOSED: HEADERS on a closed stream
+    -> GOAWAY STREAM_CLOSED last 1
+RST_STREAM of 3:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    FAILED FRAME_SIZE_ERROR: RST_STREAM
+    -> GOAWAY FRAME_SIZE_ERROR last 1
+DATA padding over the frame:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    FAILED PROTOCOL_ERROR: padding over the frame
+    -> GOAWAY PROTOCOL_ERROR last 1
+DATA with padding:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    data 3 1 end
+WINDOW_UPDATE of 0:
+    FAILED PROTOCOL_ERROR: a WINDOW_UPDATE of nothing
+    -> GOAWAY PROTOCOL_ERROR last 0
+WINDOW_UPDATE of 0 on a stream:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset PROTOCOL_ERROR by us 1
+    -> RST_STREAM 1 PROTOCOL_ERROR
+a window over 2^31-1:
+    FAILED FLOW_CONTROL_ERROR: the connection's window over 2^31-1
+    -> GOAWAY FLOW_CONTROL_ERROR last 0
+a stream's window over 2^31-1:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset FLOW_CONTROL_ERROR by us 1
+    -> RST_STREAM 1 FLOW_CONTROL_ERROR
+WINDOW_UPDATE of 3:
+    FAILED FRAME_SIZE_ERROR: WINDOW_UPDATE
+    -> GOAWAY FRAME_SIZE_ERROR last 0
+CONTINUATION:
+    headers 1 end | :method=GET | :scheme=http | :path=/
+CONTINUATION of another stream:
+    FAILED PROTOCOL_ERROR: a frame inside a header block
+    -> GOAWAY PROTOCOL_ERROR last 0
+a frame inside a block:
+    FAILED PROTOCOL_ERROR: a frame inside a header block
+    -> GOAWAY PROTOCOL_ERROR last 0
+CONTINUATION alone:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    FAILED PROTOCOL_ERROR: CONTINUATION without a header block
+    -> GOAWAY PROTOCOL_ERROR last 1
+a block that is not HPACK:
+    FAILED COMPRESSION_ERROR: index 0
+    -> GOAWAY COMPRESSION_ERROR last 0
+no :path:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+two :method:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+:status in a request:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+an unknown pseudo-header:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+a pseudo-header last:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+an empty :path:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+an upper case name:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+a line break in a value:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+connection:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+te: gzip:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+te: trailers:
+    headers 1 end | :method=GET | :scheme=http | :path=/ | te=trailers
+CONNECT:
+    headers 1 | :method=CONNECT | :authority=a:1
+CONNECT with a path:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+content-length short:
+    headers 1 | :method=POST | :scheme=http | :path=/ | content-length=5
+    reset PROTOCOL_ERROR by us 1
+    -> RST_STREAM 1 PROTOCOL_ERROR
+content-length long:
+    headers 1 | :method=POST | :scheme=http | :path=/ | content-length=3
+    reset PROTOCOL_ERROR by us 1
+    -> RST_STREAM 1 PROTOCOL_ERROR
+content-length right:
+    headers 1 | :method=POST | :scheme=http | :path=/ | content-length=4
+    data 4 1 end
+content-length, no body:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+content-length +4:
+    -> RST_STREAM 1 PROTOCOL_ERROR
+trailers:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    headers (trailers) 1 end | a=b
+trailers that do not end:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset PROTOCOL_ERROR by us 1
+    -> RST_STREAM 1 PROTOCOL_ERROR
+a pseudo-header in trailers:
+    headers 1 | :method=POST | :scheme=http | :path=/
+    reset PROTOCOL_ERROR by us 1
+    -> RST_STREAM 1 PROTOCOL_ERROR
+--- a client
+an answer:
+    headers 1 | :status=200
+    data 4 1 end
+interim, then the answer:
+    headers 1 | :status=103
+    headers 1 end | :status=200
+interim and no more:
+    reset PROTOCOL_ERROR by us 1
+no :status:
+    reset PROTOCOL_ERROR by us 1
+DATA first:
+    reset PROTOCOL_ERROR by us 1
+HEAD with a length:
+    headers 1 end | :status=200 | content-length=1000
+HEAD with a body:
+    headers 1 | :status=200
+    reset PROTOCOL_ERROR by us 1
+204 with a body:
+    headers 1 | :status=204
+    reset PROTOCOL_ERROR by us 1
+an answer nobody asked for:
+    FAILED PROTOCOL_ERROR: HEADERS on an idle stream
+a pushed stream:
+    FAILED PROTOCOL_ERROR: PUSH_PROMISE
+GOAWAY before us:
+    reset REFUSED_STREAM by peer 1
+    goaway NO_ERROR "" last
+GOAWAY after us:
+    goaway ENHANCE_YOUR_CALM "calm" last 1
+    headers 1 end | :status=200
+ENABLE_PUSH 1:
+    FAILED PROTOCOL_ERROR: ENABLE_PUSH
+flood of PING, answers not read: over after 1001, ENHANCE_YOUR_CALM too many frames to answer
+flood of PING, answers read: over after 10000, ENHANCE_YOUR_CALM too many frames that say nothing
+flood of SETTINGS: over after 1001, ENHANCE_YOUR_CALM too many frames to answer
+flood of streams reset at once: over after 201, ENHANCE_YOUR_CALM too many streams reset
+flood of empty CONTINUATION: over after 129, ENHANCE_YOUR_CALM a header block that does not end
+flood of empty DATA: over after 10000, ENHANCE_YOUR_CALM too many frames that say nothing
+flood of requests that are not valid: over after 201, ENHANCE_YOUR_CALM too many streams reset
+flood of requests over the limit: over after 329, ENHANCE_YOUR_CALM too many streams reset
+flood of requests, some cancelled: goes on
+random frames: some connections ended: TRUE, some went on: TRUE, events: TRUE

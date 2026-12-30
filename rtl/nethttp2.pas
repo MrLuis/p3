@@ -1,8 +1,29 @@
 { SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception }
-(* nethttp2 - the header compression of HTTP/2, HPACK (RFC 7541); the
-   protocol itself is still to come. Needs --mode=objfpc.
+(* nethttp2 - HTTP/2 (RFC 9113) and its header compression, HPACK (RFC 7541).
+   Needs --mode=objfpc.
 
-   One THpackEncoder and one THpackDecoder per direction of a
+   The engine. One THttp2Engine is one end of a connection, without the
+   connection: the bytes that came go in, what they mean comes out as events,
+   and what is to be sent is taken from it.
+
+     Srv := THttp2Engine.Create(true, Http2DefaultSettings);
+     Srv.Receive(Bytes);
+     while Srv.NextEvent(E) do
+       case E.Kind of
+         heHeaders: ...   { a request: E.StreamId, E.Headers }
+         heData: ...      { some of its body; when used: Srv.Consumed(...) }
+         ...
+       end;
+     Srv.SendHeaders(Id, [Http2Header(':status', '200')], false);
+     Sent := Srv.SendData(Id, Body, 1, true);  { what the peer has room for }
+     Send(Srv.TakeOutput);
+
+   It keeps the protocol's rules for both ends: what is not valid never
+   becomes an event, and what the program must not send raises EHttp2Error.
+   Not here: server push (refused), priorities (read and not used), and
+   HTTP/2 by "Upgrade: h2c".
+
+   HPACK. One THpackEncoder and one THpackDecoder per direction of a
    connection: both keep a table of the headers seen before, so blocks are
    encoded and decoded in the order they are sent.
 
@@ -130,6 +151,211 @@ procedure HpackWriteInt(var B: THttp2Buffer; First, Bits, V: Integer);
   not valid }
 function HpackHuffmanEncode(const S: string): string;
 function HpackHuffmanDecode(const S: string; From, Len: Integer; out R: string): Boolean;
+
+{ ---- the connection engine ---- }
+
+const
+  { error codes (RFC 9113, section 7) }
+  H2NoError = 0;
+  H2ProtocolError = 1;
+  H2InternalError = 2;
+  H2FlowControlError = 3;
+  H2SettingsTimeout = 4;
+  H2StreamClosed = 5;
+  H2FrameSizeError = 6;
+  H2RefusedStream = 7;
+  H2Cancel = 8;
+  H2CompressionError = 9;
+  H2ConnectError = 10;
+  H2EnhanceYourCalm = 11;
+  H2InadequateSecurity = 12;
+  H2Http11Required = 13;
+
+  { what a client sends first (RFC 9113, 3.4) }
+  Http2Preface = 'PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10;
+
+type
+  EHttp2Error = class(Exception);
+
+  { What this end asks of its peer, and allows it. }
+  THttp2Settings = record
+    MaxConcurrentStreams: Integer;  { a server's: streams open at once }
+    StreamWindow: Integer;          { bytes a stream may send before they are consumed (at least 65535) }
+    ConnectionWindow: Integer;      { bytes on their way, on all of them (at least 65535) }
+    MaxFrameSize: Integer;          { 16384 to 16777215 }
+    MaxHeaderListSize: Integer;     { a header list, decoded: larger is refused (a server answers 431) }
+    { in 30 seconds: streams the peer cancels, or that are refused or not
+      valid, beyond those that end well; and frames that say nothing (empty
+      DATA, PING, SETTINGS, PRIORITY). More ends the connection. }
+    MaxResets: Integer;
+    MaxIdleFrames: Integer;
+  end;
+
+  THttp2EventKind = (
+    { a header list: a request, an answer (also an interim one, 1xx), or
+      trailers (Trailers) }
+    heHeaders,
+    { bytes of a body; call Consumed when they have been used }
+    heData,
+    { the stream is over: the peer cancelled it, refused it (with
+      H2RefusedStream it did nothing of it: it may be sent again), or broke
+      the protocol on it (ErrorCode; ByPeer false) }
+    heReset,
+    { there is more room to send on StreamId (0: perhaps on every stream) }
+    heWindow,
+    { the peer takes no more streams; those over StreamId were reset as
+      refused. Data: what it says about it }
+    heGoAway,
+    { the answer to Ping: Data }
+    hePong,
+    { the connection is over: this end found an error (ErrorCode, Data).
+      Send what Output has, then close }
+    heFailed);
+
+  THttp2Event = record
+    Kind: THttp2EventKind;
+    StreamId: Integer;
+    Headers: THttp2Headers;
+    Trailers: Boolean;
+    EndStream: Boolean;             { nothing more comes on this stream }
+    Data: string;
+    ErrorCode: Cardinal;
+    ByPeer: Boolean;
+  end;
+
+  THttp2EngineStream = class
+  private
+    FId: Integer;
+    FNext: THttp2EngineStream;            { in its bucket }
+    FSendWindow, FRecvWindow: Int64;
+    FUnreturned: Integer;           { consumed, not yet given back }
+    FLocalDone, FRemoteDone: Boolean;
+    FGotHeaders, FSentHeaders: Boolean; { (the final ones) }
+    FLength, FReceived: Int64;      { content-length (-1: none), and so far }
+    FNoBody: Boolean;               { (client) the answer to a HEAD }
+  end;
+
+  { One end of an HTTP/2 connection, without the connection: bytes that came
+    go in (Receive), what they mean comes out (NextEvent), and what is to be
+    sent is taken with TakeOutput. Not for several threads at once. }
+  THttp2Engine = class
+  private
+    FServer: Boolean;
+    FLocal: THttp2Settings;
+    FEnc: THpackEncoder;
+    FDec: THpackDecoder;
+    FIn: string;
+    FPrefaceLeft: Integer;          { (server) of the client's preface }
+    FGotSettings: Boolean;
+    FOut: THttp2Buffer;
+    FReplies: Integer;              { frames that answer the peer's, in FOut }
+    FEvents: array of THttp2Event;
+    FEventHead, FEventCount: Integer;
+    FStreams: array[0..63] of THttp2EngineStream;
+    FActive: Integer;
+    FNextId: Integer;               { (client) the next stream's }
+    FLastPeerId: Integer;           { (server) the last stream the client opened }
+    { the last streams that ended, and whether this end reset them }
+    FEnded: array[0..255] of Integer;
+    FEndedCount: Integer;
+    FSendWindow, FRecvWindow: Int64;
+    FUnreturned: Integer;
+    { the peer's settings }
+    FPeerStreams, FPeerWindow, FPeerFrame: Int64;
+    { a header block that goes on in CONTINUATION frames }
+    FBlockId: Integer;
+    FBlock: string;
+    FBlockEnd, FBlockSelf: Boolean;
+    FBlockFrames: Integer;
+    FGoAwaySent, FGoAwayGot, FFailed: Boolean;
+    FGoAwayLast: Integer;           { (sent) peer streams above it are ignored }
+    FErrorCode: Cardinal;
+    FErrorText: string;
+    FSpanStart: Int64;
+    FResets, FIdleFrames: Integer;
+    function Find(Id: Integer): THttp2EngineStream;
+    function NewStream(Id: Integer): THttp2EngineStream;
+    procedure EndStream(S: THttp2EngineStream; ByUs: Boolean);
+    function HowEnded(Id: Integer): Integer;
+    function Idle(Id: Integer): Boolean;
+    procedure CloseIfDone(S: THttp2EngineStream);
+    procedure AddEvent(const E: THttp2Event);
+    procedure Frame(Kind, Flags, Id: Integer; const Payload: string);
+    procedure Reply(Kind, Flags, Id: Integer; const Payload: string);
+    procedure Fail(Code: Cardinal; const Why: string);
+    procedure ResetStream(Id: Integer; Code: Cardinal);
+    procedure StreamError(Id: Integer; Code: Cardinal);
+    function Span30: Boolean;
+    procedure CountReset;
+    procedure CountIdle;
+    procedure OnFrame(Kind, Flags, Id: Integer; const P: string);
+    procedure OnData(Flags, Id: Integer; const P: string);
+    procedure OnHeaders(Flags, Id: Integer; const P: string);
+    procedure OnBlock;
+    procedure OnSettings(Flags: Integer; const P: string);
+    procedure OnWindowUpdate(Id: Integer; const P: string);
+    procedure OnGoAway(const P: string);
+    procedure Arrived(N: Integer);
+    procedure SendBlock(Id: Integer; const Headers: array of THttp2Header; EndStream: Boolean);
+    function GetOutputSize: Integer;
+  public
+    constructor Create(IsServer: Boolean; const Settings: THttp2Settings);
+    destructor Destroy; override;
+    { ---- in ---- }
+    procedure Receive(const Bytes: string);
+    { the next thing that happened; False when there is none (yet) }
+    function NextEvent(out E: THttp2Event): Boolean;
+    { ---- out ---- }
+    function TakeOutput: string;
+    property OutputSize: Integer read GetOutputSize;
+    { ---- streams ---- }
+    { (client) a request: its stream, or 0 when there is no room for one now
+      (CanOpen). Headers: :method, :scheme, :authority and :path first }
+    function Open(const Headers: array of THttp2Header; EndStream: Boolean): Integer;
+    function CanOpen: Boolean;
+    { an answer's headers (:status first), or trailers (EndStream, after the
+      headers). False if the stream is over. }
+    function SendHeaders(Id: Integer; const Headers: array of THttp2Header;
+                         EndStream: Boolean): Boolean;
+    { sends the bytes of Data from the 1-based From on, as many as the peer
+      has room for: how many, or -1 if the stream is over. EndStream goes
+      with the last of them. When fewer were taken, heWindow says there may
+      be room again. Max: no more than these, now. }
+    function SendData(Id: Integer; const Data: string; From: Integer;
+                      EndStream: Boolean; Max: Integer = MaxInt): Integer;
+    { cancels it }
+    procedure Reset(Id: Integer; Code: Cardinal);
+    { N bytes of heData events of this stream have been used: the peer may
+      send as many more on it. (What the program has not used yet is at most
+      StreamWindow for each stream.) }
+    procedure Consumed(Id, N: Integer);
+    { ---- the connection ---- }
+    { takes no new streams of the peer's; those that came go on }
+    procedure GoAway(Code: Cardinal; const Why: string = '');
+    { Data: 8 bytes }
+    procedure Ping(const Data: string);
+    function IsOpen(Id: Integer): Boolean;
+    { the bytes that could be sent on it now }
+    function Room(Id: Integer): Int64;
+    property Active: Integer read FActive;
+    property Failed: Boolean read FFailed;
+    property ErrorCode: Cardinal read FErrorCode;
+    property ErrorText: string read FErrorText;
+    property GoAwaySent: Boolean read FGoAwaySent;
+    property GoAwayReceived: Boolean read FGoAwayGot;
+    { the most streams the peer allows at once }
+    property PeerMaxStreams: Int64 read FPeerStreams;
+  end;
+
+function Http2DefaultSettings: THttp2Settings;
+function Http2ErrorName(Code: Cardinal): string;
+{ the value of a header ('' if absent) }
+function Http2Value(const Headers: THttp2Headers; const Name: string): string;
+{ '' if Headers are a valid request (or answer, or trailers; RFC 9113, 8.2
+  and 8.3), or what is wrong with them }
+type
+  THttp2Message = (hmRequest, hmResponse, hmTrailers);
+function Http2CheckHeaders(const Headers: array of THttp2Header; Kind: THttp2Message): string;
 
 {$ENDIF}
 
@@ -1006,6 +1232,1464 @@ begin
   end;
   SetLength(Headers, n);
   Result := hrOk;
+end;
+
+{ ---- the connection engine ---- }
+
+const
+  { frame types }
+  FrData = 0;
+  FrHeaders = 1;
+  FrPriority = 2;
+  FrRstStream = 3;
+  FrSettings = 4;
+  FrPushPromise = 5;
+  FrPing = 6;
+  FrGoAway = 7;
+  FrWindowUpdate = 8;
+  FrContinuation = 9;
+  { flags }
+  FlEndStream = 1;
+  FlAck = 1;
+  FlEndHeaders = 4;
+  FlPadded = 8;
+  FlPriority = $20;
+  { settings }
+  StHeaderTableSize = 1;
+  StEnablePush = 2;
+  StMaxStreams = 3;
+  StWindow = 4;
+  StMaxFrame = 5;
+  StMaxHeaderList = 6;
+
+  FrameHead = 9;
+  MaxWindow = $7FFFFFFF;
+  DefaultWindow = 65535;
+  { answers to the peer's frames that may wait to be sent: a peer that asks
+    and does not read is sent away }
+  MaxReplies = 1000;
+  { CONTINUATION frames in one header block }
+  MaxBlockFrames = 128;
+  SpanMs = 30000;
+
+function Http2DefaultSettings: THttp2Settings;
+begin
+  Result.MaxConcurrentStreams := 128;
+  Result.StreamWindow := 256 * 1024;
+  Result.ConnectionWindow := 1024 * 1024;
+  Result.MaxFrameSize := 16384;
+  Result.MaxHeaderListSize := 65536;
+  Result.MaxResets := 200;
+  Result.MaxIdleFrames := 10000;
+end;
+
+function Http2ErrorName(Code: Cardinal): string;
+begin
+  case Code of
+    H2NoError: Result := 'NO_ERROR';
+    H2ProtocolError: Result := 'PROTOCOL_ERROR';
+    H2InternalError: Result := 'INTERNAL_ERROR';
+    H2FlowControlError: Result := 'FLOW_CONTROL_ERROR';
+    H2SettingsTimeout: Result := 'SETTINGS_TIMEOUT';
+    H2StreamClosed: Result := 'STREAM_CLOSED';
+    H2FrameSizeError: Result := 'FRAME_SIZE_ERROR';
+    H2RefusedStream: Result := 'REFUSED_STREAM';
+    H2Cancel: Result := 'CANCEL';
+    H2CompressionError: Result := 'COMPRESSION_ERROR';
+    H2ConnectError: Result := 'CONNECT_ERROR';
+    H2EnhanceYourCalm: Result := 'ENHANCE_YOUR_CALM';
+    H2InadequateSecurity: Result := 'INADEQUATE_SECURITY';
+    H2Http11Required: Result := 'HTTP_1_1_REQUIRED';
+  else
+    Result := 'error ' + IntToStr(Int64(Code));
+  end;
+end;
+
+function Http2Value(const Headers: THttp2Headers; const Name: string): string;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Headers) do
+    if Headers[i].Name = Name then
+      exit(Headers[i].Value);
+  Result := '';
+end;
+
+{ the 32-bit number at S[I], and one's four bytes }
+function GetU32(const S: string; I: Integer): Cardinal;
+  requires (I >= 1) and (I <= Length(S) - 3);
+  modifies nothing;
+begin
+  Result := (Cardinal(Ord(S[I])) shl 24) or (Cardinal(Ord(S[I + 1])) shl 16) or
+            (Cardinal(Ord(S[I + 2])) shl 8) or Cardinal(Ord(S[I + 3]));
+end;
+
+{ the same without its top bit (stream ids, window increments) }
+function GetU31(const S: string; I: Integer): Integer;
+  requires (I >= 1) and (I <= Length(S) - 3);
+  ensures Result >= 0;
+  modifies nothing;
+begin
+  Result := (Ord(S[I]) mod 128) * 16777216 + Ord(S[I + 1]) * 65536 +
+            Ord(S[I + 2]) * 256 + Ord(S[I + 3]);
+end;
+
+function PutU32(V: Cardinal): string;
+  modifies nothing;
+begin
+  SetLength(Result, 4);
+  Result[1] := Chr((V shr 24) and 255);
+  Result[2] := Chr((V shr 16) and 255);
+  Result[3] := Chr((V shr 8) and 255);
+  Result[4] := Chr(V and 255);
+end;
+
+function PutSetting(Id: Integer; V: Cardinal): string;
+  requires (Id >= 0) and (Id <= 65535);
+  modifies nothing;
+begin
+  Result := Chr(Id shr 8) + Chr(Id and 255) + PutU32(V);
+end;
+
+{ ---- what headers may be ---- }
+
+{ a name: visible, no upper case, no colon (RFC 9113, 8.2.1), and only what
+  HTTP allows in a token }
+function ValidName(const S: string): Boolean;
+var
+  i: Integer;
+begin
+  if S = '' then
+    exit(false);
+  for i := 1 to Length(S) do
+    if not (S[i] in ['a'..'z', '0'..'9', '!', '#', '$', '%', '&', '''', '*', '+',
+                     '-', '.', '^', '_', '`', '|', '~']) then
+      exit(false);
+  Result := true;
+end;
+
+function ValidValue(const S: string): Boolean;
+var
+  i, n: Integer;
+begin
+  n := Length(S);
+  if n = 0 then
+    exit(true);
+  if (S[1] = ' ') or (S[1] = #9) or (S[n] = ' ') or (S[n] = #9) then
+    exit(false);
+  for i := 1 to n do
+    if (S[i] = #0) or (S[i] = #10) or (S[i] = #13) then
+      exit(false);
+  Result := true;
+end;
+
+{ about one connection: HTTP/2 says it otherwise (RFC 9113, 8.2.2) }
+function ConnectionHeader(const Name: string): Boolean;
+begin
+  case Name of
+    'connection', 'proxy-connection', 'keep-alive', 'transfer-encoding',
+    'upgrade': Result := true;
+  else
+    Result := false;
+  end;
+end;
+
+function ParseStatus(const S: string): Integer;
+begin
+  if (Length(S) <> 3) or not (S[1] in ['1'..'9']) or not (S[2] in ['0'..'9']) or
+     not (S[3] in ['0'..'9']) then
+    exit(-1);
+  Result := (Ord(S[1]) - 48) * 100 + (Ord(S[2]) - 48) * 10 + (Ord(S[3]) - 48);
+end;
+
+function Http2CheckHeaders(const Headers: array of THttp2Header; Kind: THttp2Message): string;
+var
+  i: Integer;
+  hasMethod, hasScheme, hasPath, hasAuthority, hasStatus, regular, connect: Boolean;
+  path, scheme: string;
+
+  function Twice(var Seen: Boolean): Boolean;
+  begin
+    Result := Seen;
+    Seen := true;
+  end;
+
+begin
+  hasMethod := false;
+  hasScheme := false;
+  hasPath := false;
+  hasAuthority := false;
+  hasStatus := false;
+  regular := false;
+  connect := false;
+  path := '';
+  scheme := '';
+  for i := 0 to High(Headers) do
+  begin
+    if not ValidValue(Headers[i].Value) then
+      exit('the value of ' + Headers[i].Name);
+    if (Headers[i].Name <> '') and (Headers[i].Name[1] = ':') then
+    begin
+      if Kind = hmTrailers then
+        exit('a pseudo-header in trailers');
+      if regular then
+        exit(Headers[i].Name + ' after a header');
+      if Kind = hmResponse then
+      begin
+        if (Headers[i].Name <> ':status') or Twice(hasStatus) then
+          exit(Headers[i].Name + ' in an answer');
+        if ParseStatus(Headers[i].Value) < 0 then
+          exit('the status');
+        continue;
+      end;
+      case Headers[i].Name of
+        ':method':
+          begin
+            if Twice(hasMethod) or (Headers[i].Value = '') then
+              exit('the method');
+            connect := Headers[i].Value = 'CONNECT';
+          end;
+        ':scheme':
+          begin
+            if Twice(hasScheme) or (Headers[i].Value = '') then
+              exit('the scheme');
+            scheme := Headers[i].Value;
+          end;
+        ':path':
+          begin
+            if Twice(hasPath) or (Headers[i].Value = '') then
+              exit('the path');
+            path := Headers[i].Value;
+          end;
+        ':authority':
+          if Twice(hasAuthority) then
+            exit('a second :authority');
+      else
+        exit(Headers[i].Name + ' in a request');
+      end;
+    end
+    else
+    begin
+      regular := true;
+      if not ValidName(Headers[i].Name) then
+        exit('a header''s name');
+      if ConnectionHeader(Headers[i].Name) then
+        exit('the header ' + Headers[i].Name);
+      if (Headers[i].Name = 'te') and (Headers[i].Value <> 'trailers') then
+        exit('the header te');
+    end;
+  end;
+  case Kind of
+    hmResponse:
+      if not hasStatus then
+        exit('no :status');
+    hmRequest:
+      if connect then
+      begin
+        if not hasAuthority or hasScheme or hasPath then
+          exit('a CONNECT needs :authority alone');
+      end
+      else
+      begin
+        if not hasMethod then
+          exit('no :method');
+        if not hasScheme then
+          exit('no :scheme');
+        if not hasPath then
+          exit('no :path');
+        if ((scheme = 'http') or (scheme = 'https')) and (path[1] <> '/') and (path <> '*') then
+          exit('the path');
+      end;
+  end;
+  Result := '';
+end;
+
+{ content-length: -1 if there is none, -2 if it is no number (or there are
+  two that differ) }
+function ContentLength(const Headers: THttp2Headers): Int64;
+var
+  i, k: Integer;
+  v: Int64;
+begin
+  Result := -1;
+  for i := 0 to High(Headers) do
+    if Headers[i].Name = 'content-length' then
+    begin
+      if (Headers[i].Value = '') or (Length(Headers[i].Value) > 18) then
+        exit(-2);
+      v := 0;
+      for k := 1 to Length(Headers[i].Value) do
+      begin
+        if not (Headers[i].Value[k] in ['0'..'9']) then
+          exit(-2);
+        v := v * 10 + Ord(Headers[i].Value[k]) - 48;
+      end;
+      if (Result >= 0) and (Result <> v) then
+        exit(-2);
+      Result := v;
+    end;
+end;
+
+{ ---- the engine: its parts ---- }
+
+function Event(Kind: THttp2EventKind; Id: Integer): THttp2Event;
+begin
+  Result.Kind := Kind;
+  Result.StreamId := Id;
+  Result.Headers := nil;
+  Result.Trailers := false;
+  Result.EndStream := false;
+  Result.Data := '';
+  Result.ErrorCode := 0;
+  Result.ByPeer := false;
+end;
+
+function AtLeast(V, Low: Integer): Integer;
+begin
+  if V < Low then Result := Low else Result := V;
+end;
+
+constructor THttp2Engine.Create(IsServer: Boolean; const Settings: THttp2Settings);
+var
+  p: string;
+begin
+  inherited Create;
+  FServer := IsServer;
+  FLocal := Settings;
+  { (the peer may send this much before it knows of a smaller window) }
+  FLocal.StreamWindow := AtLeast(FLocal.StreamWindow, DefaultWindow);
+  FLocal.ConnectionWindow := AtLeast(FLocal.ConnectionWindow, DefaultWindow);
+  FLocal.MaxFrameSize := AtLeast(FLocal.MaxFrameSize, 16384);
+  if FLocal.MaxFrameSize > 16777215 then
+    FLocal.MaxFrameSize := 16777215;
+  FEnc := THpackEncoder.Create;
+  FDec := THpackDecoder.Create(FLocal.MaxHeaderListSize);
+  FNextId := 1;
+  FSendWindow := DefaultWindow;
+  FRecvWindow := FLocal.ConnectionWindow;
+  FPeerWindow := DefaultWindow;
+  FPeerFrame := 16384;
+  FPeerStreams := 100;               { until it says }
+  if IsServer then
+    FPrefaceLeft := Length(Http2Preface)
+  else
+    FOut.Add(Http2Preface);
+  p := PutSetting(StWindow, FLocal.StreamWindow) +
+       PutSetting(StMaxFrame, FLocal.MaxFrameSize) +
+       PutSetting(StMaxHeaderList, FLocal.MaxHeaderListSize);
+  if IsServer then
+    p := PutSetting(StMaxStreams, FLocal.MaxConcurrentStreams) + p
+  else
+    p := PutSetting(StEnablePush, 0) + p;
+  Frame(FrSettings, 0, 0, p);
+  if FLocal.ConnectionWindow > DefaultWindow then
+    Frame(FrWindowUpdate, 0, 0, PutU32(FLocal.ConnectionWindow - DefaultWindow));
+end;
+
+destructor THttp2Engine.Destroy;
+var
+  i: Integer;
+  s, n: THttp2EngineStream;
+begin
+  for i := 0 to High(FStreams) do
+  begin
+    s := FStreams[i];
+    while s <> nil do
+    begin
+      n := s.FNext;
+      s.Free;
+      s := n;
+    end;
+  end;
+  FEnc.Free;
+  FDec.Free;
+  inherited Destroy;
+end;
+
+function THttp2Engine.Find(Id: Integer): THttp2EngineStream;
+begin
+  Result := FStreams[(Id shr 1) and High(FStreams)];
+  while (Result <> nil) and (Result.FId <> Id) do
+    Result := Result.FNext;
+end;
+
+function THttp2Engine.NewStream(Id: Integer): THttp2EngineStream;
+var
+  b: Integer;
+begin
+  b := (Id shr 1) and High(FStreams);
+  Result := THttp2EngineStream.Create;
+  Result.FId := Id;
+  Result.FSendWindow := FPeerWindow;
+  Result.FRecvWindow := FLocal.StreamWindow;
+  Result.FLength := -1;
+  Result.FNext := FStreams[b];
+  FStreams[b] := Result;
+  FActive := FActive + 1;
+end;
+
+{ the stream is over: forgotten, but for its number }
+procedure THttp2Engine.EndStream(S: THttp2EngineStream; ByUs: Boolean);
+var
+  b: Integer;
+  p: THttp2EngineStream;
+begin
+  b := (S.FId shr 1) and High(FStreams);
+  if FStreams[b] = S then
+    FStreams[b] := S.FNext
+  else
+  begin
+    p := FStreams[b];
+    while p.FNext <> S do
+      p := p.FNext;
+    p.FNext := S.FNext;
+  end;
+  FActive := FActive - 1;
+  if ByUs then
+    FEnded[FEndedCount and High(FEnded)] := -S.FId
+  else
+    FEnded[FEndedCount and High(FEnded)] := S.FId;
+  FEndedCount := (FEndedCount + 1) and $FFFFFF;
+  S.Free;
+end;
+
+{ of a stream that is over: 1 reset by this end, 2 otherwise, 0 not known
+  (it was never used, or long ago) }
+function THttp2Engine.HowEnded(Id: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FEnded) do
+    if unchecked(-FEnded[i]) = Id then
+      exit(1)
+    else if FEnded[i] = Id then
+      exit(2);
+  Result := 0;
+end;
+
+{ no stream had this number yet. (After GOAWAY, those the peer opened before
+  it knew are ignored, and so is what comes on them.) }
+function THttp2Engine.Idle(Id: Integer): Boolean;
+begin
+  if not Odd(Id) then
+    exit(true);
+  if FServer then
+    Result := (Id > FLastPeerId) and not FGoAwaySent
+  else
+    Result := Id >= FNextId;
+end;
+
+procedure THttp2Engine.CloseIfDone(S: THttp2EngineStream);
+begin
+  if S.FLocalDone and S.FRemoteDone then
+  begin
+    if FResets > 0 then
+      FResets := FResets - 1;
+    EndStream(S, false);
+  end;
+end;
+
+procedure THttp2Engine.AddEvent(const E: THttp2Event);
+var
+  bigger: array of THttp2Event;
+  i, n: Integer;
+begin
+  n := Length(FEvents);
+  if FEventCount = n then
+  begin
+    SetLength(bigger, n * 2 + 8);
+    for i := 0 to n - 1 do
+      bigger[i] := FEvents[(FEventHead + i) mod n];
+    FEvents := bigger;
+    FEventHead := 0;
+    n := Length(FEvents);
+  end;
+  FEvents[(FEventHead + FEventCount) mod n] := E;
+  FEventCount := FEventCount + 1;
+end;
+
+function THttp2Engine.NextEvent(out E: THttp2Event): Boolean;
+begin
+  E := Event(heFailed, 0);
+  if FEventCount = 0 then
+    exit(false);
+  E := FEvents[FEventHead];
+  FEvents[FEventHead] := Event(heFailed, 0);
+  FEventHead := (FEventHead + 1) mod Length(FEvents);
+  FEventCount := FEventCount - 1;
+  Result := true;
+end;
+
+procedure AddFrameHead(var B: THttp2Buffer; Len, Kind, Flags, Id: Integer);
+begin
+  B.AddByte(Len shr 16);
+  B.AddByte(Len shr 8);
+  B.AddByte(Len);
+  B.AddByte(Kind);
+  B.AddByte(Flags);
+  B.AddByte(Id shr 24);
+  B.AddByte(Id shr 16);
+  B.AddByte(Id shr 8);
+  B.AddByte(Id);
+end;
+
+procedure THttp2Engine.Frame(Kind, Flags, Id: Integer; const Payload: string);
+begin
+  AddFrameHead(FOut, Length(Payload), Kind, Flags, Id);
+  FOut.Add(Payload);
+end;
+
+{ a frame the peer made us send }
+procedure THttp2Engine.Reply(Kind, Flags, Id: Integer; const Payload: string);
+begin
+  if FFailed then
+    exit;
+  Frame(Kind, Flags, Id, Payload);
+  if FReplies < MaxReplies then
+    FReplies := FReplies + 1
+  else
+    Fail(H2EnhanceYourCalm, 'too many frames to answer');
+end;
+
+function THttp2Engine.TakeOutput: string;
+begin
+  FReplies := 0;
+  Result := FOut.Take;
+end;
+
+function THttp2Engine.GetOutputSize: Integer;
+begin
+  Result := FOut.Count;
+end;
+
+procedure THttp2Engine.Fail(Code: Cardinal; const Why: string);
+var
+  e: THttp2Event;
+begin
+  if FFailed then
+    exit;
+  FFailed := true;
+  FErrorCode := Code;
+  FErrorText := Why;
+  Frame(FrGoAway, 0, 0, PutU32(Cardinal(FLastPeerId)) + PutU32(Code) + Why);
+  FGoAwaySent := true;
+  FIn := '';
+  e := Event(heFailed, 0);
+  e.ErrorCode := Code;
+  e.Data := Why;
+  AddEvent(e);
+end;
+
+{ a new span of 30 seconds counts from zero }
+function THttp2Engine.Span30: Boolean;
+var
+  now: Int64;
+begin
+  now := GetTickCount64;
+  Result := unchecked(now - FSpanStart) > SpanMs;
+  if Result then
+  begin
+    FSpanStart := now;
+    FResets := 0;
+    FIdleFrames := 0;
+  end;
+end;
+
+procedure THttp2Engine.CountReset;
+begin
+  Span30;
+  FResets := FResets + 1;
+  if FServer and (FResets > FLocal.MaxResets) then
+    Fail(H2EnhanceYourCalm, 'too many streams reset');
+end;
+
+procedure THttp2Engine.CountIdle;
+begin
+  Span30;
+  FIdleFrames := FIdleFrames + 1;
+  if FIdleFrames > FLocal.MaxIdleFrames then
+    Fail(H2EnhanceYourCalm, 'too many frames that say nothing');
+end;
+
+{ RST_STREAM, and the stream (if there is one) is over }
+procedure THttp2Engine.ResetStream(Id: Integer; Code: Cardinal);
+var
+  s: THttp2EngineStream;
+begin
+  Reply(FrRstStream, 0, Id, PutU32(Code));
+  s := Find(Id);
+  if s <> nil then
+    EndStream(s, true);
+end;
+
+{ the peer broke the protocol on one stream: the others go on }
+procedure THttp2Engine.StreamError(Id: Integer; Code: Cardinal);
+var
+  e: THttp2Event;
+  s: THttp2EngineStream;
+begin
+  s := Find(Id);
+  if (s <> nil) and (s.FGotHeaders or not FServer) then
+  begin
+    { (one the program has not heard of ends without a word) }
+    e := Event(heReset, Id);
+    e.ErrorCode := Code;
+    AddEvent(e);
+  end;
+  ResetStream(Id, Code);
+  CountReset;
+end;
+
+{ ---- receiving ---- }
+
+procedure THttp2Engine.Receive(const Bytes: string);
+var
+  p, n, len, kind, flags, id: Integer;
+  start, have: string;
+begin
+  if FFailed or (Bytes = '') then
+    exit;
+  if FIn = '' then
+    FIn := Bytes
+  else
+    FIn := FIn + Bytes;
+  p := 1;
+  if FPrefaceLeft > 0 then
+  begin
+    n := Length(FIn);
+    if n > FPrefaceLeft then
+      n := FPrefaceLeft;
+    start := Copy(Http2Preface, Length(Http2Preface) - FPrefaceLeft + 1, n);
+    have := Copy(FIn, 1, n);
+    if start <> have then
+    begin
+      Fail(H2ProtocolError, 'not the HTTP/2 preface');
+      exit;
+    end;
+    FPrefaceLeft := FPrefaceLeft - n;
+    p := n + 1;
+  end;
+  while not FFailed and (Length(FIn) - p + 1 >= FrameHead) do
+  begin
+    len := Ord(FIn[p]) * 65536 + Ord(FIn[p + 1]) * 256 + Ord(FIn[p + 2]);
+    kind := Ord(FIn[p + 3]);
+    flags := Ord(FIn[p + 4]);
+    id := GetU31(FIn, p + 5);
+    if not FGotSettings and ((kind <> FrSettings) or ((flags and FlAck) <> 0)) then
+    begin
+      Fail(H2ProtocolError, 'the first frame is not SETTINGS');
+      exit;
+    end;
+    if len > FLocal.MaxFrameSize then
+    begin
+      Fail(H2FrameSizeError, 'a frame over the size allowed');
+      exit;
+    end;
+    if Length(FIn) - p + 1 < FrameHead + len then
+      break;
+    OnFrame(kind, flags, id, Copy(FIn, p + FrameHead, len));
+    p := p + FrameHead + len;
+  end;
+  if FFailed then
+    exit;                              { (FIn is empty) }
+  if p > 1 then
+    FIn := Copy(FIn, p, Length(FIn) - p + 1);
+end;
+
+procedure THttp2Engine.OnFrame(Kind, Flags, Id: Integer; const P: string);
+var
+  e: THttp2Event;
+  s: THttp2EngineStream;
+  code: Cardinal;
+begin
+  if (FBlockId <> 0) and ((Kind <> FrContinuation) or (Id <> FBlockId)) then
+  begin
+    Fail(H2ProtocolError, 'a frame inside a header block');
+    exit;
+  end;
+  case Kind of
+    FrData: OnData(Flags, Id, P);
+    FrHeaders: OnHeaders(Flags, Id, P);
+    FrPriority:
+      begin
+        if Id = 0 then
+          Fail(H2ProtocolError, 'PRIORITY on stream 0')
+        else if (Length(P) <> 5) or (GetU31(P, 1) = Id) then
+        begin
+          { on a stream that is not open there is nothing to reset }
+          if Length(P) <> 5 then
+            code := H2FrameSizeError
+          else
+            code := H2ProtocolError;
+          if Find(Id) <> nil then
+            StreamError(Id, code)
+          else
+            Fail(code, 'PRIORITY');
+        end
+        else
+          CountIdle;                   { (read, and not used) }
+      end;
+    FrRstStream:
+      begin
+        if Id = 0 then
+          Fail(H2ProtocolError, 'RST_STREAM on stream 0')
+        else if Length(P) <> 4 then
+          Fail(H2FrameSizeError, 'RST_STREAM')
+        else
+        begin
+          s := Find(Id);
+          if s <> nil then
+          begin
+            e := Event(heReset, Id);
+            e.ErrorCode := GetU32(P, 1);
+            e.ByPeer := true;
+            AddEvent(e);
+            EndStream(s, false);
+            CountReset;
+          end
+          else if Idle(Id) then
+            Fail(H2ProtocolError, 'RST_STREAM on an idle stream');
+        end;
+      end;
+    FrSettings:
+      if Id <> 0 then
+        Fail(H2ProtocolError, 'SETTINGS on a stream')
+      else
+        OnSettings(Flags, P);
+    FrPushPromise:
+      { (we said we want none; a client may never send one) }
+      Fail(H2ProtocolError, 'PUSH_PROMISE');
+    FrPing:
+      if Id <> 0 then
+        Fail(H2ProtocolError, 'PING on a stream')
+      else if Length(P) <> 8 then
+        Fail(H2FrameSizeError, 'PING')
+      else if (Flags and FlAck) <> 0 then
+      begin
+        e := Event(hePong, 0);
+        e.Data := P;
+        AddEvent(e);
+        CountIdle;
+      end
+      else
+      begin
+        Reply(FrPing, FlAck, 0, P);
+        CountIdle;
+      end;
+    FrGoAway:
+      if Id <> 0 then
+        Fail(H2ProtocolError, 'GOAWAY on a stream')
+      else if Length(P) < 8 then
+        Fail(H2FrameSizeError, 'GOAWAY')
+      else
+        OnGoAway(P);
+    FrWindowUpdate: OnWindowUpdate(Id, P);
+    FrContinuation:
+      if FBlockId = 0 then
+        Fail(H2ProtocolError, 'CONTINUATION without a header block')
+      else
+      begin
+        FBlockFrames := FBlockFrames + 1;
+        if (Length(FBlock) + Length(P) > FLocal.MaxHeaderListSize + 16384) or
+           (FBlockFrames > MaxBlockFrames) then
+        begin
+          Fail(H2EnhanceYourCalm, 'a header block that does not end');
+          exit;
+        end;
+        FBlock := FBlock + P;
+        if (Flags and FlEndHeaders) <> 0 then
+          OnBlock;
+      end;
+  else
+    { a frame type we do not know: ignored (RFC 9113, 5.5) }
+    CountIdle;
+  end;
+end;
+
+{ P without its padding; False (and the connection failed) if that is not
+  possible }
+function Unpad(const P: string; out From, Len: Integer): Boolean;
+  ensures Result implies ((From = 2) and (Len >= 0) and (Len <= Length(P) - 1));
+  modifies nothing;
+begin
+  From := 2;
+  Len := 0;
+  if Length(P) = 0 then
+    exit(false);
+  Len := Length(P) - 1 - Ord(P[1]);
+  Result := Len >= 0;
+end;
+
+{ N bytes came: the connection has room for them again, once it is worth a
+  frame. This does not wait until they are used, as a stream's room does: a
+  few streams that nobody reads would stop all the others. }
+procedure THttp2Engine.Arrived(N: Integer);
+begin
+  FUnreturned := FUnreturned + N;
+  if FUnreturned >= FLocal.ConnectionWindow div 2 then
+  begin
+    Frame(FrWindowUpdate, 0, 0, PutU32(Cardinal(FUnreturned)));
+    FRecvWindow := FRecvWindow + FUnreturned;
+    FUnreturned := 0;
+  end;
+end;
+
+procedure THttp2Engine.Consumed(Id, N: Integer);
+var
+  s: THttp2EngineStream;
+begin
+  s := Find(Id);
+  if (s = nil) or s.FRemoteDone or FFailed or (N <= 0) then
+    exit;
+  s.FUnreturned := s.FUnreturned + N;
+  if s.FUnreturned >= FLocal.StreamWindow div 2 then
+  begin
+    Frame(FrWindowUpdate, 0, Id, PutU32(Cardinal(s.FUnreturned)));
+    s.FRecvWindow := s.FRecvWindow + s.FUnreturned;
+    s.FUnreturned := 0;
+  end;
+end;
+
+procedure THttp2Engine.OnData(Flags, Id: Integer; const P: string);
+var
+  s: THttp2EngineStream;
+  e: THttp2Event;
+  from, len: Integer;
+begin
+  if Id = 0 then
+  begin
+    Fail(H2ProtocolError, 'DATA on stream 0');
+    exit;
+  end;
+  from := 1;
+  len := Length(P);
+  if (Flags and FlPadded) <> 0 then
+    if not Unpad(P, from, len) then
+    begin
+      Fail(H2ProtocolError, 'padding over the frame');
+      exit;
+    end;
+  { all of the frame counts, padding too, whatever becomes of it }
+  if Length(P) > FRecvWindow then
+  begin
+    Fail(H2FlowControlError, 'DATA over the connection''s window');
+    exit;
+  end;
+  FRecvWindow := FRecvWindow - Length(P);
+  Arrived(Length(P));
+  s := Find(Id);
+  if s = nil then
+  begin
+    if Idle(Id) then
+    begin
+      Fail(H2ProtocolError, 'DATA on an idle stream');
+      exit;
+    end;
+    { (it may have been on its way when we reset the stream) }
+    if (HowEnded(Id) <> 1) and not (FGoAwaySent and (Id > FGoAwayLast)) then
+    begin
+      Reply(FrRstStream, 0, Id, PutU32(H2StreamClosed));
+      CountReset;
+    end;
+    exit;
+  end;
+  if s.FRemoteDone then
+  begin
+    StreamError(Id, H2StreamClosed);
+    exit;
+  end;
+  if not s.FGotHeaders then
+  begin
+    StreamError(Id, H2ProtocolError);  { (client) a body before its headers }
+    exit;
+  end;
+  if Length(P) > s.FRecvWindow then
+  begin
+    StreamError(Id, H2FlowControlError);
+    exit;
+  end;
+  s.FRecvWindow := s.FRecvWindow - Length(P);
+  s.FReceived := s.FReceived + len;
+  if ((s.FLength >= 0) and (s.FReceived > s.FLength)) or
+     (((Flags and FlEndStream) <> 0) and (s.FLength >= 0) and (s.FReceived <> s.FLength)) or
+     (s.FNoBody and (len > 0)) then
+  begin
+    StreamError(Id, H2ProtocolError);
+    exit;
+  end;
+  Consumed(Id, Length(P) - len);       { the padding is used already }
+  if (Flags and FlEndStream) <> 0 then
+    s.FRemoteDone := true
+  else if len = 0 then
+  begin
+    CountIdle;
+    exit;
+  end;
+  e := Event(heData, Id);
+  e.Data := Copy(P, from, len);
+  e.EndStream := s.FRemoteDone;
+  AddEvent(e);
+  CloseIfDone(s);
+end;
+
+procedure THttp2Engine.OnHeaders(Flags, Id: Integer; const P: string);
+var
+  from, len: Integer;
+  self_: Boolean;
+begin
+  if (Id = 0) or not Odd(Id) then
+  begin
+    Fail(H2ProtocolError, 'HEADERS on stream ' + IntToStr(Id));
+    exit;
+  end;
+  from := 1;
+  len := Length(P);
+  if (Flags and FlPadded) <> 0 then
+    if not Unpad(P, from, len) then
+    begin
+      Fail(H2ProtocolError, 'padding over the frame');
+      exit;
+    end;
+  self_ := false;
+  if (Flags and FlPriority) <> 0 then
+  begin
+    if len < 5 then
+    begin
+      Fail(H2FrameSizeError, 'HEADERS');
+      exit;
+    end;
+    self_ := GetU31(P, from) = Id;
+    from := from + 5;
+    len := len - 5;
+  end;
+  FBlockId := Id;
+  FBlock := Copy(P, from, len);
+  FBlockEnd := (Flags and FlEndStream) <> 0;
+  FBlockSelf := self_;
+  FBlockFrames := 0;
+  if (Flags and FlEndHeaders) <> 0 then
+    OnBlock;
+end;
+
+{ a whole header block }
+procedure THttp2Engine.OnBlock;
+var
+  id, status: Integer;
+  s: THttp2EngineStream;
+  e: THttp2Event;
+  res: THpackResult;
+  isNew, trailers: Boolean;
+  length_: Int64;
+begin
+  id := FBlockId;
+  FBlockId := 0;
+  e := Event(heFailed, 0);
+  { read whatever happens to it: the table has to follow }
+  res := FDec.Decode(FBlock, e.Headers);
+  FBlock := '';
+  if res = hrBad then
+  begin
+    Fail(H2CompressionError, FDec.Error);
+    exit;
+  end;
+  s := Find(id);
+  isNew := false;
+  if s = nil then
+  begin
+    if FServer and (id > FLastPeerId) then
+    begin
+      if FGoAwaySent then
+        exit;                          { the client knows it was not served }
+      FLastPeerId := id;
+      if FActive >= FLocal.MaxConcurrentStreams then
+      begin
+        { (known as reset by us: what else is on its way is ignored) }
+        s := NewStream(id);
+        ResetStream(id, H2RefusedStream);
+        CountReset;
+        exit;
+      end;
+      s := NewStream(id);
+      isNew := true;
+    end
+    else if not FServer and (id >= FNextId) then
+    begin
+      Fail(H2ProtocolError, 'HEADERS on an idle stream');
+      exit;
+    end
+    else
+    begin
+      case HowEnded(id) of
+        1: ;                           { on its way when we reset the stream }
+        2: Fail(H2StreamClosed, 'HEADERS on a closed stream');
+      else
+        if FServer then
+        begin
+          if not (FGoAwaySent and (id > FGoAwayLast)) then
+            Fail(H2ProtocolError, 'a stream number that went back');
+        end;
+      end;
+      exit;
+    end;
+  end;
+  if s.FRemoteDone then
+  begin
+    StreamError(id, H2StreamClosed);
+    exit;
+  end;
+  if FBlockSelf then
+  begin
+    StreamError(id, H2ProtocolError);
+    exit;
+  end;
+  if res = hrTooLarge then
+  begin
+    if isNew then
+    begin
+      { 431, and nothing more of it is wanted }
+      s.FRemoteDone := FBlockEnd;
+      SendBlock(id, [Http2Header(':status', '431')], true);
+      if FBlockEnd then
+        EndStream(s, false)
+      else
+        ResetStream(id, H2NoError);
+      CountReset;
+    end
+    else
+      StreamError(id, H2EnhanceYourCalm);
+    exit;
+  end;
+  trailers := s.FGotHeaders;
+  if trailers then
+  begin
+    { they end the stream }
+    if not FBlockEnd or (Http2CheckHeaders(e.Headers, hmTrailers) <> '') or
+       ((s.FLength >= 0) and (s.FReceived <> s.FLength)) then
+    begin
+      StreamError(id, H2ProtocolError);
+      exit;
+    end;
+  end
+  else if FServer then
+  begin
+    length_ := ContentLength(e.Headers);
+    if (Http2CheckHeaders(e.Headers, hmRequest) <> '') or (length_ = -2) or
+       (FBlockEnd and (length_ > 0)) then
+    begin
+      StreamError(id, H2ProtocolError);
+      exit;
+    end;
+    s.FLength := length_;
+    s.FGotHeaders := true;
+  end
+  else
+  begin
+    if Http2CheckHeaders(e.Headers, hmResponse) <> '' then
+    begin
+      StreamError(id, H2ProtocolError);
+      exit;
+    end;
+    status := ParseStatus(Http2Value(e.Headers, ':status'));
+    if status < 200 then
+    begin
+      { an interim answer: another comes. (101 does not exist here.) }
+      if FBlockEnd or (status = 101) then
+      begin
+        StreamError(id, H2ProtocolError);
+        exit;
+      end;
+    end
+    else
+    begin
+      s.FGotHeaders := true;
+      s.FNoBody := s.FNoBody or (status = 204) or (status = 304);
+      length_ := ContentLength(e.Headers);
+      if (length_ = -2) or (FBlockEnd and (length_ > 0) and not s.FNoBody) then
+      begin
+        StreamError(id, H2ProtocolError);
+        exit;
+      end;
+      if not s.FNoBody then
+        s.FLength := length_;
+    end;
+  end;
+  s.FRemoteDone := FBlockEnd;
+  e.Kind := heHeaders;
+  e.StreamId := id;
+  e.Trailers := trailers;
+  e.EndStream := FBlockEnd;
+  AddEvent(e);
+  CloseIfDone(s);
+end;
+
+procedure THttp2Engine.OnSettings(Flags: Integer; const P: string);
+var
+  i, k, id: Integer;
+  v, delta: Int64;
+  s: THttp2EngineStream;
+  e: THttp2Event;
+  more: Boolean;
+begin
+  if (Flags and FlAck) <> 0 then
+  begin
+    if P <> '' then
+      Fail(H2FrameSizeError, 'an acknowledgement with settings')
+    else
+      CountIdle;
+    exit;
+  end;
+  if Length(P) mod 6 <> 0 then
+  begin
+    Fail(H2FrameSizeError, 'SETTINGS');
+    exit;
+  end;
+  more := false;
+  i := 1;
+  while i <= Length(P) - 5 do
+  begin
+    id := Ord(P[i]) * 256 + Ord(P[i + 1]);
+    v := GetU32(P, i + 2);
+    case id of
+      StHeaderTableSize: FEnc.SetPeerTableSize(v);
+      StEnablePush:
+        if (v > 1) or (not FServer and (v = 1)) then
+        begin
+          Fail(H2ProtocolError, 'ENABLE_PUSH');
+          exit;
+        end;
+      StMaxStreams:
+        begin
+          more := more or (v > FPeerStreams);
+          FPeerStreams := v;
+        end;
+      StWindow:
+        begin
+          if v > MaxWindow then
+          begin
+            Fail(H2FlowControlError, 'INITIAL_WINDOW_SIZE');
+            exit;
+          end;
+          { of the open streams too; it may leave less than nothing }
+          delta := v - FPeerWindow;
+          FPeerWindow := v;
+          if delta <> 0 then
+            for k := 0 to High(FStreams) do
+            begin
+              s := FStreams[k];
+              while s <> nil do
+              begin
+                s.FSendWindow := s.FSendWindow + delta;
+                if s.FSendWindow > MaxWindow then
+                begin
+                  Fail(H2FlowControlError, 'INITIAL_WINDOW_SIZE');
+                  exit;
+                end;
+                s := s.FNext;
+              end;
+            end;
+          more := more or (delta > 0);
+        end;
+      StMaxFrame:
+        begin
+          if (v < 16384) or (v > 16777215) then
+          begin
+            Fail(H2ProtocolError, 'MAX_FRAME_SIZE');
+            exit;
+          end;
+          FPeerFrame := v;
+        end;
+    end;
+    i := i + 6;
+  end;
+  if not FGotSettings then
+  begin
+    { a server that did not limit the streams does not }
+    more := true;
+    FGotSettings := true;
+  end;
+  Reply(FrSettings, FlAck, 0, '');
+  CountIdle;
+  if more and not FFailed then
+  begin
+    e := Event(heWindow, 0);
+    AddEvent(e);
+  end;
+end;
+
+procedure THttp2Engine.OnWindowUpdate(Id: Integer; const P: string);
+var
+  n: Integer;
+  s: THttp2EngineStream;
+  e: THttp2Event;
+begin
+  if Length(P) <> 4 then
+  begin
+    Fail(H2FrameSizeError, 'WINDOW_UPDATE');
+    exit;
+  end;
+  n := GetU31(P, 1);
+  if Id = 0 then
+  begin
+    if n = 0 then
+    begin
+      Fail(H2ProtocolError, 'a WINDOW_UPDATE of nothing');
+      exit;
+    end;
+    if FSendWindow + n > MaxWindow then
+    begin
+      Fail(H2FlowControlError, 'the connection''s window over 2^31-1');
+      exit;
+    end;
+    FSendWindow := FSendWindow + n;
+  end
+  else
+  begin
+    s := Find(Id);
+    if s = nil then
+    begin
+      if Idle(Id) then
+        Fail(H2ProtocolError, 'WINDOW_UPDATE on an idle stream');
+      exit;                            { (one that is over: too late) }
+    end;
+    if n = 0 then
+    begin
+      StreamError(Id, H2ProtocolError);
+      exit;
+    end;
+    if s.FSendWindow + n > MaxWindow then
+    begin
+      StreamError(Id, H2FlowControlError);
+      exit;
+    end;
+    s.FSendWindow := s.FSendWindow + n;
+  end;
+  e := Event(heWindow, Id);
+  AddEvent(e);
+end;
+
+procedure THttp2Engine.OnGoAway(const P: string);
+var
+  last, i: Integer;
+  e: THttp2Event;
+  s, n: THttp2EngineStream;
+begin
+  last := GetU31(P, 1);
+  FGoAwayGot := true;
+  if not FServer then
+    for i := 0 to High(FStreams) do
+    begin
+      s := FStreams[i];
+      while s <> nil do
+      begin
+        n := s.FNext;
+        if s.FId > last then
+        begin
+          { the server did nothing of it }
+          e := Event(heReset, s.FId);
+          e.ErrorCode := H2RefusedStream;
+          e.ByPeer := true;
+          AddEvent(e);
+          EndStream(s, true);
+        end;
+        s := n;
+      end;
+    end;
+  e := Event(heGoAway, last);
+  e.ErrorCode := GetU32(P, 5);
+  e.Data := Copy(P, 9, Length(P) - 8);
+  e.ByPeer := true;
+  AddEvent(e);
+end;
+
+{ ---- sending ---- }
+
+{ a header block, in as many frames as the peer's frame size asks for }
+procedure THttp2Engine.SendBlock(Id: Integer; const Headers: array of THttp2Header;
+                                 EndStream: Boolean);
+var
+  block: string;
+  from, n, flags, kind: Integer;
+begin
+  block := FEnc.Encode(Headers);
+  from := 1;
+  kind := FrHeaders;
+  flags := 0;
+  if EndStream then
+    flags := FlEndStream;
+  repeat
+    n := Length(block) - from + 1;
+    if n > FPeerFrame then
+      n := Integer(FPeerFrame)
+    else
+      flags := flags or FlEndHeaders;
+    AddFrameHead(FOut, n, kind, flags, Id);
+    FOut.Add(Copy(block, from, n));
+    from := from + n;
+    kind := FrContinuation;
+    flags := 0;
+  until from > Length(block);
+end;
+
+function THttp2Engine.CanOpen: Boolean;
+begin
+  Result := not FServer and not FFailed and not FGoAwayGot and not FGoAwaySent and
+            (FActive < FPeerStreams) and (FNextId <= MaxWindow - 2);
+end;
+
+function THttp2Engine.Open(const Headers: array of THttp2Header; EndStream: Boolean): Integer;
+var
+  s: THttp2EngineStream;
+  bad: string;
+  i: Integer;
+begin
+  if FServer then
+    raise EHttp2Error.Create('nethttp2: a server opens no streams');
+  bad := Http2CheckHeaders(Headers, hmRequest);
+  if bad <> '' then
+    raise EHttp2Error.Create('nethttp2: not a valid request: ' + bad);
+  if not CanOpen then
+    exit(0);
+  Result := FNextId;
+  FNextId := FNextId + 2;
+  s := NewStream(Result);
+  for i := 0 to High(Headers) do
+    if (Headers[i].Name = ':method') and (Headers[i].Value = 'HEAD') then
+      s.FNoBody := true;
+  s.FSentHeaders := true;
+  s.FLocalDone := EndStream;
+  SendBlock(Result, Headers, EndStream);
+end;
+
+function THttp2Engine.SendHeaders(Id: Integer; const Headers: array of THttp2Header;
+                                  EndStream: Boolean): Boolean;
+var
+  s: THttp2EngineStream;
+  bad: string;
+begin
+  s := Find(Id);
+  if (s = nil) or FFailed then
+    exit(false);
+  if s.FLocalDone then
+    raise EHttp2Error.Create('nethttp2: headers after the end of the stream');
+  if s.FSentHeaders then
+  begin
+    if not EndStream then
+      raise EHttp2Error.Create('nethttp2: trailers end the stream');
+    bad := Http2CheckHeaders(Headers, hmTrailers);
+  end
+  else
+    bad := Http2CheckHeaders(Headers, hmResponse);
+  if bad <> '' then
+    raise EHttp2Error.Create('nethttp2: headers that are not valid: ' + bad);
+  if not s.FSentHeaders then
+    if Headers[0].Value[1] <> '1' then
+      s.FSentHeaders := true
+    else if EndStream then
+      raise EHttp2Error.Create('nethttp2: an interim answer does not end the stream');
+  SendBlock(Id, Headers, EndStream);
+  if EndStream then
+  begin
+    s.FLocalDone := true;
+    CloseIfDone(s);
+  end;
+  Result := true;
+end;
+
+function THttp2Engine.Room(Id: Integer): Int64;
+var
+  s: THttp2EngineStream;
+begin
+  s := Find(Id);
+  if (s = nil) or FFailed then
+    exit(0);
+  Result := s.FSendWindow;
+  if Result > FSendWindow then
+    Result := FSendWindow;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function THttp2Engine.SendData(Id: Integer; const Data: string; From: Integer;
+                               EndStream: Boolean; Max: Integer): Integer;
+var
+  s: THttp2EngineStream;
+  left, n, flags: Integer;
+  room_: Int64;
+begin
+  s := Find(Id);
+  if (s = nil) or FFailed then
+    exit(-1);
+  if s.FLocalDone or not s.FSentHeaders then
+    raise EHttp2Error.Create('nethttp2: data before the headers or after the end of the stream');
+  if (From < 1) or (From > Length(Data) + 1) then
+    raise EHttp2Error.Create('nethttp2: data from outside the string');
+  Result := 0;
+  left := Length(Data) - From + 1;
+  room_ := Room(Id);
+  if room_ > Max then
+    room_ := Max;
+  while (left > 0) and (room_ > 0) do
+  begin
+    n := left;
+    if n > room_ then
+      n := Integer(room_);
+    if n > FPeerFrame then
+      n := Integer(FPeerFrame);
+    flags := 0;
+    if EndStream and (n = left) then
+      flags := FlEndStream;
+    AddFrameHead(FOut, n, FrData, flags, Id);
+    if (From = 1) and (n = Length(Data)) then
+      FOut.Add(Data)
+    else
+      FOut.Add(Copy(Data, From, n));
+    From := From + n;
+    left := left - n;
+    room_ := room_ - n;
+    s.FSendWindow := s.FSendWindow - n;
+    FSendWindow := FSendWindow - n;
+    Result := Result + n;
+  end;
+  if EndStream and (left = 0) then
+  begin
+    if Result = 0 then
+      Frame(FrData, FlEndStream, Id, '');  { (an empty one needs no room) }
+    s.FLocalDone := true;
+    CloseIfDone(s);
+  end;
+end;
+
+procedure THttp2Engine.Reset(Id: Integer; Code: Cardinal);
+var
+  s: THttp2EngineStream;
+begin
+  s := Find(Id);
+  if (s = nil) or FFailed then
+    exit;
+  Frame(FrRstStream, 0, Id, PutU32(Code));
+  EndStream(s, true);
+end;
+
+procedure THttp2Engine.GoAway(Code: Cardinal; const Why: string);
+begin
+  if FGoAwaySent then
+    exit;
+  FGoAwaySent := true;
+  FGoAwayLast := FLastPeerId;
+  Frame(FrGoAway, 0, 0, PutU32(Cardinal(FLastPeerId)) + PutU32(Code) + Why);
+end;
+
+procedure THttp2Engine.Ping(const Data: string);
+begin
+  if Length(Data) <> 8 then
+    raise EHttp2Error.Create('nethttp2: a ping carries 8 bytes');
+  if not FFailed then
+    Frame(FrPing, 0, 0, Data);
+end;
+
+function THttp2Engine.IsOpen(Id: Integer): Boolean;
+begin
+  Result := Find(Id) <> nil;
 end;
 
 {$ENDIF}
