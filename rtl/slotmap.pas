@@ -212,10 +212,12 @@ end;
 {$R-,Q-}
 
 { A key is live when its slot is in range and holds the value of its
-  generation (the key's is odd, or it is none: then it matches no slot). }
+  generation (the key's is odd, or it is none: then it matches no slot).
+  One compare for the range: FUsed is never negative, and a negative index is,
+  as a Cardinal, larger than any FUsed. }
 function TSlotMap.Live(const Key: TSlotKey): Boolean;
 begin
-  Result := (Key.Index >= 0) and (Key.Index < FUsed) and
+  Result := (Cardinal(Key.Index) < Cardinal(FUsed)) and
             (FChunks[Key.Index shr SlotShift][Key.Index and SlotMask].Gen =
              Key.Generation) and
             ((Key.Generation and 1) = 1);
@@ -232,7 +234,9 @@ begin
   end
   else
   begin
-    Grow(FUsed + 1);
+    { the slots used fill whole chunks, or the next one is there already }
+    if FUsed and SlotMask = 0 then
+      Grow(FUsed + 1);
     I := FUsed;
     FUsed := FUsed + 1;
   end;

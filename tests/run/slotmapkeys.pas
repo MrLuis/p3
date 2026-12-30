@@ -296,6 +296,69 @@ begin
   Big.Free;
 end;
 
+{ Growing exactly when the slots run out, whatever room the map began with:
+  each value is put in where the one before may have filled the last slot. }
+procedure Edges;
+var
+  M: specialize TSlotMap<Integer>;
+  K: array[0..69] of TSlotKey;
+  Room, I, J, Wrong: Integer;
+begin
+  Wrong := 0;
+  for Room := 0 to 34 do
+  begin
+    M := specialize TSlotMap<Integer>.Create(Room);
+    if M.Capacity < Room then
+      Wrong := Wrong + 1;
+    for I := 0 to High(K) do
+    begin
+      K[I] := M.Insert(I * 7);
+      if (M.Count <> I + 1) or (M.Capacity <= I) then
+        Wrong := Wrong + 1;
+      for J := 0 to I do
+        if M[K[J]] <> J * 7 then
+          Wrong := Wrong + 1;
+    end;
+    { emptied and filled again in the slots it has }
+    M.Clear;
+    J := M.Capacity;
+    for I := 0 to High(K) do
+      K[I] := M.Insert(I);
+    if (M.Capacity <> J) or (M[K[0]] <> 0) or (M[K[High(K)]] <> High(K)) then
+      Wrong := Wrong + 1;
+    M.Free;
+  end;
+  writeln('edges ', Wrong);
+end;
+
+{ A map without values has no slot for any key, not even the first. }
+procedure Empty;
+var
+  M: specialize TSlotMap<Integer>;
+  K: TSlotKey;
+  Room, I, Found: Integer;
+begin
+  Found := 0;
+  for Room := 0 to 1 do
+  begin
+    M := specialize TSlotMap<Integer>.Create(Room);
+    for I := 0 to 3 do
+    begin
+      case I of
+        0: K.Index := 0;
+        1: K.Index := -1;
+        2: K.Index := MaxInt;
+        3: K.Index := Low(Integer);
+      end;
+      K.Generation := 1;
+      if M.Contains(K) or M.Remove(K) or (M.Ref(K) <> nil) then
+        Found := Found + 1;
+    end;
+    M.Free;
+  end;
+  writeln('empty ', Found);
+end;
+
 begin
   Basics;
   Reuse;
@@ -304,5 +367,7 @@ begin
   Strings;
   Chunks;
   Strays;
+  Edges;
+  Empty;
   writeln('done');
 end.
