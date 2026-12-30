@@ -793,6 +793,39 @@ void PinAnalysis::addUsedStmt(Stmt *S, VarSet &Out){
 }
 
 
+void PinAnalysis::notePin(VarDecl *V, TryStmt *T, bool InPart){
+  if (!Kept)
+    return;
+  bool IsResult = R->isFunction() && V == R->getResultVar();
+  // (Self has no place of its own)
+  PresumedLoc Var = SM->getPresumedLoc(
+      IsResult || !V->getLocation().isValid() ? R->getLocation()
+                                              : V->getLocation());
+  PresumedLoc At = T ? SM->getPresumedLoc(T->getBeginLoc()) : Var;
+  if (!At.isValid())
+    return;
+  // Not the library's (on Windows its path has both kinds of slash)
+  std::string Path = At.Filename.str();
+  std::replace(Path.begin(), Path.end(), '\\', '/');
+  if (Path.find("/lib/pascal/") != std::string::npos)
+    return;
+  std::string Name = "'" + V->getName().Spelling.str() + "'";
+  if (IsResult)
+    Name = "the result of " + Name;
+  std::string Why = "the routine frees its owned variables when an exception "
+                    "leaves it";
+  if (T)
+    Why = std::string("written in this try, read ") +
+          (!InPart ? "after it"
+                   : T->isFinally() ? "in its finally part"
+                                    : "in its except part");
+  Kept->Lines.insert({At.Filename.str(), At.Line, At.Column,
+                      Name + " is kept in memory: " + Why});
+  Kept->Vars.insert((Var.Filename + ":" + llvm::Twine(Var.Line) + ":" +
+                     llvm::Twine(Var.Column) + ":" + Name).str());
+}
+
+
 void PinAnalysis::pinList(llvm::ArrayRef<Stmt *> Body, VarSet After){
   for (auto It = Body.rbegin(); It != Body.rend(); ++It) {
     pinStmt(*It, After);
@@ -809,15 +842,19 @@ void PinAnalysis::pinStmt(Stmt *S, const VarSet &After){
     return;
   }
   if (auto *T = llvm::dyn_cast<TryStmt>(S)) {
-    VarSet Landing = After;
+    VarSet InPart;
     for (ExceptHandler *H : T->getHandlers())
-      addUsedStmt(H->getBody(), Landing);
-    addUsedList(T->getExceptBody(), Landing);
+      addUsedStmt(H->getBody(), InPart);
+    addUsedList(T->getExceptBody(), InPart);
+    VarSet Landing = After;
+    Landing.insert(InPart.begin(), InPart.end());
     VarSet Written;
     addWrittenList(T->getBody(), Written);
     for (VarDecl *V : Written)
-      if (Landing.count(V))
+      if (Landing.count(V)) {
         Pins.insert(V);
+        notePin(V, T, InPart.count(V));
+      }
     pinList(T->getBody(), Landing);
     for (ExceptHandler *H : T->getHandlers())
       pinStmt(H->getBody(), After);
@@ -913,8 +950,10 @@ VarSet PinAnalysis::run(const VarSet &AtReturn){
     VarSet Written;
     addWrittenStmt(R->getBody()->getBody(), Written);
     for (VarDecl *V : Written)
-      if (After.count(V))
+      if (After.count(V)) {
         Pins.insert(V);
+        notePin(V, nullptr, false);
+      }
   }
   pinStmt(R->getBody()->getBody(), After);
   return Pins;

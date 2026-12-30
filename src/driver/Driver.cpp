@@ -679,6 +679,8 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("-fno-internalize-runtime");
   if (O.ReportChecks)
     A.push_back("--report-checks");
+  if (O.ReportKeptLocals)
+    A.push_back("--report-kept-locals");
   if (O.WarningsAsErrors)
     A.push_back("--Werror");
   if (O.Color != ColorMode::Auto)
@@ -712,6 +714,16 @@ std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
     A.push_back("--generator-timeout=" + std::to_string(O.GeneratorTimeout));
   }
   return A;
+}
+
+/// --report-kept-locals: what the code generator noted.
+void reportKeptLocals(const CodeGenOptions::KeptLocals &Kept) {
+  for (const auto &[File, Line, Column, Message] : Kept.Lines)
+    llvm::errs() << File << ':' << Line << ':' << Column << ": " << Message
+                 << '\n';
+  llvm::errs() << "p3: " << Kept.Vars.size()
+               << (Kept.Vars.size() == 1 ? " local" : " locals")
+               << " kept in memory by a try\n";
 }
 
 /// The source of U, which may have been read from its .p3i.
@@ -1739,8 +1751,13 @@ bool Driver::runPipeline(FileID FID) {
   }
   collectExternalLibraries(Program->getBlock());
 
+  CodeGenOptions::KeptLocals Kept;
+  if (Opts.ReportKeptLocals)
+    CGOpts.Kept = &Kept;
   auto M = generateModule(*Program, Units, SM, LangOpts, CGOpts, LLVMCtx, *TM,
                           SM.getFilename(FID));
+  if (Opts.ReportKeptLocals)
+    reportKeptLocals(Kept);
   return finishModule(*M, *TM, UnitObjects);
 }
 
@@ -1797,7 +1814,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   // An object that is what this compile would write is left as it is: the
   // unit, the flags and the interfaces it was built against are the same,
-  // so what links it need not be redone either.
+  // so what links it need not be redone either. (--report-kept-locals needs
+  // the compile, for what it lists.)
   llvm::StringRef UnitSource = SM.getBufferData(FID);
   bool Stampable = Opts.Act == Action::EmitObj && Opts.OutputFile != "-" &&
                    !Opts.AnalysisOnly && Opts.Generators.empty() &&
@@ -1809,7 +1827,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
       llvm::sys::path::parent_path(Opts.InputFile).str()};
   StampDirs.append(Opts.IncludeDirs.begin(), Opts.IncludeDirs.end());
   StampDirs.push_back(findUnitLibrary());
-  if (Stampable && llvm::sys::fs::exists(Opts.OutputFile)) {
+  if (Stampable && !Opts.ReportKeptLocals &&
+      llvm::sys::fs::exists(Opts.OutputFile)) {
     llvm::SmallString<256> OutP3I(Opts.OutputFile);
     llvm::sys::path::replace_extension(OutP3I, "p3i");
     if (objectCurrent(OutP3I, UnitSource, Flags, StampDirs)) {
@@ -1917,8 +1936,13 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
   loadProvedChecks(CGOpts);
   loadElision(CGOpts, nullptr, Unit, {}, Directives);
   CGOpts.SeparateUnits = true;
+  CodeGenOptions::KeptLocals Kept;
+  if (Opts.ReportKeptLocals)
+    CGOpts.Kept = &Kept;
   auto M = generateUnitModule(*Unit, Deps, SM, LangOpts, CGOpts, LLVMCtx, *TM,
                               SM.getFilename(FID));
+  if (Opts.ReportKeptLocals)
+    reportKeptLocals(Kept);
   // At -O1+ leave the unit's IR next to its object: a program compiled with
   // -fseparate-units links it before optimizing, to inline inline routines
   // (item 17), or with -fwhole-program in place of the object. Any other

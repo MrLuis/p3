@@ -152,6 +152,9 @@ struct CompilerOptions {
   /// --report-checks: list the checks the optimized code still has.
   bool ReportChecks = false;
 
+  /// --report-kept-locals: list the locals that a try keeps in memory.
+  bool ReportKeptLocals = false;
+
   /// -fkeep-unused: keep the routines, constants and variables that
   /// nothing reachable from the program refers to (by default they are not
   /// compiled to machine code, at any optimization level).

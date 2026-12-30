@@ -100,6 +100,12 @@ struct CodeGenOptions {
   /// Where the checks left out are noted: file, line, column, message.
   std::set<std::tuple<std::string, unsigned, unsigned, std::string>> *Removed =
       nullptr;
+  /// --report-kept-locals: where the locals that a try keeps in memory are
+  /// noted, with the reason. Vars: the locals, by the place of each.
+  struct KeptLocals {
+    std::set<std::tuple<std::string, unsigned, unsigned, std::string>> Lines;
+    std::set<std::string> Vars;
+  } *Kept = nullptr;
   /// Keep the internal routines and data that nothing reachable refers to
   /// (-fkeep-unused); otherwise they are generated and then removed from
   /// the module (see removeUnreachable in CodeGen.cpp).
