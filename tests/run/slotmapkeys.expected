@@ -42,4 +42,11 @@ strays 10 count 3
 123
 edges 0
 empty 0
+blocks: few TRUE wrong 0
+seen 5000 of 10000 wrong 0
+full again TRUE TRUE
+and more TRUE
+freed in the loop: 8 wrong 0
+freed in the loop: 2008 wrong 0
+room 1000
 done

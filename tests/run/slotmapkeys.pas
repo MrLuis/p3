@@ -359,6 +359,97 @@ begin
   writeln('empty ', Found);
 end;
 
+{ A map grows by blocks of many chunks: few times, by no more than half (a
+  quarter from 256 slots on) or one chunk, and what is in it stays where it is,
+  in the loops that began before it grew too. }
+procedure Blocks;
+var
+  M: specialize TSlotMap<string>;
+  K: array of TSlotKey;
+  P: array of specialize TSlotPtr<string>;
+  I, Grown, Cap, Wrong, Seen: Integer;
+  V: string;
+  Late: array[1..64] of string;
+begin
+  M := specialize TSlotMap<string>.Create;
+  SetLength(K, 5000);
+  SetLength(P, 5000);
+  Grown := 0;
+  Wrong := 0;
+  Cap := 0;
+  for I := 0 to High(K) do
+  begin
+    K[I] := M.Insert('v' + IntToStr(I));
+    P[I] := M.Ref(K[I]);
+    if M.Capacity <> Cap then
+    begin
+      Grown := Grown + 1;
+      if (M.Capacity < Cap + 8) or
+         ((M.Capacity > Cap + 8) and
+          (((Cap >= 256) and (M.Capacity > Cap + Cap div 4)) or
+           (M.Capacity > Cap + Cap div 2))) then
+        Wrong := Wrong + 1;
+      Cap := M.Capacity;
+    end;
+  end;
+  writeln('blocks: few ', Grown < 30, ' wrong ', Wrong);
+  for I := 0 to High(K) do
+    if (M.Ref(K[I]) <> P[I]) or (P[I]^ <> 'v' + IntToStr(I)) then
+      Wrong := Wrong + 1;
+  { the loop has the slots there were, though the map grows under it }
+  Seen := 0;
+  for V in M do
+  begin
+    if V <> 'v' + IntToStr(Seen) then
+      Wrong := Wrong + 1;
+    Seen := Seen + 1;
+    M.Insert('late');
+  end;
+  writeln('seen ', Seen, ' of ', M.Count, ' wrong ', Wrong);
+  M.Clear;
+  Cap := M.Capacity;
+  for I := 1 to Cap do
+    M.Insert('w');
+  writeln('full again ', M.Capacity = Cap, ' ', M.Count = Cap);
+  M.Insert('one more');
+  writeln('and more ', M.Capacity > Cap);
+  M.Free;
+  { freeing the map in a loop over it: the loop keeps the slots }
+  for Cap := 0 to 1 do
+  begin
+    M := specialize TSlotMap<string>.Create;
+    for I := 0 to 7 + Cap * 2000 do
+      M.Insert('v' + IntToStr(I));
+    Seen := 0;
+    for V in M do
+    begin
+      if V <> 'v' + IntToStr(Seen) then
+        Wrong := Wrong + 1;
+      if Seen = 0 then
+      begin
+        M.Free;
+        { (something else in the memory that was the map's, if it was freed) }
+        for I := 0 to High(K) do
+          K[I].Index := -1;
+        SetLength(P, 0);
+        SetLength(P, 5000 + Cap);
+        for I := 1 to 64 do
+        begin
+          Late[I] := 'x';
+          while Length(Late[I]) < 30 * I do
+            Late[I] := Late[I] + 'x';
+        end;
+      end;
+      Seen := Seen + 1;
+    end;
+    writeln('freed in the loop: ', Seen, ' wrong ', Wrong);
+  end;
+  { room asked for is one block, exactly as large as needed }
+  M := specialize TSlotMap<string>.Create(1000);
+  writeln('room ', M.Capacity);
+  M.Free;
+end;
+
 begin
   Basics;
   Reuse;
@@ -369,5 +460,6 @@ begin
   Strays;
   Edges;
   Empty;
+  Blocks;
   writeln('done');
 end.
