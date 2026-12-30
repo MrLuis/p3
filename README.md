@@ -2696,6 +2696,11 @@ C.Free;
   may send before the connection is closed.
 - **The engine alone:** `THttp2Engine` is the protocol without sockets: bytes
   in, events and bytes out.
+- **With `nethttp`:** `HttpServeAsync` and `HttpsServeAsync` serve the same
+  handlers and routers over HTTP/1.1 and HTTP/2 on one port. Over TLS a client
+  chooses it when `AlpnProtocols` is `['h2', 'http/1.1']`; without TLS it
+  starts with it (`curl --http2-prior-knowledge`; `HttpLimits.Http2 := false`
+  turns that off). WebSockets and `HttpRequest` stay on HTTP/1.1.
 - Not supported: server push, priorities and `Upgrade: h2c`.
 
 ## WebSockets

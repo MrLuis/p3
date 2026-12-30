@@ -49,6 +49,18 @@
    writes it: C.Status holds the code) and close; After (optional) runs
    after each answer (counting, logging).
 
+   HTTP/2. HttpServeAsync and HttpsServeAsync speak it on the same port, with
+   the same handlers and routers: over TLS when TlsConfig.AlpnProtocols has
+   'h2' (put it before 'http/1.1') and the client chooses it, and without
+   TLS when the client starts with it ("prior knowledge"; HttpLimits.Http2
+   false: no). Each request is a task with a context of its own, so C.Data
+   is per request there, and a handler that waits holds up nobody. C.Version
+   is 'HTTP/2'; several Cookie headers are joined into one; C.Socket is -1;
+   C.Close makes the connection end after the requests under way. There is
+   nothing to upgrade (WebSockets need HTTP/1.1): C.Upgrade raises an
+   exception. The unit nethttp2 has streams with bodies in pieces and
+   trailers.
+
    Answering later (loop engine). A handler that starts work which ends in
    another callback of its loop (a query on a database socket the loop
    watches, a timer) calls C.Defer and returns; the request is then done
@@ -82,7 +94,7 @@ interface
 uses nethttp_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, netasync, netloop, netrouter, threading, nettls;
+uses sysutils, netasync, netloop, netrouter, threading, nettls, nethttp2;
 
 type
   THttpLimits = record
@@ -91,6 +103,7 @@ type
     MaxBodyBytes: Integer;    { (413) }
     IdleTimeoutMs: Integer;   { HttpServeAsync: a quiet keep-alive connection closes }
     RequestTimeoutMs: Integer;{ HttpServeAsync: to receive one request / send one answer }
+    Http2: Boolean;           { HttpServeAsync: HTTP/2 without TLS, for a client that starts with it }
   end;
 
   THttpParse = (hpIncomplete, hpOk, hpBad, hpHeadTooLarge, hpBodyTooLarge, hpBadVersion);
@@ -155,12 +168,16 @@ type
     FRoute: TRouteContext;
     FSocket: TSocket;          { the async engine's (-1 otherwise) }
     FTls: TTlsStream;          { HttpsServeAsync's stream (nil otherwise) }
+    FStream: THttp2Stream;     { an HTTP/2 request's (nil otherwise) }
+    FOwn: string;              { and the buffer it was written to }
     { the loop engine }
     FConn: TLoopConn;
     FHandler, FAfter: THttpHandler;
     FDeferred, FOrphan, FInPump: Boolean;
     function Span(const S: THttpSpan): string;
     procedure ResetAnswer;
+    function FromStream(S: THttp2Stream; const Content: string): THttpParse;
+    procedure Answer2;
     procedure SetStatus(Code: Integer);
     procedure SetContentType(const Value: string);
     function GetRoute: TRouteContext;
@@ -1440,6 +1457,8 @@ end;
 
 procedure THttpContext.Upgrade(const Next: THttpHandler);
 begin
+  if FStream <> nil then
+    raise Exception.Create('nethttp: an HTTP/2 connection cannot be upgraded (WebSockets need HTTP/1.1)');
   FUpgraded := Next;
 end;
 
@@ -2019,6 +2038,243 @@ begin
     Result := 0;
 end;
 
+{ ---- HTTP/2 ---- }
+
+{ the bytes at P[0..Len) can be the start of HTTP/2 (all of it: Whole) }
+function StartsHttp2(P: PAnsiChar; Len: Integer; out Whole: Boolean): Boolean;
+var
+  i: Integer;
+begin
+  Whole := Len >= Length(Http2Preface);
+  unsafe
+    for i := 0 to Length(Http2Preface) - 1 do
+      if i >= Len then
+        break
+      else if (P + i)^ <> Http2Preface[i + 1] then
+        exit(false);
+  end;
+  Result := true;
+end;
+
+{ The request of S as HttpParseRequest would leave it: spans of a buffer,
+  which is made here: method, target, version, the headers, the body. }
+function THttpContext.FromStream(S: THttp2Stream; const Content: string): THttpParse;
+var
+  h: THttp2Headers;
+  b: THttp2Buffer;
+  i, cookie: Integer;
+  target, host: string;
+
+  function Add(const T: string): THttpSpan;
+  begin
+    Result.Off := b.Count;
+    Result.Len := Length(T);
+    b.Add(T);
+  end;
+
+  procedure AddLine(const Name, Value: string);
+  begin
+    if FNHeaders >= Length(FNames) then
+    begin
+      SetLength(FNames, FNHeaders + 16);
+      SetLength(FValues, FNHeaders + 16);
+    end;
+    FNames[FNHeaders] := Add(Name);
+    FValues[FNHeaders] := Add(Value);
+    FNHeaders := FNHeaders + 1;
+  end;
+
+begin
+  h := S.Headers;
+  b.Clear;
+  FNHeaders := 0;
+  FChunked := false;
+  FChunkedBody := '';
+  FPathMade := false;
+  FPath := '';
+  FKeepAlive := true;
+  FMethod := Add(Http2Value(h, ':method'));
+  FIsHead := Http2Value(h, ':method') = 'HEAD';
+  target := Http2Value(h, ':path');
+  host := Http2Value(h, ':authority');
+  FTarget := Add(target);
+  FVersion := Add('HTTP/2');
+  if Length(h) > HttpLimits.MaxHeaders then
+    exit(hpHeadTooLarge);
+  if host <> '' then
+    AddLine('host', host);
+  cookie := -1;
+  for i := 0 to High(h) do
+    if h[i].Name[1] = ':' then
+      continue
+    else if (h[i].Name = 'host') and (host <> '') then
+      continue                     { (:authority says it) }
+    else if h[i].Name <> 'cookie' then
+      AddLine(h[i].Name, h[i].Value)
+    else if cookie < 0 then
+      cookie := i;
+  if cookie >= 0 then
+  begin
+    { one header again (RFC 9113, 8.2.3) }
+    AddLine('cookie', h[cookie].Value);
+    for i := cookie + 1 to High(h) do
+      if h[i].Name = 'cookie' then
+      begin
+        b.Add('; ');
+        b.Add(h[i].Value);
+      end;
+    FValues[FNHeaders - 1].Len := b.Count - FValues[FNHeaders - 1].Off;
+  end;
+  FBodySpan := Add(Content);
+  FOwn := b.Take;
+  FBuf := PAnsiChar(FOwn);
+  ResetAnswer;
+  { what HttpParseRequest refuses in a target (and CONNECT, which has none) }
+  if (target = '') or ((target[1] <> '/') and (target <> '*')) then
+    exit(hpBad);
+  for i := 1 to Length(target) do
+    if Ord(target[i]) <= 32 then
+      exit(hpBad);
+  Result := hpOk;
+end;
+
+{ the answer, on FStream }
+procedure THttpContext.Answer2;
+var
+  h: THttp2Headers;
+  n, i, start, colon: Integer;
+  line, name: string;
+  noBody: Boolean;
+
+  procedure Put2(const Name, Value: string);
+  begin
+    if n = Length(h) then
+      SetLength(h, n * 2 + 8);
+    h[n] := Http2Header(Name, Value);
+    n := n + 1;
+  end;
+
+begin
+  n := 0;
+  noBody := (FStatus = 204) or (FStatus = 304);
+  if not noBody then
+  begin
+    if FContentType <> '' then
+      Put2('content-type', Trim(FContentType));
+    Put2('content-length', IntToStr(BodyLength));
+  end;
+  { the program's lines, each 'Name: value' and CRLF }
+  start := 0;
+  for i := 0 to FHdrLen - 2 do
+    if (FHdr[i] = #13) and (FHdr[i + 1] = #10) then
+    begin
+      line := SpanToString(FHdr[start..i - 1]);
+      start := i + 2;
+      colon := Pos(':', line);
+      name := LowerCase(Copy(line, 1, colon - 1));
+      case name of
+        { about an HTTP/1.1 connection: not said here }
+        'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade': ;
+        'content-length': ;            { (said already) }
+      else
+        Put2(name, Trim(Copy(line, colon + 1, Length(line) - colon)));
+      end;
+    end;
+  SetLength(h, n);
+  if SendsBody then
+  begin
+    FStream.SendHeaders(FStatus, h);
+    FStream.Write(GetResponseBody, true);
+  end
+  else
+    FStream.SendHeaders(FStatus, h, true);
+end;
+
+{ One request over HTTP/2, in its stream's task. }
+procedure ServeStream(S: THttp2Stream; const Handler, After: THttpHandler);
+var
+  ctx: THttpContext;
+  res: THttpParse;
+  body: THttp2Buffer;
+  part: string;
+  late: Boolean;
+begin
+  ctx := THttpContext.Create;
+  try
+    ctx.FStream := S;
+    ctx.FTls := S.Connection.Tls;
+    res := hpOk;
+    body.Clear;
+    S.TimeoutMs := HttpLimits.RequestTimeoutMs;
+    late := false;
+    try
+      part := S.Read;
+      while part <> '' do
+      begin
+        if Length(part) > HttpLimits.MaxBodyBytes - body.Count then
+        begin
+          res := hpBodyTooLarge;
+          break;
+        end;
+        body.Add(part);
+        part := S.Read;
+      end;
+    except
+      on E: EHttp2Timeout do
+        late := true;
+    end;
+    if res = hpOk then
+      res := ctx.FromStream(S, body.Take);
+    if late then
+      ctx.Text(408, HttpStatusText(408) + #10)
+    else if res = hpOk then
+      Handler(ctx)
+    else
+      BadRequest(ctx, res);
+    if ctx.FStatus < 200 then
+      raise Exception.Create('nethttp: an answer with the status ' + IntToStr(ctx.FStatus) +
+                             ' over HTTP/2');
+    ctx.Answer2;
+    if Assigned(After) then After(ctx);
+    if ctx.FClose and (res = hpOk) then
+      S.Connection.Shutdown;
+  finally
+    ctx.FTls := nil;
+    ctx.Free;
+  end;
+end;
+
+type
+  { (as THttpLoopBinding) }
+  THttpStreamBinding = class
+    Handler, After: THttpHandler;
+    procedure Serve(S: THttp2Stream);
+  end;
+
+procedure THttpStreamBinding.Serve(S: THttp2Stream);
+begin
+  ServeStream(S, Handler, After);
+end;
+
+{ the rest of a connection that turned out to be HTTP/2 }
+function ServeHttp2(Sock: TSocket; Tls: TTlsStream; Handler, After: THttpHandler;
+                    const Start: string): async;
+var
+  b: THttpStreamBinding;
+  settings: THttp2Settings;
+begin
+  settings := Http2DefaultSettings;
+  settings.MaxHeaderListSize := HttpLimits.MaxHeadBytes;
+  settings.IdleTimeoutMs := HttpLimits.IdleTimeoutMs;
+  settings.StallTimeoutMs := HttpLimits.RequestTimeoutMs;
+  b := THttpStreamBinding.Create;
+  b.Handler := Handler;
+  b.After := After;
+  { (the connection frees b, after the last handler) }
+  await Http2ServeConn(Sock, Tls, procedure(S: THttp2Stream) => b.Serve(S), settings,
+                       Start, b);
+end;
+
 { ---- serving on netasync ---- }
 
 const
@@ -2109,8 +2365,8 @@ var
   cap, len, start, used, e, bits, wait: Integer;
   n: Int64;
   res: THttpParse;
-  resp: string;
-  peerGone: Boolean;
+  resp, start2: string;
+  peerGone, first, whole, http2: Boolean;
 begin
   NetSetNoDelay(Sock);
   ctx := THttpContext.Create;
@@ -2119,13 +2375,26 @@ begin
   cap := 0;
   buf := nil;
   len := 0;
+  first := HttpLimits.Http2;     { it may still turn out to be HTTP/2 }
+  http2 := false;
   unsafe
     start := 0;                   { the pipelined bytes before it are done with }
     peerGone := false;
     try
       while true do
       begin
-        if len > start then
+        if first and (len > 0) then
+        begin
+          first := StartsHttp2(buf, len, whole);
+          http2 := first and whole;
+          if http2 then
+          begin
+            SetLength(start2, len);
+            Move(buf^, start2[1], len);
+            break;
+          end;
+        end;
+        if (len > start) and not first then
           res := HttpParseRequest(buf + start, len - start, ctx, used)
         else
           res := hpIncomplete;
@@ -2226,9 +2495,12 @@ begin
       if buf <> nil then
         FreeMem(buf);
       ctx.Free;
-      NetClose(Sock);
+      if not http2 then
+        NetClose(Sock);
     end
   end;
+  if http2 then
+    await ServeHttp2(Sock, nil, Handler, After, start2);
 end;
 
 function HttpLaunch(Sock: TSocket; Handler: THttpHandler; After: THttpHandler): async;
@@ -2282,6 +2554,11 @@ begin
   except
     on ENetError do
       exit;
+  end;
+  if tls.Alpn = 'h2' then
+  begin
+    await ServeHttp2(Sock, tls, Handler, After, '');
+    exit;
   end;
   ctx := THttpContext.Create;
   ctx.FResumable := true;
@@ -2940,6 +3217,7 @@ initialization
   HttpLimits.MaxBodyBytes := 8 * 1024 * 1024;
   HttpLimits.IdleTimeoutMs := 75000;
   HttpLimits.RequestTimeoutMs := 30000;
+  HttpLimits.Http2 := true;
 
 {$ENDIF}
 
