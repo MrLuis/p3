@@ -79,6 +79,7 @@
 ; (whose elements a call in the index changes, and which is a const argument)
 ; UNKNOWN: unknown  TBox.Hole: a call of 'Bump', which may change 'Self' while the expression uses it
 ; UNKNOWN: unknown  TBox.TextHole: passing 'TBox.Name' by reference to 'Text', which may also change it
+; UNKNOWN: unknown  TBox.Joins: a call of 'More', which may change 'Self' while the expression uses it
 ; UNKNOWN: unknown  Any: storing in the field 'Size' of another object
 ; UNKNOWN: unknown  Items: a call of 'Any', which may change 'TBox.Look' while the expression uses it
 ; UNKNOWN: unknown  Store: storing in the field 'Name' of another object
@@ -382,6 +383,8 @@ type
     function Hole(O: TBox): Integer;
     function Text(const A: string): Integer;
     procedure TextHole(O: TBox);
+    function More: string;
+    procedure Joins(O: TBox);
     function GetTwice: Integer;
     property Twice: Integer read GetTwice;
   end;
@@ -414,6 +417,19 @@ procedure TBox.TextHole(O: TBox);
 begin
   Name := 'a';
   Text(O.Name);
+end;
+function TBox.More: string;
+  ensures Length(Result) = 1;
+  modifies Name;
+begin
+  Name := 'abc';
+  Result := 'x';
+end;
+procedure TBox.Joins(O: TBox);
+  requires O = Self;
+begin
+  Name := 'a';
+  Assert(Length(O.Name + More) = 2);
 end;
 function Any: Integer; forward;
 function Items(S: TBox): Integer;
