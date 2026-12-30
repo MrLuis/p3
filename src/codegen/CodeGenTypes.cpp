@@ -756,6 +756,13 @@ llvm::Value *CodeGenModule::dynLength(llvm::Value *A){
 }
 
 
+llvm::Value *CodeGenModule::lengthOf(llvm::Value *N, Expr *E){
+  emitRuntimeCheck(B.CreateICmpUGT(N, B.getInt64(INT32_MAX)),
+                   "the length of an array does not fit a longint", E->getBeginLoc());
+  return B.CreateTrunc(N, B.getInt32Ty());
+}
+
+
 /// The constant PasDynInfo of arrays of type T (runtime/include/pascalrt.h);
 /// for managed elements, with functions that release and count one.
 llvm::Constant *CodeGenModule::dynInfoOf(DynArrayType *T){

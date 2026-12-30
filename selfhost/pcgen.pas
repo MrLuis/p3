@@ -2843,6 +2843,15 @@ begin
   dynLength := call1(classRuntime('__pas_dyn_length', 'i64', 'ptr'), a, '');
 end;
 
+{ The count n (i64) of an array's elements as length and high give it: a
+  longint. One that does not fit stops the program (e: for its place). }
+function lengthOf(const n: TV; e: PNode): TV;
+begin
+  emitRuntimeCheck(irICmp('ugt', n, irConstInt(irI64, $7FFFFFFF), ''),
+                   'the length of an array does not fit a longint', e^.b);
+  lengthOf := irCast('trunc', n, irI32, '');
+end;
+
 { The constant PasDynInfo of arrays of type t (runtime/include/pascalrt.h);
   for managed elements, with functions that release and count one. }
 function dynInfoOf(t: PType): TV;
@@ -3383,18 +3392,18 @@ begin
           exit(i32c(bd.hi - bd.lo + 1));
         end;
         if t^.kind = tyOpenArray then
-          exit(irCast('trunc', openCount(openDescriptor(a0)), irI32, ''));
+          exit(lengthOf(openCount(openDescriptor(a0)), e));
         if t^.kind = tyDynArray then
         begin
           if not irNoCheckElision and matchDynKey(a0, baseD, baseIdxD) and
              (baseIdxD = nil) and baseD^.cgDynLenKnown and (baseD^.cgDynLen >= 0) and
              (baseD^.cgDynLen <= $7FFFFFFF) then
             exit(i32c(baseD^.cgDynLen));
-          exit(irCast('trunc', dynLength(visitExpr(a0)), irI32, ''));
+          exit(lengthOf(dynLength(visitExpr(a0)), e));
         end;
         if t^.kind = tySpan then
         begin
-          len := irCast('trunc', irExtract(visitExpr(a0), 1, irI64, ''), irI32, '');
+          len := lengthOf(irExtract(visitExpr(a0), 1, irI64, ''), e);
           noteRange(len, 0, $7FFFFFFF);
           exit(len);
         end;
@@ -8399,22 +8408,22 @@ begin
              (baseD^.cgDynLen >= 0) and (baseD^.cgDynLen - 1 >= low(longint)) and
              (baseD^.cgDynLen - 1 <= $7FFFFFFF) then
             exit(i32c(baseD^.cgDynLen - 1));
-          exit(irBin('sub', irCast('trunc', dynLength(visitExpr(PNode(listGet(e^.args, 0)))),
-                                   irI32, ''), i32c(1), ''));
+          exit(irBin('sub', lengthOf(dynLength(visitExpr(PNode(listGet(e^.args, 0)))), e),
+                     i32c(1), ''));
         end;
         if t^.kind = tySpan then
         begin
           if k = bkLow then
             exit(i32c(0));
-          exit(irBin('sub', irCast('trunc', irExtract(visitExpr(PNode(listGet(e^.args, 0))), 1, irI64, ''),
-                                   irI32, ''), i32c(1), ''));
+          exit(irBin('sub', lengthOf(irExtract(visitExpr(PNode(listGet(e^.args, 0))), 1, irI64, ''), e),
+                     i32c(1), ''));
         end;
         if t^.kind = tyOpenArray then
         begin
           if k = bkLow then
             exit(i32c(0));
-          exit(irBin('sub', irCast('trunc', openCount(openDescriptor(PNode(listGet(e^.args, 0)))),
-                                   irI32, ''), i32c(1), ''));
+          exit(irBin('sub', lengthOf(openCount(openDescriptor(PNode(listGet(e^.args, 0)))), e),
+                     i32c(1), ''));
         end;
         if t^.kind = tyArrayOfConst then
         begin

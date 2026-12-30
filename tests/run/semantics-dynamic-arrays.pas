@@ -3,6 +3,8 @@
 // RUN: %p3 --mode=objfpc -O2 %s -o %t.o2 && %t.o2 | FileCheck %s
 // RUN: %p3 --mode=objfpc -dNEGATIVE %s -o %t.neg
 // RUN: not %t.neg 2>&1 | FileCheck %s --check-prefix=NEGATIVE
+// RUN: %p3 --mode=objfpc -dLONG %s -o %t.long
+// RUN: not %t.long 2>&1 | FileCheck %s --check-prefix=LONG
 program semanticsdynamicarrays;
 type
   TInts = array of Integer;
@@ -14,7 +16,9 @@ var
   d: TReals;
   f: TFlags;
   s: TSmall;
+  e: array of record end;
   n: Integer;
+  m: Int64;
 
 function Never: TInts;
 begin
@@ -90,4 +94,14 @@ begin
   SetLength(a, n);
 {$ENDIF}
   // NEGATIVE: Runtime error: invalid length of a dynamic array
+  // An array can have more elements than a LongInt counts; its Length and High stop.
+  m := 4294967298;
+  SetLength(e, m); SetLength(e, m div m);
+  WriteLn('O18j ', Length(e));
+  // CHECK: O18j 1
+{$IFDEF LONG}
+  SetLength(e, m); WriteLn('long ', Length(e));
+{$ENDIF}
+  // LONG: O18j 1
+  // LONG-NEXT: Runtime error: the length of an array does not fit a longint
 end.

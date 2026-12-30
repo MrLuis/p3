@@ -46,6 +46,7 @@
 ; WRONG: unknown  Bytes: the bytes of a dynamic array variable
 ; WRONG: failed   Negative: invalid length of a dynamic array
 ; WRONG: failed   NegativeWide: invalid length of a dynamic array
+; WRONG: failed   TooLong: the length of an array does not fit a longint
 ; WRONG: p3 verify: 4 proved, {{[0-9]+}} failed, {{[0-9]+}} unknown
 
 ; STOPS: Shared EAssertionFailed
@@ -409,6 +410,15 @@ begin
   SetLength(A, N);
 end;
 
+procedure TooLong(N: Int64); { SetLength runs, and Length would stop }
+  requires N = 4294967298;
+var A: array of Byte;
+begin
+  SetLength(A, N);
+  if N > 0 then
+    Assert(Length(A) = 2);
+end;
+
 procedure RunMaybe; begin MaybeShared(True); end;
 procedure RunReturned; begin Returned; end;
 procedure RunByVar; var A: TInts; begin ByVar(A); end;
@@ -431,5 +441,6 @@ begin
   Run('InALoop', InALoop); Run('ByNested', ByNested); Run('GoneElement', GoneElement);
   Run('ZeroIsNotOfTheType', ZeroIsNotOfTheType); Run('ByVar', RunByVar); Run('Bytes', Bytes);
   Negative(0);
+  TooLong(0); { (one that stops: tests/run/array-length-wide.pas) }
   NegativeWide(0); { (one that stops: tests/run/setlength-toolong.pas) }
 end.

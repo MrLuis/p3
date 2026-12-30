@@ -1058,6 +1058,9 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   //===--------------------------------------------------------------------===//
 
   llvm::Value *dynLength(llvm::Value *A);
+  /// The count N (i64) of an array's elements as Length and High give it: a
+  /// longint. One that does not fit stops the program (E: for its place).
+  llvm::Value *lengthOf(llvm::Value *N, Expr *E);
 
   /// The constant PasDynInfo of arrays of type T (runtime/include/pascalrt.h);
   /// for managed elements, with functions that release and count one.
