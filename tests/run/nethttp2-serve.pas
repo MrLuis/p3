@@ -345,6 +345,7 @@ function Breaks(Port: Integer; Tls: Boolean): async;
 var
   c: THttp2Client;
   s: THttp2Stream;
+  i: Integer;
 begin
   Cancelled.Store(0);
   c := await Connect(Port, Tls);
@@ -360,6 +361,10 @@ begin
     on E: EHttp2StreamError do Writeln('  its stream: failed');
   end;
   s.Free;
+  { (the server's RST_STREAM may come before the end of the connection) }
+  for i := 1 to 1000 do
+    if c.Usable then
+      Sleep(5);
   Writeln('  usable: ', c.Usable);
   c.Free;
 end;
