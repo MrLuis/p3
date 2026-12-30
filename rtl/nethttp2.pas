@@ -361,6 +361,8 @@ type
     function IsOpen(Id: Integer): Boolean;
     { the bytes that could be sent on it now }
     function Room(Id: Integer): Int64;
+    { the bytes that could be sent on all of them }
+    property ConnectionRoom: Int64 read FSendWindow;
     property Active: Integer read FActive;
     property Ready: Boolean read FGotSettings;  { the peer's first frame came }
     property Failed: Boolean read FFailed;
@@ -370,6 +372,8 @@ type
     property GoAwayReceived: Boolean read FGoAwayGot;
     { the most streams the peer allows at once }
     property PeerMaxStreams: Int64 read FPeerStreams;
+    { and the room it gives a new one }
+    property PeerStreamWindow: Int64 read FPeerWindow;
   end;
 
 function Http2DefaultSettings: THttp2Settings;
@@ -491,7 +495,12 @@ type
     FRefs: Integer;                 { its tasks, its streams, the client }
     FOneLeft: Boolean;              { the reader or the writer is done with the socket }
     FWork: Pointer;                 { the writer waits here for something to do }
-    FDrained: Pointer;              { and here the streams, for it to be sent }
+    { and here the streams that write, for it to be sent, and for room in the
+      connection's window. They are woken one by one: each wakes the next
+      when it is done and there is still room (NextWriter). }
+    FDrained: Pointer;
+    FWindow: Pointer;
+    FPeerWindow: Int64;             { what the peer gave a new stream when they last looked }
     FRoom: Pointer;                 { a client's requests, for the peer's limit }
     FStreams: array[0..63] of THttp2Stream;
     FHandlers: Integer;             { running }
@@ -510,6 +519,7 @@ type
     function AddStream(Id: Integer): THttp2Stream;
     procedure Remove(Stream: THttp2Stream);
     procedure WakeStreams;
+    procedure NextWriter;
     procedure BreakStreams(Code: Cardinal; ByPeer: Boolean);
     procedure Events(var Fresh: THttp2Streams);
     procedure Received(const Bytes: string);
@@ -2949,6 +2959,7 @@ procedure pas_waitq_free(q: Pointer); cdecl; external name '__pas_waitq_free';
 procedure pas_waitq_wait(q, m: Pointer); cdecl; external name '__pas_waitq_wait';
 { at most ms milliseconds (0: any time): 0 if they passed }
 function pas_waitq_wait_for(q, m: Pointer; ms: LongInt): LongInt; cdecl; external name '__pas_waitq_wait_for';
+procedure pas_waitq_signal(q: Pointer); cdecl; external name '__pas_waitq_signal';
 procedure pas_waitq_broadcast(q: Pointer); cdecl; external name '__pas_waitq_broadcast';
 { between the two, this task starts others that do not observe its token }
 function pas_token_hide: Pointer; cdecl; external name '__pas_token_hide';
@@ -2959,7 +2970,7 @@ const
     goes in before the others have their turn }
   MaxQueued = 256 * 1024;
   WriteSlice = 64 * 1024;
-  ReadSize = 16384 + 9;
+  ReadSize = 65536;
   { how long this end, done, waits for the peer to close }
   LingerMs = 2000;
 
@@ -2987,7 +2998,8 @@ begin
   FByPeer := ByPeer;
   FReason := Reason;
   pas_waitq_broadcast(FWake);
-  pas_waitq_broadcast(FConn.FDrained);   { (its Write may wait there) }
+  pas_waitq_broadcast(FConn.FDrained);   { (its Write may wait in these) }
+  pas_waitq_broadcast(FConn.FWindow);
   FToken.Cancel;
 end;
 
@@ -3189,11 +3201,20 @@ begin
       if p > Length(Data) then
         break;
       if n = 0 then
-        WaitFor(FWake);        { no room }
+        { no room }
+        if FConn.FEngine.ConnectionRoom <= 0 then
+          WaitFor(FConn.FWindow)
+        else
+        begin
+          FConn.NextWriter;    { (there is for others) }
+          WaitFor(FWake);
+        end;
     end;
     if EndStream then
       FSentEnd := true;
   finally
+    { (however this ends: it may have been the one that was woken) }
+    FConn.NextWriter;
     FConn.Unlock;
   end;
 end;
@@ -3222,6 +3243,7 @@ begin
   FLock := pas_mutex_new;
   FWork := pas_waitq_new;
   FDrained := pas_waitq_new;
+  FWindow := pas_waitq_new;
   FRoom := pas_waitq_new;
   FStop := TCancelToken.Create;
   FStopWriter := TCancelToken.Create;
@@ -3240,6 +3262,7 @@ begin
   FEngine.Free;
   pas_waitq_free(FWork);
   pas_waitq_free(FDrained);
+  pas_waitq_free(FWindow);
   pas_waitq_free(FRoom);
   pas_mutex_free(FLock);
   inherited Destroy;
@@ -3339,6 +3362,15 @@ begin
   end;
 end;
 
+{ wakes a writer that can go on, if there may be one }
+procedure THttp2Connection.NextWriter;
+begin
+  if FEngine.OutputSize < MaxQueued then
+    pas_waitq_signal(FDrained);
+  if FEngine.ConnectionRoom > 0 then
+    pas_waitq_signal(FWindow);
+end;
+
 procedure THttp2Connection.WakeStreams;
 var
   i: Integer;
@@ -3431,7 +3463,15 @@ begin
         if s <> nil then
           pas_waitq_broadcast(s.FWake)
         else if e.StreamId = 0 then
-          WakeStreams;
+        begin
+          if FEngine.PeerStreamWindow <> FPeerWindow then
+          begin
+            { SETTINGS: more room on every stream, perhaps }
+            FPeerWindow := FEngine.PeerStreamWindow;
+            WakeStreams;
+          end;
+          NextWriter;
+        end;
       heGoAway:
         begin
           FReason := 'the peer takes no more requests (' + Http2ErrorName(e.ErrorCode) + ')';
@@ -3575,7 +3615,7 @@ begin
         FSendingSince := 0;
       end;
       s := '';
-      pas_waitq_broadcast(FDrained);
+      NextWriter;
     end;
     over := FReaderGone;
   finally

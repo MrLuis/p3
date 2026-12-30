@@ -1769,16 +1769,28 @@ void __pas_scope_leave(void *scope, int32_t raised) {
 /*===- Timers ----------------------------------------------------------------===*/
 
 typedef struct PasTimer {
-  struct PasTimer *next;
+  struct PasTimer *next, *prev;
   int64_t at;      /* CLOCK_MONOTONIC ms */
   PasTask *task;   /* to wake (Sleep), or */
   PasToken *token; /* to cancel (WithTimeout; counted) */
   int fired;
 } PasTimer;
 
-PasTimer *__pas_async_timers;
+/* By time, the earliest first. */
+PasTimer *__pas_async_timers, *__pas_async_timers_last;
 pthread_cond_t __pas_async_timer_cv = PTHREAD_COND_INITIALIZER;
 int __pas_async_timer_started;
+
+static void unlink_timer(PasTimer *m) {
+  if (m->prev)
+    m->prev->next = m->next;
+  else
+    __pas_async_timers = m->next;
+  if (m->next)
+    m->next->prev = m->prev;
+  else
+    __pas_async_timers_last = m->prev;
+}
 
 static void *timer_main(void *arg) {
   (void)arg;
@@ -1787,7 +1799,7 @@ static void *timer_main(void *arg) {
     int64_t now = now_ms();
     while (__pas_async_timers && __pas_async_timers->at <= now) {
       PasTimer *m = __pas_async_timers;
-      __pas_async_timers = m->next;
+      unlink_timer(m);
       __atomic_store_n(&m->fired, 1, __ATOMIC_SEQ_CST);
       if (m->task) {
         /* (m is the sleeper's: it leaves only after taking LOCK) */
@@ -1833,21 +1845,27 @@ static void add_timer(PasTimer *m) {
     pthread_attr_destroy(&a);
     __pas_async_timer_started = 1;
   }
-  PasTimer **p = &__pas_async_timers;
-  while (*p && (*p)->at <= m->at)
-    p = &(*p)->next;
-  m->next = *p;
-  *p = m;
-  pthread_cond_signal(&__pas_async_timer_cv);
+  /* from the end: most timers are the latest yet (one time limit for many
+   * waits), and the others are few */
+  PasTimer *before = __pas_async_timers_last;
+  while (before && before->at > m->at)
+    before = before->prev;
+  m->prev = before;
+  m->next = before ? before->next : __pas_async_timers;
+  if (m->next)
+    m->next->prev = m;
+  else
+    __pas_async_timers_last = m;
+  if (before) {
+    before->next = m;
+  } else {
+    __pas_async_timers = m;
+    pthread_cond_signal(&__pas_async_timer_cv); /* it waits for a later one */
+  }
 }
 
-static void remove_timer(PasTimer *m) {
-  for (PasTimer **p = &__pas_async_timers; *p; p = &(*p)->next)
-    if (*p == m) {
-      *p = m->next;
-      return;
-    }
-}
+/* Under the lock; m has not fired. */
+static void remove_timer(PasTimer *m) { unlink_timer(m); }
 
 /* A token cancelled after ms milliseconds, and with parent. */
 PasToken *__pas_token_with_timeout(PasToken *parent, int32_t ms) {
