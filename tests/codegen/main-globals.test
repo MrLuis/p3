@@ -1,0 +1,29 @@
+; At -O2 the variables that only the main block uses are locals of main
+; (promoteMainGlobals), so that they can be in registers. One that is used
+; where an exception goes on, by a handler or after it, stays in memory.
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm %S/Inputs/main-globals.pas -o - | FileCheck %s
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm -dWITHTRY %S/Inputs/main-globals.pas -o - | FileCheck %s --check-prefix=TRY
+; RUN: %p3 --mode=objfpc -O2 %S/Inputs/main-globals.pas -o %t && %t | FileCheck %s --check-prefix=OUT
+; RUN: %p3 --mode=objfpc -O2 -dWITHTRY %S/Inputs/main-globals.pas -o %t && %t | FileCheck %s --check-prefix=OUTTRY
+
+; The constructor's exception frame (a _setjmp in main) frees the object and
+; raises again: no variable is used there.
+; CHECK-NOT: {{^}}@pas.box =
+; CHECK-NOT: {{^}}@pas.i =
+; CHECK-NOT: {{^}}@pas.total =
+; CHECK: define {{.*}}i32 @main(
+; CHECK: setjmp(
+; CHECK: __pas_reraise_free(
+
+; Total is written after the handler, and is still in memory; Box is used only
+; in what the try protects.
+; TRY-NOT: {{^}}@pas.box =
+; TRY: {{^}}@pas.total = internal
+; TRY-NOT: {{^}}@pas.box =
+; TRY: define {{.*}}i32 @main(
+
+; OUT: 3
+; OUT-NEXT: [[#]]
+; OUTTRY: [[#SUM:]]
+; OUTTRY-NEXT: [[#SUM]]
+; OUTTRY-NEXT: [[#]]
