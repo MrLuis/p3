@@ -4958,7 +4958,7 @@ llvm::Value *CodeGenModule::visitIndirectCallExpr(IndirectCallExpr *E){
   auto *RT = llvm::cast<RoutineType>(Callee->getType());
   llvm::Value *Pair = RT->isOfObject() || RT->isReference()
                           ? visitExpr(Callee) // (a closure: also a call's result)
-                          : B.CreateLoad(memType(RT), emitAddress(Callee));
+                          : emitRoutinePair(Callee, RT); // (also a lambda, @f)
   return emitCallThrough(Pair, RT, E->getArgs(), Callee->getBeginLoc());
 }
 
