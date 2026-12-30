@@ -608,7 +608,7 @@ As for arrays, a global passed by `const` to a routine that may change it is
 refused.
 
 Some of the run-time library has contracts and is verified: parts of `crypto`,
-`inifiles`, `json`, `math`, `nethttp`, `netrouter`, `nettls`, `netws`, `runes`,
+`inifiles`, `json`, `math`, `nethttp`, `nethttp2`, `netrouter`, `nettls`, `netws`, `runes`,
 `strutils`, `uuid` and `xml` (`p3 verify rtl/math.pas`).
 
 ## Options
