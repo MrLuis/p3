@@ -214,14 +214,10 @@ begin
 end;
 
 function isLibraryLoc(loc: TLoc): boolean;
-var
-  fn: string;
 begin
   if loc = 0 then
     exit(false);
-  fn := smFileName(smFileOf(loc));
-  isLibraryLoc := (pos('/lib/pascal/', fn) > 0) or
-                  (pos('\lib\pascal\', fn) > 0);
+  isLibraryLoc := isLibraryPath(smFileName(smFileOf(loc)));
 end;
 
 procedure warnUnsafeR(loc: TLoc; r: TRange);
