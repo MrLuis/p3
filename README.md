@@ -2662,8 +2662,9 @@ Srv.Run;
 ## HTTP/2
 
 Unit `nethttp2` is HTTP/2 (RFC 9113) with its header compression (RFC 7541),
-in Pascal, over `netasync` and `nettls`. A server answers each request in a
-task of its own; a client has many requests at once on one connection:
+in Pascal, over `netasync` (or, for servers, `netloop`) and `nettls`. A server
+answers each request in a task of its own; a client has many requests at once
+on one connection:
 
 ```pascal
 uses sysutils, threading, netasync, nettls, nethttp2;
@@ -2696,8 +2697,11 @@ C.Free;
   may send before the connection is closed.
 - **The engine alone:** `THttp2Engine` is the protocol without sockets: bytes
   in, events and bytes out.
-- **With `nethttp`:** `HttpServeAsync` and `HttpsServeAsync` serve the same
-  handlers and routers over HTTP/1.1 and HTTP/2 on one port. Over TLS a client
+- **On `netloop`** a server has callbacks instead of tasks:
+  `Http2ServeLoop(Srv, Events)` calls `OnHeaders`, `OnData`, `OnEnd`, `OnSent`
+  (room to write more) and `OnClose` with a `THttp2LoopStream`.
+- **With `nethttp`:** both its engines serve the same handlers and routers
+  over HTTP/1.1 and HTTP/2 on one port. Over TLS a client
   chooses it when `AlpnProtocols` is `['h2', 'http/1.1']`; without TLS it
   starts with it (`curl --http2-prior-knowledge`; `HttpLimits.Http2 := false`
   turns that off). WebSockets and `HttpRequest` stay on HTTP/1.1.

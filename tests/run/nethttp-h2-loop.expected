@@ -1,0 +1,36 @@
+plain
+  a path and a query: 200 "GET there a b thing"
+  a body: 201 "{"size": 400000}"
+  a big answer: 200 450000 bytes
+  HEAD: 200 ""
+  no content: 204 ""
+  not found: 404 "404 page not found"
+  not allowed: 405 "405 method not allowed"
+  not a WebSocket handshake: 400 "not a WebSocket handshake"
+  deferred and completed at once: 200 "completed at once"
+  over HTTP/2: HTTP/2 TLS no 
+  deferred: 3 right
+  beside one that was cancelled: 2, contexts left 0
+  a space in the target: 400
+  a body over the limit: 413
+  then: closing
+  usable: FALSE
+  the preface later: HTTP/1.1 200 OK, then HTTP/1.1 505
+  answers counted: 31
+TLS
+  a path and a query: 200 "GET there a b thing"
+  a body: 201 "{"size": 400000}"
+  a big answer: 200 450000 bytes
+  HEAD: 200 ""
+  no content: 204 ""
+  not found: 404 "404 page not found"
+  not allowed: 405 "405 method not allowed"
+  not a WebSocket handshake: 400 "not a WebSocket handshake"
+  deferred and completed at once: 200 "completed at once"
+  over HTTP/2: HTTP/2 TLS yes h2
+  deferred: 3 right
+  beside one that was cancelled: 2, contexts left 0
+  a space in the target: 400
+  a body over the limit: 413
+  then: closing
+  usable: FALSE

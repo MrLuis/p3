@@ -1,0 +1,25 @@
+plain
+  100 at once: 100 right
+  in pieces: one two end "", trailers 7
+  a long answer: 200
+  another meanwhile: 204
+  all of it: 4000000, at most a piece waited: TRUE
+  unknown: no /x
+  later: from a timer
+  cancelled: 2
+  refused: REFUSED_STREAM
+  before the end of the request: 413 too much
+  the connection broke
+TLS
+  100 at once: 100 right
+  in pieces: one two end "", trailers 7
+  a long answer: 200
+  another meanwhile: 204
+  all of it: 4000000, at most a piece waited: TRUE
+  unknown: no /x
+  later: from a timer
+  cancelled: 2
+  refused: REFUSED_STREAM
+  before the end of the request: 413 too much
+  the connection broke
+requests: 222, not closed 0, not freed 0
