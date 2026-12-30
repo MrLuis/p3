@@ -131,7 +131,9 @@ public:
   /// a var argument, @x, a for loop, an overlay... (optimization3 item 4).
   VarSet otherWrites(Stmt *S);
 
-  VarSet run();
+  /// The variables to keep in the frame. AtReturn: those that the routine
+  /// reads as it returns, after its body (its checked `ensures` clauses).
+  VarSet run(const VarSet &AtReturn);
 };
 
 /// How one parameter of an external (C) routine, or its result, crosses to C:
@@ -954,8 +956,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// if (Cond) integer overflow (What): a runtime error, or (objfpc) an
   /// EIntOverflow exception, as in Free Pascal with SysUtils.
   void emitAssert(ProcCallStmt *S);
-  /// The requires (or ensures) of R that are switched on: each a check.
   bool contractsOn(SourceLocation L) const;
+  /// Whether C, a `requires` or (Ensures) an `ensures`, is checked at run time.
+  bool checkedAtRunTime(const RoutineDecl::Contract &C, bool Ensures) const;
+  /// The requires (or ensures) of R that are switched on: each a check.
   void emitContracts(RoutineDecl *R, bool Ensures, bool Always = false);
   /// Keeps the values of the old() in R's ensures, at its start.
   void emitOldValues(RoutineDecl *R);

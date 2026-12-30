@@ -739,8 +739,13 @@ void CodeGenModule::declareRoutine(RoutineDecl *R){
   }
   bool PinAll = hasNonLocalLabels(*R->getBody());
   VarSet PinVars;
-  if (!PinAll && R->hasTry())
-    PinVars = PinAnalysis(R).run();
+  if (!PinAll && R->hasTry()) {
+    VarSet AtReturn;
+    for (const RoutineDecl::Contract &C : R->getContracts())
+      if (checkedAtRunTime(C, /*Ensures=*/true))
+        PinAnalysis::usedBy(C.Cond, AtReturn);
+    PinVars = PinAnalysis(R).run(AtReturn);
+  }
   llvm::SmallVector<VarDecl *, 4> SliceVars;
   if (CGOpts.OptLevel > 0) {
     SliceVars = findSliceLocals(R);
