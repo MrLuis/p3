@@ -39,6 +39,7 @@
 #include <cctype>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -562,8 +563,8 @@ bool p3::writeWhole(llvm::StringRef Path, llvm::StringRef Bytes) {
     EC = OS.error();
     OS.clear_error();
   }
-  if (!EC)
-    return p3_replace_file(Temp.c_str(), Path.str().c_str());
+  if (!EC && p3_replace_file(Temp.c_str(), Path.str().c_str()))
+    return true;
   llvm::sys::fs::remove(Temp);
   return false;
 }
@@ -670,6 +671,7 @@ bool Driver::emitModel() {
 
 bool Driver::runGenerators(bool ReadOnly) {
   namespace fs = llvm::sys::fs;
+  std::optional<PrivateDir> Built; // (the generators built here; in BinDir)
   auto Fail = [&](const llvm::Twine &M) {
     Diags.error(M);
     return false;
@@ -753,8 +755,9 @@ bool Driver::runGenerators(bool ReadOnly) {
       G.ExeHash = fnv(ExeBytes);
       continue;
     }
-    PrivateDir Tmp(BinDir);
-    std::string NewExe = Tmp.file(llvm::sys::path::filename(G.Exe)),
+    if (!Built)
+      Built.emplace(BinDir);
+    std::string NewExe = Built->file(llvm::sys::path::filename(G.Exe)),
                 NewDeps = NewExe + ".deps";
     std::vector<std::string> Args{Self, "--no-project", "--mode=objfpc",
                                   "--write-deps=" + NewDeps};
@@ -775,11 +778,12 @@ bool Driver::runGenerators(bool ReadOnly) {
     bool Known = BuildHash && depsHash(NewDeps, BuildHash, Current);
     readFileText(NewExe, ExeBytes);
     G.ExeHash = fnv(ExeBytes);
-    fs::remove(BuildStamp);
     p3_replace_file(NewDeps.c_str(), DepsPath.c_str());
+    // Where another p3 runs the one that is there, Windows does not replace
+    // it: this compile runs its own then, and the next one builds it again.
     if (!p3_replace_file(NewExe.c_str(), G.Exe.c_str()))
-      return Fail("cannot write '" + G.Exe + "'");
-    if (Known)
+      G.Exe = NewExe;
+    else if (Known)
       writeWhole(BuildStamp, hex16(Current) + ":" + hex16(G.ExeHash));
   }
 

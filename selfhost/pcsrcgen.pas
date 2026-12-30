@@ -634,7 +634,7 @@ function p3ProcessId: longint; cdecl; external name 'p3_process_id';
 function p3ReplaceFile(from_, to_: pchar): longint; cdecl; external name 'p3_replace_file';
 procedure p3RemoveTree(path: pchar); cdecl; external name 'p3_remove_tree';
 
-{ Renames from_ to to_, replacing it. }
+{ Renames from_ to to_, replacing it; if it could not, from_ is still there. }
 function replaceFile(const from_, to_: string): boolean;
 var
   cFrom, cTo: string;
@@ -649,8 +649,8 @@ var
   temp: string;
 begin
   temp := path + '.tmp' + intToStr(p3ProcessId);
-  if sysWriteFile(temp, b.data, b.len) then
-    exit(replaceFile(temp, path));
+  if sysWriteFile(temp, b.data, b.len) and replaceFile(temp, path) then
+    exit(true);
   sysRemoveFile(temp);
   writeWhole := false;
 end;
@@ -1148,9 +1148,12 @@ begin
                        copy(hex16(fnvString(absPath(path), fnvSeed)), 1, 8);
 end;
 
-function runGenerators(const inputFile: string; const generators: TPtrList;
-                       const generatedDir: string; const includeDirs: TPtrList;
-                       mode: TLangMode; timeoutSecs: longint; readOnly: boolean): boolean;
+{ runGenerators; built: the private directory of the generators built here, or
+  empty (the caller removes it). }
+function buildAndRun(const inputFile: string; const generators: TPtrList;
+                     const generatedDir: string; const includeDirs: TPtrList;
+                     mode: TLangMode; timeoutSecs: longint; readOnly: boolean;
+                     var built: string): boolean;
 var
   genDir, binDir, inputDir, self, p: string;
   gens: TPtrList; { of PGenInfo }
@@ -1229,7 +1232,7 @@ var
 
 begin
   ok := true;
-  runGenerators := false;
+  buildAndRun := false;
   inputDir := pathDirName(inputFile);
   if generatedDir = '' then
     genDir := pathJoin(inputDir, 'gen')
@@ -1305,8 +1308,9 @@ begin
       if stampIs(buildStamp, hex16(curHash) + ':' + hex16(gi^.exeHash)) then
         continue;
     end;
-    tmp := privateDir(binDir);
-    newExe := pathJoin(tmp, copy(gi^.exe, sysLastPathSep(gi^.exe) + 1, length(gi^.exe)));
+    if built = '' then
+      built := privateDir(binDir);
+    newExe := pathJoin(built, copy(gi^.exe, sysLastPathSep(gi^.exe) + 1, length(gi^.exe)));
     newDeps := newExe + '.deps';
     listInit(args);
     argAdd(args, self);
@@ -1327,7 +1331,6 @@ begin
     listFree(args);
     if rc <> 0 then
     begin
-      removePrivateDir(tmp);
       diagError(noLoc, 'generator ''' + p + ''' failed to build');
       exit;
     end;
@@ -1336,16 +1339,12 @@ begin
     gi^.exeHash := fnvSeed;
     if readWhole(newExe, exeData, exeLen) then
       gi^.exeHash := fnvBytes(exeData, exeLen, fnvSeed);
-    sysRemoveFile(buildStamp);
     replaceFile(newDeps, depsPath);
-    found := replaceFile(newExe, gi^.exe);
-    removePrivateDir(tmp);
-    if not found then
-    begin
-      diagError(noLoc, 'cannot write ''' + gi^.exe + '''');
-      exit;
-    end;
-    if haveHash then
+    { where another p3 runs the one that is there, Windows does not replace it:
+      this compile runs its own then, and the next one builds it again }
+    if not replaceFile(newExe, gi^.exe) then
+      gi^.exe := newExe
+    else if haveHash then
       writeStamp(buildStamp, hex16(curHash) + ':' + hex16(gi^.exeHash));
   end;
 
@@ -1671,7 +1670,20 @@ begin
     sp^.len := spliced.len - 1;
     listAdd(splices, sp);
   end;
-  runGenerators := ok;
+  buildAndRun := ok;
+end;
+
+function runGenerators(const inputFile: string; const generators: TPtrList;
+                       const generatedDir: string; const includeDirs: TPtrList;
+                       mode: TLangMode; timeoutSecs: longint; readOnly: boolean): boolean;
+var
+  built: string;
+begin
+  built := '';
+  runGenerators := buildAndRun(inputFile, generators, generatedDir, includeDirs,
+                               mode, timeoutSecs, readOnly, built);
+  if built <> '' then
+    removePrivateDir(built);
 end;
 
 end.
