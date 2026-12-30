@@ -2653,7 +2653,7 @@ Srv.Run;
   (P-256/P-384) and `RSA-PSS` authentication; SNI, ALPN, `NewSessionTicket` and
   `KeyUpdate`.
 - **Streams and loops:** `TlsConnect` and `TlsAccept` return a `TTlsStream` on
-  `netasync`; `TlsEnableLoop` attaches a `TTlsLoopCodec` (`TLoopCodec`) to a
+  `netasync` (one task may read it while others write to it); `TlsEnableLoop` attaches a `TTlsLoopCodec` (`TLoopCodec`) to a
   `TNetLoopServer` so `TLoopConn` callbacks read and write plaintext.
 - **HTTP/HTTPS client:** `HttpGet`, `HttpPost` and `HttpRequest` support
   `http://` and `https://`, `Content-Length` and `Transfer-Encoding: chunked`

@@ -238,6 +238,7 @@ type
     FPeerChain: TX509CertArray;
     FPeerCloseNotify: Boolean;
     FCloseNotifySent: Boolean;
+    FKeyUpdateAnswered: Boolean; { an answer to a KeyUpdate is in FOutBuf, with no data after it }
     FFailed: Boolean;
     FFailReason: string;
     FFailAlert: Byte;
@@ -307,13 +308,27 @@ type
     property NegotiatedAlpn: string read FNegotiatedAlpn;
   end;
 
-  (* Task-parking / blocking TLS 1.3 stream over a TSocket (netasync). *)
+  (* Task-parking / blocking TLS 1.3 stream over a TSocket (netasync).
+     One task may read (ReadInto, ReadSome) while others write (WritePtr,
+     WriteAll, RequestKeyUpdate, CloseNotify), on any threads: what one call
+     writes is not cut by another's, up to 1 MB. A write that fails, or whose
+     task is cancelled while it sends, ends the sending: a record may have
+     left in part, so every later write raises ETlsError. Free it once no
+     task uses it. *)
   TTlsStream = class
   private
     FSock: TSocket;
     FOwnsSocket: Boolean;
     FEngine: TTlsEngine;
     FOwnsClientCfg: TTlsClientConfig;
+    { FLock: the engine, and the fields below. Never held in a socket call. }
+    FLock: Pointer;
+    FTurn: Pointer;            { the writers that wait for their bytes to go }
+    FWaiting: Integer;         { how many }
+    FSending: Boolean;         { a task is sending what it took from the engine }
+    FSendFailed: Boolean;
+    FSealed, FSent: Int64;     { writes in the engine's output so far / sent }
+    procedure SendQueued(Mine: Int64);
     procedure FlushOutbound;
     procedure PumpOnce;
   public
@@ -406,6 +421,11 @@ function pas_in_task: LongInt; cdecl; external name '__pas_in_task';
 function pas_mutex_new: Pointer; cdecl; external name '__pas_mutex_new';
 procedure pas_mutex_lock(m: Pointer); cdecl; external name '__pas_mutex_lock';
 procedure pas_mutex_unlock(m: Pointer); cdecl; external name '__pas_mutex_unlock';
+procedure pas_mutex_free(m: Pointer); cdecl; external name '__pas_mutex_free';
+function pas_waitq_new: Pointer; cdecl; external name '__pas_waitq_new';
+procedure pas_waitq_free(q: Pointer); cdecl; external name '__pas_waitq_free';
+procedure pas_waitq_wait(q, m: Pointer); cdecl; external name '__pas_waitq_wait';
+procedure pas_waitq_broadcast(q: Pointer); cdecl; external name '__pas_waitq_broadcast';
 
 {$IFDEF MSWINDOWS}
 type
@@ -4053,8 +4073,11 @@ begin
     nextReadSecret := TlsHkdfExpandLabel(FHashAlg, FReadCipher.Secret, 'traffic upd', '',
                                          HashSize(FHashAlg));
     SetupCipher(FReadCipher, FCipherSuite, nextReadSecret);
-    if reqByte = 1 then
+    { one answer for the requests that come before it leaves (RFC 8446,
+      4.6.3): a peer that asks and does not read cannot make FOutBuf grow }
+    if (reqByte = 1) and not FKeyUpdateAnswered then
     begin
+      FKeyUpdateAnswered := true;
       kuMsg := Chr(TLS_HS_KEY_UPDATE) + PutU24(1) + #$00;
       QueueEncryptedRecord(TLS_CT_HANDSHAKE, kuMsg);
       nextWriteSecret := TlsHkdfExpandLabel(FHashAlg, FWriteCipher.Secret, 'traffic upd', '',
@@ -4358,6 +4381,7 @@ function TTlsEngine.TakeOutbound: string;
 begin
   Result := FOutBuf;
   FOutBuf := '';
+  FKeyUpdateAnswered := false;
 end;
 
 function TTlsEngine.HasPlaintext: Boolean;
@@ -4429,6 +4453,7 @@ begin
     raise ETlsError.Create('nettls: cannot write application data before handshake finishes');
   if FCloseNotifySent then
     raise ETlsError.Create('nettls: cannot write application data after close_notify');
+  FKeyUpdateAnswered := false;
   QueueEncryptedRecord(TLS_CT_APPLICATION_DATA, S);
 end;
 
@@ -4497,6 +4522,8 @@ begin
   FSock := Sock;
   FEngine := Engine;
   FOwnsSocket := OwnsSocket;
+  FLock := pas_mutex_new;
+  FTurn := pas_waitq_new;
 end;
 
 destructor TTlsStream.Destroy;
@@ -4505,6 +4532,8 @@ begin
     NetClose(FSock);
   FEngine.Free;
   FOwnsClientCfg.Free;
+  pas_waitq_free(FTurn);
+  pas_mutex_free(FLock);
   inherited Destroy;
 end;
 
@@ -4524,16 +4553,64 @@ begin
     Wait(NetSendPtr(S, Buf, Len));
 end;
 
-procedure TTlsStream.FlushOutbound;
+{ With FLock held: sends the engine's output, one task at a time, so that
+  records leave in the order they were sealed. Returns once the write number
+  Mine (FSealed when it was sealed) has been sent, by this task or another.
+  Mine = 0 (the reader's answers): does not wait for a task that is sending,
+  which will send them too. If the reader waited, two peers whose sockets are
+  full would each wait for the other to read. }
+procedure TTlsStream.SendQueued(Mine: Int64);
 var
   wire: string;
+  upTo: Int64;
+  sent: Boolean;
 begin
-  if not FEngine.HasOutbound then
-    exit;
-  wire := FEngine.TakeOutbound;
-  if wire <> '' then
+  while true do
   begin
-    TlsSockSend(FSock, @wire[1], Length(wire));
+    if FSendFailed then
+      raise ETlsError.Create('nettls: the connection failed while sending');
+    if FSending then
+    begin
+      if FSent >= Mine then
+        exit;
+      FWaiting := FWaiting + 1;
+      try
+        pas_waitq_wait(FTurn, FLock);    { (raises if the task is cancelled) }
+      finally
+        FWaiting := FWaiting - 1;
+      end;
+      continue;
+    end;
+    { nobody sends: what is left goes now, unless a waiting writer will }
+    if not FEngine.HasOutbound or ((FSent >= Mine) and (FWaiting > 0)) then
+      exit;
+    wire := FEngine.TakeOutbound;
+    upTo := FSealed;
+    FSending := true;
+    sent := false;
+    pas_mutex_unlock(FLock);
+    try
+      TlsSockSend(FSock, @wire[1], Length(wire));
+      sent := true;
+    finally
+      pas_mutex_lock(FLock);
+      FSending := false;
+      if sent then
+        FSent := upTo
+      else
+        FSendFailed := true;
+      pas_waitq_broadcast(FTurn);
+    end;
+  end;
+end;
+
+procedure TTlsStream.FlushOutbound;
+begin
+  pas_mutex_lock(FLock);
+  try
+    SendQueued(0);
+  finally
+    pas_mutex_unlock(FLock);
   end;
 end;
 
@@ -4543,22 +4620,29 @@ var
   n: LongInt;
 begin
   n := TlsSockRecv(FSock, @buf[0], SizeOf(buf));
-  if n <= 0 then
-  begin
-    if not FEngine.NoteSocketEof then
-      raise ETlsError.Create(FEngine.FailureReason);
-    FEngine.FPeerCloseNotify := true;
-    exit;
-  end;
-  FEngine.FeedCiphertext(@buf[0], Integer(n));
-  if FEngine.HasOutbound then
-  begin
-    try
-      FlushOutbound;
-    except
-      if not FEngine.Failed then
-        raise;
+  pas_mutex_lock(FLock);
+  try
+    if n <= 0 then
+    begin
+      if not FEngine.NoteSocketEof then
+        raise ETlsError.Create(FEngine.FailureReason);
+      FEngine.FPeerCloseNotify := true;
+      exit;
     end;
+    FEngine.FeedCiphertext(@buf[0], Integer(n));
+    { (once sending has failed there is nothing to answer, but what the peer
+      sent before can still be read) }
+    if FEngine.HasOutbound and not FSendFailed then
+    begin
+      try
+        SendQueued(0);
+      except
+        if not FEngine.Failed then
+          raise;
+      end;
+    end;
+  finally
+    pas_mutex_unlock(FLock);
   end;
   if FEngine.Failed then
     raise ETlsError.Create(FEngine.FailureReason);
@@ -4625,10 +4709,18 @@ begin
   begin
     k := Len - off;
     if k > TLS_WRITE_BLOCK then k := TLS_WRITE_BLOCK;
-    unsafe
-      FEngine.WritePlaintext(PAnsiChar(Buf) + off, k);
+    pas_mutex_lock(FLock);
+    try
+      if FSendFailed then
+        raise ETlsError.Create('nettls: the connection failed while sending');
+      unsafe
+        FEngine.WritePlaintext(PAnsiChar(Buf) + off, k);
+      end;
+      FSealed := FSealed + 1;
+      SendQueued(FSealed);
+    finally
+      pas_mutex_unlock(FLock);
     end;
-    FlushOutbound;
     off := off + k;
   end;
 end;
@@ -4642,17 +4734,29 @@ end;
 
 procedure TTlsStream.RequestKeyUpdate(RequestPeer: Boolean);
 begin
-  FEngine.RequestKeyUpdate(RequestPeer);
-  FlushOutbound;
+  pas_mutex_lock(FLock);
+  try
+    FEngine.RequestKeyUpdate(RequestPeer);
+    FSealed := FSealed + 1;
+    SendQueued(FSealed);
+  finally
+    pas_mutex_unlock(FLock);
+  end;
 end;
 
 procedure TTlsStream.CloseNotify;
 begin
   if FEngine = nil then
     exit;
-  FEngine.SendCloseNotify;
   try
-    FlushOutbound;
+    pas_mutex_lock(FLock);
+    try
+      FEngine.SendCloseNotify;
+      FSealed := FSealed + 1;
+      SendQueued(FSealed);
+    finally
+      pas_mutex_unlock(FLock);
+    end;
   except
     { Peer may already have closed the TCP socket }
   end;
