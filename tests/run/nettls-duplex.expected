@@ -1,0 +1,6 @@
+one thread: client sent all, received all
+one thread: server sent all, received all
+many threads: client sent all, received all
+many threads: server sent all, received all
+many writers: 2400000 bytes, 480 whole messages of 480
+peer gone: 4 of 4 writers got the error
