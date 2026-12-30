@@ -65,7 +65,9 @@ begin
 end;
 
 { 72 KB of locals on a 64 KB stack: their bottom 8 KB land below the
-  stack, in the gap above the stack below, and it switches out from there }
+  stack, in the gap above the stack below, and it switches out from there.
+  (Not Sleep(1): the timer's thread can end so short a sleep before the task
+  has switched out, on a busy machine, and it never does then.) }
 function Hog: async Integer;
 var
   big: array[0..9215] of Int64;
@@ -73,7 +75,7 @@ var
 begin
   for k := 0 to High(big) do
     big[k] := k;
-  Sleep(1);   { switches out, its stack pointer below its stack }
+  Sleep(100); { switches out, its stack pointer below its stack }
   Result := big[7];
 end;
 
