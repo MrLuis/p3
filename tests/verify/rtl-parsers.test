@@ -81,6 +81,15 @@
 ; H2: proved   HuffmanSize {{.*}}ends
 ; H2: proved   THpackEncoder.SetPeerTableSize {{.*}}check
 ; H2: proved   ReadString {{.*}}check
+; H2: proved   GetU32 {{.*}}check
+; H2: proved   GetU31 {{.*}}check
+; H2: proved   PutSetting {{.*}}check
+; H2: proved   ValidName {{.*}}ends
+; H2: proved   ValidValue {{.*}}ends
+; H2: proved   ParseStatus {{.*}}check
+; H2: proved   THttp2Engine.HowEnded {{.*}}ends
+; H2: proved   Unpad {{.*}}check
+; H2: proved   THttp2Engine.OnHeaders {{.*}}check
 ;
 ; INI: proved   IntText {{.*}}check
 ; INI: proved   Digits {{.*}}ends
