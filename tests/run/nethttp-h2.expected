@@ -1,0 +1,40 @@
+plain
+  path, query, headers: 200 text/plain; charset=utf-8 "GET /hello/Jörg Jörg a b HOST thing a=1; b=2"
+  a body: 201 application/json "{"size": 10, "type": "text/x"}"
+  a big body: 201 application/json "{"size": 400000, "type": "text/x"}"
+  headers: 200  "ab"
+  a big answer: 200 text/plain; charset=utf-8 450000 bytes
+  HEAD: 200 text/plain; charset=utf-8 ""
+  a redirect: 302 text/html; charset=utf-8 "<a href="/hello/there">Found</a>."
+  no content: 204  ""
+  not found: 404 text/plain; charset=utf-8 "404 page not found"
+  not allowed: 405 text/plain; charset=utf-8 "405 method not allowed"
+  not a WebSocket handshake: 400 text/plain; charset=utf-8 "not a WebSocket handshake"
+  over HTTP/2: HTTP/2 TLS no 
+  answers counted: 23
+TLS
+  path, query, headers: 200 text/plain; charset=utf-8 "GET /hello/Jörg Jörg a b HOST thing a=1; b=2"
+  a body: 201 application/json "{"size": 10, "type": "text/x"}"
+  a big body: 201 application/json "{"size": 400000, "type": "text/x"}"
+  headers: 200  "ab"
+  a big answer: 200 text/plain; charset=utf-8 450000 bytes
+  HEAD: 200 text/plain; charset=utf-8 ""
+  a redirect: 302 text/html; charset=utf-8 "<a href="/hello/there">Found</a>."
+  no content: 204  ""
+  not found: 404 text/plain; charset=utf-8 "404 page not found"
+  not allowed: 405 text/plain; charset=utf-8 "405 method not allowed"
+  not a WebSocket handshake: 400 text/plain; charset=utf-8 "not a WebSocket handshake"
+  over HTTP/2: HTTP/2 TLS yes h2
+HTTP/2
+  50 slow ones: 50, together TRUE
+  an upgrade: INTERNAL_ERROR
+  a handler that fails: INTERNAL_ERROR
+  a space in the target: 400
+  the server itself: 404
+  200 headers: 431
+  30000 bytes of them: 431
+  a body over the limit: 413
+  a body that stops: 408
+  then: closing
+  closed: TRUE
+  turned off: refused
