@@ -1,6 +1,7 @@
 ; The fields of other objects (O21 of docs/verification-semantics.md) are read:
 ; the same value each time, until a call that may change them or, where the
-; object can be Self, a store in that field of Self. Storing in one is unknown.
+; object can be Self, a store in that field of Self. (Storing in one:
+; object-stores.test.)
 ; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: %p3-project verify --mode=objfpc --timeout=20 %t/true.pas | FileCheck %s --check-prefix=TRUE
@@ -46,7 +47,7 @@
 ; FALSE-NEXT: failed   BadIndex: index out of range
 ; FALSE-NEXT: when
 ; (a call may change it: of a loop, in a branch, or the object itself)
-; FALSE-NEXT: unknown  Any: storing in the field 'Size' of another object
+; FALSE-NEXT: proved   Any (
 ; FALSE-NEXT: failed   After: assertion
 ; FALSE-NEXT: when S = not nil, S.Size = 1
 ; FALSE-NEXT: this may never occur: Any ensures nothing about TBox.Size
@@ -74,19 +75,14 @@
 ; FALSE: failed   TSub.Sub: assertion
 ; (of which a constructor has not set the fields yet: 0 is no TDigit)
 ; FALSE: failed   TBox.Create: assertion
-; FALSE: 1 proved, 18 failed, 1 unknown
+; FALSE: 2 proved, 18 failed, 0 unknown
 
 ; (whose elements a call in the index changes, and which is a const argument)
 ; UNKNOWN: unknown  TBox.Hole: a call of 'Bump', which may change 'Self' while the expression uses it
 ; UNKNOWN: unknown  TBox.TextHole: passing 'TBox.Name' by reference to 'Text', which may also change it
 ; UNKNOWN: unknown  TBox.Joins: a call of 'More', which may change 'Self' while the expression uses it
-; UNKNOWN: unknown  Any: storing in the field 'Size' of another object
+; UNKNOWN: proved   Any (
 ; UNKNOWN: unknown  Items: a call of 'Any', which may change 'TBox.Look' while the expression uses it
-; UNKNOWN: unknown  Store: storing in the field 'Name' of another object
-; UNKNOWN: unknown  StoreAt: storing in the field 'Look' of another object
-; UNKNOWN: unknown  Bumps: storing in the field 'Size' of another object
-; UNKNOWN: unknown  Gives: storing in the field 'Size' of another object
-; UNKNOWN: unknown  Longer: assigning to this: a field (a dynamic array)
 ; UNKNOWN: unknown  ByPointer: assigning to this: what a pointer points to
 ; UNKNOWN: unknown  Alias: writing an element of a dynamic array
 ; UNKNOWN: unknown  Hands: passing this array
@@ -442,30 +438,6 @@ begin
   if G <> nil then
     G.Size := 7;
   Result := 0;
-end;
-procedure Store(S: TBox);
-begin
-  S.Name := '';
-end;
-procedure StoreAt(S: TBox);
-begin
-  S.Look[1] := 1;
-end;
-procedure Bumps(S: TBox);
-begin
-  Inc(S.Size);
-end;
-procedure SetTo(var X: Integer);
-begin
-  X := 1;
-end;
-procedure Gives(S: TBox);
-begin
-  SetTo(S.Size);
-end;
-procedure Longer(S: TBox);
-begin
-  SetLength(S.List, 2);
 end;
 procedure ByPointer(S: TBox; P: PInteger);
   requires (S <> nil) and (S.Size = 1);

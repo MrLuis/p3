@@ -49,6 +49,7 @@
 ; TLS: proved   ParseRsaPssParams {{.*}}ends
 ; TLS: proved   ParseSigAlgId {{.*}}check
 ; TLS: proved   ExtractCommonName {{.*}}ends
+; TLS: proved   ParseSpki {{.*}}check
 ; TLS: proved   FormatIpv4 {{.*}}check
 ; TLS: proved   IsIpv4Literal {{.*}}ends
 ; TLS: proved   ParseIpv4Bytes {{.*}}ends
@@ -104,8 +105,10 @@
 ; H2: proved   THttp2Engine.Room {{.*}}check
 ; H2: proved   THttp2Connection.Finishing {{.*}}check
 ; H2: proved   THttp2Connection.Find {{.*}}check
+; H2: proved   THttp2Connection.Remove {{.*}}check
 ; H2: proved   THttp2Connection.WakeStreams {{.*}}check
 ; H2: proved   THttp2LoopConn.Find {{.*}}ends
+; H2: proved   THttp2LoopBinding.Open {{.*}}check
 ;
 ; INI: proved   IntText {{.*}}check
 ; INI: proved   Digits {{.*}}ends

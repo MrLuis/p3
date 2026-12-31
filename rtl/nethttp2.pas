@@ -3591,6 +3591,7 @@ begin
 end;
 
 procedure THttp2Connection.Remove(Stream: THttp2Stream);
+  requires Stream <> nil;
 var
   b: Integer;
   s: THttp2Stream;
@@ -3601,9 +3602,10 @@ begin
   else
   begin
     s := FStreams[b];
-    while s.FNext <> Stream do
+    while (s <> nil) and (s.FNext <> Stream) do
       s := s.FNext;
-    s.FNext := Stream.FNext;
+    if s <> nil then
+      s.FNext := Stream.FNext;
   end;
 end;
 
@@ -4621,6 +4623,8 @@ type
   end;
 
 procedure THttp2LoopBinding.Open(C: TLoopConn);
+  requires C <> nil;
+  modifies C.Obj;
 begin
   C.Obj := nil;
 end;

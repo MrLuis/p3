@@ -46,9 +46,11 @@
 ; UNKNOWN: unknown  TA.CallAbstract: a call of an abstract method: 'W'
 ; UNKNOWN: unknown  TA.CallFree: a call of a constructor or destructor: 'Free'
 ; UNKNOWN: unknown  TA.CallDestroy: a call of a virtual method: 'Destroy'
-; (another object's field is read: see object-fields.test)
+; (another object's fields: see object-fields.test and object-stores.test)
 ; UNKNOWN: failed   TA.Other: 'X' is nil
-; UNKNOWN: unknown  TA.Write: storing in the field 'F' of another object
+; UNKNOWN: failed   TA.Write: 'X' is nil
+; (X can be Self)
+; UNKNOWN: failed   TA.Write: assertion
 ; UNKNOWN: unknown  TA.CallOther: this statement
 ; (fields given to routines that cannot name them; see aliases.test)
 ; UNKNOWN: proved   TA.ByVar (1 check)

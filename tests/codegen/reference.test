@@ -19,6 +19,7 @@
 ; ACC-NEXT: semantics-kept-address.pas: outside subset
 ; ACC-NEXT: semantics-methods.pas: outside subset
 ; ACC-NEXT: semantics-object-fields.pas: outside subset
+; ACC-NEXT: semantics-object-stores.pas: outside subset
 ; ACC-NEXT: semantics-operands.pas: outside subset
 ; ACC-NEXT: semantics-order.pas: outside subset
 ; ACC-NEXT: semantics-ordinals.pas: ok, {{[0-9]+}} checks

@@ -463,7 +463,7 @@ too), Booleans, characters, enumerations, static arrays of them and
 ([as values](#pointers-and-other-objects)), written `F`, `Self.F` or as a
 property that reads or stores the field itself. Fields of other types (dynamic
 arrays, records) are not, and a method that uses one is `unknown`. The fields of
-[other objects](#pointers-and-other-objects) can be read, not stored in.
+[other objects](#pointers-and-other-objects) are followed too, by what the object is.
 
 ```pascal
 type
@@ -564,9 +564,12 @@ end;
   until a call of a routine without a `modifies` clause: that may change any
   field of any object. In a method, `X.F` is `F` when `X` is `Self`, so a store in
   `F` changes it unless `X <> Self` is known.
-- Storing in a field of another object (`S.Window := 0`), calling its methods,
-  and fields of the types that are not followed (records, sets, owned ones) are
-  `unknown`.
+- A store (`S.Window := 0`, `Inc(S.Window, N)`, `S.Items[I] := 0`, or `S.Window` as
+  a `var` argument) changes that field of `S`, and so of each other variable that
+  can be the same object. A `requires A <> B` says that two are not.
+- Calling a method of another object, storing an element of a dynamic array that
+  is a field, and fields of the types that are not followed (records, sets, owned
+  ones) are `unknown`.
 - **What is assumed**: that an object which is not `nil` was not freed, that its
   fields hold values of their types, that no other thread changes them, and that
   a `var` parameter is not one of them (rule O21 of
@@ -576,11 +579,25 @@ Nothing is known of what a pointer points to. A routine that reads or stores
 there (`P^`, `P^.F`), takes an address (`@X`) or does arithmetic on a pointer is
 `unknown`. In a report a pointer or an object is `nil` or `not nil`.
 
-A `modifies` clause can name globals and the fields of the routine's own `Self`,
-not those of another object. So a routine that stores in an object it got must
-not say `modifies nothing`: a caller may have passed its `Self`. `verify` does not
-find that mistake. The routine is `unknown`, and the line of its caller ends in
-`if ... is right (it is unknown)`.
+A `modifies` clause names the field of an object by one of its names: a
+parameter, a global or a field of `Self`, or a field of one of those.
+
+```pascal
+procedure Widen(S: TStream; N: Integer);
+  requires (S <> nil) and (N >= 0) and (S.Window <= MaxInt - N);
+  ensures S.Window = old(S.Window) + N;
+  modifies S.Window;
+begin
+  S.Window := S.Window + N;
+end;
+```
+
+The object is the one that `S` is when the routine is called, whatever is
+assigned to `S` later. After `Widen(A, 1)` a caller has forgotten `A.Window`, and
+`B.Window` unless it knows that `B <> A`; it still knows every other field. A
+store in an object that no clause names fails (`changes 'Window' of an object,
+which the modifies clause does not name`), so also in a routine that says
+`modifies nothing`.
 
 ## Records and strings
 

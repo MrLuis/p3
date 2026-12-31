@@ -2260,6 +2260,23 @@ bool Checker::isNothing(Expr *E) const{
 }
 
 
+/// Is E the field of an object: of a parameter, a global, a field of Self, or
+/// of such a field, and so on?
+static bool fieldOfObject(Expr *E, const RoutineDecl *R) {
+  if (!llvm::isa<FieldExpr>(E))
+    return false;
+  while (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+    if (!llvm::isa_and_nonnull<ClassType>(F->getBase()->getType()) ||
+        !llvm::isa_and_nonnull<FieldDecl>(F->getMember()))
+      return false;
+    E = F->getBase();
+  }
+  auto *N = llvm::dyn_cast<NameRefExpr>(E);
+  return N && llvm::isa_and_nonnull<VarDecl, FieldDecl>(N->getDecl()) &&
+         (!N->getWith() || (N->getWith()->IsSelf && !N->getWith()->Helper)) &&
+         N->getDecl() != R->getResultVar();
+}
+
 /// The `requires` (or `ensures`) clauses of R: Boolean, and calling nothing
 /// that writes to its arguments.
 void Checker::checkContracts(RoutineDecl *R, bool Ensures){
@@ -2288,7 +2305,8 @@ void Checker::checkContracts(RoutineDecl *R, bool Ensures){
       bool Field = N && N->getWith() && N->getWith()->IsSelf &&
                    !N->getWith()->Helper && R->getClass() &&
                    llvm::isa_and_nonnull<FieldDecl>(N->getDecl());
-      if (!T->isError() && !Field &&
+      // (and a field of an object: of a parameter, a global, a field, ...)
+      if (!T->isError() && !Field && !fieldOfObject(C.Cond, R) &&
           (!V || N->getWith() || V->isParam() || V->getOwner() == R ||
            V == R->getResultVar()))
         Diags.error(C.Cond->getBeginLoc(),

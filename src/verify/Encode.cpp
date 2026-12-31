@@ -740,6 +740,13 @@ bool holdsAddress(Type *T) {
   return false;
 }
 
+/// The variable or the field that a modifies clause names (null: nothing).
+Decl *modified(const RoutineDecl::Contract &C) {
+  if (auto *F = llvm::dyn_cast<FieldExpr>(C.Cond))
+    return F->getFieldDecl();
+  return llvm::cast<NameRefExpr>(C.Cond)->getDecl();
+}
+
 /// Can F keep the address of what it gets by reference? It has to leave it
 /// somewhere: in what it changes, in what a parameter leads to, or in its
 /// result.
@@ -748,7 +755,7 @@ bool mayKeep(const RoutineDecl *F) {
   for (const RoutineDecl::Contract &C : F->getContracts())
     if (C.Modifies) {
       Lists = true;
-      Decl *D = llvm::cast<NameRefExpr>(C.Cond)->getDecl();
+      Decl *D = modified(C);
       if (auto *V = llvm::dyn_cast_or_null<VarDecl>(D);
           V && holdsAddress(V->getType()))
         return true;
@@ -770,6 +777,8 @@ struct ArrayTerm {
   int Index = -1; ///< its variable, or -1: a callee's parameter
   int Heap = -1; ///< of a field of another object: the variable for that field
   int Own = -1;  ///< and that of Self's, if the object can be Self
+  FieldExpr *Place = nullptr;  ///< it, as it is written
+  std::string Object, Whole;   ///< the object, and all of the field
   /// Of a row of an array of arrays: where it is in the variable.
   std::vector<std::string> Path;
   bool Shared = false; ///< it is, or is in, a dynamic array that may be another's
@@ -847,6 +856,12 @@ class Encoder {
     /// The field of every object (O21), an array indexed by the object; its
     /// Length is another one, of the lengths.
     bool IsHeap = false;
+    /// The field of one object, for a statement that stores there: what it gets
+    /// goes to the variables Heap and (if the object can be Self) Own. Text: as
+    /// it is written.
+    bool IsCell = false;
+    int Heap = -1, Own = -1;
+    std::string Object = "", Text = "";
     ArrayInfo A;
     int Length = -1; ///< the variable holding an array's length
     int Sole = -1;   ///< the variable that is IsSole, of a dynamic array
@@ -878,8 +893,11 @@ class Encoder {
   bool UsesObjects = false; ///< the fields of other objects
   /// The constant that each field read of an object is, by its term.
   std::map<std::string, std::string> FieldReads;
+  /// Those that are known to be of their type, and on which path.
+  std::set<std::pair<std::string, std::string>> RangedReads;
   /// Those that a counterexample can show: as written, and the constant.
   std::vector<std::pair<std::string, std::string>> ShownReads;
+  llvm::SmallVector<unsigned, 2> Cells; ///< those that the statement uses
   size_t ReadCommands = 0; ///< how many commands only say what those are
   bool UsesNonLocals = false, HasVarParams = false, HasRefArrays = false;
 
@@ -1018,6 +1036,8 @@ private:
   llvm::SmallPtrSet<const RoutineDecl *, 4> Measured;
 
   void written(unsigned I) {
+    if (Vars[I].IsCell)
+      return;
     for (const Stmt *L : Recording)
       Writes[L].insert({Vars[I].D, Vars[I].Part});
   }
@@ -1071,7 +1091,9 @@ private:
   /// A variable in a report.
   static std::string shown(const Var &V) {
     std::string Name = V.D->getName().Spelling.str();
-    if (V.Field)
+    if (!V.Text.empty())
+      Name = V.Text;
+    else if (V.Field)
       Name += "." + V.Field->getName().Spelling.str();
     return V.IsLength ? "Length(" + Name + ")" : Name;
   }
@@ -1085,11 +1107,24 @@ private:
     if (Path == "false")
       return;
     std::vector<std::pair<std::string, std::string>> All;
+    auto Same = [&](unsigned I) {
+      return current(I) == (I < Before.size() && !Before[I].empty()
+                                ? Before[I]
+                                : Vars[I].Initial);
+    };
+    // (the field of one object that changed says more than all of the field;
+    // what is known of it is said of the latter)
+    std::map<std::string, std::string> Whole;
+    std::set<int> Parts;
+    for (unsigned I = 0; I < Vars.size(); ++I)
+      if (Vars[I].IsCell && !Same(I)) {
+        Parts.insert(Vars[I].Heap);
+        Whole[current(I)] = current(static_cast<unsigned>(Vars[I].Heap));
+      }
     for (unsigned I = 0; I < Vars.size(); ++I) {
       const Var &V = Vars[I];
-      std::string Old =
-          I < Before.size() && !Before[I].empty() ? Before[I] : V.Initial;
-      if (V.IsLive || V.IsFreed || V.IsOwner || V.IsSole || current(I) == Old)
+      if (V.IsLive || V.IsFreed || V.IsOwner || V.IsSole || Same(I) ||
+          Parts.count(static_cast<int>(I)))
         continue;
       All.push_back({shown(V) + (V.IsArray                        ? "[]"
                                  : static_cast<int>(I) == Counter ? ":"
@@ -1121,7 +1156,9 @@ private:
     for (const auto &[Name, Constant] : All) {
       Text += " " + Name + "=" + Constant;
       llvm::StringRef Plain = Name;
-      if (!Plain.ends_with(":") && !Known(Constant)) {
+      auto All = Whole.find(Constant);
+      if (!Plain.ends_with(":") && !Known(Constant) &&
+          (All == Whole.end() || !Known(All->second))) {
         Plain.consume_back("[]");
         Free += " " + Plain.str();
       }
@@ -1168,7 +1205,7 @@ private:
     O.Message = Message;
     for (const Var &V : Vars)
       if ((V.D->isParam() || V.D->getOwner() != Cur) && !V.IsArray &&
-          !V.IsSole && startOf(V.D, V.V).empty())
+          !V.IsCell && !V.IsSole && startOf(V.D, V.V).empty())
         O.Inputs.push_back({shown(V), V.Initial});
     O.Inputs.insert(O.Inputs.end(), ShownReads.begin(), ShownReads.end());
     std::string Claim = implies(Path, Goal);
@@ -1662,6 +1699,27 @@ private:
     std::string C = declare(baseName(I), Vars[I].Sort);
     assume(app("=", C, Term));
     setCurrent(I, C);
+    writeBack(I);
+  }
+
+  /// What the variable I has now, if it is a field of an object (see IsCell),
+  /// is that field's.
+  void writeBack(unsigned I) {
+    if (!Vars[I].IsCell)
+      return;
+    const std::string Object = Vars[I].Object, Now = current(I);
+    const int Own = Vars[I].Own;
+    if (Object != SelfRef) {
+      unsigned Heap = static_cast<unsigned>(Vars[I].Heap);
+      assign(Heap, "(store " + current(Heap) + " " + Object + " " + Now + ")");
+    }
+    if (Own < 0)
+      return;
+    unsigned O = static_cast<unsigned>(Own);
+    assign(O, Object == SelfRef ? Now
+                                : "(ite (= " + Object + " " + SelfRef + ") " +
+                                      Now + " " + current(O) + ")");
+    setSole(O, false);
   }
 
   /// Term, a number of type From, as a Double or a Single: rounded to nearest,
@@ -1745,27 +1803,35 @@ private:
   /// A routine with a modifies clause changes nothing outside it that the
   /// clause does not name.
   /// (Field: of Self, which is outside the routine too)
+  void mayModify(unsigned I, SourceLocation L) {
+    if (Vars[I].IsCell)
+      mayStore(Vars[I].Field, Vars[I].Object, L);
+    else
+      mayModify(Vars[I].D, L, Vars[I].Field);
+  }
+  void mayStore(const FieldDecl *F, std::string Object, SourceLocation L);
   void mayModify(const VarDecl *D, SourceLocation L,
                  const FieldDecl *Field = nullptr) {
-    const Decl *Named = isSelf(D) ? static_cast<const Decl *>(Field) : D;
-    Mine.Modified.insert(Named);
-    llvm::StringRef Name =
-        isSelf(D) ? Field->getName().Spelling : D->getName().Spelling;
+    if (isSelf(D)) {
+      mayStore(Field, "", L);
+      return;
+    }
+    Mine.Modified.insert(D);
     if (D->isTypedConst()) // (what is passed as const may be the same one)
       notElidable("it changes the typed constant '" +
                   D->getName().Spelling.str() + "'");
-    if (D->getOwner() == Cur && !isSelf(D))
+    if (D->getOwner() == Cur)
       return;
     bool Any = false;
     for (const RoutineDecl::Contract &C : Cur->getContracts())
       if (C.Modifies) {
         Any = true;
-        if (llvm::cast<NameRefExpr>(C.Cond)->getDecl() == Named)
+        if (modified(C) == D)
           return;
       }
     if (Any)
       check("false",
-            "changes '" + Name.str() +
+            "changes '" + D->getName().Spelling.str() +
                 "', which the modifies clause does not name",
             L, false);
   }
@@ -1773,7 +1839,7 @@ private:
   /// Stores Term, a value of type From, in the variable.
   void store(unsigned I, const std::string &Term, const Values &From,
              SourceLocation L) {
-    mayModify(Vars[I].D, L, Vars[I].Field);
+    mayModify(I, L);
     assign(I, convert(Term, From, Vars[I].V, L));
   }
 
@@ -1804,6 +1870,7 @@ private:
     if (Path != "true") // (as it was where the call is not made)
       assume(app("=>", app("not", Path), app("=", C, Old)));
     setCurrent(I, C);
+    writeBack(I);
   }
 
   Flow flow() const { return {Path, Now}; }
@@ -1834,7 +1901,9 @@ private:
   /// (Text: where a string is wanted, what the result is.)
   void change(unsigned I, const std::string &Name, SourceLocation L);
   bool mayChange(const RoutineDecl *F, const std::string &Name, Receiver On,
-                 bool New, SourceLocation L);
+                 bool New, SourceLocation L,
+                 llvm::ArrayRef<unsigned> Fields = {});
+  bool changesAny(FieldExpr *E, const std::string &Name, SourceLocation L);
   bool evaluate(Expr *E, Type *To);
   bool newObject(Expr *E);
   void raise(RaiseStmt *S);
@@ -1909,9 +1978,10 @@ private:
   /// is to use after its next operands: a call there must not change them (O11).
   std::vector<unsigned> Reading;
   struct Reads {
+    Encoder &E;
     std::vector<unsigned> &List;
     size_t Mark;
-    explicit Reads(Encoder &E) : List(E.Reading), Mark(List.size()) {}
+    explicit Reads(Encoder &E) : E(E), List(E.Reading), Mark(List.size()) {}
     ~Reads() { release(); }
     void release() { List.resize(Mark); }
     void add(int I) {
@@ -1919,8 +1989,15 @@ private:
         List.push_back(static_cast<unsigned>(I));
     }
     void add(const ArrayTerm &T) {
-      add(T.Index >= 0 ? T.Index : T.Heap);
+      add(T.Index);
+      add(T.Heap);
       add(T.Own);
+    }
+    /// (The field of an object: what it is a part of.)
+    void addVar(unsigned I) {
+      add(static_cast<int>(I));
+      add(E.Vars[I].Heap);
+      add(E.Vars[I].Own);
     }
   };
   std::string select(IndexExpr *E);
@@ -2006,18 +2083,18 @@ private:
   bool nilTest(BinaryExpr *E, std::string &Out);
   /// The field of another object that E reads (o.F, or a property that is one),
   /// if fields of its type are followed; else null.
-  FieldDecl *objectField(FieldExpr *E) const;
+  FieldDecl *objectField(FieldExpr *E, bool Write = false) const;
   std::string pathText(Expr *E) const;
   bool atStart(Expr *E) const;
   std::string object(FieldExpr *E);
   std::string readField(FieldExpr *E, FieldDecl *F, const std::string &Object,
                         bool Length, int *OwnVar = nullptr);
   bool objectArray(FieldExpr *E, FieldDecl *F, ArrayTerm &T);
-  std::string storing(const ArrayTerm &T) const {
-    return "storing in the field '" +
-           Vars[static_cast<unsigned>(T.Heap)].Field->getName().Spelling.str() +
-           "' of another object";
-  }
+  int cell(FieldExpr *E, FieldDecl *F, const std::string &Object,
+           const std::string &Now, const std::string &Length, int Own);
+  int scalarPlace(FieldExpr *E, FieldDecl *F);
+  bool place(Expr *E, ArrayTerm &T);
+  bool ofObject(Expr *E);
   /// What a reason calls the field that E reads, or (Write) stores in.
   std::string fieldText(FieldExpr *E, bool Write) const;
   /// The variable E.f is, or -1.
@@ -2040,7 +2117,7 @@ private:
   void call(ProcCallStmt *S);
   std::optional<int64_t> sizeOf(Type *T);
   bool bytes(Expr *E, ArrayTerm &T, std::string &Start, std::string &Room,
-             int64_t &Size);
+             int64_t &Size, bool Write);
   std::string overwrite(const ArrayTerm &T, const std::string &Start,
                         const std::string &N, const std::string &With,
                         const std::string &From, const std::string &FromStart);
@@ -2227,12 +2304,10 @@ std::string Encoder::element(ArrayTerm &T, Expr *Index, SourceLocation L) {
   Reads Held(*this);
   if (T.A.String)
     Held.add(T);
+  else if (T.Heap >= 0) // (what was read of an object is not read again)
+    Held.add(T);
   else if (T.A.Dyn && T.Index >= 0)
     Held.add(Vars[static_cast<unsigned>(T.Index)].Length);
-  else { // (what was read of an object is not read again)
-    Held.add(T.Heap);
-    Held.add(T.Own);
-  }
   std::string K = expr(Index);
   if (failed())
     return "0";
@@ -2324,12 +2399,8 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
     return;
   }
   ArrayTerm T;
-  if (!array(Target->getBase(), T))
+  if (!place(Target->getBase(), T))
     return;
-  if (T.Heap >= 0) {
-    unsupported(storing(T), Target->getBeginLoc());
-    return;
-  }
   if (T.Shared) { // (another variable may be the same array)
     unsupported("writing an element of a dynamic array",
                 Target->getBeginLoc());
@@ -2349,7 +2420,7 @@ void Encoder::assignElement(AssignStmt *A, IndexExpr *Target) {
                 Target->getBeginLoc());
     return;
   }
-  mayModify(Vars[I].D, Target->getBeginLoc(), Vars[I].Field);
+  mayModify(I, Target->getBeginLoc());
   std::string Value = convert(V, valuesOf(A->getValue()->getType()), T.A.Elem,
                               A->getValue()->getBeginLoc());
   ElementWrite W{T.A, T.Term, "", T.Length, K, Value};
@@ -2883,7 +2954,7 @@ void Encoder::setText(const ArrayTerm &To, const ArrayTerm &From,
     return;
   }
   unsigned I = static_cast<unsigned>(To.Index);
-  mayModify(Vars[I].D, L, Vars[I].Field);
+  mayModify(I, L);
   assign(I, From.Term);
   assign(static_cast<unsigned>(Vars[I].Length), From.Length);
 }
@@ -2910,10 +2981,15 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
   if (Insert && !stringValue(Args[0], AnyLength, From))
     return;
   Held.add(From);
+  // (the object first, as the compiled program does)
+  const bool Object = ofObject(Var);
+  if (Object && !place(Var, Old))
+    return;
+  Held.add(Old);
   std::string I = Kind == BuiltinKind::SetLength ? wholeInt(Args[1])
                                                  : longInt(Args[Insert ? 2 : 1]);
   std::string N = Kind == BuiltinKind::Delete ? longInt(Args[2]) : "";
-  if (failed() || !array(Var, Old))
+  if (failed() || (!Object && !array(Var, Old)))
     return;
   int64_t Capacity = Old.A.Capacity;
   std::string Sel;
@@ -2980,12 +3056,17 @@ void Encoder::editText(ProcCallStmt *S, BuiltinKind Kind) {
 void Encoder::setLength(ProcCallStmt *S) {
   Expr *Var = S->getArgs()[0];
   ArrayTerm Old;
+  Reads Held(*this);
+  const bool Object = ofObject(Var);
+  if (Object && !place(Var, Old))
+    return;
+  Held.add(Old);
   std::string N = wholeInt(S->getArgs()[1]);
   if (ArrayInfo A; !failed() && (!arrayOf(Var->getType(), A) || !A.Inner.empty()))
     unsupported("'" + S->getCallee().Spelling.str() +
                     "' of this type: " + typeText(Var->getType()),
                 S->getBeginLoc());
-  if (failed() || !array(Var, Old))
+  if (failed() || (!Object && !array(Var, Old)))
     return;
   if (Old.Index < 0 || !Old.Path.empty()) {
     unsupported("assigning to this: " + exprText(Var), Var->getBeginLoc());
@@ -3010,7 +3091,7 @@ void Encoder::setLength(ProcCallStmt *S) {
               app("select", Old.Term, "pas_i") + " " + Zero +
               "))) :pattern (" + Sel + ")))");
   unsigned I = static_cast<unsigned>(Old.Index);
-  mayModify(Vars[I].D, Var->getBeginLoc(), Vars[I].Field);
+  mayModify(I, Var->getBeginLoc());
   assign(I, New);
   assign(static_cast<unsigned>(Vars[I].Length), Length);
   setSole(I, true);
@@ -3085,10 +3166,10 @@ VarDecl *Encoder::objectName(Expr *Base) {
   return V;
 }
 
-FieldDecl *Encoder::objectField(FieldExpr *E) const {
+FieldDecl *Encoder::objectField(FieldExpr *E, bool Write) const {
   if (!llvm::isa_and_nonnull<ClassType>(E->getBase()->getType()))
     return nullptr;
-  FieldDecl *F = fieldOf(E->getMember(), /*Write=*/false);
+  FieldDecl *F = fieldOf(E->getMember(), Write);
   ArrayInfo A;
   if (!F || F->isOwned() || F->isShared() ||
       (valuesOf(F->getType()).Sort.empty() && !selfArray(F->getType(), A)))
@@ -3193,9 +3274,13 @@ std::string Encoder::readField(FieldExpr *E, FieldDecl *F,
       size_t Before = R.Commands.size();
       It->second = declare("read." + baseName(I), Sort);
       assume(app("=", It->second, Term));
-      if (Ranged && V.Sort == "Int")
-        assume(within(It->second, V));
       ReadCommands += R.Commands.size() - Before;
+    }
+    // (only here: elsewhere what was stored need not fit)
+    if (Ranged && V.Sort == "Int" && Path != "false" &&
+        RangedReads.insert({It->second, Path}).second) {
+      assume(implies(Path, within(It->second, V)));
+      ++ReadCommands;
     }
     return It->second;
   };
@@ -3228,13 +3313,145 @@ bool Encoder::objectArray(FieldExpr *E, FieldDecl *F, ArrayTerm &T) {
   std::string O = object(E);
   if (failed())
     return false;
-  T.Term = readField(E, F, O, false, &T.Own);
+  T.Place = E;
+  T.Object = O;
+  T.Term = T.Whole = readField(E, F, O, false, &T.Own);
   T.Heap = static_cast<int>(VarIndex.lookup(Objects->variable(
       F, llvm::cast<ClassType>(E->getBase()->getType()))));
   if (!T.A.Static)
     T.Length = readField(E, F, O, true);
   T.Shared = T.A.Dyn;
   return !failed();
+}
+
+/// The variable for a store in the field F of Object, which E is: it has the
+/// value Now (an array: of the length Length). Own: see readField.
+int Encoder::cell(FieldExpr *E, FieldDecl *F, const std::string &Object,
+                  const std::string &Now, const std::string &Length, int Own) {
+  VarDecl *D =
+      Objects->variable(F, llvm::cast<ClassType>(E->getBase()->getType()));
+  const unsigned Heap = heap(F, D);
+  auto Find = [&](unsigned Of, bool IsLength) {
+    for (unsigned I = 0; I < Vars.size(); ++I)
+      if (Vars[I].IsCell && Vars[I].Heap == static_cast<int>(Of) &&
+          !llvm::is_contained(Cells, I))
+        return I;
+    Var V{D, valuesOf(F->getType()), "", ""};
+    V.Sort = V.V.Sort;
+    if (IsLength || V.Sort.empty()) {
+      selfArray(F->getType(), V.A);
+      V.Sort = IsLength ? "Int" : V.A.sort();
+      V.IsArray = !IsLength;
+      V.IsLength = IsLength;
+      if (IsLength) {
+        V.V = range(0, V.A.Capacity);
+        V.A = ArrayInfo();
+      }
+    }
+    V.IsCell = true;
+    V.Part = 2; // (not one that a loop writes)
+    V.Field = F;
+    V.Heap = static_cast<int>(Of);
+    Vars.push_back(V);
+    return static_cast<unsigned>(Vars.size() - 1);
+  };
+  auto Set = [&](unsigned I, int OwnVar, const std::string &Term) {
+    Cells.push_back(I);
+    Vars[I].Object = Object;
+    Vars[I].Text = pathText(E);
+    Vars[I].Own = OwnVar;
+    setCurrent(I, Term);
+  };
+  const unsigned I = Find(Heap, false);
+  Set(I, Own, Now);
+  if (int Of = Vars[Heap].Length; Of >= 0) {
+    const unsigned L = Find(static_cast<unsigned>(Of), true);
+    Set(L, Own < 0 ? -1 : Vars[static_cast<unsigned>(Own)].Length, Length);
+    Vars[I].Length = static_cast<int>(L);
+  }
+  return static_cast<int>(I);
+}
+
+/// The same for a field F that is a number, a Boolean, a pointer and so on; -1
+/// (reported) if it cannot be followed.
+int Encoder::scalarPlace(FieldExpr *E, FieldDecl *F) {
+  std::string O = object(E);
+  if (failed())
+    return -1;
+  int Own = -1;
+  std::string Now = readField(E, F, O, false, &Own);
+  return failed() ? -1 : cell(E, F, O, Now, "", Own);
+}
+
+/// The array E, to store in it.
+bool Encoder::place(Expr *E, ArrayTerm &T) {
+  if (!array(E, T))
+    return false;
+  if (T.Heap < 0 || T.Index >= 0)
+    return true;
+  const FieldDecl *Read = Vars[static_cast<unsigned>(T.Heap)].Field;
+  FieldDecl *F = fieldOf(T.Place->getMember(), /*Write=*/true);
+  if (F != Read) {
+    unsupported("assigning to this: " + exprText(E), E->getBeginLoc());
+    return false;
+  }
+  T.Index = cell(T.Place, F, T.Object, T.Whole, T.Length, T.Own);
+  return true;
+}
+
+/// Is E, a string or a dynamic array, a field of another object?
+bool Encoder::ofObject(Expr *E) {
+  while (auto *P = llvm::dyn_cast<ParenExpr>(E))
+    E = P->getInner();
+  auto *F = llvm::dyn_cast<FieldExpr>(E);
+  return F && !namedField(E, /*Write=*/true) && !recordName(F->getBase()) &&
+         objectField(F);
+}
+
+/// The routine stores in the field F of Object (empty: of Self): one that its
+/// modifies clause names, if it has one, by what it was at the start.
+void Encoder::mayStore(const FieldDecl *F, std::string Object,
+                       SourceLocation L) {
+  Mine.Named.insert(F);
+  Mine.Modified.insert(F);
+  bool Any = false;
+  std::string One;
+  for (const RoutineDecl::Contract &C : Cur->getContracts()) {
+    if (!C.Modifies)
+      continue;
+    Any = true;
+    if (modified(C) != F)
+      continue;
+    auto *E = llvm::dyn_cast<FieldExpr>(C.Cond);
+    if (!E && Object.empty())
+      return;
+    std::string Of = Object.empty() || !E ? selfValue() : "";
+    std::string Named = Of;
+    if (E) {
+      State Saved = Now;
+      Now.clear();
+      const bool WasQuiet = Quiet, WasClause = InClause;
+      Quiet = InClause = true;
+      Named = expr(E->getBase());
+      Quiet = WasQuiet;
+      InClause = WasClause;
+      Now = Saved;
+      if (failed())
+        return;
+    }
+    if (!Object.empty())
+      Of = Object;
+    if (Of == Named)
+      return;
+    std::string Same = app("=", Of, Named);
+    One = One.empty() ? Same : app("or", One, Same);
+  }
+  if (Any)
+    check(One.empty() ? "false" : One,
+          "changes '" + F->getName().Spelling.str() + "'" +
+              (Object.empty() ? "" : " of an object") +
+              ", which the modifies clause does not name",
+          L, false);
 }
 
 std::string Encoder::fieldText(FieldExpr *E, bool Write) const {
@@ -3256,9 +3473,9 @@ std::string Encoder::fieldText(FieldExpr *E, bool Write) const {
     return "the field " + Name + " of what a pointer points to";
   if (!OfObject || !F)
     return "the field " + Name;
-  return Write ? "storing in the field " + Name + " of another object"
-               : "the field " + Name + " of another object: " +
-                     (F->isOwned() ? "owned" : typeText(F->getType()));
+  return (Write ? "storing in the field " : "the field ") + Name +
+         " of another object: " +
+         (F->isOwned() ? "owned" : typeText(F->getType()));
 }
 
 int Encoder::field(FieldExpr *E, bool Write) {
@@ -3643,7 +3860,17 @@ void Encoder::setRecord(VarDecl *To, SourceLocation At, Expr *Value) {
 void Encoder::assignArray(AssignStmt *A) {
   ArrayTerm From, To;
   Reads Held(*this);
-  if (isText(A->getTarget())) { // (a variable: nothing to evaluate)
+  if (ofObject(A->getTarget())) { // (the value first, then the object)
+    ArrayTerm Like;
+    arrayOf(A->getTarget()->getType(), Like.A);
+    if (Like.A.String ? !stringValue(A->getValue(), Like.A.Capacity, From)
+        : Like.A.Dyn  ? !dynValue(A->getValue(), Like, From)
+                      : !arrayValue(A->getValue(), From))
+      return;
+    Held.add(From);
+    if (!place(A->getTarget(), To))
+      return;
+  } else if (isText(A->getTarget())) { // (a variable: nothing to evaluate)
     if (!array(A->getTarget(), To) ||
         !stringValue(A->getValue(), To.A.Capacity, From))
       return;
@@ -3656,12 +3883,8 @@ void Encoder::assignArray(AssignStmt *A) {
     if (!arrayValue(A->getValue(), From))
       return;
     Held.add(From);
-    if (!array(A->getTarget(), To))
+    if (!place(A->getTarget(), To)) // (a row of one, too)
       return;
-  }
-  if (To.Heap >= 0) {
-    unsupported(storing(To), A->getTarget()->getBeginLoc());
-    return;
   }
   if (To.Index < 0 || From.A.Dyn != To.A.Dyn ||
       From.A.String != To.A.String || From.A.Static != To.A.Static ||
@@ -3672,7 +3895,7 @@ void Encoder::assignArray(AssignStmt *A) {
     return;
   }
   unsigned I = static_cast<unsigned>(To.Index);
-  mayModify(Vars[I].D, A->getTarget()->getBeginLoc(), Vars[I].Field);
+  mayModify(I, A->getTarget()->getBeginLoc());
   handOver(From, A->getValue()->getBeginLoc());
   assign(I, put(current(I), To.Path, 0, From.Term));
   if (Vars[I].Length >= 0)
@@ -4166,9 +4389,12 @@ std::string Encoder::expand(RoutineDecl *F, const std::string &Name,
 
 /// The variable is one that a call of Name may change.
 void Encoder::change(unsigned I, const std::string &Name, SourceLocation L) {
-  if (llvm::is_contained(Reading, I))
+  auto Held = [&](int V) {
+    return V >= 0 && llvm::is_contained(Reading, static_cast<unsigned>(V));
+  };
+  if (Held(static_cast<int>(I)) || Held(Vars[I].Heap) || Held(Vars[I].Own))
     unsupported("a call of '" + Name + "', which may change '" +
-                    (Vars[I].IsHeap ? shown(Vars[I])
+                    (Vars[I].IsHeap || Vars[I].IsCell ? shown(Vars[I])
                                     : Vars[I].D->getName().Spelling.str()) +
                     "' while the expression uses it",
                 L);
@@ -4249,7 +4475,7 @@ void Encoder::passOn(RoutineDecl *F, Receiver On, bool Changing) {
     for (const RoutineDecl::Contract &C : F->getContracts())
       if (C.Modifies) {
         Lists = true;
-        if (const Decl *D = llvm::cast<NameRefExpr>(C.Cond)->getDecl())
+        if (const Decl *D = modified(C))
           Mine.Named.insert(D);
       }
   if (Lists)
@@ -4312,15 +4538,63 @@ bool Encoder::leaves(RoutineDecl *F, const std::string &Name, const VarDecl *D,
   return true;
 }
 
+/// The call of Name changes the field E of some object: which one is not known.
+bool Encoder::changesAny(FieldExpr *E, const std::string &Name,
+                         SourceLocation L) {
+  FieldDecl *F = objectField(E, /*Write=*/true);
+  if (!F) {
+    unsupported(fieldText(E, /*Write=*/true), L);
+    return false;
+  }
+  unsigned I = heap(F, Objects->variable(F, llvm::cast<ClassType>(
+                                                E->getBase()->getType())));
+  llvm::SmallVector<int, 4> All{static_cast<int>(I), Vars[I].Length};
+  if (VarDecl *Self = Cur->getSelfVar(); isSelf(Self))
+    if (llvm::ArrayRef<FieldDecl *> Fields = allFieldsOf(Self->getType());
+        llvm::is_contained(Fields, F)) {
+      int Own = fields(Self, L)[static_cast<size_t>(llvm::find(Fields, F) -
+                                                    Fields.begin())];
+      if (Own >= 0) {
+        All.push_back(Own);
+        All.push_back(Vars[static_cast<unsigned>(Own)].Length);
+      }
+    }
+  Mine.Named.insert(F);
+  Mine.Modified.insert(F);
+  if (llvm::any_of(Cur->getContracts(), [](const RoutineDecl::Contract &C) {
+        return C.Modifies;
+      }))
+    check("false",
+          "calls '" + Name + "', which changes '" +
+              F->getName().Spelling.str() + "' of an object",
+          L, false);
+  for (int V : All)
+    if (V >= 0)
+      change(static_cast<unsigned>(V), Name, L);
+  return !failed();
+}
+
 /// Forgets what F may change by name; false if that is not understood. New: F
 /// makes an object, and the fields it names are that one's.
 bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
-                        Receiver On, bool New, SourceLocation L) {
+                        Receiver On, bool New, SourceLocation L,
+                        llvm::ArrayRef<unsigned> Fields) {
   bool Lists = false;
+  for (unsigned I : Fields) {
+    mayModify(I, L);
+    change(I, Name, L);
+    if (int Length = Vars[I].Length; Length >= 0)
+      change(static_cast<unsigned>(Length), Name, L);
+  }
   for (const RoutineDecl::Contract &C : F->getContracts()) {
     if (!C.Modifies)
       continue;
     Lists = true;
+    if (auto *E = llvm::dyn_cast<FieldExpr>(C.Cond)) {
+      if (New && !changesAny(E, Name, L))
+        return false;
+      continue;
+    }
     auto *Named = llvm::cast<NameRefExpr>(C.Cond);
     if (auto *Field = llvm::dyn_cast_or_null<FieldDecl>(Named->getDecl())) {
       if (New)
@@ -4360,6 +4634,8 @@ bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
     mayReach(F);
     for (unsigned I = 0; I < Vars.size(); ++I) {
       const VarDecl *D = Vars[I].D;
+      if (Vars[I].IsCell)
+        continue;
       if (D->getOwner() != Cur || D->isCaptured() || D->isVarParam() ||
           D->isTypedConst() || isSelf(D) || Kept.contains(D))
         change(I, Name, L);
@@ -4374,7 +4650,7 @@ bool Encoder::mayChange(const RoutineDecl *F, const std::string &Name,
   // it is only that of a variable that nothing else can reach. (A routine with a
   // modifies clause writes none that is shared, but may share one.)
   for (unsigned I = 0; I < Vars.size(); ++I) {
-    if (!Vars[I].IsArray || !Vars[I].A.Dyn)
+    if (!Vars[I].IsArray || !Vars[I].A.Dyn || Vars[I].IsCell)
       continue;
     const VarDecl *D = Vars[I].D;
     if (sole(static_cast<int>(I)) && D->getOwner() == Cur &&
@@ -4438,7 +4714,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
     for (const RoutineDecl::Contract &C : F->getContracts())
       if (C.Modifies) {
         Lists = true;
-        Changes |= llvm::cast<NameRefExpr>(C.Cond)->getDecl() == Named;
+        Changes |= modified(C) == Named;
       }
     if (((Outside && (Changes || !Lists)) ||
          (D->getOwner() == Cur && D->isCaptured() && F->getParent())) &&
@@ -4460,19 +4736,31 @@ std::string Encoder::invoke(RoutineDecl *Written,
     }
     return true;
   };
+  // Can the variables A and B be the same place?
+  auto Same = [&](unsigned A, unsigned B) {
+    auto In = [&](int V, unsigned I) {
+      return V >= 0 && (V == static_cast<int>(I) || V == Vars[I].Heap ||
+                        V == Vars[I].Own);
+    };
+    return In(static_cast<int>(A), B) || In(Vars[A].Heap, B) ||
+           In(Vars[A].Own, B);
+  };
   auto ByName = [&](const VarDecl *P, const FieldDecl *Field, unsigned I,
                     SourceLocation At) {
     const VarDecl *D = Vars[I].D;
     if (D->isVarParam())
       passOn(F, On, true);
-    const FieldDecl *Of = isSelf(D) ? Vars[I].Field : nullptr;
-    if (isSelf(D) && !apart(F, Name, D, Of, On)) {
+    const bool OfObject = Vars[I].IsCell;
+    const FieldDecl *Of = isSelf(D) || OfObject ? Vars[I].Field : nullptr;
+    if ((isSelf(D) || OfObject) && !apart(F, Name, D, Of, On)) {
       unsupported("passing the field '" + Vars[I].Field->getName().Spelling.str() +
-                      "' of Self as a var parameter",
+                      (OfObject ? "' of an object" : "' of Self") +
+                      " as a var parameter",
                   At);
       return false;
     }
-    if (!isSelf(D) && (D->getOwner() != Cur || D->isTypedConst()) &&
+    if (!isSelf(D) && !OfObject &&
+        (D->getOwner() != Cur || D->isTypedConst()) &&
         !apart(F, Name, D, nullptr, On)) {
       unsupported("passing the global '" + D->getName().Spelling.str() +
                       "' as a var parameter",
@@ -4487,7 +4775,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       return false;
     }
     for (const VarArg &Other : ByVar)
-      if (Other.I == I) {
+      if (Same(Other.I, I)) {
         unsupported("the same variable for two var parameters", At);
         return false;
       }
@@ -4563,6 +4851,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
       if (Text ? !stringValue(A, PA.Capacity, Arg)
           : PA.Dyn && !P->isVarParam() ? !dynValue(A, Like, Arg)
           : Copied                     ? !arrayValue(A, Arg)
+          : P->isVarParam()            ? !place(A, Arg)
                                        : !array(A, Arg))
         return "0";
       // An open array takes another array as 0..length-1; a static one the
@@ -4591,11 +4880,15 @@ std::string Encoder::invoke(RoutineDecl *Written,
         return "0";
       ByConst.push_back(static_cast<unsigned>(Arg.Index));
     }
-    if (IsArray && P->isConstParam() && Arg.Heap >= 0 &&
-        !ByReference(Vars[static_cast<unsigned>(Arg.Heap)].D,
-                     Vars[static_cast<unsigned>(Arg.Heap)].Field,
-                     A->getBeginLoc()))
-      return "0";
+    if (IsArray && P->isConstParam() && Arg.Heap >= 0) {
+      if (!ByReference(Vars[static_cast<unsigned>(Arg.Heap)].D,
+                       Vars[static_cast<unsigned>(Arg.Heap)].Field,
+                       A->getBeginLoc()))
+        return "0";
+      ByConst.push_back(static_cast<unsigned>(Arg.Heap));
+      if (Arg.Own >= 0)
+        ByConst.push_back(static_cast<unsigned>(Arg.Own));
+    }
     if (P->isVarParam()) {
       int I = IsArray ? Arg.Index : target(A);
       if (I < 0) {
@@ -4607,6 +4900,8 @@ std::string Encoder::invoke(RoutineDecl *Written,
         handOver(static_cast<unsigned>(I), A->getBeginLoc());
       if (!ByName(P, nullptr, static_cast<unsigned>(I), A->getBeginLoc()))
         return "0";
+      if (Vars[static_cast<unsigned>(I)].IsCell) // (it is not read again)
+        Held.addVar(static_cast<unsigned>(I));
     } else if (IsArray) {
       Held.add(Arg);
       Values_[P] = Arg.Term;
@@ -4634,7 +4929,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
   };
   Pass();
   for (const VarArg &V : ByVar)
-    if (llvm::is_contained(ByConst, V.I)) {
+    if (llvm::any_of(ByConst, [&](unsigned I) { return Same(V.I, I); })) {
       unsupported("the same variable for a var and a const parameter", L);
       return "0";
     }
@@ -4710,7 +5005,34 @@ std::string Encoder::invoke(RoutineDecl *Written,
   llvm::DenseMap<const VarDecl *, std::string> Passed = Values_,
                                                PassedLengths = Lengths;
   FieldTerms PassedFields = Fields;
-  if (!mayChange(F, Name, On, false, L))
+  llvm::SmallVector<unsigned, 4> OfObjects; // (as they are at the call)
+  for (const RoutineDecl::Contract *C : Changes) {
+    auto *E = llvm::dyn_cast<FieldExpr>(C->Cond);
+    if (!E)
+      continue;
+    FieldDecl *Field = objectField(E, /*Write=*/true);
+    if (!Field) {
+      unsupported(fieldText(E, /*Write=*/true), L);
+      return "0";
+    }
+    Quiet = InClause = true;
+    Bound = Values_;
+    BoundLength = Lengths;
+    BoundField = Fields;
+    int I = -1;
+    if (ArrayTerm T; !valuesOf(Field->getType()).Sort.empty())
+      I = scalarPlace(E, Field);
+    else if (place(E, T))
+      I = T.Index;
+    Bound.clear();
+    BoundLength.clear();
+    BoundField.clear();
+    Quiet = InClause = false;
+    if (I < 0)
+      return "0";
+    OfObjects.push_back(static_cast<unsigned>(I));
+  }
+  if (!mayChange(F, Name, On, false, L, OfObjects))
     return "0";
   if (mayKeep(F)) {
     for (const VarArg &V : ByVar)
@@ -4721,7 +5043,7 @@ std::string Encoder::invoke(RoutineDecl *Written,
         keep(Vars[I].D);
   }
   for (const VarArg &V : ByVar) {
-    mayModify(Vars[V.I].D, L, Vars[V.I].Field);
+    mayModify(V.I, L);
     Change(V.I);
     if (int Length = Vars[V.I].Length; Length >= 0 && !Vars[V.I].A.Static)
       if (!V.P->getType() || !llvm::isa<OpenArrayType>(V.P->getType()))
@@ -5043,8 +5365,14 @@ int Encoder::target(Expr *E) {
   if (FieldDecl *F = namedField(E, /*Write=*/true))
     if (ArrayInfo A; !selfArray(F->getType(), A))
       return selfField(F, F->getName(), E->getBeginLoc());
-  if (auto *F = llvm::dyn_cast<FieldExpr>(E))
-    return field(F, /*Write=*/true);
+  if (auto *F = llvm::dyn_cast<FieldExpr>(E)) {
+    FieldDecl *Of = recordName(F->getBase())
+                        ? nullptr
+                        : objectField(F, /*Write=*/true);
+    return Of && !valuesOf(Of->getType()).Sort.empty()
+               ? scalarPlace(F, Of)
+               : field(F, /*Write=*/true);
+  }
   if (auto *N = llvm::dyn_cast<NameRefExpr>(E))
     if (auto *V = llvm::dyn_cast_or_null<VarDecl>(N->getDecl());
         V && !N->getWith()) {
@@ -5102,7 +5430,7 @@ std::optional<int64_t> Encoder::sizeOf(Type *T) {
 /// or an element of one. T, the array; Start, the element; Room, how many there
 /// are from it on; Size, of each in bytes.
 bool Encoder::bytes(Expr *E, ArrayTerm &T, std::string &Start,
-                    std::string &Room, int64_t &Size) {
+                    std::string &Room, int64_t &Size, bool Write) {
   while (auto *P = llvm::dyn_cast<ParenExpr>(E))
     E = P->getInner();
   Type *Array = E->getType();
@@ -5111,12 +5439,12 @@ bool Encoder::bytes(Expr *E, ArrayTerm &T, std::string &Start,
       unsupported("the bytes of a dynamic array variable", E->getBeginLoc());
       return false;
     }
-    if (!array(E, T))
+    if (!(Write ? place(E, T) : array(E, T)))
       return false;
     Start = T.A.Static ? range(T.A.Lo, T.A.Hi).Lo : "0";
   } else if (auto *X = llvm::dyn_cast<IndexExpr>(E);
              X && !X->getProperty()) {
-    if (!array(X->getBase(), T))
+    if (!(Write ? place(X->getBase(), T) : array(X->getBase(), T)))
       return false;
     Start = element(T, X->getIndex(), X->getIndex()->getBeginLoc());
     Array = X->getBase()->getType();
@@ -5217,7 +5545,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
       }
       fields(V, At);
     } else if (Nested) {
-      if (!array(X, T))
+      if (!place(X, T))
         return;
       I = T.Index;
     } else {
@@ -5225,6 +5553,9 @@ void Encoder::fillChar(ProcCallStmt *S) {
     }
     if (failed())
       return;
+    Reads Held(*this);
+    if (I >= 0 && Vars[static_cast<unsigned>(I)].IsCell)
+      Held.addVar(static_cast<unsigned>(I));
     std::string N = folded(expr(S->getArgs()[1]));
     std::string With = folded(expr(S->getArgs()[2]));
     if (failed())
@@ -5241,7 +5572,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
       std::string Z = Nested ? Zeros(A) : Zero(Vars[K].V);
       if (failed())
         return;
-      mayModify(Vars[K].D, At, Vars[K].Field);
+      mayModify(K, At);
       assign(K, Nested ? put(current(K), T.Path, 0, Z) : Z);
       return;
     }
@@ -5260,7 +5591,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
   ArrayTerm T;
   std::string Start, Room;
   int64_t Size = 0;
-  if (!bytes(X, T, Start, Room, Size))
+  if (!bytes(X, T, Start, Room, Size, /*Write=*/true))
     return;
   Reads Held(*this);
   Held.add(T);
@@ -5293,7 +5624,7 @@ void Encoder::fillChar(ProcCallStmt *S) {
   std::string Count = quotient(N, Size);
   check(app("<=", Count, Room), "FillChar writes past the end",
         S->getBeginLoc());
-  mayModify(Vars[I].D, At, Vars[I].Field);
+  mayModify(I, At);
   // (all of a static array: a constant one, which needs no quantifier)
   std::string C =
       T.A.Static && Count == Room && Start == range(T.A.Lo, T.A.Hi).Lo
@@ -5308,13 +5639,14 @@ void Encoder::moveBytes(ProcCallStmt *S) {
   ArrayTerm From, To;
   std::string FromStart, FromRoom, ToStart, ToRoom;
   int64_t FromSize = 0, ToSize = 0;
-  if (!bytes(S->getArgs()[1], To, ToStart, ToRoom, ToSize))
+  if (!bytes(S->getArgs()[1], To, ToStart, ToRoom, ToSize, /*Write=*/true))
     return;
   Reads Held(*this);
   Held.add(To);
   std::string N = folded(expr(S->getArgs()[2]));
   if (failed() ||
-      !bytes(S->getArgs()[0], From, FromStart, FromRoom, FromSize))
+      !bytes(S->getArgs()[0], From, FromStart, FromRoom, FromSize,
+             /*Write=*/false))
     return;
   SourceLocation At = S->getBeginLoc();
   if (To.Shared || To.Index < 0 || To.A.String || From.A.String) {
@@ -5335,7 +5667,7 @@ void Encoder::moveBytes(ProcCallStmt *S) {
   check(app("<=", Count, FromRoom), "Move reads past the end", At);
   check(app("<=", Count, ToRoom), "Move writes past the end", At);
   unsigned I = static_cast<unsigned>(To.Index);
-  mayModify(Vars[I].D, At, Vars[I].Field);
+  mayModify(I, At);
   handOver(From, At);
   std::string C = overwrite(To, ToStart, Count, "", From.Term, FromStart);
   assign(I, put(current(I), To.Path, 0, C));
@@ -5463,6 +5795,9 @@ void Encoder::call(ProcCallStmt *S) {
       return;
     // (the variable first, as the compiled program reads it)
     std::string Old = current(static_cast<unsigned>(I));
+    Reads Held(*this);
+    if (Vars[static_cast<unsigned>(I)].IsCell)
+      Held.addVar(static_cast<unsigned>(I));
     std::string By = Args.size() > 1 ? folded(expr(Args[1])) : "1";
     if (failed())
       return;
@@ -5490,8 +5825,7 @@ void Encoder::call(ProcCallStmt *S) {
     else
       check(within(N, To), std::string("overflow in ") + (Up ? "Inc" : "Dec"),
             At);
-    mayModify(Vars[static_cast<unsigned>(I)].D, At,
-              Vars[static_cast<unsigned>(I)].Field);
+    mayModify(static_cast<unsigned>(I), At);
     assign(static_cast<unsigned>(I), N);
     return;
   }
@@ -5530,6 +5864,8 @@ void Encoder::branch(const std::string &Cond, Stmt *ThenS, Stmt *ElseS,
     Path = ThenEnd;
   } else {
     for (unsigned I = 0; I < Vars.size(); ++I) {
+      if (Vars[I].IsCell)
+        continue;
       auto At = [&](const State &St) {
         return I < St.size() && !St[I].empty() ? St[I] : Vars[I].Initial;
       };
@@ -5761,6 +6097,7 @@ void Encoder::parts(Stmt *S) {
 }
 
 void Encoder::stmt(Stmt *S) {
+  Cells.clear(); // (the one before is done with them)
   if (!Reasons) {
     encode(S);
     return;
@@ -5883,6 +6220,8 @@ void Encoder::join(llvm::ArrayRef<Flow> Flows) {
     return I < St.size() && !St[I].empty() ? St[I] : Vars[I].Initial;
   };
   for (unsigned I = 0; I < Vars.size(); ++I) {
+    if (Vars[I].IsCell)
+      continue;
     std::string Term = At(Live.back()->Now, I);
     bool Same = true;
     for (const Flow *F : Live)
@@ -6230,7 +6569,7 @@ std::string Encoder::plainText(Expr *E) {
 /// Is variable I a number that the search looks at?
 bool Encoder::counts(unsigned I) const {
   const Var &V = Vars[I];
-  if (V.IsArray || V.IsLive || V.IsFreed || V.IsOwner || V.IsSole ||
+  if (V.IsArray || V.IsLive || V.IsFreed || V.IsOwner || V.IsSole || V.IsCell ||
       V.V.Sort != "Int" || V.V.Character)
     return false;
   if (V.IsLength)
@@ -6282,6 +6621,7 @@ std::string Encoder::claimOf(const Candidate &C) {
     R.Commands.resize(Before);
     SelfRef = SelfWas;
     FieldReads.clear();
+    RangedReads.clear();
     ShownReads.clear();
     return "";
   }
@@ -6778,6 +7118,8 @@ void Encoder::run() {
   SourceLocation Required; // (the last one)
   for (const RoutineDecl::Contract &C : Cur->getContracts())
     if (!C.Ensures) {
+      if (C.Modifies && llvm::isa<FieldExpr>(C.Cond))
+        Mine.Named.insert(modified(C));
       if (C.Modifies || C.Decreases)
         continue;
       InClause = true;
@@ -6879,7 +7221,7 @@ void Encoder::elidability() {
       notElidable(Name + " can be reached by another name");
   }
   for (const Var &V : Vars) {
-    if (V.IsHeap) {
+    if (V.IsHeap || V.IsCell) {
       notElidable("it uses the field '" + V.Field->getName().Spelling.str() +
                   "' of an object");
       continue;
