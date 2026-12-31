@@ -29,25 +29,27 @@ import sys
 import tempfile
 
 HEADER = """program re;
-{$H+}
+{$H%s}
 uses SysUtils;
 type
+  TX = %s;
   TD = 0..9;
   TE = (e0, e1, e2, e3);
   TA = array[0..9] of LongInt;
   TS = array[TD] of TD;
   TR = record a: LongInt; d: TD end;
   PI = ^LongInt;
+  PB = ^Byte;
 const
   tc: TS = (3, 1, 4, 1, 5, 9, 2, 6, 5, 3);
-  tx: string = 'abcdefghijkl';
+  tc1: TX = 'abcdefghijkl';
 """
 KINDS = ["int", "int", "int64", "byte", "sub", "sub", "enum", "rec", "arr", "arr",
          "subs", "open", "vint", "vsub", "varr", "vsubs", "vopen", "str", "str", "vstr", "vstr",
          "vchr"]
 TYPES = {"int": "LongInt", "int64": "Int64", "byte": "Byte", "sub": "TD",
          "enum": "TE", "rec": "TR", "arr": "TA", "subs": "TS",
-         "open": "array of LongInt", "str": "string", "chr": "Char"}
+         "open": "array of LongInt", "str": "TX", "chr": "Char"}
 TEXT = "(100 div (Ord(%s[1]) - 96))"  # (fails when the 'a' that the requires asks for is changed)
 ENTRY = re.compile(r"is outside its type|its checks were removed for separate ones|"
                    r"Precondition of \w+ failed")
@@ -184,9 +186,9 @@ class Gen:
                 req.append("(%s >= %d) and (%s <= %d)" % (p, bound[0], p, bound[1]))
             ps.append((p, kind, bound))
         if text:
-            read = ps[0][0] if ps[0][1] == "str" else "tx"
-            if read == "tx":
-                req.append("(Length(tx) >= 10) and (tx[1] = 'a')")
+            read = ps[0][0] if ps[0][1] == "str" else "tc1"
+            if read == "tc1":
+                req.append("(Length(tc1) >= 10) and (tc1[1] = 'a')")
         name = "F%d" % n
         out = ["function %s(%s): LongInt;" % (name, "; ".join(decl)), "  modifies nothing;"]
         if req:
@@ -229,13 +231,16 @@ class Gen:
             elif base == "str":
                 if not any("(%s, " % v in b for b in before):
                     before.append("fresh(%s, %d)" % (v, 3 if wrong and r.random() < 0.15 else 12))
-                if r.random() < 0.4:  # (another variable has the same characters)
+                if wrong and self.short and r.random() < 0.2:  # (a length above 15)
+                    after.append("PB(@%s)^ := 200" % v)
+                    self.corrupt[n] = name
+                elif r.random() < 0.4:  # (another variable has the same characters)
                     after.append("str%d := %s" % (r.choice([3, 4, (int(v[3:]) + 1) % 3]), v))
             elif base == "chr":
                 v = "chr%d" % j
                 before.append("%s := 'c'" % v)
                 if wrong and r.random() < 0.6:
-                    v = r.choice(["str0[1]", "str1[1]", "str0[5]", "tx[1]"])
+                    v = r.choice(["str0[1]", "str1[1]", "str0[5]", "tc1[1]"])
             elif base == "byte":
                 before.append("%s := %d" % (v, r.randrange(256)))
             elif base == "enum":
@@ -257,18 +262,20 @@ class Gen:
         return "%s; WriteLn('r ', %s(%s)); show" % (text, name, ", ".join(args))
 
     def program(self):
-        out = HEADER.rstrip("\n").split("\n")
+        kind = self.r.choice([("+", "string"), ("+", "string"), ("-", "string"), ("-", "string[15]")])
+        self.short = kind[1] != "string"
+        out = (HEADER % kind).rstrip("\n").split("\n")
         for n in range(self.r.randrange(4, 9)):
             out += self.routine(n)
         out += ["var int0, int1, int2, i: LongInt; big0, big1, big2: Int64; byte0, byte1, byte2: Byte;",
                 "  sub0, sub1, sub2: TD; enum0, enum1, enum2: TE; rec0, rec1, rec2: TR; arr0, arr1, arr2: TA;",
                 "  subs0, subs1, subs2: TS; one: array[0..0] of LongInt;",
-                "  str0, str1, str2, str3, str4: string; chr0, chr1, chr2: Char;",
-                "procedure fresh(var s: string; n: LongInt);", "var i: LongInt;", "begin",
+                "  str0, str1, str2, str3, str4: TX; chr0, chr1, chr2: Char;",
+                "procedure fresh(var s: TX; n: LongInt);", "var i: LongInt;", "begin",
                 "  s := ''; SetLength(s, n); for i := 1 to n do s[i] := Chr(96 + i)", "end;",
                 "procedure show;", "var i: LongInt;", "begin",
                 "  Write(int0, ' ', int1, ' ', int2);",
-                "  Write(' ', str0, ' ', str1, ' ', str2, ' ', str3, ' ', str4, ' ', chr0, chr1, chr2, ' ', tx);",
+                "  Write(' ', str0, ' ', str1, ' ', str2, ' ', str3, ' ', str4, ' ', chr0, chr1, chr2, ' ', tc1);",
                 "  for i := 0 to 9 do Write(' ', arr0[i], ' ', arr1[i], ' ', arr2[i]);", "  WriteLn", "end;",
                 "begin",
                 "  for i := 0 to 9 do begin arr0[i] := (i - 5) * 400000000; arr1[i] := i; arr2[i] := -i; "

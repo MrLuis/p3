@@ -10705,9 +10705,10 @@ begin
       if p^.isOut then
         keepChecks(name + ' is an ''out'' record');
     end
-    else if p^.varType^.kind = tyAnsiString then
+    else if p^.varType^.kind in [tyAnsiString, tyShortString] then
     begin
-      { (the entry looks at its characters: see emitEntryTexts) }
+      { (the entry looks at the characters of the one, see emitEntryTexts, and
+        at the length of the other) }
       if p^.isOut then
         keepChecks(name + ' is an ''out'' string');
     end

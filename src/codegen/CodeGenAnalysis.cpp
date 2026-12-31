@@ -3711,7 +3711,8 @@ void CodeGenModule::emitOldValues(RoutineDecl *R){
 
 
 /// Has T values that are not of its type, or parts that have? (A subrange or
-/// an enumeration has: see partial() in src/verify/Encode.cpp.)
+/// an enumeration has: see partial() in src/verify/Encode.cpp. So has a
+/// string[n], whose length can be above n.)
 static bool canBeOutside(Type *T) {
   if (auto *R = llvm::dyn_cast<RecordType>(T))
     return llvm::any_of(R->getAllFields(), [](FieldDecl *F) {
@@ -3721,6 +3722,8 @@ static bool canBeOutside(Type *T) {
     return canBeOutside(A->getElementType());
   if (auto *O = llvm::dyn_cast<OpenArrayType>(T))
     return canBeOutside(O->getElementType());
+  if (auto *S = llvm::dyn_cast<ShortStringType>(T))
+    return S->getMaxLength() < 255;
   return llvm::isa<SubrangeType>(T) ||
          (llvm::isa<EnumType>(T) && !T->isBoolean());
 }
@@ -3754,6 +3757,12 @@ void CodeGenModule::emitWithinType(llvm::Value *Addr, Type *T,
           emitWithinType(Elem, O->getElementType(), Msg, L);
         },
         "within");
+    return;
+  }
+  if (auto *S = llvm::dyn_cast<ShortStringType>(T)) {
+    emitRuntimeCheck(B.CreateICmpUGT(B.CreateLoad(B.getInt8Ty(), Addr, "len"),
+                                     B.getInt8(S->getMaxLength())),
+                     Msg, L);
     return;
   }
   OrdinalBounds Bd = getOrdinalBounds(T);
@@ -3938,6 +3947,13 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
     if (!isByRef(P) && P->getType()->isStructured() &&
         !P->getType()->isOpenArray()) {
       LocalAddrs[P] = Arg; // (only read here: the body makes its copy)
+      if (auto *S = llvm::dyn_cast<ShortStringType>(P->getType());
+          S && canBeOutside(S)) { // (cut to fit, as that is)
+        llvm::Value *Cut = B.CreateAlloca(memType(S), nullptr,
+                                          P->getName().Name + ".addr");
+        B.CreateCall(RT.StrAssign, {Cut, B.getInt32(S->getMaxLength()), Arg});
+        LocalAddrs[P] = Cut;
+      }
       continue;
     }
     llvm::Value *Slot = B.CreateAlloca(
@@ -3964,11 +3980,18 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
                                           "end"),
                       P->isVarParam(), true});
     } else if (isByRef(P)) {
-      llvm::Value *Start = varAddress(P);
-      Refs.push_back({P, What, Start,
-                      B.CreateConstInBoundsGEP1_64(memType(P->getType()), Start,
-                                                   1, "end"),
-                      P->isVarParam(), false});
+      llvm::Value *Start = varAddress(P), *End;
+      if (P->isConstParam() && P->getType()->isShortString()) {
+        // (the variable that was passed can be a shorter one: up to its length)
+        llvm::Value *N = B.CreateZExt(
+            B.CreateLoad(B.getInt8Ty(), Start, "len"), B.getInt64Ty());
+        End = B.CreateInBoundsGEP(B.getInt8Ty(), Start,
+                                  B.CreateAdd(N, B.getInt64(1)), "end");
+      } else {
+        End = B.CreateConstInBoundsGEP1_64(memType(P->getType()), Start, 1,
+                                           "end");
+      }
+      Refs.push_back({P, What, Start, End, P->isVarParam(), false});
     }
   }
   size_t Params = Refs.size();

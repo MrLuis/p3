@@ -856,7 +856,8 @@ entry that stops the program when
   `--fcontracts`, also one with a `forall`;
 - a parameter, an element or a field of one, or a typed constant that the
   routine reads holds bytes that are no value of its type (`parameter 'd' of
-  Pick is outside its type`);
+  Pick is outside its type`), as a longer string does that is given for a
+  `const s: string[5]`;
 - a `var` parameter overlaps another parameter given by reference, such a typed
   constant, or the characters of a string that is one of these (`parameter 'x'
   of Both overlaps parameter 'y': its checks were removed for separate ones`).
@@ -873,7 +874,7 @@ gets no entry.
 
 **What keeps a routine's checks**, though it is proved: a variable of others that
 it uses, an object, a nested routine or one inside another, an `out` or
-`constref` parameter, a dynamic array, a `string[n]`, a parameter used by a nested routine, a typed constant of
+`constref` parameter, a dynamic array, a parameter used by a nested routine, a typed constant of
 its own or one that it changes, a `requires` where checks are off or that has a
 `permutation`, and a call to a routine that keeps its own.
 

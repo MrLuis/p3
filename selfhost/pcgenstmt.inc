@@ -11699,7 +11699,8 @@ begin
 end;
 
 { Has t values that are not of its type, or parts that have? (A subrange or an
-  enumeration has: see partial in pcverify.pas.) }
+  enumeration has: see partial in pcverify.pas. So has a string[n], whose length
+  can be above n.) }
 function canBeOutside(t: PType): boolean;
 var
   i: longint;
@@ -11713,6 +11714,7 @@ begin
     tyArray: canBeOutside := canBeOutside(t^.elementType);
     tyOpenArray: canBeOutside := canBeOutside(t^.openElement);
     tySubrange, tyEnum: canBeOutside := true;
+    tyShortString: canBeOutside := t^.maxLength < 255;
   else
   end;
 end;
@@ -11776,6 +11778,9 @@ begin
         irCondBr(done, doneB, loopB, false);
         irSetInsertPoint(doneB);
       end;
+    tyShortString:
+      emitRuntimeCheck(irICmp('ugt', irLoad(irI8, addr, 'len'),
+                              i8c(t^.maxLength), ''), msg, loc);
   else
     bd := getOrdinalBounds(t);
     emitRuntimeCheck(outsideRange(toI64(loadScalar(addr, t, 'within'), t), bd.lo,
@@ -12056,6 +12061,12 @@ begin
        (p^.varType^.kind <> tyOpenArray) then
     begin
       p^.cgLocal := irBox(arg); { (only read here: the body makes its copy) }
+      if (p^.varType^.kind = tyShortString) and canBeOutside(p^.varType) then
+      begin { (cut to fit, as that is) }
+        slot := irAlloca(memType(p^.varType), nm(p^.ident.name) + '.addr');
+        rtv3('__pas_str_assign', slot, i32c(p^.varType^.maxLength), arg);
+        p^.cgLocal := irBox(slot);
+      end;
       continue;
     end;
     if isByRef(p) then
@@ -12088,8 +12099,16 @@ begin
     else if isByRef(p) then
     begin
       start := varAddress(p);
-      add(p, what, start, irGEP1(memType(t), start, i64c(1), true, 'end'),
-          p^.varKind = vkVarParam, false);
+      if (p^.varKind = vkConstParam) and (t^.kind = tyShortString) then
+      begin
+        { (the variable that was passed can be a shorter one: up to its length) }
+        n := irCast('zext', irLoad(irI8, start, 'len'), irI64, '');
+        n := irBin('add', n, i64c(1), '');
+        n := irGEP1(irI8, start, n, true, 'end');
+      end
+      else
+        n := irGEP1(memType(t), start, i64c(1), true, 'end');
+      add(p, what, start, n, p^.varKind = vkVarParam, false);
     end;
   end;
   numParams := refs.count;

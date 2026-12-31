@@ -7212,8 +7212,9 @@ void Encoder::elidability() {
     } else if (Rec && plain(Rec)) {
       if (P->isOutParam())
         notElidable(Name + " is an 'out' record");
-    } else if (P->getType()->isAnsiString()) {
-      // (the entry looks at its characters: see emitEntryTexts)
+    } else if (P->getType()->isAnsiString() || P->getType()->isShortString()) {
+      // (the entry looks at the characters of the one, see emitEntryTexts, and
+      // at the length of the other)
       if (P->isOutParam())
         notElidable(Name + " is an 'out' string");
     } else if (!arrayOf(P->getType(), A) || A.Dyn || A.String) {
