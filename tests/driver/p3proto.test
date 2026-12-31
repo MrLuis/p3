@@ -2,10 +2,11 @@
 ; RUN: rm -rf %t && mkdir -p %t/known %t/a %t/b %t/errors
 ; RUN: %p3 --mode=objfpc -O1 --safe=verified %S/../../rtl/tools/p3proto.pas -o %t/p3proto
 
-; The google_*_pb units of rtl/ are what it writes for the files of rtl/proto
-; (which it also has inside, for who imports them).
+; The google_*_pb units of rtl/, and the one of the health service of gRPC, are
+; what it writes for the files of rtl/proto
+; (it also has Google's inside, for who imports them).
 ; RUN: %t/p3proto -I %S/../../rtl/proto --out=%t/known %S/../../rtl/proto/google/protobuf/any.proto %S/../../rtl/proto/google/protobuf/duration.proto %S/../../rtl/proto/google/protobuf/empty.proto %S/../../rtl/proto/google/protobuf/field_mask.proto
-; RUN: %t/p3proto -I %S/../../rtl/proto --out=%t/known google/protobuf/struct.proto google/protobuf/timestamp.proto google/protobuf/wrappers.proto google/rpc/status.proto
+; RUN: %t/p3proto -I %S/../../rtl/proto --out=%t/known google/protobuf/struct.proto google/protobuf/timestamp.proto google/protobuf/wrappers.proto google/rpc/status.proto grpc/health/v1/health.proto
 ; RUN: diff %S/../../rtl/google_protobuf_any_pb.pas %t/known/google_protobuf_any_pb.pas
 ; RUN: diff %S/../../rtl/google_protobuf_duration_pb.pas %t/known/google_protobuf_duration_pb.pas
 ; RUN: diff %S/../../rtl/google_protobuf_empty_pb.pas %t/known/google_protobuf_empty_pb.pas
@@ -14,6 +15,7 @@
 ; RUN: diff %S/../../rtl/google_protobuf_timestamp_pb.pas %t/known/google_protobuf_timestamp_pb.pas
 ; RUN: diff %S/../../rtl/google_protobuf_wrappers_pb.pas %t/known/google_protobuf_wrappers_pb.pas
 ; RUN: diff %S/../../rtl/google_rpc_status_pb.pas %t/known/google_rpc_status_pb.pas
+; RUN: diff %S/../../rtl/grpc_health_v1_health_pb.pas %t/known/grpc_health_v1_health_pb.pas
 
 ; A file with everything: a program that uses it, and the same bytes when it is
 ; translated again, also from another directory and with other line ends.
