@@ -2,11 +2,11 @@
    for services; a watcher sees each change, also of a service that was not
    there yet; one that goes away; 20 watchers at once.
    RUN: %p3 --mode=objfpc %s -o %t
-   RUN: %t | diff - %S/rtl-grpchealth.expected
+   RUN: %t | diff - %S/netgrpc-health.expected
 *)
 {$H+}
 {$heapstats on}
-program rtl_grpchealth;
+program netgrpc_health;
 uses sysutils, threading, netasync, netgrpc, grpchealth, grpc_health_v1_health_pb;
 
 type
