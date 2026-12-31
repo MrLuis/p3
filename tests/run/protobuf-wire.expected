@@ -1,0 +1,90 @@
+the encoding guide:
+  Test1 a = 150: 089601
+  Test2 b = testing: 120774657374696e67
+  Test3 c = Test1: 1a03089601
+  Test4 d, e not packed: 220568656c6c6f280128022803
+  Test5 f packed: 3206038e029ea705
+  int32 -2: 08feffffffffffffffff01
+  zigzag 0 -1 1 -2: 00010203
+  zigzag, the limits of 32 bits: feffffff0fffffffff0f
+  25.4: 0d3333cb41096666666666663940
+limits:
+  0880808080f8ffffffff01108080808080808080800118ffffffff0f20ffffffffffffffffff0128ffffffff0f30ffffffffffffffffff013dffffffff41ffffffffffffffff4d000000805100000000000000805d0000c0bf61ffffffffffffefff
+  same: TRUE, nothing unknown: TRUE
+  08ffffffff0710ffffffffffffffff7f1880012080800128feffffff0f30feffffffffffffffff013d010000004101000000000000004dffffff7f51ffffffffffffff7f5d0000807f61000000000000f07f
+  same: TRUE, nothing unknown: TRUE
+  08ffffffffffffffffff01280130014dffffffff51ffffffffffffffff610100000000000000720d6772c3bcc39f20f09f9880002e7a0300ff80
+  same: TRUE, nothing unknown: TRUE
+  
+  same: TRUE, nothing unknown: TRUE
+every kind of field, 1028 bytes:
+  08eafeffffffffffffff0110cb89ec8ff7231880d0acf30e208080a0a89c94b6e6f90128990130d4db80cb493defbeadde41efcdab89674523014dfbffffff51faffffffffffffff5d00005040619a9999999999b9bf6801720668c3a96c6c6f7a040001feff8201d10108078201cb0172c80178787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878788a01fa0400cfffffffffffffffff01c0feffffffffffffff01d9fcffffffffffffff01a0faffffffffffffff019bf7ffffffffffffff01d0f3ffffffffffffff01c5efffffffffffffff0180ebffffffffffffff0187e6ffffffffffffff01e0e0ffffffffffffff0191dbffffffffffffff01a0d5ffffffffffffff0193cfffffffffffffff01f0c8ffffffffffffff01bdc2ffffffffffffff0180bcffffffffffffff01bfb5ffffffffffffff0180afffffffffffffff01c9a8ffffffffffffff01a0a2ffffffffffffff018b9cffffffffffffff019096ffffffffffffff01b590ffffffffffffff01808bffffffffffffff01f785ffffffffffffff01a081ffffffffffffff0181fdfeffffffffffff01a0f9feffffffffffff0183f6feffffffffffff01b0f3feffffffffffff01adf1feffffffffffff0180f0feffffffffffff01afeffeffffffffffff01c0effeffffffffffff01b9f0feffffffffffff01a0f2feffffffffffff01fbf4feffffffffffff01d0f8feffffffffffff01a5fdfeffffffffffff018083ffffffffffffff01e789ffffffffffffff01e091ffffffffffffff01f19affffffffffffff01a0a5ffffffffffffff01f3b0ffffffffffffff01f0bdffffffffffffff019dccffffffffffffff0180dcffffffffffffff019fedffffffffffffff0100a914a02aeb41905b9576809301d7b101a0d201e1f401a09902e3bf02b0e8028d930380c0038fef03c0a00499d404a08a05dbc205d0fd0585bb0680fb06c7bd07e08208d1ca08a09509d3e209f0b20afd850b80dc0bffb40c80910d89f00da0d20ecbb70f90a010f58b1180fb11b7ed12a0e313c1dc14a0d915c3d916b0dd17ede41880f019effe1ac0911cf9a71d9201009201016192010262639a01009a01026801a20118000000000000e03f00000000000000c07dc39425ad49b254faffffff0f160201ffffffffffffffffff01feffffffffffffffff01
+  read and written again, the same: TRUE
+  TRUE 100 480249 3 2 TRUE -2.0 -9223372036854775808
+repeated:
+  1 2 3 4 5 / 1.0
+  field 1 wire 2: 1 2, at 4
+  field 2 wire 0: 9, at 7
+  field 1 wire 2: 4 5, at 11
+merging:
+  2 4 x ab
+  cleared: 0 TRUE 0
+unknown fields:
+  5 TRUE TRUE
+  101/0 101/1 101/2 101/5 1/2 101/3 found 5 at 45
+  999 -1 1 TRUE TRUE
+not valid:
+  tag cut short: protobuf: the data ends inside a number (at byte 1)
+  field 0: protobuf: field number 0 (at byte 1)
+  field 0, bytes: protobuf: field number 0 (at byte 1)
+  wire type 6: protobuf: field 1: wire type 6, which does not exist (at byte 1)
+  wire type 7: protobuf: field 1: wire type 7, which does not exist (at byte 1)
+  a tag of 33 bits: protobuf: a tag that is too large (at byte 5)
+  a tag in six bytes: protobuf: a tag that is too large (at byte 6)
+  the largest field, as a number: taken
+  no value: protobuf: field 1: the data ends inside a number (at byte 1)
+  a number cut short: protobuf: field 1: the data ends inside a number (at byte 2)
+  ten bytes: taken
+  ten bytes, too large: protobuf: field 2: a number of more than 64 bits (at byte 11)
+  eleven bytes: protobuf: field 2: a number of more than 64 bits (at byte 11)
+  32 bits cut short: protobuf: field 7: the data ends inside a number (at byte 1)
+  64 bits cut short: protobuf: field 8: the data ends inside a number (at byte 1)
+  a string past the end: protobuf: field 14: a length past the end of the data (at byte 2)
+  a string of 2^64 - 1: protobuf: field 14: a length past the end of the data (at byte 11)
+  a string of 2^31: protobuf: field 14: a length past the end of the data (at byte 6)
+  a string without its length: protobuf: field 14: the data ends inside a number (at byte 1)
+  not UTF-8: protobuf: field 14: the string is not valid UTF-8 (at byte 4)
+  not UTF-8, as bytes: taken
+  a surrogate: protobuf: field 14: the string is not valid UTF-8 (at byte 5)
+  a string past its message: protobuf: field 14: a length past the end of the data (at byte 5)
+  a message past the end: protobuf: field 16: a length past the end of the data (at byte 3)
+  packed, a number cut short: protobuf: field 17: the data ends inside a number (at byte 3)
+  packed, half a double: protobuf: field 20: the data ends inside a number (at byte 3)
+  packed past the end: protobuf: field 17: a length past the end of the data (at byte 3)
+  unknown, cut short: protobuf: field 101: a length past the end of the data (at byte 3)
+  a group that does not end: protobuf: field 101: a group that does not end (at byte 4)
+  a group that ends as another: protobuf: field 101: a group that ends as another one (at byte 4)
+  the end of no group: protobuf: field 101: the end of a group that did not start (at byte 2)
+  a group past its message: protobuf: field 101: a group that does not end (at byte 5)
+  100 deep: taken
+  101 deep: protobuf: field 16: messages nested too deep (at byte 360)
+  100 groups: taken
+  101 groups: protobuf: field 101: messages nested too deep (at byte 202)
+misuse and limits:
+  1: protobuf: a message of 101 bytes, more than the 100 allowed
+  2: protobuf: the range is not inside the data
+  3: protobuf: there is no value to read, or it was read before (at byte 0)
+  4: protobuf: field 1: there is no value to read, or it was read before (at byte 2)
+  5: protobuf: field 1: expected bytes, found a varint (at byte 1)
+  6: protobuf: field 1: expected a varint, found bytes (at byte 3)
+  7: protobuf: NextItem again, without reading the value
+  8: protobuf: field 1: the data ends inside a number (at byte 4)
+  9: protobuf: field 1: a string or a message in a packed field (at byte 4)
+  10: protobuf: Leave without an Enter
+  11: protobuf: there is no field 0
+  12: protobuf: there is no field 536870912
+  13: protobuf: field 5: the string is not valid UTF-8
+  14: protobuf: Close without an Open
+  15: protobuf: an Open without its Close
+  2: 7, 0: 9
+random: done, some taken: TRUE, some refused: TRUE

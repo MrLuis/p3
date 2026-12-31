@@ -616,6 +616,7 @@ begin
 end;
 
 function JsonValidUtf8(const S: string): Boolean;
+  modifies nothing;
 var
   I, N, Len: Integer;
 begin
@@ -623,6 +624,7 @@ begin
   I := 0;
   while I < Len do
   begin
+    invariant (I >= 0) and (I <= Len) and (Len = Length(S));
     { ASCII runs: 16 bytes at a time }
     if (I <= Len - 16) and
        (VectorMask(VectorLoad(TBytes16, S, 1 + I) >= 128) = 0) then
