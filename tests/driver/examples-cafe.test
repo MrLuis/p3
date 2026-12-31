@@ -1,0 +1,35 @@
+; examples/cafe: src/lib/cafe_pb.pas is what p3proto writes for its .proto
+; file; each of its four programs builds as a task of p3.json, and together
+; they take orders from a terminal and from a page, show them on the board,
+; and say what is wrong when one of them is missing.
+; RUN: rm -rf %t && mkdir -p %t/made && cp -R %S/../../examples/cafe %t/
+; RUN: rm -rf %t/cafe/bin %t/cafe/gen
+; RUN: %p3 --mode=objfpc %S/../../rtl/tools/p3proto.pas -o %t/p3proto
+; RUN: %t/p3proto -I %S/../../examples/cafe/proto --out=%t/made cafe.proto
+; RUN: diff %S/../../examples/cafe/src/lib/cafe_pb.pas %t/made/cafe_pb.pas
+; RUN: cd %t/cafe && %p3-project task kitchen 2>&1 | count 0
+; RUN: cd %t/cafe && %p3-project task shop 2>&1 | count 0
+; RUN: cd %t/cafe && %p3-project task order 2>&1 | count 0
+; RUN: cd %t/cafe && %p3-project task web 2>&1 | count 0
+; RUN: python3 %S/Inputs/cafe-check.py %t/cafe/bin | FileCheck %s
+; RUN: not %t/cafe/bin/order | FileCheck --check-prefix=USAGE %s
+; CHECK:      terminal: Ada, you are number 1 / ready [0]
+; CHECK-NEXT: terminal, tea: INVALID_ARGUMENT: we do not make "tea" [1]
+; CHECK-NEXT: terminal, nobody: INVALID_ARGUMENT: who is it for? [1]
+; CHECK-NEXT: board: 101
+; CHECK-NEXT: board of another site: 403
+; CHECK-NEXT: ada: {'Number': 1, 'Customer': 'Ada', 'Drink': 'latte', 'Stage': 3, 'Problem': ''}
+; CHECK-NEXT: bob: {'Number': 2, 'Customer': 'Bob', 'Drink': 'tea', 'Stage': 4, 'Problem': 'we do not make "tea"'}
+; CHECK-NEXT: page: 200 {"Number":3,"Status":"OK","Problem":""}
+; CHECK-NEXT: grace: {'Number': 3, 'Customer': 'Grace', 'Drink': 'espresso', 'Stage': 3, 'Problem': ''}
+; CHECK-NEXT: page, tea: 400 {"Number":0,"Status":"INVALID_ARGUMENT","Problem":"we do not make \"tea\""}
+; CHECK-NEXT: page, not JSON: 400 {"Number":0,"Status":"INVALID_ARGUMENT","Problem":"expected value at line 1 column 1"}
+; CHECK-NEXT: page, a form: 400 {"Number":0,"Status":"INVALID_ARGUMENT","Problem":"an order is application/json"}
+; CHECK-NEXT: page, the last beans: 200 {"Number":5,"Status":"OK","Problem":""}
+; CHECK-NEXT: page, no beans: 429 {"Number":0,"Status":"RESOURCE_EXHAUSTED","Problem":"we are out of beans"}
+; CHECK-NEXT: no kitchen: UNAVAILABLE: the kitchen is closed [1]
+; CHECK-NEXT: no shop, board: 8 1001 UNAVAILABLE
+; CHECK-NEXT: no shop, page: 503 {"Number":0,"Status":"UNAVAILABLE","Problem":"no orders now, try again later"}
+; CHECK-NEXT: slow kitchen: ready [0]
+; CHECK-NOT:  {{.}}
+; USAGE: usage: order HOST:PORT NAME DRINK
