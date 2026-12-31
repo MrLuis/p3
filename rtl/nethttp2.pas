@@ -481,6 +481,9 @@ type
       in ms (0, as it is at first: any time); then they raise EHttp2Timeout,
       and the stream is as it was }
     TimeoutMs: Integer;
+    { when any of these waits ends with EHttp2Timeout, whatever happened
+      meanwhile, by GetTickCount64 (0, as it is at first: never) }
+    DeadlineAt: Int64;
     property Id: Integer read FId;
     property Connection: THttp2Connection read FConn;
     { cancelled when the stream is, or its connection ends. A server's handler
@@ -3262,12 +3265,38 @@ begin
   raise e;
 end;
 
+{ the ms from Now until At: 0 when that is over, MaxInt when it is more }
+function MsUntil(At, Now: Int64): Integer;
+  ensures (Result >= 0) and ((Result = 0) = (At <= Now));
+  modifies nothing;
+begin
+  if At <= Now then
+    Result := 0
+  else if (Now < 0) or (At - Now > MaxInt) then
+    Result := MaxInt
+  else
+    Result := Integer(At - Now);
+end;
+
 { (the lock is given up meanwhile) }
 procedure THttp2Stream.WaitFor(Queue: Pointer);
   requires FConn <> nil;
+var
+  conn: THttp2Connection;
+  ms, left: Integer;
 begin
+  conn := FConn;
+  ms := TimeoutMs;
+  if DeadlineAt <> 0 then
+  begin
+    left := MsUntil(DeadlineAt, GetTickCount64);
+    if left = 0 then
+      raise EHttp2Timeout.Create('nethttp2: the time for it is over');
+    if (ms = 0) or (left < ms) then
+      ms := left;
+  end;
   try
-    if pas_waitq_wait_for(Queue, FConn.FLock, TimeoutMs) <> 0 then
+    if pas_waitq_wait_for(Queue, conn.FLock, ms) <> 0 then
       exit;
   except
     { a handler's token is cancelled with its stream: say that }
@@ -3277,7 +3306,9 @@ begin
       raise;
     end;
   end;
-  raise EHttp2Timeout.Create('nethttp2: nothing happened for ' + IntToStr(TimeoutMs) + ' ms');
+  if (DeadlineAt <> 0) and (GetTickCount64 >= DeadlineAt) then
+    raise EHttp2Timeout.Create('nethttp2: the time for it is over');
+  raise EHttp2Timeout.Create('nethttp2: nothing happened for ' + IntToStr(ms) + ' ms');
 end;
 
 { out of its connection, and cancelled with Code if it is not over }

@@ -2862,6 +2862,30 @@ Channel.Call('/greet.Greeter/SayHello', Q, A);       { waits for the answer }
   said) ends its call with `gsResourceExhausted`, at both ends.
 - `TGrpcServer.Answer` is a `THttp2Handler`: a server of `nethttp2` can answer gRPC
   calls among other requests.
+- **Streams:** a call may have any number of messages each way, at the same time:
+  `Receive` gives the next one, or `False` after the last. `Send` waits while the
+  other end does not read.
+
+  ```pascal
+  while Call.Receive(Q) do            { a handler: an answer to each request }
+    Call.Send(AnswerTo(Q));
+
+  K := Channel.Open('/chat.Chat/Talk', GrpcOptions(5000));    { a client: 5 seconds }
+  K.Send(Q);
+  K.CloseSend;
+  while K.Receive(A) do Show(A);      { raises the server's error, if there is one }
+  K.Free;                             { cancels the call if it is not over }
+  ```
+- **Deadlines and cancelling:** `GrpcOptions(Ms)` is the time for all of the call. Both
+  ends end it with `gsDeadlineExceeded` when that is over, and with `gsCancelled` when
+  either gives it up; the handler's task is cancelled then, whatever it waits for. A
+  handler that makes calls passes on the time that is left:
+  `GrpcOptions(Call.TimeLeft)`.
+- **Metadata:** `Options.Add('x-token', 'abc')` at the client, `Call.Metadata('x-token')`
+  in the handler, which has `SetHeader` and `SetTrailer` for the way back. The value of
+  a name that ends in `-bin` may be any bytes.
+- **For all calls:** `Around` of a server runs in place of each handler (authentication,
+  logs); `OnStart` and `OnEnd` of a channel see each call begin and end.
 - Not supported: gRPC-Web, load balancing and retries.
 
 ## WebSockets

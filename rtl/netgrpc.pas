@@ -33,10 +33,32 @@
    what the handler raised, or what went wrong on the way (gsUnavailable:
    there is no connection).
 
+   Streams. A call may have any number of messages each way:
+
+     while Call.Receive(Q) do          { until the client sends no more }
+       Call.Send(AnswerTo(Q));
+
+     K := C.Open('/chat.Chat/Talk', GrpcOptions(5000));     { 5 seconds }
+     K.Send(Q);
+     K.CloseSend;
+     while K.Receive(A) do ...;        { raises the server's error }
+     K.Free;
+
+   Send waits while the other end does not read. A call ends early when its
+   time is over (gsDeadlineExceeded) or either end gives it up
+   (gsCancelled); the handler's task is cancelled then, whatever it waits
+   for. A handler that makes calls passes its time on:
+   GrpcOptions(Call.TimeLeft).
+
+   Metadata are the headers and trailers of a call that are the program's:
+   a name in small letters, and a value of printable ASCII, or of any bytes
+   when the name ends in -bin.
+
    Messages are those of p3proto (TProtoMessage), or any bytes, in a string. *)
 unit netgrpc;
 
 {$H+}
+{$modeswitch advancedrecords}
 
 interface
 
@@ -73,6 +95,19 @@ type
     property Details: string read FDetails;
   end;
 
+  { a name and its value (of a -bin one: the bytes) }
+  TGrpcPair = record
+    Name, Value: string;
+  end;
+  TGrpcMetadata = array of TGrpcPair;
+
+  { of a call, for who makes it: GrpcOptions }
+  TGrpcOptions = record
+    TimeoutMs: Integer;             { all of the call (-1: no limit) }
+    Metadata: TGrpcMetadata;
+    procedure Add(const Name, Value: string);
+  end;
+
   { One call, at either end: messages both ways. What waits here parks the
     task; one task may receive while another sends. Each raises EGrpcError
     when the call is over before its time, and EOperationCancelled when the
@@ -84,6 +119,8 @@ type
     FPart: string;                  { bytes that came; used up to FUsed }
     FUsed: Integer;
     FRefused: Boolean;              { (client) the server did nothing of it }
+    FStatus: TGrpcStatus;           { how it ended, or gsCancelled }
+    procedure Stop(Status: TGrpcStatus; const Why: string);
     procedure Failed(E: Exception);
     function Before: Boolean; virtual;
     function More: Boolean;
@@ -103,6 +140,8 @@ type
     procedure ReceiveOnly(Msg: TProtoMessage);
     procedure Send(const Msg: string);
     procedure Send(Msg: TProtoMessage);
+    { the ms until its deadline (at least 0), or -1 if it has none }
+    function TimeLeft: Integer;
     property Stream: THttp2Stream read FStream;
   end;
 
@@ -111,12 +150,25 @@ type
   private
     FMethod: string;
     FAnswered: Boolean;             { the headers were sent }
+    FHeaders, FTrailers: THttp2Headers;
     procedure Compressed; override;
     procedure Put(const Bytes: string; Last: Boolean); override;
     procedure Finish(Status: TGrpcStatus; const Text, Details: string);
   public
     { its path: /package.Service/Method }
     property Method: string read FMethod;
+    { what the client sent with the call: the first with this name ('' if
+      absent), or all }
+    function Metadata(const Name: string): string;
+    function AllMetadata: TGrpcMetadata;
+    { sent to it before the first message (SendHeaders, or the first Send,
+      sends them), and at the end }
+    procedure SetHeader(const Name, Value: string);
+    procedure SetTrailer(const Name, Value: string);
+    procedure SendHeaders;
+    { the client gave it up, or its time is over (a handler that waits is
+      told by an exception; one that computes for long asks) }
+    function Cancelled: Boolean;
   end;
 
   { Answers a call: receives the messages, sends the answer's. The call ends
@@ -124,6 +176,7 @@ type
     and with gsUnknown at any other exception, whose text stays here. }
   TGrpcHandler = reference to procedure(Call: TGrpcServerCall);
   TGrpcErrorProc = reference to procedure(Call: TGrpcServerCall; E: Exception);
+  TGrpcAround = reference to procedure(Call: TGrpcServerCall; Next: TGrpcHandler);
 
   TGrpcMethod = class
     Path: string;
@@ -136,12 +189,16 @@ type
   private
     FMethods: array[0..127] of TGrpcMethod owned;
     function Find(const Path: string): TGrpcMethod;
+    procedure Run(Call: TGrpcServerCall; Handler: TGrpcHandler);
   public
     { a larger message ends the call with gsResourceExhausted }
     MaxReceiveBytes: Integer;
     { an exception that is not an EGrpcError ended a call: for a log. It may
       be called from several threads at once }
     OnError: TGrpcErrorProc;
+    { runs in place of each call's handler, which is Next: Next(Call) goes on,
+      and raising EGrpcError refuses the call. For authentication and logs }
+    Around: TGrpcAround;
     constructor Create;
     { Path: /package.Service/Method, as the .proto file spells them }
     procedure Add(const Path: string; Handler: TGrpcHandler);
@@ -170,11 +227,18 @@ type
     messages that came and then raises its error, if it is one; so does Send.
     What is sent to a server that has ended the call well is dropped (Over).
     Freeing a call cancels it if it is not over. }
+  TGrpcClientCall = class;
+  TGrpcEndProc = reference to procedure(Call: TGrpcClientCall; Status: TGrpcStatus);
+  TGrpcStartProc = reference to procedure(const Path: string; var Options: TGrpcOptions);
+
   TGrpcClientCall = class(TGrpcCall)
   private
+    FMethod: string;
+    FOnEnd: TGrpcEndProc;
     FLink: TGrpcLink;
     FLine: TGrpcLine;
     FSaidAll, FOver, FChecked: Boolean;
+    FEnded: Boolean;                { the server said how it ended }
     function Before: Boolean; override;
     procedure Cut; override;
     procedure Compressed; override;
@@ -184,6 +248,16 @@ type
     destructor Destroy; override;
     { there is no more to send }
     procedure CloseSend;
+    { gives it up }
+    procedure Cancel;
+    { what the server sent before its first message (waits for it), and at the
+      end (after Receive gave False, or raised): the first with this name (''
+      if absent), or all }
+    function Header(const Name: string): string;
+    function AllHeaders: TGrpcMetadata;
+    function Trailer(const Name: string): string;
+    function AllTrailers: TGrpcMetadata;
+    property Method: string read FMethod;
     { the server ended it before it had everything }
     property Over: Boolean read FOver;
   end;
@@ -207,6 +281,8 @@ type
     procedure Drop(Line: TGrpcLine);
     function Connect: THttp2Client;
     function Borrow: TGrpcLine;
+    procedure Start(Call: TGrpcClientCall; const Headers: THttp2Headers);
+    function Starting(Call: TGrpcClientCall; const Headers: THttp2Headers): async;
     procedure Close;
   public
     constructor Create;
@@ -217,9 +293,15 @@ type
   TGrpcChannel = class
   private
     FLink: TGrpcLink;
+    function Begin_(const Path: string; const Options: TGrpcOptions;
+                    DeadlineAt: Int64): TGrpcClientCall;
   public
     { a larger message ends the call with gsResourceExhausted }
     MaxReceiveBytes: Integer;
+    { before each call: may add metadata (a token) or change its time }
+    OnStart: TGrpcStartProc;
+    { when a call is freed: how it ended (gsCancelled: before its end) }
+    OnEnd: TGrpcEndProc;
     { nothing is sent until the first call }
     constructor Create(const Host: string; Port: Integer);
     { with TLS. Config (kept, not freed) has to have 'h2' in AlpnProtocols; nil:
@@ -230,10 +312,16 @@ type
     { One message there, and one back. Path: /package.Service/Method. }
     function Call(const Path, Request: string): string;
     procedure Call(const Path: string; Request, Reply: TProtoMessage);
+    function Call(const Path, Request: string; const Options: TGrpcOptions): string;
+    procedure Call(const Path: string; Request, Reply: TProtoMessage;
+                   const Options: TGrpcOptions);
     { Starts a call: send, and receive. Free it. }
     function Open(const Path: string): TGrpcClientCall;
+    function Open(const Path: string; const Options: TGrpcOptions): TGrpcClientCall;
   end;
 
+{ TimeoutMs: -1 for no limit }
+function GrpcOptions(TimeoutMs: Integer): TGrpcOptions;
 { NOT_FOUND for gsNotFound }
 function GrpcStatusName(Status: TGrpcStatus): string;
 { what a client makes of an answer that has no grpc-status: by the HTTP
@@ -243,6 +331,9 @@ function GrpcStatusOfHttp2(Code: Cardinal): TGrpcStatus;
 { grpc-message: percent-encoded (what is not valid there stays as it is) }
 function GrpcEncodeMessage(const S: string): string;
 function GrpcDecodeMessage(const S: string): string;
+{ grpc-timeout: 5000m. In ms, rounded up; -1 if it is not valid }
+function GrpcEncodeTimeout(Ms: Integer): string;
+function GrpcDecodeTimeout(const S: string): Integer;
 {$ENDIF}
 
 implementation
@@ -252,6 +343,7 @@ implementation
 const
   ContentType = 'application/grpc';
   UserAgent = 'grpc-pascal-p3/1.0';
+  TimeIsOver = 'the time for the call is over';
 
 function pas_atomic_add32(p: Pointer; d: LongInt): LongInt; cdecl; external name '__pas_atomic_add32';
 
@@ -393,6 +485,140 @@ begin
     Bytes := '';
 end;
 
+function GrpcEncodeTimeout(Ms: Integer): string;
+begin
+  { (8 digits at most) }
+  if Ms <= 99999999 then
+    Result := IntToStr(Ms) + 'm'
+  else
+    Result := IntToStr((Int64(Ms) + 999) div 1000) + 'S';
+end;
+
+function GrpcDecodeTimeout(const S: string): Integer;
+var
+  i: Integer;
+  n: Int64;
+begin
+  if (Length(S) < 2) or (Length(S) > 9) then
+    exit(-1);
+  n := 0;
+  for i := 1 to Length(S) - 1 do
+  begin
+    if not (S[i] in ['0'..'9']) then
+      exit(-1);
+    n := n * 10 + Ord(S[i]) - Ord('0');
+  end;
+  case S[Length(S)] of
+    'H': n := n * 3600000;
+    'M': n := n * 60000;
+    'S': n := n * 1000;
+    'm': ;
+    'u': n := (n + 999) div 1000;
+    'n': n := (n + 999999) div 1000000;
+  else
+    exit(-1);
+  end;
+  if n > MaxInt then
+    n := MaxInt;                   { (24 days) }
+  Result := Integer(n);
+end;
+
+{ ---- metadata ---- }
+
+function IsBin(const Name: string): Boolean;
+begin
+  Result := Copy(Name, Length(Name) - 3, 4) = '-bin';
+end;
+
+{ Name and Value as a header }
+function MetadataHeader(const Name, Value: string): THttp2Header;
+var
+  i: Integer;
+begin
+  for i := 1 to Length(Name) do
+    if not (Name[i] in ['a'..'z', '0'..'9', '-', '_', '.']) then
+      raise EGrpcError.Create(gsInternal, 'netgrpc: "' + Name +
+                              '" is not a name for metadata (small letters, digits, - _ .)');
+  if (Name = '') or (Copy(Name, 1, 5) = 'grpc-') or (Name = 'te') or (Name = 'content-type') then
+    raise EGrpcError.Create(gsInternal, 'netgrpc: the metadata "' + Name + '" is gRPC''s own');
+  if IsBin(Name) then
+    exit(Http2Header(Name, EncodeBin(Value)));
+  for i := 1 to Length(Value) do
+    if not (Value[i] in [' '..'~']) then
+      raise EGrpcError.Create(gsInternal, 'netgrpc: the value of "' + Name +
+                              '" is not printable ASCII (name it ' + Name + '-bin to send any bytes)');
+  Result := Http2Header(Name, Trim(Value));
+end;
+
+{ the program's of these headers. Values of a -bin one may come joined with
+  commas; one that is not base64 is left out. }
+function MetadataOf(const Headers: THttp2Headers): TGrpcMetadata;
+var
+  i, k: Integer;
+  rest, value: string;
+
+  procedure Add(const Name, Value: string);
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)].Name := Name;
+    Result[High(Result)].Value := Value;
+  end;
+
+begin
+  Result := nil;
+  for i := 0 to High(Headers) do
+  begin
+    if (Copy(Headers[i].Name, 1, 1) = ':') or (Copy(Headers[i].Name, 1, 5) = 'grpc-') or
+       (Headers[i].Name = 'te') or (Headers[i].Name = 'content-type') then
+      continue;
+    if not IsBin(Headers[i].Name) then
+    begin
+      Add(Headers[i].Name, Headers[i].Value);
+      continue;
+    end;
+    rest := Headers[i].Value + ',';
+    k := Pos(',', rest);
+    while k > 0 do
+    begin
+      if DecodeBin(Trim(Copy(rest, 1, k - 1)), value) then
+        Add(Headers[i].Name, value);
+      Delete(rest, 1, k);
+      k := Pos(',', rest);
+    end;
+  end;
+end;
+
+function FirstOf(const Data: TGrpcMetadata; const Name: string): string;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Data) do
+    if Data[i].Name = Name then
+      exit(Data[i].Value);
+  Result := '';
+end;
+
+procedure TGrpcOptions.Add(const Name, Value: string);
+begin
+  SetLength(Metadata, Length(Metadata) + 1);
+  Metadata[High(Metadata)].Name := Name;
+  Metadata[High(Metadata)].Value := Value;
+end;
+
+function GrpcOptions(TimeoutMs: Integer): TGrpcOptions;
+begin
+  Result.TimeoutMs := TimeoutMs;
+  Result.Metadata := nil;
+end;
+
+{ by GetTickCount64; 0 for none }
+function DeadlineOf(TimeoutMs: Integer): Int64;
+begin
+  Result := 0;
+  if TimeoutMs >= 0 then
+    Result := GetTickCount64 + TimeoutMs;
+end;
+
 { application/grpc, perhaps with +proto or ;... after it }
 function IsGrpc(const Kind: string): Boolean;
 begin
@@ -423,21 +649,49 @@ begin
   inherited Destroy;
 end;
 
+{ it ends here }
+procedure TGrpcCall.Stop(Status: TGrpcStatus; const Why: string);
+begin
+  FStatus := Status;
+  raise EGrpcError.Create(Status, Why);
+end;
+
+function TGrpcCall.TimeLeft: Integer;
+var
+  left: Int64;
+begin
+  if FStream.DeadlineAt = 0 then
+    exit(-1);
+  left := FStream.DeadlineAt - GetTickCount64;
+  if left < 0 then
+    left := 0;
+  Result := Integer(left);
+end;
+
 { E ended a wait: what it is for gRPC }
 procedure TGrpcCall.Failed(E: Exception);
 var
   s: EHttp2StreamError;
 begin
+  if E is EHttp2Timeout then
+  begin
+    FStream.Cancel;
+    Stop(gsDeadlineExceeded, TimeIsOver);
+  end;
+  { (the other end may have seen it first) }
+  if (E is EHttp2StreamError) and (EHttp2StreamError(E).ErrorCode = H2Cancel) and
+     (TimeLeft = 0) then
+    Stop(gsDeadlineExceeded, TimeIsOver);
   if E is EHttp2StreamError then
   begin
     s := EHttp2StreamError(E);
     if s.ErrorCode = H2RefusedStream then
       FRefused := true;
     if s.Lost then
-      raise EGrpcError.Create(gsUnavailable, E.Message);
-    raise EGrpcError.Create(GrpcStatusOfHttp2(s.ErrorCode), E.Message);
+      Stop(gsUnavailable, E.Message);
+    Stop(GrpcStatusOfHttp2(s.ErrorCode), E.Message);
   end;
-  raise EGrpcError.Create(gsInternal, E.Message);
+  Stop(gsInternal, E.Message);
 end;
 
 { before the first message: False if there are none }
@@ -490,7 +744,7 @@ end;
 { the other end stopped in the middle of a message }
 procedure TGrpcCall.Cut;
 begin
-  raise EGrpcError.Create(gsInternal, 'netgrpc: the messages end in the middle of one');
+  Stop(gsInternal, 'netgrpc: the messages end in the middle of one');
 end;
 
 procedure TGrpcCall.AtEnd;
@@ -517,10 +771,10 @@ begin
   if h[1] = #1 then
     Compressed;
   if h[1] <> #0 then
-    raise EGrpcError.Create(gsInternal, 'netgrpc: a message that starts with ' + IntToStr(Ord(h[1])));
+    Stop(gsInternal, 'netgrpc: a message that starts with ' + IntToStr(Ord(h[1])));
   size := Int64(Ord(h[2])) shl 24 + Ord(h[3]) shl 16 + Ord(h[4]) shl 8 + Ord(h[5]);
   if size > FMax then
-    raise EGrpcError.Create(gsResourceExhausted, 'netgrpc: a message of ' + IntToStr(size) +
+    Stop(gsResourceExhausted, 'netgrpc: a message of ' + IntToStr(size) +
                             ' bytes, over the limit of ' + IntToStr(FMax));
   if Take(Integer(size), Msg) < size then
     Cut;
@@ -537,7 +791,7 @@ begin
       Msg.FromBytes(s);
     except
       on E: EProtoError do
-        raise EGrpcError.Create(gsInternal, 'netgrpc: ' + E.Message);
+        Stop(gsInternal, 'netgrpc: ' + E.Message);
     end;
 end;
 
@@ -546,9 +800,9 @@ var
   s: string;
 begin
   if not Receive(Result) then
-    raise EGrpcError.Create(gsUnimplemented, 'netgrpc: no message, where there has to be one');
+    Stop(gsUnimplemented, 'netgrpc: no message, where there has to be one');
   if Receive(s) then
-    raise EGrpcError.Create(gsUnimplemented, 'netgrpc: a second message, where there has to be one');
+    Stop(gsUnimplemented, 'netgrpc: a second message, where there has to be one');
 end;
 
 procedure TGrpcCall.ReceiveOnly(Msg: TProtoMessage);
@@ -557,7 +811,7 @@ begin
     Msg.FromBytes(ReceiveOnly);
   except
     on E: EProtoError do
-      raise EGrpcError.Create(gsInternal, 'netgrpc: ' + E.Message);
+      Stop(gsInternal, 'netgrpc: ' + E.Message);
   end;
 end;
 
@@ -595,35 +849,82 @@ begin
                           ' are not supported');
 end;
 
+procedure AddHeader(var H: THttp2Headers; const One: THttp2Header);
+begin
+  SetLength(H, Length(H) + 1);
+  H[High(H)] := One;
+end;
+
+procedure TGrpcServerCall.SendHeaders;
+var
+  h: THttp2Headers;
+  i: Integer;
+begin
+  if FAnswered then
+    exit;
+  FAnswered := true;
+  AddHeader(h, Http2Header('content-type', ContentType));
+  for i := 0 to High(FHeaders) do
+    AddHeader(h, FHeaders[i]);
+  try
+    FStream.SendHeaders(200, h);
+  except
+    on E: EHttp2Error do
+      Failed(E);
+  end;
+end;
+
 procedure TGrpcServerCall.Put(const Bytes: string; Last: Boolean);
 begin
-  if not FAnswered then
-  begin
-    FAnswered := true;
-    try
-      FStream.SendHeaders(200, [Http2Header('content-type', ContentType)]);
-    except
-      on E: EHttp2Error do
-        Failed(E);
-    end;
-  end;
+  SendHeaders;
   inherited Put(Bytes, Last);
+end;
+
+function TGrpcServerCall.AllMetadata: TGrpcMetadata;
+begin
+  Result := MetadataOf(FStream.Headers);
+end;
+
+function TGrpcServerCall.Metadata(const Name: string): string;
+begin
+  Result := FirstOf(AllMetadata, Name);
+end;
+
+procedure TGrpcServerCall.SetHeader(const Name, Value: string);
+begin
+  if FAnswered then
+    raise EGrpcError.Create(gsInternal, 'netgrpc: SetHeader after the headers were sent');
+  AddHeader(FHeaders, MetadataHeader(Name, Value));
+end;
+
+procedure TGrpcServerCall.SetTrailer(const Name, Value: string);
+begin
+  AddHeader(FTrailers, MetadataHeader(Name, Value));
+end;
+
+function TGrpcServerCall.Cancelled: Boolean;
+begin
+  Result := FStream.Token.IsCancelled or (TimeLeft = 0);
 end;
 
 { the end of the call: trailers, or headers only when nothing was sent }
 procedure TGrpcServerCall.Finish(Status: TGrpcStatus; const Text, Details: string);
 var
   h: THttp2Headers;
+  i: Integer;
 
   procedure Add(const Name, Value: string);
   begin
-    SetLength(h, Length(h) + 1);
-    h[High(h)] := Http2Header(Name, Value);
+    AddHeader(h, Http2Header(Name, Value));
   end;
 
 begin
   if not FAnswered then
+  begin
     Add('content-type', ContentType);
+    for i := 0 to High(FHeaders) do
+      AddHeader(h, FHeaders[i]);
+  end;
   Add('grpc-status', IntToStr(Ord(Status)));
   if Text <> '' then
     Add('grpc-message', GrpcEncodeMessage(Text));
@@ -631,6 +932,8 @@ begin
     Add('grpc-status-details-bin', EncodeBin(Details));
   if Status = gsUnimplemented then
     Add('grpc-accept-encoding', 'identity');
+  for i := 0 to High(FTrailers) do
+    AddHeader(h, FTrailers[i]);
   if FAnswered then
     FStream.SendTrailers(h)
   else
@@ -679,10 +982,20 @@ begin
   FMethods[b] := m;
 end;
 
+procedure TGrpcServer.Run(Call: TGrpcServerCall; Handler: TGrpcHandler);
+begin
+  if Assigned(Around) then
+    Around(Call, Handler)
+  else
+    Handler(Call);
+end;
+
 procedure TGrpcServer.Answer(Stream: THttp2Stream);
 var
   call: TGrpcServerCall;
   m: TGrpcMethod;
+  timeout: string;
+  ms: Integer;
 begin
   if Stream.Header(':method') <> 'POST' then
   begin
@@ -706,7 +1019,24 @@ begin
       m := Find(call.FMethod);
       if m = nil then
         raise EGrpcError.Create(gsUnimplemented, 'there is no method ' + call.FMethod);
-      m.Handler(call);
+      timeout := Stream.Header('grpc-timeout');
+      if timeout = '' then
+        Run(call, m.Handler)
+      else
+      begin
+        ms := GrpcDecodeTimeout(timeout);
+        if ms < 0 then
+          raise EGrpcError.Create(gsInternal, 'netgrpc: the grpc-timeout "' + timeout + '"');
+        Stream.DeadlineAt := GetTickCount64 + ms;
+        if ms = 0 then
+          raise EGrpcError.Create(gsDeadlineExceeded, TimeIsOver);
+        scope Stream.Token.WithTimeout(ms)
+          Run(call, m.Handler);
+        end;
+      end;
+      { (for the client it is over already) }
+      if call.TimeLeft = 0 then
+        raise EGrpcError.Create(gsDeadlineExceeded, TimeIsOver);
       call.Finish(gsOk, '', '');
     except
       on E: EGrpcError do
@@ -717,7 +1047,10 @@ begin
       on E: EHttp2Error do
         raise;                  { the call is over: there is nobody to tell }
       on E: EOperationCancelled do
-        call.Finish(gsCancelled, 'the call was cancelled', '');
+        if call.TimeLeft = 0 then
+          call.Finish(gsDeadlineExceeded, TimeIsOver, '')
+        else
+          call.Finish(gsCancelled, 'the call was cancelled', '');
       on E: Exception do
       begin
         if Assigned(OnError) then
@@ -910,6 +1243,8 @@ end;
 
 destructor TGrpcClientCall.Destroy;
 begin
+  if (FStream <> nil) and Assigned(FOnEnd) then
+    FOnEnd(Self, FStatus);
   FStream.Free;
   if FLink <> nil then
   begin
@@ -945,19 +1280,24 @@ var
   value, details: string;
   code: Integer;
 begin
+  FEnded := true;
   h := FStream.Trailers;
   if Http2Value(h, 'grpc-status') = '' then
     h := FStream.Headers;
   value := Http2Value(h, 'grpc-status');
   if value = '' then
-    raise EGrpcError.Create(GrpcStatusOfHttp(FStream.Status),
-                            'netgrpc: the answer has no grpc-status (its HTTP status is ' +
-                            IntToStr(FStream.Status) + ')');
+    Stop(GrpcStatusOfHttp(FStream.Status),
+         'netgrpc: the answer has no grpc-status (its HTTP status is ' +
+         IntToStr(FStream.Status) + ')');
   if value = '0' then
+  begin
+    FStatus := gsOk;
     exit;
+  end;
   code := StrToIntDef(value, -1);
   if (code < 1) or (code > Ord(High(TGrpcStatus))) then
     code := Ord(gsUnknown);
+  FStatus := TGrpcStatus(code);
   DecodeBin(Http2Value(h, 'grpc-status-details-bin'), details);
   raise EGrpcError.Create(TGrpcStatus(code), GrpcDecodeMessage(Http2Value(h, 'grpc-message')), details);
 end;
@@ -970,7 +1310,7 @@ end;
 
 procedure TGrpcClientCall.Compressed;
 begin
-  raise EGrpcError.Create(gsInternal, 'netgrpc: a compressed message, which was not asked for');
+  Stop(gsInternal, 'netgrpc: a compressed message, which was not asked for');
 end;
 
 procedure TGrpcClientCall.Put(const Bytes: string; Last: Boolean);
@@ -1006,6 +1346,41 @@ begin
     Put('', true);
 end;
 
+procedure TGrpcClientCall.Cancel;
+begin
+  FStream.Cancel;
+end;
+
+function TGrpcClientCall.AllHeaders: TGrpcMetadata;
+begin
+  { (waits, and says why there are none) }
+  if Before then ;
+  if Http2Value(FStream.Headers, 'grpc-status') <> '' then
+    exit(nil);                 { trailers only }
+  Result := MetadataOf(FStream.Headers);
+end;
+
+function TGrpcClientCall.Header(const Name: string): string;
+begin
+  Result := FirstOf(AllHeaders, Name);
+end;
+
+function TGrpcClientCall.AllTrailers: TGrpcMetadata;
+begin
+  if not FEnded then
+    exit(nil);
+  if Length(FStream.Trailers) > 0 then
+    exit(MetadataOf(FStream.Trailers));
+  Result := nil;
+  if Http2Value(FStream.Headers, 'grpc-status') <> '' then
+    Result := MetadataOf(FStream.Headers);
+end;
+
+function TGrpcClientCall.Trailer(const Name: string): string;
+begin
+  Result := FirstOf(AllTrailers, Name);
+end;
+
 constructor TGrpcChannel.Create(const Host: string; Port: Integer);
 begin
   inherited Create;
@@ -1032,51 +1407,121 @@ begin
   inherited Destroy;
 end;
 
-function TGrpcChannel.Open(const Path: string): TGrpcClientCall;
+{ the call's connection and stream }
+procedure TGrpcLink.Start(Call: TGrpcClientCall; const Headers: THttp2Headers);
 var
-  call: TGrpcClientCall owned;
   tries: Integer;
 begin
-  call := TGrpcClientCall.Create;
-  call.FMax := MaxReceiveBytes;
-  call.FLink := FLink;
-  FLink.Retain;
   tries := 0;
-  while call.FStream = nil do
+  while Call.FStream = nil do
   begin
-    call.FLine := call.FLink.Borrow;
+    Call.FLine := Borrow;
     try
-      call.FStream := call.FLine.FClient.Open('POST', Path,
-        [Http2Header('content-type', ContentType), Http2Header('te', 'trailers'),
-         Http2Header('user-agent', UserAgent)], false);
+      Call.FStream := Call.FLine.FClient.Open('POST', Call.FMethod, Headers, false);
     except
       on E: EHttp2Error do
       begin
         { nothing was sent. The connection may have ended since it was
           chosen: another one will do }
         tries := tries + 1;
-        if call.FLine.FClient.Usable then
+        if Call.FLine.FClient.Usable then
           raise EGrpcError.Create(gsInternal, E.Message);
         if tries = 3 then
           raise EGrpcError.Create(gsUnavailable, E.Message);
-        call.FLink.Drop(call.FLine);
-        call.FLine := nil;
+        Drop(Call.FLine);
+        Call.FLine := nil;
       end;
     end;
+  end;
+end;
+
+{ (a task: only what runs in one observes a token) }
+function TGrpcLink.Starting(Call: TGrpcClientCall; const Headers: THttp2Headers): async;
+begin
+  Start(Call, Headers);
+end;
+
+function TGrpcChannel.Begin_(const Path: string; const Options: TGrpcOptions;
+                             DeadlineAt: Int64): TGrpcClientCall;
+var
+  call: TGrpcClientCall owned;
+  o: TGrpcOptions;
+  h: THttp2Headers;
+  left: Int64;
+  i: Integer;
+begin
+  o := Options;
+  if Assigned(OnStart) then
+  begin
+    OnStart(Path, o);
+    if o.TimeoutMs <> Options.TimeoutMs then
+      DeadlineAt := DeadlineOf(o.TimeoutMs);
+  end;
+  AddHeader(h, Http2Header('content-type', ContentType));
+  AddHeader(h, Http2Header('te', 'trailers'));
+  AddHeader(h, Http2Header('user-agent', UserAgent));
+  left := 0;
+  if DeadlineAt <> 0 then
+  begin
+    left := DeadlineAt - GetTickCount64;
+    if left <= 0 then
+      raise EGrpcError.Create(gsDeadlineExceeded, TimeIsOver);
+    AddHeader(h, Http2Header('grpc-timeout', GrpcEncodeTimeout(Integer(left))));
+  end;
+  for i := 0 to High(o.Metadata) do
+    AddHeader(h, MetadataHeader(o.Metadata[i].Name, o.Metadata[i].Value));
+  call := TGrpcClientCall.Create;
+  call.FMax := MaxReceiveBytes;
+  call.FMethod := Path;
+  call.FStatus := gsCancelled;
+  call.FOnEnd := OnEnd;
+  call.FLink := FLink;
+  FLink.Retain;
+  if DeadlineAt = 0 then
+    FLink.Start(call, h)
+  else
+  begin
+    try
+      { (a scope waits for its tasks, also when it is cancelled. Not so await:
+        this one could go on with a call that was freed) }
+      scope TCancelToken.Create.WithTimeout(Integer(left))
+        spawn FLink.Starting(call, h);
+      end;
+    except
+      on E: EOperationCancelled do
+      begin
+        if GetTickCount64 < DeadlineAt then
+          raise;
+        raise EGrpcError.Create(gsDeadlineExceeded, TimeIsOver);
+      end;
+    end;
+    call.FStream.DeadlineAt := DeadlineAt;
   end;
   Result := move call;
 end;
 
-function TGrpcChannel.Call(const Path, Request: string): string;
+function TGrpcChannel.Open(const Path: string): TGrpcClientCall;
+begin
+  Result := Begin_(Path, GrpcOptions(-1), 0);
+end;
+
+function TGrpcChannel.Open(const Path: string; const Options: TGrpcOptions): TGrpcClientCall;
+begin
+  Result := Begin_(Path, Options, DeadlineOf(Options.TimeoutMs));
+end;
+
+function TGrpcChannel.Call(const Path, Request: string; const Options: TGrpcOptions): string;
 var
   call: TGrpcClientCall;
   again: Boolean;
+  deadline: Int64;
 begin
   Result := '';
   again := true;
+  deadline := DeadlineOf(Options.TimeoutMs);
   while true do
   begin
-    call := Open(Path);
+    call := Begin_(Path, Options, deadline);
     try
       try
         call.Put(Prefixed(Request), true);
@@ -1094,17 +1539,28 @@ begin
   end;
 end;
 
-procedure TGrpcChannel.Call(const Path: string; Request, Reply: TProtoMessage);
+function TGrpcChannel.Call(const Path, Request: string): string;
+begin
+  Result := Call(Path, Request, GrpcOptions(-1));
+end;
+
+procedure TGrpcChannel.Call(const Path: string; Request, Reply: TProtoMessage;
+                         const Options: TGrpcOptions);
 var
   s: string;
 begin
-  s := Call(Path, Request.ToBytes);
+  s := Call(Path, Request.ToBytes, Options);
   try
     Reply.FromBytes(s);
   except
     on E: EProtoError do
       raise EGrpcError.Create(gsInternal, 'netgrpc: ' + E.Message);
   end;
+end;
+
+procedure TGrpcChannel.Call(const Path: string; Request, Reply: TProtoMessage);
+begin
+  Call(Path, Request, Reply, GrpcOptions(-1));
 end;
 {$ENDIF}
 end.
