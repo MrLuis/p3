@@ -9347,7 +9347,8 @@ begin
     listAdd(params, irPtrT);
   for i := 0 to r^.params.count - 1 do
     listAdd(params, paramIRType(PDecl(listGet(r^.params, i))));
-  f := irCreateFunction('linkthunk.' + mangle(r), 'internal',
+  { (after the function, whose name has a number when another has its name) }
+  f := irCreateFunction('linkthunk.' + target^.symbol, 'internal',
                         routineRetType(r), params);
   listFree(params);
   irSetArgName(f, 0, 'link');
@@ -9367,7 +9368,7 @@ begin
   routineEntry := f;
 end;
 
-procedure declareCThunk(r: PDecl; const sym: string);
+procedure declareCThunk(r: PDecl);
 var
   params: TPtrList;
   target, t: PIRFunc;
@@ -9379,7 +9380,7 @@ begin
   listInit(params);
   for i := 0 to target^.params.count - 1 do
     listAdd(params, listGet(target^.params, i));
-  t := irCreateFunction('cthunk.' + sym, 'internal', target^.ret, params);
+  t := irCreateFunction('cthunk.' + target^.symbol, 'internal', target^.ret, params);
   listFree(params);
   first := 0;
   if r^.isFunction and returnsByPointer(r^.resultType) then
@@ -9509,7 +9510,7 @@ begin
         irSetArgAttrs(PIRFunc(r^.cgFunc), resultArgIndex(r),
                       resultParamAttr(r^.resultType));
       listFree(params);
-      declareCThunk(r, nm(r^.cgExport));
+      declareCThunk(r);
       if (r^.asyncType <> nil) or (r^.iterType <> nil) then
         declareAsync(r, nm(r^.cgExport), true, true);
       continue;
@@ -9683,10 +9684,7 @@ begin
       r^.cgProved := g;
       f := g; { (the one with the code, for the debugger) }
     end;
-    if r^.cgExport <> nil then
-      declareCThunk(r, nm(r^.cgExport))
-    else
-      declareCThunk(r, name);
+    declareCThunk(r);
     if (r^.asyncType <> nil) or (r^.iterType <> nil) then
     begin
       if r^.cgExport <> nil then

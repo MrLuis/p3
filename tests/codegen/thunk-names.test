@@ -1,0 +1,17 @@
+; Two private routines of the same name, one of the program and one of a unit:
+; the second one's name gets a number, and so does that of its thunk, for a
+; procedural value (linkthunk) and for C (cthunk), in both compilers.
+; RUN: %p3 --mode=objfpc --emit-llvm %S/Inputs/samename.pas -o - | FileCheck %s
+; RUN: %p3 --mode=objfpc %S/Inputs/samename.pas -o %t
+; RUN: %t | FileCheck --check-prefix=OUT %s
+
+; CHECK-DAG: store { ptr, ptr } { ptr @linkthunk.pas.twice, ptr null }, ptr %f
+; CHECK-DAG: store { ptr, ptr } { ptr @cthunk.pas.half, ptr null }, ptr %c
+; CHECK-DAG: store { ptr, ptr } { ptr @linkthunk.pas.twice.[[T:[0-9]+]], ptr null }, ptr @pas.f
+; CHECK-DAG: store { ptr, ptr } { ptr @cthunk.pas.half.[[H:[0-9]+]], ptr null }, ptr @pas.c
+; CHECK-DAG: define internal i32 @pas.twice.[[T]](i32 %x)
+; CHECK-DAG: define internal i32 @pas.half.[[H]](i32 %x)
+; CHECK-DAG: define internal i32 @linkthunk.pas.twice.[[T]](ptr %link, i32 %x)
+; CHECK-DAG: define internal i32 @cthunk.pas.half.[[H]](i32 %x)
+
+; OUT: 42 10 43 11
