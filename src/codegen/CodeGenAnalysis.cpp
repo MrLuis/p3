@@ -3809,12 +3809,100 @@ void CodeGenModule::emitEntryRequires(RoutineDecl *R) {
 }
 
 
+/// The characters of the ansistrings that a proved routine is given, and of the
+/// typed constants that it reads, are memory of their own. A const string is not
+/// a copy: it must not change while the routine runs, so
+/// - no var parameter may be in them (F(s, s[1]));
+/// - no var string may be the only one to hold them (F(s, s)). A store to a
+///   string that has other references makes a copy first, so two strings can
+///   share characters as long as one that no var parameter is does too.
+void CodeGenModule::emitEntryTexts(RoutineDecl *R,
+                                   llvm::ArrayRef<EntryMemory> Refs) {
+  unsigned Vars = 0, VarTexts = 0;
+  for (VarDecl *P : R->getParams())
+    if (P->isVarParam()) {
+      ++Vars;
+      VarTexts += P->getType()->isAnsiString();
+    }
+  if (!Vars)
+    return;
+  std::string Name = R->getName().Spelling.str();
+  SourceLocation At = R->getLocation();
+  const char *Why = ": its checks were removed for separate ones";
+  llvm::SmallVector<EntryMemory, 4> Texts;
+  auto Add = [&](VarDecl *V, const std::string &What) {
+    llvm::Value *Start = B.CreateLoad(B.getPtrTy(), varAddress(V), "chars");
+    llvm::Value *N = B.CreateSExt(
+        astrCall("__pas_astr_length", B.getInt32Ty(), {Start}), B.getInt64Ty());
+    Texts.push_back({V, What, Start,
+                     B.CreateInBoundsGEP(B.getInt8Ty(), Start, N, "end"),
+                     V->isVarParam(), true});
+  };
+  for (VarDecl *P : R->getParams())
+    if (P->getType()->isAnsiString())
+      Add(P, "parameter '" + P->getName().Spelling.str() + "'");
+  for (const VarDecl *C : CGOpts.Elide.find(R)->second.Constants)
+    if (C->getType()->isAnsiString())
+      Add(const_cast<VarDecl *>(C),
+          "typed constant '" + C->getName().Spelling.str() + "'");
+
+  // Stops if Near, and the characters at Start have at most Limit references.
+  auto Few = [&](llvm::Value *Near, llvm::Value *Start, llvm::Value *Limit,
+                 const std::string &Msg) {
+    auto *Shared = newBlock("shared"), *Next = newBlock("shared.end");
+    B.CreateCondBr(Near, Shared, Next);
+    B.SetInsertPoint(Shared);
+    // (a constant's are -1: always copied)
+    llvm::Value *Count = B.CreateLoad(
+        B.getInt64Ty(),
+        B.CreateInBoundsGEP(B.getInt8Ty(), Start, B.getInt64(-16)), "refs");
+    emitRuntimeCheck(B.CreateICmpULE(Count, Limit), Msg, At);
+    B.CreateBr(Next);
+    B.SetInsertPoint(Next);
+  };
+  for (const EntryMemory &T : Texts)
+    for (const EntryMemory &X : Refs) {
+      if (X.Of->getType()->isAnsiString() || (!X.Var && !T.Var))
+        continue;
+      llvm::Value *Before = B.CreateICmpULT(X.Start, T.End);
+      llvm::Value *After = B.CreateICmpULT(T.Start, X.End);
+      llvm::Value *Both = B.CreateAnd(Before, After);
+      Both = B.CreateAnd(Both, B.CreateICmpULT(T.Start, T.End));
+      if (X.MayBeEmpty)
+        Both = B.CreateAnd(Both, B.CreateICmpULT(X.Start, X.End));
+      std::string Msg = X.What + " of " + Name + " overlaps " + T.What + Why;
+      if (X.Var)
+        emitRuntimeCheck(Both, Msg, At);
+      else // (part of a string that T can share)
+        Few(Both, T.Start, B.getInt64(VarTexts), Msg);
+    }
+  if (!VarTexts)
+    return;
+  for (const EntryMemory &S : Texts) {
+    if (!S.Of->isConstParam())
+      continue; // (a typed constant holds its characters itself)
+    llvm::Value *Same = nullptr; // how many var strings have them
+    for (const EntryMemory &T : Texts)
+      if (T.Var) {
+        llvm::Value *One =
+            B.CreateZExt(B.CreateICmpEQ(S.Start, T.Start), B.getInt64Ty());
+        Same = Same ? B.CreateAdd(Same, One) : One;
+      }
+    llvm::Value *Near = B.CreateICmpNE(Same, B.getInt64(0));
+    Near = B.CreateAnd(Near, B.CreateICmpULT(S.Start, S.End));
+    Few(Near, S.Start, Same,
+        S.What + " of " + Name + " overlaps a var parameter" + Why);
+  }
+}
+
+
 /// The entry of a proved routine, for code that is not proved: checks what the
 /// proof takes for granted (Encoder::elidability in src/verify/Encode.cpp says
 /// of which routines all of it can be), then calls the proved body:
 /// - parameters, and the typed constants read, hold values of their types;
 /// - the requires hold;
-/// - a var parameter overlaps no other by reference, nor a typed constant.
+/// - a var parameter overlaps no other by reference, nor a typed constant;
+/// - nor the characters of a string (emitEntryTexts).
 void CodeGenModule::emitProofEntry(RoutineDecl *R){
   llvm::Function *F = Functions[R];
   CurFn = F;
@@ -3833,12 +3921,7 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
   std::string Name = R->getName().Spelling.str();
   SourceLocation At = R->getLocation();
 
-  struct Memory {
-    std::string What;
-    llvm::Value *Start, *End;
-    bool Var, MayBeEmpty;
-  };
-  llvm::SmallVector<Memory, 8> Refs;
+  llvm::SmallVector<EntryMemory, 8> Refs;
   unsigned ArgNo =
       R->isFunction() && returnsByPointer(R->getResultType()) ? 1 : 0;
   for (VarDecl *P : R->getParams()) {
@@ -3867,13 +3950,13 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
       llvm::Value *Desc = B.CreateLoad(B.getPtrTy(), varSlot(P), "open");
       llvm::Value *Data = B.CreateLoad(B.getPtrTy(), Desc, "data");
       llvm::Value *N = openCount(Desc);
-      Refs.push_back({What, Data,
+      Refs.push_back({P, What, Data,
                       B.CreateInBoundsGEP(memType(O->getElementType()), Data, N,
                                           "end"),
                       P->isVarParam(), true});
     } else if (isByRef(P)) {
       llvm::Value *Start = varAddress(P);
-      Refs.push_back({What, Start,
+      Refs.push_back({P, What, Start,
                       B.CreateConstInBoundsGEP1_64(memType(P->getType()), Start,
                                                    1, "end"),
                       P->isVarParam(), false});
@@ -3885,20 +3968,20 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
     llvm::Value *Start = varAddress(const_cast<VarDecl *>(C));
     emitWithinType(Start, C->getType(),
                    What + ", which " + Name + " reads, is outside its type", At);
-    Refs.push_back({What, Start,
+    Refs.push_back({const_cast<VarDecl *>(C), What, Start,
                     B.CreateConstInBoundsGEP1_64(memType(C->getType()), Start, 1,
                                                  "end"),
                     false, false});
   }
   for (size_t I = 0; I < Params; ++I)
     for (size_t J = I + 1; J < Refs.size(); ++J) {
-      const Memory &X = Refs[I], &Y = Refs[J];
+      const EntryMemory &X = Refs[I], &Y = Refs[J];
       if (!X.Var && !Y.Var)
         continue;
       llvm::Value *Before = B.CreateICmpULT(X.Start, Y.End);
       llvm::Value *After = B.CreateICmpULT(Y.Start, X.End);
       llvm::Value *Both = B.CreateAnd(Before, After);
-      for (const Memory *E : {&X, &Y})
+      for (const EntryMemory *E : {&X, &Y})
         if (E->MayBeEmpty)
           Both = B.CreateAnd(Both, B.CreateICmpULT(E->Start, E->End));
       emitRuntimeCheck(Both,
@@ -3906,6 +3989,7 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
                            ": its checks were removed for separate ones",
                        At);
     }
+  emitEntryTexts(R, Refs);
   emitEntryRequires(R);
   llvm::SmallVector<llvm::Value *, 8> Args;
   for (llvm::Argument &A : F->args())

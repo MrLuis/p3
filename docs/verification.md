@@ -857,10 +857,13 @@ entry that stops the program when
 - a parameter, an element or a field of one, or a typed constant that the
   routine reads holds bytes that are no value of its type (`parameter 'd' of
   Pick is outside its type`);
-- a `var` parameter overlaps another parameter given by reference, or such a
-  typed constant (`parameter 'x' of Both overlaps parameter 'y': its checks were
-  removed for separate ones`). A program that does this on purpose, and correctly,
-  must not build that routine without its checks.
+- a `var` parameter overlaps another parameter given by reference, such a typed
+  constant, or the characters of a string that is one of these (`parameter 'x'
+  of Both overlaps parameter 'y': its checks were removed for separate ones`).
+  A `const` string is not a copy: `F(s, s)` for a `const` and a `var` one is
+  stopped too, unless another variable has the same string (a store then makes a
+  copy first). A program that does this on purpose, and correctly, must not
+  build that routine without its checks.
 
 One proved routine calls another directly: its proof has shown all of this. The
 entry of a routine with a large array of a subrange looks at each element, so
@@ -870,7 +873,7 @@ gets no entry.
 
 **What keeps a routine's checks**, though it is proved: a variable of others that
 it uses, an object, a nested routine or one inside another, an `out` or
-`constref` parameter, a parameter used by a nested routine, a typed constant of
+`constref` parameter, a dynamic array, a `string[n]` or a string by value, a parameter used by a nested routine, a typed constant of
 its own or one that it changes, a `requires` where checks are off or that has a
 `permutation`, and a call to a routine that keeps its own.
 

@@ -10705,6 +10705,14 @@ begin
       if p^.isOut then
         keepChecks(name + ' is an ''out'' record');
     end
+    else if p^.varType^.kind = tyAnsiString then
+    begin
+      { (the entry looks at its characters: see emitEntryTexts) }
+      if p^.isOut then
+        keepChecks(name + ' is an ''out'' string')
+      else if not (p^.varKind in [vkConstParam, vkVarParam]) then
+        keepChecks(name + ' is of a type that cannot be checked');
+    end
     else
     begin
       isArray := arrayOf(p^.varType, a);

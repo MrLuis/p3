@@ -2,7 +2,7 @@
 """Random programs for -felide-proved-checks: routines with a `requires`, called
 with values that meet what a proof takes for granted and with values that do
 not (outside the requires, bytes that are no value of a subrange, the same
-variable for two var parameters).
+variable for two var parameters, a const string that a var parameter changes).
 
   utils/random-elide.py --p3 build/bin/p3 [--self build/bin/p3-self]
       [--count=20] [--seed=1] [--jobs=N] [--out=DIR]
@@ -29,6 +29,7 @@ import sys
 import tempfile
 
 HEADER = """program re;
+{$H+}
 uses SysUtils;
 type
   TD = 0..9;
@@ -39,12 +40,15 @@ type
   PI = ^LongInt;
 const
   tc: TS = (3, 1, 4, 1, 5, 9, 2, 6, 5, 3);
+  tx: string = 'abcdefghijkl';
 """
 KINDS = ["int", "int", "int64", "byte", "sub", "sub", "enum", "rec", "arr", "arr",
-         "subs", "open", "vint", "vsub", "varr", "vsubs", "vopen"]
+         "subs", "open", "vint", "vsub", "varr", "vsubs", "vopen", "str", "str", "vstr", "vstr",
+         "vchr"]
 TYPES = {"int": "LongInt", "int64": "Int64", "byte": "Byte", "sub": "TD",
          "enum": "TE", "rec": "TR", "arr": "TA", "subs": "TS",
-         "open": "array of LongInt"}
+         "open": "array of LongInt", "str": "string", "chr": "Char"}
+TEXT = "(100 div (Ord(%s[1]) - 96))"  # (fails when the 'a' that the requires asks for is changed)
 ENTRY = re.compile(r"is outside its type|its checks were removed for separate ones|"
                    r"Precondition of \w+ failed")
 PROVED = re.compile(r"checks removed: proved \((\w+)\)")
@@ -62,7 +66,7 @@ class Gen:
         """A number: mostly one whose arithmetic and indices can be proved."""
         r = self.r
         p, kind, bound = r.choice(ps)
-        k = kind.lstrip("v") if kind in ("vint", "vsub", "varr", "vsubs", "vopen") else kind
+        k = kind[1:] if kind[0] == "v" else kind
         if r.random() < 0.12:
             return "l%d" % r.randrange(2) if r.random() < 0.8 else str(r.randrange(100))
         if k in ("int", "int64"):
@@ -70,6 +74,11 @@ class Gen:
             if r.random() < 0.04:
                 v = p  # (may not be provable)
             return "LongInt(%s)" % v if k == "int64" else v
+        if k == "str":
+            return r.choice([TEXT % p, "Ord(%s[%s + 1])" % (p, self.index(ps, depth + 1)),
+                             "(Length(%s) mod 50)" % p])
+        if k == "chr":
+            return "Ord(%s)" % p
         if k == "byte" or k == "sub":
             return p
         if k == "enum":
@@ -117,6 +126,12 @@ class Gen:
                 outs.append("%s[%s] := %s" % (p, self.index(ps, 0), self.num(ps)))
             elif kind == "vsubs":
                 outs.append("%s[%s] := %s" % (p, self.index(ps, 0), self.index(ps, 0)))
+            elif kind == "vstr":
+                outs.append(r.choice(["%s[1] := Chr(96)", "%s[1] := Chr(98)", "%s := %s + 'x'",
+                                      "SetLength(%s, 10)", "Delete(%s, 11, 1)",
+                                      "%s := ''"]).replace("%s", p))
+            elif kind == "vchr":
+                outs.append("%s := Chr(%d)" % (p, r.choice([96, 98])))
             elif kind == "vopen":
                 outs.append("if Length(%s) > 9 then %s[l2] := %s" % (p, p, self.num(ps)))
         if outs and k < 8:
@@ -124,7 +139,8 @@ class Gen:
         if self.routines and r.random() < 0.6:
             name, qs = r.choice(self.routines)
             args = [self.pass_on(ps, q) for q in qs]
-            if None not in args:
+            refs = [a for a, q in zip(args, qs) if q[0] in ("vstr", "vchr", "str")]
+            if None not in args and len(set(refs)) == len(refs):
                 return "l0 := %s(%s) mod 1000" % (name, ", ".join(args))
         return "if %s > %s then l1 := %s" % (self.num(ps), self.num(ps), self.num(ps))
 
@@ -144,14 +160,22 @@ class Gen:
         r = self.r
         ps, decl, req = [], [], []
         pair = r.random() < 0.3  # (a proof that needs two var parameters to be separate)
-        for i in range(r.randrange(2 if pair else 1, 4)):
+        text = not pair and r.random() < 0.5  # (one that needs a string to be separate)
+        for i in range(r.randrange(2 if pair or text else 1, 4)):
             kind = "vint" if pair and i < 2 else r.choice(KINDS)
+            if text:
+                kind = [r.choice(["str", "str", "str", "vint"]), r.choice(["vstr", "vstr", "vchr"]),
+                        r.choice(["vstr", kind])][i]
             var = kind[0] == "v"
             base = kind[1:] if var else kind
             p = "p%d" % i
             how = "var " if var else ""
             if base in ("arr", "subs", "open", "rec") and not var:
                 how = r.choice(["const ", "const ", ""])
+            elif kind == "str":
+                how = "const "
+            if base == "str":
+                req.append("(Length(%s) >= 10) and (%s[1] = 'a')" % (p, p))
             decl.append("%s%s: %s" % (how, p, TYPES[base]))
             bound = None
             if base in ("int", "int64") and (pair or r.random() < 0.85):
@@ -159,6 +183,10 @@ class Gen:
                 bound = (lo, r.choice([9, 9, 9, 100, 3]))
                 req.append("(%s >= %d) and (%s <= %d)" % (p, bound[0], p, bound[1]))
             ps.append((p, kind, bound))
+        if text:
+            read = ps[0][0] if ps[0][1] == "str" else "tx"
+            if read == "tx":
+                req.append("(Length(tx) >= 10) and (tx[1] = 'a')")
         name = "F%d" % n
         out = ["function %s(%s): LongInt;" % (name, "; ".join(decl)), "  modifies nothing;"]
         if req:
@@ -166,6 +194,11 @@ class Gen:
         out += ["var l0, l1: LongInt; l2: TD;", "begin", "  l0 := 1; l1 := 2; l2 := 3;"]
         if pair:
             out.append("  p0 := 2000000000; l0 := p1 + 1000000000;")
+        if text:  # (each var parameter is changed, then the string is read)
+            for p, kind, _ in ps[1:]:
+                if kind in ("vstr", "vchr"):
+                    out.append("  %s := Chr(96);" % (p + "[1]" if kind == "vstr" else p))
+            out.append("  l0 := %s;" % (TEXT % read))
         for _ in range(r.randrange(1, 5)):
             out.append("  %s;" % self.statement(ps))
         out += ["  %s := (l0 mod 100000) + (l1 mod 100000) + l2" % name, "end;"]
@@ -175,7 +208,7 @@ class Gen:
     def call(self, n):
         r = self.r
         name, qs = r.choice(self.routines)
-        before, args = [], []
+        before, after, args = [], [], []
         wrong = r.random() < 0.45
         if wrong:
             self.wrong.add(n)
@@ -193,6 +226,16 @@ class Gen:
                 v = "sub%d" % (0 if wrong else j)
                 before.append("PI(@%s)^ := %d" % (v, r.choice([77, -1, 10]) if wrong and r.random() < 0.5
                                                  else r.randrange(10)))
+            elif base == "str":
+                if not any("(%s, " % v in b for b in before):
+                    before.append("fresh(%s, %d)" % (v, 3 if wrong and r.random() < 0.15 else 12))
+                if r.random() < 0.4:  # (another variable has the same characters)
+                    after.append("str%d := %s" % (r.choice([3, 4, (int(v[3:]) + 1) % 3]), v))
+            elif base == "chr":
+                v = "chr%d" % j
+                before.append("%s := 'c'" % v)
+                if wrong and r.random() < 0.6:
+                    v = r.choice(["str0[1]", "str1[1]", "str0[5]", "tx[1]"])
             elif base == "byte":
                 before.append("%s := %d" % (v, r.randrange(256)))
             elif base == "enum":
@@ -208,7 +251,7 @@ class Gen:
             args.append(v)
         if wrong and r.random() < 0.25:
             before.append("PI(@tc[%d])^ := 88" % r.randrange(10))
-        text = "; ".join(before) or "int0 := 0"
+        text = "; ".join(before + after[:2]) or "int0 := 0"
         if any(int(x) not in range(10) for x in re.findall(r"PI\([^)]*\)\^ := (-?\d+)", text)):
             self.corrupt[n] = name
         return "%s; WriteLn('r ', %s(%s)); show" % (text, name, ", ".join(args))
@@ -220,12 +263,17 @@ class Gen:
         out += ["var int0, int1, int2, i: LongInt; big0, big1, big2: Int64; byte0, byte1, byte2: Byte;",
                 "  sub0, sub1, sub2: TD; enum0, enum1, enum2: TE; rec0, rec1, rec2: TR; arr0, arr1, arr2: TA;",
                 "  subs0, subs1, subs2: TS; one: array[0..0] of LongInt;",
+                "  str0, str1, str2, str3, str4: string; chr0, chr1, chr2: Char;",
+                "procedure fresh(var s: string; n: LongInt);", "var i: LongInt;", "begin",
+                "  s := ''; SetLength(s, n); for i := 1 to n do s[i] := Chr(96 + i)", "end;",
                 "procedure show;", "var i: LongInt;", "begin",
                 "  Write(int0, ' ', int1, ' ', int2);",
+                "  Write(' ', str0, ' ', str1, ' ', str2, ' ', str3, ' ', str4, ' ', chr0, chr1, chr2, ' ', tx);",
                 "  for i := 0 to 9 do Write(' ', arr0[i], ' ', arr1[i], ' ', arr2[i]);", "  WriteLn", "end;",
                 "begin",
                 "  for i := 0 to 9 do begin arr0[i] := (i - 5) * 400000000; arr1[i] := i; arr2[i] := -i; "
                 "subs0[i] := 9 - i; subs1[i] := i; subs2[i] := i div 2 end;", "  one[0] := 7;",
+                "  fresh(str0, 12); fresh(str1, 12); fresh(str2, 12); chr0 := 'c'; chr1 := 'c'; chr2 := 'c';",
                 "  WriteLn('start');", "{$R-}", "  case StrToInt(ParamStr(1)) of"]
         for n in range(CALLS):
             out.append("    %d: begin %s end;" % (n, self.call(n)))

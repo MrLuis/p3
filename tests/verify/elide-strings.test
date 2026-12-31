@@ -22,6 +22,141 @@
 ; RUN: p3 --mode=objfpc -felide-proved-checks=temps.txt --emit-llvm temps.pas -o ref.ll
 ; RUN: cmp new.ll ref.ll
 
+;
+; A const string is not a copy. A call where a var parameter would change its
+; characters is stopped, and so is one that changes those of a var string or of a
+; typed constant by another name; two strings that merely have the same characters
+; are not one variable.
+; RUN: %p3-project verify --mode=objfpc --write-elision=chars.txt chars.pas | FileCheck %s --check-prefix=CHARS
+; CHARS: proved   Item (1 check); its checks can be removed
+; CHARS: proved   Str ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Two ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Chr1 ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Chr2 ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Chr3 ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Part ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Gives (0 checks); keeps its checks: parameter 't' is an 'out' string
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=chars.txt --report-checks chars.pas -o chars0 2>&1 | FileCheck %s --check-prefix=GONE
+; GONE: chars.pas:12:21: check removed: proved: string index out of bounds
+; GONE: p3: 26 checks removed: proved
+; (those of a requires stay: the entry evaluates it)
+; GONE: chars.pas:16:55: check remains: string index out of bounds
+; RUN: ./chars0 | FileCheck %s --check-prefix=FINE
+; RUN: sh stops.sh ./chars0 | FileCheck %s --check-prefix=STOPS
+; RUN: %p3 --mode=objfpc -O2 -felide-proved-checks=chars.txt chars.pas -o chars2
+; RUN: ./chars2 | FileCheck %s --check-prefix=FINE
+; RUN: sh stops.sh ./chars2 | FileCheck %s --check-prefix=STOPS
+; RUN: %p3 --mode=objfpc -felide-proved-checks=chars.txt --emit-llvm chars.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=chars.txt --emit-llvm chars.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+; FINE: item 99
+; FINE-NEXT: separate 20 abc `bc
+; FINE-NEXT: shared 20 abc `bc
+; FINE-NEXT: shared by three 20 abc `bc `bc
+; FINE-NEXT: char 20 abc
+; FINE-NEXT: part 20
+; FINE-NEXT: constant 20
+; FINE-NEXT: empty 1
+; STOPS: parameter 's' of Str overlaps a var parameter: its checks were removed for separate ones
+; STOPS-NEXT: parameter 's' of Two overlaps a var parameter: its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Chr1 overlaps parameter 's': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Chr2 overlaps parameter 't': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Chr3 overlaps typed constant 'Letters': its checks were removed for separate ones
+; STOPS-NEXT: Precondition of Item failed
+; STOPS-NEXT: parameter 'a' of Part overlaps parameter 't': its checks were removed for separate ones
+
+;--- stops.sh
+for i in 1 2 3 4 5 6 7; do "$1" $i 2>&1 | tail -1; done
+;--- chars.pas
+program chars;
+{$H+}
+uses SysUtils;
+type
+  TChars = array[0..2] of Char;
+  PChars = ^TChars;
+const
+  Letters: string = 'abc';
+function Item(const s: string; i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 1) and (i <= Length(s));
+begin Item := Ord(s[i]) end;
+{ (each divides by zero if the 'a' that its requires asks for was changed) }
+function Str(const s: string; var t: string): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (Length(t) > 0) and (s[1] = 'a');
+begin
+  t[1] := Chr(96);
+  Str := 20 div (Ord(s[1]) - 96)
+end;
+{ (s, t and u can have the same characters, held by t and u only: the store in
+  the one makes a copy, and then the other is the only one that has them) }
+function Two(const s: string; var t, u: string): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (Length(t) > 0) and (Length(u) > 0) and (s[1] = 'a');
+begin
+  t[1] := Chr(96);
+  u[1] := Chr(96);
+  Two := 20 div (Ord(s[1]) - 96)
+end;
+function Chr1(const s: string; var c: Char): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (s[1] = 'a');
+begin
+  c := Chr(96);
+  Chr1 := 20 div (Ord(s[1]) - 96)
+end;
+function Chr2(var t: string; var c: Char): Integer;
+  modifies nothing;
+  requires (Length(t) > 0) and (t[1] = 'a');
+begin
+  c := Chr(96);
+  Chr2 := 20 div (Ord(t[1]) - 96)
+end;
+function Chr3(var c: Char): Integer;
+  modifies nothing;
+  requires (Length(Letters) > 0) and (Letters[1] = 'a');
+begin
+  c := Chr(96);
+  Chr3 := 20 div (Ord(Letters[1]) - 96)
+end;
+function Part(const a: array of Char; var t: string): Integer;
+  modifies nothing;
+  requires (Length(a) > 0) and (Length(t) > 0) and (a[0] = 'a');
+begin
+  t[1] := Chr(96);
+  Part := 20 div (Ord(a[0]) - 96)
+end;
+procedure Gives(out t: string);
+  modifies nothing;
+begin t := 'x' end;
+function Made: string;
+begin SetLength(Result, 3); Result[1] := 'a'; Result[2] := 'b'; Result[3] := 'c' end;
+var
+  g, h, k: string;
+  c: Char;
+  a: TChars;
+begin
+  g := Made;
+  case StrToIntDef(ParamStr(1), 0) of
+    0: begin
+      WriteLn('item ', Item(g, 3));
+      h := Made; WriteLn('separate ', Str(g, h), ' ', g, ' ', h);
+      h := g; WriteLn('shared ', Str(g, h), ' ', g, ' ', h);
+      h := g; k := g; WriteLn('shared by three ', Two(g, h, k), ' ', g, ' ', h, ' ', k);
+      WriteLn('char ', Chr1(g, c), ' ', g);
+      a[0] := 'a'; h := g; WriteLn('part ', Part(a, h));
+      WriteLn('constant ', Chr3(c));
+      h := ''; if (h = '') and (Item('a', 1) = 97) then WriteLn('empty 1')
+    end;
+    1: WriteLn(Str(g, g));
+    2: begin h := g; WriteLn(Two(g, g, h)) end;
+    3: WriteLn(Chr1(g, g[1]));
+    4: WriteLn(Chr2(g, g[1]));
+    5: WriteLn(Chr3(Letters[1]));
+    6: WriteLn(Item('', 1));
+    7: WriteLn(Part(PChars(@g[1])^, g))
+  end
+end.
 ;--- peak.py
 import resource, subprocess, sys
 print(subprocess.run(sys.argv[1:], capture_output=True, text=True, check=True).stdout, end="")

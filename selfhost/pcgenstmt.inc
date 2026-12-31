@@ -11838,20 +11838,158 @@ begin
     listPop(liveTemps);
 end;
 
+type
+  { What a proved routine is given by reference: a parameter, or a typed
+    constant that it reads. }
+  PEntryMemory = ^TEntryMemory;
+  TEntryMemory = record
+    decl: PDecl;
+    what: string;
+    start, end_: TV;
+    isVar, mayBeEmpty: boolean;
+  end;
+
+{ The characters of the ansistrings that a proved routine is given, and of the
+  typed constants that it reads, are memory of their own. A const string is not
+  a copy: it must not change while the routine runs, so
+  - no var parameter may be in them (F(s, s[1]));
+  - no var string may be the only one to hold them (F(s, s)). A store to a
+    string that has other references makes a copy first, so two strings can
+    share characters as long as one that no var parameter is does too.
+  refs: of PEntryMemory. }
+procedure emitEntryTexts(r: PDecl; const refs: TPtrList);
+const
+  why = ': its checks were removed for separate ones';
+var
+  i, j, vars, varTexts: longint;
+  p: PDecl;
+  name, msg: string;
+  before, after, both, same, one, near: TV;
+  texts: TPtrList; { of PEntryMemory }
+  e: PEncoded;
+  t, x: PEntryMemory;
+  first: boolean;
+
+  procedure add(v: PDecl; const what: string);
+  var
+    m: PEntryMemory;
+    n: TV;
+  begin
+    new(m);
+    m^.decl := v;
+    m^.what := what;
+    m^.start := irLoad(irPtrT, varAddress(v), 'chars');
+    n := call1(classRuntime('__pas_astr_length', 'i32', 'ptr'), m^.start, '');
+    n := irCast('sext', n, irI64, '');
+    m^.end_ := irGEP1(irI8, m^.start, n, true, 'end');
+    m^.isVar := v^.varKind = vkVarParam;
+    m^.mayBeEmpty := true;
+    listAdd(texts, m);
+  end;
+
+  { Stops if near, and the characters at start have at most limit
+    references. }
+  procedure few(const near, start, limit: TV; const msg: string);
+  var
+    shared, next: PIRBlock;
+    count: TV;
+  begin
+    shared := irNewBlock('shared');
+    next := irNewBlock('shared.end');
+    irCondBr(near, shared, next, false);
+    irSetInsertPoint(shared);
+    { (a constant's are -1: always copied) }
+    count := irLoad(irI64, irGEP1(irI8, start, i64c(-16), true, ''), 'refs');
+    emitRuntimeCheck(irICmp('ule', count, limit, ''), msg, r^.loc);
+    irBr(next);
+    irSetInsertPoint(next);
+  end;
+
+begin
+  vars := 0;
+  varTexts := 0;
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    if p^.varKind = vkVarParam then
+    begin
+      vars := vars + 1;
+      if p^.varType^.kind = tyAnsiString then
+        varTexts := varTexts + 1;
+    end;
+  end;
+  if vars = 0 then
+    exit;
+  name := nm(r^.ident.spelling);
+  listInit(texts);
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    if p^.varType^.kind = tyAnsiString then
+      add(p, 'parameter ''' + nm(p^.ident.spelling) + '''');
+  end;
+  e := PEncoded(r^.cgElide);
+  for i := 0 to e^.constants.count - 1 do
+  begin
+    p := PDecl(listGet(e^.constants, i));
+    if p^.varType^.kind = tyAnsiString then
+      add(p, 'typed constant ''' + nm(p^.ident.spelling) + '''');
+  end;
+  for i := 0 to texts.count - 1 do
+    for j := 0 to refs.count - 1 do
+    begin
+      t := PEntryMemory(listGet(texts, i));
+      x := PEntryMemory(listGet(refs, j));
+      if (x^.decl^.varType^.kind = tyAnsiString) or
+         (not x^.isVar and not t^.isVar) then
+        continue;
+      before := irICmp('ult', x^.start, t^.end_, '');
+      after := irICmp('ult', t^.start, x^.end_, '');
+      both := irBin('and', before, after, '');
+      both := irBin('and', both, irICmp('ult', t^.start, t^.end_, ''), '');
+      if x^.mayBeEmpty then
+        both := irBin('and', both, irICmp('ult', x^.start, x^.end_, ''), '');
+      msg := x^.what + ' of ' + name + ' overlaps ' + t^.what + why;
+      if x^.isVar then
+        emitRuntimeCheck(both, msg, r^.loc)
+      else { (part of a string that t can share) }
+        few(both, t^.start, i64c(varTexts), msg);
+    end;
+  if varTexts = 0 then
+    exit;
+  for i := 0 to texts.count - 1 do
+  begin
+    t := PEntryMemory(listGet(texts, i));
+    if t^.decl^.varKind <> vkConstParam then
+      continue; { (a typed constant holds its characters itself) }
+    first := true; { same: how many var strings have them }
+    for j := 0 to texts.count - 1 do
+    begin
+      x := PEntryMemory(listGet(texts, j));
+      if not x^.isVar then
+        continue;
+      one := irCast('zext', irICmp('eq', t^.start, x^.start, ''), irI64, '');
+      if first then
+        same := one
+      else
+        same := irBin('add', same, one, '');
+      first := false;
+    end;
+    near := irICmp('ne', same, i64c(0), '');
+    near := irBin('and', near, irICmp('ult', t^.start, t^.end_, ''), '');
+    few(near, t^.start, same,
+        t^.what + ' of ' + name + ' overlaps a var parameter' + why);
+  end;
+end;
+
 { The entry of a proved routine, for code that is not proved: checks what the
   proof takes for granted (elidability in pcverify.pas says of which routines
   all of it can be), then calls the proved body:
   - parameters, and the typed constants read, hold values of their types;
   - the requires hold;
-  - a var parameter overlaps no other by reference, nor a typed constant. }
+  - a var parameter overlaps no other by reference, nor a typed constant;
+  - nor the characters of a string (emitEntryTexts). }
 procedure emitProofEntry(r: PDecl);
-type
-  PMemory = ^TMemory;
-  TMemory = record
-    what: string;
-    start, end_: TV;
-    isVar, mayBeEmpty: boolean;
-  end;
 var
   f, g: PIRFunc;
   i, j, argNo, numParams: longint;
@@ -11859,17 +11997,18 @@ var
   t: PType;
   name, what: string;
   arg, slot, start, desc, data, n, before, after, both, res: TV;
-  refs: TPtrList; { of PMemory }
+  refs: TPtrList; { of PEntryMemory }
   e: PEncoded;
-  x, y: PMemory;
+  x, y: PEntryMemory;
   args: TBuf;
 
-  procedure add(const what: string; const start, end_: TV;
+  procedure add(d: PDecl; const what: string; const start, end_: TV;
                 isVar, mayBeEmpty: boolean);
   var
-    m: PMemory;
+    m: PEntryMemory;
   begin
     new(m);
+    m^.decl := d;
     m^.what := what;
     m^.start := start;
     m^.end_ := end_;
@@ -11929,13 +12068,13 @@ begin
       desc := irLoad(irPtrT, varSlot(p), 'open');
       data := irLoad(irPtrT, desc, 'data');
       n := openCount(desc);
-      add(what, data, irGEP1(memType(t^.openElement), data, n, true, 'end'),
+      add(p, what, data, irGEP1(memType(t^.openElement), data, n, true, 'end'),
           p^.varKind = vkVarParam, true);
     end
     else if isByRef(p) then
     begin
       start := varAddress(p);
-      add(what, start, irGEP1(memType(t), start, i64c(1), true, 'end'),
+      add(p, what, start, irGEP1(memType(t), start, i64c(1), true, 'end'),
           p^.varKind = vkVarParam, false);
     end;
   end;
@@ -11949,14 +12088,14 @@ begin
     start := varAddress(p);
     emitWithinType(start, t, what + ', which ' + name +
                    ' reads, is outside its type', r^.loc);
-    add(what, start, irGEP1(memType(t), start, i64c(1), true, 'end'), false,
+    add(p, what, start, irGEP1(memType(t), start, i64c(1), true, 'end'), false,
         false);
   end;
   for i := 0 to numParams - 1 do
     for j := i + 1 to refs.count - 1 do
     begin
-      x := PMemory(listGet(refs, i));
-      y := PMemory(listGet(refs, j));
+      x := PEntryMemory(listGet(refs, i));
+      y := PEntryMemory(listGet(refs, j));
       if not x^.isVar and not y^.isVar then
         continue;
       before := irICmp('ult', x^.start, y^.end_, '');
@@ -11969,6 +12108,7 @@ begin
       emitRuntimeCheck(both, x^.what + ' of ' + name + ' overlaps ' + y^.what +
                        ': its checks were removed for separate ones', r^.loc);
     end;
+  emitEntryTexts(r, refs);
   emitEntryRequires(r);
   bufInit(args);
   for i := 0 to f^.params.count - 1 do
