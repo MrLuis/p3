@@ -15785,6 +15785,28 @@ begin
                (scopeFind(cur, e^.ref.name) = nil);
 end;
 
+{ Is e the field of an object: of a parameter, a global, a field of Self, or of
+  such a field, and so on? }
+function fieldOfObject(e: PNode; r: PDecl): boolean;
+begin
+  fieldOfObject := false;
+  while e^.kind = nkField do
+  begin
+    if (e^.base^.typ = nil) or (e^.fieldDecl = nil) then
+      exit;
+    if (e^.base^.typ^.kind <> tyClass) or (e^.fieldDecl^.kind <> dkField) then
+      exit;
+    e := e^.base;
+  end;
+  if (e^.kind <> nkNameRef) or (e^.refDecl = nil) then
+    exit;
+  if e^.refWith <> nil then
+    if not e^.refWith^.isSelf or (e^.refWith^.helper <> nil) then
+      exit;
+  fieldOfObject := (e^.refDecl^.kind in [dkVar, dkField]) and
+                   (e^.refDecl <> r^.resultVar);
+end;
+
 { The requires (or ensures) clauses of r: Boolean, and calling nothing that
   writes to its arguments. }
 procedure checkContracts(r: PDecl; isEnsures: boolean);
@@ -15831,6 +15853,9 @@ begin
           outside := not (v^.varKind in [vkValueParam, vkVarParam, vkConstParam])
                      and (v^.owner <> r) and (v <> r^.resultVar);
         end;
+      { (and a field of an object: of a parameter, a global, a field, ...) }
+      if (c^.cond^.kind = nkField) and (t <> nil) then
+        outside := fieldOfObject(c^.cond, r);
       if not isError(t) and not outside then
       begin
         ms('''modifies'' names variables declared outside the routine');
