@@ -6680,27 +6680,45 @@ begin
   listFree(used);
 end;
 
-{ The pointer and the length of a local dynamic array, each in an alloca of
+{ No variable or parameter of r has a copy (see initDynCopies). }
+procedure dropDynCopies(r: PDecl; const locals: TPtrList);
+var
+  i: longint;
+  v: PDecl;
+begin
+  for i := 0 to locals.count + r^.params.count - 1 do
+  begin
+    if i < locals.count then
+      v := PDecl(listGet(locals, i))
+    else
+      v := PDecl(listGet(r^.params, i - locals.count));
+    v^.cgArrData := nil;
+    v^.cgArrLen := nil;
+  end;
+end;
+
+{ The pointer and the length of a dynamic array of r, each in an alloca of
   its own whose address goes nowhere, so that LLVM keeps them in registers.
   The variable itself must stay in memory (its routine's landing releases it),
   where any call may change it as far as LLVM knows: each a[i] would load both
-  again. Chosen are the arrays (locals, the result among them) that only r's
-  own code changes, in the ways after which refreshDynCopy is called. Not in a
-  routine that catches exceptions: what a register holds is lost there. }
+  again. Chosen are the arrays (locals, the result, value and const
+  parameters) that only r's own code changes, in the ways after which
+  refreshDynCopy is called. Not in a routine that catches exceptions: what a
+  register holds is lost there. A const parameter's array keeps its length: a
+  caller whose variable may change during the call holds the array
+  (ownerMayMove), and SetLength of a held array makes another. The same for a
+  value parameter, which has its own reference or is of a routine that changes
+  no array (canBorrowAnsiParams). The parameters' copies are made by the caller
+  of this, once they are stored. }
 procedure initDynCopies(r: PDecl; const locals: TPtrList);
 var
   i: longint;
   v: PDecl;
-  other: TPtrList;
+  other, vars: TPtrList;
   known: boolean;
   data, len: TV;
 begin
-  for i := 0 to locals.count - 1 do
-  begin
-    v := PDecl(listGet(locals, i));
-    v^.cgArrData := nil;
-    v^.cgArrLen := nil;
-  end;
+  dropDynCopies(r, locals);
   if not optOptimize or pinTemps or (r^.asyncType <> nil) or
      (r^.iterType <> nil) then
     exit;
@@ -6709,11 +6727,16 @@ begin
       exit; { (freed in a protected part) }
   known := false;
   listInit(other);
+  listInit(vars);
   for i := 0 to locals.count - 1 do
+    listAdd(vars, listGet(locals, i));
+  for i := 0 to r^.params.count - 1 do
+    listAdd(vars, listGet(r^.params, i));
+  for i := 0 to vars.count - 1 do
   begin
-    v := PDecl(listGet(locals, i));
+    v := PDecl(listGet(vars, i));
     if (v^.varType = nil) or (v^.varType^.kind <> tyDynArray) or
-       not (v^.varKind in [vkVariable, vkResult]) or v^.isInitVar or
+       (v^.varKind = vkVarParam) or v^.isInitVar or
        v^.isInlineVar or hasBlockLifetime(v) or (v^.absRoot <> nil) or
        v^.isAliased or v^.captured or isByRef(v) then
       continue;
@@ -6724,11 +6747,15 @@ begin
       continue;
     data := irAlloca(irPtrT, nm(v^.ident.name) + '.data');
     len := irAlloca(irI64, nm(v^.ident.name) + '.len');
-    irStore(irNull, data);
-    irStore(i64c(0), len);
+    if v^.varKind in [vkVariable, vkResult] then
+    begin
+      irStore(irNull, data);
+      irStore(i64c(0), len);
+    end;
     v^.cgArrData := irBox(data);
     v^.cgArrLen := irBox(len);
   end;
+  listFree(vars);
   listFree(other);
 end;
 
@@ -11497,6 +11524,7 @@ begin
       listAdd(managedAddrs, irBox(slot));
       listAdd(managedTypes, p^.varType);
     end;
+    refreshDynCopy(p);
   end;
   { initialized variables (objfpc) get their initial values on each call }
   for i := 0 to r^.body^.decls.count - 1 do
@@ -11665,12 +11693,7 @@ begin
     v^.cgSlicePtr := nil;
     v^.cgSliceLen := nil;
   end;
-  for i := 0 to locals.count - 1 do
-  begin
-    v := PDecl(listGet(locals, i));
-    v^.cgArrData := nil;
-    v^.cgArrLen := nil;
-  end;
+  dropDynCopies(r, locals);
   pinTemps := true;
   irEliding := nil;
 end;

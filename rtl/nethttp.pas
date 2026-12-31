@@ -96,7 +96,7 @@ interface
 uses nethttp_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, netasync, netloop, netrouter, threading, nettls, nethttp2;
+uses sysutils, netasync, netloop, netrouter, threading, nettls, httpstream, nethttp2;
 
 type
   THttpLimits = record
@@ -170,7 +170,7 @@ type
     FRoute: TRouteContext;
     FSocket: TSocket;          { the async engine's (-1 otherwise) }
     FTls: TTlsStream;          { HttpsServeAsync's stream (nil otherwise) }
-    FStream: THttp2Stream;     { an HTTP/2 request's (nil otherwise) }
+    FStream: THttpStream;      { an HTTP/2 request's (nil otherwise) }
     FLoopStream: THttp2LoopStream;   { (the loop engine's) }
     FOwn: string;              { and the buffer it was written to }
     { the loop engine }
@@ -179,7 +179,7 @@ type
     FDeferred, FOrphan, FInPump: Boolean;
     function Span(const S: THttpSpan): string;
     procedure ResetAnswer;
-    function FromStream(const H: THttp2Headers; const Content: string): THttpParse;
+    function FromStream(const H: THttpHeaders; const Version, Content: string): THttpParse;
     procedure Answer2;
     procedure SetStatus(Code: Integer);
     procedure SetContentType(const Value: string);
@@ -2087,7 +2087,7 @@ end;
 
 { The request with these headers as HttpParseRequest would leave it: spans of a buffer,
   which is made here: method, target, version, the headers, the body. }
-function THttpContext.FromStream(const H: THttp2Headers; const Content: string): THttpParse;
+function THttpContext.FromStream(const H: THttpHeaders; const Version, Content: string): THttpParse;
 var
   b: THttp2Buffer;
   i, cookie: Integer;
@@ -2120,12 +2120,12 @@ begin
   FPathMade := false;
   FPath := '';
   FKeepAlive := true;
-  FMethod := Add(Http2Value(h, ':method'));
-  FIsHead := Http2Value(h, ':method') = 'HEAD';
-  target := Http2Value(h, ':path');
-  host := Http2Value(h, ':authority');
+  FMethod := Add(HttpValue(h, ':method'));
+  FIsHead := HttpValue(h, ':method') = 'HEAD';
+  target := HttpValue(h, ':path');
+  host := HttpValue(h, ':authority');
   FTarget := Add(target);
-  FVersion := Add('HTTP/2');
+  FVersion := Add(Version);
   if Length(h) > HttpLimits.MaxHeaders then
     exit(hpHeadTooLarge);
   if host <> '' then
@@ -2168,7 +2168,7 @@ end;
 { the answer, on its stream }
 procedure THttpContext.Answer2;
 var
-  h: THttp2Headers;
+  h: THttpHeaders;
   n, i, start, colon: Integer;
   line, name: string;
   noBody: Boolean;
@@ -2177,7 +2177,7 @@ var
   begin
     if n = Length(h) then
       SetLength(h, n * 2 + 8);
-    h[n] := Http2Header(Name, Value);
+    h[n] := HttpHeader(Name, Value);
     n := n + 1;
   end;
 
@@ -2223,8 +2223,8 @@ begin
     FStream.SendHeaders(FStatus, h, true);
 end;
 
-{ One request over HTTP/2, in its stream's task. }
-procedure ServeStream(S: THttp2Stream; const Handler, After: THttpHandler);
+{ One request that is a stream, in its task. }
+procedure ServeStream(S: THttpStream; Tls: TTlsStream; const Handler, After: THttpHandler);
 var
   ctx: THttpContext;
   res: THttpParse;
@@ -2235,7 +2235,7 @@ begin
   ctx := THttpContext.Create;
   try
     ctx.FStream := S;
-    ctx.FTls := S.Connection.Tls;
+    ctx.FTls := Tls;
     res := hpOk;
     body.Clear;
     S.TimeoutMs := HttpLimits.RequestTimeoutMs;
@@ -2253,11 +2253,11 @@ begin
         part := S.Read;
       end;
     except
-      on E: EHttp2Timeout do
+      on E: EHttpStreamTimeout do
         late := true;
     end;
     if res = hpOk then
-      res := ctx.FromStream(S.Headers, body.Take);
+      res := ctx.FromStream(S.Headers, S.Version, body.Take);
     if late then
       ctx.Text(408, HttpStatusText(408) + #10)
     else if res = hpOk then
@@ -2266,11 +2266,11 @@ begin
       BadRequest(ctx, res);
     if ctx.FStatus < 200 then
       raise Exception.Create('nethttp: an answer with the status ' + IntToStr(ctx.FStatus) +
-                             ' over HTTP/2');
+                             ' over ' + S.Version);
     ctx.Answer2;
     if Assigned(After) then After(ctx);
     if ctx.FClose and (res = hpOk) then
-      S.Connection.Shutdown;
+      S.CloseConnection;
   finally
     ctx.FTls := nil;
     ctx.Free;
@@ -2286,7 +2286,7 @@ type
 
 procedure THttpStreamBinding.Serve(S: THttp2Stream);
 begin
-  ServeStream(S, Handler, After);
+  ServeStream(S, S.Connection.Tls, Handler, After);
 end;
 
 { what a nethttp server says to nethttp2 of its limits }
@@ -2428,7 +2428,7 @@ begin
   R.Ctx.FConn := T.Http2.Conn;
   R.Ctx.FHandler := T.Binding.Handler;
   R.Ctx.FAfter := T.Binding.After;
-  Res := R.Ctx.FromStream(S.Headers, R.Body.Take);
+  Res := R.Ctx.FromStream(S.Headers, 'HTTP/2', R.Body.Take);
 end;
 
 procedure THttp2Takeover.OnData(S: THttp2LoopStream; const Part: string);

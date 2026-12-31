@@ -1113,6 +1113,7 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
       addRefValue(Slot, P->getType());
       Managed.push_back({Slot, P->getType()});
     }
+    refreshDynCopy(P);
   }
   // Initialized variables (objfpc) get their initial values on each call.
   for (Decl *D : R->getBody()->getDecls())
