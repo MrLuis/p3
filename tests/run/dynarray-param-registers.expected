@@ -1,0 +1,71 @@
+-- 2
+global 554014
+by value 554014
+passed on 554014 221011
+of a record 554014
+element 554014
+of the grid 554014
+of an object 554014
+of its record 554014
+virtual 554015
+variable 554014
+conditional 554014
+const and var 510021
+field 554014
+record 554014
+property 554014
+field by value 554014
+captured 5014
+const and var 510021
+-- 9
+global 554014
+by value 554014
+passed on 554014 998000
+of a record 554014
+element 554014
+of the grid 554014
+of an object 554014
+of its record 554014
+virtual 554015
+variable 554014
+conditional 554014
+const and var 510091
+field 554014
+record 554014
+property 554014
+field by value 554014
+captured 5014
+const and var 510091
+-- 5000
+global 554014
+by value 554014
+passed on 554014 554999000
+of a record 554014
+element 554014
+of the grid 554014
+of an object 554014
+of its record 554014
+virtual 554015
+variable 554014
+conditional 554014
+const and var 560001
+field 554014
+record 554014
+property 554014
+field by value 554014
+captured 5014
+const and var 560001
+changed 0 2102 5 10
+changed 1 6009 5 10
+changed 2 0 5 10
+changed 3 6005 5 10
+changed 4 3603 5 10
+changed 5 10005 5 50
+changed 6 6005 5 50
+changed 7 1502 5 50
+changed 8 10005 5 50
+inside 47 5
+pointer 312 5
+try 705 5
+shorter 2 5 14
+borrowed 392 0

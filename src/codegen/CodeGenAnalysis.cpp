@@ -1968,9 +1968,15 @@ void CodeGenModule::initRangeLocals(RoutineDecl *R){
 }
 
 
-/// A local dynamic array (or the result) of R that only R's own code changes,
-/// in the ways after which refreshDynCopy is called. Not in a routine that
-/// catches exceptions: what a register holds is lost there.
+/// A dynamic array of R (a local, the result, a value or const parameter)
+/// that only R's own code changes, in the ways after which refreshDynCopy is
+/// called. Not in a routine that catches exceptions: what a register holds is
+/// lost there. A const parameter's array keeps its length: a caller whose
+/// variable may change during the call holds the array (ownerMayMove), and
+/// SetLength of a held array makes another. The same for a value parameter,
+/// which has its own reference or is of a routine that changes no array
+/// (canBorrowAnsiParams). The parameters' copies are made by the caller of
+/// this, once they are stored.
 void CodeGenModule::initDynCopies(RoutineDecl *R,
                                   llvm::ArrayRef<VarDecl *> Locals){
   DynCopies.clear();
@@ -1980,10 +1986,11 @@ void CodeGenModule::initDynCopies(RoutineDecl *R,
     if (V->isOwned())
       return; // (freed in a protected part)
   std::optional<VarSet> Other;
-  for (VarDecl *V : Locals) {
+  llvm::SmallVector<VarDecl *, 8> Vars(Locals);
+  Vars.append(R->getParams().begin(), R->getParams().end());
+  for (VarDecl *V : Vars) {
     if (!V->getType() || !V->getType()->isDynArray() ||
-        (V->getVarKind() != VarDecl::Variable &&
-         V->getVarKind() != VarDecl::Result) ||
+        V->getVarKind() == VarDecl::VarParam ||
         V->isInitializedVar() || V->isInline() || V->hasBlockLifetime() ||
         V->getAbsoluteRoot() || V->isAliased() || V->isCaptured() || isByRef(V))
       continue;
@@ -1994,8 +2001,10 @@ void CodeGenModule::initDynCopies(RoutineDecl *R,
     DynCopy C;
     C.Data = B.CreateAlloca(B.getPtrTy(), nullptr, V->getName().Name + ".data");
     C.Len = B.CreateAlloca(B.getInt64Ty(), nullptr, V->getName().Name + ".len");
-    B.CreateStore(llvm::ConstantPointerNull::get(B.getPtrTy()), C.Data);
-    B.CreateStore(B.getInt64(0), C.Len);
+    if (!V->isParam()) {
+      B.CreateStore(llvm::ConstantPointerNull::get(B.getPtrTy()), C.Data);
+      B.CreateStore(B.getInt64(0), C.Len);
+    }
     DynCopies[V] = C;
   }
 }

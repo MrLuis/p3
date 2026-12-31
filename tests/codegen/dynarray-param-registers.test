@@ -1,0 +1,26 @@
+; Optimized code keeps the pointer and the length of a const or value parameter
+; that is a dynamic array in registers: the calls in the loop do not make the
+; next a[i] load and check them again (see dynarray-registers.test for local
+; variables). The caller's variable behind a var parameter is read each time.
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm %S/Inputs/dynarray-param-registers.pas -o - | FileCheck %s
+
+; The length is loaded before the loop, and nothing is checked in it.
+; CHECK-LABEL: define internal fastcc void @pas.byconst(
+; CHECK:       load i64, ptr
+; CHECK-NOT:   load i64
+; CHECK:       = phi i64 [ %{{.*}}, %rt.ok ], [ 0,
+; CHECK-NEXT:  %[[ADDR:.*]] = getelementptr inbounds nuw [4 x i8], ptr %a, i64
+; CHECK-NEXT:  %[[ELEM:.*]] = load i32, ptr %[[ADDR]]
+; CHECK-NEXT:  {{(tail )?}}call void @used(i32 %[[ELEM]])
+
+; The pointer is the argument, not one loaded again from the frame.
+; CHECK-LABEL: define internal fastcc void @pas.byvalue(
+; CHECK:       %[[ADDR2:.*]] = getelementptr inbounds nuw [4 x i8], ptr %a, i64
+; CHECK-NEXT:  %[[ELEM2:.*]] = load i32, ptr %[[ADDR2]]
+; CHECK-NEXT:  {{(tail )?}}call void @used(i32 %[[ELEM2]])
+
+; CHECK-LABEL: define internal fastcc void @pas.byvar(
+; CHECK:       load ptr, ptr @pas.g
+; CHECK:       call void @used(
+; CHECK-NEXT:  load ptr, ptr @pas.g
+; CHECK:       call void @used(
