@@ -4,6 +4,9 @@
   RUN: %t | diff - %S/yaml-dom.expected
   RUN: %p3 --mode=objfpc -O2 %s -o %t.fast
   RUN: %t.fast | diff - %S/yaml-dom.expected
+  (and with the contracts of the unit: no member of a node is nil)
+  RUN: %p3 --mode=objfpc -fcontracts %s -o %t.contracts
+  RUN: %t.contracts | diff - %S/yaml-dom.expected
 }
 program yamltest;
 {$H+}

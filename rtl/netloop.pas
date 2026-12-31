@@ -103,7 +103,9 @@ type
     FKind: Integer;             { 1 connection, 2 watch }
   end;
 
-  { One connection. Its methods are for the callbacks of its loop only. }
+  { One connection, made by the loop that accepts it (one that a program makes
+    has no loop: what writes or closes requires it). Its methods are for the
+    callbacks of its loop only. }
   TLoopConn = class(TLoopItem)
   private
     FSock: TSocket;
@@ -520,6 +522,7 @@ end;
 
 { changed outside its own callback: the loop finishes it after this one }
 procedure TLoopConn.Touched;
+  requires FLoop <> nil;
 begin
   if FDirty or FClosed or (FLoop.FCurrent = Self) then
     exit;
@@ -540,6 +543,7 @@ begin
 end;
 
 procedure TLoopConn.WriteRaw(P: Pointer; N: Integer);
+  requires FLoop <> nil;
 begin
   if (N <= 0) or FClosed or FDropped then
     exit;
@@ -565,6 +569,7 @@ begin
 end;
 
 procedure TLoopConn.WriteBuf(P: Pointer; N: Integer);
+  requires FLoop <> nil;
 begin
   if (N <= 0) or FClosed then
     exit;
@@ -575,12 +580,14 @@ begin
 end;
 
 procedure TLoopConn.Write(const S: string);
+  requires FLoop <> nil;
 begin
   if S <> '' then
     WriteBuf(@S[1], Length(S));
 end;
 
 procedure TLoopConn.Close;
+  requires FLoop <> nil;
 begin
   if FClosing or FClosed then
     exit;
@@ -591,6 +598,7 @@ begin
 end;
 
 procedure TLoopConn.Abort;
+  requires FLoop <> nil;
 begin
   FClosing := true;
   FOutLen := 0;
@@ -604,6 +612,7 @@ begin
 end;
 
 procedure TLoopConn.WhenSent(const Proc: TLoopProc);
+  requires FLoop <> nil;
 begin
   FWhenSent := Proc;
   FWantSent := true;
@@ -611,6 +620,7 @@ begin
 end;
 
 function TLoopConn.LoopIndex: Integer;
+  requires FLoop <> nil;
 begin
   Result := FLoop.FIndex;
 end;

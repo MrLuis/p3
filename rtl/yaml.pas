@@ -1829,7 +1829,9 @@ begin
   Result := False;
 end;
 
+{ (no member is nil: what walks a tree relies on it) }
 procedure TYamlNode.Append(Key, Item: TYamlNode);
+  requires (Item <> nil) and ((Kind = ykMapping) implies (Key <> nil));
 var
   P: Integer;
 begin
@@ -2248,7 +2250,7 @@ begin
             Item.Str := Identity(Key);
             if Seen.Find(Item.Str) >= 0 then
               R.ErrorAt('duplicate key ' + Key.Str, At);
-            Seen.Append(Item, nil);
+            Seen.Append(Item, Item);
           end;
           R.Read;
           Item := Build(R);
@@ -3153,6 +3155,7 @@ end;
 
 { how often each node is reached: those reached twice get anchors }
 procedure CountUses(N: TYamlNode);
+  requires N <> nil;
 var
   I: Integer;
 begin
@@ -3168,6 +3171,7 @@ begin
 end;
 
 procedure ClearUses(N: TYamlNode);
+  requires N <> nil;
 var
   I: Integer;
 begin

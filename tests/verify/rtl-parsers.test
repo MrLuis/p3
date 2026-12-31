@@ -5,6 +5,10 @@
 ; The failures listed are not bugs. GenerateRandomP256Scalar takes 32 bytes from
 ; RandomBytes, whose length another unit promises (not known here), and GrowBuf raises an
 ; overflow on purpose when a text would pass 2147483647 bytes, as GrowTo does.
+; In netloop, a connection has its loop: what writes to one or closes it requires that, and
+; TLoopConn.Touched rests on it. Its three failures are of what a method cannot know of its
+; object: that no more was consumed than came in, or sent than written, and that the port
+; which BoundPort is asked for is one that was listened on.
 ; REQUIRES: z3
 ; RUN: rm -rf %t
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/nettls.pas > %t.nettls.txt || true
@@ -13,6 +17,8 @@
 ; RUN: FileCheck %s --check-prefix=WS --implicit-check-not=": failed" < %t.netws.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/nethttp2.pas > %t.nethttp2.txt || true
 ; RUN: FileCheck %s --check-prefix=H2 --implicit-check-not=": failed" < %t.nethttp2.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/netloop.pas > %t.netloop.txt || true
+; RUN: FileCheck %s --check-prefix=LOOP --implicit-check-not=": failed" < %t.netloop.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/protobuf.pas > %t.protobuf.txt || true
 ; RUN: FileCheck %s --check-prefix=PB --implicit-check-not=": failed" < %t.protobuf.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/inifiles.pas > %t.inifiles.txt
@@ -178,6 +184,15 @@
 ; INI: proved   SlotCount {{.*}}ends
 ; INI: proved   AddSlot {{.*}}check
 ; INI: proved   TIniFile.ValueExists {{.*}}check
+;
+; LOOP: failed   TLoopConn.InCount: overflow in '-'
+; LOOP: proved   TLoopConn.Touched {{.*}}3 checks
+; LOOP: proved   TLoopConn.Abort {{.*}}1 check
+; LOOP: failed   TLoopConn.OutPending: overflow in '-'
+; LOOP: proved   TLoopConn.LoopIndex {{.*}}1 check
+; LOOP: proved   TNetLoop.FinishDirty {{.*}}3 checks
+; LOOP: proved   TNetLoop.Unwatch {{.*}}3 checks
+; LOOP: failed   TNetLoopServer.BoundPort: index out of range
 ;
 ; JSON: proved   JsonLineColumn {{.*}}ends
 ; JSON: proved   JsonEscapeTo {{.*}}ends
