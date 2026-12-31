@@ -12,8 +12,8 @@ program netgrpcanystream;
 uses sysutils, threading, httpstream, netgrpc;
 
 type
-  { gives what is in Parts, one with each Read, then fails if it is to; and
-    writes down what it is told to send }
+  { gives what is in Parts, one with each Read, then fails, or waits, if it is
+    to; and writes down what it is told to send }
   TMemStream = class(THttpStream)
   private
     FHeaders: THttpHeaders;
@@ -25,6 +25,7 @@ type
     Fails: Boolean;
     Why: THttpBroken;
     Lost: Boolean;
+    Waits: Boolean;            { for more parts, which do not come }
     Sent: string;
     constructor Create(const Path: string);
     procedure Add(const Name, Value: string);
@@ -96,12 +97,12 @@ begin
     e.Lost := Lost;
     raise e;
   end
+  else if Waits then
+    Sleep(60000)
   else if DeadlineAt <> 0 then
-  begin
-    while GetTickCount64 < DeadlineAt do
-      Sleep(1);
+    { (as if the time were over: at the real end of it the server cancels the
+      handler, and either may be first) }
     raise EHttpStreamTimeout.Create('it took too long');
-  end;
 end;
 
 function TMemStream.Trailers: THttpHeaders;
@@ -230,8 +231,12 @@ begin
   s.Lost := true;
   Try_('lost', s);
   s := TMemStream.Create('/t.T/Broken');
+  s.Add('grpc-timeout', '1H');
+  Try_('too late, says the stream', s);
+  s := TMemStream.Create('/t.T/Broken');
+  s.Waits := true;
   s.Add('grpc-timeout', '20m');
-  Try_('too late', s);
+  Try_('too late, says the server', s);
 
   { what the class does by itself }
   s := TMemStream.Create('/x');

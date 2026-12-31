@@ -8,7 +8,8 @@ UNAVAILABLE (it broke) broken 2: 200 (all) content-type=application/grpc grpc-st
 RESOURCE_EXHAUSTED (it broke) broken 3: 200 (all) content-type=application/grpc grpc-status=8 grpc-message=it broke;
 PERMISSION_DENIED (it broke) broken 4: 200 (all) content-type=application/grpc grpc-status=7 grpc-message=it broke;
 UNAVAILABLE (it broke) lost: 200 (all) content-type=application/grpc grpc-status=14 grpc-message=it broke;
-DEADLINE_EXCEEDED (the time for the call is over) too late: cancelled; 200 (all) content-type=application/grpc grpc-status=4 grpc-message=the time for the call is over;
+DEADLINE_EXCEEDED (the time for the call is over) too late, says the stream: cancelled; 200 (all) content-type=application/grpc grpc-status=4 grpc-message=the time for the call is over;
+too late, says the server: 200 (all) content-type=application/grpc grpc-status=4 grpc-message=the time for the call is over;
 /x TRUE -1
 404
 empty: 0
