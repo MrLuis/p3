@@ -408,6 +408,7 @@ type
   EHttp2StreamError = class(EHttp2Error)
     ErrorCode: Cardinal;
     ByPeer: Boolean;
+    Lost: Boolean;             { its connection ended (not by this end) }
   end;
 
   { A wait that took longer than the stream's TimeoutMs. }
@@ -436,7 +437,7 @@ type
     FRead: Integer;
     FBroken: Boolean;
     FErrorCode: Cardinal;
-    FByPeer: Boolean;
+    FByPeer, FLost: Boolean;
     FReason: string;
     FToken: TCancelToken;
     FWake: Pointer;                 { those who wait for something of this stream }
@@ -533,7 +534,7 @@ type
     procedure Remove(Stream: THttp2Stream);
     procedure WakeStreams;
     procedure NextWriter;
-    procedure BreakStreams(Code: Cardinal; ByPeer: Boolean);
+    procedure BreakStreams(Code: Cardinal; ByPeer, Lost: Boolean);
     procedure Events(var Fresh: THttp2Streams);
     procedure Received(const Bytes: string);
     function StillAlive: Boolean;
@@ -583,6 +584,8 @@ type
     function Usable: Boolean;
     { takes no more; those under way go on }
     procedure Shutdown;
+    { ends the connection, and cancels the requests that are not over }
+    procedure Close;
     property Connection: THttp2Connection read FConn;
   end;
 
@@ -3253,6 +3256,7 @@ begin
   e := EHttp2StreamError.Create('nethttp2: ' + FReason);
   e.ErrorCode := FErrorCode;
   e.ByPeer := FByPeer;
+  e.Lost := FLost;
   raise e;
 end;
 
@@ -3629,7 +3633,7 @@ begin
 end;
 
 { those that are not over }
-procedure THttp2Connection.BreakStreams(Code: Cardinal; ByPeer: Boolean);
+procedure THttp2Connection.BreakStreams(Code: Cardinal; ByPeer, Lost: Boolean);
 var
   i: Integer;
   s: THttp2Stream;
@@ -3640,7 +3644,11 @@ begin
     while s <> nil do
     begin
       if not (s.FEnd and s.FSentEnd) then
+      begin
+        if not s.FBroken then
+          s.FLost := Lost;
         s.Break_(Code, ByPeer, FReason);
+      end;
       s := s.FNext;
     end;
   end;
@@ -3722,7 +3730,7 @@ begin
       heFailed:
         begin
           FReason := 'the connection failed: ' + e.Data;
-          BreakStreams(e.ErrorCode, false);
+          BreakStreams(e.ErrorCode, false, true);
           pas_waitq_broadcast(FRoom);
         end;
     end;
@@ -3920,7 +3928,7 @@ begin
     else
       FReason := 'the connection ended';
   FReaderGone := true;
-  BreakStreams(H2Cancel, true);
+  BreakStreams(H2Cancel, true, true);
   pas_waitq_broadcast(FWork);
   pas_waitq_broadcast(FRoom);
   Unlock;
@@ -4060,6 +4068,18 @@ begin
   pas_token_unhide(k);
 end;
 
+procedure THttp2Client.Close;
+begin
+  FConn.Lock;
+  if FConn.FReason = '' then
+    FConn.FReason := 'the client was closed';
+  FConn.BreakStreams(H2Cancel, false, false);
+  FConn.FEngine.GoAway(H2NoError);
+  FConn.FClosing := true;
+  FConn.Settle;
+  FConn.Unlock;
+end;
+
 destructor THttp2Client.Destroy;
 begin
   if FConn <> nil then
@@ -4067,11 +4087,8 @@ begin
     FConn.Lock;
     if FConn.FReason = '' then
       FConn.FReason := 'the client was freed';
-    FConn.BreakStreams(H2Cancel, false);
-    FConn.FEngine.GoAway(H2NoError);
-    FConn.FClosing := true;
-    FConn.Settle;
     FConn.Unlock;
+    Close;
     FConn.Release;
   end;
   inherited Destroy;

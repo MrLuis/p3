@@ -2819,6 +2819,51 @@ C.Free;
   turns that off). WebSockets and `HttpRequest` stay on HTTP/1.1.
 - Not supported: server push, priorities and `Upgrade: h2c`.
 
+## gRPC
+
+Unit `netgrpc` has gRPC servers and clients, over `nethttp2` and the messages of
+[`p3proto`](#protocol-buffers) (or any bytes, in a string). A server has a handler
+for each method, which runs in a task of its own for each call:
+
+```pascal
+uses threading, netasync, netgrpc, greet_pb;
+
+procedure SayHello(Call: TGrpcServerCall);
+var
+  Q: THelloRequest owned;
+  A: THelloReply owned;
+begin
+  Q := THelloRequest.Create;
+  A := THelloReply.Create;
+  Call.ReceiveOnly(Q);
+  if Q.Name = '' then
+    raise EGrpcError.Create(gsInvalidArgument, 'who are you?');
+  A.Text := 'hello ' + Q.Name;
+  Call.Send(A);
+end;
+
+Server := TGrpcServer.Create;
+Server.Add('/greet.Greeter/SayHello', @SayHello);
+Wait(Server.Serve(NetListen(50051, 128, true)));     { ServeTls with TLS }
+
+{ a client; CreateTls with TLS }
+Channel := TGrpcChannel.Create('127.0.0.1', 50051);
+Channel.Call('/greet.Greeter/SayHello', Q, A);       { waits for the answer }
+```
+
+- **Errors:** a call that does not end well raises `EGrpcError`, with one of gRPC's
+  17 status codes (`gsNotFound`), a text and, if there are, details (a
+  `google.rpc.Status`). What a handler raises as `EGrpcError` is raised again at the
+  client; the text of any other exception stays on the server (`OnError`), and the
+  client gets `gsUnknown`.
+- **A channel** connects at its first call, and again when the connection was lost.
+  Any number of tasks and threads may call through it at once, on one connection.
+- **Limits:** a message of more than `MaxReceiveBytes` (4 MB, if nothing else is
+  said) ends its call with `gsResourceExhausted`, at both ends.
+- `TGrpcServer.Answer` is a `THttp2Handler`: a server of `nethttp2` can answer gRPC
+  calls among other requests.
+- Not supported: gRPC-Web, load balancing and retries.
+
 ## WebSockets
 
 Unit `netws` adds WebSockets (RFC 6455) to `nethttp`'s two engines, and

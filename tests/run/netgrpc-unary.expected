@@ -1,0 +1,131 @@
+plain
+2 UNKNOWN 27 TRUE 0 TRUE
+1 CANCELLED 24 TRUE 1 TRUE
+2 UNKNOWN 24 TRUE 2 TRUE
+3 INVALID_ARGUMENT 24 TRUE 3 TRUE
+4 DEADLINE_EXCEEDED 24 TRUE 4 TRUE
+5 NOT_FOUND 24 TRUE 5 TRUE
+6 ALREADY_EXISTS 24 TRUE 6 TRUE
+7 PERMISSION_DENIED 24 TRUE 7 TRUE
+8 RESOURCE_EXHAUSTED 24 TRUE 8 TRUE
+9 FAILED_PRECONDITION 24 TRUE 9 TRUE
+10 ABORTED 25 TRUE 10 TRUE
+11 OUT_OF_RANGE 25 TRUE 11 TRUE
+12 UNIMPLEMENTED 25 TRUE 12 TRUE
+13 INTERNAL 25 TRUE 13 TRUE
+14 UNAVAILABLE 25 TRUE 14 TRUE
+15 DATA_LOSS 25 TRUE 15 TRUE
+16 UNAUTHENTICATED 25 TRUE 16 TRUE
+empty: 0 bytes TRUE
+large: 3000000 bytes TRUE
+at the limit: 4194304 bytes TRUE
+over it: RESOURCE_EXHAUSTED "netgrpc: a message of 4194305 bytes, over the limit of 4194304"
+at the client's: 1000 bytes TRUE
+over it: RESOURCE_EXHAUSTED "netgrpc: a message of 1001 bytes, over the limit of 1000"
+crash: UNKNOWN "the handler failed"
+crash: UNKNOWN "the handler failed"
+told: 2
+late: ABORTED "after the message"
+twice: UNIMPLEMENTED "netgrpc: a second message, where there has to be one"
+nothing: UNIMPLEMENTED "netgrpc: no message, where there has to be one"
+not read: PERMISSION_DENIED "not read"
+unknown: UNIMPLEMENTED "there is no method /t.T/Unknown"
+other case: UNIMPLEMENTED "there is no method /t.t/Echo"
+one channel: 400
+their own: 400
+TLS
+2 UNKNOWN 27 TRUE 0 TRUE
+1 CANCELLED 24 TRUE 1 TRUE
+2 UNKNOWN 24 TRUE 2 TRUE
+3 INVALID_ARGUMENT 24 TRUE 3 TRUE
+4 DEADLINE_EXCEEDED 24 TRUE 4 TRUE
+5 NOT_FOUND 24 TRUE 5 TRUE
+6 ALREADY_EXISTS 24 TRUE 6 TRUE
+7 PERMISSION_DENIED 24 TRUE 7 TRUE
+8 RESOURCE_EXHAUSTED 24 TRUE 8 TRUE
+9 FAILED_PRECONDITION 24 TRUE 9 TRUE
+10 ABORTED 25 TRUE 10 TRUE
+11 OUT_OF_RANGE 25 TRUE 11 TRUE
+12 UNIMPLEMENTED 25 TRUE 12 TRUE
+13 INTERNAL 25 TRUE 13 TRUE
+14 UNAVAILABLE 25 TRUE 14 TRUE
+15 DATA_LOSS 25 TRUE 15 TRUE
+16 UNAUTHENTICATED 25 TRUE 16 TRUE
+empty: 0 bytes TRUE
+large: 300000 bytes TRUE
+at the client's: 1000 bytes TRUE
+over it: RESOURCE_EXHAUSTED "netgrpc: a message of 1001 bytes, over the limit of 1000"
+crash: UNKNOWN "the handler failed"
+crash: UNKNOWN "the handler failed"
+told: 2
+late: ABORTED "after the message"
+twice: UNIMPLEMENTED "netgrpc: a second message, where there has to be one"
+nothing: UNIMPLEMENTED "netgrpc: no message, where there has to be one"
+not read: PERMISSION_DENIED "not read"
+unknown: UNIMPLEMENTED "there is no method /t.T/Unknown"
+other case: UNIMPLEMENTED "there is no method /t.t/Echo"
+one channel: 400
+their own: 400
+by hand
+right: 200 application/grpc 6 0 "" 
++proto: 200 application/grpc 6 0 "" 
+GET: 405  0  "" 
+no type: 415  0  "" 
+web: 415  0  "" 
+no te: 200 application/grpc 0 13 "netgrpc: a request without te: trailers" 
+nothing: 200 application/grpc 0 12 "netgrpc: no message, where there has to be one" identity
+two: 200 application/grpc 0 12 "netgrpc: a second message, where there has to be one" identity
+cut: 200 application/grpc 0 13 "netgrpc: the messages end in the middle of one" 
+gzip: 200 application/grpc 0 12 "netgrpc: messages compressed with gzip are not supported" identity
+gzip not said: 200 application/grpc 0 13 "netgrpc: a compressed message, without a grpc-encoding" 
+4 GB: 200 application/grpc 0 8 "netgrpc: a message of 4294967295 bytes, over the limit of 4194304" 
+not protobuf: 200 application/grpc 0 13 "netgrpc: protobuf: field 15: the data ends inside a number (at byte 1)" 
+http 200: UNKNOWN "netgrpc: the answer has no grpc-status (its HTTP status is 200)"
+http 204: UNKNOWN "netgrpc: the answer has no grpc-status (its HTTP status is 204)"
+http 400: INTERNAL "netgrpc: the answer has no grpc-status (its HTTP status is 400)"
+http 401: UNAUTHENTICATED "netgrpc: the answer has no grpc-status (its HTTP status is 401)"
+http 403: PERMISSION_DENIED "netgrpc: the answer has no grpc-status (its HTTP status is 403)"
+http 404: UNIMPLEMENTED "netgrpc: the answer has no grpc-status (its HTTP status is 404)"
+http 429: UNAVAILABLE "netgrpc: the answer has no grpc-status (its HTTP status is 429)"
+http 500: UNKNOWN "netgrpc: the answer has no grpc-status (its HTTP status is 500)"
+http 502: UNAVAILABLE "netgrpc: the answer has no grpc-status (its HTTP status is 502)"
+http 503: UNAVAILABLE "netgrpc: the answer has no grpc-status (its HTTP status is 503)"
+http 504: UNAVAILABLE "netgrpc: the answer has no grpc-status (its HTTP status is 504)"
+reset 0: INTERNAL "nethttp2: the peer cancelled the stream: NO_ERROR"
+reset 1: INTERNAL "nethttp2: the peer cancelled the stream: PROTOCOL_ERROR"
+reset 2: INTERNAL "nethttp2: the peer cancelled the stream: INTERNAL_ERROR"
+reset 3: INTERNAL "nethttp2: the peer cancelled the stream: FLOW_CONTROL_ERROR"
+reset 4: INTERNAL "nethttp2: the peer cancelled the stream: SETTINGS_TIMEOUT"
+reset 5: INTERNAL "nethttp2: the peer cancelled the stream: STREAM_CLOSED"
+reset 6: INTERNAL "nethttp2: the peer cancelled the stream: FRAME_SIZE_ERROR"
+reset 7: UNAVAILABLE "nethttp2: the peer cancelled the stream: REFUSED_STREAM"
+reset 8: CANCELLED "nethttp2: the peer cancelled the stream: CANCEL"
+reset 9: INTERNAL "nethttp2: the peer cancelled the stream: COMPRESSION_ERROR"
+reset 10: INTERNAL "nethttp2: the peer cancelled the stream: CONNECT_ERROR"
+reset 11: RESOURCE_EXHAUSTED "nethttp2: the peer cancelled the stream: ENHANCE_YOUR_CALM"
+reset 12: PERMISSION_DENIED "nethttp2: the peer cancelled the stream: INADEQUATE_SECURITY"
+reset 13: INTERNAL "nethttp2: the peer cancelled the stream: HTTP_1_1_REQUIRED"
+refused: UNAVAILABLE "nethttp2: the peer cancelled the stream: REFUSED_STREAM"
+  asked: 2
+status 0: UNIMPLEMENTED "netgrpc: no message, where there has to be one"
+status 5: NOT_FOUND "a%zzA%"
+status 17: UNKNOWN "a%zzA%"
+pieces 1: 300 bytes TRUE
+pieces 4: 300 bytes TRUE
+pieces 5: 300 bytes TRUE
+pieces 304: 300 bytes TRUE
+cut 3: INTERNAL "netgrpc: the messages end in the middle of one"
+cut 5: INTERNAL "netgrpc: the messages end in the middle of one"
+cut 9: INTERNAL "netgrpc: the messages end in the middle of one"
+flag 1: INTERNAL "netgrpc: a compressed message, which was not asked for"
+flag 2: INTERNAL "netgrpc: a message that starts with 2"
+channel freed: CANCELLED "nethttp2: the client was closed"
+nobody: UNAVAILABLE TRUE
+hangs up: UNAVAILABLE TRUE
+hangs up: UNAVAILABLE TRUE
+and is there: 1 bytes TRUE
+GOAWAY after each request: 10 of 10
+and: 400
+again: 400
+again: 400
+80 channels left nothing
