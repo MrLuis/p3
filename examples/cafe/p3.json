@@ -1,0 +1,17 @@
+{
+  "name": "cafe",
+  "version": "0.1.0",
+  "description": "Four programs that talk gRPC: a kitchen, a shop, a terminal client and a web server",
+  "main": "src/shop.pas",
+  "output": "bin/shop",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "optimize": 2,
+  "tasks": [
+    { "name": "kitchen", "main": "src/kitchen.pas", "output": "bin/kitchen" },
+    { "name": "shop", "main": "src/shop.pas", "output": "bin/shop" },
+    { "name": "order", "main": "src/order.pas", "output": "bin/order" },
+    { "name": "web", "main": "src/web.pas", "output": "bin/web",
+      "generators": ["json"], "generatedDir": "gen" }
+  ]
+}

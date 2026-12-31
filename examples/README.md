@@ -48,6 +48,7 @@ that. Executables go to the project's `bin/`, which git ignores.
 | `httpasyncserver` | an HTTP/1.1 server on the async engine: `netasync` tasks (one per connection, keep-alive), HTTP by `nethttp`, routes by `netrouter`, a handler that waits; see its [README](httpasyncserver/README.md) |
 | `httploopserver` | the same site on the loop engine: the `netloop` unit's per-thread epoll/kqueue event loops, HTTP by `nethttp`, routes by `netrouter`; see its [README](httploopserver/README.md) |
 | `grpc` | a gRPC server and its client from a `.proto` file, with `p3proto` and unit `netgrpc`: a method of each of the four kinds, an error, a deadline; see its [README](grpc/README.md) |
+| `cafe` | four programs that talk gRPC: a kitchen, a shop that is server and client, a customer at a terminal, and a web server that gives a browser the same over JSON and a WebSocket; see its [README](cafe/README.md) |
 | `json` | unit `json` (after sonic-rs): a document parsed and written, a value found by a JSON Pointer without parsing the rest, typed records through the library's json generator; see its [README](json/README.md) |
 | `generators` | source generators and compiletime functions: `[EnumNames]` gives an enumeration `ToString`/`TryParse`, `[Json]` gives records `ToJson`, a CRC table computed by the compiler; see its [README](generators/README.md) |
 | `scope` | `borrowed` parameters that cannot be kept, and `const scope` callbacks whose lambdas keep their captures on the stack (no heap frame); see its [README](scope/README.md) |

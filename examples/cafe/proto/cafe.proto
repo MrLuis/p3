@@ -1,0 +1,60 @@
+// The cafe of examples/cafe: what its programs say to each other.
+syntax = "proto3";
+
+package cafe;
+
+// ---- the shop: for customers and for the web server ----
+
+service Shop {
+  // Takes an order. It answers when the kitchen has begun, or says why not.
+  rpc Order(OrderRequest) returns (OrderReply);
+  // The orders as they are, and then each change.
+  rpc Watch(WatchRequest) returns (stream OrderState);
+}
+
+message OrderRequest {
+  string customer = 1;
+  string drink = 2;
+}
+
+message OrderReply {
+  int32 number = 1;
+}
+
+message WatchRequest {
+  // Only this order, until it is over; 0 for all of them, without an end.
+  int32 number = 1;
+}
+
+message OrderState {
+  int32 number = 1;
+  string customer = 2;
+  string drink = 3;
+  Stage stage = 4;
+  // What went wrong, when the stage is STAGE_FAILED.
+  string problem = 5;
+}
+
+enum Stage {
+  STAGE_UNKNOWN = 0;
+  STAGE_GRINDING = 1;
+  STAGE_BREWING = 2;
+  STAGE_READY = 3;
+  STAGE_FAILED = 4;
+}
+
+// ---- the kitchen: for the shop ----
+
+service Kitchen {
+  // Makes one drink, and says how far it is.
+  rpc Make(Ticket) returns (stream Progress);
+}
+
+message Ticket {
+  int32 number = 1;
+  string drink = 2;
+}
+
+message Progress {
+  Stage stage = 1;
+}

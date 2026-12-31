@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The p3 cafe</title>
+<style>
+  :root { --paper: #fbf7f1; --ink: #33261d; --line: #e2d6c8; --coffee: #7b4a2a; --bad: #a8321f; --good: #2f6b3a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #1f1814; --ink: #f1e7dc; --line: #43362d; --coffee: #d59a6c; --bad: #ef8f7d; --good: #8cc997; }
+  }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2.5rem auto; padding: 0 1rem;
+         background: var(--paper); color: var(--ink); }
+  h1 { margin: 0; }
+  form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.5rem 0 .5rem; }
+  input, select, button { font: inherit; color: inherit; padding: .45rem .7rem; border: 1px solid var(--line);
+         border-radius: 6px; background: transparent; }
+  option { color: #33261d; background: #fbf7f1; }
+  input { flex: 1; min-width: 10rem; }
+  button { background: var(--coffee); border-color: var(--coffee); color: var(--paper); cursor: pointer; }
+  #said { min-height: 1.5rem; margin: 0; color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+  th, td { text-align: left; padding: .55rem .4rem; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; font-size: .85rem; }
+  progress { width: 6rem; margin-right: .6rem; accent-color: var(--coffee); vertical-align: middle; }
+  .ready { color: var(--good); }
+  .failed { color: var(--bad); }
+  #link { font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>The p3 cafe</h1>
+<div id="link">connecting</div>
+<form id="order">
+  <input id="customer" placeholder="Your name" aria-label="Your name" autocomplete="off" autofocus>
+  <select id="drink" aria-label="Drink">
+    <option>espresso</option><option>latte</option><option>cappuccino</option>
+    <option value="tea">tea (we do not make it)</option>
+  </select>
+  <button>Order</button>
+</form>
+<p id="said" role="status"></p>
+<table>
+  <thead><tr><th>No.</th><th>For</th><th>Drink</th><th>Stage</th></tr></thead>
+  <tbody id="board"></tbody>
+</table>
+<script>
+  const $ = id => document.getElementById(id);
+  const stages = ['ordered', 'grinding', 'brewing', 'ready', 'failed'];   // of cafe.proto
+
+  // One order: a POST, which the server makes a call of Shop.Order
+  $('order').onsubmit = async e => {
+    e.preventDefault();
+    $('said').textContent = '';
+    try {
+      const r = await fetch('/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Customer: $('customer').value, Drink: $('drink').value }),
+      });
+      const a = await r.json();
+      if (!r.ok) $('said').textContent = `${a.Status}: ${a.Problem}`;
+    } catch {
+      $('said').textContent = 'the web server does not answer';
+    }
+  };
+
+  // The board: a WebSocket, which the server feeds from Shop.Watch
+  function show(line) {
+    let row = $('order-' + line.Number);
+    if (!row) {
+      row = $('board').insertRow(0);
+      row.id = 'order-' + line.Number;
+      for (let i = 0; i < 4; i++) row.insertCell();
+    }
+    const stage = stages[line.Stage] ?? 'unknown';
+    row.cells[0].textContent = line.Number;
+    row.cells[1].textContent = line.Customer;
+    row.cells[2].textContent = line.Drink;
+    row.cells[3].className = stage;
+    row.cells[3].textContent = line.Problem || stage;
+    if (stage === 'grinding' || stage === 'brewing' || stage === 'ordered') {
+      const p = document.createElement('progress');
+      p.max = 3;
+      p.value = line.Stage;
+      row.cells[3].prepend(p);
+    }
+  }
+  function watch() {
+    const ws = new WebSocket(`ws://${location.host}/board`);
+    let timer, live = false;
+    const begin = () => {             // the shop tells the whole board again
+      if (!live) { live = true; $('link').textContent = 'live'; $('board').textContent = ''; }
+    };
+    ws.onopen = () => timer = setTimeout(begin, 300);   // (closed at once: there is no shop)
+    ws.onmessage = e => { begin(); show(JSON.parse(e.data)); };
+    ws.onclose = () => { clearTimeout(timer); $('link').textContent = 'the shop is closed, trying again'; setTimeout(watch, 1000); };
+  }
+  watch();
+</script>
+</body>
+</html>
