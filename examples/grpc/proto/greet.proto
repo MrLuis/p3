@@ -1,0 +1,49 @@
+// The greeter of examples/grpc: one method of each of the four kinds.
+syntax = "proto3";
+
+package greet;
+
+import "google/protobuf/duration.proto";
+
+message HelloRequest {
+  string name = 1;
+  // In which language; English when it is not said.
+  Language language = 2;
+}
+
+enum Language {
+  LANGUAGE_ENGLISH = 0;
+  LANGUAGE_SPANISH = 1;
+  LANGUAGE_FRENCH = 2;
+}
+
+message HelloReply {
+  string text = 1;
+  // How long the server has been there.
+  google.protobuf.Duration up_for = 2;
+}
+
+message CountdownRequest {
+  int32 from = 1;
+  // Between a number and the next.
+  int32 pause_ms = 2;
+}
+
+message CountdownReply {
+  int32 number = 1;
+}
+
+message ChatLine {
+  string text = 1;
+}
+
+service Greeter {
+  // One request, one answer.
+  rpc SayHello(HelloRequest) returns (HelloReply);
+  // One request, a stream of answers.
+  rpc Countdown(CountdownRequest) returns (stream CountdownReply);
+  // A stream of requests, one answer: greets all of them at once.
+  rpc SayHelloToAll(stream HelloRequest) returns (HelloReply);
+  // Both ways at once: an answer to each line as it comes.
+  rpc Chat(stream ChatLine) returns (stream ChatLine);
+}

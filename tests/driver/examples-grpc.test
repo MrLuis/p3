@@ -1,0 +1,24 @@
+; examples/grpc: src/lib/greet_pb.pas is what p3proto writes for its .proto
+; file; the project builds from its p3.json, and its demo calls a method of
+; each of the four kinds, one that fails and one that takes too long.
+; RUN: rm -rf %t && mkdir -p %t/made && cp -R %S/../../examples/grpc %t/
+; RUN: rm -rf %t/grpc/bin
+; RUN: %p3 --mode=objfpc %S/../../rtl/tools/p3proto.pas -o %t/p3proto
+; RUN: %t/p3proto -I %S/../../examples/grpc/proto --out=%t/made greet.proto
+; RUN: diff %S/../../examples/grpc/src/lib/greet_pb.pas %t/made/greet_pb.pas
+; RUN: cd %t/grpc && %p3-project 2>&1 | count 0
+; RUN: %t/grpc/bin/greeter demo | FileCheck %s
+; RUN: not %t/grpc/bin/greeter | FileCheck --check-prefix=USAGE %s
+; CHECK:      Hello, Ada!
+; CHECK-NEXT: Hola, Grace!
+; CHECK-NEXT: Bonjour, Niklaus !
+; CHECK-NEXT: INVALID_ARGUMENT: who is it?
+; CHECK-NEXT: 3 2 1 0 go
+; (the first number may be late on a slow machine)
+; CHECK-NEXT: DEADLINE_EXCEEDED: the time for the call is over
+; CHECK-NEXT: Hello, Ada, Grace, Niklaus!
+; CHECK-NEXT: you said "I am Ada"
+; CHECK-NEXT: you said "I am Grace"
+; CHECK-NEXT: you said "I am Niklaus"
+; CHECK-NOT:  {{.}}
+; USAGE: usage: greeter serve [PORT]

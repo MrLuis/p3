@@ -199,7 +199,7 @@ message Reserved {
   int32 old = 1 [deprecated = true];;
 }
 
-// Services are read, and nothing is written for them yet.
+// A service: serve.pas serves and calls it.
 service Greeter {
   option deprecated = true;
   rpc Hello(Scalars) returns (google.protobuf.Empty);

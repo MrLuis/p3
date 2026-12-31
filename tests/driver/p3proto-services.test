@@ -1,0 +1,24 @@
+; The classes that rtl/tools/p3proto.pas writes for services: a program that
+; serves and calls the one of every.proto, names that clash with each other
+; and with what the classes use, and --no-services.
+; RUN: rm -rf %t && mkdir -p %t/a %t/none
+; RUN: %p3 --mode=objfpc %S/../../rtl/tools/p3proto.pas -o %t/p3proto
+; RUN: %t/p3proto -I %S/Inputs/p3proto --out=%t/a every.proto sub/shared-types.proto sub/deep.proto service-names.proto
+; RUN: %p3 --mode=objfpc --safe=verified --Wno-owned-backref -I%t/a %S/Inputs/p3proto/serve.pas -o %t/serve
+; RUN: %t/serve > %t/serve.out
+; RUN: diff %S/Inputs/p3proto/serve.expected %t/serve.out
+; RUN: %p3 --mode=objfpc --safe=verified --Wno-owned-backref -I%t/a -c %t/a/service_names_pb.pas -o %t/names.o
+; RUN: FileCheck --input-file=%t/a/service_names_pb.pas %s
+; RUN: %t/p3proto --no-services -I %S/Inputs/p3proto --out=%t/none service-names.proto
+; RUN: FileCheck --check-prefix=NONE --input-file=%t/none/service_names_pb.pas %s
+
+; CHECK: uses threading, protobuf, netgrpc;
+; CHECK: TSpawnServer = class
+; CHECK: function Scope_(
+; CHECK: function Spawn_(
+; CHECK: function Begin_(
+; CHECK: function Begin__(
+; NONE-NOT: netgrpc
+; NONE: TScope = class(TProtoMessage)
+; NONE-NOT: Server
+; NONE: implementation

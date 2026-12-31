@@ -2571,8 +2571,9 @@ uses protobuf, shop_order_pb, google_protobuf_timestamp_pb;
 - **Units that are there:** `Timestamp`, `Duration`, `Empty`, `Any`, `FieldMask`,
   `Struct` and the wrappers of `google.protobuf` (`google_protobuf_..._pb`), and
   `google.rpc.Status` (`google_rpc_status_pb`).
+- **Services** become classes for [`netgrpc`](#grpc) (`--no-services`: not).
 - **Not supported:** proto2, editions, extensions other than options, and the JSON
-  format. Services are read, and nothing is written for them yet.
+  format.
 
 A message can be written by hand too. Unit `protobuf` is the wire format:
 
@@ -2821,35 +2822,72 @@ C.Free;
 
 ## gRPC
 
-Unit `netgrpc` has gRPC servers and clients, over `nethttp2` and the messages of
-[`p3proto`](#protocol-buffers) (or any bytes, in a string). A server has a handler
-for each method, which runs in a task of its own for each call:
+Unit `netgrpc` has gRPC servers and clients, over `nethttp2`. The messages and the
+service are described in a `.proto` file:
+
+```proto
+syntax = "proto3";
+package greet;
+
+message HelloRequest { string name = 1; }
+message HelloReply { string text = 1; }
+
+service Greeter {
+  rpc SayHello(HelloRequest) returns (HelloReply);
+  rpc Chat(stream HelloRequest) returns (stream HelloReply);
+}
+```
+
+[`p3proto`](#protocol-buffers) writes a class for the server, whose methods the program
+overrides, and one for the client:
 
 ```pascal
 uses threading, netasync, netgrpc, greet_pb;
 
-procedure SayHello(Call: TGrpcServerCall);
+type
+  TMyGreeter = class(TGreeterServer)
+    function SayHello(ACall: TGrpcServerCall; ARequest: THelloRequest;
+                      AReply: THelloReply): async; override;
+    function Chat(AStream: TGreeter_ChatServerStream): async; override;
+  end;
+
+function TMyGreeter.SayHello(ACall: TGrpcServerCall; ARequest: THelloRequest;
+                             AReply: THelloReply): async;
+begin
+  if ARequest.Name = '' then
+    raise EGrpcError.Create(gsInvalidArgument, 'who are you?');
+  AReply.Text := 'hello ' + ARequest.Name;
+end;
+
+function TMyGreeter.Chat(AStream: TGreeter_ChatServerStream): async;
 var
   Q: THelloRequest owned;
   A: THelloReply owned;
 begin
   Q := THelloRequest.Create;
   A := THelloReply.Create;
-  Call.ReceiveOnly(Q);
-  if Q.Name = '' then
-    raise EGrpcError.Create(gsInvalidArgument, 'who are you?');
-  A.Text := 'hello ' + Q.Name;
-  Call.Send(A);
+  while AStream.Receive(Q) do          { until the client sends no more }
+  begin
+    A.Text := 'hello ' + Q.Name;
+    AStream.Send(A);
+  end;
 end;
 
+Greeter := TMyGreeter.Create;
 Server := TGrpcServer.Create;
-Server.Add('/greet.Greeter/SayHello', @SayHello);
+Greeter.Register(Server);
 Wait(Server.Serve(NetListen(50051, 128, true)));     { ServeTls with TLS }
 
 { a client; CreateTls with TLS }
 Channel := TGrpcChannel.Create('127.0.0.1', 50051);
-Channel.Call('/greet.Greeter/SayHello', Q, A);       { waits for the answer }
+Client := TGreeterClient.Create(Channel);
+Client.SayHello(Q, A);                 { waits for the answer }
+S := Client.Chat;                      { S.Send, S.CloseSend, S.Receive; free it }
 ```
+
+Each call runs its method in a task of its own. One that the program does not
+override ends with `gsUnimplemented`. [`examples/grpc`](examples/grpc/README.md) has a
+method of each of the four kinds.
 
 - **Errors:** a call that does not end well raises `EGrpcError`, with one of gRPC's
   17 status codes (`gsNotFound`), a text and, if there are, details (a
@@ -2862,7 +2900,9 @@ Channel.Call('/greet.Greeter/SayHello', Q, A);       { waits for the answer }
   said) ends its call with `gsResourceExhausted`, at both ends.
 - `TGrpcServer.Answer` is a `THttp2Handler`: a server of `nethttp2` can answer gRPC
   calls among other requests.
-- **Streams:** a call may have any number of messages each way, at the same time:
+- **Without a `.proto` file:** `Server.Add('/greet.Greeter/SayHello', @Handler)` and
+  `Channel.Call(Path, Request, Reply)`, with messages or with any bytes in a string. A
+  handler gets the call, and a stream is one that has more messages than one each way:
   `Receive` gives the next one, or `False` after the last. `Send` waits while the
   other end does not read.
 
