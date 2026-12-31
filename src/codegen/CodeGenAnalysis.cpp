@@ -3816,6 +3816,7 @@ void CodeGenModule::emitEntryRequires(RoutineDecl *R) {
 /// - no var string may be the only one to hold them (F(s, s)). A store to a
 ///   string that has other references makes a copy first, so two strings can
 ///   share characters as long as one that no var parameter is does too.
+/// (The routine itself holds a string by value: the first is all that matters.)
 void CodeGenModule::emitEntryTexts(RoutineDecl *R,
                                    llvm::ArrayRef<EntryMemory> Refs) {
   unsigned Vars = 0, VarTexts = 0;
@@ -3921,6 +3922,14 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
   std::string Name = R->getName().Spelling.str();
   SourceLocation At = R->getLocation();
 
+  // The slots that the parameters have in the frame of the body (a string by
+  // value has one) are not here.
+  llvm::SmallVector<std::pair<VarDecl *, unsigned>, 4> InBody;
+  for (VarDecl *P : R->getParams())
+    if (auto It = FrameSlots.find(P); It != FrameSlots.end()) {
+      InBody.push_back({P, It->second});
+      FrameSlots.erase(It);
+    }
   llvm::SmallVector<EntryMemory, 8> Refs;
   unsigned ArgNo =
       R->isFunction() && returnsByPointer(R->getResultType()) ? 1 : 0;
@@ -3994,6 +4003,8 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
   llvm::SmallVector<llvm::Value *, 8> Args;
   for (llvm::Argument &A : F->args())
     Args.push_back(&A);
+  for (auto &[P, Slot] : InBody)
+    FrameSlots[P] = Slot;
   llvm::CallInst *Call = B.CreateCall(ProvedFns[R], Args);
   if (R->isFunction() && returnsByPointer(R->getResultType()))
     addResultCallAttrs(Call, 0, R->getResultType());

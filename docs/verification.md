@@ -873,7 +873,7 @@ gets no entry.
 
 **What keeps a routine's checks**, though it is proved: a variable of others that
 it uses, an object, a nested routine or one inside another, an `out` or
-`constref` parameter, a dynamic array, a `string[n]` or a string by value, a parameter used by a nested routine, a typed constant of
+`constref` parameter, a dynamic array, a `string[n]`, a parameter used by a nested routine, a typed constant of
 its own or one that it changes, a `requires` where checks are off or that has a
 `permutation`, and a call to a routine that keeps its own.
 

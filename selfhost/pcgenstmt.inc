@@ -11856,6 +11856,7 @@ type
   - no var string may be the only one to hold them (F(s, s)). A store to a
     string that has other references makes a copy first, so two strings can
     share characters as long as one that no var parameter is does too.
+  (The routine itself holds a string by value: the first is all that matters.)
   refs: of PEntryMemory. }
 procedure emitEntryTexts(r: PDecl; const refs: TPtrList);
 const
@@ -11998,6 +11999,7 @@ var
   name, what: string;
   arg, slot, start, desc, data, n, before, after, both, res: TV;
   refs: TPtrList; { of PEntryMemory }
+  inBody: TPtrList; { of PDecl: the parameters in the frame of the body }
   e: PEncoded;
   x, y: PEntryMemory;
   args: TBuf;
@@ -12031,6 +12033,18 @@ begin
   irSetInsertPoint(irNewBlock('entry'));
   name := nm(r^.ident.spelling);
   listInit(refs);
+  { the slots that the parameters have in the frame of the body (a string by
+    value has one) are not here }
+  listInit(inBody);
+  for i := 0 to r^.params.count - 1 do
+  begin
+    p := PDecl(listGet(r^.params, i));
+    if p^.cgInFrame then
+    begin
+      listAdd(inBody, p);
+      p^.cgInFrame := false;
+    end;
+  end;
   argNo := 0;
   if r^.isFunction and returnsByPointer(r^.resultType) then
     argNo := 1;
@@ -12110,6 +12124,8 @@ begin
     end;
   emitEntryTexts(r, refs);
   emitEntryRequires(r);
+  for i := 0 to inBody.count - 1 do
+    PDecl(listGet(inBody, i))^.cgInFrame := true;
   bufInit(args);
   for i := 0 to f^.params.count - 1 do
     if (i = 0) and (argNo = 1) then

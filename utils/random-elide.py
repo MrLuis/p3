@@ -173,7 +173,7 @@ class Gen:
             if base in ("arr", "subs", "open", "rec") and not var:
                 how = r.choice(["const ", "const ", ""])
             elif kind == "str":
-                how = "const "
+                how = r.choice(["const ", "const ", ""])
             if base == "str":
                 req.append("(Length(%s) >= 10) and (%s[1] = 'a')" % (p, p))
             decl.append("%s%s: %s" % (how, p, TYPES[base]))

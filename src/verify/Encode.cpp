@@ -7216,8 +7216,6 @@ void Encoder::elidability() {
       // (the entry looks at its characters: see emitEntryTexts)
       if (P->isOutParam())
         notElidable(Name + " is an 'out' string");
-      else if (!P->isConstParam() && !P->isVarParam())
-        notElidable(Name + " is of a type that cannot be checked");
     } else if (!arrayOf(P->getType(), A) || A.Dyn || A.String) {
       notElidable(Name + " is of a type that cannot be checked");
     } else if (P->isOutParam()) {

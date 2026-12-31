@@ -10709,9 +10709,7 @@ begin
     begin
       { (the entry looks at its characters: see emitEntryTexts) }
       if p^.isOut then
-        keepChecks(name + ' is an ''out'' string')
-      else if not (p^.varKind in [vkConstParam, vkVarParam]) then
-        keepChecks(name + ' is of a type that cannot be checked');
+        keepChecks(name + ' is an ''out'' string');
     end
     else
     begin
