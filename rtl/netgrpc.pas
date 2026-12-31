@@ -54,6 +54,9 @@
    a name in small letters, and a value of printable ASCII, or of any bytes
    when the name ends in -bin.
 
+   Messages that come compressed with gzip are taken. To send them so, set
+   Compress of the channel or the server.
+
    Messages are those of p3proto (TProtoMessage), or any bytes, in a string. *)
 unit netgrpc;
 
@@ -66,7 +69,7 @@ interface
 uses netgrpc_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, threading, netasync, nettls, nethttp2, protobuf, hashes;
+uses sysutils, threading, netasync, nettls, nethttp2, protobuf, hashes, gzip;
 
 const
   { the largest message taken, unless MaxReceiveBytes says otherwise }
@@ -120,16 +123,31 @@ type
     FUsed: Integer;
     FRefused: Boolean;              { (client) the server did nothing of it }
     FStatus: TGrpcStatus;           { how it ended, or gsCancelled }
+    FGzip: Boolean;                 { the headers sent say grpc-encoding: gzip }
+    FWasCompressed: Boolean;
     procedure Stop(Status: TGrpcStatus; const Why: string);
     procedure Failed(E: Exception);
     function Before: Boolean; virtual;
     function More: Boolean;
     function Take(N: Integer; out S: string): Integer;
     procedure Cut; virtual;
-    procedure Compressed; virtual; abstract;
+    { the grpc-encoding that the other end stated }
+    function Encoding: string; virtual; abstract;
+    { ends the call for a compression that is not known here }
+    procedure BadEncoding(const Name: string); virtual; abstract;
+    { before a message is sent }
+    procedure Ready; virtual;
+    function Expanded(const Msg: string): string;
+    function Framed(const Msg: string): string;
     procedure AtEnd; virtual;
     procedure Put(const Bytes: string; Last: Boolean); virtual;
   public
+    { Send compresses (gzip) what gets smaller by it. As the server or the
+      channel has it; a server's handler may turn it on before the first Send,
+      and either end may turn it off, and on again, between messages. Not for
+      messages that hold a secret beside a text that others choose: the size
+      tells about it }
+    Compress: Boolean;
     destructor Destroy; override;
     { the next message; False when the other end has sent its last }
     function Receive(out Msg: string): Boolean;
@@ -142,6 +160,8 @@ type
     procedure Send(Msg: TProtoMessage);
     { the ms until its deadline (at least 0), or -1 if it has none }
     function TimeLeft: Integer;
+    { the last message received came compressed }
+    property WasCompressed: Boolean read FWasCompressed;
     property Stream: THttp2Stream read FStream;
   end;
 
@@ -151,8 +171,9 @@ type
     FMethod: string;
     FAnswered: Boolean;             { the headers were sent }
     FHeaders, FTrailers: THttp2Headers;
-    procedure Compressed; override;
-    procedure Put(const Bytes: string; Last: Boolean); override;
+    function Encoding: string; override;
+    procedure BadEncoding(const Name: string); override;
+    procedure Ready; override;
     procedure Finish(Status: TGrpcStatus; const Text, Details: string);
   public
     { its path: /package.Service/Method }
@@ -193,6 +214,8 @@ type
   public
     { a larger message ends the call with gsResourceExhausted }
     MaxReceiveBytes: Integer;
+    { compress the answers, for clients that take gzip }
+    Compress: Boolean;
     { an exception that is not an EGrpcError ended a call: for a log. It may
       be called from several threads at once }
     OnError: TGrpcErrorProc;
@@ -241,7 +264,8 @@ type
     FEnded: Boolean;                { the server said how it ended }
     function Before: Boolean; override;
     procedure Cut; override;
-    procedure Compressed; override;
+    function Encoding: string; override;
+    procedure BadEncoding(const Name: string); override;
     procedure AtEnd; override;
     procedure Put(const Bytes: string; Last: Boolean); override;
   public
@@ -324,6 +348,10 @@ type
   public
     { a larger message ends the call with gsResourceExhausted }
     MaxReceiveBytes: Integer;
+    { compress the requests: only for a server that is known to take gzip
+      (one that does not ends the call with gsUnimplemented). Answers may come
+      compressed in any case }
+    Compress: Boolean;
     { before each call: may add metadata (a token) or change its time }
     OnStart: TGrpcStartProc;
     { when a call is freed: how it ended (gsCancelled: before its end) }
@@ -369,6 +397,10 @@ implementation
 const
   ContentType = 'application/grpc';
   UserAgent = 'grpc-pascal-p3/1.0';
+  { grpc-accept-encoding }
+  Accepted = 'identity,gzip';
+  { a shorter message is not worth it }
+  MinCompress = 100;
   TimeIsOver = 'the time for the call is over';
 
 function pas_atomic_add32(p: Pointer; d: LongInt): LongInt; cdecl; external name '__pas_atomic_add32';
@@ -655,19 +687,48 @@ end;
 
 { ---- messages in a stream ---- }
 
-function Prefixed(const Msg: string): string;
+function Prefixed(const Msg: string; Flag: Char): string;
 var
   n: Integer;
 begin
   n := Length(Msg);
   SetLength(Result, n + 5);
-  Result[1] := #0;
+  Result[1] := Flag;
   Result[2] := Chr(n shr 24 and 255);
   Result[3] := Chr(n shr 16 and 255);
   Result[4] := Chr(n shr 8 and 255);
   Result[5] := Chr(n and 255);
   if n > 0 then
     Move(Msg[1], Result[6], n);
+end;
+
+{ Msg as it is sent }
+function TGrpcCall.Framed(const Msg: string): string;
+var
+  small: string;
+begin
+  if Compress and FGzip and (Length(Msg) > MinCompress) then
+  begin
+    small := GzipCompress(Msg);
+    if Length(small) < Length(Msg) then
+      exit(Prefixed(small, #1));
+  end;
+  Result := Prefixed(Msg, #0);
+end;
+
+{ a message that came compressed }
+function TGrpcCall.Expanded(const Msg: string): string;
+begin
+  Result := '';
+  try
+    Result := GzipDecompress(Msg, FMax);
+  except
+    on E: EGzipTooLarge do
+      Stop(gsResourceExhausted, 'netgrpc: a compressed message of more than ' +
+                                IntToStr(FMax) + ' bytes, the limit');
+    on E: EGzipError do
+      Stop(gsInternal, 'netgrpc: a compressed message: ' + E.Message);
+  end;
 end;
 
 destructor TGrpcCall.Destroy;
@@ -779,7 +840,7 @@ end;
 
 function TGrpcCall.Receive(out Msg: string): Boolean;
 var
-  h: string;
+  h, how: string;
   n: Integer;
   size: Int64;
 begin
@@ -795,8 +856,14 @@ begin
   if n < 5 then
     Cut;
   if h[1] = #1 then
-    Compressed;
-  if h[1] <> #0 then
+  begin
+    how := LowerCase(Encoding);
+    if (how = '') or (how = 'identity') then
+      Stop(gsInternal, 'netgrpc: a compressed message, without a grpc-encoding');
+    if how <> 'gzip' then
+      BadEncoding(how);
+  end
+  else if h[1] <> #0 then
     Stop(gsInternal, 'netgrpc: a message that starts with ' + IntToStr(Ord(h[1])));
   size := Int64(Ord(h[2])) shl 24 + Ord(h[3]) shl 16 + Ord(h[4]) shl 8 + Ord(h[5]);
   if size > FMax then
@@ -804,6 +871,9 @@ begin
                             ' bytes, over the limit of ' + IntToStr(FMax));
   if Take(Integer(size), Msg) < size then
     Cut;
+  FWasCompressed := h[1] = #1;
+  if FWasCompressed then
+    Msg := Expanded(Msg);
   Result := true;
 end;
 
@@ -841,6 +911,10 @@ begin
   end;
 end;
 
+procedure TGrpcCall.Ready;
+begin
+end;
+
 procedure TGrpcCall.Put(const Bytes: string; Last: Boolean);
 begin
   try
@@ -853,7 +927,8 @@ end;
 
 procedure TGrpcCall.Send(const Msg: string);
 begin
-  Put(Prefixed(Msg), false);
+  Ready;
+  Put(Framed(Msg), false);
 end;
 
 procedure TGrpcCall.Send(Msg: TProtoMessage);
@@ -863,22 +938,27 @@ end;
 
 { ---- a server ---- }
 
-{ (the client is told what it could use: grpc-accept-encoding) }
-procedure TGrpcServerCall.Compressed;
-var
-  how: string;
+function TGrpcServerCall.Encoding: string;
 begin
-  how := FStream.Header('grpc-encoding');
-  if (how = '') or (how = 'identity') then
-    raise EGrpcError.Create(gsInternal, 'netgrpc: a compressed message, without a grpc-encoding');
-  raise EGrpcError.Create(gsUnimplemented, 'netgrpc: messages compressed with ' + how +
-                          ' are not supported');
+  Result := FStream.Header('grpc-encoding');
+end;
+
+{ (the client is told what it could use: grpc-accept-encoding) }
+procedure TGrpcServerCall.BadEncoding(const Name: string);
+begin
+  Stop(gsUnimplemented, 'netgrpc: messages compressed with ' + Name + ' are not supported');
 end;
 
 procedure AddHeader(var H: THttp2Headers; const One: THttp2Header);
 begin
   SetLength(H, Length(H) + 1);
   H[High(H)] := One;
+end;
+
+{ a list of names with commas }
+function HasGzip(const List: string): Boolean;
+begin
+  Result := Pos(',gzip,', ',' + StringReplace(LowerCase(List), ' ', '', [rfReplaceAll]) + ',') > 0;
 end;
 
 procedure TGrpcServerCall.SendHeaders;
@@ -890,6 +970,9 @@ begin
     exit;
   FAnswered := true;
   AddHeader(h, Http2Header('content-type', ContentType));
+  FGzip := Compress and HasGzip(FStream.Header('grpc-accept-encoding'));
+  if FGzip then
+    AddHeader(h, Http2Header('grpc-encoding', 'gzip'));
   for i := 0 to High(FHeaders) do
     AddHeader(h, FHeaders[i]);
   try
@@ -900,10 +983,9 @@ begin
   end;
 end;
 
-procedure TGrpcServerCall.Put(const Bytes: string; Last: Boolean);
+procedure TGrpcServerCall.Ready;
 begin
   SendHeaders;
-  inherited Put(Bytes, Last);
 end;
 
 function TGrpcServerCall.AllMetadata: TGrpcMetadata;
@@ -957,7 +1039,7 @@ begin
   if Details <> '' then
     Add('grpc-status-details-bin', EncodeBin(Details));
   if Status = gsUnimplemented then
-    Add('grpc-accept-encoding', 'identity');
+    Add('grpc-accept-encoding', Accepted);
   for i := 0 to High(FTrailers) do
     AddHeader(h, FTrailers[i]);
   if FAnswered then
@@ -1037,6 +1119,7 @@ begin
   try
     call.FStream := Stream;
     call.FMax := MaxReceiveBytes;
+    call.Compress := Compress;
     call.FMethod := Stream.Header(':path');
     try
       { a proxy that does not pass on trailers takes this away }
@@ -1370,9 +1453,14 @@ begin
   inherited Cut;
 end;
 
-procedure TGrpcClientCall.Compressed;
+function TGrpcClientCall.Encoding: string;
 begin
-  Stop(gsInternal, 'netgrpc: a compressed message, which was not asked for');
+  Result := Http2Value(FStream.Headers, 'grpc-encoding');
+end;
+
+procedure TGrpcClientCall.BadEncoding(const Name: string);
+begin
+  Stop(gsInternal, 'netgrpc: a message compressed with ' + Name + ', which was not offered');
 end;
 
 procedure TGrpcClientCall.Put(const Bytes: string; Last: Boolean);
@@ -1522,6 +1610,9 @@ begin
   AddHeader(h, Http2Header('content-type', ContentType));
   AddHeader(h, Http2Header('te', 'trailers'));
   AddHeader(h, Http2Header('user-agent', UserAgent));
+  AddHeader(h, Http2Header('grpc-accept-encoding', Accepted));
+  if Compress then
+    AddHeader(h, Http2Header('grpc-encoding', 'gzip'));
   left := 0;
   if DeadlineAt <> 0 then
   begin
@@ -1534,6 +1625,8 @@ begin
     AddHeader(h, MetadataHeader(o.Metadata[i].Name, o.Metadata[i].Value));
   call := TGrpcClientCall.Create;
   call.FMax := MaxReceiveBytes;
+  call.Compress := Compress;
+  call.FGzip := Compress;
   call.FMethod := Path;
   call.FStatus := gsCancelled;
   call.FOnEnd := OnEnd;
@@ -1586,7 +1679,7 @@ begin
     call := Begin_(Path, Options, deadline);
     try
       try
-        call.Put(Prefixed(Request), true);
+        call.Put(call.Framed(Request), true);
         exit(call.ReceiveOnly);
       except
         { once more, if the server did nothing of it (a GOAWAY came between) }

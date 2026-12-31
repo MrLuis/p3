@@ -1,0 +1,39 @@
+one kind 0 -> 20 20 20 TRUE
+one kind 1 -> 21 21 21 TRUE
+one kind 2 -> 22 22 22 TRUE
+one kind 3 -> 23 23 23 TRUE
+one kind 4 -> 22 22 22 TRUE
+one kind 257 -> 23 23 23 TRUE
+one kind 258 -> 23 23 23 TRUE
+one kind 259 -> 22 22 22 TRUE
+one kind 32767 -> 64 64 64 TRUE
+one kind 32769 -> 64 64 64 TRUE
+one kind 65535 -> 96 96 96 TRUE
+one kind 65537 -> 97 97 97 TRUE
+two kinds 40000 -> 7590 6495 6460 TRUE
+any 70000 -> 70033 70033 70033 TRUE
+copies 200000 -> 33002 30782 30150 TRUE
+more copies 100000 -> 3712 3095 2928 TRUE
+stored: "hello"
+fixed: "hello hello hello hello"
+dynamic: "abcdefghijklmnopqrstuvwxyz aaaaaaaaaabbbbbbbbbbbbbccccccc ddddd eeee hello hello abcdefghijklmnopqrstuvwxyz aaaaaaaaaabbbbbbbbbbbbbccccccc ddddd eeee hello hello zyxwvut"
+nothing: gzip: the data ends too early
+text: gzip: not in the gzip format
+abc: 3 bytes
+twice: 6 bytes
+and more: gzip: the data ends too early
+two bytes: gzip: the data ends too early
+a full header: 3 bytes
+a cut name: gzip: the data ends too early
+unknown flags: gzip: flags that are not known
+method 7: gzip: a compression method that is not known
+1000: 1000 bytes
+1000 of 999: (too large) gzip: more than 999 bytes
+twice, 1500: (too large) gzip: more than 1500 bytes
+at most 0: 0 bytes
+block 3: gzip: a block of a kind that does not exist
+size: gzip: a stored block whose size is not right
+before the start: gzip: a distance before the start
+and more: gzip: bytes after the end
+prefixes that are fine: 0
+changed bits that are fine: 67, that give something else: 0

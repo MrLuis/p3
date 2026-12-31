@@ -345,9 +345,9 @@ begin
   Ask('nothing', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers')], '');
   Ask('two', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers')], One + One);
   Ask('cut', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers')], One + #0);
-  Ask('gzip', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers'),
-      H('grpc-encoding', 'gzip')], #1#0#0#0#1'x');
-  Ask('gzip not said', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers')],
+  Ask('snappy', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers'),
+      H('grpc-encoding', 'snappy')], #1#0#0#0#1'x');
+  Ask('compression not said', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers')],
       #1#0#0#0#1'x');
   Ask('4 GB', 'POST', '/t.T/Echo', [H('content-type', 'application/grpc'), H('te', 'trailers')],
       #0#255#255#255#255'x');

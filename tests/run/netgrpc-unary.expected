@@ -73,11 +73,11 @@ GET: 405  0  ""
 no type: 415  0  "" 
 web: 415  0  "" 
 no te: 200 application/grpc 0 13 "netgrpc: a request without te: trailers" 
-nothing: 200 application/grpc 0 12 "netgrpc: no message, where there has to be one" identity
-two: 200 application/grpc 0 12 "netgrpc: a second message, where there has to be one" identity
+nothing: 200 application/grpc 0 12 "netgrpc: no message, where there has to be one" identity,gzip
+two: 200 application/grpc 0 12 "netgrpc: a second message, where there has to be one" identity,gzip
 cut: 200 application/grpc 0 13 "netgrpc: the messages end in the middle of one" 
-gzip: 200 application/grpc 0 12 "netgrpc: messages compressed with gzip are not supported" identity
-gzip not said: 200 application/grpc 0 13 "netgrpc: a compressed message, without a grpc-encoding" 
+snappy: 200 application/grpc 0 12 "netgrpc: messages compressed with snappy are not supported" identity,gzip
+compression not said: 200 application/grpc 0 13 "netgrpc: a compressed message, without a grpc-encoding" 
 4 GB: 200 application/grpc 0 8 "netgrpc: a message of 4294967295 bytes, over the limit of 4194304" 
 not protobuf: 200 application/grpc 0 13 "netgrpc: protobuf: field 15: the data ends inside a number (at byte 1)" 
 http 200: UNKNOWN "netgrpc: the answer has no grpc-status (its HTTP status is 200)"
@@ -117,7 +117,7 @@ pieces 304: 300 bytes TRUE
 cut 3: INTERNAL "netgrpc: the messages end in the middle of one"
 cut 5: INTERNAL "netgrpc: the messages end in the middle of one"
 cut 9: INTERNAL "netgrpc: the messages end in the middle of one"
-flag 1: INTERNAL "netgrpc: a compressed message, which was not asked for"
+flag 1: INTERNAL "netgrpc: a compressed message, without a grpc-encoding"
 flag 2: INTERNAL "netgrpc: a message that starts with 2"
 channel freed: CANCELLED "nethttp2: the client was closed"
 nobody: UNAVAILABLE TRUE
