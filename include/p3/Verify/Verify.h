@@ -31,6 +31,7 @@ namespace p3 {
 class ProgramDecl;
 class RoutineDecl;
 class UnitDecl;
+class FieldDecl;
 class VarDecl;
 
 namespace verify {
@@ -106,6 +107,9 @@ struct Routine {
   std::string NotElidable;
   std::vector<const RoutineDecl *> Callees; ///< whose contracts are relied on
   std::vector<const VarDecl *> Constants;   ///< the typed constants it reads
+  /// Of a method, the fields of Self that it names; true: it, or a routine that
+  /// it calls, changes that one.
+  std::vector<std::pair<const FieldDecl *, bool>> Fields;
 };
 
 struct Options {

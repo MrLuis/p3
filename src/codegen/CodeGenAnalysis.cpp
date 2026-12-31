@@ -3711,7 +3711,8 @@ void CodeGenModule::emitOldValues(RoutineDecl *R){
 
 
 /// Has T values that are not of its type, or parts that have? (A subrange or
-/// an enumeration has: see partial() in src/verify/Encode.cpp.)
+/// an enumeration has: see partial() in src/verify/Encode.cpp. So has a
+/// string[n], whose length can be above n.)
 static bool canBeOutside(Type *T) {
   if (auto *R = llvm::dyn_cast<RecordType>(T))
     return llvm::any_of(R->getAllFields(), [](FieldDecl *F) {
@@ -3721,6 +3722,8 @@ static bool canBeOutside(Type *T) {
     return canBeOutside(A->getElementType());
   if (auto *O = llvm::dyn_cast<OpenArrayType>(T))
     return canBeOutside(O->getElementType());
+  if (auto *S = llvm::dyn_cast<ShortStringType>(T))
+    return S->getMaxLength() < 255;
   return llvm::isa<SubrangeType>(T) ||
          (llvm::isa<EnumType>(T) && !T->isBoolean());
 }
@@ -3756,10 +3759,210 @@ void CodeGenModule::emitWithinType(llvm::Value *Addr, Type *T,
         "within");
     return;
   }
+  if (auto *S = llvm::dyn_cast<ShortStringType>(T)) {
+    emitRuntimeCheck(B.CreateICmpUGT(B.CreateLoad(B.getInt8Ty(), Addr, "len"),
+                                     B.getInt8(S->getMaxLength())),
+                     Msg, L);
+    return;
+  }
   OrdinalBounds Bd = getOrdinalBounds(T);
   emitRuntimeCheck(outsideRange(toI64(loadScalar(Addr, T, "within"), T), Bd.Lo,
                                 Bd.Hi),
                    Msg, L);
+}
+
+
+/// R in the messages of its proof entry: M, or T.M.
+static std::string entryName(RoutineDecl *R) {
+  std::string Name = R->getName().Spelling.str();
+  if (R->isMethod() && R->getClass())
+    Name = R->getClass()->getName() + "." + Name;
+  return Name;
+}
+
+
+/// Checks the requires of R at its proof entry. The strings and the like that
+/// they make are released before the proved body is called, and when one fails
+/// (an exception that can be caught): see emitRoutineBody, which does the same.
+void CodeGenModule::emitEntryRequires(RoutineDecl *R) {
+  if (R->getContracts().empty())
+    return;
+  size_t Mark = LiveTemps.size();
+  RoutineTemps.clear();
+  llvm::BasicBlock *Before = B.GetInsertBlock();
+  llvm::BasicBlock *Body = newBlock("managed.body");
+  B.SetInsertPoint(Body);
+  emitContracts(R, /*Ensures=*/false, /*Always=*/true);
+  llvm::BasicBlock *Leave = B.GetInsertBlock();
+  B.SetInsertPoint(Before);
+  llvm::Value *ExcFrame = nullptr;
+  llvm::BasicBlock *Raised = nullptr;
+  if (!RoutineTemps.empty() && mayRaise()) {
+    for (llvm::Value *Slot : RoutineTemps) {
+      pinInMemory(Slot);
+      if (llvm::Value *Live = TempLive.lookup(Slot))
+        pinInMemory(Live);
+    }
+    Raised = newBlock("managed.raise");
+    ExcFrame = emitProtect(Raised, "", Body);
+  } else {
+    B.CreateBr(Body);
+  }
+  B.SetInsertPoint(Leave);
+  if (ExcFrame)
+    B.CreateCall(excRuntime("__pas_exc_pop"), {ExcFrame});
+  for (llvm::Value *Slot : RoutineTemps)
+    clearTemp(Slot);
+  if (Raised) {
+    llvm::BasicBlock *Ok = B.GetInsertBlock();
+    B.SetInsertPoint(Raised);
+    for (llvm::Value *Slot : RoutineTemps)
+      clearTemp(Slot);
+    B.CreateCall(excRuntime("__pas_reraise"), {ExcFrame});
+    B.CreateUnreachable();
+    B.SetInsertPoint(Ok);
+  }
+  RoutineTemps.clear();
+  LiveTemps.resize(Mark);
+}
+
+
+/// What Get loads from the object Obj, or nil if that is nil: a method that is
+/// called on nil goes on up to where it uses a field.
+llvm::Value *
+CodeGenModule::whenObject(llvm::Value *Obj,
+                          llvm::function_ref<llvm::Value *()> Get) {
+  llvm::BasicBlock *Before = B.GetInsertBlock();
+  auto *Some = newBlock("object"), *Next = newBlock("object.end");
+  B.CreateCondBr(B.CreateIsNull(Obj), Next, Some);
+  B.SetInsertPoint(Some);
+  llvm::Value *V = Get();
+  llvm::BasicBlock *From = B.GetInsertBlock();
+  B.CreateBr(Next);
+  B.SetInsertPoint(Next);
+  if (!V)
+    return nullptr;
+  llvm::PHINode *Phi = B.CreatePHI(B.getPtrTy(), 2);
+  Phi->addIncoming(llvm::ConstantPointerNull::get(B.getPtrTy()), Before);
+  Phi->addIncoming(V, From);
+  return Phi;
+}
+
+
+/// The characters of the ansistrings that a proved routine is given, of those in
+/// the fields that a method names, and of the typed constants that it reads, are
+/// memory of their own. A const string is not
+/// a copy: it must not change while the routine runs, so
+/// - no var parameter may be in them (F(s, s[1]));
+/// - no var string may be the only one to hold them (F(s, s)). A store to a
+///   string that has other references makes a copy first, so two strings can
+///   share characters as long as one that no var parameter is does too.
+/// (The routine itself holds a string by value: the first is all that matters.)
+/// A field that the method changes is as a var parameter here; one that it only
+/// reads holds its characters, as a typed constant does.
+void CodeGenModule::emitEntryTexts(RoutineDecl *R,
+                                   llvm::ArrayRef<EntryMemory> Refs) {
+  unsigned Vars = 0, VarTexts = 0;
+  bool Given = false; // (something that a field can be)
+  for (VarDecl *P : R->getParams()) {
+    Given |= isByRef(P) || P->getType()->isOpenArray() ||
+             (P->isConstParam() && P->getType()->isAnsiString());
+    if (P->isVarParam()) {
+      ++Vars;
+      VarTexts += P->getType()->isAnsiString();
+    }
+  }
+  const auto &Fields = CGOpts.Elide.find(R)->second.Fields;
+  for (const auto &[F, Changes] : Fields)
+    VarTexts += Given && Changes && F->getType()->isAnsiString();
+  if (!Vars && !VarTexts)
+    return;
+  std::string Name = entryName(R);
+  SourceLocation At = R->getLocation();
+  const char *Why = ": its checks were removed for separate ones";
+  llvm::SmallVector<EntryMemory, 4> Texts;
+  auto AddChars = [&](VarDecl *V, const std::string &What, llvm::Value *Start,
+                      bool Var) {
+    llvm::Value *N = B.CreateSExt(
+        astrCall("__pas_astr_length", B.getInt32Ty(), {Start}), B.getInt64Ty());
+    Texts.push_back({V, What, Start,
+                     B.CreateInBoundsGEP(B.getInt8Ty(), Start, N, "end"),
+                     Var, true});
+  };
+  auto Add = [&](VarDecl *V, const std::string &What) {
+    AddChars(V, What, B.CreateLoad(B.getPtrTy(), varAddress(V), "chars"),
+             V->isVarParam());
+  };
+  for (VarDecl *P : R->getParams())
+    if (P->getType()->isAnsiString())
+      Add(P, "parameter '" + P->getName().Spelling.str() + "'");
+  for (const VarDecl *C : CGOpts.Elide.find(R)->second.Constants)
+    if (C->getType()->isAnsiString())
+      Add(const_cast<VarDecl *>(C),
+          "typed constant '" + C->getName().Spelling.str() + "'");
+  for (const auto &[F, Changes] : Fields) {
+    auto *Field = const_cast<FieldDecl *>(F);
+    if (!Given || !F->getType()->isAnsiString())
+      continue;
+    llvm::Value *Self = varAddress(R->getSelfVar());
+    Self = B.CreateLoad(B.getPtrTy(), Self, "self");
+    llvm::Value *Start = whenObject(Self, [&]() -> llvm::Value * {
+      return B.CreateLoad(B.getPtrTy(),
+                          fieldAddress(Self, R->getClass(), Field), "chars");
+    });
+    AddChars(nullptr, "field '" + F->getName().Spelling.str() + "'", Start,
+             Changes);
+  }
+
+  // Stops if Near, and the characters at Start have at most Limit references.
+  auto Few = [&](llvm::Value *Near, llvm::Value *Start, llvm::Value *Limit,
+                 const std::string &Msg) {
+    auto *Shared = newBlock("shared"), *Next = newBlock("shared.end");
+    B.CreateCondBr(Near, Shared, Next);
+    B.SetInsertPoint(Shared);
+    // (a constant's are -1: always copied)
+    llvm::Value *Count = B.CreateLoad(
+        B.getInt64Ty(),
+        B.CreateInBoundsGEP(B.getInt8Ty(), Start, B.getInt64(-16)), "refs");
+    emitRuntimeCheck(B.CreateICmpULE(Count, Limit), Msg, At);
+    B.CreateBr(Next);
+    B.SetInsertPoint(Next);
+  };
+  for (const EntryMemory &T : Texts)
+    for (const EntryMemory &X : Refs) {
+      // (a field is in the object, which is in no string)
+      if (!X.Of || X.Of->getType()->isAnsiString() || (!X.Var && !T.Var))
+        continue;
+      llvm::Value *Before = B.CreateICmpULT(X.Start, T.End);
+      llvm::Value *After = B.CreateICmpULT(T.Start, X.End);
+      llvm::Value *Both = B.CreateAnd(Before, After);
+      Both = B.CreateAnd(Both, B.CreateICmpULT(T.Start, T.End));
+      if (X.MayBeEmpty)
+        Both = B.CreateAnd(Both, B.CreateICmpULT(X.Start, X.End));
+      std::string Msg = X.What + " of " + Name + " overlaps " + T.What + Why;
+      if (X.Var)
+        emitRuntimeCheck(Both, Msg, At);
+      else // (part of a string that T can share)
+        Few(Both, T.Start, B.getInt64(VarTexts), Msg);
+    }
+  if (!VarTexts)
+    return;
+  for (const EntryMemory &S : Texts) {
+    if (!S.Of || !S.Of->isConstParam())
+      continue; // (a typed constant or a field holds its characters itself)
+    llvm::Value *Same = nullptr; // how many var strings have them
+    for (const EntryMemory &T : Texts)
+      if (T.Var) {
+        llvm::Value *One =
+            B.CreateZExt(B.CreateICmpEQ(S.Start, T.Start), B.getInt64Ty());
+        Same = Same ? B.CreateAdd(Same, One) : One;
+      }
+    llvm::Value *Near = B.CreateICmpNE(Same, B.getInt64(0));
+    Near = B.CreateAnd(Near, B.CreateICmpULT(S.Start, S.End));
+    Few(Near, S.Start, Same,
+        S.What + " of " + Name + " overlaps a " +
+            (Vars ? "var parameter" : "field that it changes") + Why);
+  }
 }
 
 
@@ -3768,7 +3971,10 @@ void CodeGenModule::emitWithinType(llvm::Value *Addr, Type *T,
 /// of which routines all of it can be), then calls the proved body:
 /// - parameters, and the typed constants read, hold values of their types;
 /// - the requires hold;
-/// - a var parameter overlaps no other by reference, nor a typed constant.
+/// - a var parameter overlaps no other by reference, nor a typed constant;
+/// - nor the characters of a string (emitEntryTexts);
+/// - the fields that a method names hold values of their types too, and are none
+///   of its parameters, nor are the elements of a dynamic array.
 void CodeGenModule::emitProofEntry(RoutineDecl *R){
   llvm::Function *F = Functions[R];
   CurFn = F;
@@ -3784,22 +3990,40 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
   SliceParams.clear();
   B.SetCurrentDebugLocation(llvm::DebugLoc());
   B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", F));
-  std::string Name = R->getName().Spelling.str();
+  std::string Name = entryName(R);
   SourceLocation At = R->getLocation();
 
-  struct Memory {
-    std::string What;
-    llvm::Value *Start, *End;
-    bool Var, MayBeEmpty;
-  };
-  llvm::SmallVector<Memory, 8> Refs;
+  // The slots that the parameters have in the frame of the body (a string by
+  // value has one) are not here.
+  llvm::SmallVector<std::pair<VarDecl *, unsigned>, 4> InBody;
+  for (VarDecl *P : R->getParams())
+    if (auto It = FrameSlots.find(P); It != FrameSlots.end()) {
+      InBody.push_back({P, It->second});
+      FrameSlots.erase(It);
+    }
+  llvm::SmallVector<EntryMemory, 8> Refs;
+  const unsigned ResultArg = needsLink(R) ? 1 : 0;
   unsigned ArgNo =
-      R->isFunction() && returnsByPointer(R->getResultType()) ? 1 : 0;
+      ResultArg + (R->isFunction() && returnsByPointer(R->getResultType()));
+  llvm::Value *Self = nullptr;
+  if (R->hasSelf()) {
+    Self = F->getArg(ArgNo++);
+    llvm::Value *Slot = B.CreateAlloca(B.getPtrTy(), nullptr, "self.addr");
+    LocalAddrs[R->getSelfVar()] = Slot;
+    B.CreateStore(Self, Slot);
+  }
   for (VarDecl *P : R->getParams()) {
     llvm::Value *Arg = F->getArg(ArgNo++);
     if (!isByRef(P) && P->getType()->isStructured() &&
         !P->getType()->isOpenArray()) {
       LocalAddrs[P] = Arg; // (only read here: the body makes its copy)
+      if (auto *S = llvm::dyn_cast<ShortStringType>(P->getType());
+          S && canBeOutside(S)) { // (cut to fit, as that is)
+        llvm::Value *Cut = B.CreateAlloca(memType(S), nullptr,
+                                          P->getName().Name + ".addr");
+        B.CreateCall(RT.StrAssign, {Cut, B.getInt32(S->getMaxLength()), Arg});
+        LocalAddrs[P] = Cut;
+      }
       continue;
     }
     llvm::Value *Slot = B.CreateAlloca(
@@ -3821,16 +4045,23 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
       llvm::Value *Desc = B.CreateLoad(B.getPtrTy(), varSlot(P), "open");
       llvm::Value *Data = B.CreateLoad(B.getPtrTy(), Desc, "data");
       llvm::Value *N = openCount(Desc);
-      Refs.push_back({What, Data,
+      Refs.push_back({P, What, Data,
                       B.CreateInBoundsGEP(memType(O->getElementType()), Data, N,
                                           "end"),
                       P->isVarParam(), true});
     } else if (isByRef(P)) {
-      llvm::Value *Start = varAddress(P);
-      Refs.push_back({What, Start,
-                      B.CreateConstInBoundsGEP1_64(memType(P->getType()), Start,
-                                                   1, "end"),
-                      P->isVarParam(), false});
+      llvm::Value *Start = varAddress(P), *End;
+      if (P->isConstParam() && P->getType()->isShortString()) {
+        // (the variable that was passed can be a shorter one: up to its length)
+        llvm::Value *N = B.CreateZExt(
+            B.CreateLoad(B.getInt8Ty(), Start, "len"), B.getInt64Ty());
+        End = B.CreateInBoundsGEP(B.getInt8Ty(), Start,
+                                  B.CreateAdd(N, B.getInt64(1)), "end");
+      } else {
+        End = B.CreateConstInBoundsGEP1_64(memType(P->getType()), Start, 1,
+                                           "end");
+      }
+      Refs.push_back({P, What, Start, End, P->isVarParam(), false});
     }
   }
   size_t Params = Refs.size();
@@ -3839,20 +4070,57 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
     llvm::Value *Start = varAddress(const_cast<VarDecl *>(C));
     emitWithinType(Start, C->getType(),
                    What + ", which " + Name + " reads, is outside its type", At);
-    Refs.push_back({What, Start,
+    Refs.push_back({const_cast<VarDecl *>(C), What, Start,
                     B.CreateConstInBoundsGEP1_64(memType(C->getType()), Start, 1,
                                                  "end"),
                     false, false});
   }
+  const auto &Fields = CGOpts.Elide.find(R)->second.Fields;
+  if (llvm::any_of(Fields, [](const auto &X) {
+        return canBeOutside(X.first->getType());
+      }))
+    whenObject(Self, [&]() -> llvm::Value * {
+      for (const auto &[X, Changes] : Fields)
+        emitWithinType(fieldAddress(Self, R->getClass(),
+                                    const_cast<FieldDecl *>(X)),
+                       X->getType(),
+                       "field '" + X->getName().Spelling.str() + "' of " + Name +
+                           " is outside its type",
+                       At);
+      return nullptr;
+    });
+  for (const auto &[X, Changes] : Fields) {
+    if (!Params)
+      break;
+    auto *Field = const_cast<FieldDecl *>(X);
+    Type *T = X->getType();
+    std::string What = "field '" + X->getName().Spelling.str() + "'";
+    llvm::Value *Start = fieldAddress(Self, R->getClass(), Field);
+    Refs.push_back({nullptr, What, Start,
+                    B.CreateConstInBoundsGEP1_64(memType(T), Start, 1, "end"),
+                    Changes, false});
+    if (!T->isDynArray())
+      continue;
+    llvm::Value *Data = whenObject(Self, [&]() -> llvm::Value * {
+      return B.CreateLoad(B.getPtrTy(), Start, "data");
+    });
+    llvm::Value *N = astrCall("__pas_dyn_length", B.getInt64Ty(), {Data});
+    Refs.push_back(
+        {nullptr, What, Data,
+         B.CreateInBoundsGEP(
+             memType(llvm::cast<DynArrayType>(T)->getElementType()), Data, N,
+             "end"),
+         false, true});
+  }
   for (size_t I = 0; I < Params; ++I)
     for (size_t J = I + 1; J < Refs.size(); ++J) {
-      const Memory &X = Refs[I], &Y = Refs[J];
+      const EntryMemory &X = Refs[I], &Y = Refs[J];
       if (!X.Var && !Y.Var)
         continue;
       llvm::Value *Before = B.CreateICmpULT(X.Start, Y.End);
       llvm::Value *After = B.CreateICmpULT(Y.Start, X.End);
       llvm::Value *Both = B.CreateAnd(Before, After);
-      for (const Memory *E : {&X, &Y})
+      for (const EntryMemory *E : {&X, &Y})
         if (E->MayBeEmpty)
           Both = B.CreateAnd(Both, B.CreateICmpULT(E->Start, E->End));
       emitRuntimeCheck(Both,
@@ -3860,13 +4128,16 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
                            ": its checks were removed for separate ones",
                        At);
     }
-  emitContracts(R, /*Ensures=*/false, /*Always=*/true);
+  emitEntryTexts(R, Refs);
+  emitEntryRequires(R);
   llvm::SmallVector<llvm::Value *, 8> Args;
   for (llvm::Argument &A : F->args())
     Args.push_back(&A);
+  for (auto &[P, Slot] : InBody)
+    FrameSlots[P] = Slot;
   llvm::CallInst *Call = B.CreateCall(ProvedFns[R], Args);
   if (R->isFunction() && returnsByPointer(R->getResultType()))
-    addResultCallAttrs(Call, 0, R->getResultType());
+    addResultCallAttrs(Call, ResultArg, R->getResultType());
   if (F->getReturnType()->isVoidTy())
     B.CreateRetVoid();
   else

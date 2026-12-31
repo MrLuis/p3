@@ -1,0 +1,220 @@
+; -felide-proved-checks: the checks of methods. The object is one more thing that a
+; method is given: its entry looks at the fields that the method, or what it
+; calls, names. Both compilers do the same.
+; REQUIRES: z3
+; RUN: split-file %s %t.d && cd %t.d
+; RUN: %p3-project verify --mode=objfpc --write-elision=m.txt methods.pas | FileCheck %s --check-prefix=PROVED
+; PROVED: proved   TBox.Create (1 check); its checks can be removed
+; PROVED: proved   TBox.Pick (1 check); its checks can be removed
+; PROVED: proved   TBox.Put (2 checks); its checks can be removed
+; (a new object has 0 there: such an entry would stop a program that is right)
+; PROVED: proved   TBox.Day (1 check); keeps its checks: the field 'FDay' is of a type without 0
+; PROVED: proved   TBox.Far (2 checks); keeps its checks: the field 'FNext' is of a type that cannot be checked
+; PROVED: proved   TBox.First (7 checks); its checks can be removed
+; PROVED: proved   TBox.Ch (6 checks); its checks can be removed
+; PROVED: proved   TBox.Get (1 check); its checks can be removed
+; PROVED: proved   TBox.Elem (4 checks); its checks can be removed
+; PROVED: proved   TBox.Push (3 checks); its checks can be removed
+; PROVED: proved   TBox.Fill (3 checks); keeps its checks: it changes a dynamic array, and gets a parameter by reference
+; PROVED: proved   TBox.Len (1 check); its checks can be removed
+; PROVED: proved   TBox.Plain (4 checks); its checks can be removed
+; PROVED: proved   TBox.Twice (5 checks); its checks can be removed
+; PROVED: proved   TBox.Me (1 check); keeps its checks: it uses Self as a value
+; PROVED: proved   TBox.Digit (2 checks); keeps its checks: the field 'FDigits' is an array of a type with a range
+; PROVED: proved   TBox.Reset (1 check); its checks can be removed
+; PROVED: proved   TBox.Both (4 checks); its checks can be removed
+; PROVED: proved   TSub.Sum (2 checks); its checks can be removed
+; PROVED: proved   TPoint.Half (2 checks); keeps its checks: it is not a method of an object
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=m.txt methods.pas -o m0
+; RUN: ./m0 | FileCheck %s --check-prefix=FINE
+; RUN: sh stops.sh ./m0 | FileCheck %s --check-prefix=STOPS
+; RUN: %p3 --mode=objfpc -O2 -felide-proved-checks=m.txt methods.pas -o m2
+; RUN: ./m2 | FileCheck %s --check-prefix=FINE
+; RUN: sh stops.sh ./m2 | FileCheck %s --check-prefix=STOPS
+; RUN: %p3 --mode=objfpc -felide-proved-checks=m.txt --emit-llvm methods.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=m.txt --emit-llvm methods.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+; (by each way to call a method: of a class, an interface, a method pointer)
+; FINE: fields 0 5 5 3 0
+; FINE-NEXT: items 7 8 5 4 4 3
+; FINE-NEXT: texts 20 20 `bcd
+; FINE-NEXT: shared 20 abcd `bcd
+; FINE-NEXT: by a call 5
+; FINE-NEXT: nil -1
+; STOPS: parameter 'x' of TBox.Elem overlaps field 'FItems': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of TBox.Ch overlaps field 'FName': its checks were removed for separate ones
+; STOPS-NEXT: parameter 's' of TBox.First overlaps field 'FName': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'x' of TBox.Put overlaps field 'FCount': its checks were removed for separate ones
+; STOPS-NEXT: field 'FSmall' of TBox.Pick is outside its type
+; STOPS-NEXT: field 'FShort' of TBox.Len is outside its type
+; STOPS-NEXT: Precondition of Get failed
+; STOPS-NEXT: Precondition of Get failed
+; STOPS-NEXT: parameter 'a' of TBox.Both overlaps field 'FTab': its checks were removed for separate ones
+; STOPS-NEXT: Precondition of Create failed
+
+;--- stops.sh
+for i in 1 2 3 4 5 6 7 8 9 10; do "$1" $i 2>&1 | tail -1; done
+;--- methods.pas
+program methods;
+{$modeswitch advancedrecords}
+uses SysUtils;
+type
+  TSmall = 0..9;
+  TDay = 1..31;
+  TPair = record a, b: Integer end;
+  PByte = ^Byte;
+  IBox = interface
+    function Get(i: Integer): Integer;
+  end;
+  TBox = class(TInterfacedObject, IBox)
+    FCount: Integer;
+    FSmall: TSmall;
+    FDay: TDay;
+    FName: string;
+    FShort: string[5];
+    FPair: TPair;
+    FItems: array of Integer;
+    FTab: array[0..9] of Integer;
+    FNext: TBox;
+    FDigits: array[0..9] of TSmall;
+    constructor Create(n: Integer);
+    function Pick: Integer;
+    function Put(var x: Integer): Integer;
+    function Day: Integer;
+    function Far: Integer;
+    function First(const s: string): Integer;
+    function Ch(var c: Char): Integer;
+    function Get(i: Integer): Integer; virtual;
+    function Elem(var x: Integer): Integer;
+    procedure Push(x: Integer);
+    function Fill(var x: Integer): Integer;
+    function Len: Integer;
+    function Plain(i: Integer): Integer;
+    function Twice(i: Integer): Integer;
+    function Me(o: Integer): Integer;
+    function Digit(i: TSmall): Integer;
+    procedure Reset;
+    function Both(const a: array of Integer): Integer;
+  end;
+  TSub = class(TBox)
+    FMore: Integer;
+    function Sum: Integer;
+  end;
+  TPoint = record
+    X: Integer;
+    function Half(d: Integer): Integer;
+  end;
+const
+  Weight: array[0..5] of Integer = (0, 1, 2, 3, 4, 5);
+constructor TBox.Create(n: Integer);
+  requires (n >= 0) and (n < 10);
+begin FTab[n] := n; FCount := n end;
+{ (the index is in range as FSmall is) }
+function TBox.Pick: Integer;
+  modifies nothing;
+begin Result := FTab[FSmall] end;
+{ (x is not FCount) }
+function TBox.Put(var x: Integer): Integer;
+  modifies FCount;
+begin FCount := 4; x := 0; Result := 20 div FCount end;
+function TBox.Day: Integer;
+  modifies nothing;
+begin Result := FDay + 1 end;
+function TBox.Far: Integer;
+  modifies nothing;
+begin if FNext = nil then Result := FTab[1] else Result := FTab[2] end;
+function TBox.First(const s: string): Integer;
+  modifies FName;
+  requires (Length(s) > 0) and (s[1] = 'a') and (Length(FName) > 0);
+begin FName[1] := Chr(96); Result := 20 div (Ord(s[1]) - 96) end;
+function TBox.Ch(var c: Char): Integer;
+  modifies nothing;
+  requires (Length(FName) > 0) and (FName[1] = 'a');
+begin c := Chr(96); Result := 20 div (Ord(FName[1]) - 96) end;
+function TBox.Get(i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 0) and (i < Length(FItems));
+begin Result := FItems[i] end;
+function TBox.Elem(var x: Integer): Integer;
+  modifies nothing;
+  requires (Length(FItems) > 0) and (FItems[0] = 5);
+begin x := 0; Result := 20 div FItems[0] end;
+{ (no parameter by reference: nothing that the array can be) }
+procedure TBox.Push(x: Integer);
+  modifies FItems;
+  requires Length(FItems) < 1000;
+begin SetLength(FItems, Length(FItems) + 1); FItems[High(FItems)] := x end;
+function TBox.Fill(var x: Integer): Integer;
+  modifies FItems;
+  requires Length(FItems) > 0;
+begin SetLength(FItems, 1); x := 0; Result := 20 div Length(FItems) end;
+function TBox.Len: Integer;
+  modifies nothing;
+begin Result := Weight[Length(FShort)] end;
+{ (it uses a field only sometimes: nil may call it) }
+function TBox.Plain(i: Integer): Integer;
+  modifies nothing;
+begin if (i < 0) or (i > 9) then Result := -1 else Result := FTab[i] + 0 * FSmall end;
+{ (what it calls is entered as from anywhere) }
+function TBox.Twice(i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 0) and (i < Length(FItems));
+begin Result := FItems[i] div 2 + Pick mod 3 end;
+function TBox.Me(o: Integer): Integer;
+  modifies nothing;
+begin if FCount > 100 then Result := 100 else Result := 0; if Self = nil then Result := FTab[FCount] end;
+{ (an entry that looks at all of it at each call would cost more than the check) }
+function TBox.Digit(i: TSmall): Integer;
+  modifies nothing;
+begin Result := FTab[FDigits[i]] end;
+procedure TBox.Reset;
+begin FTab[3] := 0; FCount := 0 end;
+{ (it changes FTab by a call) }
+function TBox.Both(const a: array of Integer): Integer;
+  requires (Length(a) > 3) and (a[3] = 4);
+begin Reset; Result := 20 div a[3] end;
+function TSub.Sum: Integer;
+  modifies nothing;
+begin if FMore > 5 then Result := FTab[5] else Result := FTab[0] end;
+function TPoint.Half(d: Integer): Integer;
+  modifies nothing;
+  requires (d > 1);
+begin Result := 100 div d end;
+var
+  b, n: TBox;
+  s: TSub;
+  i: IBox;
+  m: function(i: Integer): Integer of object;
+  x: Integer;
+  c: Char;
+  t: string;
+begin
+  s := TSub.Create(3); b := s; n := nil; i := b;
+  b.Push(5); b.Push(7); b.Push(8);
+  b.FTab[3] := 4; b.FShort := 'abc';
+  b.FName := 'abc'; b.FName := b.FName + 'd';
+  m := @b.Get;
+  case StrToIntDef(ParamStr(1), 0) of
+    0: begin
+      WriteLn('fields ', b.Pick, ' ', b.Put(x), ' ', b.Put(b.FTab[7]), ' ', b.Len, ' ', s.Sum);
+      WriteLn('items ', b.Get(1), ' ', i.Get(2), ' ', m(0), ' ', b.Elem(x), ' ', b.Elem(b.FCount), ' ', b.Twice(1));
+      WriteLn('texts ', b.Ch(c), ' ', b.First('abc'), ' ', b.FName);
+      b.FName := 'abc'; b.FName := b.FName + 'd'; t := b.FName;
+      WriteLn('shared ', b.First(t), ' ', t, ' ', b.FName);
+      WriteLn('by a call ', b.Both([1, 2, 3, 4]));
+      WriteLn('nil ', n.Plain(-1))
+    end;
+    1: WriteLn(b.Elem(b.FItems[0]));
+    2: WriteLn(b.Ch(b.FName[1]));
+    3: WriteLn(b.First(b.FName));
+    4: WriteLn(b.Put(b.FCount));
+    5: begin PByte(@b.FSmall)^ := 77; WriteLn(b.Pick) end;
+    6: begin PByte(@b.FShort)^ := 77; WriteLn(b.Len) end;
+    7: WriteLn(i.Get(3));
+    8: WriteLn(m(-1));
+    9: WriteLn(b.Both(b.FTab));
+    10: WriteLn(TBox.Create(10).FCount)
+  else
+    WriteLn('wrong number')
+  end
+end.

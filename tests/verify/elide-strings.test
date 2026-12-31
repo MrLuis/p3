@@ -1,0 +1,308 @@
+; -felide-proved-checks and strings: see elide.test for the rest.
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t && cd %t
+;
+; The entry of a proved routine releases the strings that its requires makes,
+; before it calls the proved body and also when the requires fails. (Heap
+; statistics do not count strings: what is looked at is the most memory that the
+; program had, which was about 30 MB when they stayed.)
+; RUN: %p3-project verify --mode=objfpc --write-elision=temps.txt temps.pas | FileCheck %s --check-prefix=TEMPS
+; TEMPS: proved   F (2 checks); its checks can be removed
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=temps.txt temps.pas -o temps0
+; RUN: python3 peak.py ./temps0 went | FileCheck %s --check-prefixes=PEAK,WENT
+; RUN: python3 peak.py ./temps0 stopped | FileCheck %s --check-prefixes=PEAK,STOPPED
+; RUN: %p3 --mode=objfpc -O2 -felide-proved-checks=temps.txt temps.pas -o temps2
+; RUN: python3 peak.py ./temps2 went | FileCheck %s --check-prefixes=PEAK,WENT
+; RUN: python3 peak.py ./temps2 stopped | FileCheck %s --check-prefixes=PEAK,STOPPED
+; WENT: 300000 went on
+; STOPPED: 300000 stopped
+; PEAK: less than 16 MB
+; RUN: %p3 --mode=objfpc -felide-proved-checks=temps.txt --emit-llvm temps.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=temps.txt --emit-llvm temps.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+
+;
+; A const string is not a copy. A call where a var parameter would change its
+; characters is stopped, and so is one that changes those of a var string or of a
+; typed constant by another name; two strings that merely have the same characters
+; are not one variable.
+; RUN: %p3-project verify --mode=objfpc --write-elision=chars.txt chars.pas | FileCheck %s --check-prefix=CHARS
+; CHARS: proved   Item (1 check); its checks can be removed
+; CHARS: proved   Str ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Two ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Chr1 ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Chr2 ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Chr3 ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Part ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Val ({{[0-9]+}} checks); its checks can be removed
+; CHARS: proved   Gives (0 checks); keeps its checks: parameter 't' is an 'out' string
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=chars.txt --report-checks chars.pas -o chars0 2>&1 | FileCheck %s --check-prefix=GONE
+; GONE: chars.pas:12:21: check removed: proved: string index out of bounds
+; GONE: p3: 30 checks removed: proved
+; (those of a requires stay: the entry evaluates it)
+; GONE: chars.pas:16:55: check remains: string index out of bounds
+; RUN: ./chars0 | FileCheck %s --check-prefix=FINE
+; RUN: sh stops.sh ./chars0 | FileCheck %s --check-prefix=STOPS
+; RUN: %p3 --mode=objfpc -O2 -felide-proved-checks=chars.txt chars.pas -o chars2
+; RUN: ./chars2 | FileCheck %s --check-prefix=FINE
+; RUN: sh stops.sh ./chars2 | FileCheck %s --check-prefix=STOPS
+; RUN: %p3 --mode=objfpc -felide-proved-checks=chars.txt --emit-llvm chars.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=chars.txt --emit-llvm chars.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+; FINE: item 99
+; FINE-NEXT: separate 20 abc `bc
+; FINE-NEXT: shared 20 abc `bc
+; FINE-NEXT: shared by three 20 abc `bc `bc
+; FINE-NEXT: char 20 abc
+; FINE-NEXT: part 20
+; FINE-NEXT: constant 20
+; FINE-NEXT: value 20 `bc
+; FINE-NEXT: empty 1
+; STOPS: parameter 's' of Str overlaps a var parameter: its checks were removed for separate ones
+; STOPS-NEXT: parameter 's' of Two overlaps a var parameter: its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Chr1 overlaps parameter 's': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Chr2 overlaps parameter 't': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Chr3 overlaps typed constant 'Letters': its checks were removed for separate ones
+; STOPS-NEXT: Precondition of Item failed
+; STOPS-NEXT: parameter 'a' of Part overlaps parameter 't': its checks were removed for separate ones
+; STOPS-NEXT: parameter 'c' of Val overlaps parameter 's': its checks were removed for separate ones
+
+;--- stops.sh
+for i in 1 2 3 4 5 6 7 8; do "$1" $i 2>&1 | tail -1; done
+;--- chars.pas
+program chars;
+{$H+}
+uses SysUtils;
+type
+  TChars = array[0..2] of Char;
+  PChars = ^TChars;
+const
+  Letters: string = 'abc';
+function Item(const s: string; i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 1) and (i <= Length(s));
+begin Item := Ord(s[i]) end;
+{ (each divides by zero if the 'a' that its requires asks for was changed) }
+function Str(const s: string; var t: string): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (Length(t) > 0) and (s[1] = 'a');
+begin
+  t[1] := Chr(96);
+  Str := 20 div (Ord(s[1]) - 96)
+end;
+{ (s, t and u can have the same characters, held by t and u only: the store in
+  the one makes a copy, and then the other is the only one that has them) }
+function Two(const s: string; var t, u: string): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (Length(t) > 0) and (Length(u) > 0) and (s[1] = 'a');
+begin
+  t[1] := Chr(96);
+  u[1] := Chr(96);
+  Two := 20 div (Ord(s[1]) - 96)
+end;
+function Chr1(const s: string; var c: Char): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (s[1] = 'a');
+begin
+  c := Chr(96);
+  Chr1 := 20 div (Ord(s[1]) - 96)
+end;
+function Chr2(var t: string; var c: Char): Integer;
+  modifies nothing;
+  requires (Length(t) > 0) and (t[1] = 'a');
+begin
+  c := Chr(96);
+  Chr2 := 20 div (Ord(t[1]) - 96)
+end;
+function Chr3(var c: Char): Integer;
+  modifies nothing;
+  requires (Length(Letters) > 0) and (Letters[1] = 'a');
+begin
+  c := Chr(96);
+  Chr3 := 20 div (Ord(Letters[1]) - 96)
+end;
+function Part(const a: array of Char; var t: string): Integer;
+  modifies nothing;
+  requires (Length(a) > 0) and (Length(t) > 0) and (a[0] = 'a');
+begin
+  t[1] := Chr(96);
+  Part := 20 div (Ord(a[0]) - 96)
+end;
+{ (a string by value is a copy, but a var parameter can be in its characters) }
+function Val(s: string; var t: string; var c: Char): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (Length(t) > 0) and (s[1] = 'a');
+begin
+  t[1] := Chr(96);
+  c := Chr(96);
+  Val := 20 div (Ord(s[1]) - 96)
+end;
+procedure Gives(out t: string);
+  modifies nothing;
+begin t := 'x' end;
+function Made: string;
+begin SetLength(Result, 3); Result[1] := 'a'; Result[2] := 'b'; Result[3] := 'c' end;
+var
+  g, h, k: string;
+  c: Char;
+  a: TChars;
+begin
+  g := Made;
+  case StrToIntDef(ParamStr(1), 0) of
+    0: begin
+      WriteLn('item ', Item(g, 3));
+      h := Made; WriteLn('separate ', Str(g, h), ' ', g, ' ', h);
+      h := g; WriteLn('shared ', Str(g, h), ' ', g, ' ', h);
+      h := g; k := g; WriteLn('shared by three ', Two(g, h, k), ' ', g, ' ', h, ' ', k);
+      WriteLn('char ', Chr1(g, c), ' ', g);
+      a[0] := 'a'; h := g; WriteLn('part ', Part(a, h));
+      WriteLn('constant ', Chr3(c));
+      WriteLn('value ', Val(g, g, c), ' ', g); g := Made;
+      h := ''; if (h = '') and (Item('a', 1) = 97) then WriteLn('empty 1')
+    end;
+    1: WriteLn(Str(g, g));
+    2: begin h := g; WriteLn(Two(g, g, h)) end;
+    3: WriteLn(Chr1(g, g[1]));
+    4: WriteLn(Chr2(g, g[1]));
+    5: WriteLn(Chr3(Letters[1]));
+    6: WriteLn(Item('', 1));
+    7: WriteLn(Part(PChars(@g[1])^, g));
+    8: begin h := Made; WriteLn(Val(g, h, g[1])) end
+  end
+end.
+;
+; A ShortString: its length must be one that fits, and only the characters that a
+; const one has are looked at (it can be a variable of a shorter type).
+; RUN: %p3-project verify --mode=objfpc --write-elision=short.txt short.pas | FileCheck %s --check-prefix=SHORT
+; SHORT: proved   Last ({{[0-9]+}} checks); its checks can be removed
+; SHORT: proved   Str ({{[0-9]+}} checks); its checks can be removed
+; SHORT: proved   Table ({{[0-9]+}} check); its checks can be removed
+; SHORT: proved   Cut ({{[0-9]+}} check); its checks can be removed
+; SHORT: proved   Digit ({{[0-9]+}} checks); its checks can be removed
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=short.txt short.pas -o short0
+; RUN: ./short0 | FileCheck %s --check-prefix=SFINE
+; RUN: sh stops.sh ./short0 | FileCheck %s --check-prefix=SSTOPS
+; RUN: %p3 --mode=objfpc -O2 -felide-proved-checks=short.txt short.pas -o short2
+; RUN: ./short2 | FileCheck %s --check-prefix=SFINE
+; RUN: sh stops.sh ./short2 | FileCheck %s --check-prefix=SSTOPS
+; RUN: %p3 --mode=objfpc -felide-proved-checks=short.txt --emit-llvm short.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=short.txt --emit-llvm short.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+; SFINE: last 99 0
+; SFINE-NEXT: separate 20 abc `bc
+; SFINE-NEXT: next to it 97 97
+; SFINE-NEXT: cut 5 5
+; SFINE-NEXT: digit 7
+; SSTOPS: parameter 's' of Last is outside its type
+; SSTOPS-NEXT: parameter 's' of Last is outside its type
+; SSTOPS-NEXT: parameter 's' of Str overlaps parameter 't': its checks were removed for separate ones
+; SSTOPS-NEXT: parameter 's' of Digit overlaps parameter 'c': its checks were removed for separate ones
+; SSTOPS-NEXT: typed constant 'Digits', which Table reads, is outside its type
+; SSTOPS-NEXT: parameter 't' of Cut is outside its type
+; SSTOPS-NEXT: wrong number
+; SSTOPS-NEXT: wrong number
+
+;--- short.pas
+program short;
+{$H-}
+uses SysUtils;
+type
+  T5 = string[5];
+  PByte = ^Byte;
+  TChars = array[0..19] of Char;
+  PChars = ^TChars;
+  { (one is next to the other) }
+  TTwo = record a: T5; b: TChars end;
+const
+  Digits: T5 = '01234';
+  Weight: array[0..5] of Integer = (0, 1, 2, 3, 4, 5);
+{ (an index in Weight is the length: at most 5) }
+function Last(const s: T5): Integer;
+  modifies nothing;
+begin
+  if (Weight[Length(s)] = 0) or (Length(s) = 0) then Last := 0
+  else Last := Ord(s[Length(s)])
+end;
+function Str(const s: T5; var t: T5): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (Length(t) > 0) and (s[1] = 'a');
+begin
+  t[1] := Chr(96);
+  Str := 20 div (Ord(s[1]) - 96)
+end;
+function Table(i: Integer): Integer;
+  modifies nothing;
+  requires (i >= 1) and (i <= Length(Digits));
+begin Table := Ord(Digits[i]) end;
+{ (by value: what the requires sees is cut to fit, as what the body does) }
+function Cut(s: T5; var t: T5): Integer;
+  modifies nothing;
+  requires Length(s) = 5;
+begin
+  t := s;
+  Cut := Weight[Length(s)]
+end;
+function Digit(const s: string; var c: TChars): Integer;
+  modifies nothing;
+  requires (Length(s) > 0) and (s[1] = 'a');
+begin
+  c[0] := Chr(96);
+  Digit := 97 div (Ord(s[1]) - 96)
+end;
+var
+  a, b: T5;
+  l: string[20];
+  w: string;
+  two: TTwo;
+begin
+  a := 'abc'; b := 'abc'; l := 'abcdefghij'; w := 'abcdefgh';
+  case StrToIntDef(ParamStr(1), 0) of
+    0: begin
+      WriteLn('last ', Last(a), ' ', Last(''));
+      WriteLn('separate ', Str(a, b), ' ', a, ' ', b);
+      two.a := 'abc'; WriteLn('next to it ', Digit(two.a, two.b), ' ', Digit(a, two.b));
+      WriteLn('cut ', Cut(l, b), ' ', Length(b));
+      WriteLn('digit ', Table(1) - 41)
+    end;
+    1: WriteLn(Last(l));
+    2: begin PByte(@a)^ := 9; WriteLn(Last(a)) end;
+    3: WriteLn(Str(a, a));
+    4: begin two.a := 'abc'; WriteLn(Digit(two.a, PChars(@two)^)) end;
+    5: begin PByte(@Digits)^ := 9; WriteLn(Table(8)) end;
+    6: begin PByte(@b)^ := 77; WriteLn(Cut(l, b)) end
+  else
+    WriteLn('wrong number')
+  end
+end.
+;--- peak.py
+import resource, subprocess, sys
+print(subprocess.run(sys.argv[1:], capture_output=True, text=True, check=True).stdout, end="")
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+mb = peak / (1048576 if sys.platform == "darwin" else 1024)
+print("less than 16 MB" if mb < 16 else "%d MB" % mb)
+;--- temps.pas
+program temps;
+{$H+}
+uses SysUtils;
+const
+  Letters: string = 'abcdefghijabcdefghijabcdefghijabcdefghij';
+function F(n: Integer): Integer;
+  modifies nothing;
+  requires (n >= 1) and (n <= 30) and (Copy(Letters, 1, n) + 'q' <> 'zq');
+begin F := 100 div n end;
+var
+  i, went, stopped, n: Integer;
+begin
+  went := 0; stopped := 0;
+  if ParamStr(1) = 'stopped' then Letters := 'z' + Letters;
+  for i := 1 to 300000 do
+    try
+      if ParamStr(1) = 'stopped' then n := 1 else n := i mod 30 + 1;
+      if F(n) > 0 then went := went + 1
+    except
+      on E: Exception do stopped := stopped + 1
+    end;
+  if went > 0 then WriteLn(went, ' went on');
+  if stopped > 0 then WriteLn(stopped, ' stopped')
+end.
