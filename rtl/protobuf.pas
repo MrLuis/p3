@@ -189,6 +189,8 @@ type
     FDepth, FMaxDepth: Integer;
     function Sound: Boolean;
     procedure Fail(const Why: string);
+    procedure NoWire(W: Integer);
+    procedure OtherWire(W: Integer);
     procedure ReadTag(Stop: Integer; out F, W: Integer);
     function ReadVarint(Stop: Integer): QWord;
     function ReadLength(Stop: Integer): Integer;
@@ -399,13 +401,21 @@ begin
   AddByte(Integer(V and 127));
 end;
 
+{ (apart: a routine that joins strings costs more, also when it does not) }
+procedure NoField(F: Integer);
+  ensures False;
+  modifies nothing;
+begin
+  raise EProtoError.Create('protobuf: there is no field ' + IntToStr(F));
+end;
+
 procedure TProtoWriter.AddTag(F, Wire: Integer);
   requires Sound and (Wire >= 0) and (Wire <= 5);
   ensures Sound;
   modifies FData, FLen;
 begin
   if (F < 1) or (F > ProtoMaxField) then
-    raise EProtoError.Create('protobuf: there is no field ' + IntToStr(F));
+    NoField(F);
   AddVarint(QWord(F) * 8 + QWord(Wire));
 end;
 
@@ -750,11 +760,49 @@ begin
   raise EProtoError.Create('protobuf: ' + where + Why + ' (at byte ' + IntToStr(FPos) + ')');
 end;
 
+function WireName(W: Integer): string;
+  modifies nothing;
+begin
+  case W of
+    pwVarint: Result := 'a varint';
+    pwFixed64: Result := '64 bits';
+    pwBytes: Result := 'bytes';
+    pwFixed32: Result := '32 bits';
+  else
+    Result := 'a group';
+  end;
+end;
+
+{ (apart, as NoField is) }
+procedure TProtoReader.NoWire(W: Integer);
+  ensures False;
+  modifies nothing;
+begin
+  Fail('wire type ' + IntToStr(W) + ', which does not exist');
+end;
+
+procedure TProtoReader.OtherWire(W: Integer);
+  ensures False;
+  modifies nothing;
+begin
+  Fail('expected ' + WireName(W) + ', found ' + WireName(FWire));
+end;
+
 function TProtoReader.ReadVarint(Stop: Integer): QWord;
   requires (FPos >= 0) and (FPos <= Stop) and (Stop <= Length(FData)) and (Length(FData) < MaxInt);
   ensures (FPos > old(FPos)) and (FPos <= Stop);
   modifies FPos;
 begin
+  { most have one byte }
+  if FPos < Stop then
+  begin
+    Result := Ord(FData[FPos + 1]);
+    if Result < 128 then
+    begin
+      FPos := FPos + 1;
+      exit;
+    end;
+  end;
   case VarintAt(FData, FPos, Stop, Result) of
     veShort: Fail('the data ends inside a number');
     veLong: Fail('a number of more than 64 bits');
@@ -779,7 +827,7 @@ begin
   if F = 0 then
     Fail('field number 0');
   if W > pwFixed32 then
-    Fail('wire type ' + IntToStr(W) + ', which does not exist');
+    NoWire(W);
 end;
 
 { the length of a string, a message, ...: that many bytes are there }
@@ -898,19 +946,6 @@ begin
   Result := Cardinal(FField) shl 3 or Cardinal(FWire);
 end;
 
-function WireName(W: Integer): string;
-  modifies nothing;
-begin
-  case W of
-    pwVarint: Result := 'a varint';
-    pwFixed64: Result := '64 bits';
-    pwBytes: Result := 'bytes';
-    pwFixed32: Result := '32 bits';
-  else
-    Result := 'a group';
-  end;
-end;
-
 { A value encoded as W is about to be read: there has to be one. }
 procedure TProtoReader.Use(W: Integer);
   requires Sound and (W >= 0) and (W <= 5);
@@ -921,7 +956,7 @@ begin
     psValue:
       begin
         if FWire <> W then
-          Fail('expected ' + WireName(W) + ', found ' + WireName(FWire));
+          OtherWire(W);
         FState := psNone;
       end;
     psItems:

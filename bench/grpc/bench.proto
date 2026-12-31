@@ -1,0 +1,29 @@
+// The messages of bench/grpc.
+syntax = "proto3";
+
+package bench;
+
+message Line {
+  string item = 1;
+  int32 count = 2;
+  int64 price = 3;
+  double weight = 4;
+}
+
+message Order {
+  int64 id = 1;
+  string customer = 2;
+  repeated Line lines = 3;
+  repeated int32 tags = 4;
+  bool paid = 5;
+}
+
+message Chunk {
+  bytes data = 1;
+}
+
+service Bench {
+  rpc Echo(Order) returns (Order);
+  rpc Down(Chunk) returns (stream Chunk);
+  rpc Up(stream Chunk) returns (Chunk);
+}

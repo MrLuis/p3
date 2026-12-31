@@ -1,0 +1,4 @@
+messages: survived TRUE, changed ones: some fine TRUE, some refused TRUE, stable TRUE
+server: each call has a status TRUE, some well TRUE, some not TRUE, valid ones that failed: 0
+client: some well TRUE, some not TRUE, valid ones that failed: 0
+other exceptions: 0
