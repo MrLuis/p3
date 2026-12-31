@@ -1484,6 +1484,7 @@ begin
 end;
 
 procedure THpackDecoder.SetTableSize(N: Integer);
+  requires FTable <> nil;
 begin
   if N < 0 then
     N := 0;
@@ -2180,6 +2181,7 @@ begin
 end;
 
 procedure THttp2Engine.CloseIfDone(S: THttp2EngineStream);
+  requires S <> nil;
 begin
   if S.FLocalDone and S.FRemoteDone then
   begin
@@ -3258,6 +3260,7 @@ end;
 
 { (the lock is given up meanwhile) }
 procedure THttp2Stream.WaitFor(Queue: Pointer);
+  requires FConn <> nil;
 begin
   try
     if pas_waitq_wait_for(Queue, FConn.FLock, TimeoutMs) <> 0 then
@@ -3550,6 +3553,7 @@ end;
 
 { what is under way may end now, and nothing new comes }
 function THttp2Connection.Finishing: Boolean;
+  requires FEngine <> nil;
 begin
   Result := FReaderGone or FClosing or FEngine.Failed or
             (FEngine.GoAwaySent and (FEngine.Active = 0));
@@ -4404,6 +4408,8 @@ begin
 end;
 
 function THttp2LoopConn.Find(Id: Integer): THttp2LoopStream;
+  requires (FCount >= 0) and (FCount <= Length(FStreams));
+  requires forall k in 0..FCount - 1: FStreams[k] <> nil;
 var
   i: Integer;
 begin

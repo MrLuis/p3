@@ -1,0 +1,562 @@
+; The fields of other objects (O21 of docs/verification-semantics.md) are read:
+; the same value each time, until a call that may change them or, where the
+; object can be Self, a store in that field of Self. Storing in one is unknown.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc --timeout=20 %t/true.pas | FileCheck %s --check-prefix=TRUE
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/false.pas | FileCheck %s --check-prefix=FALSE
+; RUN: %p3-project verify --mode=objfpc --timeout=20 %t/unknown.pas | FileCheck %s --check-prefix=UNKNOWN
+; RUN: %p3 --mode=objfpc --emit-smt %t/true.pas | FileCheck %s --check-prefix=SMT
+; RUN: %p3 --mode=objfpc %t/run.pas -o %t/run && %t/run | FileCheck %s --check-prefix=OUT
+
+; TRUE: proved   Any (
+; TRUE-NEXT: proved   Quiet (
+; TRUE-NEXT: proved   Room (
+; TRUE-NEXT: proved   UseRoom (
+; TRUE-NEXT: proved   Keeps (
+; TRUE-NEXT: proved   Chars (
+; TRUE-NEXT: proved   TBox.Same (
+; TRUE-NEXT: proved   TBox.Other (
+; TRUE-NEXT: proved   TBox.ThroughParent (
+; TRUE-NEXT: proved   Two (
+; TRUE-NEXT: proved   AllOf (
+; TRUE-NEXT: proved   Reads (
+; TRUE-NEXT: proved   Walk (
+; TRUE-NEXT: proved   ByVar (
+; TRUE: assumed: an object that is not nil is not a freed one, its fields hold values of their types, and no other thread changes them
+; TRUE: assumed: var parameters are not fields of the objects that are used
+; TRUE: 14 proved, 0 failed, 0 unknown
+
+; SMT: ; routine Room
+; SMT: 'S' is nil
+; SMT: (declare-const tbox.win.0 (Array Int Int))
+; SMT: (assert (= read.tbox.win.0 (select tbox.win.0 s^.0)))
+
+; (nil)
+; FALSE: failed   NilOne: 'S' is nil
+; FALSE-NEXT: when S = nil
+; FALSE-NEXT: failed   NilChain: 'S.Next' is nil
+; FALSE-NEXT: when S = not nil, S.Next = nil
+; FALSE-NEXT: failed   NilItem: the object that has 'Size' is nil
+; FALSE-NEXT: failed   NilText: 'S' is nil
+; FALSE-NEXT: when S = nil
+; (what a read gives is shown)
+; FALSE-NEXT: failed   Over: overflow in '+'
+; FALSE-NEXT: when S = not nil, S.Count = 2147483647
+; FALSE-NEXT: failed   BadIndex: index out of range
+; FALSE-NEXT: when
+; (a call may change it: of a loop, in a branch, or the object itself)
+; FALSE-NEXT: unknown  Any: storing in the field 'Size' of another object
+; FALSE-NEXT: failed   After: assertion
+; FALSE-NEXT: when S = not nil, S.Size = 1
+; FALSE-NEXT: this may never occur: Any ensures nothing about TBox.Size
+; FALSE-NEXT: failed   AfterText: assertion
+; FALSE-NEXT: when
+; FALSE-NEXT: this may never occur
+; FALSE-NEXT: failed   InLoop: assertion
+; FALSE-NEXT: when
+; FALSE-NEXT: this may never occur
+; FALSE-NEXT: failed   InBranch: assertion
+; FALSE-NEXT: when
+; FALSE-NEXT: this may never occur
+; FALSE-NEXT: failed   OldOne: ensures
+; FALSE-NEXT: when
+; FALSE-NEXT: this may never occur
+; FALSE-NEXT: failed   Global: assertion
+; FALSE-NEXT: when
+; FALSE-NEXT: failed   ModNothing: calls 'Any', which has no modifies clause
+; (the other object may be Self)
+; FALSE-NEXT: failed   TBox.Put: assertion
+; FALSE-NEXT: when
+; FALSE: proved   TBox.SetIt (
+; FALSE-NEXT: failed   TBox.Chain: assertion
+; FALSE: failed   TBox.Loop: assertion
+; FALSE: failed   TSub.Sub: assertion
+; (of which a constructor has not set the fields yet: 0 is no TDigit)
+; FALSE: failed   TBox.Create: assertion
+; FALSE: 1 proved, 18 failed, 1 unknown
+
+; (whose elements a call in the index changes, and which is a const argument)
+; UNKNOWN: unknown  TBox.Hole: a call of 'Bump', which may change 'Self' while the expression uses it
+; UNKNOWN: unknown  TBox.TextHole: passing 'TBox.Name' by reference to 'Text', which may also change it
+; UNKNOWN: unknown  TBox.Joins: a call of 'More', which may change 'Self' while the expression uses it
+; UNKNOWN: unknown  Any: storing in the field 'Size' of another object
+; UNKNOWN: unknown  Items: a call of 'Any', which may change 'TBox.Look' while the expression uses it
+; UNKNOWN: unknown  Store: storing in the field 'Name' of another object
+; UNKNOWN: unknown  StoreAt: storing in the field 'Look' of another object
+; UNKNOWN: unknown  Bumps: storing in the field 'Size' of another object
+; UNKNOWN: unknown  Gives: storing in the field 'Size' of another object
+; UNKNOWN: unknown  Longer: assigning to this: a field (a dynamic array)
+; UNKNOWN: unknown  ByPointer: assigning to this: what a pointer points to
+; UNKNOWN: unknown  Alias: writing an element of a dynamic array
+; UNKNOWN: unknown  Hands: passing this array
+; UNKNOWN: unknown  Calls: a call of 'GetTwice': a method of another object
+; UNKNOWN: unknown  Prop: the property 'Twice', which has a method
+; UNKNOWN: unknown  Rec: the field 'V' of what a pointer points to
+; UNKNOWN: unknown  Sets: 'in' of a set that is not written there
+; UNKNOWN: unknown  Owns: an owned field as a value
+
+; OUT: Hole 5
+; OUT-NEXT: TextHole 3
+; OUT-NEXT: Create 0
+
+;--- true.pas
+program a;
+{$H+}
+type
+  TBase = class
+    Tag: Integer;
+  end;
+  TBox = class(TBase)
+    Size: Integer;
+    Win: Int64;
+    Name: string;
+    Next: TBox;
+    Look: array[0..3] of Byte;
+    List: array of Integer;
+    On: Boolean;
+    function Same(O: TBox): Boolean;
+    procedure Other(O: TBox);
+    procedure ThroughParent(O: TBase);
+  end;
+procedure Any; begin end;
+procedure Quiet; modifies nothing; begin end;
+function Room(S, C: TBox): Int64;
+  requires (S <> nil) and (C <> nil);
+  ensures (Result <= S.Win) or (Result = 0);
+  modifies nothing;
+begin
+  Result := S.Win;
+  if Result > C.Win then
+    Result := C.Win;
+  if Result < 0 then
+    Result := 0;
+end;
+function UseRoom(S, C: TBox): Int64;
+  requires (S <> nil) and (C <> nil) and (S.Win > 5);
+begin
+  Result := Room(S, C);
+  Assert(Result <= S.Win);
+end;
+procedure Keeps(S: TBox);
+  requires (S <> nil) and (S.Size = 1);
+begin
+  Quiet;
+  Assert(S.Size = 1);
+end;
+function Chars(S: TBox; I: Integer): Integer;
+  requires (S <> nil) and (S.Next <> nil) and (S.Next.Next <> nil);
+begin
+  Result := 0;
+  if (I >= 1) and (I <= Length(S.Name)) then
+    Result := Ord(S.Name[I]);
+  if (I >= 0) and (I <= 3) then
+    Result := Result + S.Next.Look[I];
+  if (I >= 0) and (I <= High(S.List)) then
+    Result := S.List[I];
+  if S.Next.Next.On then
+    Result := 0;
+end;
+function TBox.Same(O: TBox): Boolean;
+begin
+  Result := false;
+  if O = Self then
+  begin
+    Size := 5;
+    Assert(O.Size = 5);
+    Name := 'ab';
+    Assert(Length(O.Name) = 2);
+    Assert(O.Name[2] = 'b');
+  end;
+end;
+procedure TBox.Other(O: TBox);
+  requires (O <> nil) and (O.Size = 1) and (O <> Self);
+begin
+  Size := 2;
+  Assert(O.Size = 1);
+end;
+procedure TBox.ThroughParent(O: TBase);
+  requires O = Self;
+begin
+  Tag := 3;
+  Assert(O.Tag = 3);
+end;
+procedure Two(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A.Size = 1) and (B.Size = 2);
+begin
+  Assert(A <> B);
+end;
+procedure AllOf(S: TBox);
+  requires (S <> nil) and (forall i in 0..3: S.Look[i] > 0);
+begin
+  Assert(S.Look[2] > 0);
+end;
+function Reads(S: TBox): Integer;
+  requires (S <> nil) and (S.Size <= 100);
+var
+  I: Integer;
+begin
+  I := 0;
+  while I < S.Size do
+    I := I + 1;
+  Result := I;
+end;
+function Walk(S: TBox; N: Integer): TBox;
+  ensures (Result = nil) or (Result.Size = N);
+begin
+  Result := S;
+  while (Result <> nil) and (Result.Size <> N) do
+    Result := Result.Next;
+end;
+procedure ByVar(var X: Integer; S: TBox);
+  requires (S <> nil) and (S.Size = 1);
+begin
+  X := 2;
+  Assert(S.Size = 1);
+end;
+begin
+end.
+;--- false.pas
+program b;
+{$H+}
+type
+  TDigit = 1..9;
+  TBox = class
+    Size: Integer;
+    Next: TBox;
+    Name: string;
+    Look: array[0..3] of Integer;
+    Digits: array[0..1] of TDigit;
+    property Count: Integer read Size;
+    procedure Put(O: TBox);
+    procedure SetIt;
+    procedure Chain;
+    procedure Loop(O: TBox);
+    constructor Create(O: TBox);
+  end;
+  TSub = class(TBox)
+    procedure Sub(O: TBox);
+  end;
+  TBoxes = array[0..3] of TBox;
+var
+  G: TBox;
+function NilOne(S: TBox): Integer;
+begin
+  Result := S.Size;
+end;
+function NilChain(S: TBox): Integer;
+  requires S <> nil;
+begin
+  Result := S.Next.Size;
+end;
+function NilItem(const S: TBoxes): Integer;
+begin
+  Result := S[1].Size;
+end;
+function NilText(S: TBox): Integer;
+begin
+  Result := Length(S.Name);
+end;
+function Over(S: TBox): Integer;
+  requires S <> nil;
+begin
+  Result := S.Count + 1;
+end;
+function BadIndex(S: TBox; I: Integer): Integer;
+  requires S <> nil;
+begin
+  Result := S.Look[I];
+end;
+procedure Any;
+begin
+  if G <> nil then
+    G.Size := 7;
+end;
+procedure After(S: TBox);
+  requires (S <> nil) and (S.Size = 1);
+begin
+  Any;
+  Assert(S.Size = 1);
+end;
+procedure AfterText(S: TBox);
+  requires (S <> nil) and (Length(S.Name) = 1);
+begin
+  Any;
+  Assert(Length(S.Name) = 1);
+end;
+procedure InLoop(S: TBox);
+  requires (S <> nil) and (S.Size = 1);
+var
+  I: Integer;
+begin
+  for I := 1 to 3 do
+  begin
+    Assert(S.Size = 1);
+    Any;
+  end;
+end;
+procedure InBranch(S: TBox; B: Boolean);
+  requires (S <> nil) and (S.Size = 1);
+begin
+  if B then
+    Any;
+  Assert(S.Size = 1);
+end;
+procedure OldOne(S: TBox);
+  requires S <> nil;
+  ensures S.Size = old(S.Size);
+begin
+  Any;
+end;
+procedure Global;
+  requires (G <> nil) and (G.Size = 1);
+begin
+  G := G.Next;
+  if G <> nil then
+    Assert(G.Size = 1);
+end;
+procedure ModNothing;
+  modifies nothing;
+begin
+  Any;
+end;
+procedure TBox.Put(O: TBox);
+  requires (O <> nil) and (O.Size = 1);
+begin
+  Size := 2;
+  Assert(O.Size = 1);
+end;
+procedure TBox.SetIt;
+  ensures Size = 9;
+  modifies Size;
+begin
+  Size := 9;
+end;
+procedure TBox.Chain;
+  requires (Next <> nil) and (Next.Size = 1);
+begin
+  SetIt;
+  Assert(Next.Size = 1);
+end;
+procedure TBox.Loop(O: TBox);
+  requires (O <> nil) and (O.Size = 1);
+var
+  I: Integer;
+begin
+  for I := 0 to 3 do
+  begin
+    Assert(O.Size = 1);
+    Size := 2;
+  end;
+end;
+procedure TSub.Sub(O: TBox);
+  requires (O <> nil) and (O.Size = 4);
+begin
+  Size := 1;
+  Assert(O.Size = 4);
+end;
+constructor TBox.Create(O: TBox);
+begin
+  if O = Self then
+    Assert(O.Digits[0] >= 1);
+end;
+begin
+end.
+;--- unknown.pas
+program c;
+{$H+}
+type
+  TFlags = set of 0..7;
+  PRec = ^TRec;
+  TRec = record
+    V: Integer;
+  end;
+  TInts = array of Integer;
+  TBox = class
+    Size: Integer;
+    Name: string;
+    Look: array[0..3] of Integer;
+    List: TInts;
+    Flags: TFlags;
+    Held: TBox owned;
+    function Bump: Integer;
+    function Hole(O: TBox): Integer;
+    function Text(const A: string): Integer;
+    procedure TextHole(O: TBox);
+    function More: string;
+    procedure Joins(O: TBox);
+    function GetTwice: Integer;
+    property Twice: Integer read GetTwice;
+  end;
+var
+  G: TBox;
+function TBox.Bump: Integer;
+  ensures Result = 0;
+  modifies Look;
+begin
+  Look[0] := 5;
+  Result := 0;
+end;
+function TBox.Hole(O: TBox): Integer;
+  requires O = Self;
+begin
+  Look[0] := 1;
+  Result := O.Look[Bump];
+  Assert(Result = 1);
+end;
+function TBox.Text(const A: string): Integer;
+  requires Length(A) = 1;
+  ensures Length(A) = 1;
+  modifies Name;
+begin
+  Name := 'abc';
+  Result := 0;
+end;
+procedure TBox.TextHole(O: TBox);
+  requires O = Self;
+begin
+  Name := 'a';
+  Text(O.Name);
+end;
+function TBox.More: string;
+  ensures Length(Result) = 1;
+  modifies Name;
+begin
+  Name := 'abc';
+  Result := 'x';
+end;
+procedure TBox.Joins(O: TBox);
+  requires O = Self;
+begin
+  Name := 'a';
+  Assert(Length(O.Name + More) = 2);
+end;
+function Any: Integer; forward;
+function Items(S: TBox): Integer;
+  requires S <> nil;
+begin
+  Result := S.Look[Any];
+end;
+function Any: Integer;
+begin
+  if G <> nil then
+    G.Size := 7;
+  Result := 0;
+end;
+procedure Store(S: TBox);
+begin
+  S.Name := '';
+end;
+procedure StoreAt(S: TBox);
+begin
+  S.Look[1] := 1;
+end;
+procedure Bumps(S: TBox);
+begin
+  Inc(S.Size);
+end;
+procedure SetTo(var X: Integer);
+begin
+  X := 1;
+end;
+procedure Gives(S: TBox);
+begin
+  SetTo(S.Size);
+end;
+procedure Longer(S: TBox);
+begin
+  SetLength(S.List, 2);
+end;
+procedure ByPointer(S: TBox; P: PInteger);
+  requires (S <> nil) and (S.Size = 1);
+begin
+  P^ := 2;
+  Assert(S.Size = 1);
+end;
+procedure Alias(S: TBox);
+  requires (S <> nil) and (Length(S.List) > 0) and (S.List[0] = 1);
+var
+  L: TInts;
+begin
+  L := S.List;
+  L[0] := 2;
+  Assert(S.List[0] = 1);
+end;
+procedure Fill(A: TInts);
+begin
+end;
+procedure Hands(S: TBox);
+  requires S <> nil;
+begin
+  Fill(S.List);
+end;
+function TBox.GetTwice: Integer;
+begin
+  Result := 2;
+end;
+function Calls(S: TBox): Integer;
+begin
+  Result := S.GetTwice;
+end;
+function Prop(S: TBox): Integer;
+begin
+  Result := S.Twice;
+end;
+function Rec(P: PRec): Integer;
+begin
+  Result := P^.V;
+end;
+function Sets(S: TBox): Boolean;
+begin
+  Result := 1 in S.Flags;
+end;
+function Owns(S: TBox): Boolean;
+begin
+  Result := S.Held = nil;
+end;
+begin
+end.
+;--- run.pas
+program d;
+{$H+}
+type
+  TDigit = 1..9;
+  TBox = class
+    Name: string;
+    Look: array[0..3] of Integer;
+    Digits: array[0..1] of TDigit;
+    constructor Create(var O: TBox);
+    function Bump: Integer;
+    function Hole(O: TBox): Integer;
+    function Text(const A: string): Integer;
+  end;
+var
+  B: TBox;
+constructor TBox.Create(var O: TBox);
+begin
+  O := Self;
+  Name := 'Create';
+  Look[1] := Ord(O.Digits[0]);
+end;
+function TBox.Bump: Integer;
+begin
+  Look[0] := 5;
+  Result := 0;
+end;
+function TBox.Hole(O: TBox): Integer;
+begin
+  Look[0] := 1;
+  Result := O.Look[Bump];
+end;
+function TBox.Text(const A: string): Integer;
+begin
+  Name := 'abc';
+  Result := Length(Name);
+end;
+begin
+  B := TBox.Create(B);
+  WriteLn('Hole ', B.Hole(B));
+  WriteLn('TextHole ', B.Text(B.Name));
+  WriteLn('Create ', B.Look[1]);
+  B.Free;
+end.

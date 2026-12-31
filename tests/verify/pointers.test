@@ -1,5 +1,5 @@
 ; Pointers and objects as values (O16 of docs/verification-semantics.md): nil or not, and
-; whether two of them are the same one. What they point to is not known.
+; whether two of them are the same one. What a pointer points to is not known.
 ; REQUIRES: z3
 ; RUN: rm -rf %t && split-file %s %t
 ; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/p.pas | FileCheck %s
@@ -48,7 +48,8 @@
 ; CHECK-NEXT: proved   In1 (
 ; CHECK-NEXT: unknown  Cast: a call of 'TNode': a conversion
 ; CHECK-NEXT: unknown  IsAs: 'is' of a pointer
-; CHECK-NEXT: unknown  FieldOf: the field 'Val'
+; (a field of the object is, see object-fields.test)
+; CHECK-NEXT: proved   FieldOf (3 checks)
 ; CHECK-NEXT: proved   Opn (
 ; CHECK: {{[0-9]+}} proved, 5 failed
 

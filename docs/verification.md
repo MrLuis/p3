@@ -462,8 +462,8 @@ too), Booleans, characters, enumerations, static arrays of them and
 [strings](#records-and-strings), pointers and objects
 ([as values](#pointers-and-other-objects)), written `F`, `Self.F` or as a
 property that reads or stores the field itself. Fields of other types (dynamic
-arrays, records) are not, and a method that uses one is `unknown`; so is one
-that uses a field of another object.
+arrays, records) are not, and a method that uses one is `unknown`. The fields of
+[other objects](#pointers-and-other-objects) can be read, not stored in.
 
 ```pascal
 type
@@ -542,10 +542,39 @@ begin
 end;
 ```
 
-Nothing is known of what it points to. A routine that reads or stores there
-(`P^`, `Node.Next`), takes an address (`@X`), calls a method of such an object or
-does arithmetic on a pointer is `unknown`. In a report such a value is `nil` or
-`not nil`.
+The fields of such an object can be read, in the code and in contracts:
+`S.Window`, `Node.Next.Size`, `S.Items[I]`, `Length(S.Name)`, or a property that
+is the field itself.
+
+```pascal
+function Room(S: TStream; C: TConnection): Integer;
+  requires (S <> nil) and (C <> nil);
+  ensures (Result <= S.Window) and (Result <= C.Window);
+  modifies nothing;
+begin
+  Result := S.Window;
+  if Result > C.Window then
+    Result := C.Window;
+end;
+```
+
+- The object must not be `nil`: that is a check (`'S' is nil`), which usually
+  needs a `requires S <> nil`, and in a loop over a list an `invariant`.
+- A field has the same value each time it is read, whatever name the object has,
+  until a call of a routine without a `modifies` clause: that may change any
+  field of any object. In a method, `X.F` is `F` when `X` is `Self`, so a store in
+  `F` changes it unless `X <> Self` is known.
+- Storing in a field of another object (`S.Window := 0`), calling its methods,
+  and fields of the types that are not followed (records, sets, owned ones) are
+  `unknown`.
+- **What is assumed**: that an object which is not `nil` was not freed, that its
+  fields hold values of their types, that no other thread changes them, and that
+  a `var` parameter is not one of them (rule O21 of
+  [verification-semantics.md](verification-semantics.md)).
+
+Nothing is known of what a pointer points to. A routine that reads or stores
+there (`P^`, `P^.F`), takes an address (`@X`) or does arithmetic on a pointer is
+`unknown`. In a report a pointer or an object is `nil` or `not nil`.
 
 A `modifies` clause can name globals and the fields of the routine's own `Self`,
 not those of another object. So a routine that stores in an object it got must
