@@ -13,6 +13,8 @@
 ; RUN: FileCheck %s --check-prefix=WS --implicit-check-not=": failed" < %t.netws.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/nethttp2.pas > %t.nethttp2.txt || true
 ; RUN: FileCheck %s --check-prefix=H2 --implicit-check-not=": failed" < %t.nethttp2.txt
+; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/protobuf.pas > %t.protobuf.txt || true
+; RUN: FileCheck %s --check-prefix=PB --implicit-check-not=": failed" < %t.protobuf.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/inifiles.pas > %t.inifiles.txt
 ; RUN: FileCheck %s --check-prefix=INI --implicit-check-not=": failed" < %t.inifiles.txt
 ; RUN: env P3_CACHE_DIR=%t %p3-project verify --timeout=20 %S/../../rtl/json.pas > %t.json.txt || true
@@ -109,6 +111,63 @@
 ; H2: proved   THttp2Connection.WakeStreams {{.*}}check
 ; H2: proved   THttp2LoopConn.Find {{.*}}ends
 ; H2: proved   THttp2LoopBinding.Open {{.*}}check
+;
+; PB: proved   VarintAt {{.*}}ends
+; PB: proved   VarintSize {{.*}}ends
+; PB: failed   GrowTo: overflow in '+'
+; PB: proved   TProtoWriter.AddByte {{.*}}check
+; PB: proved   TProtoWriter.AddVarint {{.*}}ends
+; PB: proved   TProtoWriter.AddTag {{.*}}check
+; PB: proved   TProtoWriter.AddInt64 {{.*}}check
+; PB: proved   TProtoWriter.AddSInt64 {{.*}}check
+; PB: proved   TProtoWriter.AddFixed32 {{.*}}ends
+; PB: proved   TProtoWriter.AddFixed64 {{.*}}ends
+; PB: proved   TProtoWriter.AddSFixed32 {{.*}}check
+; PB: proved   TProtoWriter.AddSFixed64 {{.*}}check
+; PB: proved   TProtoWriter.WriteInt32 {{.*}}check
+; PB: proved   TProtoWriter.WriteInt64 {{.*}}check
+; PB: proved   TProtoWriter.WriteUInt32 {{.*}}check
+; PB: proved   TProtoWriter.WriteUInt64 {{.*}}check
+; PB: proved   TProtoWriter.WriteSInt32 {{.*}}check
+; PB: proved   TProtoWriter.WriteSInt64 {{.*}}check
+; PB: proved   TProtoWriter.WriteBool {{.*}}check
+; PB: proved   TProtoWriter.WriteFixed32 {{.*}}check
+; PB: proved   TProtoWriter.WriteFixed64 {{.*}}check
+; PB: proved   TProtoWriter.WriteSFixed32 {{.*}}check
+; PB: proved   TProtoWriter.WriteSFixed64 {{.*}}check
+; PB: proved   TProtoWriter.WriteFloat {{.*}}check
+; PB: proved   TProtoWriter.WriteDouble {{.*}}check
+; PB: proved   TProtoWriter.WriteString {{.*}}check
+; PB: proved   TProtoWriter.WriteBytes {{.*}}check
+; PB: proved   TProtoWriter.Clear {{.*}}check
+; PB: proved   TProtoReader.CreateRange {{.*}}check
+; PB: proved   TProtoReader.ReadVarint {{.*}}check
+; PB: proved   TProtoReader.ReadTag {{.*}}check
+; PB: proved   TProtoReader.ReadLength {{.*}}check
+; PB: proved   TProtoReader.ReadLittle {{.*}}ends
+; PB: proved   TProtoReader.SkipBytes {{.*}}check
+; PB: proved   TProtoReader.SkipValue {{.*}}check
+; PB: proved   TProtoReader.FinishField {{.*}}check
+; PB: proved   TProtoReader.Next {{.*}}check
+; PB: proved   TProtoReader.Use {{.*}}check
+; PB: proved   TProtoReader.Varint {{.*}}check
+; PB: proved   TProtoReader.AsInt32 {{.*}}check
+; PB: proved   TProtoReader.AsInt64 {{.*}}check
+; PB: proved   TProtoReader.AsUInt32 {{.*}}check
+; PB: proved   TProtoReader.AsUInt64 {{.*}}check
+; PB: proved   TProtoReader.AsSInt32 {{.*}}check
+; PB: proved   TProtoReader.AsSInt64 {{.*}}check
+; PB: proved   TProtoReader.AsBool {{.*}}check
+; PB: proved   TProtoReader.AsFixed32 {{.*}}check
+; PB: proved   TProtoReader.AsFixed64 {{.*}}check
+; PB: proved   TProtoReader.AsSFixed32 {{.*}}check
+; PB: proved   TProtoReader.AsSFixed64 {{.*}}check
+; PB: proved   TProtoReader.AsBytes {{.*}}check
+; PB: proved   TProtoReader.AsString {{.*}}check
+; PB: proved   TProtoReader.NextItem {{.*}}check
+; PB: proved   TProtoReader.ItemCount {{.*}}ends
+; PB: proved   TProtoReader.Leave {{.*}}check
+; PB: proved   TProtoReader.RawField {{.*}}check
 ;
 ; INI: proved   IntText {{.*}}check
 ; INI: proved   Digits {{.*}}ends
