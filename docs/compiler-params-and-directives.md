@@ -273,8 +273,8 @@ have SSE2. What to know there:
   every target, so a C `size_t` or `long` is declared as `LongWord` or `LongInt`.
 - An `external` routine declared `stdcall` is called as the Windows API needs it
   there (elsewhere `stdcall` is C's convention). A callback is always `cdecl`.
-- The network units (`netloop`, `netasync`, `nethttp`, `nethttp2`, `nettls`, `netws`) and
-  `odbc` are for 64-bit targets.
+- The network units (`netloop`, `netasync`, `nethttp`, `nethttp2`, `netgrpc`, `nettls`,
+  `netws`) and `odbc` are for 64-bit targets.
 
 Without the runtime for a target, p3 says how to build it; the MSVC triple
 (`x86_64-pc-windows-msvc`) and other targets compile but do not link yet.
