@@ -1,0 +1,38 @@
+0 0m 0
+1 1m 1
+5000 5000m 5000
+99999999 99999999m 99999999
+100000000 100000S 100000000
+100000001 100001S 100001000
+2147483647 2147484S 2147483647
+none: -1
+a minute: TRUE
+passed on: TRUE
+no time: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+waits: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+computes: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+passed on, waits: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+left: TRUE
+Send: DEADLINE_EXCEEDED 0
+Receive: DEADLINE_EXCEEDED
+by the hook: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+silence: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+"1H": 0 "" TRUE
+"99999999H": 0 "" TRUE
+"5M": 0 "" TRUE
+"00000300S": 0 "" TRUE
+"99999999m": 0 "" TRUE
+"99999999u": 0 "" TRUE
+"20m": 4 "the time for the call is over" FALSE
+"20000u": 4 "the time for the call is over" FALSE
+"1n": 4 "the time for the call is over" FALSE
+"0S": 4 "the time for the call is over" FALSE
+"1": 13 "netgrpc: the grpc-timeout "1"" FALSE
+"S": 13 "netgrpc: the grpc-timeout "S"" FALSE
+"1s": 13 "netgrpc: the grpc-timeout "1s"" FALSE
+"-1S": 13 "netgrpc: the grpc-timeout "-1S"" FALSE
+"1 S": 13 "netgrpc: the grpc-timeout "1 S"" FALSE
+"100000000S": 13 "netgrpc: the grpc-timeout "100000000S"" FALSE
+alone: -1
+no room: DEADLINE_EXCEEDED "the time for the call is over" TRUE
+the first: DEADLINE_EXCEEDED "the time for the call is over" TRUE
