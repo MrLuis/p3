@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// The message is that of the Google APIs (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.rpc;
+
+import "google/protobuf/any.proto";
+
+// How a call ended, with what gRPC sends in grpc-status-details-bin.
+message Status {
+  // One of gRPC's status codes.
+  int32 code = 1;
+  // For a developer, in English.
+  string message = 2;
+  // More about the error, in messages that both ends know.
+  repeated google.protobuf.Any details = 3;
+}

@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The messages are those of Protocol Buffers (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.protobuf;
+
+// Nothing: for a method that takes or answers nothing.
+message Empty {}

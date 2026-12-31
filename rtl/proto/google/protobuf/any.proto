@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The messages are those of Protocol Buffers (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.protobuf;
+
+// A message of any type, with the name of its type.
+message Any {
+  // What comes after its last "/" is the full name of the message, as in
+  // "type.googleapis.com/google.rpc.Status".
+  string type_url = 1;
+  // The message, encoded.
+  bytes value = 2;
+}

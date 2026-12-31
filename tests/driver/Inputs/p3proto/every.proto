@@ -1,0 +1,213 @@
+/* What p3proto knows, all of it: see p3proto.test.
+ *
+ * This comment is about nothing: an empty line follows.
+ */
+
+syntax = "proto3";
+
+package test.every;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/descriptor.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+import public "sub/shared-types.proto";
+import weak 'google/rpc/status.proto';
+
+option java_package = "com.example." 'every';
+option optimize_for = SPEED;
+option (file_note) = { text: "a } in a string" list: [1, 2] inner { real: 1 } };
+
+extend google.protobuf.FieldOptions {
+  optional string field_note = 50001;
+  Note field_more = 50003;
+}
+extend google.protobuf.OneofOptions { bool oneof_note = 50004; }
+extend google.protobuf.MethodOptions { Note method_note = 50005; }
+extend .google.protobuf.FileOptions {
+  Note file_note = 50002;
+}
+message Note {
+  message Inner { double real = 1; }
+  string text = 1;
+  repeated int32 list = 2;
+  Inner inner = 3;
+}
+
+// An enumeration, whose values are the unit's constants.
+enum Color {
+  option allow_alias = true;
+  reserved 5, 7 to 9, 1000 to max;
+  reserved "MAUVE";
+  COLOR_NONE = 0;
+  COLOR_RED = 1;  // like blood
+  COLOR_CRIMSON = 1 [deprecated = true];
+  COLOR_NEGATIVE = -2147483648;
+  COLOR_HEX = 0x10;
+  COLOR_OCTAL = 014;
+  begin = 3;
+}
+
+/* Every scalar type,
+ * at numbers near the limits of a tag.
+ *   With an indented line. */
+message Scalars {
+  double a_double = 1;
+  float a_float = 2;
+  int32 an_int32 = 3;
+  int64 an_int64 = 4;
+  uint32 a_uint32 = 5;
+  uint64 a_uint64 = 6;
+  sint32 a_sint32 = 7;
+  sint64 a_sint64 = 8;
+  fixed32 a_fixed32 = 9;
+  fixed64 a_fixed64 = 10;
+  sfixed32 a_sfixed32 = 11;
+  sfixed64 a_sfixed64 = 12;
+  bool a_bool = 15;
+  string a_string = 16;   // after the field
+  bytes a_bytes = 2047;
+  Color a_color = 2048;
+  uint32 last = 536870911 [json_name = "theLast", (field_note) = "x", (field_more).inner.real = -1.5e3];
+}
+
+// The same, repeated. Two of them are not packed.
+message Repeated {
+  repeated double doubles = 1;
+  repeated float floats = 2;
+  repeated int32 int32s = 3;
+  repeated int64 int64s = 4;
+  repeated uint32 uint32s = 5;
+  repeated uint64 uint64s = 6;
+  repeated sint32 sint32s = 7 [packed = false];
+  repeated sint64 sint64s = 8;
+  repeated fixed32 fixed32s = 9;
+  repeated fixed64 fixed64s = 10 [packed = true];
+  repeated sfixed32 sfixed32s = 11;
+  repeated sfixed64 sfixed64s = 12;
+  repeated bool bools = 13;
+  repeated string strings = 14;
+  repeated bytes bytes_ = 15;
+  repeated Color colors = 16;
+  repeated Color loose_colors = 17 [packed = false];
+  repeated Scalars messages = 18;
+}
+
+message Optionals {
+  optional int32 number = 3;
+  optional string text = 2;
+  optional bool flag = 1;
+  optional float real = 4;
+  optional Color color = 5;
+  optional Scalars message = 6;
+  optional bytes raw = 7;
+}
+
+message Choice {
+  // What it is.
+  oneof what {
+    option (oneof_note) = true;
+    string name = 4;
+    // A number.
+    sint64 number = 2;
+    Scalars scalars = 3;
+    Choice again = 9;
+    Color color = 5;
+    bytes raw = 6;
+  }
+  int32 between = 1;
+  oneof other_thing { bool yes = 7; double real = 8; }
+}
+
+message Maps {
+  map<string, int32> counts = 1;
+  map<int64, Scalars> by_id = 2;
+  map<bool, string> yes_no = 3;
+  map<sfixed32, Color> colors = 4;
+  map < uint32 , .test.shared.Shared.Inner > far_away = 5;
+}
+
+message Empty {}
+
+message Outer {
+  message Middle {
+    message Inner { int32 x = 1; Outer up = 2; }
+    enum Kind { UNKNOWN = 0; KNOWN = 1; }
+    Inner inner = 1;
+    Kind kind = 2;
+    repeated Middle.Inner inners = 3;
+  }
+  Middle middle = 1;
+  Middle.Inner inner = 2;
+  test.every.Outer.Middle.Kind kind = 3;
+  every.Empty empty = 4;
+  .test.every.Outer outer = 5;
+}
+
+// Names that Pascal cannot take, or takes for the same.
+message Names {
+  int32 type = 1;
+  int32 end = 2;
+  int32 clear = 3;
+  int32 length = 4;
+  int32 integer = 5;
+  int32 foo_bar = 6;
+  int32 FooBar = 7;
+  int32 foobar = 8;
+  int32 _3d = 9;
+  optional int32 age = 10;
+  bool has_age = 11;
+  bool clear_age = 12;
+  string string = 13;
+  oneof result { int32 ok = 14; string error = 15; }
+  int32 result_case = 16;
+  map<string, string> a_map = 17;
+  int32 find_a_map = 18;
+  int32 r = 19;
+  int32 message = 20;
+  int32 FHasAge = 21;
+  optional int32 aValue = 22;
+  repeated int32 self = 23;
+  int32 create = 24;
+}
+message names { Names Names = 1; }
+message Object {}
+message ProtoMessage {}
+
+message Imported {
+  google.protobuf.Timestamp when = 1;
+  google.protobuf.Duration how_long = 2;
+  google.protobuf.Any any = 3;
+  google.protobuf.Struct data = 4;
+  google.protobuf.Int32Value maybe = 5;
+  repeated google.protobuf.Value values = 6;
+  test.shared.Shared shared = 7;
+  shared.Deep deep = 8;
+  google.rpc.Status status = 9;
+  google.protobuf.Empty nothing = 10;
+  google.protobuf.NullValue null = 11;
+  repeated test.shared.Size sizes = 12;
+}
+
+message Reserved {
+  reserved 2, 15, 9 to 11, 40 to max;
+  reserved "foo", 'bar';
+  option deprecated = true;
+  int32 old = 1 [deprecated = true];;
+}
+
+// Services are read, and nothing is written for them yet.
+service Greeter {
+  option deprecated = true;
+  rpc Hello(Scalars) returns (google.protobuf.Empty);
+  rpc Up(stream Scalars) returns (Empty) {}
+  rpc Down (.test.every.Scalars) returns (stream Choice) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (method_note) = { text: "/v1/{name=x/*}" inner { real: 2 }, list: 4 };
+  };
+  rpc Both(stream stream) returns (stream .test.every.stream);
+}
+message stream {}

@@ -134,7 +134,7 @@ source starts with what it does and how to use it: read it for the routines.
 | For | `uses` |
 |---|---|
 | Free Pascal's names | `sysutils`, `strutils`, `math`, `classes`, `contnrs`, `inifiles` |
-| data formats | `json`, `xml`, `toml`, `yaml`, `protobuf` (the wire format: messages are written by hand) |
+| data formats | `json`, `xml`, `toml`, `yaml`, `protobuf` (the wire format; `lib/pascal/tools/p3proto.pas` translates `.proto` files to units: README, "Protocol Buffers"), `google_protobuf_*_pb`, `google_rpc_status_pb` |
 | collections, results, text | `sequences` (lazy), `slotmap`, `results` (`TResult`, `TOption`), `runes` (UTF-8), `uuid`, `arena` |
 | hashes, base64, encryption | `hashes`, `crypto` |
 | network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop`; `nethttp2` (HTTP/2 server and client, trailers, streaming both ways) |

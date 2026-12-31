@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The messages are those of Protocol Buffers (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.protobuf;
+
+// Data whose shape is not known beforehand: an object of JSON.
+message Struct {
+  map<string, Value> fields = 1;
+}
+
+// A value of JSON. One of the kinds has to be there.
+message Value {
+  oneof kind {
+    NullValue null_value = 1;
+    // Not NaN or infinite, which JSON does not have.
+    double number_value = 2;
+    string string_value = 3;
+    bool bool_value = 4;
+    Struct struct_value = 5;
+    ListValue list_value = 6;
+  }
+}
+
+// The null of JSON.
+enum NullValue {
+  NULL_VALUE = 0;
+}
+
+// An array of JSON.
+message ListValue {
+  repeated Value values = 1;
+}

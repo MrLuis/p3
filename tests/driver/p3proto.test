@@ -1,0 +1,70 @@
+; rtl/tools/p3proto.pas, the translator of .proto files to Pascal units.
+; RUN: rm -rf %t && mkdir -p %t/known %t/a %t/b %t/errors
+; RUN: %p3 --mode=objfpc -O1 --safe=verified %S/../../rtl/tools/p3proto.pas -o %t/p3proto
+
+; The google_*_pb units of rtl/ are what it writes for the files of rtl/proto
+; (which it also has inside, for who imports them).
+; RUN: %t/p3proto -I %S/../../rtl/proto --out=%t/known %S/../../rtl/proto/google/protobuf/any.proto %S/../../rtl/proto/google/protobuf/duration.proto %S/../../rtl/proto/google/protobuf/empty.proto %S/../../rtl/proto/google/protobuf/field_mask.proto
+; RUN: %t/p3proto -I %S/../../rtl/proto --out=%t/known google/protobuf/struct.proto google/protobuf/timestamp.proto google/protobuf/wrappers.proto google/rpc/status.proto
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_any_pb.pas %t/known/google_protobuf_any_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_duration_pb.pas %t/known/google_protobuf_duration_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_empty_pb.pas %t/known/google_protobuf_empty_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_field_mask_pb.pas %t/known/google_protobuf_field_mask_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_struct_pb.pas %t/known/google_protobuf_struct_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_timestamp_pb.pas %t/known/google_protobuf_timestamp_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_protobuf_wrappers_pb.pas %t/known/google_protobuf_wrappers_pb.pas
+; RUN: diff --strip-trailing-cr %S/../../rtl/google_rpc_status_pb.pas %t/known/google_rpc_status_pb.pas
+
+; A file with everything: a program that uses it, and the same bytes when it is
+; translated again, also from another directory and with other line ends.
+; RUN: %t/p3proto -I %S/Inputs/p3proto --out=%t/a every.proto sub/shared-types.proto sub/deep.proto
+; RUN: %p3 --mode=objfpc --safe=verified --Wno-owned-backref -I%t/a %S/Inputs/p3proto/use.pas -o %t/use
+; RUN: %t/use > %t/use.out
+; RUN: diff --strip-trailing-cr %S/Inputs/p3proto/use.expected %t/use.out
+; RUN: cp -R %S/Inputs/p3proto %t/in
+; RUN: python3 -c "p = r'%t/in/every.proto'; d = open(p, 'rb').read().replace(b'\r', b''); open(p, 'wb').write(b'\xef\xbb\xbf' + d.replace(b'\n', b'\r\n'))"
+; RUN: cd %t/in && %t/p3proto --out=../b ./sub/deep.proto ./every.proto
+; RUN: cmp %t/a/every_pb.pas %t/b/every_pb.pas
+; RUN: cmp %t/a/sub_deep_pb.pas %t/b/sub_deep_pb.pas
+; RUN: FileCheck --input-file=%t/a/every_pb.pas %s
+
+; What it says about each thing that is wrong, and that it writes nothing then.
+; RUN: python3 %S/Inputs/p3proto/errors.py %t/p3proto %S/Inputs/p3proto/errors.txt %t/errors
+
+; The command line.
+; RUN: %t/p3proto --help | FileCheck --check-prefix=HELP %s
+; RUN: not %t/p3proto | FileCheck --check-prefix=HELP %s
+; RUN: not %t/p3proto --what | FileCheck --check-prefix=OPTION %s
+; RUN: not %t/p3proto every.proto -I | FileCheck --check-prefix=VALUE %s
+; RUN: cd %t && not %t/p3proto none.proto | FileCheck --check-prefix=NONE %s
+; RUN: cd %t && not %t/p3proto -I a in/every.proto | FileCheck --check-prefix=ROOT %s
+; RUN: cd %t && not %t/p3proto -I in --out=nowhere every.proto | FileCheck --check-prefix=OUT %s
+
+; Comments, and what is deprecated:
+; CHECK: { Made by p3proto from every.proto: change that file, not this one. }
+; CHECK-NEXT: unit every_pb;
+; CHECK: uses protobuf, google_protobuf_any_pb, google_protobuf_duration_pb, google_protobuf_empty_pb, google_protobuf_struct_pb, google_protobuf_timestamp_pb, google_protobuf_wrappers_pb, google_rpc_status_pb, sub_deep_pb, sub_shared_types_pb;
+; CHECK: // An enumeration, whose values are the unit's constants.
+; CHECK-NEXT: TColor = Integer;
+; CHECK: // Every scalar type,
+; CHECK-NEXT: // at numbers near the limits of a tag.
+; CHECK-NEXT: //   With an indented line.
+; CHECK-NEXT: TScalars = class(TProtoMessage)
+; CHECK: // after the field
+; CHECK-NEXT: AString: string;
+; CHECK: // (deprecated)
+; CHECK-NEXT: TReserved = class(TProtoMessage)
+; CHECK-NEXT: public
+; CHECK-NEXT: // (deprecated)
+; CHECK-NEXT: Old: Integer;
+; CHECK: // like blood
+; CHECK-NEXT: COLOR_RED = 1;
+; CHECK-NEXT: // (deprecated)
+; CHECK-NEXT: COLOR_CRIMSON = 1;
+
+; HELP: usage: p3proto [-I DIR]... [--out=DIR] FILE.proto...
+; OPTION: p3proto: error: there is no option --what (see --help)
+; VALUE: p3proto: error: -I needs a directory
+; NONE: p3proto: error: there is no file "none.proto"
+; ROOT: p3proto: error: "in/every.proto" is not in a directory given with -I
+; OUT: p3proto: error: {{.*}}nowhere

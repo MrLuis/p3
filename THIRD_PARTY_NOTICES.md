@@ -137,6 +137,48 @@ The Linux packages link GCC's C++ runtime into p3 (`-static-libstdc++
 -static-libgcc`), under the GCC Runtime Library Exception, which asks for no
 notice.
 
+## Protocol Buffers and the Google APIs
+
+The files of `rtl/proto/google/` declare the messages that every `.proto` file
+may import, and the units `google_protobuf_*_pb` and `google_rpc_status_pb` are
+written from them. The names, types and numbers of the messages and fields are
+those of Google's files; the comments are p3's.
+
+`google/protobuf/*.proto`, from [Protocol Buffers](https://github.com/protocolbuffers/protobuf):
+
+```text
+Copyright 2008 Google Inc.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+`google/rpc/status.proto`, from the [Google APIs](https://github.com/googleapis/googleapis),
+is under the Apache License 2.0, as p3 is.
+
 ## The Windows package
 
 Besides LLVM (with lld) and zstd, `p3.exe` has these linked in, from MSYS2's

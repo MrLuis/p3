@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The messages are those of Protocol Buffers (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.protobuf;
+
+// A span of time, that may be negative.
+message Duration {
+  int64 seconds = 1;
+  // From -999999999 to 999999999, with the sign of seconds.
+  int32 nanos = 2;
+}
