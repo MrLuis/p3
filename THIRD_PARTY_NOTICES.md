@@ -179,6 +179,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `google/rpc/status.proto`, from the [Google APIs](https://github.com/googleapis/googleapis),
 is under the Apache License 2.0, as p3 is.
 
+So is `grpc/health/v1/health.proto` (`rtl/proto/grpc/`, and the unit
+`grpc_health_v1_health_pb` written from it), from
+[gRPC](https://github.com/grpc/grpc-proto): the service, names, types and
+numbers are gRPC's; the comments are p3's.
+
 ## The Windows package
 
 Besides LLVM (with lld) and zstd, `p3.exe` has these linked in, from MSYS2's

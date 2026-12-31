@@ -2926,7 +2926,10 @@ method of each of the four kinds.
   a name that ends in `-bin` may be any bytes.
 - **For all calls:** `Around` of a server runs in place of each handler (authentication,
   logs); `OnStart` and `OnEnd` of a channel see each call begin and end.
-- Not supported: gRPC-Web, load balancing and retries.
+- **Health:** `TGrpcHealth` (unit `grpchealth`) is the standard service
+  `grpc.health.v1.Health`, by which load balancers and Kubernetes ask whether a server
+  can take calls: `Health.Register(Server)`, then `Health.SetStatus(Greeter_Service, true)`.
+- Not supported: gRPC-Web, load balancing, retries and server reflection.
 
 ## WebSockets
 
