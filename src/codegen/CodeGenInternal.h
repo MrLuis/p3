@@ -588,6 +588,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// Is the check that Msg says at L left out here (and noted)?
   bool elidedHere(llvm::StringRef Msg, SourceLocation L) const;
   void emitProofEntry(RoutineDecl *R);
+  void emitEntryRequires(RoutineDecl *R);
   void emitWithinType(llvm::Value *Addr, Type *T, llvm::StringRef Msg,
                       SourceLocation L);
 

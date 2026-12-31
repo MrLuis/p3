@@ -11783,6 +11783,61 @@ begin
   end;
 end;
 
+{ Checks the requires of r at its proof entry. The strings and the like that
+  they make are released before the proved body is called, and when one fails
+  (an exception that can be caught): see emitRoutineBody, which does the same. }
+procedure emitEntryRequires(r: PDecl);
+var
+  mark, i: longint;
+  before, bodyB, leave, raised, ok: PIRBlock;
+  excFrame: TV;
+  slot: PTVBox;
+begin
+  if r^.contracts.count = 0 then
+    exit;
+  mark := liveTemps.count;
+  listClear(routineTemps);
+  before := irInsertBlock;
+  bodyB := irNewBlock('managed.body');
+  irSetInsertPoint(bodyB);
+  emitContracts(r, false, true);
+  leave := irInsertBlock;
+  irSetInsertPoint(before);
+  raised := nil;
+  if (routineTemps.count > 0) and irMayRaise then
+  begin
+    for i := 0 to routineTemps.count - 1 do
+    begin
+      slot := PTVBox(listGet(routineTemps, i));
+      pinInMemory(slot^);
+      if slot^.live <> nil then
+        pinInMemory(PTVBox(slot^.live)^);
+    end;
+    raised := irNewBlock('managed.raise');
+    excFrame := emitProtectIn(raised, bodyB, '');
+  end
+  else
+    irBr(bodyB);
+  irSetInsertPoint(leave);
+  if raised <> nil then
+    excCall1('__pas_exc_pop', excFrame);
+  for i := 0 to routineTemps.count - 1 do
+    clearTemp(PTVBox(listGet(routineTemps, i))^);
+  if raised <> nil then
+  begin
+    ok := irInsertBlock;
+    irSetInsertPoint(raised);
+    for i := 0 to routineTemps.count - 1 do
+      clearTemp(PTVBox(listGet(routineTemps, i))^);
+    excCall1('__pas_reraise', excFrame);
+    irUnreachable;
+    irSetInsertPoint(ok);
+  end;
+  listClear(routineTemps);
+  while liveTemps.count > mark do
+    listPop(liveTemps);
+end;
+
 { The entry of a proved routine, for code that is not proved: checks what the
   proof takes for granted (elidability in pcverify.pas says of which routines
   all of it can be), then calls the proved body:
@@ -11914,7 +11969,7 @@ begin
       emitRuntimeCheck(both, x^.what + ' of ' + name + ' overlaps ' + y^.what +
                        ': its checks were removed for separate ones', r^.loc);
     end;
-  emitContracts(r, false, true);
+  emitEntryRequires(r);
   bufInit(args);
   for i := 0 to f^.params.count - 1 do
     if (i = 0) and (argNo = 1) then

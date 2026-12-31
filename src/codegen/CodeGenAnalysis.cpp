@@ -3763,6 +3763,52 @@ void CodeGenModule::emitWithinType(llvm::Value *Addr, Type *T,
 }
 
 
+/// Checks the requires of R at its proof entry. The strings and the like that
+/// they make are released before the proved body is called, and when one fails
+/// (an exception that can be caught): see emitRoutineBody, which does the same.
+void CodeGenModule::emitEntryRequires(RoutineDecl *R) {
+  if (R->getContracts().empty())
+    return;
+  size_t Mark = LiveTemps.size();
+  RoutineTemps.clear();
+  llvm::BasicBlock *Before = B.GetInsertBlock();
+  llvm::BasicBlock *Body = newBlock("managed.body");
+  B.SetInsertPoint(Body);
+  emitContracts(R, /*Ensures=*/false, /*Always=*/true);
+  llvm::BasicBlock *Leave = B.GetInsertBlock();
+  B.SetInsertPoint(Before);
+  llvm::Value *ExcFrame = nullptr;
+  llvm::BasicBlock *Raised = nullptr;
+  if (!RoutineTemps.empty() && mayRaise()) {
+    for (llvm::Value *Slot : RoutineTemps) {
+      pinInMemory(Slot);
+      if (llvm::Value *Live = TempLive.lookup(Slot))
+        pinInMemory(Live);
+    }
+    Raised = newBlock("managed.raise");
+    ExcFrame = emitProtect(Raised, "", Body);
+  } else {
+    B.CreateBr(Body);
+  }
+  B.SetInsertPoint(Leave);
+  if (ExcFrame)
+    B.CreateCall(excRuntime("__pas_exc_pop"), {ExcFrame});
+  for (llvm::Value *Slot : RoutineTemps)
+    clearTemp(Slot);
+  if (Raised) {
+    llvm::BasicBlock *Ok = B.GetInsertBlock();
+    B.SetInsertPoint(Raised);
+    for (llvm::Value *Slot : RoutineTemps)
+      clearTemp(Slot);
+    B.CreateCall(excRuntime("__pas_reraise"), {ExcFrame});
+    B.CreateUnreachable();
+    B.SetInsertPoint(Ok);
+  }
+  RoutineTemps.clear();
+  LiveTemps.resize(Mark);
+}
+
+
 /// The entry of a proved routine, for code that is not proved: checks what the
 /// proof takes for granted (Encoder::elidability in src/verify/Encode.cpp says
 /// of which routines all of it can be), then calls the proved body:
@@ -3860,7 +3906,7 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
                            ": its checks were removed for separate ones",
                        At);
     }
-  emitContracts(R, /*Ensures=*/false, /*Always=*/true);
+  emitEntryRequires(R);
   llvm::SmallVector<llvm::Value *, 8> Args;
   for (llvm::Argument &A : F->args())
     Args.push_back(&A);

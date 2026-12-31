@@ -1,0 +1,55 @@
+; -felide-proved-checks and strings: see elide.test for the rest.
+; REQUIRES: z3
+; UNSUPPORTED: system-windows
+; RUN: rm -rf %t && split-file %s %t && cd %t
+;
+; The entry of a proved routine releases the strings that its requires makes,
+; before it calls the proved body and also when the requires fails. (Heap
+; statistics do not count strings: what is looked at is the most memory that the
+; program had, which was about 30 MB when they stayed.)
+; RUN: %p3-project verify --mode=objfpc --write-elision=temps.txt temps.pas | FileCheck %s --check-prefix=TEMPS
+; TEMPS: proved   F (2 checks); its checks can be removed
+; RUN: %p3 --mode=objfpc -O0 -felide-proved-checks=temps.txt temps.pas -o temps0
+; RUN: python3 peak.py ./temps0 went | FileCheck %s --check-prefixes=PEAK,WENT
+; RUN: python3 peak.py ./temps0 stopped | FileCheck %s --check-prefixes=PEAK,STOPPED
+; RUN: %p3 --mode=objfpc -O2 -felide-proved-checks=temps.txt temps.pas -o temps2
+; RUN: python3 peak.py ./temps2 went | FileCheck %s --check-prefixes=PEAK,WENT
+; RUN: python3 peak.py ./temps2 stopped | FileCheck %s --check-prefixes=PEAK,STOPPED
+; WENT: 300000 went on
+; STOPPED: 300000 stopped
+; PEAK: less than 16 MB
+; RUN: %p3 --mode=objfpc -felide-proved-checks=temps.txt --emit-llvm temps.pas -o new.ll
+; RUN: p3 --mode=objfpc -felide-proved-checks=temps.txt --emit-llvm temps.pas -o ref.ll
+; RUN: cmp new.ll ref.ll
+
+;--- peak.py
+import resource, subprocess, sys
+print(subprocess.run(sys.argv[1:], capture_output=True, text=True, check=True).stdout, end="")
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+mb = peak / (1048576 if sys.platform == "darwin" else 1024)
+print("less than 16 MB" if mb < 16 else "%d MB" % mb)
+;--- temps.pas
+program temps;
+{$H+}
+uses SysUtils;
+const
+  Letters: string = 'abcdefghijabcdefghijabcdefghijabcdefghij';
+function F(n: Integer): Integer;
+  modifies nothing;
+  requires (n >= 1) and (n <= 30) and (Copy(Letters, 1, n) + 'q' <> 'zq');
+begin F := 100 div n end;
+var
+  i, went, stopped, n: Integer;
+begin
+  went := 0; stopped := 0;
+  if ParamStr(1) = 'stopped' then Letters := 'z' + Letters;
+  for i := 1 to 300000 do
+    try
+      if ParamStr(1) = 'stopped' then n := 1 else n := i mod 30 + 1;
+      if F(n) > 0 then went := went + 1
+    except
+      on E: Exception do stopped := stopped + 1
+    end;
+  if went > 0 then WriteLn(went, ' went on');
+  if stopped > 0 then WriteLn(stopped, ' stopped')
+end.
