@@ -847,6 +847,7 @@ begin
 end;
 
 procedure TWsTakeover.Closed(C: TLoopConn);
+  requires FWs <> nil;
 begin
   FWs.FConn := nil;
   Report(WsAbnormal, '');

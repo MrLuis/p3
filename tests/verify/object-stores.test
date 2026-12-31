@@ -1,0 +1,613 @@
+; Storing in the fields of objects (O22 of docs/verification-semantics.md): a
+; store changes the field of each object that can be the one it is made through,
+; and of no other; `modifies S.Size` names the field of one object.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=objfpc --timeout=20 %t/true.pas | FileCheck %s --check-prefix=TRUE
+; RUN: not %p3-project verify --mode=objfpc --timeout=20 %t/false.pas | FileCheck %s --check-prefix=FALSE
+; RUN: %p3-project verify --mode=objfpc --timeout=20 %t/unknown.pas | FileCheck %s --check-prefix=UNKNOWN
+; RUN: %p3 --mode=objfpc --emit-smt %t/true.pas | FileCheck %s --check-prefix=SMT
+; RUN: not %p3 --mode=objfpc -c %t/errors.pas -o %t/e.o 2>&1 | FileCheck %s --check-prefix=ERR
+
+; TRUE-NOT: : failed
+; TRUE-NOT: : unknown
+; TRUE: 19 proved, 0 failed, 0 unknown
+
+; SMT: ; routine SetSize
+; SMT: 'S' is nil
+; SMT: (assert (= tbox.size.2 (store tbox.size.0 s^.0 tbox.size.1)))
+
+; (two names for one object)
+; FALSE: failed   Alias: assertion
+; FALSE: failed   AliasText: assertion
+; FALSE: failed   AliasItem: assertion
+; FALSE: failed   AliasNext: assertion
+; FALSE: failed   AliasVar: assertion
+; FALSE: failed   AliasLoop: assertion
+; FALSE: failed   TBox.AliasSelf: assertion
+; FALSE: failed   TBox.AliasOwn: assertion
+; (what a call names, and where: at the call)
+; FALSE: proved   SetSize (
+; FALSE: failed   CallAlias: assertion
+; FALSE-NEXT: when {{.*}} after SetSize at line {{[0-9]+}} S.Size = 2
+; FALSE-NEXT: this may never occur: of SetSize only what it ensures is known
+; FALSE: failed   Later: assertion
+; FALSE: proved   Tail (
+; FALSE: failed   CallTail: assertion
+; (what a clause has to name)
+; FALSE: failed   NotNamed: changes 'Size' of an object, which the modifies clause does not name
+; FALSE: failed   OtherField: changes 'Tag' of an object, which the modifies clause does not name
+; FALSE: failed   Nothing_: changes 'Size' of an object, which the modifies clause does not name
+; FALSE: failed   Moved: changes 'Size' of an object, which the modifies clause does not name
+; FALSE: failed   ByCall: changes 'Size' of an object, which the modifies clause does not name
+; FALSE: failed   ByVar: changes 'Size' of an object, which the modifies clause does not name
+; FALSE: failed   TBox.OwnOnly: changes 'Size' of an object, which the modifies clause does not name
+; FALSE: failed   TBox.OtherOnly: changes 'Size', which the modifies clause does not name
+; (what cannot be stored)
+; FALSE: failed   Nil_: 'S' is nil
+; FALSE: failed   Over: overflow in Inc
+; FALSE: failed   Digit: value out of range
+; FALSE: failed   Item: index out of range
+; (a value that is stored on one way only says nothing of the other)
+; FALSE: failed   Narrow: assertion
+; (the exception leaves with what the var parameter got)
+; FALSE: failed   Raised: assertion
+; FALSE: 4 proved, 25 failed, 0 unknown
+
+; UNKNOWN: unknown  Owner: storing in the field 'Held' of another object: owned
+; UNKNOWN: unknown  Flags: this expression: a set
+; UNKNOWN: unknown  Element: writing an element of a dynamic array
+; UNKNOWN: unknown  Prop: the property 'Half', which has a method
+; UNKNOWN: unknown  Twice: the same variable for two var parameters
+; UNKNOWN: unknown  Both: the same variable for a var and a const parameter
+; UNKNOWN: unknown  Known: passing the field 'Size' of an object as a var parameter
+; UNKNOWN: unknown  Changed: a call of 'Bump', which may change 'TBox.Size' while the expression uses it
+; UNKNOWN: unknown  Joined: a call of 'Edit', which may change 'S.Name' while the expression uses it
+
+; ERR: errors.pas:14:12: error: 'modifies' names variables declared outside the routine
+; ERR: errors.pas:18:12: error: 'modifies' names variables declared outside the routine
+; ERR: errors.pas:22:12: error: 'modifies' names variables declared outside the routine
+; ERR-NOT: error:
+
+;--- true.pas
+program a;
+{$H+}
+type
+  TInts = array of Integer;
+  TLook = array[0..3] of Integer;
+  TBase = class
+    Tag: Integer;
+  end;
+  TBox = class(TBase)
+    Size: Integer;
+    Name: string;
+    Look: TLook;
+    Grid: array[0..1, 0..1] of Byte;
+    List: TInts;
+    Next: TBox;
+    On: Boolean;
+    property Count: Integer read Size write Size;
+    procedure Give(O: TBox; N: Integer);
+    procedure Both(O: TBox);
+    procedure Drain;
+  end;
+procedure SetSize(S: TBox; N: Integer);
+  requires S <> nil;
+  ensures S.Size = N;
+  modifies S.Size;
+begin
+  S.Size := N;
+end;
+procedure Alias(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+  ensures B.Size = 2;
+  ensures (A = B) implies (A.Size = 2);
+  ensures (A <> B) implies (A.Size = 1);
+  modifies A.Size, B.Size;
+begin
+  A.Size := 1;
+  B.Count := 2;
+end;
+procedure Parent(A: TBox; B: TBase);
+  requires (A <> nil) and (A = B);
+begin
+  B.Tag := 3;
+  Assert(A.Tag = 3);
+end;
+procedure Text(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A <> B) and (Length(A.Name) = 1);
+  ensures Length(B.Name) = 3;
+  ensures (Length(A.Name) = 1) and (A.Name[1] = 'z');
+  modifies A.Name, B.Name;
+begin
+  A.Name[1] := 'z';
+  B.Name := 'ab' + A.Name;
+  Assert(B.Name[3] = 'z');
+end;
+procedure Edits(S: TBox; const T: string);
+  requires (S <> nil) and (Length(T) = 2);
+  modifies S.Name;
+begin
+  S.Name := T;
+  Insert('xy', S.Name, 1);
+  Assert((Length(S.Name) = 4) and (S.Name[1] = 'x') and (S.Name[3] = T[1]));
+  Delete(S.Name, 1, 1);
+  SetLength(S.Name, 2);
+  Assert((Length(S.Name) = 2) and (S.Name[1] = 'y'));
+end;
+procedure Items(A, B: TBox; I: Integer);
+  requires (A <> nil) and (B <> nil) and (I >= 0) and (I < 3);
+  ensures (A <> B) implies (forall k in 0..3: B.Look[k] = old(B.Look[k]));
+  modifies A.Look, A.Grid;
+begin
+  A.Look[I] := 1;
+  A.Look[I + 1] := 2;
+  Assert(A.Look[I] = 1);
+  A.Grid[1][0] := 7;
+  Assert(A.Grid[1, 0] = 7);
+end;
+procedure Whole(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+  modifies A.Look, A.On, A.Next;
+begin
+  A.Look := B.Look;
+  Assert(A.Look[2] = B.Look[2]);
+  FillChar(A.Look, SizeOf(A.Look), 0);
+  Assert(A.Look[3] = 0);
+  A.On := true;
+  A.Next := B;
+  Assert(A.On and (A.Next = B));
+end;
+procedure Lists(S: TBox; N: Integer);
+  requires (S <> nil) and (N > 0);
+  ensures Length(S.List) = N;
+  modifies S.List;
+begin
+  S.List := nil;
+  Assert(Length(S.List) = 0);
+  SetLength(S.List, N);
+  Assert(S.List[N - 1] = 0);
+end;
+procedure Steps(S: TBox);
+  requires (S <> nil) and (S.Size = 5);
+  ensures S.Size = 7;
+  modifies S.Size;
+begin
+  Inc(S.Size, S.Size);
+  Dec(S.Size, 3);
+end;
+procedure UpBy(var V: Integer; N: Integer);
+  requires (N > 0) and (N < 10) and (V < 100);
+  ensures V = old(V) + N;
+  modifies nothing;
+begin
+  V := V + N;
+end;
+procedure Passed(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A <> B) and (A.Size = 1) and (B.Size = 4);
+  ensures (A.Size = 5) and (B.Size = 4);
+  modifies A.Size;
+begin
+  UpBy(A.Size, B.Size);
+end;
+procedure Calls(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A <> B) and (B.Size = 4) and (A.Tag = 9);
+  ensures (B.Size = 4) and (A.Tag = 9);
+  modifies A.Size;
+begin
+  SetSize(A, 6);
+  Assert(A.Size = 6);
+end;
+procedure Fill(S: TBox; N: Integer);
+  requires (S <> nil) and (N >= 0);
+  ensures S.Size = N;
+  modifies S.Size;
+begin
+  S.Size := 0;
+  while S.Size < N do
+  begin
+    invariant (S.Size >= 0) and (S.Size <= N);
+    decreases N - S.Size;
+    S.Size := S.Size + 1;
+  end;
+end;
+procedure Maybe(S: TBox; Up: Boolean);
+  requires S <> nil;
+  ensures Up implies (S.Size = 9);
+  ensures (not Up) implies (S.Size = old(S.Size));
+  modifies S.Size;
+begin
+  if Up then
+    S.Size := 9;
+end;
+procedure Tail(S: TBox);
+  requires (S <> nil) and (S.Next <> nil);
+  ensures S.Next = nil;
+  modifies S.Next.Size, S.Next;
+begin
+  S.Next.Size := 2;
+  S.Next := nil;
+end;
+procedure Renamed(S: TBox);
+  requires S <> nil;
+  modifies S.Size;
+var
+  T: TBox;
+begin
+  T := S;
+  S := nil;
+  T.Size := 1;
+end;
+procedure TBox.Give(O: TBox; N: Integer);
+  requires (O <> nil) and (O <> Self) and (N >= 0) and (N <= Size) and (O.Size <= 100) and (Size <= 100);
+  ensures (Size = old(Size) - N) and (O.Size = old(O.Size) + N);
+  modifies Size, O.Size;
+begin
+  Size := Size - N;
+  O.Size := O.Size + N;
+end;
+procedure TBox.Both(O: TBox);
+  requires O <> nil;
+  ensures Size = 2;
+  ensures (O = Self) or (O.Size = 1);
+  modifies Size, O.Size;
+begin
+  O.Size := 1;
+  Size := 2;
+  if O = Self then
+    Assert(O.Size = 2);
+end;
+procedure TBox.Drain;
+  modifies Next.Size, Size;
+begin
+  if Next <> nil then
+  begin
+    SetSize(Next, 0);
+    Assert(Next.Size = 0);
+  end;
+  SetSize(Self, 3);
+  Assert(Size = 3);
+end;
+begin
+end.
+;--- false.pas
+program b;
+{$H+}
+uses SysUtils;
+type
+  TDigit = 1..9;
+  TBox = class
+    Size, Tag: Integer;
+    Name: string;
+    Look: array[0..3] of Integer;
+    Digit: TDigit;
+    Next: TBox;
+    procedure AliasSelf(O: TBox);
+    procedure AliasOwn(O: TBox);
+    procedure OwnOnly(O: TBox);
+    procedure OtherOnly(O: TBox);
+  end;
+procedure SetTo(var V: Integer; N: Integer);
+  ensures V = N;
+  modifies nothing;
+begin
+  V := N;
+end;
+procedure Alias(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+begin
+  A.Size := 1;
+  B.Size := 2;
+  Assert(A.Size = 1);
+end;
+procedure AliasText(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+begin
+  A.Name := 'a';
+  SetLength(B.Name, 2);
+  Assert(Length(A.Name) = 1);
+end;
+procedure AliasItem(A, B: TBox; I: Integer);
+  requires (A <> nil) and (B <> nil) and (I >= 0) and (I <= 3);
+begin
+  A.Look[1] := 1;
+  B.Look[I] := 2;
+  Assert(A.Look[1] = 1);
+end;
+procedure AliasNext(A: TBox);
+  requires (A <> nil) and (A.Next <> nil) and (A.Next.Next <> nil);
+begin
+  A.Size := 1;
+  A.Next.Next.Size := 2;
+  Assert(A.Size = 1);
+end;
+procedure AliasVar(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A.Size = 1);
+begin
+  SetTo(B.Size, 2);
+  Assert(A.Size = 1);
+end;
+procedure AliasLoop(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A.Size = 1);
+var
+  I: Integer;
+begin
+  for I := 1 to 2 do
+  begin
+    Assert(A.Size = 1);
+    B.Size := 2;
+  end;
+end;
+procedure TBox.AliasSelf(O: TBox);
+  requires O <> nil;
+begin
+  Size := 1;
+  O.Size := 2;
+  Assert(Size = 1);
+end;
+procedure TBox.AliasOwn(O: TBox);
+  requires O <> nil;
+begin
+  O.Size := 1;
+  Size := 2;
+  Assert(O.Size = 1);
+end;
+procedure SetSize(S: TBox; N: Integer);
+  requires S <> nil;
+  ensures S.Size = N;
+  modifies S.Size;
+begin
+  S.Size := N;
+end;
+procedure CallAlias(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (B.Size = 1);
+begin
+  SetSize(A, 2);
+  Assert(B.Size = 1);
+end;
+procedure Later(A, B: TBox);
+  requires (A <> nil) and (B <> nil) and (A <> B) and (A.Size = 1);
+var
+  T: TBox;
+begin
+  T := A;
+  SetSize(T, 2);
+  T := B;
+  Assert(A.Size = 1);
+end;
+procedure Tail(S: TBox);
+  requires (S <> nil) and (S.Next <> nil);
+  modifies S.Next.Size, S.Next;
+begin
+  S.Next.Size := 2;
+  S.Next := nil;
+end;
+procedure CallTail(S, T: TBox);
+  requires (S <> nil) and (T <> nil) and (S.Next = T) and (T.Size = 1);
+begin
+  Tail(S);
+  Assert(T.Size = 1);
+end;
+procedure NotNamed(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+  modifies A.Size;
+begin
+  B.Size := 1;
+end;
+procedure OtherField(A: TBox);
+  requires A <> nil;
+  modifies A.Size;
+begin
+  A.Tag := 1;
+end;
+procedure Nothing_(A: TBox);
+  requires A <> nil;
+  modifies nothing;
+begin
+  A.Size := 1;
+end;
+procedure Moved(A: TBox);
+  requires (A <> nil) and (A.Next <> nil);
+  modifies A.Size;
+begin
+  A := A.Next;
+  A.Size := 1;
+end;
+procedure ByCall(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+  modifies A.Size;
+begin
+  SetSize(B, 1);
+end;
+procedure ByVar(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+  modifies A.Size;
+begin
+  SetTo(B.Size, 1);
+end;
+procedure TBox.OwnOnly(O: TBox);
+  requires O <> nil;
+  modifies Size;
+begin
+  O.Size := 1;
+end;
+procedure TBox.OtherOnly(O: TBox);
+  requires O <> nil;
+  modifies O.Size;
+begin
+  Size := 1;
+end;
+procedure Nil_(S: TBox);
+begin
+  S.Size := 1;
+end;
+procedure Over(S: TBox);
+  requires S <> nil;
+begin
+  Inc(S.Size);
+end;
+procedure Digit(S: TBox; N: Integer);
+  requires S <> nil;
+begin
+  S.Digit := N;
+end;
+procedure Item(S: TBox; I: Integer);
+  requires S <> nil;
+begin
+  S.Look[I] := 1;
+end;
+procedure Narrow(S: TBox; N: Integer);
+  requires S <> nil;
+var
+  D: Integer;
+begin
+  if (N >= 1) and (N <= 9) then
+  begin
+    S.Digit := N;
+    D := S.Digit;
+  end;
+  Assert(N <= 9);
+end;
+procedure SetOrFail(var V: Integer; N: Integer);
+  ensures V = 5;
+  modifies nothing;
+begin
+  V := N;
+  if N <> 5 then
+    raise Exception.Create('no');
+end;
+procedure Raised(S: TBox; N: Integer);
+  requires (S <> nil) and (S.Size = 5);
+begin
+  try
+    SetOrFail(S.Size, N);
+  except
+  end;
+  Assert(S.Size = 5);
+end;
+begin
+end.
+;--- unknown.pas
+program c;
+{$H+}
+type
+  TInts = array of Integer;
+  TBox = class
+    Size: Integer;
+    Name: string;
+    Look: array[0..3] of Integer;
+    List: TInts;
+    Flags: set of 0..7;
+    Held: TBox owned;
+    procedure SetHalf(N: Integer);
+    property Half: Integer read Size write SetHalf;
+  end;
+var
+  G: TBox;
+procedure TBox.SetHalf(N: Integer);
+begin
+  Size := N div 2;
+end;
+procedure Owner(S: TBox);
+begin
+  S.Held := nil;
+end;
+procedure Flags(S: TBox);
+begin
+  S.Flags := [];
+end;
+procedure Element(S: TBox);
+  requires (S <> nil) and (Length(S.List) > 0);
+begin
+  S.List[0] := 1;
+end;
+procedure Prop(S: TBox);
+begin
+  S.Half := 1;
+end;
+procedure Two(var X, Y: Integer);
+  modifies nothing;
+begin
+  X := 1;
+  Y := 2;
+end;
+procedure Twice(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+begin
+  Two(A.Size, B.Size);
+end;
+procedure Copies(var X: array of Integer; const Y: array of Integer);
+  modifies nothing;
+begin
+end;
+procedure Both(A, B: TBox);
+  requires (A <> nil) and (B <> nil);
+begin
+  Copies(A.Look, B.Look);
+end;
+procedure Sees(var X: Integer; S: TBox);
+  requires S <> nil;
+  modifies nothing;
+begin
+  X := 1;
+  X := S.Size;
+end;
+procedure Known(S: TBox);
+  requires S <> nil;
+begin
+  Sees(S.Size, S);
+end;
+function Bump: Integer;
+begin
+  if G <> nil then
+    G.Size := 7;
+  Bump := 1;
+end;
+procedure Changed(S: TBox);
+  requires (S <> nil) and (S.Size = 1);
+begin
+  Inc(S.Size, Bump);
+end;
+function Edit(var T: string): string;
+  ensures Length(Result) = 1;
+  modifies nothing;
+begin
+  T := 'abc';
+  Edit := 'x';
+end;
+procedure Joined(R, S: TBox);
+  requires (R <> nil) and (S <> nil);
+var
+  T: string;
+begin
+  T := R.Name + Edit(S.Name);
+end;
+begin
+end.
+;--- errors.pas
+program e;
+type
+  TRec = record
+    V: Integer;
+  end;
+  TBox = class
+    Size: Integer;
+    R: TRec;
+  end;
+  PRec = ^TRec;
+function Make: TBox;
+begin Make := nil; end;
+procedure ByRecord(var R: TRec);
+  modifies R.V;
+begin
+end;
+procedure ByCall;
+  modifies Make.Size;
+begin
+end;
+procedure ByPointer(P: PRec);
+  modifies P^.V;
+begin
+end;
+begin
+end.

@@ -1943,6 +1943,8 @@ var
   LoopFresh: TObject;
 
 procedure LoopOpen(C: TLoopConn);
+  requires C <> nil;
+  modifies C.Obj;
 begin
   C.Obj := LoopFresh;          { (a context comes with the first bytes) }
 end;

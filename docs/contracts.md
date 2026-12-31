@@ -149,9 +149,9 @@ virtual); any other function in a clause makes the routine `unknown`. At run tim
 | `ensures` | checked on every normal exit, including `Exit`; not when an exception leaves |
 | `Result` | the function's result, in `ensures` |
 | `old(x)` | the value `x` had at the start of the routine, in `ensures` and in a loop's `invariant` (of parameters and globals, not of locals): a number, Boolean, character, enumeration or pointer. For a string, take a part: `old(Length(s))` |
-| `modifies a, b` | the variables outside the routine that it changes, and in a method the fields of its object: not checked at run time; [`p3 verify`](verification.md) checks and uses it |
+| `modifies a, b` | the variables outside the routine that it changes, in a method the fields of its object, and of another object by one of its names (`modifies S.Size`, `modifies S.Next.Size`): not checked at run time; [`p3 verify`](verification.md) checks and uses it |
 | `decreases n` | after a heading, why a recursion ends: not checked at run time; [`p3 verify`](verification.md) checks it |
-| `modifies nothing` | it changes no variable outside the routine and no field (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
+| `modifies nothing` | it changes no variable outside the routine and no field of any object (its `var` parameters are not counted). `nothing` is a word only here, and not if something of yours is called that |
 | Locals | not visible: a contract is about what a caller can see |
 | Failure | `EAssertionFailed` in `objfpc`, a runtime error in `tp` |
 
