@@ -880,8 +880,9 @@ bool CodeGenModule::ownerMayMoveVar(Expr *E, bool VarContainerArg){
     return false; // a constant
   if (V->isConstParam())
     return false; // its caller holds it
+  // (a global has no owner, and neither has the program's own body a routine)
   if (V->isVarParam() || V->isCaptured() || V->isAliased() ||
-      V->getOwner() != CurRoutine)
+      !V->getOwner() || V->getOwner() != CurRoutine)
     return true;
   return VarContainerArg;
 }

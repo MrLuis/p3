@@ -5091,8 +5091,9 @@ begin
     exit(false); { a constant }
   if v^.varKind = vkConstParam then
     exit(false); { its caller holds it }
+  { (a global has no owner, and neither has the program's own body a routine) }
   if (v^.varKind = vkVarParam) or v^.captured or v^.isAliased or
-     (v^.owner <> curRoutine) then
+     (v^.owner = nil) or (v^.owner <> curRoutine) then
     exit(true);
   ownerMayMoveVar := varContainerArg;
 end;
