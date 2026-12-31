@@ -2822,6 +2822,11 @@ C.Free;
   sides: the handler's task is cancelled, and a use of the stream raises
   `EHttp2StreamError` with the reason. `Shutdown` lets the open requests
   finish first.
+- **Whatever carries it:** a `THttp2Stream` is a `THttpStream` (unit `httpstream`),
+  which has all of this and nothing of HTTP/2: code that takes one, as
+  `TGrpcServer.Answer` does, also works with a stream of another kind. Its
+  errors are `EHttpStreamBroken` (`EHttp2StreamError` is the same class), whose
+  `Why` says what happened (`hbCancelled`, `hbRefused`) without the codes of HTTP/2.
 - **Limits** are in `Http2Settings`: requests at once, window and header
   sizes, idle and stall times, and how many resets or empty frames a peer
   may send before the connection is closed.
@@ -2915,7 +2920,7 @@ method of each of the four kinds.
   Any number of tasks and threads may call through it at once, on one connection.
 - **Limits:** a message of more than `MaxReceiveBytes` (4 MB, if nothing else is
   said) ends its call with `gsResourceExhausted`, at both ends.
-- `TGrpcServer.Answer` is a `THttp2Handler`: a server of `nethttp2` can answer gRPC
+- `TGrpcServer.Answer` answers one `THttpStream`: a server of `nethttp2` can answer gRPC
   calls among other requests.
 - **Without a `.proto` file:** `Server.Add('/greet.Greeter/SayHello', @Handler)` and
   `Channel.Call(Path, Request, Reply)`, with messages or with any bytes in a string. A

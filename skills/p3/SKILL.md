@@ -138,7 +138,7 @@ source starts with what it does and how to use it: read it for the routines.
 | collections, results, text | `sequences` (lazy), `slotmap`, `results` (`TResult`, `TOption`), `runes` (UTF-8), `uuid`, `arena` |
 | hashes, base64, encryption | `hashes`, `crypto` |
 | compression | `gzip` (gzip and DEFLATE, of strings) |
-| network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop`; `nethttp2` (HTTP/2 server and client, trailers, streaming both ways); `netgrpc` (gRPC server and client; `p3proto` writes the classes of a service), `grpchealth` (its health service) |
+| network | `nethttp`, `netrouter`, `netws` (WebSockets), `nettls` (TLS 1.3), over `netasync` or `netloop`; `nethttp2` (HTTP/2 server and client, trailers, streaming both ways), `httpstream` (`THttpStream`, what its streams are); `netgrpc` (gRPC server and client; `p3proto` writes the classes of a service), `grpchealth` (its health service) |
 | databases | `sqlite3`, `libpq` (PostgreSQL), `odbc` |
 | async, tests, timing | `threading`, `testing`, `benchmarking` |
 | other | `cpu` (CPU features), `raylib` (graphics) |

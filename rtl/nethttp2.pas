@@ -78,18 +78,15 @@ interface
 uses nethttp2_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, threading, netasync, netloop, nettls;
+uses sysutils, threading, netasync, netloop, nettls, httpstream;
 
 const
   { the size of a header table before any SETTINGS says otherwise }
   HpackDefaultTableSize = 4096;
 
 type
-  THttp2Header = record
-    Name, Value: string;
-    Sensitive: Boolean;        { in no table (decoded: it was sent so) }
-  end;
-  THttp2Headers = array of THttp2Header;
+  THttp2Header = THttpHeader;
+  THttp2Headers = THttpHeaders;
 
   { bytes put together: a string grown by doubling }
   THttp2Buffer = record
@@ -203,7 +200,8 @@ const
   Http2Preface = 'PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10;
 
 type
-  EHttp2Error = class(Exception);
+  { what this unit raises: its streams, and the engine }
+  EHttp2Error = EHttpStreamError;
 
   { What this end asks of its peer, and allows it. }
   THttp2Settings = record
@@ -402,29 +400,17 @@ function Http2CheckHeaders(const Headers: array of THttp2Header; Kind: THttp2Mes
 { ---- connections (netasync, nettls) ---- }
 
 type
-  { A stream that ended before its time: the peer or this end cancelled it, or
-    the connection ended. ErrorCode H2RefusedStream: the other end did
-    nothing of the request, it can be sent again. }
-  EHttp2StreamError = class(EHttp2Error)
-    ErrorCode: Cardinal;
-    ByPeer: Boolean;
-    Lost: Boolean;             { its connection ended (not by this end) }
-  end;
-
-  { A wait that took longer than the stream's TimeoutMs. }
-  EHttp2Timeout = class(EHttp2Error);
+  { ErrorCode is one of HTTP/2's (H2Cancel) }
+  EHttp2StreamError = EHttpStreamBroken;
+  EHttp2Timeout = EHttpStreamTimeout;
 
   THttp2Connection = class;
   THttp2Stream = class;
   THttp2Streams = array of THttp2Stream;
 
-  { One request and its answer. What waits here (Headers, Read, Write) parks
-    the calling task; one task may read a stream while another writes it, on
-    any threads. Each raises EHttp2StreamError once the stream was cancelled
-    or the connection ended (Read: after the bytes that did come), and
-    EOperationCancelled when the task's own token is cancelled, which leaves
-    the stream as it is. }
-  THttp2Stream = class
+  { One request and its answer: a THttpStream (unit httpstream has what its
+    methods do). }
+  THttp2Stream = class(THttpStream)
   private
     FConn: THttp2Connection;
     FId: Integer;
@@ -451,44 +437,21 @@ type
   public
     { (a client's) cancels it if it is not over }
     destructor Destroy; override;
-    { ---- receiving ---- }
-    { the request's headers, or the answer's (waits for them) }
-    function Headers: THttp2Headers;
-    { one of them ('' if absent) }
-    function Header(const Name: string): string;
-    { the answer's status }
-    function Status: Integer;
-    { the next bytes of the body, at most Max: '' at its end. What is not
-      read holds the sender back. }
-    function Read(Max: Integer = MaxInt): string;
-    { the rest of the body; EHttp2Error if it is over Max bytes }
-    function ReadAll(Max: Integer = 64 * 1024 * 1024): string;
-    { what came after the body (once Read gave '') }
-    property Trailers: THttp2Headers read FTrailers;
-    { ---- sending ---- }
-    { (a server's) the answer's status, then its headers. EndStream: it has
-      no body }
+    function Headers: THttp2Headers; override;
+    function Read(Max: Integer = MaxInt): string; override;
+    function Trailers: THttp2Headers; override;
     procedure SendHeaders(Status: Integer; const Headers: array of THttp2Header;
-                          EndStream: Boolean = false);
-    { all of Data; waits while the peer has no room for it. EndStream: the
-      last (this end is done; the other may still send) }
-    procedure Write(const Data: string; EndStream: Boolean = false);
-    { ends it with these headers after the body }
-    procedure SendTrailers(const Headers: array of THttp2Header);
-    { gives it up; the other end gets the code }
-    procedure Cancel(Code: Cardinal = H2Cancel);
-    { how long Headers, Read and Write may wait without anything happening,
-      in ms (0, as it is at first: any time); then they raise EHttp2Timeout,
-      and the stream is as it was }
-    TimeoutMs: Integer;
-    { when any of these waits ends with EHttp2Timeout, whatever happened
-      meanwhile, by GetTickCount64 (0, as it is at first: never) }
-    DeadlineAt: Int64;
+                          EndStream: Boolean = false); override;
+    procedure Write(const Data: string; EndStream: Boolean = false); override;
+    procedure SendTrailers(const Headers: array of THttp2Header); override;
+    { the other end gets the code: H2Cancel, if nothing else is said }
+    procedure Cancel; override;
+    procedure Cancel(Code: Cardinal);
+    function Token: TCancelToken; override;
+    function Version: string; override;
+    procedure CloseConnection; override;
     property Id: Integer read FId;
     property Connection: THttp2Connection read FConn;
-    { cancelled when the stream is, or its connection ends. A server's handler
-      runs in a scope of it. }
-    property Token: TCancelToken read FToken;
   end;
 
   { Answers one request. When it returns, an answer that was begun ends (one
@@ -730,9 +693,7 @@ implementation
 
 function Http2Header(const Name, Value: string; Sensitive: Boolean): THttp2Header;
 begin
-  Result.Name := Name;
-  Result.Value := Value;
-  Result.Sensitive := Sensitive;
+  Result := HttpHeader(Name, Value, Sensitive);
 end;
 
 { ---- THttp2Buffer ---- }
@@ -3252,6 +3213,19 @@ begin
   FToken.Cancel;
 end;
 
+{ what an error code of HTTP/2 says to those who do not know them }
+function BrokenBy(Code: Cardinal): THttpBroken;
+begin
+  case Code of
+    H2Cancel: Result := hbCancelled;
+    H2RefusedStream: Result := hbRefused;
+    H2EnhanceYourCalm: Result := hbOverload;
+    H2InadequateSecurity: Result := hbSecurity;
+  else
+    Result := hbProtocol;
+  end;
+end;
+
 procedure THttp2Stream.Check;
 var
   e: EHttp2StreamError;
@@ -3259,6 +3233,7 @@ begin
   if not FBroken then
     exit;
   e := EHttp2StreamError.Create('nethttp2: ' + FReason);
+  e.Why := BrokenBy(FErrorCode);
   e.ErrorCode := FErrorCode;
   e.ByPeer := FByPeer;
   e.Lost := FLost;
@@ -3351,16 +3326,6 @@ begin
   end;
 end;
 
-function THttp2Stream.Header(const Name: string): string;
-begin
-  Result := Http2Value(Headers, Name);
-end;
-
-function THttp2Stream.Status: Integer;
-begin
-  Result := ParseStatus(Http2Value(Headers, ':status'));
-end;
-
 function THttp2Stream.Read(Max: Integer): string;
 var
   n: Integer;
@@ -3399,21 +3364,9 @@ begin
   end;
 end;
 
-function THttp2Stream.ReadAll(Max: Integer): string;
-var
-  all: THttp2Buffer;
-  s: string;
+function THttp2Stream.Trailers: THttp2Headers;
 begin
-  all.Clear;
-  s := Read;
-  while s <> '' do
-  begin
-    if Length(s) > Max - all.Count then
-      raise EHttp2Error.Create('nethttp2: a body over ' + IntToStr(Max) + ' bytes');
-    all.Add(s);
-    s := Read;
-  end;
-  Result := all.Take;
+  Result := FTrailers;
 end;
 
 procedure THttp2Stream.Send(const Headers: array of THttp2Header; EndStream: Boolean);
@@ -3498,6 +3451,11 @@ begin
   end;
 end;
 
+procedure THttp2Stream.Cancel;
+begin
+  Cancel(H2Cancel);
+end;
+
 procedure THttp2Stream.Cancel(Code: Cardinal);
 begin
   FConn.Lock;
@@ -3506,6 +3464,21 @@ begin
     Break_(Code, false, 'cancelled here: ' + Http2ErrorName(Code));
   FConn.Settle;
   FConn.Unlock;
+end;
+
+function THttp2Stream.Token: TCancelToken;
+begin
+  Result := FToken;
+end;
+
+function THttp2Stream.Version: string;
+begin
+  Result := 'HTTP/2';
+end;
+
+procedure THttp2Stream.CloseConnection;
+begin
+  FConn.Shutdown;
 end;
 
 { ---- a connection ---- }
