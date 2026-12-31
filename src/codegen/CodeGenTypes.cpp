@@ -751,7 +751,9 @@ llvm::Value *CodeGenModule::varSlot(VarDecl *V){
 // Dynamic arrays
 //===--------------------------------------------------------------------===//
 
-llvm::Value *CodeGenModule::dynLength(llvm::Value *A){
+llvm::Value *CodeGenModule::dynLength(llvm::Value *A, Expr *E){
+  if (const DynCopy *C = dynCopyOf(E))
+    return B.CreateLoad(B.getInt64Ty(), C->Len, "len");
   return astrCall("__pas_dyn_length", B.getInt64Ty(), {A});
 }
 
@@ -1210,12 +1212,17 @@ llvm::Value *CodeGenModule::emitAddress(Expr *E){
       bool SafeBounds = H || canElideDynBoundsCheck(I->getBase(), I->getIndex());
       llvm::Value *Data = H ? H->second : visitExpr(I->getBase());
       llvm::Value *X = toI64(visitExpr(I->getIndex()), I->getIndex()->getType());
-      if (rangeChecks(I->getIndex()->getBeginLoc()) && !SafeBounds)
-        emitRuntimeCheck(B.CreateICmpNE(astrCall("__pas_dyn_bad_index",
-                                                 B.getInt32Ty(), {Data, X}),
-                                        B.getInt32(0)),
-                         "array index out of bounds",
+      if (rangeChecks(I->getIndex()->getBeginLoc()) && !SafeBounds) {
+        // (unsigned: a negative index is above every length)
+        llvm::Value *Bad =
+            dynCopyOf(I->getBase())
+                ? B.CreateICmpUGE(X, dynLength(Data, I->getBase()))
+                : B.CreateICmpNE(astrCall("__pas_dyn_bad_index",
+                                          B.getInt32Ty(), {Data, X}),
+                                 B.getInt32(0));
+        emitRuntimeCheck(Bad, "array index out of bounds",
                          I->getIndex()->getBeginLoc());
+      }
       llvm::Value *Addr = B.CreateGEP(memType(Elem), Data, X, "",
                                       indexFlags(I->getIndex(), 0));
       if (alignOf(Elem) > 16)

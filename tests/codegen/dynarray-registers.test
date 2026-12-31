@@ -1,0 +1,22 @@
+; Optimized code keeps the pointer and the length of a local dynamic array in
+; registers: a call in the loop, which LLVM must think may write the variable
+; (it is in the frame that the routine's landing reads), does not make the
+; next a[i] load and check them again. An array that is passed to a var
+; parameter is read where it is.
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm %S/Inputs/dynarray-registers.pas -o - | FileCheck %s
+
+; The loop's element is at an offset from the pointer that was loaded before the
+; loop (not from one loaded again), and nothing is checked before its use.
+; CHECK-LABEL: define internal fastcc void @pas.kept(
+; CHECK:       call fastcc void @__pas_dyn_setlength(
+; CHECK:       %[[DATA:.*]] = load ptr, ptr %frame
+; CHECK:       = phi i64 [ %{{.*}}, %rt.ok ], [ 0,
+; CHECK-NEXT:  %[[ADDR:.*]] = getelementptr inbounds nuw [4 x i8], ptr %[[DATA]], i64
+; CHECK-NEXT:  %[[ELEM:.*]] = load i32, ptr %[[ADDR]]
+; CHECK-NEXT:  call void @used(i32 %[[ELEM]])
+; CHECK-NEXT:  icmp eq i64
+
+; CHECK-LABEL: define internal fastcc void @pas.passed(
+; CHECK:       call void @changed(ptr {{.*}}%frame)
+; CHECK-NEXT:  load ptr, ptr %frame
+; CHECK:       call void @used(

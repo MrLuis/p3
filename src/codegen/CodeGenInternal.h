@@ -75,6 +75,9 @@ class PinAnalysis {
   /// Leave out indexed writes `a[i] := e` when checking whether array
   /// lengths/bases themselves change (hoistableBases).
   bool SkipIndexWrites = false;
+  /// Leave out `SetLength(a, n)` of a bare variable and the result that
+  /// `Exit(x)` sets, and count what `move x` clears (arrayOtherWrites).
+  bool SkipArrayWrites = false;
 
 public:
   /// The variable of a plain `x := e`: a bare variable name, not reached
@@ -140,6 +143,11 @@ public:
   /// The variables that S writes other than by a plain `x := e`: through
   /// a var argument, @x, a for loop, an overlay... (optimization3 item 4).
   VarSet otherWrites(Stmt *S);
+
+  /// The variables that S writes other than by `x := e`, `SetLength(x, n)`
+  /// or `Exit(e)`: what may change a dynamic array where the code
+  /// generator does not refresh its copy (see initDynCopies).
+  VarSet arrayOtherWrites(Stmt *S);
 
   /// The variables to keep in the frame. AtReturn: those that the routine
   /// reads as it returns, after its body (its checked `ensures` clauses).
@@ -354,6 +362,15 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::DenseMap<VarDecl *, FloatBound> VarFloatBounds;
   llvm::DenseMap<const llvm::Value *, FloatBound> FloatBounds;
   VarSet TrackableDynVars;
+  /// The pointer and the length of a local dynamic array, each in an alloca
+  /// of its own whose address goes nowhere, so that LLVM keeps them in
+  /// registers. The variable itself must stay in memory (its routine's
+  /// landing releases it), where any call may change it as far as LLVM knows:
+  /// each a[i] would load both again.
+  struct DynCopy {
+    llvm::Value *Data = nullptr, *Len = nullptr;
+  };
+  llvm::DenseMap<VarDecl *, DynCopy> DynCopies;
   llvm::DenseMap<VarDecl *, int64_t> DynConstLen;
   llvm::SmallVector<DynGrowRule, 2> ActiveDynGrows;
   llvm::DenseMap<VarDecl *, VarDecl *> VarLengthOf;
@@ -1071,7 +1088,19 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   // Dynamic arrays
   //===--------------------------------------------------------------------===//
 
-  llvm::Value *dynLength(llvm::Value *A);
+  /// The length (i64) of the dynamic array A. E: the expression that A is
+  /// the value of, whose length may be at hand (see DynCopies).
+  llvm::Value *dynLength(llvm::Value *A, Expr *E = nullptr);
+
+  /// Chooses DynCopies for R, whose variables have their first values.
+  void initDynCopies(RoutineDecl *R, llvm::ArrayRef<VarDecl *> Locals);
+
+  /// The copy of the dynamic array variable that E names, or null.
+  const DynCopy *dynCopyOf(Expr *E) const;
+
+  /// V (null: nothing) was written: its copy, if any, is made again. To be
+  /// called after everything that writes a variable of DynCopies.
+  void refreshDynCopy(VarDecl *V);
   /// The count N (i64) of an array's elements as Length and High give it: a
   /// longint. One that does not fit stops the program (E: for its place).
   llvm::Value *lengthOf(llvm::Value *N, Expr *E);
