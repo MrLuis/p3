@@ -2629,6 +2629,23 @@ Q.FromBytes(Bytes);
   Strings must be UTF-8. The reader's bounds are proved with `p3 verify`.
 - Fields that are not known, groups among them, are passed over or kept.
 
+## Compression
+
+Unit `gzip` has the gzip format and the DEFLATE under it (RFC 1952 and 1951), of strings
+in memory:
+
+```pascal
+uses gzip;
+
+Small := GzipCompress(Text);               { or a level, from 1 (fast) to 9 (small) }
+Text := GzipDecompress(Small, 10000000);   { at most 10 MB }
+```
+
+What is not valid raises `EGzipError`, and what is larger than the limit (64 MB, if none
+is given) `EGzipTooLarge`: a few bytes can stand for a thousand times as many. `Deflate`
+and `Inflate` are the same without gzip's header and checksum. The sizes are about those
+of zlib at the same level.
+
 ## GUIDs and UUIDs
 
 `TGUID` is predeclared (as in Free Pascal) and `sysutils` has Free Pascal's
@@ -2926,6 +2943,9 @@ method of each of the four kinds.
   a name that ends in `-bin` may be any bytes.
 - **For all calls:** `Around` of a server runs in place of each handler (authentication,
   logs); `OnStart` and `OnEnd` of a channel see each call begin and end.
+- **Compression:** messages that come compressed with gzip are taken, and may not be
+  larger than `MaxReceiveBytes` when they are expanded. `Compress` of a server or a
+  channel sends them so, when that is smaller.
 - **Health:** `TGrpcHealth` (unit `grpchealth`) is the standard service
   `grpc.health.v1.Health`, by which load balancers and Kubernetes ask whether a server
   can take calls: `Health.Register(Server)`, then `Health.SetStatus(Greeter_Service, true)`.
