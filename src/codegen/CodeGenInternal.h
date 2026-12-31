@@ -362,11 +362,11 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::DenseMap<VarDecl *, FloatBound> VarFloatBounds;
   llvm::DenseMap<const llvm::Value *, FloatBound> FloatBounds;
   VarSet TrackableDynVars;
-  /// The pointer and the length of a local dynamic array, each in an alloca
-  /// of its own whose address goes nowhere, so that LLVM keeps them in
-  /// registers. The variable itself must stay in memory (its routine's
-  /// landing releases it), where any call may change it as far as LLVM knows:
-  /// each a[i] would load both again.
+  /// The pointer and the length of a dynamic array of the routine (a local or
+  /// a parameter that is not var), each in an alloca of its own whose address
+  /// goes nowhere, so that LLVM keeps them in registers. The variable itself
+  /// must stay in memory (its routine's landing releases it), where any call
+  /// may change it as far as LLVM knows: each a[i] would load both again.
   struct DynCopy {
     llvm::Value *Data = nullptr, *Len = nullptr;
   };
@@ -1092,7 +1092,8 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// the value of, whose length may be at hand (see DynCopies).
   llvm::Value *dynLength(llvm::Value *A, Expr *E = nullptr);
 
-  /// Chooses DynCopies for R, whose variables have their first values.
+  /// Chooses DynCopies for R, whose variables have their first values; the
+  /// parameters' are to be refreshed when those are stored.
   void initDynCopies(RoutineDecl *R, llvm::ArrayRef<VarDecl *> Locals);
 
   /// The copy of the dynamic array variable that E names, or null.

@@ -761,8 +761,8 @@ type
     cgLoopLo, cgLoopHi: int64;
     cgSliceLocal, cgSliceParam: boolean;
     cgSlicePtr, cgSliceLen: pointer;
-    { a local dynamic array's copy (see initDynCopies): the boxed addresses of
-      its pointer and of its length, or nil }
+    { a dynamic array's copy (see initDynCopies): the boxed addresses of its
+      pointer and of its length, or nil }
     cgArrData, cgArrLen: pointer;
     cgSliceVars: pointer; { PPtrList of slice local PDecls on a routine }
     { a routine's variable: in its frame record (slot cgSlot), else in
