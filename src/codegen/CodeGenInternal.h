@@ -598,6 +598,8 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
     bool Var, MayBeEmpty;
   };
   void emitEntryTexts(RoutineDecl *R, llvm::ArrayRef<EntryMemory> Refs);
+  llvm::Value *whenObject(llvm::Value *Obj,
+                          llvm::function_ref<llvm::Value *()> Get);
   void emitWithinType(llvm::Value *Addr, Type *T, llvm::StringRef Msg,
                       SourceLocation L);
 

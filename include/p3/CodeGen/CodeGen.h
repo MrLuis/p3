@@ -30,6 +30,7 @@ namespace p3 {
 class CheckDirectives;
 class ProgramDecl;
 class RoutineDecl;
+class FieldDecl;
 class VarDecl;
 class UnitDecl;
 class SourceManager;
@@ -95,6 +96,8 @@ struct CodeGenOptions {
   struct ProvedRoutine {
     std::set<std::string> Checks; ///< "file:line:col:kind"
     std::vector<const VarDecl *> Constants; ///< typed ones, read by it
+    /// Those of Self that it names (true: and changes).
+    std::vector<std::pair<const FieldDecl *, bool>> Fields;
   };
   std::map<const RoutineDecl *, ProvedRoutine> Elide;
   /// Where the checks left out are noted: file, line, column, message.

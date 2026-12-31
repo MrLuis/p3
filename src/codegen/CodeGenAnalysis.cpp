@@ -3772,6 +3772,15 @@ void CodeGenModule::emitWithinType(llvm::Value *Addr, Type *T,
 }
 
 
+/// R in the messages of its proof entry: M, or T.M.
+static std::string entryName(RoutineDecl *R) {
+  std::string Name = R->getName().Spelling.str();
+  if (R->isMethod() && R->getClass())
+    Name = R->getClass()->getName() + "." + Name;
+  return Name;
+}
+
+
 /// Checks the requires of R at its proof entry. The strings and the like that
 /// they make are released before the proved body is called, and when one fails
 /// (an exception that can be caught): see emitRoutineBody, which does the same.
@@ -3818,35 +3827,71 @@ void CodeGenModule::emitEntryRequires(RoutineDecl *R) {
 }
 
 
-/// The characters of the ansistrings that a proved routine is given, and of the
-/// typed constants that it reads, are memory of their own. A const string is not
+/// What Get loads from the object Obj, or nil if that is nil: a method that is
+/// called on nil goes on up to where it uses a field.
+llvm::Value *
+CodeGenModule::whenObject(llvm::Value *Obj,
+                          llvm::function_ref<llvm::Value *()> Get) {
+  llvm::BasicBlock *Before = B.GetInsertBlock();
+  auto *Some = newBlock("object"), *Next = newBlock("object.end");
+  B.CreateCondBr(B.CreateIsNull(Obj), Next, Some);
+  B.SetInsertPoint(Some);
+  llvm::Value *V = Get();
+  llvm::BasicBlock *From = B.GetInsertBlock();
+  B.CreateBr(Next);
+  B.SetInsertPoint(Next);
+  if (!V)
+    return nullptr;
+  llvm::PHINode *Phi = B.CreatePHI(B.getPtrTy(), 2);
+  Phi->addIncoming(llvm::ConstantPointerNull::get(B.getPtrTy()), Before);
+  Phi->addIncoming(V, From);
+  return Phi;
+}
+
+
+/// The characters of the ansistrings that a proved routine is given, of those in
+/// the fields that a method names, and of the typed constants that it reads, are
+/// memory of their own. A const string is not
 /// a copy: it must not change while the routine runs, so
 /// - no var parameter may be in them (F(s, s[1]));
 /// - no var string may be the only one to hold them (F(s, s)). A store to a
 ///   string that has other references makes a copy first, so two strings can
 ///   share characters as long as one that no var parameter is does too.
 /// (The routine itself holds a string by value: the first is all that matters.)
+/// A field that the method changes is as a var parameter here; one that it only
+/// reads holds its characters, as a typed constant does.
 void CodeGenModule::emitEntryTexts(RoutineDecl *R,
                                    llvm::ArrayRef<EntryMemory> Refs) {
   unsigned Vars = 0, VarTexts = 0;
-  for (VarDecl *P : R->getParams())
+  bool Given = false; // (something that a field can be)
+  for (VarDecl *P : R->getParams()) {
+    Given |= isByRef(P) || P->getType()->isOpenArray() ||
+             (P->isConstParam() && P->getType()->isAnsiString());
     if (P->isVarParam()) {
       ++Vars;
       VarTexts += P->getType()->isAnsiString();
     }
-  if (!Vars)
+  }
+  const auto &Fields = CGOpts.Elide.find(R)->second.Fields;
+  for (const auto &[F, Changes] : Fields)
+    VarTexts += Given && Changes && F->getType()->isAnsiString();
+  if (!Vars && !VarTexts)
     return;
-  std::string Name = R->getName().Spelling.str();
+  std::string Name = entryName(R);
   SourceLocation At = R->getLocation();
   const char *Why = ": its checks were removed for separate ones";
   llvm::SmallVector<EntryMemory, 4> Texts;
-  auto Add = [&](VarDecl *V, const std::string &What) {
-    llvm::Value *Start = B.CreateLoad(B.getPtrTy(), varAddress(V), "chars");
+  auto AddChars = [&](VarDecl *V, const std::string &What, llvm::Value *Start,
+                      bool Var) {
     llvm::Value *N = B.CreateSExt(
         astrCall("__pas_astr_length", B.getInt32Ty(), {Start}), B.getInt64Ty());
     Texts.push_back({V, What, Start,
                      B.CreateInBoundsGEP(B.getInt8Ty(), Start, N, "end"),
-                     V->isVarParam(), true});
+                     Var, true});
+  };
+  auto Add = [&](VarDecl *V, const std::string &What) {
+    AddChars(V, What, B.CreateLoad(B.getPtrTy(), varAddress(V), "chars"),
+             V->isVarParam());
   };
   for (VarDecl *P : R->getParams())
     if (P->getType()->isAnsiString())
@@ -3855,6 +3900,19 @@ void CodeGenModule::emitEntryTexts(RoutineDecl *R,
     if (C->getType()->isAnsiString())
       Add(const_cast<VarDecl *>(C),
           "typed constant '" + C->getName().Spelling.str() + "'");
+  for (const auto &[F, Changes] : Fields) {
+    auto *Field = const_cast<FieldDecl *>(F);
+    if (!Given || !F->getType()->isAnsiString())
+      continue;
+    llvm::Value *Self = varAddress(R->getSelfVar());
+    Self = B.CreateLoad(B.getPtrTy(), Self, "self");
+    llvm::Value *Start = whenObject(Self, [&]() -> llvm::Value * {
+      return B.CreateLoad(B.getPtrTy(),
+                          fieldAddress(Self, R->getClass(), Field), "chars");
+    });
+    AddChars(nullptr, "field '" + F->getName().Spelling.str() + "'", Start,
+             Changes);
+  }
 
   // Stops if Near, and the characters at Start have at most Limit references.
   auto Few = [&](llvm::Value *Near, llvm::Value *Start, llvm::Value *Limit,
@@ -3872,7 +3930,8 @@ void CodeGenModule::emitEntryTexts(RoutineDecl *R,
   };
   for (const EntryMemory &T : Texts)
     for (const EntryMemory &X : Refs) {
-      if (X.Of->getType()->isAnsiString() || (!X.Var && !T.Var))
+      // (a field is in the object, which is in no string)
+      if (!X.Of || X.Of->getType()->isAnsiString() || (!X.Var && !T.Var))
         continue;
       llvm::Value *Before = B.CreateICmpULT(X.Start, T.End);
       llvm::Value *After = B.CreateICmpULT(T.Start, X.End);
@@ -3889,8 +3948,8 @@ void CodeGenModule::emitEntryTexts(RoutineDecl *R,
   if (!VarTexts)
     return;
   for (const EntryMemory &S : Texts) {
-    if (!S.Of->isConstParam())
-      continue; // (a typed constant holds its characters itself)
+    if (!S.Of || !S.Of->isConstParam())
+      continue; // (a typed constant or a field holds its characters itself)
     llvm::Value *Same = nullptr; // how many var strings have them
     for (const EntryMemory &T : Texts)
       if (T.Var) {
@@ -3901,7 +3960,8 @@ void CodeGenModule::emitEntryTexts(RoutineDecl *R,
     llvm::Value *Near = B.CreateICmpNE(Same, B.getInt64(0));
     Near = B.CreateAnd(Near, B.CreateICmpULT(S.Start, S.End));
     Few(Near, S.Start, Same,
-        S.What + " of " + Name + " overlaps a var parameter" + Why);
+        S.What + " of " + Name + " overlaps a " +
+            (Vars ? "var parameter" : "field that it changes") + Why);
   }
 }
 
@@ -3912,7 +3972,9 @@ void CodeGenModule::emitEntryTexts(RoutineDecl *R,
 /// - parameters, and the typed constants read, hold values of their types;
 /// - the requires hold;
 /// - a var parameter overlaps no other by reference, nor a typed constant;
-/// - nor the characters of a string (emitEntryTexts).
+/// - nor the characters of a string (emitEntryTexts);
+/// - the fields that a method names hold values of their types too, and are none
+///   of its parameters, nor are the elements of a dynamic array.
 void CodeGenModule::emitProofEntry(RoutineDecl *R){
   llvm::Function *F = Functions[R];
   CurFn = F;
@@ -3928,7 +3990,7 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
   SliceParams.clear();
   B.SetCurrentDebugLocation(llvm::DebugLoc());
   B.SetInsertPoint(llvm::BasicBlock::Create(M.getContext(), "entry", F));
-  std::string Name = R->getName().Spelling.str();
+  std::string Name = entryName(R);
   SourceLocation At = R->getLocation();
 
   // The slots that the parameters have in the frame of the body (a string by
@@ -3940,8 +4002,16 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
       FrameSlots.erase(It);
     }
   llvm::SmallVector<EntryMemory, 8> Refs;
+  const unsigned ResultArg = needsLink(R) ? 1 : 0;
   unsigned ArgNo =
-      R->isFunction() && returnsByPointer(R->getResultType()) ? 1 : 0;
+      ResultArg + (R->isFunction() && returnsByPointer(R->getResultType()));
+  llvm::Value *Self = nullptr;
+  if (R->hasSelf()) {
+    Self = F->getArg(ArgNo++);
+    llvm::Value *Slot = B.CreateAlloca(B.getPtrTy(), nullptr, "self.addr");
+    LocalAddrs[R->getSelfVar()] = Slot;
+    B.CreateStore(Self, Slot);
+  }
   for (VarDecl *P : R->getParams()) {
     llvm::Value *Arg = F->getArg(ArgNo++);
     if (!isByRef(P) && P->getType()->isStructured() &&
@@ -4005,6 +4075,43 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
                                                  "end"),
                     false, false});
   }
+  const auto &Fields = CGOpts.Elide.find(R)->second.Fields;
+  if (llvm::any_of(Fields, [](const auto &X) {
+        return canBeOutside(X.first->getType());
+      }))
+    whenObject(Self, [&]() -> llvm::Value * {
+      for (const auto &[X, Changes] : Fields)
+        emitWithinType(fieldAddress(Self, R->getClass(),
+                                    const_cast<FieldDecl *>(X)),
+                       X->getType(),
+                       "field '" + X->getName().Spelling.str() + "' of " + Name +
+                           " is outside its type",
+                       At);
+      return nullptr;
+    });
+  for (const auto &[X, Changes] : Fields) {
+    if (!Params)
+      break;
+    auto *Field = const_cast<FieldDecl *>(X);
+    Type *T = X->getType();
+    std::string What = "field '" + X->getName().Spelling.str() + "'";
+    llvm::Value *Start = fieldAddress(Self, R->getClass(), Field);
+    Refs.push_back({nullptr, What, Start,
+                    B.CreateConstInBoundsGEP1_64(memType(T), Start, 1, "end"),
+                    Changes, false});
+    if (!T->isDynArray())
+      continue;
+    llvm::Value *Data = whenObject(Self, [&]() -> llvm::Value * {
+      return B.CreateLoad(B.getPtrTy(), Start, "data");
+    });
+    llvm::Value *N = astrCall("__pas_dyn_length", B.getInt64Ty(), {Data});
+    Refs.push_back(
+        {nullptr, What, Data,
+         B.CreateInBoundsGEP(
+             memType(llvm::cast<DynArrayType>(T)->getElementType()), Data, N,
+             "end"),
+         false, true});
+  }
   for (size_t I = 0; I < Params; ++I)
     for (size_t J = I + 1; J < Refs.size(); ++J) {
       const EntryMemory &X = Refs[I], &Y = Refs[J];
@@ -4030,7 +4137,7 @@ void CodeGenModule::emitProofEntry(RoutineDecl *R){
     FrameSlots[P] = Slot;
   llvm::CallInst *Call = B.CreateCall(ProvedFns[R], Args);
   if (R->isFunction() && returnsByPointer(R->getResultType()))
-    addResultCallAttrs(Call, 0, R->getResultType());
+    addResultCallAttrs(Call, ResultArg, R->getResultType());
   if (F->getReturnType()->isVoidTy())
     B.CreateRetVoid();
   else

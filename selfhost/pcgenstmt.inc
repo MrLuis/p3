@@ -11788,6 +11788,14 @@ begin
   end;
 end;
 
+{ r in the messages of its proof entry: M, or T.M. }
+function entryName(r: PDecl): string;
+begin
+  entryName := nm(r^.ident.spelling);
+  if (r^.methodKind <> mtNone) and (r^.ownerClass <> nil) then
+    entryName := nm(r^.ownerClass^.declName) + '.' + nm(r^.ident.spelling);
+end;
+
 { Checks the requires of r at its proof entry. The strings and the like that
   they make are released before the proved body is called, and when one fails
   (an exception that can be caught): see emitRoutineBody, which does the same. }
@@ -11854,14 +11862,44 @@ type
     isVar, mayBeEmpty: boolean;
   end;
 
-{ The characters of the ansistrings that a proved routine is given, and of the
-  typed constants that it reads, are memory of their own. A const string is not
+{ What a method loads from its object is loaded only if there is one: one that is
+  called on nil goes on up to where it uses a field. objectBegin starts that
+  part; objectEnd ends it, and gives v, or nil. }
+procedure objectBegin(const obj: TV; var before, next: PIRBlock);
+var
+  some: PIRBlock;
+begin
+  before := irInsertBlock;
+  some := irNewBlock('object');
+  next := irNewBlock('object.end');
+  irCondBr(irICmp('eq', obj, irNull, ''), next, some, false);
+  irSetInsertPoint(some);
+end;
+
+function objectEnd(const v: TV; before, next: PIRBlock): TV;
+var
+  from: PIRBlock;
+  phi: PIRInst;
+begin
+  from := irInsertBlock;
+  irBr(next);
+  irSetInsertPoint(next);
+  objectEnd := irPhi(irPtrT, '', phi);
+  irAddIncoming(phi, irNull, before);
+  irAddIncoming(phi, v, from);
+end;
+
+{ The characters of the ansistrings that a proved routine is given, of those in
+  the fields that a method names, and of the typed constants that it reads, are
+  memory of their own. A const string is not
   a copy: it must not change while the routine runs, so
   - no var parameter may be in them (F(s, s[1]));
   - no var string may be the only one to hold them (F(s, s)). A store to a
     string that has other references makes a copy first, so two strings can
     share characters as long as one that no var parameter is does too.
   (The routine itself holds a string by value: the first is all that matters.)
+  A field that the method changes is as a var parameter here; one that it only
+  reads holds its characters, as a typed constant does.
   refs: of PEntryMemory. }
 procedure emitEntryTexts(r: PDecl; const refs: TPtrList);
 const
@@ -11874,9 +11912,12 @@ var
   texts: TPtrList; { of PEntryMemory }
   e: PEncoded;
   t, x: PEntryMemory;
-  first: boolean;
+  first, given: boolean;
+  self_, start: TV;
+  from, next: PIRBlock;
 
-  procedure add(v: PDecl; const what: string);
+  procedure addChars(v: PDecl; const what: string; const start: TV;
+                     isVar: boolean);
   var
     m: PEntryMemory;
     n: TV;
@@ -11884,13 +11925,19 @@ var
     new(m);
     m^.decl := v;
     m^.what := what;
-    m^.start := irLoad(irPtrT, varAddress(v), 'chars');
+    m^.start := start;
     n := call1(classRuntime('__pas_astr_length', 'i32', 'ptr'), m^.start, '');
     n := irCast('sext', n, irI64, '');
     m^.end_ := irGEP1(irI8, m^.start, n, true, 'end');
-    m^.isVar := v^.varKind = vkVarParam;
+    m^.isVar := isVar;
     m^.mayBeEmpty := true;
     listAdd(texts, m);
+  end;
+
+  procedure add(v: PDecl; const what: string);
+  begin
+    addChars(v, what, irLoad(irPtrT, varAddress(v), 'chars'),
+             v^.varKind = vkVarParam);
   end;
 
   { Stops if near, and the characters at start have at most limit
@@ -11914,9 +11961,13 @@ var
 begin
   vars := 0;
   varTexts := 0;
+  given := false; { (something that a field can be) }
   for i := 0 to r^.params.count - 1 do
   begin
     p := PDecl(listGet(r^.params, i));
+    if isByRef(p) or (p^.varType^.kind = tyOpenArray) or
+       ((p^.varKind = vkConstParam) and (p^.varType^.kind = tyAnsiString)) then
+      given := true;
     if p^.varKind = vkVarParam then
     begin
       vars := vars + 1;
@@ -11924,9 +11975,14 @@ begin
         varTexts := varTexts + 1;
     end;
   end;
-  if vars = 0 then
+  e := PEncoded(r^.cgElide);
+  if given then
+    for i := 0 to e^.changes.count - 1 do
+      if PDecl(listGet(e^.changes, i))^.fieldType^.kind = tyAnsiString then
+        varTexts := varTexts + 1;
+  if (vars = 0) and (varTexts = 0) then
     exit;
-  name := nm(r^.ident.spelling);
+  name := entryName(r);
   listInit(texts);
   for i := 0 to r^.params.count - 1 do
   begin
@@ -11934,20 +11990,32 @@ begin
     if p^.varType^.kind = tyAnsiString then
       add(p, 'parameter ''' + nm(p^.ident.spelling) + '''');
   end;
-  e := PEncoded(r^.cgElide);
   for i := 0 to e^.constants.count - 1 do
   begin
     p := PDecl(listGet(e^.constants, i));
     if p^.varType^.kind = tyAnsiString then
       add(p, 'typed constant ''' + nm(p^.ident.spelling) + '''');
   end;
+  for i := 0 to e^.fields.count - 1 do
+  begin
+    p := PDecl(listGet(e^.fields, i));
+    if not given or (p^.fieldType^.kind <> tyAnsiString) then
+      continue;
+    self_ := irLoad(irPtrT, varAddress(r^.selfVar), 'self');
+    objectBegin(self_, from, next);
+    start := irLoad(irPtrT, fieldAddress(self_, r^.ownerClass, p), 'chars');
+    start := objectEnd(start, from, next);
+    addChars(nil, 'field ''' + nm(p^.ident.spelling) + '''', start,
+             listHasPtr(e^.changes, p));
+  end;
   for i := 0 to texts.count - 1 do
     for j := 0 to refs.count - 1 do
     begin
       t := PEntryMemory(listGet(texts, i));
       x := PEntryMemory(listGet(refs, j));
-      if (x^.decl^.varType^.kind = tyAnsiString) or
-         (not x^.isVar and not t^.isVar) then
+      if (x^.decl = nil) or (not x^.isVar and not t^.isVar) then
+        continue; { (a field is in the object, which is in no string) }
+      if x^.decl^.varType^.kind = tyAnsiString then
         continue;
       before := irICmp('ult', x^.start, t^.end_, '');
       after := irICmp('ult', t^.start, x^.end_, '');
@@ -11966,8 +12034,10 @@ begin
   for i := 0 to texts.count - 1 do
   begin
     t := PEntryMemory(listGet(texts, i));
+    if t^.decl = nil then
+      continue; { (a typed constant or a field holds its characters itself) }
     if t^.decl^.varKind <> vkConstParam then
-      continue; { (a typed constant holds its characters itself) }
+      continue;
     first := true; { same: how many var strings have them }
     for j := 0 to texts.count - 1 do
     begin
@@ -11983,8 +12053,12 @@ begin
     end;
     near := irICmp('ne', same, i64c(0), '');
     near := irBin('and', near, irICmp('ult', t^.start, t^.end_, ''), '');
+    if vars > 0 then
+      msg := 'var parameter'
+    else
+      msg := 'field that it changes';
     few(near, t^.start, same,
-        t^.what + ' of ' + name + ' overlaps a var parameter' + why);
+        t^.what + ' of ' + name + ' overlaps a ' + msg + why);
   end;
 end;
 
@@ -11994,14 +12068,19 @@ end;
   - parameters, and the typed constants read, hold values of their types;
   - the requires hold;
   - a var parameter overlaps no other by reference, nor a typed constant;
-  - nor the characters of a string (emitEntryTexts). }
+  - nor the characters of a string (emitEntryTexts);
+  - the fields that a method names hold values of their types too, and are none of
+    its parameters, nor are the elements of a dynamic array. }
 procedure emitProofEntry(r: PDecl);
 var
   f, g: PIRFunc;
-  i, j, argNo, numParams: longint;
+  i, j, argNo, numParams, resultArg: longint;
   p: PDecl;
   t: PType;
   name, what: string;
+  self_: TV;
+  from, next: PIRBlock;
+  outside: boolean;
   arg, slot, start, desc, data, n, before, after, both, res: TV;
   refs: TPtrList; { of PEntryMemory }
   inBody: TPtrList; { of PDecl: the parameters in the frame of the body }
@@ -12036,7 +12115,7 @@ begin
   irBeginBody(f);
   irSetDebugLoc(nil);
   irSetInsertPoint(irNewBlock('entry'));
-  name := nm(r^.ident.spelling);
+  name := entryName(r);
   listInit(refs);
   { the slots that the parameters have in the frame of the body (a string by
     value has one) are not here }
@@ -12051,8 +12130,23 @@ begin
     end;
   end;
   argNo := 0;
-  if r^.isFunction and returnsByPointer(r^.resultType) then
+  if needsLink(r) then
     argNo := 1;
+  resultArg := -1;
+  if r^.isFunction and returnsByPointer(r^.resultType) then
+  begin
+    resultArg := argNo;
+    argNo := argNo + 1;
+  end;
+  self_ := irNull;
+  if hasSelf(r) then
+  begin
+    self_ := irArg(f, argNo);
+    argNo := argNo + 1;
+    slot := irAlloca(irPtrT, 'self.addr');
+    r^.selfVar^.cgLocal := irBox(slot);
+    irStore(self_, slot);
+  end;
   for i := 0 to r^.params.count - 1 do
   begin
     p := PDecl(listGet(r^.params, i));
@@ -12124,6 +12218,40 @@ begin
     add(p, what, start, irGEP1(memType(t), start, i64c(1), true, 'end'), false,
         false);
   end;
+  outside := false;
+  for i := 0 to e^.fields.count - 1 do
+    if canBeOutside(PDecl(listGet(e^.fields, i))^.fieldType) then
+      outside := true;
+  if outside then
+  begin
+    objectBegin(self_, from, next);
+    for i := 0 to e^.fields.count - 1 do
+    begin
+      p := PDecl(listGet(e^.fields, i));
+      emitWithinType(fieldAddress(self_, r^.ownerClass, p), p^.fieldType,
+                     'field ''' + nm(p^.ident.spelling) + ''' of ' + name +
+                     ' is outside its type', r^.loc);
+    end;
+    irBr(next);
+    irSetInsertPoint(next);
+  end;
+  if numParams > 0 then
+    for i := 0 to e^.fields.count - 1 do
+    begin
+      p := PDecl(listGet(e^.fields, i));
+      t := p^.fieldType;
+      what := 'field ''' + nm(p^.ident.spelling) + '''';
+      start := fieldAddress(self_, r^.ownerClass, p);
+      add(nil, what, start, irGEP1(memType(t), start, i64c(1), true, 'end'),
+          listHasPtr(e^.changes, p), false);
+      if t^.kind <> tyDynArray then
+        continue;
+      objectBegin(self_, from, next);
+      data := objectEnd(irLoad(irPtrT, start, 'data'), from, next);
+      n := call1(classRuntime('__pas_dyn_length', 'i64', 'ptr'), data, '');
+      add(nil, what, data, irGEP1(memType(t^.dynElement), data, n, true, 'end'),
+          false, true);
+    end;
   for i := 0 to numParams - 1 do
     for j := i + 1 to refs.count - 1 do
     begin
@@ -12147,7 +12275,7 @@ begin
     PDecl(listGet(inBody, i))^.cgInFrame := true;
   bufInit(args);
   for i := 0 to f^.params.count - 1 do
-    if (i = 0) and (argNo = 1) then
+    if i = resultArg then
       irArgsAddAttr(args, irArg(f, i), resultCallAttr(r^.resultType))
     else
       irArgsAdd(args, irArg(f, i));

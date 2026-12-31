@@ -105,7 +105,8 @@ rule it relies on is written here and shown by a test in `tests/run/`
   --fverify-strict`) also asks for what is otherwise assumed: that a value
   converted to such a type fits, that a value or an array given to a routine,
   copied or returned holds values of its type, and that a `for` loop's bounds
-  fit its variable. The routine's own parameters are checked when the program
-  runs, by the entry the compiler makes (O6 too).
+  fit its variable. The routine's own parameters, and the fields of `Self` that a
+  method names, are checked when the program runs, by the entry the compiler makes
+  (O6 too).
 - `{$R-}` and `{$Q-}` code is checked against the rules in force there: an
   unchecked index is still an obligation, because it is undefined behavior.

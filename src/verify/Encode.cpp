@@ -1799,6 +1799,7 @@ private:
       R.NotElidable = Why;
   }
   void elidability();
+  void methodElidability();
 
   /// A routine with a modifies clause changes nothing outside it that the
   /// clause does not name.
@@ -7187,15 +7188,66 @@ void Encoder::run() {
     R.Ends = "yes";
 }
 
+/// The same for the method Cur: the object is one more thing that it is given.
+/// Its fields are what the entry looks at, so all that the proof takes for
+/// granted must be of them, and not of another object that they lead to.
+void Encoder::methodElidability() {
+  VarDecl *Self = Cur->getSelfVar();
+  if (!isSelf(Self) || Cur->getClass()->hasSelfByReference()) {
+    notElidable("it is not a method of an object");
+    return;
+  }
+  if (!SelfRef.empty())
+    notElidable("it uses Self as a value");
+  const Reach &All = reachOf(Cur);
+  if (!All.Done || All.All || All.Partly || All.PartlyModified)
+    notElidable("it calls a routine that may change any field");
+  // Something else may be a dynamic array that it changes: elements that it gets
+  // by reference, but also a local variable that is the same array.
+  bool Refs = false, Arrays = false;
+  for (const VarDecl *P : Cur->getParams())
+    Refs |= P->isVarParam() || P->isOutParam() ||
+            (P->isConstParam() && valuesOf(P->getType()).Sort.empty() &&
+             !P->getType()->isAnsiString());
+  for (const Var &V : Vars)
+    Arrays |= V.IsArray && V.A.Dyn && !isSelf(V.D);
+  for (FieldDecl *F : allFieldsOf(Self->getType())) {
+    const bool Changes = All.Modified.contains(F);
+    if (!Changes && !All.Named.contains(F))
+      continue;
+    std::string Name = "the field '" + F->getName().Spelling.str() + "'";
+    Values V = valuesOf(F->getType());
+    ArrayInfo A;
+    const bool Array = V.Sort.empty() && arrayOf(F->getType(), A);
+    if (V.Sort == Ptr || (V.Sort.empty() && !Array))
+      notElidable(Name + " is of a type that cannot be checked");
+    else if (partial(V) && !(getOrdinalBounds(F->getType()).Lo <= 0 &&
+                             getOrdinalBounds(F->getType()).Hi >= 0))
+      // (a new object has 0 there, until it is set)
+      notElidable(Name + " is of a type without 0");
+    else if (Array && !A.String && partial(A.Elem))
+      notElidable(Name + " is an array of a type with a range");
+    if (Array && A.Dyn) {
+      Arrays |= Changes;
+      if (F->getType()->isOpenArray())
+        notElidable(Name + " is of a type that cannot be checked");
+    }
+    R.Fields.push_back({F, Changes});
+  }
+  if (Refs && Arrays)
+    notElidable("it changes a dynamic array, and gets a parameter by reference");
+}
+
 /// Can the proofs of Cur remove its checks? Only if all that they rest on can
 /// be checked where code that is not proved calls it: see the entry check in
 /// the code generator (emitProofEntry), which knows these kinds of parameters.
 void Encoder::elidability() {
   if (Own)
     notElidable("it is not a routine");
-  if (Cur->getClass() || Cur->getClassName().isValid() || Cur->isAsync() ||
-      Cur->isIterator() || Cur->isVarArgs())
+  if (Cur->isAsync() || Cur->isIterator() || Cur->isVarArgs())
     notElidable("it is not a plain routine");
+  if (Cur->getClass() || Cur->getClassName().isValid())
+    methodElidability();
   if (Cur->getParent())
     notElidable("it is a nested routine");
   if (!ObjList.empty())
@@ -7345,6 +7397,7 @@ struct Walker {
       R.Callees.clear();
       R.Relied.clear();
       R.Constants.clear();
+      R.Fields.clear();
     };
     if ((First.ChangesAll || First.HasLoops) && R.Unsupported.empty()) {
       Clear();

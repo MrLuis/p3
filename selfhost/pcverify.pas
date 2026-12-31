@@ -23,6 +23,9 @@ type
     keeps: string;       { why its checks are not removed ('': they can be) }
     callees: TPtrList;   { of PDecl: whose contracts are relied on }
     constants: TPtrList; { of PDecl: the typed constants it reads }
+    { of a method, the fields of Self that it names, and those of them that it, or
+      a routine that it calls, changes; of PDecl }
+    fields, changes: TPtrList;
     checks: TPtrList;    { of PName: 'file:line:col:kind' }
   end;
 
@@ -267,7 +270,7 @@ const
 var
   isoModulo, overflowOn, rangeOn, noEnsures, strictOn: boolean;
   notElidable: string;      { why its proofs cannot remove checks }
-  callees, constants: TPtrList; { of PDecl }
+  callees, constants, selfFields, selfChanges: TPtrList; { of PDecl }
   checkKeys: TPtrList;      { of PName }
   cur: PDecl;               { the routine being encoded }
   { cur stands for the statements of a program or of a unit's initialization:
@@ -387,7 +390,7 @@ type
     hasVarParams, hasRefArrays, usesPtr, quiet, inClause, inEnsuresClause,
     inOld, changesAll, haveKnown, hasLoops, into, usesObjects: boolean;
     notElidable, path, unknownWhy, selfRef, noEnd, measure: string;
-    callees, constants, checkKeys, vars, state, counters, guesses, reasons,
+    callees, constants, selfFields, selfChanges, checkKeys, vars, state, counters, guesses, reasons,
     seenStatements, reading, boundLength, oldBoundLength, quantified, names,
     records, objList, creates, ownable, reassigned, boundField, oldBoundField,
     bound, oldBound, oldState, paramsRead, trusted, relied, preload, known_,
@@ -411,6 +414,8 @@ begin
   s.notElidable := notElidable;
   s.callees := callees;
   s.constants := constants;
+  s.selfFields := selfFields;
+  s.selfChanges := selfChanges;
   s.checkKeys := checkKeys;
   s.cur := cur;
   s.isBlock := isBlock;
@@ -492,6 +497,8 @@ begin
   notElidable := s.notElidable;
   callees := s.callees;
   constants := s.constants;
+  selfFields := s.selfFields;
+  selfChanges := s.selfChanges;
   checkKeys := s.checkKeys;
   cur := s.cur;
   isBlock := s.isBlock;
@@ -6445,6 +6452,8 @@ begin
   notElidable := '';
   listInit(callees);
   listInit(constants);
+  listInit(selfFields);
+  listInit(selfChanges);
   listInit(checkKeys);
   quiet := false;
   inClause := false;
@@ -10663,6 +10672,95 @@ begin
   end;
 end;
 
+{ The same for the method cur: the object is one more thing that it is given.
+  Its fields are what the entry looks at, so all that the proof takes for granted
+  must be of them, and not of another object that they lead to. }
+procedure methodElidability;
+var
+  i: longint;
+  self_, p, f: PDecl;
+  all_: PReach;
+  refs, arrays, changes, isArray: boolean;
+  name: string;
+  v: TValues;
+  a: TArrayInfo;
+  bd: TOrdinalBounds;
+  zero: boolean;
+  fields: TPtrList;
+begin
+  self_ := cur^.selfVar;
+  isArray := not isSelf(self_);
+  if not isArray then
+    isArray := (cur^.ownerClass^.classRecord <> nil) or
+               (cur^.ownerClass^.classHelperFor <> nil);
+  if isArray then
+  begin
+    keepChecks('it is not a method of an object');
+    exit;
+  end;
+  if selfRef <> '' then
+    keepChecks('it uses Self as a value');
+  all_ := reachOf(cur);
+  if not all_^.done or all_^.all_ or all_^.partly or all_^.partlyModified then
+    keepChecks('it calls a routine that may change any field');
+  { something else may be a dynamic array that it changes: elements that it gets
+    by reference, but also a local variable that is the same array }
+  refs := false;
+  arrays := false;
+  for i := 0 to cur^.params.count - 1 do
+  begin
+    p := PDecl(listGet(cur^.params, i));
+    v := valuesOf(p^.varType);
+    if (p^.varKind = vkVarParam) or p^.isOut or
+       ((p^.varKind = vkConstParam) and (v.sort = 0) and
+        (p^.varType^.kind <> tyAnsiString)) then
+      refs := true;
+  end;
+  for i := 0 to vars.count - 1 do
+    if varAt(i)^.isArray and varAt(i)^.info.isDyn and
+       not isSelf(varAt(i)^.decl) then
+      arrays := true;
+  fields := self_^.varType^.classAllFields;
+  for i := 0 to fields.count - 1 do
+  begin
+    f := PDecl(listGet(fields, i));
+    changes := inDecls(all_^.modified, f);
+    if not changes and not inDecls(all_^.named, f) then
+      continue;
+    name := 'the field ''' + nameStr(f^.ident.spelling) + '''';
+    v := valuesOf(f^.fieldType);
+    isArray := false;
+    if v.sort = 0 then
+      isArray := arrayOf(f^.fieldType, a);
+    zero := true;
+    if partial(v) then
+    begin
+      bd := getOrdinalBounds(f^.fieldType);
+      zero := (bd.lo <= 0) and (bd.hi >= 0);
+    end;
+    if (v.sort = sortPtr) or ((v.sort = 0) and not isArray) then
+      keepChecks(name + ' is of a type that cannot be checked')
+    else if not zero then { (a new object has 0 there, until it is set) }
+      keepChecks(name + ' is of a type without 0')
+    else if isArray then
+      if not a.isString and partial(a.elem) then
+        keepChecks(name + ' is an array of a type with a range');
+    if isArray then
+      if a.isDyn then
+      begin
+        if changes then
+          arrays := true;
+        if f^.fieldType^.kind = tyOpenArray then
+          keepChecks(name + ' is of a type that cannot be checked');
+      end;
+    listAdd(selfFields, f);
+    if changes then
+      listAdd(selfChanges, f);
+  end;
+  if refs and arrays then
+    keepChecks('it changes a dynamic array, and gets a parameter by reference');
+end;
+
 { Can the proofs of cur remove its checks? Only if all that they rest on can be
   checked where code that is not proved calls it: see the entry check in the
   code generator (emitProofEntry), which knows these kinds of parameters. }
@@ -10678,9 +10776,10 @@ var
 begin
   if isBlock then
     keepChecks('it is not a routine');
-  if (cur^.ownerClass <> nil) or identValid(cur^.methodClassName) or
-     (cur^.asyncType <> nil) or (cur^.iterType <> nil) or cur^.isVarArgs then
+  if (cur^.asyncType <> nil) or (cur^.iterType <> nil) or cur^.isVarArgs then
     keepChecks('it is not a plain routine');
+  if (cur^.ownerClass <> nil) or identValid(cur^.methodClassName) then
+    methodElidability;
   if cur^.parent <> nil then
     keepChecks('it is a nested routine');
   if objList.count > 0 then
@@ -11186,6 +11285,8 @@ begin
     r^.keeps := notElidable;
     r^.callees := callees;
     r^.constants := constants;
+    r^.fields := selfFields;
+    r^.changes := selfChanges;
     r^.checks := checkKeys;
     listAdd(encoded, r);
   end;
