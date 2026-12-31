@@ -8822,7 +8822,8 @@ begin
     isBooleanVector := t^.vecElement^.kind = tyBoolean;
 end;
 
-{ The text of a string or char constant (added to b), if e is one. }
+{ The text of a string or char constant (added to b), if e is one. Chr(300) is
+  none: it keeps its check. }
 function constantText(e: PNode; var b: TBuf): boolean;
 var
   c: TConstant;
@@ -8835,7 +8836,8 @@ begin
     bufAddChars(b, c.value.strVal^.chars, 0, c.value.strVal^.len);
     exit(true);
   end;
-  if (c.value.kind = ckOrdinal) and (getBase(c.ty)^.kind = tyChar) then
+  if (c.value.kind = ckOrdinal) and (getBase(c.ty)^.kind = tyChar) and
+     (c.value.intVal >= 0) and (c.value.intVal <= 255) then
   begin
     bufAddChar(b, chr(c.value.intVal));
     exit(true);
