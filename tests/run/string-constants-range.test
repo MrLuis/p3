@@ -1,0 +1,54 @@
+; A character outside #0..#255 is no part of a string constant: 'w' + Chr(300)
+; is a concatenation that the program makes, with Chr's own check. It was cut
+; to 8 bits (p3) or stopped the compiler (p3-self).
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc %t/write.pas -o %t/write
+; RUN: not %t/write 2>&1 | FileCheck %s --check-prefix=RANGE
+; RUN: %p3 --mode=tp %t/assign.pas -o %t/assign
+; RUN: not %t/assign 2>&1 | FileCheck %s --check-prefix=RANGE
+; RUN: not %p3 --mode=objfpc %t/const.pas -o %t/const 2>&1 | FileCheck %s --check-prefix=CONST
+; RUN: %p3 --mode=objfpc %t/good.pas -o %t/good
+; RUN: %t/good | FileCheck %s --check-prefix=GOOD
+;
+; RANGE: before
+; RANGE-NEXT: Runtime error: 'chr' argument out of range
+; RANGE-NOT: after
+;
+; CONST: const.pas:3:7: error: constant value must be a constant
+; CONST: const.pas:4:7: error: constant value must be a constant
+; CONST-NOT: error:
+;
+; GOOD: 3 0 255 119
+; GOOD-NEXT: TRUE 2
+
+;--- write.pas
+program write_;
+begin
+  Writeln('before');
+  Writeln('w' + 'x' + Chr(8989) + 'z');
+  Writeln('after');
+end.
+;--- assign.pas
+program assign_;
+var
+  s: string;
+begin
+  Writeln('before');
+  s := Chr(-1) + 'w';
+  Writeln('after');
+end.
+;--- const.pas
+program const_;
+const
+  A = 'w' + Chr(300);
+  B = Chr(256) + 'w';
+begin
+end.
+;--- good.pas
+program good;
+const
+  S = Chr(0) + #255 + 'w';
+begin
+  Writeln(Length(S), ' ', Ord(S[1]), ' ', Ord(S[2]), ' ', Ord(S[3]));
+  Writeln('w' + Chr(255) = 'w'#255, ' ', Length('w' + Chr(255)));
+end.

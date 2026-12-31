@@ -69,7 +69,7 @@ interface
 uses netgrpc_needs_mode_objfpc;
 {$ELSE}
 
-uses sysutils, threading, netasync, nettls, nethttp2, protobuf, hashes, gzip;
+uses sysutils, threading, netasync, nettls, httpstream, nethttp2, protobuf, hashes, gzip;
 
 const
   { the largest message taken, unless MaxReceiveBytes says otherwise }
@@ -117,7 +117,7 @@ type
     task itself is cancelled. }
   TGrpcCall = class
   private
-    FStream: THttp2Stream;
+    FStream: THttpStream;
     FMax: Integer;
     FPart: string;                  { bytes that came; used up to FUsed }
     FUsed: Integer;
@@ -162,7 +162,7 @@ type
     function TimeLeft: Integer;
     { the last message received came compressed }
     property WasCompressed: Boolean read FWasCompressed;
-    property Stream: THttp2Stream read FStream;
+    property Stream: THttpStream read FStream;
   end;
 
   { A call, for its handler. }
@@ -170,7 +170,7 @@ type
   private
     FMethod: string;
     FAnswered: Boolean;             { the headers were sent }
-    FHeaders, FTrailers: THttp2Headers;
+    FHeaders, FTrailers: THttpHeaders;
     function Encoding: string; override;
     procedure BadEncoding(const Name: string); override;
     procedure Ready; override;
@@ -225,9 +225,9 @@ type
     constructor Create;
     { Path: /package.Service/Method, as the .proto file spells them }
     procedure Add(const Path: string; Handler: TGrpcHandler);
-    { answers one HTTP/2 request: a THttp2Handler, for a server that has
-      others too }
-    procedure Answer(Stream: THttp2Stream);
+    { answers one request, for a server that has others too: call it from that
+      one's handler. What carries the stream does not matter }
+    procedure Answer(Stream: THttpStream);
     { Serves the connections of Listener (on the pool); does not return.
       With TLS, Config.AlpnProtocols has to have 'h2'. }
     function Serve(Listener: TSocket): async;
@@ -305,8 +305,8 @@ type
     procedure Drop(Line: TGrpcLine);
     function Connect: THttp2Client;
     function Borrow: TGrpcLine;
-    procedure Start(Call: TGrpcClientCall; const Headers: THttp2Headers);
-    function Starting(Call: TGrpcClientCall; const Headers: THttp2Headers): async;
+    procedure Start(Call: TGrpcClientCall; const Headers: THttpHeaders);
+    function Starting(Call: TGrpcClientCall; const Headers: THttpHeaders): async;
     procedure Close;
   public
     constructor Create;
@@ -379,9 +379,9 @@ function GrpcOptions(TimeoutMs: Integer): TGrpcOptions;
 { NOT_FOUND for gsNotFound }
 function GrpcStatusName(Status: TGrpcStatus): string;
 { what a client makes of an answer that has no grpc-status: by the HTTP
-  status, or the code of the HTTP/2 error that ended it }
+  status, or by why its stream ended }
 function GrpcStatusOfHttp(Status: Integer): TGrpcStatus;
-function GrpcStatusOfHttp2(Code: Cardinal): TGrpcStatus;
+function GrpcStatusOfBroken(Why: THttpBroken): TGrpcStatus;
 { grpc-message: percent-encoded (what is not valid there stays as it is) }
 function GrpcEncodeMessage(const S: string): string;
 function GrpcDecodeMessage(const S: string): string;
@@ -454,13 +454,13 @@ begin
 end;
 
 { (doc/PROTOCOL-HTTP2.md, "Errors") }
-function GrpcStatusOfHttp2(Code: Cardinal): TGrpcStatus;
+function GrpcStatusOfBroken(Why: THttpBroken): TGrpcStatus;
 begin
-  case Code of
-    H2RefusedStream: Result := gsUnavailable;
-    H2Cancel: Result := gsCancelled;
-    H2EnhanceYourCalm: Result := gsResourceExhausted;
-    H2InadequateSecurity: Result := gsPermissionDenied;
+  case Why of
+    hbRefused: Result := gsUnavailable;
+    hbCancelled: Result := gsCancelled;
+    hbOverload: Result := gsResourceExhausted;
+    hbSecurity: Result := gsPermissionDenied;
   else
     Result := gsInternal;
   end;
@@ -589,7 +589,7 @@ begin
 end;
 
 { Name and Value as a header }
-function MetadataHeader(const Name, Value: string): THttp2Header;
+function MetadataHeader(const Name, Value: string): THttpHeader;
 var
   i: Integer;
 begin
@@ -600,17 +600,17 @@ begin
   if (Name = '') or (Copy(Name, 1, 5) = 'grpc-') or (Name = 'te') or (Name = 'content-type') then
     raise EGrpcError.Create(gsInternal, 'netgrpc: the metadata "' + Name + '" is gRPC''s own');
   if IsBin(Name) then
-    exit(Http2Header(Name, EncodeBin(Value)));
+    exit(HttpHeader(Name, EncodeBin(Value)));
   for i := 1 to Length(Value) do
     if not (Value[i] in [' '..'~']) then
       raise EGrpcError.Create(gsInternal, 'netgrpc: the value of "' + Name +
                               '" is not printable ASCII (name it ' + Name + '-bin to send any bytes)');
-  Result := Http2Header(Name, Trim(Value));
+  Result := HttpHeader(Name, Trim(Value));
 end;
 
 { the program's of these headers. Values of a -bin one may come joined with
   commas; one that is not base64 is left out. }
-function MetadataOf(const Headers: THttp2Headers): TGrpcMetadata;
+function MetadataOf(const Headers: THttpHeaders): TGrpcMetadata;
 var
   i, k: Integer;
   rest, value: string;
@@ -758,25 +758,25 @@ end;
 { E ended a wait: what it is for gRPC }
 procedure TGrpcCall.Failed(E: Exception);
 var
-  s: EHttp2StreamError;
+  s: EHttpStreamBroken;
 begin
-  if E is EHttp2Timeout then
+  if E is EHttpStreamTimeout then
   begin
     FStream.Cancel;
     Stop(gsDeadlineExceeded, TimeIsOver);
   end;
   { (the other end may have seen it first) }
-  if (E is EHttp2StreamError) and (EHttp2StreamError(E).ErrorCode = H2Cancel) and
+  if (E is EHttpStreamBroken) and (EHttpStreamBroken(E).Why = hbCancelled) and
      (TimeLeft = 0) then
     Stop(gsDeadlineExceeded, TimeIsOver);
-  if E is EHttp2StreamError then
+  if E is EHttpStreamBroken then
   begin
-    s := EHttp2StreamError(E);
-    if s.ErrorCode = H2RefusedStream then
+    s := EHttpStreamBroken(E);
+    if s.Why = hbRefused then
       FRefused := true;
     if s.Lost then
       Stop(gsUnavailable, E.Message);
-    Stop(GrpcStatusOfHttp2(s.ErrorCode), E.Message);
+    Stop(GrpcStatusOfBroken(s.Why), E.Message);
   end;
   Stop(gsInternal, E.Message);
 end;
@@ -795,7 +795,7 @@ begin
   try
     FPart := FStream.Read;
   except
-    on E: EHttp2Error do
+    on E: EHttpStreamError do
       Failed(E);
   end;
   Result := FPart <> '';
@@ -920,7 +920,7 @@ begin
   try
     FStream.Write(Bytes, Last);
   except
-    on E: EHttp2Error do
+    on E: EHttpStreamError do
       Failed(E);
   end;
 end;
@@ -949,7 +949,7 @@ begin
   Stop(gsUnimplemented, 'netgrpc: messages compressed with ' + Name + ' are not supported');
 end;
 
-procedure AddHeader(var H: THttp2Headers; const One: THttp2Header);
+procedure AddHeader(var H: THttpHeaders; const One: THttpHeader);
 begin
   SetLength(H, Length(H) + 1);
   H[High(H)] := One;
@@ -963,22 +963,22 @@ end;
 
 procedure TGrpcServerCall.SendHeaders;
 var
-  h: THttp2Headers;
+  h: THttpHeaders;
   i: Integer;
 begin
   if FAnswered then
     exit;
   FAnswered := true;
-  AddHeader(h, Http2Header('content-type', ContentType));
+  AddHeader(h, HttpHeader('content-type', ContentType));
   FGzip := Compress and HasGzip(FStream.Header('grpc-accept-encoding'));
   if FGzip then
-    AddHeader(h, Http2Header('grpc-encoding', 'gzip'));
+    AddHeader(h, HttpHeader('grpc-encoding', 'gzip'));
   for i := 0 to High(FHeaders) do
     AddHeader(h, FHeaders[i]);
   try
     FStream.SendHeaders(200, h);
   except
-    on E: EHttp2Error do
+    on E: EHttpStreamError do
       Failed(E);
   end;
 end;
@@ -1018,12 +1018,12 @@ end;
 { the end of the call: trailers, or headers only when nothing was sent }
 procedure TGrpcServerCall.Finish(Status: TGrpcStatus; const Text, Details: string);
 var
-  h: THttp2Headers;
+  h: THttpHeaders;
   i: Integer;
 
   procedure Add(const Name, Value: string);
   begin
-    AddHeader(h, Http2Header(Name, Value));
+    AddHeader(h, HttpHeader(Name, Value));
   end;
 
 begin
@@ -1098,7 +1098,7 @@ begin
     Handler(Call);
 end;
 
-procedure TGrpcServer.Answer(Stream: THttp2Stream);
+procedure TGrpcServer.Answer(Stream: THttpStream);
 var
   call: TGrpcServerCall;
   m: TGrpcMethod;
@@ -1107,12 +1107,12 @@ var
 begin
   if Stream.Header(':method') <> 'POST' then
   begin
-    Stream.SendHeaders(405, [Http2Header('allow', 'POST')], true);
+    Stream.SendHeaders(405, [HttpHeader('allow', 'POST')], true);
     exit;
   end;
   if not IsGrpc(Stream.Header('content-type')) then
   begin
-    Stream.SendHeaders(415, [Http2Header('accept-post', ContentType)], true);
+    Stream.SendHeaders(415, [HttpHeader('accept-post', ContentType)], true);
     exit;
   end;
   call := TGrpcServerCall.Create;
@@ -1153,7 +1153,7 @@ begin
           call.Finish(gsUnknown, 'an error whose status is OK', '')
         else
           call.Finish(E.Code, E.Message, E.Details);
-      on E: EHttp2Error do
+      on E: EHttpStreamError do
         raise;                  { the call is over: there is nobody to tell }
       on E: EOperationCancelled do
         if call.TimeLeft = 0 then
@@ -1402,34 +1402,34 @@ end;
 { the answer's headers; one that is not gRPC's has no messages }
 function TGrpcClientCall.Before: Boolean;
 var
-  h: THttp2Headers;
+  h: THttpHeaders;
 begin
   if FChecked then
     exit(true);
   try
     h := FStream.Headers;
   except
-    on E: EHttp2Error do
+    on E: EHttpStreamError do
       Failed(E);
   end;
   FChecked := true;
-  Result := (Http2Value(h, 'grpc-status') = '') and (FStream.Status = 200) and
-            IsGrpc(Http2Value(h, 'content-type'));
+  Result := (HttpValue(h, 'grpc-status') = '') and (FStream.Status = 200) and
+            IsGrpc(HttpValue(h, 'content-type'));
 end;
 
 { how the server ended it: in the trailers, or the headers when there is
   nothing else }
 procedure TGrpcClientCall.AtEnd;
 var
-  h: THttp2Headers;
+  h: THttpHeaders;
   value, details: string;
   code: Integer;
 begin
   FEnded := true;
   h := FStream.Trailers;
-  if Http2Value(h, 'grpc-status') = '' then
+  if HttpValue(h, 'grpc-status') = '' then
     h := FStream.Headers;
-  value := Http2Value(h, 'grpc-status');
+  value := HttpValue(h, 'grpc-status');
   if value = '' then
     Stop(GrpcStatusOfHttp(FStream.Status),
          'netgrpc: the answer has no grpc-status (its HTTP status is ' +
@@ -1443,8 +1443,8 @@ begin
   if (code < 1) or (code > Ord(High(TGrpcStatus))) then
     code := Ord(gsUnknown);
   FStatus := TGrpcStatus(code);
-  DecodeBin(Http2Value(h, 'grpc-status-details-bin'), details);
-  raise EGrpcError.Create(TGrpcStatus(code), GrpcDecodeMessage(Http2Value(h, 'grpc-message')), details);
+  DecodeBin(HttpValue(h, 'grpc-status-details-bin'), details);
+  raise EGrpcError.Create(TGrpcStatus(code), GrpcDecodeMessage(HttpValue(h, 'grpc-message')), details);
 end;
 
 procedure TGrpcClientCall.Cut;
@@ -1455,7 +1455,7 @@ end;
 
 function TGrpcClientCall.Encoding: string;
 begin
-  Result := Http2Value(FStream.Headers, 'grpc-encoding');
+  Result := HttpValue(FStream.Headers, 'grpc-encoding');
 end;
 
 procedure TGrpcClientCall.BadEncoding(const Name: string);
@@ -1473,15 +1473,15 @@ begin
   try
     FStream.Write(Bytes, Last);
   except
-    on E: EHttp2Error do
+    on E: EHttpStreamError do
     begin
       { if the server has said how the call ended, that is it }
       if Length(FStream.Trailers) = 0 then
         try
-          if Http2Value(FStream.Headers, 'grpc-status') = '' then
+          if HttpValue(FStream.Headers, 'grpc-status') = '' then
             Failed(E);
         except
-          on EHttp2Error do
+          on EHttpStreamError do
             Failed(E);
         end;
       AtEnd;
@@ -1505,7 +1505,7 @@ function TGrpcClientCall.AllHeaders: TGrpcMetadata;
 begin
   { (waits, and says why there are none) }
   if Before then ;
-  if Http2Value(FStream.Headers, 'grpc-status') <> '' then
+  if HttpValue(FStream.Headers, 'grpc-status') <> '' then
     exit(nil);                 { trailers only }
   Result := MetadataOf(FStream.Headers);
 end;
@@ -1522,7 +1522,7 @@ begin
   if Length(FStream.Trailers) > 0 then
     exit(MetadataOf(FStream.Trailers));
   Result := nil;
-  if Http2Value(FStream.Headers, 'grpc-status') <> '' then
+  if HttpValue(FStream.Headers, 'grpc-status') <> '' then
     Result := MetadataOf(FStream.Headers);
 end;
 
@@ -1558,7 +1558,7 @@ begin
 end;
 
 { the call's connection and stream }
-procedure TGrpcLink.Start(Call: TGrpcClientCall; const Headers: THttp2Headers);
+procedure TGrpcLink.Start(Call: TGrpcClientCall; const Headers: THttpHeaders);
 var
   tries: Integer;
 begin
@@ -1569,7 +1569,7 @@ begin
     try
       Call.FStream := Call.FLine.FClient.Open('POST', Call.FMethod, Headers, false);
     except
-      on E: EHttp2Error do
+      on E: EHttpStreamError do
       begin
         { nothing was sent. The connection may have ended since it was
           chosen: another one will do }
@@ -1586,7 +1586,7 @@ begin
 end;
 
 { (a task: only what runs in one observes a token) }
-function TGrpcLink.Starting(Call: TGrpcClientCall; const Headers: THttp2Headers): async;
+function TGrpcLink.Starting(Call: TGrpcClientCall; const Headers: THttpHeaders): async;
 begin
   Start(Call, Headers);
 end;
@@ -1596,7 +1596,7 @@ function TGrpcChannel.Begin_(const Path: string; const Options: TGrpcOptions;
 var
   call: TGrpcClientCall owned;
   o: TGrpcOptions;
-  h: THttp2Headers;
+  h: THttpHeaders;
   left: Int64;
   i: Integer;
 begin
@@ -1607,19 +1607,19 @@ begin
     if o.TimeoutMs <> Options.TimeoutMs then
       DeadlineAt := DeadlineOf(o.TimeoutMs);
   end;
-  AddHeader(h, Http2Header('content-type', ContentType));
-  AddHeader(h, Http2Header('te', 'trailers'));
-  AddHeader(h, Http2Header('user-agent', UserAgent));
-  AddHeader(h, Http2Header('grpc-accept-encoding', Accepted));
+  AddHeader(h, HttpHeader('content-type', ContentType));
+  AddHeader(h, HttpHeader('te', 'trailers'));
+  AddHeader(h, HttpHeader('user-agent', UserAgent));
+  AddHeader(h, HttpHeader('grpc-accept-encoding', Accepted));
   if Compress then
-    AddHeader(h, Http2Header('grpc-encoding', 'gzip'));
+    AddHeader(h, HttpHeader('grpc-encoding', 'gzip'));
   left := 0;
   if DeadlineAt <> 0 then
   begin
     left := DeadlineAt - GetTickCount64;
     if left <= 0 then
       raise EGrpcError.Create(gsDeadlineExceeded, TimeIsOver);
-    AddHeader(h, Http2Header('grpc-timeout', GrpcEncodeTimeout(Integer(left))));
+    AddHeader(h, HttpHeader('grpc-timeout', GrpcEncodeTimeout(Integer(left))));
   end;
   for i := 0 to High(o.Metadata) do
     AddHeader(h, MetadataHeader(o.Metadata[i].Name, o.Metadata[i].Value));

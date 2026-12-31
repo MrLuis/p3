@@ -427,7 +427,8 @@ Type *Checker::checkComparand(Expr *E){
 }
 
 
-/// The text of a string or char constant (S), if E is one.
+/// The text of a string or char constant (S), if E is one. Chr(300) is none:
+/// it keeps its check.
 bool Checker::constantText(Expr *E, std::string &S){
   auto C = fold(E);
   if (!C)
@@ -436,7 +437,8 @@ bool Checker::constantText(Expr *E, std::string &S){
     S = C->Value.Str.str();
     return true;
   }
-  if (C->Value.K == ConstValue::Ordinal && C->Ty->getBase()->isChar()) {
+  if (C->Value.K == ConstValue::Ordinal && C->Ty->getBase()->isChar() &&
+      C->Value.Int >= 0 && C->Value.Int <= 255) {
     S = std::string(1, static_cast<char>(C->Value.Int));
     return true;
   }
