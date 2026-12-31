@@ -263,6 +263,7 @@ end;
   -9223372036854775808 and 2^64-1) and the string is made once from what
   was used (docs/sysutils-review.md SU-2). }
 function IntToStr(value: int64): string;
+  modifies nothing;
 var
   buf: array[0..20] of char;
   digit, at: longint;

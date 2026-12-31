@@ -2516,6 +2516,64 @@ differs from Free Pascal here:
 - writing a value with a line break, or a key with `=`, raises
   `EIniFileException` instead of damaging the file.
 
+## Protocol Buffers
+
+Unit `protobuf` is the wire format of [Protocol Buffers](https://protobuf.dev):
+a message is a class that writes and reads its fields by their numbers (a
+translator from `.proto` files is planned; for now this is written by hand):
+
+```pascal
+uses protobuf;
+type
+  TPerson = class(TProtoMessage)
+    Name: string;                       { string name = 1; }
+    Id: Integer;                        { int32 id = 2; }
+    Boss: TPerson owned;                { Person boss = 3; nil: not there }
+    procedure WriteTo(W: TProtoWriter); override;
+    procedure MergeFrom(R: TProtoReader); override;
+    procedure Clear; override;          { empties the fields, for FromBytes }
+  end;
+
+procedure TPerson.WriteTo(W: TProtoWriter);
+begin
+  if Name <> '' then W.WriteString(1, Name);
+  if Id <> 0 then W.WriteInt32(2, Id);
+  W.WriteMessage(3, Boss);              { nothing if nil }
+  W.Add(UnknownFields);
+end;
+
+procedure TPerson.MergeFrom(R: TProtoReader);
+begin
+  while R.Next do
+    case R.Field of
+      1: Name := R.AsString;
+      2: Id := R.AsInt32;
+      3: begin
+           if Boss = nil then Boss := TPerson.Create;
+           R.ReadMessage(Boss);
+         end;
+    else
+      KeepUnknown(R);                   { written again by WriteTo }
+    end;
+end;
+
+procedure TPerson.Clear;
+begin
+  inherited Clear;
+  Name := ''; Id := 0; Boss := nil;
+end;
+
+Bytes := P.ToBytes;
+Q.FromBytes(Bytes);
+```
+
+- **Types:** every scalar type of proto3, nested messages, and repeated numbers
+  packed (`Open`, `AddXxx`, `Close`) or not; `NextItem` reads both.
+- **Input is not trusted:** what is not a valid message raises `EProtoError`, and
+  so do messages over 64 MB (`MaxSize`) or nested deeper than 100 (`MaxDepth`).
+  Strings must be UTF-8. The reader's bounds are proved with `p3 verify`.
+- Fields that are not known, groups among them, are passed over or kept.
+
 ## GUIDs and UUIDs
 
 `TGUID` is predeclared (as in Free Pascal) and `sysutils` has Free Pascal's
