@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The messages are those of Protocol Buffers (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.protobuf;
+
+// A point in time.
+message Timestamp {
+  // Since 1970-01-01T00:00:00Z, without leap seconds; negative before it.
+  int64 seconds = 1;
+  // From 0 to 999999999, also before 1970: it counts forward.
+  int32 nanos = 2;
+}

@@ -1,0 +1,328 @@
+# What p3proto says about what is wrong: see errors.py.
+message A {}
+>>> 1:1: error: expected syntax = "proto3"; first (without it the file is proto2, which is not supported)
+
+>>> 2:1: error: expected syntax = "proto3"; first (without it the file is proto2, which is not supported)
+syntax = "proto2";
+>>> 1:10: error: proto2 is not supported, only proto3
+syntax = "proto4";
+>>> 1:10: error: a syntax that does not exist: "proto4"
+edition = "2023";
+>>> 1:1: error: editions are not supported: only syntax = "proto3"
+syntax = "proto3";
+message A { /* never closed
+}
+>>> 2:13: error: a comment that does not end
+syntax = "proto3";
+option java_package = "com.example;
+>>> 2:23: error: a string that does not end in its line
+syntax = "proto3";
+option java_package = "com\q";
+>>> 2:28: error: an escape that does not exist
+syntax = "proto3";
+message A { int32 a = 1; } $
+>>> 2:28: error: expected "message", "enum", "service", "import", "package" or "option", found "$"
+syntax = "proto3";
+message A { int32 a = 1;
+>>> 3:1: error: expected "}" at the end of the message "A", found the end of the file
+syntax = "proto3";
+message A { int32 = 1; }
+>>> 2:19: error: expected the name of the field, found "="
+syntax = "proto3";
+message A { int32 a 1; }
+>>> 2:21: error: expected "=", found "1"
+syntax = "proto3";
+message A { int32 a = 0; }
+>>> 2:23: error: a field number is from 1 to 536870911
+syntax = "proto3";
+message A { int32 a = 536870912; }
+>>> 2:23: error: a field number is from 1 to 536870911
+syntax = "proto3";
+message A { int32 a = 99999999999999999999; }
+>>> 2:23: error: a number that is too large
+syntax = "proto3";
+message A { int32 a = 19500; }
+>>> 2:23: error: the field numbers 19000 to 19999 are kept for protobuf itself
+syntax = "proto3";
+message A { int32 a = 1;
+  int32 b = 1; }
+>>> 3:13: error: the field number 1 is already used by "a"
+syntax = "proto3";
+message A { int32 a = 1;
+  string a = 2; }
+>>> 3:10: error: "A.a" is already defined in line 2
+syntax = "proto3";
+message A { reserved 2 to 4;
+  int32 a = 3; }
+>>> 3:9: error: the field "a" has the number 3, which is reserved
+syntax = "proto3";
+message A { int32 a = 3;
+  reserved "b", "a"; }
+>>> 2:19: error: the name "a" is reserved
+syntax = "proto3";
+message A { reserved 4 to 2; }
+>>> 2:27: error: a range that ends before it starts
+syntax = "proto3";
+message A { reserved a; }
+>>> 2:22: error: expected a field number, found "a"
+syntax = "proto3";
+message A { required int32 a = 1; }
+>>> 2:13: error: proto3 has no required fields
+syntax = "proto3";
+message A { repeated group G = 1 {} }
+>>> 2:22: error: proto3 has no groups
+syntax = "proto3";
+message A { group G = 1 {} }
+>>> 2:13: error: proto3 has no groups
+syntax = "proto3";
+message A { int32 a = 1 [default = 5]; }
+>>> 2:26: error: proto3 has no default values
+syntax = "proto3";
+message A { string a = 1 [packed = true]; }
+>>> 2:27: error: "packed" is for repeated numbers
+syntax = "proto3";
+message A { int32 a = 1 [packed = true]; }
+>>> 2:26: error: "packed" is for repeated numbers
+syntax = "proto3";
+message A { repeated string a = 1 [packed = true]; }
+>>> 2:36: error: "packed" is for repeated numbers
+syntax = "proto3";
+message A { repeated A a = 1 [packed = true]; }
+>>> 2:24: error: "packed" is for repeated numbers
+syntax = "proto3";
+message A { repeated int32 a = 1 [packed = 1]; }
+>>> 2:35: error: the option "packed" is true or false
+syntax = "proto3";
+message A { int32 a = 1 [deprecated = maybe]; }
+>>> 2:26: error: the option "deprecated" is true or false
+syntax = "proto3";
+message A { extensions 100 to 199; }
+>>> 2:13: error: proto3 has no extensions, but for options
+syntax = "proto3";
+message A {}
+extend A { int32 b = 100; }
+>>> 3:8: error: proto3 has no extensions, but for options
+syntax = "proto3";
+message A { option message_set_wire_format = true; }
+>>> 2:20: error: proto3 has no message sets
+syntax = "proto3";
+message A { option map_entry = true; }
+>>> 2:20: error: write map<K, V>, not the option "map_entry"
+syntax = "proto3";
+message A { oneof b {} }
+>>> 2:19: error: a oneof without fields
+syntax = "proto3";
+message A { oneof b { repeated int32 c = 1; } }
+>>> 2:23: error: a field of a oneof is not repeated
+syntax = "proto3";
+message A { oneof b { optional int32 c = 1; } }
+>>> 2:23: error: a field of a oneof is not optional
+syntax = "proto3";
+message A { oneof b { map<int32, int32> c = 1; } }
+>>> 2:23: error: a field of a oneof is not a map
+syntax = "proto3";
+message A { repeated map<int32, int32> c = 1; }
+>>> 2:22: error: a map is not repeated or optional
+syntax = "proto3";
+message A { map<float, int32> c = 1; }
+>>> 2:17: error: the key of a map is an integer, a bool or a string
+syntax = "proto3";
+message A { map<B, int32> c = 1; }
+enum B { X = 0; }
+>>> 2:17: error: the key of a map is an integer, a bool or a string
+syntax = "proto3";
+message A { map<int32, map<int32, int32>> c = 1; }
+>>> 2:24: error: the value of a map is not a map
+syntax = "proto3";
+message A { map<int32, int32> c = 1; CEntry d = 2; }
+>>> 2:38: error: "A.CEntry" is the entry of a map: it is not a type to use
+syntax = "proto3";
+message A { map<int32, int32> c = 1; message CEntry {} }
+>>> 2:46: error: "A.CEntry" is already defined in line 2
+syntax = "proto3";
+enum A {}
+>>> 2:6: error: an enumeration without values
+syntax = "proto3";
+enum A { X = 1; }
+>>> 2:14: error: the first value of an enumeration is 0 in proto3
+syntax = "proto3";
+enum A { X = 0; Y = 0; }
+>>> 2:17: error: "Y" has the value of "X": that needs "option allow_alias = true;"
+syntax = "proto3";
+enum A { X = 0; Y = 2147483648; }
+>>> 2:21: error: the value of an enumeration is from -2147483648 to 2147483647
+syntax = "proto3";
+enum A { reserved 5; X = 0; Y = 5; }
+>>> 2:29: error: "Y" has the value 5, which is reserved
+syntax = "proto3";
+enum A { reserved "Y"; X = 0; Y = 5; }
+>>> 2:31: error: the name "Y" is reserved
+syntax = "proto3";
+enum A { X = 0; }
+enum B { X = 0; }
+>>> 3:10: error: "X" is already defined in line 2
+syntax = "proto3";
+message A {}
+enum A { X = 0; }
+>>> 3:6: error: "A" is already defined in line 2
+syntax = "proto3";
+message A { B b = 1; }
+>>> 2:13: error: there is no type "B"
+syntax = "proto3";
+message A { .A.B b = 1; }
+>>> 2:13: error: there is no type ".A.B"
+syntax = "proto3";
+message A { message B {} B.C c = 1; }
+>>> 2:26: error: there is no type "B.C": "B" is "A.B" here (a "." before the name starts at the outermost)
+syntax = "proto3";
+message A { X x = 1; }
+enum E { X = 0; }
+>>> 2:13: error: there is no type "X"
+syntax = "proto3";
+service S { rpc M(int32) returns (A); }
+message A {}
+>>> 2:19: error: "int32" is not a message
+syntax = "proto3";
+service S { rpc M(E) returns (A); }
+message A {}
+enum E { X = 0; }
+>>> 2:19: error: "E" is not a message
+syntax = "proto3";
+service S { rpc M(A) returns (E); }
+message A {}
+enum E { X = 0; }
+>>> 2:31: error: "E" is not a message
+syntax = "proto3";
+service S { rpc M(A) return (A); }
+message A {}
+>>> 2:22: error: expected "returns", found "return"
+syntax = "proto3";
+service S { rpc M(A) returns (A);
+  rpc M(A) returns (A); }
+message A {}
+>>> 3:7: error: "S.M" is already defined in line 2
+syntax = "proto3";
+import "none.proto";
+>>> 2:8: error: there is no "none.proto" (looked for as none.proto)
+syntax = "proto3";
+import "u.proto";
+import "u.proto";
+// is u.proto
+syntax = "proto3";
+>>> 3:8: error: "u.proto" is imported twice
+syntax = "proto3";
+import "u.proto";
+// is u.proto
+syntax = "proto3";
+import "t.proto";
+>>> u.proto:2:8: error: "t.proto" imports itself, through the files that it imports
+syntax = "proto3";
+import "u.proto";
+// is u.proto
+syntax = "proto3";
+message A { B b = 1; }
+>>> u.proto:2:13: error: there is no type "B"
+syntax = "proto3";
+import "u.proto";
+message A { V v = 1; }
+// is u.proto
+syntax = "proto3";
+import "v.proto";
+// is v.proto
+syntax = "proto3";
+message V {}
+>>> 3:13: error: "V" is in "v.proto", which "t.proto" does not import
+syntax = "proto3";
+import "u.proto";
+message A {}
+// is u.proto
+syntax = "proto3";
+message A {}
+>>> 3:9: error: "A" is already defined in u.proto
+syntax = "proto3";
+import "a/b.proto";
+import "a_b.proto";
+// is a/b.proto
+syntax = "proto3";
+// is a_b.proto
+syntax = "proto3";
+>>> 3:8: error: "a_b.proto" and "a/b.proto" would both be the unit a_b_pb
+syntax = "proto3";
+import "u.proto";
+package A;
+// is u.proto
+syntax = "proto3";
+message A {}
+>>> 3:9: error: "A" is already defined in u.proto
+syntax = "proto3";
+package a;
+package b;
+>>> 3:1: error: a second package
+syntax = "proto3";
+message A {}
+package a;
+>>> 3:1: error: the package comes before what is declared in it
+syntax = "proto3";
+package a.1;
+>>> 2:10: error: expected ";" after the package, found ".1"
+syntax = "proto3";
+int32 a = 1;
+>>> 2:1: error: expected "message", "enum", "service", "import", "package" or "option", found "int32"
+syntax = "proto3";
+message A { int32 a = 1 [(x)]; }
+>>> 2:29: error: expected "=", found "]"
+syntax = "proto3";
+option (a = 1;
+>>> 2:11: error: expected ")", found "="
+syntax = "proto3";
+option a = { b: 1;
+>>> 2:12: error: a "{" that is not closed
+syntax = "proto3";
+message M0 { message M1 { message M2 { message M3 { message M4 { message M5 { message M6 { message M7 { message M8 { message M9 { message M10 { message M11 { message M12 { message M13 { message M14 { message M15 { message M16 { message M17 { message M18 { message M19 { message M20 { message M21 { message M22 { message M23 { message M24 { message M25 { message M26 { message M27 { message M28 { message M29 { message M30 { message M31 { message M32 { message M33 { message M34 { message M35 { message M36 { message M37 { message M38 { message M39 { message M40 { message M41 { message M42 { message M43 { message M44 { message M45 { message M46 { message M47 { message M48 { message M49 { message M50 { message M51 { message M52 { message M53 { message M54 { message M55 { message M56 { message M57 { message M58 { message M59 { message M60 { message M61 { message M62 { message M63 { message M64 { message M65 { message M66 { message M67 { message M68 { message M69 { message M70 { message M71 { message M72 { message M73 { message M74 { message M75 { message M76 { message M77 { message M78 { message M79 { message M80 { message M81 { message M82 { message M83 { message M84 { message M85 { message M86 { message M87 { message M88 { message M89 { message M90 { message M91 { message M92 { message M93 { message M94 { message M95 { message M96 { message M97 { message M98 { message M99 { message M100 { message M101 { message M102 { message M103 { message M104 { message M105 { message M106 { message M107 { message M108 { message M109 { message M110 { message M111 { message M112 { message M113 { message M114 { message M115 { message M116 { message M117 { message M118 { message M119 { }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+>>> 2:447: error: messages nested more than 32 deep
+syntax = "proto3";
+message A { int32 a = 0x; }
+>>> 2:25: error: a hexadecimal number without digits
+syntax = "proto3";
+message A { int32 a = 08; }
+>>> 2:24: error: a digit that an octal number does not have
+syntax = "proto3";
+message A { int32 a = 1x; }
+>>> 2:24: error: a number that ends in a letter
+syntax = "proto3";
+option a = 1e+;
+>>> 2:15: error: an exponent without digits
+syntax = "proto3";
+option a = "\x";
+>>> 2:15: error: \x without digits
+syntax = "proto3";
+message É {}
+>>> 2:9: error: a character that cannot be here
+syntax = "proto3";
+service S {}
+message A { .S s = 1; }
+>>> 3:13: error: ".S" is not a type
+syntax = "proto3";
+message A { optional map<int32, int32> c = 1; }
+>>> 2:22: error: a map is not repeated or optional
+syntax = "proto3";
+message A { oneof b { group G = 1 {} } }
+>>> 2:23: error: proto3 has no groups
+syntax = "proto3";
+message A { oneof b { int32 c = 1; }
+  oneof b { int32 d = 2; } }
+>>> 3:9: error: "A.b" is already defined in line 2
+syntax = "proto3";
+import "u.proto";
+message A { p.V v = 1; }
+// is u.proto
+syntax = "proto3";
+package p;
+message W {}
+>>> 3:13: error: there is no type "p.V"
+syntax = "proto3";
+enum A { reserved -5 to -7; X = 0; }
+>>> 2:25: error: a range that ends before it starts
+syntax = "proto3";
+message A { reserved "b" 'c'; int32 bc = 1; }
+>>> 2:37: error: the name "bc" is reserved

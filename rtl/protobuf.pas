@@ -259,6 +259,8 @@ type
     { keeps R's field, to be written again }
     procedure KeepUnknown(R: TProtoReader);
   public
+    { its full name in the .proto file ('shop.Order'); '' if it has none }
+    class function ProtoName: string; virtual;
     procedure WriteTo(W: TProtoWriter); virtual; abstract;
     procedure MergeFrom(R: TProtoReader); virtual; abstract;
     procedure Clear; virtual;
@@ -269,6 +271,9 @@ type
     { fields this program does not know, as they came }
     property UnknownFields: string read FUnknown write FUnknown;
   end;
+
+{ V is 0.0 and not -0.0: the default, which proto3 does not write }
+function ProtoFloatIsZero(V: Single): Boolean;
 {$ENDIF}
 
 implementation
@@ -1207,6 +1212,19 @@ begin
 end;
 
 { ---- messages ---- }
+
+function ProtoFloatIsZero(V: Single): Boolean;
+var
+  b: TSingleBits;
+begin
+  b.Value := V;
+  Result := b.Bits = 0;
+end;
+
+class function TProtoMessage.ProtoName: string;
+begin
+  Result := '';
+end;
 
 procedure TProtoMessage.KeepUnknown(R: TProtoReader);
 begin

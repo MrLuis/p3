@@ -1,0 +1,8 @@
+syntax = "proto3";
+import public "sub/deep.proto";
+package test.shared;
+message Shared {
+  message Inner { string s = 1; }
+  Inner inner = 1;
+}
+enum Size { SMALL = 0; LARGE = 1; }

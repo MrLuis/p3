@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The messages are those of Protocol Buffers (THIRD_PARTY_NOTICES.md).
+syntax = "proto3";
+
+package google.protobuf;
+
+// Some of the fields of a message.
+message FieldMask {
+  // Their names, those of inner ones after a ".": "address.city".
+  repeated string paths = 1;
+}

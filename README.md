@@ -2518,9 +2518,63 @@ differs from Free Pascal here:
 
 ## Protocol Buffers
 
-Unit `protobuf` is the wire format of [Protocol Buffers](https://protobuf.dev):
-a message is a class that writes and reads its fields by their numbers (a
-translator from `.proto` files is planned; for now this is written by hand):
+`p3proto` translates [Protocol Buffers](https://protobuf.dev) files (proto3) to
+Pascal units. It is a Pascal program that comes with the library, in
+`lib/pascal/tools`: build it once, run it when a `.proto` file changes, and keep
+the units with your sources (the same file always gives the same bytes).
+
+```sh
+p3 --mode=objfpc -O2 lib/pascal/tools/p3proto.pas -o p3proto
+./p3proto -I protos --out=src protos/shop/order.proto    # src/shop_order_pb.pas
+```
+
+```proto
+syntax = "proto3";
+package shop;
+import "google/protobuf/timestamp.proto";
+
+message Order {
+  message Line { string item = 1; int32 count = 2; }
+  int64 id = 1;
+  repeated Line lines = 2;
+  optional string note = 3;
+  oneof pay { string card = 4; bool cash = 5; }
+  map<string, int32> stock = 6;
+  google.protobuf.Timestamp made = 7;
+}
+```
+
+```pascal
+uses protobuf, shop_order_pb, google_protobuf_timestamp_pb;
+...
+  O := TOrder.Create;
+  O.Id := 1042;
+  SetLength(O.Lines, 1);
+  O.Lines[0] := TOrder_Line.Create;           { the message owns them }
+  O.Lines[0].Item := 'tea';
+  O.Note := '';                               { O.HasNote is true now }
+  O.Cash := true;                             { O.PayCase = Order_Pay_Cash }
+  O.Made := TTimestamp.Create;
+  Bytes := O.ToBytes;
+  P.FromBytes(Bytes);
+```
+
+- **Names:** `google/protobuf/any.proto` is the unit `google_protobuf_any_pb`, the
+  message `Order.Line` is `TOrder_Line`, the field `line_count` is `LineCount`.
+  What Pascal cannot take has a `_` after it: `type` is `Type_`.
+- **Fields:** a message field is `owned`, and `nil` when it is not there; an
+  `optional` one has `HasX` and `ClearX`; a `oneof` has `XCase` with a constant
+  for each field, and setting one clears the others. An enumeration is an
+  `Integer` with constants, as proto3 keeps the numbers that it does not know. A
+  map is an array of entries with `Key` and `Value`, and `FindX(Key)` gives the
+  place of one, or -1. (A `nil` in an array of messages is not written.)
+- **Units that are there:** `Timestamp`, `Duration`, `Empty`, `Any`, `FieldMask`,
+  `Struct` and the wrappers of `google.protobuf` (`google_protobuf_..._pb`), and
+  `google.rpc.Status` (`google_rpc_status_pb`).
+- **Not supported:** proto2, editions, extensions other than options, and the JSON
+  format. Services are read, and nothing is written for them yet.
+
+A message can be written by hand too. Unit `protobuf` is the wire format:
 
 ```pascal
 uses protobuf;
