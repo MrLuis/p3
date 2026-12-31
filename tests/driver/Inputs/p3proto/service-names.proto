@@ -1,0 +1,27 @@
+// Services and methods whose names are taken: by Pascal, by what the classes
+// have, or by each other (tests/driver/p3proto-services.test).
+syntax = "proto3";
+package n;
+message Scope { string scope = 1; string spawn = 2; }
+message M { Scope s = 1; }
+message Stream { int32 call = 1; }
+message Boolean { int32 msg = 1; }
+service Spawn {
+  rpc Scope(Scope) returns (M);
+  rpc Spawn(stream Stream) returns (stream Scope);
+  rpc Async(M) returns (stream M);
+  rpc Await(stream M) returns (M);
+  rpc Wait(M) returns (M);
+  rpc Call(M) returns (M);
+  rpc Register(M) returns (M);
+  rpc Free(M) returns (M);
+  rpc Create(M) returns (M);
+  rpc Destroy(M) returns (M);
+  rpc HandleScope(M) returns (M);
+  rpc Channel(M) returns (M);
+  rpc begin(M) returns (Boolean);
+  rpc Begin(M) returns (M);
+  rpc a_request(M) returns (M);
+}
+service SpawnServer { rpc Scope(M) returns (M); }
+service Empty {}

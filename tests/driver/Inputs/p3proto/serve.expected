@@ -1,0 +1,10 @@
+netgrpc: /test.every.Greeter/Hello has a handler already
+test.every.Greeter TRUE
+fail: ABORTED as asked
+crash: UNKNOWN the handler failed
+wait: DEADLINE_EXCEEDED the time for the call is over
+over before the method had left: 0
+up: 5050
+down: 5050
+left: TRUE
+both: UNIMPLEMENTED test.every.Greeter.Both is not there

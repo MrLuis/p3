@@ -43,7 +43,7 @@
 ; Comments, and what is deprecated:
 ; CHECK: { Made by p3proto from every.proto: change that file, not this one. }
 ; CHECK-NEXT: unit every_pb;
-; CHECK: uses protobuf, google_protobuf_any_pb, google_protobuf_duration_pb, google_protobuf_empty_pb, google_protobuf_struct_pb, google_protobuf_timestamp_pb, google_protobuf_wrappers_pb, google_rpc_status_pb, sub_deep_pb, sub_shared_types_pb;
+; CHECK: uses threading, protobuf, netgrpc, google_protobuf_any_pb, google_protobuf_duration_pb, google_protobuf_empty_pb, google_protobuf_struct_pb, google_protobuf_timestamp_pb, google_protobuf_wrappers_pb, google_rpc_status_pb, sub_deep_pb, sub_shared_types_pb;
 ; CHECK: // An enumeration, whose values are the unit's constants.
 ; CHECK-NEXT: TColor = Integer;
 ; CHECK: // Every scalar type,
@@ -63,6 +63,7 @@
 ; CHECK-NEXT: COLOR_CRIMSON = 1;
 
 ; HELP: usage: p3proto [-I DIR]... [--out=DIR] FILE.proto...
+; HELP: --no-services
 ; OPTION: p3proto: error: there is no option --what (see --help)
 ; VALUE: p3proto: error: -I needs a directory
 ; NONE: p3proto: error: there is no file "none.proto"

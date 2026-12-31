@@ -289,6 +289,32 @@ type
     destructor Destroy; override;
   end;
 
+  { The streams of one method, for its handler and for who calls it, with the
+    types of its messages: in the units that p3proto writes for services. }
+  generic TGrpcServerStream<TIn, TOut> = record
+    Call: TGrpcServerCall;
+    { False when the client has sent its last }
+    function Receive(Msg: TIn): Boolean;
+    procedure Send(Msg: TOut);
+  end;
+
+  { Freeing it cancels the call if it is not over. }
+  generic TGrpcClientStream<TIn, TOut> = class
+  private
+    FCall: TGrpcClientCall owned;
+  public
+    constructor Create(ACall: TGrpcClientCall);
+    procedure Send(Msg: TOut);
+    { there is no more to send }
+    procedure CloseSend;
+    { False when the server has ended the call; EGrpcError when with an error }
+    function Receive(Msg: TIn): Boolean;
+    { the answer of a method that has one message for it: after CloseSend }
+    procedure ReceiveOnly(Msg: TIn);
+    { its metadata, Cancel, TimeLeft... }
+    property Call: TGrpcClientCall read FCall;
+  end;
+
   { The calls to one server, from any thread. }
   TGrpcChannel = class
   private
@@ -1240,6 +1266,42 @@ begin
 end;
 
 { ---- a client's call ---- }
+
+function TGrpcServerStream.Receive(Msg: TIn): Boolean;
+begin
+  Result := Call.Receive(Msg);
+end;
+
+procedure TGrpcServerStream.Send(Msg: TOut);
+begin
+  Call.Send(Msg);
+end;
+
+constructor TGrpcClientStream.Create(ACall: TGrpcClientCall);
+begin
+  inherited Create;
+  FCall := ACall;
+end;
+
+procedure TGrpcClientStream.Send(Msg: TOut);
+begin
+  FCall.Send(Msg);
+end;
+
+procedure TGrpcClientStream.CloseSend;
+begin
+  FCall.CloseSend;
+end;
+
+function TGrpcClientStream.Receive(Msg: TIn): Boolean;
+begin
+  Result := FCall.Receive(Msg);
+end;
+
+procedure TGrpcClientStream.ReceiveOnly(Msg: TIn);
+begin
+  FCall.ReceiveOnly(Msg);
+end;
 
 destructor TGrpcClientCall.Destroy;
 begin

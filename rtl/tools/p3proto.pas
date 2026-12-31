@@ -160,12 +160,16 @@ type
 
   TMethod = class(TSymbol)
   public
+    { its name in the class for servers (and Handle + it there), and in the
+      one for clients; the types of its streams at both ends }
+    ServerName, ClientName, ServerStream, ClientStream: string;
     Input, Output: TTypeRef;
     ClientStreams, ServerStreams: Boolean;
   end;
 
   TService = class(TSymbol)
   public
+    ServerClass, ClientClass, NameConst: string;
     Methods: array of TMethod;
   end;
 
@@ -192,6 +196,7 @@ type
 var
   Roots: array of string;
   OutDir: string = '';
+  WithServices: Boolean = true;
   Files: array of TSourceFile;
   Buckets: array[0..4095] of TSymbol;
 
@@ -1811,7 +1816,8 @@ const
   Used = 'integer int64 cardinal qword boolean single double char byte longint pointer' +
     ' ansistring true false maxint self result exit break continue length setlength high low' +
     ' copy inc dec ord chr move delete insert write writeln read readln halt assert' +
-    ' doubletobits protofloatiszero protobuf sysutils system tprotomessage tprotowriter' +
+    ' doubletobits protofloatiszero protobuf netgrpc threading sysutils system tprotomessage tprotowriter' +
+    ' tgrpcserver tgrpcchannel tgrpcservercall tgrpcoptions wait async await' +
     ' tprotoreader eprotoerror tobject exception ';
   { members of TProtoMessage and TObject, and the parameters and locals of the
     methods below }
@@ -1820,6 +1826,10 @@ const
     ' dispatch defaulthandler methodname methodaddress fieldaddress' +
     ' writeto mergefrom clear tobytes frombytes mergebytes unknownfields keepunknown' +
     ' funknown protoname awriter areader avalue akey lindex lcount ';
+
+  { and of the classes for services }
+  ServiceMembers = 'register fchannel channel acall aserver achannel arequest areply aoptions' +
+    ' astream lrequest lreply lstream scope spawn ';
 
 type
   { the names that are taken in a scope, in small letters }
@@ -1892,6 +1902,8 @@ begin
     if Result[i] = '.' then
       Result[i] := '_';
 end;
+
+procedure NameServices(F: TSourceFile; Names: TNames); forward;
 
 { The names only depend on the file itself, so that who imports it finds the
   same ones. }
@@ -1987,6 +1999,43 @@ begin
     for k := 0 to High(m.Oneofs) do
       NameCases(m, m.Oneofs[k]);
   end;
+  NameServices(F, names);
+end;
+
+{ (after the messages, whose names are the same with services and without) }
+procedure NameServices(F: TSourceFile; Names: TNames);
+var
+  i, k: Integer;
+  s: TService;
+  m: TMethod;
+  server, client: TNames;
+  n: string;
+begin
+  for i := 0 to High(F.Services) do
+  begin
+    s := F.Services[i];
+    s.ServerClass := Names.Make('T' + InFile(s) + 'Server');
+    s.ClientClass := Names.Make('T' + InFile(s) + 'Client');
+    s.NameConst := Names.Make(InFile(s) + '_Service');
+    server := TNames.Create(Words + Used + Members + ServiceMembers);
+    client := TNames.Create(Words + Used + Members + ServiceMembers);
+    for k := 0 to High(s.Methods) do
+    begin
+      m := s.Methods[k];
+      n := Camel(m.Name);
+      while not (server.IsFree(n) and server.IsFree('Handle' + n)) do
+        n := n + '_';
+      server.Take(n);
+      server.Take('Handle' + n);
+      m.ServerName := n;
+      m.ClientName := client.Make(Camel(m.Name));
+      if m.ClientStreams or m.ServerStreams then
+      begin
+        m.ServerStream := Names.Make('T' + InFile(s) + '_' + Camel(m.Name) + 'ServerStream');
+        m.ClientStream := Names.Make('T' + InFile(s) + '_' + Camel(m.Name) + 'ClientStream');
+      end;
+    end;
+  end;
 end;
 
 { ---- the unit ---- }
@@ -2010,6 +2059,8 @@ type
     procedure ReadField(Fd: TField);
     procedure ClearField(Fd: TField; const Indent, Name: string);
     procedure Methods(M: TMessage);
+    procedure DeclareService(S: TService);
+    procedure ServiceMethods(S: TService);
   public
     constructor Create(AFile: TSourceFile);
     function Run: string;
@@ -2575,15 +2626,225 @@ begin
   Line('end;');
 end;
 
+{ a method for clients: what follows the name of its class }
+{ Of_: the class and a dot, or '' within it }
+function ClientHead(M: TMethod; const Of_, Input, Output: string; Options: Boolean): string;
+var
+  a: string;
+begin
+  a := '';
+  if not M.ClientStreams then
+    a := 'ARequest: ' + Input;
+  if not (M.ClientStreams or M.ServerStreams) then
+    a := a + '; AReply: ' + Output;
+  if Options then
+  begin
+    if a <> '' then
+      a := a + '; ';
+    a := a + 'const AOptions: TGrpcOptions';
+  end;
+  Result := Of_ + M.ClientName;
+  if a <> '' then
+    Result := Result + '(' + a + ')';
+  if M.ClientStreams or M.ServerStreams then
+    Result := 'function ' + Result + ': ' + M.ClientStream + ';'
+  else
+    Result := 'procedure ' + Result + ';';
+end;
+
+{ and one for servers }
+function ServerHead(M: TMethod; const Input, Output: string): string;
+begin
+  Result := M.ServerName + '(';
+  if M.ClientStreams or M.ServerStreams then
+    Result := Result + 'AStream: ' + M.ServerStream
+  else
+    Result := Result + 'ACall: TGrpcServerCall';
+  if not M.ClientStreams then
+    Result := Result + '; ARequest: ' + Input;
+  if not M.ServerStreams then
+    Result := Result + '; AReply: ' + Output;
+  Result := Result + '): async;';
+end;
+
+procedure TEmitter.DeclareService(S: TService);
+var
+  i: Integer;
+  m: TMethod;
+  q, a: string;
+  streams: Boolean;
+begin
+  streams := false;
+  for i := 0 to High(S.Methods) do
+  begin
+    m := S.Methods[i];
+    if not (m.ClientStreams or m.ServerStreams) then
+      continue;
+    if not streams then
+      Line('');
+    streams := true;
+    q := TypeName(m.Input);
+    a := TypeName(m.Output);
+    Line('  ' + m.ServerStream + ' = specialize TGrpcServerStream<' + q + ', ' + a + '>;');
+    Line('  ' + m.ClientStream + ' = specialize TGrpcClientStream<' + a + ', ' + q + '>;');
+  end;
+  Line('');
+  Comment('  ', S);
+  Line('  { For a server: override the methods, and Register an object of it. They run');
+  Line('    at the same time, for different calls. One that is not overridden answers');
+  Line('    UNIMPLEMENTED. }');
+  Line('  ' + S.ServerClass + ' = class');
+  if Length(S.Methods) > 0 then
+    Line('  private');
+  for i := 0 to High(S.Methods) do
+    Line('    procedure Handle' + S.Methods[i].ServerName + '(ACall: TGrpcServerCall);');
+  Line('  public');
+  for i := 0 to High(S.Methods) do
+  begin
+    m := S.Methods[i];
+    Comment('    ', m);
+    Line('    function ' + ServerHead(m, TypeName(m.Input), TypeName(m.Output)) + ' virtual;');
+  end;
+  Line('    { (free it after AServer) }');
+  Line('    procedure Register(AServer: TGrpcServer);');
+  Line('  end;');
+  Line('');
+  Comment('  ', S);
+  Line('  { For a client: calls through AChannel, which stays the program''s. }');
+  Line('  ' + S.ClientClass + ' = class');
+  Line('  private');
+  Line('    FChannel: TGrpcChannel;');
+  Line('  public');
+  Line('    constructor Create(AChannel: TGrpcChannel);');
+  for i := 0 to High(S.Methods) do
+  begin
+    m := S.Methods[i];
+    q := TypeName(m.Input);
+    a := TypeName(m.Output);
+    Comment('    ', m);
+    Line('    ' + ClientHead(m, '', q, a, false));
+    Line('    ' + ClientHead(m, '', q, a, true));
+  end;
+  Line('    property Channel: TGrpcChannel read FChannel;');
+  Line('  end;');
+end;
+
+procedure TEmitter.ServiceMethods(S: TService);
+var
+  i, k: Integer;
+  m: TMethod;
+  q, a, path, options: string;
+  streams: Boolean;
+begin
+  Line('');
+  Line('{ ' + S.ServerClass + ' }');
+  for i := 0 to High(S.Methods) do
+  begin
+    m := S.Methods[i];
+    q := TypeName(m.Input);
+    a := TypeName(m.Output);
+    streams := m.ClientStreams or m.ServerStreams;
+    Line('');
+    Line('function ' + S.ServerClass + '.' + ServerHead(m, q, a));
+    Line('begin');
+    Line('  raise EGrpcError.Create(gsUnimplemented, ''' + S.Full + '.' + m.Name + ' is not there'');');
+    Line('end;');
+    Line('');
+    Line('procedure ' + S.ServerClass + '.Handle' + m.ServerName + '(ACall: TGrpcServerCall);');
+    Line('var');
+    if streams then
+      Line('  LStream: ' + m.ServerStream + ';');
+    if not m.ClientStreams then
+      Line('  LRequest: ' + q + ' owned;');
+    if not m.ServerStreams then
+      Line('  LReply: ' + a + ' owned;');
+    Line('begin');
+    if streams then
+      Line('  LStream.Call := ACall;');
+    if not m.ClientStreams then
+    begin
+      Line('  LRequest := ' + q + '.Create;');
+      Line('  ACall.ReceiveOnly(LRequest);');
+    end;
+    if not m.ServerStreams then
+      Line('  LReply := ' + a + '.Create;');
+    if streams then
+      path := 'LStream'
+    else
+      path := 'ACall';
+    if not m.ClientStreams then
+      path := path + ', LRequest';
+    if not m.ServerStreams then
+      path := path + ', LReply';
+    { (not await: when the call is cancelled, it would not wait for the
+      method, which uses these messages until it has left) }
+    Line('  scope');
+    Line('    spawn ' + m.ServerName + '(' + path + ');');
+    Line('  end;');
+    if not m.ServerStreams then
+      Line('  ACall.Send(LReply);');
+    Line('end;');
+  end;
+  Line('');
+  Line('procedure ' + S.ServerClass + '.Register(AServer: TGrpcServer);');
+  Line('begin');
+  for i := 0 to High(S.Methods) do
+    Line('  AServer.Add(''/' + S.Full + '/' + S.Methods[i].Name +
+         ''', procedure(ACall: TGrpcServerCall) => Handle' + S.Methods[i].ServerName + '(ACall));');
+  Line('end;');
+  Line('');
+  Line('{ ' + S.ClientClass + ' }');
+  Line('');
+  Line('constructor ' + S.ClientClass + '.Create(AChannel: TGrpcChannel);');
+  Line('begin');
+  Line('  inherited Create;');
+  Line('  FChannel := AChannel;');
+  Line('end;');
+  for i := 0 to High(S.Methods) do
+  begin
+    m := S.Methods[i];
+    q := TypeName(m.Input);
+    a := TypeName(m.Output);
+    path := '''/' + S.Full + '/' + m.Name + '''';
+    for k := 0 to 1 do
+    begin
+      options := '';
+      if k = 1 then
+        options := ', AOptions';
+      Line('');
+      Line(ClientHead(m, S.ClientClass + '.', q, a, k = 1));
+      Line('begin');
+      if not (m.ClientStreams or m.ServerStreams) then
+        Line('  FChannel.Call(' + path + ', ARequest, AReply' + options + ');')
+      else if m.ClientStreams then
+        Line('  Result := ' + m.ClientStream + '.Create(FChannel.Open(' + path + options + '));')
+      else
+      begin
+        Line('  Result := ' + m.ClientStream + '.Create(FChannel.Open(' + path + options + '));');
+        Line('  try');
+        Line('    Result.Send(ARequest);');
+        Line('    Result.CloseSend;');
+        Line('  except');
+        Line('    Result.Free;');
+        Line('    raise;');
+        Line('  end;');
+      end;
+      Line('end;');
+    end;
+  end;
+end;
+
 function TEmitter.Run: string;
 var
   i: Integer;
   head, decls, bodies: string;
+  services: Boolean;
 begin
   NameFile(F);
   { what the unit uses is known at the end }
   FOut := '';
-  if (Length(F.Messages) > 0) or (Length(F.Enums) > 0) then
+  services := WithServices and (Length(F.Services) > 0);
+  if (Length(F.Messages) > 0) or (Length(F.Enums) > 0) or services then
   begin
     Line('');
     Line('type');
@@ -2596,12 +2857,25 @@ begin
     end;
     for i := 0 to High(F.Messages) do
       DeclareClass(F.Messages[i]);
+    if services then
+      for i := 0 to High(F.Services) do
+        DeclareService(F.Services[i]);
     DeclareConsts;
+    if services then
+    begin
+      Line('');
+      Line('const');
+      for i := 0 to High(F.Services) do
+        Line('  ' + F.Services[i].NameConst + ' = ''' + F.Services[i].Full + ''';');
+    end;
   end;
   decls := FOut;
   FOut := '';
   for i := 0 to High(F.Messages) do
     Methods(F.Messages[i]);
+  if services then
+    for i := 0 to High(F.Services) do
+      ServiceMethods(F.Services[i]);
   bodies := FOut;
   FOut := '';
   Line('{ Made by p3proto from ' + F.Name + ': change that file, not this one. }');
@@ -2612,6 +2886,8 @@ begin
   Line('interface');
   Line('');
   head := 'uses protobuf';
+  if services then
+    head := 'uses threading, protobuf, netgrpc';
   for i := 0 to High(FUses) do
     head := head + ', ' + FUses[i].UnitName;
   Line(head + ';');
@@ -2626,6 +2902,7 @@ begin
   Writeln('Writes the Pascal unit of each .proto file (proto3).');
   Writeln('  -I DIR, --proto-path=DIR   where the files and their imports are (default: .)');
   Writeln('  --out=DIR                  where the units go (default: .)');
+  Writeln('  --no-services              only the messages: no unit then needs netgrpc');
 end;
 
 { Path as it is seen from a root: what an import would call it }
@@ -2703,6 +2980,8 @@ begin
       AddRoot(Copy(a, 14, MaxInt))
     else if Copy(a, 1, 6) = '--out=' then
       OutDir := Copy(a, 7, MaxInt)
+    else if a = '--no-services' then
+      WithServices := false
     else if a = '--out' then
       OutDir := Value
     else if Copy(a, 1, 2) = '-I' then

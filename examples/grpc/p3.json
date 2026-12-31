@@ -1,0 +1,11 @@
+{
+  "name": "greeter",
+  "version": "0.1.0",
+  "description": "A gRPC server and its client, with one method of each kind",
+  "main": "src/greeter.pas",
+  "output": "bin/greeter",
+  "mode": "objfpc",
+  "unitPaths": ["src/lib"],
+  "optimize": 2,
+  "debug": false
+}
