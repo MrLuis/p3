@@ -1292,6 +1292,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   template <class Fn>
   void addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *R,
                      bool Decl);
+  void keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan, RoutineDecl *R);
   /// The LLVM values for the record at Addr passed as Plan says.
   void emitCRecordArg(llvm::Value *Addr, const CArgPlan &Plan,
                       llvm::SmallVectorImpl<llvm::Value *> &Values);

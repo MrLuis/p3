@@ -24,6 +24,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CodeGenInternal.h"
+#include "llvm/IR/AttributeMask.h"
 
 using namespace p3;
 using namespace p3::detail;
@@ -296,7 +297,7 @@ void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *
       // clang-built callees on x86-64): sign- or zero-extend it by its
       // Pascal type (smallint -3 is 0xFFFFFFFD, not 0x0000FFFD).
       if (llvm::Type *T = Plan.FnTy->getParamType(A.First);
-          Decl && !P->isVarParam() && T->isIntegerTy() &&
+          !P->isVarParam() && T->isIntegerTy() &&
           T->getIntegerBitWidth() < 32)
         F->addParamAttr(A.First, isSignedOrdinal(P->getType())
                                      ? llvm::Attribute::SExt
@@ -324,6 +325,20 @@ void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *
     }
   }
 }
+
+/// F, declared for another routine of the same C name and type, loses the
+/// attributes that R's declaration does not have: smallint and word are both
+/// i16, and a record returned in memory is a pointer like any other.
+void CodeGenModule::keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan,
+                                     RoutineDecl *R){
+  std::unique_ptr<llvm::Function> Own(
+      llvm::Function::Create(Plan.FnTy, llvm::Function::ExternalLinkage));
+  addCPlanAttrs(Own.get(), Plan, R, /*Decl=*/true);
+  for (unsigned I = 0; I < F->arg_size(); ++I)
+    if (F->getAttributes().getParamAttrs(I) != Own->getAttributes().getParamAttrs(I))
+      F->removeParamAttrs(I, llvm::AttributeMask(F->getAttributes().getParamAttrs(I)));
+}
+
 
 template void CodeGenModule::addCPlanAttrs<llvm::Function>(
     llvm::Function *, const CRoutinePlan &, RoutineDecl *, bool);

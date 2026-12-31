@@ -5127,66 +5127,88 @@ begin
 end;
 
 { An external (C) routine: no static link, C types (getOrInsertFunction);
-  records by value as the C ABI of the target says (planExternal). }
+  records by value as the C ABI of the target says (planExternal). A C name
+  may be declared more than once, with other parameters (objc_msgSend, ioctl):
+  the module has one function of that name, so each call has its own type and
+  attributes (emitCall), and the function keeps only the attributes that all
+  its declarations of its type agree on (a call has the function's too):
+  smallint and word are both i16, and a record returned in memory is a pointer
+  like any other. }
 procedure declareExternal(r: PDecl);
 var
   sym: string;
   i: longint;
-  p: PDecl;
   plan: PCRoutinePlan;
   a: PCArgPlan;
-  attrs: string;
   f: PIRFunc;
+  own: TPtrList; { of PName: the attributes of r's parameters (nil: none) }
+
+  procedure setOwn(at: longint; const attrs: string);
+  begin
+    if attrs <> '' then
+      listSet(own, at, intern(attrs));
+  end;
+
+  function sameType: boolean;
+  var
+    j: longint;
+  begin
+    sameType := false;
+    if r^.isVarArgs or (f^.paramText <> '') or (f^.ret <> plan^.retTy) or
+       (f^.params.count <> plan^.params.count) then
+      exit;
+    for j := 0 to f^.params.count - 1 do
+      if listGet(f^.params, j) <> listGet(plan^.params, j) then
+        exit;
+    sameType := true;
+  end;
+
 begin
   if (r^.externalName <> nil) and (r^.externalName^.len > 0) then
     sym := nm(r^.externalName)
   else
     sym := nm(r^.ident.spelling); { (an empty name is the routine's own, as in CodeGen.cpp) }
+  plan := planExternal(r);
+  listInit(own);
+  for i := 0 to plan^.params.count - 1 do
+    listAdd(own, nil);
+  if plan^.retKind = crSret then
+    setOwn(0, cSretAttrs(plan));
+  for i := 0 to r^.params.count - 1 do
+  begin
+    a := PCArgPlan(listGet(plan^.args, i));
+    if a^.kind <> caScalar then
+      setOwn(a^.first, cArgAttrs(a))
+    else if not r^.isVarArgs then
+      setOwn(a^.first, cNarrowAttrs(PDecl(listGet(r^.params, i)),
+                                    PIRType(listGet(plan^.params, a^.first))));
+  end;
   f := irFindFunction(sym);
   if f = nil then
   begin
-    plan := planExternal(r);
     if r^.isVarArgs then
       f := irDeclareFunction(sym, plan^.retTy, plan^.params, '',
                              irVarArgParams(plan^.params))
     else
       f := irDeclareFunction(sym, plan^.retTy, plan^.params, '', '');
+    f^.isExternalC := true;
     { the Windows API of 32-bit x86: the callee pops its parameters, and the
       linker's name has their size (_Beep@8); elsewhere stdcall is C's }
     if (r^.callConv = ccStdCall) and not r^.isVarArgs and isX86Triple(cgTriple) then
       f^.callConv := 'x86_stdcallcc';
-    if plan^.retKind = crSret then
-      irSetArgAttrs(f, 0, cSretAttrs(plan));
     { a C bool is returned zero-extended }
     if (plan^.retKind = crScalar) and (plan^.retTy = irI1) then
       irSetRetAttrs(f, 'zeroext');
-    for i := 0 to r^.params.count - 1 do
-    begin
-      p := PDecl(listGet(r^.params, i));
-      a := PCArgPlan(listGet(plan^.args, i));
-      if a^.kind = caScalar then
-      begin
-        { an argument narrower than int is extended to 32 bits by its Pascal
-          type: a C callee may rely on it (Apple's arm64 ABI does), as in the
-          C++ p3 }
-        if not r^.isVarArgs and (p^.varKind <> vkVarParam) and
-           ((PIRType(listGet(plan^.params, a^.first)) = irI1) or
-            (PIRType(listGet(plan^.params, a^.first)) = irI8) or
-            (PIRType(listGet(plan^.params, a^.first)) = irI16)) then
-        begin
-          if isSignedOrdinal(p^.varType) then
-            irSetArgAttrs(f, a^.first, 'signext')
-          else
-            irSetArgAttrs(f, a^.first, 'zeroext');
-        end;
-      end
-      else
-      begin
-        attrs := cArgAttrs(a);
-        irSetArgAttrs(f, a^.first, attrs);
-      end;
-    end;
-  end;
+    for i := 0 to own.count - 1 do
+      if listGet(own, i) <> nil then
+        irSetArgAttrs(f, i, nameStr(PName(listGet(own, i))));
+  end
+  else if f^.isExternalC and sameType then
+    for i := 0 to own.count - 1 do
+      if listGet(own, i) = nil then
+        irClearArgAttrs(f, i)
+      else if irArgAttrs(f, i) <> nameStr(PName(listGet(own, i))) then
+        irClearArgAttrs(f, i);
   r^.cgFunc := f;
 end;
 
