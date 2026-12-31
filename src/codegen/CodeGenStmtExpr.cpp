@@ -1668,6 +1668,8 @@ void CodeGenModule::emitDynAssign(llvm::Value *Dst, Expr *Target, VarDecl *TV,
     if (!Dst)
       Dst = emitAddress(Target);
     emitTake(Dst, V);
+    refreshDynCopy(LV);
+    refreshDynCopy(TV);
     return;
   }
   bool Take = isFreshDynCall(Value) &&
@@ -1684,11 +1686,11 @@ void CodeGenModule::emitDynAssign(llvm::Value *Dst, Expr *Target, VarDecl *TV,
   }
   if (!Dst)
     Dst = emitAddress(Target);
-  if (Take) {
+  if (Take)
     emitTake(Dst, V);
-    return;
-  }
-  storeValue(Dst, V, TT);
+  else
+    storeValue(Dst, V, TT);
+  refreshDynCopy(TV);
 }
 
 
@@ -2593,6 +2595,7 @@ void CodeGenModule::visitProcCallStmt(ProcCallStmt *S){
                                   {B.getPtrTy(), B.getInt64Ty()}),
                      {Addr, Ns[0]});
       emitDynSetLength(Addr, DA, Ns);
+      refreshDynCopy(PinAnalysis::plainAssignTarget(A[0]));
       if (VarDecl *DynV = PinAnalysis::plainAssignTarget(A[0]);
           DynV && TrackableDynVars.count(DynV)) {
         invalidateDynBase(DynV);
@@ -3451,7 +3454,7 @@ void CodeGenModule::visitForStmt(ForStmt *S){
         llvm::Value *Count =
             BT->isSpan()        ? SpanCounts[HI]
             : BT->isOpenArray() ? openCount(openDescriptor(BaseNode))
-                                : astrCall("__pas_dyn_length", B.getInt64Ty(), {Data});
+                                : dynLength(Data, BaseNode);
         auto [MinOff, MaxOff] = HoistOffsets.lookup(Base);
         if (MinOff != 0 || MaxOff != 0) {
           // Every access is i + c, MinOff <= c <= MaxOff: the lowest index is
@@ -3916,7 +3919,7 @@ void CodeGenModule::emitForIn(ForInStmt *S){
     astrCall(Dyn ? "__pas_dyn_addref" : "__pas_astr_addref", B.getVoidTy(), {V});
     holdResult(V, C->getType());
     llvm::Value *N =
-        Dyn ? dynLength(V)
+        Dyn ? dynLength(V, C)
             : B.CreateZExt(astrCall("__pas_astr_length", B.getInt32Ty(), {V}),
                            B.getInt64Ty());
     Indexed(B.getInt64(0), B.CreateSub(N, B.getInt64(1), "in.hi"),
@@ -4491,6 +4494,8 @@ llvm::Value *CodeGenModule::visitNameRefExpr(NameRefExpr *E){
   }
   if (isBitPackedComponent(E))
     return bitLoad(E);
+  if (const DynCopy *C = dynCopyOf(E))
+    return B.CreateLoad(B.getPtrTy(), C->Data, E->getName().Name);
   if (llvm::isa<VarDecl>(D) || llvm::isa<FieldDecl>(D)) {
     llvm::Value *V = loadScalar(emitAddress(E), E->getType(), E->getName().Name,
                                 !isAliasedExpr(E));
@@ -5367,7 +5372,7 @@ void CodeGenModule::spanContainerParts(Expr *E, llvm::Value *&BasePtr,
     BasePtr = visitExpr(E);
     if (HoldOwner && ownerMayMove(E, CallVarContainerArg || SpanKeptInVar))
       holdOwner(BasePtr, T, SpanKeptInVar);
-    BaseLen = dynLength(BasePtr);
+    BaseLen = dynLength(BasePtr, E);
     ElemTy = DA->getElementType();
     return;
   }

@@ -1060,6 +1060,7 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
   for (VarDecl *V : Locals)
     if (V != ResultVar || !ResultByPointer)
       emitZeroInit(varSlot(V), V->getType());
+  initDynCopies(R, Locals);
 
   unsigned ArgNo = needsLink(R) ? 1 : 0;
   if (LinkInFrame.count(R))
@@ -1252,6 +1253,7 @@ void CodeGenModule::emitRoutineBody(RoutineDecl *R, uint32_t SliceMask,
   BorrowedAnsiParams.clear();
   SliceLocals.clear();
   SliceParams.clear();
+  DynCopies.clear();
   Eliding = nullptr;
 }
 

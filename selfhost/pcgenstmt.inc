@@ -938,6 +938,19 @@ begin
   end;
 end;
 
+{ v (nil: nothing) was written: its copy, if any, is made again. To be called
+  after everything that writes a variable that initDynCopies chose. }
+procedure refreshDynCopy(v: PDecl);
+var
+  data: TV;
+begin
+  if (v = nil) or (v^.cgArrData = nil) then
+    exit;
+  data := irLoad(irPtrT, varAddress(v), 'data');
+  irStore(data, PTVBox(v^.cgArrData)^);
+  irStore(dynLength(data), PTVBox(v^.cgArrLen)^);
+end;
+
 procedure emitDynAssign(hasDst: boolean; const inDst: TV; target: PNode;
                         dV: PDecl; value: PNode; tailMove: boolean);
 var
@@ -966,6 +979,8 @@ begin
       astrV2('__pas_dyn_take_pod', 'ptr,ptr', dst, v)
     else
       astrV2('__pas_dyn_take', 'ptr,ptr', dst, v);
+    refreshDynCopy(lv);
+    refreshDynCopy(dV);
     exit;
   end;
   take := isFreshDynCall(value) and ((target = nil) or (target^.kind = nkNameRef));
@@ -991,9 +1006,10 @@ begin
       astrV2('__pas_dyn_take_pod', 'ptr,ptr', dst, v)
     else
       astrV2('__pas_dyn_take', 'ptr,ptr', dst, v);
-    exit;
-  end;
-  storeValue(dst, v, tt);
+  end
+  else
+    storeValue(dst, v, tt);
+  refreshDynCopy(dV);
 end;
 
 function emitResultInPlace(target, value: PNode; tt: PType): boolean; forward;
@@ -2160,6 +2176,7 @@ begin
           emitDynSetLength(a0, arg^.typ, dims, 0);
           listFree(dims);
           dynV := plainAssignTarget(arg);
+          refreshDynCopy(dynV);
           if (dynV <> nil) and dynV^.cgDynTrack then
           begin
             invalidateDynBase(dynV);
@@ -3224,7 +3241,7 @@ begin
         else if he^.v^.varType^.kind = tySpan then
           cnt := PTVBox(listGet(hoistCounts, k))^
         else
-          cnt := call1(classRuntime('__pas_dyn_length', 'i64', 'ptr'), hd, '');
+          cnt := dynLengthOf(hd, he^.base);
         if (he^.minOff <> 0) or (he^.maxOff <> 0) then
         begin
           { every access is i + c: the lowest index is (the smallest i) +
@@ -3908,7 +3925,7 @@ begin
         begin
           astrV1('__pas_dyn_addref', v);
           v := holdDynResult(v, c^.typ);
-          n := dynLength(v);
+          n := dynLengthOf(v, c);
         end
         else
         begin
@@ -5553,9 +5570,13 @@ begin
       bkTileZero, bkTileMopa, bkTileMops, bkTileLoadRow, bkTileStoreRow:
         exit;
       bkExit:
-        if (args.count > 0) and (paCurResult <> nil) then
+        if (args.count > 0) and (paCurResult <> nil) and not paSkipArrays then
           listAddUnique(written, paCurResult);
-      bkInc, bkDec, bkSetLength, bkDelete, bkInsert, bkGetMem, bkFreeMem,
+      bkSetLength:
+        if not paSkipArrays or (args.count = 0) or
+           (plainAssignTarget(PNode(listGet(args, 0))) = nil) then
+          mark(0);
+      bkInc, bkDec, bkDelete, bkInsert, bkGetMem, bkFreeMem,
       bkReallocMem, bkFillChar, bkNew, bkDispose, bkAssign, bkAssignFile,
       bkReset, bkRewrite, bkGet, bkPut, bkPage, bkClose, bkCloseFile,
       bkFlush, bkSeek:
@@ -5620,7 +5641,11 @@ begin
         paExpr(e^.inner, used, written, collectUsed, collectWritten);
       end;
     nkParen, nkDeref, nkMove:
-      paExpr(e^.inner, used, written, collectUsed, collectWritten);
+      begin
+        if (e^.kind = nkMove) and paSkipArrays and collectWritten then
+          paAddTarget(e^.inner, written);
+        paExpr(e^.inner, used, written, collectUsed, collectWritten);
+      end;
     nkUnary:
       begin
         { (old(x) reads the value kept at entry, not x) }
@@ -6635,6 +6660,89 @@ begin
   listFree(ansiWritten);
   listFree(used);
   listFree(other);
+end;
+
+{ The variables that s writes other than by `x := e`, `SetLength(x, n)` or
+  `Exit(e)`: what may change a dynamic array where its copy is not refreshed
+  (see initDynCopies). }
+procedure arrayOtherWrites(s: PNode; var other: TPtrList);
+var
+  used: TPtrList;
+begin
+  listInit(used);
+  paSkipPlain := true;
+  paSkipArrays := true;
+  paSkipIndex := true; { (`a[i] := e` leaves a's pointer and length alone) }
+  paStmt(s, used, other, false, true);
+  paSkipIndex := false;
+  paSkipArrays := false;
+  paSkipPlain := false;
+  listFree(used);
+end;
+
+{ The pointer and the length of a local dynamic array, each in an alloca of
+  its own whose address goes nowhere, so that LLVM keeps them in registers.
+  The variable itself must stay in memory (its routine's landing releases it),
+  where any call may change it as far as LLVM knows: each a[i] would load both
+  again. Chosen are the arrays (locals, the result among them) that only r's
+  own code changes, in the ways after which refreshDynCopy is called. Not in a
+  routine that catches exceptions: what a register holds is lost there. }
+procedure initDynCopies(r: PDecl; const locals: TPtrList);
+var
+  i: longint;
+  v: PDecl;
+  other: TPtrList;
+  known: boolean;
+  data, len: TV;
+begin
+  for i := 0 to locals.count - 1 do
+  begin
+    v := PDecl(listGet(locals, i));
+    v^.cgArrData := nil;
+    v^.cgArrLen := nil;
+  end;
+  if not optOptimize or pinTemps or (r^.asyncType <> nil) or
+     (r^.iterType <> nil) then
+    exit;
+  for i := 0 to locals.count - 1 do
+    if PDecl(listGet(locals, i))^.isOwned then
+      exit; { (freed in a protected part) }
+  known := false;
+  listInit(other);
+  for i := 0 to locals.count - 1 do
+  begin
+    v := PDecl(listGet(locals, i));
+    if (v^.varType = nil) or (v^.varType^.kind <> tyDynArray) or
+       not (v^.varKind in [vkVariable, vkResult]) or v^.isInitVar or
+       v^.isInlineVar or hasBlockLifetime(v) or (v^.absRoot <> nil) or
+       v^.isAliased or v^.captured or isByRef(v) then
+      continue;
+    if not known then
+      arrayOtherWrites(r^.body^.body, other);
+    known := true;
+    if listHasPtr(other, v) then
+      continue;
+    data := irAlloca(irPtrT, nm(v^.ident.name) + '.data');
+    len := irAlloca(irI64, nm(v^.ident.name) + '.len');
+    irStore(irNull, data);
+    irStore(i64c(0), len);
+    v^.cgArrData := irBox(data);
+    v^.cgArrLen := irBox(len);
+  end;
+  listFree(other);
+end;
+
+{ The variable that e names, if it is a dynamic array with a copy, or nil. }
+function dynCopyOf(e: PNode): PDecl;
+var
+  v: PDecl;
+begin
+  if e = nil then
+    exit(nil);
+  v := plainAssignTarget(skipParensNode(e));
+  if (v <> nil) and (v^.cgArrData = nil) then
+    v := nil;
+  dynCopyOf := v;
 end;
 
 { After the routine's body: nothing followed any more. }
@@ -11316,6 +11424,7 @@ begin
     if (v <> r^.resultVar) or not resultByPointer then
       emitZeroInit(varSlot(v), v^.varType);
   end;
+  initDynCopies(r, locals);
   if r^.cgLinkInFrame then
     irStore(irArg(f, 0), irStructGEP(frameT, curFrame, 0, ''));
   if (frameFini <> nil) and parentFrameOnHeap(r) then { the frame holds its parent's }
@@ -11555,6 +11664,12 @@ begin
     v^.cgSliceLocal := false;
     v^.cgSlicePtr := nil;
     v^.cgSliceLen := nil;
+  end;
+  for i := 0 to locals.count - 1 do
+  begin
+    v := PDecl(listGet(locals, i));
+    v^.cgArrData := nil;
+    v^.cgArrLen := nil;
   end;
   pinTemps := true;
   irEliding := nil;
@@ -12071,6 +12186,7 @@ begin
   curForVar := nil;
   paSkipPlain := false;
   paSkipIndex := false;
+  paSkipArrays := false;
   nextStart := 0;
   listInit(dynOpElems);
   listInit(dynOpFns);

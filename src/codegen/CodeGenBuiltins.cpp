@@ -159,7 +159,7 @@ llvm::Value *CodeGenModule::emitOpenArrayArg(Expr *Arg, OpenArrayType *OA){
   }
   if (T->isDynArray()) {
     llvm::Value *Data = visitExpr(Arg);
-    return newOpenDescriptor(Data, dynLength(Data));
+    return newOpenDescriptor(Data, dynLength(Data, Arg));
   }
   if (T->isStringLiteral())
     return newOpenDescriptor(emitAddress(Arg), B.getInt64(T->getStringLength()));
@@ -372,7 +372,7 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
             It->second <= INT32_MAX)
           return B.getInt32(It->second);
       }
-      return lengthOf(dynLength(visitExpr(Args[0])), E);
+      return lengthOf(dynLength(visitExpr(Args[0]), Args[0]), E);
     }
     if (T->isArrayOfConst())
       return B.CreateTrunc(B.CreateLoad(B.getInt64Ty(), visitExpr(Args[0])),
@@ -1044,7 +1044,7 @@ llvm::Value *CodeGenModule::emitWhen(CallExpr *E, bool All){
     TT = llvm::cast<TaskType>(ST->getElementType());
   } else if (auto *DT = llvm::dyn_cast<DynArrayType>(AT)) {
     Data = visitExpr(A);
-    N = dynLength(Data);
+    N = dynLength(Data, A);
     TT = llvm::cast<TaskType>(DT->getElementType());
   } else {
     llvm::Value *Desc = openDescriptor(A);
@@ -1817,7 +1817,8 @@ llvm::Value *CodeGenModule::emitBuiltinCall(CallExpr *E, BuiltinDecl *BD){
             It->second - 1 >= INT32_MIN && It->second - 1 <= INT32_MAX)
           return B.getInt32(It->second - 1);
       }
-      llvm::Value *N = dynLength(visitExpr(E->getArgs()[0]));
+      Expr *A = E->getArgs()[0];
+      llvm::Value *N = dynLength(visitExpr(A), A);
       return B.CreateSub(lengthOf(N, E), B.getInt32(1));
     }
     if (AT->isArrayOfConst()) {

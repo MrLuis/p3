@@ -200,6 +200,9 @@ var
   rangeLocals, checkedBases, immAnsiVars: TPtrList;
   curForVar: PDecl;
   paSkipPlain, paSkipIndex: boolean;
+  { leaving out `SetLength(a, n)` of a bare variable and the result that
+    `Exit(x)` sets, and counting what `move x` clears (arrayOtherWrites) }
+  paSkipArrays: boolean;
   type
     TLengthBound = record
       idx, base, baseIdx: PDecl;
@@ -2853,6 +2856,21 @@ begin
   dynLength := call1(classRuntime('__pas_dyn_length', 'i64', 'ptr'), a, '');
 end;
 
+function dynCopyOf(e: PNode): PDecl; forward;
+
+{ The length of the dynamic array a, the value of e: it may be at hand (see
+  initDynCopies). }
+function dynLengthOf(const a: TV; e: PNode): TV;
+var
+  v: PDecl;
+begin
+  v := dynCopyOf(e);
+  if v <> nil then
+    dynLengthOf := irLoad(irI64, PTVBox(v^.cgArrLen)^, 'len')
+  else
+    dynLengthOf := dynLength(a);
+end;
+
 { The count n (i64) of an array's elements as length and high give it: a
   longint. One that does not fit stops the program (e: for its place). }
 function lengthOf(const n: TV; e: PNode): TV;
@@ -3353,7 +3371,7 @@ begin
   if t^.kind = tyDynArray then
   begin
     data := visitExpr(arg);
-    exit(newOpenDescriptor(data, dynLength(data)));
+    exit(newOpenDescriptor(data, dynLengthOf(data, arg)));
   end;
   if t^.kind = tyStringLit then
   begin
@@ -3409,7 +3427,7 @@ begin
              (baseIdxD = nil) and baseD^.cgDynLenKnown and (baseD^.cgDynLen >= 0) and
              (baseD^.cgDynLen <= $7FFFFFFF) then
             exit(i32c(baseD^.cgDynLen));
-          exit(lengthOf(dynLength(visitExpr(a0)), e));
+          exit(lengthOf(dynLengthOf(visitExpr(a0), a0), e));
         end;
         if t^.kind = tySpan then
         begin
@@ -4116,8 +4134,14 @@ begin
           x := toI64(visitExpr(e^.index), idxTy);
           if rangeChecks(e^.index^.b) and not safeBounds then
           begin
-            bad := call2(classRuntime('__pas_dyn_bad_index', 'i32', 'ptr,i64'), base, x, '');
-            bad := irICmp('ne', bad, i32c(0), '');
+            if dynCopyOf(e^.base) <> nil then
+              { (unsigned: a negative index is above every length) }
+              bad := irICmp('uge', x, dynLengthOf(base, e^.base), '')
+            else
+            begin
+              bad := call2(classRuntime('__pas_dyn_bad_index', 'i32', 'ptr,i64'), base, x, '');
+              bad := irICmp('ne', bad, i32c(0), '');
+            end;
             emitRuntimeCheck(bad, 'array index out of bounds', e^.index^.b);
           end;
           elemAddr := irGEP1(memType(bt^.dynElement), base, x, true, '',
@@ -8418,7 +8442,8 @@ begin
              (baseD^.cgDynLen >= 0) and (baseD^.cgDynLen - 1 >= low(longint)) and
              (baseD^.cgDynLen - 1 <= $7FFFFFFF) then
             exit(i32c(baseD^.cgDynLen - 1));
-          exit(irBin('sub', lengthOf(dynLength(visitExpr(PNode(listGet(e^.args, 0)))), e),
+          exit(irBin('sub', lengthOf(dynLengthOf(visitExpr(PNode(listGet(e^.args, 0))),
+                                                 PNode(listGet(e^.args, 0))), e),
                      i32c(1), ''));
         end;
         if t^.kind = tySpan then
@@ -8682,6 +8707,8 @@ begin
   end;
   if isBitPackedComponent(e) then
     exit(bitLoad(e));
+  if dynCopyOf(e) <> nil then
+    exit(irLoad(irPtrT, PTVBox(d^.cgArrData)^, nm(e^.ref.name)));
   if d^.kind in [dkVar, dkField] then
   begin
     v := loadScalarEx(emitAddress(e), e^.typ, nm(e^.ref.name),
@@ -10192,7 +10219,7 @@ begin
   else if at^.kind = tyDynArray then
   begin
     data := visitExpr(a);
-    n := dynLength(data);
+    n := dynLengthOf(data, a);
     tt := at^.dynElement;
   end
   else
@@ -10440,7 +10467,7 @@ begin
         outPtr := v;
         if hold and ownerMayMove(e, callVarContainerArg or spanKeptInVar) then
           holdOwner(outPtr, t, spanKeptInVar);
-        outLen := dynLength(v);
+        outLen := dynLengthOf(v, e);
       end;
     tyOpenArray:
       begin

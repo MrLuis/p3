@@ -4,6 +4,8 @@
 #include "CodeGenInternal.h"
 #include "p3/Basic/LibraryPath.h"
 
+#include <optional>
+
 using namespace p3;
 using namespace p3::detail;
 
@@ -131,12 +133,15 @@ void PinAnalysis::addCallWrites(Decl *D, llvm::ArrayRef<Expr *> Args, VarSet &Ou
     case BuiltinKind::VectorDot:
       return;
     case BuiltinKind::Exit:
-      if (!Args.empty() && R && R->isFunction())
+      if (!Args.empty() && R && R->isFunction() && !SkipArrayWrites)
         Out.insert(R->getResultVar());
+      return;
+    case BuiltinKind::SetLength:
+      if (!SkipArrayWrites || Args.empty() || !plainAssignTarget(Args[0]))
+        Mark(0);
       return;
     case BuiltinKind::Inc:
     case BuiltinKind::Dec:
-    case BuiltinKind::SetLength:
     case BuiltinKind::Delete:
     case BuiltinKind::Insert:
     case BuiltinKind::GetMem:
@@ -324,6 +329,8 @@ void PinAnalysis::addWrittenExpr(Expr *E, VarSet &Out){
     return;
   }
   if (auto *M = llvm::dyn_cast<MoveExpr>(E)) {
+    if (SkipArrayWrites)
+      addTarget(M->getOperand(), Out);
     addWrittenExpr(M->getOperand(), Out);
     return;
   }
@@ -921,6 +928,16 @@ VarSet PinAnalysis::otherWrites(Stmt *S){
   SkipPlainAssigns = true;
   addWrittenStmt(S, Out);
   SkipPlainAssigns = false;
+  return Out;
+}
+
+
+VarSet PinAnalysis::arrayOtherWrites(Stmt *S){
+  SkipArrayWrites = true;
+  SkipIndexWrites = true; // (`a[i] := e` leaves a's pointer and length alone)
+  VarSet Out = otherWrites(S);
+  SkipIndexWrites = false;
+  SkipArrayWrites = false;
   return Out;
 }
 
@@ -1948,6 +1965,58 @@ void CodeGenModule::initRangeLocals(RoutineDecl *R){
         TrackableDynVars.insert(P);
     }
   }
+}
+
+
+/// A local dynamic array (or the result) of R that only R's own code changes,
+/// in the ways after which refreshDynCopy is called. Not in a routine that
+/// catches exceptions: what a register holds is lost there.
+void CodeGenModule::initDynCopies(RoutineDecl *R,
+                                  llvm::ArrayRef<VarDecl *> Locals){
+  DynCopies.clear();
+  if (CGOpts.OptLevel == 0 || PinTemps || R->isAsync() || R->isIterator())
+    return;
+  for (VarDecl *V : Locals)
+    if (V->isOwned())
+      return; // (freed in a protected part)
+  std::optional<VarSet> Other;
+  for (VarDecl *V : Locals) {
+    if (!V->getType() || !V->getType()->isDynArray() ||
+        (V->getVarKind() != VarDecl::Variable &&
+         V->getVarKind() != VarDecl::Result) ||
+        V->isInitializedVar() || V->isInline() || V->hasBlockLifetime() ||
+        V->getAbsoluteRoot() || V->isAliased() || V->isCaptured() || isByRef(V))
+      continue;
+    if (!Other)
+      Other = PinAnalysis(R).arrayOtherWrites(R->getBody()->getBody());
+    if (Other->count(V))
+      continue;
+    DynCopy C;
+    C.Data = B.CreateAlloca(B.getPtrTy(), nullptr, V->getName().Name + ".data");
+    C.Len = B.CreateAlloca(B.getInt64Ty(), nullptr, V->getName().Name + ".len");
+    B.CreateStore(llvm::ConstantPointerNull::get(B.getPtrTy()), C.Data);
+    B.CreateStore(B.getInt64(0), C.Len);
+    DynCopies[V] = C;
+  }
+}
+
+
+const CodeGenModule::DynCopy *CodeGenModule::dynCopyOf(Expr *E) const {
+  if (!E || DynCopies.empty())
+    return nullptr;
+  VarDecl *V = PinAnalysis::plainAssignTarget(skipParens(E));
+  auto It = V ? DynCopies.find(V) : DynCopies.end();
+  return It == DynCopies.end() ? nullptr : &It->second;
+}
+
+
+void CodeGenModule::refreshDynCopy(VarDecl *V){
+  auto It = V ? DynCopies.find(V) : DynCopies.end();
+  if (It == DynCopies.end())
+    return;
+  llvm::Value *Data = B.CreateLoad(B.getPtrTy(), varAddress(V), "data");
+  B.CreateStore(Data, It->second.Data);
+  B.CreateStore(dynLength(Data), It->second.Len);
 }
 
 
