@@ -1292,6 +1292,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   template <class Fn>
   void addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *R,
                      bool Decl);
+  static llvm::Attribute::AttrKind narrowAttr(Type *T, llvm::Type *LT);
   void keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan, RoutineDecl *R);
   /// The LLVM values for the record at Addr passed as Plan says.
   void emitCRecordArg(llvm::Value *Addr, const CArgPlan &Plan,
@@ -1500,7 +1501,8 @@ public:
                           Type *ResultTy = nullptr, bool ToC = false,
                           llvm::Value *ResultDst = nullptr,
                           uint32_t SliceMask = 0,
-                          const CRoutinePlan *CPlan = nullptr);
+                          const CRoutinePlan *CPlan = nullptr,
+                          bool ThroughCDecl = false);
 
   static Type *resultOf(RoutineDecl *R);
 

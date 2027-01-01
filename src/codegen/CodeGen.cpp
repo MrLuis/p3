@@ -562,6 +562,10 @@ void CodeGenModule::declareCThunk(RoutineDecl *R){
   auto *T = llvm::Function::Create(llvm::FunctionType::get(Result, ParamTys, false),
                                    llvm::Function::InternalLinkage,
                                    "cthunk." + Target->getName(), M);
+  // (a caller in C may rely on a narrow result having been extended)
+  if (R->isFunction())
+    if (auto K = narrowAttr(R->getResultType(), Result); K != llvm::Attribute::None)
+      T->addRetAttr(K);
   unsigned First = R->isFunction() && returnsByPointer(R->getResultType());
   if (First)
     addResultParamAttrs(T->getArg(0), R->getResultType());

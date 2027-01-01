@@ -9539,6 +9539,9 @@ begin
     listAdd(params, listGet(target^.params, i));
   t := irCreateFunction('cthunk.' + target^.symbol, 'internal', target^.ret, params);
   listFree(params);
+  { (a caller in C may rely on a narrow result having been extended) }
+  if r^.isFunction then
+    irSetRetAttrs(t, cNarrowAttr(r^.resultType, target^.ret));
   first := 0;
   if r^.isFunction and returnsByPointer(r^.resultType) then
   begin

@@ -54,7 +54,8 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
                         llvm::Value *Self,
                         Type *ResultTy, bool ToC,
                         llvm::Value *ResultDst,
-                        uint32_t SliceMask, const CRoutinePlan *CPlan){
+                        uint32_t SliceMask, const CRoutinePlan *CPlan,
+                        bool ThroughCDecl){
   llvm::SmallVector<llvm::Value *, 8> Values;
   if (Link) // external (C) routines have none
     Values.push_back(Link);
@@ -79,12 +80,18 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
   NoHoldAnsiResult = false;
   bool NoHoldDyn = NoHoldDynResult;
   NoHoldDynResult = false;
+  unsigned FirstArg = Values.size();
   emitArgValues(Params, Args, Values, ToC, SliceMask, CPlan);
   NoHoldAnsiResult = NoHold;
   NoHoldDynResult = NoHoldDyn;
   auto *Call = B.CreateCall(Callee, Values);
   if (ByPointer)
     addResultCallAttrs(Call, ResultArgNo, ResultTy);
+  if (ThroughCDecl) // the routine may be C's
+    for (size_t I = 0; I < Params.size(); ++I)
+      if (auto K = narrowAttr(Params[I]->getType(), Values[FirstArg + I]->getType());
+          !Params[I]->isVarParam() && K != llvm::Attribute::None)
+        Call->addParamAttr(FirstArg + I, K);
   if (CPlan) {
     addCPlanAttrs(Call, *CPlan, CPlan->Routine, /*Decl=*/false);
     if (auto *F = llvm::dyn_cast<llvm::Function>(Callee.getCallee()))
@@ -376,7 +383,8 @@ llvm::Value *CodeGenModule::emitCallThrough(llvm::Value *Pair, RoutineType *RT,
     llvm::FunctionType *FTy =
         routineFnType(RT->getParams(), RT->getResult(), false, false);
     return emitCallTo({FTy, Fn}, nullptr, RT->getParams(), Args, nullptr,
-                      RT->getResult());
+                      RT->getResult(), /*ToC=*/false, nullptr, 0, nullptr,
+                      /*ThroughCDecl=*/true);
   }
   llvm::FunctionType *FTy = routineFnType(RT->getParams(), RT->getResult());
   return emitCallTo({FTy, Fn}, B.CreateExtractValue(Pair, 1), RT->getParams(),
