@@ -640,6 +640,14 @@ begin
   end;
 end;
 
+{ The xor of two bytes is a byte: proved here by itself. Among the strings and
+  arrays of gcmTag the solver sometimes ran out of time for it. }
+function xorByte(a, b: byte): byte;
+  modifies nothing;
+begin
+  xorByte := a xor b;
+end;
+
 function gcmTag(const k: TAesKey; const h: TGf; const nonce, aad, ct: string): string;
   requires (k.rounds >= 1) and (k.rounds <= 14) and (length(nonce) = 12);
   ensures length(Result) = 16;
@@ -667,7 +675,7 @@ begin
   for i := 1 to 16 do
   begin
     invariant length(t) = 16;
-    t[i] := chr(ord(s[i]) xor b[i - 1]);
+    t[i] := chr(xorByte(ord(s[i]), b[i - 1]));
   end;
   gcmTag := t;
 end;
