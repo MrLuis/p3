@@ -1475,7 +1475,8 @@ end;
 
 { __pas_runtime_error_at("<msg>", &loc); unreachable. Callers set a new
   insertion point afterwards. }
-procedure emitRuntimeErrorB(const msg: TBuf; loc: TLoc);
+{ inlineFree: the call does not make the routine larger for LLVM's inliner }
+procedure emitRuntimeErrorEx(const msg: TBuf; loc: TLoc; inlineFree: boolean);
 var
   m, l: TV;
 begin
@@ -1483,7 +1484,14 @@ begin
   m := errorMessageB(msg);
   l := locationRecord(loc);
   rtv2('__pas_runtime_error_at', m, l);
+  if inlineFree then
+    irSetInlineFree;
   irUnreachable;
+end;
+
+procedure emitRuntimeErrorB(const msg: TBuf; loc: TLoc);
+begin
+  emitRuntimeErrorEx(msg, loc, false);
 end;
 
 procedure emitRuntimeError(const msg: string; loc: TLoc);
@@ -1606,7 +1614,8 @@ begin
 end;
 
 { if cond then __pas_runtime_error(...) }
-procedure emitRuntimeCheckB(const cond: TV; const msg: TBuf; loc: TLoc);
+procedure emitRuntimeCheckEx(const cond: TV; const msg: TBuf; loc: TLoc;
+                             inlineFree: boolean);
 var
   errB, okB: PIRBlock;
   text: string;
@@ -1623,8 +1632,13 @@ begin
   if provedHere(text, loc) then
     emitRuntimeError('proof violated: ' + text, loc)
   else
-    emitRuntimeErrorB(msg, loc);
+    emitRuntimeErrorEx(msg, loc, inlineFree);
   irSetInsertPoint(okB);
+end;
+
+procedure emitRuntimeCheckB(const cond: TV; const msg: TBuf; loc: TLoc);
+begin
+  emitRuntimeCheckEx(cond, msg, loc, false);
 end;
 
 procedure emitRuntimeCheck(const cond: TV; const msg: string; loc: TLoc);
@@ -2874,11 +2888,18 @@ begin
 end;
 
 { The count n (i64) of an array's elements as length and high give it: a
-  longint. One that does not fit stops the program (e: for its place). }
+  longint. One that does not fit stops the program (e: for its place). That
+  call is free for the inliner: a routine that reads a few lengths was not
+  inlined any more because of calls that are never made. }
 function lengthOf(const n: TV; e: PNode): TV;
+var
+  m: TBuf;
 begin
-  emitRuntimeCheck(irICmp('ugt', n, irConstInt(irI64, $7FFFFFFF), ''),
-                   'the length of an array does not fit a longint', e^.b);
+  bufInit(m);
+  bufAdd(m, 'the length of an array does not fit a longint');
+  emitRuntimeCheckEx(irICmp('ugt', n, irConstInt(irI64, $7FFFFFFF), ''), m,
+                     e^.b, true);
+  bufFree(m);
   lengthOf := irCast('trunc', n, irI32, '');
 end;
 

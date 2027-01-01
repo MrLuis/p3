@@ -1,0 +1,17 @@
+; Length stops the program for an array with more than MaxInt elements. The
+; call that does so is never made in a program that works, and does not make a
+; routine too large to be inlined.
+; RUN: %p3 --mode=objfpc -O2 --emit-llvm %S/Inputs/length-check-inline.pas -o - | FileCheck %s
+; RUN: %p3 --mode=objfpc -O0 --emit-llvm %S/Inputs/length-check-inline.pas -o - | FileCheck %s --check-prefix=O0
+
+; CHECK-NOT: @pas.sum(
+; CHECK:     define internal fastcc void @pas.first(
+; CHECK-NOT: @pas.sum(
+; CHECK:     call void @used(
+; CHECK-NOT: @pas.sum(
+
+; The setting is that of the call, in LLVM's words.
+; O0-LABEL: define internal i32 @pas.sum(
+; O0:       icmp ugt i64 %count, 2147483647
+; O0:       call void @__pas_runtime_error_at({{.*}}) #[[FREE:[0-9]+]]
+; O0:       attributes #[[FREE]] = { "call-inline-cost"="0" }

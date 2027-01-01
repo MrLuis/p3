@@ -574,8 +574,10 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   llvm::Constant *locationRecord(SourceLocation L);
 
   /// __pas_runtime_error_at("<Msg>", &loc); unreachable. Callers must set
-  /// a new insertion point afterwards.
-  void emitRuntimeError(llvm::StringRef Msg, SourceLocation L);
+  /// a new insertion point afterwards. InlineFree: the call does not make the
+  /// routine larger for LLVM's inliner.
+  void emitRuntimeError(llvm::StringRef Msg, SourceLocation L,
+                        bool InlineFree = false);
 
   /// --audit-proofs: did `p3 verify` prove the check that Msg says at L?
   bool provedHere(llvm::StringRef Msg, SourceLocation L) const;
@@ -605,7 +607,7 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
 
   /// if (Cond) __pas_runtime_error("<Msg> at file:line:col");
   void emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
-                        SourceLocation L);
+                        SourceLocation L, bool InlineFree = false);
 
   /// Are range / overflow checks on at L? (command line, then {$R±}/{$Q±})
   bool rangeChecks(SourceLocation L) const;
@@ -1116,6 +1118,8 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   void refreshDynCopy(VarDecl *V);
   /// The count N (i64) of an array's elements as Length and High give it: a
   /// longint. One that does not fit stops the program (E: for its place).
+  /// That call is free for the inliner: a routine that reads a few lengths
+  /// was not inlined any more because of calls that are never made.
   llvm::Value *lengthOf(llvm::Value *N, Expr *E);
 
   /// The constant PasDynInfo of arrays of type T (runtime/include/pascalrt.h);

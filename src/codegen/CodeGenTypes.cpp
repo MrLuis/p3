@@ -309,8 +309,13 @@ llvm::Constant *CodeGenModule::locationRecord(SourceLocation L){
 
 /// __pas_runtime_error_at("<Msg>", &loc); unreachable. Callers must set
 /// a new insertion point afterwards.
-void CodeGenModule::emitRuntimeError(llvm::StringRef Msg, SourceLocation L){
-  B.CreateCall(RT.RuntimeErrorAt, {errorMessage(Msg), locationRecord(L)});
+void CodeGenModule::emitRuntimeError(llvm::StringRef Msg, SourceLocation L,
+                                     bool InlineFree){
+  llvm::CallInst *Call =
+      B.CreateCall(RT.RuntimeErrorAt, {errorMessage(Msg), locationRecord(L)});
+  if (InlineFree)
+    Call->addFnAttr(
+        llvm::Attribute::get(M.getContext(), "call-inline-cost", "0"));
   B.CreateUnreachable();
 }
 
@@ -362,7 +367,7 @@ bool CodeGenModule::elidedHere(llvm::StringRef Msg, SourceLocation L) const {
 
 /// if (Cond) __pas_runtime_error("<Msg> at file:line:col");
 void CodeGenModule::emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
-                      SourceLocation L){
+                      SourceLocation L, bool InlineFree){
   if (auto *C = llvm::dyn_cast<llvm::ConstantInt>(Cond); C && C->isZero())
     return; // provably fine
   if (elidedHere(Msg, L))
@@ -375,7 +380,7 @@ void CodeGenModule::emitRuntimeCheck(llvm::Value *Cond, llvm::StringRef Msg,
   if (provedHere(Msg, L))
     emitRuntimeError(("proof violated: " + Msg).str(), L);
   else
-    emitRuntimeError(Msg, L);
+    emitRuntimeError(Msg, L, InlineFree);
   B.SetInsertPoint(ContBB);
 }
 
@@ -760,7 +765,8 @@ llvm::Value *CodeGenModule::dynLength(llvm::Value *A, Expr *E){
 
 llvm::Value *CodeGenModule::lengthOf(llvm::Value *N, Expr *E){
   emitRuntimeCheck(B.CreateICmpUGT(N, B.getInt64(INT32_MAX)),
-                   "the length of an array does not fit a longint", E->getBeginLoc());
+                   "the length of an array does not fit a longint", E->getBeginLoc(),
+                   /*InlineFree=*/true);
   return B.CreateTrunc(N, B.getInt32Ty());
 }
 
