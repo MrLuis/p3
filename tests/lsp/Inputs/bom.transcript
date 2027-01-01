@@ -1,0 +1,35 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}, "rootUri": "@URI@"}}
+# app.pas has the mark on disk, and the editor does not send it
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/app.pas", "languageId": "p3", "version": 1, "text": "program app; uses u; var n: integer;\nbegin\n  n := Twice(2);\n  writeln(n);\nend.\n"}}}
+# marked.pas: the editor's text starts with it
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/marked.pas", "languageId": "p3", "version": 1, "text": "\ufeffprogram marked; var s: string; n: nosuch;\nbegin\n  s := IntToStr(3);\nend.\n"}}}
+# bare.pas: the same, without a heading (an error)
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/bare.pas", "languageId": "p3", "version": 1, "text": "\ufeffbegin\n  writeln(IntToStr(3));\nend.\n"}}}
+wait textDocument/publishDiagnostics 3
+trace
+# only bare.pas is analysed again: u.pas and app.pas are as they were
+{"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "@URI@/bare.pas", "version": 2}, "contentChanges": [{"text": "\ufeffbegin\n  writeln(IntToStr(33));\nend.\n"}]}}
+wait textDocument/publishDiagnostics
+trace
+# 2 the definition of Twice, on the first line of u.pas on disk
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/app.pas"}, "position": {"line": 2, "character": 8}}}
+# 3 n, declared on the first line of app.pas
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/app.pas"}, "position": {"line": 0, "character": 25}, "newName": "count"}}
+# 4 s, declared on the first line of marked.pas, after the mark
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": "@URI@/marked.pas"}, "position": {"line": 0, "character": 21}, "context": {"includeDeclaration": true}}}
+# 5 a uses clause after the program's heading, which is behind the mark
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/marked.pas"}, "range": {"start": {"line": 2, "character": 7}, "end": {"line": 2, "character": 15}}, "context": {"diagnostics": [{"message": "use of undeclared identifier 'IntToStr'", "range": {"start": {"line": 2, "character": 7}, "end": {"line": 2, "character": 15}}, "severity": 1, "source": "p3"}]}}}
+# 6 Twice, a name of the unit, which starts with the mark on disk: also in
+# the project's program, which is not open
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/proj/v.pas", "languageId": "p3", "version": 1, "text": "\ufeffunit v; interface function Thrice(x: integer): integer;\nimplementation\nfunction Thrice(x: integer): integer;\nbegin Thrice := 3 * x; end;\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/proj/v.pas"}, "position": {"line": 0, "character": 30}, "newName": "Triple"}}
+# 7 organise uses: the unit's names are known though it starts with the mark
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/org.pas", "languageId": "p3", "version": 1, "text": "\ufeffprogram org; uses w, u;\nbegin\n  writeln(Twice(2));\nend.\n"}}}
+wait textDocument/publishDiagnostics
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/org.pas"}, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}}, "context": {"diagnostics": []}}}
+# 8 a name of a unit that is not used yet, and starts with the mark on disk:
+# without a heading, the uses clause goes after the mark
+{"jsonrpc": "2.0", "id": 8, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/bare.pas"}, "range": {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 18}}, "context": {"diagnostics": [{"message": "use of undeclared identifier 'Unneeded'", "range": {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 18}}, "severity": 1, "source": "p3"}]}}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

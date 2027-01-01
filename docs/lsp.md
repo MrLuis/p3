@@ -189,7 +189,8 @@ program; **completion** and **signature help** on code as it is typed.
 - Options: `--debounce-ms=N` (150: the quiet time before analysing after an
   edit), `--default-mode=iso|tp|objfpc`; `--dump-index FILE [-I DIR]` prints the symbol
   index (for tests). Positions are UTF-8 if the client offers
-  them, else UTF-16.
+  them, else UTF-16. A byte order mark is a character of the first line in the
+  text the editor sends, and is not counted in a file read from disk.
 
 ## Installing
 

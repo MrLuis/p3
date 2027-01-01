@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "p3/Driver/Format.h"
+#include "p3/Basic/ByteOrderMark.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
@@ -951,6 +952,9 @@ std::string normalized(llvm::StringRef Src, bool &CRLF) {
 
 bool p3::formatSource(llvm::StringRef Src, const FormatOptions &Opts,
                       std::string &Out, std::string &Err) {
+  // A byte order mark stays where it is, before the formatted text.
+  llvm::StringRef Mark = Src.take_front(byteOrderMark(Src));
+  Src = Src.drop_front(Mark.size());
   bool CRLF;
   std::string S = normalized(Src, CRLF);
   std::vector<Tok> Toks;
@@ -976,7 +980,7 @@ bool p3::formatSource(llvm::StringRef Src, const FormatOptions &Opts,
     }
     R = std::move(C);
   }
-  Out = std::move(R);
+  Out = Mark.str() + R;
   return true;
 }
 

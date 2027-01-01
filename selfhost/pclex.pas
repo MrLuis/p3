@@ -491,7 +491,7 @@ begin
   if not keywordsReady then
     initKeywords;
   lx.mode := mode;
-  setBuffer(lx, fid, 0);
+  setBuffer(lx, fid, smTextStart(fid));
   listInit(lx.includes);
   lx.hasPendingInclude := false;
   bufInit(lx.pendingInclude);
@@ -2366,7 +2366,7 @@ begin
   frame^.fid := lx.fid;
   frame^.cur := lx.cur;
   listAdd(lx.includes, frame);
-  setBuffer(lx, fid, 0);
+  setBuffer(lx, fid, smTextStart(fid));
 end;
 
 { --- Whitespace and comments --- }

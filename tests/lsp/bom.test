@@ -1,0 +1,42 @@
+; p3-lsp: a source that starts with a UTF-8 byte order mark. In the editor's
+; text the mark is a character like the others, before column 1 of the first
+; line; in a file read from disk it is not counted, as editors leave it out of
+; the text they show.
+; REQUIRES: lsp
+; RUN: rm -rf %t && mkdir -p %t/proj
+; RUN: printf '\357\273\277unit u; interface function Twice(x: integer): integer;\nimplementation\nfunction Twice(x: integer): integer;\nbegin Twice := 2 * x; end;\nend.\n' > %t/u.pas
+; RUN: printf '\357\273\277unit w; interface procedure Unneeded;\nimplementation\nprocedure Unneeded;\nbegin end;\nend.\n' > %t/w.pas
+; RUN: printf '\357\273\277program app; uses u; var n: integer;\nbegin\n  n := Twice(2);\n  writeln(n);\nend.\n' > %t/app.pas
+; RUN: printf '\357\273\277{ "main": "main.pas" }\n' > %t/proj/p3.json
+; RUN: printf '\357\273\277unit v; interface function Thrice(x: integer): integer;\nimplementation\nfunction Thrice(x: integer): integer;\nbegin Thrice := 3 * x; end;\nend.\n' > %t/proj/v.pas
+; RUN: printf '\357\273\277program main; uses v; begin writeln(Thrice(2)); end.\n' > %t/proj/main.pas
+; RUN: env P3_LSP_TRACE=1 %lsp-session %t %S/Inputs/bom.transcript --debounce-ms=20 > %t/out
+; RUN: FileCheck %s < %t/out
+; RUN: FileCheck --check-prefix=DIAG %s < %t/out
+; the files on disk are as they were: an edit to bare.pas leaves the others
+; CHECK: {{^}}analysed: app.pas bare.pas marked.pas
+; CHECK-NEXT: {{^}}analysed: bare.pas{{$}}
+; CHECK: "id": 2
+; CHECK-SAME: "range": {"end": {"character": 32, "line": 0}, "start": {"character": 27, "line": 0}}, "uri": "@URI@/u.pas"
+; CHECK: "id": 3
+; CHECK-SAME: "@URI@/app.pas": [{"newText": "count", "range": {"end": {"character": 26, "line": 0}, "start": {"character": 25, "line": 0}}}
+; CHECK: "id": 4
+; CHECK-SAME: {"end": {"character": 22, "line": 0}, "start": {"character": 21, "line": 0}}
+; CHECK: "id": 5
+; CHECK-SAME: "newText": "\n\nuses sysutils;", "range": {"end": {"character": 16, "line": 0}, "start": {"character": 16, "line": 0}}
+; CHECK: "id": 6
+; CHECK-SAME: "@URI@/proj/main.pas": [{"newText": "Triple", "range": {"end": {"character": 42, "line": 0}, "start": {"character": 36, "line": 0}}}]
+; CHECK-SAME: "@URI@/proj/v.pas": [{"newText": "Triple", "range": {"end": {"character": 34, "line": 0}, "start": {"character": 28, "line": 0}}}
+; CHECK: "id": 7
+; CHECK-SAME: "newText": " u", "range": {"end": {"character": 23, "line": 0}, "start": {"character": 18, "line": 0}}
+; CHECK-SAME: "title": "Organise uses"
+; CHECK: "id": 8
+; CHECK-SAME: "newText": "uses w;\n\n", "range": {"end": {"character": 1, "line": 0}, "start": {"character": 1, "line": 0}}
+; CHECK: exit: 0
+;
+; the mark is no error, and what is on its line is where the editor has it
+; DIAG-NOT: invalid character
+; DIAG-DAG: "message": "unknown type name 'nosuch'", "range": {"end": {"character": 41, "line": 0}, "start": {"character": 35, "line": 0}}
+; DIAG-DAG: "message": "expected 'program'", "range": {"end": {"character": 6, "line": 0}, "start": {"character": 1, "line": 0}}
+; DIAG: "id": 2
+; DIAG-NOT: invalid character

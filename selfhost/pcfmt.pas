@@ -1438,13 +1438,16 @@ function formatSource(p: PCharArray; len: int64; indent: longint;
                       var outBuf: TBuf; var err: string): boolean;
 var
   norm: TBuf;
-  i: int64;
+  i, mark: int64;
   crlf: boolean;
   firstBreak: int64;
   sigIn, sigOut: TBuf;
   text: TBuf;
 begin
   formatSource := false;
+  { a byte order mark stays where it is, before the formatted text }
+  mark := byteOrderMark(p, len);
+  skipBytes(p, len, mark);
   { the text with its line ends as #10 }
   bufInit(norm);
   crlf := false;
@@ -1505,6 +1508,8 @@ begin
     exit;
   end;
   bufInit(text);
+  if mark > 0 then
+    bufAdd(text, #$EF#$BB#$BF);
   for i := 0 to fout.len - 1 do
   begin
     if crlf and (fout.data^[i] = #10) then

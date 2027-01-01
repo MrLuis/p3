@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/Basic/SourceManager.h"
+#include "p3/Basic/ByteOrderMark.h"
 
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -14,6 +15,15 @@ llvm::ErrorOr<FileID> SourceManager::loadFile(llvm::StringRef Path) {
   auto BufOrErr = llvm::MemoryBuffer::getFileOrSTDIN(Path, /*IsText=*/true);
   if (!BufOrErr)
     return BufOrErr.getError();
+  llvm::StringRef Bytes = (*BufOrErr)->getBuffer();
+  if (size_t Mark = byteOrderMark(Bytes)) {
+    FileID FID = SM.AddNewSourceBuffer(
+        llvm::MemoryBuffer::getMemBuffer(Bytes.drop_front(Mark),
+                                         (*BufOrErr)->getBufferIdentifier()),
+        llvm::SMLoc());
+    Marked[FID] = std::move(*BufOrErr);
+    return FID;
+  }
   return SM.AddNewSourceBuffer(std::move(*BufOrErr), llvm::SMLoc());
 }
 
@@ -24,6 +34,15 @@ FileID SourceManager::addBuffer(llvm::StringRef Contents, llvm::StringRef Name) 
 
 llvm::StringRef SourceManager::getBufferData(FileID FID) const {
   return SM.getMemoryBuffer(FID)->getBuffer();
+}
+
+llvm::StringRef SourceManager::getFileBytes(FileID FID) const {
+  auto It = Marked.find(FID);
+  return It != Marked.end() ? It->second->getBuffer() : getBufferData(FID);
+}
+
+size_t SourceManager::getTextStart(FileID FID) const {
+  return Marked.count(FID) ? 0 : byteOrderMark(getBufferData(FID));
 }
 
 llvm::StringRef SourceManager::getFilename(FileID FID) const {

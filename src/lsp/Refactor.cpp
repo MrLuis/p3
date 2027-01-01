@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "p3/LSP/Refactor.h"
+#include "p3/Basic/ByteOrderMark.h"
 #include "p3/Basic/UnitScopes.h"
 #include "llvm/ADT/StringExtras.h"
 #include <memory>
@@ -86,7 +87,7 @@ bool isBlockWord(llvm::StringRef W) {
 
 Tokens tokenize(llvm::StringRef T, bool All) {
   Tokens R;
-  size_t I = 0, N = T.size();
+  size_t I = p3::byteOrderMark(T), N = T.size();
   constexpr size_t NPos = llvm::StringRef::npos;
   while (I < N) {
     char C = T[I];
@@ -775,8 +776,10 @@ public:
         return std::nullopt;
       return TextEdit{Toks[E].B, Toks[E].B, ", " + Unit.str()};
     }
-    if (S == 0)
-      return TextEdit{0, 0, "uses " + Unit.str() + ";\n\n"};
+    if (S == 0) {
+      size_t Start = p3::byteOrderMark(T);
+      return TextEdit{Start, Start, "uses " + Unit.str() + ";\n\n"};
+    }
     size_t At = Toks[S - 1].E;
     return TextEdit{At, At, "\n\nuses " + Unit.str() + ";"};
   }

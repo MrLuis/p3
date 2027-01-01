@@ -2,6 +2,7 @@
 #include "p3/Driver/Driver.h"
 #include "p3/AST/ASTContext.h"
 #include "p3/AST/ASTPrinter.h"
+#include "p3/Basic/ByteOrderMark.h"
 #include "p3/Basic/Directives.h"
 #include "p3/Verify/Verify.h"
 #include "p3/Basic/Version.h"
@@ -118,6 +119,15 @@ bool readFileBytes(llvm::StringRef Path, std::string &Out) {
   if (!B)
     return false;
   Out = (*B)->getBuffer().str();
+  return true;
+}
+
+/// The text of a source file: its bytes without a byte order mark, as
+/// SourceManager::loadFile has it.
+bool readSourceText(llvm::StringRef Path, std::string &Out) {
+  if (!readFileBytes(Path, Out))
+    return false;
+  Out.erase(0, byteOrderMark(Out));
   return true;
 }
 
@@ -385,16 +395,16 @@ bool findUnitSourceNamed(llvm::StringRef Name, llvm::ArrayRef<std::string> Dirs,
 
 /// The fingerprint of the unit whose source is Path (see above).
 std::string unitFingerprint(llvm::StringRef Path) {
-  std::string Bytes;
-  if (!readFileBytes(Path, Bytes))
+  std::string Text;
+  if (!readSourceText(Path, Text))
     return "";
-  std::string Iface = interfaceStamp(Bytes);
+  std::string Iface = interfaceStamp(Text);
   llvm::SmallString<256> P3I(Path);
   llvm::sys::path::replace_extension(P3I, "p3i");
   P3IHeader H = readInterfaceHeader(P3I);
   if (H.Valid && H.Interface == Iface && !H.Opaque)
     return "i:" + Iface + (H.EffectsHash.empty() ? "" : ":" + H.EffectsHash);
-  return "f:" + hashHex(interfaceHash(Bytes));
+  return "f:" + hashHex(interfaceHash(Text));
 }
 
 /// Whether the .p3i at Path is a valid stand-in for the source at
@@ -405,8 +415,8 @@ bool interfaceValid(llvm::StringRef Path, llvm::StringRef SourcePath) {
   // (an embedded file's name is searched next to the source)
   if (!H.Valid || H.Generics || !H.Embeds.empty())
     return false;
-  std::string Bytes;
-  return readFileBytes(SourcePath, Bytes) && H.Interface == interfaceStamp(Bytes);
+  std::string Text;
+  return readSourceText(SourcePath, Text) && H.Interface == interfaceStamp(Text);
 }
 
 /// Whether the object built from Source with Flags, and the units it was

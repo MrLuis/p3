@@ -33,8 +33,9 @@ Lexer::Lexer(const SourceManager &SM, FileID FID, DiagnosticsEngine &Diags,
       OutSwitch(LangOpts.Mode == LangMode::ObjFPC),
       DefaultParamsSwitch(LangOpts.Mode == LangMode::ObjFPC) {
   llvm::StringRef Buf = SM.getBufferData(FID);
-  Cur = BufBegin = Buf.data();
+  BufBegin = Buf.data();
   BufEnd = Buf.data() + Buf.size();
+  Cur = BufBegin + SM.getTextStart(FID);
   // MemoryBuffers are NUL-terminated, so peeking one char past a token
   // (e.g. Cur[1]) is always safe, even at BufEnd.
   NameScopes.emplace_back(); // the file's own declarations (declared())
@@ -130,8 +131,9 @@ void Lexer::enterPendingInclude() {
   }
   IncludeStack.push_back({BufBegin, BufEnd, Cur});
   llvm::StringRef Buf = IncludeSM->getBufferData(*IncOrErr);
-  Cur = BufBegin = Buf.data();
+  BufBegin = Buf.data();
   BufEnd = Buf.data() + Buf.size();
+  Cur = BufBegin + IncludeSM->getTextStart(*IncOrErr);
 }
 
 /// {$modeswitch NAME[+|-| ON| OFF]} with Free Pascal 3.2.2's names:

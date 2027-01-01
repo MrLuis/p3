@@ -47,6 +47,9 @@ var
 
 { Source manager }
 function smAddBuffer(const name: string; data: PCharArray; len: int64): longint;
+{ Reads path. A UTF-8 byte order mark at the start of a file is left out of
+  its data, so columns count from the text. (The overlay's text is taken as it
+  is, mark included: the editor counts it.) }
 function smLoadFile(const path: string; var fid: longint): boolean;
 { Text that stands in for a file (the editor's unsaved text, for the language
   server): given path as the compiler asked for it, fills data (len bytes
@@ -68,6 +71,12 @@ function isLibraryPath(const path: string): boolean;
 function smFileData(fid: longint): PCharArray;
 function smFileLen(fid: longint): int64;
 function smFileStart(fid: longint): TLoc;
+{ The file's bytes as read: its data, with the byte order mark that
+  smLoadFile left out. }
+procedure smFileBytes(fid: longint; var data: PCharArray; var len: int64);
+{ Where the text starts in the data: after the byte order mark of a text that
+  did not come from a file, else 0. }
+function smTextStart(fid: longint): int64;
 { The file containing loc, or 0. }
 function smFileOf(loc: TLoc): longint;
 { 1-based line and column of loc (as clang: the column counts bytes from
@@ -143,6 +152,8 @@ type
     name: string;
     data: PCharArray;   { len bytes followed by #0 }
     len: int64;
+    whole: PCharArray;  { data with the byte order mark that smLoadFile left
+                          out, or nil }
     start: TLoc;
     lineStarts: PLineArray; { offset of each line, computed on first use }
     lineCount: longint;
@@ -230,6 +241,7 @@ begin
   f^.name := name;
   f^.data := data;
   f^.len := len;
+  f^.whole := nil;
   f^.start := nextStart;
   f^.lineStarts := nil;
   f^.lineCount := 0;
@@ -240,15 +252,25 @@ end;
 
 function smLoadFile(const path: string; var fid: longint): boolean;
 var
-  data: PCharArray;
-  len: int64;
+  data, whole: PCharArray;
+  len, mark: int64;
 begin
   fid := 0;
-  if not assigned(overlayFn) or (path = '-') or not overlayFn(path, data, len) then
-    if not writtenText(path, data, len) and not sysReadFile(path, data, len) then
-      exit(false);
-  fid := smAddBuffer(path, data, len);
   smLoadFile := true;
+  if (assigned(overlayFn) and (path <> '-') and overlayFn(path, data, len)) or
+     writtenText(path, data, len) then
+  begin
+    fid := smAddBuffer(path, data, len);
+    exit;
+  end;
+  if not sysReadFile(path, data, len) then
+    exit(false);
+  whole := data;
+  mark := byteOrderMark(data, len);
+  skipBytes(data, len, mark);
+  fid := smAddBuffer(path, data, len);
+  if mark > 0 then
+    getFile(fid)^.whole := whole;
 end;
 
 function smNumFiles: longint;
@@ -287,6 +309,31 @@ end;
 function smFileStart(fid: longint): TLoc;
 begin
   smFileStart := getFile(fid)^.start;
+end;
+
+procedure smFileBytes(fid: longint; var data: PCharArray; var len: int64);
+var
+  f: PSourceFile;
+begin
+  f := getFile(fid);
+  data := f^.data;
+  len := f^.len;
+  if f^.whole <> nil then
+  begin
+    data := f^.whole;
+    len := len + byteOrderMark(f^.whole, 3);
+  end;
+end;
+
+function smTextStart(fid: longint): int64;
+var
+  f: PSourceFile;
+begin
+  f := getFile(fid);
+  if f^.whole <> nil then
+    smTextStart := 0
+  else
+    smTextStart := byteOrderMark(f^.data, f^.len);
 end;
 
 function smFileOf(loc: TLoc): longint;
