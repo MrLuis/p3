@@ -1,5 +1,5 @@
 { What $mode delphi turns on. Free Pascal 3.2.2 prints the same lines, but for
-  the two that need p3 (the compiletime one and the generic one). }
+  the last, which is generic as in objfpc mode. }
 program main;
 
 {$I proj.inc}
@@ -50,21 +50,6 @@ var
   s: string;
 
 {$ifdef P3}
-{ the program that computes it has this file's mode, too }
-function LongLength: longint; compiletime;
-var
-  t: string;
-  k: longint;
-begin
-  t := '';
-  for k := 1 to 300 do
-    t := t + 'x';
-  Result := Length(t);
-end;
-
-const
-  Long = LongLength();
-
 generic function Show<T>(const x: T): string;
 begin
   Result := 'generic'.Loud;
@@ -88,6 +73,6 @@ begin
   writeln(Length(Title));
   {$ifopt H+} writeln('H+'); {$endif}
   {$ifdef P3}
-  writeln(Long, ' ', specialize Show<longint>(1));
+  writeln(specialize Show<longint>(1));
   {$endif}
 end.

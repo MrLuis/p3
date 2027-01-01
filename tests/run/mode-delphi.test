@@ -1,6 +1,6 @@
 ; {$mode delphi} (objfpc; in part): records have methods, a record helper extends
 ; any type and `string` is an ansistring. Here it is in an include file, for a
-; program and a unit.
+; program and a unit. (Compile-time functions: tests/driver/mode-delphi-compiletime.test.)
 ; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/mode-delphi/* %t
 ; RUN: cd %t && %p3 --mode=objfpc -d FPC main.pas -o main 2> err.txt && ./main | FileCheck --match-full-lines %s
 ; RUN: FileCheck --check-prefix=WARN --implicit-check-not=warning: %s < %t/err.txt
@@ -16,7 +16,7 @@
 ; CHECK-NEXT: 300 abc!
 ; CHECK-NEXT: 300
 ; CHECK-NEXT: H+
-; CHECK-NEXT: 300 generic!
+; CHECK-NEXT: generic!
 ;
 ; One warning in each file: what it does not do is as in objfpc mode.
 ; WARN-DAG: proj.inc:2:3: warning: compiler directive '$mode delphi' is supported in part: records with methods, record helpers and long strings
