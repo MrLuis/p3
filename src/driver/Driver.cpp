@@ -1042,10 +1042,10 @@ int Driver::runCompilation() {
   }
   resolveTargetCPU();
   configure();
-  if (Opts.OutputFile.empty())
-    Opts.OutputFile = getDefaultOutputFile(Opts);
   if (!validateOptions())
     return 1;
+  if (Opts.OutputFile.empty()) // (.exe if the target, now known, is Windows)
+    Opts.OutputFile = getDefaultOutputFile(Opts);
   if (!Opts.ProfileBuild.empty()) {
     if (Opts.Act != Action::EmitExe) {
       Diags.error("p3 profile runs a program, so it takes no -c, -S, --check "
