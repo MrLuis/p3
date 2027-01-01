@@ -64,6 +64,13 @@ function listPop(var l: TPtrList): pointer;
 procedure listClear(var l: TPtrList);
 procedure listFree(var l: TPtrList);
 
+{ Source text: the bytes of its UTF-8 byte order mark (EF BB BF), which is not
+  part of the text: 3, or 0 if it does not start with one }
+function byteOrderMark(p: PCharArray; len: int64): int64;
+function byteOrderMarkOf(const s: string): longint;
+{ leaves out the first count bytes of data }
+procedure skipBytes(var data: PCharArray; var len: int64; count: int64);
+
 { Names }
 function hashChars(p: PCharArray; start, count: int64): cardinal;
 function internChars(p: PCharArray; start, count: int64): PName;
@@ -269,6 +276,28 @@ procedure listFree(var l: TPtrList);
 begin
   freemem(l.items);
   listInit(l);
+end;
+
+{ --- Byte order mark --- }
+
+function byteOrderMark(p: PCharArray; len: int64): int64;
+begin
+  byteOrderMark := 0;
+  if (len >= 3) and (p^[0] = #$EF) and (p^[1] = #$BB) and (p^[2] = #$BF) then
+    byteOrderMark := 3;
+end;
+
+function byteOrderMarkOf(const s: string): longint;
+begin
+  byteOrderMarkOf := 0;
+  if (length(s) >= 3) and (s[1] = #$EF) and (s[2] = #$BB) and (s[3] = #$BF) then
+    byteOrderMarkOf := 3;
+end;
+
+procedure skipBytes(var data: PCharArray; var len: int64; count: int64);
+begin
+  data := PCharArray(@data^[count]);
+  len := len - count;
 end;
 
 { --- Names --- }

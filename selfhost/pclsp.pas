@@ -2121,6 +2121,7 @@ begin
     begin
       if not sysReadFile(pj, data, len) then
         exit;
+      skipBytes(data, len, byteOrderMark(data, len));
       if not jParse(data, len, v, err) or not jIsKind(v, jkObject) then
         exit;
       if not jIsKind(jGet(v, 'main'), jkString) then

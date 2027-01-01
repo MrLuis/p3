@@ -1986,6 +1986,16 @@ The pointer types of the simple types are declared too: `PByte`, `PWord`,
 `PSizeInt`, `PPtrUInt`, `PDouble`, `PSingle`, `PBoolean`, `PPointer`, `PWideChar`,
 `PPAnsiChar`, `PAnsiString`, `PShortString` and so on.
 
+### Sources with a byte order mark
+
+A source file (a program, a unit or an include file, in every mode) and `p3.json`
+may start with a UTF-8 byte order mark, as many editors on Windows write it. It is
+not part of the text: the first character of the file is column 1 in diagnostics
+and debug information, `p3 fmt` leaves the mark in place, and adding or removing
+it compiles nothing again. Anywhere else in the text it is an error, as any
+character outside ASCII is outside strings and comments. Other encodings (UTF-16)
+are not read.
+
 ### Units that use each other
 
 An implementation may use a unit whose interface uses this one, so two units can

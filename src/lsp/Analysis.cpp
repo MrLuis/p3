@@ -177,7 +177,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
       if ((!Text.count(Key) && !llvm::sys::fs::is_regular_file(Name)) ||
           !Seen.insert(Key).second)
         continue;
-      llvm::StringRef Data = SM.getBufferData(I);
+      llvm::StringRef Data = SM.getFileBytes(I); // (as p3_hash_file)
       R.Files.push_back({Key, p3_hash_bytes(Data.data(), Data.size())});
       UnitDirs.insert(llvm::sys::path::parent_path(Key).str());
     }

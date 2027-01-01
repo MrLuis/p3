@@ -1,0 +1,62 @@
+; A UTF-8 byte order mark (EF BB BF) at the start of a source file is not part
+; of its text: the main program's, a unit's and an included file's, in every
+; mode. Anywhere else the same bytes are the error they are for other text.
+; RUN: rm -rf %t && mkdir -p %t
+; RUN: printf '\357\273\277program a;\nbegin\n  writeln(1)\nend.\n' > %t/a.pas
+; RUN: %p3 --mode=iso %t/a.pas -o %t/a.exe && %t/a.exe | FileCheck --check-prefix=ONE %s
+; RUN: %p3 --mode=tp %t/a.pas -o %t/a.exe && %t/a.exe | FileCheck --check-prefix=ONE %s
+; RUN: %p3 --mode=objfpc %t/a.pas -o %t/a.exe && %t/a.exe | FileCheck --check-prefix=ONE %s
+; RUN: %p3 --mode=objfpc --check - < %t/a.pas
+; ONE: 1
+;
+; The first token is at 1:1.
+; RUN: %p3 --emit-tokens %t/a.pas | FileCheck --check-prefix=TOK %s
+; TOK: {{^}}1:1 kw_program 'program'
+;
+; A unit and included files (one before a declaration, one in an expression),
+; the mark before a comment, a directive and white space.
+; RUN: printf '\357\273\277// the unit\r\nunit u;\r\ninterface\r\n{$I c.inc}\r\nimplementation\r\nend.\r\n' > %t/u.pas
+; RUN: printf '\357\273\277const C = 40;\n' > %t/c.inc
+; RUN: printf '\357\273\277 2' > %t/two.inc
+; RUN: printf '\357\273\277' > %t/none.inc
+; RUN: printf '\357\273\277{$mode objfpc}\nprogram m;\nuses u;\n{$I none.inc}\nbegin\n  writeln(C + {$I two.inc})\nend.\n' > %t/m.pas
+; RUN: %p3 --mode=objfpc %t/m.pas -o %t/m.exe && %t/m.exe | FileCheck --check-prefix=MANY %s
+; RUN: %p3 --mode=tp %t/m.pas -o %t/m.exe && %t/m.exe | FileCheck --check-prefix=MANY %s
+; MANY: 42
+;
+; A diagnostic on the first line: the mark has no column and is not shown.
+; RUN: printf '\357\273\277program a; x\nbegin\nend.\n' > %t/col.pas
+; RUN: not %p3 --check %t/col.pas 2>&1 | FileCheck --strict-whitespace --check-prefix=COL %s
+;      COL:col.pas:1:12: error:
+; COL-NEXT:{{^}}program a; x{{$}}
+; COL-NEXT:{{^}}           ^
+; RUN: printf '\357\273\277const C = ;\n' > %t/bad.inc
+; RUN: printf 'program b;\n{$I bad.inc}\nbegin\nend.\n' > %t/inc.pas
+; RUN: not %p3 --mode=tp --check %t/inc.pas 2>&1 | FileCheck --strict-whitespace --check-prefix=INC %s
+;      INC:bad.inc:1:11: error:
+; INC-NEXT:{{^}}const C = ;{{$}}
+; INC-NEXT:{{^}}          ^
+;
+; Not at the start: after a space, a second one, after the include directive,
+; in the middle of the text, and the first bytes of one.
+; RUN: printf ' \357\273\277program a;\nbegin\nend.\n' > %t/space.pas
+; RUN: not %p3 --check %t/space.pas 2>&1 | FileCheck --check-prefix=SPACE %s
+; SPACE: space.pas:1:2: error: invalid character '\xEF' in source
+; SPACE: space.pas:1:3: error: invalid character '\xBB' in source
+; SPACE: space.pas:1:4: error: invalid character '\xBF' in source
+; RUN: printf '\357\273\277\357\273\277program a;\nbegin\nend.\n' > %t/twice.pas
+; RUN: not %p3 --check %t/twice.pas 2>&1 | FileCheck --check-prefix=TWICE %s
+; TWICE: twice.pas:1:1: error: invalid character '\xEF' in source
+; RUN: printf 'program a;\nbegin\n\357\273\277end.\n' > %t/middle.pas
+; RUN: not %p3 --check %t/middle.pas 2>&1 | FileCheck --check-prefix=MIDDLE %s
+; MIDDLE: middle.pas:3:1: error: invalid character '\xEF' in source
+; RUN: printf '\357\273program a;\nbegin\nend.\n' > %t/part.pas
+; RUN: not %p3 --check %t/part.pas 2>&1 | FileCheck --check-prefix=PART %s
+; PART: part.pas:1:1: error: invalid character '\xEF' in source
+; PART: part.pas:1:2: error: invalid character '\xBB' in source
+; PART-NOT: invalid character
+;
+; In a string it is text, as it was.
+; RUN: printf 'program a;\nbegin\n  writeln(length(\047\357\273\277\047))\nend.\n' > %t/str.pas
+; RUN: %p3 --mode=tp %t/str.pas -o %t/str.exe && %t/str.exe | FileCheck --check-prefix=STR %s
+; STR: 3

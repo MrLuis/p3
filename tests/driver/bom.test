@@ -1,0 +1,68 @@
+; A UTF-8 byte order mark at the start of a source is not part of its text
+; (tests/lexer/bom.test) for the parts of the driver that read sources
+; without the lexer either.
+; RUN: rm -rf %t && mkdir -p %t/lib && cp %S/Inputs/incremental/stamp.py %t/
+;
+; --- Interface files. Compiled again, a unit that starts with the mark is as
+; its object; the .p3i is used in place of the source, whose implementation is
+; now broken; and a unit that used it is as it was.
+; RUN: printf '\357\273\277unit a;\ninterface\nfunction Two: integer;\nimplementation\nfunction Two: integer;\nbegin Two := 2; end;\nend.\n' > %t/lib/a.pas
+; RUN: printf '\357\273\277unit b;\ninterface\nuses a;\nfunction Four: integer;\nimplementation\nfunction Four: integer;\nbegin Four := Two * Two; end;\nend.\n' > %t/lib/b.pas
+; RUN: printf '\357\273\277program p;\nuses a, b;\nbegin\n  writeln(Two + Four);\nend.\n' > %t/p.pas
+; RUN: %p3 --mode=objfpc -I %t/lib -c %t/lib/a.pas -o %t/lib/a.o
+; RUN: %p3 --mode=objfpc -I %t/lib -c %t/lib/b.pas -o %t/lib/b.o
+; RUN: FileCheck --check-prefix=P3I %s < %t/lib/a.p3i
+; P3I: {{^}}unit a;
+; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units %t/p.pas -o %t/p.exe
+; RUN: %t/p.exe | FileCheck --check-prefix=SIX %s
+; SIX: 6
+; RUN: python3 %t/stamp.py old %t/lib/a.o
+; RUN: python3 %t/stamp.py old %t/lib/b.o
+; RUN: %p3 --mode=objfpc -I %t/lib -c %t/lib/a.pas -o %t/lib/a.o
+; RUN: %p3 --mode=objfpc -I %t/lib -c %t/lib/b.pas -o %t/lib/b.o
+; RUN: python3 %t/stamp.py same %t/lib/a.o
+; RUN: python3 %t/stamp.py same %t/lib/b.o
+; The mark taken away: the same text, so nothing is compiled again.
+; RUN: printf 'unit a;\ninterface\nfunction Two: integer;\nimplementation\nfunction Two: integer;\nbegin Two := 2; end;\nend.\n' > %t/lib/a.pas
+; RUN: %p3 --mode=objfpc -I %t/lib -c %t/lib/a.pas -o %t/lib/a.o
+; RUN: %p3 --mode=objfpc -I %t/lib -c %t/lib/b.pas -o %t/lib/b.o
+; RUN: python3 %t/stamp.py same %t/lib/a.o
+; RUN: python3 %t/stamp.py same %t/lib/b.o
+; RUN: printf '\357\273\277unit a;\ninterface\nfunction Two: integer;\nimplementation\nbroken\n' > %t/lib/a.pas
+; RUN: %p3 --mode=objfpc -I %t/lib -fseparate-units --emit-llvm %t/p.pas -o %t/p.ll
+;
+; --- p3 fmt: the mark stays, once, before the first token, which is laid out
+; as without it; what is formatted stays as it is.
+; RUN: printf 'program  a;\r\nbegin\r\nwriteln( 1 ) ;\r\nend.\r\n' > %t/plain.pas
+; RUN: printf '\357\273\277program  a;\r\nbegin\r\nwriteln( 1 ) ;\r\nend.\r\n' > %t/marked.pas
+; RUN: printf '\357\273\277program a;\nbegin\n  writeln(1);\nend.\n' > %t/marked.want
+; RUN: not %p3-project fmt --check %t/marked.pas
+; RUN: %p3-project fmt %t/plain.pas %t/marked.pas
+; RUN: %p3-project fmt --check %t/marked.pas
+; RUN: python3 -c "import sys; a, b = (open(p, 'rb').read() for p in sys.argv[1:]); sys.exit(b != b'\xef\xbb\xbf' + a or b'\r\n' not in b)" %t/plain.pas %t/marked.pas
+; RUN: printf '\357\273\277program  a;\nbegin\nwriteln( 1 ) ;\nend.\n' | %p3-project fmt - > %t/stdin.pas
+; RUN: diff %t/marked.want %t/stdin.pas
+; A block opened by the first word of the file indents what is in it.
+; RUN: printf '\357\273\277var\nx: integer;\nbegin\nend.\n' > %t/first.pas
+; RUN: printf '\357\273\277var\n  x: integer;\nbegin\nend.\n' > %t/first.want
+; RUN: %p3-project fmt %t/first.pas
+; RUN: diff %t/first.want %t/first.pas
+;
+; --- p3 test, with the mark in the project file too.
+; RUN: mkdir -p %t/proj/tests
+; RUN: printf '\357\273\277{ "mode": "objfpc", "tests": ["tests"] }\n' > %t/proj/p3.json
+; RUN: printf '\357\273\277unit t;\ninterface\nuses testing;\n[Test] procedure Works;\nimplementation\nprocedure Works;\nbegin CheckEquals(4, 2 + 2); end;\nend.\n' > %t/proj/tests/t.pas
+; RUN: cd %t/proj && %p3-project test | FileCheck --check-prefix=TEST %s
+; TEST: ok    t.Works
+; TEST: p3 test: 1 passed
+;
+; --- Generated code, in a unit, and values computed by the compiler.
+; RUN: mkdir -p %t/gen
+; RUN: python3 -c "import sys; [open(sys.argv[2] + '/' + n, 'wb').write(b'\xef\xbb\xbf' + open(sys.argv[1] + '/' + n, 'rb').read()) for n in ('jsongen.pas', 'customer.pas', 'main.pas')]" %S/Inputs/generators %t/gen
+; RUN: %p3 --mode=objfpc --generator=%t/gen/jsongen.pas --generated-dir=%t/gen/out %t/gen/main.pas -o %t/gen/main.exe
+; RUN: %t/gen/main.exe | FileCheck --check-prefix=GEN %s
+; GEN: {"Id": 7, "Name": "Ada", "Active": true}
+; RUN: printf '\357\273\277program c;\nfunction Sq(n: integer): integer; compiletime;\nbegin Sq := n * n; end;\nconst Squared = Sq(7);\nbegin\n  writeln(Squared);\nend.\n' > %t/c.pas
+; RUN: %p3 --mode=objfpc --generated-dir=%t/gen/out %t/c.pas -o %t/c.exe
+; RUN: %t/c.exe | FileCheck --check-prefix=CT %s
+; CT: 49

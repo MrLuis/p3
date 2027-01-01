@@ -446,7 +446,7 @@ begin
   listInit(gSkipped);
   gSkip := 0;
   n := length(gT);
-  i := 0;
+  i := byteOrderMarkOf(gT);
   while i < n do
   begin
     c := chAt(i);
@@ -1417,7 +1417,7 @@ begin
     ed := newEdit(tok(e)^.b, tok(e)^.b, ', ' + unitName);
   end
   else if s = 0 then
-    ed := newEdit(0, 0, 'uses ' + unitName + ';'#10#10)
+    ed := newEdit(byteOrderMarkOf(gT), byteOrderMarkOf(gT), 'uses ' + unitName + ';'#10#10)
   else
   begin
     at := tok(s - 1)^.e;

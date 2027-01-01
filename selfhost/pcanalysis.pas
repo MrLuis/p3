@@ -286,6 +286,8 @@ var
   dirs: TPtrList;
   name_, key, dir, project: string;
   i, id: longint;
+  bytes: PCharArray;
+  len: int64;
 
   procedure addDir(const d: string);
   var
@@ -326,7 +328,8 @@ begin
     if mapHas(seen, id) then
       continue;
     mapPut(seen, id, @seen);
-    add(inputsJson, key, p3HashBytes(smFileData(i), smFileLen(i)));
+    smFileBytes(i, bytes, len); { (as p3HashFile) }
+    add(inputsJson, key, p3HashBytes(bytes, len));
     addDir(pathDirName(key));
   end;
   { the files Embed read }

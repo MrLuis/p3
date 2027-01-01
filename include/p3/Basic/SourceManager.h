@@ -11,10 +11,12 @@
 #include "p3/Basic/SourceLocation.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorOr.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -32,6 +34,9 @@ class SourceManager {
   llvm::SourceMgr SM;
   std::function<std::optional<std::string>(llvm::StringRef)> Overlay;
   std::map<std::string, std::string> Written;
+  /// The files read that start with a byte order mark, whole: their buffers
+  /// are the text after it.
+  std::map<FileID, std::unique_ptr<llvm::MemoryBuffer>> Marked;
 
 public:
   /// A source of text that stands in for files: loadFile asks it first and
@@ -46,7 +51,9 @@ public:
   /// another compilation has written there since.
   void setWritten(llvm::StringRef Path, std::string Text) { Written[Path.str()] = std::move(Text); }
 
-  /// Load a file from disk ("-" reads stdin).
+  /// Load a file from disk ("-" reads stdin). A UTF-8 byte order mark at its
+  /// start is left out of the buffer, so columns count from the text. (The
+  /// overlay's text is taken as it is, mark included: the editor counts it.)
   llvm::ErrorOr<FileID> loadFile(llvm::StringRef Path);
   /// The files and buffers so far: FileIDs 1 to this.
   unsigned getNumBuffers() const { return SM.getNumBuffers(); }
@@ -57,6 +64,12 @@ public:
   unsigned getNumFiles() const { return SM.getNumBuffers(); }
 
   llvm::StringRef getBufferData(FileID FID) const;
+  /// The file's bytes as read: the buffer, with the byte order mark that
+  /// loadFile left out.
+  llvm::StringRef getFileBytes(FileID FID) const;
+  /// Where the text starts in the buffer: after the byte order mark of a
+  /// text that did not come from a file, else 0.
+  size_t getTextStart(FileID FID) const;
   llvm::StringRef getFilename(FileID FID) const;
   SourceLocation getStartOfFile(FileID FID) const;
 

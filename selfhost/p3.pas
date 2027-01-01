@@ -1341,6 +1341,17 @@ begin
   replaceExt := r + ext;
 end;
 
+{ The text of a source file: its bytes without a byte order mark, as
+  smLoadFile has it. }
+function readSourceText(const path: string; var data: PCharArray; var len: int64): boolean;
+begin
+  readSourceText := false;
+  if not sysReadFile(path, data, len) then
+    exit;
+  skipBytes(data, len, byteOrderMark(data, len));
+  readSourceText := true;
+end;
+
 { FNV-1a of some bytes, as the interface files' stamp (item 22). }
 function ifHash(p: PCharArray; len: int64): int64;
 var
@@ -1784,7 +1795,7 @@ var
   h: TIfHeader;
 begin
   ifUnitFingerprint := '';
-  if not sysReadFile(path, data, len) then
+  if not readSourceText(path, data, len) then
     exit;
   iface := ifInterfaceStamp(data, len);
   ifReadHeader(replaceExt(path, '.p3i'), h);
@@ -1813,7 +1824,7 @@ begin
   ifReadHeader(p3iPath, h);
   { (an embedded file's name is searched next to the source) }
   if h.valid and not h.generics and (h.embeds.count = 0) and
-     sysReadFile(sourcePath, data, len) then
+     readSourceText(sourcePath, data, len) then
     ifInterfaceValid := h.iface = ifInterfaceStamp(data, len);
   listFree(h.deps);
   listFree(h.embeds);

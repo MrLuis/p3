@@ -1,0 +1,15 @@
+; p3 verify of a source that starts with a UTF-8 byte order mark: the same
+; scripts as without it, and a failure on its first line is at the column of
+; the text.
+; REQUIRES: z3
+; RUN: rm -rf %t && mkdir -p %t/a %t/b
+; RUN: printf 'program v; function Up(n: integer): integer; requires n < 10; ensures Result > n + 1; begin Result := n + 1; end;\nbegin\n  writeln(Up(1));\nend.\n' > %t/a/v.pas
+; RUN: printf '\357\273\277program v; function Up(n: integer): integer; requires n < 10; ensures Result > n + 1; begin Result := n + 1; end;\nbegin\n  writeln(Up(1));\nend.\n' > %t/b/v.pas
+; RUN: %p3 --mode=objfpc --emit-smt %t/a/v.pas -o %t/a.smt2
+; RUN: %p3 --mode=objfpc --emit-smt %t/b/v.pas -o %t/b.smt2
+; RUN: diff %t/a.smt2 %t/b.smt2
+; RUN: cd %t/a && not %p3-project verify --mode=objfpc v.pas > ../a.txt
+; RUN: cd %t/b && not %p3-project verify --mode=objfpc v.pas > ../b.txt
+; RUN: FileCheck %s < %t/b.txt
+; RUN: diff %t/a.txt %t/b.txt
+; CHECK: v.pas:1:110: failed   Up: ensures

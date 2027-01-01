@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "p3/Basic/ByteOrderMark.h"
 #include "p3/Basic/LangOptions.h"
 #include "p3/LSP/Refactor.h"
 #include "p3/LSP/Server.h"
@@ -134,7 +135,8 @@ std::string Server::projectMain(const std::string &File) {
       auto B = llvm::MemoryBuffer::getFile(J);
       if (!B)
         return "";
-      auto V = llvm::json::parse((*B)->getBuffer());
+      llvm::StringRef Text = (*B)->getBuffer();
+      auto V = llvm::json::parse(Text.drop_front(byteOrderMark(Text)));
       if (!V)
         return (void)llvm::consumeError(V.takeError()), "";
       const Object *O = V->getAsObject();
