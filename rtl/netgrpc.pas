@@ -262,6 +262,7 @@ type
     FLine: TGrpcLine;
     FSaidAll, FOver, FChecked: Boolean;
     FEnded: Boolean;                { the server said how it ended }
+    function HasMessages(const H: THttpHeaders): Boolean;
     function Before: Boolean; override;
     procedure Cut; override;
     function Encoding: string; override;
@@ -1399,6 +1400,14 @@ begin
   inherited Destroy;
 end;
 
+{ whether messages come after the answer's headers h: not if they say how the
+  call ended, or if it is not gRPC's (a proxy's, perhaps) }
+function TGrpcClientCall.HasMessages(const H: THttpHeaders): Boolean;
+begin
+  Result := (HttpValue(H, 'grpc-status') = '') and (FStream.Status = 200) and
+            IsGrpc(HttpValue(H, 'content-type'));
+end;
+
 { the answer's headers; one that is not gRPC's has no messages }
 function TGrpcClientCall.Before: Boolean;
 var
@@ -1412,9 +1421,8 @@ begin
     on E: EHttpStreamError do
       Failed(E);
   end;
-  FChecked := true;
-  Result := (HttpValue(h, 'grpc-status') = '') and (FStream.Status = 200) and
-            IsGrpc(HttpValue(h, 'content-type'));
+  Result := HasMessages(h);
+  FChecked := Result;              { (AllHeaders asks too, and Receive after it) }
 end;
 
 { how the server ended it: in the trailers, or the headers when there is
@@ -1475,10 +1483,11 @@ begin
   except
     on E: EHttpStreamError do
     begin
-      { if the server has said how the call ended, that is it }
+      { if the server has said how the call ended, that is it: it need not
+        read the request, and resets the stream then (RFC 9113, 8.1) }
       if Length(FStream.Trailers) = 0 then
         try
-          if HttpValue(FStream.Headers, 'grpc-status') = '' then
+          if HasMessages(FStream.Headers) then
             Failed(E);
         except
           on EHttpStreamError do
