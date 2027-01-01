@@ -879,16 +879,51 @@ put the contract on the routine that is called once, not only on those it calls
 in its loop. A routine with nothing to remove, in itself or in what it calls,
 gets no entry.
 
-**What keeps a routine's checks**, though it is proved: a variable of others that
-it uses, a field of another object, a nested routine or one inside another, an
-`out` or `constref` parameter, one that is a dynamic array, a parameter used by a
-nested routine, a typed constant of its own or one that it changes, a `requires`
-where checks are off or that has a `permutation`, and a call to a routine that
-keeps its own. Of methods, those of a record or a helper, one that uses `Self` as
-a value, one that names a field that is a pointer or an object, that is of a range
-without 0 (a new object has 0 there, and a call must not stop for that) or that is
-an array of a type with a range (an entry would look at all of it at each call),
-and one that changes a dynamic array and gets a parameter by reference.
+**What keeps a routine's checks.** One that is not proved keeps them, so also an
+async routine and an iterator, which are `unknown`. So does one that is proved, and
+
+- needs an invariant that was [found](#invariants-that-are-found), not written;
+- calls a routine that keeps its own. The build finds this, and the report does
+  not say it: `p3 verify` looks at one file at a time. Give it the files of the
+  units that are called, too;
+- uses a variable of others, a field of another object or an object that it made
+  itself, has a typed constant of its own or changes one, is nested in another
+  routine, or has a nested one that uses its variables or parameters;
+- has a parameter that is a dynamic array, a pointer, an object or a set, a
+  `constref` one, or an `out` one that is a record, an array, a string or of a type
+  with a range;
+- has a `requires` where checks are off, or one with a `permutation`.
+
+A method keeps them too if it
+
+- is one of a record or a helper, or a `static` one;
+- uses `Self` as a value;
+- names a field that is a pointer or an object, that is of a range without 0 (a new
+  object has 0 there, and a call must not stop for that) or that is an array of a
+  type with a range (an entry would look at all of it at each call);
+- changes a dynamic array and gets a parameter by reference;
+- calls a routine that may change any field: the entry would not know which ones to
+  look at.
+
+The last is the most frequent one in `rtl/`. A `modifies` clause on the routine that
+is called ends it, also `modifies nothing`. Without the clause, a routine may change
+any field if it is in another unit, if it is in the same file and not all of it is
+understood, if it calls one that may, or if it and the method call each other.
+
+```pascal
+function Half(N: Integer): Integer;       // in another unit
+  requires N >= 0;
+  ensures (Result >= 0) and (Result <= N);
+  modifies nothing;                       // without this, TBox.Pick keeps its checks
+begin
+  Result := N div 2;
+end;
+
+function TBox.Pick(I: TSmall): Integer;   // TSmall is 0..9, FItems an array[0..9]
+begin
+  Result := FItems[Half(I)];
+end;
+```
 
 **The file is a claim about exact code.** Each line is a hash of all that the
 solver was told and asked about a routine. The build encodes the routines again
