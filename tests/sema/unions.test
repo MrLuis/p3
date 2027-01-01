@@ -15,3 +15,12 @@
 ; CHECK: errors.pas:37:11: error: cannot tell which specialization of 'TBox' the variant 'Full' is a value of; assign it to a variable of the type or return it from a function of the type
 ; CHECK: errors.pas:38:8: error: cannot tell which specialization of 'TBox' the variant 'Full' is a value of; assign it to a variable of the type or return it from a function of the type
 ; CHECK-NOT: error:
+
+; A variant where something else belongs is named as what it is.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 --check %S/Inputs/unions/variant-kind.pas 2>&1 | FileCheck --check-prefix=KIND %s
+; KIND: variant-kind.pas:8:6: error: 'Circle' is a union variant, not a type
+; KIND: variant-kind.pas:10:3: error: cannot assign to union variant 'Circle'
+; KIND: variant-kind.pas:11:3: error: cannot assign to union variant 'Point'
+; KIND: variant-kind.pas:12:3: error: 'Circle' is a union variant, not a procedure
+; KIND: variant-kind.pas:13:3: error: variant 'Circle' has 1 value, not 0
+; KIND-NOT: error:
