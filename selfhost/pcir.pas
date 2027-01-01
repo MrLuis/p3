@@ -166,6 +166,7 @@ type
     argNames: TPtrList;  { of PName (nil: unnamed) }
     paramAttrs: TPtrList; { of PName: per-parameter attributes (nil: none) }
     isDecl: boolean;
+    isExternalC: boolean; { declared for an external routine (declareExternal) }
     linkage: string;
     attrs: string;
     targetAttrs: string;  { target-cpu/target-features: in the group, not the comment }
@@ -316,6 +317,8 @@ procedure irSetArgName(f: PIRFunc; i: longint; const name: string);
   'nonnull dereferenceable(8)'); '' for none. }
 procedure irSetRetAttrs(f: PIRFunc; const attrs: string);
 procedure irSetArgAttrs(f: PIRFunc; i: longint; const attrs: string);
+procedure irClearArgAttrs(f: PIRFunc; i: longint);
+function irArgAttrs(f: PIRFunc; i: longint): string;
 { A feature of [Target('...')] for f (lower case, as -mattr names it): added
   after the program's own, unless it belongs to another processor family
   than the module's target (it is ignored there). }
@@ -434,7 +437,7 @@ procedure irAddIncoming(phi: PIRInst; const v: TV; b: PIRBlock);
 procedure irRet(const v: TV);
 procedure irRetVoid;
 function irVarArgParams(const params: TPtrList): string;
-function irCallVarArg(f: PIRFunc; const callee: TV; const args: TBuf;
+function irCallVarArg(ret: PIRType; const paramText: string; const callee: TV; const args: TBuf;
                       const name: string): TV;
 procedure irUnreachable;
 
@@ -2406,6 +2409,7 @@ begin
   f^.symbol := n;
   f^.callConv := '';
   f^.dsoLocal := false;
+  f^.isExternalC := false;
   f^.entry := nil;
   f^.ret := ret;
   f^.retAttrs := '';
@@ -2481,6 +2485,18 @@ procedure irSetArgAttrs(f: PIRFunc; i: longint; const attrs: string);
 begin
   if attrs <> '' then
     listSet(f^.paramAttrs, i, intern(attrs));
+end;
+
+procedure irClearArgAttrs(f: PIRFunc; i: longint);
+begin
+  listSet(f^.paramAttrs, i, nil);
+end;
+
+function irArgAttrs(f: PIRFunc; i: longint): string;
+begin
+  irArgAttrs := '';
+  if listGet(f^.paramAttrs, i) <> nil then
+    irArgAttrs := nameStr(PName(listGet(f^.paramAttrs, i)));
 end;
 
 procedure irAddFuncFeature(f: PIRFunc; const feature: string);
@@ -3574,21 +3590,21 @@ begin
   irVarArgParams := s + '...';
 end;
 
-{ A call of variadic function f (declared with irVarArgParams), which LLVM
+{ A call of a variadic function (paramText: irVarArgParams), which LLVM
   prints with the function's type: call i32 (ptr, ...) @printf(...). }
-function irCallVarArg(f: PIRFunc; const callee: TV; const args: TBuf;
+function irCallVarArg(ret: PIRType; const paramText: string; const callee: TV; const args: TBuf;
                       const name: string): TV;
 var
   i: PIRInst;
   res: string;
 begin
   noteCall(callee);
-  i := newInst(res, name, f^.ret^.kind <> ikVoid);
-  bufAdd(i^.text, 'call ' + f^.ret^.text + ' (' + f^.paramText + ') ' + callee.v + '(');
+  i := newInst(res, name, ret^.kind <> ikVoid);
+  bufAdd(i^.text, 'call ' + ret^.text + ' (' + paramText + ') ' + callee.v + '(');
   bufAddChars(i^.text, args.data, 0, args.len);
   bufAddChar(i^.text, ')');
   append(i);
-  irCallVarArg := irV(f^.ret, res);
+  irCallVarArg := irV(ret, res);
 end;
 
 function irCallPtr(ret: PIRType; const callee: TV; const args: TBuf; const name: string): TV;

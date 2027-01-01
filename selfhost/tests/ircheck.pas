@@ -2493,6 +2493,13 @@ begin
   listAdd(list, i32.p);
   listAdd(list, irPtrT);
   pdecl := irDeclareFunction('ext', pair.p, list, '', '');
+  { attributes taken away again: LLVM's 'ext' never had any }
+  irSetArgAttrs(pdecl, 1, 'align 8');
+  if (irArgAttrs(pdecl, 0) <> '') or (irArgAttrs(pdecl, 1) <> 'align 8') then
+    die('irArgAttrs');
+  irClearArgAttrs(pdecl, 1);
+  if irArgAttrs(pdecl, 1) <> '' then
+    die('irClearArgAttrs');
   one(params, tPtr);
   vt := fnType(i32, params, true);
   vdecl := LLVMAddFunction(lm, cs(b, 'printf'), vt);
@@ -2536,7 +2543,11 @@ begin
   irArgsAdd(pargs, p.p);
   irArgsAdd(pargs, n.p);
   r.l := LLVMBuildCall2(bld, vt, vdecl, args[0], 2, cn);
-  r.p := irCallVarArg(pvar, irFuncRef(pvar), pargs, '');
+  r.p := irCallVarArg(i32.p, vparams, irFuncRef(pvar), pargs, '');
+  keep(r, p);
+  { with another type than the function's (a C name declared twice) }
+  r.l := LLVMBuildCall2(bld, vt, mydecl, args[0], 2, cn);
+  r.p := irCallVarArg(i32.p, vparams, irFuncRef(pdecl), pargs, '');
   keep(r, p);
   { arguments with attributes }
   args[0] := n.l;

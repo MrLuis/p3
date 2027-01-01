@@ -6048,6 +6048,21 @@ begin
                 intToStr(plan^.retAlign);
 end;
 
+{ The attribute of the scalar parameter p of an external routine, of type t: an
+  argument narrower than int is extended to 32 bits by its Pascal type. A C
+  callee may rely on it (Apple's arm64 ABI does). }
+function cNarrowAttrs(p: PDecl; t: PIRType): string;
+begin
+  cNarrowAttrs := '';
+  if (p^.varKind <> vkVarParam) and ((t = irI1) or (t = irI8) or (t = irI16)) then
+  begin
+    if isSignedOrdinal(p^.varType) then
+      cNarrowAttrs := 'signext'
+    else
+      cNarrowAttrs := 'zeroext';
+  end;
+end;
+
 { Appends the LLVM values of the record at addr passed as a says to buf. }
 procedure emitCRecordArg(const addr: TV; a: PCArgPlan; var buf: TBuf);
 var
@@ -6277,7 +6292,10 @@ begin
     else
     begin
       v := convertForAssign(visitExpr(arg), arg^.typ, pt, arg^.b);
-      irArgsAdd(buf, v);
+      if (cplan <> nil) and (cNarrowAttrs(p, v.t) <> '') then
+        irArgsAddAttr(buf, v, cNarrowAttrs(p, v.t))
+      else
+        irArgsAdd(buf, v);
       if (not toC) and (p^.varKind = vkConstParam) and (not p^.isConstRef) and
          (pt^.kind = tyDynArray) and (i < args.count) and
          ownerMayMove(arg, varContainerArg) then
@@ -6419,7 +6437,8 @@ begin
       another (a procedure and a function for closesocket), as the C++
       p3 calls it }
     if r^.isVarArgs then
-      cres := irCallVarArg(f, irFuncRef(f), buf, '')
+      cres := irCallVarArg(cplan^.retTy, irVarArgParams(cplan^.params), irFuncRef(f),
+                           buf, '')
     else
       cres := irCallPtr(cplan^.retTy, irFuncRef(f), buf, '');
     bufFree(buf);

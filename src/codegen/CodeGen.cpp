@@ -521,15 +521,26 @@ llvm::FunctionType *CodeGenModule::routineFnType(RoutineDecl *R){
 
 
 /// An external (C) routine: no static link, C types (a callback: a
-/// function pointer), maybe variadic.
+/// function pointer), maybe variadic. A C name may be declared more than
+/// once, with other parameters (objc_msgSend, ioctl): the module has one
+/// function of that name, so each call has its own type and attributes
+/// (emitCallTo), and the function keeps only the attributes that all its
+/// declarations of its type agree on (a call has the function's too).
 void CodeGenModule::declareExternal(RoutineDecl *R){
   CRoutinePlan Plan = planExternal(R);
   llvm::StringRef Sym = R->getExternalName().empty() ? R->getName().Spelling
                                                      : R->getExternalName();
-  bool New = !M.getNamedValue(Sym);
+  llvm::GlobalValue *Old = M.getNamedValue(Sym);
+  bool New = !Old;
+  bool OldIsC = Old && llvm::any_of(ExternalFns, [&](auto &E) {
+                  return E.second.getCallee() == Old;
+                });
   ExternalFns[R] = M.getOrInsertFunction(Sym, Plan.FnTy);
   if (auto *F = llvm::dyn_cast<llvm::Function>(ExternalFns[R].getCallee())) {
-    addCPlanAttrs(F, Plan, R, /*Decl=*/true);
+    if (New)
+      addCPlanAttrs(F, Plan, R, /*Decl=*/true);
+    else if (OldIsC && F->getFunctionType() == Plan.FnTy)
+      keepCommonCAttrs(F, Plan, R);
     // The Windows API of 32-bit x86: the callee pops its parameters, and the
     // linker's name has their size (_Beep@8). Elsewhere stdcall is C's.
     if (New && R->getCallConv() == CallConv::StdCall && !R->isVarArgs() &&
