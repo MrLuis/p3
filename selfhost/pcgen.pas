@@ -264,8 +264,9 @@ var
     by the direct call sites just before emitCallTo, taken by
     emitArgValuesMask }
   pendingCalleeEff1, curCallEff1: longint;
-  { the next call is through a cdecl procedural value: the routine may be C's }
-  pendingThroughCDecl: boolean;
+  { the next call is through a cdecl procedural value (the routine may be C's):
+    how it takes its parameters (a PCRoutinePlan); taken by emitCallToSelfMask }
+  pendingCPlan: pointer;
   oeInlineVars: TPtrList;
   noHoldDynResult, tookDynResult: boolean;
   { True while emitting the tail statement of a function body with no cleanups
@@ -896,13 +897,10 @@ begin
   ignored := call4(rtFn(fn), x, y, z, w, '');
 end;
 
-{ IRBuilder::CreateMemCpy / CreateMemMove / CreateMemSet }
-procedure memTransfer2(const fname, paramText: string; const dst, src, n: TV;
-                       dstAlign, srcAlign: int64);
+{ The function fname of memTransfer2, declared if it was not yet. }
+function memTransferFn(const fname, paramText: string): PIRFunc;
 var
   f: PIRFunc;
-  a: TBuf;
-  ignored: TV;
 begin
   f := intrinsic(fname, irVoidT, nil, nil,
                  'nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)',
@@ -914,6 +912,18 @@ begin
     listAdd(f^.params, irI64);
     listAdd(f^.params, irI1);
   end;
+  memTransferFn := f;
+end;
+
+{ IRBuilder::CreateMemCpy / CreateMemMove / CreateMemSet }
+procedure memTransfer2(const fname, paramText: string; const dst, src, n: TV;
+                       dstAlign, srcAlign: int64);
+var
+  f: PIRFunc;
+  a: TBuf;
+  ignored: TV;
+begin
+  f := memTransferFn(fname, paramText);
   bufInit(a);
   irArgsAddAttr(a, dst, 'align ' + intToStr(dstAlign));
   irArgsAddAttr(a, src, 'align ' + intToStr(srcAlign));
@@ -5658,7 +5668,6 @@ type
     retAlign: longint;
     args: TPtrList;      { of PCArgPlan, one per Pascal parameter }
     params: TPtrList;    { of PIRType: the LLVM parameters }
-    routine: PDecl;
   end;
   TCAbi = (cabiSysV, cabiWin64, cabiX86, cabiX86Windows, cabiAArch64, cabiAArch64Apple, cabiNone);
   { a scalar inside a record: where it is, and what it is }
@@ -5935,11 +5944,83 @@ begin
   end;
 end;
 
+function retTypeOf(result_: PType): PIRType;
+begin
+  if (result_ = nil) or returnsByPointer(result_) then
+    retTypeOf := irVoidT
+  else
+    retTypeOf := regType(result_);
+end;
+
+function paramIRType(p: PDecl): PIRType;
+begin
+  if (p^.varKind = vkVarParam) or isStructured(p^.varType) or
+     (p^.varType^.kind = tyUntyped) or isConstRefPtr(p) then
+    paramIRType := irPtrT
+  else
+    paramIRType := regType(p^.varType);
+end;
+
 { Does a parameter of an external routine take a record by value (not var,
   out, const or constref)? }
 function isCRecordByValue(p: PDecl): boolean;
 begin
   isCRecordByValue := (p^.varType^.kind = tyRecord) and (p^.varKind = vkValueParam);
+end;
+
+{ Adds a parameter to plan: a record by value, of memory type rec, or (nil)
+  a scalar. freeInt and freeSSE: as in classifyCRecord. }
+procedure addParamPlan(plan: PCRoutinePlan; rec, scalar: PIRType; abi: TCAbi;
+                       var freeInt, freeSSE: longint);
+var
+  a: PCArgPlan;
+  j: longint;
+begin
+  if rec <> nil then
+  begin
+    a := classifyCRecord(rec, false, abi, freeInt, freeSSE);
+    a^.first := plan^.params.count;
+    if a^.kind = caCoerce then
+    begin
+      for j := 0 to a^.parts.count - 1 do
+        listAdd(plan^.params, listGet(a^.parts, j));
+    end
+    else
+      listAdd(plan^.params, irPtrT); { ByVal, Indirect: a pointer }
+  end
+  else
+  begin
+    new(a);
+    a^.kind := caScalar;
+    listInit(a^.parts);
+    a^.mem := nil;
+    a^.align := 0;
+    a^.alignStack := false;
+    a^.first := plan^.params.count;
+    listAdd(plan^.params, scalar);
+    if (scalar = irDoubleT) or (scalar = irFloatT) then
+    begin
+      if freeSSE > 0 then
+        freeSSE := freeSSE - 1;
+    end
+    else if freeInt > 0 then
+      freeInt := freeInt - 1;
+  end;
+  listAdd(plan^.args, a);
+end;
+
+function newCPlan: PCRoutinePlan;
+var
+  plan: PCRoutinePlan;
+begin
+  new(plan);
+  plan^.retKind := crVoid;
+  plan^.retTy := irVoidT;
+  plan^.retMem := nil;
+  plan^.retAlign := 0;
+  listInit(plan^.args);
+  listInit(plan^.params);
+  newCPlan := plan;
 end;
 
 { How r's parameters and result cross to C on this target. }
@@ -5951,18 +6032,8 @@ var
   p: PDecl;
   pt: PType;
   a: PCArgPlan;
-  isPtr: boolean;
-  tmp: PCArgPlan;
-  j: longint;
 begin
-  new(plan);
-  plan^.routine := r;
-  plan^.retKind := crVoid;
-  plan^.retTy := irVoidT;
-  plan^.retMem := nil;
-  plan^.retAlign := 0;
-  listInit(plan^.args);
-  listInit(plan^.params);
+  plan := newCPlan;
   abi := cAbiOf;
   freeInt := 6;
   freeSSE := 8;
@@ -6002,43 +6073,61 @@ begin
     p := PDecl(listGet(r^.params, i));
     pt := p^.varType;
     if isCRecordByValue(p) then
-    begin
-      a := classifyCRecord(memType(pt), false, abi, freeInt, freeSSE);
-      a^.first := plan^.params.count;
-      if a^.kind = caCoerce then
-      begin
-        for j := 0 to a^.parts.count - 1 do
-          listAdd(plan^.params, listGet(a^.parts, j));
-      end
-      else
-        listAdd(plan^.params, irPtrT); { ByVal, Indirect: a pointer }
-    end
+      addParamPlan(plan, memType(pt), nil, abi, freeInt, freeSSE)
+    else if (p^.varKind = vkVarParam) or (pt^.kind = tyUntyped) or isConstRefPtr(p) or
+            (pt^.kind = tyRoutine) or (pt^.kind = tyRecord) then
+      addParamPlan(plan, nil, irPtrT, abi, freeInt, freeSSE)
     else
-    begin
-      new(a);
-      a^.kind := caScalar;
-      listInit(a^.parts);
-      a^.mem := nil;
-      a^.align := 0;
-      a^.alignStack := false;
-      a^.first := plan^.params.count;
-      isPtr := (p^.varKind = vkVarParam) or (pt^.kind = tyUntyped) or
-               isConstRefPtr(p) or (pt^.kind = tyRoutine) or (pt^.kind = tyRecord);
-      if isPtr then
-        listAdd(plan^.params, irPtrT)
-      else
-        listAdd(plan^.params, regType(pt));
-      if not isPtr and (pt^.kind = tyReal) then
-      begin
-        if freeSSE > 0 then
-          freeSSE := freeSSE - 1;
-      end
-      else if freeInt > 0 then
-        freeInt := freeInt - 1;
-    end;
-    listAdd(plan^.args, a);
+      addParamPlan(plan, nil, regType(pt), abi, freeInt, freeSSE);
   end;
   planExternal := plan;
+end;
+
+{ How a call through a cdecl procedural value, and the C entry of a Pascal
+  routine, take their parameters: p3's own form without a static link, but a
+  record that C could take by value as C takes it. The value may hold a routine
+  of either kind. (On a target whose C ABI is not known here, no external
+  routine takes a record: all keep p3's form.) }
+function planCDecl(const params: TPtrList; result_: PType): PCRoutinePlan;
+var
+  plan: PCRoutinePlan;
+  abi: TCAbi;
+  freeInt, freeSSE, i: longint;
+  p: PDecl;
+begin
+  plan := newCPlan;
+  abi := cAbiOf;
+  freeInt := 6;
+  freeSSE := 8;
+  plan^.retTy := retTypeOf(result_);
+  if plan^.retTy <> irVoidT then
+    plan^.retKind := crScalar;
+  if returnsByPointer(result_) then
+  begin
+    listAdd(plan^.params, irPtrT);
+    freeInt := freeInt - 1;
+  end;
+  for i := 0 to params.count - 1 do
+  begin
+    p := PDecl(listGet(params, i));
+    if (abi <> cabiNone) and isCRecordByValue(p) and isCRecord(p^.varType) then
+      addParamPlan(plan, memType(p^.varType), nil, abi, freeInt, freeSSE)
+    else
+      addParamPlan(plan, nil, paramIRType(p), abi, freeInt, freeSSE);
+  end;
+  planCDecl := plan;
+end;
+
+{ The alignment the target's C ABI gives the byval record a (System V: at
+  least 8, the stack slot's; 32-bit x86: always 4). }
+function byValAlign(a: PCArgPlan): int64;
+begin
+  if isX86Triple(cgTriple) then
+    byValAlign := 4
+  else if a^.align < 8 then
+    byValAlign := 8
+  else
+    byValAlign := a^.align;
 end;
 
 { The attributes of the record parameter or result a: byval, sret, ... }
@@ -6050,15 +6139,7 @@ begin
       if a^.alignStack then
         cArgAttrs := 'alignstack(8)';
     caByVal:
-      begin
-        { (System V: at least 8, the stack slot's; 32-bit x86: always 4) }
-        if isX86Triple(cgTriple) then
-          cArgAttrs := 'byval(' + a^.mem^.text + ') align 4'
-        else if a^.align < 8 then
-          cArgAttrs := 'byval(' + a^.mem^.text + ') align 8'
-        else
-          cArgAttrs := 'byval(' + a^.mem^.text + ') align ' + intToStr(a^.align);
-      end;
+      cArgAttrs := 'byval(' + a^.mem^.text + ') align ' + intToStr(byValAlign(a));
     caIndirect:
       cArgAttrs := 'align ' + intToStr(a^.align);
   end;
@@ -6144,9 +6225,54 @@ begin
   end;
 end;
 
+{ Is the byval record a less aligned than its type (32-bit x86: on the stack at
+  4, where a double may want 8)? }
+function byValUnderAligned(a: PCArgPlan): boolean;
+begin
+  byValUnderAligned := (a^.kind = caByVal) and (byValAlign(a) < a^.align);
+end;
+
+{ The other side of emitCRecordArg, in the C entry t of a Pascal routine: the
+  address of the record that t's parameter a brought, for a routine that takes
+  the record's address and copies it. }
+function receiveCRecord(t: PIRFunc; a: PCArgPlan): TV;
+var
+  tmp: TV;
+  tmpTy: PIRType;
+  i: longint;
+begin
+  tmp := irArg(t, a^.first);
+  case a^.kind of
+    caByVal:
+      if byValUnderAligned(a) then
+      begin
+        tmp := irAllocaAlign(a^.mem, a^.align, '');
+        memTransfer2('llvm.memcpy.p0.p0.i64',
+                     'ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i64, i1 immarg',
+                     tmp, irArg(t, a^.first), irConstInt(irI64, a^.mem^.size), a^.align,
+                     byValAlign(a));
+      end;
+    caCoerce:
+      begin
+        if a^.parts.count = 1 then
+          tmpTy := PIRType(listGet(a^.parts, 0))
+        else
+          tmpTy := irStructLit(a^.parts);
+        tmp := irAlloca(tmpTy, '');
+        for i := 0 to a^.parts.count - 1 do
+          if a^.parts.count = 1 then
+            irStore(irArg(t, a^.first), tmp)
+          else
+            irStore(irArg(t, a^.first + i), irStructGEP(tmpTy, tmp, i, ''));
+      end;
+  end;
+  receiveCRecord := tmp;
+end;
+
 { Appends the values passed for args (parameters params) to buf. toC: to
   an external (C) routine, which takes callbacks as function pointers, and
-  maybe variadic arguments after params; cplan: how it takes its records. }
+  maybe variadic arguments after params; cplan: how it, or the routine in a
+  cdecl procedural value, takes its records (nil: a Pascal routine). }
 procedure emitArgValuesMask(const params, args: TPtrList; var buf: TBuf;
                             toC: boolean; sliceMask: longint;
                             cplan: PCRoutinePlan);
@@ -6158,11 +6284,9 @@ var
   pt: PType;
   released: TPtrList; { of PTVBox, by argument: its address if released }
   slot, tmp, av: TV;
-  varContainerArg, savedCVC, toCDecl: boolean;
+  varContainerArg, savedCVC: boolean;
   savedEff1: longint;
 begin
-  toCDecl := (cplan <> nil) or pendingThroughCDecl;
-  pendingThroughCDecl := false; { (only this call's arguments, not theirs) }
   { out arguments holding managed values are released first, before any
     other argument is evaluated (another may be the same variable) }
   listInit(released);
@@ -6236,7 +6360,7 @@ begin
     p := PDecl(listGet(params, i));
     if (not toC) and (p^.varKind = vkVarParam) and (i < args.count) then
       holdVarArgOwners(arg, varContainerArg);
-    if (cplan <> nil) and toC and isCRecordByValue(p) then
+    if (cplan <> nil) and (PCArgPlan(listGet(cplan^.args, i))^.kind <> caScalar) then
     begin
       { a C struct by value }
       av := emitAddress(arg);
@@ -6326,7 +6450,7 @@ begin
     else
     begin
       v := convertForAssign(visitExpr(arg), arg^.typ, pt, arg^.b);
-      if toCDecl and (cNarrowAttrs(p, v.t) <> '') then
+      if (cplan <> nil) and (cNarrowAttrs(p, v.t) <> '') then
         irArgsAddAttr(buf, v, cNarrowAttrs(p, v.t))
       else
         irArgsAdd(buf, v);
@@ -6353,7 +6477,10 @@ var
   buf: TBuf;
   tmp, res: TV;
   holdAnsi, holdDyn: boolean;
+  cplan: PCRoutinePlan;
 begin
+  cplan := PCRoutinePlan(pendingCPlan);
+  pendingCPlan := nil; { (only this call's, not its arguments') }
   bufInit(buf);
   if hasLink then { external (C) routines have none }
     irArgsAdd(buf, link);
@@ -6374,7 +6501,7 @@ begin
   noHoldAnsiResult := false;
   holdDyn := noHoldDynResult;
   noHoldDynResult := false;
-  emitArgValuesMask(params, args, buf, false, sliceMask, nil);
+  emitArgValuesMask(params, args, buf, false, sliceMask, cplan);
   noHoldAnsiResult := holdAnsi;
   noHoldDynResult := holdDyn;
   res := irCallPtr(ret, callee, buf, '');
@@ -6431,14 +6558,6 @@ begin
     resultOf := r^.resultType
   else
     resultOf := nil;
-end;
-
-function retTypeOf(result_: PType): PIRType;
-begin
-  if (result_ = nil) or returnsByPointer(result_) then
-    retTypeOf := irVoidT
-  else
-    retTypeOf := regType(result_);
 end;
 
 function emitCall(r: PDecl; const args: TPtrList): TV;
@@ -6537,7 +6656,7 @@ begin
   end;
   if rt^.routineCDecl then { a C entry (cthunk, external): no static link }
   begin
-    pendingThroughCDecl := true;
+    pendingCPlan := planCDecl(rt^.routineParams, rt^.routineResult);
     exit(emitCallTo(retTypeOf(rt^.routineResult), fn, irNull, false,
                     rt^.routineParams, args, rt^.routineResult));
   end;

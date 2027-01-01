@@ -154,7 +154,8 @@ public:
   VarSet run(const VarSet &AtReturn);
 };
 
-/// How one parameter of an external (C) routine, or its result, crosses to C:
+/// How one parameter of an external (C) routine or of a cdecl procedural value,
+/// or an external routine's result, crosses to C:
 /// a scalar as it is, or a record as the target's C ABI wants (see
 /// CodeGenCAbi.cpp).
 struct CArgPlan {
@@ -178,7 +179,7 @@ struct CRoutinePlan {
   unsigned RetAlign = 0;
   llvm::SmallVector<CArgPlan, 8> Args; ///< one per Pascal parameter
   llvm::FunctionType *FnTy = nullptr;
-  RoutineDecl *Routine = nullptr;
+  llvm::ArrayRef<VarDecl *> Params; ///< the Pascal parameters
 };
 
 class CodeGenModule : public StmtVisitor<CodeGenModule>,
@@ -1301,15 +1302,21 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// How R's parameters and result cross to C on this target: records by
   /// value as the C ABI says (CodeGenCAbi.cpp).
   CRoutinePlan planExternal(RoutineDecl *R);
+  /// The same of a cdecl procedural value, or of the C entry of a Pascal
+  /// routine, with these parameters and result.
+  CRoutinePlan planCDecl(llvm::ArrayRef<VarDecl *> Params, Type *Result);
+  /// The address of the record that parameter A of the C entry T brought.
+  llvm::Value *receiveCRecord(llvm::IRBuilder<> &TB, llvm::Function *T,
+                              const CArgPlan &A);
   /// Does a parameter of an external routine take a record by value (not
   /// var, out, const or constref)?
   static bool isCRecordByValue(VarDecl *P);
   /// Attributes of the declaration and of every call: sret, byval, ...
   template <class Fn>
-  void addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *R,
-                     bool Decl);
+  void addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, bool Decl);
+  template <class Fn> void addCRecordAttrs(Fn *F, const CArgPlan &A);
   static llvm::Attribute::AttrKind narrowAttr(Type *T, llvm::Type *LT);
-  void keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan, RoutineDecl *R);
+  void keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan);
   /// The LLVM values for the record at Addr passed as Plan says.
   void emitCRecordArg(llvm::Value *Addr, const CArgPlan &Plan,
                       llvm::SmallVectorImpl<llvm::Value *> &Values);
@@ -1517,8 +1524,7 @@ public:
                           Type *ResultTy = nullptr, bool ToC = false,
                           llvm::Value *ResultDst = nullptr,
                           uint32_t SliceMask = 0,
-                          const CRoutinePlan *CPlan = nullptr,
-                          bool ThroughCDecl = false);
+                          const CRoutinePlan *CPlan = nullptr);
 
   static Type *resultOf(RoutineDecl *R);
 

@@ -336,6 +336,35 @@ bool Type::isClosureType() const {
   return R && R->isReference();
 }
 
+/// A type with a C equivalent, for external routines.
+bool p3::isCType(Type *T) {
+  return T->isError() || T->isReal() || T->isPointer() ||
+         T->isToken() || // (the runtime's token, not counted by the call)
+         (T->isOrdinal() && !T->getBase()->isBoolean());
+}
+
+/// A record that has a C equivalent (a plain struct), for external routines
+/// to take and return by value: fields of C types, booleans, enumerations,
+/// static arrays of those and such records, in declaration order. Not a
+/// packed, bitpacked, variant, tuple or union record, nor one with a
+/// management operator or a managed field.
+bool p3::isCRecord(Type *T) {
+  auto *R = llvm::dyn_cast<RecordType>(T);
+  if (!R || R->isPacked() || R->isBitPacked() || R->isUnion() || R->isTuple() ||
+      R->isMoveOnly() || R->hasManagementOp() || R->getFieldList()->Variant ||
+      R->getAllFields().empty())
+    return false;
+  for (FieldDecl *F : R->getAllFields()) {
+    Type *FT = F->getType();
+    while (auto *A = llvm::dyn_cast_or_null<ArrayType>(FT))
+      FT = A->getElementType();
+    if (!FT || F->isOwned() || isManaged(FT) ||
+        !(isCType(FT) || FT->getBase()->isBoolean() || isCRecord(FT)))
+      return false;
+  }
+  return true;
+}
+
 bool p3::isManaged(Type *T) {
   if (T->isAnsiString() || T->isDynArray() || T->isTask() || T->isToken() ||
       T->isIterator())

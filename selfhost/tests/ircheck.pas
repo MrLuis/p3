@@ -2243,6 +2243,10 @@ begin
     w.l := LLVMBuildAlloca(bld, t.l, cn);
     w.p := irAlloca(t.p, '');
     keep(w, p);
+    w.l := LLVMBuildAlloca(bld, t.l, cn);
+    LLVMSetAlignment(w.l, 32);
+    w.p := irAllocaAlign(t.p, 32, '');
+    keep(w, p);
     w.l := LLVMBuildArrayAlloca(bld, t.l, count.l, cn);
     w.p := irDynAlloca(t.p, count.p, '');
     keep(w, p);

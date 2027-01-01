@@ -390,6 +390,7 @@ function irExtract(const agg: TV; idx: longint; t: PIRType; const name: string):
 function irInsert(const agg, v: TV; idx: longint; const name: string): TV;
 { alloca at the insertion point, or at the start of the entry block }
 function irAlloca(t: PIRType; const name: string): TV;
+function irAllocaAlign(t: PIRType; align: longint; const name: string): TV;
 { alloca of n elements (an i64 known at run time), at the insertion point }
 function irDynAlloca(t: PIRType; const n: TV; const name: string): TV;
 function irCreateTemp(t: PIRType; const name: string): TV;
@@ -3511,15 +3512,20 @@ begin
   irDynAlloca := irV(irPtrT, res);
 end;
 
-function irAlloca(t: PIRType; const name: string): TV;
+function irAllocaAlign(t: PIRType; align: longint; const name: string): TV;
 var
   i: PIRInst;
   res: string;
 begin
   i := newInst(res, name, true);
-  bufAdd(i^.text, 'alloca ' + t^.text + ', align ' + intToStr(t^.prefAlign));
+  bufAdd(i^.text, 'alloca ' + t^.text + ', align ' + intToStr(align));
   append(i);
-  irAlloca := irV(irPtrT, res);
+  irAllocaAlign := irV(irPtrT, res);
+end;
+
+function irAlloca(t: PIRType; const name: string): TV;
+begin
+  irAlloca := irAllocaAlign(t, t^.prefAlign, name);
 end;
 
 function irCreateTemp(t: PIRType; const name: string): TV;

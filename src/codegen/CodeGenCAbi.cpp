@@ -5,8 +5,11 @@
 // the C ABI of the target says in which registers, or in which memory, they
 // go, and LLVM leaves that to the front end. The classification here is
 // that of clang's x86-64 System V, Win64, 32-bit x86 and AArch64 (AAPCS64 and Apple)
-// lowering, for the structs of C types a Pascal record can be (Sema's
-// isCRecord): integers, reals, pointers, arrays and nested structs.
+// lowering, for the structs of C types a Pascal record can be (isCRecord):
+// integers, reals, pointers, arrays and nested structs.
+//
+// A call through a cdecl procedural value, which may hold a C routine, and
+// the C entry of a Pascal one (cthunk) take such records the same way.
 //
 //   x86-64 System V  <= 16 bytes: each eightbyte is INTEGER (one iN or ptr)
 //                    or SSE (float, <2 x float> or double), passed as one
@@ -209,9 +212,33 @@ static CArgPlan classifyRecord(CodeGenModule &CG, const llvm::DataLayout &DL,
 }
 
 
+/// Adds a parameter to Plan, and its LLVM parameters to Tys: a record by
+/// value, of memory type Record, or (null) a Scalar.
+static void addParamPlan(CodeGenModule &CG, const llvm::DataLayout &DL,
+                         CRoutinePlan &Plan, llvm::SmallVectorImpl<llvm::Type *> &Tys,
+                         llvm::Type *Record, llvm::Type *Scalar, CAbi Abi,
+                         unsigned &FreeInt, unsigned &FreeSSE) {
+  CArgPlan A;
+  if (Record) {
+    A = classifyRecord(CG, DL, Record, false, Abi, FreeInt, FreeSSE);
+    A.First = Tys.size();
+    if (A.K == CArgPlan::Coerce)
+      Tys.append(A.Parts.begin(), A.Parts.end());
+    else // ByVal, Indirect: a pointer
+      Tys.push_back(llvm::PointerType::getUnqual(Record->getContext()));
+  } else {
+    A.First = Tys.size();
+    Tys.push_back(Scalar);
+    unsigned &Free = Scalar->isFloatingPointTy() ? FreeSSE : FreeInt;
+    Free = Free ? Free - 1 : 0;
+  }
+  Plan.Args.push_back(std::move(A));
+}
+
+
 CRoutinePlan CodeGenModule::planExternal(RoutineDecl *R){
   CRoutinePlan Plan;
-  Plan.Routine = R;
+  Plan.Params = R->getParams();
   llvm::Triple T(M.getTargetTriple());
   CAbi Abi = abiOf(T);
   unsigned FreeInt = 6, FreeSSE = 8;
@@ -244,30 +271,45 @@ CRoutinePlan CodeGenModule::planExternal(RoutineDecl *R){
   }
 
   for (VarDecl *P : R->getParams()) {
-    CArgPlan A;
-    A.First = Tys.size();
     Type *PT = P->getType();
-    if (isCRecordByValue(P)) {
-      A = classifyRecord(*this, DL, memType(PT), false, Abi, FreeInt, FreeSSE);
-      A.First = Tys.size();
-      switch (A.K) {
-      case CArgPlan::Coerce:
-        Tys.append(A.Parts.begin(), A.Parts.end());
-        break;
-      default: // ByVal, Indirect: a pointer
-        Tys.push_back(B.getPtrTy());
-        break;
-      }
-    } else {
-      bool Ptr = P->isVarParam() || PT->isUntyped() || isConstRefPtr(P) ||
-                 llvm::isa<RoutineType>(PT) || PT->isRecord();
-      Tys.push_back(Ptr ? static_cast<llvm::Type *>(B.getPtrTy()) : regType(PT));
-      unsigned &Free = !Ptr && PT->isReal() ? FreeSSE : FreeInt;
-      Free = Free ? Free - 1 : 0;
-    }
-    Plan.Args.push_back(A);
+    bool Ptr = P->isVarParam() || PT->isUntyped() || isConstRefPtr(P) ||
+               llvm::isa<RoutineType>(PT) || PT->isRecord();
+    addParamPlan(*this, DL, Plan, Tys, isCRecordByValue(P) ? memType(PT) : nullptr,
+                 Ptr ? static_cast<llvm::Type *>(B.getPtrTy()) : regType(PT), Abi,
+                 FreeInt, FreeSSE);
   }
   Plan.FnTy = llvm::FunctionType::get(Plan.RetTy, Tys, R->isVarArgs());
+  return Plan;
+}
+
+
+/// How a call through a cdecl procedural value, and the C entry of a Pascal
+/// routine, take their parameters: p3's own form without a static link, but
+/// a record that C could take by value as C takes it. The value may hold a
+/// routine of either kind. (On a target whose C ABI is not known here, no
+/// external routine takes a record: all keep p3's form.)
+CRoutinePlan CodeGenModule::planCDecl(llvm::ArrayRef<VarDecl *> Params, Type *Result){
+  CRoutinePlan Plan;
+  Plan.Params = Params;
+  llvm::FunctionType *Own = routineFnType(Params, Result, false, /*HasLink=*/false);
+  Plan.RetTy = Own->getReturnType();
+  Plan.RK = Plan.RetTy->isVoidTy() ? CRoutinePlan::RVoid : CRoutinePlan::RScalar;
+  CAbi Abi = abiOf(llvm::Triple(M.getTargetTriple()));
+  unsigned FreeInt = 6, FreeSSE = 8;
+  llvm::SmallVector<llvm::Type *, 8> Tys;
+  if (returnsByPointer(Result)) {
+    Tys.push_back(B.getPtrTy());
+    --FreeInt;
+  }
+  unsigned First = Tys.size();
+  for (size_t I = 0; I < Params.size(); ++I) {
+    VarDecl *P = Params[I];
+    bool Record = Abi != CAbi::Unsupported && isCRecordByValue(P) &&
+                  isCRecord(P->getType());
+    addParamPlan(*this, DL, Plan, Tys, Record ? memType(P->getType()) : nullptr,
+                 Own->getParamType(First + I), Abi, FreeInt, FreeSSE);
+  }
+  Plan.FnTy = llvm::FunctionType::get(Plan.RetTy, Tys, false);
   return Plan;
 }
 
@@ -284,10 +326,44 @@ llvm::Attribute::AttrKind CodeGenModule::narrowAttr(Type *T, llvm::Type *LT){
 }
 
 
+/// The alignment the target's C ABI gives a byval record A: System V's stack
+/// slot is at least 8, 32-bit x86's always 4.
+static unsigned byValAlign(const CArgPlan &A, CAbi Abi){
+  return Abi == CAbi::SysV ? std::max(A.Align, 8u) : 4;
+}
+
+
+/// The attributes C's ABI puts on a record parameter A: of a declaration, a
+/// call or a C entry.
+template <class Fn>
+void CodeGenModule::addCRecordAttrs(Fn *F, const CArgPlan &A){
+  llvm::LLVMContext &Ctx = M.getContext();
+  switch (A.K) {
+  case CArgPlan::Scalar:
+    break;
+  case CArgPlan::Coerce:
+    if (A.AlignStack)
+      F->addParamAttr(A.First, llvm::Attribute::getWithStackAlignment(
+                                   Ctx, llvm::Align(8)));
+    break;
+  case CArgPlan::ByVal:
+    F->addParamAttr(A.First, llvm::Attribute::getWithByValType(Ctx, A.Mem));
+    F->addParamAttr(A.First,
+                    llvm::Attribute::getWithAlignment(
+                        Ctx, llvm::Align(byValAlign(
+                                 A, abiOf(llvm::Triple(M.getTargetTriple()))))));
+    break;
+  case CArgPlan::Indirect:
+    F->addParamAttr(A.First,
+                    llvm::Attribute::getWithAlignment(Ctx, llvm::Align(A.Align)));
+    break;
+  }
+}
+
+
 /// The attributes C's ABI puts on the declaration, and on each call.
 template <class Fn>
-void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *R,
-                                  bool Decl){
+void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, bool Decl){
   llvm::LLVMContext &Ctx = M.getContext();
   if (Plan.RK == CRoutinePlan::RSret) {
     F->addParamAttr(0, llvm::Attribute::NoAlias);
@@ -300,55 +376,35 @@ void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *
   if (Decl && Plan.RK == CRoutinePlan::RScalar && Plan.RetTy->isIntegerTy(1))
     F->addRetAttr(llvm::Attribute::ZExt);
   unsigned I = 0;
-  for (VarDecl *P : R->getParams()) {
+  for (VarDecl *P : Plan.Params) {
     const CArgPlan &A = Plan.Args[I++];
-    switch (A.K) {
-    case CArgPlan::Scalar:
+    addCRecordAttrs(F, A);
+    if (A.K == CArgPlan::Scalar && !P->isVarParam())
       if (auto K = narrowAttr(P->getType(), Plan.FnTy->getParamType(A.First));
-          !P->isVarParam() && K != llvm::Attribute::None)
+          K != llvm::Attribute::None)
         F->addParamAttr(A.First, K);
-      break;
-    case CArgPlan::Coerce:
-      if (A.AlignStack)
-        F->addParamAttr(A.First, llvm::Attribute::getWithStackAlignment(
-                                     Ctx, llvm::Align(8)));
-      break;
-    case CArgPlan::ByVal:
-      F->addParamAttr(A.First, llvm::Attribute::getWithByValType(Ctx, A.Mem));
-      // (System V: at least 8, the stack slot's; 32-bit x86: always 4)
-      F->addParamAttr(
-          A.First,
-          llvm::Attribute::getWithAlignment(
-              Ctx, llvm::Align(abiOf(llvm::Triple(M.getTargetTriple())) == CAbi::SysV
-                                   ? std::max(A.Align, 8u)
-                                   : 4)));
-      break;
-    case CArgPlan::Indirect:
-      F->addParamAttr(A.First,
-                      llvm::Attribute::getWithAlignment(Ctx, llvm::Align(A.Align)));
-      break;
-    }
   }
 }
 
 /// F, declared for another routine of the same C name and type, loses the
-/// attributes that R's declaration does not have: smallint and word are both
+/// attributes that this declaration (Plan) does not have: smallint and word are both
 /// i16, and a record returned in memory is a pointer like any other.
-void CodeGenModule::keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan,
-                                     RoutineDecl *R){
+void CodeGenModule::keepCommonCAttrs(llvm::Function *F, const CRoutinePlan &Plan){
   std::unique_ptr<llvm::Function> Own(
       llvm::Function::Create(Plan.FnTy, llvm::Function::ExternalLinkage));
-  addCPlanAttrs(Own.get(), Plan, R, /*Decl=*/true);
+  addCPlanAttrs(Own.get(), Plan, /*Decl=*/true);
   for (unsigned I = 0; I < F->arg_size(); ++I)
     if (F->getAttributes().getParamAttrs(I) != Own->getAttributes().getParamAttrs(I))
       F->removeParamAttrs(I, llvm::AttributeMask(F->getAttributes().getParamAttrs(I)));
 }
 
 
+template void CodeGenModule::addCRecordAttrs<llvm::Function>(llvm::Function *,
+                                                             const CArgPlan &);
 template void CodeGenModule::addCPlanAttrs<llvm::Function>(
-    llvm::Function *, const CRoutinePlan &, RoutineDecl *, bool);
+    llvm::Function *, const CRoutinePlan &, bool);
 template void CodeGenModule::addCPlanAttrs<llvm::CallInst>(
-    llvm::CallInst *, const CRoutinePlan &, RoutineDecl *, bool);
+    llvm::CallInst *, const CRoutinePlan &, bool);
 
 
 void CodeGenModule::emitCRecordArg(llvm::Value *Addr, const CArgPlan &Plan,
@@ -384,4 +440,40 @@ void CodeGenModule::emitCRecordArg(llvm::Value *Addr, const CArgPlan &Plan,
     return;
   }
   }
+}
+
+
+/// The other side of emitCRecordArg, in the C entry T of a Pascal routine:
+/// the address of the record that T's parameter A brought, for a routine that
+/// takes the record's address and copies it.
+llvm::Value *CodeGenModule::receiveCRecord(llvm::IRBuilder<> &TB, llvm::Function *T,
+                                           const CArgPlan &A){
+  llvm::Argument *Arg = T->getArg(A.First);
+  switch (A.K) {
+  case CArgPlan::Scalar:
+  case CArgPlan::Indirect:
+    return Arg;
+  case CArgPlan::ByVal: {
+    // (32-bit x86: on the stack at 4, where a double may want 8)
+    llvm::Align RecAlign(A.Align), ArgAlign(
+        byValAlign(A, abiOf(llvm::Triple(M.getTargetTriple()))));
+    if (ArgAlign >= RecAlign)
+      return Arg;
+    auto *Tmp = TB.CreateAlloca(A.Mem);
+    Tmp->setAlignment(RecAlign);
+    TB.CreateMemCpy(Tmp, RecAlign, Arg, ArgAlign, DL.getTypeAllocSize(A.Mem));
+    return Tmp;
+  }
+  case CArgPlan::Coerce: {
+    llvm::Type *TmpTy = A.Parts.size() == 1
+                            ? A.Parts[0]
+                            : llvm::StructType::get(M.getContext(), A.Parts);
+    llvm::Value *Tmp = TB.CreateAlloca(TmpTy);
+    for (size_t I = 0; I < A.Parts.size(); ++I)
+      TB.CreateStore(T->getArg(A.First + I),
+                     A.Parts.size() == 1 ? Tmp : TB.CreateStructGEP(TmpTy, Tmp, I));
+    return Tmp;
+  }
+  }
+  llvm_unreachable("unknown kind of parameter");
 }

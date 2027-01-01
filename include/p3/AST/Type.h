@@ -768,6 +768,11 @@ bool containsRoutineType(Type *T);
 /// managed by the compiled code when assigned, copied and finalized).
 bool isManaged(Type *T);
 
+/// A type with a C equivalent, for external routines.
+bool isCType(Type *T);
+/// A record a C routine can take or return by value (a plain struct).
+bool isCRecord(Type *T);
+
 /// True if T is, or holds (as a field, or an element of an array or
 /// dynamic array), a record with a management operator (`class operator
 /// Finalize`, `AddRef` or `Copy`).

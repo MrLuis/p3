@@ -3055,6 +3055,8 @@ value, as C does, on x86-64 (System V and Windows) and AArch64 (Linux and
 Apple): a record of integers, reals, chars, pointers, `Boolean`s, arrays and
 other such records can be a value parameter or the result of an `external`
 routine, and `var` or `const` parameters are pointers as before.
+Through a variable of a `cdecl` procedural type a record by value goes the
+same way, whether the variable holds a C routine or a Pascal one.
 A struct is `T<Name>` (`TVector2`, `TColor`, `TRectangle`, `TTexture2D`) and a
 pointer to it `P<Name>`; `Boolean` is C's `bool`:
 
