@@ -588,6 +588,18 @@ class CodeGenModule : public StmtVisitor<CodeGenModule>,
   /// Is the check that Msg says at L left out here (and noted)?
   bool elidedHere(llvm::StringRef Msg, SourceLocation L) const;
   void emitProofEntry(RoutineDecl *R);
+  void emitEntryRequires(RoutineDecl *R);
+  /// What a proved routine is given by reference: a parameter, or a typed
+  /// constant that it reads.
+  struct EntryMemory {
+    VarDecl *Of;
+    std::string What;
+    llvm::Value *Start, *End;
+    bool Var, MayBeEmpty;
+  };
+  void emitEntryTexts(RoutineDecl *R, llvm::ArrayRef<EntryMemory> Refs);
+  llvm::Value *whenObject(llvm::Value *Obj,
+                          llvm::function_ref<llvm::Value *()> Get);
   void emitWithinType(llvm::Value *Addr, Type *T, llvm::StringRef Msg,
                       SourceLocation L);
 

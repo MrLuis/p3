@@ -1423,6 +1423,7 @@ void Driver::loadElision(CodeGenOptions &CGOpts, ProgramDecl *Program,
       continue;
     CodeGenOptions::ProvedRoutine &P = CGOpts.Elide[R.Decl];
     P.Constants = R.Constants;
+    P.Fields = R.Fields;
     for (const verify::Obligation &O : R.Obligations)
       if (llvm::StringRef Kind = verify::checkKind(O.Message); !Kind.empty())
         P.Checks.insert(O.File + ":" + std::to_string(O.Line) + ":" +

@@ -9,8 +9,8 @@
 ; RUN: not %p3 --mode=objfpc -c %t/e.pas -o %t/e.o 2>&1 | FileCheck %s --check-prefix=ERR
 ; RUN: not %p3-project verify --timeout=20 --write-elision=%t/elide.txt %t/m.pas | FileCheck %s --check-prefix=ELIDE
 
-; (what Self is, nothing checks when a method is entered: its checks stay)
-; ELIDE: proved   TStack.Push ({{.*}}; keeps its checks: it is not a plain routine
+; (the fields that it names are looked at when it is entered: elide-methods.test)
+; ELIDE: proved   TStack.Push (5 checks); its checks can be removed
 
 ; CHECK-NOT: gave up
 ; CHECK: proved   Outside (

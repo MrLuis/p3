@@ -504,8 +504,9 @@ end;
   promises is not known. A constructor may be called on an object that
   exists, so it does not know that the fields are 0.
 - **What is assumed**: that `Self` is an object, which no call frees and no other
-  thread changes. Nothing checks it when a method is entered, so a method keeps
-  its checks in a [build without the proved ones](#a-build-without-the-proved-checks).
+  thread changes. In a [build without the proved
+  checks](#a-build-without-the-proved-checks) the entry of a method looks at the
+  fields that it names, and a method that uses `Self` as a value keeps its checks.
 
 ### Owned fields
 
@@ -856,23 +857,38 @@ entry that stops the program when
   `--fcontracts`, also one with a `forall`;
 - a parameter, an element or a field of one, or a typed constant that the
   routine reads holds bytes that are no value of its type (`parameter 'd' of
-  Pick is outside its type`);
-- a `var` parameter overlaps another parameter given by reference, or such a
-  typed constant (`parameter 'x' of Both overlaps parameter 'y': its checks were
-  removed for separate ones`). A program that does this on purpose, and correctly,
-  must not build that routine without its checks.
+  Pick is outside its type`), as a longer string does that is given for a
+  `const s: string[5]`;
+- a `var` parameter overlaps another parameter given by reference, such a typed
+  constant, or the characters of a string that is one of these (`parameter 'x'
+  of Both overlaps parameter 'y': its checks were removed for separate ones`).
+  A `const` string is not a copy: `F(s, s)` for a `const` and a `var` one is
+  stopped too, unless another variable has the same string (a store then makes a
+  copy first). A program that does this on purpose, and correctly, must not
+  build that routine without its checks;
+- it is a method, and one of the fields that it names holds bytes that are no
+  value of its type (`field 'FDay' of TBox.Pick is outside its type`), or is, as
+  its characters or its elements are, what a parameter was given by reference
+  (`Box.Put(Box.FCount)`: `parameter 'x' of TBox.Put overlaps field 'FCount'`).
+  Two that the method only reads may be the same.
 
-One proved routine calls another directly: its proof has shown all of this. The
+One proved routine calls another directly: its proof has shown all of this. (A
+method is called through its entry from everywhere.) The
 entry of a routine with a large array of a subrange looks at each element, so
 put the contract on the routine that is called once, not only on those it calls
 in its loop. A routine with nothing to remove, in itself or in what it calls,
 gets no entry.
 
 **What keeps a routine's checks**, though it is proved: a variable of others that
-it uses, an object, a nested routine or one inside another, an `out` or
-`constref` parameter, a parameter used by a nested routine, a typed constant of
-its own or one that it changes, a `requires` where checks are off or that has a
-`permutation`, and a call to a routine that keeps its own.
+it uses, a field of another object, a nested routine or one inside another, an
+`out` or `constref` parameter, one that is a dynamic array, a parameter used by a
+nested routine, a typed constant of its own or one that it changes, a `requires`
+where checks are off or that has a `permutation`, and a call to a routine that
+keeps its own. Of methods, those of a record or a helper, one that uses `Self` as
+a value, one that names a field that is a pointer or an object, that is of a range
+without 0 (a new object has 0 there, and a call must not stop for that) or that is
+an array of a type with a range (an entry would look at all of it at each call),
+and one that changes a dynamic array and gets a parameter by reference.
 
 **The file is a claim about exact code.** Each line is a hash of all that the
 solver was told and asked about a routine. The build encodes the routines again

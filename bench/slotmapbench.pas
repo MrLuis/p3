@@ -17,11 +17,9 @@ type
   end;
   TItems = specialize TSlotMap<TItem>;
 
-var
-  Seed: Int64;
-
-{ The same generator in the Rust port. }
-function Next: Int64;
+{ The same generator in the Rust port. Its state is a local variable of Run, as
+  it is one of main there: a global would be loaded and stored on each call. }
+function Next(var Seed: Int64): Int64;
 begin
   Seed := (Seed * 1103515245 + 12345) mod 2147483648;
   Result := Seed;
@@ -43,7 +41,7 @@ var
   Keys, Dead: array of TSlotKey;
   V: TItem;
   I, J, P, Hits: Integer;
-  Sum: Int64;
+  Sum, Seed: Int64;
 begin
   Seed := 42;
   Map := TItems.Create;
@@ -57,12 +55,12 @@ begin
   Sum := 0;
   for I := 0 to Churn - 1 do
   begin
-    J := Next mod N;
+    J := Next(Seed) mod N;
     if not Map.TryRemove(Keys[J], V) then
       WriteLn('lost a value');
     Sum := Sum + V.A;
     Dead[I] := Keys[J];
-    Keys[J] := Map.Insert(Item(I, Next mod 1000));
+    Keys[J] := Map.Insert(Item(I, Next(Seed) mod 1000));
   end;
   WriteLn('removed sum ', Sum, ' count ', Map.Count);
 
