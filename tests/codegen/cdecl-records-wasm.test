@@ -1,0 +1,19 @@
+; A record by value through a cdecl procedural value on a target whose C ABI p3 does not know: a pointer,
+; in the call and in the C entry of a Pascal routine (cdecl-records.test has the other targets). Where p3
+; has LLVM's WebAssembly target (P3_LLVM_TARGETS: the packages do not).
+; REQUIRES: llvm-target-webassembly
+; RUN: %p3 --mode=objfpc --target=wasm32-wasi --emit-llvm %S/Inputs/cdecl-records.pas -o %t.WASM.ll
+; RUN: FileCheck --check-prefixes=CHECK,WASM %s < %t.WASM.ll
+
+; CHECK-DAG: call void %{{.*}}(ptr @pas.v, ptr @pas.d, ptr @pas.l)
+; CHECK-DAG: define internal void @cthunk.pas.byref(ptr %r, ptr %m, ptr %l)
+; CHECK-DAG: call void %{{.*}}(ptr @pas.t, ptr @pas.n, i16 signext 4)
+; CHECK-DAG: define internal void @cthunk.pas.own(ptr %t, ptr %n, i16 %i)
+; CHECK-DAG: call void %{{.*}}(ptr %{{.*}}, ptr @pas.v, ptr @pas.c)
+; CHECK-DAG: define internal void @linkthunk.pas.plain(ptr %link, ptr %v, ptr %c)
+; CHECK-DAG: define internal void @pas.make(ptr noalias nonnull sret(%record.TD3) dereferenceable(24) %result.ptr, ptr {{.*}}%v)
+
+; WASM-DAG: call void %{{.*}}(ptr @pas.v, ptr @pas.c, ptr @pas.d)
+; WASM-DAG: define internal void @cthunk.pas.small(ptr %v, ptr %c, ptr %d)
+; WASM-DAG: call void %{{.*}}(float 1.000000e+00, ptr @pas.l, double 2.000000e+00, ptr @pas.l, i32 3, ptr @pas.l)
+; WASM-DAG: define internal void @cthunk.pas.spill(float %f, ptr %x, double %d, ptr %y, i32 %i, ptr %z)
