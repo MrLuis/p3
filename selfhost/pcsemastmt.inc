@@ -1668,7 +1668,7 @@ begin
           exit(bad(argNode(e, 0), 'a string'));
         if not isIntegerLike(argType(e, 1)) or not isIntegerLike(argType(e, 2)) then
           exit(bad(argNode(e, 1), 'integer index and count'));
-        if argType(e, 0)^.kind = tyAnsiString then
+        if isLongString(argType(e, 0)) then
           checkStringFunction := ansiStringType
         else
           checkStringFunction := shortStringType(255);
@@ -1685,7 +1685,7 @@ begin
         if not isStringish(argType(e, i)) then
           exit(bad(argNode(e, i), 'strings'));
       for i := 0 to e^.args.count - 1 do
-        if argType(e, i)^.kind = tyAnsiString then
+        if isLongString(argType(e, i)) then
           exit(ansiStringType);
       checkStringFunction := shortStringType(255);
     end;
@@ -8969,7 +8969,7 @@ begin
       vecTy := foldConcatenation(e);
       if vecTy <> nil then
         exit(vecTy);
-      if (l^.kind = tyAnsiString) or (r^.kind = tyAnsiString) then
+      if isLongString(l) or isLongString(r) then
         exit(ansiStringType);
       exit(shortStringType(255));
     end;

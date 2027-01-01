@@ -514,6 +514,7 @@ struct PasTask {
   int lk;        /* its waiters, exception, handler */
   int wake;      /* why it was woken: WAKE_* (io_uring waits) */
   int detached;
+  int called;    /* started by its call, not on the pool or by spawn */
   const PasDynInfo *info; /* the result's type, or NULL */
   void (*entry)(PasTask *);
   void (*args_fini)(void *args);
@@ -1530,6 +1531,7 @@ static PasScope **current_scopes(void) {
 void __pas_task_start(PasTask *t) {
   PasContext *c = context();
   t->home = c;
+  t->called = 1;
   t->token = current_token();
   __pas_token_addref(t->token);
   __pas_task_addref(t); /* its own, while it runs */
@@ -1600,22 +1602,32 @@ static int task_ended(void *arg) {
   return st == TS_DONE || st == TS_FAILED;
 }
 
-/* Until t ends. In a task: it waits (cancelled if its token is, unless
- * ignore_cancel); outside: this thread runs its tasks. */
-static void wait_for(PasTask *t, int ignore_cancel) {
+/* Is t, an async routine called, on its way out because its token is
+ * cancelled? One that waits for it lets it leave first: t may use what its
+ * caller frees next (try await F(Obj) finally Obj.Free end). Not so a task of
+ * the pool, which may be in a call that blocks (a name looked up). */
+static int leaving(PasTask *t) { return t->called && cancelled_now(t->token); }
+
+/* Until t ends: 0. In a task: it waits (unless ignore_cancel: 1 when its
+ * token is cancelled first, and t is not leaving for the same reason);
+ * outside: this thread runs its tasks. */
+static int wait_ended(PasTask *t, int ignore_cancel) {
   PasContext *c = context();
   PasTask *me = c->current;
   if (task_ended(t))
-    return;
+    return 0;
   if (me == t)
     __pas_runtime_error("a task waits for itself");
-  if (me && !ignore_cancel && cancelled_now(me->token))
-    raise_cancelled();
+  if (me && !ignore_cancel && cancelled_now(me->token)) {
+    if (!leaving(t))
+      return 1;
+    ignore_cancel = 1;
+  }
   PasWaiter w = {NULL, me, me ? NULL : c, 0};
   spin_lock(&t->lk);
   if (task_ended(t)) {
     spin_unlock(&t->lk);
-    return;
+    return 0;
   }
   add_waiter(&t->waiters, &w);
   spin_unlock(&t->lk);
@@ -1633,8 +1645,9 @@ static void wait_for(PasTask *t, int ignore_cancel) {
   spin_lock(&t->lk);
   remove_waiter(&t->waiters, &w);
   spin_unlock(&t->lk);
-  if (cancelled)
-    raise_cancelled();
+  if (cancelled && leaving(t))
+    return wait_ended(t, 1);
+  return cancelled;
 }
 
 /* Raises t's exception (once; then a new one that says so). */
@@ -1654,7 +1667,8 @@ static void raise_failure(PasTask *t) {
 void __pas_task_await(PasTask *t) {
   if (!t)
     __pas_runtime_error("await of a nil task");
-  wait_for(t, 0);
+  if (wait_ended(t, 0))
+    raise_cancelled();
   if (task_state(t) == TS_FAILED)
     raise_failure(t);
 }
@@ -1734,7 +1748,7 @@ void __pas_scope_leave(void *scope, int32_t raised) {
   if (raised)
     cancel_token(s->token);
   for (int64_t i = 0; i < s->count; ++i)
-    wait_for(s->children[i], 1);
+    wait_ended(s->children[i], 1);
   void *first = NULL;
   for (int64_t i = 0; i < s->count; ++i) {
     PasTask *t = s->children[i];
@@ -3498,7 +3512,8 @@ void __pas_waitq_broadcast(void *qp) {
 /*===- WhenAll / WhenAny -----------------------------------------------------===*/
 
 /* WhenAll's task: awaits each of n tasks, then its result is a dynamic
- * array of their results (elem: their type). */
+ * array of their results (elem: their type). Cancelled, it waits for all that
+ * are leaving, as an await does. */
 typedef struct {
   PasTask **tasks;
   int64_t n;
@@ -3507,8 +3522,17 @@ typedef struct {
 
 static void when_all_entry(PasTask *self) {
   WhenArgs *a = __pas_task_args(self);
-  for (int64_t i = 0; i < a->n; ++i)
-    __pas_task_await(a->tasks[i]);
+  for (int64_t i = 0; i < a->n; ++i) {
+    int cancelled = wait_ended(a->tasks[i], 0);
+    if (!cancelled && task_state(a->tasks[i]) != TS_FAILED)
+      continue;
+    for (int64_t j = i + 1; j < a->n; ++j)
+      if (leaving(a->tasks[j]))
+        wait_ended(a->tasks[j], 1);
+    if (cancelled)
+      raise_cancelled();
+    raise_failure(a->tasks[i]);
+  }
   void **result = __pas_task_result(self);
   if (a->elem) {
     char *arr = __pas_dyn_new(a->elem, a->n);

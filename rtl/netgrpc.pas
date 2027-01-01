@@ -1637,8 +1637,8 @@ begin
   else
   begin
     try
-      { (a scope waits for its tasks, also when it is cancelled. Not so await:
-        this one could go on with a call that was freed) }
+      { (the time is that of the scope; it waits for its task, which uses
+        call, also when it is over) }
       scope TCancelToken.Create.WithTimeout(Integer(left))
         spawn FLink.Starting(call, h);
       end;

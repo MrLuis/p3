@@ -945,6 +945,35 @@ begin
 end;
 ```
 
+#### Cancelling
+
+A task is cancelled with its scope: when the scope's token is (`Cancel`, or the time
+of `WithTimeout`), or when another task of the scope fails. What it waits for then
+raises `EOperationCancelled`, and its `finally` parts run.
+
+An `await` of an async routine that you call waits until the routine has left, since it
+was cancelled too. What it uses can be freed after that, and a result it still gives
+is not lost:
+
+```pascal
+scope TCancelToken.Create.WithTimeout(500)
+  var Job := TJob.Create;
+  try
+    Result := await Process(Job);    // at 500 ms: waits until Process has left,
+  finally                            // then raises
+    Job.Free;
+  end;
+end;
+```
+
+`await WhenAll(Tasks)` does the same for its tasks. A routine that goes on for long after
+it was cancelled holds up its caller for as long.
+
+Two waits end at once, and leave their tasks running: that for a task of the pool
+(`await Pool.Run(...)`, which may be in a call that blocks) and `await WhenAny(Tasks)`. Do
+not free what those tasks use before they have ended. Or start them with `spawn` in a
+`scope`, whose `end` always waits for them.
+
 #### Async iterators, virtual async, completions
 
 `async iterator T` is an iterator whose body may `await` and `Sleep`; read it

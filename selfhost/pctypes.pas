@@ -120,6 +120,9 @@ function isCharLike(t: PType): boolean;
 function isStringType(t: PType): boolean;
 function getStringLength(t: PType): int64;
 function isStringish(t: PType): boolean;
+{ An ansistring, or a string constant of more than 255 characters: a short
+  string cannot hold it, so what is made from it is an ansistring. }
+function isLongString(t: PType): boolean;
 function isTextFile(t: PType): boolean;
 function isEmptySet(t: PType): boolean;
 { The bits a value of set type t takes (bit i is member i): 32 when the
@@ -894,6 +897,12 @@ function isStringish(t: PType): boolean;
 begin
   isStringish := (t^.kind in [tyShortString, tyAnsiString]) or isStringType(t) or
                  isCharLike(t);
+end;
+
+function isLongString(t: PType): boolean;
+begin
+  isLongString := (t^.kind = tyAnsiString) or
+                  ((t^.kind = tyStringLit) and (t^.strLength > 255));
 end;
 
 function isTextFile(t: PType): boolean;

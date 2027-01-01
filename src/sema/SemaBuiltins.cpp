@@ -648,7 +648,7 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
       return Bad(Args[0], "a string");
     if (!ArgTypes[1]->isIntegerLike() || !ArgTypes[2]->isIntegerLike())
       return Bad(Args[1], "integer index and count");
-    return ArgTypes[0]->isAnsiString() ? Ctx.getAnsiStringType()
+    return ArgTypes[0]->isLongString() ? Ctx.getAnsiStringType()
                                        : Ctx.getShortStringType();
   default: // Concat
     if (Args.empty()) {
@@ -659,7 +659,7 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
       if (!ArgTypes[I]->isStringish())
         return Bad(Args[I], "strings");
     for (Type *T : ArgTypes)
-      if (T->isAnsiString())
+      if (T->isLongString())
         return Ctx.getAnsiStringType();
     return Ctx.getShortStringType();
   }

@@ -1,0 +1,43 @@
+; What Copy, + and Concat make from a string constant of more than 255 characters has
+; all of them, in a proof and in the program (S2 of docs/verification-semantics.md;
+; tests/run/long-constants.pas). A proof took them so already when the program still
+; cut them to 255.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --timeout=20 %t/s.pas | FileCheck %s
+; RUN: %p3 --mode=objfpc --fcontracts %t/s.pas -o %t/s
+; RUN: %t/s | FileCheck %s --check-prefix=LENGTHS
+
+; CHECK-NOT: gave up
+; CHECK: proved   Copied (
+; CHECK-NEXT: proved   Joined (
+; LENGTHS: 399 401 405
+
+;--- s.pas
+program s;
+{$mode objfpc}{$H+}
+const
+  D = 'abcdefghijklmnopqrstuvwxyz0123456789ABCD';
+  C = D + D + D + D + D + D + D + D + D + D;
+
+function Copied: Integer;
+  ensures Result = 399;
+var
+  T: string;
+begin
+  T := Copy(C, 2, 1000);
+  Result := Length(T);
+end;
+
+function Joined(Ch: Char): Integer;
+  ensures Result = 401;
+var
+  T: string;
+begin
+  T := C + Ch;
+  Result := Length(T);
+end;
+
+begin
+  WriteLn(Copied, ' ', Joined('x'), ' ', Length(Concat(C, 'short')));
+end.

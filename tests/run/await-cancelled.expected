@@ -1,0 +1,8 @@
+one: EOperationCancelled: Operation cancelled, freed 1, used after that 0
+nested: EOperationCancelled: Operation cancelled, freed 1, used after that 0
+already cancelled: EOperationCancelled: Operation cancelled, freed 1, used after that 0
+all: Exception: could not close, freed 1, used after that 0
+result: 7, freed 0, used after that 0
+failure: Exception: could not close, freed 0, used after that 0
+pool: EOperationCancelled: Operation cancelled, freed 0, used after that 0
+not waited for, then not cancelled: 5, freed 0, used after that 0

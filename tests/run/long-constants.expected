@@ -1,0 +1,10 @@
+length    400 256 255
+copy      399 256 255
+           tuvwx 56789ABCD |
+assigned  400 TRUE TRUE
+plus      799 401 401 405 405 402 257
+           401 TRUE TRUE
+concat    401 800 401 405 400 402
+pos       401 401 6 0 1 0 0
+parameter 399 401
+short     tuvwxyz0123456789ABC
