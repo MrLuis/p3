@@ -44,6 +44,7 @@
 ; CHECK: proved   blockToGf {{.*}}ends
 ; CHECK: proved   gfMul {{.*}}ends
 ; CHECK: proved   ghashData {{.*}}ends
+; CHECK: proved   xorByte {{.*}}check
 ; CHECK: proved   gcmTag {{.*}}ends
 ; CHECK: proved   gcmCtr {{.*}}ends
 ; CHECK: proved   gcmSizesOk {{.*}}check
