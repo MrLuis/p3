@@ -1,0 +1,15 @@
+; Integers narrower than C's int through cdecl procedural values: an argument passed through one, and the
+; result of the C entry of a Pascal routine, are extended to 32 bits by their Pascal type. Through a
+; value of Pascal's own convention nothing is.
+; RUN: %p3 --mode=objfpc --target=arm64-apple-macos --emit-llvm %S/Inputs/cdecl-narrow.pas -o %t.arm.ll
+; RUN: FileCheck %s < %t.arm.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --emit-llvm %S/Inputs/cdecl-narrow.pas -o %t.sysv.ll
+; RUN: FileCheck %s < %t.sysv.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/cdecl-narrow.pas -o %t.win.ll
+; RUN: FileCheck %s < %t.win.ll
+
+; CHECK-DAG: call i16 %{{.*}}(i16 signext 1, i8 zeroext 2, i1 zeroext true, i32 3, ptr @{{.*}})
+; CHECK-DAG: call i16 %{{.*}}(ptr %{{.*}}, i16 4)
+; CHECK-DAG: define internal signext i16 @cthunk.pas.small(i16 %a, i8 %b, i1 %c, i32 %d, ptr %e)
+; CHECK-DAG: define internal zeroext i8 @cthunk.pas.letter(i32 %x)
+; CHECK-DAG: define internal i32 @cthunk.pas.wide(i32 %x)

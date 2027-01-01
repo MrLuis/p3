@@ -272,6 +272,18 @@ CRoutinePlan CodeGenModule::planExternal(RoutineDecl *R){
 }
 
 
+/// The attribute of a value of type T, LT in LLVM, that C passes or returns
+/// (None: not one narrower than int). Who receives it may rely on it having
+/// been extended to 32 bits (Apple's arm64 ABI does, and clang-built code on
+/// x86-64): sign- or zero-extended by its Pascal type (smallint -3 is
+/// 0xFFFFFFFD, not 0x0000FFFD).
+llvm::Attribute::AttrKind CodeGenModule::narrowAttr(Type *T, llvm::Type *LT){
+  if (!LT->isIntegerTy() || LT->getIntegerBitWidth() >= 32)
+    return llvm::Attribute::None;
+  return isSignedOrdinal(T) ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+}
+
+
 /// The attributes C's ABI puts on the declaration, and on each call.
 template <class Fn>
 void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *R,
@@ -292,16 +304,9 @@ void CodeGenModule::addCPlanAttrs(Fn *F, const CRoutinePlan &Plan, RoutineDecl *
     const CArgPlan &A = Plan.Args[I++];
     switch (A.K) {
     case CArgPlan::Scalar:
-      // A C callee may rely on the caller having extended an argument
-      // narrower than int to 32 bits (Apple's arm64 ABI does, and
-      // clang-built callees on x86-64): sign- or zero-extend it by its
-      // Pascal type (smallint -3 is 0xFFFFFFFD, not 0x0000FFFD).
-      if (llvm::Type *T = Plan.FnTy->getParamType(A.First);
-          !P->isVarParam() && T->isIntegerTy() &&
-          T->getIntegerBitWidth() < 32)
-        F->addParamAttr(A.First, isSignedOrdinal(P->getType())
-                                     ? llvm::Attribute::SExt
-                                     : llvm::Attribute::ZExt);
+      if (auto K = narrowAttr(P->getType(), Plan.FnTy->getParamType(A.First));
+          !P->isVarParam() && K != llvm::Attribute::None)
+        F->addParamAttr(A.First, K);
       break;
     case CArgPlan::Coerce:
       if (A.AlignStack)

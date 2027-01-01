@@ -264,6 +264,8 @@ var
     by the direct call sites just before emitCallTo, taken by
     emitArgValuesMask }
   pendingCalleeEff1, curCallEff1: longint;
+  { the next call is through a cdecl procedural value: the routine may be C's }
+  pendingThroughCDecl: boolean;
   oeInlineVars: TPtrList;
   noHoldDynResult, tookDynResult: boolean;
   { True while emitting the tail statement of a function body with no cleanups
@@ -6048,19 +6050,28 @@ begin
                 intToStr(plan^.retAlign);
 end;
 
-{ The attribute of the scalar parameter p of an external routine, of type t: an
-  argument narrower than int is extended to 32 bits by its Pascal type. A C
-  callee may rely on it (Apple's arm64 ABI does). }
+{ The attribute of a value of type pt, t in LLVM, that C passes or returns ('':
+  not one narrower than int). Who receives it may rely on it having been
+  extended to 32 bits by its Pascal type (Apple's arm64 ABI does, and
+  clang-built code on x86-64). }
+function cNarrowAttr(pt: PType; t: PIRType): string;
+begin
+  cNarrowAttr := '';
+  if (t = irI1) or (t = irI8) or (t = irI16) then
+  begin
+    if isSignedOrdinal(pt) then
+      cNarrowAttr := 'signext'
+    else
+      cNarrowAttr := 'zeroext';
+  end;
+end;
+
+{ the same of the scalar parameter p }
 function cNarrowAttrs(p: PDecl; t: PIRType): string;
 begin
   cNarrowAttrs := '';
-  if (p^.varKind <> vkVarParam) and ((t = irI1) or (t = irI8) or (t = irI16)) then
-  begin
-    if isSignedOrdinal(p^.varType) then
-      cNarrowAttrs := 'signext'
-    else
-      cNarrowAttrs := 'zeroext';
-  end;
+  if p^.varKind <> vkVarParam then
+    cNarrowAttrs := cNarrowAttr(p^.varType, t);
 end;
 
 { Appends the LLVM values of the record at addr passed as a says to buf. }
@@ -6126,9 +6137,11 @@ var
   pt: PType;
   released: TPtrList; { of PTVBox, by argument: its address if released }
   slot, tmp, av: TV;
-  varContainerArg, savedCVC: boolean;
+  varContainerArg, savedCVC, toCDecl: boolean;
   savedEff1: longint;
 begin
+  toCDecl := (cplan <> nil) or pendingThroughCDecl;
+  pendingThroughCDecl := false; { (only this call's arguments, not theirs) }
   { out arguments holding managed values are released first, before any
     other argument is evaluated (another may be the same variable) }
   listInit(released);
@@ -6292,7 +6305,7 @@ begin
     else
     begin
       v := convertForAssign(visitExpr(arg), arg^.typ, pt, arg^.b);
-      if (cplan <> nil) and (cNarrowAttrs(p, v.t) <> '') then
+      if toCDecl and (cNarrowAttrs(p, v.t) <> '') then
         irArgsAddAttr(buf, v, cNarrowAttrs(p, v.t))
       else
         irArgsAdd(buf, v);
@@ -6502,8 +6515,11 @@ begin
                         rt^.routineParams, args, rt^.routineResult));
   end;
   if rt^.routineCDecl then { a C entry (cthunk, external): no static link }
+  begin
+    pendingThroughCDecl := true;
     exit(emitCallTo(retTypeOf(rt^.routineResult), fn, irNull, false,
                     rt^.routineParams, args, rt^.routineResult));
+  end;
   link := irExtract(pair, 1, irPtrT, '');
   emitCallThrough := emitCallTo(retTypeOf(rt^.routineResult), fn, link, true,
                                 rt^.routineParams, args, rt^.routineResult);

@@ -432,6 +432,7 @@ begin
     dkLabel: kindName := 'label';
     dkUnit: kindName := 'unit';
     dkProperty: kindName := 'property';
+    dkVariant: kindName := 'union variant';
     dkRoutine:
       if d^.methodKind = mtConstructor then
         kindName := 'constructor'
