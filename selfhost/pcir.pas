@@ -151,6 +151,7 @@ type
     tbaa: PMeta;         { !tbaa, or nil }
     unlikely: boolean;   { !prof branch weights }
     invariantLoad: boolean; { !invariant.load }
+    inlineFree: boolean; { a call: "call-inline-cost"="0" }
     records: TPtrList;   { of PDbgRecord, printed before the instruction }
   end;
 
@@ -371,6 +372,9 @@ function irLoad(t: PIRType; const p: TV; const name: string): TV;
 function irLoadInv(t: PIRType; const p: TV; const name: string): TV;
 { attaches a !tbaa tag node to the last emitted instruction }
 procedure irSetTBAA(m: PMeta);
+{ the last emitted instruction, a call, does not make its routine larger for
+  LLVM's inliner }
+procedure irSetInlineFree;
 procedure irStore(const v, p: TV);
 { load / store with the given alignment (not the type's) }
 function irLoadAlign(t: PIRType; const p: TV; align: longint; const name: string): TV;
@@ -2617,6 +2621,7 @@ begin
   i^.tbaa := nil;
   i^.unlikely := false;
   i^.invariantLoad := false;
+  i^.inlineFree := false;
   listInit(i^.records);
   res := '';
   if hasResult then
@@ -3327,6 +3332,12 @@ procedure irSetTBAA(m: PMeta);
 begin
   if (m <> nil) and (curBlock <> nil) and (curBlock^.insts.count > 0) then
     PIRInst(listGet(curBlock^.insts, curBlock^.insts.count - 1))^.tbaa := m;
+end;
+
+procedure irSetInlineFree;
+begin
+  if (curBlock <> nil) and (curBlock^.insts.count > 0) then
+    PIRInst(listGet(curBlock^.insts, curBlock^.insts.count - 1))^.inlineFree := true;
 end;
 
 procedure irStore(const v, p: TV);
@@ -4339,6 +4350,12 @@ begin
   end;
 end;
 
+{ The attribute group of calls with inlineFree: its number, after those of the
+  functions, and whether one was written. }
+var
+  inlineFreeGroup: longint;
+  inlineFreeUsed: boolean;
+
 procedure emitInst(var ob: TBuf; i: PIRInst);
 var
   k: longint;
@@ -4349,6 +4366,11 @@ begin
   emitBuf(ob, i^.text);
   if i^.isSwitch then
     emitStr(ob, #10 + '  ]');
+  if i^.inlineFree then
+  begin
+    emitStr(ob, ' #' + intToStr(inlineFreeGroup));
+    inlineFreeUsed := true;
+  end;
   if i^.dbgLoc <> nil then
     emitStr(ob, ', !dbg ' + irMetaRef(i^.dbgLoc));
   if i^.tbaa <> nil then
@@ -4904,6 +4926,8 @@ begin
       mapPut(fnAttr, i, boxInt(attrNames.count - 1));
     end;
   end;
+  inlineFreeGroup := attrNames.count;
+  inlineFreeUsed := false;
   numberAllMeta;
   { pass 1 finds the named types in TypeFinder's order; pass 2 prints }
   bufInit(scratch);
@@ -4953,6 +4977,8 @@ begin
       emitFunction(outText, f, unboxInt(mapGet(fnAttr, i)));
     end;
   end;
+  if inlineFreeUsed then
+    listAdd(attrNames, intern('"call-inline-cost"="0"'));
   if attrNames.count > 0 then
   begin
     bufAddChar(outText, #10);
