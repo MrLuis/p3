@@ -557,7 +557,10 @@ void __pas_gen_clear(PasGen **p);
  * the innermost scope (__pas_task_spawn). __pas_task_await waits for it
  * (in a task: suspended; outside: running this thread's tasks meanwhile)
  * and raises its exception if it failed; then its result is at
- * __pas_task_result. */
+ * __pas_task_result. Cancelled while it waits, it raises
+ * EOperationCancelled at once, except when t was started by
+ * __pas_task_start and its token is cancelled too: then it waits until t
+ * has left, and takes its result or exception. */
 typedef struct PasTask PasTask;
 typedef struct PasToken PasToken;
 PasTask *__pas_task_new(const PasDynInfo *info, int64_t args_size,
