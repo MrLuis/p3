@@ -10230,7 +10230,7 @@ begin
     empty;
     exit;
   end;
-  if ts^.helperIsRecord and (t^.kind <> tyRecord) then
+  if ts^.helperIsRecord and (t^.kind <> tyRecord) and not ts^.helperAnyType then
   begin
     ms('a record helper can only extend a record type, not ');
     maT(t);

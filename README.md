@@ -718,7 +718,8 @@ operator Add(const A, B: TVec): TVec` is `class operator +`. They are
 ### Management operators: `Finalize`, `AddRef`, `Copy`
 
 A record can say what happens when one of its values dies (objfpc,
-`{$modeswitch advancedrecords}`, spelled as in Delphi and Free Pascal):
+`{$modeswitch advancedrecords}`, spelled as in Delphi and Free Pascal;
+`{$mode delphi}` turns it on too):
 
 ```pascal
 type

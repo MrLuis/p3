@@ -1083,6 +1083,8 @@ begin
     end;
     bufAdd(o, ';');
   end;
+  if mapGet(delphiFiles, f^.fid) <> nil then { (what $mode delphi turns on) }
+    bufAdd(o, '{$modeswitch advancedrecords}{$H+}');
   copiedDirectives(src, x^.b, o);
   curLine := 1;
   curCol := o.len + 1;
