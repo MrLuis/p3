@@ -125,6 +125,9 @@ public:
   /// Anything that converts to a short string: short strings, ansistrings,
   /// string types, and chars (Turbo/FPC).
   bool isStringish() const;
+  /// An ansistring, or a string constant of more than 255 characters: a
+  /// short string cannot hold it, so what is made from it is an ansistring.
+  bool isLongString() const;
   bool isTextFile() const;
 
   /// ISO 7185 6.4.2.1: integer, boolean, char, enumerations and subranges.

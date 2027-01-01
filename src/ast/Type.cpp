@@ -171,6 +171,10 @@ bool Type::isStringish() const {
   return isShortString() || isAnsiString() || isStringType() || isCharLike();
 }
 
+bool Type::isLongString() const {
+  return isAnsiString() || (isStringLiteral() && getStringLength() > 255);
+}
+
 bool Type::isTextFile() const {
   auto *F = llvm::dyn_cast<FileType>(this);
   return F && F->isText();

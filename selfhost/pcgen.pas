@@ -3475,8 +3475,8 @@ begin
       end;
     bkPos:
       begin
-        if (a0^.typ^.kind = tyAnsiString) or
-           (PNode(listGet(e^.args, 1))^.typ^.kind = tyAnsiString) then
+        if isLongString(a0^.typ) or
+           isLongString(PNode(listGet(e^.args, 1))^.typ) then
         begin
           s0 := emitAnsi(a0);
           s1 := emitAnsi(PNode(listGet(e^.args, 1)));
@@ -3504,11 +3504,11 @@ begin
           exit(takeOrHoldDyn(call3(classRuntime('__pas_dyn_copy', 'ptr', 'ptr,i64,i64'),
                                    s0, s1, tmp, ''), a0^.typ, noHold));
         end;
-        if a0^.typ^.kind = tyAnsiString then
+        if isLongString(a0^.typ) then
         begin
           noHold := noHoldAnsiResult;
           noHoldAnsiResult := false;
-          s0 := visitExpr(a0);
+          s0 := emitAnsi(a0);
           n1 := emitI32(PNode(listGet(e^.args, 1)));
           n2 := emitI32(PNode(listGet(e^.args, 2)));
           exit(takeOrHoldAnsi(call3(classRuntime('__pas_astr_copy', 'ptr', 'ptr,i32,i32'),

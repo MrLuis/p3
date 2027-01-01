@@ -410,7 +410,7 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
     return B.CreateSelect(IsLower, B.CreateSub(C, Ch(32)), C, "upcase");
   }
   case BuiltinKind::Pos:
-    if (Args[0]->getType()->isAnsiString() || Args[1]->getType()->isAnsiString()) {
+    if (Args[0]->getType()->isLongString() || Args[1]->getType()->isLongString()) {
       llvm::Value *Sub = emitAnsi(Args[0]);
       llvm::Value *S = emitAnsi(Args[1]);
       return astrCall("__pas_astr_pos", B.getInt32Ty(), {Sub, S});
@@ -431,10 +431,10 @@ llvm::Value *CodeGenModule::emitStringFunction(CallExpr *E, BuiltinKind K){
           astrCall("__pas_dyn_copy", B.getPtrTy(), {A, Start, Count}),
           Args[0]->getType(), NoHold);
     }
-    if (Args[0]->getType()->isAnsiString()) {
+    if (Args[0]->getType()->isLongString()) {
       bool NoHold = NoHoldAnsiResult;
       NoHoldAnsiResult = false;
-      llvm::Value *S = visitExpr(Args[0]);
+      llvm::Value *S = emitAnsi(Args[0]);
       llvm::Value *Index = emitI32(Args[1]);
       llvm::Value *Count = emitI32(Args[2]);
       return takeOrHoldAnsi(
