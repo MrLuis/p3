@@ -620,6 +620,25 @@ begin
     listAdd(res, intern(PJValue(listGet(v^.elems, i))^.text));
 end;
 
+{ The elements of "defines" are symbols, with or without a value. }
+procedure checkDefines(v: PJValue; const name: string);
+var
+  i: longint;
+  e: PJValue;
+  symbol, value: string;
+  hasValue: boolean;
+begin
+  if v^.kind <> jArray then
+    exit;
+  for i := 0 to v^.elems.count - 1 do
+  begin
+    e := PJValue(listGet(v^.elems, i));
+    if (e^.kind = jString) and not splitDefine(e^.text, symbol, value, hasValue) then
+      diagErrorR(start + e^.b, '''' + name + ''' takes NAME or NAME=value, not ''' +
+                 e^.text + '''', rangeOf(e));
+  end;
+end;
+
 procedure checkDuplicates(obj: PJValue; const prefix: string);
 var
   i, j: longint;
@@ -828,6 +847,7 @@ begin
     begin
       listInit(s.defines); { (in a task: replaces the project's) }
       getStrings(v, where + n, s.defines);
+      checkDefines(v, where + n);
     end
     else if n = 'libraryPaths' then
     begin

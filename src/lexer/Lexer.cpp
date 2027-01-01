@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "p3/Lexer/Lexer.h"
+#include "p3/Basic/ConditionalSymbol.h"
 #include "p3/Basic/Diagnostics.h"
 #include "p3/Basic/Directives.h"
 #include "p3/Basic/SourceManager.h"
@@ -47,7 +48,11 @@ Lexer::Lexer(const SourceManager &SM, FileID FID, DiagnosticsEngine &Diags,
 
 void Lexer::setDefines(llvm::ArrayRef<std::string> Names) {
   for (const std::string &N : Names)
-    Defines.insert(llvm::StringRef(N).upper());
+    if (std::optional<ConditionalSymbol> S = parseConditionalSymbol(N)) {
+      Defines.insert(S->Name.upper());
+      if (S->Value)
+        DefineValues[S->Name.upper()] = S->Value->str();
+    }
 }
 
 void Lexer::formToken(Token &T, tok::TokenKind K, const char *Start) {
@@ -692,7 +697,7 @@ class ConditionParser {
   llvm::StringRef S;
   size_t P = 0;
   const llvm::StringSet<> &Defines;
-  const llvm::StringMap<std::string> &Values; ///< macros (upper case)
+  const llvm::StringMap<std::string> &Values; ///< macros and -d (upper case)
   bool HasSizeOf; ///< sizeof exists in this mode (not in iso)
   Lexer *Lex;     ///< for declared(NAME); may be null
   unsigned Depth;
@@ -1065,7 +1070,7 @@ bool Lexer::isDeclaredByProgram(llvm::StringRef Name) {
 }
 
 bool Lexer::evalCondition(const char *Start, llvm::StringRef Expr) {
-  llvm::StringMap<std::string> Values;
+  llvm::StringMap<std::string> Values = DefineValues;
   for (const auto &M : Macros)
     Values[M.getKey()] = std::string(M.getValue().Begin, M.getValue().End);
   ConditionParser CP(Expr, Defines, Values, LangOpts.Mode != LangMode::ISO, this);
@@ -1181,6 +1186,7 @@ bool Lexer::handleConditional(const char *Start, llvm::StringRef Word,
   case Undef:
     if (!Active || !NeedSymbol())
       return true;
+    DefineValues.erase(Sym.upper());
     if (K == Undef) {
       Defines.erase(Sym.upper());
       Macros.erase(Sym.upper());

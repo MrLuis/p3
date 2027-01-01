@@ -71,7 +71,7 @@ struct CompilerOptions {
   std::vector<std::string> IncludeDirs; ///< -I: where to look for units
   std::vector<std::string> LibraryDirs; ///< -L: passed to the linker
   std::vector<std::string> Libraries;   ///< -l: passed to the linker
-  std::vector<std::string> Defines;     ///< -d: conditional symbols
+  std::vector<std::string> Defines;     ///< -d: conditional symbols (NAME, NAME=value)
   /// --generator=FILE: source generators (programs starting `generator Name
   /// for Attr;`), built and run before the compilation, which then includes
   /// the code they write into --generated-dir (default: gen next to the input).

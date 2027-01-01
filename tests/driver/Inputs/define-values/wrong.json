@@ -1,0 +1,6 @@
+{
+  "main": "app.pas",
+  "defines": ["Fine=1", "1X", "A B",
+              "", "=3", "A-B=1", "Two=1\n2"],
+  "tasks": [{ "name": "t", "defines": ["é=1"] }]
+}

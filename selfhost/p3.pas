@@ -197,7 +197,7 @@ begin
   helpLine('  --Wno-unsafe                 - Do not warn about unsafe constructs outside ''unsafe'' regions');
   helpLine('  --Wno-unused-variable        - Do not warn about unused variables');
   helpLine('  --Wunsafe                    - Warn about unsafe constructs outside ''unsafe'' regions');
-  helpLine('  -d <name>                    - Define a symbol for conditional compilation ({$IFDEF})');
+  helpLine('  -d <name>                    - Define a symbol for conditional compilation ({$IFDEF}), with a value for {$IF}: NAME=value');
   helpLine('  --emit-model=<attr>          - Print the generator model of the types marked [attr] (for testing)');
   helpLine('  --fdiagnostics-color=<value> - Colorize diagnostics:');
   helpLine('    =auto                      -   If stderr is a tty');
@@ -569,6 +569,7 @@ var
   s: TProjectSettings;
   buildsMain: boolean;
   i, slash: longint;
+  defines: TPtrList; { of PName }
 begin
   if noProject then
   begin
@@ -658,8 +659,13 @@ begin
     generatedDir := projectPath(s, s.generatedDir);
   if s.hasGeneratorTimeout and not givenGeneratorTimeout then
     generatorTimeout := s.generatorTimeout;
+  { (first: a value on the command line replaces the project's) }
+  listInit(defines);
   for i := 0 to s.defines.count - 1 do
-    listAdd(commandLineDefines, listGet(s.defines, i));
+    listAdd(defines, listGet(s.defines, i));
+  for i := 0 to commandLineDefines.count - 1 do
+    listAdd(defines, listGet(commandLineDefines, i));
+  commandLineDefines := defines;
   for i := 0 to s.libraries.count - 1 do
     addLinkerArg('-l' + nameStr(PName(listGet(s.libraries, i))));
   { (the language mode and diagnostic settings, again) }
@@ -682,8 +688,8 @@ end;
 procedure parseArgs;
 var
   i: longint;
-  arg, body, name, value: string;
-  hasValue, positionalOnly, leadingEq, paramsAdded: boolean;
+  arg, body, name, value, symbol, symbolValue: string;
+  hasValue, positionalOnly, leadingEq, paramsAdded, symbolHasValue: boolean;
   extra: TPtrList; { of PName }
   insertAt: longint;
 
@@ -1132,7 +1138,12 @@ begin
     else if name = 'I' then
       listAdd(includeDirs, intern(takeValue))
     else if name = 'd' then
-      listAdd(commandLineDefines, intern(takeValue))
+    begin
+      value := takeValue;
+      if not splitDefine(value, symbol, symbolValue, symbolHasValue) then
+        usageError('-d takes NAME or NAME=value, not ''' + value + '''');
+      listAdd(commandLineDefines, intern(value));
+    end
     else if name = 'O' then
     begin
       optLevel := parseUInt(name, takeValue);
@@ -1978,8 +1989,8 @@ end;
   the language, the target and the code generation options. }
 function ifObjectFlags: string;
 var
-  r, triple: string;
-  i: longint;
+  r, triple, define: string;
+  i, j: longint;
   data: PCharArray;
   len: int64;
 begin
@@ -2025,7 +2036,16 @@ begin
     r := r + ';fp';
   r := r + ';profile=,;defines=';
   for i := 0 to commandLineDefines.count - 1 do
-    r := r + nameStr(PName(listGet(commandLineDefines, i))) + ',';
+  begin { (a comma in a value: two) }
+    define := nameStr(PName(listGet(commandLineDefines, i)));
+    for j := 1 to length(define) do
+    begin
+      if define[j] = ',' then
+        r := r + ',';
+      r := r + define[j];
+    end;
+    r := r + ',';
+  end;
   ifObjectFlags := r;
 end;
 

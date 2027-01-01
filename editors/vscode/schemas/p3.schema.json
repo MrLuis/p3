@@ -113,7 +113,7 @@
         "type": "string",
         "maxLength": 255
       },
-      "description": "Conditional symbols defined for the build (-D)."
+      "description": "Conditional symbols defined for the build (-d): NAME, or NAME=value for {$if}."
     },
     "libraryPaths": {
       "type": "array",
@@ -339,7 +339,7 @@
               "type": "string",
               "maxLength": 255
             },
-            "description": "Conditional symbols defined for the build (-D)."
+            "description": "Conditional symbols defined for the build (-d): NAME, or NAME=value for {$if}."
           },
           "libraryPaths": {
             "type": "array",

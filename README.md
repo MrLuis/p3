@@ -3213,7 +3213,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `wholeProgram` | with `separateUnits`, optimize the units as part of the program (like `--fwhole-program`) | false |
 | `incremental` | with `separateUnits`, compile the units whose object is missing or out of date before linking (like `--fincremental`) | false |
 | `unitPaths` | array of directories added to the unit search path (like `-I`) | — |
-| `defines` | array of symbols defined for conditional compilation (like `-d`) | — |
+| `defines` | array of symbols defined for conditional compilation (like `-d`): `"NAME"`, or `"NAME=value"` with a value for `{$if}` | — |
 | `libraryPaths` | array of directories added to the linker's search path (like `-L`) | — |
 | `libraries` | array of libraries to link with (like `-l`) | — |
 | `generators` | array of source generator programs (like `--generator`) | — |

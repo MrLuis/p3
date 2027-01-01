@@ -1,0 +1,9 @@
+{
+  "main": "app.pas",
+  "output": "app",
+  "mode": "objfpc",
+  "defines": ["FPC", "FPC_FULLVERSION=30301", "Lvl:=3", "Title= 'a, b=c' ", "Alias=Lvl", "Empty=", "Plain"],
+  "tasks": [
+    { "name": "old", "defines": ["FPC", "FPC_FULLVERSION=30202", "Lvl=1", "Title='t'", "Alias=2", "Empty=x"] }
+  ]
+}

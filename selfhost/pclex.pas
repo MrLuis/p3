@@ -51,7 +51,8 @@ type
   { a macro's value: [b, e) of buffer fid (in the define directive) }
   PMacro = ^TMacro;
   TMacro = record
-    fid: longint;
+    fid: longint;       { 0: the value of a -d symbol, for $IF only }
+    data: PCharArray;
     b, e: int64;
   end;
 
@@ -75,6 +76,9 @@ type
     { conditional compilation: the defined symbols (upper-case name id ->
       non-nil) and the open conditionals (of PConditional), innermost last }
     defines: TIntMap;
+    { the values that -d NAME=value gives symbols (of PMacro), for $IF only:
+      unlike a macro's, they do not expand in code }
+    defineValues: TIntMap;
     conds: TPtrList;
     corbaInterfaces: boolean; { $interfaces corba (default: com) }
     advancedRecords: boolean; { $modeswitch advancedrecords }
@@ -137,7 +141,7 @@ var
   { -I directories, searched for included files after the including
     file's directory. }
   includeDirs: TPtrList; { of PName }
-  { -d symbols, defined in every file }
+  { -d symbols (NAME, NAME=value), defined in every file }
   commandLineDefines: TPtrList; { of PName }
   { the letters of the switches ($IFOPT) that the command line or the project
     turns on, where no directive says otherwise }
@@ -145,6 +149,10 @@ var
   { are pointers of 4 bytes on the program's target? }
   smallPointers: boolean;
 
+{ A symbol as -d and the project's "defines" give it: NAME, NAME=value or (as
+  Free Pascal writes it) NAME:=value. False if its name is not an identifier
+  or its value is not one line of text. }
+function splitDefine(const s: string; var name, value: string; var hasValue: boolean): boolean;
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
 procedure lexNext(var lx: TLexer; var t: TToken);
 { Removes what a template string's layout adds to its text. chunks (of
@@ -385,6 +393,72 @@ begin
     mapPut(lx.defines, upperName(s)^.id, nil);
 end;
 
+function splitDefine(const s: string; var name, value: string; var hasValue: boolean): boolean;
+var
+  i, n: longint;
+begin
+  splitDefine := false;
+  value := '';
+  hasValue := false;
+  n := 0;
+  while (n < length(s)) and isIdentBody(s[n + 1]) do
+  begin
+    invariant n >= 0;
+    invariant n <= length(s);
+    n := n + 1;
+  end;
+  name := copy(s, 1, n);
+  if n = 0 then
+    exit;
+  if not isIdentStart(s[1]) then
+    exit;
+  if n = length(s) then
+    exit(true);
+  value := copy(s, n + 1, length(s) - n);
+  if copy(value, 1, 2) = ':=' then
+    value := copy(value, 3, length(value))
+  else if copy(value, 1, 1) = '=' then
+    value := copy(value, 2, length(value))
+  else
+    exit;
+  for i := 1 to length(value) do
+    if value[i] < ' ' then
+      exit;
+  while (length(value) > 0) and (value[1] = ' ') do
+    value := copy(value, 2, length(value));
+  while (length(value) > 0) and (value[length(value)] = ' ') do
+    value := copy(value, 1, length(value) - 1);
+  hasValue := true;
+  splitDefine := true;
+end;
+
+{ Defines the symbols of -d and the project: of two values, the last. }
+procedure defineCommandLine(var lx: TLexer);
+var
+  i, j: longint;
+  name, value: string;
+  hasValue: boolean;
+  m: PMacro;
+begin
+  for i := 0 to commandLineDefines.count - 1 do
+    if splitDefine(nameStr(PName(listGet(commandLineDefines, i))), name, value, hasValue) then
+    begin
+      defineSymbol(lx, name, true);
+      if hasValue then
+      begin
+        m := PMacro(arenaAlloc(sizeof(TMacro)));
+        m^.fid := 0;
+        m^.data := PCharArray(arenaAlloc(length(value) + 1));
+        for j := 1 to length(value) do
+          m^.data^[j - 1] := value[j];
+        m^.data^[length(value)] := #0;
+        m^.b := 0;
+        m^.e := length(value);
+        mapPut(lx.defineValues, upperName(name)^.id, m);
+      end;
+    end;
+end;
+
 function isDefined(const lx: TLexer; const s: string): boolean;
 begin
   isDefined := mapGet(lx.defines, upperName(s)^.id) <> nil;
@@ -497,6 +571,7 @@ begin
   bufInit(lx.pendingInclude);
   lx.pendingIncludeLoc := noLoc;
   mapInit(lx.defines);
+  mapInit(lx.defineValues);
   listInit(lx.conds);
   lx.corbaInterfaces := false;
   lx.advancedRecords := false;
@@ -528,8 +603,7 @@ begin
     defineSymbol(lx, 'P3_TP', true)
   else
     defineSymbol(lx, 'P3_OBJFPC', true);
-  for i := 0 to commandLineDefines.count - 1 do
-    defineSymbol(lx, nameStr(PName(listGet(commandLineDefines, i))), true);
+  defineCommandLine(lx);
 end;
 
 procedure formToken(var lx: TLexer; var t: TToken; k: TTokenKind; start: int64);
@@ -985,10 +1059,15 @@ begin
   cpBothAre := false;
 end;
 
-{ The macro named n (upper case), or nil. }
+{ The macro named n, or the symbol that -d gives a value, or nil. }
 function findMacro(const lx: TLexer; const n: string): PMacro;
+var
+  m: PMacro;
 begin
-  findMacro := PMacro(mapGet(lx.macros, upperName(n)^.id));
+  m := PMacro(mapGet(lx.macros, upperName(n)^.id));
+  if m = nil then
+    m := PMacro(mapGet(lx.defineValues, upperName(n)^.id));
+  findMacro := m;
 end;
 
 function cpParseExpr(var lx: TLexer; var cp: TCondParser): TCondValue; forward;
@@ -1103,7 +1182,7 @@ var
 begin
   if cp.depth >= 16 then
     exit(cpFail(cp, 'macros in $IF expressions are nested too deeply'));
-  sub.data := smFileData(m^.fid);
+  sub.data := m^.data;
   sub.p := m^.b;
   sub.e := m^.e;
   sub.depth := cp.depth + 1;
@@ -1628,6 +1707,7 @@ begin
     if not isActiveNow or not needSymbol then
       exit;
     mapPut(lx.macros, upperName(sym)^.id, nil);
+    mapPut(lx.defineValues, upperName(sym)^.id, nil);
     if name = '$UNDEF' then
     begin
       defineSymbol(lx, sym, false);
@@ -1649,6 +1729,7 @@ begin
         q := q + 1;
       macro := PMacro(arenaAlloc(sizeof(TMacro)));
       macro^.fid := lx.fid;
+      macro^.data := smFileData(lx.fid);
       macro^.b := q;
       macro^.e := e;
       mapPut(lx.macros, upperName(sym)^.id, macro);
