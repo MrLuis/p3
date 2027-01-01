@@ -131,6 +131,7 @@ class Lexer {
   const llvm::StringSet<> *Predeclared = nullptr;
   llvm::StringSet<> UnitDeclared;   ///< what the used units declare (declared())
   llvm::StringSet<> UnitQualifiers; ///< unit names that can qualify a name
+  llvm::StringSet<> UnitPrefixes;   ///< acme and acme.net, of unit acme.net.http
   std::function<void()> BeforeDeclared;
   bool isActive() const {
     return Conditionals.empty() || Conditionals.back().Active;
@@ -235,9 +236,18 @@ public:
   void declareUnitName(llvm::StringRef Name) { UnitDeclared.insert(Name); }
   /// Unit.Name: Name is a used unit's (or the unit being parsed); and
   /// whether the program has declared a name that hides the unit's.
-  void addUnitQualifier(llvm::StringRef Name) { UnitQualifiers.insert(Name); }
+  void addUnitQualifier(llvm::StringRef Name) {
+    UnitQualifiers.insert(Name);
+    for (size_t Dot = Name.find('.'); Dot != llvm::StringRef::npos;
+         Dot = Name.find('.', Dot + 1))
+      UnitPrefixes.insert(Name.take_front(Dot));
+  }
   bool isUnitQualifier(llvm::StringRef Name) const {
     return UnitQualifiers.contains(Name);
+  }
+  /// Can a '.' and more follow Name in the name of such a unit?
+  bool isUnitPrefix(llvm::StringRef Name) const {
+    return UnitPrefixes.contains(Name);
   }
   bool isDeclaredByProgram(llvm::StringRef Name);
 

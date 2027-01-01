@@ -279,15 +279,21 @@ std::string Server::renameProblem(const Target &T, const std::string &NewName,
     return "the file of unit '" + Sym.Name + "' is not named after it; rename the file and the heading by hand";
   if (NewName.empty())
     return ""; // (a check for prepareRename)
-  // a name
-  bool Valid = !NewName.empty() && !std::isdigit(static_cast<unsigned char>(NewName[0]));
-  for (char C : NewName)
-    Valid = Valid && isWordChar(C);
-  if (!Valid)
-    return "'" + NewName + "' is not an identifier";
-  if (tok::getKeywordKind(llvm::StringRef(NewName).lower(), LangOptions::forMode(LangMode::ObjFPC)) !=
-      tok::identifier)
-    return "'" + NewName + "' is a reserved word";
+  // a name; a unit's may have parts (Acme.Net.Http)
+  llvm::SmallVector<llvm::StringRef, 4> Parts;
+  if (IsUnit)
+    llvm::StringRef(NewName).split(Parts, '.');
+  else
+    Parts.push_back(NewName);
+  for (llvm::StringRef Part : Parts) {
+    bool Valid = !Part.empty() && !std::isdigit(static_cast<unsigned char>(Part[0]));
+    for (char C : Part)
+      Valid = Valid && isWordChar(C);
+    if (!Valid)
+      return "'" + NewName + "' is not an identifier";
+    if (tok::getKeywordKind(Part.lower(), LangOptions::forMode(LangMode::ObjFPC)) != tok::identifier)
+      return "'" + Part.str() + "' is a reserved word";
+  }
   // a unit: its new file, and no other unit of the name
   if (IsUnit) {
     if (UnitPath->empty()) {

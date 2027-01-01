@@ -29,7 +29,8 @@ type
     what: TCompletionWhat;
     file_: string;        { absolute path of the file }
     offset: longint;      { in the text analysed }
-    placeholder: string;  { member: the name put where the member is }
+    placeholder: string;  { member: the name put where the member is;
+                            uses: what is before the word (acme.) }
   end;
 
 { Answers req over the checked root (a program or a unit) and the units it
@@ -648,6 +649,11 @@ begin
         start := at + 1;
         stem := stemOf(line);
         if (stem = '') or (lowerStr(stem) = self_) or not (isAlpha(stem[1]) or (stem[1] = '_')) then
+          continue;
+        if lowerStr(copy(stem, 1, length(curReq.placeholder))) <> curReq.placeholder then
+          continue;
+        stem := copy(stem, length(curReq.placeholder) + 1, length(stem));
+        if stem = '' then
           continue;
         addName(stem, skUnit, 'unit');
       end;

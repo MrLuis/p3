@@ -1,0 +1,49 @@
+; Units whose names have dots (Acme.Tools.Text), as in Free Pascal and Delphi:
+; their files, in lower case or as written; the names they qualify (the longest
+; unit name wins); generics and a [=] lambda that use them; names of the
+; program's own, and of other units, that start as a unit's name does.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/dotted-units/. %t/
+; RUN: %p3 --no-project --mode=objfpc -I %t %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck %s
+; CHECK: acme, tools of acme, <tools of acme>
+; CHECK-NEXT: count 5 5
+; CHECK-NEXT: levels 3 0
+; CHECK-NEXT: gauge 4 9
+; CHECK-NEXT: <6>acme
+; CHECK-NEXT: 42 16
+; CHECK-NEXT: child of base
+; CHECK-NEXT: routine Go of unit Acme.TKit
+; CHECK-NEXT: method Go of Acme.TKit
+; CHECK-NEXT: high 1
+; CHECK-NEXT: lambda: 20
+; CHECK-NEXT: caught oops
+; CHECK-NEXT: hidden: 77
+; CHECK-NEXT: done 16
+;
+; optimized, with debug information
+; RUN: %p3 --no-project --mode=objfpc -O2 -g -I %t %t/main.pas -o %t/main-o2
+; RUN: %t/main-o2 | FileCheck %s
+;
+; units compiled separately: an object and a .p3i each, then again after a
+; change of an implementation and of an interface
+; RUN: %p3 --no-project --mode=objfpc -fseparate-units --fincremental -I %t %t/main.pas -o %t/sep
+; RUN: %t/sep | FileCheck %s
+; RUN: ls %t | FileCheck %s --check-prefix=FILES
+; FILES-DAG: {{^[Aa]cme\.[Tt]ools\.p3i$}}
+; FILES-DAG: {{^[Aa]cme\.[Tt]ools\.o$}}
+; FILES-DAG: {{^acme\.tools\.text\.o$}}
+; RUN: sed -e 's/Count := 5/Count := 50/' %t/Acme.Tools.pas > %t/new && cp %t/new %t/Acme.Tools.pas
+; RUN: sed -e 's/= 9/= 90/' %t/gauge.net.pas > %t/new && cp %t/new %t/gauge.net.pas
+; RUN: %p3 --no-project --mode=objfpc -fseparate-units --fincremental -I %t %t/main.pas -o %t/sep2
+; RUN: %t/sep2 | FileCheck %s --check-prefix=AGAIN
+; AGAIN: count 50 50
+; AGAIN: gauge 4 90
+; AGAIN: done 61
+;
+; in --mode=tp, and the tests of such a unit
+; RUN: printf 'program t;\nuses Gauge.Net;\nbegin\n  writeln(Gauge.Net.Speed, Speed);\nend.\n' > %t/t.pas
+; RUN: %p3 --no-project --mode=tp -I %t %t/t.pas -o %t/t
+; RUN: %t/t | FileCheck %s --check-prefix=TP
+; TP: 9090
+; RUN: cd %t && %p3-project test -I . tests/acme.checks.pas 2>&1 | FileCheck %s --check-prefix=TEST
+; TEST: ok{{ +}}Acme.Checks.TestName

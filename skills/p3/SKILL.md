@@ -179,7 +179,8 @@ them, which differs on Windows: use their names, not registers.
   RTL, `TArray.Sort` and other `TArray` helpers, `TList<T>` without
   `specialize`, `for ... in` over RTL types you have not checked) without
   confirming p3 accepts it. Compile and see. (`TArray<T>` as a type and
-  `System.SysUtils` for a unit p3 has are accepted.)
+  `System.SysUtils` for a unit p3 has are accepted, and so are units of your
+  own with dots in their names: `unit Acme.Net;` in `acme.net.pas`.)
 - Do not `try ... finally Free; end` where `owned`/`autofree`/`defer` fits.
 - Do not use a unit of the Delphi/FPC RTL that is not in the list above:
   `fpjson`, `jsonparser`, `DOM`, `XMLRead`, `fphttpclient`, `DateUtils`,

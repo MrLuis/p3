@@ -91,6 +91,9 @@ var
   treeDepth: longint;
   tok, peekTok: TToken;
   hasPeek: boolean;
+  { the tokens after peekTok that peekAt has read (of PToken), from aheadPos }
+  ahead: TPtrList;
+  aheadPos: longint;
   prevTokEnd: TLoc;
   { parseFieldList skipped to the record's end after an error }
   recordBodySkipped: boolean;
@@ -208,6 +211,8 @@ begin
   mode := m;
   lexInit(lx, fid, m);
   hasPeek := false;
+  listInit(ahead);
+  aheadPos := 0;
   prevTokEnd := noLoc;
   nesting := 0;
   treeDepth := 0;
@@ -251,7 +256,12 @@ begin
   if hasPeek then
   begin
     tok := peekTok;
-    hasPeek := false;
+    hasPeek := aheadPos < ahead.count;
+    if hasPeek then
+    begin
+      peekTok := PToken(listGet(ahead, aheadPos))^;
+      aheadPos := aheadPos + 1;
+    end;
   end
   else
     nextToken(tok);
@@ -270,6 +280,31 @@ function peekKind: TTokenKind;
 begin
   peekToken;
   peekKind := peekTok.kind;
+end;
+
+{ The token i places after tok (0: tok itself). }
+procedure peekAt(i: longint; var t: TToken);
+var
+  p: PToken;
+begin
+  if i = 0 then
+  begin
+    t := tok;
+    exit;
+  end;
+  peekToken;
+  if i = 1 then
+  begin
+    t := peekTok;
+    exit;
+  end;
+  while ahead.count - aheadPos < i - 1 do
+  begin
+    p := PToken(arenaAlloc(sizeof(TToken)));
+    nextToken(p^);
+    listAdd(ahead, p);
+  end;
+  t := PToken(listGet(ahead, aheadPos + i - 2))^;
 end;
 
 function tryConsume(k: TTokenKind): boolean;
@@ -761,20 +796,12 @@ function parseActualParams(var args: TPtrList; allowFormat: boolean): boolean; f
 
 { --- Program and units --- }
 
-{ A unit's name in a uses clause; System.SysUtils is unit sysutils. }
-function parseUsedUnit(var u: TIdent): boolean;
+{ The parts after the first of a name with dots (Acme.Net.Http) are added to
+  name and spelling, each after a '.' if there is something before it. }
+function parseDottedName(var name, spelling: string): boolean;
 var
   part: TIdent;
-  name, spelling: string;
 begin
-  if not expectIdentifier(u, 'unit name') then
-    exit(false);
-  if (tok.kind <> tkPeriod) or not isUnitScope(nameStr(u.name)) then
-    exit(true);
-  { The scope is only in the spelling. What follows it may have more parts
-    (System.Generics.Collections is unit Generics.Collections). }
-  name := '';
-  spelling := nameStr(u.spelling);
   while tryConsume(tkPeriod) do
   begin
     if not expectIdentifier(part, 'unit name after ''.''') then
@@ -784,9 +811,30 @@ begin
     name := name + nameStr(part.name);
     spelling := spelling + '.' + nameStr(part.spelling);
   end;
+  parseDottedName := true;
+end;
+
+{ A unit's name, in a uses clause or its heading; System.SysUtils is unit
+  sysutils. }
+function parseUnitName(var u: TIdent): boolean;
+var
+  name, spelling: string;
+begin
+  if not expectIdentifier(u, 'unit name') then
+    exit(false);
+  if tok.kind <> tkPeriod then
+    exit(true);
+  { A scope is only in the spelling (System.Generics.Collections is unit
+    Generics.Collections). }
+  name := '';
+  if not isUnitScope(nameStr(u.name)) then
+    name := nameStr(u.name);
+  spelling := nameStr(u.spelling);
+  if not parseDottedName(name, spelling) then
+    exit(false);
   u.name := intern(name);
   u.spelling := intern(spelling);
-  parseUsedUnit := true;
+  parseUnitName := true;
 end;
 
 function parseUsesClause(var usesList: TPtrList): boolean;
@@ -797,7 +845,7 @@ var
 begin
   consumeToken; { 'uses' }
   repeat
-    listed := parseUsedUnit(u);
+    listed := parseUnitName(u);
     if listed then
       listAdd(usesList, newIdent(u));
   until not listed or not tryConsume(tkComma);
@@ -825,6 +873,7 @@ var
   b: PBlock;
   p: PDecl;
   genFor: TIdent;
+  low, spelling: string;
 begin
   programLoc := tok.loc;
   name := noIdent;
@@ -858,6 +907,14 @@ begin
     begin
       name := makeIdentifier(tok);
       consumeToken;
+      if (tok.kind = tkPeriod) and (mode <> lmISO) then { Acme.Demo }
+      begin
+        low := nameStr(name.name);
+        spelling := nameStr(name.spelling);
+        parseDottedName(low, spelling);
+        name.name := intern(low);
+        name.spelling := intern(spelling);
+      end;
     end
     else
       diagError(tok.loc, 'expected program name after ''program''');
@@ -1067,8 +1124,7 @@ begin
     diagError(tok.loc, 'expected ''unit''');
     exit;
   end;
-  if not expectIdentifier(name, 'unit name') or
-     not expect(tkSemi, 'after unit name') then
+  if not parseUnitName(name) or not expect(tkSemi, 'after unit name') then
     exit;
   unitName := name.name;
   lexAddUnitQualifier(lx, name.name);
@@ -1157,6 +1213,8 @@ var
   savedMode: TLangMode;
   savedTok, savedPeek: TToken;
   savedHasPeek, savedSkipped, savedGeneric: boolean;
+  savedAhead: TPtrList;
+  savedAheadPos: longint;
   savedPrev: TLoc;
   savedNesting, savedTreeDepth, savedPos: longint;
   savedRec, savedStmtToks: PPtrList;
@@ -1184,6 +1242,10 @@ begin
   savedTok := tok;
   savedPeek := peekTok;
   savedHasPeek := hasPeek;
+  savedAhead := ahead;
+  savedAheadPos := aheadPos;
+  listInit(ahead);
+  aheadPos := 0;
   savedSkipped := recordBodySkipped;
   savedGeneric := parsingGeneric;
   savedPrev := prevTokEnd;
@@ -1203,6 +1265,8 @@ begin
   tok := savedTok;
   peekTok := savedPeek;
   hasPeek := savedHasPeek;
+  ahead := savedAhead;
+  aheadPos := savedAheadPos;
   recordBodySkipped := savedSkipped;
   parsingGeneric := savedGeneric;
   prevTokEnd := savedPrev;
@@ -3487,6 +3551,8 @@ var
   savedLx: TLexer;
   savedTok, savedPeek: TToken;
   savedHasPeek, savedGeneric: boolean;
+  savedAhead: TPtrList;
+  savedAheadPos: longint;
   savedPrev: TLoc;
   savedReplay: pointer;
   savedPos, savedNesting, savedTreeDepth: longint;
@@ -3500,6 +3566,10 @@ begin
   savedTok := tok;
   savedPeek := peekTok;
   savedHasPeek := hasPeek;
+  savedAhead := ahead;
+  savedAheadPos := aheadPos;
+  listInit(ahead);
+  aheadPos := 0;
   savedPrev := prevTokEnd;
   savedReplay := replay;
   savedPos := replayPos;
@@ -3546,6 +3616,8 @@ begin
   tok := savedTok;
   peekTok := savedPeek;
   hasPeek := savedHasPeek;
+  ahead := savedAhead;
+  aheadPos := savedAheadPos;
   prevTokEnd := savedPrev;
   replay := savedReplay;
   replayPos := savedPos;
@@ -3566,6 +3638,8 @@ var
   savedLx: TLexer;
   savedTok, savedPeek: TToken;
   savedHasPeek, savedGeneric: boolean;
+  savedAhead: TPtrList;
+  savedAheadPos: longint;
   savedPrev: TLoc;
   savedReplay: pointer;
   savedPos, savedNesting, savedTreeDepth, savedHidden, savedLambdas: longint;
@@ -3579,6 +3653,10 @@ begin
   savedTok := tok;
   savedPeek := peekTok;
   savedHasPeek := hasPeek;
+  savedAhead := ahead;
+  savedAheadPos := aheadPos;
+  listInit(ahead);
+  aheadPos := 0;
   savedPrev := prevTokEnd;
   savedReplay := replay;
   savedPos := replayPos;
@@ -3617,6 +3695,8 @@ begin
   tok := savedTok;
   peekTok := savedPeek;
   hasPeek := savedHasPeek;
+  ahead := savedAhead;
+  aheadPos := savedAheadPos;
   prevTokEnd := savedPrev;
   replay := savedReplay;
   replayPos := savedPos;
@@ -5372,6 +5452,39 @@ end;
 { Tokens that can continue a constant expression after an identifier. }
 function continuesConstExpr(k: TTokenKind): boolean; forward;
 
+{ The longest name of a used unit that starts with first, whose next token is
+  the one at `at` (peekAt), and has a '.' after it: u, and at the token after
+  it. }
+function findUnitName(first: PName; var at: longint; var u: PName): boolean;
+var
+  name: PName;
+  t: TToken;
+  i: longint;
+  dot: boolean;
+begin
+  findUnitName := false;
+  name := first;
+  i := at;
+  while true do
+  begin
+    peekAt(i, t);
+    dot := t.kind = tkPeriod;
+    if dot and lexIsUnitQualifier(lx, name) then
+    begin
+      findUnitName := true;
+      at := i;
+      u := name;
+    end;
+    if not dot or not lexIsUnitPrefix(lx, name) then
+      exit;
+    peekAt(i + 1, t);
+    if t.kind <> tkIdentifier then
+      exit;
+    name := intern(nameStr(name) + '.' + nameStr(t.name));
+    i := i + 2;
+  end;
+end;
+
 { A type name, qualified by enclosing classes (objfpc): TOuter.TInner. }
 { unit.name: name (a used unit's, if the program has no name of its own that
   hides it) followed by '.' and an identifier becomes one identifier whose name
@@ -5380,31 +5493,45 @@ function continuesConstExpr(k: TTokenKind): boolean; forward;
 function qualifyName(var name: TIdent): boolean;
 var
   member: TIdent;
-  scoped: boolean;
+  first, u: PName;
+  at: longint;
+  spelling: string;
 begin
   qualifyName := true;
   if tok.kind <> tkPeriod then
     exit;
-  { System.SysUtils.name, whichever way the uses clause names the unit }
-  scoped := not lexIsUnitQualifier(lx, name.name);
-  if scoped then
+  at := 0; { the token after the unit's name }
+  if not findUnitName(name.name, at, u) then
   begin
+    { System.SysUtils.name, whichever way the uses clause names the unit }
     if not isUnitScope(nameStr(name.name)) then
       exit;
     if peekKind <> tkIdentifier then
       exit;
-    if not lexIsUnitQualifier(lx, peekTok.name) then
-      exit;
+    first := peekTok.name;
+    at := 2;
+    if not findUnitName(first, at, u) then
+    begin
+      if not lexIsUnitQualifier(lx, first) then
+        exit;
+      u := first; { (and no '.': an error) }
+    end;
   end;
   if lexIsDeclaredByProgram(lx, name.name) then { (this may load the units) }
     exit;
-  if scoped then
+  if at > 0 then
   begin
-    consumeToken; { '.' }
-    member := makeIdentifier(tok);
-    name.name := member.name;
-    name.spelling := intern(nameStr(name.spelling) + '.' + nameStr(member.spelling));
-    consumeToken;
+    spelling := nameStr(name.spelling);
+    while at > 0 do
+    begin
+      consumeToken; { '.' }
+      member := makeIdentifier(tok);
+      spelling := spelling + '.' + nameStr(member.spelling);
+      consumeToken;
+      at := at - 2;
+    end;
+    name.name := u;
+    name.spelling := intern(spelling);
     if tok.kind <> tkPeriod then
       exit(expect(tkPeriod, 'after the unit name'));
   end;
@@ -7538,6 +7665,8 @@ var
   g: TGenericTokens;
   savedTok, savedPeek: TToken;
   savedHasPeek: boolean;
+  savedAhead: TPtrList;
+  savedAheadPos: longint;
   savedPrev: TLoc;
   savedReplay: pointer;
   savedPos: longint;
@@ -7548,6 +7677,10 @@ begin
   savedTok := tok;
   savedPeek := peekTok;
   savedHasPeek := hasPeek;
+  savedAhead := ahead;
+  savedAheadPos := aheadPos;
+  listInit(ahead);
+  aheadPos := 0;
   savedPrev := prevTokEnd;
   savedReplay := replay;
   savedPos := replayPos;
@@ -7561,6 +7694,8 @@ begin
   tok := savedTok;
   peekTok := savedPeek;
   hasPeek := savedHasPeek;
+  ahead := savedAhead;
+  aheadPos := savedAheadPos;
   prevTokEnd := savedPrev;
   replay := savedReplay;
   replayPos := savedPos;

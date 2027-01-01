@@ -339,6 +339,8 @@ void completeUses(const AnalysisView &V, const CompletionRequest &Req, Completio
       llvm::StringRef Stem = llvm::sys::path::stem(It->path());
       if (Stem.lower() == Self || Stem.empty() || !(isalpha((unsigned char)Stem[0]) || Stem[0] == '_'))
         continue;
+      if (!Stem.consume_front_insensitive(Req.Placeholder) || Stem.empty())
+        continue;
       C.addName(Stem, SymKind::Unit, "unit");
     }
   }

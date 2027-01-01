@@ -1,0 +1,25 @@
+; Unit names with dots: errors name the unit as it is written, and a name is
+; qualified only by the whole name of a unit.
+; RUN: not %p3 --no-project --mode=objfpc --check -I %S/Inputs/dotted-units %S/Inputs/dotted-units/names.pas 2>&1 | FileCheck --check-prefix=NAMES %s
+; NAMES-NOT: error:
+; NAMES: names.pas:5:3: error: 'Nope' is not declared in the interface of unit 'Acme.Tools'
+; NAMES: names.pas:6:3: error: use of undeclared identifier 'Acme'
+; NAMES: names.pas:7:3: error: use of undeclared identifier 'Tools'
+; NAMES: names.pas:8:3: error: use of undeclared identifier 'Acme'
+; NAMES-NOT: error:
+;
+; A file that declares another unit, and a unit that is not there.
+; RUN: not %p3 --no-project --mode=objfpc --check -I %S/Inputs/dotted-units %S/Inputs/dotted-units/wrong.pas 2>&1 | FileCheck --check-prefix=WRONG %s
+; WRONG-DAG: declares unit 'Acme.Other', expected 'Acme.Wrong'
+; WRONG-DAG: wrong.pas:2:18: error: cannot find unit 'Acme.Missing.Deep' (looked for acme.missing.deep.pas next
+;
+; RUN: not %p3 --no-project --mode=objfpc --check -I %S/Inputs/dotted-units %S/Inputs/dotted-units/circle.pas 2>&1 | FileCheck --check-prefix=CIRCLE %s
+; CIRCLE: error: circular unit reference to 'Acme.A'
+;
+; RUN: not %p3 --no-project --mode=objfpc --check %S/Inputs/dotted-units/cut.pas 2>&1 | FileCheck --check-prefix=CUT %s
+; CUT: cut.pas:2:11: error: expected unit name after '.'
+;
+; ISO Pascal has no such names.
+; RUN: printf 'program a.b;\nbegin\nend.\n' > %t.iso.pas
+; RUN: not %p3 --no-project --mode=iso --check %t.iso.pas 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: :1:10: error: expected ';' after program heading

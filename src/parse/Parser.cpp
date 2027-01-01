@@ -112,7 +112,11 @@ SourceLocation Parser::consumeToken() {
   SourceLocation L = Tok.getLocation();
   if (HasPeek) {
     Tok = PeekTok;
-    HasPeek = false;
+    HasPeek = !Ahead.empty();
+    if (HasPeek) {
+      PeekTok = Ahead.front();
+      Ahead.erase(Ahead.begin());
+    }
   } else {
     nextToken(Tok);
   }
@@ -125,6 +129,20 @@ const Token &Parser::peekToken() {
     HasPeek = true;
   }
   return PeekTok;
+}
+
+const Token &Parser::peekAt(size_t I) {
+  if (I == 0)
+    return Tok;
+  peekToken();
+  if (I == 1)
+    return PeekTok;
+  while (Ahead.size() < I - 1) {
+    Token T;
+    nextToken(T);
+    Ahead.push_back(T);
+  }
+  return Ahead[I - 2];
 }
 
 // objfpc: generic function F<T, U>(...): ...; (a template)
@@ -844,6 +862,12 @@ ProgramDecl *Parser::parseProgram() {
     if (Tok.is(tok::identifier)) {
       Name = makeIdentifier(Tok);
       consumeToken();
+      if (Tok.is(tok::period) && LangOpts.Mode != LangMode::ISO) { // Acme.Demo
+        std::string Low = Name.Name.str(), Spelling = Name.Spelling.str();
+        parseDottedName(Low, Spelling);
+        Name.Name = Ctx.getStrings().intern(Low);
+        Name.Spelling = Ctx.getStrings().intern(Spelling);
+      }
     } else {
       Diags.error(Tok.getLocation(), "expected program name after 'program'");
     }
@@ -902,15 +926,7 @@ ProgramDecl *Parser::parseProgram() {
   return PD;
 }
 
-// usedUnit = [ ("System" | "Winapi") "." ] ident .
-bool Parser::parseUsedUnit(Identifier &Unit) {
-  if (!expectIdentifier(Unit, "unit name"))
-    return false;
-  if (Tok.isNot(tok::period) || !isUnitScope(Unit.Name))
-    return true;
-  // The scope is only in the spelling. What follows it may have more parts
-  // (System.Generics.Collections is unit Generics.Collections).
-  std::string Name, Spelling = Unit.Spelling.str();
+bool Parser::parseDottedName(std::string &Name, std::string &Spelling) {
   while (tryConsume(tok::period)) {
     Identifier Part;
     if (!expectIdentifier(Part, "unit name after '.'"))
@@ -918,18 +934,33 @@ bool Parser::parseUsedUnit(Identifier &Unit) {
     Name += (Name.empty() ? "" : ".") + Part.Name.str();
     Spelling += "." + Part.Spelling.str();
   }
+  return true;
+}
+
+// unitName = [ ("System" | "Winapi") "." ] ident { "." ident } .
+bool Parser::parseUnitName(Identifier &Unit) {
+  if (!expectIdentifier(Unit, "unit name"))
+    return false;
+  if (Tok.isNot(tok::period))
+    return true;
+  // A scope is only in the spelling (System.Generics.Collections is unit
+  // Generics.Collections).
+  std::string Name = isUnitScope(Unit.Name) ? "" : Unit.Name.str();
+  std::string Spelling = Unit.Spelling.str();
+  if (!parseDottedName(Name, Spelling))
+    return false;
   Unit.Name = Ctx.getStrings().intern(Name);
   Unit.Spelling = Ctx.getStrings().intern(Spelling);
   return true;
 }
 
-// uses = "uses" usedUnit { "," usedUnit } ";" .
+// uses = "uses" unitName { "," unitName } ";" .
 bool Parser::parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses) {
   consumeToken(); // 'uses'
   bool Listed;
   do {
     Identifier Unit;
-    Listed = parseUsedUnit(Unit);
+    Listed = parseUnitName(Unit);
     if (Listed)
       Uses.push_back(Unit);
   } while (Listed && tryConsume(tok::comma));
@@ -946,7 +977,7 @@ bool Parser::parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses) {
   return true;
 }
 
-// unit = "unit" ident ";" "interface" [uses] decls
+// unit = "unit" unitName ";" "interface" [uses] decls
 //        "implementation" [uses] decls [("begin"|"initialization") stmts] "end" "." .
 UnitDecl *Parser::parseUnit() {
   SourceLocation UnitLoc = Tok.getLocation();
@@ -955,7 +986,7 @@ UnitDecl *Parser::parseUnit() {
     return nullptr;
   }
   Identifier Name;
-  if (!expectIdentifier(Name, "unit name") || !expect(tok::semi, "after unit name"))
+  if (!parseUnitName(Name) || !expect(tok::semi, "after unit name"))
     return nullptr;
   UnitName = Name.Name;
   Lex.addUnitQualifier(Name.Name);
@@ -3766,23 +3797,51 @@ TypeSpec *Parser::parseTypeIdentifierImpl(llvm::StringRef Context) {
 /// Tokens that can continue a constant expression after an identifier.
 static bool continuesConstExpr(tok::TokenKind K);
 
+bool Parser::findUnitName(llvm::StringRef First, size_t &At,
+                          std::string &Unit) {
+  bool Found = false;
+  std::string Name = First.str();
+  for (size_t I = At;; I += 2) {
+    bool Dot = peekAt(I).is(tok::period);
+    if (Dot && Lex.isUnitQualifier(Name)) {
+      Found = true;
+      At = I;
+      Unit = Name;
+    }
+    if (!Dot || !Lex.isUnitPrefix(Name) || peekAt(I + 1).isNot(tok::identifier))
+      return Found;
+    Name += "." + peekAt(I + 1).getIdentifier().str();
+  }
+}
+
 bool Parser::qualifyName(Identifier &Name) {
   if (Tok.isNot(tok::period))
     return true;
-  // System.SysUtils.name, whichever way the uses clause names the unit
-  bool Scoped = !Lex.isUnitQualifier(Name.Name);
-  if (Scoped && (!isUnitScope(Name.Name) ||
-                 peekToken().isNot(tok::identifier) ||
-                 !Lex.isUnitQualifier(peekToken().getIdentifier())))
-    return true;
+  size_t At = 0; // the token after the unit's name
+  std::string Unit;
+  if (!findUnitName(Name.Name, At, Unit)) {
+    // System.SysUtils.name, whichever way the uses clause names the unit
+    if (!isUnitScope(Name.Name) || peekToken().isNot(tok::identifier))
+      return true;
+    llvm::StringRef First = peekToken().getIdentifier();
+    At = 2;
+    if (!findUnitName(First, At, Unit)) {
+      if (!Lex.isUnitQualifier(First))
+        return true;
+      Unit = First.str(); // (and no '.': an error)
+    }
+  }
   if (Lex.isDeclaredByProgram(Name.Name)) // (this may load the units)
     return true;
-  if (Scoped) {
-    consumeToken(); // '.'
-    Name.Name = Tok.getIdentifier();
-    Name.Spelling = Ctx.getStrings().intern(
-        (Name.Spelling + "." + Tok.getRawText()).str());
-    consumeToken();
+  if (At > 0) {
+    std::string Spelling = Name.Spelling.str();
+    for (; At > 0; At -= 2) {
+      consumeToken(); // '.'
+      Spelling += "." + Tok.getRawText().str();
+      consumeToken();
+    }
+    Name.Name = Ctx.getStrings().intern(Unit);
+    Name.Spelling = Ctx.getStrings().intern(Spelling);
     if (Tok.isNot(tok::period))
       return expect(tok::period, "after the unit name");
   }
@@ -5558,6 +5617,8 @@ Expr *Parser::reparseDesignator(llvm::ArrayRef<Token> Toks) {
   G.DefaultParamsSwitch = defaultParamsSwitch();
   Token SavedTok = Tok, SavedPeek = PeekTok;
   bool SavedHasPeek = HasPeek;
+  llvm::SmallVector<Token, 4> SavedAhead = std::move(Ahead);
+  Ahead.clear();
   SourceLocation SavedPrev = PrevTokEnd;
   const GenericTokens *SavedReplay = Replay;
   size_t SavedPos = ReplayPos;
@@ -5571,6 +5632,7 @@ Expr *Parser::reparseDesignator(llvm::ArrayRef<Token> Toks) {
   Tok = SavedTok;
   PeekTok = SavedPeek;
   HasPeek = SavedHasPeek;
+  Ahead = std::move(SavedAhead);
   PrevTokEnd = SavedPrev;
   Replay = SavedReplay;
   ReplayPos = SavedPos;
