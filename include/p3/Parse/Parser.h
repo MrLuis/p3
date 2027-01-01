@@ -99,6 +99,8 @@ class Parser {
 
   Token Tok;                  ///< current lookahead token
   Token PeekTok;              ///< the token after Tok, if HasPeek
+  /// The tokens after PeekTok that peekAt has read.
+  llvm::SmallVector<Token, 4> Ahead;
   /// Generic routines: the tokens consumed are recorded here; or tokens are
   /// replayed from a generic's instead of being lexed.
   llvm::SmallVectorImpl<Token> *Recording = nullptr;
@@ -159,6 +161,9 @@ class Parser {
   /// becomes one identifier "unit.name", which Scope::lookup resolves in
   /// that unit's interface. False after a syntax error.
   bool qualifyName(Identifier &Name);
+  /// The longest name of a used unit that starts with First, whose next token
+  /// is peekAt(At), and has a '.' after it: Unit, and At the token after it.
+  bool findUnitName(llvm::StringRef First, size_t &At, std::string &Unit);
   void loadPendingUses();
   /// declared(NAME): Name is declared from here on.
   void declareName(const Identifier &Name);
@@ -218,6 +223,8 @@ class Parser {
   SourceLocation consumeToken();
   void noteConsumed(); ///< records the current token as consumed
   const Token &peekToken();
+  /// The token I places after Tok (0: Tok itself).
+  const Token &peekAt(size_t I);
   bool tryConsume(tok::TokenKind K);
   /// If the current token is K, consume it. Otherwise report
   /// "expected 'K' <Context>" right after the previous token and return false.
@@ -245,8 +252,12 @@ class Parser {
   /// Declaration parts; InInterface: routine headings without bodies.
   void parseDeclarations(llvm::SmallVectorImpl<Decl *> &Decls, bool InInterface);
   bool parseUsesClause(llvm::SmallVectorImpl<Identifier> &Uses);
-  /// A unit's name in a uses clause; System.SysUtils is unit sysutils.
-  bool parseUsedUnit(Identifier &Unit);
+  /// The parts after the first of a name with dots (Acme.Net.Http) are added
+  /// to Name and Spelling, each after a '.' if there is something before it.
+  bool parseDottedName(std::string &Name, std::string &Spelling);
+  /// A unit's name, in a uses clause or its heading; System.SysUtils is unit
+  /// sysutils.
+  bool parseUnitName(Identifier &Unit);
   /// InMembers: a section of a class or advanced record, which ends at a
   /// visibility word (private, public, ...).
   void parseConstPart(llvm::SmallVectorImpl<Decl *> &Decls, bool InMembers = false);

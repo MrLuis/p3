@@ -1325,21 +1325,26 @@ begin
 end;
 
 { Is pos (the start of a word) in the list of a `uses` clause: after `uses`
-  and names with commas between? (After System. too.) }
-function inUsesClause(const t: string; pos_: longint): boolean;
+  and names with commas between? before: the parts of the unit's name before
+  the word (acme.net.), in lower case and without a scope (System.). }
+function inUsesClause(const t: string; pos_: longint; var before: string): boolean;
 var
   i, e: longint;
 begin
   i := pos_;
-  if (i > 0) and (ch(t, i - 1) = '.') then
+  while (i > 0) and (ch(t, i - 1) = '.') do
   begin
     i := i - 1;
     e := i;
     while (i > 0) and isWordCh(ch(t, i - 1)) do
       i := i - 1;
-    if not isUnitScope(lowerStr(copy(t, i + 1, e - i))) then
+    if i = e then
       exit(false);
   end;
+  before := withoutUnitScope(lowerStr(copy(t, i + 1, pos_ - i)));
+  e := pos('.', before);
+  if (e > 0) and isUnitScope(copy(before, 1, e - 1)) then
+    before := ''; { (the scope alone) }
   while true do
   begin
     while (i > 0) and isSpaceCh(ch(t, i - 1)) do
@@ -1594,7 +1599,7 @@ end;
 function completion(params: PJVal): PJVal;
 var
   d: PDoc;
-  path, ext, t, text, what, placeholder: string;
+  path, ext, t, text, what, placeholder, before: string;
   off, wordBegin, wordEnd, lineBegin, open_, i, j, after: longint;
   lineEnd, incomplete: boolean;
   ans, items, o, res, it, rg, edits: PJVal;
@@ -1625,9 +1630,10 @@ begin
     wordEnd := wordEnd + 1;
   text := t;
   placeholder := '';
-  if inUsesClause(t, wordBegin) then
+  if inUsesClause(t, wordBegin, before) then
   begin
     what := 'uses';
+    placeholder := before;
   end
   else if (wordBegin > 0) and (ch(t, wordBegin - 1) = '.') and
           ((wordBegin < 2) or (ch(t, wordBegin - 2) <> '.')) then
@@ -2566,7 +2572,7 @@ function renameProblem(var t: TTarget; const newName: string; var newTexts: TPtr
 var
   idx: PSymbolIndex;
   sym, o: PSymbol;
-  defPath, path, text, ext, dirName, listing, line, p2, tx: string;
+  defPath, path, text, ext, dirName, listing, line, p2, tx, part, rest: string;
   valid: boolean;
   i, j, k, at, start, lenL: longint;
   files, hits, here, all, idxs, none, dirs, moved: TPtrList;
@@ -2608,14 +2614,27 @@ begin
     exit('the file of unit ''' + sym^.name + ''' is not named after it; rename the file and the heading by hand');
   if newName = '' then
     exit('');
-  { a name }
-  valid := not isDigitCh(newName[1]);
-  for i := 1 to length(newName) do
-    valid := valid and isWordCh(newName[i]);
-  if not valid then
-    exit('''' + newName + ''' is not an identifier');
-  if lexIsKeyword(lowerStr(newName), lmObjFPC) then
-    exit('''' + newName + ''' is a reserved word');
+  { a name; a unit's may have parts (Acme.Net.Http) }
+  rest := newName;
+  repeat
+    i := 0;
+    if isUnit then
+      i := pos('.', rest);
+    if i > 0 then
+    begin
+      part := copy(rest, 1, i - 1);
+      rest := copy(rest, i + 1, length(rest));
+    end
+    else
+      part := rest;
+    valid := (part <> '') and not isDigitCh(part[1]);
+    for j := 1 to length(part) do
+      valid := valid and isWordCh(part[j]);
+    if not valid then
+      exit('''' + newName + ''' is not an identifier');
+    if lexIsKeyword(lowerStr(part), lmObjFPC) then
+      exit('''' + part + ''' is a reserved word');
+  until i = 0;
   { a unit: its new file, and no other unit of the name }
   if isUnit then
   begin

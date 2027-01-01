@@ -741,16 +741,20 @@ bool inCommentOrString(llvm::StringRef T, size_t Off) {
 }
 
 /// Is the position (the start of a word) in the list of a `uses` clause: after
-/// `uses` and names with commas between? (After System. too.)
-bool inUsesClause(llvm::StringRef T, size_t Pos) {
+/// `uses` and names with commas between? Before: the parts of the unit's name
+/// before the word (acme.net.), in lower case and without a scope (System.).
+bool inUsesClause(llvm::StringRef T, size_t Pos, std::string &Before) {
   size_t I = Pos;
-  if (I > 0 && T[I - 1] == '.') {
+  while (I > 0 && T[I - 1] == '.') {
     size_t E = --I;
     while (I > 0 && isWordChar(T[I - 1]))
       --I;
-    if (!isUnitScope(T.slice(I, E).lower()))
+    if (I == E)
       return false;
   }
+  Before = withoutUnitScope(T.slice(I, Pos).lower()).str();
+  if (isUnitScope(llvm::StringRef(Before).split('.').first))
+    Before.clear(); // (the scope alone)
   for (;;) {
     while (I > 0 && std::isspace(static_cast<unsigned char>(T[I - 1])))
       --I;
@@ -842,8 +846,9 @@ json::Value Server::completion(const json::Object &P) {
   CompletionRequest Req;
   Req.File = Key;
   std::string Text = T;
-  if (inUsesClause(T, WordBegin)) {
+  if (std::string Before; inUsesClause(T, WordBegin, Before)) {
     Req.What = CompletionRequest::Uses;
+    Req.Placeholder = Before;
     Req.Offset = static_cast<unsigned>(Off);
   } else if (WordBegin > 0 && T[WordBegin - 1] == '.' && (WordBegin < 2 || T[WordBegin - 2] != '.')) {
     // a member: put a name of our own in its place, so the expression parses

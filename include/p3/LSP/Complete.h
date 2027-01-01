@@ -38,7 +38,7 @@ struct CompletionRequest {
   enum Kind { Scope, Member, Signature, Uses } What = Scope;
   std::string File;            ///< absolute path (overlayKey) of the file
   unsigned Offset = 0;         ///< in the text analysed
-  std::string Placeholder;     ///< Member: the name put where the member is
+  std::string Placeholder;     ///< Member: the name put where the member is; Uses: what is before the word (acme.)
 };
 
 struct CompletionResult {

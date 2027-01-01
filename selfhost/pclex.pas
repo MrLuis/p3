@@ -118,6 +118,7 @@ type
       qualify a name (unit.name): name id -> non-nil }
     unitDeclared: TIntMap;
     unitQualifiers: TIntMap;
+    unitPrefixes: TIntMap; { acme and acme.net, of unit acme.net.http }
     { template strings whose interpolation is being lexed: a closing brace
       continues the innermost one }
     templateDepth: longint;
@@ -169,6 +170,8 @@ procedure lexDeclareUnitName(var lx: TLexer; name: PName);
 { unit.name: name is a used unit's (or the unit being parsed) }
 procedure lexAddUnitQualifier(var lx: TLexer; name: PName);
 function lexIsUnitQualifier(var lx: TLexer; name: PName): boolean;
+{ can a '.' and more follow name in the name of such a unit? }
+function lexIsUnitPrefix(var lx: TLexer; name: PName): boolean;
 { whether the program has declared name itself (a variable that hides a unit) }
 function lexIsDeclaredByProgram(var lx: TLexer; name: PName): boolean;
 
@@ -451,13 +454,29 @@ begin
 end;
 
 procedure lexAddUnitQualifier(var lx: TLexer; name: PName);
+var
+  s: string;
+  i: longint;
+  prefix: PName;
 begin
   mapPut(lx.unitQualifiers, name^.id, name);
+  s := nameStr(name);
+  for i := 2 to length(s) do
+    if s[i] = '.' then
+    begin
+      prefix := intern(copy(s, 1, i - 1));
+      mapPut(lx.unitPrefixes, prefix^.id, prefix);
+    end;
 end;
 
 function lexIsUnitQualifier(var lx: TLexer; name: PName): boolean;
 begin
   lexIsUnitQualifier := mapGet(lx.unitQualifiers, name^.id) <> nil;
+end;
+
+function lexIsUnitPrefix(var lx: TLexer; name: PName): boolean;
+begin
+  lexIsUnitPrefix := mapGet(lx.unitPrefixes, name^.id) <> nil;
 end;
 
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
@@ -467,6 +486,7 @@ begin
   listInit(lx.nameScopes);
   mapInit(lx.unitDeclared);
   mapInit(lx.unitQualifiers);
+  mapInit(lx.unitPrefixes);
   lexPushNames(lx); { the file's own declarations (declared()) }
   if not keywordsReady then
     initKeywords;

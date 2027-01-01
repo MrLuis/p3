@@ -1,0 +1,26 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "workspace": {"workspaceEdit": {"documentChanges": true, "resourceOperations": ["rename"]}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/prog.pas", "languageId": "p3", "version": 1, "text": "program prog;\n\nuses math, Acme.Tools, Acme.Net.Http;\n\nbegin\n  Acme.Tools.Count := 1;\n  Acme.Net.Http.Fetch;\nend.\n"}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/clause.pas", "languageId": "p3", "version": 1, "text": "program clause;\n\nuses Acme.Ne, System.Acme.Net.\n\nbegin\nend.\n"}}}
+wait textDocument/publishDiagnostics 2
+# 2 organise: math goes, the others are sorted
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 0}}, "context": {"diagnostics": [], "only": ["source.organizeImports"]}}}
+# 3 the unit, from the uses clause
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 2, "character": 19}}}
+# 4 the unit, from a qualified name
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 6, "character": 11}}}
+# 5 the name after it
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 14}}}
+# 6 in the clause, after Acme.: the rest of the names
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/clause.pas"}, "position": {"line": 2, "character": 12}}}
+# 7 after System.Acme.Net.
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": "@URI@/clause.pas"}, "position": {"line": 2, "character": 30}}}
+# 8 rename the unit to another name with dots
+{"jsonrpc": "2.0", "id": 8, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 8}, "newName": "Acme.Kit.Main"}}
+# 9 not a name
+{"jsonrpc": "2.0", "id": 9, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 8}, "newName": "Acme..Main"}}
+# 10 a part that is a keyword
+{"jsonrpc": "2.0", "id": 10, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 8}, "newName": "Acme.Begin"}}
+# 11 only a unit has such a name
+{"jsonrpc": "2.0", "id": 11, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/prog.pas"}, "position": {"line": 5, "character": 14}, "newName": "A.B"}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}
