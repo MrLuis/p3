@@ -5117,15 +5117,6 @@ begin
   end;
 end;
 
-function paramIRType(p: PDecl): PIRType;
-begin
-  if (p^.varKind = vkVarParam) or isStructured(p^.varType) or
-     (p^.varType^.kind = tyUntyped) or isConstRefPtr(p) then
-    paramIRType := irPtrT
-  else
-    paramIRType := regType(p^.varType);
-end;
-
 { An external (C) routine: no static link, C types (getOrInsertFunction);
   records by value as the C ABI of the target says (planExternal). A C name
   may be declared more than once, with other parameters (objc_msgSend, ioctl):
@@ -9527,29 +9518,38 @@ end;
 
 procedure declareCThunk(r: PDecl);
 var
-  params: TPtrList;
-  target, t: PIRFunc;
-  i, first: longint;
+  target, t, ignored: PIRFunc;
+  i, j: longint;
+  plan: PCRoutinePlan;
+  a: PCArgPlan;
+  name: string;
 begin
   if not isCDecl(r) or (r^.methodKind <> mtNone) or (r^.parent <> nil) then
     exit;
   target := fnOf(r);
-  listInit(params);
-  for i := 0 to target^.params.count - 1 do
-    listAdd(params, listGet(target^.params, i));
-  t := irCreateFunction('cthunk.' + target^.symbol, 'internal', target^.ret, params);
-  listFree(params);
+  plan := planCDecl(r^.params, resultOf(r));
+  t := irCreateFunction('cthunk.' + target^.symbol, 'internal', plan^.retTy, plan^.params);
   { (a caller in C may rely on a narrow result having been extended) }
   if r^.isFunction then
-    irSetRetAttrs(t, cNarrowAttr(r^.resultType, target^.ret));
-  first := 0;
+    irSetRetAttrs(t, cNarrowAttr(r^.resultType, plan^.retTy));
   if r^.isFunction and returnsByPointer(r^.resultType) then
   begin
-    first := 1;
     irSetArgAttrs(t, 0, resultParamAttr(r^.resultType));
+    irSetArgName(t, 0, 'result.ptr');
   end;
   for i := 0 to r^.params.count - 1 do
-    irSetArgName(t, i + first, nm(PDecl(listGet(r^.params, i))^.ident.name));
+  begin
+    a := PCArgPlan(listGet(plan^.args, i));
+    name := nm(PDecl(listGet(r^.params, i))^.ident.name);
+    irSetArgName(t, a^.first, name);
+    for j := 1 to a^.parts.count - 1 do
+      irSetArgName(t, a^.first + j, name);
+    irSetArgAttrs(t, a^.first, cArgAttrs(a));
+    { (declared here, as where the C++ p3 emits the entry's body) }
+    if byValUnderAligned(a) then
+      ignored := memTransferFn('llvm.memcpy.p0.p0.i64',
+        'ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i64, i1 immarg');
+  end;
   r^.cgThunk := t;
   listAdd(thunksToEmit, r);
 end;
@@ -9560,6 +9560,7 @@ var
   buf: TBuf;
   i: longint;
   res: TV;
+  plan: PCRoutinePlan;
 begin
   t := PIRFunc(r^.cgThunk);
   curFn := t;
@@ -9571,11 +9572,11 @@ begin
   bufInit(buf);
   if isCDecl(r) then
   begin
-    for i := 0 to t^.params.count - 1 do
-      if (i = 0) and r^.isFunction and returnsByPointer(r^.resultType) then
-        irArgsAddAttr(buf, irArg(t, i), resultCallAttr(r^.resultType))
-      else
-        irArgsAdd(buf, irArg(t, i));
+    plan := planCDecl(r^.params, resultOf(r));
+    if r^.isFunction and returnsByPointer(r^.resultType) then
+      irArgsAddAttr(buf, irArg(t, 0), resultCallAttr(r^.resultType));
+    for i := 0 to plan^.args.count - 1 do
+      irArgsAdd(buf, receiveCRecord(t, PCArgPlan(listGet(plan^.args, i))));
   end
   else { a link thunk: skip its link argument }
   begin

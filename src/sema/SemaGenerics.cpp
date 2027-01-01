@@ -1963,37 +1963,6 @@ std::optional<llvm::StringRef> Checker::externalString(Expr *E, const char *What
 }
 
 
-/// A type with a C equivalent, for external routines.
-bool Checker::isCType(Type *T){
-  return T->isError() || T->isReal() || T->isPointer() ||
-         T->isToken() || // (the runtime's token, not counted by the call)
-         (T->isOrdinal() && !T->getBase()->isBoolean());
-}
-
-
-/// A record that has a C equivalent (a plain struct), for external routines
-/// to take and return by value: fields of C types, booleans, enumerations,
-/// static arrays of those and such records, in declaration order. Not a
-/// packed, bitpacked, variant, tuple or union record, nor one with a
-/// management operator or a managed field.
-bool Checker::isCRecord(Type *T){
-  auto *R = llvm::dyn_cast<RecordType>(T);
-  if (!R || R->isPacked() || R->isBitPacked() || R->isUnion() || R->isTuple() ||
-      R->isMoveOnly() || R->hasManagementOp() || R->getFieldList()->Variant ||
-      R->getAllFields().empty())
-    return false;
-  for (FieldDecl *F : R->getAllFields()) {
-    Type *FT = F->getType();
-    while (auto *A = llvm::dyn_cast_or_null<ArrayType>(FT))
-      FT = A->getElementType();
-    if (!FT || F->isOwned() || isManaged(FT) ||
-        !(isCType(FT) || FT->getBase()->isBoolean() || isCRecord(FT)))
-      return false;
-  }
-  return true;
-}
-
-
 /// A procedural type C code can call: cdecl, with parameters and result
 /// of C types.
 bool Checker::isCCallback(RoutineType *RT){

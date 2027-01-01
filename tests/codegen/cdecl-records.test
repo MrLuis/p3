@@ -1,0 +1,57 @@
+; A record by value through a cdecl procedural value, which may hold a C routine, is passed as the C ABI
+; of the target says (as to an external routine, cabi.test), and the C entry of a Pascal routine (cthunk)
+; takes it so. By reference, in a record that no external routine may take, or in Pascal's own
+; convention it is a pointer, as it was; and so it is on a target whose C ABI p3 does not know
+; (cdecl-records-wasm.test).
+; RUN: %p3 --mode=objfpc --target=aarch64-linux-gnu --emit-llvm %S/Inputs/cdecl-records.pas -o %t.LINUXARM.ll
+; RUN: FileCheck --check-prefixes=CHECK,LINUXARM %s < %t.LINUXARM.ll
+; RUN: %p3 --mode=objfpc --target=arm64-apple-macos --emit-llvm %S/Inputs/cdecl-records.pas -o %t.APPLEARM.ll
+; RUN: FileCheck --check-prefixes=CHECK,APPLEARM %s < %t.APPLEARM.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-linux-gnu --emit-llvm %S/Inputs/cdecl-records.pas -o %t.SYSV.ll
+; RUN: FileCheck --check-prefixes=CHECK,SYSV %s < %t.SYSV.ll
+; RUN: %p3 --mode=objfpc --target=x86_64-w64-mingw32 --emit-llvm %S/Inputs/cdecl-records.pas -o %t.WIN64.ll
+; RUN: FileCheck --check-prefixes=CHECK,WIN64 %s < %t.WIN64.ll
+; RUN: %p3 --mode=objfpc --target=i686-w64-mingw32 --emit-llvm %S/Inputs/cdecl-records.pas -o %t.WIN32.ll
+; RUN: FileCheck --check-prefixes=CHECK,WIN32 %s < %t.WIN32.ll
+; RUN: FileCheck --check-prefix=ALIGN %s < %t.WIN32.ll
+
+; CHECK-DAG: call void %{{.*}}(ptr @pas.v, ptr @pas.d, ptr @pas.l)
+; CHECK-DAG: define internal void @cthunk.pas.byref(ptr %r, ptr %m, ptr %l)
+; CHECK-DAG: call void %{{.*}}(ptr @pas.t, ptr @pas.n, i16 signext 4)
+; CHECK-DAG: define internal void @cthunk.pas.own(ptr %t, ptr %n, i16 %i)
+; CHECK-DAG: call void %{{.*}}(ptr %{{.*}}, ptr @pas.v, ptr @pas.c)
+; CHECK-DAG: define internal void @linkthunk.pas.plain(ptr %link, ptr %v, ptr %c)
+; CHECK-DAG: define internal void @pas.make(ptr noalias nonnull sret(%record.TD3) dereferenceable(24) %result.ptr, ptr {{.*}}%v)
+
+; LINUXARM-DAG: call void %{{.*}}([2 x float] alignstack(8) %{{.*}}, i64 %{{.*}}, [3 x double] alignstack(8) %{{.*}})
+; LINUXARM-DAG: define internal void @cthunk.pas.small([2 x float] alignstack(8) %v, i64 %c, [3 x double] alignstack(8) %d)
+; LINUXARM-DAG: call void %{{.*}}(float 1.000000e+00, [2 x i64] %{{.*}}, double 2.000000e+00, [2 x i64] %{{.*}}, i32 3, [2 x i64] %{{.*}})
+; LINUXARM-DAG: define internal void @cthunk.pas.spill(float %f, [2 x i64] %x, double %d, [2 x i64] %y, i32 %i, [2 x i64] %z)
+
+; APPLEARM-DAG: call void %{{.*}}([2 x float] %{{.*}}, i64 %{{.*}}, [3 x double] %{{.*}})
+; APPLEARM-DAG: define internal void @cthunk.pas.small([2 x float] %v, i64 %c, [3 x double] %d)
+; APPLEARM-DAG: call void %{{.*}}(float 1.000000e+00, [2 x i64] %{{.*}}, double 2.000000e+00, [2 x i64] %{{.*}}, i32 3, [2 x i64] %{{.*}})
+; APPLEARM-DAG: define internal void @cthunk.pas.spill(float %f, [2 x i64] %x, double %d, [2 x i64] %y, i32 %i, [2 x i64] %z)
+
+; SYSV-DAG: call void %{{.*}}(<2 x float> %{{.*}}, i32 %{{.*}}, ptr byval(%record.TD3) align 8 @pas.d)
+; SYSV-DAG: define internal void @cthunk.pas.small(<2 x float> %v, i32 %c, ptr byval(%record.TD3) align 8 %d)
+; SYSV-DAG: call void %{{.*}}(float 1.000000e+00, i64 %{{.*}}, i64 %{{.*}}, double 2.000000e+00, i64 %{{.*}}, i64 %{{.*}}, i32 3, ptr byval(%record.TL2) align 8 @pas.l)
+; SYSV-DAG: define internal void @cthunk.pas.spill(float %f, i64 %x, i64 %{{x.*}}, double %d, i64 %y, i64 %{{y.*}}, i32 %i, ptr byval(%record.TL2) align 8 %z)
+
+; WIN64-DAG: call void %{{.*}}(i64 %{{.*}}, i32 %{{.*}}, ptr align 8 %{{.*}})
+; WIN64-DAG: define internal void @cthunk.pas.small(i64 %v, i32 %c, ptr align 8 %d)
+; WIN64-DAG: call void %{{.*}}(float 1.000000e+00, ptr align 8 %{{.*}}, double 2.000000e+00, ptr align 8 %{{.*}}, i32 3, ptr align 8 %{{.*}})
+; WIN64-DAG: define internal void @cthunk.pas.spill(float %f, ptr align 8 %x, double %d, ptr align 8 %y, i32 %i, ptr align 8 %z)
+
+; WIN32-DAG: call void %{{.*}}(ptr byval(%record.TV2) align 4 @pas.v, ptr byval(%record.TCol) align 4 @pas.c, ptr byval(%record.TD3) align 4 @pas.d)
+; WIN32-DAG: define internal void @cthunk.pas.small(ptr byval(%record.TV2) align 4 %v, ptr byval(%record.TCol) align 4 %c, ptr byval(%record.TD3) align 4 %d)
+; WIN32-DAG: call void %{{.*}}(float 1.000000e+00, ptr byval(%record.TL2) align 4 @pas.l, double 2.000000e+00, ptr byval(%record.TL2) align 4 @pas.l, i32 3, ptr byval(%record.TL2) align 4 @pas.l)
+; WIN32-DAG: define internal void @cthunk.pas.spill(float %f, ptr byval(%record.TL2) align 4 %x, double %d, ptr byval(%record.TL2) align 4 %y, i32 %i, ptr byval(%record.TL2) align 4 %z)
+
+; 32-bit Windows: on the stack the record is aligned to 4, and the routine may take it to be aligned
+; as its type is (8): it gets a copy.
+; ALIGN: define internal void @cthunk.pas.small(
+; ALIGN-NEXT: entry:
+; ALIGN-NEXT: %[[D:.*]] = alloca %record.TD3, align 8
+; ALIGN-NEXT: call void @llvm.memcpy.p0.p0.i64(ptr align 8 %[[D]], ptr align 4 %d, i64 24, i1 false)
+; ALIGN-NEXT: call void @pas.small(ptr %v, ptr %c, ptr %[[D]])

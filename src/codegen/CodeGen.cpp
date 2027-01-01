@@ -538,9 +538,9 @@ void CodeGenModule::declareExternal(RoutineDecl *R){
   ExternalFns[R] = M.getOrInsertFunction(Sym, Plan.FnTy);
   if (auto *F = llvm::dyn_cast<llvm::Function>(ExternalFns[R].getCallee())) {
     if (New)
-      addCPlanAttrs(F, Plan, R, /*Decl=*/true);
+      addCPlanAttrs(F, Plan, /*Decl=*/true);
     else if (OldIsC && F->getFunctionType() == Plan.FnTy)
-      keepCommonCAttrs(F, Plan, R);
+      keepCommonCAttrs(F, Plan);
     // The Windows API of 32-bit x86: the callee pops its parameters, and the
     // linker's name has their size (_Beep@8). Elsewhere stdcall is C's.
     if (New && R->getCallConv() == CallConv::StdCall && !R->isVarArgs() &&
@@ -555,31 +555,34 @@ void CodeGenModule::declareCThunk(RoutineDecl *R){
   if (!R->isCDecl() || R->isMethod() || R->hasStaticLink())
     return;
   llvm::Function *Target = Functions[R];
-  llvm::Type *Result = Target->getReturnType();
-  llvm::SmallVector<llvm::Type *, 8> ParamTys(
-      Target->getFunctionType()->param_begin() + (needsLink(R) ? 1 : 0),
-      Target->getFunctionType()->param_end());
-  auto *T = llvm::Function::Create(llvm::FunctionType::get(Result, ParamTys, false),
-                                   llvm::Function::InternalLinkage,
+  CRoutinePlan Plan = planCDecl(R->getParams(), resultOf(R));
+  llvm::Type *Result = Plan.RetTy;
+  auto *T = llvm::Function::Create(Plan.FnTy, llvm::Function::InternalLinkage,
                                    "cthunk." + Target->getName(), M);
   // (a caller in C may rely on a narrow result having been extended)
   if (R->isFunction())
     if (auto K = narrowAttr(R->getResultType(), Result); K != llvm::Attribute::None)
       T->addRetAttr(K);
-  unsigned First = R->isFunction() && returnsByPointer(R->getResultType());
-  if (First)
-    addResultParamAttrs(T->getArg(0), R->getResultType());
   llvm::IRBuilder<> TB(llvm::BasicBlock::Create(M.getContext(), "entry", T));
   llvm::SmallVector<llvm::Value *, 8> Args;
   if (needsLink(R))
     Args.push_back(llvm::ConstantPointerNull::get(B.getPtrTy()));
-  for (unsigned I = 0; I < T->arg_size(); ++I) {
-    if (I >= First)
-      T->getArg(I)->setName(R->getParams()[I - First]->getName().Name);
-    Args.push_back(T->getArg(I));
+  bool ByPointer = R->isFunction() && returnsByPointer(R->getResultType());
+  if (ByPointer) {
+    addResultParamAttrs(T->getArg(0), R->getResultType());
+    Args.push_back(T->getArg(0));
+  }
+  for (size_t I = 0; I < Plan.Args.size(); ++I) {
+    const CArgPlan &A = Plan.Args[I];
+    llvm::StringRef Name = R->getParams()[I]->getName().Name;
+    T->getArg(A.First)->setName(Name);
+    for (size_t Part = 1; Part < A.Parts.size(); ++Part)
+      T->getArg(A.First + Part)->setName(Name);
+    addCRecordAttrs(T, A);
+    Args.push_back(receiveCRecord(TB, T, A));
   }
   auto *Call = TB.CreateCall(Target, Args);
-  if (First)
+  if (ByPointer)
     addResultCallAttrs(Call, needsLink(R) ? 1 : 0, R->getResultType());
   llvm::Value *V = Call;
   if (Result->isVoidTy())

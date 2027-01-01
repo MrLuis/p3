@@ -54,8 +54,7 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
                         llvm::Value *Self,
                         Type *ResultTy, bool ToC,
                         llvm::Value *ResultDst,
-                        uint32_t SliceMask, const CRoutinePlan *CPlan,
-                        bool ThroughCDecl){
+                        uint32_t SliceMask, const CRoutinePlan *CPlan){
   llvm::SmallVector<llvm::Value *, 8> Values;
   if (Link) // external (C) routines have none
     Values.push_back(Link);
@@ -80,20 +79,14 @@ llvm::Value *CodeGenModule::emitCallTo(llvm::FunctionCallee Callee, llvm::Value 
   NoHoldAnsiResult = false;
   bool NoHoldDyn = NoHoldDynResult;
   NoHoldDynResult = false;
-  unsigned FirstArg = Values.size();
   emitArgValues(Params, Args, Values, ToC, SliceMask, CPlan);
   NoHoldAnsiResult = NoHold;
   NoHoldDynResult = NoHoldDyn;
   auto *Call = B.CreateCall(Callee, Values);
   if (ByPointer)
     addResultCallAttrs(Call, ResultArgNo, ResultTy);
-  if (ThroughCDecl) // the routine may be C's
-    for (size_t I = 0; I < Params.size(); ++I)
-      if (auto K = narrowAttr(Params[I]->getType(), Values[FirstArg + I]->getType());
-          !Params[I]->isVarParam() && K != llvm::Attribute::None)
-        Call->addParamAttr(FirstArg + I, K);
   if (CPlan) {
-    addCPlanAttrs(Call, *CPlan, CPlan->Routine, /*Decl=*/false);
+    addCPlanAttrs(Call, *CPlan, /*Decl=*/false);
     if (auto *F = llvm::dyn_cast<llvm::Function>(Callee.getCallee()))
       Call->setCallingConv(F->getCallingConv()); // (stdcall, 32-bit x86)
   }
@@ -209,7 +202,7 @@ void CodeGenModule::emitArgValues(llvm::ArrayRef<VarDecl *> Params,
     VarDecl *P = Params[I];
     if (!ToC && P->isVarParam() && I < Args.size())
       holdVarArgOwners(Arg, VarContainerArg);
-    if (CPlan && ToC && isCRecordByValue(P)) { // a C struct by value
+    if (CPlan && CPlan->Args[I].K != CArgPlan::Scalar) { // a C struct by value
       emitCRecordArg(emitAddress(Arg), CPlan->Args[I], Values);
       continue;
     }
@@ -380,11 +373,9 @@ llvm::Value *CodeGenModule::emitCallThrough(llvm::Value *Pair, RoutineType *RT,
                       Args, Self, RT->getResult());
   }
   if (RT->isCDecl()) { // a C entry (cthunk, external): no static link
-    llvm::FunctionType *FTy =
-        routineFnType(RT->getParams(), RT->getResult(), false, false);
-    return emitCallTo({FTy, Fn}, nullptr, RT->getParams(), Args, nullptr,
-                      RT->getResult(), /*ToC=*/false, nullptr, 0, nullptr,
-                      /*ThroughCDecl=*/true);
+    CRoutinePlan Plan = planCDecl(RT->getParams(), RT->getResult());
+    return emitCallTo({Plan.FnTy, Fn}, nullptr, RT->getParams(), Args, nullptr,
+                      RT->getResult(), /*ToC=*/false, nullptr, 0, &Plan);
   }
   llvm::FunctionType *FTy = routineFnType(RT->getParams(), RT->getResult());
   return emitCallTo({FTy, Fn}, B.CreateExtractValue(Pair, 1), RT->getParams(),
