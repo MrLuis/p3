@@ -52,7 +52,7 @@ For quality control (and a bit of self insecurity), there are two compilers, kep
     scoop install p3/p3
     ```
 
-  - **winget** (`MrLuis.p3`; submitted to winget-pkgs, pending review):
+  - **winget** (`MrLuis.p3`):
 
     ```powershell
     winget install MrLuis.p3
