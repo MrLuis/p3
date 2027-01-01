@@ -2,6 +2,11 @@
 
 The extension's version is its own, independent of the compiler's.
 
+## 0.1.6
+
+- `p3.json` schema: `params`, `benches`, `reportUnsafe`, `verify`, and the
+  checks `assertions`, `contracts` and `memtracking`.
+
 ## 0.1.5
 
 - `p3.json` schema: `formatVersion`, and `incremental`.
