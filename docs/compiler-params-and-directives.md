@@ -325,6 +325,13 @@ command line's: see "The project file" in the [README](../README.md).
 - `--Wno-unused-variable` — do not warn about unused variables
 - `--fdiagnostics-color=<auto|always|never>` — colorize diagnostics (default: `auto`)
 - `-d <name>` — define a symbol for conditional compilation (`{$IFDEF}`)
+- `-d <name>=<value>` (or Free Pascal's `-d <name>:=<value>`) — define it with a
+  value that `$IF` sees, as it sees a macro's; `{$macro on}` is not needed, and
+  the name does not expand in code. Of two values the last counts, and the
+  command line's replaces the one in the project's `defines`. `$DEFINE` and
+  `$UNDEF` of the name drop the value. p3 gives no value by itself to the names
+  of other compilers' versions: a program that tests `FPC_FULLVERSION` needs
+  `-d FPC -d FPC_FULLVERSION=30301` or the like
 - `--ferror-limit=<N>` — stop after N errors (default: `20`; `0` = no limit)
 
 **Information**

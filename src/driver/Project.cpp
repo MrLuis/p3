@@ -9,6 +9,7 @@
 
 #include "p3/Driver/Project.h"
 #include "p3/Driver/Generators.h"
+#include "p3/Basic/ConditionalSymbol.h"
 #include "p3/Basic/Diagnostics.h"
 #include "p3/Basic/SourceManager.h"
 
@@ -719,6 +720,13 @@ private:
       } else if (N == "defines") {
         S.Defines.clear(); // (in a task: replaces the project's)
         strings(V, Where + N, S.Defines);
+        if (V.K == JValue::Array)
+          for (const auto &E : V.Elems)
+            if (E->K == JValue::String && !parseConditionalSymbol(E->Text))
+              Diags.error(rangeOf(*E).getBegin(),
+                          "'" + Where + N + "' takes NAME or NAME=value, not '" +
+                              E->Text + "'",
+                          {rangeOf(*E)});
       } else if (N == "libraryPaths") {
         S.LibraryPaths.clear(); // (in a task: replaces the project's)
         strings(V, Where + N, S.LibraryPaths);
@@ -980,7 +988,8 @@ bool p3::applyProjectFile(CompilerOptions &Opts, SourceManager &SM,
     Opts.GeneratedDir = projectPath(Base, *S.GeneratedDir);
   if (S.GeneratorTimeout && !Opts.GivenGeneratorTimeout)
     Opts.GeneratorTimeout = *S.GeneratorTimeout;
-  Opts.Defines.insert(Opts.Defines.end(), S.Defines.begin(), S.Defines.end());
+  // (first: a value on the command line replaces the project's)
+  Opts.Defines.insert(Opts.Defines.begin(), S.Defines.begin(), S.Defines.end());
   Opts.Libraries.insert(Opts.Libraries.end(), S.Libraries.begin(),
                         S.Libraries.end());
   if (BuildsMain && !S.Main) {

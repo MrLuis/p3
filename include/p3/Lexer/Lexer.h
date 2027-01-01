@@ -114,6 +114,9 @@ class Lexer {
   // with the predefined and command-line ones, and its include files share
   // them.
   llvm::StringSet<> Defines;
+  /// The values that -d NAME=value gives symbols, for $IF only: unlike a
+  /// macro's, they do not expand in code.
+  llvm::StringMap<std::string> DefineValues;
   struct Conditional {
     SourceLocation Loc; ///< the opening {$IF...}
     const char *Name;   ///< its directive, e.g. "$IFDEF"
@@ -215,7 +218,8 @@ public:
   /// {$modeswitch defaultparameters}: parameters' default values.
   bool defaultParamsSwitch() const { return DefaultParamsSwitch; }
 
-  /// Defines symbols for conditional compilation (-d NAME).
+  /// Defines symbols for conditional compilation (-d NAME, NAME=value): of two
+  /// values of a symbol, the last.
   void setDefines(llvm::ArrayRef<std::string> Names);
 
   /// declared(NAME): names (lower case) declared so far, in the current

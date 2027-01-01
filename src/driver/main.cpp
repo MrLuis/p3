@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===- main.cpp - p3 command line entry point ----------------------------===//
 
+#include "p3/Basic/ConditionalSymbol.h"
 #include "p3/Basic/Version.h"
 #include "p3/Driver/Project.h"
 #include "p3/Driver/Driver.h"
@@ -96,7 +97,8 @@ static cl::opt<std::string>
 
 static cl::list<std::string>
     Defines("d", cl::Prefix,
-            cl::desc("Define a symbol for conditional compilation ({$IFDEF})"),
+            cl::desc("Define a symbol for conditional compilation ({$IFDEF}), "
+                     "with a value for {$IF}: NAME=value"),
             cl::value_desc("name"), cl::cat(P3Category));
 
 static cl::list<std::string>
@@ -557,6 +559,12 @@ int main(int argc, char **argv) {
   Opts.IncludeDirs.assign(IncludeDirs.begin(), IncludeDirs.end());
   Opts.LibraryDirs.assign(LibraryDirs.begin(), LibraryDirs.end());
   Opts.Libraries.assign(Libraries.begin(), Libraries.end());
+  for (const std::string &D : Defines)
+    if (!parseConditionalSymbol(D)) {
+      llvm::errs() << "p3: error: -d takes NAME or NAME=value, not '" << D
+                   << "'\n";
+      return 1;
+    }
   Opts.Defines.assign(Defines.begin(), Defines.end());
   Opts.Generators.assign(GeneratorFiles.begin(), GeneratorFiles.end());
   Opts.GeneratedDir = GeneratedDir;

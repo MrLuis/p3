@@ -1,0 +1,65 @@
+; -d NAME=value and the same in the project's "defines": $IF sees the value.
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/define-values/* %t
+;
+; In the project, and a task's list in its place.
+; RUN: cd %t && %p3-project && ./app | FileCheck --check-prefix=NEW --match-full-lines %s
+; RUN: cd %t && %p3-project --task=old -o old && ./old | FileCheck --check-prefix=OLD --match-full-lines %s
+; NEW:      version new
+; NEW-NEXT: level deep 77 5
+; NEW-NEXT: title
+; NEW-NEXT: alias
+; NEW-NEXT: empty
+; NEW-NEXT: plain
+; NEW-NEXT: undefined
+; NEW-NEXT: macro
+; NEW-NOT:  {{.}}
+; OLD:      version old
+; OLD-NEXT: level shallow 77 5
+; OLD-NEXT: undefined
+; OLD-NEXT: macro
+; OLD-NOT:  {{.}}
+;
+; The command line's value replaces the project's (Alias names Lvl, so it
+; follows); of two, the last counts; -d NAME alone keeps it.
+; RUN: cd %t && %p3-project -dLvl=9 -d FPC_FULLVERSION:=30000 -d Lvl=2 -d Lvl -o over && ./over | FileCheck --check-prefix=OVER --match-full-lines %s
+; OVER:      version old
+; OVER-NEXT: level shallow 77 5
+; OVER-NEXT: title
+; OVER-NEXT: alias
+; OVER-NEXT: empty
+; OVER-NEXT: plain
+;
+; p3 gives FPC_FULLVERSION no value, with -d FPC neither.
+; RUN: cd %t && not %p3 --mode=objfpc -dFPC -dLvl=1 -dTitle=1 -dAlias=1 -dEmpty=1 --check app.pas 2>&1 | FileCheck --check-prefix=NONE %s
+; NONE: app.pas:12:1: error: 'FPC_FULLVERSION' has no value in $IF
+;
+; $DEFINE and $UNDEF drop the value.
+; RUN: cd %t && not %p3 --mode=objfpc -d a=1 -d b=1 --check gone.pas 2>&1 | FileCheck --check-prefix=GONE %s
+; GONE: gone.pas:3:1: error: 'A' has no value in $IF
+; GONE: gone.pas:5:1: error: 'B' has no value in $IF
+;
+; What is not a symbol.
+; RUN: cd %t && not %p3-project --project=wrong.json --check 2>&1 | FileCheck --check-prefix=WRONG %s
+; WRONG:      wrong.json:3:25: error: 'defines' takes NAME or NAME=value, not '1X'
+; WRONG:      wrong.json:3:31: error: 'defines' takes NAME or NAME=value, not 'A B'
+; WRONG:      wrong.json:4:15: error: 'defines' takes NAME or NAME=value, not ''
+; WRONG:      wrong.json:4:19: error: 'defines' takes NAME or NAME=value, not '=3'
+; WRONG:      wrong.json:4:25: error: 'defines' takes NAME or NAME=value, not 'A-B=1'
+; WRONG:      wrong.json:4:34: error: 'defines' takes NAME or NAME=value, not 'Two=1
+; WRONG:      wrong.json:5:40: error: 'tasks[t].defines' takes NAME or NAME=value, not '{{.+}}=1'
+; RUN: cd %t && not %p3 -d 1X --check app.pas 2>&1 | FileCheck --check-prefix=FLAG %s
+; RUN: cd %t && not %p3 "-dA B=1" --check app.pas 2>&1 | FileCheck --check-prefix=FLAG2 %s
+; FLAG: {{^}}p3: error: -d takes NAME or NAME=value, not '1X'
+; FLAG2: {{^}}p3: error: -d takes NAME or NAME=value, not 'A B=1'
+;
+; A unit's object is compiled again when a value changes, also where the values
+; and names, put one after the other, read the same.
+; RUN: cd %t && %p3-project -fseparate-units --fincremental -o sep && ./sep | FileCheck --check-prefix=NEW --match-full-lines %s
+; RUN: cd %t && %p3-project -fseparate-units --fincremental -dLvl=1 -o sep && ./sep | FileCheck --check-prefix=SEP --match-full-lines %s
+; SEP:      level shallow 77 5
+; RUN: printf 'unit k;\ninterface\nfunction V: longint;\nimplementation\nfunction V: longint;\nbegin\n  V := {$ifdef B} 2 {$else} 1 {$endif};\nend;\nend.\n' > %t/k.pas
+; RUN: printf 'program kp;\nuses k;\nbegin\n  writeln(V);\nend.\n' > %t/kp.pas
+; RUN: cd %t && %p3 --mode=objfpc -fseparate-units --fincremental "-dA=1,B" kp.pas -o kp && ./kp | FileCheck --check-prefix=ONE %s
+; RUN: cd %t && %p3 --mode=objfpc -fseparate-units --fincremental -dA=1 -dB kp.pas -o kp && ./kp | FileCheck --check-prefix=TWO %s
+; ONE: {{^1$}}
+; TWO: {{^2$}}

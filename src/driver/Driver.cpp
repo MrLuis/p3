@@ -500,8 +500,11 @@ std::string objectFlags(const CompilerOptions &O) {
     F += ";fp";
   F += ";profile=" + O.ProfileInstrGenerate + "," + O.ProfileInstrUse;
   F += ";defines=";
-  for (const std::string &D : O.Defines)
-    F += D + ",";
+  for (const std::string &D : O.Defines) { // (a comma in a value: two)
+    for (char C : D)
+      F += C == ',' ? std::string(",,") : std::string(1, C);
+    F += ',';
+  }
   return F;
 }
 
