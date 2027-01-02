@@ -14,6 +14,7 @@ two kinds 40000 -> 7590 6495 6460 TRUE
 any 70000 -> 70033 70033 70033 TRUE
 copies 200000 -> 33002 30782 30150 TRUE
 more copies 100000 -> 3712 3095 2928 TRUE
+their bytes: 62A206AE
 stored: "hello"
 fixed: "hello hello hello hello"
 dynamic: "abcdefghijklmnopqrstuvwxyz aaaaaaaaaabbbbbbbbbbbbbccccccc ddddd eeee hello hello abcdefghijklmnopqrstuvwxyz aaaaaaaaaabbbbbbbbbbbbbccccccc ddddd eeee hello hello zyxwvut"
@@ -37,3 +38,4 @@ before the start: gzip: a distance before the start
 and more: gzip: bytes after the end
 prefixes that are fine: 0
 changed bits that are fine: 67, that give something else: 0
+each size to 600: 0 wrong, their bytes: 9E96F631

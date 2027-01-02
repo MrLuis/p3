@@ -1,7 +1,8 @@
 (* gzip: compress and decompress: each level, sizes about those of the window
    and of the blocks, what other programs wrote (stored, fixed and dynamic
    blocks, a header with everything in it, two members), and damaged input:
-   each prefix, and each bit changed.
+   each prefix, and each bit changed. Also that the compressed bytes stay the
+   same from one version of the unit to the next: their checksum.
    RUN: %p3 --mode=objfpc %s -o %t
    RUN: %t | diff - %S/rtl-gzip.expected
 *)
@@ -74,6 +75,9 @@ begin
     end;
 end;
 
+var
+  Sum: Cardinal = 0;            { of all that was compressed }
+
 procedure Round(const What, S: string);
 var
   level: Integer;
@@ -85,6 +89,7 @@ begin
   for level := 1 to 9 do
   begin
     z := GzipCompress(S, level);
+    Sum := Crc32(IntToHex(Sum, 8) + z);
     same := same and (GzipDecompress(z, Length(S)) = S) and (Inflate(Deflate(S, level)) = S);
     if level in [1, 6, 9] then
       sizes := sizes + ' ' + IntToStr(Length(z));
@@ -95,7 +100,7 @@ end;
 const
   Sizes: array[0..11] of Integer = (0, 1, 2, 3, 4, 257, 258, 259, 32767, 32769, 65535, 65537);
 var
-  i, bit, fine, other: Integer;
+  i, bit, wrong, fine, other: Integer;
   z, s: string;
 begin
   for i := 0 to High(Sizes) do
@@ -104,6 +109,7 @@ begin
   Round('any', Some(70000, 256, 0));
   Round('copies', Some(200000, 256, 5));
   Round('more copies', Some(100000, 60, 50));
+  Writeln('their bytes: ', IntToHex(Sum, 8));
 
   { by zlib 1.3.1, of 'hello hello hello hello' }
   BadRaw('stored', '010500faff68656c6c6f');
@@ -162,4 +168,17 @@ begin
       z[i] := Chr(Ord(z[i]) xor (1 shl bit));
     end;
   Writeln('changed bits that are fine: ', fine, ', that give something else: ', other);
+
+  { matches that end at the end, or a few bytes before it }
+  Sum := 0;
+  wrong := 0;
+  for i := 0 to 600 do
+  begin
+    s := Some(i, 1 + i mod 5, 20 + i mod 60);
+    z := Deflate(s, 1 + i mod 9);
+    Sum := Crc32(IntToHex(Sum, 8) + z);
+    if Inflate(z) <> s then
+      wrong := wrong + 1;
+  end;
+  Writeln('each size to 600: ', wrong, ' wrong, their bytes: ', IntToHex(Sum, 8));
 end.
