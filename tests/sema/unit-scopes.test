@@ -2,7 +2,7 @@
 ; and say which file was looked for.
 ; RUN: not %p3 --mode=objfpc --check %S/Inputs/unit-scopes/missing.pas 2>&1 | FileCheck --check-prefix=MISSING %s
 ; MISSING-NOT: error
-; MISSING: missing.pas:2:23: error: cannot find unit 'System.Generics.Collections' (looked for generics.collections.pas next
+; MISSING: missing.pas:2:23: error: cannot find unit 'System.Generics.Nonexistent' (looked for generics.nonexistent.pas next
 ; MISSING: missing.pas:2:52: error: cannot find unit 'Winapi.Nowhere' (looked for nowhere.pas next
 ; MISSING-NOT: error:
 ;

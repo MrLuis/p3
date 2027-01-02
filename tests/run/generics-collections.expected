@@ -1,0 +1,29 @@
+list count=6 first=10 last=50
+list[1]=15 idx20=2 has99=FALSE
+list extract=20 remove30=2 count=4
+list sum=116 arrlen=4
+list trimmed=TRUE
+list cleared=0
+list emptyexc=TRUE
+queue count=20 peek=1
+queue sum=210
+queue deq=1 2 3
+queue arr0=4 count=17
+queue trydeq=FALSE trypeek=FALSE
+stack count=3 peek=c
+stack top=c b a
+stack pop=c
+d b a 
+stack trypop=FALSE trypeek=FALSE
+dict count=3 two=22 has1=TRUE
+dict dupexc=TRUE
+dict missingexc=TRUE try=FALSE
+dict rem=TRUE rem2=FALSE count=2
+dict sum=4 keyslen=2
+dict stress=52 k175=175 k10=FALSE
+dict cleared=0
+set add1=TRUE dup=FALSE add2=TRUE
+set has10=TRUE has30=FALSE count=2
+set rem10=TRUE has10=FALSE count=1
+set count=50 sum=3775
+set cleared=0
