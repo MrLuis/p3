@@ -94,6 +94,19 @@ in comma-separated lists like `{$R-,Q+,T+}`.
   `$R`, `$Q`, `$T`, `$asmmode`, and `$pointermath`; up to 21 nested
   levels; mode switches and `$macro` are not local)
 
+**Mode** — `$mode delphi`
+
+- The language is chosen by `--mode`, not in the source. In `objfpc` mode
+  `{$mode delphi}` turns on a part of what it does in Free Pascal, from there to
+  the end of the file (also if it is in an included file): records have methods,
+  visibility sections and properties (`advancedrecords`), a `record helper`
+  extends any type but a class or an interface, `type helper` is off, and
+  `string` is an AnsiString (`{$H+}`). Switches after it change that. The rest is
+  as in `objfpc` mode: generics need `generic` and `specialize`, and a routine is
+  assigned with `@`. A warning in each file says so
+- In `iso` and `tp` mode it is ignored, with a warning; so is every other
+  `$mode`, in every mode
+
 **Mode switches** — `$modeswitch NAME[+|-| on|off]`
 
 - Effective switches (toggle behavior in `p3`):

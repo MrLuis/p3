@@ -1,0 +1,42 @@
+; {$mode delphi} (objfpc; in part): records have methods, a record helper extends
+; any type and `string` is an ansistring. Here it is in an include file, for a
+; program and a unit. (Compile-time functions: tests/driver/mode-delphi-compiletime.test.)
+; RUN: rm -rf %t && mkdir -p %t && cp %S/Inputs/mode-delphi/* %t
+; RUN: cd %t && %p3 --mode=objfpc -d FPC main.pas -o main 2> err.txt && ./main | FileCheck --match-full-lines %s
+; RUN: FileCheck --check-prefix=WARN --implicit-check-not=warning: %s < %t/err.txt
+; RUN: cd %t && %p3 --mode=objfpc -d FPC -O2 -g main.pas -o main2 && ./main2 | FileCheck --match-full-lines %s
+; RUN: cd %t && %p3 --mode=objfpc -d FPC -fseparate-units --fincremental main.pas -o sep && ./sep | FileCheck --match-full-lines %s
+; (now from the unit's interface file)
+; RUN: cd %t && %p3 --mode=objfpc -d FPC -fseparate-units --fincremental main.pas -o sep && ./sep | FileCheck --match-full-lines %s
+;
+; CHECK:      point 5 50
+; CHECK-NEXT: 42
+; CHECK-NEXT: green
+; CHECK-NEXT: 4
+; CHECK-NEXT: 300 abc!
+; CHECK-NEXT: 300
+; CHECK-NEXT: H+
+; CHECK-NEXT: generic!
+;
+; One warning in each file: what it does not do is as in objfpc mode.
+; WARN-DAG: proj.inc:2:3: warning: compiler directive '$mode delphi' is supported in part: records with methods, record helpers and long strings
+; WARN-DAG: proj.inc:2:3: warning: compiler directive '$mode delphi' is supported in part: records with methods, record helpers and long strings
+;
+; Without it (FPC is not defined) the records are plain.
+; RUN: cd %t && not %p3 --mode=objfpc --check main.pas 2>&1 | FileCheck --check-prefix=NONE %s
+; NONE: main.pas:12:25: error: record helpers need --mode=objfpc and {$modeswitch advancedrecords}
+;
+; A later switch counts; {$mode delphi} again turns type helpers off.
+; RUN: cd %t && not %p3 --mode=objfpc --check off.pas 2>&1 | FileCheck --check-prefix=OFF --implicit-check-not=warning: %s
+; OFF: off.pas:1:1: warning: compiler directive '$mode delphi' is supported in part
+; OFF: off.pas:4:13: error: type helpers need --mode=objfpc and {$modeswitch typehelpers}
+; OFF: off.pas:9:5: error: methods and properties in records need {$modeswitch advancedrecords}
+;
+; Free Pascal takes no record helper for a class either.
+; RUN: cd %t && not %p3 --mode=objfpc --check object.pas 2>&1 | FileCheck --check-prefix=CLASS %s
+; CLASS: object.pas:6:26: error: type helpers for classes and interfaces are not supported yet
+;
+; In the other modes it is ignored.
+; RUN: cd %t && %p3 --mode=tp --check plain.pas 2>&1 | FileCheck --check-prefix=MODE %s
+; RUN: cd %t && %p3 --mode=iso --check plain.pas 2>&1 | FileCheck --check-prefix=MODE %s
+; MODE: plain.pas:1:1: warning: compiler directive '$mode delphi' needs --mode=objfpc; ignored

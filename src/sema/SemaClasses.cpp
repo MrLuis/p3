@@ -494,7 +494,7 @@ ClassType *Checker::helperOfMember(Decl *D){
 /// TH = type helper [(Parent)] for T ... end: a member table (a ClassType
 /// that is not a type of values) whose methods' Self is a T, by
 /// reference; from here on the helper active for T. A record helper is
-/// the same, for a record type T.
+/// the same, for a record type T (any type in {$mode delphi}).
 void Checker::declareHelper(TypeDecl *TD, HelperTypeSpec *HS){
   const Identifier &Id = TD->getName();
   auto *C = Ctx.create<ClassType>();
@@ -526,7 +526,7 @@ void Checker::declareHelper(TypeDecl *TD, HelperTypeSpec *HS){
                 {HS->getExtended()->getRange()});
     return Empty();
   }
-  if (HS->isRecordHelper() && !T->isRecord()) {
+  if (HS->isRecordHelper() && !T->isRecord() && !HS->extendsAnyType()) {
     Diags.error(HS->getExtended()->getBeginLoc(),
                 "a record helper can only extend a record type, not " +
                     quoted(T) + " (use a type helper)",

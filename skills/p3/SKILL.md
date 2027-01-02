@@ -35,6 +35,7 @@ Read the compiler's error: its text is meant to be acted on.
 
 ```pascal
 // the mode is a flag (--mode=objfpc) or "mode" in p3.json: `{$mode objfpc}` is ignored
+// (`{$mode delphi}` in objfpc mode: records with methods, `string` = AnsiString, no more)
 
 var Total := 0;                          // inferred type; anywhere among statements
 for var i := 1 to 10 do Total += i;      // loop variable declared in the loop

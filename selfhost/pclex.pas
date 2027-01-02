@@ -83,6 +83,8 @@ type
     corbaInterfaces: boolean; { $interfaces corba (default: com) }
     advancedRecords: boolean; { $modeswitch advancedrecords }
     typeHelpers: boolean; { $modeswitch typehelpers }
+    delphiMode: boolean; { $mode delphi (objfpc; in part) }
+    mainFid: longint;    { the file being lexed, not an included one }
     raceChecks: boolean; { $modeswitch racechecks (p3's own) }
     nullSafe: boolean; { $nullsafe on (p3's own, objfpc) }
     nilPointers: boolean; { $nilpointers on (p3's own, tp/objfpc) }
@@ -143,6 +145,8 @@ var
   includeDirs: TPtrList; { of PName }
   { -d symbols (NAME, NAME=value), defined in every file }
   commandLineDefines: TPtrList; { of PName }
+  { the sources with $mode delphi: file id -> non-nil }
+  delphiFiles: TIntMap;
   { the letters of the switches ($IFOPT) that the command line or the project
     turns on, where no directive says otherwise }
   defaultSwitches: set of char;
@@ -576,6 +580,9 @@ begin
   lx.corbaInterfaces := false;
   lx.advancedRecords := false;
   lx.typeHelpers := false;
+  lx.delphiMode := false;
+  lx.mainFid := fid;
+  mapPut(delphiFiles, fid, nil);
   lx.raceChecks := false;
   lx.nullSafe := false;
   lx.nilPointers := false;
@@ -1949,6 +1956,31 @@ begin
                ''' is not supported; ignored', noRange, noRange);
 end;
 
+{ $mode delphi: as in Free Pascal, records have methods, a record helper
+  extends any type (and there are no type helpers) and `string` is an
+  ansistring; switches after it change that. What else differs between its
+  Delphi and objfpc modes is not done: the rest is as in objfpc mode. }
+procedure handleDelphiMode(var lx: TLexer; start: int64);
+begin
+  if lx.mode <> lmObjFPC then
+  begin
+    diagReport(sevWarning, locOf(lx, start),
+               'compiler directive ''$mode delphi'' needs --mode=objfpc; ignored',
+               noRange, noRange);
+    exit;
+  end;
+  lx.advancedRecords := true;
+  lx.typeHelpers := false;
+  lx.longStrings := true;
+  if not lx.delphiMode then
+    diagReport(sevWarning, locOf(lx, start),
+               'compiler directive ''$mode delphi'' is supported in part: ' +
+               'records with methods, record helpers and long strings',
+               noRange, noRange);
+  lx.delphiMode := true;
+  mapPut(delphiFiles, lx.mainFid, @delphiFiles);
+end;
+
 procedure handleDirective(var lx: TLexer; start: int64; textStart, textEnd: int64);
 var
   p, b, e, partEnd: int64;
@@ -2299,6 +2331,11 @@ begin
       lx.longStrings := arg = 'on';
       exit;
     end;
+  end;
+  if (word = 'mode') and (lowerStr(copyChars(lx, b, e)) = 'delphi') then
+  begin
+    handleDelphiMode(lx, start);
+    exit;
   end;
   if word = 'modeswitch' then
   begin

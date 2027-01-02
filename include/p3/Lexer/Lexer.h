@@ -49,6 +49,7 @@ class Lexer {
   bool CorbaInterfaces = false; ///< {$interfaces corba} (default: com)
   bool AdvancedRecords = false; ///< {$modeswitch advancedrecords}
   bool TypeHelpers = false;     ///< {$modeswitch typehelpers}
+  bool DelphiMode = false;      ///< {$mode delphi} (objfpc; in part)
   bool RaceChecks = false;      ///< {$modeswitch racechecks} (p3's own)
   bool NullSafe = false;        ///< {$nullsafe on} (p3's own, objfpc)
   bool NilPointers = false;     ///< {$nilpointers on} (p3's own, tp/objfpc)
@@ -85,6 +86,7 @@ class Lexer {
   /// ({$modeswitch result|out|defaultparameters}); on in objfpc mode.
   bool ResultSwitch, OutSwitch, DefaultParamsSwitch;
   void handleModeSwitch(const char *Start, llvm::StringRef Arg);
+  void handleDelphiMode(const char *Start);
   struct MacroValue {
     const char *Begin, *End;
   };
@@ -199,6 +201,8 @@ public:
   bool advancedRecords() const { return AdvancedRecords; }
   /// May type helpers be declared here ({$modeswitch typehelpers})?
   bool typeHelpers() const { return TypeHelpers; }
+  /// Was {$mode delphi} read? (Record helpers extend any type then.)
+  bool delphiMode() const { return DelphiMode; }
   bool raceChecks() const { return RaceChecks; }
   /// Are the routines that start here null-safe ({$nullsafe on})?
   bool nullSafe() const { return NullSafe; }

@@ -1595,6 +1595,8 @@ bool Driver::runPipeline(FileID FID) {
   if (P.startsWithUnit())
     return compileUnit(P, FID, Ctx, Directives);
   ProgramDecl *Program = P.parseProgram();
+  if (P.getLexer().delphiMode())
+    DelphiFiles.insert(FID);
   llvm::SmallVector<UnitDecl *, 4> Units;
   if (!Diags.hasErrors() || (Opts.AnalysisOnly && Opts.TolerantAnalysis))
     loadUnits(Program->getUses(), Ctx, Directives, Units, nullptr,
@@ -1823,6 +1825,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   }
   UnitDecl *Unit = P.parseUnit();
+  if (P.getLexer().delphiMode())
+    DelphiFiles.insert(FID);
   if (!Unit || (Diags.hasErrors() &&
                 !(Opts.AnalysisOnly && Opts.TolerantAnalysis)))
     return false;
@@ -2280,6 +2284,8 @@ void Driver::loadUnit(const Identifier &U, ASTContext &Ctx,
     Parser P(*UnitLexers.back(), Diags, Ctx);
     prepareParser(P, Ctx, Directives);
     Unit = P.parseUnit();
+    if (P.getLexer().delphiMode())
+      DelphiFiles.insert(*FIDOrErr);
   }
   if (!Unit) {
     UnitsDone.erase(U.Name);

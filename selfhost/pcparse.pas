@@ -60,7 +60,7 @@ type
   TGenericTokens = record
     toks: TPtrList; { of PToken }
     longStrings, advancedRecords, corbaInterfaces, inlineOn: boolean;
-    typeHelpers, scopedEnums, raceChecks, nullSafe, nilPointers: boolean;
+    typeHelpers, delphiMode, scopedEnums, raceChecks, nullSafe, nilPointers: boolean;
     packRecords: longint;
     resultSwitch, outSwitch, defaultParamsSwitch: boolean;
     { a generic type's: the next of its method implementations (a list
@@ -1527,6 +1527,7 @@ begin
   toks^.corbaInterfaces := lx.corbaInterfaces;
   toks^.inlineOn := lx.inlineOn;
   toks^.typeHelpers := lx.typeHelpers;
+  toks^.delphiMode := lx.delphiMode;
   toks^.raceChecks := lx.raceChecks;
   toks^.nullSafe := lx.nullSafe;
   toks^.nilPointers := lx.nilPointers;
@@ -1548,6 +1549,7 @@ begin
   lx.corbaInterfaces := toks^.corbaInterfaces;
   lx.inlineOn := toks^.inlineOn;
   lx.typeHelpers := toks^.typeHelpers;
+  lx.delphiMode := toks^.delphiMode;
   lx.raceChecks := toks^.raceChecks;
   lx.nullSafe := toks^.nullSafe;
   lx.nilPointers := toks^.nilPointers;
@@ -3349,6 +3351,7 @@ begin
   toks^.corbaInterfaces := lx.corbaInterfaces;
   toks^.inlineOn := lx.inlineOn;
   toks^.typeHelpers := lx.typeHelpers;
+  toks^.delphiMode := lx.delphiMode;
   toks^.raceChecks := lx.raceChecks;
   toks^.nullSafe := lx.nullSafe;
   toks^.nilPointers := lx.nilPointers;
@@ -3588,6 +3591,7 @@ begin
   lx.corbaInterfaces := toks^.corbaInterfaces;
   lx.inlineOn := toks^.inlineOn;
   lx.typeHelpers := toks^.typeHelpers;
+  lx.delphiMode := toks^.delphiMode;
   lx.raceChecks := toks^.raceChecks;
   lx.nullSafe := toks^.nullSafe;
   lx.nilPointers := toks^.nilPointers;
@@ -4699,7 +4703,7 @@ end;
   members: visibility words, method headings, class method headings,
   properties and constant parts. After `type` (objfpc, $modeswitch
   typehelpers), or after `record` for a record helper (objfpc, $modeswitch
-  advancedrecords) }
+  advancedrecords; for any type in $mode delphi) }
 { In a class var section: identList ":" type ";" (with hints), as class
   variables of visibility vis added to members. }
 function parseClassVarNames(var members: TPtrList; vis: TVisibility): boolean;
@@ -4959,6 +4963,7 @@ begin
   ts^.helperFor := extended;
   ts^.helperMembers := members;
   ts^.helperIsRecord := isRecord;
+  ts^.helperAnyType := lx.delphiMode;
   parseTypeHelper := ts;
 end;
 
@@ -9436,7 +9441,7 @@ begin
       begin
         n := literalNode(tok);
         consumeToken;
-        if (n^.kind = nkStringLit) and lx.typeHelpers and (tok.kind = tkPeriod) then
+        if (n^.kind = nkStringLit) and (lx.typeHelpers or lx.delphiMode) and (tok.kind = tkPeriod) then
           exit(parseSelectors(n)); { 'abc'.ToUpper }
         exit(n);
       end;
