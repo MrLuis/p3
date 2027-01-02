@@ -13,9 +13,9 @@ interface
 uses pcsys, pcutil, pcdiag, pclex, pcast;
 
 { Parses a whole program; always returns a (possibly partial) tree. }
-function parseProgram(fid: longint; mode: TLangMode): PDecl;
+function parseProgram(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 { Parses a unit file (Turbo/FPC); nil on a fatal syntax error. }
-function parseUnit(fid: longint; mode: TLangMode): PDecl;
+function parseUnit(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 { The main input: a unit if it starts with 'unit' (Turbo/FPC; isUnit is
   set, and the unit is parsed only if parseUnits), else a program. }
 function parseInput(fid: longint; mode: TLangMode; parseUnits: boolean;
@@ -190,7 +190,8 @@ begin
     lexDeclareUnitName(l, PName(listGet(names, i)));
 end;
 
-procedure startParser(fid: longint; m: TLangMode);
+{ delphi: the file starts in Delphi mode (pclex.pas's delphiDefault) }
+procedure startParser(fid: longint; m: TLangMode; delphi: boolean);
 begin
   recordBodySkipped := false;
   recording := nil;
@@ -210,6 +211,8 @@ begin
   beforeDeclared := @loadPendingUses;
   mode := m;
   lexInit(lx, fid, m);
+  if delphi then
+    lexStartInDelphiMode(lx);
   hasPeek := false;
   listInit(ahead);
   aheadPos := 0;
@@ -977,9 +980,9 @@ begin
   parseProgramHere := p;
 end;
 
-function parseProgram(fid: longint; mode: TLangMode): PDecl;
+function parseProgram(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 begin
-  startParser(fid, mode);
+  startParser(fid, mode, delphi);
   parseProgram := parseProgramHere;
 end;
 
@@ -1207,7 +1210,7 @@ begin
   parseUnitHere := u;
 end;
 
-function parseUnit(fid: longint; mode: TLangMode): PDecl;
+function parseUnit(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 var
   savedLx: TLexer;
   savedMode: TLangMode;
@@ -1258,7 +1261,7 @@ begin
   savedTypeParams := genericTypeParams;
   savedUses := pendingUses;
   savedUnit := unitName;
-  startParser(fid, mode);
+  startParser(fid, mode, delphi);
   parseUnit := parseUnitHere;
   lx := savedLx;
   mode := savedMode;
@@ -1291,7 +1294,7 @@ end;
 function parseInput(fid: longint; mode: TLangMode; parseUnits: boolean;
                     var isUnit: boolean): PDecl;
 begin
-  startParser(fid, mode);
+  startParser(fid, mode, delphiDefault);
   isUnit := tok.kind = tkKwUnit;
   if isUnit and not parseUnits then
     parseInput := nil

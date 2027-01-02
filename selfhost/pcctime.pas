@@ -813,7 +813,10 @@ begin
     lmISO: modeName := 'iso';
     lmTP: modeName := 'tp';
   else
-    modeName := 'objfpc';
+    if delphiDefault then
+      modeName := 'delphi'
+    else
+      modeName := 'objfpc';
   end;
 end;
 
@@ -1083,7 +1086,12 @@ begin
     end;
     bufAdd(o, ';');
   end;
-  if mapGet(delphiFiles, f^.fid) <> nil then { (what $mode delphi turns on) }
+  if delphiDefault then
+  begin
+    if mapGet(delphiFiles, f^.fid) = nil then { (the program itself starts in Delphi mode) }
+      bufAdd(o, '{$mode objfpc}');
+  end
+  else if mapGet(delphiFiles, f^.fid) <> nil then { (what $mode delphi turns on) }
     bufAdd(o, '{$modeswitch advancedrecords}{$H+}');
   copiedDirectives(src, x^.b, o);
   curLine := 1;

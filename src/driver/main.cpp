@@ -156,7 +156,10 @@ static cl::opt<LangMode>
                     clEnumValN(LangMode::TP, "tp",
                                "Turbo/Free Pascal extensions"),
                     clEnumValN(LangMode::ObjFPC, "objfpc",
-                               "Turbo/Free Pascal extensions and classes")),
+                               "Turbo/Free Pascal extensions and classes"),
+                    clEnumValN(LangMode::Delphi, "delphi",
+                               "objfpc, with a part of Delphi mode (as "
+                               "{$mode delphi})")),
          cl::cat(P3Category));
 
 static cl::opt<SafeLevel>

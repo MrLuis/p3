@@ -719,7 +719,7 @@ operator Add(const A, B: TVec): TVec` is `class operator +`. They are
 
 A record can say what happens when one of its values dies (objfpc,
 `{$modeswitch advancedrecords}`, spelled as in Delphi and Free Pascal;
-`{$mode delphi}` turns it on too):
+`{$mode delphi}` and `--mode=delphi` turn it on too):
 
 ```pascal
 type
@@ -3199,7 +3199,7 @@ the project in value settings (`mode`, `output`, `optimize`, `target`, `cpu`,
 | `name`, `version`, `description` | for people and tools; not used by p3 (`version` is the project's own) | — |
 | `main` | the main program to build when p3 runs with no input file | — (an error then) |
 | `output` | where the executable goes for a `main` build (parent directories are created) | the input name |
-| `mode` | `"iso"`, `"tp"` or `"objfpc"` | `iso` |
+| `mode` | `"iso"`, `"tp"`, `"objfpc"` or `"delphi"` (`objfpc`, with a part of Delphi mode) | `iso` |
 | `params` | command line options, in one string, read as if they came after the command line's (below) | — |
 | `optimize` | optimization level, an integer from 0 to 3 | 0 |
 | `errorLimit` | stop after this many errors; 0 means no limit | 20 |

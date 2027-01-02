@@ -158,7 +158,7 @@ begin
     '  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs' + #10 +
     '  --write-elision=FILE  prove more strictly, and write the routines' + #10 +
     '                     proved, for p3 --felide-proved-checks' + #10 +
-    '  --mode=MODE        iso, tp or objfpc (objfpc, or the project''s)' + #10 +
+    '  --mode=MODE        iso, tp, objfpc or delphi (objfpc, or the project''s)' + #10 +
     '  -I dir             where to look for units, besides the project''s' + #10 +
     '  The project file''s "verify" gives solver, timeout and checksOnly.' + #10);
 end;
@@ -2789,7 +2789,8 @@ begin
     else if startsWith(a, '--mode=') then
     begin
       optMode := after(a, '--mode=');
-      if (optMode <> 'iso') and (optMode <> 'tp') and (optMode <> 'objfpc') then
+      if (optMode <> 'iso') and (optMode <> 'tp') and (optMode <> 'objfpc') and
+         (optMode <> 'delphi') then
       begin
         verifyError('unknown mode ''' + optMode + '''');
         stop(1);

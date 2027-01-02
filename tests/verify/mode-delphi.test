@@ -1,0 +1,27 @@
+; p3 verify --mode=delphi: a record has methods there, without a directive.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3-project verify --mode=delphi %t/v.pas | FileCheck %s
+; CHECK: proved   T.Two
+; CHECK: 1 proved, 0 failed, 0 unknown
+
+;--- v.pas
+unit v;
+
+interface
+
+type
+  T = record
+    X: longint;
+    function Two: longint;
+  end;
+
+implementation
+
+function T.Two: longint;
+  ensures Result = 2;
+begin
+  Result := 2;
+end;
+
+end.

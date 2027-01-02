@@ -1,0 +1,225 @@
+; --mode=delphi, and "mode": "delphi" in p3.json: objfpc mode, where the
+; program's own files start as after {$mode delphi} (tests/run/mode-delphi.test),
+; without its warning. Not the units of p3's library.
+; RUN: rm -rf %t && split-file %s %t
+;
+; RUN: cd %t && %p3 --mode=delphi main.pas -o main 2> err.txt && ./main | FileCheck --match-full-lines %s
+; RUN: FileCheck --allow-empty --check-prefix=QUIET --implicit-check-not=warning: %s < %t/err.txt
+; RUN: cd %t && %p3-project && ./viaproject | FileCheck --match-full-lines %s
+; RUN: cd %t && not %p3-project --mode=objfpc --check 2>&1 | FileCheck --check-prefix=LINE %s
+; CHECK:      unit 2 300
+; CHECK-NEXT: helper 42
+; CHECK-NEXT: old 255
+; CHECK-NEXT: library 3
+; CHECK-NEXT: constant 300
+; CHECK-NEXT: old constant 255
+; CHECK-NEXT: objfpc
+; QUIET-NOT:  {{.}}
+;
+; The command line's mode counts, as for the others.
+; LINE: points.pas:{{[0-9:]+}} error:
+;
+; --- Separate units. The .p3i says that the unit is in Delphi mode, so a program
+; in objfpc mode sees it as it was compiled; one without that line is not.
+; RUN: cd %t && %p3 --mode=delphi -c points.pas && %p3 --mode=objfpc -c old.pas 2> old.txt
+; RUN: FileCheck --check-prefix=P3I %s < %t/points.p3i
+; RUN: FileCheck --check-prefix=OLDP3I --implicit-check-not=delphi %s < %t/old.p3i
+; P3I: {{^}}// delphi{{$}}
+; OLDP3I: {{^}}// interface
+; RUN: cd %t && %p3 --mode=objfpc -fseparate-units plain.pas -o plain 2>&1 | FileCheck --check-prefix=SAID --implicit-check-not=warning: --implicit-check-not=points %s
+; SAID: old.pas:2:1: warning: compiler directive '$mode objfpc' is not supported; ignored
+; RUN: cd %t && ./plain | FileCheck --check-prefix=PLAIN --match-full-lines %s
+; PLAIN:      300 255
+; PLAIN-NEXT: 255
+;
+; A unit compiled again in the other mode: what uses it is compiled again too,
+; though the text of its interface is the same.
+; RUN: cd %t && %p3 --mode=delphi -c both.pas && %p3 --mode=objfpc -c between.pas
+; RUN: cd %t && %p3 --mode=objfpc -fseparate-units between-main.pas -o was && ./was | FileCheck --check-prefix=WAS %s
+; RUN: cd %t && %p3 --mode=objfpc -fseparate-units --fincremental between-main.pas -o now && ./now | FileCheck --check-prefix=NOW %s
+; RUN: cd %t && %p3 --mode=delphi -fseparate-units --fincremental between-main.pas -o then && ./then | FileCheck --check-prefix=THEN %s
+; WAS:  {{^300$}}
+; NOW:  {{^255$}}
+; THEN: {{^300$}}
+;
+; The language server's mode for files outside a project.
+; RUN: mkdir %t/alone && cp %t/points.pas %t/alone/
+; RUN: %lsp-server --default-mode=delphi --dump-index %t/alone/points.pas | FileCheck --check-prefix=INDEX %s
+; INDEX: TPoint
+; INDEX: FX
+;
+; RUN: not %p3 --mode=pascal --check %t/main.pas 2>&1 | FileCheck --check-prefix=NAME %s
+; NAME: pascal
+
+;--- p3.json
+{ "main": "main.pas", "mode": "delphi", "output": "viaproject" }
+
+;--- main.pas
+program main;
+
+{ (the include file's own $mode delphi says nothing here) }
+{$I mode.inc}
+
+uses points, old, strutils;
+
+type
+  TIntHelper = record helper for longint
+    function Twice: longint;
+  end;
+
+function TIntHelper.Twice: longint;
+begin
+  Result := Self * 2;
+end;
+
+function LongLength: longint; compiletime;
+var
+  t: string;
+  k: longint;
+begin
+  t := '';
+  for k := 1 to 300 do
+    t := t + 'x';
+  Result := Length(t);
+end;
+
+const
+  Long = LongLength();
+
+var
+  p: TPoint;
+  i: longint;
+begin
+  p := TPoint.Create(2);
+  for i := 1 to 300 do
+    p.Name := p.Name + 'a';
+  writeln('unit ', p.X, ' ', Length(p.Name));
+  i := 21;
+  writeln('helper ', i.Twice);
+  writeln('old ', Filled);
+  writeln('library ', PosEx('c', 'abc'));
+  writeln('constant ', Long);
+  writeln('old constant ', OldLong);
+  {$ifdef P3_OBJFPC} writeln('objfpc'); {$endif}
+end.
+
+;--- mode.inc
+{$mode delphi}
+
+;--- points.pas
+unit points;
+
+interface
+
+type
+  TPoint = record
+  private
+    FX: longint;
+  public
+    Name: string;
+    constructor Create(AX: longint);
+    property X: longint read FX;
+  end;
+
+implementation
+
+constructor TPoint.Create(AX: longint);
+begin
+  FX := AX;
+  Name := '';
+end;
+
+end.
+
+;--- old.pas
+unit old;
+{$mode objfpc}
+
+interface
+
+var
+  Short: string;
+
+function Filled: longint;
+function OldLength: longint; compiletime;
+
+const
+  OldLong = OldLength();
+
+implementation
+
+function Filled: longint;
+var
+  k: longint;
+begin
+  Short := '';
+  for k := 1 to 300 do
+    Short := Short + 'x';
+  Result := Length(Short);
+end;
+
+function OldLength: longint;
+var
+  t: string;
+  k: longint;
+begin
+  t := '';
+  for k := 1 to 300 do
+    t := t + 'x';
+  Result := Length(t);
+end;
+
+end.
+
+;--- plain.pas
+program plain;
+
+uses points, old;
+
+var
+  p: TPoint;
+  s: string;
+  k: longint;
+begin
+  p := TPoint.Create(1);
+  for k := 1 to 300 do
+    p.Name := p.Name + 'a';
+  writeln(Length(p.Name), ' ', Filled);
+  s := p.Name;
+  writeln(Length(s));
+end.
+
+;--- both.pas
+unit both;
+interface
+type
+  TBoth = record
+    S: string;
+  end;
+implementation
+end.
+
+;--- between.pas
+unit between;
+interface
+function Filled: longint;
+implementation
+uses both;
+function Filled: longint;
+var
+  b: TBoth;
+  k: longint;
+begin
+  b.S := '';
+  for k := 1 to 300 do
+    b.S := b.S + 'x';
+  Filled := Length(b.S);
+end;
+end.
+
+;--- between-main.pas
+program between_main;
+uses between;
+begin
+  writeln(Filled);
+end.

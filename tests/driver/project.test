@@ -24,7 +24,7 @@
 ; Settings checked: types, values, duplicates; unknown names warn.
 ; RUN: not %p3-project --project=%S/Inputs/project-files/settings.json -ferror-limit=0 %S/Inputs/project-files/hello.pas 2>&1 | FileCheck --check-prefix=SET %s
 ; SET: settings.json:11:3: error: duplicate setting 'main'
-; SET: settings.json:2:11: error: 'mode' must be "iso", "tp" or "objfpc"
+; SET: settings.json:2:11: error: 'mode' must be "iso", "tp", "objfpc" or "delphi"
 ; SET: settings.json:3:15: error: 'optimize' must be an integer from 0 to 3
 ; SET: settings.json:4:12: error: 'debug' must be true or false
 ; SET: settings.json:5:16: error: 'unitPaths' must be an array of strings
