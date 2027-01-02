@@ -1,7 +1,7 @@
 # p3's unit library: copied to <build>/lib/pascal, where the compiler finds
 # it at <bindir>/../lib/pascal, with each unit's object next to its source
 # for -fseparate-units (compiled in objfpc mode, for the host).
-set(P3_RTL_UNITS cpu simdscan sysutils strutils math classes contnrs results runes threading sequences slotmap arena hashes crypto netasync netrouter netloop nettls httpstream nethttp2 nethttp p3gen json protobuf gzip netgrpc grpchealth xml toml yaml inifiles sqlite3 libpq uuid odbc raylib netws testing benchmarking
+set(P3_RTL_UNITS cpu simdscan sysutils strutils math classes contnrs csv results runes threading sequences slotmap arena hashes crypto netasync netrouter netloop nettls httpstream nethttp2 nethttp p3gen json protobuf gzip netgrpc grpchealth xml toml yaml inifiles sqlite3 libpq uuid odbc raylib netws testing benchmarking
   google_protobuf_any_pb google_protobuf_duration_pb google_protobuf_empty_pb google_protobuf_field_mask_pb
   google_protobuf_struct_pb google_protobuf_timestamp_pb google_protobuf_wrappers_pb google_rpc_status_pb
   grpc_health_v1_health_pb)
