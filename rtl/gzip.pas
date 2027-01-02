@@ -452,6 +452,7 @@ const
 
 type
   TFreqs = array[0..LitCodes - 1] of Integer;
+  TBytes16 = vector[16] of Byte;
   { a Huffman code, to write with (its bits the way they are sent) }
   TWriteCode = record
     Len, Code: array[0..LitCodes - 1] of Integer;
@@ -460,7 +461,8 @@ type
   TDeflater = class
   private
     FIn: string;
-    FOut: string;
+    { the output: FLen bytes, then FHave bits in FBuf }
+    FOut: array of Byte;
     FLen: Integer;
     FBuf: QWord;
     FHave: Integer;
@@ -468,46 +470,48 @@ type
     FCount: Integer;
     FStart: Integer;            { the first byte of the block, from 0 }
     FLit, FDist: TFreqs;
-    { a place + 1 for each hash, and for each place the one before it }
-    FHead, FPrev: array of Integer;
+    { the last place (from 1) of each hash, and for each place the one before
+      it with the same hash; 0 for none }
+    FHead: array[0..HashSize - 1] of Integer;
+    FPrev: array[0..WindowSize - 1] of Integer;
     FChain, FLazy: Integer;
+    procedure Room(N: Int64);
     procedure Put(V, N: Integer);
     procedure Flush;
     procedure Bytes(From, N: Integer);
     procedure Literal(C: Integer);
     procedure Match(Len, Dist: Integer);
-    procedure Enter(P: Integer);
+    procedure Enter(First, Last: Integer);
     function Longest(P, Best: Integer; out Dist: Integer): Integer;
     procedure Block(Stop: Integer; Last: Boolean);
-    procedure Tokens(const Lit, Dist: TWriteCode);
+    procedure Tokens(const Lit, Dist: TWriteCode; Bits: Int64);
   public
     constructor Create(const S: string; Level: Integer);
     function Run: string;
   end;
 
-{ the length code of a length, from 0 }
-function LenCode(Len: Integer): Integer;
+{ the length code, from 0, of a length - 3 (its upper 3 bits say it) }
+function LenCode(L: Integer): Integer; inline;
+var
+  bit: Integer;
 begin
-  Result := High(LenBase);
-  while LenBase[Result] > Len do
-    Result := Result - 1;
+  if L < 4 then
+    exit(L);
+  if L = MaxMatch - MinMatch then
+    exit(High(LenBase));
+  bit := 31 - CountLeadingZeros(Cardinal(L));
+  Result := bit * 4 - 4 + (L shr (bit - 2)) and 3;
 end;
 
-function DistCode(Dist: Integer): Integer;
+{ the distance code of a distance - 1 (its upper 2 bits say it) }
+function DistCode(D: Integer): Integer; inline;
 var
-  low, high, mid: Integer;
+  bit: Integer;
 begin
-  low := 0;
-  high := 29;
-  while low < high do
-  begin
-    mid := (low + high + 1) div 2;
-    if DistBase[mid] <= Dist then
-      low := mid
-    else
-      high := mid - 1;
-  end;
-  Result := low;
+  if D < 2 then
+    exit(D);
+  bit := 31 - CountLeadingZeros(Cardinal(D));
+  Result := bit * 2 + (D shr (bit - 1)) and 1;
 end;
 
 { Huffman's code for N symbols that come Freq times each, with no length over
@@ -666,6 +670,20 @@ begin
   SetLength(FTokens, BlockTokens);
 end;
 
+{ room for N bytes more }
+procedure TDeflater.Room(N: Int64);
+var
+  size: Int64;
+begin
+  size := Length(FOut);
+  if FLen + N <= size then
+    exit;
+  repeat
+    size := size * 2;
+  until FLen + N <= size;
+  SetLength(FOut, size);
+end;
+
 procedure TDeflater.Put(V, N: Integer);
 begin
   FBuf := FBuf or QWord(V) shl FHave;
@@ -677,12 +695,11 @@ end;
 { the whole bytes there are }
 procedure TDeflater.Flush;
 begin
-  if FLen + 8 > Length(FOut) then
-    SetLength(FOut, Length(FOut) * 2);
+  Room(8);
   while FHave >= 8 do
   begin
+    FOut[FLen] := FBuf and 255;
     FLen := FLen + 1;
-    FOut[FLen] := Chr(Integer(FBuf and 255));
     FBuf := FBuf shr 8;
     FHave := FHave - 8;
   end;
@@ -693,9 +710,8 @@ procedure TDeflater.Bytes(From, N: Integer);
 begin
   if N = 0 then
     exit;
-  while FLen + N > Length(FOut) do
-    SetLength(FOut, Length(FOut) * 2);
-  Move(FIn[From + 1], FOut[FLen + 1], N);
+  Room(N);
+  Move(FIn[From + 1], FOut[FLen], N);
   FLen := FLen + N;
 end;
 
@@ -712,44 +728,80 @@ var
 begin
   FTokens[FCount] := IsMatch + (Len - MinMatch) shl 16 + Dist - 1;
   FCount := FCount + 1;
-  c := LenCode(Len) + 257;
+  c := LenCode(Len - MinMatch) + 257;
   FLit[c] := FLit[c] + 1;
-  c := DistCode(Dist);
+  c := DistCode(Dist - 1);
   FDist[c] := FDist[c] + 1;
 end;
 
-{ the place P (from 0), which three bytes follow, can be found }
-procedure TDeflater.Enter(P: Integer);
+{ the places First to Last (from 1) can be found, but for those that two
+  bytes do not follow }
+procedure TDeflater.Enter(First, Last: Integer);
 var
-  h: Integer;
+  h, p: Integer;
 begin
-  h := (Ord(FIn[P + 1]) shl 10 xor Ord(FIn[P + 2]) shl 5 xor Ord(FIn[P + 3])) and (HashSize - 1);
-  FPrev[P and (WindowSize - 1)] := FHead[h];
-  FHead[h] := P + 1;
+  if Last > Length(FIn) - 2 then
+    Last := Length(FIn) - 2;
+  if First > Last then
+    exit;
+  h := Ord(FIn[First]) shl 5 xor Ord(FIn[First + 1]);
+  for p := First to Last do
+  begin
+    { (the byte before the three is shifted out) }
+    h := (h shl 5 xor Ord(FIn[p + 2])) and (HashSize - 1);
+    FPrev[p and (WindowSize - 1)] := FHead[h];
+    FHead[h] := p;
+  end;
 end;
 
-{ the longest match at P, which was entered, that is longer than Best; or 0 }
+{ the longest match at P (from 1), which was entered, that is longer than Best
+  (2 or more); or 0 }
 function TDeflater.Longest(P, Best: Integer; out Dist: Integer): Integer;
 var
-  q, n, most, tries: Integer;
+  q, n, most, wide, tries: Integer;
+  last, next: Char;
+  differ: QWord;
 begin
   Result := 0;
   Dist := 0;
-  most := Length(FIn) - P;
+  most := Length(FIn) - P + 1;
+  { up to here 16 bytes can be read }
+  wide := most - 16;
   if most > MaxMatch then
     most := MaxMatch;
   if Best >= most then
     exit;
-  tries := FChain;
-  q := FPrev[P and (WindowSize - 1)] - 1;
-  { (a place that was overwritten leads to one that is not before the last) }
-  while (q >= 0) and (P - q <= WindowSize) and (tries > 0) do
+  { a longer one has these two where the best one ends }
+  last := FIn[P + Best - 1];
+  next := FIn[P + Best];
+  q := P;
+  for tries := 1 to FChain do
   begin
-    if FIn[q + Best + 1] = FIn[P + Best + 1] then
+    n := FPrev[q and (WindowSize - 1)];
+    { (a place that was overwritten leads to one that is not before the last) }
+    if (n = 0) or (n >= q) or (P - n > WindowSize) then
+      exit;
+    q := n;
+    if (FIn[q + Best] = next) and (FIn[q + Best - 1] = last) then
     begin
       n := 0;
-      while (n < most) and (FIn[q + n + 1] = FIn[P + n + 1]) do
-        n := n + 1;
+      differ := 0;
+      while (n < most) and (n <= wide) do
+      begin
+        differ := VectorMask(VectorLoad(TBytes16, FIn, q + n) <>
+                             VectorLoad(TBytes16, FIn, P + n));
+        if differ <> 0 then
+        begin
+          n := n + CountTrailingZeros(differ);
+          break;
+        end;
+        n := n + 16;
+      end;
+      if differ = 0 then
+        while (n < most) and (FIn[q + n] = FIn[P + n]) do
+          n := n + 1;
+      if n > most then
+        n := most;
       if n > Best then
       begin
         Best := n;
@@ -757,37 +809,70 @@ begin
         Dist := P - q;
         if n = most then
           exit;
+        last := FIn[P + Best - 1];
+        next := FIn[P + Best];
       end;
     end;
-    n := FPrev[q and (WindowSize - 1)] - 1;
-    if n >= q then
-      exit;
-    q := n;
-    tries := tries - 1;
   end;
 end;
 
-procedure TDeflater.Tokens(const Lit, Dist: TWriteCode);
-var
-  i, t, len, d, c: Integer;
+{ the 8 bytes of V, the lowest first }
+procedure Store(Into: specialize TSpan<Byte>; V: QWord); inline;
 begin
+  Into[0] := V and 255;
+  Into[1] := V shr 8 and 255;
+  Into[2] := V shr 16 and 255;
+  Into[3] := V shr 24 and 255;
+  Into[4] := V shr 32 and 255;
+  Into[5] := V shr 40 and 255;
+  Into[6] := V shr 48 and 255;
+  Into[7] := V shr 56;
+end;
+
+{ writes the tokens, which take Bits bits or less }
+procedure TDeflater.Tokens(const Lit, Dist: TWriteCode; Bits: Int64);
+var
+  i, t, d, c, have, at: Integer;
+  buf: QWord;
+begin
+  Flush;
+  { (Store writes 8 bytes each time) }
+  Room(Bits div 8 + 16);
+  buf := FBuf;
+  have := FHave;
+  at := FLen;
   for i := 0 to FCount - 1 do
   begin
+    { 7 bits are left at most, and a token has 48 at most }
     t := FTokens[i];
     if t < IsMatch then
     begin
-      Put(Lit.Code[t], Lit.Len[t]);
-      continue;
+      buf := buf or QWord(Lit.Code[t]) shl have;
+      have := have + Lit.Len[t];
+    end
+    else
+    begin
+      c := LenCode((t - IsMatch) shr 16);
+      d := (t - IsMatch) shr 16 + MinMatch - LenBase[c];
+      buf := buf or QWord(Lit.Code[c + 257]) shl have;
+      have := have + Lit.Len[c + 257];
+      buf := buf or QWord(d) shl have;
+      have := have + LenExtra[c];
+      d := t and $FFFF;
+      c := DistCode(d);
+      buf := buf or QWord(Dist.Code[c]) shl have;
+      have := have + Dist.Len[c];
+      buf := buf or QWord(d + 1 - DistBase[c]) shl have;
+      have := have + DistExtra[c];
     end;
-    len := (t - IsMatch) shr 16 + MinMatch;
-    d := t and $FFFF + 1;
-    c := LenCode(len);
-    Put(Lit.Code[c + 257], Lit.Len[c + 257]);
-    Put(len - LenBase[c], LenExtra[c]);
-    c := DistCode(d);
-    Put(Dist.Code[c], Dist.Len[c]);
-    Put(d - DistBase[c], DistExtra[c]);
+    Store(FOut[at..at + 7], buf);
+    at := at + have shr 3;
+    buf := buf shr (have and 56);
+    have := have and 7;
   end;
+  FBuf := buf;
+  FHave := have;
+  FLen := at;
   Put(Lit.Code[EndOfBlock], Lit.Len[EndOfBlock]);
 end;
 
@@ -933,7 +1018,7 @@ begin
       fixedDist.Len[i] := 5;
       fixedDist.Code[i] := Reversed(i, 5);
     end;
-    Tokens(fixedLit, fixedDist);
+    Tokens(fixedLit, fixedDist, fixed);
   end
   else
   begin
@@ -953,7 +1038,7 @@ begin
         18: Put(runs[i] shr 8, 7);
       end;
     end;
-    Tokens(lit, dist);
+    Tokens(lit, dist, dynamic);
   end;
   FStart := Stop;
   FCount := 0;
@@ -966,31 +1051,29 @@ end;
 
 function TDeflater.Run: string;
 var
-  p, size, len, dist, len2, dist2, i: Integer;
+  p, size, len, dist, len2, dist2, final: Integer;
 begin
   size := Length(FIn);
-  SetLength(FHead, HashSize);
-  SetLength(FPrev, WindowSize);
+  { the last place (from 0) that two bytes follow }
+  final := size - MinMatch;
   p := 0;
   while p < size do
   begin
     len := 0;
-    if p + MinMatch <= size then
+    if p <= final then
     begin
-      Enter(p);
-      len := Longest(p, MinMatch - 1, dist);
+      Enter(p + 1, p + 1);
+      len := Longest(p + 1, MinMatch - 1, dist);
       { a longer one at the next byte is better }
-      while (len > 0) and (len < FLazy) and (p + 1 + MinMatch <= size) do
+      while (len > 0) and (len < FLazy) and (p < final) do
       begin
-        Enter(p + 1);
-        len2 := Longest(p + 1, len, dist2);
+        Enter(p + 2, p + 2);
+        len2 := Longest(p + 2, len, dist2);
         if len2 = 0 then
         begin
-          { (p + 1 was entered) }
+          { (the next byte was entered) }
           Match(len, dist);
-          for i := p + 2 to p + len - 1 do
-            if i + MinMatch <= size then
-              Enter(i);
+          Enter(p + 3, p + len);
           p := p + len;
           len := -1;
           break;
@@ -1006,9 +1089,7 @@ begin
     if len > 0 then
     begin
       Match(len, dist);
-      for i := p + 1 to p + len - 1 do
-        if i + MinMatch <= size then
-          Enter(i);
+      Enter(p + 2, p + len);
       p := p + len;
     end
     else if len = 0 then
@@ -1022,8 +1103,8 @@ begin
   Block(size, true);
   Put(0, (8 - FHave and 7) and 7);
   Flush;
-  SetLength(FOut, FLen);
-  Result := FOut;
+  SetLength(Result, FLen);
+  Move(FOut[0], Result[1], FLen);
 end;
 
 function Deflate(const S: string; Level: Integer): string;
