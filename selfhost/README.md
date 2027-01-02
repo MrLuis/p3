@@ -151,6 +151,9 @@ Testing:
   build/bin/p3-self-asan` gives both compilers the same mutated programs and
   reports crashes, hangs, and different diagnostics or IR (`--seed`,
   `--count`; `--corpus` runs files as they are, e.g. a p3-fuzz corpus).
+  An input over the time limit (`--timeout`, 60 s) is compiled again at the
+  end, by itself, with a longer one (`--alone-timeout`, 300 s), and its times
+  are printed: it is a hang if it passes that one too.
   Programs with compiletime routines or generators are left out, as
   compiling them runs code. CI runs both (the `selfhost-safety` job).
 - Deep nesting: both compilers accept trees of expressions, statements and
