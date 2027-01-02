@@ -914,8 +914,8 @@ Type *Checker::checkBuiltinFunction(CallExpr *E, BuiltinDecl *BD,
     if (!isAssignable(RoChar, T) && !isAssignable(RoByte, T) &&
         !isCharSpanLiteral(RoChar, Arg)) {
       Diags.error(Arg->getBeginLoc(),
-                  "'spantostring' expects a span of char or byte, not " +
-                      quoted(T),
+                  "'" + Callee.Spelling +
+                      "' expects a span of char or byte, not " + quoted(T),
                   {Arg->getRange()});
       return errorType();
     }

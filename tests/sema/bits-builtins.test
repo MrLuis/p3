@@ -1,0 +1,17 @@
+; PointerAddress, DoubleToBits, BitsToDouble and SpanToString: what they refuse. PointerAddress takes a
+; pointer, not an object, a class or nil. The self-hosted compiler once took those, and worded these
+; errors differently (selfhost-fuzz.py found it).
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/bits-builtins-errors.pas -o %t.o 2>&1 | FileCheck %s --implicit-check-not=error:
+
+; CHECK: :9:23: error: 'PointerAddress' expects a pointer argument, not 'integer'
+; CHECK: :10:23: error: 'PointerAddress' expects a pointer argument, not 'TFoo'
+; CHECK: :11:23: error: 'PointerAddress' expects a pointer argument, not 'TFooClass'
+; CHECK: :12:23: error: 'PointerAddress' expects a pointer argument, not 'nil'
+; CHECK: :13:8: error: 'PointerAddress' expects 1 argument, got 2
+; CHECK: :16:21: error: 'DoubleToBits' expects a real argument, not 'string'
+; CHECK: :17:8: error: missing argument in call to 'DoubleToBits'
+; CHECK: :19:21: error: 'BitsToDouble' expects an integer argument, not 'real'
+; CHECK: :20:8: error: 'BitsToDouble' expects 1 argument, got 3
+; CHECK: :23:21: error: 'SpanToString' expects a span of char or byte, not 'char'
+; CHECK: :24:21: error: 'SpanToString' expects a span of char or byte, not 'integer'
+; CHECK: :25:8: error: 'SpanToString' expects 1 argument, got 2

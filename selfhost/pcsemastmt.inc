@@ -1856,7 +1856,7 @@ end;
 
 function checkBuiltinFunction(e: PNode; bk: TBuiltinKind): PType;
 var
-  t: PType;
+  t, roChar: PType;
   arg: PNode;
   isEoln: boolean;
 
@@ -1982,6 +1982,31 @@ begin
           checkBuiltinFunction := tyIntegerT
         else
           checkBuiltinFunction := tyInt64T;
+      end;
+    bkDoubleToBits:
+      if expect(isNumeric(t), 'a real') then
+        checkBuiltinFunction := tyQWordT;
+    bkBitsToDouble:
+      if expect(isIntegerLike(t), 'an integer') then
+        checkBuiltinFunction := tyRealT;
+    bkPointerAddress:
+      if expect(t^.kind = tyPointer, 'a pointer') then
+        checkBuiltinFunction := tyQWordT;
+    bkSpanToString:
+      begin
+        roChar := spanType(tyCharT, true);
+        if not isAssignable(roChar, t) and
+           not isAssignable(spanType(tyByteT, true), t) and
+           not isCharSpanLiteral(roChar, arg) then
+        begin
+          ms('');
+          maCallee(e^.callee);
+          ma(' expects a span of char or byte, not ');
+          maT(t);
+          errR(arg^.b, nodeRange(arg));
+          exit;
+        end;
+        checkBuiltinFunction := ansiStringType;
       end;
   else
     ;
@@ -3010,74 +3035,6 @@ begin
           exit;
         end;
         res := t;
-      end;
-    bkDoubleToBits:
-      begin
-        if not arity(1) then
-          exit;
-        t := check(argNode(e, 0));
-        if isError(t) then
-          exit;
-        if (t^.kind <> tyReal) and not isIntegerLike(t) then
-        begin
-          ms('''DoubleToBits'' expects a real or integer value, not ');
-          maT(t);
-          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
-          exit;
-        end;
-        res := tyQWordT;
-      end;
-    bkBitsToDouble:
-      begin
-        if not arity(1) then
-          exit;
-        t := check(argNode(e, 0));
-        if isError(t) then
-          exit;
-        if not isIntegerLike(t) then
-        begin
-          ms('''BitsToDouble'' expects an integer, not ');
-          maT(t);
-          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
-          exit;
-        end;
-        res := tyRealT;
-      end;
-    bkPointerAddress:
-      begin
-        if not arity(1) then
-          exit;
-        t := check(argNode(e, 0));
-        if isError(t) then
-          exit;
-        if not (t^.kind in [tyPointer, tyNil, tyClass, tyClassRef]) then
-        begin
-          ms('''PointerAddress'' expects a pointer or object reference, not ');
-          maT(t);
-          errR(argNode(e, 0)^.b, nodeRange(argNode(e, 0)));
-          exit;
-        end;
-        res := tyQWordT;
-      end;
-    bkSpanToString:
-      begin
-        if not arity(1) then
-          exit;
-        a0 := argNode(e, 0);
-        t := check(a0);
-        if isError(t) then
-          exit;
-        lt := spanType(tyCharT, true);
-        rt := spanType(tyByteT, true);
-        if not isAssignable(lt, t) and not isAssignable(rt, t) and
-           not isCharSpanLiteral(lt, a0) then
-        begin
-          ms('''SpanToString'' expects a char or byte span, not ');
-          maT(t);
-          errR(a0^.b, nodeRange(a0));
-          exit;
-        end;
-        res := ansiStringType;
       end;
     bkBEtoN, bkNtoBE, bkLEtoN, bkNtoLE, bkSwapEndian,
     bkPopCnt, bkCountTrailingZeros, bkCountLeadingZeros: { the bits of an integer }
