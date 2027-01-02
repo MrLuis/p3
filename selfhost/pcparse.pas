@@ -4218,10 +4218,14 @@ function parseArrayType(start: TLoc; packed_: boolean): PTypeSpec; forward;
 function parseRecordType(start: TLoc; packed_: boolean): PTypeSpec; forward;
 
 function qualifyName(var name: TIdent): boolean; forward;
+function qualifyTypeName(var name: TIdent; var quals: TPtrList): boolean; forward;
 
-{ In a class's or interface's heading: a type's name, or (objfpc)
+{ In a class's or interface's heading: a type's name (spec: nil, or the named
+  type if classes enclose it: TOuter.TInner, name the last name), or (objfpc)
   specialize TGen<...> (spec, name its generic's name). }
 function parseHeadingType(var name: TIdent; var spec: PTypeSpec; const what: string): boolean;
+var
+  quals: TPtrList;
 begin
   spec := nil;
   if startsSpecialize then { class(specialize TBase<T>) }
@@ -4232,7 +4236,16 @@ begin
     name := spec^.spName;
     exit(true);
   end;
-  parseHeadingType := expectIdentifier(name, what) and qualifyName(name);
+  listInit(quals);
+  if not expectIdentifier(name, what) or not qualifyTypeName(name, quals) then
+    exit(false);
+  if quals.count > 0 then { class(TOuter.TInner) }
+  begin
+    spec := newTypeSpec(tsNamed, PIdent(listGet(quals, 0))^.loc, prevTokEnd);
+    spec^.tname := name;
+    spec^.tquals := quals;
+  end;
+  parseHeadingType := true;
 end;
 
 function classSpec(b, e: TLoc; const parentName: TIdent;
@@ -4248,7 +4261,10 @@ begin
 end;
 
 // classType = "class" ";"                                  (forward)
-//           | "class" [ "(" ident ")" ] ( ";"? | { member } "end" ) .
+//           | "class" "of" [ unit "." ] ident              (class reference)
+//           | "class" [ "(" typeName { "," typeName } ")" ]
+//             ( ";"? | { member } "end" ) .
+// typeName  = [ unit "." ] ident { "." ident } | specialization .
 // member    = visibility | identList ":" type ";" | methodHeading | property .
 // On an error in the members, skips to the class's 'end'.
 function parseClassType(start: TLoc): PTypeSpec;
@@ -4284,7 +4300,8 @@ begin
     exit(classSpec(start, prevTokEnd, parentName, members, true));
   if tryConsume(tkKwOf) then { class of TFoo }
   begin
-    if not expectIdentifier(className, 'class name after ''class of''') then
+    if not expectIdentifier(className, 'class name after ''class of''') or
+       not qualifyName(className) then
       exit;
     ts := newTypeSpec(tsClassRef, start, prevTokEnd);
     ts^.tname := className;
@@ -4774,7 +4791,8 @@ begin
   if tok.kind = tkLParen then
   begin
     lparen := consumeToken;
-    if not expectIdentifier(parentName, 'parent helper name') then
+    if not expectIdentifier(parentName, 'parent helper name') or
+       not qualifyName(parentName) then
       exit;
     if not expect(tkRParen, 'after parent helper name') then
     begin
@@ -5293,7 +5311,8 @@ begin
       if not isPacked then
       begin
         consumeToken;
-        if not expectIdentifier(target, 'type name after ''^''') then
+        if not expectIdentifier(target, 'type name after ''^''') or
+           not qualifyName(target) then
           exit;
         ts := newTypeSpec(tsPointer, start, prevTokEnd);
         ts^.tname := target;
@@ -5550,50 +5569,73 @@ begin
   name.spelling := intern(nameStr(name.spelling) + '.' + nameStr(member.spelling));
 end;
 
-function parseNamedType: PTypeSpec;
-var
-  name: TIdent;
-  start: TLoc;
-  quals: TPtrList;
-  ts: PTypeSpec;
-  first, n, lo, hi: PNode;
+{ A type's name, whose first identifier is name: [unit.]name, qualified by
+  the classes or records that enclose it (TOuter.TInner; they go to quals, of
+  PIdent, outermost first, and name is the last one). Everything that takes
+  such a name reads it here. False after a syntax error. }
+function qualifyTypeName(var name: TIdent; var quals: TPtrList): boolean;
 begin
-  parseNamedType := nil;
-  name := makeIdentifier(tok);
-  start := consumeToken;
   if not qualifyName(name) then
-    exit;
-  { TArray<T>, as in Delphi (the other generics need 'specialize') }
-  if (mode = lmObjFPC) and (tok.kind = tkLess) then
-    if nameEquals(name.name, 'tarray') then
-    begin
-      listInit(quals);
-      if not parseTypeArgs(quals) then
-        exit;
-      ts := newTypeSpec(tsSpecialize, start, prevTokEnd);
-      ts^.spName := name;
-      ts^.spArgs := quals;
-      exit(ts);
-    end;
-  if (mode = lmISO) or (tok.kind <> tkPeriod) or (peekKind <> tkIdentifier) then
-    exit(namedSpec(name));
-  { TOuter.TInner (objfpc), or a subrange whose first bound is a qualified
-    constant (TColor.Green..TColor.Blue, TFoo.C + 1..9) }
-  first := nameRef(name);
-  listInit(quals);
-  while (tok.kind = tkPeriod) and (peekKind = tkIdentifier) do
+    exit(false);
+  while (mode <> lmISO) and (tok.kind = tkPeriod) and (peekKind = tkIdentifier) do
   begin
     consumeToken; { '.' }
     listAdd(quals, newIdent(name));
     name := makeIdentifier(tok);
-    n := newNode(nkField, start, tokenEnd(tok));
-    n^.base := first;
-    n^.fieldName := name;
-    first := n;
     consumeToken;
   end;
-  if continuesConstExpr(tok.kind) then
+  qualifyTypeName := true;
+end;
+
+function parseNamedType: PTypeSpec;
+var
+  name, id: TIdent;
+  unitPart, member: PName;
+  start: TLoc;
+  quals, typeArgs: TPtrList;
+  ts: PTypeSpec;
+  first, n, lo, hi: PNode;
+  i: longint;
+begin
+  parseNamedType := nil;
+  name := makeIdentifier(tok);
+  start := consumeToken;
+  listInit(quals);
+  if not qualifyTypeName(name, quals) then
+    exit;
+  { TArray<T>, as in Delphi (the other generics need 'specialize') }
+  if (mode = lmObjFPC) and (quals.count = 0) and (tok.kind = tkLess) then
+    if nameEquals(name.name, 'tarray') then
+    begin
+      listInit(typeArgs);
+      if not parseTypeArgs(typeArgs) then
+        exit;
+      ts := newTypeSpec(tsSpecialize, start, prevTokEnd);
+      ts^.spName := name;
+      ts^.spArgs := typeArgs;
+      exit(ts);
+    end;
+  { a subrange whose first bound is a qualified constant (Unit.Lo..Unit.Hi,
+    TColor.Green..TColor.Blue, TFoo.C + 1..9) }
+  if continuesConstExpr(tok.kind) and
+     ((quals.count > 0) or nameSplitQualified(name.name, unitPart, member)) then
   begin
+    if quals.count = 0 then
+      id := name
+    else
+      id := PIdent(listGet(quals, 0))^;
+    first := nameRef(id);
+    for i := 1 to quals.count do
+    begin
+      if i < quals.count then
+        id := PIdent(listGet(quals, i))^
+      else
+        id := name;
+      n := newNode(nkField, start, identRange(id).e);
+      n^.base := first;
+      n^.fieldName := id;
+      first := n;
+    end;
     lo := parseSimpleExpressionFrom(first);
     if (lo = nil) or not expect(tkDotdot, 'in subrange type') then
       exit;
@@ -5605,6 +5647,8 @@ begin
     ts^.hi := hi;
     exit(ts);
   end;
+  if quals.count = 0 then
+    exit(namedSpec(name));
   ts := newTypeSpec(tsNamed, start, prevTokEnd);
   ts^.tname := name;
   ts^.tquals := quals;

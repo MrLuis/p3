@@ -1,0 +1,47 @@
+; A parent class, and the interfaces after it, with a qualified name: a class
+; nested in another class or record (TGraph.TPass.TStep), a name of a unit
+; (Acme.Kit.TBase, the longest unit name wins), or both; also where the outer
+; class is still being declared, and in generics. And the other places that
+; take a unit's name before a type or a constant: class of, ^T, the parent of a
+; type helper and the bounds of a subrange. The output is Free Pascal 3.2.2's.
+; RUN: rm -rf %t && mkdir -p %t && cp -r %S/Inputs/qualified-parent/. %t/
+; RUN: %p3 --no-project --mode=objfpc -I %t %t/main.pas -o %t/main
+; RUN: %t/main | FileCheck %s --match-full-lines
+; CHECK: my compute pass blur, blur render pass, 4
+; CHECK-NEXT: TRUE TRUE FALSE
+; CHECK-NEXT: TBlur of TGraph.TRenderPass of TGraph.TComputePass
+; CHECK-NEXT: pass fog, pass, FALSE
+; CHECK-NEXT: 11 TGraph.TPass.TStep
+; CHECK-NEXT: 1 TGraph.TDeepStep
+; CHECK-NEXT: 3 TRec.TNode
+; CHECK-NEXT: 2 TBase TGraph
+; CHECK-NEXT: 9
+; CHECK-NEXT: 7
+; CHECK-NEXT: 8 8 9
+; CHECK-NEXT: compute pass moon TRUE TScene.TSun TScene.TSky
+; CHECK-NEXT: 9 TRUE TGraph.TPass.TStep
+; CHECK-NEXT: 14 21
+; CHECK-NEXT: 6 2 5 2 5
+; CHECK-NEXT: freed 5
+;
+; optimized with debug information, and in --mode=delphi
+; RUN: %p3 --no-project --mode=objfpc -O2 -g -I %t %t/main.pas -o %t/main-o2
+; RUN: %t/main-o2 | FileCheck %s --match-full-lines
+; RUN: %p3 --no-project --mode=delphi -I %t %t/main.pas -o %t/main-delphi
+; RUN: %t/main-delphi | FileCheck %s --match-full-lines
+;
+; The units compiled separately: the program reads the classes from their .p3i.
+; RUN: %p3 --no-project --mode=objfpc -fseparate-units --fincremental -I %t %t/main.pas -o %t/sep
+; RUN: %t/sep | FileCheck %s --match-full-lines
+; RUN: FileCheck %s --check-prefix=P3I < %t/acme.kit.p3i
+; P3I: TRenderPass = class(TGraph.TComputePass)
+;
+; p3's own: partial classes, of which the first names the parent.
+; RUN: %p3 --no-project --mode=objfpc -I %t %t/pieces.pas -o %t/pieces
+; RUN: %t/pieces | FileCheck %s --check-prefix=PARTIAL
+; PARTIAL: TGraph.TPass TPieces.TItem
+;
+; --mode=tp has the unit names only
+; RUN: %p3 --no-project --mode=tp -I %t %t/turbo.pas -o %t/turbo
+; RUN: %t/turbo | FileCheck %s --check-prefix=TP
+; TP: 2 6 4

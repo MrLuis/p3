@@ -1,0 +1,28 @@
+; Qualified names in the heading of a class or an interface: the parse tree has
+; the whole name (a unit's name and the name after it are one), and for a
+; specialization its type arguments too.
+; RUN: %p3 --no-project --mode=objfpc --emit-parse-tree %S/Inputs/qualified-parent.pas | FileCheck %s
+; CHECK: ProgramDecl 'qualifiedparent'
+; CHECK: ClassTypeSpec 'touter.tbase' <10:15>
+; CHECK: ClassTypeSpec 'sysutils{{.}}tstringlist', 'touter.ione', 'sysutils{{.}}itwo' <13:15>
+; CHECK: ClassTypeSpec 'sysutils{{.}}touter.tinner.tdeep' <15:11>
+; CHECK: InterfaceTypeSpec com 'touter.ione' <16:11>
+; CHECK: ClassTypeSpec 'tbase' specialize, 'touter.ione' <18:21>
+; CHECK-NEXT: SpecializeTypeSpec 'tbase' <18:27>
+; CHECK-NEXT: NamedTypeSpec 't' <18:44>
+; CHECK: ClassRefTypeSpec 'sysutils{{.}}tlist' <20:10>
+; CHECK: PointerTypeSpec 'sysutils{{.}}tlist' <21:11>
+; CHECK: SubrangeTypeSpec <22:12>
+;
+; RUN: not %p3 --no-project --mode=objfpc -ferror-limit=0 --emit-parse-tree %S/Inputs/qualified-parent-syntax.pas 2>&1 >/dev/null | FileCheck --check-prefix=SYNTAX %s
+; SYNTAX: qualified-parent-syntax.pas:6:19: error: expected ')' after parent class name
+; SYNTAX: qualified-parent-syntax.pas:7:26: error: expected ')' after parent class name
+; SYNTAX: qualified-parent-syntax.pas:8:21: error: expected ')' after parent class name
+; SYNTAX: qualified-parent-syntax.pas:9:34: error: expected ')' after parent class name
+; SYNTAX: qualified-parent-syntax.pas:10:23: error: expected ')' after parent interface name
+; SYNTAX: qualified-parent-syntax.pas:11:22: error: expected ';' after type declaration
+; SYNTAX: qualified-parent-syntax.pas:12:14: error: expected ';' after type declaration
+; SYNTAX: qualified-parent-syntax.pas:13:25: error: expected name after the unit name and '.'
+; SYNTAX: qualified-parent-syntax.pas:14:26: error: expected ')' after parent class name
+; SYNTAX: qualified-parent-syntax.pas:14:27: error: expected 'begin'
+; SYNTAX-NOT: error:

@@ -534,7 +534,14 @@ bool Parser::parseHeadingType(Identifier &Name, TypeSpec *&Spec,
     Name = llvm::cast<SpecializeTypeSpec>(S)->getName();
     return true;
   }
-  return expectIdentifier(Name, What) && qualifyName(Name);
+  llvm::SmallVector<Identifier, 2> Qualifiers;
+  if (!expectIdentifier(Name, What) || !qualifyTypeName(Name, Qualifiers))
+    return false;
+  if (!Qualifiers.empty()) // class(TOuter.TInner)
+    Spec = Ctx.create<NamedTypeSpec>(
+        SourceRange(Qualifiers.front().Loc, PrevTokEnd),
+        Ctx.copyArray<Identifier>(Qualifiers), Name);
+  return true;
 }
 
 // genericMethod = "generic" [ "class" ] ( "function" | "procedure" ) name
@@ -2812,8 +2819,10 @@ PropertyDecl *Parser::parsePropertyDecl() {
 }
 
 // classType = "class" ";"                                  (forward)
-//           | "class" "of" ident                           (class reference)
-//           | "class" [ "(" ident ")" ] ( ";"? | { member } "end" ) .
+//           | "class" "of" [ unit "." ] ident              (class reference)
+//           | "class" [ "(" typeName { "," typeName } ")" ]
+//             ( ";"? | { member } "end" ) .
+// typeName  = [ unit "." ] ident { "." ident } | specialization .
 // member    = visibility | ["class"] "var" | identList ":" type ";"
 //           | ["class"] methodHeading | property .
 // A `class var` section declares class variables up to the next visibility,
@@ -2826,7 +2835,8 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
                                      /*Forward=*/true);
   if (tryConsume(tok::kw_of)) { // class of TFoo
     Identifier Name;
-    if (!expectIdentifier(Name, "class name after 'class of'"))
+    if (!expectIdentifier(Name, "class name after 'class of'") ||
+        !qualifyName(Name))
       return nullptr;
     return Ctx.create<ClassRefTypeSpec>(SourceRange(Start, PrevTokEnd), Name);
   }
@@ -3080,7 +3090,7 @@ TypeSpec *Parser::parseClassType(SourceLocation Start) {
 }
 
 // interfaceType = "interface" ";"                          (forward)
-//               | "interface" [ "(" ident ")" ] [ "[" string "]" ]
+//               | "interface" [ "(" typeName ")" ] [ "[" string "]" ]
 //                 { methodHeading } "end" .               (objfpc)
 // COM or CORBA as set by the last {$interfaces ...} before it.
 TypeSpec *Parser::parseInterfaceType(SourceLocation Start) {
@@ -3177,7 +3187,7 @@ bool Parser::parseClassVarNames(llvm::SmallVectorImpl<Decl *> &Members,
   return true;
 }
 
-// typeHelper = "helper" [ "(" ident ")" ] "for" typeIdent
+// typeHelper = "helper" [ "(" [ unit "." ] ident ")" ] "for" typeIdent
 //              { visibility | methodHeading | "class" methodHeading
 //              | property | constPart } "end" .
 // After `type` (objfpc, {$modeswitch typehelpers}), or after `record` for a
@@ -3195,7 +3205,7 @@ TypeSpec *Parser::parseTypeHelper(SourceLocation Start, bool Record) {
   Identifier Parent;
   if (Tok.is(tok::l_paren)) {
     SourceLocation LParen = consumeToken();
-    if (!expectIdentifier(Parent, "parent helper name"))
+    if (!expectIdentifier(Parent, "parent helper name") || !qualifyName(Parent))
       return nullptr;
     if (!expect(tok::r_paren, "after parent helper name")) {
       Diags.note(LParen, "to match this '('");
@@ -3683,7 +3693,7 @@ TypeSpec *Parser::parseTypeImpl() {
       break;
     consumeToken();
     Identifier Target;
-    if (!expectIdentifier(Target, "type name after '^'"))
+    if (!expectIdentifier(Target, "type name after '^'") || !qualifyName(Target))
       return nullptr;
     return Ctx.create<PointerTypeSpec>(SourceRange(Start, PrevTokEnd), Target);
   }
@@ -3861,35 +3871,46 @@ bool Parser::qualifyName(Identifier &Name) {
   return true;
 }
 
+bool Parser::qualifyTypeName(Identifier &Name,
+                             llvm::SmallVectorImpl<Identifier> &Qualifiers) {
+  if (!qualifyName(Name))
+    return false;
+  while (LangOpts.Mode != LangMode::ISO && Tok.is(tok::period) &&
+         peekToken().is(tok::identifier)) {
+    consumeToken(); // '.'
+    Qualifiers.push_back(Name);
+    Name = makeIdentifier(Tok);
+    consumeToken();
+  }
+  return true;
+}
+
 TypeSpec *Parser::parseNamedType() {
   Identifier Name = makeIdentifier(Tok);
   SourceLocation Start = consumeToken();
-  if (!qualifyName(Name))
+  llvm::SmallVector<Identifier, 2> Qualifiers;
+  if (!qualifyTypeName(Name, Qualifiers))
     return nullptr;
   // TArray<T>, as in Delphi (the other generics need 'specialize')
-  if (LangOpts.ObjKeywords && Name.Name == "tarray" && Tok.is(tok::less)) {
+  if (LangOpts.ObjKeywords && Qualifiers.empty() && Name.Name == "tarray" &&
+      Tok.is(tok::less)) {
     llvm::SmallVector<TypeSpec *, 1> TypeArgs;
     if (!parseTypeArgs(TypeArgs))
       return nullptr;
     return Ctx.create<SpecializeTypeSpec>(SourceRange(Start, PrevTokEnd), Name,
                                           Ctx.copyArray<TypeSpec *>(TypeArgs));
   }
-  if (LangOpts.Mode == LangMode::ISO || Tok.isNot(tok::period) ||
-      peekToken().isNot(tok::identifier))
-    return Ctx.create<NamedTypeSpec>(Name);
-  // TOuter.TInner (objfpc), or a subrange whose first bound is a qualified
-  // constant (TColor.Green..TColor.Blue, TFoo.C + 1..9).
-  Expr *First = Ctx.create<NameRefExpr>(Name);
-  llvm::SmallVector<Identifier, 2> Qualifiers;
-  while (Tok.is(tok::period) && peekToken().is(tok::identifier)) {
-    consumeToken(); // '.'
-    Qualifiers.push_back(Name);
-    Name = makeIdentifier(Tok);
-    First = Ctx.create<FieldExpr>(SourceRange(Start, Tok.getEndLocation()),
-                                  First, Name);
-    consumeToken();
-  }
-  if (continuesConstExpr(Tok.getKind())) {
+  // A subrange whose first bound is a qualified constant (Unit.Lo..Unit.Hi,
+  // TColor.Green..TColor.Blue, TFoo.C + 1..9).
+  if (continuesConstExpr(Tok.getKind()) &&
+      (!Qualifiers.empty() || Name.Name.contains(UnitQualifierSeparator))) {
+    Expr *First =
+        Ctx.create<NameRefExpr>(Qualifiers.empty() ? Name : Qualifiers.front());
+    for (size_t I = 1; I <= Qualifiers.size(); ++I) {
+      const Identifier &Id = I < Qualifiers.size() ? Qualifiers[I] : Name;
+      First = Ctx.create<FieldExpr>(SourceRange(Start, Id.getRange().getEnd()),
+                                    First, Id);
+    }
     Expr *Lo = parseSimpleExpression(First);
     if (!Lo || !expect(tok::dotdot, "in subrange type"))
       return nullptr;
@@ -3898,6 +3919,8 @@ TypeSpec *Parser::parseNamedType() {
       return nullptr;
     return Ctx.create<SubrangeTypeSpec>(SourceRange(Start, PrevTokEnd), Lo, Hi);
   }
+  if (Qualifiers.empty())
+    return Ctx.create<NamedTypeSpec>(Name);
   return Ctx.create<NamedTypeSpec>(SourceRange(Start, PrevTokEnd),
                                    Ctx.copyArray<Identifier>(Qualifiers), Name);
 }

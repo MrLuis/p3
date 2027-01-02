@@ -961,7 +961,15 @@ begin
   if ts = nil then
     exit;
   case ts^.kind of
-    tsNamed: ref(ts^.tname, declOfNamed(ts^.tname, ts^.resolved));
+    tsNamed:
+      if ts^.tquals.count = 0 then
+        ref(ts^.tname, declOfNamed(ts^.tname, ts^.resolved))
+      else { TOuter.TInner }
+        for i := 0 to ts^.tqualDecls.count - 1 do
+          if i < ts^.tquals.count then
+            ref(PIdent(listGet(ts^.tquals, i))^, PDecl(listGet(ts^.tqualDecls, i)))
+          else
+            ref(ts^.tname, PDecl(listGet(ts^.tqualDecls, i)));
     tsPointer:
       begin
         p := declOfNamed(ts^.tname, nil);

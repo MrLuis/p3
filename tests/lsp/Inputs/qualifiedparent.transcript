@@ -1,0 +1,25 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-8"]}, "workspace": {"workspaceEdit": {"documentChanges": true}}}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "@URI@/main.pas", "languageId": "p3", "version": 1, "text": "program main;\n\nuses Acme.Kit;\n\ntype\n  TBlur = class(TGraph.TRender)\n    function Name: string; override;\n  end;\n  TFog = class(Acme.Kit.TGraph.TPass.TStep)\n    Next: TGraph.TPass;\n  end;\n  TSide = class(TShape.TCurve)\n    Ends: array[0..1] of TShape.TEdge;\n  end;\n\nfunction TBlur.Name: string;\nbegin\n  Name := 'blur of ' + inherited Name;\nend;\n\nvar\n  p: TGraph.TPass;\nbegin\n  p := TBlur.Create;\n  writeln(p.Name);\n  p.Free;\nend.\n"}}}
+wait textDocument/publishDiagnostics
+# 2 the outer class in class(TGraph.TRender)
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 5, "character": 17}}}
+# 3 the nested class in it
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 5, "character": 24}}}
+# 4 the unit in class(Acme.Kit.TGraph.TPass.TStep)
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 21}}}
+# 5 the class after it
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 25}}}
+# 6 the class nested in that
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 32}}}
+# 7 and the last one
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/definition", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 38}}}
+# 8 what TPass is there
+{"jsonrpc": "2.0", "id": 8, "method": "textDocument/hover", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 32}}}
+# 9 all the uses of TPass
+{"jsonrpc": "2.0", "id": 9, "method": "textDocument/references", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 32}, "context": {"includeDeclaration": true}}}
+# 10 rename the outer class
+{"jsonrpc": "2.0", "id": 10, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 11, "character": 18}, "newName": "TFigure"}}
+# 11 rename a nested one
+{"jsonrpc": "2.0", "id": 11, "method": "textDocument/rename", "params": {"textDocument": {"uri": "@URI@/main.pas"}, "position": {"line": 8, "character": 32}, "newName": "TStage"}}
+{"jsonrpc": "2.0", "id": 99, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

@@ -1,0 +1,44 @@
+; A qualified parent class or interface (class(TOuter.TInner)) that is not one:
+; not a class, not there, not visible from here, or not complete yet. The
+; position is that of the part of the name that is wrong. Free Pascal 3.2.2
+; rejects all of them too, also a protected class of an ancestor named in the
+; heading of a nested class (E12In). A class may use its own private nested
+; classes as soon as they are declared (TOwnChild).
+; RUN: not %p3 --no-project --mode=objfpc -ferror-limit=0 --check -I %S/Inputs/qualified-parent %S/Inputs/qualified-parent/errors.pas 2>&1 | FileCheck %s
+; CHECK-NOT: error:
+; CHECK: errors.pas:22:21: error: 'TNum' is not a class type
+; CHECK: outer.pas:28:7: note: 'TNum' declared here
+; CHECK: errors.pas:23:21: error: 'K' is not a class type
+; CHECK: outer.pas:26:7: note: 'K' declared here
+; CHECK: errors.pas:24:21: error: no member named 'TNone' in class 'TOuter'
+; CHECK: errors.pas:25:14: error: use of undeclared identifier 'TNone'
+; CHECK: errors.pas:26:14: error: unknown class name 'Outer.TNone'
+; CHECK: errors.pas:27:27: error: no member named 'TNone' in class 'TOuter'
+; CHECK: errors.pas:28:21: error: 'K' is not a class or record with members
+; CHECK: errors.pas:29:21: error: 'TPriv' is a private member of 'TOuter'
+; CHECK: outer.pas:14:7: note: 'TPriv' declared here
+; CHECK: errors.pas:30:21: error: 'TStrict' is a strict private member of 'TOuter'
+; CHECK: outer.pas:18:7: note: 'TStrict' declared here
+; CHECK: errors.pas:31:22: error: 'TProt' is a protected member of 'TOuter'
+; CHECK: outer.pas:22:7: note: 'TProt' declared here
+; CHECK: errors.pas:32:22: error: 'TOwn' is a strict private member of 'TPlain'
+; CHECK: errors.pas:11:7: note: 'TOwn' declared here
+; CHECK: errors.pas:35:28: error: 'TProt' is a protected member of 'TOuter'
+; CHECK: outer.pas:22:7: note: 'TProt' declared here
+; CHECK: errors.pas:37:15: error: class 'TFwd' is not defined yet (only declared forward)
+; CHECK: errors.pas:38:15: error: class 'E14' is not defined yet (only declared forward)
+; CHECK: errors.pas:44:23: error: no member named 'TLater' in class 'E15'
+; CHECK: errors.pas:45:25: error: class 'TSame' is not defined yet (only declared forward)
+; CHECK: errors.pas:48:37: error: 'TInner' is not an interface type
+; CHECK: outer.pas:29:7: note: 'TInner' declared here
+; CHECK: errors.pas:49:37: error: class 'E17' does not implement 'IFoo.Foo'
+; CHECK: outer.pas:8:5: note: 'Foo' declared here
+; CHECK: errors.pas:50:26: error: 'TInner' is not an interface type
+; CHECK: outer.pas:29:7: note: 'TInner' declared here
+; CHECK: errors.pas:52:5: error: 'N' is already declared in class 'TOuter.TInner'
+; CHECK: outer.pas:30:9: note: 'N' declared here
+; CHECK: errors.pas:54:18: error: 'Outer.IFoo' is not a class type
+; CHECK: outer.pas:7:3: note: 'IFoo' declared here
+; CHECK: errors.pas:55:44: error: interface 'Outer.IFoo' is listed twice
+; CHECK: errors.pas:62:10: error: unknown type name 'Outer.TNone'
+; CHECK-NOT: error:

@@ -858,8 +858,24 @@ class Checker : public StmtVisitor<Checker>,
 
   /// The member Name of the class or advanced record that Quals name
   /// (TOuter, TOuter.TInner, ...); null after a diagnostic.
+  /// Path: the declarations that the names of Quals have, if wanted.
   Decl *lookupMemberPath(llvm::ArrayRef<Identifier> Quals,
-                         const Identifier &Name);
+                         const Identifier &Name,
+                         llvm::SmallVectorImpl<Decl *> *Path = nullptr);
+
+  /// What the type name TS (Name, Unit.Name, TOuter.TInner) is. Null if there
+  /// is none: reported for a name with enclosing classes only.
+  Decl *lookupNamed(NamedTypeSpec *TS);
+
+  /// The classes whose declarations are being checked, innermost last: their
+  /// constants and types so far are in Members, as they become members only
+  /// with the whole class.
+  struct OpenClass {
+    ClassType *C;
+    const Scope *Members;
+    ClassType *Parent;
+  };
+  llvm::SmallVector<OpenClass, 4> OpenClasses;
 
   void defineRecordMembers(RecordType *RT, RecordTypeSpec *RS);
 
@@ -930,6 +946,9 @@ class Checker : public StmtVisitor<Checker>,
   InterfaceType *specializedInterface(const Identifier &Id, TypeSpec *Spec);
 
   InterfaceType *lookupInterface(const Identifier &Id);
+  /// The interface that D (not null), which Id names, is; or null after a
+  /// diagnostic.
+  InterfaceType *interfaceNamed(Decl *D, const Identifier &Id);
 
   /// The method Name of I or its nearest ancestor declaring it (the first
   /// of its overloads).
@@ -957,6 +976,10 @@ class Checker : public StmtVisitor<Checker>,
   /// The class named Id (a parent class or a method's class), or null after
   /// a diagnostic. What: "parent class" / "class".
   ClassType *lookupClass(const Identifier &Id);
+  /// The class that D (not null), which Id names, is; or null after a
+  /// diagnostic.
+  ClassType *classNamed(Decl *D, const Identifier &Id);
+  void diagUndefinedClass(const Identifier &Id);
 
   /// The hidden parameter Self of method R of class C.
   void makeSelf(RoutineDecl *R, ClassType *C);

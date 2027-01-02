@@ -535,7 +535,9 @@ begin
       if ts^.isForwardClass then
         continue;
       kind := 'class';
-      if identValid(ts^.parentName) then
+      if (ts^.classParentSpec <> nil) and (ts^.classParentSpec^.kind = tsNamed) then
+        parent := specText(ts^.classParentSpec) { TOuter.TInner }
+      else if identValid(ts^.parentName) then
         parent := nameStr(ts^.parentName.spelling);
       for j := 0 to ts^.memberList.count - 1 do
         listAdd(all, listGet(ts^.memberList, j));

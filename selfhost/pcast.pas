@@ -584,8 +584,10 @@ type
       { named: the type name; pointer: the pointee's name; class ref
         (objfpc): class of tname }
       { tquals (named, objfpc): the classes or records enclosing tname,
-        outermost first (TOuter.TInner), of PIdent }
-      tsNamed, tsPointer, tsClassRef: (tname: TIdent; tquals: TPtrList);
+        outermost first (TOuter.TInner), of PIdent; tqualDecls (Sema): what
+        each of them is (shorter after an error), and then what tname is }
+      tsNamed, tsPointer, tsClassRef: (tname: TIdent; tquals: TPtrList;
+                                       tqualDecls: TPtrList);
       { enumScoped: declared under $scopedenums on (the values only as
         TColor.Red) }
       { enumTuple (objfpc, two names or more): the tuple type this is if
@@ -638,10 +640,11 @@ type
       { (interfaceNames: the rest of class(P, I1, I2), of PIdent) }
       tsClass: (parentName: TIdent; memberList: TPtrList; isForwardClass: boolean;
                 interfaceNames: TPtrList;
-                { objfpc: class(specialize TBase<T>, specialize IIter<T>):
-                  the parent's and the interfaces' specializations (nil
-                  for a name; the interfaces' list is empty or as long as
-                  interfaceNames) }
+                { objfpc: class(specialize TBase<T>, specialize IIter<T>) or
+                  class(TOuter.TBase, TOuter.IIter): the parent's and the
+                  interfaces' specializations or qualified names (nil for a
+                  name without enclosing classes; the interfaces' list is
+                  empty or as long as interfaceNames) }
                 classParentSpec: PTypeSpec; classIntfSpecs: TPtrList;
                 classAsserts: TPtrList); { of PStaticAssert }
       { interface (objfpc): the parent's name, method headings, forward,

@@ -453,6 +453,22 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
     }
   }
 
+  /// A parent or an interface in a class's or interface's heading: Name,
+  /// Spec's last name or generic.
+  void headingType(const char *Before, const Identifier &Name, TypeSpec *Spec) {
+    OS << Before;
+    auto *NS = llvm::dyn_cast_or_null<NamedTypeSpec>(Spec);
+    if (NS) // TOuter.TInner
+      for (const Identifier &Q : NS->getQualifiers())
+        OS << Q.Name << '.';
+    OS << Name.Name << '\'' << (Spec && !NS ? " specialize" : "");
+  }
+
+  void printSpecialization(TypeSpec *Spec) {
+    if (llvm::isa_and_nonnull<SpecializeTypeSpec>(Spec))
+      printTypeSpec(Spec);
+  }
+
   void printTypeSpec(TypeSpec *TS) {
     if (!TS)
       return;
@@ -627,21 +643,14 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       auto *C = llvm::cast<ClassTypeSpec>(TS);
       line(C->isForward() ? "ClassTypeSpec forward" : "ClassTypeSpec");
       if (C->getParent().isValid())
-        OS << " '" << C->getParent().Name << '\'';
-      if (C->getParentSpec())
-        OS << " specialize";
-      for (size_t K = 0; K < C->getInterfaces().size(); ++K) {
-        OS << ", '" << C->getInterfaces()[K].Name << '\'';
-        if (C->getInterfaceSpec(K))
-          OS << " specialize";
-      }
+        headingType(" '", C->getParent(), C->getParentSpec());
+      for (size_t K = 0; K < C->getInterfaces().size(); ++K)
+        headingType(", '", C->getInterfaces()[K], C->getInterfaceSpec(K));
       loc(TS->getBeginLoc());
       IndentScope I(Indent);
-      if (C->getParentSpec())
-        printTypeSpec(C->getParentSpec());
+      printSpecialization(C->getParentSpec());
       for (TypeSpec *S : C->getInterfaceSpecs())
-        if (S)
-          printTypeSpec(S);
+        printSpecialization(S);
       for (Decl *M : C->getMembers())
         printDecl(M);
       return;
@@ -652,17 +661,14 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
       if (!I->isCorba())
         OS << " com";
       if (I->getParent().isValid())
-        OS << " '" << I->getParent().Name << '\'';
-      if (I->getParentSpec())
-        OS << " specialize";
+        headingType(" '", I->getParent(), I->getParentSpec());
       if (!I->getGUID().empty()) {
         OS << ' ';
         quoted(I->getGUID());
       }
       loc(TS->getBeginLoc());
       IndentScope J(Indent);
-      if (I->getParentSpec())
-        printTypeSpec(I->getParentSpec());
+      printSpecialization(I->getParentSpec());
       for (Decl *M : I->getMembers())
         printDecl(M);
       return;
