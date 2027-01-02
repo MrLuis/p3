@@ -1,0 +1,6 @@
+rows=3
+r0=name|note|age
+r1=Alice|hello, "world"|30
+r2=Bob|haslf=TRUE|empty=TRUE
+roundtrip=TRUE
+semi=TRUE
