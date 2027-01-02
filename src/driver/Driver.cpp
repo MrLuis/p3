@@ -242,6 +242,8 @@ bool unitHasGenerics(const UnitDecl &Unit) {
 //   // generics            a generic is declared: not loadable instead of the source
 //   // opaque              dependents depend on the whole source (generics,
 //                          compiletime functions), not on the interface
+//   // delphi              its text starts in Delphi mode (--mode=delphi), also
+//                          for a program in objfpc mode
 //   // interface <hash>    of the interface text without comments and spacing
 //   // dep <unit> <fp>     the units it was compiled against, with their
 //                          fingerprints (all of them, not only the used ones)
@@ -255,7 +257,8 @@ bool unitHasGenerics(const UnitDecl &Unit) {
 //   // object <hash>       the source and the flags the object was built with:
 //                          written once the object is
 //
-// A unit's fingerprint is `i:` and its interface hash (and, if the .p3i has
+// A unit's fingerprint is `i:` (`d:` if it is in Delphi mode, where the same
+// text has other types) and its interface hash (and, if the .p3i has
 // `eff` lines, `:` and their hash: an implementation change that changes what
 // callers are told does reach them), or `f:` and the hash of its whole source
 // if it is opaque or has no current .p3i.
@@ -322,7 +325,7 @@ std::string interfaceStamp(llvm::StringRef Source) {
 }
 
 struct P3IHeader {
-  bool Valid = false, Generics = false, Opaque = false;
+  bool Valid = false, Generics = false, Opaque = false, Delphi = false;
   std::string Interface, Object;
   /// The `eff` lines: key and mask, and the hash of them all.
   std::vector<std::pair<std::string, int>> Effects;
@@ -354,6 +357,8 @@ P3IHeader readInterfaceHeader(llvm::StringRef Path) {
       H.Generics = true;
     else if (Line == "// opaque")
       H.Opaque = true;
+    else if (Line == "// delphi")
+      H.Delphi = true;
     else if (Line.consume_front("// interface "))
       H.Interface = Line.trim().str();
     else if (Line.consume_front("// object "))
@@ -403,7 +408,7 @@ std::string unitFingerprint(llvm::StringRef Path) {
   llvm::sys::path::replace_extension(P3I, "p3i");
   P3IHeader H = readInterfaceHeader(P3I);
   if (H.Valid && H.Interface == Iface && !H.Opaque)
-    return "i:" + Iface + (H.EffectsHash.empty() ? "" : ":" + H.EffectsHash);
+    return (H.Delphi ? "d:" : "i:") + Iface + (H.EffectsHash.empty() ? "" : ":" + H.EffectsHash);
   return "f:" + hashHex(interfaceHash(Text));
 }
 
@@ -465,7 +470,7 @@ std::string runtimeIRHash() {
 /// Everything but the sources that decides what an object is: the compiler,
 /// the language, the target and the code generation options.
 std::string objectFlags(const CompilerOptions &O) {
-  static const char *const Modes[] = {"iso", "tp", "objfpc"};
+  static const char *const Modes[] = {"iso", "tp", "objfpc", "delphi"};
   static const char *const Safes[] = {"standard", "checked", "verified"};
   std::string F = "p3 " P3_VERSION_STRING;
   // (the version string does not change with the code generation of a rebuilt compiler)
@@ -588,7 +593,7 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
                         llvm::ArrayRef<std::string> Dirs,
                         llvm::ArrayRef<std::string> Embeds,
                         llvm::StringRef Path, llvm::StringRef Object,
-                        DiagnosticsEngine &Diags) {
+                        bool Delphi, DiagnosticsEngine &Diags) {
   size_t Off = implementationOffset(Source);
   if (Off >= Source.size())
     return false;
@@ -602,6 +607,8 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
       (Unit.getImplementation() &&
        hasCompiletime(Unit.getImplementation()->getDecls())))
     Text += "// opaque\n";
+  if (Delphi)
+    Text += "// delphi\n";
   Text += "// interface " + interfaceStamp(Source) + "\n";
   for (UnitDecl *Dep : Deps) {
     std::string DepPath;
@@ -639,7 +646,7 @@ bool writeInterfaceFile(UnitDecl &Unit, llvm::ArrayRef<UnitDecl *> Deps,
 /// The command line that compiles one unit as the program is compiled:
 /// every option that changes what an object is (see objectFlags).
 std::vector<std::string> unitCompileOptions(const CompilerOptions &O) {
-  static const char *const Modes[] = {"iso", "tp", "objfpc"};
+  static const char *const Modes[] = {"iso", "tp", "objfpc", "delphi"};
   static const char *const Safes[] = {"standard", "checked", "verified"};
   std::vector<std::string> A{"--no-project",
                              std::string("--mode=") + Modes[static_cast<int>(O.Mode)],
@@ -1042,10 +1049,10 @@ int Driver::runCompilation() {
   }
   resolveTargetCPU();
   configure();
-  if (Opts.OutputFile.empty())
-    Opts.OutputFile = getDefaultOutputFile(Opts);
   if (!validateOptions())
     return 1;
+  if (Opts.OutputFile.empty()) // (.exe if the target, now known, is Windows)
+    Opts.OutputFile = getDefaultOutputFile(Opts);
   if (!Opts.ProfileBuild.empty()) {
     if (Opts.Act != Action::EmitExe) {
       Diags.error("p3 profile runs a program, so it takes no -c, -S, --check "
@@ -1589,12 +1596,16 @@ bool Driver::runPipeline(FileID FID) {
   for (const std::string &N : Sema(Ctx, Diags, LangOpts).standardNames())
     PredeclaredNames.insert(N);
   Lexer Lex(SM, FID, Diags, Strings, LangOpts);
+  if (LangOpts.DelphiFiles)
+    Lex.startInDelphiMode();
   prepareLexer(Lex, Directives);
   Parser P(Lex, Diags, Ctx);
   prepareParser(P, Ctx, Directives);
   if (P.startsWithUnit())
     return compileUnit(P, FID, Ctx, Directives);
   ProgramDecl *Program = P.parseProgram();
+  if (P.getLexer().delphiMode())
+    DelphiFiles.insert(FID);
   llvm::SmallVector<UnitDecl *, 4> Units;
   if (!Diags.hasErrors() || (Opts.AnalysisOnly && Opts.TolerantAnalysis))
     loadUnits(Program->getUses(), Ctx, Directives, Units, nullptr,
@@ -1823,6 +1834,8 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     return false;
   }
   UnitDecl *Unit = P.parseUnit();
+  if (P.getLexer().delphiMode())
+    DelphiFiles.insert(FID);
   if (!Unit || (Diags.hasErrors() &&
                 !(Opts.AnalysisOnly && Opts.TolerantAnalysis)))
     return false;
@@ -1904,11 +1917,13 @@ bool Driver::compileUnit(Parser &P, FileID FID, ASTContext &Ctx,
     llvm::StringRef Source = SM.getBufferData(FID);
     llvm::SmallString<256> P3I(Opts.OutputFile);
     llvm::sys::path::replace_extension(P3I, "p3i");
-    writeInterfaceFile(*Unit, Deps, Source, StampDirs, Ctx.EmbeddedFiles, P3I, Stamp, Diags);
+    writeInterfaceFile(*Unit, Deps, Source, StampDirs, Ctx.EmbeddedFiles, P3I, Stamp,
+                       LangOpts.DelphiFiles, Diags);
     llvm::SmallString<256> SrcP3I(SM.getFilename(FID));
     llvm::sys::path::replace_extension(SrcP3I, "p3i");
     if (SrcP3I != P3I)
-      writeInterfaceFile(*Unit, Deps, Source, StampDirs, Ctx.EmbeddedFiles, SrcP3I, Stamp, Diags);
+      writeInterfaceFile(*Unit, Deps, Source, StampDirs, Ctx.EmbeddedFiles, SrcP3I, Stamp,
+                       LangOpts.DelphiFiles, Diags);
   };
   WriteInterfaces("");
   if (Opts.Act == Action::EmitExe) {
@@ -2275,11 +2290,18 @@ void Driver::loadUnit(const Identifier &U, ASTContext &Ctx,
   }
   UnitLexers.push_back(std::make_unique<Lexer>(SM, *FIDOrErr, Diags, Strings, LangOpts));
   prepareLexer(*UnitLexers.back(), Directives);
+  // --mode=delphi is not for p3's library; a .p3i says what it was built in.
+  if (Found != Source ? readInterfaceHeader(Found).Delphi
+                      : LangOpts.DelphiFiles &&
+                            llvm::sys::path::parent_path(Found) != findUnitLibrary())
+    UnitLexers.back()->startInDelphiMode();
   UnitDecl *Unit;
   {
     Parser P(*UnitLexers.back(), Diags, Ctx);
     prepareParser(P, Ctx, Directives);
     Unit = P.parseUnit();
+    if (P.getLexer().delphiMode())
+      DelphiFiles.insert(*FIDOrErr);
   }
   if (!Unit) {
     UnitsDone.erase(U.Name);
@@ -2301,6 +2323,8 @@ void Driver::loadUnit(const Identifier &U, ASTContext &Ctx,
 void Driver::dumpTokens(FileID FID, llvm::raw_ostream &OS) {
   // One token per line:  <line>:<col> <kind> '<spelling>' [value]
   Lexer L(SM, FID, Diags, Strings, LangOpts);
+  if (LangOpts.DelphiFiles)
+    L.startInDelphiMode();
   CheckDirectives Directives;
   L.setDirectives(&Directives);
   L.setIncludeSupport(SM, Opts.IncludeDirs);

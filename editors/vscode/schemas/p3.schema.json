@@ -51,7 +51,8 @@
       "enum": [
         "iso",
         "tp",
-        "objfpc"
+        "objfpc",
+        "delphi"
       ],
       "description": "Language dialect."
     },
@@ -277,7 +278,8 @@
             "enum": [
               "iso",
               "tp",
-              "objfpc"
+              "objfpc",
+              "delphi"
             ],
             "description": "Language dialect."
           },

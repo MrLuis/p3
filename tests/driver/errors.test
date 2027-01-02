@@ -15,5 +15,5 @@
 ; RUN: not %p3 --target=bogus-unknown-thing %S/Inputs/hello.pas 2>&1 | FileCheck --check-prefix=TARGET %s
 ; TARGET: p3: error: unsupported target 'bogus-unknown-thing
 
-; RUN: not %p3 --mode=delphi %S/Inputs/hello.pas 2>&1 | FileCheck --check-prefix=MODE %s
-; MODE: Cannot find option named 'delphi'
+; RUN: not %p3 --mode=pascal %S/Inputs/hello.pas 2>&1 | FileCheck --check-prefix=MODE %s
+; MODE: Cannot find option named 'pascal'

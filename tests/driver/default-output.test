@@ -1,0 +1,22 @@
+; Without -o the output is named after the source: with .exe if the program is
+; for Windows, where that is the host too and --target is not given.
+; RUN: rm -rf %t && mkdir -p %t/host %t/other && cp %S/Inputs/hello.pas %t/host && cp %S/Inputs/hello.pas %t/other
+; RUN: cd %t/host && %p3 hello.pas
+; RUN: cd %t/host && %p3 -c hello.pas && %p3 -S hello.pas && %p3 --emit-llvm hello.pas
+; RUN: ls %t/host > %t/host.txt
+; RUN: FileCheck --check-prefix=%if system-windows %{WINDOWS%} %else %{UNIX%} --implicit-check-not=hello %s < %t/host.txt
+; UNIX:         {{^hello$}}
+; UNIX-NEXT:    {{^hello\.ll$}}
+; UNIX-NEXT:    {{^hello\.o$}}
+; UNIX-NEXT:    {{^hello\.pas$}}
+; UNIX-NEXT:    {{^hello\.s$}}
+; WINDOWS:      {{^hello\.exe$}}
+; WINDOWS-NEXT: {{^hello\.ll$}}
+; WINDOWS-NEXT: {{^hello\.o$}}
+; WINDOWS-NEXT: {{^hello\.pas$}}
+; WINDOWS-NEXT: {{^hello\.s$}}
+;
+; The build of p3 profile writes its program's name to a file.
+; RUN: cd %t/other && %p3 --profile-build=name.txt hello.pas && FileCheck --check-prefix=PROFILE-%if system-windows %{WINDOWS%} %else %{UNIX%} %s < name.txt
+; PROFILE-UNIX:    {{^hello\.profile$}}
+; PROFILE-WINDOWS: {{^hello\.profile\.exe$}}

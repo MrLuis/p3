@@ -83,6 +83,8 @@ type
     corbaInterfaces: boolean; { $interfaces corba (default: com) }
     advancedRecords: boolean; { $modeswitch advancedrecords }
     typeHelpers: boolean; { $modeswitch typehelpers }
+    delphiMode: boolean; { $mode delphi (objfpc; in part) }
+    mainFid: longint;    { the file being lexed, not an included one }
     raceChecks: boolean; { $modeswitch racechecks (p3's own) }
     nullSafe: boolean; { $nullsafe on (p3's own, objfpc) }
     nilPointers: boolean; { $nilpointers on (p3's own, tp/objfpc) }
@@ -143,6 +145,11 @@ var
   includeDirs: TPtrList; { of PName }
   { -d symbols (NAME, NAME=value), defined in every file }
   commandLineDefines: TPtrList; { of PName }
+  { the sources in Delphi mode ($mode delphi, --mode=delphi): file id -> non-nil }
+  delphiFiles: TIntMap;
+  { --mode=delphi: the program's own files start as after $mode delphi (not
+    the units of p3's library) }
+  delphiDefault: boolean;
   { the letters of the switches ($IFOPT) that the command line or the project
     turns on, where no directive says otherwise }
   defaultSwitches: set of char;
@@ -154,6 +161,8 @@ var
   or its value is not one line of text. }
 function splitDefine(const s: string; var name, value: string; var hasValue: boolean): boolean;
 procedure lexInit(var lx: TLexer; fid: longint; mode: TLangMode);
+{ The file starts as after $mode delphi (--mode=delphi): no warning. }
+procedure lexStartInDelphiMode(var lx: TLexer);
 procedure lexNext(var lx: TLexer; var t: TToken);
 { Removes what a template string's layout adds to its text. chunks (of
   PName, replaced): the text between its interpolations, in order (line
@@ -576,6 +585,9 @@ begin
   lx.corbaInterfaces := false;
   lx.advancedRecords := false;
   lx.typeHelpers := false;
+  lx.delphiMode := false;
+  lx.mainFid := fid;
+  mapPut(delphiFiles, fid, nil);
   lx.raceChecks := false;
   lx.nullSafe := false;
   lx.nilPointers := false;
@@ -604,6 +616,15 @@ begin
   else
     defineSymbol(lx, 'P3_OBJFPC', true);
   defineCommandLine(lx);
+end;
+
+procedure lexStartInDelphiMode(var lx: TLexer);
+begin
+  lx.advancedRecords := true;
+  lx.typeHelpers := false;
+  lx.longStrings := true;
+  lx.delphiMode := true;
+  mapPut(delphiFiles, lx.mainFid, @delphiFiles);
 end;
 
 procedure formToken(var lx: TLexer; var t: TToken; k: TTokenKind; start: int64);
@@ -1951,6 +1972,37 @@ begin
                ''' is not supported; ignored', noRange, noRange);
 end;
 
+{ $mode delphi: as in Free Pascal, records have methods, a record helper
+  extends any type (and there are no type helpers) and `string` is an
+  ansistring; switches after it change that. What else differs between its
+  Delphi and objfpc modes is not done: the rest is as in objfpc mode. }
+procedure handleDelphiMode(var lx: TLexer; start: int64);
+begin
+  if lx.mode <> lmObjFPC then
+  begin
+    diagReport(sevWarning, locOf(lx, start),
+               'compiler directive ''$mode delphi'' needs --mode=objfpc; ignored',
+               noRange, noRange);
+    exit;
+  end;
+  if not lx.delphiMode and not delphiDefault then
+    diagReport(sevWarning, locOf(lx, start),
+               'compiler directive ''$mode delphi'' is supported in part: ' +
+               'records with methods, record helpers and long strings',
+               noRange, noRange);
+  lexStartInDelphiMode(lx);
+end;
+
+{ $mode objfpc in Delphi mode: as if that had not been there. }
+procedure endDelphiMode(var lx: TLexer);
+begin
+  lx.advancedRecords := false;
+  lx.typeHelpers := false;
+  lx.longStrings := false;
+  lx.delphiMode := false;
+  mapPut(delphiFiles, lx.mainFid, nil);
+end;
+
 procedure handleDirective(var lx: TLexer; start: int64; textStart, textEnd: int64);
 var
   p, b, e, partEnd: int64;
@@ -2301,6 +2353,16 @@ begin
       lx.longStrings := arg = 'on';
       exit;
     end;
+  end;
+  if (word = 'mode') and (lowerStr(copyChars(lx, b, e)) = 'delphi') then
+  begin
+    handleDelphiMode(lx, start);
+    exit;
+  end;
+  if lx.delphiMode and (word = 'mode') and (lowerStr(copyChars(lx, b, e)) = 'objfpc') then
+  begin
+    endDelphiMode(lx);
+    exit;
   end;
   if word = 'modeswitch' then
   begin

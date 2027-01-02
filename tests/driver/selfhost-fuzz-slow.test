@@ -1,0 +1,54 @@
+; utils/selfhost-fuzz.py: an input that takes a compiler more than --timeout is
+; compiled again by itself, with --alone-timeout. A slow one is no failure, and
+; its times are printed; one that does not finish then either is a hang; and a
+; slow one whose results differ is still reported. The compilers here are two
+; programs; the second waits, writes or never ends as the input's line says.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc %t/fake.pas -o %t/one.exe
+; RUN: %p3 --mode=objfpc -dOTHER %t/fake.pas -o %t/two.exe
+
+; RUN: python3 %S/../../utils/selfhost-fuzz.py --corpus --ref %t/one.exe --new %t/two.exe --jobs 2 --timeout 1 --alone-timeout 60 --out %t/out1 %t/slow | FileCheck --check-prefix=SLOW %s
+; SLOW: slow: input 0, from {{.*}}slow.txt: over 1 s beside others; alone: C++ {{[0-9.]+}} s, self-hosted {{[0-9.]+}} s
+; SLOW: 1 inputs run, 0 failures, 0 distinct
+
+; RUN: not python3 %S/../../utils/selfhost-fuzz.py --corpus --ref %t/one.exe --new %t/two.exe --jobs 2 --timeout 2 --alone-timeout 4 --out %t/out2 %t/hang | FileCheck --check-prefix=HANG %s
+; (the second input is not waited for again)
+; HANG: slow: input 0, from {{.*}}a.txt: over 2 s beside others; alone: C++ {{[0-9.]+}} s, self-hosted over 4 s
+; HANG-NOT: slow: input 1
+; HANG: hang-0 (2 times):
+; HANG-NEXT: hang: the self-hosted compiler
+; HANG: 2 inputs run, 2 failures, 1 distinct
+
+; RUN: not python3 %S/../../utils/selfhost-fuzz.py --corpus --ref %t/one.exe --new %t/two.exe --jobs 2 --timeout 1 --alone-timeout 60 --out %t/out3 %t/differ | FileCheck --check-prefix=DIFFER %s
+; DIFFER: slow: input 0
+; DIFFER: output-0 (1 times):
+; DIFFER-NEXT: output: first different line:
+; DIFFER: 1 inputs run, 1 failures, 1 distinct
+
+;--- slow/slow.txt
+slow
+;--- hang/a.txt
+hang
+;--- hang/b.txt
+hang
+;--- differ/differ.txt
+slow differ
+;--- fake.pas
+{$H+}
+program fake;
+uses SysUtils;
+var
+  F: Text;
+  What: string;
+begin
+  Assign(F, ParamStr(ParamCount));
+  Reset(F);
+  ReadLn(F, What);
+  Close(F);
+  {$ifdef OTHER}
+  if What = 'hang' then
+    while True do Sleep(1000);
+  if What = 'slow differ' then WriteLn('other');
+  if Copy(What, 1, 4) = 'slow' then Sleep(2000);
+  {$endif}
+end.

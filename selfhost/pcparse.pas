@@ -13,9 +13,9 @@ interface
 uses pcsys, pcutil, pcdiag, pclex, pcast;
 
 { Parses a whole program; always returns a (possibly partial) tree. }
-function parseProgram(fid: longint; mode: TLangMode): PDecl;
+function parseProgram(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 { Parses a unit file (Turbo/FPC); nil on a fatal syntax error. }
-function parseUnit(fid: longint; mode: TLangMode): PDecl;
+function parseUnit(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 { The main input: a unit if it starts with 'unit' (Turbo/FPC; isUnit is
   set, and the unit is parsed only if parseUnits), else a program. }
 function parseInput(fid: longint; mode: TLangMode; parseUnits: boolean;
@@ -60,7 +60,7 @@ type
   TGenericTokens = record
     toks: TPtrList; { of PToken }
     longStrings, advancedRecords, corbaInterfaces, inlineOn: boolean;
-    typeHelpers, scopedEnums, raceChecks, nullSafe, nilPointers: boolean;
+    typeHelpers, delphiMode, scopedEnums, raceChecks, nullSafe, nilPointers: boolean;
     packRecords: longint;
     resultSwitch, outSwitch, defaultParamsSwitch: boolean;
     { a generic type's: the next of its method implementations (a list
@@ -190,7 +190,8 @@ begin
     lexDeclareUnitName(l, PName(listGet(names, i)));
 end;
 
-procedure startParser(fid: longint; m: TLangMode);
+{ delphi: the file starts in Delphi mode (pclex.pas's delphiDefault) }
+procedure startParser(fid: longint; m: TLangMode; delphi: boolean);
 begin
   recordBodySkipped := false;
   recording := nil;
@@ -210,6 +211,8 @@ begin
   beforeDeclared := @loadPendingUses;
   mode := m;
   lexInit(lx, fid, m);
+  if delphi then
+    lexStartInDelphiMode(lx);
   hasPeek := false;
   listInit(ahead);
   aheadPos := 0;
@@ -977,9 +980,9 @@ begin
   parseProgramHere := p;
 end;
 
-function parseProgram(fid: longint; mode: TLangMode): PDecl;
+function parseProgram(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 begin
-  startParser(fid, mode);
+  startParser(fid, mode, delphi);
   parseProgram := parseProgramHere;
 end;
 
@@ -1207,7 +1210,7 @@ begin
   parseUnitHere := u;
 end;
 
-function parseUnit(fid: longint; mode: TLangMode): PDecl;
+function parseUnit(fid: longint; mode: TLangMode; delphi: boolean): PDecl;
 var
   savedLx: TLexer;
   savedMode: TLangMode;
@@ -1258,7 +1261,7 @@ begin
   savedTypeParams := genericTypeParams;
   savedUses := pendingUses;
   savedUnit := unitName;
-  startParser(fid, mode);
+  startParser(fid, mode, delphi);
   parseUnit := parseUnitHere;
   lx := savedLx;
   mode := savedMode;
@@ -1291,7 +1294,7 @@ end;
 function parseInput(fid: longint; mode: TLangMode; parseUnits: boolean;
                     var isUnit: boolean): PDecl;
 begin
-  startParser(fid, mode);
+  startParser(fid, mode, delphiDefault);
   isUnit := tok.kind = tkKwUnit;
   if isUnit and not parseUnits then
     parseInput := nil
@@ -1527,6 +1530,7 @@ begin
   toks^.corbaInterfaces := lx.corbaInterfaces;
   toks^.inlineOn := lx.inlineOn;
   toks^.typeHelpers := lx.typeHelpers;
+  toks^.delphiMode := lx.delphiMode;
   toks^.raceChecks := lx.raceChecks;
   toks^.nullSafe := lx.nullSafe;
   toks^.nilPointers := lx.nilPointers;
@@ -1548,6 +1552,7 @@ begin
   lx.corbaInterfaces := toks^.corbaInterfaces;
   lx.inlineOn := toks^.inlineOn;
   lx.typeHelpers := toks^.typeHelpers;
+  lx.delphiMode := toks^.delphiMode;
   lx.raceChecks := toks^.raceChecks;
   lx.nullSafe := toks^.nullSafe;
   lx.nilPointers := toks^.nilPointers;
@@ -3349,6 +3354,7 @@ begin
   toks^.corbaInterfaces := lx.corbaInterfaces;
   toks^.inlineOn := lx.inlineOn;
   toks^.typeHelpers := lx.typeHelpers;
+  toks^.delphiMode := lx.delphiMode;
   toks^.raceChecks := lx.raceChecks;
   toks^.nullSafe := lx.nullSafe;
   toks^.nilPointers := lx.nilPointers;
@@ -3588,6 +3594,7 @@ begin
   lx.corbaInterfaces := toks^.corbaInterfaces;
   lx.inlineOn := toks^.inlineOn;
   lx.typeHelpers := toks^.typeHelpers;
+  lx.delphiMode := toks^.delphiMode;
   lx.raceChecks := toks^.raceChecks;
   lx.nullSafe := toks^.nullSafe;
   lx.nilPointers := toks^.nilPointers;
@@ -4699,7 +4706,7 @@ end;
   members: visibility words, method headings, class method headings,
   properties and constant parts. After `type` (objfpc, $modeswitch
   typehelpers), or after `record` for a record helper (objfpc, $modeswitch
-  advancedrecords) }
+  advancedrecords; for any type in $mode delphi) }
 { In a class var section: identList ":" type ";" (with hints), as class
   variables of visibility vis added to members. }
 function parseClassVarNames(var members: TPtrList; vis: TVisibility): boolean;
@@ -4959,6 +4966,7 @@ begin
   ts^.helperFor := extended;
   ts^.helperMembers := members;
   ts^.helperIsRecord := isRecord;
+  ts^.helperAnyType := lx.delphiMode;
   parseTypeHelper := ts;
 end;
 
@@ -9436,7 +9444,7 @@ begin
       begin
         n := literalNode(tok);
         consumeToken;
-        if (n^.kind = nkStringLit) and lx.typeHelpers and (tok.kind = tkPeriod) then
+        if (n^.kind = nkStringLit) and (lx.typeHelpers or lx.delphiMode) and (tok.kind = tkPeriod) then
           exit(parseSelectors(n)); { 'abc'.ToUpper }
         exit(n);
       end;

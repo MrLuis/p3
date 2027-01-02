@@ -1,0 +1,35 @@
+; The program that computes a constant has the mode of the file the function is
+; in, here {$mode delphi} (tests/run/mode-delphi.test): `string` is long there.
+; RUN: rm -rf %t && split-file %s %t
+; RUN: cd %t && %p3 --mode=objfpc -d FPC long.pas -o long && ./long | FileCheck --check-prefix=LONG %s
+; RUN: cd %t && %p3 --mode=objfpc long.pas -o short && ./short | FileCheck --check-prefix=SHORT %s
+; LONG: {{^300$}}
+; SHORT: {{^255$}}
+
+;--- proj.inc
+{$ifdef FPC}
+  {$MODE Delphi}
+{$endif}
+
+;--- long.pas
+program long;
+
+{$I proj.inc}
+
+function LongLength: longint; compiletime;
+var
+  t: string;
+  k: longint;
+begin
+  t := '';
+  for k := 1 to 300 do
+    t := t + 'x';
+  Result := Length(t);
+end;
+
+const
+  Long = LongLength();
+
+begin
+  writeln(Long);
+end.

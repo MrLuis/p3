@@ -159,6 +159,8 @@ class Driver {
   /// The pipeline of run() without the report; --verbose.
   int runCompilation();
   std::vector<SafetyMark> SafetyMarks;
+  /// The sources in Delphi mode ({$mode delphi}, --mode=delphi).
+  std::set<FileID> DelphiFiles;
   /// The asm blocks of the module being compiled.
   std::vector<AsmUse> AsmUses;
   void printVerbose(int Status, double Seconds);
