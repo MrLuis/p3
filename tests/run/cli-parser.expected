@@ -1,0 +1,5 @@
+cmd=serve verbose=TRUE host=0.0.0.0 port=9000 poslen=1 pos0=--literal
+cmd= verbose=FALSE set=TRUE host=127.0.0.1 port=9090 pos0=file.txt
+help=TRUE hasusage=TRUE
+badint=TRUE
+unknown=TRUE
