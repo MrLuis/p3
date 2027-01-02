@@ -74,6 +74,16 @@ type
     ptr: PType;
   end;
 
+  { a class whose declaration is being checked, and its parent: the constants
+    and types it has declared so far are in members, as they become members
+    of c only with the whole class }
+  POpenClass = ^TOpenClass;
+  TOpenClass = record
+    c: PType;
+    members: PScope;
+    parent: PType;
+  end;
+
   PPendingGoto = ^TPendingGoto;
   TPendingGoto = record
     stmt: PNode;
@@ -141,6 +151,9 @@ var
   compoundResultVar: PDecl;
   tobjectType: PType;
   pendingClasses: TPtrList;
+  { of POpenClass: the classes whose declarations are being checked, innermost
+    last }
+  openClasses: TPtrList;
   pendingInterfaces: TPtrList; { interfaces declared forward (type decls) }
   { exceptions (objfpc): the predeclared class Exception; the exception
     handlers around the statement being checked (a bare raise needs one);
@@ -6480,7 +6493,7 @@ end;
 function checkLabel(l: PCaseLabel; selTy: PType; const what: string): boolean; forward;
 function resolveType(ts: PTypeSpec; declName: PName): PType; forward;
 procedure checkStaticAsserts(const asserts: TPtrList); forward;
-function lookupMemberPath(const quals: TPtrList; const name: TIdent): PDecl; forward;
+function lookupNamed(ts: PTypeSpec): PDecl; forward;
 function vectorScalarBytes(t: PType): longint; forward;
 function booleanVector(n: int64; scalable: boolean): PType; forward;
 
@@ -6865,9 +6878,9 @@ begin
       buildType := tyUntypedT;
     tsNamed:
       begin
+        d := lookupNamed(ts);
         if ts^.tquals.count > 0 then { TOuter.TInner }
         begin
-          d := lookupMemberPath(ts^.tquals, ts^.tname);
           if d = nil then
             exit;
           if d^.kind = dkType then
@@ -6884,7 +6897,6 @@ begin
           noteDeclaredHere(d);
           exit;
         end;
-        d := lookup(ts^.tname.name);
         if (d <> nil) and (d^.kind = dkType) then
           warnHints(d, ts^.tname);
         if d = nil then
@@ -8215,17 +8227,45 @@ begin
   end;
 end;
 
+{ The open class that is c, or nil. }
+function findOpenClass(c: PType): POpenClass;
+var
+  i: longint;
+  o: POpenClass;
+begin
+  findOpenClass := nil;
+  for i := 0 to openClasses.count - 1 do
+  begin
+    o := POpenClass(listGet(openClasses, i));
+    if o^.c = c then
+      exit(o);
+  end;
+end;
+
+procedure errUndefinedClass(const id: TIdent);
+begin
+  ms('class ''');
+  maN(id.spelling);
+  ma(''' is not defined yet (only declared forward)');
+  errR(id.loc, identRange(id));
+end;
+
 { The member name of the class or advanced record that quals name (TOuter,
-  TOuter.TInner, ...); nil after a diagnostic. }
-function lookupMemberPath(const quals: TPtrList; const name: TIdent): PDecl;
+  TOuter.TInner, ...); nil after a diagnostic. path: what the names
+  of quals are, of PDecl. }
+function lookupMemberPath(const quals: TPtrList; const name: TIdent;
+                          var path: TPtrList): PDecl;
 var
   c, owner, t: PType;
   d: PDecl;
   i: longint;
   id: TIdent;
+  opened: POpenClass; { c's, while its declaration is checked }
 begin
   lookupMemberPath := nil;
+  listInit(path);
   c := nil;
+  opened := nil;
   for i := 0 to quals.count do
   begin
     if i < quals.count then
@@ -8244,8 +8284,17 @@ begin
     end
     else
     begin
+      { (a class being checked can use all that it has declared so far) }
       owner := nil;
-      d := findMember(c, id.name, owner);
+      d := nil;
+      if opened <> nil then
+      begin
+        d := scopeLookupOwn(opened^.members, id.name);
+        if d = nil then
+          d := findMember(opened^.parent, id.name, owner);
+      end
+      else
+        d := findMember(c, id.name, owner);
       if d = nil then
       begin
         ms('no member named ''');
@@ -8263,6 +8312,7 @@ begin
     end;
     if i = quals.count then
       exit(d);
+    listAdd(path, d);
     t := nil;
     if d^.kind = dkType then
       t := d^.declType;
@@ -8282,7 +8332,30 @@ begin
       end;
       exit;
     end;
+    opened := findOpenClass(c);
+    if (opened = nil) and (c^.classRecord = nil) and not c^.classDefined then
+    begin
+      errUndefinedClass(id);
+      exit;
+    end;
   end;
+end;
+
+{ What the type name ts (name, unit.name, TOuter.TInner) is. Nil if there is
+  none: reported for a name with enclosing classes only. }
+function lookupNamed(ts: PTypeSpec): PDecl;
+var
+  d: PDecl;
+begin
+  if ts^.tquals.count = 0 then
+    d := lookup(ts^.tname.name)
+  else { TOuter.TInner }
+  begin
+    d := lookupMemberPath(ts^.tquals, ts^.tname, ts^.tqualDecls);
+    if d <> nil then
+      listAdd(ts^.tqualDecls, d);
+  end;
+  lookupNamed := d;
 end;
 
 { Resolves the pointer types since mark whose targets are visible now
@@ -8457,24 +8530,13 @@ begin
   listClear(pendingInterfaces);
 end;
 
-{ The defined class named id (a parent class or a method's class), or nil
-  after a diagnostic. }
-function lookupClass(const id: TIdent): PType;
+{ The defined class that d (not nil), which id names, is; or nil after a
+  diagnostic. }
+function classNamed(d: PDecl; const id: TIdent): PType;
 var
-  d: PDecl;
   c: PType;
 begin
-  lookupClass := nil;
-  d := lookup(id.name);
-  if d = nil then
-  begin
-    ms('unknown class name ''');
-    maN(id.spelling);
-    ma('''');
-    maDidYouMean(id.name);
-    errR(id.loc, identRange(id));
-    exit;
-  end;
+  classNamed := nil;
   if (d^.kind = dkType) and (d^.declType <> nil) and isError(d^.declType) then
     exit;
   c := nil;
@@ -8492,13 +8554,30 @@ begin
   end;
   if not c^.classDefined then
   begin
-    ms('class ''');
+    errUndefinedClass(id);
+    exit;
+  end;
+  classNamed := c;
+end;
+
+{ The defined class named id (a parent class or a method's class), or nil
+  after a diagnostic. }
+function lookupClass(const id: TIdent): PType;
+var
+  d: PDecl;
+begin
+  lookupClass := nil;
+  d := lookup(id.name);
+  if d = nil then
+  begin
+    ms('unknown class name ''');
     maN(id.spelling);
-    ma(''' is not defined yet (only declared forward)');
+    ma('''');
+    maDidYouMean(id.name);
     errR(id.loc, identRange(id));
     exit;
   end;
-  lookupClass := c;
+  lookupClass := classNamed(d, id);
 end;
 
 { The hidden parameter Self of method r of class c. }
@@ -9122,23 +9201,13 @@ begin
   defineInterfaceMembers(t, ts);
 end;
 
-{ The defined interface named id, or nil after a diagnostic. }
-function lookupInterface(const id: TIdent): PType;
+{ The defined interface that d (not nil), which id names, is; or nil after a
+  diagnostic. }
+function interfaceNamed(d: PDecl; const id: TIdent): PType;
 var
-  d: PDecl;
   t: PType;
 begin
-  lookupInterface := nil;
-  d := lookup(id.name);
-  if d = nil then
-  begin
-    ms('unknown interface name ''');
-    maN(id.spelling);
-    ma('''');
-    maDidYouMean(id.name);
-    errR(id.loc, identRange(id));
-    exit;
-  end;
+  interfaceNamed := nil;
   if (d^.kind = dkType) and (d^.declType <> nil) and isError(d^.declType) then
     exit;
   t := nil;
@@ -9162,7 +9231,26 @@ begin
     errR(id.loc, identRange(id));
     exit;
   end;
-  lookupInterface := t;
+  interfaceNamed := t;
+end;
+
+{ The defined interface named id, or nil after a diagnostic. }
+function lookupInterface(const id: TIdent): PType;
+var
+  d: PDecl;
+begin
+  lookupInterface := nil;
+  d := lookup(id.name);
+  if d = nil then
+  begin
+    ms('unknown interface name ''');
+    maN(id.spelling);
+    ma('''');
+    maDidYouMean(id.name);
+    errR(id.loc, identRange(id));
+    exit;
+  end;
+  lookupInterface := interfaceNamed(d, id);
 end;
 
 { The method name of interface i or its nearest ancestor declaring it (the
@@ -9185,13 +9273,21 @@ begin
   end;
 end;
 
-{ specialize IGen<...> in a class's or interface's heading: the interface
-  it is, or nil after a diagnostic. }
+{ specialize IGen<...> or TOuter.IFoo in a class's or interface's heading:
+  the interface it is, or nil after a diagnostic. }
 function specializedInterface(const id: TIdent; spec: PTypeSpec): PType;
 var
   t: PType;
+  d: PDecl;
 begin
   specializedInterface := nil;
+  if spec^.kind = tsNamed then { TOuter.IFoo }
+  begin
+    d := lookupNamed(spec);
+    if d <> nil then
+      specializedInterface := interfaceNamed(d, id);
+    exit;
+  end;
   t := resolveType(spec, nil);
   if isError(t) then
     exit;
@@ -9346,7 +9442,7 @@ begin
   i^.intfCOM := not ts^.isCorba;
   if identValid(ts^.intfParentName) then
   begin
-    if ts^.intfParentSpec <> nil then { interface(specialize IBase<T>) }
+    if ts^.intfParentSpec <> nil then { (specialize IBase<T>), (TOuter.IBase) }
       parentIntf := specializedInterface(ts^.intfParentName, ts^.intfParentSpec)
     else if ts^.intfParentName.name = intern(lowerStr(nameStr(i^.declName))) then
     begin
@@ -9496,17 +9592,16 @@ var
   savedScope, memberScope: PScope;
   savedPrefix: PName;
   pendingClassMark, pendingPointerMark: longint;
+  opened: POpenClass;
 
-  { the interfaces class(TParent, I1, I2) lists }
-  procedure addListed(id: PIdent; spec: PTypeSpec);
+  intfId: PIdent;
+  spec: PTypeSpec;
+
+  { the interface t (nil: none) in class(TParent, I1, I2), named id }
+  procedure addListed(id: PIdent; t: PType);
   var
-    t: PType;
     j: longint;
   begin
-    if spec <> nil then
-      t := specializedInterface(id^, spec)
-    else
-      t := lookupInterface(id^);
     if t = nil then
       exit;
     for j := 0 to listed.count - 1 do
@@ -9527,11 +9622,25 @@ begin
   parentClass := tobjectType;
   listInit(listed);
   listInit(listedWhere);
-  if ts^.classParentSpec <> nil then { class(specialize TBase<T>) }
+  if (ts^.classParentSpec <> nil) and (ts^.classParentSpec^.kind = tsNamed) then
+  begin { class(TOuter.TInner) }
+    td := lookupNamed(ts^.classParentSpec);
+    if (td <> nil) and (td^.kind = dkType) and (td^.declType <> nil) and
+       (td^.declType^.kind = tyInterface) then
+      addListed(@ts^.parentName, interfaceNamed(td, ts^.parentName))
+    else if td <> nil then
+    begin
+      pc := classNamed(td, ts^.parentName);
+      if pc <> nil then
+        parentClass := pc;
+    end;
+  end
+  else if ts^.classParentSpec <> nil then { class(specialize TBase<T>) }
   begin
     pt := resolveType(ts^.classParentSpec, nil);
     if pt^.kind = tyInterface then
-      addListed(@ts^.parentName, ts^.classParentSpec)
+      addListed(@ts^.parentName,
+                specializedInterface(ts^.parentName, ts^.classParentSpec))
     else if (pt^.kind = tyClass) and (pt^.classHelperFor = nil) and
             (pt^.classRecord = nil) then
       parentClass := pt
@@ -9557,7 +9666,7 @@ begin
     end
     else if (td <> nil) and (td^.declType <> nil) and
             (td^.declType^.kind = tyInterface) then
-      addListed(@ts^.parentName, nil)
+      addListed(@ts^.parentName, lookupInterface(ts^.parentName))
     else
     begin
       pc := lookupClass(ts^.parentName);
@@ -9566,11 +9675,16 @@ begin
     end;
   end;
   for k := 0 to ts^.interfaceNames.count - 1 do
+  begin
+    intfId := PIdent(listGet(ts^.interfaceNames, k));
+    spec := nil;
     if k < ts^.classIntfSpecs.count then
-      addListed(PIdent(listGet(ts^.interfaceNames, k)),
-                PTypeSpec(listGet(ts^.classIntfSpecs, k)))
+      spec := PTypeSpec(listGet(ts^.classIntfSpecs, k));
+    if spec <> nil then
+      addListed(intfId, specializedInterface(intfId^, spec))
     else
-      addListed(PIdent(listGet(ts^.interfaceNames, k)), nil);
+      addListed(intfId, lookupInterface(intfId^));
+  end;
   { the objects of COM interfaces are reference counted by
     TInterfacedObject }
   for k := 0 to listed.count - 1 do
@@ -9602,6 +9716,11 @@ begin
   memberScope := newScope(newNestedScope(cur, parentClass));
   cur := memberScope;
   nestPrefix := c^.declName;
+  opened := POpenClass(arenaAlloc(sizeof(TOpenClass)));
+  opened^.c := c;
+  opened^.members := memberScope;
+  opened^.parent := parentClass;
+  listAdd(openClasses, opened);
   pendingClassMark := pendingClasses.count;
   pendingPointerMark := pendingPointers.count;
   for i := 0 to ts^.memberList.count - 1 do
@@ -9764,6 +9883,7 @@ begin
   cur := savedScope;
   nestPrefix := savedPrefix;
   defineClass(c, parentClass, members, fields, vtable, curModule);
+  listPop(openClasses);
   { the interfaces: the parent's (with this class's overrides), then its own }
   listInit(impls);
   for k := 0 to parentClass^.classInterfaces.count - 1 do
@@ -10617,6 +10737,7 @@ end;
 
 procedure declareMethodBody(r: PDecl);
 var
+  outerDecls: TPtrList;
   c, rt, convRT, t, declared: PType;
   m, p, x, match, td: PDecl;
   i: longint;
@@ -10635,7 +10756,7 @@ begin
   c := nil;
   if r^.outerClassNames.count > 0 then { TOuter.TInner.Bar }
   begin
-    td := lookupMemberPath(r^.outerClassNames, r^.methodClassName);
+    td := lookupMemberPath(r^.outerClassNames, r^.methodClassName, outerDecls);
     if (td <> nil) and (td^.kind <> dkType) then
       td := nil;
     t := nil;
@@ -12467,6 +12588,7 @@ function instantiateMethod(const name: TIdent; g: PDecl; const types: TPtrList):
   procedure), the types being checked in each specialization. }
 procedure declareGenericMethodBody(r: PDecl);
 var
+  outerDecls: TPtrList;
   c, t: PType;
   td, m, a, b: PDecl;
   i: longint;
@@ -12475,7 +12597,7 @@ begin
   c := nil;
   if r^.outerClassNames.count > 0 then
   begin
-    td := lookupMemberPath(r^.outerClassNames, r^.methodClassName);
+    td := lookupMemberPath(r^.outerClassNames, r^.methodClassName, outerDecls);
     if (td <> nil) and (td^.kind = dkType) then
     begin
       t := td^.declType;
@@ -17596,6 +17718,7 @@ begin
   indexBase := nil;
   listInit(pendingIndexes);
   listInit(pendingClasses);
+  listInit(openClasses);
   standard := newScope(nil);
   cur := standard;
   declareStandardScope;

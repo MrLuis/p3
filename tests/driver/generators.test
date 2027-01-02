@@ -47,3 +47,9 @@
 ; NOTGEN: is not a source generator
 ; MISSING: cannot open generator
 ; AST: ProgramDecl 'jsongenerator' generator 'serializable'
+;
+; The parent of a class is in the model as it is written.
+; RUN: %p3 --mode=objfpc --emit-model=describe %S/Inputs/generators/parents.pas | FileCheck --check-prefix=PARENT %s
+; PARENT: type{{.}}TPlain{{.}}class{{.}}TBase{{.}}
+; PARENT: type{{.}}TNested{{.}}class{{.}}TOuter.TInner{{.}}
+; PARENT: type{{.}}TUnit{{.}}class{{.}}SysUtils.Exception{{.}}

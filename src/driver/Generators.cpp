@@ -268,7 +268,10 @@ public:
       if (CS->isForward())
         return;
       Kind = "class";
-      Parent = CS->getParent().isValid() ? CS->getParent().Spelling.str() : "";
+      if (llvm::isa_and_nonnull<NamedTypeSpec>(CS->getParentSpec()))
+        Parent = typeText(CS->getParentSpec()); // TOuter.TInner
+      else if (CS->getParent().isValid())
+        Parent = CS->getParent().Spelling.str();
       All.append(CS->getMembers().begin(), CS->getMembers().end());
     } else if (llvm::isa<EnumTypeSpec>(TS)) {
       Kind = "enum";

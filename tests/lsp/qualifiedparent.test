@@ -1,0 +1,49 @@
+; p3-lsp: every part of a qualified type name, in a class's heading
+; (class(Acme.Kit.TGraph.TPass.TStep)) and elsewhere, is a use of what it
+; names: go to definition, hover, references, and rename of an outer class and
+; of a nested one. Applied, the renamed project compiles.
+; REQUIRES: lsp
+; RUN: rm -rf %t %t.10 %t.11 && mkdir -p %t && cp -r %S/Inputs/qualifiedparent/. %t
+; RUN: %lsp-session %t %S/Inputs/qualifiedparent.transcript --debounce-ms=20 > %t.out
+; RUN: FileCheck %s < %t.out
+;
+; CHECK: "diagnostics": [], "uri": "{{[^"]*}}/main.pas"
+; CHECK: "id": 2
+; CHECK-SAME: "start": {"character": 2, "line": 5}}, "uri": "@URI@/acme.kit.pas"
+; CHECK: "id": 3
+; CHECK-SAME: "start": {"character": 6, "line": 13}}, "uri": "@URI@/acme.kit.pas"
+; CHECK: "id": 4
+; CHECK-SAME: "start": {"character": 5, "line": 0}}, "uri": "@URI@/acme.kit.pas"
+; CHECK: "id": 5
+; CHECK-SAME: "start": {"character": 2, "line": 5}}, "uri": "@URI@/acme.kit.pas"
+; CHECK: "id": 6
+; CHECK-SAME: "start": {"character": 6, "line": 7}}, "uri": "@URI@/acme.kit.pas"
+; CHECK: "id": 7
+; CHECK-SAME: "start": {"character": 10, "line": 10}}, "uri": "@URI@/acme.kit.pas"
+; CHECK: "id": 8
+; CHECK-SAME: type TPass = class
+; TPass: its declaration, class(TGraph.TPass), its method, and in the program
+; class(Acme.Kit.TGraph.TPass.TStep) and two variables
+; CHECK: "id": 9
+; CHECK-SAME: "start": {"character": 6, "line": 7}}, "uri": "@URI@/acme.kit.pas"
+; CHECK-SAME: "start": {"character": 29, "line": 13}}, "uri": "@URI@/acme.kit.pas"
+; CHECK-SAME: "start": {"character": 16, "line": 27}}, "uri": "@URI@/acme.kit.pas"
+; CHECK-SAME: "start": {"character": 31, "line": 8}}, "uri": "@URI@/main.pas"
+; CHECK-SAME: "start": {"character": 17, "line": 9}}, "uri": "@URI@/main.pas"
+; CHECK-SAME: "start": {"character": 12, "line": 21}}, "uri": "@URI@/main.pas"
+; CHECK: "id": 10
+; CHECK-SAME: "result"
+; CHECK: "id": 11
+; CHECK-SAME: "result"
+; CHECK: exit: 0
+;
+; RUN: cp -r %t %t.10 && %lsp-apply %t.10 %t.out 10
+; RUN: FileCheck --check-prefix=OUTER %s < %t.10/main.pas
+; OUTER: TSide = class(TFigure.TCurve)
+; OUTER-NEXT: Ends: array[0..1] of TFigure.TEdge;
+; RUN: cd %t.10 && %p3 --mode=objfpc --check main.pas
+; RUN: cp -r %t %t.11 && %lsp-apply %t.11 %t.out 11
+; RUN: FileCheck --check-prefix=INNER %s < %t.11/main.pas
+; INNER: TFog = class(Acme.Kit.TGraph.TStage.TStep)
+; INNER-NEXT: Next: TGraph.TStage;
+; RUN: cd %t.11 && %p3 --mode=objfpc --check main.pas

@@ -2061,7 +2061,19 @@ end.
 ```
 
 The unit may also stand before a parent class or an interface
-(`class(classes.TStringList)`) and the class of a handler (`on E: shapes.EShape do`).
+(`class(classes.TStringList)`), the class of a handler (`on E: shapes.EShape do`)
+or of a class reference (`class of classes.TStringList`), the type a pointer
+points to (`^shapes.TPoint`), the parent of a type or record helper, and the
+bounds of a subrange (`shapes.Low..shapes.High`). Not yet: a generic after
+`specialize`.
+
+A parent class or an interface can also be a type that a class or a record
+declares (`--mode=objfpc`), with the unit in front or not: `class(TGraph.TPass)`,
+`class(Graphs.TGraph.TPass, TGraph.IRunner)`, `interface(TGraph.IRunner)`. (An
+interface cannot be declared in a class yet: `IRunner` is an alias there,
+`type IRunner = IOther;`.) The type must be complete and visible at that place:
+the class in whose body the heading is can be used for what it has declared so
+far, but not as the parent itself.
 
 Delphi's unit scope names `System.` and `Winapi.` may be written in front of a
 unit, in `uses` and before a name: `uses System.SysUtils` is `uses sysutils`,

@@ -721,8 +721,10 @@ void Checker::addNestedMembers(ClassType *Outer, TypeDecl *TD,
 /// The member Name of the class or advanced record that Quals name
 /// (TOuter, TOuter.TInner, ...); null after a diagnostic.
 Decl *Checker::lookupMemberPath(llvm::ArrayRef<Identifier> Quals,
-                       const Identifier &Name){
+                       const Identifier &Name,
+                       llvm::SmallVectorImpl<Decl *> *Path){
   ClassType *C = nullptr;
+  const OpenClass *Open = nullptr; // C's, while its declaration is checked
   for (size_t I = 0; I <= Quals.size(); ++I) {
     const Identifier &Id = I < Quals.size() ? Quals[I] : Name;
     Decl *D;
@@ -734,8 +736,11 @@ Decl *Checker::lookupMemberPath(llvm::ArrayRef<Identifier> Quals,
       }
       Used.insert(D);
     } else {
+      // (a class being checked can use all that it has declared so far)
       const ClassType *Owner = nullptr;
-      D = C->findMember(Id.Name, &Owner);
+      D = Open ? Open->Members->lookupOwn(Id.Name) : nullptr;
+      if (!D)
+        D = (Open ? Open->Parent : C)->findMember(Id.Name, &Owner);
       if (!D) {
         Diags.error(Id.Loc,
                     "no member named '" + Id.Spelling + "' in " +
@@ -748,6 +753,8 @@ Decl *Checker::lookupMemberPath(llvm::ArrayRef<Identifier> Quals,
     }
     if (I == Quals.size())
       return D;
+    if (Path)
+      Path->push_back(D);
     auto *TD = llvm::dyn_cast<TypeDecl>(D);
     Type *T = TD ? TD->getType() : nullptr;
     C = llvm::dyn_cast_or_null<ClassType>(T);
@@ -761,8 +768,29 @@ Decl *Checker::lookupMemberPath(llvm::ArrayRef<Identifier> Quals,
                     {Id.getRange()});
       return nullptr;
     }
+    auto It = llvm::find_if(OpenClasses,
+                            [&](const OpenClass &O) { return O.C == C; });
+    Open = It == OpenClasses.end() ? nullptr : It;
+    if (!Open && !C->getRecord() && !C->isDefined()) {
+      diagUndefinedClass(Id);
+      return nullptr;
+    }
   }
   return nullptr;
+}
+
+
+Decl *Checker::lookupNamed(NamedTypeSpec *TS){
+  Decl *D;
+  if (TS->getQualifiers().empty()) {
+    D = Cur->lookup(TS->getName().Name);
+  } else { // TOuter.TInner
+    llvm::SmallVector<Decl *, 2> Path;
+    D = lookupMemberPath(TS->getQualifiers(), TS->getName(), &Path);
+    TS->setQualifierDecls(Ctx.copyArray<Decl *>(Path));
+  }
+  TS->setDecl(D);
+  return D;
 }
 
 
@@ -1278,10 +1306,13 @@ void Checker::declareInterface(TypeDecl *TD, InterfaceTypeSpec *IS){
 }
 
 
-/// The interface named Id, or null after a diagnostic.
-/// specialize IGen<...> in a class's or interface's heading: the
-/// interface it is, or null after a diagnostic.
+/// specialize IGen<...> or TOuter.IFoo in a class's or interface's heading:
+/// the interface it is, or null after a diagnostic.
 InterfaceType *Checker::specializedInterface(const Identifier &Id, TypeSpec *Spec){
+  if (auto *NS = llvm::dyn_cast<NamedTypeSpec>(Spec)) { // TOuter.IFoo
+    Decl *D = lookupNamed(NS);
+    return D ? interfaceNamed(D, Id) : nullptr;
+  }
   Type *T = resolveType(Spec);
   if (T->isError())
     return nullptr;
@@ -1310,6 +1341,11 @@ InterfaceType *Checker::lookupInterface(const Identifier &Id){
                 {Id.getRange()});
     return nullptr;
   }
+  return interfaceNamed(D, Id);
+}
+
+
+InterfaceType *Checker::interfaceNamed(Decl *D, const Identifier &Id){
   auto *TD = llvm::dyn_cast<TypeDecl>(D);
   if (TD && TD->getType() && TD->getType()->isError())
     return nullptr;
@@ -1347,7 +1383,7 @@ void Checker::defineInterface(InterfaceType *I, InterfaceTypeSpec *IS){
   I->setCOM(!IS->isCorba());
   if (IS->getParent().isValid()) {
     const Identifier &PId = IS->getParent();
-    if (IS->getParentSpec()) // interface(specialize IBase<T>)
+    if (IS->getParentSpec()) // (specialize IBase<T>), (TOuter.IBase)
       Parent = specializedInterface(PId, IS->getParentSpec());
     else if (PId.Name == I->getDeclName().lower())
       Diags.error(PId.Loc,
@@ -1538,6 +1574,11 @@ ClassType *Checker::lookupClass(const Identifier &Id){
                 {Id.getRange()});
     return nullptr;
   }
+  return classNamed(D, Id);
+}
+
+
+ClassType *Checker::classNamed(Decl *D, const Identifier &Id){
   auto *TD = llvm::dyn_cast<TypeDecl>(D);
   if (TD && TD->getType() && TD->getType()->isError())
     return nullptr;
@@ -1549,13 +1590,18 @@ ClassType *Checker::lookupClass(const Identifier &Id){
     return nullptr;
   }
   if (!C->isDefined()) {
-    Diags.error(Id.Loc,
-                "class '" + Id.Spelling + "' is not defined yet (only declared "
-                "forward)",
-                {Id.getRange()});
+    diagUndefinedClass(Id);
     return nullptr;
   }
   return C;
+}
+
+
+void Checker::diagUndefinedClass(const Identifier &Id){
+  Diags.error(Id.Loc,
+              "class '" + Id.Spelling + "' is not defined yet (only declared "
+              "forward)",
+              {Id.getRange()});
 }
 
 
@@ -1591,8 +1637,7 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
   // class(TParent, I1, I2): the interfaces it implements (the first name
   // may be one too).
   llvm::SmallVector<std::pair<InterfaceType *, const Identifier *>, 2> Listed;
-  auto AddInterface = [&](const Identifier &Id, TypeSpec *Spec) {
-    InterfaceType *I = Spec ? specializedInterface(Id, Spec) : lookupInterface(Id);
+  auto AddInterface = [&](const Identifier &Id, InterfaceType *I) {
     if (!I)
       return;
     for (auto &[J, _] : Listed)
@@ -1604,11 +1649,20 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
       }
     Listed.push_back({I, &Id});
   };
-  if (TypeSpec *PS = CS->getParentSpec()) { // class(specialize TBase<T>)
-    const Identifier &PId = CS->getParent();
+  const Identifier &PId = CS->getParent();
+  TypeSpec *PS = CS->getParentSpec();
+  if (auto *NS = llvm::dyn_cast_or_null<NamedTypeSpec>(PS)) {
+    // class(TOuter.TInner)
+    Decl *D = lookupNamed(NS);
+    auto *TD = llvm::dyn_cast_or_null<TypeDecl>(D);
+    if (TD && llvm::isa_and_nonnull<InterfaceType>(TD->getType()))
+      AddInterface(PId, interfaceNamed(D, PId));
+    else if (ClassType *P = D ? classNamed(D, PId) : nullptr)
+      Parent = P;
+  } else if (PS) { // class(specialize TBase<T>)
     Type *T = resolveType(PS);
     if (llvm::isa<InterfaceType>(T))
-      AddInterface(PId, PS);
+      AddInterface(PId, specializedInterface(PId, PS));
     else if (auto *P = llvm::dyn_cast<ClassType>(T); P && !P->isHelper() &&
                                                       !P->getRecord())
       Parent = P;
@@ -1616,21 +1670,23 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
       Diags.error(PS->getBeginLoc(),
                   quoted(T) + " is not a class or interface type",
                   {PS->getRange()});
-  } else if (CS->getParent().isValid()) {
-    const Identifier &PId = CS->getParent();
+  } else if (PId.isValid()) {
     auto *TD = llvm::dyn_cast_or_null<TypeDecl>(Cur->lookup(PId.Name));
     if (PId.Name == C->getDeclName().lower()) {
       Diags.error(PId.Loc,
                   "class '" + C->getName() + "' cannot inherit from itself",
                   {PId.getRange()});
     } else if (TD && llvm::isa_and_nonnull<InterfaceType>(TD->getType())) {
-      AddInterface(PId, nullptr);
+      AddInterface(PId, lookupInterface(PId));
     } else if (ClassType *P = lookupClass(PId)) {
       Parent = P;
     }
   }
-  for (size_t K = 0; K < CS->getInterfaces().size(); ++K)
-    AddInterface(CS->getInterfaces()[K], CS->getInterfaceSpec(K));
+  for (size_t K = 0; K < CS->getInterfaces().size(); ++K) {
+    const Identifier &Id = CS->getInterfaces()[K];
+    TypeSpec *Spec = CS->getInterfaceSpec(K);
+    AddInterface(Id, Spec ? specializedInterface(Id, Spec) : lookupInterface(Id));
+  }
   // The objects of COM interfaces are reference counted by
   // TInterfacedObject.
   for (auto &[I, Where] : Listed)
@@ -1658,6 +1714,7 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
   llvm::StringRef SavedPrefix = NestPrefix;
   Cur = &MemberScope;
   NestPrefix = C->getDeclName();
+  OpenClasses.push_back({C, &MemberScope, Parent});
   size_t PendingClassMark = PendingClasses.size();
   size_t PendingPointerMark = PendingPointers.size();
   for (Decl *M : CS->getMembers()) {
@@ -1788,6 +1845,7 @@ void Checker::defineClass(ClassType *C, ClassTypeSpec *CS){
   C->define(Parent, Ctx.copyArray<Decl *>(Members),
             Ctx.copyArray<FieldDecl *>(Fields),
             Ctx.copyArray<RoutineDecl *>(VTable), CurModule);
+  OpenClasses.pop_back();
   Cur = SavedScope;
   NestPrefix = SavedPrefix;
   // The interfaces: the parent's (with this class's overrides), then its own.

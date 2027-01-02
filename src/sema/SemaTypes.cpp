@@ -1123,13 +1123,12 @@ Type *Checker::buildType(TypeSpec *TS){
   case TypeSpec::TS_Untyped:
     return Ctx.getUntypedType();
   case TypeSpec::TS_Named: {
-    const Identifier &Id = llvm::cast<NamedTypeSpec>(TS)->getName();
-    if (auto Quals = llvm::cast<NamedTypeSpec>(TS)->getQualifiers();
-        !Quals.empty()) { // TOuter.TInner
-      Decl *D = lookupMemberPath(Quals, Id);
+    auto *NS = llvm::cast<NamedTypeSpec>(TS);
+    const Identifier &Id = NS->getName();
+    Decl *D = lookupNamed(NS);
+    if (!NS->getQualifiers().empty()) { // TOuter.TInner
       if (!D)
         return errorType();
-      llvm::cast<NamedTypeSpec>(TS)->setDecl(D);
       if (auto *TD = llvm::dyn_cast<TypeDecl>(D)) {
         warnHints(TD, Id);
         return TD->getType() ? TD->getType() : errorType();
@@ -1141,8 +1140,6 @@ Type *Checker::buildType(TypeSpec *TS){
       noteDeclaredHere(D);
       return errorType();
     }
-    Decl *D = Cur->lookup(Id.Name);
-    llvm::cast<NamedTypeSpec>(TS)->setDecl(D);
     if (llvm::isa_and_nonnull<TypeDecl>(D))
       warnHints(D, Id);
     if (!D) {

@@ -1492,6 +1492,8 @@ class NamedTypeSpec final : public TypeSpec {
   /// TOuter.TInner (objfpc): the enclosing classes or records, outermost
   /// first; Name is the last name.
   llvm::ArrayRef<Identifier> Qualifiers;
+  /// Set by Sema: what each of them is (shorter after an error).
+  llvm::ArrayRef<Decl *> QualifierDecls;
 
 public:
   explicit NamedTypeSpec(Identifier Name)
@@ -1503,6 +1505,8 @@ public:
   llvm::ArrayRef<Identifier> getQualifiers() const { return Qualifiers; }
   Decl *getDecl() const { return D; }
   void setDecl(Decl *NewD) { D = NewD; }
+  llvm::ArrayRef<Decl *> getQualifierDecls() const { return QualifierDecls; }
+  void setQualifierDecls(llvm::ArrayRef<Decl *> Ds) { QualifierDecls = Ds; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Named; }
 };
 
@@ -1831,9 +1835,10 @@ public:
   const Identifier &getParent() const { return Parent; }
   llvm::ArrayRef<Identifier> getInterfaces() const { return Interfaces; }
   void setInterfaces(llvm::ArrayRef<Identifier> I) { Interfaces = I; }
-  /// objfpc: class(specialize TBase<T>, specialize IIter<T>): the parent's
-  /// and the interfaces' specializations (null for a name; the
-  /// interfaces' list is empty or as long as getInterfaces).
+  /// objfpc: class(specialize TBase<T>, specialize IIter<T>) or
+  /// class(TOuter.TBase, TOuter.IIter): the parent's and the interfaces'
+  /// specializations or qualified names (null for a name without enclosing
+  /// classes; the interfaces' list is empty or as long as getInterfaces).
   TypeSpec *getParentSpec() const { return ParentSpec; }
   void setParentSpec(TypeSpec *S) { ParentSpec = S; }
   llvm::ArrayRef<TypeSpec *> getInterfaceSpecs() const { return InterfaceSpecs; }
@@ -1900,8 +1905,8 @@ public:
       : TypeSpec(TS_Interface, R), Parent(Parent), Members(Members),
         Forward(Forward), Corba(Corba), GUID(GUID) {}
   const Identifier &getParent() const { return Parent; }
-  /// objfpc: interface(specialize IBase<T>): the parent's specialization
-  /// (null for a name).
+  /// objfpc: interface(specialize IBase<T>) or interface(TOuter.IBase): the
+  /// parent's specialization or qualified name (null for a plain name).
   TypeSpec *getParentSpec() const { return ParentSpec; }
   void setParentSpec(TypeSpec *S) { ParentSpec = S; }
   llvm::ArrayRef<Decl *> getMembers() const { return Members; }

@@ -441,6 +441,8 @@ struct Builder {
     switch (TS->getKind()) {
     case TypeSpec::TS_Named: {
       auto *N = llvm::cast<NamedTypeSpec>(TS);
+      for (size_t K = 0; K < N->getQualifierDecls().size(); ++K)
+        ref(N->getQualifiers()[K], N->getQualifierDecls()[K]);
       ref(N->getName(), N->getDecl());
       break;
     }

@@ -345,6 +345,33 @@ procedure printBlock(b: PBlock); forward;
 
 procedure printTypeSpec(ts: PTypeSpec); forward;
 
+{ A parent or an interface in a class's or interface's heading: name, spec's
+  last name or generic. }
+procedure headingType(const before: string; const name: TIdent; spec: PTypeSpec);
+var
+  i: longint;
+  named: boolean;
+begin
+  bufAdd(outBuf, before);
+  named := (spec <> nil) and (spec^.kind = tsNamed);
+  if named then { TOuter.TInner }
+    for i := 0 to spec^.tquals.count - 1 do
+    begin
+      bufAddName(outBuf, PIdent(listGet(spec^.tquals, i))^.name);
+      bufAddChar(outBuf, '.');
+    end;
+  bufAddName(outBuf, name.name);
+  bufAddChar(outBuf, '''');
+  if (spec <> nil) and not named then
+    bufAdd(outBuf, ' specialize');
+end;
+
+procedure printSpecialization(spec: PTypeSpec);
+begin
+  if (spec <> nil) and (spec^.kind = tsSpecialize) then
+    printTypeSpec(spec);
+end;
+
 procedure printFieldList(fl: PFieldList);
 var
   i, j: longint;
@@ -632,28 +659,18 @@ begin
         else
           line('ClassTypeSpec');
         if identValid(ts^.parentName) then
-        begin
-          bufAdd(outBuf, ' ''');
-          bufAddName(outBuf, ts^.parentName.name);
-          bufAddChar(outBuf, '''');
-        end;
-        if ts^.classParentSpec <> nil then
-          bufAdd(outBuf, ' specialize');
+          headingType(' ''', ts^.parentName, ts^.classParentSpec);
         for i := 0 to ts^.interfaceNames.count - 1 do
-        begin
-          bufAdd(outBuf, ', ''');
-          bufAddName(outBuf, PIdent(listGet(ts^.interfaceNames, i))^.name);
-          bufAddChar(outBuf, '''');
-          if (i < ts^.classIntfSpecs.count) and (listGet(ts^.classIntfSpecs, i) <> nil) then
-            bufAdd(outBuf, ' specialize');
-        end;
+          if i < ts^.classIntfSpecs.count then
+            headingType(', ''', PIdent(listGet(ts^.interfaceNames, i))^,
+                        PTypeSpec(listGet(ts^.classIntfSpecs, i)))
+          else
+            headingType(', ''', PIdent(listGet(ts^.interfaceNames, i))^, nil);
         loc(ts^.b);
         indent := indent + 2;
-        if ts^.classParentSpec <> nil then
-          printTypeSpec(ts^.classParentSpec);
+        printSpecialization(ts^.classParentSpec);
         for i := 0 to ts^.classIntfSpecs.count - 1 do
-          if listGet(ts^.classIntfSpecs, i) <> nil then
-            printTypeSpec(PTypeSpec(listGet(ts^.classIntfSpecs, i)));
+          printSpecialization(PTypeSpec(listGet(ts^.classIntfSpecs, i)));
         for i := 0 to ts^.memberList.count - 1 do
           printDecl(PDecl(listGet(ts^.memberList, i)));
         indent := indent - 2;
@@ -667,13 +684,7 @@ begin
         if not ts^.isCorba then
           bufAdd(outBuf, ' com');
         if identValid(ts^.intfParentName) then
-        begin
-          bufAdd(outBuf, ' ''');
-          bufAddName(outBuf, ts^.intfParentName.name);
-          bufAddChar(outBuf, '''');
-        end;
-        if ts^.intfParentSpec <> nil then
-          bufAdd(outBuf, ' specialize');
+          headingType(' ''', ts^.intfParentName, ts^.intfParentSpec);
         if (ts^.guid <> nil) and (ts^.guid^.len > 0) then
         begin
           bufAddChar(outBuf, ' ');
@@ -681,8 +692,7 @@ begin
         end;
         loc(ts^.b);
         indent := indent + 2;
-        if ts^.intfParentSpec <> nil then
-          printTypeSpec(ts^.intfParentSpec);
+        printSpecialization(ts^.intfParentSpec);
         for i := 0 to ts^.intfMemberList.count - 1 do
           printDecl(PDecl(listGet(ts^.intfMemberList, i)));
         indent := indent - 2;

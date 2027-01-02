@@ -162,6 +162,12 @@ class Parser {
   /// becomes one identifier "unit.name", which Scope::lookup resolves in
   /// that unit's interface. False after a syntax error.
   bool qualifyName(Identifier &Name);
+  /// A type's name, whose first identifier is Name: [unit.]name, qualified
+  /// by the classes or records that enclose it (TOuter.TInner; they go to
+  /// Qualifiers, outermost first, and Name is the last one). Everything that
+  /// takes such a name reads it here. False after a syntax error.
+  bool qualifyTypeName(Identifier &Name,
+                       llvm::SmallVectorImpl<Identifier> &Qualifiers);
   /// The longest name of a used unit that starts with First, whose next token
   /// is peekAt(At), and has a '.' after it: Unit, and At the token after it.
   bool findUnitName(llvm::StringRef First, size_t &At, std::string &Unit);
@@ -207,8 +213,9 @@ class Parser {
   void parseWhereClause();
   /// `generic [class] function M<T>(...)` in a class (objfpc).
   RoutineDecl *parseGenericMethodHeading(bool InRecord = false);
-  /// In a class's or interface's heading: a type's name, or (objfpc)
-  /// `specialize TGen<...>` (Spec, Name its generic's name).
+  /// In a class's or interface's heading: a type's name (Spec: null, or the
+  /// named type if classes enclose it: TOuter.TInner, Name the last name), or
+  /// (objfpc) `specialize TGen<...>` (Spec, Name its generic's name).
   bool parseHeadingType(Identifier &Name, TypeSpec *&Spec, llvm::StringRef What);
   /// specialize Name<T1, ...>, after which a call's arguments may follow.
   bool parseSpecialization(Identifier &Name,
