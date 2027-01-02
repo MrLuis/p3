@@ -220,6 +220,43 @@ function StringToGUID(const s: string): TGUID;
 function TryStringToGUID(const s: string; var g: TGUID): boolean;
 function IsEqualGUID(const a, b: TGUID): boolean;
 
+{$IFDEF P3_OBJFPC}
+type
+  { Mutable, doubling string buffer with fluent Append/Insert/Remove methods.
+    Indexes into Chars, Insert, Remove and ToString(StartIndex, Len) are
+    0-based, matching Delphi and Free Pascal. }
+  TStringBuilder = class
+  private
+    FBuf: string;
+    FLength: Integer;
+    FCapacity: Integer;
+    procedure Grow(MinCap: Integer);
+    function GetChar(Index: Integer): Char;
+    procedure SetChar(Index: Integer; C: Char);
+    procedure SetLengthProp(NewLen: Integer);
+    procedure SetCapacity(NewCap: Integer);
+  public
+    constructor Create(aCapacity: Integer = 16);
+    procedure EnsureCapacity(MinCap: Integer);
+    function Append(const s: string): TStringBuilder; overload;
+    function Append(c: Char): TStringBuilder; overload;
+    function Append(v: Integer): TStringBuilder; overload;
+    function Append(v: Int64): TStringBuilder; overload;
+    function Append(v: Double): TStringBuilder; overload;
+    function Append(v: Boolean): TStringBuilder; overload;
+    function AppendLine: TStringBuilder; overload;
+    function AppendLine(const s: string): TStringBuilder; overload;
+    function Insert(Index: Integer; const s: string): TStringBuilder;
+    function Remove(StartIndex, Len: Integer): TStringBuilder;
+    function Clear: TStringBuilder;
+    function ToString: string; overload;
+    function ToString(StartIndex, Len: Integer): string; overload;
+    property Length: Integer read FLength write SetLengthProp;
+    property Capacity: Integer read FCapacity write SetCapacity;
+    property Chars[Index: Integer]: Char read GetChar write SetChar; default;
+  end;
+{$ENDIF}
+
 implementation
 
 type
@@ -2297,5 +2334,201 @@ begin
       exit;
   IsEqualGUID := true;
 end;
+
+{$IFDEF P3_OBJFPC}
+{ ---- TStringBuilder ---- }
+
+function sbStrLen(const s: string): Integer;
+begin
+  sbStrLen := Length(s);
+end;
+
+constructor TStringBuilder.Create(aCapacity: Integer);
+begin
+  inherited Create;
+  FLength := 0;
+  if aCapacity < 0 then
+    raise Exception.Create('TStringBuilder capacity cannot be negative');
+  FCapacity := aCapacity;
+  if FCapacity > 0 then
+    SetLengthRaw(FBuf, FCapacity);
+end;
+
+procedure TStringBuilder.Grow(MinCap: Integer);
+var
+  NewCap: Integer;
+begin
+  if MinCap <= FCapacity then
+    exit;
+  if FCapacity = 0 then
+    NewCap := 16
+  else if FCapacity > High(Integer) div 2 then
+    NewCap := High(Integer)
+  else
+    NewCap := FCapacity * 2;
+  if NewCap < MinCap then
+    NewCap := MinCap;
+  SetLengthRaw(FBuf, NewCap);
+  FCapacity := NewCap;
+end;
+
+procedure TStringBuilder.EnsureCapacity(MinCap: Integer);
+begin
+  if MinCap > FCapacity then
+    Grow(MinCap);
+end;
+
+function TStringBuilder.GetChar(Index: Integer): Char;
+begin
+  if (Index < 0) or (Index >= FLength) then
+    raise Exception.Create('TStringBuilder index out of bounds');
+  Result := FBuf[Index + 1];
+end;
+
+procedure TStringBuilder.SetChar(Index: Integer; C: Char);
+begin
+  if (Index < 0) or (Index >= FLength) then
+    raise Exception.Create('TStringBuilder index out of bounds');
+  FBuf[Index + 1] := C;
+end;
+
+procedure TStringBuilder.SetLengthProp(NewLen: Integer);
+begin
+  if NewLen < 0 then
+    raise Exception.Create('TStringBuilder length cannot be negative');
+  if NewLen > FCapacity then
+    Grow(NewLen);
+  FLength := NewLen;
+end;
+
+procedure TStringBuilder.SetCapacity(NewCap: Integer);
+begin
+  if NewCap < FLength then
+    raise Exception.Create('TStringBuilder capacity cannot be less than Length');
+  if NewCap <> FCapacity then
+  begin
+    SetLengthRaw(FBuf, NewCap);
+    FCapacity := NewCap;
+  end;
+end;
+
+function TStringBuilder.Append(const s: string): TStringBuilder;
+var
+  N, I: Integer;
+begin
+  N := sbStrLen(s);
+  if N > 0 then
+  begin
+    if FLength + N > FCapacity then
+      Grow(FLength + N);
+    for I := 1 to N do
+      FBuf[FLength + I] := s[I];
+    Inc(FLength, N);
+  end;
+  Result := Self;
+end;
+
+function TStringBuilder.Append(c: Char): TStringBuilder;
+begin
+  if FLength + 1 > FCapacity then
+    Grow(FLength + 1);
+  Inc(FLength);
+  FBuf[FLength] := c;
+  Result := Self;
+end;
+
+function TStringBuilder.Append(v: Integer): TStringBuilder;
+begin
+  Result := Append(IntToStr(v));
+end;
+
+function TStringBuilder.Append(v: Int64): TStringBuilder;
+begin
+  Result := Append(IntToStr(v));
+end;
+
+function TStringBuilder.Append(v: Double): TStringBuilder;
+begin
+  Result := Append(FloatToStr(v));
+end;
+
+function TStringBuilder.Append(v: Boolean): TStringBuilder;
+begin
+  if v then
+    Result := Append('True')
+  else
+    Result := Append('False');
+end;
+
+function TStringBuilder.AppendLine: TStringBuilder;
+begin
+  Result := Append(LineEnding);
+end;
+
+function TStringBuilder.AppendLine(const s: string): TStringBuilder;
+begin
+  Append(s);
+  Result := Append(LineEnding);
+end;
+
+function TStringBuilder.Insert(Index: Integer; const s: string): TStringBuilder;
+var
+  N, I: Integer;
+begin
+  if (Index < 0) or (Index > FLength) then
+    raise Exception.Create('TStringBuilder index out of bounds');
+  N := sbStrLen(s);
+  if N > 0 then
+  begin
+    if FLength + N > FCapacity then
+      Grow(FLength + N);
+    for I := FLength downto Index + 1 do
+      FBuf[I + N] := FBuf[I];
+    for I := 1 to N do
+      FBuf[Index + I] := s[I];
+    Inc(FLength, N);
+  end;
+  Result := Self;
+end;
+
+function TStringBuilder.Remove(StartIndex, Len: Integer): TStringBuilder;
+var
+  I: Integer;
+begin
+  if (StartIndex < 0) or (Len < 0) or (StartIndex + Len > FLength) then
+    raise Exception.Create('TStringBuilder range out of bounds');
+  if Len > 0 then
+  begin
+    for I := StartIndex + 1 to FLength - Len do
+      FBuf[I] := FBuf[I + Len];
+    Dec(FLength, Len);
+  end;
+  Result := Self;
+end;
+
+function TStringBuilder.Clear: TStringBuilder;
+begin
+  FLength := 0;
+  Result := Self;
+end;
+
+function TStringBuilder.ToString: string;
+begin
+  if FLength = 0 then
+    Result := ''
+  else
+    Result := Copy(FBuf, 1, FLength);
+end;
+
+function TStringBuilder.ToString(StartIndex, Len: Integer): string;
+begin
+  if (StartIndex < 0) or (Len < 0) or (StartIndex + Len > FLength) then
+    raise Exception.Create('TStringBuilder range out of bounds');
+  if Len = 0 then
+    Result := ''
+  else
+    Result := Copy(FBuf, StartIndex + 1, Len);
+end;
+{$ENDIF}
 
 end.

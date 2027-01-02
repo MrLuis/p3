@@ -1,0 +1,10 @@
+basic=Hello world! len=12 cap>=len=TRUE
+slice=world
+insert=Hello, brave world!
+remove=Hello world!
+char=h after=hello world!
+cleared len=0 empty=TRUE
+typed=42,9000000000,True,False
+lines=line1|line2
+grow len=200 cap>=200=TRUE
+oob=TRUE
