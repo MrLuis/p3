@@ -1,4 +1,4 @@
 program missing;
-uses System.SysUtils, System.Generics.Collections, Winapi.Nowhere;
+uses System.SysUtils, System.Generics.Nonexistent, Winapi.Nowhere;
 begin
 end.
