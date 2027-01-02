@@ -1,0 +1,27 @@
+; Compiletime functions that take and give UTF8String and RawByteString. (A
+; .test file: a compiletime program among the tests leaves its generated files
+; beside it when CI's bootstrap compiles them, and lit takes those for tests.)
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc --generated-dir=%t/gen %t/main.pas -o %t/main && %t/main | FileCheck %s
+; CHECK: abab xy
+
+;--- main.pas
+program utf8ct;
+{$H+}
+
+function Twice(const S: UTF8String): UTF8String; compiletime;
+begin
+  Twice := S + S;
+end;
+
+function Raw(const S: RawByteString; N: integer): RawByteString; compiletime;
+begin
+  Raw := Copy(S, 1, N);
+end;
+
+const
+  Long = Twice('ab');
+  Short = Raw('xyz', 2);
+begin
+  WriteLn(Long, ' ', Short);
+end.
