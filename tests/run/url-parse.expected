@@ -1,0 +1,11 @@
+scheme=https user=user:pass host=example.com port=8443
+path=/a/b query=k=hello+world&n=2 frag=top
+fmt=https://user:pass@example.com:8443/a/b?k=hello+world&n=2#top
+enc=a+b%2Fc%26d%3D1
+dec=a b/c&d=1
+qlen=2 k0=k=hello world
+get=TRUE:2
+build=q=hello+world&p=1
+res1=https://example.com/a/d.html?x=1
+res2=https://example.com/root/page
+res3=https://other.org/z
