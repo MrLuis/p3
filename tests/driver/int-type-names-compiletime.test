@@ -1,7 +1,11 @@
-{ Compiletime functions that take and give Int8 to UInt32.
-  RUN: rm -rf %t.gen
-  RUN: %p3 --mode=objfpc --generated-dir=%t.gen %s -o %t && %t | FileCheck %s
-}
+; Compiletime functions that take and give Int8 to UInt32. (A .test file: a
+; compiletime program among the tests leaves its generated files beside it
+; when CI's bootstrap compiles them, and lit takes those for tests.)
+; RUN: rm -rf %t && split-file %s %t
+; RUN: %p3 --mode=objfpc --generated-dir=%t/gen %t/main.pas -o %t/main && %t/main | FileCheck %s
+; CHECK: 81 200 -100 100 4294967295
+
+;--- main.pas
 program intnamesct;
 type
   TPair = record
@@ -38,5 +42,3 @@ const
 begin
   writeln(S, ' ', F, ' ', P.A, ' ', P.B, ' ', T);
 end.
-{ CHECK: 81 200 -100 100 4294967295
-}
