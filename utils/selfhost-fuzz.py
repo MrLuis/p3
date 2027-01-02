@@ -4,19 +4,24 @@ self-hosted one the same mutated programs and reports
 
   crash   a compiler stops by a signal or an unexpected exit status, or
           reports a sanitizer error or an internal compiler error
-  hang    a compiler does not finish in time
+  hang    a compiler does not finish in time, also when it runs alone
   diag    the exit status or the diagnostics differ
   output  both accept the program and write different IR
 
 Usage:
   utils/selfhost-fuzz.py --ref build/bin/p3 --new build/bin/p3-self-asan \\
       [--count=2000] [--seed=1] [--jobs=N] [--out=DIR] [--max-repeat=N]
-      [PATH...]
+      [--timeout=60] [--alone-timeout=300] [PATH...]
 
 The programs to mutate are the .pas files under the PATHs (default: tests,
 selfhost, examples, bench, rtl). Mutant number I of seed S is always the same
 for the same files. With --corpus, the PATHs' files, of any name, are run as
 they are, e.g. a corpus of p3-fuzz (tools/fuzz/p3-fuzz.cpp).
+
+An input that takes a compiler more than --timeout seconds, while --jobs of
+them run, is compiled again at the end, by itself, with --alone-timeout. Its
+times are printed, and all the checks are made on that second run: only a
+compiler that passes this limit too is a hang.
 
 Each kind of failure is reported once per message, with its input saved in
 --out. Exit status 1 if there was any.
@@ -25,10 +30,11 @@ Compiling can run code: compiletime routines and source generators. Seeds
 that use either are left out, so that no mutated code is ever run.
 """
 import argparse, concurrent.futures, os, random, re, shutil, subprocess, sys
-import tempfile
+import tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODES = ("iso", "tp", "objfpc")
+WHO = ("C++", "self-hosted")
 RUNS_CODE = re.compile(rb"compiletime|generator", re.I)
 # A compiler's own failure, in forms that a quoted source line cannot take.
 BROKEN = re.compile(rb"^(?:==\d+==\s*ERROR: \w+Sanitizer: |"
@@ -170,7 +176,8 @@ class Fuzzer:
             (0, 0, 0, 0, 0, 0, 1, 1, 2, 2)[index % 10]]
         return path, mode, src, how
 
-    def compile(self, compiler, path, mode, src, how, tmp):
+    def compile(self, compiler, path, mode, src, how, tmp, timeout):
+        """(exit status or "timeout", output, errors, command, seconds)"""
         cmd = [compiler, *how, "--no-project", "--mode=" + mode,
                "-fdiagnostics-color=never", "-I", os.path.dirname(src),
                "-I", os.path.join(os.path.dirname(src), "lib"),
@@ -178,12 +185,13 @@ class Fuzzer:
                "-o", "-" if how[0] == "--emit-llvm" else
                os.path.join(tmp, "out.o"), path]
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+        start = time.monotonic()
         try:
             r = subprocess.run(cmd, capture_output=True, cwd=tmp, env=env,
-                               timeout=self.args.timeout)
+                               timeout=timeout)
         except subprocess.TimeoutExpired:
-            return "timeout", b"", b"", cmd
-        return r.returncode, r.stdout, r.stderr, cmd
+            return "timeout", b"", b"", cmd, timeout
+        return r.returncode, r.stdout, r.stderr, cmd, time.monotonic() - start
 
     @staticmethod
     def crash_of(status, err):
@@ -199,8 +207,14 @@ class Fuzzer:
                                            lines[-1][:200].decode("latin-1"))
         return None
 
-    def check(self, index):
-        """The failures of input number index: [(kind, key, report, data)]."""
+    def check_alone(self, index):
+        """check() again, for an input that passed the usual limit. Nothing
+        else may be running."""
+        return self.check(index, self.args.alone_timeout)
+
+    def check(self, index, alone=None):
+        """The failures of input number index: [(kind, key, report, data)].
+        alone: the limit in seconds, when it is the only one running."""
         with tempfile.TemporaryDirectory() as tmp:
             made = self.make(index, tmp)
             if made is None:
@@ -208,7 +222,8 @@ class Fuzzer:
             path, mode, src, how = made
             results = []
             for c in (self.args.ref, self.args.new):
-                results.append(self.compile(c, path, mode, src, how, tmp))
+                results.append(self.compile(c, path, mode, src, how, tmp,
+                                            alone or self.args.timeout))
                 # (a unit compiled with -c leaves its object and its .p3i:
                 # the second compiler would take them as up to date and
                 # skip the unit, and with it its warnings; a unit with a
@@ -223,6 +238,13 @@ class Fuzzer:
             with open(path, "rb") as f:
                 data = f.read()
         found = []
+        if alone:
+            print("slow: input %d, from %s: over %g s beside others; alone: %s"
+                  % (index, os.path.relpath(src, ROOT), self.args.timeout,
+                     ", ".join("%s %s" % (who, "over %g s" % r[4]
+                                          if r[0] == "timeout" else
+                                          "%.1f s" % r[4])
+                               for who, r in zip(WHO, results))), flush=True)
 
         def report(kind, key, text):
             head = "%s\ninput %d (seed %d), from %s\n" % (
@@ -232,7 +254,7 @@ class Fuzzer:
             key = re.sub(r"0x[0-9a-f]+|\d+|'[^']*'|\S*m\d+\.pas\S*", "_", key)
             found.append((kind, key, head, data))
 
-        for who, (status, _, err, _) in zip(("C++", "self-hosted"), results):
+        for who, (status, _, err, _, _) in zip(WHO, results):
             if status == "timeout":
                 report("hang", who, "hang: the %s compiler" % who)
             else:
@@ -274,6 +296,9 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--timeout", type=int, default=60, help="seconds")
+    ap.add_argument("--alone-timeout", type=int, default=300,
+                    help="seconds for an input that passed --timeout, when it "
+                         "is compiled again by itself")
     ap.add_argument("--out", default="selfhost-fuzz-failures")
     ap.add_argument("--max-repeat", type=int, default=5000,
                     help="the longest run of one repeated token, as in deep "
@@ -301,25 +326,40 @@ def main():
         sys.exit("selfhost-fuzz: no programs found")
 
     fuzzer = Fuzzer(args, files)
-    seen, ran, total = {}, 0, 0
+    seen, ran, total, late = {}, 0, 0, []
+
+    def record(index, found):
+        nonlocal total
+        for kind, key, text, data in found:
+            total += 1
+            if (kind, key) in seen:
+                seen[kind, key][1] += 1
+                continue
+            name = "%s-%d" % (kind, index)
+            seen[kind, key] = [name, 1]
+            os.makedirs(args.out, exist_ok=True)
+            with open(os.path.join(args.out, name + ".pas"), "wb") as f:
+                f.write(data)
+            with open(os.path.join(args.out, name + ".txt"), "w",
+                      encoding="utf-8", errors="replace") as f:
+                f.write(text)
+
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
         for index, found in enumerate(ex.map(fuzzer.check, range(count))):
             if found is None:
                 continue
             ran += 1
-            for kind, key, text, data in found:
-                total += 1
-                if (kind, key) in seen:
-                    seen[kind, key][1] += 1
-                    continue
-                name = "%s-%d" % (kind, index)
-                seen[kind, key] = [name, 1]
-                os.makedirs(args.out, exist_ok=True)
-                with open(os.path.join(args.out, name + ".pas"), "wb") as f:
-                    f.write(data)
-                with open(os.path.join(args.out, name + ".txt"), "w",
-                          encoding="utf-8", errors="replace") as f:
-                    f.write(text)
+            if any(kind == "hang" for kind, *_ in found):
+                late.append((index, found))
+            else:
+                record(index, found)
+    for index, found in late:
+        # (once a compiler is known to hang, the run has failed: its other
+        # inputs are counted without waiting for each of them again)
+        if not all((kind, key) in seen for kind, key, *_ in found
+                   if kind == "hang"):
+            found = fuzzer.check_alone(index)
+        record(index, found)
     for (kind, _), (name, times) in seen.items():
         with open(os.path.join(args.out, name + ".txt"), encoding="utf-8") as f:
             lines = f.read().split("\n")
