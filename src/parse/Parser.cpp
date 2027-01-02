@@ -1559,7 +1559,12 @@ TypeDecl *Parser::parseTypeDecl(bool InMembers, bool Generic) {
           if (LangOpts.Mode == LangMode::ISO)
             Diags.error(TypeLoc, "'type' before a type (a distinct type) is a "
                                  "Free Pascal extension; use --mode=tp");
-          TS = parseType();
+          // type AnsiString(N): a string type with the code page N
+          if (peekToken().is(tok::l_paren) &&
+              (Tok.is(tok::kw_string) || isIdentifierNamed("ansistring")))
+            TS = parseCodePageString();
+          else
+            TS = parseType();
         }
       } else if (isIdentifierNamed("partial") &&
                  peekToken().isOneOf(tok::kw_record, tok::kw_class,
@@ -3753,6 +3758,18 @@ TypeSpec *Parser::parseAsyncType() {
       return nullptr;
   }
   return Ctx.create<AsyncTypeSpec>(SourceRange(Start, PrevTokEnd), Inner);
+}
+
+/// AnsiString(N) or string(N), after `type` in a type declaration: a string
+/// type with the code page N (Free Pascal).
+TypeSpec *Parser::parseCodePageString() {
+  SourceLocation Start = consumeToken();
+  consumeToken(); // '('
+  Expr *CodePage = parseExpression();
+  if (!CodePage || !expect(tok::r_paren, "after the code page"))
+    return nullptr;
+  return Ctx.create<StringTypeSpec>(SourceRange(Start, PrevTokEnd), nullptr,
+                                    /*Long=*/true, CodePage);
 }
 
 TypeSpec *Parser::parseTypeIdentifier(llvm::StringRef Context) {

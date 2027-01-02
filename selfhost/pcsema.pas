@@ -1282,6 +1282,13 @@ begin
     stdType('word', tyWordT);
     stdType('shortint', tyShortIntT);
     stdType('smallint', tySmallIntT);
+    { Free Pascal's names for the types above by their size }
+    stdType('int8', tyShortIntT);
+    stdType('int16', tySmallIntT);
+    stdType('int32', tyIntegerT);
+    stdType('uint8', tyByteT);
+    stdType('uint16', tyWordT);
+    stdType('uint32', tyCardinalT);
     stdType('double', tyRealT);
     stdType('single', tySingleT);
     { pchar: a pointer to char, for C strings }
@@ -1296,15 +1303,18 @@ begin
     stdType('unicodechar', tyWideCharT);
     stdType('pansichar', pchar);
     stdType('ansistring', ansiStringType);
+    { Free Pascal's AnsiString(65001) and AnsiString($FFFF) }
+    stdType('utf8string', codePageStringType(cpUTF8));
+    stdType('rawbytestring', codePageStringType(cpNone));
     stdType('shortstring', shortStringType(255));
     { Free Pascal's pointers to the types above (names of one type are one
       pointer type) }
-    stdPointer(tyByteT, 'pbyte');
-    stdPointer(tyShortIntT, 'pshortint');
-    stdPointer(tyWordT, 'pword');
-    stdPointer(tySmallIntT, 'psmallint');
-    stdPointer(tyIntegerT, 'pinteger,plongint');
-    stdPointer(tyCardinalT, 'pcardinal,plongword,pdword');
+    stdPointer(tyByteT, 'pbyte,puint8');
+    stdPointer(tyShortIntT, 'pshortint,pint8');
+    stdPointer(tyWordT, 'pword,puint16');
+    stdPointer(tySmallIntT, 'psmallint,pint16');
+    stdPointer(tyIntegerT, 'pinteger,plongint,pint32');
+    stdPointer(tyCardinalT, 'pcardinal,plongword,pdword,puint32');
     stdPointer(tyInt64T, 'pint64,psizeint,pptrint,pnativeint');
     stdPointer(tyQWordT, 'pqword,puint64,psizeuint,pptruint,pnativeuint');
     stdPointer(tyBooleanT, 'pboolean');
@@ -1312,6 +1322,8 @@ begin
     stdPointer(tySingleT, 'psingle');
     stdPointer(tyWideCharT, 'pwidechar,punicodechar');
     stdPointer(ansiStringType, 'pansistring');
+    stdPointer(codePageStringType(cpUTF8), 'putf8string');
+    stdPointer(codePageStringType(cpNone), 'prawbytestring');
     stdPointer(shortStringType(255), 'pshortstring');
     stdPointer(tyUntypedPointerT, 'ppointer');
     stdPointer(pchar, 'ppchar,ppansichar');
@@ -1342,6 +1354,12 @@ begin
   stdConst('false', tyBooleanT, 0);
   stdConst('true', tyBooleanT, 1);
   stdConst('maxint', tyIntegerT, pascalMaxInt);
+  if not isISO then { code pages, for AnsiString(N) }
+  begin
+    stdConst('cp_acp', tyIntegerT, cpDefault);
+    stdConst('cp_utf8', tyIntegerT, cpUTF8);
+    stdConst('cp_none', tyIntegerT, cpNone);
+  end;
   for k := low(TBuiltinKind) to high(TBuiltinKind) do
     if (not isTPOnly(k) or not isISO) and
        (not isObjFPCOnly(k) or (mode = lmObjFPC)) then
@@ -2183,6 +2201,22 @@ begin
                    (e^.strWide = 0);
 end;
 
+{ The type of l + r, strings or characters, as in Free Pascal: a
+  shortstring, unless one is long; of long ones the code page that is known,
+  the left one's first; with none known a rawbytestring only if l is one. }
+function joinedStringType(l, r: PType): PType;
+begin
+  if not isLongString(l) and not isLongString(r) then
+    exit(shortStringType(255));
+  if (l^.kind = tyAnsiString) and hasCodePage(l) then
+    exit(l);
+  if (r^.kind = tyAnsiString) and hasCodePage(r) then
+    exit(r);
+  if l^.kind = tyAnsiString then
+    exit(l);
+  joinedStringType := ansiStringType;
+end;
+
 { The type that values of types a and b have in common where one type is
   inferred for both (the elements of [a, b], the arguments for one type
   parameter), or nil: the same type; the wider integer type; real for a
@@ -2214,6 +2248,8 @@ begin
       exit(b);
     exit(tyRealT);
   end;
+  if (a^.kind = tyAnsiString) and (b^.kind = tyAnsiString) then
+    exit(joinedStringType(a, b)); { (of two code pages) }
   if isStringish(a) and isStringish(b) then
     exit(str);
   if isAssignable(a, b) then
@@ -7209,6 +7245,30 @@ begin
       end;
     tsString:
       begin
+        if ts^.pageExpr <> nil then { type AnsiString(N) }
+        begin
+          if not evaluateConstant(ts^.pageExpr, 'code page', mc) then
+            exit;
+          if not isIntegerLike(mc.ty) or (mc.value.intVal < 0) or
+             (mc.value.intVal > cpNone) then
+          begin
+            ms('a code page must be an integer in 0..65535');
+            errR(ts^.pageExpr^.b, nodeRange(ts^.pageExpr));
+            exit;
+          end;
+          { without the conversions, a string of another code page would be
+            wrong wherever it meets one of these }
+          if (mc.value.intVal <> cpDefault) and (mc.value.intVal <> cpUTF8) and
+             (mc.value.intVal <> cpNone) then
+          begin
+            ms('strings with the code page ');
+            maI(mc.value.intVal);
+            ma(' are not supported yet (only UTF-8, 65001)');
+            errR(ts^.pageExpr^.b, nodeRange(ts^.pageExpr));
+            exit;
+          end;
+          exit(codePageStringType(longint(mc.value.intVal)));
+        end;
         if ts^.maxLen = nil then
         begin
           if ts^.isLong then
@@ -7517,6 +7577,7 @@ begin
   end;
   if (declName <> nil) and not isError(t) and not isBuiltinType(t) and
      (ts^.kind <> tsSpecialize) and { (so is a specialization) }
+     not ((ts^.kind = tsString) and (ts^.pageExpr <> nil)) and { (one type with utf8string) }
      not ((t^.kind = tyRecord) and t^.isTupleRecord) and { (a tuple type is shared by its uses) }
      (t^.kind <> tyTask) and (t^.kind <> tyIterator) then { (and so are tasks and iterators) }
     setDeclName(t, declName);
@@ -13938,6 +13999,8 @@ begin
     exit(1);
   if (p^.kind = tyShortString) and (ab^.kind = tyChar) then
     exit(2);
+  if (p^.kind = tyAnsiString) and (a^.kind = tyAnsiString) then
+    exit(1); { of another code page }
   if (p^.kind = tyAnsiString) and (a^.kind in [tyShortString, tyStringLit]) then
     exit(2);
   if (p^.kind = tyAnsiString) and (ab^.kind = tyChar) then
@@ -13964,19 +14027,42 @@ begin
   conversionCost := 7;
 end;
 
-{ Breaks ties between costs: widening an integer to 64 bits of the other
-  signedness (byte to int64 rather than qword, longint to qword rather
-  than int64), as Free Pascal prefers the same signedness. }
-function signPenalty(p, a: PType): longint;
+{ Breaks ties between costs, as Free Pascal does: widening an integer to 64
+  bits of the other signedness (byte to int64 rather than qword, longint to
+  qword rather than int64) is worse; and of the string types with a code page
+  that is not a's the best is rawbytestring, then utf8string, then
+  ansistring, then a shortstring (for a shortstring: utf8string, then
+  ansistring). }
+function tiePenalty(p, a: PType): longint;
 var
   pb, ab: PType;
 begin
-  signPenalty := 0;
+  tiePenalty := 0;
+  if p^.kind = tyAnsiString then
+  begin
+    if a^.kind = tyShortString then
+    begin
+      if p^.codePage = cpUTF8 then
+        exit(-1);
+      if p^.codePage = cpNone then
+        exit(1);
+      exit;
+    end;
+    if (a^.kind <> tyAnsiString) or (a = p) then
+      exit;
+    if a^.codePage = cpNone then
+      exit(-1); { (neither is better) }
+    if p^.codePage = cpNone then
+      exit(-3);
+    if p^.codePage = cpUTF8 then
+      exit(-2);
+    exit(-1);
+  end;
   pb := getBase(p);
   ab := getBase(a);
   if (pb^.kind = tyInteger) and (ab^.kind = tyInteger) and (pb^.bits = 64) and
      (ab^.bits < 64) and (pb^.isSigned <> ab^.isSigned) then
-    signPenalty := 1;
+    tiePenalty := 1;
 end;
 
 { Is arg the name of a routine (passed for a procedural parameter)? }
@@ -14277,7 +14363,7 @@ begin
     if not isSpanWritable(pt, arg) then
       exit;
     cost := cost + conversionCost(pt, at);
-    penalty := penalty + signPenalty(pt, at);
+    penalty := penalty + tiePenalty(pt, at);
   end;
   callCost := cost;
 end;

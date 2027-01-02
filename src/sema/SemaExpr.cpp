@@ -506,8 +506,7 @@ Type *Checker::visitBinaryExpr(BinaryExpr *E){
       if (Type *T = foldConcatenation(E))
         return T;
     if (Op == BinaryOp::Add && !(L->isNumeric() || R->isNumeric()))
-      return L->isLongString() || R->isLongString() ? Ctx.getAnsiStringType()
-                                                    : Ctx.getShortStringType();
+      return joinedStringType(L, R);
     if (isRelational(Op) && Op != BinaryOp::In && needsStringCompare(L, R))
       return Ctx.getBooleanType();
   }

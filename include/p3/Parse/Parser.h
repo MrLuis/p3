@@ -337,6 +337,7 @@ class Parser {
   TypeSpec *parseInterfaceType(SourceLocation Start);
   /// After `type` (`record`), at `helper`: a type (record) helper (objfpc).
   TypeSpec *parseTypeHelper(SourceLocation Start, bool Record = false);
+  TypeSpec *parseCodePageString();
   bool parseClassVarNames(llvm::SmallVectorImpl<Decl *> &Members,
                           Visibility Vis);
   /// (Asserts: where a record's body takes static asserts.)

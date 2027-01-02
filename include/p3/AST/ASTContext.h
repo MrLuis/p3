@@ -51,7 +51,7 @@ class ASTContext {
   llvm::DenseMap<Type *, SetType *> SetTypes;
   llvm::DenseMap<uint64_t, StringLiteralType *> StringLiteralTypes;
   llvm::DenseMap<unsigned, ShortStringType *> ShortStringTypes;
-  Type *AnsiString = nullptr;
+  llvm::DenseMap<unsigned, AnsiStringType *> AnsiStrings; // by code page
   llvm::DenseMap<Type *, OpenArrayType *> OpenArrayTypes;
   llvm::DenseMap<Type *, DynArrayType *> DynArrayTypes;
   llvm::DenseMap<Type *, TaskType *> TaskTypes;
@@ -151,10 +151,13 @@ public:
     return T;
   }
 
-  Type *getAnsiStringType() {
-    if (!AnsiString)
-      AnsiString = create<AnsiStringType>();
-    return AnsiString;
+  /// AnsiString, or the string type with the code page CodePage: one type for
+  /// each, however often it is declared.
+  Type *getAnsiStringType(unsigned CodePage = AnsiStringType::CP_Default) {
+    AnsiStringType *&T = AnsiStrings[CodePage];
+    if (!T)
+      T = create<AnsiStringType>(CodePage);
+    return T;
   }
 
   Type *getShortStringType(unsigned MaxLen = 255) {

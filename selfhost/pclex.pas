@@ -1253,15 +1253,18 @@ begin
     u[i] := upperChar(u[i]);
   predefinedSize := -1;
   if (u = 'CHAR') or (u = 'ANSICHAR') or (u = 'BOOLEAN') or (u = 'BYTE') or
-     (u = 'SHORTINT') then
+     (u = 'SHORTINT') or (u = 'INT8') or (u = 'UINT8') then
     predefinedSize := 1
-  else if (u = 'WORD') or (u = 'SMALLINT') then
+  else if (u = 'WORD') or (u = 'SMALLINT') or (u = 'INT16') or
+          (u = 'UINT16') then
     predefinedSize := 2
   else if (u = 'INTEGER') or (u = 'LONGINT') or (u = 'CARDINAL') or
-          (u = 'LONGWORD') or (u = 'DWORD') or (u = 'THANDLE') then
+          (u = 'LONGWORD') or (u = 'DWORD') or (u = 'THANDLE') or
+          (u = 'INT32') or (u = 'UINT32') then
     predefinedSize := 4
   else if (u = 'POINTER') or (u = 'PCHAR') or (u = 'ANSISTRING') or
-          (u = 'PANSICHAR') or (u = 'PGUID') then
+          (u = 'PANSICHAR') or (u = 'PGUID') or (u = 'UTF8STRING') or
+          (u = 'RAWBYTESTRING') then
   begin
     predefinedSize := 8;
     if smallPointers then

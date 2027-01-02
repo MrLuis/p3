@@ -489,7 +489,10 @@ struct Builder {
       type(R->getResult());
       break;
     }
-    case TypeSpec::TS_String: expr(llvm::cast<StringTypeSpec>(TS)->getMaxLength()); break;
+    case TypeSpec::TS_String:
+      expr(llvm::cast<StringTypeSpec>(TS)->getMaxLength());
+      expr(llvm::cast<StringTypeSpec>(TS)->getCodePage());
+      break;
     case TypeSpec::TS_DynArray: type(llvm::cast<DynArrayTypeSpec>(TS)->getElement()); break;
     case TypeSpec::TS_Specialize: {
       auto *SS = llvm::cast<SpecializeTypeSpec>(TS);

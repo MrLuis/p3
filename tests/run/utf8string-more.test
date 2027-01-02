@@ -1,0 +1,28 @@
+; UTF8String and RawByteString in the interface of a unit, with what only p3
+; has, and in programs that declare their own types of these names.
+; RUN: %p3 --mode=objfpc %S/Inputs/utf8string/usetexts.pas -o %t.unit && %t.unit | FileCheck --check-prefix=UNIT %s
+; UNIT: utf8 ab+
+; UNIT-NEXT: ansi a
+; UNIT-NEXT: raw -
+; UNIT-NEXT: utf8 -ab+
+; UNIT-NEXT: ab+ ab+*
+
+; The same with the unit compiled alone, and so read from its interface file.
+; RUN: rm -rf %t.sep && mkdir %t.sep
+; RUN: cp %S/Inputs/utf8string/texts.pas %S/Inputs/utf8string/usetexts.pas %t.sep
+; RUN: %p3 --mode=objfpc -c %t.sep/texts.pas -o %t.sep/texts.o
+; RUN: %p3 --mode=objfpc -fseparate-units %t.sep/usetexts.pas -o %t.sep/app && %t.sep/app | FileCheck --check-prefix=UNIT %s
+
+; RUN: %p3 --mode=objfpc %S/Inputs/utf8string/p3only.pas -o %t.p3only && %t.p3only | FileCheck --check-prefix=ONLY %s
+; ONLY: uu FALSE
+; ONLY-NEXT: utf8 raw ansi utf8 utf8
+; ONLY-NEXT: uu template ur
+; ONLY-NEXT: declared size 0 65001 65535
+
+; RUN: %p3 --mode=objfpc %S/Inputs/utf8string/own.pas -o %t.own && %t.own | FileCheck --check-prefix=OWN %s
+; RUN: %p3 --mode=tp %S/Inputs/utf8string/own.pas -o %t.own && %t.own | FileCheck --check-prefix=OWN %s
+; RUN: %p3 --mode=iso %S/Inputs/utf8string/own.pas -o %t.own && %t.own | FileCheck --check-prefix=OWN %s
+; OWN: 9 r 10
+
+; RUN: %p3 --mode=tp %S/Inputs/utf8string/tp.pas -o %t.tp && %t.tp | FileCheck --check-prefix=TP %s
+; TP: tp! 3

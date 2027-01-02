@@ -1,0 +1,3 @@
+; type AnsiString(N): the parse tree keeps the expression of the code page.
+; RUN: %p3 --mode=objfpc --emit-parse-tree %S/Inputs/code-page-strings.pas -o %t.tree
+; RUN: diff %S/Inputs/code-page-strings.tree %t.tree

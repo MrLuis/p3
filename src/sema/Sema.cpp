@@ -60,6 +60,13 @@ void Checker::declareStandardScope(){
     Ty("word", Ctx.getWordType());
     Ty("shortint", Ctx.getShortIntType());
     Ty("smallint", Ctx.getSmallIntType());
+    // Free Pascal's names for the types above by their size.
+    Ty("int8", Ctx.getShortIntType());
+    Ty("int16", Ctx.getSmallIntType());
+    Ty("int32", Ctx.getIntegerType());
+    Ty("uint8", Ctx.getByteType());
+    Ty("uint16", Ctx.getWordType());
+    Ty("uint32", Ctx.getCardinalType());
     Ty("double", Ctx.getRealType());
     Ty("single", Ctx.getSingleType());
     // pchar: a pointer to char, for C strings (external routines).
@@ -74,6 +81,11 @@ void Checker::declareStandardScope(){
     Ty("unicodechar", Ctx.getWideCharType());
     Ty("pansichar", PChar);
     Ty("ansistring", Ctx.getAnsiStringType());
+    // Free Pascal's AnsiString(65001) and AnsiString($FFFF).
+    Type *UTF8 = Ctx.getAnsiStringType(AnsiStringType::CP_UTF8);
+    Type *Raw = Ctx.getAnsiStringType(AnsiStringType::CP_None);
+    Ty("utf8string", UTF8);
+    Ty("rawbytestring", Raw);
     Ty("shortstring", Ctx.getShortStringType());
     // Free Pascal's pointers to the types above (names of one type are one
     // pointer type).
@@ -83,12 +95,12 @@ void Checker::declareStandardScope(){
       for (llvm::StringRef N : Names)
         Ty(N, P);
     };
-    Ptr(Ctx.getByteType(), {"pbyte"});
-    Ptr(Ctx.getShortIntType(), {"pshortint"});
-    Ptr(Ctx.getWordType(), {"pword"});
-    Ptr(Ctx.getSmallIntType(), {"psmallint"});
-    Ptr(Ctx.getIntegerType(), {"pinteger", "plongint"});
-    Ptr(Ctx.getCardinalType(), {"pcardinal", "plongword", "pdword"});
+    Ptr(Ctx.getByteType(), {"pbyte", "puint8"});
+    Ptr(Ctx.getShortIntType(), {"pshortint", "pint8"});
+    Ptr(Ctx.getWordType(), {"pword", "puint16"});
+    Ptr(Ctx.getSmallIntType(), {"psmallint", "pint16"});
+    Ptr(Ctx.getIntegerType(), {"pinteger", "plongint", "pint32"});
+    Ptr(Ctx.getCardinalType(), {"pcardinal", "plongword", "pdword", "puint32"});
     Ptr(Ctx.getInt64Type(), {"pint64", "psizeint", "pptrint", "pnativeint"});
     Ptr(Ctx.getQWordType(),
         {"pqword", "puint64", "psizeuint", "pptruint", "pnativeuint"});
@@ -97,6 +109,8 @@ void Checker::declareStandardScope(){
     Ptr(Ctx.getSingleType(), {"psingle"});
     Ptr(Ctx.getWideCharType(), {"pwidechar", "punicodechar"});
     Ptr(Ctx.getAnsiStringType(), {"pansistring"});
+    Ptr(UTF8, {"putf8string"});
+    Ptr(Raw, {"prawbytestring"});
     Ptr(Ctx.getShortStringType(), {"pshortstring"});
     Ptr(Ctx.getUntypedPointerType(), {"ppointer"});
     Ptr(PChar, {"ppchar", "ppansichar"});
@@ -129,6 +143,11 @@ void Checker::declareStandardScope(){
   Const("false", Ctx.getBooleanType(), 0);
   Const("true", Ctx.getBooleanType(), 1);
   Const("maxint", Ctx.getIntegerType(), PascalMaxInt);
+  if (!isISO()) { // code pages, for AnsiString(N)
+    Const("cp_acp", Ctx.getIntegerType(), AnsiStringType::CP_Default);
+    Const("cp_utf8", Ctx.getIntegerType(), AnsiStringType::CP_UTF8);
+    Const("cp_none", Ctx.getIntegerType(), AnsiStringType::CP_None);
+  }
 
 #define BUILTIN_PROC(ID, NAME)                                                 \
 if ((!isTPOnly(BuiltinKind::ID) || !isISO()) &&                              \

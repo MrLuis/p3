@@ -1587,6 +1587,7 @@ end;
 function checkStringFunction(e: PNode; bk: TBuiltinKind): PType;
 var
   i: longint;
+  joined: PType;
 
   function bad(a: PNode; const what: string): PType;
   begin
@@ -1668,7 +1669,9 @@ begin
           exit(bad(argNode(e, 0), 'a string'));
         if not isIntegerLike(argType(e, 1)) or not isIntegerLike(argType(e, 2)) then
           exit(bad(argNode(e, 1), 'integer index and count'));
-        if isLongString(argType(e, 0)) then
+        if argType(e, 0)^.kind = tyAnsiString then { with its code page }
+          checkStringFunction := argType(e, 0)
+        else if isLongString(argType(e, 0)) then
           checkStringFunction := ansiStringType
         else
           checkStringFunction := shortStringType(255);
@@ -1684,10 +1687,17 @@ begin
       for i := 0 to e^.args.count - 1 do
         if not isStringish(argType(e, i)) then
           exit(bad(argNode(e, i), 'strings'));
-      for i := 0 to e^.args.count - 1 do
-        if isLongString(argType(e, i)) then
-          exit(ansiStringType);
-      checkStringFunction := shortStringType(255);
+      joined := argType(e, 0);
+      if joined^.kind <> tyAnsiString then
+      begin
+        if isLongString(joined) then
+          joined := ansiStringType
+        else
+          joined := shortStringType(255);
+      end;
+      for i := 1 to e^.args.count - 1 do
+        joined := joinedStringType(joined, argType(e, i));
+      checkStringFunction := joined;
     end;
   end;
 end;
@@ -8926,9 +8936,7 @@ begin
       vecTy := foldConcatenation(e);
       if vecTy <> nil then
         exit(vecTy);
-      if isLongString(l) or isLongString(r) then
-        exit(ansiStringType);
-      exit(shortStringType(255));
+      exit(joinedStringType(l, r));
     end;
     if isRelational(op) and (op <> boIn) and needsStringCompare(l, r) then
       exit(tyBooleanT);

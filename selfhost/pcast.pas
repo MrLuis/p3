@@ -221,6 +221,9 @@ type
       tyRoutine: (routineParams: TPtrList; routineResult: PType;
                   routineCDecl, routineOfObject, routineReference: boolean);
       tyShortString: (maxLength: longint);
+      { the code page of the characters, Free Pascal's AnsiString(N): a type
+        of its own for each N (see codePageStringType) }
+      tyAnsiString: (codePage: longint);
       tyArrayOfConst: (aocElement: PType); { TVarRec }
       tyOpenArray: (openElement: PType);
       tyDynArray: (dynElement: PType);
@@ -632,7 +635,9 @@ type
                   rtReference: boolean); { reference to (objfpc): a closure }
       tsOpenArray: (openSpec: PTypeSpec);
       tsDynArray: (dynSpec: PTypeSpec);
-      tsString: (maxLen: PNode; isLong: boolean); { nil for plain string; isLong: under H+ }
+      { maxLen: nil for plain string; isLong: under H+; pageExpr: N of
+        AnsiString(N), after `type` in a declaration, or nil }
+      tsString: (maxLen: PNode; isLong: boolean; pageExpr: PNode);
       { class (objfpc): the parent's name (nil name: TObject), the members
         (fields, method headings, properties) in source order }
       { (interfaceNames: the rest of class(P, I1, I2), of PIdent) }
@@ -1083,6 +1088,11 @@ type
   end;
 
 const
+  { code pages with a meaning to the compiler (Free Pascal's CP_ constants) }
+  cpDefault = 0;    { AnsiString: the system's }
+  cpUTF8 = 65001;   { UTF8String }
+  cpNone = 65535;   { RawByteString: whatever the string assigned to it has }
+
   { what a for-in loop enumerates (nkForIn's inKind) }
   fikInvalid = 0;
   fikArray = 1;

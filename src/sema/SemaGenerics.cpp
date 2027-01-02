@@ -1340,6 +1340,8 @@ unsigned Checker::conversionCost(Type *P, Type *A){
     return 1;
   if (P->isShortString() && AB->isChar())
     return 2;
+  if (P->isAnsiString() && A->isAnsiString()) // of another code page
+    return 1;
   if (P->isAnsiString() && (A->isShortString() || A->isStringLiteral()))
     return 2;
   if (P->isAnsiString() && AB->isChar())
@@ -1362,10 +1364,28 @@ unsigned Checker::conversionCost(Type *P, Type *A){
 }
 
 
-/// Breaks ties between costs: widening an integer to 64 bits of the
-/// other signedness (byte to int64 rather than qword, longint to qword
-/// rather than int64), as Free Pascal prefers the same signedness.
-unsigned Checker::signPenalty(Type *P, Type *A){
+/// Breaks ties between costs, as Free Pascal does: widening an integer to 64
+/// bits of the other signedness (byte to int64 rather than qword, longint to
+/// qword rather than int64) is worse; and of the string types with a code page
+/// that is not A's the best is rawbytestring, then utf8string, then
+/// ansistring, then a shortstring (for a shortstring: utf8string, then
+/// ansistring).
+int Checker::tiePenalty(Type *P, Type *A){
+  if (auto *PS = llvm::dyn_cast<AnsiStringType>(P)) {
+    unsigned CP = PS->getCodePage();
+    if (A->isShortString())
+      return CP == AnsiStringType::CP_UTF8   ? -1
+             : CP == AnsiStringType::CP_None ? 1
+                                             : 0;
+    auto *AS = llvm::dyn_cast<AnsiStringType>(A);
+    if (!AS || AS == PS)
+      return 0;
+    if (AS->getCodePage() == AnsiStringType::CP_None)
+      return -1; // (neither is better)
+    return CP == AnsiStringType::CP_None   ? -3
+           : CP == AnsiStringType::CP_UTF8 ? -2
+                                           : -1;
+  }
   auto *PI = llvm::dyn_cast<IntegerType>(P->getBase());
   auto *AI = llvm::dyn_cast<IntegerType>(A->getBase());
   return PI && AI && PI->getBits() == 64 && AI->getBits() < 64 &&
@@ -1493,10 +1513,10 @@ bool Checker::mapArgs(llvm::ArrayRef<VarDecl *> Params, llvm::ArrayRef<Expr *> A
 
 
 /// The cost of calling R with Args (types ArgTys; null: a routine's
-/// name), or -1 if they do not fit. Penalty receives the sign penalties
+/// name), or -1 if they do not fit. Penalty receives the tie penalties
 /// (which break ties).
 int Checker::callCost(RoutineDecl *R, llvm::ArrayRef<Expr *> Args,
-             llvm::ArrayRef<Type *> ArgTys, unsigned &Penalty){
+             llvm::ArrayRef<Type *> ArgTys, int &Penalty){
   Penalty = 0;
   auto Params = R->getParams();
   llvm::SmallVector<unsigned, 8> Map;
@@ -1560,7 +1580,7 @@ int Checker::callCost(RoutineDecl *R, llvm::ArrayRef<Expr *> Args,
       continue;
     }
     Cost += static_cast<int>(conversionCost(PT, AT));
-    Penalty += signPenalty(PT, AT);
+    Penalty += tiePenalty(PT, AT);
   }
   return Cost;
 }
@@ -1845,10 +1865,11 @@ RoutineDecl *Checker::resolveOverload(RoutineDecl *First, llvm::ArrayRef<Expr *>
   // just these arguments is preferred); a tie is an error.
   RoutineDecl *Best = nullptr;
   int BestCost = -1;
-  unsigned BestPenalty = 0, BestDefaults = 0;
+  int BestPenalty = 0;
+  unsigned BestDefaults = 0;
   bool Tie = false;
   for (RoutineDecl *R : Cands) {
-    unsigned Penalty;
+    int Penalty;
     int Cost = callCost(R, Args, ArgTys, Penalty);
     if (Cost < 0)
       continue;
@@ -1887,7 +1908,7 @@ RoutineDecl *Checker::resolveOverload(RoutineDecl *First, llvm::ArrayRef<Expr *>
                   Types + ")",
               {Range});
   for (RoutineDecl *R : Cands) {
-    unsigned Penalty;
+    int Penalty;
     if (!Best || (callCost(R, Args, ArgTys, Penalty) == BestCost &&
                   Penalty == BestPenalty &&
                   defaultsUsed(R, Args.size()) == BestDefaults))

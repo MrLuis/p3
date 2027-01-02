@@ -1973,6 +1973,23 @@ Reals in Pascal code use SSE2, which the processor must have. The Linux target
 
 Code nothing refers to is left out of the executable, also at `-O0`.
 
+### Integer types named by their size
+
+The `tp` and `objfpc` modes have Free Pascal's names of the integer types by
+their number of bits. Each is the same type as the one beside it, not a new one:
+an `Int32` variable is passed to a `var` parameter of type `LongInt`, and
+messages say `integer`.
+
+| Name | Same type as | Name | Same type as |
+|------|--------------|------|--------------|
+| `Int8` | `ShortInt` | `UInt8` | `Byte` |
+| `Int16` | `SmallInt` | `UInt16` | `Word` |
+| `Int32` | `Integer`, `LongInt` | `UInt32` | `Cardinal`, `LongWord`, `DWord` |
+| `Int64` | `NativeInt`, `SizeInt`, `PtrInt` | `UInt64` | `QWord`, `NativeUInt`, `SizeUInt`, `PtrUInt` |
+
+`PInt8` to `PInt64` and `PUInt8` to `PUInt64` are pointers to them. A program or
+unit may declare its own type of any of these names, which then hides p3's.
+
 ### Byte order
 
 `BEtoN`, `NtoBE`, `LEtoN`, `NtoLE` and `SwapEndian` (Free Pascal's; no `uses`
@@ -1985,7 +2002,30 @@ type, usually `LongInt`.
 The pointer types of the simple types are declared too: `PByte`, `PWord`,
 `PSmallInt`, `PInteger`, `PLongInt`, `PCardinal`, `PDWord`, `PInt64`, `PQWord`,
 `PSizeInt`, `PPtrUInt`, `PDouble`, `PSingle`, `PBoolean`, `PPointer`, `PWideChar`,
-`PPAnsiChar`, `PAnsiString`, `PShortString` and so on.
+`PPAnsiChar`, `PAnsiString`, `PUTF8String`, `PRawByteString`, `PShortString` and
+so on.
+
+### Strings with a code page
+
+`UTF8String` and `RawByteString` (Free Pascal's; the `tp` and `objfpc` modes) are
+strings like `AnsiString`, with a type of their own. `type TText = type
+AnsiString(N)` declares the string type with the code page `N`; each code page is
+one type, whatever its name: `UTF8String` is `AnsiString(CP_UTF8)` (65001),
+`RawByteString` is `AnsiString(CP_NONE)` ($FFFF), for bytes of any code page, and
+`AnsiString(CP_ACP)` (0) is `AnsiString`.
+
+They are assigned to one another, joined and compared, and passed to `const` and
+value parameters. A `var` parameter takes only its own type, and so do a type
+helper, `array of UTF8String` and the parameters of a procedural type. Of two
+overloads that both fit, the one with exactly the argument's type is called, else
+the one for `RawByteString`, `UTF8String`, `AnsiString` and `ShortString`, in this
+order; a constant that fits two long strings is an error, as in Free Pascal. A
+join with a `UTF8String` in it is a `UTF8String`.
+
+The bytes never change: p3 takes the characters of an `AnsiString` to be UTF-8 on
+every system, where Free Pascal takes the system's code page. Not there yet: other
+code pages, such as `AnsiString(1252)` (an error), `StringCodePage` and
+`SetCodePage`.
 
 ### Sources with a byte order mark
 

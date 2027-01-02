@@ -1691,15 +1691,19 @@ public:
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_Routine; }
 };
 
-/// string [ '[' MaxLen ']' ]  (Turbo/FPC)
+/// string [ '[' MaxLen ']' ]  (Turbo/FPC), or AnsiString(CodePage) (FPC)
 class StringTypeSpec final : public TypeSpec {
   Expr *MaxLen; ///< null for plain `string`
+  Expr *CodePage; ///< of AnsiString(N), after `type` in a declaration; or null
   bool Long;    ///< plain `string` under {$H+}: an ansistring
 
 public:
-  StringTypeSpec(SourceRange R, Expr *MaxLen, bool Long = false)
-      : TypeSpec(TS_String, R), MaxLen(MaxLen), Long(Long) {}
+  StringTypeSpec(SourceRange R, Expr *MaxLen, bool Long = false,
+                 Expr *CodePage = nullptr)
+      : TypeSpec(TS_String, R), MaxLen(MaxLen), CodePage(CodePage), Long(Long) {
+  }
   Expr *getMaxLength() const { return MaxLen; }
+  Expr *getCodePage() const { return CodePage; }
   bool isLong() const { return Long; }
   static bool classof(const TypeSpec *T) { return T->getKind() == TS_String; }
 };
