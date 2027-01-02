@@ -1,0 +1,29 @@
+; Int8, Int16, Int32, UInt8, UInt16 and UInt32 are other names for shortint,
+; smallint, integer, byte, word and cardinal: messages use these, an overload
+; on Int32 is the one on LongInt, and ISO mode has none of them.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/int-type-names/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:3:13: error: value 200 is out of range for 'shortint'
+; CHECK: errors.pas:4:14: error: value -1 is out of range for 'byte'
+; CHECK: errors.pas:5:14: error: value 40000 is out of range for 'smallint'
+; CHECK: errors.pas:6:15: error: value 65536 is out of range for 'word'
+; CHECK: errors.pas:7:14: error: value 2147483648 is out of range for 'integer'
+; CHECK: errors.pas:8:15: error: value -1 is out of range for 'cardinal'
+; CHECK: errors.pas:10:17: error: array index type 'cardinal' is too large; use a subrange such as 1..100
+; CHECK: errors.pas:19:11: error: redefinition of 'R' (overloads must differ in their parameters)
+; CHECK: errors.pas:15:1: note: previous definition is here
+; CHECK: errors.pas:28:5: error: assigning to 'shortint' from incompatible type 'char'
+; CHECK: errors.pas:29:5: error: argument of type 'shortint' for 'var' parameter 'X' must have exactly type 'integer'
+; CHECK: errors.pas:30:5: error: argument of type 'int64' for 'var' parameter 'X' must have exactly type 'integer'
+; CHECK: errors.pas:32:5: error: case label is outside the range of type 'shortint'
+; CHECK: errors.pas:34:8: error: use of undeclared identifier 'Int23'; did you mean 'int16'?
+; CHECK-NOT: error:
+
+; RUN: not %p3 --mode=iso -ferror-limit=0 -c %S/Inputs/int-type-names/iso.pas -o %t.o 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: iso.pas:3:6: error: unknown type name 'Int8'
+; ISO: iso.pas:4:6: error: unknown type name 'Int16'
+; ISO: iso.pas:5:6: error: unknown type name 'Int32'
+; ISO: iso.pas:6:6: error: unknown type name 'UInt8'
+; ISO: iso.pas:7:6: error: unknown type name 'UInt16'
+; ISO: iso.pas:8:6: error: unknown type name 'UInt32'
+; ISO: iso.pas:9:6: error: unknown type name 'PInt32'
+; ISO-NOT: error:

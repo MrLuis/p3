@@ -21,6 +21,12 @@ nativeint 8
 dword 4
 qword 8
 uint64 8
+int8 1
+uint8 1
+int16 2
+uint16 2
+int32 4
+uint32 4
 nativeuint 8
 ptruint 8
 sizeuint 8

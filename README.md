@@ -1972,6 +1972,23 @@ Reals in Pascal code use SSE2, which the processor must have. The Linux target
 
 Code nothing refers to is left out of the executable, also at `-O0`.
 
+### Integer types named by their size
+
+The `tp` and `objfpc` modes have Free Pascal's names of the integer types by
+their number of bits. Each is the same type as the one beside it, not a new one:
+an `Int32` variable is passed to a `var` parameter of type `LongInt`, and
+messages say `integer`.
+
+| Name | Same type as | Name | Same type as |
+|------|--------------|------|--------------|
+| `Int8` | `ShortInt` | `UInt8` | `Byte` |
+| `Int16` | `SmallInt` | `UInt16` | `Word` |
+| `Int32` | `Integer`, `LongInt` | `UInt32` | `Cardinal`, `LongWord`, `DWord` |
+| `Int64` | `NativeInt`, `SizeInt`, `PtrInt` | `UInt64` | `QWord`, `NativeUInt`, `SizeUInt`, `PtrUInt` |
+
+`PInt8` to `PInt64` and `PUInt8` to `PUInt64` are pointers to them. A program or
+unit may declare its own type of any of these names, which then hides p3's.
+
 ### Byte order
 
 `BEtoN`, `NtoBE`, `LEtoN`, `NtoLE` and `SwapEndian` (Free Pascal's; no `uses`

@@ -60,6 +60,13 @@ void Checker::declareStandardScope(){
     Ty("word", Ctx.getWordType());
     Ty("shortint", Ctx.getShortIntType());
     Ty("smallint", Ctx.getSmallIntType());
+    // Free Pascal's names for the types above by their size.
+    Ty("int8", Ctx.getShortIntType());
+    Ty("int16", Ctx.getSmallIntType());
+    Ty("int32", Ctx.getIntegerType());
+    Ty("uint8", Ctx.getByteType());
+    Ty("uint16", Ctx.getWordType());
+    Ty("uint32", Ctx.getCardinalType());
     Ty("double", Ctx.getRealType());
     Ty("single", Ctx.getSingleType());
     // pchar: a pointer to char, for C strings (external routines).
@@ -83,12 +90,12 @@ void Checker::declareStandardScope(){
       for (llvm::StringRef N : Names)
         Ty(N, P);
     };
-    Ptr(Ctx.getByteType(), {"pbyte"});
-    Ptr(Ctx.getShortIntType(), {"pshortint"});
-    Ptr(Ctx.getWordType(), {"pword"});
-    Ptr(Ctx.getSmallIntType(), {"psmallint"});
-    Ptr(Ctx.getIntegerType(), {"pinteger", "plongint"});
-    Ptr(Ctx.getCardinalType(), {"pcardinal", "plongword", "pdword"});
+    Ptr(Ctx.getByteType(), {"pbyte", "puint8"});
+    Ptr(Ctx.getShortIntType(), {"pshortint", "pint8"});
+    Ptr(Ctx.getWordType(), {"pword", "puint16"});
+    Ptr(Ctx.getSmallIntType(), {"psmallint", "pint16"});
+    Ptr(Ctx.getIntegerType(), {"pinteger", "plongint", "pint32"});
+    Ptr(Ctx.getCardinalType(), {"pcardinal", "plongword", "pdword", "puint32"});
     Ptr(Ctx.getInt64Type(), {"pint64", "psizeint", "pptrint", "pnativeint"});
     Ptr(Ctx.getQWordType(),
         {"pqword", "puint64", "psizeuint", "pptruint", "pnativeuint"});
