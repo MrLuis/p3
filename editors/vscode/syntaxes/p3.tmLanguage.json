@@ -143,7 +143,7 @@
         },
         {
           "name": "storage.type.p3",
-          "match": "(?i)\\b(integer|longint|shortint|smallint|int64|byte|word|longword|cardinal|uint64|qword|boolean|char|widechar|real|single|double|extended|currency|string|ansistring|shortstring|pchar|pointer|text|variant|tspan|treadonlyspan|tobject|exception)\\b"
+          "match": "(?i)\\b(integer|longint|shortint|smallint|int8|int16|int32|int64|byte|word|longword|cardinal|uint8|uint16|uint32|uint64|qword|boolean|char|widechar|real|single|double|extended|currency|string|ansistring|shortstring|pchar|pointer|text|variant|tspan|treadonlyspan|tobject|exception)\\b"
         },
         {
           "name": "entity.name.function.p3",

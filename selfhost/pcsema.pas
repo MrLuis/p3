@@ -1282,6 +1282,13 @@ begin
     stdType('word', tyWordT);
     stdType('shortint', tyShortIntT);
     stdType('smallint', tySmallIntT);
+    { Free Pascal's names for the types above by their size }
+    stdType('int8', tyShortIntT);
+    stdType('int16', tySmallIntT);
+    stdType('int32', tyIntegerT);
+    stdType('uint8', tyByteT);
+    stdType('uint16', tyWordT);
+    stdType('uint32', tyCardinalT);
     stdType('double', tyRealT);
     stdType('single', tySingleT);
     { pchar: a pointer to char, for C strings }
@@ -1299,12 +1306,12 @@ begin
     stdType('shortstring', shortStringType(255));
     { Free Pascal's pointers to the types above (names of one type are one
       pointer type) }
-    stdPointer(tyByteT, 'pbyte');
-    stdPointer(tyShortIntT, 'pshortint');
-    stdPointer(tyWordT, 'pword');
-    stdPointer(tySmallIntT, 'psmallint');
-    stdPointer(tyIntegerT, 'pinteger,plongint');
-    stdPointer(tyCardinalT, 'pcardinal,plongword,pdword');
+    stdPointer(tyByteT, 'pbyte,puint8');
+    stdPointer(tyShortIntT, 'pshortint,pint8');
+    stdPointer(tyWordT, 'pword,puint16');
+    stdPointer(tySmallIntT, 'psmallint,pint16');
+    stdPointer(tyIntegerT, 'pinteger,plongint,pint32');
+    stdPointer(tyCardinalT, 'pcardinal,plongword,pdword,puint32');
     stdPointer(tyInt64T, 'pint64,psizeint,pptrint,pnativeint');
     stdPointer(tyQWordT, 'pqword,puint64,psizeuint,pptruint,pnativeuint');
     stdPointer(tyBooleanT, 'pboolean');

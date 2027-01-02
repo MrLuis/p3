@@ -1,0 +1,40 @@
+; Int8 to UInt32: their range and overflow checks, and programs and units
+; that declare their own types, constants, variables and functions of these
+; names, in every mode.
+; RUN: %p3 --mode=objfpc %S/Inputs/int-type-names/checks.pas -o %t
+; RUN: %t | FileCheck --check-prefix=PASS %s
+; PASS: -128 255 -32768 65535 -2147483648 4294967295
+; PASS-NEXT: passed
+; RUN: not %t int8 2>&1 | FileCheck --check-prefix=INT8 %s
+; INT8: Runtime error: value out of range at {{.*}}checks.pas:27:19
+; RUN: not %t uint8 2>&1 | FileCheck --check-prefix=UINT8 %s
+; UINT8: Runtime error: value out of range at {{.*}}checks.pas:28:20
+; RUN: not %t int16 2>&1 | FileCheck --check-prefix=INT16 %s
+; INT16: Runtime error: value out of range at {{.*}}checks.pas:29:21
+; RUN: not %t uint16 2>&1 | FileCheck --check-prefix=UINT16 %s
+; UINT16: Runtime error: value out of range at {{.*}}checks.pas:30:22
+; RUN: not %t int32 2>&1 | FileCheck --check-prefix=INT32 %s
+; INT32: Runtime error: value out of range at {{.*}}checks.pas:31:21
+; RUN: not %t uint32 2>&1 | FileCheck --check-prefix=UINT32 %s
+; UINT32: Runtime error: value out of range at {{.*}}checks.pas:32:22
+; RUN: not %t sum 2>&1 | FileCheck --check-prefix=SUM %s
+; SUM: EIntOverflow at {{.*}}checks.pas:33:23
+; RUN: not %t inc 2>&1 | FileCheck --check-prefix=INC %s
+; INC: EIntOverflow at {{.*}}checks.pas:34:12
+
+; RUN: %p3 --mode=objfpc %S/Inputs/int-type-names/useunit.pas -o %t.unit && %t.unit | FileCheck --check-prefix=UNIT %s
+; RUN: %p3 --mode=tp %S/Inputs/int-type-names/useunit.pas -o %t.unit && %t.unit | FileCheck --check-prefix=UNIT %s
+; UNIT: 2 2
+; UNIT-NEXT: 1000
+; UNIT-NEXT: 3 65535
+
+; The same with the unit compiled alone, and so read from its interface file.
+; RUN: rm -rf %t.sep && mkdir %t.sep
+; RUN: cp %S/Inputs/int-type-names/sizes.pas %S/Inputs/int-type-names/useunit.pas %t.sep
+; RUN: %p3 --mode=objfpc -c %t.sep/sizes.pas -o %t.sep/sizes.o
+; RUN: %p3 --mode=objfpc -fseparate-units %t.sep/useunit.pas -o %t.sep/app && %t.sep/app | FileCheck --check-prefix=UNIT %s
+
+; RUN: %p3 --mode=objfpc %S/Inputs/int-type-names/own.pas -o %t.own && %t.own | FileCheck --check-prefix=OWN %s
+; RUN: %p3 --mode=tp %S/Inputs/int-type-names/own.pas -o %t.own && %t.own | FileCheck --check-prefix=OWN %s
+; RUN: %p3 --mode=iso %S/Inputs/int-type-names/own.pas -o %t.own && %t.own | FileCheck --check-prefix=OWN %s
+; OWN: 9 42 u

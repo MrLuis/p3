@@ -711,10 +711,12 @@ static bool isDelphiVersionName(llvm::StringRef Name) {
 /// target's; PtrInt and its like have 8 bytes on every target.
 static int64_t predefinedSize(llvm::StringRef Upper, int64_t PointerBytes) {
   return llvm::StringSwitch<int64_t>(Upper)
-      .Cases({"CHAR", "ANSICHAR", "BOOLEAN", "BYTE", "SHORTINT"}, 1)
-      .Cases({"WORD", "SMALLINT"}, 2)
+      .Cases({"CHAR", "ANSICHAR", "BOOLEAN", "BYTE", "SHORTINT", "INT8",
+              "UINT8"},
+             1)
+      .Cases({"WORD", "SMALLINT", "INT16", "UINT16"}, 2)
       .Cases({"INTEGER", "LONGINT", "CARDINAL", "LONGWORD", "DWORD"}, 4)
-      .Case("THANDLE", 4)
+      .Cases({"INT32", "UINT32", "THANDLE"}, 4)
       .Cases({"POINTER", "PCHAR", "ANSISTRING", "PANSICHAR", "PGUID"},
              PointerBytes)
       .Cases({"INT64", "REAL", "DOUBLE"}, 8)

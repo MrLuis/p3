@@ -47,6 +47,12 @@ begin
   {$if sizeof(dword) = 4} check('dword', sizeof(dword), 4); {$else} wrong('dword'); {$endif}
   {$if sizeof(qword) = 8} check('qword', sizeof(qword), 8); {$else} wrong('qword'); {$endif}
   {$if sizeof(uint64) = 8} check('uint64', sizeof(uint64), 8); {$else} wrong('uint64'); {$endif}
+  {$if sizeof(int8) = 1} check('int8', sizeof(int8), 1); {$else} wrong('int8'); {$endif}
+  {$if sizeof(uint8) = 1} check('uint8', sizeof(uint8), 1); {$else} wrong('uint8'); {$endif}
+  {$if sizeof(int16) = 2} check('int16', sizeof(int16), 2); {$else} wrong('int16'); {$endif}
+  {$if sizeof(uint16) = 2} check('uint16', sizeof(uint16), 2); {$else} wrong('uint16'); {$endif}
+  {$if sizeof(int32) = 4} check('int32', sizeof(int32), 4); {$else} wrong('int32'); {$endif}
+  {$if sizeof(uint32) = 4} check('uint32', sizeof(uint32), 4); {$else} wrong('uint32'); {$endif}
   {$if sizeof(nativeuint) = 8} check('nativeuint', sizeof(nativeuint), 8); {$else} wrong('nativeuint'); {$endif}
   {$if sizeof(ptruint) = 8} check('ptruint', sizeof(ptruint), 8); {$else} wrong('ptruint'); {$endif}
   {$if sizeof(sizeuint) = 8} check('sizeuint', sizeof(sizeuint), 8); {$else} wrong('sizeuint'); {$endif}
