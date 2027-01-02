@@ -1,0 +1,11 @@
+cs=OK
+ev0=TRUE
+ev1=TRUE
+ev2=TRUE
+ev3=TRUE
+auto1=TRUE
+auto2=TRUE
+rw=OK
+cd0=2 wait=TRUE
+cd1=1
+cd2=0 wait=TRUE
