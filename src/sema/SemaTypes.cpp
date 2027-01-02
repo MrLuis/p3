@@ -1045,7 +1045,9 @@ Type *Checker::resolveType(TypeSpec *TS, llvm::StringRef DeclName){
     }
   }
   auto *Rec = llvm::dyn_cast<RecordType>(T);
+  auto *Str = llvm::dyn_cast<StringTypeSpec>(TS);
   if (!DeclName.empty() && !T->isError() && !llvm::isa<BuiltinType>(T) &&
+      !(Str && Str->getCodePage()) && // (one type with utf8string)
       !llvm::isa<SpecializeTypeSpec>(TS) && // (so is a specialization)
       !(Rec && Rec->isTuple()) && // (a tuple type is shared by its uses)
       !T->isTask() && !T->isIterator()) // (and so are tasks and iterators)
@@ -1431,6 +1433,30 @@ Type *Checker::buildType(TypeSpec *TS){
 
   case TypeSpec::TS_String: {
     auto *SS = llvm::cast<StringTypeSpec>(TS);
+    if (Expr *CP = SS->getCodePage()) { // type AnsiString(N)
+      auto C = evaluateConstant(CP, "code page");
+      if (!C)
+        return errorType();
+      if (!C->Ty->isIntegerLike() || C->Value.Int < 0 ||
+          C->Value.Int > AnsiStringType::CP_None) {
+        Diags.error(CP->getBeginLoc(),
+                    "a code page must be an integer in 0..65535",
+                    {CP->getRange()});
+        return errorType();
+      }
+      auto N = static_cast<unsigned>(C->Value.Int);
+      // Without the conversions, a string of another code page would be wrong
+      // wherever it meets one of these.
+      if (N != AnsiStringType::CP_Default && N != AnsiStringType::CP_UTF8 &&
+          N != AnsiStringType::CP_None) {
+        Diags.error(CP->getBeginLoc(),
+                    "strings with the code page " + llvm::Twine(N) +
+                        " are not supported yet (only UTF-8, 65001)",
+                    {CP->getRange()});
+        return errorType();
+      }
+      return Ctx.getAnsiStringType(N);
+    }
     if (!SS->getMaxLength())
       return SS->isLong() ? Ctx.getAnsiStringType()
                           : Ctx.getShortStringType(255);

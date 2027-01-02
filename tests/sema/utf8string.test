@@ -1,0 +1,35 @@
+; UTF8String, RawByteString and AnsiString(N): a code page that is none, or that
+; p3 cannot convert yet; types that are not AnsiString where the type must be
+; the same; calls that fit two overloads; and none of them in ISO mode.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/utf8string/errors.pas -o %t.o 2>&1 | FileCheck %s
+; CHECK: errors.pas:5:27: error: strings with the code page 1252 are not supported yet (only UTF-8, 65001)
+; CHECK: errors.pas:6:26: error: a code page must be an integer in 0..65535
+; CHECK: errors.pas:7:31: error: a code page must be an integer in 0..65535
+; CHECK: errors.pas:8:23: error: a code page must be an integer in 0..65535
+; CHECK: errors.pas:9:31: error: code page must be a constant
+; CHECK: errors.pas:26:11: error: redefinition of 'Two' (overloads must differ in their parameters)
+; CHECK: errors.pas:25:1: note: previous definition is here
+; CHECK: errors.pas:29:11: error: argument of type 'utf8string' for 'var' parameter 'S' must have exactly type 'ansistring'
+; CHECK: errors.pas:30:11: error: argument of type 'rawbytestring' for 'var' parameter 'S' must have exactly type 'ansistring'
+; CHECK: errors.pas:31:10: error: argument of type 'ansistring' for 'var' parameter 'S' must have exactly type 'rawbytestring'
+; CHECK: errors.pas:32:10: error: argument of type 'utf8string' for 'var' parameter 'S' must have exactly type 'rawbytestring'
+; CHECK: errors.pas:33:3: error: ambiguous call to overloaded 'Two' with arguments (string of length 7)
+; CHECK: errors.pas:24:1: note: candidate: Two(const ansistring)
+; CHECK: errors.pas:25:1: note: candidate: Two(const utf8string)
+; CHECK: errors.pas:34:3: error: ambiguous call to overloaded 'Two' with arguments (rawbytestring)
+; CHECK: errors.pas:35:5: error: assigning to 'TTakesAnsi' from incompatible type 'procedure(const utf8string)'
+; CHECK: errors.pas:36:6: error: assigning to 'array of ansistring' from incompatible type 'array of utf8string'
+; CHECK: errors.pas:37:5: error: assigning to 'utf8string' from incompatible type 'integer'
+; CHECK: errors.pas:38:10: error: invalid operands to '*' ('utf8string' and 'integer')
+; CHECK-NOT: error:
+
+; As in Free Pascal, AnsiString(N) needs `type` before it, in a declaration.
+; RUN: not %p3 --mode=objfpc -ferror-limit=0 -c %S/Inputs/utf8string/parse.pas -o %t.o 2>&1 | FileCheck --check-prefix=PARSE %s
+; PARSE: parse.pas:3:28: error: expected ';' after type declaration
+; PARSE: parse.pas:5:16: error: expected ';' after variable declaration
+
+; RUN: not %p3 --mode=iso -ferror-limit=0 -c %S/Inputs/utf8string/iso.pas -o %t.o 2>&1 | FileCheck --check-prefix=ISO %s
+; ISO: iso.pas:3:6: error: unknown type name 'UTF8String'
+; ISO: iso.pas:4:6: error: unknown type name 'RawByteString'
+; ISO: iso.pas:6:11: error: use of undeclared identifier 'CP_UTF8'
+; ISO-NOT: error:

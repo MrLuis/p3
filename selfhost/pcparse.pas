@@ -1517,6 +1517,7 @@ begin
 end;
 
 function parseTypeHelper(start: TLoc; isRecord: boolean): PTypeSpec; forward;
+function parseCodePageString: PTypeSpec; forward;
 
 { The lexer switches in effect here, for tokens recorded from here on. }
 function captureSwitches: PGenericTokens;
@@ -1626,7 +1627,12 @@ begin
           if mode = lmISO then
             diagError(typeLoc, '''type'' before a type (a distinct type) is a ' +
                                'Free Pascal extension; use --mode=tp');
-          ts := parseType;
+          { type AnsiString(N): a string type with the code page N }
+          if (peekKind = tkLParen) and
+             ((tok.kind = tkKwString) or isIdentifierNamed('ansistring')) then
+            ts := parseCodePageString
+          else
+            ts := parseType;
         end;
       end
       else if isIdentifierNamed('partial') and
@@ -5227,6 +5233,7 @@ begin
         ts := newTypeSpec(tsString, start, prevTokEnd);
         ts^.maxLen := maxLen;
         ts^.isLong := (maxLen = nil) and lx.longStrings;
+        ts^.pageExpr := nil;
         exit(ts);
       end;
     tkKwProcedure, tkKwFunction:
@@ -5405,6 +5412,27 @@ begin
   parseTypeIdentifier := nullableSuffix(parseTypeIdentifierImpl(context));
 end;
 
+{ AnsiString(N) or string(N), after `type` in a type declaration: a string
+  type with the code page N (Free Pascal). }
+function parseCodePageString: PTypeSpec;
+var
+  ts: PTypeSpec;
+  start: TLoc;
+  page: PNode;
+begin
+  parseCodePageString := nil;
+  start := consumeToken;
+  consumeToken; { the parenthesis }
+  page := parseExpression;
+  if (page = nil) or not expect(tkRParen, 'after the code page') then
+    exit;
+  ts := newTypeSpec(tsString, start, prevTokEnd);
+  ts^.maxLen := nil;
+  ts^.isLong := true;
+  ts^.pageExpr := page;
+  parseCodePageString := ts;
+end;
+
 function parseTypeIdentifierImpl(const context: string): PTypeSpec;
 var
   ts: PTypeSpec;
@@ -5419,6 +5447,7 @@ begin
     ts := newTypeSpec(tsString, tok.loc, tokenEnd(tok));
     ts^.maxLen := nil;
     ts^.isLong := lx.longStrings;
+    ts^.pageExpr := nil;
     consumeToken;
     exit(ts);
   end;

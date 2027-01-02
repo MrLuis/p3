@@ -1,0 +1,59 @@
+; p3 verify: UTF8String and RawByteString are strings like AnsiString, whose
+; bytes an assignment from one to another keeps.
+; REQUIRES: z3
+; RUN: rm -rf %t && split-file %s %t
+; RUN: not %p3-project verify --mode=objfpc %t/v.pas 2>&1 | FileCheck %s
+; CHECK-DAG: proved   Join
+; CHECK-DAG: proved   Through
+; CHECK-DAG: failed   Wrong
+; CHECK: 2 proved, 1 failed, 0 unknown
+; RUN: %p3-project --mode=objfpc %t/app.pas -o %t/app && %t/app | FileCheck --check-prefix=OUT %s
+; OUT: 3 TRUE
+
+;--- v.pas
+unit v;
+{$H+}
+
+interface
+
+function Join(const A: UTF8String; const B: RawByteString): UTF8String;
+function Through(const A: AnsiString): AnsiString;
+function Wrong(const A: UTF8String): RawByteString;
+
+implementation
+
+function Join(const A: UTF8String; const B: RawByteString): UTF8String;
+  ensures Length(Result) = Length(A) + Length(B);
+begin
+  Join := A + B;
+end;
+
+function Through(const A: AnsiString): AnsiString;
+  ensures Result = A;
+var
+  U: UTF8String;
+  R: RawByteString;
+begin
+  U := A;
+  R := U;
+  Through := R;
+end;
+
+function Wrong(const A: UTF8String): RawByteString;
+  ensures Length(Result) > Length(A);
+begin
+  Wrong := A;
+end;
+
+end.
+
+;--- app.pas
+program app;
+{$H+}
+uses v;
+var
+  A: AnsiString;
+begin
+  A := 'h'#195#169;
+  WriteLn(Length(Join('a', 'bc')), ' ', Through(A) = A);
+end.

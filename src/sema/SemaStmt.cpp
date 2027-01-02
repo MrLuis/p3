@@ -205,6 +205,22 @@ bool Checker::isCharLiteral(Expr *E){
 }
 
 
+/// The type of L + R, strings or characters, as in Free Pascal: a shortstring,
+/// unless one is long; of long ones the code page that is known, the left one's
+/// first; with none known a rawbytestring only if L is one.
+Type *Checker::joinedStringType(Type *L, Type *R){
+  if (!L->isLongString() && !R->isLongString())
+    return Ctx.getShortStringType();
+  auto *LS = llvm::dyn_cast<AnsiStringType>(L);
+  auto *RS = llvm::dyn_cast<AnsiStringType>(R);
+  if (LS && LS->hasCodePage())
+    return L;
+  if (RS && RS->hasCodePage())
+    return R;
+  return LS ? L : Ctx.getAnsiStringType();
+}
+
+
 /// The type that values of types A and B have in common where one type
 /// is inferred for both (the elements of [a, b], the arguments for one
 /// type parameter), or null: the same type; the wider integer type; real
@@ -226,6 +242,8 @@ Type *Checker::commonType(Type *A, Type *B, Type *Str){
       return B;
     return Ctx.getRealType();
   }
+  if (A->isAnsiString() && B->isAnsiString()) // (of two code pages)
+    return joinedStringType(A, B);
   if (A->isStringish() && B->isStringish())
     return Str;
   if (isAssignable(A, B))

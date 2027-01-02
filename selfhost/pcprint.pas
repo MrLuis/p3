@@ -624,6 +624,15 @@ begin
           visitExpr(ts^.maxLen);
           indent := indent - 2;
         end;
+        if ts^.pageExpr <> nil then
+        begin
+          indent := indent + 2;
+          line('CodePage');
+          loc(ts^.pageExpr^.b);
+          indent := indent + 2;
+          visitExpr(ts^.pageExpr);
+          indent := indent - 4;
+        end;
       end;
     tsClass:
       begin

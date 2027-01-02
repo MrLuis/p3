@@ -1263,7 +1263,8 @@ begin
           (u = 'INT32') or (u = 'UINT32') then
     predefinedSize := 4
   else if (u = 'POINTER') or (u = 'PCHAR') or (u = 'ANSISTRING') or
-          (u = 'PANSICHAR') or (u = 'PGUID') then
+          (u = 'PANSICHAR') or (u = 'PGUID') or (u = 'UTF8STRING') or
+          (u = 'RAWBYTESTRING') then
   begin
     predefinedSize := 8;
     if smallPointers then

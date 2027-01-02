@@ -554,7 +554,16 @@ std::string Type::getName() const {
   case TK_ArrayOfConst:
     return "array of const";
   case TK_AnsiString:
-    return "ansistring";
+    switch (unsigned CP = llvm::cast<AnsiStringType>(this)->getCodePage()) {
+    case AnsiStringType::CP_Default:
+      return "ansistring";
+    case AnsiStringType::CP_UTF8:
+      return "utf8string";
+    case AnsiStringType::CP_None:
+      return "rawbytestring";
+    default:
+      return "ansistring(" + std::to_string(CP) + ")";
+    }
   case TK_ShortString: {
     unsigned N = llvm::cast<ShortStringType>(this)->getMaxLength();
     return N == 255 ? "string" : "string[" + std::to_string(N) + "]";

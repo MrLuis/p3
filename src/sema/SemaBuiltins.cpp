@@ -648,9 +648,11 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
       return Bad(Args[0], "a string");
     if (!ArgTypes[1]->isIntegerLike() || !ArgTypes[2]->isIntegerLike())
       return Bad(Args[1], "integer index and count");
+    if (ArgTypes[0]->isAnsiString()) // with its code page
+      return ArgTypes[0];
     return ArgTypes[0]->isLongString() ? Ctx.getAnsiStringType()
                                        : Ctx.getShortStringType();
-  default: // Concat
+  default: { // Concat
     if (Args.empty()) {
       Diags.error(Callee.Loc, "'concat' expects strings", {E->getRange()});
       return errorType();
@@ -658,10 +660,13 @@ Type *Checker::checkStringFunction(CallExpr *E, BuiltinDecl *BD,
     for (size_t I = 0; I < Args.size(); ++I)
       if (!ArgTypes[I]->isStringish())
         return Bad(Args[I], "strings");
-    for (Type *T : ArgTypes)
-      if (T->isLongString())
-        return Ctx.getAnsiStringType();
-    return Ctx.getShortStringType();
+    Type *Joined = ArgTypes[0]->isAnsiString()   ? ArgTypes[0]
+                   : ArgTypes[0]->isLongString() ? Ctx.getAnsiStringType()
+                                                 : Ctx.getShortStringType();
+    for (Type *T : llvm::ArrayRef<Type *>(ArgTypes).drop_front())
+      Joined = joinedStringType(Joined, T);
+    return Joined;
+  }
   }
 }
 

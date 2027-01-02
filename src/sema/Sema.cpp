@@ -81,6 +81,11 @@ void Checker::declareStandardScope(){
     Ty("unicodechar", Ctx.getWideCharType());
     Ty("pansichar", PChar);
     Ty("ansistring", Ctx.getAnsiStringType());
+    // Free Pascal's AnsiString(65001) and AnsiString($FFFF).
+    Type *UTF8 = Ctx.getAnsiStringType(AnsiStringType::CP_UTF8);
+    Type *Raw = Ctx.getAnsiStringType(AnsiStringType::CP_None);
+    Ty("utf8string", UTF8);
+    Ty("rawbytestring", Raw);
     Ty("shortstring", Ctx.getShortStringType());
     // Free Pascal's pointers to the types above (names of one type are one
     // pointer type).
@@ -104,6 +109,8 @@ void Checker::declareStandardScope(){
     Ptr(Ctx.getSingleType(), {"psingle"});
     Ptr(Ctx.getWideCharType(), {"pwidechar", "punicodechar"});
     Ptr(Ctx.getAnsiStringType(), {"pansistring"});
+    Ptr(UTF8, {"putf8string"});
+    Ptr(Raw, {"prawbytestring"});
     Ptr(Ctx.getShortStringType(), {"pshortstring"});
     Ptr(Ctx.getUntypedPointerType(), {"ppointer"});
     Ptr(PChar, {"ppchar", "ppansichar"});
@@ -136,6 +143,11 @@ void Checker::declareStandardScope(){
   Const("false", Ctx.getBooleanType(), 0);
   Const("true", Ctx.getBooleanType(), 1);
   Const("maxint", Ctx.getIntegerType(), PascalMaxInt);
+  if (!isISO()) { // code pages, for AnsiString(N)
+    Const("cp_acp", Ctx.getIntegerType(), AnsiStringType::CP_Default);
+    Const("cp_utf8", Ctx.getIntegerType(), AnsiStringType::CP_UTF8);
+    Const("cp_none", Ctx.getIntegerType(), AnsiStringType::CP_None);
+  }
 
 #define BUILTIN_PROC(ID, NAME)                                                 \
 if ((!isTPOnly(BuiltinKind::ID) || !isISO()) &&                              \

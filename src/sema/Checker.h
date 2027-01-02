@@ -1409,10 +1409,10 @@ class Checker : public StmtVisitor<Checker>,
   /// ancestor class (the nearest first), anything else assignable.
   static unsigned conversionCost(Type *P, Type *A);
 
-  /// Breaks ties between costs: widening an integer to 64 bits of the
-  /// other signedness (byte to int64 rather than qword, longint to qword
-  /// rather than int64), as Free Pascal prefers the same signedness.
-  static unsigned signPenalty(Type *P, Type *A);
+  /// Breaks ties between costs, as Free Pascal does: widening an integer to
+  /// 64 bits of the other signedness is worse; string types of another code
+  /// page than A's have an order.
+  static int tiePenalty(Type *P, Type *A);
 
   /// Is Arg the name of a routine (passed for a procedural parameter)?
   bool isRoutineName(Expr *Arg);
@@ -1469,10 +1469,10 @@ class Checker : public StmtVisitor<Checker>,
   }
 
   /// The cost of calling R with Args (types ArgTys; null: a routine's
-  /// name), or -1 if they do not fit. Penalty receives the sign penalties
+  /// name), or -1 if they do not fit. Penalty receives the tie penalties
   /// (which break ties).
   int callCost(RoutineDecl *R, llvm::ArrayRef<Expr *> Args,
-               llvm::ArrayRef<Type *> ArgTys, unsigned &Penalty);
+               llvm::ArrayRef<Type *> ArgTys, int &Penalty);
 
   /// The routine of First's name that Args fit best: First itself unless
   /// it is overloaded. Null after a diagnostic (no fit, or a tie).
@@ -1817,6 +1817,7 @@ public:
   /// type parameter), or null: the same type; the wider integer type; real
   /// for a real and an integer (nothing is lost); Str for strings and
   /// characters; else the one the other can be assigned to.
+  Type *joinedStringType(Type *L, Type *R);
   Type *commonType(Type *A, Type *B, Type *Str);
 
   /// Can a variable (an element, a type argument) have the type T of a

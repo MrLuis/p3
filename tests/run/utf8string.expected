@@ -1,0 +1,24 @@
+ansi utf8 raw utf8 
+raw utf8 utf8 raw 
+raw ansi 
+utf8 utf8 utf8 short short 
+ansi ansi 
+raw raw 
+utf8 
+utf8 utf8 utf8 utf8 utf8 utf8 utf8 raw ansi raw 
+raw ansi raw utf8 utf8 ansi raw utf8 ansi 
+utf8 raw ansi utf8 raw ansi 
+3 3 TRUE TRUE 195 169
+3 TRUE c TRUE
+abc!
+abc?
+abc.
+rec rechello 8 onetwo
+[x][][xrec]
+pointers pointerz pointerz TRUE
+pointerz pointerz op
+abab
+zzbcde 4 ZZBCDE   zzbcde|zbc
+42 42-42
+yes
+11 42 11 cd 

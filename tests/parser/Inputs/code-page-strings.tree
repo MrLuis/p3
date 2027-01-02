@@ -1,0 +1,15 @@
+ProgramDecl 'pages' <1:1>
+  TypeDecl 'ttext' <3:3>
+    StringTypeSpec long <3:16>
+      CodePage <3:27>
+        IntegerLiteralExpr 65001 <3:27>
+  TypeDecl 'traw' <4:3>
+    StringTypeSpec long <4:15>
+      CodePage <4:22>
+        BinaryExpr '-' <4:22>
+          IntegerLiteralExpr 65535 <4:22>
+          IntegerLiteralExpr 0 <4:30>
+  TypeDecl 'tplain' <5:3>
+    StringTypeSpec <5:17>
+  CompoundStmt <6:1>
+    EmptyStmt <7:1>

@@ -696,6 +696,13 @@ class ASTPrinter : public StmtVisitor<ASTPrinter>,
         IndentScope I(Indent);
         visitExpr(S->getMaxLength());
       }
+      if (S->getCodePage()) {
+        IndentScope I(Indent);
+        line("CodePage");
+        loc(S->getCodePage()->getBeginLoc());
+        IndentScope J(Indent);
+        visitExpr(S->getCodePage());
+      }
       return;
     }
     }

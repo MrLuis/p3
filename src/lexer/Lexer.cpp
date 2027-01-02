@@ -719,6 +719,7 @@ static int64_t predefinedSize(llvm::StringRef Upper, int64_t PointerBytes) {
       .Cases({"INT32", "UINT32", "THANDLE"}, 4)
       .Cases({"POINTER", "PCHAR", "ANSISTRING", "PANSICHAR", "PGUID"},
              PointerBytes)
+      .Cases({"UTF8STRING", "RAWBYTESTRING"}, PointerBytes)
       .Cases({"INT64", "REAL", "DOUBLE"}, 8)
       .Cases({"SIZEINT", "PTRINT", "NATIVEINT"}, 8)
       .Cases({"QWORD", "UINT64", "NATIVEUINT", "PTRUINT", "SIZEUINT"}, 8)

@@ -77,6 +77,11 @@ function setConstructorType(element: PType): PType;
 function stringLiteralType(len: int64): PType;
 function shortStringType(maxLen: longint): PType;
 function ansiStringType: PType;
+{ AnsiString, or the string type with the code page n: one type for each,
+  however often it is declared. }
+function codePageStringType(n: longint): PType;
+{ Does the type t, an ansistring, say which code page its characters have? }
+function hasCodePage(t: PType): boolean;
 function openArrayType(element: PType): PType;
 function spanType(element: PType; readOnly: boolean): PType;
 function dynArrayType(element: PType): PType;
@@ -189,7 +194,7 @@ implementation
 var
   nextTypeId: longint;
   setTypes, stringLitTypes, shortStringTypes: TIntMap;
-  theAnsiString: PType;
+  ansiStringTypes: TIntMap;
   openArrayTypes, dynArrayTypes: TPtrList; { one for each element type }
   spanTypes: TPtrList; { one for each (element, readOnly) }
   taskTypes: TPtrList; { one for each result type }
@@ -519,7 +524,7 @@ begin
   mapInit(setTypes);
   mapInit(stringLitTypes);
   mapInit(shortStringTypes);
-  theAnsiString := newType(tyAnsiString);
+  mapInit(ansiStringTypes);
   listInit(openArrayTypes);
   listInit(spanTypes);
   listInit(dynArrayTypes);
@@ -603,7 +608,26 @@ end;
 
 function ansiStringType: PType;
 begin
-  ansiStringType := theAnsiString;
+  ansiStringType := codePageStringType(cpDefault);
+end;
+
+function codePageStringType(n: longint): PType;
+var
+  t: PType;
+begin
+  t := PType(mapGet(ansiStringTypes, n));
+  if t = nil then
+  begin
+    t := newType(tyAnsiString);
+    t^.codePage := n;
+    mapPut(ansiStringTypes, n, t);
+  end;
+  codePageStringType := t;
+end;
+
+function hasCodePage(t: PType): boolean;
+begin
+  hasCodePage := (t^.codePage <> cpDefault) and (t^.codePage <> cpNone);
 end;
 
 function dynArrayType(element: PType): PType;
@@ -1585,7 +1609,19 @@ begin
         bufAddTypeName(b, t^.refClass);
       end;
     tyInterface: bufAdd(b, 'interface');
-    tyAnsiString: bufAdd(b, 'ansistring');
+    tyAnsiString:
+      if t^.codePage = cpDefault then
+        bufAdd(b, 'ansistring')
+      else if t^.codePage = cpUTF8 then
+        bufAdd(b, 'utf8string')
+      else if t^.codePage = cpNone then
+        bufAdd(b, 'rawbytestring')
+      else
+      begin
+        bufAdd(b, 'ansistring(');
+        bufAddInt(b, t^.codePage);
+        bufAdd(b, ')');
+      end;
     tyArrayOfConst: bufAdd(b, 'array of const');
     tyOpenArray:
       begin

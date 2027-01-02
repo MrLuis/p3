@@ -452,10 +452,26 @@ public:
   static bool classof(const Type *T) { return T->getKind() == TK_ShortString; }
 };
 
-/// ansistring: reference counted, any length; `string` under {$H+}.
+/// ansistring: reference counted, any length; `string` under {$H+}. Free
+/// Pascal's AnsiString(N), with the code page N of its characters, is a type of
+/// its own for each N (see ASTContext::getAnsiStringType).
 class AnsiStringType final : public Type {
+  unsigned CodePage;
+
 public:
-  AnsiStringType() : Type(TK_AnsiString) {}
+  /// Code pages with a meaning to the compiler (Free Pascal's CP_ constants).
+  enum : unsigned {
+    CP_Default = 0,  ///< AnsiString: the system's
+    CP_UTF8 = 65001, ///< UTF8String
+    CP_None = 65535, ///< RawByteString: whatever the string assigned to it has
+  };
+  explicit AnsiStringType(unsigned CodePage)
+      : Type(TK_AnsiString), CodePage(CodePage) {}
+  unsigned getCodePage() const { return CodePage; }
+  /// Does the type say which code page its characters have?
+  bool hasCodePage() const {
+    return CodePage != CP_Default && CodePage != CP_None;
+  }
   static bool classof(const Type *T) { return T->getKind() == TK_AnsiString; }
 };
 

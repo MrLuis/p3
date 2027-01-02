@@ -1003,7 +1003,11 @@ begin
         end;
         typeSpec(ts^.rtResult, -1);
       end;
-    tsString: expr(ts^.maxLen);
+    tsString:
+      begin
+        expr(ts^.maxLen);
+        expr(ts^.pageExpr);
+      end;
     tsDynArray: typeSpec(ts^.dynSpec, -1);
     tsSpecialize:
       begin
