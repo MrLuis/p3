@@ -60,6 +60,9 @@ bool Parser::advancedRecords() const {
 bool Parser::typeHelpers() const {
   return Replay ? Replay->TypeHelpers : Lex.typeHelpers();
 }
+bool Parser::delphiMode() const {
+  return Replay ? Replay->DelphiMode : Lex.delphiMode();
+}
 bool Parser::raceChecks() const {
   return Replay ? Replay->RaceChecks : Lex.raceChecks();
 }
@@ -231,6 +234,7 @@ GenericTokens *Parser::captureSwitches() {
   Toks->CorbaInterfaces = corbaInterfaces();
   Toks->InlineOn = inlineOn();
   Toks->TypeHelpers = typeHelpers();
+  Toks->DelphiMode = delphiMode();
   Toks->RaceChecks = raceChecks();
   Toks->NullSafe = nullSafe();
   Toks->NilPointers = nilPointers();
@@ -3177,7 +3181,8 @@ bool Parser::parseClassVarNames(llvm::SmallVectorImpl<Decl *> &Members,
 //              { visibility | methodHeading | "class" methodHeading
 //              | property | constPart } "end" .
 // After `type` (objfpc, {$modeswitch typehelpers}), or after `record` for a
-// record helper (objfpc, {$modeswitch advancedrecords}).
+// record helper (objfpc, {$modeswitch advancedrecords}; for any type in
+// {$mode delphi}).
 TypeSpec *Parser::parseTypeHelper(SourceLocation Start, bool Record) {
   SourceLocation HelperLoc = consumeToken(); // 'helper'
   const char *Kind = Record ? "record helper" : "type helper";
@@ -3334,7 +3339,7 @@ TypeSpec *Parser::parseTypeHelper(SourceLocation Start, bool Record) {
   }
   return Ctx.create<HelperTypeSpec>(SourceRange(Start, PrevTokEnd), Parent,
                                     Extended, Ctx.copyArray<Decl *>(Members),
-                                    Record);
+                                    Record, delphiMode());
 }
 
 // params = "(" section { ";" section } ")" ;
@@ -5607,6 +5612,7 @@ Expr *Parser::reparseDesignator(llvm::ArrayRef<Token> Toks) {
   G.CorbaInterfaces = corbaInterfaces();
   G.InlineOn = inlineOn();
   G.TypeHelpers = typeHelpers();
+  G.DelphiMode = delphiMode();
   G.RaceChecks = raceChecks();
   G.NullSafe = nullSafe();
   G.NilPointers = nilPointers();
@@ -6766,7 +6772,7 @@ Expr *Parser::parseFactor() {
     auto *E = Ctx.create<StringLiteralExpr>(
         Tok.getRange(), Tok.getStringValue(), Tok.getWideCharCode());
     consumeToken();
-    if (typeHelpers() && Tok.is(tok::period)) // 'abc'.ToUpper
+    if ((typeHelpers() || delphiMode()) && Tok.is(tok::period)) // 'abc'.ToUpper
       return parseSelectors(E);
     return E;
   }

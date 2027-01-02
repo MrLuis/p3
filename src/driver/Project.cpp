@@ -665,8 +665,10 @@ private:
           S.Mode = LangMode::TP;
         else if (V.K == JValue::String && V.Text == "objfpc")
           S.Mode = LangMode::ObjFPC;
+        else if (V.K == JValue::String && V.Text == "delphi")
+          S.Mode = LangMode::Delphi;
         else
-          bad(V, Where + N, "\"iso\", \"tp\" or \"objfpc\"");
+          bad(V, Where + N, "\"iso\", \"tp\", \"objfpc\" or \"delphi\"");
       } else if (N == "params") {
         params(V, Where + N, S);
       } else if (N == "optimize") {

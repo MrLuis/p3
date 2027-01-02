@@ -25,6 +25,7 @@ type
     generatedDir: string;   { relative to base }
     generatorTimeout: longint;
     mode: TLangMode;
+    delphi: boolean; { "delphi": mode is lmObjFPC }
     safe: TSafeLevel;
     optLevel, errorLimit: longint;
     { "verbose": 0 off, 1 text (true or "text"), 2 json; hasVerbose: given }
@@ -763,16 +764,17 @@ begin
     else if n = 'mode' then
     begin
       s.hasMode := true;
+      s.delphi := (v^.kind = jString) and (v^.text = 'delphi');
       if (v^.kind = jString) and (v^.text = 'iso') then
         s.mode := lmISO
       else if (v^.kind = jString) and (v^.text = 'tp') then
         s.mode := lmTP
-      else if (v^.kind = jString) and (v^.text = 'objfpc') then
+      else if (v^.kind = jString) and ((v^.text = 'objfpc') or s.delphi) then
         s.mode := lmObjFPC
       else
       begin
         s.hasMode := false;
-        bad(v, where + n, '"iso", "tp" or "objfpc"');
+        bad(v, where + n, '"iso", "tp", "objfpc" or "delphi"');
       end;
     end
     else if n = 'params' then

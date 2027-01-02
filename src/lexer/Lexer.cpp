@@ -223,6 +223,35 @@ void Lexer::handleModeSwitch(const char *Start, llvm::StringRef Arg) {
                   "mode switch '" + N + "' is not supported; ignored");
 }
 
+/// {$mode delphi}: as in Free Pascal, records have methods, a record helper
+/// extends any type (and there are no type helpers) and `string` is an
+/// ansistring; switches after it change that. What else differs between its
+/// Delphi and objfpc modes is not done: the rest is as in objfpc mode.
+void Lexer::handleDelphiMode(const char *Start) {
+  if (LangOpts.Mode != LangMode::ObjFPC) {
+    Diags.warning(locOf(Start), "compiler directive '$mode delphi' needs "
+                                "--mode=objfpc; ignored");
+    return;
+  }
+  if (!DelphiMode && !LangOpts.DelphiFiles)
+    Diags.warning(locOf(Start),
+                  "compiler directive '$mode delphi' is supported in part: "
+                  "records with methods, record helpers and long strings");
+  startInDelphiMode();
+}
+
+void Lexer::startInDelphiMode() {
+  AdvancedRecords = true;
+  TypeHelpers = false;
+  LongStrings = true;
+  DelphiMode = true;
+}
+
+/// {$mode objfpc} in Delphi mode: as if that had not been there.
+void Lexer::endDelphiMode() {
+  AdvancedRecords = TypeHelpers = LongStrings = DelphiMode = false;
+}
+
 void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
   llvm::StringRef Word = Text.take_while(llvm::isAlpha);
   llvm::StringRef Arg = Text.drop_front(Word.size()).trim();
@@ -454,6 +483,16 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
       MacrosOn = false;
     else
       Diags.error(locOf(Start), "expected {$macro on} or {$macro off}");
+    return;
+  }
+
+  if (Word.equals_insensitive("mode") && Arg.equals_insensitive("delphi")) {
+    handleDelphiMode(Start);
+    return;
+  }
+  if (DelphiMode && Word.equals_insensitive("mode") &&
+      Arg.equals_insensitive("objfpc")) {
+    endDelphiMode();
     return;
   }
 

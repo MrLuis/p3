@@ -187,7 +187,7 @@ program; **completion** and **signature help** on code as it is typed.
 - It never runs anything from the workspace: no generators, no compiletime
   functions (their constants stay unevaluated, as in `--emit-ast`).
 - Options: `--debounce-ms=N` (150: the quiet time before analysing after an
-  edit), `--default-mode=iso|tp|objfpc`; `--dump-index FILE [-I DIR]` prints the symbol
+  edit), `--default-mode=iso|tp|objfpc|delphi`; `--dump-index FILE [-I DIR]` prints the symbol
   index (for tests). Positions are UTF-8 if the client offers
   them, else UTF-16. A byte order mark is a character of the first line in the
   text the editor sends, and is not counted in a file read from disk.

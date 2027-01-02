@@ -94,6 +94,22 @@ in comma-separated lists like `{$R-,Q+,T+}`.
   `$R`, `$Q`, `$T`, `$asmmode`, and `$pointermath`; up to 21 nested
   levels; mode switches and `$macro` are not local)
 
+**Mode** — `$mode delphi`
+
+- The language is chosen by `--mode`, not in the source. In `objfpc` mode
+  `{$mode delphi}` turns on a part of what it does in Free Pascal, from there to
+  the end of the file (also if it is in an included file): records have methods,
+  visibility sections and properties (`advancedrecords`), a `record helper`
+  extends any type but a class or an interface, `type helper` is off, and
+  `string` is an AnsiString (`{$H+}`). Switches after it change that. The rest is
+  as in `objfpc` mode: generics need `generic` and `specialize`, and a routine is
+  assigned with `@`. A warning in each file says so
+- For code without the directive (written for Delphi only): `--mode=delphi`, or
+  `"mode": "delphi"` in `p3.json`
+- `{$mode objfpc}` after it ends it
+- In `iso` and `tp` mode it is ignored, with a warning; so is every other
+  `$mode`, in every mode
+
 **Mode switches** — `$modeswitch NAME[+|-| on|off]`
 
 - Effective switches (toggle behavior in `p3`):
@@ -146,7 +162,11 @@ compiler).
 
 **Language**
 
-- `--mode=<iso|tp|objfpc>` — language dialect (default: `iso`)
+- `--mode=<iso|tp|objfpc|delphi>` — language dialect (default: `iso`). `delphi`
+  is `objfpc` where the program and its units start as after `{$mode delphi}`
+  (above): only that part of Delphi mode. p3's own units stay as they are, a file
+  with `{$mode objfpc}` is in `objfpc` mode from there on, and there are no
+  warnings about it. `P3_OBJFPC` is defined, as in `objfpc` mode
 - `--safe=<standard|checked|verified>` — safety level (default: `standard`).
   `checked` turns on the `unsafe` warning (`--Wunsafe`) and nothing else: it
   adds no run-time check. `verified` is `checked` plus compile-time rules (it

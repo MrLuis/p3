@@ -1866,14 +1866,16 @@ class HelperTypeSpec final : public TypeSpec {
   Identifier Parent; ///< invalid: none
   TypeSpec *Extended;
   llvm::ArrayRef<Decl *> Members;
-  bool Record; ///< a record helper
+  bool Record;  ///< a record helper
+  bool AnyType; ///< ... that need not extend a record ({$mode delphi})
 
 public:
   HelperTypeSpec(SourceRange R, Identifier Parent, TypeSpec *Extended,
-                 llvm::ArrayRef<Decl *> Members, bool Record)
+                 llvm::ArrayRef<Decl *> Members, bool Record, bool AnyType)
       : TypeSpec(TS_Helper, R), Parent(Parent), Extended(Extended),
-        Members(Members), Record(Record) {}
+        Members(Members), Record(Record), AnyType(AnyType) {}
   bool isRecordHelper() const { return Record; }
+  bool extendsAnyType() const { return AnyType; }
   const Identifier &getParent() const { return Parent; }
   TypeSpec *getExtended() const { return Extended; }
   llvm::ArrayRef<Decl *> getMembers() const { return Members; }

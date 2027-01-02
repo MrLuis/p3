@@ -653,9 +653,10 @@ type
                     intfParentSpec: PTypeSpec);
       { type helper [(helperParent)] for helperFor (objfpc): methods,
         properties and constants; helperIsRecord: a record helper (record
-        helper ... for a record type) }
+        helper ... for a record type; any type if helperAnyType: $mode
+        delphi) }
       tsHelper: (helperParent: TIdent; helperFor: PTypeSpec;
-                 helperMembers: TPtrList; helperIsRecord: boolean);
+                 helperMembers: TPtrList; helperIsRecord, helperAnyType: boolean);
   end;
 
   TFieldList = record

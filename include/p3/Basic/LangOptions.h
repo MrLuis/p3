@@ -13,6 +13,7 @@ enum class LangMode {
   ISO,    ///< ISO 7185 Standard Pascal
   TP,     ///< Turbo / Free Pascal extensions
   ObjFPC, ///< TP plus classes (Free Pascal's objfpc mode)
+  Delphi, ///< an option's value only: ObjFPC, and DelphiFiles (see forMode)
 };
 
 /// Memory safety level (--safe=).
@@ -36,6 +37,9 @@ struct LangOptions {
   /// `const X = F(args)` (F compiletime) at the level of a program or
   /// unit was not computed (--emit-ast): X is left without a value, quietly.
   bool CompiletimeDeferred = false;
+  /// --mode=delphi: the program's own files start as after {$mode delphi}
+  /// (not the units of p3's library).
+  bool DelphiFiles = false;
   /// The target's data layout, for `SizeOf` constants; empty: sizes are
   /// not constants.
   std::string DataLayout;
@@ -50,6 +54,10 @@ struct LangOptions {
 
   static LangOptions forMode(LangMode M, SafeLevel S = SafeLevel::Standard) {
     LangOptions LO;
+    if (M == LangMode::Delphi) {
+      LO.DelphiFiles = true;
+      M = LangMode::ObjFPC;
+    }
     LO.Mode = M;
     LO.Safe = S;
     bool TP = M != LangMode::ISO;
