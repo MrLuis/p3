@@ -1,0 +1,5 @@
+[INFO] started svc=api port=8080 tls=true
+[WARN] slow query svc=api
+{"level":"ERROR","msg":"boom \"bad\"","svc":"api","code":"500"}
+{"level":"INFO","msg":"handled","svc":"api","req":"abc"}
+SINK:INFO:{"level":"INFO","msg":"routed","svc":"api"}
