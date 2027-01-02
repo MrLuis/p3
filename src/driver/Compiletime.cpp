@@ -197,6 +197,7 @@ const char *modeName(LangMode M) {
   switch (M) {
   case LangMode::ISO: return "iso";
   case LangMode::TP: return "tp";
+  case LangMode::Delphi: return "delphi";
   default: return "objfpc";
   }
 }
@@ -233,7 +234,7 @@ class Evaluator {
   SourceManager &SM;
   DiagnosticsEngine &Diags;
   const CompilerOptions &Opts;
-  const std::set<FileID> &DelphiFiles; ///< the sources with {$mode delphi}
+  const std::set<FileID> &DelphiFiles; ///< the sources in Delphi mode
   std::vector<FileInfo> Files;
   /// The compiletime functions, by lower-case name.
   llvm::StringMap<std::vector<RoutineDecl *>> Compiletime;
@@ -660,8 +661,12 @@ bool Evaluator::evaluate(FileInfo &F, TopDecl &X, RoutineDecl *Fn,
       Out += (I ? ", " : "") + Uses[I];
     Out += ";";
   }
-  if (DelphiFiles.count(F.FID)) // (what {$mode delphi} turns on)
+  if (Opts.Mode == LangMode::Delphi) {
+    if (!DelphiFiles.count(F.FID)) // (the program itself starts in Delphi mode)
+      Out += "{$mode objfpc}";
+  } else if (DelphiFiles.count(F.FID)) { // (what {$mode delphi} turns on)
     Out += "{$modeswitch advancedrecords}{$H+}";
+  }
   Out += copiedDirectives(Src.substr(0, X.Begin - Src.data()));
   unsigned Line = 1, Col = Out.size() + 1;
   auto Append = [&](llvm::StringRef S) {

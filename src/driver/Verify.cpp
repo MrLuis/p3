@@ -66,7 +66,7 @@ void usage(llvm::raw_ostream &OS) {
         "  --write-proofs=FILE  write the checks proved, for p3 --audit-proofs\n"
         "  --write-elision=FILE  prove more strictly, and write the routines\n"
         "                     proved, for p3 --felide-proved-checks\n"
-        "  --mode=MODE        iso, tp or objfpc (objfpc, or the project's)\n"
+        "  --mode=MODE        iso, tp, objfpc or delphi (objfpc, or the project's)\n"
         "  -I dir             where to look for units, besides the project's\n"
         "  The project file's \"verify\" gives solver, timeout and checksOnly.\n";
 }
@@ -1536,6 +1536,8 @@ int p3::runVerify(llvm::ArrayRef<const char *> Args) {
         O.Mode = LangMode::TP;
       else if (A == "objfpc")
         O.Mode = LangMode::ObjFPC;
+      else if (A == "delphi")
+        O.Mode = LangMode::Delphi;
       else {
         llvm::errs() << "p3: error: unknown mode '" << A << "'\n";
         return 1;

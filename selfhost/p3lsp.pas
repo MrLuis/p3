@@ -2,7 +2,7 @@
 program p3lsp;
 {$H+} { strings of any length (DIALECT.md section 2) }
 { p3-lsp of the self-hosted compiler: p3-lsp [--debounce-ms=N]
-  [--default-mode=iso|tp|objfpc] [--compiler=PATH]. Speaks the Language
+  [--default-mode=iso|tp|objfpc|delphi] [--compiler=PATH]. Speaks the Language
   Server Protocol on standard input and output (selfhost/pclsp.pas). }
 
 uses pcsys, pcutil, pclsp;
@@ -75,7 +75,8 @@ begin
     else if copy(a, 1, 15) = '--default-mode=' then
     begin
       value := copy(a, 16, length(a));
-      if (value <> 'iso') and (value <> 'tp') and (value <> 'objfpc') then
+      if (value <> 'iso') and (value <> 'tp') and (value <> 'objfpc') and
+         (value <> 'delphi') then
       begin
         sysWrite(sysErr, 'p3-lsp: unknown mode ''' + value + '''' + #10);
         sysExit(2);
@@ -86,7 +87,7 @@ begin
       opts.compiler := copy(a, 12, length(a))
     else if (a = '--help') or (a = '-h') then
     begin
-      sysWrite(sysOut, 'usage: p3-lsp [--debounce-ms=N] [--default-mode=iso|tp|objfpc]' + #10 +
+      sysWrite(sysOut, 'usage: p3-lsp [--debounce-ms=N] [--default-mode=iso|tp|objfpc|delphi]' + #10 +
                        'The p3 language server, on standard input and output.' + #10);
       sysExit(0);
     end

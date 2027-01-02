@@ -233,14 +233,23 @@ void Lexer::handleDelphiMode(const char *Start) {
                                 "--mode=objfpc; ignored");
     return;
   }
-  AdvancedRecords = true;
-  TypeHelpers = false;
-  LongStrings = true;
-  if (!DelphiMode)
+  if (!DelphiMode && !LangOpts.DelphiFiles)
     Diags.warning(locOf(Start),
                   "compiler directive '$mode delphi' is supported in part: "
                   "records with methods, record helpers and long strings");
+  startInDelphiMode();
+}
+
+void Lexer::startInDelphiMode() {
+  AdvancedRecords = true;
+  TypeHelpers = false;
+  LongStrings = true;
   DelphiMode = true;
+}
+
+/// {$mode objfpc} in Delphi mode: as if that had not been there.
+void Lexer::endDelphiMode() {
+  AdvancedRecords = TypeHelpers = LongStrings = DelphiMode = false;
 }
 
 void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
@@ -479,6 +488,11 @@ void Lexer::handleDirective(const char *Start, llvm::StringRef Text) {
 
   if (Word.equals_insensitive("mode") && Arg.equals_insensitive("delphi")) {
     handleDelphiMode(Start);
+    return;
+  }
+  if (DelphiMode && Word.equals_insensitive("mode") &&
+      Arg.equals_insensitive("objfpc")) {
+    endDelphiMode();
     return;
   }
 

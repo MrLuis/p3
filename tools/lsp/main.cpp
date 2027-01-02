@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===- main.cpp - p3-lsp, the p3 language server ------------------*- C++ -*-===//
 //
-// p3-lsp [--debounce-ms=N] [--default-mode=iso|tp|objfpc]
+// p3-lsp [--debounce-ms=N] [--default-mode=iso|tp|objfpc|delphi]
 //
 // Speaks the Language Server Protocol on standard input and output.
 //
@@ -52,13 +52,13 @@ int main(int argc, char **argv) {
     if (A.consume_front("--debounce-ms=")) {
       Opts.DebounceMs = static_cast<unsigned>(std::strtoul(A.str().c_str(), nullptr, 10));
     } else if (A.consume_front("--default-mode=")) {
-      if (A != "iso" && A != "tp" && A != "objfpc") {
+      if (A != "iso" && A != "tp" && A != "objfpc" && A != "delphi") {
         std::fprintf(stderr, "p3-lsp: unknown mode '%s'\n", A.str().c_str());
         return 2;
       }
       Opts.DefaultMode = A.str();
     } else if (A == "--help" || A == "-h") {
-      std::puts("usage: p3-lsp [--debounce-ms=N] [--default-mode=iso|tp|objfpc]\n"
+      std::puts("usage: p3-lsp [--debounce-ms=N] [--default-mode=iso|tp|objfpc|delphi]\n"
                 "The p3 language server, on standard input and output.");
       return 0;
     } else if (A == "--stdio") {

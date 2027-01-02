@@ -233,6 +233,7 @@ begin
   helpLine('    =iso                       -   ISO 7185 Pascal');
   helpLine('    =tp                        -   Turbo/Free Pascal extensions');
   helpLine('    =objfpc                    -   Turbo/Free Pascal extensions and classes');
+  helpLine('    =delphi                    -   objfpc, with a part of Delphi mode (as {$mode delphi})');
   helpLine('  --no-project                 - Do not read a project file (p3.json)');
   helpLine('  -o <file>                    - Write output to <file>');
   helpLine('  --project=<file>             - Read project settings from <file> (default: the first p3.json in the input file''s directory or its parents)');
@@ -602,7 +603,10 @@ begin
       sysMakeDirs(copy(outputFile, 1, slash - 1));
   end;
   if s.hasMode and not givenMode then
+  begin
     mode := s.mode;
+    delphiDefault := s.delphi;
+  end;
   if s.hasSafe and not givenSafe then
     safeLevel := s.safe;
   if s.hasOptLevel and not givenOptLevel then
@@ -767,6 +771,7 @@ begin
   targetTriple := '';
   action := actExe;
   mode := lmISO;
+  delphiDefault := false;
   safeLevel := slStandard;
   errorLimit := 20;
   werror := false;
@@ -1037,9 +1042,10 @@ begin
     begin
       givenMode := true;
       value := takeValue;
+      delphiDefault := value = 'delphi';
       if value = 'tp' then
         mode := lmTP
-      else if value = 'objfpc' then
+      else if (value = 'objfpc') or delphiDefault then
         mode := lmObjFPC
       else if value = 'iso' then
         mode := lmISO
@@ -1050,9 +1056,10 @@ begin
     begin
       { (for --lsp-analyze) the mode when no project file gives one }
       value := takeValue;
+      delphiDefault := value = 'delphi';
       if value = 'tp' then
         mode := lmTP
-      else if value = 'objfpc' then
+      else if (value = 'objfpc') or delphiDefault then
         mode := lmObjFPC
       else if value = 'iso' then
         mode := lmISO
@@ -1179,6 +1186,8 @@ var
   f, line, col: longint;
 begin
   lexInit(lx, fid, mode);
+  if delphiDefault then
+    lexStartInDelphiMode(lx);
   repeat
     lexNext(lx, t);
     smPresumed(t.loc, f, line, col);
@@ -1557,8 +1566,8 @@ end;
 
 { Interface files (.p3i) and the stamps of incremental compilation; the
   header's lines are described in src/driver/Driver.cpp, which this follows
-  byte for byte:  // p3 interface v2, // generics, // opaque, // interface H,
-  // dep UNIT FINGERPRINT, // eff KEY MASK, // object H. }
+  byte for byte:  // p3 interface v2, // generics, // opaque, // delphi,
+  // interface H, // dep UNIT FINGERPRINT, // eff KEY MASK, // object H. }
 
 procedure ifPut(var o: TBuf; var space: boolean; c: char);
 begin
@@ -1680,7 +1689,7 @@ end;
 
 type
   TIfHeader = record
-    valid, generics, opaque: boolean;
+    valid, generics, opaque, delphi: boolean;
     iface, obj, effHash: string;
     deps: TPtrList; { of PName: a unit's name, its fingerprint, ... }
     effs: TPtrList; { of PName: a routine's key, its mask, ... }
@@ -1698,6 +1707,7 @@ begin
   h.valid := false;
   h.generics := false;
   h.opaque := false;
+  h.delphi := false;
   h.iface := '';
   h.obj := '';
   h.effHash := '';
@@ -1731,6 +1741,8 @@ begin
       h.generics := true
     else if line = '// opaque' then
       h.opaque := true
+    else if line = '// delphi' then
+      h.delphi := true
     else if copy(line, 1, 13) = '// interface ' then
       h.iface := ifTrim(copy(line, 14, length(line)))
     else if copy(line, 1, 10) = '// object ' then
@@ -1794,7 +1806,8 @@ begin
                            ifFindUnitSource(ifLowerStr(name), dirs, found);
 end;
 
-{ The fingerprint of the unit whose source is path: i: and its interface's
+{ The fingerprint of the unit whose source is path: i: (d: if it is in Delphi
+  mode, where the same text has other types) and its interface's
   stamp, so that a change of its implementation changes nothing that depends
   on it, or f: and the stamp of its whole source if it is opaque or has no
   current .p3i. }
@@ -1802,7 +1815,7 @@ function ifUnitFingerprint(const path: string): string;
 var
   data: PCharArray;
   len: int64;
-  iface: string;
+  iface, fp: string;
   h: TIfHeader;
 begin
   ifUnitFingerprint := '';
@@ -1812,9 +1825,13 @@ begin
   ifReadHeader(replaceExt(path, '.p3i'), h);
   if h.valid and (h.iface = iface) and not h.opaque then
   begin
-    ifUnitFingerprint := 'i:' + iface;
+    if h.delphi then { (the same text has other types) }
+      fp := 'd:' + iface
+    else
+      fp := 'i:' + iface;
     if h.effHash <> '' then
-      ifUnitFingerprint := 'i:' + iface + ':' + h.effHash;
+      fp := fp + ':' + h.effHash;
+    ifUnitFingerprint := fp;
   end
   else
     ifUnitFingerprint := 'f:' + ifHashHex(ifHash(data, len));
@@ -2000,7 +2017,10 @@ begin
     lmISO: r := r + ';mode=iso';
     lmTP: r := r + ';mode=tp';
   else
-    r := r + ';mode=objfpc';
+    if delphiDefault then
+      r := r + ';mode=delphi'
+    else
+      r := r + ';mode=objfpc';
   end;
   case safeLevel of
     slStandard: r := r + ';safe=standard';
@@ -2196,6 +2216,8 @@ begin
     bufAdd(text, '// generics' + #10);
   if opaque then
     bufAdd(text, '// opaque' + #10);
+  if delphiDefault then
+    bufAdd(text, '// delphi' + #10);
   bufAdd(text, '// interface ' + ifInterfaceStamp(srcData, srcLen) + #10);
   for i := 0 to deps.count - 1 do
   begin
@@ -2262,7 +2284,8 @@ var
   dirs: TPtrList;
   found, path, base, ext, e, source: string;
   i, b, x, fid: longint;
-  loaded: boolean;
+  loaded, delphi: boolean;
+  header: TIfHeader;
   unitDecl: PDecl;
 begin
   if mapHas(unitsDone, u.name^.id) or (mapGet(failedUses, u.loc) <> nil) or
@@ -2328,7 +2351,18 @@ begin
     diagError(u.loc, 'cannot open unit file ''' + found + '''');
     exit;
   end;
-  unitDecl := parseUnit(fid, mode);
+  { --mode=delphi is not for p3's library; a .p3i says what it was built in }
+  if found <> source then
+  begin
+    ifReadHeader(found, header);
+    delphi := header.delphi;
+    listFree(header.deps);
+    listFree(header.embeds);
+    listFree(header.effs);
+  end
+  else
+    delphi := delphiDefault and (pathDirName(found) <> findUnitLibrary);
+  unitDecl := parseUnit(fid, mode, delphi);
   if unitDecl = nil then
   begin
     mapPut(inProgress, u.name^.id, nil);
@@ -2581,7 +2615,10 @@ begin
     lmISO: listAdd(args, intern('--mode=iso'));
     lmTP: listAdd(args, intern('--mode=tp'));
   else
-    listAdd(args, intern('--mode=objfpc'));
+    if delphiDefault then
+      listAdd(args, intern('--mode=delphi'))
+    else
+      listAdd(args, intern('--mode=objfpc'));
   end;
   case safeLevel of
     slStandard: listAdd(args, intern('--safe=standard'));

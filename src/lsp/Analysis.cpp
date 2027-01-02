@@ -142,6 +142,7 @@ AnalysisResult lsp::analyze(const AnalysisOptions &AO, const Overlay &Text) {
   Opts.GivenVerbose = true;
   Opts.Mode = AO.DefaultMode == "iso"   ? LangMode::ISO
               : AO.DefaultMode == "tp" ? LangMode::TP
+              : AO.DefaultMode == "delphi" ? LangMode::Delphi
                                        : LangMode::ObjFPC;
   llvm::raw_null_ostream Null;
   std::vector<FileDiagnostic> Found;

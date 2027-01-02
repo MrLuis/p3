@@ -607,6 +607,8 @@ std::unique_ptr<QuietParse> parseQuietly(SourceManager &SM, StringPool &Strings,
   Q->Ctx = std::make_unique<ASTContext>(Strings);
   Q->Diags = std::make_unique<DiagnosticsEngine>(SM, *Q->Null);
   Q->Lex = std::make_unique<Lexer>(SM, FID, *Q->Diags, Strings, LangOpts);
+  if (LangOpts.DelphiFiles)
+    Q->Lex->startInDelphiMode();
   Q->Lex->setIncludeSupport(SM, Opts.IncludeDirs);
   Q->Lex->setDefines(Opts.Defines);
   Q->Lex->setPredeclared(&Predeclared);

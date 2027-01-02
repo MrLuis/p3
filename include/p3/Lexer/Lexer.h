@@ -87,6 +87,7 @@ class Lexer {
   bool ResultSwitch, OutSwitch, DefaultParamsSwitch;
   void handleModeSwitch(const char *Start, llvm::StringRef Arg);
   void handleDelphiMode(const char *Start);
+  void endDelphiMode();
   struct MacroValue {
     const char *Begin, *End;
   };
@@ -203,6 +204,8 @@ public:
   bool typeHelpers() const { return TypeHelpers; }
   /// Was {$mode delphi} read? (Record helpers extend any type then.)
   bool delphiMode() const { return DelphiMode; }
+  /// The file starts as after {$mode delphi} (--mode=delphi): no warning.
+  void startInDelphiMode();
   bool raceChecks() const { return RaceChecks; }
   /// Are the routines that start here null-safe ({$nullsafe on})?
   bool nullSafe() const { return NullSafe; }

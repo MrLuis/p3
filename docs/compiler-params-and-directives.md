@@ -104,6 +104,9 @@ in comma-separated lists like `{$R-,Q+,T+}`.
   `string` is an AnsiString (`{$H+}`). Switches after it change that. The rest is
   as in `objfpc` mode: generics need `generic` and `specialize`, and a routine is
   assigned with `@`. A warning in each file says so
+- For code without the directive (written for Delphi only): `--mode=delphi`, or
+  `"mode": "delphi"` in `p3.json`
+- `{$mode objfpc}` after it ends it
 - In `iso` and `tp` mode it is ignored, with a warning; so is every other
   `$mode`, in every mode
 
@@ -159,7 +162,11 @@ compiler).
 
 **Language**
 
-- `--mode=<iso|tp|objfpc>` — language dialect (default: `iso`)
+- `--mode=<iso|tp|objfpc|delphi>` — language dialect (default: `iso`). `delphi`
+  is `objfpc` where the program and its units start as after `{$mode delphi}`
+  (above): only that part of Delphi mode. p3's own units stay as they are, a file
+  with `{$mode objfpc}` is in `objfpc` mode from there on, and there are no
+  warnings about it. `P3_OBJFPC` is defined, as in `objfpc` mode
 - `--safe=<standard|checked|verified>` — safety level (default: `standard`).
   `checked` turns on the `unsafe` warning (`--Wunsafe`) and nothing else: it
   adds no run-time check. `verified` is `checked` plus compile-time rules (it
