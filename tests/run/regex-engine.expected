@@ -1,0 +1,14 @@
+email1=TRUE
+email2=FALSE
+email3=FALSE
+ci=TRUE
+find=TRUE pos=5 len=3 text=123
+findall count=3
+  [0]=123@5
+  [1]=456@13
+  [2]=7@21
+repfirst=a# b2 c3
+repall=a# b# c#
+split count=4 -> one|two|three|four
+redos=FALSE
+badclass=TRUE
